@@ -224,3 +224,73 @@ storeloop:
 
 	AMX_CLR // release the AMX unit before returning to Go code
 	RET
+
+// func gemmF32TileAMX32x32Pair(apack, bpack, c *float32, k, ldc int)
+//
+// M1 ignores the M2 quad-load descriptor bit. This dedicated entry uses only
+// 128-byte pair loads into X0/X1 and Y0/Y1, then consumes exactly those banks
+// with four ascending-order fma32 instructions for each k step.
+TEXT ·gemmF32TileAMX32x32Pair(SB), NOSPLIT, $0-40
+	MOVD apack+0(FP), R0
+	MOVD bpack+8(FP), R1
+	MOVD c+16(FP), R2
+	MOVD k+24(FP), R3
+	MOVD ldc+32(FP), R4
+	LSL  $2, R4, R4 // ldc elements -> bytes
+
+	// Pair-load descriptors (bit 62) load one complete packed k row.
+	MOVD $0x4000000000000000, R16
+	ORR  R16, R0, R5 // Y0/Y1 <- one A column
+	ORR  R16, R1, R6 // X0/X1 <- one B row
+
+	// X0/X1 × Y0/Y1 cover the complete 32×32 output tile.
+	MOVD $0x00000000, R7
+	MOVD $0x00110000, R8
+	MOVD $0x00200040, R9
+	MOVD $0x00310040, R10
+
+	AMX_SET // enables AMX and clears X/Y/Z before any pair is consumed
+	MOVD R3, R15
+
+pairloop:
+	AMX_LDY_R5
+	AMX_LDX_R6
+	ADD $128, R5, R5
+	ADD $128, R6, R6
+	AMX_FMA32_R7
+	AMX_FMA32_R8
+	AMX_FMA32_R9
+	AMX_FMA32_R10
+	SUBS $1, R15, R15
+	BNE  pairloop
+
+	// Store the same four-bank Z layout as the preserved quad entry.
+	ADD  R4<<4, R2, R17
+	MOVD $0, R19
+	MOVD $0x0100000000000000, R20
+	MOVD $0x0200000000000000, R21
+	MOVD $0x0300000000000000, R22
+	MOVD $16, R15
+
+pairstoreloop:
+	ORR  R19, R2, R23
+	AMX_STZ_R23
+	ADD  $64, R2, R23
+	ORR  R19, R23, R23
+	ADD  R20, R23, R23
+	AMX_STZ_R23
+	ORR  R19, R17, R23
+	ADD  R21, R23, R23
+	AMX_STZ_R23
+	ADD  $64, R17, R23
+	ORR  R19, R23, R23
+	ADD  R22, R23, R23
+	AMX_STZ_R23
+	ADD  R4, R2, R2
+	ADD  R4, R17, R17
+	ADD  R20<<2, R19, R19
+	SUBS $1, R15, R15
+	BNE  pairstoreloop
+
+	AMX_CLR
+	RET

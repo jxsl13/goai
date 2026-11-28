@@ -25,15 +25,38 @@ func gemmF32Ref(A, B []float32, m, k, n int) []float64 {
 
 func checkTolerance(t *testing.T, got []float32, ref []float64, k int) {
 	t.Helper()
+	if len(got) != len(ref) {
+		t.Fatalf("length mismatch: got %d want %d", len(got), len(ref))
+	}
 	const rtol, atol = 2e-3, 1e-4 // ADR-0021 tolerance contract
 	worst := 0.0
 	for i := range got {
-		diff := math.Abs(float64(got[i]) - ref[i])
-		lim := atol + rtol*math.Abs(ref[i])
-		if diff > lim {
-			t.Fatalf("elem %d: got %v want %v (diff %g > %g, k=%d)", i, got[i], ref[i], diff, lim, k)
+		g, want := float64(got[i]), ref[i]
+		switch {
+		case math.IsNaN(want):
+			if !math.IsNaN(g) {
+				t.Fatalf("elem %d: got %v want NaN (k=%d)", i, got[i], k)
+			}
+			continue
+		case math.IsInf(want, 1):
+			if !math.IsInf(g, 1) {
+				t.Fatalf("elem %d: got %v want +Inf (k=%d)", i, got[i], k)
+			}
+			continue
+		case math.IsInf(want, -1):
+			if !math.IsInf(g, -1) {
+				t.Fatalf("elem %d: got %v want -Inf (k=%d)", i, got[i], k)
+			}
+			continue
+		case math.IsNaN(g) || math.IsInf(g, 0):
+			t.Fatalf("elem %d: got nonfinite %v want finite %v (k=%d)", i, got[i], want, k)
 		}
-		if r := diff / math.Max(math.Abs(ref[i]), 1e-30); r > worst {
+		diff := math.Abs(g - want)
+		lim := atol + rtol*math.Abs(want)
+		if diff > lim {
+			t.Fatalf("elem %d: got %v want %v (diff %g > %g, k=%d)", i, got[i], want, diff, lim, k)
+		}
+		if r := diff / math.Max(math.Abs(want), 1e-30); r > worst {
 			worst = r
 		}
 	}
@@ -45,6 +68,7 @@ func checkTolerance(t *testing.T, got []float32, ref []float64, k int) {
 // interiors, m%32 / n%32 NEON tails, odd k (the pair-load remainder step),
 // and k=1 (the do-while edge).
 func TestGemmAMXMatchesReference(t *testing.T) {
+	t.Logf("AMX provenance: brand=%q generation=%s", amxHostBrand, amxHostGeneration)
 	if gemmF32AMX == nil {
 		t.Skip("no AMX on this host (needs Apple M1/M2/M3)")
 	}

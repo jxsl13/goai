@@ -105,3 +105,17 @@ matrix-vector primitive fills: m=2 2048³ sgemv 33.7–38.7 vs sgemm 20.5–27.6
 (2-token speculative/batched decode). `gemmF32` now routes m ∈ {1,2} to per-row `cblas_sgemv`
 (m=1 a wash but the semantically-correct BLAS2 primitive; m=3 keeps sgemm). The scalar ≈17
 GFLOP/s path remains only where cgo is unavailable.
+
+## Errata (T-01M275SM1PFSZ — AMX generation load width)
+
+The original raw-AMX gate admitted M1, M2, and M3 while the tile always used the M2+ quad-load
+descriptor. The pinned [corsix/amx `ldst` reference at commit
+e159758d3d02b2eba211db23abaf17b9d9e26a4f](https://github.com/corsix/amx/blob/e159758d3d02b2eba211db23abaf17b9d9e26a4f/ldst.md#operand-bitfields)
+documents bit 60 as the M2 quad-load extension; M1 ignores it and therefore loaded only half of the
+register banks consumed by the former loop.
+
+Dispatch now classifies exact Apple M1/M2/M3 family names. M1 uses a dedicated 128-byte pair-load
+tile with four ascending-order `fma32` operations per K step; M2 and M3 retain the original
+256-byte quad-load tile. Unknown names, sysctl failures, and M4+ retain the portable fallback. This
+is a correctness qualification, not an M1 performance claim; exact M1 route evidence remains a
+native-CI gate.
