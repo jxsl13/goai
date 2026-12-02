@@ -29,11 +29,30 @@ func gemmF64Band(A, B, C []float64, loRow, hiRow, k, n int) {
 	gemmF64BandPortable(A, B, C, loRow, hiRow, k, n)
 }
 
-// gemmF64Full owns the complete operation, so B is packed exactly once before
-// its shared panel buffer is consumed by every parallel row tile.
+// gemmF64Full shares packed B panels across row tiles when they can be reused.
 func gemmF64Full(A, B, C []float64, m, k, n int) bool {
 	if m < 4 || k == 0 || n < 8 {
 		return false
+	}
+	if m < 8 && k <= 64 && n >= 256 {
+		// With one four-row tile there is no second tile to reuse a packed
+		// B panel. Read it directly and share the output columns.
+		panels := n / 8
+		parallelWork(panels, 8*k*m, func(lo, hi int) {
+			for panel := lo; panel < hi; panel++ {
+				col := 8 * panel
+				gemmF64Tile4x8Neon(&A[0], &B[col], &C[col], k, k, n, n)
+			}
+			end := hi * 8
+			if hi == panels {
+				gemmF64FourRowTail(A, B, C, 0, k, n, end)
+				end = n
+			}
+			for row := 4; row < m; row++ {
+				gemvF64Cols(A[row*k:(row+1)*k], B, C[row*n:(row+1)*n], k, n, lo*8, end)
+			}
+		})
+		return true
 	}
 	panels := n / 8
 	packP := getF64GemmPack(panels * k * 8)

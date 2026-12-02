@@ -93,3 +93,35 @@ func BenchmarkGemmF64Portable4x8x1024(b *testing.B) {
 	b.StopTimer()
 	b.ReportMetric(2*4*8*k/(b.Elapsed().Seconds()/float64(b.N))/1e9, "GFLOP/s")
 }
+
+func TestGemmF64SingleRowTile(t *testing.T) {
+	for rows := 4; rows < 8; rows++ {
+		for _, k := range []int{1, 2, 7, 32, 63, 64} {
+			for _, n := range []int{256, 257, 263} {
+				a, b, c := make([]float64, rows*k), make([]float64, k*n), make([]float64, rows*n)
+				for i := range a {
+					a[i] = math.Sin(float64(i) + 0.4)
+				}
+				for i := range b {
+					b[i] = math.Cos(float64(i) + 0.2)
+				}
+				for i := range c {
+					c[i] = math.Ldexp(float64(i%13-6), -3)
+				}
+				a[0] = math.Float64frombits(0x7ff8000000000042)
+				b[n-1] = math.Inf(-1)
+				c[len(c)-1] = math.Copysign(0, -1)
+				want := slices.Clone(c)
+				gemmF64BandPortable(a, b, want, 0, rows, k, n)
+				if !gemmF64Full(a, b, c, rows, k, n) {
+					t.Fatal("eligible operation declined")
+				}
+				for i, w := range want {
+					if math.Float64bits(c[i]) != math.Float64bits(w) {
+						t.Fatalf("m=%d k=%d n=%d i=%d: got %x want %x", rows, k, n, i, math.Float64bits(c[i]), math.Float64bits(w))
+					}
+				}
+			}
+		}
+	}
+}
