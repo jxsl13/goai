@@ -18,3 +18,25 @@ func TestSVCSMOStatusMatchesIndexPredicates(t *testing.T) {
 		}
 	}
 }
+
+// A working pair can move either index onto or off a bound. Updating it must
+// preserve all other memberships, including its neighbours across word edges.
+func TestSVCSMOBlockUpdate(t *testing.T) {
+	const n = 129
+	var sets [3]svcSMOBlock
+	var expected [n]uint8
+	for pass := range 4 {
+		for i := range n {
+			status := uint8((i + pass) % 4)
+			sets[i/64].set(i, status)
+			expected[i] = status
+			for j, want := range expected {
+				block, bit := sets[j/64], uint64(1)<<uint(j%64)
+				if (block.up&bit != 0) != (want&svcSMOIUp != 0) ||
+					(block.low&bit != 0) != (want&svcSMOILow != 0) {
+					t.Fatalf("updated %d with %d, incorrect membership for %d", i, status, j)
+				}
+			}
+		}
+	}
+}

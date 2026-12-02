@@ -1,32 +1,17 @@
 package classic
 
 import (
-	"math/rand/v2"
 	"testing"
 )
 
 // svmBenchData builds a fixed synthetic binary dataset mirroring the §V22
 // perf-parity probe (Gaussian blobs, one class vs. the rest) at a given size.
 func svmBenchData(n, d int) ([][]float64, []float64) {
-	const classes = 3
-	rng := rand.New(rand.NewPCG(42, 42))
-	centers := make([][]float64, classes)
-	for c := range centers {
-		centers[c] = make([]float64, d)
-		for j := range centers[c] {
-			centers[c][j] = rng.NormFloat64() * 3
-		}
-	}
-	X := make([][]float64, n)
+	X, classes := classificationBenchData(n, d, 3)
 	y := make([]float64, n)
-	for i := range X {
-		c := rng.IntN(classes)
+	for i, c := range classes {
 		if c != 0 {
 			y[i] = 1
-		}
-		X[i] = make([]float64, d)
-		for j := range X[i] {
-			X[i][j] = centers[c][j] + rng.NormFloat64()
 		}
 	}
 	return X, y

@@ -3,6 +3,7 @@ package classic
 import (
 	"fmt"
 	"math"
+	"math/bits"
 	"runtime"
 	"sync/atomic"
 )
@@ -503,10 +504,10 @@ func (m *SVC) smo(kc *kernelCache, y []float64, n int) ([]float64, float64, int)
 	alpha := state[:n:n]
 	// e_i = u(x_i) − y_i; with α = 0, u ≡ 0 ⇒ e_i = −y_i.
 	e := state[n:]
-	status := make([]uint8, n)
+	sets := make([]svcSMOBlock, (n+63)/64)
 	for i := range n {
 		e[i] = -y[i]
-		status[i] = svcSMOStatus(y[i], alpha[i], C)
+		sets[i/64].set(i, svcSMOStatus(y[i], alpha[i], C))
 	}
 	const tau = 1e-12
 
@@ -541,15 +542,15 @@ func (m *SVC) smo(kc *kernelCache, y []float64, n int) ([]float64, float64, int)
 		iUp := -1
 		eUpMin := math.Inf(1)
 		eLowMax := math.Inf(-1)
-		for t := range n {
-			st := status[t]
-			if st&svcSMOIUp != 0 {
+		for block, set := range sets {
+			for mask := set.up; mask != 0; mask &= mask - 1 {
+				t := block*64 + bits.TrailingZeros64(mask)
 				if e[t] <= eUpMin {
-					eUpMin = e[t]
-					iUp = t
+					eUpMin, iUp = e[t], t
 				}
 			}
-			if st&svcSMOILow != 0 {
+			for mask := set.low; mask != 0; mask &= mask - 1 {
+				t := block*64 + bits.TrailingZeros64(mask)
 				if e[t] > eLowMax {
 					eLowMax = e[t]
 				}
@@ -570,8 +571,9 @@ func (m *SVC) smo(kc *kernelCache, y []float64, n int) ([]float64, float64, int)
 		Kii := kc.diag[i]
 		jLow := -1
 		objMin := math.Inf(1)
-		for t := range n {
-			if status[t]&svcSMOILow != 0 {
+		for block, set := range sets {
+			for mask := set.low; mask != 0; mask &= mask - 1 {
+				t := block*64 + bits.TrailingZeros64(mask)
 				gradDiff := e[t] - eUpMin
 				if gradDiff > 0 {
 					eta := Kii + kc.diag[t] - 2*Ki[t]
@@ -643,8 +645,8 @@ func (m *SVC) smo(kc *kernelCache, y []float64, n int) ([]float64, float64, int)
 		}
 		alpha[i] = a1new
 		alpha[j] = a2new
-		status[i] = svcSMOStatus(y1, a1new, C)
-		status[j] = svcSMOStatus(y2, a2new, C)
+		sets[i/64].set(i, svcSMOStatus(y1, a1new, C))
+		sets[j/64].set(j, svcSMOStatus(y2, a2new, C))
 	}
 
 	return alpha, m.calcRho(alpha, e, y, n), steps
@@ -654,6 +656,23 @@ const (
 	svcSMOIUp uint8 = 1 << iota
 	svcSMOILow
 )
+
+// A block holds the two working sets for 64 consecutive training samples.
+// Scanning the set bits visits eligible indices in their original order,
+// preserving the solver's last-index tie break.
+type svcSMOBlock struct{ up, low uint64 }
+
+func (b *svcSMOBlock) set(i int, status uint8) {
+	bit := uint64(1) << uint(i%64)
+	b.up &^= bit
+	b.low &^= bit
+	if status&svcSMOIUp != 0 {
+		b.up |= bit
+	}
+	if status&svcSMOILow != 0 {
+		b.low |= bit
+	}
+}
 
 func svcSMOStatus(y, alpha, C float64) uint8 {
 	var status uint8

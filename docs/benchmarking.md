@@ -27,8 +27,8 @@ The [2026-09-09 Go 1.27.1 rebuild evidence](../internal/benchcompare/leadership/
 pins the source, compilers, frozen binaries, raw alternating pairs, and
 confirmation run. It records no compiler speedup: an initial 22% parallel
 MoE slowdown did not reproduce significantly in a longer focused campaign.
-The live module and CI use the exact Go 1.27.1 patch; historical measurements
-retain their original toolchain declarations.
+CI now reads the preferred Go 1.27.4 toolchain from go.mod. The module
+continues to support callers using Go 1.27.1.
 
 ```sh
 make bench                       # all benchmarks, CGO_ENABLED=0
@@ -37,6 +37,39 @@ go test ./backend/ref -bench .   # a single package
 
 Inputs come from `internal/bench` with explicit seeds, so numbers are
 reproducible across runs and machines.
+
+## RBF SVC fit on Apple M2 Pro, 2026-12-02
+
+GoAI and scikit-learn 1.9.0 (NumPy 2.5.1) fitted fresh binary RBF classifiers
+on the same 4,000 × 20 float64 training set with scaled gamma, C=1 and
+tolerance 0.001. GoAI's solver now stores working-set membership in bits and
+visits eligible indices in ascending order. The ARM64 SIMD fit took 79 steps
+and retained the same 42 support vectors as the scalar control.
+
+| Go 1.27.4 build | GOMAXPROCS | Previous GoAI | Updated GoAI | scikit-learn |
+|---|---:|---:|---:|---:|
+| Portable | 1 | 5.469 ms | 4.871 ms | 3.442 ms |
+| Portable | 12 | 4.124 ms | 3.367 ms | 3.436 ms |
+| ARM64 SIMD | 1 | 3.643 ms | 3.037 ms | 3.536 ms |
+| ARM64 SIMD | 12 | 3.140 ms | 2.495 ms | 3.443 ms |
+
+Each cell is the median of six batches of 40 complete fits after one warmup
+batch. The three implementations rotated through the timing order. The Python
+fit uses single-threaded libsvm in every row. At one thread, the SIMD build
+finished 14% sooner than scikit-learn. The portable build took 42% longer.
+The machine ran macOS 27.0.1 with 32 GiB RAM and active background services.
+These numbers apply to this dataset and fit configuration.
+
+To reproduce, build the benchmark on both revisions with the same toolchain
+and SIMD setting, then run the comparison once for each thread count.
+
+```sh
+GOTOOLCHAIN=go1.27.4 CGO_ENABLED=0 GOEXPERIMENT=simd go test -c -o /tmp/classic.test ./classic
+GOMAXPROCS=1 .venv/bin/python testdata/bench_svc_fit.py /tmp/classic.test --baseline /tmp/classic-old.test
+```
+
+Omit `--baseline` for a two-way comparison. Use `GOEXPERIMENT=` for the
+portable build and `GOMAXPROCS=12` for the parallel run.
 
 ## Full comparison matrix — every variant vs the industry (§T606)
 
