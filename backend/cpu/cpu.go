@@ -71,17 +71,31 @@ const parThreshold = 1 << 15 // 32768
 // parThreshold. See the sweep recorded at the use site.
 const parWorkPerWorker = 1 << 15
 
-// poolBarrier is the completion state of one parallelWork call. pending is the
-// countdown the CALLER spin-waits on (§V22: parking in wg.Wait cost a full
-// M-stop/restart — pthread_cond_wait + _signal + scheduler steal churn — on
-// every one of the ~16k barriers a 500-token decode issues); wg is the blocking
-// fallback for barriers that outlive the caller's spin budget (big training
-// ops), where one park is amortized over ms of compute. Workers decrement
-// pending LAST, so a caller that observes pending==0 knows both the body and
-// the wg.Done have fully happened (seq-cst atomics give the happens-before).
+// A caller can help with queued work while pending is nonzero. After each
+// body returns, the worker decrements pending, then signals the WaitGroup.
+// Wait is the last operation before the caller can recycle this barrier.
 type poolBarrier struct {
 	pending atomic.Int32
 	wg      sync.WaitGroup
+}
+
+// Keep at most one idle barrier per logical worker. A bounded cache keeps
+// steady-state barriers across garbage collections. Nested and concurrent
+// calls can always allocate another barrier when the cache is empty.
+var freeBarriers = make(chan *poolBarrier, runtime.GOMAXPROCS(0))
+
+func getBarrier() *poolBarrier {
+	select {
+	case b := <-freeBarriers:
+		return b
+	default:
+		return new(poolBarrier)
+	}
+}
+
+func (b *poolBarrier) done() {
+	b.pending.Add(-1)
+	b.wg.Done()
 }
 
 // poolTask is one chunk handed to the persistent workers (§T511).
@@ -253,8 +267,7 @@ func poolWorker(w int) {
 			t = <-ch
 		}
 		t.body(t.lo, t.hi)
-		t.b.wg.Done()
-		t.b.pending.Add(-1) // last: pending==0 ⇒ body+Done complete
+		t.b.done()
 	}
 }
 
@@ -302,17 +315,20 @@ func parallelWork(n, workPerItem int, body func(lo, hi int)) {
 		return
 	}
 	chunk := (n + workers - 1) / workers
-	var b poolBarrier
+	b := getBarrier()
+	// All chunks after the caller’s first chunk finish against this barrier,
+	// including chunks handled inline when a mailbox is full.
+	others := (n - 1) / chunk
+	b.pending.Store(int32(others))
+	b.wg.Add(others)
 	first := min(chunk, n)
 	w := 0
 	for lo := first; lo < n; lo += chunk {
 		hi := min(lo+chunk, n)
-		b.pending.Add(1)
-		b.wg.Add(1)
 		var sent bool
 		if w < len(poolChs) {
 			select {
-			case poolChs[w] <- poolTask{body: body, lo: lo, hi: hi, b: &b}:
+			case poolChs[w] <- poolTask{body: body, lo: lo, hi: hi, b: b}:
 				sent = true
 				select { // wake the worker if it parked; a hot one ignores this
 				case poolPark[w] <- struct{}{}:
@@ -324,8 +340,7 @@ func parallelWork(n, workPerItem int, body func(lo, hi int)) {
 		}
 		if !sent {
 			body(lo, hi)
-			b.wg.Done()
-			b.pending.Add(-1)
+			b.done()
 		}
 	}
 	body(0, first)
@@ -348,8 +363,7 @@ func parallelWork(n, workPerItem int, body func(lo, hi int)) {
 					select {
 					case t := <-ch:
 						t.body(t.lo, t.hi)
-						t.b.wg.Done()
-						t.b.pending.Add(-1)
+						t.b.done()
 					default:
 					}
 				}
@@ -365,12 +379,15 @@ func parallelWork(n, workPerItem int, body func(lo, hi int)) {
 			select {
 			case t := <-ch:
 				t.body(t.lo, t.hi)
-				t.b.wg.Done()
-				t.b.pending.Add(-1)
+				t.b.done()
 			default:
 			}
 		}
-		b.wg.Wait() // one park, amortized by the chunk length
+	}
+	b.wg.Wait() // every worker has finished its final access to b
+	select {
+	case freeBarriers <- b:
+	default:
 	}
 	poolLastBarrierEnd.Store(time.Now().UnixNano())
 }

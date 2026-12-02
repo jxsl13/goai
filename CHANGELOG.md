@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Accelerated SVC training with packed working sets and four interleaved RBF distance sums. On M2 Pro the one-thread 4,000 × 20 fit fell from 5.475 to 2.675 ms in portable Go and from 3.583 to 2.122 ms with ARM64 SIMD.
+
 ### test -- verify native AVX semantics and freeze dyadic WKV fixtures (T-01M276SRXTEV1, 2026-09-11)
 
 ARM64-only softmax bit checks now have explicit architecture constraints and

@@ -51,6 +51,111 @@ go test ./backend/ref -bench .   # a single package
 Inputs come from `internal/bench` with explicit seeds, so numbers are
 reproducible across runs and machines.
 
+## RBF SVC fit on Apple M2 Pro, 2026-12-02
+
+GoAI and scikit-learn 1.9.1 (NumPy 2.5.5) fitted fresh binary RBF classifiers
+on the same 4,000 × 20 float64 training set with scaled gamma, C=1 and
+tolerance 0.001. GoAI scans packed working sets in sample order and computes
+four independent distances together, visiting each sample’s features in the
+original order. The SIMD fit took 79 steps and retained the same 42 support
+vectors as the scalar control.
+
+| Go 1.27.4 build | GOMAXPROCS | Previous GoAI | Updated GoAI | scikit-learn |
+|---|---:|---:|---:|---:|
+| Portable | 1 | 5.475 ms | 2.675 ms | 3.467 ms |
+| Portable | 12 | 4.107 ms | 2.388 ms | 3.481 ms |
+| ARM64 SIMD | 1 | 3.583 ms | 2.122 ms | 3.496 ms |
+| ARM64 SIMD | 12 | 3.113 ms | 2.103 ms | 3.473 ms |
+
+Each cell is the median of six batches of 40 complete fits after one warmup
+batch. The three implementations rotated through the timing order. The
+previous GoAI binaries used main at `2bc5836f` and the same Go compiler.
+The Python fit uses single-threaded libsvm in every row. At one thread, the
+portable build finished 23% sooner and the SIMD build 39% sooner than
+scikit-learn. The machine ran macOS 27.0.1 with 32 GiB RAM and active
+background services. These numbers apply to this dataset and fit configuration.
+
+To reproduce, build the benchmark on both revisions with the same toolchain
+and SIMD setting, then run the comparison once for each thread count.
+
+```sh
+GOTOOLCHAIN=go1.27.4 CGO_ENABLED=0 GOEXPERIMENT=simd go test -c -o /tmp/classic.test ./classic
+GOMAXPROCS=1 .venv/bin/python testdata/bench_svc_fit.py /tmp/classic.test --baseline /tmp/classic-old.test
+```
+
+Omit `--baseline` for a two-way comparison. Use `GOEXPERIMENT=` for the
+portable build and `GOMAXPROCS=12` for the parallel run.
+
+## TinyLlama Metal prefill on M2 Pro, 2026-12-02
+
+For an initial prompt with f16 KV storage, the Metal decoder now rotates and
+separates Q, K and V in one dispatch for homogeneous fused projections as
+well as mixed projections. The attention kernel consumes contiguous f32 values
+and the decoder stores K and V in its f16 cache.
+
+Seven paired runs on physical M2 Pro alternated two Go 1.27.4 binaries using
+the same TinyLlama-1.1B Q4_K_M weights. Each process warmed each prompt length
+and timed five prefills. The table shows medians of the process medians.
+Hashes over every final prompt logit and the following decode logits matched
+across both builds at every tested length.
+
+| Prompt tokens | Before | After | Latency reduction |
+|---:|---:|---:|---:|
+| 8 | 31.945 ms | 30.988 ms | 3.0% |
+| 64 | 38.167 ms | 36.637 ms | 4.0% |
+| 256 | 124.746 ms | 119.767 ms | 4.0% |
+| 1024 | 497.892 ms | 480.279 ms | 3.5% |
+
+A separate live comparison used llama.cpp v1.1.0 (b12774, `171527522`),
+the same GGUF, Metal, f16 K/V, and synchronized forward passes from empty
+contexts. Six llama-bench measurements bracketed six GoAI measurements per
+shape. Sampling, prompt tokenization and host-logit copies were outside the
+timed boundary. Both engines used synthetic token IDs. These are medians from
+one shared desktop session.
+
+| Tokens per second | GoAI | llama.cpp |
+|---|---:|---:|
+| Decode 64 tokens | 186.2 | 185.9 |
+| Prefill 64 tokens | 1728.4 | 1802.0 |
+| Prefill 256 tokens | 2131.4 | 2137.7 |
+| Prefill 1024 tokens | 2145.3 | 2146.9 |
+
+The 64-token prefill still trails llama.cpp. The other three differences were
+below 0.3% in this run. Reproduce with `llama-bench` on PATH and:
+
+```sh
+GOEXPERIMENT=simd GOAI_TINYLLAMA_GGUF=/path/to/tinyllama.gguf go test -count=1 -v -run '^TestTinyLlamaVsLlamaCpp$' ./llamagpu
+```
+
+## CPU worker barrier reuse on M2 Pro, 2026-12-02
+
+Parallel CPU operations now recycle their completion barrier in a bounded cache.
+A Go 1.27.4 allocation profile of 1,024 Softplus calls previously recorded one
+24-byte barrier per call. Workers finish their final update before the caller
+can recycle the barrier. A preliminary sync.Pool implementation cut allocation
+counts but raised the byte medians on the activation controls. A bounded cache
+retains the barriers across garbage collections.
+
+The table reports seven interleaved before/after process medians after a
+separate warmup pair, 300 ms per cell, CGO disabled, GOEXPERIMENT=simd and
+GOMAXPROCS=12. Each of the five workloads saved one allocation per operation.
+
+| Benchmark | Before | After | Median B/op change |
+|---|---:|---:|---:|
+| SiLU backward F64 256K | 272.7 µs | 272.4 µs | −23 |
+| Multiply F64 256K | 106.2 µs | 104.7 µs | −25 |
+| Sigmoid F64 64K | 104.9 µs | 100.8 µs | −24 |
+| Softplus F64 256K | 282.9 µs | 284.4 µs | −21 |
+| F32 GEMM 512³ | 266.7 µs | 267.7 µs | −957 |
+
+The timings include normal desktop background activity. The byte difference for
+GEMM includes allocation variability elsewhere in that operation. Reproduce
+from either revision with:
+
+```sh
+GOMAXPROCS=12 CGO_ENABLED=0 GOEXPERIMENT=simd go test -run '^$' -bench '^(BenchmarkSiLUBackwardF64_256K_cpu|BenchmarkSoftplusF64_256K_cpu|BenchmarkSigmoidF64_64K_cpu|BenchmarkMulF64_256K_cpu|BenchmarkGEMM_F32_512_gflops)$' -benchmem -benchtime=300ms -count=7 ./backend/cpu
+```
+
 ## Full comparison matrix — every variant vs the industry (§T606)
 
 > **In plain terms:** the tables below put every GoAI backend variant next to
