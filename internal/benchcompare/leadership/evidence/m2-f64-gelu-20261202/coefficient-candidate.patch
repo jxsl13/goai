@@ -2,10 +2,7 @@ diff --git a/backend/cpu/vgelu_f64_arm64.go b/backend/cpu/vgelu_f64_arm64.go
 index 0de375b5..279fc04d 100644
 --- a/backend/cpu/vgelu_f64_arm64.go
 +++ b/backend/cpu/vgelu_f64_arm64.go
-@@ -43,38 +43,69 @@ const (
- )
- 
- var (
+@@ -46,32 +46,63 @@ var (
 -	geluNVZero                                       = archsimd.BroadcastFloat64x2(0)
 -	geluNVHalf                                       = archsimd.BroadcastFloat64x2(0.5)
 -	geluNVOne                                        = archsimd.BroadcastFloat64x2(1)
@@ -101,13 +98,7 @@ index 0de375b5..279fc04d 100644
 +		geluNVB(geluNeonQ6),
 +		geluNVB(geluNeonQ7),
 +	}
- )
- 
- func geluNVB(v float64) archsimd.Float64x2 { return archsimd.BroadcastFloat64x2(v) }
-@@ -84,17 +115,17 @@ func expF64x2GELU(x archsimd.Float64x2) archsimd.Float64x2 {
- 	kf := x.Mul(geluNVLog2e).Round()
- 	r := kf.MulAdd(geluNVNLn2Hi, x)
- 	r = kf.MulAdd(geluNVNLn2Lo, r)
+@@ -87,11 +118,11 @@ func expF64x2GELU(x archsimd.Float64x2) archsimd.Float64x2 {
 -	p := geluNVE13.MulAdd(r, geluNVE12)
 -	p = p.MulAdd(r, geluNVE11)
 -	p = p.MulAdd(r, geluNVE10)
@@ -130,13 +121,7 @@ index 0de375b5..279fc04d 100644
 +	p = p.MulAdd(r, geluExpCoeffs[9])
 +	p = p.MulAdd(r, geluExpCoeffs[10])
 +	p = p.MulAdd(r, geluExpCoeffs[11])
- 	p = p.MulAdd(r, geluNVOne)
- 	p = p.MulAdd(r, geluNVOne)
- 	scale := kf.ConvertToInt64().Add(geluNVBias).ShiftAllLeft(52).ToBits().BitsToFloat64()
-@@ -104,15 +135,15 @@ func expF64x2GELU(x archsimd.Float64x2) archsimd.Float64x2 {
- func erfF64x2GELU(y archsimd.Float64x2) archsimd.Float64x2 {
- 	ay := y.Abs()
- 	z := y.Mul(y)
+@@ -107,9 +138,9 @@ func erfF64x2GELU(y archsimd.Float64x2) archsimd.Float64x2 {
 -	numT := geluNVT0.MulAdd(z, geluNVT1)
 -	numT = numT.MulAdd(z, geluNVT2)
 -	numT = numT.MulAdd(z, geluNVT3)
@@ -155,13 +140,7 @@ index 0de375b5..279fc04d 100644
 +	denU = denU.MulAdd(z, geluErfDen[2])
 +	denU = denU.MulAdd(z, geluErfDen[3])
 +	denU = denU.MulAdd(z, geluErfDen[4])
- 	erfSmall := y.Mul(numT).Div(denU)
- 	small := ay.Less(geluNVOne)
- 	lanes := small.ToInt64x2()
-@@ -120,22 +151,22 @@ func erfF64x2GELU(y archsimd.Float64x2) archsimd.Float64x2 {
- 		return erfSmall
- 	}
- 	e := expF64x2GELU(geluNVZero.Sub(z))
+@@ -123,16 +154,16 @@ func erfF64x2GELU(y archsimd.Float64x2) archsimd.Float64x2 {
 -	numP := geluNVP0.MulAdd(ay, geluNVP1)
 -	numP = numP.MulAdd(ay, geluNVP2)
 -	numP = numP.MulAdd(ay, geluNVP3)
@@ -194,31 +173,12 @@ index 0de375b5..279fc04d 100644
 +	denQ = denQ.MulAdd(ay, geluErfcDen[5])
 +	denQ = denQ.MulAdd(ay, geluErfcDen[6])
 +	denQ = denQ.MulAdd(ay, geluErfcDen[7])
- 	erfc := e.Mul(numP).Div(denQ)
- 	sign := y.ToBits().And(geluNVSign)
- 	erfMiddle := geluNVOne.Sub(erfc).ToBits().And(geluNVAbs).Or(sign).BitsToFloat64()
-@@ -181,7 +212,8 @@ func geluGradF64GELUPoly(x, g float64) float64 {
- 
- func geluF64Eligible(x []float64) bool {
- 	for _, v := range x {
+@@ -184 +215,2 @@ func geluF64Eligible(x []float64) bool {
 -		if !isFinite(v) || math.Abs(v) > 32 {
 +		// An ordered upper bound also rejects NaN and both infinities.
 +		if !(math.Abs(v) <= 32) {
- 			return false
- 		}
- 	}
-@@ -193,13 +225,12 @@ func geluGradF64Eligible(x, g []float64) bool {
- 	}
- 	for _, v := range g {
- 		a := math.Abs(v)
+@@ -196 +228 @@ func geluGradF64Eligible(x, g []float64) bool {
 -		if !isFinite(v) || a > 8 || (a != 0 && a < 1e-150) {
 +		if !(a <= 8) || (a != 0 && a < 1e-150) {
- 			return false
- 		}
- 	}
- 	return true
- }
+@@ -202 +233,0 @@ func geluGradF64Eligible(x, g []float64) bool {
 -func isFinite(x float64) bool { return !math.IsNaN(x) && !math.IsInf(x, 0) }
- 
- func vgeluF64(dst, src []float64) {
- 	if !geluF64Eligible(src) {

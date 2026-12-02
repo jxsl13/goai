@@ -4,6 +4,7 @@ This candidate groups the vector polynomial coefficients into contiguous tables
 and uses ordered bounds checks for the finite input domain. The full scalar and
 vector formulas, activation shapes, and output allocation policy are unchanged.
 The source diff is in [coefficient-candidate.patch](coefficient-candidate.patch).
+Apply it to the PR’s V2 source with `git apply --unidiff-zero`.
 The focused numerical tests passed on the physical Apple M2 Pro with Go 1.27.4.
 
 The candidate failed the existing allocation gate. For the parallel SiLU
