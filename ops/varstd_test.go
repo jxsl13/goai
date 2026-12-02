@@ -3,11 +3,11 @@ package ops_test
 import (
 	"fmt"
 	"math"
-	"os"
 	"os/exec"
 	"strings"
 	"testing"
 
+	"github.com/jxsl13/goai/internal/testutil"
 	"github.com/jxsl13/goai/ops"
 	"github.com/jxsl13/goai/tensor"
 
@@ -64,10 +64,7 @@ func TestVarAxis(t *testing.T) {
 // §V16 definitional: matches the reference numpy.var / numpy.std (ddof=0) at 1e-10.
 // Skips when the .venv is absent.
 func TestVarStdVsNumpy(t *testing.T) {
-	py := "../.venv/bin/python"
-	if _, err := os.Stat(py); err != nil {
-		t.Skip("no .venv python for numpy cross-check")
-	}
+	py := testutil.VenvPython(t, "..")
 	xd := []float64{1.5, -2, 3.25, 0.5, 4, -1.75, 2.2, 0.1}
 	x := tensor.FromFloat64(tensor.Shape{2, 4}, xd)
 	gotV, _ := ops.Var(x, []int{1}, false)
@@ -129,10 +126,7 @@ func TestVarStdDDofValues(t *testing.T) {
 
 // §V16 definitional: VarDDof matches numpy.var/std with ddof=1 over an axis. Skips without .venv.
 func TestVarStdDDofVsNumpy(t *testing.T) {
-	py := "../.venv/bin/python"
-	if _, err := os.Stat(py); err != nil {
-		t.Skip("no .venv python for numpy cross-check")
-	}
+	py := testutil.VenvPython(t, "..")
 	x := tensor.FromFloat64(tensor.Shape{2, 4}, []float64{1.5, -2, 3.25, 0.5, 4, -1.75, 2.2, 0.1})
 	gotV, _ := ops.VarDDof(x, []int{1}, false, 1)
 	gotS, _ := ops.StdDDof(x, []int{1}, false, 1)

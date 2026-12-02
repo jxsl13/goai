@@ -4,11 +4,11 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
 
+	"github.com/jxsl13/goai/internal/testutil"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -84,10 +84,7 @@ func TestLoadNumpyReference(t *testing.T) {
 // §V16 definitional: a file GoAI writes is read back identically by the reference
 // numpy — byte-faithful in the other direction. Skips when the .venv is absent.
 func TestSaveReadableByNumpy(t *testing.T) {
-	py := "../../.venv/bin/python"
-	if _, err := os.Stat(py); err != nil {
-		t.Skip("no .venv python for numpy cross-check")
-	}
+	py := testutil.VenvPython(t, "../..")
 	in := tensor.FromFloat64(tensor.Shape{2, 3}, []float64{1.5, -2, 3.25, 4, 5.5, -6.75})
 	path := filepath.Join(t.TempDir(), "go.npy")
 	if err := SaveFile(path, in); err != nil {
@@ -182,10 +179,7 @@ func TestRoundTripF16(t *testing.T) {
 
 // §V15 / §V16 definitional: byte-faithful numpy.float16 interop both ways. Skips without .venv.
 func TestF16NumpyInterop(t *testing.T) {
-	py := "../../.venv/bin/python"
-	if _, err := os.Stat(py); err != nil {
-		t.Skip("no .venv python for numpy cross-check")
-	}
+	py := testutil.VenvPython(t, "../..")
 	dir := t.TempDir()
 	// GoAI → numpy: exactly-representable half values must read back as float16 with the same values.
 	vals := []float64{1, -2, 0.5, 0.25, 3.5, -0.125}
