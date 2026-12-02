@@ -2,7 +2,10 @@
 
 package cpu
 
-import "sync"
+import (
+	"runtime"
+	"sync"
+)
 
 // gemmF64Tile4x8Neon accumulates one 4x8 tile into C. The reduction over k is
 // ascending and uses one fused FMLA chain per output, matching arm64's scalar
@@ -34,7 +37,7 @@ func gemmF64Full(A, B, C []float64, m, k, n int) bool {
 	if m < 4 || k == 0 || n < 8 {
 		return false
 	}
-	if m < 8 && k <= 64 && n >= 256 {
+	if m < 8 && k >= 8 && k <= 64 && n >= 256 && runtime.GOMAXPROCS(0) > 1 {
 		// With one four-row tile there is no second tile to reuse a packed
 		// B panel. Read it directly and share the output columns.
 		panels := n / 8
