@@ -128,11 +128,12 @@ on M2 Pro, sweeping one through twelve threads gave best measured times of
 | Multi-request serving throughput, matched f32-acc | 64 concurrent ctx128, RTX 3060 | 4,571 (f32-acc) | vLLM 5,096 (f32-acc, measured, this HW) | vLLM 1.11× at matched precision; GoAI's f16-acc path is a precision trade, not like-for-like (§1) |
 | CPU GEMM f32 1024³ | M2 Pro, `GOEXPERIMENT=simd` | ≈2,590 GFLOP/s | torch-cpu ≈2,584 | **parity** (pure-Go path ≈2,100) |
 | CPU GEMM f32, >L2 shapes | 512×2048×4096, M2 Pro | 1,695 GFLOP/s (raw AMX) | Accelerate 1,294 | **GoAI +31%, in pure Go** |
-| Classical ML fit | 6 methods vs scikit-learn 1.9.0 | see §5 | scikit-learn | **wins the heavy ensembles** (GBM 9.2×, RF 3.4×, past sklearn's own parallel fit); C cores win tree/SVC |
+| Classical ML fit | 6 methods on the §5 dataset | see §5 and the RBF update above | scikit-learn | GoAI leads the measured M2 RBF fit and the historical ensemble fits. The older §5 table identifies its own versions. |
 | CPU tokenizer encode | GPT-2 BPE 1 MB, M2 Pro | ≈28.2 MB/s (6.7M tok/s) | tiktoken Rust 18.8 | **GoAI 1.50×** (237,208-token parity) |
 | GPU matmul (Apple) | f32 1024³, M2 Pro | 1,376 GFLOP/s (Metal) | torch-mps 4,171 | 3.0× behind (MPS-kernel ceiling) |
 | Apple-GPU LLM decode | 17.7 M-param toy, M2 Pro | 236 tok/s | llama.cpp Metal 723 | ≈3.1× behind at toy size (see caveat) |
-| Apple-GPU LLM decode (production, forward-only) | TinyLlama-1.1B Q4_K_M, M2 Pro | 178.5 tok/s (f16 KV) | llama.cpp b10450 193.3 (f16 KV, FA auto) | llama.cpp 1.083× (§2) |
+| Apple-GPU LLM decode, f16 KV | TinyLlama-1.1B Q4_K_M, 512-token prefix, M2 Pro | 191.0 tok/s | llama.cpp b12774 184.5 tok/s | GoAI 1.03× in the three-campaign context sweep |
+| Apple-GPU short prefill, f16 KV | Same model and machine, 16-token prompt | 507.1 tok/s | llama.cpp b12774 998.4 tok/s | llama.cpp 1.97× |
 | AdamW training step | GPT dim512/6L seq256, M2 Pro | **Metal 16,485 tok/s** | torch-mps 9,889 | **GoAI 1.67×** via resident objective + optimizer state (§6) |
 | Vision fwd/train (toy) | ViT+CNN 32²/batch-8, M2 Pro | see §7 | torch-mps | 1.4–9.4× behind; ViT attention dispatch gaps closed |
 
@@ -310,6 +311,13 @@ overclaimed (a stale-baseline ≈2×, then an unmatched-precision 1.08× "win");
 both are corrected here.
 
 ## 2. LLM inference on Apple silicon — vs llama.cpp Metal
+
+The [December M2 Pro context sweep](internal/benchcompare/leadership/evidence/m2-tinyllama-metal-20261202/README.md)
+compares GoAI with llama.cpp v1.1.0 on matching GGUF weights and f16 K/V.
+GoAI led the four nonempty decode depths in all three campaigns. llama.cpp
+led the short-prefill cases. The earlier campaigns below retain their
+original builds and configurations.
+
 
 *M2 Pro. Identical 17.7 M-parameter F32 GGUF exported by
 `internal/benchcompare/exportgguf`, llama.cpp `llama-bench`, 2026-07-14,
