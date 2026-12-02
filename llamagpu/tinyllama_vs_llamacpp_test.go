@@ -19,7 +19,8 @@ import (
 )
 
 // TestTinyLlamaVsLlamaCpp measures synchronized Metal forward passes with
-// identical quantized weights, f16 KV caches and empty initial contexts.
+// identical quantized weights and f16 KV caches. Decode starts at the named
+// prefix depth. The prefix is prepared before timing.
 // Both engines compute logits. Sampling and host logits copies are excluded.
 func TestTinyLlamaVsLlamaCpp(t *testing.T) {
 	if testing.Short() || !metal.Available() {
@@ -54,9 +55,13 @@ func TestTinyLlamaVsLlamaCpp(t *testing.T) {
 
 	const repeats = 3
 	for _, workload := range []struct {
-		prompt int
-		gen    int
-	}{{0, 64}, {64, 0}, {256, 0}, {1024, 0}} {
+		prompt, gen, depth int
+	}{
+		{gen: 64}, {gen: 64, depth: 128}, {gen: 64, depth: 512},
+		{gen: 64, depth: 1024}, {gen: 64, depth: 1536},
+		{prompt: 16}, {prompt: 32}, {prompt: 64}, {prompt: 128},
+		{prompt: 256}, {prompt: 512}, {prompt: 1024}, {prompt: 2048},
+	} {
 		tokens := make([]int, workload.prompt)
 		for i := range tokens {
 			tokens[i] = 1 + i%2000
@@ -65,8 +70,23 @@ func TestTinyLlamaVsLlamaCpp(t *testing.T) {
 		name := fmt.Sprintf("pp%d", n)
 		if workload.gen > 0 {
 			name = fmt.Sprintf("tg%d", n)
+			if workload.depth > 0 {
+				name += fmt.Sprintf("_ctx%d", workload.depth)
+			}
 		}
 		t.Run(name, func(t *testing.T) {
+			if workload.depth+n > dec.Ctx() {
+				t.Skipf("requires %d context slots, model has %d", workload.depth+n, dec.Ctx())
+			}
+			if workload.depth > 0 {
+				prefix := make([]int, workload.depth)
+				for i := range prefix {
+					prefix[i] = 1 + i%2000
+				}
+				if err := dec.stepNInto(prefix, 0, true, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
 			goForward := func() {
 				t.Helper()
 				if len(tokens) > 0 {
@@ -76,20 +96,20 @@ func TestTinyLlamaVsLlamaCpp(t *testing.T) {
 					return
 				}
 				for i := range n {
-					if err := dec.stepInto(1+i, i); err != nil {
+					if err := dec.stepInto(1+i, workload.depth+i); err != nil {
 						t.Fatal(err)
 					}
 				}
 			}
 			goForward() // warm scratch, weight caches and pipelines before timing
-			cpp := llamaBenchSamples(t, bin, path, workload.prompt, workload.gen, repeats)
+			cpp := llamaBenchSamples(t, bin, path, workload.prompt, workload.gen, workload.depth, repeats)
 			var goRates []float64
 			for range 2 * repeats {
 				start := time.Now()
 				goForward()
 				goRates = append(goRates, float64(n)/time.Since(start).Seconds())
 			}
-			cpp = append(cpp, llamaBenchSamples(t, bin, path, workload.prompt, workload.gen, repeats)...)
+			cpp = append(cpp, llamaBenchSamples(t, bin, path, workload.prompt, workload.gen, workload.depth, repeats)...)
 			median := func(samples []float64) float64 {
 				s := slices.Clone(samples)
 				slices.Sort(s)
@@ -101,10 +121,10 @@ func TestTinyLlamaVsLlamaCpp(t *testing.T) {
 	}
 }
 
-func llamaBenchSamples(t *testing.T, bin, model string, prompt, gen, repeats int) []float64 {
+func llamaBenchSamples(t *testing.T, bin, model string, prompt, gen, depth, repeats int) []float64 {
 	t.Helper()
 	cmd := exec.CommandContext(t.Context(), bin, "-m", model, "-ngl", "99",
-		"-p", strconv.Itoa(prompt), "-n", strconv.Itoa(gen), "-r", strconv.Itoa(repeats),
+		"-d", strconv.Itoa(depth), "-p", strconv.Itoa(prompt), "-n", strconv.Itoa(gen), "-r", strconv.Itoa(repeats),
 		"-ctk", "f16", "-ctv", "f16", "-fa", "auto", "-o", "json")
 	out, err := cmd.Output()
 	if err != nil {
@@ -115,6 +135,7 @@ func llamaBenchSamples(t *testing.T, bin, model string, prompt, gen, repeats int
 		t.Fatal(err)
 	}
 	var rows []struct {
+		Depth   int     `json:"n_depth"`
 		Commit  string  `json:"build_commit"`
 		GPU     string  `json:"gpu_info"`
 		TypeK   string  `json:"type_k"`
@@ -130,7 +151,7 @@ func llamaBenchSamples(t *testing.T, bin, model string, prompt, gen, repeats int
 		t.Fatalf("llama-bench produced %d rows, want 1", len(rows))
 	}
 	row := rows[0]
-	if row.Prompt != prompt || row.Gen != gen || row.TypeK != "f16" || row.TypeV != "f16" ||
+	if row.Depth != depth || row.Prompt != prompt || row.Gen != gen || row.TypeK != "f16" || row.TypeV != "f16" ||
 		row.Commit == "" || row.GPU == "" || len(row.Samples) != repeats {
 		t.Fatalf("unexpected llama-bench configuration: %+v", row)
 	}
