@@ -121,7 +121,7 @@ one shared desktop session.
 | Prefill 1024 tokens | 2145.3 | 2146.9 |
 
 The 64-token prefill still trails llama.cpp. The other three differences were
-below 0.3% in this run. Reproduce with `llama-bench` on PATH and:
+below 0.3% in this run. Put `llama-bench` on PATH and run the live comparison.
 
 ```sh
 GOEXPERIMENT=simd GOAI_TINYLLAMA_GGUF=/path/to/tinyllama.gguf go test -count=1 -v -run '^TestTinyLlamaVsLlamaCpp$' ./llamagpu
@@ -150,7 +150,7 @@ GOMAXPROCS=12. Each of the five workloads saved one allocation per operation.
 
 The timings include normal desktop background activity. The byte difference for
 GEMM includes allocation variability elsewhere in that operation. Reproduce
-from either revision with:
+from either revision using the command below.
 
 ```sh
 GOMAXPROCS=12 CGO_ENABLED=0 GOEXPERIMENT=simd go test -run '^$' -bench '^(BenchmarkSiLUBackwardF64_256K_cpu|BenchmarkSoftplusF64_256K_cpu|BenchmarkSigmoidF64_64K_cpu|BenchmarkMulF64_256K_cpu|BenchmarkGEMM_F32_512_gflops)$' -benchmem -benchtime=300ms -count=7 ./backend/cpu
@@ -185,12 +185,44 @@ thread count. Each median covers six order-balanced batches of ten generations.
 | 12 | 3.427 ms | 4.415 ms | 11.381 ms | 12.466 ms |
 
 At each implementation’s best tested thread count, PyTorch led for the
-4,096-token vocabulary and GoAI led for 32,768. Reproduce the comparison
-once per thread count:
+4,096-token vocabulary and GoAI led for 32,768. Run the comparison once per thread count.
 
 ```sh
 CGO_ENABLED=0 GOEXPERIMENT=simd go test -c -o /tmp/nlp.test ./nlp
 GOMAXPROCS=8 .venv/bin/python testdata/bench_diffusion_torch.py /tmp/nlp.test
+```
+
+## Short, wide float64 matrix multiplication on ARM64
+
+For four to seven input rows, GoAI can use one four-row NEON tile and handle
+the remaining rows within the same column ranges. With 8–64 reduction terms,
+at least 256 output columns and more than one Go worker, each worker reads its
+columns of B directly. This avoids packing B for a second row tile that the
+shape does not have. The tile and remaining rows accumulate in ascending
+reduction order.
+
+Public `backend.Execute` medians in microseconds on Go 1.27.4:
+
+| M × K × N | M2 Pro, 8 workers before → after | Linux Neoverse-N2, 4 workers before → after |
+|---|---:|---:|
+| 4 × 64 × 1024 | 22.2 → 17.4 | 45.2 → 35.5 |
+| 4 × 32 × 32769 | 363.9 → 134.9 | 693.6 → 307.7 |
+| 6 × 64 × 4096 | 398.3 → 92.6 | 336.9 → 173.0 |
+| 7 × 32 × 32769 | 1019.2 → 369.5 | 1650.5 → 578.4 |
+
+Six alternated process pairs followed one warmup pair. The six target shapes
+improved on both machines. The one-thread timings retained the original
+dispatch and were within 2% on M2 Pro. The Linux four-thread control with one
+reduction term measured 3.5% slower in this sweep and was outside the new
+dispatch. The [native Linux comparison](https://github.com/jxsl13/goai/actions/runs/46987984910)
+includes the environment, exactness tests and every measurement.
+
+On the M2 Pro the eight-worker 32,768-vocabulary diffusion generation benchmark
+went from 10.175 to 9.850 ms in a separate six-pair comparison. Benchmark the
+matrix operation directly with this command.
+
+```sh
+GOMAXPROCS=8 CGO_ENABLED=0 GOEXPERIMENT=simd go test -run '^$' -bench '^BenchmarkShortWideF64MatMul$' -benchmem -count=6 ./backend/cpu
 ```
 
 ## Full comparison matrix — every variant vs the industry (§T606)
