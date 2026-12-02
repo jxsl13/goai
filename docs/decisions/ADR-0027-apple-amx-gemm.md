@@ -63,7 +63,7 @@ preemption cannot land in asm, so the per-thread AMX state never splits across O
 Driver: single pool pass (pack items → in-pass spin barrier → tiles; +14–16% on ≤512³), dynamic
 supertile pulls, g×g L2 groups (g ∈ {8,4,2}, +35–55% on >L2 shapes) and FULL-HEIGHT column strips
 when `n ≫ m` and apack fits L2 (bpack then streams exactly once: 512×2048×4096 +11% more).
-Runtime gate: `machdep.cpu.brand_string` ∈ M1/M2/M3 (no AMX sysctl exists; M4 moved to SME),
+Original runtime gate (revised below): `machdep.cpu.brand_string` ∈ M1/M2/M3 (no AMX sysctl exists; M4 moved to SME),
 darwin-only build tag (only XNU context-switches AMX state).
 
 Head-to-head (§V22, paired same-session A/B runs, GFLOP/s medians; torch-cpu bar = 2584):

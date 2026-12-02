@@ -69,7 +69,7 @@ func checkTolerance(t *testing.T, got []float32, ref []float64, k int) {
 // and k=1 (the do-while edge).
 func TestGemmAMXMatchesReference(t *testing.T) {
 	if gemmF32AMX == nil {
-		t.Skip("no AMX on this host (needs Apple M1/M2/M3)")
+		t.Skip("raw quad-load AMX unavailable on this host")
 	}
 	shapes := []struct{ m, k, n int }{
 		{32, 1, 32}, {32, 2, 32}, {32, 3, 32}, {32, 64, 32},
