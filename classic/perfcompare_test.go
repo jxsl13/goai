@@ -20,28 +20,12 @@ func TestPerfCompareVsSklearn(t *testing.T) {
 		t.Skip("set PERF_CSV_DIR to run the sklearn perf comparison")
 	}
 	const n, d, classes = 4000, 20, 3
-	rng := rand.New(rand.NewPCG(42, 42))
-	X := make([][]float64, n)
-	y := make([]int, n)
-	yf := make([]float64, n)
-	yb := make([]float64, n)
-	ybi := make([]int, n)
-	centers := make([][]float64, classes)
-	for c := range centers {
-		centers[c] = make([]float64, d)
-		for j := range centers[c] {
-			centers[c][j] = rng.NormFloat64() * 3
-		}
-	}
-	for i := range X {
-		c := rng.IntN(classes)
-		y[i], yf[i] = c, float64(c)
+	X, y := classificationBenchData(n, d, classes)
+	yf, yb, ybi := make([]float64, n), make([]float64, n), make([]int, n)
+	for i, c := range y {
+		yf[i] = float64(c)
 		if c != 0 {
 			yb[i], ybi[i] = 1, 1
-		}
-		X[i] = make([]float64, d)
-		for j := range X[i] {
-			X[i][j] = centers[c][j] + rng.NormFloat64()
 		}
 	}
 	perfWriteCSV(t, dir+"/perf_X.csv", X, nil)
@@ -60,6 +44,30 @@ func TestPerfCompareVsSklearn(t *testing.T) {
 	timeit("SVC_rbf", func() error { return NewSVC(WithSVMKernel(SVMKernelRBF)).Fit(X, yb) })
 	timeit("GaussianNB", func() error { return NewGaussianNB().Fit(X, y) })
 	timeit("KNN_fit", func() error { return NewKNNClassifier(WithKNNK(5)).Fit(X, y) })
+}
+
+// classificationBenchData supplies the same rows to Go benchmarks and the
+// CSV export used by the scikit-learn comparison.
+func classificationBenchData(n, d, classes int) ([][]float64, []int) {
+	rng := rand.New(rand.NewPCG(42, 42))
+	X := make([][]float64, n)
+	y := make([]int, n)
+	centers := make([][]float64, classes)
+	for c := range centers {
+		centers[c] = make([]float64, d)
+		for j := range centers[c] {
+			centers[c][j] = rng.NormFloat64() * 3
+		}
+	}
+	for i := range X {
+		c := rng.IntN(classes)
+		y[i] = c
+		X[i] = make([]float64, d)
+		for j := range X[i] {
+			X[i][j] = centers[c][j] + rng.NormFloat64()
+		}
+	}
+	return X, y
 }
 
 func perfWriteCSV(t *testing.T, path string, X [][]float64, y []int) {

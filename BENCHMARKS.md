@@ -108,6 +108,11 @@ figure on file to pair).
 
 ---
 
+On 2026-12-02, the [updated RBF SVC benchmark](docs/benchmarking.md#rbf-svc-fit-on-apple-m2-pro-2026-12-02)
+measured a one-thread 4,000 × 20 fit at 2.675 ms for portable GoAI, 2.122 ms
+for GoAI SIMD and 3.467–3.496 ms for scikit-learn 1.9.1 on M2 Pro.
+The historical classical-ML table below predates the working-set change.
+
 ## Scoreboard at a glance
 
 | Category | Benchmark | GoAI | Best incumbent | Verdict |

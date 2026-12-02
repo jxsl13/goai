@@ -51,6 +51,41 @@ go test ./backend/ref -bench .   # a single package
 Inputs come from `internal/bench` with explicit seeds, so numbers are
 reproducible across runs and machines.
 
+## RBF SVC fit on Apple M2 Pro, 2026-12-02
+
+GoAI and scikit-learn 1.9.1 (NumPy 2.5.5) fitted fresh binary RBF classifiers
+on the same 4,000 × 20 float64 training set with scaled gamma, C=1 and
+tolerance 0.001. GoAI scans packed working sets in sample order and computes
+four independent distances together, visiting each sample’s features in the
+original order. The SIMD fit took 79 steps and retained the same 42 support
+vectors as the scalar control.
+
+| Go 1.27.4 build | GOMAXPROCS | Previous GoAI | Updated GoAI | scikit-learn |
+|---|---:|---:|---:|---:|
+| Portable | 1 | 5.475 ms | 2.675 ms | 3.467 ms |
+| Portable | 12 | 4.107 ms | 2.388 ms | 3.481 ms |
+| ARM64 SIMD | 1 | 3.583 ms | 2.122 ms | 3.496 ms |
+| ARM64 SIMD | 12 | 3.113 ms | 2.103 ms | 3.473 ms |
+
+Each cell is the median of six batches of 40 complete fits after one warmup
+batch. The three implementations rotated through the timing order. The
+previous GoAI binaries used main at `2bc5836f` and the same Go compiler.
+The Python fit uses single-threaded libsvm in every row. At one thread, the
+portable build finished 23% sooner and the SIMD build 39% sooner than
+scikit-learn. The machine ran macOS 27.0.1 with 32 GiB RAM and active
+background services. These numbers apply to this dataset and fit configuration.
+
+To reproduce, build the benchmark on both revisions with the same toolchain
+and SIMD setting, then run the comparison once for each thread count.
+
+```sh
+GOTOOLCHAIN=go1.27.4 CGO_ENABLED=0 GOEXPERIMENT=simd go test -c -o /tmp/classic.test ./classic
+GOMAXPROCS=1 .venv/bin/python testdata/bench_svc_fit.py /tmp/classic.test --baseline /tmp/classic-old.test
+```
+
+Omit `--baseline` for a two-way comparison. Use `GOEXPERIMENT=` for the
+portable build and `GOMAXPROCS=12` for the parallel run.
+
 ## Full comparison matrix — every variant vs the industry (§T606)
 
 > **In plain terms:** the tables below put every GoAI backend variant next to

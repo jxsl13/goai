@@ -3,6 +3,7 @@ package classic
 import (
 	"fmt"
 	"math"
+	"math/bits"
 	"runtime"
 	"sync/atomic"
 )
@@ -343,6 +344,37 @@ func newKernelCache(m *SVC, x [][]float64, n int) *kernelCache {
 	return kc
 }
 
+// rbfColumnBand interleaves four independent distance sums. Each sum visits
+// the features in order, preserving the scalar working-set trajectory.
+func rbfColumnBand(dst, x []float64, rows [][]float64, gamma float64) {
+	rows = rows[:len(dst)]
+	i := 0
+	for ; i+4 <= len(rows); i += 4 {
+		a, b := rows[i][:len(x)], rows[i+1][:len(x)]
+		c, d := rows[i+2][:len(x)], rows[i+3][:len(x)]
+		var sa, sb, sc, sd float64
+		for j, v := range x {
+			da, db := v-a[j], v-b[j]
+			dc, dd := v-c[j], v-d[j]
+			sa += da * da
+			sb += db * db
+			sc += dc * dc
+			sd += dd * dd
+		}
+		dst[i], dst[i+1], dst[i+2], dst[i+3] = sa, sb, sc, sd
+	}
+	for ; i < len(rows); i++ {
+		row := rows[i][:len(x)]
+		var sum float64
+		for j, v := range x {
+			d := v - row[j]
+			sum += d * d
+		}
+		dst[i] = sum
+	}
+	rbfExp(dst, -gamma)
+}
+
 // column returns K(:,i): K(xᵢ,xₜ) for every t, computing and caching on a miss.
 func (kc *kernelCache) column(i int) []float64 {
 	if col, ok := kc.cols[i]; ok {
@@ -462,7 +494,7 @@ func (kc *kernelCache) column(i int) []float64 {
 	// This standalone gain narrows but does not close the incumbent gap: the candidate's best fresh
 	// process was 4.71 ms versus scikit-learn 1.9.0 at 3.6215 ms on identical data (1.30x behind).
 	// Batched/decomposition SMO therefore remains the next frontier for overall leadership.
-	if kc.m.cfg.kernel == SVMKernelRBF && rbfColumnSIMD && !kc.m.forceScalarRBF {
+	if kc.m.cfg.kernel == SVMKernelRBF && !kc.m.forceScalarRBF {
 		parallelBands(kc.n, len(xi), func(lo, hi int) {
 			rbfColumnBand(col[lo:hi], xi, kc.x[lo:hi], kc.m.gammaVal)
 		})
@@ -503,10 +535,10 @@ func (m *SVC) smo(kc *kernelCache, y []float64, n int) ([]float64, float64, int)
 	alpha := state[:n:n]
 	// e_i = u(x_i) − y_i; with α = 0, u ≡ 0 ⇒ e_i = −y_i.
 	e := state[n:]
-	status := make([]uint8, n)
+	sets := make([]svcSMOBlock, (n+63)/64)
 	for i := range n {
 		e[i] = -y[i]
-		status[i] = svcSMOStatus(y[i], alpha[i], C)
+		sets[i/64].set(i, svcSMOStatus(y[i], alpha[i], C))
 	}
 	const tau = 1e-12
 
@@ -541,15 +573,15 @@ func (m *SVC) smo(kc *kernelCache, y []float64, n int) ([]float64, float64, int)
 		iUp := -1
 		eUpMin := math.Inf(1)
 		eLowMax := math.Inf(-1)
-		for t := range n {
-			st := status[t]
-			if st&svcSMOIUp != 0 {
+		for block, set := range sets {
+			for mask := set.up; mask != 0; mask &= mask - 1 {
+				t := block*64 + bits.TrailingZeros64(mask)
 				if e[t] <= eUpMin {
-					eUpMin = e[t]
-					iUp = t
+					eUpMin, iUp = e[t], t
 				}
 			}
-			if st&svcSMOILow != 0 {
+			for mask := set.low; mask != 0; mask &= mask - 1 {
+				t := block*64 + bits.TrailingZeros64(mask)
 				if e[t] > eLowMax {
 					eLowMax = e[t]
 				}
@@ -570,8 +602,9 @@ func (m *SVC) smo(kc *kernelCache, y []float64, n int) ([]float64, float64, int)
 		Kii := kc.diag[i]
 		jLow := -1
 		objMin := math.Inf(1)
-		for t := range n {
-			if status[t]&svcSMOILow != 0 {
+		for block, set := range sets {
+			for mask := set.low; mask != 0; mask &= mask - 1 {
+				t := block*64 + bits.TrailingZeros64(mask)
 				gradDiff := e[t] - eUpMin
 				if gradDiff > 0 {
 					eta := Kii + kc.diag[t] - 2*Ki[t]
@@ -643,8 +676,8 @@ func (m *SVC) smo(kc *kernelCache, y []float64, n int) ([]float64, float64, int)
 		}
 		alpha[i] = a1new
 		alpha[j] = a2new
-		status[i] = svcSMOStatus(y1, a1new, C)
-		status[j] = svcSMOStatus(y2, a2new, C)
+		sets[i/64].set(i, svcSMOStatus(y1, a1new, C))
+		sets[j/64].set(j, svcSMOStatus(y2, a2new, C))
 	}
 
 	return alpha, m.calcRho(alpha, e, y, n), steps
@@ -654,6 +687,23 @@ const (
 	svcSMOIUp uint8 = 1 << iota
 	svcSMOILow
 )
+
+// A block holds the two working sets for 64 consecutive training samples.
+// Scanning the set bits visits eligible indices in their original order,
+// preserving the solver's last-index tie break.
+type svcSMOBlock struct{ up, low uint64 }
+
+func (b *svcSMOBlock) set(i int, status uint8) {
+	bit := uint64(1) << uint(i%64)
+	b.up &^= bit
+	b.low &^= bit
+	if status&svcSMOIUp != 0 {
+		b.up |= bit
+	}
+	if status&svcSMOILow != 0 {
+		b.low |= bit
+	}
+}
 
 func svcSMOStatus(y, alpha, C float64) uint8 {
 	var status uint8
