@@ -210,10 +210,10 @@ func DoLaDecode(model *GPT, prompt []int, maxNew int, layers []int, alpha float6
 //
 //perfscan:ignore PS3033 softmaxProb exp loop in analysis-scale DoLa; not hot decode
 func softmaxProb(logits []float64) []float64 {
-	ls := logSoftmax(logits)
-	p := make([]float64, len(ls))
-	for i, v := range ls {
-		p[i] = math.Exp(v)
+	lse := logSumExp(logits)
+	p := make([]float64, len(logits))
+	for i, v := range logits {
+		p[i] = math.Exp(v - lse)
 	}
 	return p
 }

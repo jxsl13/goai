@@ -19,22 +19,32 @@ import (
 //
 //perfscan:ignore PS3033 logSoftmax vocab scan « two-model forward; memory-bound
 func logSoftmax(logits []float64) []float64 {
+	lse := logSumExp(logits)
+	out := make([]float64, len(logits))
+	for i, v := range logits {
+		out[i] = v - lse
+	}
+	return out
+}
+
+// logSumExp computes the stable log normalizer shared by full and
+// single-token log-probabilities.
+func logSumExp(logits []float64) float64 {
 	m := math.Inf(-1)
 	for _, v := range logits {
 		if v > m {
 			m = v
 		}
 	}
+	return logSumExpFromMax(logits, m)
+}
+
+func logSumExpFromMax(logits []float64, m float64) float64 {
 	var sum float64
 	for _, v := range logits {
 		sum += math.Exp(v - m)
 	}
-	lse := m + math.Log(sum)
-	out := make([]float64, len(logits))
-	for i, v := range logits {
-		out[i] = v - lse
-	}
-	return out
+	return m + math.Log(sum)
 }
 
 // ContrastiveLogits combines expert and amateur next-token logits into contrastive
