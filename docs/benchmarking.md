@@ -40,8 +40,8 @@ The [2026-09-09 Go 1.27.1 rebuild evidence](../internal/benchcompare/leadership/
 pins the source, compilers, frozen binaries, raw alternating pairs, and
 confirmation run. It records no compiler speedup: an initial 22% parallel
 MoE slowdown did not reproduce significantly in a longer focused campaign.
-The live module and CI use the exact Go 1.27.1 patch; historical measurements
-retain their original toolchain declarations.
+CI now reads the preferred Go 1.27.4 toolchain from go.mod. The module
+continues to support callers using Go 1.27.1.
 
 ```sh
 make bench                       # all benchmarks, CGO_ENABLED=0
