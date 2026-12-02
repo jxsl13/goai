@@ -85,6 +85,37 @@ func TestGemmIntoMatchesAllocatingExactly(t *testing.T) {
 	}
 }
 
+func TestGemmIntoPreservesOutputViewSuffix(t *testing.T) {
+	cpu, _ := backend.Get(backend.CPU)
+	ctx := backend.NewContext().WithBackend(cpu)
+	for _, shape := range [][3]int{{2, 3, 5}, {64, 128, 128}} {
+		m, k, n := shape[0], shape[1], shape[2]
+		a := bench.RandF64(tensor.Shape{m, k}, 1)
+		b := bench.RandF64(tensor.Shape{k, n}, 2)
+		backing := tensor.New(tensor.F64, tensor.Shape{m + 1, n})
+		for i := range backing.Storage().F64() {
+			backing.Storage().F64()[i] = 17
+		}
+		view, err := backing.Slice(0, 0, m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := run(t, cpu, backend.OpMatMul, a, b).Storage().F64()
+		if err := backend.ExecuteInto(ctx, backend.OpMatMul, []*tensor.Tensor{a, b}, []*tensor.Tensor{view}, nil); err != nil {
+			t.Fatal(err)
+		}
+		for i, v := range backing.Storage().F64() {
+			expected := 17.0
+			if i < m*n {
+				expected = want[i]
+			}
+			if v != expected {
+				t.Fatalf("shape %v: at %d got %g, want %g", shape, i, v, expected)
+			}
+		}
+	}
+}
+
 func TestGemmIntoRejectsAliasedOutput(t *testing.T) {
 	cpu, _ := backend.Get(backend.CPU)
 	ctx := backend.NewContext().WithBackend(cpu)

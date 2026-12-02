@@ -187,7 +187,7 @@ func matmulInto(a, b, out *tensor.Tensor, m, k, n int, reuseOutput bool) error {
 	case tensor.F64:
 		A, B, C := ac.Storage().F64(), bc.Storage().F64(), out.Storage().F64()
 		if reuseOutput {
-			clear(C)
+			clear(C[:m*n])
 		}
 		if m == 1 {
 			// Single-row (GEMV, the decode shape): the row-band split above
