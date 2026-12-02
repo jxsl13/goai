@@ -3799,16 +3799,16 @@ func (d *Decoder) stepNInto(tokens []int, pos int, lastOnly bool, out []float32)
 				d.recordQKNorm(r, b, k, stride), // per-head QK-norm (Qwen3); no-op otherwise
 			)
 			split := false
-			if sr, ok := r.(ropePairSplitRecorder); ok && mixedQKV && !d.noRope && d.rotaryDim == d.dk {
-				// The mixed group wins at the projection but lost its full-model gate when the
-				// canonical fused layout was unpacked by three standalone Copy2D dispatches. Rotate
-				// q/k and scatter q/k/v together; cache conversion then reads contiguous k/v.
+			// Initial f16-KV prefill also needs contiguous f32 K/V for attention.
+			// Rotate and split the projected rows once, then convert K/V into the cache.
+			needsContiguousKV := d.f16KV && pos == 0
+			if sr, ok := r.(ropePairSplitRecorder); ok && (mixedQKV || needsContiguousKV) && !d.noRope && d.rotaryDim == d.dk {
 				e = firstErr(e, sr.RoPEPairSplit(
 					d.qkv.b, d.dinv.b, d.q.b, d.k.b, d.v_.b,
 					k, stride, H, 0, KVH, D, dk, d.half, D+kvDim, kvDim, pos, d.posDiv,
 				))
 				split = true
-				if d.f16KV && pos == 0 {
+				if needsContiguousKV {
 					attnK, attnV, attnF16 = d.k.b, d.v_.b, false
 				}
 				e = firstErr(e, d.recordKVPairBlit(
@@ -3823,7 +3823,7 @@ func (d *Decoder) stepNInto(tokens []int, pos int, lastOnly bool, out []float32)
 				)
 				// At initial prefill, retain contiguous f32 K/V scratch for the established FlashMM
 				// attention path while independently converting the same rows into the f16 decode cache.
-				if d.f16KV && pos == 0 {
+				if needsContiguousKV {
 					e = firstErr(e,
 						r.Copy2D(d.qkv.b, D, stride, d.k.b, 0, kvDim, k, kvDim),
 						r.Copy2D(d.qkv.b, D+kvDim, stride, d.v_.b, 0, kvDim, k, kvDim),
