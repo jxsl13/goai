@@ -63,7 +63,7 @@ preemption cannot land in asm, so the per-thread AMX state never splits across O
 Driver: single pool pass (pack items → in-pass spin barrier → tiles; +14–16% on ≤512³), dynamic
 supertile pulls, g×g L2 groups (g ∈ {8,4,2}, +35–55% on >L2 shapes) and FULL-HEIGHT column strips
 when `n ≫ m` and apack fits L2 (bpack then streams exactly once: 512×2048×4096 +11% more).
-Runtime gate: `machdep.cpu.brand_string` ∈ M1/M2/M3 (no AMX sysctl exists; M4 moved to SME),
+Original runtime gate (revised below): `machdep.cpu.brand_string` ∈ M1/M2/M3 (no AMX sysctl exists; M4 moved to SME),
 darwin-only build tag (only XNU context-switches AMX state).
 
 Head-to-head (§V22, paired same-session A/B runs, GFLOP/s medians; torch-cpu bar = 2584):
@@ -105,3 +105,16 @@ matrix-vector primitive fills: m=2 2048³ sgemv 33.7–38.7 vs sgemm 20.5–27.6
 (2-token speculative/batched decode). `gemmF32` now routes m ∈ {1,2} to per-row `cblas_sgemv`
 (m=1 a wash but the semantically-correct BLAS2 primitive; m=3 keeps sgemm). The scalar ≈17
 GFLOP/s path remains only where cgo is unavailable.
+
+## Errata (T-01M275SM1PFSZ — AMX generation load width)
+
+The original raw-AMX gate admitted M1, M2, and M3 while the tile always used the M2+ quad-load
+descriptor. The pinned [AMX load descriptor reference](https://github.com/corsix/amx/blob/e159758d3d02b2eba211db23abaf17b9d9e26a4f/ldst.md#operand-bitfields)
+documents bit 60 as the M2 quad-load extension; M1 ignores it and therefore loaded only half of the
+register banks consumed by the former loop.
+
+Dispatch enables the quad-load tile only for exact physical M2 and M3 family names.
+M1, virtual machines, unknown names and sysctl failures use the existing Accelerate
+or NEON path. On the macOS 15 hosted M1 VM, executing AMX enable trapped with
+SIGILL. The pair-load prototype passed on physical M2 Pro, but a physical M1
+qualification is still needed before enabling raw AMX there.
