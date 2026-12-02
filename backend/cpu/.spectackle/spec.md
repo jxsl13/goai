@@ -192,10 +192,6 @@ WHEN the GELU candidate is benchmarked at 2048 elements or against non-target co
 
 ## ARM64-F64-GELU-DOMAIN-001 {applies: go:cpu.vgeluF64~3,go:cpu.vgeluGradF64~3}
 WHEN an ARM64 F64 GELU wrapper selects vector arithmetic, the preflight SHALL require every x to be finite with abs(x)<=32 and every backward g to be zero or finite with 1e-150<=abs(g)<=8.
-
-## ARM64-F64-GELU-UNIFORM-SMALL-001 {applies: go:cpu.erfF64x2GELU}
-WHEN ARM64 GELU erf bypasses exp/P/Q, the erfF64x2GELU shortcut SHALL require 2 lanes with abs(y)<1 and return bit-identical erfSmall, preserving the complete path for every other pair.
-
 ## CPU-ALLOC-SITE-CAPTURE-001 {applies: go:cpu_test.TestCPUControlAllocationSites}
 WHEN TestCPUControlAllocationSites is enabled, the diagnostic SHALL record exactly 1024 Softplus calls between MemStats boundaries using two fixed 65536-record buffers, with 0 runtime kernel changes.
 
@@ -219,10 +215,10 @@ WHEN the call is outside eligible arm64 SIMD causal backward pruning, the CPU ba
 
 Rationale: Pure Go algorithm/layout experiment, not forward-copy or worker-pool tuning. Window!=0 and exceptional inputs may use unchanged fallback.
 
-## AMX-GENERATION-LOAD-WIDTH-001 {applies: go:cpu.amxSupported,go:cpu.gemmF32TileAMX32x32,asm:cpu.gemmF32TileAMX32x32}
-WHEN raw AMX dispatch selects a tile, the dispatcher SHALL use pair loads for exact M1 families and quad loads for exact M2/M3 families, retaining portable fallback for unsupported names or sysctl failures.
+## AMX-GENERATION-LOAD-WIDTH-001 {applies: go:cpu.supportsAMXQuadLoads,go:cpu.TestGemmF32NativeDispatch}
+WHEN raw AMX dispatch selects a tile, the dispatcher SHALL use quad loads only on exact physical M2 and M3 families, and use the Accelerate or NEON fallback on M1, virtual hosts, unrecognized names, and sysctl failures.
 
-Rationale: R-01M274Z25WFEK: M1 ignores AMX load descriptor bit 60; the previous M1/M2/M3 predicate incorrectly enabled the M2 quad-load loop on M1. Do not disable supported M1 arithmetic or infer generation capability from AMX presence.
+Rationale: The hosted M1 VM trapped on AMX enable. The pair-load prototype passed on a physical M2 Pro, but a physical M1 run is still required before enabling it on M1. PR #1261 shipped the existing verified GEMM fallback.
 
 ## AMX-GENERATION-NUMERICS-001 {applies: asm:cpu.gemmF32TileAMX32x32,go:cpu.TestGemmAMXMatchesReference}
 WHEN a generation-specific AMX tile executes, the tile SHALL accumulate K in ascending FMA order, overwrite the complete 32x32 destination, remain non-calling between AMX_SET and AMX_CLR, and satisfy CPU-002 for tails and repeated calls.
