@@ -46,7 +46,7 @@ var (
 	// (self-threads) when invoked.
 	gemmF32Accel func(a, b, c []float32, m, k, n int) bool
 	// gemmF32AMX: raw AMX via Plan9 asm (pure Go, no cgo), set by
-	// gemm_amx_arm64.go under darwin when the chip is M1/M2/M3.
+	// gemm_amx_arm64.go on supported physical M2 and M3 chips.
 	gemmF32AMX func(a, b, c []float32, m, k, n int) bool
 	// gemmF32GemvAccel: Accelerate cblas_sgemv y[n] = x[k]·w[k,n] for the
 	// decode (m<3) shapes, set alongside gemmF32Accel. GEMV is bandwidth-

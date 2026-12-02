@@ -2,11 +2,11 @@ package ops_test
 
 import (
 	"fmt"
-	"os"
 	"os/exec"
 	"strings"
 	"testing"
 
+	"github.com/jxsl13/goai/internal/testutil"
 	"github.com/jxsl13/goai/ops"
 	"github.com/jxsl13/goai/tensor"
 
@@ -54,10 +54,7 @@ func TestCumsumErrors(t *testing.T) {
 
 // §V16 definitional: matches numpy.cumsum along an axis. Skips without the .venv.
 func TestCumsumVsNumpy(t *testing.T) {
-	py := "../.venv/bin/python"
-	if _, err := os.Stat(py); err != nil {
-		t.Skip("no .venv python")
-	}
+	py := testutil.VenvPython(t, "..")
 	x := tensor.FromFloat64(tensor.Shape{2, 3}, []float64{1.5, -2, 3, 0.5, 4, -1})
 	got, _ := ops.Cumsum(x, 1)
 	out, err := exec.Command(py, "-c",
