@@ -344,6 +344,37 @@ func newKernelCache(m *SVC, x [][]float64, n int) *kernelCache {
 	return kc
 }
 
+// rbfColumnBand interleaves four independent distance sums. Each sum visits
+// the features in order, preserving the scalar working-set trajectory.
+func rbfColumnBand(dst, x []float64, rows [][]float64, gamma float64) {
+	rows = rows[:len(dst)]
+	i := 0
+	for ; i+4 <= len(rows); i += 4 {
+		a, b := rows[i][:len(x)], rows[i+1][:len(x)]
+		c, d := rows[i+2][:len(x)], rows[i+3][:len(x)]
+		var sa, sb, sc, sd float64
+		for j, v := range x {
+			da, db := v-a[j], v-b[j]
+			dc, dd := v-c[j], v-d[j]
+			sa += da * da
+			sb += db * db
+			sc += dc * dc
+			sd += dd * dd
+		}
+		dst[i], dst[i+1], dst[i+2], dst[i+3] = sa, sb, sc, sd
+	}
+	for ; i < len(rows); i++ {
+		row := rows[i][:len(x)]
+		var sum float64
+		for j, v := range x {
+			d := v - row[j]
+			sum += d * d
+		}
+		dst[i] = sum
+	}
+	rbfExp(dst, -gamma)
+}
+
 // column returns K(:,i): K(xᵢ,xₜ) for every t, computing and caching on a miss.
 func (kc *kernelCache) column(i int) []float64 {
 	if col, ok := kc.cols[i]; ok {
@@ -463,7 +494,7 @@ func (kc *kernelCache) column(i int) []float64 {
 	// This standalone gain narrows but does not close the incumbent gap: the candidate's best fresh
 	// process was 4.71 ms versus scikit-learn 1.9.0 at 3.6215 ms on identical data (1.30x behind).
 	// Batched/decomposition SMO therefore remains the next frontier for overall leadership.
-	if kc.m.cfg.kernel == SVMKernelRBF && rbfColumnSIMD && !kc.m.forceScalarRBF {
+	if kc.m.cfg.kernel == SVMKernelRBF && !kc.m.forceScalarRBF {
 		parallelBands(kc.n, len(xi), func(lo, hi int) {
 			rbfColumnBand(col[lo:hi], xi, kc.x[lo:hi], kc.m.gammaVal)
 		})

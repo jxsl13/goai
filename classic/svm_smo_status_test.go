@@ -1,6 +1,9 @@
 package classic
 
-import "testing"
+import (
+	"math"
+	"testing"
+)
 
 func TestSVCSMOStatusMatchesIndexPredicates(t *testing.T) {
 	const C = 2.0
@@ -36,6 +39,36 @@ func TestSVCSMOBlockUpdate(t *testing.T) {
 					(block.low&bit != 0) != (want&svcSMOILow != 0) {
 					t.Fatalf("updated %d with %d, incorrect membership for %d", i, status, j)
 				}
+			}
+		}
+	}
+}
+
+// Compare with a one-row-at-a-time distance calculation using the same
+// exponential as the selected build. Odd sizes cover both tail loops.
+func TestRBFColumnBandMatchesScalarDistances(t *testing.T) {
+	for _, d := range []int{1, 7, 20, 33} {
+		rows, _ := svmBenchData(17, d)
+		x := rows[3]
+		for n := 0; n <= len(rows); n++ {
+			want := make([]float64, n)
+			for i, row := range rows[:n] {
+				for j, v := range x {
+					diff := v - row[j]
+					want[i] += diff * diff
+				}
+			}
+			rbfExp(want, -0.75)
+			got := make([]float64, n+1)
+			got[n] = -1
+			rbfColumnBand(got[:n], x, rows, 0.75)
+			for i := range want {
+				if math.Float64bits(got[i]) != math.Float64bits(want[i]) {
+					t.Fatalf("n=%d d=%d row=%d: got %g, want %g", n, d, i, got[i], want[i])
+				}
+			}
+			if got[n] != -1 {
+				t.Fatalf("n=%d d=%d: wrote beyond destination", n, d)
 			}
 		}
 	}
