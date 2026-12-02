@@ -40,25 +40,27 @@ reproducible across runs and machines.
 
 ## RBF SVC fit on Apple M2 Pro, 2026-12-02
 
-GoAI and scikit-learn 1.9.0 (NumPy 2.5.1) fitted fresh binary RBF classifiers
+GoAI and scikit-learn 1.9.1 (NumPy 2.5.5) fitted fresh binary RBF classifiers
 on the same 4,000 × 20 float64 training set with scaled gamma, C=1 and
-tolerance 0.001. GoAI's solver now stores working-set membership in bits and
-visits eligible indices in ascending order. The ARM64 SIMD fit took 79 steps
-and retained the same 42 support vectors as the scalar control.
+tolerance 0.001. GoAI scans packed working sets in sample order and computes
+four independent distances together, visiting each sample’s features in the
+original order. The SIMD fit took 79 steps and retained the same 42 support
+vectors as the scalar control.
 
 | Go 1.27.4 build | GOMAXPROCS | Previous GoAI | Updated GoAI | scikit-learn |
 |---|---:|---:|---:|---:|
-| Portable | 1 | 5.469 ms | 4.871 ms | 3.442 ms |
-| Portable | 12 | 4.124 ms | 3.367 ms | 3.436 ms |
-| ARM64 SIMD | 1 | 3.643 ms | 3.037 ms | 3.536 ms |
-| ARM64 SIMD | 12 | 3.140 ms | 2.495 ms | 3.443 ms |
+| Portable | 1 | 5.475 ms | 2.675 ms | 3.467 ms |
+| Portable | 12 | 4.107 ms | 2.388 ms | 3.481 ms |
+| ARM64 SIMD | 1 | 3.583 ms | 2.122 ms | 3.496 ms |
+| ARM64 SIMD | 12 | 3.113 ms | 2.103 ms | 3.473 ms |
 
 Each cell is the median of six batches of 40 complete fits after one warmup
-batch. The three implementations rotated through the timing order. The Python
-fit uses single-threaded libsvm in every row. At one thread, the SIMD build
-finished 14% sooner than scikit-learn. The portable build took 42% longer.
-The machine ran macOS 27.0.1 with 32 GiB RAM and active background services.
-These numbers apply to this dataset and fit configuration.
+batch. The three implementations rotated through the timing order. The
+previous GoAI binaries used main at `2bc5836f` and the same Go compiler.
+The Python fit uses single-threaded libsvm in every row. At one thread, the
+portable build finished 23% sooner and the SIMD build 39% sooner than
+scikit-learn. The machine ran macOS 27.0.1 with 32 GiB RAM and active
+background services. These numbers apply to this dataset and fit configuration.
 
 To reproduce, build the benchmark on both revisions with the same toolchain
 and SIMD setting, then run the comparison once for each thread count.
