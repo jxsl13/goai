@@ -18,13 +18,12 @@ package cpu
 // unchanged. The default (non-simd) build never sees this file.
 //
 // Gating: darwin-only at build time (macOS is the only OS whose kernel
-// context-switches AMX state; on Linux/Asahi the ops trap) and M1/M2/M3-only
+// context-switches AMX state; on Linux/Asahi the ops trap) and physical M2/M3-only
 // at run time (M4 replaced AMX with SME) — otherwise gemmF32AMX stays nil and
 // gemmF32 serves everything with NEON/Accelerate.
 
 import (
 	"runtime"
-	"strings"
 	"sync/atomic"
 	"syscall"
 	"unsafe"
@@ -38,23 +37,21 @@ import (
 func gemmF32TileAMX32x32(apack, bpack, c *float32, k, ldc int)
 
 func init() {
-	if amxSupported() {
+	brand, err := syscall.Sysctl("machdep.cpu.brand_string")
+	if err == nil && supportsAMXQuadLoads(brand) {
 		gemmF32AMX = gemmF32AMXCompute
 	}
 }
 
-// amxSupported reports whether the chip carries the AMX coprocessor. There is
-// no sysctl feature bit for it (it is undocumented), so gate on the brand
-// string: every M1/M2/M3-family core has it, M4+ moved to SME. Conservative
-// by construction — unknown chips fall back to the NEON/Accelerate paths.
-func amxSupported() bool {
-	brand, err := syscall.Sysctl("machdep.cpu.brand_string")
-	if err != nil {
-		return false
+// The tile uses quad loads, which M1 does not implement. A virtual CPU can
+// advertise an Apple chip name while trapping even the AMX enable instruction.
+func supportsAMXQuadLoads(brand string) bool {
+	switch brand {
+	case "Apple M2", "Apple M2 Pro", "Apple M2 Max", "Apple M2 Ultra",
+		"Apple M3", "Apple M3 Pro", "Apple M3 Max", "Apple M3 Ultra":
+		return true
 	}
-	return strings.Contains(brand, "Apple M1") ||
-		strings.Contains(brand, "Apple M2") ||
-		strings.Contains(brand, "Apple M3")
+	return false
 }
 
 // gemmF32AMXCompute computes C[m,n] = A·B on the AMX units, f32-native

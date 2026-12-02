@@ -3,11 +3,11 @@ package ops_test
 import (
 	"fmt"
 	"math"
-	"os"
 	"os/exec"
 	"strings"
 	"testing"
 
+	"github.com/jxsl13/goai/internal/testutil"
 	"github.com/jxsl13/goai/ops"
 	"github.com/jxsl13/goai/tensor"
 
@@ -76,10 +76,7 @@ func TestEinsumHand(t *testing.T) {
 // §V16 definitional: a range of contractions match the reference numpy.einsum.
 // Skips without the .venv.
 func TestEinsumVsNumpy(t *testing.T) {
-	py := "../.venv/bin/python"
-	if _, err := os.Stat(py); err != nil {
-		t.Skip("no .venv python")
-	}
+	py := testutil.VenvPython(t, "..")
 	a := tensor.FromFloat64(tensor.Shape{2, 3}, []float64{1.5, -2, 3, 0.5, 4, -1})
 	bt := tensor.FromFloat64(tensor.Shape{2, 3, 2}, []float64{1, 2, 3, 4, 5, 6, -1, -2, -3, -4, -5, -6})
 	v := tensor.FromFloat64(tensor.Shape{3}, []float64{2, -1, 0.5})
