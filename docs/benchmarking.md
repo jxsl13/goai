@@ -127,6 +127,35 @@ below 0.3% in this run. Reproduce with `llama-bench` on PATH and:
 GOEXPERIMENT=simd GOAI_TINYLLAMA_GGUF=/path/to/tinyllama.gguf go test -count=1 -v -run '^TestTinyLlamaVsLlamaCpp$' ./llamagpu
 ```
 
+## CPU worker barrier reuse on M2 Pro, 2026-12-02
+
+Parallel CPU operations now recycle their completion barrier in a bounded cache.
+A Go 1.27.4 allocation profile of 1,024 Softplus calls previously recorded one
+24-byte barrier per call. Workers finish their final update before the caller
+can recycle the barrier. A preliminary sync.Pool implementation cut allocation
+counts but raised the byte medians on the activation controls. A bounded cache
+retains the barriers across garbage collections.
+
+The table reports seven interleaved before/after process medians after a
+separate warmup pair, 300 ms per cell, CGO disabled, GOEXPERIMENT=simd and
+GOMAXPROCS=12. Each of the five workloads saved one allocation per operation.
+
+| Benchmark | Before | After | Median B/op change |
+|---|---:|---:|---:|
+| SiLU backward F64 256K | 272.7 µs | 272.4 µs | −23 |
+| Multiply F64 256K | 106.2 µs | 104.7 µs | −25 |
+| Sigmoid F64 64K | 104.9 µs | 100.8 µs | −24 |
+| Softplus F64 256K | 282.9 µs | 284.4 µs | −21 |
+| F32 GEMM 512³ | 266.7 µs | 267.7 µs | −957 |
+
+The timings include normal desktop background activity. The byte difference for
+GEMM includes allocation variability elsewhere in that operation. Reproduce
+from either revision with:
+
+```sh
+GOMAXPROCS=12 CGO_ENABLED=0 GOEXPERIMENT=simd go test -run '^$' -bench '^(BenchmarkSiLUBackwardF64_256K_cpu|BenchmarkSoftplusF64_256K_cpu|BenchmarkSigmoidF64_64K_cpu|BenchmarkMulF64_256K_cpu|BenchmarkGEMM_F32_512_gflops)$' -benchmem -benchtime=300ms -count=7 ./backend/cpu
+```
+
 ## Full comparison matrix — every variant vs the industry (§T606)
 
 > **In plain terms:** the tables below put every GoAI backend variant next to
