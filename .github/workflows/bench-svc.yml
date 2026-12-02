@@ -1,0 +1,43 @@
+name: Benchmark SVC against scikit-learn
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/bench-svc.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        experiment: ["", simd]
+    env:
+      GOEXPERIMENT: ${{ matrix.experiment }}
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+      - name: Install comparison libraries
+        run: python -m pip install numpy==2.5.5 scikit-learn==1.9.1
+      - name: Identify the machine and build the portable benchmark
+        run: |
+          lscpu
+          go version
+          go env GOARCH GOAMD64 GOEXPERIMENT CGO_ENABLED
+          go test -c -o "$RUNNER_TEMP/classic.test" ./classic
+      - name: Compare one-thread and parallel RBF training
+        run: |
+          for procs in 1 "$(nproc)"; do
+            GOMAXPROCS="$procs" python testdata/bench_svc_fit.py "$RUNNER_TEMP/classic.test"
+          done
