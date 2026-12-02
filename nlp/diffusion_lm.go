@@ -6,6 +6,7 @@ import (
 	"math/rand/v2"
 
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/internal/parallel"
 	"github.com/jxsl13/goai/nn"
 	"github.com/jxsl13/goai/tensor"
 )
@@ -258,6 +259,36 @@ func (m *DiffusionLM) DiffusionGenerate(length, steps int, s *Sampler) ([]int, e
 	return m.diffusionGenerate(length, steps, s, nil)
 }
 
+// The bidirectional transformer still reads every token. Only masked
+// positions need scores from the vocabulary projection on this round.
+func (m *DiffusionLM) maskedTokenLogits(ctx *backend.Context, seq, masked []int, scratch *tensor.Tensor) (*tensor.Tensor, error) {
+	hidden, err := m.GPT.ForwardHidden(ctx, seq)
+	if err != nil {
+		return nil, err
+	}
+	if len(masked) != len(seq) {
+		idx := tensor.New(hidden.Dtype(), tensor.Shape{len(masked)})
+		for j, pos := range masked {
+			idx.SetF64(float64(pos), j)
+		}
+		hidden, err = exec1(ctx, backend.OpEmbed, nil, hidden, idx)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if scratch == nil {
+		return exec1(ctx, backend.OpMatMul, nil, hidden, m.GPT.Head)
+	}
+	out, err := scratch.Slice(0, 0, len(masked))
+	if err != nil {
+		return nil, err
+	}
+	if err := backend.ExecuteInto(ctx, backend.OpMatMul, []*tensor.Tensor{hidden, m.GPT.Head}, []*tensor.Tensor{out}, nil); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // diffusionGenerate is DiffusionGenerate with a per-step observation hook
 // (onStep receives the step index and a copy of the sequence after its remask),
 // so tests can verify the unmasking schedule without widening the API.
@@ -277,9 +308,11 @@ func (m *DiffusionLM) diffusionGenerate(length, steps int, s *Sampler, onStep fu
 		seq[i] = maskID
 	}
 	ctx := backend.NewContext()
-	//perfscan:ignore PS2004 resource-only per-step scratch alloc; no wall-clock win
+	var scratch *tensor.Tensor
+	masked := make([]int, 0, length)
+	confs := make([]float64, length)
 	for step := range steps {
-		var masked []int
+		masked = masked[:0]
 		for i, tok := range seq {
 			if tok == maskID {
 				masked = append(masked, i)
@@ -288,32 +321,27 @@ func (m *DiffusionLM) diffusionGenerate(length, steps int, s *Sampler, onStep fu
 		if len(masked) == 0 {
 			break
 		}
-		logits, err := m.Forward(ctx, seq)
+		logits, err := m.maskedTokenLogits(ctx, seq, masked, scratch)
 		if err != nil {
 			return nil, err
 		}
-		lc := logits.Contiguous()
-		stride := logits.Shape()[1] // Vocab+1
-		// Fill every masked position; confidence = the model's softmax
-		// probability of the chosen token over the raw logit row (the paper's
-		// low-confidence remasking score). The sampler's own Dist cannot serve
-		// here: under greedy decoding it is a one-hot, which would collapse
-		// every confidence to 1 and reduce remasking to position order.
-		confs := make([]float64, len(masked))
-		for k, i := range masked {
-			row := logitsRow(lc, i, stride, m.Config.Vocab)
-			seq[i] = s.Sample(row)
-			confs[k] = softmaxProb(row)[seq[i]]
+		if step == 0 && steps > 1 {
+			if ib, ok := ctx.Backend.(backend.IntoBackend); ok {
+				if _, ok := ib.IntoKernel(backend.OpMatMul, logits.Dtype()); ok && logits.IsContiguous() && logits.Offset() == 0 {
+					// The first round contains every position. Later outputs fit
+					// a prefix view of this generation's private logits tensor.
+					scratch = logits
+				}
+			}
 		}
-		// Linear schedule: after step s+1, round(L·(1−(s+1)/steps)) positions
-		// remain masked — re-mask the lowest-confidence fills (ties broken by
-		// position for determinism).
-		remain := int(math.Round(float64(length) * (1 - float64(step+1)/float64(steps))))
-		if remain > len(masked) {
-			remain = len(masked)
-		}
+		remain := min(len(masked), int(math.Round(float64(length)*(1-float64(step+1)/float64(steps)))))
+		var scores []float64
 		if remain > 0 {
-			order := diffusionRefillOrder(confs)
+			scores = confs[:len(masked)]
+		}
+		fillDiffusionRows(logits.Contiguous(), m.Config.Vocab, masked, seq, scores, s)
+		if remain > 0 {
+			order := diffusionRefillOrder(confs[:len(masked)])
 			for _, k := range order[:remain] {
 				seq[masked[k]] = maskID
 			}
@@ -325,9 +353,46 @@ func (m *DiffusionLM) diffusionGenerate(length, steps int, s *Sampler, onStep fu
 	return seq, nil
 }
 
-// logitsRow copies the first v entries of row i from a contiguous [L, stride]
-// logits tensor — the real-vocabulary slice of one position's logits, excluding
-// the trailing [MASK] column. Typed fast paths mirror rowLogits (§base-perf).
+// fillDiffusionRows draws each missing token and, when requested, records
+// the model probability used for remasking. Greedy draws have no RNG state
+// and can score independent rows in parallel. Stochastic draws stay ordered.
+func fillDiffusionRows(logits *tensor.Tensor, vocab int, masked, seq []int, scores []float64, sampler *Sampler) {
+	stride := logits.Shape()[1]
+	var data []float64
+	if logits.Dtype() == tensor.F64 {
+		data = logits.Storage().F64()
+	}
+	greedy := sampler.Temperature <= 0
+	fill := func(lo, hi int) {
+		for k := lo; k < hi; k++ {
+			var row []float64
+			if data != nil {
+				start := k * stride
+				end := start + vocab
+				row = data[start:end:end]
+			} else {
+				row = logitsRow(logits, k, stride, vocab)
+			}
+			token := sampler.Sample(row)
+			seq[masked[k]] = token
+			if scores != nil {
+				var normalizer float64
+				if greedy {
+					normalizer = logSumExpFromMax(row, row[token])
+				} else {
+					normalizer = logSumExp(row)
+				}
+				scores[k] = math.Exp(row[token] - normalizer)
+			}
+		}
+	}
+	if greedy && len(masked)*vocab >= 1<<15 {
+		parallel.Rows(len(masked), fill)
+	} else {
+		fill(0, len(masked))
+	}
+}
+
 // diffusionRefillOrder orders the masked-position indices by ASCENDING
 // confidence (lowest first — those get re-masked next). Confidences are softmax
 // probabilities (≥0), so the ascending radix (sortIdxAscByScore) orders them
@@ -343,6 +408,10 @@ func diffusionRefillOrder(confs []float64) []int {
 	return order
 }
 
+// logitsRow copies the first v entries of row i from a contiguous [L, stride]
+// logits tensor — the real-vocabulary slice of one position's logits, excluding
+// the trailing [MASK] column. Typed fast paths mirror rowLogits (§base-perf).
+//
 //perfscan:ignore PS3033,PS6004 resource-only alloc; returned buffer kept by caller | test-evidence request (verify fastpath parity); not a pe
 func logitsRow(t *tensor.Tensor, i, stride, v int) []float64 {
 	out := make([]float64, v)

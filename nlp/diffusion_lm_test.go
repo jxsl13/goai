@@ -3,6 +3,7 @@ package nlp
 import (
 	"math"
 	"math/rand/v2"
+	"slices"
 	"testing"
 
 	"github.com/jxsl13/goai/autograd"
@@ -300,6 +301,101 @@ func TestDiffusionLMGradcheck(t *testing.T) {
 				t.Fatalf("param %d grad%v: numeric %.8g vs analytic %.8g", pi, coord, num, ana)
 			}
 		}
+	}
+}
+
+// The compact head must keep positions in ascending masked order, including
+// the single-row case where matmul can switch to its matrix-vector kernel.
+func TestDiffusionMaskedTokenLogits(t *testing.T) {
+	m, err := NewDiffusionLM(DiffusionLMConfig{Vocab: 41, Ctx: 17, Dim: 16, Heads: 4, Layers: 1}, 29)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seq := make([]int, 17)
+	for i := range seq {
+		seq[i] = (i * 5) % 41
+	}
+	ctx := backend.NewContext()
+	full, err := m.Forward(ctx, seq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, masked := range [][]int{{16}, {0, 8}, {1, 4, 10, 12, 16}} {
+		for _, reuse := range []bool{false, true} {
+			var scratch *tensor.Tensor
+			if reuse {
+				scratch = tensor.New(full.Dtype(), full.Shape())
+			}
+			got, err := m.maskedTokenLogits(ctx, seq, masked, scratch)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for row, pos := range masked {
+				for col := range full.Shape()[1] {
+					if math.Float64bits(got.AtF64(row, col)) != math.Float64bits(full.AtF64(pos, col)) {
+						t.Fatalf("reuse=%v row=%d col=%d: %g != %g", reuse, row, col, got.AtF64(row, col), full.AtF64(pos, col))
+					}
+				}
+			}
+		}
+	}
+}
+
+// A large row batch takes the parallel greedy path. Compare every confidence
+// bit and token to the original full-distribution calculation.
+func TestDiffusionGreedyConfidenceRows(t *testing.T) {
+	const n, vocab = 17, 2048
+	for _, dtype := range []tensor.Dtype{tensor.F64, tensor.F32} {
+		logits := tensor.New(dtype, tensor.Shape{n, vocab + 1})
+		positions := make([]int, n)
+		for i := range n {
+			positions[i] = 2 * i
+			for j := range vocab {
+				logits.SetF64(float64((i*3+j*13)%127)/16-3, i, j)
+			}
+			logits.SetF64(100, i, vocab) // [MASK] is outside the sampling domain
+		}
+		seq := make([]int, 2*n)
+		scores := make([]float64, n)
+		fillDiffusionRows(logits, vocab, positions, seq, scores, Greedy())
+		for j, pos := range positions {
+			row := logitsRow(logits, j, vocab+1, vocab)
+			id := argmax(row)
+			want := softmaxProb(row)[id]
+			if seq[pos] != id || math.Float64bits(scores[j]) != math.Float64bits(want) || seq[pos+1] != 0 {
+				t.Fatalf("dtype=%v row=%d token=%d/%d confidence=%.17g/%.17g", dtype, j, seq[pos], id, scores[j], want)
+			}
+		}
+	}
+}
+
+// Keep the sampled output and subsequent random draws of the original
+// full-distribution confidence calculation. The last case has more rounds
+// than positions, so some draws are remasked immediately.
+func TestDiffusionGenerationConfidenceParity(t *testing.T) {
+	m, err := NewDiffusionLM(DiffusionLMConfig{Vocab: 41, Ctx: 17, Dim: 16, Heads: 4, Layers: 1}, 29)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := NewSampler(917)
+	for _, tc := range []struct {
+		length, steps int
+		want          []int
+	}{
+		{17, 1, []int{14, 38, 22, 35, 39, 9, 20, 13, 40, 16, 12, 4, 27, 21, 37, 3, 18}},
+		{17, 8, []int{20, 31, 21, 21, 21, 22, 12, 16, 39, 20, 20, 20, 3, 12, 39, 20, 21}},
+		{5, 12, []int{12, 20, 37, 20, 21}},
+	} {
+		got, err := m.DiffusionGenerate(tc.length, tc.steps, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Fatalf("length=%d steps=%d: got %v, want %v", tc.length, tc.steps, got, tc.want)
+		}
+	}
+	if next := s.Sample([]float64{1, 2, 3, 4}); next != 1 {
+		t.Fatalf("next draw = %d, want 1", next)
 	}
 }
 

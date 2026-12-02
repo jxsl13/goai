@@ -156,6 +156,43 @@ from either revision with:
 GOMAXPROCS=12 CGO_ENABLED=0 GOEXPERIMENT=simd go test -run '^$' -bench '^(BenchmarkSiLUBackwardF64_256K_cpu|BenchmarkSoftplusF64_256K_cpu|BenchmarkSigmoidF64_64K_cpu|BenchmarkMulF64_256K_cpu|BenchmarkGEMM_F32_512_gflops)$' -benchmem -benchtime=300ms -count=7 ./backend/cpu
 ```
 
+## Masked-diffusion generation on M2 Pro, 2026-12-02
+
+This CPU workload generates 32 tokens in eight greedy rounds with a seeded
+one-layer float64 model, width 32 and four attention heads. GoAI now projects
+only the masked positions, reuses the first round’s logits when the backend
+supports caller-owned outputs, and scores independent greedy rows in parallel.
+Stochastic draws retain their original order.
+
+| Vocabulary | Previous portable GoAI | Updated portable GoAI | Before → after bytes/generation |
+|---:|---:|---:|---:|
+| 4,096 | 13.97 ms | 4.40 ms | 24.49 MB → 2.93 MB |
+| 32,768 | 86.23 ms | 12.55 ms | 182.31 MB → 10.26 MB |
+
+These are medians of seven alternating process pairs after a warmup pair with
+Go 1.27.4, CGO disabled and GOMAXPROCS=12. The comparison below separately
+swept the ARM64 SIMD build and PyTorch 2.15.0 eager CPU on the same weights.
+PyTorch uses a packed QKV projection, scaled dot-product attention, masked-row
+projection and reusable logits. Both PyTorch confidence calculations generated
+the same token IDs as GoAI. The table gives the faster PyTorch median at each
+thread count. Each median covers six order-balanced batches of ten generations.
+
+| Threads | GoAI 4,096 | PyTorch 4,096 | GoAI 32,768 | PyTorch 32,768 |
+|---:|---:|---:|---:|---:|
+| 1 | 6.345 ms | 3.414 ms | 39.733 ms | 21.128 ms |
+| 4 | 3.366 ms | 2.718 ms | 14.024 ms | 11.623 ms |
+| 8 | 3.488 ms | 3.641 ms | 10.383 ms | 11.294 ms |
+| 12 | 3.427 ms | 4.415 ms | 11.381 ms | 12.466 ms |
+
+At each implementation’s best tested thread count, PyTorch led for the
+4,096-token vocabulary and GoAI led for 32,768. Reproduce the comparison
+once per thread count:
+
+```sh
+CGO_ENABLED=0 GOEXPERIMENT=simd go test -c -o /tmp/nlp.test ./nlp
+GOMAXPROCS=8 .venv/bin/python testdata/bench_diffusion_torch.py /tmp/nlp.test
+```
+
 ## Full comparison matrix — every variant vs the industry (§T606)
 
 > **In plain terms:** the tables below put every GoAI backend variant next to
