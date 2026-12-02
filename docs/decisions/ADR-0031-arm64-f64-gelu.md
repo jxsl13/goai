@@ -1,12 +1,21 @@
 # ADR-0031 — measure a separately gated ARM64 F64 GELU intrinsic path
 
-- Status: accepted experiment; V1 and V2 rejected by their control gates
+- Status: closed experiment. The ARM64 runtime candidate was withdrawn after repeated control-gate failures.
 - Date: 2026-09-09
 - Research: `R-01M23B9YZ1E16`
 - Proposal: `P-01M23BZPZNF9V`
 - V1 task (rejected): `T-01M23C5EWPE8P`
 - V2 task (performance review rejected): `T-01M23JPZT8FDM`
 - Base: `b9c059464edb4a339073c75ea8037c5472bf9aea`
+
+## Final disposition
+
+V1 failed the small-forward latency gate. V2 and the later coefficient-table
+candidate failed the allocation controls. Requalifying after the independent
+CPU worker-barrier fix still increased parallel Softplus bytes in all three
+campaigns. The shipped ARM64 GELU retains its scalar behavior. The [December measurement record](../../internal/benchcompare/leadership/evidence/m2-f64-gelu-20261202/README.md)
+contains the arithmetic patch, both control series and the retained source
+revision. The design below describes the experiment.
 
 ## Context
 

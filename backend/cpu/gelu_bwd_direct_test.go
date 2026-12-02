@@ -3,7 +3,6 @@ package cpu_test
 import (
 	"fmt"
 	"math"
-	"runtime"
 	"slices"
 	"testing"
 
@@ -33,7 +32,7 @@ func TestGELUBackwardF64DirectShapes(t *testing.T) {
 }
 
 func TestGELUBackwardF64DirectSpecialValues(t *testing.T) {
-	if geluF64Tolerant && runtime.GOARCH == "amd64" {
+	if geluF64Tolerant {
 		t.Skip("exact scalar GELU contract; amd64 SIMD retains its existing accuracy tests")
 	}
 	values := []float64{
