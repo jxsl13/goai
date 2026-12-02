@@ -4,7 +4,6 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -37,20 +36,7 @@ func TestNoMagicBackendNameStrings(t *testing.T) {
 	root := moduleRoot(t)
 	fset := token.NewFileSet()
 	var offenders []string
-	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() {
-			switch d.Name() {
-			case ".git", "testdata", ".venv", "docs", ".claude":
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if !strings.HasSuffix(path, ".go") {
-			return nil
-		}
+	err := walkSourceFiles(root, func(path string) error {
 		rel, _ := filepath.Rel(root, path)
 		rel = filepath.ToSlash(rel) // windows: Rel yields backslashes (§T565)
 		if magicStringExempt(rel) || strings.HasSuffix(path, "nomagicstrings_test.go") {

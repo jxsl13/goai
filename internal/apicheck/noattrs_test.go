@@ -25,20 +25,7 @@ var forbiddenAttrPatterns = []string{
 func TestNoStringKeyedAttrs(t *testing.T) {
 	root := moduleRoot(t)
 	var offenders []string
-	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() {
-			switch d.Name() {
-			case ".git", "testdata", ".venv", "docs", ".claude":
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if !strings.HasSuffix(path, ".go") {
-			return nil
-		}
+	err := walkSourceFiles(root, func(path string) error {
 		// this guard file necessarily contains the pattern strings themselves.
 		if strings.HasSuffix(path, "noattrs_test.go") {
 			return nil

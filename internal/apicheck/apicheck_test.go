@@ -372,6 +372,57 @@ func specSymbols(gd *ast.GenDecl) []struct {
 	return out
 }
 
+// Walk tagged and untagged Go source in this checkout. Like the go command,
+// skip dot- and underscore-prefixed subdirectories. Project tools may keep
+// entire checkouts below them.
+func walkSourceFiles(root string, visit func(path string) error) error {
+	return filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			name := d.Name()
+			if path != root && (strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") || name == "testdata" || name == "docs") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if strings.HasSuffix(path, ".go") {
+			return visit(path)
+		}
+		return nil
+	})
+}
+
+func TestSourceWalkExcludesNestedToolWorktrees(t *testing.T) {
+	root := filepath.Join(t.TempDir(), ".checkout")
+	for _, name := range []string{
+		"backend/cpu/impl_arm64.go", "pkg/api_test.go", "pkg/README.md",
+		".spectackle/wt/old/pkg.go", ".claude/worktrees/old/pkg.go",
+		"_scratch/foo.go", "testdata/old.go", "docs/example.go",
+	} {
+		path := filepath.Join(root, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("package sample\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var files []string
+	err := walkSourceFiles(root, func(path string) error {
+		rel, err := filepath.Rel(root, path)
+		files = append(files, filepath.ToSlash(rel))
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(files, ","); got != "backend/cpu/impl_arm64.go,pkg/api_test.go" {
+		t.Fatalf("walked %q", got)
+	}
+}
+
 // TestPublicAPIDocumentedWithExamples fails if any exported symbol in a public
 // package lacks a doc comment, or any user-facing package ships no Example.
 func TestPublicAPIDocumentedWithExamples(t *testing.T) {
@@ -379,22 +430,9 @@ func TestPublicAPIDocumentedWithExamples(t *testing.T) {
 
 	// collect package dirs (relative) that hold non-test .go files
 	pkgDirs := map[string]bool{}
-	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() {
-			base := d.Name()
-			if base == ".git" || base == "testdata" || base == ".venv" || base == "docs" || base == ".claude" {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if strings.HasSuffix(path, ".go") {
-			rel, _ := filepath.Rel(root, filepath.Dir(path))
-			rel = filepath.ToSlash(rel) // windows: Rel yields backslashes (§T565)
-			pkgDirs[rel] = true
-		}
+	err := walkSourceFiles(root, func(path string) error {
+		rel, _ := filepath.Rel(root, filepath.Dir(path))
+		pkgDirs[filepath.ToSlash(rel)] = true
 		return nil
 	})
 	if err != nil {
@@ -629,18 +667,8 @@ func anyTypeSpec(gd *ast.GenDecl, name string) (bool, bool) {
 func TestPackageDocsCarryLaymanAndFurtherReading(t *testing.T) {
 	root := moduleRoot(t)
 	pkgDirs := map[string]bool{}
-	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() {
-			base := d.Name()
-			if base == ".git" || base == "testdata" || base == ".venv" || base == "docs" || base == ".claude" {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if strings.HasSuffix(path, ".go") && !strings.HasSuffix(path, "_test.go") {
+	err := walkSourceFiles(root, func(path string) error {
+		if !strings.HasSuffix(path, "_test.go") {
 			rel, _ := filepath.Rel(root, filepath.Dir(path))
 			pkgDirs[filepath.ToSlash(rel)] = true
 		}
