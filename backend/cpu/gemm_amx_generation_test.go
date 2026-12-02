@@ -19,6 +19,8 @@ func TestAppleAMXGenerationClassification(t *testing.T) {
 		want  amxGeneration
 	}{
 		{"Apple M1", amxGenerationM1},
+		{"Apple M1 (Virtual)", amxGenerationM1},
+		{"Apple M2 Pro (Virtual)", amxGenerationUnsupported},
 		{"Apple M1 Pro", amxGenerationM1},
 		{"Apple M1 Max", amxGenerationM1},
 		{"Apple M1 Ultra", amxGenerationM1},

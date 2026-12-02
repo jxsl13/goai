@@ -109,8 +109,7 @@ GFLOP/s path remains only where cgo is unavailable.
 ## Errata (T-01M275SM1PFSZ — AMX generation load width)
 
 The original raw-AMX gate admitted M1, M2, and M3 while the tile always used the M2+ quad-load
-descriptor. The pinned [corsix/amx `ldst` reference at commit
-e159758d3d02b2eba211db23abaf17b9d9e26a4f](https://github.com/corsix/amx/blob/e159758d3d02b2eba211db23abaf17b9d9e26a4f/ldst.md#operand-bitfields)
+descriptor. The pinned [AMX load descriptor reference](https://github.com/corsix/amx/blob/e159758d3d02b2eba211db23abaf17b9d9e26a4f/ldst.md#operand-bitfields)
 documents bit 60 as the M2 quad-load extension; M1 ignores it and therefore loaded only half of the
 register banks consumed by the former loop.
 

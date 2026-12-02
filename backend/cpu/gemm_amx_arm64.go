@@ -73,7 +73,7 @@ const (
 
 func classifyAppleAMXGeneration(brand string) amxGeneration {
 	switch brand {
-	case "Apple M1", "Apple M1 Pro", "Apple M1 Max", "Apple M1 Ultra":
+	case "Apple M1", "Apple M1 (Virtual)", "Apple M1 Pro", "Apple M1 Max", "Apple M1 Ultra":
 		return amxGenerationM1
 	case "Apple M2", "Apple M2 Pro", "Apple M2 Max", "Apple M2 Ultra":
 		return amxGenerationM2
