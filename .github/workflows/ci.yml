@@ -472,6 +472,8 @@ jobs:
             expected_arch: amd64
           - os: macos-latest
             expected_arch: arm64
+          - os: macos-15
+            expected_arch: arm64
     env:
       CGO_ENABLED: "0"
       GOEXPERIMENT: simd
