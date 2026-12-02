@@ -71,6 +71,47 @@ GOMAXPROCS=1 .venv/bin/python testdata/bench_svc_fit.py /tmp/classic.test --base
 Omit `--baseline` for a two-way comparison. Use `GOEXPERIMENT=` for the
 portable build and `GOMAXPROCS=12` for the parallel run.
 
+## TinyLlama Metal prefill on M2 Pro, 2026-12-02
+
+For an initial prompt with f16 KV storage, the Metal decoder now rotates and
+separates Q, K and V in one dispatch for homogeneous fused projections as
+well as mixed projections. The attention kernel consumes contiguous f32 values
+and the decoder stores K and V in its f16 cache.
+
+Seven paired runs on physical M2 Pro alternated two Go 1.27.4 binaries using
+the same TinyLlama-1.1B Q4_K_M weights. Each process warmed each prompt length
+and timed five prefills. The table shows medians of the process medians.
+Hashes over every final prompt logit and the following decode logits matched
+across both builds at every tested length.
+
+| Prompt tokens | Before | After | Latency reduction |
+|---:|---:|---:|---:|
+| 8 | 31.945 ms | 30.988 ms | 3.0% |
+| 64 | 38.167 ms | 36.637 ms | 4.0% |
+| 256 | 124.746 ms | 119.767 ms | 4.0% |
+| 1024 | 497.892 ms | 480.279 ms | 3.5% |
+
+A separate live comparison used llama.cpp v1.1.0 (b12774, `171527522`),
+the same GGUF, Metal, f16 K/V, and synchronized forward passes from empty
+contexts. Six llama-bench measurements bracketed six GoAI measurements per
+shape. Sampling, prompt tokenization and host-logit copies were outside the
+timed boundary. Both engines used synthetic token IDs. These are medians from
+one shared desktop session.
+
+| Tokens per second | GoAI | llama.cpp |
+|---|---:|---:|
+| Decode 64 tokens | 186.2 | 185.9 |
+| Prefill 64 tokens | 1728.4 | 1802.0 |
+| Prefill 256 tokens | 2131.4 | 2137.7 |
+| Prefill 1024 tokens | 2145.3 | 2146.9 |
+
+The 64-token prefill still trails llama.cpp. The other three differences were
+below 0.3% in this run. Reproduce with `llama-bench` on PATH and:
+
+```sh
+GOEXPERIMENT=simd GOAI_TINYLLAMA_GGUF=/path/to/tinyllama.gguf go test -count=1 -v -run '^TestTinyLlamaVsLlamaCpp$' ./llamagpu
+```
+
 ## Full comparison matrix — every variant vs the industry (§T606)
 
 > **In plain terms:** the tables below put every GoAI backend variant next to
