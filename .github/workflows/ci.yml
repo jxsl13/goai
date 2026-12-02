@@ -387,19 +387,19 @@ jobs:
             all|*backend/vulkan*) ;;
             *) echo "skip: change does not touch backend/vulkan (affected: $AFFECTED) — rc=0"; exit 0;;
           esac
-          if ! vulkaninfo --summary >/dev/null 2>&1; then
+          if ! vulkaninfo --summary > "$RUNNER_TEMP/vulkan-summary.txt" 2>/dev/null; then
             echo "skip: no loadable Vulkan ICD on this runner — rc=0"; exit 0
           fi
-          if vulkaninfo --summary 2>/dev/null | grep -qiE "llvmpipe|swiftshader"; then
+          if grep -qiE "llvmpipe|swiftshader" "$RUNNER_TEMP/vulkan-summary.txt"; then
             export GOAI_VULKAN_SOFTWARE_ICD=1  # software ICD: known-divergent tests self-skip with reasons (T603)
           fi
-          # `|| rc=$?` keeps the un-piped exit code (V24) AND survives bash -e: a bare
-          # failing command would abort the script before the log excerpt ever prints —
-          # exactly on failure, when the excerpt matters most (B53).
           rc=0
           go test -tags vulkan -short -count=1 -timeout 15m -v ./backend/vulkan/ > vk.log 2>&1 || rc=$?
-          grep -E "^(--- (PASS|FAIL|SKIP)|ok |FAIL)|skipped:" vk.log | head -80 || true
-          exit $rc
+          if [ "$rc" -ne 0 ]; then
+            cat vk.log
+            exit "$rc"
+          fi
+          grep -E "^(--- (PASS|SKIP)|ok )|skipped:" vk.log | head -80 || true
 
   # go.mod stays tidy (ollama pattern; zero-dep module today, this guards drift).
   tidy:
