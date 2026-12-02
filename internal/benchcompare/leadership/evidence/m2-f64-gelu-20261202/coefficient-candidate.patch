@@ -1,0 +1,224 @@
+diff --git a/backend/cpu/vgelu_f64_arm64.go b/backend/cpu/vgelu_f64_arm64.go
+index 0de375b5..279fc04d 100644
+--- a/backend/cpu/vgelu_f64_arm64.go
++++ b/backend/cpu/vgelu_f64_arm64.go
+@@ -43,38 +43,69 @@ const (
+ )
+ 
+ var (
+-	geluNVZero                                       = archsimd.BroadcastFloat64x2(0)
+-	geluNVHalf                                       = archsimd.BroadcastFloat64x2(0.5)
+-	geluNVOne                                        = archsimd.BroadcastFloat64x2(1)
+-	geluNVNegHalf                                    = archsimd.BroadcastFloat64x2(-0.5)
+-	geluNVInvSqrt2                                   = archsimd.BroadcastFloat64x2(geluNeonInvSqrt2)
+-	geluNVInvSqrt2Pi                                 = archsimd.BroadcastFloat64x2(cpuInvSqrt2Pi)
+-	geluNVSix                                        = archsimd.BroadcastFloat64x2(6)
+-	geluNVExpLo                                      = archsimd.BroadcastFloat64x2(-708)
+-	geluNVLog2e                                      = archsimd.BroadcastFloat64x2(1.4426950408889634)
+-	geluNVNLn2Hi                                     = archsimd.BroadcastFloat64x2(-6.93147180369123816490e-01)
+-	geluNVNLn2Lo                                     = archsimd.BroadcastFloat64x2(-1.90821492927058770002e-10)
+-	geluNVBias                                       = archsimd.BroadcastInt64x2(1023)
+-	geluNVAbs                                        = archsimd.BroadcastUint64x2(0x7fffffffffffffff)
+-	geluNVSign                                       = archsimd.BroadcastUint64x2(0x8000000000000000)
+-	geluNVE13                                        = geluNVB(1.6059043836821613e-10)
+-	geluNVE12                                        = geluNVB(2.08767569878681e-09)
+-	geluNVE11                                        = geluNVB(2.505210838544172e-08)
+-	geluNVE10                                        = geluNVB(2.755731922398589e-07)
+-	geluNVE9                                         = geluNVB(2.7557319223985893e-06)
+-	geluNVE8                                         = geluNVB(2.48015873015873e-05)
+-	geluNVE7                                         = geluNVB(1.984126984126984e-04)
+-	geluNVE6                                         = geluNVB(1.388888888888889e-03)
+-	geluNVE5                                         = geluNVB(8.333333333333333e-03)
+-	geluNVE4                                         = geluNVB(4.166666666666666e-02)
+-	geluNVE3                                         = geluNVB(1.6666666666666666e-01)
+-	geluNVE2                                         = geluNVB(0.5)
+-	geluNVT0, geluNVT1, geluNVT2, geluNVT3, geluNVT4 = geluNVB(geluNeonT0), geluNVB(geluNeonT1), geluNVB(geluNeonT2), geluNVB(geluNeonT3), geluNVB(geluNeonT4)
+-	geluNVU0, geluNVU1, geluNVU2, geluNVU3, geluNVU4 = geluNVB(geluNeonU0), geluNVB(geluNeonU1), geluNVB(geluNeonU2), geluNVB(geluNeonU3), geluNVB(geluNeonU4)
+-	geluNVP0, geluNVP1, geluNVP2, geluNVP3, geluNVP4 = geluNVB(geluNeonP0), geluNVB(geluNeonP1), geluNVB(geluNeonP2), geluNVB(geluNeonP3), geluNVB(geluNeonP4)
+-	geluNVP5, geluNVP6, geluNVP7, geluNVP8           = geluNVB(geluNeonP5), geluNVB(geluNeonP6), geluNVB(geluNeonP7), geluNVB(geluNeonP8)
+-	geluNVQ0, geluNVQ1, geluNVQ2, geluNVQ3           = geluNVB(geluNeonQ0), geluNVB(geluNeonQ1), geluNVB(geluNeonQ2), geluNVB(geluNeonQ3)
+-	geluNVQ4, geluNVQ5, geluNVQ6, geluNVQ7           = geluNVB(geluNeonQ4), geluNVB(geluNeonQ5), geluNVB(geluNeonQ6), geluNVB(geluNeonQ7)
++	geluNVZero       = archsimd.BroadcastFloat64x2(0)
++	geluNVHalf       = archsimd.BroadcastFloat64x2(0.5)
++	geluNVOne        = archsimd.BroadcastFloat64x2(1)
++	geluNVNegHalf    = archsimd.BroadcastFloat64x2(-0.5)
++	geluNVInvSqrt2   = archsimd.BroadcastFloat64x2(geluNeonInvSqrt2)
++	geluNVInvSqrt2Pi = archsimd.BroadcastFloat64x2(cpuInvSqrt2Pi)
++	geluNVSix        = archsimd.BroadcastFloat64x2(6)
++	geluNVExpLo      = archsimd.BroadcastFloat64x2(-708)
++	geluNVLog2e      = archsimd.BroadcastFloat64x2(1.4426950408889634)
++	geluNVNLn2Hi     = archsimd.BroadcastFloat64x2(-6.93147180369123816490e-01)
++	geluNVNLn2Lo     = archsimd.BroadcastFloat64x2(-1.90821492927058770002e-10)
++	geluNVBias       = archsimd.BroadcastInt64x2(1023)
++	geluNVAbs        = archsimd.BroadcastUint64x2(0x7fffffffffffffff)
++	geluNVSign       = archsimd.BroadcastUint64x2(0x8000000000000000)
++	geluExpCoeffs    = [...]archsimd.Float64x2{
++		geluNVB(1.6059043836821613e-10),
++		geluNVB(2.08767569878681e-09),
++		geluNVB(2.505210838544172e-08),
++		geluNVB(2.755731922398589e-07),
++		geluNVB(2.7557319223985893e-06),
++		geluNVB(2.48015873015873e-05),
++		geluNVB(1.984126984126984e-04),
++		geluNVB(1.388888888888889e-03),
++		geluNVB(8.333333333333333e-03),
++		geluNVB(4.166666666666666e-02),
++		geluNVB(1.6666666666666666e-01),
++		geluNVB(0.5),
++	}
++	geluErfNum = [...]archsimd.Float64x2{
++		geluNVB(geluNeonT0),
++		geluNVB(geluNeonT1),
++		geluNVB(geluNeonT2),
++		geluNVB(geluNeonT3),
++		geluNVB(geluNeonT4),
++	}
++	geluErfDen = [...]archsimd.Float64x2{
++		geluNVB(geluNeonU0),
++		geluNVB(geluNeonU1),
++		geluNVB(geluNeonU2),
++		geluNVB(geluNeonU3),
++		geluNVB(geluNeonU4),
++	}
++	geluErfcNum = [...]archsimd.Float64x2{
++		geluNVB(geluNeonP0),
++		geluNVB(geluNeonP1),
++		geluNVB(geluNeonP2),
++		geluNVB(geluNeonP3),
++		geluNVB(geluNeonP4),
++		geluNVB(geluNeonP5),
++		geluNVB(geluNeonP6),
++		geluNVB(geluNeonP7),
++		geluNVB(geluNeonP8),
++	}
++	geluErfcDen = [...]archsimd.Float64x2{
++		geluNVB(geluNeonQ0),
++		geluNVB(geluNeonQ1),
++		geluNVB(geluNeonQ2),
++		geluNVB(geluNeonQ3),
++		geluNVB(geluNeonQ4),
++		geluNVB(geluNeonQ5),
++		geluNVB(geluNeonQ6),
++		geluNVB(geluNeonQ7),
++	}
+ )
+ 
+ func geluNVB(v float64) archsimd.Float64x2 { return archsimd.BroadcastFloat64x2(v) }
+@@ -84,17 +115,17 @@ func expF64x2GELU(x archsimd.Float64x2) archsimd.Float64x2 {
+ 	kf := x.Mul(geluNVLog2e).Round()
+ 	r := kf.MulAdd(geluNVNLn2Hi, x)
+ 	r = kf.MulAdd(geluNVNLn2Lo, r)
+-	p := geluNVE13.MulAdd(r, geluNVE12)
+-	p = p.MulAdd(r, geluNVE11)
+-	p = p.MulAdd(r, geluNVE10)
+-	p = p.MulAdd(r, geluNVE9)
+-	p = p.MulAdd(r, geluNVE8)
+-	p = p.MulAdd(r, geluNVE7)
+-	p = p.MulAdd(r, geluNVE6)
+-	p = p.MulAdd(r, geluNVE5)
+-	p = p.MulAdd(r, geluNVE4)
+-	p = p.MulAdd(r, geluNVE3)
+-	p = p.MulAdd(r, geluNVE2)
++	p := geluExpCoeffs[0].MulAdd(r, geluExpCoeffs[1])
++	p = p.MulAdd(r, geluExpCoeffs[2])
++	p = p.MulAdd(r, geluExpCoeffs[3])
++	p = p.MulAdd(r, geluExpCoeffs[4])
++	p = p.MulAdd(r, geluExpCoeffs[5])
++	p = p.MulAdd(r, geluExpCoeffs[6])
++	p = p.MulAdd(r, geluExpCoeffs[7])
++	p = p.MulAdd(r, geluExpCoeffs[8])
++	p = p.MulAdd(r, geluExpCoeffs[9])
++	p = p.MulAdd(r, geluExpCoeffs[10])
++	p = p.MulAdd(r, geluExpCoeffs[11])
+ 	p = p.MulAdd(r, geluNVOne)
+ 	p = p.MulAdd(r, geluNVOne)
+ 	scale := kf.ConvertToInt64().Add(geluNVBias).ShiftAllLeft(52).ToBits().BitsToFloat64()
+@@ -104,15 +135,15 @@ func expF64x2GELU(x archsimd.Float64x2) archsimd.Float64x2 {
+ func erfF64x2GELU(y archsimd.Float64x2) archsimd.Float64x2 {
+ 	ay := y.Abs()
+ 	z := y.Mul(y)
+-	numT := geluNVT0.MulAdd(z, geluNVT1)
+-	numT = numT.MulAdd(z, geluNVT2)
+-	numT = numT.MulAdd(z, geluNVT3)
+-	numT = numT.MulAdd(z, geluNVT4)
+-	denU := z.Add(geluNVU0)
+-	denU = denU.MulAdd(z, geluNVU1)
+-	denU = denU.MulAdd(z, geluNVU2)
+-	denU = denU.MulAdd(z, geluNVU3)
+-	denU = denU.MulAdd(z, geluNVU4)
++	numT := geluErfNum[0].MulAdd(z, geluErfNum[1])
++	numT = numT.MulAdd(z, geluErfNum[2])
++	numT = numT.MulAdd(z, geluErfNum[3])
++	numT = numT.MulAdd(z, geluErfNum[4])
++	denU := z.Add(geluErfDen[0])
++	denU = denU.MulAdd(z, geluErfDen[1])
++	denU = denU.MulAdd(z, geluErfDen[2])
++	denU = denU.MulAdd(z, geluErfDen[3])
++	denU = denU.MulAdd(z, geluErfDen[4])
+ 	erfSmall := y.Mul(numT).Div(denU)
+ 	small := ay.Less(geluNVOne)
+ 	lanes := small.ToInt64x2()
+@@ -120,22 +151,22 @@ func erfF64x2GELU(y archsimd.Float64x2) archsimd.Float64x2 {
+ 		return erfSmall
+ 	}
+ 	e := expF64x2GELU(geluNVZero.Sub(z))
+-	numP := geluNVP0.MulAdd(ay, geluNVP1)
+-	numP = numP.MulAdd(ay, geluNVP2)
+-	numP = numP.MulAdd(ay, geluNVP3)
+-	numP = numP.MulAdd(ay, geluNVP4)
+-	numP = numP.MulAdd(ay, geluNVP5)
+-	numP = numP.MulAdd(ay, geluNVP6)
+-	numP = numP.MulAdd(ay, geluNVP7)
+-	numP = numP.MulAdd(ay, geluNVP8)
+-	denQ := ay.Add(geluNVQ0)
+-	denQ = denQ.MulAdd(ay, geluNVQ1)
+-	denQ = denQ.MulAdd(ay, geluNVQ2)
+-	denQ = denQ.MulAdd(ay, geluNVQ3)
+-	denQ = denQ.MulAdd(ay, geluNVQ4)
+-	denQ = denQ.MulAdd(ay, geluNVQ5)
+-	denQ = denQ.MulAdd(ay, geluNVQ6)
+-	denQ = denQ.MulAdd(ay, geluNVQ7)
++	numP := geluErfcNum[0].MulAdd(ay, geluErfcNum[1])
++	numP = numP.MulAdd(ay, geluErfcNum[2])
++	numP = numP.MulAdd(ay, geluErfcNum[3])
++	numP = numP.MulAdd(ay, geluErfcNum[4])
++	numP = numP.MulAdd(ay, geluErfcNum[5])
++	numP = numP.MulAdd(ay, geluErfcNum[6])
++	numP = numP.MulAdd(ay, geluErfcNum[7])
++	numP = numP.MulAdd(ay, geluErfcNum[8])
++	denQ := ay.Add(geluErfcDen[0])
++	denQ = denQ.MulAdd(ay, geluErfcDen[1])
++	denQ = denQ.MulAdd(ay, geluErfcDen[2])
++	denQ = denQ.MulAdd(ay, geluErfcDen[3])
++	denQ = denQ.MulAdd(ay, geluErfcDen[4])
++	denQ = denQ.MulAdd(ay, geluErfcDen[5])
++	denQ = denQ.MulAdd(ay, geluErfcDen[6])
++	denQ = denQ.MulAdd(ay, geluErfcDen[7])
+ 	erfc := e.Mul(numP).Div(denQ)
+ 	sign := y.ToBits().And(geluNVSign)
+ 	erfMiddle := geluNVOne.Sub(erfc).ToBits().And(geluNVAbs).Or(sign).BitsToFloat64()
+@@ -181,7 +212,8 @@ func geluGradF64GELUPoly(x, g float64) float64 {
+ 
+ func geluF64Eligible(x []float64) bool {
+ 	for _, v := range x {
+-		if !isFinite(v) || math.Abs(v) > 32 {
++		// An ordered upper bound also rejects NaN and both infinities.
++		if !(math.Abs(v) <= 32) {
+ 			return false
+ 		}
+ 	}
+@@ -193,13 +225,12 @@ func geluGradF64Eligible(x, g []float64) bool {
+ 	}
+ 	for _, v := range g {
+ 		a := math.Abs(v)
+-		if !isFinite(v) || a > 8 || (a != 0 && a < 1e-150) {
++		if !(a <= 8) || (a != 0 && a < 1e-150) {
+ 			return false
+ 		}
+ 	}
+ 	return true
+ }
+-func isFinite(x float64) bool { return !math.IsNaN(x) && !math.IsInf(x, 0) }
+ 
+ func vgeluF64(dst, src []float64) {
+ 	if !geluF64Eligible(src) {
