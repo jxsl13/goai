@@ -7,7 +7,7 @@ package cpu
 // gemm_amx_arm64.s (see that file for the encoding + preemption-safety
 // story); the m%32 / n%32 tails reuse the ADR-0026 NEON band kernels. Both
 // operands are pre-packed so the tile streams its A columns and B rows with
-// M1-safe 128-byte pair loads or M2/M3 256-byte quad loads:
+// 256-byte quad loads:
 //
 //	apack[tile][p*32+r] = A[(tile*32+r)*k + p]  (A columns, transposed)
 //	bpack[tile][p*32+j] = B[p*n + tile*32 + j]  (B rows, like the NEON pack)
@@ -18,7 +18,7 @@ package cpu
 // unchanged. The default (non-simd) build never sees this file.
 //
 // Gating: darwin-only at build time (macOS is the only OS whose kernel
-// context-switches AMX state; on Linux/Asahi the ops trap) and M1/M2/M3-only
+// context-switches AMX state; on Linux/Asahi the ops trap) and physical M2/M3-only
 // at run time (M4 replaced AMX with SME) — otherwise gemmF32AMX stays nil and
 // gemmF32 serves everything with NEON/Accelerate.
 
@@ -36,99 +36,28 @@ import (
 //go:noescape
 func gemmF32TileAMX32x32(apack, bpack, c *float32, k, ldc int)
 
-// gemmF32TileAMX32x32Pair is the M1-safe tile. It keeps the same packed-panel
-// ABI but loads one k row at a time with 128-byte pair loads.
-//
-//go:noescape
-func gemmF32TileAMX32x32Pair(apack, bpack, c *float32, k, ldc int)
-
-type amxGeneration uint8
-
-const (
-	amxGenerationUnsupported amxGeneration = iota
-	amxGenerationM1
-	amxGenerationM2
-	amxGenerationM3
-)
-
-func (g amxGeneration) String() string {
-	switch g {
-	case amxGenerationM1:
-		return "M1"
-	case amxGenerationM2:
-		return "M2"
-	case amxGenerationM3:
-		return "M3"
-	default:
-		return "unsupported"
-	}
-}
-
-type amxLoadWidth uint8
-
-const (
-	amxLoadPair amxLoadWidth = iota
-	amxLoadQuad
-)
-
-func classifyAppleAMXGeneration(brand string) amxGeneration {
-	switch brand {
-	case "Apple M1", "Apple M1 (Virtual)", "Apple M1 Pro", "Apple M1 Max", "Apple M1 Ultra":
-		return amxGenerationM1
-	case "Apple M2", "Apple M2 Pro", "Apple M2 Max", "Apple M2 Ultra":
-		return amxGenerationM2
-	case "Apple M3", "Apple M3 Pro", "Apple M3 Max", "Apple M3 Ultra":
-		return amxGenerationM3
-	default:
-		return amxGenerationUnsupported
-	}
-}
-
-func detectAppleAMXGeneration(sysctl func(string) (string, error)) (string, amxGeneration) {
-	brand, err := sysctl("machdep.cpu.brand_string")
-	if err != nil {
-		return "", amxGenerationUnsupported
-	}
-	return brand, classifyAppleAMXGeneration(brand)
-}
-
-func amxLoadWidthForGeneration(generation amxGeneration) (amxLoadWidth, bool) {
-	switch generation {
-	case amxGenerationM1:
-		return amxLoadPair, true
-	case amxGenerationM2, amxGenerationM3:
-		return amxLoadQuad, true
-	default:
-		return 0, false
-	}
-}
-
-var amxHostBrand, amxHostGeneration = detectAppleAMXGeneration(syscall.Sysctl)
-
 func init() {
-	if amxSupported() {
+	brand, err := syscall.Sysctl("machdep.cpu.brand_string")
+	if err == nil && supportsAMXQuadLoads(brand) {
 		gemmF32AMX = gemmF32AMXCompute
 	}
 }
 
-// amxSupported reports whether exact host classification selected an AMX load
-// width. There is no sysctl feature bit for AMX; unknown names, sysctl errors,
-// and M4+ therefore remain on the portable paths.
-func amxSupported() bool {
-	_, ok := amxLoadWidthForGeneration(amxHostGeneration)
-	return ok
+// The tile uses quad loads, which M1 does not implement. A virtual CPU can
+// advertise an Apple chip name while trapping even the AMX enable instruction.
+func supportsAMXQuadLoads(brand string) bool {
+	switch brand {
+	case "Apple M2", "Apple M2 Pro", "Apple M2 Max", "Apple M2 Ultra",
+		"Apple M3", "Apple M3 Pro", "Apple M3 Max", "Apple M3 Ultra":
+		return true
+	}
+	return false
 }
 
 // gemmF32AMXCompute computes C[m,n] = A·B on the AMX units, f32-native
 // (ADR-0021 tolerance). Returns false — punting to the caller's next path —
-// when the host generation is unsupported or the shape has no 32×32 interior
-// to amortize the packing passes.
+// when the shape has no 32×32 interior to amortize the packing passes.
 func gemmF32AMXCompute(A, B, C []float32, m, k, n int) bool {
-	switch amxHostGeneration {
-	case amxGenerationM1, amxGenerationM2, amxGenerationM3:
-	default:
-		return false
-	}
 	if m < 32 || n < 32 {
 		return false
 	}
@@ -211,11 +140,7 @@ func gemmF32AMXCompute(A, B, C []float32, m, k, n int) bool {
 			gr, gc := s/sgCols, s%sgCols
 			for rt := gr * gRows; rt < min((gr+1)*gRows, rowT); rt++ {
 				for ct := gc * gCols; ct < min((gc+1)*gCols, colT); ct++ {
-					if amxHostGeneration == amxGenerationM1 {
-						gemmF32TileAMX32x32Pair(&ap[rt*k*32], &bp[ct*k*32], &C[(rt*32)*n+ct*32], k, n)
-					} else {
-						gemmF32TileAMX32x32(&ap[rt*k*32], &bp[ct*k*32], &C[(rt*32)*n+ct*32], k, n)
-					}
+					gemmF32TileAMX32x32(&ap[rt*k*32], &bp[ct*k*32], &C[(rt*32)*n+ct*32], k, n)
 				}
 			}
 		}

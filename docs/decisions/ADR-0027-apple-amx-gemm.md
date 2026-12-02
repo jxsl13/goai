@@ -113,8 +113,8 @@ descriptor. The pinned [AMX load descriptor reference](https://github.com/corsix
 documents bit 60 as the M2 quad-load extension; M1 ignores it and therefore loaded only half of the
 register banks consumed by the former loop.
 
-Dispatch now classifies exact Apple M1/M2/M3 family names. M1 uses a dedicated 128-byte pair-load
-tile with four ascending-order `fma32` operations per K step; M2 and M3 retain the original
-256-byte quad-load tile. Unknown names, sysctl failures, and M4+ retain the portable fallback. This
-is a correctness qualification, not an M1 performance claim; exact M1 route evidence remains a
-native-CI gate.
+Dispatch enables the quad-load tile only for exact physical M2 and M3 family names.
+M1, virtual machines, unknown names and sysctl failures use the existing Accelerate
+or NEON path. On the macOS 15 hosted M1 VM, executing AMX enable trapped with
+SIGILL. The pair-load prototype passed on physical M2 Pro, but a physical M1
+qualification is still needed before enabling raw AMX there.

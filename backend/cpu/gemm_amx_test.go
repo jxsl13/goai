@@ -68,7 +68,6 @@ func checkTolerance(t *testing.T, got []float32, ref []float64, k int) {
 // interiors, m%32 / n%32 NEON tails, odd k (the pair-load remainder step),
 // and k=1 (the do-while edge).
 func TestGemmAMXMatchesReference(t *testing.T) {
-	t.Logf("AMX provenance: brand=%q generation=%s", amxHostBrand, amxHostGeneration)
 	if gemmF32AMX == nil {
 		t.Skip("no AMX on this host (needs Apple M1/M2/M3)")
 	}
