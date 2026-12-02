@@ -367,11 +367,11 @@ func ClipGradNorm(params []*tensor.Tensor, grad GradFn, maxNorm float64) (GradFn
 		// Typed fast paths (contiguous f32/f64): flat accumulation in float64,
 		// exactly the arithmetic of the generic widening path.
 		if gf := flatF64(g); gf != nil {
-			sumsq += parSumSqF64(gf) // large grads reduce across cores (deterministic, tol-reassoc)
+			sumsq = parSumSqF64(gf, sumsq)
 			continue
 		}
 		if gf := flatF32(g); gf != nil {
-			sumsq += parSumSqF32(gf)
+			sumsq = parSumSqF32(gf, sumsq)
 			continue
 		}
 		for i := range g.Numel() {

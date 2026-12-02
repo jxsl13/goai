@@ -126,8 +126,8 @@ func (l *LAMB) Step(grad GradFn) error {
 					u[i] = mh/(math.Sqrt(vh)+l.Eps) + l.WeightDecay*pf64[i]
 				}
 			})
-			wNorm2 = parSumSqF64(pf64) // Σθ² over the pre-update params; reassociated (tol ~1 ULP, cf. ClipGradNorm)
-			uNorm2 = parSumSqF64(u)
+			wNorm2 = parSumSqF64(pf64, 0) // Σθ² over the pre-update params; reassociated (tol ~1 ULP, cf. ClipGradNorm)
+			uNorm2 = parSumSqF64(u, 0)
 		case pf32 != nil && gf32 != nil:
 			parStep(n, func(lo, hi int) {
 				for i := lo; i < hi; i++ {
@@ -141,8 +141,8 @@ func (l *LAMB) Step(grad GradFn) error {
 					u[i] = mh/(math.Sqrt(vh)+l.Eps) + l.WeightDecay*float64(pf32[i])
 				}
 			})
-			wNorm2 = parSumSqF32(pf32)
-			uNorm2 = parSumSqF64(u)
+			wNorm2 = parSumSqF32(pf32, 0)
+			uNorm2 = parSumSqF64(u, 0)
 		default:
 			// Generic fallback: any dtype/layout via the widening accessors.
 			for i := range n {
