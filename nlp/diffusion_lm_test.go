@@ -477,3 +477,72 @@ func TestDiffusionGenerateSchedule(t *testing.T) {
 		t.Error("nil sampler: want error")
 	}
 }
+
+func TestDiffusionGreedyRepeatedMaskCounts(t *testing.T) {
+	m, err := NewDiffusionLM(DiffusionLMConfig{Vocab: 41, Ctx: 12, Dim: 16, Heads: 4, Layers: 1}, 29)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range [][2]int{{1, 7}, {4, 9}, {5, 12}, {7, 21}, {8, 9}} {
+		length, steps := tc[0], tc[1]
+		previous, productive, repeated := length, 0, 0
+		want, err := m.diffusionGenerate(length, steps, Greedy(), func(step int, seq []int) {
+			masked := 0
+			for _, token := range seq {
+				if token == m.MaskID() {
+					masked++
+				}
+			}
+			switch previous - masked {
+			case 0:
+				repeated++
+			case 1:
+				productive++
+			default:
+				t.Fatalf("length %d steps %d round %d moved from %d masks to %d", length, steps, step, previous, masked)
+			}
+			previous = masked
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if productive != length || repeated == 0 || previous != 0 {
+			t.Fatalf("length %d steps %d productive=%d repeated=%d final masks=%d", length, steps, productive, repeated, previous)
+		}
+		got, err := m.DiffusionGenerate(length, steps, Greedy())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("length %d steps %d got %v, full schedule %v", length, steps, got, want)
+		}
+	}
+}
+
+func TestDiffusionDiscardedProposalsPreserveRNG(t *testing.T) {
+	m, err := NewDiffusionLM(DiffusionLMConfig{Vocab: 41, Ctx: 12, Dim: 16, Heads: 4, Layers: 1}, 29)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range [][2]int{{1, 8}, {5, 12}, {7, 32}, {12, 8}} {
+		for _, opts := range [][]SamplerOption{
+			{WithTemperature(0.9)},
+			{WithTopK(5), WithXTC(0.7), WithXTCThreshold(0.01)},
+			{WithXTC(1), WithXTCThreshold(1)},
+			{WithXTC(0.5), WithXTCThreshold(0)},
+		} {
+			a, b := NewSampler(917, opts...), NewSampler(917, opts...)
+			got, err := m.DiffusionGenerate(tc[0], tc[1], a)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, err := m.diffusionGenerate(tc[0], tc[1], b, func(int, []int) {})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(got, want) || a.source().Uint64() != b.source().Uint64() {
+				t.Fatalf("length %d steps %d changed the tokens or subsequent RNG state", tc[0], tc[1])
+			}
+		}
+	}
+}
