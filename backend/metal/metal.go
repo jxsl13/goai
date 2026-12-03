@@ -5521,8 +5521,8 @@ func (r *Recorder) FlashMM(q, k, v, o *DeviceBuffer, sq, sk, dm, heads, kvHeads,
 	return nil
 }
 
-// SetFlashMM toggles the matrix-unit prefill attention path. Test seam: MHA routes to it, so a
-// parity test must switch it off to obtain the reference kernel's result for the same inputs.
+// SetFlashMM enables or disables matrix-unit attention, including cached-prompt score
+// computation on supported devices. Disabling it selects the established reference path.
 func SetFlashMM(on bool) {
 	v := C.int(0)
 	if on {
@@ -5556,13 +5556,13 @@ func chainMatMulReLU(a, b []float32, m, k, n int) ([]float32, error) {
 	return out, nil
 }
 
-//go:embed kernels/short_prefill.metal
-var shortPrefillSource string
+//go:embed kernels/m2_prefill.metal
+var m2PrefillSource string
 
 func init() {
 	concurrentDecodeRecorder.Store(true)
 	if Available() {
-		C.mtl_set_short_prefill_source((*C.char)(unsafe.Pointer(unsafe.StringData(shortPrefillSource))), C.size_t(len(shortPrefillSource)))
+		C.mtl_set_m2_prefill_source((*C.char)(unsafe.Pointer(unsafe.StringData(m2PrefillSource))), C.size_t(len(m2PrefillSource)))
 		backend.Register(Backend{})
 	}
 	// no device → not registered → feature detection via backend.Available() (§I4/§V4)

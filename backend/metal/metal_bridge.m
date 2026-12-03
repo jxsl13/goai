@@ -5726,22 +5726,40 @@ static int recorder_dequant_f16_segment(void* rec, id<MTLBuffer> weight,
 }
 
 // Installed once during package initialization. Metal compilation remains lazy.
-static NSString *shortPrefillSource;
-void mtl_set_short_prefill_source(const char *source, size_t length) {
+static NSString *m2PrefillSource;
+void mtl_set_m2_prefill_source(const char *source, size_t length) {
     if ([gDevice.name hasPrefix:@"Apple M2"]) {
-        shortPrefillSource = [[NSString alloc] initWithBytes:source length:length
+        m2PrefillSource = [[NSString alloc] initWithBytes:source length:length
                                                    encoding:NSUTF8StringEncoding];
     }
 }
 
+static id<MTLLibrary> m2_prefill_library(void) {
+    static dispatch_once_t once;
+    static id<MTLLibrary> library;
+    dispatch_once(&once, ^{
+        library = [gDevice newLibraryWithSource:m2PrefillSource options:nil error:NULL];
+    });
+    return library;
+}
+
+static id<MTLBuffer> recorder_prefill_scratch(void *rec, const void *key, size_t bytes) {
+    id<MTLCommandBuffer> cmd = recorder_command_buffer(rec);
+    id<MTLBuffer> buffer = objc_getAssociatedObject(cmd, key);
+    if (buffer.length < bytes) {
+        buffer = [gDevice newBufferWithLength:bytes options:MTLResourceStorageModePrivate];
+        if (buffer) objc_setAssociatedObject(cmd, key, buffer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    return buffer;
+}
+
 static BOOL encode_short_prefill(void *rec, id<MTLBuffer> x, id<MTLBuffer> weight,
                                  id<MTLBuffer> out, int m, int k, int n, int qt) {
-    if (!shortPrefillSource || m < 8 || m > 32 || n % 8 != 0) return NO;
-    static dispatch_once_t initLibrary, initProject[2][4];
-    static id<MTLLibrary> library;
+    if (!m2PrefillSource || m < 8 || m > 32 || n % 8 != 0) return NO;
+    static dispatch_once_t initPack, initProject[2][4];
+    id<MTLLibrary> library = m2_prefill_library();
     static id<MTLComputePipelineState> pack, project[2][4];
-    dispatch_once(&initLibrary, ^{
-        library = [gDevice newLibraryWithSource:shortPrefillSource options:nil error:NULL];
+    dispatch_once(&initPack, ^{
         id<MTLFunction> fn = [library newFunctionWithName:@"pack_prefill"];
         if (fn) pack = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
@@ -5763,14 +5781,9 @@ static BOOL encode_short_prefill(void *rec, id<MTLBuffer> x, id<MTLBuffer> weigh
     // Reuse storage within a command buffer. Independent recorders can encode
     // concurrently and a pending command keeps its own activation storage alive.
     static char scratchKey;
-    id<MTLCommandBuffer> cmd = recorder_command_buffer(rec);
-    id<MTLBuffer> packed = objc_getAssociatedObject(cmd, &scratchKey);
     size_t bytes = (size_t)tiles * 8 * k * sizeof(uint16_t);
-    if (packed.length < bytes) {
-        packed = [gDevice newBufferWithLength:bytes options:MTLResourceStorageModePrivate];
-        if (!packed) return NO;
-        objc_setAssociatedObject(cmd, &scratchKey, packed, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
+    id<MTLBuffer> packed = recorder_prefill_scratch(rec, &scratchKey, bytes);
+    if (!packed) return NO;
 
     uint32_t shape[] = {(uint32_t)m, (uint32_t)k, (uint32_t)n};
     recorder_memory_barrier(rec); // a previous projection can still be reading packed
@@ -5935,7 +5948,7 @@ static int q4k_dq_gemm_f16_eligible(int M, int K, int N, int qt) {
 // Keep both batch sizes in the same half-precision projection family. Cache
 // budgets and routing controls can change after the resident weights are built.
 int mtl_can_reduce_prefill_rows(int rows, int tile, int k, int n, int qt) {
-    return shortPrefillSource != nil && n % 8 == 0 &&
+    return m2PrefillSource != nil && n % 8 == 0 &&
            q4k_dq_gemm_f16_eligible(rows, k, n, qt) &&
            q4k_dq_gemm_f16_eligible(tile, k, n, qt);
 }
@@ -7900,17 +7913,86 @@ int mtl_mha_decode_host(const float* Q, const float* K, const float* V, float* O
     }
 }
 
+// Cache extension uses fp32 matrix-unit QK scores and the decode kernel's
+// lane-wise online softmax. Slice the query dimension to bound transient
+// storage even when the retained prefix is long.
+static BOOL encode_cached_attention(void *rec, id<MTLBuffer> q, id<MTLBuffer> k,
+                                    id<MTLBuffer> v, id<MTLBuffer> out,
+                                    int sq, int sk, int heads, int kvHeads, float scale, bool halfKV) {
+    if (!gFlashMMEnabled || !m2PrefillSource || sk <= sq || sk - sq < 128) return NO;
+    const size_t maxBytes = 16 * 1024 * 1024;
+    size_t rowBytes = (size_t)heads * sk * sizeof(float);
+    if (!rowBytes || rowBytes > maxBytes / 8) return NO;
+    size_t capacity = MIN((size_t)sq, (maxBytes / rowBytes) / 8 * 8);
+
+    static dispatch_once_t initPipeline[2];
+    static id<MTLComputePipelineState> scorePipeline[2], valuePipeline[2];
+    dispatch_once(&initPipeline[halfKV], ^{
+        id<MTLLibrary> library = m2_prefill_library();
+        MTLFunctionConstantValues *constants = [MTLFunctionConstantValues new];
+        [constants setConstantValue:&halfKV type:MTLDataTypeBool atIndex:2];
+        id<MTLFunction> score = [library newFunctionWithName:@"cached_scores"
+                                            constantValues:constants error:NULL];
+        id<MTLFunction> value = [library newFunctionWithName:@"cached_values"
+                                            constantValues:constants error:NULL];
+        if (score) scorePipeline[halfKV] = [gDevice newComputePipelineStateWithFunction:score error:NULL];
+        if (value) valuePipeline[halfKV] = [gDevice newComputePipelineStateWithFunction:value error:NULL];
+    });
+    id<MTLComputePipelineState> score = scorePipeline[halfKV], value = valuePipeline[halfKV];
+    if (score.threadExecutionWidth != 32 || value.threadExecutionWidth != 32 ||
+        MIN(score.maxTotalThreadsPerThreadgroup, value.maxTotalThreadsPerThreadgroup) < 128) return NO;
+
+    static char scoreKey;
+    id<MTLBuffer> scratch = recorder_prefill_scratch(rec, &scoreKey, capacity * rowBytes);
+    if (!scratch) return NO;
+    struct {
+        uint32_t queries, keys, heads, kvHeads, firstQuery, tileRows;
+        float scale;
+    } shape = {sq, sk, heads, kvHeads, 0, 0, scale};
+    for (size_t first = 0; first < (size_t)sq; first += capacity) {
+        shape.firstQuery = (uint32_t)first;
+        shape.tileRows = (uint32_t)MIN(capacity, sq - first);
+        recorder_memory_barrier(rec);
+        id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"mha.cached.scores");
+        [enc setComputePipelineState:score];
+        [enc setBuffer:q offset:0 atIndex:0];
+        [enc setBuffer:k offset:0 atIndex:1];
+        [enc setBuffer:scratch offset:0 atIndex:2];
+        [enc setBytes:&shape length:sizeof(shape) atIndex:3];
+        [enc dispatchThreadgroups:MTLSizeMake(((size_t)sk + 31) / 32, (shape.tileRows + 7) / 8, heads)
+            threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+        recorder_end_compute_encoder(rec, enc);
+
+        recorder_memory_barrier(rec);
+        enc = recorder_compute_encoder(rec, halfKV ? @"mha.f16kv.cached.values" : @"mha.cached.values");
+        [enc setComputePipelineState:value];
+        [enc setBuffer:scratch offset:0 atIndex:0];
+        [enc setBuffer:v offset:0 atIndex:1];
+        [enc setBuffer:out offset:0 atIndex:2];
+        [enc setBytes:&shape length:sizeof(shape) atIndex:3];
+        [enc dispatchThreadgroups:MTLSizeMake(heads, shape.tileRows, 1)
+            threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+        recorder_end_compute_encoder(rec, enc);
+    }
+    return YES;
+}
+
 int mtl_recorder_mha(void* rec, void* qh, void* kh, void* vh, void* oh,
                      int sq, int sk, int dm, int heads, int kvHeads, int dk,
                      int causal, int window, float scale, int qElemOff) {
     if (rec == NULL || qh == NULL || kh == NULL || vh == NULL || oh == NULL || qElemOff < 0) return -2;
+    if (sq >= 32 && window == 0 && dk == 64 && qElemOff == 0 && causal && heads > 0 && kvHeads > 0 &&
+        heads % kvHeads == 0 && dm / 64 == heads && dm % 64 == 0 &&
+        encode_cached_attention(rec, (__bridge id<MTLBuffer>)qh, (__bridge id<MTLBuffer>)kh,
+                                (__bridge id<MTLBuffer>)vh, (__bridge id<MTLBuffer>)oh,
+                                sq, sk, heads, kvHeads, scale, false)) return 0;
     // Cooperative fast path (§T428 decode, §T431 generalized to sq>1 for prefill windows): one
     // 32-lane simdgroup per (query row, head) — sq·heads simdgroups vs the two-pass kernel's
     // sq·heads single THREADS, whose serial key streaming made long-context prefill windows
     // ~12× slower (§T431: 291ms @pos1792). causal row bound jmax = sk-sq+i+1; window stays on
     // the two-pass kernel. At sq==1 causal is irrelevant, so non-causal decode also routes here.
-    // The automatic matrix-unit route is qualified for square prefill. Cached-prompt
-    // appends retain the decode reduction order used by the trained-model reference.
+    // Square prefill also uses matrix units for the value product. The cached-prompt
+    // route above accumulates values in the decode kernel's order.
     // Measured against the decode kernel: seq=64 2.35x, 128 2.35x, 256 3.36x, 512 3.97x.
     if (gFlashMMEnabled && window == 0 && dk == 64 && sq >= 32 && sq == sk && qElemOff == 0 &&
         mtl_recorder_flash_mm(rec, qh, kh, vh, oh, sq, sk, dm, heads, kvHeads, causal, scale) == 0) {
@@ -8018,6 +8100,8 @@ int mtl_recorder_mha_f16kv(void* rec, void* qh, void* kh, void* vh, void* oh,
     id<MTLBuffer> kb = (__bridge id<MTLBuffer>)kh;
     id<MTLBuffer> vb = (__bridge id<MTLBuffer>)vh;
     id<MTLBuffer> ob = (__bridge id<MTLBuffer>)oh;
+    if (sq >= 32 && qElemOff == 0 && causal &&
+        encode_cached_attention(rec, qb, kb, vb, ob, sq, sk, heads, kvHeads, scale, true)) return 0;
     NSUInteger qNeed = ((NSUInteger)qElemOff + (NSUInteger)sq*dm) * sizeof(float);
     NSUInteger kvNeed = (NSUInteger)sk * kvHeads * dk * sizeof(uint16_t);
     NSUInteger oNeed = (NSUInteger)sq * dm * sizeof(float);

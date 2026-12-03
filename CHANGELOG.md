@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Accelerated M2 causal attention for multi-token appends to a populated cache. On TinyLlama-1.1B Q4_K_M, appending 256 tokens after 1,536 cached tokens rose from 486.4 to 1,297.7 tokens/s with f16 KV.
+
 - Fixed the causal prefix offset and partial query tiles in the explicit Metal FlashMM operation. The TinyLlama comparison now covers multi-token appends to a populated cache.
 
 - Reduced last-token prefill work after the final attention layer. On M2 Pro, TinyLlama-1.1B Q4_K_M at 1,024 tokens improved from 480.32 to 463.54 ms.
