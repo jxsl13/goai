@@ -531,3 +531,60 @@ kernel void add_half_residual(device const half *product [[buffer(0)]], device f
                               uint i [[thread_position_in_grid]]) {
     residual[i] += float(product[i]);
 }
+
+struct ShortDecodeShape {
+    uint keys, heads, kvHeads;
+    float scale;
+};
+
+// One group handles a query head. Compute each key's score once, then let
+// eight SIMD groups update disjoint features. Each lane still visits the
+// same keys and combines the same partials as the one-row decode kernel.
+kernel void short_decode(device const float *q [[buffer(0)]], device const uchar *keys [[buffer(1)]],
+                         device const uchar *values [[buffer(2)]], device float *out [[buffer(3)]],
+                         constant ShortDecodeShape &s [[buffer(4)]], uint head [[threadgroup_position_in_grid]],
+                         ushort tid [[thread_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]],
+                         ushort group [[simdgroup_index_in_threadgroup]]) {
+    constexpr ushort features = 8;
+    uint kvWidth = s.kvHeads * 64, kvOff = (head / (s.heads / s.kvHeads)) * 64;
+    threadgroup float scores[128];
+    if (tid < s.keys) {
+        float dot = 0;
+        ulong base = ulong(tid) * kvWidth + kvOff;
+        for (ushort d = 0; d < 64; d++) {
+            float k = halfKV ? float(((device const half *)keys)[base + d])
+                             : ((device const float *)keys)[base + d];
+            dot += q[head * 64 + d] * k;
+        }
+        scores[tid] = dot * s.scale;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    float peak = -INFINITY, total = 0, acc[features] = {};
+    for (uint j = lane; j < s.keys; j += 32) {
+        float score = scores[j], next = max(peak, score);
+        float previous = exp(peak - next), weight = exp(score - next);
+        total = previous * total + weight;
+        ulong base = ulong(j) * kvWidth + kvOff + group * features;
+        for (ushort d = 0; d < features; d++) {
+            float v = halfKV ? float(((device const half *)values)[base + d])
+                             : ((device const float *)values)[base + d];
+            acc[d] = fma(weight, v, previous * acc[d]);
+        }
+        peak = next;
+    }
+    for (ushort delta = 16; delta > 0; delta >>= 1) {
+        float otherPeak = simd_shuffle_down(peak, delta), otherTotal = simd_shuffle_down(total, delta);
+        float next = max(peak, otherPeak);
+        float2 factors = cached_merge_factors(peak, otherPeak, next);
+        for (ushort d = 0; d < features; d++) {
+            float other = simd_shuffle_down(acc[d], delta);
+            acc[d] = fma(factors.y, other, factors.x * acc[d]);
+        }
+        total = factors.x * total + factors.y * otherTotal;
+        peak = next;
+    }
+    if (lane == 0) {
+        for (ushort d = 0; d < features; d++) out[head * 64 + group * features + d] = acc[d] / total;
+    }
+}

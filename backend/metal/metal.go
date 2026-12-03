@@ -5087,7 +5087,7 @@ func (r *Recorder) MHAAt(q, k, v, o *DeviceBuffer, qOff, sq, sk, dm, heads, kvHe
 		return fmt.Errorf("metal: Recorder mha shape mismatch: q=%d(off %d) o=%d (want %d) k=%d v=%d (need >=%d)", q.n, qOff, o.n, sq*dm, k.n, v.n, sk*kvHeads*dk)
 	}
 	rc := C.mtl_recorder_mha(r.handle, q.handle, k.handle, v.handle, o.handle,
-		C.int(sq), C.int(sk), C.int(dm), C.int(heads), C.int(kvHeads), C.int(dk), C.int(causal), C.int(window), C.float(scale), C.int(qOff))
+		C.int(sq), C.int(sk), C.int(dm), C.int(heads), C.int(kvHeads), C.int(dk), C.int(causal), C.int(window), C.float(scale), C.int(qOff), r.takeBarrier())
 	if rc != 0 {
 		return fmt.Errorf("metal: Recorder mha failed (%d)", int(rc))
 	}
