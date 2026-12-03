@@ -5538,7 +5538,9 @@ func SetQ4KDequantGemm(on bool) {
 }
 
 // FlashMM records matrix-unit attention with 64 features per head. For a cached
-// causal prompt, query row i attends through key sk-sq+i.
+// causal prompt, query row i attends through key sk-sq+i. On M2, explicit
+// FlashMM can split a long key range into independently accumulated softmax
+// partitions. Its float32 reduction order can differ from [Recorder.MHA].
 func (r *Recorder) FlashMM(q, k, v, o *DeviceBuffer, sq, sk, dm, heads, kvHeads, causal int, scale float32) error {
 	if r == nil || r.handle == nil || q == nil || k == nil || v == nil || o == nil {
 		return errors.New("metal: FlashMM requires a live recorder and four device buffers")

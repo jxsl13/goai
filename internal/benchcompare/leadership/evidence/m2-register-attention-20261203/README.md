@@ -42,6 +42,26 @@ element passed the independent float64 NumPy reference check. The largest
 absolute difference from that reference was 1.61e-07.
 [All 5,184 operator observations](attention.csv).
 
+## Additional head layouts
+
+Two further six-round comparisons used eight independent query/KV heads and
+16 query heads sharing a single KV head. Both used all nine shapes and the
+same float64 oracle. The table gives synchronized latency in milliseconds.
+FlashMM won all six rounds at the largest shape for each layout. MLX led
+all six at 32 queries over 512 cached tokens for each layout.
+[All 5,832 head-layout observations](head-layouts.csv).
+
+| Query heads | KV heads | Queries | Cached tokens | FlashMM | Fastest MLX | FlashMM wins |
+|---:|---:|---:|---:|---:|---:|---:|
+| 8 | 8 | 32 | 512 | 0.235 | 0.205 | 0/6 |
+| 8 | 8 | 32 | 1,536 | 0.218 | 0.289 | 5/6 |
+| 8 | 8 | 128 | 1,024 | 0.285 | 0.275 | 1/6 |
+| 8 | 8 | 256 | 1,536 | 0.461 | 0.509 | 6/6 |
+| 16 | 1 | 32 | 512 | 0.242 | 0.209 | 0/6 |
+| 16 | 1 | 32 | 1,536 | 0.254 | 0.301 | 5/6 |
+| 16 | 1 | 128 | 1,024 | 0.347 | 0.381 | 6/6 |
+| 16 | 1 | 256 | 1,536 | 0.683 | 0.749 | 6/6 |
+
 ## Trained TinyLlama throughput
 
 Five fresh-process campaigns alternated the previous and updated Go builds.
@@ -112,6 +132,8 @@ git worktree add --detach /tmp/goai-attn-before 069808b7
 (cd /tmp/goai-attn-before && go test -c -o /tmp/attn-before.test ./internal/benchcompare)
 go test -c -o /tmp/attn.test ./internal/benchcompare
 OPENBLAS_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1 python testdata/bench_mlx_attention.py /tmp/attn.test --baseline /tmp/attn-before.test --campaigns 8 --csv /tmp/attention.csv
+OPENBLAS_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1 python testdata/bench_mlx_attention.py /tmp/attn.test --heads 8 --kv-heads 8 --campaigns 6 --csv /tmp/attention-mha.csv
+OPENBLAS_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1 python testdata/bench_mlx_attention.py /tmp/attn.test --heads 16 --kv-heads 1 --campaigns 6 --csv /tmp/attention-mqa.csv
 export GOAI_TINYLLAMA_GGUF=/path/to/tinyllama-1.1b-q4km.gguf
 go test -count=1 -v -run '^TestTinyLlamaVsLlamaCpp$/^(pp[0-9]+(_ctx[0-9]+)?|tg64_ctx512)$' ./llamagpu
 cp llamagpu/attention_replay_test.go /tmp/goai-attn-before/llamagpu/
