@@ -123,8 +123,8 @@ type ropeF16KVAppendRecorder interface {
 // ordinary recorder interface for every other backend while allowing a grouped projection to
 // rotate q/k and materialize contiguous q/k/v in one dispatch instead of rotate plus three copies.
 type ropePairSplitRecorder interface {
-	RoPEPairSplit(qkv, inv, q, k, v buffer,
-		seq, stride, headsQ, offQ, headsK, offK, hd, half, vOff, vDim, pos int, posDiv float32,
+	RoPEPairSplitF32KV(qkv, inv, q, k, v buffer,
+		seq, stride, headsQ, offQ, headsK, offK, hd, half, vOff, vDim, pos, cacheOff int, posDiv float32,
 	) error
 	RoPEPairSplitF16KV(qkv, inv, q, k, v, kCache, vCache buffer,
 		seq, stride, headsQ, offQ, headsK, offK, hd, half, vOff, vDim, pos, cacheOff int, posDiv float32,
@@ -3844,10 +3844,9 @@ func (d *Decoder) stepNInto(tokens []int, pos int, lastOnly bool, out []float32)
 			}
 			continue
 		}
-		// fused QKV (§T613): one [k,stride] matmul; q/k bands rotate in place (RoPEAt's
-		// width parameter acts as the row stride), then Copy2D extracts q contiguously
-		// and deposits the k/v bands directly as cache rows. Recording order = execution
-		// order: norm first, then the projection branch.
+		// A fused projection stores Q, K and V in bands of the same row.
+		// Rotate and split directly into the query and cache destinations
+		// when the recorder supports it. Otherwise copy the rotated bands.
 		e := d.recordAttnNorm(r, b, k)
 		attnK, attnV, attnF16 := b.kC, b.vC, d.f16KV
 		prefillQKV := b.wqkv
@@ -3861,19 +3860,18 @@ func (d *Decoder) stepNInto(tokens []int, pos int, lastOnly bool, out []float32)
 				d.recordQKNorm(r, b, k, stride), // per-head QK-norm (Qwen3); no-op otherwise
 			)
 			split := false
-			// Initial f16-KV prefill also needs contiguous f32 K/V for attention.
-			// The split can also write the rotated keys and values into the half cache.
+			// Float32 attention can read its cache directly. Initial f16 prefill
+			// also needs contiguous float32 K/V alongside the rounded cache.
 			needsContiguousKV := d.f16KV && pos == 0
-			if sr, ok := r.(ropePairSplitRecorder); ok && (mixedQKV || needsContiguousKV) && !d.noRope && d.rotaryDim == d.dk {
+			if sr, ok := r.(ropePairSplitRecorder); ok && (!d.f16KV || mixedQKV || needsContiguousKV) && !d.noRope && d.rotaryDim == d.dk && d.dk%2 == 0 {
 				if d.f16KV {
 					e = firstErr(e, sr.RoPEPairSplitF16KV(d.qkv.b, d.dinv.b, d.q.b, d.k.b, d.v_.b, b.kC, b.vC,
 						k, stride, H, 0, KVH, D, dk, d.half, D+kvDim, kvDim, pos, pos*kvDim, d.posDiv))
 				} else {
-					e = firstErr(e, sr.RoPEPairSplit(
-						d.qkv.b, d.dinv.b, d.q.b, d.k.b, d.v_.b,
-						k, stride, H, 0, KVH, D, dk, d.half, D+kvDim, kvDim, pos, d.posDiv,
+					e = firstErr(e, sr.RoPEPairSplitF32KV(
+						d.qkv.b, d.dinv.b, d.q.b, b.kC, b.vC,
+						k, stride, H, 0, KVH, D, dk, d.half, D+kvDim, kvDim, pos, pos*kvDim, d.posDiv,
 					))
-					e = firstErr(e, d.recordKVPairBlit(r, d.k.b, 0, d.v_.b, 0, b.kC, b.vC, pos*kvDim, k*kvDim))
 				}
 				split = true
 				if needsContiguousKV {

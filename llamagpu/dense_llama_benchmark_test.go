@@ -59,8 +59,14 @@ func TestDenseLlamaCheckpoint(t *testing.T) {
 	logits, err := os.Create(filepath.Join(out, "logits.f32"))
 	check(err)
 	defer func() { check(logits.Close()) }()
-	traces := [][]string{{"prompt", "prompt_tokens", "greedy_ids"}}
-	lengths := []int{1, 8, 17, 32, 64, 128}
+	traces := [][]string{{"prompt", "prompt_tokens", "greedy_ids", "prefix_tokens"}}
+	type workload struct{ rows, prefix int }
+	promptsOnly := []workload{{1, 0}, {8, 0}, {17, 0}, {32, 0}, {64, 0}, {128, 0}}
+	var appends []workload
+	if os.Getenv("GOAI_DENSE_CACHE_APPENDS") == "1" {
+		appends = []workload{{17, 32}, {32, 64}, {64, 128}}
+	}
+	cases := slices.Concat(promptsOnly, appends)
 	repeat := func(ids []int, n int) []int {
 		t.Helper()
 		if len(ids) == 0 {
@@ -73,9 +79,14 @@ func TestDenseLlamaCheckpoint(t *testing.T) {
 		return x
 	}
 	for i, prompt := range prompts {
-		tokens := repeat(prompt.IDs, 128)
-		for _, n := range lengths {
-			last, err := d.StepNLast(tokens[:n], 0)
+		tokens := repeat(prompt.IDs, 256)
+		for _, work := range cases {
+			n, pos := work.rows, work.prefix
+			if pos > 0 {
+				_, err := d.StepNLast(tokens[:pos], 0)
+				check(err)
+			}
+			last, err := d.StepNLast(tokens[pos:pos+n], pos)
 			check(err)
 			for _, v := range last {
 				if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
@@ -88,11 +99,11 @@ func TestDenseLlamaCheckpoint(t *testing.T) {
 				token := slices.Index(last, slices.Max(last))
 				ids[j] = strconv.Itoa(token)
 				if j+1 < len(ids) {
-					last, err = d.Step(token, n+j)
+					last, err = d.Step(token, pos+n+j)
 					check(err)
 				}
 			}
-			traces = append(traces, []string{strconv.Itoa(i), strconv.Itoa(n), strings.Join(ids, " ")})
+			traces = append(traces, []string{strconv.Itoa(i), strconv.Itoa(n), strings.Join(ids, " "), strconv.Itoa(pos)})
 		}
 	}
 	writeCSV := func(name string, rows [][]string) {
@@ -106,11 +117,20 @@ func TestDenseLlamaCheckpoint(t *testing.T) {
 	}
 	writeCSV("traces.csv", traces)
 	samples := [][]string{{"workload", "sample", "ns_per_forward"}}
-	tokens := repeat(prompts[0].IDs, 128)
-	for _, n := range append(lengths, 0) {
+	tokens := repeat(prompts[0].IDs, 256)
+	for _, work := range slices.Concat(promptsOnly, []workload{{0, 0}}, appends) {
+		n, pos := work.rows, work.prefix
 		name := "pp" + strconv.Itoa(n)
 		if n == 0 {
 			name = "tg32"
+		}
+		if pos > 0 {
+			name += "_ctx" + strconv.Itoa(pos)
+		}
+		prepare := func() {
+			if pos > 0 {
+				check(d.stepNInto(tokens[:pos], 0, true, nil))
+			}
 		}
 		run := func() {
 			t.Helper()
@@ -120,13 +140,15 @@ func TestDenseLlamaCheckpoint(t *testing.T) {
 				}
 				return
 			}
-			check(d.stepNInto(tokens[:n], 0, true, nil))
+			check(d.stepNInto(tokens[pos:pos+n], pos, true, nil))
 		}
 		warm := time.Now()
 		for i := 0; i < 2 || time.Since(warm) < 75*time.Millisecond; i++ {
+			prepare()
 			run()
 		}
 		for j := 1; j <= 7; j++ {
+			prepare()
 			start := time.Now()
 			run()
 			ns := time.Since(start).Nanoseconds()

@@ -875,7 +875,7 @@ int mtl_recorder_rope2(void* rec, void* qh, void* invh,
 int mtl_recorder_rope2_split(void* rec, void* qkvh, void* invh,
                              void* qh, void* kh, void* vh,
                              int seq, int stride, int headsQ, int offQ, int headsK, int offK,
-                             int hd, int half, int vOff, int vDim, int posOffset, float posDiv, void *kc, void *vc, int cacheOff) {
+                             int hd, int half, int vOff, int vDim, int posOffset, float posDiv, void *kc, void *vc, int cacheOff, int barrierBefore) {
     if (rec == NULL || qkvh == NULL || invh == NULL || qh == NULL || kh == NULL || vh == NULL) return -2;
     bool cache = kc != NULL && vc != NULL;
     bool fused = cache && hd == 64 && half == 32 && vDim == headsK * 64;
@@ -885,6 +885,7 @@ int mtl_recorder_rope2_split(void* rec, void* qkvh, void* invh,
         pipe = rope2_pipeline(RoPE2Split);
     }
     if (!pipe) return -6;
+    if (barrierBefore) recorder_memory_barrier(rec);
     int P[12] = {seq, stride, headsQ, offQ, headsK, offK, hd, half, vOff, vDim, posOffset, cacheOff};
     float F[1] = {posDiv};
     int total = seq * ((headsQ + headsK) * half + vDim);
@@ -893,8 +894,9 @@ int mtl_recorder_rope2_split(void* rec, void* qkvh, void* invh,
     [enc setBuffer:(__bridge id<MTLBuffer>)qkvh offset:0 atIndex:0];
     [enc setBuffer:(__bridge id<MTLBuffer>)invh offset:0 atIndex:1];
     [enc setBuffer:(__bridge id<MTLBuffer>)qh offset:0 atIndex:2];
-    [enc setBuffer:(__bridge id<MTLBuffer>)kh offset:0 atIndex:3];
-    [enc setBuffer:(__bridge id<MTLBuffer>)vh offset:0 atIndex:4];
+    NSUInteger dstOff = cache ? 0 : (NSUInteger)cacheOff * sizeof(float);
+    [enc setBuffer:(__bridge id<MTLBuffer>)kh offset:dstOff atIndex:3];
+    [enc setBuffer:(__bridge id<MTLBuffer>)vh offset:dstOff atIndex:4];
     if (fused) {
         [enc setBuffer:(__bridge id<MTLBuffer>)kc offset:0 atIndex:7];
         [enc setBuffer:(__bridge id<MTLBuffer>)vc offset:0 atIndex:8];

@@ -131,11 +131,11 @@ func (m mRec) RoPEAt(q, inv, o buffer, off, seq, width, heads, hd, half, pos int
 func (m mRec) RoPEPair(qkv, inv buffer, seq, stride, headsQ, offQ, headsK, offK, hd, half, pos int, posDiv float32) error {
 	return m.r.RoPEPair(mb(qkv), mb(inv), seq, stride, headsQ, offQ, headsK, offK, hd, half, pos, posDiv)
 }
-func (m mRec) RoPEPairSplit(qkv, inv, q, k, v buffer,
-	seq, stride, headsQ, offQ, headsK, offK, hd, half, vOff, vDim, pos int, posDiv float32,
+func (m mRec) RoPEPairSplitF32KV(qkv, inv, q, k, v buffer,
+	seq, stride, headsQ, offQ, headsK, offK, hd, half, vOff, vDim, pos, cacheOff int, posDiv float32,
 ) error {
-	return m.r.RoPEPairSplit(mb(qkv), mb(inv), mb(q), mb(k), mb(v),
-		seq, stride, headsQ, offQ, headsK, offK, hd, half, vOff, vDim, pos, posDiv)
+	return m.r.RoPEPairSplitF32KV(mb(qkv), mb(inv), mb(q), mb(k), mb(v),
+		seq, stride, headsQ, offQ, headsK, offK, hd, half, vOff, vDim, pos, cacheOff, posDiv)
 }
 func (m mRec) RoPEPairSplitF16KV(qkv, inv, q, k, v, kCache, vCache buffer,
 	seq, stride, headsQ, offQ, headsK, offK, hd, half, vOff, vDim, pos, cacheOff int, posDiv float32,

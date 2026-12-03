@@ -87,17 +87,20 @@ class TorchRunner:
         return logits.cpu().numpy().reshape(-1)
 
 
-def measure(runner, prompts, out):
+def measure(runner, prompts, out, cached_appends):
     out.mkdir(parents=True, exist_ok=True)
-    lengths = [1, 8, 17, 32, 64, 128]
+    prompts_only = [(n, 0) for n in (1, 8, 17, 32, 64, 128)]
+    appends = [(17, 32), (32, 64), (64, 128)] if cached_appends else []
     with (out / "logits.f32").open("wb") as raw, (out / "traces.csv").open("w", newline="") as trace:
         writer = csv.writer(trace, lineterminator="\n")
-        writer.writerow(["prompt", "prompt_tokens", "greedy_ids"])
+        writer.writerow(["prompt", "prompt_tokens", "greedy_ids", "prefix_tokens"])
         for i, prompt in enumerate(prompts):
-            seq = (prompt["ids"] * 128)[:128]
-            for n in lengths:
-                cache = runner.cache(n + 16)
-                logits = runner.vector(runner.forward(runner.ids(seq[:n]), cache))
+            seq = (prompt["ids"] * 256)[:256]
+            for n, pos in prompts_only + appends:
+                cache = runner.cache(pos + n + 16)
+                if pos:
+                    runner.forward(runner.ids(seq[:pos]), cache)
+                logits = runner.vector(runner.forward(runner.ids(seq[pos:pos+n]), cache))
                 assert np.isfinite(logits).all()
                 logits.tofile(raw)
                 ids = []
@@ -105,16 +108,19 @@ def measure(runner, prompts, out):
                     ids.append(int(np.argmax(logits)))
                     if j < 15:
                         logits = runner.vector(runner.forward(runner.ids([ids[-1]]), cache))
-                writer.writerow([i, n, " ".join(map(str, ids))])
+                writer.writerow([i, n, " ".join(map(str, ids)), pos])
 
-    seq = (prompts[0]["ids"] * 128)[:128]
+    seq = (prompts[0]["ids"] * 256)[:256]
     with (out / "samples.csv").open("w", newline="") as f:
         writer = csv.writer(f, lineterminator="\n")
         writer.writerow(["workload", "sample", "ns_per_forward"])
-        for n in lengths + [0]:
+        for n, pos in prompts_only + [(0, 0)] + appends:
             name = f"pp{n}" if n else "tg32"
-            batches = [runner.ids(seq[:n])] if n else [runner.ids([token]) for token in seq[:32]]
-            cache = runner.cache(n or 32)
+            if pos:
+                name += f"_ctx{pos}"
+            prefix = runner.ids(seq[:pos]) if pos else None
+            batches = [runner.ids(seq[pos:pos+n])] if n else [runner.ids([token]) for token in seq[:32]]
+            cache = runner.cache((pos + n) or 32)
 
             def run():
                 for batch in batches:
@@ -125,10 +131,14 @@ def measure(runner, prompts, out):
             while repeats < 2 or time.perf_counter() - warm < 0.075:
                 if repeats:
                     cache = runner.reset(cache)
+                if pos:
+                    runner.forward(prefix, cache)
                 run()
                 repeats += 1
             for sample in range(1, 8):
                 cache = runner.reset(cache)
+                if pos:
+                    runner.forward(prefix, cache)
                 start = time.perf_counter_ns()
                 run()
                 writer.writerow([name, sample, time.perf_counter_ns() - start])
@@ -140,6 +150,7 @@ if __name__ == "__main__":
     parser.add_argument("--model", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--prompts", type=Path, default=Path(__file__).with_name("smollm2_dense_prompts.json"))
+    parser.add_argument("--cached-appends", action="store_true")
     args = parser.parse_args()
     runner = MLXRunner(args.model) if args.engine == "mlx" else TorchRunner(args.model, args.engine == "torch-static")
-    measure(runner, json.loads(args.prompts.read_text()), args.output)
+    measure(runner, json.loads(args.prompts.read_text()), args.output, args.cached_appends)
