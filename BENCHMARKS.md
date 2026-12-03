@@ -133,7 +133,8 @@ on M2 Pro, sweeping one through twelve threads gave best measured times of
 | GPU matmul (Apple) | f32 1024³, M2 Pro | 1,376 GFLOP/s (Metal) | torch-mps 4,171 | 3.0× behind (MPS-kernel ceiling) |
 | Apple-GPU LLM decode | 17.7 M-param toy, M2 Pro | 236 tok/s | llama.cpp Metal 723 | ≈3.1× behind at toy size (see caveat) |
 | Apple-GPU LLM decode, f16 KV | TinyLlama-1.1B Q4_K_M, 512-token prefix, M2 Pro | 191.0 tok/s | llama.cpp b12774 184.5 tok/s | GoAI 1.03× in the three-campaign context sweep |
-| Apple-GPU short prefill, f16 KV | Same model and machine, 16-token prompt | 507.1 tok/s | llama.cpp b12774 998.4 tok/s | llama.cpp 1.97× |
+| Apple-GPU short prefill, f16 KV | Same model and machine, 16-token prompt | 1,089.7 tok/s | llama.cpp b12774 1,002.0 tok/s | GoAI 1.09× in five campaigns |
+| Apple-GPU short prefill, f16 KV | Same model and machine, 32-token prompt | 1,361.5 tok/s | llama.cpp b12774 1,439.6 tok/s | llama.cpp 1.06× |
 | AdamW training step | GPT dim512/6L seq256, M2 Pro | **Metal 16,485 tok/s** | torch-mps 9,889 | **GoAI 1.67×** via resident objective + optimizer state (§6) |
 | Vision fwd/train (toy) | ViT+CNN 32²/batch-8, M2 Pro | see §7 | torch-mps | 1.4–9.4× behind; ViT attention dispatch gaps closed |
 
@@ -314,9 +315,10 @@ both are corrected here.
 
 The [December M2 Pro context sweep](internal/benchcompare/leadership/evidence/m2-tinyllama-metal-20261202/README.md)
 compares GoAI with llama.cpp v1.1.0 on matching GGUF weights and f16 K/V.
-GoAI led the four nonempty decode depths in all three campaigns. llama.cpp
-led the short-prefill cases. The earlier campaigns below retain their
-original builds and configurations.
+GoAI led the four nonempty decode depths in all three campaigns. After the M2
+short projection changed, five fresh campaigns put GoAI ahead at 16 prompt
+tokens and llama.cpp ahead at 32. The earlier campaigns below retain their
+original builds and configurations. [Short-prefill measurements](internal/benchcompare/leadership/evidence/m2-short-prefill-20261203/README.md)
 
 
 *M2 Pro. Identical 17.7 M-parameter F32 GGUF exported by

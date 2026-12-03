@@ -5,6 +5,7 @@
 // size-classed pool (§T336, Apple Silicon UMA makes them host-visible;
 // newBufferWithBytesNoCopy zero-copy is a later opt).
 #import <Foundation/Foundation.h>
+#import <objc/runtime.h>
 #include <sys/sysctl.h>
 
 // gCoopMaxM is the largest batch that takes the SIMD-group-cooperative quantized kernels. It was
@@ -5713,6 +5714,77 @@ static int recorder_dequant_f16_segment(void* rec, id<MTLBuffer> weight,
     return 0;
 }
 
+// Installed once during package initialization. Metal compilation remains lazy.
+static NSString *shortPrefillSource;
+void mtl_set_short_prefill_source(const char *source, size_t length) {
+    if ([gDevice.name hasPrefix:@"Apple M2"]) {
+        shortPrefillSource = [[NSString alloc] initWithBytes:source length:length
+                                                   encoding:NSUTF8StringEncoding];
+    }
+}
+
+static BOOL encode_short_prefill(void *rec, id<MTLBuffer> x, id<MTLBuffer> weight,
+                                 id<MTLBuffer> out, int m, int k, int n, int qt) {
+    if (!shortPrefillSource || m < 8 || m > 32 || n % 8 != 0) return NO;
+    static dispatch_once_t initLibrary, initProject[2][4];
+    static id<MTLLibrary> library;
+    static id<MTLComputePipelineState> pack, project[2][4];
+    dispatch_once(&initLibrary, ^{
+        library = [gDevice newLibraryWithSource:shortPrefillSource options:nil error:NULL];
+        id<MTLFunction> fn = [library newFunctionWithName:@"pack_prefill"];
+        if (fn) pack = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    });
+    if (!pack || pack.maxTotalThreadsPerThreadgroup < 128) return NO;
+
+    uint16_t tiles = (m + 7) / 8;
+    bool q6 = qt == 14;
+    dispatch_once(&initProject[q6][tiles - 1], ^{
+        MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
+        [values setConstantValue:&tiles type:MTLDataTypeUShort atIndex:0];
+        [values setConstantValue:&q6 type:MTLDataTypeBool atIndex:1];
+        id<MTLFunction> fn = [library newFunctionWithName:@"quant_prefill"
+                                           constantValues:values error:NULL];
+        if (fn) project[q6][tiles - 1] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    });
+    id<MTLComputePipelineState> pipeline = project[q6][tiles - 1];
+    if (pipeline.threadExecutionWidth != 32 || pipeline.maxTotalThreadsPerThreadgroup < 64) return NO;
+
+    // Reuse storage within a command buffer. Independent recorders can encode
+    // concurrently and a pending command keeps its own activation storage alive.
+    static char scratchKey;
+    id<MTLCommandBuffer> cmd = recorder_command_buffer(rec);
+    id<MTLBuffer> packed = objc_getAssociatedObject(cmd, &scratchKey);
+    size_t bytes = (size_t)tiles * 8 * k * sizeof(uint16_t);
+    if (packed.length < bytes) {
+        packed = [gDevice newBufferWithLength:bytes options:MTLResourceStorageModePrivate];
+        if (!packed) return NO;
+        objc_setAssociatedObject(cmd, &scratchKey, packed, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+
+    uint32_t shape[] = {(uint32_t)m, (uint32_t)k, (uint32_t)n};
+    recorder_memory_barrier(rec); // a previous projection can still be reading packed
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"qmatmul.short.pack");
+    [enc setComputePipelineState:pack];
+    [enc setBuffer:x offset:0 atIndex:0];
+    [enc setBuffer:packed offset:0 atIndex:1];
+    [enc setBytes:shape length:sizeof(shape) atIndex:2];
+    [enc dispatchThreads:MTLSizeMake(bytes / (2 * sizeof(uint16_t)), 1, 1)
+        threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+
+    recorder_memory_barrier(rec);
+    enc = recorder_compute_encoder(rec, q6 ? @"qmatmul.short.q6_k" : @"qmatmul.short.q4_k");
+    [enc setComputePipelineState:pipeline];
+    [enc setBuffer:packed offset:0 atIndex:0];
+    [enc setBuffer:weight offset:0 atIndex:1];
+    [enc setBuffer:out offset:0 atIndex:2];
+    [enc setBytes:shape length:sizeof(shape) atIndex:3];
+    [enc dispatchThreadgroups:MTLSizeMake(((size_t)n + 15) / 16, 1, 1)
+        threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+    return YES;
+}
+
 // mtl_recorder_matmul_f16 encodes C = A*B with all three matrices f16. MPSMatrixMultiplication
 // requires a single data type across the operands, so the activations are converted in and the
 // result converted out by the caller.
@@ -6091,6 +6163,7 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, void* oh, int M, int K
     // write and the GEMM's weight read. Gated to small M — above gDQGemmF16MaxM the GEMM is
     // compute-bound and f16 is ~3% SLOWER (see TestGEMMF16OnlyWinsWhenBandwidthBound).
     if (q4k_dq_gemm_f16_eligible(M, K, N, qtype)) {
+        if (encode_short_prefill(rec, xb, wb, ob, M, K, N, qtype)) return 0;
         size_t wBytes = (size_t)K*(size_t)N*sizeof(uint16_t);
         int needsFill = 1;
         id<MTLBuffer> wS = wcache_lookup(wb, wBytes, &needsFill);
