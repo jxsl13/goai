@@ -33,6 +33,10 @@ Two machines appear below:
 
 ---
 
+## Float64 CPU matrix products on M2 Pro, AMD EPYC and Arm Neoverse
+
+With 12 workers on M2 Pro, the portable Go 1.27.4 build multiplied a row by a transposed 2048×2048 matrix in 0.287 ms. The previous build took 5.959 ms, NumPy 0.502 ms and PyTorch 0.502 ms. For the same workload with four workers, portable GoAI took 1.141 ms on EPYC 9V74 and 0.450 ms on Neoverse-N2. NumPy and PyTorch led on both Linux hosts. Results include allocating calls, reused outputs, both gradients and contiguous controls. [Full 24-workload comparison](internal/benchcompare/leadership/evidence/cpu-f64-transposed-20261203/README.md)
+
 ## Current system — live, honest, spectackle-sourced
 
 > This section is measured on **the machine this repo is checked out on right

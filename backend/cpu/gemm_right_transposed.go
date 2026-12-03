@@ -1,8 +1,9 @@
 package cpu
 
 import (
-	"github.com/jxsl13/goai/tensor"
 	"runtime"
+
+	"github.com/jxsl13/goai/tensor"
 )
 
 // matmulRightTransposedF64 uses the rows of the physical right operand
