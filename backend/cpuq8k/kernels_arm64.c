@@ -43,7 +43,8 @@ static inline int32x4_t q4_minimum_sum(const q8k_activation *x,
                                        const q4_tile *w) {
   int16x8_t sums = vld1q_s16(x->sums);
   int8x8_t lo = vmovn_s16(sums), hi = vrshrn_n_s16(sums, 8);
-  int8x16_t m0 = vld1q_s8(&w->min[0][0][0]), m1 = vld1q_s8(&w->min[1][0][0]);
+  int8x16_t m0 = vld1q_s8(&w->minimum.dot[0][0][0]),
+            m1 = vld1q_s8(&w->minimum.dot[1][0][0]);
   int32x4_t low = vdotq_lane_s32(vdupq_n_s32(0), m0, lo, 0);
   low = vdotq_lane_s32(low, m1, lo, 1);
   int32x4_t high = vdotq_lane_s32(vdupq_n_s32(0), m0, hi, 0);
