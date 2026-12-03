@@ -45,8 +45,11 @@ jobs:
         run: |
           mkdir -p results
           {
+            uname -smr
             lscpu
             go version
+            go env -json GOARCH GOAMD64 GOARM64 CGO_ENABLED
+            python --version
             git -C current rev-parse HEAD
             git -C previous rev-parse HEAD
             python -m pip freeze

@@ -3,7 +3,11 @@ package classic
 import (
 	"math"
 	"math/bits"
+	"runtime"
+	"slices"
 	"sync"
+
+	"github.com/jxsl13/goai/internal/parallel"
 )
 
 const knnTile = 16
@@ -126,32 +130,60 @@ func (p *packedKNN) pack(axis int) {
 		p.direction[j] /= length
 	}
 
-	projected := make([]float64, len(p.points))
-	minProj, maxProj := math.Inf(1), math.Inf(-1)
-	for i, row := range p.points {
-		var pos float64
-		for j, v := range row {
-			pos += (v - p.center[j]) * p.scale * p.direction[j]
+	// The scaled coordinates occupy a cube of half-width knnZero. The
+	// projection on a unit direction fits in a range of this width.
+	p.projMin = -knnZero * math.Sqrt(float64(len(low)))
+	p.projScale = (knnBins - 1) / (-2 * p.projMin)
+	parts := min(runtime.GOMAXPROCS(0), (len(p.order)+511)/512)
+	bins := make([]uint16, len(p.points))
+	p.fitBands(parts, func(_ int, lo, hi int) {
+		for i := lo; i < hi; i++ {
+			var pos float64
+			for j, v := range p.points[i] {
+				pos += (v - p.center[j]) * p.direction[j]
+			}
+			bins[i] = uint16(p.bin(pos * p.scale))
 		}
-		projected[i] = pos
-		minProj, maxProj = min(minProj, pos), max(maxProj, pos)
-	}
-	p.projMin, p.projScale = minProj, (knnBins-1)/(maxProj-minProj)
-	for _, pos := range projected {
-		p.start[p.bin(pos)+1]++
+	})
+	for _, bin := range bins {
+		p.start[int(bin)+1]++
 	}
 	for i := range knnBins {
 		p.start[i+1] += p.start[i]
 	}
 	next := p.start
+	for id, bin := range bins {
+		p.order[next[bin]] = id
+		next[bin]++
+	}
 	size := (len(p.points) + knnTile - 1) / knnTile * knnTile
 	p.codes = make([]knnWord, size*p.groups)
 	p.norms = make([]int32, size)
-	for id, row := range p.points {
-		bin := p.bin(projected[id])
-		i := next[bin]
-		next[bin]++
-		p.order[i] = id
+	errors := make([]float64, parts)
+	p.fitBands(parts, func(part, lo, hi int) { errors[part] = p.packRows(lo, hi) })
+	p.maxError = math.Sqrt(slices.Max(errors))
+}
+
+func (p *packedKNN) fitBands(parts int, work func(part, lo, hi int)) {
+	if parts == 1 {
+		work(0, 0, len(p.order))
+		return
+	}
+	width := (len(p.order) + parts - 1) / parts
+	parallel.Rows(parts, func(lo, hi int) {
+		for part := lo; part < hi; part++ {
+			from := part * width
+			work(part, from, min(from+width, len(p.order)))
+		}
+	})
+}
+
+// packRows writes disjoint rows of the scoring tiles and returns the
+// largest squared encoding residual among those rows.
+func (p *packedKNN) packRows(lo, hi int) float64 {
+	var maxErrorSq float64
+	for i := lo; i < hi; i++ {
+		row := p.points[p.order[i]]
 		tile := p.codes[i/knnTile*p.groups*knnTile:]
 		var norm int32
 		var errSq float64
@@ -162,9 +194,9 @@ func (p *packedKNN) pack(axis int) {
 			tile[j/4*knnTile+i%knnTile] |= knnWord(b) << uint(j%4*knnLaneBits)
 		}
 		p.norms[i] = norm
-		p.maxError = max(p.maxError, errSq)
+		maxErrorSq = max(maxErrorSq, errSq)
 	}
-	p.maxError = math.Sqrt(p.maxError)
+	return maxErrorSq
 }
 
 func (p *packedKNN) bin(pos float64) int {
@@ -180,7 +212,8 @@ func (p *packedKNN) nearest(q []float64, scratch *knnScratch) []neighbour {
 	var qNorm int32
 	var errSq, pos float64
 	for j, v := range q {
-		scaled := (v - p.center[j]) * p.scale
+		delta := v - p.center[j]
+		scaled := delta * p.scale
 		if !(scaled >= -0x1p20 && scaled <= 0x1p20) {
 			return p.fallback().kNNInto(q, p.k, &scratch.h)
 		}
@@ -190,12 +223,13 @@ func (p *packedKNN) nearest(q []float64, scratch *knnScratch) []neighbour {
 			lane = 3 - lane
 		}
 		codes[j/4] |= knnWord(b) << uint(lane*knnLaneBits)
-		pos += scaled * p.direction[j]
+		pos += delta * p.direction[j]
 		qNorm += int32(b) * int32(b)
 		errSq += e * e
 	}
 	h := &scratch.h
 	h.reset(p.k)
+	pos *= p.scale
 	bin := p.bin(pos)
 	seed := min((p.start[bin]+p.start[int(bin)+1])/2, len(p.order)-knnTile) / knnTile * knnTile
 	for _, id := range p.order[seed : seed+knnTile] {
