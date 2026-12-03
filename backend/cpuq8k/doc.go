@@ -1,0 +1,14 @@
+// Package cpuq8k supplies an opt-in CPU backend for single-row Q4_K and Q6_K
+// projections with block-quantized activations. On supported CPUs it packs
+// groups of four output rows and evaluates integer dot products with NEON or AVX2.
+// Quantized layers acquire each packed weight through backend.ResidentWeight.
+// They release the packed storage on Close.
+//
+// In plain terms, the model can spend more memory preparing its weights to
+// decode one token at a time more quickly. Rounding activations to eight bits
+// can change logits and generated tokens. Multi-row inputs retain the ordinary
+// CPU calculation.
+//
+// Further reading includes the GGML K-quant layouts and the Arm Architecture
+// Reference Manual's Advanced SIMD dot-product instructions.
+package cpuq8k

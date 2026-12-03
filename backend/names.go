@@ -8,12 +8,13 @@ package backend
 type Name string
 
 const (
-	BLAS   Name = "blas"   // opt-in native CPU matrix multiplication (Accelerate or OpenBLAS)
-	CPU    Name = "cpu"    // optimized Pure-Go SIMD backend (the usual default host backend)
-	Ref    Name = "ref"    // Pure-Go reference backend: the numeric truth (§V9) and final fallback (§I4); see Reference()
-	Metal  Name = "metal"  // Apple Metal / MetalPerformanceShaders GPU backend (darwin, cgo)
-	CUDA   Name = "cuda"   // NVIDIA CUDA / cuBLAS GPU backend (cgo)
-	Vulkan Name = "vulkan" // portable Vulkan-compute GPU backend (cgo)
+	CPUQ8K Name = "cpu-q8k" // opt-in CPU inference with Q8_K activations and packed K-quant weights
+	BLAS   Name = "blas"    // opt-in native CPU matrix multiplication (Accelerate or OpenBLAS)
+	CPU    Name = "cpu"     // optimized Pure-Go SIMD backend (the usual default host backend)
+	Ref    Name = "ref"     // Pure-Go reference backend: the numeric truth (§V9) and final fallback (§I4); see Reference()
+	Metal  Name = "metal"   // Apple Metal / MetalPerformanceShaders GPU backend (darwin, cgo)
+	CUDA   Name = "cuda"    // NVIDIA CUDA / cuBLAS GPU backend (cgo)
+	Vulkan Name = "vulkan"  // portable Vulkan-compute GPU backend (cgo)
 )
 
 // String returns the backend name as a plain string (its registry key and display

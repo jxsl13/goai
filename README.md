@@ -205,6 +205,21 @@ ctx := backend.NewContext().WithBackend(b)
 
 This context uses native BLAS for matrix multiplication and the CPU fallback for other operators. Applications can also select BLAS for an individual operator with `WithOpBackend(backend.OpMatMul, backend.BLAS)`. The vendor library controls accumulation order. Set `OPENBLAS_NUM_THREADS` on Linux or `VECLIB_MAXIMUM_THREADS` on macOS before starting the process when you need a native thread limit. On M2 Pro, large transposed products with up to four input rows can split the output columns across Go workers. The number of simultaneous BLAS calls also observes `GOMAXPROCS` and the configured Accelerate limit.
 
+### CPU decoding with Q8_K activations
+
+For single-token Q4_K and Q6_K inference, build with cgo and `-tags q8k` on macOS or Linux. The optional backend uses AVX2, FMA and F16C on amd64 or NEON dot products and FP16 on arm64. Import the root GoAI package, then select the backend before loading or first using the quantized model.
+
+```go
+b, ok := backend.Get(backend.CPUQ8K)
+if !ok {
+    return fmt.Errorf("Q8_K CPU backend unavailable")
+}
+backend.SetPreference(b.Name(), backend.CPU)
+ctx := backend.NewContext().WithBackend(b)
+```
+
+Quantized layers prepare groups of four output rows on first use and retain both the original and the packed weights until the model closes. The packed layout costs 608 bytes per four Q4_K blocks or 1,104 bytes per four Q6_K blocks of 256 weights. Activations are rounded to eight bits per block, which can change logits and token choices. Dense batch products and unsupported quantization formats use the existing CPU computation.
+
 ## Build & verify
 
 ```sh
