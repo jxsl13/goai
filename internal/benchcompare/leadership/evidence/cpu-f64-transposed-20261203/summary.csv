@@ -1,0 +1,865 @@
+host,workers,case,operation,rows,inner,columns,engine,median_us,go_bytes_per_call
+Apple M2 Pro,1,gemv-small,allocate,1,128,64,previous-portable,8.073,66696.0
+Apple M2 Pro,1,gemv-small,allocate,1,128,64,current-portable,1.363,872.0
+Apple M2 Pro,1,gemv-small,allocate,1,128,64,previous-simd,8.059,66696.0
+Apple M2 Pro,1,gemv-small,allocate,1,128,64,current-simd,1.366,872.0
+Apple M2 Pro,1,gemv-small,allocate,1,128,64,numpy,1.272,
+Apple M2 Pro,1,gemv-small,allocate,1,128,64,pytorch,1.431,
+Apple M2 Pro,1,gemv-wide,allocate,1,96,8192,previous-portable,791.77,6357640.5
+Apple M2 Pro,1,gemv-wide,allocate,1,96,8192,current-portable,153.727,65896.0
+Apple M2 Pro,1,gemv-wide,allocate,1,96,8192,previous-simd,804.93,6357640.0
+Apple M2 Pro,1,gemv-wide,allocate,1,96,8192,current-simd,153.015,65896.0
+Apple M2 Pro,1,gemv-wide,allocate,1,96,8192,numpy,53.314,
+Apple M2 Pro,1,gemv-wide,allocate,1,96,8192,pytorch,53.32,
+Apple M2 Pro,1,gemv-model,allocate,1,576,1536,previous-portable,929.111,7090824.0
+Apple M2 Pro,1,gemv-model,allocate,1,576,1536,current-portable,159.174,12648.0
+Apple M2 Pro,1,gemv-model,allocate,1,576,1536,previous-simd,918.298,7090824.0
+Apple M2 Pro,1,gemv-model,allocate,1,576,1536,current-simd,159.24,12648.0
+Apple M2 Pro,1,gemv-model,allocate,1,576,1536,numpy,26.924,
+Apple M2 Pro,1,gemv-model,allocate,1,576,1536,pytorch,27.002,
+Apple M2 Pro,1,gemv-large,allocate,1,2048,2048,previous-portable,16668.916,33571464.0
+Apple M2 Pro,1,gemv-large,allocate,1,2048,2048,current-portable,889.284,16744.0
+Apple M2 Pro,1,gemv-large,allocate,1,2048,2048,previous-simd,16702.542,33571464.0
+Apple M2 Pro,1,gemv-large,allocate,1,2048,2048,current-simd,919.042,16744.0
+Apple M2 Pro,1,gemv-large,allocate,1,2048,2048,numpy,503.696,
+Apple M2 Pro,1,gemv-large,allocate,1,2048,2048,pytorch,502.879,
+Apple M2 Pro,1,two-rows,allocate,2,576,1536,previous-portable,1110.041,7103112.0
+Apple M2 Pro,1,two-rows,allocate,2,576,1536,current-portable,177.115,24936.0
+Apple M2 Pro,1,two-rows,allocate,2,576,1536,previous-simd,1097.156,7103112.0
+Apple M2 Pro,1,two-rows,allocate,2,576,1536,current-simd,177.035,24936.0
+Apple M2 Pro,1,two-rows,allocate,2,576,1536,numpy,175.601,
+Apple M2 Pro,1,two-rows,allocate,2,576,1536,pytorch,172.556,
+Apple M2 Pro,1,four-rows,allocate,4,576,1536,previous-portable,1012.895,7127688.0
+Apple M2 Pro,1,four-rows,allocate,4,576,1536,current-portable,319.895,49512.0
+Apple M2 Pro,1,four-rows,allocate,4,576,1536,previous-simd,1287.562,7127840.8
+Apple M2 Pro,1,four-rows,allocate,4,576,1536,current-simd,319.028,49512.0
+Apple M2 Pro,1,four-rows,allocate,4,576,1536,numpy,151.35,
+Apple M2 Pro,1,four-rows,allocate,4,576,1536,pytorch,150.216,
+Apple M2 Pro,1,short-wide,allocate,4,32,8192,previous-portable,340.726,2359944.0
+Apple M2 Pro,1,short-wide,allocate,4,32,8192,current-portable,116.677,262504.0
+Apple M2 Pro,1,short-wide,allocate,4,32,8192,previous-simd,322.273,2360083.2
+Apple M2 Pro,1,short-wide,allocate,4,32,8192,current-simd,116.346,262504.0
+Apple M2 Pro,1,short-wide,allocate,4,32,8192,numpy,48.876,
+Apple M2 Pro,1,short-wide,allocate,4,32,8192,pytorch,48.904,
+Apple M2 Pro,1,odd-padded,allocate,7,65,257,previous-portable,30.793,156200.0
+Apple M2 Pro,1,odd-padded,allocate,7,65,257,current-portable,12.148,16744.0
+Apple M2 Pro,1,odd-padded,allocate,7,65,257,previous-simd,30.509,156200.0
+Apple M2 Pro,1,odd-padded,allocate,7,65,257,current-simd,12.15,16744.0
+Apple M2 Pro,1,odd-padded,allocate,7,65,257,numpy,4.271,
+Apple M2 Pro,1,odd-padded,allocate,7,65,257,pytorch,4.319,
+Apple M2 Pro,1,eight-rows,allocate,8,576,1536,previous-portable,1290.708,7176840.0
+Apple M2 Pro,1,eight-rows,allocate,8,576,1536,current-portable,606.14,98664.0
+Apple M2 Pro,1,eight-rows,allocate,8,576,1536,previous-simd,1405.406,7176992.8
+Apple M2 Pro,1,eight-rows,allocate,8,576,1536,current-simd,438.541,98652.5
+Apple M2 Pro,1,eight-rows,allocate,8,576,1536,numpy,138.935,
+Apple M2 Pro,1,eight-rows,allocate,8,576,1536,pytorch,139.183,
+Apple M2 Pro,1,sixteen-rows,allocate,16,576,1536,previous-portable,1868.021,7275144.0
+Apple M2 Pro,1,sixteen-rows,allocate,16,576,1536,current-portable,1188.625,196968.0
+Apple M2 Pro,1,sixteen-rows,allocate,16,576,1536,previous-simd,1653.791,7275310.4
+Apple M2 Pro,1,sixteen-rows,allocate,16,576,1536,current-simd,713.077,196958.8
+Apple M2 Pro,1,sixteen-rows,allocate,16,576,1536,numpy,143.744,
+Apple M2 Pro,1,sixteen-rows,allocate,16,576,1536,pytorch,144.011,
+Apple M2 Pro,1,thirty-two-rows,allocate,32,576,1536,previous-portable,2999.292,7471752.0
+Apple M2 Pro,1,thirty-two-rows,allocate,32,576,1536,current-portable,3026.646,7471752.0
+Apple M2 Pro,1,thirty-two-rows,allocate,32,576,1536,previous-simd,2284.271,7471918.4
+Apple M2 Pro,1,thirty-two-rows,allocate,32,576,1536,current-simd,1270.083,393573.6
+Apple M2 Pro,1,thirty-two-rows,allocate,32,576,1536,numpy,226.41,
+Apple M2 Pro,1,thirty-two-rows,allocate,32,576,1536,pytorch,226.619,
+Apple M2 Pro,1,sixty-four-rows,allocate,64,576,1536,previous-portable,5360.646,7864968.0
+Apple M2 Pro,1,sixty-four-rows,allocate,64,576,1536,current-portable,5367.604,7864968.0
+Apple M2 Pro,1,sixty-four-rows,allocate,64,576,1536,previous-simd,3365.167,7865134.4
+Apple M2 Pro,1,sixty-four-rows,allocate,64,576,1536,current-simd,2381.188,786803.2
+Apple M2 Pro,1,sixty-four-rows,allocate,64,576,1536,numpy,382.693,
+Apple M2 Pro,1,sixty-four-rows,allocate,64,576,1536,pytorch,383.357,
+Apple M2 Pro,1,two-views,allocate,5,193,383,previous-portable,102.695,623560.0
+Apple M2 Pro,1,two-views,allocate,5,193,383,current-portable,42.608,25256.0
+Apple M2 Pro,1,two-views,allocate,5,193,383,previous-simd,87.338,623679.5
+Apple M2 Pro,1,two-views,allocate,5,193,383,current-simd,42.326,25256.0
+Apple M2 Pro,1,two-views,allocate,5,193,383,numpy,19.412,
+Apple M2 Pro,1,two-views,allocate,5,193,383,pytorch,19.444,
+Apple M2 Pro,1,reuse-gemv,reuse,1,2048,2048,previous-portable,16133.459,33554848.0
+Apple M2 Pro,1,reuse-gemv,reuse,1,2048,2048,current-portable,890.861,128.0
+Apple M2 Pro,1,reuse-gemv,reuse,1,2048,2048,previous-simd,15722.417,33554848.0
+Apple M2 Pro,1,reuse-gemv,reuse,1,2048,2048,current-simd,911.222,128.0
+Apple M2 Pro,1,reuse-gemv,reuse,1,2048,2048,numpy,497.427,
+Apple M2 Pro,1,reuse-gemv,reuse,1,2048,2048,pytorch,495.963,
+Apple M2 Pro,1,reuse-eight,reuse,8,576,1536,previous-portable,1282.646,7078304.0
+Apple M2 Pro,1,reuse-eight,reuse,8,576,1536,current-portable,601.526,128.0
+Apple M2 Pro,1,reuse-eight,reuse,8,576,1536,previous-simd,1422.583,7078456.8
+Apple M2 Pro,1,reuse-eight,reuse,8,576,1536,current-simd,435.576,112.0
+Apple M2 Pro,1,reuse-eight,reuse,8,576,1536,numpy,138.981,
+Apple M2 Pro,1,reuse-eight,reuse,8,576,1536,pytorch,138.899,
+Apple M2 Pro,1,contiguous-gemv,allocate,1,576,1536,previous-portable,175.602,12616.0
+Apple M2 Pro,1,contiguous-gemv,allocate,1,576,1536,current-portable,175.341,12616.0
+Apple M2 Pro,1,contiguous-gemv,allocate,1,576,1536,previous-simd,175.719,12616.0
+Apple M2 Pro,1,contiguous-gemv,allocate,1,576,1536,current-simd,176.999,12616.0
+Apple M2 Pro,1,contiguous-gemv,allocate,1,576,1536,numpy,21.089,
+Apple M2 Pro,1,contiguous-gemv,allocate,1,576,1536,pytorch,21.413,
+Apple M2 Pro,1,contiguous-eight,allocate,8,576,1536,previous-portable,574.995,98632.0
+Apple M2 Pro,1,contiguous-eight,allocate,8,576,1536,current-portable,577.745,98632.0
+Apple M2 Pro,1,contiguous-eight,allocate,8,576,1536,previous-simd,462.527,98746.2
+Apple M2 Pro,1,contiguous-eight,allocate,8,576,1536,current-simd,457.878,98744.0
+Apple M2 Pro,1,contiguous-eight,allocate,8,576,1536,numpy,54.837,
+Apple M2 Pro,1,contiguous-eight,allocate,8,576,1536,pytorch,55.372,
+Apple M2 Pro,1,medium-odd,allocate,65,193,383,previous-portable,454.712,803464.0
+Apple M2 Pro,1,medium-odd,allocate,65,193,383,current-portable,451.322,803464.0
+Apple M2 Pro,1,medium-odd,allocate,65,193,383,previous-simd,274.815,803586.9
+Apple M2 Pro,1,medium-odd,allocate,65,193,383,current-simd,250.916,205155.3
+Apple M2 Pro,1,medium-odd,allocate,65,193,383,numpy,48.912,
+Apple M2 Pro,1,medium-odd,allocate,65,193,383,pytorch,49.002,
+Apple M2 Pro,1,medium-wide,allocate,128,576,1536,previous-portable,10053.042,8651400.0
+Apple M2 Pro,1,medium-wide,allocate,128,576,1536,current-portable,9989.812,8651400.0
+Apple M2 Pro,1,medium-wide,allocate,128,576,1536,previous-simd,5604.959,8651566.4
+Apple M2 Pro,1,medium-wide,allocate,128,576,1536,current-simd,4586.77,1573208.0
+Apple M2 Pro,1,medium-wide,allocate,128,576,1536,numpy,696.656,
+Apple M2 Pro,1,medium-wide,allocate,128,576,1536,pytorch,694.895,
+Apple M2 Pro,1,tall-control,allocate,1024,64,64,previous-portable,396.744,557704.0
+Apple M2 Pro,1,tall-control,allocate,1024,64,64,current-portable,393.161,557704.0
+Apple M2 Pro,1,tall-control,allocate,1024,64,64,previous-simd,179.563,557822.8
+Apple M2 Pro,1,tall-control,allocate,1024,64,64,current-simd,193.299,557843.2
+Apple M2 Pro,1,tall-control,allocate,1024,64,64,numpy,31.889,
+Apple M2 Pro,1,tall-control,allocate,1024,64,64,pytorch,31.958,
+Apple M2 Pro,1,square-512,allocate,512,512,512,previous-portable,11147.354,2097480.0
+Apple M2 Pro,1,square-512,allocate,512,512,512,current-portable,11164.229,2097480.0
+Apple M2 Pro,1,square-512,allocate,512,512,512,previous-simd,5137.02,2097619.2
+Apple M2 Pro,1,square-512,allocate,512,512,512,current-simd,5132.042,2097619.2
+Apple M2 Pro,1,square-512,allocate,512,512,512,numpy,763.923,
+Apple M2 Pro,1,square-512,allocate,512,512,512,pytorch,765.493,
+Apple M2 Pro,1,square-1024,allocate,1024,1024,1024,previous-portable,95247.438,8388936.0
+Apple M2 Pro,1,square-1024,allocate,1024,1024,1024,current-portable,92920.23,8388936.0
+Apple M2 Pro,1,square-1024,allocate,1024,1024,1024,previous-simd,41539.959,8389075.2
+Apple M2 Pro,1,square-1024,allocate,1024,1024,1024,current-simd,41560.626,8389075.2
+Apple M2 Pro,1,square-1024,allocate,1024,1024,1024,numpy,6042.125,
+Apple M2 Pro,1,square-1024,allocate,1024,1024,1024,pytorch,6039.396,
+Apple M2 Pro,1,linear-step-1,backward,1,1536,576,previous-portable,1459.708,14187680.0
+Apple M2 Pro,1,linear-step-1,backward,1,1536,576,current-portable,695.5,7109504.0
+Apple M2 Pro,1,linear-step-1,backward,1,1536,576,previous-simd,1477.542,14187846.4
+Apple M2 Pro,1,linear-step-1,backward,1,1536,576,current-simd,754.445,7109643.2
+Apple M2 Pro,1,linear-step-1,backward,1,1536,576,numpy,670.339,
+Apple M2 Pro,1,linear-step-1,backward,1,1536,576,pytorch,198.125,
+Apple M2 Pro,1,linear-step-8,backward,8,1536,576,previous-portable,2799.813,14395808.0
+Apple M2 Pro,1,linear-step-8,backward,8,1536,576,current-portable,2099.458,7317632.0
+Apple M2 Pro,1,linear-step-8,backward,8,1536,576,previous-simd,2531.542,14396198.4
+Apple M2 Pro,1,linear-step-8,backward,8,1536,576,current-simd,1425.271,7317910.0
+Apple M2 Pro,1,linear-step-8,backward,8,1536,576,numpy,307.853,
+Apple M2 Pro,1,linear-step-8,backward,8,1536,576,pytorch,313.945,
+Apple M2 Pro,12,gemv-small,allocate,1,128,64,previous-portable,10.133,66696.4
+Apple M2 Pro,12,gemv-small,allocate,1,128,64,current-portable,1.473,872.2
+Apple M2 Pro,12,gemv-small,allocate,1,128,64,previous-simd,10.454,66696.5
+Apple M2 Pro,12,gemv-small,allocate,1,128,64,current-simd,1.394,872.2
+Apple M2 Pro,12,gemv-small,allocate,1,128,64,numpy,1.256,
+Apple M2 Pro,12,gemv-small,allocate,1,128,64,pytorch,1.443,
+Apple M2 Pro,12,gemv-wide,allocate,1,96,8192,previous-portable,363.726,6357657.8
+Apple M2 Pro,12,gemv-wide,allocate,1,96,8192,current-portable,68.9,65897.4
+Apple M2 Pro,12,gemv-wide,allocate,1,96,8192,previous-simd,361.423,6357659.9
+Apple M2 Pro,12,gemv-wide,allocate,1,96,8192,current-simd,68.491,65898.4
+Apple M2 Pro,12,gemv-wide,allocate,1,96,8192,numpy,53.304,
+Apple M2 Pro,12,gemv-wide,allocate,1,96,8192,pytorch,53.397,
+Apple M2 Pro,12,gemv-model,allocate,1,576,1536,previous-portable,446.934,7090841.1
+Apple M2 Pro,12,gemv-model,allocate,1,576,1536,current-portable,63.873,12648.0
+Apple M2 Pro,12,gemv-model,allocate,1,576,1536,previous-simd,446.0,7090842.7
+Apple M2 Pro,12,gemv-model,allocate,1,576,1536,current-simd,63.809,12648.0
+Apple M2 Pro,12,gemv-model,allocate,1,576,1536,numpy,26.93,
+Apple M2 Pro,12,gemv-model,allocate,1,576,1536,pytorch,27.031,
+Apple M2 Pro,12,gemv-large,allocate,1,2048,2048,previous-portable,5958.75,33571486.4
+Apple M2 Pro,12,gemv-large,allocate,1,2048,2048,current-portable,287.344,16744.0
+Apple M2 Pro,12,gemv-large,allocate,1,2048,2048,previous-simd,5938.5,33571499.2
+Apple M2 Pro,12,gemv-large,allocate,1,2048,2048,current-simd,280.399,16744.0
+Apple M2 Pro,12,gemv-large,allocate,1,2048,2048,numpy,502.303,
+Apple M2 Pro,12,gemv-large,allocate,1,2048,2048,pytorch,502.049,
+Apple M2 Pro,12,two-rows,allocate,2,576,1536,previous-portable,545.454,7103134.4
+Apple M2 Pro,12,two-rows,allocate,2,576,1536,current-portable,70.082,24936.0
+Apple M2 Pro,12,two-rows,allocate,2,576,1536,previous-simd,535.987,7103125.4
+Apple M2 Pro,12,two-rows,allocate,2,576,1536,current-simd,70.126,24936.0
+Apple M2 Pro,12,two-rows,allocate,2,576,1536,numpy,169.318,
+Apple M2 Pro,12,two-rows,allocate,2,576,1536,pytorch,173.31,
+Apple M2 Pro,12,four-rows,allocate,4,576,1536,previous-portable,542.987,7127699.2
+Apple M2 Pro,12,four-rows,allocate,4,576,1536,current-portable,96.463,49513.1
+Apple M2 Pro,12,four-rows,allocate,4,576,1536,previous-simd,666.772,12613897.2
+Apple M2 Pro,12,four-rows,allocate,4,576,1536,current-simd,95.998,49512.7
+Apple M2 Pro,12,four-rows,allocate,4,576,1536,numpy,152.541,
+Apple M2 Pro,12,four-rows,allocate,4,576,1536,pytorch,150.438,
+Apple M2 Pro,12,short-wide,allocate,4,32,8192,previous-portable,247.344,2359954.2
+Apple M2 Pro,12,short-wide,allocate,4,32,8192,current-portable,78.875,262507.7
+Apple M2 Pro,12,short-wide,allocate,4,32,8192,previous-simd,182.571,2359968.7
+Apple M2 Pro,12,short-wide,allocate,4,32,8192,current-simd,78.334,262507.0
+Apple M2 Pro,12,short-wide,allocate,4,32,8192,numpy,48.889,
+Apple M2 Pro,12,short-wide,allocate,4,32,8192,pytorch,48.953,
+Apple M2 Pro,12,odd-padded,allocate,7,65,257,previous-portable,35.753,156200.1
+Apple M2 Pro,12,odd-padded,allocate,7,65,257,current-portable,7.606,16744.2
+Apple M2 Pro,12,odd-padded,allocate,7,65,257,previous-simd,34.255,156200.0
+Apple M2 Pro,12,odd-padded,allocate,7,65,257,current-simd,7.117,16744.2
+Apple M2 Pro,12,odd-padded,allocate,7,65,257,numpy,4.281,
+Apple M2 Pro,12,odd-padded,allocate,7,65,257,pytorch,4.337,
+Apple M2 Pro,12,eight-rows,allocate,8,576,1536,previous-portable,576.05,7176845.0
+Apple M2 Pro,12,eight-rows,allocate,8,576,1536,current-portable,148.11,98664.0
+Apple M2 Pro,12,eight-rows,allocate,8,576,1536,previous-simd,708.743,12839900.8
+Apple M2 Pro,12,eight-rows,allocate,8,576,1536,current-simd,116.157,101739.0
+Apple M2 Pro,12,eight-rows,allocate,8,576,1536,numpy,139.467,
+Apple M2 Pro,12,eight-rows,allocate,8,576,1536,pytorch,139.084,
+Apple M2 Pro,12,sixteen-rows,allocate,16,576,1536,previous-portable,812.312,7275166.4
+Apple M2 Pro,12,sixteen-rows,allocate,16,576,1536,current-portable,263.356,196972.1
+Apple M2 Pro,12,sixteen-rows,allocate,16,576,1536,previous-simd,728.423,12938293.8
+Apple M2 Pro,12,sixteen-rows,allocate,16,576,1536,current-simd,179.687,202640.7
+Apple M2 Pro,12,sixteen-rows,allocate,16,576,1536,numpy,143.893,
+Apple M2 Pro,12,sixteen-rows,allocate,16,576,1536,pytorch,144.08,
+Apple M2 Pro,12,thirty-two-rows,allocate,32,576,1536,previous-portable,1349.635,7471774.4
+Apple M2 Pro,12,thirty-two-rows,allocate,32,576,1536,current-portable,1357.374,7471757.6
+Apple M2 Pro,12,thirty-two-rows,allocate,32,576,1536,previous-simd,795.069,13134932.8
+Apple M2 Pro,12,thirty-two-rows,allocate,32,576,1536,current-simd,290.212,401373.8
+Apple M2 Pro,12,thirty-two-rows,allocate,32,576,1536,numpy,141.112,
+Apple M2 Pro,12,thirty-two-rows,allocate,32,576,1536,pytorch,142.372,
+Apple M2 Pro,12,sixty-four-rows,allocate,64,576,1536,previous-portable,1725.312,7864990.4
+Apple M2 Pro,12,sixty-four-rows,allocate,64,576,1536,current-portable,1681.959,7864980.8
+Apple M2 Pro,12,sixty-four-rows,allocate,64,576,1536,previous-simd,959.027,13528025.1
+Apple M2 Pro,12,sixty-four-rows,allocate,64,576,1536,current-simd,477.266,801661.6
+Apple M2 Pro,12,sixty-four-rows,allocate,64,576,1536,numpy,219.45,
+Apple M2 Pro,12,sixty-four-rows,allocate,64,576,1536,pytorch,221.445,
+Apple M2 Pro,12,two-views,allocate,5,193,383,previous-portable,130.538,623565.2
+Apple M2 Pro,12,two-views,allocate,5,193,383,current-portable,33.114,25256.2
+Apple M2 Pro,12,two-views,allocate,5,193,383,previous-simd,111.309,744578.4
+Apple M2 Pro,12,two-views,allocate,5,193,383,current-simd,32.91,25256.4
+Apple M2 Pro,12,two-views,allocate,5,193,383,numpy,19.407,
+Apple M2 Pro,12,two-views,allocate,5,193,383,pytorch,19.456,
+Apple M2 Pro,12,reuse-gemv,reuse,1,2048,2048,previous-portable,5927.521,33554870.4
+Apple M2 Pro,12,reuse-gemv,reuse,1,2048,2048,current-portable,282.677,128.0
+Apple M2 Pro,12,reuse-gemv,reuse,1,2048,2048,previous-simd,5824.167,33554848.0
+Apple M2 Pro,12,reuse-gemv,reuse,1,2048,2048,current-simd,275.921,128.0
+Apple M2 Pro,12,reuse-gemv,reuse,1,2048,2048,numpy,496.587,
+Apple M2 Pro,12,reuse-gemv,reuse,1,2048,2048,pytorch,496.677,
+Apple M2 Pro,12,reuse-eight,reuse,8,576,1536,previous-portable,582.526,7078318.0
+Apple M2 Pro,12,reuse-eight,reuse,8,576,1536,current-portable,143.864,128.0
+Apple M2 Pro,12,reuse-eight,reuse,8,576,1536,previous-simd,723.937,13213285.1
+Apple M2 Pro,12,reuse-eight,reuse,8,576,1536,current-simd,112.204,112.0
+Apple M2 Pro,12,reuse-eight,reuse,8,576,1536,numpy,140.407,
+Apple M2 Pro,12,reuse-eight,reuse,8,576,1536,pytorch,139.954,
+Apple M2 Pro,12,contiguous-gemv,allocate,1,576,1536,previous-portable,77.767,12616.0
+Apple M2 Pro,12,contiguous-gemv,allocate,1,576,1536,current-portable,77.897,12616.0
+Apple M2 Pro,12,contiguous-gemv,allocate,1,576,1536,previous-simd,78.155,12616.0
+Apple M2 Pro,12,contiguous-gemv,allocate,1,576,1536,current-simd,77.772,12616.0
+Apple M2 Pro,12,contiguous-gemv,allocate,1,576,1536,numpy,21.265,
+Apple M2 Pro,12,contiguous-gemv,allocate,1,576,1536,pytorch,21.349,
+Apple M2 Pro,12,contiguous-eight,allocate,8,576,1536,previous-portable,312.241,98632.0
+Apple M2 Pro,12,contiguous-eight,allocate,8,576,1536,current-portable,274.943,98632.0
+Apple M2 Pro,12,contiguous-eight,allocate,8,576,1536,previous-simd,273.44,98744.0
+Apple M2 Pro,12,contiguous-eight,allocate,8,576,1536,current-simd,274.269,98744.0
+Apple M2 Pro,12,contiguous-eight,allocate,8,576,1536,numpy,54.596,
+Apple M2 Pro,12,contiguous-eight,allocate,8,576,1536,pytorch,55.269,
+Apple M2 Pro,12,medium-odd,allocate,65,193,383,previous-portable,232.371,803492.2
+Apple M2 Pro,12,medium-odd,allocate,65,193,383,current-portable,233.563,803487.4
+Apple M2 Pro,12,medium-odd,allocate,65,193,383,previous-simd,219.988,995002.9
+Apple M2 Pro,12,medium-odd,allocate,65,193,383,current-simd,112.781,216237.3
+Apple M2 Pro,12,medium-odd,allocate,65,193,383,numpy,48.93,
+Apple M2 Pro,12,medium-odd,allocate,65,193,383,pytorch,49.02,
+Apple M2 Pro,12,medium-wide,allocate,128,576,1536,previous-portable,2565.292,8651422.4
+Apple M2 Pro,12,medium-wide,allocate,128,576,1536,current-portable,2499.604,8651433.6
+Apple M2 Pro,12,medium-wide,allocate,128,576,1536,previous-simd,1408.501,14314432.8
+Apple M2 Pro,12,medium-wide,allocate,128,576,1536,current-simd,839.847,1602978.6
+Apple M2 Pro,12,medium-wide,allocate,128,576,1536,numpy,376.464,
+Apple M2 Pro,12,medium-wide,allocate,128,576,1536,pytorch,377.75,
+Apple M2 Pro,12,tall-control,allocate,1024,64,64,previous-portable,155.335,557710.0
+Apple M2 Pro,12,tall-control,allocate,1024,64,64,current-portable,153.099,557712.5
+Apple M2 Pro,12,tall-control,allocate,1024,64,64,previous-simd,125.235,559781.6
+Apple M2 Pro,12,tall-control,allocate,1024,64,64,current-simd,124.292,560176.4
+Apple M2 Pro,12,tall-control,allocate,1024,64,64,numpy,31.888,
+Apple M2 Pro,12,tall-control,allocate,1024,64,64,pytorch,31.933,
+Apple M2 Pro,12,square-512,allocate,512,512,512,previous-portable,2012.229,2097480.0
+Apple M2 Pro,12,square-512,allocate,512,512,512,current-portable,1991.479,2097491.2
+Apple M2 Pro,12,square-512,allocate,512,512,512,previous-simd,963.75,2097952.0
+Apple M2 Pro,12,square-512,allocate,512,512,512,current-simd,954.114,2097862.0
+Apple M2 Pro,12,square-512,allocate,512,512,512,numpy,407.738,
+Apple M2 Pro,12,square-512,allocate,512,512,512,pytorch,409.149,
+Apple M2 Pro,12,square-1024,allocate,1024,1024,1024,previous-portable,15991.291,8388936.0
+Apple M2 Pro,12,square-1024,allocate,1024,1024,1024,current-portable,15813.209,8388947.2
+Apple M2 Pro,12,square-1024,allocate,1024,1024,1024,previous-simd,7383.083,10067134.4
+Apple M2 Pro,12,square-1024,allocate,1024,1024,1024,current-simd,7307.145,8389408.0
+Apple M2 Pro,12,square-1024,allocate,1024,1024,1024,numpy,3079.917,
+Apple M2 Pro,12,square-1024,allocate,1024,1024,1024,pytorch,3098.833,
+Apple M2 Pro,12,linear-step-1,backward,1,1536,576,previous-portable,758.702,14187709.9
+Apple M2 Pro,12,linear-step-1,backward,1,1536,576,current-portable,352.669,7109505.6
+Apple M2 Pro,12,linear-step-1,backward,1,1536,576,previous-simd,778.798,14193246.9
+Apple M2 Pro,12,linear-step-1,backward,1,1536,576,current-simd,377.282,7113716.5
+Apple M2 Pro,12,linear-step-1,backward,1,1536,576,numpy,690.427,
+Apple M2 Pro,12,linear-step-1,backward,1,1536,576,pytorch,196.166,
+Apple M2 Pro,12,linear-step-8,backward,8,1536,576,previous-portable,1162.667,14395819.2
+Apple M2 Pro,12,linear-step-8,backward,8,1536,576,current-portable,716.26,7317634.8
+Apple M2 Pro,12,linear-step-8,backward,8,1536,576,previous-simd,1282.864,21127427.6
+Apple M2 Pro,12,linear-step-8,backward,8,1536,576,current-simd,742.069,12112724.6
+Apple M2 Pro,12,linear-step-8,backward,8,1536,576,numpy,311.658,
+Apple M2 Pro,12,linear-step-8,backward,8,1536,576,pytorch,315.075,
+AMD EPYC 9V74,1,gemv-small,allocate,1,128,64,previous-portable,12.346,66696.0
+AMD EPYC 9V74,1,gemv-small,allocate,1,128,64,current-portable,3.825,872.0
+AMD EPYC 9V74,1,gemv-small,allocate,1,128,64,previous-simd,12.867,66696.0
+AMD EPYC 9V74,1,gemv-small,allocate,1,128,64,current-simd,3.782,872.0
+AMD EPYC 9V74,1,gemv-small,allocate,1,128,64,numpy,1.63,
+AMD EPYC 9V74,1,gemv-small,allocate,1,128,64,pytorch,2.183,
+AMD EPYC 9V74,1,gemv-wide,allocate,1,96,8192,previous-portable,1609.12,6357640.0
+AMD EPYC 9V74,1,gemv-wide,allocate,1,96,8192,current-portable,384.44,65896.0
+AMD EPYC 9V74,1,gemv-wide,allocate,1,96,8192,previous-simd,1507.564,6357640.0
+AMD EPYC 9V74,1,gemv-wide,allocate,1,96,8192,current-simd,387.202,65896.0
+AMD EPYC 9V74,1,gemv-wide,allocate,1,96,8192,numpy,92.019,
+AMD EPYC 9V74,1,gemv-wide,allocate,1,96,8192,pytorch,161.498,
+AMD EPYC 9V74,1,gemv-model,allocate,1,576,1536,previous-portable,1798.926,7090824.0
+AMD EPYC 9V74,1,gemv-model,allocate,1,576,1536,current-portable,374.129,12648.0
+AMD EPYC 9V74,1,gemv-model,allocate,1,576,1536,previous-simd,1739.557,7090824.0
+AMD EPYC 9V74,1,gemv-model,allocate,1,576,1536,current-simd,374.762,12648.0
+AMD EPYC 9V74,1,gemv-model,allocate,1,576,1536,numpy,85.856,
+AMD EPYC 9V74,1,gemv-model,allocate,1,576,1536,pytorch,114.611,
+AMD EPYC 9V74,1,gemv-large,allocate,1,2048,2048,previous-portable,25299.719,33571464.0
+AMD EPYC 9V74,1,gemv-large,allocate,1,2048,2048,current-portable,1925.731,16744.0
+AMD EPYC 9V74,1,gemv-large,allocate,1,2048,2048,previous-simd,28508.704,33571464.0
+AMD EPYC 9V74,1,gemv-large,allocate,1,2048,2048,current-simd,1930.348,16744.0
+AMD EPYC 9V74,1,gemv-large,allocate,1,2048,2048,numpy,743.975,
+AMD EPYC 9V74,1,gemv-large,allocate,1,2048,2048,pytorch,864.279,
+AMD EPYC 9V74,1,two-rows,allocate,2,576,1536,previous-portable,1977.379,7103112.0
+AMD EPYC 9V74,1,two-rows,allocate,2,576,1536,current-portable,489.265,24936.0
+AMD EPYC 9V74,1,two-rows,allocate,2,576,1536,previous-simd,2829.175,7103112.0
+AMD EPYC 9V74,1,two-rows,allocate,2,576,1536,current-simd,810.446,24920.0
+AMD EPYC 9V74,1,two-rows,allocate,2,576,1536,numpy,299.358,
+AMD EPYC 9V74,1,two-rows,allocate,2,576,1536,pytorch,227.38,
+AMD EPYC 9V74,1,four-rows,allocate,4,576,1536,previous-portable,2855.852,7127688.0
+AMD EPYC 9V74,1,four-rows,allocate,4,576,1536,current-portable,945.676,49512.0
+AMD EPYC 9V74,1,four-rows,allocate,4,576,1536,previous-simd,2082.216,7127688.0
+AMD EPYC 9V74,1,four-rows,allocate,4,576,1536,current-simd,573.606,49496.0
+AMD EPYC 9V74,1,four-rows,allocate,4,576,1536,numpy,368.484,
+AMD EPYC 9V74,1,four-rows,allocate,4,576,1536,pytorch,320.342,
+AMD EPYC 9V74,1,short-wide,allocate,4,32,8192,previous-portable,692.571,2359944.0
+AMD EPYC 9V74,1,short-wide,allocate,4,32,8192,current-portable,347.717,262504.0
+AMD EPYC 9V74,1,short-wide,allocate,4,32,8192,previous-simd,444.692,2359944.0
+AMD EPYC 9V74,1,short-wide,allocate,4,32,8192,current-simd,250.595,262497.4
+AMD EPYC 9V74,1,short-wide,allocate,4,32,8192,numpy,116.12,
+AMD EPYC 9V74,1,short-wide,allocate,4,32,8192,pytorch,102.533,
+AMD EPYC 9V74,1,odd-padded,allocate,7,65,257,previous-portable,46.004,156200.0
+AMD EPYC 9V74,1,odd-padded,allocate,7,65,257,current-portable,36.875,16744.0
+AMD EPYC 9V74,1,odd-padded,allocate,7,65,257,previous-simd,42.329,156200.0
+AMD EPYC 9V74,1,odd-padded,allocate,7,65,257,current-simd,30.227,16728.9
+AMD EPYC 9V74,1,odd-padded,allocate,7,65,257,numpy,9.74,
+AMD EPYC 9V74,1,odd-padded,allocate,7,65,257,pytorch,13.925,
+AMD EPYC 9V74,1,eight-rows,allocate,8,576,1536,previous-portable,3931.061,7176840.0
+AMD EPYC 9V74,1,eight-rows,allocate,8,576,1536,current-portable,1877.524,98664.0
+AMD EPYC 9V74,1,eight-rows,allocate,8,576,1536,previous-simd,2284.63,7176840.0
+AMD EPYC 9V74,1,eight-rows,allocate,8,576,1536,current-simd,841.962,98648.0
+AMD EPYC 9V74,1,eight-rows,allocate,8,576,1536,numpy,464.284,
+AMD EPYC 9V74,1,eight-rows,allocate,8,576,1536,pytorch,451.846,
+AMD EPYC 9V74,1,sixteen-rows,allocate,16,576,1536,previous-portable,6530.158,7275144.0
+AMD EPYC 9V74,1,sixteen-rows,allocate,16,576,1536,current-portable,3741.171,196968.0
+AMD EPYC 9V74,1,sixteen-rows,allocate,16,576,1536,previous-simd,2827.622,7275144.0
+AMD EPYC 9V74,1,sixteen-rows,allocate,16,576,1536,current-simd,1374.118,196952.0
+AMD EPYC 9V74,1,sixteen-rows,allocate,16,576,1536,numpy,763.625,
+AMD EPYC 9V74,1,sixteen-rows,allocate,16,576,1536,pytorch,700.471,
+AMD EPYC 9V74,1,thirty-two-rows,allocate,32,576,1536,previous-portable,11164.851,7471752.0
+AMD EPYC 9V74,1,thirty-two-rows,allocate,32,576,1536,current-portable,11174.326,7471752.0
+AMD EPYC 9V74,1,thirty-two-rows,allocate,32,576,1536,previous-simd,3992.463,7471752.0
+AMD EPYC 9V74,1,thirty-two-rows,allocate,32,576,1536,current-simd,2580.869,393560.0
+AMD EPYC 9V74,1,thirty-two-rows,allocate,32,576,1536,numpy,1250.344,
+AMD EPYC 9V74,1,thirty-two-rows,allocate,32,576,1536,pytorch,1225.951,
+AMD EPYC 9V74,1,sixty-four-rows,allocate,64,576,1536,previous-portable,21340.88,7864968.0
+AMD EPYC 9V74,1,sixty-four-rows,allocate,64,576,1536,current-portable,20825.584,7864968.0
+AMD EPYC 9V74,1,sixty-four-rows,allocate,64,576,1536,previous-simd,6355.377,7864968.0
+AMD EPYC 9V74,1,sixty-four-rows,allocate,64,576,1536,current-simd,4883.571,786803.2
+AMD EPYC 9V74,1,sixty-four-rows,allocate,64,576,1536,numpy,2336.024,
+AMD EPYC 9V74,1,sixty-four-rows,allocate,64,576,1536,pytorch,2245.693,
+AMD EPYC 9V74,1,two-views,allocate,5,193,383,previous-portable,166.824,623560.0
+AMD EPYC 9V74,1,two-views,allocate,5,193,383,current-portable,114.192,25256.0
+AMD EPYC 9V74,1,two-views,allocate,5,193,383,previous-simd,135.017,623560.0
+AMD EPYC 9V74,1,two-views,allocate,5,193,383,current-simd,81.335,25241.5
+AMD EPYC 9V74,1,two-views,allocate,5,193,383,numpy,22.224,
+AMD EPYC 9V74,1,two-views,allocate,5,193,383,pytorch,42.17,
+AMD EPYC 9V74,1,reuse-gemv,reuse,1,2048,2048,previous-portable,25236.836,33554848.0
+AMD EPYC 9V74,1,reuse-gemv,reuse,1,2048,2048,current-portable,1904.159,128.0
+AMD EPYC 9V74,1,reuse-gemv,reuse,1,2048,2048,previous-simd,28550.222,33554848.0
+AMD EPYC 9V74,1,reuse-gemv,reuse,1,2048,2048,current-simd,1929.421,128.0
+AMD EPYC 9V74,1,reuse-gemv,reuse,1,2048,2048,numpy,724.817,
+AMD EPYC 9V74,1,reuse-gemv,reuse,1,2048,2048,pytorch,881.76,
+AMD EPYC 9V74,1,reuse-eight,reuse,8,576,1536,previous-portable,3994.151,7078304.0
+AMD EPYC 9V74,1,reuse-eight,reuse,8,576,1536,current-portable,1849.245,128.0
+AMD EPYC 9V74,1,reuse-eight,reuse,8,576,1536,previous-simd,2213.603,7078304.0
+AMD EPYC 9V74,1,reuse-eight,reuse,8,576,1536,current-simd,830.811,112.0
+AMD EPYC 9V74,1,reuse-eight,reuse,8,576,1536,numpy,465.802,
+AMD EPYC 9V74,1,reuse-eight,reuse,8,576,1536,pytorch,449.375,
+AMD EPYC 9V74,1,contiguous-gemv,allocate,1,576,1536,previous-portable,211.312,12616.0
+AMD EPYC 9V74,1,contiguous-gemv,allocate,1,576,1536,current-portable,211.082,12616.0
+AMD EPYC 9V74,1,contiguous-gemv,allocate,1,576,1536,previous-simd,214.286,12616.0
+AMD EPYC 9V74,1,contiguous-gemv,allocate,1,576,1536,current-simd,212.572,12616.0
+AMD EPYC 9V74,1,contiguous-gemv,allocate,1,576,1536,numpy,101.109,
+AMD EPYC 9V74,1,contiguous-gemv,allocate,1,576,1536,pytorch,133.886,
+AMD EPYC 9V74,1,contiguous-eight,allocate,8,576,1536,previous-portable,2310.899,98632.0
+AMD EPYC 9V74,1,contiguous-eight,allocate,8,576,1536,current-portable,2333.568,98632.0
+AMD EPYC 9V74,1,contiguous-eight,allocate,8,576,1536,previous-simd,558.46,98632.0
+AMD EPYC 9V74,1,contiguous-eight,allocate,8,576,1536,current-simd,655.317,98632.0
+AMD EPYC 9V74,1,contiguous-eight,allocate,8,576,1536,numpy,447.93,
+AMD EPYC 9V74,1,contiguous-eight,allocate,8,576,1536,pytorch,526.504,
+AMD EPYC 9V74,1,medium-odd,allocate,65,193,383,previous-portable,1160.772,803464.0
+AMD EPYC 9V74,1,medium-odd,allocate,65,193,383,current-portable,1157.192,803464.0
+AMD EPYC 9V74,1,medium-odd,allocate,65,193,383,previous-simd,494.689,803464.0
+AMD EPYC 9V74,1,medium-odd,allocate,65,193,383,current-simd,459.809,205157.6
+AMD EPYC 9V74,1,medium-odd,allocate,65,193,383,numpy,218.123,
+AMD EPYC 9V74,1,medium-odd,allocate,65,193,383,pytorch,217.522,
+AMD EPYC 9V74,1,medium-wide,allocate,128,576,1536,previous-portable,40028.504,8651400.0
+AMD EPYC 9V74,1,medium-wide,allocate,128,576,1536,current-portable,39835.584,8651400.0
+AMD EPYC 9V74,1,medium-wide,allocate,128,576,1536,previous-simd,11171.023,8651400.0
+AMD EPYC 9V74,1,medium-wide,allocate,128,576,1536,current-simd,9108.417,1573235.2
+AMD EPYC 9V74,1,medium-wide,allocate,128,576,1536,numpy,4473.725,
+AMD EPYC 9V74,1,medium-wide,allocate,128,576,1536,pytorch,4339.419,
+AMD EPYC 9V74,1,tall-control,allocate,1024,64,64,previous-portable,1214.843,557704.0
+AMD EPYC 9V74,1,tall-control,allocate,1024,64,64,current-portable,1014.592,557704.0
+AMD EPYC 9V74,1,tall-control,allocate,1024,64,64,previous-simd,362.59,557704.0
+AMD EPYC 9V74,1,tall-control,allocate,1024,64,64,current-simd,360.272,557704.0
+AMD EPYC 9V74,1,tall-control,allocate,1024,64,64,numpy,188.793,
+AMD EPYC 9V74,1,tall-control,allocate,1024,64,64,pytorch,207.328,
+AMD EPYC 9V74,1,square-512,allocate,512,512,512,previous-portable,45418.385,2097480.0
+AMD EPYC 9V74,1,square-512,allocate,512,512,512,current-portable,45151.98,2097480.0
+AMD EPYC 9V74,1,square-512,allocate,512,512,512,previous-simd,10752.583,2097480.0
+AMD EPYC 9V74,1,square-512,allocate,512,512,512,current-simd,12547.394,2097480.0
+AMD EPYC 9V74,1,square-512,allocate,512,512,512,numpy,5307.377,
+AMD EPYC 9V74,1,square-512,allocate,512,512,512,pytorch,5679.331,
+AMD EPYC 9V74,1,square-1024,allocate,1024,1024,1024,previous-portable,361751.587,8388936.0
+AMD EPYC 9V74,1,square-1024,allocate,1024,1024,1024,current-portable,365495.673,8388936.0
+AMD EPYC 9V74,1,square-1024,allocate,1024,1024,1024,previous-simd,103253.065,8388936.0
+AMD EPYC 9V74,1,square-1024,allocate,1024,1024,1024,current-simd,103458.854,8388936.0
+AMD EPYC 9V74,1,square-1024,allocate,1024,1024,1024,numpy,40675.493,
+AMD EPYC 9V74,1,square-1024,allocate,1024,1024,1024,pytorch,45642.596,
+AMD EPYC 9V74,1,linear-step-1,backward,1,1536,576,previous-portable,2783.524,14187680.0
+AMD EPYC 9V74,1,linear-step-1,backward,1,1536,576,current-portable,1365.115,7109504.0
+AMD EPYC 9V74,1,linear-step-1,backward,1,1536,576,previous-simd,3640.383,14187680.0
+AMD EPYC 9V74,1,linear-step-1,backward,1,1536,576,current-simd,2073.849,7109504.0
+AMD EPYC 9V74,1,linear-step-1,backward,1,1536,576,numpy,1306.961,
+AMD EPYC 9V74,1,linear-step-1,backward,1,1536,576,pytorch,458.634,
+AMD EPYC 9V74,1,linear-step-8,backward,8,1536,576,previous-portable,7604.722,14395808.0
+AMD EPYC 9V74,1,linear-step-8,backward,8,1536,576,current-portable,5580.643,7317632.0
+AMD EPYC 9V74,1,linear-step-8,backward,8,1536,576,previous-simd,4219.453,14395808.0
+AMD EPYC 9V74,1,linear-step-8,backward,8,1536,576,current-simd,2674.934,7317670.4
+AMD EPYC 9V74,1,linear-step-8,backward,8,1536,576,numpy,1466.343,
+AMD EPYC 9V74,1,linear-step-8,backward,8,1536,576,pytorch,1708.432,
+AMD EPYC 9V74,4,gemv-small,allocate,1,128,64,previous-portable,14.806,66696.4
+AMD EPYC 9V74,4,gemv-small,allocate,1,128,64,current-portable,3.734,872.0
+AMD EPYC 9V74,4,gemv-small,allocate,1,128,64,previous-simd,14.833,66696.1
+AMD EPYC 9V74,4,gemv-small,allocate,1,128,64,current-simd,3.7,872.0
+AMD EPYC 9V74,4,gemv-small,allocate,1,128,64,numpy,2.127,
+AMD EPYC 9V74,4,gemv-small,allocate,1,128,64,pytorch,2.189,
+AMD EPYC 9V74,4,gemv-wide,allocate,1,96,8192,previous-portable,867.727,6357653.1
+AMD EPYC 9V74,4,gemv-wide,allocate,1,96,8192,current-portable,201.95,65897.7
+AMD EPYC 9V74,4,gemv-wide,allocate,1,96,8192,previous-simd,893.097,6357656.8
+AMD EPYC 9V74,4,gemv-wide,allocate,1,96,8192,current-simd,221.137,65896.0
+AMD EPYC 9V74,4,gemv-wide,allocate,1,96,8192,numpy,47.57,
+AMD EPYC 9V74,4,gemv-wide,allocate,1,96,8192,pytorch,161.261,
+AMD EPYC 9V74,4,gemv-model,allocate,1,576,1536,previous-portable,995.814,7090840.8
+AMD EPYC 9V74,4,gemv-model,allocate,1,576,1536,current-portable,218.516,12648.0
+AMD EPYC 9V74,4,gemv-model,allocate,1,576,1536,previous-simd,998.172,7090835.2
+AMD EPYC 9V74,4,gemv-model,allocate,1,576,1536,current-simd,213.476,12648.0
+AMD EPYC 9V74,4,gemv-model,allocate,1,576,1536,numpy,48.675,
+AMD EPYC 9V74,4,gemv-model,allocate,1,576,1536,pytorch,115.18,
+AMD EPYC 9V74,4,gemv-large,allocate,1,2048,2048,previous-portable,12702.644,33571508.8
+AMD EPYC 9V74,4,gemv-large,allocate,1,2048,2048,current-portable,1140.747,16744.0
+AMD EPYC 9V74,4,gemv-large,allocate,1,2048,2048,previous-simd,12932.451,33571497.6
+AMD EPYC 9V74,4,gemv-large,allocate,1,2048,2048,current-simd,1060.448,16744.0
+AMD EPYC 9V74,4,gemv-large,allocate,1,2048,2048,numpy,279.246,
+AMD EPYC 9V74,4,gemv-large,allocate,1,2048,2048,pytorch,847.929,
+AMD EPYC 9V74,4,two-rows,allocate,2,576,1536,previous-portable,1360.707,7103123.2
+AMD EPYC 9V74,4,two-rows,allocate,2,576,1536,current-portable,286.732,24936.0
+AMD EPYC 9V74,4,two-rows,allocate,2,576,1536,previous-simd,1950.807,7103134.4
+AMD EPYC 9V74,4,two-rows,allocate,2,576,1536,current-simd,423.293,24920.0
+AMD EPYC 9V74,4,two-rows,allocate,2,576,1536,numpy,186.274,
+AMD EPYC 9V74,4,two-rows,allocate,2,576,1536,pytorch,126.769,
+AMD EPYC 9V74,4,four-rows,allocate,4,576,1536,previous-portable,1431.874,7127693.6
+AMD EPYC 9V74,4,four-rows,allocate,4,576,1536,current-portable,538.168,49512.0
+AMD EPYC 9V74,4,four-rows,allocate,4,576,1536,previous-simd,1811.339,7127710.4
+AMD EPYC 9V74,4,four-rows,allocate,4,576,1536,current-simd,312.314,49496.0
+AMD EPYC 9V74,4,four-rows,allocate,4,576,1536,numpy,217.933,
+AMD EPYC 9V74,4,four-rows,allocate,4,576,1536,pytorch,168.802,
+AMD EPYC 9V74,4,short-wide,allocate,4,32,8192,previous-portable,545.756,2359949.0
+AMD EPYC 9V74,4,short-wide,allocate,4,32,8192,current-portable,256.766,262513.4
+AMD EPYC 9V74,4,short-wide,allocate,4,32,8192,previous-simd,677.368,2359963.6
+AMD EPYC 9V74,4,short-wide,allocate,4,32,8192,current-simd,200.571,262932.9
+AMD EPYC 9V74,4,short-wide,allocate,4,32,8192,numpy,69.934,
+AMD EPYC 9V74,4,short-wide,allocate,4,32,8192,pytorch,56.774,
+AMD EPYC 9V74,4,odd-padded,allocate,7,65,257,previous-portable,52.472,156200.0
+AMD EPYC 9V74,4,odd-padded,allocate,7,65,257,current-portable,27.349,16744.0
+AMD EPYC 9V74,4,odd-padded,allocate,7,65,257,previous-simd,46.686,156200.0
+AMD EPYC 9V74,4,odd-padded,allocate,7,65,257,current-simd,20.227,16753.5
+AMD EPYC 9V74,4,odd-padded,allocate,7,65,257,numpy,11.233,
+AMD EPYC 9V74,4,odd-padded,allocate,7,65,257,pytorch,12.512,
+AMD EPYC 9V74,4,eight-rows,allocate,8,576,1536,previous-portable,1963.671,7176840.0
+AMD EPYC 9V74,4,eight-rows,allocate,8,576,1536,current-portable,1032.063,98664.0
+AMD EPYC 9V74,4,eight-rows,allocate,8,576,1536,previous-simd,2449.252,7176840.0
+AMD EPYC 9V74,4,eight-rows,allocate,8,576,1536,current-simd,440.715,102763.7
+AMD EPYC 9V74,4,eight-rows,allocate,8,576,1536,numpy,299.065,
+AMD EPYC 9V74,4,eight-rows,allocate,8,576,1536,pytorch,234.611,
+AMD EPYC 9V74,4,sixteen-rows,allocate,16,576,1536,previous-portable,3936.984,7275144.0
+AMD EPYC 9V74,4,sixteen-rows,allocate,16,576,1536,current-portable,2041.207,196968.0
+AMD EPYC 9V74,4,sixteen-rows,allocate,16,576,1536,previous-simd,1730.251,7275144.0
+AMD EPYC 9V74,4,sixteen-rows,allocate,16,576,1536,current-simd,698.379,200051.8
+AMD EPYC 9V74,4,sixteen-rows,allocate,16,576,1536,numpy,398.668,
+AMD EPYC 9V74,4,sixteen-rows,allocate,16,576,1536,pytorch,367.154,
+AMD EPYC 9V74,4,thirty-two-rows,allocate,32,576,1536,previous-portable,6666.615,7471752.0
+AMD EPYC 9V74,4,thirty-two-rows,allocate,32,576,1536,current-portable,6607.631,7471752.0
+AMD EPYC 9V74,4,thirty-two-rows,allocate,32,576,1536,previous-simd,2336.207,7471752.0
+AMD EPYC 9V74,4,thirty-two-rows,allocate,32,576,1536,current-simd,1292.523,401808.8
+AMD EPYC 9V74,4,thirty-two-rows,allocate,32,576,1536,numpy,613.442,
+AMD EPYC 9V74,4,thirty-two-rows,allocate,32,576,1536,pytorch,635.577,
+AMD EPYC 9V74,4,sixty-four-rows,allocate,64,576,1536,previous-portable,12651.793,7864979.2
+AMD EPYC 9V74,4,sixty-four-rows,allocate,64,576,1536,current-portable,12375.169,7864990.4
+AMD EPYC 9V74,4,sixty-four-rows,allocate,64,576,1536,previous-simd,3385.432,7864968.0
+AMD EPYC 9V74,4,sixty-four-rows,allocate,64,576,1536,current-simd,2294.415,786776.0
+AMD EPYC 9V74,4,sixty-four-rows,allocate,64,576,1536,numpy,1146.31,
+AMD EPYC 9V74,4,sixty-four-rows,allocate,64,576,1536,pytorch,1169.918,
+AMD EPYC 9V74,4,two-views,allocate,5,193,383,previous-portable,261.406,623563.8
+AMD EPYC 9V74,4,two-views,allocate,5,193,383,current-portable,94.474,25256.0
+AMD EPYC 9V74,4,two-views,allocate,5,193,383,previous-simd,266.018,623561.1
+AMD EPYC 9V74,4,two-views,allocate,5,193,383,current-simd,71.452,25533.9
+AMD EPYC 9V74,4,two-views,allocate,5,193,383,numpy,23.97,
+AMD EPYC 9V74,4,two-views,allocate,5,193,383,pytorch,25.566,
+AMD EPYC 9V74,4,reuse-gemv,reuse,1,2048,2048,previous-portable,12646.032,33554848.0
+AMD EPYC 9V74,4,reuse-gemv,reuse,1,2048,2048,current-portable,1100.035,128.0
+AMD EPYC 9V74,4,reuse-gemv,reuse,1,2048,2048,previous-simd,12707.997,33554848.0
+AMD EPYC 9V74,4,reuse-gemv,reuse,1,2048,2048,current-simd,1104.979,128.0
+AMD EPYC 9V74,4,reuse-gemv,reuse,1,2048,2048,numpy,267.666,
+AMD EPYC 9V74,4,reuse-gemv,reuse,1,2048,2048,pytorch,832.282,
+AMD EPYC 9V74,4,reuse-eight,reuse,8,576,1536,previous-portable,2045.445,7078304.0
+AMD EPYC 9V74,4,reuse-eight,reuse,8,576,1536,current-portable,1017.164,128.0
+AMD EPYC 9V74,4,reuse-eight,reuse,8,576,1536,previous-simd,2415.799,7078304.0
+AMD EPYC 9V74,4,reuse-eight,reuse,8,576,1536,current-simd,429.328,112.0
+AMD EPYC 9V74,4,reuse-eight,reuse,8,576,1536,numpy,298.89,
+AMD EPYC 9V74,4,reuse-eight,reuse,8,576,1536,pytorch,233.88,
+AMD EPYC 9V74,4,contiguous-gemv,allocate,1,576,1536,previous-portable,147.096,12616.0
+AMD EPYC 9V74,4,contiguous-gemv,allocate,1,576,1536,current-portable,142.695,12616.0
+AMD EPYC 9V74,4,contiguous-gemv,allocate,1,576,1536,previous-simd,147.05,12616.0
+AMD EPYC 9V74,4,contiguous-gemv,allocate,1,576,1536,current-simd,244.639,12616.0
+AMD EPYC 9V74,4,contiguous-gemv,allocate,1,576,1536,numpy,62.819,
+AMD EPYC 9V74,4,contiguous-gemv,allocate,1,576,1536,pytorch,114.483,
+AMD EPYC 9V74,4,contiguous-eight,allocate,8,576,1536,previous-portable,974.591,98632.0
+AMD EPYC 9V74,4,contiguous-eight,allocate,8,576,1536,current-portable,957.543,98632.0
+AMD EPYC 9V74,4,contiguous-eight,allocate,8,576,1536,previous-simd,1373.155,98632.0
+AMD EPYC 9V74,4,contiguous-eight,allocate,8,576,1536,current-simd,1408.012,98632.0
+AMD EPYC 9V74,4,contiguous-eight,allocate,8,576,1536,numpy,283.853,
+AMD EPYC 9V74,4,contiguous-eight,allocate,8,576,1536,pytorch,241.914,
+AMD EPYC 9V74,4,medium-odd,allocate,65,193,383,previous-portable,805.906,803464.0
+AMD EPYC 9V74,4,medium-odd,allocate,65,193,383,current-portable,838.51,803471.5
+AMD EPYC 9V74,4,medium-odd,allocate,65,193,383,previous-simd,463.592,803464.0
+AMD EPYC 9V74,4,medium-odd,allocate,65,193,383,current-simd,320.453,210133.2
+AMD EPYC 9V74,4,medium-odd,allocate,65,193,383,numpy,120.457,
+AMD EPYC 9V74,4,medium-odd,allocate,65,193,383,pytorch,147.808,
+AMD EPYC 9V74,4,medium-wide,allocate,128,576,1536,previous-portable,22055.391,8651400.0
+AMD EPYC 9V74,4,medium-wide,allocate,128,576,1536,current-portable,22541.81,8651400.0
+AMD EPYC 9V74,4,medium-wide,allocate,128,576,1536,previous-simd,5602.037,8651400.0
+AMD EPYC 9V74,4,medium-wide,allocate,128,576,1536,current-simd,4621.405,1573208.0
+AMD EPYC 9V74,4,medium-wide,allocate,128,576,1536,numpy,2274.734,
+AMD EPYC 9V74,4,medium-wide,allocate,128,576,1536,pytorch,2235.309,
+AMD EPYC 9V74,4,tall-control,allocate,1024,64,64,previous-portable,729.917,557704.0
+AMD EPYC 9V74,4,tall-control,allocate,1024,64,64,current-portable,750.152,557715.2
+AMD EPYC 9V74,4,tall-control,allocate,1024,64,64,previous-simd,253.602,557705.4
+AMD EPYC 9V74,4,tall-control,allocate,1024,64,64,current-simd,254.344,557707.4
+AMD EPYC 9V74,4,tall-control,allocate,1024,64,64,numpy,94.314,
+AMD EPYC 9V74,4,tall-control,allocate,1024,64,64,pytorch,109.511,
+AMD EPYC 9V74,4,square-512,allocate,512,512,512,previous-portable,23381.182,2097480.0
+AMD EPYC 9V74,4,square-512,allocate,512,512,512,current-portable,23713.054,2097480.0
+AMD EPYC 9V74,4,square-512,allocate,512,512,512,previous-simd,6003.345,2097480.0
+AMD EPYC 9V74,4,square-512,allocate,512,512,512,current-simd,5883.551,2097480.0
+AMD EPYC 9V74,4,square-512,allocate,512,512,512,numpy,2575.06,
+AMD EPYC 9V74,4,square-512,allocate,512,512,512,pytorch,3178.247,
+AMD EPYC 9V74,4,square-1024,allocate,1024,1024,1024,previous-portable,187786.789,8388936.0
+AMD EPYC 9V74,4,square-1024,allocate,1024,1024,1024,current-portable,186863.571,8388936.0
+AMD EPYC 9V74,4,square-1024,allocate,1024,1024,1024,previous-simd,54292.897,8388936.0
+AMD EPYC 9V74,4,square-1024,allocate,1024,1024,1024,current-simd,54905.675,8388958.4
+AMD EPYC 9V74,4,square-1024,allocate,1024,1024,1024,numpy,19935.49,
+AMD EPYC 9V74,4,square-1024,allocate,1024,1024,1024,pytorch,22248.393,
+AMD EPYC 9V74,4,linear-step-1,backward,1,1536,576,previous-portable,1707.537,14187680.0
+AMD EPYC 9V74,4,linear-step-1,backward,1,1536,576,current-portable,888.559,7109504.0
+AMD EPYC 9V74,4,linear-step-1,backward,1,1536,576,previous-simd,1814.918,14187680.0
+AMD EPYC 9V74,4,linear-step-1,backward,1,1536,576,current-simd,1009.419,7109515.2
+AMD EPYC 9V74,4,linear-step-1,backward,1,1536,576,numpy,1897.058,
+AMD EPYC 9V74,4,linear-step-1,backward,1,1536,576,pytorch,468.543,
+AMD EPYC 9V74,4,linear-step-8,backward,8,1536,576,previous-portable,4035.345,14395808.0
+AMD EPYC 9V74,4,linear-step-8,backward,8,1536,576,current-portable,3120.806,7317632.0
+AMD EPYC 9V74,4,linear-step-8,backward,8,1536,576,previous-simd,4610.408,14395808.0
+AMD EPYC 9V74,4,linear-step-8,backward,8,1536,576,current-simd,2830.492,7317783.2
+AMD EPYC 9V74,4,linear-step-8,backward,8,1536,576,numpy,832.477,
+AMD EPYC 9V74,4,linear-step-8,backward,8,1536,576,pytorch,860.18,
+Arm Neoverse-N2,1,gemv-small,allocate,1,128,64,previous-portable,13.973,66696.0
+Arm Neoverse-N2,1,gemv-small,allocate,1,128,64,current-portable,2.25,872.0
+Arm Neoverse-N2,1,gemv-small,allocate,1,128,64,previous-simd,14.006,66696.0
+Arm Neoverse-N2,1,gemv-small,allocate,1,128,64,current-simd,2.226,872.0
+Arm Neoverse-N2,1,gemv-small,allocate,1,128,64,numpy,2.207,
+Arm Neoverse-N2,1,gemv-small,allocate,1,128,64,pytorch,6.314,
+Arm Neoverse-N2,1,gemv-wide,allocate,1,96,8192,previous-portable,2215.363,6357640.0
+Arm Neoverse-N2,1,gemv-wide,allocate,1,96,8192,current-portable,218.243,65896.0
+Arm Neoverse-N2,1,gemv-wide,allocate,1,96,8192,previous-simd,2204.993,6357640.0
+Arm Neoverse-N2,1,gemv-wide,allocate,1,96,8192,current-simd,218.101,65896.0
+Arm Neoverse-N2,1,gemv-wide,allocate,1,96,8192,numpy,140.613,
+Arm Neoverse-N2,1,gemv-wide,allocate,1,96,8192,pytorch,147.93,
+Arm Neoverse-N2,1,gemv-model,allocate,1,576,1536,previous-portable,2074.06,7090824.0
+Arm Neoverse-N2,1,gemv-model,allocate,1,576,1536,current-portable,212.835,12648.0
+Arm Neoverse-N2,1,gemv-model,allocate,1,576,1536,previous-simd,2093.381,7090824.0
+Arm Neoverse-N2,1,gemv-model,allocate,1,576,1536,current-simd,206.69,12648.0
+Arm Neoverse-N2,1,gemv-model,allocate,1,576,1536,numpy,154.103,
+Arm Neoverse-N2,1,gemv-model,allocate,1,576,1536,pytorch,161.462,
+Arm Neoverse-N2,1,gemv-large,allocate,1,2048,2048,previous-portable,17967.828,33571464.0
+Arm Neoverse-N2,1,gemv-large,allocate,1,2048,2048,current-portable,1378.999,16744.0
+Arm Neoverse-N2,1,gemv-large,allocate,1,2048,2048,previous-simd,18033.433,33571464.0
+Arm Neoverse-N2,1,gemv-large,allocate,1,2048,2048,current-simd,1274.959,16744.0
+Arm Neoverse-N2,1,gemv-large,allocate,1,2048,2048,numpy,793.362,
+Arm Neoverse-N2,1,gemv-large,allocate,1,2048,2048,pytorch,806.683,
+Arm Neoverse-N2,1,two-rows,allocate,2,576,1536,previous-portable,2390.068,7103112.0
+Arm Neoverse-N2,1,two-rows,allocate,2,576,1536,current-portable,279.891,24936.0
+Arm Neoverse-N2,1,two-rows,allocate,2,576,1536,previous-simd,2423.734,7103112.0
+Arm Neoverse-N2,1,two-rows,allocate,2,576,1536,current-simd,279.799,24936.0
+Arm Neoverse-N2,1,two-rows,allocate,2,576,1536,numpy,452.668,
+Arm Neoverse-N2,1,two-rows,allocate,2,576,1536,pytorch,478.131,
+Arm Neoverse-N2,1,four-rows,allocate,4,576,1536,previous-portable,2602.7,7127688.0
+Arm Neoverse-N2,1,four-rows,allocate,4,576,1536,current-portable,581.738,49512.0
+Arm Neoverse-N2,1,four-rows,allocate,4,576,1536,previous-simd,2701.73,7127827.2
+Arm Neoverse-N2,1,four-rows,allocate,4,576,1536,current-simd,566.409,49512.0
+Arm Neoverse-N2,1,four-rows,allocate,4,576,1536,numpy,613.458,
+Arm Neoverse-N2,1,four-rows,allocate,4,576,1536,pytorch,632.507,
+Arm Neoverse-N2,1,short-wide,allocate,4,32,8192,previous-portable,798.148,2359944.0
+Arm Neoverse-N2,1,short-wide,allocate,4,32,8192,current-portable,208.642,262504.0
+Arm Neoverse-N2,1,short-wide,allocate,4,32,8192,previous-simd,671.274,2360083.2
+Arm Neoverse-N2,1,short-wide,allocate,4,32,8192,current-simd,209.406,262504.0
+Arm Neoverse-N2,1,short-wide,allocate,4,32,8192,numpy,163.039,
+Arm Neoverse-N2,1,short-wide,allocate,4,32,8192,pytorch,170.505,
+Arm Neoverse-N2,1,odd-padded,allocate,7,65,257,previous-portable,51.1,156200.0
+Arm Neoverse-N2,1,odd-padded,allocate,7,65,257,current-portable,21.507,16744.0
+Arm Neoverse-N2,1,odd-padded,allocate,7,65,257,previous-simd,50.121,156200.0
+Arm Neoverse-N2,1,odd-padded,allocate,7,65,257,current-simd,21.545,16744.0
+Arm Neoverse-N2,1,odd-padded,allocate,7,65,257,numpy,14.838,
+Arm Neoverse-N2,1,odd-padded,allocate,7,65,257,pytorch,18.085,
+Arm Neoverse-N2,1,eight-rows,allocate,8,576,1536,previous-portable,3220.017,7176840.0
+Arm Neoverse-N2,1,eight-rows,allocate,8,576,1536,current-portable,1119.621,98664.0
+Arm Neoverse-N2,1,eight-rows,allocate,8,576,1536,previous-simd,2998.021,7177006.4
+Arm Neoverse-N2,1,eight-rows,allocate,8,576,1536,current-simd,831.468,98648.0
+Arm Neoverse-N2,1,eight-rows,allocate,8,576,1536,numpy,905.843,
+Arm Neoverse-N2,1,eight-rows,allocate,8,576,1536,pytorch,925.469,
+Arm Neoverse-N2,1,sixteen-rows,allocate,16,576,1536,previous-portable,4570.704,7275144.0
+Arm Neoverse-N2,1,sixteen-rows,allocate,16,576,1536,current-portable,2188.747,196968.0
+Arm Neoverse-N2,1,sixteen-rows,allocate,16,576,1536,previous-simd,3597.599,7275310.4
+Arm Neoverse-N2,1,sixteen-rows,allocate,16,576,1536,current-simd,1391.221,196952.0
+Arm Neoverse-N2,1,sixteen-rows,allocate,16,576,1536,numpy,1450.684,
+Arm Neoverse-N2,1,sixteen-rows,allocate,16,576,1536,pytorch,1496.676,
+Arm Neoverse-N2,1,thirty-two-rows,allocate,32,576,1536,previous-portable,7723.958,7471752.0
+Arm Neoverse-N2,1,thirty-two-rows,allocate,32,576,1536,current-portable,7423.694,7471752.0
+Arm Neoverse-N2,1,thirty-two-rows,allocate,32,576,1536,previous-simd,4731.939,7471918.4
+Arm Neoverse-N2,1,thirty-two-rows,allocate,32,576,1536,current-simd,2515.532,393560.0
+Arm Neoverse-N2,1,thirty-two-rows,allocate,32,576,1536,numpy,2574.662,
+Arm Neoverse-N2,1,thirty-two-rows,allocate,32,576,1536,pytorch,2587.452,
+Arm Neoverse-N2,1,sixty-four-rows,allocate,64,576,1536,previous-portable,13916.451,7864968.0
+Arm Neoverse-N2,1,sixty-four-rows,allocate,64,576,1536,current-portable,13822.864,7864968.0
+Arm Neoverse-N2,1,sixty-four-rows,allocate,64,576,1536,previous-simd,7462.71,7865134.4
+Arm Neoverse-N2,1,sixty-four-rows,allocate,64,576,1536,current-simd,4942.15,786803.2
+Arm Neoverse-N2,1,sixty-four-rows,allocate,64,576,1536,numpy,4761.686,
+Arm Neoverse-N2,1,sixty-four-rows,allocate,64,576,1536,pytorch,4790.198,
+Arm Neoverse-N2,1,two-views,allocate,5,193,383,previous-portable,193.334,623560.0
+Arm Neoverse-N2,1,two-views,allocate,5,193,383,current-portable,67.559,25256.0
+Arm Neoverse-N2,1,two-views,allocate,5,193,383,previous-simd,169.688,623679.7
+Arm Neoverse-N2,1,two-views,allocate,5,193,383,current-simd,70.716,25256.0
+Arm Neoverse-N2,1,two-views,allocate,5,193,383,numpy,57.364,
+Arm Neoverse-N2,1,two-views,allocate,5,193,383,pytorch,62.63,
+Arm Neoverse-N2,1,reuse-gemv,reuse,1,2048,2048,previous-portable,18021.52,33554848.0
+Arm Neoverse-N2,1,reuse-gemv,reuse,1,2048,2048,current-portable,1326.934,128.0
+Arm Neoverse-N2,1,reuse-gemv,reuse,1,2048,2048,previous-simd,18025.848,33554848.0
+Arm Neoverse-N2,1,reuse-gemv,reuse,1,2048,2048,current-simd,1372.619,128.0
+Arm Neoverse-N2,1,reuse-gemv,reuse,1,2048,2048,numpy,789.716,
+Arm Neoverse-N2,1,reuse-gemv,reuse,1,2048,2048,pytorch,802.632,
+Arm Neoverse-N2,1,reuse-eight,reuse,8,576,1536,previous-portable,3268.8,7078304.0
+Arm Neoverse-N2,1,reuse-eight,reuse,8,576,1536,current-portable,1109.976,128.0
+Arm Neoverse-N2,1,reuse-eight,reuse,8,576,1536,previous-simd,2956.819,7078443.2
+Arm Neoverse-N2,1,reuse-eight,reuse,8,576,1536,current-simd,822.673,112.0
+Arm Neoverse-N2,1,reuse-eight,reuse,8,576,1536,numpy,848.059,
+Arm Neoverse-N2,1,reuse-eight,reuse,8,576,1536,pytorch,879.086,
+Arm Neoverse-N2,1,contiguous-gemv,allocate,1,576,1536,previous-portable,244.091,12616.0
+Arm Neoverse-N2,1,contiguous-gemv,allocate,1,576,1536,current-portable,243.707,12616.0
+Arm Neoverse-N2,1,contiguous-gemv,allocate,1,576,1536,previous-simd,243.667,12616.0
+Arm Neoverse-N2,1,contiguous-gemv,allocate,1,576,1536,current-simd,243.395,12616.0
+Arm Neoverse-N2,1,contiguous-gemv,allocate,1,576,1536,numpy,164.606,
+Arm Neoverse-N2,1,contiguous-gemv,allocate,1,576,1536,pytorch,174.651,
+Arm Neoverse-N2,1,contiguous-eight,allocate,8,576,1536,previous-portable,1329.024,98632.0
+Arm Neoverse-N2,1,contiguous-eight,allocate,8,576,1536,current-portable,1333.823,98632.0
+Arm Neoverse-N2,1,contiguous-eight,allocate,8,576,1536,previous-simd,1078.739,98744.0
+Arm Neoverse-N2,1,contiguous-eight,allocate,8,576,1536,current-simd,1137.994,98757.6
+Arm Neoverse-N2,1,contiguous-eight,allocate,8,576,1536,numpy,817.74,
+Arm Neoverse-N2,1,contiguous-eight,allocate,8,576,1536,pytorch,839.851,
+Arm Neoverse-N2,1,medium-odd,allocate,65,193,383,previous-portable,1007.659,803464.0
+Arm Neoverse-N2,1,medium-odd,allocate,65,193,383,current-portable,1006.88,803464.0
+Arm Neoverse-N2,1,medium-odd,allocate,65,193,383,previous-simd,564.995,803586.9
+Arm Neoverse-N2,1,medium-odd,allocate,65,193,383,current-simd,463.297,205148.5
+Arm Neoverse-N2,1,medium-odd,allocate,65,193,383,numpy,417.523,
+Arm Neoverse-N2,1,medium-odd,allocate,65,193,383,pytorch,433.835,
+Arm Neoverse-N2,1,medium-wide,allocate,128,576,1536,previous-portable,23879.741,8651400.0
+Arm Neoverse-N2,1,medium-wide,allocate,128,576,1536,current-portable,24741.179,8651400.0
+Arm Neoverse-N2,1,medium-wide,allocate,128,576,1536,previous-simd,11564.185,8651566.4
+Arm Neoverse-N2,1,medium-wide,allocate,128,576,1536,current-simd,9369.767,1573235.2
+Arm Neoverse-N2,1,medium-wide,allocate,128,576,1536,numpy,9270.86,
+Arm Neoverse-N2,1,medium-wide,allocate,128,576,1536,pytorch,9238.588,
+Arm Neoverse-N2,1,tall-control,allocate,1024,64,64,previous-portable,894.09,557704.0
+Arm Neoverse-N2,1,tall-control,allocate,1024,64,64,current-portable,888.496,557704.0
+Arm Neoverse-N2,1,tall-control,allocate,1024,64,64,previous-simd,379.007,557823.8
+Arm Neoverse-N2,1,tall-control,allocate,1024,64,64,current-simd,397.358,557843.2
+Arm Neoverse-N2,1,tall-control,allocate,1024,64,64,numpy,361.115,
+Arm Neoverse-N2,1,tall-control,allocate,1024,64,64,pytorch,368.695,
+Arm Neoverse-N2,1,square-512,allocate,512,512,512,previous-portable,24767.979,2097480.0
+Arm Neoverse-N2,1,square-512,allocate,512,512,512,current-portable,24740.81,2097480.0
+Arm Neoverse-N2,1,square-512,allocate,512,512,512,previous-simd,11270.892,2097619.2
+Arm Neoverse-N2,1,square-512,allocate,512,512,512,current-simd,13006.072,2097619.2
+Arm Neoverse-N2,1,square-512,allocate,512,512,512,numpy,10671.622,
+Arm Neoverse-N2,1,square-512,allocate,512,512,512,pytorch,10775.704,
+Arm Neoverse-N2,1,square-1024,allocate,1024,1024,1024,previous-portable,225167.646,8388936.0
+Arm Neoverse-N2,1,square-1024,allocate,1024,1024,1024,current-portable,224987.869,8388936.0
+Arm Neoverse-N2,1,square-1024,allocate,1024,1024,1024,previous-simd,99625.271,8389075.2
+Arm Neoverse-N2,1,square-1024,allocate,1024,1024,1024,current-simd,99062.202,8389075.2
+Arm Neoverse-N2,1,square-1024,allocate,1024,1024,1024,numpy,85095.407,
+Arm Neoverse-N2,1,square-1024,allocate,1024,1024,1024,pytorch,84920.975,
+Arm Neoverse-N2,1,linear-step-1,backward,1,1536,576,previous-portable,2938.211,14187680.0
+Arm Neoverse-N2,1,linear-step-1,backward,1,1536,576,current-portable,1142.934,7109504.0
+Arm Neoverse-N2,1,linear-step-1,backward,1,1536,576,previous-simd,3009.983,14187846.4
+Arm Neoverse-N2,1,linear-step-1,backward,1,1536,576,current-simd,1096.885,7109650.0
+Arm Neoverse-N2,1,linear-step-1,backward,1,1536,576,numpy,1742.307,
+Arm Neoverse-N2,1,linear-step-1,backward,1,1536,576,pytorch,904.562,
+Arm Neoverse-N2,1,linear-step-8,backward,8,1536,576,previous-portable,6393.063,14395808.0
+Arm Neoverse-N2,1,linear-step-8,backward,8,1536,576,current-portable,4364.349,7317632.0
+Arm Neoverse-N2,1,linear-step-8,backward,8,1536,576,previous-simd,5102.174,14396198.4
+Arm Neoverse-N2,1,linear-step-8,backward,8,1536,576,current-simd,2833.71,7317924.0
+Arm Neoverse-N2,1,linear-step-8,backward,8,1536,576,numpy,2508.926,
+Arm Neoverse-N2,1,linear-step-8,backward,8,1536,576,pytorch,2672.949,
+Arm Neoverse-N2,4,gemv-small,allocate,1,128,64,previous-portable,16.425,66696.4
+Arm Neoverse-N2,4,gemv-small,allocate,1,128,64,current-portable,2.171,872.0
+Arm Neoverse-N2,4,gemv-small,allocate,1,128,64,previous-simd,16.793,66699.6
+Arm Neoverse-N2,4,gemv-small,allocate,1,128,64,current-simd,2.178,872.0
+Arm Neoverse-N2,4,gemv-small,allocate,1,128,64,numpy,2.215,
+Arm Neoverse-N2,4,gemv-small,allocate,1,128,64,pytorch,6.799,
+Arm Neoverse-N2,4,gemv-wide,allocate,1,96,8192,previous-portable,896.045,6357640.0
+Arm Neoverse-N2,4,gemv-wide,allocate,1,96,8192,current-portable,128.815,65897.0
+Arm Neoverse-N2,4,gemv-wide,allocate,1,96,8192,previous-simd,879.26,6357656.8
+Arm Neoverse-N2,4,gemv-wide,allocate,1,96,8192,current-simd,127.928,65897.5
+Arm Neoverse-N2,4,gemv-wide,allocate,1,96,8192,numpy,40.581,
+Arm Neoverse-N2,4,gemv-wide,allocate,1,96,8192,pytorch,49.696,
+Arm Neoverse-N2,4,gemv-model,allocate,1,576,1536,previous-portable,972.412,7090846.4
+Arm Neoverse-N2,4,gemv-model,allocate,1,576,1536,current-portable,131.649,12648.0
+Arm Neoverse-N2,4,gemv-model,allocate,1,576,1536,previous-simd,976.601,7090835.2
+Arm Neoverse-N2,4,gemv-model,allocate,1,576,1536,current-simd,133.423,12648.0
+Arm Neoverse-N2,4,gemv-model,allocate,1,576,1536,numpy,41.54,
+Arm Neoverse-N2,4,gemv-model,allocate,1,576,1536,pytorch,50.005,
+Arm Neoverse-N2,4,gemv-large,allocate,1,2048,2048,previous-portable,5392.436,33571486.4
+Arm Neoverse-N2,4,gemv-large,allocate,1,2048,2048,current-portable,450.478,16744.0
+Arm Neoverse-N2,4,gemv-large,allocate,1,2048,2048,previous-simd,5384.18,33571486.4
+Arm Neoverse-N2,4,gemv-large,allocate,1,2048,2048,current-simd,456.389,16744.0
+Arm Neoverse-N2,4,gemv-large,allocate,1,2048,2048,numpy,237.86,
+Arm Neoverse-N2,4,gemv-large,allocate,1,2048,2048,pytorch,249.899,
+Arm Neoverse-N2,4,two-rows,allocate,2,576,1536,previous-portable,1281.664,7103134.4
+Arm Neoverse-N2,4,two-rows,allocate,2,576,1536,current-portable,158.866,24936.0
+Arm Neoverse-N2,4,two-rows,allocate,2,576,1536,previous-simd,1220.881,7103112.0
+Arm Neoverse-N2,4,two-rows,allocate,2,576,1536,current-simd,158.876,24936.0
+Arm Neoverse-N2,4,two-rows,allocate,2,576,1536,numpy,146.632,
+Arm Neoverse-N2,4,two-rows,allocate,2,576,1536,pytorch,164.982,
+Arm Neoverse-N2,4,four-rows,allocate,4,576,1536,previous-portable,1146.616,7127704.8
+Arm Neoverse-N2,4,four-rows,allocate,4,576,1536,current-portable,253.298,49512.0
+Arm Neoverse-N2,4,four-rows,allocate,4,576,1536,previous-simd,1370.631,10667028.0
+Arm Neoverse-N2,4,four-rows,allocate,4,576,1536,current-simd,252.695,49512.0
+Arm Neoverse-N2,4,four-rows,allocate,4,576,1536,numpy,173.843,
+Arm Neoverse-N2,4,four-rows,allocate,4,576,1536,pytorch,186.947,
+Arm Neoverse-N2,4,short-wide,allocate,4,32,8192,previous-portable,513.421,2359946.2
+Arm Neoverse-N2,4,short-wide,allocate,4,32,8192,current-portable,151.923,262508.9
+Arm Neoverse-N2,4,short-wide,allocate,4,32,8192,previous-simd,411.06,2359964.5
+Arm Neoverse-N2,4,short-wide,allocate,4,32,8192,current-simd,151.996,262509.5
+Arm Neoverse-N2,4,short-wide,allocate,4,32,8192,numpy,47.639,
+Arm Neoverse-N2,4,short-wide,allocate,4,32,8192,pytorch,55.213,
+Arm Neoverse-N2,4,odd-padded,allocate,7,65,257,previous-portable,57.44,156200.0
+Arm Neoverse-N2,4,odd-padded,allocate,7,65,257,current-portable,15.005,16744.1
+Arm Neoverse-N2,4,odd-padded,allocate,7,65,257,previous-simd,62.599,156200.0
+Arm Neoverse-N2,4,odd-padded,allocate,7,65,257,current-simd,15.246,16744.1
+Arm Neoverse-N2,4,odd-padded,allocate,7,65,257,numpy,14.973,
+Arm Neoverse-N2,4,odd-padded,allocate,7,65,257,pytorch,18.176,
+Arm Neoverse-N2,4,eight-rows,allocate,8,576,1536,previous-portable,1405.776,7176840.0
+Arm Neoverse-N2,4,eight-rows,allocate,8,576,1536,current-portable,408.479,98667.2
+Arm Neoverse-N2,4,eight-rows,allocate,8,576,1536,previous-simd,1467.312,10716058.4
+Arm Neoverse-N2,4,eight-rows,allocate,8,576,1536,current-simd,334.032,101223.9
+Arm Neoverse-N2,4,eight-rows,allocate,8,576,1536,numpy,243.702,
+Arm Neoverse-N2,4,eight-rows,allocate,8,576,1536,pytorch,260.929,
+Arm Neoverse-N2,4,sixteen-rows,allocate,16,576,1536,previous-portable,1681.711,7275144.0
+Arm Neoverse-N2,4,sixteen-rows,allocate,16,576,1536,current-portable,689.01,196968.0
+Arm Neoverse-N2,4,sixteen-rows,allocate,16,576,1536,previous-simd,1505.475,10106628.8
+Arm Neoverse-N2,4,sixteen-rows,allocate,16,576,1536,current-simd,495.616,199018.5
+Arm Neoverse-N2,4,sixteen-rows,allocate,16,576,1536,numpy,397.084,
+Arm Neoverse-N2,4,sixteen-rows,allocate,16,576,1536,pytorch,410.639,
+Arm Neoverse-N2,4,thirty-two-rows,allocate,32,576,1536,previous-portable,2344.245,7471752.0
+Arm Neoverse-N2,4,thirty-two-rows,allocate,32,576,1536,current-portable,2507.124,7471752.0
+Arm Neoverse-N2,4,thirty-two-rows,allocate,32,576,1536,previous-simd,1753.294,8887579.2
+Arm Neoverse-N2,4,thirty-two-rows,allocate,32,576,1536,current-simd,763.711,393560.0
+Arm Neoverse-N2,4,thirty-two-rows,allocate,32,576,1536,numpy,693.072,
+Arm Neoverse-N2,4,thirty-two-rows,allocate,32,576,1536,pytorch,704.277,
+Arm Neoverse-N2,4,sixty-four-rows,allocate,64,576,1536,previous-portable,3843.909,7864968.0
+Arm Neoverse-N2,4,sixty-four-rows,allocate,64,576,1536,current-portable,3890.055,7864990.4
+Arm Neoverse-N2,4,sixty-four-rows,allocate,64,576,1536,previous-simd,2432.377,9988610.4
+Arm Neoverse-N2,4,sixty-four-rows,allocate,64,576,1536,current-simd,1360.637,790926.4
+Arm Neoverse-N2,4,sixty-four-rows,allocate,64,576,1536,numpy,1261.56,
+Arm Neoverse-N2,4,sixty-four-rows,allocate,64,576,1536,pytorch,1265.739,
+Arm Neoverse-N2,4,two-views,allocate,5,193,383,previous-portable,276.018,623562.2
+Arm Neoverse-N2,4,two-views,allocate,5,193,383,current-portable,56.126,25256.0
+Arm Neoverse-N2,4,two-views,allocate,5,193,383,previous-simd,291.575,750682.2
+Arm Neoverse-N2,4,two-views,allocate,5,193,383,current-simd,56.903,25256.0
+Arm Neoverse-N2,4,two-views,allocate,5,193,383,numpy,57.664,
+Arm Neoverse-N2,4,two-views,allocate,5,193,383,pytorch,65.422,
+Arm Neoverse-N2,4,reuse-gemv,reuse,1,2048,2048,previous-portable,5262.655,33554848.0
+Arm Neoverse-N2,4,reuse-gemv,reuse,1,2048,2048,current-portable,455.083,128.0
+Arm Neoverse-N2,4,reuse-gemv,reuse,1,2048,2048,previous-simd,5373.724,33554848.0
+Arm Neoverse-N2,4,reuse-gemv,reuse,1,2048,2048,current-simd,437.86,128.0
+Arm Neoverse-N2,4,reuse-gemv,reuse,1,2048,2048,numpy,242.954,
+Arm Neoverse-N2,4,reuse-gemv,reuse,1,2048,2048,pytorch,250.29,
+Arm Neoverse-N2,4,reuse-eight,reuse,8,576,1536,previous-portable,1586.39,7078304.0
+Arm Neoverse-N2,4,reuse-eight,reuse,8,576,1536,current-portable,384.419,128.0
+Arm Neoverse-N2,4,reuse-eight,reuse,8,576,1536,previous-simd,1475.932,8494219.2
+Arm Neoverse-N2,4,reuse-eight,reuse,8,576,1536,current-simd,324.331,112.0
+Arm Neoverse-N2,4,reuse-eight,reuse,8,576,1536,numpy,228.362,
+Arm Neoverse-N2,4,reuse-eight,reuse,8,576,1536,pytorch,239.29,
+Arm Neoverse-N2,4,contiguous-gemv,allocate,1,576,1536,previous-portable,167.101,12616.0
+Arm Neoverse-N2,4,contiguous-gemv,allocate,1,576,1536,current-portable,165.495,12616.0
+Arm Neoverse-N2,4,contiguous-gemv,allocate,1,576,1536,previous-simd,161.226,12616.0
+Arm Neoverse-N2,4,contiguous-gemv,allocate,1,576,1536,current-simd,181.691,12616.0
+Arm Neoverse-N2,4,contiguous-gemv,allocate,1,576,1536,numpy,117.356,
+Arm Neoverse-N2,4,contiguous-gemv,allocate,1,576,1536,pytorch,129.966,
+Arm Neoverse-N2,4,contiguous-eight,allocate,8,576,1536,previous-portable,654.712,98632.0
+Arm Neoverse-N2,4,contiguous-eight,allocate,8,576,1536,current-portable,665.968,98632.0
+Arm Neoverse-N2,4,contiguous-eight,allocate,8,576,1536,previous-simd,606.144,98744.0
+Arm Neoverse-N2,4,contiguous-eight,allocate,8,576,1536,current-simd,617.316,98744.0
+Arm Neoverse-N2,4,contiguous-eight,allocate,8,576,1536,numpy,233.659,
+Arm Neoverse-N2,4,contiguous-eight,allocate,8,576,1536,pytorch,243.616,
+Arm Neoverse-N2,4,medium-odd,allocate,65,193,383,previous-portable,530.894,803464.0
+Arm Neoverse-N2,4,medium-odd,allocate,65,193,383,current-portable,513.677,803468.5
+Arm Neoverse-N2,4,medium-odd,allocate,65,193,383,previous-simd,454.367,881291.7
+Arm Neoverse-N2,4,medium-odd,allocate,65,193,383,current-simd,277.264,208434.3
+Arm Neoverse-N2,4,medium-odd,allocate,65,193,383,numpy,112.051,
+Arm Neoverse-N2,4,medium-odd,allocate,65,193,383,pytorch,121.694,
+Arm Neoverse-N2,4,medium-wide,allocate,128,576,1536,previous-portable,6556.232,8651400.0
+Arm Neoverse-N2,4,medium-wide,allocate,128,576,1536,current-portable,6340.48,8651400.0
+Arm Neoverse-N2,4,medium-wide,allocate,128,576,1536,previous-simd,3776.513,10775140.0
+Arm Neoverse-N2,4,medium-wide,allocate,128,576,1536,current-simd,2814.797,1583147.2
+Arm Neoverse-N2,4,medium-wide,allocate,128,576,1536,numpy,2381.123,
+Arm Neoverse-N2,4,medium-wide,allocate,128,576,1536,pytorch,2375.642,
+Arm Neoverse-N2,4,tall-control,allocate,1024,64,64,previous-portable,378.486,557707.4
+Arm Neoverse-N2,4,tall-control,allocate,1024,64,64,current-portable,400.519,557711.5
+Arm Neoverse-N2,4,tall-control,allocate,1024,64,64,previous-simd,246.231,558380.8
+Arm Neoverse-N2,4,tall-control,allocate,1024,64,64,current-simd,268.22,558690.2
+Arm Neoverse-N2,4,tall-control,allocate,1024,64,64,numpy,94.157,
+Arm Neoverse-N2,4,tall-control,allocate,1024,64,64,pytorch,105.343,
+Arm Neoverse-N2,4,square-512,allocate,512,512,512,previous-portable,6893.457,2097480.0
+Arm Neoverse-N2,4,square-512,allocate,512,512,512,current-portable,6945.119,2097480.0
+Arm Neoverse-N2,4,square-512,allocate,512,512,512,previous-simd,3406.507,2097696.0
+Arm Neoverse-N2,4,square-512,allocate,512,512,512,current-simd,3080.229,2097696.0
+Arm Neoverse-N2,4,square-512,allocate,512,512,512,numpy,2738.542,
+Arm Neoverse-N2,4,square-512,allocate,512,512,512,pytorch,2735.599,
+Arm Neoverse-N2,4,square-1024,allocate,1024,1024,1024,previous-portable,57218.713,8388936.0
+Arm Neoverse-N2,4,square-1024,allocate,1024,1024,1024,current-portable,57172.598,8388936.0
+Arm Neoverse-N2,4,square-1024,allocate,1024,1024,1024,previous-simd,30464.863,8389152.0
+Arm Neoverse-N2,4,square-1024,allocate,1024,1024,1024,current-simd,29613.414,8389152.0
+Arm Neoverse-N2,4,square-1024,allocate,1024,1024,1024,numpy,21647.474,
+Arm Neoverse-N2,4,square-1024,allocate,1024,1024,1024,pytorch,21643.628,
+Arm Neoverse-N2,4,linear-step-1,backward,1,1536,576,previous-portable,1635.209,14187680.0
+Arm Neoverse-N2,4,linear-step-1,backward,1,1536,576,current-portable,826.231,7109507.8
+Arm Neoverse-N2,4,linear-step-1,backward,1,1536,576,previous-simd,1865.447,14191072.0
+Arm Neoverse-N2,4,linear-step-1,backward,1,1536,576,current-simd,849.529,7111709.8
+Arm Neoverse-N2,4,linear-step-1,backward,1,1536,576,numpy,1575.162,
+Arm Neoverse-N2,4,linear-step-1,backward,1,1536,576,pytorch,496.573,
+Arm Neoverse-N2,4,linear-step-8,backward,8,1536,576,previous-portable,2975.63,14395808.0
+Arm Neoverse-N2,4,linear-step-8,backward,8,1536,576,current-portable,1895.262,7317632.0
+Arm Neoverse-N2,4,linear-step-8,backward,8,1536,576,previous-simd,2727.85,18643192.0
+Arm Neoverse-N2,4,linear-step-8,backward,8,1536,576,current-simd,1671.659,8746062.4
+Arm Neoverse-N2,4,linear-step-8,backward,8,1536,576,numpy,733.69,
+Arm Neoverse-N2,4,linear-step-8,backward,8,1536,576,pytorch,896.474,

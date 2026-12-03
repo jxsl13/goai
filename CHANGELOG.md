@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Accelerated float64 CPU products with transposed weights. The 12-worker M2 Pro matrix-vector case with 2048×2048 weights fell from 5.96 to 0.29 ms and eliminated a 32 MiB temporary allocation.
+
 - Wrote rotated keys and values directly into float32 Metal caches during fused-QKV prefill. The 128-token SmolLM2 prompt improved from 14.775 to 9.237 ms on M2 Pro.
 
 - Accelerated float32 matrix products on Apple M2, including strided bands, residual accumulation and irregular dimensions. SmolLM2-135M-Instruct eight-token prefill improved from 28.59 to 5.57 ms.
