@@ -375,7 +375,7 @@ int mtl_recorder_flashattn(void* rec, void* qh, void* kh, void* vh, void* oh,
                            int seq, int dm, int heads, int dk, int causal, int kvHeads, float scale);
 int mtl_recorder_mha(void* rec, void* qh, void* kh, void* vh, void* oh,
                      int sq, int sk, int dm, int heads, int kvHeads, int dk,
-                     int causal, int window, float scale, int qElemOff);
+                     int causal, int window, float scale, int qElemOff, int barrierBefore);
 int mtl_recorder_mha_f16kv(void* rec, void* qh, void* kh, void* vh, void* oh,
                            int sq, int sk, int dm, int heads, int kvHeads, int dk,
                            int causal, int window, float scale, int qElemOff, int barrierBefore, int fastCached);

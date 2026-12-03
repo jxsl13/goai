@@ -8328,10 +8328,44 @@ static BOOL encode_cached_attention(void *rec, id<MTLBuffer> q, id<MTLBuffer> k,
     return YES;
 }
 
+static BOOL encode_short_decode(void *rec, void *qh, void *kh, void *vh, void *oh, int qOff,
+                                int keys, int heads, int kvHeads, float scale, bool halfKV) {
+    if (!m2PrefillSource || keys < 1 || keys >= 128 || heads < 1 || kvHeads < 1 || heads % kvHeads) return NO;
+    id<MTLBuffer> q = (__bridge id<MTLBuffer>)qh, k = (__bridge id<MTLBuffer>)kh;
+    id<MTLBuffer> v = (__bridge id<MTLBuffer>)vh, out = (__bridge id<MTLBuffer>)oh;
+    size_t rowBytes = (size_t)heads * 64 * sizeof(float);
+    size_t cacheBytes = (size_t)keys * kvHeads * 64 * (halfKV ? sizeof(uint16_t) : sizeof(float));
+    size_t offset = (size_t)qOff * sizeof(float);
+    if (offset + rowBytes > q.length || rowBytes > out.length || cacheBytes > k.length || cacheBytes > v.length) return NO;
+
+    static dispatch_once_t init[2];
+    static id<MTLComputePipelineState> pipelines[2];
+    dispatch_once(&init[halfKV], ^{
+        MTLFunctionConstantValues *constants = [MTLFunctionConstantValues new];
+        [constants setConstantValue:&halfKV type:MTLDataTypeBool atIndex:2];
+        id<MTLFunction> fn = [m2_prefill_library() newFunctionWithName:@"short_decode" constantValues:constants error:NULL];
+        if (fn) pipelines[halfKV] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    });
+    id<MTLComputePipelineState> pipe = pipelines[halfKV];
+    if (pipe.threadExecutionWidth != 32 || pipe.maxTotalThreadsPerThreadgroup < 256) return NO;
+    struct { uint32_t keys, heads, kvHeads; float scale; } shape = {keys, heads, kvHeads, scale};
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, halfKV ? @"mha.f16kv.short" : @"mha.short");
+    [enc setComputePipelineState:pipe];
+    [enc setBuffer:q offset:offset atIndex:0];
+    [enc setBuffer:k offset:0 atIndex:1];
+    [enc setBuffer:v offset:0 atIndex:2];
+    [enc setBuffer:out offset:0 atIndex:3];
+    [enc setBytes:&shape length:sizeof(shape) atIndex:4];
+    [enc dispatchThreadgroups:MTLSizeMake(heads, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+    return YES;
+}
+
 int mtl_recorder_mha(void* rec, void* qh, void* kh, void* vh, void* oh,
                      int sq, int sk, int dm, int heads, int kvHeads, int dk,
-                     int causal, int window, float scale, int qElemOff) {
+                     int causal, int window, float scale, int qElemOff, int barrierBefore) {
     if (rec == NULL || qh == NULL || kh == NULL || vh == NULL || oh == NULL || qElemOff < 0) return -2;
+    if (barrierBefore) recorder_memory_barrier(rec);
     if (sq >= 32 && window == 0 && dk == 64 && qElemOff == 0 && causal && heads > 0 && kvHeads > 0 &&
         heads % kvHeads == 0 && dm / 64 == heads && dm % 64 == 0 &&
         encode_cached_attention(rec, (__bridge id<MTLBuffer>)qh, (__bridge id<MTLBuffer>)kh,
@@ -8388,6 +8422,8 @@ int mtl_recorder_mha(void* rec, void* qh, void* kh, void* vh, void* oh,
     }
     if (window == 0 && dk <= 128 && (causal != 0 || sq == 1)) {
         if (ensure_mha_decode() != 0) return -5;
+        if (sq == 1 && sk < 128 && dk == 64 && dm % 64 == 0 && heads == dm / 64 && causal &&
+            encode_short_decode(rec, qh, kh, vh, oh, qElemOff, sk, heads, kvHeads, scale, false)) return 0;
         id<MTLBuffer> dqb = (__bridge id<MTLBuffer>)qh;
         id<MTLBuffer> dkb = (__bridge id<MTLBuffer>)kh;
         id<MTLBuffer> dvb = (__bridge id<MTLBuffer>)vh;
@@ -8460,6 +8496,9 @@ int mtl_recorder_mha_f16kv(void* rec, void* qh, void* kh, void* vh, void* oh,
         encode_m2_flash_mm(rec, qh, kh, vh, oh, sq, sk, heads, kvHeads, causal, scale, false, true)) return 0;
     if (sq >= 32 && qElemOff == 0 && causal &&
         encode_cached_attention(rec, qb, kb, vb, ob, sq, sk, heads, kvHeads, scale, true)) return 0;
+
+    if (sq == 1 && sk < 128 && causal &&
+        encode_short_decode(rec, qh, kh, vh, oh, qElemOff, sk, heads, kvHeads, scale, true)) return 0;
 
     if (gSplitKEnabled && gSplitKP1QF16KV != nil && gSplitKP2 != nil &&
         sq == 1 && causal != 0 && sk >= 128) {

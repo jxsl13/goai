@@ -51,6 +51,14 @@ go test ./backend/ref -bench .   # a single package
 Inputs come from `internal/bench` with explicit seeds, so numbers are
 reproducible across runs and machines.
 
+## Short-context decode and full TinyLlama comparison on M2 Pro, 2026-12-03
+
+64-token generation from an empty f16 cache rose from 184.4 to
+195.9 tokens/s. llama.cpp measured 185.2.
+With fast cached attention enabled, GoAI led 19 of 19 workload medians.
+The short-context decoder matched every tested logit in both cache precisions.
+[Eight campaigns, all 19 workloads and numerical checks](../internal/benchcompare/leadership/evidence/m2-short-decode-20261203/README.md).
+
 ## Opt-in cached attention on M2 Pro, 2026-12-03
 
 Appending 256 tokens after a 1,536-token TinyLlama prefix reached
