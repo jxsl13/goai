@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Accelerated M2 cached attention by grouping adjacent query rows for the value sum. TinyLlama throughput for a 256-token append after 1,536 cached tokens rose from 1,298.1 to 1,584.4 tokens/s on M2 Pro.
+
 - Accelerated exact float64 exponential sums for CPU attention and decoding confidence on ARM64 SIMD. Four-thread masked diffusion at vocabulary 4,096 fell from 3.239 to 2.405 ms in paired GoAI builds on M2 Pro.
 
 - Accelerated repeated short mixed QKV projections on M2. At 32 prompt tokens, TinyLlama-1.1B Q4_K_M prefill fell from 22.96 to 21.99 ms on M2 Pro.

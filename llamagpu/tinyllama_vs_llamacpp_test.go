@@ -26,6 +26,7 @@ func TestTinyLlamaVsLlamaCpp(t *testing.T) {
 	if testing.Short() || !metal.Available() {
 		t.Skip("requires Metal and a full model run")
 	}
+	t.Logf("GoAI Metal device %q", metal.DeviceName())
 	bin, err := exec.LookPath("llama-bench")
 	if err != nil {
 		t.Skip("llama-bench is required for a live comparison")

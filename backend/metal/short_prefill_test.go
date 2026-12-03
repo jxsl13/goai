@@ -7,7 +7,6 @@ import (
 	"math"
 	"slices"
 	"strings"
-	"syscall"
 	"testing"
 
 	"github.com/jxsl13/goai/backend/metal"
@@ -15,8 +14,8 @@ import (
 )
 
 func TestShortPrefillMatchesExpandedWeights(t *testing.T) {
-	brand, _ := syscall.Sysctl("machdep.cpu.brand_string")
-	if !strings.HasPrefix(brand, "Apple M2") {
+	device := metal.DeviceName()
+	if !strings.HasPrefix(device, "Apple M2") {
 		t.Skip("requires an M2 GPU")
 	}
 	requireMetalProfile(t)

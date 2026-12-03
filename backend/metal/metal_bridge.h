@@ -14,6 +14,9 @@ int mtl_can_reduce_prefill_rows(int rows, int tile, int k, int n, int qt);
 // mtl_available returns 1 if a Metal device with MPS support exists.
 int mtl_available(void);
 
+// Returns an owned copy of the active MTLDevice name, or NULL if unavailable.
+char* mtl_copy_device_name(void);
+
 // mtl_available_memory returns the device's remaining recommended working-set
 // budget in bytes (recommendedMaxWorkingSetSize-currentAllocatedSize), or 0
 // when Metal cannot report one.

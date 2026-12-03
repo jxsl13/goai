@@ -5,6 +5,7 @@ package metal
 /*
 #cgo CFLAGS: -fobjc-arc -x objective-c
 #cgo LDFLAGS: -framework Metal -framework MetalPerformanceShaders -framework MetalPerformanceShadersGraph -framework Foundation
+#include <stdlib.h>
 #include "metal_bridge.h"
 */
 import "C"
@@ -73,6 +74,17 @@ func (Backend) Synchronize() error    { return nil }
 
 // Available reports whether a Metal device with MPS support exists.
 func Available() bool { return C.mtl_available() == 1 }
+
+// DeviceName returns the name of the Metal device used by this backend,
+// or an empty string when Metal is unavailable.
+func DeviceName() string {
+	name := C.mtl_copy_device_name()
+	if name == nil {
+		return ""
+	}
+	defer C.free(unsafe.Pointer(name))
+	return C.GoString(name)
+}
 
 // RecorderProfilingAvailable reports whether the Metal device supports timestamp counter
 // sampling at encoder stage boundaries. Check it before NewProfilingRecorder when profiling is

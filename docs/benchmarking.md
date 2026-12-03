@@ -95,6 +95,15 @@ all five runs at 16, 32, 256, 512, 1,024 and 2,048 tokens. llama.cpp had
 the higher median at 64 and 128.
 [All prompt lengths, cache setup and parity](../internal/benchcompare/leadership/evidence/m2-mixed-prefill-20261203/README.md)
 
+## Paired-query cached attention on M2 Pro, 2026-12-03
+
+Appending 256 tokens to a 1,536-token TinyLlama prefix improved from 1,298.1
+to 1,584.4 tokens/s. The value-encoder GPU time fell from 68.080 to
+31.444 ms. llama.cpp b12774 measured 1,753.3 tokens/s with the same weights
+and f16 KV. The updated GoAI kernel improved all six append shapes in each of
+five campaigns and matched every checked model logit and continuation token.
+[Timings, controls and GPU attribution](../internal/benchcompare/leadership/evidence/m2-cached-values-20261203/README.md)
+
 ## Cached attention scores on M2 Pro, 2026-12-03
 
 Appending 256 tokens after a 1,536-token prefix improved from 486.4 to
