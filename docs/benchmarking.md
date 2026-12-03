@@ -51,6 +51,14 @@ go test ./backend/ref -bench .   # a single package
 Inputs come from `internal/bench` with explicit seeds, so numbers are
 reproducible across runs and machines.
 
+## Opt-in cached attention on M2 Pro, 2026-12-03
+
+Appending 256 tokens after a 1,536-token TinyLlama prefix reached
+1,963.0 tokens/s with fast cached attention, 1,633.1 with default
+attention and 1,753.7 with llama.cpp. Fast mode changes the softmax
+reduction order. All 1,344 replayed greedy tokens matched the default.
+[Eight workloads, per-vector accuracy and raw samples](../internal/benchcompare/leadership/evidence/m2-f16-cache-flash-20261203/README.md).
+
 ## Packed quantized SwiGLU on Apple M2 Pro, 2026-12-03
 
 A 128-token TinyLlama prompt reached 2,261.7 tokens/s, up from

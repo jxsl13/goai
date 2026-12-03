@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Added opt-in M2 cached attention for quantized decoders with binary16 K/V. The 256-token TinyLlama append after a 1,536-token prefix reached 1,963.0 tokens/s.
+
 - Packed quantized SwiGLU on Apple M2 and retained half-precision intermediates through the residual addition. A 128-token TinyLlama prompt improved from 2,017.6 to 2,261.7 tokens/s.
 
 - Fixed Metal resident-weight cache readiness after a discarded recorder and released expansions when the weight closes. Third-decoder TinyLlama prefill on M2 Pro fell from 55.082 to 35.423 ms.
