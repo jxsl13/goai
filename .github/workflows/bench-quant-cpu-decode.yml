@@ -103,7 +103,10 @@ jobs:
           export LD_LIBRARY_PATH="$libdir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           expected_tile=840
           if [ "$LIB_ARCH" = x64 ]; then
-            if ! lscpu | grep -qw avx512_vnni; then expected_tile=1096; fi
+            flags=$(LC_ALL=C lscpu)
+            for feature in avx512_vnni avx512vl avx512bw; do
+              grep -qw "$feature" <<< "$flags" || expected_tile=1096
+            done
             GOAI_TEST_Q6_TILE_BYTES=1096 CGO_CFLAGS="-O2 -g -DQ8K_TEST_AVX2_ONLY" \
               go -C current test -tags q8k -cpu="1,$(nproc)" -count=1 ./backend/cpuq8k
           fi

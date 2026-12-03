@@ -15,6 +15,8 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 ## Running
 
+The compact CPU tile comparison records single and concurrent request throughput, complete logit agreement, prepared weight sizes and whole-process peak memory. [NEON, VNNI and AVX2 fallback qualification](../internal/benchcompare/leadership/evidence/tinyllama-cpu-compact-q6-20261204/README.md)
+
 The native CPUQ8K worker comparison covers single-request decode and independent requests that share a model. The concurrent driver records total throughput, process CPU time per token, idle intervals and full-trace digests. [Worker scheduling measurements](../internal/benchcompare/leadership/evidence/tinyllama-cpu-workers-20261203/README.md)
 
 The CPUQ8K revision comparison runs both GoAI builds against llama.cpp on the same weights and cache configuration. Its paired-build mode requires equality of every GoAI logit before retaining a timing sample. [Vector activation quantization measurements](../internal/benchcompare/leadership/evidence/tinyllama-cpu-vector-q8k-20261203/README.md)

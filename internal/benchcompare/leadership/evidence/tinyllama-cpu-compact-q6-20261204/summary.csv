@@ -1,0 +1,19 @@
+host,worker_limit,prefix_tokens,previous_tok_s,current_tok_s,llamacpp_tok_s,throughput_change_pct,campaign_wins_vs_previous_of_six,campaign_wins_vs_llamacpp_of_six
+Apple M2 Pro,1,0,56.899,60.592,50.506,6.49,6,6
+Apple M2 Pro,1,16,55.61,58.799,50.05,5.73,6,6
+Apple M2 Pro,2,0,105.421,115.906,80.571,9.95,6,6
+Apple M2 Pro,2,16,100.255,110.383,80.087,10.1,6,6
+Apple M2 Pro,4,0,139.847,148.408,94.537,6.12,6,6
+Apple M2 Pro,4,16,131.104,138.892,94.158,5.94,6,6
+Apple M2 Pro,8,0,139.426,148.18,141.677,6.28,6,6
+Apple M2 Pro,8,16,131.577,138.814,144.493,5.5,5,0
+Apple M2 Pro,12,0,139.817,148.448,134.25,6.17,6,6
+Apple M2 Pro,12,16,131.242,139.282,134.631,6.13,6,6
+AMD EPYC 9V74 80-Core Processor,1,0,21.441,30.812,31.132,43.71,6,1
+AMD EPYC 9V74 80-Core Processor,1,16,20.868,28.922,31.408,38.6,6,0
+AMD EPYC 9V74 80-Core Processor,4,0,39.179,44.95,50.369,14.73,6,0
+AMD EPYC 9V74 80-Core Processor,4,16,36.877,43.205,49.879,17.16,6,0
+Neoverse-N2,1,0,18.825,19.936,14.722,5.9,6,6
+Neoverse-N2,1,16,18.298,19.636,14.505,7.31,6,6
+Neoverse-N2,4,0,60.74,65.22,50.13,7.38,5,6
+Neoverse-N2,4,16,59.315,61.064,49.776,2.95,6,6

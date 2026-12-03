@@ -35,7 +35,9 @@ Two machines appear below:
 
 ## CPU decoding with prepared K-quant weights
 
-With four M2 Pro workers, GoAI CPUQ8K decoded TinyLlama Q4_K_M at 139.59 tokens/s from an empty cache, versus 70.85 for the preceding GoAI release and 95.27 for llama.cpp. At eight workers, GoAI reached 139.54 tokens/s and llama.cpp 141.95. With a 16-token prefix the eight-worker rates were 129.81 and 144.18. The two GoAI revisions returned byte-identical logits. [Single and concurrent request measurements on M2 Pro and Linux](internal/benchcompare/leadership/evidence/tinyllama-cpu-workers-20261203/README.md)
+With eight M2 Pro workers, GoAI CPUQ8K decoded TinyLlama Q4_K_M at 148.18 tokens/s from an empty cache. The previous build reached 139.43 and llama.cpp reached 141.68. After a 16-token prefix GoAI reached 138.81 and llama.cpp 144.49. GoAI led nine of ten M2 Pro workload medians and all four on Neoverse-N2. On AMD EPYC 9V74, one-worker throughput rose from 21.44 to 30.81 tokens/s, compared with llama.cpp at 31.13. The new layout saved 44.375 MiB in prepared TinyLlama weights. [Compact weight comparison, memory and accuracy](internal/benchcompare/leadership/evidence/tinyllama-cpu-compact-q6-20261204/README.md)
+
+The preceding worker scheduling change improved four-worker M2 Pro throughput from 70.85 to 139.59 tokens/s in its matched campaign. [Single and concurrent request measurements](internal/benchcompare/leadership/evidence/tinyllama-cpu-workers-20261203/README.md)
 
 The earlier vectorization of Q8_K activation conversion improved single-worker M2 Pro throughput from 52.59 to 56.72 tokens/s in its matched campaign. [Activation conversion comparison](internal/benchcompare/leadership/evidence/tinyllama-cpu-vector-q8k-20261203/README.md)
 
