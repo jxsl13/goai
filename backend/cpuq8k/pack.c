@@ -4,19 +4,19 @@
 #include <string.h>
 #if defined(__x86_64__)
 #include <immintrin.h>
-static inline float load_half(const uint8_t *p) {
+Q8K_TARGET static inline float load_half(const uint8_t *p) {
   uint16_t value;
   memcpy(&value, p, sizeof(value));
   return _cvtsh_ss(value);
 }
 #else
-static inline float load_half(const uint8_t *p) {
+Q8K_TARGET static inline float load_half(const uint8_t *p) {
   __fp16 value;
   memcpy(&value, p, sizeof(value));
   return (float)value;
 }
 #endif
-void q8k_pack(int q6, const uint8_t *raw, uint8_t *dst, int n, int blocks) {
+Q8K_TARGET void q8k_pack(int q6, const uint8_t *raw, uint8_t *dst, int n, int blocks) {
   for (int tile = 0; tile < n / 4; ++tile)
     for (int b = 0; b < blocks; ++b) {
       for (int r = 0; r < 4; ++r) {

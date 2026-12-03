@@ -1,6 +1,12 @@
 #ifndef GOAI_CPUQ8K_KERNELS_H
 #define GOAI_CPUQ8K_KERNELS_H
 #include <stdint.h>
+
+#if defined(__x86_64__)
+#define Q8K_TARGET __attribute__((target("avx2,fma,f16c")))
+#else
+#define Q8K_TARGET
+#endif
 typedef struct {
   float scale;
   int8_t qs[256];

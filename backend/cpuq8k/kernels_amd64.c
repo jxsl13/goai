@@ -11,24 +11,24 @@ int q8k_available(void) {
          __builtin_cpu_supports("f16c");
 }
 
-static inline __m128i load_four(const void *p) {
+Q8K_TARGET static inline __m128i load_four(const void *p) {
   int32_t value;
   memcpy(&value, p, sizeof(value));
   return _mm_cvtsi32_si128(value);
 }
 
-static inline __m128i repeat_four(const int8_t *p) {
+Q8K_TARGET static inline __m128i repeat_four(const int8_t *p) {
   return _mm_broadcastd_epi32(load_four(p));
 }
 
 // Each lane sums four products. The largest possible adjacent sum is below
 // the signed-16 saturation limit for both 4-bit and 6-bit weights.
-static inline __m128i dot_four(__m128i weight, __m128i activation) {
+Q8K_TARGET static inline __m128i dot_four(__m128i weight, __m128i activation) {
   return _mm_madd_epi16(_mm_maddubs_epi16(weight, activation),
                         _mm_set1_epi16(1));
 }
 
-static inline __m128 dot_q4_tile(const q8k_activation *x, const q4_tile *w) {
+Q8K_TARGET static inline __m128 dot_q4_tile(const q8k_activation *x, const q4_tile *w) {
   __m128i sum = _mm_setzero_si128(), offset = _mm_setzero_si128();
   const __m128i mask = _mm_set1_epi8(15);
   for (int h = 0; h < 4; ++h) {
@@ -61,7 +61,7 @@ static inline __m128 dot_q4_tile(const q8k_activation *x, const q4_tile *w) {
       _mm_fnmadd_ps(_mm_loadu_ps(w->dm), _mm_cvtepi32_ps(offset), scaled));
 }
 
-static inline __m128 dot_q6_tile(const q8k_activation *x, const q6_tile *w) {
+Q8K_TARGET static inline __m128 dot_q6_tile(const q8k_activation *x, const q6_tile *w) {
   __m128i sum = _mm_setzero_si128();
   for (int h = 0; h < 16; ++h) {
     __m128i dot = _mm_setzero_si128();
@@ -79,7 +79,7 @@ static inline __m128 dot_q6_tile(const q8k_activation *x, const q6_tile *w) {
                     _mm_cvtepi32_ps(sum));
 }
 
-void q8k_matvec(int q6, const uint8_t *weights, const q8k_activation *x,
+Q8K_TARGET void q8k_matvec(int q6, const uint8_t *weights, const q8k_activation *x,
                 float *dst, int tiles, int blocks) {
   for (int i = 0; i < tiles; ++i) {
     __m128 sum = _mm_setzero_ps();

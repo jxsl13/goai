@@ -5,12 +5,12 @@ package cpuq8k
 /*
 #cgo CFLAGS: -O3
 #cgo arm64 CFLAGS: -march=armv8.2-a+dotprod+fp16
-#cgo amd64 CFLAGS: -mavx2 -mfma -mf16c
 #include "kernels.h"
 */
 import "C"
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"runtime"
@@ -76,7 +76,7 @@ func (provider) UploadQuant(raw []byte, code uint32, rows, cols int) (backend.Re
 	}
 	tileBytes := blocks * int(C.q8k_tile_bytes(six))
 	if rows/4 > math.MaxInt/tileBytes {
-		return nil, fmt.Errorf("cpu-q8k: packed weight too large")
+		return nil, errors.New("cpu-q8k: packed weight too large")
 	}
 	packed := make([]byte, rows/4*tileBytes)
 	C.q8k_pack(six, (*C.uint8_t)(&raw[0]), (*C.uint8_t)(&packed[0]), C.int(rows), C.int(blocks))
@@ -91,6 +91,9 @@ func (w *weight) Close() error {
 	return nil
 }
 
+// quantize uses the first signed peak of each 256-value block, as in GGML's
+// Q8_K reference quantizer. Finite inputs whose scale overflows take the
+// ordinary floating-point path.
 func quantize(x []float32) ([]C.q8k_activation, bool) {
 	blocks := make([]C.q8k_activation, len(x)/256)
 	for b := range blocks {
@@ -125,7 +128,7 @@ func (w *weight) QMatMul(x *tensor.Tensor) (*tensor.Tensor, error) {
 	w.mu.RLock()
 	defer w.mu.RUnlock()
 	if w.packed == nil {
-		return nil, fmt.Errorf("cpu-q8k: weight is closed")
+		return nil, errors.New("cpu-q8k: weight is closed")
 	}
 	if x == nil || x.Ndim() != 2 || x.Shape()[1] != w.cols {
 		return nil, fmt.Errorf("cpu-q8k: input must have %d columns", w.cols)
