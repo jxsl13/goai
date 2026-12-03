@@ -359,7 +359,8 @@ func TestRecorderProfileSpecializedPaths(t *testing.T) {
 	})
 
 	t.Run("q4k-f16-prefill", func(t *testing.T) {
-		const rows, k, n = 24, 256, 512
+		// Exercise the expanded-weight MPS path above the direct M2 tile range.
+		const rows, k, n = 40, 256, 512
 		metal.SetQ4KDequantGemm(true)
 		metal.SetQ4KDequantGemmF16(true)
 		metal.SetQ4KDequantGemmF16MaxM(64)
