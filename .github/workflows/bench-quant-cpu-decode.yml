@@ -5,6 +5,8 @@ on:
     paths:
       - ".github/workflows/bench-quant-cpu-decode.yml"
       - "testdata/quant_cpu_decode/**"
+      - "backend/cpuq8k/**"
+      - "register_cpuq8k.go"
 
 permissions:
   contents: read
@@ -63,7 +65,9 @@ jobs:
           libdir=$(dirname "$(find "$RUNNER_TEMP/llama-libs" -type f -name 'libllama.so*' -print -quit)")
           test -f "$libdir/libllama.so"
           export LD_LIBRARY_PATH="$libdir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-          go -C current build -o "$RUNNER_TEMP/goai-worker" ./testdata/quant_cpu_decode/goai.go
+          go -C current test -tags q8k -cpu="1,$(nproc)" -count=1 ./backend/cpuq8k
+          go -C current test -tags q8k -race -count=1 ./backend/cpuq8k
+          go -C current build -tags q8k -o "$RUNNER_TEMP/goai-worker" ./testdata/quant_cpu_decode/goai.go
           c++ -O3 -std=c++17 -Iupstream/include -Iupstream/ggml/include \
             current/testdata/quant_cpu_decode/llama.cpp -L"$libdir" -Wl,-rpath,"$libdir" \
             -lllama -lggml -lggml-base -o "$RUNNER_TEMP/cpp-worker"
@@ -80,7 +84,7 @@ jobs:
           } > results/host.txt
           python current/testdata/quant_cpu_decode/compare.py --model "$RUNNER_TEMP/model.gguf" \
             --go "$RUNNER_TEMP/goai-worker" --cpp "$RUNNER_TEMP/cpp-worker" --libdir "$libdir" \
-            --workers 1 "$(nproc)" --rounds 4 --samples 3 --output results
+            --q8k "$RUNNER_TEMP/goai-worker" --workers 1 "$(nproc)" --rounds 6 --samples 3 --output results
       - uses: actions/upload-artifact@v7
         if: always()
         with:

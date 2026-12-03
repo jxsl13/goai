@@ -11,6 +11,7 @@ import (
 
 	"github.com/jxsl13/goai/backend"
 	_ "github.com/jxsl13/goai/backend/cpu"
+	_ "github.com/jxsl13/goai/backend/cpuq8k"
 	_ "github.com/jxsl13/goai/backend/ref"
 	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/nlp"
@@ -35,6 +36,16 @@ func main() {
 		panic("samples must be positive")
 	}
 	check(os.MkdirAll(out, 0755))
+	name := backend.Name(os.Getenv("GOAI_QUANT_CPU_BACKEND"))
+	if name == "" {
+		name = backend.CPU
+	}
+	cpu, ok := backend.Get(name)
+	if !ok {
+		panic(fmt.Sprintf("CPU backend %q unavailable", name))
+	}
+	backend.SetPreference(name, backend.CPU)
+	ctx := backend.NewContext().WithBackend(cpu)
 	f, err := os.Open(path)
 	check(err)
 	raw, err := gguf.ReadRaw(f)
@@ -43,11 +54,6 @@ func main() {
 	model, err := nlp.QuantLlamaFromGGUF(raw.Metadata, raw.Tensors)
 	check(err)
 	defer model.Close()
-	cpu, ok := backend.Get(backend.CPU)
-	if !ok {
-		panic("CPU unavailable")
-	}
-	ctx := backend.NewContext().WithBackend(cpu)
 	f, err = os.Open(tokens)
 	check(err)
 	var ids []int
