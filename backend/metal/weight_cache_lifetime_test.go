@@ -98,5 +98,4 @@ func TestResidentWeightCacheLifetime(t *testing.T) {
 	if _, _, bytes := WeightCacheStats(); bytes != 0 {
 		t.Fatalf("completion restored a closed weight: %g bytes", bytes)
 	}
-
 }

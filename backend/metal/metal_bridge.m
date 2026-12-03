@@ -6125,7 +6125,9 @@ int mtl_recorder_qmatmul_mixed3(void* rec, void* xh,
             qt2 == 14 ? @"dequant.qkv_mixed.q6_k.f16" : @"dequant.qkv_mixed.q4_k.f16");
         if (rc != 0) return rc;
     } else {
+        os_unfair_lock_lock(&gWCacheLock);
         gWCacheHits++;
+        os_unfair_lock_unlock(&gWCacheLock);
     }
 
     id<MTLBuffer> xS = f16_scratch(&gF16X, &gF16XLen,
