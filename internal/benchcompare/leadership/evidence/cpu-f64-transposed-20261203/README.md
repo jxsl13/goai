@@ -17,6 +17,19 @@ On M2 Pro with 12 workers, Go allocations fell from 33,571,486 to 16,744 bytes p
 
 The contiguous and tall controls exercise the original multiplication kernel. Some control medians rose, including the SIMD four-worker contiguous GEMV on EPYC (147 to 245 µs) and one-worker 512-square product on N2 (11.27 to 13.01 ms). Read these before/after differences alongside the individual campaign samples. The fastest Go build also depends on the shape and host.
 
+## Independent control repeat
+
+A second Linux job ran the same 24 cases, then repeated the five contiguous and tall controls in fresh processes. The table shows SIMD contiguous GEMV in microseconds. The four-worker EPYC median rose in the complete run and returned to baseline in the isolated run. The four-worker N2 timings varied in both directions across runs.
+
+| Host | Workers | Full run, previous | Full run, current | Isolated, previous | Isolated, current |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| AMD EPYC 9V74 | 1 | 213.5 | 213.8 | 225.6 | 225.9 |
+| AMD EPYC 9V74 | 4 | 153.5 | 242.7 | 156.1 | 154.3 |
+| Arm Neoverse-N2 | 1 | 243.6 | 242.3 | 255.7 | 254.9 |
+| Arm Neoverse-N2 | 4 | 154.4 | 154.9 | 165.1 | 190.1 |
+
+The isolated one-worker 512-square medians differed by less than 1% on both hosts. The complete comparison used six campaigns across six engines. The isolated comparison used eight campaigns across SIMD Go, NumPy and PyTorch (four engines including the Go baseline). [All control observations](control-repeat.csv.gz) · [Independent run and environment](https://github.com/jxsl13/goai/actions/runs/47173952412)
+
 ## Measurements
 
 - Baseline `e4ef316714cca5ba4e325ed430bcf685160d0e4b` and optimized code `0b5a3cf2247faa15d43eee93d8f1095ed8dee1cd`. Both Go builds used Go 1.27.4 and disabled cgo. The SIMD binaries added `GOEXPERIMENT=simd`. NumPy 2.5.5 and PyTorch 2.15.0 used host CPU math.
