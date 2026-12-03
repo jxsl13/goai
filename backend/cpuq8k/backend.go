@@ -144,6 +144,9 @@ func (w *weight) QMatMul(x *tensor.Tensor) (*tensor.Tensor, error) {
 	if x == nil || x.Ndim() != 2 || x.Shape()[1] != w.cols {
 		return nil, fmt.Errorf("cpu-q8k: input must have %d columns", w.cols)
 	}
+	if x.Shape()[0] == 0 {
+		return tensor.New(tensor.F32, tensor.Shape{0, w.rows}), nil
+	}
 	if x.Shape()[0] != 1 || x.Dtype() != tensor.F32 {
 		return gguf.QMatMul(x, w.original(), w.qt, w.rows, w.cols)
 	}

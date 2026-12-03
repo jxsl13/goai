@@ -10,6 +10,7 @@ import (
 
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/format/gguf"
+	"github.com/jxsl13/goai/tensor"
 )
 
 func TestActivationRounding(t *testing.T) {
@@ -70,6 +71,9 @@ func TestWeightSnapshot(t *testing.T) {
 		}
 		clear(source)
 		w := handle.(*weight)
+		if _, err := w.QMatMul(tensor.New(tensor.F32, tensor.Shape{0, cols})); err != nil {
+			t.Fatal(err)
+		}
 		if len(w.raw) != 0 {
 			t.Fatal("eagerly allocated fallback weights")
 		}

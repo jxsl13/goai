@@ -207,7 +207,7 @@ This context uses native BLAS for matrix multiplication and the CPU fallback for
 
 ### CPU decoding with Q8_K activations
 
-For single-token Q4_K and Q6_K inference, build with cgo and `-tags q8k` on macOS or Linux. The optional backend uses AVX2, FMA and F16C on amd64 or NEON dot products and FP16 on arm64. Import the root GoAI package, then select the backend before loading or first using the quantized model.
+For single-token Q4_K and Q6_K inference, build with cgo and `-tags q8k` on macOS or Linux. The optional backend uses AVX2, FMA and F16C on amd64 or NEON dot products and FP16 on arm64. Import the root GoAI package and set the process-wide preference before using the model. Quantized layers select their resident weight backend on first use.
 
 ```go
 b, ok := backend.Get(backend.CPUQ8K)
@@ -218,7 +218,7 @@ backend.SetPreference(b.Name(), backend.CPU)
 ctx := backend.NewContext().WithBackend(b)
 ```
 
-Quantized layers prepare groups of four output rows on first use. Each resident handle owns its packed snapshot and reconstructs the original GGUF layout lazily for fallback calls. The packed layout costs 592 bytes per four Q4_K blocks or 1,096 bytes per four Q6_K blocks of 256 weights. Close the model to release the prepared storage. Activations are rounded to eight bits per block, which can change logits and token choices. Dense batch products and unsupported quantization formats use the existing CPU computation.
+Packing requires an output row count divisible by four and complete input blocks of 256 weights. Each resident handle owns its packed snapshot and reconstructs the original GGUF layout lazily for fallback calls. The packed layout costs 592 bytes per four Q4_K blocks or 1,096 bytes per four Q6_K blocks of 256 weights. Close the model to release the prepared storage. Activations are rounded to eight bits per block, which can change logits and token choices. Dense batch products and unsupported quantization formats use the existing CPU computation.
 
 ## Build & verify
 
