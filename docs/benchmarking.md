@@ -51,6 +51,14 @@ go test ./backend/ref -bench .   # a single package
 Inputs come from `internal/bench` with explicit seeds, so numbers are
 reproducible across runs and machines.
 
+## Batched rotary embedding and f16 KV writes on M2 Pro, 2026-12-03
+
+On a trained 64-token TinyLlama prompt, rotation, splitting and half-cache
+writes took 0.130 ms of encoder time, down from 0.328 ms.
+Complete prefill rose from 1,800.1 to 1,806.5 tokens/s.
+llama.cpp measured 1,806.8 tokens/s in the same campaigns.
+[Eight paired campaigns, GPU stages and parity](../internal/benchcompare/leadership/evidence/m2-rotary-cache-20261203/README.md).
+
 ## M2 matrix-unit attention and trained-model throughput, 2026-12-03
 
 Explicit FlashMM evaluated 256 float32 queries over 1,536 cached tokens in

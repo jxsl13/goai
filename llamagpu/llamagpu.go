@@ -135,6 +135,12 @@ func (m mRec) RoPEPairSplit(qkv, inv, q, k, v buffer,
 	return m.r.RoPEPairSplit(mb(qkv), mb(inv), mb(q), mb(k), mb(v),
 		seq, stride, headsQ, offQ, headsK, offK, hd, half, vOff, vDim, pos, posDiv)
 }
+func (m mRec) RoPEPairSplitF16KV(qkv, inv, q, k, v, kCache, vCache buffer,
+	seq, stride, headsQ, offQ, headsK, offK, hd, half, vOff, vDim, pos, cacheOff int, posDiv float32,
+) error {
+	return m.r.RoPEPairSplitF16KV(mb(qkv), mb(inv), mb(q), mb(k), mb(v), mb(kCache), mb(vCache),
+		seq, stride, headsQ, offQ, headsK, offK, hd, half, vOff, vDim, pos, cacheOff, posDiv)
+}
 func (mRec) RoPEPartialPair(qkv, inv buffer, seq, stride, headsQ, offQ, headsK, offK, hd, rotaryDim, pos int, posDiv float32) error {
 	return fmt.Errorf("llamagpu(metal): partial-rotary RoPE not implemented (partial-rotary decoders are cuda-only for now)")
 }

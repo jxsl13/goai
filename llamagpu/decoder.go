@@ -122,6 +122,9 @@ type ropePairSplitRecorder interface {
 	RoPEPairSplit(qkv, inv, q, k, v buffer,
 		seq, stride, headsQ, offQ, headsK, offK, hd, half, vOff, vDim, pos int, posDiv float32,
 	) error
+	RoPEPairSplitF16KV(qkv, inv, q, k, v, kCache, vCache buffer,
+		seq, stride, headsQ, offQ, headsK, offK, hd, half, vOff, vDim, pos, cacheOff int, posDiv float32,
+	) error
 }
 
 // ropePairF16KVAppendRecorder is the grouped-QKV counterpart of ropeF16KVAppendRecorder. It keeps
@@ -3823,20 +3826,23 @@ func (d *Decoder) stepNInto(tokens []int, pos int, lastOnly bool, out []float32)
 			)
 			split := false
 			// Initial f16-KV prefill also needs contiguous f32 K/V for attention.
-			// Rotate and split the projected rows once, then convert K/V into the cache.
+			// The split can also write the rotated keys and values into the half cache.
 			needsContiguousKV := d.f16KV && pos == 0
 			if sr, ok := r.(ropePairSplitRecorder); ok && (mixedQKV || needsContiguousKV) && !d.noRope && d.rotaryDim == d.dk {
-				e = firstErr(e, sr.RoPEPairSplit(
-					d.qkv.b, d.dinv.b, d.q.b, d.k.b, d.v_.b,
-					k, stride, H, 0, KVH, D, dk, d.half, D+kvDim, kvDim, pos, d.posDiv,
-				))
+				if d.f16KV {
+					e = firstErr(e, sr.RoPEPairSplitF16KV(d.qkv.b, d.dinv.b, d.q.b, d.k.b, d.v_.b, b.kC, b.vC,
+						k, stride, H, 0, KVH, D, dk, d.half, D+kvDim, kvDim, pos, pos*kvDim, d.posDiv))
+				} else {
+					e = firstErr(e, sr.RoPEPairSplit(
+						d.qkv.b, d.dinv.b, d.q.b, d.k.b, d.v_.b,
+						k, stride, H, 0, KVH, D, dk, d.half, D+kvDim, kvDim, pos, d.posDiv,
+					))
+					e = firstErr(e, d.recordKVPairBlit(r, d.k.b, 0, d.v_.b, 0, b.kC, b.vC, pos*kvDim, k*kvDim))
+				}
 				split = true
 				if needsContiguousKV {
 					attnK, attnV, attnF16 = d.k.b, d.v_.b, false
 				}
-				e = firstErr(e, d.recordKVPairBlit(
-					r, d.k.b, 0, d.v_.b, 0, b.kC, b.vC, pos*kvDim, k*kvDim,
-				))
 			}
 			if !split {
 				e = firstErr(

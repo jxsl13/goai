@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Fused grouped rotary prefill and f16 KV cache writes on Metal for 64 features per head. The 64-token TinyLlama rotary and cache stages on M2 Pro fell from 0.328 to 0.130 ms with bit-identical trained-model outputs.
+
 - Accelerated M2 matrix-unit attention and reuse of completed prefill scratch buffers. Explicit FlashMM fell from 1.882 to 1.094 ms at 256 queries over 1,536 cached tokens. Default model prefill matched the previous trained logits bit for bit.
 
 - Accelerated exact Euclidean nearest-neighbor classification and regression in portable 64-bit Go. Single-worker fit plus 512 predictions took 3.648 ms on M2 Pro, 5.061 ms on Intel Xeon 6975P-C and 5.194 ms on Neoverse-N2.
