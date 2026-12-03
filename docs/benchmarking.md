@@ -81,6 +81,12 @@ took 2.427 ms for GoAI, 3.854 ms for scikit-learn auto and
 9.545 ms for SciPy cKDTree with uniform votes. All labels and vote
 shares matched. [Twelve-round comparison and geometry controls](../internal/benchcompare/leadership/evidence/m2-knn-dot-20261203/README.md).
 
+Portable 64-bit Go also screens candidates using packed multiplication.
+With one worker, fit plus 512 predictions took 3.648 ms on M2 Pro,
+5.061 ms on Intel Xeon 6975P-C and 5.194 ms on Neoverse-N2.
+scikit-learn auto took 3.857, 6.162 and 8.483 ms respectively.
+[Three-host results, correctness and geometry controls](../internal/benchcompare/leadership/evidence/portable-knn-20261203/README.md).
+
 ## RBF SVC fit on Apple M2 Pro, 2026-12-02
 
 GoAI and scikit-learn 1.9.1 (NumPy 2.5.5) fitted fresh binary RBF classifiers
