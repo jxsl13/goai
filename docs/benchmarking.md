@@ -86,6 +86,15 @@ GOMAXPROCS=1 .venv/bin/python testdata/bench_svc_fit.py /tmp/classic.test --base
 Omit `--baseline` for a two-way comparison. Use `GOEXPERIMENT=` for the
 portable build and `GOMAXPROCS=12` for the parallel run.
 
+## Cached attention scores on M2 Pro, 2026-12-03
+
+Appending 256 tokens after a 1,536-token prefix improved from 486.4 to
+1,297.7 tokens/s on TinyLlama-1.1B Q4_K_M. llama.cpp b12774 measured
+1,755.4 tokens/s with the same weights and f16 KV. Across six append shapes,
+the GoAI speedups ranged from 1.13× to 2.67×. All final prompt logits and
+1,344 greedy continuation tokens matched the previous build.
+[Measurements, controls and precision checks](../internal/benchcompare/leadership/evidence/m2-cached-attention-20261203/README.md)
+
 ## Extending a cached TinyLlama prompt on M2 Pro, 2026-12-03
 
 Appending 32 tokens after a 512-token prefix measured 833.8 tokens/s in

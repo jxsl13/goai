@@ -110,3 +110,106 @@ kernel void quant_prefill(device const half2 *x [[buffer(0)]],
         if (token + 1 < s.tokens) out[ulong(token + 1) * s.outputs + row] = float(half(sum[t].y));
     }
 }
+
+constant bool halfKV [[function_constant(2)]];
+
+struct AttentionShape {
+    uint queries;
+    uint keys;
+    uint heads;
+    uint kvHeads;
+    uint firstQuery;
+    uint tileRows;
+    float scale;
+};
+
+// Four SIMD groups score 8 queries against 32 keys of one attention head.
+// Only the part of the score matrix visible through the causal mask is read
+// by cached_values. The scratch rows start at zero for each query tile.
+kernel void cached_scores(device const float *q [[buffer(0)]],
+                          device const uchar *keys [[buffer(1)]],
+                          device float *scores [[buffer(2)]],
+                          constant AttentionShape &s [[buffer(3)]],
+                          uint3 group [[threadgroup_position_in_grid]],
+                          ushort simd [[simdgroup_index_in_threadgroup]],
+                          ushort lane [[thread_index_in_simdgroup]]) {
+    uint h = group.z;
+    uint firstRow = 8 * group.y;
+    uint firstKey = 8 * (4 * group.x + simd);
+    uint prefix = s.keys - s.queries;
+    if (firstKey >= prefix + s.firstQuery + min(s.tileRows, firstRow + 8)) return;
+
+    ushort2 pos = fragment_position(lane);
+    uint row = firstRow + pos.x;
+    uint key = firstKey + pos.y;
+    uint kvHead = h / (s.heads / s.kvHeads);
+    ulong qBase = (ulong(s.firstQuery + min(row, s.tileRows - 1)) * s.heads + h) * 64;
+    ulong k0 = (ulong(min(key, s.keys - 1)) * s.kvHeads + kvHead) * 64;
+    ulong k1 = (ulong(min(key + 1, s.keys - 1)) * s.kvHeads + kvHead) * 64;
+    auto sum = make_filled_simdgroup_matrix<float, 8, 8>(0);
+    for (ushort d = 0; d < 64; d += 8) {
+        simdgroup_float8x8 a, b;
+        a.thread_elements()[0] = q[qBase + d + pos.y];
+        a.thread_elements()[1] = q[qBase + d + pos.y + 1];
+        if (halfKV) {
+            b.thread_elements()[0] = ((device const half *)keys)[k0 + d + pos.x];
+            b.thread_elements()[1] = ((device const half *)keys)[k1 + d + pos.x];
+        } else {
+            b.thread_elements()[0] = ((device const float *)keys)[k0 + d + pos.x];
+            b.thread_elements()[1] = ((device const float *)keys)[k1 + d + pos.x];
+        }
+        simdgroup_multiply_accumulate(sum, a, b, sum);
+    }
+    if (row >= s.tileRows || key >= s.keys) return;
+    ulong offset = (ulong(row) * s.heads + h) * s.keys + key;
+    scores[offset] = sum.thread_elements()[0] * s.scale;
+    if (key + 1 < s.keys) scores[offset + 1] = sum.thread_elements()[1] * s.scale;
+}
+
+// Each lane visits the same ascending subsequence of keys as the dk=64
+// decode kernel. Four SIMD groups share a query/head and each holds 16 value
+// features. Explicit FMAs keep both update and merge rounding in that order.
+kernel void cached_values(device const float *scores [[buffer(0)]],
+                          device const uchar *values [[buffer(1)]],
+                          device float *out [[buffer(2)]],
+                          constant AttentionShape &s [[buffer(3)]],
+                          uint2 group [[threadgroup_position_in_grid]],
+                          ushort simd [[simdgroup_index_in_threadgroup]],
+                          ushort lane [[thread_index_in_simdgroup]]) {
+    uint h = group.x, query = s.firstQuery + group.y;
+    uint end = s.keys - s.queries + query + 1;
+    uint kvHead = h / (s.heads / s.kvHeads);
+    device const float *row = scores + (ulong(group.y) * s.heads + h) * s.keys;
+    float peak = -INFINITY, total = 0;
+    float weighted[16] = {};
+    for (uint j = lane; j < end; j += 32) {
+        float score = row[j];
+        float next = max(peak, score);
+        float previous = exp(peak - next), weight = exp(score - next);
+        total = previous * total + weight;
+        ulong base = (ulong(j) * s.kvHeads + kvHead) * 64 + simd * 16;
+        for (ushort d = 0; d < 16; d++) {
+            float v = halfKV ? float(((device const half *)values)[base + d])
+                             : ((device const float *)values)[base + d];
+            weighted[d] = fma(weight, v, previous * weighted[d]);
+        }
+        peak = next;
+    }
+    for (ushort stride = 16; stride > 0; stride /= 2) {
+        float otherPeak = simd_shuffle_down(peak, stride);
+        float otherTotal = simd_shuffle_down(total, stride);
+        float next = max(peak, otherPeak);
+        float a = next == -INFINITY ? 0 : exp(peak - next);
+        float b = next == -INFINITY ? 0 : exp(otherPeak - next);
+        for (ushort d = 0; d < 16; d++) {
+            float other = simd_shuffle_down(weighted[d], stride);
+            weighted[d] = fma(b, other, a * weighted[d]);
+        }
+        total = a * total + b * otherTotal;
+        peak = next;
+    }
+    if (lane == 0) {
+        ulong base = (ulong(query) * s.heads + h) * 64 + simd * 16;
+        for (ushort d = 0; d < 16; d++) out[base + d] = weighted[d] / total;
+    }
+}
