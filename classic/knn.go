@@ -177,9 +177,9 @@ func newKNNSearch(x [][]float64, cfg knnConfig) knnSearch {
 // --- classifier ---------------------------------------------------------------
 
 // KNNClassifier is a k-nearest-neighbours classifier (Cover & Hart 1967, §C18).
-// Fit simply stores the training set (k-NN is a lazy learner — there is no
-// model to fit); Predict finds the k closest training rows to each query,
-// tallies their class votes and returns the winner.
+// Fit retains the training rows and prepares a search index for larger sets.
+// Predict finds the k closest training rows to each query, tallies their
+// class votes and returns the winner.
 //
 // Ties in the majority vote break to the lowest class label — the deterministic
 // reduction of numpy.argmax over scikit-learn's sorted classes_, so predictions
@@ -241,7 +241,7 @@ func (m *KNNClassifier) Fit(x [][]float64, y []int) error {
 
 // vote returns the per-class summed neighbour weights for one query row.
 // knnParallelRows runs body over the n query rows chunk-parallel across GOMAXPROCS. Each
-// query reads the immutable fitted ball tree / training data and allocates its own result
+// query reads the fitted index and training data and allocates its own result
 // (the tree is concurrency-safe — the same property DBSCAN.Fit relies on), and body writes
 // only its own out index, so the result is bit-identical to the serial loop. Serial below a
 // small work threshold. Callers pre-validate row widths.

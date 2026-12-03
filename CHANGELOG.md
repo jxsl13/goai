@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Accelerated exact Euclidean nearest-neighbor classification and regression in portable 64-bit Go. Single-worker fit plus 512 predictions took 3.648 ms on M2 Pro, 5.061 ms on Intel Xeon 6975P-C and 5.194 ms on Neoverse-N2.
+
 - Accelerated exact Euclidean nearest-neighbor classification and regression on Darwin ARM64 SIMD builds with dot products. Single-worker fit plus 512 held-out predictions on M2 Pro fell from 9.794 to 2.427 ms.
 
 - Fixed Euclidean k-NN tie breaking when two distinct squared distances have the same float64 square root. Indexed and exhaustive search now choose the same training index in this case.

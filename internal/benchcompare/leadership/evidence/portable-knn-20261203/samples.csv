@@ -1,0 +1,1729 @@
+host,go_build,round,engine,workers,operation,ns_per_operation
+M2 Pro,portable,1,goai,1,Fit,324786.0
+M2 Pro,portable,1,goai,1,Predict,3314419.0
+M2 Pro,portable,1,goai,1,FitPredict,3672195.0
+M2 Pro,portable,1,baseline,1,Fit,2102206.0
+M2 Pro,portable,1,baseline,1,Predict,8055195.0
+M2 Pro,portable,1,baseline,1,FitPredict,10250849.0
+M2 Pro,portable,1,sklearn-auto,1,Fit,301731.78125
+M2 Pro,portable,1,sklearn-auto,1,Predict,3854764.3125
+M2 Pro,portable,1,sklearn-auto,1,FitPredict,4218960.9375
+M2 Pro,portable,1,sklearn-ball_tree,1,Fit,1371226.5625
+M2 Pro,portable,1,sklearn-ball_tree,1,Predict,9787882.8125
+M2 Pro,portable,1,sklearn-ball_tree,1,FitPredict,11156351.5625
+M2 Pro,portable,1,sklearn-kd_tree,1,Fit,1233390.625
+M2 Pro,portable,1,sklearn-kd_tree,1,Predict,14736847.65625
+M2 Pro,portable,1,sklearn-kd_tree,1,FitPredict,15548726.5625
+M2 Pro,portable,1,scipy-ckdtree,1,Fit,724852.875
+M2 Pro,portable,1,scipy-ckdtree,1,Predict,8824511.71875
+M2 Pro,portable,1,scipy-ckdtree,1,FitPredict,9570402.34375
+M2 Pro,portable,2,baseline,1,Fit,2072905.0
+M2 Pro,portable,2,baseline,1,Predict,7682529.0
+M2 Pro,portable,2,baseline,1,FitPredict,9806474.0
+M2 Pro,portable,2,sklearn-auto,1,Fit,284247.40625
+M2 Pro,portable,2,sklearn-auto,1,Predict,3540438.78125
+M2 Pro,portable,2,sklearn-auto,1,FitPredict,3872605.46875
+M2 Pro,portable,2,sklearn-ball_tree,1,Fit,1285717.4375
+M2 Pro,portable,2,sklearn-ball_tree,1,Predict,9306809.875
+M2 Pro,portable,2,sklearn-ball_tree,1,FitPredict,10635246.09375
+M2 Pro,portable,2,sklearn-kd_tree,1,Fit,1171675.78125
+M2 Pro,portable,2,sklearn-kd_tree,1,Predict,13865764.34375
+M2 Pro,portable,2,sklearn-kd_tree,1,FitPredict,15089592.4375
+M2 Pro,portable,2,scipy-ckdtree,1,Fit,723437.5
+M2 Pro,portable,2,scipy-ckdtree,1,Predict,8805813.78125
+M2 Pro,portable,2,scipy-ckdtree,1,FitPredict,9532986.96875
+M2 Pro,portable,2,goai,1,Fit,323298.0
+M2 Pro,portable,2,goai,1,Predict,3311694.0
+M2 Pro,portable,2,goai,1,FitPredict,3645052.0
+M2 Pro,portable,3,sklearn-auto,1,Fit,286463.53125
+M2 Pro,portable,3,sklearn-auto,1,Predict,3566602.875
+M2 Pro,portable,3,sklearn-auto,1,FitPredict,3855575.53125
+M2 Pro,portable,3,sklearn-ball_tree,1,Fit,1283864.59375
+M2 Pro,portable,3,sklearn-ball_tree,1,Predict,9271656.25
+M2 Pro,portable,3,sklearn-ball_tree,1,FitPredict,10610917.96875
+M2 Pro,portable,3,sklearn-kd_tree,1,Fit,1167959.65625
+M2 Pro,portable,3,sklearn-kd_tree,1,Predict,13738027.34375
+M2 Pro,portable,3,sklearn-kd_tree,1,FitPredict,14985770.84375
+M2 Pro,portable,3,scipy-ckdtree,1,Fit,722187.5
+M2 Pro,portable,3,scipy-ckdtree,1,Predict,8786951.8125
+M2 Pro,portable,3,scipy-ckdtree,1,FitPredict,9530713.53125
+M2 Pro,portable,3,goai,1,Fit,326392.0
+M2 Pro,portable,3,goai,1,Predict,3317471.0
+M2 Pro,portable,3,goai,1,FitPredict,3645491.0
+M2 Pro,portable,3,baseline,1,Fit,2070678.0
+M2 Pro,portable,3,baseline,1,Predict,7684262.0
+M2 Pro,portable,3,baseline,1,FitPredict,9789460.0
+M2 Pro,portable,4,sklearn-ball_tree,1,Fit,1282259.125
+M2 Pro,portable,4,sklearn-ball_tree,1,Predict,9274845.0625
+M2 Pro,portable,4,sklearn-ball_tree,1,FitPredict,10615957.03125
+M2 Pro,portable,4,sklearn-kd_tree,1,Fit,1177710.9375
+M2 Pro,portable,4,sklearn-kd_tree,1,Predict,13815902.34375
+M2 Pro,portable,4,sklearn-kd_tree,1,FitPredict,15060161.46875
+M2 Pro,portable,4,scipy-ckdtree,1,Fit,724552.09375
+M2 Pro,portable,4,scipy-ckdtree,1,Predict,8792139.34375
+M2 Pro,portable,4,scipy-ckdtree,1,FitPredict,9574330.71875
+M2 Pro,portable,4,goai,1,Fit,326516.0
+M2 Pro,portable,4,goai,1,Predict,3317143.0
+M2 Pro,portable,4,goai,1,FitPredict,3642809.0
+M2 Pro,portable,4,baseline,1,Fit,2070500.0
+M2 Pro,portable,4,baseline,1,Predict,7692503.0
+M2 Pro,portable,4,baseline,1,FitPredict,9796546.0
+M2 Pro,portable,4,sklearn-auto,1,Fit,284106.78125
+M2 Pro,portable,4,sklearn-auto,1,Predict,3546542.96875
+M2 Pro,portable,4,sklearn-auto,1,FitPredict,3852596.34375
+M2 Pro,portable,5,sklearn-kd_tree,1,Fit,1180731.78125
+M2 Pro,portable,5,sklearn-kd_tree,1,Predict,13839277.34375
+M2 Pro,portable,5,sklearn-kd_tree,1,FitPredict,15383072.9375
+M2 Pro,portable,5,scipy-ckdtree,1,Fit,722217.4375
+M2 Pro,portable,5,scipy-ckdtree,1,Predict,8830907.53125
+M2 Pro,portable,5,scipy-ckdtree,1,FitPredict,9575720.03125
+M2 Pro,portable,5,goai,1,Fit,325185.0
+M2 Pro,portable,5,goai,1,Predict,3319568.0
+M2 Pro,portable,5,goai,1,FitPredict,3655615.0
+M2 Pro,portable,5,baseline,1,Fit,2070391.0
+M2 Pro,portable,5,baseline,1,Predict,7687012.0
+M2 Pro,portable,5,baseline,1,FitPredict,9819031.0
+M2 Pro,portable,5,sklearn-auto,1,Fit,285557.3125
+M2 Pro,portable,5,sklearn-auto,1,Predict,3547576.8125
+M2 Pro,portable,5,sklearn-auto,1,FitPredict,3858923.15625
+M2 Pro,portable,5,sklearn-ball_tree,1,Fit,1286071.59375
+M2 Pro,portable,5,sklearn-ball_tree,1,Predict,9346983.09375
+M2 Pro,portable,5,sklearn-ball_tree,1,FitPredict,10862583.34375
+M2 Pro,portable,6,scipy-ckdtree,1,Fit,724830.75
+M2 Pro,portable,6,scipy-ckdtree,1,Predict,8870311.1875
+M2 Pro,portable,6,scipy-ckdtree,1,FitPredict,9911945.3125
+M2 Pro,portable,6,goai,1,Fit,326264.0
+M2 Pro,portable,6,goai,1,Predict,3384840.0
+M2 Pro,portable,6,goai,1,FitPredict,3827544.0
+M2 Pro,portable,6,baseline,1,Fit,2168855.0
+M2 Pro,portable,6,baseline,1,Predict,7879290.0
+M2 Pro,portable,6,baseline,1,FitPredict,10266299.0
+M2 Pro,portable,6,sklearn-auto,1,Fit,310804.6875
+M2 Pro,portable,6,sklearn-auto,1,Predict,3870980.46875
+M2 Pro,portable,6,sklearn-auto,1,FitPredict,4227498.6875
+M2 Pro,portable,6,sklearn-ball_tree,1,Fit,1341201.8125
+M2 Pro,portable,6,sklearn-ball_tree,1,Predict,9717042.96875
+M2 Pro,portable,6,sklearn-ball_tree,1,FitPredict,10816311.1875
+M2 Pro,portable,6,sklearn-kd_tree,1,Fit,1169924.46875
+M2 Pro,portable,6,sklearn-kd_tree,1,Predict,13876567.71875
+M2 Pro,portable,6,sklearn-kd_tree,1,FitPredict,15291080.71875
+M2 Pro,portable,7,goai,1,Fit,325581.0
+M2 Pro,portable,7,goai,1,Predict,3316895.0
+M2 Pro,portable,7,goai,1,FitPredict,3647427.0
+M2 Pro,portable,7,baseline,1,Fit,2071637.0
+M2 Pro,portable,7,baseline,1,Predict,7686802.0
+M2 Pro,portable,7,baseline,1,FitPredict,9791915.0
+M2 Pro,portable,7,sklearn-auto,1,Fit,285177.09375
+M2 Pro,portable,7,sklearn-auto,1,Predict,3547300.78125
+M2 Pro,portable,7,sklearn-auto,1,FitPredict,3855697.90625
+M2 Pro,portable,7,sklearn-ball_tree,1,Fit,1289602.875
+M2 Pro,portable,7,sklearn-ball_tree,1,Predict,9275869.8125
+M2 Pro,portable,7,sklearn-ball_tree,1,FitPredict,10602052.0625
+M2 Pro,portable,7,sklearn-kd_tree,1,Fit,1170790.34375
+M2 Pro,portable,7,sklearn-kd_tree,1,Predict,13830898.4375
+M2 Pro,portable,7,sklearn-kd_tree,1,FitPredict,15060263.03125
+M2 Pro,portable,7,scipy-ckdtree,1,Fit,723399.75
+M2 Pro,portable,7,scipy-ckdtree,1,Predict,8788175.78125
+M2 Pro,portable,7,scipy-ckdtree,1,FitPredict,9542000.0
+M2 Pro,portable,8,baseline,1,Fit,2069596.0
+M2 Pro,portable,8,baseline,1,Predict,7691031.0
+M2 Pro,portable,8,baseline,1,FitPredict,9800855.0
+M2 Pro,portable,8,sklearn-auto,1,Fit,287433.59375
+M2 Pro,portable,8,sklearn-auto,1,Predict,3543419.28125
+M2 Pro,portable,8,sklearn-auto,1,FitPredict,3854373.6875
+M2 Pro,portable,8,sklearn-ball_tree,1,Fit,1288313.8125
+M2 Pro,portable,8,sklearn-ball_tree,1,Predict,9302731.75
+M2 Pro,portable,8,sklearn-ball_tree,1,FitPredict,10632355.46875
+M2 Pro,portable,8,sklearn-kd_tree,1,Fit,1174157.5625
+M2 Pro,portable,8,sklearn-kd_tree,1,Predict,13835751.3125
+M2 Pro,portable,8,sklearn-kd_tree,1,FitPredict,15086709.65625
+M2 Pro,portable,8,scipy-ckdtree,1,Fit,724791.65625
+M2 Pro,portable,8,scipy-ckdtree,1,Predict,8788867.1875
+M2 Pro,portable,8,scipy-ckdtree,1,FitPredict,9539953.125
+M2 Pro,portable,8,goai,1,Fit,327348.0
+M2 Pro,portable,8,goai,1,Predict,3313544.0
+M2 Pro,portable,8,goai,1,FitPredict,3676663.0
+M2 Pro,portable,9,sklearn-auto,1,Fit,285630.21875
+M2 Pro,portable,9,sklearn-auto,1,Predict,3556121.09375
+M2 Pro,portable,9,sklearn-auto,1,FitPredict,3859606.75
+M2 Pro,portable,9,sklearn-ball_tree,1,Fit,1286484.375
+M2 Pro,portable,9,sklearn-ball_tree,1,Predict,9273268.21875
+M2 Pro,portable,9,sklearn-ball_tree,1,FitPredict,10622393.21875
+M2 Pro,portable,9,sklearn-kd_tree,1,Fit,1168997.375
+M2 Pro,portable,9,sklearn-kd_tree,1,Predict,13831817.71875
+M2 Pro,portable,9,sklearn-kd_tree,1,FitPredict,15059931.0
+M2 Pro,portable,9,scipy-ckdtree,1,Fit,725806.0
+M2 Pro,portable,9,scipy-ckdtree,1,Predict,8802631.5
+M2 Pro,portable,9,scipy-ckdtree,1,FitPredict,9537634.125
+M2 Pro,portable,9,goai,1,Fit,325980.0
+M2 Pro,portable,9,goai,1,Predict,3315966.0
+M2 Pro,portable,9,goai,1,FitPredict,3646486.0
+M2 Pro,portable,9,baseline,1,Fit,2070652.0
+M2 Pro,portable,9,baseline,1,Predict,7687301.0
+M2 Pro,portable,9,baseline,1,FitPredict,9798319.0
+M2 Pro,portable,10,sklearn-ball_tree,1,Fit,1283609.375
+M2 Pro,portable,10,sklearn-ball_tree,1,Predict,9275553.40625
+M2 Pro,portable,10,sklearn-ball_tree,1,FitPredict,10617851.5625
+M2 Pro,portable,10,sklearn-kd_tree,1,Fit,1178596.34375
+M2 Pro,portable,10,sklearn-kd_tree,1,Predict,13867682.28125
+M2 Pro,portable,10,sklearn-kd_tree,1,FitPredict,15076984.375
+M2 Pro,portable,10,scipy-ckdtree,1,Fit,727890.625
+M2 Pro,portable,10,scipy-ckdtree,1,Predict,8808079.4375
+M2 Pro,portable,10,scipy-ckdtree,1,FitPredict,9544339.84375
+M2 Pro,portable,10,goai,1,Fit,323414.0
+M2 Pro,portable,10,goai,1,Predict,3312421.0
+M2 Pro,portable,10,goai,1,FitPredict,3645836.0
+M2 Pro,portable,10,baseline,1,Fit,2070887.0
+M2 Pro,portable,10,baseline,1,Predict,7691738.0
+M2 Pro,portable,10,baseline,1,FitPredict,9797572.0
+M2 Pro,portable,10,sklearn-auto,1,Fit,282806.0
+M2 Pro,portable,10,sklearn-auto,1,Predict,3544098.96875
+M2 Pro,portable,10,sklearn-auto,1,FitPredict,3848549.5
+M2 Pro,portable,11,sklearn-kd_tree,1,Fit,1171997.40625
+M2 Pro,portable,11,sklearn-kd_tree,1,Predict,13843005.21875
+M2 Pro,portable,11,sklearn-kd_tree,1,FitPredict,15051528.65625
+M2 Pro,portable,11,scipy-ckdtree,1,Fit,722526.0625
+M2 Pro,portable,11,scipy-ckdtree,1,Predict,8782432.28125
+M2 Pro,portable,11,scipy-ckdtree,1,FitPredict,9538311.21875
+M2 Pro,portable,11,goai,1,Fit,322470.0
+M2 Pro,portable,11,goai,1,Predict,3318609.0
+M2 Pro,portable,11,goai,1,FitPredict,3649518.0
+M2 Pro,portable,11,baseline,1,Fit,2071764.0
+M2 Pro,portable,11,baseline,1,Predict,7691405.0
+M2 Pro,portable,11,baseline,1,FitPredict,9794460.0
+M2 Pro,portable,11,sklearn-auto,1,Fit,284115.875
+M2 Pro,portable,11,sklearn-auto,1,Predict,3546502.59375
+M2 Pro,portable,11,sklearn-auto,1,FitPredict,3862945.3125
+M2 Pro,portable,11,sklearn-ball_tree,1,Fit,1285036.46875
+M2 Pro,portable,11,sklearn-ball_tree,1,Predict,9278149.71875
+M2 Pro,portable,11,sklearn-ball_tree,1,FitPredict,10610565.125
+M2 Pro,portable,12,scipy-ckdtree,1,Fit,723287.75
+M2 Pro,portable,12,scipy-ckdtree,1,Predict,8791187.5
+M2 Pro,portable,12,scipy-ckdtree,1,FitPredict,9535074.21875
+M2 Pro,portable,12,goai,1,Fit,322210.0
+M2 Pro,portable,12,goai,1,Predict,3320969.0
+M2 Pro,portable,12,goai,1,FitPredict,3649936.0
+M2 Pro,portable,12,baseline,1,Fit,2071960.0
+M2 Pro,portable,12,baseline,1,Predict,7687380.0
+M2 Pro,portable,12,baseline,1,FitPredict,9810694.0
+M2 Pro,portable,12,sklearn-auto,1,Fit,284752.59375
+M2 Pro,portable,12,sklearn-auto,1,Predict,3542453.125
+M2 Pro,portable,12,sklearn-auto,1,FitPredict,3852955.71875
+M2 Pro,portable,12,sklearn-ball_tree,1,Fit,1285144.53125
+M2 Pro,portable,12,sklearn-ball_tree,1,Predict,9272270.84375
+M2 Pro,portable,12,sklearn-ball_tree,1,FitPredict,10623622.375
+M2 Pro,portable,12,sklearn-kd_tree,1,Fit,1167743.5
+M2 Pro,portable,12,sklearn-kd_tree,1,Predict,13814746.09375
+M2 Pro,portable,12,sklearn-kd_tree,1,FitPredict,15068032.5625
+M2 Pro,portable,1,goai,12,Fit,284441.0
+M2 Pro,portable,1,goai,12,Predict,715928.0
+M2 Pro,portable,1,goai,12,FitPredict,1168013.0
+M2 Pro,portable,1,baseline,12,Fit,747768.0
+M2 Pro,portable,1,baseline,12,Predict,1258074.0
+M2 Pro,portable,1,baseline,12,FitPredict,1952198.0
+M2 Pro,portable,1,sklearn-auto,12,Fit,291630.21875
+M2 Pro,portable,1,sklearn-auto,12,Predict,1723710.9375
+M2 Pro,portable,1,sklearn-auto,12,FitPredict,2327622.40625
+M2 Pro,portable,1,sklearn-ball_tree,12,Fit,1389407.53125
+M2 Pro,portable,1,sklearn-ball_tree,12,Predict,16955998.71875
+M2 Pro,portable,1,sklearn-ball_tree,12,FitPredict,18676140.625
+M2 Pro,portable,1,sklearn-kd_tree,12,Fit,1415114.59375
+M2 Pro,portable,1,sklearn-kd_tree,12,Predict,16864675.78125
+M2 Pro,portable,1,sklearn-kd_tree,12,FitPredict,18517148.4375
+M2 Pro,portable,1,scipy-ckdtree,12,Fit,891817.71875
+M2 Pro,portable,1,scipy-ckdtree,12,Predict,2076597.65625
+M2 Pro,portable,1,scipy-ckdtree,12,FitPredict,2839447.90625
+M2 Pro,portable,2,baseline,12,Fit,718415.0
+M2 Pro,portable,2,baseline,12,Predict,1166546.0
+M2 Pro,portable,2,baseline,12,FitPredict,1958668.0
+M2 Pro,portable,2,sklearn-auto,12,Fit,287614.59375
+M2 Pro,portable,2,sklearn-auto,12,Predict,1784203.125
+M2 Pro,portable,2,sklearn-auto,12,FitPredict,2008131.5
+M2 Pro,portable,2,sklearn-ball_tree,12,Fit,1387449.21875
+M2 Pro,portable,2,sklearn-ball_tree,12,Predict,16931919.28125
+M2 Pro,portable,2,sklearn-ball_tree,12,FitPredict,18715654.9375
+M2 Pro,portable,2,sklearn-kd_tree,12,Fit,1407117.1875
+M2 Pro,portable,2,sklearn-kd_tree,12,Predict,16813100.25
+M2 Pro,portable,2,sklearn-kd_tree,12,FitPredict,18477490.875
+M2 Pro,portable,2,scipy-ckdtree,12,Fit,904520.84375
+M2 Pro,portable,2,scipy-ckdtree,12,Predict,2078132.8125
+M2 Pro,portable,2,scipy-ckdtree,12,FitPredict,2832277.34375
+M2 Pro,portable,2,goai,12,Fit,259221.0
+M2 Pro,portable,2,goai,12,Predict,555462.0
+M2 Pro,portable,2,goai,12,FitPredict,905393.0
+M2 Pro,portable,3,sklearn-auto,12,Fit,284680.96875
+M2 Pro,portable,3,sklearn-auto,12,Predict,1828346.34375
+M2 Pro,portable,3,sklearn-auto,12,FitPredict,2243873.6875
+M2 Pro,portable,3,sklearn-ball_tree,12,Fit,1380854.15625
+M2 Pro,portable,3,sklearn-ball_tree,12,Predict,16931468.75
+M2 Pro,portable,3,sklearn-ball_tree,12,FitPredict,18981699.21875
+M2 Pro,portable,3,sklearn-kd_tree,12,Fit,1447055.96875
+M2 Pro,portable,3,sklearn-kd_tree,12,Predict,16995026.03125
+M2 Pro,portable,3,sklearn-kd_tree,12,FitPredict,18205367.1875
+M2 Pro,portable,3,scipy-ckdtree,12,Fit,862023.4375
+M2 Pro,portable,3,scipy-ckdtree,12,Predict,2071164.0625
+M2 Pro,portable,3,scipy-ckdtree,12,FitPredict,2815082.03125
+M2 Pro,portable,3,goai,12,Fit,254858.0
+M2 Pro,portable,3,goai,12,Predict,551432.0
+M2 Pro,portable,3,goai,12,FitPredict,908665.0
+M2 Pro,portable,3,baseline,12,Fit,707158.0
+M2 Pro,portable,3,baseline,12,Predict,1159200.0
+M2 Pro,portable,3,baseline,12,FitPredict,1960100.0
+M2 Pro,portable,4,sklearn-ball_tree,12,Fit,1324416.65625
+M2 Pro,portable,4,sklearn-ball_tree,12,Predict,17033927.09375
+M2 Pro,portable,4,sklearn-ball_tree,12,FitPredict,18813662.78125
+M2 Pro,portable,4,sklearn-kd_tree,12,Fit,1449278.65625
+M2 Pro,portable,4,sklearn-kd_tree,12,Predict,16931332.03125
+M2 Pro,portable,4,sklearn-kd_tree,12,FitPredict,18326626.28125
+M2 Pro,portable,4,scipy-ckdtree,12,Fit,899264.34375
+M2 Pro,portable,4,scipy-ckdtree,12,Predict,2072848.96875
+M2 Pro,portable,4,scipy-ckdtree,12,FitPredict,2829024.75
+M2 Pro,portable,4,goai,12,Fit,255115.0
+M2 Pro,portable,4,goai,12,Predict,556004.0
+M2 Pro,portable,4,goai,12,FitPredict,922991.0
+M2 Pro,portable,4,baseline,12,Fit,707932.0
+M2 Pro,portable,4,baseline,12,Predict,1164419.0
+M2 Pro,portable,4,baseline,12,FitPredict,1929650.0
+M2 Pro,portable,4,sklearn-auto,12,Fit,290377.59375
+M2 Pro,portable,4,sklearn-auto,12,Predict,1804028.625
+M2 Pro,portable,4,sklearn-auto,12,FitPredict,2095908.84375
+M2 Pro,portable,5,sklearn-kd_tree,12,Fit,1271299.5
+M2 Pro,portable,5,sklearn-kd_tree,12,Predict,16729445.3125
+M2 Pro,portable,5,sklearn-kd_tree,12,FitPredict,18437656.25
+M2 Pro,portable,5,scipy-ckdtree,12,Fit,875958.34375
+M2 Pro,portable,5,scipy-ckdtree,12,Predict,2078097.65625
+M2 Pro,portable,5,scipy-ckdtree,12,FitPredict,2835540.375
+M2 Pro,portable,5,goai,12,Fit,254918.0
+M2 Pro,portable,5,goai,12,Predict,562100.0
+M2 Pro,portable,5,goai,12,FitPredict,913672.0
+M2 Pro,portable,5,baseline,12,Fit,705716.0
+M2 Pro,portable,5,baseline,12,Predict,1170882.0
+M2 Pro,portable,5,baseline,12,FitPredict,1957539.0
+M2 Pro,portable,5,sklearn-auto,12,Fit,292123.6875
+M2 Pro,portable,5,sklearn-auto,12,Predict,1993615.875
+M2 Pro,portable,5,sklearn-auto,12,FitPredict,2146092.4375
+M2 Pro,portable,5,sklearn-ball_tree,12,Fit,1384981.78125
+M2 Pro,portable,5,sklearn-ball_tree,12,Predict,16940677.09375
+M2 Pro,portable,5,sklearn-ball_tree,12,FitPredict,18246269.53125
+M2 Pro,portable,6,scipy-ckdtree,12,Fit,958579.4375
+M2 Pro,portable,6,scipy-ckdtree,12,Predict,2089227.875
+M2 Pro,portable,6,scipy-ckdtree,12,FitPredict,2829712.25
+M2 Pro,portable,6,goai,12,Fit,257950.0
+M2 Pro,portable,6,goai,12,Predict,562178.0
+M2 Pro,portable,6,goai,12,FitPredict,915342.0
+M2 Pro,portable,6,baseline,12,Fit,708566.0
+M2 Pro,portable,6,baseline,12,Predict,1165145.0
+M2 Pro,portable,6,baseline,12,FitPredict,1942751.0
+M2 Pro,portable,6,sklearn-auto,12,Fit,292062.5
+M2 Pro,portable,6,sklearn-auto,12,Predict,1879729.15625
+M2 Pro,portable,6,sklearn-auto,12,FitPredict,2228992.1875
+M2 Pro,portable,6,sklearn-ball_tree,12,Fit,1380046.875
+M2 Pro,portable,6,sklearn-ball_tree,12,Predict,16936654.9375
+M2 Pro,portable,6,sklearn-ball_tree,12,FitPredict,18862014.3125
+M2 Pro,portable,6,sklearn-kd_tree,12,Fit,1418342.4375
+M2 Pro,portable,6,sklearn-kd_tree,12,Predict,16980921.875
+M2 Pro,portable,6,sklearn-kd_tree,12,FitPredict,18499177.09375
+M2 Pro,portable,7,goai,12,Fit,302572.0
+M2 Pro,portable,7,goai,12,Predict,583430.0
+M2 Pro,portable,7,goai,12,FitPredict,911586.0
+M2 Pro,portable,7,baseline,12,Fit,706839.0
+M2 Pro,portable,7,baseline,12,Predict,1165230.0
+M2 Pro,portable,7,baseline,12,FitPredict,1939430.0
+M2 Pro,portable,7,sklearn-auto,12,Fit,290143.21875
+M2 Pro,portable,7,sklearn-auto,12,Predict,1787200.53125
+M2 Pro,portable,7,sklearn-auto,12,FitPredict,2164239.5625
+M2 Pro,portable,7,sklearn-ball_tree,12,Fit,1392476.5625
+M2 Pro,portable,7,sklearn-ball_tree,12,Predict,16922816.40625
+M2 Pro,portable,7,sklearn-ball_tree,12,FitPredict,18739782.53125
+M2 Pro,portable,7,sklearn-kd_tree,12,Fit,1417488.28125
+M2 Pro,portable,7,sklearn-kd_tree,12,Predict,16953259.09375
+M2 Pro,portable,7,sklearn-kd_tree,12,FitPredict,18332242.1875
+M2 Pro,portable,7,scipy-ckdtree,12,Fit,897338.53125
+M2 Pro,portable,7,scipy-ckdtree,12,Predict,2063115.90625
+M2 Pro,portable,7,scipy-ckdtree,12,FitPredict,2816441.40625
+M2 Pro,portable,8,baseline,12,Fit,722635.0
+M2 Pro,portable,8,baseline,12,Predict,1160875.0
+M2 Pro,portable,8,baseline,12,FitPredict,1933039.0
+M2 Pro,portable,8,sklearn-auto,12,Fit,292225.25
+M2 Pro,portable,8,sklearn-auto,12,Predict,1868230.46875
+M2 Pro,portable,8,sklearn-auto,12,FitPredict,2217500.0
+M2 Pro,portable,8,sklearn-ball_tree,12,Fit,1391678.375
+M2 Pro,portable,8,sklearn-ball_tree,12,Predict,16930862.0
+M2 Pro,portable,8,sklearn-ball_tree,12,FitPredict,18864054.6875
+M2 Pro,portable,8,sklearn-kd_tree,12,Fit,1432253.90625
+M2 Pro,portable,8,sklearn-kd_tree,12,Predict,16845464.84375
+M2 Pro,portable,8,sklearn-kd_tree,12,FitPredict,18184625.0
+M2 Pro,portable,8,scipy-ckdtree,12,Fit,878388.03125
+M2 Pro,portable,8,scipy-ckdtree,12,Predict,2084242.1875
+M2 Pro,portable,8,scipy-ckdtree,12,FitPredict,2840134.09375
+M2 Pro,portable,8,goai,12,Fit,260460.0
+M2 Pro,portable,8,goai,12,Predict,555401.0
+M2 Pro,portable,8,goai,12,FitPredict,922977.0
+M2 Pro,portable,9,sklearn-auto,12,Fit,288087.25
+M2 Pro,portable,9,sklearn-auto,12,Predict,1699071.625
+M2 Pro,portable,9,sklearn-auto,12,FitPredict,2345281.25
+M2 Pro,portable,9,sklearn-ball_tree,12,Fit,1395862.0
+M2 Pro,portable,9,sklearn-ball_tree,12,Predict,16774397.125
+M2 Pro,portable,9,sklearn-ball_tree,12,FitPredict,18697303.375
+M2 Pro,portable,9,sklearn-kd_tree,12,Fit,1416442.71875
+M2 Pro,portable,9,sklearn-kd_tree,12,Predict,16720748.6875
+M2 Pro,portable,9,sklearn-kd_tree,12,FitPredict,18339118.5
+M2 Pro,portable,9,scipy-ckdtree,12,Fit,891876.3125
+M2 Pro,portable,9,scipy-ckdtree,12,Predict,2075666.65625
+M2 Pro,portable,9,scipy-ckdtree,12,FitPredict,2837109.375
+M2 Pro,portable,9,goai,12,Fit,249844.0
+M2 Pro,portable,9,goai,12,Predict,556273.0
+M2 Pro,portable,9,goai,12,FitPredict,928193.0
+M2 Pro,portable,9,baseline,12,Fit,711792.0
+M2 Pro,portable,9,baseline,12,Predict,1168465.0
+M2 Pro,portable,9,baseline,12,FitPredict,1962457.0
+M2 Pro,portable,10,sklearn-ball_tree,12,Fit,1325470.0625
+M2 Pro,portable,10,sklearn-ball_tree,12,Predict,17105486.96875
+M2 Pro,portable,10,sklearn-ball_tree,12,FitPredict,18867981.78125
+M2 Pro,portable,10,sklearn-kd_tree,12,Fit,1422976.5625
+M2 Pro,portable,10,sklearn-kd_tree,12,Predict,16939902.34375
+M2 Pro,portable,10,sklearn-kd_tree,12,FitPredict,18412186.1875
+M2 Pro,portable,10,scipy-ckdtree,12,Fit,906589.84375
+M2 Pro,portable,10,scipy-ckdtree,12,Predict,2069798.1875
+M2 Pro,portable,10,scipy-ckdtree,12,FitPredict,2825463.53125
+M2 Pro,portable,10,goai,12,Fit,257271.0
+M2 Pro,portable,10,goai,12,Predict,554327.0
+M2 Pro,portable,10,goai,12,FitPredict,905359.0
+M2 Pro,portable,10,baseline,12,Fit,750272.0
+M2 Pro,portable,10,baseline,12,Predict,1176618.0
+M2 Pro,portable,10,baseline,12,FitPredict,1929671.0
+M2 Pro,portable,10,sklearn-auto,12,Fit,296244.8125
+M2 Pro,portable,10,sklearn-auto,12,Predict,1836373.6875
+M2 Pro,portable,10,sklearn-auto,12,FitPredict,2305988.28125
+M2 Pro,portable,11,sklearn-kd_tree,12,Fit,1264144.53125
+M2 Pro,portable,11,sklearn-kd_tree,12,Predict,16764431.0
+M2 Pro,portable,11,sklearn-kd_tree,12,FitPredict,18583539.0625
+M2 Pro,portable,11,scipy-ckdtree,12,Fit,884537.75
+M2 Pro,portable,11,scipy-ckdtree,12,Predict,2065563.78125
+M2 Pro,portable,11,scipy-ckdtree,12,FitPredict,2821545.5625
+M2 Pro,portable,11,goai,12,Fit,251807.0
+M2 Pro,portable,11,goai,12,Predict,556727.0
+M2 Pro,portable,11,goai,12,FitPredict,892938.0
+M2 Pro,portable,11,baseline,12,Fit,707000.0
+M2 Pro,portable,11,baseline,12,Predict,1167017.0
+M2 Pro,portable,11,baseline,12,FitPredict,2017938.0
+M2 Pro,portable,11,sklearn-auto,12,Fit,291164.0625
+M2 Pro,portable,11,sklearn-auto,12,Predict,1844279.9375
+M2 Pro,portable,11,sklearn-auto,12,FitPredict,2262752.59375
+M2 Pro,portable,11,sklearn-ball_tree,12,Fit,1388084.625
+M2 Pro,portable,11,sklearn-ball_tree,12,Predict,16954233.0625
+M2 Pro,portable,11,sklearn-ball_tree,12,FitPredict,18757809.90625
+M2 Pro,portable,12,scipy-ckdtree,12,Fit,915583.34375
+M2 Pro,portable,12,scipy-ckdtree,12,Predict,2093507.8125
+M2 Pro,portable,12,scipy-ckdtree,12,FitPredict,2821444.03125
+M2 Pro,portable,12,goai,12,Fit,259523.0
+M2 Pro,portable,12,goai,12,Predict,555553.0
+M2 Pro,portable,12,goai,12,FitPredict,907021.0
+M2 Pro,portable,12,baseline,12,Fit,714059.0
+M2 Pro,portable,12,baseline,12,Predict,1188078.0
+M2 Pro,portable,12,baseline,12,FitPredict,1941362.0
+M2 Pro,portable,12,sklearn-auto,12,Fit,292252.59375
+M2 Pro,portable,12,sklearn-auto,12,Predict,1841871.09375
+M2 Pro,portable,12,sklearn-auto,12,FitPredict,2248730.46875
+M2 Pro,portable,12,sklearn-ball_tree,12,Fit,1386354.1875
+M2 Pro,portable,12,sklearn-ball_tree,12,Predict,16897196.59375
+M2 Pro,portable,12,sklearn-ball_tree,12,FitPredict,18742496.09375
+M2 Pro,portable,12,sklearn-kd_tree,12,Fit,1404770.8125
+M2 Pro,portable,12,sklearn-kd_tree,12,Predict,17003315.09375
+M2 Pro,portable,12,sklearn-kd_tree,12,FitPredict,19199912.78125
+M2 Pro,simd,1,goai,1,Fit,318395.0
+M2 Pro,simd,1,goai,1,Predict,1625073.0
+M2 Pro,simd,1,goai,1,FitPredict,1949522.0
+M2 Pro,simd,1,baseline,1,Fit,187897.0
+M2 Pro,simd,1,baseline,1,Predict,2226896.0
+M2 Pro,simd,1,baseline,1,FitPredict,2421883.0
+M2 Pro,simd,1,sklearn-auto,1,Fit,286302.0625
+M2 Pro,simd,1,sklearn-auto,1,Predict,3676725.28125
+M2 Pro,simd,1,sklearn-auto,1,FitPredict,4063755.21875
+M2 Pro,simd,1,sklearn-ball_tree,1,Fit,1293109.375
+M2 Pro,simd,1,sklearn-ball_tree,1,Predict,9445692.6875
+M2 Pro,simd,1,sklearn-ball_tree,1,FitPredict,10700352.875
+M2 Pro,simd,1,sklearn-kd_tree,1,Fit,1216751.3125
+M2 Pro,simd,1,sklearn-kd_tree,1,Predict,13875701.8125
+M2 Pro,simd,1,sklearn-kd_tree,1,FitPredict,15291996.09375
+M2 Pro,simd,1,scipy-ckdtree,1,Fit,725970.0625
+M2 Pro,simd,1,scipy-ckdtree,1,Predict,8793539.0625
+M2 Pro,simd,1,scipy-ckdtree,1,FitPredict,9533851.5625
+M2 Pro,simd,2,baseline,1,Fit,188691.0
+M2 Pro,simd,2,baseline,1,Predict,2225427.0
+M2 Pro,simd,2,baseline,1,FitPredict,2423908.0
+M2 Pro,simd,2,sklearn-auto,1,Fit,283054.6875
+M2 Pro,simd,2,sklearn-auto,1,Predict,3543967.4375
+M2 Pro,simd,2,sklearn-auto,1,FitPredict,3849276.03125
+M2 Pro,simd,2,sklearn-ball_tree,1,Fit,1282553.375
+M2 Pro,simd,2,sklearn-ball_tree,1,Predict,9275488.28125
+M2 Pro,simd,2,sklearn-ball_tree,1,FitPredict,10611147.125
+M2 Pro,simd,2,sklearn-kd_tree,1,Fit,1169209.65625
+M2 Pro,simd,2,sklearn-kd_tree,1,Predict,13796101.5625
+M2 Pro,simd,2,sklearn-kd_tree,1,FitPredict,15040941.40625
+M2 Pro,simd,2,scipy-ckdtree,1,Fit,722720.0625
+M2 Pro,simd,2,scipy-ckdtree,1,Predict,8796283.84375
+M2 Pro,simd,2,scipy-ckdtree,1,FitPredict,9542513.03125
+M2 Pro,simd,2,goai,1,Fit,321178.0
+M2 Pro,simd,2,goai,1,Predict,1626971.0
+M2 Pro,simd,2,goai,1,FitPredict,1949473.0
+M2 Pro,simd,3,sklearn-auto,1,Fit,291680.96875
+M2 Pro,simd,3,sklearn-auto,1,Predict,3545533.875
+M2 Pro,simd,3,sklearn-auto,1,FitPredict,4149757.8125
+M2 Pro,simd,3,sklearn-ball_tree,1,Fit,1345113.28125
+M2 Pro,simd,3,sklearn-ball_tree,1,Predict,9711373.71875
+M2 Pro,simd,3,sklearn-ball_tree,1,FitPredict,11164276.03125
+M2 Pro,simd,3,sklearn-kd_tree,1,Fit,1232798.1875
+M2 Pro,simd,3,sklearn-kd_tree,1,Predict,14425643.21875
+M2 Pro,simd,3,sklearn-kd_tree,1,FitPredict,15650871.09375
+M2 Pro,simd,3,scipy-ckdtree,1,Fit,744807.3125
+M2 Pro,simd,3,scipy-ckdtree,1,Predict,9189773.4375
+M2 Pro,simd,3,scipy-ckdtree,1,FitPredict,9961656.25
+M2 Pro,simd,3,goai,1,Fit,338790.0
+M2 Pro,simd,3,goai,1,Predict,1644648.0
+M2 Pro,simd,3,goai,1,FitPredict,1951107.0
+M2 Pro,simd,3,baseline,1,Fit,188973.0
+M2 Pro,simd,3,baseline,1,Predict,2230056.0
+M2 Pro,simd,3,baseline,1,FitPredict,2425805.0
+M2 Pro,simd,4,sklearn-ball_tree,1,Fit,1299744.78125
+M2 Pro,simd,4,sklearn-ball_tree,1,Predict,9476681.0
+M2 Pro,simd,4,sklearn-ball_tree,1,FitPredict,10922908.84375
+M2 Pro,simd,4,sklearn-kd_tree,1,Fit,1180847.65625
+M2 Pro,simd,4,sklearn-kd_tree,1,Predict,13820496.09375
+M2 Pro,simd,4,sklearn-kd_tree,1,FitPredict,15048746.09375
+M2 Pro,simd,4,scipy-ckdtree,1,Fit,726825.53125
+M2 Pro,simd,4,scipy-ckdtree,1,Predict,9043911.46875
+M2 Pro,simd,4,scipy-ckdtree,1,FitPredict,9799550.78125
+M2 Pro,simd,4,goai,1,Fit,323086.0
+M2 Pro,simd,4,goai,1,Predict,1637372.0
+M2 Pro,simd,4,goai,1,FitPredict,1945224.0
+M2 Pro,simd,4,baseline,1,Fit,188030.0
+M2 Pro,simd,4,baseline,1,Predict,2226036.0
+M2 Pro,simd,4,baseline,1,FitPredict,2423797.0
+M2 Pro,simd,4,sklearn-auto,1,Fit,283809.875
+M2 Pro,simd,4,sklearn-auto,1,Predict,3688507.8125
+M2 Pro,simd,4,sklearn-auto,1,FitPredict,4086309.90625
+M2 Pro,simd,5,sklearn-kd_tree,1,Fit,1181532.5625
+M2 Pro,simd,5,sklearn-kd_tree,1,Predict,13804957.03125
+M2 Pro,simd,5,sklearn-kd_tree,1,FitPredict,15040813.78125
+M2 Pro,simd,5,scipy-ckdtree,1,Fit,729806.0
+M2 Pro,simd,5,scipy-ckdtree,1,Predict,9037402.34375
+M2 Pro,simd,5,scipy-ckdtree,1,FitPredict,9802277.34375
+M2 Pro,simd,5,goai,1,Fit,320576.0
+M2 Pro,simd,5,goai,1,Predict,1625913.0
+M2 Pro,simd,5,goai,1,FitPredict,1947581.0
+M2 Pro,simd,5,baseline,1,Fit,188156.0
+M2 Pro,simd,5,baseline,1,Predict,2229751.0
+M2 Pro,simd,5,baseline,1,FitPredict,2428392.0
+M2 Pro,simd,5,sklearn-auto,1,Fit,289394.53125
+M2 Pro,simd,5,sklearn-auto,1,Predict,3665972.65625
+M2 Pro,simd,5,sklearn-auto,1,FitPredict,4085888.03125
+M2 Pro,simd,5,sklearn-ball_tree,1,Fit,1286190.09375
+M2 Pro,simd,5,sklearn-ball_tree,1,Predict,9270311.21875
+M2 Pro,simd,5,sklearn-ball_tree,1,FitPredict,10603406.25
+M2 Pro,simd,6,scipy-ckdtree,1,Fit,736894.53125
+M2 Pro,simd,6,scipy-ckdtree,1,Predict,8848342.46875
+M2 Pro,simd,6,scipy-ckdtree,1,FitPredict,9565855.46875
+M2 Pro,simd,6,goai,1,Fit,320753.0
+M2 Pro,simd,6,goai,1,Predict,1625652.0
+M2 Pro,simd,6,goai,1,FitPredict,1952844.0
+M2 Pro,simd,6,baseline,1,Fit,187181.0
+M2 Pro,simd,6,baseline,1,Predict,2227475.0
+M2 Pro,simd,6,baseline,1,FitPredict,2425628.0
+M2 Pro,simd,6,sklearn-auto,1,Fit,284233.0625
+M2 Pro,simd,6,sklearn-auto,1,Predict,3545256.53125
+M2 Pro,simd,6,sklearn-auto,1,FitPredict,3873506.5
+M2 Pro,simd,6,sklearn-ball_tree,1,Fit,1281933.59375
+M2 Pro,simd,6,sklearn-ball_tree,1,Predict,9274046.875
+M2 Pro,simd,6,sklearn-ball_tree,1,FitPredict,10673122.40625
+M2 Pro,simd,6,sklearn-kd_tree,1,Fit,1171979.15625
+M2 Pro,simd,6,sklearn-kd_tree,1,Predict,13849598.96875
+M2 Pro,simd,6,sklearn-kd_tree,1,FitPredict,15077582.03125
+M2 Pro,simd,7,goai,1,Fit,320486.0
+M2 Pro,simd,7,goai,1,Predict,1623690.0
+M2 Pro,simd,7,goai,1,FitPredict,1960803.0
+M2 Pro,simd,7,baseline,1,Fit,186530.0
+M2 Pro,simd,7,baseline,1,Predict,2226456.0
+M2 Pro,simd,7,baseline,1,FitPredict,2424249.0
+M2 Pro,simd,7,sklearn-auto,1,Fit,284122.40625
+M2 Pro,simd,7,sklearn-auto,1,Predict,3546355.46875
+M2 Pro,simd,7,sklearn-auto,1,FitPredict,3852881.5
+M2 Pro,simd,7,sklearn-ball_tree,1,Fit,1284023.4375
+M2 Pro,simd,7,sklearn-ball_tree,1,Predict,9272207.03125
+M2 Pro,simd,7,sklearn-ball_tree,1,FitPredict,10608244.78125
+M2 Pro,simd,7,sklearn-kd_tree,1,Fit,1168600.28125
+M2 Pro,simd,7,sklearn-kd_tree,1,Predict,13793519.53125
+M2 Pro,simd,7,sklearn-kd_tree,1,FitPredict,15037606.75
+M2 Pro,simd,7,scipy-ckdtree,1,Fit,724722.65625
+M2 Pro,simd,7,scipy-ckdtree,1,Predict,8799679.6875
+M2 Pro,simd,7,scipy-ckdtree,1,FitPredict,9541256.53125
+M2 Pro,simd,8,baseline,1,Fit,191113.0
+M2 Pro,simd,8,baseline,1,Predict,2229259.0
+M2 Pro,simd,8,baseline,1,FitPredict,2430522.0
+M2 Pro,simd,8,sklearn-auto,1,Fit,281712.21875
+M2 Pro,simd,8,sklearn-auto,1,Predict,3542227.84375
+M2 Pro,simd,8,sklearn-auto,1,FitPredict,3850009.125
+M2 Pro,simd,8,sklearn-ball_tree,1,Fit,1281928.40625
+M2 Pro,simd,8,sklearn-ball_tree,1,Predict,9266361.96875
+M2 Pro,simd,8,sklearn-ball_tree,1,FitPredict,10604425.78125
+M2 Pro,simd,8,sklearn-kd_tree,1,Fit,1169644.53125
+M2 Pro,simd,8,sklearn-kd_tree,1,Predict,13810545.5625
+M2 Pro,simd,8,sklearn-kd_tree,1,FitPredict,15085445.3125
+M2 Pro,simd,8,scipy-ckdtree,1,Fit,724085.9375
+M2 Pro,simd,8,scipy-ckdtree,1,Predict,8892545.59375
+M2 Pro,simd,8,scipy-ckdtree,1,FitPredict,9826434.90625
+M2 Pro,simd,8,goai,1,Fit,318576.0
+M2 Pro,simd,8,goai,1,Predict,1625643.0
+M2 Pro,simd,8,goai,1,FitPredict,1948602.0
+M2 Pro,simd,9,sklearn-auto,1,Fit,286497.40625
+M2 Pro,simd,9,sklearn-auto,1,Predict,3623791.6875
+M2 Pro,simd,9,sklearn-auto,1,FitPredict,4083118.46875
+M2 Pro,simd,9,sklearn-ball_tree,1,Fit,1286010.4375
+M2 Pro,simd,9,sklearn-ball_tree,1,Predict,9264005.1875
+M2 Pro,simd,9,sklearn-ball_tree,1,FitPredict,10612852.875
+M2 Pro,simd,9,sklearn-kd_tree,1,Fit,1167104.1875
+M2 Pro,simd,9,sklearn-kd_tree,1,Predict,13802591.125
+M2 Pro,simd,9,sklearn-kd_tree,1,FitPredict,15101350.25
+M2 Pro,simd,9,scipy-ckdtree,1,Fit,727075.5
+M2 Pro,simd,9,scipy-ckdtree,1,Predict,8839356.75
+M2 Pro,simd,9,scipy-ckdtree,1,FitPredict,9742391.9375
+M2 Pro,simd,9,goai,1,Fit,319694.0
+M2 Pro,simd,9,goai,1,Predict,1623112.0
+M2 Pro,simd,9,goai,1,FitPredict,1945793.0
+M2 Pro,simd,9,baseline,1,Fit,188727.0
+M2 Pro,simd,9,baseline,1,Predict,2233003.0
+M2 Pro,simd,9,baseline,1,FitPredict,2425798.0
+M2 Pro,simd,10,sklearn-ball_tree,1,Fit,1281361.96875
+M2 Pro,simd,10,sklearn-ball_tree,1,Predict,9269809.875
+M2 Pro,simd,10,sklearn-ball_tree,1,FitPredict,10617774.75
+M2 Pro,simd,10,sklearn-kd_tree,1,Fit,1168648.4375
+M2 Pro,simd,10,sklearn-kd_tree,1,Predict,13849996.09375
+M2 Pro,simd,10,sklearn-kd_tree,1,FitPredict,15093980.46875
+M2 Pro,simd,10,scipy-ckdtree,1,Fit,724950.5
+M2 Pro,simd,10,scipy-ckdtree,1,Predict,8834753.90625
+M2 Pro,simd,10,scipy-ckdtree,1,FitPredict,9569510.4375
+M2 Pro,simd,10,goai,1,Fit,319089.0
+M2 Pro,simd,10,goai,1,Predict,1626253.0
+M2 Pro,simd,10,goai,1,FitPredict,1947602.0
+M2 Pro,simd,10,baseline,1,Fit,187846.0
+M2 Pro,simd,10,baseline,1,Predict,2225911.0
+M2 Pro,simd,10,baseline,1,FitPredict,2421508.0
+M2 Pro,simd,10,sklearn-auto,1,Fit,289792.96875
+M2 Pro,simd,10,sklearn-auto,1,Predict,3569130.1875
+M2 Pro,simd,10,sklearn-auto,1,FitPredict,4046359.375
+M2 Pro,simd,11,sklearn-kd_tree,1,Fit,1177115.875
+M2 Pro,simd,11,sklearn-kd_tree,1,Predict,13814509.09375
+M2 Pro,simd,11,sklearn-kd_tree,1,FitPredict,15088467.46875
+M2 Pro,simd,11,scipy-ckdtree,1,Fit,724415.34375
+M2 Pro,simd,11,scipy-ckdtree,1,Predict,8815283.84375
+M2 Pro,simd,11,scipy-ckdtree,1,FitPredict,9567065.125
+M2 Pro,simd,11,goai,1,Fit,319613.0
+M2 Pro,simd,11,goai,1,Predict,1635077.0
+M2 Pro,simd,11,goai,1,FitPredict,1950812.0
+M2 Pro,simd,11,baseline,1,Fit,187190.0
+M2 Pro,simd,11,baseline,1,Predict,2229010.0
+M2 Pro,simd,11,baseline,1,FitPredict,2424957.0
+M2 Pro,simd,11,sklearn-auto,1,Fit,283619.8125
+M2 Pro,simd,11,sklearn-auto,1,Predict,3542972.65625
+M2 Pro,simd,11,sklearn-auto,1,FitPredict,3850524.71875
+M2 Pro,simd,11,sklearn-ball_tree,1,Fit,1283135.40625
+M2 Pro,simd,11,sklearn-ball_tree,1,Predict,9272040.34375
+M2 Pro,simd,11,sklearn-ball_tree,1,FitPredict,10599151.03125
+M2 Pro,simd,12,scipy-ckdtree,1,Fit,722627.625
+M2 Pro,simd,12,scipy-ckdtree,1,Predict,8802550.78125
+M2 Pro,simd,12,scipy-ckdtree,1,FitPredict,9539873.6875
+M2 Pro,simd,12,goai,1,Fit,318578.0
+M2 Pro,simd,12,goai,1,Predict,1627121.0
+M2 Pro,simd,12,goai,1,FitPredict,1953544.0
+M2 Pro,simd,12,baseline,1,Fit,188141.0
+M2 Pro,simd,12,baseline,1,Predict,2231592.0
+M2 Pro,simd,12,baseline,1,FitPredict,2433517.0
+M2 Pro,simd,12,sklearn-auto,1,Fit,287548.1875
+M2 Pro,simd,12,sklearn-auto,1,Predict,3545916.6875
+M2 Pro,simd,12,sklearn-auto,1,FitPredict,3853828.125
+M2 Pro,simd,12,sklearn-ball_tree,1,Fit,1283057.28125
+M2 Pro,simd,12,sklearn-ball_tree,1,Predict,9314415.375
+M2 Pro,simd,12,sklearn-ball_tree,1,FitPredict,10727755.1875
+M2 Pro,simd,12,sklearn-kd_tree,1,Fit,1171404.9375
+M2 Pro,simd,12,sklearn-kd_tree,1,Predict,13800807.28125
+M2 Pro,simd,12,sklearn-kd_tree,1,FitPredict,15042118.5
+M2 Pro,simd,1,goai,12,Fit,259672.0
+M2 Pro,simd,1,goai,12,Predict,372069.0
+M2 Pro,simd,1,goai,12,FitPredict,719637.0
+M2 Pro,simd,1,baseline,12,Fit,203568.0
+M2 Pro,simd,1,baseline,12,Predict,439143.0
+M2 Pro,simd,1,baseline,12,FitPredict,796615.0
+M2 Pro,simd,1,sklearn-auto,12,Fit,309347.65625
+M2 Pro,simd,1,sklearn-auto,12,Predict,1846196.59375
+M2 Pro,simd,1,sklearn-auto,12,FitPredict,2347250.0
+M2 Pro,simd,1,sklearn-ball_tree,12,Fit,1385954.40625
+M2 Pro,simd,1,sklearn-ball_tree,12,Predict,16924061.21875
+M2 Pro,simd,1,sklearn-ball_tree,12,FitPredict,18674052.0625
+M2 Pro,simd,1,sklearn-kd_tree,12,Fit,1443549.46875
+M2 Pro,simd,1,sklearn-kd_tree,12,Predict,16937067.71875
+M2 Pro,simd,1,sklearn-kd_tree,12,FitPredict,18546645.8125
+M2 Pro,simd,1,scipy-ckdtree,12,Fit,886518.21875
+M2 Pro,simd,1,scipy-ckdtree,12,Predict,2056307.28125
+M2 Pro,simd,1,scipy-ckdtree,12,FitPredict,2816763.03125
+M2 Pro,simd,2,baseline,12,Fit,204867.0
+M2 Pro,simd,2,baseline,12,Predict,389970.0
+M2 Pro,simd,2,baseline,12,FitPredict,620431.0
+M2 Pro,simd,2,sklearn-auto,12,Fit,290800.78125
+M2 Pro,simd,2,sklearn-auto,12,Predict,1820251.3125
+M2 Pro,simd,2,sklearn-auto,12,FitPredict,2132497.40625
+M2 Pro,simd,2,sklearn-ball_tree,12,Fit,1386750.0
+M2 Pro,simd,2,sklearn-ball_tree,12,Predict,16800704.40625
+M2 Pro,simd,2,sklearn-ball_tree,12,FitPredict,18828786.46875
+M2 Pro,simd,2,sklearn-kd_tree,12,Fit,1407738.28125
+M2 Pro,simd,2,sklearn-kd_tree,12,Predict,16898865.875
+M2 Pro,simd,2,sklearn-kd_tree,12,FitPredict,18230683.59375
+M2 Pro,simd,2,scipy-ckdtree,12,Fit,900888.03125
+M2 Pro,simd,2,scipy-ckdtree,12,Predict,2076488.28125
+M2 Pro,simd,2,scipy-ckdtree,12,FitPredict,2821574.21875
+M2 Pro,simd,2,goai,12,Fit,243872.0
+M2 Pro,simd,2,goai,12,Predict,314141.0
+M2 Pro,simd,2,goai,12,FitPredict,630676.0
+M2 Pro,simd,3,sklearn-auto,12,Fit,285822.90625
+M2 Pro,simd,3,sklearn-auto,12,Predict,1955139.3125
+M2 Pro,simd,3,sklearn-auto,12,FitPredict,2184541.65625
+M2 Pro,simd,3,sklearn-ball_tree,12,Fit,1383765.625
+M2 Pro,simd,3,sklearn-ball_tree,12,Predict,16945867.1875
+M2 Pro,simd,3,sklearn-ball_tree,12,FitPredict,18856911.46875
+M2 Pro,simd,3,sklearn-kd_tree,12,Fit,1449484.375
+M2 Pro,simd,3,sklearn-kd_tree,12,Predict,16992536.4375
+M2 Pro,simd,3,sklearn-kd_tree,12,FitPredict,18351408.875
+M2 Pro,simd,3,scipy-ckdtree,12,Fit,883796.875
+M2 Pro,simd,3,scipy-ckdtree,12,Predict,2052654.9375
+M2 Pro,simd,3,scipy-ckdtree,12,FitPredict,2818486.96875
+M2 Pro,simd,3,goai,12,Fit,241457.0
+M2 Pro,simd,3,goai,12,Predict,313348.0
+M2 Pro,simd,3,goai,12,FitPredict,625969.0
+M2 Pro,simd,3,baseline,12,Fit,195443.0
+M2 Pro,simd,3,baseline,12,Predict,386108.0
+M2 Pro,simd,3,baseline,12,FitPredict,629646.0
+M2 Pro,simd,4,sklearn-ball_tree,12,Fit,1282117.1875
+M2 Pro,simd,4,sklearn-ball_tree,12,Predict,16807483.0625
+M2 Pro,simd,4,sklearn-ball_tree,12,FitPredict,18895438.8125
+M2 Pro,simd,4,sklearn-kd_tree,12,Fit,1429328.125
+M2 Pro,simd,4,sklearn-kd_tree,12,Predict,16875820.3125
+M2 Pro,simd,4,sklearn-kd_tree,12,FitPredict,17983503.90625
+M2 Pro,simd,4,scipy-ckdtree,12,Fit,876806.0
+M2 Pro,simd,4,scipy-ckdtree,12,Predict,2042476.5625
+M2 Pro,simd,4,scipy-ckdtree,12,FitPredict,2802238.28125
+M2 Pro,simd,4,goai,12,Fit,247263.0
+M2 Pro,simd,4,goai,12,Predict,309904.0
+M2 Pro,simd,4,goai,12,FitPredict,601538.0
+M2 Pro,simd,4,baseline,12,Fit,199031.0
+M2 Pro,simd,4,baseline,12,Predict,385909.0
+M2 Pro,simd,4,baseline,12,FitPredict,629540.0
+M2 Pro,simd,4,sklearn-auto,12,Fit,285738.28125
+M2 Pro,simd,4,sklearn-auto,12,Predict,1738223.96875
+M2 Pro,simd,4,sklearn-auto,12,FitPredict,2175641.9375
+M2 Pro,simd,5,sklearn-kd_tree,12,Fit,1268891.90625
+M2 Pro,simd,5,sklearn-kd_tree,12,Predict,16724115.90625
+M2 Pro,simd,5,sklearn-kd_tree,12,FitPredict,18296265.625
+M2 Pro,simd,5,scipy-ckdtree,12,Fit,883673.1875
+M2 Pro,simd,5,scipy-ckdtree,12,Predict,2056545.5625
+M2 Pro,simd,5,scipy-ckdtree,12,FitPredict,2789500.0
+M2 Pro,simd,5,goai,12,Fit,247383.0
+M2 Pro,simd,5,goai,12,Predict,309591.0
+M2 Pro,simd,5,goai,12,FitPredict,619625.0
+M2 Pro,simd,5,baseline,12,Fit,197354.0
+M2 Pro,simd,5,baseline,12,Predict,384923.0
+M2 Pro,simd,5,baseline,12,FitPredict,608608.0
+M2 Pro,simd,5,sklearn-auto,12,Fit,286210.9375
+M2 Pro,simd,5,sklearn-auto,12,Predict,2189804.6875
+M2 Pro,simd,5,sklearn-auto,12,FitPredict,2108933.59375
+M2 Pro,simd,5,sklearn-ball_tree,12,Fit,1385049.5
+M2 Pro,simd,5,sklearn-ball_tree,12,Predict,16710091.125
+M2 Pro,simd,5,sklearn-ball_tree,12,FitPredict,18859509.09375
+M2 Pro,simd,6,scipy-ckdtree,12,Fit,918726.5625
+M2 Pro,simd,6,scipy-ckdtree,12,Predict,2078838.5625
+M2 Pro,simd,6,scipy-ckdtree,12,FitPredict,2819227.84375
+M2 Pro,simd,6,goai,12,Fit,246624.0
+M2 Pro,simd,6,goai,12,Predict,308139.0
+M2 Pro,simd,6,goai,12,FitPredict,621099.0
+M2 Pro,simd,6,baseline,12,Fit,196764.0
+M2 Pro,simd,6,baseline,12,Predict,393974.0
+M2 Pro,simd,6,baseline,12,FitPredict,626141.0
+M2 Pro,simd,6,sklearn-auto,12,Fit,290157.5625
+M2 Pro,simd,6,sklearn-auto,12,Predict,1794385.40625
+M2 Pro,simd,6,sklearn-auto,12,FitPredict,2269102.875
+M2 Pro,simd,6,sklearn-ball_tree,12,Fit,1388119.78125
+M2 Pro,simd,6,sklearn-ball_tree,12,Predict,16919351.5625
+M2 Pro,simd,6,sklearn-ball_tree,12,FitPredict,18651341.15625
+M2 Pro,simd,6,sklearn-kd_tree,12,Fit,1422446.59375
+M2 Pro,simd,6,sklearn-kd_tree,12,Predict,16974398.4375
+M2 Pro,simd,6,sklearn-kd_tree,12,FitPredict,18299946.625
+M2 Pro,simd,7,goai,12,Fit,284492.0
+M2 Pro,simd,7,goai,12,Predict,329612.0
+M2 Pro,simd,7,goai,12,FitPredict,628715.0
+M2 Pro,simd,7,baseline,12,Fit,206348.0
+M2 Pro,simd,7,baseline,12,Predict,391919.0
+M2 Pro,simd,7,baseline,12,FitPredict,629919.0
+M2 Pro,simd,7,sklearn-auto,12,Fit,288450.53125
+M2 Pro,simd,7,sklearn-auto,12,Predict,1809587.25
+M2 Pro,simd,7,sklearn-auto,12,FitPredict,2220959.625
+M2 Pro,simd,7,sklearn-ball_tree,12,Fit,1385931.0
+M2 Pro,simd,7,sklearn-ball_tree,12,Predict,16943033.84375
+M2 Pro,simd,7,sklearn-ball_tree,12,FitPredict,19120237.0
+M2 Pro,simd,7,sklearn-kd_tree,12,Fit,1425308.59375
+M2 Pro,simd,7,sklearn-kd_tree,12,Predict,16957013.0
+M2 Pro,simd,7,sklearn-kd_tree,12,FitPredict,18471541.65625
+M2 Pro,simd,7,scipy-ckdtree,12,Fit,898111.96875
+M2 Pro,simd,7,scipy-ckdtree,12,Predict,2039157.5625
+M2 Pro,simd,7,scipy-ckdtree,12,FitPredict,2803962.25
+M2 Pro,simd,8,baseline,12,Fit,196868.0
+M2 Pro,simd,8,baseline,12,Predict,384773.0
+M2 Pro,simd,8,baseline,12,FitPredict,626445.0
+M2 Pro,simd,8,sklearn-auto,12,Fit,288063.78125
+M2 Pro,simd,8,sklearn-auto,12,Predict,1789395.8125
+M2 Pro,simd,8,sklearn-auto,12,FitPredict,2171201.84375
+M2 Pro,simd,8,sklearn-ball_tree,12,Fit,1384256.5
+M2 Pro,simd,8,sklearn-ball_tree,12,Predict,16954404.96875
+M2 Pro,simd,8,sklearn-ball_tree,12,FitPredict,18720536.46875
+M2 Pro,simd,8,sklearn-kd_tree,12,Fit,1439432.28125
+M2 Pro,simd,8,sklearn-kd_tree,12,Predict,16887470.0625
+M2 Pro,simd,8,sklearn-kd_tree,12,FitPredict,18515522.125
+M2 Pro,simd,8,scipy-ckdtree,12,Fit,896598.9375
+M2 Pro,simd,8,scipy-ckdtree,12,Predict,2066040.375
+M2 Pro,simd,8,scipy-ckdtree,12,FitPredict,2800016.90625
+M2 Pro,simd,8,goai,12,Fit,256447.0
+M2 Pro,simd,8,goai,12,Predict,313397.0
+M2 Pro,simd,8,goai,12,FitPredict,622312.0
+M2 Pro,simd,9,sklearn-auto,12,Fit,284054.6875
+M2 Pro,simd,9,sklearn-auto,12,Predict,1846441.40625
+M2 Pro,simd,9,sklearn-auto,12,FitPredict,2183471.375
+M2 Pro,simd,9,sklearn-ball_tree,12,Fit,1383277.34375
+M2 Pro,simd,9,sklearn-ball_tree,12,Predict,16960828.125
+M2 Pro,simd,9,sklearn-ball_tree,12,FitPredict,18467882.8125
+M2 Pro,simd,9,sklearn-kd_tree,12,Fit,1390324.21875
+M2 Pro,simd,9,sklearn-kd_tree,12,Predict,16975061.21875
+M2 Pro,simd,9,sklearn-kd_tree,12,FitPredict,18540635.4375
+M2 Pro,simd,9,scipy-ckdtree,12,Fit,962072.90625
+M2 Pro,simd,9,scipy-ckdtree,12,Predict,2092593.75
+M2 Pro,simd,9,scipy-ckdtree,12,FitPredict,2831028.625
+M2 Pro,simd,9,goai,12,Fit,251954.0
+M2 Pro,simd,9,goai,12,Predict,307193.0
+M2 Pro,simd,9,goai,12,FitPredict,623788.0
+M2 Pro,simd,9,baseline,12,Fit,196990.0
+M2 Pro,simd,9,baseline,12,Predict,385738.0
+M2 Pro,simd,9,baseline,12,FitPredict,624310.0
+M2 Pro,simd,10,sklearn-ball_tree,12,Fit,1325005.21875
+M2 Pro,simd,10,sklearn-ball_tree,12,Predict,17025503.90625
+M2 Pro,simd,10,sklearn-ball_tree,12,FitPredict,18849486.96875
+M2 Pro,simd,10,sklearn-kd_tree,12,Fit,1439302.09375
+M2 Pro,simd,10,sklearn-kd_tree,12,Predict,16822406.25
+M2 Pro,simd,10,sklearn-kd_tree,12,FitPredict,18440671.875
+M2 Pro,simd,10,scipy-ckdtree,12,Fit,894601.5625
+M2 Pro,simd,10,scipy-ckdtree,12,Predict,2072489.59375
+M2 Pro,simd,10,scipy-ckdtree,12,FitPredict,2820242.1875
+M2 Pro,simd,10,goai,12,Fit,248811.0
+M2 Pro,simd,10,goai,12,Predict,313497.0
+M2 Pro,simd,10,goai,12,FitPredict,620796.0
+M2 Pro,simd,10,baseline,12,Fit,197786.0
+M2 Pro,simd,10,baseline,12,Predict,392516.0
+M2 Pro,simd,10,baseline,12,FitPredict,633977.0
+M2 Pro,simd,10,sklearn-auto,12,Fit,287587.21875
+M2 Pro,simd,10,sklearn-auto,12,Predict,1822162.75
+M2 Pro,simd,10,sklearn-auto,12,FitPredict,2193666.65625
+M2 Pro,simd,11,sklearn-kd_tree,12,Fit,1268125.0
+M2 Pro,simd,11,sklearn-kd_tree,12,Predict,16855216.125
+M2 Pro,simd,11,sklearn-kd_tree,12,FitPredict,18422268.21875
+M2 Pro,simd,11,scipy-ckdtree,12,Fit,879300.78125
+M2 Pro,simd,11,scipy-ckdtree,12,Predict,2062496.09375
+M2 Pro,simd,11,scipy-ckdtree,12,FitPredict,2811556.0
+M2 Pro,simd,11,goai,12,Fit,251544.0
+M2 Pro,simd,11,goai,12,Predict,307806.0
+M2 Pro,simd,11,goai,12,FitPredict,605737.0
+M2 Pro,simd,11,baseline,12,Fit,196759.0
+M2 Pro,simd,11,baseline,12,Predict,390811.0
+M2 Pro,simd,11,baseline,12,FitPredict,629220.0
+M2 Pro,simd,11,sklearn-auto,12,Fit,289029.9375
+M2 Pro,simd,11,sklearn-auto,12,Predict,1837485.65625
+M2 Pro,simd,11,sklearn-auto,12,FitPredict,2121074.21875
+M2 Pro,simd,11,sklearn-ball_tree,12,Fit,1391250.0
+M2 Pro,simd,11,sklearn-ball_tree,12,Predict,16908859.375
+M2 Pro,simd,11,sklearn-ball_tree,12,FitPredict,18802701.8125
+M2 Pro,simd,12,scipy-ckdtree,12,Fit,895777.34375
+M2 Pro,simd,12,scipy-ckdtree,12,Predict,2054237.0
+M2 Pro,simd,12,scipy-ckdtree,12,FitPredict,2797207.03125
+M2 Pro,simd,12,goai,12,Fit,250113.0
+M2 Pro,simd,12,goai,12,Predict,312402.0
+M2 Pro,simd,12,goai,12,FitPredict,630362.0
+M2 Pro,simd,12,baseline,12,Fit,197181.0
+M2 Pro,simd,12,baseline,12,Predict,391145.0
+M2 Pro,simd,12,baseline,12,FitPredict,620568.0
+M2 Pro,simd,12,sklearn-auto,12,Fit,288001.28125
+M2 Pro,simd,12,sklearn-auto,12,Predict,1654611.96875
+M2 Pro,simd,12,sklearn-auto,12,FitPredict,2156292.96875
+M2 Pro,simd,12,sklearn-ball_tree,12,Fit,1379175.78125
+M2 Pro,simd,12,sklearn-ball_tree,12,Predict,16775151.03125
+M2 Pro,simd,12,sklearn-ball_tree,12,FitPredict,18777040.375
+M2 Pro,simd,12,sklearn-kd_tree,12,Fit,1422231.78125
+M2 Pro,simd,12,sklearn-kd_tree,12,Predict,16785649.75
+M2 Pro,simd,12,sklearn-kd_tree,12,FitPredict,18844367.1875
+Intel Xeon 6975P-C,portable,1,goai,1,Fit,631676.0
+Intel Xeon 6975P-C,portable,1,goai,1,Predict,4456715.0
+Intel Xeon 6975P-C,portable,1,goai,1,FitPredict,5088830.0
+Intel Xeon 6975P-C,portable,1,baseline,1,Fit,2674536.0
+Intel Xeon 6975P-C,portable,1,baseline,1,Predict,9274961.0
+Intel Xeon 6975P-C,portable,1,baseline,1,FitPredict,11993248.0
+Intel Xeon 6975P-C,portable,1,sklearn-auto,1,Fit,464531.6875
+Intel Xeon 6975P-C,portable,1,sklearn-auto,1,Predict,5664564.8125
+Intel Xeon 6975P-C,portable,1,sklearn-auto,1,FitPredict,6224013.75
+Intel Xeon 6975P-C,portable,1,sklearn-ball_tree,1,Fit,2651959.4375
+Intel Xeon 6975P-C,portable,1,sklearn-ball_tree,1,Predict,10108473.75
+Intel Xeon 6975P-C,portable,1,sklearn-ball_tree,1,FitPredict,12741209.0
+Intel Xeon 6975P-C,portable,1,sklearn-kd_tree,1,Fit,3759268.5625
+Intel Xeon 6975P-C,portable,1,sklearn-kd_tree,1,Predict,18157060.5625
+Intel Xeon 6975P-C,portable,1,sklearn-kd_tree,1,FitPredict,22074717.3125
+Intel Xeon 6975P-C,portable,1,scipy-ckdtree,1,Fit,846870.1875
+Intel Xeon 6975P-C,portable,1,scipy-ckdtree,1,Predict,9145557.0
+Intel Xeon 6975P-C,portable,1,scipy-ckdtree,1,FitPredict,10001658.0625
+Intel Xeon 6975P-C,portable,2,baseline,1,Fit,2645277.0
+Intel Xeon 6975P-C,portable,2,baseline,1,Predict,9335078.0
+Intel Xeon 6975P-C,portable,2,baseline,1,FitPredict,12024259.0
+Intel Xeon 6975P-C,portable,2,sklearn-auto,1,Fit,468980.125
+Intel Xeon 6975P-C,portable,2,sklearn-auto,1,Predict,5632082.5
+Intel Xeon 6975P-C,portable,2,sklearn-auto,1,FitPredict,6208187.5625
+Intel Xeon 6975P-C,portable,2,sklearn-ball_tree,1,Fit,2669423.0625
+Intel Xeon 6975P-C,portable,2,sklearn-ball_tree,1,Predict,10125603.0625
+Intel Xeon 6975P-C,portable,2,sklearn-ball_tree,1,FitPredict,12858709.5625
+Intel Xeon 6975P-C,portable,2,sklearn-kd_tree,1,Fit,3805614.1875
+Intel Xeon 6975P-C,portable,2,sklearn-kd_tree,1,Predict,18235424.75
+Intel Xeon 6975P-C,portable,2,sklearn-kd_tree,1,FitPredict,22101451.625
+Intel Xeon 6975P-C,portable,2,scipy-ckdtree,1,Fit,854387.0
+Intel Xeon 6975P-C,portable,2,scipy-ckdtree,1,Predict,9165532.6875
+Intel Xeon 6975P-C,portable,2,scipy-ckdtree,1,FitPredict,10025522.625
+Intel Xeon 6975P-C,portable,2,goai,1,Fit,629338.0
+Intel Xeon 6975P-C,portable,2,goai,1,Predict,4429159.0
+Intel Xeon 6975P-C,portable,2,goai,1,FitPredict,5051676.0
+Intel Xeon 6975P-C,portable,3,sklearn-auto,1,Fit,461117.5
+Intel Xeon 6975P-C,portable,3,sklearn-auto,1,Predict,5626676.875
+Intel Xeon 6975P-C,portable,3,sklearn-auto,1,FitPredict,6158688.8125
+Intel Xeon 6975P-C,portable,3,sklearn-ball_tree,1,Fit,2659806.875
+Intel Xeon 6975P-C,portable,3,sklearn-ball_tree,1,Predict,10109387.1875
+Intel Xeon 6975P-C,portable,3,sklearn-ball_tree,1,FitPredict,12783598.125
+Intel Xeon 6975P-C,portable,3,sklearn-kd_tree,1,Fit,3799053.5625
+Intel Xeon 6975P-C,portable,3,sklearn-kd_tree,1,Predict,18232420.625
+Intel Xeon 6975P-C,portable,3,sklearn-kd_tree,1,FitPredict,22470520.125
+Intel Xeon 6975P-C,portable,3,scipy-ckdtree,1,Fit,857813.5
+Intel Xeon 6975P-C,portable,3,scipy-ckdtree,1,Predict,9129952.125
+Intel Xeon 6975P-C,portable,3,scipy-ckdtree,1,FitPredict,10040543.0
+Intel Xeon 6975P-C,portable,3,goai,1,Fit,624634.0
+Intel Xeon 6975P-C,portable,3,goai,1,Predict,4523825.0
+Intel Xeon 6975P-C,portable,3,goai,1,FitPredict,5068805.0
+Intel Xeon 6975P-C,portable,3,baseline,1,Fit,2682748.0
+Intel Xeon 6975P-C,portable,3,baseline,1,Predict,9347754.0
+Intel Xeon 6975P-C,portable,3,baseline,1,FitPredict,12096180.0
+Intel Xeon 6975P-C,portable,4,sklearn-ball_tree,1,Fit,2671351.625
+Intel Xeon 6975P-C,portable,4,sklearn-ball_tree,1,Predict,10127135.0
+Intel Xeon 6975P-C,portable,4,sklearn-ball_tree,1,FitPredict,12833534.25
+Intel Xeon 6975P-C,portable,4,sklearn-kd_tree,1,Fit,3795387.875
+Intel Xeon 6975P-C,portable,4,sklearn-kd_tree,1,Predict,18171802.0625
+Intel Xeon 6975P-C,portable,4,sklearn-kd_tree,1,FitPredict,22120887.875
+Intel Xeon 6975P-C,portable,4,scipy-ckdtree,1,Fit,850880.8125
+Intel Xeon 6975P-C,portable,4,scipy-ckdtree,1,Predict,9146764.375
+Intel Xeon 6975P-C,portable,4,scipy-ckdtree,1,FitPredict,10115012.1875
+Intel Xeon 6975P-C,portable,4,goai,1,Fit,633852.0
+Intel Xeon 6975P-C,portable,4,goai,1,Predict,4437494.0
+Intel Xeon 6975P-C,portable,4,goai,1,FitPredict,5067696.0
+Intel Xeon 6975P-C,portable,4,baseline,1,Fit,2674864.0
+Intel Xeon 6975P-C,portable,4,baseline,1,Predict,9374810.0
+Intel Xeon 6975P-C,portable,4,baseline,1,FitPredict,11958841.0
+Intel Xeon 6975P-C,portable,4,sklearn-auto,1,Fit,458467.125
+Intel Xeon 6975P-C,portable,4,sklearn-auto,1,Predict,5763350.1875
+Intel Xeon 6975P-C,portable,4,sklearn-auto,1,FitPredict,6164367.3125
+Intel Xeon 6975P-C,portable,5,sklearn-kd_tree,1,Fit,3783250.4375
+Intel Xeon 6975P-C,portable,5,sklearn-kd_tree,1,Predict,18189781.625
+Intel Xeon 6975P-C,portable,5,sklearn-kd_tree,1,FitPredict,22040682.625
+Intel Xeon 6975P-C,portable,5,scipy-ckdtree,1,Fit,859251.6875
+Intel Xeon 6975P-C,portable,5,scipy-ckdtree,1,Predict,9169333.3125
+Intel Xeon 6975P-C,portable,5,scipy-ckdtree,1,FitPredict,10039815.1875
+Intel Xeon 6975P-C,portable,5,goai,1,Fit,696044.0
+Intel Xeon 6975P-C,portable,5,goai,1,Predict,4412454.0
+Intel Xeon 6975P-C,portable,5,goai,1,FitPredict,5044589.0
+Intel Xeon 6975P-C,portable,5,baseline,1,Fit,2672662.0
+Intel Xeon 6975P-C,portable,5,baseline,1,Predict,9337917.0
+Intel Xeon 6975P-C,portable,5,baseline,1,FitPredict,11951808.0
+Intel Xeon 6975P-C,portable,5,sklearn-auto,1,Fit,461403.9375
+Intel Xeon 6975P-C,portable,5,sklearn-auto,1,Predict,5620441.75
+Intel Xeon 6975P-C,portable,5,sklearn-auto,1,FitPredict,6157845.6875
+Intel Xeon 6975P-C,portable,5,sklearn-ball_tree,1,Fit,2657544.875
+Intel Xeon 6975P-C,portable,5,sklearn-ball_tree,1,Predict,10099575.0
+Intel Xeon 6975P-C,portable,5,sklearn-ball_tree,1,FitPredict,12843750.875
+Intel Xeon 6975P-C,portable,6,scipy-ckdtree,1,Fit,845892.6875
+Intel Xeon 6975P-C,portable,6,scipy-ckdtree,1,Predict,9127914.375
+Intel Xeon 6975P-C,portable,6,scipy-ckdtree,1,FitPredict,10062442.8125
+Intel Xeon 6975P-C,portable,6,goai,1,Fit,633031.0
+Intel Xeon 6975P-C,portable,6,goai,1,Predict,4429749.0
+Intel Xeon 6975P-C,portable,6,goai,1,FitPredict,5055041.0
+Intel Xeon 6975P-C,portable,6,baseline,1,Fit,2640549.0
+Intel Xeon 6975P-C,portable,6,baseline,1,Predict,9313131.0
+Intel Xeon 6975P-C,portable,6,baseline,1,FitPredict,11980315.0
+Intel Xeon 6975P-C,portable,6,sklearn-auto,1,Fit,457285.5
+Intel Xeon 6975P-C,portable,6,sklearn-auto,1,Predict,5592801.3125
+Intel Xeon 6975P-C,portable,6,sklearn-auto,1,FitPredict,6157788.875
+Intel Xeon 6975P-C,portable,6,sklearn-ball_tree,1,Fit,2663127.75
+Intel Xeon 6975P-C,portable,6,sklearn-ball_tree,1,Predict,10065643.4375
+Intel Xeon 6975P-C,portable,6,sklearn-ball_tree,1,FitPredict,12825961.0625
+Intel Xeon 6975P-C,portable,6,sklearn-kd_tree,1,Fit,3799843.0
+Intel Xeon 6975P-C,portable,6,sklearn-kd_tree,1,Predict,18135029.375
+Intel Xeon 6975P-C,portable,6,sklearn-kd_tree,1,FitPredict,21974413.8125
+Intel Xeon 6975P-C,portable,1,goai,4,Fit,491764.0
+Intel Xeon 6975P-C,portable,1,goai,4,Predict,2004571.0
+Intel Xeon 6975P-C,portable,1,goai,4,FitPredict,2713182.0
+Intel Xeon 6975P-C,portable,1,baseline,4,Fit,1495743.0
+Intel Xeon 6975P-C,portable,1,baseline,4,Predict,4322936.0
+Intel Xeon 6975P-C,portable,1,baseline,4,FitPredict,5445473.0
+Intel Xeon 6975P-C,portable,1,sklearn-auto,4,Fit,466722.6875
+Intel Xeon 6975P-C,portable,1,sklearn-auto,4,Predict,3239768.6875
+Intel Xeon 6975P-C,portable,1,sklearn-auto,4,FitPredict,3772593.0
+Intel Xeon 6975P-C,portable,1,sklearn-ball_tree,4,Fit,2655490.25
+Intel Xeon 6975P-C,portable,1,sklearn-ball_tree,4,Predict,23010393.4375
+Intel Xeon 6975P-C,portable,1,sklearn-ball_tree,4,FitPredict,34763542.375
+Intel Xeon 6975P-C,portable,1,sklearn-kd_tree,4,Fit,3943814.9375
+Intel Xeon 6975P-C,portable,1,sklearn-kd_tree,4,Predict,23056801.125
+Intel Xeon 6975P-C,portable,1,sklearn-kd_tree,4,FitPredict,27070575.375
+Intel Xeon 6975P-C,portable,1,scipy-ckdtree,4,Fit,843363.5625
+Intel Xeon 6975P-C,portable,1,scipy-ckdtree,4,Predict,3895806.9375
+Intel Xeon 6975P-C,portable,1,scipy-ckdtree,4,FitPredict,4990640.625
+Intel Xeon 6975P-C,portable,2,baseline,4,Fit,1482405.0
+Intel Xeon 6975P-C,portable,2,baseline,4,Predict,3980168.0
+Intel Xeon 6975P-C,portable,2,baseline,4,FitPredict,5553148.0
+Intel Xeon 6975P-C,portable,2,sklearn-auto,4,Fit,470314.1875
+Intel Xeon 6975P-C,portable,2,sklearn-auto,4,Predict,3434575.8125
+Intel Xeon 6975P-C,portable,2,sklearn-auto,4,FitPredict,3789894.375
+Intel Xeon 6975P-C,portable,2,sklearn-ball_tree,4,Fit,2667260.625
+Intel Xeon 6975P-C,portable,2,sklearn-ball_tree,4,Predict,23096619.5625
+Intel Xeon 6975P-C,portable,2,sklearn-ball_tree,4,FitPredict,36049893.25
+Intel Xeon 6975P-C,portable,2,sklearn-kd_tree,4,Fit,3943874.875
+Intel Xeon 6975P-C,portable,2,sklearn-kd_tree,4,Predict,25631791.0625
+Intel Xeon 6975P-C,portable,2,sklearn-kd_tree,4,FitPredict,26989840.5
+Intel Xeon 6975P-C,portable,2,scipy-ckdtree,4,Fit,847405.4375
+Intel Xeon 6975P-C,portable,2,scipy-ckdtree,4,Predict,3937521.6875
+Intel Xeon 6975P-C,portable,2,scipy-ckdtree,4,FitPredict,5861481.1875
+Intel Xeon 6975P-C,portable,2,goai,4,Fit,498702.0
+Intel Xeon 6975P-C,portable,2,goai,4,Predict,2172936.0
+Intel Xeon 6975P-C,portable,2,goai,4,FitPredict,2525917.0
+Intel Xeon 6975P-C,portable,3,sklearn-auto,4,Fit,466186.3125
+Intel Xeon 6975P-C,portable,3,sklearn-auto,4,Predict,3299660.4375
+Intel Xeon 6975P-C,portable,3,sklearn-auto,4,FitPredict,3843467.0
+Intel Xeon 6975P-C,portable,3,sklearn-ball_tree,4,Fit,2660851.1875
+Intel Xeon 6975P-C,portable,3,sklearn-ball_tree,4,Predict,23161552.25
+Intel Xeon 6975P-C,portable,3,sklearn-ball_tree,4,FitPredict,25950338.5625
+Intel Xeon 6975P-C,portable,3,sklearn-kd_tree,4,Fit,3878183.375
+Intel Xeon 6975P-C,portable,3,sklearn-kd_tree,4,Predict,22995663.875
+Intel Xeon 6975P-C,portable,3,sklearn-kd_tree,4,FitPredict,28924120.4375
+Intel Xeon 6975P-C,portable,3,scipy-ckdtree,4,Fit,840986.875
+Intel Xeon 6975P-C,portable,3,scipy-ckdtree,4,Predict,3889876.0625
+Intel Xeon 6975P-C,portable,3,scipy-ckdtree,4,FitPredict,4827385.8125
+Intel Xeon 6975P-C,portable,3,goai,4,Fit,474221.0
+Intel Xeon 6975P-C,portable,3,goai,4,Predict,2013849.0
+Intel Xeon 6975P-C,portable,3,goai,4,FitPredict,2517352.0
+Intel Xeon 6975P-C,portable,3,baseline,4,Fit,1496868.0
+Intel Xeon 6975P-C,portable,3,baseline,4,Predict,4182992.0
+Intel Xeon 6975P-C,portable,3,baseline,4,FitPredict,5628682.0
+Intel Xeon 6975P-C,portable,4,sklearn-ball_tree,4,Fit,2670218.4375
+Intel Xeon 6975P-C,portable,4,sklearn-ball_tree,4,Predict,32810193.9375
+Intel Xeon 6975P-C,portable,4,sklearn-ball_tree,4,FitPredict,29765503.6875
+Intel Xeon 6975P-C,portable,4,sklearn-kd_tree,4,Fit,3884087.3125
+Intel Xeon 6975P-C,portable,4,sklearn-kd_tree,4,Predict,23043972.5625
+Intel Xeon 6975P-C,portable,4,sklearn-kd_tree,4,FitPredict,27245324.375
+Intel Xeon 6975P-C,portable,4,scipy-ckdtree,4,Fit,848398.875
+Intel Xeon 6975P-C,portable,4,scipy-ckdtree,4,Predict,3924761.8125
+Intel Xeon 6975P-C,portable,4,scipy-ckdtree,4,FitPredict,4857240.6875
+Intel Xeon 6975P-C,portable,4,goai,4,Fit,492797.0
+Intel Xeon 6975P-C,portable,4,goai,4,Predict,2037065.0
+Intel Xeon 6975P-C,portable,4,goai,4,FitPredict,2544760.0
+Intel Xeon 6975P-C,portable,4,baseline,4,Fit,1478755.0
+Intel Xeon 6975P-C,portable,4,baseline,4,Predict,4092951.0
+Intel Xeon 6975P-C,portable,4,baseline,4,FitPredict,5662362.0
+Intel Xeon 6975P-C,portable,4,sklearn-auto,4,Fit,467858.4375
+Intel Xeon 6975P-C,portable,4,sklearn-auto,4,Predict,4349886.8125
+Intel Xeon 6975P-C,portable,4,sklearn-auto,4,FitPredict,3816017.4375
+Intel Xeon 6975P-C,portable,5,sklearn-kd_tree,4,Fit,3887388.0
+Intel Xeon 6975P-C,portable,5,sklearn-kd_tree,4,Predict,23048995.5625
+Intel Xeon 6975P-C,portable,5,sklearn-kd_tree,4,FitPredict,27002288.625
+Intel Xeon 6975P-C,portable,5,scipy-ckdtree,4,Fit,835979.4375
+Intel Xeon 6975P-C,portable,5,scipy-ckdtree,4,Predict,3900159.375
+Intel Xeon 6975P-C,portable,5,scipy-ckdtree,4,FitPredict,4804021.5
+Intel Xeon 6975P-C,portable,5,goai,4,Fit,476179.0
+Intel Xeon 6975P-C,portable,5,goai,4,Predict,2016597.0
+Intel Xeon 6975P-C,portable,5,goai,4,FitPredict,2508172.0
+Intel Xeon 6975P-C,portable,5,baseline,4,Fit,1514181.0
+Intel Xeon 6975P-C,portable,5,baseline,4,Predict,4053771.0
+Intel Xeon 6975P-C,portable,5,baseline,4,FitPredict,5711575.0
+Intel Xeon 6975P-C,portable,5,sklearn-auto,4,Fit,462193.3125
+Intel Xeon 6975P-C,portable,5,sklearn-auto,4,Predict,3253855.875
+Intel Xeon 6975P-C,portable,5,sklearn-auto,4,FitPredict,3802907.6875
+Intel Xeon 6975P-C,portable,5,sklearn-ball_tree,4,Fit,2644982.125
+Intel Xeon 6975P-C,portable,5,sklearn-ball_tree,4,Predict,23117877.125
+Intel Xeon 6975P-C,portable,5,sklearn-ball_tree,4,FitPredict,25991046.8125
+Intel Xeon 6975P-C,portable,6,scipy-ckdtree,4,Fit,847295.5625
+Intel Xeon 6975P-C,portable,6,scipy-ckdtree,4,Predict,4566312.6875
+Intel Xeon 6975P-C,portable,6,scipy-ckdtree,4,FitPredict,5387601.4375
+Intel Xeon 6975P-C,portable,6,goai,4,Fit,479047.0
+Intel Xeon 6975P-C,portable,6,goai,4,Predict,2020990.0
+Intel Xeon 6975P-C,portable,6,goai,4,FitPredict,2506086.0
+Intel Xeon 6975P-C,portable,6,baseline,4,Fit,1486618.0
+Intel Xeon 6975P-C,portable,6,baseline,4,Predict,4056208.0
+Intel Xeon 6975P-C,portable,6,baseline,4,FitPredict,5578945.0
+Intel Xeon 6975P-C,portable,6,sklearn-auto,4,Fit,468181.6875
+Intel Xeon 6975P-C,portable,6,sklearn-auto,4,Predict,3313587.125
+Intel Xeon 6975P-C,portable,6,sklearn-auto,4,FitPredict,3854364.0625
+Intel Xeon 6975P-C,portable,6,sklearn-ball_tree,4,Fit,2660493.6875
+Intel Xeon 6975P-C,portable,6,sklearn-ball_tree,4,Predict,23050832.625
+Intel Xeon 6975P-C,portable,6,sklearn-ball_tree,4,FitPredict,25944407.9375
+Intel Xeon 6975P-C,portable,6,sklearn-kd_tree,4,Fit,3922582.875
+Intel Xeon 6975P-C,portable,6,sklearn-kd_tree,4,Predict,23046552.9375
+Intel Xeon 6975P-C,portable,6,sklearn-kd_tree,4,FitPredict,27027694.0625
+Intel Xeon 6975P-C,simd,1,goai,1,Fit,629030.0
+Intel Xeon 6975P-C,simd,1,goai,1,Predict,4462330.0
+Intel Xeon 6975P-C,simd,1,goai,1,FitPredict,5076750.0
+Intel Xeon 6975P-C,simd,1,baseline,1,Fit,2710424.0
+Intel Xeon 6975P-C,simd,1,baseline,1,Predict,9282282.0
+Intel Xeon 6975P-C,simd,1,baseline,1,FitPredict,12049071.0
+Intel Xeon 6975P-C,simd,1,sklearn-auto,1,Fit,469154.5
+Intel Xeon 6975P-C,simd,1,sklearn-auto,1,Predict,5717457.75
+Intel Xeon 6975P-C,simd,1,sklearn-auto,1,FitPredict,6254247.4375
+Intel Xeon 6975P-C,simd,1,sklearn-ball_tree,1,Fit,2661258.125
+Intel Xeon 6975P-C,simd,1,sklearn-ball_tree,1,Predict,10158652.5625
+Intel Xeon 6975P-C,simd,1,sklearn-ball_tree,1,FitPredict,12897956.75
+Intel Xeon 6975P-C,simd,1,sklearn-kd_tree,1,Fit,3880271.8125
+Intel Xeon 6975P-C,simd,1,sklearn-kd_tree,1,Predict,18334903.5
+Intel Xeon 6975P-C,simd,1,sklearn-kd_tree,1,FitPredict,22310026.375
+Intel Xeon 6975P-C,simd,1,scipy-ckdtree,1,Fit,834939.0
+Intel Xeon 6975P-C,simd,1,scipy-ckdtree,1,Predict,9185339.375
+Intel Xeon 6975P-C,simd,1,scipy-ckdtree,1,FitPredict,10043314.25
+Intel Xeon 6975P-C,simd,2,baseline,1,Fit,2703459.0
+Intel Xeon 6975P-C,simd,2,baseline,1,Predict,9377664.0
+Intel Xeon 6975P-C,simd,2,baseline,1,FitPredict,12187225.0
+Intel Xeon 6975P-C,simd,2,sklearn-auto,1,Fit,451545.5
+Intel Xeon 6975P-C,simd,2,sklearn-auto,1,Predict,5712908.1875
+Intel Xeon 6975P-C,simd,2,sklearn-auto,1,FitPredict,6228020.0625
+Intel Xeon 6975P-C,simd,2,sklearn-ball_tree,1,Fit,2643408.375
+Intel Xeon 6975P-C,simd,2,sklearn-ball_tree,1,Predict,10133213.625
+Intel Xeon 6975P-C,simd,2,sklearn-ball_tree,1,FitPredict,12949926.5
+Intel Xeon 6975P-C,simd,2,sklearn-kd_tree,1,Fit,3882988.5625
+Intel Xeon 6975P-C,simd,2,sklearn-kd_tree,1,Predict,18341966.5625
+Intel Xeon 6975P-C,simd,2,sklearn-kd_tree,1,FitPredict,22304470.1875
+Intel Xeon 6975P-C,simd,2,scipy-ckdtree,1,Fit,828744.5625
+Intel Xeon 6975P-C,simd,2,scipy-ckdtree,1,Predict,9162494.25
+Intel Xeon 6975P-C,simd,2,scipy-ckdtree,1,FitPredict,10058090.5625
+Intel Xeon 6975P-C,simd,2,goai,1,Fit,615703.0
+Intel Xeon 6975P-C,simd,2,goai,1,Predict,4459734.0
+Intel Xeon 6975P-C,simd,2,goai,1,FitPredict,5072938.0
+Intel Xeon 6975P-C,simd,3,sklearn-auto,1,Fit,462626.125
+Intel Xeon 6975P-C,simd,3,sklearn-auto,1,Predict,5655570.75
+Intel Xeon 6975P-C,simd,3,sklearn-auto,1,FitPredict,6182035.0
+Intel Xeon 6975P-C,simd,3,sklearn-ball_tree,1,Fit,2649568.25
+Intel Xeon 6975P-C,simd,3,sklearn-ball_tree,1,Predict,10166937.5625
+Intel Xeon 6975P-C,simd,3,sklearn-ball_tree,1,FitPredict,12892535.6875
+Intel Xeon 6975P-C,simd,3,sklearn-kd_tree,1,Fit,3875249.0
+Intel Xeon 6975P-C,simd,3,sklearn-kd_tree,1,Predict,18318658.375
+Intel Xeon 6975P-C,simd,3,sklearn-kd_tree,1,FitPredict,22449848.4375
+Intel Xeon 6975P-C,simd,3,scipy-ckdtree,1,Fit,830331.625
+Intel Xeon 6975P-C,simd,3,scipy-ckdtree,1,Predict,9151304.9375
+Intel Xeon 6975P-C,simd,3,scipy-ckdtree,1,FitPredict,10060713.8125
+Intel Xeon 6975P-C,simd,3,goai,1,Fit,613905.0
+Intel Xeon 6975P-C,simd,3,goai,1,Predict,4467223.0
+Intel Xeon 6975P-C,simd,3,goai,1,FitPredict,5148550.0
+Intel Xeon 6975P-C,simd,3,baseline,1,Fit,2710179.0
+Intel Xeon 6975P-C,simd,3,baseline,1,Predict,9804266.0
+Intel Xeon 6975P-C,simd,3,baseline,1,FitPredict,12442107.0
+Intel Xeon 6975P-C,simd,4,sklearn-ball_tree,1,Fit,2686166.9375
+Intel Xeon 6975P-C,simd,4,sklearn-ball_tree,1,Predict,10192187.125
+Intel Xeon 6975P-C,simd,4,sklearn-ball_tree,1,FitPredict,12922057.8125
+Intel Xeon 6975P-C,simd,4,sklearn-kd_tree,1,Fit,3883233.3125
+Intel Xeon 6975P-C,simd,4,sklearn-kd_tree,1,Predict,18385092.125
+Intel Xeon 6975P-C,simd,4,sklearn-kd_tree,1,FitPredict,22347571.75
+Intel Xeon 6975P-C,simd,4,scipy-ckdtree,1,Fit,828210.5625
+Intel Xeon 6975P-C,simd,4,scipy-ckdtree,1,Predict,9209605.8125
+Intel Xeon 6975P-C,simd,4,scipy-ckdtree,1,FitPredict,10100511.0625
+Intel Xeon 6975P-C,simd,4,goai,1,Fit,608793.0
+Intel Xeon 6975P-C,simd,4,goai,1,Predict,4527315.0
+Intel Xeon 6975P-C,simd,4,goai,1,FitPredict,5287367.0
+Intel Xeon 6975P-C,simd,4,baseline,1,Fit,2687498.0
+Intel Xeon 6975P-C,simd,4,baseline,1,Predict,9329281.0
+Intel Xeon 6975P-C,simd,4,baseline,1,FitPredict,12348272.0
+Intel Xeon 6975P-C,simd,4,sklearn-auto,1,Fit,467843.0
+Intel Xeon 6975P-C,simd,4,sklearn-auto,1,Predict,5580156.5625
+Intel Xeon 6975P-C,simd,4,sklearn-auto,1,FitPredict,6096394.3125
+Intel Xeon 6975P-C,simd,5,sklearn-kd_tree,1,Fit,3925082.75
+Intel Xeon 6975P-C,simd,5,sklearn-kd_tree,1,Predict,18361944.4375
+Intel Xeon 6975P-C,simd,5,sklearn-kd_tree,1,FitPredict,22378510.5625
+Intel Xeon 6975P-C,simd,5,scipy-ckdtree,1,Fit,833116.0
+Intel Xeon 6975P-C,simd,5,scipy-ckdtree,1,Predict,9203600.4375
+Intel Xeon 6975P-C,simd,5,scipy-ckdtree,1,FitPredict,10068195.1875
+Intel Xeon 6975P-C,simd,5,goai,1,Fit,620186.0
+Intel Xeon 6975P-C,simd,5,goai,1,Predict,4525332.0
+Intel Xeon 6975P-C,simd,5,goai,1,FitPredict,5143945.0
+Intel Xeon 6975P-C,simd,5,baseline,1,Fit,2675844.0
+Intel Xeon 6975P-C,simd,5,baseline,1,Predict,9386472.0
+Intel Xeon 6975P-C,simd,5,baseline,1,FitPredict,12073083.0
+Intel Xeon 6975P-C,simd,5,sklearn-auto,1,Fit,461937.375
+Intel Xeon 6975P-C,simd,5,sklearn-auto,1,Predict,5568155.5
+Intel Xeon 6975P-C,simd,5,sklearn-auto,1,FitPredict,6107122.125
+Intel Xeon 6975P-C,simd,5,sklearn-ball_tree,1,Fit,2672554.125
+Intel Xeon 6975P-C,simd,5,sklearn-ball_tree,1,Predict,10151585.625
+Intel Xeon 6975P-C,simd,5,sklearn-ball_tree,1,FitPredict,12894928.8125
+Intel Xeon 6975P-C,simd,6,scipy-ckdtree,1,Fit,839470.1875
+Intel Xeon 6975P-C,simd,6,scipy-ckdtree,1,Predict,9134070.125
+Intel Xeon 6975P-C,simd,6,scipy-ckdtree,1,FitPredict,10143473.8125
+Intel Xeon 6975P-C,simd,6,goai,1,Fit,619624.0
+Intel Xeon 6975P-C,simd,6,goai,1,Predict,4468064.0
+Intel Xeon 6975P-C,simd,6,goai,1,FitPredict,5062331.0
+Intel Xeon 6975P-C,simd,6,baseline,1,Fit,2849060.0
+Intel Xeon 6975P-C,simd,6,baseline,1,Predict,9298264.0
+Intel Xeon 6975P-C,simd,6,baseline,1,FitPredict,12062120.0
+Intel Xeon 6975P-C,simd,6,sklearn-auto,1,Fit,465434.1875
+Intel Xeon 6975P-C,simd,6,sklearn-auto,1,Predict,5649788.875
+Intel Xeon 6975P-C,simd,6,sklearn-auto,1,FitPredict,6235890.375
+Intel Xeon 6975P-C,simd,6,sklearn-ball_tree,1,Fit,2645169.625
+Intel Xeon 6975P-C,simd,6,sklearn-ball_tree,1,Predict,10136087.5
+Intel Xeon 6975P-C,simd,6,sklearn-ball_tree,1,FitPredict,12901292.0
+Intel Xeon 6975P-C,simd,6,sklearn-kd_tree,1,Fit,3846404.1875
+Intel Xeon 6975P-C,simd,6,sklearn-kd_tree,1,Predict,18305449.1875
+Intel Xeon 6975P-C,simd,6,sklearn-kd_tree,1,FitPredict,22555972.0
+Intel Xeon 6975P-C,simd,1,goai,4,Fit,475013.0
+Intel Xeon 6975P-C,simd,1,goai,4,Predict,2079450.0
+Intel Xeon 6975P-C,simd,1,goai,4,FitPredict,2636429.0
+Intel Xeon 6975P-C,simd,1,baseline,4,Fit,1517709.0
+Intel Xeon 6975P-C,simd,1,baseline,4,Predict,4130777.0
+Intel Xeon 6975P-C,simd,1,baseline,4,FitPredict,5615262.0
+Intel Xeon 6975P-C,simd,1,sklearn-auto,4,Fit,472221.75
+Intel Xeon 6975P-C,simd,1,sklearn-auto,4,Predict,3289029.6875
+Intel Xeon 6975P-C,simd,1,sklearn-auto,4,FitPredict,3855847.6875
+Intel Xeon 6975P-C,simd,1,sklearn-ball_tree,4,Fit,2677042.8125
+Intel Xeon 6975P-C,simd,1,sklearn-ball_tree,4,Predict,22997825.4375
+Intel Xeon 6975P-C,simd,1,sklearn-ball_tree,4,FitPredict,27417101.6875
+Intel Xeon 6975P-C,simd,1,sklearn-kd_tree,4,Fit,3877299.6875
+Intel Xeon 6975P-C,simd,1,sklearn-kd_tree,4,Predict,23119615.25
+Intel Xeon 6975P-C,simd,1,sklearn-kd_tree,4,FitPredict,27247597.3125
+Intel Xeon 6975P-C,simd,1,scipy-ckdtree,4,Fit,852847.375
+Intel Xeon 6975P-C,simd,1,scipy-ckdtree,4,Predict,3915499.6875
+Intel Xeon 6975P-C,simd,1,scipy-ckdtree,4,FitPredict,4847156.5625
+Intel Xeon 6975P-C,simd,2,baseline,4,Fit,1516463.0
+Intel Xeon 6975P-C,simd,2,baseline,4,Predict,4107509.0
+Intel Xeon 6975P-C,simd,2,baseline,4,FitPredict,5592305.0
+Intel Xeon 6975P-C,simd,2,sklearn-auto,4,Fit,472012.4375
+Intel Xeon 6975P-C,simd,2,sklearn-auto,4,Predict,3291221.625
+Intel Xeon 6975P-C,simd,2,sklearn-auto,4,FitPredict,3828603.0625
+Intel Xeon 6975P-C,simd,2,sklearn-ball_tree,4,Fit,2671012.0625
+Intel Xeon 6975P-C,simd,2,sklearn-ball_tree,4,Predict,23055081.6875
+Intel Xeon 6975P-C,simd,2,sklearn-ball_tree,4,FitPredict,26115547.4375
+Intel Xeon 6975P-C,simd,2,sklearn-kd_tree,4,Fit,3818743.3125
+Intel Xeon 6975P-C,simd,2,sklearn-kd_tree,4,Predict,23320580.25
+Intel Xeon 6975P-C,simd,2,sklearn-kd_tree,4,FitPredict,27553000.625
+Intel Xeon 6975P-C,simd,2,scipy-ckdtree,4,Fit,863337.625
+Intel Xeon 6975P-C,simd,2,scipy-ckdtree,4,Predict,3910366.625
+Intel Xeon 6975P-C,simd,2,scipy-ckdtree,4,FitPredict,4850175.5
+Intel Xeon 6975P-C,simd,2,goai,4,Fit,727404.0
+Intel Xeon 6975P-C,simd,2,goai,4,Predict,2126361.0
+Intel Xeon 6975P-C,simd,2,goai,4,FitPredict,2607409.0
+Intel Xeon 6975P-C,simd,3,sklearn-auto,4,Fit,458059.25
+Intel Xeon 6975P-C,simd,3,sklearn-auto,4,Predict,3378818.875
+Intel Xeon 6975P-C,simd,3,sklearn-auto,4,FitPredict,3891520.5
+Intel Xeon 6975P-C,simd,3,sklearn-ball_tree,4,Fit,2667985.75
+Intel Xeon 6975P-C,simd,3,sklearn-ball_tree,4,Predict,25626364.125
+Intel Xeon 6975P-C,simd,3,sklearn-ball_tree,4,FitPredict,26544137.8125
+Intel Xeon 6975P-C,simd,3,sklearn-kd_tree,4,Fit,3834061.0
+Intel Xeon 6975P-C,simd,3,sklearn-kd_tree,4,Predict,23867779.625
+Intel Xeon 6975P-C,simd,3,sklearn-kd_tree,4,FitPredict,27801667.5625
+Intel Xeon 6975P-C,simd,3,scipy-ckdtree,4,Fit,852157.0625
+Intel Xeon 6975P-C,simd,3,scipy-ckdtree,4,Predict,3923590.0
+Intel Xeon 6975P-C,simd,3,scipy-ckdtree,4,FitPredict,4933602.0625
+Intel Xeon 6975P-C,simd,3,goai,4,Fit,723683.0
+Intel Xeon 6975P-C,simd,3,goai,4,Predict,2338499.0
+Intel Xeon 6975P-C,simd,3,goai,4,FitPredict,2569605.0
+Intel Xeon 6975P-C,simd,3,baseline,4,Fit,1528691.0
+Intel Xeon 6975P-C,simd,3,baseline,4,Predict,4162172.0
+Intel Xeon 6975P-C,simd,3,baseline,4,FitPredict,5703727.0
+Intel Xeon 6975P-C,simd,4,sklearn-ball_tree,4,Fit,2705513.0
+Intel Xeon 6975P-C,simd,4,sklearn-ball_tree,4,Predict,23118772.0
+Intel Xeon 6975P-C,simd,4,sklearn-ball_tree,4,FitPredict,28315754.125
+Intel Xeon 6975P-C,simd,4,sklearn-kd_tree,4,Fit,3826114.125
+Intel Xeon 6975P-C,simd,4,sklearn-kd_tree,4,Predict,23548030.0
+Intel Xeon 6975P-C,simd,4,sklearn-kd_tree,4,FitPredict,27342563.5625
+Intel Xeon 6975P-C,simd,4,scipy-ckdtree,4,Fit,846279.5
+Intel Xeon 6975P-C,simd,4,scipy-ckdtree,4,Predict,3903963.4375
+Intel Xeon 6975P-C,simd,4,scipy-ckdtree,4,FitPredict,4878993.75
+Intel Xeon 6975P-C,simd,4,goai,4,Fit,485686.0
+Intel Xeon 6975P-C,simd,4,goai,4,Predict,2091517.0
+Intel Xeon 6975P-C,simd,4,goai,4,FitPredict,2593845.0
+Intel Xeon 6975P-C,simd,4,baseline,4,Fit,1549093.0
+Intel Xeon 6975P-C,simd,4,baseline,4,Predict,4161312.0
+Intel Xeon 6975P-C,simd,4,baseline,4,FitPredict,5913093.0
+Intel Xeon 6975P-C,simd,4,sklearn-auto,4,Fit,461737.1875
+Intel Xeon 6975P-C,simd,4,sklearn-auto,4,Predict,3315690.375
+Intel Xeon 6975P-C,simd,4,sklearn-auto,4,FitPredict,3887870.25
+Intel Xeon 6975P-C,simd,5,sklearn-kd_tree,4,Fit,3791599.3125
+Intel Xeon 6975P-C,simd,5,sklearn-kd_tree,4,Predict,23243183.1875
+Intel Xeon 6975P-C,simd,5,sklearn-kd_tree,4,FitPredict,27562396.75
+Intel Xeon 6975P-C,simd,5,scipy-ckdtree,4,Fit,858677.125
+Intel Xeon 6975P-C,simd,5,scipy-ckdtree,4,Predict,3927318.8125
+Intel Xeon 6975P-C,simd,5,scipy-ckdtree,4,FitPredict,4886552.8125
+Intel Xeon 6975P-C,simd,5,goai,4,Fit,759821.0
+Intel Xeon 6975P-C,simd,5,goai,4,Predict,2084058.0
+Intel Xeon 6975P-C,simd,5,goai,4,FitPredict,2575751.0
+Intel Xeon 6975P-C,simd,5,baseline,4,Fit,1590636.0
+Intel Xeon 6975P-C,simd,5,baseline,4,Predict,4149043.0
+Intel Xeon 6975P-C,simd,5,baseline,4,FitPredict,5640515.0
+Intel Xeon 6975P-C,simd,5,sklearn-auto,4,Fit,470784.875
+Intel Xeon 6975P-C,simd,5,sklearn-auto,4,Predict,3275293.75
+Intel Xeon 6975P-C,simd,5,sklearn-auto,4,FitPredict,3795414.875
+Intel Xeon 6975P-C,simd,5,sklearn-ball_tree,4,Fit,2682656.4375
+Intel Xeon 6975P-C,simd,5,sklearn-ball_tree,4,Predict,23052189.4375
+Intel Xeon 6975P-C,simd,5,sklearn-ball_tree,4,FitPredict,25988945.5625
+Intel Xeon 6975P-C,simd,6,scipy-ckdtree,4,Fit,856240.3125
+Intel Xeon 6975P-C,simd,6,scipy-ckdtree,4,Predict,3926644.5625
+Intel Xeon 6975P-C,simd,6,scipy-ckdtree,4,FitPredict,4873814.5
+Intel Xeon 6975P-C,simd,6,goai,4,Fit,734756.0
+Intel Xeon 6975P-C,simd,6,goai,4,Predict,2055147.0
+Intel Xeon 6975P-C,simd,6,goai,4,FitPredict,2607737.0
+Intel Xeon 6975P-C,simd,6,baseline,4,Fit,1513400.0
+Intel Xeon 6975P-C,simd,6,baseline,4,Predict,4091398.0
+Intel Xeon 6975P-C,simd,6,baseline,4,FitPredict,5732933.0
+Intel Xeon 6975P-C,simd,6,sklearn-auto,4,Fit,472260.1875
+Intel Xeon 6975P-C,simd,6,sklearn-auto,4,Predict,3284585.25
+Intel Xeon 6975P-C,simd,6,sklearn-auto,4,FitPredict,3859997.5625
+Intel Xeon 6975P-C,simd,6,sklearn-ball_tree,4,Fit,2684380.9375
+Intel Xeon 6975P-C,simd,6,sklearn-ball_tree,4,Predict,34128948.9375
+Intel Xeon 6975P-C,simd,6,sklearn-ball_tree,4,FitPredict,26376333.3125
+Intel Xeon 6975P-C,simd,6,sklearn-kd_tree,4,Fit,3812667.5625
+Intel Xeon 6975P-C,simd,6,sklearn-kd_tree,4,Predict,23430922.0
+Intel Xeon 6975P-C,simd,6,sklearn-kd_tree,4,FitPredict,27385507.1875
+Neoverse-N2,portable,1,goai,1,Fit,660057.0
+Neoverse-N2,portable,1,goai,1,Predict,4544472.0
+Neoverse-N2,portable,1,goai,1,FitPredict,5170079.0
+Neoverse-N2,portable,1,baseline,1,Fit,2815212.0
+Neoverse-N2,portable,1,baseline,1,Predict,14080968.0
+Neoverse-N2,portable,1,baseline,1,FitPredict,16685252.0
+Neoverse-N2,portable,1,sklearn-auto,1,Fit,680736.4375
+Neoverse-N2,portable,1,sklearn-auto,1,Predict,7739377.75
+Neoverse-N2,portable,1,sklearn-auto,1,FitPredict,8459548.5625
+Neoverse-N2,portable,1,sklearn-ball_tree,1,Fit,2138572.9375
+Neoverse-N2,portable,1,sklearn-ball_tree,1,Predict,16437386.5
+Neoverse-N2,portable,1,sklearn-ball_tree,1,FitPredict,18576936.25
+Neoverse-N2,portable,1,sklearn-kd_tree,1,Fit,1931101.3125
+Neoverse-N2,portable,1,sklearn-kd_tree,1,Predict,25022302.1875
+Neoverse-N2,portable,1,sklearn-kd_tree,1,FitPredict,27956021.6875
+Neoverse-N2,portable,1,scipy-ckdtree,1,Fit,956692.25
+Neoverse-N2,portable,1,scipy-ckdtree,1,Predict,11669853.75
+Neoverse-N2,portable,1,scipy-ckdtree,1,FitPredict,12506380.9375
+Neoverse-N2,portable,2,baseline,1,Fit,2887978.0
+Neoverse-N2,portable,2,baseline,1,Predict,15198475.0
+Neoverse-N2,portable,2,baseline,1,FitPredict,18293073.0
+Neoverse-N2,portable,2,sklearn-auto,1,Fit,662403.1875
+Neoverse-N2,portable,2,sklearn-auto,1,Predict,7742049.5
+Neoverse-N2,portable,2,sklearn-auto,1,FitPredict,8466415.125
+Neoverse-N2,portable,2,sklearn-ball_tree,1,Fit,2128772.75
+Neoverse-N2,portable,2,sklearn-ball_tree,1,Predict,16419804.125
+Neoverse-N2,portable,2,sklearn-ball_tree,1,FitPredict,18675946.4375
+Neoverse-N2,portable,2,sklearn-kd_tree,1,Fit,1944590.875
+Neoverse-N2,portable,2,sklearn-kd_tree,1,Predict,25175831.625
+Neoverse-N2,portable,2,sklearn-kd_tree,1,FitPredict,27030478.375
+Neoverse-N2,portable,2,scipy-ckdtree,1,Fit,975482.0
+Neoverse-N2,portable,2,scipy-ckdtree,1,Predict,11288861.4375
+Neoverse-N2,portable,2,scipy-ckdtree,1,FitPredict,12730619.5625
+Neoverse-N2,portable,2,goai,1,Fit,665094.0
+Neoverse-N2,portable,2,goai,1,Predict,4547737.0
+Neoverse-N2,portable,2,goai,1,FitPredict,5220047.0
+Neoverse-N2,portable,3,sklearn-auto,1,Fit,673781.9375
+Neoverse-N2,portable,3,sklearn-auto,1,Predict,7817325.5625
+Neoverse-N2,portable,3,sklearn-auto,1,FitPredict,8519583.0625
+Neoverse-N2,portable,3,sklearn-ball_tree,1,Fit,2140957.875
+Neoverse-N2,portable,3,sklearn-ball_tree,1,Predict,16704565.8125
+Neoverse-N2,portable,3,sklearn-ball_tree,1,FitPredict,18883753.6875
+Neoverse-N2,portable,3,sklearn-kd_tree,1,Fit,1942776.5625
+Neoverse-N2,portable,3,sklearn-kd_tree,1,Predict,25084746.0625
+Neoverse-N2,portable,3,sklearn-kd_tree,1,FitPredict,26979021.3125
+Neoverse-N2,portable,3,scipy-ckdtree,1,Fit,969097.4375
+Neoverse-N2,portable,3,scipy-ckdtree,1,Predict,11450531.25
+Neoverse-N2,portable,3,scipy-ckdtree,1,FitPredict,12410860.75
+Neoverse-N2,portable,3,goai,1,Fit,647134.0
+Neoverse-N2,portable,3,goai,1,Predict,4542687.0
+Neoverse-N2,portable,3,goai,1,FitPredict,5197058.0
+Neoverse-N2,portable,3,baseline,1,Fit,2827631.0
+Neoverse-N2,portable,3,baseline,1,Predict,13023311.0
+Neoverse-N2,portable,3,baseline,1,FitPredict,16561429.0
+Neoverse-N2,portable,4,sklearn-ball_tree,1,Fit,2147400.5
+Neoverse-N2,portable,4,sklearn-ball_tree,1,Predict,16511925.5625
+Neoverse-N2,portable,4,sklearn-ball_tree,1,FitPredict,18509838.9375
+Neoverse-N2,portable,4,sklearn-kd_tree,1,Fit,1937715.1875
+Neoverse-N2,portable,4,sklearn-kd_tree,1,Predict,25157149.8125
+Neoverse-N2,portable,4,sklearn-kd_tree,1,FitPredict,26971326.1875
+Neoverse-N2,portable,4,scipy-ckdtree,1,Fit,962906.4375
+Neoverse-N2,portable,4,scipy-ckdtree,1,Predict,11466394.5625
+Neoverse-N2,portable,4,scipy-ckdtree,1,FitPredict,11972573.6875
+Neoverse-N2,portable,4,goai,1,Fit,659396.0
+Neoverse-N2,portable,4,goai,1,Predict,4523611.0
+Neoverse-N2,portable,4,goai,1,FitPredict,5191290.0
+Neoverse-N2,portable,4,baseline,1,Fit,2761809.0
+Neoverse-N2,portable,4,baseline,1,Predict,12818602.0
+Neoverse-N2,portable,4,baseline,1,FitPredict,15497032.0
+Neoverse-N2,portable,4,sklearn-auto,1,Fit,670101.8125
+Neoverse-N2,portable,4,sklearn-auto,1,Predict,7788871.1875
+Neoverse-N2,portable,4,sklearn-auto,1,FitPredict,8502949.5625
+Neoverse-N2,portable,5,sklearn-kd_tree,1,Fit,1944634.75
+Neoverse-N2,portable,5,sklearn-kd_tree,1,Predict,25550278.875
+Neoverse-N2,portable,5,sklearn-kd_tree,1,FitPredict,26885867.3125
+Neoverse-N2,portable,5,scipy-ckdtree,1,Fit,961294.0625
+Neoverse-N2,portable,5,scipy-ckdtree,1,Predict,11393493.375
+Neoverse-N2,portable,5,scipy-ckdtree,1,FitPredict,11909431.8125
+Neoverse-N2,portable,5,goai,1,Fit,645587.0
+Neoverse-N2,portable,5,goai,1,Predict,4496279.0
+Neoverse-N2,portable,5,goai,1,FitPredict,5106015.0
+Neoverse-N2,portable,5,baseline,1,Fit,2816073.0
+Neoverse-N2,portable,5,baseline,1,Predict,14028082.0
+Neoverse-N2,portable,5,baseline,1,FitPredict,16847665.0
+Neoverse-N2,portable,5,sklearn-auto,1,Fit,663895.6875
+Neoverse-N2,portable,5,sklearn-auto,1,Predict,7795696.1875
+Neoverse-N2,portable,5,sklearn-auto,1,FitPredict,8500426.1875
+Neoverse-N2,portable,5,sklearn-ball_tree,1,Fit,2114941.9375
+Neoverse-N2,portable,5,sklearn-ball_tree,1,Predict,16802220.5
+Neoverse-N2,portable,5,sklearn-ball_tree,1,FitPredict,18432555.5
+Neoverse-N2,portable,6,scipy-ckdtree,1,Fit,967454.6875
+Neoverse-N2,portable,6,scipy-ckdtree,1,Predict,11765369.3125
+Neoverse-N2,portable,6,scipy-ckdtree,1,FitPredict,12072288.5625
+Neoverse-N2,portable,6,goai,1,Fit,679778.0
+Neoverse-N2,portable,6,goai,1,Predict,4644028.0
+Neoverse-N2,portable,6,goai,1,FitPredict,5293171.0
+Neoverse-N2,portable,6,baseline,1,Fit,2781720.0
+Neoverse-N2,portable,6,baseline,1,Predict,13511102.0
+Neoverse-N2,portable,6,baseline,1,FitPredict,16319633.0
+Neoverse-N2,portable,6,sklearn-auto,1,Fit,663940.6875
+Neoverse-N2,portable,6,sklearn-auto,1,Predict,7713745.125
+Neoverse-N2,portable,6,sklearn-auto,1,FitPredict,8440960.1875
+Neoverse-N2,portable,6,sklearn-ball_tree,1,Fit,2126818.6875
+Neoverse-N2,portable,6,sklearn-ball_tree,1,Predict,16721152.4375
+Neoverse-N2,portable,6,sklearn-ball_tree,1,FitPredict,18484268.0625
+Neoverse-N2,portable,6,sklearn-kd_tree,1,Fit,1916514.0625
+Neoverse-N2,portable,6,sklearn-kd_tree,1,Predict,25445755.0625
+Neoverse-N2,portable,6,sklearn-kd_tree,1,FitPredict,27252197.3125
+Neoverse-N2,portable,1,goai,4,Fit,497657.0
+Neoverse-N2,portable,1,goai,4,Predict,1359378.0
+Neoverse-N2,portable,1,goai,4,FitPredict,1906088.0
+Neoverse-N2,portable,1,baseline,4,Fit,1343414.0
+Neoverse-N2,portable,1,baseline,4,Predict,5200642.0
+Neoverse-N2,portable,1,baseline,4,FitPredict,6344061.0
+Neoverse-N2,portable,1,sklearn-auto,4,Fit,654566.6875
+Neoverse-N2,portable,1,sklearn-auto,4,Predict,3516103.8125
+Neoverse-N2,portable,1,sklearn-auto,4,FitPredict,3941953.125
+Neoverse-N2,portable,1,sklearn-ball_tree,4,Fit,2316525.1875
+Neoverse-N2,portable,1,sklearn-ball_tree,4,Predict,14586811.5625
+Neoverse-N2,portable,1,sklearn-ball_tree,4,FitPredict,17806561.9375
+Neoverse-N2,portable,1,sklearn-kd_tree,4,Fit,2179017.3125
+Neoverse-N2,portable,1,sklearn-kd_tree,4,Predict,23867177.375
+Neoverse-N2,portable,1,sklearn-kd_tree,4,FitPredict,25919570.5
+Neoverse-N2,portable,1,scipy-ckdtree,4,Fit,1031305.25
+Neoverse-N2,portable,1,scipy-ckdtree,4,Predict,5052411.625
+Neoverse-N2,portable,1,scipy-ckdtree,4,FitPredict,6453444.375
+Neoverse-N2,portable,2,baseline,4,Fit,1327051.0
+Neoverse-N2,portable,2,baseline,4,Predict,4508887.0
+Neoverse-N2,portable,2,baseline,4,FitPredict,5912994.0
+Neoverse-N2,portable,2,sklearn-auto,4,Fit,670962.125
+Neoverse-N2,portable,2,sklearn-auto,4,Predict,3512003.0625
+Neoverse-N2,portable,2,sklearn-auto,4,FitPredict,4067739.8125
+Neoverse-N2,portable,2,sklearn-ball_tree,4,Fit,2355591.5625
+Neoverse-N2,portable,2,sklearn-ball_tree,4,Predict,24124104.375
+Neoverse-N2,portable,2,sklearn-ball_tree,4,FitPredict,21762138.6875
+Neoverse-N2,portable,2,sklearn-kd_tree,4,Fit,2101375.875
+Neoverse-N2,portable,2,sklearn-kd_tree,4,Predict,24333945.4375
+Neoverse-N2,portable,2,sklearn-kd_tree,4,FitPredict,26000871.125
+Neoverse-N2,portable,2,scipy-ckdtree,4,Fit,1047922.125
+Neoverse-N2,portable,2,scipy-ckdtree,4,Predict,4965863.8125
+Neoverse-N2,portable,2,scipy-ckdtree,4,FitPredict,6168313.75
+Neoverse-N2,portable,2,goai,4,Fit,501340.0
+Neoverse-N2,portable,2,goai,4,Predict,1352185.0
+Neoverse-N2,portable,2,goai,4,FitPredict,1857954.0
+Neoverse-N2,portable,3,sklearn-auto,4,Fit,670857.625
+Neoverse-N2,portable,3,sklearn-auto,4,Predict,3266721.75
+Neoverse-N2,portable,3,sklearn-auto,4,FitPredict,4009772.125
+Neoverse-N2,portable,3,sklearn-ball_tree,4,Fit,2360446.3125
+Neoverse-N2,portable,3,sklearn-ball_tree,4,Predict,23997710.75
+Neoverse-N2,portable,3,sklearn-ball_tree,4,FitPredict,26124868.4375
+Neoverse-N2,portable,3,sklearn-kd_tree,4,Fit,2141273.8125
+Neoverse-N2,portable,3,sklearn-kd_tree,4,Predict,24064759.3125
+Neoverse-N2,portable,3,sklearn-kd_tree,4,FitPredict,26388761.9375
+Neoverse-N2,portable,3,scipy-ckdtree,4,Fit,1028652.9375
+Neoverse-N2,portable,3,scipy-ckdtree,4,Predict,4916089.125
+Neoverse-N2,portable,3,scipy-ckdtree,4,FitPredict,6384732.4375
+Neoverse-N2,portable,3,goai,4,Fit,465607.0
+Neoverse-N2,portable,3,goai,4,Predict,1515928.0
+Neoverse-N2,portable,3,goai,4,FitPredict,1850954.0
+Neoverse-N2,portable,3,baseline,4,Fit,1326818.0
+Neoverse-N2,portable,3,baseline,4,Predict,4746535.0
+Neoverse-N2,portable,3,baseline,4,FitPredict,5983976.0
+Neoverse-N2,portable,4,sklearn-ball_tree,4,Fit,2228797.0
+Neoverse-N2,portable,4,sklearn-ball_tree,4,Predict,24188923.125
+Neoverse-N2,portable,4,sklearn-ball_tree,4,FitPredict,26430173.75
+Neoverse-N2,portable,4,sklearn-kd_tree,4,Fit,2090243.125
+Neoverse-N2,portable,4,sklearn-kd_tree,4,Predict,23930393.6875
+Neoverse-N2,portable,4,sklearn-kd_tree,4,FitPredict,26263284.3125
+Neoverse-N2,portable,4,scipy-ckdtree,4,Fit,1051733.4375
+Neoverse-N2,portable,4,scipy-ckdtree,4,Predict,5321507.8125
+Neoverse-N2,portable,4,scipy-ckdtree,4,FitPredict,6445441.875
+Neoverse-N2,portable,4,goai,4,Fit,471739.0
+Neoverse-N2,portable,4,goai,4,Predict,1431011.0
+Neoverse-N2,portable,4,goai,4,FitPredict,1901659.0
+Neoverse-N2,portable,4,baseline,4,Fit,1340296.0
+Neoverse-N2,portable,4,baseline,4,Predict,4772956.0
+Neoverse-N2,portable,4,baseline,4,FitPredict,5817720.0
+Neoverse-N2,portable,4,sklearn-auto,4,Fit,637696.3125
+Neoverse-N2,portable,4,sklearn-auto,4,Predict,3340739.375
+Neoverse-N2,portable,4,sklearn-auto,4,FitPredict,3928985.0
+Neoverse-N2,portable,5,sklearn-kd_tree,4,Fit,2071857.875
+Neoverse-N2,portable,5,sklearn-kd_tree,4,Predict,24002871.9375
+Neoverse-N2,portable,5,sklearn-kd_tree,4,FitPredict,26061345.1875
+Neoverse-N2,portable,5,scipy-ckdtree,4,Fit,1041601.5625
+Neoverse-N2,portable,5,scipy-ckdtree,4,Predict,5057527.3125
+Neoverse-N2,portable,5,scipy-ckdtree,4,FitPredict,6427778.125
+Neoverse-N2,portable,5,goai,4,Fit,462487.0
+Neoverse-N2,portable,5,goai,4,Predict,1387973.0
+Neoverse-N2,portable,5,goai,4,FitPredict,1987962.0
+Neoverse-N2,portable,5,baseline,4,Fit,1286569.0
+Neoverse-N2,portable,5,baseline,4,Predict,4325835.0
+Neoverse-N2,portable,5,baseline,4,FitPredict,6227946.0
+Neoverse-N2,portable,5,sklearn-auto,4,Fit,666863.875
+Neoverse-N2,portable,5,sklearn-auto,4,Predict,3285485.0
+Neoverse-N2,portable,5,sklearn-auto,4,FitPredict,4002089.625
+Neoverse-N2,portable,5,sklearn-ball_tree,4,Fit,2342524.9375
+Neoverse-N2,portable,5,sklearn-ball_tree,4,Predict,24097732.6875
+Neoverse-N2,portable,5,sklearn-ball_tree,4,FitPredict,26873440.9375
+Neoverse-N2,portable,6,scipy-ckdtree,4,Fit,1041776.0625
+Neoverse-N2,portable,6,scipy-ckdtree,4,Predict,5124624.3125
+Neoverse-N2,portable,6,scipy-ckdtree,4,FitPredict,6407534.4375
+Neoverse-N2,portable,6,goai,4,Fit,466827.0
+Neoverse-N2,portable,6,goai,4,Predict,1367909.0
+Neoverse-N2,portable,6,goai,4,FitPredict,1954636.0
+Neoverse-N2,portable,6,baseline,4,Fit,1365254.0
+Neoverse-N2,portable,6,baseline,4,Predict,4924639.0
+Neoverse-N2,portable,6,baseline,4,FitPredict,6204696.0
+Neoverse-N2,portable,6,sklearn-auto,4,Fit,674791.3125
+Neoverse-N2,portable,6,sklearn-auto,4,Predict,3319904.75
+Neoverse-N2,portable,6,sklearn-auto,4,FitPredict,4074111.875
+Neoverse-N2,portable,6,sklearn-ball_tree,4,Fit,2342422.4375
+Neoverse-N2,portable,6,sklearn-ball_tree,4,Predict,24059596.625
+Neoverse-N2,portable,6,sklearn-ball_tree,4,FitPredict,26563473.4375
+Neoverse-N2,portable,6,sklearn-kd_tree,4,Fit,2082224.25
+Neoverse-N2,portable,6,sklearn-kd_tree,4,Predict,24245456.8125
+Neoverse-N2,portable,6,sklearn-kd_tree,4,FitPredict,26245807.5
+Neoverse-N2,simd,1,goai,1,Fit,653885.0
+Neoverse-N2,simd,1,goai,1,Predict,4565192.0
+Neoverse-N2,simd,1,goai,1,FitPredict,5249652.0
+Neoverse-N2,simd,1,baseline,1,Fit,2792016.0
+Neoverse-N2,simd,1,baseline,1,Predict,13804900.0
+Neoverse-N2,simd,1,baseline,1,FitPredict,16389622.0
+Neoverse-N2,simd,1,sklearn-auto,1,Fit,660929.3125
+Neoverse-N2,simd,1,sklearn-auto,1,Predict,7717717.5
+Neoverse-N2,simd,1,sklearn-auto,1,FitPredict,8420153.5625
+Neoverse-N2,simd,1,sklearn-ball_tree,1,Fit,2122051.625
+Neoverse-N2,simd,1,sklearn-ball_tree,1,Predict,17873672.25
+Neoverse-N2,simd,1,sklearn-ball_tree,1,FitPredict,19165453.25
+Neoverse-N2,simd,1,sklearn-kd_tree,1,Fit,1941333.5625
+Neoverse-N2,simd,1,sklearn-kd_tree,1,Predict,25990907.8125
+Neoverse-N2,simd,1,sklearn-kd_tree,1,FitPredict,28389603.6875
+Neoverse-N2,simd,1,scipy-ckdtree,1,Fit,952280.5
+Neoverse-N2,simd,1,scipy-ckdtree,1,Predict,12709359.8125
+Neoverse-N2,simd,1,scipy-ckdtree,1,FitPredict,13582408.5625
+Neoverse-N2,simd,2,baseline,1,Fit,2808271.0
+Neoverse-N2,simd,2,baseline,1,Predict,14275405.0
+Neoverse-N2,simd,2,baseline,1,FitPredict,17006812.0
+Neoverse-N2,simd,2,sklearn-auto,1,Fit,668995.75
+Neoverse-N2,simd,2,sklearn-auto,1,Predict,7730976.125
+Neoverse-N2,simd,2,sklearn-auto,1,FitPredict,8467150.375
+Neoverse-N2,simd,2,sklearn-ball_tree,1,Fit,2129461.125
+Neoverse-N2,simd,2,sklearn-ball_tree,1,Predict,17424941.375
+Neoverse-N2,simd,2,sklearn-ball_tree,1,FitPredict,19393029.25
+Neoverse-N2,simd,2,sklearn-kd_tree,1,Fit,1946796.25
+Neoverse-N2,simd,2,sklearn-kd_tree,1,Predict,25899935.3125
+Neoverse-N2,simd,2,sklearn-kd_tree,1,FitPredict,28403689.5
+Neoverse-N2,simd,2,scipy-ckdtree,1,Fit,960879.8125
+Neoverse-N2,simd,2,scipy-ckdtree,1,Predict,12062434.3125
+Neoverse-N2,simd,2,scipy-ckdtree,1,FitPredict,13439680.25
+Neoverse-N2,simd,2,goai,1,Fit,651701.0
+Neoverse-N2,simd,2,goai,1,Predict,4576207.0
+Neoverse-N2,simd,2,goai,1,FitPredict,5216550.0
+Neoverse-N2,simd,3,sklearn-auto,1,Fit,667300.625
+Neoverse-N2,simd,3,sklearn-auto,1,Predict,7737268.5
+Neoverse-N2,simd,3,sklearn-auto,1,FitPredict,8470073.8125
+Neoverse-N2,simd,3,sklearn-ball_tree,1,Fit,2153628.4375
+Neoverse-N2,simd,3,sklearn-ball_tree,1,Predict,16868012.9375
+Neoverse-N2,simd,3,sklearn-ball_tree,1,FitPredict,19813803.3125
+Neoverse-N2,simd,3,sklearn-kd_tree,1,Fit,1948672.9375
+Neoverse-N2,simd,3,sklearn-kd_tree,1,Predict,25891313.4375
+Neoverse-N2,simd,3,sklearn-kd_tree,1,FitPredict,27688584.875
+Neoverse-N2,simd,3,scipy-ckdtree,1,Fit,951981.4375
+Neoverse-N2,simd,3,scipy-ckdtree,1,Predict,12968202.25
+Neoverse-N2,simd,3,scipy-ckdtree,1,FitPredict,13544594.375
+Neoverse-N2,simd,3,goai,1,Fit,656705.0
+Neoverse-N2,simd,3,goai,1,Predict,4536150.0
+Neoverse-N2,simd,3,goai,1,FitPredict,5217357.0
+Neoverse-N2,simd,3,baseline,1,Fit,2745361.0
+Neoverse-N2,simd,3,baseline,1,Predict,13239307.0
+Neoverse-N2,simd,3,baseline,1,FitPredict,15837767.0
+Neoverse-N2,simd,4,sklearn-ball_tree,1,Fit,2149783.75
+Neoverse-N2,simd,4,sklearn-ball_tree,1,Predict,17553750.875
+Neoverse-N2,simd,4,sklearn-ball_tree,1,FitPredict,19914602.75
+Neoverse-N2,simd,4,sklearn-kd_tree,1,Fit,1938856.0625
+Neoverse-N2,simd,4,sklearn-kd_tree,1,Predict,25976523.8125
+Neoverse-N2,simd,4,sklearn-kd_tree,1,FitPredict,27817399.875
+Neoverse-N2,simd,4,scipy-ckdtree,1,Fit,965396.5625
+Neoverse-N2,simd,4,scipy-ckdtree,1,Predict,11631990.0625
+Neoverse-N2,simd,4,scipy-ckdtree,1,FitPredict,13160220.5625
+Neoverse-N2,simd,4,goai,1,Fit,670362.0
+Neoverse-N2,simd,4,goai,1,Predict,4544505.0
+Neoverse-N2,simd,4,goai,1,FitPredict,5209003.0
+Neoverse-N2,simd,4,baseline,1,Fit,2761440.0
+Neoverse-N2,simd,4,baseline,1,Predict,13356583.0
+Neoverse-N2,simd,4,baseline,1,FitPredict,16145972.0
+Neoverse-N2,simd,4,sklearn-auto,1,Fit,669058.0
+Neoverse-N2,simd,4,sklearn-auto,1,Predict,7743838.125
+Neoverse-N2,simd,4,sklearn-auto,1,FitPredict,8510410.6875
+Neoverse-N2,simd,5,sklearn-kd_tree,1,Fit,1944498.1875
+Neoverse-N2,simd,5,sklearn-kd_tree,1,Predict,26319877.25
+Neoverse-N2,simd,5,sklearn-kd_tree,1,FitPredict,27787297.0625
+Neoverse-N2,simd,5,scipy-ckdtree,1,Fit,953988.375
+Neoverse-N2,simd,5,scipy-ckdtree,1,Predict,11960802.3125
+Neoverse-N2,simd,5,scipy-ckdtree,1,FitPredict,13207504.8125
+Neoverse-N2,simd,5,goai,1,Fit,675990.0
+Neoverse-N2,simd,5,goai,1,Predict,4599137.0
+Neoverse-N2,simd,5,goai,1,FitPredict,5291100.0
+Neoverse-N2,simd,5,baseline,1,Fit,2774654.0
+Neoverse-N2,simd,5,baseline,1,Predict,13688528.0
+Neoverse-N2,simd,5,baseline,1,FitPredict,16504345.0
+Neoverse-N2,simd,5,sklearn-auto,1,Fit,655063.1875
+Neoverse-N2,simd,5,sklearn-auto,1,Predict,7728944.75
+Neoverse-N2,simd,5,sklearn-auto,1,FitPredict,8426715.0625
+Neoverse-N2,simd,5,sklearn-ball_tree,1,Fit,2142204.3125
+Neoverse-N2,simd,5,sklearn-ball_tree,1,Predict,17592774.1875
+Neoverse-N2,simd,5,sklearn-ball_tree,1,FitPredict,19234093.125
+Neoverse-N2,simd,6,scipy-ckdtree,1,Fit,973291.625
+Neoverse-N2,simd,6,scipy-ckdtree,1,Predict,11988408.4375
+Neoverse-N2,simd,6,scipy-ckdtree,1,FitPredict,13601505.75
+Neoverse-N2,simd,6,goai,1,Fit,660414.0
+Neoverse-N2,simd,6,goai,1,Predict,4566002.0
+Neoverse-N2,simd,6,goai,1,FitPredict,5247038.0
+Neoverse-N2,simd,6,baseline,1,Fit,2761648.0
+Neoverse-N2,simd,6,baseline,1,Predict,12912103.0
+Neoverse-N2,simd,6,baseline,1,FitPredict,16086572.0
+Neoverse-N2,simd,6,sklearn-auto,1,Fit,662139.1875
+Neoverse-N2,simd,6,sklearn-auto,1,Predict,7697897.75
+Neoverse-N2,simd,6,sklearn-auto,1,FitPredict,8414076.9375
+Neoverse-N2,simd,6,sklearn-ball_tree,1,Fit,2125175.875
+Neoverse-N2,simd,6,sklearn-ball_tree,1,Predict,17838815.4375
+Neoverse-N2,simd,6,sklearn-ball_tree,1,FitPredict,18762146.875
+Neoverse-N2,simd,6,sklearn-kd_tree,1,Fit,1934051.0625
+Neoverse-N2,simd,6,sklearn-kd_tree,1,Predict,25848249.125
+Neoverse-N2,simd,6,sklearn-kd_tree,1,FitPredict,28133444.9375
+Neoverse-N2,simd,1,goai,4,Fit,495522.0
+Neoverse-N2,simd,1,goai,4,Predict,1432751.0
+Neoverse-N2,simd,1,goai,4,FitPredict,1950808.0
+Neoverse-N2,simd,1,baseline,4,Fit,1334270.0
+Neoverse-N2,simd,1,baseline,4,Predict,4259258.0
+Neoverse-N2,simd,1,baseline,4,FitPredict,5664226.0
+Neoverse-N2,simd,1,sklearn-auto,4,Fit,654465.1875
+Neoverse-N2,simd,1,sklearn-auto,4,Predict,3411231.375
+Neoverse-N2,simd,1,sklearn-auto,4,FitPredict,3911189.8125
+Neoverse-N2,simd,1,sklearn-ball_tree,4,Fit,2115968.5
+Neoverse-N2,simd,1,sklearn-ball_tree,4,Predict,24064798.0625
+Neoverse-N2,simd,1,sklearn-ball_tree,4,FitPredict,26531970.875
+Neoverse-N2,simd,1,sklearn-kd_tree,4,Fit,2037603.25
+Neoverse-N2,simd,1,sklearn-kd_tree,4,Predict,24129796.6875
+Neoverse-N2,simd,1,sklearn-kd_tree,4,FitPredict,22743152.1875
+Neoverse-N2,simd,1,scipy-ckdtree,4,Fit,995743.625
+Neoverse-N2,simd,1,scipy-ckdtree,4,Predict,3648147.625
+Neoverse-N2,simd,1,scipy-ckdtree,4,FitPredict,4823231.375
+Neoverse-N2,simd,2,baseline,4,Fit,1298024.0
+Neoverse-N2,simd,2,baseline,4,Predict,3956955.0
+Neoverse-N2,simd,2,baseline,4,FitPredict,5468857.0
+Neoverse-N2,simd,2,sklearn-auto,4,Fit,674043.4375
+Neoverse-N2,simd,2,sklearn-auto,4,Predict,3277407.625
+Neoverse-N2,simd,2,sklearn-auto,4,FitPredict,3999697.875
+Neoverse-N2,simd,2,sklearn-ball_tree,4,Fit,2184126.5
+Neoverse-N2,simd,2,sklearn-ball_tree,4,Predict,24259993.8125
+Neoverse-N2,simd,2,sklearn-ball_tree,4,FitPredict,26374744.8125
+Neoverse-N2,simd,2,sklearn-kd_tree,4,Fit,1987826.5
+Neoverse-N2,simd,2,sklearn-kd_tree,4,Predict,24003961.75
+Neoverse-N2,simd,2,sklearn-kd_tree,4,FitPredict,26345826.8125
+Neoverse-N2,simd,2,scipy-ckdtree,4,Fit,995944.125
+Neoverse-N2,simd,2,scipy-ckdtree,4,Predict,3724375.0625
+Neoverse-N2,simd,2,scipy-ckdtree,4,FitPredict,4641129.4375
+Neoverse-N2,simd,2,goai,4,Fit,451716.0
+Neoverse-N2,simd,2,goai,4,Predict,1309019.0
+Neoverse-N2,simd,2,goai,4,FitPredict,1852817.0
+Neoverse-N2,simd,3,sklearn-auto,4,Fit,678453.125
+Neoverse-N2,simd,3,sklearn-auto,4,Predict,3259840.3125
+Neoverse-N2,simd,3,sklearn-auto,4,FitPredict,4092168.1875
+Neoverse-N2,simd,3,sklearn-ball_tree,4,Fit,2144056.125
+Neoverse-N2,simd,3,sklearn-ball_tree,4,Predict,24101552.3125
+Neoverse-N2,simd,3,sklearn-ball_tree,4,FitPredict,18243507.4375
+Neoverse-N2,simd,3,sklearn-kd_tree,4,Fit,2147624.9375
+Neoverse-N2,simd,3,sklearn-kd_tree,4,Predict,24209384.125
+Neoverse-N2,simd,3,sklearn-kd_tree,4,FitPredict,23379967.0625
+Neoverse-N2,simd,3,scipy-ckdtree,4,Fit,988720.5625
+Neoverse-N2,simd,3,scipy-ckdtree,4,Predict,3964572.6875
+Neoverse-N2,simd,3,scipy-ckdtree,4,FitPredict,5100644.5
+Neoverse-N2,simd,3,goai,4,Fit,478715.0
+Neoverse-N2,simd,3,goai,4,Predict,1321348.0
+Neoverse-N2,simd,3,goai,4,FitPredict,1852355.0
+Neoverse-N2,simd,3,baseline,4,Fit,1304474.0
+Neoverse-N2,simd,3,baseline,4,Predict,4633590.0
+Neoverse-N2,simd,3,baseline,4,FitPredict,5763981.0
+Neoverse-N2,simd,4,sklearn-ball_tree,4,Fit,2153719.0
+Neoverse-N2,simd,4,sklearn-ball_tree,4,Predict,24374359.25
+Neoverse-N2,simd,4,sklearn-ball_tree,4,FitPredict,23552250.1875
+Neoverse-N2,simd,4,sklearn-kd_tree,4,Fit,2018771.4375
+Neoverse-N2,simd,4,sklearn-kd_tree,4,Predict,24186054.25
+Neoverse-N2,simd,4,sklearn-kd_tree,4,FitPredict,26244690.5
+Neoverse-N2,simd,4,scipy-ckdtree,4,Fit,998465.4375
+Neoverse-N2,simd,4,scipy-ckdtree,4,Predict,3618734.5625
+Neoverse-N2,simd,4,scipy-ckdtree,4,FitPredict,4741895.75
+Neoverse-N2,simd,4,goai,4,Fit,477844.0
+Neoverse-N2,simd,4,goai,4,Predict,1313780.0
+Neoverse-N2,simd,4,goai,4,FitPredict,1915022.0
+Neoverse-N2,simd,4,baseline,4,Fit,1316711.0
+Neoverse-N2,simd,4,baseline,4,Predict,4160673.0
+Neoverse-N2,simd,4,baseline,4,FitPredict,5460394.0
+Neoverse-N2,simd,4,sklearn-auto,4,Fit,644190.875
+Neoverse-N2,simd,4,sklearn-auto,4,Predict,3525813.6875
+Neoverse-N2,simd,4,sklearn-auto,4,FitPredict,3912464.625
+Neoverse-N2,simd,5,sklearn-kd_tree,4,Fit,1905424.4375
+Neoverse-N2,simd,5,sklearn-kd_tree,4,Predict,24190703.875
+Neoverse-N2,simd,5,sklearn-kd_tree,4,FitPredict,25871568.25
+Neoverse-N2,simd,5,scipy-ckdtree,4,Fit,994100.75
+Neoverse-N2,simd,5,scipy-ckdtree,4,Predict,3863773.9375
+Neoverse-N2,simd,5,scipy-ckdtree,4,FitPredict,4858965.625
+Neoverse-N2,simd,5,goai,4,Fit,482579.0
+Neoverse-N2,simd,5,goai,4,Predict,1341490.0
+Neoverse-N2,simd,5,goai,4,FitPredict,1892466.0
+Neoverse-N2,simd,5,baseline,4,Fit,1438352.0
+Neoverse-N2,simd,5,baseline,4,Predict,4799834.0
+Neoverse-N2,simd,5,baseline,4,FitPredict,6344474.0
+Neoverse-N2,simd,5,sklearn-auto,4,Fit,671359.125
+Neoverse-N2,simd,5,sklearn-auto,4,Predict,3502595.3125
+Neoverse-N2,simd,5,sklearn-auto,4,FitPredict,4003870.6875
+Neoverse-N2,simd,5,sklearn-ball_tree,4,Fit,2165462.3125
+Neoverse-N2,simd,5,sklearn-ball_tree,4,Predict,24168380.0
+Neoverse-N2,simd,5,sklearn-ball_tree,4,FitPredict,17897772.75
+Neoverse-N2,simd,6,scipy-ckdtree,4,Fit,987991.125
+Neoverse-N2,simd,6,scipy-ckdtree,4,Predict,3792026.1875
+Neoverse-N2,simd,6,scipy-ckdtree,4,FitPredict,4919756.5625
+Neoverse-N2,simd,6,goai,4,Fit,462108.0
+Neoverse-N2,simd,6,goai,4,Predict,1303897.0
+Neoverse-N2,simd,6,goai,4,FitPredict,1907946.0
+Neoverse-N2,simd,6,baseline,4,Fit,1299613.0
+Neoverse-N2,simd,6,baseline,4,Predict,4787279.0
+Neoverse-N2,simd,6,baseline,4,FitPredict,5922425.0
+Neoverse-N2,simd,6,sklearn-auto,4,Fit,670376.1875
+Neoverse-N2,simd,6,sklearn-auto,4,Predict,3315690.6875
+Neoverse-N2,simd,6,sklearn-auto,4,FitPredict,4081466.5625
+Neoverse-N2,simd,6,sklearn-ball_tree,4,Fit,2160928.5625
+Neoverse-N2,simd,6,sklearn-ball_tree,4,Predict,23996574.375
+Neoverse-N2,simd,6,sklearn-ball_tree,4,FitPredict,26269035.5
+Neoverse-N2,simd,6,sklearn-kd_tree,4,Fit,1981806.9375
+Neoverse-N2,simd,6,sklearn-kd_tree,4,Predict,24132479.3125
+Neoverse-N2,simd,6,sklearn-kd_tree,4,FitPredict,16479916.0

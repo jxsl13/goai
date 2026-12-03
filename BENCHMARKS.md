@@ -663,6 +663,10 @@ With ARM64 SIMD enabled, a fresh fit and 512 predictions took
 scikit-learn auto took 3.854 and 2.209 ms. SciPy cKDTree with
 uniform voting took 9.545 and 2.821 ms. [Raw timing and accuracy checks](internal/benchcompare/leadership/evidence/m2-knn-dot-20261203/README.md).
 
+The portable 64-bit implementation subsequently completed fit and prediction on
+one worker in 3.648 ms on M2 Pro, 5.061 ms on Intel Xeon 6975P-C,
+and 5.194 ms on Neoverse-N2. [Matched scikit-learn and SciPy results on all three hosts](internal/benchcompare/leadership/evidence/portable-knn-20261203/README.md).
+
 Honesty note (§B103): an earlier revision claimed "beats or matches every
 method." It was measured against an **unrecorded** scikit-learn via an uncommitted
 script and does not reproduce against 1.9.0 — GoAI's own numbers reproduce
