@@ -688,3 +688,6 @@ func gemmF64BandScalar(A, B, C []float64, loRow, hiRow, k, n int) {
 		}
 	}
 }
+
+// Multi-row products keep the existing AVX FMA and scalar-tail behavior.
+const directTransposedRows, maxTransposedRows = 1, 64

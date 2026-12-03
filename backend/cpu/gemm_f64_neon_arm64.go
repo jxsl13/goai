@@ -119,3 +119,18 @@ func gemmF64FourRowTail(A, B, C []float64, i, k, n, jLo int) {
 		c0[j], c1[j], c2[j], c3[j] = v0, v1, v2, v3
 	}
 }
+
+// A batch with two four-row tiles can reuse the same packed right panel.
+const directTransposedRows, maxTransposedRows = 7, 64
+
+func gemmF64TransposedPanel(a, b, c []float64, m, k, n int) {
+	i := 0
+	if n == 8 {
+		for ; i+4 <= m; i += 4 {
+			gemmF64Tile4x8Neon(&a[i*k], &b[0], &c[i*n], k, k, n, n)
+		}
+	}
+	if i < m {
+		gemmF64BandPortable(a, b, c, i, m, k, n)
+	}
+}

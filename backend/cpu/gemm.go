@@ -2,6 +2,8 @@ package cpu
 
 import (
 	"fmt"
+	"math"
+	"slices"
 
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/tensor"
@@ -176,6 +178,15 @@ func matmulDims(in []*tensor.Tensor) (m, k, n int, err error) {
 }
 
 func matmulInto(a, b, out *tensor.Tensor, m, k, n int, reuseOutput bool) error {
+	if a.Dtype() == tensor.F64 && matmulRightTransposedF64(a, b, out, m, k, n) {
+		dst := out.Storage().F64()[:m*n]
+		if !slices.ContainsFunc(dst, math.IsNaN) {
+			return nil
+		}
+		// The operand order in a machine instruction determines which NaN
+		// payload survives. Replay the ordinary kernel for these results.
+		clear(dst)
+	}
 	ac, bc := a, b
 	if a.Dtype() == tensor.F32 {
 		ac, bc = matContiguousF32(a), matContiguousF32(b)
