@@ -1,0 +1,88 @@
+name: Benchmark TinyLlama CPU decoding
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/bench-quant-cpu-decode.yml"
+      - "testdata/quant_cpu_decode/**"
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            arch: x64
+            digest: ab5837cca2317cfb7ecb5f85b550934e7355cd9df74cdde6e106581457034dbb
+          - os: ubuntu-24.04-arm
+            arch: arm64
+            digest: 068e15b27cfaf2733855c313baad26fbce84952cbb770500e806073c41aa4214
+    env:
+      CGO_ENABLED: "1"
+      GOEXPERIMENT: simd
+      LIB_ARCH: ${{ matrix.arch }}
+      LIB_SHA: ${{ matrix.digest }}
+      MODEL_SHA: 9fecc3b3cd76bba89d504f29b616eedf7da85b96540e490ca5824d3f7d2776a0
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: current
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/checkout@v7
+        with:
+          repository: ggml-org/llama.cpp
+          ref: 171527522610996f5f0acf12334e185156ca8f44
+          path: upstream
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: current/go.mod
+          cache: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+      - name: Fetch the shared model and release CPU libraries
+        run: |
+          python -m pip install numpy==2.5.5
+          curl -fL --retry 4 --retry-all-errors \
+            https://huggingface.co/TheBloke/TinyLlama-1.1B-Chat-v1.0-GGUF/resolve/52e7645ba7c309695bec7ac98f4f005b139cf465/tinyllama-1.1b-chat-v1.0.Q4_K_M.gguf \
+            -o "$RUNNER_TEMP/model.gguf"
+          curl -fL --retry 4 --retry-all-errors \
+            "https://github.com/ggml-org/llama.cpp/releases/download/b12774/llama-b12774-bin-ubuntu-$LIB_ARCH.tar.gz" \
+            -o "$RUNNER_TEMP/llama.tar.gz"
+          printf '%s  %s\n' "$MODEL_SHA" "$RUNNER_TEMP/model.gguf" "$LIB_SHA" "$RUNNER_TEMP/llama.tar.gz" | sha256sum --check
+          mkdir -p "$RUNNER_TEMP/llama-libs"
+          tar -xzf "$RUNNER_TEMP/llama.tar.gz" -C "$RUNNER_TEMP/llama-libs"
+      - name: Compare both CPU decoders
+        run: |
+          libdir=$(dirname "$(find "$RUNNER_TEMP/llama-libs" -type f -name 'libllama.so*' -print -quit)")
+          test -f "$libdir/libllama.so"
+          export LD_LIBRARY_PATH="$libdir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          go -C current build -o "$RUNNER_TEMP/goai-worker" ./testdata/quant_cpu_decode/goai.go
+          c++ -O3 -std=c++17 -Iupstream/include -Iupstream/ggml/include \
+            current/testdata/quant_cpu_decode/llama.cpp -L"$libdir" -Wl,-rpath,"$libdir" \
+            -lllama -lggml -lggml-base -o "$RUNNER_TEMP/cpp-worker"
+          mkdir -p results
+          {
+            git -C current rev-parse HEAD
+            git -C upstream rev-parse HEAD
+            go version
+            go env -json GOARCH GOAMD64 GOARM64 GOEXPERIMENT CGO_ENABLED
+            python --version
+            uname -smr
+            lscpu
+            ldd "$RUNNER_TEMP/cpp-worker"
+          } > results/host.txt
+          python current/testdata/quant_cpu_decode/compare.py --model "$RUNNER_TEMP/model.gguf" \
+            --go "$RUNNER_TEMP/goai-worker" --cpp "$RUNNER_TEMP/cpp-worker" --libdir "$libdir" \
+            --workers 1 "$(nproc)" --rounds 4 --samples 3 --output results
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: quant-cpu-${{ matrix.os }}
+          path: results
