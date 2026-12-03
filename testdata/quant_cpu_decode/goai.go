@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync"
+	"syscall"
 	"time"
 
 	"github.com/jxsl13/goai/backend"
@@ -25,8 +27,8 @@ func check(err error) {
 }
 
 func main() {
-	if len(os.Args) != 5 {
-		fmt.Fprintln(os.Stderr, "usage: goai-worker model.gguf tokens.txt output-dir samples")
+	if len(os.Args) != 5 && len(os.Args) != 6 {
+		fmt.Fprintln(os.Stderr, "usage: goai-worker model.gguf tokens.txt output-dir samples [parallel-streams]")
 		os.Exit(2)
 	}
 	path, tokens, out := os.Args[1], os.Args[2], os.Args[3]
@@ -68,6 +70,15 @@ func main() {
 	if len(ids) != 32 {
 		panic("expected 32 tokens")
 	}
+	if len(os.Args) == 6 {
+		streams, err := strconv.Atoi(os.Args[5])
+		check(err)
+		if streams < 1 {
+			panic("parallel-streams must be positive")
+		}
+		concurrent(model, ctx, ids, out, samples, streams)
+		return
+	}
 	cache := model.NewCache()
 	step := func(pos int) *tensor.Tensor {
 		y, err := model.DecodeStep(ctx, cache, ids[pos], pos)
@@ -103,4 +114,77 @@ func main() {
 		}
 	}
 	check(f.Close())
+}
+
+// concurrent measures independent requests using the same model weights.
+// Cache construction, prefix preparation and goroutine startup precede timing.
+func concurrent(model *nlp.QuantLlama, ctx *backend.Context, ids []int, out string, samples, streams int) {
+	run := func(prefix, steps int, trace []float32) (int64, int64, int64) {
+		start := make(chan struct{})
+		var ready, done sync.WaitGroup
+		ready.Add(streams)
+		for s := range streams {
+			done.Go(func() {
+				cache := model.NewCache()
+				step := func(pos int) *tensor.Tensor {
+					y, e := model.DecodeStep(ctx, cache, ids[(pos+7*s)%len(ids)], pos)
+					check(e)
+					return y
+				}
+				for pos := range prefix {
+					step(pos)
+				}
+				ready.Done()
+				<-start
+				for j := range steps {
+					y := step(prefix + j)
+					if trace != nil {
+						first := (s*steps + j) * model.Config.Vocab
+						copy(trace[first:first+model.Config.Vocab], y.Storage().F32()[y.Offset():])
+					}
+				}
+			})
+		}
+		ready.Wait()
+		before := usage()
+		begin := time.Now()
+		close(start)
+		done.Wait()
+		ns := time.Since(begin).Nanoseconds()
+		after := usage()
+		return ns, after.Utime.Nano() - before.Utime.Nano(), after.Stime.Nano() - before.Stime.Nano()
+	}
+	trace := make([]float32, streams*len(ids)*model.Config.Vocab)
+	run(0, len(ids), trace)
+	f, err := os.Create(filepath.Join(out, "logits.f32"))
+	check(err)
+	check(binary.Write(f, binary.LittleEndian, trace))
+	check(f.Close())
+	f, err = os.Create(filepath.Join(out, "samples.csv"))
+	check(err)
+	_, err = fmt.Fprintln(f, "streams,prefix,steps,sample,ns,user_ns,sys_ns")
+	check(err)
+	for _, prefix := range []int{0, 16} {
+		for rep := -1; rep < samples; rep++ {
+			ns, user, system := run(prefix, 16, nil)
+			if rep >= 0 {
+				_, err = fmt.Fprintf(f, "%d,%d,16,%d,%d,%d,%d\n", streams, prefix, rep+1, ns, user, system)
+				check(err)
+			}
+		}
+	}
+	check(f.Close())
+	before := usage()
+	begin := time.Now()
+	time.Sleep(100 * time.Millisecond)
+	idleNS := time.Since(begin).Nanoseconds()
+	after := usage()
+	obs := fmt.Sprintf("wall_ns,user_ns,sys_ns\n%d,%d,%d\n", idleNS, after.Utime.Nano()-before.Utime.Nano(), after.Stime.Nano()-before.Stime.Nano())
+	check(os.WriteFile(filepath.Join(out, "idle.csv"), []byte(obs), 0644))
+}
+
+func usage() syscall.Rusage {
+	var u syscall.Rusage
+	check(syscall.Getrusage(syscall.RUSAGE_SELF, &u))
+	return u
 }
