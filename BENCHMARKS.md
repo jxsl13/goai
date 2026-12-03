@@ -133,10 +133,10 @@ thread. GoAI led at each setting from two through twelve.
 | CPU tokenizer encode | GPT-2 BPE 1 MB, M2 Pro | ≈28.2 MB/s (6.7M tok/s) | tiktoken Rust 18.8 | **GoAI 1.50×** (237,208-token parity) |
 | GPU matmul (Apple) | f32 1024³, M2 Pro | 1,376 GFLOP/s (Metal) | torch-mps 4,171 | 3.0× behind (MPS-kernel ceiling) |
 | Apple-GPU LLM decode | 17.7 M-param toy, M2 Pro | 236 tok/s | llama.cpp Metal 723 | ≈3.1× behind at toy size (see caveat) |
-| Apple-GPU LLM decode, f16 KV | TinyLlama-1.1B Q4_K_M, 512-token prefix, M2 Pro | 185.6 tok/s | llama.cpp b12774 179.5 tok/s | GoAI ahead in four of five latest control campaigns |
-| Apple-GPU short prefill, f16 KV | Same model and machine, 16-token prompt | 1,095.7 tok/s | llama.cpp b12774 997.9 tok/s | GoAI 1.10× in five campaigns |
-| Apple-GPU short prefill, f16 KV | Same model and machine, 32-token prompt | 1,458.5 tok/s | llama.cpp b12774 1,430.6 tok/s | GoAI 1.02× in five campaigns |
-| Apple-GPU prefill, f16 KV | Same model and machine, 1,024-token prompt | 2,208.3 tok/s | llama.cpp b12774 2,148.7 tok/s | GoAI 1.03× in five campaigns |
+| Apple-GPU LLM decode, f16 KV | TinyLlama-1.1B Q4_K_M, 64 generated tokens from an empty cache, M2 Pro | 195.9 tok/s | llama.cpp b12774 185.2 tok/s | GoAI led all eight campaigns (§2) |
+| Apple-GPU short prefill, f16 KV | Same model and machine, 16-token prompt | 1,139.8 tok/s | llama.cpp b12774 996.5 tok/s | GoAI led all eight campaigns |
+| Apple-GPU prefill, f16 KV | Same model and machine, 1,024-token prompt | 2,399.9 tok/s | llama.cpp b12774 2,148.5 tok/s | GoAI led all eight campaigns |
+| Apple-GPU cached append, f16 KV | Same model and machine, 256 tokens after a 1,536-token prefix | 1,961.6 tok/s | llama.cpp b12774 1,751.6 tok/s | GoAI led all eight campaigns with fast cached attention enabled |
 | AdamW training step | GPT dim512/6L seq256, M2 Pro | **Metal 16,485 tok/s** | torch-mps 9,889 | **GoAI 1.67×** via resident objective + optimizer state (§6) |
 | Vision fwd/train (toy) | ViT+CNN 32²/batch-8, M2 Pro | see §7 | torch-mps | 1.4–9.4× behind; ViT attention dispatch gaps closed |
 

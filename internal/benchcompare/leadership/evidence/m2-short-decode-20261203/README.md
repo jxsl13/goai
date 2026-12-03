@@ -79,9 +79,8 @@ in both cache precisions. Each shape ran at least 25 ms of warmup, then
 nine command buffers containing 32 serial dispatches apiece. Four process
 pairs alternated order. The updated path had a lower median GPU duration
 in 72 of 72 shapes. The smallest speed ratio was 2.004×
-at 32 query heads, 32 KV heads and 1 keys using
-float32 K/V (10.945 µs before
-and 5.461 µs after). [All GPU timings](operator.csv).
+at 32 query heads, 32 KV heads and one cached key using float32 K/V
+(10.945 µs before and 5.461 µs after). [All GPU timings](operator.csv).
 
 ## Reproduction
 
