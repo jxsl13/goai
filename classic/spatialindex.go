@@ -115,12 +115,8 @@ func (bt *ballTree) dist(a, b []float64) float64 {
 	}
 }
 
-// distSq is the MONOTONE ranking distance — L1 as-is, L2 WITHOUT the sqrt (Σd²). The kNN
-// search compares and heaps neighbours only by rank, so ordering by distSq is identical to
-// ordering by dist, but skips the per-leaf-point sqrt (the profile's 61% hot path). toDist
-// converts back to the real distance for the pruning bound (per node) and the final k
-// results (per query) — sqrt(Σd²) is bit-identical to dist's, so the returned neighbours and
-// distances are unchanged. For L1 both are identities.
+// distSq returns the squared Euclidean distance or the Manhattan distance.
+// These values are also used for centroid ordering and radius tests.
 func (bt *ballTree) distSq(a, b []float64) float64 {
 	if bt.metric == ballL1 {
 		var s float64
@@ -336,21 +332,18 @@ func (bt *ballTree) kNN(query []float64, k int) []neighbour {
 // array instead of growing a fresh one per query (nil -> 1 -> 2 -> 4 -> 8 as consider appends).
 // The result aliases h.items and stays valid only until the next call on the same heap.
 //
-// Ordering is by the same (distSq, idx) comparison kNN always used. It is an insertion sort
-// rather than sort.Slice because k is small and sort.Slice costs a closure and a reflect-based
-// swapper on every query — cost that scales with the number of QUERIES, not with k.
+// The final insertion sort orders the small heap by distance and point index.
 func (bt *ballTree) kNNInto(query []float64, k int, h *knnHeap) []neighbour {
 	// A NaN query gives every point an unordered distance. The heap then
 	// retains points in visitation order, which depends on the full sort.
 	if bt.sorted != nil && slices.ContainsFunc(query, math.IsNaN) {
 		bt = bt.sorted()
 	}
-	h.k, h.items = k, h.items[:0]
+	h.k, h.items, h.squaredLimit = k, h.items[:0], math.Inf(1)
 	if bt.root != nil {
 		bt.searchKNN(bt.root, query, h, bt.distSq(query, bt.root.centroid))
 	}
 	out := h.items
-	// out[].dist holds distSq (monotone in dist), so the (dist,idx) sort order is identical.
 	for i := 1; i < len(out); i++ {
 		c := out[i]
 		j := i - 1
@@ -358,9 +351,6 @@ func (bt *ballTree) kNNInto(query []float64, k int, h *knnHeap) []neighbour {
 			out[j+1] = out[j]
 		}
 		out[j+1] = c
-	}
-	for i := range out { // convert the k results back to real distances for the caller
-		out[i].dist = bt.toDist(out[i].dist)
 	}
 	return out
 }
@@ -376,31 +366,32 @@ func (bt *ballTree) searchKNN(n *ballNode, query []float64, h *knnHeap, dCent fl
 		return
 	}
 	// Prune: nearest possible point in this ball is dist(query,centroid)−radius. The
-	// heap holds distSq, so convert both sides to real distances for the radius bound.
+	// heap stores the actual metric distances used for the radius bound.
 	if h.full() {
 		minDist := bt.toDist(dCent) - n.radius
-		if minDist > bt.toDist(h.worst())*(1+pruneSlack)+pruneSlack {
+		if minDist > h.worst()*(1+pruneSlack)+pruneSlack {
 			return
 		}
 	}
-	if n.idx != nil { // leaf: score every point exactly (rank by distSq, no per-point sqrt)
+	if n.idx != nil {
 		ids := n.idx
 		if bt.metric == ballL2 {
 			for len(ids) >= 4 {
 				a, b, c, d := ids[0], ids[1], ids[2], ids[3]
 				da, db, dc, dd := squaredDistances4(query, bt.pts[a], bt.pts[b], bt.pts[c], bt.pts[d])
 				ids = ids[4:]
-				if h.full() {
-					worst := h.worst()
-					if da > worst && db > worst && dc > worst && dd > worst {
-						continue
-					}
+				if da > h.squaredLimit && db > h.squaredLimit && dc > h.squaredLimit && dd > h.squaredLimit {
+					continue
 				}
-				h.consider(neighbour{da, a})
-				h.consider(neighbour{db, b})
-				h.consider(neighbour{dc, c})
-				h.consider(neighbour{dd, d})
+				h.considerSquared(da, a)
+				h.considerSquared(db, b)
+				h.considerSquared(dc, c)
+				h.considerSquared(dd, d)
 			}
+			for _, i := range ids {
+				h.considerSquared(bt.distSq(query, bt.pts[i]), i)
+			}
+			return
 		}
 		for _, i := range ids {
 			h.consider(neighbour{dist: bt.distSq(query, bt.pts[i]), idx: i})
@@ -425,8 +416,9 @@ func (bt *ballTree) searchKNN(n *ballNode, query []float64, h *knnHeap, dCent fl
 // candidate must beat and what bounds the search. Ordering by (dist, idx)
 // reproduces the brute-force tie-break (nearest ties → lowest training index).
 type knnHeap struct {
-	k     int
-	items []neighbour
+	k            int
+	items        []neighbour
+	squaredLimit float64
 }
 
 func (h *knnHeap) full() bool     { return len(h.items) >= h.k }
@@ -441,16 +433,31 @@ func worseThan(a, b neighbour) bool {
 	return a.idx > b.idx
 }
 
-func (h *knnHeap) consider(c neighbour) {
+// Two distinct squared distances can round to the same Euclidean distance.
+// Rank candidates by their rounded roots. The square of the next larger
+// representable root lets us reject distant candidates before taking a root.
+func (h *knnHeap) considerSquared(sq float64, idx int) {
+	if sq > h.squaredLimit {
+		return
+	}
+	if h.consider(neighbour{math.Sqrt(sq), idx}) && h.full() {
+		next := math.Nextafter(h.worst(), math.Inf(1))
+		h.squaredLimit = next * next
+	}
+}
+
+func (h *knnHeap) consider(c neighbour) bool {
 	if len(h.items) < h.k {
 		h.items = append(h.items, c)
 		h.up(len(h.items) - 1)
-		return
+		return true
 	}
 	if worseThan(h.items[0], c) { // c is better than the current worst
 		h.items[0] = c
 		h.down(0)
+		return true
 	}
+	return false
 }
 
 func (h *knnHeap) up(i int) {

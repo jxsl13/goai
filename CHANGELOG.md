@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Fixed Euclidean k-NN tie breaking when two distinct squared distances have the same float64 square root. Indexed and exhaustive search now choose the same training index in this case.
+
 - Accelerated exact ball-tree construction in portable Go. With 12 workers on M2 Pro, fitting 4,000 rows and predicting 512 held-out labels took 1.948 ms, down from 4.647 ms.
 
 - Accelerated exact Euclidean nearest-neighbor prediction in portable Go. Predicting 512 held-out rows with 12 workers on M2 Pro fell from 1.921 to 1.175 ms.
