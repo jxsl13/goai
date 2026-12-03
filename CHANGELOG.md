@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Wrote rotated keys and values directly into float32 Metal caches during fused-QKV prefill. The 128-token SmolLM2 prompt improved from 14.775 to 9.237 ms on M2 Pro.
+
 - Accelerated float32 matrix products on Apple M2, including strided bands, residual accumulation and irregular dimensions. SmolLM2-135M-Instruct eight-token prefill improved from 28.59 to 5.57 ms.
 
 - Accelerated M2 short-context token generation for float32 and binary16 KV caches. Empty-context TinyLlama generation reached 195.9 tokens/s with f16 KV.
