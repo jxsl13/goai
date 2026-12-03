@@ -66,7 +66,11 @@ func TestCachedAttentionMatchesDecodeOrder(t *testing.T) {
 
 				forward := func(r *metal.Recorder, input *metal.DeviceBuffer, offset int) []float32 {
 					t.Helper()
-					host := make([]float32, sq*dm)
+					const guard = -1234567
+					host := make([]float32, (sq+1)*dm)
+					for i := sq * dm; i < len(host); i++ {
+						host[i] = guard
+					}
 					o := profileBuffer(t, host)
 					var err error
 					if half {
@@ -83,7 +87,12 @@ func TestCachedAttentionMatchesDecodeOrder(t *testing.T) {
 					if err := o.DownloadF32(host); err != nil {
 						t.Fatal(err)
 					}
-					return host
+					for j, v := range host[sq*dm:] {
+						if v != guard {
+							t.Fatalf("wrote past the last query at feature %d", j)
+						}
+					}
+					return host[:sq*dm]
 				}
 				control, err := metal.NewRecorder()
 				if err != nil {

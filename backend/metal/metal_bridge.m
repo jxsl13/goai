@@ -7990,7 +7990,7 @@ static BOOL encode_cached_attention(void *rec, id<MTLBuffer> q, id<MTLBuffer> k,
         [enc setBuffer:v offset:0 atIndex:1];
         [enc setBuffer:out offset:0 atIndex:2];
         [enc setBytes:&shape length:sizeof(shape) atIndex:3];
-        [enc dispatchThreadgroups:MTLSizeMake(heads, shape.tileRows, 1)
+        [enc dispatchThreadgroups:MTLSizeMake(heads, (shape.tileRows + 1) / 2, 1)
             threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
         recorder_end_compute_encoder(rec, enc);
     }

@@ -323,10 +323,10 @@ llama.cpp had the higher median at 64 and 128. The earlier results below
 retain their original builds and configurations.
 [Latest empty-context prefill measurements](internal/benchcompare/leadership/evidence/m2-mixed-prefill-20261203/README.md)
 
-For multi-token appends to a populated cache, M2 attention improved by
-1.13–2.67× end to end. With 512 cached tokens and 32 appended, GoAI reached
-1,206.3 tokens/s against 1,341.7 for llama.cpp. llama.cpp led all six shapes.
-[Cached-prompt results and controls](internal/benchcompare/leadership/evidence/m2-cached-attention-20261203/README.md)
+For multi-token appends to a populated cache, grouping two query rows raised
+GoAI throughput from 1,298.1 to 1,584.4 tokens/s for 256 tokens after a
+1,536-token prefix. llama.cpp reached 1,753.3 and led all six append shapes.
+[Cached-prompt results and controls](internal/benchcompare/leadership/evidence/m2-cached-values-20261203/README.md)
 
 
 *M2 Pro. Identical 17.7 M-parameter F32 GGUF exported by
