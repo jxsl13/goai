@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Reduced multi-worker CPUQ8K projection overhead. With four M2 Pro workers, TinyLlama decode from an empty cache improved from 70.85 to 139.59 tokens/s. llama.cpp reached 95.27 on the same weights and tokens.
+
 - Vectorized Q8_K activation quantization with NEON and AVX2. M2 Pro eight-worker TinyLlama decode improved from 76.44 to 86.25 tokens/s with bit-identical model logits.
 
 - Added opt-in Q8_K activations with packed Q4_K and Q6_K CPU weights on amd64 and arm64. On M2 Pro, single-worker TinyLlama decode improved from 8.39 to 52.71 tokens/s, compared with llama.cpp at 50.48. The new precision mode can change token choices.
