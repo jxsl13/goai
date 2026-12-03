@@ -588,3 +588,164 @@ kernel void short_decode(device const float *q [[buffer(0)]], device const uchar
         for (ushort d = 0; d < features; d++) out[head * 64 + group * features + d] = acc[d] / total;
     }
 }
+
+// One SIMD group handles a rectangular array of 8x8 result fragments.
+// Short output dimensions leave few independent tiles. SIMD groups within a threadgroup can
+// split the inner dimension and sum their partials in threadgroup memory.
+constant ushort denseTile [[function_constant(6)]];
+// Layout 0 has arbitrary strides and tails. Layouts 1 and 2 can load
+// aligned pairs, with 2 covering complete tiles. Layout 3 has padded
+// inputs and writes only the logical output rectangle.
+constant ushort denseLayout [[function_constant(7)]];
+constant bool denseAdd [[function_constant(8)]];
+constant ushort denseParts [[function_constant(9)]];
+
+struct DenseShape {
+    uint m, k, n, bStride;
+};
+
+template<ushort Rows, ushort Cols, bool TailK>
+inline void dense_inner(device const float *a, device const float *b, constant DenseShape &s,
+                        uint row, uint col, ushort2 xy, uint j,
+                        thread simdgroup_float8x8 (&sums)[Rows][Cols]) {
+    simdgroup_float8x8 left[Rows], right[Cols];
+    #pragma clang loop unroll(full)
+    for (ushort r = 0; r < Rows; r++) {
+        // Extra rows in the last tile can read any live row. Their
+        // results are discarded at the store.
+        uint y = row + 8 * r + xy.x;
+        uint base = (denseLayout >= 2 ? y : min(y, s.m - 1)) * s.k;
+        uint inner = j + xy.y;
+        float2 v;
+        if (denseLayout != 0) v = *(device const float2 *)(a + base + inner);
+        else if (!TailK) v = float2(*(device const packed_float2 *)(a + base + inner));
+        else v = float2(inner < s.k ? a[base + inner] : 0.f,
+                        inner + 1 < s.k ? a[base + inner + 1] : 0.f);
+        left[r].thread_elements()[0] = v.x;
+        left[r].thread_elements()[1] = v.y;
+    }
+    #pragma clang loop unroll(full)
+    for (ushort c = 0; c < Cols; c++) {
+        uint base = (j + xy.x) * s.bStride;
+        uint x = col + 8 * c;
+        float2 v = 0;
+        if (denseLayout != 0) v = *(device const float2 *)(b + base + (denseLayout >= 2 ? x : min(x, s.n - 8)) + xy.y);
+        else if (!TailK || j + xy.x < s.k) {
+            x += xy.y;
+            if (col + 8 * (c + 1) <= s.n) v = float2(*(device const packed_float2 *)(b + base + x));
+            else v = float2(x < s.n ? b[base + x] : 0.f, x + 1 < s.n ? b[base + x + 1] : 0.f);
+        }
+        right[c].thread_elements()[0] = v.x;
+        right[c].thread_elements()[1] = v.y;
+    }
+    #pragma clang loop unroll(full)
+    for (ushort r = 0; r < Rows; r++) {
+        #pragma clang loop unroll(full)
+        for (ushort c = 0; c < Cols; c++)
+            simdgroup_multiply_accumulate(sums[r][c], left[r], right[c], sums[r][c]);
+    }
+}
+
+template<ushort Rows, ushort Cols>
+inline void dense_tile(device const float *a, device const float *b, device float *out,
+                       constant DenseShape &s, threadgroup float2 *partials,
+                       uint3 group, ushort simd, ushort lane) {
+    uint row = group.y * (8 * Rows);
+    uint col = (denseParts > 1 ? group.x : group.x * 2 + simd) * (8 * Cols);
+    uint part = denseParts > 1 ? simd : 0;
+    if (col >= s.n) return;
+    ushort2 xy = fragment_position(lane);
+    simdgroup_float8x8 sums[Rows][Cols];
+    #pragma clang loop unroll(full)
+    for (ushort r = 0; r < Rows; r++) {
+        #pragma clang loop unroll(full)
+        for (ushort c = 0; c < Cols; c++) sums[r][c] = make_filled_simdgroup_matrix<float, 8, 8>(0.f);
+    }
+
+    uint tiles = (s.k + 7) / 8;
+    uint begin = (tiles * part / denseParts) * 8;
+    uint end = (tiles * (part + 1) / denseParts) * 8;
+    uint fullEnd = denseLayout != 0 ? end : min(end, s.k & ~7u);
+    #pragma clang loop unroll_count(2)
+    for (uint j = begin; j < fullEnd; j += 8)
+        dense_inner<Rows, Cols, false>(a, b, s, row, col, xy, j, sums);
+    if (denseLayout == 0 && fullEnd < end)
+        dense_inner<Rows, Cols, true>(a, b, s, row, col, xy, fullEnd, sums);
+
+    if (denseParts > 1) {
+        #pragma clang loop unroll(full)
+        for (ushort r = 0; r < Rows; r++) {
+            #pragma clang loop unroll(full)
+            for (ushort c = 0; c < Cols; c++) {
+                uint index = ((part * Rows + r) * Cols + c) * 32 + lane;
+                partials[index] = float2(sums[r][c].thread_elements()[0], sums[r][c].thread_elements()[1]);
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (simd != 0) return;
+    }
+    #pragma clang loop unroll(full)
+    for (ushort r = 0; r < Rows; r++) {
+        uint y = row + 8 * r + xy.x;
+        if (denseLayout != 2 && y >= s.m) continue;
+        #pragma clang loop unroll(full)
+        for (ushort c = 0; c < Cols; c++) {
+            uint x = col + 8 * c + xy.y;
+            if (denseLayout != 2 && x >= s.n) continue;
+            device float *dst = out + y * s.n + x;
+            float2 v(sums[r][c].thread_elements()[0], sums[r][c].thread_elements()[1]);
+            if (denseParts > 1) {
+                v = 0;
+                #pragma clang loop unroll(full)
+                for (ushort i = 0; i < denseParts; i++) v += partials[((i * Rows + r) * Cols + c) * 32 + lane];
+            }
+            if (denseLayout == 1 || denseLayout == 2) {
+                if (denseAdd) v += *(device const float2 *)dst;
+                *(device float2 *)dst = v;
+            } else {
+                dst[0] = denseAdd ? dst[0] + v.x : v.x;
+                if (x + 1 < s.n) dst[1] = denseAdd ? dst[1] + v.y : v.y;
+            }
+        }
+    }
+}
+
+kernel void dense_matmul(device const float *a [[buffer(0)]], device const float *b [[buffer(1)]],
+                         device float *out [[buffer(2)]], constant DenseShape &s [[buffer(3)]],
+                         threadgroup float2 *partials [[threadgroup(0)]],
+                         uint3 group [[threadgroup_position_in_grid]], ushort simd [[simdgroup_index_in_threadgroup]],
+                         ushort lane [[thread_index_in_simdgroup]]) {
+    if (denseTile == 0) dense_tile<1,1>(a, b, out, s, partials, group, simd, lane);
+    else if (denseTile == 1) dense_tile<1,2>(a, b, out, s, partials, group, simd, lane);
+    else if (denseTile == 2) dense_tile<2,2>(a, b, out, s, partials, group, simd, lane);
+    else if (denseTile == 3) dense_tile<4,4>(a, b, out, s, partials, group, simd, lane);
+    else dense_tile<4,8>(a, b, out, s, partials, group, simd, lane);
+}
+
+struct DensePackShape {
+    uint m, k, n, bStride, paddedRows, paddedInner, paddedCols;
+};
+
+// A single dispatch packs both operands. Every thread writes one aligned
+// float4, including zeros for the extra inner elements and output lanes.
+kernel void dense_pack(device const float *a [[buffer(0)]], device const float *b [[buffer(1)]],
+                       device float4 *packedA [[buffer(2)]], device float4 *packedB [[buffer(3)]],
+                       constant DensePackShape &s [[buffer(4)]], uint id [[thread_position_in_grid]]) {
+    uint aVectors = s.paddedRows * s.paddedInner / 4;
+    bool right = id >= aVectors;
+    uint offset = 4 * (right ? id - aVectors : id);
+    uint pitch = right ? s.paddedCols : s.paddedInner;
+    uint row = offset / pitch, col = offset % pitch;
+    uint height = right ? s.k : s.m, width = right ? s.n : s.k;
+    device const float *source = right ? b : a;
+    float4 value = 0;
+    if (row < height) {
+        uint base = row * (right ? s.bStride : s.k) + col;
+        if (col + 3 < width) value = float4(*(device const packed_float4 *)(source + base));
+        else {
+            for (ushort i = 0; i < 4; i++) if (col + i < width) value[i] = source[base + i];
+        }
+    }
+    if (right) packedB[id - aVectors] = value;
+    else packedA[id] = value;
+}
