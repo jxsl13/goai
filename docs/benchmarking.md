@@ -51,6 +51,14 @@ go test ./backend/ref -bench .   # a single package
 Inputs come from `internal/bench` with explicit seeds, so numbers are
 reproducible across runs and machines.
 
+## Matched GoAI, llama.cpp, PyTorch and MLX dense inference, 2026-12-03
+
+The official llama.cpp F32 converter and GoAI agreed on all 134,515,008
+SmolLM2 parameters. GoAI had the lowest median for all ten measured
+workloads on M2 Pro. The C++ worker exercised both automatic and disabled
+Flash Attention with float32 KV through the public llama.cpp API.
+[Eight campaigns, close results and logit differences](../internal/benchcompare/leadership/evidence/m2-smollm2-f32-incumbents-20261203/README.md).
+
 ## Direct float32 cache writes on Metal, 2026-12-03
 
 SmolLM2-135M-Instruct prefill at 128 tokens fell from 14.775 to
