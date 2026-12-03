@@ -193,7 +193,7 @@ further-reading pointers (papers, surveys, textbooks) for going deeper.
 
 ### Native CPU matrix multiplication
 
-Build with `CGO_ENABLED=1` and `-tags blas` to enable float32 and float64 matrix products through Apple Accelerate on macOS or OpenBLAS on Linux. On Linux, install the OpenBLAS development package and make its `openblas.pc` available to `pkg-config`. Importing the root GoAI package registers the provider. Select it for a context with:
+Build with `CGO_ENABLED=1` and `-tags blas` to enable float32 and float64 matrix products through Apple Accelerate on macOS or OpenBLAS on Linux. On Linux, install the OpenBLAS development package and make its `openblas.pc` available to `pkg-config`. Importing the root GoAI package registers the provider. Select it when constructing a context.
 
 ```go
 b, ok := backend.Get(backend.BLAS)
@@ -203,7 +203,7 @@ if !ok {
 ctx := backend.NewContext().WithBackend(b)
 ```
 
-This context uses native BLAS for matrix multiplication and the CPU fallback for other operators. Applications can also select BLAS for an individual operator with `WithOpBackend(backend.OpMatMul, backend.BLAS)`. The vendor library controls accumulation order and native threads. Set `OPENBLAS_NUM_THREADS` on Linux or `VECLIB_MAXIMUM_THREADS` on macOS before starting the process when you need a thread limit.
+This context uses native BLAS for matrix multiplication and the CPU fallback for other operators. Applications can also select BLAS for an individual operator with `WithOpBackend(backend.OpMatMul, backend.BLAS)`. The vendor library controls accumulation order. Set `OPENBLAS_NUM_THREADS` on Linux or `VECLIB_MAXIMUM_THREADS` on macOS before starting the process when you need a native thread limit. On M2 Pro, large transposed products with up to four input rows can split the output columns across Go workers. The number of simultaneous BLAS calls also observes `GOMAXPROCS` and the configured Accelerate limit.
 
 ## Build & verify
 

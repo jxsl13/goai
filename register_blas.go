@@ -1,4 +1,4 @@
-//go:build blas
+//go:build blas && cgo && (darwin || linux)
 
 package goai
 

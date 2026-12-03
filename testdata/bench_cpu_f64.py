@@ -95,8 +95,15 @@ def compare(args):
         env[key] = str(args.workers)
     env["GOAI_CPU_F64_SHAPES"] = str(shapes)
     go = {name: str(Path(binary).resolve()) for name, binary in (s.split("=", 1) for s in args.go)}
-    if args.blas:
-        go["blas"] = str(args.blas.resolve())
+    native = {}
+    for spec in args.blas:
+        name, sep, path = spec.partition("=")
+        if not sep:
+            name, path = "blas", spec
+        if name in go or name in native or name in ("numpy", "pytorch"):
+            raise ValueError(f"duplicate engine name {name}")
+        native[name] = str(Path(path).resolve())
+    go.update(native)
     arms = [*go, "numpy", "pytorch"]
     expected = {}
     with tempfile.TemporaryDirectory() as td, args.output.open("w", newline="") as dest:
@@ -115,7 +122,7 @@ def compare(args):
                     cmd = [sys.executable, __file__, "--worker", arm, "--dtype", args.dtype, "--workers", str(args.workers), "--shapes", str(shapes), "--output", str(path)]
                 subprocess.run(cmd, check=True, env={**env, "GOAI_CPU_F64_CSV": str(path),
                                                    "GOAI_CPU_MATMUL_DTYPE": args.dtype,
-                                                   "GOAI_CPU_MATMUL_BACKEND": "blas" if arm == "blas" else "cpu"})
+                                                   "GOAI_CPU_MATMUL_BACKEND": "blas" if arm in native else "cpu"})
                 with path.open() as f:
                     observations = list(csv.DictReader(f))
                 if len(observations) != 5 * len(cases):
@@ -131,7 +138,8 @@ def compare(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--go", action="append", default=[], metavar="ENGINE=BINARY")
-    parser.add_argument("--blas", type=Path, help="Go test binary compiled with -tags blas and cgo")
+    parser.add_argument("--blas", action="append", default=[], metavar="[ENGINE=]BINARY",
+                        help="Go test binary compiled with -tags blas and cgo")
     parser.add_argument("--dtype", choices=["f32", "f64"], default="f64")
     parser.add_argument("--workers", type=int, required=True)
     parser.add_argument("--rounds", type=int, default=6)

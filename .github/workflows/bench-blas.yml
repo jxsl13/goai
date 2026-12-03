@@ -12,6 +12,21 @@ permissions:
   contents: read
 
 jobs:
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Verify the Accelerate backend and tagged registration
+        env:
+          CGO_ENABLED: "1"
+        run: |
+          go test -tags blas -race -count=1 . ./backend/blas
+          GOEXPERIMENT=simd go test -tags blas -cpu=1,4 -count=1 ./backend/blas
+
   compare:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
@@ -58,11 +73,13 @@ jobs:
             python -m pip freeze
           } > results/host.txt
           go test -tags blas -c -o "$RUNNER_TEMP/compare.test" ./backend/cpu
+          cp testdata/cpu_f64_matmul_shapes.csv "$RUNNER_TEMP/shapes.csv"
+          tail -n +2 testdata/cpu_blas_boundary_shapes.csv >> "$RUNNER_TEMP/shapes.csv"
           for dtype in f64 f32; do
             for workers in $(printf '%s\n' 1 "$(nproc)" | sort -un); do
               python testdata/bench_cpu_f64.py --go "cpu-simd=$RUNNER_TEMP/compare.test" \
                 --blas "$RUNNER_TEMP/compare.test" --workers "$workers" --dtype "$dtype" \
-                --rounds 8 --output "results/$dtype-$workers.csv"
+                --shapes "$RUNNER_TEMP/shapes.csv" --rounds 8 --output "results/$dtype-$workers.csv"
             done
           done
       - uses: actions/upload-artifact@v7
