@@ -1,27 +1,20 @@
 //go:build q8k && cgo && (darwin || linux)
 
-#include "kernels.h"
-#include <immintrin.h>
+#include "x86_helpers.h"
 #include <stddef.h>
 #include <string.h>
 
+static int use_vnni;
+int q8k_compact_weights(void) { return use_vnni; }
 int q8k_available(void) {
   __builtin_cpu_init();
+#ifndef Q8K_TEST_AVX2_ONLY
+  use_vnni = __builtin_cpu_supports("avx512vnni") &&
+             __builtin_cpu_supports("avx512vl") &&
+             __builtin_cpu_supports("avx512bw");
+#endif
   return __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma") &&
          __builtin_cpu_supports("f16c");
-}
-
-Q8K_TARGET static inline __m128 half_scales(const uint16_t *p) {
-  return _mm_cvtph_ps(_mm_loadl_epi64((const __m128i *)p));
-}
-Q8K_TARGET static inline __m128i load_four(const void *p) {
-  int32_t value;
-  memcpy(&value, p, sizeof(value));
-  return _mm_cvtsi32_si128(value);
-}
-
-Q8K_TARGET static inline __m128i repeat_four(const int8_t *p) {
-  return _mm_broadcastd_epi32(load_four(p));
 }
 
 // Each lane sums four products. The largest possible adjacent sum is below
@@ -52,12 +45,13 @@ Q8K_TARGET static inline __m128 dot_q4_tile(const q8k_activation *x,
     sum = _mm_add_epi32(sum, _mm_mullo_epi32(high, _mm_cvtepu8_epi32(load_four(
                                                        w->scale[2 * h + 1]))));
     offset = _mm_add_epi32(
-        offset, _mm_mullo_epi32(_mm_set1_epi32(x->sums[2 * h]),
-                                _mm_cvtepu8_epi32(load_four(w->min[2 * h]))));
+        offset, _mm_mullo_epi32(
+                    _mm_set1_epi32(x->sums[2 * h]),
+                    _mm_cvtepu8_epi32(load_four(w->minimum.groups[2 * h]))));
     offset = _mm_add_epi32(
-        offset,
-        _mm_mullo_epi32(_mm_set1_epi32(x->sums[2 * h + 1]),
-                        _mm_cvtepu8_epi32(load_four(w->min[2 * h + 1]))));
+        offset, _mm_mullo_epi32(_mm_set1_epi32(x->sums[2 * h + 1]),
+                                _mm_cvtepu8_epi32(
+                                    load_four(w->minimum.groups[2 * h + 1]))));
   }
   __m128 scaled = _mm_mul_ps(half_scales(w->d), _mm_cvtepi32_ps(sum));
   return _mm_mul_ps(
@@ -66,7 +60,7 @@ Q8K_TARGET static inline __m128 dot_q4_tile(const q8k_activation *x,
 }
 
 Q8K_TARGET static inline __m128 dot_q6_tile(const q8k_activation *x,
-                                            const q6_tile *w) {
+                                            const q6_wide_tile *w) {
   __m128i sum = _mm_setzero_si128();
   for (int h = 0; h < 16; ++h) {
     __m128i dot = _mm_setzero_si128();
@@ -84,13 +78,20 @@ Q8K_TARGET static inline __m128 dot_q6_tile(const q8k_activation *x,
                     _mm_cvtepi32_ps(sum));
 }
 
+void q8k_matvec_vnni(int q6, const uint8_t *w, const q8k_activation *x,
+                     float *out, int tiles, int blocks);
 Q8K_TARGET void q8k_matvec(int q6, const uint8_t *weights,
                            const q8k_activation *x, float *dst, int tiles,
                            int blocks) {
+  if (use_vnni) {
+    q8k_matvec_vnni(q6, weights, x, dst, tiles, blocks);
+    return;
+  }
   for (int i = 0; i < tiles; ++i) {
     __m128 sum = _mm_setzero_ps();
     if (q6) {
-      const q6_tile *w = (const q6_tile *)weights + (size_t)i * blocks;
+      const q6_wide_tile *w =
+          (const q6_wide_tile *)weights + (size_t)i * blocks;
       for (int j = 0; j < blocks; ++j)
         sum = _mm_add_ps(sum, dot_q6_tile(x + j, w + j));
     } else {

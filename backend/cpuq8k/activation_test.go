@@ -5,7 +5,9 @@ package cpuq8k
 import (
 	"math"
 	"math/rand/v2"
+	"os"
 	"slices"
+	"strconv"
 	"testing"
 
 	"github.com/jxsl13/goai/backend"
@@ -74,6 +76,13 @@ func TestWeightSnapshot(t *testing.T) {
 		}
 		clear(source)
 		w := handle.(*weight)
+		if tc.qt == gguf.Q6_K {
+			bytes := w.tileBytes / (cols / 256)
+			t.Logf("prepared Q6_K tile uses %d bytes", bytes)
+			if expected := os.Getenv("GOAI_TEST_Q6_TILE_BYTES"); expected != "" && strconv.Itoa(bytes) != expected {
+				t.Fatalf("Q6_K tile uses %d bytes, want %s", bytes, expected)
+			}
+		}
 		if _, err := w.QMatMul(tensor.New(tensor.F32, tensor.Shape{0, cols})); err != nil {
 			t.Fatal(err)
 		}

@@ -101,6 +101,16 @@ jobs:
           libdir=$(dirname "$(find "$RUNNER_TEMP/llama-libs" -type f -name 'libllama.so*' -print -quit)")
           test -f "$libdir/libllama.so"
           export LD_LIBRARY_PATH="$libdir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          expected_tile=840
+          if [ "$LIB_ARCH" = x64 ]; then
+            flags=$(LC_ALL=C lscpu)
+            for feature in avx512_vnni avx512vl avx512bw; do
+              grep -qw "$feature" <<< "$flags" || expected_tile=1096
+            done
+            GOAI_TEST_Q6_TILE_BYTES=1096 CGO_CFLAGS="-O2 -g -DQ8K_TEST_AVX2_ONLY" \
+              go -C current test -tags q8k -cpu="1,$(nproc)" -count=1 ./backend/cpuq8k
+          fi
+          GOAI_TEST_Q6_TILE_BYTES="$expected_tile" go -C current test -tags q8k -run TestWeightSnapshot -v -count=1 ./backend/cpuq8k
           go -C current test -tags q8k -cpu="1,$(nproc)" -count=1 ./backend/cpuq8k
           go -C current test -tags q8k -race -count=1 ./backend/cpuq8k
           go -C current build -tags q8k -o "$RUNNER_TEMP/goai-worker" ./testdata/quant_cpu_decode/goai.go

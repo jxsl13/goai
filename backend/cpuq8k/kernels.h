@@ -17,14 +17,32 @@ typedef struct {
 // Each vector holds four weight bytes from each output row.
 typedef struct {
   uint16_t d[4], dm[4];
-  uint8_t scale[8][4], min[8][4];
+  uint8_t scale[8][4];
+  union {
+    int8_t dot[2][4][4];  // four subgroup minima for each output lane
+    uint8_t groups[8][4]; // AVX2 fallback, grouped with the scales
+  } minimum;
   uint8_t q[4][8][16];
 } q4_tile;
+// Each subgroup contains four logical vectors of sixteen signed six-bit
+// weights. Three vectors occupy the high six bits of these bytes. The
+// fourth is distributed across their low two bits.
+typedef struct {
+  uint8_t q[16][3][16];
+  int8_t scale[16][4];
+  uint16_t d[4];
+} q6_tile;
 typedef struct {
   uint16_t d[4];
   int8_t scale[16][4];
   int8_t q[16][4][16];
-} q6_tile;
+} q6_wide_tile;
+#if defined(__x86_64__)
+int q8k_compact_weights(void);
+#else
+static inline int q8k_compact_weights(void) { return 1; }
+#endif
+
 // Use GGML's first signed peak when both signs reach the same magnitude.
 // A zero multiplier denotes an all-zero block.
 static inline int q8k_multiplier(const float *x, float low, float high,

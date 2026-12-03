@@ -1,7 +1,9 @@
 // Package cpuq8k supplies an opt-in CPU backend for single-row Q4_K and Q6_K
 // projections with block-quantized activations. On supported CPUs it packs
 // groups of four output rows and uses NEON or AVX2 to quantize activations
-// and evaluate integer dot products. Each 256-value activation block uses the signed-peak
+// and evaluate integer dot products. Supported x86 CPUs additionally use
+// AVX-512 VNNI/VL dot products. The NEON and VNNI layouts retain six-bit
+// weights in six bits across four output rows. Each 256-value activation block uses the signed-peak
 // Q8_K scale and ties-to-even rounding. The private representation stores the
 // sums needed by Q4_K for each group of 32.
 // Quantized layers acquire each packed weight through backend.ResidentWeight.
