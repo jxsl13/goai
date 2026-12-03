@@ -9,6 +9,7 @@
 
 // Copies the embedded MSL source for lazy compilation on supported devices.
 void mtl_set_short_prefill_source(const char *source, size_t length);
+int mtl_can_reduce_prefill_rows(int rows, int tile, int k, int n, int qt);
 
 // mtl_available returns 1 if a Metal device with MPS support exists.
 int mtl_available(void);

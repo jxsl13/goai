@@ -86,6 +86,16 @@ GOMAXPROCS=1 .venv/bin/python testdata/bench_svc_fit.py /tmp/classic.test --base
 Omit `--baseline` for a two-way comparison. Use `GOEXPERIMENT=` for the
 portable build and `GOMAXPROCS=12` for the parallel run.
 
+## Final-layer last-token prefill on M2 Pro, 2026-12-03
+
+On TinyLlama-1.1B Q4_K_M, retaining one eight-row projection tile after the
+last block's attention reduced 1,024-token prefill from 480.321 to 463.536 ms
+on M2 Pro. Five live comparisons with llama.cpp b12774 and f16 KV put GoAI
+ahead at 16, 256, 512, 1,024 and 2,048 tokens. llama.cpp had the higher
+median at 32, 64 and 128 tokens. Both builds produced identical prompt and
+following decode logits in 150 cases.
+[Measurements, parity digests and reproduction](../internal/benchcompare/leadership/evidence/m2-final-layer-20261203/README.md)
+
 ## Short TinyLlama Metal prefill on M2 Pro, 2026-12-03
 
 GoAI projects directly from Q4_K and Q6_K weights for eligible M2 prompts of

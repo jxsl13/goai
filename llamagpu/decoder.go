@@ -3654,8 +3654,8 @@ func (d *Decoder) StepNInto(tokens []int, pos int, out []float32) error {
 }
 
 // StepNLast is StepN but projects and downloads ONLY the final prompt row's logits (the LM head runs
-// over 1 row instead of k, and the host download shrinks from k·vocab to vocab). The transformer body
-// still runs all k rows to populate the KV cache, so the returned [vocab] row is bit-identical to the
+// over 1 row instead of k, and the host download shrinks from k·vocab to vocab). The transformer populates
+// the KV cache for all k positions. The returned [vocab] row is bit-identical to the
 // last row of StepN. Use it for prefill whose only consumer is the post-prompt token (generation) or
 // which discards logits entirely (speculative/prompt-lookup KV-seeding) — the [k-1] earlier rows' LM
 // head + PCIe download are pure waste there (a 512-token prompt over a 128k vocab downloads 256 MB just
@@ -3694,9 +3694,31 @@ func (d *Decoder) stepN(tokens []int, pos int, lastOnly bool) ([]float32, error)
 	return out, nil
 }
 
+// finalProjectionRows keeps one matrix tile when the last dense block has
+// already populated K/V for every prompt position. Each projection must retain
+// its arithmetic at the smaller batch size. Parallel residual blocks also read
+// the pre-attention normalization buffers, which cover the original rows.
+func (d *Decoder) finalProjectionRows(b *block, rows int) int {
+	const tile = 8
+	if rows < 2*tile || d.parallelRes || d.parallelTwoNorm || b.moeRouter != nil || b.wGU != nil {
+		return rows
+	}
+	for _, projection := range [...]linear{b.wo, b.wG, b.wU, b.wD} {
+		l, ok := projection.(quantLinear)
+		if !ok {
+			return rows
+		}
+		w, ok := l.w.(interface{ CanReducePrefillRows(int, int) bool })
+		if !ok || !w.CanReducePrefillRows(rows, tile) {
+			return rows
+		}
+	}
+	return tile
+}
+
 // stepNInto executes StepN with an optional last-row-only mode. When lastOnly, only the FINAL prompt row's
-// logits are projected by the LM head — the transformer body still runs all k rows
-// (the KV cache needs every position), but the [k-1] earlier rows' logits are never read by a caller
+// logits are projected by the LM head. Every position contributes to the KV cache,
+// but the [k-1] earlier rows' logits are never read by a caller
 // that only samples the post-prompt token (Generate), so their lm_head GEMM is pure waste. A nil out
 // is the private resident-generation boundary: execute without downloading the final row. Public Into
 // methods validate non-nil exact-length destinations before calling here. Full-k mode writes every row
@@ -3774,7 +3796,8 @@ func (d *Decoder) stepNInto(tokens []int, pos int, lastOnly bool, out []float32)
 	}
 	D, H, KVH, dk, kvDim := d.qDim, d.h, d.kvH, d.dk, d.kvDim // D = attention Q/O width (h·dk); = d.d unless head_dim decoupled
 	stride := D + 2*kvDim
-	for _, b := range d.blocks {
+	rows := k
+	for index, b := range d.blocks {
 		if d.mla { // DeepSeek-V2 MLA prefill: k new tokens at position pos
 			if e := firstErr(d.recordMLAAttention(r, b, pos, k), d.recordFFNSublayer(r, b, k)); e != nil {
 				r.Free()
@@ -3853,21 +3876,30 @@ func (d *Decoder) stepNInto(tokens []int, pos int, lastOnly bool, out []float32)
 			// sq=k vs sk=pos+k: the kernel's causal offset (sk-sq = pos) makes row i attend
 			// through absolute position pos+i — exactly the prefill/verify semantics.
 			d.recordMHAStorage(r, d.q.b, attnK, attnV, d.attn.b, k, pos+k, attnF16),
-			d.recordOProj(r, b, k), // dx += attn·Wo (+ optional o-bias)
-			d.recordFFNSublayer(r, b, k),
+		)
+		if lastOnly && index == len(d.blocks)-1 && e == nil {
+			rows = d.finalProjectionRows(&b, k)
+			if rows < k {
+				// Move disjoint suffixes to the front of the existing scratch buffers.
+				// Only the output projection, feed-forward network and final norm remain.
+				e = firstErr(
+					r.Blit(d.attn.b, (k-rows)*D, d.attn.b, 0, rows*D),
+					r.Blit(d.dx.b, (k-rows)*d.d, d.dx.b, 0, rows*d.d),
+				)
+			}
+		}
+		e = firstErr(e,
+			d.recordOProj(r, b, rows), // dx += attn·Wo (+ optional o-bias)
+			d.recordFFNSublayer(r, b, rows),
 		)
 		if e != nil {
 			r.Free()
 			return e
 		}
 	}
-	rows := k
 	if lastOnly {
-		// Only the final row's logits are wanted: move its residual to row 0 (r.Blit copies d.d floats
-		// from d.dx[(k-1)·d] to d.dx[0]; a no-op when k==1) so the final norm + LM-head project ONE row
-		// instead of k, and the host download shrinks from k·vocab to vocab. Bit-identical: the discarded
-		// rows' logits were never read, and row 0's value is exactly what row k-1 would have produced.
-		if e := r.Blit(d.dx.b, (k-1)*d.d, d.dx.b, 0, d.d); e != nil {
+		// The final norm and LM head read the last live residual from row zero.
+		if e := r.Blit(d.dx.b, (rows-1)*d.d, d.dx.b, 0, d.d); e != nil {
 			r.Free()
 			return e
 		}

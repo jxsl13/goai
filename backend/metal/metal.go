@@ -1039,6 +1039,13 @@ func (r *ResidentQWeight) Close() error {
 	return nil
 }
 
+// CanReducePrefillRows reports whether this projection can compute a trailing
+// tile in the same precision as the full batch on the current Metal device.
+func (r *ResidentQWeight) CanReducePrefillRows(rows, tile int) bool {
+	return r != nil && r.handle != nil && rows <= math.MaxInt32 && rows > tile && tile == 8 &&
+		C.mtl_can_reduce_prefill_rows(C.int(rows), C.int(tile), C.int(r.k), C.int(r.n), C.int(r.qt)) != 0
+}
+
 // QMatMulQ4_K computes y[M,N] = x[M,K] · dequant(weight)ᵀ on the GPU, where weight is a
 // Q4_K-quantized [N,K] matrix (row-major, K/256 super-blocks of 144 bytes, §R100) dequantized
 // in-kernel — the DOMINANT real-world quant (the bulk of Q4_K_M models) run on Metal without
