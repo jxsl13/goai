@@ -489,3 +489,39 @@ func ExampleGPTDecoder_StepNLast() {
 	fmt.Printf("last-row logits: %d\n", min(len(last), len(lastInto), len(allInto)/3))
 	// Output: last-row logits: 32
 }
+
+// A decoder with binary16 K/V can opt into a tiled softmax when extending
+// a cached prompt. The different reduction order can change the logits.
+func ExampleDecoder_SetFastCachedAttention() {
+	if !metal.Available() {
+		return
+	}
+	model, err := nlp.NewLlama(nlp.LlamaConfig{
+		Vocab: 32, Ctx: 160, Dim: 128, Heads: 2, KVHeads: 1,
+		Layers: 1, Hidden: 256, Eps: 1e-5, RopeBase: 10000,
+	}, 42)
+	if err != nil {
+		panic(err)
+	}
+	quant, err := nlp.QuantizeLlama(model, gguf.Q8_0)
+	if err != nil {
+		panic(err)
+	}
+	defer quant.Close()
+	decoder, err := llamagpu.NewQuantF16KV(quant)
+	if err != nil {
+		panic(err)
+	}
+	defer decoder.Release()
+	decoder.SetFastCachedAttention(true)
+
+	prefix := make([]int, 128)
+	if _, err := decoder.StepNLast(prefix, 0); err != nil {
+		panic(err)
+	}
+	appendTokens := make([]int, 32)
+	if _, err := decoder.StepNLast(appendTokens, len(prefix)); err != nil {
+		panic(err)
+	}
+	// Output:
+}
