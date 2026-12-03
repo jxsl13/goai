@@ -61,6 +61,8 @@ func TestTinyLlamaVsLlamaCpp(t *testing.T) {
 		{gen: 64, depth: 1024}, {gen: 64, depth: 1536},
 		{prompt: 16}, {prompt: 32}, {prompt: 64}, {prompt: 128},
 		{prompt: 256}, {prompt: 512}, {prompt: 1024}, {prompt: 2048},
+		{prompt: 32, depth: 128}, {prompt: 32, depth: 512}, {prompt: 32, depth: 1536},
+		{prompt: 64, depth: 512}, {prompt: 128, depth: 1024}, {prompt: 256, depth: 1536},
 	} {
 		tokens := make([]int, workload.prompt)
 		for i := range tokens {
@@ -70,9 +72,9 @@ func TestTinyLlamaVsLlamaCpp(t *testing.T) {
 		name := fmt.Sprintf("pp%d", n)
 		if workload.gen > 0 {
 			name = fmt.Sprintf("tg%d", n)
-			if workload.depth > 0 {
-				name += fmt.Sprintf("_ctx%d", workload.depth)
-			}
+		}
+		if workload.depth > 0 {
+			name += fmt.Sprintf("_ctx%d", workload.depth)
 		}
 		t.Run(name, func(t *testing.T) {
 			if workload.depth+n > dec.Ctx() {
@@ -90,7 +92,7 @@ func TestTinyLlamaVsLlamaCpp(t *testing.T) {
 			goForward := func() {
 				t.Helper()
 				if len(tokens) > 0 {
-					if err := dec.stepNInto(tokens, 0, true, nil); err != nil {
+					if err := dec.stepNInto(tokens, workload.depth, true, nil); err != nil {
 						t.Fatal(err)
 					}
 					return

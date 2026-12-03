@@ -86,6 +86,13 @@ GOMAXPROCS=1 .venv/bin/python testdata/bench_svc_fit.py /tmp/classic.test --base
 Omit `--baseline` for a two-way comparison. Use `GOEXPERIMENT=` for the
 portable build and `GOMAXPROCS=12` for the parallel run.
 
+## Extending a cached TinyLlama prompt on M2 Pro, 2026-12-03
+
+Appending 32 tokens after a 512-token prefix measured 833.8 tokens/s in
+GoAI and 1,337.1 in llama.cpp b12774. Appending 256 after 1,536 measured
+486.5 and 1,753.0 tokens/s, respectively. Both used the same Q4_K_M weights
+and f16 KV. [All six shapes, accuracy checks and reproduction](../internal/benchcompare/leadership/evidence/m2-cached-prefill-20261203/README.md)
+
 ## Final-layer last-token prefill on M2 Pro, 2026-12-03
 
 On TinyLlama-1.1B Q4_K_M, retaining one eight-row projection tile after the

@@ -5231,16 +5231,27 @@ static NSString* const kFlashMMSource =
      "  threadgroup float sKV[2*BK*DK], sS[BQ*BK], sM[BQ], sL[BQ], sC[BQ];\n"
      "  threadgroup float* sK = sKV; threadgroup float* sV = sKV + BK*DK;\n"
      "  simdgroup_float8x8 qm[8], om[8];\n"
-     "  for (short d=0; d<8; d++){\n"
-     "    int qr = (q0 < sq) ? q0 : 0;\n"
-     "    simdgroup_load(qm[d], Q + (ulong)qr*dm + qOff + d*8, dm);\n"
-     "    om[d] = make_filled_simdgroup_matrix<float,8,8>(0.0f);\n"
+     "  if (q0 + 8 <= sq) {\n"
+     "    for (short d=0; d<8; d++)\n"
+     "      simdgroup_load(qm[d], Q + (ulong)q0*dm + qOff + d*8, dm);\n"
+     "  } else if (q0 < sq) {\n"
+     "    // A matrix load reads eight complete rows. Stage the partial tile in\n"
+     "    // the K/V scratch before the key loop starts.\n"
+     "    for (int e=lane; e<8*DK; e+=32) {\n"
+     "      int row=q0+e/DK;\n"
+     "      sKV[e]=(row<sq) ? Q[(ulong)row*dm+qOff+e%DK] : 0.0f;\n"
+     "    }\n"
+     "    simdgroup_barrier(mem_flags::mem_threadgroup);\n"
+     "    for (short d=0; d<8; d++) simdgroup_load(qm[d], sKV + d*8, DK);\n"
+     "  } else {\n"
+     "    for (short d=0; d<8; d++) qm[d]=make_filled_simdgroup_matrix<float,8,8>(0.0f);\n"
      "  }\n"
+     "  for (short d=0; d<8; d++) om[d]=make_filled_simdgroup_matrix<float,8,8>(0.0f);\n"
      "  if (tid < BQ){ sM[tid] = -INFINITY; sL[tid] = 0.0f; }\n"
      "  threadgroup_barrier(mem_flags::mem_threadgroup);\n"
      "\n"
-     "  int jmax = causal ? (qb + BQ) : sk;\n"
-     "  if (jmax > sk) jmax = sk;\n"
+     "  int prefix = sk - sq;\n"
+     "  int jmax = causal ? prefix + min(sq, qb + BQ) : sk;\n"
      "  for (int j0=0; j0<jmax; j0+=BK){\n"
      "    // stage K/V once for all BQ query rows — 128 threads instead of 32\n"
      "    // Vectorized staging: DK=64 is a multiple of 4, so one float4 move replaces four\n"
@@ -5280,7 +5291,7 @@ static NSString* const kFlashMMSource =
      "      float mxl = -INFINITY;\n"
      "      for (int t=c0; t<c0+BK/4; t++){\n"
      "        int j=j0+t;\n"
-     "        float v = (j<sk && i<sq && (!causal || j<=i)) ? sS[r*BK+t]*scale : -INFINITY;\n"
+     "        float v = (j<sk && i<sq && (!causal || j<=prefix+i)) ? sS[r*BK+t]*scale : -INFINITY;\n"
      "        sS[r*BK+t] = v;\n"
      "        if (v>mxl) mxl = v;\n"
      "      }\n"
@@ -5364,7 +5375,7 @@ int mtl_recorder_flash_mm(void* rec, void* qh, void* kh, void* vh, void* oh,
     [enc setBytes:P length:sizeof(P) atIndex:4];
     [enc setBytes:FP length:sizeof(FP) atIndex:5];
     [enc dispatchThreadgroups:MTLSizeMake(heads, (sq+63)/64, 1) threadsPerThreadgroup:MTLSizeMake(256,1,1)];
-    [enc endEncoding];
+    recorder_end_compute_encoder(rec, enc);
     return 0;
 }
 
@@ -7898,9 +7909,8 @@ int mtl_recorder_mha(void* rec, void* qh, void* kh, void* vh, void* oh,
     // sq·heads single THREADS, whose serial key streaming made long-context prefill windows
     // ~12× slower (§T431: 291ms @pos1792). causal row bound jmax = sk-sq+i+1; window stays on
     // the two-pass kernel. At sq==1 causal is irrelevant, so non-causal decode also routes here.
-    // Matrix-unit flash attention for PREFILL. Gated on sq == sk because the causal mask here
-    // assumes query i aligns with key i; a decode step (sq=1 against an sk-long cache) has the
-    // offset sk-sq and must keep the decode kernel. dk==64 is what the kernel implements.
+    // The automatic matrix-unit route is qualified for square prefill. Cached-prompt
+    // appends retain the decode reduction order used by the trained-model reference.
     // Measured against the decode kernel: seq=64 2.35x, 128 2.35x, 256 3.36x, 512 3.97x.
     if (gFlashMMEnabled && window == 0 && dk == 64 && sq >= 32 && sq == sk && qElemOff == 0 &&
         mtl_recorder_flash_mm(rec, qh, kh, vh, oh, sq, sk, dm, heads, kvHeads, causal, scale) == 0) {
