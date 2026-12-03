@@ -37,9 +37,23 @@ static inline int32x4_t signed_scales(const int8_t *p) {
   memcpy(&v, p, 4);
   return vmovl_s16(vget_low_s16(vmovl_s8(vreinterpret_s8_s32(vdup_n_s32(v)))));
 }
+// Split signed 16-bit activation sums into signed low and high bytes.
+// The rounded high byte compensates for interpreting the low byte as signed.
+static inline int32x4_t q4_minimum_sum(const q8k_activation *x,
+                                       const q4_tile *w) {
+  int16x8_t sums = vld1q_s16(x->sums);
+  int8x8_t lo = vmovn_s16(sums), hi = vrshrn_n_s16(sums, 8);
+  int8x16_t m0 = vld1q_s8(&w->min[0][0][0]), m1 = vld1q_s8(&w->min[1][0][0]);
+  int32x4_t low = vdotq_lane_s32(vdupq_n_s32(0), m0, lo, 0);
+  low = vdotq_lane_s32(low, m1, lo, 1);
+  int32x4_t high = vdotq_lane_s32(vdupq_n_s32(0), m0, hi, 0);
+  high = vdotq_lane_s32(high, m1, hi, 1);
+  return vaddq_s32(low, vshlq_n_s32(high, 8));
+}
+
 static inline float32x4_t dot_q4_tile(const q8k_activation *x,
                                       const q4_tile *w) {
-  int32x4_t sum = vdupq_n_s32(0), off = vdupq_n_s32(0);
+  int32x4_t sum = vdupq_n_s32(0);
   for (int h = 0; h < 4; ++h) {
     int32x4_t a = vdupq_n_s32(0), b = vdupq_n_s32(0);
 #pragma clang loop unroll(full)
@@ -62,12 +76,10 @@ static inline float32x4_t dot_q4_tile(const q8k_activation *x,
     }
     sum = vmlaq_s32(sum, a, unsigned_scales(w->scale[2 * h]));
     sum = vmlaq_s32(sum, b, unsigned_scales(w->scale[2 * h + 1]));
-    off = vmlaq_n_s32(off, unsigned_scales(w->min[2 * h]), x->sums[2 * h]);
-    off = vmlaq_n_s32(off, unsigned_scales(w->min[2 * h + 1]),
-                      x->sums[2 * h + 1]);
   }
   return vmulq_n_f32(vfmsq_f32(vmulq_f32(half_scales(w->d), vcvtq_f32_s32(sum)),
-                               half_scales(w->dm), vcvtq_f32_s32(off)),
+                               half_scales(w->dm),
+                               vcvtq_f32_s32(q4_minimum_sum(x, w))),
                      x->scale);
 }
 static inline float32x4_t dot_q6_tile(const q8k_activation *x,
@@ -75,10 +87,16 @@ static inline float32x4_t dot_q6_tile(const q8k_activation *x,
   int32x4_t sum = vdupq_n_s32(0);
   for (int h = 0; h < 16; ++h) {
     int8x16_t xx = vld1q_s8(x->qs + 16 * h);
-    int32x4_t v = vdotq_laneq_s32(vdupq_n_s32(0), vld1q_s8(w->q[h][0]), xx, 0);
-    v = vdotq_laneq_s32(v, vld1q_s8(w->q[h][1]), xx, 1);
-    v = vdotq_laneq_s32(v, vld1q_s8(w->q[h][2]), xx, 2);
-    v = vdotq_laneq_s32(v, vld1q_s8(w->q[h][3]), xx, 3);
+    uint8x16_t a = vld1q_u8(w->q[h][0]), b = vld1q_u8(w->q[h][1]),
+               c = vld1q_u8(w->q[h][2]);
+    // Shift-insert retains the low two bits of each preceding vector.
+    // Sign-extend the reconstructed six-bit value for the fourth dot.
+    int8x16_t tail = vreinterpretq_s8_u8(vsliq_n_u8(a, vsliq_n_u8(b, c, 2), 2));
+    int32x4_t v = vdotq_laneq_s32(vdupq_n_s32(0),
+                                  vshrq_n_s8(vreinterpretq_s8_u8(a), 2), xx, 0);
+    v = vdotq_laneq_s32(v, vshrq_n_s8(vreinterpretq_s8_u8(b), 2), xx, 1);
+    v = vdotq_laneq_s32(v, vshrq_n_s8(vreinterpretq_s8_u8(c), 2), xx, 2);
+    v = vdotq_laneq_s32(v, vshrq_n_s8(vshlq_n_s8(tail, 2), 2), xx, 3);
     sum = vmlaq_s32(sum, v, signed_scales(w->scale[h]));
   }
   return vmulq_f32(vmulq_n_f32(half_scales(w->d), x->scale),

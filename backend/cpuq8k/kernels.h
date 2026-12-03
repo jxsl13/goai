@@ -17,13 +17,17 @@ typedef struct {
 // Each vector holds four weight bytes from each output row.
 typedef struct {
   uint16_t d[4], dm[4];
-  uint8_t scale[8][4], min[8][4];
+  uint8_t scale[8][4];
+  int8_t min[2][4][4]; // four subgroup minima per output row and vector lane
   uint8_t q[4][8][16];
 } q4_tile;
+// Each subgroup contains four logical vectors of sixteen signed six-bit
+// weights. Three vectors occupy the high six bits of these bytes. The
+// fourth is distributed across their low two bits.
 typedef struct {
-  uint16_t d[4];
+  uint8_t q[16][3][16];
   int8_t scale[16][4];
-  int8_t q[16][4][16];
+  uint16_t d[4];
 } q6_tile;
 // Use GGML's first signed peak when both signs reach the same magnitude.
 // A zero multiplier denotes an all-zero block.
