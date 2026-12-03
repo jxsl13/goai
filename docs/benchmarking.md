@@ -200,6 +200,16 @@ from either revision using the command below.
 GOMAXPROCS=12 CGO_ENABLED=0 GOEXPERIMENT=simd go test -run '^$' -bench '^(BenchmarkSiLUBackwardF64_256K_cpu|BenchmarkSoftplusF64_256K_cpu|BenchmarkSigmoidF64_64K_cpu|BenchmarkMulF64_256K_cpu|BenchmarkGEMM_F32_512_gflops)$' -benchmem -benchtime=300ms -count=7 ./backend/cpu
 ```
 
+## Float64 masked diffusion on M2 Pro, 2026-12-03
+
+For 32 generated tokens in eight rounds, the best observed 4,096-vocabulary
+latencies were 2.549 ms for GoAI and 2.705 ms for PyTorch 2.15.0 eager CPU,
+both at four threads. At vocabulary 32,768, GoAI measured 7.510 ms at eight
+threads and PyTorch measured 11.065 ms at seven. PyTorch led both one-thread
+cases. GoAI led both cases at every setting from two through twelve threads.
+The Go measurements used the ARM64 SIMD build and matched the PyTorch token IDs.
+[All thread counts, portable controls and precision checks](../internal/benchcompare/leadership/evidence/m2-diffusion-cpu-20261203/README.md)
+
 ## Masked-diffusion generation on M2 Pro, 2026-12-02
 
 This CPU workload generates 32 tokens in eight greedy rounds with a seeded

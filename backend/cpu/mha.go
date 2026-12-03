@@ -543,19 +543,12 @@ func mhaFwd[T float32 | float64](q, k, v, out []T, g mhaGeo) {
 					}
 				}
 			}
+			scores := row[jmin:jmax]
 			var sum float64
-			//perfscan:ignore PS3054 deliberate f32-vectorized/f64-scalar exp parity split
 			if isF32 {
-				// f32 rides the 5e-5 parity budget: vectorized exp+sum matches
-				// the vexp band softmax the gemm path already uses (§V9). F64
-				// stays on scalar math.Exp to keep its ulp budget.
-				sum = simd.ExpSumF64(row[jmin:jmax], row[jmin:jmax], m)
+				sum = simd.ExpSumF64(scores, scores, m)
 			} else {
-				//perfscan:ignore PS3010 exp-dominated f64 sum; exact order for ulp budget
-				for j := jmin; j < jmax; j++ {
-					row[j] = math.Exp(row[j] - m)
-					sum += row[j]
-				}
+				sum = simd.ExpSumF64Exact(scores, scores, m)
 			}
 			ac := acc[:dk]
 			for d := range ac {

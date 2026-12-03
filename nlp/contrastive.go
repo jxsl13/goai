@@ -5,6 +5,7 @@ import (
 	"math"
 
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/internal/simd"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -40,11 +41,7 @@ func logSumExp(logits []float64) float64 {
 }
 
 func logSumExpFromMax(logits []float64, m float64) float64 {
-	var sum float64
-	for _, v := range logits {
-		sum += math.Exp(v - m)
-	}
-	return m + math.Log(sum)
+	return m + math.Log(simd.ExpSumF64Exact(nil, logits, m))
 }
 
 // ContrastiveLogits combines expert and amateur next-token logits into contrastive

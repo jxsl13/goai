@@ -113,10 +113,11 @@ measured a one-thread 4,000 × 20 fit at 2.675 ms for portable GoAI, 2.122 ms
 for GoAI SIMD and 3.467–3.496 ms for scikit-learn 1.9.1 on M2 Pro.
 The historical classical-ML table below predates the working-set change.
 
-For [masked-diffusion generation](docs/benchmarking.md#masked-diffusion-generation-on-m2-pro-2026-12-02)
-on M2 Pro, sweeping one through twelve threads gave best measured times of
-10.383 ms for GoAI SIMD and 11.294 ms for PyTorch 2.15.0 eager CPU at vocabulary
-32,768. At vocabulary 4,096, PyTorch led at 2.718 ms versus GoAI’s 3.366 ms.
+For masked-diffusion generation on M2 Pro, the fastest tested GoAI SIMD and
+PyTorch 2.15.0 eager CPU latencies were 2.549 and 2.705 ms at vocabulary
+4,096, and 7.510 and 11.065 ms at vocabulary 32,768. PyTorch led at one
+thread. GoAI led at each setting from two through twelve.
+[Full CPU sweep](internal/benchcompare/leadership/evidence/m2-diffusion-cpu-20261203/README.md)
 
 ## Scoreboard at a glance
 
