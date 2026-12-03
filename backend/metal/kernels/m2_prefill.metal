@@ -330,12 +330,17 @@ inline float ordered_flash_sum(thread float2 *weights, ushort lane) {
     return sum + simd_shuffle_xor(sum, 8);
 }
 
+inline float4 flash_kv4(device const uchar *data, ulong index) {
+    if (halfKV) return float4(*(device const half4 *)((device const half *)data + index));
+    return *(device const float4 *)((device const float *)data + index);
+}
+
 // One SIMD group owns eight query rows of one head. K occupies the tile
 // transposed for Q*K^T. Once those scores are in registers, V reuses the
 // same storage. A lane owns two columns of each 8-by-8 fragment.
 template <ushort Rows, ushort Keys, bool Ordered>
-inline void flash_tile(device const float *q, device const float *k,
-                       device const float *v, device float *out,
+inline void flash_tile(device const float *q, device const uchar *k,
+                       device const uchar *v, device float *out,
                        constant FlashShape &s, threadgroup float *shared,
                        uint3 group, ushort tid, ushort sg, ushort lane) {
     constexpr ushort dim = 64, strideK = Keys + 4, strideV = dim + 4;
@@ -369,7 +374,7 @@ inline void flash_tile(device const float *q, device const float *k,
             ushort t = e / (dim / 4), d = (e % (dim / 4)) * 4;
             float4 keys = 0;
             if (alignedFlashTile || j0 + t < s.keys)
-                keys = *(device const float4 *)(k + ulong(j0 + t) * kvWidth + kvOffset + d);
+                keys = flash_kv4(k, ulong(j0 + t) * kvWidth + kvOffset + d);
             shared[d * strideK + t] = keys.x;
             shared[(d + 1) * strideK + t] = keys.y;
             shared[(d + 2) * strideK + t] = keys.z;
@@ -396,7 +401,7 @@ inline void flash_tile(device const float *q, device const float *k,
             ushort t = e / (dim / 4), d = (e % (dim / 4)) * 4;
             float4 vals = 0;
             if (alignedFlashTile || j0 + t < s.keys)
-                vals = *(device const float4 *)(v + ulong(j0 + t) * kvWidth + kvOffset + d);
+                vals = flash_kv4(v, ulong(j0 + t) * kvWidth + kvOffset + d);
             *(threadgroup float4 *)(shared + t * strideV + d) = vals;
         }
 
@@ -469,8 +474,8 @@ inline void flash_tile(device const float *q, device const float *k,
     }
 }
 
-kernel void m2_flash_attention(device const float *q [[buffer(0)]], device const float *k [[buffer(1)]],
-                               device const float *v [[buffer(2)]], device float *out [[buffer(3)]],
+kernel void m2_flash_attention(device const float *q [[buffer(0)]], device const uchar *k [[buffer(1)]],
+                               device const uchar *v [[buffer(2)]], device float *out [[buffer(3)]],
                                constant FlashShape &s [[buffer(4)]], threadgroup float *shared [[threadgroup(0)]],
                                uint3 group [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]],
                                ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {

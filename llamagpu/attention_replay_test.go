@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/csv"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"slices"
@@ -44,6 +45,19 @@ func TestTinyLlamaAttentionReplay(t *testing.T) {
 		tokenizer.Encode("A loop has four rows, three columns, and two layers. Calculate their product."),
 		nil,
 	}
+	var logits io.Writer
+	if path := os.Getenv("GOAI_ATTENTION_REPLAY_LOGITS"); path != "" {
+		f, err := os.Create(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := f.Close(); err != nil {
+				t.Error(err)
+			}
+		})
+		logits = f
+	}
 	rows := [][]string{{"f16_kv", "prompt", "append_tokens", "prefix_tokens", "logits_per_vector", "prompt_logits_sha256", "decode_logits_sha256", "greedy_ids"}}
 	for _, half := range []bool{false, true} {
 		t.Run(fmt.Sprintf("f16KV_%t", half), func(t *testing.T) {
@@ -52,6 +66,7 @@ func TestTinyLlamaAttentionReplay(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer decoder.Release()
+			decoder.SetFastCachedAttention(os.Getenv("GOAI_BENCH_FAST_CACHED_ATTENTION") == "1")
 			for c, prompt := range prompts {
 				for _, shape := range [][2]int{{32, 128}, {32, 512}, {32, 1536}, {33, 165}, {64, 512}, {128, 1024}, {256, 1536}} {
 					appendCount, prefix := shape[0], shape[1]
@@ -74,7 +89,7 @@ func TestTinyLlamaAttentionReplay(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					row := []string{strconv.FormatBool(half), strconv.Itoa(c), strconv.Itoa(appendCount), strconv.Itoa(prefix), strconv.Itoa(len(last)), attentionLogitHash(t, last), attentionLogitHash(t, following)}
+					row := []string{strconv.FormatBool(half), strconv.Itoa(c), strconv.Itoa(appendCount), strconv.Itoa(prefix), strconv.Itoa(len(last)), attentionLogitHash(t, last, logits), attentionLogitHash(t, following, logits)}
 					ids := make([]string, 32)
 					for i := range ids {
 						token := slices.Index(last, slices.Max(last))
@@ -108,7 +123,7 @@ func TestTinyLlamaAttentionReplay(t *testing.T) {
 	}
 }
 
-func attentionLogitHash(t *testing.T, values []float32) string {
+func attentionLogitHash(t *testing.T, values []float32, logits io.Writer) string {
 	t.Helper()
 	h := sha256.New()
 	for i, v := range values {
@@ -116,7 +131,11 @@ func attentionLogitHash(t *testing.T, values []float32) string {
 			t.Fatalf("nonfinite logit at %d", i)
 		}
 	}
-	if err := binary.Write(h, binary.LittleEndian, values); err != nil {
+	var dst io.Writer = h
+	if logits != nil {
+		dst = io.MultiWriter(h, logits)
+	}
+	if err := binary.Write(dst, binary.LittleEndian, values); err != nil {
 		t.Fatal(err)
 	}
 	return fmt.Sprintf("%x", h.Sum(nil))

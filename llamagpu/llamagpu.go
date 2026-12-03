@@ -186,6 +186,9 @@ func (m mRec) RoPEPairF16KVAppend(qkv, inv, kCache, vCache buffer,
 func (m mRec) MHA(q, k, v, o buffer, sq, sk, dm, heads, kvHeads, dk, causal, window int, scale float32) error {
 	return m.r.MHA(mb(q), mb(k), mb(v), mb(o), sq, sk, dm, heads, kvHeads, dk, causal, window, scale)
 }
+func (m mRec) FastCachedAttentionF16KV(q, k, v, out buffer, queries, keys, heads, kvHeads int, scale float32) error {
+	return m.r.FastCachedAttentionF16KV(mb(q), mb(k), mb(v), mb(out), queries, keys, heads, kvHeads, scale)
+}
 func (m mRec) MHAF16KV(q, k, v, o buffer, sq, sk, dm, heads, kvHeads, dk, causal, window int, scale float32) error {
 	return m.r.MHAF16KV(mb(q), mb(k), mb(v), mb(o), sq, sk, dm, heads, kvHeads, dk, causal, window, scale)
 }

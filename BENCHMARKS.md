@@ -327,6 +327,11 @@ led for 64, 128 and 256 appended tokens. At 256 tokens after a 1,536-token
 prefix, GoAI reached 1,633.2 tokens/s and llama.cpp reached 1,755.3.
 [All 19 workloads, campaign wins, samples and numerical checks](internal/benchcompare/leadership/evidence/m2-packed-ffn-20261203/README.md).
 
+With `decoder.SetFastCachedAttention(true)`, the 256-token append
+reached 1,963.0 tokens/s. The opt-in mode changes individual logits.
+All 1,344 tested greedy tokens matched the default.
+[Fast mode, all six append shapes and numerical differences](internal/benchcompare/leadership/evidence/m2-f16-cache-flash-20261203/README.md).
+
 The measurements below use earlier builds and model configurations.
 
 *M2 Pro. Identical 17.7 M-parameter F32 GGUF exported by

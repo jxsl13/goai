@@ -378,7 +378,7 @@ int mtl_recorder_mha(void* rec, void* qh, void* kh, void* vh, void* oh,
                      int causal, int window, float scale, int qElemOff);
 int mtl_recorder_mha_f16kv(void* rec, void* qh, void* kh, void* vh, void* oh,
                            int sq, int sk, int dm, int heads, int kvHeads, int dk,
-                           int causal, int window, float scale, int qElemOff, int barrierBefore);
+                           int causal, int window, float scale, int qElemOff, int barrierBefore, int fastCached);
 int mtl_recorder_finish(void* rec);
 int mtl_recorder_commit(void* rec);
 int mtl_recorder_wait(void* rec);
