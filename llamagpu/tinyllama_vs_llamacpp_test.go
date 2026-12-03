@@ -53,6 +53,7 @@ func TestTinyLlamaVsLlamaCpp(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer dec.Release()
+	dec.SetFastCachedAttention(os.Getenv("GOAI_BENCH_FAST_CACHED_ATTENTION") == "1")
 
 	const repeats = 3
 	for _, workload := range []struct {

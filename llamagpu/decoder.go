@@ -106,6 +106,10 @@ type f16KVRecorder interface {
 	MHAF16KV(q, k, v, o buffer, sq, sk, dm, heads, kvHeads, dk, causal, window int, scale float32) error
 }
 
+type fastCachedAttentionRecorder interface {
+	FastCachedAttentionF16KV(q, k, v, out buffer, queries, keys, heads, kvHeads int, scale float32) error
+}
+
 // ropeF16KVAppendRecorder is the optional Metal single-token capability that rotates contiguous
 // Q/K projection rows while appending K/V directly to their binary16 cache row. Attention remains
 // a separate dispatch because Metal provides no grid-wide barrier between the append and MHA work.
@@ -477,7 +481,8 @@ type Decoder struct {
 	mlaScale, mlaPosDiv                           float32 // MLA pre-softmax scale (1/√qkHead default) and the QKRope rope posDiv
 	eps, posDiv, scale                            float32
 	embMult                                       float32 // gathered embeddings ×= embMult (IBM Granite EmbeddingMult); 1 for everything else
-	f16KV                                         bool    // opt-in: K/V cache storage is IEEE binary16; compute remains f32
+	fastCachedAttention                           bool
+	f16KV                                         bool // opt-in: K/V cache storage is IEEE binary16; compute remains f32
 
 	blocks                                                         []block
 	out                                                            linear
@@ -651,6 +656,12 @@ func (d *Decoder) recordMHA(r recorder, q, kC, vC, o buffer, sq, sk int) error {
 	return d.recordMHAStorage(r, q, kC, vC, o, sq, sk, d.f16KV)
 }
 
+// SetFastCachedAttention enables a different float32 softmax reduction for
+// multi-token appends to a binary16 KV cache on Apple M2. It can change
+// logits and generated text. Configure the decoder between forwards.
+// The default preserves the ordinary cached-attention reduction.
+func (d *Decoder) SetFastCachedAttention(enabled bool) { d.fastCachedAttention = enabled }
+
 func (d *Decoder) recordMHAStorage(r recorder, q, kC, vC, o buffer, sq, sk int, f16 bool) error {
 	if d.aliBiSlopes != nil {
 		return r.MHAALiBi(q, kC, vC, o, d.aliBiSlopes, sq, sk, d.qDim, d.h, d.kvH, d.dk, 1, 0, d.scale)
@@ -659,6 +670,11 @@ func (d *Decoder) recordMHAStorage(r recorder, q, kC, vC, o buffer, sq, sk int, 
 		return r.MHACap(q, kC, vC, o, sq, sk, d.qDim, d.h, d.kvH, d.dk, 1, 0, d.scale, d.attnCap)
 	}
 	if f16 {
+		if d.fastCachedAttention && d.dk == 64 && sq > 1 && sk > sq {
+			if fast, ok := r.(fastCachedAttentionRecorder); ok {
+				return fast.FastCachedAttentionF16KV(q, kC, vC, o, sq, sk, d.h, d.kvH, d.scale)
+			}
+		}
 		fr, ok := r.(f16KVRecorder)
 		if !ok {
 			return fmt.Errorf("llamagpu(%s): f16 KV cache requires recorder conversion/attention capability", d.ops.name)

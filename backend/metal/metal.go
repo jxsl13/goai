@@ -5103,19 +5103,39 @@ func (r *Recorder) MHAF16KV(q, k, v, o *DeviceBuffer, sq, sk, dm, heads, kvHeads
 
 // MHAF16KVAt is MHAF16KV with q starting at logical f32 offset qOff.
 func (r *Recorder) MHAF16KVAt(q, k, v, o *DeviceBuffer, qOff, sq, sk, dm, heads, kvHeads, dk, causal, window int, scale float32) error {
+	return r.mhaF16KV(q, k, v, o, qOff, sq, sk, dm, heads, kvHeads, dk, causal, window, scale, false)
+}
+
+// FastCachedAttentionF16KV records causal attention against a binary16 KV
+// cache with 64 features per head. On eligible M2 prompt appends it uses a
+// tiled float32 softmax whose reduction order can change the output logits.
+// Other shapes and devices use the ordinary MHAF16KV path.
+func (r *Recorder) FastCachedAttentionF16KV(q, k, v, o *DeviceBuffer, sq, sk, heads, kvHeads int, scale float32) error {
+	if heads <= 0 || heads > math.MaxInt32/64 {
+		return errors.New("metal: invalid f16 KV head count")
+	}
+	return r.mhaF16KV(q, k, v, o, 0, sq, sk, 64*heads, heads, kvHeads, 64, 1, 0, scale, true)
+}
+
+func (r *Recorder) mhaF16KV(q, k, v, o *DeviceBuffer, qOff, sq, sk, dm, heads, kvHeads, dk, causal, window int, scale float32, fastCached bool) error {
+	if r == nil || r.handle == nil || q == nil || k == nil || v == nil || o == nil ||
+		q.handle == nil || k.handle == nil || v.handle == nil || o.handle == nil {
+		return errors.New("metal: f16 KV attention requires a live recorder and four live buffers")
+	}
 	if q.bytes != 4 || k.bytes != 2 || v.bytes != 2 || o.bytes != 4 {
 		return fmt.Errorf("metal: Recorder f16-KV mha requires f32/f16/f16/f32 buffers, got %d/%d/%d/%d-byte elements", q.bytes, k.bytes, v.bytes, o.bytes)
 	}
 	if dk != 64 || window != 0 {
 		return fmt.Errorf("metal: Recorder f16-KV mha supports dk=64 and window=0, got dk=%d window=%d", dk, window)
 	}
-	if sq < 1 || sk < 1 || dm != heads*dk || heads < 1 || kvHeads < 1 || heads%kvHeads != 0 ||
-		qOff < 0 || q.n < qOff+sq*dm || o.n < sq*dm || k.n < sk*kvHeads*dk || v.n < sk*kvHeads*dk {
+	if sq < 1 || sk < 1 || heads < 1 || heads > math.MaxInt32/dk || dm != heads*dk || kvHeads < 1 || heads%kvHeads != 0 ||
+		qOff < 0 || qOff > q.n || qOff > math.MaxInt32 || sq > math.MaxInt32 || sk > math.MaxInt32 ||
+		(q.n-qOff)/sq < dm || o.n/sq < dm || k.n/sk < kvHeads*dk || v.n/sk < kvHeads*dk {
 		return fmt.Errorf("metal: Recorder f16-KV mha shape mismatch: q=%d(off %d) o=%d (want %d) k=%d v=%d (need >=%d), dm=%d heads=%d kvHeads=%d dk=%d",
 			q.n, qOff, o.n, sq*dm, k.n, v.n, sk*kvHeads*dk, dm, heads, kvHeads, dk)
 	}
 	rc := C.mtl_recorder_mha_f16kv(r.handle, q.handle, k.handle, v.handle, o.handle,
-		C.int(sq), C.int(sk), C.int(dm), C.int(heads), C.int(kvHeads), C.int(dk), C.int(causal), C.int(window), C.float(scale), C.int(qOff), r.takeBarrier())
+		C.int(sq), C.int(sk), C.int(dm), C.int(heads), C.int(kvHeads), C.int(dk), C.int(causal), C.int(window), C.float(scale), C.int(qOff), r.takeBarrier(), boolToCInt(fastCached))
 	if rc != 0 {
 		return fmt.Errorf("metal: Recorder f16-KV mha failed (%d)", int(rc))
 	}

@@ -5438,7 +5438,7 @@ static int ensure_flash_mm(void) {
 
 
 static BOOL encode_m2_flash_mm(void *rec, void *q, void *k, void *v, void *out,
-                               int sq, int sk, int heads, int kvHeads, int causal, float scale, bool ordered);
+                               int sq, int sk, int heads, int kvHeads, int causal, float scale, bool ordered, bool halfKV);
 
 // Record matrix-unit attention for 64 features per head. The default square
 // MHA route preserves the order of its established softmax reduction.
@@ -5446,7 +5446,7 @@ static int record_flash_mm(void* rec, void* qh, void* kh, void* vh, void* oh,
                            int sq, int sk, int dm, int heads, int kvHeads, int causal, float scale, bool ordered) {
     if (rec == NULL || qh == NULL || kh == NULL || vh == NULL || oh == NULL) return -2;
     if (dm > 0 && dm % 64 == 0 && heads == dm / 64 && kvHeads > 0 && heads % kvHeads == 0 &&
-        encode_m2_flash_mm(rec, qh, kh, vh, oh, sq, sk, heads, kvHeads, causal, scale, ordered)) return 0;
+        encode_m2_flash_mm(rec, qh, kh, vh, oh, sq, sk, heads, kvHeads, causal, scale, ordered, false)) return 0;
     if (ensure_flash_mm() != 0) return -6;
     int P[7] = {sq, sk, dm, heads, kvHeads, 64, causal};
     float FP[1] = {scale};
@@ -5926,7 +5926,7 @@ static id<MTLBuffer> recorder_prefill_scratch(void *rec, M2ScratchKind kind, NSU
 }
 
 static BOOL encode_m2_flash_mm(void *rec, void *qh, void *kh, void *vh, void *oh,
-                               int sq, int sk, int heads, int kvHeads, int causal, float scale, bool ordered) {
+                               int sq, int sk, int heads, int kvHeads, int causal, float scale, bool ordered, bool halfKV) {
     if (!m2PrefillSource || sq < 32 || sk < sq) return NO;
     bool large = sq >= 64;
     unsigned tile = large ? 64 : 32;
@@ -5942,18 +5942,19 @@ static BOOL encode_m2_flash_mm(void *rec, void *qh, void *kh, void *vh, void *oh
         if (rows > (16u << 20) / (parts * 66 * sizeof(float))) parts = 1;
     }
 
-    static dispatch_once_t init[2][2][2], mergeInit;
-    static id<MTLComputePipelineState> pipelines[2][2][2], merge;
-    dispatch_once(&init[large][aligned][ordered], ^{
+    static dispatch_once_t init[2][2][2][2], mergeInit;
+    static id<MTLComputePipelineState> pipelines[2][2][2][2], merge;
+    dispatch_once(&init[large][aligned][ordered][halfKV], ^{
         MTLFunctionConstantValues *constants = [MTLFunctionConstantValues new];
+        [constants setConstantValue:&halfKV type:MTLDataTypeBool atIndex:2];
         [constants setConstantValue:&large type:MTLDataTypeBool atIndex:3];
         [constants setConstantValue:&aligned type:MTLDataTypeBool atIndex:4];
         [constants setConstantValue:&ordered type:MTLDataTypeBool atIndex:5];
         id<MTLFunction> fn = [m2_prefill_library() newFunctionWithName:@"m2_flash_attention"
                                                        constantValues:constants error:NULL];
-        if (fn) pipelines[large][aligned][ordered] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+        if (fn) pipelines[large][aligned][ordered][halfKV] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
-    id<MTLComputePipelineState> pipe = pipelines[large][aligned][ordered];
+    id<MTLComputePipelineState> pipe = pipelines[large][aligned][ordered][halfKV];
     if (pipe.threadExecutionWidth != 32 || pipe.maxTotalThreadsPerThreadgroup < tile * 4) return NO;
     id<MTLBuffer> dst = (__bridge id<MTLBuffer>)oh, tmp = dst;
     if (parts > 1) {
@@ -5972,7 +5973,7 @@ static BOOL encode_m2_flash_mm(void *rec, void *qh, void *kh, void *vh, void *oh
     struct { uint32_t queries, keys, heads, kvHeads, parts; int32_t causal; float scale; }
         shape = {sq, sk, heads, kvHeads, parts, causal, scale};
     if (parts > 1) recorder_memory_barrier(rec);
-    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"mha.flash_mm");
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, halfKV ? @"mha.f16kv.flash_mm" : @"mha.flash_mm");
     [enc setComputePipelineState:pipe];
     [enc setBuffer:(__bridge id<MTLBuffer>)qh offset:0 atIndex:0];
     [enc setBuffer:(__bridge id<MTLBuffer>)kh offset:0 atIndex:1];
@@ -8439,7 +8440,7 @@ int mtl_recorder_mha(void* rec, void* qh, void* kh, void* vh, void* oh,
 // storage or routing through an f32 kernel.
 int mtl_recorder_mha_f16kv(void* rec, void* qh, void* kh, void* vh, void* oh,
                            int sq, int sk, int dm, int heads, int kvHeads, int dk,
-                           int causal, int window, float scale, int qElemOff, int barrierBefore) {
+                           int causal, int window, float scale, int qElemOff, int barrierBefore, int fastCached) {
     if (rec == NULL || qh == NULL || kh == NULL || vh == NULL || oh == NULL ||
         qElemOff < 0 || sq < 1 || sk < 1 || dm < 1 || heads < 1 || kvHeads < 1 ||
         heads % kvHeads != 0 || dk != 64 || dm != heads*dk || window != 0) return -2;
@@ -8450,12 +8451,15 @@ int mtl_recorder_mha_f16kv(void* rec, void* qh, void* kh, void* vh, void* oh,
     id<MTLBuffer> kb = (__bridge id<MTLBuffer>)kh;
     id<MTLBuffer> vb = (__bridge id<MTLBuffer>)vh;
     id<MTLBuffer> ob = (__bridge id<MTLBuffer>)oh;
-    if (sq >= 32 && qElemOff == 0 && causal &&
-        encode_cached_attention(rec, qb, kb, vb, ob, sq, sk, heads, kvHeads, scale, true)) return 0;
     NSUInteger qNeed = ((NSUInteger)qElemOff + (NSUInteger)sq*dm) * sizeof(float);
     NSUInteger kvNeed = (NSUInteger)sk * kvHeads * dk * sizeof(uint16_t);
     NSUInteger oNeed = (NSUInteger)sq * dm * sizeof(float);
     if (qNeed > qb.length || kvNeed > kb.length || kvNeed > vb.length || oNeed > ob.length) return -3;
+    if (fastCached && gFlashMMEnabled && sq % 32 == 0 && sk % 32 == 0 && sk - sq >= 128 &&
+        qElemOff == 0 && causal &&
+        encode_m2_flash_mm(rec, qh, kh, vh, oh, sq, sk, heads, kvHeads, causal, scale, false, true)) return 0;
+    if (sq >= 32 && qElemOff == 0 && causal &&
+        encode_cached_attention(rec, qb, kb, vb, ob, sq, sk, heads, kvHeads, scale, true)) return 0;
 
     if (gSplitKEnabled && gSplitKP1QF16KV != nil && gSplitKP2 != nil &&
         sq == 1 && causal != 0 && sk >= 128) {
