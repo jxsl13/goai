@@ -66,8 +66,8 @@ With 4,000 training rows, 20 features and 12 workers, GoAI predicted labels
 for 512 held-out queries in 1.175 ms. The previous build took 1.921 ms and
 scikit-learn 1.9.1 with automatic search took 1.889 ms. Including a fresh
 fit gave 4.652 ms for GoAI and 2.163 ms for scikit-learn. The models agreed
-on all labels and vote shares. [Serial results, forced search methods and
-raw data](../internal/benchcompare/leadership/evidence/m2-knn-held-out-20261203/README.md).
+on all labels and vote shares.
+[Serial results, forced search methods and raw data](../internal/benchcompare/leadership/evidence/m2-knn-held-out-20261203/README.md).
 
 ## RBF SVC fit on Apple M2 Pro, 2026-12-02
 
