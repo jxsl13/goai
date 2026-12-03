@@ -781,22 +781,68 @@ static NSString* const kRoPE2Source =
      "  float x=QKV[src], xh=QKV[src+halfd];\n"
      "  if (isQ) { QOut[dst]=x*c-xh*s; QOut[dst+halfd]=xh*c+x*s; }\n"
      "  else { KOut[dst]=x*c-xh*s; KOut[dst+halfd]=xh*c+x*s; }\n"
+     "}\n"
+     "// Reuse a rotary factor for two heads. One lane rotates a pair of features,\n"
+     "// splitting the float rows and storing the rounded cache values together.\n"
+     "kernel void rope2_split_cache64(device const float* qkv [[buffer(0)]],\n"
+     "                                device const float* inv [[buffer(1)]],\n"
+     "                                device float* q [[buffer(2)]],\n"
+     "                                device float* k [[buffer(3)]],\n"
+     "                                device float* v [[buffer(4)]],\n"
+     "                                constant int* shape [[buffer(5)]],\n"
+     "                                constant float* div [[buffer(6)]],\n"
+     "                                device half* kCache [[buffer(7)]],\n"
+     "                                device half* vCache [[buffer(8)]],\n"
+     "                                uint2 gid [[thread_position_in_grid]]) {\n"
+     "    int row = gid.y, pair = gid.x % 32, firstHead = (gid.x / 32) * 2;\n"
+     "    int stride = shape[1], headsQ = shape[2], headsK = shape[4];\n"
+     "    float pos = float(row + shape[10]) / div[0];\n"
+     "    float angle = pos * inv[pair], co = cos(angle), si = sin(angle);\n"
+     "    #pragma clang loop unroll(full)\n"
+     "    for (ushort a = 0; a < 2; a++) {\n"
+     "        int h = firstHead + a;\n"
+     "        if (h >= headsQ + headsK) break;\n"
+     "        bool query = h < headsQ;\n"
+     "        int local = query ? h : h - headsQ;\n"
+     "        int src = row * stride + (query ? shape[3] : shape[5]) + local * 64 + pair;\n"
+     "        float x = qkv[src], y = qkv[src + 32];\n"
+     "        float lo = x * co - y * si, hi = y * co + x * si;\n"
+     "        if (query) {\n"
+     "            int dst = (row * headsQ + local) * 64 + pair;\n"
+     "            q[dst] = lo;\n"
+     "            q[dst + 32] = hi;\n"
+     "        } else {\n"
+     "            int dst = (row * headsK + local) * 64 + pair;\n"
+     "            int value = row * stride + shape[8] + local * 64 + pair;\n"
+     "            float v0 = qkv[value], v1 = qkv[value + 32];\n"
+     "            k[dst] = lo;\n"
+     "            k[dst + 32] = hi;\n"
+     "            v[dst] = v0;\n"
+     "            v[dst + 32] = v1;\n"
+     "            int offset = shape[11] + dst;\n"
+     "            kCache[offset] = half(lo);\n"
+     "            kCache[offset + 32] = half(hi);\n"
+     "            vCache[offset] = half(v0);\n"
+     "            vCache[offset + 32] = half(v1);\n"
+     "        }\n"
+     "    }\n"
      "}\n";
 
-static id<MTLComputePipelineState> gRoPE2 = nil;
-static id<MTLComputePipelineState> gRoPE2Split = nil;
+typedef enum { RoPE2InPlace, RoPE2Split, RoPE2SplitCache64, RoPE2PipelineCount } RoPE2Pipeline;
 
-static int ensure_rope2(void) {
-    if (gRoPE2 != nil && gRoPE2Split != nil) return 0;
-    NSError* err = nil;
-    id<MTLLibrary> lib = [gDevice newLibraryWithSource:kRoPE2Source options:nil error:&err];
-    if (lib == nil) return -6;
-    id<MTLFunction> fn = [lib newFunctionWithName:@"rope2"];
-    id<MTLFunction> split = [lib newFunctionWithName:@"rope2_split"];
-    if (fn == nil || split == nil) return -6;
-    gRoPE2 = [gDevice newComputePipelineStateWithFunction:fn error:&err];
-    gRoPE2Split = [gDevice newComputePipelineStateWithFunction:split error:&err];
-    return (gRoPE2 != nil && gRoPE2Split != nil) ? 0 : -6;
+static id<MTLComputePipelineState> rope2_pipeline(RoPE2Pipeline index) {
+    static dispatch_once_t libOnce, pipeOnce[RoPE2PipelineCount];
+    static id<MTLLibrary> lib;
+    static id<MTLComputePipelineState> pipes[RoPE2PipelineCount];
+    static NSString *const names[] = {@"rope2", @"rope2_split", @"rope2_split_cache64"};
+    dispatch_once(&libOnce, ^{
+        lib = [gDevice newLibraryWithSource:kRoPE2Source options:nil error:NULL];
+    });
+    dispatch_once(&pipeOnce[index], ^{
+        id<MTLFunction> fn = [lib newFunctionWithName:names[index]];
+        if (fn) pipes[index] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    });
+    return pipes[index];
 }
 
 // mtl_recorder_rope2 encodes the fused two-band in-place rotation (see kRoPE2Source) into the
@@ -805,19 +851,20 @@ int mtl_recorder_rope2(void* rec, void* qh, void* invh,
                        int seq, int stride, int headsQ, int offQ, int headsK, int offK,
                        int hd, int half, int posOffset, float posDiv) {
     if (rec == NULL || qh == NULL || invh == NULL) return -2;
-    if (ensure_rope2() != 0) return -6;
+    id<MTLComputePipelineState> pipe = rope2_pipeline(RoPE2InPlace);
+    if (!pipe) return -6;
     id<MTLBuffer> qb = (__bridge id<MTLBuffer>)qh;
     id<MTLBuffer> ib = (__bridge id<MTLBuffer>)invh;
     int P[9] = {seq, stride, headsQ, offQ, headsK, offK, hd, half, posOffset};
     float F[1] = {posDiv};
     int total = seq * (headsQ + headsK) * half;
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"rope_pair");
-    [enc setComputePipelineState:gRoPE2];
+    [enc setComputePipelineState:pipe];
     [enc setBuffer:qb offset:0 atIndex:0];
     [enc setBuffer:ib offset:0 atIndex:1];
     [enc setBytes:P length:sizeof(P) atIndex:2];
     [enc setBytes:F length:sizeof(F) atIndex:3];
-    NSUInteger tg = gRoPE2.maxTotalThreadsPerThreadgroup;
+    NSUInteger tg = pipe.maxTotalThreadsPerThreadgroup;
     if ((NSUInteger)total < tg) tg = (NSUInteger)total;
     [enc dispatchThreads:MTLSizeMake(total,1,1) threadsPerThreadgroup:MTLSizeMake(tg,1,1)];
     recorder_end_compute_encoder(rec, enc);
@@ -827,25 +874,46 @@ int mtl_recorder_rope2(void* rec, void* qh, void* invh,
 int mtl_recorder_rope2_split(void* rec, void* qkvh, void* invh,
                              void* qh, void* kh, void* vh,
                              int seq, int stride, int headsQ, int offQ, int headsK, int offK,
-                             int hd, int half, int vOff, int vDim, int posOffset, float posDiv) {
+                             int hd, int half, int vOff, int vDim, int posOffset, float posDiv, void *kc, void *vc, int cacheOff) {
     if (rec == NULL || qkvh == NULL || invh == NULL || qh == NULL || kh == NULL || vh == NULL) return -2;
-    if (ensure_rope2() != 0) return -6;
-    int P[11] = {seq, stride, headsQ, offQ, headsK, offK, hd, half, vOff, vDim, posOffset};
+    bool cache = kc != NULL && vc != NULL;
+    bool fused = cache && hd == 64 && half == 32 && vDim == headsK * 64;
+    id<MTLComputePipelineState> pipe = rope2_pipeline(fused ? RoPE2SplitCache64 : RoPE2Split);
+    if (!pipe && fused) {
+        fused = false;
+        pipe = rope2_pipeline(RoPE2Split);
+    }
+    if (!pipe) return -6;
+    int P[12] = {seq, stride, headsQ, offQ, headsK, offK, hd, half, vOff, vDim, posOffset, cacheOff};
     float F[1] = {posDiv};
     int total = seq * ((headsQ + headsK) * half + vDim);
-    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"rope_pair_split");
-    [enc setComputePipelineState:gRoPE2Split];
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, fused ? @"rope_pair_split.f16kv" : @"rope_pair_split");
+    [enc setComputePipelineState:pipe];
     [enc setBuffer:(__bridge id<MTLBuffer>)qkvh offset:0 atIndex:0];
     [enc setBuffer:(__bridge id<MTLBuffer>)invh offset:0 atIndex:1];
     [enc setBuffer:(__bridge id<MTLBuffer>)qh offset:0 atIndex:2];
     [enc setBuffer:(__bridge id<MTLBuffer>)kh offset:0 atIndex:3];
     [enc setBuffer:(__bridge id<MTLBuffer>)vh offset:0 atIndex:4];
+    if (fused) {
+        [enc setBuffer:(__bridge id<MTLBuffer>)kc offset:0 atIndex:7];
+        [enc setBuffer:(__bridge id<MTLBuffer>)vc offset:0 atIndex:8];
+    }
     [enc setBytes:P length:sizeof(P) atIndex:5];
     [enc setBytes:F length:sizeof(F) atIndex:6];
-    NSUInteger tg = gRoPE2Split.maxTotalThreadsPerThreadgroup;
-    if ((NSUInteger)total < tg) tg = (NSUInteger)total;
-    [enc dispatchThreads:MTLSizeMake(total,1,1) threadsPerThreadgroup:MTLSizeMake(tg,1,1)];
-    [enc endEncoding];
+    if (fused) {
+        NSUInteger width = ((NSUInteger)headsQ + headsK + 1) / 2 * 32;
+        NSUInteger tg = MIN(width, MIN((NSUInteger)128, pipe.maxTotalThreadsPerThreadgroup));
+        [enc dispatchThreads:MTLSizeMake(width, seq, 1) threadsPerThreadgroup:MTLSizeMake(tg, 1, 1)];
+    } else {
+        NSUInteger tg = MIN((NSUInteger)total, pipe.maxTotalThreadsPerThreadgroup);
+        [enc dispatchThreads:MTLSizeMake(total, 1, 1) threadsPerThreadgroup:MTLSizeMake(tg, 1, 1)];
+    }
+    recorder_end_compute_encoder(rec, enc);
+    if (cache && !fused) {
+        recorder_memory_barrier(rec);
+        return mtl_recorder_f32_to_f16_kv_2d(rec, kh, 0, vDim, vh, 0, vDim,
+            kc, cacheOff, vDim, vc, cacheOff, vDim, seq, vDim);
+    }
     return 0;
 }
 
