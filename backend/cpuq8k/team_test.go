@@ -52,7 +52,7 @@ func TestSharedWorkers(t *testing.T) {
 		}
 		products = append(products, product{resident, slices.Clone(out.Storage().F32())})
 	}
-	if len(pool.groups) != 0 || pool.refs != 2 {
+	if pool.team != nil || pool.refs != 2 {
 		t.Fatal("unexpected state before parallel use")
 	}
 	for _, width := range []int{2, 4, 3, 4, 2} {
@@ -75,7 +75,15 @@ func TestSharedWorkers(t *testing.T) {
 			})
 		}
 		jobs.Wait()
-		if len(pool.groups) != 1 || pool.groups[0].width != width {
+		// After saturated traffic, the first unshared call drains the busy
+		// period and the next call installs the current native width.
+		for range 2 {
+			out, err := products[0].weight.QMatMul(x)
+			if err != nil || !slices.Equal(out.Storage().F32(), products[0].want) {
+				t.Fatal("unshared projection failed")
+			}
+		}
+		if pool.team == nil || pool.width != width {
 			t.Fatalf("wrong group for width %d", width)
 		}
 		// Workers can park between operations; the next publication must wake them.
@@ -86,7 +94,7 @@ func TestSharedWorkers(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if pool.refs != 1 || len(pool.groups) != 1 {
+	if pool.refs != 1 || pool.team == nil {
 		t.Fatal("closing one handle released the shared team")
 	}
 	out, err := products[1].weight.QMatMul(x)
@@ -96,32 +104,64 @@ func TestSharedWorkers(t *testing.T) {
 	if err := products[1].weight.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if pool.refs != 0 || len(pool.groups) != 0 {
+	if pool.refs != 0 || pool.team != nil {
 		t.Fatal("last handle retained native workers")
 	}
 }
 
-func TestBusyGroupsAndChangingLimits(t *testing.T) {
-	p := &workerPool{limit: 4, groupLimit: 2}
-	p.acquire()
-	defer p.release()
-	first, second := p.borrow(4, 2), p.borrow(4, 2)
-	if first == nil || second == nil || first == second || p.borrow(4, 2) != nil {
-		t.Fatal("did not bound simultaneous groups")
+func TestCloseWithActiveReaders(t *testing.T) {
+	if _, ok := backend.Get(backend.CPUQ8K); !ok {
+		t.Skip("requires vector kernel")
 	}
-	if p.borrow(2, 2) != nil {
-		t.Fatal("started another group while reducing the limit")
+	prev := runtime.GOMAXPROCS(4)
+	defer runtime.GOMAXPROCS(prev)
+	pool := &workerPool{limit: 4, groupLimit: 2}
+	const n, k = 512, 1024
+	h, err := (provider{pool: pool}).UploadQuant(make([]byte, n*(k/256)*144), uint32(gguf.Q4_K), n, k)
+	if err != nil {
+		t.Fatal(err)
 	}
-	p.put(first)
-	p.put(second)
-	next := p.borrow(2, 2)
-	if next == nil || len(p.groups) != 1 {
-		t.Fatal("did not retire excess idle helpers")
+	x := tensor.New(tensor.F32, tensor.Shape{1, k})
+	var jobs, ready sync.WaitGroup
+	ready.Add(6)
+	for range 6 {
+		jobs.Go(func() {
+			if _, err := h.QMatMul(x); err != nil {
+				t.Error(err)
+				ready.Done()
+				return
+			}
+			ready.Done()
+			for {
+				if _, err := h.QMatMul(x); err != nil {
+					return
+				}
+			}
+		})
 	}
-	p.put(next)
-	larger := p.borrow(4, 4)
-	if larger == nil || larger.width != 4 || len(p.groups) != 1 {
-		t.Fatal("did not replace smaller group")
+	ready.Wait()
+	if err := h.Close(); err != nil {
+		t.Fatal(err)
 	}
-	p.put(larger)
+	jobs.Wait()
+	if pool.team != nil || pool.refs != 0 {
+		t.Fatal("closed weight retained workers")
+	}
+}
+
+func TestSaturatedProjections(t *testing.T) {
+	p := new(workerPool)
+	if !p.enter(2) || p.enter(2) {
+		t.Fatal("overlapping callers did not use the Go scheduler at capacity")
+	}
+	p.leave()
+	p.leave()
+	if p.enter(2) {
+		t.Fatal("first unshared projection failed to drain the busy period")
+	}
+	p.leave()
+	if !p.enter(2) {
+		t.Fatal("lone caller did not resume native dispatch")
+	}
+	p.leave()
 }

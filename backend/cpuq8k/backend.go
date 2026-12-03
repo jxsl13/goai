@@ -147,6 +147,15 @@ func (w *weight) QMatMul(x *tensor.Tensor) (*tensor.Tensor, error) {
 	if x.Shape()[0] != 1 || x.Dtype() != tensor.F32 {
 		return gguf.QMatMul(x, w.original(), w.qt, w.rows, w.cols)
 	}
+	limit := runtime.GOMAXPROCS(0)
+	useGroup := false
+	if w.pool != nil {
+		limit = min(limit, w.pool.limit)
+		if limit > 1 {
+			useGroup = w.pool.enter(limit)
+			defer w.pool.leave()
+		}
+	}
 	x = x.Contiguous()
 	q, ok := quantize(x.Storage().F32()[x.Offset():][:w.cols])
 	if !ok {
@@ -157,25 +166,12 @@ func (w *weight) QMatMul(x *tensor.Tensor) (*tensor.Tensor, error) {
 	tiles := w.rows / 4
 	// One four-row tile covers 1,024 products per activation block.
 	workBlocks := tiles * len(q)
-	limit := runtime.GOMAXPROCS(0)
-	if w.pool != nil {
-		limit = min(limit, w.pool.limit)
-	}
 	width := limit
-	if w.pool != nil && w.pool.groupLimit > 0 {
+	if useGroup && w.pool.groupLimit > 0 {
 		width = min(width, w.pool.groupLimit)
 	}
 	workers := min(tiles, width, max(1, workBlocks/32))
-	if w.pool != nil && workers >= 2 && workers == width {
-		group := w.pool.borrow(limit, width)
-		if group == nil {
-			// Other callers can finish their own projection without waiting
-			// for a group or creating another set of workers.
-			w.matvec(q, dst, 0, tiles)
-		} else {
-			C.q8k_team_run(group.team, w.six, (*C.uint8_t)(&w.packed[0]), &q[0], (*C.float)(&dst[0]), C.int(tiles), C.int(len(q)))
-			w.pool.put(group)
-		}
+	if useGroup && workers >= 2 && workers == width && w.pool.run(w, q, dst, tiles, limit, width) {
 		return out, nil
 	}
 	parallel.Rows(workers, func(lo, hi int) { w.matvec(q, dst, lo*tiles/workers, hi*tiles/workers) })
