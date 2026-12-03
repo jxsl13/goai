@@ -5258,6 +5258,7 @@ func (r *Recorder) QMatMulResident(x *DeviceBuffer, w *ResidentQWeight, o *Devic
 	}
 	rc := C.mtl_recorder_qmatmul(r.handle, x.handle, w.handle, o.handle,
 		C.int(m), C.int(w.k), C.int(w.n), C.int(w.qt), r.takeBarrier())
+	runtime.KeepAlive(w)
 	if rc != 0 {
 		return fmt.Errorf("metal: Recorder qmatmul failed (%d)", int(rc))
 	}
@@ -5282,6 +5283,8 @@ func (r *Recorder) GatedFFNAdd(x *DeviceBuffer, gu, down *ResidentQWeight, resid
 	barrier := r.takeBarrier()
 	rc := C.mtl_recorder_gated_ffn(r.handle, x.handle, gu.handle, down.handle, residual.handle,
 		C.int(rows), C.int(gu.k), C.int(down.k), C.int(gu.qt), C.int(down.qt), barrier)
+	runtime.KeepAlive(gu)
+	runtime.KeepAlive(down)
 	if rc == 1 {
 		r.pendingBarrier = barrier != 0
 		return false, nil

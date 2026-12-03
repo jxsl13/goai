@@ -441,11 +441,12 @@ void mtl_devbuf_free(void* handle);
 // Returns 0 on success, -7 for an unknown qtype, nonzero otherwise.
 int mtl_qmatmul_resident(const float* X, void* wbuf, float* O, int M, int K, int N, int qtype);
 
-// mtl_recorder_qmatmul (§T413): record-mode quantized matmul over a DeviceBuffer X/O and a resident
-// quantized weight — the quantized batched-decode building block. Same qtype codes as above.
 int mtl_supports_packed_swiglu(void);
 int mtl_recorder_gated_ffn(void *rec, void *x, void *gu, void *down, void *residual,
                            int rows, int width, int hidden, int gateType, int downType, int barrierBefore);
+
+// mtl_recorder_qmatmul (§T413): record-mode quantized matmul over a DeviceBuffer X/O and a resident
+// quantized weight — the quantized batched-decode building block. Same qtype codes as above.
 int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, void* oh, int M, int K, int N, int qtype, int barrierBefore);
 
 // Heterogeneous QKV prefill group: q/k/v retain their original resident quantized buffers and

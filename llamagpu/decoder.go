@@ -355,7 +355,7 @@ type backendOps struct {
 	asyncEncode bool
 	// fusedGateUp: the backend's recorder implements swiGLUHalvesRecorder, so a SwiGLU FFN's
 	// ffn_gate|ffn_up can be column-fused into ONE GEMV (into the gu buffer) + one SwiGLUHalves op,
-	// instead of two GEMVs + a Binary SwiGLU. Set by the CUDA SwiGLU constructors; nil elsewhere.
+	// instead of two GEMVs + a Binary SwiGLU. Used by CUDA and compatible quantized Metal decoders.
 	fusedGateUp bool
 	// fusedF32QKV opts a backend into GPT's single-resident-weight QKV path. The recorder must
 	// implement f32QKVBandsRecorder so large prefills can address each output band without copies.
@@ -397,7 +397,7 @@ type block struct {
 	// projection, while Step keeps wq/wk/wv and therefore preserves the established decode kernels.
 	wqkvPrefill linear
 	// wGU is the column-fused ffn_gate|ffn_up projection: one [in, 2·hidden] weight whose output row
-	// is [gate | up]. Non-nil (built only when ops.fusedGateUp, i.e. CUDA SwiGLU) = recordFFN runs one
+	// is [gate | up]. Non-nil (built when ops.fusedGateUp) = recordFFN runs one
 	// GEMV into the gu buffer + one SwiGLUHalves; nil = the separate wG/wU two-GEMV SwiGLU path.
 	wGU                 linear
 	gAttn, gFFN, kC, vC buffer

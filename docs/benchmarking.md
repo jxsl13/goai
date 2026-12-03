@@ -51,6 +51,14 @@ go test ./backend/ref -bench .   # a single package
 Inputs come from `internal/bench` with explicit seeds, so numbers are
 reproducible across runs and machines.
 
+## Packed quantized SwiGLU on Apple M2 Pro, 2026-12-03
+
+A 128-token TinyLlama prompt reached 2,261.7 tokens/s, up from
+2,017.6. llama.cpp measured 2,008.1.
+Appending 256 tokens after a 1,536-token prefix reached
+1,633.2 tokens/s versus 1,755.3 for llama.cpp.
+[All 19 workloads and numerical checks](../internal/benchcompare/leadership/evidence/m2-packed-ffn-20261203/README.md).
+
 ## Metal weight cache across repeated decoder loads, 2026-12-03
 
 After two previous TinyLlama GPU decoder instances had been released in the

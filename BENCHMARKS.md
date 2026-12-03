@@ -315,19 +315,19 @@ both are corrected here.
 
 ## 2. LLM inference on Apple silicon — vs llama.cpp Metal
 
-The [December M2 Pro context sweep](internal/benchcompare/leadership/evidence/m2-tinyllama-metal-20261202/README.md)
-compares GoAI with llama.cpp v1.1.0 on matching GGUF weights and f16 K/V.
-GoAI led the four nonempty decode depths in all three campaigns. The updated short and mixed projections put GoAI ahead at
-16, 32, 256, 512, 1,024 and 2,048 prompt tokens in all five campaigns.
-llama.cpp had the higher median at 64 and 128. The earlier results below
-retain their original builds and configurations.
-[Latest empty-context prefill measurements](internal/benchcompare/leadership/evidence/m2-mixed-prefill-20261203/README.md)
+On December 3, 2026, GoAI led llama.cpp v1.1.0 at all eight empty-context
+prompt lengths from 16 to 2,048 tokens in all eight paired campaigns.
+Both engines used the same TinyLlama-1.1B Q4_K_M weights, f16 KV and the
+same M2 Pro. At 128 tokens GoAI reached 2,261.7 tokens/s and llama.cpp
+reached 2,008.1. GoAI also led at all four nonempty decode depths. For a
+64-token generation starting at depth zero, llama.cpp led 185.6 to 184.5.
 
-For multi-token appends to a populated cache, grouping two query rows raised
-GoAI throughput from 1,298.1 to 1,584.4 tokens/s for 256 tokens after a
-1,536-token prefix. llama.cpp reached 1,753.3 and led all six append shapes.
-[Cached-prompt results and controls](internal/benchcompare/leadership/evidence/m2-cached-values-20261203/README.md)
+GoAI had higher medians for the three 32-token cached appends. llama.cpp
+led for 64, 128 and 256 appended tokens. At 256 tokens after a 1,536-token
+prefix, GoAI reached 1,633.2 tokens/s and llama.cpp reached 1,755.3.
+[All 19 workloads, campaign wins, samples and numerical checks](internal/benchcompare/leadership/evidence/m2-packed-ffn-20261203/README.md).
 
+The measurements below use earlier builds and model configurations.
 
 *M2 Pro. Identical 17.7 M-parameter F32 GGUF exported by
 `internal/benchcompare/exportgguf`, llama.cpp `llama-bench`, 2026-07-14,
