@@ -50,33 +50,32 @@ inline half2 q6_pair(device const uchar *block, float d, ushort band, ushort par
     return half2(scale * float2(short2(q) - 32));
 }
 
-kernel void quant_prefill(device const half2 *x [[buffer(0)]],
-                          device const uchar *weights [[buffer(1)]],
-                          device float *out [[buffer(2)]],
-                          constant Shape &s [[buffer(3)]],
-                          uint group [[threadgroup_position_in_grid]],
-                          ushort simd [[simdgroup_index_in_threadgroup]],
-                          ushort lane [[thread_index_in_simdgroup]]) {
+// Split four token tiles between two workgroups for the wider homogeneous projections.
+// The smaller Q/K/V segments share one dispatch and reuse each decoded weight across the batch.
+template<bool sixBit, bool split>
+inline void project_tile(device const half2 *x, device const uchar *weights,
+                         device float *out, constant Shape &s, uint outputRow,
+                         uint weightRow, uint tileGroup, ushort lane) {
     ushort2 pos = fragment_position(lane);
-    uint firstRow = 8 * (2 * group + simd);
-    if (firstRow >= s.outputs) return;
-    uint row = firstRow + pos.x;
+    uint row = outputRow + pos.x;
+    ushort tiles = split && tokenTiles == 4 ? 2 : tokenTiles;
+    uint firstTile = tileGroup * tiles;
     uint blocks = s.inputs / 256;
-    uint bytes = q6 ? 210 : 144;
-    device const uchar *block = weights + ulong(row) * blocks * bytes;
+    uint bytes = sixBit ? 210 : 144;
+    device const uchar *block = weights + ulong(weightRow + pos.x) * blocks * bytes;
     float2 sum[4] = {};
 
     for (uint b = 0; b < blocks; b++, block += bytes) {
-        float d = *(device const half *)(block + (q6 ? 208 : 0));
-        float dmin = q6 ? 0 : float(*(device const half *)(block + 2));
+        float d = *(device const half *)(block + (sixBit ? 208 : 0));
+        float dmin = sixBit ? 0 : float(*(device const half *)(block + 2));
         #pragma clang loop unroll(full)
         for (ushort band = 0; band < 8; band++) {
-            float2 params = q6 ? float2(0) : q4_scale_min(block + 4, band, d, dmin);
+            float2 params = sixBit ? float2(0) : q4_scale_min(block + 4, band, d, dmin);
             #pragma clang loop unroll(full)
             for (ushort part = 0; part < 4; part++) {
                 ushort offset = 8 * part + pos.y;
                 half2 pair;
-                if (q6) {
+                if (sixBit) {
                     pair = q6_pair(block, d, band, part, offset);
                 } else {
                     uchar2 q = *(device const uchar2 *)(block + 16 + 32 * (band / 2) + offset);
@@ -88,8 +87,8 @@ kernel void quant_prefill(device const half2 *x [[buffer(0)]],
                 w.thread_elements()[1] = pair.y;
                 uint kTile = b * 32 + band * 4 + part;
                 #pragma clang loop unroll(full)
-                for (ushort t = 0; t < tokenTiles; t++) {
-                    half2 activation = x[(kTile * tokenTiles + t) * 32 + lane];
+                for (ushort t = 0; t < tiles; t++) {
+                    half2 activation = x[(kTile * tokenTiles + firstTile + t) * 32 + lane];
                     simdgroup_half8x8 a;
                     a.thread_elements()[0] = activation.x;
                     a.thread_elements()[1] = activation.y;
@@ -104,10 +103,55 @@ kernel void quant_prefill(device const half2 *x [[buffer(0)]],
     }
 
     #pragma clang loop unroll(full)
-    for (ushort t = 0; t < tokenTiles; t++) {
-        uint token = 8 * t + pos.y;
+    for (ushort t = 0; t < tiles; t++) {
+        uint token = 8 * (firstTile + t) + pos.y;
         if (token < s.tokens) out[ulong(token) * s.outputs + row] = float(half(sum[t].x));
         if (token + 1 < s.tokens) out[ulong(token + 1) * s.outputs + row] = float(half(sum[t].y));
+    }
+}
+
+kernel void quant_prefill(device const half2 *x [[buffer(0)]],
+                          device const uchar *weights [[buffer(1)]],
+                          device float *out [[buffer(2)]],
+                          constant Shape &s [[buffer(3)]],
+                          uint2 group [[threadgroup_position_in_grid]],
+                          ushort simd [[simdgroup_index_in_threadgroup]],
+                          ushort lane [[thread_index_in_simdgroup]]) {
+    uint row = 8 * (2 * group.x + simd);
+    if (row >= s.outputs) return;
+    if (q6) {
+        project_tile<true, true>(x, weights, out, s, row, row, group.y, lane);
+    } else {
+        project_tile<false, true>(x, weights, out, s, row, row, group.y, lane);
+    }
+}
+
+kernel void mixed_prefill(device const half2 *x [[buffer(0)]],
+                          device const uchar *weights [[buffer(1)]],
+                          device float *out [[buffer(2)]],
+                          constant Shape &s [[buffer(3)]],
+                          device const uchar *wk [[buffer(4)]],
+                          device const uchar *wv [[buffer(5)]],
+                          constant uint *segments [[buffer(6)]],
+                          uint2 group [[threadgroup_position_in_grid]],
+                          ushort simd [[simdgroup_index_in_threadgroup]],
+                          ushort lane [[thread_index_in_simdgroup]]) {
+    uint row = 8 * (2 * group.x + simd);
+    if (row >= s.outputs) return;
+    uint segment = 0, start = 0;
+    if (row >= segments[1]) {
+        segment = 2;
+        start = segments[1];
+        weights = wv;
+    } else if (row >= segments[0]) {
+        segment = 1;
+        start = segments[0];
+        weights = wk;
+    }
+    if (segments[2] & (1u << segment)) {
+        project_tile<true, false>(x, weights, out, s, row, row - start, 0, lane);
+    } else {
+        project_tile<false, false>(x, weights, out, s, row, row - start, 0, lane);
     }
 }
 

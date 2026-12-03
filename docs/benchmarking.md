@@ -86,6 +86,15 @@ GOMAXPROCS=1 .venv/bin/python testdata/bench_svc_fit.py /tmp/classic.test --base
 Omit `--baseline` for a two-way comparison. Use `GOEXPERIMENT=` for the
 portable build and `GOMAXPROCS=12` for the parallel run.
 
+## Short grouped QKV on M2 Pro, 2026-12-03
+
+At 32 prompt tokens, TinyLlama-1.1B Q4_K_M improved from 22.960 to
+21.992 ms in alternating GoAI builds. Five live comparisons put GoAI at
+1,458.5 tokens/s and llama.cpp b12774 at 1,430.6 with f16 KV. GoAI led
+all five runs at 16, 32, 256, 512, 1,024 and 2,048 tokens. llama.cpp had
+the higher median at 64 and 128.
+[All prompt lengths, cache setup and parity](../internal/benchcompare/leadership/evidence/m2-mixed-prefill-20261203/README.md)
+
 ## Cached attention scores on M2 Pro, 2026-12-03
 
 Appending 256 tokens after a 1,536-token prefix improved from 486.4 to
