@@ -3,6 +3,7 @@
 
 Build ./classic with go test -c, then pass the path to its test binary.
 --baseline accepts a second binary built with the same comparison fixture.
+--scipy includes cKDTree with exact Euclidean queries and uniform label voting.
 """
 import argparse
 import csv
@@ -33,7 +34,7 @@ def go_times(binary, iterations, env):
     return times
 
 
-def sklearn_times(make, x, y, queries, iterations):
+def estimator_times(make, x, y, queries, iterations):
     def fit():
         return make().fit(x, y)
 
@@ -47,6 +48,32 @@ def sklearn_times(make, x, y, queries, iterations):
             run()
         times[name] = (time.perf_counter_ns() - start) / iterations
     return times
+
+
+class SciPyKNN:
+    def __init__(self, workers):
+        self.workers = workers
+
+    def fit(self, x, y):
+        from scipy.spatial import cKDTree
+
+        self.tree = cKDTree(x)
+        self.classes, self.labels = np.unique(y, return_inverse=True)
+        return self
+
+    def votes(self, x):
+        _, neighbors = self.tree.query(x, k=5, eps=0, p=2, workers=self.workers)
+        classes = len(self.classes)
+        offsets = np.arange(len(x))[:, None] * classes
+        counts = np.bincount((offsets + self.labels[neighbors]).ravel(),
+                             minlength=len(x) * classes)
+        return counts.reshape(len(x), classes)
+
+    def predict(self, x):
+        return self.classes[self.votes(x).argmax(axis=1)]
+
+    def predict_proba(self, x):
+        return self.votes(x) / 5
 
 
 def compare(args):
@@ -80,8 +107,18 @@ def compare(args):
         model = make().fit(x, y)
         name = f"sklearn-{algo}"
         predictors[name] = (model.predict(queries), model.predict_proba(queries))
-        arms[name] = lambda make=make: sklearn_times(make, x, y, queries, args.iterations)
+        arms[name] = lambda make=make: estimator_times(make, x, y, queries, args.iterations)
         print(name, "fitted search method", model._fit_method, flush=True)
+    if args.scipy:
+        import scipy
+
+        def make_scipy():
+            return SciPyKNN(args.workers)
+
+        model = make_scipy().fit(x, y)
+        predictors["scipy-ckdtree"] = (model.predict(queries), model.predict_proba(queries))
+        arms["scipy-ckdtree"] = lambda: estimator_times(make_scipy, x, y, queries, args.iterations)
+        print("SciPy", scipy.__version__, "cKDTree", flush=True)
     for pred, proba in predictors.values():
         np.testing.assert_array_equal(pred, predictors["goai"][0])
         np.testing.assert_array_equal(proba, predictors["goai"][1])
@@ -111,6 +148,7 @@ if __name__ == "__main__":
     parser.add_argument("--workers", type=int, default=1)
     parser.add_argument("--iterations", type=int, default=12)
     parser.add_argument("--rounds", type=int, default=10)
+    parser.add_argument("--scipy", action="store_true")
     parser.add_argument("--csv", type=Path)
     args = parser.parse_args()
     if min(args.workers, args.iterations, args.rounds) < 1:

@@ -160,6 +160,20 @@ func knnWeightsInto(nb []neighbour, w KNNWeights, s *knnScratch) []float64 {
 	return out
 }
 
+type knnSearch func(query []float64, scratch *knnScratch) []neighbour
+
+func newKNNSearch(x [][]float64, cfg knnConfig) knnSearch {
+	if search := newPackedKNNSearch(x, cfg); search != nil {
+		return search
+	}
+	if tree := buildBallTree(x, ballMetricOf(cfg.metric)); tree != nil {
+		return func(q []float64, s *knnScratch) []neighbour {
+			return tree.kNNInto(q, cfg.k, &s.h)
+		}
+	}
+	return func(q []float64, _ *knnScratch) []neighbour { return nearest(x, q, cfg) }
+}
+
 // --- classifier ---------------------------------------------------------------
 
 // KNNClassifier is a k-nearest-neighbours classifier (Cover & Hart 1967, §C18).
@@ -188,11 +202,10 @@ func knnWeightsInto(nb []neighbour, w KNNWeights, s *knnScratch) []float64 {
 // prediction time.
 type KNNClassifier struct {
 	cfg     knnConfig
-	x       [][]float64
 	yi      []int // class index per training row (into classes)
 	classes []int // sorted distinct labels
 	nFeat   int
-	tree    *ballTree // spatial index over x (nil ⇒ brute-force fallback for tiny n)
+	search  knnSearch
 	fitted  bool
 }
 
@@ -218,23 +231,12 @@ func (m *KNNClassifier) Fit(x [][]float64, y []int) error {
 		return fmt.Errorf("classic: knn k=%d exceeds n=%d training samples", m.cfg.k, len(x))
 	}
 	classes, yi := encodeLabels(y)
-	m.x = x
 	m.yi = yi
 	m.classes = classes
 	m.nFeat = d
-	m.tree = buildBallTree(x, ballMetricOf(m.cfg.metric))
+	m.search = newKNNSearch(x, m.cfg)
 	m.fitted = true
 	return nil
-}
-
-// knn returns the k nearest training rows to row using the ball-tree index when
-// one was built, falling back to the brute-force scan for tiny training sets.
-// Both paths produce the identical (dist, idx)-ordered neighbour set.
-func (m *KNNClassifier) knnInto(row []float64, s *knnScratch) []neighbour {
-	if m.tree != nil {
-		return m.tree.kNNInto(row, m.cfg.k, &s.h)
-	}
-	return nearest(m.x, row, m.cfg)
 }
 
 // vote returns the per-class summed neighbour weights for one query row.
@@ -288,9 +290,10 @@ func knnParallelChunks(n int, body func(lo, hi int)) {
 // — the heap is truncated to zero length, the weights are written for all len(nb) entries, and
 // the scores are explicitly cleared.
 type knnScratch struct {
-	h      knnHeap
-	w      []float64
-	scores []float64
+	h          knnHeap
+	queryCodes []uint32
+	w          []float64
+	scores     []float64
 }
 
 // classScores returns a cleared per-class accumulator of width n.
@@ -318,7 +321,7 @@ func knnParallelScratch(n int, body func(i int, s *knnScratch)) {
 // voteInto returns the per-class summed neighbour weights for one query row, using s for every
 // intermediate. The returned slice is s's own buffer and is valid only until the next call.
 func (m *KNNClassifier) voteInto(row []float64, s *knnScratch) []float64 {
-	nb := m.knnInto(row, s)
+	nb := m.search(row, s)
 	w := knnWeightsInto(nb, m.cfg.weights, s)
 	scores := s.classScores(len(m.classes))
 	for i, n := range nb {
@@ -409,10 +412,9 @@ func (m *KNNClassifier) Classes() []int { return append([]int(nil), m.classes...
 // fresh for each query.
 type KNNRegressor struct {
 	cfg    knnConfig
-	x      [][]float64
 	y      []float64
 	nFeat  int
-	tree   *ballTree // spatial index over x (nil ⇒ brute-force fallback for tiny n)
+	search knnSearch
 	fitted bool
 }
 
@@ -436,21 +438,11 @@ func (m *KNNRegressor) Fit(x [][]float64, y []float64) error {
 	if m.cfg.k > len(x) {
 		return fmt.Errorf("classic: knn k=%d exceeds n=%d training samples", m.cfg.k, len(x))
 	}
-	m.x = x
 	m.y = y
 	m.nFeat = d
-	m.tree = buildBallTree(x, ballMetricOf(m.cfg.metric))
+	m.search = newKNNSearch(x, m.cfg)
 	m.fitted = true
 	return nil
-}
-
-// knnReg returns the k nearest training rows to row using the ball-tree index
-// when built, else the brute-force scan — identical neighbour sets either way.
-func (m *KNNRegressor) knnReg(row []float64, s *knnScratch) []neighbour {
-	if m.tree != nil {
-		return m.tree.kNNInto(row, m.cfg.k, &s.h)
-	}
-	return nearest(m.x, row, m.cfg)
 }
 
 // Predict returns the predicted value for each row of X. It errors if called
@@ -466,7 +458,7 @@ func (m *KNNRegressor) Predict(x [][]float64) ([]float64, error) {
 	}
 	out := make([]float64, len(x))
 	knnParallelScratch(len(x), func(i int, s *knnScratch) {
-		nb := m.knnReg(x[i], s)
+		nb := m.search(x[i], s)
 		w := knnWeightsInto(nb, m.cfg.weights, s)
 		var num, den float64
 		//perfscan:ignore PS3010 line out of range (file 387 lines); stale finding

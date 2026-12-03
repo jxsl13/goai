@@ -658,6 +658,11 @@ GoAI versus 2.176 ms for scikit-learn auto. At one worker scikit-learn
 led at 3.855 ms versus GoAI’s 9.860 ms.
 [Updated fit and prediction results](internal/benchcompare/leadership/evidence/m2-ball-tree-build-20261203/README.md).
 
+With ARM64 SIMD enabled, a fresh fit and 512 predictions took
+2.427 ms with one worker and 0.627 ms with 12 workers on M2 Pro.
+scikit-learn auto took 3.854 and 2.209 ms. SciPy cKDTree with
+uniform voting took 9.545 and 2.821 ms. [Raw timing and accuracy checks](internal/benchcompare/leadership/evidence/m2-knn-dot-20261203/README.md).
+
 Honesty note (§B103): an earlier revision claimed "beats or matches every
 method." It was measured against an **unrecorded** scikit-learn via an uncommitted
 script and does not reproduce against 1.9.0 — GoAI's own numbers reproduce

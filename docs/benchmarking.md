@@ -75,6 +75,12 @@ build and 2.176 ms for scikit-learn auto. At one worker GoAI took
 9.860 ms and scikit-learn auto took 3.855 ms.
 [Construction, query controls and raw samples](../internal/benchcompare/leadership/evidence/m2-ball-tree-build-20261203/README.md).
 
+A Darwin ARM64 SIMD build screened candidates with integer dot products and
+ranked the survivors in float64. With one worker the same fit and prediction
+took 2.427 ms for GoAI, 3.854 ms for scikit-learn auto and
+9.545 ms for SciPy cKDTree with uniform votes. All labels and vote
+shares matched. [Twelve-round comparison and geometry controls](../internal/benchcompare/leadership/evidence/m2-knn-dot-20261203/README.md).
+
 ## RBF SVC fit on Apple M2 Pro, 2026-12-02
 
 GoAI and scikit-learn 1.9.1 (NumPy 2.5.5) fitted fresh binary RBF classifiers

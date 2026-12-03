@@ -126,6 +126,10 @@ func (bt *ballTree) distSq(a, b []float64) float64 {
 		}
 		return s
 	}
+	return squaredEuclidean(a, b)
+}
+
+func squaredEuclidean(a, b []float64) float64 {
 	var s float64
 	for i := range a {
 		d := a[i] - b[i]
@@ -339,10 +343,18 @@ func (bt *ballTree) kNNInto(query []float64, k int, h *knnHeap) []neighbour {
 	if bt.sorted != nil && slices.ContainsFunc(query, math.IsNaN) {
 		bt = bt.sorted()
 	}
-	h.k, h.items, h.squaredLimit = k, h.items[:0], math.Inf(1)
+	h.reset(k)
 	if bt.root != nil {
 		bt.searchKNN(bt.root, query, h, bt.distSq(query, bt.root.centroid))
 	}
+	return h.ranked()
+}
+
+func (h *knnHeap) reset(k int) {
+	h.k, h.items, h.squaredLimit = k, h.items[:0], math.Inf(1)
+}
+
+func (h *knnHeap) ranked() []neighbour {
 	out := h.items
 	for i := 1; i < len(out); i++ {
 		c := out[i]
