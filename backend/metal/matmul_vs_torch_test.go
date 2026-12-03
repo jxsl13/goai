@@ -5,6 +5,9 @@ package metal
 // TestMatMulSquareShapesVsTorch records goai's Metal matmul at the square shapes
 // internal/benchcompare/python_compare.py times torch on, so the two can be read together.
 //
+// These historical figures time ProbeGEMMDtype, which calls MPS directly. For the public
+// host and recorder paths on current GoAI, use TestMetalDenseMatMulCampaign.
+//
 // It exists because the recorded claim — matmul "~3.5x behind torch-mps" — is badly stale and has
 // the sign wrong. Measured back-to-back in one session (torch 2.13.0, numpy 2.5.2, M2 Pro):
 //

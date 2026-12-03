@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Accelerated float32 matrix products on Apple M2, including strided bands, residual accumulation and irregular dimensions. SmolLM2-135M-Instruct eight-token prefill improved from 28.59 to 5.57 ms.
+
 - Accelerated M2 short-context token generation for float32 and binary16 KV caches. Empty-context TinyLlama generation reached 195.9 tokens/s with f16 KV.
 
 - Added opt-in M2 cached attention for quantized decoders with binary16 K/V. The 256-token TinyLlama append after a 1,536-token prefix reached 1,963.0 tokens/s.

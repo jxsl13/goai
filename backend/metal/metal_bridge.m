@@ -4400,6 +4400,9 @@ int mtl_recorder_binary(void* rec, void* ah, void* bh, void* oh, int n, int op, 
     return 0;
 }
 
+static BOOL encode_m2_matmul(void *rec, id<MTLBuffer> a, size_t aOff, id<MTLBuffer> b, size_t bOff,
+                             id<MTLBuffer> out, size_t outOff, int m, int k, int n, int bStride, bool accumulate);
+
 // mtl_recorder_matmul encodes C = A·B (MPS, f32) over the device buffers ah, bh, ch into the
 // recorder's command buffer. C must be a distinct device buffer (MPS forbids aliasing result).
 // M×K · K×N → M×N, all row-major. No commit — intermediates stay device-resident (§T369).
@@ -4412,6 +4415,7 @@ int mtl_recorder_matmul(void* rec, void* ah, void* bh, void* ch, int M, int K, i
     id<MTLBuffer> aBuf = (__bridge id<MTLBuffer>)ah;
     id<MTLBuffer> bBuf = (__bridge id<MTLBuffer>)bh;
     id<MTLBuffer> cBuf = (__bridge id<MTLBuffer>)ch;
+    if (encode_m2_matmul(rec, aBuf, 0, bBuf, 0, cBuf, 0, M, K, N, N, accumulate != 0)) return 0;
     MPSMatrixDescriptor* aDesc = [MPSMatrixDescriptor matrixDescriptorWithRows:M columns:K rowBytes:(size_t)K*sizeof(float) dataType:MPSDataTypeFloat32];
     MPSMatrixDescriptor* bDesc = [MPSMatrixDescriptor matrixDescriptorWithRows:K columns:N rowBytes:(size_t)N*sizeof(float) dataType:MPSDataTypeFloat32];
     MPSMatrixDescriptor* cDesc = [MPSMatrixDescriptor matrixDescriptorWithRows:M columns:N rowBytes:(size_t)N*sizeof(float) dataType:MPSDataTypeFloat32];
@@ -4440,6 +4444,7 @@ int mtl_recorder_matmul_strided_b(void* rec, void* ah, void* bh, void* ch,
     id<MTLBuffer> aBuf = (__bridge id<MTLBuffer>)ah;
     id<MTLBuffer> bBuf = (__bridge id<MTLBuffer>)bh;
     id<MTLBuffer> cBuf = (__bridge id<MTLBuffer>)ch;
+    if (encode_m2_matmul(rec, aBuf, 0, bBuf, (size_t)bOffset * sizeof(float), cBuf, 0, M, K, N, bStride, false)) return 0;
     MPSMatrixDescriptor* aDesc = [MPSMatrixDescriptor matrixDescriptorWithRows:M columns:K rowBytes:(size_t)K*sizeof(float) dataType:MPSDataTypeFloat32];
     MPSMatrixDescriptor* bDesc = [MPSMatrixDescriptor matrixDescriptorWithRows:K columns:N rowBytes:(size_t)bStride*sizeof(float) dataType:MPSDataTypeFloat32];
     MPSMatrixDescriptor* cDesc = [MPSMatrixDescriptor matrixDescriptorWithRows:M columns:N rowBytes:(size_t)N*sizeof(float) dataType:MPSDataTypeFloat32];
@@ -5890,7 +5895,7 @@ static id<MTLLibrary> m2_prefill_library(void) {
 }
 
 typedef enum {
-    M2PackedProjection, M2CachedScores, M2FlashPartials, M2GateInput, M2GateProduct, M2ScratchCount
+    M2PackedProjection, M2CachedScores, M2FlashPartials, M2GateInput, M2GateProduct, M2PadA, M2PadB, M2ScratchCount
 } M2ScratchKind;
 
 // Each command buffer owns its writable scratch until completion. Keep one
@@ -5923,6 +5928,102 @@ static id<MTLBuffer> recorder_prefill_scratch(void *rec, M2ScratchKind kind, NSU
         }];
     }
     return buffer;
+}
+
+static BOOL encode_m2_matmul(void *rec, id<MTLBuffer> a, size_t aOff, id<MTLBuffer> b, size_t bOff,
+                             id<MTLBuffer> out, size_t outOff, int m, int k, int n, int bStride, bool accumulate) {
+    if (!m2PrefillSource || m <= 0 || n <= 0 || k < 32 || bStride < n) return NO;
+    size_t cells = (size_t)m * n;
+    size_t aCells = (size_t)m * k, bCells = (size_t)(k - 1) * bStride + n;
+    if (cells > UINT32_MAX || aCells > UINT32_MAX || bCells > UINT32_MAX || cells * (size_t)k < (1u << 16)) return NO;
+    if (aOff > a.length || bOff > b.length || outOff > out.length ||
+        (a.length - aOff) / sizeof(float) < aCells ||
+        (b.length - bOff) / sizeof(float) < bCells ||
+        (out.length - outOff) / sizeof(float) < cells) return NO;
+
+    // Wider fragments reuse each input tile across more products. For a
+    // short column dimension, small fragments expose more independent rows.
+    uint16_t tile = 2;
+    if (n <= 32 || (k < 128 && n <= 64)) tile = 0;
+    else if (m <= 8 || n <= 64) tile = 1;
+    else if (m >= 24 && k >= 512 && n >= 512) tile = 3;
+    if (m >= 1024 && n >= 1024 && k >= 1536) tile = 4;
+    static const unsigned rows[] = {8, 8, 16, 32, 32}, cols[] = {8, 16, 16, 32, 64};
+    unsigned bands = ((unsigned)n + cols[tile] - 1) / cols[tile];
+    unsigned blocks = ((unsigned)m + rows[tile] - 1) / rows[tile];
+    bool packed = k % 8 == 0 && n % 8 == 0 && bStride % 2 == 0 && ((aOff | bOff | outOff) & 7) == 0;
+    // With few output fragments, let several SIMD groups share a tile.
+    // Keep at least 64 inner elements per group to amortize the reduction.
+    unsigned paddedRows = blocks * rows[tile], paddedInner = ((unsigned)k + 7) / 8 * 8;
+    unsigned paddedCols = bands * cols[tile];
+    size_t aPacked = (size_t)paddedRows * paddedInner, bPacked = (size_t)paddedInner * paddedCols;
+    id<MTLBuffer> aa = nil, bb = nil;
+    static dispatch_once_t initPad;
+    static id<MTLComputePipelineState> pad;
+    // Large ragged products amortize the copy into complete input tiles.
+    // Repack on each call since the caller can modify either source.
+    if (!packed && m >= 128 && n >= 128 && k >= 128 && MAX(aPacked, bPacked) <= (4u << 20)) {
+        dispatch_once(&initPad, ^{
+            id<MTLFunction> fn = [m2_prefill_library() newFunctionWithName:@"dense_pack"];
+            if (fn) pad = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+        });
+        if (pad) {
+            aa = recorder_prefill_scratch(rec, M2PadA, aPacked * sizeof(float));
+            bb = recorder_prefill_scratch(rec, M2PadB, bPacked * sizeof(float));
+        }
+    }
+    uint16_t layout = 0;
+    if (aa && bb) layout = 3;
+    else if (packed) layout = m % rows[tile] == 0 && n % cols[tile] == 0 ? 2 : 1;
+    unsigned parts = 1, limit = MIN(m, n) >= 256 ? 1 : (packed ? 4 : 8);
+    while (parts < limit && (size_t)bands * blocks * parts < 512 && (unsigned)k >= parts * 128) parts *= 2;
+
+    unsigned slot = __builtin_ctz(parts);
+    NSUInteger shared = parts > 1 ? parts * rows[tile] * cols[tile] * sizeof(float) : 16;
+    if (shared > gDevice.maxThreadgroupMemoryLength) return NO;
+    static dispatch_once_t init[5][4][2][4];
+    static id<MTLComputePipelineState> pipelines[5][4][2][4];
+    dispatch_once(&init[tile][layout][accumulate][slot], ^{
+        MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
+        [values setConstantValue:&tile type:MTLDataTypeUShort atIndex:6];
+        [values setConstantValue:&layout type:MTLDataTypeUShort atIndex:7];
+        [values setConstantValue:&accumulate type:MTLDataTypeBool atIndex:8];
+        uint16_t partitions = parts;
+        [values setConstantValue:&partitions type:MTLDataTypeUShort atIndex:9];
+        id<MTLFunction> fn = [m2_prefill_library() newFunctionWithName:@"dense_matmul" constantValues:values error:NULL];
+        if (fn) pipelines[tile][layout][accumulate][slot] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    });
+    id<MTLComputePipelineState> pipe = pipelines[tile][layout][accumulate][slot];
+    if (pipe.threadExecutionWidth != 32 || pipe.maxTotalThreadsPerThreadgroup < MAX(64u, parts * 32)) return NO;
+    struct { uint32_t m, k, n, bStride; } shape = {m, k, n, bStride};
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"matmul.f32");
+    if (layout == 3) {
+        struct { uint32_t m, k, n, stride, rows, inner, cols; } sizes = {
+            m, k, n, bStride, paddedRows, paddedInner, paddedCols
+        };
+        [enc setComputePipelineState:pad];
+        [enc setBuffer:a offset:aOff atIndex:0];
+        [enc setBuffer:b offset:bOff atIndex:1];
+        [enc setBuffer:aa offset:0 atIndex:2];
+        [enc setBuffer:bb offset:0 atIndex:3];
+        [enc setBytes:&sizes length:sizeof(sizes) atIndex:4];
+        [enc dispatchThreads:MTLSizeMake((aPacked + bPacked) / 4, 1, 1)
+            threadsPerThreadgroup:MTLSizeMake(MIN((NSUInteger)256, pad.maxTotalThreadsPerThreadgroup), 1, 1)];
+        [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+        a = aa; b = bb; aOff = 0; bOff = 0;
+        shape.k = paddedInner; shape.bStride = paddedCols;
+    }
+    [enc setComputePipelineState:pipe];
+    [enc setBuffer:a offset:aOff atIndex:0];
+    [enc setBuffer:b offset:bOff atIndex:1];
+    [enc setBuffer:out offset:outOff atIndex:2];
+    [enc setThreadgroupMemoryLength:shared atIndex:0];
+    [enc setBytes:&shape length:sizeof(shape) atIndex:3];
+    [enc dispatchThreadgroups:MTLSizeMake(parts > 1 ? bands : (bands + 1) / 2, blocks, 1)
+        threadsPerThreadgroup:MTLSizeMake(parts > 1 ? 32 * parts : 64, 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+    recorder_end_active_compute_encoder(rec);
+    return YES;
 }
 
 static BOOL encode_m2_flash_mm(void *rec, void *qh, void *kh, void *vh, void *oh,
@@ -13243,24 +13344,27 @@ int mtl_matmul_f32(const float* A, const float* B, float* C, int M, int K, int N
         if (cBuf == nil) { cOff = 0; cBuf = pool_buf(cLen); }
         if (aBuf == nil || bBuf == nil || cBuf == nil) return -2;
 
-        // Descriptor dims describe the STORED matrix; the transpose flag reinterprets it.
-        int aRows = transA ? K : M, aCols = transA ? M : K;
-        int bRows = transB ? N : K, bCols = transB ? K : N;
-        MPSMatrixDescriptor* aDesc = [MPSMatrixDescriptor matrixDescriptorWithRows:aRows columns:aCols rowBytes:(size_t)aCols * sizeof(float) dataType:MPSDataTypeFloat32];
-        MPSMatrixDescriptor* bDesc = [MPSMatrixDescriptor matrixDescriptorWithRows:bRows columns:bCols rowBytes:(size_t)bCols * sizeof(float) dataType:MPSDataTypeFloat32];
-        MPSMatrixDescriptor* cDesc = [MPSMatrixDescriptor matrixDescriptorWithRows:M columns:N rowBytes:(size_t)N * sizeof(float) dataType:MPSDataTypeFloat32];
-
-        MPSMatrix* mA = [[MPSMatrix alloc] initWithBuffer:aBuf offset:aOff descriptor:aDesc];
-        MPSMatrix* mB = [[MPSMatrix alloc] initWithBuffer:bBuf offset:bOff descriptor:bDesc];
-        MPSMatrix* mC = [[MPSMatrix alloc] initWithBuffer:cBuf offset:cOff descriptor:cDesc];
-
-        MPSMatrixMultiplication* mm = [[MPSMatrixMultiplication alloc]
-            initWithDevice:gDevice transposeLeft:(transA?YES:NO) transposeRight:(transB?YES:NO)
-            resultRows:M resultColumns:N interiorColumns:K alpha:1.0 beta:0.0];
-
         id<MTLCommandBuffer> cmd = [gQueue commandBuffer];
         if (cmd == nil) return -3;
-        [mm encodeToCommandBuffer:cmd leftMatrix:mA rightMatrix:mB resultMatrix:mC];
+        if (transA || transB || !encode_m2_matmul((__bridge void *)cmd, aBuf, aOff, bBuf, bOff,
+                                                  cBuf, cOff, M, K, N, N, false)) {
+            // Descriptor dims describe the STORED matrix; the transpose flag reinterprets it.
+            int aRows = transA ? K : M, aCols = transA ? M : K;
+            int bRows = transB ? N : K, bCols = transB ? K : N;
+            MPSMatrixDescriptor* aDesc = [MPSMatrixDescriptor matrixDescriptorWithRows:aRows columns:aCols rowBytes:(size_t)aCols * sizeof(float) dataType:MPSDataTypeFloat32];
+            MPSMatrixDescriptor* bDesc = [MPSMatrixDescriptor matrixDescriptorWithRows:bRows columns:bCols rowBytes:(size_t)bCols * sizeof(float) dataType:MPSDataTypeFloat32];
+            MPSMatrixDescriptor* cDesc = [MPSMatrixDescriptor matrixDescriptorWithRows:M columns:N rowBytes:(size_t)N * sizeof(float) dataType:MPSDataTypeFloat32];
+
+            MPSMatrix* mA = [[MPSMatrix alloc] initWithBuffer:aBuf offset:aOff descriptor:aDesc];
+            MPSMatrix* mB = [[MPSMatrix alloc] initWithBuffer:bBuf offset:bOff descriptor:bDesc];
+            MPSMatrix* mC = [[MPSMatrix alloc] initWithBuffer:cBuf offset:cOff descriptor:cDesc];
+
+            MPSMatrixMultiplication* mm = [[MPSMatrixMultiplication alloc]
+                initWithDevice:gDevice transposeLeft:(transA?YES:NO) transposeRight:(transB?YES:NO)
+                resultRows:M resultColumns:N interiorColumns:K alpha:1.0 beta:0.0];
+
+            [mm encodeToCommandBuffer:cmd leftMatrix:mA rightMatrix:mB resultMatrix:mC];
+        }
         [cmd commit];
         [cmd waitUntilCompleted];
         if (cmd.status != MTLCommandBufferStatusCompleted) return -4;

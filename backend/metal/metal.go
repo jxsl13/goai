@@ -4995,13 +4995,13 @@ func (r *Recorder) Binary(a, b, o *DeviceBuffer, op int) error {
 	return nil
 }
 
-// MatMul records C = A·B (M×K · K×N → M×N, MPS f32) into the command buffer over
-// device-resident buffers. c must be distinct from a and b (MPS forbids aliasing result).
+// MatMul records C = A·B over device-resident float32 matrices.
+// C must be distinct from both inputs.
 func (r *Recorder) MatMul(a, b, c *DeviceBuffer, m, k, n int) error {
 	return r.matmulRec(a, b, c, m, k, n, 0)
 }
 
-// MatMulAcc records C += A·B (MPS beta=1) — the residual-add epilogue (§T613): a projection
+// MatMulAcc records C += A·B — the residual-add epilogue (§T613): a projection
 // whose result feeds an elementwise add (the transformer residual stream) lands directly in
 // the running sum, saving the separate add dispatch. C must hold valid input values.
 func (r *Recorder) MatMulAcc(a, b, c *DeviceBuffer, m, k, n int) error {
@@ -5009,14 +5009,10 @@ func (r *Recorder) MatMulAcc(a, b, c *DeviceBuffer, m, k, n int) error {
 }
 
 // MatMulStridedB records C = A·B where B is an N-column band beginning at bOffset
-// inside rows of bStride elements. It creates an MPSMatrix view and copies no weights.
+// inside rows of bStride elements. The projection reads the original weights in place.
 func (r *Recorder) MatMulStridedB(a, b, c *DeviceBuffer, m, k, n, bStride, bOffset int) error {
-	if m <= 0 || k <= 0 || n <= 0 || bOffset < 0 || bStride < bOffset+n {
-		return fmt.Errorf("metal: Recorder strided matmul invalid shape m=%d k=%d n=%d stride=%d offset=%d", m, k, n, bStride, bOffset)
-	}
-	bNeed := (k-1)*bStride + bOffset + n
-	if a.n < m*k || b.n < bNeed || c.n < m*n {
-		return fmt.Errorf("metal: Recorder strided matmul shape mismatch: a=%d(want ≥%d) b=%d(want ≥%d) c=%d(want ≥%d)", a.n, m*k, b.n, bNeed, c.n, m*n)
+	if err := r.validateMatMul(a, b, c, m, k, n, bStride, bOffset); err != nil {
+		return err
 	}
 	rc := C.mtl_recorder_matmul_strided_b(r.handle, a.handle, b.handle, c.handle,
 		C.int(m), C.int(k), C.int(n), C.int(bStride), C.int(bOffset))
@@ -5027,14 +5023,28 @@ func (r *Recorder) MatMulStridedB(a, b, c *DeviceBuffer, m, k, n, bStride, bOffs
 }
 
 func (r *Recorder) matmulRec(a, b, c *DeviceBuffer, m, k, n, accumulate int) error {
-	// >= not ==: operands may be over-allocated scratch (§T418 StepN); the kernel reads/writes
-	// only the leading m*k/k*n/m*n elements.
-	if a.n < m*k || b.n < k*n || c.n < m*n {
-		return fmt.Errorf("metal: Recorder matmul shape mismatch: a=%d(want ≥%d) b=%d(want ≥%d) c=%d(want ≥%d)", a.n, m*k, b.n, k*n, c.n, m*n)
+	if err := r.validateMatMul(a, b, c, m, k, n, n, 0); err != nil {
+		return err
 	}
 	rc := C.mtl_recorder_matmul(r.handle, a.handle, b.handle, c.handle, C.int(m), C.int(k), C.int(n), C.int(accumulate))
 	if rc != 0 {
 		return fmt.Errorf("metal: Recorder matmul failed (%d)", int(rc))
+	}
+	return nil
+}
+
+func (r *Recorder) validateMatMul(a, b, c *DeviceBuffer, m, k, n, stride, offset int) error {
+	if r == nil || r.handle == nil || a == nil || b == nil || c == nil ||
+		a.handle == nil || b.handle == nil || c.handle == nil {
+		return errors.New("metal: matmul requires a live recorder and three live buffers")
+	}
+	if a.bytes != 4 || b.bytes != 4 || c.bytes != 4 || c.handle == a.handle || c.handle == b.handle {
+		return errors.New("metal: matmul requires float32 buffers and a distinct result")
+	}
+	if m <= 0 || k <= 0 || n <= 0 || stride < n || offset < 0 || offset > stride-n ||
+		max(m, k, stride) > math.MaxInt32 || m > a.n/k || m > c.n/n ||
+		b.n < offset+n || (b.n-offset-n)/stride < k-1 {
+		return fmt.Errorf("metal: matmul shape mismatch for [%d,%d] x [%d,%d], stride %d, offset %d", m, k, k, n, stride, offset)
 	}
 	return nil
 }
