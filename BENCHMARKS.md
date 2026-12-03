@@ -646,10 +646,12 @@ GoAI wins the compute-heavy ensembles decisively — gradient boosting **9.2×**
 (GOMAXPROCS goroutines vs `n_jobs=-1`) — plus Gaussian naive Bayes. scikit-learn
 1.9.0's mature C cores are faster on the single decision tree (1.3×) and the RBF
 SVC (2×); GoAI runs a pure-Go CART and SMO within 2× of those C floors, no
-toolchain required. The k-NN row is a **fit-only artifact**: GoAI eagerly builds a
-ball tree at `Fit` (moving cost off the query path), whereas
-`KNeighborsClassifier.fit` builds its tree in optimized C — a fit+query
-comparison, not yet harnessed, is the fair k-NN measure.
+toolchain required.
+
+The July k-NN table above measured fit. In December, portable GoAI with
+12 workers predicted 512 held-out rows in 1.175 ms and scikit-learn 1.9.1
+auto took 1.889 ms. Including a fresh fit gave 4.652 ms for GoAI and
+2.163 ms for scikit-learn. [Serial and parallel results](internal/benchcompare/leadership/evidence/m2-knn-held-out-20261203/README.md).
 
 Honesty note (§B103): an earlier revision claimed "beats or matches every
 method." It was measured against an **unrecorded** scikit-learn via an uncommitted

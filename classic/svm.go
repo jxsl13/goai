@@ -352,16 +352,7 @@ func rbfColumnBand(dst, x []float64, rows [][]float64, gamma float64) {
 	for ; i+4 <= len(rows); i += 4 {
 		a, b := rows[i][:len(x)], rows[i+1][:len(x)]
 		c, d := rows[i+2][:len(x)], rows[i+3][:len(x)]
-		var sa, sb, sc, sd float64
-		for j, v := range x {
-			da, db := v-a[j], v-b[j]
-			dc, dd := v-c[j], v-d[j]
-			sa += da * da
-			sb += db * db
-			sc += dc * dc
-			sd += dd * dd
-		}
-		dst[i], dst[i+1], dst[i+2], dst[i+3] = sa, sb, sc, sd
+		dst[i], dst[i+1], dst[i+2], dst[i+3] = squaredDistances4(x, a, b, c, d)
 	}
 	for ; i < len(rows); i++ {
 		row := rows[i][:len(x)]

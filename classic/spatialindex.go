@@ -2,6 +2,7 @@ package classic
 
 import (
 	"math"
+	"slices"
 	"sort"
 )
 
@@ -34,12 +35,6 @@ type ballTree struct {
 	pts    [][]float64
 	metric ballMetric
 	root   *ballNode
-
-	// splitKey is point-id-indexed scratch for the median-split sort: filling it once
-	// per node (O(m)) hoists the scattered pts[id][splitDim] load out of the O(m log m)
-	// comparator, which otherwise pays a row-pointer load plus an index per comparison.
-	// One allocation for the whole build, reused down the recursion.
-	splitKey []float64
 }
 
 // ballMetric selects the distance the tree measures with. It mirrors the two
@@ -76,12 +71,14 @@ func buildBallTree(pts [][]float64, metric ballMetric) *ballTree {
 	if len(pts) <= ballLeafSize {
 		return nil
 	}
-	bt := &ballTree{pts: pts, metric: metric, splitKey: make([]float64, len(pts))}
+	bt := &ballTree{pts: pts, metric: metric}
 	idx := make([]int, len(pts))
 	for i := range idx {
 		idx[i] = i
 	}
-	bt.root = bt.build(idx)
+	key := make([]float64, len(idx))
+	d := len(pts[0])
+	bt.root = bt.build(idx, key, make([]float64, d), make([]float64, d))
 	return bt
 }
 
@@ -131,6 +128,19 @@ func (bt *ballTree) distSq(a, b []float64) float64 {
 	return s
 }
 
+// squaredDistances4 interleaves four independent sums in feature order.
+func squaredDistances4(x, a, b, c, d []float64) (sa, sb, sc, sd float64) {
+	for j, v := range x {
+		da, db := v-a[j], v-b[j]
+		dc, dd := v-c[j], v-d[j]
+		sa += da * da
+		sb += db * db
+		sc += dc * dc
+		sd += dd * dd
+	}
+	return
+}
+
 func (bt *ballTree) toDist(sq float64) float64 {
 	if bt.metric == ballL1 {
 		return sq
@@ -141,7 +151,7 @@ func (bt *ballTree) toDist(sq float64) float64 {
 // build recursively partitions idx into a ball-tree node. It splits on the
 // dimension of largest spread at the median coordinate — a standard,
 // deterministic construction that keeps the two children balanced.
-func (bt *ballTree) build(idx []int) *ballNode {
+func (bt *ballTree) build(idx []int, key, low, high []float64) *ballNode {
 	n := &ballNode{}
 	n.centroid, n.radius = bt.enclose(idx)
 	if len(idx) <= ballLeafSize {
@@ -149,44 +159,45 @@ func (bt *ballTree) build(idx []int) *ballNode {
 		return n
 	}
 	// Choose the split dimension: the one with the greatest coordinate spread.
-	d := len(bt.pts[idx[0]])
-	splitDim, bestSpread := 0, -1.0
-	//perfscan:ignore PS3068 tree-build spread scan, one-time construction
-	for j := 0; j < d; j++ {
-		lo, hi := math.Inf(1), math.Inf(-1)
-		for _, i := range idx {
-			//perfscan:ignore PS1010 build-time [][]f64 access, one-time not query path
-			v := bt.pts[i][j]
-			if v < lo {
-				lo = v
+	for j := range low {
+		low[j], high[j] = math.Inf(1), math.Inf(-1)
+	}
+	for _, id := range idx {
+		for j, v := range bt.pts[id][:len(low)] {
+			if v < low[j] {
+				low[j] = v
 			}
-			if v > hi {
-				hi = v
+			if v > high[j] {
+				high[j] = v
 			}
 		}
-		if s := hi - lo; s > bestSpread {
-			bestSpread, splitDim = s, j
+	}
+	splitDim, bestSpread := 0, -1.0
+	for j, lo := range low {
+		if spread := high[j] - lo; spread > bestSpread {
+			bestSpread, splitDim = spread, j
 		}
 	}
 	if bestSpread == 0 { // all points coincide — nothing to split on
 		n.idx = idx
 		return n
 	}
-	// Hoist the scattered load out of the comparator (see ballTree.splitKey). The
-	// comparator stays the SAME PREDICATE — key[id] == pts[id][splitDim] — so pdqsort
-	// returns the same permutation on the same input, ties included.
-	key := bt.splitKey
 	for _, id := range idx {
-		//perfscan:ignore PS6024 build-time splitKey hoist, already optimized, one-time
 		key[id] = bt.pts[id][splitDim]
 	}
-	//perfscan:ignore PS3002,PS6009 build-time median sort, one-time; load already hoisted | build-time construction sort, one-time
-	sort.Slice(idx, func(a, b int) bool {
-		return key[idx[a]] < key[idx[b]]
+	slices.SortFunc(idx, func(a, b int) int {
+		switch {
+		case key[a] < key[b]:
+			return -1
+		case key[a] > key[b]:
+			return 1
+		default:
+			return 0
+		}
 	})
 	mid := len(idx) / 2
-	n.left = bt.build(idx[:mid])
-	n.right = bt.build(idx[mid:])
+	n.left = bt.build(idx[:mid], key, low, high)
+	n.right = bt.build(idx[mid:], key, low, high)
 	return n
 }
 
@@ -280,7 +291,25 @@ func (bt *ballTree) searchKNN(n *ballNode, query []float64, h *knnHeap, dCent fl
 		}
 	}
 	if n.idx != nil { // leaf: score every point exactly (rank by distSq, no per-point sqrt)
-		for _, i := range n.idx {
+		ids := n.idx
+		if bt.metric == ballL2 {
+			for len(ids) >= 4 {
+				a, b, c, d := ids[0], ids[1], ids[2], ids[3]
+				da, db, dc, dd := squaredDistances4(query, bt.pts[a], bt.pts[b], bt.pts[c], bt.pts[d])
+				ids = ids[4:]
+				if h.full() {
+					worst := h.worst()
+					if da > worst && db > worst && dc > worst && dd > worst {
+						continue
+					}
+				}
+				h.consider(neighbour{da, a})
+				h.consider(neighbour{db, b})
+				h.consider(neighbour{dc, c})
+				h.consider(neighbour{dd, d})
+			}
+		}
+		for _, i := range ids {
 			h.consider(neighbour{dist: bt.distSq(query, bt.pts[i]), idx: i})
 		}
 		return
