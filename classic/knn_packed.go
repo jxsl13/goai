@@ -1,0 +1,263 @@
+package classic
+
+import (
+	"math"
+	"math/bits"
+	"sync"
+)
+
+const knnTile = 16
+const knnBins = 1024
+
+type packedKNN struct {
+	points             [][]float64
+	order              []int
+	start              [knnBins + 1]int
+	codes              []knnWord
+	norms              []int32
+	scale, maxError    float64
+	groups, k          int
+	center, direction  []float64
+	projMin, projScale float64
+	fallback           func() *ballTree
+}
+
+func newPackedKNNSearch(x [][]float64, cfg knnConfig) knnSearch {
+	d := len(x[0])
+	if !knnPackedAvailable || cfg.metric != KNNEuclidean || len(x) < 256 || d < 16 || d > 128 || cfg.k > knnTile {
+		return nil
+	}
+	stride := (len(x) + 255) / 256
+	axis, center, scale, ok := knnEncodingRange(x, stride)
+	if !ok || !knnVariesWithinBins(x, axis, center[axis], scale, stride) {
+		return nil
+	}
+	if stride > 1 {
+		axis, center, scale, ok = knnEncodingRange(x, 1)
+		if !ok {
+			return nil
+		}
+	}
+	p := &packedKNN{points: x, order: make([]int, len(x)), scale: scale, center: center, groups: (d + 3) / 4, k: cfg.k}
+	p.pack(axis)
+	p.fallback = sync.OnceValue(func() *ballTree { return newBallTree(x, ballL2, true) })
+	return p.nearest
+}
+
+// Center each feature and use the widest feature to set one shared scale.
+func knnEncodingRange(x [][]float64, stride int) (axis int, center []float64, scale float64, ok bool) {
+	lo := append([]float64(nil), x[0]...)
+	hi := append([]float64(nil), x[0]...)
+	for i := stride; i < len(x); i += stride {
+		row := x[i]
+		for j, v := range row {
+			lo[j], hi[j] = min(lo[j], v), max(hi[j], v)
+		}
+	}
+	var largest float64
+	axis = 0
+	for j := range lo {
+		largest = max(largest, math.Abs(lo[j]), math.Abs(hi[j]))
+		if hi[j]-lo[j] > hi[axis]-lo[axis] {
+			axis = j
+		}
+	}
+	span := hi[axis] - lo[axis]
+	// Keep norms and scaled differences in the normal float64 range. NaN
+	// propagates through the extrema. A narrow spread relative to a large
+	// common offset is better handled by direct differences in the tree.
+	if !(largest >= 0x1p-480 && largest <= 0x1p480 && span >= largest/16) {
+		return 0, nil, 0, false
+	}
+	for j := range lo {
+		lo[j] = (lo[j] + hi[j]) * 0.5
+	}
+	return axis, lo, 2 * (knnZero - 1) / span, true
+}
+
+// A ball tree prunes effectively when one coordinate locates a point on
+// a curve. Check whether rows in the same coordinate bin also stay close
+// in the other dimensions. Sampling bounds the extra work during Fit.
+func knnVariesWithinBins(x [][]float64, axis int, center, scale float64, stride int) bool {
+	var first [256][]float64
+	limit := 4 * float64(len(x[0])) / (scale * scale)
+	near, far := 0, 0
+	for i := 0; i < len(x); i += stride {
+		row := x[i]
+		bin, _ := knnByte((row[axis] - center) * scale)
+		switch {
+		case first[bin] == nil:
+			first[bin] = row
+		case squaredEuclidean(row, first[bin]) <= limit:
+			near++
+		default:
+			far++
+		}
+	}
+	return far > near
+}
+
+func knnByte(x float64) (byte, float64) {
+	v := max(-knnZero, min(knnZero-1, math.RoundToEven(x)))
+	return byte(int(v) + knnZero), x - v
+}
+
+// Order the rows by their projection on a unit vector between two separated
+// training points. A query radius also bounds displacement on this line.
+func (p *packedKNN) pack(axis int) {
+	low, high := p.points[0], p.points[0]
+	for _, row := range p.points[1:] {
+		if row[axis] < low[axis] {
+			low = row
+		}
+		if row[axis] > high[axis] {
+			high = row
+		}
+	}
+	p.direction = make([]float64, len(low))
+	var lengthSq float64
+	for j := range low {
+		v := (high[j] - low[j]) * p.scale
+		p.direction[j] = v
+		lengthSq += v * v
+	}
+	length := math.Sqrt(lengthSq)
+	for j := range p.direction {
+		p.direction[j] /= length
+	}
+
+	projected := make([]float64, len(p.points))
+	minProj, maxProj := math.Inf(1), math.Inf(-1)
+	for i, row := range p.points {
+		var pos float64
+		for j, v := range row {
+			pos += (v - p.center[j]) * p.scale * p.direction[j]
+		}
+		projected[i] = pos
+		minProj, maxProj = min(minProj, pos), max(maxProj, pos)
+	}
+	p.projMin, p.projScale = minProj, (knnBins-1)/(maxProj-minProj)
+	for _, pos := range projected {
+		p.start[p.bin(pos)+1]++
+	}
+	for i := range knnBins {
+		p.start[i+1] += p.start[i]
+	}
+	next := p.start
+	size := (len(p.points) + knnTile - 1) / knnTile * knnTile
+	p.codes = make([]knnWord, size*p.groups)
+	p.norms = make([]int32, size)
+	for id, row := range p.points {
+		bin := p.bin(projected[id])
+		i := next[bin]
+		next[bin]++
+		p.order[i] = id
+		tile := p.codes[i/knnTile*p.groups*knnTile:]
+		var norm int32
+		var errSq float64
+		for j, v := range row {
+			b, e := knnByte((v - p.center[j]) * p.scale)
+			norm += int32(b) * int32(b)
+			errSq += e * e
+			tile[j/4*knnTile+i%knnTile] |= knnWord(b) << uint(j%4*knnLaneBits)
+		}
+		p.norms[i] = norm
+		p.maxError = max(p.maxError, errSq)
+	}
+	p.maxError = math.Sqrt(p.maxError)
+}
+
+func (p *packedKNN) bin(pos float64) int {
+	return int(max(0., min(knnBins-1, (pos-p.projMin)*p.projScale)))
+}
+
+func (p *packedKNN) nearest(q []float64, scratch *knnScratch) []neighbour {
+	if len(scratch.queryCodes) != p.groups {
+		scratch.queryCodes = make([]knnWord, p.groups)
+	}
+	codes := scratch.queryCodes
+	clear(codes)
+	var qNorm int32
+	var errSq, pos float64
+	for j, v := range q {
+		scaled := (v - p.center[j]) * p.scale
+		if !(scaled >= -0x1p20 && scaled <= 0x1p20) {
+			return p.fallback().kNNInto(q, p.k, &scratch.h)
+		}
+		b, e := knnByte(scaled)
+		lane := j % 4
+		if knnReverseQuery {
+			lane = 3 - lane
+		}
+		codes[j/4] |= knnWord(b) << uint(lane*knnLaneBits)
+		pos += scaled * p.direction[j]
+		qNorm += int32(b) * int32(b)
+		errSq += e * e
+	}
+	h := &scratch.h
+	h.reset(p.k)
+	bin := p.bin(pos)
+	seed := min((p.start[bin]+p.start[int(bin)+1])/2, len(p.order)-knnTile) / knnTile * knnTile
+	for _, id := range p.order[seed : seed+knnTile] {
+		h.considerSquared(squaredEuclidean(q, p.points[id]), id)
+	}
+	// The relative and absolute slack cover roundoff in the radius, unit
+	// direction and bounded scaled projections. All bin endpoints are inclusive.
+	radius := h.worst()*p.scale*(1+pruneSlack) + pruneSlack
+	loBin, hiBin := p.bin(pos-radius), p.bin(pos+radius)
+	lo := p.start[loBin] / knnTile * knnTile
+	hi := min(len(p.order), (p.start[hiBin+1]+knnTile-1)/knnTile*knnTile)
+	margin := math.Sqrt(errSq) + p.maxError + pruneSlack
+	p.scan(q, codes, qNorm, margin, max(lo, seed+knnTile), hi, h)
+	p.scan(q, codes, qNorm, margin, lo, min(seed, hi), h)
+	return h.ranked()
+}
+
+// Triangle inequality gives ||code(q)-code(x)|| <= scale*||q-x|| plus
+// the two encoding residual norms. The kernel computes integer scores
+// using the dot product and stored norms. Only points outside the expanded
+// radius can be discarded. The heap receives the original float64 distances.
+func (p *packedKNN) scan(q []float64, codes []knnWord, qNorm int32, margin float64, lo, hi int, h *knnHeap) {
+	var masks [4]uint64
+	const step = 4 * knnTile
+	for ; lo < hi; lo += step {
+		bound := h.worst()*p.scale*(1+pruneSlack) + margin
+		limit := int32(min(bound*bound, float64(math.MaxInt32))) - qNorm
+		tiles := (min(step, hi-lo) + knnTile - 1) / knnTile
+		knnScoreMasks(masks[:tiles], p.codes[lo*p.groups:], codes, p.norms[lo:], limit)
+		var ids [4]int
+		count := 0
+		for t, m := range masks[:tiles] {
+			for mask := m & 0x1111111111111111; mask != 0; mask &= mask - 1 {
+				i := lo + t*knnTile + bits.TrailingZeros64(mask)/4
+				if i >= len(p.order) {
+					continue
+				}
+				ids[count] = p.order[i]
+				count++
+				if count == len(ids) {
+					a, b, c, d := ids[0], ids[1], ids[2], ids[3]
+					da, db, dc, dd := squaredDistances4(q, p.points[a], p.points[b], p.points[c], p.points[d])
+					if da <= h.squaredLimit {
+						h.considerSquared(da, a)
+					}
+					if db <= h.squaredLimit {
+						h.considerSquared(db, b)
+					}
+					if dc <= h.squaredLimit {
+						h.considerSquared(dc, c)
+					}
+					if dd <= h.squaredLimit {
+						h.considerSquared(dd, d)
+					}
+					count = 0
+				}
+			}
+		}
+		for _, id := range ids[:count] {
+			if sq := squaredEuclidean(q, p.points[id]); sq <= h.squaredLimit {
+				h.considerSquared(sq, id)
+			}
+		}
+	}
+}

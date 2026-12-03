@@ -291,7 +291,7 @@ func knnParallelChunks(n int, body func(lo, hi int)) {
 // the scores are explicitly cleared.
 type knnScratch struct {
 	h          knnHeap
-	queryCodes []uint32
+	queryCodes []knnWord
 	w          []float64
 	scores     []float64
 }
