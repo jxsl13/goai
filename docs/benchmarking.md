@@ -15,6 +15,8 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 ## Running
 
+The native CPUQ8K worker comparison covers single-request decode and independent requests that share a model. The concurrent driver records total throughput, process CPU time per token, idle intervals and full-trace digests. [Worker scheduling measurements](../internal/benchcompare/leadership/evidence/tinyllama-cpu-workers-20261203/README.md)
+
 The CPUQ8K revision comparison runs both GoAI builds against llama.cpp on the same weights and cache configuration. Its paired-build mode requires equality of every GoAI logit before retaining a timing sample. [Vector activation quantization measurements](../internal/benchcompare/leadership/evidence/tinyllama-cpu-vector-q8k-20261203/README.md)
 
 The prepared CPU quantized-weight comparison rotates ordinary GoAI CPU, CPUQ8K and llama.cpp on the same host. It checks full vocabulary logits on four prompts and records whole-process peak memory separately. [Matched M2 Pro, x86-64 and Arm64 decode campaigns](../internal/benchcompare/leadership/evidence/tinyllama-cpu-q8k-20261203/README.md)

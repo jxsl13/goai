@@ -17,6 +17,26 @@ permissions:
   contents: read
 
 jobs:
+  worker-sanitizers:
+    name: CPUQ8K worker sanitizers / macOS
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Verify native synchronization and Go handle lifetime
+        run: |
+          for sanitizer in thread address,undefined; do
+            clang -std=gnu11 -O1 -g -fsanitize="$sanitizer" -pthread -Wall -Wextra -Werror \
+              backend/cpuq8k/team.c backend/cpuq8k/testdata/team_stress.c -o "$RUNNER_TEMP/team-stress"
+            "$RUNNER_TEMP/team-stress"
+          done
+          CGO_ENABLED=1 GOEXPERIMENT=simd go test -tags q8k -race -cpu=1,4 -count=1 ./backend/cpuq8k
+
   compare:
     name: CPU decode / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
