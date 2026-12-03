@@ -3,6 +3,7 @@
 
 Build the Go worker with go test -c -o /tmp/goai-compare.test ./internal/benchcompare.
 Run this script with that binary using Python with NumPy and MLX Metal installed.
+Use --baseline to rotate both Go revisions through the same campaigns.
 The recorded run used NumPy 2.5.5 and MLX 0.32.5.
 """
 
@@ -25,13 +26,13 @@ SHAPES = ((1, 512), (32, 0), (128, 0), (32, 128), (32, 512), (32, 1536),
 ARMS = ("goai-default", "goai-flashmm", "mlx-view", "mlx-contiguous", "mlx-view-fused", "mlx-contiguous-fused")
 
 
-def fixtures(directory):
+def fixtures(directory, heads=32, kv_heads=4):
     rng = np.random.default_rng(20261203)
     for sq, prefix in SHAPES:
         sk = prefix + sq
         path = directory / f"fixture-{sq:04d}-{prefix:04d}.npz"
-        q = rng.uniform(-1, 1, (sq, 32, 64)).astype(np.float32)
-        k = rng.uniform(-1, 1, (sk, 4, 64)).astype(np.float32)
+        q = rng.uniform(-1, 1, (sq, heads, 64)).astype(np.float32)
+        k = rng.uniform(-1, 1, (sk, kv_heads, 64)).astype(np.float32)
         v = rng.uniform(-1, 1, k.shape).astype(np.float32)
         np.savez(path, q=q, k=k, v=v)
 
@@ -89,10 +90,18 @@ def reference_output(path):
     return want
 
 
-def compare(binary, campaigns, csv_path):
+def compare(binary, campaigns, csv_path, baseline=None, heads=32, kv_heads=4):
+    workers = {name: (binary, name) for name in ARMS if name.startswith("goai-")}
+    configs = ARMS
+    if baseline:
+        for name in ("default", "flashmm"):
+            workers["previous-" + name] = (baseline, "goai-" + name)
+        configs += ("previous-default", "previous-flashmm")
+    if campaigns is None:
+        campaigns = len(configs)
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
-        fixtures(root)
+        fixtures(root, heads, kv_heads)
         paths = sorted(root.glob("fixture-*.npz"))
         oracle = {path.name: reference_output(path) for path in paths}
         raw = []
@@ -102,14 +111,15 @@ def compare(binary, campaigns, csv_path):
         for campaign in range(campaigns):
             campaign_dir = root / str(campaign + 1)
             campaign_dir.mkdir()
-            arms = ARMS[campaign % len(ARMS):] + ARMS[:campaign % len(ARMS)]
+            arms = configs[campaign % len(configs):] + configs[:campaign % len(configs)]
             for arm in arms:
                 dest = campaign_dir / arm
                 dest.mkdir()
-                if arm.startswith("goai-"):
-                    cmd = [binary, "-test.run=^TestMLXAttentionFixture$"]
+                if arm in workers:
+                    worker, route = workers[arm]
+                    cmd = [worker, "-test.run=^TestMLXAttentionFixture$"]
                     env = {**os.environ, "GOAI_MLX_ATTENTION_DIR": str(root),
-                           "GOAI_MLX_ATTENTION_OUT": str(dest), "GOAI_MLX_ATTENTION_ARM": arm}
+                           "GOAI_MLX_ATTENTION_OUT": str(dest), "GOAI_MLX_ATTENTION_ARM": route}
                 else:
                     cmd = [sys.executable, __file__, "--worker", str(root), str(dest), arm]
                     env = os.environ
@@ -119,7 +129,7 @@ def compare(binary, campaigns, csv_path):
                 want = oracle[path.name]
                 with np.load(campaign_dir / "goai-default" / path.name) as arrays:
                     go = arrays["out"].copy()
-                for arm in ARMS:
+                for arm in configs:
                     dest = campaign_dir / arm
                     with np.load(dest / path.name) as arrays:
                         actual = arrays["out"]
@@ -147,10 +157,10 @@ def compare(binary, campaigns, csv_path):
                 writer.writerow(("campaign", "engine", "queries", "prefix_tokens", "sample",
                                  "ns_per_forward", "max_abs_vs_goai", "max_abs_vs_numpy_f64"))
                 writer.writerows(raw)
-        print(device, versions)
+        print(device, versions, "query heads", heads, "KV heads", kv_heads)
         for sq, prefix in SHAPES:
             print(sq, prefix, {arm: round(statistics.median(medians[sq, prefix, arm]) / 1e3, 2)
-                               for arm in ARMS}, "microseconds")
+                               for arm in configs}, "microseconds")
 
 
 if __name__ == "__main__":
@@ -159,9 +169,15 @@ if __name__ == "__main__":
     else:
         parser = argparse.ArgumentParser(description=__doc__)
         parser.add_argument("binary", type=Path)
-        parser.add_argument("--campaigns", type=int, default=len(ARMS))
+        parser.add_argument("--baseline", type=Path)
+        parser.add_argument("--heads", type=int, default=32)
+        parser.add_argument("--kv-heads", type=int, default=4)
+        parser.add_argument("--campaigns", type=int)
         parser.add_argument("--csv", type=Path)
         args = parser.parse_args()
-        if args.campaigns < 1:
+        if args.campaigns is not None and args.campaigns < 1:
             parser.error("--campaigns must be positive")
-        compare(args.binary.resolve(strict=True), args.campaigns, args.csv)
+        if args.kv_heads < 1 or args.heads < 1 or args.heads % args.kv_heads:
+            parser.error("--heads must be a positive multiple of --kv-heads")
+        baseline = args.baseline.resolve(strict=True) if args.baseline else None
+        compare(args.binary.resolve(strict=True), args.campaigns, args.csv, baseline, args.heads, args.kv_heads)

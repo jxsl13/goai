@@ -6,6 +6,7 @@
 // newBufferWithBytesNoCopy zero-copy is a later opt).
 #import <Foundation/Foundation.h>
 #import <objc/runtime.h>
+#import <os/lock.h>
 #include <sys/sysctl.h>
 
 // gCoopMaxM is the largest batch that takes the SIMD-group-cooperative quantized kernels. It was
@@ -5365,10 +5366,16 @@ static int ensure_flash_mm(void) {
 }
 
 
-// mtl_recorder_flash_mm records the matrix-unit prefill attention. dk must be 64.
-int mtl_recorder_flash_mm(void* rec, void* qh, void* kh, void* vh, void* oh,
-                          int sq, int sk, int dm, int heads, int kvHeads, int causal, float scale) {
+static BOOL encode_m2_flash_mm(void *rec, void *q, void *k, void *v, void *out,
+                               int sq, int sk, int heads, int kvHeads, int causal, float scale, bool ordered);
+
+// Record matrix-unit attention for 64 features per head. The default square
+// MHA route preserves the order of its established softmax reduction.
+static int record_flash_mm(void* rec, void* qh, void* kh, void* vh, void* oh,
+                           int sq, int sk, int dm, int heads, int kvHeads, int causal, float scale, bool ordered) {
     if (rec == NULL || qh == NULL || kh == NULL || vh == NULL || oh == NULL) return -2;
+    if (dm > 0 && dm % 64 == 0 && heads == dm / 64 && kvHeads > 0 && heads % kvHeads == 0 &&
+        encode_m2_flash_mm(rec, qh, kh, vh, oh, sq, sk, heads, kvHeads, causal, scale, ordered)) return 0;
     if (ensure_flash_mm() != 0) return -6;
     int P[7] = {sq, sk, dm, heads, kvHeads, 64, causal};
     float FP[1] = {scale};
@@ -5385,6 +5392,11 @@ int mtl_recorder_flash_mm(void* rec, void* qh, void* kh, void* vh, void* oh,
     return 0;
 }
 
+
+int mtl_recorder_flash_mm(void *rec, void *q, void *k, void *v, void *out,
+                          int sq, int sk, int dm, int heads, int kvHeads, int causal, float scale) {
+    return record_flash_mm(rec, q, k, v, out, sq, sk, dm, heads, kvHeads, causal, scale, false);
+}
 
 // Feasibility probe: does this device's MSL accept half-input MMA into a float accumulator?
 static NSString* const kMixedProbeSource =
@@ -5749,14 +5761,109 @@ static id<MTLLibrary> m2_prefill_library(void) {
     return library;
 }
 
-static id<MTLBuffer> recorder_prefill_scratch(void *rec, const void *key, size_t bytes) {
+typedef enum {
+    M2PackedProjection, M2CachedScores, M2FlashPartials, M2ScratchCount
+} M2ScratchKind;
+
+// Each command buffer owns its writable scratch until completion. Keep one
+// completed private buffer of up to 16 MiB per purpose for later recorders.
+static id<MTLBuffer> recorder_prefill_scratch(void *rec, M2ScratchKind kind, NSUInteger bytes) {
+    static char keys[M2ScratchCount];
+    static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
+    static id<MTLBuffer> spare[M2ScratchCount];
     id<MTLCommandBuffer> cmd = recorder_command_buffer(rec);
-    id<MTLBuffer> buffer = objc_getAssociatedObject(cmd, key);
-    if (buffer.length < bytes) {
+    id<MTLBuffer> buffer = objc_getAssociatedObject(cmd, &keys[kind]);
+    if (buffer.length >= bytes) return buffer;
+    bool cacheable = bytes <= (16u << 20);
+    if (cacheable) {
+        os_unfair_lock_lock(&lock);
+        if (spare[kind].length >= bytes) {
+            buffer = spare[kind];
+            spare[kind] = nil;
+        }
+        os_unfair_lock_unlock(&lock);
+    }
+    if (buffer.length < bytes)
         buffer = [gDevice newBufferWithLength:bytes options:MTLResourceStorageModePrivate];
-        if (buffer) objc_setAssociatedObject(cmd, key, buffer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (!buffer) return nil;
+    objc_setAssociatedObject(cmd, &keys[kind], buffer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (cacheable) {
+        [cmd addCompletedHandler:^(id<MTLCommandBuffer> completed) {
+            os_unfair_lock_lock(&lock);
+            if (buffer.length > spare[kind].length) spare[kind] = buffer;
+            os_unfair_lock_unlock(&lock);
+        }];
     }
     return buffer;
+}
+
+static BOOL encode_m2_flash_mm(void *rec, void *qh, void *kh, void *vh, void *oh,
+                               int sq, int sk, int heads, int kvHeads, int causal, float scale, bool ordered) {
+    if (!m2PrefillSource || sq < 32 || sk < sq) return NO;
+    bool large = sq >= 64;
+    unsigned tile = large ? 64 : 32;
+    unsigned keyTile = ordered ? 32 : tile;
+    bool aligned = sq % tile == 0 && sk % keyTile == 0;
+    unsigned blocks = ((unsigned)sq + tile - 1) / tile;
+    size_t groups = (size_t)heads * blocks, rows = (size_t)heads * sq;
+    unsigned parts = 1;
+    // A long prefix with few query/head tiles leaves key blocks on the
+    // critical path. Split those blocks when a second dispatch pays off.
+    if (!ordered && sk >= 1536 && sk - sq >= 1024 && groups < 512) {
+        parts = (unsigned)MIN((size_t)8, (512 + groups - 1) / groups);
+        if (rows > (16u << 20) / (parts * 66 * sizeof(float))) parts = 1;
+    }
+
+    static dispatch_once_t init[2][2][2], mergeInit;
+    static id<MTLComputePipelineState> pipelines[2][2][2], merge;
+    dispatch_once(&init[large][aligned][ordered], ^{
+        MTLFunctionConstantValues *constants = [MTLFunctionConstantValues new];
+        [constants setConstantValue:&large type:MTLDataTypeBool atIndex:3];
+        [constants setConstantValue:&aligned type:MTLDataTypeBool atIndex:4];
+        [constants setConstantValue:&ordered type:MTLDataTypeBool atIndex:5];
+        id<MTLFunction> fn = [m2_prefill_library() newFunctionWithName:@"m2_flash_attention"
+                                                       constantValues:constants error:NULL];
+        if (fn) pipelines[large][aligned][ordered] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    });
+    id<MTLComputePipelineState> pipe = pipelines[large][aligned][ordered];
+    if (pipe.threadExecutionWidth != 32 || pipe.maxTotalThreadsPerThreadgroup < tile * 4) return NO;
+    id<MTLBuffer> dst = (__bridge id<MTLBuffer>)oh, tmp = dst;
+    if (parts > 1) {
+        dispatch_once(&mergeInit, ^{
+            id<MTLFunction> fn = [m2_prefill_library() newFunctionWithName:@"m2_flash_merge"];
+            if (fn) merge = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+        });
+        if (merge.threadExecutionWidth == 32)
+            tmp = recorder_prefill_scratch(rec, M2FlashPartials, rows * parts * 66 * sizeof(float));
+        if (merge.threadExecutionWidth != 32 || !tmp) {
+            parts = 1;
+            tmp = dst;
+        }
+    }
+
+    struct { uint32_t queries, keys, heads, kvHeads, parts; int32_t causal; float scale; }
+        shape = {sq, sk, heads, kvHeads, parts, causal, scale};
+    if (parts > 1) recorder_memory_barrier(rec);
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"mha.flash_mm");
+    [enc setComputePipelineState:pipe];
+    [enc setBuffer:(__bridge id<MTLBuffer>)qh offset:0 atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)kh offset:0 atIndex:1];
+    [enc setBuffer:(__bridge id<MTLBuffer>)vh offset:0 atIndex:2];
+    [enc setBuffer:tmp offset:0 atIndex:3];
+    [enc setBytes:&shape length:sizeof(shape) atIndex:4];
+    [enc setThreadgroupMemoryLength:64 * (keyTile + 4) * sizeof(float) atIndex:0];
+    [enc dispatchThreadgroups:MTLSizeMake(heads, blocks, parts)
+        threadsPerThreadgroup:MTLSizeMake(tile * 4, 1, 1)];
+    if (parts > 1) {
+        [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+        [enc setComputePipelineState:merge];
+        [enc setBuffer:tmp offset:0 atIndex:0];
+        [enc setBuffer:dst offset:0 atIndex:1];
+        [enc setBytes:&shape length:sizeof(shape) atIndex:2];
+        [enc dispatchThreadgroups:MTLSizeMake(heads, sq, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+    }
+    recorder_end_compute_encoder(rec, enc);
+    return YES;
 }
 
 // Segment boundaries are eight-row aligned so every SIMD group reads one weight format.
@@ -5794,9 +5901,8 @@ static BOOL encode_short_prefill(void *rec, id<MTLBuffer> x, id<MTLBuffer> weigh
 
     // Reuse storage within a command buffer. Independent recorders can encode
     // concurrently and a pending command keeps its own activation storage alive.
-    static char scratchKey;
     size_t bytes = (size_t)tiles * 8 * k * sizeof(uint16_t);
-    id<MTLBuffer> packed = recorder_prefill_scratch(rec, &scratchKey, bytes);
+    id<MTLBuffer> packed = recorder_prefill_scratch(rec, M2PackedProjection, bytes);
     if (!packed) return NO;
 
     uint32_t shape[] = {(uint32_t)m, (uint32_t)k, (uint32_t)n};
@@ -7968,8 +8074,7 @@ static BOOL encode_cached_attention(void *rec, id<MTLBuffer> q, id<MTLBuffer> k,
     if (score.threadExecutionWidth != 32 || value.threadExecutionWidth != 32 ||
         MIN(score.maxTotalThreadsPerThreadgroup, value.maxTotalThreadsPerThreadgroup) < 128) return NO;
 
-    static char scoreKey;
-    id<MTLBuffer> scratch = recorder_prefill_scratch(rec, &scoreKey, capacity * rowBytes);
+    id<MTLBuffer> scratch = recorder_prefill_scratch(rec, M2CachedScores, capacity * rowBytes);
     if (!scratch) return NO;
     struct {
         uint32_t queries, keys, heads, kvHeads, firstQuery, tileRows;
@@ -8021,7 +8126,7 @@ int mtl_recorder_mha(void* rec, void* qh, void* kh, void* vh, void* oh,
     // route above accumulates values in the decode kernel's order.
     // Measured against the decode kernel: seq=64 2.35x, 128 2.35x, 256 3.36x, 512 3.97x.
     if (gFlashMMEnabled && window == 0 && dk == 64 && sq >= 32 && sq == sk && qElemOff == 0 &&
-        mtl_recorder_flash_mm(rec, qh, kh, vh, oh, sq, sk, dm, heads, kvHeads, causal, scale) == 0) {
+        record_flash_mm(rec, qh, kh, vh, oh, sq, sk, dm, heads, kvHeads, causal, scale, true) == 0) {
         return 0;
     }
     // Split-K decode attention: the single-pass kernel launches only `heads` threadgroups of 32
