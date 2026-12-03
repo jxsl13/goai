@@ -415,6 +415,11 @@ samples, commands, semantic boundaries, and Metal trace omissions are retained
 under
 `internal/benchcompare/leadership/evidence/m2-llamacpp-attribution-20260817`.
 
+In December, GoAI and MLX 0.32.5 ran a matched float32 attention operator
+on the same M2 Pro. At 256 queries over a 1,536-token prefix, GoAI’s default
+dispatch took 3.356 ms, explicit FlashMM took 1.883 ms and MLX took 1.219 ms.
+[All nine attention shapes and independent numerical checks](internal/benchcompare/leadership/evidence/m2-mlx-cached-attention-20261203/README.md).
+
 What the batched recorder architecture is worth *within* GoAI on this machine is
 measured precisely:
 
