@@ -7,6 +7,7 @@
 #import <Foundation/Foundation.h>
 #import <objc/runtime.h>
 #import <os/lock.h>
+#include <stdatomic.h>
 #include <sys/sysctl.h>
 
 // gCoopMaxM is the largest batch that takes the SIMD-group-cooperative quantized kernels. It was
@@ -3903,10 +3904,12 @@ void* mtl_qweight_upload(const unsigned char* W, int len) {
     return (__bridge_retained void*)buf; // +1 retain transferred to the handle
 }
 
+static void wcache_forget(id<MTLBuffer> src);
+
 void mtl_qweight_free(void* handle) {
     if (handle == NULL) return;
     id<MTLBuffer> buf = (__bridge_transfer id<MTLBuffer>)handle; // ARC releases at scope end
-    (void)buf;
+    @autoreleasepool { wcache_forget(buf); }
 }
 
 // ---- batch-dispatch validation bench (§T368, validates ADR-0019's premise) --
@@ -5549,18 +5552,24 @@ static int q4k_dq_gemm_eligible(int M, int K, int N, int qt) {
 // expansion and nothing else. At n=64 that is 54-60% of the pass.
 //
 // Caching the expanded weight removes it entirely, at the cost of holding the model a second time
-// in f16: ~1.94 GB for TinyLlama's 636 MB of Q4_K, about 3x the file. That is a real trade, so this
-// is OFF by default and enabled explicitly.
+// in f16: about 1.94 GB for the 636 MB TinyLlama Q4_K weights. The default budget below caps that cost.
 //
-// Lifetime: the dictionary retains BOTH the source quantized buffer and its expansion. Retaining
-// the source matters for correctness, not just tidiness — the key is the source buffer's pointer,
-// and if it could be deallocated the address might be reused by a different weight and silently
-// serve the wrong expansion.
-static NSMutableDictionary* gWCache = nil;   // NSValue(ptr) -> @[src, expanded]
-static size_t gWCacheBytes = 0;
-static size_t gWGroupBytes = 0;               // owner-managed grouped expansions survive cache resets
-static size_t gWCacheMax = (size_t)-1;        // (size_t)-1 = not yet initialised; 0 = disabled
-static int gWCacheHits = 0, gWCacheMisses = 0;
+// Keep cache entries tied to the lifetime of the uploaded weight. A cold
+// expansion can be reused without a fill in its recording command buffer.
+// Other recorders must encode a fill until one completes successfully.
+@interface GOAIWeightExpansion : NSObject
+@property(nonatomic, strong) id<MTLBuffer> buffer;
+@property(atomic) BOOL ready;
+@end
+@implementation GOAIWeightExpansion
+@end
+
+static NSMapTable<id<MTLBuffer>, GOAIWeightExpansion*> *gWCache;
+static os_unfair_lock gWCacheLock = OS_UNFAIR_LOCK_INIT;
+static char gWCachePendingKey;
+static size_t gWCacheBytes, gWGroupBytes;
+static _Atomic size_t gWCacheMax = SIZE_MAX;
+static int gWCacheHits, gWCacheMisses;
 
 // Default budget: an eighth of physical RAM, capped at 4 GB. The cache holds each quantized weight's
 // f16 expansion — ~3x the model file — and removes the expansion that is otherwise redone every
@@ -5575,35 +5584,83 @@ static double default_cache_bytes(void) {
     return budget;
 }
 
-void mtl_set_weight_cache(double max_gb) {
-    gWCacheMax = (max_gb <= 0.0) ? 0 : (size_t)(max_gb * 1e9);
-    if (gWCacheMax == 0) { gWCache = nil; gWCacheBytes = 0; }
-    gWCacheHits = 0; gWCacheMisses = 0;
+static size_t wcache_limit(void) {
+    size_t limit = atomic_load_explicit(&gWCacheMax, memory_order_relaxed);
+    if (limit == SIZE_MAX) {
+        size_t initial = (size_t)default_cache_bytes();
+        atomic_compare_exchange_strong(&gWCacheMax, &limit, initial);
+        limit = atomic_load_explicit(&gWCacheMax, memory_order_relaxed);
+    }
+    return limit;
 }
+
+void mtl_set_weight_cache(double max_gb) {
+    os_unfair_lock_lock(&gWCacheLock);
+    size_t limit = max_gb <= 0.0 ? 0 : (size_t)(max_gb * 1e9);
+    atomic_store(&gWCacheMax, limit);
+    if (!limit) { gWCache = nil; gWCacheBytes = 0; }
+    gWCacheHits = 0; gWCacheMisses = 0;
+    os_unfair_lock_unlock(&gWCacheLock);
+}
+
 void mtl_weight_cache_stats(int* hits, int* misses, double* bytes) {
+    os_unfair_lock_lock(&gWCacheLock);
     if (hits) *hits = gWCacheHits;
     if (misses) *misses = gWCacheMisses;
     if (bytes) *bytes = (double)(gWCacheBytes + gWGroupBytes);
+    os_unfair_lock_unlock(&gWCacheLock);
 }
 
-// wcache_lookup returns the cached f16 expansion for src, or nil. On a miss it allocates and
-// registers one and sets *needsFill so the caller encodes the dequantization exactly once.
-static id<MTLBuffer> wcache_lookup(id<MTLBuffer> src, size_t bytes, int* needsFill) {
-    *needsFill = 0;
-    if (gWCacheMax == (size_t)-1) gWCacheMax = (size_t)default_cache_bytes();
-    if (gWCacheMax == 0) return nil;
-    if (gWCache == nil) gWCache = [NSMutableDictionary dictionary];
-    NSValue* key = [NSValue valueWithPointer:(__bridge const void*)src];
-    NSArray* hit = [gWCache objectForKey:key];
-    if (hit != nil) { gWCacheHits++; return (id<MTLBuffer>)hit[1]; }
-    if (gWCacheBytes + gWGroupBytes + bytes > gWCacheMax) return nil; // over budget: fall back to scratch
-    id<MTLBuffer> buf = [gDevice newBufferWithLength:bytes options:MTLResourceStorageModePrivate];
-    if (buf == nil) return nil;
-    [gWCache setObject:@[src, buf] forKey:key];
-    gWCacheBytes += bytes;
-    gWCacheMisses++;
+static void wcache_forget(id<MTLBuffer> src) {
+    os_unfair_lock_lock(&gWCacheLock);
+    GOAIWeightExpansion *entry = [gWCache objectForKey:src];
+    if (entry) {
+        gWCacheBytes -= entry.buffer.length;
+        [gWCache removeObjectForKey:src];
+    }
+    os_unfair_lock_unlock(&gWCacheLock);
+}
+
+static GOAIWeightExpansion *wcache_lookup(id<MTLCommandBuffer> cmd, id<MTLBuffer> src, size_t bytes, int *needsFill) {
     *needsFill = 1;
-    return buf;
+    os_unfair_lock_lock(&gWCacheLock);
+    size_t limit = wcache_limit();
+    GOAIWeightExpansion *entry = [gWCache objectForKey:src];
+    if (entry) {
+        bool ready = entry.ready;
+        if (!ready) {
+            NSSet *pending = objc_getAssociatedObject(cmd, &gWCachePendingKey);
+            ready = [pending containsObject:entry];
+        }
+        *needsFill = !ready;
+        if (*needsFill) gWCacheMisses++; else gWCacheHits++;
+    } else if (limit && gWCacheBytes + gWGroupBytes + bytes <= limit) {
+        id<MTLBuffer> buffer = [gDevice newBufferWithLength:bytes options:MTLResourceStorageModePrivate];
+        if (buffer) {
+            if (!gWCache) gWCache = [NSMapTable mapTableWithKeyOptions:NSPointerFunctionsObjectPointerPersonality
+                                                          valueOptions:NSPointerFunctionsStrongMemory];
+            entry = [GOAIWeightExpansion new];
+            entry.buffer = buffer;
+            [gWCache setObject:entry forKey:src];
+            gWCacheBytes += buffer.length;
+            gWCacheMisses++;
+        }
+    }
+    os_unfair_lock_unlock(&gWCacheLock);
+    return entry;
+}
+
+static void wcache_recorded_fill(id<MTLCommandBuffer> cmd, GOAIWeightExpansion *entry) {
+    NSMutableSet *pending = objc_getAssociatedObject(cmd, &gWCachePendingKey);
+    if (!pending) {
+        pending = [NSMutableSet new];
+        objc_setAssociatedObject(cmd, &gWCachePendingKey, pending, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [cmd addCompletedHandler:^(id<MTLCommandBuffer> completed) {
+            if (completed.status == MTLCommandBufferStatusCompleted)
+                for (GOAIWeightExpansion *filled in pending) filled.ready = YES;
+        }];
+    }
+    [pending addObject:entry];
 }
 
 // A heterogeneous QKV group cannot use gWCache's source-buffer pointer key: it has three sources
@@ -5612,20 +5669,23 @@ static id<MTLBuffer> wcache_lookup(id<MTLBuffer> src, size_t bytes, int* needsFi
 // expansions are added to gWCache and the reservation is returned exactly once at Close.
 void* mtl_qgroup_alloc(int nbytes) {
     if (ensure_init() != 0 || nbytes <= 0) return NULL;
-    if (gWCacheMax == (size_t)-1) gWCacheMax = (size_t)default_cache_bytes();
-    if (gWCacheMax == 0 || gWCacheBytes + gWGroupBytes + (size_t)nbytes > gWCacheMax) return NULL;
-    id<MTLBuffer> buf = [gDevice newBufferWithLength:(size_t)nbytes options:MTLResourceStorageModePrivate];
-    if (buf == nil) return NULL;
-    gWGroupBytes += (size_t)nbytes;
-    gWCacheMisses++;
+    os_unfair_lock_lock(&gWCacheLock);
+    size_t limit = wcache_limit();
+    id<MTLBuffer> buf = nil;
+    if (limit && gWCacheBytes + gWGroupBytes + (size_t)nbytes <= limit) {
+        buf = [gDevice newBufferWithLength:(size_t)nbytes options:MTLResourceStorageModePrivate];
+        if (buf) { gWGroupBytes += buf.length; gWCacheMisses++; }
+    }
+    os_unfair_lock_unlock(&gWCacheLock);
     return (__bridge_retained void*)buf;
 }
 
 void mtl_qgroup_free(void* handle) {
     if (handle == NULL) return;
     id<MTLBuffer> buf = (__bridge_transfer id<MTLBuffer>)handle;
-    size_t bytes = (size_t)buf.length;
-    gWGroupBytes = bytes <= gWGroupBytes ? gWGroupBytes - bytes : 0;
+    os_unfair_lock_lock(&gWCacheLock);
+    gWGroupBytes = buf.length <= gWGroupBytes ? gWGroupBytes - buf.length : 0;
+    os_unfair_lock_unlock(&gWCacheLock);
 }
 
 int mtl_qgroup_download(void* handle, void* dst, int nbytes) {
@@ -5787,7 +5847,7 @@ static void recorder_encode_cvt(void* rec, id<MTLComputePipelineState> pipe,
     NSUInteger tg = pipe.maxTotalThreadsPerThreadgroup;
     if (tg > 256) tg = 256;
     [enc dispatchThreads:MTLSizeMake((NSUInteger)n, 1, 1) threadsPerThreadgroup:MTLSizeMake(tg, 1, 1)];
-    [enc endEncoding];
+    recorder_end_compute_encoder(rec, enc);
 }
 
 static int recorder_dequant_f16_segment(void* rec, id<MTLBuffer> weight,
@@ -6098,8 +6158,8 @@ static int q4k_dq_gemm_f16_eligible(int M, int K, int N, int qt) {
     // Q6_K joins only when the cache is on. Q6_K is 16.9% of TinyLlama's weights but 16.5 of the
     // 22.9 ms of remaining fixed cost — its dequant runs ~3.6x slower per element than Q4_K's — so
     // what pays is removing the per-pass expansion, not making it f16.
-    if (gWCacheMax == (size_t)-1) gWCacheMax = (size_t)default_cache_bytes();
-    if (qt != 12 && !(qt == 14 && gWCacheMax > 0)) return 0;
+    size_t cacheLimit = wcache_limit();
+    if (qt != 12 && !(qt == 14 && cacheLimit > 0)) return 0;
     // The M cap exists because f16 only pays for itself while the GEMM is bandwidth-bound. With the
     // expansion cache on, the trade changes completely: the expansion is gone in this path and paid
     // every pass in the f32 one, so the ~3% the f16 GEMM costs at large M is worth taking to save
@@ -6117,7 +6177,7 @@ static int q4k_dq_gemm_f16_eligible(int M, int K, int N, int qt) {
     // With the cache on the expansion is already paid, so there is nothing left for a batch
     // threshold to protect: this path is then strictly better than the scalar kernel at every M.
     // The threshold stays only for the uncached case, where the expansion is charged per pass.
-    if (M < (gWCacheMax > 0 ? 2 : 24)) return 0;
+    if (M < (cacheLimit > 0 ? 2 : 24)) return 0;
     // Without the cache, f16 must beat the f32 GEMM on its own and only does so while bandwidth-
     // bound (M<=64). WITH the cache there is no upper cap at all, which took two attempts to get
     // right.
@@ -6135,7 +6195,7 @@ static int q4k_dq_gemm_f16_eligible(int M, int K, int N, int qt) {
     // So above 512 the choice is not "f16 GEMM vs f32 GEMM" (where f32 wins by ~3%) but "cached f16
     // vs uncached f32", and removing a per-pass expansion beats a 3% GEMM edge. Costs no extra
     // memory: those weights are already in the cache for the M<=512 path.
-    if (M > (gWCacheMax == 0 ? gDQGemmF16MaxM : 1u<<20)) return 0;
+    if (M > (cacheLimit == 0 ? gDQGemmF16MaxM : 1u<<20)) return 0;
     // The narrow projections (k/v at N=256) are worth pulling onto this path only once the batch is
     // deep enough. Below that the cooperative kernel is still better for them, and forcing them
     // through expand-then-GEMM measured 0.982x/0.990x at n=64 against 1.040x-1.045x at n=256 and
@@ -6398,7 +6458,9 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, void* oh, int M, int K
         if (encode_short_prefill(rec, xb, wb, ob, M, K, N, qtype, NULL)) return 0;
         size_t wBytes = (size_t)K*(size_t)N*sizeof(uint16_t);
         int needsFill = 1;
-        id<MTLBuffer> wS = wcache_lookup(wb, wBytes, &needsFill);
+        id<MTLCommandBuffer> cmd = recorder_command_buffer(rec);
+        GOAIWeightExpansion *entry = wcache_lookup(cmd, wb, wBytes, &needsFill);
+        id<MTLBuffer> wS = entry.buffer;
         if (wS == nil) { wS = f16_scratch(&gF16W, &gF16WLen, wBytes); needsFill = 1; }
         id<MTLBuffer> xS = f16_scratch(&gF16X, &gF16XLen, (size_t)M*(size_t)K*sizeof(uint16_t));
         id<MTLBuffer> oS = f16_scratch(&gF16O, &gF16OLen, (size_t)M*(size_t)N*sizeof(uint16_t));
@@ -6412,7 +6474,8 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, void* oh, int M, int K
                 [de setBuffer:wS offset:0 atIndex:1];
                 [de setBytes:Pd length:sizeof(Pd) atIndex:2];
                 [de dispatchThreadgroups:MTLSizeMake((N+31)/32, K/32, 1) threadsPerThreadgroup:MTLSizeMake(32,1,1)];
-                [de endEncoding];
+                recorder_end_compute_encoder(rec, de);
+                if (entry) wcache_recorded_fill(cmd, entry);
             }
             recorder_encode_cvt(rec, gCvtF32ToH, xb, xS, M*K, @"convert.f32_to_f16");
             recorder_matmul_f16(rec, xS, wS, oS, M, K, N);

@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Fixed Metal resident-weight cache readiness after a discarded recorder and released expansions when the weight closes. Third-decoder TinyLlama prefill on M2 Pro fell from 55.082 to 35.423 ms.
+
 - Fused grouped rotary prefill and f16 KV cache writes on Metal for 64 features per head. The 64-token TinyLlama rotary and cache stages on M2 Pro fell from 0.328 to 0.130 ms with bit-identical trained-model outputs.
 
 - Accelerated M2 matrix-unit attention and reuse of completed prefill scratch buffers. Explicit FlashMM fell from 1.882 to 1.094 ms at 256 queries over 1,536 cached tokens. Default model prefill matched the previous trained logits bit for bit.
