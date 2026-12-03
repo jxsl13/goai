@@ -2,12 +2,14 @@ package classic
 
 import (
 	"math"
+	"runtime"
 	"slices"
 	"sort"
+	"sync"
 )
 
 // ballTree is an exact spatial index over a fixed set of training points,
-// built once in O(n log n) and reused for every query. It answers two kinds of
+// built once and reused for every query. It answers two kinds of
 // proximity question far faster than the brute-force O(n) scan the classic
 // estimators used before:
 //
@@ -16,8 +18,8 @@ import (
 //   - radius(query, eps): every training point within eps of the query.
 //
 // A ball tree recursively partitions the points into nested hyper-spheres
-// ("balls"): each node stores the centroid and radius of the smallest sphere
-// enclosing its points. A query prunes an entire subtree whenever the sphere's
+// ("balls"): each node stores the mean of its points and their maximum
+// distance from that center. A query prunes an entire subtree whenever the sphere's
 // nearest possible point is farther than the current search bound (the
 // triangle inequality: for any point p inside a ball of centre c and radius r,
 // dist(q,p) ≥ dist(q,c) − r). Unlike a KD-tree, the balls adapt to the data's
@@ -35,6 +37,7 @@ type ballTree struct {
 	pts    [][]float64
 	metric ballMetric
 	root   *ballNode
+	sorted func() *ballTree // lazy full-sort index for queries with unordered distances
 }
 
 // ballMetric selects the distance the tree measures with. It mirrors the two
@@ -71,14 +74,21 @@ func buildBallTree(pts [][]float64, metric ballMetric) *ballTree {
 	if len(pts) <= ballLeafSize {
 		return nil
 	}
+	return newBallTree(pts, metric, false)
+}
+
+func newBallTree(pts [][]float64, metric ballMetric, sortAll bool) *ballTree {
 	bt := &ballTree{pts: pts, metric: metric}
 	idx := make([]int, len(pts))
 	for i := range idx {
 		idx[i] = i
 	}
-	key := make([]float64, len(idx))
 	d := len(pts[0])
-	bt.root = bt.build(idx, key, make([]float64, d), make([]float64, d))
+	b := ballBuilder{ballTree: bt, sortAll: sortAll, key: make([]float64, len(idx)), low: make([]float64, d), high: make([]float64, d)}
+	if !sortAll {
+		bt.sorted = sync.OnceValue(func() *ballTree { return newBallTree(pts, metric, true) })
+	}
+	bt.root = b.build(idx, runtime.GOMAXPROCS(0))
 	return bt
 }
 
@@ -148,22 +158,40 @@ func (bt *ballTree) toDist(sq float64) float64 {
 	return math.Sqrt(sq)
 }
 
+// A builder shares the point-indexed keys across disjoint subtrees. Each
+// worker needs its own feature bounds while choosing a split.
+type ballBuilder struct {
+	*ballTree
+	key, low, high []float64
+	sortAll        bool
+}
+
 // build recursively partitions idx into a ball-tree node. It splits on the
 // dimension of largest spread at the median coordinate — a standard,
 // deterministic construction that keeps the two children balanced.
-func (bt *ballTree) build(idx []int, key, low, high []float64) *ballNode {
+func (b ballBuilder) build(idx []int, workers int) *ballNode {
 	n := &ballNode{}
-	n.centroid, n.radius = bt.enclose(idx)
+	n.centroid, n.radius = b.enclose(idx)
+	if len(idx) == len(b.key) && !b.sortAll {
+		for _, x := range n.centroid {
+			if math.IsNaN(x) || math.IsInf(x, 0) {
+				b.sortAll = true
+				b.sorted = nil
+				break
+			}
+		}
+	}
 	if len(idx) <= ballLeafSize {
 		n.idx = idx
 		return n
 	}
 	// Choose the split dimension: the one with the greatest coordinate spread.
+	low, high := b.low, b.high
 	for j := range low {
 		low[j], high[j] = math.Inf(1), math.Inf(-1)
 	}
 	for _, id := range idx {
-		for j, v := range bt.pts[id][:len(low)] {
+		for j, v := range b.pts[id][:len(low)] {
 			if v < low[j] {
 				low[j] = v
 			}
@@ -183,8 +211,72 @@ func (bt *ballTree) build(idx []int, key, low, high []float64) *ballNode {
 		return n
 	}
 	for _, id := range idx {
-		key[id] = bt.pts[id][splitDim]
+		b.key[id] = b.pts[id][splitDim]
 	}
+	if b.sortAll {
+		sortBallIndices(idx, b.key)
+	} else {
+		partitionBallMedian(idx, b.key)
+	}
+	mid := len(idx) / 2
+	// Parallelize only when both the point count and feature work amortize
+	// a fork. The child budgets add up to the parent's worker limit.
+	if workers > 1 && len(idx) >= 512 && len(idx)*len(low) >= 8192 {
+		left := b
+		left.low, left.high = make([]float64, len(low)), make([]float64, len(high))
+		var wg sync.WaitGroup
+		wg.Go(func() { n.left = left.build(idx[:mid], workers/2) })
+		n.right = b.build(idx[mid:], workers-workers/2)
+		wg.Wait()
+	} else {
+		n.left = b.build(idx[:mid], 1)
+		n.right = b.build(idx[mid:], 1)
+	}
+	return n
+}
+
+// partitionBallMedian puts the lower half of idx before its upper half.
+// Only the side containing the target rank needs further partitioning.
+// Sort small partitions and fall back to sorting after a poor split to
+// bound worst-case work on ordered, skewed or adversarial inputs.
+func partitionBallMedian(idx []int, key []float64) {
+	target := len(idx) / 2
+	for len(idx) > 24 {
+		first, middle, last := key[idx[0]], key[idx[len(idx)/2]], key[idx[len(idx)-1]]
+		// Use the median of the first, middle and last keys as the pivot.
+		pivot := max(min(first, middle), min(max(first, middle), last))
+		left, right := 0, len(idx)-1
+		for left <= right {
+			for left <= right && key[idx[left]] < pivot {
+				left++
+			}
+			for left <= right && key[idx[right]] > pivot {
+				right--
+			}
+			if left <= right {
+				idx[left], idx[right] = idx[right], idx[left]
+				left++
+				right--
+			}
+		}
+		size := len(idx)
+		switch {
+		case target <= right:
+			idx = idx[:right+1]
+		case target >= left:
+			target -= left
+			idx = idx[left:]
+		default:
+			return
+		}
+		if len(idx) > size-size/8 {
+			break
+		}
+	}
+	sortBallIndices(idx, key)
+}
+
+func sortBallIndices(idx []int, key []float64) {
 	slices.SortFunc(idx, func(a, b int) int {
 		switch {
 		case key[a] < key[b]:
@@ -195,10 +287,6 @@ func (bt *ballTree) build(idx []int, key, low, high []float64) *ballNode {
 			return 0
 		}
 	})
-	mid := len(idx) / 2
-	n.left = bt.build(idx[:mid], key, low, high)
-	n.right = bt.build(idx[mid:], key, low, high)
-	return n
 }
 
 // enclose returns the centroid (componentwise mean) of the given points and the
@@ -252,6 +340,11 @@ func (bt *ballTree) kNN(query []float64, k int) []neighbour {
 // rather than sort.Slice because k is small and sort.Slice costs a closure and a reflect-based
 // swapper on every query — cost that scales with the number of QUERIES, not with k.
 func (bt *ballTree) kNNInto(query []float64, k int, h *knnHeap) []neighbour {
+	// A NaN query gives every point an unordered distance. The heap then
+	// retains points in visitation order, which depends on the full sort.
+	if bt.sorted != nil && slices.ContainsFunc(query, math.IsNaN) {
+		bt = bt.sorted()
+	}
 	h.k, h.items = k, h.items[:0]
 	if bt.root != nil {
 		bt.searchKNN(bt.root, query, h, bt.distSq(query, bt.root.centroid))

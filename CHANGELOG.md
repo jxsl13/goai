@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Accelerated exact ball-tree construction in portable Go. With 12 workers on M2 Pro, fitting 4,000 rows and predicting 512 held-out labels took 1.948 ms, down from 4.647 ms.
+
 - Accelerated exact Euclidean nearest-neighbor prediction in portable Go. Predicting 512 held-out rows with 12 workers on M2 Pro fell from 1.921 to 1.175 ms.
 
 - Accelerated masked diffusion schedules that repeat mask counts. A 16-token, 64-round portable greedy generation fell from 20.75 to 5.02 ms on M2 Pro. Stochastic generation preserves the subsequent sampler state.
