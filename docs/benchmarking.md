@@ -69,6 +69,12 @@ fit gave 4.652 ms for GoAI and 2.163 ms for scikit-learn. The models agreed
 on all labels and vote shares.
 [Serial results, forced search methods and raw data](../internal/benchcompare/leadership/evidence/m2-knn-held-out-20261203/README.md).
 
+A follow-up accelerated ball-tree construction. With 12 workers a fresh fit
+and the 512 predictions took 1.948 ms for GoAI, 4.647 ms for the previous
+build and 2.176 ms for scikit-learn auto. At one worker GoAI took
+9.860 ms and scikit-learn auto took 3.855 ms.
+[Construction, query controls and raw samples](../internal/benchcompare/leadership/evidence/m2-ball-tree-build-20261203/README.md).
+
 ## RBF SVC fit on Apple M2 Pro, 2026-12-02
 
 GoAI and scikit-learn 1.9.1 (NumPy 2.5.5) fitted fresh binary RBF classifiers
