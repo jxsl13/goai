@@ -7,9 +7,11 @@ import (
 
 // matmulRightTransposedF64 uses the rows of the physical right operand
 // directly. For short batches, copying all k*n weights into another layout
-// can cost more than the multiplication itself.
+// can cost more than the multiplication itself. The caller has verified
+// that consecutive reduction elements of the right operand have unit stride.
 func matmulRightTransposedF64(a, b, out *tensor.Tensor, m, k, n int) bool {
-	if m < 1 || m > maxTransposedRows || n < 8 || k < 8 || b.Strides()[0] != 1 || b.Strides()[1] < k {
+	if m < 1 || m > maxTransposedRows || n < 8 || k < 8 || b.Strides()[1] < k ||
+		(m > 64 && (m > k || m > n)) {
 		return false
 	}
 	if m > directTransposedRows {

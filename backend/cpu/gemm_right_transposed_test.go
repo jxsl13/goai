@@ -19,7 +19,7 @@ func TestRightTransposedF64MatchesMaterialized(t *testing.T) {
 	}
 	bitsEqual := func(a, b float64) bool { return math.Float64bits(a) == math.Float64bits(b) }
 	patterns := []uint64{0, 1 << 63, 0x7ff0000000000000, 0xfff0000000000000, 0x7ff8000000000034, 0x7ff8000000000056, 1, 1<<63 | 1, 0x3ff123456789abcf, 0xffefffffffffffff, 0x7fefffffffffffff}
-	for _, s := range [][3]int{{1, 8, 8}, {1, 65, 17}, {2, 17, 13}, {3, 31, 9}, {4, 65, 32}, {7, 11, 15}, {8, 64, 16}, {15, 7, 9}, {16, 23, 19}, {17, 33, 23}, {32, 65, 25}, {64, 20, 36}, {65, 11, 19}} {
+	for _, s := range [][3]int{{1, 8, 8}, {1, 65, 17}, {2, 17, 13}, {3, 31, 9}, {4, 65, 32}, {7, 11, 15}, {8, 64, 16}, {15, 7, 9}, {16, 23, 19}, {17, 33, 23}, {32, 65, 25}, {64, 20, 36}, {65, 11, 19}, {65, 69, 73}, {128, 128, 129}, {129, 128, 129}} {
 		m, k, n := s[0], s[1], s[2]
 		for _, special := range []bool{false, true} {
 			aBase := tensor.New(tensor.F64, tensor.Shape{k + 1, m + 3})

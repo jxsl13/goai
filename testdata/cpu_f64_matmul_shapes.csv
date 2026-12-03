@@ -16,7 +16,9 @@ reuse-gemv,reuse,1,2048,2048,nt,false
 reuse-eight,reuse,8,576,1536,nt,false
 contiguous-gemv,allocate,1,576,1536,nn,false
 contiguous-eight,allocate,8,576,1536,nn,false
-large-transpose,allocate,65,193,383,nt,false
+medium-odd,allocate,65,193,383,nt,false
+medium-wide,allocate,128,576,1536,nt,false
+tall-control,allocate,1024,64,64,nt,false
 square-512,allocate,512,512,512,nn,false
 square-1024,allocate,1024,1024,1024,nn,false
 linear-step-1,backward,1,1536,576,nn,false

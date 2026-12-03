@@ -178,7 +178,7 @@ func matmulDims(in []*tensor.Tensor) (m, k, n int, err error) {
 }
 
 func matmulInto(a, b, out *tensor.Tensor, m, k, n int, reuseOutput bool) error {
-	if a.Dtype() == tensor.F64 && matmulRightTransposedF64(a, b, out, m, k, n) {
+	if a.Dtype() == tensor.F64 && b.Strides()[0] == 1 && matmulRightTransposedF64(a, b, out, m, k, n) {
 		dst := out.Storage().F64()[:m*n]
 		if !slices.ContainsFunc(dst, math.IsNaN) {
 			return nil

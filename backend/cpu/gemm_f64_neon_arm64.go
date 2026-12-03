@@ -121,7 +121,7 @@ func gemmF64FourRowTail(A, B, C []float64, i, k, n, jLo int) {
 }
 
 // A batch with two four-row tiles can reuse the same packed right panel.
-const directTransposedRows, maxTransposedRows = 7, 64
+const directTransposedRows, maxTransposedRows = 7, 128
 
 func gemmF64TransposedPanel(a, b, c []float64, m, k, n int) {
 	i := 0
