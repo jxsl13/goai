@@ -1108,6 +1108,23 @@ func typicalTruncate(probs []float64, tau float64) {
 	applyKeep(probs, keep)
 }
 
+// prepareDraw applies the optional XTC decision before consuming the uniform
+// variate for token selection. A nil distribution discards the proposal.
+func (s *Sampler) prepareDraw(probs []float64, rng *rand.Rand) float64 {
+	s.applyXTC(probs)
+	return rng.Float64()
+}
+
+func (s *Sampler) discardDraws(n int) {
+	if s.Temperature <= 0 || n <= 0 {
+		return
+	}
+	rng := s.source()
+	for range n {
+		s.prepareDraw(nil, rng)
+	}
+}
+
 // Sample returns a token id for the given logits.
 //
 // Temperature ≤ 0 short-circuits to the arg-max without drawing from the RNG;
@@ -1129,8 +1146,7 @@ func (s *Sampler) Sample(logits []float64) int {
 	}
 	probs := s.distInto(dst, logits)
 	defer sampleProbsPool.Put(probs) // Put on every draw-loop return path
-	s.applyXTC(probs)                // §T574: after truncation, before the draw; Dist stays pure
-	u := rng.Float64()
+	u := s.prepareDraw(probs, rng)
 	var cum float64
 	for i, p := range probs {
 		cum += p

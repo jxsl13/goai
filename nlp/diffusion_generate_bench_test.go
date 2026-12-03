@@ -63,3 +63,25 @@ func BenchmarkDiffusionGenerate(b *testing.B) {
 		})
 	}
 }
+
+func BenchmarkDiffusionSchedule(b *testing.B) {
+	for _, steps := range []int{8, 16, 32, 64} {
+		for _, greedy := range []bool{false, true} {
+			b.Run(fmt.Sprintf("length16-steps%d/greedy%t", steps, greedy), func(b *testing.B) {
+				model := diffusionBenchModel(b, 4096)
+				var sampler *nlp.Sampler
+				if greedy {
+					sampler = nlp.Greedy()
+				} else {
+					sampler = nlp.NewSampler(917)
+				}
+				b.ReportAllocs()
+				for b.Loop() {
+					if _, err := model.DiffusionGenerate(16, steps, sampler); err != nil {
+						b.Fatal(err)
+					}
+				}
+			})
+		}
+	}
+}

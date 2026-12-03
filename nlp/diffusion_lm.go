@@ -253,8 +253,8 @@ func (m *DiffusionLM) Loss(ctx *backend.Context, tokens []int, rng *rand.Rand) (
 // step. With steps=1 the whole sequence is filled in a single parallel shot.
 // The sampler drives the per-position draw (Sampler.Sample); greedy
 // (temperature ≤ 0) is fully deterministic.
-// Like JacobiDecode this is a fixed number of full-sequence parallel passes,
-// but the fills come from the learned denoiser, not a causal fixed-point.
+// Rounds with the same masked input reuse the denoiser logits. Greedy generation skips
+// proposals that would all be remasked. Stochastic generation advances every scheduled draw.
 func (m *DiffusionLM) DiffusionGenerate(length, steps int, s *Sampler) ([]int, error) {
 	return m.diffusionGenerate(length, steps, s, nil)
 }
@@ -302,6 +302,12 @@ func (m *DiffusionLM) diffusionGenerate(length, steps int, s *Sampler, onStep fu
 	if s == nil {
 		return nil, fmt.Errorf("nlp: DiffusionGenerate needs a non-nil sampler")
 	}
+	// Above one step per position, the rounded schedule visits every mask count
+	// in order. A repeated count remasks every proposed token. Greedy draws
+	// leave no RNG state to advance, so only the productive rounds are needed.
+	if onStep == nil && s.Temperature <= 0 {
+		steps = min(steps, length)
+	}
 	maskID := m.MaskID()
 	seq := make([]int, length)
 	for i := range seq {
@@ -311,7 +317,7 @@ func (m *DiffusionLM) diffusionGenerate(length, steps int, s *Sampler, onStep fu
 	var scratch *tensor.Tensor
 	masked := make([]int, 0, length)
 	confs := make([]float64, length)
-	for step := range steps {
+	for step := 0; step < steps; step++ {
 		masked = masked[:0]
 		for i, tok := range seq {
 			if tok == maskID {
@@ -334,7 +340,17 @@ func (m *DiffusionLM) diffusionGenerate(length, steps int, s *Sampler, onStep fu
 				}
 			}
 		}
-		remain := min(len(masked), int(math.Round(float64(length)*(1-float64(step+1)/float64(steps)))))
+		var remain int
+		for {
+			remain = min(len(masked), int(math.Round(float64(length)*(1-float64(step+1)/float64(steps)))))
+			if remain < len(masked) || onStep != nil {
+				break
+			}
+			// Every proposed token would be remasked. The next round has
+			// the same denoiser input and can use this round's logits.
+			s.discardDraws(len(masked))
+			step++
+		}
 		var scores []float64
 		if remain > 0 {
 			scores = confs[:len(masked)]

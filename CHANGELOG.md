@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Accelerated masked diffusion schedules that repeat mask counts. A 16-token, 64-round portable greedy generation fell from 20.75 to 5.02 ms on M2 Pro. Stochastic generation preserves the subsequent sampler state.
+
 - Accelerated M2 cached attention by grouping adjacent query rows for the value sum. TinyLlama throughput for a 256-token append after 1,536 cached tokens rose from 1,298.1 to 1,584.4 tokens/s on M2 Pro.
 
 - Accelerated exact float64 exponential sums for CPU attention and decoding confidence on ARM64 SIMD. Four-thread masked diffusion at vocabulary 4,096 fell from 3.239 to 2.405 ms in paired GoAI builds on M2 Pro.

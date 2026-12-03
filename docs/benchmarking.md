@@ -209,6 +209,15 @@ from either revision using the command below.
 GOMAXPROCS=12 CGO_ENABLED=0 GOEXPERIMENT=simd go test -run '^$' -bench '^(BenchmarkSiLUBackwardF64_256K_cpu|BenchmarkSoftplusF64_256K_cpu|BenchmarkSigmoidF64_64K_cpu|BenchmarkMulF64_256K_cpu|BenchmarkGEMM_F32_512_gflops)$' -benchmem -benchtime=300ms -count=7 ./backend/cpu
 ```
 
+## Repeated diffusion mask counts, 2026-12-03
+
+A 16-token, 64-round schedule visits only 16 distinct denoiser inputs.
+On M2 Pro at four threads, portable greedy generation fell from 20.748 to
+5.023 ms and stochastic generation from 46.092 to 11.520 ms. The latter
+preserves the sampler's RNG state, including XTC choices. The gain applies
+when the requested schedule repeats mask counts.
+[Other schedules, SIMD results and allocation measurements](../internal/benchcompare/leadership/evidence/m2-diffusion-schedule-20261203/README.md)
+
 ## Float64 masked diffusion on M2 Pro, 2026-12-03
 
 For 32 generated tokens in eight rounds, the best observed 4,096-vocabulary
