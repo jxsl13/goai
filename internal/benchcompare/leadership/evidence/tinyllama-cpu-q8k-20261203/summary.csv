@@ -1,0 +1,15 @@
+host,workers,prefix_tokens,goai_cpu_tok_s,goai_q8k_tok_s,llamacpp_tok_s,q8k_wins_vs_cpp_out_of_six
+Apple M2 Pro,1,0,8.388,52.711,50.476,6
+Apple M2 Pro,1,16,8.388,51.777,50.011,6
+Apple M2 Pro,8,0,43.507,76.255,144.768,0
+Apple M2 Pro,8,16,44.587,73.357,144.274,0
+Apple M2 Pro,12,0,39.16,75.974,128.559,0
+Apple M2 Pro,12,16,40.11,73.577,124.769,0
+AMD EPYC 9V74 80-Core Processor,1,0,0.958,20.137,32.247,0
+AMD EPYC 9V74 80-Core Processor,1,16,0.945,20.092,31.823,0
+AMD EPYC 9V74 80-Core Processor,4,0,4.135,32.402,48.991,0
+AMD EPYC 9V74 80-Core Processor,4,16,4.178,31.547,49.277,0
+Neoverse-V3,1,0,3.149,19.183,16.573,6
+Neoverse-V3,1,16,3.148,18.924,16.404,6
+Neoverse-V3,4,0,11.998,45.352,55.063,0
+Neoverse-V3,4,16,11.916,44.243,55.66,0

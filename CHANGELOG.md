@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Added opt-in Q8_K activations with packed Q4_K and Q6_K CPU weights on amd64 and arm64. On M2 Pro, single-worker TinyLlama decode improved from 8.39 to 52.71 tokens/s, compared with llama.cpp at 50.48. The new precision mode can change token choices.
+
 - Added an opt-in CPU BLAS backend for float32 and float64. It supports strided input views, caller-owned outputs and autograd on macOS and Linux. On M2 Pro with 12 workers, a two-row float64 product with transposed 1024×2048 weights and reused output took 109.5 µs, versus 489.1 µs in NumPy and 488.3 µs in PyTorch.
 
 - Accelerated float64 CPU products with transposed weights. The 12-worker M2 Pro matrix-vector case with 2048×2048 weights fell from 5.96 to 0.29 ms and eliminated a 32 MiB temporary allocation.

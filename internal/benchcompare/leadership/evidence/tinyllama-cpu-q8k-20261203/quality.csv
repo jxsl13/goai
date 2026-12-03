@@ -1,0 +1,25 @@
+host,prompt,engine,minimum_top1_matches_of_32,minimum_position_cosine
+Apple M2 Pro,default,go,32,0.99352348
+Apple M2 Pro,default,q8k,32,0.99950719
+Apple M2 Pro,arithmetic,go,31,0.99352348
+Apple M2 Pro,arithmetic,q8k,30,0.99867594
+Apple M2 Pro,code,go,32,0.99352348
+Apple M2 Pro,code,q8k,31,0.99909198
+Apple M2 Pro,german,go,29,0.99352348
+Apple M2 Pro,german,q8k,30,0.99779326
+AMD EPYC 9V74 80-Core Processor,default,go,32,0.99359441
+AMD EPYC 9V74 80-Core Processor,default,q8k,32,0.99951446
+AMD EPYC 9V74 80-Core Processor,arithmetic,go,31,0.99359441
+AMD EPYC 9V74 80-Core Processor,arithmetic,q8k,30,0.99890763
+AMD EPYC 9V74 80-Core Processor,code,go,31,0.99359441
+AMD EPYC 9V74 80-Core Processor,code,q8k,32,0.9989143
+AMD EPYC 9V74 80-Core Processor,german,go,29,0.99308562
+AMD EPYC 9V74 80-Core Processor,german,q8k,32,0.99738538
+Neoverse-V3,default,go,31,0.99330741
+Neoverse-V3,default,q8k,31,0.99970096
+Neoverse-V3,arithmetic,go,30,0.99330741
+Neoverse-V3,arithmetic,q8k,29,0.99917996
+Neoverse-V3,code,go,31,0.99330741
+Neoverse-V3,code,q8k,32,0.99918491
+Neoverse-V3,german,go,31,0.99330741
+Neoverse-V3,german,q8k,30,0.99739951

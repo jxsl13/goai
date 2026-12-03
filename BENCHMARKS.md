@@ -33,6 +33,12 @@ Two machines appear below:
 
 ---
 
+## CPU decoding with prepared K-quant weights
+
+On Apple M2 Pro with one worker, GoAI's opt-in CPUQ8K backend decoded TinyLlama Q4_K_M at 52.71 tokens/s from an empty cache. Ordinary GoAI CPU reached 8.39 and llama.cpp reached 50.48. CPUQ8K led llama.cpp in all six single-worker campaigns, both from an empty cache and after a 16-token prefix. At eight workers, GoAI CPUQ8K reached 76.25 tokens/s and llama.cpp reached 144.77.
+
+Preparing weights increased the median M2 Pro process peak footprint from 1.26 to 2.01 GiB. Against llama.cpp, CPUQ8K matched 30 to 32 top tokens per 32-position prompt across four inputs on M2 Pro. Both runtimes used the same weights, token IDs and float32 KV caches. [All host configurations, quality checks and memory measurements](internal/benchcompare/leadership/evidence/tinyllama-cpu-q8k-20261203/README.md)
+
 ## Native CPU BLAS on M2 Pro and Linux
 
 GoAI's opt-in BLAS backend multiplied two rows by a transposed 1024×2048 float64 weight matrix in 109.5 µs on M2 Pro with 12 workers and caller-owned output. NumPy took 489.1 µs and PyTorch took 488.3 µs. Across 38 workloads, the native backend led both libraries by at least 5% on 12 float64 cases and 9 float32 cases at that worker count. On the allocating 1024-square float64 product, GoAI took 3.350 ms, NumPy 3.093 ms and PyTorch 3.101 ms. [Both precisions, all worker counts and Linux results](internal/benchcompare/leadership/evidence/native-blas-20261203/README.md)

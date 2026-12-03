@@ -15,6 +15,8 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 ## Running
 
+The prepared CPU quantized-weight comparison rotates ordinary GoAI CPU, CPUQ8K and llama.cpp on the same host. It checks full vocabulary logits on four prompts and records whole-process peak memory separately. [Matched M2 Pro, x86-64 and Arm64 decode campaigns](../internal/benchcompare/leadership/evidence/tinyllama-cpu-q8k-20261203/README.md)
+
 The TinyLlama CPU decode comparison uses identical token IDs, positions, trained quantized weights and float32 KV caches in GoAI and llama.cpp. [Timing, per-position output agreement and reproduction](../internal/benchcompare/leadership/evidence/tinyllama-cpu-matched-20261203/README.md)
 
 The native CPU comparison builds with cgo, `-tags blas` and `GOEXPERIMENT=simd`. It times GoAI's SIMD and BLAS backends, NumPy and PyTorch on shared float32 and float64 inputs. GoAI runs on Accelerate on macOS and the installed OpenBLAS on Linux. [38 workloads, comparison driver and recorded environments](../internal/benchcompare/leadership/evidence/native-blas-20261203/README.md)
