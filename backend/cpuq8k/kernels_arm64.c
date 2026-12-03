@@ -100,3 +100,42 @@ void q8k_matvec(int q6, const uint8_t *weights, const q8k_activation *x,
     vst1q_f32(dst + 4 * i, sum);
   }
 }
+
+static inline int8x16_t quantize16(const float *x, float scale) {
+  int32x4_t a = vcvtnq_s32_f32(vmulq_n_f32(vld1q_f32(x), scale));
+  int32x4_t b = vcvtnq_s32_f32(vmulq_n_f32(vld1q_f32(x + 4), scale));
+  int32x4_t c = vcvtnq_s32_f32(vmulq_n_f32(vld1q_f32(x + 8), scale));
+  int32x4_t d = vcvtnq_s32_f32(vmulq_n_f32(vld1q_f32(x + 12), scale));
+  int16x8_t lo = vcombine_s16(vqmovn_s32(a), vqmovn_s32(b));
+  int16x8_t hi = vcombine_s16(vqmovn_s32(c), vqmovn_s32(d));
+  return vcombine_s8(vqmovn_s16(lo), vqmovn_s16(hi));
+}
+
+int q8k_quantize(const float *x, q8k_activation *dst, int blocks) {
+  for (int b = 0; b < blocks; ++b, x += 256) {
+    float32x4_t lo = vdupq_n_f32(0), hi = vdupq_n_f32(0);
+    for (int i = 0; i < 256; i += 4) {
+      float32x4_t v = vld1q_f32(x + i);
+      // FMIN and FMAX propagate NaNs to q8k_multiplier.
+      lo = vminq_f32(lo, v);
+      hi = vmaxq_f32(hi, v);
+    }
+    float multiplier;
+    if (!q8k_multiplier(x, vminvq_f32(lo), vmaxvq_f32(hi), &multiplier))
+      return 0;
+    if (multiplier == 0) {
+      memset(dst + b, 0, sizeof(*dst));
+      continue;
+    }
+    dst[b].scale = 1.0f / multiplier;
+    for (int group = 0; group < 8; ++group) {
+      int first = 32 * group;
+      int8x16_t loq = quantize16(x + first, multiplier);
+      int8x16_t hiq = quantize16(x + first + 16, multiplier);
+      vst1q_s8(dst[b].qs + first, loq);
+      vst1q_s8(dst[b].qs + first + 16, hiq);
+      dst[b].sums[group] = vaddlvq_s8(loq) + vaddlvq_s8(hiq);
+    }
+  }
+  return 1;
+}

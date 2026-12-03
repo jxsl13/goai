@@ -1,6 +1,11 @@
 name: Benchmark TinyLlama CPU decoding
 on:
   workflow_dispatch:
+    inputs:
+      baseline:
+        description: Optional previous GoAI revision with CPUQ8K
+        required: false
+        type: string
   pull_request:
     paths:
       - ".github/workflows/bench-quant-cpu-decode.yml"
@@ -38,6 +43,11 @@ jobs:
           path: current
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/checkout@v7
+        if: github.event_name == 'pull_request' || inputs.baseline != ''
+        with:
+          path: previous
+          ref: ${{ github.event.pull_request.base.sha || inputs.baseline }}
+      - uses: actions/checkout@v7
         with:
           repository: ggml-org/llama.cpp
           ref: 171527522610996f5f0acf12334e185156ca8f44
@@ -69,12 +79,18 @@ jobs:
           go -C current test -tags q8k -cpu="1,$(nproc)" -count=1 ./backend/cpuq8k
           go -C current test -tags q8k -race -count=1 ./backend/cpuq8k
           go -C current build -tags q8k -o "$RUNNER_TEMP/goai-worker" ./testdata/quant_cpu_decode/goai.go
+          baseline=(--go "$RUNNER_TEMP/goai-worker")
+          if [ -f previous/backend/cpuq8k/backend.go ]; then
+            go -C previous build -tags q8k -o "$RUNNER_TEMP/previous-worker" ./testdata/quant_cpu_decode/goai.go
+            baseline=(--go "$RUNNER_TEMP/previous-worker" --compare-q8k-builds)
+          fi
           c++ -O3 -std=c++17 -Iupstream/include -Iupstream/ggml/include \
             current/testdata/quant_cpu_decode/llama.cpp -L"$libdir" -Wl,-rpath,"$libdir" \
             -lllama -lggml -lggml-base -o "$RUNNER_TEMP/cpp-worker"
           mkdir -p results
           {
             git -C current rev-parse HEAD
+            if [ -d previous ]; then git -C previous rev-parse HEAD; fi
             git -C upstream rev-parse HEAD
             go version
             go env -json GOARCH GOAMD64 GOARM64 GOEXPERIMENT CGO_ENABLED
@@ -84,12 +100,12 @@ jobs:
             ldd "$RUNNER_TEMP/cpp-worker"
           } > results/host.txt
           python current/testdata/quant_cpu_decode/compare.py --model "$RUNNER_TEMP/model.gguf" \
-            --go "$RUNNER_TEMP/goai-worker" --cpp "$RUNNER_TEMP/cpp-worker" --libdir "$libdir" \
+            "${baseline[@]}" --cpp "$RUNNER_TEMP/cpp-worker" --libdir "$libdir" \
             --q8k "$RUNNER_TEMP/goai-worker" --workers 1 "$(nproc)" --rounds 6 --samples 3 --output results
           for prompt in current/testdata/quant_cpu_decode/prompts/*.txt; do
             name=$(basename "$prompt" .txt)
             python current/testdata/quant_cpu_decode/compare.py --model "$RUNNER_TEMP/model.gguf" \
-              --go "$RUNNER_TEMP/goai-worker" --q8k "$RUNNER_TEMP/goai-worker" --cpp "$RUNNER_TEMP/cpp-worker" \
+              "${baseline[@]}" --q8k "$RUNNER_TEMP/goai-worker" --cpp "$RUNNER_TEMP/cpp-worker" \
               --libdir "$libdir" --workers "$(nproc)" --rounds 1 --samples 1 --prompt-file "$prompt" \
               --output "results/quality-$name"
           done
