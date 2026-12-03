@@ -5502,8 +5502,17 @@ func SetQ4KDequantGemm(on bool) {
 	C.mtl_set_q4k_dq_gemm(v)
 }
 
-// FlashMM records matrix-unit prefill attention (dk=64). Experimental; see flash_mm_f32.
+// FlashMM records matrix-unit attention with 64 features per head. For a cached
+// causal prompt, query row i attends through key sk-sq+i.
 func (r *Recorder) FlashMM(q, k, v, o *DeviceBuffer, sq, sk, dm, heads, kvHeads, causal int, scale float32) error {
+	if r == nil || r.handle == nil || q == nil || k == nil || v == nil || o == nil {
+		return errors.New("metal: FlashMM requires a live recorder and four device buffers")
+	}
+	if sq < 1 || sk < 1 || dm <= 0 || dm%64 != 0 || heads != dm/64 || kvHeads < 1 || heads%kvHeads != 0 ||
+		q.bytes != 4 || k.bytes != 4 || v.bytes != 4 || o.bytes != 4 ||
+		q.n/sq < dm || o.n/sq < dm || k.n/sk < kvHeads*64 || v.n/sk < kvHeads*64 {
+		return fmt.Errorf("metal: FlashMM shape mismatch for %d queries, %d keys, width %d, heads %d/%d", sq, sk, dm, heads, kvHeads)
+	}
 	rc := C.mtl_recorder_flash_mm(r.handle, q.handle, k.handle, v.handle, o.handle,
 		C.int(sq), C.int(sk), C.int(dm), C.int(heads), C.int(kvHeads), C.int(causal), C.float(scale))
 	if rc != 0 {

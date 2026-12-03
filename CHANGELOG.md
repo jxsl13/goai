@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Fixed the causal prefix offset and partial query tiles in the explicit Metal FlashMM operation. The TinyLlama comparison now covers multi-token appends to a populated cache.
+
 - Reduced last-token prefill work after the final attention layer. On M2 Pro, TinyLlama-1.1B Q4_K_M at 1,024 tokens improved from 480.32 to 463.54 ms.
 
 - Accelerated short Q4_K and Q6_K Metal projections on M2. TinyLlama-1.1B Q4_K_M 16-token prefill fell from 31.48 to 14.69 ms on M2 Pro, with identical prompt and following decode logits.

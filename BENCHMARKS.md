@@ -322,6 +322,10 @@ campaigns. llama.cpp had higher median throughput at 32, 64 and 128. The
 earlier results below retain their original builds and configurations.
 [Final-layer measurements](internal/benchcompare/leadership/evidence/m2-final-layer-20261203/README.md)
 
+For multi-token appends to a populated cache, llama.cpp led all six tested
+shapes. With 512 cached tokens and 32 appended, GoAI measured 833.8 tokens/s
+against 1,337.1 for llama.cpp. [Cached-prompt results](internal/benchcompare/leadership/evidence/m2-cached-prefill-20261203/README.md)
+
 
 *M2 Pro. Identical 17.7 M-parameter F32 GGUF exported by
 `internal/benchcompare/exportgguf`, llama.cpp `llama-bench`, 2026-07-14,
