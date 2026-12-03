@@ -85,6 +85,13 @@ jobs:
           python current/testdata/quant_cpu_decode/compare.py --model "$RUNNER_TEMP/model.gguf" \
             --go "$RUNNER_TEMP/goai-worker" --cpp "$RUNNER_TEMP/cpp-worker" --libdir "$libdir" \
             --q8k "$RUNNER_TEMP/goai-worker" --workers 1 "$(nproc)" --rounds 6 --samples 3 --output results
+          for prompt in current/testdata/quant_cpu_decode/prompts/*.txt; do
+            name=$(basename "$prompt" .txt)
+            python current/testdata/quant_cpu_decode/compare.py --model "$RUNNER_TEMP/model.gguf" \
+              --go "$RUNNER_TEMP/goai-worker" --q8k "$RUNNER_TEMP/goai-worker" --cpp "$RUNNER_TEMP/cpp-worker" \
+              --libdir "$libdir" --workers "$(nproc)" --rounds 1 --samples 1 --prompt-file "$prompt" \
+              --output "results/quality-$name"
+          done
       - uses: actions/upload-artifact@v7
         if: always()
         with:

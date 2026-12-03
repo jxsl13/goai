@@ -1,6 +1,7 @@
 #include "llama.h"
 #include "ggml-backend.h"
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -44,16 +45,23 @@ int main(int argc, char **argv) {
     return 5;
   const auto vocab = llama_model_get_vocab(model);
   const int nv = llama_vocab_n_tokens(vocab);
+  const char *custom_prompt = std::getenv("GOAI_QUANT_CPU_PROMPT");
   const std::string prompt =
-      "The research team measured how quickly the model could answer a "
-      "question about the weather. They repeated the experiment on three "
-      "different computers and recorded the results in a table.";
-  std::vector<llama_token> ids(128);
-  int nt =
-      llama_tokenize(vocab, prompt.c_str(), static_cast<int>(prompt.size()),
-                     ids.data(), ids.size(), true, false);
-  if (nt < 32)
-    throw std::runtime_error("short prompt");
+      custom_prompt && *custom_prompt
+          ? custom_prompt
+          : "The research team measured how quickly the model could answer a "
+            "question about the weather. They repeated the experiment on three "
+            "different computers and recorded the results in a table.";
+  const int count =
+      -llama_tokenize(vocab, prompt.c_str(), static_cast<int>(prompt.size()),
+                      nullptr, 0, true, false);
+  if (count < 32)
+    throw std::invalid_argument(
+        "the prompt must tokenize to at least 32 tokens");
+  std::vector<llama_token> ids(count);
+  if (llama_tokenize(vocab, prompt.c_str(), static_cast<int>(prompt.size()),
+                     ids.data(), count, true, false) != count)
+    throw std::runtime_error("tokenization failed");
   std::ofstream tokens(dir / "tokens.txt");
   tokens.exceptions(std::ios::badbit | std::ios::failbit);
   for (int i = 0; i < 32; ++i)

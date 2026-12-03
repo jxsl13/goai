@@ -48,6 +48,8 @@ def compare(args):
         for workers in args.workers:
             env = dict(os.environ, GOMAXPROCS=str(workers), VECLIB_MAXIMUM_THREADS=str(workers),
                        OPENBLAS_NUM_THREADS=str(workers), OMP_NUM_THREADS=str(workers))
+            if args.prompt_file:
+                env["GOAI_QUANT_CPU_PROMPT"] = args.prompt_file.read_text()
             for campaign in range(1, args.rounds + 1):
                 arms = ["cpp", "go", "q8k"] if args.q8k else ["cpp", "go"]
                 start = (campaign - 1) % len(arms)
@@ -85,6 +87,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("model", "go", "cpp", "libdir", "output"):
         parser.add_argument("--" + name, type=lambda s: Path(s).resolve(), required=True)
+    parser.add_argument("--prompt-file", type=Path, help="override the default 32-token trace prompt")
     parser.add_argument("--q8k", type=lambda s: Path(s).resolve(), help="GoAI worker built with -tags q8k")
     parser.add_argument("--workers", type=int, nargs="+", required=True)
     parser.add_argument("--rounds", type=int, default=4)

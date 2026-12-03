@@ -1,0 +1,9 @@
+def moving_average(values, width):
+    if width <= 0:
+        raise ValueError("width must be positive")
+    total = sum(values[:width])
+    result = [total / width]
+    for i in range(width, len(values)):
+        total += values[i] - values[i-width]
+        result.append(total / width)
+    return result
