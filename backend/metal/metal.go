@@ -5202,26 +5202,31 @@ func (r *Recorder) RoPEPairSplit(qkv, inv, q, k, v *DeviceBuffer,
 	return r.ropePairSplit(qkv, inv, q, k, v, nil, nil, seq, stride, headsQ, offQ, headsK, offK, hd, half, vOff, vDim, posOffset, 0, posDiv)
 }
 
+// RoPEPairSplitF32KV rotates and splits packed query/key/value rows into
+// a query buffer and float32 key/value caches. cacheOff is a float-element
+// offset in both caches, independent of the rotary position.
+func (r *Recorder) RoPEPairSplitF32KV(qkv, inv, q, kCache, vCache *DeviceBuffer,
+	seq, stride, headsQ, offQ, headsK, offK, hd, half, vOff, vDim, posOffset, cacheOff int, posDiv float32,
+) error {
+	if hd < 2 || hd%2 != 0 || half != hd/2 || posDiv == 0 {
+		return errors.New("metal: float32 cache split requires full rotary heads and a nonzero position divisor")
+	}
+	return r.ropePairSplit(qkv, inv, q, kCache, vCache, nil, nil, seq, stride, headsQ, offQ, headsK, offK,
+		hd, half, vOff, vDim, posOffset, cacheOff, posDiv)
+}
+
 // RoPEPairSplitF16KV writes the rotated and split float32 rows and appends
 // the same keys and values to half-precision caches at element offset cacheOff.
 func (r *Recorder) RoPEPairSplitF16KV(qkv, inv, q, k, v, kCache, vCache *DeviceBuffer,
 	seq, stride, headsQ, offQ, headsK, offK, hd, half, vOff, vDim, posOffset, cacheOff int, posDiv float32,
 ) error {
-	if r == nil || r.handle == nil || qkv == nil || inv == nil || q == nil || k == nil || v == nil || kCache == nil || vCache == nil ||
-		qkv.handle == nil || inv.handle == nil || q.handle == nil || k.handle == nil || v.handle == nil || kCache.handle == nil || vCache.handle == nil {
-		return errors.New("metal: RoPEPairSplitF16KV requires a live recorder and seven live buffers")
+	if kCache == nil || vCache == nil || kCache.handle == nil || vCache.handle == nil || kCache.bytes != 2 || vCache.bytes != 2 {
+		return errors.New("metal: RoPEPairSplitF16KV requires two live float16 caches")
 	}
-	if qkv.bytes != 4 || inv.bytes != 4 || q.bytes != 4 || k.bytes != 4 || v.bytes != 4 || kCache.bytes != 2 || vCache.bytes != 2 {
-		return errors.New("metal: RoPEPairSplitF16KV requires float32 inputs and outputs and float16 caches")
-	}
-	if stride < 1 || stride > math.MaxInt32 || seq < 1 || seq > math.MaxInt32/stride ||
-		hd < 2 || hd%2 != 0 || half != hd/2 || headsQ < 1 || headsK < 1 ||
-		offQ < 0 || offQ > stride || headsQ > (stride-offQ)/hd ||
-		offK < 0 || offK > stride || headsK > (stride-offK)/hd ||
-		vDim != headsK*hd || vOff < 0 || vOff > stride-vDim ||
-		posOffset < 0 || posOffset > math.MaxInt32-(seq-1) || posDiv == 0 ||
-		cacheOff < 0 || cacheOff > math.MaxInt32-seq*vDim || cacheOff+seq*vDim > min(kCache.n, vCache.n) {
-		return errors.New("metal: RoPEPairSplitF16KV shape or cache offset out of range")
+	if posOffset < 0 || posDiv == 0 || hd < 2 || hd%2 != 0 || half != hd/2 || headsK < 1 || headsK > math.MaxInt32/hd || vDim != headsK*hd ||
+		seq < 1 || cacheOff < 0 || cacheOff > math.MaxInt32 || seq > (math.MaxInt32-cacheOff)/vDim ||
+		cacheOff > kCache.n || cacheOff > vCache.n || (kCache.n-cacheOff)/seq < vDim || (vCache.n-cacheOff)/seq < vDim {
+		return errors.New("metal: invalid f16 KV cache shape or offset")
 	}
 	return r.ropePairSplit(qkv, inv, q, k, v, kCache, vCache, seq, stride, headsQ, offQ, headsK, offK, hd, half, vOff, vDim, posOffset, cacheOff, posDiv)
 }
@@ -5229,11 +5234,25 @@ func (r *Recorder) RoPEPairSplitF16KV(qkv, inv, q, k, v, kCache, vCache *DeviceB
 func (r *Recorder) ropePairSplit(qkv, inv, q, k, v, kCache, vCache *DeviceBuffer,
 	seq, stride, headsQ, offQ, headsK, offK, hd, half, vOff, vDim, posOffset, cacheOff int, posDiv float32,
 ) error {
+	if r == nil || r.handle == nil || qkv == nil || inv == nil || q == nil || k == nil || v == nil ||
+		qkv.handle == nil || inv.handle == nil || q.handle == nil || k.handle == nil || v.handle == nil ||
+		qkv.bytes != 4 || inv.bytes != 4 || q.bytes != 4 || k.bytes != 4 || v.bytes != 4 {
+		return errors.New("metal: RoPE split requires live float32 inputs and outputs")
+	}
+	if seq <= 0 || stride <= 0 || headsQ <= 0 || headsK <= 0 || hd <= 0 || half <= 0 || half > hd/2 ||
+		headsQ > math.MaxInt32/hd || headsK > math.MaxInt32/hd || vDim < 1 || cacheOff < 0 || cacheOff > math.MaxInt32 || posOffset < math.MinInt32 ||
+		seq > math.MaxInt32/stride || posOffset > math.MaxInt32-(seq-1) {
+		return errors.New("metal: invalid RoPE split dimensions or position")
+	}
 	qDim, kDim := headsQ*hd, headsK*hd
-	if seq < 1 || stride < qDim+kDim+vDim || offQ < 0 || offK < 0 || vOff < 0 ||
-		qkv.n < seq*stride || inv.n < half || q.n < seq*qDim || k.n < seq*kDim || v.n < seq*vDim {
-		return fmt.Errorf("metal: Recorder rope2-split shape mismatch: qkv=%d stride=%d q/k/v=%d/%d/%d seq=%d dims=%d/%d/%d",
-			qkv.n, stride, q.n, k.n, v.n, seq, qDim, kDim, vDim)
+	dstOff := 0
+	if kCache == nil {
+		dstOff = cacheOff
+	}
+	if stride < qDim+kDim+vDim || offQ < 0 || offQ > stride-qDim || offK < 0 || offK > stride-kDim ||
+		vOff < 0 || vOff > stride-vDim || qkv.n/seq < stride || inv.n < half || q.n/seq < qDim ||
+		dstOff > k.n || dstOff > v.n || (k.n-dstOff)/seq < kDim || (v.n-dstOff)/seq < vDim {
+		return fmt.Errorf("metal: RoPE split shape mismatch for %d rows of stride %d, cache offset %d", seq, stride, cacheOff)
 	}
 	var kc, vc unsafe.Pointer
 	if kCache != nil {
@@ -5241,7 +5260,7 @@ func (r *Recorder) ropePairSplit(qkv, inv, q, k, v, kCache, vCache *DeviceBuffer
 	}
 	rc := C.mtl_recorder_rope2_split(r.handle, qkv.handle, inv.handle, q.handle, k.handle, v.handle,
 		C.int(seq), C.int(stride), C.int(headsQ), C.int(offQ), C.int(headsK), C.int(offK),
-		C.int(hd), C.int(half), C.int(vOff), C.int(vDim), C.int(posOffset), C.float(posDiv), kc, vc, C.int(cacheOff))
+		C.int(hd), C.int(half), C.int(vOff), C.int(vDim), C.int(posOffset), C.float(posDiv), kc, vc, C.int(cacheOff), r.takeBarrier())
 	if rc != 0 {
 		return fmt.Errorf("metal: Recorder rope2-split failed (%d)", int(rc))
 	}

@@ -370,7 +370,7 @@ int mtl_recorder_rope2_split(void* rec, void* qkvh, void* invh,
                              void* qh, void* kh, void* vh,
                              int seq, int stride, int headsQ, int offQ, int headsK, int offK,
                              int hd, int half, int vOff, int vDim, int posOffset, float posDiv,
-                             void* kCache, void* vCache, int cacheOff);
+                             void* kCache, void* vCache, int cacheOff, int barrierBefore);
 int mtl_recorder_flashattn(void* rec, void* qh, void* kh, void* vh, void* oh,
                            int seq, int dm, int heads, int dk, int causal, int kvHeads, float scale);
 int mtl_recorder_mha(void* rec, void* qh, void* kh, void* vh, void* oh,

@@ -51,6 +51,13 @@ go test ./backend/ref -bench .   # a single package
 Inputs come from `internal/bench` with explicit seeds, so numbers are
 reproducible across runs and machines.
 
+## Direct float32 cache writes on Metal, 2026-12-03
+
+SmolLM2-135M-Instruct prefill at 128 tokens fell from 14.775 to
+9.237 ms on M2 Pro, against 13.216 ms for MLX. Appending 64
+tokens after 128 cached tokens took 8.905 ms.
+[Eight campaigns, float32 cache bounds and exact logit checks](../internal/benchcompare/leadership/evidence/m2-f32-prefill-kv-20261203/README.md).
+
 ## Float32 matrix multiplication and dense SmolLM2 on M2 Pro, 2026-12-03
 
 GoAI led 63 of 67 matched matrix comparisons against PyTorch MPS and MLX.
