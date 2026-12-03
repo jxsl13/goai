@@ -5921,6 +5921,14 @@ static int q4k_dq_gemm_f16_eligible(int M, int K, int N, int qt) {
     return ensure_q4k_f16() == 0;
 }
 
+// Keep both batch sizes in the same half-precision projection family. Cache
+// budgets and routing controls can change after the resident weights are built.
+int mtl_can_reduce_prefill_rows(int rows, int tile, int k, int n, int qt) {
+    return shortPrefillSource != nil && n % 8 == 0 &&
+           q4k_dq_gemm_f16_eligible(rows, k, n, qt) &&
+           q4k_dq_gemm_f16_eligible(tile, k, n, qt);
+}
+
 int mtl_recorder_dequant_qk(void* rec, void* wbuf, void* oh, int K, int N, int qt) {
     if (rec == NULL || wbuf == NULL || oh == NULL) return -2;
     if (ensure_dequant_q4k() != 0) return -6;
