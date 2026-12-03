@@ -51,6 +51,13 @@ go test ./backend/ref -bench .   # a single package
 Inputs come from `internal/bench` with explicit seeds, so numbers are
 reproducible across runs and machines.
 
+## Metal weight cache across repeated decoder loads, 2026-12-03
+
+After two previous TinyLlama GPU decoder instances had been released in the
+same process, a 64-token forward took 35.423 ms, down from 55.082 ms.
+The updated decoder returned its weight-cache reservation at release.
+[Model lifetimes, fingerprints and raw timings](../internal/benchcompare/leadership/evidence/m2-weight-reloads-20261203/README.md).
+
 ## Batched rotary embedding and f16 KV writes on M2 Pro, 2026-12-03
 
 On a trained 64-token TinyLlama prompt, rotation, splitting and half-cache

@@ -38,6 +38,10 @@ func TestDequantGemmCrossover(t *testing.T) {
 	if !Available() {
 		t.Skip("no metal")
 	}
+	t.Cleanup(func() {
+		SetQ4KDequantGemm(true)
+		SetQ4KDequantGemmF16(true)
+	})
 	const K, N = 2048, 5632
 	nb := K / 256
 	raw := make([]byte, N*nb*144)

@@ -5452,7 +5452,9 @@ func ProbeSplitKHalfOccupancy() int {
 // without a per-pass expansion the f16 GEMM's ~3% at large M is worth taking.
 func SetWeightCacheGB(gb float64) { C.mtl_set_weight_cache(C.double(gb)) }
 
-// WeightCacheStats reports cache hits, misses and resident bytes since the last SetWeightCacheGB.
+// WeightCacheStats reports hits and misses since the last SetWeightCacheGB, and
+// the bytes currently reserved by active resident weights and projection groups.
+// Closing a weight releases its cache reservation.
 // A miss count equal to the number of distinct weights and hits thereafter is the expected pattern;
 // misses that keep climbing mean the budget is too small.
 func WeightCacheStats() (hits, misses int, bytes float64) {
