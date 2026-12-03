@@ -157,3 +157,22 @@ func BenchmarkKNNFit(b *testing.B) {
 		}
 	}
 }
+
+// A group at the current worst distance can still supply an earlier index.
+func TestBallTreeLeafTiesAcrossGroups(t *testing.T) {
+	pts := [][]float64{{1}, {-1}, {1}, {-1}, {1}, {-1}, {1}, {-1}, {2}, {-2}, {3}, {-3}, {1}}
+	bt := ballTree{
+		pts: pts, metric: ballL2,
+		root: &ballNode{centroid: []float64{0}, radius: 3, idx: []int{4, 5, 6, 7, 8, 9, 10, 11, 0, 1, 2, 3, 12}},
+	}
+	for k := 1; k <= len(pts); k++ {
+		q := []float64{0}
+		want := nearest(pts, q, knnConfig{k: k, metric: KNNEuclidean})
+		got := bt.kNN(q, k)
+		for j := range want {
+			if got[j] != want[j] {
+				t.Fatalf("k=%d neighbour %d: got %+v, want %+v", k, j, got[j], want[j])
+			}
+		}
+	}
+}

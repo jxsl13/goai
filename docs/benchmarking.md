@@ -60,6 +60,15 @@ MLX took 1.219 ms with contiguous inputs. All outputs agreed with a float64
 NumPy reference within 1.61e-7 absolute error.
 [All nine shapes, samples and reproduction commands](../internal/benchcompare/leadership/evidence/m2-mlx-cached-attention-20261203/README.md).
 
+## k-nearest-neighbor classification on M2 Pro, 2026-12-03
+
+With 4,000 training rows, 20 features and 12 workers, GoAI predicted labels
+for 512 held-out queries in 1.175 ms. The previous build took 1.921 ms and
+scikit-learn 1.9.1 with automatic search took 1.889 ms. Including a fresh
+fit gave 4.652 ms for GoAI and 2.163 ms for scikit-learn. The models agreed
+on all labels and vote shares. [Serial results, forced search methods and
+raw data](../internal/benchcompare/leadership/evidence/m2-knn-held-out-20261203/README.md).
+
 ## RBF SVC fit on Apple M2 Pro, 2026-12-02
 
 GoAI and scikit-learn 1.9.1 (NumPy 2.5.5) fitted fresh binary RBF classifiers
@@ -767,10 +776,9 @@ incumbent version is not reproducible and decays silently.
 
 Two caveats keep the split fair to GoAI:
 
-- **k-NN is fit-only.** GoAI's `KNNClassifier.Fit` eagerly builds a ball tree (moving cost
-  onto fit so queries are O(log n)); scikit-learn's `fit` builds its tree in optimized C
-  and the number here is that build. A fit+query comparison -- the honest k-NN measure --
-  is not yet harnessed. The old 0.06 ms GoAI figure predated the eager ball tree entirely.
+- The July k-NN table measured fitting. A December run also measured prediction on
+  512 held-out rows. GoAI built a ball tree and scikit-learn 1.9.1 auto selected
+  brute force. [Matched fit and query results](../internal/benchcompare/leadership/evidence/m2-knn-held-out-20261203/README.md).
 - **Random forest is compared past scikit-learn's own parallelism.** GoAI's fit is
   GOMAXPROCS-parallel; even against `n_jobs=-1` (96 ms) GoAI's 80.8 ms is ahead on this box.
 

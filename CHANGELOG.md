@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Accelerated exact Euclidean nearest-neighbor prediction in portable Go. Predicting 512 held-out rows with 12 workers on M2 Pro fell from 1.921 to 1.175 ms.
+
 - Accelerated masked diffusion schedules that repeat mask counts. A 16-token, 64-round portable greedy generation fell from 20.75 to 5.02 ms on M2 Pro. Stochastic generation preserves the subsequent sampler state.
 
 - Accelerated M2 cached attention by grouping adjacent query rows for the value sum. TinyLlama throughput for a 256-token append after 1,536 cached tokens rose from 1,298.1 to 1,584.4 tokens/s on M2 Pro.
