@@ -133,9 +133,9 @@ on M2 Pro, sweeping one through twelve threads gave best measured times of
 | GPU matmul (Apple) | f32 1024³, M2 Pro | 1,376 GFLOP/s (Metal) | torch-mps 4,171 | 3.0× behind (MPS-kernel ceiling) |
 | Apple-GPU LLM decode | 17.7 M-param toy, M2 Pro | 236 tok/s | llama.cpp Metal 723 | ≈3.1× behind at toy size (see caveat) |
 | Apple-GPU LLM decode, f16 KV | TinyLlama-1.1B Q4_K_M, 512-token prefix, M2 Pro | 185.6 tok/s | llama.cpp b12774 179.5 tok/s | GoAI ahead in four of five latest control campaigns |
-| Apple-GPU short prefill, f16 KV | Same model and machine, 16-token prompt | 1,096.7 tok/s | llama.cpp b12774 997.2 tok/s | GoAI 1.10× in five campaigns |
-| Apple-GPU short prefill, f16 KV | Same model and machine, 32-token prompt | 1,391.7 tok/s | llama.cpp b12774 1,430.9 tok/s | llama.cpp 1.03× |
-| Apple-GPU prefill, f16 KV | Same model and machine, 1,024-token prompt | 2,208.7 tok/s | llama.cpp b12774 2,148.0 tok/s | GoAI 1.03× in five campaigns |
+| Apple-GPU short prefill, f16 KV | Same model and machine, 16-token prompt | 1,095.7 tok/s | llama.cpp b12774 997.9 tok/s | GoAI 1.10× in five campaigns |
+| Apple-GPU short prefill, f16 KV | Same model and machine, 32-token prompt | 1,458.5 tok/s | llama.cpp b12774 1,430.6 tok/s | GoAI 1.02× in five campaigns |
+| Apple-GPU prefill, f16 KV | Same model and machine, 1,024-token prompt | 2,208.3 tok/s | llama.cpp b12774 2,148.7 tok/s | GoAI 1.03× in five campaigns |
 | AdamW training step | GPT dim512/6L seq256, M2 Pro | **Metal 16,485 tok/s** | torch-mps 9,889 | **GoAI 1.67×** via resident objective + optimizer state (§6) |
 | Vision fwd/train (toy) | ViT+CNN 32²/batch-8, M2 Pro | see §7 | torch-mps | 1.4–9.4× behind; ViT attention dispatch gaps closed |
 
@@ -316,11 +316,11 @@ both are corrected here.
 
 The [December M2 Pro context sweep](internal/benchcompare/leadership/evidence/m2-tinyllama-metal-20261202/README.md)
 compares GoAI with llama.cpp v1.1.0 on matching GGUF weights and f16 K/V.
-GoAI led the four nonempty decode depths in all three campaigns. The M2 short projection and final-layer tile then
-put GoAI ahead at prompt lengths 16, 256, 512, 1,024 and 2,048 in all five
-campaigns. llama.cpp had higher median throughput at 32, 64 and 128. The
-earlier results below retain their original builds and configurations.
-[Final-layer measurements](internal/benchcompare/leadership/evidence/m2-final-layer-20261203/README.md)
+GoAI led the four nonempty decode depths in all three campaigns. The updated short and mixed projections put GoAI ahead at
+16, 32, 256, 512, 1,024 and 2,048 prompt tokens in all five campaigns.
+llama.cpp had the higher median at 64 and 128. The earlier results below
+retain their original builds and configurations.
+[Latest empty-context prefill measurements](internal/benchcompare/leadership/evidence/m2-mixed-prefill-20261203/README.md)
 
 For multi-token appends to a populated cache, M2 attention improved by
 1.13–2.67× end to end. With 512 cached tokens and 32 appended, GoAI reached

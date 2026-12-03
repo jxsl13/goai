@@ -739,6 +739,16 @@ type ResidentQWeight struct {
 	cleanup runtime.Cleanup // frees the buffer if the value is GC'd without an explicit Close
 }
 
+const (
+	qGroupExpanded uint32 = 1 << iota
+	qGroupShortPrefill
+)
+
+type pendingQGroup struct {
+	group *ResidentQGroup
+	flags uint32
+}
+
 // ResidentQGroup is a Metal-only heterogeneous projection group. It reuses three ordinary
 // resident quantized weights for the established decode path and owns one budgeted f16 expansion
 // whose columns preserve the segment order. The current user is mixed Q4_K/Q6_K QKV prefill.
@@ -746,7 +756,7 @@ type ResidentQGroup struct {
 	segments [3]*ResidentQWeight
 	handle   unsafe.Pointer // retained combined f16 MTLBuffer (nil after Close)
 	n, k     int
-	filled   bool
+	ready    atomic.Uint32
 	cleanup  runtime.Cleanup
 }
 
@@ -4357,7 +4367,7 @@ type Recorder struct {
 	handle         unsafe.Pointer
 	concurrent     bool
 	pendingBarrier bool
-	pendingGroups  []*ResidentQGroup
+	pendingGroups  []pendingQGroup
 }
 
 // RecorderProfileEvent is one explicit custom Metal compute/blit encoder measured at its GPU
@@ -5194,9 +5204,9 @@ func (r *Recorder) QMatMulResident(x *DeviceBuffer, w *ResidentQWeight, o *Devic
 	return nil
 }
 
-// QMatMulResidentGroup records one heterogeneous three-segment projection through a combined f16
-// expansion. It is intentionally separate from QMatMulResident: single-token decode keeps the raw
-// quantized segment kernels, while batched prefill opts into this path through the decoder builder.
+// QMatMulResidentGroup projects three quantized weight segments into a common output.
+// The group uses a combined f16 expansion. Repeated short M2 batches can read
+// the original quantized segments directly.
 func (r *Recorder) QMatMulResidentGroup(x *DeviceBuffer, g *ResidentQGroup, o *DeviceBuffer, m int) error {
 	if g == nil || g.handle == nil {
 		return fmt.Errorf("metal: Recorder mixed qgroup is nil/closed")
@@ -5212,24 +5222,43 @@ func (r *Recorder) QMatMulResidentGroup(x *DeviceBuffer, g *ResidentQGroup, o *D
 			return fmt.Errorf("metal: Recorder mixed qgroup segment %d is nil/closed", i)
 		}
 	}
+	ready := g.ready.Load()
 	fill := C.int(0)
-	if !g.filled {
+	if ready&qGroupExpanded == 0 {
 		fill = 1
+	}
+	// The first short batch uses MPS even after a longer batch has populated
+	// the expansion. Its setup affects the latency of subsequent batch sizes.
+	want := qGroupExpanded
+	direct := C.int(0)
+	if m <= 32 {
+		want |= qGroupShortPrefill
+		if ready&want == want {
+			direct = 1
+		}
 	}
 	rc := C.mtl_recorder_qmatmul_mixed3(
 		r.handle, x.handle,
 		g.segments[0].handle, C.int(g.segments[0].n), C.int(g.segments[0].qt),
 		g.segments[1].handle, C.int(g.segments[1].n), C.int(g.segments[1].qt),
 		g.segments[2].handle, C.int(g.segments[2].n), C.int(g.segments[2].qt),
-		g.handle, o.handle, C.int(m), C.int(g.k), fill,
+		g.handle, o.handle, C.int(m), C.int(g.k), fill, direct,
 	)
 	if rc != 0 {
 		return fmt.Errorf("metal: Recorder mixed qgroup failed (%d)", int(rc))
 	}
-	if fill != 0 {
-		r.pendingGroups = append(r.pendingGroups, g)
+	if ready&want != want {
+		r.pendingGroups = append(r.pendingGroups, pendingQGroup{g, want})
 	}
 	return nil
+}
+
+// Publish only after successful GPU completion. Free discards unsubmitted work.
+func (r *Recorder) publishQGroups() {
+	for _, pending := range r.pendingGroups {
+		pending.group.ready.Or(pending.flags)
+	}
+	r.pendingGroups = nil
 }
 
 // AddBias records O[i,j] = X[i,j] + B[j] into the command buffer over device buffers (x, o are
@@ -5251,10 +5280,7 @@ func (r *Recorder) Finish() error {
 	if rc != 0 {
 		return fmt.Errorf("metal: Recorder finish failed (%d)", int(rc))
 	}
-	for _, g := range r.pendingGroups {
-		g.filled = true
-	}
-	r.pendingGroups = nil
+	r.publishQGroups()
 	return nil
 }
 
@@ -5275,10 +5301,7 @@ func (r *Recorder) Wait() error {
 	if rc != 0 {
 		return fmt.Errorf("metal: Recorder wait failed (%d)", int(rc))
 	}
-	for _, g := range r.pendingGroups {
-		g.filled = true
-	}
-	r.pendingGroups = nil
+	r.publishQGroups()
 	return nil
 }
 

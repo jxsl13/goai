@@ -441,8 +441,8 @@ int mtl_qmatmul_resident(const float* X, void* wbuf, float* O, int M, int K, int
 int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, void* oh, int M, int K, int N, int qtype, int barrierBefore);
 
 // Heterogeneous QKV prefill group: q/k/v retain their original resident quantized buffers and
-// types, while one budgeted f16 [K,Nq+Nk+Nv] expansion feeds a single MPS matmul. The caller passes
-// needsFill=1 until the command buffer containing the three exact segment expansions completes.
+// types. The caller passes needsFill=1 until the command that prepares the combined f16
+// expansion completes. allowDirect enables raw M2 projection after the first short MPS batch.
 void* mtl_qgroup_alloc(int nbytes);
 void mtl_qgroup_free(void* handle);
 int mtl_qgroup_download(void* handle, void* dst, int nbytes);
@@ -450,7 +450,7 @@ int mtl_recorder_qmatmul_mixed3(void* rec, void* xh,
                                void* w0, int n0, int qt0,
                                void* w1, int n1, int qt1,
                                void* w2, int n2, int qt2,
-                               void* expanded, void* oh, int M, int K, int needsFill);
+                               void* expanded, void* oh, int M, int K, int needsFill, int allowDirect);
 
 // mtl_mha_f32 computes fused multi-head scaled-dot-product attention (forward):
 // Q[sq,dm], K[sk,dkv], V[sk,dkv] → O[sq,dm], dkv = kvHeads*dk, dk = dm/heads.

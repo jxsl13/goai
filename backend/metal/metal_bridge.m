@@ -5753,12 +5753,18 @@ static id<MTLBuffer> recorder_prefill_scratch(void *rec, const void *key, size_t
     return buffer;
 }
 
+// Segment boundaries are eight-row aligned so every SIMD group reads one weight format.
+struct MixedPrefill {
+    __unsafe_unretained id<MTLBuffer> k, v;
+    uint32_t segments[3]; // first end, second end, Q6_K bitmask
+};
+
 static BOOL encode_short_prefill(void *rec, id<MTLBuffer> x, id<MTLBuffer> weight,
-                                 id<MTLBuffer> out, int m, int k, int n, int qt) {
+                                 id<MTLBuffer> out, int m, int k, int n, int qt, const struct MixedPrefill *mixed) {
     if (!m2PrefillSource || m < 8 || m > 32 || n % 8 != 0) return NO;
-    static dispatch_once_t initPack, initProject[2][4];
+    static dispatch_once_t initPack, initProject[3][4];
     id<MTLLibrary> library = m2_prefill_library();
-    static id<MTLComputePipelineState> pack, project[2][4];
+    static id<MTLComputePipelineState> pack, project[3][4];
     dispatch_once(&initPack, ^{
         id<MTLFunction> fn = [library newFunctionWithName:@"pack_prefill"];
         if (fn) pack = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
@@ -5767,15 +5773,17 @@ static BOOL encode_short_prefill(void *rec, id<MTLBuffer> x, id<MTLBuffer> weigh
 
     uint16_t tiles = (m + 7) / 8;
     bool q6 = qt == 14;
-    dispatch_once(&initProject[q6][tiles - 1], ^{
+    bool grouped = mixed != NULL;
+    int kind = grouped ? 2 : q6;
+    dispatch_once(&initProject[kind][tiles - 1], ^{
         MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
         [values setConstantValue:&tiles type:MTLDataTypeUShort atIndex:0];
-        [values setConstantValue:&q6 type:MTLDataTypeBool atIndex:1];
-        id<MTLFunction> fn = [library newFunctionWithName:@"quant_prefill"
+        if (!grouped) [values setConstantValue:&q6 type:MTLDataTypeBool atIndex:1];
+        id<MTLFunction> fn = [library newFunctionWithName:(grouped ? @"mixed_prefill" : @"quant_prefill")
                                            constantValues:values error:NULL];
-        if (fn) project[q6][tiles - 1] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+        if (fn) project[kind][tiles - 1] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
-    id<MTLComputePipelineState> pipeline = project[q6][tiles - 1];
+    id<MTLComputePipelineState> pipeline = project[kind][tiles - 1];
     if (pipeline.threadExecutionWidth != 32 || pipeline.maxTotalThreadsPerThreadgroup < 64) return NO;
 
     // Reuse storage within a command buffer. Independent recorders can encode
@@ -5797,13 +5805,19 @@ static BOOL encode_short_prefill(void *rec, id<MTLBuffer> x, id<MTLBuffer> weigh
     recorder_end_compute_encoder(rec, enc);
 
     recorder_memory_barrier(rec);
-    enc = recorder_compute_encoder(rec, q6 ? @"qmatmul.short.q6_k" : @"qmatmul.short.q4_k");
+    NSString *label = q6 ? @"qmatmul.short.q6_k" : @"qmatmul.short.q4_k";
+    enc = recorder_compute_encoder(rec, grouped ? @"qmatmul.short.qkv" : label);
     [enc setComputePipelineState:pipeline];
     [enc setBuffer:packed offset:0 atIndex:0];
     [enc setBuffer:weight offset:0 atIndex:1];
     [enc setBuffer:out offset:0 atIndex:2];
     [enc setBytes:shape length:sizeof(shape) atIndex:3];
-    [enc dispatchThreadgroups:MTLSizeMake(((size_t)n + 15) / 16, 1, 1)
+    if (mixed) {
+        [enc setBuffer:mixed->k offset:0 atIndex:4];
+        [enc setBuffer:mixed->v offset:0 atIndex:5];
+        [enc setBytes:mixed->segments length:sizeof(mixed->segments) atIndex:6];
+    }
+    [enc dispatchThreadgroups:MTLSizeMake(((size_t)n + 15) / 16, !mixed && tiles == 4 ? 2 : 1, 1)
         threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
     recorder_end_compute_encoder(rec, enc);
     return YES;
@@ -5835,7 +5849,7 @@ int mtl_recorder_qmatmul_mixed3(void* rec, void* xh,
                                 void* w0h, int n0, int qt0,
                                 void* w1h, int n1, int qt1,
                                 void* w2h, int n2, int qt2,
-                                void* expandedh, void* oh, int M, int K, int needsFill) {
+                                void* expandedh, void* oh, int M, int K, int needsFill, int allowDirect) {
     if (rec == NULL || xh == NULL || w0h == NULL || w1h == NULL || w2h == NULL ||
         expandedh == NULL || oh == NULL) return -2;
     if (M < 24 || K <= 0 || K % 256 != 0 || n0 <= 0 || n1 <= 0 || n2 <= 0) return -3;
@@ -5853,6 +5867,12 @@ int mtl_recorder_qmatmul_mixed3(void* rec, void* xh,
     if (xb.length < (size_t)M*(size_t)K*sizeof(float) ||
         expanded.length < (size_t)K*(size_t)N*sizeof(uint16_t) ||
         ob.length < (size_t)M*(size_t)N*sizeof(float)) return -4;
+
+    if (allowDirect && M <= 32 && N >= 512 && n0 % 8 == 0 && n1 % 8 == 0 && n2 % 8 == 0) {
+        uint32_t mask = (qt0 == 14) | ((qt1 == 14) << 1) | ((qt2 == 14) << 2);
+        struct MixedPrefill mixed = {w1, w2, {n0, n0 + n1, mask}};
+        if (encode_short_prefill(rec, xb, w0, ob, M, K, N, qt0, &mixed)) return 0;
+    }
 
     if (needsFill) {
         int rc = recorder_dequant_f16_segment(rec, w0, expanded, K, n0, N, 0, qt0,
@@ -6195,7 +6215,7 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, void* oh, int M, int K
     // write and the GEMM's weight read. Gated to small M — above gDQGemmF16MaxM the GEMM is
     // compute-bound and f16 is ~3% SLOWER (see TestGEMMF16OnlyWinsWhenBandwidthBound).
     if (q4k_dq_gemm_f16_eligible(M, K, N, qtype)) {
-        if (encode_short_prefill(rec, xb, wb, ob, M, K, N, qtype)) return 0;
+        if (encode_short_prefill(rec, xb, wb, ob, M, K, N, qtype, NULL)) return 0;
         size_t wBytes = (size_t)K*(size_t)N*sizeof(uint16_t);
         int needsFill = 1;
         id<MTLBuffer> wS = wcache_lookup(wb, wBytes, &needsFill);
