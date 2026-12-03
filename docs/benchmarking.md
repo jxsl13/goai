@@ -86,6 +86,15 @@ GOMAXPROCS=1 .venv/bin/python testdata/bench_svc_fit.py /tmp/classic.test --base
 Omit `--baseline` for a two-way comparison. Use `GOEXPERIMENT=` for the
 portable build and `GOMAXPROCS=12` for the parallel run.
 
+## Short TinyLlama Metal prefill on M2 Pro, 2026-12-03
+
+GoAI projects directly from Q4_K and Q6_K weights for eligible M2 prompts of
+8–32 tokens. At 16 tokens, median synchronized prefill fell from 31.477 to
+14.692 ms. Five live comparisons on TinyLlama-1.1B Q4_K_M with f16 KV put
+GoAI at 1,089.7 tokens/s and llama.cpp b12774 at 1,002.0. At 32 tokens,
+GoAI reached 1,361.5 tokens/s and llama.cpp reached 1,439.6.
+[All prompt lengths, repeat measurements and reproduction](../internal/benchcompare/leadership/evidence/m2-short-prefill-20261203/README.md)
+
 ## TinyLlama Metal prefill on M2 Pro, 2026-12-02
 
 For an initial prompt with f16 KV storage, the Metal decoder now rotates and

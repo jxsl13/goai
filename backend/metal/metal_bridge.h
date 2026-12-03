@@ -4,7 +4,11 @@
 #ifndef GOAI_METAL_BRIDGE_H
 #define GOAI_METAL_BRIDGE_H
 
+#include <stddef.h>
 #include <stdint.h>
+
+// Copies the embedded MSL source for lazy compilation on supported devices.
+void mtl_set_short_prefill_source(const char *source, size_t length);
 
 // mtl_available returns 1 if a Metal device with MPS support exists.
 int mtl_available(void);

@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Accelerated short Q4_K and Q6_K Metal projections on M2. TinyLlama-1.1B Q4_K_M 16-token prefill fell from 31.48 to 14.69 ms on M2 Pro, with identical prompt and following decode logits.
+
 - Restored parameter-order accumulation in serial gradient clipping for F32 and F64. This fixes a small-model training regression while retaining parallel reductions for large gradients.
 
 - Accelerated SVC training with packed working sets and four interleaved RBF distance sums. On M2 Pro the one-thread 4,000 × 20 fit fell from 5.475 to 2.675 ms in portable Go and from 3.583 to 2.122 ms with ARM64 SIMD.

@@ -10,6 +10,7 @@ package metal
 import "C"
 
 import (
+	_ "embed"
 	"errors"
 	"fmt"
 	"math"
@@ -5539,9 +5540,13 @@ func chainMatMulReLU(a, b []float32, m, k, n int) ([]float32, error) {
 	return out, nil
 }
 
+//go:embed kernels/short_prefill.metal
+var shortPrefillSource string
+
 func init() {
 	concurrentDecodeRecorder.Store(true)
 	if Available() {
+		C.mtl_set_short_prefill_source((*C.char)(unsafe.Pointer(unsafe.StringData(shortPrefillSource))), C.size_t(len(shortPrefillSource)))
 		backend.Register(Backend{})
 	}
 	// no device → not registered → feature detection via backend.Available() (§I4/§V4)
