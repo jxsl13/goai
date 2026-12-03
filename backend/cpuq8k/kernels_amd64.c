@@ -101,3 +101,60 @@ Q8K_TARGET void q8k_matvec(int q6, const uint8_t *weights,
     _mm_storeu_ps(dst + 4 * i, sum);
   }
 }
+
+Q8K_TARGET static inline float maximum8(__m256 x) {
+  __m128 m = _mm_max_ps(_mm256_castps256_ps128(x), _mm256_extractf128_ps(x, 1));
+  m = _mm_max_ps(m, _mm_movehl_ps(m, m));
+  return _mm_cvtss_f32(_mm_max_ss(m, _mm_shuffle_ps(m, m, 0x55)));
+}
+Q8K_TARGET static inline __m128i quantize16(const float *x, __m256 multiplier) {
+  __m256 a = _mm256_mul_ps(_mm256_loadu_ps(x), multiplier);
+  __m256 b = _mm256_mul_ps(_mm256_loadu_ps(x + 8), multiplier);
+  a = _mm256_round_ps(a, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+  b = _mm256_round_ps(b, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+  __m256i words =
+      _mm256_packs_epi32(_mm256_cvttps_epi32(a), _mm256_cvttps_epi32(b));
+  // PACK works independently inside each 128-bit lane. Restore input order.
+  words = _mm256_permute4x64_epi64(words, _MM_SHUFFLE(3, 1, 2, 0));
+  return _mm_packs_epi16(_mm256_castsi256_si128(words),
+                         _mm256_extracti128_si256(words, 1));
+}
+
+Q8K_TARGET int q8k_quantize(const float *x, q8k_activation *dst, int blocks) {
+  for (int b = 0; b < blocks; ++b, x += 256) {
+    __m256 lo = _mm256_setzero_ps(), hi = _mm256_setzero_ps(),
+           invalid = _mm256_setzero_ps();
+    for (int i = 0; i < 256; i += 8) {
+      __m256 v = _mm256_loadu_ps(x + i);
+      invalid = _mm256_or_ps(invalid, _mm256_cmp_ps(v, v, _CMP_UNORD_Q));
+      lo = _mm256_min_ps(lo, v);
+      hi = _mm256_max_ps(hi, v);
+    }
+    if (_mm256_movemask_ps(invalid))
+      return 0;
+    float multiplier;
+    if (!q8k_multiplier(x, -maximum8(_mm256_sub_ps(_mm256_setzero_ps(), lo)),
+                        maximum8(hi), &multiplier))
+      return 0;
+    if (multiplier == 0) {
+      memset(dst + b, 0, sizeof(*dst));
+      continue;
+    }
+    dst[b].scale = 1.0f / multiplier;
+    __m256 scale = _mm256_set1_ps(multiplier);
+    for (int group = 0; group < 8; ++group) {
+      int first = 32 * group;
+      __m128i a = quantize16(x + first, scale),
+              c = quantize16(x + first + 16, scale);
+      _mm_storeu_si128((__m128i *)(dst[b].qs + first), a);
+      _mm_storeu_si128((__m128i *)(dst[b].qs + first + 16), c);
+      __m128i pairs = _mm_add_epi16(_mm_maddubs_epi16(_mm_set1_epi8(1), a),
+                                    _mm_maddubs_epi16(_mm_set1_epi8(1), c));
+      __m128i sums = _mm_madd_epi16(pairs, _mm_set1_epi16(1));
+      sums = _mm_hadd_epi32(sums, sums);
+      dst[b].sums[group] =
+          (int16_t)_mm_cvtsi128_si32(_mm_hadd_epi32(sums, sums));
+    }
+  }
+  return 1;
+}

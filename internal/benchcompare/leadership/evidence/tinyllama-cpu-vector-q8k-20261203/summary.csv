@@ -1,0 +1,15 @@
+host,workers,prefix_tokens,previous_q8k_tok_s,current_q8k_tok_s,llamacpp_tok_s,throughput_change_pct,campaign_wins_vs_previous_of_six,campaign_wins_vs_llamacpp_of_six
+Apple M2 Pro,1,0,52.594,56.716,50.468,7.84,6,6
+Apple M2 Pro,1,16,51.88,55.693,50.084,7.35,6,6
+Apple M2 Pro,8,0,76.44,86.25,144.751,12.83,6,0
+Apple M2 Pro,8,16,74.01,83.423,144.622,12.72,6,0
+Apple M2 Pro,12,0,76.17,85.774,134.59,12.61,6,0
+Apple M2 Pro,12,16,73.789,82.604,133.918,11.95,6,0
+Intel(R) Xeon(R) 6975P-C,1,0,8.994,9.169,15.19,1.94,5,0
+Intel(R) Xeon(R) 6975P-C,1,16,8.906,9.082,15.507,1.97,6,0
+Intel(R) Xeon(R) 6975P-C,4,0,21.768,22.393,33.135,2.87,6,0
+Intel(R) Xeon(R) 6975P-C,4,16,21.309,21.853,32.906,2.55,6,0
+Neoverse-N2,1,0,18.09,18.383,14.566,1.62,6,6
+Neoverse-N2,1,16,17.85,18.162,14.463,1.75,6,6
+Neoverse-N2,4,0,41.922,43.227,49.81,3.11,3,0
+Neoverse-N2,4,16,43.118,42.728,49.847,-0.9,3,0

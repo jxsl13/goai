@@ -1,5 +1,6 @@
 #ifndef GOAI_CPUQ8K_KERNELS_H
 #define GOAI_CPUQ8K_KERNELS_H
+#include <math.h>
 #include <stdint.h>
 
 #if defined(__x86_64__)
@@ -24,6 +25,31 @@ typedef struct {
   int8_t scale[16][4];
   int8_t q[16][4][16];
 } q6_tile;
+// Use GGML's first signed peak when both signs reach the same magnitude.
+// A zero multiplier denotes an all-zero block.
+static inline int q8k_multiplier(const float *x, float low, float high,
+                                 float *multiplier) {
+  if (!isfinite(low) || !isfinite(high))
+    return 0;
+  if (low == 0 && high == 0) {
+    *multiplier = 0;
+    return 1;
+  }
+  float peak = high;
+  if (high < -low)
+    peak = low;
+  else if (high == -low) {
+    for (int i = 0; i < 256; ++i) {
+      if (fabsf(x[i]) == high) {
+        peak = x[i];
+        break;
+      }
+    }
+  }
+  *multiplier = -127.0f / peak;
+  return isfinite(*multiplier) && *multiplier != 0;
+}
+int q8k_quantize(const float *x, q8k_activation *dst, int blocks);
 int q8k_available(void);
 int q8k_tile_bytes(int six);
 void q8k_pack(int six, const uint8_t *raw, uint8_t *dst, int n, int blocks);

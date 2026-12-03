@@ -14,6 +14,9 @@ import (
 )
 
 func TestActivationRounding(t *testing.T) {
+	if _, ok := backend.Get(backend.CPUQ8K); !ok {
+		t.Skip("requires vector kernel")
+	}
 	for _, peak := range []float32{-127, 127} {
 		x := make([]float32, 512)
 		copy(x, []float32{peak, .5, 1.5, 2.5, -1.5, -2.5})
@@ -85,6 +88,70 @@ func TestWeightSnapshot(t *testing.T) {
 		}
 		if err := w.Close(); err != nil {
 			t.Fatal(err)
+		}
+	}
+}
+
+// Compare every quantized byte, subgroup sum and scale against the scalar
+// signed-peak, ties-to-even definition independently of any weight kernel.
+func TestVectorActivationMatchesReference(t *testing.T) {
+	if _, ok := backend.Get(backend.CPUQ8K); !ok {
+		t.Skip("requires vector kernel")
+	}
+	rng := rand.New(rand.NewPCG(3137, 1949))
+	x := make([]float32, 4*256)
+	for trial := range 160 {
+		shift := (trial*41)%241 - 120
+		for i := range x {
+			x[i] = float32(math.Ldexp(2*rng.Float64()-1, shift))
+		}
+		if trial%5 == 0 {
+			for b := range 4 {
+				peak := float32(math.Ldexp(1, shift))
+				if trial%2 == 0 {
+					peak = -peak
+				}
+				x[b*256+trial%61] = peak
+				x[b*256+255-trial%61] = -peak
+			}
+		}
+		q, ok := quantize(x)
+		if !ok {
+			t.Fatalf("rejected finite case %d", trial)
+		}
+		for b := range q {
+			row := x[b*256:][:256]
+			var peak float32
+			for _, v := range row {
+				if math.Abs(float64(v)) > math.Abs(float64(peak)) {
+					peak = v
+				}
+			}
+			multiplier := float32(-127) / peak
+			if math.Float32bits(float32(q[b].scale)) != math.Float32bits(1/multiplier) {
+				t.Fatalf("trial %d block %d scale", trial, b)
+			}
+			var sums [8]int16
+			for i, v := range row {
+				want := int8(min(127, math.RoundToEven(float64(v*multiplier))))
+				if int8(q[b].qs[i]) != want {
+					t.Fatalf("trial %d block %d value %d", trial, b, i)
+				}
+				sums[i/32] += int16(want)
+			}
+			for i, v := range sums {
+				if int16(q[b].sums[i]) != v {
+					t.Fatalf("trial %d block %d sum %d", trial, b, i)
+				}
+			}
+		}
+	}
+	for i := range 256 {
+		row := make([]float32, 256)
+		row[0] = 1
+		row[i] = math.Float32frombits(0x7fc15000 + uint32(i))
+		if _, ok := quantize(row); ok {
+			t.Fatalf("accepted NaN at %d", i)
 		}
 	}
 }

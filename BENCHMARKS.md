@@ -35,9 +35,9 @@ Two machines appear below:
 
 ## CPU decoding with prepared K-quant weights
 
-On Apple M2 Pro with one worker, GoAI's opt-in CPUQ8K backend decoded TinyLlama Q4_K_M at 52.71 tokens/s from an empty cache. Ordinary GoAI CPU reached 8.39 and llama.cpp reached 50.48. CPUQ8K led llama.cpp in all six single-worker campaigns, both from an empty cache and after a 16-token prefix. At eight workers, GoAI CPUQ8K reached 76.25 tokens/s and llama.cpp reached 144.77.
+On Apple M2 Pro with one worker, GoAI CPUQ8K decoded TinyLlama Q4_K_M at 56.72 tokens/s from an empty cache. The preceding CPUQ8K build reached 52.59 and llama.cpp reached 50.47. At eight workers, vectorizing activation conversion raised GoAI throughput from 76.44 to 86.25 tokens/s. llama.cpp reached 144.75. Both GoAI builds returned bit-identical vocabulary logits on the checked prompts. [Paired-build comparison and native Linux results](internal/benchcompare/leadership/evidence/tinyllama-cpu-vector-q8k-20261203/README.md)
 
-Preparing weights increased the median M2 Pro process peak footprint from 1.26 to 2.01 GiB. Against llama.cpp, CPUQ8K matched 30 to 32 top tokens per 32-position prompt across four inputs on M2 Pro. Both runtimes used the same weights, token IDs and float32 KV caches. [All host configurations, quality checks and memory measurements](internal/benchcompare/leadership/evidence/tinyllama-cpu-q8k-20261203/README.md)
+CPUQ8K rounds activations to eight bits and prepares groups of four weight rows. In the initial M2 Pro memory campaign, the prepared backend used 2.01 GiB of peak process memory and ordinary CPU used 1.26 GiB. Against llama.cpp, CPUQ8K matched 30 to 32 top tokens per 32-position prompt across four inputs on M2 Pro. [Ordinary CPU comparisons, accuracy and memory measurements](internal/benchcompare/leadership/evidence/tinyllama-cpu-q8k-20261203/README.md)
 
 ## Native CPU BLAS on M2 Pro and Linux
 

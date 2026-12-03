@@ -102,35 +102,13 @@ func (w *weight) Close() error {
 	return nil
 }
 
-// quantize uses the first signed peak of each 256-value block, as in GGML's
-// Q8_K reference quantizer. Finite inputs whose scale overflows take the
-// ordinary floating-point path.
 func quantize(x []float32) ([]C.q8k_activation, bool) {
 	blocks := make([]C.q8k_activation, len(x)/256)
-	for b := range blocks {
-		group := x[b*256:][:256]
-		var magnitude, peak float32
-		for _, v := range group {
-			if math.IsNaN(float64(v)) {
-				return nil, false
-			}
-			if a := float32(math.Abs(float64(v))); a > magnitude {
-				magnitude, peak = a, v
-			}
-		}
-		if magnitude == 0 {
-			continue
-		}
-		multiplier := float32(-127) / peak
-		if multiplier == 0 || math.IsInf(float64(multiplier), 0) {
-			return nil, false
-		}
-		blocks[b].scale = C.float(1 / multiplier)
-		for i, v := range group {
-			q := C.int8_t(min(127, math.RoundToEven(float64(v*multiplier))))
-			blocks[b].qs[i] = q
-			blocks[b].sums[i/32] += C.int16_t(q)
-		}
+	if len(blocks) == 0 {
+		return blocks, true
+	}
+	if C.q8k_quantize((*C.float)(&x[0]), &blocks[0], C.int(len(blocks))) == 0 {
+		return nil, false
 	}
 	return blocks, true
 }
