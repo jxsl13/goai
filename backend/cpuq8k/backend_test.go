@@ -127,6 +127,10 @@ func TestFallbackAndClose(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The upload owns a snapshot, including the ordinary batched fallback.
+	original := slices.Clone(raw)
+	clear(raw)
+	raw = original
 	for _, tc := range []struct {
 		m     int
 		dtype tensor.Dtype

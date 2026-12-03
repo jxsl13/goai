@@ -218,7 +218,7 @@ backend.SetPreference(b.Name(), backend.CPU)
 ctx := backend.NewContext().WithBackend(b)
 ```
 
-Quantized layers prepare groups of four output rows on first use and retain both the original and the packed weights until the model closes. The packed layout costs 608 bytes per four Q4_K blocks or 1,104 bytes per four Q6_K blocks of 256 weights. Activations are rounded to eight bits per block, which can change logits and token choices. Dense batch products and unsupported quantization formats use the existing CPU computation.
+Quantized layers prepare groups of four output rows on first use. Each resident handle owns its packed snapshot and reconstructs the original GGUF layout lazily for fallback calls. The packed layout costs 592 bytes per four Q4_K blocks or 1,096 bytes per four Q6_K blocks of 256 weights. Close the model to release the prepared storage. Activations are rounded to eight bits per block, which can change logits and token choices. Dense batch products and unsupported quantization formats use the existing CPU computation.
 
 ## Build & verify
 

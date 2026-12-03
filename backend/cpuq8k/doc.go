@@ -4,7 +4,8 @@
 // Q8_K scale and ties-to-even rounding. The private representation stores the
 // sums needed by Q4_K for each group of 32.
 // Quantized layers acquire each packed weight through backend.ResidentWeight.
-// They release the packed storage on Close.
+// The handle owns a lossless snapshot. On first fallback it restores the
+// original GGUF layout from that snapshot. Close releases both forms.
 //
 // In plain terms, the model can spend more memory preparing its weights to
 // decode one token at a time more quickly. Rounding activations to eight bits

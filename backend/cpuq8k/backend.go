@@ -44,11 +44,13 @@ func init() {
 	backend.Register(provider{fuser: fuser})
 }
 
-// A resident weight owns its packed bytes. The original weights serve batch
-// products and inputs whose range cannot be represented by the activation format.
+// A resident weight owns a lossless packed snapshot. The ordinary CPU path
+// reconstructs the original GGUF layout on first use.
 type weight struct {
 	mu                    sync.RWMutex
 	raw, packed           []byte
+	rawOnce               sync.Once
+	rawBytes              int
 	rows, cols, tileBytes int
 	qt                    gguf.QuantType
 	six                   C.int
@@ -80,7 +82,16 @@ func (provider) UploadQuant(raw []byte, code uint32, rows, cols int) (backend.Re
 	}
 	packed := make([]byte, rows/4*tileBytes)
 	C.q8k_pack(six, (*C.uint8_t)(&raw[0]), (*C.uint8_t)(&packed[0]), C.int(rows), C.int(blocks))
-	return &weight{raw: raw, packed: packed, rows: rows, cols: cols, qt: qt, six: six, tileBytes: tileBytes}, nil
+	return &weight{rawBytes: len(raw), packed: packed, rows: rows, cols: cols, qt: qt, six: six, tileBytes: tileBytes}, nil
+}
+
+// original is called while holding mu for reading.
+func (w *weight) original() []byte {
+	w.rawOnce.Do(func() {
+		w.raw = make([]byte, w.rawBytes)
+		C.q8k_unpack(w.six, (*C.uint8_t)(&w.packed[0]), (*C.uint8_t)(&w.raw[0]), C.int(w.rows), C.int(w.cols/256))
+	})
+	return w.raw
 }
 
 func (w *weight) Close() error {
@@ -134,17 +145,19 @@ func (w *weight) QMatMul(x *tensor.Tensor) (*tensor.Tensor, error) {
 		return nil, fmt.Errorf("cpu-q8k: input must have %d columns", w.cols)
 	}
 	if x.Shape()[0] != 1 || x.Dtype() != tensor.F32 {
-		return gguf.QMatMul(x, w.raw, w.qt, w.rows, w.cols)
+		return gguf.QMatMul(x, w.original(), w.qt, w.rows, w.cols)
 	}
 	x = x.Contiguous()
 	q, ok := quantize(x.Storage().F32()[x.Offset():][:w.cols])
 	if !ok {
-		return gguf.QMatMul(x, w.raw, w.qt, w.rows, w.cols)
+		return gguf.QMatMul(x, w.original(), w.qt, w.rows, w.cols)
 	}
 	out := tensor.New(tensor.F32, tensor.Shape{1, w.rows})
 	dst := out.Storage().F32()
 	tiles := w.rows / 4
-	workers := min(tiles, runtime.GOMAXPROCS(0), max(1, w.rows*w.cols/(1<<15)))
+	// One four-row tile covers 1,024 products per activation block.
+	workBlocks := tiles * len(q)
+	workers := min(tiles, runtime.GOMAXPROCS(0), max(1, workBlocks/32))
 	parallel.Rows(workers, func(lo, hi int) {
 		start, end := lo*tiles/workers, hi*tiles/workers
 		C.q8k_matvec(w.six, (*C.uint8_t)(&w.packed[start*w.tileBytes]), &q[0], (*C.float)(&dst[4*start]), C.int(end-start), C.int(len(q)))

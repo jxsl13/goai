@@ -23,6 +23,9 @@ int q8k_available(void) {
          (flags & HWCAP_FPHP);
 }
 #endif
+static inline float32x4_t half_scales(const uint16_t *p) {
+  return vcvt_f32_f16(vreinterpret_f16_u16(vld1_u16(p)));
+}
 static inline int32x4_t unsigned_scales(const uint8_t *p) {
   uint32_t v;
   memcpy(&v, p, 4);
@@ -63,8 +66,8 @@ static inline float32x4_t dot_q4_tile(const q8k_activation *x,
     off = vmlaq_n_s32(off, unsigned_scales(w->min[2 * h + 1]),
                       x->sums[2 * h + 1]);
   }
-  return vmulq_n_f32(vfmsq_f32(vmulq_f32(vld1q_f32(w->d), vcvtq_f32_s32(sum)),
-                               vld1q_f32(w->dm), vcvtq_f32_s32(off)),
+  return vmulq_n_f32(vfmsq_f32(vmulq_f32(half_scales(w->d), vcvtq_f32_s32(sum)),
+                               half_scales(w->dm), vcvtq_f32_s32(off)),
                      x->scale);
 }
 static inline float32x4_t dot_q6_tile(const q8k_activation *x,
@@ -78,7 +81,8 @@ static inline float32x4_t dot_q6_tile(const q8k_activation *x,
     v = vdotq_laneq_s32(v, vld1q_s8(w->q[h][3]), xx, 3);
     sum = vmlaq_s32(sum, v, signed_scales(w->scale[h]));
   }
-  return vmulq_f32(vmulq_n_f32(vld1q_f32(w->d), x->scale), vcvtq_f32_s32(sum));
+  return vmulq_f32(vmulq_n_f32(half_scales(w->d), x->scale),
+                   vcvtq_f32_s32(sum));
 }
 void q8k_matvec(int q6, const uint8_t *weights, const q8k_activation *x,
                 float *dst, int tiles, int blocks) {

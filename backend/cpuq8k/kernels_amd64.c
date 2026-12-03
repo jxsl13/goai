@@ -11,6 +11,9 @@ int q8k_available(void) {
          __builtin_cpu_supports("f16c");
 }
 
+Q8K_TARGET static inline __m128 half_scales(const uint16_t *p) {
+  return _mm_cvtph_ps(_mm_loadl_epi64((const __m128i *)p));
+}
 Q8K_TARGET static inline __m128i load_four(const void *p) {
   int32_t value;
   memcpy(&value, p, sizeof(value));
@@ -28,7 +31,8 @@ Q8K_TARGET static inline __m128i dot_four(__m128i weight, __m128i activation) {
                         _mm_set1_epi16(1));
 }
 
-Q8K_TARGET static inline __m128 dot_q4_tile(const q8k_activation *x, const q4_tile *w) {
+Q8K_TARGET static inline __m128 dot_q4_tile(const q8k_activation *x,
+                                            const q4_tile *w) {
   __m128i sum = _mm_setzero_si128(), offset = _mm_setzero_si128();
   const __m128i mask = _mm_set1_epi8(15);
   for (int h = 0; h < 4; ++h) {
@@ -55,13 +59,14 @@ Q8K_TARGET static inline __m128 dot_q4_tile(const q8k_activation *x, const q4_ti
         _mm_mullo_epi32(_mm_set1_epi32(x->sums[2 * h + 1]),
                         _mm_cvtepu8_epi32(load_four(w->min[2 * h + 1]))));
   }
-  __m128 scaled = _mm_mul_ps(_mm_loadu_ps(w->d), _mm_cvtepi32_ps(sum));
+  __m128 scaled = _mm_mul_ps(half_scales(w->d), _mm_cvtepi32_ps(sum));
   return _mm_mul_ps(
       _mm_set1_ps(x->scale),
-      _mm_fnmadd_ps(_mm_loadu_ps(w->dm), _mm_cvtepi32_ps(offset), scaled));
+      _mm_fnmadd_ps(half_scales(w->dm), _mm_cvtepi32_ps(offset), scaled));
 }
 
-Q8K_TARGET static inline __m128 dot_q6_tile(const q8k_activation *x, const q6_tile *w) {
+Q8K_TARGET static inline __m128 dot_q6_tile(const q8k_activation *x,
+                                            const q6_tile *w) {
   __m128i sum = _mm_setzero_si128();
   for (int h = 0; h < 16; ++h) {
     __m128i dot = _mm_setzero_si128();
@@ -75,12 +80,13 @@ Q8K_TARGET static inline __m128 dot_q6_tile(const q8k_activation *x, const q6_ti
     sum = _mm_add_epi32(
         sum, _mm_mullo_epi32(dot, _mm_cvtepi8_epi32(load_four(w->scale[h]))));
   }
-  return _mm_mul_ps(_mm_mul_ps(_mm_set1_ps(x->scale), _mm_loadu_ps(w->d)),
+  return _mm_mul_ps(_mm_mul_ps(_mm_set1_ps(x->scale), half_scales(w->d)),
                     _mm_cvtepi32_ps(sum));
 }
 
-Q8K_TARGET void q8k_matvec(int q6, const uint8_t *weights, const q8k_activation *x,
-                float *dst, int tiles, int blocks) {
+Q8K_TARGET void q8k_matvec(int q6, const uint8_t *weights,
+                           const q8k_activation *x, float *dst, int tiles,
+                           int blocks) {
   for (int i = 0; i < tiles; ++i) {
     __m128 sum = _mm_setzero_ps();
     if (q6) {

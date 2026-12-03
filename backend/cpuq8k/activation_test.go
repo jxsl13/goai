@@ -4,7 +4,12 @@ package cpuq8k
 
 import (
 	"math"
+	"math/rand/v2"
+	"slices"
 	"testing"
+
+	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/format/gguf"
 )
 
 func TestActivationRounding(t *testing.T) {
@@ -34,6 +39,48 @@ func TestActivationRounding(t *testing.T) {
 		x[0] = v
 		if _, ok := quantize(x); ok {
 			t.Fatalf("represented %v as a finite activation block", v)
+		}
+	}
+}
+
+func TestWeightSnapshot(t *testing.T) {
+	if _, ok := backend.Get(backend.CPUQ8K); !ok {
+		t.Skip("requires vector kernel")
+	}
+	const rows, cols = 12, 768
+	for _, tc := range []struct {
+		qt    gguf.QuantType
+		bytes int
+	}{{gguf.Q4_K, 144}, {gguf.Q6_K, 210}} {
+		source := make([]byte, rows*(cols/256)*tc.bytes)
+		rng := rand.New(rand.NewPCG(19, 31))
+		for i := range source {
+			source[i] = byte(rng.Uint32())
+		}
+		// Include a signaling half NaN and a signed zero among the stored scales.
+		if tc.qt == gguf.Q4_K {
+			copy(source, []byte{1, 0x7c, 0, 0x80})
+		} else {
+			copy(source[208:], []byte{1, 0x7c})
+		}
+		want := slices.Clone(source)
+		handle, err := (provider{}).UploadQuant(source, uint32(tc.qt), rows, cols)
+		if err != nil {
+			t.Fatal(err)
+		}
+		clear(source)
+		w := handle.(*weight)
+		if len(w.raw) != 0 {
+			t.Fatal("eagerly allocated fallback weights")
+		}
+		w.mu.RLock()
+		equal := slices.Equal(w.original(), want)
+		w.mu.RUnlock()
+		if !equal {
+			t.Fatalf("weight snapshot changed for %v", tc.qt)
+		}
+		if err := w.Close(); err != nil {
+			t.Fatal(err)
 		}
 	}
 }
