@@ -5,7 +5,7 @@ on:
     paths:
       - ".github/workflows/bench-blas.yml"
       - "backend/blas/**"
-      - "backend/internal/hostmatmul/**"
+      - "internal/hostmatmul/**"
       - "register_blas.go"
 
 permissions:

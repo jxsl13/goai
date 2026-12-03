@@ -6,7 +6,7 @@ import (
 	"slices"
 
 	"github.com/jxsl13/goai/backend"
-	"github.com/jxsl13/goai/backend/internal/hostmatmul"
+	"github.com/jxsl13/goai/internal/hostmatmul"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -120,7 +120,7 @@ func matContiguousF64(t *tensor.Tensor) *tensor.Tensor {
 const matmulInlineWork = 1 << 18
 
 func matmulKernel(ctx *backend.Context, in []*tensor.Tensor, _ backend.Attrs) ([]*tensor.Tensor, error) {
-	m, k, n, err := hostmatmul.Dimensions("cpu", in)
+	m, k, n, err := hostmatmul.Dimensions(backend.CPU.String(), in)
 	if err != nil {
 		return nil, err
 	}
@@ -132,11 +132,11 @@ func matmulKernel(ctx *backend.Context, in []*tensor.Tensor, _ backend.Attrs) ([
 }
 
 func matmulIntoKernel(_ *backend.Context, in, outputs []*tensor.Tensor, _ backend.Attrs) error {
-	m, k, n, err := hostmatmul.Dimensions("cpu", in)
+	m, k, n, err := hostmatmul.Dimensions(backend.CPU.String(), in)
 	if err != nil {
 		return err
 	}
-	out, err := hostmatmul.Destination("cpu", in, outputs, m, n)
+	out, err := hostmatmul.Destination(backend.CPU.String(), in, outputs, m, n)
 	if err != nil {
 		return err
 	}

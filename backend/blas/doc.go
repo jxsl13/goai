@@ -11,7 +11,7 @@
 //
 // # For the newcomer
 //
-// This lets an application ask the computer's optimized math library to
+// In plain terms, this lets an application ask the computer's optimized math library to
 // multiply matrices. Existing applications keep their usual backend selection.
 //
 // Further reading: the BLAS Technical Forum standard for the GEMM and GEMV

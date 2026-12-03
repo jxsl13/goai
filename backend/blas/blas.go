@@ -48,7 +48,7 @@ import (
 
 	"github.com/jxsl13/goai/backend"
 	_ "github.com/jxsl13/goai/backend/cpu"
-	"github.com/jxsl13/goai/backend/internal/hostmatmul"
+	"github.com/jxsl13/goai/internal/hostmatmul"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -75,7 +75,7 @@ func (provider) IntoKernel(op backend.Op, dtype tensor.Dtype) (backend.IntoKerne
 func init() { backend.Register(provider{}) }
 
 func dimensions(in []*tensor.Tensor) (m, k, n int, err error) {
-	m, k, n, err = hostmatmul.Dimensions("blas", in)
+	m, k, n, err = hostmatmul.Dimensions(backend.BLAS.String(), in)
 	if err == nil && (max(m, k, n) > math.MaxInt32 || (n > 0 && m > math.MaxInt/n)) {
 		err = fmt.Errorf("blas: dimensions %d x %d x %d exceed the native integer range", m, k, n)
 	}
