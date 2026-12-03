@@ -1,0 +1,1977 @@
+host,dtype,workers,case,engine,median_us,go_bytes_per_call
+Apple M2 Pro,f64,1,gemv-small,cpu-simd,1.422,872.0
+Apple M2 Pro,f64,1,gemv-wide,cpu-simd,157.495,65896.0
+Apple M2 Pro,f64,1,gemv-model,cpu-simd,163.832,12648.0
+Apple M2 Pro,f64,1,gemv-large,cpu-simd,941.555,16744.0
+Apple M2 Pro,f64,1,two-rows,cpu-simd,181.875,24936.0
+Apple M2 Pro,f64,1,four-rows,cpu-simd,328.898,49512.0
+Apple M2 Pro,f64,1,short-wide,cpu-simd,120.960,262504.0
+Apple M2 Pro,f64,1,odd-padded,cpu-simd,12.575,16744.0
+Apple M2 Pro,f64,1,eight-rows,cpu-simd,453.316,98652.5
+Apple M2 Pro,f64,1,sixteen-rows,cpu-simd,732.072,196958.8
+Apple M2 Pro,f64,1,thirty-two-rows,cpu-simd,1322.030,393573.6
+Apple M2 Pro,f64,1,sixty-four-rows,cpu-simd,2422.812,786803.2
+Apple M2 Pro,f64,1,two-views,cpu-simd,43.547,25256.0
+Apple M2 Pro,f64,1,reuse-gemv,cpu-simd,937.951,128.0
+Apple M2 Pro,f64,1,reuse-eight,cpu-simd,447.909,112.0
+Apple M2 Pro,f64,1,contiguous-gemv,cpu-simd,179.190,12616.0
+Apple M2 Pro,f64,1,contiguous-eight,cpu-simd,470.572,98744.0
+Apple M2 Pro,f64,1,medium-odd,cpu-simd,257.786,205153.9
+Apple M2 Pro,f64,1,medium-wide,cpu-simd,4712.938,1573208.0
+Apple M2 Pro,f64,1,tall-control,cpu-simd,201.677,557843.2
+Apple M2 Pro,f64,1,square-512,cpu-simd,5287.500,2097619.2
+Apple M2 Pro,f64,1,square-1024,cpu-simd,42822.959,8389075.2
+Apple M2 Pro,f64,1,linear-step-1,cpu-simd,761.465,7109643.2
+Apple M2 Pro,f64,1,linear-step-8,cpu-simd,1453.896,7317923.2
+Apple M2 Pro,f64,1,short-cache-lower,cpu-simd,24.240,128.0
+Apple M2 Pro,f64,1,short-cache-edge,cpu-simd,25.299,8640.0
+Apple M2 Pro,f64,1,short-three,cpu-simd,305.507,16832.0
+Apple M2 Pro,f64,1,short-upper,cpu-simd,429.254,128.0
+Apple M2 Pro,f64,1,short-above,cpu-simd,594.584,128.0
+Apple M2 Pro,f64,1,cache-over,cpu-simd,368.096,128.0
+Apple M2 Pro,f64,1,wide-below,cpu-simd,404.312,128.0
+Apple M2 Pro,f64,1,wide-at,cpu-simd,469.559,128.0
+Apple M2 Pro,f64,1,wide-above,cpu-simd,754.715,27712.0
+Apple M2 Pro,f64,1,wide-four,cpu-simd,2038.521,128.0
+Apple M2 Pro,f64,1,wide-five,cpu-simd,2802.021,128.0
+Apple M2 Pro,f64,1,wide-gemv-offset,cpu-simd,417.701,128.0
+Apple M2 Pro,f64,1,reuse-square-512,cpu-simd,5233.271,208.0
+Apple M2 Pro,f64,1,reuse-square-1024,cpu-simd,42356.917,208.0
+Apple M2 Pro,f64,1,gemv-small,blas,0.908,744.0
+Apple M2 Pro,f64,1,gemv-wide,blas,58.936,65789.9
+Apple M2 Pro,f64,1,gemv-model,blas,27.645,12520.0
+Apple M2 Pro,f64,1,gemv-large,blas,465.851,16616.0
+Apple M2 Pro,f64,1,two-rows,blas,56.793,24808.0
+Apple M2 Pro,f64,1,four-rows,blas,111.583,49384.0
+Apple M2 Pro,f64,1,short-wide,blas,62.627,262376.0
+Apple M2 Pro,f64,1,odd-padded,blas,4.973,16616.0
+Apple M2 Pro,f64,1,eight-rows,blas,154.087,98536.0
+Apple M2 Pro,f64,1,sixteen-rows,blas,160.190,196840.0
+Apple M2 Pro,f64,1,thirty-two-rows,blas,244.452,393448.0
+Apple M2 Pro,f64,1,sixty-four-rows,blas,406.181,786664.0
+Apple M2 Pro,f64,1,two-views,blas,19.903,16616.0
+Apple M2 Pro,f64,1,reuse-gemv,blas,458.737,0.0
+Apple M2 Pro,f64,1,reuse-eight,blas,142.804,0.0
+Apple M2 Pro,f64,1,contiguous-gemv,blas,22.957,12520.0
+Apple M2 Pro,f64,1,contiguous-eight,blas,63.158,98536.0
+Apple M2 Pro,f64,1,medium-odd,blas,63.359,205032.0
+Apple M2 Pro,f64,1,medium-wide,blas,728.917,1573096.0
+Apple M2 Pro,f64,1,tall-control,blas,65.031,524520.0
+Apple M2 Pro,f64,1,square-512,blas,799.083,2097384.0
+Apple M2 Pro,f64,1,square-1024,blas,6220.000,8388840.0
+Apple M2 Pro,f64,1,linear-step-1,blas,254.350,7096576.0
+Apple M2 Pro,f64,1,linear-step-8,blas,415.421,7218688.0
+Apple M2 Pro,f64,1,short-cache-lower,blas,28.888,0.0
+Apple M2 Pro,f64,1,short-cache-edge,blas,11.299,0.0
+Apple M2 Pro,f64,1,short-three,blas,99.014,0.0
+Apple M2 Pro,f64,1,short-upper,blas,120.267,0.0
+Apple M2 Pro,f64,1,short-above,blas,180.476,0.0
+Apple M2 Pro,f64,1,cache-over,blas,240.690,0.0
+Apple M2 Pro,f64,1,wide-below,blas,476.197,0.0
+Apple M2 Pro,f64,1,wide-at,blas,514.254,0.0
+Apple M2 Pro,f64,1,wide-above,blas,466.822,0.0
+Apple M2 Pro,f64,1,wide-four,blas,1426.135,0.0
+Apple M2 Pro,f64,1,wide-five,blas,1405.531,0.0
+Apple M2 Pro,f64,1,wide-gemv-offset,blas,159.394,0.0
+Apple M2 Pro,f64,1,reuse-square-512,blas,759.611,0.0
+Apple M2 Pro,f64,1,reuse-square-1024,blas,6014.396,0.0
+Apple M2 Pro,f64,1,gemv-small,native-baseline,0.889,744.0
+Apple M2 Pro,f64,1,gemv-wide,native-baseline,58.291,65768.0
+Apple M2 Pro,f64,1,gemv-model,native-baseline,27.620,12520.0
+Apple M2 Pro,f64,1,gemv-large,native-baseline,493.204,16616.0
+Apple M2 Pro,f64,1,two-rows,native-baseline,181.639,24808.0
+Apple M2 Pro,f64,1,four-rows,native-baseline,165.333,49384.0
+Apple M2 Pro,f64,1,short-wide,native-baseline,63.020,262376.0
+Apple M2 Pro,f64,1,odd-padded,native-baseline,4.921,16616.0
+Apple M2 Pro,f64,1,eight-rows,native-baseline,152.821,98536.0
+Apple M2 Pro,f64,1,sixteen-rows,native-baseline,159.116,196840.0
+Apple M2 Pro,f64,1,thirty-two-rows,native-baseline,245.052,393448.0
+Apple M2 Pro,f64,1,sixty-four-rows,native-baseline,406.630,786664.0
+Apple M2 Pro,f64,1,two-views,native-baseline,19.842,16616.0
+Apple M2 Pro,f64,1,reuse-gemv,native-baseline,500.700,0.0
+Apple M2 Pro,f64,1,reuse-eight,native-baseline,140.501,0.0
+Apple M2 Pro,f64,1,contiguous-gemv,native-baseline,22.776,12520.0
+Apple M2 Pro,f64,1,contiguous-eight,native-baseline,62.921,98536.0
+Apple M2 Pro,f64,1,medium-odd,native-baseline,63.069,205032.0
+Apple M2 Pro,f64,1,medium-wide,native-baseline,734.359,1573096.0
+Apple M2 Pro,f64,1,tall-control,native-baseline,60.940,524520.0
+Apple M2 Pro,f64,1,square-512,native-baseline,800.645,2097384.0
+Apple M2 Pro,f64,1,square-1024,native-baseline,6464.666,8388840.0
+Apple M2 Pro,f64,1,linear-step-1,native-baseline,252.096,7096576.0
+Apple M2 Pro,f64,1,linear-step-8,native-baseline,416.983,7218688.0
+Apple M2 Pro,f64,1,short-cache-lower,native-baseline,28.895,0.0
+Apple M2 Pro,f64,1,short-cache-edge,native-baseline,29.905,0.0
+Apple M2 Pro,f64,1,short-three,native-baseline,191.247,0.0
+Apple M2 Pro,f64,1,short-upper,native-baseline,179.730,0.0
+Apple M2 Pro,f64,1,short-above,native-baseline,180.698,0.0
+Apple M2 Pro,f64,1,cache-over,native-baseline,242.634,0.0
+Apple M2 Pro,f64,1,wide-below,native-baseline,486.829,0.0
+Apple M2 Pro,f64,1,wide-at,native-baseline,506.237,0.0
+Apple M2 Pro,f64,1,wide-above,native-baseline,467.365,0.0
+Apple M2 Pro,f64,1,wide-four,native-baseline,1439.280,0.0
+Apple M2 Pro,f64,1,wide-five,native-baseline,1413.802,0.0
+Apple M2 Pro,f64,1,wide-gemv-offset,native-baseline,154.717,0.0
+Apple M2 Pro,f64,1,reuse-square-512,native-baseline,762.590,0.0
+Apple M2 Pro,f64,1,reuse-square-1024,native-baseline,6031.541,0.0
+Apple M2 Pro,f64,1,gemv-small,numpy,1.254,
+Apple M2 Pro,f64,1,gemv-wide,numpy,54.916,
+Apple M2 Pro,f64,1,gemv-model,numpy,27.755,
+Apple M2 Pro,f64,1,gemv-large,numpy,502.779,
+Apple M2 Pro,f64,1,two-rows,numpy,173.404,
+Apple M2 Pro,f64,1,four-rows,numpy,152.409,
+Apple M2 Pro,f64,1,short-wide,numpy,50.523,
+Apple M2 Pro,f64,1,odd-padded,numpy,4.317,
+Apple M2 Pro,f64,1,eight-rows,numpy,140.896,
+Apple M2 Pro,f64,1,sixteen-rows,numpy,145.430,
+Apple M2 Pro,f64,1,thirty-two-rows,numpy,227.952,
+Apple M2 Pro,f64,1,sixty-four-rows,numpy,384.663,
+Apple M2 Pro,f64,1,two-views,numpy,18.989,
+Apple M2 Pro,f64,1,reuse-gemv,numpy,498.796,
+Apple M2 Pro,f64,1,reuse-eight,numpy,140.752,
+Apple M2 Pro,f64,1,contiguous-gemv,numpy,21.728,
+Apple M2 Pro,f64,1,contiguous-eight,numpy,56.238,
+Apple M2 Pro,f64,1,medium-odd,numpy,50.626,
+Apple M2 Pro,f64,1,medium-wide,numpy,696.281,
+Apple M2 Pro,f64,1,tall-control,numpy,32.707,
+Apple M2 Pro,f64,1,square-512,numpy,766.139,
+Apple M2 Pro,f64,1,square-1024,numpy,6051.979,
+Apple M2 Pro,f64,1,linear-step-1,numpy,689.458,
+Apple M2 Pro,f64,1,linear-step-8,numpy,311.654,
+Apple M2 Pro,f64,1,short-cache-lower,numpy,29.386,
+Apple M2 Pro,f64,1,short-cache-edge,numpy,30.297,
+Apple M2 Pro,f64,1,short-three,numpy,191.197,
+Apple M2 Pro,f64,1,short-upper,numpy,178.435,
+Apple M2 Pro,f64,1,short-above,numpy,177.747,
+Apple M2 Pro,f64,1,cache-over,numpy,242.517,
+Apple M2 Pro,f64,1,wide-below,numpy,456.815,
+Apple M2 Pro,f64,1,wide-at,numpy,488.038,
+Apple M2 Pro,f64,1,wide-above,numpy,446.482,
+Apple M2 Pro,f64,1,wide-four,numpy,1391.781,
+Apple M2 Pro,f64,1,wide-five,numpy,1406.885,
+Apple M2 Pro,f64,1,wide-gemv-offset,numpy,155.879,
+Apple M2 Pro,f64,1,reuse-square-512,numpy,759.430,
+Apple M2 Pro,f64,1,reuse-square-1024,numpy,6043.271,
+Apple M2 Pro,f64,1,gemv-small,pytorch,1.469,
+Apple M2 Pro,f64,1,gemv-wide,pytorch,55.034,
+Apple M2 Pro,f64,1,gemv-model,pytorch,27.861,
+Apple M2 Pro,f64,1,gemv-large,pytorch,503.158,
+Apple M2 Pro,f64,1,two-rows,pytorch,174.601,
+Apple M2 Pro,f64,1,four-rows,pytorch,149.887,
+Apple M2 Pro,f64,1,short-wide,pytorch,50.579,
+Apple M2 Pro,f64,1,odd-padded,pytorch,4.395,
+Apple M2 Pro,f64,1,eight-rows,pytorch,141.284,
+Apple M2 Pro,f64,1,sixteen-rows,pytorch,145.612,
+Apple M2 Pro,f64,1,thirty-two-rows,pytorch,228.362,
+Apple M2 Pro,f64,1,sixty-four-rows,pytorch,384.601,
+Apple M2 Pro,f64,1,two-views,pytorch,19.013,
+Apple M2 Pro,f64,1,reuse-gemv,pytorch,497.666,
+Apple M2 Pro,f64,1,reuse-eight,pytorch,140.681,
+Apple M2 Pro,f64,1,contiguous-gemv,pytorch,21.739,
+Apple M2 Pro,f64,1,contiguous-eight,pytorch,56.927,
+Apple M2 Pro,f64,1,medium-odd,pytorch,50.628,
+Apple M2 Pro,f64,1,medium-wide,pytorch,696.999,
+Apple M2 Pro,f64,1,tall-control,pytorch,32.736,
+Apple M2 Pro,f64,1,square-512,pytorch,767.493,
+Apple M2 Pro,f64,1,square-1024,pytorch,6040.604,
+Apple M2 Pro,f64,1,linear-step-1,pytorch,204.271,
+Apple M2 Pro,f64,1,linear-step-8,pytorch,317.518,
+Apple M2 Pro,f64,1,short-cache-lower,pytorch,29.285,
+Apple M2 Pro,f64,1,short-cache-edge,pytorch,30.133,
+Apple M2 Pro,f64,1,short-three,pytorch,188.387,
+Apple M2 Pro,f64,1,short-upper,pytorch,178.085,
+Apple M2 Pro,f64,1,short-above,pytorch,178.500,
+Apple M2 Pro,f64,1,cache-over,pytorch,240.900,
+Apple M2 Pro,f64,1,wide-below,pytorch,454.371,
+Apple M2 Pro,f64,1,wide-at,pytorch,494.757,
+Apple M2 Pro,f64,1,wide-above,pytorch,446.858,
+Apple M2 Pro,f64,1,wide-four,pytorch,1396.603,
+Apple M2 Pro,f64,1,wide-five,pytorch,1406.250,
+Apple M2 Pro,f64,1,wide-gemv-offset,pytorch,157.010,
+Apple M2 Pro,f64,1,reuse-square-512,pytorch,758.784,
+Apple M2 Pro,f64,1,reuse-square-1024,pytorch,6034.708,
+Apple M2 Pro,f64,12,gemv-small,cpu-simd,1.421,872.5
+Apple M2 Pro,f64,12,gemv-wide,cpu-simd,68.380,65911.1
+Apple M2 Pro,f64,12,gemv-model,cpu-simd,64.054,12648.0
+Apple M2 Pro,f64,12,gemv-large,cpu-simd,285.453,16744.0
+Apple M2 Pro,f64,12,two-rows,cpu-simd,70.203,24936.0
+Apple M2 Pro,f64,12,four-rows,cpu-simd,96.031,49512.7
+Apple M2 Pro,f64,12,short-wide,cpu-simd,79.061,262506.5
+Apple M2 Pro,f64,12,odd-padded,cpu-simd,7.869,16744.3
+Apple M2 Pro,f64,12,eight-rows,cpu-simd,116.773,101288.2
+Apple M2 Pro,f64,12,sixteen-rows,cpu-simd,186.339,203493.7
+Apple M2 Pro,f64,12,thirty-two-rows,cpu-simd,295.211,399620.7
+Apple M2 Pro,f64,12,sixty-four-rows,cpu-simd,482.495,804153.3
+Apple M2 Pro,f64,12,two-views,cpu-simd,34.654,25256.4
+Apple M2 Pro,f64,12,reuse-gemv,cpu-simd,279.368,128.0
+Apple M2 Pro,f64,12,reuse-eight,cpu-simd,113.411,112.0
+Apple M2 Pro,f64,12,contiguous-gemv,cpu-simd,78.263,12616.0
+Apple M2 Pro,f64,12,contiguous-eight,cpu-simd,287.501,98744.0
+Apple M2 Pro,f64,12,medium-odd,cpu-simd,113.528,216728.2
+Apple M2 Pro,f64,12,medium-wide,cpu-simd,852.819,1599711.5
+Apple M2 Pro,f64,12,tall-control,cpu-simd,127.806,560142.7
+Apple M2 Pro,f64,12,square-512,cpu-simd,969.822,2097963.2
+Apple M2 Pro,f64,12,square-1024,cpu-simd,7351.354,8389430.4
+Apple M2 Pro,f64,12,linear-step-1,cpu-simd,368.101,7113572.2
+Apple M2 Pro,f64,12,linear-step-8,cpu-simd,742.229,11916333.1
+Apple M2 Pro,f64,12,short-cache-lower,cpu-simd,20.740,128.0
+Apple M2 Pro,f64,12,short-cache-edge,cpu-simd,23.687,8640.0
+Apple M2 Pro,f64,12,short-three,cpu-simd,88.850,16832.0
+Apple M2 Pro,f64,12,short-upper,cpu-simd,107.206,128.0
+Apple M2 Pro,f64,12,short-above,cpu-simd,147.148,128.0
+Apple M2 Pro,f64,12,cache-over,cpu-simd,102.708,128.0
+Apple M2 Pro,f64,12,wide-below,cpu-simd,107.344,128.0
+Apple M2 Pro,f64,12,wide-at,cpu-simd,114.791,128.0
+Apple M2 Pro,f64,12,wide-above,cpu-simd,180.642,27712.0
+Apple M2 Pro,f64,12,wide-four,cpu-simd,417.324,128.0
+Apple M2 Pro,f64,12,wide-five,cpu-simd,549.483,128.0
+Apple M2 Pro,f64,12,wide-gemv-offset,cpu-simd,124.114,128.0
+Apple M2 Pro,f64,12,reuse-square-512,cpu-simd,1109.844,208.0
+Apple M2 Pro,f64,12,reuse-square-1024,cpu-simd,8495.604,208.0
+Apple M2 Pro,f64,12,gemv-small,blas,0.893,744.3
+Apple M2 Pro,f64,12,gemv-wide,blas,56.127,65768.0
+Apple M2 Pro,f64,12,gemv-model,blas,27.730,12520.0
+Apple M2 Pro,f64,12,gemv-large,blas,262.757,16728.0
+Apple M2 Pro,f64,12,two-rows,blas,56.978,24808.0
+Apple M2 Pro,f64,12,four-rows,blas,110.380,49384.0
+Apple M2 Pro,f64,12,short-wide,blas,60.094,262376.0
+Apple M2 Pro,f64,12,odd-padded,blas,4.817,16616.0
+Apple M2 Pro,f64,12,eight-rows,blas,142.255,98536.0
+Apple M2 Pro,f64,12,sixteen-rows,blas,148.268,196840.0
+Apple M2 Pro,f64,12,thirty-two-rows,blas,148.237,393448.0
+Apple M2 Pro,f64,12,sixty-four-rows,blas,234.708,786664.0
+Apple M2 Pro,f64,12,two-views,blas,19.661,16616.0
+Apple M2 Pro,f64,12,reuse-gemv,blas,257.717,112.0
+Apple M2 Pro,f64,12,reuse-eight,blas,140.578,0.0
+Apple M2 Pro,f64,12,contiguous-gemv,blas,22.652,12520.0
+Apple M2 Pro,f64,12,contiguous-eight,blas,59.759,98536.0
+Apple M2 Pro,f64,12,medium-odd,blas,62.204,205032.0
+Apple M2 Pro,f64,12,medium-wide,blas,412.009,1573096.0
+Apple M2 Pro,f64,12,tall-control,blas,60.867,524520.7
+Apple M2 Pro,f64,12,square-512,blas,449.878,2097384.0
+Apple M2 Pro,f64,12,square-1024,blas,3350.104,8388840.0
+Apple M2 Pro,f64,12,linear-step-1,blas,265.002,7096577.2
+Apple M2 Pro,f64,12,linear-step-8,blas,431.941,7218688.0
+Apple M2 Pro,f64,12,short-cache-lower,blas,29.074,0.0
+Apple M2 Pro,f64,12,short-cache-edge,blas,11.267,0.0
+Apple M2 Pro,f64,12,short-three,blas,98.919,0.0
+Apple M2 Pro,f64,12,short-upper,blas,121.261,0.0
+Apple M2 Pro,f64,12,short-above,blas,178.529,0.0
+Apple M2 Pro,f64,12,cache-over,blas,238.765,0.0
+Apple M2 Pro,f64,12,wide-below,blas,493.537,0.0
+Apple M2 Pro,f64,12,wide-at,blas,109.497,112.0
+Apple M2 Pro,f64,12,wide-above,blas,144.585,112.0
+Apple M2 Pro,f64,12,wide-four,blas,587.036,112.0
+Apple M2 Pro,f64,12,wide-five,blas,1403.990,0.0
+Apple M2 Pro,f64,12,wide-gemv-offset,blas,94.387,112.0
+Apple M2 Pro,f64,12,reuse-square-512,blas,407.740,0.0
+Apple M2 Pro,f64,12,reuse-square-1024,blas,3165.604,0.0
+Apple M2 Pro,f64,12,gemv-small,native-baseline,0.857,744.3
+Apple M2 Pro,f64,12,gemv-wide,native-baseline,55.905,65768.0
+Apple M2 Pro,f64,12,gemv-model,native-baseline,27.726,12520.0
+Apple M2 Pro,f64,12,gemv-large,native-baseline,489.231,16616.0
+Apple M2 Pro,f64,12,two-rows,native-baseline,173.132,24808.0
+Apple M2 Pro,f64,12,four-rows,native-baseline,157.296,49384.0
+Apple M2 Pro,f64,12,short-wide,native-baseline,60.111,262376.3
+Apple M2 Pro,f64,12,odd-padded,native-baseline,4.778,16616.1
+Apple M2 Pro,f64,12,eight-rows,native-baseline,142.181,98536.0
+Apple M2 Pro,f64,12,sixteen-rows,native-baseline,148.791,196840.0
+Apple M2 Pro,f64,12,thirty-two-rows,native-baseline,145.888,393448.0
+Apple M2 Pro,f64,12,sixty-four-rows,native-baseline,231.241,786664.0
+Apple M2 Pro,f64,12,two-views,native-baseline,19.661,16616.0
+Apple M2 Pro,f64,12,reuse-gemv,native-baseline,506.312,0.0
+Apple M2 Pro,f64,12,reuse-eight,native-baseline,140.580,0.0
+Apple M2 Pro,f64,12,contiguous-gemv,native-baseline,22.756,12520.0
+Apple M2 Pro,f64,12,contiguous-eight,native-baseline,59.441,98536.0
+Apple M2 Pro,f64,12,medium-odd,native-baseline,61.237,205032.0
+Apple M2 Pro,f64,12,medium-wide,native-baseline,398.794,1573096.0
+Apple M2 Pro,f64,12,tall-control,native-baseline,62.942,524520.5
+Apple M2 Pro,f64,12,square-512,native-baseline,442.663,2097384.0
+Apple M2 Pro,f64,12,square-1024,native-baseline,3295.167,8388840.0
+Apple M2 Pro,f64,12,linear-step-1,native-baseline,266.202,7096578.0
+Apple M2 Pro,f64,12,linear-step-8,native-baseline,433.642,7218688.0
+Apple M2 Pro,f64,12,short-cache-lower,native-baseline,28.909,0.0
+Apple M2 Pro,f64,12,short-cache-edge,native-baseline,29.944,0.0
+Apple M2 Pro,f64,12,short-three,native-baseline,188.312,0.0
+Apple M2 Pro,f64,12,short-upper,native-baseline,178.089,0.0
+Apple M2 Pro,f64,12,short-above,native-baseline,178.224,0.0
+Apple M2 Pro,f64,12,cache-over,native-baseline,248.316,0.0
+Apple M2 Pro,f64,12,wide-below,native-baseline,484.860,0.0
+Apple M2 Pro,f64,12,wide-at,native-baseline,495.608,0.0
+Apple M2 Pro,f64,12,wide-above,native-baseline,465.135,0.0
+Apple M2 Pro,f64,12,wide-four,native-baseline,1430.250,0.0
+Apple M2 Pro,f64,12,wide-five,native-baseline,1387.083,0.0
+Apple M2 Pro,f64,12,wide-gemv-offset,native-baseline,147.110,0.0
+Apple M2 Pro,f64,12,reuse-square-512,native-baseline,406.300,0.0
+Apple M2 Pro,f64,12,reuse-square-1024,native-baseline,3123.959,0.0
+Apple M2 Pro,f64,12,gemv-small,numpy,1.257,
+Apple M2 Pro,f64,12,gemv-wide,numpy,54.951,
+Apple M2 Pro,f64,12,gemv-model,numpy,27.762,
+Apple M2 Pro,f64,12,gemv-large,numpy,502.495,
+Apple M2 Pro,f64,12,two-rows,numpy,174.761,
+Apple M2 Pro,f64,12,four-rows,numpy,151.929,
+Apple M2 Pro,f64,12,short-wide,numpy,50.517,
+Apple M2 Pro,f64,12,odd-padded,numpy,4.314,
+Apple M2 Pro,f64,12,eight-rows,numpy,140.862,
+Apple M2 Pro,f64,12,sixteen-rows,numpy,145.375,
+Apple M2 Pro,f64,12,thirty-two-rows,numpy,142.255,
+Apple M2 Pro,f64,12,sixty-four-rows,numpy,220.296,
+Apple M2 Pro,f64,12,two-views,numpy,18.977,
+Apple M2 Pro,f64,12,reuse-gemv,numpy,498.633,
+Apple M2 Pro,f64,12,reuse-eight,numpy,141.020,
+Apple M2 Pro,f64,12,contiguous-gemv,numpy,21.027,
+Apple M2 Pro,f64,12,contiguous-eight,numpy,56.294,
+Apple M2 Pro,f64,12,medium-odd,numpy,50.605,
+Apple M2 Pro,f64,12,medium-wide,numpy,377.209,
+Apple M2 Pro,f64,12,tall-control,numpy,32.703,
+Apple M2 Pro,f64,12,square-512,numpy,408.408,
+Apple M2 Pro,f64,12,square-1024,numpy,3093.396,
+Apple M2 Pro,f64,12,linear-step-1,numpy,689.275,
+Apple M2 Pro,f64,12,linear-step-8,numpy,313.883,
+Apple M2 Pro,f64,12,short-cache-lower,numpy,29.386,
+Apple M2 Pro,f64,12,short-cache-edge,numpy,30.285,
+Apple M2 Pro,f64,12,short-three,numpy,190.869,
+Apple M2 Pro,f64,12,short-upper,numpy,180.870,
+Apple M2 Pro,f64,12,short-above,numpy,179.265,
+Apple M2 Pro,f64,12,cache-over,numpy,245.071,
+Apple M2 Pro,f64,12,wide-below,numpy,456.739,
+Apple M2 Pro,f64,12,wide-at,numpy,489.058,
+Apple M2 Pro,f64,12,wide-above,numpy,447.242,
+Apple M2 Pro,f64,12,wide-four,numpy,1397.697,
+Apple M2 Pro,f64,12,wide-five,numpy,1408.843,
+Apple M2 Pro,f64,12,wide-gemv-offset,numpy,153.578,
+Apple M2 Pro,f64,12,reuse-square-512,numpy,406.485,
+Apple M2 Pro,f64,12,reuse-square-1024,numpy,3063.917,
+Apple M2 Pro,f64,12,gemv-small,pytorch,1.470,
+Apple M2 Pro,f64,12,gemv-wide,pytorch,55.054,
+Apple M2 Pro,f64,12,gemv-model,pytorch,27.858,
+Apple M2 Pro,f64,12,gemv-large,pytorch,503.125,
+Apple M2 Pro,f64,12,two-rows,pytorch,174.483,
+Apple M2 Pro,f64,12,four-rows,pytorch,151.539,
+Apple M2 Pro,f64,12,short-wide,pytorch,50.582,
+Apple M2 Pro,f64,12,odd-padded,pytorch,4.392,
+Apple M2 Pro,f64,12,eight-rows,pytorch,140.782,
+Apple M2 Pro,f64,12,sixteen-rows,pytorch,145.596,
+Apple M2 Pro,f64,12,thirty-two-rows,pytorch,143.214,
+Apple M2 Pro,f64,12,sixty-four-rows,pytorch,221.645,
+Apple M2 Pro,f64,12,two-views,pytorch,19.020,
+Apple M2 Pro,f64,12,reuse-gemv,pytorch,499.246,
+Apple M2 Pro,f64,12,reuse-eight,pytorch,140.557,
+Apple M2 Pro,f64,12,contiguous-gemv,pytorch,21.557,
+Apple M2 Pro,f64,12,contiguous-eight,pytorch,56.913,
+Apple M2 Pro,f64,12,medium-odd,pytorch,50.692,
+Apple M2 Pro,f64,12,medium-wide,pytorch,378.852,
+Apple M2 Pro,f64,12,tall-control,pytorch,32.754,
+Apple M2 Pro,f64,12,square-512,pytorch,409.417,
+Apple M2 Pro,f64,12,square-1024,pytorch,3100.479,
+Apple M2 Pro,f64,12,linear-step-1,pytorch,203.312,
+Apple M2 Pro,f64,12,linear-step-8,pytorch,319.889,
+Apple M2 Pro,f64,12,short-cache-lower,pytorch,29.291,
+Apple M2 Pro,f64,12,short-cache-edge,pytorch,30.171,
+Apple M2 Pro,f64,12,short-three,pytorch,188.524,
+Apple M2 Pro,f64,12,short-upper,pytorch,178.428,
+Apple M2 Pro,f64,12,short-above,pytorch,178.314,
+Apple M2 Pro,f64,12,cache-over,pytorch,239.031,
+Apple M2 Pro,f64,12,wide-below,pytorch,454.444,
+Apple M2 Pro,f64,12,wide-at,pytorch,488.266,
+Apple M2 Pro,f64,12,wide-above,pytorch,446.760,
+Apple M2 Pro,f64,12,wide-four,pytorch,1402.718,
+Apple M2 Pro,f64,12,wide-five,pytorch,1412.864,
+Apple M2 Pro,f64,12,wide-gemv-offset,pytorch,155.883,
+Apple M2 Pro,f64,12,reuse-square-512,pytorch,406.479,
+Apple M2 Pro,f64,12,reuse-square-1024,pytorch,3065.708,
+Apple M2 Pro,f32,1,gemv-small,cpu-simd,5.963,33576.0
+Apple M2 Pro,f32,1,gemv-wide,cpu-simd,595.322,3179048.0
+Apple M2 Pro,f32,1,gemv-model,cpu-simd,670.510,3545640.0
+Apple M2 Pro,f32,1,gemv-large,cpu-simd,9846.562,16785960.0
+Apple M2 Pro,f32,1,two-rows,cpu-simd,679.826,3551784.0
+Apple M2 Pro,f32,1,four-rows,cpu-simd,686.833,3564072.0
+Apple M2 Pro,f32,1,short-wide,cpu-simd,244.692,1180200.0
+Apple M2 Pro,f32,1,odd-padded,cpu-simd,16.626,82472.0
+Apple M2 Pro,f32,1,eight-rows,cpu-simd,685.739,3588648.0
+Apple M2 Pro,f32,1,sixteen-rows,cpu-simd,689.297,3637800.0
+Apple M2 Pro,f32,1,thirty-two-rows,cpu-simd,719.161,3736104.0
+Apple M2 Pro,f32,1,sixty-four-rows,cpu-simd,754.507,3932712.0
+Apple M2 Pro,f32,1,two-views,cpu-simd,65.126,316264.0
+Apple M2 Pro,f32,1,reuse-gemv,cpu-simd,10052.542,16777536.0
+Apple M2 Pro,f32,1,reuse-eight,cpu-simd,680.734,3539264.0
+Apple M2 Pro,f32,1,contiguous-gemv,cpu-simd,10.993,6376.0
+Apple M2 Pro,f32,1,contiguous-eight,cpu-simd,26.302,49384.0
+Apple M2 Pro,f32,1,medium-odd,cpu-simd,75.749,410152.0
+Apple M2 Pro,f32,1,medium-wide,cpu-simd,836.625,4325928.0
+Apple M2 Pro,f32,1,tall-control,cpu-simd,30.752,279080.0
+Apple M2 Pro,f32,1,square-512,cpu-simd,214.183,1048808.0
+Apple M2 Pro,f32,1,square-1024,cpu-simd,1601.333,4194536.0
+Apple M2 Pro,f32,1,linear-step-1,cpu-simd,888.527,7094656.0
+Apple M2 Pro,f32,1,linear-step-8,cpu-simd,828.923,7196800.0
+Apple M2 Pro,f32,1,short-cache-lower,cpu-simd,107.376,532800.0
+Apple M2 Pro,f32,1,short-cache-edge,cpu-simd,110.981,537216.0
+Apple M2 Pro,f32,1,short-three,cpu-simd,538.799,3711616.0
+Apple M2 Pro,f32,1,short-upper,cpu-simd,1123.177,4194624.0
+Apple M2 Pro,f32,1,short-above,cpu-simd,1131.802,4194624.0
+Apple M2 Pro,f32,1,cache-over,cpu-simd,624.974,4202816.0
+Apple M2 Pro,f32,1,wide-below,cpu-simd,1988.812,8388928.0
+Apple M2 Pro,f32,1,wide-at,cpu-simd,2335.146,8388928.0
+Apple M2 Pro,f32,1,wide-above,cpu-simd,1472.354,8443776.0
+Apple M2 Pro,f32,1,wide-four,cpu-simd,10787.312,16777536.0
+Apple M2 Pro,f32,1,wide-five,cpu-simd,10860.958,16777536.0
+Apple M2 Pro,f32,1,wide-gemv-offset,cpu-simd,1627.771,9477120.0
+Apple M2 Pro,f32,1,reuse-square-512,cpu-simd,198.987,0.0
+Apple M2 Pro,f32,1,reuse-square-1024,cpu-simd,1554.854,0.0
+Apple M2 Pro,f32,1,gemv-small,blas,0.676,488.0
+Apple M2 Pro,f32,1,gemv-wide,blas,61.259,33000.0
+Apple M2 Pro,f32,1,gemv-model,blas,16.331,6376.0
+Apple M2 Pro,f32,1,gemv-large,blas,155.390,8424.0
+Apple M2 Pro,f32,1,two-rows,blas,33.490,12520.0
+Apple M2 Pro,f32,1,four-rows,blas,72.370,24808.0
+Apple M2 Pro,f32,1,short-wide,blas,31.347,131304.0
+Apple M2 Pro,f32,1,odd-padded,blas,3.252,8424.0
+Apple M2 Pro,f32,1,eight-rows,blas,73.470,49384.0
+Apple M2 Pro,f32,1,sixteen-rows,blas,75.923,98536.0
+Apple M2 Pro,f32,1,thirty-two-rows,blas,83.124,196840.0
+Apple M2 Pro,f32,1,sixty-four-rows,blas,133.036,393448.0
+Apple M2 Pro,f32,1,two-views,blas,9.852,8424.0
+Apple M2 Pro,f32,1,reuse-gemv,blas,150.632,0.0
+Apple M2 Pro,f32,1,reuse-eight,blas,70.303,0.0
+Apple M2 Pro,f32,1,contiguous-gemv,blas,11.091,6376.0
+Apple M2 Pro,f32,1,contiguous-eight,blas,26.615,49384.0
+Apple M2 Pro,f32,1,medium-odd,blas,23.527,106728.0
+Apple M2 Pro,f32,1,medium-wide,blas,208.791,786664.0
+Apple M2 Pro,f32,1,tall-control,blas,27.386,262376.0
+Apple M2 Pro,f32,1,square-512,blas,209.950,1048808.0
+Apple M2 Pro,f32,1,square-1024,blas,1598.417,4194536.0
+Apple M2 Pro,f32,1,linear-step-1,blas,213.400,3548928.0
+Apple M2 Pro,f32,1,linear-step-8,blas,226.178,3608064.0
+Apple M2 Pro,f32,1,short-cache-lower,blas,15.016,0.0
+Apple M2 Pro,f32,1,short-cache-edge,blas,15.580,0.0
+Apple M2 Pro,f32,1,short-three,blas,92.882,0.0
+Apple M2 Pro,f32,1,short-upper,blas,105.666,0.0
+Apple M2 Pro,f32,1,short-above,blas,105.014,0.0
+Apple M2 Pro,f32,1,cache-over,blas,126.418,0.0
+Apple M2 Pro,f32,1,wide-below,blas,260.331,0.0
+Apple M2 Pro,f32,1,wide-at,blas,272.418,0.0
+Apple M2 Pro,f32,1,wide-above,blas,218.067,0.0
+Apple M2 Pro,f32,1,wide-four,blas,550.983,0.0
+Apple M2 Pro,f32,1,wide-five,blas,541.341,0.0
+Apple M2 Pro,f32,1,wide-gemv-offset,blas,63.629,0.0
+Apple M2 Pro,f32,1,reuse-square-512,blas,190.772,0.0
+Apple M2 Pro,f32,1,reuse-square-1024,blas,1552.812,0.0
+Apple M2 Pro,f32,1,gemv-small,native-baseline,0.641,488.0
+Apple M2 Pro,f32,1,gemv-wide,native-baseline,59.888,33022.3
+Apple M2 Pro,f32,1,gemv-model,native-baseline,16.558,6376.0
+Apple M2 Pro,f32,1,gemv-large,native-baseline,147.938,8424.0
+Apple M2 Pro,f32,1,two-rows,native-baseline,71.909,12520.0
+Apple M2 Pro,f32,1,four-rows,native-baseline,72.320,24808.0
+Apple M2 Pro,f32,1,short-wide,native-baseline,31.181,131304.0
+Apple M2 Pro,f32,1,odd-padded,native-baseline,3.230,8424.0
+Apple M2 Pro,f32,1,eight-rows,native-baseline,73.621,49384.0
+Apple M2 Pro,f32,1,sixteen-rows,native-baseline,75.846,98536.0
+Apple M2 Pro,f32,1,thirty-two-rows,native-baseline,82.841,196840.0
+Apple M2 Pro,f32,1,sixty-four-rows,native-baseline,131.983,393448.0
+Apple M2 Pro,f32,1,two-views,native-baseline,9.848,8424.0
+Apple M2 Pro,f32,1,reuse-gemv,native-baseline,152.798,0.0
+Apple M2 Pro,f32,1,reuse-eight,native-baseline,72.047,0.0
+Apple M2 Pro,f32,1,contiguous-gemv,native-baseline,11.652,6376.0
+Apple M2 Pro,f32,1,contiguous-eight,native-baseline,26.874,49384.0
+Apple M2 Pro,f32,1,medium-odd,native-baseline,23.611,106728.0
+Apple M2 Pro,f32,1,medium-wide,native-baseline,206.064,786664.0
+Apple M2 Pro,f32,1,tall-control,native-baseline,27.346,262376.0
+Apple M2 Pro,f32,1,square-512,native-baseline,205.793,1048808.0
+Apple M2 Pro,f32,1,square-1024,native-baseline,1597.292,4194536.0
+Apple M2 Pro,f32,1,linear-step-1,native-baseline,215.103,3548928.0
+Apple M2 Pro,f32,1,linear-step-8,native-baseline,232.558,3608064.0
+Apple M2 Pro,f32,1,short-cache-lower,native-baseline,15.005,0.0
+Apple M2 Pro,f32,1,short-cache-edge,native-baseline,15.377,0.0
+Apple M2 Pro,f32,1,short-three,native-baseline,92.604,0.0
+Apple M2 Pro,f32,1,short-upper,native-baseline,105.697,0.0
+Apple M2 Pro,f32,1,short-above,native-baseline,105.905,0.0
+Apple M2 Pro,f32,1,cache-over,native-baseline,124.921,0.0
+Apple M2 Pro,f32,1,wide-below,native-baseline,262.268,0.0
+Apple M2 Pro,f32,1,wide-at,native-baseline,274.223,0.0
+Apple M2 Pro,f32,1,wide-above,native-baseline,217.229,0.0
+Apple M2 Pro,f32,1,wide-four,native-baseline,545.458,0.0
+Apple M2 Pro,f32,1,wide-five,native-baseline,542.429,0.0
+Apple M2 Pro,f32,1,wide-gemv-offset,native-baseline,63.504,0.0
+Apple M2 Pro,f32,1,reuse-square-512,native-baseline,190.223,0.0
+Apple M2 Pro,f32,1,reuse-square-1024,native-baseline,1547.646,0.0
+Apple M2 Pro,f32,1,gemv-small,numpy,1.030,
+Apple M2 Pro,f32,1,gemv-wide,numpy,57.675,
+Apple M2 Pro,f32,1,gemv-model,numpy,16.547,
+Apple M2 Pro,f32,1,gemv-large,numpy,138.582,
+Apple M2 Pro,f32,1,two-rows,numpy,69.214,
+Apple M2 Pro,f32,1,four-rows,numpy,69.340,
+Apple M2 Pro,f32,1,short-wide,numpy,24.252,
+Apple M2 Pro,f32,1,odd-padded,numpy,3.095,
+Apple M2 Pro,f32,1,eight-rows,numpy,69.575,
+Apple M2 Pro,f32,1,sixteen-rows,numpy,70.037,
+Apple M2 Pro,f32,1,thirty-two-rows,numpy,72.589,
+Apple M2 Pro,f32,1,sixty-four-rows,numpy,113.549,
+Apple M2 Pro,f32,1,two-views,numpy,9.642,
+Apple M2 Pro,f32,1,reuse-gemv,numpy,139.570,
+Apple M2 Pro,f32,1,reuse-eight,numpy,69.517,
+Apple M2 Pro,f32,1,contiguous-gemv,numpy,11.142,
+Apple M2 Pro,f32,1,contiguous-eight,numpy,24.930,
+Apple M2 Pro,f32,1,medium-odd,numpy,17.437,
+Apple M2 Pro,f32,1,medium-wide,numpy,192.221,
+Apple M2 Pro,f32,1,tall-control,numpy,11.549,
+Apple M2 Pro,f32,1,square-512,numpy,189.921,
+Apple M2 Pro,f32,1,square-1024,numpy,1548.542,
+Apple M2 Pro,f32,1,linear-step-1,numpy,656.135,
+Apple M2 Pro,f32,1,linear-step-8,numpy,130.126,
+Apple M2 Pro,f32,1,short-cache-lower,numpy,15.544,
+Apple M2 Pro,f32,1,short-cache-edge,numpy,15.907,
+Apple M2 Pro,f32,1,short-three,numpy,89.927,
+Apple M2 Pro,f32,1,short-upper,numpy,103.036,
+Apple M2 Pro,f32,1,short-above,numpy,103.221,
+Apple M2 Pro,f32,1,cache-over,numpy,122.310,
+Apple M2 Pro,f32,1,wide-below,numpy,251.109,
+Apple M2 Pro,f32,1,wide-at,numpy,267.769,
+Apple M2 Pro,f32,1,wide-above,numpy,212.113,
+Apple M2 Pro,f32,1,wide-four,numpy,537.646,
+Apple M2 Pro,f32,1,wide-five,numpy,545.199,
+Apple M2 Pro,f32,1,wide-gemv-offset,numpy,63.506,
+Apple M2 Pro,f32,1,reuse-square-512,numpy,189.733,
+Apple M2 Pro,f32,1,reuse-square-1024,numpy,1547.833,
+Apple M2 Pro,f32,1,gemv-small,pytorch,1.234,
+Apple M2 Pro,f32,1,gemv-wide,pytorch,58.685,
+Apple M2 Pro,f32,1,gemv-model,pytorch,16.640,
+Apple M2 Pro,f32,1,gemv-large,pytorch,140.427,
+Apple M2 Pro,f32,1,two-rows,pytorch,69.434,
+Apple M2 Pro,f32,1,four-rows,pytorch,69.471,
+Apple M2 Pro,f32,1,short-wide,pytorch,24.293,
+Apple M2 Pro,f32,1,odd-padded,pytorch,3.110,
+Apple M2 Pro,f32,1,eight-rows,pytorch,69.608,
+Apple M2 Pro,f32,1,sixteen-rows,pytorch,70.194,
+Apple M2 Pro,f32,1,thirty-two-rows,pytorch,72.635,
+Apple M2 Pro,f32,1,sixty-four-rows,pytorch,113.632,
+Apple M2 Pro,f32,1,two-views,pytorch,9.666,
+Apple M2 Pro,f32,1,reuse-gemv,pytorch,140.911,
+Apple M2 Pro,f32,1,reuse-eight,pytorch,69.546,
+Apple M2 Pro,f32,1,contiguous-gemv,pytorch,11.326,
+Apple M2 Pro,f32,1,contiguous-eight,pytorch,24.972,
+Apple M2 Pro,f32,1,medium-odd,pytorch,17.418,
+Apple M2 Pro,f32,1,medium-wide,pytorch,192.102,
+Apple M2 Pro,f32,1,tall-control,pytorch,11.599,
+Apple M2 Pro,f32,1,square-512,pytorch,189.810,
+Apple M2 Pro,f32,1,square-1024,pytorch,1549.750,
+Apple M2 Pro,f32,1,linear-step-1,pytorch,207.062,
+Apple M2 Pro,f32,1,linear-step-8,pytorch,142.522,
+Apple M2 Pro,f32,1,short-cache-lower,pytorch,15.413,
+Apple M2 Pro,f32,1,short-cache-edge,pytorch,15.754,
+Apple M2 Pro,f32,1,short-three,pytorch,90.037,
+Apple M2 Pro,f32,1,short-upper,pytorch,102.511,
+Apple M2 Pro,f32,1,short-above,pytorch,103.356,
+Apple M2 Pro,f32,1,cache-over,pytorch,121.521,
+Apple M2 Pro,f32,1,wide-below,pytorch,255.615,
+Apple M2 Pro,f32,1,wide-at,pytorch,269.735,
+Apple M2 Pro,f32,1,wide-above,pytorch,211.779,
+Apple M2 Pro,f32,1,wide-four,pytorch,547.824,
+Apple M2 Pro,f32,1,wide-five,pytorch,544.508,
+Apple M2 Pro,f32,1,wide-gemv-offset,pytorch,63.224,
+Apple M2 Pro,f32,1,reuse-square-512,pytorch,189.803,
+Apple M2 Pro,f32,1,reuse-square-1024,pytorch,1548.542,
+Apple M2 Pro,f32,12,gemv-small,cpu-simd,6.752,33576.1
+Apple M2 Pro,f32,12,gemv-wide,cpu-simd,245.524,3179088.9
+Apple M2 Pro,f32,12,gemv-model,cpu-simd,265.036,3545663.5
+Apple M2 Pro,f32,12,gemv-large,cpu-simd,3550.542,16785971.2
+Apple M2 Pro,f32,12,two-rows,cpu-simd,311.386,3551817.6
+Apple M2 Pro,f32,12,four-rows,cpu-simd,304.201,3564099.4
+Apple M2 Pro,f32,12,short-wide,cpu-simd,157.620,1180231.2
+Apple M2 Pro,f32,12,odd-padded,cpu-simd,19.880,82472.0
+Apple M2 Pro,f32,12,eight-rows,cpu-simd,299.907,3588674.1
+Apple M2 Pro,f32,12,sixteen-rows,cpu-simd,310.516,3637831.1
+Apple M2 Pro,f32,12,thirty-two-rows,cpu-simd,327.719,3736129.0
+Apple M2 Pro,f32,12,sixty-four-rows,cpu-simd,382.601,3932740.8
+Apple M2 Pro,f32,12,two-views,cpu-simd,66.826,316266.0
+Apple M2 Pro,f32,12,reuse-gemv,cpu-simd,3593.417,16777569.6
+Apple M2 Pro,f32,12,reuse-eight,cpu-simd,298.203,3539283.9
+Apple M2 Pro,f32,12,contiguous-gemv,cpu-simd,11.337,6376.0
+Apple M2 Pro,f32,12,contiguous-eight,cpu-simd,27.062,49384.0
+Apple M2 Pro,f32,12,medium-odd,cpu-simd,71.849,410156.2
+Apple M2 Pro,f32,12,medium-wide,cpu-simd,396.363,4325956.8
+Apple M2 Pro,f32,12,tall-control,cpu-simd,32.133,279080.1
+Apple M2 Pro,f32,12,square-512,cpu-simd,141.240,1048808.0
+Apple M2 Pro,f32,12,square-1024,cpu-simd,857.576,4194536.0
+Apple M2 Pro,f32,12,linear-step-1,cpu-simd,509.745,7094656.0
+Apple M2 Pro,f32,12,linear-step-8,cpu-simd,420.253,7196809.3
+Apple M2 Pro,f32,12,short-cache-lower,cpu-simd,97.952,532803.2
+Apple M2 Pro,f32,12,short-cache-edge,cpu-simd,100.700,537222.6
+Apple M2 Pro,f32,12,short-three,cpu-simd,276.943,3711624.2
+Apple M2 Pro,f32,12,short-upper,cpu-simd,500.546,4194637.4
+Apple M2 Pro,f32,12,short-above,cpu-simd,514.850,4194635.2
+Apple M2 Pro,f32,12,cache-over,cpu-simd,333.346,4202830.0
+Apple M2 Pro,f32,12,wide-below,cpu-simd,871.354,8388931.8
+Apple M2 Pro,f32,12,wide-at,cpu-simd,934.389,8388935.5
+Apple M2 Pro,f32,12,wide-above,cpu-simd,662.931,8443787.2
+Apple M2 Pro,f32,12,wide-four,cpu-simd,4496.417,16777592.0
+Apple M2 Pro,f32,12,wide-five,cpu-simd,4359.000,16777558.4
+Apple M2 Pro,f32,12,wide-gemv-offset,cpu-simd,815.604,9477131.2
+Apple M2 Pro,f32,12,reuse-square-512,cpu-simd,120.861,0.0
+Apple M2 Pro,f32,12,reuse-square-1024,cpu-simd,798.833,0.0
+Apple M2 Pro,f32,12,gemv-small,blas,0.634,488.3
+Apple M2 Pro,f32,12,gemv-wide,blas,58.848,33000.0
+Apple M2 Pro,f32,12,gemv-model,blas,16.388,6376.0
+Apple M2 Pro,f32,12,gemv-large,blas,73.383,8536.0
+Apple M2 Pro,f32,12,two-rows,blas,33.278,12520.0
+Apple M2 Pro,f32,12,four-rows,blas,69.878,24808.0
+Apple M2 Pro,f32,12,short-wide,blas,31.889,131304.2
+Apple M2 Pro,f32,12,odd-padded,blas,3.147,8424.0
+Apple M2 Pro,f32,12,eight-rows,blas,70.084,49384.0
+Apple M2 Pro,f32,12,sixteen-rows,blas,72.707,98536.0
+Apple M2 Pro,f32,12,thirty-two-rows,blas,78.650,196840.0
+Apple M2 Pro,f32,12,sixty-four-rows,blas,121.942,393448.0
+Apple M2 Pro,f32,12,two-views,blas,9.780,8424.0
+Apple M2 Pro,f32,12,reuse-gemv,blas,72.285,112.0
+Apple M2 Pro,f32,12,reuse-eight,blas,69.419,0.0
+Apple M2 Pro,f32,12,contiguous-gemv,blas,11.335,6376.0
+Apple M2 Pro,f32,12,contiguous-eight,blas,27.093,49384.0
+Apple M2 Pro,f32,12,medium-odd,blas,23.428,106728.2
+Apple M2 Pro,f32,12,medium-wide,blas,147.156,786664.6
+Apple M2 Pro,f32,12,tall-control,blas,27.611,262376.5
+Apple M2 Pro,f32,12,square-512,blas,153.745,1048808.0
+Apple M2 Pro,f32,12,square-1024,blas,870.881,4194536.0
+Apple M2 Pro,f32,12,linear-step-1,blas,216.123,3548929.7
+Apple M2 Pro,f32,12,linear-step-8,blas,206.930,3608065.7
+Apple M2 Pro,f32,12,short-cache-lower,blas,15.038,0.0
+Apple M2 Pro,f32,12,short-cache-edge,blas,15.601,0.0
+Apple M2 Pro,f32,12,short-three,blas,89.768,0.0
+Apple M2 Pro,f32,12,short-upper,blas,102.897,0.0
+Apple M2 Pro,f32,12,short-above,blas,102.518,0.0
+Apple M2 Pro,f32,12,cache-over,blas,122.897,0.0
+Apple M2 Pro,f32,12,wide-below,blas,255.285,0.0
+Apple M2 Pro,f32,12,wide-at,blas,60.923,112.0
+Apple M2 Pro,f32,12,wide-above,blas,98.100,112.0
+Apple M2 Pro,f32,12,wide-four,blas,174.101,112.0
+Apple M2 Pro,f32,12,wide-five,blas,531.071,0.0
+Apple M2 Pro,f32,12,wide-gemv-offset,blas,52.127,112.0
+Apple M2 Pro,f32,12,reuse-square-512,blas,121.759,0.0
+Apple M2 Pro,f32,12,reuse-square-1024,blas,802.194,0.0
+Apple M2 Pro,f32,12,gemv-small,native-baseline,0.604,488.2
+Apple M2 Pro,f32,12,gemv-wide,native-baseline,58.700,33000.0
+Apple M2 Pro,f32,12,gemv-model,native-baseline,16.357,6376.0
+Apple M2 Pro,f32,12,gemv-large,native-baseline,146.703,8424.0
+Apple M2 Pro,f32,12,two-rows,native-baseline,69.601,12520.0
+Apple M2 Pro,f32,12,four-rows,native-baseline,69.609,24808.0
+Apple M2 Pro,f32,12,short-wide,native-baseline,30.790,131304.3
+Apple M2 Pro,f32,12,odd-padded,native-baseline,3.063,8424.0
+Apple M2 Pro,f32,12,eight-rows,native-baseline,70.260,49384.0
+Apple M2 Pro,f32,12,sixteen-rows,native-baseline,72.581,98536.0
+Apple M2 Pro,f32,12,thirty-two-rows,native-baseline,78.559,196840.0
+Apple M2 Pro,f32,12,sixty-four-rows,native-baseline,121.766,393448.0
+Apple M2 Pro,f32,12,two-views,native-baseline,9.778,8424.0
+Apple M2 Pro,f32,12,reuse-gemv,native-baseline,142.476,0.0
+Apple M2 Pro,f32,12,reuse-eight,native-baseline,69.197,0.0
+Apple M2 Pro,f32,12,contiguous-gemv,native-baseline,10.805,6376.0
+Apple M2 Pro,f32,12,contiguous-eight,native-baseline,26.545,49384.1
+Apple M2 Pro,f32,12,medium-odd,native-baseline,22.744,106728.1
+Apple M2 Pro,f32,12,medium-wide,native-baseline,135.395,786664.0
+Apple M2 Pro,f32,12,tall-control,native-baseline,25.834,262376.7
+Apple M2 Pro,f32,12,square-512,native-baseline,142.862,1048808.0
+Apple M2 Pro,f32,12,square-1024,native-baseline,862.861,4194536.0
+Apple M2 Pro,f32,12,linear-step-1,native-baseline,216.319,3548928.9
+Apple M2 Pro,f32,12,linear-step-8,native-baseline,207.945,3608064.9
+Apple M2 Pro,f32,12,short-cache-lower,native-baseline,15.066,0.0
+Apple M2 Pro,f32,12,short-cache-edge,native-baseline,15.403,0.0
+Apple M2 Pro,f32,12,short-three,native-baseline,89.612,0.0
+Apple M2 Pro,f32,12,short-upper,native-baseline,103.291,0.0
+Apple M2 Pro,f32,12,short-above,native-baseline,102.721,0.0
+Apple M2 Pro,f32,12,cache-over,native-baseline,122.126,0.0
+Apple M2 Pro,f32,12,wide-below,native-baseline,254.760,0.0
+Apple M2 Pro,f32,12,wide-at,native-baseline,267.717,0.0
+Apple M2 Pro,f32,12,wide-above,native-baseline,217.560,0.0
+Apple M2 Pro,f32,12,wide-four,native-baseline,542.300,0.0
+Apple M2 Pro,f32,12,wide-five,native-baseline,535.478,0.0
+Apple M2 Pro,f32,12,wide-gemv-offset,native-baseline,63.145,0.0
+Apple M2 Pro,f32,12,reuse-square-512,native-baseline,116.333,0.0
+Apple M2 Pro,f32,12,reuse-square-1024,native-baseline,802.118,0.0
+Apple M2 Pro,f32,12,gemv-small,numpy,1.078,
+Apple M2 Pro,f32,12,gemv-wide,numpy,57.767,
+Apple M2 Pro,f32,12,gemv-model,numpy,16.547,
+Apple M2 Pro,f32,12,gemv-large,numpy,141.969,
+Apple M2 Pro,f32,12,two-rows,numpy,69.263,
+Apple M2 Pro,f32,12,four-rows,numpy,69.388,
+Apple M2 Pro,f32,12,short-wide,numpy,24.252,
+Apple M2 Pro,f32,12,odd-padded,numpy,3.107,
+Apple M2 Pro,f32,12,eight-rows,numpy,69.542,
+Apple M2 Pro,f32,12,sixteen-rows,numpy,70.079,
+Apple M2 Pro,f32,12,thirty-two-rows,numpy,72.636,
+Apple M2 Pro,f32,12,sixty-four-rows,numpy,113.613,
+Apple M2 Pro,f32,12,two-views,numpy,9.649,
+Apple M2 Pro,f32,12,reuse-gemv,numpy,138.901,
+Apple M2 Pro,f32,12,reuse-eight,numpy,69.464,
+Apple M2 Pro,f32,12,contiguous-gemv,numpy,11.135,
+Apple M2 Pro,f32,12,contiguous-eight,numpy,24.928,
+Apple M2 Pro,f32,12,medium-odd,numpy,17.437,
+Apple M2 Pro,f32,12,medium-wide,numpy,124.858,
+Apple M2 Pro,f32,12,tall-control,numpy,11.567,
+Apple M2 Pro,f32,12,square-512,numpy,122.960,
+Apple M2 Pro,f32,12,square-1024,numpy,804.312,
+Apple M2 Pro,f32,12,linear-step-1,numpy,655.921,
+Apple M2 Pro,f32,12,linear-step-8,numpy,129.622,
+Apple M2 Pro,f32,12,short-cache-lower,numpy,15.559,
+Apple M2 Pro,f32,12,short-cache-edge,numpy,15.908,
+Apple M2 Pro,f32,12,short-three,numpy,90.122,
+Apple M2 Pro,f32,12,short-upper,numpy,102.916,
+Apple M2 Pro,f32,12,short-above,numpy,103.039,
+Apple M2 Pro,f32,12,cache-over,numpy,121.806,
+Apple M2 Pro,f32,12,wide-below,numpy,251.200,
+Apple M2 Pro,f32,12,wide-at,numpy,270.403,
+Apple M2 Pro,f32,12,wide-above,numpy,216.132,
+Apple M2 Pro,f32,12,wide-four,numpy,544.471,
+Apple M2 Pro,f32,12,wide-five,numpy,546.245,
+Apple M2 Pro,f32,12,wide-gemv-offset,numpy,63.431,
+Apple M2 Pro,f32,12,reuse-square-512,numpy,120.599,
+Apple M2 Pro,f32,12,reuse-square-1024,numpy,801.305,
+Apple M2 Pro,f32,12,gemv-small,pytorch,1.236,
+Apple M2 Pro,f32,12,gemv-wide,pytorch,58.679,
+Apple M2 Pro,f32,12,gemv-model,pytorch,16.642,
+Apple M2 Pro,f32,12,gemv-large,pytorch,147.097,
+Apple M2 Pro,f32,12,two-rows,pytorch,69.388,
+Apple M2 Pro,f32,12,four-rows,pytorch,69.459,
+Apple M2 Pro,f32,12,short-wide,pytorch,24.294,
+Apple M2 Pro,f32,12,odd-padded,pytorch,3.107,
+Apple M2 Pro,f32,12,eight-rows,pytorch,69.645,
+Apple M2 Pro,f32,12,sixteen-rows,pytorch,70.126,
+Apple M2 Pro,f32,12,thirty-two-rows,pytorch,72.621,
+Apple M2 Pro,f32,12,sixty-four-rows,pytorch,113.671,
+Apple M2 Pro,f32,12,two-views,pytorch,9.654,
+Apple M2 Pro,f32,12,reuse-gemv,pytorch,140.374,
+Apple M2 Pro,f32,12,reuse-eight,pytorch,69.476,
+Apple M2 Pro,f32,12,contiguous-gemv,pytorch,11.326,
+Apple M2 Pro,f32,12,contiguous-eight,pytorch,24.970,
+Apple M2 Pro,f32,12,medium-odd,pytorch,17.423,
+Apple M2 Pro,f32,12,medium-wide,pytorch,124.412,
+Apple M2 Pro,f32,12,tall-control,pytorch,11.585,
+Apple M2 Pro,f32,12,square-512,pytorch,122.405,
+Apple M2 Pro,f32,12,square-1024,pytorch,803.417,
+Apple M2 Pro,f32,12,linear-step-1,pytorch,234.666,
+Apple M2 Pro,f32,12,linear-step-8,pytorch,144.160,
+Apple M2 Pro,f32,12,short-cache-lower,pytorch,15.431,
+Apple M2 Pro,f32,12,short-cache-edge,pytorch,15.763,
+Apple M2 Pro,f32,12,short-three,pytorch,89.733,
+Apple M2 Pro,f32,12,short-upper,pytorch,103.058,
+Apple M2 Pro,f32,12,short-above,pytorch,102.893,
+Apple M2 Pro,f32,12,cache-over,pytorch,121.976,
+Apple M2 Pro,f32,12,wide-below,pytorch,251.564,
+Apple M2 Pro,f32,12,wide-at,pytorch,268.250,
+Apple M2 Pro,f32,12,wide-above,pytorch,212.217,
+Apple M2 Pro,f32,12,wide-four,pytorch,552.154,
+Apple M2 Pro,f32,12,wide-five,pytorch,543.883,
+Apple M2 Pro,f32,12,wide-gemv-offset,pytorch,63.317,
+Apple M2 Pro,f32,12,reuse-square-512,pytorch,121.126,
+Apple M2 Pro,f32,12,reuse-square-1024,pytorch,800.909,
+AMD EPYC 9V74 80-Core Processor,f64,1,gemv-small,cpu-simd,3.788,872.0
+AMD EPYC 9V74 80-Core Processor,f64,1,gemv-wide,cpu-simd,387.847,65896.0
+AMD EPYC 9V74 80-Core Processor,f64,1,gemv-model,cpu-simd,375.219,12648.0
+AMD EPYC 9V74 80-Core Processor,f64,1,gemv-large,cpu-simd,1922.191,16744.0
+AMD EPYC 9V74 80-Core Processor,f64,1,two-rows,cpu-simd,810.571,24920.0
+AMD EPYC 9V74 80-Core Processor,f64,1,four-rows,cpu-simd,564.970,49496.0
+AMD EPYC 9V74 80-Core Processor,f64,1,short-wide,cpu-simd,253.899,262497.4
+AMD EPYC 9V74 80-Core Processor,f64,1,odd-padded,cpu-simd,29.953,16728.8
+AMD EPYC 9V74 80-Core Processor,f64,1,eight-rows,cpu-simd,839.149,98648.0
+AMD EPYC 9V74 80-Core Processor,f64,1,sixteen-rows,cpu-simd,1366.044,196952.0
+AMD EPYC 9V74 80-Core Processor,f64,1,thirty-two-rows,cpu-simd,2571.747,393560.0
+AMD EPYC 9V74 80-Core Processor,f64,1,sixty-four-rows,cpu-simd,4860.837,786803.2
+AMD EPYC 9V74 80-Core Processor,f64,1,two-views,cpu-simd,77.960,25241.4
+AMD EPYC 9V74 80-Core Processor,f64,1,reuse-gemv,cpu-simd,1918.660,128.0
+AMD EPYC 9V74 80-Core Processor,f64,1,reuse-eight,cpu-simd,829.542,112.0
+AMD EPYC 9V74 80-Core Processor,f64,1,contiguous-gemv,cpu-simd,213.528,12616.0
+AMD EPYC 9V74 80-Core Processor,f64,1,contiguous-eight,cpu-simd,653.966,98632.0
+AMD EPYC 9V74 80-Core Processor,f64,1,medium-odd,cpu-simd,457.085,205153.1
+AMD EPYC 9V74 80-Core Processor,f64,1,medium-wide,cpu-simd,8918.216,1573235.2
+AMD EPYC 9V74 80-Core Processor,f64,1,tall-control,cpu-simd,361.564,557704.0
+AMD EPYC 9V74 80-Core Processor,f64,1,square-512,cpu-simd,12466.367,2097480.0
+AMD EPYC 9V74 80-Core Processor,f64,1,square-1024,cpu-simd,105408.293,8388936.0
+AMD EPYC 9V74 80-Core Processor,f64,1,linear-step-1,cpu-simd,2095.550,7109504.0
+AMD EPYC 9V74 80-Core Processor,f64,1,linear-step-8,cpu-simd,2752.596,7317670.4
+AMD EPYC 9V74 80-Core Processor,f64,1,short-cache-lower,cpu-simd,121.439,112.0
+AMD EPYC 9V74 80-Core Processor,f64,1,short-cache-edge,cpu-simd,124.745,8624.0
+AMD EPYC 9V74 80-Core Processor,f64,1,short-three,cpu-simd,1114.122,16816.0
+AMD EPYC 9V74 80-Core Processor,f64,1,short-upper,cpu-simd,664.591,112.0
+AMD EPYC 9V74 80-Core Processor,f64,1,short-above,cpu-simd,964.565,112.0
+AMD EPYC 9V74 80-Core Processor,f64,1,cache-over,cpu-simd,672.272,112.0
+AMD EPYC 9V74 80-Core Processor,f64,1,wide-below,cpu-simd,1962.611,112.0
+AMD EPYC 9V74 80-Core Processor,f64,1,wide-at,cpu-simd,1937.907,112.0
+AMD EPYC 9V74 80-Core Processor,f64,1,wide-above,cpu-simd,2573.264,27696.0
+AMD EPYC 9V74 80-Core Processor,f64,1,wide-four,cpu-simd,2931.418,112.0
+AMD EPYC 9V74 80-Core Processor,f64,1,wide-five,cpu-simd,4125.501,112.0
+AMD EPYC 9V74 80-Core Processor,f64,1,wide-gemv-offset,cpu-simd,1158.323,128.0
+AMD EPYC 9V74 80-Core Processor,f64,1,reuse-square-512,cpu-simd,10464.074,96.0
+AMD EPYC 9V74 80-Core Processor,f64,1,reuse-square-1024,cpu-simd,97883.793,96.0
+AMD EPYC 9V74 80-Core Processor,f64,1,gemv-small,blas,1.022,744.0
+AMD EPYC 9V74 80-Core Processor,f64,1,gemv-wide,blas,89.351,65768.0
+AMD EPYC 9V74 80-Core Processor,f64,1,gemv-model,blas,91.475,12520.0
+AMD EPYC 9V74 80-Core Processor,f64,1,gemv-large,blas,957.196,16616.0
+AMD EPYC 9V74 80-Core Processor,f64,1,two-rows,blas,309.356,24808.0
+AMD EPYC 9V74 80-Core Processor,f64,1,four-rows,blas,380.329,49384.0
+AMD EPYC 9V74 80-Core Processor,f64,1,short-wide,blas,148.762,262376.0
+AMD EPYC 9V74 80-Core Processor,f64,1,odd-padded,blas,10.691,16616.0
+AMD EPYC 9V74 80-Core Processor,f64,1,eight-rows,blas,486.498,98536.0
+AMD EPYC 9V74 80-Core Processor,f64,1,sixteen-rows,blas,764.112,196840.0
+AMD EPYC 9V74 80-Core Processor,f64,1,thirty-two-rows,blas,1245.095,393448.0
+AMD EPYC 9V74 80-Core Processor,f64,1,sixty-four-rows,blas,2324.685,786664.0
+AMD EPYC 9V74 80-Core Processor,f64,1,two-views,blas,23.587,16616.0
+AMD EPYC 9V74 80-Core Processor,f64,1,reuse-gemv,blas,1001.241,0.0
+AMD EPYC 9V74 80-Core Processor,f64,1,reuse-eight,blas,457.978,0.0
+AMD EPYC 9V74 80-Core Processor,f64,1,contiguous-gemv,blas,107.075,12520.0
+AMD EPYC 9V74 80-Core Processor,f64,1,contiguous-eight,blas,470.448,98536.0
+AMD EPYC 9V74 80-Core Processor,f64,1,medium-odd,blas,228.233,205032.0
+AMD EPYC 9V74 80-Core Processor,f64,1,medium-wide,blas,4370.003,1573096.0
+AMD EPYC 9V74 80-Core Processor,f64,1,tall-control,blas,297.273,524520.0
+AMD EPYC 9V74 80-Core Processor,f64,1,square-512,blas,5964.366,2097384.0
+AMD EPYC 9V74 80-Core Processor,f64,1,square-1024,blas,43674.086,8388840.0
+AMD EPYC 9V74 80-Core Processor,f64,1,linear-step-1,blas,789.881,7096576.0
+AMD EPYC 9V74 80-Core Processor,f64,1,linear-step-8,blas,1787.008,7218688.0
+AMD EPYC 9V74 80-Core Processor,f64,1,short-cache-lower,blas,14.332,0.0
+AMD EPYC 9V74 80-Core Processor,f64,1,short-cache-edge,blas,37.215,0.0
+AMD EPYC 9V74 80-Core Processor,f64,1,short-three,blas,390.038,0.0
+AMD EPYC 9V74 80-Core Processor,f64,1,short-upper,blas,777.405,0.0
+AMD EPYC 9V74 80-Core Processor,f64,1,short-above,blas,851.603,0.0
+AMD EPYC 9V74 80-Core Processor,f64,1,cache-over,blas,593.820,0.0
+AMD EPYC 9V74 80-Core Processor,f64,1,wide-below,blas,767.455,0.0
+AMD EPYC 9V74 80-Core Processor,f64,1,wide-at,blas,1399.027,0.0
+AMD EPYC 9V74 80-Core Processor,f64,1,wide-above,blas,948.493,0.0
+AMD EPYC 9V74 80-Core Processor,f64,1,wide-four,blas,3340.251,0.0
+AMD EPYC 9V74 80-Core Processor,f64,1,wide-five,blas,3677.642,0.0
+AMD EPYC 9V74 80-Core Processor,f64,1,wide-gemv-offset,blas,361.617,0.0
+AMD EPYC 9V74 80-Core Processor,f64,1,reuse-square-512,blas,5035.045,0.0
+AMD EPYC 9V74 80-Core Processor,f64,1,reuse-square-1024,blas,39909.132,0.0
+AMD EPYC 9V74 80-Core Processor,f64,1,gemv-small,numpy,1.643,
+AMD EPYC 9V74 80-Core Processor,f64,1,gemv-wide,numpy,92.984,
+AMD EPYC 9V74 80-Core Processor,f64,1,gemv-model,numpy,85.724,
+AMD EPYC 9V74 80-Core Processor,f64,1,gemv-large,numpy,766.487,
+AMD EPYC 9V74 80-Core Processor,f64,1,two-rows,numpy,299.689,
+AMD EPYC 9V74 80-Core Processor,f64,1,four-rows,numpy,368.397,
+AMD EPYC 9V74 80-Core Processor,f64,1,short-wide,numpy,116.077,
+AMD EPYC 9V74 80-Core Processor,f64,1,odd-padded,numpy,9.753,
+AMD EPYC 9V74 80-Core Processor,f64,1,eight-rows,numpy,466.260,
+AMD EPYC 9V74 80-Core Processor,f64,1,sixteen-rows,numpy,762.168,
+AMD EPYC 9V74 80-Core Processor,f64,1,thirty-two-rows,numpy,1254.228,
+AMD EPYC 9V74 80-Core Processor,f64,1,sixty-four-rows,numpy,2339.510,
+AMD EPYC 9V74 80-Core Processor,f64,1,two-views,numpy,22.267,
+AMD EPYC 9V74 80-Core Processor,f64,1,reuse-gemv,numpy,745.930,
+AMD EPYC 9V74 80-Core Processor,f64,1,reuse-eight,numpy,466.140,
+AMD EPYC 9V74 80-Core Processor,f64,1,contiguous-gemv,numpy,102.082,
+AMD EPYC 9V74 80-Core Processor,f64,1,contiguous-eight,numpy,451.627,
+AMD EPYC 9V74 80-Core Processor,f64,1,medium-odd,numpy,218.371,
+AMD EPYC 9V74 80-Core Processor,f64,1,medium-wide,numpy,4438.073,
+AMD EPYC 9V74 80-Core Processor,f64,1,tall-control,numpy,189.145,
+AMD EPYC 9V74 80-Core Processor,f64,1,square-512,numpy,5263.515,
+AMD EPYC 9V74 80-Core Processor,f64,1,square-1024,numpy,40727.572,
+AMD EPYC 9V74 80-Core Processor,f64,1,linear-step-1,numpy,1300.591,
+AMD EPYC 9V74 80-Core Processor,f64,1,linear-step-8,numpy,1486.900,
+AMD EPYC 9V74 80-Core Processor,f64,1,short-cache-lower,numpy,16.203,
+AMD EPYC 9V74 80-Core Processor,f64,1,short-cache-edge,numpy,38.654,
+AMD EPYC 9V74 80-Core Processor,f64,1,short-three,numpy,394.286,
+AMD EPYC 9V74 80-Core Processor,f64,1,short-upper,numpy,769.750,
+AMD EPYC 9V74 80-Core Processor,f64,1,short-above,numpy,872.577,
+AMD EPYC 9V74 80-Core Processor,f64,1,cache-over,numpy,596.484,
+AMD EPYC 9V74 80-Core Processor,f64,1,wide-below,numpy,702.918,
+AMD EPYC 9V74 80-Core Processor,f64,1,wide-at,numpy,1347.845,
+AMD EPYC 9V74 80-Core Processor,f64,1,wide-above,numpy,891.765,
+AMD EPYC 9V74 80-Core Processor,f64,1,wide-four,numpy,3184.927,
+AMD EPYC 9V74 80-Core Processor,f64,1,wide-five,numpy,3593.341,
+AMD EPYC 9V74 80-Core Processor,f64,1,wide-gemv-offset,numpy,264.101,
+AMD EPYC 9V74 80-Core Processor,f64,1,reuse-square-512,numpy,5238.726,
+AMD EPYC 9V74 80-Core Processor,f64,1,reuse-square-1024,numpy,40619.600,
+AMD EPYC 9V74 80-Core Processor,f64,1,gemv-small,pytorch,2.193,
+AMD EPYC 9V74 80-Core Processor,f64,1,gemv-wide,pytorch,163.201,
+AMD EPYC 9V74 80-Core Processor,f64,1,gemv-model,pytorch,115.845,
+AMD EPYC 9V74 80-Core Processor,f64,1,gemv-large,pytorch,882.698,
+AMD EPYC 9V74 80-Core Processor,f64,1,two-rows,pytorch,230.437,
+AMD EPYC 9V74 80-Core Processor,f64,1,four-rows,pytorch,320.791,
+AMD EPYC 9V74 80-Core Processor,f64,1,short-wide,pytorch,102.558,
+AMD EPYC 9V74 80-Core Processor,f64,1,odd-padded,pytorch,13.905,
+AMD EPYC 9V74 80-Core Processor,f64,1,eight-rows,pytorch,452.015,
+AMD EPYC 9V74 80-Core Processor,f64,1,sixteen-rows,pytorch,704.509,
+AMD EPYC 9V74 80-Core Processor,f64,1,thirty-two-rows,pytorch,1216.905,
+AMD EPYC 9V74 80-Core Processor,f64,1,sixty-four-rows,pytorch,2251.374,
+AMD EPYC 9V74 80-Core Processor,f64,1,two-views,pytorch,42.620,
+AMD EPYC 9V74 80-Core Processor,f64,1,reuse-gemv,pytorch,883.942,
+AMD EPYC 9V74 80-Core Processor,f64,1,reuse-eight,pytorch,448.739,
+AMD EPYC 9V74 80-Core Processor,f64,1,contiguous-gemv,pytorch,116.338,
+AMD EPYC 9V74 80-Core Processor,f64,1,contiguous-eight,pytorch,531.513,
+AMD EPYC 9V74 80-Core Processor,f64,1,medium-odd,pytorch,217.852,
+AMD EPYC 9V74 80-Core Processor,f64,1,medium-wide,pytorch,4355.197,
+AMD EPYC 9V74 80-Core Processor,f64,1,tall-control,pytorch,207.548,
+AMD EPYC 9V74 80-Core Processor,f64,1,square-512,pytorch,5639.235,
+AMD EPYC 9V74 80-Core Processor,f64,1,square-1024,pytorch,45706.550,
+AMD EPYC 9V74 80-Core Processor,f64,1,linear-step-1,pytorch,459.522,
+AMD EPYC 9V74 80-Core Processor,f64,1,linear-step-8,pytorch,1754.025,
+AMD EPYC 9V74 80-Core Processor,f64,1,short-cache-lower,pytorch,36.224,
+AMD EPYC 9V74 80-Core Processor,f64,1,short-cache-edge,pytorch,59.242,
+AMD EPYC 9V74 80-Core Processor,f64,1,short-three,pytorch,609.878,
+AMD EPYC 9V74 80-Core Processor,f64,1,short-upper,pytorch,539.380,
+AMD EPYC 9V74 80-Core Processor,f64,1,short-above,pytorch,673.158,
+AMD EPYC 9V74 80-Core Processor,f64,1,cache-over,pytorch,466.284,
+AMD EPYC 9V74 80-Core Processor,f64,1,wide-below,pytorch,531.663,
+AMD EPYC 9V74 80-Core Processor,f64,1,wide-at,pytorch,534.124,
+AMD EPYC 9V74 80-Core Processor,f64,1,wide-above,pytorch,1427.415,
+AMD EPYC 9V74 80-Core Processor,f64,1,wide-four,pytorch,2369.557,
+AMD EPYC 9V74 80-Core Processor,f64,1,wide-five,pytorch,3215.195,
+AMD EPYC 9V74 80-Core Processor,f64,1,wide-gemv-offset,pytorch,291.396,
+AMD EPYC 9V74 80-Core Processor,f64,1,reuse-square-512,pytorch,5617.769,
+AMD EPYC 9V74 80-Core Processor,f64,1,reuse-square-1024,pytorch,46250.462,
+AMD EPYC 9V74 80-Core Processor,f64,4,gemv-small,cpu-simd,4.118,872.0
+AMD EPYC 9V74 80-Core Processor,f64,4,gemv-wide,cpu-simd,414.573,65896.0
+AMD EPYC 9V74 80-Core Processor,f64,4,gemv-model,cpu-simd,253.849,12648.0
+AMD EPYC 9V74 80-Core Processor,f64,4,gemv-large,cpu-simd,1142.869,16744.0
+AMD EPYC 9V74 80-Core Processor,f64,4,two-rows,cpu-simd,418.973,24920.0
+AMD EPYC 9V74 80-Core Processor,f64,4,four-rows,cpu-simd,317.478,49496.0
+AMD EPYC 9V74 80-Core Processor,f64,4,short-wide,cpu-simd,196.959,263016.2
+AMD EPYC 9V74 80-Core Processor,f64,4,odd-padded,cpu-simd,23.192,16751.8
+AMD EPYC 9V74 80-Core Processor,f64,4,eight-rows,cpu-simd,447.381,102763.7
+AMD EPYC 9V74 80-Core Processor,f64,4,sixteen-rows,cpu-simd,697.148,200054.6
+AMD EPYC 9V74 80-Core Processor,f64,4,thirty-two-rows,cpu-simd,1275.123,401808.8
+AMD EPYC 9V74 80-Core Processor,f64,4,sixty-four-rows,cpu-simd,2295.490,786776.0
+AMD EPYC 9V74 80-Core Processor,f64,4,two-views,cpu-simd,72.790,25522.7
+AMD EPYC 9V74 80-Core Processor,f64,4,reuse-gemv,cpu-simd,1084.996,128.0
+AMD EPYC 9V74 80-Core Processor,f64,4,reuse-eight,cpu-simd,431.918,112.0
+AMD EPYC 9V74 80-Core Processor,f64,4,contiguous-gemv,cpu-simd,239.375,12616.0
+AMD EPYC 9V74 80-Core Processor,f64,4,contiguous-eight,cpu-simd,1438.609,98632.0
+AMD EPYC 9V74 80-Core Processor,f64,4,medium-odd,cpu-simd,316.772,209732.5
+AMD EPYC 9V74 80-Core Processor,f64,4,medium-wide,cpu-simd,4606.347,1573208.0
+AMD EPYC 9V74 80-Core Processor,f64,4,tall-control,cpu-simd,251.349,557711.1
+AMD EPYC 9V74 80-Core Processor,f64,4,square-512,cpu-simd,6009.987,2097480.0
+AMD EPYC 9V74 80-Core Processor,f64,4,square-1024,cpu-simd,56829.734,8388947.2
+AMD EPYC 9V74 80-Core Processor,f64,4,linear-step-1,cpu-simd,1005.923,7109504.0
+AMD EPYC 9V74 80-Core Processor,f64,4,linear-step-8,cpu-simd,2861.594,7317824.0
+AMD EPYC 9V74 80-Core Processor,f64,4,short-cache-lower,cpu-simd,87.651,112.0
+AMD EPYC 9V74 80-Core Processor,f64,4,short-cache-edge,cpu-simd,92.982,8624.0
+AMD EPYC 9V74 80-Core Processor,f64,4,short-three,cpu-simd,563.827,16816.0
+AMD EPYC 9V74 80-Core Processor,f64,4,short-upper,cpu-simd,370.100,112.0
+AMD EPYC 9V74 80-Core Processor,f64,4,short-above,cpu-simd,515.841,112.0
+AMD EPYC 9V74 80-Core Processor,f64,4,cache-over,cpu-simd,350.532,112.0
+AMD EPYC 9V74 80-Core Processor,f64,4,wide-below,cpu-simd,925.832,112.0
+AMD EPYC 9V74 80-Core Processor,f64,4,wide-at,cpu-simd,993.245,112.0
+AMD EPYC 9V74 80-Core Processor,f64,4,wide-above,cpu-simd,1228.659,27696.0
+AMD EPYC 9V74 80-Core Processor,f64,4,wide-four,cpu-simd,1358.818,112.0
+AMD EPYC 9V74 80-Core Processor,f64,4,wide-five,cpu-simd,1981.946,112.0
+AMD EPYC 9V74 80-Core Processor,f64,4,wide-gemv-offset,cpu-simd,460.399,128.0
+AMD EPYC 9V74 80-Core Processor,f64,4,reuse-square-512,cpu-simd,5136.159,96.0
+AMD EPYC 9V74 80-Core Processor,f64,4,reuse-square-1024,cpu-simd,52855.574,96.0
+AMD EPYC 9V74 80-Core Processor,f64,4,gemv-small,blas,1.429,744.0
+AMD EPYC 9V74 80-Core Processor,f64,4,gemv-wide,blas,46.557,65768.8
+AMD EPYC 9V74 80-Core Processor,f64,4,gemv-model,blas,52.561,12520.2
+AMD EPYC 9V74 80-Core Processor,f64,4,gemv-large,blas,364.624,16616.0
+AMD EPYC 9V74 80-Core Processor,f64,4,two-rows,blas,187.929,24808.0
+AMD EPYC 9V74 80-Core Processor,f64,4,four-rows,blas,221.992,49384.0
+AMD EPYC 9V74 80-Core Processor,f64,4,short-wide,blas,119.510,262382.8
+AMD EPYC 9V74 80-Core Processor,f64,4,odd-padded,blas,15.938,16616.1
+AMD EPYC 9V74 80-Core Processor,f64,4,eight-rows,blas,271.318,98536.0
+AMD EPYC 9V74 80-Core Processor,f64,4,sixteen-rows,blas,381.807,196840.0
+AMD EPYC 9V74 80-Core Processor,f64,4,thirty-two-rows,blas,606.185,393453.6
+AMD EPYC 9V74 80-Core Processor,f64,4,sixty-four-rows,blas,1154.857,786664.0
+AMD EPYC 9V74 80-Core Processor,f64,4,two-views,blas,29.457,16616.2
+AMD EPYC 9V74 80-Core Processor,f64,4,reuse-gemv,blas,357.968,0.0
+AMD EPYC 9V74 80-Core Processor,f64,4,reuse-eight,blas,273.060,0.0
+AMD EPYC 9V74 80-Core Processor,f64,4,contiguous-gemv,blas,60.962,12520.0
+AMD EPYC 9V74 80-Core Processor,f64,4,contiguous-eight,blas,260.307,98536.0
+AMD EPYC 9V74 80-Core Processor,f64,4,medium-odd,blas,173.950,205034.8
+AMD EPYC 9V74 80-Core Processor,f64,4,medium-wide,blas,2487.241,1573096.0
+AMD EPYC 9V74 80-Core Processor,f64,4,tall-control,blas,285.392,524526.6
+AMD EPYC 9V74 80-Core Processor,f64,4,square-512,blas,2655.780,2097384.0
+AMD EPYC 9V74 80-Core Processor,f64,4,square-1024,blas,21216.403,8388851.2
+AMD EPYC 9V74 80-Core Processor,f64,4,linear-step-1,blas,964.451,7096576.0
+AMD EPYC 9V74 80-Core Processor,f64,4,linear-step-8,blas,1262.890,7218688.0
+AMD EPYC 9V74 80-Core Processor,f64,4,short-cache-lower,blas,16.308,0.0
+AMD EPYC 9V74 80-Core Processor,f64,4,short-cache-edge,blas,38.287,0.0
+AMD EPYC 9V74 80-Core Processor,f64,4,short-three,blas,200.605,0.0
+AMD EPYC 9V74 80-Core Processor,f64,4,short-upper,blas,464.461,0.0
+AMD EPYC 9V74 80-Core Processor,f64,4,short-above,blas,507.389,0.0
+AMD EPYC 9V74 80-Core Processor,f64,4,cache-over,blas,309.890,0.0
+AMD EPYC 9V74 80-Core Processor,f64,4,wide-below,blas,435.577,0.0
+AMD EPYC 9V74 80-Core Processor,f64,4,wide-at,blas,859.383,0.0
+AMD EPYC 9V74 80-Core Processor,f64,4,wide-above,blas,465.483,0.0
+AMD EPYC 9V74 80-Core Processor,f64,4,wide-four,blas,1871.143,0.0
+AMD EPYC 9V74 80-Core Processor,f64,4,wide-five,blas,2030.863,0.0
+AMD EPYC 9V74 80-Core Processor,f64,4,wide-gemv-offset,blas,147.219,0.0
+AMD EPYC 9V74 80-Core Processor,f64,4,reuse-square-512,blas,2479.589,0.0
+AMD EPYC 9V74 80-Core Processor,f64,4,reuse-square-1024,blas,19239.342,0.0
+AMD EPYC 9V74 80-Core Processor,f64,4,gemv-small,numpy,2.131,
+AMD EPYC 9V74 80-Core Processor,f64,4,gemv-wide,numpy,48.569,
+AMD EPYC 9V74 80-Core Processor,f64,4,gemv-model,numpy,48.439,
+AMD EPYC 9V74 80-Core Processor,f64,4,gemv-large,numpy,273.121,
+AMD EPYC 9V74 80-Core Processor,f64,4,two-rows,numpy,186.999,
+AMD EPYC 9V74 80-Core Processor,f64,4,four-rows,numpy,218.611,
+AMD EPYC 9V74 80-Core Processor,f64,4,short-wide,numpy,69.929,
+AMD EPYC 9V74 80-Core Processor,f64,4,odd-padded,numpy,11.169,
+AMD EPYC 9V74 80-Core Processor,f64,4,eight-rows,numpy,300.251,
+AMD EPYC 9V74 80-Core Processor,f64,4,sixteen-rows,numpy,400.274,
+AMD EPYC 9V74 80-Core Processor,f64,4,thirty-two-rows,numpy,615.629,
+AMD EPYC 9V74 80-Core Processor,f64,4,sixty-four-rows,numpy,1152.405,
+AMD EPYC 9V74 80-Core Processor,f64,4,two-views,numpy,23.953,
+AMD EPYC 9V74 80-Core Processor,f64,4,reuse-gemv,numpy,265.041,
+AMD EPYC 9V74 80-Core Processor,f64,4,reuse-eight,numpy,299.627,
+AMD EPYC 9V74 80-Core Processor,f64,4,contiguous-gemv,numpy,63.353,
+AMD EPYC 9V74 80-Core Processor,f64,4,contiguous-eight,numpy,286.260,
+AMD EPYC 9V74 80-Core Processor,f64,4,medium-odd,numpy,120.743,
+AMD EPYC 9V74 80-Core Processor,f64,4,medium-wide,numpy,2266.472,
+AMD EPYC 9V74 80-Core Processor,f64,4,tall-control,numpy,94.120,
+AMD EPYC 9V74 80-Core Processor,f64,4,square-512,numpy,2582.591,
+AMD EPYC 9V74 80-Core Processor,f64,4,square-1024,numpy,19990.467,
+AMD EPYC 9V74 80-Core Processor,f64,4,linear-step-1,numpy,1901.438,
+AMD EPYC 9V74 80-Core Processor,f64,4,linear-step-8,numpy,837.052,
+AMD EPYC 9V74 80-Core Processor,f64,4,short-cache-lower,numpy,17.490,
+AMD EPYC 9V74 80-Core Processor,f64,4,short-cache-edge,numpy,40.535,
+AMD EPYC 9V74 80-Core Processor,f64,4,short-three,numpy,214.421,
+AMD EPYC 9V74 80-Core Processor,f64,4,short-upper,numpy,471.642,
+AMD EPYC 9V74 80-Core Processor,f64,4,short-above,numpy,519.667,
+AMD EPYC 9V74 80-Core Processor,f64,4,cache-over,numpy,353.723,
+AMD EPYC 9V74 80-Core Processor,f64,4,wide-below,numpy,417.703,
+AMD EPYC 9V74 80-Core Processor,f64,4,wide-at,numpy,882.954,
+AMD EPYC 9V74 80-Core Processor,f64,4,wide-above,numpy,466.142,
+AMD EPYC 9V74 80-Core Processor,f64,4,wide-four,numpy,1889.057,
+AMD EPYC 9V74 80-Core Processor,f64,4,wide-five,numpy,2132.145,
+AMD EPYC 9V74 80-Core Processor,f64,4,wide-gemv-offset,numpy,130.981,
+AMD EPYC 9V74 80-Core Processor,f64,4,reuse-square-512,numpy,2572.159,
+AMD EPYC 9V74 80-Core Processor,f64,4,reuse-square-1024,numpy,19868.717,
+AMD EPYC 9V74 80-Core Processor,f64,4,gemv-small,pytorch,2.187,
+AMD EPYC 9V74 80-Core Processor,f64,4,gemv-wide,pytorch,163.546,
+AMD EPYC 9V74 80-Core Processor,f64,4,gemv-model,pytorch,114.664,
+AMD EPYC 9V74 80-Core Processor,f64,4,gemv-large,pytorch,861.750,
+AMD EPYC 9V74 80-Core Processor,f64,4,two-rows,pytorch,127.175,
+AMD EPYC 9V74 80-Core Processor,f64,4,four-rows,pytorch,168.982,
+AMD EPYC 9V74 80-Core Processor,f64,4,short-wide,pytorch,56.581,
+AMD EPYC 9V74 80-Core Processor,f64,4,odd-padded,pytorch,12.694,
+AMD EPYC 9V74 80-Core Processor,f64,4,eight-rows,pytorch,234.999,
+AMD EPYC 9V74 80-Core Processor,f64,4,sixteen-rows,pytorch,366.015,
+AMD EPYC 9V74 80-Core Processor,f64,4,thirty-two-rows,pytorch,635.802,
+AMD EPYC 9V74 80-Core Processor,f64,4,sixty-four-rows,pytorch,1170.594,
+AMD EPYC 9V74 80-Core Processor,f64,4,two-views,pytorch,25.566,
+AMD EPYC 9V74 80-Core Processor,f64,4,reuse-gemv,pytorch,837.684,
+AMD EPYC 9V74 80-Core Processor,f64,4,reuse-eight,pytorch,234.828,
+AMD EPYC 9V74 80-Core Processor,f64,4,contiguous-gemv,pytorch,114.639,
+AMD EPYC 9V74 80-Core Processor,f64,4,contiguous-eight,pytorch,240.613,
+AMD EPYC 9V74 80-Core Processor,f64,4,medium-odd,pytorch,146.782,
+AMD EPYC 9V74 80-Core Processor,f64,4,medium-wide,pytorch,2245.406,
+AMD EPYC 9V74 80-Core Processor,f64,4,tall-control,pytorch,109.760,
+AMD EPYC 9V74 80-Core Processor,f64,4,square-512,pytorch,3165.499,
+AMD EPYC 9V74 80-Core Processor,f64,4,square-1024,pytorch,22222.041,
+AMD EPYC 9V74 80-Core Processor,f64,4,linear-step-1,pytorch,512.798,
+AMD EPYC 9V74 80-Core Processor,f64,4,linear-step-8,pytorch,846.248,
+AMD EPYC 9V74 80-Core Processor,f64,4,short-cache-lower,pytorch,23.882,
+AMD EPYC 9V74 80-Core Processor,f64,4,short-cache-edge,pytorch,36.131,
+AMD EPYC 9V74 80-Core Processor,f64,4,short-three,pytorch,317.125,
+AMD EPYC 9V74 80-Core Processor,f64,4,short-upper,pytorch,409.503,
+AMD EPYC 9V74 80-Core Processor,f64,4,short-above,pytorch,490.286,
+AMD EPYC 9V74 80-Core Processor,f64,4,cache-over,pytorch,329.647,
+AMD EPYC 9V74 80-Core Processor,f64,4,wide-below,pytorch,305.496,
+AMD EPYC 9V74 80-Core Processor,f64,4,wide-at,pytorch,267.542,
+AMD EPYC 9V74 80-Core Processor,f64,4,wide-above,pytorch,793.586,
+AMD EPYC 9V74 80-Core Processor,f64,4,wide-four,pytorch,1707.716,
+AMD EPYC 9V74 80-Core Processor,f64,4,wide-five,pytorch,2008.044,
+AMD EPYC 9V74 80-Core Processor,f64,4,wide-gemv-offset,pytorch,288.611,
+AMD EPYC 9V74 80-Core Processor,f64,4,reuse-square-512,pytorch,3204.060,
+AMD EPYC 9V74 80-Core Processor,f64,4,reuse-square-1024,pytorch,22879.876,
+AMD EPYC 9V74 80-Core Processor,f32,1,gemv-small,cpu-simd,8.405,33688.0
+AMD EPYC 9V74 80-Core Processor,f32,1,gemv-wide,cpu-simd,881.267,3179160.0
+AMD EPYC 9V74 80-Core Processor,f32,1,gemv-model,cpu-simd,881.370,3545752.0
+AMD EPYC 9V74 80-Core Processor,f32,1,gemv-large,cpu-simd,24167.272,16786072.0
+AMD EPYC 9V74 80-Core Processor,f32,1,two-rows,cpu-simd,974.391,3551896.0
+AMD EPYC 9V74 80-Core Processor,f32,1,four-rows,cpu-simd,948.392,3564184.0
+AMD EPYC 9V74 80-Core Processor,f32,1,short-wide,cpu-simd,331.646,1180312.0
+AMD EPYC 9V74 80-Core Processor,f32,1,odd-padded,cpu-simd,20.926,82808.0
+AMD EPYC 9V74 80-Core Processor,f32,1,eight-rows,cpu-simd,1275.731,3588872.0
+AMD EPYC 9V74 80-Core Processor,f32,1,sixteen-rows,cpu-simd,1181.155,3638024.0
+AMD EPYC 9V74 80-Core Processor,f32,1,thirty-two-rows,cpu-simd,1666.294,3736328.0
+AMD EPYC 9V74 80-Core Processor,f32,1,sixty-four-rows,cpu-simd,2059.271,3932936.0
+AMD EPYC 9V74 80-Core Processor,f32,1,two-views,cpu-simd,88.880,316376.0
+AMD EPYC 9V74 80-Core Processor,f32,1,reuse-gemv,cpu-simd,24182.297,16777648.0
+AMD EPYC 9V74 80-Core Processor,f32,1,reuse-eight,cpu-simd,1237.849,3539488.0
+AMD EPYC 9V74 80-Core Processor,f32,1,contiguous-gemv,cpu-simd,91.856,6488.0
+AMD EPYC 9V74 80-Core Processor,f32,1,contiguous-eight,cpu-simd,398.113,49608.0
+AMD EPYC 9V74 80-Core Processor,f32,1,medium-odd,cpu-simd,216.719,410488.0
+AMD EPYC 9V74 80-Core Processor,f32,1,medium-wide,cpu-simd,3694.097,4326152.0
+AMD EPYC 9V74 80-Core Processor,f32,1,tall-control,cpu-simd,98.903,279304.0
+AMD EPYC 9V74 80-Core Processor,f32,1,square-512,cpu-simd,2852.494,1049032.0
+AMD EPYC 9V74 80-Core Processor,f32,1,square-1024,cpu-simd,30488.453,4194760.0
+AMD EPYC 9V74 80-Core Processor,f32,1,linear-step-1,cpu-simd,1201.338,7094992.0
+AMD EPYC 9V74 80-Core Processor,f32,1,linear-step-8,cpu-simd,1921.383,7197360.0
+AMD EPYC 9V74 80-Core Processor,f32,1,short-cache-lower,cpu-simd,138.195,532912.0
+AMD EPYC 9V74 80-Core Processor,f32,1,short-cache-edge,cpu-simd,144.238,537328.0
+AMD EPYC 9V74 80-Core Processor,f32,1,short-three,cpu-simd,1172.260,3711728.0
+AMD EPYC 9V74 80-Core Processor,f32,1,short-upper,cpu-simd,4311.337,4194736.0
+AMD EPYC 9V74 80-Core Processor,f32,1,short-above,cpu-simd,4602.305,4194736.0
+AMD EPYC 9V74 80-Core Processor,f32,1,cache-over,cpu-simd,1998.885,4202928.0
+AMD EPYC 9V74 80-Core Processor,f32,1,wide-below,cpu-simd,4807.188,8389040.0
+AMD EPYC 9V74 80-Core Processor,f32,1,wide-at,cpu-simd,12167.370,8389040.0
+AMD EPYC 9V74 80-Core Processor,f32,1,wide-above,cpu-simd,4218.176,8443888.0
+AMD EPYC 9V74 80-Core Processor,f32,1,wide-four,cpu-simd,25333.599,16777648.0
+AMD EPYC 9V74 80-Core Processor,f32,1,wide-five,cpu-simd,25954.391,16777648.0
+AMD EPYC 9V74 80-Core Processor,f32,1,wide-gemv-offset,cpu-simd,6415.925,9477232.0
+AMD EPYC 9V74 80-Core Processor,f32,1,reuse-square-512,cpu-simd,2728.138,224.0
+AMD EPYC 9V74 80-Core Processor,f32,1,reuse-square-1024,cpu-simd,29215.432,224.0
+AMD EPYC 9V74 80-Core Processor,f32,1,gemv-small,blas,0.680,488.0
+AMD EPYC 9V74 80-Core Processor,f32,1,gemv-wide,blas,48.927,33000.0
+AMD EPYC 9V74 80-Core Processor,f32,1,gemv-model,blas,44.815,6376.0
+AMD EPYC 9V74 80-Core Processor,f32,1,gemv-large,blas,248.602,8424.0
+AMD EPYC 9V74 80-Core Processor,f32,1,two-rows,blas,229.007,12520.0
+AMD EPYC 9V74 80-Core Processor,f32,1,four-rows,blas,254.960,24808.0
+AMD EPYC 9V74 80-Core Processor,f32,1,short-wide,blas,90.822,131304.0
+AMD EPYC 9V74 80-Core Processor,f32,1,odd-padded,blas,7.852,8424.0
+AMD EPYC 9V74 80-Core Processor,f32,1,eight-rows,blas,314.367,49384.0
+AMD EPYC 9V74 80-Core Processor,f32,1,sixteen-rows,blas,453.231,98536.0
+AMD EPYC 9V74 80-Core Processor,f32,1,thirty-two-rows,blas,721.748,196840.0
+AMD EPYC 9V74 80-Core Processor,f32,1,sixty-four-rows,blas,1229.831,393448.0
+AMD EPYC 9V74 80-Core Processor,f32,1,two-views,blas,22.866,8424.0
+AMD EPYC 9V74 80-Core Processor,f32,1,reuse-gemv,blas,251.715,0.0
+AMD EPYC 9V74 80-Core Processor,f32,1,reuse-eight,blas,312.174,0.0
+AMD EPYC 9V74 80-Core Processor,f32,1,contiguous-gemv,blas,47.754,6376.0
+AMD EPYC 9V74 80-Core Processor,f32,1,contiguous-eight,blas,266.174,49384.0
+AMD EPYC 9V74 80-Core Processor,f32,1,medium-odd,blas,125.399,106728.0
+AMD EPYC 9V74 80-Core Processor,f32,1,medium-wide,blas,2299.842,786664.0
+AMD EPYC 9V74 80-Core Processor,f32,1,tall-control,blas,112.370,262376.0
+AMD EPYC 9V74 80-Core Processor,f32,1,square-512,blas,2582.623,1048808.0
+AMD EPYC 9V74 80-Core Processor,f32,1,square-1024,blas,22228.137,4194536.0
+AMD EPYC 9V74 80-Core Processor,f32,1,linear-step-1,blas,256.530,3548928.0
+AMD EPYC 9V74 80-Core Processor,f32,1,linear-step-8,blas,978.929,3608064.0
+AMD EPYC 9V74 80-Core Processor,f32,1,short-cache-lower,blas,6.880,0.0
+AMD EPYC 9V74 80-Core Processor,f32,1,short-cache-edge,blas,37.034,0.0
+AMD EPYC 9V74 80-Core Processor,f32,1,short-three,blas,299.250,0.0
+AMD EPYC 9V74 80-Core Processor,f32,1,short-upper,blas,723.081,0.0
+AMD EPYC 9V74 80-Core Processor,f32,1,short-above,blas,793.894,0.0
+AMD EPYC 9V74 80-Core Processor,f32,1,cache-over,blas,570.076,0.0
+AMD EPYC 9V74 80-Core Processor,f32,1,wide-below,blas,567.125,0.0
+AMD EPYC 9V74 80-Core Processor,f32,1,wide-at,blas,1409.169,0.0
+AMD EPYC 9V74 80-Core Processor,f32,1,wide-above,blas,694.479,0.0
+AMD EPYC 9V74 80-Core Processor,f32,1,wide-four,blas,2898.173,0.0
+AMD EPYC 9V74 80-Core Processor,f32,1,wide-five,blas,3169.172,0.0
+AMD EPYC 9V74 80-Core Processor,f32,1,wide-gemv-offset,blas,125.326,0.0
+AMD EPYC 9V74 80-Core Processor,f32,1,reuse-square-512,blas,2549.309,0.0
+AMD EPYC 9V74 80-Core Processor,f32,1,reuse-square-1024,blas,20362.929,0.0
+AMD EPYC 9V74 80-Core Processor,f32,1,gemv-small,numpy,1.357,
+AMD EPYC 9V74 80-Core Processor,f32,1,gemv-wide,numpy,47.158,
+AMD EPYC 9V74 80-Core Processor,f32,1,gemv-model,numpy,48.586,
+AMD EPYC 9V74 80-Core Processor,f32,1,gemv-large,numpy,217.302,
+AMD EPYC 9V74 80-Core Processor,f32,1,two-rows,numpy,222.067,
+AMD EPYC 9V74 80-Core Processor,f32,1,four-rows,numpy,237.998,
+AMD EPYC 9V74 80-Core Processor,f32,1,short-wide,numpy,82.403,
+AMD EPYC 9V74 80-Core Processor,f32,1,odd-padded,numpy,7.699,
+AMD EPYC 9V74 80-Core Processor,f32,1,eight-rows,numpy,301.680,
+AMD EPYC 9V74 80-Core Processor,f32,1,sixteen-rows,numpy,427.164,
+AMD EPYC 9V74 80-Core Processor,f32,1,thirty-two-rows,numpy,687.167,
+AMD EPYC 9V74 80-Core Processor,f32,1,sixty-four-rows,numpy,1201.403,
+AMD EPYC 9V74 80-Core Processor,f32,1,two-views,numpy,22.038,
+AMD EPYC 9V74 80-Core Processor,f32,1,reuse-gemv,numpy,220.236,
+AMD EPYC 9V74 80-Core Processor,f32,1,reuse-eight,numpy,301.262,
+AMD EPYC 9V74 80-Core Processor,f32,1,contiguous-gemv,numpy,45.587,
+AMD EPYC 9V74 80-Core Processor,f32,1,contiguous-eight,numpy,306.637,
+AMD EPYC 9V74 80-Core Processor,f32,1,medium-odd,numpy,113.553,
+AMD EPYC 9V74 80-Core Processor,f32,1,medium-wide,numpy,2231.189,
+AMD EPYC 9V74 80-Core Processor,f32,1,tall-control,numpy,89.856,
+AMD EPYC 9V74 80-Core Processor,f32,1,square-512,numpy,2514.181,
+AMD EPYC 9V74 80-Core Processor,f32,1,square-1024,numpy,20535.463,
+AMD EPYC 9V74 80-Core Processor,f32,1,linear-step-1,numpy,1204.032,
+AMD EPYC 9V74 80-Core Processor,f32,1,linear-step-8,numpy,782.668,
+AMD EPYC 9V74 80-Core Processor,f32,1,short-cache-lower,numpy,8.161,
+AMD EPYC 9V74 80-Core Processor,f32,1,short-cache-edge,numpy,37.914,
+AMD EPYC 9V74 80-Core Processor,f32,1,short-three,numpy,290.496,
+AMD EPYC 9V74 80-Core Processor,f32,1,short-upper,numpy,710.429,
+AMD EPYC 9V74 80-Core Processor,f32,1,short-above,numpy,778.093,
+AMD EPYC 9V74 80-Core Processor,f32,1,cache-over,numpy,559.505,
+AMD EPYC 9V74 80-Core Processor,f32,1,wide-below,numpy,545.918,
+AMD EPYC 9V74 80-Core Processor,f32,1,wide-at,numpy,1380.193,
+AMD EPYC 9V74 80-Core Processor,f32,1,wide-above,numpy,670.869,
+AMD EPYC 9V74 80-Core Processor,f32,1,wide-four,numpy,2812.845,
+AMD EPYC 9V74 80-Core Processor,f32,1,wide-five,numpy,3099.266,
+AMD EPYC 9V74 80-Core Processor,f32,1,wide-gemv-offset,numpy,117.364,
+AMD EPYC 9V74 80-Core Processor,f32,1,reuse-square-512,numpy,2510.775,
+AMD EPYC 9V74 80-Core Processor,f32,1,reuse-square-1024,numpy,20347.048,
+AMD EPYC 9V74 80-Core Processor,f32,1,gemv-small,pytorch,1.822,
+AMD EPYC 9V74 80-Core Processor,f32,1,gemv-wide,pytorch,66.977,
+AMD EPYC 9V74 80-Core Processor,f32,1,gemv-model,pytorch,67.483,
+AMD EPYC 9V74 80-Core Processor,f32,1,gemv-large,pytorch,276.057,
+AMD EPYC 9V74 80-Core Processor,f32,1,two-rows,pytorch,132.319,
+AMD EPYC 9V74 80-Core Processor,f32,1,four-rows,pytorch,171.923,
+AMD EPYC 9V74 80-Core Processor,f32,1,short-wide,pytorch,50.590,
+AMD EPYC 9V74 80-Core Processor,f32,1,odd-padded,pytorch,6.378,
+AMD EPYC 9V74 80-Core Processor,f32,1,eight-rows,pytorch,239.736,
+AMD EPYC 9V74 80-Core Processor,f32,1,sixteen-rows,pytorch,374.602,
+AMD EPYC 9V74 80-Core Processor,f32,1,thirty-two-rows,pytorch,643.251,
+AMD EPYC 9V74 80-Core Processor,f32,1,sixty-four-rows,pytorch,1188.502,
+AMD EPYC 9V74 80-Core Processor,f32,1,two-views,pytorch,19.855,
+AMD EPYC 9V74 80-Core Processor,f32,1,reuse-gemv,pytorch,266.116,
+AMD EPYC 9V74 80-Core Processor,f32,1,reuse-eight,pytorch,239.552,
+AMD EPYC 9V74 80-Core Processor,f32,1,contiguous-gemv,pytorch,61.093,
+AMD EPYC 9V74 80-Core Processor,f32,1,contiguous-eight,pytorch,303.184,
+AMD EPYC 9V74 80-Core Processor,f32,1,medium-odd,pytorch,117.331,
+AMD EPYC 9V74 80-Core Processor,f32,1,medium-wide,pytorch,2252.721,
+AMD EPYC 9V74 80-Core Processor,f32,1,tall-control,pytorch,90.655,
+AMD EPYC 9V74 80-Core Processor,f32,1,square-512,pytorch,2602.849,
+AMD EPYC 9V74 80-Core Processor,f32,1,square-1024,pytorch,20953.305,
+AMD EPYC 9V74 80-Core Processor,f32,1,linear-step-1,pytorch,263.903,
+AMD EPYC 9V74 80-Core Processor,f32,1,linear-step-8,pytorch,803.784,
+AMD EPYC 9V74 80-Core Processor,f32,1,short-cache-lower,pytorch,17.838,
+AMD EPYC 9V74 80-Core Processor,f32,1,short-cache-edge,pytorch,57.338,
+AMD EPYC 9V74 80-Core Processor,f32,1,short-three,pytorch,611.260,
+AMD EPYC 9V74 80-Core Processor,f32,1,short-upper,pytorch,297.436,
+AMD EPYC 9V74 80-Core Processor,f32,1,short-above,pytorch,366.238,
+AMD EPYC 9V74 80-Core Processor,f32,1,cache-over,pytorch,332.432,
+AMD EPYC 9V74 80-Core Processor,f32,1,wide-below,pytorch,291.274,
+AMD EPYC 9V74 80-Core Processor,f32,1,wide-at,pytorch,276.222,
+AMD EPYC 9V74 80-Core Processor,f32,1,wide-above,pytorch,1367.599,
+AMD EPYC 9V74 80-Core Processor,f32,1,wide-four,pytorch,1215.847,
+AMD EPYC 9V74 80-Core Processor,f32,1,wide-five,pytorch,1514.630,
+AMD EPYC 9V74 80-Core Processor,f32,1,wide-gemv-offset,pytorch,157.663,
+AMD EPYC 9V74 80-Core Processor,f32,1,reuse-square-512,pytorch,2594.091,
+AMD EPYC 9V74 80-Core Processor,f32,1,reuse-square-1024,pytorch,20947.910,
+AMD EPYC 9V74 80-Core Processor,f32,4,gemv-small,cpu-simd,21.919,33688.5
+AMD EPYC 9V74 80-Core Processor,f32,4,gemv-wide,cpu-simd,1729.630,3179163.2
+AMD EPYC 9V74 80-Core Processor,f32,4,gemv-model,cpu-simd,812.463,3545769.6
+AMD EPYC 9V74 80-Core Processor,f32,4,gemv-large,cpu-simd,9197.238,16786073.6
+AMD EPYC 9V74 80-Core Processor,f32,4,two-rows,cpu-simd,606.863,3551902.5
+AMD EPYC 9V74 80-Core Processor,f32,4,four-rows,cpu-simd,580.433,3564203.2
+AMD EPYC 9V74 80-Core Processor,f32,4,short-wide,cpu-simd,327.942,1180334.4
+AMD EPYC 9V74 80-Core Processor,f32,4,odd-padded,cpu-simd,23.178,82808.0
+AMD EPYC 9V74 80-Core Processor,f32,4,eight-rows,cpu-simd,805.662,3588879.5
+AMD EPYC 9V74 80-Core Processor,f32,4,sixteen-rows,cpu-simd,785.412,3638027.8
+AMD EPYC 9V74 80-Core Processor,f32,4,thirty-two-rows,cpu-simd,1019.870,3736328.0
+AMD EPYC 9V74 80-Core Processor,f32,4,sixty-four-rows,cpu-simd,1293.159,3932936.0
+AMD EPYC 9V74 80-Core Processor,f32,4,two-views,cpu-simd,182.107,316393.5
+AMD EPYC 9V74 80-Core Processor,f32,4,reuse-gemv,cpu-simd,8790.849,16777648.0
+AMD EPYC 9V74 80-Core Processor,f32,4,reuse-eight,cpu-simd,796.971,3539491.8
+AMD EPYC 9V74 80-Core Processor,f32,4,contiguous-gemv,cpu-simd,73.915,6488.0
+AMD EPYC 9V74 80-Core Processor,f32,4,contiguous-eight,cpu-simd,251.699,49608.0
+AMD EPYC 9V74 80-Core Processor,f32,4,medium-odd,cpu-simd,339.553,410488.0
+AMD EPYC 9V74 80-Core Processor,f32,4,medium-wide,cpu-simd,2290.216,4326152.0
+AMD EPYC 9V74 80-Core Processor,f32,4,tall-control,cpu-simd,125.281,279306.8
+AMD EPYC 9V74 80-Core Processor,f32,4,square-512,cpu-simd,1548.560,1049032.0
+AMD EPYC 9V74 80-Core Processor,f32,4,square-1024,cpu-simd,17679.615,4194760.0
+AMD EPYC 9V74 80-Core Processor,f32,4,linear-step-1,cpu-simd,902.226,7094992.0
+AMD EPYC 9V74 80-Core Processor,f32,4,linear-step-8,cpu-simd,1389.350,7197360.0
+AMD EPYC 9V74 80-Core Processor,f32,4,short-cache-lower,cpu-simd,227.719,532912.9
+AMD EPYC 9V74 80-Core Processor,f32,4,short-cache-edge,cpu-simd,292.261,537330.7
+AMD EPYC 9V74 80-Core Processor,f32,4,short-three,cpu-simd,734.572,3711728.0
+AMD EPYC 9V74 80-Core Processor,f32,4,short-upper,cpu-simd,1445.148,4194752.0
+AMD EPYC 9V74 80-Core Processor,f32,4,short-above,cpu-simd,1711.241,4194752.0
+AMD EPYC 9V74 80-Core Processor,f32,4,cache-over,cpu-simd,949.107,4202944.0
+AMD EPYC 9V74 80-Core Processor,f32,4,wide-below,cpu-simd,2658.398,8389040.0
+AMD EPYC 9V74 80-Core Processor,f32,4,wide-at,cpu-simd,3674.864,8389040.0
+AMD EPYC 9V74 80-Core Processor,f32,4,wide-above,cpu-simd,2648.047,8443888.0
+AMD EPYC 9V74 80-Core Processor,f32,4,wide-four,cpu-simd,7762.538,16777664.0
+AMD EPYC 9V74 80-Core Processor,f32,4,wide-five,cpu-simd,9814.154,16777664.0
+AMD EPYC 9V74 80-Core Processor,f32,4,wide-gemv-offset,cpu-simd,2790.814,9477232.0
+AMD EPYC 9V74 80-Core Processor,f32,4,reuse-square-512,cpu-simd,1482.019,224.0
+AMD EPYC 9V74 80-Core Processor,f32,4,reuse-square-1024,cpu-simd,15653.668,224.0
+AMD EPYC 9V74 80-Core Processor,f32,4,gemv-small,blas,1.195,488.2
+AMD EPYC 9V74 80-Core Processor,f32,4,gemv-wide,blas,29.520,33000.0
+AMD EPYC 9V74 80-Core Processor,f32,4,gemv-model,blas,23.352,6376.0
+AMD EPYC 9V74 80-Core Processor,f32,4,gemv-large,blas,121.634,8424.0
+AMD EPYC 9V74 80-Core Processor,f32,4,two-rows,blas,138.716,12520.0
+AMD EPYC 9V74 80-Core Processor,f32,4,four-rows,blas,148.188,24808.0
+AMD EPYC 9V74 80-Core Processor,f32,4,short-wide,blas,134.888,131305.7
+AMD EPYC 9V74 80-Core Processor,f32,4,odd-padded,blas,11.474,8424.2
+AMD EPYC 9V74 80-Core Processor,f32,4,eight-rows,blas,172.951,49384.7
+AMD EPYC 9V74 80-Core Processor,f32,4,sixteen-rows,blas,249.839,98536.0
+AMD EPYC 9V74 80-Core Processor,f32,4,thirty-two-rows,blas,414.918,196841.9
+AMD EPYC 9V74 80-Core Processor,f32,4,sixty-four-rows,blas,651.956,393448.0
+AMD EPYC 9V74 80-Core Processor,f32,4,two-views,blas,26.364,8424.2
+AMD EPYC 9V74 80-Core Processor,f32,4,reuse-gemv,blas,128.839,0.0
+AMD EPYC 9V74 80-Core Processor,f32,4,reuse-eight,blas,171.423,0.0
+AMD EPYC 9V74 80-Core Processor,f32,4,contiguous-gemv,blas,32.334,6376.0
+AMD EPYC 9V74 80-Core Processor,f32,4,contiguous-eight,blas,131.629,49384.0
+AMD EPYC 9V74 80-Core Processor,f32,4,medium-odd,blas,96.622,106729.9
+AMD EPYC 9V74 80-Core Processor,f32,4,medium-wide,blas,1283.693,786664.0
+AMD EPYC 9V74 80-Core Processor,f32,4,tall-control,blas,160.992,262379.3
+AMD EPYC 9V74 80-Core Processor,f32,4,square-512,blas,1425.476,1048830.4
+AMD EPYC 9V74 80-Core Processor,f32,4,square-1024,blas,11696.556,4194536.0
+AMD EPYC 9V74 80-Core Processor,f32,4,linear-step-1,blas,543.656,3548928.0
+AMD EPYC 9V74 80-Core Processor,f32,4,linear-step-8,blas,619.221,3608069.6
+AMD EPYC 9V74 80-Core Processor,f32,4,short-cache-lower,blas,8.131,0.0
+AMD EPYC 9V74 80-Core Processor,f32,4,short-cache-edge,blas,38.029,0.0
+AMD EPYC 9V74 80-Core Processor,f32,4,short-three,blas,155.488,0.0
+AMD EPYC 9V74 80-Core Processor,f32,4,short-upper,blas,493.620,0.0
+AMD EPYC 9V74 80-Core Processor,f32,4,short-above,blas,500.873,0.0
+AMD EPYC 9V74 80-Core Processor,f32,4,cache-over,blas,304.160,0.0
+AMD EPYC 9V74 80-Core Processor,f32,4,wide-below,blas,340.562,0.0
+AMD EPYC 9V74 80-Core Processor,f32,4,wide-at,blas,967.788,0.0
+AMD EPYC 9V74 80-Core Processor,f32,4,wide-above,blas,320.686,0.0
+AMD EPYC 9V74 80-Core Processor,f32,4,wide-four,blas,1899.890,0.0
+AMD EPYC 9V74 80-Core Processor,f32,4,wide-five,blas,1999.481,0.0
+AMD EPYC 9V74 80-Core Processor,f32,4,wide-gemv-offset,blas,68.582,0.0
+AMD EPYC 9V74 80-Core Processor,f32,4,reuse-square-512,blas,1245.710,0.0
+AMD EPYC 9V74 80-Core Processor,f32,4,reuse-square-1024,blas,9846.351,0.0
+AMD EPYC 9V74 80-Core Processor,f32,4,gemv-small,numpy,1.897,
+AMD EPYC 9V74 80-Core Processor,f32,4,gemv-wide,numpy,26.266,
+AMD EPYC 9V74 80-Core Processor,f32,4,gemv-model,numpy,24.918,
+AMD EPYC 9V74 80-Core Processor,f32,4,gemv-large,numpy,110.789,
+AMD EPYC 9V74 80-Core Processor,f32,4,two-rows,numpy,136.996,
+AMD EPYC 9V74 80-Core Processor,f32,4,four-rows,numpy,143.109,
+AMD EPYC 9V74 80-Core Processor,f32,4,short-wide,numpy,51.887,
+AMD EPYC 9V74 80-Core Processor,f32,4,odd-padded,numpy,9.354,
+AMD EPYC 9V74 80-Core Processor,f32,4,eight-rows,numpy,166.697,
+AMD EPYC 9V74 80-Core Processor,f32,4,sixteen-rows,numpy,241.607,
+AMD EPYC 9V74 80-Core Processor,f32,4,thirty-two-rows,numpy,356.833,
+AMD EPYC 9V74 80-Core Processor,f32,4,sixty-four-rows,numpy,636.274,
+AMD EPYC 9V74 80-Core Processor,f32,4,two-views,numpy,23.940,
+AMD EPYC 9V74 80-Core Processor,f32,4,reuse-gemv,numpy,116.846,
+AMD EPYC 9V74 80-Core Processor,f32,4,reuse-eight,numpy,166.972,
+AMD EPYC 9V74 80-Core Processor,f32,4,contiguous-gemv,numpy,30.497,
+AMD EPYC 9V74 80-Core Processor,f32,4,contiguous-eight,numpy,144.861,
+AMD EPYC 9V74 80-Core Processor,f32,4,medium-odd,numpy,65.523,
+AMD EPYC 9V74 80-Core Processor,f32,4,medium-wide,numpy,1135.380,
+AMD EPYC 9V74 80-Core Processor,f32,4,tall-control,numpy,47.645,
+AMD EPYC 9V74 80-Core Processor,f32,4,square-512,numpy,1281.028,
+AMD EPYC 9V74 80-Core Processor,f32,4,square-1024,numpy,10351.505,
+AMD EPYC 9V74 80-Core Processor,f32,4,linear-step-1,numpy,1824.457,
+AMD EPYC 9V74 80-Core Processor,f32,4,linear-step-8,numpy,412.529,
+AMD EPYC 9V74 80-Core Processor,f32,4,short-cache-lower,numpy,9.669,
+AMD EPYC 9V74 80-Core Processor,f32,4,short-cache-edge,numpy,39.563,
+AMD EPYC 9V74 80-Core Processor,f32,4,short-three,numpy,137.394,
+AMD EPYC 9V74 80-Core Processor,f32,4,short-upper,numpy,483.017,
+AMD EPYC 9V74 80-Core Processor,f32,4,short-above,numpy,520.644,
+AMD EPYC 9V74 80-Core Processor,f32,4,cache-over,numpy,300.655,
+AMD EPYC 9V74 80-Core Processor,f32,4,wide-below,numpy,333.670,
+AMD EPYC 9V74 80-Core Processor,f32,4,wide-at,numpy,946.049,
+AMD EPYC 9V74 80-Core Processor,f32,4,wide-above,numpy,312.331,
+AMD EPYC 9V74 80-Core Processor,f32,4,wide-four,numpy,1744.943,
+AMD EPYC 9V74 80-Core Processor,f32,4,wide-five,numpy,1954.192,
+AMD EPYC 9V74 80-Core Processor,f32,4,wide-gemv-offset,numpy,65.204,
+AMD EPYC 9V74 80-Core Processor,f32,4,reuse-square-512,numpy,1276.334,
+AMD EPYC 9V74 80-Core Processor,f32,4,reuse-square-1024,numpy,9990.207,
+AMD EPYC 9V74 80-Core Processor,f32,4,gemv-small,pytorch,1.817,
+AMD EPYC 9V74 80-Core Processor,f32,4,gemv-wide,pytorch,66.992,
+AMD EPYC 9V74 80-Core Processor,f32,4,gemv-model,pytorch,67.508,
+AMD EPYC 9V74 80-Core Processor,f32,4,gemv-large,pytorch,278.054,
+AMD EPYC 9V74 80-Core Processor,f32,4,two-rows,pytorch,89.237,
+AMD EPYC 9V74 80-Core Processor,f32,4,four-rows,pytorch,115.415,
+AMD EPYC 9V74 80-Core Processor,f32,4,short-wide,pytorch,39.426,
+AMD EPYC 9V74 80-Core Processor,f32,4,odd-padded,pytorch,7.755,
+AMD EPYC 9V74 80-Core Processor,f32,4,eight-rows,pytorch,159.664,
+AMD EPYC 9V74 80-Core Processor,f32,4,sixteen-rows,pytorch,248.939,
+AMD EPYC 9V74 80-Core Processor,f32,4,thirty-two-rows,pytorch,421.052,
+AMD EPYC 9V74 80-Core Processor,f32,4,sixty-four-rows,pytorch,769.457,
+AMD EPYC 9V74 80-Core Processor,f32,4,two-views,pytorch,15.908,
+AMD EPYC 9V74 80-Core Processor,f32,4,reuse-gemv,pytorch,260.895,
+AMD EPYC 9V74 80-Core Processor,f32,4,reuse-eight,pytorch,157.610,
+AMD EPYC 9V74 80-Core Processor,f32,4,contiguous-gemv,pytorch,59.790,
+AMD EPYC 9V74 80-Core Processor,f32,4,contiguous-eight,pytorch,188.125,
+AMD EPYC 9V74 80-Core Processor,f32,4,medium-odd,pytorch,87.761,
+AMD EPYC 9V74 80-Core Processor,f32,4,medium-wide,pytorch,1463.789,
+AMD EPYC 9V74 80-Core Processor,f32,4,tall-control,pytorch,60.736,
+AMD EPYC 9V74 80-Core Processor,f32,4,square-512,pytorch,1647.466,
+AMD EPYC 9V74 80-Core Processor,f32,4,square-1024,pytorch,13049.194,
+AMD EPYC 9V74 80-Core Processor,f32,4,linear-step-1,pytorch,262.215,
+AMD EPYC 9V74 80-Core Processor,f32,4,linear-step-8,pytorch,524.805,
+AMD EPYC 9V74 80-Core Processor,f32,4,short-cache-lower,pytorch,16.367,
+AMD EPYC 9V74 80-Core Processor,f32,4,short-cache-edge,pytorch,44.471,
+AMD EPYC 9V74 80-Core Processor,f32,4,short-three,pytorch,415.946,
+AMD EPYC 9V74 80-Core Processor,f32,4,short-upper,pytorch,233.257,
+AMD EPYC 9V74 80-Core Processor,f32,4,short-above,pytorch,260.950,
+AMD EPYC 9V74 80-Core Processor,f32,4,cache-over,pytorch,236.984,
+AMD EPYC 9V74 80-Core Processor,f32,4,wide-below,pytorch,213.439,
+AMD EPYC 9V74 80-Core Processor,f32,4,wide-at,pytorch,193.300,
+AMD EPYC 9V74 80-Core Processor,f32,4,wide-above,pytorch,944.776,
+AMD EPYC 9V74 80-Core Processor,f32,4,wide-four,pytorch,972.375,
+AMD EPYC 9V74 80-Core Processor,f32,4,wide-five,pytorch,1037.106,
+AMD EPYC 9V74 80-Core Processor,f32,4,wide-gemv-offset,pytorch,156.793,
+AMD EPYC 9V74 80-Core Processor,f32,4,reuse-square-512,pytorch,1646.209,
+AMD EPYC 9V74 80-Core Processor,f32,4,reuse-square-1024,pytorch,13001.592,
+Neoverse-N2,f64,1,gemv-small,cpu-simd,2.314,872.0
+Neoverse-N2,f64,1,gemv-wide,cpu-simd,215.272,65896.0
+Neoverse-N2,f64,1,gemv-model,cpu-simd,214.145,12648.0
+Neoverse-N2,f64,1,gemv-large,cpu-simd,1329.259,16744.0
+Neoverse-N2,f64,1,two-rows,cpu-simd,278.405,24936.0
+Neoverse-N2,f64,1,four-rows,cpu-simd,571.757,49512.0
+Neoverse-N2,f64,1,short-wide,cpu-simd,207.947,262504.0
+Neoverse-N2,f64,1,odd-padded,cpu-simd,21.594,16744.0
+Neoverse-N2,f64,1,eight-rows,cpu-simd,868.499,98648.0
+Neoverse-N2,f64,1,sixteen-rows,cpu-simd,1398.582,196952.0
+Neoverse-N2,f64,1,thirty-two-rows,cpu-simd,2601.662,393560.0
+Neoverse-N2,f64,1,sixty-four-rows,cpu-simd,4989.256,786803.2
+Neoverse-N2,f64,1,two-views,cpu-simd,71.486,25256.0
+Neoverse-N2,f64,1,reuse-gemv,cpu-simd,1276.991,128.0
+Neoverse-N2,f64,1,reuse-eight,cpu-simd,857.213,112.0
+Neoverse-N2,f64,1,contiguous-gemv,cpu-simd,251.695,12616.0
+Neoverse-N2,f64,1,contiguous-eight,cpu-simd,1162.780,98757.6
+Neoverse-N2,f64,1,medium-odd,cpu-simd,463.252,205148.5
+Neoverse-N2,f64,1,medium-wide,cpu-simd,9344.249,1573235.2
+Neoverse-N2,f64,1,tall-control,cpu-simd,401.137,557843.2
+Neoverse-N2,f64,1,square-512,cpu-simd,12902.644,2097619.2
+Neoverse-N2,f64,1,square-1024,cpu-simd,99482.849,8389075.2
+Neoverse-N2,f64,1,linear-step-1,cpu-simd,1150.447,7109643.2
+Neoverse-N2,f64,1,linear-step-8,cpu-simd,2974.019,7317909.6
+Neoverse-N2,f64,1,short-cache-lower,cpu-simd,42.085,128.0
+Neoverse-N2,f64,1,short-cache-edge,cpu-simd,44.931,8640.0
+Neoverse-N2,f64,1,short-three,cpu-simd,470.855,16832.0
+Neoverse-N2,f64,1,short-upper,cpu-simd,704.570,128.0
+Neoverse-N2,f64,1,short-above,cpu-simd,920.149,128.0
+Neoverse-N2,f64,1,cache-over,cpu-simd,655.122,128.0
+Neoverse-N2,f64,1,wide-below,cpu-simd,648.260,128.0
+Neoverse-N2,f64,1,wide-at,cpu-simd,701.487,128.0
+Neoverse-N2,f64,1,wide-above,cpu-simd,1139.515,27712.0
+Neoverse-N2,f64,1,wide-four,cpu-simd,3435.104,128.0
+Neoverse-N2,f64,1,wide-five,cpu-simd,4694.752,128.0
+Neoverse-N2,f64,1,wide-gemv-offset,cpu-simd,482.350,128.0
+Neoverse-N2,f64,1,reuse-square-512,cpu-simd,10916.599,208.0
+Neoverse-N2,f64,1,reuse-square-1024,cpu-simd,91570.395,208.0
+Neoverse-N2,f64,1,gemv-small,blas,2.139,744.0
+Neoverse-N2,f64,1,gemv-wide,blas,224.345,65768.0
+Neoverse-N2,f64,1,gemv-model,blas,196.957,12520.0
+Neoverse-N2,f64,1,gemv-large,blas,1137.648,16616.0
+Neoverse-N2,f64,1,two-rows,blas,460.471,24808.0
+Neoverse-N2,f64,1,four-rows,blas,616.820,49384.0
+Neoverse-N2,f64,1,short-wide,blas,206.466,262376.0
+Neoverse-N2,f64,1,odd-padded,blas,17.029,16616.0
+Neoverse-N2,f64,1,eight-rows,blas,913.832,98536.0
+Neoverse-N2,f64,1,sixteen-rows,blas,1473.251,196840.0
+Neoverse-N2,f64,1,thirty-two-rows,blas,2622.718,393448.0
+Neoverse-N2,f64,1,sixty-four-rows,blas,4908.580,786664.0
+Neoverse-N2,f64,1,two-views,blas,63.975,16616.0
+Neoverse-N2,f64,1,reuse-gemv,blas,1065.977,0.0
+Neoverse-N2,f64,1,reuse-eight,blas,852.051,0.0
+Neoverse-N2,f64,1,contiguous-gemv,blas,216.933,12520.0
+Neoverse-N2,f64,1,contiguous-eight,blas,831.008,98536.0
+Neoverse-N2,f64,1,medium-odd,blas,585.529,205032.0
+Neoverse-N2,f64,1,medium-wide,blas,9843.146,1573096.0
+Neoverse-N2,f64,1,tall-control,blas,403.004,524520.0
+Neoverse-N2,f64,1,square-512,blas,11422.037,2097384.0
+Neoverse-N2,f64,1,square-1024,blas,87848.522,8388840.0
+Neoverse-N2,f64,1,linear-step-1,blas,1046.354,7096576.0
+Neoverse-N2,f64,1,linear-step-8,blas,2635.533,7218688.0
+Neoverse-N2,f64,1,short-cache-lower,blas,62.922,0.0
+Neoverse-N2,f64,1,short-cache-edge,blas,66.970,0.0
+Neoverse-N2,f64,1,short-three,blas,657.790,0.0
+Neoverse-N2,f64,1,short-upper,blas,667.217,0.0
+Neoverse-N2,f64,1,short-above,blas,808.399,0.0
+Neoverse-N2,f64,1,cache-over,blas,747.421,0.0
+Neoverse-N2,f64,1,wide-below,blas,1159.660,0.0
+Neoverse-N2,f64,1,wide-at,blas,1091.340,0.0
+Neoverse-N2,f64,1,wide-above,blas,1503.036,0.0
+Neoverse-N2,f64,1,wide-four,blas,3137.287,0.0
+Neoverse-N2,f64,1,wide-five,blas,3893.187,0.0
+Neoverse-N2,f64,1,wide-gemv-offset,blas,511.069,0.0
+Neoverse-N2,f64,1,reuse-square-512,blas,10729.780,0.0
+Neoverse-N2,f64,1,reuse-square-1024,blas,85438.799,0.0
+Neoverse-N2,f64,1,gemv-small,numpy,2.212,
+Neoverse-N2,f64,1,gemv-wide,numpy,137.288,
+Neoverse-N2,f64,1,gemv-model,numpy,148.423,
+Neoverse-N2,f64,1,gemv-large,numpy,780.216,
+Neoverse-N2,f64,1,two-rows,numpy,458.946,
+Neoverse-N2,f64,1,four-rows,numpy,609.455,
+Neoverse-N2,f64,1,short-wide,numpy,159.709,
+Neoverse-N2,f64,1,odd-padded,numpy,14.823,
+Neoverse-N2,f64,1,eight-rows,numpy,915.593,
+Neoverse-N2,f64,1,sixteen-rows,numpy,1457.180,
+Neoverse-N2,f64,1,thirty-two-rows,numpy,2574.927,
+Neoverse-N2,f64,1,sixty-four-rows,numpy,4840.613,
+Neoverse-N2,f64,1,two-views,numpy,56.031,
+Neoverse-N2,f64,1,reuse-gemv,numpy,789.221,
+Neoverse-N2,f64,1,reuse-eight,numpy,835.486,
+Neoverse-N2,f64,1,contiguous-gemv,numpy,160.397,
+Neoverse-N2,f64,1,contiguous-eight,numpy,799.173,
+Neoverse-N2,f64,1,medium-odd,numpy,415.949,
+Neoverse-N2,f64,1,medium-wide,numpy,9388.465,
+Neoverse-N2,f64,1,tall-control,numpy,358.706,
+Neoverse-N2,f64,1,square-512,numpy,10776.251,
+Neoverse-N2,f64,1,square-1024,numpy,85477.870,
+Neoverse-N2,f64,1,linear-step-1,numpy,1733.485,
+Neoverse-N2,f64,1,linear-step-8,numpy,2472.993,
+Neoverse-N2,f64,1,short-cache-lower,numpy,64.977,
+Neoverse-N2,f64,1,short-cache-edge,numpy,68.207,
+Neoverse-N2,f64,1,short-three,numpy,618.210,
+Neoverse-N2,f64,1,short-upper,numpy,667.738,
+Neoverse-N2,f64,1,short-above,numpy,847.456,
+Neoverse-N2,f64,1,cache-over,numpy,725.824,
+Neoverse-N2,f64,1,wide-below,numpy,1113.046,
+Neoverse-N2,f64,1,wide-at,numpy,1060.262,
+Neoverse-N2,f64,1,wide-above,numpy,1450.961,
+Neoverse-N2,f64,1,wide-four,numpy,3890.390,
+Neoverse-N2,f64,1,wide-five,numpy,4615.762,
+Neoverse-N2,f64,1,wide-gemv-offset,numpy,399.757,
+Neoverse-N2,f64,1,reuse-square-512,numpy,10756.506,
+Neoverse-N2,f64,1,reuse-square-1024,numpy,85180.919,
+Neoverse-N2,f64,1,gemv-small,pytorch,6.546,
+Neoverse-N2,f64,1,gemv-wide,pytorch,142.823,
+Neoverse-N2,f64,1,gemv-model,pytorch,154.917,
+Neoverse-N2,f64,1,gemv-large,pytorch,789.582,
+Neoverse-N2,f64,1,two-rows,pytorch,487.933,
+Neoverse-N2,f64,1,four-rows,pytorch,637.401,
+Neoverse-N2,f64,1,short-wide,pytorch,167.910,
+Neoverse-N2,f64,1,odd-padded,pytorch,17.970,
+Neoverse-N2,f64,1,eight-rows,pytorch,916.741,
+Neoverse-N2,f64,1,sixteen-rows,pytorch,1469.827,
+Neoverse-N2,f64,1,thirty-two-rows,pytorch,2615.225,
+Neoverse-N2,f64,1,sixty-four-rows,pytorch,4847.020,
+Neoverse-N2,f64,1,two-views,pytorch,61.565,
+Neoverse-N2,f64,1,reuse-gemv,pytorch,789.820,
+Neoverse-N2,f64,1,reuse-eight,pytorch,871.411,
+Neoverse-N2,f64,1,contiguous-gemv,pytorch,168.495,
+Neoverse-N2,f64,1,contiguous-eight,pytorch,825.322,
+Neoverse-N2,f64,1,medium-odd,pytorch,429.289,
+Neoverse-N2,f64,1,medium-wide,pytorch,9418.511,
+Neoverse-N2,f64,1,tall-control,pytorch,367.663,
+Neoverse-N2,f64,1,square-512,pytorch,10996.543,
+Neoverse-N2,f64,1,square-1024,pytorch,85362.562,
+Neoverse-N2,f64,1,linear-step-1,pytorch,895.618,
+Neoverse-N2,f64,1,linear-step-8,pytorch,2649.556,
+Neoverse-N2,f64,1,short-cache-lower,pytorch,71.832,
+Neoverse-N2,f64,1,short-cache-edge,pytorch,73.770,
+Neoverse-N2,f64,1,short-three,pytorch,629.754,
+Neoverse-N2,f64,1,short-upper,pytorch,697.079,
+Neoverse-N2,f64,1,short-above,pytorch,844.178,
+Neoverse-N2,f64,1,cache-over,pytorch,745.905,
+Neoverse-N2,f64,1,wide-below,pytorch,1123.463,
+Neoverse-N2,f64,1,wide-at,pytorch,1133.827,
+Neoverse-N2,f64,1,wide-above,pytorch,1462.436,
+Neoverse-N2,f64,1,wide-four,pytorch,3974.100,
+Neoverse-N2,f64,1,wide-five,pytorch,4621.769,
+Neoverse-N2,f64,1,wide-gemv-offset,pytorch,406.813,
+Neoverse-N2,f64,1,reuse-square-512,pytorch,10774.512,
+Neoverse-N2,f64,1,reuse-square-1024,pytorch,84985.152,
+Neoverse-N2,f64,4,gemv-small,cpu-simd,2.243,872.0
+Neoverse-N2,f64,4,gemv-wide,cpu-simd,215.130,65897.8
+Neoverse-N2,f64,4,gemv-model,cpu-simd,143.522,12648.0
+Neoverse-N2,f64,4,gemv-large,cpu-simd,461.884,16744.0
+Neoverse-N2,f64,4,two-rows,cpu-simd,160.062,24936.0
+Neoverse-N2,f64,4,four-rows,cpu-simd,251.375,49512.0
+Neoverse-N2,f64,4,short-wide,cpu-simd,149.626,262509.4
+Neoverse-N2,f64,4,odd-padded,cpu-simd,15.163,16744.0
+Neoverse-N2,f64,4,eight-rows,cpu-simd,338.696,101734.8
+Neoverse-N2,f64,4,sixteen-rows,cpu-simd,501.392,198335.5
+Neoverse-N2,f64,4,thirty-two-rows,cpu-simd,769.641,393560.0
+Neoverse-N2,f64,4,sixty-four-rows,cpu-simd,1367.584,790926.4
+Neoverse-N2,f64,4,two-views,cpu-simd,55.427,25256.4
+Neoverse-N2,f64,4,reuse-gemv,cpu-simd,438.669,128.0
+Neoverse-N2,f64,4,reuse-eight,cpu-simd,329.611,112.0
+Neoverse-N2,f64,4,contiguous-gemv,cpu-simd,202.700,12616.0
+Neoverse-N2,f64,4,contiguous-eight,cpu-simd,657.171,98744.0
+Neoverse-N2,f64,4,medium-odd,cpu-simd,271.299,207965.5
+Neoverse-N2,f64,4,medium-wide,cpu-simd,2934.380,1583147.2
+Neoverse-N2,f64,4,tall-control,cpu-simd,262.173,558635.1
+Neoverse-N2,f64,4,square-512,cpu-simd,3496.854,2097696.0
+Neoverse-N2,f64,4,square-1024,cpu-simd,34437.561,8389152.0
+Neoverse-N2,f64,4,linear-step-1,cpu-simd,867.813,7111299.6
+Neoverse-N2,f64,4,linear-step-8,cpu-simd,1596.366,8737883.2
+Neoverse-N2,f64,4,short-cache-lower,cpu-simd,34.416,128.0
+Neoverse-N2,f64,4,short-cache-edge,cpu-simd,44.179,8640.0
+Neoverse-N2,f64,4,short-three,cpu-simd,211.649,16832.0
+Neoverse-N2,f64,4,short-upper,cpu-simd,283.908,128.0
+Neoverse-N2,f64,4,short-above,cpu-simd,334.786,128.0
+Neoverse-N2,f64,4,cache-over,cpu-simd,272.373,128.0
+Neoverse-N2,f64,4,wide-below,cpu-simd,263.831,128.0
+Neoverse-N2,f64,4,wide-at,cpu-simd,288.302,128.0
+Neoverse-N2,f64,4,wide-above,cpu-simd,406.678,27712.0
+Neoverse-N2,f64,4,wide-four,cpu-simd,971.122,128.0
+Neoverse-N2,f64,4,wide-five,cpu-simd,1276.606,128.0
+Neoverse-N2,f64,4,wide-gemv-offset,cpu-simd,235.960,128.0
+Neoverse-N2,f64,4,reuse-square-512,cpu-simd,2965.183,208.0
+Neoverse-N2,f64,4,reuse-square-1024,cpu-simd,32176.408,208.0
+Neoverse-N2,f64,4,gemv-small,blas,2.067,744.0
+Neoverse-N2,f64,4,gemv-wide,blas,54.806,65768.5
+Neoverse-N2,f64,4,gemv-model,blas,50.404,12539.6
+Neoverse-N2,f64,4,gemv-large,blas,256.076,16616.0
+Neoverse-N2,f64,4,two-rows,blas,156.896,24808.0
+Neoverse-N2,f64,4,four-rows,blas,188.703,49384.0
+Neoverse-N2,f64,4,short-wide,blas,144.161,262379.2
+Neoverse-N2,f64,4,odd-padded,blas,20.280,16616.1
+Neoverse-N2,f64,4,eight-rows,blas,244.203,98536.0
+Neoverse-N2,f64,4,sixteen-rows,blas,402.227,196840.0
+Neoverse-N2,f64,4,thirty-two-rows,blas,720.848,393448.0
+Neoverse-N2,f64,4,sixty-four-rows,blas,1323.939,786664.0
+Neoverse-N2,f64,4,two-views,blas,25.892,16616.2
+Neoverse-N2,f64,4,reuse-gemv,blas,257.321,0.0
+Neoverse-N2,f64,4,reuse-eight,blas,229.146,0.0
+Neoverse-N2,f64,4,contiguous-gemv,blas,210.563,12520.0
+Neoverse-N2,f64,4,contiguous-eight,blas,242.346,98537.0
+Neoverse-N2,f64,4,medium-odd,blas,243.616,205035.5
+Neoverse-N2,f64,4,medium-wide,blas,2649.850,1573096.0
+Neoverse-N2,f64,4,tall-control,blas,421.016,524526.0
+Neoverse-N2,f64,4,square-512,blas,3002.540,2097384.0
+Neoverse-N2,f64,4,square-1024,blas,23897.649,8388862.4
+Neoverse-N2,f64,4,linear-step-1,blas,823.898,7096576.0
+Neoverse-N2,f64,4,linear-step-8,blas,906.997,7218688.0
+Neoverse-N2,f64,4,short-cache-lower,blas,21.669,0.0
+Neoverse-N2,f64,4,short-cache-edge,blas,21.892,0.0
+Neoverse-N2,f64,4,short-three,blas,174.615,0.0
+Neoverse-N2,f64,4,short-upper,blas,197.447,0.0
+Neoverse-N2,f64,4,short-above,blas,232.499,0.0
+Neoverse-N2,f64,4,cache-over,blas,212.438,0.0
+Neoverse-N2,f64,4,wide-below,blas,360.549,0.0
+Neoverse-N2,f64,4,wide-at,blas,349.212,0.0
+Neoverse-N2,f64,4,wide-above,blas,384.968,0.0
+Neoverse-N2,f64,4,wide-four,blas,803.867,0.0
+Neoverse-N2,f64,4,wide-five,blas,992.844,0.0
+Neoverse-N2,f64,4,wide-gemv-offset,blas,133.793,0.0
+Neoverse-N2,f64,4,reuse-square-512,blas,2697.156,0.0
+Neoverse-N2,f64,4,reuse-square-1024,blas,21636.349,0.0
+Neoverse-N2,f64,4,gemv-small,numpy,2.218,
+Neoverse-N2,f64,4,gemv-wide,numpy,39.855,
+Neoverse-N2,f64,4,gemv-model,numpy,39.872,
+Neoverse-N2,f64,4,gemv-large,numpy,207.402,
+Neoverse-N2,f64,4,two-rows,numpy,143.078,
+Neoverse-N2,f64,4,four-rows,numpy,170.157,
+Neoverse-N2,f64,4,short-wide,numpy,46.061,
+Neoverse-N2,f64,4,odd-padded,numpy,14.935,
+Neoverse-N2,f64,4,eight-rows,numpy,242.835,
+Neoverse-N2,f64,4,sixteen-rows,numpy,390.716,
+Neoverse-N2,f64,4,thirty-two-rows,numpy,687.302,
+Neoverse-N2,f64,4,sixty-four-rows,numpy,1257.047,
+Neoverse-N2,f64,4,two-views,numpy,56.999,
+Neoverse-N2,f64,4,reuse-gemv,numpy,207.763,
+Neoverse-N2,f64,4,reuse-eight,numpy,225.683,
+Neoverse-N2,f64,4,contiguous-gemv,numpy,102.752,
+Neoverse-N2,f64,4,contiguous-eight,numpy,222.864,
+Neoverse-N2,f64,4,medium-odd,numpy,110.613,
+Neoverse-N2,f64,4,medium-wide,numpy,2385.892,
+Neoverse-N2,f64,4,tall-control,numpy,94.168,
+Neoverse-N2,f64,4,square-512,numpy,2751.153,
+Neoverse-N2,f64,4,square-1024,numpy,21665.346,
+Neoverse-N2,f64,4,linear-step-1,numpy,1588.447,
+Neoverse-N2,f64,4,linear-step-8,numpy,715.966,
+Neoverse-N2,f64,4,short-cache-lower,numpy,67.633,
+Neoverse-N2,f64,4,short-cache-edge,numpy,68.957,
+Neoverse-N2,f64,4,short-three,numpy,165.770,
+Neoverse-N2,f64,4,short-upper,numpy,205.502,
+Neoverse-N2,f64,4,short-above,numpy,239.815,
+Neoverse-N2,f64,4,cache-over,numpy,211.613,
+Neoverse-N2,f64,4,wide-below,numpy,344.716,
+Neoverse-N2,f64,4,wide-at,numpy,344.000,
+Neoverse-N2,f64,4,wide-above,numpy,381.650,
+Neoverse-N2,f64,4,wide-four,numpy,941.666,
+Neoverse-N2,f64,4,wide-five,numpy,1102.465,
+Neoverse-N2,f64,4,wide-gemv-offset,numpy,114.909,
+Neoverse-N2,f64,4,reuse-square-512,numpy,2732.841,
+Neoverse-N2,f64,4,reuse-square-1024,numpy,21542.782,
+Neoverse-N2,f64,4,gemv-small,pytorch,6.461,
+Neoverse-N2,f64,4,gemv-wide,pytorch,49.394,
+Neoverse-N2,f64,4,gemv-model,pytorch,48.366,
+Neoverse-N2,f64,4,gemv-large,pytorch,217.917,
+Neoverse-N2,f64,4,two-rows,pytorch,161.858,
+Neoverse-N2,f64,4,four-rows,pytorch,184.602,
+Neoverse-N2,f64,4,short-wide,pytorch,54.849,
+Neoverse-N2,f64,4,odd-padded,pytorch,18.258,
+Neoverse-N2,f64,4,eight-rows,pytorch,255.352,
+Neoverse-N2,f64,4,sixteen-rows,pytorch,405.299,
+Neoverse-N2,f64,4,thirty-two-rows,pytorch,698.150,
+Neoverse-N2,f64,4,sixty-four-rows,pytorch,1252.892,
+Neoverse-N2,f64,4,two-views,pytorch,61.087,
+Neoverse-N2,f64,4,reuse-gemv,pytorch,214.428,
+Neoverse-N2,f64,4,reuse-eight,pytorch,237.312,
+Neoverse-N2,f64,4,contiguous-gemv,pytorch,122.034,
+Neoverse-N2,f64,4,contiguous-eight,pytorch,251.104,
+Neoverse-N2,f64,4,medium-odd,pytorch,119.395,
+Neoverse-N2,f64,4,medium-wide,pytorch,2380.387,
+Neoverse-N2,f64,4,tall-control,pytorch,104.244,
+Neoverse-N2,f64,4,square-512,pytorch,2737.905,
+Neoverse-N2,f64,4,square-1024,pytorch,21617.676,
+Neoverse-N2,f64,4,linear-step-1,pytorch,476.881,
+Neoverse-N2,f64,4,linear-step-8,pytorch,868.803,
+Neoverse-N2,f64,4,short-cache-lower,pytorch,71.909,
+Neoverse-N2,f64,4,short-cache-edge,pytorch,72.619,
+Neoverse-N2,f64,4,short-three,pytorch,179.058,
+Neoverse-N2,f64,4,short-upper,pytorch,214.034,
+Neoverse-N2,f64,4,short-above,pytorch,250.682,
+Neoverse-N2,f64,4,cache-over,pytorch,225.546,
+Neoverse-N2,f64,4,wide-below,pytorch,357.719,
+Neoverse-N2,f64,4,wide-at,pytorch,354.447,
+Neoverse-N2,f64,4,wide-above,pytorch,389.757,
+Neoverse-N2,f64,4,wide-four,pytorch,943.563,
+Neoverse-N2,f64,4,wide-five,pytorch,1100.385,
+Neoverse-N2,f64,4,wide-gemv-offset,pytorch,124.194,
+Neoverse-N2,f64,4,reuse-square-512,pytorch,2716.422,
+Neoverse-N2,f64,4,reuse-square-1024,pytorch,21419.637,
+Neoverse-N2,f32,1,gemv-small,cpu-simd,12.325,33688.0
+Neoverse-N2,f32,1,gemv-wide,cpu-simd,1762.752,3179160.0
+Neoverse-N2,f32,1,gemv-model,cpu-simd,1415.344,3545752.0
+Neoverse-N2,f32,1,gemv-large,cpu-simd,16106.301,16786072.0
+Neoverse-N2,f32,1,two-rows,cpu-simd,1844.789,3551896.0
+Neoverse-N2,f32,1,four-rows,cpu-simd,1264.697,3564225.6
+Neoverse-N2,f32,1,short-wide,cpu-simd,445.452,1180354.7
+Neoverse-N2,f32,1,odd-padded,cpu-simd,43.032,82624.1
+Neoverse-N2,f32,1,eight-rows,cpu-simd,1569.588,3588908.8
+Neoverse-N2,f32,1,sixteen-rows,cpu-simd,1904.541,3638076.0
+Neoverse-N2,f32,1,thirty-two-rows,cpu-simd,2456.789,3736364.8
+Neoverse-N2,f32,1,sixty-four-rows,cpu-simd,3611.368,3932972.8
+Neoverse-N2,f32,1,two-views,cpu-simd,128.012,316416.1
+Neoverse-N2,f32,1,reuse-gemv,cpu-simd,16119.502,16777648.0
+Neoverse-N2,f32,1,reuse-eight,cpu-simd,1543.997,3539524.8
+Neoverse-N2,f32,1,contiguous-gemv,cpu-simd,373.870,6488.0
+Neoverse-N2,f32,1,contiguous-eight,cpu-simd,495.768,49616.3
+Neoverse-N2,f32,1,medium-odd,cpu-simd,341.942,410304.6
+Neoverse-N2,f32,1,medium-wide,cpu-simd,6161.603,4326217.6
+Neoverse-N2,f32,1,tall-control,cpu-simd,196.644,279232.5
+Neoverse-N2,f32,1,square-512,cpu-simd,6977.569,1048961.6
+Neoverse-N2,f32,1,square-1024,cpu-simd,44697.017,4194796.8
+Neoverse-N2,f32,1,linear-step-1,cpu-simd,2118.453,7095033.6
+Neoverse-N2,f32,1,linear-step-8,cpu-simd,2495.073,7197473.6
+Neoverse-N2,f32,1,short-cache-lower,cpu-simd,249.719,532912.0
+Neoverse-N2,f32,1,short-cache-edge,cpu-simd,247.041,537328.0
+Neoverse-N2,f32,1,short-three,cpu-simd,2324.691,3711728.0
+Neoverse-N2,f32,1,short-upper,cpu-simd,1929.725,4194779.2
+Neoverse-N2,f32,1,short-above,cpu-simd,2412.325,4194777.6
+Neoverse-N2,f32,1,cache-over,cpu-simd,1320.675,4202969.6
+Neoverse-N2,f32,1,wide-below,cpu-simd,8532.463,8389040.0
+Neoverse-N2,f32,1,wide-at,cpu-simd,7622.801,8389040.0
+Neoverse-N2,f32,1,wide-above,cpu-simd,8886.600,8443888.0
+Neoverse-N2,f32,1,wide-four,cpu-simd,17168.272,16777689.6
+Neoverse-N2,f32,1,wide-five,cpu-simd,19060.156,16777689.6
+Neoverse-N2,f32,1,wide-gemv-offset,cpu-simd,9988.186,9477232.0
+Neoverse-N2,f32,1,reuse-square-512,cpu-simd,6493.985,153.6
+Neoverse-N2,f32,1,reuse-square-1024,cpu-simd,42856.135,233.6
+Neoverse-N2,f32,1,gemv-small,blas,1.359,488.0
+Neoverse-N2,f32,1,gemv-wide,blas,129.793,33038.6
+Neoverse-N2,f32,1,gemv-model,blas,116.194,6376.0
+Neoverse-N2,f32,1,gemv-large,blas,426.025,8424.0
+Neoverse-N2,f32,1,two-rows,blas,295.892,12520.0
+Neoverse-N2,f32,1,four-rows,blas,383.531,24808.0
+Neoverse-N2,f32,1,short-wide,blas,135.468,131304.0
+Neoverse-N2,f32,1,odd-padded,blas,10.944,8424.0
+Neoverse-N2,f32,1,eight-rows,blas,527.690,49384.0
+Neoverse-N2,f32,1,sixteen-rows,blas,823.538,98536.0
+Neoverse-N2,f32,1,thirty-two-rows,blas,1430.264,196840.0
+Neoverse-N2,f32,1,sixty-four-rows,blas,2611.276,393448.0
+Neoverse-N2,f32,1,two-views,blas,34.751,8424.0
+Neoverse-N2,f32,1,reuse-gemv,blas,407.271,0.0
+Neoverse-N2,f32,1,reuse-eight,blas,511.633,0.0
+Neoverse-N2,f32,1,contiguous-gemv,blas,118.212,6376.0
+Neoverse-N2,f32,1,contiguous-eight,blas,463.581,49384.0
+Neoverse-N2,f32,1,medium-odd,blas,225.189,106728.0
+Neoverse-N2,f32,1,medium-wide,blas,5000.541,786664.0
+Neoverse-N2,f32,1,tall-control,blas,206.325,262376.0
+Neoverse-N2,f32,1,square-512,blas,5598.066,1048808.0
+Neoverse-N2,f32,1,square-1024,blas,42573.177,4194536.0
+Neoverse-N2,f32,1,linear-step-1,blas,557.465,3548928.0
+Neoverse-N2,f32,1,linear-step-8,blas,1486.481,3608064.0
+Neoverse-N2,f32,1,short-cache-lower,blas,40.483,0.1
+Neoverse-N2,f32,1,short-cache-edge,blas,38.013,0.0
+Neoverse-N2,f32,1,short-three,blas,367.223,0.0
+Neoverse-N2,f32,1,short-upper,blas,438.313,0.0
+Neoverse-N2,f32,1,short-above,blas,513.760,0.0
+Neoverse-N2,f32,1,cache-over,blas,422.942,0.0
+Neoverse-N2,f32,1,wide-below,blas,662.401,0.0
+Neoverse-N2,f32,1,wide-at,blas,719.813,0.0
+Neoverse-N2,f32,1,wide-above,blas,850.718,0.0
+Neoverse-N2,f32,1,wide-four,blas,2163.806,0.0
+Neoverse-N2,f32,1,wide-five,blas,2533.738,0.0
+Neoverse-N2,f32,1,wide-gemv-offset,blas,253.175,0.0
+Neoverse-N2,f32,1,reuse-square-512,blas,5243.372,0.0
+Neoverse-N2,f32,1,reuse-square-1024,blas,41925.571,0.0
+Neoverse-N2,f32,1,gemv-small,numpy,1.450,
+Neoverse-N2,f32,1,gemv-wide,numpy,70.809,
+Neoverse-N2,f32,1,gemv-model,numpy,72.925,
+Neoverse-N2,f32,1,gemv-large,numpy,388.169,
+Neoverse-N2,f32,1,two-rows,numpy,292.446,
+Neoverse-N2,f32,1,four-rows,numpy,365.704,
+Neoverse-N2,f32,1,short-wide,numpy,107.228,
+Neoverse-N2,f32,1,odd-padded,numpy,9.809,
+Neoverse-N2,f32,1,eight-rows,numpy,516.622,
+Neoverse-N2,f32,1,sixteen-rows,numpy,809.270,
+Neoverse-N2,f32,1,thirty-two-rows,numpy,1414.153,
+Neoverse-N2,f32,1,sixty-four-rows,numpy,2596.865,
+Neoverse-N2,f32,1,two-views,numpy,32.431,
+Neoverse-N2,f32,1,reuse-gemv,numpy,389.973,
+Neoverse-N2,f32,1,reuse-eight,numpy,512.269,
+Neoverse-N2,f32,1,contiguous-gemv,numpy,83.178,
+Neoverse-N2,f32,1,contiguous-eight,numpy,435.629,
+Neoverse-N2,f32,1,medium-odd,numpy,209.541,
+Neoverse-N2,f32,1,medium-wide,numpy,4972.989,
+Neoverse-N2,f32,1,tall-control,numpy,176.552,
+Neoverse-N2,f32,1,square-512,numpy,5256.486,
+Neoverse-N2,f32,1,square-1024,numpy,42089.757,
+Neoverse-N2,f32,1,linear-step-1,numpy,1550.289,
+Neoverse-N2,f32,1,linear-step-8,numpy,1315.174,
+Neoverse-N2,f32,1,short-cache-lower,numpy,40.636,
+Neoverse-N2,f32,1,short-cache-edge,numpy,40.900,
+Neoverse-N2,f32,1,short-three,numpy,361.523,
+Neoverse-N2,f32,1,short-upper,numpy,436.736,
+Neoverse-N2,f32,1,short-above,numpy,521.856,
+Neoverse-N2,f32,1,cache-over,numpy,414.486,
+Neoverse-N2,f32,1,wide-below,numpy,652.812,
+Neoverse-N2,f32,1,wide-at,numpy,731.087,
+Neoverse-N2,f32,1,wide-above,numpy,834.966,
+Neoverse-N2,f32,1,wide-four,numpy,2209.915,
+Neoverse-N2,f32,1,wide-five,numpy,2633.923,
+Neoverse-N2,f32,1,wide-gemv-offset,numpy,219.762,
+Neoverse-N2,f32,1,reuse-square-512,numpy,5255.596,
+Neoverse-N2,f32,1,reuse-square-1024,numpy,42041.754,
+Neoverse-N2,f32,1,gemv-small,pytorch,5.625,
+Neoverse-N2,f32,1,gemv-wide,pytorch,78.648,
+Neoverse-N2,f32,1,gemv-model,pytorch,79.719,
+Neoverse-N2,f32,1,gemv-large,pytorch,394.894,
+Neoverse-N2,f32,1,two-rows,pytorch,303.925,
+Neoverse-N2,f32,1,four-rows,pytorch,380.601,
+Neoverse-N2,f32,1,short-wide,pytorch,112.992,
+Neoverse-N2,f32,1,odd-padded,pytorch,13.297,
+Neoverse-N2,f32,1,eight-rows,pytorch,527.912,
+Neoverse-N2,f32,1,sixteen-rows,pytorch,964.115,
+Neoverse-N2,f32,1,thirty-two-rows,pytorch,1501.020,
+Neoverse-N2,f32,1,sixty-four-rows,pytorch,2589.434,
+Neoverse-N2,f32,1,two-views,pytorch,36.334,
+Neoverse-N2,f32,1,reuse-gemv,pytorch,400.192,
+Neoverse-N2,f32,1,reuse-eight,pytorch,525.279,
+Neoverse-N2,f32,1,contiguous-gemv,pytorch,83.480,
+Neoverse-N2,f32,1,contiguous-eight,pytorch,447.894,
+Neoverse-N2,f32,1,medium-odd,pytorch,293.482,
+Neoverse-N2,f32,1,medium-wide,pytorch,4776.799,
+Neoverse-N2,f32,1,tall-control,pytorch,216.919,
+Neoverse-N2,f32,1,square-512,pytorch,5290.200,
+Neoverse-N2,f32,1,square-1024,pytorch,42125.552,
+Neoverse-N2,f32,1,linear-step-1,pytorch,501.176,
+Neoverse-N2,f32,1,linear-step-8,pytorch,1464.070,
+Neoverse-N2,f32,1,short-cache-lower,pytorch,44.725,
+Neoverse-N2,f32,1,short-cache-edge,pytorch,44.885,
+Neoverse-N2,f32,1,short-three,pytorch,371.958,
+Neoverse-N2,f32,1,short-upper,pytorch,440.958,
+Neoverse-N2,f32,1,short-above,pytorch,524.870,
+Neoverse-N2,f32,1,cache-over,pytorch,424.216,
+Neoverse-N2,f32,1,wide-below,pytorch,654.183,
+Neoverse-N2,f32,1,wide-at,pytorch,729.512,
+Neoverse-N2,f32,1,wide-above,pytorch,842.498,
+Neoverse-N2,f32,1,wide-four,pytorch,2150.072,
+Neoverse-N2,f32,1,wide-five,pytorch,2481.449,
+Neoverse-N2,f32,1,wide-gemv-offset,pytorch,225.810,
+Neoverse-N2,f32,1,reuse-square-512,pytorch,5267.044,
+Neoverse-N2,f32,1,reuse-square-1024,pytorch,41756.952,
+Neoverse-N2,f32,4,gemv-small,cpu-simd,16.585,33688.4
+Neoverse-N2,f32,4,gemv-wide,cpu-simd,1468.510,3179208.0
+Neoverse-N2,f32,4,gemv-model,cpu-simd,761.682,3545765.0
+Neoverse-N2,f32,4,gemv-large,cpu-simd,4526.150,16786072.0
+Neoverse-N2,f32,4,two-rows,cpu-simd,862.298,3551896.0
+Neoverse-N2,f32,4,four-rows,cpu-simd,719.920,3564218.8
+Neoverse-N2,f32,4,short-wide,cpu-simd,390.986,1180344.0
+Neoverse-N2,f32,4,odd-padded,cpu-simd,49.938,82616.0
+Neoverse-N2,f32,4,eight-rows,cpu-simd,841.730,4650666.4
+Neoverse-N2,f32,4,sixteen-rows,cpu-simd,1081.544,4699947.2
+Neoverse-N2,f32,4,thirty-two-rows,cpu-simd,1135.090,5505969.2
+Neoverse-N2,f32,4,sixty-four-rows,cpu-simd,1419.029,6056478.0
+Neoverse-N2,f32,4,two-views,cpu-simd,192.856,316408.0
+Neoverse-N2,f32,4,reuse-gemv,cpu-simd,4480.798,16777648.0
+Neoverse-N2,f32,4,reuse-eight,cpu-simd,890.678,5073218.2
+Neoverse-N2,f32,4,contiguous-gemv,cpu-simd,208.534,6488.0
+Neoverse-N2,f32,4,contiguous-eight,cpu-simd,312.404,49608.0
+Neoverse-N2,f32,4,medium-odd,cpu-simd,277.738,410310.2
+Neoverse-N2,f32,4,medium-wide,cpu-simd,1956.187,5388057.6
+Neoverse-N2,f32,4,tall-control,cpu-simd,132.212,279234.7
+Neoverse-N2,f32,4,square-512,cpu-simd,2948.079,1048964.8
+Neoverse-N2,f32,4,square-1024,cpu-simd,12430.610,4194873.6
+Neoverse-N2,f32,4,linear-step-1,cpu-simd,1309.934,7095040.0
+Neoverse-N2,f32,4,linear-step-8,cpu-simd,1425.829,8259372.8
+Neoverse-N2,f32,4,short-cache-lower,cpu-simd,258.184,532912.0
+Neoverse-N2,f32,4,short-cache-edge,cpu-simd,262.379,537331.1
+Neoverse-N2,f32,4,short-three,cpu-simd,1044.331,3711728.0
+Neoverse-N2,f32,4,short-upper,cpu-simd,816.593,4194768.0
+Neoverse-N2,f32,4,short-above,cpu-simd,1114.086,4194768.0
+Neoverse-N2,f32,4,cache-over,cpu-simd,733.209,4202960.0
+Neoverse-N2,f32,4,wide-below,cpu-simd,2879.917,8389040.0
+Neoverse-N2,f32,4,wide-at,cpu-simd,2212.370,8389040.0
+Neoverse-N2,f32,4,wide-above,cpu-simd,3224.774,8443888.0
+Neoverse-N2,f32,4,wide-four,cpu-simd,4527.792,16777680.0
+Neoverse-N2,f32,4,wide-five,cpu-simd,5006.172,16777680.0
+Neoverse-N2,f32,4,wide-gemv-offset,cpu-simd,2760.840,9477232.0
+Neoverse-N2,f32,4,reuse-square-512,cpu-simd,2915.610,156.8
+Neoverse-N2,f32,4,reuse-square-1024,cpu-simd,11622.169,236.8
+Neoverse-N2,f32,4,gemv-small,blas,1.401,488.5
+Neoverse-N2,f32,4,gemv-wide,blas,40.598,33000.2
+Neoverse-N2,f32,4,gemv-model,blas,26.998,6376.0
+Neoverse-N2,f32,4,gemv-large,blas,108.282,8424.0
+Neoverse-N2,f32,4,two-rows,blas,96.100,12520.0
+Neoverse-N2,f32,4,four-rows,blas,98.144,24808.0
+Neoverse-N2,f32,4,short-wide,blas,80.477,131305.5
+Neoverse-N2,f32,4,odd-padded,blas,12.183,8424.1
+Neoverse-N2,f32,4,eight-rows,blas,139.646,49384.0
+Neoverse-N2,f32,4,sixteen-rows,blas,225.922,98536.0
+Neoverse-N2,f32,4,thirty-two-rows,blas,386.037,196840.0
+Neoverse-N2,f32,4,sixty-four-rows,blas,686.653,393448.0
+Neoverse-N2,f32,4,two-views,blas,17.084,8424.2
+Neoverse-N2,f32,4,reuse-gemv,blas,105.997,0.0
+Neoverse-N2,f32,4,reuse-eight,blas,135.958,0.0
+Neoverse-N2,f32,4,contiguous-gemv,blas,139.880,6376.0
+Neoverse-N2,f32,4,contiguous-eight,blas,148.785,49384.0
+Neoverse-N2,f32,4,medium-odd,blas,82.136,106729.0
+Neoverse-N2,f32,4,medium-wide,blas,1416.810,786664.0
+Neoverse-N2,f32,4,tall-control,blas,132.349,262378.7
+Neoverse-N2,f32,4,square-512,blas,1428.245,1048808.0
+Neoverse-N2,f32,4,square-1024,blas,12210.757,4194536.0
+Neoverse-N2,f32,4,linear-step-1,blas,480.841,3548944.8
+Neoverse-N2,f32,4,linear-step-8,blas,678.024,3608064.0
+Neoverse-N2,f32,4,short-cache-lower,blas,17.394,0.0
+Neoverse-N2,f32,4,short-cache-edge,blas,17.029,0.0
+Neoverse-N2,f32,4,short-three,blas,99.356,0.0
+Neoverse-N2,f32,4,short-upper,blas,115.737,0.0
+Neoverse-N2,f32,4,short-above,blas,141.435,0.0
+Neoverse-N2,f32,4,cache-over,blas,114.242,0.0
+Neoverse-N2,f32,4,wide-below,blas,214.449,0.0
+Neoverse-N2,f32,4,wide-at,blas,219.367,0.0
+Neoverse-N2,f32,4,wide-above,blas,225.905,0.0
+Neoverse-N2,f32,4,wide-four,blas,568.862,0.0
+Neoverse-N2,f32,4,wide-five,blas,648.155,0.0
+Neoverse-N2,f32,4,wide-gemv-offset,blas,68.441,0.0
+Neoverse-N2,f32,4,reuse-square-512,blas,1338.152,0.0
+Neoverse-N2,f32,4,reuse-square-1024,blas,10568.547,0.0
+Neoverse-N2,f32,4,gemv-small,numpy,1.454,
+Neoverse-N2,f32,4,gemv-wide,numpy,22.829,
+Neoverse-N2,f32,4,gemv-model,numpy,20.488,
+Neoverse-N2,f32,4,gemv-large,numpy,101.858,
+Neoverse-N2,f32,4,two-rows,numpy,95.072,
+Neoverse-N2,f32,4,four-rows,numpy,97.522,
+Neoverse-N2,f32,4,short-wide,numpy,29.742,
+Neoverse-N2,f32,4,odd-padded,numpy,9.895,
+Neoverse-N2,f32,4,eight-rows,numpy,140.317,
+Neoverse-N2,f32,4,sixteen-rows,numpy,226.474,
+Neoverse-N2,f32,4,thirty-two-rows,numpy,382.369,
+Neoverse-N2,f32,4,sixty-four-rows,numpy,681.189,
+Neoverse-N2,f32,4,two-views,numpy,14.777,
+Neoverse-N2,f32,4,reuse-gemv,numpy,103.859,
+Neoverse-N2,f32,4,reuse-eight,numpy,139.404,
+Neoverse-N2,f32,4,contiguous-gemv,numpy,58.312,
+Neoverse-N2,f32,4,contiguous-eight,numpy,129.822,
+Neoverse-N2,f32,4,medium-odd,numpy,62.072,
+Neoverse-N2,f32,4,medium-wide,numpy,1288.881,
+Neoverse-N2,f32,4,tall-control,numpy,47.239,
+Neoverse-N2,f32,4,square-512,numpy,1378.909,
+Neoverse-N2,f32,4,square-1024,numpy,10667.178,
+Neoverse-N2,f32,4,linear-step-1,numpy,1505.113,
+Neoverse-N2,f32,4,linear-step-8,numpy,388.162,
+Neoverse-N2,f32,4,short-cache-lower,numpy,17.087,
+Neoverse-N2,f32,4,short-cache-edge,numpy,17.078,
+Neoverse-N2,f32,4,short-three,numpy,99.515,
+Neoverse-N2,f32,4,short-upper,numpy,122.305,
+Neoverse-N2,f32,4,short-above,numpy,145.558,
+Neoverse-N2,f32,4,cache-over,numpy,115.084,
+Neoverse-N2,f32,4,wide-below,numpy,209.586,
+Neoverse-N2,f32,4,wide-at,numpy,229.150,
+Neoverse-N2,f32,4,wide-above,numpy,216.811,
+Neoverse-N2,f32,4,wide-four,numpy,590.931,
+Neoverse-N2,f32,4,wide-five,numpy,675.226,
+Neoverse-N2,f32,4,wide-gemv-offset,numpy,58.754,
+Neoverse-N2,f32,4,reuse-square-512,numpy,1367.220,
+Neoverse-N2,f32,4,reuse-square-1024,numpy,10604.866,
+Neoverse-N2,f32,4,gemv-small,pytorch,5.684,
+Neoverse-N2,f32,4,gemv-wide,pytorch,30.453,
+Neoverse-N2,f32,4,gemv-model,pytorch,28.752,
+Neoverse-N2,f32,4,gemv-large,pytorch,112.888,
+Neoverse-N2,f32,4,two-rows,pytorch,107.544,
+Neoverse-N2,f32,4,four-rows,pytorch,110.489,
+Neoverse-N2,f32,4,short-wide,pytorch,37.922,
+Neoverse-N2,f32,4,odd-padded,pytorch,13.316,
+Neoverse-N2,f32,4,eight-rows,pytorch,152.094,
+Neoverse-N2,f32,4,sixteen-rows,pytorch,300.099,
+Neoverse-N2,f32,4,thirty-two-rows,pytorch,446.591,
+Neoverse-N2,f32,4,sixty-four-rows,pytorch,727.177,
+Neoverse-N2,f32,4,two-views,pytorch,21.562,
+Neoverse-N2,f32,4,reuse-gemv,pytorch,112.684,
+Neoverse-N2,f32,4,reuse-eight,pytorch,148.984,
+Neoverse-N2,f32,4,contiguous-gemv,pytorch,64.680,
+Neoverse-N2,f32,4,contiguous-eight,pytorch,139.953,
+Neoverse-N2,f32,4,medium-odd,pytorch,116.788,
+Neoverse-N2,f32,4,medium-wide,pytorch,1281.253,
+Neoverse-N2,f32,4,tall-control,pytorch,90.111,
+Neoverse-N2,f32,4,square-512,pytorch,1378.128,
+Neoverse-N2,f32,4,square-1024,pytorch,10700.876,
+Neoverse-N2,f32,4,linear-step-1,pytorch,286.741,
+Neoverse-N2,f32,4,linear-step-8,pytorch,540.603,
+Neoverse-N2,f32,4,short-cache-lower,pytorch,23.459,
+Neoverse-N2,f32,4,short-cache-edge,pytorch,23.503,
+Neoverse-N2,f32,4,short-three,pytorch,110.965,
+Neoverse-N2,f32,4,short-upper,pytorch,130.538,
+Neoverse-N2,f32,4,short-above,pytorch,154.332,
+Neoverse-N2,f32,4,cache-over,pytorch,127.813,
+Neoverse-N2,f32,4,wide-below,pytorch,223.088,
+Neoverse-N2,f32,4,wide-at,pytorch,240.442,
+Neoverse-N2,f32,4,wide-above,pytorch,229.754,
+Neoverse-N2,f32,4,wide-four,pytorch,589.798,
+Neoverse-N2,f32,4,wide-five,pytorch,674.262,
+Neoverse-N2,f32,4,wide-gemv-offset,pytorch,65.896,
+Neoverse-N2,f32,4,reuse-square-512,pytorch,1356.801,
+Neoverse-N2,f32,4,reuse-square-1024,pytorch,10541.196,

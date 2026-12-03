@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Added an opt-in CPU BLAS backend for float32 and float64. It supports strided input views, caller-owned outputs and autograd on macOS and Linux. On M2 Pro with 12 workers, a two-row float64 product with transposed 1024×2048 weights and reused output took 109.5 µs, versus 489.1 µs in NumPy and 488.3 µs in PyTorch.
+
 - Accelerated float64 CPU products with transposed weights. The 12-worker M2 Pro matrix-vector case with 2048×2048 weights fell from 5.96 to 0.29 ms and eliminated a 32 MiB temporary allocation.
 
 - Wrote rotated keys and values directly into float32 Metal caches during fused-QKV prefill. The 128-token SmolLM2 prompt improved from 14.775 to 9.237 ms on M2 Pro.

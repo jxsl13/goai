@@ -33,6 +33,10 @@ Two machines appear below:
 
 ---
 
+## Native CPU BLAS on M2 Pro and Linux
+
+GoAI's opt-in BLAS backend multiplied two rows by a transposed 1024×2048 float64 weight matrix in 109.5 µs on M2 Pro with 12 workers and caller-owned output. NumPy took 489.1 µs and PyTorch took 488.3 µs. Across 38 workloads, the native backend led both libraries by at least 5% on 12 float64 cases and 9 float32 cases at that worker count. On the allocating 1024-square float64 product, GoAI took 3.350 ms, NumPy 3.093 ms and PyTorch 3.101 ms. [Both precisions, all worker counts and Linux results](internal/benchcompare/leadership/evidence/native-blas-20261203/README.md)
+
 ## Float64 CPU matrix products on M2 Pro, AMD EPYC and Arm Neoverse
 
 With 12 workers on M2 Pro, the portable Go 1.27.4 build multiplied a row by a transposed 2048×2048 matrix in 0.287 ms. The previous build took 5.959 ms, NumPy 0.502 ms and PyTorch 0.502 ms. For the same workload with four workers, portable GoAI took 1.141 ms on EPYC 9V74 and 0.450 ms on Neoverse-N2. NumPy and PyTorch led on both Linux hosts. Results include allocating calls, reused outputs, both gradients and contiguous controls. [Full 24-workload comparison](internal/benchcompare/leadership/evidence/cpu-f64-transposed-20261203/README.md)
