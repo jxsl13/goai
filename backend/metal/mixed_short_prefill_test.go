@@ -7,13 +7,12 @@ import (
 	"math"
 	"slices"
 	"strings"
-	"syscall"
 	"testing"
 )
 
 func TestMixedShortPrefillPreservesExpandedPath(t *testing.T) {
-	brand, _ := syscall.Sysctl("machdep.cpu.brand_string")
-	if !strings.HasPrefix(brand, "Apple M2") || !RecorderProfilingAvailable() {
+	device := DeviceName()
+	if !strings.HasPrefix(device, "Apple M2") || !RecorderProfilingAvailable() {
 		t.Skip("requires M2 Metal profiling")
 	}
 	SetWeightCacheGB(1)

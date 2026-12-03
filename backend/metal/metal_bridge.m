@@ -53,6 +53,12 @@ static int ensure_init(void) {
 
 int mtl_available(void) { return ensure_init() == 0 ? 1 : 0; }
 
+char* mtl_copy_device_name(void) {
+    if (ensure_init() != 0) return NULL;
+    const char* name = gDevice.name.UTF8String;
+    return name != NULL ? strdup(name) : NULL;
+}
+
 unsigned long long mtl_available_memory(void) {
     if (ensure_init() != 0) return 0;
     uint64_t limit = (uint64_t)gDevice.recommendedMaxWorkingSetSize;

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"syscall"
 	"testing"
 
 	"github.com/jxsl13/goai/backend/metal"
@@ -19,10 +18,12 @@ import (
 type fullBatchLinear struct{ linear }
 
 func TestFinalProjectionRowsPreservePrefillAndCache(t *testing.T) {
-	brand, _ := syscall.Sysctl("machdep.cpu.brand_string")
-	if !strings.HasPrefix(brand, "Apple M2") || !metal.Available() {
-		t.Skip("requires M2 Metal")
+	if !metal.Available() {
+		t.Skip("requires Metal")
 	}
+	device := metal.DeviceName()
+	m2 := strings.HasPrefix(device, "Apple M2")
+	t.Logf("Metal device %q", device)
 
 	model, err := nlp.NewLlama(nlp.LlamaConfig{
 		Vocab: 96, Ctx: 160, Dim: 512, Heads: 8, KVHeads: 2, Layers: 2, Hidden: 768, Eps: 1e-5,
@@ -71,7 +72,7 @@ func TestFinalProjectionRowsPreservePrefillAndCache(t *testing.T) {
 			}
 			after, nextAfter := forward(wo)
 			wantRows := rows
-			if rows >= 16 {
+			if m2 && rows >= 16 {
 				wantRows = 8
 			}
 			if got := d.finalProjectionRows(last, rows); got != wantRows {

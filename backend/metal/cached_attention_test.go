@@ -7,15 +7,14 @@ import (
 	"math"
 	"slices"
 	"strings"
-	"syscall"
 	"testing"
 
 	"github.com/jxsl13/goai/backend/metal"
 )
 
 func TestCachedAttentionMatchesDecodeOrder(t *testing.T) {
-	brand, _ := syscall.Sysctl("machdep.cpu.brand_string")
-	if !strings.HasPrefix(brand, "Apple M2") {
+	device := metal.DeviceName()
+	if !strings.HasPrefix(device, "Apple M2") {
 		t.Skip("requires M2 Metal")
 	}
 	requireMetalProfile(t)
