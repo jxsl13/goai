@@ -1,0 +1,15 @@
+case,operation,rows,inner,columns,layout,padded
+short-cache-lower,reuse,2,511,257,nt,true
+short-cache-edge,reuse,2,512,257,tt,true
+short-three,reuse,3,601,1539,tt,true
+short-upper,reuse,4,1024,1024,nt,false
+short-above,reuse,5,1024,1024,nt,false
+cache-over,reuse,4,1025,1024,nt,false
+wide-below,reuse,2,1023,2049,nt,true
+wide-at,reuse,2,1024,2048,nt,false
+wide-above,reuse,3,1027,2051,tt,true
+wide-four,reuse,4,2048,2048,nt,false
+wide-five,reuse,5,2048,2048,nt,false
+wide-gemv-offset,reuse,1,1537,1539,tt,true
+reuse-square-512,reuse,512,512,512,nn,false
+reuse-square-1024,reuse,1024,1024,1024,nn,false

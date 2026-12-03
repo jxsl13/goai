@@ -1,0 +1,18 @@
+ProductName:		macOS
+ProductVersion:		27.0.1
+BuildVersion:		26A434
+Darwin 27.0.0 arm64
+machdep.cpu.brand_string: Apple M2 Pro
+hw.memsize: 34359738368
+hw.logicalcpu: 12
+hw.physicalcpu: 12
+go version go1.27.4 darwin/arm64
+{
+	"CGO_ENABLED": "1",
+	"GOARCH": "arm64",
+	"GOEXPERIMENT": "simd"
+}
+Python 3.14.7
+d4bf50149fdd23e984f175ac60272d76375a4c54
+numpy 2.5.5
+torch 2.15.0

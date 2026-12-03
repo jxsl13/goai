@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/internal/hostmatmul"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -119,7 +120,7 @@ func matContiguousF64(t *tensor.Tensor) *tensor.Tensor {
 const matmulInlineWork = 1 << 18
 
 func matmulKernel(ctx *backend.Context, in []*tensor.Tensor, _ backend.Attrs) ([]*tensor.Tensor, error) {
-	m, k, n, err := matmulDims(in)
+	m, k, n, err := hostmatmul.Dimensions(backend.CPU.String(), in)
 	if err != nil {
 		return nil, err
 	}
@@ -131,50 +132,15 @@ func matmulKernel(ctx *backend.Context, in []*tensor.Tensor, _ backend.Attrs) ([
 }
 
 func matmulIntoKernel(_ *backend.Context, in, outputs []*tensor.Tensor, _ backend.Attrs) error {
-	m, k, n, err := matmulDims(in)
+	m, k, n, err := hostmatmul.Dimensions(backend.CPU.String(), in)
 	if err != nil {
 		return err
 	}
-	if len(outputs) != 1 {
-		return fmt.Errorf("cpu: matmul into wants 1 output, got %d", len(outputs))
-	}
-	out := outputs[0]
-	if out == nil {
-		return fmt.Errorf("cpu: matmul into output is nil")
-	}
-	if out.Dtype() != in[0].Dtype() || !out.Shape().Equal(tensor.Shape{m, n}) {
-		return fmt.Errorf("cpu: matmul into output %v/%v, want [%d %d]/%v",
-			out.Shape(), out.Dtype(), m, n, in[0].Dtype())
-	}
-	if !out.IsContiguous() || out.Offset() != 0 {
-		return fmt.Errorf("cpu: matmul into output must be dense and offset-zero")
-	}
-	if out.Device().Kind() != tensor.KindCPU {
-		return fmt.Errorf("cpu: matmul into output must be on cpu, got %v", out.Device().Kind())
-	}
-	if out.Storage() == in[0].Storage() || out.Storage() == in[1].Storage() {
-		return fmt.Errorf("cpu: matmul into output must not alias an input")
+	out, err := hostmatmul.Destination(backend.CPU.String(), in, outputs, m, n)
+	if err != nil {
+		return err
 	}
 	return matmulInto(in[0], in[1], out, m, k, n, true)
-}
-
-func matmulDims(in []*tensor.Tensor) (m, k, n int, err error) {
-	if len(in) != 2 {
-		return 0, 0, 0, fmt.Errorf("cpu: matmul wants 2 inputs, got %d", len(in))
-	}
-	a, b := in[0], in[1]
-	if a.Ndim() != 2 || b.Ndim() != 2 {
-		return 0, 0, 0, fmt.Errorf("cpu: matmul needs rank-2, got %dD and %dD", a.Ndim(), b.Ndim())
-	}
-	if a.Dtype() != b.Dtype() {
-		return 0, 0, 0, fmt.Errorf("cpu: matmul dtype mismatch %v vs %v", a.Dtype(), b.Dtype())
-	}
-	m, k = a.Shape()[0], a.Shape()[1]
-	k2, n := b.Shape()[0], b.Shape()[1]
-	if k != k2 {
-		return 0, 0, 0, fmt.Errorf("cpu: matmul inner dim mismatch %v · %v", a.Shape(), b.Shape())
-	}
-	return m, k, n, nil
 }
 
 func matmulInto(a, b, out *tensor.Tensor, m, k, n int, reuseOutput bool) error {

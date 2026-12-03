@@ -15,6 +15,8 @@ path is optimized to its ceiling and still loses by the §C3 threshold.
 
 ## Running
 
+The native CPU comparison builds with cgo, `-tags blas` and `GOEXPERIMENT=simd`. It times GoAI's SIMD and BLAS backends, NumPy and PyTorch on shared float32 and float64 inputs. GoAI runs on Accelerate on macOS and the installed OpenBLAS on Linux. [38 workloads, comparison driver and recorded environments](../internal/benchcompare/leadership/evidence/native-blas-20261203/README.md)
+
 The float64 CPU matrix comparison covers transposed and padded weights, both input gradients, contiguous controls, and one-worker and full-host limits. The experiment retains all six interleaved campaigns on each host. [M2 Pro, EPYC and Neoverse measurements and reproduction](../internal/benchcompare/leadership/evidence/cpu-f64-transposed-20261203/README.md)
 
 The [2026-09-11 CPU attention backward experiment](../internal/benchcompare/leadership/evidence/m2-cpu-attention-20260911/README.md)

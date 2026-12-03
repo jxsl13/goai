@@ -8,6 +8,7 @@ package backend
 type Name string
 
 const (
+	BLAS   Name = "blas"   // opt-in native CPU matrix multiplication (Accelerate or OpenBLAS)
 	CPU    Name = "cpu"    // optimized Pure-Go SIMD backend (the usual default host backend)
 	Ref    Name = "ref"    // Pure-Go reference backend: the numeric truth (§V9) and final fallback (§I4); see Reference()
 	Metal  Name = "metal"  // Apple Metal / MetalPerformanceShaders GPU backend (darwin, cgo)

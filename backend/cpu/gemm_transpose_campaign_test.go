@@ -34,11 +34,19 @@ func TestF64TransposeCampaign(t *testing.T) {
 	shapes, err := csv.NewReader(f).ReadAll()
 	f.Close()
 	check(err)
-	cpu, ok := backend.Get(backend.CPU)
-	if !ok {
-		t.Fatal("CPU backend unavailable")
+	name := backend.Name(os.Getenv("GOAI_CPU_MATMUL_BACKEND"))
+	if name == "" {
+		name = backend.CPU
 	}
-	ctx := backend.NewContext().WithBackend(cpu)
+	dtype := tensor.F64
+	if os.Getenv("GOAI_CPU_MATMUL_DTYPE") == "f32" {
+		dtype = tensor.F32
+	}
+	engine, ok := backend.Get(name)
+	if !ok {
+		t.Fatalf("backend %q unavailable", name)
+	}
+	ctx := backend.NewContext().WithBackend(engine)
 	rows := [][]string{{"case", "sample", "ns_per_call", "go_bytes_per_call", "sha256"}}
 	for _, s := range shapes[1:] {
 		t.Run(s[0], func(t *testing.T) {
@@ -51,11 +59,16 @@ func TestF64TransposeCampaign(t *testing.T) {
 			}
 			m, k, n := dim(s[2]), dim(s[3]), dim(s[4])
 			makeInput := func(r, c int, seed uint32) *tensor.Tensor {
-				x := tensor.New(tensor.F64, tensor.Shape{r, c})
-				for i := range x.Storage().F64() {
+				x := tensor.New(dtype, tensor.Shape{r, c})
+				for i := range x.Numel() {
 					v := (uint32(i) + seed) * 2654435761
 					v = (v ^ (v >> 16)) * 2246822519
-					x.Storage().F64()[i] = float64(2*(int((v>>17)&127)-64)+1) / 256
+					value := float64(2*(int((v>>17)&127)-64)+1) / 256
+					if dtype == tensor.F64 {
+						x.Storage().F64()[i] = value
+					} else {
+						x.Storage().F32()[i] = float32(value)
+					}
 				}
 				return x
 			}
@@ -82,7 +95,7 @@ func TestF64TransposeCampaign(t *testing.T) {
 				check(err)
 			}
 			ins := []*tensor.Tensor{a, b}
-			dst := []*tensor.Tensor{tensor.New(tensor.F64, tensor.Shape{m, n})}
+			dst := []*tensor.Tensor{tensor.New(dtype, tensor.Shape{m, n})}
 			var result []*tensor.Tensor
 			var run func()
 			switch s[1] {
@@ -94,7 +107,7 @@ func TestF64TransposeCampaign(t *testing.T) {
 			case "backward":
 				grad := makeInput(m, n, 15)
 				run = func() {
-					tape := autograd.NewTapeOn(cpu)
+					tape := autograd.NewTapeOn(engine)
 					y, e := backend.Execute(tape.Context(), backend.OpMatMul, ins, nil)
 					check(e)
 					check(tape.BackwardGrad(y[0], grad))
@@ -126,7 +139,11 @@ func TestF64TransposeCampaign(t *testing.T) {
 			h := sha256.New()
 			for _, y := range result {
 				z := y.Contiguous()
-				check(binary.Write(h, binary.LittleEndian, z.Storage().F64()[:z.Numel()]))
+				if dtype == tensor.F64 {
+					check(binary.Write(h, binary.LittleEndian, z.Storage().F64()[:z.Numel()]))
+				} else {
+					check(binary.Write(h, binary.LittleEndian, z.Storage().F32()[:z.Numel()]))
+				}
 			}
 			digest := fmt.Sprintf("%x", h.Sum(nil))
 			for i, v := range ns {

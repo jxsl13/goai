@@ -1,4 +1,4 @@
-"""Interleave GoAI CPU builds, NumPy and PyTorch on matching float64 inputs."""
+"""Interleave GoAI CPU builds, NumPy and PyTorch on matching floating-point inputs."""
 import argparse
 import csv
 import hashlib
@@ -10,8 +10,9 @@ import time
 from pathlib import Path
 
 
-def python_worker(engine, shapes, out, workers):
+def python_worker(engine, shapes, out, workers, dtype):
     import numpy as np
+    typ = np.float32 if dtype == "f32" else np.float64
     if engine == "pytorch":
         import torch
         torch.set_num_threads(workers)
@@ -20,7 +21,7 @@ def python_worker(engine, shapes, out, workers):
     def inputs(r, c, seed):
         v = (np.arange(r*c, dtype=np.uint32) + seed) * np.uint32(2654435761)
         v = (v ^ (v >> 16)) * np.uint32(2246822519)
-        return ((2 * (((v >> 17) & 127).astype(np.int32) - 64) + 1).astype(np.float64) / 256).reshape(r, c)
+        return ((2 * (((v >> 17) & 127).astype(np.int32) - 64) + 1).astype(typ) / 256).reshape(r, c)
 
     with shapes.open() as src, out.open("w", newline="") as stream:
         writer = csv.writer(stream, lineterminator="\n")
@@ -38,7 +39,7 @@ def python_worker(engine, shapes, out, workers):
             operation = shape["operation"]
             if engine == "pytorch":
                 a, b = torch.from_numpy(a), torch.from_numpy(b)
-                dst = torch.empty((m, n), dtype=torch.float64)
+                dst = torch.empty((m, n), dtype=a.dtype)
                 if operation == "backward":
                     a.requires_grad_(True)
                     b.requires_grad_(True)
@@ -57,7 +58,7 @@ def python_worker(engine, shapes, out, workers):
                 def run():
                     return a @ b, grad @ b.T, a.T @ grad
             elif operation == "reuse":
-                dst = np.empty((m, n), dtype=np.float64)
+                dst = np.empty((m, n), dtype=typ)
                 def run():
                     return (np.matmul(a, b, out=dst),)
             else:
@@ -80,7 +81,7 @@ def python_worker(engine, shapes, out, workers):
             for y in result:
                 if engine == "pytorch":
                     y = y.detach().numpy()
-                h.update(np.asarray(y, dtype="<f8").tobytes())
+                h.update(np.asarray(y, dtype="<f4" if dtype == "f32" else "<f8").tobytes())
             for i, duration in enumerate(samples, 1):
                 writer.writerow([shape["case"], i, duration, "", h.hexdigest()])
 
@@ -94,6 +95,15 @@ def compare(args):
         env[key] = str(args.workers)
     env["GOAI_CPU_F64_SHAPES"] = str(shapes)
     go = {name: str(Path(binary).resolve()) for name, binary in (s.split("=", 1) for s in args.go)}
+    native = {}
+    for spec in args.blas:
+        name, sep, path = spec.partition("=")
+        if not sep:
+            name, path = "blas", spec
+        if name in go or name in native or name in ("numpy", "pytorch"):
+            raise ValueError(f"duplicate engine name {name}")
+        native[name] = str(Path(path).resolve())
+    go.update(native)
     arms = [*go, "numpy", "pytorch"]
     expected = {}
     with tempfile.TemporaryDirectory() as td, args.output.open("w", newline="") as dest:
@@ -109,8 +119,10 @@ def compare(args):
                 if arm in go:
                     cmd = [go[arm], "-test.run=^TestF64TransposeCampaign$", "-test.count=1"]
                 else:
-                    cmd = [sys.executable, __file__, "--worker", arm, "--workers", str(args.workers), "--shapes", str(shapes), "--output", str(path)]
-                subprocess.run(cmd, check=True, env={**env, "GOAI_CPU_F64_CSV": str(path)})
+                    cmd = [sys.executable, __file__, "--worker", arm, "--dtype", args.dtype, "--workers", str(args.workers), "--shapes", str(shapes), "--output", str(path)]
+                subprocess.run(cmd, check=True, env={**env, "GOAI_CPU_F64_CSV": str(path),
+                                                   "GOAI_CPU_MATMUL_DTYPE": args.dtype,
+                                                   "GOAI_CPU_MATMUL_BACKEND": "blas" if arm in native else "cpu"})
                 with path.open() as f:
                     observations = list(csv.DictReader(f))
                 if len(observations) != 5 * len(cases):
@@ -126,6 +138,9 @@ def compare(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--go", action="append", default=[], metavar="ENGINE=BINARY")
+    parser.add_argument("--blas", action="append", default=[], metavar="[ENGINE=]BINARY",
+                        help="Go test binary compiled with -tags blas and cgo")
+    parser.add_argument("--dtype", choices=["f32", "f64"], default="f64")
     parser.add_argument("--workers", type=int, required=True)
     parser.add_argument("--rounds", type=int, default=6)
     parser.add_argument("--worker", choices=["pytorch", "numpy"])
@@ -133,6 +148,6 @@ if __name__ == "__main__":
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
     if args.worker:
-        python_worker(args.worker, args.shapes, args.output, args.workers)
+        python_worker(args.worker, args.shapes, args.output, args.workers, args.dtype)
     else:
         compare(args)
