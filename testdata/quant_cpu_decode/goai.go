@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/jxsl13/goai/backend"
@@ -18,6 +17,7 @@ import (
 	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/nlp"
 	"github.com/jxsl13/goai/tensor"
+	"github.com/jxsl13/goai/testdata/quant_cpu_decode/internal/cputime"
 )
 
 func check(err error) {
@@ -146,13 +146,13 @@ func concurrent(model *nlp.QuantLlama, ctx *backend.Context, ids []int, out stri
 			})
 		}
 		ready.Wait()
-		before := usage()
+		u0, s0 := usage()
 		begin := time.Now()
 		close(start)
 		done.Wait()
 		ns := time.Since(begin).Nanoseconds()
-		after := usage()
-		return ns, after.Utime.Nano() - before.Utime.Nano(), after.Stime.Nano() - before.Stime.Nano()
+		u1, s1 := usage()
+		return ns, u1 - u0, s1 - s0
 	}
 	trace := make([]float32, streams*len(ids)*model.Config.Vocab)
 	run(0, len(ids), trace)
@@ -174,17 +174,24 @@ func concurrent(model *nlp.QuantLlama, ctx *backend.Context, ids []int, out stri
 		}
 	}
 	check(f.Close())
-	before := usage()
-	begin := time.Now()
-	time.Sleep(100 * time.Millisecond)
-	idleNS := time.Since(begin).Nanoseconds()
-	after := usage()
-	obs := fmt.Sprintf("wall_ns,user_ns,sys_ns\n%d,%d,%d\n", idleNS, after.Utime.Nano()-before.Utime.Nano(), after.Stime.Nano()-before.Stime.Nano())
-	check(os.WriteFile(filepath.Join(out, "idle.csv"), []byte(obs), 0644))
+	f, err = os.Create(filepath.Join(out, "idle.csv"))
+	check(err)
+	_, err = fmt.Fprintln(f, "window,wall_ns,user_ns,sys_ns")
+	check(err)
+	for window := 1; window <= 2; window++ {
+		u0, s0 := usage()
+		begin := time.Now()
+		time.Sleep(100 * time.Millisecond)
+		elapsed := time.Since(begin).Nanoseconds()
+		u1, s1 := usage()
+		_, err = fmt.Fprintf(f, "%d,%d,%d,%d\n", window, elapsed, u1-u0, s1-s0)
+		check(err)
+	}
+	check(f.Close())
 }
 
-func usage() syscall.Rusage {
-	var u syscall.Rusage
-	check(syscall.Getrusage(syscall.RUSAGE_SELF, &u))
-	return u
+func usage() (int64, int64) {
+	user, system, err := cputime.Read()
+	check(err)
+	return user, system
 }

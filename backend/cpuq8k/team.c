@@ -4,6 +4,7 @@
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 #if defined(__APPLE__) && defined(__aarch64__)
 #include <sys/sysctl.h>
@@ -39,6 +40,23 @@ int q8k_core_limit(void) {
   size_t bytes = sizeof(n);
   if (sysctlbyname("hw.perflevel0.logicalcpu", &n, &bytes, NULL, 0) == 0)
     return n;
+#endif
+  return 0;
+}
+
+// A single M2 Pro stream saturates weight reads with one performance
+// cluster's worth of workers. Independent streams can use separate groups.
+int q8k_group_limit(void) {
+#if defined(__APPLE__) && defined(__aarch64__)
+  char model[80];
+  size_t bytes = sizeof(model);
+  if (sysctlbyname("machdep.cpu.brand_string", model, &bytes, NULL, 0) == 0 &&
+      strcmp(model, "Apple M2 Pro") == 0) {
+    int n = 0;
+    bytes = sizeof(n);
+    if (sysctlbyname("hw.perflevel0.cpusperl2", &n, &bytes, NULL, 0) == 0)
+      return n;
+  }
 #endif
   return 0;
 }

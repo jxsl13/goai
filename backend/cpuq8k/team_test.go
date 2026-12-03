@@ -52,7 +52,7 @@ func TestSharedWorkers(t *testing.T) {
 		}
 		products = append(products, product{resident, slices.Clone(out.Storage().F32())})
 	}
-	if pool.team != nil || pool.refs != 2 {
+	if len(pool.groups) != 0 || pool.refs != 2 {
 		t.Fatal("unexpected state before parallel use")
 	}
 	for _, width := range []int{2, 4, 3, 4, 2} {
@@ -75,8 +75,8 @@ func TestSharedWorkers(t *testing.T) {
 			})
 		}
 		jobs.Wait()
-		if pool.width != width || pool.team == nil {
-			t.Fatalf("team width %d, want %d", pool.width, width)
+		if len(pool.groups) != 1 || pool.groups[0].width != width {
+			t.Fatalf("wrong group for width %d", width)
 		}
 		// Workers can park between operations; the next publication must wake them.
 		time.Sleep(2 * time.Millisecond)
@@ -86,7 +86,7 @@ func TestSharedWorkers(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if pool.refs != 1 || pool.team == nil {
+	if pool.refs != 1 || len(pool.groups) != 1 {
 		t.Fatal("closing one handle released the shared team")
 	}
 	out, err := products[1].weight.QMatMul(x)
@@ -96,7 +96,32 @@ func TestSharedWorkers(t *testing.T) {
 	if err := products[1].weight.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if pool.refs != 0 || pool.team != nil || pool.width != 0 {
+	if pool.refs != 0 || len(pool.groups) != 0 {
 		t.Fatal("last handle retained native workers")
 	}
+}
+
+func TestBusyGroupsAndChangingLimits(t *testing.T) {
+	p := &workerPool{limit: 4, groupLimit: 2}
+	p.acquire()
+	defer p.release()
+	first, second := p.borrow(4, 2), p.borrow(4, 2)
+	if first == nil || second == nil || first == second || p.borrow(4, 2) != nil {
+		t.Fatal("did not bound simultaneous groups")
+	}
+	if p.borrow(2, 2) != nil {
+		t.Fatal("started another group while reducing the limit")
+	}
+	p.put(first)
+	p.put(second)
+	next := p.borrow(2, 2)
+	if next == nil || len(p.groups) != 1 {
+		t.Fatal("did not retire excess idle helpers")
+	}
+	p.put(next)
+	larger := p.borrow(4, 4)
+	if larger == nil || larger.width != 4 || len(p.groups) != 1 {
+		t.Fatal("did not replace smaller group")
+	}
+	p.put(larger)
 }

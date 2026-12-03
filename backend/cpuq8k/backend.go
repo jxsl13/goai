@@ -48,48 +48,7 @@ func init() {
 	if cores := int(C.q8k_core_limit()); cores > 0 {
 		limit = min(limit, cores)
 	}
-	backend.Register(provider{fuser: fuser, pool: &workerPool{limit: limit}})
-}
-
-// A pool belongs to the provider and is shared by its resident handles. Calls
-// borrow it for a single matrix so concurrent decoders can alternate work.
-// The last handle releases all native threads.
-type workerPool struct {
-	mu                 sync.Mutex
-	limit, refs, width int
-	team               *C.q8k_team
-}
-
-func (p *workerPool) acquire() {
-	p.mu.Lock()
-	p.refs++
-	p.mu.Unlock()
-}
-
-func (p *workerPool) release() {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.refs--
-	if p.refs == 0 {
-		C.q8k_team_free(p.team)
-		p.team = nil
-		p.width = 0
-	}
-}
-
-func (p *workerPool) run(w *weight, q []C.q8k_activation, dst []float32, tiles, width int) bool {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.width != width {
-		C.q8k_team_free(p.team)
-		p.team = C.q8k_team_new(C.int(width))
-		p.width = width
-	}
-	if p.team == nil {
-		return false
-	}
-	C.q8k_team_run(p.team, w.six, (*C.uint8_t)(&w.packed[0]), &q[0], (*C.float)(&dst[0]), C.int(tiles), C.int(len(q)))
-	return true
+	backend.Register(provider{fuser: fuser, pool: &workerPool{limit: limit, groupLimit: int(C.q8k_group_limit())}})
 }
 
 // A resident weight owns a lossless packed snapshot. The ordinary CPU path
@@ -198,17 +157,31 @@ func (w *weight) QMatMul(x *tensor.Tensor) (*tensor.Tensor, error) {
 	tiles := w.rows / 4
 	// One four-row tile covers 1,024 products per activation block.
 	workBlocks := tiles * len(q)
-	width := runtime.GOMAXPROCS(0)
+	limit := runtime.GOMAXPROCS(0)
 	if w.pool != nil {
-		width = min(width, w.pool.limit)
+		limit = min(limit, w.pool.limit)
+	}
+	width := limit
+	if w.pool != nil && w.pool.groupLimit > 0 {
+		width = min(width, w.pool.groupLimit)
 	}
 	workers := min(tiles, width, max(1, workBlocks/32))
-	if w.pool != nil && workers >= 2 && workers == width && w.pool.run(w, q, dst, tiles, width) {
+	if w.pool != nil && workers >= 2 && workers == width {
+		group := w.pool.borrow(limit, width)
+		if group == nil {
+			// Other callers can finish their own projection without waiting
+			// for a group or creating another set of workers.
+			w.matvec(q, dst, 0, tiles)
+		} else {
+			C.q8k_team_run(group.team, w.six, (*C.uint8_t)(&w.packed[0]), &q[0], (*C.float)(&dst[0]), C.int(tiles), C.int(len(q)))
+			w.pool.put(group)
+		}
 		return out, nil
 	}
-	parallel.Rows(workers, func(lo, hi int) {
-		start, end := lo*tiles/workers, hi*tiles/workers
-		C.q8k_matvec(w.six, (*C.uint8_t)(&w.packed[start*w.tileBytes]), &q[0], (*C.float)(&dst[4*start]), C.int(end-start), C.int(len(q)))
-	})
+	parallel.Rows(workers, func(lo, hi int) { w.matvec(q, dst, lo*tiles/workers, hi*tiles/workers) })
 	return out, nil
+}
+
+func (w *weight) matvec(q []C.q8k_activation, dst []float32, lo, hi int) {
+	C.q8k_matvec(w.six, (*C.uint8_t)(&w.packed[lo*w.tileBytes]), &q[0], (*C.float)(&dst[4*lo]), C.int(hi-lo), C.int(len(q)))
 }

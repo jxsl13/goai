@@ -18,7 +18,7 @@ def compare(args):
         timings, pauses = csv.writer(times), csv.writer(idle)
         timings.writerow(["workers", "streams", "engine", "campaign", "prefix", "steps", "sample", "ns",
                           "user_ns", "sys_ns", "trace_sha256"])
-        pauses.writerow(["workers", "streams", "engine", "campaign", "wall_ns", "user_ns", "sys_ns"])
+        pauses.writerow(["workers", "streams", "engine", "campaign", "window", "wall_ns", "user_ns", "sys_ns"])
         for streams in args.streams:
             digest = None
             expected = {(p, i) for p in (0, 16) for i in range(1, args.samples+1)}
@@ -45,8 +45,12 @@ def compare(args):
                         timings.writerow([args.workers, streams, engine, campaign, z["prefix"], z["steps"],
                                           z["sample"], z["ns"], z["user_ns"], z["sys_ns"], trace])
                     with (dest/"idle.csv").open() as f:
-                        z, = csv.DictReader(f)
-                        pauses.writerow([args.workers, streams, engine, campaign, z["wall_ns"], z["user_ns"], z["sys_ns"]])
+                        windows = list(csv.DictReader(f))
+                    if [int(z["window"]) for z in windows] != [1, 2]:
+                        raise ValueError("incomplete idle observations")
+                    for z in windows:
+                        pauses.writerow([args.workers, streams, engine, campaign, z["window"],
+                                         z["wall_ns"], z["user_ns"], z["sys_ns"]])
                     times.flush()
                     idle.flush()
 
