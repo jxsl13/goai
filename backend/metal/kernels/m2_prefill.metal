@@ -295,3 +295,210 @@ kernel void cached_values(device const float *scores [[buffer(0)]],
         for (ushort d = 0; d < 32; d++) out[base + cached_value_feature(d, strip)] = weighted[d] / total;
     }
 }
+
+constant bool largeFlashTile [[function_constant(3)]];
+constant bool alignedFlashTile [[function_constant(4)]];
+constant bool orderedFlashTile [[function_constant(5)]];
+
+struct FlashShape {
+    uint queries, keys, heads, kvHeads, parts;
+    int causal;
+    float scale;
+};
+
+// Square MHA prefill sums consecutive keys in groups of eight, then
+// combines four group sums pairwise. Transpose the four float2 fragments
+// between the four lanes of a row to reproduce that reduction in registers.
+inline float ordered_flash_sum(thread float2 *weights, ushort lane) {
+    #pragma clang fp reassociate(off)
+    ushort column = (lane & 1) + (lane & 8) / 4;
+    #pragma clang loop unroll(full)
+    for (ushort bit = 1; bit <= 2; bit *= 2) {
+        float2 next[4];
+        #pragma clang loop unroll(full)
+        for (ushort i = 0; i < 4; i++) {
+            float2 peer = simd_shuffle_xor(weights[i ^ bit], bit == 1 ? 1 : 8);
+            next[i] = ((column ^ i) & bit) ? peer : weights[i];
+        }
+        #pragma clang loop unroll(full)
+        for (ushort i = 0; i < 4; i++) weights[i] = next[i];
+    }
+    float sum = 0.f;
+    #pragma clang loop unroll(full)
+    for (ushort i = 0; i < 4; i++) sum = (sum + weights[i].x) + weights[i].y;
+    sum += simd_shuffle_xor(sum, 1);
+    return sum + simd_shuffle_xor(sum, 8);
+}
+
+// One SIMD group owns eight query rows of one head. K occupies the tile
+// transposed for Q*K^T. Once those scores are in registers, V reuses the
+// same storage. A lane owns two columns of each 8-by-8 fragment.
+template <ushort Rows, ushort Keys, bool Ordered>
+inline void flash_tile(device const float *q, device const float *k,
+                       device const float *v, device float *out,
+                       constant FlashShape &s, threadgroup float *shared,
+                       uint3 group, ushort tid, ushort sg, ushort lane) {
+    constexpr ushort dim = 64, strideK = Keys + 4, strideV = dim + 4;
+    constexpr ushort threads = Rows * 4;
+    ushort2 xy = fragment_position(lane);
+    uint head = group.x, first = group.y * Rows;
+    uint row = first + sg * 8 + xy.x;
+    uint width = s.heads * dim, kvWidth = s.kvHeads * dim;
+    uint kvOffset = (head / (s.heads / s.kvHeads)) * dim;
+    simdgroup_float8x8 query[dim / 8], accum[dim / 8];
+    #pragma clang loop unroll(full)
+    for (ushort d = 0; d < dim / 8; d++) {
+        float2 pair = 0;
+        if (alignedFlashTile || row < s.queries) {
+            pair = *(device const float2 *)(q + ulong(row) * width + head * dim + d * 8 + xy.y);
+        }
+        query[d].thread_elements()[0] = pair.x;
+        query[d].thread_elements()[1] = pair.y;
+        accum[d] = make_filled_simdgroup_matrix<float, 8, 8>(0.f);
+    }
+
+    uint prefix = s.keys - s.queries;
+    uint visible = s.causal ? prefix + min(first + Rows, s.queries) : s.keys;
+    uint blocks = (s.keys + Keys - 1) / Keys;
+    uint begin = uint(ulong(blocks) * group.z / s.parts) * Keys;
+    uint end = min(visible, uint(ulong(blocks) * (group.z + 1) / s.parts) * Keys);
+    float peak = -INFINITY, sum = 0.f;
+    float scale = s.scale * (Ordered ? 1.f : 1.4426950408889634f); // log2(e)
+    for (uint j0 = begin; j0 < end; j0 += Keys) {
+        for (ushort e = tid; e < Keys * dim / 4; e += threads) {
+            ushort t = e / (dim / 4), d = (e % (dim / 4)) * 4;
+            float4 keys = 0;
+            if (alignedFlashTile || j0 + t < s.keys)
+                keys = *(device const float4 *)(k + ulong(j0 + t) * kvWidth + kvOffset + d);
+            shared[d * strideK + t] = keys.x;
+            shared[(d + 1) * strideK + t] = keys.y;
+            shared[(d + 2) * strideK + t] = keys.z;
+            shared[(d + 3) * strideK + t] = keys.w;
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        simdgroup_float8x8 scores[Keys / 8];
+        #pragma clang loop unroll(full)
+        for (ushort b = 0; b < Keys / 8; b++)
+            scores[b] = make_filled_simdgroup_matrix<float, 8, 8>(0.f);
+        #pragma clang loop unroll(full)
+        for (ushort d = 0; d < dim / 8; d++) {
+            #pragma clang loop unroll(full)
+            for (ushort b = 0; b < Keys / 8; b++) {
+                float2 pair = *(threadgroup float2 *)(shared + (d * 8 + xy.x) * strideK + b * 8 + xy.y);
+                simdgroup_float8x8 keys;
+                keys.thread_elements()[0] = pair.x;
+                keys.thread_elements()[1] = pair.y;
+                simdgroup_multiply_accumulate(scores[b], query[d], keys, scores[b]);
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        for (ushort e = tid; e < Keys * dim / 4; e += threads) {
+            ushort t = e / (dim / 4), d = (e % (dim / 4)) * 4;
+            float4 vals = 0;
+            if (alignedFlashTile || j0 + t < s.keys)
+                vals = *(device const float4 *)(v + ulong(j0 + t) * kvWidth + kvOffset + d);
+            *(threadgroup float4 *)(shared + t * strideV + d) = vals;
+        }
+
+        bool edge = (!alignedFlashTile && j0 + Keys > s.keys) || (s.causal && j0 + Keys > prefix + first + 1);
+        float next = peak;
+        #pragma clang loop unroll(full)
+        for (ushort b = 0; b < Keys / 8; b++) {
+            float2 val = float2(scores[b].thread_elements()[0], scores[b].thread_elements()[1]) * scale;
+            if (edge) {
+                uint j = j0 + b * 8 + xy.y;
+                if ((!alignedFlashTile && j >= s.keys) || (s.causal && j > prefix + row)) val.x = -INFINITY;
+                if ((!alignedFlashTile && j + 1 >= s.keys) || (s.causal && j + 1 > prefix + row)) val.y = -INFINITY;
+            }
+            scores[b].thread_elements()[0] = val.x;
+            scores[b].thread_elements()[1] = val.y;
+            next = max(next, max(val.x, val.y));
+        }
+        // The four lanes for a fragment row differ in bits 0 and 3.
+        next = max(next, simd_shuffle_xor(next, 1));
+        next = max(next, simd_shuffle_xor(next, 8));
+        float2 weights[Keys / 8];
+        float tileSum = 0.f, origin = next == -INFINITY ? 0.f : next;
+        #pragma clang loop unroll(full)
+        for (ushort b = 0; b < Keys / 8; b++) {
+            float2 val = float2(scores[b].thread_elements()[0], scores[b].thread_elements()[1]);
+            float2 weight = Ordered ? exp(val - origin) : fast::exp2(val - origin);
+            scores[b].thread_elements()[0] = weight.x;
+            scores[b].thread_elements()[1] = weight.y;
+            if (Ordered) weights[b] = weight;
+            else tileSum += weight.x + weight.y;
+        }
+        if (Ordered) {
+            tileSum = ordered_flash_sum(weights, lane);
+        } else {
+            tileSum += simd_shuffle_xor(tileSum, 1);
+            tileSum += simd_shuffle_xor(tileSum, 8);
+        }
+        float factor = next == -INFINITY ? 1.f : (Ordered ? exp(peak - next) : fast::exp2(peak - next));
+        sum = fma(sum, factor, tileSum);
+        peak = next;
+        #pragma clang loop unroll(full)
+        for (ushort d = 0; d < dim / 8; d++) {
+            accum[d].thread_elements()[0] *= factor;
+            accum[d].thread_elements()[1] *= factor;
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        #pragma clang loop unroll(full)
+        for (ushort d = 0; d < dim / 8; d++) {
+            #pragma clang loop unroll(full)
+            for (ushort b = 0; b < Keys / 8; b++) {
+                simdgroup_float8x8 vals;
+                simdgroup_load(vals, shared + b * 8 * strideV + d * 8, strideV);
+                simdgroup_multiply_accumulate(accum[d], scores[b], vals, accum[d]);
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    if (alignedFlashTile || row < s.queries) {
+        ulong index = (ulong(group.z) * s.queries + row) * s.heads + head;
+        #pragma clang loop unroll(full)
+        for (ushort d = 0; d < dim / 8; d++) {
+            float2 val = float2(accum[d].thread_elements()[0], accum[d].thread_elements()[1]);
+            if (s.parts == 1) val = sum > 0.f ? val / sum : float2(0);
+            *(device float2 *)(out + index * dim + d * 8 + xy.y) = val;
+        }
+        if (s.parts > 1 && xy.y == 0) {
+            ulong count = ulong(s.parts) * s.queries * s.heads;
+            *(device float2 *)(out + count * dim + index * 2) = float2(peak, sum);
+        }
+    }
+}
+
+kernel void m2_flash_attention(device const float *q [[buffer(0)]], device const float *k [[buffer(1)]],
+                               device const float *v [[buffer(2)]], device float *out [[buffer(3)]],
+                               constant FlashShape &s [[buffer(4)]], threadgroup float *shared [[threadgroup(0)]],
+                               uint3 group [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]],
+                               ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
+    if (orderedFlashTile) {
+        if (largeFlashTile) flash_tile<64, 32, true>(q, k, v, out, s, shared, group, tid, sg, lane);
+        else flash_tile<32, 32, true>(q, k, v, out, s, shared, group, tid, sg, lane);
+    } else {
+        if (largeFlashTile) flash_tile<64, 64, false>(q, k, v, out, s, shared, group, tid, sg, lane);
+        else flash_tile<32, 32, false>(q, k, v, out, s, shared, group, tid, sg, lane);
+    }
+}
+
+// Each key partition used its own softmax maximum. Bring the partial sums
+// to the same exponent before combining and normalizing the output row.
+kernel void m2_flash_merge(device const float *parts [[buffer(0)]], device float *out [[buffer(1)]],
+                           constant FlashShape &s [[buffer(2)]], uint2 group [[threadgroup_position_in_grid]],
+                           ushort lane [[thread_index_in_simdgroup]]) {
+    ulong rows = ulong(s.queries) * s.heads, row = ulong(group.y) * s.heads + group.x;
+    device const float2 *stats = (device const float2 *)(parts + rows * s.parts * 64);
+    float peak = -INFINITY, sum = 0.f;
+    float2 val = 0;
+    for (uint p = 0; p < s.parts; p++) peak = max(peak, stats[p * rows + row].x);
+    for (uint p = 0; p < s.parts; p++) {
+        ulong index = p * rows + row;
+        float2 ms = stats[index];
+        float f = ms.y > 0.f ? fast::exp2(ms.x - peak) : 0.f;
+        val += *(device const float2 *)(parts + index * 64 + lane * 2) * f;
+        sum += ms.y * f;
+    }
+    *(device float2 *)(out + row * 64 + lane * 2) = sum > 0.f ? val / sum : float2(0);
+}

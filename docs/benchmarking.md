@@ -51,6 +51,15 @@ go test ./backend/ref -bench .   # a single package
 Inputs come from `internal/bench` with explicit seeds, so numbers are
 reproducible across runs and machines.
 
+## M2 matrix-unit attention and trained-model throughput, 2026-12-03
+
+Explicit FlashMM evaluated 256 float32 queries over 1,536 cached tokens in
+1.094 ms, down from 1.882 ms. The fastest MLX configuration took
+1.220 ms. On TinyLlama-1.1B Q4_K_M the 2,048-token prompt reached
+2,195.4 tokens/s versus 2,013.4 for llama.cpp. All trained-model
+fingerprints matched the preceding build.
+[Operator timings, model rates and numerical comparisons](../internal/benchcompare/leadership/evidence/m2-register-attention-20261203/README.md).
+
 ## Matched GoAI and MLX attention on Apple M2 Pro, 2026-12-03
 
 Six rounds timed float32 causal grouped-query attention using the same inputs

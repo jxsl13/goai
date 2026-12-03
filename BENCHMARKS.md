@@ -420,6 +420,11 @@ on the same M2 Pro. At 256 queries over a 1,536-token prefix, GoAI’s default
 dispatch took 3.356 ms, explicit FlashMM took 1.883 ms and MLX took 1.219 ms.
 [All nine attention shapes and independent numerical checks](internal/benchcompare/leadership/evidence/m2-mlx-cached-attention-20261203/README.md).
 
+A subsequent M2 kernel reduced the long-prefix FlashMM time to
+1.094 ms versus 1.220 ms for MLX. On the full quantized TinyLlama
+model, GoAI led seven of eight empty-context prompt lengths. llama.cpp led
+all six cached appends. [Matched operator and model results](internal/benchcompare/leadership/evidence/m2-register-attention-20261203/README.md).
+
 What the batched recorder architecture is worth *within* GoAI on this machine is
 measured precisely:
 
