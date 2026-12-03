@@ -315,12 +315,12 @@ both are corrected here.
 
 ## 2. LLM inference on Apple silicon — vs llama.cpp Metal
 
-For float32 SmolLM2-135M-Instruct, GoAI led PyTorch MPS and MLX in all
-80 matched comparisons across ten workloads on M2 Pro. The 128-token
-prompt took 9.237 ms for GoAI, 13.216 ms for MLX and
-21.880 ms for PyTorch with a dynamic cache. The direct cache write
-preserved all 1,327,104 tested logits and 432 greedy tokens.
-[All ten workloads, samples and numerical checks](internal/benchcompare/leadership/evidence/m2-f32-prefill-kv-20261203/README.md).
+For float32 SmolLM2-135M-Instruct on M2 Pro, GoAI led all ten workload
+medians against llama.cpp, PyTorch MPS and MLX. It won 75 of 80 individual
+campaign comparisons. At eight tokens GoAI took 5.218 ms and llama.cpp
+with Flash Attention disabled took 5.270 ms. All engines matched
+432 tested greedy tokens using the same weights and float32 K/V.
+[All six configurations, timings and accuracy](internal/benchcompare/leadership/evidence/m2-smollm2-f32-incumbents-20261203/README.md).
 
 On December 3, 2026, GoAI led llama.cpp v1.1.0 in **19 of 19 workload
 medians** on an M2 Pro running TinyLlama-1.1B Q4_K_M with matching f16 K/V.
