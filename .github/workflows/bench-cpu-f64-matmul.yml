@@ -1,0 +1,79 @@
+name: Benchmark CPU float64 matrix views
+on:
+  workflow_dispatch:
+    inputs:
+      baseline:
+        description: Baseline Git commit
+        required: true
+        type: string
+  pull_request:
+    paths:
+      - ".github/workflows/bench-cpu-f64-matmul.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: current
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/checkout@v7
+        with:
+          path: previous
+          ref: ${{ github.event.pull_request.base.sha || inputs.baseline }}
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: current/go.mod
+          cache: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+      - name: Install CPU comparison libraries
+        run: |
+          python -m pip install numpy==2.5.5
+          python -m pip install 'torch==2.15.0+cpu' --extra-index-url https://download.pytorch.org/whl/cpu
+      - name: Compare both revisions and build modes
+        run: |
+          mkdir -p results
+          {
+            uname -smr
+            lscpu
+            go version
+            go env -json GOARCH GOAMD64 GOARM64 CGO_ENABLED
+            python --version
+            git -C current rev-parse HEAD
+            git -C previous rev-parse HEAD
+            python -m pip freeze
+          } > results/host.txt
+          cp current/backend/cpu/gemm_transpose_campaign_test.go previous/backend/cpu/
+          args=()
+          for build in portable simd; do
+            export GOEXPERIMENT=""
+            if [ "$build" = simd ]; then export GOEXPERIMENT=simd; fi
+            (cd current && go test -cpu="1,$(nproc)" -count=1 -run '^TestRightTransposedF64' ./backend/cpu)
+            for revision in previous current; do
+              binary="$RUNNER_TEMP/$revision-$build.test"
+              (cd "$revision" && go test -c -o "$binary" ./backend/cpu)
+              args+=(--go "$revision-$build=$binary")
+            done
+          done
+          for workers in $(printf '%s\n' 1 "$(nproc)" | sort -un); do
+            python current/testdata/bench_cpu_f64.py "${args[@]}" --workers "$workers" \
+              --rounds 6 --output "results/cpu-$workers.csv"
+          done
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: cpu-f64-${{ matrix.os }}
+          path: results
