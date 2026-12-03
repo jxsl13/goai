@@ -220,6 +220,8 @@ ctx := backend.NewContext().WithBackend(b)
 
 Packing requires an output row count divisible by four and complete input blocks of 256 weights. Each resident handle owns its packed snapshot and reconstructs the original GGUF layout lazily for fallback calls. The packed layout costs 592 bytes per four Q4_K blocks or 1,096 bytes per four Q6_K blocks of 256 weights. Close the model to release the prepared storage. Activations are rounded to eight bits per block, which can change logits and token choices. Dense batch products and unsupported quantization formats use the existing CPU computation.
 
+Large CPUQ8K projections reuse native workers across weight handles. The caller computes a range of output rows, and workers poll for up to 400 µs between projections before parking. The pool observes `GOMAXPROCS`, the logical CPU count and, on Apple silicon, the performance-core count reported by macOS. On M2 Pro a single group uses at most the core count per performance L2 cache. Overlapping projections share available helpers. When independent callers fill the CPU limit, the Go row scheduler handles the busy period. An unshared projection restores native dispatch. Closing the last handle retires the workers.
+
 ## Build & verify
 
 ```sh

@@ -1,0 +1,288 @@
+//go:build q8k && cgo && (arm64 || amd64) && (darwin || linux)
+
+#include "kernels.h"
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#if defined(__APPLE__) && defined(__aarch64__)
+#include <sys/sysctl.h>
+#endif
+
+typedef struct {
+  int q6, tiles, blocks, width;
+  size_t tile_bytes;
+  const uint8_t *weights;
+  const q8k_activation *activation;
+  float *output;
+  _Atomic int remaining;
+} tile_job;
+
+typedef struct {
+  struct q8k_team *team;
+  _Atomic(tile_job *) job;
+  int index, slot;
+  _Atomic int sleeping;
+  pthread_cond_t available;
+  pthread_t thread;
+} member;
+
+struct q8k_team {
+  pthread_mutex_t dispatch, park;
+  pthread_cond_t finished, capacity;
+  _Atomic int callers, joiners, computing, queued;
+  int width, created;
+  member members[];
+};
+
+static tile_job shutdown_job;
+
+int q8k_core_limit(void) {
+#if defined(__APPLE__) && defined(__aarch64__)
+  int n = 0;
+  size_t bytes = sizeof(n);
+  if (sysctlbyname("hw.perflevel0.logicalcpu", &n, &bytes, NULL, 0) == 0)
+    return n;
+#endif
+  return 0;
+}
+
+// A single M2 Pro stream saturates weight reads with one performance
+// cluster's worth of workers. Independent streams can use other helpers.
+int q8k_group_limit(void) {
+#if defined(__APPLE__) && defined(__aarch64__)
+  char model[80];
+  size_t bytes = sizeof(model);
+  if (sysctlbyname("machdep.cpu.brand_string", model, &bytes, NULL, 0) == 0 &&
+      strcmp(model, "Apple M2 Pro") == 0) {
+    int n = 0;
+    bytes = sizeof(n);
+    if (sysctlbyname("hw.perflevel0.cpusperl2", &n, &bytes, NULL, 0) == 0)
+      return n;
+  }
+#endif
+  return 0;
+}
+
+static uint64_t now_ns(void) {
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return (uint64_t)t.tv_sec * 1000000000 + t.tv_nsec;
+}
+
+static inline void relax_cpu(void) {
+#ifdef __aarch64__
+  __asm__ volatile("yield");
+#else
+  __asm__ volatile("pause");
+#endif
+}
+
+static void run_slice(const tile_job *j, int index) {
+  int begin = (int)((int64_t)index * j->tiles / j->width);
+  int end = (int)((int64_t)(index + 1) * j->tiles / j->width);
+  q8k_matvec(j->q6, j->weights + begin * j->tile_bytes, j->activation,
+             j->output + 4 * begin, end - begin, j->blocks);
+}
+
+static tile_job *next_job(member *m) {
+  tile_job *j = atomic_load_explicit(&m->job, memory_order_acquire);
+  if (j)
+    return j;
+  q8k_team *t = m->team;
+  uint64_t deadline = now_ns() + 400000;
+  // Callers also compute. Park surplus helpers immediately when independent
+  // projections are already occupying the available CPUs.
+  while (m->slot < t->width - atomic_load_explicit(&t->callers,
+                                                   memory_order_relaxed) &&
+         now_ns() < deadline) {
+    for (int i = 0; i < 64; i++) {
+      relax_cpu();
+      j = atomic_load_explicit(&m->job, memory_order_acquire);
+      if (j)
+        return j;
+    }
+  }
+  pthread_mutex_lock(&t->park);
+  atomic_store(&m->sleeping, 1);
+  while (!(j = atomic_load(&m->job)))
+    pthread_cond_wait(&m->available, &t->park);
+  atomic_store(&m->sleeping, 0);
+  pthread_mutex_unlock(&t->park);
+  return j;
+}
+
+// A caller counts as a participant while computing its own slice. Let
+// queued requests claim a CPU as soon as any slice finishes.
+static void release_cpu(q8k_team *t) {
+  atomic_fetch_sub(&t->computing, 1);
+  if (atomic_load(&t->queued)) {
+    pthread_mutex_lock(&t->dispatch);
+    pthread_cond_signal(&t->capacity);
+    pthread_mutex_unlock(&t->dispatch);
+  }
+}
+
+static void *serve(void *arg) {
+  member *m = arg;
+  q8k_team *t = m->team;
+  for (;;) {
+    tile_job *j = next_job(m);
+    if (j == &shutdown_job)
+      return NULL;
+    run_slice(j, m->index);
+    atomic_store(&m->job, NULL);
+    release_cpu(t);
+    // The last decrement lets the caller return. Access only the team
+    // after that point; the job lives on the caller's stack.
+    if (atomic_fetch_sub(&j->remaining, 1) == 1 && atomic_load(&t->joiners)) {
+      pthread_mutex_lock(&t->park);
+      pthread_cond_broadcast(&t->finished);
+      pthread_mutex_unlock(&t->park);
+    }
+  }
+}
+
+// A worker either observes the new job or registers as a sleeper before
+// publication. Wake only assigned members, including on partially used teams.
+static void publish(member *m, tile_job *j) {
+  atomic_store(&m->job, j);
+  if (atomic_load(&m->sleeping)) {
+    pthread_mutex_lock(&m->team->park);
+    pthread_cond_signal(&m->available);
+    pthread_mutex_unlock(&m->team->park);
+  }
+}
+
+void q8k_team_free(q8k_team *t) {
+  if (!t)
+    return;
+  for (int i = 0; i < t->created; ++i)
+    publish(&t->members[i], &shutdown_job);
+  for (int i = 0; i < t->created; ++i) {
+    pthread_join(t->members[i].thread, NULL);
+    pthread_cond_destroy(&t->members[i].available);
+  }
+  pthread_cond_destroy(&t->capacity);
+  pthread_cond_destroy(&t->finished);
+  pthread_mutex_destroy(&t->park);
+  pthread_mutex_destroy(&t->dispatch);
+  free(t);
+}
+
+q8k_team *q8k_team_new(int width) {
+  if (width < 2)
+    return NULL;
+  q8k_team *t = calloc(1, sizeof(*t) + (size_t)(width - 1) * sizeof(member));
+  if (!t)
+    return NULL;
+  if (pthread_mutex_init(&t->dispatch, NULL) != 0)
+    goto free_team;
+  if (pthread_mutex_init(&t->park, NULL) != 0)
+    goto destroy_dispatch;
+  if (pthread_cond_init(&t->finished, NULL) != 0)
+    goto destroy_park;
+  if (pthread_cond_init(&t->capacity, NULL) != 0) {
+    pthread_cond_destroy(&t->finished);
+    goto destroy_park;
+  }
+  atomic_init(&t->computing, 0);
+  atomic_init(&t->queued, 0);
+  atomic_init(&t->callers, 0);
+  atomic_init(&t->joiners, 0);
+  t->width = width;
+  for (int i = 1; i < width; ++i) {
+    member *m = &t->members[i - 1];
+    m->team = t;
+    m->slot = i - 1;
+    atomic_init(&m->sleeping, 0);
+    if (pthread_cond_init(&m->available, NULL) != 0) {
+      q8k_team_free(t);
+      return NULL;
+    }
+    atomic_init(&m->job, NULL);
+    if (pthread_create(&m->thread, NULL, serve, m) != 0) {
+      pthread_cond_destroy(&m->available);
+      q8k_team_free(t);
+      return NULL;
+    }
+    t->created++;
+  }
+  return t;
+
+destroy_park:
+  pthread_mutex_destroy(&t->park);
+destroy_dispatch:
+  pthread_mutex_destroy(&t->dispatch);
+free_team:
+  free(t);
+  return NULL;
+}
+
+static void join_job(q8k_team *t, tile_job *j) {
+  if (atomic_load(&j->remaining) == 0)
+    return;
+  uint64_t deadline = now_ns() + 100000;
+  do {
+    for (int i = 0; i < 64; ++i) {
+      relax_cpu();
+      if (atomic_load(&j->remaining) == 0)
+        return;
+    }
+  } while (now_ns() < deadline);
+  pthread_mutex_lock(&t->park);
+  atomic_fetch_add(&t->joiners, 1);
+  while (atomic_load(&j->remaining) != 0)
+    pthread_cond_wait(&t->finished, &t->park);
+  atomic_fetch_sub(&t->joiners, 1);
+  pthread_mutex_unlock(&t->park);
+}
+
+static int minimum(int a, int b) { return a < b ? a : b; }
+
+void q8k_team_run(q8k_team *t, int q6, const uint8_t *weights,
+                  const q8k_activation *x, float *dst, int tiles, int blocks,
+                  int limit) {
+  tile_job j = {.q6 = q6,
+                .tiles = tiles,
+                .blocks = blocks,
+                .tile_bytes = (size_t)blocks * q8k_tile_bytes(q6),
+                .weights = weights,
+                .activation = x,
+                .output = dst};
+  pthread_mutex_lock(&t->dispatch);
+  atomic_fetch_add_explicit(&t->callers, 1, memory_order_relaxed);
+  if (atomic_load(&t->computing) >= t->width) {
+    atomic_fetch_add(&t->queued, 1);
+    while (atomic_load(&t->computing) >= t->width)
+      pthread_cond_wait(&t->capacity, &t->dispatch);
+    atomic_fetch_sub(&t->queued, 1);
+  }
+  int active = atomic_load_explicit(&t->callers, memory_order_relaxed),
+      busy = 0;
+  for (int i = 0; i < t->width - 1; ++i)
+    if (atomic_load(&t->members[i].job))
+      busy++;
+  int helpers =
+      minimum(minimum(limit, t->width / active) - 1, t->width - 1 - busy);
+  helpers = minimum(helpers, t->width - atomic_load(&t->computing) - 1);
+  if (helpers < 0)
+    helpers = 0;
+  j.width = helpers + 1;
+  atomic_fetch_add(&t->computing, j.width);
+  atomic_init(&j.remaining, helpers);
+  int assigned = 0;
+  for (int i = 0; assigned < helpers; ++i) {
+    member *m = &t->members[i];
+    if (atomic_load(&m->job))
+      continue;
+    m->index = ++assigned;
+    publish(m, &j);
+  }
+  pthread_mutex_unlock(&t->dispatch);
+  run_slice(&j, 0);
+  release_cpu(t);
+  join_job(t, &j);
+  atomic_fetch_sub_explicit(&t->callers, 1, memory_order_relaxed);
+}

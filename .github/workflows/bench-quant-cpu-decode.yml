@@ -17,6 +17,26 @@ permissions:
   contents: read
 
 jobs:
+  worker-sanitizers:
+    name: CPUQ8K worker sanitizers / macOS
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Verify native synchronization and Go handle lifetime
+        run: |
+          for sanitizer in thread address,undefined; do
+            clang -std=gnu11 -O1 -g -fsanitize="$sanitizer" -pthread -Wall -Wextra -Werror \
+              backend/cpuq8k/team.c backend/cpuq8k/testdata/team_stress.c -o "$RUNNER_TEMP/team-stress"
+            "$RUNNER_TEMP/team-stress"
+          done
+          CGO_ENABLED=1 GOEXPERIMENT=simd go test -tags q8k -race -cpu=1,4 -count=1 ./backend/cpuq8k
+
   compare:
     name: CPU decode / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
@@ -59,6 +79,11 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.14"
+      - name: Stress the native projection worker lifetime
+        run: |
+          cc -std=gnu11 -O2 -Wall -Wextra -Werror -pthread current/backend/cpuq8k/team.c \
+            current/backend/cpuq8k/testdata/team_stress.c -o "$RUNNER_TEMP/team-stress"
+          "$RUNNER_TEMP/team-stress"
       - name: Fetch the shared model and release CPU libraries
         run: |
           python -m pip install numpy==2.5.5
@@ -81,6 +106,9 @@ jobs:
           go -C current build -tags q8k -o "$RUNNER_TEMP/goai-worker" ./testdata/quant_cpu_decode/goai.go
           baseline=(--go "$RUNNER_TEMP/goai-worker")
           if [ -f previous/backend/cpuq8k/backend.go ]; then
+            cp current/testdata/quant_cpu_decode/goai.go previous/testdata/quant_cpu_decode/goai.go
+            mkdir -p previous/testdata/quant_cpu_decode/internal
+            cp -R current/testdata/quant_cpu_decode/internal/cputime previous/testdata/quant_cpu_decode/internal/
             go -C previous build -tags q8k -o "$RUNNER_TEMP/previous-worker" ./testdata/quant_cpu_decode/goai.go
             baseline=(--go "$RUNNER_TEMP/previous-worker" --compare-q8k-builds)
           fi
@@ -109,6 +137,11 @@ jobs:
               --libdir "$libdir" --workers "$(nproc)" --rounds 1 --samples 1 --prompt-file "$prompt" \
               --output "results/quality-$name"
           done
+          if [ -f "$RUNNER_TEMP/previous-worker" ]; then
+            python current/testdata/quant_cpu_decode/concurrent.py --model "$RUNNER_TEMP/model.gguf" \
+              --tokens results/tokens.txt --previous "$RUNNER_TEMP/previous-worker" --current "$RUNNER_TEMP/goai-worker" \
+              --workers "$(nproc)" --rounds 4 --samples 3 --streams 1 2 4 --output results/concurrent
+          fi
       - uses: actions/upload-artifact@v7
         if: always()
         with:

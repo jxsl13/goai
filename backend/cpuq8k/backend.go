@@ -4,6 +4,8 @@ package cpuq8k
 
 /*
 #cgo CFLAGS: -O3
+#cgo linux CFLAGS: -pthread
+#cgo linux LDFLAGS: -pthread
 #cgo arm64 CFLAGS: -march=armv8.2-a+dotprod+fp16
 #include "kernels.h"
 */
@@ -25,6 +27,7 @@ import (
 
 type provider struct {
 	fuser backend.SwiGLUInPlaceFuser
+	pool  *workerPool
 }
 
 func (provider) Name() backend.Name                                     { return backend.CPUQ8K }
@@ -41,12 +44,18 @@ func init() {
 	}
 	cpu, _ := backend.Get(backend.CPU)
 	fuser, _ := cpu.(backend.SwiGLUInPlaceFuser)
-	backend.Register(provider{fuser: fuser})
+	limit := runtime.NumCPU()
+	if cores := int(C.q8k_core_limit()); cores > 0 {
+		limit = min(limit, cores)
+	}
+	backend.Register(provider{fuser: fuser, pool: &workerPool{limit: limit, groupLimit: int(C.q8k_group_limit())}})
 }
 
 // A resident weight owns a lossless packed snapshot. The ordinary CPU path
 // reconstructs the original GGUF layout on first use.
 type weight struct {
+	pool                  *workerPool
+	cleanup               runtime.Cleanup
 	mu                    sync.RWMutex
 	raw, packed           []byte
 	rawOnce               sync.Once
@@ -56,7 +65,7 @@ type weight struct {
 	six                   C.int
 }
 
-func (provider) UploadQuant(raw []byte, code uint32, rows, cols int) (backend.ResidentWeight, error) {
+func (p provider) UploadQuant(raw []byte, code uint32, rows, cols int) (backend.ResidentWeight, error) {
 	qt := gguf.QuantType(code)
 	if qt != gguf.Q4_K && qt != gguf.Q6_K {
 		return nil, backend.ErrQuantUnsupported
@@ -82,7 +91,12 @@ func (provider) UploadQuant(raw []byte, code uint32, rows, cols int) (backend.Re
 	}
 	packed := make([]byte, rows/4*tileBytes)
 	C.q8k_pack(six, (*C.uint8_t)(&raw[0]), (*C.uint8_t)(&packed[0]), C.int(rows), C.int(blocks))
-	return &weight{rawBytes: len(raw), packed: packed, rows: rows, cols: cols, qt: qt, six: six, tileBytes: tileBytes}, nil
+	w := &weight{pool: p.pool, rawBytes: len(raw), packed: packed, rows: rows, cols: cols, qt: qt, six: six, tileBytes: tileBytes}
+	if p.pool != nil {
+		p.pool.acquire()
+		w.cleanup = runtime.AddCleanup(w, (*workerPool).release, p.pool)
+	}
+	return w, nil
 }
 
 // original is called while holding mu for reading.
@@ -97,6 +111,11 @@ func (w *weight) original() []byte {
 func (w *weight) Close() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if w.pool != nil {
+		w.cleanup.Stop()
+		w.pool.release()
+		w.pool = nil
+	}
 	w.packed = nil
 	w.raw = nil
 	return nil
@@ -128,6 +147,15 @@ func (w *weight) QMatMul(x *tensor.Tensor) (*tensor.Tensor, error) {
 	if x.Shape()[0] != 1 || x.Dtype() != tensor.F32 {
 		return gguf.QMatMul(x, w.original(), w.qt, w.rows, w.cols)
 	}
+	limit := runtime.GOMAXPROCS(0)
+	useGroup := false
+	if w.pool != nil {
+		limit = min(limit, w.pool.limit)
+		if limit > 1 {
+			useGroup = w.pool.enter(limit)
+			defer w.pool.leave()
+		}
+	}
 	x = x.Contiguous()
 	q, ok := quantize(x.Storage().F32()[x.Offset():][:w.cols])
 	if !ok {
@@ -138,10 +166,18 @@ func (w *weight) QMatMul(x *tensor.Tensor) (*tensor.Tensor, error) {
 	tiles := w.rows / 4
 	// One four-row tile covers 1,024 products per activation block.
 	workBlocks := tiles * len(q)
-	workers := min(tiles, runtime.GOMAXPROCS(0), max(1, workBlocks/32))
-	parallel.Rows(workers, func(lo, hi int) {
-		start, end := lo*tiles/workers, hi*tiles/workers
-		C.q8k_matvec(w.six, (*C.uint8_t)(&w.packed[start*w.tileBytes]), &q[0], (*C.float)(&dst[4*start]), C.int(end-start), C.int(len(q)))
-	})
+	width := limit
+	if useGroup && w.pool.groupLimit > 0 {
+		width = min(width, w.pool.groupLimit)
+	}
+	workers := min(tiles, width, max(1, workBlocks/32))
+	if useGroup && workers >= 2 && workers == width && w.pool.run(w, q, dst, tiles, limit, width) {
+		return out, nil
+	}
+	parallel.Rows(workers, func(lo, hi int) { w.matvec(q, dst, lo*tiles/workers, hi*tiles/workers) })
 	return out, nil
+}
+
+func (w *weight) matvec(q []C.q8k_activation, dst []float32, lo, hi int) {
+	C.q8k_matvec(w.six, (*C.uint8_t)(&w.packed[lo*w.tileBytes]), &q[0], (*C.float)(&dst[4*lo]), C.int(hi-lo), C.int(len(q)))
 }

@@ -56,4 +56,12 @@ void q8k_pack(int six, const uint8_t *raw, uint8_t *dst, int n, int blocks);
 void q8k_unpack(int q6, const uint8_t *packed, uint8_t *raw, int n, int blocks);
 void q8k_matvec(int six, const uint8_t *weights, const q8k_activation *x,
                 float *dst, int tiles, int blocks);
+typedef struct q8k_team q8k_team;
+int q8k_core_limit(void);
+int q8k_group_limit(void);
+q8k_team *q8k_team_new(int width);
+void q8k_team_free(q8k_team *team);
+void q8k_team_run(q8k_team *team, int q6, const uint8_t *weights,
+                  const q8k_activation *x, float *dst, int tiles, int blocks,
+                  int limit);
 #endif

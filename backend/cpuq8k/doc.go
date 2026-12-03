@@ -7,6 +7,8 @@
 // Quantized layers acquire each packed weight through backend.ResidentWeight.
 // The handle owns a lossless snapshot. On first fallback it restores the
 // original GGUF layout from that snapshot. Close releases both forms.
+// Large matrix projections share native workers across resident handles.
+// The last handle releases the worker threads.
 //
 // In plain terms, the model can spend more memory preparing its weights to
 // decode one token at a time more quickly. Rounding activations to eight bits
