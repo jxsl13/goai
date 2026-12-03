@@ -5890,7 +5890,7 @@ static id<MTLLibrary> m2_prefill_library(void) {
 }
 
 typedef enum {
-    M2PackedProjection, M2CachedScores, M2FlashPartials, M2ScratchCount
+    M2PackedProjection, M2CachedScores, M2FlashPartials, M2GateInput, M2GateProduct, M2ScratchCount
 } M2ScratchKind;
 
 // Each command buffer owns its writable scratch until completion. Keep one
@@ -6066,8 +6066,8 @@ static BOOL encode_short_prefill(void *rec, id<MTLBuffer> x, id<MTLBuffer> weigh
 // mtl_recorder_matmul_f16 encodes C = A*B with all three matrices f16. MPSMatrixMultiplication
 // requires a single data type across the operands, so the activations are converted in and the
 // result converted out by the caller.
-static int recorder_matmul_f16(void* rec, id<MTLBuffer> aBuf, id<MTLBuffer> bBuf,
-                               id<MTLBuffer> cBuf, int M, int K, int N) {
+static void recorder_matmul_f16_columns(void* rec, id<MTLBuffer> aBuf, id<MTLBuffer> bBuf,
+                               id<MTLBuffer> cBuf, int M, int K, int N, int columns) {
     recorder_end_active_compute_encoder(rec);
     id<MTLCommandBuffer> cmd = recorder_command_buffer(rec);
     size_t es = sizeof(uint16_t);
@@ -6079,10 +6079,20 @@ static int recorder_matmul_f16(void* rec, id<MTLBuffer> aBuf, id<MTLBuffer> bBuf
     MPSMatrix* mC = [[MPSMatrix alloc] initWithBuffer:cBuf descriptor:cDesc];
     MPSMatrixMultiplication* mm = [[MPSMatrixMultiplication alloc]
         initWithDevice:gDevice transposeLeft:NO transposeRight:NO
-        resultRows:M resultColumns:N interiorColumns:K alpha:1.0 beta:0.0];
-    [mm encodeToCommandBuffer:cmd leftMatrix:mA rightMatrix:mB resultMatrix:mC];
-    recorder_note_mps_omission(rec);
-    return 0;
+        resultRows:M resultColumns:columns interiorColumns:K alpha:1.0 beta:0.0];
+    for (int first = 0; first < N; first += columns) {
+        MTLOrigin origin = MTLOriginMake(0, first, 0);
+        mm.rightMatrixOrigin = origin;
+        mm.resultMatrixOrigin = origin;
+        [mm encodeToCommandBuffer:cmd leftMatrix:mA rightMatrix:mB resultMatrix:mC];
+        recorder_note_mps_omission(rec);
+    }
+}
+
+
+static void recorder_matmul_f16(void *rec, id<MTLBuffer> a, id<MTLBuffer> b, id<MTLBuffer> c,
+                                int m, int k, int n) {
+    recorder_matmul_f16_columns(rec, a, b, c, m, k, n, n);
 }
 
 int mtl_recorder_qmatmul_mixed3(void* rec, void* xh,
@@ -6413,6 +6423,82 @@ double mtl_probe_encoder_cost(int n, int per, int reps) {
         }
         return best;
     }
+}
+
+static id<MTLComputePipelineState> gated_pipeline(NSString *name) {
+    id<MTLFunction> fn = [m2_prefill_library() newFunctionWithName:name];
+    return fn ? [gDevice newComputePipelineStateWithFunction:fn error:NULL] : nil;
+}
+
+static id<MTLComputePipelineState> gGateF32, gGateF16, gResidualF16;
+
+int mtl_supports_packed_swiglu(void) {
+    if (!m2PrefillSource) return 0;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        gGateF32 = gated_pipeline(@"swiglu_packed_f32");
+        gGateF16 = gated_pipeline(@"swiglu_packed_f16");
+        gResidualF16 = gated_pipeline(@"add_half_residual");
+    });
+    return gGateF32 != nil;
+}
+
+static void record_gate_activation(void *rec, id<MTLComputePipelineState> pipe,
+                                   id<MTLBuffer> gu, id<MTLBuffer> out, int rows, int hidden) {
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"ffn.swiglu");
+    [enc setComputePipelineState:pipe];
+    [enc setBuffer:gu offset:0 atIndex:0];
+    [enc setBuffer:out offset:0 atIndex:1];
+    [enc setBytes:&hidden length:sizeof(hidden) atIndex:2];
+    NSUInteger threads = MIN((NSUInteger)hidden, MIN((NSUInteger)256, pipe.maxTotalThreadsPerThreadgroup));
+    [enc dispatchThreads:MTLSizeMake(hidden, rows, 1) threadsPerThreadgroup:MTLSizeMake(threads, 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+}
+
+int mtl_recorder_swiglu_halves(void *rec, void *gu, void *out, int rows, int hidden, int barrierBefore) {
+    if (!mtl_supports_packed_swiglu()) return -6;
+    if (barrierBefore) recorder_memory_barrier(rec);
+    record_gate_activation(rec, gGateF32, (__bridge id<MTLBuffer>)gu, (__bridge id<MTLBuffer>)out, rows, hidden);
+    return 0;
+}
+
+// Keep gate/up, SwiGLU and down in the same precision as two independent
+// cached projections. A cold or disabled cache uses the ordinary fill path.
+int mtl_recorder_gated_ffn(void *rec, void *xh, void *guh, void *dh, void *rh,
+                           int rows, int width, int hidden, int gateType, int downType, int barrierBefore) {
+    if (rows <= 32 || !mtl_supports_packed_swiglu() || !gGateF16 || !gResidualF16 ||
+        !q4k_dq_gemm_f16_eligible(rows, width, hidden, gateType) ||
+        !q4k_dq_gemm_f16_eligible(rows, hidden, width, downType)) return 1;
+
+    os_unfair_lock_lock(&gWCacheLock);
+    GOAIWeightExpansion *gate = [gWCache objectForKey:(__bridge id<MTLBuffer>)guh];
+    GOAIWeightExpansion *down = [gWCache objectForKey:(__bridge id<MTLBuffer>)dh];
+    bool ready = gate.ready && down.ready;
+    if (ready) gWCacheHits += 2;
+    os_unfair_lock_unlock(&gWCacheLock);
+    if (!ready) return 1;
+
+    size_t rowBytes = (size_t)rows * sizeof(uint16_t);
+    id<MTLBuffer> input = recorder_prefill_scratch(rec, M2GateInput, rowBytes * MAX(width, hidden));
+    id<MTLBuffer> product = recorder_prefill_scratch(rec, M2GateProduct, rowBytes * MAX(width, 2 * hidden));
+    if (!input || !product) return 1;
+
+    if (barrierBefore) recorder_memory_barrier(rec);
+    recorder_encode_cvt(rec, gCvtF32ToH, (__bridge id<MTLBuffer>)xh, input, rows * width, @"ffn.input.f16");
+    int columns = rows == 64 ? hidden : 2 * hidden;
+    recorder_matmul_f16_columns(rec, input, gate.buffer, product, rows, width, 2 * hidden, columns);
+    record_gate_activation(rec, gGateF16, product, input, rows, hidden);
+    recorder_matmul_f16(rec, input, down.buffer, product, rows, hidden, width);
+
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"ffn.residual");
+    [enc setComputePipelineState:gResidualF16];
+    [enc setBuffer:product offset:0 atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)rh offset:0 atIndex:1];
+    NSUInteger count = (NSUInteger)rows * width;
+    NSUInteger threads = MIN(count, MIN((NSUInteger)256, gResidualF16.maxTotalThreadsPerThreadgroup));
+    [enc dispatchThreads:MTLSizeMake(count, 1, 1) threadsPerThreadgroup:MTLSizeMake(threads, 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+    return 0;
 }
 
 int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, void* oh, int M, int K, int N, int qtype, int barrierBefore) {

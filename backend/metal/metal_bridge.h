@@ -329,6 +329,7 @@ mtl_recorder_profile_snapshot_view mtl_recorder_profile_view(void* rec);
 int mtl_recorder_unary(void* rec, void* xh, void* oh, int n, int op, int barrierBefore);
 int mtl_recorder_bias_gelu(void* rec, void* xh, void* bh, void* oh,
                            int rows, int n, int barrierBefore);
+int mtl_recorder_swiglu_halves(void *rec, void *gu, void *out, int rows, int hidden, int barrierBefore);
 int mtl_recorder_binary(void* rec, void* ah, void* bh, void* oh, int n, int op, int barrierBefore);
 int mtl_recorder_blit(void* rec, void* srcH, int srcOff, void* dstH, int dstOff, int nbytes);
 int mtl_recorder_copy2d(void* rec, void* srcH, int srcOff, int srcStride,
@@ -442,6 +443,9 @@ int mtl_qmatmul_resident(const float* X, void* wbuf, float* O, int M, int K, int
 
 // mtl_recorder_qmatmul (§T413): record-mode quantized matmul over a DeviceBuffer X/O and a resident
 // quantized weight — the quantized batched-decode building block. Same qtype codes as above.
+int mtl_supports_packed_swiglu(void);
+int mtl_recorder_gated_ffn(void *rec, void *x, void *gu, void *down, void *residual,
+                           int rows, int width, int hidden, int gateType, int downType, int barrierBefore);
 int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, void* oh, int M, int K, int N, int qtype, int barrierBefore);
 
 // Heterogeneous QKV prefill group: q/k/v retain their original resident quantized buffers and

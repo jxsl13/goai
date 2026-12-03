@@ -184,10 +184,16 @@ var errQuantAccUnsupported = errors.New("llamagpu: no fused quant residual-add f
 
 // swiGLUHalvesRecorder is the optional column-fused gate|up SwiGLU extension: given a [rows, 2·hidden]
 // gate|up GEMV output, compute out[r,i] = silu(gu[r,i])·gu[r,hidden+i] in ONE op — the launch-count
-// twin of the residual fusion for the FFN. Implemented by the CUDA recorder; recordFFN uses it when a
+// twin of the residual fusion for the FFN. Implemented by CUDA and Metal; recordFFN uses it when a
 // block carries the fused wGU weight (built only when ops.fusedGateUp), else the two-GEMV path.
 type swiGLUHalvesRecorder interface {
 	SwiGLUHalves(gu, out buffer, rows, hidden int) error
+}
+
+// gatedFFNRecorder can keep the intermediate gate and down projections on
+// device in their native precision through the residual addition.
+type gatedFFNRecorder interface {
+	GatedFFNAdd(x buffer, gu, down qweight, residual buffer, rows int) (bool, error)
 }
 
 // geGLUHalvesRecorder is the GeGLU (Gemma) twin: out[r,i] = GELU(gu[r,i])·gu[r,hidden+i] over a
@@ -1213,10 +1219,20 @@ func (d *Decoder) recordFFN(r recorder, b block, in buffer, rows int) error {
 		)
 	}
 	if b.wGU != nil {
+		if f, ok := r.(gatedFFNRecorder); ok && rows > 32 && !d.postNorm && !d.sandwich {
+			gu, gateQuant := b.wGU.(quantLinear)
+			down, downQuant := b.wD.(quantLinear)
+			if gateQuant && downQuant {
+				if done, err := f.GatedFFNAdd(in, gu.w, down.w, d.dx.b, rows); done || err != nil {
+					return err
+				}
+			}
+		}
 		// Column-fused ffn_gate|ffn_up: one GEMV into gu = [·, 2·hidden], then SwiGLU over its halves
 		// into gate — one launch instead of two GEMVs, bit-identical (each output column quantizes
 		// independently, so the fused weight equals the two separate ones concatenated).
 		e := b.wGU.record(r, in, d.gu.b, rows)
+		e = firstErr(e, recordBarrier(r))
 		if sh, ok := r.(swiGLUHalvesRecorder); ok {
 			e = firstErr(e, sh.SwiGLUHalves(d.gu.b, d.gate.b, rows, d.hidden))
 		} else {
@@ -1227,7 +1243,7 @@ func (d *Decoder) recordFFN(r recorder, b block, in buffer, rows int) error {
 				d.binElem(r, d.gate.b, d.up.b, d.gate.b, binarySwiGLU, rows, d.hidden),
 			)
 		}
-		return firstErr(e, d.recordDownProj(r, b, rows)) // dx += swiglu·Wdown
+		return firstErr(e, recordBarrier(r), d.recordDownProj(r, b, rows)) // dx += swiglu·Wdown
 	}
 	e := b.wG.record(r, in, d.gate.b, rows)
 	e = firstErr(e, b.wU.record(r, in, d.up.b, rows))
@@ -3703,10 +3719,14 @@ func (d *Decoder) stepN(tokens []int, pos int, lastOnly bool) ([]float32, error)
 // the pre-attention normalization buffers, which cover the original rows.
 func (d *Decoder) finalProjectionRows(b *block, rows int) int {
 	const tile = 8
-	if rows < 2*tile || d.parallelRes || d.parallelTwoNorm || b.moeRouter != nil || b.wGU != nil {
+	if rows < 2*tile || d.parallelRes || d.parallelTwoNorm || b.moeRouter != nil {
 		return rows
 	}
-	for _, projection := range [...]linear{b.wo, b.wG, b.wU, b.wD} {
+	projections := []linear{b.wo, b.wG, b.wU, b.wD}
+	if b.wGU != nil {
+		projections = []linear{b.wo, b.wGU, b.wD}
+	}
+	for _, projection := range projections {
 		l, ok := projection.(quantLinear)
 		if !ok {
 			return rows
