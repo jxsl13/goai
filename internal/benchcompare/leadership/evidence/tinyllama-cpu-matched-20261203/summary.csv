@@ -1,0 +1,15 @@
+host,workers,prefix_tokens,goai_tokens_per_second,llamacpp_tokens_per_second
+Apple M2 Pro,1,0,8.373,50.03
+Apple M2 Pro,1,16,8.333,49.323
+Apple M2 Pro,8,0,43.828,144.793
+Apple M2 Pro,8,16,45.102,144.473
+Apple M2 Pro,12,0,39.232,134.526
+Apple M2 Pro,12,16,40.771,134.084
+AMD EPYC 7763 64-Core Processor,1,0,1.623,20.321
+AMD EPYC 7763 64-Core Processor,1,16,1.619,20.27
+AMD EPYC 7763 64-Core Processor,4,0,4.17,47.606
+AMD EPYC 7763 64-Core Processor,4,16,4.137,47.186
+Neoverse-N2,1,0,3.194,14.674
+Neoverse-N2,1,16,3.193,14.572
+Neoverse-N2,4,0,11.938,50.589
+Neoverse-N2,4,16,11.845,50.286

@@ -896,7 +896,7 @@ honestly documented deficit with a root cause is a deliverable):
 | Training step vs torch-cpu | 2.24× | GEMM is at AMX parity, but torch fuses SDPA attention + autograd backward; GoAI runs separate NEON kernels | fused-attention/backward CPU kernels |
 | Eager ViT tape training vs torch-mps (Apple GPU) | ≈9.4× | the legacy compositional API materializes an op-by-op tape | complete `LossAndGrad` plus resident `ViTAdamWSession` closes the full-step boundary and leads torch-mps 2.090×; retain the eager row as a distinct API cell |
 | CPU attention vs torch fused SDPA | 2.6× | operator fusion | candidate fused-attention CPU kernel |
-| Production CPU Q4_K decode vs llama.cpp | llama.cpp is 2.74–3.60× ahead in the closest available diagnostic; **not a matched claim** | identical GGUF/threads/step count, but GoAI uses f32 KV while llama.cpp uses f16 KV and token streams differ; GoAI's active whole-step work remains larger | first add a shared-dtype/token-stream harness, then profile attributed active work and test whole-step scheduling/fusion |
+| Production CPU Q4_K decode vs llama.cpp | At eight M2 Pro workers, GoAI processed 43.83 and llama.cpp 144.79 tokens/s from an empty cache | identical GGUF, teacher-forced tokens, logical positions and float32 KV | [Matched M2 Pro and Linux measurements](internal/benchcompare/leadership/evidence/tinyllama-cpu-matched-20261203/README.md) |
 | Apple production decode vs llama.cpp | 1.043× at matched f32 KV; **1.096×** at shipping f16 KV after the opt-in cache path | the f16-cache capability gap is closed; K-quant projection and whole-step scheduling/fusion remain | persistent command/graph execution plus measured quantized decode fusion |
 
 ## Not yet measured — booked benchmark tasks
