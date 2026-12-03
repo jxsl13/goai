@@ -51,6 +51,15 @@ go test ./backend/ref -bench .   # a single package
 Inputs come from `internal/bench` with explicit seeds, so numbers are
 reproducible across runs and machines.
 
+## Matched GoAI and MLX attention on Apple M2 Pro, 2026-12-03
+
+Six rounds timed float32 causal grouped-query attention using the same inputs
+in GoAI and MLX 0.32.5. For 256 queries over a 1,536-token prefix, GoAI’s
+default Metal dispatch took 3.356 ms, explicit FlashMM took 1.883 ms, and
+MLX took 1.219 ms with contiguous inputs. All outputs agreed with a float64
+NumPy reference within 1.61e-7 absolute error.
+[All nine shapes, samples and reproduction commands](../internal/benchcompare/leadership/evidence/m2-mlx-cached-attention-20261203/README.md).
+
 ## RBF SVC fit on Apple M2 Pro, 2026-12-02
 
 GoAI and scikit-learn 1.9.1 (NumPy 2.5.5) fitted fresh binary RBF classifiers
