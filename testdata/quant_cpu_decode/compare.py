@@ -48,17 +48,25 @@ def compare(args):
         for workers in args.workers:
             env = dict(os.environ, GOMAXPROCS=str(workers), VECLIB_MAXIMUM_THREADS=str(workers),
                        OPENBLAS_NUM_THREADS=str(workers), OMP_NUM_THREADS=str(workers))
+            if args.prompt_file:
+                env["GOAI_QUANT_CPU_PROMPT"] = args.prompt_file.read_text()
             for campaign in range(1, args.rounds + 1):
-                dirs = {arm: Path(td) / arm for arm in ("cpp", "go")}
-                for arm in (("cpp", "go") if campaign % 2 else ("go", "cpp")):
+                arms = ["cpp", "go", "q8k"] if args.q8k else ["cpp", "go"]
+                start = (campaign - 1) % len(arms)
+                order = arms[start:] + arms[:start]
+                if args.q8k and (campaign - 1) // len(arms) % 2:
+                    order.reverse()
+                dirs = {arm: Path(td) / arm for arm in arms}
+                for arm in order:
                     dest = dirs[arm]
                     if arm == "cpp":
                         cmd = [args.cpp, args.libdir, args.model, dest, str(workers), str(args.samples)]
                     else:
-                        cmd = [args.go, args.model, tokens, dest, str(args.samples)]
+                        cmd = [args.q8k if arm == "q8k" else args.go, args.model, tokens, dest, str(args.samples)]
                     log_path = args.output / f"{arm}-{workers}-{campaign}.log"
                     with log_path.open("w") as log:
-                        subprocess.run(cmd, check=True, stdout=log, stderr=subprocess.STDOUT, env=env)
+                        subprocess.run(cmd, check=True, stdout=log, stderr=subprocess.STDOUT,
+                                           env={**env, "GOAI_QUANT_CPU_BACKEND": "cpu-q8k" if arm == "q8k" else "cpu"})
                     if arm == "cpp":
                         ids = (dest / "tokens.txt").read_bytes()
                         if have_tokens and tokens.read_bytes() != ids:
@@ -66,8 +74,9 @@ def compare(args):
                         if not have_tokens:
                             tokens.write_bytes(ids)
                             have_tokens = True
-                cosine, top1 = quality(dirs["cpp"], dirs["go"])
                 for arm, dest in dirs.items():
+                    reference = dirs["go"] if arm == "cpp" else dest
+                    cosine, top1 = quality(dirs["cpp"], reference)
                     for row in observations(dest, args.samples):
                         writer.writerow([workers, arm, campaign, row["prefix"], row["steps"], row["sample"],
                                          row["ns"], cosine, top1])
@@ -78,6 +87,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("model", "go", "cpp", "libdir", "output"):
         parser.add_argument("--" + name, type=lambda s: Path(s).resolve(), required=True)
+    parser.add_argument("--prompt-file", type=Path, help="override the default 32-token trace prompt")
+    parser.add_argument("--q8k", type=lambda s: Path(s).resolve(), help="GoAI worker built with -tags q8k")
     parser.add_argument("--workers", type=int, nargs="+", required=True)
     parser.add_argument("--rounds", type=int, default=4)
     parser.add_argument("--samples", type=int, default=3)

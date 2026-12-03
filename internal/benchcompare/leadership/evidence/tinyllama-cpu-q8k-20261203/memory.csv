@@ -1,0 +1,10 @@
+host,workers,engine,run,peak_footprint_bytes,maximum_resident_bytes
+Apple M2 Pro,8,cpu,1,1355679304,1362165760
+Apple M2 Pro,8,cpu,2,1355794040,1362280448
+Apple M2 Pro,8,cpu,3,1355728504,1362182144
+Apple M2 Pro,8,cpu-q8k,1,2160871608,2167062528
+Apple M2 Pro,8,cpu-q8k,2,2160855200,2167062528
+Apple M2 Pro,8,cpu-q8k,3,2161019088,2167209984
+Apple M2 Pro,8,cpp,1,781010648,1440858112
+Apple M2 Pro,8,cpp,2,780666560,1440530432
+Apple M2 Pro,8,cpp,3,781731520,1441595392
