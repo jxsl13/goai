@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Accelerated exact float64 exponential sums for CPU attention and decoding confidence on ARM64 SIMD. Four-thread masked diffusion at vocabulary 4,096 fell from 3.239 to 2.405 ms in paired GoAI builds on M2 Pro.
+
 - Accelerated repeated short mixed QKV projections on M2. At 32 prompt tokens, TinyLlama-1.1B Q4_K_M prefill fell from 22.96 to 21.99 ms on M2 Pro.
 
 - Accelerated M2 causal attention for multi-token appends to a populated cache. On TinyLlama-1.1B Q4_K_M, appending 256 tokens after 1,536 cached tokens rose from 486.4 to 1,297.7 tokens/s with f16 KV.
