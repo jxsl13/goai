@@ -1,6 +1,9 @@
 package cpu
 
-import "github.com/jxsl13/goai/tensor"
+import (
+	"github.com/jxsl13/goai/tensor"
+	"runtime"
+)
 
 // matmulRightTransposedF64 uses the rows of the physical right operand
 // directly. For short batches, copying all k*n weights into another layout
@@ -46,6 +49,14 @@ func matmulRightTransposedF64(a, b, out *tensor.Tensor, m, k, n int) bool {
 			i := 0
 			for ; i+1 < m; i += 2 {
 				a0, a1 := x[i*lda:][:k], x[(i+1)*lda:][:k]
+				if runtime.GOARCH == "amd64" {
+					// Eight scalar accumulators leave registers for the
+					// operands on amd64. Complete the panel in two passes.
+					row0, row1 := dst[i*n+col:][:8], dst[(i+1)*n+col:][:8]
+					dotPairF64x4(a0, a1, b0, b1, b2, b3, row0[:4], row1[:4])
+					dotPairF64x4(a0, a1, b4, b5, b6, b7, row0[4:], row1[4:])
+					continue
+				}
 				var s00, s01, s02, s03, s04, s05, s06, s07 float64
 				var s10, s11, s12, s13, s14, s15, s16, s17 float64
 				for p, v := range a0 {
@@ -94,6 +105,24 @@ func matmulRightTransposedF64(a, b, out *tensor.Tensor, m, k, n int) bool {
 		}
 	})
 	return true
+}
+
+func dotPairF64x4(a0, a1, b0, b1, b2, b3, c0, c1 []float64) {
+	var s00, s01, s02, s03, s10, s11, s12, s13 float64
+	for p, v := range a0 {
+		u := a1[p]
+		w0, w1, w2, w3 := b0[p], b1[p], b2[p], b3[p]
+		s00 += v * w0
+		s01 += v * w1
+		s02 += v * w2
+		s03 += v * w3
+		s10 += u * w0
+		s11 += u * w1
+		s12 += u * w2
+		s13 += u * w3
+	}
+	c0[0], c0[1], c0[2], c0[3] = s00, s01, s02, s03
+	c1[0], c1[1], c1[2], c1[3] = s10, s11, s12, s13
 }
 
 func packedRightF64(a *tensor.Tensor, weights, dst []float64, m, k, n, ldb int) {
