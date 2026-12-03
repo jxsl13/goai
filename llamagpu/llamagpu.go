@@ -7,10 +7,12 @@ package llamagpu
 
 import (
 	"fmt"
+	"math"
 	"os"
 
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/backend/metal"
+	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/nlp"
 )
 
@@ -224,6 +226,20 @@ func (m mRec) Binary(a, b, o buffer, op int) error {
 func (m mRec) BinaryN(a, b, o buffer, op, n int) error {
 	return m.r.BinaryN(mb(a), mb(b), mb(o), op, n)
 }
+func (m mRec) GatedFFNAdd(x buffer, gu, down qweight, residual buffer, rows int) (bool, error) {
+	g, ok := gu.(*metal.ResidentQWeight)
+	if !ok {
+		return false, nil
+	}
+	d, ok := down.(*metal.ResidentQWeight)
+	if !ok {
+		return false, nil
+	}
+	return m.r.GatedFFNAdd(mb(x), g, d, mb(residual), rows)
+}
+func (m mRec) SwiGLUHalves(gu, out buffer, rows, hidden int) error {
+	return m.r.SwiGLUHalves(mb(gu), mb(out), rows, hidden)
+}
 func (m mRec) QMatMulResident(x buffer, w qweight, o buffer, mm int) error {
 	switch w := w.(type) {
 	case *metal.ResidentQWeight:
@@ -400,6 +416,23 @@ func newQuantMetal(m *nlp.QuantLlama, f16KV bool) (*Decoder, error) {
 	return newQuantMetalWithMixedQKV(m, f16KV, true)
 }
 
+func packedMetalGateUp(m *nlp.QuantLlama) bool {
+	if m == nil || len(m.Blocks) == 0 || !metal.SupportsPackedSwiGLU() {
+		return false
+	}
+	for _, b := range m.Blocks {
+		if b == nil || b.FFN == nil {
+			return false
+		}
+		g, u := b.FFN.Gate, b.FFN.Up
+		if g == nil || u == nil || g.QT != u.QT || (g.QT != gguf.Q4_K && g.QT != gguf.Q6_K) ||
+			g.In != u.In || g.Out != u.Out || g.Out > math.MaxInt32/2 || len(g.Weight) > math.MaxInt32-len(u.Weight) || g.In%256 != 0 || g.Out < 512 || g.Out%8 != 0 {
+			return false
+		}
+	}
+	return true
+}
+
 // newQuantMetalWithMixedQKV is the production constructor plus a narrow control seam for the
 // trained-model promotion campaign. Public constructors always enable the grouped path; tests can
 // build the otherwise-identical established separate-projection arm without environment switches.
@@ -410,6 +443,7 @@ func newQuantMetalWithMixedQKV(m *nlp.QuantLlama, f16KV, mixedQKV bool) (*Decode
 	pool := new(mRecPool)
 	ops := backendOps{
 		name:        string(backend.Metal),
+		fusedGateUp: packedMetalGateUp(m),
 		asyncEncode: true, // metal command buffers are independent objects (§T614)
 		newBuffer: func(data []float32) (buffer, error) {
 			b, err := metal.NewDeviceBufferF32(data)
@@ -455,7 +489,7 @@ func concurrentMetalDecodeEligible(d *Decoder) bool {
 	}
 	for i := range d.blocks {
 		b := &d.blocks[i]
-		if b.moeRouter != nil || b.wGU != nil || b.qkvBias != nil ||
+		if b.moeRouter != nil || b.qkvBias != nil ||
 			b.oBias != nil || b.fcBias != nil || b.projBias != nil {
 			return false
 		}

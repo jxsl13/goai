@@ -502,3 +502,27 @@ kernel void m2_flash_merge(device const float *parts [[buffer(0)]], device float
     }
     *(device float2 *)(out + row * 64 + lane * 2) = sum > 0.f ? val / sum : float2(0);
 }
+
+// A packed projection stores gate followed by up in each row. Accumulate
+// SwiGLU in float, including when both adjacent matrix products use half.
+template <typename T>
+inline T packed_swiglu(device const T *gu, uint width, uint2 id) {
+    uint i = id.y * (2 * width) + id.x;
+    float gate = float(gu[i]);
+    return T((gate / (1.0f + exp(-gate))) * float(gu[i + width]));
+}
+
+kernel void swiglu_packed_f32(device const float *gu [[buffer(0)]], device float *out [[buffer(1)]],
+                              constant uint &width [[buffer(2)]], uint2 id [[thread_position_in_grid]]) {
+    out[id.y * width + id.x] = packed_swiglu(gu, width, id);
+}
+
+kernel void swiglu_packed_f16(device const half *gu [[buffer(0)]], device half *out [[buffer(1)]],
+                              constant uint &width [[buffer(2)]], uint2 id [[thread_position_in_grid]]) {
+    out[id.y * width + id.x] = packed_swiglu(gu, width, id);
+}
+
+kernel void add_half_residual(device const half *product [[buffer(0)]], device float *residual [[buffer(1)]],
+                              uint i [[thread_position_in_grid]]) {
+    residual[i] += float(product[i]);
+}

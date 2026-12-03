@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Packed quantized SwiGLU on Apple M2 and retained half-precision intermediates through the residual addition. A 128-token TinyLlama prompt improved from 2,017.6 to 2,261.7 tokens/s.
+
 - Fixed Metal resident-weight cache readiness after a discarded recorder and released expansions when the weight closes. Third-decoder TinyLlama prefill on M2 Pro fell from 55.082 to 35.423 ms.
 
 - Fused grouped rotary prefill and f16 KV cache writes on Metal for 64 features per head. The 64-token TinyLlama rotary and cache stages on M2 Pro fell from 0.328 to 0.130 ms with bit-identical trained-model outputs.

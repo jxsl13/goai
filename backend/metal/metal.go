@@ -5218,6 +5218,20 @@ func (r *Recorder) ropePairSplit(qkv, inv, q, k, v, kCache, vCache *DeviceBuffer
 	return nil
 }
 
+// SwiGLUHalves computes SiLU(gate) times up for each row of a packed
+// float32 gate/up projection. Each input row contains both halves.
+func (r *Recorder) SwiGLUHalves(gu, out *DeviceBuffer, rows, hidden int) error {
+	if r == nil || r.handle == nil || gu == nil || gu.handle == nil || out == nil || out.handle == nil ||
+		gu.bytes != 4 || out.bytes != 4 || gu.handle == out.handle || rows < 1 || hidden < 1 ||
+		rows > math.MaxInt32/hidden/2 || out.n/rows < hidden || gu.n/rows/2 < hidden {
+		return errors.New("metal: SwiGLUHalves requires two distinct live float32 buffers of the requested shape")
+	}
+	if rc := C.mtl_recorder_swiglu_halves(r.handle, gu.handle, out.handle, C.int(rows), C.int(hidden), r.takeBarrier()); rc != 0 {
+		return fmt.Errorf("metal: SwiGLUHalves failed (%d)", int(rc))
+	}
+	return nil
+}
+
 // LayerNorm records O = layernorm(X)·gamma + beta into the command buffer over device buffers
 // (GPT-2-style norm; rmsnorm is the Llama variant). x, o are rows×dim; g, b are dim-length.
 func (r *Recorder) LayerNorm(x, g, b, o *DeviceBuffer, rows, dim int, eps float32) error {
@@ -5244,10 +5258,41 @@ func (r *Recorder) QMatMulResident(x *DeviceBuffer, w *ResidentQWeight, o *Devic
 	}
 	rc := C.mtl_recorder_qmatmul(r.handle, x.handle, w.handle, o.handle,
 		C.int(m), C.int(w.k), C.int(w.n), C.int(w.qt), r.takeBarrier())
+	runtime.KeepAlive(w)
 	if rc != 0 {
 		return fmt.Errorf("metal: Recorder qmatmul failed (%d)", int(rc))
 	}
 	return nil
+}
+
+// SupportsPackedSwiGLU reports whether the active device can process packed gate/up weights.
+func SupportsPackedSwiGLU() bool { return C.mtl_supports_packed_swiglu() != 0 }
+
+// GatedFFNAdd adds down(SiLU(gate(x)) * up(x)) to residual. It returns false
+// without encoding work if either half-precision expansion is unavailable.
+func (r *Recorder) GatedFFNAdd(x *DeviceBuffer, gu, down *ResidentQWeight, residual *DeviceBuffer, rows int) (bool, error) {
+	if r == nil || r.handle == nil || gu == nil || gu.handle == nil || down == nil || down.handle == nil ||
+		x == nil || x.handle == nil || residual == nil || residual.handle == nil {
+		return false, errors.New("metal: GatedFFNAdd requires a live recorder, weights and buffers")
+	}
+	if rows < 1 || gu.n%2 != 0 || gu.n/2 != down.k || gu.k != down.n ||
+		rows > math.MaxInt32/max(gu.n, gu.k) || x.bytes != 4 || residual.bytes != 4 ||
+		x.n/rows < gu.k || residual.n/rows < down.n {
+		return false, errors.New("metal: invalid GatedFFNAdd shape or element type")
+	}
+	barrier := r.takeBarrier()
+	rc := C.mtl_recorder_gated_ffn(r.handle, x.handle, gu.handle, down.handle, residual.handle,
+		C.int(rows), C.int(gu.k), C.int(down.k), C.int(gu.qt), C.int(down.qt), barrier)
+	runtime.KeepAlive(gu)
+	runtime.KeepAlive(down)
+	if rc == 1 {
+		r.pendingBarrier = barrier != 0
+		return false, nil
+	}
+	if rc != 0 {
+		return false, fmt.Errorf("metal: GatedFFNAdd failed (%d)", int(rc))
+	}
+	return true, nil
 }
 
 // QMatMulResidentGroup projects three quantized weight segments into a common output.
