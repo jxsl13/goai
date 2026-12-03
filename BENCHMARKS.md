@@ -315,22 +315,18 @@ both are corrected here.
 
 ## 2. LLM inference on Apple silicon — vs llama.cpp Metal
 
-On December 3, 2026, GoAI led llama.cpp v1.1.0 at all eight empty-context
-prompt lengths from 16 to 2,048 tokens in all eight paired campaigns.
-Both engines used the same TinyLlama-1.1B Q4_K_M weights, f16 KV and the
-same M2 Pro. At 128 tokens GoAI reached 2,261.7 tokens/s and llama.cpp
-reached 2,008.1. GoAI also led at all four nonempty decode depths. For a
-64-token generation starting at depth zero, llama.cpp led 185.6 to 184.5.
+On December 3, 2026, GoAI led llama.cpp v1.1.0 in **19 of 19 workload
+medians** on an M2 Pro running TinyLlama-1.1B Q4_K_M with matching f16 K/V.
+The eight paired campaigns covered eight empty-context prompts, six
+cached appends and five single-token generation depths. Generating 64
+tokens from an empty cache measured 195.9 tokens/s for GoAI and
+185.2 for llama.cpp. The comparison enabled fast cached attention.
+[Full workload table, hardware, samples and replay](internal/benchcompare/leadership/evidence/m2-short-decode-20261203/README.md).
 
-GoAI had higher medians for the three 32-token cached appends. llama.cpp
-led for 64, 128 and 256 appended tokens. At 256 tokens after a 1,536-token
-prefix, GoAI reached 1,633.2 tokens/s and llama.cpp reached 1,755.3.
-[All 19 workloads, campaign wins, samples and numerical checks](internal/benchcompare/leadership/evidence/m2-packed-ffn-20261203/README.md).
-
-With `decoder.SetFastCachedAttention(true)`, the 256-token append
-reached 1,963.0 tokens/s. The opt-in mode changes individual logits.
-All 1,344 tested greedy tokens matched the default.
-[Fast mode, all six append shapes and numerical differences](internal/benchcompare/leadership/evidence/m2-f16-cache-flash-20261203/README.md).
+The short-context generation change matched all 24,960,000 tested logits.
+The separate opt-in cached-append mode changes the softmax reduction
+order. It matched all 1,344 tested greedy tokens in its own comparison.
+[Default and fast cached attention accuracy](internal/benchcompare/leadership/evidence/m2-f16-cache-flash-20261203/README.md).
 
 The measurements below use earlier builds and model configurations.
 

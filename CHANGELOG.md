@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Accelerated M2 short-context token generation for float32 and binary16 KV caches. Empty-context TinyLlama generation reached 195.9 tokens/s with f16 KV.
+
 - Added opt-in M2 cached attention for quantized decoders with binary16 K/V. The 256-token TinyLlama append after a 1,536-token prefix reached 1,963.0 tokens/s.
 
 - Packed quantized SwiGLU on Apple M2 and retained half-precision intermediates through the residual addition. A 128-token TinyLlama prompt improved from 2,017.6 to 2,261.7 tokens/s.
