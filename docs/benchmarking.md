@@ -51,6 +51,13 @@ go test ./backend/ref -bench .   # a single package
 Inputs come from `internal/bench` with explicit seeds, so numbers are
 reproducible across runs and machines.
 
+## Float32 matrix multiplication and dense SmolLM2 on M2 Pro, 2026-12-03
+
+GoAI led 63 of 67 matched matrix comparisons against PyTorch MPS and MLX.
+Float32 SmolLM2-135M-Instruct generated 217.6 tokens/s,
+up from 93.3. MLX measured 178.2.
+[Eight campaigns, timing boundaries and numerical checks](../internal/benchcompare/leadership/evidence/m2-dense-matmul-20261203/README.md).
+
 ## Short-context decode and full TinyLlama comparison on M2 Pro, 2026-12-03
 
 64-token generation from an empty f16 cache rose from 184.4 to

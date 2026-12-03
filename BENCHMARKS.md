@@ -131,7 +131,7 @@ thread. GoAI led at each setting from two through twelve.
 | CPU GEMM f32, >L2 shapes | 512×2048×4096, M2 Pro | 1,695 GFLOP/s (raw AMX) | Accelerate 1,294 | **GoAI +31%, in pure Go** |
 | Classical ML fit | 6 methods on the §5 dataset | see §5 and the RBF update above | scikit-learn | GoAI leads the measured M2 RBF fit and the historical ensemble fits. The older §5 table identifies its own versions. |
 | CPU tokenizer encode | GPT-2 BPE 1 MB, M2 Pro | ≈28.2 MB/s (6.7M tok/s) | tiktoken Rust 18.8 | **GoAI 1.50×** (237,208-token parity) |
-| GPU matmul (Apple) | f32 1024³, M2 Pro | 1,376 GFLOP/s (Metal) | torch-mps 4,171 | 3.0× behind (MPS-kernel ceiling) |
+| GPU matmul (Apple) | Queued resident f32 1024³, M2 Pro | 5,097 GFLOP/s | MLX 4,831, torch-mps 4,743 | GoAI led 8/8 campaigns (§4) |
 | Apple-GPU LLM decode | 17.7 M-param toy, M2 Pro | 236 tok/s | llama.cpp Metal 723 | ≈3.1× behind at toy size (see caveat) |
 | Apple-GPU LLM decode, f16 KV | TinyLlama-1.1B Q4_K_M, 64 generated tokens from an empty cache, M2 Pro | 195.9 tok/s | llama.cpp b12774 185.2 tok/s | GoAI led all eight campaigns (§2) |
 | Apple-GPU short prefill, f16 KV | Same model and machine, 16-token prompt | 1,139.8 tok/s | llama.cpp b12774 996.5 tok/s | GoAI led all eight campaigns |
@@ -598,6 +598,12 @@ not a claim that pure Go out-computes the Rust core in isolation.
 
 ## 4. GEMM and core kernels — vs Accelerate, PyTorch, NumPy
 
+GoAI led both PyTorch MPS and MLX in 63 of 67 matched float32 matrix
+comparisons on M2 Pro. An 8×2048 by 2048×2048 queued product fell from
+207.1 to 81.7 µs. MLX measured 81.3 µs. For trained
+SmolLM2-135M-Instruct, an eight-token prompt fell from 28.59 to
+5.57 ms. [Matrix samples, trained forwards and accuracy](internal/benchcompare/leadership/evidence/m2-dense-matmul-20261203/README.md).
+
 *M2 Pro, f32, `GOEXPERIMENT=simd`; paired A/B medians. Source:
 docs/benchmarking.md ADR-0026/ADR-0027 sections and the full comparison
 matrix §T606.*
@@ -628,7 +634,7 @@ Other kernels vs the same-box incumbents:
 |---|---:|---:|---|
 | Conv2D (same per-call transfer+sync contract) | 253 GFLOP/s (Metal) | torch-mps 133 | **GoAI 1.9×** |
 | Multi-head attention forward (CPU, simd) | 1.9 ms | torch-cpu fused SDPA 0.71 ms | 2.6× behind (fusion gap) |
-| MatMul f32 1024³ on GPU | 1,376 GFLOP/s (Metal/MPS) | torch-mps 4,171 | 3.0× behind — Apple's closed MPS kernels; parked as a silicon/API ceiling |
+| MatMul f32 1024³ on GPU, queued resident | 5,097 GFLOP/s | MLX 4,831, torch-mps 4,743 | GoAI led 8/8 M2 campaigns on December 3 |
 
 ## 5. Classical ML — vs scikit-learn
 
@@ -870,7 +876,7 @@ honestly documented deficit with a root cause is a deliverable):
 | GPU prefill vs vLLM (RTX 3060) | 1.9× | fused FlashAttention + zero-overhead scheduling on their side; ours is cuBLAS-batched attention | fused-attention prefill (worker roadmap FRONT A) |
 | Serving decode throughput vs vLLM (matched precision) | 1.1–1.4× | ≈18× CAPABILITY gap CLOSED (paged KV + admit/evict continuous batching + graph-captured f16-KV GQA decode), but at matched f32-accumulate precision vLLM's decode kernels are still 1.1–1.4× faster on this RTX 3060 (FlashAttention + GEMM scheduling); GoAI only reaches parity via its GeForce f16-accumulate trade (§1) | fused FlashAttention/FlashDecoding kernel (shared with the prefill lever) |
 | Same-class Q4 decode vs llama.cpp Q4_K_M | 1.19–1.27× | their iterative quant encoder + fused attention | Q4_K encoder quality + attention fusion |
-| Apple-GPU matmul vs torch-mps | 3.0× | Apple's closed MPS kernel tuning; measured as the platform ceiling | parked (§B39/§T410) — revisit only with new evidence |
+| Apple-GPU f32 matmul | 4 of 67 measured comparisons still favor an incumbent | Small latency gaps depend on shape and synchronization | [All shapes, timing boundaries and results](internal/benchcompare/leadership/evidence/m2-dense-matmul-20261203/README.md) |
 | Materialized GPT objective vs torch-mps (Apple GPU) | 1.131× | `LossAndGrad` intentionally returns 77 host-visible gradients; torch keeps them in MPS tensors | resident `GPTAdamWSession` closes this boundary for full steps and leads 1.667×; retain the objective row as the honest API-specific deficit |
 | Training step vs torch-cpu | 2.24× | GEMM is at AMX parity, but torch fuses SDPA attention + autograd backward; GoAI runs separate NEON kernels | fused-attention/backward CPU kernels |
 | Eager ViT tape training vs torch-mps (Apple GPU) | ≈9.4× | the legacy compositional API materializes an op-by-op tape | complete `LossAndGrad` plus resident `ViTAdamWSession` closes the full-step boundary and leads torch-mps 2.090×; retain the eager row as a distinct API cell |
