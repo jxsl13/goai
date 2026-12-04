@@ -241,6 +241,8 @@ jobs:
         run: go run ./internal/capprobe
       - name: compile everything incl. the Metal cgo backend via go vet
         run: go vet ./...
+      - name: Check MLA gradients and GPT-2 token IDs under race instrumentation
+        run: go test -race -short -count=1 -run '^(TestMLAVJPIsBitIdentical|TestGPT2CorpusRoundTrip)$' ./autograd ./nlp
       - name: test (transparent selective run, §T587)
         run: |
           BASE="${{ github.event.pull_request.base.sha || github.event.before }}"
