@@ -1,0 +1,149 @@
+host,experiment,workers,prefix,engine,min_cosine,top1_matched,positions,max_abs_error
+Apple M2 Pro,revisions,1,32,previous,0.9999999999999998,48,48,0.0
+Apple M2 Pro,revisions,1,32,current,0.9999999999999998,48,48,0.0
+Apple M2 Pro,revisions,1,32,llamacpp,0.9988992344401596,48,48,0.8390297889709473
+Apple M2 Pro,revisions,1,128,previous,0.9999999999999998,48,48,0.0
+Apple M2 Pro,revisions,1,128,current,0.9999999999999998,48,48,0.0
+Apple M2 Pro,revisions,1,128,llamacpp,0.9991637189981815,48,48,0.5915565490722656
+Apple M2 Pro,revisions,1,512,previous,0.9999999999999998,48,48,0.0
+Apple M2 Pro,revisions,1,512,current,0.9999999999999998,48,48,0.0
+Apple M2 Pro,revisions,1,512,llamacpp,0.9993004175234356,48,48,0.5998029708862305
+Apple M2 Pro,revisions,1,1024,previous,0.9999999999999998,48,48,0.0
+Apple M2 Pro,revisions,1,1024,current,0.9999999999999998,48,48,0.0
+Apple M2 Pro,revisions,1,1024,llamacpp,0.9993802579950677,48,48,0.6772384643554688
+Apple M2 Pro,revisions,4,32,previous,0.9999999999999998,48,48,0.0
+Apple M2 Pro,revisions,4,32,current,0.9999999999999998,48,48,0.0
+Apple M2 Pro,revisions,4,32,llamacpp,0.9988992344401596,48,48,0.8390297889709473
+Apple M2 Pro,revisions,4,128,previous,0.9999999999999998,48,48,0.0
+Apple M2 Pro,revisions,4,128,current,0.9999999999999998,48,48,0.0
+Apple M2 Pro,revisions,4,128,llamacpp,0.9991637189981815,48,48,0.5915565490722656
+Apple M2 Pro,revisions,4,512,previous,0.9999999999999998,48,48,0.0
+Apple M2 Pro,revisions,4,512,current,0.9999999999999998,48,48,0.0
+Apple M2 Pro,revisions,4,512,llamacpp,0.9985579166840298,48,48,0.5970226526260376
+Apple M2 Pro,revisions,4,1024,previous,0.9999999999999998,48,48,0.0
+Apple M2 Pro,revisions,4,1024,current,0.9999999999999998,48,48,0.0
+Apple M2 Pro,revisions,4,1024,llamacpp,0.9994643647241728,48,48,0.5726213455200195
+Apple M2 Pro,revisions,8,32,previous,0.9999999999999998,48,48,0.0
+Apple M2 Pro,revisions,8,32,current,0.9999999999999998,48,48,0.0
+Apple M2 Pro,revisions,8,32,llamacpp,0.9988992344401596,48,48,0.8390297889709473
+Apple M2 Pro,revisions,8,128,previous,0.9999999999999998,48,48,0.0
+Apple M2 Pro,revisions,8,128,current,0.9999999999999998,48,48,0.0
+Apple M2 Pro,revisions,8,128,llamacpp,0.9991637189981815,48,48,0.5915565490722656
+Apple M2 Pro,revisions,8,512,previous,0.9999999999999998,48,48,0.0
+Apple M2 Pro,revisions,8,512,current,0.9999999999999998,48,48,0.0
+Apple M2 Pro,revisions,8,512,llamacpp,0.9992871059614803,48,48,0.6506443023681641
+Apple M2 Pro,revisions,8,1024,previous,0.9999999999999998,48,48,0.0
+Apple M2 Pro,revisions,8,1024,current,0.9999999999999998,48,48,0.0
+Apple M2 Pro,revisions,8,1024,llamacpp,0.9993271126823169,48,48,0.6319284439086914
+Apple M2 Pro,revisions,12,32,previous,0.9999999999999998,48,48,0.0
+Apple M2 Pro,revisions,12,32,current,0.9999999999999998,48,48,0.0
+Apple M2 Pro,revisions,12,32,llamacpp,0.9988992344401596,48,48,0.8390297889709473
+Apple M2 Pro,revisions,12,128,previous,0.9999999999999998,48,48,0.0
+Apple M2 Pro,revisions,12,128,current,0.9999999999999998,48,48,0.0
+Apple M2 Pro,revisions,12,128,llamacpp,0.9991637189981815,48,48,0.5915565490722656
+Apple M2 Pro,revisions,12,512,previous,0.9999999999999998,48,48,0.0
+Apple M2 Pro,revisions,12,512,current,0.9999999999999998,48,48,0.0
+Apple M2 Pro,revisions,12,512,llamacpp,0.9992734780801257,48,48,0.6005268096923828
+Apple M2 Pro,revisions,12,1024,previous,0.9999999999999998,48,48,0.0
+Apple M2 Pro,revisions,12,1024,current,0.9999999999999998,48,48,0.0
+Apple M2 Pro,revisions,12,1024,llamacpp,0.9995545039319047,48,48,0.6138858795166016
+Apple M2 Pro,arithmetic,8,32,previous,0.9999999999999999,16,16,0.0
+Apple M2 Pro,arithmetic,8,32,current,0.9999999999999999,16,16,0.0
+Apple M2 Pro,arithmetic,8,32,llamacpp,0.9987363936011401,16,16,0.9446549415588379
+Apple M2 Pro,arithmetic,8,128,previous,0.9999999999999998,16,16,0.0
+Apple M2 Pro,arithmetic,8,128,current,0.9999999999999998,16,16,0.0
+Apple M2 Pro,arithmetic,8,128,llamacpp,0.9994193220689693,16,16,0.5546016693115234
+Apple M2 Pro,arithmetic,8,512,previous,0.9999999999999999,16,16,0.0
+Apple M2 Pro,arithmetic,8,512,current,0.9999999999999999,16,16,0.0
+Apple M2 Pro,arithmetic,8,512,llamacpp,0.9994845392946171,16,16,0.5206089019775391
+Apple M2 Pro,arithmetic,8,1024,previous,0.9999999999999998,16,16,0.0
+Apple M2 Pro,arithmetic,8,1024,current,0.9999999999999998,16,16,0.0
+Apple M2 Pro,arithmetic,8,1024,llamacpp,0.9991278635028887,16,16,0.5782089233398438
+Apple M2 Pro,code,8,32,previous,0.9999999999999999,16,16,0.0
+Apple M2 Pro,code,8,32,current,0.9999999999999999,16,16,0.0
+Apple M2 Pro,code,8,32,llamacpp,0.9986664458892722,16,16,0.8470010757446289
+Apple M2 Pro,code,8,128,previous,0.9999999999999999,16,16,0.0
+Apple M2 Pro,code,8,128,current,0.9999999999999999,16,16,0.0
+Apple M2 Pro,code,8,128,llamacpp,0.9975876181512812,16,16,0.7490463256835938
+Apple M2 Pro,code,8,512,previous,0.9999999999999998,16,16,0.0
+Apple M2 Pro,code,8,512,current,0.9999999999999998,16,16,0.0
+Apple M2 Pro,code,8,512,llamacpp,0.9966368268363102,16,16,1.0929241180419922
+Apple M2 Pro,code,8,1024,previous,0.9999999999999998,16,16,0.0
+Apple M2 Pro,code,8,1024,current,0.9999999999999998,16,16,0.0
+Apple M2 Pro,code,8,1024,llamacpp,0.9984595291021211,16,16,0.6670074462890625
+Apple M2 Pro,german,8,32,previous,0.9999999999999998,16,16,0.0
+Apple M2 Pro,german,8,32,current,0.9999999999999998,16,16,0.0
+Apple M2 Pro,german,8,32,llamacpp,0.9974973822351139,16,16,1.3368887603282928
+Apple M2 Pro,german,8,128,previous,0.9999999999999998,16,16,0.0
+Apple M2 Pro,german,8,128,current,0.9999999999999998,16,16,0.0
+Apple M2 Pro,german,8,128,llamacpp,0.9988105500868836,16,16,0.7403545379638672
+Apple M2 Pro,german,8,512,previous,0.9999999999999998,16,16,0.0
+Apple M2 Pro,german,8,512,current,0.9999999999999998,16,16,0.0
+Apple M2 Pro,german,8,512,llamacpp,0.9984578276984035,16,16,0.7356662750244141
+Apple M2 Pro,german,8,1024,previous,0.9999999999999998,16,16,0.0
+Apple M2 Pro,german,8,1024,current,0.9999999999999998,16,16,0.0
+Apple M2 Pro,german,8,1024,llamacpp,0.9988635580700114,16,16,0.6935224533081055
+AMD EPYC 9V74 80-Core Processor,revisions,4,32,previous,0.9999999999999998,48,48,0.0
+AMD EPYC 9V74 80-Core Processor,revisions,4,32,current,0.9999999999999998,48,48,0.0
+AMD EPYC 9V74 80-Core Processor,revisions,4,128,previous,0.9999999999999998,48,48,0.0
+AMD EPYC 9V74 80-Core Processor,revisions,4,128,current,0.9999999999999998,48,48,0.0
+AMD EPYC 9V74 80-Core Processor,revisions,4,512,previous,0.9999999999999998,48,48,0.0
+AMD EPYC 9V74 80-Core Processor,revisions,4,512,current,0.9999999999999998,48,48,0.0
+AMD EPYC 9V74 80-Core Processor,revisions,4,1024,previous,0.9999999999999998,48,48,0.0
+AMD EPYC 9V74 80-Core Processor,revisions,4,1024,current,0.9999999999999998,48,48,0.0
+AMD EPYC 9V74 80-Core Processor,incumbent,1,32,cpu-q8k,0.9999999999999998,48,48,0.0
+AMD EPYC 9V74 80-Core Processor,incumbent,1,32,blas,0.9999999999999998,48,48,0.0
+AMD EPYC 9V74 80-Core Processor,incumbent,1,32,llamacpp,0.9986595580331065,48,48,0.8299012184143066
+AMD EPYC 9V74 80-Core Processor,incumbent,1,128,cpu-q8k,0.9999999999999998,48,48,0.0
+AMD EPYC 9V74 80-Core Processor,incumbent,1,128,blas,0.9999999999999998,48,48,0.0
+AMD EPYC 9V74 80-Core Processor,incumbent,1,128,llamacpp,0.9990002548066317,48,48,0.5280427932739258
+AMD EPYC 9V74 80-Core Processor,incumbent,1,512,cpu-q8k,0.9999999999999998,48,48,0.0
+AMD EPYC 9V74 80-Core Processor,incumbent,1,512,blas,0.9999999999999998,48,48,0.0
+AMD EPYC 9V74 80-Core Processor,incumbent,1,512,llamacpp,0.9988429234748917,48,48,0.550513744354248
+AMD EPYC 9V74 80-Core Processor,incumbent,1,1024,cpu-q8k,0.9999999999999998,48,48,0.0
+AMD EPYC 9V74 80-Core Processor,incumbent,1,1024,blas,0.9999999999999998,48,48,0.0
+AMD EPYC 9V74 80-Core Processor,incumbent,1,1024,llamacpp,0.9995552027241555,48,48,0.5392484627664089
+AMD EPYC 9V74 80-Core Processor,incumbent,4,32,cpu-q8k,0.9999999999999998,48,48,0.0
+AMD EPYC 9V74 80-Core Processor,incumbent,4,32,blas,0.9999999999999998,48,48,0.0
+AMD EPYC 9V74 80-Core Processor,incumbent,4,32,llamacpp,0.9986595580331065,48,48,0.8299012184143066
+AMD EPYC 9V74 80-Core Processor,incumbent,4,128,cpu-q8k,0.9999999999999998,48,48,0.0
+AMD EPYC 9V74 80-Core Processor,incumbent,4,128,blas,0.9999999999999998,48,48,0.0
+AMD EPYC 9V74 80-Core Processor,incumbent,4,128,llamacpp,0.9990002548066317,48,48,0.5280427932739258
+AMD EPYC 9V74 80-Core Processor,incumbent,4,512,cpu-q8k,0.9999999999999998,48,48,0.0
+AMD EPYC 9V74 80-Core Processor,incumbent,4,512,blas,0.9999999999999998,48,48,0.0
+AMD EPYC 9V74 80-Core Processor,incumbent,4,512,llamacpp,0.9986594061359855,48,48,0.658898115158081
+AMD EPYC 9V74 80-Core Processor,incumbent,4,1024,cpu-q8k,0.9999999999999998,48,48,0.0
+AMD EPYC 9V74 80-Core Processor,incumbent,4,1024,blas,0.9999999999999998,48,48,0.0
+AMD EPYC 9V74 80-Core Processor,incumbent,4,1024,llamacpp,0.9993945969799406,48,48,0.5698957443237305
+Neoverse-N2,revisions,4,32,previous,0.9999999999999998,48,48,0.0
+Neoverse-N2,revisions,4,32,current,0.9999999999999998,48,48,0.0
+Neoverse-N2,revisions,4,128,previous,0.9999999999999998,48,48,0.0
+Neoverse-N2,revisions,4,128,current,0.9999999999999998,48,48,0.0
+Neoverse-N2,revisions,4,512,previous,0.9999999999999998,48,48,0.0
+Neoverse-N2,revisions,4,512,current,0.9999999999999998,48,48,0.0
+Neoverse-N2,revisions,4,1024,previous,0.9999999999999998,48,48,0.0
+Neoverse-N2,revisions,4,1024,current,0.9999999999999998,48,48,0.0
+Neoverse-N2,incumbent,1,32,cpu-q8k,0.9999999999999998,48,48,0.0
+Neoverse-N2,incumbent,1,32,blas,0.9999999999999998,48,48,0.0
+Neoverse-N2,incumbent,1,32,llamacpp,0.9989800542314267,48,48,0.8649406433105469
+Neoverse-N2,incumbent,1,128,cpu-q8k,0.9999999999999998,48,48,0.0
+Neoverse-N2,incumbent,1,128,blas,0.9999999999999998,48,48,0.0
+Neoverse-N2,incumbent,1,128,llamacpp,0.9991108485296848,48,48,0.5520482063293457
+Neoverse-N2,incumbent,1,512,cpu-q8k,0.9999999999999998,48,48,0.0
+Neoverse-N2,incumbent,1,512,blas,0.9999999999999998,48,48,0.0
+Neoverse-N2,incumbent,1,512,llamacpp,0.998782599603598,48,48,0.5471819490194321
+Neoverse-N2,incumbent,1,1024,cpu-q8k,0.9999999999999998,48,48,0.0
+Neoverse-N2,incumbent,1,1024,blas,0.9999999999999998,48,48,0.0
+Neoverse-N2,incumbent,1,1024,llamacpp,0.9995596765470178,48,48,0.554387092590332
+Neoverse-N2,incumbent,4,32,cpu-q8k,0.9999999999999998,48,48,0.0
+Neoverse-N2,incumbent,4,32,blas,0.9999999999999998,48,48,0.0
+Neoverse-N2,incumbent,4,32,llamacpp,0.9989800542314267,48,48,0.8649406433105469
+Neoverse-N2,incumbent,4,128,cpu-q8k,0.9999999999999998,48,48,0.0
+Neoverse-N2,incumbent,4,128,blas,0.9999999999999998,48,48,0.0
+Neoverse-N2,incumbent,4,128,llamacpp,0.9991108485296848,48,48,0.5520482063293457
+Neoverse-N2,incumbent,4,512,cpu-q8k,0.9999999999999998,48,48,0.0
+Neoverse-N2,incumbent,4,512,blas,0.9999999999999998,48,48,0.0
+Neoverse-N2,incumbent,4,512,llamacpp,0.9989697306690966,48,48,0.5437259674072266
+Neoverse-N2,incumbent,4,1024,cpu-q8k,0.9999999999999998,48,48,0.0
+Neoverse-N2,incumbent,4,1024,blas,0.9999999999999998,48,48,0.0
+Neoverse-N2,incumbent,4,1024,llamacpp,0.99948886868917,48,48,0.6583042144775391

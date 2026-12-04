@@ -1,0 +1,17 @@
+host,experiment,workers,tokens_sha256,rounds,samples_per_window
+Apple M2 Pro,incumbent,1,8549cf0eaebcc48d4e1bf965f73e564b2498928db90739c3a8be0b14700ce270,8,3
+Apple M2 Pro,incumbent,4,8549cf0eaebcc48d4e1bf965f73e564b2498928db90739c3a8be0b14700ce270,8,3
+Apple M2 Pro,incumbent,8,8549cf0eaebcc48d4e1bf965f73e564b2498928db90739c3a8be0b14700ce270,8,3
+Apple M2 Pro,incumbent,12,8549cf0eaebcc48d4e1bf965f73e564b2498928db90739c3a8be0b14700ce270,8,3
+Apple M2 Pro,combined-runtime,8,8549cf0eaebcc48d4e1bf965f73e564b2498928db90739c3a8be0b14700ce270,8,3
+Apple M2 Pro,arithmetic,8,bdd4ae2890c29a98d61e5d69308543e3fe6d0cbf45e818ec730162f66c6bd7b0,1,1
+Apple M2 Pro,code,8,c20f6ca44521b0dc9ecaacb025b0e9b84efe20f52ff0c5dfe43f0e3acebb0dea,1,1
+Apple M2 Pro,german,8,45011457f03b23155ac029a3479c35fb8ffaa87cd55a0be85d434f333465173d,1,1
+AMD EPYC 7763 64-Core Processor,incumbent,1,8549cf0eaebcc48d4e1bf965f73e564b2498928db90739c3a8be0b14700ce270,8,3
+AMD EPYC 7763 64-Core Processor,incumbent,4,8549cf0eaebcc48d4e1bf965f73e564b2498928db90739c3a8be0b14700ce270,8,3
+Neoverse-N2,incumbent,1,8549cf0eaebcc48d4e1bf965f73e564b2498928db90739c3a8be0b14700ce270,8,3
+Neoverse-N2,incumbent,4,8549cf0eaebcc48d4e1bf965f73e564b2498928db90739c3a8be0b14700ce270,8,3
+Neoverse-N2,earlier-incumbent,1,8549cf0eaebcc48d4e1bf965f73e564b2498928db90739c3a8be0b14700ce270,8,3
+Neoverse-N2,earlier-incumbent,4,8549cf0eaebcc48d4e1bf965f73e564b2498928db90739c3a8be0b14700ce270,8,3
+INTEL(R) XEON(R) PLATINUM 8573C,earlier-incumbent,1,8549cf0eaebcc48d4e1bf965f73e564b2498928db90739c3a8be0b14700ce270,8,3
+INTEL(R) XEON(R) PLATINUM 8573C,earlier-incumbent,4,8549cf0eaebcc48d4e1bf965f73e564b2498928db90739c3a8be0b14700ce270,8,3
