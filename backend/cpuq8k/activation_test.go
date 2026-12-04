@@ -15,6 +15,12 @@ import (
 	"github.com/jxsl13/goai/tensor"
 )
 
+func quantize(x []float32) (activationRow, bool) {
+	var r activationRow
+	ok := r.quantize(x)
+	return r, ok
+}
+
 func TestActivationRounding(t *testing.T) {
 	if _, ok := backend.Get(backend.CPUQ8K); !ok {
 		t.Skip("requires vector kernel")
@@ -161,6 +167,30 @@ func TestVectorActivationMatchesReference(t *testing.T) {
 		row[i] = math.Float32frombits(0x7fc15000 + uint32(i))
 		if _, ok := quantize(row); ok {
 			t.Fatalf("accepted NaN at %d", i)
+		}
+	}
+}
+
+func TestReuseActivationRow(t *testing.T) {
+	if _, ok := backend.Get(backend.CPUQ8K); !ok {
+		t.Skip("requires vector kernel")
+	}
+	var reused activationRow
+	for _, blocks := range []int{8, 1, 0, 3, 32, 4, 17} {
+		x := make([]float32, blocks*256)
+		for i := range x {
+			x[i] = float32((i+blocks)%127-63) / 8
+		}
+		if blocks > 0 {
+			x[len(x)-1] = float32(math.NaN())
+			if reused.quantize(x) {
+				t.Fatal("accepted a nonfinite last block")
+			}
+			clear(x[len(x)-256:])
+		}
+		want, ok := quantize(x)
+		if !ok || !reused.quantize(x) || !slices.Equal(want, reused) {
+			t.Fatalf("reused scratch differs for %d blocks", blocks)
 		}
 	}
 }

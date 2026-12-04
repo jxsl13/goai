@@ -121,15 +121,19 @@ func (w *weight) Close() error {
 	return nil
 }
 
-func quantize(x []float32) ([]C.q8k_activation, bool) {
-	blocks := make([]C.q8k_activation, len(x)/256)
-	if len(blocks) == 0 {
-		return blocks, true
+// Each projection owns its scratch until its last native worker returns.
+type activationRow []C.q8k_activation
+
+var activations = sync.Pool{New: func() any { return new(activationRow) }}
+
+func (r *activationRow) quantize(x []float32) bool {
+	n := len(x) / 256
+	if cap(*r) < n {
+		*r = make(activationRow, n)
+	} else {
+		*r = (*r)[:n]
 	}
-	if C.q8k_quantize((*C.float)(&x[0]), &blocks[0], C.int(len(blocks))) == 0 {
-		return nil, false
-	}
-	return blocks, true
+	return n == 0 || C.q8k_quantize((*C.float)(&x[0]), &(*r)[0], C.int(n)) != 0
 }
 
 func (w *weight) QMatMul(x *tensor.Tensor) (*tensor.Tensor, error) {
@@ -157,10 +161,12 @@ func (w *weight) QMatMul(x *tensor.Tensor) (*tensor.Tensor, error) {
 		}
 	}
 	x = x.Contiguous()
-	q, ok := quantize(x.Storage().F32()[x.Offset():][:w.cols])
-	if !ok {
+	row := activations.Get().(*activationRow)
+	defer activations.Put(row)
+	if !row.quantize(x.Storage().F32()[x.Offset():][:w.cols]) {
 		return gguf.QMatMul(x, w.original(), w.qt, w.rows, w.cols)
 	}
+	q := *row
 	out := tensor.New(tensor.F32, tensor.Shape{1, w.rows})
 	dst := out.Storage().F32()
 	tiles := w.rows / 4

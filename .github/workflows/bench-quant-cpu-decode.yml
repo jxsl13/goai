@@ -156,6 +156,26 @@ jobs:
               --tokens results/tokens.txt --previous "$RUNNER_TEMP/previous-worker" --current "$RUNNER_TEMP/goai-worker" \
               --workers "$(nproc)" --rounds 4 --samples 3 --streams 1 2 4 --output results/concurrent
           fi
+      - name: Measure resident projection time and allocations
+        if: github.event_name == 'pull_request' || inputs.baseline != ''
+        run: |
+          if [ ! -f previous/backend/cpuq8k/backend.go ]; then exit 0; fi
+          cp current/backend/cpuq8k/activation_bench_test.go previous/backend/cpuq8k/
+          for revision in previous current; do
+            go -C "$revision" test -c -tags q8k -o "$RUNNER_TEMP/$revision-projection.test" ./backend/cpuq8k
+          done
+          mkdir results/projections
+          for workers in $(printf '%s\n' 1 "$(nproc)" | sort -un); do
+            for round in 1 2 3 4 5 6; do
+              order=(previous current)
+              if ((round % 2 == 0)); then order=(current previous); fi
+              for revision in "${order[@]}"; do
+                "$RUNNER_TEMP/$revision-projection.test" -test.run='^$' -test.bench='^BenchmarkResidentProjection$' \
+                  -test.cpu="$workers" -test.benchtime=50ms -test.count=3 -test.benchmem \
+                  > "results/projections/$revision-$workers-$round.txt"
+              done
+            done
+          done
       - name: Verify and compare grouped-query attention
         if: github.event_name == 'pull_request' || inputs.baseline != ''
         run: |
