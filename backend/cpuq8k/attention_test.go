@@ -74,3 +74,23 @@ func TestResidentProviderOrdinaryAttention(t *testing.T) {
 		}
 	}
 }
+
+func TestProjectionParkingAfterOverlappingRequests(t *testing.T) {
+	var pool workerPool
+	const limit = 4
+	pool.enter(limit)
+	pool.enter(limit)
+	pool.leave()
+	pool.leave()
+	if pool.parkDelay == 0 {
+		t.Fatal("overlap immediately allowed a park")
+	}
+	initial := pool.parkDelay
+	for i := range initial {
+		pool.enter(limit)
+		pool.leave()
+		if pool.parkDelay != initial-i-1 {
+			t.Fatalf("unshared product %d left delay %d", i, pool.parkDelay)
+		}
+	}
+}

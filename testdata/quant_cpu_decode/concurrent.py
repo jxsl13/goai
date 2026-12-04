@@ -33,7 +33,7 @@ def compare(args):
                     order.reverse()
                 for engine, binary in order:
                     subprocess.run([binary, args.model, args.tokens, dest, str(args.samples), str(streams)],
-                                   env=env, check=True)
+                                   env={**env, "GOAI_QUANT_CPU_APPEND_ONLY": "1" if args.append_only and engine == "current" else "0"}, check=True)
                     with (dest/"logits.f32").open("rb") as f:
                         trace = hashlib.file_digest(f, "sha256").hexdigest()
                     size = (dest/"logits.f32").stat().st_size
@@ -64,6 +64,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ("model", "tokens", "previous", "current", "output"):
         parser.add_argument("--"+key, required=True, type=lambda s: Path(s).resolve())
+    parser.add_argument("--append-only", action="store_true", help="use privately owned caches in the current worker")
     parser.add_argument("--workers", type=int, required=True)
     parser.add_argument("--streams", nargs="+", type=int, default=[1, 2, 4])
     parser.add_argument("--rounds", type=int, default=4)

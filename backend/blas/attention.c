@@ -58,14 +58,16 @@ static double exp_sum(double *x, int n, double peak) {
 // Each query head maintains the maximum, unnormalized softmax sum and
 // weighted output over all tiles seen so far. A higher maximum rescales
 // the preceding tiles before the next DGEMM adds its contribution.
-int host_blas_attention(const float *q, const float *k, const float *v,
+// A nonzero packed_head_stride addresses previously widened, validated
+// rows in a private head-major cache. The unit is double elements.
+int host_blas_attention(const float *q, const void *k, const void *v,
                         float *out, double *scratch, const double *slopes,
                         int keys, int heads, int kv_heads, int dim,
                         int key_stride, int value_stride, int block, int tile,
-                        double scale) {
+                        double scale, size_t packed_head_stride) {
   int rep = heads / kv_heads;
   double *packed = scratch;
-  double *scores = packed + (size_t)tile * dim;
+  double *scores = packed_head_stride ? scratch : packed + (size_t)tile * dim;
   double *query = scores + (size_t)block * tile;
   double *weighted = query + (size_t)block * dim;
   double *maxima = weighted + (size_t)block * dim;
@@ -82,11 +84,14 @@ int host_blas_attention(const float *q, const float *k, const float *v,
       }
       for (int start = 0; start < keys;) {
         int n = keys - start < tile ? keys - start : tile;
-        if (!pack_rows(packed, k + (size_t)start * key_stride + kv * dim, n,
-                       dim, key_stride))
+        const double *key_tile = packed;
+        if (packed_head_stride) {
+          key_tile = (const double *)k + (size_t)kv * packed_head_stride + (size_t)start * dim;
+        } else if (!pack_rows(packed, (const float *)k + (size_t)start * key_stride + kv * dim, n, dim, key_stride)) {
           return 0;
+        }
         cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasTrans, rows, n, dim,
-                    scale, query, dim, packed, dim, 0, scores, tile);
+                    scale, query, dim, key_tile, dim, 0, scores, tile);
         for (int h = 0; h < rows; ++h) {
           double *row = scores + (size_t)h * tile;
           if (slopes) {
@@ -103,11 +108,14 @@ int host_blas_attention(const float *q, const float *k, const float *v,
           maxima[h] = peak;
           sums[h] += exp_sum(row, n, peak);
         }
-        if (!pack_rows(packed, v + (size_t)start * value_stride + kv * dim, n,
-                       dim, value_stride))
+        const double *value_tile = packed;
+        if (packed_head_stride) {
+          value_tile = (const double *)v + (size_t)kv * packed_head_stride + (size_t)start * dim;
+        } else if (!pack_rows(packed, (const float *)v + (size_t)start * value_stride + kv * dim, n, dim, value_stride)) {
           return 0;
+        }
         cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, rows, dim, n, 1,
-                    scores, tile, packed, dim, start ? 1 : 0, weighted, dim);
+                    scores, tile, value_tile, dim, start ? 1 : 0, weighted, dim);
         start += n;
       }
       for (int h = 0; h < rows; ++h) {

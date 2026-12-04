@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"sync"
 	"time"
@@ -133,6 +134,29 @@ func main() {
 	check(f.Close())
 }
 
+// A closure owns a single request's cache in either benchmark mode. The
+// previous-revision worker can still build when the new API is absent.
+func tokenDecoder(model *nlp.QuantLlama, ctx *backend.Context) func(int) (*tensor.Tensor, error) {
+	if os.Getenv("GOAI_QUANT_CPU_APPEND_ONLY") == "1" {
+		factory, ok := any(model).(interface {
+			NewDecoder(*backend.Context) func(int) (*tensor.Tensor, error)
+		})
+		if !ok {
+			panic("worker has no append-only decoder")
+		}
+		return factory.NewDecoder(ctx)
+	}
+	cache := model.NewCache()
+	pos := 0
+	return func(id int) (*tensor.Tensor, error) {
+		t, err := model.DecodeStep(ctx, cache, id, pos)
+		if err == nil {
+			pos++
+		}
+		return t, err
+	}
+}
+
 // concurrent measures independent requests using the same model weights.
 // Cache construction, prefix preparation and goroutine startup precede timing.
 func concurrent(model *nlp.QuantLlama, ctx *backend.Context, ids []int, out string, samples, streams int) {
@@ -142,9 +166,9 @@ func concurrent(model *nlp.QuantLlama, ctx *backend.Context, ids []int, out stri
 		ready.Add(streams)
 		for s := range streams {
 			done.Go(func() {
-				cache := model.NewCache()
+				decode := tokenDecoder(model, ctx)
 				step := func(pos int) *tensor.Tensor {
-					y, e := model.DecodeStep(ctx, cache, ids[(pos+7*s)%len(ids)], pos)
+					y, e := decode(ids[(pos+7*s)%len(ids)])
 					check(e)
 					return y
 				}
@@ -231,7 +255,8 @@ func longAttention(model *nlp.QuantLlama, ctx *backend.Context, ids []int, out s
 	if samples > 6 || model.Config.Ctx < 1024+steps*samples {
 		panic("long attention requires at most six samples and room for the final cache window")
 	}
-	cache := model.NewCache()
+	decode := tokenDecoder(model, ctx)
+
 	timings, err := os.Create(filepath.Join(out, "samples.csv"))
 	check(err)
 	logits, err := os.Create(filepath.Join(out, "logits.f32"))
@@ -240,10 +265,17 @@ func longAttention(model *nlp.QuantLlama, ctx *backend.Context, ids []int, out s
 	check(err)
 	pos := 0
 	next := func() *tensor.Tensor {
-		t, err := model.DecodeStep(ctx, cache, ids[pos%len(ids)], pos)
+		t, err := decode(ids[pos%len(ids)])
 		check(err)
 		pos++
 		return t
+	}
+	var memory *os.File
+	if os.Getenv("GOAI_QUANT_CPU_BENCH_MEMORY") == "1" {
+		memory, err = os.Create(filepath.Join(out, "memory.csv"))
+		check(err)
+		_, err = fmt.Fprintln(memory, "prefix,position,heap_allocated,heap_inuse")
+		check(err)
 	}
 	for _, prefix := range []int{32, 128, 512, 1024} {
 		for pos < prefix {
@@ -265,6 +297,17 @@ func longAttention(model *nlp.QuantLlama, ctx *backend.Context, ids []int, out s
 				check(binary.Write(logits, binary.LittleEndian, t.Storage().F32()[t.Offset():][:model.Config.Vocab]))
 			}
 		}
+		if memory != nil {
+			runtime.GC()
+			var stats runtime.MemStats
+			runtime.ReadMemStats(&stats)
+			_, err = fmt.Fprintf(memory, "%d,%d,%d,%d\n", prefix, pos, stats.HeapAlloc, stats.HeapInuse)
+			check(err)
+			runtime.KeepAlive(next)
+		}
+	}
+	if memory != nil {
+		check(memory.Close())
 	}
 	check(logits.Close())
 	check(timings.Close())

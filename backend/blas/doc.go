@@ -32,4 +32,8 @@
 //
 // Further reading includes the BLAS Technical Forum standard for GEMM, GEMV
 // and row-major transpose conventions.
+// A QuantLlama decoder created with NewDecoder can retain a head-major,
+// float64 copy of append-only float32 K/V rows when attention is routed
+// here. Each layer and stream owns its packed history. DecodeStep with a
+// public LlamaCache continues to read the supplied tensors on each call.
 package blas
