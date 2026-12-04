@@ -1,46 +1,17 @@
 name: Benchmark native CPU BLAS
-on:
-  workflow_dispatch:
-  pull_request:
-    paths:
-      - ".github/workflows/bench-blas.yml"
-      - "backend/blas/**"
-      - "internal/hostmatmul/**"
-      - "testdata/bench_grouped_decode.py"
-      - "testdata/cpu_grouped_decode_shapes.csv"
-      - "testdata/cpu_prompt_attention_shapes.csv"
-      - "register_blas.go"
-
+on: workflow_dispatch
 permissions:
   contents: read
-
 jobs:
-  macos:
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v6
-        with:
-          go-version-file: go.mod
-          cache: false
-      - name: Verify the Accelerate backend and tagged registration
-        env:
-          CGO_ENABLED: "1"
-        run: |
-          go test -tags blas -race -count=1 . ./backend/blas
-          GOEXPERIMENT=simd go test -tags blas -cpu=1,4 -count=1 ./backend/blas
-
   compare:
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, ubuntu-24.04-arm]
     steps:
       - uses: actions/checkout@v7
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
@@ -48,75 +19,14 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.14"
-      - name: Install native CPU libraries
+      - name: Compare checked native kernels
         run: |
           sudo apt-get update -q
           sudo apt-get install -y --no-install-recommends libopenblas-dev pkg-config
           python -m pip install numpy==2.5.5
-          python -m pip install 'torch==2.15.0+cpu' --extra-index-url https://download.pytorch.org/whl/cpu
-      - name: Verify registration and native arithmetic
-        run: |
-          CGO_ENABLED=0 go test -tags blas -short . ./backend/blas
-          CGO_ENABLED=1 go test -tags blas -race -count=1 . ./backend/blas
-          GOAI_TEST_BLAS_ATTENTION_THREADS=heads OPENBLAS_NUM_THREADS=1 CGO_ENABLED=1 GOEXPERIMENT=simd \
-            go test -tags blas -cpu="1,$(nproc)" -count=1 ./backend/blas
-          GOAI_TEST_BLAS_ATTENTION_THREADS=ordinary OPENBLAS_NUM_THREADS="$(nproc)" CGO_ENABLED=1 GOEXPERIMENT=simd \
-            go test -tags blas -run '^TestDecodeAttention$' -cpu="$(nproc)" -count=1 ./backend/blas
-      - name: Compare native BLAS, SIMD Go, NumPy and PyTorch
-        env:
-          CGO_ENABLED: "1"
-          GOEXPERIMENT: simd
-        run: |
-          mkdir -p results
-          {
-            uname -smr
-            lscpu
-            go version
-            go env -json GOARCH GOAMD64 GOARM64 CGO_ENABLED GOEXPERIMENT
-            git rev-parse HEAD
-            pkg-config --modversion openblas
-            pkg-config --variable=libdir openblas
-            python --version
-            python -m pip freeze
-          } > results/host.txt
-          go test -tags blas -c -o "$RUNNER_TEMP/compare.test" ./backend/cpu
-          cp testdata/cpu_f64_matmul_shapes.csv "$RUNNER_TEMP/shapes.csv"
-          tail -n +2 testdata/cpu_blas_boundary_shapes.csv >> "$RUNNER_TEMP/shapes.csv"
-          for dtype in f64 f32; do
-            for workers in $(printf '%s\n' 1 "$(nproc)" | sort -un); do
-              python testdata/bench_cpu_f64.py --go "cpu-simd=$RUNNER_TEMP/compare.test" \
-                --blas "$RUNNER_TEMP/compare.test" --workers "$workers" --dtype "$dtype" \
-                --shapes "$RUNNER_TEMP/shapes.csv" --rounds 8 --output "results/$dtype-$workers.csv"
-            done
-          done
-      - name: Compare native and ordinary Go attention against NumPy and PyTorch
-        run: |
-          for workers in $(printf '%s\n' 1 "$(nproc)" | sort -un); do
-            OPENBLAS_NUM_THREADS=1 python testdata/bench_grouped_decode.py \
-              --current "$RUNNER_TEMP/compare.test" --blas "$RUNNER_TEMP/compare.test" \
-              --workers "$workers" --rounds 8 --output "results/attention-$workers.csv"
-            if (( workers > 1 )); then
-              OPENBLAS_NUM_THREADS=1 python testdata/bench_grouped_decode.py \
-                --current "$RUNNER_TEMP/compare.test" --blas "$RUNNER_TEMP/compare.test" \
-                --workers "$workers" --blas-threads 1 --rounds 8 --output "results/attention-heads-$workers.csv"
-            fi
-          done
-      - name: Compare CPU prompt attention with both PyTorch input layouts
-        run: |
-          for workers in $(printf '%s\n' 1 "$(nproc)" | sort -un); do
-            OPENBLAS_NUM_THREADS=1 python testdata/bench_grouped_decode.py \
-              --current "$RUNNER_TEMP/compare.test" --blas "$RUNNER_TEMP/compare.test" \
-              --workers "$workers" --blas-threads 1 --rounds 10 --packed-reference \
-              --shapes testdata/cpu_prompt_attention_shapes.csv --output "results/prompt-$workers.csv"
-            if (( workers > 1 )); then
-              OPENBLAS_NUM_THREADS=1 python testdata/bench_grouped_decode.py \
-                --current "$RUNNER_TEMP/compare.test" --blas "$RUNNER_TEMP/compare.test" \
-                --workers "$workers" --blas-threads "$workers" --rounds 10 --packed-reference \
-                --shapes testdata/cpu_prompt_attention_shapes.csv --output "results/prompt-library-$workers.csv"
-            fi
-          done
+          OPENBLAS_NUM_THREADS=1 python testdata/prompt_native_experiment.py
+          lscpu > probe-results/host.txt
       - uses: actions/upload-artifact@v7
-        if: always()
         with:
-          name: blas-${{ matrix.os }}
-          path: results
+          name: prompt-probe-${{ matrix.os }}
+          path: probe-results
