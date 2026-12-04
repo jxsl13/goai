@@ -30,6 +30,14 @@ type IntoBackend interface {
 	IntoKernel(op Op, dtype tensor.Dtype) (k IntoKernel, ok bool)
 }
 
+// RoutedKernelObserver lets the current backend release execution resources
+// before an explicit per-op override runs on another backend. Execute calls
+// it after the destination advertises the requested kernel. Implementations
+// must allow concurrent calls and treat inputs and attributes as read-only.
+type RoutedKernelObserver interface {
+	BeforeRoutedKernel(destination Backend, op Op, inputs []*tensor.Tensor, attrs Attrs)
+}
+
 // Backend is a named compute implementation for one device.
 //
 // Execution/sync model (§V14): Execute returns output tensors that are final

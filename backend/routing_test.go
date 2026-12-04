@@ -1,6 +1,7 @@
 package backend
 
 import (
+	"maps"
 	"testing"
 
 	"github.com/jxsl13/goai/tensor"
@@ -181,5 +182,63 @@ func TestRoutingCopyOnWrite(t *testing.T) {
 	}
 	if base.opBackends != nil {
 		t.Errorf("WithLayerBackend must not mutate base, got %v", base.opBackends)
+	}
+}
+
+type observingBackend struct {
+	*spyBackend
+	before func(Backend, Op, []*tensor.Tensor, Attrs)
+}
+
+func (s *observingBackend) BeforeRoutedKernel(dst Backend, op Op, inputs []*tensor.Tensor, attrs Attrs) {
+	s.before(dst, op, inputs, attrs)
+}
+
+func TestRoutingObserverRunsBeforeExplicitKernel(t *testing.T) {
+	target := &spyBackend{name: "observed-route-target", kern: scaleKernel}
+	missing := &spyBackend{name: "observed-route-missing"}
+	home := &observingBackend{spyBackend: &spyBackend{name: "observed-route-home", kern: scaleKernel}}
+	Register(target)
+	Register(missing)
+	Register(home)
+	t.Cleanup(func() {
+		regMu.Lock()
+		defer regMu.Unlock()
+		tables := maps.Clone(*registeredDispatchTables.Load())
+		for _, b := range []Backend{home, target, missing} {
+			delete(registry, b.Name())
+			delete(tables, b.Name())
+		}
+		registeredDispatchTables.Store(&tables)
+		registryGeneration.Add(1)
+	})
+	x := tensor.FromFloat64(tensor.Shape{1}, []float64{2})
+	inputs := []*tensor.Tensor{x}
+	observed := 0
+	home.before = func(dst Backend, op Op, in []*tensor.Tensor, attrs Attrs) {
+		if dst != target || op != OpAdd || len(in) != 1 || in[0] != x || attrs != nil || len(target.ran) != observed {
+			t.Fatalf("unexpected route to %v for %v", dst.Name(), op)
+		}
+		observed++
+	}
+	ctx := newRoutingCtx(home)
+	for _, c := range []*Context{ctx, ctx.WithOpBackend(OpAdd, home.Name()), ctx.WithOpBackend(OpAdd, missing.Name()), ctx.WithOpBackend(OpAdd, "absent-route-target")} {
+		if _, err := Execute(c, OpAdd, inputs, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if observed != 0 {
+		t.Fatal("observed an operation which ran on the home backend")
+	}
+	routed := ctx.WithOpBackend(OpAdd, target.Name())
+	out, err := Execute(routed, OpAdd, inputs, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = ExecuteInto(routed, OpAdd, inputs, out, nil); err != nil {
+		t.Fatal(err)
+	}
+	if observed != 2 || len(target.ran) != 2 || out[0].AtF64(0) != 4 {
+		t.Fatalf("observed %d calls, target ran %d", observed, len(target.ran))
 	}
 }

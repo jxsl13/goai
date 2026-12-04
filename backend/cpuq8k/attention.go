@@ -11,10 +11,22 @@ import (
 // projection helpers. Park idle helpers before a sufficiently large
 // single-query call. The next projection wakes only the helpers it needs.
 func (p provider) attention(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs) ([]*tensor.Tensor, error) {
+	p.parkForAttention(in, attrs)
+	return p.mha(ctx.WithBackend(p.cpu), in, attrs)
+}
+
+// BeforeRoutedKernel yields the projection cores when an explicit CPU
+// attention override bypasses the provider's ordinary attention kernel.
+func (p provider) BeforeRoutedKernel(destination backend.Backend, op backend.Op, in []*tensor.Tensor, attrs backend.Attrs) {
+	if op == backend.OpMHA && destination.Device().Kind() == tensor.KindCPU {
+		p.parkForAttention(in, attrs)
+	}
+}
+
+func (p provider) parkForAttention(in []*tensor.Tensor, attrs backend.Attrs) {
 	if p.pool != nil && shouldParkForAttention(in, attrs) {
 		p.pool.parkIdle()
 	}
-	return p.mha(ctx.WithBackend(p.cpu), in, attrs)
 }
 
 func shouldParkForAttention(in []*tensor.Tensor, attrs backend.Attrs) bool {

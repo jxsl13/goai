@@ -65,6 +65,11 @@ def compare(args):
         "user_ns",
         "sys_ns",
     ]
+    control = "previous" if args.previous_go else args.control_backend
+    candidate = "current" if args.previous_go else args.attention_backend
+    engines = [control, candidate]
+    if args.cpp:
+        engines.append("llamacpp")
     with (
         tempfile.TemporaryDirectory() as td,
         (args.output / "samples.csv").open("w", newline="") as stream,
@@ -81,11 +86,6 @@ def compare(args):
             ):
                 env[name] = str(workers)
             for campaign in range(1, args.rounds + 1):
-                engines = (
-                    [args.control_backend, args.attention_backend, "llamacpp"]
-                    if args.cpp
-                    else [args.control_backend, args.attention_backend]
-                )
                 offset = (campaign - 1) % len(engines)
                 order = engines[offset:] + engines[:offset]
                 if args.cpp and (campaign - 1) // len(engines) % 2:
@@ -124,12 +124,18 @@ def compare(args):
                         ) != list(map(int, args.tokens.read_text().split())):
                             raise ValueError("llama.cpp used different token IDs")
                     else:
-                        native_env = {**env, "GOAI_QUANT_CPU_ATTENTION": engine}
-                        if engine == "blas" and args.blas_threads:
+                        route = args.attention_backend if args.previous_go else engine
+                        worker = (
+                            args.previous_go
+                            if args.previous_go and engine == control
+                            else args.go
+                        )
+                        native_env = {**env, "GOAI_QUANT_CPU_ATTENTION": route}
+                        if route == "blas" and args.blas_threads:
                             native_env["OPENBLAS_NUM_THREADS"] = str(args.blas_threads)
                         subprocess.run(
                             [
-                                args.go,
+                                worker,
                                 args.model,
                                 args.tokens,
                                 dest,
@@ -141,16 +147,17 @@ def compare(args):
                         )
                     results[engine] = read_trace(dest, args.samples)
                 top1 = 0
-                for i, cpu_row in enumerate(results[args.control_backend][0]):
-                    reference = results[args.control_backend][1][i]
-                    if args.attention_backend == "cpu-q8k" and not np.array_equal(
+                for i, cpu_row in enumerate(results[control][0]):
+                    reference = results[control][1][i]
+                    exact = args.previous_go is not None or args.attention_backend == "cpu-q8k"
+                    if exact and not np.array_equal(
                         reference.view(np.uint32),
-                        results[args.attention_backend][1][i].view(np.uint32),
+                        results[candidate][1][i].view(np.uint32),
                     ):
                         raise ValueError(
-                            f"parked projection workers changed logit bytes at position {cpu_row['position']}"
+                            f"Go builds or scheduling routes changed logit bytes at position {cpu_row['position']}"
                         )
-                    native = agreement(reference, results[args.attention_backend][1][i])
+                    native = agreement(reference, results[candidate][1][i])
                     if native[0] < 0.9995:
                         raise ValueError(
                             f"long-cache logit cosine {native[0]} at position {cpu_row['position']}"
@@ -178,7 +185,7 @@ def compare(args):
                                 row.get("sys_ns", ""),
                             ]
                         )
-                if top1 < 0.97 * len(results[args.control_backend][0]) * 16:
+                if top1 < 0.97 * len(results[control][0]) * 16:
                     raise ValueError(
                         f"top-token agreement below 97 percent in campaign {campaign}"
                     )
@@ -197,6 +204,9 @@ if __name__ == "__main__":
     p.add_argument(
         "--blas-threads", type=int, help="OpenBLAS threads per call for the native arm"
     )
+    p.add_argument(
+        "--previous-go", type=Path, help="compare two builds using the same attention backend"
+    )
     p.add_argument("--cpp", type=Path, help="matched llama.cpp CPU worker")
     p.add_argument("--libdir", type=Path, help="llama.cpp shared library directory")
     p.add_argument(
@@ -212,7 +222,7 @@ if __name__ == "__main__":
         help="baseline attention provider",
     )
     args = p.parse_args()
-    if args.control_backend == args.attention_backend:
+    if not args.previous_go and args.control_backend == args.attention_backend:
         p.error("control and comparison attention providers must differ")
     if bool(args.cpp) != bool(args.libdir):
         p.error("provide both --cpp and --libdir for a llama.cpp comparison")

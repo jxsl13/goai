@@ -214,6 +214,9 @@ func Execute(ctx *Context, op Op, inputs []*tensor.Tensor, attrs Attrs) ([]*tens
 	if name, routed := ctx.opBackends[op]; routed {
 		if rb, rok := Get(name); rok && rb != ctx.Backend {
 			if _, has := rb.Kernel(op, dtype); has {
+				if observer, ok := ctx.Backend.(RoutedKernelObserver); ok {
+					observer.BeforeRoutedKernel(rb, op, inputs, attrs)
+				}
 				ctx = ctx.WithBackend(rb)
 			}
 		}

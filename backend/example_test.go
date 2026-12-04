@@ -133,3 +133,25 @@ func Example_autoSelectedMatmul() {
 	fmt.Println(y[0].AtF64(0, 0)) // 1·3 + 2·4
 	// Output: 11
 }
+
+// An extension can observe operations handed from its backend to the CPU.
+type routeReporter struct{ backend.Backend }
+
+func (routeReporter) BeforeRoutedKernel(dst backend.Backend, op backend.Op, _ []*tensor.Tensor, _ backend.Attrs) {
+	fmt.Println(op, dst.Name())
+}
+
+func ExampleRoutedKernelObserver() {
+	cpu, _ := backend.Get(backend.CPU)
+	ctx := backend.NewContext().WithBackend(routeReporter{cpu}).
+		WithOpBackend(backend.OpAdd, backend.CPU)
+	x := tensor.FromFloat64(tensor.Shape{1}, []float64{2})
+	out, err := backend.Execute(ctx, backend.OpAdd, []*tensor.Tensor{x, x}, nil)
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(out[0].Storage().F64())
+	// Output:
+	// add cpu
+	// [4]
+}

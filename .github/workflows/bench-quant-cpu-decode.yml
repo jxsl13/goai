@@ -52,10 +52,10 @@ jobs:
         include:
           - os: ubuntu-24.04
             arch: x64
-            digest: ab5837cca2317cfb7ecb5f85b550934e7355cd9df74cdde6e106581457034dbb
+            digest: 59087e9af2e630a53bc41949c297b69a34d8c2b5aa6b60e1aa1fe11804d0a76b
           - os: ubuntu-24.04-arm
             arch: arm64
-            digest: 068e15b27cfaf2733855c313baad26fbce84952cbb770500e806073c41aa4214
+            digest: 529eec8ca95e3efda5bfe0adc5d9b14ea034dfeb43d6916028f75e74aa071b8d
     env:
       CGO_ENABLED: "1"
       GOEXPERIMENT: simd
@@ -75,7 +75,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: ggml-org/llama.cpp
-          ref: 171527522610996f5f0acf12334e185156ca8f44
+          ref: 1579b02545274244eb159d204218d8dfab37baf0
           path: upstream
       - uses: actions/setup-go@v6
         with:
@@ -96,7 +96,7 @@ jobs:
             https://huggingface.co/TheBloke/TinyLlama-1.1B-Chat-v1.0-GGUF/resolve/52e7645ba7c309695bec7ac98f4f005b139cf465/tinyllama-1.1b-chat-v1.0.Q4_K_M.gguf \
             -o "$RUNNER_TEMP/model.gguf"
           curl -fL --retry 4 --retry-all-errors \
-            "https://github.com/ggml-org/llama.cpp/releases/download/b12774/llama-b12774-bin-ubuntu-$LIB_ARCH.tar.gz" \
+            "https://github.com/ggml-org/llama.cpp/releases/download/b12977/llama-b12977-bin-ubuntu-$LIB_ARCH.tar.gz" \
             -o "$RUNNER_TEMP/llama.tar.gz"
           printf '%s  %s\n' "$MODEL_SHA" "$RUNNER_TEMP/model.gguf" "$LIB_SHA" "$RUNNER_TEMP/llama.tar.gz" | sha256sum --check
           mkdir -p "$RUNNER_TEMP/llama-libs"
@@ -213,6 +213,15 @@ jobs:
             --model "$RUNNER_TEMP/model.gguf" --tokens results/tokens.txt --workers 1 "$(nproc)" \
             --cpp "$RUNNER_TEMP/cpp-worker" --libdir "$libdir" \
             --control-backend cpu-q8k --blas-threads 1 --rounds 6 --samples 3 --output results/long-attention
+      - name: Compare revisions with native attention
+        if: github.event_name == 'pull_request' || inputs.baseline != ''
+        run: |
+          if [ ! -f previous/backend/blas/attention.go ]; then exit 0; fi
+          go -C previous build -tags 'q8k blas' -o "$RUNNER_TEMP/previous-attention-worker" ./testdata/quant_cpu_decode/goai.go
+          python current/testdata/quant_cpu_decode/attention.py --go "$RUNNER_TEMP/attention-worker" \
+            --previous-go "$RUNNER_TEMP/previous-attention-worker" \
+            --model "$RUNNER_TEMP/model.gguf" --tokens results/tokens.txt --workers "$(nproc)" \
+            --blas-threads 1 --rounds 6 --samples 3 --output results/native-attention-revisions
       - name: Measure projection polling during long ordinary CPU attention
         run: |
           python current/testdata/quant_cpu_decode/attention.py --go "$RUNNER_TEMP/attention-worker" \
