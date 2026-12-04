@@ -26,14 +26,21 @@ import (
 )
 
 type provider struct {
+	cpu   backend.Backend
+	mha   backend.Kernel
 	fuser backend.SwiGLUInPlaceFuser
 	pool  *workerPool
 }
 
-func (provider) Name() backend.Name                                     { return backend.CPUQ8K }
-func (provider) Device() tensor.Device                                  { return tensor.CPU() }
-func (provider) Synchronize() error                                     { return nil }
-func (provider) Kernel(backend.Op, tensor.Dtype) (backend.Kernel, bool) { return nil, false }
+func (provider) Name() backend.Name    { return backend.CPUQ8K }
+func (provider) Device() tensor.Device { return tensor.CPU() }
+func (provider) Synchronize() error    { return nil }
+func (p provider) Kernel(op backend.Op, dt tensor.Dtype) (backend.Kernel, bool) {
+	if op == backend.OpMHA && dt == tensor.F32 && p.mha != nil {
+		return p.attention, true
+	}
+	return nil, false
+}
 func (p provider) FuseSwiGLUInPlace(gate, up *tensor.Tensor) bool {
 	return p.fuser != nil && p.fuser.FuseSwiGLUInPlace(gate, up)
 }
@@ -44,11 +51,12 @@ func init() {
 	}
 	cpu, _ := backend.Get(backend.CPU)
 	fuser, _ := cpu.(backend.SwiGLUInPlaceFuser)
+	mha, _ := cpu.Kernel(backend.OpMHA, tensor.F32)
 	limit := runtime.NumCPU()
 	if cores := int(C.q8k_core_limit()); cores > 0 {
 		limit = min(limit, cores)
 	}
-	backend.Register(provider{fuser: fuser, pool: &workerPool{limit: limit, groupLimit: int(C.q8k_group_limit())}})
+	backend.Register(&provider{cpu: cpu, mha: mha, fuser: fuser, pool: &workerPool{limit: limit, groupLimit: int(C.q8k_group_limit())}})
 }
 
 // A resident weight owns a lossless packed snapshot. The ordinary CPU path

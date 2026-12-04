@@ -45,7 +45,7 @@ jobs:
   compare:
     name: CPU decode / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -212,7 +212,17 @@ jobs:
           python current/testdata/quant_cpu_decode/attention.py --go "$RUNNER_TEMP/attention-worker" \
             --model "$RUNNER_TEMP/model.gguf" --tokens results/tokens.txt --workers 1 "$(nproc)" \
             --cpp "$RUNNER_TEMP/cpp-worker" --libdir "$libdir" \
-            --blas-threads 1 --rounds 6 --samples 3 --output results/long-attention
+            --control-backend cpu-q8k --blas-threads 1 --rounds 6 --samples 3 --output results/long-attention
+      - name: Measure projection polling during long ordinary CPU attention
+        run: |
+          python current/testdata/quant_cpu_decode/attention.py --go "$RUNNER_TEMP/attention-worker" \
+            --model "$RUNNER_TEMP/model.gguf" --tokens results/tokens.txt --workers "$(nproc)" \
+            --attention-backend cpu-q8k --rounds 4 --samples 3 --output results/projection-polling
+          if [ -f "$RUNNER_TEMP/previous-worker" ]; then
+            python current/testdata/quant_cpu_decode/concurrent.py --model "$RUNNER_TEMP/model.gguf" \
+              --tokens results/tokens.txt --previous "$RUNNER_TEMP/previous-worker" --current "$RUNNER_TEMP/goai-worker" \
+              --workers "$(nproc)" --rounds 4 --samples 1 --streams 2 4 --prefix 512 --output results/concurrent-512
+          fi
       - uses: actions/upload-artifact@v7
         if: always()
         with:

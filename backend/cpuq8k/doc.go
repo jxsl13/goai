@@ -6,6 +6,11 @@
 // weights in six bits across four output rows. Each 256-value activation block uses the signed-peak
 // Q8_K scale and ties-to-even rounding. The private representation stores the
 // sums needed by Q4_K for each group of 32.
+// During long single-query float32 attention, the provider parks idle
+// projection helpers before delegating the calculation to the CPU backend.
+// A short visible window keeps the projection helpers available to the
+// next matrix product.
+//
 // Quantized layers acquire each packed weight through backend.ResidentWeight.
 // The handle owns a lossless snapshot. On first fallback it restores the
 // original GGUF layout from that snapshot. Close releases both forms.

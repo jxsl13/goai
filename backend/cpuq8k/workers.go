@@ -62,6 +62,22 @@ func (p *workerPool) release() {
 	}
 }
 
+// parkIdle releases polling helpers for a long parallel CPU operation.
+// A concurrent projection, or an interval of saturated request traffic,
+// retains its normal wake-up policy.
+func (p *workerPool) parkIdle() {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if p.team == nil {
+		return
+	}
+	p.traffic.Lock()
+	if p.active == 0 && !p.saturated {
+		C.q8k_team_park_idle(p.team)
+	}
+	p.traffic.Unlock()
+}
+
 func (p *workerPool) resize(width int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
