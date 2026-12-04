@@ -11,6 +11,10 @@ on:
       - ".github/workflows/bench-quant-cpu-decode.yml"
       - "testdata/quant_cpu_decode/**"
       - "backend/cpuq8k/**"
+      - "backend/cpu/mha.go"
+      - "backend/cpu/mha_decode_*"
+      - "testdata/bench_grouped_decode.py"
+      - "testdata/cpu_grouped_decode_shapes.csv"
       - "register_cpuq8k.go"
 
 permissions:
@@ -152,6 +156,25 @@ jobs:
               --tokens results/tokens.txt --previous "$RUNNER_TEMP/previous-worker" --current "$RUNNER_TEMP/goai-worker" \
               --workers "$(nproc)" --rounds 4 --samples 3 --streams 1 2 4 --output results/concurrent
           fi
+      - name: Verify and compare grouped-query attention
+        if: github.event_name == 'pull_request' || inputs.baseline != ''
+        run: |
+          python -m pip install 'torch==2.15.0+cpu' --extra-index-url https://download.pytorch.org/whl/cpu
+          python -m pip freeze > results/python.txt
+          go -C current test -run '^TestGroupedDecode' -cpu="1,$(nproc)" -count=1 ./backend/cpu
+          go -C current test -race -run '^TestGroupedDecode' -count=1 ./backend/cpu
+          if [ "$LIB_ARCH" = x64 ] && grep -qw avx2 /proc/cpuinfo && grep -qw fma /proc/cpuinfo; then
+            GOAMD64=v3 go -C current test -run '^TestGroupedDecode' -count=1 ./backend/cpu
+          fi
+          cp current/backend/cpu/mha_decode_campaign_test.go previous/backend/cpu/
+          for revision in previous current; do
+            go -C "$revision" test -c -o "$RUNNER_TEMP/$revision-attention.test" ./backend/cpu
+          done
+          for workers in $(printf '%s\n' 1 "$(nproc)" | sort -un); do
+            OPENBLAS_NUM_THREADS=1 python current/testdata/bench_grouped_decode.py \
+              --previous "$RUNNER_TEMP/previous-attention.test" --current "$RUNNER_TEMP/current-attention.test" \
+              --workers "$workers" --rounds 8 --output "results/attention-$workers.csv"
+          done
       - uses: actions/upload-artifact@v7
         if: always()
         with:

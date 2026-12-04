@@ -1,0 +1,120 @@
+//go:build goexperiment.simd && (arm64 || amd64)
+
+package cpu
+
+import (
+	"fmt"
+	"math"
+	"math/rand/v2"
+	"testing"
+
+	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/tensor"
+)
+
+func TestGroupedDecodeMatchesOrdinary(t *testing.T) {
+	if !groupedDecodeAvailable {
+		t.Skip("requires a supported SIMD backend")
+	}
+	cpu, _ := backend.Get(backend.CPU)
+	ctx := backend.NewContext().WithBackend(cpu)
+	rng := rand.New(rand.NewPCG(49171, 2327))
+	for _, tc := range []struct {
+		heads, kv, keys, window int
+		slopes                  bool
+	}{
+		{4, 1, 1, 0, false}, {8, 2, 7, 0, false}, {8, 1, 16, 5, true}, {32, 4, 19, 0, false},
+		{32, 4, 33, 8, true}, {16, 1, 65, 0, true}, {12, 3, 127, 0, false}, {32, 4, 256, 97, true},
+		{4, 1, 513, 0, false}, {32, 4, 1024, 0, false}, {32, 4, 2048, 31, true},
+	} {
+		t.Run(fmt.Sprint(tc), func(t *testing.T) {
+			const dk = 64
+			dm, kvDM := tc.heads*dk, tc.kv*dk
+			matrix := func(n, width int) *tensor.Tensor {
+				// Slice and transpose so neither gathering nor an offset can
+				// accidentally change which keys a query reads.
+				base := tensor.New(tensor.F32, tensor.Shape{width + 2, n + 3})
+				v, err := base.Slice(0, 1, width+1)
+				if err != nil {
+					t.Fatal(err)
+				}
+				v, err = v.Slice(1, 2, n+2)
+				if err != nil {
+					t.Fatal(err)
+				}
+				v, err = v.Transpose(0, 1)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for i := range n {
+					for j := range width {
+						v.SetF64(math.Ldexp(2*rng.Float64()-1, (i+3*j)%13-6), i, j)
+					}
+				}
+				return v
+			}
+			q, k, v := matrix(1, dm), matrix(tc.keys, kvDM), matrix(tc.keys, kvDM)
+			attrs := backend.AttnAttrs{Heads: tc.heads, KVHeads: tc.kv, Causal: true, Scale: .8125, Window: tc.window, ALiBi: tc.slopes}
+			g := mhaGeo{sq: 1, sk: tc.keys, dm: dm, dk: dk, kvDM: kvDM, heads: tc.heads, rep: tc.heads / tc.kv,
+				off: tc.keys - 1, window: tc.window, causal: true, scale: attrs.Scale / math.Sqrt(dk)}
+			if tc.slopes {
+				g.slopes = backend.ALiBiSlopes(tc.heads)
+			}
+			qf, kf, vf := q.Contiguous().Storage().F32(), k.Contiguous().Storage().F32(), v.Contiguous().Storage().F32()
+			want := make([]float32, dm)
+			mhaFwd(qf, kf, vf, want, g)
+			buffer := make([]float32, dm+2)
+			buffer[0], buffer[dm+1] = 123, -123
+			if !groupedDecodeF32(qf, kf, vf, buffer[1:dm+1], g) {
+				t.Fatal("finite case missed grouped kernel")
+			}
+			if buffer[0] != 123 || buffer[dm+1] != -123 {
+				t.Fatal("overwrote output guard")
+			}
+			got, err := backend.Execute(ctx, backend.OpMHA, []*tensor.Tensor{q, k, v}, attrs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, values := range [][]float32{buffer[1 : dm+1], got[0].Storage().F32()} {
+				for i, x := range values {
+					if math.Float32bits(x) != math.Float32bits(want[i]) {
+						t.Fatalf("element %d = %08x, want %08x", i, math.Float32bits(x), math.Float32bits(want[i]))
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestGroupedDecodeExceptionalValues(t *testing.T) {
+	if !groupedDecodeAvailable {
+		t.Skip("requires SIMD")
+	}
+	p, _ := backend.Get(backend.CPU)
+	ctx := backend.NewContext().WithBackend(p)
+	const heads, kv, dk, keys = 8, 2, 64, 5
+	g := mhaGeo{sq: 1, sk: keys, dm: heads * dk, dk: dk, kvDM: kv * dk, heads: heads, rep: heads / kv, off: keys - 1, scale: 1.0 / 8}
+	inputs := []*tensor.Tensor{tensor.New(tensor.F32, tensor.Shape{1, g.dm}), tensor.New(tensor.F32, tensor.Shape{keys, g.kvDM}), tensor.New(tensor.F32, tensor.Shape{keys, g.kvDM})}
+	for _, which := range []int{0, 1, 2} {
+		for n, x := range inputs {
+			for i := range x.Storage().F32() {
+				x.Storage().F32()[i] = float32((13*i+7*n)%31-15) / 16
+			}
+		}
+		s := inputs[which].Storage().F32()
+		for i, bits := range []uint32{0x80000000, 1, 0x7f800000, 0xff800000, 0x7fc01234, 0x7fc09555} {
+			s[i*17] = math.Float32frombits(bits)
+		}
+		want := make([]float32, g.dm)
+		mhaFwd(inputs[0].Storage().F32(), inputs[1].Storage().F32(), inputs[2].Storage().F32(), want, g)
+		out, err := backend.Execute(ctx, backend.OpMHA, inputs, backend.AttnAttrs{Heads: heads, KVHeads: kv})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, v := range out[0].Storage().F32() {
+			if math.Float32bits(v) != math.Float32bits(want[i]) {
+				t.Fatalf("input %d output %d = %08x, want %08x", which, i, math.Float32bits(v), math.Float32bits(want[i]))
+			}
+		}
+	}
+}
