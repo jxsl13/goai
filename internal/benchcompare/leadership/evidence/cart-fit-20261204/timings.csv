@@ -1,0 +1,81 @@
+host,case,workers,previous_ms,current_ms,sklearn_ms,faster_orders_vs_previous,faster_orders_vs_sklearn
+Apple M2 Pro,historical,1,2.559396,2.403500,16.059479,6,6
+Apple M2 Pro,historical,4,1.931375,1.218375,15.357646,6,6
+Apple M2 Pro,historical,8,1.989042,1.308438,15.342688,6,6
+Apple M2 Pro,historical,12,2.030333,1.311396,15.352604,6,6
+Apple M2 Pro,digits,1,4.405646,3.660750,9.206020,6,6
+Apple M2 Pro,digits,4,3.689938,2.678501,9.217375,6,6
+Apple M2 Pro,digits,8,3.866333,2.861771,9.217334,6,6
+Apple M2 Pro,digits,12,3.805458,2.852687,9.219875,6,6
+Apple M2 Pro,wine,1,0.086375,0.074480,0.517479,6,6
+Apple M2 Pro,wine,4,0.087417,0.075563,0.510771,6,6
+Apple M2 Pro,wine,8,0.087208,0.077541,0.508437,6,6
+Apple M2 Pro,wine,12,0.097645,0.078583,0.487833,5,6
+Apple M2 Pro,breast-cancer,1,0.569229,0.507583,2.858729,6,6
+Apple M2 Pro,breast-cancer,4,0.576770,0.515292,2.982791,6,6
+Apple M2 Pro,breast-cancer,8,0.574979,0.520188,2.954750,6,6
+Apple M2 Pro,breast-cancer,12,0.571375,0.514000,2.942395,6,6
+Apple M2 Pro,digits-entropy,1,4.627771,3.740480,10.791146,6,6
+Apple M2 Pro,digits-entropy,4,3.883313,2.864562,10.536750,6,6
+Apple M2 Pro,digits-entropy,8,3.944271,2.871646,10.277520,6,6
+Apple M2 Pro,digits-entropy,12,3.987105,2.873125,10.281145,6,6
+Apple M2 Pro,diabetes,1,0.402187,0.342792,1.029667,6,6
+Apple M2 Pro,diabetes,4,0.403021,0.341916,1.027583,6,6
+Apple M2 Pro,diabetes,8,0.401104,0.342438,1.028541,6,6
+Apple M2 Pro,diabetes,12,0.399041,0.340145,1.027875,6,6
+Apple M2 Pro,separated,1,5.485729,4.887084,42.948355,6,6
+Apple M2 Pro,separated,4,3.914271,3.080375,42.953167,6,6
+Apple M2 Pro,separated,8,4.207979,3.338855,42.954771,6,6
+Apple M2 Pro,separated,12,4.220333,3.379188,42.942813,6,6
+Apple M2 Pro,overlap,1,7.507979,5.875687,41.413313,6,6
+Apple M2 Pro,overlap,4,6.372791,4.582854,41.454124,6,6
+Apple M2 Pro,overlap,8,6.610354,4.802041,41.461042,6,6
+Apple M2 Pro,overlap,12,6.587896,4.807188,41.461959,6,6
+Apple M2 Pro,wide,1,49.835333,38.826959,296.996624,6,6
+Apple M2 Pro,wide,4,34.418397,24.689438,297.255313,6,6
+Apple M2 Pro,wide,8,35.104230,24.752709,297.238104,6,6
+Apple M2 Pro,wide,12,34.410875,24.567167,296.999584,6,6
+Apple M2 Pro,narrow,1,1.351562,1.149354,7.176000,6,6
+Apple M2 Pro,narrow,4,1.371125,1.147396,7.177729,6,6
+Apple M2 Pro,narrow,8,1.387979,1.152125,7.172063,6,6
+Apple M2 Pro,narrow,12,1.415896,1.151479,7.192458,6,6
+Intel(R) Xeon(R) 6975P-C,historical,1,3.388362,3.313522,17.782206,6,6
+Intel(R) Xeon(R) 6975P-C,historical,4,3.786666,3.676122,17.834560,5,6
+Intel(R) Xeon(R) 6975P-C,digits,1,5.603453,4.469371,10.458956,6,6
+Intel(R) Xeon(R) 6975P-C,digits,4,5.299184,4.517791,10.418921,6,6
+Intel(R) Xeon(R) 6975P-C,wine,1,0.096808,0.085996,0.726958,6,6
+Intel(R) Xeon(R) 6975P-C,wine,4,0.097433,0.089051,0.728787,6,6
+Intel(R) Xeon(R) 6975P-C,breast-cancer,1,0.724742,0.653047,3.924434,6,6
+Intel(R) Xeon(R) 6975P-C,breast-cancer,4,0.730812,0.669722,3.945545,6,6
+Intel(R) Xeon(R) 6975P-C,digits-entropy,1,5.354112,4.186193,12.253809,6,6
+Intel(R) Xeon(R) 6975P-C,digits-entropy,4,5.116231,3.857112,12.232608,6,6
+Intel(R) Xeon(R) 6975P-C,diabetes,1,0.516027,0.403947,1.416000,6,6
+Intel(R) Xeon(R) 6975P-C,diabetes,4,0.520706,0.409583,1.411740,6,6
+Intel(R) Xeon(R) 6975P-C,separated,1,7.102886,6.429574,49.817155,6,6
+Intel(R) Xeon(R) 6975P-C,separated,4,8.163184,8.430691,49.861420,2,6
+Intel(R) Xeon(R) 6975P-C,overlap,1,9.771731,7.414627,45.933534,6,6
+Intel(R) Xeon(R) 6975P-C,overlap,4,10.669899,9.278271,46.051220,6,6
+Intel(R) Xeon(R) 6975P-C,wide,1,72.901785,58.016582,328.999332,6,6
+Intel(R) Xeon(R) 6975P-C,wide,4,71.264846,70.083426,328.642605,5,6
+Intel(R) Xeon(R) 6975P-C,narrow,1,1.780102,1.491667,8.205338,6,6
+Intel(R) Xeon(R) 6975P-C,narrow,4,1.782280,1.486938,8.214692,6,6
+Neoverse-N2,historical,1,4.391760,4.385353,17.936100,5,6
+Neoverse-N2,historical,4,3.624897,2.594423,17.960599,6,6
+Neoverse-N2,digits,1,5.959058,5.405739,10.381556,6,6
+Neoverse-N2,digits,4,5.386461,4.261133,10.425965,6,6
+Neoverse-N2,wine,1,0.101157,0.094726,0.967554,5,6
+Neoverse-N2,wine,4,0.105449,0.094562,0.983293,6,6
+Neoverse-N2,breast-cancer,1,0.806945,0.766032,3.803260,6,6
+Neoverse-N2,breast-cancer,4,0.812997,0.761516,3.807545,6,6
+Neoverse-N2,digits-entropy,1,5.922109,5.304882,12.462510,6,6
+Neoverse-N2,digits-entropy,4,5.619360,4.426506,12.510319,6,6
+Neoverse-N2,diabetes,1,0.472080,0.407964,1.632948,6,6
+Neoverse-N2,diabetes,4,0.470807,0.410824,1.612342,6,6
+Neoverse-N2,separated,1,9.395051,8.884566,47.568900,6,6
+Neoverse-N2,separated,4,7.275964,6.273364,47.355356,6,6
+Neoverse-N2,overlap,1,11.038450,9.585781,45.476327,6,6
+Neoverse-N2,overlap,4,9.930449,8.062365,45.527660,6,6
+Neoverse-N2,wide,1,78.491698,69.696663,319.737401,6,6
+Neoverse-N2,wide,4,55.710775,45.849035,319.882710,6,6
+Neoverse-N2,narrow,1,1.995107,1.764775,8.549761,6,6
+Neoverse-N2,narrow,4,1.985080,1.768803,8.486890,6,6
