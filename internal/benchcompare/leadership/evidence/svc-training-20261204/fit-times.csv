@@ -1,0 +1,433 @@
+change,host,build,workers,case,previous_ns,current_ns,sklearn_ns,previous_over_current,sklearn_over_current,rounds_faster_previous,rounds_faster_sklearn,previous_met_tolerance,current_met_tolerance,held_sign_matches,queries
+bounds,Apple M2 Pro,portable,1,scorecard-rbf,2596345.0,2590656.5,3414066.5,1.0022,1.3178,2,6,1,1,256,256
+bounds,Apple M2 Pro,portable,1,breast-cancer-rbf,929995.0,946456.0,1260492.0,0.9826,1.3318,3,6,1,1,126,126
+bounds,Apple M2 Pro,portable,1,breast-cancer-linear,1380897.0,1983665.5,1134539.0,0.6961,0.5719,0,0,0,1,126,126
+bounds,Apple M2 Pro,portable,1,digits-parity-rbf,14826404.0,14867933.5,15368312.0,0.9972,1.0337,2,5,0,1,396,396
+bounds,Apple M2 Pro,portable,1,overlap-rbf,1477263.0,1488881.5,2102798.0,0.9922,1.4123,3,6,1,1,113,113
+bounds,Apple M2 Pro,portable,1,overlap-linear,1938918.0,3584716.5,2935549.0,0.5409,0.8189,0,0,0,1,113,113
+bounds,Apple M2 Pro,portable,1,overlap-poly,5706595.5,5236424.5,2006117.5,1.0898,0.3831,6,0,0,1,113,113
+bounds,Apple M2 Pro,portable,1,high-C-rbf,482206.0,180838.0,411801.0,2.6665,2.2772,6,6,0,1,29,29
+bounds,Apple M2 Pro,portable,1,high-C-linear,355619.5,557155.0,529460.5,0.6383,0.9503,0,0,0,1,29,29
+bounds,Apple M2 Pro,portable,1,duplicate-rbf,992691.5,986142.5,1502632.5,1.0066,1.5237,4,6,1,1,71,71
+bounds,Apple M2 Pro,portable,1,duplicate-poly,3785722.5,3060879.5,1267901.5,1.2368,0.4142,6,0,0,1,71,71
+bounds,Apple M2 Pro,portable,1,imbalance-rbf,4061673.0,2392689.5,2565612.0,1.6975,1.0723,6,6,0,1,176,176
+bounds,Apple M2 Pro,portable,12,scorecard-rbf,2231118.0,2237296.5,3413816.0,0.9972,1.5259,1,6,1,1,256,256
+bounds,Apple M2 Pro,portable,12,breast-cancer-rbf,922516.5,924522.0,1249777.0,0.9978,1.3518,1,6,1,1,126,126
+bounds,Apple M2 Pro,portable,12,breast-cancer-linear,1376819.0,1985604.0,1127862.0,0.6934,0.568,0,0,0,1,126,126
+bounds,Apple M2 Pro,portable,12,digits-parity-rbf,13657275.0,13970545.5,15384291.0,0.9776,1.1012,1,6,0,1,396,396
+bounds,Apple M2 Pro,portable,12,overlap-rbf,1469711.5,1483400.5,2088214.5,0.9908,1.4077,4,6,1,1,113,113
+bounds,Apple M2 Pro,portable,12,overlap-linear,1948861.0,3597479.5,2934704.0,0.5417,0.8158,0,0,0,1,113,113
+bounds,Apple M2 Pro,portable,12,overlap-poly,5690944.5,5253540.0,1995193.0,1.0833,0.3798,6,0,0,1,113,113
+bounds,Apple M2 Pro,portable,12,high-C-rbf,481443.0,180407.0,409377.0,2.6686,2.2692,6,6,0,1,29,29
+bounds,Apple M2 Pro,portable,12,high-C-linear,354563.0,554890.5,538151.5,0.639,0.9698,0,0,0,1,29,29
+bounds,Apple M2 Pro,portable,12,duplicate-rbf,984905.5,985432.0,1496740.0,0.9995,1.5189,5,6,1,1,71,71
+bounds,Apple M2 Pro,portable,12,duplicate-poly,3768406.5,3056883.5,1264300.5,1.2328,0.4136,6,0,0,1,71,71
+bounds,Apple M2 Pro,portable,12,imbalance-rbf,4048259.0,2386624.5,2562753.0,1.6962,1.0738,6,6,0,1,176,176
+bounds,Apple M2 Pro,simd,1,scorecard-rbf,2089694.0,2078875.0,3416341.5,1.0052,1.6434,4,6,1,1,256,256
+bounds,Apple M2 Pro,simd,1,breast-cancer-rbf,803349.5,795194.0,1245947.5,1.0103,1.5668,5,6,1,1,126,126
+bounds,Apple M2 Pro,simd,1,breast-cancer-linear,1414870.5,1978564.5,1129164.0,0.7151,0.5707,0,0,0,1,126,126
+bounds,Apple M2 Pro,simd,1,digits-parity-rbf,15291781.5,13540671.0,15376833.0,1.1293,1.1356,6,6,0,1,396,396
+bounds,Apple M2 Pro,simd,1,overlap-rbf,2128917.5,1121811.5,2090702.5,1.8977,1.8637,6,6,0,1,113,113
+bounds,Apple M2 Pro,simd,1,overlap-linear,1933893.0,3591813.5,2936695.0,0.5384,0.8176,0,0,0,1,113,113
+bounds,Apple M2 Pro,simd,1,overlap-poly,5660339.0,5240392.5,1997841.5,1.0801,0.3812,6,0,0,1,113,113
+bounds,Apple M2 Pro,simd,1,high-C-rbf,464491.5,157546.0,411544.5,2.9483,2.6122,6,6,0,1,29,29
+bounds,Apple M2 Pro,simd,1,high-C-linear,355107.0,556314.0,537823.0,0.6383,0.9668,0,0,0,1,29,29
+bounds,Apple M2 Pro,simd,1,duplicate-rbf,694370.0,695663.0,1501541.5,0.9981,2.1584,3,6,1,1,71,71
+bounds,Apple M2 Pro,simd,1,duplicate-poly,3782593.0,3056506.5,1263691.5,1.2376,0.4134,6,0,0,1,71,71
+bounds,Apple M2 Pro,simd,1,imbalance-rbf,3695275.0,1982561.5,2565680.5,1.8639,1.2941,6,6,0,1,176,176
+bounds,Apple M2 Pro,simd,12,scorecard-rbf,2038204.5,2038188.5,3414581.0,1.0,1.6753,5,6,1,1,256,256
+bounds,Apple M2 Pro,simd,12,breast-cancer-rbf,774591.0,769551.0,1258610.0,1.0065,1.6355,4,6,1,1,126,126
+bounds,Apple M2 Pro,simd,12,breast-cancer-linear,1380516.0,1973892.0,1131413.5,0.6994,0.5732,0,0,0,1,126,126
+bounds,Apple M2 Pro,simd,12,digits-parity-rbf,14693866.5,13143371.0,15364479.0,1.118,1.169,6,6,0,1,396,396
+bounds,Apple M2 Pro,simd,12,overlap-rbf,2104605.0,1088721.0,2098531.0,1.9331,1.9275,6,6,0,1,113,113
+bounds,Apple M2 Pro,simd,12,overlap-linear,1930572.0,3559242.0,2937681.5,0.5424,0.8254,0,0,0,1,113,113
+bounds,Apple M2 Pro,simd,12,overlap-poly,5648883.5,5239782.5,1999355.0,1.0781,0.3816,6,0,0,1,113,113
+bounds,Apple M2 Pro,simd,12,high-C-rbf,463844.0,156146.0,410638.0,2.9706,2.6298,6,6,0,1,29,29
+bounds,Apple M2 Pro,simd,12,high-C-linear,352965.0,551693.5,537148.0,0.6398,0.9736,0,0,0,1,29,29
+bounds,Apple M2 Pro,simd,12,duplicate-rbf,688405.5,684116.0,1497889.0,1.0063,2.1895,5,6,1,1,71,71
+bounds,Apple M2 Pro,simd,12,duplicate-poly,3764914.0,3039720.5,1264064.5,1.2386,0.4158,6,0,0,1,71,71
+bounds,Apple M2 Pro,simd,12,imbalance-rbf,3682109.5,1955125.0,2563796.0,1.8833,1.3113,6,6,0,1,176,176
+bounds,AMD EPYC 7763 64-Core Processor,portable,1,scorecard-rbf,6333999.0,6503775.0,7349704.0,0.9739,1.1301,2,6,1,1,256,256
+bounds,AMD EPYC 7763 64-Core Processor,portable,1,breast-cancer-rbf,2055033.0,2109357.5,3036166.0,0.9742,1.4394,1,6,1,1,126,126
+bounds,AMD EPYC 7763 64-Core Processor,portable,1,breast-cancer-linear,3214347.5,3708154.0,2463183.0,0.8668,0.6643,0,0,0,1,126,126
+bounds,AMD EPYC 7763 64-Core Processor,portable,1,digits-parity-rbf,34931650.0,31141806.5,25961385.5,1.1217,0.8337,6,0,0,1,396,396
+bounds,AMD EPYC 7763 64-Core Processor,portable,1,overlap-rbf,6051672.0,3888071.0,4636464.5,1.5565,1.1925,6,6,0,1,113,113
+bounds,AMD EPYC 7763 64-Core Processor,portable,1,overlap-linear,4344036.0,9369122.0,5596840.5,0.4637,0.5974,0,0,0,1,113,113
+bounds,AMD EPYC 7763 64-Core Processor,portable,1,overlap-poly,9049589.0,7957554.0,4311582.5,1.1372,0.5418,6,0,0,1,113,113
+bounds,AMD EPYC 7763 64-Core Processor,portable,1,high-C-rbf,1107566.5,413444.0,1127118.0,2.6789,2.7262,6,6,0,1,29,29
+bounds,AMD EPYC 7763 64-Core Processor,portable,1,high-C-linear,937474.0,1053798.0,1339269.5,0.8896,1.2709,0,6,0,1,29,29
+bounds,AMD EPYC 7763 64-Core Processor,portable,1,duplicate-rbf,2660119.5,2651402.5,3479512.5,1.0033,1.3123,3,6,1,1,71,71
+bounds,AMD EPYC 7763 64-Core Processor,portable,1,duplicate-poly,6556235.5,4791122.5,2850597.5,1.3684,0.595,6,0,0,1,71,71
+bounds,AMD EPYC 7763 64-Core Processor,portable,1,imbalance-rbf,9330107.0,5707354.5,5259385.0,1.6348,0.9215,6,0,0,1,176,176
+bounds,AMD EPYC 7763 64-Core Processor,portable,4,scorecard-rbf,5487380.0,5546003.5,7235974.5,0.9894,1.3047,2,6,1,1,256,256
+bounds,AMD EPYC 7763 64-Core Processor,portable,4,breast-cancer-rbf,2142647.0,2151376.0,3028472.0,0.9959,1.4077,4,6,1,1,126,126
+bounds,AMD EPYC 7763 64-Core Processor,portable,4,breast-cancer-linear,3258044.5,3814699.0,2472893.5,0.8541,0.6483,0,0,0,1,126,126
+bounds,AMD EPYC 7763 64-Core Processor,portable,4,digits-parity-rbf,35599193.0,33388792.0,25544390.5,1.0662,0.7651,6,0,0,1,396,396
+bounds,AMD EPYC 7763 64-Core Processor,portable,4,overlap-rbf,6205835.0,3924001.5,4659833.0,1.5815,1.1875,6,6,0,1,113,113
+bounds,AMD EPYC 7763 64-Core Processor,portable,4,overlap-linear,4422857.5,9706696.0,5574959.5,0.4557,0.5743,0,0,0,1,113,113
+bounds,AMD EPYC 7763 64-Core Processor,portable,4,overlap-poly,9137268.5,8001526.5,4303117.5,1.1419,0.5378,6,0,0,1,113,113
+bounds,AMD EPYC 7763 64-Core Processor,portable,4,high-C-rbf,1081194.5,414701.0,1130101.5,2.6072,2.7251,6,6,0,1,29,29
+bounds,AMD EPYC 7763 64-Core Processor,portable,4,high-C-linear,928201.0,1062551.5,1330658.5,0.8736,1.2523,0,6,0,1,29,29
+bounds,AMD EPYC 7763 64-Core Processor,portable,4,duplicate-rbf,2709934.0,2704378.0,3452297.0,1.0021,1.2766,4,6,1,1,71,71
+bounds,AMD EPYC 7763 64-Core Processor,portable,4,duplicate-poly,6585786.5,4876882.5,2835097.0,1.3504,0.5813,6,0,0,1,71,71
+bounds,AMD EPYC 7763 64-Core Processor,portable,4,imbalance-rbf,9398520.0,5848881.5,5327940.0,1.6069,0.9109,6,0,0,1,176,176
+bounds,AMD EPYC 7763 64-Core Processor,simd,1,scorecard-rbf,6402129.0,6409844.0,7363366.0,0.9988,1.1488,3,6,1,1,256,256
+bounds,AMD EPYC 7763 64-Core Processor,simd,1,breast-cancer-rbf,2093597.5,2079766.5,3038128.0,1.0067,1.4608,5,6,1,1,126,126
+bounds,AMD EPYC 7763 64-Core Processor,simd,1,breast-cancer-linear,3242050.0,3647291.0,2469725.5,0.8889,0.6771,0,0,0,1,126,126
+bounds,AMD EPYC 7763 64-Core Processor,simd,1,digits-parity-rbf,35055586.0,30852815.5,25593251.0,1.1362,0.8295,6,0,0,1,396,396
+bounds,AMD EPYC 7763 64-Core Processor,simd,1,overlap-rbf,6169570.5,3808045.0,4603069.0,1.6201,1.2088,6,6,0,1,113,113
+bounds,AMD EPYC 7763 64-Core Processor,simd,1,overlap-linear,4336706.0,9302364.0,5591931.5,0.4662,0.6011,0,0,0,1,113,113
+bounds,AMD EPYC 7763 64-Core Processor,simd,1,overlap-poly,9035964.0,7933201.5,4264945.0,1.139,0.5376,6,0,0,1,113,113
+bounds,AMD EPYC 7763 64-Core Processor,simd,1,high-C-rbf,1106389.5,404195.5,1117039.0,2.7373,2.7636,6,6,0,1,29,29
+bounds,AMD EPYC 7763 64-Core Processor,simd,1,high-C-linear,937570.5,1043364.0,1323925.5,0.8986,1.2689,0,6,0,1,29,29
+bounds,AMD EPYC 7763 64-Core Processor,simd,1,duplicate-rbf,2651541.5,2630731.5,3480663.0,1.0079,1.3231,4,6,1,1,71,71
+bounds,AMD EPYC 7763 64-Core Processor,simd,1,duplicate-poly,6502225.0,4721712.5,2849930.5,1.3771,0.6036,6,0,0,1,71,71
+bounds,AMD EPYC 7763 64-Core Processor,simd,1,imbalance-rbf,9264761.0,5568363.5,5254563.0,1.6638,0.9436,6,0,0,1,176,176
+bounds,AMD EPYC 7763 64-Core Processor,simd,4,scorecard-rbf,5453214.5,5492527.0,7292052.0,0.9928,1.3276,3,6,1,1,256,256
+bounds,AMD EPYC 7763 64-Core Processor,simd,4,breast-cancer-rbf,2117925.0,2120058.0,3006328.0,0.999,1.418,4,6,1,1,126,126
+bounds,AMD EPYC 7763 64-Core Processor,simd,4,breast-cancer-linear,3227772.5,3758839.5,2434902.5,0.8587,0.6478,0,0,0,1,126,126
+bounds,AMD EPYC 7763 64-Core Processor,simd,4,digits-parity-rbf,36239729.5,33102725.0,24582920.5,1.0948,0.7426,6,0,0,1,396,396
+bounds,AMD EPYC 7763 64-Core Processor,simd,4,overlap-rbf,6135642.0,3897195.0,4632761.0,1.5744,1.1887,6,6,0,1,113,113
+bounds,AMD EPYC 7763 64-Core Processor,simd,4,overlap-linear,4402254.5,9766894.0,5555471.0,0.4507,0.5688,0,0,0,1,113,113
+bounds,AMD EPYC 7763 64-Core Processor,simd,4,overlap-poly,9138753.5,7978684.5,4249531.0,1.1454,0.5326,6,0,0,1,113,113
+bounds,AMD EPYC 7763 64-Core Processor,simd,4,high-C-rbf,1081563.5,411649.0,1107948.5,2.6274,2.6915,6,6,0,1,29,29
+bounds,AMD EPYC 7763 64-Core Processor,simd,4,high-C-linear,924277.5,1051794.5,1322526.5,0.8788,1.2574,0,6,0,1,29,29
+bounds,AMD EPYC 7763 64-Core Processor,simd,4,duplicate-rbf,2694825.0,2701597.5,3441134.5,0.9975,1.2737,0,6,1,1,71,71
+bounds,AMD EPYC 7763 64-Core Processor,simd,4,duplicate-poly,6514402.5,4854633.0,2833399.5,1.3419,0.5836,6,0,0,1,71,71
+bounds,AMD EPYC 7763 64-Core Processor,simd,4,imbalance-rbf,9414159.0,5790063.0,5365022.0,1.6259,0.9266,6,0,0,1,176,176
+bounds,Neoverse-N2,portable,1,scorecard-rbf,4809991.0,4848312.0,8075450.5,0.9921,1.6656,1,6,1,1,256,256
+bounds,Neoverse-N2,portable,1,breast-cancer-rbf,1652308.0,1639096.5,2942014.5,1.0081,1.7949,5,6,1,1,126,126
+bounds,Neoverse-N2,portable,1,breast-cancer-linear,1888266.5,2559344.0,2204703.0,0.7378,0.8614,0,0,0,1,126,126
+bounds,Neoverse-N2,portable,1,digits-parity-rbf,25278128.0,26985439.5,30870130.0,0.9367,1.144,0,6,0,1,396,396
+bounds,Neoverse-N2,portable,1,overlap-rbf,2780950.5,2763887.5,5203446.5,1.0062,1.8827,5,6,1,1,113,113
+bounds,Neoverse-N2,portable,1,overlap-linear,2845744.0,4856304.0,5489050.0,0.586,1.1303,0,6,0,1,113,113
+bounds,Neoverse-N2,portable,1,overlap-poly,5905910.0,5154385.5,4546259.5,1.1458,0.882,6,0,0,1,113,113
+bounds,Neoverse-N2,portable,1,high-C-rbf,736234.0,273376.5,1066274.5,2.6931,3.9004,6,6,0,1,29,29
+bounds,Neoverse-N2,portable,1,high-C-linear,550473.5,698444.5,1222063.5,0.7881,1.7497,0,6,0,1,29,29
+bounds,Neoverse-N2,portable,1,duplicate-rbf,1878368.0,1868047.0,4046559.0,1.0055,2.1662,4,6,1,1,71,71
+bounds,Neoverse-N2,portable,1,duplicate-poly,4204364.5,3156033.5,3151263.0,1.3322,0.9985,6,3,0,1,71,71
+bounds,Neoverse-N2,portable,1,imbalance-rbf,6041841.5,4121500.0,6116650.5,1.4659,1.4841,6,6,0,1,176,176
+bounds,Neoverse-N2,portable,4,scorecard-rbf,3695398.5,3658337.5,8091840.0,1.0101,2.2119,4,6,1,1,256,256
+bounds,Neoverse-N2,portable,4,breast-cancer-rbf,1657491.5,1646714.0,2957079.0,1.0065,1.7957,4,6,1,1,126,126
+bounds,Neoverse-N2,portable,4,breast-cancer-linear,1881009.5,2555299.0,2218026.5,0.7361,0.868,0,0,0,1,126,126
+bounds,Neoverse-N2,portable,4,digits-parity-rbf,21381573.5,23083649.0,30764012.0,0.9263,1.3327,0,6,0,1,396,396
+bounds,Neoverse-N2,portable,4,overlap-rbf,2768696.0,2756163.0,5213881.5,1.0045,1.8917,4,6,1,1,113,113
+bounds,Neoverse-N2,portable,4,overlap-linear,2879108.5,4876668.5,5503057.5,0.5904,1.1284,0,6,0,1,113,113
+bounds,Neoverse-N2,portable,4,overlap-poly,5960862.0,5233191.5,4557541.0,1.139,0.8709,6,0,0,1,113,113
+bounds,Neoverse-N2,portable,4,high-C-rbf,733124.0,276886.5,1073431.5,2.6477,3.8768,6,6,0,1,29,29
+bounds,Neoverse-N2,portable,4,high-C-linear,549789.5,700640.5,1231064.5,0.7847,1.7571,0,6,0,1,29,29
+bounds,Neoverse-N2,portable,4,duplicate-rbf,1871812.5,1862358.0,4050639.5,1.0051,2.175,4,6,1,1,71,71
+bounds,Neoverse-N2,portable,4,duplicate-poly,4233711.5,3161852.0,3159475.0,1.339,0.9992,6,3,0,1,71,71
+bounds,Neoverse-N2,portable,4,imbalance-rbf,6044859.0,4124462.0,6131868.5,1.4656,1.4867,6,6,0,1,176,176
+bounds,Neoverse-N2,simd,1,scorecard-rbf,4024573.5,4014778.0,8118194.5,1.0024,2.0221,4,6,1,1,256,256
+bounds,Neoverse-N2,simd,1,breast-cancer-rbf,1457875.0,1411333.5,2944604.0,1.033,2.0864,6,6,1,1,126,126
+bounds,Neoverse-N2,simd,1,breast-cancer-linear,1908341.0,2589642.0,2210700.5,0.7369,0.8537,0,0,0,1,126,126
+bounds,Neoverse-N2,simd,1,digits-parity-rbf,26123267.0,24960956.5,30992714.5,1.0466,1.2416,5,6,0,1,396,396
+bounds,Neoverse-N2,simd,1,overlap-rbf,3538846.0,2180595.0,5200561.5,1.6229,2.3849,6,6,0,1,113,113
+bounds,Neoverse-N2,simd,1,overlap-linear,2876169.5,4868754.0,5500902.5,0.5907,1.1298,0,6,0,1,113,113
+bounds,Neoverse-N2,simd,1,overlap-poly,5899508.5,5224397.0,4561362.5,1.1292,0.8731,6,0,0,1,113,113
+bounds,Neoverse-N2,simd,1,high-C-rbf,716644.5,238111.5,1070502.0,3.0097,4.4958,6,6,0,1,29,29
+bounds,Neoverse-N2,simd,1,high-C-linear,559142.5,696501.5,1230591.5,0.8028,1.7668,0,6,0,1,29,29
+bounds,Neoverse-N2,simd,1,duplicate-rbf,1453606.5,1416453.5,4057679.0,1.0262,2.8647,6,6,1,1,71,71
+bounds,Neoverse-N2,simd,1,duplicate-poly,4175745.5,3197835.5,3165507.0,1.3058,0.9899,6,0,0,1,71,71
+bounds,Neoverse-N2,simd,1,imbalance-rbf,5589471.5,3475656.5,6147754.0,1.6082,1.7688,6,6,0,1,176,176
+bounds,Neoverse-N2,simd,4,scorecard-rbf,3460860.5,3492378.0,8114592.5,0.991,2.3235,2,6,1,1,256,256
+bounds,Neoverse-N2,simd,4,breast-cancer-rbf,1463888.0,1416392.5,2960002.5,1.0335,2.0898,6,6,1,1,126,126
+bounds,Neoverse-N2,simd,4,breast-cancer-linear,1899652.5,2566460.0,2216210.5,0.7402,0.8635,0,0,0,1,126,126
+bounds,Neoverse-N2,simd,4,digits-parity-rbf,24200078.0,22859714.5,31739586.5,1.0586,1.3885,6,6,0,1,396,396
+bounds,Neoverse-N2,simd,4,overlap-rbf,3519000.0,2186501.5,5212398.5,1.6094,2.3839,6,6,0,1,113,113
+bounds,Neoverse-N2,simd,4,overlap-linear,2903925.0,4926872.5,5497889.5,0.5894,1.1159,0,6,0,1,113,113
+bounds,Neoverse-N2,simd,4,overlap-poly,5879363.5,5331930.5,4562413.5,1.1027,0.8557,6,0,0,1,113,113
+bounds,Neoverse-N2,simd,4,high-C-rbf,713831.5,241814.0,1070386.5,2.952,4.4265,6,6,0,1,29,29
+bounds,Neoverse-N2,simd,4,high-C-linear,558022.0,697762.5,1227624.0,0.7997,1.7594,0,6,0,1,29,29
+bounds,Neoverse-N2,simd,4,duplicate-rbf,1452374.5,1418391.0,4053452.5,1.024,2.8578,6,6,1,1,71,71
+bounds,Neoverse-N2,simd,4,duplicate-poly,4178264.0,3211004.0,3161656.0,1.3012,0.9846,6,0,0,1,71,71
+bounds,Neoverse-N2,simd,4,imbalance-rbf,5584650.0,3492039.5,6135373.0,1.5993,1.757,6,6,0,1,176,176
+shrinking,Apple M2 Pro,portable,1,scorecard-rbf,2643665.0,2654956.0,3416428.5,0.9957,1.2868,2,6,1,1,256,256
+shrinking,Apple M2 Pro,portable,1,breast-cancer-rbf,954962.0,926293.5,1256346.0,1.0309,1.3563,5,6,1,1,126,126
+shrinking,Apple M2 Pro,portable,1,breast-cancer-linear,2048136.5,1475278.5,1129899.0,1.3883,0.7659,6,0,1,1,126,126
+shrinking,Apple M2 Pro,portable,1,digits-parity-rbf,15212104.0,14497821.0,15393718.5,1.0493,1.0618,6,6,1,1,396,396
+shrinking,Apple M2 Pro,portable,1,overlap-rbf,1521722.0,1532463.5,2090642.5,0.993,1.3642,3,6,1,1,113,113
+shrinking,Apple M2 Pro,portable,1,overlap-linear,3690672.0,3973765.0,2936234.5,0.9288,0.7389,1,0,1,1,113,113
+shrinking,Apple M2 Pro,portable,1,overlap-poly,5415905.5,1888395.5,1995725.0,2.868,1.0568,6,6,1,1,113,113
+shrinking,Apple M2 Pro,portable,1,high-C-rbf,186290.0,179844.0,411067.0,1.0358,2.2857,6,6,1,1,29,29
+shrinking,Apple M2 Pro,portable,1,high-C-linear,572264.0,529309.5,538751.5,1.0812,1.0178,6,6,1,1,29,29
+shrinking,Apple M2 Pro,portable,1,duplicate-rbf,1013725.5,1014589.0,1498719.0,0.9991,1.4772,2,6,1,1,71,71
+shrinking,Apple M2 Pro,portable,1,duplicate-poly,3141537.0,1005405.0,1264711.5,3.1246,1.2579,6,6,1,1,71,71
+shrinking,Apple M2 Pro,portable,1,imbalance-rbf,2461648.0,2336623.5,2582908.0,1.0535,1.1054,6,6,1,1,176,176
+shrinking,Apple M2 Pro,portable,12,scorecard-rbf,2228119.0,2234674.5,3418789.0,0.9971,1.5299,2,6,1,1,256,256
+shrinking,Apple M2 Pro,portable,12,breast-cancer-rbf,952197.5,917620.5,1256483.5,1.0377,1.3693,5,6,1,1,126,126
+shrinking,Apple M2 Pro,portable,12,breast-cancer-linear,2038781.5,1463713.0,1131692.0,1.3929,0.7732,6,0,1,1,126,126
+shrinking,Apple M2 Pro,portable,12,digits-parity-rbf,13991050.0,13146175.0,15386218.5,1.0643,1.1704,5,6,1,1,396,396
+shrinking,Apple M2 Pro,portable,12,overlap-rbf,1500506.0,1508927.5,2098163.5,0.9944,1.3905,3,6,1,1,113,113
+shrinking,Apple M2 Pro,portable,12,overlap-linear,3659864.0,3938942.0,2941738.0,0.9291,0.7468,0,0,1,1,113,113
+shrinking,Apple M2 Pro,portable,12,overlap-poly,5389004.5,1859456.0,1997454.0,2.8982,1.0742,6,6,1,1,113,113
+shrinking,Apple M2 Pro,portable,12,high-C-rbf,183211.0,176694.0,410242.0,1.0369,2.3218,5,6,1,1,29,29
+shrinking,Apple M2 Pro,portable,12,high-C-linear,568603.5,527010.5,539821.0,1.0789,1.0243,6,6,1,1,29,29
+shrinking,Apple M2 Pro,portable,12,duplicate-rbf,1003619.5,990951.0,1500213.5,1.0128,1.5139,5,6,1,1,71,71
+shrinking,Apple M2 Pro,portable,12,duplicate-poly,3110339.0,991277.5,1265813.5,3.1377,1.277,6,6,1,1,71,71
+shrinking,Apple M2 Pro,portable,12,imbalance-rbf,2440838.5,2292326.5,2567776.5,1.0648,1.1202,6,6,1,1,176,176
+shrinking,Apple M2 Pro,simd,1,scorecard-rbf,2093607.0,2093303.5,3415693.5,1.0001,1.6317,3,6,1,1,256,256
+shrinking,Apple M2 Pro,simd,1,breast-cancer-rbf,797764.0,772382.5,1255725.5,1.0329,1.6258,6,6,1,1,126,126
+shrinking,Apple M2 Pro,simd,1,breast-cancer-linear,2033854.0,1472481.0,1128607.5,1.3812,0.7665,6,0,1,1,126,126
+shrinking,Apple M2 Pro,simd,1,digits-parity-rbf,13600037.5,12884637.5,15374958.0,1.0555,1.1933,6,6,1,1,396,396
+shrinking,Apple M2 Pro,simd,1,overlap-rbf,1135124.0,1151089.5,2094830.0,0.9861,1.8199,1,6,1,1,113,113
+shrinking,Apple M2 Pro,simd,1,overlap-linear,3686777.0,3985088.0,2934618.5,0.9251,0.7364,0,0,1,1,113,113
+shrinking,Apple M2 Pro,simd,1,overlap-poly,5393888.0,1887267.0,1996302.5,2.858,1.0578,6,6,1,1,113,113
+shrinking,Apple M2 Pro,simd,1,high-C-rbf,161609.5,156001.0,409985.0,1.036,2.6281,6,6,1,1,29,29
+shrinking,Apple M2 Pro,simd,1,high-C-linear,569869.0,531934.0,537413.0,1.0713,1.0103,6,5,1,1,29,29
+shrinking,Apple M2 Pro,simd,1,duplicate-rbf,714251.0,708920.5,1496377.0,1.0075,2.1108,4,6,1,1,71,71
+shrinking,Apple M2 Pro,simd,1,duplicate-poly,3149986.0,1006173.0,1263901.5,3.1307,1.2561,6,6,1,1,71,71
+shrinking,Apple M2 Pro,simd,1,imbalance-rbf,2024372.0,1885526.0,2567182.0,1.0736,1.3615,6,6,1,1,176,176
+shrinking,Apple M2 Pro,simd,12,scorecard-rbf,2041757.5,2039239.5,3412030.5,1.0012,1.6732,4,6,1,1,256,256
+shrinking,Apple M2 Pro,simd,12,breast-cancer-rbf,780231.0,759856.5,1252828.0,1.0268,1.6488,6,6,1,1,126,126
+shrinking,Apple M2 Pro,simd,12,breast-cancer-linear,2012746.0,1456471.5,1130554.0,1.3819,0.7762,6,0,1,1,126,126
+shrinking,Apple M2 Pro,simd,12,digits-parity-rbf,13132812.5,12323475.0,15376999.5,1.0657,1.2478,6,6,1,1,396,396
+shrinking,Apple M2 Pro,simd,12,overlap-rbf,1099385.0,1120312.5,2093605.0,0.9813,1.8688,0,6,1,1,113,113
+shrinking,Apple M2 Pro,simd,12,overlap-linear,3613323.5,3924037.0,2938219.5,0.9208,0.7488,0,0,1,1,113,113
+shrinking,Apple M2 Pro,simd,12,overlap-poly,5324630.0,1868402.0,1998339.0,2.8498,1.0695,6,5,1,1,113,113
+shrinking,Apple M2 Pro,simd,12,high-C-rbf,156315.0,154122.5,413670.0,1.0142,2.684,3,6,1,1,29,29
+shrinking,Apple M2 Pro,simd,12,high-C-linear,554985.0,523844.5,541364.0,1.0594,1.0334,5,4,1,1,29,29
+shrinking,Apple M2 Pro,simd,12,duplicate-rbf,685433.0,699155.5,1499924.5,0.9804,2.1453,1,6,1,1,71,71
+shrinking,Apple M2 Pro,simd,12,duplicate-poly,3076297.5,995975.0,1266245.5,3.0887,1.2714,6,5,1,1,71,71
+shrinking,Apple M2 Pro,simd,12,imbalance-rbf,1960715.0,1851151.5,2570880.5,1.0592,1.3888,6,6,1,1,176,176
+shrinking,Intel(R) Xeon(R) 6975P-C,portable,1,scorecard-rbf,3118172.5,3119409.0,4364109.0,0.9996,1.399,2,6,1,1,256,256
+shrinking,Intel(R) Xeon(R) 6975P-C,portable,1,breast-cancer-rbf,1147848.0,1126631.0,1920939.0,1.0188,1.705,6,6,1,1,126,126
+shrinking,Intel(R) Xeon(R) 6975P-C,portable,1,breast-cancer-linear,2176218.0,1562365.5,1792784.0,1.3929,1.1475,6,6,1,1,126,126
+shrinking,Intel(R) Xeon(R) 6975P-C,portable,1,digits-parity-rbf,18180747.0,17796037.0,16673805.0,1.0216,0.9369,5,0,1,1,396,396
+shrinking,Intel(R) Xeon(R) 6975P-C,portable,1,overlap-rbf,1820745.0,1858830.0,3007640.5,0.9795,1.618,0,6,1,1,113,113
+shrinking,Intel(R) Xeon(R) 6975P-C,portable,1,overlap-linear,5516459.0,4855490.5,4202363.5,1.1361,0.8655,6,0,1,1,113,113
+shrinking,Intel(R) Xeon(R) 6975P-C,portable,1,overlap-poly,5274448.5,2136421.0,3050341.5,2.4688,1.4278,6,6,1,1,113,113
+shrinking,Intel(R) Xeon(R) 6975P-C,portable,1,high-C-rbf,215118.0,202943.0,681788.0,1.06,3.3595,6,6,1,1,29,29
+shrinking,Intel(R) Xeon(R) 6975P-C,portable,1,high-C-linear,650641.0,530126.0,881965.0,1.2273,1.6637,6,6,1,1,29,29
+shrinking,Intel(R) Xeon(R) 6975P-C,portable,1,duplicate-rbf,1220307.5,1204590.0,2163506.5,1.013,1.7961,5,6,1,1,71,71
+shrinking,Intel(R) Xeon(R) 6975P-C,portable,1,duplicate-poly,3312701.0,1353097.5,1896498.0,2.4482,1.4016,6,6,1,1,71,71
+shrinking,Intel(R) Xeon(R) 6975P-C,portable,1,imbalance-rbf,2811442.0,2676349.0,3411805.0,1.0505,1.2748,6,6,1,1,176,176
+shrinking,Intel(R) Xeon(R) 6975P-C,portable,4,scorecard-rbf,3539484.5,3519499.5,4406662.0,1.0057,1.2521,4,6,1,1,256,256
+shrinking,Intel(R) Xeon(R) 6975P-C,portable,4,breast-cancer-rbf,1158138.5,1131752.0,1925156.0,1.0233,1.701,6,6,1,1,126,126
+shrinking,Intel(R) Xeon(R) 6975P-C,portable,4,breast-cancer-linear,2171399.0,1567823.0,1789457.0,1.385,1.1414,6,6,1,1,126,126
+shrinking,Intel(R) Xeon(R) 6975P-C,portable,4,digits-parity-rbf,20584429.5,19587901.0,16363582.5,1.0509,0.8354,6,0,1,1,396,396
+shrinking,Intel(R) Xeon(R) 6975P-C,portable,4,overlap-rbf,1829415.5,1848993.0,3013733.5,0.9894,1.6299,1,6,1,1,113,113
+shrinking,Intel(R) Xeon(R) 6975P-C,portable,4,overlap-linear,5553397.5,4907495.5,4204751.5,1.1316,0.8568,6,0,1,1,113,113
+shrinking,Intel(R) Xeon(R) 6975P-C,portable,4,overlap-poly,5341995.0,2155104.0,3055438.0,2.4788,1.4178,6,6,1,1,113,113
+shrinking,Intel(R) Xeon(R) 6975P-C,portable,4,high-C-rbf,217288.0,207046.5,682929.0,1.0495,3.2984,6,6,1,1,29,29
+shrinking,Intel(R) Xeon(R) 6975P-C,portable,4,high-C-linear,651053.0,533172.0,879640.5,1.2211,1.6498,6,6,1,1,29,29
+shrinking,Intel(R) Xeon(R) 6975P-C,portable,4,duplicate-rbf,1236789.5,1218413.5,2171557.5,1.0151,1.7823,6,6,1,1,71,71
+shrinking,Intel(R) Xeon(R) 6975P-C,portable,4,duplicate-poly,3310402.0,1346290.5,1891936.5,2.4589,1.4053,6,6,1,1,71,71
+shrinking,Intel(R) Xeon(R) 6975P-C,portable,4,imbalance-rbf,2816367.5,2729702.5,3403124.0,1.0317,1.2467,6,6,1,1,176,176
+shrinking,Intel(R) Xeon(R) 6975P-C,simd,1,scorecard-rbf,4665057.0,4221711.0,4379943.5,1.105,1.0375,4,4,1,1,256,256
+shrinking,Intel(R) Xeon(R) 6975P-C,simd,1,breast-cancer-rbf,1143609.5,1114417.5,1925938.5,1.0262,1.7282,6,6,1,1,126,126
+shrinking,Intel(R) Xeon(R) 6975P-C,simd,1,breast-cancer-linear,2194407.5,1546893.5,1789595.5,1.4186,1.1569,6,6,1,1,126,126
+shrinking,Intel(R) Xeon(R) 6975P-C,simd,1,digits-parity-rbf,31998286.0,20812915.5,16653033.5,1.5374,0.8001,5,1,1,1,396,396
+shrinking,Intel(R) Xeon(R) 6975P-C,simd,1,overlap-rbf,1803357.0,1842131.5,3011722.5,0.979,1.6349,1,6,1,1,113,113
+shrinking,Intel(R) Xeon(R) 6975P-C,simd,1,overlap-linear,5526875.0,4895197.0,4194140.0,1.129,0.8568,6,0,1,1,113,113
+shrinking,Intel(R) Xeon(R) 6975P-C,simd,1,overlap-poly,5245606.5,2122261.5,3051619.0,2.4717,1.4379,6,6,1,1,113,113
+shrinking,Intel(R) Xeon(R) 6975P-C,simd,1,high-C-rbf,214322.0,204113.0,679929.0,1.05,3.3311,6,6,1,1,29,29
+shrinking,Intel(R) Xeon(R) 6975P-C,simd,1,high-C-linear,652229.0,533784.0,879480.5,1.2219,1.6476,6,6,1,1,29,29
+shrinking,Intel(R) Xeon(R) 6975P-C,simd,1,duplicate-rbf,1208674.5,1194146.5,2165184.0,1.0122,1.8132,5,6,1,1,71,71
+shrinking,Intel(R) Xeon(R) 6975P-C,simd,1,duplicate-poly,3293514.5,1245098.0,1894502.5,2.6452,1.5216,6,6,1,1,71,71
+shrinking,Intel(R) Xeon(R) 6975P-C,simd,1,imbalance-rbf,2828102.0,2659499.5,3391257.0,1.0634,1.2751,6,6,1,1,176,176
+shrinking,Intel(R) Xeon(R) 6975P-C,simd,4,scorecard-rbf,3939565.0,3922280.0,4340857.5,1.0044,1.1067,2,6,1,1,256,256
+shrinking,Intel(R) Xeon(R) 6975P-C,simd,4,breast-cancer-rbf,2025304.0,1676851.5,1931292.0,1.2078,1.1517,5,4,1,1,126,126
+shrinking,Intel(R) Xeon(R) 6975P-C,simd,4,breast-cancer-linear,2202369.0,1567318.0,1792595.5,1.4052,1.1437,6,6,1,1,126,126
+shrinking,Intel(R) Xeon(R) 6975P-C,simd,4,digits-parity-rbf,21556724.5,20428833.0,16570548.0,1.0552,0.8111,6,0,1,1,396,396
+shrinking,Intel(R) Xeon(R) 6975P-C,simd,4,overlap-rbf,3363060.5,3748868.5,3010253.5,0.8971,0.803,2,1,1,1,113,113
+shrinking,Intel(R) Xeon(R) 6975P-C,simd,4,overlap-linear,5597911.5,4937614.0,4196659.5,1.1337,0.8499,6,0,1,1,113,113
+shrinking,Intel(R) Xeon(R) 6975P-C,simd,4,overlap-poly,5373443.5,2153773.0,3045861.0,2.4949,1.4142,6,6,1,1,113,113
+shrinking,Intel(R) Xeon(R) 6975P-C,simd,4,high-C-rbf,220213.5,209466.0,677790.0,1.0513,3.2358,6,6,1,1,29,29
+shrinking,Intel(R) Xeon(R) 6975P-C,simd,4,high-C-linear,652505.0,535514.0,875151.0,1.2185,1.6342,6,6,1,1,29,29
+shrinking,Intel(R) Xeon(R) 6975P-C,simd,4,duplicate-rbf,2045665.0,2098886.0,2166175.5,0.9746,1.0321,2,4,1,1,71,71
+shrinking,Intel(R) Xeon(R) 6975P-C,simd,4,duplicate-poly,3334978.0,1270527.5,1890217.0,2.6249,1.4877,6,6,1,1,71,71
+shrinking,Intel(R) Xeon(R) 6975P-C,simd,4,imbalance-rbf,7192969.0,5808514.0,3411011.0,1.2383,0.5872,6,0,1,1,176,176
+shrinking,Neoverse-N2,portable,1,scorecard-rbf,4888112.5,4868025.5,8165601.5,1.0041,1.6774,2,6,1,1,256,256
+shrinking,Neoverse-N2,portable,1,breast-cancer-rbf,1678982.0,1703136.0,2926075.0,0.9858,1.7181,2,6,1,1,126,126
+shrinking,Neoverse-N2,portable,1,breast-cancer-linear,2592585.0,1866193.5,2196892.5,1.3892,1.1772,6,6,1,1,126,126
+shrinking,Neoverse-N2,portable,1,digits-parity-rbf,27362630.5,26959384.5,31689757.0,1.015,1.1755,4,6,1,1,396,396
+shrinking,Neoverse-N2,portable,1,overlap-rbf,2816170.5,2906775.5,5229262.0,0.9688,1.799,0,6,1,1,113,113
+shrinking,Neoverse-N2,portable,1,overlap-linear,4941001.0,5347878.0,5522838.0,0.9239,1.0327,0,6,1,1,113,113
+shrinking,Neoverse-N2,portable,1,overlap-poly,5238331.5,2730290.0,4551333.0,1.9186,1.667,6,6,1,1,113,113
+shrinking,Neoverse-N2,portable,1,high-C-rbf,283168.0,280378.0,1047704.5,1.01,3.7368,5,6,1,1,29,29
+shrinking,Neoverse-N2,portable,1,high-C-linear,713568.5,667742.5,1207141.0,1.0686,1.8078,6,6,1,1,29,29
+shrinking,Neoverse-N2,portable,1,duplicate-rbf,1919021.5,1939360.5,4061197.5,0.9895,2.0941,1,6,1,1,71,71
+shrinking,Neoverse-N2,portable,1,duplicate-poly,3208261.5,1510373.5,3151130.5,2.1242,2.0863,6,6,1,1,71,71
+shrinking,Neoverse-N2,portable,1,imbalance-rbf,4196366.5,4107725.5,6167177.0,1.0216,1.5014,6,6,1,1,176,176
+shrinking,Neoverse-N2,portable,4,scorecard-rbf,3849454.0,3771599.0,8170318.5,1.0206,2.1663,5,6,1,1,256,256
+shrinking,Neoverse-N2,portable,4,breast-cancer-rbf,1662130.0,1687246.5,2915700.5,0.9851,1.7281,1,6,1,1,126,126
+shrinking,Neoverse-N2,portable,4,breast-cancer-linear,2559570.0,1831467.0,2173673.0,1.3976,1.1868,6,6,1,1,126,126
+shrinking,Neoverse-N2,portable,4,digits-parity-rbf,24279375.5,22965316.5,31219504.0,1.0572,1.3594,6,6,1,1,396,396
+shrinking,Neoverse-N2,portable,4,overlap-rbf,2785380.0,2866330.0,5213057.5,0.9718,1.8187,0,6,1,1,113,113
+shrinking,Neoverse-N2,portable,4,overlap-linear,4918070.5,5344288.0,5501120.5,0.9202,1.0293,0,6,1,1,113,113
+shrinking,Neoverse-N2,portable,4,overlap-poly,5259896.0,2739499.0,4536679.0,1.92,1.656,6,6,1,1,113,113
+shrinking,Neoverse-N2,portable,4,high-C-rbf,278890.5,279090.5,1032802.0,0.9993,3.7006,3,6,1,1,29,29
+shrinking,Neoverse-N2,portable,4,high-C-linear,704311.0,658740.5,1188636.0,1.0692,1.8044,6,6,1,1,29,29
+shrinking,Neoverse-N2,portable,4,duplicate-rbf,1882857.0,1913031.5,4021853.0,0.9842,2.1023,1,6,1,1,71,71
+shrinking,Neoverse-N2,portable,4,duplicate-poly,3195584.5,1492482.5,3123416.0,2.1411,2.0928,6,6,1,1,71,71
+shrinking,Neoverse-N2,portable,4,imbalance-rbf,4172775.0,4058175.5,6134294.0,1.0282,1.5116,6,6,1,1,176,176
+shrinking,Neoverse-N2,simd,1,scorecard-rbf,4007215.0,4085190.5,8175937.0,0.9809,2.0014,1,6,1,1,256,256
+shrinking,Neoverse-N2,simd,1,breast-cancer-rbf,1437543.0,1459341.0,2918212.0,0.9851,1.9997,0,6,1,1,126,126
+shrinking,Neoverse-N2,simd,1,breast-cancer-linear,2594417.5,1872206.5,2182462.0,1.3858,1.1657,6,6,1,1,126,126
+shrinking,Neoverse-N2,simd,1,digits-parity-rbf,25165195.0,24850072.0,31692649.5,1.0127,1.2754,4,6,1,1,396,396
+shrinking,Neoverse-N2,simd,1,overlap-rbf,2216900.0,2320397.0,5218326.5,0.9554,2.2489,0,6,1,1,113,113
+shrinking,Neoverse-N2,simd,1,overlap-linear,4930320.0,5410850.0,5534285.0,0.9112,1.0228,0,6,1,1,113,113
+shrinking,Neoverse-N2,simd,1,overlap-poly,5315992.0,2782059.5,4534648.5,1.9108,1.63,6,6,1,1,113,113
+shrinking,Neoverse-N2,simd,1,high-C-rbf,241275.5,244945.5,1041405.0,0.985,4.2516,0,6,1,1,29,29
+shrinking,Neoverse-N2,simd,1,high-C-linear,710937.5,673914.5,1200226.0,1.0549,1.781,6,6,1,1,29,29
+shrinking,Neoverse-N2,simd,1,duplicate-rbf,1452404.5,1482279.5,4025884.0,0.9798,2.716,0,6,1,1,71,71
+shrinking,Neoverse-N2,simd,1,duplicate-poly,3256298.0,1530418.5,3138223.0,2.1277,2.0506,6,6,1,1,71,71
+shrinking,Neoverse-N2,simd,1,imbalance-rbf,3549734.5,3515541.0,6185633.0,1.0097,1.7595,5,6,1,1,176,176
+shrinking,Neoverse-N2,simd,4,scorecard-rbf,3440617.0,3489619.0,8130642.0,0.986,2.33,1,6,1,1,256,256
+shrinking,Neoverse-N2,simd,4,breast-cancer-rbf,1422769.0,1452857.5,2918274.5,0.9793,2.0086,1,6,1,1,126,126
+shrinking,Neoverse-N2,simd,4,breast-cancer-linear,2576528.0,1842413.5,2183499.5,1.3985,1.1851,6,6,1,1,126,126
+shrinking,Neoverse-N2,simd,4,digits-parity-rbf,22923822.5,22181162.0,31203885.0,1.0335,1.4068,6,6,1,1,396,396
+shrinking,Neoverse-N2,simd,4,overlap-rbf,2175833.0,2264664.0,5191804.0,0.9608,2.2925,0,6,1,1,113,113
+shrinking,Neoverse-N2,simd,4,overlap-linear,4913481.0,5362788.5,5471196.0,0.9162,1.0202,0,6,1,1,113,113
+shrinking,Neoverse-N2,simd,4,overlap-poly,5322584.0,2749032.5,4538543.0,1.9362,1.651,6,6,1,1,113,113
+shrinking,Neoverse-N2,simd,4,high-C-rbf,240554.5,242632.5,1040203.0,0.9914,4.2872,1,6,1,1,29,29
+shrinking,Neoverse-N2,simd,4,high-C-linear,699311.0,663368.0,1194607.0,1.0542,1.8008,6,6,1,1,29,29
+shrinking,Neoverse-N2,simd,4,duplicate-rbf,1414569.5,1452014.0,4019815.5,0.9742,2.7684,0,6,1,1,71,71
+shrinking,Neoverse-N2,simd,4,duplicate-poly,3220214.5,1500361.0,3134262.0,2.1463,2.089,6,6,1,1,71,71
+shrinking,Neoverse-N2,simd,4,imbalance-rbf,3486202.0,3432906.0,6135045.5,1.0155,1.7871,5,6,1,1,176,176
+vector,Apple M2 Pro,portable,1,scorecard-rbf,2642393.5,2654774.5,3415907.5,0.9953,1.2867,2,6,1,1,256,256
+vector,Apple M2 Pro,portable,1,breast-cancer-rbf,920756.5,925089.0,1260310.0,0.9953,1.3624,2,6,1,1,126,126
+vector,Apple M2 Pro,portable,1,breast-cancer-linear,1469825.5,1470929.5,1136556.5,0.9992,0.7727,2,0,1,1,126,126
+vector,Apple M2 Pro,portable,1,digits-parity-rbf,14407954.0,14406162.5,15392469.0,1.0001,1.0685,1,6,1,1,396,396
+vector,Apple M2 Pro,portable,1,overlap-rbf,1525270.5,1531283.5,2090829.0,0.9961,1.3654,1,6,1,1,113,113
+vector,Apple M2 Pro,portable,1,overlap-linear,3970561.0,3977198.0,2936770.0,0.9983,0.7384,2,0,1,1,113,113
+vector,Apple M2 Pro,portable,1,overlap-poly,1879608.0,1875887.5,1999181.0,1.002,1.0657,4,6,1,1,113,113
+vector,Apple M2 Pro,portable,1,high-C-rbf,179079.0,178998.0,410000.5,1.0005,2.2905,2,6,1,1,29,29
+vector,Apple M2 Pro,portable,1,high-C-linear,529487.5,528071.5,536866.5,1.0027,1.0167,5,6,1,1,29,29
+vector,Apple M2 Pro,portable,1,duplicate-rbf,1009813.5,1005462.0,1497897.5,1.0043,1.4898,6,6,1,1,71,71
+vector,Apple M2 Pro,portable,1,duplicate-poly,1004805.5,1002491.0,1264274.0,1.0023,1.2611,5,6,1,1,71,71
+vector,Apple M2 Pro,portable,1,imbalance-rbf,2320108.5,2316896.5,2573831.0,1.0014,1.1109,5,6,1,1,176,176
+vector,Apple M2 Pro,portable,12,scorecard-rbf,2238881.5,2244888.5,3414589.0,0.9973,1.5211,3,6,1,1,256,256
+vector,Apple M2 Pro,portable,12,breast-cancer-rbf,917084.5,918089.0,1259710.0,0.9989,1.3721,3,6,1,1,126,126
+vector,Apple M2 Pro,portable,12,breast-cancer-linear,1463711.5,1463389.0,1131657.5,1.0002,0.7733,3,0,1,1,126,126
+vector,Apple M2 Pro,portable,12,digits-parity-rbf,13224991.5,13184666.5,15368427.0,1.0031,1.1656,4,6,1,1,396,396
+vector,Apple M2 Pro,portable,12,overlap-rbf,1513836.5,1518053.5,2100548.0,0.9972,1.3837,3,6,1,1,113,113
+vector,Apple M2 Pro,portable,12,overlap-linear,3944464.0,3937341.0,2955315.5,1.0018,0.7506,5,0,1,1,113,113
+vector,Apple M2 Pro,portable,12,overlap-poly,1870579.0,1861787.0,2004925.0,1.0047,1.0769,3,6,1,1,113,113
+vector,Apple M2 Pro,portable,12,high-C-rbf,176986.0,176370.0,411576.0,1.0035,2.3336,3,6,1,1,29,29
+vector,Apple M2 Pro,portable,12,high-C-linear,526267.5,525166.0,540421.5,1.0021,1.029,3,6,1,1,29,29
+vector,Apple M2 Pro,portable,12,duplicate-rbf,1000918.0,994388.5,1501983.0,1.0066,1.5105,4,6,1,1,71,71
+vector,Apple M2 Pro,portable,12,duplicate-poly,991565.5,989992.5,1270700.5,1.0016,1.2835,3,6,1,1,71,71
+vector,Apple M2 Pro,portable,12,imbalance-rbf,2297440.0,2295311.5,2584081.5,1.0009,1.1258,2,6,1,1,176,176
+vector,Apple M2 Pro,simd,1,scorecard-rbf,2102765.0,2089866.5,3417999.5,1.0062,1.6355,4,6,1,1,256,256
+vector,Apple M2 Pro,simd,1,breast-cancer-rbf,770517.0,768241.5,1254826.0,1.003,1.6334,4,6,1,1,126,126
+vector,Apple M2 Pro,simd,1,breast-cancer-linear,1473225.0,1469175.5,1128452.0,1.0028,0.7681,4,0,1,1,126,126
+vector,Apple M2 Pro,simd,1,digits-parity-rbf,12896792.0,12861241.5,15390645.5,1.0028,1.1967,4,6,1,1,396,396
+vector,Apple M2 Pro,simd,1,overlap-rbf,1148313.5,1145627.5,2097110.0,1.0023,1.8305,5,6,1,1,113,113
+vector,Apple M2 Pro,simd,1,overlap-linear,3979216.0,3972791.5,2938963.5,1.0016,0.7398,5,0,1,1,113,113
+vector,Apple M2 Pro,simd,1,overlap-poly,1885081.0,1878310.5,1995984.5,1.0036,1.0626,4,6,1,1,113,113
+vector,Apple M2 Pro,simd,1,high-C-rbf,155187.0,155241.0,410143.0,0.9997,2.642,2,6,1,1,29,29
+vector,Apple M2 Pro,simd,1,high-C-linear,530077.5,531171.0,538138.5,0.9979,1.0131,2,6,1,1,29,29
+vector,Apple M2 Pro,simd,1,duplicate-rbf,705781.0,707568.0,1498202.5,0.9975,2.1174,1,6,1,1,71,71
+vector,Apple M2 Pro,simd,1,duplicate-poly,1002241.5,1003514.0,1266713.0,0.9987,1.2623,5,6,1,1,71,71
+vector,Apple M2 Pro,simd,1,imbalance-rbf,1885699.0,1884532.5,2572352.0,1.0006,1.365,5,6,1,1,176,176
+vector,Apple M2 Pro,simd,12,scorecard-rbf,2046247.0,2051467.5,3411312.0,0.9975,1.6629,2,6,1,1,256,256
+vector,Apple M2 Pro,simd,12,breast-cancer-rbf,762850.5,766788.0,1255640.0,0.9949,1.6375,4,6,1,1,126,126
+vector,Apple M2 Pro,simd,12,breast-cancer-linear,1455012.5,1461286.5,1135175.0,0.9957,0.7768,1,0,1,1,126,126
+vector,Apple M2 Pro,simd,12,digits-parity-rbf,12310591.5,12361950.0,15386073.0,0.9958,1.2446,2,6,1,1,396,396
+vector,Apple M2 Pro,simd,12,overlap-rbf,1132417.5,1127069.5,2094254.5,1.0047,1.8581,2,6,1,1,113,113
+vector,Apple M2 Pro,simd,12,overlap-linear,3923586.5,3944804.5,2937065.5,0.9946,0.7445,1,0,1,1,113,113
+vector,Apple M2 Pro,simd,12,overlap-poly,1857763.5,1863544.5,1996634.5,0.9969,1.0714,3,6,1,1,113,113
+vector,Apple M2 Pro,simd,12,high-C-rbf,152078.0,152871.0,412487.0,0.9948,2.6983,1,6,1,1,29,29
+vector,Apple M2 Pro,simd,12,high-C-linear,524539.0,525722.0,541061.0,0.9977,1.0292,3,6,1,1,29,29
+vector,Apple M2 Pro,simd,12,duplicate-rbf,688756.5,693323.5,1500187.0,0.9934,2.1638,1,6,1,1,71,71
+vector,Apple M2 Pro,simd,12,duplicate-poly,989113.5,992600.0,1265591.5,0.9965,1.275,1,6,1,1,71,71
+vector,Apple M2 Pro,simd,12,imbalance-rbf,1859430.5,1870494.0,2568817.0,0.9941,1.3733,3,6,1,1,176,176
+vector,AMD EPYC 7763 64-Core Processor,portable,1,scorecard-rbf,6039921.0,6087101.0,7117477.5,0.9922,1.1693,2,6,1,1,256,256
+vector,AMD EPYC 7763 64-Core Processor,portable,1,breast-cancer-rbf,1885875.5,1884002.5,3004110.0,1.001,1.5945,3,6,1,1,126,126
+vector,AMD EPYC 7763 64-Core Processor,portable,1,breast-cancer-linear,2507060.5,2494094.0,2432292.5,1.0052,0.9752,5,1,1,1,126,126
+vector,AMD EPYC 7763 64-Core Processor,portable,1,digits-parity-rbf,27786096.5,27645747.5,25077138.0,1.0051,0.9071,4,0,1,1,396,396
+vector,AMD EPYC 7763 64-Core Processor,portable,1,overlap-rbf,3502000.0,3516121.5,4587716.0,0.996,1.3048,4,6,1,1,113,113
+vector,AMD EPYC 7763 64-Core Processor,portable,1,overlap-linear,7485253.5,7455512.0,5353493.0,1.004,0.7181,3,0,1,1,113,113
+vector,AMD EPYC 7763 64-Core Processor,portable,1,overlap-poly,3187353.0,3208924.5,4208969.5,0.9933,1.3116,2,6,1,1,113,113
+vector,AMD EPYC 7763 64-Core Processor,portable,1,high-C-rbf,368112.5,370221.5,1126209.0,0.9943,3.042,2,6,1,1,29,29
+vector,AMD EPYC 7763 64-Core Processor,portable,1,high-C-linear,768821.5,770600.5,1308630.0,0.9977,1.6982,3,6,1,1,29,29
+vector,AMD EPYC 7763 64-Core Processor,portable,1,duplicate-rbf,2410594.5,2419568.5,3435788.0,0.9963,1.42,3,6,1,1,71,71
+vector,AMD EPYC 7763 64-Core Processor,portable,1,duplicate-poly,1730946.0,1741102.5,2776868.5,0.9942,1.5949,1,6,1,1,71,71
+vector,AMD EPYC 7763 64-Core Processor,portable,1,imbalance-rbf,4849424.5,4857387.5,5253279.0,0.9984,1.0815,0,6,1,1,176,176
+vector,AMD EPYC 7763 64-Core Processor,portable,4,scorecard-rbf,5166908.0,5160300.5,7150268.5,1.0013,1.3856,4,6,1,1,256,256
+vector,AMD EPYC 7763 64-Core Processor,portable,4,breast-cancer-rbf,1905097.5,1898398.0,3005593.5,1.0035,1.5832,3,6,1,1,126,126
+vector,AMD EPYC 7763 64-Core Processor,portable,4,breast-cancer-linear,2464119.5,2471755.0,2431228.0,0.9969,0.9836,2,0,1,1,126,126
+vector,AMD EPYC 7763 64-Core Processor,portable,4,digits-parity-rbf,28395316.0,28412817.5,24279455.5,0.9994,0.8545,4,0,1,1,396,396
+vector,AMD EPYC 7763 64-Core Processor,portable,4,overlap-rbf,3522158.0,3508822.5,4587829.0,1.0038,1.3075,4,6,1,1,113,113
+vector,AMD EPYC 7763 64-Core Processor,portable,4,overlap-linear,7575130.0,7508292.5,5334552.0,1.0089,0.7105,3,0,1,1,113,113
+vector,AMD EPYC 7763 64-Core Processor,portable,4,overlap-poly,3242929.5,3263607.0,4209417.0,0.9937,1.2898,2,6,1,1,113,113
+vector,AMD EPYC 7763 64-Core Processor,portable,4,high-C-rbf,362535.5,365317.5,1123161.0,0.9924,3.0745,2,6,1,1,29,29
+vector,AMD EPYC 7763 64-Core Processor,portable,4,high-C-linear,750381.0,750353.5,1306179.0,1.0,1.7408,4,6,1,1,29,29
+vector,AMD EPYC 7763 64-Core Processor,portable,4,duplicate-rbf,2406860.0,2402075.0,3447153.0,1.002,1.4351,2,6,1,1,71,71
+vector,AMD EPYC 7763 64-Core Processor,portable,4,duplicate-poly,1761564.0,1784225.0,2775711.5,0.9873,1.5557,1,6,1,1,71,71
+vector,AMD EPYC 7763 64-Core Processor,portable,4,imbalance-rbf,4916948.5,4918637.5,5320740.5,0.9997,1.0818,3,6,1,1,176,176
+vector,AMD EPYC 7763 64-Core Processor,simd,1,scorecard-rbf,6042248.5,3747467.0,7183103.0,1.6124,1.9168,6,6,1,1,256,256
+vector,AMD EPYC 7763 64-Core Processor,simd,1,breast-cancer-rbf,1869230.5,1182421.5,2997135.0,1.5808,2.5347,6,6,1,1,126,126
+vector,AMD EPYC 7763 64-Core Processor,simd,1,breast-cancer-linear,2491422.0,2495561.0,2428478.5,0.9983,0.9731,3,0,1,1,126,126
+vector,AMD EPYC 7763 64-Core Processor,simd,1,digits-parity-rbf,27649611.5,20568831.0,24048560.0,1.3442,1.1692,6,6,1,1,396,396
+vector,AMD EPYC 7763 64-Core Processor,simd,1,overlap-rbf,3511450.0,1780694.0,4582592.0,1.972,2.5735,6,6,1,1,113,113
+vector,AMD EPYC 7763 64-Core Processor,simd,1,overlap-linear,7452673.0,7500713.5,5356378.0,0.9936,0.7141,1,0,1,1,113,113
+vector,AMD EPYC 7763 64-Core Processor,simd,1,overlap-poly,3201121.5,3202526.0,4219873.5,0.9996,1.3177,4,6,1,1,113,113
+vector,AMD EPYC 7763 64-Core Processor,simd,1,high-C-rbf,361622.0,264655.0,1122062.5,1.3664,4.2397,6,6,1,1,29,29
+vector,AMD EPYC 7763 64-Core Processor,simd,1,high-C-linear,761047.0,755732.0,1300706.0,1.007,1.7211,5,6,1,1,29,29
+vector,AMD EPYC 7763 64-Core Processor,simd,1,duplicate-rbf,2384763.5,1029420.0,3429572.0,2.3166,3.3316,6,6,1,1,71,71
+vector,AMD EPYC 7763 64-Core Processor,simd,1,duplicate-poly,1738546.5,1756668.5,2774244.0,0.9897,1.5793,2,6,1,1,71,71
+vector,AMD EPYC 7763 64-Core Processor,simd,1,imbalance-rbf,4802558.0,2937063.5,5332602.5,1.6352,1.8156,6,6,1,1,176,176
+vector,AMD EPYC 7763 64-Core Processor,simd,4,scorecard-rbf,5153330.5,4089426.5,7188726.0,1.2602,1.7579,6,6,1,1,256,256
+vector,AMD EPYC 7763 64-Core Processor,simd,4,breast-cancer-rbf,1881271.0,1203664.0,3014360.5,1.563,2.5043,6,6,1,1,126,126
+vector,AMD EPYC 7763 64-Core Processor,simd,4,breast-cancer-linear,2470378.5,2482244.0,2432633.5,0.9952,0.98,1,0,1,1,126,126
+vector,AMD EPYC 7763 64-Core Processor,simd,4,digits-parity-rbf,28375683.0,24724445.5,24802476.0,1.1477,1.0032,6,3,1,1,396,396
+vector,AMD EPYC 7763 64-Core Processor,simd,4,overlap-rbf,3504172.0,1841510.5,4601961.5,1.9029,2.499,6,6,1,1,113,113
+vector,AMD EPYC 7763 64-Core Processor,simd,4,overlap-linear,7523020.5,7509643.5,5371079.0,1.0018,0.7152,4,0,1,1,113,113
+vector,AMD EPYC 7763 64-Core Processor,simd,4,overlap-poly,3264649.5,3312138.5,4205814.0,0.9857,1.2698,1,6,1,1,113,113
+vector,AMD EPYC 7763 64-Core Processor,simd,4,high-C-rbf,361499.5,264307.5,1127424.0,1.3677,4.2656,6,6,1,1,29,29
+vector,AMD EPYC 7763 64-Core Processor,simd,4,high-C-linear,745300.5,746398.5,1318167.0,0.9985,1.766,4,6,1,1,29,29
+vector,AMD EPYC 7763 64-Core Processor,simd,4,duplicate-rbf,2371109.0,1058164.5,3445631.0,2.2408,3.2562,6,6,1,1,71,71
+vector,AMD EPYC 7763 64-Core Processor,simd,4,duplicate-poly,1783952.5,1782112.0,2785045.0,1.001,1.5628,4,6,1,1,71,71
+vector,AMD EPYC 7763 64-Core Processor,simd,4,imbalance-rbf,4906877.5,3014307.0,5379851.0,1.6279,1.7848,6,6,1,1,176,176
+vector,Neoverse-V3,portable,1,scorecard-rbf,4023883.5,4051038.5,4958632.0,0.9933,1.224,1,6,1,1,256,256
+vector,Neoverse-V3,portable,1,breast-cancer-rbf,1463591.0,1462437.0,1674437.0,1.0008,1.145,2,6,1,1,126,126
+vector,Neoverse-V3,portable,1,breast-cancer-linear,1459334.0,1467615.5,1386252.0,0.9944,0.9446,4,0,1,1,126,126
+vector,Neoverse-V3,portable,1,digits-parity-rbf,23972740.0,23966340.5,18339087.5,1.0003,0.7652,2,0,1,1,396,396
+vector,Neoverse-V3,portable,1,overlap-rbf,2339992.0,2342631.5,3175651.5,0.9989,1.3556,3,6,1,1,113,113
+vector,Neoverse-V3,portable,1,overlap-linear,4357300.0,4352490.5,4009046.0,1.0011,0.9211,3,0,1,1,113,113
+vector,Neoverse-V3,portable,1,overlap-poly,2083101.5,2092861.5,2919633.5,0.9953,1.395,2,6,1,1,113,113
+vector,Neoverse-V3,portable,1,high-C-rbf,204961.0,205183.5,500133.5,0.9989,2.4375,2,6,1,1,29,29
+vector,Neoverse-V3,portable,1,high-C-linear,507102.0,505418.5,610164.5,1.0033,1.2072,2,6,1,1,29,29
+vector,Neoverse-V3,portable,1,duplicate-rbf,1540252.5,1553894.5,2365072.5,0.9912,1.522,2,6,1,1,71,71
+vector,Neoverse-V3,portable,1,duplicate-poly,1110489.5,1111779.0,1877800.0,0.9988,1.689,4,6,1,1,71,71
+vector,Neoverse-V3,portable,1,imbalance-rbf,3427396.5,3445602.0,3793180.5,0.9947,1.1009,1,6,1,1,176,176
+vector,Neoverse-V3,portable,4,scorecard-rbf,2887703.5,2885898.0,4959512.0,1.0006,1.7185,3,6,1,1,256,256
+vector,Neoverse-V3,portable,4,breast-cancer-rbf,1450097.5,1454040.0,1676298.0,0.9973,1.1529,2,6,1,1,126,126
+vector,Neoverse-V3,portable,4,breast-cancer-linear,1471494.5,1470265.0,1387176.5,1.0008,0.9435,2,0,1,1,126,126
+vector,Neoverse-V3,portable,4,digits-parity-rbf,18063751.0,18088228.0,18320907.0,0.9986,1.0129,2,6,1,1,396,396
+vector,Neoverse-V3,portable,4,overlap-rbf,2351729.5,2337531.0,3176317.0,1.0061,1.3588,4,6,1,1,113,113
+vector,Neoverse-V3,portable,4,overlap-linear,4353318.5,4354162.5,4003280.0,0.9998,0.9194,3,0,1,1,113,113
+vector,Neoverse-V3,portable,4,overlap-poly,2094626.5,2095447.0,2914877.5,0.9996,1.3911,2,6,1,1,113,113
+vector,Neoverse-V3,portable,4,high-C-rbf,208561.0,209370.0,501250.0,0.9961,2.3941,1,6,1,1,29,29
+vector,Neoverse-V3,portable,4,high-C-linear,518735.5,516591.0,611330.5,1.0042,1.1834,4,6,1,1,29,29
+vector,Neoverse-V3,portable,4,duplicate-rbf,1538663.0,1535518.0,2368675.0,1.002,1.5426,4,6,1,1,71,71
+vector,Neoverse-V3,portable,4,duplicate-poly,1117160.0,1127114.0,1874386.0,0.9912,1.663,2,6,1,1,71,71
+vector,Neoverse-V3,portable,4,imbalance-rbf,3427153.0,3421398.0,3791528.0,1.0017,1.1082,3,6,1,1,176,176
+vector,Neoverse-V3,simd,1,scorecard-rbf,3875249.0,3895908.5,4963712.5,0.9947,1.2741,1,6,1,1,256,256
+vector,Neoverse-V3,simd,1,breast-cancer-rbf,1422700.5,1420141.5,1675508.0,1.0018,1.1798,5,6,1,1,126,126
+vector,Neoverse-V3,simd,1,breast-cancer-linear,1464567.0,1475279.5,1385662.0,0.9927,0.9393,0,0,1,1,126,126
+vector,Neoverse-V3,simd,1,digits-parity-rbf,23481167.5,23482348.5,18370706.0,0.9999,0.7823,3,0,1,1,396,396
+vector,Neoverse-V3,simd,1,overlap-rbf,2235027.5,2231086.5,3177411.0,1.0018,1.4242,4,6,1,1,113,113
+vector,Neoverse-V3,simd,1,overlap-linear,4361931.0,4363040.5,4013878.0,0.9997,0.92,2,0,1,1,113,113
+vector,Neoverse-V3,simd,1,overlap-poly,2085971.5,2089105.0,2915183.0,0.9985,1.3954,1,6,1,1,113,113
+vector,Neoverse-V3,simd,1,high-C-rbf,195547.5,196870.5,499944.0,0.9933,2.5395,1,6,1,1,29,29
+vector,Neoverse-V3,simd,1,high-C-linear,506284.0,508177.0,610860.5,0.9963,1.2021,3,6,1,1,29,29
+vector,Neoverse-V3,simd,1,duplicate-rbf,1467435.5,1463308.0,2367646.5,1.0028,1.618,4,6,1,1,71,71
+vector,Neoverse-V3,simd,1,duplicate-poly,1116858.0,1122937.5,1876808.5,0.9946,1.6713,3,6,1,1,71,71
+vector,Neoverse-V3,simd,1,imbalance-rbf,3320189.5,3313902.5,3794372.0,1.0019,1.145,5,6,1,1,176,176
+vector,Neoverse-V3,simd,4,scorecard-rbf,2813708.5,2806480.0,4963612.0,1.0026,1.7686,4,6,1,1,256,256
+vector,Neoverse-V3,simd,4,breast-cancer-rbf,1411918.0,1410774.0,1673798.0,1.0008,1.1864,3,6,1,1,126,126
+vector,Neoverse-V3,simd,4,breast-cancer-linear,1470964.5,1473367.0,1383958.0,0.9984,0.9393,2,0,1,1,126,126
+vector,Neoverse-V3,simd,4,digits-parity-rbf,18005489.5,17959069.5,18349739.5,1.0026,1.0218,2,6,1,1,396,396
+vector,Neoverse-V3,simd,4,overlap-rbf,2230225.0,2224097.5,3171204.5,1.0028,1.4258,4,6,1,1,113,113
+vector,Neoverse-V3,simd,4,overlap-linear,4359782.5,4353225.0,4006440.0,1.0015,0.9203,2,0,1,1,113,113
+vector,Neoverse-V3,simd,4,overlap-poly,2089437.0,2094784.5,2908555.0,0.9974,1.3885,3,6,1,1,113,113
+vector,Neoverse-V3,simd,4,high-C-rbf,200449.5,200459.5,499301.5,1.0,2.4908,3,6,1,1,29,29
+vector,Neoverse-V3,simd,4,high-C-linear,519486.5,518746.0,607830.0,1.0014,1.1717,4,6,1,1,29,29
+vector,Neoverse-V3,simd,4,duplicate-rbf,1456323.5,1450920.0,2363561.5,1.0037,1.629,4,6,1,1,71,71
+vector,Neoverse-V3,simd,4,duplicate-poly,1125640.0,1121486.0,1870493.0,1.0037,1.6679,2,6,1,1,71,71
+vector,Neoverse-V3,simd,4,imbalance-rbf,3308495.0,3300483.0,3786879.0,1.0024,1.1474,3,6,1,1,176,176

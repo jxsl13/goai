@@ -136,10 +136,11 @@ figure on file to pair).
 
 ---
 
-On 2026-12-02, the [updated RBF SVC benchmark](docs/benchmarking.md#rbf-svc-fit-on-apple-m2-pro-2026-12-02)
-measured a one-thread 4,000 × 20 fit at 2.675 ms for portable GoAI, 2.122 ms
-for GoAI SIMD and 3.467–3.496 ms for scikit-learn 1.9.1 on M2 Pro.
-The historical classical-ML table below predates the working-set change.
+On December 4, binary SVC with working-set shrinking fitted 10 of 12
+classification fixtures faster than scikit-learn 1.9.1 on M2 Pro, in both
+portable and SIMD builds with one or twelve workers. All 12 models met the
+requested tolerance and agreed with scikit-learn on every held-out
+classification. [Full fit times, Linux results and numerical stress cases](internal/benchcompare/leadership/evidence/svc-training-20261204/README.md)
 
 For masked-diffusion generation on M2 Pro, the fastest tested GoAI SIMD and
 PyTorch 2.15.0 eager CPU latencies were 2.549 and 2.705 ms at vocabulary
@@ -673,6 +674,13 @@ Other kernels vs the same-box incumbents:
 
 ## 5. Classical ML — vs scikit-learn
 
+The December SVC comparison covers linear, cubic and RBF fits. On M2 Pro
+with one worker, working-set shrinking and direct cubic powers reduced the
+overlapping polynomial fit from 5.394 to 1.887 ms and the duplicate polynomial
+fit from 3.150 to 1.006 ms. The overlapping linear fit increased from 3.687 to
+3.985 ms. The table below records the earlier single-dataset experiment.
+[Matched revisions, scikit-learn results and numerical qualification](internal/benchcompare/leadership/evidence/svc-training-20261204/README.md)
+
 *M2 Pro, identical synthetic dataset (n=4000, d=20, 3 classes) written to a
 shared CSV so both sides fit the exact same rows. Fit time, ms, minimum over 5
 runs each side. scikit-learn 1.9.0 / numpy 2.5.1 (versions recorded per §V13).
@@ -927,7 +935,6 @@ a spec task you can find with `spectackle call find '{"q":"...","scope":"task"}'
 
 | Axis | Incumbent | Task |
 |---|---|---|
-| Committed, versioned sklearn timing script (today the sklearn side of §5 is reproducible only by an ad-hoc script) | scikit-learn | T881 |
 | SGLang datapoint beside vLLM (installs on the worker box, never measured) | SGLang | T888 |
 
 Reinforcement learning and probabilistic methods are currently out of perf
