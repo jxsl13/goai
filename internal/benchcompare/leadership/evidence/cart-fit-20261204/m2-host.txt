@@ -1,0 +1,66 @@
+ProductName:		macOS
+ProductVersion:		27.0.1
+BuildVersion:		26A434
+hw.model: Mac14,10
+hw.memsize: 34359738368
+hw.physicalcpu: 12
+hw.perflevel0.physicalcpu: 8
+hw.perflevel1.physicalcpu: 4
+machdep.cpu.brand_string: Apple M2 Pro
+go version go1.27.4 darwin/arm64
+8fe92557a78ad9df9cbc716f6078cb32d5bac348
+fabeec0a2cd704c96c7d95073e541bbfdb13156a
+3.14.7 (main, Aug  5 2026, 10:29:49) [Clang 21.0.0 (clang-2100.1.1.101)]
+Jinja2==3.1.6
+MarkupSafe==3.0.4
+PyYAML==6.0.4
+Pygments==2.21.0
+annotated-doc==0.0.7
+annotated-types==0.8.0
+anyio==4.16.0
+click==8.5.1
+cloudpickle==3.1.3
+filelock==4.3.2
+fsspec==2026.9.0
+h11==0.16.0
+hf-xet==1.8.0
+httpcore2==2.17.0
+httpx2==2.17.0
+huggingface_hub==2.5.0
+idna==3.20
+joblib==1.6.0
+kernels==0.19.1
+markdown-it-py==4.3.0
+mdurl==0.1.2
+mlx-lm==0.32.2
+mlx-metal==0.32.5
+mlx==0.32.5
+mpmath==1.3.0
+narwhals==2.30.0
+networkx==3.7
+numpy==2.5.5
+packaging==26.4
+protobuf==7.36.2
+pydantic==2.14.4
+pydantic_core==2.50.5
+regex==2026.12.2
+rich==15.0.0
+safetensors==0.8.0
+scikit-learn==1.9.1
+scipy==1.18.1
+sentencepiece==0.2.3
+setuptools==84.2.1
+shellingham==1.5.4
+sympy==1.14.0
+threadpoolctl==3.8.0
+tokenizers==0.23.3
+tomlkit==0.15.3
+torch==2.15.0
+tqdm==4.70.1
+transformers==5.25.1
+truststore==0.10.5
+typer==0.29.3
+typing-inspection==0.4.5
+typing_extensions==4.16.0
+previous fbdebc809907c4747ce4fb01146caf932f377ea627ab2271e1ea64a79f3aeec1
+current e828e85fb05b56b80ebe8929079390c9fe528371a553c32fa0605c3e1adbfb01

@@ -7,6 +7,8 @@ import (
 	"slices"
 	"sort"
 	"sync"
+
+	"github.com/jxsl13/goai/internal/parallel"
 )
 
 // Criterion selects the impurity measure a decision tree greedily minimises at
@@ -155,7 +157,7 @@ type cartBuilder struct {
 	// presort/partition scratch, allocated once per fit and reused everywhere.
 	cols    [][]int   // cols[f][start:end] = current node's samples, sorted asc by feature f
 	part    []int     // scratch for the stable partition (len n)
-	goLeft  []bool    // per-sample split membership during a partition (len n)
+	goLeft  []uint8   // 1 for a sample in the left child, 0 for the right child
 	totCnt  []int     // reused class-count buffer (len nClasses); classification only
 	leftCnt []int     // reused running left-count buffer (len nClasses); classification only
 	clogc   []float64 // Entropy only: clogc[c] = c·ln c cache (counts are integers), so a
@@ -426,42 +428,46 @@ func (b *cartBuilder) radixByFeature(order []int, ff int) {
 //perfscan:ignore PS3058 buildIdx docstring region; classic fit already swept
 func (b *cartBuilder) initColumns(n, d int) {
 	b.cols = make([][]int, d)
-	base := make([]int, n*d) // single backing allocation for all d columns
-	b.radixKeys = make([]uint64, n)
-	b.radixTmpI = make([]int, n)
-	b.radixTmpK = make([]uint64, n)
-	b.keyByID = make([]float64, n) // sub-cutoff comparison-sort key scratch (radixByFeature)
-	for f := 0; f < d; f++ {
-		col := base[f*n : f*n+n : f*n+n]
-		for i := range col {
-			col[i] = i
-		}
-		ff := f
-		// Order by feature value only. Tie order is irrelevant to split
-		// decisions (thresholds sit between distinct values), so an unstable
-		// sort is safe and reproduces the previous per-node sort's choices.
-		b.radixByFeature(col, ff)
-		b.cols[f] = col
+	base := make([]int, n*d)
+	workers := min(d, runtime.GOMAXPROCS(0))
+	if len(base) < treeSplitParWork {
+		workers = 1
 	}
-	b.part = make([]int, n)
-	b.goLeft = make([]bool, n)
+	b.sweepValsW = make([][]float64, workers)
+	b.leftCntW = make([][]int, workers)
+	b.partW = make([][]int, workers)
+	for i := range workers {
+		b.sweepValsW[i] = make([]float64, n)
+		b.leftCntW[i] = make([]int, b.nClasses)
+		b.partW[i] = make([]int, n)
+	}
+	b.sweepVals, b.leftCnt, b.part = b.sweepValsW[0], b.leftCntW[0], b.partW[0]
+	b.goLeft = make([]uint8, n)
 	if !b.regression {
 		b.totCnt = make([]int, b.nClasses)
-		b.leftCnt = make([]int, b.nClasses)
 	}
-	b.sweepVals = make([]float64, n)
-	nw := runtime.GOMAXPROCS(0)
-	if nw < 1 {
-		nw = 1
-	}
-	b.sweepValsW = make([][]float64, nw)
-	b.leftCntW = make([][]int, nw)
-	b.partW = make([][]int, nw)
-	for c := range b.sweepValsW {
-		b.sweepValsW[c] = make([]float64, n)
-		b.leftCntW[c] = make([]int, b.nClasses)
-		b.partW[c] = make([]int, n)
-	}
+
+	// Each feature has its own output column. Borrow the partition buffer
+	// for radix indices until all column sorts have finished.
+	sortWorkers := min(workers, max(1, len(base)/treeSplitParWork))
+	parallel.Rows(sortWorkers, func(lo, hi int) {
+		sorter := cartBuilder{x: b.x}
+		if n < treeRadixCutoff {
+			sorter.keyByID = b.sweepValsW[lo]
+		} else {
+			sorter.radixTmpI = b.partW[lo]
+			sorter.radixKeys = make([]uint64, n)
+			sorter.radixTmpK = make([]uint64, n)
+		}
+		for f := lo * d / sortWorkers; f < hi*d/sortWorkers; f++ {
+			col := base[f*n : (f+1)*n : (f+1)*n]
+			for i := range col {
+				col[i] = i
+			}
+			sorter.radixByFeature(col, f)
+			b.cols[f] = col
+		}
+	})
 	b.buildCLogC(n)
 	b.allFeats = make([]int, d)
 	for i := range b.allFeats {
@@ -480,36 +486,28 @@ func (b *cartBuilder) initColumns(n, d int) {
 // f — so recursion just re-uses the sub-ranges.
 func (b *cartBuilder) partition(start, end, feat int, thr float64) int {
 	d := len(b.cols)
-	col := b.cols[feat]
-	for p := start; p < end; p++ {
-		s := col[p]
-		//perfscan:ignore PS6024 totCnt fill; resource class, already reused buffer
-		b.goLeft[s] = b.x[s][feat] <= thr
-	}
-	// The left count is the same for every feature — it depends only on goLeft — so compute it
-	// once here rather than letting the feature loop carry it out. That is what lets the loop
-	// band: each feature rearranges only its OWN column and needs its own right-side scratch,
-	// with goLeft read-only. Bit-identical: every column gets the same stable rearrangement.
 	mid := start
-	for p := start; p < end; p++ {
-		if b.goLeft[col[p]] {
-			mid++
+	for _, sample := range b.cols[feat][start:end] {
+		var left uint8
+		if b.x[sample][feat] <= thr {
+			left = 1
 		}
+		b.goLeft[sample] = left
+		mid += int(left)
 	}
 	one := func(f int, part []int) {
-		cf := b.cols[f]
-		w, r := start, 0
-		for p := start; p < end; p++ {
-			s := cf[p]
-			if b.goLeft[s] {
-				cf[w] = s
-				w++
-			} else {
-				part[r] = s
-				r++
-			}
+		col := b.cols[f][start:end]
+		left, right := 0, 0
+		for _, sample := range col {
+			// Only the chosen cursor advances. The other store is overwritten
+			// on its next iteration. left never passes the input cursor.
+			col[left] = sample
+			part[right] = sample
+			side := int(b.goLeft[sample])
+			left += side
+			right += 1 - side
 		}
-		copy(cf[w:end], part[:r])
+		copy(col[left:], part[:right])
 	}
 	if len(b.partW) > 1 && d > 1 && d*(end-start) >= treeSplitParWork {
 		_ = parallelBuild(len(b.partW), func(c int) error {

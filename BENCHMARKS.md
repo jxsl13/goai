@@ -674,6 +674,8 @@ Other kernels vs the same-box incumbents:
 
 ## 5. Classical ML — vs scikit-learn
 
+The December depth-12 decision-tree comparison repeated the original 4,000-row training fixture. On eight M2 Pro workers, GoAI fit it in 1.308 ms and scikit-learn 1.9.1 in 15.343 ms. Their held-out accuracies were 511/512 and 512/512 respectively. [Ten fixtures, Linux results, prediction quality and allocations](internal/benchcompare/leadership/evidence/cart-fit-20261204/README.md)
+
 The small-RBF extension adds fourteen overlapping and separated datasets.
 [31-fixture comparison with C++ LIBSVM and scikit-learn](internal/benchcompare/leadership/evidence/svc-small-rbf-20261204/README.md)
 
@@ -699,12 +701,7 @@ companion `testdata/bench_sklearn.py`.*
 | SVC (RBF kernel) | 6.8 | 3.4 | scikit-learn 2.0× (libsvm, decades-tuned C) |
 | k-NN fit (k=5) | 4.5 | 0.27 | scikit-learn faster **at fit** — GoAI eager-builds the query index (note) |
 
-GoAI wins the compute-heavy ensembles decisively — gradient boosting **9.2×**
-(presort-once) and random forest even past scikit-learn's *own* parallel fit
-(GOMAXPROCS goroutines vs `n_jobs=-1`) — plus Gaussian naive Bayes. scikit-learn
-1.9.0's mature C cores are faster on the single decision tree (1.3×) and the RBF
-SVC (2×); GoAI runs a pure-Go CART and SMO within 2× of those C floors, no
-toolchain required.
+In the historical comparison above, GoAI led on both ensembles and Gaussian naive Bayes. scikit-learn 1.9.0 led on the individual tree, RBF SVC and k-NN fit. The December comparisons use newer revisions and additional held-out datasets.
 
 The July k-NN table above measured fit. In December, portable GoAI with
 12 workers predicted 512 held-out rows in 1.175 ms and scikit-learn 1.9.1
