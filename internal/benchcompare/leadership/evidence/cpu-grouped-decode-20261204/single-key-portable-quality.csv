@@ -1,0 +1,169 @@
+host,workers,engine,case,sha256,max_abs_error
+Apple M2 Pro,1,previous,key-1,01b35bef8e1440b102419c27fcc8f8bbfba272473ddd5210deae1ed7e0e0aae2,0.0
+Apple M2 Pro,1,previous,single-key-window,8b926445ce5429a3ec8e1d79d44184bb1aa740fe0ac2908ed217005a933d12e3,0.0
+Apple M2 Pro,1,previous,single-key-mha,66529024249d88b9e2f4d8c993a97deb17adbbfd29efa70ae641ffac2df92896,0.0
+Apple M2 Pro,1,previous,single-key-mqa,0c167518e1992381707eda5926b83d0dd64bb9e5df92923cfce73d037634dabc,0.0
+Apple M2 Pro,1,previous,single-key-group-three,f785f902e3b3d7d70ebe013a43e93cc9b0a7bb5530996db5ac70a7507aacb698,0.0
+Apple M2 Pro,1,previous,single-key-wide,2c32c919712617eeac38704d3cf64135bdbd869b40debad6fed288b972079fdf,0.0
+Apple M2 Pro,1,current,key-1,01b35bef8e1440b102419c27fcc8f8bbfba272473ddd5210deae1ed7e0e0aae2,0.0
+Apple M2 Pro,1,current,single-key-window,8b926445ce5429a3ec8e1d79d44184bb1aa740fe0ac2908ed217005a933d12e3,0.0
+Apple M2 Pro,1,current,single-key-mha,66529024249d88b9e2f4d8c993a97deb17adbbfd29efa70ae641ffac2df92896,0.0
+Apple M2 Pro,1,current,single-key-mqa,0c167518e1992381707eda5926b83d0dd64bb9e5df92923cfce73d037634dabc,0.0
+Apple M2 Pro,1,current,single-key-group-three,f785f902e3b3d7d70ebe013a43e93cc9b0a7bb5530996db5ac70a7507aacb698,0.0
+Apple M2 Pro,1,current,single-key-wide,2c32c919712617eeac38704d3cf64135bdbd869b40debad6fed288b972079fdf,0.0
+Apple M2 Pro,1,numpy,key-1,01b35bef8e1440b102419c27fcc8f8bbfba272473ddd5210deae1ed7e0e0aae2,0.0
+Apple M2 Pro,1,numpy,single-key-window,8b926445ce5429a3ec8e1d79d44184bb1aa740fe0ac2908ed217005a933d12e3,0.0
+Apple M2 Pro,1,numpy,single-key-mha,66529024249d88b9e2f4d8c993a97deb17adbbfd29efa70ae641ffac2df92896,0.0
+Apple M2 Pro,1,numpy,single-key-mqa,0c167518e1992381707eda5926b83d0dd64bb9e5df92923cfce73d037634dabc,0.0
+Apple M2 Pro,1,numpy,single-key-group-three,f785f902e3b3d7d70ebe013a43e93cc9b0a7bb5530996db5ac70a7507aacb698,0.0
+Apple M2 Pro,1,numpy,single-key-wide,2c32c919712617eeac38704d3cf64135bdbd869b40debad6fed288b972079fdf,0.0
+Apple M2 Pro,1,pytorch,key-1,01b35bef8e1440b102419c27fcc8f8bbfba272473ddd5210deae1ed7e0e0aae2,0.0
+Apple M2 Pro,1,pytorch,single-key-window,8b926445ce5429a3ec8e1d79d44184bb1aa740fe0ac2908ed217005a933d12e3,0.0
+Apple M2 Pro,1,pytorch,single-key-mha,66529024249d88b9e2f4d8c993a97deb17adbbfd29efa70ae641ffac2df92896,0.0
+Apple M2 Pro,1,pytorch,single-key-mqa,0c167518e1992381707eda5926b83d0dd64bb9e5df92923cfce73d037634dabc,0.0
+Apple M2 Pro,1,pytorch,single-key-group-three,f785f902e3b3d7d70ebe013a43e93cc9b0a7bb5530996db5ac70a7507aacb698,0.0
+Apple M2 Pro,1,pytorch,single-key-wide,2c32c919712617eeac38704d3cf64135bdbd869b40debad6fed288b972079fdf,0.0
+Apple M2 Pro,8,previous,key-1,01b35bef8e1440b102419c27fcc8f8bbfba272473ddd5210deae1ed7e0e0aae2,0.0
+Apple M2 Pro,8,previous,single-key-window,8b926445ce5429a3ec8e1d79d44184bb1aa740fe0ac2908ed217005a933d12e3,0.0
+Apple M2 Pro,8,previous,single-key-mha,66529024249d88b9e2f4d8c993a97deb17adbbfd29efa70ae641ffac2df92896,0.0
+Apple M2 Pro,8,previous,single-key-mqa,0c167518e1992381707eda5926b83d0dd64bb9e5df92923cfce73d037634dabc,0.0
+Apple M2 Pro,8,previous,single-key-group-three,f785f902e3b3d7d70ebe013a43e93cc9b0a7bb5530996db5ac70a7507aacb698,0.0
+Apple M2 Pro,8,previous,single-key-wide,2c32c919712617eeac38704d3cf64135bdbd869b40debad6fed288b972079fdf,0.0
+Apple M2 Pro,8,current,key-1,01b35bef8e1440b102419c27fcc8f8bbfba272473ddd5210deae1ed7e0e0aae2,0.0
+Apple M2 Pro,8,current,single-key-window,8b926445ce5429a3ec8e1d79d44184bb1aa740fe0ac2908ed217005a933d12e3,0.0
+Apple M2 Pro,8,current,single-key-mha,66529024249d88b9e2f4d8c993a97deb17adbbfd29efa70ae641ffac2df92896,0.0
+Apple M2 Pro,8,current,single-key-mqa,0c167518e1992381707eda5926b83d0dd64bb9e5df92923cfce73d037634dabc,0.0
+Apple M2 Pro,8,current,single-key-group-three,f785f902e3b3d7d70ebe013a43e93cc9b0a7bb5530996db5ac70a7507aacb698,0.0
+Apple M2 Pro,8,current,single-key-wide,2c32c919712617eeac38704d3cf64135bdbd869b40debad6fed288b972079fdf,0.0
+Apple M2 Pro,8,numpy,key-1,01b35bef8e1440b102419c27fcc8f8bbfba272473ddd5210deae1ed7e0e0aae2,0.0
+Apple M2 Pro,8,numpy,single-key-window,8b926445ce5429a3ec8e1d79d44184bb1aa740fe0ac2908ed217005a933d12e3,0.0
+Apple M2 Pro,8,numpy,single-key-mha,66529024249d88b9e2f4d8c993a97deb17adbbfd29efa70ae641ffac2df92896,0.0
+Apple M2 Pro,8,numpy,single-key-mqa,0c167518e1992381707eda5926b83d0dd64bb9e5df92923cfce73d037634dabc,0.0
+Apple M2 Pro,8,numpy,single-key-group-three,f785f902e3b3d7d70ebe013a43e93cc9b0a7bb5530996db5ac70a7507aacb698,0.0
+Apple M2 Pro,8,numpy,single-key-wide,2c32c919712617eeac38704d3cf64135bdbd869b40debad6fed288b972079fdf,0.0
+Apple M2 Pro,8,pytorch,key-1,01b35bef8e1440b102419c27fcc8f8bbfba272473ddd5210deae1ed7e0e0aae2,0.0
+Apple M2 Pro,8,pytorch,single-key-window,8b926445ce5429a3ec8e1d79d44184bb1aa740fe0ac2908ed217005a933d12e3,0.0
+Apple M2 Pro,8,pytorch,single-key-mha,66529024249d88b9e2f4d8c993a97deb17adbbfd29efa70ae641ffac2df92896,0.0
+Apple M2 Pro,8,pytorch,single-key-mqa,0c167518e1992381707eda5926b83d0dd64bb9e5df92923cfce73d037634dabc,0.0
+Apple M2 Pro,8,pytorch,single-key-group-three,f785f902e3b3d7d70ebe013a43e93cc9b0a7bb5530996db5ac70a7507aacb698,0.0
+Apple M2 Pro,8,pytorch,single-key-wide,2c32c919712617eeac38704d3cf64135bdbd869b40debad6fed288b972079fdf,0.0
+Apple M2 Pro,12,previous,key-1,01b35bef8e1440b102419c27fcc8f8bbfba272473ddd5210deae1ed7e0e0aae2,0.0
+Apple M2 Pro,12,previous,single-key-window,8b926445ce5429a3ec8e1d79d44184bb1aa740fe0ac2908ed217005a933d12e3,0.0
+Apple M2 Pro,12,previous,single-key-mha,66529024249d88b9e2f4d8c993a97deb17adbbfd29efa70ae641ffac2df92896,0.0
+Apple M2 Pro,12,previous,single-key-mqa,0c167518e1992381707eda5926b83d0dd64bb9e5df92923cfce73d037634dabc,0.0
+Apple M2 Pro,12,previous,single-key-group-three,f785f902e3b3d7d70ebe013a43e93cc9b0a7bb5530996db5ac70a7507aacb698,0.0
+Apple M2 Pro,12,previous,single-key-wide,2c32c919712617eeac38704d3cf64135bdbd869b40debad6fed288b972079fdf,0.0
+Apple M2 Pro,12,current,key-1,01b35bef8e1440b102419c27fcc8f8bbfba272473ddd5210deae1ed7e0e0aae2,0.0
+Apple M2 Pro,12,current,single-key-window,8b926445ce5429a3ec8e1d79d44184bb1aa740fe0ac2908ed217005a933d12e3,0.0
+Apple M2 Pro,12,current,single-key-mha,66529024249d88b9e2f4d8c993a97deb17adbbfd29efa70ae641ffac2df92896,0.0
+Apple M2 Pro,12,current,single-key-mqa,0c167518e1992381707eda5926b83d0dd64bb9e5df92923cfce73d037634dabc,0.0
+Apple M2 Pro,12,current,single-key-group-three,f785f902e3b3d7d70ebe013a43e93cc9b0a7bb5530996db5ac70a7507aacb698,0.0
+Apple M2 Pro,12,current,single-key-wide,2c32c919712617eeac38704d3cf64135bdbd869b40debad6fed288b972079fdf,0.0
+Apple M2 Pro,12,numpy,key-1,01b35bef8e1440b102419c27fcc8f8bbfba272473ddd5210deae1ed7e0e0aae2,0.0
+Apple M2 Pro,12,numpy,single-key-window,8b926445ce5429a3ec8e1d79d44184bb1aa740fe0ac2908ed217005a933d12e3,0.0
+Apple M2 Pro,12,numpy,single-key-mha,66529024249d88b9e2f4d8c993a97deb17adbbfd29efa70ae641ffac2df92896,0.0
+Apple M2 Pro,12,numpy,single-key-mqa,0c167518e1992381707eda5926b83d0dd64bb9e5df92923cfce73d037634dabc,0.0
+Apple M2 Pro,12,numpy,single-key-group-three,f785f902e3b3d7d70ebe013a43e93cc9b0a7bb5530996db5ac70a7507aacb698,0.0
+Apple M2 Pro,12,numpy,single-key-wide,2c32c919712617eeac38704d3cf64135bdbd869b40debad6fed288b972079fdf,0.0
+Apple M2 Pro,12,pytorch,key-1,01b35bef8e1440b102419c27fcc8f8bbfba272473ddd5210deae1ed7e0e0aae2,0.0
+Apple M2 Pro,12,pytorch,single-key-window,8b926445ce5429a3ec8e1d79d44184bb1aa740fe0ac2908ed217005a933d12e3,0.0
+Apple M2 Pro,12,pytorch,single-key-mha,66529024249d88b9e2f4d8c993a97deb17adbbfd29efa70ae641ffac2df92896,0.0
+Apple M2 Pro,12,pytorch,single-key-mqa,0c167518e1992381707eda5926b83d0dd64bb9e5df92923cfce73d037634dabc,0.0
+Apple M2 Pro,12,pytorch,single-key-group-three,f785f902e3b3d7d70ebe013a43e93cc9b0a7bb5530996db5ac70a7507aacb698,0.0
+Apple M2 Pro,12,pytorch,single-key-wide,2c32c919712617eeac38704d3cf64135bdbd869b40debad6fed288b972079fdf,0.0
+Intel(R) Xeon(R) 6975P-C,1,previous,key-1,01b35bef8e1440b102419c27fcc8f8bbfba272473ddd5210deae1ed7e0e0aae2,0.0
+Intel(R) Xeon(R) 6975P-C,1,previous,single-key-window,8b926445ce5429a3ec8e1d79d44184bb1aa740fe0ac2908ed217005a933d12e3,0.0
+Intel(R) Xeon(R) 6975P-C,1,previous,single-key-mha,66529024249d88b9e2f4d8c993a97deb17adbbfd29efa70ae641ffac2df92896,0.0
+Intel(R) Xeon(R) 6975P-C,1,previous,single-key-mqa,0c167518e1992381707eda5926b83d0dd64bb9e5df92923cfce73d037634dabc,0.0
+Intel(R) Xeon(R) 6975P-C,1,previous,single-key-group-three,f785f902e3b3d7d70ebe013a43e93cc9b0a7bb5530996db5ac70a7507aacb698,0.0
+Intel(R) Xeon(R) 6975P-C,1,previous,single-key-wide,2c32c919712617eeac38704d3cf64135bdbd869b40debad6fed288b972079fdf,0.0
+Intel(R) Xeon(R) 6975P-C,1,current,key-1,01b35bef8e1440b102419c27fcc8f8bbfba272473ddd5210deae1ed7e0e0aae2,0.0
+Intel(R) Xeon(R) 6975P-C,1,current,single-key-window,8b926445ce5429a3ec8e1d79d44184bb1aa740fe0ac2908ed217005a933d12e3,0.0
+Intel(R) Xeon(R) 6975P-C,1,current,single-key-mha,66529024249d88b9e2f4d8c993a97deb17adbbfd29efa70ae641ffac2df92896,0.0
+Intel(R) Xeon(R) 6975P-C,1,current,single-key-mqa,0c167518e1992381707eda5926b83d0dd64bb9e5df92923cfce73d037634dabc,0.0
+Intel(R) Xeon(R) 6975P-C,1,current,single-key-group-three,f785f902e3b3d7d70ebe013a43e93cc9b0a7bb5530996db5ac70a7507aacb698,0.0
+Intel(R) Xeon(R) 6975P-C,1,current,single-key-wide,2c32c919712617eeac38704d3cf64135bdbd869b40debad6fed288b972079fdf,0.0
+Intel(R) Xeon(R) 6975P-C,1,numpy,key-1,01b35bef8e1440b102419c27fcc8f8bbfba272473ddd5210deae1ed7e0e0aae2,0.0
+Intel(R) Xeon(R) 6975P-C,1,numpy,single-key-window,8b926445ce5429a3ec8e1d79d44184bb1aa740fe0ac2908ed217005a933d12e3,0.0
+Intel(R) Xeon(R) 6975P-C,1,numpy,single-key-mha,66529024249d88b9e2f4d8c993a97deb17adbbfd29efa70ae641ffac2df92896,0.0
+Intel(R) Xeon(R) 6975P-C,1,numpy,single-key-mqa,0c167518e1992381707eda5926b83d0dd64bb9e5df92923cfce73d037634dabc,0.0
+Intel(R) Xeon(R) 6975P-C,1,numpy,single-key-group-three,f785f902e3b3d7d70ebe013a43e93cc9b0a7bb5530996db5ac70a7507aacb698,0.0
+Intel(R) Xeon(R) 6975P-C,1,numpy,single-key-wide,2c32c919712617eeac38704d3cf64135bdbd869b40debad6fed288b972079fdf,0.0
+Intel(R) Xeon(R) 6975P-C,1,pytorch,key-1,01b35bef8e1440b102419c27fcc8f8bbfba272473ddd5210deae1ed7e0e0aae2,0.0
+Intel(R) Xeon(R) 6975P-C,1,pytorch,single-key-window,8b926445ce5429a3ec8e1d79d44184bb1aa740fe0ac2908ed217005a933d12e3,0.0
+Intel(R) Xeon(R) 6975P-C,1,pytorch,single-key-mha,66529024249d88b9e2f4d8c993a97deb17adbbfd29efa70ae641ffac2df92896,0.0
+Intel(R) Xeon(R) 6975P-C,1,pytorch,single-key-mqa,0c167518e1992381707eda5926b83d0dd64bb9e5df92923cfce73d037634dabc,0.0
+Intel(R) Xeon(R) 6975P-C,1,pytorch,single-key-group-three,f785f902e3b3d7d70ebe013a43e93cc9b0a7bb5530996db5ac70a7507aacb698,0.0
+Intel(R) Xeon(R) 6975P-C,1,pytorch,single-key-wide,2c32c919712617eeac38704d3cf64135bdbd869b40debad6fed288b972079fdf,0.0
+Intel(R) Xeon(R) 6975P-C,4,previous,key-1,01b35bef8e1440b102419c27fcc8f8bbfba272473ddd5210deae1ed7e0e0aae2,0.0
+Intel(R) Xeon(R) 6975P-C,4,previous,single-key-window,8b926445ce5429a3ec8e1d79d44184bb1aa740fe0ac2908ed217005a933d12e3,0.0
+Intel(R) Xeon(R) 6975P-C,4,previous,single-key-mha,66529024249d88b9e2f4d8c993a97deb17adbbfd29efa70ae641ffac2df92896,0.0
+Intel(R) Xeon(R) 6975P-C,4,previous,single-key-mqa,0c167518e1992381707eda5926b83d0dd64bb9e5df92923cfce73d037634dabc,0.0
+Intel(R) Xeon(R) 6975P-C,4,previous,single-key-group-three,f785f902e3b3d7d70ebe013a43e93cc9b0a7bb5530996db5ac70a7507aacb698,0.0
+Intel(R) Xeon(R) 6975P-C,4,previous,single-key-wide,2c32c919712617eeac38704d3cf64135bdbd869b40debad6fed288b972079fdf,0.0
+Intel(R) Xeon(R) 6975P-C,4,current,key-1,01b35bef8e1440b102419c27fcc8f8bbfba272473ddd5210deae1ed7e0e0aae2,0.0
+Intel(R) Xeon(R) 6975P-C,4,current,single-key-window,8b926445ce5429a3ec8e1d79d44184bb1aa740fe0ac2908ed217005a933d12e3,0.0
+Intel(R) Xeon(R) 6975P-C,4,current,single-key-mha,66529024249d88b9e2f4d8c993a97deb17adbbfd29efa70ae641ffac2df92896,0.0
+Intel(R) Xeon(R) 6975P-C,4,current,single-key-mqa,0c167518e1992381707eda5926b83d0dd64bb9e5df92923cfce73d037634dabc,0.0
+Intel(R) Xeon(R) 6975P-C,4,current,single-key-group-three,f785f902e3b3d7d70ebe013a43e93cc9b0a7bb5530996db5ac70a7507aacb698,0.0
+Intel(R) Xeon(R) 6975P-C,4,current,single-key-wide,2c32c919712617eeac38704d3cf64135bdbd869b40debad6fed288b972079fdf,0.0
+Intel(R) Xeon(R) 6975P-C,4,numpy,key-1,01b35bef8e1440b102419c27fcc8f8bbfba272473ddd5210deae1ed7e0e0aae2,0.0
+Intel(R) Xeon(R) 6975P-C,4,numpy,single-key-window,8b926445ce5429a3ec8e1d79d44184bb1aa740fe0ac2908ed217005a933d12e3,0.0
+Intel(R) Xeon(R) 6975P-C,4,numpy,single-key-mha,66529024249d88b9e2f4d8c993a97deb17adbbfd29efa70ae641ffac2df92896,0.0
+Intel(R) Xeon(R) 6975P-C,4,numpy,single-key-mqa,0c167518e1992381707eda5926b83d0dd64bb9e5df92923cfce73d037634dabc,0.0
+Intel(R) Xeon(R) 6975P-C,4,numpy,single-key-group-three,f785f902e3b3d7d70ebe013a43e93cc9b0a7bb5530996db5ac70a7507aacb698,0.0
+Intel(R) Xeon(R) 6975P-C,4,numpy,single-key-wide,2c32c919712617eeac38704d3cf64135bdbd869b40debad6fed288b972079fdf,0.0
+Intel(R) Xeon(R) 6975P-C,4,pytorch,key-1,01b35bef8e1440b102419c27fcc8f8bbfba272473ddd5210deae1ed7e0e0aae2,0.0
+Intel(R) Xeon(R) 6975P-C,4,pytorch,single-key-window,8b926445ce5429a3ec8e1d79d44184bb1aa740fe0ac2908ed217005a933d12e3,0.0
+Intel(R) Xeon(R) 6975P-C,4,pytorch,single-key-mha,66529024249d88b9e2f4d8c993a97deb17adbbfd29efa70ae641ffac2df92896,0.0
+Intel(R) Xeon(R) 6975P-C,4,pytorch,single-key-mqa,0c167518e1992381707eda5926b83d0dd64bb9e5df92923cfce73d037634dabc,0.0
+Intel(R) Xeon(R) 6975P-C,4,pytorch,single-key-group-three,f785f902e3b3d7d70ebe013a43e93cc9b0a7bb5530996db5ac70a7507aacb698,0.0
+Intel(R) Xeon(R) 6975P-C,4,pytorch,single-key-wide,2c32c919712617eeac38704d3cf64135bdbd869b40debad6fed288b972079fdf,0.0
+Neoverse-N2,1,previous,key-1,01b35bef8e1440b102419c27fcc8f8bbfba272473ddd5210deae1ed7e0e0aae2,0.0
+Neoverse-N2,1,previous,single-key-window,8b926445ce5429a3ec8e1d79d44184bb1aa740fe0ac2908ed217005a933d12e3,0.0
+Neoverse-N2,1,previous,single-key-mha,66529024249d88b9e2f4d8c993a97deb17adbbfd29efa70ae641ffac2df92896,0.0
+Neoverse-N2,1,previous,single-key-mqa,0c167518e1992381707eda5926b83d0dd64bb9e5df92923cfce73d037634dabc,0.0
+Neoverse-N2,1,previous,single-key-group-three,f785f902e3b3d7d70ebe013a43e93cc9b0a7bb5530996db5ac70a7507aacb698,0.0
+Neoverse-N2,1,previous,single-key-wide,2c32c919712617eeac38704d3cf64135bdbd869b40debad6fed288b972079fdf,0.0
+Neoverse-N2,1,current,key-1,01b35bef8e1440b102419c27fcc8f8bbfba272473ddd5210deae1ed7e0e0aae2,0.0
+Neoverse-N2,1,current,single-key-window,8b926445ce5429a3ec8e1d79d44184bb1aa740fe0ac2908ed217005a933d12e3,0.0
+Neoverse-N2,1,current,single-key-mha,66529024249d88b9e2f4d8c993a97deb17adbbfd29efa70ae641ffac2df92896,0.0
+Neoverse-N2,1,current,single-key-mqa,0c167518e1992381707eda5926b83d0dd64bb9e5df92923cfce73d037634dabc,0.0
+Neoverse-N2,1,current,single-key-group-three,f785f902e3b3d7d70ebe013a43e93cc9b0a7bb5530996db5ac70a7507aacb698,0.0
+Neoverse-N2,1,current,single-key-wide,2c32c919712617eeac38704d3cf64135bdbd869b40debad6fed288b972079fdf,0.0
+Neoverse-N2,1,numpy,key-1,01b35bef8e1440b102419c27fcc8f8bbfba272473ddd5210deae1ed7e0e0aae2,0.0
+Neoverse-N2,1,numpy,single-key-window,8b926445ce5429a3ec8e1d79d44184bb1aa740fe0ac2908ed217005a933d12e3,0.0
+Neoverse-N2,1,numpy,single-key-mha,66529024249d88b9e2f4d8c993a97deb17adbbfd29efa70ae641ffac2df92896,0.0
+Neoverse-N2,1,numpy,single-key-mqa,0c167518e1992381707eda5926b83d0dd64bb9e5df92923cfce73d037634dabc,0.0
+Neoverse-N2,1,numpy,single-key-group-three,f785f902e3b3d7d70ebe013a43e93cc9b0a7bb5530996db5ac70a7507aacb698,0.0
+Neoverse-N2,1,numpy,single-key-wide,2c32c919712617eeac38704d3cf64135bdbd869b40debad6fed288b972079fdf,0.0
+Neoverse-N2,1,pytorch,key-1,01b35bef8e1440b102419c27fcc8f8bbfba272473ddd5210deae1ed7e0e0aae2,0.0
+Neoverse-N2,1,pytorch,single-key-window,8b926445ce5429a3ec8e1d79d44184bb1aa740fe0ac2908ed217005a933d12e3,0.0
+Neoverse-N2,1,pytorch,single-key-mha,66529024249d88b9e2f4d8c993a97deb17adbbfd29efa70ae641ffac2df92896,0.0
+Neoverse-N2,1,pytorch,single-key-mqa,0c167518e1992381707eda5926b83d0dd64bb9e5df92923cfce73d037634dabc,0.0
+Neoverse-N2,1,pytorch,single-key-group-three,f785f902e3b3d7d70ebe013a43e93cc9b0a7bb5530996db5ac70a7507aacb698,0.0
+Neoverse-N2,1,pytorch,single-key-wide,2c32c919712617eeac38704d3cf64135bdbd869b40debad6fed288b972079fdf,0.0
+Neoverse-N2,4,previous,key-1,01b35bef8e1440b102419c27fcc8f8bbfba272473ddd5210deae1ed7e0e0aae2,0.0
+Neoverse-N2,4,previous,single-key-window,8b926445ce5429a3ec8e1d79d44184bb1aa740fe0ac2908ed217005a933d12e3,0.0
+Neoverse-N2,4,previous,single-key-mha,66529024249d88b9e2f4d8c993a97deb17adbbfd29efa70ae641ffac2df92896,0.0
+Neoverse-N2,4,previous,single-key-mqa,0c167518e1992381707eda5926b83d0dd64bb9e5df92923cfce73d037634dabc,0.0
+Neoverse-N2,4,previous,single-key-group-three,f785f902e3b3d7d70ebe013a43e93cc9b0a7bb5530996db5ac70a7507aacb698,0.0
+Neoverse-N2,4,previous,single-key-wide,2c32c919712617eeac38704d3cf64135bdbd869b40debad6fed288b972079fdf,0.0
+Neoverse-N2,4,current,key-1,01b35bef8e1440b102419c27fcc8f8bbfba272473ddd5210deae1ed7e0e0aae2,0.0
+Neoverse-N2,4,current,single-key-window,8b926445ce5429a3ec8e1d79d44184bb1aa740fe0ac2908ed217005a933d12e3,0.0
+Neoverse-N2,4,current,single-key-mha,66529024249d88b9e2f4d8c993a97deb17adbbfd29efa70ae641ffac2df92896,0.0
+Neoverse-N2,4,current,single-key-mqa,0c167518e1992381707eda5926b83d0dd64bb9e5df92923cfce73d037634dabc,0.0
+Neoverse-N2,4,current,single-key-group-three,f785f902e3b3d7d70ebe013a43e93cc9b0a7bb5530996db5ac70a7507aacb698,0.0
+Neoverse-N2,4,current,single-key-wide,2c32c919712617eeac38704d3cf64135bdbd869b40debad6fed288b972079fdf,0.0
+Neoverse-N2,4,numpy,key-1,01b35bef8e1440b102419c27fcc8f8bbfba272473ddd5210deae1ed7e0e0aae2,0.0
+Neoverse-N2,4,numpy,single-key-window,8b926445ce5429a3ec8e1d79d44184bb1aa740fe0ac2908ed217005a933d12e3,0.0
+Neoverse-N2,4,numpy,single-key-mha,66529024249d88b9e2f4d8c993a97deb17adbbfd29efa70ae641ffac2df92896,0.0
+Neoverse-N2,4,numpy,single-key-mqa,0c167518e1992381707eda5926b83d0dd64bb9e5df92923cfce73d037634dabc,0.0
+Neoverse-N2,4,numpy,single-key-group-three,f785f902e3b3d7d70ebe013a43e93cc9b0a7bb5530996db5ac70a7507aacb698,0.0
+Neoverse-N2,4,numpy,single-key-wide,2c32c919712617eeac38704d3cf64135bdbd869b40debad6fed288b972079fdf,0.0
+Neoverse-N2,4,pytorch,key-1,01b35bef8e1440b102419c27fcc8f8bbfba272473ddd5210deae1ed7e0e0aae2,0.0
+Neoverse-N2,4,pytorch,single-key-window,8b926445ce5429a3ec8e1d79d44184bb1aa740fe0ac2908ed217005a933d12e3,0.0
+Neoverse-N2,4,pytorch,single-key-mha,66529024249d88b9e2f4d8c993a97deb17adbbfd29efa70ae641ffac2df92896,0.0
+Neoverse-N2,4,pytorch,single-key-mqa,0c167518e1992381707eda5926b83d0dd64bb9e5df92923cfce73d037634dabc,0.0
+Neoverse-N2,4,pytorch,single-key-group-three,f785f902e3b3d7d70ebe013a43e93cc9b0a7bb5530996db5ac70a7507aacb698,0.0
+Neoverse-N2,4,pytorch,single-key-wide,2c32c919712617eeac38704d3cf64135bdbd869b40debad6fed288b972079fdf,0.0

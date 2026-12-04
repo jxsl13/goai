@@ -1,0 +1,13 @@
+host,prompt,goai_logit_bytes_matched,minimum_top1_matches_vs_llamacpp_of_32,minimum_position_cosine_vs_llamacpp
+Apple M2 Pro,default,yes,32,0.99950719
+Apple M2 Pro,arithmetic,yes,30,0.99867594
+Apple M2 Pro,code,yes,31,0.99909198
+Apple M2 Pro,german,yes,30,0.99779326
+Intel(R) Xeon(R) 6975P-C,default,yes,32,0.99950755
+Intel(R) Xeon(R) 6975P-C,arithmetic,yes,29,0.9988718
+Intel(R) Xeon(R) 6975P-C,code,yes,31,0.9991048
+Intel(R) Xeon(R) 6975P-C,german,yes,31,0.99730021
+Neoverse-N2,default,yes,31,0.99970096
+Neoverse-N2,arithmetic,yes,29,0.99917996
+Neoverse-N2,code,yes,32,0.99918491
+Neoverse-N2,german,yes,30,0.99739951

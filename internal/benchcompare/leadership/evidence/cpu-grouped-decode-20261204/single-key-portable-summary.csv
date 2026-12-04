@@ -1,0 +1,43 @@
+host,workers,case,previous_us,current_us,numpy_us,pytorch_us,speedup
+Apple M2 Pro,1,key-1,4.3935,2.0255,6.02,6.6715,2.169
+Apple M2 Pro,1,single-key-window,4.803,1.8625,6.075,6.6575,2.579
+Apple M2 Pro,1,single-key-mha,2.7575,2.322,5.178,4.7875,1.188
+Apple M2 Pro,1,single-key-mqa,6.109,2.571,6.922,6.8905,2.376
+Apple M2 Pro,1,single-key-group-three,1.446,0.7601,4.642,3.705,1.902
+Apple M2 Pro,1,single-key-wide,8.0395,4.2175,8.185,8.341,1.906
+Apple M2 Pro,8,key-1,4.3695,2.0315,6.014,35.781,2.151
+Apple M2 Pro,8,single-key-window,15.1135,1.9185,6.059,35.8145,7.878
+Apple M2 Pro,8,single-key-mha,2.773,2.309,5.1645,34.8395,1.201
+Apple M2 Pro,8,single-key-mqa,6.134,2.6075,6.928,35.895,2.352
+Apple M2 Pro,8,single-key-group-three,1.439,0.7486,4.6435,33.8825,1.922
+Apple M2 Pro,8,single-key-wide,8.0815,4.258,8.1835,36.422,1.898
+Apple M2 Pro,12,key-1,4.405,2.0505,6.029,49.1415,2.148
+Apple M2 Pro,12,single-key-window,19.2875,1.924,6.0725,48.979,10.025
+Apple M2 Pro,12,single-key-mha,2.8055,2.321,5.175,48.7285,1.209
+Apple M2 Pro,12,single-key-mqa,6.1995,2.6615,6.947,48.9995,2.329
+Apple M2 Pro,12,single-key-group-three,1.451,0.7593,4.645,48.3675,1.911
+Apple M2 Pro,12,single-key-wide,8.164,4.308,8.2055,49.388,1.895
+Intel(R) Xeon(R) 6975P-C,1,key-1,6.257,2.358,8.029,9.46,2.654
+Intel(R) Xeon(R) 6975P-C,1,single-key-window,7.3665,2.2275,8.057,9.508,3.307
+Intel(R) Xeon(R) 6975P-C,1,single-key-mha,3.8625,2.5665,6.855,6.613,1.505
+Intel(R) Xeon(R) 6975P-C,1,single-key-mqa,7.468,2.877,8.9605,8.38,2.596
+Intel(R) Xeon(R) 6975P-C,1,single-key-group-three,2.042,0.9077,5.783,5.237,2.25
+Intel(R) Xeon(R) 6975P-C,1,single-key-wide,9.8835,4.6675,10.596,9.953,2.118
+Intel(R) Xeon(R) 6975P-C,4,key-1,6.7185,2.8845,10.973,10.4315,2.329
+Intel(R) Xeon(R) 6975P-C,4,single-key-window,19.724,2.608,8.1335,10.2745,7.563
+Intel(R) Xeon(R) 6975P-C,4,single-key-mha,4.1135,2.801,6.8995,8.205,1.469
+Intel(R) Xeon(R) 6975P-C,4,single-key-mqa,8.167,3.498,9.0275,9.7385,2.335
+Intel(R) Xeon(R) 6975P-C,4,single-key-group-three,2.1935,1.04,5.817,7.507,2.109
+Intel(R) Xeon(R) 6975P-C,4,single-key-wide,10.763,5.45,10.583,10.597,1.975
+Neoverse-N2,1,key-1,6.0955,3.3475,10.355,20.1495,1.821
+Neoverse-N2,1,single-key-window,7.342,3.168,10.4025,20.0835,2.318
+Neoverse-N2,1,single-key-mha,3.903,3.628,8.6675,15.8955,1.076
+Neoverse-N2,1,single-key-mqa,7.8915,4.015,11.684,19.158,1.966
+Neoverse-N2,1,single-key-group-three,2.133,1.2885,7.455,14.5125,1.655
+Neoverse-N2,1,single-key-wide,10.4305,6.559,13.9195,21.816,1.59
+Neoverse-N2,4,key-1,6.428,3.6205,10.413,16.927,1.775
+Neoverse-N2,4,single-key-window,19.48,3.425,10.443,17.025,5.688
+Neoverse-N2,4,single-key-mha,4.181,3.7545,8.6575,15.27,1.114
+Neoverse-N2,4,single-key-mqa,8.406,4.3485,11.713,16.6145,1.933
+Neoverse-N2,4,single-key-group-three,2.3255,1.3705,7.4585,14.81,1.697
+Neoverse-N2,4,single-key-wide,11.0145,6.952,13.936,17.8115,1.584

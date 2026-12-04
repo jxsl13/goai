@@ -1,0 +1,7 @@
+prefix_tokens,engine,median_tok_s,p10_campaign_tok_s,p90_campaign_tok_s,wins_vs_llamacpp_of_24
+0,previous-q8k,148.32,91.116,149.197,19
+0,q8k,150.903,149.686,151.229,22
+0,cpp,144.5,121.902,144.976,
+16,previous-q8k,139.071,104.126,139.39,8
+16,q8k,145.0,144.08,145.436,22
+16,cpp,144.272,119.836,144.568,
