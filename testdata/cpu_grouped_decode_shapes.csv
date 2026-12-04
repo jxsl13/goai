@@ -20,3 +20,8 @@ control-mha,1,32,32,32,64,0
 control-three-query-group,1,127,9,3,64,0
 control-wide-head,1,32,32,4,128,0
 control-four-queries,4,127,32,4,64,0
+single-key-window,1,2048,32,4,64,1
+single-key-mha,1,1,16,16,80,0
+single-key-mqa,1,1,24,1,128,0
+single-key-group-three,1,1,9,3,64,0
+single-key-wide,1,1,32,8,128,0

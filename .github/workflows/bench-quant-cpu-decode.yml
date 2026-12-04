@@ -167,13 +167,19 @@ jobs:
             GOAMD64=v3 go -C current test -run '^TestGroupedDecode' -count=1 ./backend/cpu
           fi
           cp current/backend/cpu/mha_decode_campaign_test.go previous/backend/cpu/
+          GOEXPERIMENT='' go -C current test -run '^TestGroupedDecodeSingleKey' -cpu="1,$(nproc)" -count=1 ./backend/cpu
+          awk -F, 'NR == 1 || $1 == "key-1" || $1 ~ /^single-key-/' current/testdata/cpu_grouped_decode_shapes.csv > "$RUNNER_TEMP/single-key.csv"
           for revision in previous current; do
             go -C "$revision" test -c -o "$RUNNER_TEMP/$revision-attention.test" ./backend/cpu
+            GOEXPERIMENT='' go -C "$revision" test -c -o "$RUNNER_TEMP/$revision-portable-attention.test" ./backend/cpu
           done
           for workers in $(printf '%s\n' 1 "$(nproc)" | sort -un); do
             OPENBLAS_NUM_THREADS=1 python current/testdata/bench_grouped_decode.py \
               --previous "$RUNNER_TEMP/previous-attention.test" --current "$RUNNER_TEMP/current-attention.test" \
               --workers "$workers" --rounds 8 --output "results/attention-$workers.csv"
+            OPENBLAS_NUM_THREADS=1 python current/testdata/bench_grouped_decode.py \
+              --previous "$RUNNER_TEMP/previous-portable-attention.test" --current "$RUNNER_TEMP/current-portable-attention.test" \
+              --shapes "$RUNNER_TEMP/single-key.csv" --workers "$workers" --rounds 8 --output "results/single-key-portable-$workers.csv"
           done
       - uses: actions/upload-artifact@v7
         if: always()
