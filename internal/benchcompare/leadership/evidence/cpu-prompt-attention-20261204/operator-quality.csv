@@ -1,0 +1,481 @@
+host,mode,workers,case,engine,max_abs_error,output_hashes
+Apple M2 Pro,accelerate,1,short,current,1.2608863309004903e-07,1
+Apple M2 Pro,accelerate,1,short,blas,1.2608863309004903e-07,1
+Apple M2 Pro,accelerate,1,short,numpy,1.0245414794329832e-07,1
+Apple M2 Pro,accelerate,1,short,pytorch,1.2285457495764263e-07,1
+Apple M2 Pro,accelerate,1,short,pytorch-packed,1.2285457495764263e-07,1
+Apple M2 Pro,accelerate,1,causal-32,current,1.2608863309004903e-07,1
+Apple M2 Pro,accelerate,1,causal-32,blas,1.2285457495764263e-07,1
+Apple M2 Pro,accelerate,1,causal-32,numpy,1.0245414794329832e-07,1
+Apple M2 Pro,accelerate,1,causal-32,pytorch,1.2285457495764263e-07,1
+Apple M2 Pro,accelerate,1,causal-32,pytorch-packed,1.2285457495764263e-07,1
+Apple M2 Pro,accelerate,1,causal-128,current,1.2608863309004903e-07,1
+Apple M2 Pro,accelerate,1,causal-128,blas,1.2285457495764263e-07,1
+Apple M2 Pro,accelerate,1,causal-128,numpy,1.0546513107279054e-07,1
+Apple M2 Pro,accelerate,1,causal-128,pytorch,1.2285457495764263e-07,1
+Apple M2 Pro,accelerate,1,causal-128,pytorch-packed,1.2285457495764263e-07,1
+Apple M2 Pro,accelerate,1,causal-256,current,1.311789055713497e-07,1
+Apple M2 Pro,accelerate,1,causal-256,blas,1.3292297415534726e-07,1
+Apple M2 Pro,accelerate,1,causal-256,numpy,1.1580739767147463e-07,1
+Apple M2 Pro,accelerate,1,causal-256,pytorch,1.2285457495764263e-07,1
+Apple M2 Pro,accelerate,1,causal-256,pytorch-packed,1.2285457495764263e-07,1
+Apple M2 Pro,accelerate,1,causal-512,current,1.311789055713497e-07,1
+Apple M2 Pro,accelerate,1,causal-512,blas,1.3292297415534726e-07,1
+Apple M2 Pro,accelerate,1,causal-512,numpy,1.1580739767147463e-07,1
+Apple M2 Pro,accelerate,1,causal-512,pytorch,1.3215447215719767e-07,1
+Apple M2 Pro,accelerate,1,causal-512,pytorch-packed,1.3215447215719767e-07,1
+Apple M2 Pro,accelerate,1,causal-1024,current,1.4948869379860508e-07,1
+Apple M2 Pro,accelerate,1,causal-1024,blas,1.4766873634997069e-07,1
+Apple M2 Pro,accelerate,1,causal-1024,numpy,1.485761505631844e-07,1
+Apple M2 Pro,accelerate,1,causal-1024,pytorch,1.4431175013318587e-07,1
+Apple M2 Pro,accelerate,1,causal-1024,pytorch-packed,1.4431175013318587e-07,1
+Apple M2 Pro,accelerate,1,full-512,current,1.4400448593299142e-07,1
+Apple M2 Pro,accelerate,1,full-512,blas,1.4194180027182757e-07,1
+Apple M2 Pro,accelerate,1,full-512,numpy,1.4400448593299142e-07,1
+Apple M2 Pro,accelerate,1,full-512,pytorch,1.3052620419229388e-07,1
+Apple M2 Pro,accelerate,1,full-512,pytorch-packed,1.3052620419229388e-07,1
+Apple M2 Pro,accelerate,1,grouped,current,1.4379370966155491e-07,1
+Apple M2 Pro,accelerate,1,grouped,blas,1.2772458635179618e-07,1
+Apple M2 Pro,accelerate,1,grouped,numpy,1.2832740647894525e-07,1
+Apple M2 Pro,accelerate,1,grouped,pytorch,1.3684462363272587e-07,1
+Apple M2 Pro,accelerate,1,grouped,pytorch-packed,1.3684462363272587e-07,1
+Apple M2 Pro,accelerate,1,head-128,current,1.3474764359866498e-07,1
+Apple M2 Pro,accelerate,1,head-128,blas,1.2404163129975387e-07,1
+Apple M2 Pro,accelerate,1,head-128,numpy,1.457131679205581e-07,1
+Apple M2 Pro,accelerate,1,head-128,pytorch,1.2404163129975387e-07,1
+Apple M2 Pro,accelerate,1,head-128,pytorch-packed,1.2404163129975387e-07,1
+Apple M2 Pro,accelerate,1,rectangular,current,9.924302268871088e-08,1
+Apple M2 Pro,accelerate,1,rectangular,blas,1.1704872905637931e-07,1
+Apple M2 Pro,accelerate,1,rectangular,numpy,9.924302268871088e-08,1
+Apple M2 Pro,accelerate,1,rectangular,pytorch,1.3194989025022696e-07,1
+Apple M2 Pro,accelerate,1,rectangular,pytorch-packed,1.3194989025022696e-07,1
+Apple M2 Pro,accelerate,1,append,current,1.5563109798111263e-07,1
+Apple M2 Pro,accelerate,1,append,blas,1.6999453690547117e-07,1
+Apple M2 Pro,accelerate,1,append,numpy,1.4468936868072824e-07,1
+Apple M2 Pro,accelerate,1,append,pytorch,1.4181818590308648e-07,1
+Apple M2 Pro,accelerate,1,append,pytorch-packed,1.4181818590308648e-07,1
+Apple M2 Pro,accelerate,1,smollm2,current,1.129268131228045e-07,1
+Apple M2 Pro,accelerate,1,smollm2,blas,1.1121491094723268e-07,1
+Apple M2 Pro,accelerate,1,smollm2,numpy,1.1118518089547891e-07,1
+Apple M2 Pro,accelerate,1,smollm2,pytorch,1.1121491094723268e-07,1
+Apple M2 Pro,accelerate,1,smollm2,pytorch-packed,1.1121491094723268e-07,1
+Apple M2 Pro,accelerate,12,short,current,1.2608863309004903e-07,1
+Apple M2 Pro,accelerate,12,short,blas,1.2608863309004903e-07,1
+Apple M2 Pro,accelerate,12,short,numpy,1.0245414794329832e-07,1
+Apple M2 Pro,accelerate,12,short,pytorch,1.2285457495764263e-07,1
+Apple M2 Pro,accelerate,12,short,pytorch-packed,1.2285457495764263e-07,1
+Apple M2 Pro,accelerate,12,causal-32,current,1.2608863309004903e-07,1
+Apple M2 Pro,accelerate,12,causal-32,blas,1.2285457495764263e-07,1
+Apple M2 Pro,accelerate,12,causal-32,numpy,1.0245414794329832e-07,1
+Apple M2 Pro,accelerate,12,causal-32,pytorch,1.2285457495764263e-07,1
+Apple M2 Pro,accelerate,12,causal-32,pytorch-packed,1.2285457495764263e-07,1
+Apple M2 Pro,accelerate,12,causal-128,current,1.2608863309004903e-07,1
+Apple M2 Pro,accelerate,12,causal-128,blas,1.2285457495764263e-07,1
+Apple M2 Pro,accelerate,12,causal-128,numpy,1.0546513107279054e-07,1
+Apple M2 Pro,accelerate,12,causal-128,pytorch,1.2285457495764263e-07,1
+Apple M2 Pro,accelerate,12,causal-128,pytorch-packed,1.2285457495764263e-07,1
+Apple M2 Pro,accelerate,12,causal-256,current,1.311789055713497e-07,1
+Apple M2 Pro,accelerate,12,causal-256,blas,1.3292297415534726e-07,1
+Apple M2 Pro,accelerate,12,causal-256,numpy,1.1580739767147463e-07,1
+Apple M2 Pro,accelerate,12,causal-256,pytorch,1.2285457495764263e-07,1
+Apple M2 Pro,accelerate,12,causal-256,pytorch-packed,1.2285457495764263e-07,1
+Apple M2 Pro,accelerate,12,causal-512,current,1.311789055713497e-07,1
+Apple M2 Pro,accelerate,12,causal-512,blas,1.3292297415534726e-07,1
+Apple M2 Pro,accelerate,12,causal-512,numpy,1.1580739767147463e-07,1
+Apple M2 Pro,accelerate,12,causal-512,pytorch,1.3215447215719767e-07,1
+Apple M2 Pro,accelerate,12,causal-512,pytorch-packed,1.3215447215719767e-07,1
+Apple M2 Pro,accelerate,12,causal-1024,current,1.4948869379860508e-07,1
+Apple M2 Pro,accelerate,12,causal-1024,blas,1.4766873634997069e-07,1
+Apple M2 Pro,accelerate,12,causal-1024,numpy,1.485761505631844e-07,1
+Apple M2 Pro,accelerate,12,causal-1024,pytorch,1.4431175013318587e-07,1
+Apple M2 Pro,accelerate,12,causal-1024,pytorch-packed,1.4431175013318587e-07,1
+Apple M2 Pro,accelerate,12,full-512,current,1.4400448593299142e-07,1
+Apple M2 Pro,accelerate,12,full-512,blas,1.4194180027182757e-07,1
+Apple M2 Pro,accelerate,12,full-512,numpy,1.4400448593299142e-07,1
+Apple M2 Pro,accelerate,12,full-512,pytorch,1.3052620419229388e-07,1
+Apple M2 Pro,accelerate,12,full-512,pytorch-packed,1.3052620419229388e-07,1
+Apple M2 Pro,accelerate,12,grouped,current,1.4379370966155491e-07,1
+Apple M2 Pro,accelerate,12,grouped,blas,1.2772458635179618e-07,1
+Apple M2 Pro,accelerate,12,grouped,numpy,1.2832740647894525e-07,1
+Apple M2 Pro,accelerate,12,grouped,pytorch,1.3684462363272587e-07,1
+Apple M2 Pro,accelerate,12,grouped,pytorch-packed,1.3684462363272587e-07,1
+Apple M2 Pro,accelerate,12,head-128,current,1.3474764359866498e-07,1
+Apple M2 Pro,accelerate,12,head-128,blas,1.2404163129975387e-07,1
+Apple M2 Pro,accelerate,12,head-128,numpy,1.457131679205581e-07,1
+Apple M2 Pro,accelerate,12,head-128,pytorch,1.2404163129975387e-07,1
+Apple M2 Pro,accelerate,12,head-128,pytorch-packed,1.2404163129975387e-07,1
+Apple M2 Pro,accelerate,12,rectangular,current,9.924302268871088e-08,1
+Apple M2 Pro,accelerate,12,rectangular,blas,1.1704872905637931e-07,1
+Apple M2 Pro,accelerate,12,rectangular,numpy,9.924302268871088e-08,1
+Apple M2 Pro,accelerate,12,rectangular,pytorch,1.3194989025022696e-07,1
+Apple M2 Pro,accelerate,12,rectangular,pytorch-packed,1.3194989025022696e-07,1
+Apple M2 Pro,accelerate,12,append,current,1.5563109798111263e-07,1
+Apple M2 Pro,accelerate,12,append,blas,1.6999453690547117e-07,1
+Apple M2 Pro,accelerate,12,append,numpy,1.4468936868072824e-07,1
+Apple M2 Pro,accelerate,12,append,pytorch,1.4181818590308648e-07,1
+Apple M2 Pro,accelerate,12,append,pytorch-packed,1.4181818590308648e-07,1
+Apple M2 Pro,accelerate,12,smollm2,current,1.129268131228045e-07,1
+Apple M2 Pro,accelerate,12,smollm2,blas,1.1121491094723268e-07,1
+Apple M2 Pro,accelerate,12,smollm2,numpy,1.1118518089547891e-07,1
+Apple M2 Pro,accelerate,12,smollm2,pytorch,1.1121491094723268e-07,1
+Apple M2 Pro,accelerate,12,smollm2,pytorch-packed,1.1121491094723268e-07,1
+Apple M2 Pro,accelerate,4,short,current,1.2608863309004903e-07,1
+Apple M2 Pro,accelerate,4,short,blas,1.2608863309004903e-07,1
+Apple M2 Pro,accelerate,4,short,numpy,1.0245414794329832e-07,1
+Apple M2 Pro,accelerate,4,short,pytorch,1.2285457495764263e-07,1
+Apple M2 Pro,accelerate,4,short,pytorch-packed,1.2285457495764263e-07,1
+Apple M2 Pro,accelerate,4,causal-32,current,1.2608863309004903e-07,1
+Apple M2 Pro,accelerate,4,causal-32,blas,1.2285457495764263e-07,1
+Apple M2 Pro,accelerate,4,causal-32,numpy,1.0245414794329832e-07,1
+Apple M2 Pro,accelerate,4,causal-32,pytorch,1.2285457495764263e-07,1
+Apple M2 Pro,accelerate,4,causal-32,pytorch-packed,1.2285457495764263e-07,1
+Apple M2 Pro,accelerate,4,causal-128,current,1.2608863309004903e-07,1
+Apple M2 Pro,accelerate,4,causal-128,blas,1.2285457495764263e-07,1
+Apple M2 Pro,accelerate,4,causal-128,numpy,1.0546513107279054e-07,1
+Apple M2 Pro,accelerate,4,causal-128,pytorch,1.2285457495764263e-07,1
+Apple M2 Pro,accelerate,4,causal-128,pytorch-packed,1.2285457495764263e-07,1
+Apple M2 Pro,accelerate,4,causal-256,current,1.311789055713497e-07,1
+Apple M2 Pro,accelerate,4,causal-256,blas,1.3292297415534726e-07,1
+Apple M2 Pro,accelerate,4,causal-256,numpy,1.1580739767147463e-07,1
+Apple M2 Pro,accelerate,4,causal-256,pytorch,1.2285457495764263e-07,1
+Apple M2 Pro,accelerate,4,causal-256,pytorch-packed,1.2285457495764263e-07,1
+Apple M2 Pro,accelerate,4,causal-512,current,1.311789055713497e-07,1
+Apple M2 Pro,accelerate,4,causal-512,blas,1.3292297415534726e-07,1
+Apple M2 Pro,accelerate,4,causal-512,numpy,1.1580739767147463e-07,1
+Apple M2 Pro,accelerate,4,causal-512,pytorch,1.3215447215719767e-07,1
+Apple M2 Pro,accelerate,4,causal-512,pytorch-packed,1.3215447215719767e-07,1
+Apple M2 Pro,accelerate,4,causal-1024,current,1.4948869379860508e-07,1
+Apple M2 Pro,accelerate,4,causal-1024,blas,1.4766873634997069e-07,1
+Apple M2 Pro,accelerate,4,causal-1024,numpy,1.485761505631844e-07,1
+Apple M2 Pro,accelerate,4,causal-1024,pytorch,1.4431175013318587e-07,1
+Apple M2 Pro,accelerate,4,causal-1024,pytorch-packed,1.4431175013318587e-07,1
+Apple M2 Pro,accelerate,4,full-512,current,1.4400448593299142e-07,1
+Apple M2 Pro,accelerate,4,full-512,blas,1.4194180027182757e-07,1
+Apple M2 Pro,accelerate,4,full-512,numpy,1.4400448593299142e-07,1
+Apple M2 Pro,accelerate,4,full-512,pytorch,1.3052620419229388e-07,1
+Apple M2 Pro,accelerate,4,full-512,pytorch-packed,1.3052620419229388e-07,1
+Apple M2 Pro,accelerate,4,grouped,current,1.4379370966155491e-07,1
+Apple M2 Pro,accelerate,4,grouped,blas,1.2772458635179618e-07,1
+Apple M2 Pro,accelerate,4,grouped,numpy,1.2832740647894525e-07,1
+Apple M2 Pro,accelerate,4,grouped,pytorch,1.3684462363272587e-07,1
+Apple M2 Pro,accelerate,4,grouped,pytorch-packed,1.3684462363272587e-07,1
+Apple M2 Pro,accelerate,4,head-128,current,1.3474764359866498e-07,1
+Apple M2 Pro,accelerate,4,head-128,blas,1.2404163129975387e-07,1
+Apple M2 Pro,accelerate,4,head-128,numpy,1.457131679205581e-07,1
+Apple M2 Pro,accelerate,4,head-128,pytorch,1.2404163129975387e-07,1
+Apple M2 Pro,accelerate,4,head-128,pytorch-packed,1.2404163129975387e-07,1
+Apple M2 Pro,accelerate,4,rectangular,current,9.924302268871088e-08,1
+Apple M2 Pro,accelerate,4,rectangular,blas,1.1704872905637931e-07,1
+Apple M2 Pro,accelerate,4,rectangular,numpy,9.924302268871088e-08,1
+Apple M2 Pro,accelerate,4,rectangular,pytorch,1.3194989025022696e-07,1
+Apple M2 Pro,accelerate,4,rectangular,pytorch-packed,1.3194989025022696e-07,1
+Apple M2 Pro,accelerate,4,append,current,1.5563109798111263e-07,1
+Apple M2 Pro,accelerate,4,append,blas,1.6999453690547117e-07,1
+Apple M2 Pro,accelerate,4,append,numpy,1.4468936868072824e-07,1
+Apple M2 Pro,accelerate,4,append,pytorch,1.4181818590308648e-07,1
+Apple M2 Pro,accelerate,4,append,pytorch-packed,1.4181818590308648e-07,1
+Apple M2 Pro,accelerate,4,smollm2,current,1.129268131228045e-07,1
+Apple M2 Pro,accelerate,4,smollm2,blas,1.1121491094723268e-07,1
+Apple M2 Pro,accelerate,4,smollm2,numpy,1.1118518089547891e-07,1
+Apple M2 Pro,accelerate,4,smollm2,pytorch,1.1121491094723268e-07,1
+Apple M2 Pro,accelerate,4,smollm2,pytorch-packed,1.1121491094723268e-07,1
+Apple M2 Pro,accelerate,8,short,current,1.2608863309004903e-07,1
+Apple M2 Pro,accelerate,8,short,blas,1.2608863309004903e-07,1
+Apple M2 Pro,accelerate,8,short,numpy,1.0245414794329832e-07,1
+Apple M2 Pro,accelerate,8,short,pytorch,1.2285457495764263e-07,1
+Apple M2 Pro,accelerate,8,short,pytorch-packed,1.2285457495764263e-07,1
+Apple M2 Pro,accelerate,8,causal-32,current,1.2608863309004903e-07,1
+Apple M2 Pro,accelerate,8,causal-32,blas,1.2285457495764263e-07,1
+Apple M2 Pro,accelerate,8,causal-32,numpy,1.0245414794329832e-07,1
+Apple M2 Pro,accelerate,8,causal-32,pytorch,1.2285457495764263e-07,1
+Apple M2 Pro,accelerate,8,causal-32,pytorch-packed,1.2285457495764263e-07,1
+Apple M2 Pro,accelerate,8,causal-128,current,1.2608863309004903e-07,1
+Apple M2 Pro,accelerate,8,causal-128,blas,1.2285457495764263e-07,1
+Apple M2 Pro,accelerate,8,causal-128,numpy,1.0546513107279054e-07,1
+Apple M2 Pro,accelerate,8,causal-128,pytorch,1.2285457495764263e-07,1
+Apple M2 Pro,accelerate,8,causal-128,pytorch-packed,1.2285457495764263e-07,1
+Apple M2 Pro,accelerate,8,causal-256,current,1.311789055713497e-07,1
+Apple M2 Pro,accelerate,8,causal-256,blas,1.3292297415534726e-07,1
+Apple M2 Pro,accelerate,8,causal-256,numpy,1.1580739767147463e-07,1
+Apple M2 Pro,accelerate,8,causal-256,pytorch,1.2285457495764263e-07,1
+Apple M2 Pro,accelerate,8,causal-256,pytorch-packed,1.2285457495764263e-07,1
+Apple M2 Pro,accelerate,8,causal-512,current,1.311789055713497e-07,1
+Apple M2 Pro,accelerate,8,causal-512,blas,1.3292297415534726e-07,1
+Apple M2 Pro,accelerate,8,causal-512,numpy,1.1580739767147463e-07,1
+Apple M2 Pro,accelerate,8,causal-512,pytorch,1.3215447215719767e-07,1
+Apple M2 Pro,accelerate,8,causal-512,pytorch-packed,1.3215447215719767e-07,1
+Apple M2 Pro,accelerate,8,causal-1024,current,1.4948869379860508e-07,1
+Apple M2 Pro,accelerate,8,causal-1024,blas,1.4766873634997069e-07,1
+Apple M2 Pro,accelerate,8,causal-1024,numpy,1.485761505631844e-07,1
+Apple M2 Pro,accelerate,8,causal-1024,pytorch,1.4431175013318587e-07,1
+Apple M2 Pro,accelerate,8,causal-1024,pytorch-packed,1.4431175013318587e-07,1
+Apple M2 Pro,accelerate,8,full-512,current,1.4400448593299142e-07,1
+Apple M2 Pro,accelerate,8,full-512,blas,1.4194180027182757e-07,1
+Apple M2 Pro,accelerate,8,full-512,numpy,1.4400448593299142e-07,1
+Apple M2 Pro,accelerate,8,full-512,pytorch,1.3052620419229388e-07,1
+Apple M2 Pro,accelerate,8,full-512,pytorch-packed,1.3052620419229388e-07,1
+Apple M2 Pro,accelerate,8,grouped,current,1.4379370966155491e-07,1
+Apple M2 Pro,accelerate,8,grouped,blas,1.2772458635179618e-07,1
+Apple M2 Pro,accelerate,8,grouped,numpy,1.2832740647894525e-07,1
+Apple M2 Pro,accelerate,8,grouped,pytorch,1.3684462363272587e-07,1
+Apple M2 Pro,accelerate,8,grouped,pytorch-packed,1.3684462363272587e-07,1
+Apple M2 Pro,accelerate,8,head-128,current,1.3474764359866498e-07,1
+Apple M2 Pro,accelerate,8,head-128,blas,1.2404163129975387e-07,1
+Apple M2 Pro,accelerate,8,head-128,numpy,1.457131679205581e-07,1
+Apple M2 Pro,accelerate,8,head-128,pytorch,1.2404163129975387e-07,1
+Apple M2 Pro,accelerate,8,head-128,pytorch-packed,1.2404163129975387e-07,1
+Apple M2 Pro,accelerate,8,rectangular,current,9.924302268871088e-08,1
+Apple M2 Pro,accelerate,8,rectangular,blas,1.1704872905637931e-07,1
+Apple M2 Pro,accelerate,8,rectangular,numpy,9.924302268871088e-08,1
+Apple M2 Pro,accelerate,8,rectangular,pytorch,1.3194989025022696e-07,1
+Apple M2 Pro,accelerate,8,rectangular,pytorch-packed,1.3194989025022696e-07,1
+Apple M2 Pro,accelerate,8,append,current,1.5563109798111263e-07,1
+Apple M2 Pro,accelerate,8,append,blas,1.6999453690547117e-07,1
+Apple M2 Pro,accelerate,8,append,numpy,1.4468936868072824e-07,1
+Apple M2 Pro,accelerate,8,append,pytorch,1.4181818590308648e-07,1
+Apple M2 Pro,accelerate,8,append,pytorch-packed,1.4181818590308648e-07,1
+Apple M2 Pro,accelerate,8,smollm2,current,1.129268131228045e-07,1
+Apple M2 Pro,accelerate,8,smollm2,blas,1.1121491094723268e-07,1
+Apple M2 Pro,accelerate,8,smollm2,numpy,1.1118518089547891e-07,1
+Apple M2 Pro,accelerate,8,smollm2,pytorch,1.1121491094723268e-07,1
+Apple M2 Pro,accelerate,8,smollm2,pytorch-packed,1.1121491094723268e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,1,short,current,1.2608863309004903e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,1,short,blas,1.2608863309004903e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,1,short,numpy,1.0245414794329832e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,1,short,pytorch,1.1760498874746617e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,1,short,pytorch-packed,1.1760498874746617e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,1,causal-32,current,1.2608863309004903e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,1,causal-32,blas,1.2608863309004903e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,1,causal-32,numpy,1.0245414794329832e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,1,causal-32,pytorch,1.1760498874746617e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,1,causal-32,pytorch-packed,1.1760498874746617e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,1,causal-128,current,1.2608863309004903e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,1,causal-128,blas,1.2608863309004903e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,1,causal-128,numpy,1.0546513107279054e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,1,causal-128,pytorch,1.1760498874746617e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,1,causal-128,pytorch-packed,1.1760498874746617e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,1,causal-256,current,1.2608863309004903e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,1,causal-256,blas,1.2608863309004903e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,1,causal-256,numpy,1.0546513107279054e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,1,causal-256,pytorch,1.1760498874746617e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,1,causal-256,pytorch-packed,1.1760498874746617e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,1,causal-512,current,1.2608863309004903e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,1,causal-512,blas,1.2608863309004903e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,1,causal-512,numpy,1.073337883572556e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,1,causal-512,pytorch,1.180218129614996e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,1,causal-512,pytorch-packed,1.180218129614996e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,1,causal-1024,current,1.4857615059093998e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,1,causal-1024,blas,1.4857615059093998e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,1,causal-1024,numpy,1.1478436895417943e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,1,causal-1024,pytorch,1.180218129614996e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,1,causal-1024,pytorch-packed,1.180218129614996e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,1,full-512,current,1.40391500536019e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,1,full-512,blas,1.40391500536019e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,1,full-512,numpy,6.255245332126291e-08,1
+AMD EPYC 7763 64-Core Processor,ordinary,1,full-512,pytorch,5.925853997779118e-08,1
+AMD EPYC 7763 64-Core Processor,ordinary,1,full-512,pytorch-packed,5.925853997779118e-08,1
+AMD EPYC 7763 64-Core Processor,ordinary,1,grouped,current,1.4379370966155491e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,1,grouped,blas,1.4379370966155491e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,1,grouped,numpy,1.2442824706693223e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,1,grouped,pytorch,1.3684462363272587e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,1,grouped,pytorch-packed,1.3684462363272587e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,1,head-128,current,1.4673740450499295e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,1,head-128,blas,1.4673740450499295e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,1,head-128,numpy,1.7551549030825342e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,1,head-128,pytorch,1.377895962884068e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,1,head-128,pytorch-packed,1.377895962884068e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,1,rectangular,current,1.2099113963492947e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,1,rectangular,blas,1.2099113963492947e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,1,rectangular,numpy,8.434186149486322e-08,1
+AMD EPYC 7763 64-Core Processor,ordinary,1,rectangular,pytorch,1.1704872905637931e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,1,rectangular,pytorch-packed,1.1704872905637931e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,1,append,current,1.3723878816707114e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,1,append,blas,1.3723878816707114e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,1,append,numpy,3.0879405123196424e-08,1
+AMD EPYC 7763 64-Core Processor,ordinary,1,append,pytorch,2.4357627130544568e-08,1
+AMD EPYC 7763 64-Core Processor,ordinary,1,append,pytorch-packed,2.4357627130544568e-08,1
+AMD EPYC 7763 64-Core Processor,ordinary,1,smollm2,current,1.5999946167966073e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,1,smollm2,blas,1.5999946167966073e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,1,smollm2,numpy,1.2530508608499247e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,1,smollm2,pytorch,1.1787648582228805e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,1,smollm2,pytorch-packed,1.1787648582228805e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,4,short,current,1.2608863309004903e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,4,short,blas,1.2608863309004903e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,4,short,numpy,1.0245414794329832e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,4,short,pytorch,1.1760498874746617e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,4,short,pytorch-packed,1.1760498874746617e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,4,causal-32,current,1.2608863309004903e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,4,causal-32,blas,1.2608863309004903e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,4,causal-32,numpy,1.0245414794329832e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,4,causal-32,pytorch,1.1760498874746617e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,4,causal-32,pytorch-packed,1.1760498874746617e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,4,causal-128,current,1.2608863309004903e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,4,causal-128,blas,1.2608863309004903e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,4,causal-128,numpy,1.0245414794329832e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,4,causal-128,pytorch,1.1760498874746617e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,4,causal-128,pytorch-packed,1.1760498874746617e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,4,causal-256,current,1.2608863309004903e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,4,causal-256,blas,1.2608863309004903e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,4,causal-256,numpy,1.0546513107279054e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,4,causal-256,pytorch,1.1760498874746617e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,4,causal-256,pytorch-packed,1.1760498874746617e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,4,causal-512,current,1.2608863309004903e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,4,causal-512,blas,1.2608863309004903e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,4,causal-512,numpy,1.073337883572556e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,4,causal-512,pytorch,1.180218129614996e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,4,causal-512,pytorch-packed,1.180218129614996e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,4,causal-1024,current,1.4857615059093998e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,4,causal-1024,blas,1.4857615059093998e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,4,causal-1024,numpy,1.1478436895417943e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,4,causal-1024,pytorch,1.180218129614996e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,4,causal-1024,pytorch-packed,1.180218129614996e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,4,full-512,current,1.40391500536019e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,4,full-512,blas,1.40391500536019e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,4,full-512,numpy,6.694701149001503e-08,1
+AMD EPYC 7763 64-Core Processor,ordinary,4,full-512,pytorch,5.925853997779118e-08,1
+AMD EPYC 7763 64-Core Processor,ordinary,4,full-512,pytorch-packed,5.925853997779118e-08,1
+AMD EPYC 7763 64-Core Processor,ordinary,4,grouped,current,1.4379370966155491e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,4,grouped,blas,1.4379370966155491e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,4,grouped,numpy,1.2442824706693223e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,4,grouped,pytorch,1.3684462363272587e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,4,grouped,pytorch-packed,1.3684462363272587e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,4,head-128,current,1.4673740450499295e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,4,head-128,blas,1.4673740450499295e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,4,head-128,numpy,1.7551549030825342e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,4,head-128,pytorch,1.377895962884068e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,4,head-128,pytorch-packed,1.377895962884068e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,4,rectangular,current,1.2099113963492947e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,4,rectangular,blas,1.2099113963492947e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,4,rectangular,numpy,8.184700256430588e-08,1
+AMD EPYC 7763 64-Core Processor,ordinary,4,rectangular,pytorch,1.1704872905637931e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,4,rectangular,pytorch-packed,1.1704872905637931e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,4,append,current,1.3723878816707114e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,4,append,blas,1.3723878816707114e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,4,append,numpy,2.0721059451611623e-08,1
+AMD EPYC 7763 64-Core Processor,ordinary,4,append,pytorch,2.4357627130544568e-08,1
+AMD EPYC 7763 64-Core Processor,ordinary,4,append,pytorch-packed,2.4357627130544568e-08,1
+AMD EPYC 7763 64-Core Processor,ordinary,4,smollm2,current,1.5999946167966073e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,4,smollm2,blas,1.5999946167966073e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,4,smollm2,numpy,1.2530508608499247e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,4,smollm2,pytorch,1.1787648582228805e-07,1
+AMD EPYC 7763 64-Core Processor,ordinary,4,smollm2,pytorch-packed,1.1787648582228805e-07,1
+Neoverse-N2,ordinary,1,short,current,1.2608863309004903e-07,1
+Neoverse-N2,ordinary,1,short,blas,1.2608863309004903e-07,1
+Neoverse-N2,ordinary,1,short,numpy,1.0245414794329832e-07,1
+Neoverse-N2,ordinary,1,short,pytorch,1.2285457495764263e-07,1
+Neoverse-N2,ordinary,1,short,pytorch-packed,1.2285457495764263e-07,1
+Neoverse-N2,ordinary,1,causal-32,current,1.2608863309004903e-07,1
+Neoverse-N2,ordinary,1,causal-32,blas,1.2608863309004903e-07,1
+Neoverse-N2,ordinary,1,causal-32,numpy,1.0245414794329832e-07,1
+Neoverse-N2,ordinary,1,causal-32,pytorch,1.2285457495764263e-07,1
+Neoverse-N2,ordinary,1,causal-32,pytorch-packed,1.2285457495764263e-07,1
+Neoverse-N2,ordinary,1,causal-128,current,1.2608863309004903e-07,1
+Neoverse-N2,ordinary,1,causal-128,blas,1.2608863309004903e-07,1
+Neoverse-N2,ordinary,1,causal-128,numpy,1.0546513107279054e-07,1
+Neoverse-N2,ordinary,1,causal-128,pytorch,1.2285457495764263e-07,1
+Neoverse-N2,ordinary,1,causal-128,pytorch-packed,1.2285457495764263e-07,1
+Neoverse-N2,ordinary,1,causal-256,current,1.311789055713497e-07,1
+Neoverse-N2,ordinary,1,causal-256,blas,1.311789055713497e-07,1
+Neoverse-N2,ordinary,1,causal-256,numpy,1.1580739778249693e-07,1
+Neoverse-N2,ordinary,1,causal-256,pytorch,1.2285457495764263e-07,1
+Neoverse-N2,ordinary,1,causal-256,pytorch-packed,1.2285457495764263e-07,1
+Neoverse-N2,ordinary,1,causal-512,current,1.311789055713497e-07,1
+Neoverse-N2,ordinary,1,causal-512,blas,1.311789055713497e-07,1
+Neoverse-N2,ordinary,1,causal-512,numpy,1.1580739778249693e-07,1
+Neoverse-N2,ordinary,1,causal-512,pytorch,1.2285457495764263e-07,1
+Neoverse-N2,ordinary,1,causal-512,pytorch-packed,1.2285457495764263e-07,1
+Neoverse-N2,ordinary,1,causal-1024,current,1.4948869379860508e-07,1
+Neoverse-N2,ordinary,1,causal-1024,blas,1.4948869379860508e-07,1
+Neoverse-N2,ordinary,1,causal-1024,numpy,1.1580739778249693e-07,1
+Neoverse-N2,ordinary,1,causal-1024,pytorch,1.2285457495764263e-07,1
+Neoverse-N2,ordinary,1,causal-1024,pytorch-packed,1.2285457495764263e-07,1
+Neoverse-N2,ordinary,1,full-512,current,1.440044859468692e-07,1
+Neoverse-N2,ordinary,1,full-512,blas,1.440044859468692e-07,1
+Neoverse-N2,ordinary,1,full-512,numpy,6.799085616737699e-08,1
+Neoverse-N2,ordinary,1,full-512,pytorch,8.161281286889199e-08,1
+Neoverse-N2,ordinary,1,full-512,pytorch-packed,8.161281286889199e-08,1
+Neoverse-N2,ordinary,1,grouped,current,1.4379370966155491e-07,1
+Neoverse-N2,ordinary,1,grouped,blas,1.4379370966155491e-07,1
+Neoverse-N2,ordinary,1,grouped,numpy,1.2442824706693223e-07,1
+Neoverse-N2,ordinary,1,grouped,pytorch,1.339571725211819e-07,1
+Neoverse-N2,ordinary,1,grouped,pytorch-packed,1.339571725211819e-07,1
+Neoverse-N2,ordinary,1,head-128,current,1.3474764359866498e-07,1
+Neoverse-N2,ordinary,1,head-128,blas,1.3474764359866498e-07,1
+Neoverse-N2,ordinary,1,head-128,numpy,1.457131679205581e-07,1
+Neoverse-N2,ordinary,1,head-128,pytorch,1.319173540403895e-07,1
+Neoverse-N2,ordinary,1,head-128,pytorch-packed,1.319173540403895e-07,1
+Neoverse-N2,ordinary,1,rectangular,current,9.92430226609553e-08,1
+Neoverse-N2,ordinary,1,rectangular,blas,9.92430226609553e-08,1
+Neoverse-N2,ordinary,1,rectangular,numpy,9.92430226609553e-08,1
+Neoverse-N2,ordinary,1,rectangular,pytorch,1.1961385720793416e-07,1
+Neoverse-N2,ordinary,1,rectangular,pytorch-packed,1.1961385720793416e-07,1
+Neoverse-N2,ordinary,1,append,current,1.5563109809213493e-07,1
+Neoverse-N2,ordinary,1,append,blas,1.5563109809213493e-07,1
+Neoverse-N2,ordinary,1,append,numpy,3.420169605861112e-08,1
+Neoverse-N2,ordinary,1,append,pytorch,2.9525159782328725e-08,1
+Neoverse-N2,ordinary,1,append,pytorch-packed,2.9525159782328725e-08,1
+Neoverse-N2,ordinary,1,smollm2,current,1.129268131228045e-07,1
+Neoverse-N2,ordinary,1,smollm2,blas,1.129268131228045e-07,1
+Neoverse-N2,ordinary,1,smollm2,numpy,1.1118518089547891e-07,1
+Neoverse-N2,ordinary,1,smollm2,pytorch,1.1787648582228805e-07,1
+Neoverse-N2,ordinary,1,smollm2,pytorch-packed,1.1787648582228805e-07,1
+Neoverse-N2,ordinary,4,short,current,1.2608863309004903e-07,1
+Neoverse-N2,ordinary,4,short,blas,1.2608863309004903e-07,1
+Neoverse-N2,ordinary,4,short,numpy,1.0245414794329832e-07,1
+Neoverse-N2,ordinary,4,short,pytorch,1.2285457495764263e-07,1
+Neoverse-N2,ordinary,4,short,pytorch-packed,1.2285457495764263e-07,1
+Neoverse-N2,ordinary,4,causal-32,current,1.2608863309004903e-07,1
+Neoverse-N2,ordinary,4,causal-32,blas,1.2608863309004903e-07,1
+Neoverse-N2,ordinary,4,causal-32,numpy,1.0245414794329832e-07,1
+Neoverse-N2,ordinary,4,causal-32,pytorch,1.2285457495764263e-07,1
+Neoverse-N2,ordinary,4,causal-32,pytorch-packed,1.2285457495764263e-07,1
+Neoverse-N2,ordinary,4,causal-128,current,1.2608863309004903e-07,1
+Neoverse-N2,ordinary,4,causal-128,blas,1.2608863309004903e-07,1
+Neoverse-N2,ordinary,4,causal-128,numpy,1.0546513107279054e-07,1
+Neoverse-N2,ordinary,4,causal-128,pytorch,1.2285457495764263e-07,1
+Neoverse-N2,ordinary,4,causal-128,pytorch-packed,1.2285457495764263e-07,1
+Neoverse-N2,ordinary,4,causal-256,current,1.311789055713497e-07,1
+Neoverse-N2,ordinary,4,causal-256,blas,1.311789055713497e-07,1
+Neoverse-N2,ordinary,4,causal-256,numpy,1.1580739778249693e-07,1
+Neoverse-N2,ordinary,4,causal-256,pytorch,1.2285457495764263e-07,1
+Neoverse-N2,ordinary,4,causal-256,pytorch-packed,1.2285457495764263e-07,1
+Neoverse-N2,ordinary,4,causal-512,current,1.311789055713497e-07,1
+Neoverse-N2,ordinary,4,causal-512,blas,1.311789055713497e-07,1
+Neoverse-N2,ordinary,4,causal-512,numpy,1.1580739778249693e-07,1
+Neoverse-N2,ordinary,4,causal-512,pytorch,1.2285457495764263e-07,1
+Neoverse-N2,ordinary,4,causal-512,pytorch-packed,1.2285457495764263e-07,1
+Neoverse-N2,ordinary,4,causal-1024,current,1.4948869379860508e-07,1
+Neoverse-N2,ordinary,4,causal-1024,blas,1.4948869379860508e-07,1
+Neoverse-N2,ordinary,4,causal-1024,numpy,1.1580739778249693e-07,1
+Neoverse-N2,ordinary,4,causal-1024,pytorch,1.2285457495764263e-07,1
+Neoverse-N2,ordinary,4,causal-1024,pytorch-packed,1.2285457495764263e-07,1
+Neoverse-N2,ordinary,4,full-512,current,1.440044859468692e-07,1
+Neoverse-N2,ordinary,4,full-512,blas,1.440044859468692e-07,1
+Neoverse-N2,ordinary,4,full-512,numpy,6.799085616737699e-08,1
+Neoverse-N2,ordinary,4,full-512,pytorch,8.161281286889199e-08,1
+Neoverse-N2,ordinary,4,full-512,pytorch-packed,8.161281286889199e-08,1
+Neoverse-N2,ordinary,4,grouped,current,1.4379370966155491e-07,1
+Neoverse-N2,ordinary,4,grouped,blas,1.4379370966155491e-07,1
+Neoverse-N2,ordinary,4,grouped,numpy,1.2442824706693223e-07,1
+Neoverse-N2,ordinary,4,grouped,pytorch,1.339571725211819e-07,1
+Neoverse-N2,ordinary,4,grouped,pytorch-packed,1.339571725211819e-07,1
+Neoverse-N2,ordinary,4,head-128,current,1.3474764359866498e-07,1
+Neoverse-N2,ordinary,4,head-128,blas,1.3474764359866498e-07,1
+Neoverse-N2,ordinary,4,head-128,numpy,1.457131679205581e-07,1
+Neoverse-N2,ordinary,4,head-128,pytorch,1.319173540403895e-07,1
+Neoverse-N2,ordinary,4,head-128,pytorch-packed,1.319173540403895e-07,1
+Neoverse-N2,ordinary,4,rectangular,current,9.92430226609553e-08,1
+Neoverse-N2,ordinary,4,rectangular,blas,9.92430226609553e-08,1
+Neoverse-N2,ordinary,4,rectangular,numpy,9.92430226609553e-08,1
+Neoverse-N2,ordinary,4,rectangular,pytorch,1.1961385720793416e-07,1
+Neoverse-N2,ordinary,4,rectangular,pytorch-packed,1.1961385720793416e-07,1
+Neoverse-N2,ordinary,4,append,current,1.5563109809213493e-07,1
+Neoverse-N2,ordinary,4,append,blas,1.5563109809213493e-07,1
+Neoverse-N2,ordinary,4,append,numpy,3.420169605861112e-08,1
+Neoverse-N2,ordinary,4,append,pytorch,2.9525159782328725e-08,1
+Neoverse-N2,ordinary,4,append,pytorch-packed,2.9525159782328725e-08,1
+Neoverse-N2,ordinary,4,smollm2,current,1.129268131228045e-07,1
+Neoverse-N2,ordinary,4,smollm2,blas,1.129268131228045e-07,1
+Neoverse-N2,ordinary,4,smollm2,numpy,1.1118518089547891e-07,1
+Neoverse-N2,ordinary,4,smollm2,pytorch,1.1787648582228805e-07,1
+Neoverse-N2,ordinary,4,smollm2,pytorch-packed,1.1787648582228805e-07,1

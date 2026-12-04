@@ -1,0 +1,26 @@
+ProductName:		macOS
+ProductVersion:		27.0.1
+BuildVersion:		26A434
+hw.model: Mac14,10
+hw.memsize: 34359738368
+hw.physicalcpu: 12
+hw.perflevel0.physicalcpu: 8
+hw.perflevel1.physicalcpu: 4
+machdep.cpu.brand_string: Apple M2 Pro
+go version go1.27.4 darwin/arm64
+044d7adf34b1b9689e687aff589151fb2a87ab7d
+{
+	"CGO_ENABLED": "1",
+	"GOARCH": "arm64",
+	"GOEXPERIMENT": "simd"
+}
+Apple clang version 21.0.0 (clang-2100.4.1.1)
+Target: arm64-apple-darwin27.0.0
+Thread model: posix
+InstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin
+3.14.7 (main, Aug  5 2026, 10:29:49) [Clang 21.0.0 (clang-2100.1.1.101)] 2.15.0 2.5.5 5.25.1
+model.safetensors 5af571cbf074e6d21a03528d2330792e532ca608f24ac70a143f6b369968ab8c
+config.json 8eb740e8bbe4cff95ea7b4588d17a2432deb16e8075bc5828ff7ba9be94d982a
+smollm2_dense_prompts.json 93ffe5e371bfaa1205a0aca9fee7576b7042b19cb845c337de192ee930f8564c
+model 4e027042b8a1365070661133f8b852dc76945cdc405482a558dba01db9feacae
+operator.test b1ece803b3cc495d3c0ebb2c78370c751e5189bf12b7d819375d9bbfc8633b9f

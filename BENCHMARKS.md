@@ -671,7 +671,7 @@ Other kernels vs the same-box incumbents:
 | Kernel | GoAI best | Incumbent | Gap |
 |---|---:|---:|---|
 | Conv2D (same per-call transfer+sync contract) | 253 GFLOP/s (Metal) | torch-mps 133 | **GoAI 1.9×** |
-| Multi-head attention forward (CPU, simd) | 1.9 ms | torch-cpu fused SDPA 0.71 ms | 2.6× behind (fusion gap) |
+| Multi-head attention forward on M2 Pro, 512 tokens, 8 heads, 8 workers | 0.369 ms (native BLAS) | PyTorch CPU SDPA 0.685 ms | [Layouts, worker counts and full trained prompts](internal/benchcompare/leadership/evidence/cpu-prompt-attention-20261204/README.md) |
 | MatMul f32 1024³ on GPU, queued resident | 5,097 GFLOP/s | MLX 4,831, torch-mps 4,743 | GoAI led 8/8 M2 campaigns on December 3 |
 
 ## 5. Classical ML — vs scikit-learn
