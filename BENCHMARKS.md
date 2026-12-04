@@ -136,11 +136,11 @@ figure on file to pair).
 
 ---
 
-On December 4, binary SVC with working-set shrinking fitted 10 of 12
-classification fixtures faster than scikit-learn 1.9.1 on M2 Pro, in both
-portable and SIMD builds with one or twelve workers. All 12 models met the
-requested tolerance and agreed with scikit-learn on every held-out
-classification. [Full fit times, Linux results and numerical stress cases](internal/benchcompare/leadership/evidence/svc-training-20261204/README.md)
+On December 4, GoAI fitted all 17 binary SVM fixtures faster than scikit-learn
+1.9.1 on M2 Pro in portable and SIMD builds, with one and twelve workers.
+Against upstream C++ LIBSVM 3.37, GoAI led on 16 of 17. On the remaining
+99-row high-C RBF fit, one-worker SIMD GoAI took 0.143 ms and serial LIBSVM
+took 0.114 ms. [Fit times, hardware and model quality](internal/benchcompare/leadership/evidence/svc-linear-20261204/README.md)
 
 For masked-diffusion generation on M2 Pro, the fastest tested GoAI SIMD and
 PyTorch 2.15.0 eager CPU latencies were 2.549 and 2.705 ms at vocabulary
@@ -674,12 +674,12 @@ Other kernels vs the same-box incumbents:
 
 ## 5. Classical ML — vs scikit-learn
 
-The December SVC comparison covers linear, cubic and RBF fits. On M2 Pro
-with one worker, working-set shrinking and direct cubic powers reduced the
-overlapping polynomial fit from 5.394 to 1.887 ms and the duplicate polynomial
-fit from 3.150 to 1.006 ms. The overlapping linear fit increased from 3.687 to
-3.985 ms. The table below records the earlier single-dataset experiment.
-[Matched revisions, scikit-learn results and numerical qualification](internal/benchcompare/leadership/evidence/svc-training-20261204/README.md)
+The December SVC comparison uses 17 fixtures and checks training convergence
+and held-out predictions. In the one-worker M2 Pro SIMD build, solving the
+free linear coefficients together reduced breast-cancer fit time from 1.432
+to 0.392 ms and overlapping linear fit time from 3.948 to 1.989 ms.
+The table below records the earlier single-dataset experiment.
+[Matched revisions, scikit-learn and native C++ timings](internal/benchcompare/leadership/evidence/svc-linear-20261204/README.md)
 
 *M2 Pro, identical synthetic dataset (n=4000, d=20, 3 classes) written to a
 shared CSV so both sides fit the exact same rows. Fit time, ms, minimum over 5

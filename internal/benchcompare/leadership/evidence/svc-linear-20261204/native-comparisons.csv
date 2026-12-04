@@ -1,0 +1,13 @@
+host,build,workers,go_faster_libsvm,go_faster_libsvm_openmp,go_faster_sklearn,go_faster_all
+Apple M2 Pro,portable,1,16,16,17,16
+Apple M2 Pro,portable,12,16,17,17,16
+Apple M2 Pro,simd,1,16,16,17,16
+Apple M2 Pro,simd,12,16,17,17,16
+Intel(R) Xeon(R) 6975P-C,portable,1,16,16,16,15
+Intel(R) Xeon(R) 6975P-C,portable,4,16,16,16,15
+Intel(R) Xeon(R) 6975P-C,simd,1,16,17,17,16
+Intel(R) Xeon(R) 6975P-C,simd,4,16,17,16,15
+Neoverse-N2,portable,1,15,15,17,15
+Neoverse-N2,portable,4,15,11,17,10
+Neoverse-N2,simd,1,16,17,17,16
+Neoverse-N2,simd,4,16,13,17,12
