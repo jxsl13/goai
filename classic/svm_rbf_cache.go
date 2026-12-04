@@ -1,6 +1,10 @@
 package classic
 
-import "math"
+import (
+	"math"
+
+	"github.com/jxsl13/goai/internal/simd"
+)
 
 // smallRBFCache materializes a column only when SMO selects it. RBF is
 // symmetric, so a selected column already contains its entries for future
@@ -44,10 +48,15 @@ func (c *smallRBFCache) column(i int, x []float64, gamma float64) []float64 {
 	}
 	values := c.values[:c.left]
 	rbfDistanceBand(values, x, c.rows[:c.left])
+	vector := simd.TryExpScaledF64Exact(values, values, -gamma)
 	pos := 0
 	for k, j := range c.order[:c.left] {
 		// Use the prediction kernel's exponential for both symmetric entries.
-		col[j] = math.Exp(-gamma * values[k])
+		v := values[k]
+		if !vector {
+			v = math.Exp(-gamma * v)
+		}
+		col[j] = v
 		if j == i {
 			pos = k
 		}
