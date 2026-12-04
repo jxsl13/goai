@@ -241,9 +241,25 @@ def go_worker(binary, env, workers):
     return records
 
 
+def write_libsvm_fixtures(cases, dest):
+    kernels = {"linear": 0, "poly": 1, "rbf": 2}
+    with (dest / "manifest.tsv").open("w") as manifest:
+        for c in cases:
+            x, y, query, _ = arrays(c)
+            fields = (
+                c["Name"], *x.shape, len(query), kernels[c["Kernel"]], c["C"], c["Gamma"],
+            )
+            print(*fields, sep="\t", file=manifest)
+            with (dest / (c["Name"] + ".bin")).open("wb") as stream:
+                for values in (x, y, query):
+                    np.asarray(values, dtype="<f8").tofile(stream)
+
+
 def compare(args):
     args.output.mkdir(parents=True, exist_ok=True)
-    go = {"previous": args.previous, "current": args.current}
+    go = {"current": args.current}
+    if args.previous:
+        go["previous"] = args.previous
     env = dict(
         os.environ,
         GOMAXPROCS=str(args.workers),
@@ -269,11 +285,21 @@ def compare(args):
         )
         writer = None
         hashes = {}
-        arms = [*go, "sklearn"]
+        reference = "previous" if args.previous else "libsvm"
+        arms = [reference, "current", "sklearn"]
+        if args.libsvm_openmp:
+            arms.append("libsvm_openmp")
+        if args.libsvm:
+            write_libsvm_fixtures(cases, d)
         for i in range(args.rounds):
-            order = arms[i % 3 :] + arms[: i % 3]
-            if i // 3 % 2:
-                order.reverse()
+            if len(arms) == 4:
+                # A Williams square balances positions and adjacent engine pairs.
+                labels = arms if i // 4 % 2 == 0 else [arms[j] for j in (0, 2, 1, 3)]
+                order = [labels[(i + j) % 4] for j in (0, 1, 3, 2)]
+            else:
+                order = arms[i % 3 :] + arms[: i % 3]
+                if i // 3 % 2:
+                    order.reverse()
             reports = {}
             for arm in order:
                 dest = d / f"{i}-{arm}"
@@ -289,19 +315,17 @@ def compare(args):
                         args.workers,
                     )
                 else:
-                    subprocess.run(
-                        [
-                            sys.executable,
-                            __file__,
-                            "--worker",
-                            "--cases",
-                            fixture,
-                            "--output",
-                            dest,
-                        ],
-                        env=env,
-                        check=True,
-                    )
+                    worker_env = env
+                    if arm in ("libsvm", "libsvm_openmp"):
+                        threads = args.workers if arm == "libsvm_openmp" else 1
+                        command = [getattr(args, arm), d, dest, str(threads)]
+                        worker_env = {**env, "OMP_NUM_THREADS": str(threads), "OMP_DYNAMIC": "FALSE"}
+                    else:
+                        command = [
+                            sys.executable, __file__, "--worker", "--cases", fixture,
+                            "--output", dest,
+                        ]
+                    subprocess.run(command, env=worker_env, check=True)
                     with (dest / "timing.csv").open() as f:
                         records = list(csv.reader(f))
                 expected = {(c["Name"], j) for c in cases for j in range(1, 4)}
@@ -363,7 +387,10 @@ def compare(args):
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--extended-linear", action="store_true")
-    p.add_argument("--previous", type=lambda s: Path(s).resolve())
+    p.add_argument("--libsvm-openmp", type=lambda s: Path(s).resolve())
+    ref = p.add_mutually_exclusive_group()
+    ref.add_argument("--libsvm", type=lambda s: Path(s).resolve())
+    ref.add_argument("--previous", type=lambda s: Path(s).resolve())
     p.add_argument("--current", type=lambda s: Path(s).resolve())
     p.add_argument("--output", type=Path, required=True)
     p.add_argument("--workers", type=int, default=1)
@@ -371,9 +398,11 @@ if __name__ == "__main__":
     p.add_argument("--worker", action="store_true")
     p.add_argument("--cases", type=Path)
     args = p.parse_args()
+    if args.libsvm_openmp and not args.libsvm:
+        p.error("--libsvm-openmp requires --libsvm")
     if args.worker:
         sklearn_worker(args)
-    elif args.previous and args.current and min(args.rounds, args.workers) > 0:
+    elif (args.previous or args.libsvm) and args.current and min(args.rounds, args.workers) > 0:
         compare(args)
     else:
-        p.error("provide both Go test binaries and positive workers and rounds")
+        p.error("provide --current, one of --previous or --libsvm, and positive workers and rounds")
