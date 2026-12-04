@@ -216,12 +216,10 @@ def compare(args):
                 dest.mkdir()
                 if arm in go:
                     provider = "blas" if arm == "blas" else "cpu"
-                    obs = go_timings(
-                        go[arm],
-                        args.workers,
-                        {**env, "GOAI_GROUPED_DECODE_BACKEND": provider},
-                        dest,
-                    )
+                    native_env = {**env, "GOAI_GROUPED_DECODE_BACKEND": provider}
+                    if arm == "blas" and args.blas_threads:
+                        native_env["OPENBLAS_NUM_THREADS"] = str(args.blas_threads)
+                    obs = go_timings(go[arm], args.workers, native_env, dest)
                 else:
                     subprocess.run(
                         [
@@ -289,6 +287,9 @@ if __name__ == "__main__":
         type=lambda v: Path(v).resolve(),
         help="Go test binary with the native BLAS provider",
     )
+    p.add_argument(
+        "--blas-threads", type=int, help="OpenBLAS threads per call for the native arm"
+    )
     p.add_argument("--current", type=lambda v: Path(v).resolve())
     p.add_argument("--worker", choices=["numpy", "pytorch"])
     p.add_argument("--workers", type=int, required=True)
@@ -300,6 +301,8 @@ if __name__ == "__main__":
         default=Path(__file__).with_name("cpu_grouped_decode_shapes.csv"),
     )
     args = p.parse_args()
+    if args.blas_threads is not None and args.blas_threads < 1:
+        p.error("BLAS thread count must be positive")
     if args.worker:
         python_worker(args)
     elif (

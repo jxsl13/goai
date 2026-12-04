@@ -12,7 +12,10 @@
 // native library controls floating-point reduction order. Low bits can
 // differ from the ordinary CPU backend. Large short-batch products on M2 Pro
 // use concurrent GEMV calls bounded by GOMAXPROCS and the startup value of
-// VECLIB_MAXIMUM_THREADS.
+// VECLIB_MAXIMUM_THREADS. On Linux, a pthread OpenBLAS build configured
+// with OPENBLAS_NUM_THREADS=1 lets Go distribute independent attention
+// heads across GOMAXPROCS workers. With multiple Go workers and an
+// internally threaded BLAS, attention uses the ordinary CPU implementation.
 //
 // # For the newcomer
 //

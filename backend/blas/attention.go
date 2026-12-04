@@ -23,10 +23,6 @@ import (
 	"github.com/jxsl13/goai/tensor"
 )
 
-// Other native libraries own their threading. The M2 Pro can distribute
-// independent KV heads across the same bounded pool as short matrix products.
-var attentionWorkerLimit = 1
-
 var attentionScratch = sync.Pool{New: func() any { return new([]float64) }}
 
 func attention(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs) ([]*tensor.Tensor, error) {
@@ -83,7 +79,13 @@ func decodeAttention(ctx *backend.Context, in []*tensor.Tensor, attrs backend.At
 	if !(math.Abs(scale) <= math.MaxFloat32) {
 		return nil
 	}
-	workers := min(a.KVHeads, runtime.GOMAXPROCS(0), attentionWorkerLimit)
+	if runtime.GOOS == "linux" && runtime.GOARCH == "arm64" && dim <= 64 && int64(visible)*int64(rep) < 512 {
+		return nil
+	}
+	workers := min(a.KVHeads, nativeAttentionWorkers(runtime.GOMAXPROCS(0)))
+	if workers == 0 {
+		return nil
+	}
 	workers = int(min(int64(workers), max(int64(1), workSize/(1<<16))))
 	block := min(16, rep)
 	// Keep the converted key/value tile around 1 MiB for one worker or

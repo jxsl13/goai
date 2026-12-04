@@ -210,7 +210,7 @@ jobs:
           go -C current build -tags 'q8k blas' -o "$RUNNER_TEMP/attention-worker" ./testdata/quant_cpu_decode/goai.go
           python current/testdata/quant_cpu_decode/attention.py --go "$RUNNER_TEMP/attention-worker" \
             --model "$RUNNER_TEMP/model.gguf" --tokens results/tokens.txt --workers 1 "$(nproc)" \
-            --rounds 6 --samples 3 --output results/long-attention
+            --blas-threads 1 --rounds 6 --samples 3 --output results/long-attention
       - uses: actions/upload-artifact@v7
         if: always()
         with:

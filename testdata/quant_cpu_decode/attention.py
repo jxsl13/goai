@@ -70,6 +70,9 @@ def compare(args):
                 results = {}
                 for engine in order:
                     dest = Path(td) / engine
+                    native_env = {**env, "GOAI_QUANT_CPU_ATTENTION": engine}
+                    if engine == "blas" and args.blas_threads:
+                        native_env["OPENBLAS_NUM_THREADS"] = str(args.blas_threads)
                     subprocess.run(
                         [
                             args.go,
@@ -79,7 +82,7 @@ def compare(args):
                             str(args.samples),
                             "attention",
                         ],
-                        env={**env, "GOAI_QUANT_CPU_ATTENTION": engine},
+                        env=native_env,
                         check=True,
                     )
                     results[engine] = read_trace(dest, args.samples)
@@ -135,7 +138,12 @@ if __name__ == "__main__":
     p.add_argument("--workers", type=int, nargs="+", required=True)
     p.add_argument("--rounds", type=int, default=6)
     p.add_argument("--samples", type=int, default=3)
+    p.add_argument(
+        "--blas-threads", type=int, help="OpenBLAS threads per call for the native arm"
+    )
     args = p.parse_args()
+    if args.blas_threads is not None and args.blas_threads < 1:
+        p.error("BLAS thread count must be positive")
     if min(*args.workers, args.rounds, args.samples) < 1 or args.samples > 6:
         p.error(
             "workers and rounds must be positive, and samples must be between 1 and 6"

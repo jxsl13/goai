@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"math"
 	"math/rand/v2"
+	"os"
+	"runtime"
 	"testing"
 
 	"github.com/jxsl13/goai/backend"
@@ -16,6 +18,21 @@ func TestDecodeAttention(t *testing.T) {
 	cpu, _ := backend.Get(backend.CPU)
 	native, _ := backend.Get(backend.BLAS)
 	ctx := backend.NewContext().WithBackend(cpu)
+	if policy := os.Getenv("GOAI_TEST_BLAS_ATTENTION_THREADS"); policy != "" && runtime.GOMAXPROCS(0) > 1 {
+		workers := nativeAttentionWorkers(runtime.GOMAXPROCS(0))
+		switch policy {
+		case "heads":
+			if workers < 2 {
+				t.Fatal("expected independent native head workers")
+			}
+		case "ordinary":
+			if workers != 0 {
+				t.Fatal("expected ordinary parallel attention")
+			}
+		default:
+			t.Fatalf("unknown attention threading policy %q", policy)
+		}
+	}
 	rng := rand.New(rand.NewPCG(77537, 821))
 	for _, tc := range []struct {
 		heads, kv, dim, keys, window int
@@ -52,8 +69,8 @@ func TestDecodeAttention(t *testing.T) {
 			}
 			ins := []*tensor.Tensor{matrix(1, tc.heads*tc.dim, 3), matrix(tc.keys, tc.kv*tc.dim, 7), matrix(tc.keys, tc.kv*tc.dim, 5)}
 			attrs := backend.AttnAttrs{Heads: tc.heads, KVHeads: tc.kv, Causal: true, Window: tc.window, Scale: tc.scale, ALiBi: tc.slopes}
-			if decodeAttention(ctx.WithBackend(native), ins, attrs) == nil {
-				t.Fatal("valid row-major views missed native kernel")
+			if used := decodeAttention(ctx.WithBackend(native), ins, attrs) != nil; used != (nativeAttentionWorkers(runtime.GOMAXPROCS(0)) > 0) {
+				t.Fatal("unexpected dispatch for valid row-major views")
 			}
 			want, err := backend.Execute(ctx, backend.OpMHA, ins, attrs)
 			if err != nil {
@@ -115,7 +132,7 @@ func TestDecodeAttentionFallback(t *testing.T) {
 	ins := makeInputs(1, keys)
 	ins[0].Storage().F32()[0], ins[1].Storage().F32()[0] = math.MaxFloat32, math.MaxFloat32
 	extreme := decodeAttention(ctx.WithBackend(native), ins, attrs)
-	if extreme == nil || extreme.Storage().F32()[0] != ins[2].Storage().F32()[0] {
+	if (extreme != nil) != (nativeAttentionWorkers(runtime.GOMAXPROCS(0)) > 0) || (extreme != nil && extreme.Storage().F32()[0] != ins[2].Storage().F32()[0]) {
 		t.Fatal("finite float64 score overflowed in native attention")
 	}
 	ins = makeInputs(1, keys)
