@@ -7,7 +7,8 @@
 // Q8_K scale and ties-to-even rounding. The private representation stores the
 // sums needed by Q4_K for each group of 32.
 // During long single-query float32 attention, the provider parks idle
-// projection helpers before delegating the calculation to the CPU backend.
+// projection helpers before delegating the calculation to the CPU backend
+// or handing it to another explicitly selected host kernel.
 // A short visible window keeps the projection helpers available to the
 // next matrix product.
 //
