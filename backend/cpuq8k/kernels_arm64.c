@@ -132,13 +132,22 @@ static inline int8x16_t quantize16(const float *x, float scale) {
 
 int q8k_quantize(const float *x, q8k_activation *dst, int blocks) {
   for (int b = 0; b < blocks; ++b, x += 256) {
-    float32x4_t lo = vdupq_n_f32(0), hi = vdupq_n_f32(0);
-    for (int i = 0; i < 256; i += 4) {
-      float32x4_t v = vld1q_f32(x + i);
-      // FMIN and FMAX propagate NaNs to q8k_multiplier.
-      lo = vminq_f32(lo, v);
-      hi = vmaxq_f32(hi, v);
+    // Independent min/max chains allow four vectors to be reduced together.
+    // FMIN and FMAX propagate NaNs to q8k_multiplier.
+    float32x4_t lows[4], highs[4];
+    for (int lane = 0; lane < 4; ++lane)
+      lows[lane] = highs[lane] = vdupq_n_f32(0);
+    for (int i = 0; i < 256; i += 16) {
+      for (int lane = 0; lane < 4; ++lane) {
+        float32x4_t v = vld1q_f32(x + i + 4 * lane);
+        lows[lane] = vminq_f32(lows[lane], v);
+        highs[lane] = vmaxq_f32(highs[lane], v);
+      }
     }
+    float32x4_t lo =
+        vminq_f32(vminq_f32(lows[0], lows[1]), vminq_f32(lows[2], lows[3]));
+    float32x4_t hi =
+        vmaxq_f32(vmaxq_f32(highs[0], highs[1]), vmaxq_f32(highs[2], highs[3]));
     float multiplier;
     if (!q8k_multiplier(x, vminvq_f32(lo), vmaxvq_f32(hi), &multiplier))
       return 0;
