@@ -1,0 +1,24 @@
+ProductName:		macOS
+ProductVersion:		27.0.1
+BuildVersion:		26A434
+hw.model: Mac14,10
+hw.memsize: 34359738368
+hw.physicalcpu: 12
+hw.logicalcpu: 12
+hw.perflevel0.physicalcpu: 8
+hw.perflevel1.physicalcpu: 4
+machdep.cpu.brand_string: Apple M2 Pro
+go version go1.27.4 darwin/arm64
+e2277ee4c04b95f651400d2689cb6c0da4b3dcaa
+1579b02545274244eb159d204218d8dfab37baf0
+Apple clang version 21.0.0 (clang-2100.4.1.1)
+Target: arm64-apple-darwin27.0.0
+Thread model: posix
+InstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin
+tinyllama-1.1b-q4km.gguf 9fecc3b3cd76bba89d504f29b616eedf7da85b96540e490ca5824d3f7d2776a0
+llama-b12977-bin-macos-arm64.tar.gz 3eca6041c3a4e1a42c56136c34b88c55f5dc52028b8947f3e688548de1d7b1c9
+baseline 7399acd4b94f6eff0d4205f82dc5db3438d2ebc2af813f20b7c2522ba89d809d
+route-qualified 90bffec630350ae4abfb3e57e89006630b2f722b5fd064f27888b87748c1d825
+llama-worker 014c054a3374612fa89765a734b6c499c46c930965ed07baf866ee936732580b
+93fc540fae91db2ca764a9c0086f459ceeaa8e78
+session-qualified b2aa8b9e1ed4802d7bbf56152f8e1ff155a20912d4486bcb9f036e72c3af9f66

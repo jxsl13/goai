@@ -1,0 +1,149 @@
+host,experiment,workers,prefix,engine,median_window_ns,tokens_per_second,cpu_time_per_wall,faster_orders_vs_control,orders
+Apple M2 Pro,revisions,1,32,previous,264896187.0,60.401,1.0642,0,6
+Apple M2 Pro,revisions,1,32,current,264184708.0,60.5637,1.0631,4,6
+Apple M2 Pro,revisions,1,32,llamacpp,325677396.0,49.1284,,0,6
+Apple M2 Pro,revisions,1,128,previous,275479041.5,58.0806,1.0598,0,6
+Apple M2 Pro,revisions,1,128,current,274732271.0,58.2385,1.061,3,6
+Apple M2 Pro,revisions,1,128,llamacpp,342641249.5,46.6961,,0,6
+Apple M2 Pro,revisions,1,512,previous,304950583.5,52.4675,1.0757,0,6
+Apple M2 Pro,revisions,1,512,current,305881146.0,52.3079,1.0751,1,6
+Apple M2 Pro,revisions,1,512,llamacpp,435144250.0,36.7694,,0,6
+Apple M2 Pro,revisions,1,1024,previous,348395750.0,45.9248,1.0689,0,6
+Apple M2 Pro,revisions,1,1024,current,348160187.0,45.9559,1.0701,1,6
+Apple M2 Pro,revisions,1,1024,llamacpp,550068646.5,29.0873,,0,6
+Apple M2 Pro,revisions,4,32,previous,120651167.0,132.6137,4.0969,0,6
+Apple M2 Pro,revisions,4,32,current,119520687.5,133.868,4.0982,4,6
+Apple M2 Pro,revisions,4,32,llamacpp,170329687.5,93.9355,,0,6
+Apple M2 Pro,revisions,4,128,previous,131884583.5,121.3182,4.2276,0,6
+Apple M2 Pro,revisions,4,128,current,131590312.5,121.5895,4.2277,4,6
+Apple M2 Pro,revisions,4,128,llamacpp,174497687.5,91.6918,,0,6
+Apple M2 Pro,revisions,4,512,previous,144456750.0,110.7598,4.409,0,6
+Apple M2 Pro,revisions,4,512,current,139596166.5,114.6163,3.7557,4,6
+Apple M2 Pro,revisions,4,512,llamacpp,188141083.5,85.0426,,0,6
+Apple M2 Pro,revisions,4,1024,previous,170694687.5,93.7346,4.6813,0,6
+Apple M2 Pro,revisions,4,1024,current,158412375.5,101.0022,3.8091,6,6
+Apple M2 Pro,revisions,4,1024,llamacpp,212333625.0,75.3531,,0,6
+Apple M2 Pro,revisions,8,32,previous,120672874.5,132.5899,4.0989,0,6
+Apple M2 Pro,revisions,8,32,current,121538041.5,131.646,4.0994,4,6
+Apple M2 Pro,revisions,8,32,llamacpp,111898291.5,142.987,,6,6
+Apple M2 Pro,revisions,8,128,previous,133123541.5,120.1891,4.2932,0,6
+Apple M2 Pro,revisions,8,128,current,133689021.0,119.6807,4.2943,2,6
+Apple M2 Pro,revisions,8,128,llamacpp,114253562.5,140.0394,,6,6
+Apple M2 Pro,revisions,8,512,previous,140803708.0,113.6334,4.4081,0,6
+Apple M2 Pro,revisions,8,512,current,140700083.5,113.7171,3.767,3,6
+Apple M2 Pro,revisions,8,512,llamacpp,135008167.0,118.5113,,6,6
+Apple M2 Pro,revisions,8,1024,previous,169134770.5,94.5991,4.708,0,6
+Apple M2 Pro,revisions,8,1024,current,158462646.0,100.9702,3.8263,6,6
+Apple M2 Pro,revisions,8,1024,llamacpp,153132854.5,104.4844,,6,6
+Apple M2 Pro,revisions,12,32,previous,121053208.5,132.1733,4.0982,0,6
+Apple M2 Pro,revisions,12,32,current,121696792.0,131.4743,4.0995,2,6
+Apple M2 Pro,revisions,12,32,llamacpp,120742771.0,132.5131,,3,6
+Apple M2 Pro,revisions,12,128,previous,134518437.5,118.9428,4.2913,0,6
+Apple M2 Pro,revisions,12,128,current,133081833.5,120.2268,4.2965,6,6
+Apple M2 Pro,revisions,12,128,llamacpp,124077937.5,128.9512,,6,6
+Apple M2 Pro,revisions,12,512,previous,139323500.5,114.8406,4.3807,0,6
+Apple M2 Pro,revisions,12,512,current,148303291.5,107.887,3.7828,0,6
+Apple M2 Pro,revisions,12,512,llamacpp,153155479.5,104.469,,0,6
+Apple M2 Pro,revisions,12,1024,previous,168433167.0,94.9932,4.6966,0,6
+Apple M2 Pro,revisions,12,1024,current,158914353.5,100.6832,3.8253,5,6
+Apple M2 Pro,revisions,12,1024,llamacpp,202754270.5,78.9133,,0,6
+Apple M2 Pro,arithmetic,8,32,previous,121322959,131.8794,4.0625,0,1
+Apple M2 Pro,arithmetic,8,32,current,118870875,134.5998,4.0666,1,1
+Apple M2 Pro,arithmetic,8,32,llamacpp,111455500,143.5551,,1,1
+Apple M2 Pro,arithmetic,8,128,previous,133709375,119.6625,4.2804,0,1
+Apple M2 Pro,arithmetic,8,128,current,134510916,118.9495,4.2691,0,1
+Apple M2 Pro,arithmetic,8,128,llamacpp,113719458,140.6971,,1,1
+Apple M2 Pro,arithmetic,8,512,previous,149857708,106.7679,4.4314,0,1
+Apple M2 Pro,arithmetic,8,512,current,149475083,107.0413,3.7976,1,1
+Apple M2 Pro,arithmetic,8,512,llamacpp,135182833,118.3582,,1,1
+Apple M2 Pro,arithmetic,8,1024,previous,162347750,98.5539,4.7586,0,1
+Apple M2 Pro,arithmetic,8,1024,current,158345167,101.0451,3.8516,1,1
+Apple M2 Pro,arithmetic,8,1024,llamacpp,154673958,103.4434,,1,1
+Apple M2 Pro,code,8,32,previous,117457917,136.219,4.0555,0,1
+Apple M2 Pro,code,8,32,current,120848167,132.3975,4.0519,0,1
+Apple M2 Pro,code,8,32,llamacpp,111320417,143.7292,,1,1
+Apple M2 Pro,code,8,128,previous,140149792,114.1636,4.2599,0,1
+Apple M2 Pro,code,8,128,current,133953208,119.4447,4.2759,1,1
+Apple M2 Pro,code,8,128,llamacpp,124238667,128.7844,,1,1
+Apple M2 Pro,code,8,512,previous,146641917,109.1093,4.4871,0,1
+Apple M2 Pro,code,8,512,current,140892625,113.5617,3.779,1,1
+Apple M2 Pro,code,8,512,llamacpp,135383958,118.1824,,1,1
+Apple M2 Pro,code,8,1024,previous,168965958,94.6936,4.6788,0,1
+Apple M2 Pro,code,8,1024,current,160020958,99.9869,3.8406,1,1
+Apple M2 Pro,code,8,1024,llamacpp,152572750,104.868,,1,1
+Apple M2 Pro,german,8,32,previous,117448083,136.2304,4.0542,0,1
+Apple M2 Pro,german,8,32,current,117939791,135.6624,4.0532,0,1
+Apple M2 Pro,german,8,32,llamacpp,111297292,143.7591,,1,1
+Apple M2 Pro,german,8,128,previous,137863666,116.0567,4.2685,0,1
+Apple M2 Pro,german,8,128,current,129907250,123.1648,4.2882,1,1
+Apple M2 Pro,german,8,128,llamacpp,116638000,137.1766,,1,1
+Apple M2 Pro,german,8,512,previous,137730208,116.1691,4.4693,0,1
+Apple M2 Pro,german,8,512,current,148066916,108.0593,3.8033,0,1
+Apple M2 Pro,german,8,512,llamacpp,136411791,117.2919,,1,1
+Apple M2 Pro,german,8,1024,previous,170089375,94.0682,4.6431,0,1
+Apple M2 Pro,german,8,1024,current,160248416,99.845,3.8385,1,1
+Apple M2 Pro,german,8,1024,llamacpp,153101000,104.5062,,1,1
+AMD EPYC 9V74 80-Core Processor,revisions,4,32,previous,392485376.0,40.7659,3.9579,0,6
+AMD EPYC 9V74 80-Core Processor,revisions,4,32,current,390881998.5,40.9331,3.9426,2,6
+AMD EPYC 9V74 80-Core Processor,revisions,4,128,previous,444775055.0,35.9732,3.9682,0,6
+AMD EPYC 9V74 80-Core Processor,revisions,4,128,current,447403871.0,35.7619,3.9613,2,6
+AMD EPYC 9V74 80-Core Processor,revisions,4,512,previous,747667974.0,21.3999,3.1434,0,6
+AMD EPYC 9V74 80-Core Processor,revisions,4,512,current,655651201.0,24.4032,3.1033,6,6
+AMD EPYC 9V74 80-Core Processor,revisions,4,1024,previous,861577839.0,18.5706,3.1301,0,6
+AMD EPYC 9V74 80-Core Processor,revisions,4,1024,current,761267837.0,21.0176,3.2258,6,6
+AMD EPYC 9V74 80-Core Processor,incumbent,1,32,cpu-q8k,509320835.0,31.4144,1.0838,0,6
+AMD EPYC 9V74 80-Core Processor,incumbent,1,32,blas,516144101.5,30.9991,1.0898,1,6
+AMD EPYC 9V74 80-Core Processor,incumbent,1,32,llamacpp,484867667.5,32.9987,,6,6
+AMD EPYC 9V74 80-Core Processor,incumbent,1,128,cpu-q8k,546010788.5,29.3035,1.0822,0,6
+AMD EPYC 9V74 80-Core Processor,incumbent,1,128,blas,554209988.0,28.8699,1.0875,0,6
+AMD EPYC 9V74 80-Core Processor,incumbent,1,128,llamacpp,502230702.5,31.8579,,6,6
+AMD EPYC 9V74 80-Core Processor,incumbent,1,512,cpu-q8k,657039205.0,24.3517,1.0872,0,6
+AMD EPYC 9V74 80-Core Processor,incumbent,1,512,blas,714072687.0,22.4067,1.083,0,6
+AMD EPYC 9V74 80-Core Processor,incumbent,1,512,llamacpp,672827853.5,23.7802,,1,6
+AMD EPYC 9V74 80-Core Processor,incumbent,1,1024,cpu-q8k,900913281.0,17.7598,1.0847,0,6
+AMD EPYC 9V74 80-Core Processor,incumbent,1,1024,blas,925390874.0,17.29,1.0648,1,6
+AMD EPYC 9V74 80-Core Processor,incumbent,1,1024,llamacpp,850748332.0,18.807,,6,6
+AMD EPYC 9V74 80-Core Processor,incumbent,4,32,cpu-q8k,385591251.5,41.4947,3.9501,0,6
+AMD EPYC 9V74 80-Core Processor,incumbent,4,32,blas,386729149.5,41.3726,3.9602,1,6
+AMD EPYC 9V74 80-Core Processor,incumbent,4,32,llamacpp,322023442.5,49.6858,,6,6
+AMD EPYC 9V74 80-Core Processor,incumbent,4,128,cpu-q8k,444650056.0,35.9834,3.9581,0,6
+AMD EPYC 9V74 80-Core Processor,incumbent,4,128,blas,442651123.0,36.1458,3.9482,2,6
+AMD EPYC 9V74 80-Core Processor,incumbent,4,128,llamacpp,329339277.5,48.5821,,6,6
+AMD EPYC 9V74 80-Core Processor,incumbent,4,512,cpu-q8k,603001329.0,26.5339,3.0714,0,6
+AMD EPYC 9V74 80-Core Processor,incumbent,4,512,blas,646827442.0,24.7361,3.1094,1,6
+AMD EPYC 9V74 80-Core Processor,incumbent,4,512,llamacpp,425855685.5,37.5714,,6,6
+AMD EPYC 9V74 80-Core Processor,incumbent,4,1024,cpu-q8k,690753861.5,23.1631,3.2423,0,6
+AMD EPYC 9V74 80-Core Processor,incumbent,4,1024,blas,750456247.0,21.3204,3.247,0,6
+AMD EPYC 9V74 80-Core Processor,incumbent,4,1024,llamacpp,520291189.0,30.752,,6,6
+Neoverse-N2,revisions,4,32,previous,281580125.5,56.8222,3.9578,0,6
+Neoverse-N2,revisions,4,32,current,280850918.5,56.9697,3.9583,4,6
+Neoverse-N2,revisions,4,128,previous,343113762.0,46.6318,3.9445,0,6
+Neoverse-N2,revisions,4,128,current,339433270.5,47.1374,3.9714,4,6
+Neoverse-N2,revisions,4,512,previous,751023454.0,21.3043,2.9248,0,6
+Neoverse-N2,revisions,4,512,current,625183675.5,25.5925,2.9207,6,6
+Neoverse-N2,revisions,4,1024,previous,811804867.5,19.7092,2.8967,0,6
+Neoverse-N2,revisions,4,1024,current,717940037.5,22.286,2.9439,6,6
+Neoverse-N2,incumbent,1,32,cpu-q8k,835786986.0,19.1436,1.0297,0,6
+Neoverse-N2,incumbent,1,32,blas,842174550.5,18.9984,1.0303,1,6
+Neoverse-N2,incumbent,1,32,llamacpp,1068605356.0,14.9728,,0,6
+Neoverse-N2,incumbent,1,128,cpu-q8k,902165711.0,17.7351,1.0319,0,6
+Neoverse-N2,incumbent,1,128,blas,890478792.5,17.9679,1.0349,5,6
+Neoverse-N2,incumbent,1,128,llamacpp,1109604482.5,14.4196,,0,6
+Neoverse-N2,incumbent,1,512,cpu-q8k,1065044936.0,15.0228,1.0359,0,6
+Neoverse-N2,incumbent,1,512,blas,1010188198.5,15.8386,1.0329,6,6
+Neoverse-N2,incumbent,1,512,llamacpp,1328200299.0,12.0464,,0,6
+Neoverse-N2,incumbent,1,1024,cpu-q8k,1365530769.0,11.7171,1.031,0,6
+Neoverse-N2,incumbent,1,1024,blas,1233395147.0,12.9723,1.0258,6,6
+Neoverse-N2,incumbent,1,1024,llamacpp,1597592564.0,10.0151,,0,6
+Neoverse-N2,incumbent,4,32,cpu-q8k,281240535.0,56.8908,3.9744,0,6
+Neoverse-N2,incumbent,4,32,blas,287594713.0,55.6338,3.9203,0,6
+Neoverse-N2,incumbent,4,32,llamacpp,313007350.5,51.117,,0,6
+Neoverse-N2,incumbent,4,128,cpu-q8k,338435051.5,47.2764,3.9352,0,6
+Neoverse-N2,incumbent,4,128,blas,343348576.5,46.5999,3.9114,1,6
+Neoverse-N2,incumbent,4,128,llamacpp,323695096.5,49.4292,,6,6
+Neoverse-N2,incumbent,4,512,cpu-q8k,620809932.0,25.7728,2.8396,0,6
+Neoverse-N2,incumbent,4,512,blas,623392540.5,25.666,2.9213,1,6
+Neoverse-N2,incumbent,4,512,llamacpp,419843295.0,38.1095,,6,6
+Neoverse-N2,incumbent,4,1024,cpu-q8k,729761605.0,21.925,2.8569,0,6
+Neoverse-N2,incumbent,4,1024,blas,715187919.5,22.3717,2.9202,6,6
+Neoverse-N2,incumbent,4,1024,llamacpp,491861017.0,32.5295,,6,6
