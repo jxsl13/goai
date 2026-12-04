@@ -1,0 +1,289 @@
+host,build,dtype,workers,case,provider,previous_us,current_us,numpy_us,pytorch_us,previous_go_bytes,current_go_bytes,faster_orders_vs_previous,orders
+Apple M2 Pro,portable,f64,1,single,cpu,0.253,0.158,0.567,0.547,440.0,144.0,8,8
+Apple M2 Pro,portable,f64,1,rank-one,cpu,138.428,60.3685,140.346,21.737,1573144.0,48.1,8,8
+Apple M2 Pro,portable,f64,1,rank-three,cpu,130.551,67.369,37.8445,38.1295,804792.0,9936.0,8,8
+Apple M2 Pro,portable,f64,1,low-rank,cpu,454.9825,372.2685,34.4285,34.3425,1573240.0,144.0,8,8
+Apple M2 Pro,portable,f64,1,rectangular,cpu,1186.5205,1163.6455,93.8315,93.747,1442488.0,1049040.0,8,8
+Apple M2 Pro,portable,f64,1,square,cpu,4661.5,4593.7705,295.5185,295.587,1180024.0,144.0,8,8
+Apple M2 Pro,portable,f64,1,vector,cpu,371.464,371.678,141.4915,139.6575,8600.0,176.0,4,8
+Apple M2 Pro,portable,f64,1,allocating-control,cpu,111.5905,107.5495,140.777,22.289,1573144.0,1573144.0,7,8
+Apple M2 Pro,simd,f64,12,single,cpu,0.234,0.149,0.566,0.545,440.0,144.05,12,12
+Apple M2 Pro,simd,f64,12,single,blas,0.233,0.155,0.566,0.545,344.0,48.1,12,12
+Apple M2 Pro,simd,f64,12,rank-one,cpu,154.722,60.279,140.353,21.367,1573148.15,48.0,12,12
+Apple M2 Pro,simd,f64,12,rank-one,blas,113.525,20.746,140.353,21.367,1573147.25,48.0,12,12
+Apple M2 Pro,simd,f64,12,rank-three,cpu,103.42,38.151,36.4835,38.0755,806367.9,10053.3,12,12
+Apple M2 Pro,simd,f64,12,rank-three,blas,78.137,36.026,36.4835,38.0755,794904.6499999999,48.0,12,12
+Apple M2 Pro,simd,f64,12,low-rank,cpu,184.9245,118.2105,34.46,34.2995,1578214.85,256.0,12,12
+Apple M2 Pro,simd,f64,12,low-rank,blas,122.2105,34.3115,34.46,34.2995,1573146.0,48.0,12,12
+Apple M2 Pro,simd,f64,12,rectangular,cpu,194.632,154.0455,93.802,93.7895,410612.75,289.45,12,12
+Apple M2 Pro,simd,f64,12,rectangular,blas,113.305,93.7995,93.802,93.7895,393496.9,48.0,12,12
+Apple M2 Pro,simd,f64,12,square,cpu,555.933,458.333,176.052,176.178,1180444.15,256.0,12,12
+Apple M2 Pro,simd,f64,12,square,blas,224.937,175.704,176.052,176.178,1179928.0,48.0,12,12
+Apple M2 Pro,simd,f64,12,vector,cpu,102.0885,101.7015,142.348,139.395,8600.0,176.0,6,12
+Apple M2 Pro,simd,f64,12,vector,blas,82.2205,79.329,142.348,139.395,8584.0,160.0,11,12
+Apple M2 Pro,simd,f64,12,allocating-control,cpu,124.046,120.494,141.8745,22.162,1573144.0,1573146.7999999998,8,12
+Apple M2 Pro,simd,f64,12,allocating-control,blas,85.242,70.5115,141.8745,22.162,1573144.9,1573145.4500000002,9,12
+Apple M2 Pro,simd,f64,1,single,cpu,0.255,0.158,0.567,0.5455,440.0,144.0,12,12
+Apple M2 Pro,simd,f64,1,single,blas,0.2605,0.158,0.567,0.5455,344.0,48.0,12,12
+Apple M2 Pro,simd,f64,1,rank-one,cpu,143.404,60.316,140.347,21.7005,1573144.0,48.0,12,12
+Apple M2 Pro,simd,f64,1,rank-one,blas,120.691,20.9075,140.347,21.7005,1573144.0,48.0,12,12
+Apple M2 Pro,simd,f64,1,rank-three,cpu,112.572,47.1595,38.5245,38.0875,804971.75,10048.9,12,12
+Apple M2 Pro,simd,f64,1,rank-three,blas,110.639,36.3515,38.5245,38.0875,794904.0,48.0,12,12
+Apple M2 Pro,simd,f64,1,low-rank,cpu,246.4685,160.769,34.5085,34.39,1573420.0,256.0,12,12
+Apple M2 Pro,simd,f64,1,low-rank,blas,128.473,34.343,34.5085,34.39,1573144.0,48.0,12,12
+Apple M2 Pro,simd,f64,1,rectangular,cpu,586.711,566.3785,93.82,93.737,393624.3,160.0,11,12
+Apple M2 Pro,simd,f64,1,rectangular,blas,126.355,93.956,93.82,93.737,393496.0,48.0,12,12
+Apple M2 Pro,simd,f64,1,square,cpu,2298.375,2241.792,295.6535,295.66,1180163.2,256.0,11,12
+Apple M2 Pro,simd,f64,1,square,blas,349.38,296.243,295.6535,295.66,1179928.0,48.0,12,12
+Apple M2 Pro,simd,f64,1,vector,cpu,371.354,370.7705,138.207,138.7795,8600.0,176.0,7,12
+Apple M2 Pro,simd,f64,1,vector,blas,156.274,149.997,138.207,138.7795,8472.0,48.0,8,12
+Apple M2 Pro,simd,f64,1,allocating-control,cpu,111.112,113.598,140.479,22.279,1573144.0,1573144.0,3,12
+Apple M2 Pro,simd,f64,1,allocating-control,blas,86.607,72.574,140.479,22.279,1573144.0,1573144.2,9,12
+Apple M2 Pro,portable,f32,8,single,cpu,0.2365,0.155,0.568,0.5515,440.2,176.1,8,8
+Apple M2 Pro,portable,f32,8,rank-one,cpu,144.5485,57.3035,140.107,36.0255,843411.95,176.0,8,8
+Apple M2 Pro,portable,f32,8,rank-three,cpu,110.566,68.436,20.968,20.921,435109.1,5360.15,8,8
+Apple M2 Pro,portable,f32,8,low-rank,cpu,212.91,150.529,15.668,15.127,787099.6000000001,176.0,8,8
+Apple M2 Pro,portable,f32,8,rectangular,cpu,344.4995,325.8765,27.841,27.7565,805551.4,599317.5,7,8
+Apple M2 Pro,portable,f32,8,square,cpu,836.7775,807.7845,84.104,84.12,590386.7,176.0,6,8
+Apple M2 Pro,portable,f32,8,vector,cpu,853.1035,790.5135,55.3,55.281,8401413.899999999,8396571.7,7,8
+Apple M2 Pro,portable,f32,8,allocating-control,cpu,113.6385,117.934,141.415,35.8405,837394.75,839596.4,1,8
+Apple M2 Pro,simd,f32,8,single,cpu,0.1975,0.119,0.568,0.552,312.0,48.0,12,12
+Apple M2 Pro,simd,f32,8,single,blas,0.226,0.156,0.568,0.552,312.1,48.05,12,12
+Apple M2 Pro,simd,f32,8,rank-one,cpu,95.0925,35.02,140.2635,35.3735,786716.1000000001,48.0,12,12
+Apple M2 Pro,simd,f32,8,rank-one,blas,96.544,34.4405,140.2635,35.3735,786716.45,48.0,12,12
+Apple M2 Pro,simd,f32,8,rank-three,cpu,51.6715,21.235,21.067,20.926,406873.35,5232.05,12,12
+Apple M2 Pro,simd,f32,8,rank-three,blas,52.0385,20.623,21.067,20.926,401691.65,48.0,12,12
+Apple M2 Pro,simd,f32,8,low-rank,cpu,65.816,14.749,15.1435,15.1365,786715.25,48.0,12,12
+Apple M2 Pro,simd,f32,8,low-rank,blas,65.9345,14.807,15.1435,15.1365,786714.25,48.0,12,12
+Apple M2 Pro,simd,f32,8,rectangular,cpu,125.55,102.7405,27.8265,27.4225,721513.15,524677.05,12,12
+Apple M2 Pro,simd,f32,8,rectangular,blas,42.936,27.439,27.8265,27.4225,196888.15,48.0,12,12
+Apple M2 Pro,simd,f32,8,square,cpu,117.558,84.1385,84.1005,84.132,590104.0,48.0,12,12
+Apple M2 Pro,simd,f32,8,square,blas,108.648,84.1075,84.1005,84.132,590104.8,48.0,12,12
+Apple M2 Pro,simd,f32,8,vector,cpu,588.9525,615.9895,55.3295,55.218,8393304.0,8388982.0,2,12
+Apple M2 Pro,simd,f32,8,vector,blas,60.1235,58.315,55.3295,55.218,4488.0,160.0,12,12
+Apple M2 Pro,simd,f32,8,allocating-control,cpu,78.132,75.653,140.529,36.2365,786712.0,786712.1,7,12
+Apple M2 Pro,simd,f32,8,allocating-control,blas,75.6905,75.7885,140.529,36.2365,786714.25,786713.75,6,12
+Apple M2 Pro,simd,f64,4,single,cpu,0.222,0.145,0.565,0.546,440.0,144.0,12,12
+Apple M2 Pro,simd,f64,4,single,blas,0.225,0.155,0.565,0.546,344.0,48.0,12,12
+Apple M2 Pro,simd,f64,4,rank-one,cpu,138.5905,60.259,140.225,21.969,1573147.5,48.0,12,12
+Apple M2 Pro,simd,f64,4,rank-one,blas,91.911,20.6415,140.225,21.969,1573144.0,48.0,12,12
+Apple M2 Pro,simd,f64,4,rank-three,cpu,86.609,38.2125,38.5475,38.205,805904.7,10049.9,12,12
+Apple M2 Pro,simd,f64,4,rank-three,blas,84.3805,37.152,38.5475,38.205,794904.7,48.0,12,12
+Apple M2 Pro,simd,f64,4,low-rank,cpu,157.3975,84.914,34.4455,34.335,1573525.6,256.0,12,12
+Apple M2 Pro,simd,f64,4,low-rank,blas,118.6355,34.0685,34.4455,34.335,1573144.8,48.0,12,12
+Apple M2 Pro,simd,f64,4,rectangular,cpu,228.272,204.733,93.8405,93.7015,399733.1,160.0,12,12
+Apple M2 Pro,simd,f64,4,rectangular,blas,110.834,93.7295,93.8405,93.7015,393496.0,48.0,12,12
+Apple M2 Pro,simd,f64,4,square,cpu,824.52,788.2015,176.3345,176.2115,1180240.0,256.0,12,12
+Apple M2 Pro,simd,f64,4,square,blas,222.918,173.583,176.3345,176.2115,1179928.0,48.0,12,12
+Apple M2 Pro,simd,f64,4,vector,cpu,138.8715,135.766,140.86,135.7105,8600.0,176.0,10,12
+Apple M2 Pro,simd,f64,4,vector,blas,171.7235,169.299,140.86,135.7105,8584.0,160.0,7,12
+Apple M2 Pro,simd,f64,4,allocating-control,cpu,103.0485,103.2015,140.6055,22.3835,1573144.0,1573144.75,6,12
+Apple M2 Pro,simd,f64,4,allocating-control,blas,69.9595,57.9675,140.6055,22.3835,1573144.05,1573144.35,9,12
+Apple M2 Pro,portable,f64,8,single,cpu,0.2315,0.1475,0.567,0.543,440.0,144.0,8,8
+Apple M2 Pro,portable,f64,8,rank-one,cpu,146.955,60.357,140.2535,21.467,1573149.15,48.0,8,8
+Apple M2 Pro,portable,f64,8,rank-three,cpu,112.9875,44.7825,36.505,38.1895,804804.1499999999,9937.4,8,8
+Apple M2 Pro,portable,f64,8,low-rank,cpu,220.4305,122.29,34.4705,34.379,1573264.1,144.0,8,8
+Apple M2 Pro,portable,f64,8,rectangular,cpu,356.4655,309.856,93.797,93.69,1442502.0,1049050.35,8,8
+Apple M2 Pro,portable,f64,8,square,cpu,833.722,705.045,176.757,175.8235,1180024.0,144.0,8,8
+Apple M2 Pro,portable,f64,8,vector,cpu,105.714,104.4655,147.67,142.047,8600.0,176.0,4,8
+Apple M2 Pro,portable,f64,8,allocating-control,cpu,116.174,117.122,141.573,22.2405,1573144.45,1573147.7000000002,4,8
+Apple M2 Pro,simd,f64,8,single,cpu,0.2325,0.149,0.566,0.553,440.0,144.1,12,12
+Apple M2 Pro,simd,f64,8,single,blas,0.232,0.155,0.566,0.553,344.0,48.0,12,12
+Apple M2 Pro,simd,f64,8,rank-one,cpu,147.9155,60.4565,140.27,21.919,1573149.0,48.0,12,12
+Apple M2 Pro,simd,f64,8,rank-one,blas,110.298,20.931,140.27,21.919,1573146.2000000002,48.0,12,12
+Apple M2 Pro,simd,f64,8,rank-three,cpu,97.3865,38.597,36.534,38.017,806061.8500000001,10051.349999999999,12,12
+Apple M2 Pro,simd,f64,8,rank-three,blas,85.607,36.8925,36.534,38.017,794906.05,48.0,12,12
+Apple M2 Pro,simd,f64,8,low-rank,cpu,183.8395,118.6185,34.4545,34.3785,1575457.95,256.0,12,12
+Apple M2 Pro,simd,f64,8,low-rank,blas,124.6375,34.1235,34.4545,34.3785,1573145.5,48.0,12,12
+Apple M2 Pro,simd,f64,8,rectangular,cpu,199.6265,157.9065,93.754,93.724,400699.85,160.0,12,12
+Apple M2 Pro,simd,f64,8,rectangular,blas,112.9105,93.744,93.754,93.724,393496.0,48.0,12,12
+Apple M2 Pro,simd,f64,8,square,cpu,489.864,410.0295,175.265,175.3335,1180329.3,256.0,12,12
+Apple M2 Pro,simd,f64,8,square,blas,226.189,173.489,175.265,175.3335,1179928.0,48.0,12,12
+Apple M2 Pro,simd,f64,8,vector,cpu,105.0575,104.5155,142.136,143.8985,8600.0,176.0,10,12
+Apple M2 Pro,simd,f64,8,vector,blas,79.9135,81.089,142.136,143.8985,8584.0,160.0,5,12
+Apple M2 Pro,simd,f64,8,allocating-control,cpu,115.5845,115.602,141.782,22.267,1573144.85,1573147.85,6,12
+Apple M2 Pro,simd,f64,8,allocating-control,blas,70.7845,66.744,141.782,22.267,1573144.25,1573144.9500000002,8,12
+Apple M2 Pro,portable,f32,1,single,cpu,0.266,0.1685,0.568,0.5465,440.0,176.0,8,8
+Apple M2 Pro,portable,f32,1,rank-one,cpu,195.587,146.886,140.206,29.3245,786873.75,176.0,8,8
+Apple M2 Pro,portable,f32,1,rank-three,cpu,132.5155,111.4745,21.064,20.902,407014.8,5360.0,8,8
+Apple M2 Pro,portable,f32,1,low-rank,cpu,536.0495,490.743,15.208,15.1365,786872.6,176.0,8,8
+Apple M2 Pro,portable,f32,1,rectangular,cpu,1351.2285,1323.9165,27.883,27.7635,721664.8,524797.6,7,8
+Apple M2 Pro,portable,f32,1,square,cpu,5549.9165,5529.1665,84.1865,84.1335,590232.0,176.0,7,8
+Apple M2 Pro,portable,f32,1,vector,cpu,1566.146,1556.021,55.2695,55.1975,8393486.4,8389131.2,6,8
+Apple M2 Pro,portable,f32,1,allocating-control,cpu,174.97,179.8605,140.487,29.763,786867.2,786874.0,0,8
+Apple M2 Pro,simd,f32,1,single,cpu,0.2225,0.1235,0.57,0.546,312.0,48.0,12,12
+Apple M2 Pro,simd,f32,1,single,blas,0.2565,0.159,0.57,0.546,312.0,48.0,12,12
+Apple M2 Pro,simd,f32,1,rank-one,cpu,101.701,29.042,140.4775,29.3285,786712.1,48.0,12,12
+Apple M2 Pro,simd,f32,1,rank-one,blas,104.768,29.135,140.4775,29.3285,786712.0,48.0,12,12
+Apple M2 Pro,simd,f32,1,rank-three,cpu,52.985,21.3595,21.072,20.7985,406872.0,5232.0,12,12
+Apple M2 Pro,simd,f32,1,rank-three,blas,52.8775,20.563,21.072,20.7985,401688.0,51.75,12,12
+Apple M2 Pro,simd,f32,1,low-rank,cpu,75.3405,14.8865,15.179,15.138,786712.0,48.0,12,12
+Apple M2 Pro,simd,f32,1,low-rank,blas,75.3775,15.0185,15.179,15.138,786712.0,48.0,12,12
+Apple M2 Pro,simd,f32,1,rectangular,cpu,130.72,116.864,27.896,27.7715,721496.0,524656.0,12,12
+Apple M2 Pro,simd,f32,1,rectangular,blas,44.1475,27.5145,27.896,27.7715,196888.0,48.0,12,12
+Apple M2 Pro,simd,f32,1,square,cpu,123.1345,85.6665,84.2275,84.0825,590104.0,48.0,12,12
+Apple M2 Pro,simd,f32,1,square,blas,126.297,84.399,84.2275,84.0825,590104.0,48.0,12,12
+Apple M2 Pro,simd,f32,1,vector,cpu,1831.833,1807.4585,55.2415,55.1785,8393304.0,8388976.0,9,12
+Apple M2 Pro,simd,f32,1,vector,blas,56.8935,56.313,55.2415,55.1785,4376.0,48.0,11,12
+Apple M2 Pro,simd,f32,1,allocating-control,cpu,71.223,87.1935,140.4985,29.7755,786712.0,786712.0,3,12
+Apple M2 Pro,simd,f32,1,allocating-control,blas,87.8005,70.505,140.4985,29.7755,786712.0,786712.2,12,12
+Apple M2 Pro,simd,f32,4,single,cpu,0.192,0.119,0.57,0.543,312.0,48.0,12,12
+Apple M2 Pro,simd,f32,4,single,blas,0.222,0.1565,0.57,0.543,312.0,48.0,12,12
+Apple M2 Pro,simd,f32,4,rank-one,cpu,89.82,34.508,140.2645,35.7405,786714.0,48.0,12,12
+Apple M2 Pro,simd,f32,4,rank-one,blas,90.3885,35.2165,140.2645,35.7405,786713.15,48.0,12,12
+Apple M2 Pro,simd,f32,4,rank-three,cpu,47.245,21.042,21.0715,20.931,406875.3,5232.1,12,12
+Apple M2 Pro,simd,f32,4,rank-three,blas,42.2985,20.61,21.0715,20.931,401688.44999999995,48.0,12,12
+Apple M2 Pro,simd,f32,4,low-rank,cpu,66.3065,14.7535,15.164,15.1295,786712.5,48.0,12,12
+Apple M2 Pro,simd,f32,4,low-rank,blas,65.3385,14.769,15.164,15.1295,786712.25,48.0,12,12
+Apple M2 Pro,simd,f32,4,rectangular,cpu,118.553,83.9075,27.829,27.7465,721501.5,524663.0,12,12
+Apple M2 Pro,simd,f32,4,rectangular,blas,37.472,27.493,27.829,27.7465,196888.0,48.0,12,12
+Apple M2 Pro,simd,f32,4,square,cpu,108.257,84.0065,84.1265,84.155,590104.0,48.0,12,12
+Apple M2 Pro,simd,f32,4,square,blas,105.994,84.237,84.1265,84.155,590104.0,48.0,12,12
+Apple M2 Pro,simd,f32,4,vector,cpu,721.93,718.265,55.2405,55.205,8393304.0,8388981.6,4,12
+Apple M2 Pro,simd,f32,4,vector,blas,48.8915,47.1785,55.2405,55.205,4488.0,160.0,9,12
+Apple M2 Pro,simd,f32,4,allocating-control,cpu,70.802,70.0845,140.359,36.606,786712.0,786712.0,8,12
+Apple M2 Pro,simd,f32,4,allocating-control,blas,70.264,74.313,140.359,36.606,786712.25,786712.6,3,12
+Apple M2 Pro,simd,f32,12,single,cpu,0.2,0.119,0.569,0.539,312.05,48.0,12,12
+Apple M2 Pro,simd,f32,12,single,blas,0.229,0.157,0.569,0.539,312.0,48.1,12,12
+Apple M2 Pro,simd,f32,12,rank-one,cpu,85.4975,34.6185,140.423,35.5885,786714.75,48.0,12,12
+Apple M2 Pro,simd,f32,12,rank-one,blas,85.387,34.8155,140.423,35.5885,786714.1,48.0,12,12
+Apple M2 Pro,simd,f32,12,rank-three,cpu,53.5295,21.2335,21.068,20.9165,406873.2,5232.1,12,12
+Apple M2 Pro,simd,f32,12,rank-three,blas,53.319,20.606,21.068,20.9165,401690.05,48.0,12,12
+Apple M2 Pro,simd,f32,12,low-rank,cpu,66.783,14.7265,15.1445,15.116,786715.0,48.0,12,12
+Apple M2 Pro,simd,f32,12,low-rank,blas,66.658,14.7965,15.1445,15.116,786715.3,48.0,12,12
+Apple M2 Pro,simd,f32,12,rectangular,cpu,122.129,107.0945,27.8425,27.6955,721515.0,524681.6000000001,12,12
+Apple M2 Pro,simd,f32,12,rectangular,blas,46.3665,27.374,27.8425,27.6955,196888.15,48.0,12,12
+Apple M2 Pro,simd,f32,12,square,cpu,112.9245,84.0675,84.1465,84.07,590104.0,48.0,12,12
+Apple M2 Pro,simd,f32,12,square,blas,109.551,83.734,84.1465,84.07,590104.8500000001,48.0,12,12
+Apple M2 Pro,simd,f32,12,vector,cpu,613.8905,616.041,55.2745,55.167,8393307.6,8388981.6,5,12
+Apple M2 Pro,simd,f32,12,vector,blas,69.134,67.79,55.2745,55.167,4488.0,160.0,11,12
+Apple M2 Pro,simd,f32,12,allocating-control,cpu,70.0625,64.985,140.6255,36.6505,786712.6,786712.45,8,12
+Apple M2 Pro,simd,f32,12,allocating-control,blas,70.835,72.8235,140.6255,36.6505,786713.35,786713.85,7,12
+AMD EPYC 9V74 80-Core Processor,simd,f64,4,single,cpu,0.796,0.4215,1.4615,0.952,440.0,144.0,12,12
+AMD EPYC 9V74 80-Core Processor,simd,f64,4,single,blas,0.8395,0.4085,1.4615,0.952,344.0,48.1,12,12
+AMD EPYC 9V74 80-Core Processor,simd,f64,4,rank-one,cpu,390.156,129.796,249.2465,29.0795,1573156.7999999998,48.0,12,12
+AMD EPYC 9V74 80-Core Processor,simd,f64,4,rank-one,blas,413.051,51.092,249.2465,29.0795,1573166.4,48.0,12,12
+AMD EPYC 9V74 80-Core Processor,simd,f64,4,rank-three,cpu,303.477,77.13,29.799,65.7755,804804.0,9936.65,12,12
+AMD EPYC 9V74 80-Core Processor,simd,f64,4,rank-three,blas,352.072,83.1855,29.799,65.7755,794912.25,48.0,12,12
+AMD EPYC 9V74 80-Core Processor,simd,f64,4,low-rank,cpu,318.4305,192.846,123.175,128.4695,1573247.05,144.0,12,12
+AMD EPYC 9V74 80-Core Processor,simd,f64,4,low-rank,blas,421.4595,153.086,123.175,128.4695,1573153.35,48.0,12,12
+AMD EPYC 9V74 80-Core Processor,simd,f64,4,rectangular,cpu,599.23,543.223,273.213,291.094,398611.6,160.0,11,12
+AMD EPYC 9V74 80-Core Processor,simd,f64,4,rectangular,blas,441.665,258.5835,273.213,291.094,393501.6,48.0,12,12
+AMD EPYC 9V74 80-Core Processor,simd,f64,4,square,cpu,2176.575,2097.1375,1074.8835,1139.201,1180024.0,144.0,12,12
+AMD EPYC 9V74 80-Core Processor,simd,f64,4,square,blas,1192.1385,1048.9215,1074.8835,1139.201,1179929.6,48.0,12,12
+AMD EPYC 9V74 80-Core Processor,simd,f64,4,vector,cpu,431.183,428.9295,118.4515,256.2535,8600.0,176.0,7,12
+AMD EPYC 9V74 80-Core Processor,simd,f64,4,vector,blas,127.6625,127.0215,118.4515,256.2535,8472.0,48.0,7,12
+AMD EPYC 9V74 80-Core Processor,simd,f64,4,allocating-control,cpu,234.6155,302.0345,396.8125,29.627,1573144.0,1573149.6,3,12
+AMD EPYC 9V74 80-Core Processor,simd,f64,4,allocating-control,blas,478.665,415.265,396.8125,29.627,1573151.75,1573167.2,7,12
+AMD EPYC 9V74 80-Core Processor,simd,f64,1,single,cpu,0.36,0.207,1.033,0.949,440.0,144.0,12,12
+AMD EPYC 9V74 80-Core Processor,simd,f64,1,single,blas,0.3745,0.209,1.033,0.949,344.0,48.0,12,12
+AMD EPYC 9V74 80-Core Processor,simd,f64,1,rank-one,cpu,195.3895,78.5825,247.7035,28.934,1573144.2,48.0,12,12
+AMD EPYC 9V74 80-Core Processor,simd,f64,1,rank-one,blas,190.008,58.1105,247.7035,28.934,1573144.0,48.0,12,12
+AMD EPYC 9V74 80-Core Processor,simd,f64,1,rank-three,cpu,129.307,57.4005,29.824,40.9765,804792.0,9936.0,12,12
+AMD EPYC 9V74 80-Core Processor,simd,f64,1,rank-three,blas,109.562,28.7375,29.824,40.9765,794904.0,48.0,12,12
+AMD EPYC 9V74 80-Core Processor,simd,f64,1,low-rank,cpu,437.738,320.869,152.8865,168.1395,1573240.0,144.0,12,12
+AMD EPYC 9V74 80-Core Processor,simd,f64,1,low-rank,blas,395.367,171.7705,152.8865,168.1395,1573144.0,48.0,12,12
+AMD EPYC 9V74 80-Core Processor,simd,f64,1,rectangular,cpu,1091.584,1028.4815,519.524,505.4605,393621.6,160.0,12,12
+AMD EPYC 9V74 80-Core Processor,simd,f64,1,rectangular,blas,538.5995,497.228,519.524,505.4605,393496.0,48.0,12,12
+AMD EPYC 9V74 80-Core Processor,simd,f64,1,square,cpu,4439.934,4175.676,2234.5145,2109.2035,1180024.0,144.0,12,12
+AMD EPYC 9V74 80-Core Processor,simd,f64,1,square,blas,2262.1055,2141.8915,2234.5145,2109.2035,1179928.0,48.0,12,12
+AMD EPYC 9V74 80-Core Processor,simd,f64,1,vector,cpu,903.6595,906.4685,236.198,261.6725,8600.0,176.0,7,12
+AMD EPYC 9V74 80-Core Processor,simd,f64,1,vector,blas,306.5755,317.5675,236.198,261.6725,8472.0,48.0,7,12
+AMD EPYC 9V74 80-Core Processor,simd,f64,1,allocating-control,cpu,135.539,141.5805,248.0515,29.4815,1573144.0,1573144.0,2,12
+AMD EPYC 9V74 80-Core Processor,simd,f64,1,allocating-control,blas,133.361,130.3555,248.0515,29.4815,1573144.0,1573144.0,9,12
+AMD EPYC 9V74 80-Core Processor,simd,f32,4,single,cpu,0.8045,0.3805,1.422,1.005,424.3,160.2,12,12
+AMD EPYC 9V74 80-Core Processor,simd,f32,4,single,blas,0.817,0.396,1.422,1.005,312.0,48.1,12,12
+AMD EPYC 9V74 80-Core Processor,simd,f32,4,rank-one,cpu,315.114,26.1775,248.053,15.9385,786835.2,160.0,12,12
+AMD EPYC 9V74 80-Core Processor,simd,f32,4,rank-one,blas,232.623,15.689,248.053,15.9385,786728.9,48.0,12,12
+AMD EPYC 9V74 80-Core Processor,simd,f32,4,rank-three,cpu,105.8655,18.627,15.808,21.418,407211.1,5568.0,12,12
+AMD EPYC 9V74 80-Core Processor,simd,f32,4,rank-three,blas,235.8015,38.8565,15.808,21.418,401691.25,48.0,12,12
+AMD EPYC 9V74 80-Core Processor,simd,f32,4,low-rank,cpu,234.566,47.9185,86.429,54.4145,786832.35,160.0,12,12
+AMD EPYC 9V74 80-Core Processor,simd,f32,4,low-rank,blas,257.959,74.1555,86.429,54.4145,786721.6,48.0,12,12
+AMD EPYC 9V74 80-Core Processor,simd,f32,4,rectangular,cpu,396.741,323.082,142.05,173.278,721613.05,524772.35,12,12
+AMD EPYC 9V74 80-Core Processor,simd,f32,4,rectangular,blas,219.9185,142.548,142.05,173.278,196890.5,48.0,12,12
+AMD EPYC 9V74 80-Core Processor,simd,f32,4,square,cpu,758.8355,584.506,544.917,720.0385,590216.0,160.0,12,12
+AMD EPYC 9V74 80-Core Processor,simd,f32,4,square,blas,807.0335,540.3315,544.917,720.0385,590113.35,48.0,12,12
+AMD EPYC 9V74 80-Core Processor,simd,f32,4,vector,cpu,2904.457,2787.264,58.979,136.8835,8393416.0,8389099.2,6,12
+AMD EPYC 9V74 80-Core Processor,simd,f32,4,vector,blas,60.639,63.124,58.979,136.8835,4376.0,48.0,5,12
+AMD EPYC 9V74 80-Core Processor,simd,f32,4,allocating-control,cpu,114.492,113.165,394.9985,16.818,786824.0,786824.0,7,12
+AMD EPYC 9V74 80-Core Processor,simd,f32,4,allocating-control,blas,427.757,286.545,394.9985,16.818,786712.3,786723.6,10,12
+AMD EPYC 9V74 80-Core Processor,simd,f32,1,single,cpu,0.3275,0.1855,1.004,1.0015,424.0,160.0,12,12
+AMD EPYC 9V74 80-Core Processor,simd,f32,1,single,blas,0.357,0.202,1.004,1.0015,312.0,48.0,12,12
+AMD EPYC 9V74 80-Core Processor,simd,f32,1,rank-one,cpu,115.223,31.848,246.325,15.9745,786824.0,160.0,12,12
+AMD EPYC 9V74 80-Core Processor,simd,f32,1,rank-one,blas,94.334,13.8825,246.325,15.9745,786712.0,48.0,12,12
+AMD EPYC 9V74 80-Core Processor,simd,f32,1,rank-three,cpu,46.887,14.67,15.7835,22.645,407208.0,5568.0,12,12
+AMD EPYC 9V74 80-Core Processor,simd,f32,1,rank-three,blas,47.692,14.5495,15.7835,22.645,401688.0,48.0,12,12
+AMD EPYC 9V74 80-Core Processor,simd,f32,1,low-rank,cpu,165.1715,81.1995,85.191,77.189,786824.0,160.0,12,12
+AMD EPYC 9V74 80-Core Processor,simd,f32,1,low-rank,blas,162.213,78.6265,85.191,77.189,786712.0,48.0,12,12
+AMD EPYC 9V74 80-Core Processor,simd,f32,1,rectangular,cpu,376.13,360.406,257.5415,255.7625,721608.0,524768.0,12,12
+AMD EPYC 9V74 80-Core Processor,simd,f32,1,rectangular,blas,287.148,267.051,257.5415,255.7625,196888.0,48.0,12,12
+AMD EPYC 9V74 80-Core Processor,simd,f32,1,square,cpu,1145.284,1076.129,1080.135,1098.99,590216.0,160.0,12,12
+AMD EPYC 9V74 80-Core Processor,simd,f32,1,square,blas,1133.4735,1089.368,1080.135,1098.99,590104.0,48.0,11,12
+AMD EPYC 9V74 80-Core Processor,simd,f32,1,vector,cpu,5767.314,6648.7775,110.725,137.566,8393416.0,8389088.0,3,12
+AMD EPYC 9V74 80-Core Processor,simd,f32,1,vector,blas,119.7415,117.5115,110.725,137.566,4376.0,48.0,8,12
+AMD EPYC 9V74 80-Core Processor,simd,f32,1,allocating-control,cpu,98.789,97.3175,247.1705,16.8725,786824.0,786824.0,11,12
+AMD EPYC 9V74 80-Core Processor,simd,f32,1,allocating-control,blas,77.771,61.8075,247.1705,16.8725,786712.0,786712.0,9,12
+Neoverse-N2,simd,f64,4,single,cpu,0.62,0.315,0.88,3.1315,440.1,144.05,12,12
+Neoverse-N2,simd,f64,4,single,blas,0.5655,0.3225,0.88,3.1315,344.0,48.1,12,12
+Neoverse-N2,simd,f64,4,rank-one,cpu,303.836,98.27,313.8315,86.116,1573144.4,48.0,12,12
+Neoverse-N2,simd,f64,4,rank-one,blas,358.44,79.3205,313.8315,86.116,1573146.5,48.0,12,12
+Neoverse-N2,simd,f64,4,rank-three,cpu,233.392,76.867,177.5275,180.7165,806224.1000000001,10051.3,12,12
+Neoverse-N2,simd,f64,4,rank-three,blas,229.446,58.9165,177.5275,180.7165,794907.8999999999,48.0,12,12
+Neoverse-N2,simd,f64,4,low-rank,cpu,313.094,182.769,137.972,137.164,1575089.0,256.0,12,12
+Neoverse-N2,simd,f64,4,low-rank,blas,523.038,138.4955,137.972,137.164,1573157.0499999998,48.0,12,12
+Neoverse-N2,simd,f64,4,rectangular,cpu,438.8035,369.1015,302.4605,304.0875,399022.8,160.0,12,12
+Neoverse-N2,simd,f64,4,rectangular,blas,498.2465,301.574,302.4605,304.0875,393501.6,48.0,11,12
+Neoverse-N2,simd,f64,4,square,cpu,1426.292,1426.002,1161.8725,1174.568,1180240.0,256.0,4,12
+Neoverse-N2,simd,f64,4,square,blas,1286.8605,1156.787,1161.8725,1174.568,1179928.0,48.0,11,12
+Neoverse-N2,simd,f64,4,vector,cpu,260.472,245.5635,105.815,112.3575,8600.0,176.0,10,12
+Neoverse-N2,simd,f64,4,vector,blas,133.203,130.601,105.815,112.3575,8472.0,48.0,7,12
+Neoverse-N2,simd,f64,4,allocating-control,cpu,280.2195,312.3285,314.799,99.744,1573145.4,1573151.85,7,12
+Neoverse-N2,simd,f64,4,allocating-control,blas,294.1675,328.4385,314.799,99.744,1573152.7999999998,1573146.55,6,12
+Neoverse-N2,simd,f64,1,single,cpu,0.45,0.2575,0.8795,3.0585,440.0,144.0,12,12
+Neoverse-N2,simd,f64,1,single,blas,0.4945,0.32,0.8795,3.0585,344.0,48.0,12,12
+Neoverse-N2,simd,f64,1,rank-one,cpu,235.748,96.5955,312.702,85.8075,1573144.0,48.0,12,12
+Neoverse-N2,simd,f64,1,rank-one,blas,246.022,78.2255,312.702,85.8075,1573144.0,48.0,12,12
+Neoverse-N2,simd,f64,1,rank-three,cpu,171.2105,62.297,177.3245,180.3465,804972.0,10048.6,12,12
+Neoverse-N2,simd,f64,1,rank-three,blas,287.514,179.163,177.3245,180.3465,794904.0,48.0,12,12
+Neoverse-N2,simd,f64,1,low-rank,cpu,433.0565,304.658,404.9705,411.2535,1573401.0,256.0,12,12
+Neoverse-N2,simd,f64,1,low-rank,blas,521.8385,407.633,404.9705,411.2535,1573144.0,48.0,12,12
+Neoverse-N2,simd,f64,1,rectangular,cpu,1085.125,1038.591,1041.768,1053.932,393621.6,160.0,12,12
+Neoverse-N2,simd,f64,1,rectangular,blas,1083.424,1040.3905,1041.768,1053.932,393496.0,48.0,11,12
+Neoverse-N2,simd,f64,1,square,cpu,5764.68,5015.5965,4488.3895,4511.336,1180163.2,256.0,11,12
+Neoverse-N2,simd,f64,1,square,blas,4612.6335,4517.236,4488.3895,4511.336,1179928.0,48.0,11,12
+Neoverse-N2,simd,f64,1,vector,cpu,591.3135,579.5645,387.5115,402.6385,8600.0,176.0,11,12
+Neoverse-N2,simd,f64,1,vector,blas,491.033,485.4805,387.5115,402.6385,8472.0,48.0,7,12
+Neoverse-N2,simd,f64,1,allocating-control,cpu,167.0365,182.1705,313.781,99.5595,1573144.0,1573144.0,4,12
+Neoverse-N2,simd,f64,1,allocating-control,blas,206.7865,189.753,313.781,99.5595,1573144.0,1573144.0,9,12
+Neoverse-N2,simd,f32,4,single,cpu,0.638,0.363,0.8635,3.3115,424.1,160.2,12,12
+Neoverse-N2,simd,f32,4,single,blas,0.5665,0.3275,0.8635,3.3115,312.0,48.1,12,12
+Neoverse-N2,simd,f32,4,rank-one,cpu,206.58,21.9445,311.7715,19.0025,786877.8,200.0,12,12
+Neoverse-N2,simd,f32,4,rank-one,blas,241.78,37.163,311.7715,19.0025,786720.25,48.0,12,12
+Neoverse-N2,simd,f32,4,rank-three,cpu,110.4785,40.418,20.378,25.76,407030.1,5384.4,12,12
+Neoverse-N2,simd,f32,4,rank-three,blas,119.5735,26.9425,20.378,25.76,401691.0,48.0,12,12
+Neoverse-N2,simd,f32,4,low-rank,cpu,208.402,71.776,98.7025,94.8115,786870.55,200.1,12,12
+Neoverse-N2,simd,f32,4,low-rank,blas,655.7175,94.984,98.7025,94.8115,786717.6,48.0,12,12
+Neoverse-N2,simd,f32,4,rectangular,cpu,427.886,392.1935,151.0415,247.955,721658.1499999999,524817.15,12,12
+Neoverse-N2,simd,f32,4,rectangular,blas,230.374,152.841,151.0415,247.955,196888.0,48.0,12,12
+Neoverse-N2,simd,f32,4,square,cpu,776.435,662.713,587.914,689.369,590260.25,200.8,12,12
+Neoverse-N2,simd,f32,4,square,blas,762.9705,575.504,587.914,689.369,590115.2,48.0,12,12
+Neoverse-N2,simd,f32,4,vector,cpu,1279.5035,1273.191,52.9105,59.9335,8393416.0,8389088.0,6,12
+Neoverse-N2,simd,f32,4,vector,blas,62.865,62.401,52.9105,59.9335,4376.0,48.0,7,12
+Neoverse-N2,simd,f32,4,allocating-control,cpu,155.549,163.099,313.89,21.5365,786869.35,786871.35,4,12
+Neoverse-N2,simd,f32,4,allocating-control,blas,222.1675,220.2415,313.89,21.5365,786717.05,786719.75,7,12
+Neoverse-N2,simd,f32,1,single,cpu,0.4995,0.3355,0.861,3.221,424.0,160.0,12,12
+Neoverse-N2,simd,f32,1,single,blas,0.492,0.3255,0.861,3.221,312.0,48.0,12,12
+Neoverse-N2,simd,f32,1,rank-one,cpu,144.566,30.732,311.3895,40.3195,786864.2,200.0,12,12
+Neoverse-N2,simd,f32,1,rank-one,blas,157.0725,37.116,311.3895,40.3195,786712.0,48.0,12,12
+Neoverse-N2,simd,f32,1,rank-three,cpu,74.6595,26.5205,29.741,32.5315,407024.1,5384.05,12,12
+Neoverse-N2,simd,f32,1,rank-three,blas,79.47,34.0515,29.741,32.5315,401688.0,48.0,12,12
+Neoverse-N2,simd,f32,1,low-rank,cpu,248.3125,130.8165,342.0025,350.3115,786864.3,200.0,12,12
+Neoverse-N2,simd,f32,1,low-rank,blas,412.1355,344.1535,342.0025,350.3115,786712.0,48.0,12,12
+Neoverse-N2,simd,f32,1,rectangular,cpu,709.645,693.346,564.359,712.872,721648.8,524808.4,11,12
+Neoverse-N2,simd,f32,1,rectangular,blas,590.1045,564.8085,564.359,712.872,196888.0,48.0,12,12
+Neoverse-N2,simd,f32,1,square,cpu,2483.071,2347.064,2238.431,2544.915,590257.6,201.6,9,12
+Neoverse-N2,simd,f32,1,square,blas,2295.1435,2238.067,2238.431,2544.915,590104.0,48.0,12,12
+Neoverse-N2,simd,f32,1,vector,cpu,3479.5905,3491.222,201.0405,203.77,8393416.0,8389088.0,6,12
+Neoverse-N2,simd,f32,1,vector,blas,241.738,235.538,201.0405,203.77,4376.0,48.0,10,12
+Neoverse-N2,simd,f32,1,allocating-control,cpu,125.598,119.8785,312.957,47.809,786864.1,786864.1,11,12
+Neoverse-N2,simd,f32,1,allocating-control,blas,135.6505,119.3335,312.957,47.809,786712.0,786712.0,11,12
