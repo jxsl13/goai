@@ -1,5 +1,7 @@
 package classic
 
+import "math"
+
 // smallRBFCache materializes a column only when SMO selects it. RBF is
 // symmetric, so a selected column already contains its entries for future
 // columns. Only rows of uncomputed columns need another exponential.
@@ -41,10 +43,11 @@ func (c *smallRBFCache) column(i int, x []float64, gamma float64) []float64 {
 		col[j] = c.columns[j][i]
 	}
 	values := c.values[:c.left]
-	rbfColumnBand(values, x, c.rows[:c.left], gamma)
+	rbfDistanceBand(values, x, c.rows[:c.left])
 	pos := 0
 	for k, j := range c.order[:c.left] {
-		col[j] = values[k]
+		// Use the prediction kernel's exponential for both symmetric entries.
+		col[j] = math.Exp(-gamma * values[k])
 		if j == i {
 			pos = k
 		}

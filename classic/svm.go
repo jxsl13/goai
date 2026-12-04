@@ -368,6 +368,11 @@ func newKernelCache(m *SVC, x [][]float64, n int) *kernelCache {
 // rbfColumnBand interleaves four independent distance sums. Each sum visits
 // the features in order, preserving the scalar working-set trajectory.
 func rbfColumnBand(dst, x []float64, rows [][]float64, gamma float64) {
+	rbfDistanceBand(dst, x, rows)
+	simd.ExpScaledF64(dst, dst, -gamma)
+}
+
+func rbfDistanceBand(dst, x []float64, rows [][]float64) {
 	rows = rows[:len(dst)]
 	i := 0
 	for ; i+4 <= len(rows); i += 4 {
@@ -384,7 +389,6 @@ func rbfColumnBand(dst, x []float64, rows [][]float64, gamma float64) {
 		}
 		dst[i] = sum
 	}
-	simd.ExpScaledF64(dst, dst, -gamma)
 }
 
 // dotColumnBand interleaves four independent dot products. Each output

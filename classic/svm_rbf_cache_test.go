@@ -26,7 +26,7 @@ func TestSVCSmallRBFCacheMirrorsSelectedColumns(t *testing.T) {
 	for _, i := range []int{9, 3, 16, 0, 3, 5, 7, 4, 8, 2, 10, 1, 6, 11, 15, 12, 14, 13, 9} {
 		col := kc.column(i)
 		for j, v := range col {
-			if want := m.kernel(x[i], x[j]); math.Abs(v-want) > 2e-14*want {
+			if want := m.kernel(x[i], x[j]); math.Float64bits(v) != math.Float64bits(want) {
 				t.Fatalf("K(%d,%d) = %g, want %g", i, j, v, want)
 			}
 			if old := seen[j]; old != nil && old[i] != v {
