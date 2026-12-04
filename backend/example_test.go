@@ -155,3 +155,25 @@ func ExampleRoutedKernelObserver() {
 	// add cpu
 	// [4]
 }
+
+type decodeProviderExample struct{ backend.Backend }
+
+func (p decodeProviderExample) NewAppendOnlyAttention(dtype tensor.Dtype) (backend.Kernel, bool) {
+	// A provider with reusable packed data would allocate its state here.
+	return p.Kernel(backend.OpMHA, dtype)
+}
+
+func ExampleAppendOnlyAttentionBackend() {
+	cpu, _ := backend.Get(backend.CPU)
+	ctx := backend.NewContext().WithBackend(decodeProviderExample{cpu})
+	attend := ctx.NewAppendOnlyAttention(tensor.F32)
+	q := tensor.FromFloat32(tensor.Shape{1, 2}, []float32{1, 0})
+	k := tensor.FromFloat32(tensor.Shape{1, 2}, []float32{1, 0})
+	v := tensor.FromFloat32(tensor.Shape{1, 2}, []float32{3, 4})
+	out, err := attend(q, k, v, backend.AttnAttrs{})
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(out.Storage().F32())
+	// Output: [3 4]
+}

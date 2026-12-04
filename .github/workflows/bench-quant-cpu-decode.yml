@@ -12,6 +12,9 @@ on:
       - "testdata/quant_cpu_decode/**"
       - "backend/cpuq8k/**"
       - "backend/blas/attention.*"
+      - "backend/blas/attention_cache*.go"
+      - "backend/append_attention.go"
+      - "nlp/quant_llama_decode.go"
       - "backend/cpu/mha.go"
       - "backend/cpu/mha_decode_*"
       - "testdata/bench_grouped_decode.py"
@@ -45,7 +48,7 @@ jobs:
   compare:
     name: CPU decode / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 120
+    timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
@@ -212,7 +215,7 @@ jobs:
           python current/testdata/quant_cpu_decode/attention.py --go "$RUNNER_TEMP/attention-worker" \
             --model "$RUNNER_TEMP/model.gguf" --tokens results/tokens.txt --workers 1 "$(nproc)" \
             --cpp "$RUNNER_TEMP/cpp-worker" --libdir "$libdir" \
-            --control-backend cpu-q8k --blas-threads 1 --rounds 6 --samples 3 --output results/long-attention
+            --control-backend cpu-q8k --blas-threads 1 --append-only --rounds 8 --samples 3 --output results/long-attention
       - name: Compare revisions with native attention
         if: github.event_name == 'pull_request' || inputs.baseline != ''
         run: |
@@ -232,6 +235,19 @@ jobs:
               --tokens results/tokens.txt --previous "$RUNNER_TEMP/previous-worker" --current "$RUNNER_TEMP/goai-worker" \
               --workers "$(nproc)" --rounds 4 --samples 1 --streams 2 4 --prefix 512 --output results/concurrent-512
           fi
+      - name: Check append-only memory and concurrent streams
+        run: |
+          for cache in 0 1; do
+            dir="results/memory-$cache"
+            GOAI_QUANT_CPU_BENCH_MEMORY=1 GOAI_QUANT_CPU_APPEND_ONLY="$cache" GOAI_QUANT_CPU_BACKEND=cpu-q8k \
+              GOAI_QUANT_CPU_ATTENTION=blas OPENBLAS_NUM_THREADS=1 GOMAXPROCS="$(nproc)" \
+              "$RUNNER_TEMP/attention-worker" "$RUNNER_TEMP/model.gguf" results/tokens.txt "$dir" 1 attention
+            rm "$dir/logits.f32"
+          done
+          GOAI_QUANT_CPU_ATTENTION=blas OPENBLAS_NUM_THREADS=1 \
+            python current/testdata/quant_cpu_decode/concurrent.py --model "$RUNNER_TEMP/model.gguf" --tokens results/tokens.txt \
+              --previous "$RUNNER_TEMP/attention-worker" --current "$RUNNER_TEMP/attention-worker" --append-only \
+              --workers "$(nproc)" --rounds 4 --samples 1 --streams 2 4 --prefix 512 --output results/append-concurrent
       - uses: actions/upload-artifact@v7
         if: always()
         with:

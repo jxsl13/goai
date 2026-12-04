@@ -15,6 +15,55 @@ func (m *QuantLlama) NewCache() *LlamaCache {
 	return &LlamaCache{K: make([]*tensor.Tensor, len(m.Blocks)), V: make([]*tensor.Tensor, len(m.Blocks))}
 }
 
+type quantDecodeAttention func(q, k, v *tensor.Tensor, attrs backend.AttnAttrs) (*tensor.Tensor, error)
+
+// NewDecoder returns an eager token decoder owning one sequence. Positions
+// start at zero and advance after a successful call. The model can be
+// shared across independent decoders; call each decoder sequentially.
+//
+// With a BLAS attention route, each layer can retain float64, head-major
+// copies of its float32 keys and values. This saves conversion during long
+// decode and increases memory per stream. Backends without an append-only
+// kernel and recording contexts use the ordinary attention path.
+func (m *QuantLlama) NewDecoder(ctx *backend.Context) func(token int) (*tensor.Tensor, error) {
+	if ctx == nil {
+		ctx = backend.NewContext()
+	} else {
+		ctx = ctx.WithBackend(ctx.Backend)
+	}
+	cache := m.NewCache()
+	var kernels []quantDecodeAttention
+	prepare := func() {
+		for i := range m.Blocks {
+			k := ctx.NewAppendOnlyAttention(tensor.F32)
+			if k == nil {
+				kernels = nil
+				return
+			}
+			if kernels == nil {
+				kernels = make([]quantDecodeAttention, len(m.Blocks))
+			}
+			kernels[i] = k
+		}
+	}
+	prepare()
+	pos := 0
+	return func(token int) (*tensor.Tensor, error) {
+		logits, err := m.decodeStep(ctx, cache, token, pos, kernels)
+		if err != nil {
+			if cache.Len() > pos {
+				if rollbackErr := cache.truncate(pos); rollbackErr != nil {
+					return nil, fmt.Errorf("nlp: decode failed (%w), rollback: %w", err, rollbackErr)
+				}
+				prepare()
+			}
+			return nil, err
+		}
+		pos++
+		return logits, nil
+	}
+}
+
 // embedOne returns the f32 embedding row [1, dim] of a single token.
 func (m *QuantLlama) embedOne(token int) (*tensor.Tensor, error) {
 	if token < 0 || token >= m.Config.Vocab {
@@ -31,6 +80,10 @@ func (m *QuantLlama) embedOne(token int) (*tensor.Tensor, error) {
 // attention over the whole cache — so a KV-cache decode of a quantized model matches its full
 // Forward up to f32 reassociation, all on the GPU.
 func (m *QuantLlama) DecodeStep(ctx *backend.Context, cache *LlamaCache, token, pos int) (*tensor.Tensor, error) {
+	return m.decodeStep(ctx, cache, token, pos, nil)
+}
+
+func (m *QuantLlama) decodeStep(ctx *backend.Context, cache *LlamaCache, token, pos int, kernels []quantDecodeAttention) (*tensor.Tensor, error) {
 	if pos < 0 || pos >= m.Config.Ctx {
 		return nil, fmt.Errorf("nlp: position %d outside context %d", pos, m.Config.Ctx)
 	}
@@ -74,7 +127,12 @@ func (m *QuantLlama) DecodeStep(ctx *backend.Context, cache *LlamaCache, token, 
 		}
 		kNew, vNew := cache.bufs.appendKV(cache.K, cache.V, l, k, v)
 		cache.K[l], cache.V[l] = kNew, vNew
-		a, err := exec3(ctx, backend.OpMHA, attn, q, kNew, vNew)
+		var a *tensor.Tensor
+		if kernels != nil {
+			a, err = kernels[l](q, kNew, vNew, attn)
+		} else {
+			a, err = exec3(ctx, backend.OpMHA, attn, q, kNew, vNew)
+		}
 		if err != nil {
 			return nil, err
 		}

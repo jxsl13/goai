@@ -3,11 +3,12 @@
 package blas
 
 /*
+#include <stddef.h>
 #cgo linux LDFLAGS: -lm
-int host_blas_attention(const float *q, const float *k, const float *v, float *out,
+int host_blas_attention(const float *q, const void *k, const void *v, float *out,
                         double *scratch, const double *slopes, int keys, int heads,
                         int kv_heads, int dim, int key_stride, int value_stride,
-                        int head_block, int key_block, double scale);
+                        int head_block, int key_block, double scale, size_t packed_head_stride);
 */
 import "C"
 
@@ -29,6 +30,10 @@ func attention(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs) (
 	if out := decodeAttention(ctx, in, attrs); out != nil {
 		return []*tensor.Tensor{out}, nil
 	}
+	return ordinaryAttention(ctx, in, attrs)
+}
+
+func ordinaryAttention(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs) ([]*tensor.Tensor, error) {
 	cpu, _ := backend.Get(backend.CPU)
 	kernel, _ := cpu.Kernel(backend.OpMHA, tensor.F32)
 	return kernel(ctx.WithBackend(cpu), in, attrs)
@@ -38,6 +43,10 @@ func attention(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs) (
 // two DGEMMs. Tiling both heads and keys bounds scratch independently of
 // the full attention matrix.
 func decodeAttention(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs) *tensor.Tensor {
+	return decodeAttentionWithCache(ctx, in, attrs, nil)
+}
+
+func decodeAttentionWithCache(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs, cache *attentionCache) *tensor.Tensor {
 	if len(in) != 3 {
 		return nil
 	}
@@ -72,7 +81,7 @@ func decodeAttention(ctx *backend.Context, in []*tensor.Tensor, attrs backend.At
 	workSize := int64(visible) * int64(width)
 	// Short parallel reductions and ordinary multi-head attention have
 	// too little shared work to pay for packing into the native library.
-	if visible < 16 || rep < 4 || (runtime.GOMAXPROCS(0) > 1 && workSize < 1<<19) {
+	if visible < 16 || rep < 4 || (cache == nil && runtime.GOMAXPROCS(0) > 1 && workSize < 1<<19) {
 		return nil
 	}
 	scale := a.Scale / math.Sqrt(float64(dim))
@@ -86,7 +95,14 @@ func decodeAttention(ctx *backend.Context, in []*tensor.Tensor, attrs backend.At
 	if workers == 0 {
 		return nil
 	}
-	workers = int(min(int64(workers), max(int64(1), workSize/(1<<16))))
+	grain := int64(1 << 16)
+	if cache != nil {
+		if !cache.update(k, v, a.KVHeads, dim) || cache.lastInvalid > keys-visible {
+			return nil
+		}
+		grain = 1 << 15
+	}
+	workers = int(min(int64(workers), max(int64(1), workSize/grain)))
 	block := min(16, rep)
 	// Keep the converted key/value tile around 1 MiB for one worker or
 	// 256 KiB for each concurrent worker on the M2 Pro.
@@ -95,7 +111,12 @@ func decodeAttention(ctx *backend.Context, in []*tensor.Tensor, attrs backend.At
 		packedElements = 32 << 10
 	}
 	tile := min(visible, max(1, packedElements/dim))
-	size := int64(tile)*int64(dim) + int64(block)*(int64(tile)+2*int64(dim)+2)
+	packedSize := int64(tile) * int64(dim)
+	if cache != nil {
+		tile = min(visible, 256)
+		packedSize = 0
+	}
+	size := packedSize + int64(block)*(int64(tile)+2*int64(dim)+2)
 	if size > int64(math.MaxInt/8) {
 		return nil
 	}
@@ -123,10 +144,20 @@ func decodeAttention(ctx *backend.Context, in []*tensor.Tensor, attrs backend.At
 		if slopes != nil {
 			bias = (*C.double)(unsafe.Pointer(&slopes[h]))
 		}
-		if C.host_blas_attention(row(q, 0, h*dim), row(k, keys-visible, first*dim), row(v, keys-visible, first*dim),
+		var key, value unsafe.Pointer
+		var headStride C.size_t
+		if cache != nil {
+			stride := cache.capacity * dim
+			offset := first*stride + (keys-visible)*dim
+			key, value = unsafe.Pointer(&cache.k[offset]), unsafe.Pointer(&cache.v[offset])
+			headStride = C.size_t(stride)
+		} else {
+			key, value = unsafe.Pointer(row(k, keys-visible, first*dim)), unsafe.Pointer(row(v, keys-visible, first*dim))
+		}
+		if C.host_blas_attention(row(q, 0, h*dim), key, value,
 			row(out, 0, h*dim), (*C.double)(unsafe.Pointer(unsafe.SliceData(*buffer))), bias,
 			C.int(visible), C.int((last-first)*rep), C.int(last-first), C.int(dim),
-			C.int(k.Strides()[0]), C.int(v.Strides()[0]), C.int(block), C.int(tile), C.double(scale)) == 0 {
+			C.int(k.Strides()[0]), C.int(v.Strides()[0]), C.int(block), C.int(tile), C.double(scale), headStride) == 0 {
 			failed.Store(true)
 		}
 	}

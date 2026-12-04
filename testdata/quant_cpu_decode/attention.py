@@ -67,7 +67,9 @@ def compare(args):
     ]
     control = "previous" if args.previous_go else args.control_backend
     candidate = "current" if args.previous_go else args.attention_backend
-    engines = [control, candidate]
+    engines = list(dict.fromkeys((control, candidate)))
+    if args.append_only:
+        engines.append("append-only")
     if args.cpp:
         engines.append("llamacpp")
     with (
@@ -86,10 +88,16 @@ def compare(args):
             ):
                 env[name] = str(workers)
             for campaign in range(1, args.rounds + 1):
-                offset = (campaign - 1) % len(engines)
-                order = engines[offset:] + engines[:offset]
-                if args.cpp and (campaign - 1) // len(engines) % 2:
-                    order.reverse()
+                i = campaign - 1
+                if len(engines) == 4:
+                    # Two Williams squares balance positions and adjacent engine pairs.
+                    labels = engines if i // 4 % 2 == 0 else [engines[j] for j in (0, 2, 1, 3)]
+                    order = [labels[(i + j) % 4] for j in (0, 1, 3, 2)]
+                else:
+                    offset = i % len(engines)
+                    order = engines[offset:] + engines[:offset]
+                    if len(engines) == 3 and i // 3 % 2:
+                        order.reverse()
                 results = {}
                 for engine in order:
                     dest = Path(td) / engine
@@ -124,13 +132,14 @@ def compare(args):
                         ) != list(map(int, args.tokens.read_text().split())):
                             raise ValueError("llama.cpp used different token IDs")
                     else:
-                        route = args.attention_backend if args.previous_go else engine
+                        route = args.attention_backend if args.previous_go or engine == "append-only" else engine
                         worker = (
                             args.previous_go
                             if args.previous_go and engine == control
                             else args.go
                         )
                         native_env = {**env, "GOAI_QUANT_CPU_ATTENTION": route}
+                        native_env["GOAI_QUANT_CPU_APPEND_ONLY"] = "1" if engine == "append-only" else "0"
                         if route == "blas" and args.blas_threads:
                             native_env["OPENBLAS_NUM_THREADS"] = str(args.blas_threads)
                         subprocess.run(
@@ -162,6 +171,11 @@ def compare(args):
                         raise ValueError(
                             f"long-cache logit cosine {native[0]} at position {cpu_row['position']}"
                         )
+                    if args.append_only and not np.array_equal(
+                        results[candidate][1][i].view(np.uint32),
+                        results["append-only"][1][i].view(np.uint32),
+                    ):
+                        raise ValueError(f"append-only cache changed logits at position {cpu_row['position']}")
                     top1 += native[1]
                     for engine in engines:
                         stats = (
@@ -207,6 +221,7 @@ if __name__ == "__main__":
     p.add_argument(
         "--previous-go", type=Path, help="compare two builds using the same attention backend"
     )
+    p.add_argument("--append-only", action="store_true", help="compare ordinary and privately owned decoding histories")
     p.add_argument("--cpp", type=Path, help="matched llama.cpp CPU worker")
     p.add_argument("--libdir", type=Path, help="llama.cpp shared library directory")
     p.add_argument(
@@ -217,12 +232,12 @@ if __name__ == "__main__":
     )
     p.add_argument(
         "--control-backend",
-        choices=["cpu", "cpu-q8k"],
+        choices=["cpu", "cpu-q8k", "blas"],
         default="cpu",
         help="baseline attention provider",
     )
     args = p.parse_args()
-    if not args.previous_go and args.control_backend == args.attention_backend:
+    if not args.previous_go and not args.append_only and args.control_backend == args.attention_backend:
         p.error("control and comparison attention providers must differ")
     if bool(args.cpp) != bool(args.libdir):
         p.error("provide both --cpp and --libdir for a llama.cpp comparison")

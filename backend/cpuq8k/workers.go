@@ -14,6 +14,7 @@ type workerPool struct {
 	traffic                        sync.Mutex
 	active                         int
 	overlapped, saturated          bool
+	parkDelay                      int // uncontended projections remaining before parking is eligible
 	mu                             sync.RWMutex
 	limit, groupLimit, refs, width int
 	team                           *C.q8k_team
@@ -27,6 +28,14 @@ func (p *workerPool) enter(limit int) bool {
 	defer p.traffic.Unlock()
 	p.active++
 	p.overlapped = p.active > 1
+	// During overlapping requests a gap between products can be shorter
+	// than a worker wakeup. Allow two unshared products per available CPU
+	// before parking helpers for host attention again.
+	if p.overlapped {
+		p.parkDelay = 2 * limit
+	} else if p.parkDelay > 0 {
+		p.parkDelay--
+	}
 	if p.active >= limit {
 		p.saturated = true
 	}
@@ -58,6 +67,7 @@ func (p *workerPool) release() {
 		p.width = 0
 		p.traffic.Lock()
 		p.saturated = false
+		p.parkDelay = 0
 		p.traffic.Unlock()
 	}
 }
@@ -72,7 +82,7 @@ func (p *workerPool) parkIdle() {
 		return
 	}
 	p.traffic.Lock()
-	if p.active == 0 && !p.saturated {
+	if p.active == 0 && !p.saturated && p.parkDelay == 0 {
 		C.q8k_team_park_idle(p.team)
 	}
 	p.traffic.Unlock()

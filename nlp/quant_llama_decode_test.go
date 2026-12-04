@@ -1,12 +1,15 @@
 package nlp_test
 
 import (
+	"fmt"
 	"math"
+	"slices"
 	"testing"
 
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/nlp"
+	"github.com/jxsl13/goai/tensor"
 )
 
 func tinyQuantLlama(t *testing.T) *nlp.QuantLlama {
@@ -91,5 +94,79 @@ func TestQuantLlamaGenerateGreedy(t *testing.T) {
 		if tok < 0 || tok >= vocab {
 			t.Errorf("out[%d] = %d outside vocab %d", i, tok, vocab)
 		}
+	}
+}
+
+type appendOnlyTestCPU struct {
+	backend.Backend
+	fail    bool
+	created int
+}
+
+func (b *appendOnlyTestCPU) NewAppendOnlyAttention(dt tensor.Dtype) (backend.Kernel, bool) {
+	kernel, ok := b.Kernel(backend.OpMHA, dt)
+	if !ok {
+		return nil, false
+	}
+	b.created++
+	previous := 0
+	return func(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs) ([]*tensor.Tensor, error) {
+		rows := in[1].Shape()[0]
+		if rows <= previous {
+			return nil, fmt.Errorf("non-growing test prefix: %d after %d", rows, previous)
+		}
+		previous = rows
+		if b.fail {
+			b.fail = false
+			return nil, fmt.Errorf("injected cache failure")
+		}
+		return kernel(ctx, in, attrs)
+	}, true
+}
+
+func TestQuantLlamaOwnedDecoder(t *testing.T) {
+	m := tinyQuantLlama(t)
+	cpu, _ := backend.Get(backend.CPU)
+	p := &appendOnlyTestCPU{Backend: cpu}
+	ctx := backend.NewContext().WithBackend(p)
+	step, another := m.NewDecoder(ctx), m.NewDecoder(ctx)
+	if p.created != 2*len(m.Blocks) {
+		t.Fatal("expected a separate kernel for every layer and sequence")
+	}
+	control := m.NewCache()
+	var first *tensor.Tensor
+	var saved []float32
+	for i, token := range []int{1, 3, 7, 2, 4} {
+		if i == 2 {
+			p.fail = true
+			if _, err := step(token); err == nil {
+				t.Fatal("expected injected failure")
+			}
+			if _, err := step(m.Config.Vocab); err == nil {
+				t.Fatal("expected invalid token failure")
+			}
+		}
+		want, err := m.DecodeStep(ctx, control, token, i)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := step(token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(got.Storage().F32(), want.Storage().F32()) {
+			t.Fatalf("different logits after step %d", i)
+		}
+		if i == 0 {
+			first = got
+			saved = slices.Clone(got.Storage().F32())
+		}
+	}
+	independent, err := another(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(independent.Storage().F32(), saved) || !slices.Equal(first.Storage().F32(), saved) {
+		t.Fatal("decoder outputs or sequence state were shared")
 	}
 }

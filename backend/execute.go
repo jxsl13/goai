@@ -170,6 +170,17 @@ func cachedDispatch(ctx *Context, op Op, dtype tensor.Dtype, table *dispatchTabl
 	return resolved, nil
 }
 
+// routeDestination resolves a named override to a different backend only if it
+// advertises the requested kernel. Callers perform the common nil-map check.
+func (c *Context) routeDestination(name Name, op Op, dtype tensor.Dtype) Backend {
+	if rb, ok := Get(name); ok && rb != c.Backend {
+		if _, has := rb.Kernel(op, dtype); has {
+			return rb
+		}
+	}
+	return nil
+}
+
 // Execute is the single dispatch choke-point (ADR-0003). It resolves the kernel
 // for op at the inputs' dtype on ctx.Backend, falling back to the reference
 // backend when the active one lacks it (§I4), runs the forward pass, and — if a
@@ -212,13 +223,11 @@ func Execute(ctx *Context, op Op, inputs []*tensor.Tensor, attrs Attrs) ([]*tens
 	// implicit — GPU backends upload/download host-resident inputs per Execute
 	// (ADR-0021).
 	if name, routed := ctx.opBackends[op]; routed {
-		if rb, rok := Get(name); rok && rb != ctx.Backend {
-			if _, has := rb.Kernel(op, dtype); has {
-				if observer, ok := ctx.Backend.(RoutedKernelObserver); ok {
-					observer.BeforeRoutedKernel(rb, op, inputs, attrs)
-				}
-				ctx = ctx.WithBackend(rb)
+		if rb := ctx.routeDestination(name, op, dtype); rb != nil {
+			if observer, ok := ctx.Backend.(RoutedKernelObserver); ok {
+				observer.BeforeRoutedKernel(rb, op, inputs, attrs)
 			}
+			ctx = ctx.WithBackend(rb)
 		}
 	}
 

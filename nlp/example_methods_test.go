@@ -427,3 +427,27 @@ func ExampleWordPiece_ToJSON() {
 	fmt.Println(w.Encode("unable"), back.Encode("unable"))
 	// Output: [1 2] [1 2]
 }
+
+func ExampleQuantLlama_NewDecoder() {
+	m, err := nlp.NewLlama(nlp.LlamaConfig{Vocab: 12, Ctx: 16, Dim: 32, Heads: 4, KVHeads: 2, Layers: 1, Hidden: 32, Eps: 1e-5, RopeBase: 10000}, 3)
+	if err != nil {
+		panic(err)
+	}
+	q, err := nlp.QuantizeLlama(m, gguf.Q8_0)
+	if err != nil {
+		panic(err)
+	}
+	defer q.Close()
+	ctx := backend.NewContext().WithOpBackend(backend.OpMHA, backend.BLAS)
+	step := q.NewDecoder(ctx)
+	for _, token := range []int{1, 3} {
+		logits, err := step(token)
+		if err != nil {
+			panic(err)
+		}
+		fmt.Println(logits.Shape()[1])
+	}
+	// Output:
+	// 12
+	// 12
+}
