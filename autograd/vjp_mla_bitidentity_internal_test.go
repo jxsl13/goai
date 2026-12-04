@@ -1,11 +1,12 @@
 package autograd
 
 import (
-	"github.com/jxsl13/goai/internal/archgold"
 	"math"
+	"runtime"
 	"testing"
 
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/internal/archgold"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -79,16 +80,26 @@ func TestMLAVJPIsBitIdentical(t *testing.T) {
 	// Sequence lengths straddle every remainder a jam of 2, 4 or 8 can leave. Under a CAUSAL
 	// mask the key count is i+1 and runs over every value from 1 to seq, so one causal case
 	// exercises all of them at once — including the lengths where the jammed loop never runs.
+	// The arm64 race build contracts its floating-point operations differently.
+	// These instrumented digests also match the serial implementation before
+	// head splitting (03bbf26e^) and the implementation before key unrolling
+	// (c8182b2b^), built with the same Go toolchain and fixture.
+	f64Golden := func(arm64, amd64, arm64Race uint64) uint64 {
+		if raceBuild && runtime.GOARCH == "arm64" {
+			return arm64Race
+		}
+		return archgold.Pick(arm64, amd64)
+	}
 	cases := []struct {
 		seq, heads, dh, dR int
 		causal             bool
 		dt                 tensor.Dtype
 		want               uint64
 	}{
-		{13, 2, 8, 4, true, tensor.F64, archgold.Pick(5259501665213688223, 2081554234887433254)},
-		{13, 2, 8, 4, false, tensor.F64, archgold.Pick(12131797958127341408, 14843990582745093933)},
-		{22, 3, 6, 2, true, tensor.F64, archgold.Pick(14812911774429625573, 16287650737661751141)},
-		{16, 2, 8, 4, false, tensor.F64, archgold.Pick(5559681268579107254, 3739404349636064010)},
+		{13, 2, 8, 4, true, tensor.F64, f64Golden(5259501665213688223, 2081554234887433254, 6086179430082713862)},
+		{13, 2, 8, 4, false, tensor.F64, f64Golden(12131797958127341408, 14843990582745093933, 7775058282550151092)},
+		{22, 3, 6, 2, true, tensor.F64, f64Golden(14812911774429625573, 16287650737661751141, 2204736157266176244)},
+		{16, 2, 8, 4, false, tensor.F64, f64Golden(5559681268579107254, 3739404349636064010, 766910536251001632)},
 		{13, 2, 8, 4, true, tensor.F32, archgold.Pick(14442385213026910017, 14442385213026910017)},
 	}
 	for _, c := range cases {

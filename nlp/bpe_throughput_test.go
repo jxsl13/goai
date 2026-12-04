@@ -1,6 +1,11 @@
 package nlp_test
 
 import (
+	"crypto/sha256"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"os"
 	"strings"
 	"testing"
 
@@ -18,6 +23,34 @@ func t882Corpus() string {
 		sb.WriteString(unit)
 	}
 	return sb.String()
+}
+
+// The reference is tiktoken's GPT-2 encode_ordinary, using the corpus above.
+// The digest covers every token ID as a little-endian uint32.
+func TestGPT2CorpusRoundTrip(t *testing.T) {
+	tk, err := nlp.LoadGPT2("testdata/gpt2_ranks.txt")
+	if errors.Is(err, os.ErrNotExist) {
+		t.Skip("GPT-2 ranks unavailable")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := t882Corpus()
+	ids := tk.Encode(text)
+	if len(ids) != 237208 {
+		t.Fatalf("encoded %d tokens, want 237208", len(ids))
+	}
+	buf := make([]byte, 4*len(ids))
+	for i, id := range ids {
+		binary.LittleEndian.PutUint32(buf[4*i:], uint32(id))
+	}
+	const want = "52b6b304c75068d8ad8aec424158cc5f6420f8329f6adf810cf3e4aef64bc675"
+	if got := fmt.Sprintf("%x", sha256.Sum256(buf)); got != want {
+		t.Fatalf("token digest %s, want %s", got, want)
+	}
+	if tk.Decode(ids) != text {
+		t.Fatal("decoded bytes differ from the original corpus")
+	}
 }
 
 // BenchmarkGPT2Encode measures BPE encode throughput (bytes/s).
