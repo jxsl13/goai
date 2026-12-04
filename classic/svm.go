@@ -95,7 +95,8 @@ func WithSVMCoef0(c float64) SVMOption { return func(cfg *svmConfig) { cfg.coef0
 func WithSVMTol(tol float64) SVMOption { return func(cfg *svmConfig) { cfg.tol = tol } }
 
 // WithSVMMaxIter sets the SMO iteration budget (default 5000). For n
-// training rows the solver allows at least 100*n working-set steps.
+// training rows the solver allows at least 100*n working-set steps,
+// including updates attempted by the linear subproblem solver.
 // An ill-conditioned fit can reach its numerical or iteration limit
 // before satisfying WithSVMTol.
 func WithSVMMaxIter(n int) SVMOption { return func(cfg *svmConfig) { cfg.maxIter = n } }
@@ -118,7 +119,9 @@ func WithSVMSeed(s int64) SVMOption { return func(cfg *svmConfig) { cfg.seed = s
 // two-variable sub-problem analytically with box/equality clipping, and only
 // the selected kernel columns are evaluated and cached on demand. A reduced
 // working set can skip rows temporarily. The solver restores their errors
-// before computing the intercept and can exit at its work limit.
+// before computing the intercept and can exit at its work limit. For a
+// linear kernel it can solve several free coefficients together and check
+// the full kernel expansion before accepting that solution.
 //
 // The prediction rule is the sign of the decision function
 //
@@ -377,6 +380,28 @@ func rbfColumnBand(dst, x []float64, rows [][]float64, gamma float64) {
 	simd.ExpScaledF64(dst, dst, -gamma)
 }
 
+// dotColumnBand interleaves four independent dot products. Each output
+// retains the feature order used by the prediction kernel.
+func dotColumnBand(dst, x []float64, rows [][]float64) {
+	rows = rows[:len(dst)]
+	i := 0
+	for ; i+4 <= len(dst); i += 4 {
+		a, b := rows[i][:len(x)], rows[i+1][:len(x)]
+		c, d := rows[i+2][:len(x)], rows[i+3][:len(x)]
+		var sa, sb, sc, sd float64
+		for j, v := range x {
+			sa += v * a[j]
+			sb += v * b[j]
+			sc += v * c[j]
+			sd += v * d[j]
+		}
+		dst[i], dst[i+1], dst[i+2], dst[i+3] = sa, sb, sc, sd
+	}
+	for ; i < len(dst); i++ {
+		dst[i] = dot(x, rows[i])
+	}
+}
+
 // column returns K(:,i): K(xᵢ,xₜ) for every t, computing and caching on a miss.
 func (kc *kernelCache) column(i int) []float64 {
 	if col, ok := kc.cols[i]; ok {
@@ -391,6 +416,16 @@ func (kc *kernelCache) column(i int) []float64 {
 	if kc.m.cfg.kernel == SVMKernelRBF && !kc.m.forceScalarRBF {
 		parallelBands(kc.n, len(xi), func(lo, hi int) {
 			rbfColumnBand(col[lo:hi], xi, kc.x[lo:hi], kc.m.gammaVal)
+		})
+	} else if kc.m.cfg.kernel == SVMKernelLinear || kc.m.cfg.kernel == SVMKernelPoly {
+		parallelBands(kc.n, len(xi), func(lo, hi int) {
+			band := col[lo:hi]
+			dotColumnBand(band, xi, kc.x[lo:hi])
+			if kc.m.cfg.kernel == SVMKernelPoly {
+				for i, v := range band {
+					band[i] = svcPolynomialPower(kc.m.gammaVal*v+kc.m.cfg.coef0, kc.m.cfg.degree)
+				}
+			}
 		})
 	} else {
 		parallelBands(kc.n, len(xi), func(lo, hi int) {
@@ -453,6 +488,7 @@ func (m *SVC) smo(kc *kernelCache, y []float64, n int) ([]float64, float64, int)
 	const progressWindow = 2000
 	objectiveResolution := C * (float64(n) * 0x1p-52)
 	steps := 0
+	var trial svcLinearTrial
 	shrinkEvery := max(64, min(256, n/8))
 	for phase := range 2 {
 		var windowGain float64
@@ -462,6 +498,13 @@ func (m *SVC) smo(kc *kernelCache, y []float64, n int) ([]float64, float64, int)
 		var active []int
 		for steps < maxSteps {
 			steps++
+			if m.cfg.kernel == SVMKernelLinear && steps%256 == 0 {
+				rho, moves, ok := trial.finish(kc, alpha, e, y, active == nil, min(128, maxSteps-steps))
+				steps += moves
+				if ok {
+					return trial.alpha, rho, steps
+				}
+			}
 			// While the full gradient is current, reconsider every row at
 			// each shrinking pass. A formerly excluded bound can violate
 			// the margin again as the dual moves.
@@ -469,9 +512,14 @@ func (m *SVC) smo(kc *kernelCache, y []float64, n int) ([]float64, float64, int)
 				resetSMOBlocks(sets, alpha, y, C)
 				remaining = n
 			}
-			iUp, eUpMin, eLowMax := svcWorkingSetExtrema(sets, e)
+			i, eUpMin := svcWorkingSetMin(sets, e)
+			if i < 0 {
+				break
+			}
+			Ki := kc.column(i)
+			j, eta, eLowMax := svcWorkingPartner(sets, e, kc.diag, Ki, kc.diag[i], eUpMin)
 			gap := eLowMax - eUpMin
-			if iUp < 0 || gap < tol || (remaining < n && gap < 10*tol) {
+			if gap < tol || (remaining < n && gap < 10*tol) {
 				break // check the full set before accepting a reduced-set stop
 			}
 			if gap < bestGap {
@@ -489,9 +537,6 @@ func (m *SVC) smo(kc *kernelCache, y []float64, n int) ([]float64, float64, int)
 				}
 			}
 
-			i := iUp
-			Ki := kc.column(i)
-			j, eta := svcWorkingPartner(sets, e, kc.diag, Ki, kc.diag[i], eUpMin)
 			if j < 0 {
 				break
 			}

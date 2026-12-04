@@ -18,7 +18,7 @@ from sklearn.preprocessing import StandardScaler
 from sklearn.svm import SVC
 
 
-def make_fixtures(binary, dest):
+def make_fixtures(binary, dest, extended_linear=False):
     scorecard = dest / "scorecard.json"
     subprocess.run(
         [binary, "-test.run=^TestExportSVCScorecard$"],
@@ -80,6 +80,23 @@ def make_fixtures(binary, dest):
         random_state=719,
     )
     add("imbalance", x, y, ["rbf"], 1.0)
+    if extended_linear:
+        # Keep the original suite intact and append stress cases for the linear fit.
+        dup = next(case for case in cases if case["Name"] == "duplicate-rbf")
+        cases.append({**dup, "Name": "duplicate-linear", "Kernel": "linear"})
+        add("digits-parity", digits.data, digits.target % 2, ["linear"], 2.0)
+        rng = np.random.default_rng(90714)
+        for name, n, d in [
+            ("tall", 2048, 8),
+            ("wide", 320, 96),
+            ("rank-deficient", 640, 7),
+        ]:
+            y = rng.choice([-1.0, 1.0], n)
+            x = rng.normal(size=(n, d))
+            x[:, :2] += 0.45 * y[:, None]
+            if name == "rank-deficient":
+                x = np.hstack((x, x, x[:, :2] - x[:, 2:4]))
+            add(name, x, y, ["linear"], 0.75)
     for case in cases:
         train = np.asarray(case["X"])
         if not case.get("Gamma"):
@@ -240,7 +257,7 @@ def compare(args):
         (args.output / "quality.csv").open("w", newline="") as scores,
     ):
         d = Path(td)
-        cases = make_fixtures(args.current, d)
+        cases = make_fixtures(args.current, d, args.extended_linear)
         fixture = d / "cases.json"
         fixture.write_text(json.dumps(cases, allow_nan=False))
         (args.output / "fixtures.sha256").write_text(
@@ -345,6 +362,7 @@ def compare(args):
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--extended-linear", action="store_true")
     p.add_argument("--previous", type=lambda s: Path(s).resolve())
     p.add_argument("--current", type=lambda s: Path(s).resolve())
     p.add_argument("--output", type=Path, required=True)
