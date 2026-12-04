@@ -1,6 +1,7 @@
 package backend
 
 import (
+	"errors"
 	"maps"
 	"testing"
 
@@ -194,24 +195,29 @@ func (s *observingBackend) BeforeRoutedKernel(dst Backend, op Op, inputs []*tens
 	s.before(dst, op, inputs, attrs)
 }
 
-func TestRoutingObserverRunsBeforeExplicitKernel(t *testing.T) {
-	target := &spyBackend{name: "observed-route-target", kern: scaleKernel}
-	missing := &spyBackend{name: "observed-route-missing"}
-	home := &observingBackend{spyBackend: &spyBackend{name: "observed-route-home", kern: scaleKernel}}
-	Register(target)
-	Register(missing)
-	Register(home)
+func registerRouteBackends(t *testing.T, backends ...Backend) {
+	t.Helper()
+	for _, b := range backends {
+		Register(b)
+	}
 	t.Cleanup(func() {
 		regMu.Lock()
 		defer regMu.Unlock()
 		tables := maps.Clone(*registeredDispatchTables.Load())
-		for _, b := range []Backend{home, target, missing} {
+		for _, b := range backends {
 			delete(registry, b.Name())
 			delete(tables, b.Name())
 		}
 		registeredDispatchTables.Store(&tables)
 		registryGeneration.Add(1)
 	})
+}
+
+func TestRoutingObserverRunsBeforeExplicitKernel(t *testing.T) {
+	target := &spyBackend{name: "observed-route-target", kern: scaleKernel}
+	missing := &spyBackend{name: "observed-route-missing"}
+	home := &observingBackend{spyBackend: &spyBackend{name: "observed-route-home", kern: scaleKernel}}
+	registerRouteBackends(t, home, target, missing)
 	x := tensor.FromFloat64(tensor.Shape{1}, []float64{2})
 	inputs := []*tensor.Tensor{x}
 	observed := 0
@@ -240,5 +246,93 @@ func TestRoutingObserverRunsBeforeExplicitKernel(t *testing.T) {
 	}
 	if observed != 2 || len(target.ran) != 2 || out[0].AtF64(0) != 4 {
 		t.Fatalf("observed %d calls, target ran %d", observed, len(target.ran))
+	}
+}
+
+type outputRouteProbe struct {
+	*spyBackend
+	into IntoKernel
+}
+
+func (b *outputRouteProbe) IntoKernel(op Op, dt tensor.Dtype) (IntoKernel, bool) {
+	return b.into, b.into != nil && op == OpAdd && dt == tensor.F64
+}
+
+func TestRoutedOutputDispatch(t *testing.T) {
+	home := &observingBackend{spyBackend: &spyBackend{name: "output-home", kern: scaleKernel}}
+	target := &outputRouteProbe{spyBackend: &spyBackend{name: "output-target", kern: scaleKernel}}
+	registerRouteBackends(t, home, target)
+	x := tensor.FromFloat64(tensor.Shape{2}, []float64{2, 3})
+	inputs := []*tensor.Tensor{x}
+	dest := tensor.New(tensor.F64, x.Shape())
+	outputs := []*tensor.Tensor{dest}
+	rec := &capRecorder{}
+	ctx := newRoutingCtx(home).WithRecorder(rec).WithOpBackend(OpAdd, target.Name())
+	observed, calls := 0, 0
+	home.before = func(dst Backend, op Op, in []*tensor.Tensor, _ Attrs) {
+		if dst != target || op != OpAdd || in[0] != x {
+			t.Fatal("incorrect route notification")
+		}
+		observed++
+	}
+	target.into = func(kctx *Context, in, out []*tensor.Tensor, _ Attrs) error {
+		calls++
+		if kctx.Backend != target || kctx.Recorder != nil || kctx.opBackends[OpAdd] != target.Name() || out[0] != dest || observed != calls {
+			t.Fatal("native output kernel received incorrect context, destination or observer order")
+		}
+		for i, v := range in[0].Storage().F64() {
+			out[0].Storage().F64()[i] = 2 * v
+		}
+		return nil
+	}
+	if err := ExecuteInto(ctx, OpAdd, inputs, outputs, nil); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 || len(target.ran) != 0 || dest.AtF64(1) != 6 || len(rec.outputs) != 1 || rec.outputs[0][0] != dest {
+		t.Fatalf("native calls=%d, allocating ops=%v, recorded outputs=%v", calls, target.ran, rec.outputs)
+	}
+	// Overlap used to work by producing the result before copying it back.
+	if err := ExecuteInto(ctx, OpAdd, inputs, inputs, nil); err != nil {
+		t.Fatal(err)
+	}
+	if observed != 2 || calls != 1 || len(target.ran) != 1 || x.AtF64(1) != 6 || len(rec.outputs) != 2 || rec.outputs[1][0] != x {
+		t.Fatal("overlapping operation did not retain its compatibility behavior")
+	}
+	failure := errors.New("output kernel failed")
+	target.into = func(*Context, []*tensor.Tensor, []*tensor.Tensor, Attrs) error { return failure }
+	if err := ExecuteInto(ctx, OpAdd, inputs, outputs, nil); !errors.Is(err, failure) || observed != 3 || len(rec.outputs) != 2 {
+		t.Fatalf("failed kernel returned %v, observer count %d, recorder count %d", err, observed, len(rec.outputs))
+	}
+}
+
+func TestRoutedOutputPrimaryAndMissingKernel(t *testing.T) {
+	primary := &outputRouteProbe{spyBackend: &spyBackend{name: "output-primary", kern: scaleKernel}}
+	missing := &outputRouteProbe{spyBackend: &spyBackend{name: "output-missing"}}
+	registerRouteBackends(t, primary, missing)
+	missing.into = func(*Context, []*tensor.Tensor, []*tensor.Tensor, Attrs) error {
+		t.Fatal("an into-only route was selected")
+		return nil
+	}
+	count := 0
+	primary.into = func(kctx *Context, in, out []*tensor.Tensor, _ Attrs) error {
+		count++
+		if kctx.Backend != primary || kctx.Recorder != nil {
+			t.Fatal("wrong native context")
+		}
+		return nil
+	}
+	x := tensor.New(tensor.F64, tensor.Shape{2})
+	out := tensor.New(tensor.F64, x.Shape())
+	for _, ctx := range []*Context{
+		newRoutingCtx(primary).WithOpBackend(OpMatMul, missing.Name()),
+		newRoutingCtx(primary).WithOpBackend(OpAdd, missing.Name()),
+		newRoutingCtx(primary).WithOpBackend(OpAdd, primary.Name()),
+	} {
+		if err := ExecuteInto(ctx, OpAdd, []*tensor.Tensor{x}, []*tensor.Tensor{out}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if count != 3 || len(primary.ran) != 0 {
+		t.Fatal("overrides displaced the primary output kernel")
 	}
 }

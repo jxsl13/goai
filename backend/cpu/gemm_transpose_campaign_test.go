@@ -47,6 +47,9 @@ func TestF64TransposeCampaign(t *testing.T) {
 		t.Fatalf("backend %q unavailable", name)
 	}
 	ctx := backend.NewContext().WithBackend(engine)
+	if os.Getenv("GOAI_CPU_MATMUL_ROUTE") == "1" {
+		ctx = ctx.WithBackend(backend.Reference()).WithOpBackend(backend.OpMatMul, name)
+	}
 	rows := [][]string{{"case", "sample", "ns_per_call", "go_bytes_per_call", "sha256"}}
 	for _, s := range shapes[1:] {
 		t.Run(s[0], func(t *testing.T) {

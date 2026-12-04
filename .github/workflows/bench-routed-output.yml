@@ -1,0 +1,79 @@
+name: Benchmark routed output reuse
+on:
+  workflow_dispatch:
+    inputs:
+      baseline:
+        description: Previous revision for the matched comparison
+        required: true
+        type: string
+  pull_request:
+    paths:
+      - ".github/workflows/bench-routed-output.yml"
+      - "backend/execute_into.go"
+      - "testdata/cpu_routed_output_shapes.csv"
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    env:
+      CGO_ENABLED: "1"
+      GOEXPERIMENT: simd
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: current
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/checkout@v7
+        with:
+          path: previous
+          ref: ${{ github.event.pull_request.base.sha || inputs.baseline }}
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: current/go.mod
+          cache: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+      - name: Install comparison libraries
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends libopenblas-dev pkg-config
+          python -m pip install numpy==2.5.5
+          python -m pip install 'torch==2.15.0+cpu' --extra-index-url https://download.pytorch.org/whl/cpu
+      - name: Compare routed matrix outputs and allocations
+        run: |
+          mkdir -p results
+          {
+            git -C current rev-parse HEAD
+            git -C previous rev-parse HEAD
+            go version
+            go env -json GOARCH GOAMD64 GOARM64 GOEXPERIMENT CGO_ENABLED
+            lscpu
+            pkg-config --modversion openblas
+            python -m pip freeze
+          } > results/host.txt
+          cp current/backend/cpu/gemm_transpose_campaign_test.go previous/backend/cpu/
+          for revision in current previous; do
+            go -C "$revision" test -c -tags blas -o "$RUNNER_TEMP/$revision.test" ./backend/cpu
+          done
+          for dtype in f32 f64; do
+            for workers in $(printf '%s\n' 1 "$(nproc)" | sort -un); do
+              python current/testdata/bench_cpu_f64.py --routed --dtype "$dtype" \
+                --go "cpu-previous=$RUNNER_TEMP/previous.test" --go "cpu-current=$RUNNER_TEMP/current.test" \
+                --blas "blas-previous=$RUNNER_TEMP/previous.test" --blas "blas-current=$RUNNER_TEMP/current.test" \
+                --workers "$workers" --rounds 12 --shapes current/testdata/cpu_routed_output_shapes.csv \
+                --output "results/$dtype-$workers.csv"
+            done
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: routed-output-${{ matrix.os }}
+          path: results
