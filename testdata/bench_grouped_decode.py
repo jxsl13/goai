@@ -178,7 +178,12 @@ def compare(args):
         "OMP_NUM_THREADS",
     ):
         env[name] = str(args.workers)
-    go = {"previous": args.previous, "current": args.current}
+    go = {}
+    if args.previous:
+        go["previous"] = args.previous
+    go["current"] = args.current
+    if args.blas:
+        go["blas"] = args.blas
     arms = [*go, "numpy", "pytorch"]
     expected = {(c["case"], i) for c in cases for i in range(1, 4)}
     hashes = {}
@@ -210,7 +215,11 @@ def compare(args):
                 dest = Path(td) / f"{campaign}-{arm}"
                 dest.mkdir()
                 if arm in go:
-                    obs = go_timings(go[arm], args.workers, env, dest)
+                    provider = "blas" if arm == "blas" else "cpu"
+                    native_env = {**env, "GOAI_GROUPED_DECODE_BACKEND": provider}
+                    if arm == "blas" and args.blas_threads:
+                        native_env["OPENBLAS_NUM_THREADS"] = str(args.blas_threads)
+                    obs = go_timings(go[arm], args.workers, native_env, dest)
                 else:
                     subprocess.run(
                         [
@@ -247,7 +256,10 @@ def compare(args):
                     if diff > 2e-5:
                         raise ValueError(f"{arm} {name} max absolute error {diff}")
                     digest = hashlib.sha256(data).hexdigest()
-                    if arm in go and hashes.setdefault(name, digest) != digest:
+                    if (
+                        arm in ("previous", "current")
+                        and hashes.setdefault(name, digest) != digest
+                    ):
                         raise ValueError(f"GoAI output changed for {name}")
                     numeric[name] = digest, diff
                 for name, sample, ns, memory, allocs in obs:
@@ -270,6 +282,14 @@ def compare(args):
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--previous", type=lambda v: Path(v).resolve())
+    p.add_argument(
+        "--blas",
+        type=lambda v: Path(v).resolve(),
+        help="Go test binary with the native BLAS provider",
+    )
+    p.add_argument(
+        "--blas-threads", type=int, help="OpenBLAS threads per call for the native arm"
+    )
     p.add_argument("--current", type=lambda v: Path(v).resolve())
     p.add_argument("--worker", choices=["numpy", "pytorch"])
     p.add_argument("--workers", type=int, required=True)
@@ -281,9 +301,18 @@ if __name__ == "__main__":
         default=Path(__file__).with_name("cpu_grouped_decode_shapes.csv"),
     )
     args = p.parse_args()
+    if args.blas_threads is not None and args.blas_threads < 1:
+        p.error("BLAS thread count must be positive")
     if args.worker:
         python_worker(args)
-    elif args.current and args.previous and args.workers > 0 and args.rounds > 0:
+    elif (
+        args.current
+        and (args.previous or args.blas)
+        and args.workers > 0
+        and args.rounds > 0
+    ):
         compare(args)
     else:
-        p.error("provide both Go test binaries and positive worker and round counts")
+        p.error(
+            "provide a current Go binary, a previous or BLAS binary and positive worker and round counts"
+        )

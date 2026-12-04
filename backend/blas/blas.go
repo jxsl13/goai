@@ -62,6 +62,9 @@ func (provider) Kernel(op backend.Op, dtype tensor.Dtype) (backend.Kernel, bool)
 	if op == backend.OpMatMul && (dtype == tensor.F32 || dtype == tensor.F64) {
 		return product, true
 	}
+	if op == backend.OpMHA && dtype == tensor.F32 {
+		return attention, true
+	}
 	return nil, false
 }
 

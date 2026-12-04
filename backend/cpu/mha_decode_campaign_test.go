@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/jxsl13/goai/backend"
+	_ "github.com/jxsl13/goai/backend/blas"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -28,11 +29,15 @@ func BenchmarkGroupedQueryDecode(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	cpu, ok := backend.Get(backend.CPU)
-	if !ok {
-		b.Fatal("CPU backend unavailable")
+	name := backend.Name(os.Getenv("GOAI_GROUPED_DECODE_BACKEND"))
+	if name == "" {
+		name = backend.CPU
 	}
-	ctx := backend.NewContext().WithBackend(cpu)
+	provider, ok := backend.Get(name)
+	if !ok {
+		b.Fatalf("backend %q unavailable", name)
+	}
+	ctx := backend.NewContext().WithBackend(provider)
 	input := func(rows, cols int, seed uint32) *tensor.Tensor {
 		x := tensor.New(tensor.F32, tensor.Shape{rows, cols})
 		for i := range x.Storage().F32() {
