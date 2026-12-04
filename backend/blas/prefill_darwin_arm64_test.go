@@ -1,4 +1,4 @@
-//go:build blas && cgo && (darwin || linux)
+//go:build blas && cgo && darwin && arm64 && goexperiment.simd
 
 package blas
 

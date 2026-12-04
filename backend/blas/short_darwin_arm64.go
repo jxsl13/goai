@@ -12,15 +12,20 @@ import (
 	"github.com/jxsl13/goai/internal/parallel"
 )
 
+var accelerateWorkerLimit = func() int {
+	limit := parallel.Workers()
+	if n, err := strconv.Atoi(os.Getenv("VECLIB_MAXIMUM_THREADS")); err == nil && n > 0 {
+		limit = min(limit, n)
+	}
+	return limit
+}()
+
 func init() {
 	brand, err := syscall.Sysctl("machdep.cpu.brand_string")
 	if err != nil || brand != "Apple M2 Pro" {
 		return
 	}
-	limit := parallel.Workers()
-	if n, err := strconv.Atoi(os.Getenv("VECLIB_MAXIMUM_THREADS")); err == nil && n > 0 {
-		limit = min(limit, n)
-	}
+	limit := accelerateWorkerLimit
 	attentionWorkerLimit = limit
 	shortProduct = func(p multiplication) bool { return shortM2Pro(p, limit) }
 }

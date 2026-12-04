@@ -52,10 +52,11 @@ def compare(args):
                    OMP_NUM_THREADS=str(args.workers), OPENBLAS_NUM_THREADS=str(args.workers))
         writer = csv.writer(stream, lineterminator="\n")
         writer.writerow(("campaign", "workers", "prompt", "length", "engine", "sample", "ns",
-                         "minimum_cosine", "top_tokens_matched", "max_abs_error", "tokens_sha256"))
+                         "minimum_cosine", "top_tokens_matched", "max_abs_error", "tokens_sha256", "go_blas_threads"))
         for campaign, order in enumerate(itertools.permutations(("cpu", "blas", "pytorch")), 1):
             observations = {}
             for engine in order:
+                worker_env = env
                 dest = td / engine
                 dest.mkdir(exist_ok=True)
                 if engine == "pytorch":
@@ -64,7 +65,10 @@ def compare(args):
                            "--samples", str(args.samples), "--output", dest]
                 else:
                     cmd = [args.go, args.model_dir, inputs_file, engine, str(args.samples), dest]
-                subprocess.run(cmd, env=env, check=True)
+                    if args.blas_threads:
+                        worker_env = {**env, "VECLIB_MAXIMUM_THREADS": str(args.blas_threads),
+                                      "OPENBLAS_NUM_THREADS": str(args.blas_threads)}
+                subprocess.run(cmd, env=worker_env, check=True)
                 with (dest / "samples.csv").open() as f:
                     observations[engine] = list(csv.DictReader(f))
             for case, (prompt_id, length) in enumerate(cases):
@@ -88,7 +92,8 @@ def compare(args):
                         raise ValueError(f"incomplete {engine} timings for case {case}")
                     for row in obs:
                         writer.writerow((campaign, args.workers, prompt_id, length, engine, row["sample"],
-                                         row["ns"], cosine, hits, error, token_hash))
+                                         row["ns"], cosine, hits, error, token_hash,
+                                         (args.blas_threads or args.workers) if engine != "pytorch" else ""))
             stream.flush()
             print(f"campaign {campaign} passed", flush=True)
 
@@ -99,6 +104,7 @@ if __name__ == "__main__":
     p.add_argument("--output", type=Path, required=True)
     p.add_argument("--workers", type=int, required=True)
     p.add_argument("--samples", type=int, default=3)
+    p.add_argument("--blas-threads", type=int, help="cap native threads for the Go engines")
     p.add_argument("--go", type=Path)
     p.add_argument("--torch-worker", action="store_true")
     p.add_argument("--inputs", type=Path)
@@ -106,6 +112,8 @@ if __name__ == "__main__":
     args = p.parse_args()
     if min(args.workers, args.samples) < 1:
         p.error("worker and sample counts must be positive")
+    if args.blas_threads is not None and not 1 <= args.blas_threads <= args.workers:
+        p.error("the native thread cap must be within the worker budget")
     if args.torch_worker:
         if not args.inputs:
             p.error("provide the token inputs")

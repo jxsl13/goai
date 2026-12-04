@@ -45,7 +45,8 @@ jobs:
   compare:
     name: CPU decode / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 120
+    # Keep all worker counts and stream measurements on the same host.
+    timeout-minutes: 240
     strategy:
       fail-fast: false
       matrix:

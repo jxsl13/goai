@@ -1,4 +1,4 @@
-//go:build blas && cgo && (darwin || linux)
+//go:build blas && cgo && darwin && arm64 && goexperiment.simd
 
 package blas
 
@@ -7,7 +7,7 @@ package blas
 int host_prefill_safe(const float *q, int qr, int qw, int qs, const float *k,
                       const float *v, int kr, int kw, int ks, int vs, double qk_limit,
                       double v_limit, int first, int end, int workers);
-int host_prefill_parallel(void);
+int host_prefill_available(void);
 void host_prefill(const float *q, const float *k, const float *v, float *out,
                   float *scratch, int queries, int keys, int heads, int kv_heads,
                   int dim, int qs, int ks, int vs, int band, int first, int end,
@@ -23,18 +23,23 @@ import (
 	"unsafe"
 
 	"github.com/jxsl13/goai/backend"
-	"github.com/jxsl13/goai/backend/cpu"
 	"github.com/jxsl13/goai/internal/parallel"
 	"github.com/jxsl13/goai/tensor"
 )
 
 var promptScratch = sync.Pool{New: func() any { return new([]float32) }}
 
+func init() {
+	if C.host_prefill_available() != 0 {
+		attentionKernel = promptAttention
+	}
+}
+
 // promptAttention handles multi-query float32 attention when the build enables
 // native float32 arithmetic. Single-query decoding and other layouts retain
 // their existing dispatch.
 func promptAttention(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs) ([]*tensor.Tensor, error) {
-	if cpu.F32NativeKernelsEnabled() && len(in) == 3 && in[0].Ndim() == 2 && in[0].Shape()[0] >= 32 {
+	if len(in) == 3 && in[0].Ndim() == 2 && in[0].Shape()[0] >= 32 {
 		if out := prefillAttention(ctx, in, attrs); out != nil {
 			return []*tensor.Tensor{out}, nil
 		}
@@ -74,10 +79,7 @@ func prefillAttention(ctx *backend.Context, in []*tensor.Tensor, attrs backend.A
 	if jobs64 > math.MaxInt32 {
 		return nil
 	}
-	workers := 1
-	if C.host_prefill_parallel() != 0 {
-		workers = min(runtime.GOMAXPROCS(0), parallel.Workers(), int(jobs64))
-	}
+	workers := min(runtime.GOMAXPROCS(0), accelerateWorkerLimit, int(jobs64))
 	ptr := func(t *tensor.Tensor) *C.float { return (*C.float)(unsafe.Pointer(&t.Storage().F32()[t.Offset()])) }
 	scale := a.Scale / math.Sqrt(float64(dim))
 	qs, ks, vs := C.int(q.Strides()[0]), C.int(k.Strides()[0]), C.int(v.Strides()[0])

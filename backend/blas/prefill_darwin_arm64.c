@@ -1,17 +1,13 @@
-//go:build blas && cgo && (darwin || linux)
+//go:build blas && cgo && darwin && arm64 && goexperiment.simd
 
 #include <math.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
-#ifdef __APPLE__
 #include <Accelerate/Accelerate.h>
 #if __has_include(<vecLib/thread_api.h>)
 #include <vecLib/thread_api.h>
 #define HOST_BLAS_THREAD_API 1
-#endif
-#else
-#include <cblas.h>
 #endif
 
 // The largest absolute IEEE bit pattern also catches infinities and NaNs.
@@ -43,32 +39,20 @@ int host_prefill_safe(const float *q, int qr, int qw, int qs, const float *k,
          max_abs(v, kr, kw, vs, first, end, workers) <= v_limit;
 }
 
-int host_prefill_parallel(void) {
-#ifdef __APPLE__
+int host_prefill_available(void) {
 #ifdef HOST_BLAS_THREAD_API
   if (__builtin_available(macOS 15.0, *)) return 1;
 #endif
   return 0;
-#else
-  return openblas_get_num_threads() == 1 && openblas_get_parallel() == OPENBLAS_THREAD;
-#endif
 }
 
 static float softmax_sum(float *row, int n) {
-  float peak = -INFINITY, sum = 0;
-#ifdef __APPLE__
+  float peak, sum;
   vDSP_maxv(row, 1, &peak, n);
   peak = -peak;
   vDSP_vsadd(row, 1, &peak, row, 1, n);
   vvexpf(row, row, &n);
   vDSP_sve(row, 1, &sum, n);
-#else
-  for (int i = 0; i < n; ++i) peak = fmaxf(peak, row[i]);
-  for (int i = 0; i < n; ++i) {
-    row[i] = expf(row[i] - peak);
-    sum += row[i];
-  }
-#endif
   return sum;
 }
 

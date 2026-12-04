@@ -52,6 +52,10 @@ import (
 	"github.com/jxsl13/goai/tensor"
 )
 
+// Apple Silicon installs its multi-query kernel when the native SIMD build
+// and thread-local Accelerate controls are available.
+var attentionKernel backend.Kernel = attention
+
 type provider struct{}
 
 func (provider) Name() backend.Name    { return backend.BLAS }
@@ -63,7 +67,7 @@ func (provider) Kernel(op backend.Op, dtype tensor.Dtype) (backend.Kernel, bool)
 		return product, true
 	}
 	if op == backend.OpMHA && dtype == tensor.F32 {
-		return promptAttention, true
+		return attentionKernel, true
 	}
 	return nil, false
 }

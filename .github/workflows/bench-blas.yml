@@ -108,12 +108,6 @@ jobs:
               --current "$RUNNER_TEMP/compare.test" --blas "$RUNNER_TEMP/compare.test" \
               --workers "$workers" --blas-threads 1 --rounds 10 --packed-reference \
               --shapes testdata/cpu_prompt_attention_shapes.csv --output "results/prompt-$workers.csv"
-            if (( workers > 1 )); then
-              OPENBLAS_NUM_THREADS=1 python testdata/bench_grouped_decode.py \
-                --current "$RUNNER_TEMP/compare.test" --blas "$RUNNER_TEMP/compare.test" \
-                --workers "$workers" --blas-threads "$workers" --rounds 10 --packed-reference \
-                --shapes testdata/cpu_prompt_attention_shapes.csv --output "results/prompt-library-$workers.csv"
-            fi
           done
       - uses: actions/upload-artifact@v7
         if: always()

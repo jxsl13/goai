@@ -17,11 +17,13 @@
 // heads across GOMAXPROCS workers. With multiple Go workers and an
 // internally threaded BLAS, single-query attention uses the ordinary CPU implementation.
 //
-// Builds with GOEXPERIMENT=simd also use float32 SGEMM for groups of at least
+// On Apple Silicon with macOS 15 or newer, builds with GOEXPERIMENT=simd
+// can also use float32 SGEMM for groups of at least
 // 32 prompt queries. Query bands bound the score workspace. Causal attention
 // aligns the last query with the last key. Window and ALiBi masks use ordinary
-// attention. Go distributes prompt bands across workers when Accelerate
-// supports thread-local BLAS settings or pthread OpenBLAS uses one thread.
+// attention. GOMAXPROCS and the startup value of VECLIB_MAXIMUM_THREADS
+// bound concurrent prompt bands. Each worker uses thread-local single-threaded
+// Accelerate calls. Linux uses ordinary Go attention for prompt queries.
 //
 // # For the newcomer
 //
