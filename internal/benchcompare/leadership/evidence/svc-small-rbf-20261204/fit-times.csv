@@ -1,0 +1,373 @@
+host,build,workers,case,previous_ns,current_ns,sklearn_ns,previous_over_current,sklearn_over_current,faster_previous_orders,faster_sklearn_orders,previous_met_tolerance,current_met_tolerance,previous_sign_matches,current_sign_matches,queries
+Apple M2 Pro,portable,1,scorecard-rbf,2650568.0,2690337.0,3416706.0,0.9852,1.27,0,6,1,1,256,256,256
+Apple M2 Pro,portable,1,breast-cancer-rbf,911378.0,922251.5,1255697.0,0.9882,1.3616,0,6,1,1,126,126,126
+Apple M2 Pro,portable,1,breast-cancer-linear,391661.5,392024.0,1130690.5,0.9991,2.8842,2,6,1,1,126,126,126
+Apple M2 Pro,portable,1,digits-parity-rbf,14207767.0,14340683.5,15416051.5,0.9907,1.075,0,6,1,1,396,396,396
+Apple M2 Pro,portable,1,overlap-rbf,1497590.5,1528019.5,2095352.5,0.9801,1.3713,0,6,1,1,113,113,113
+Apple M2 Pro,portable,1,overlap-linear,1994267.0,1981493.5,2937399.5,1.0064,1.4824,6,6,1,1,113,113,113
+Apple M2 Pro,portable,1,overlap-poly,1370314.0,1367087.5,1995784.0,1.0024,1.4599,3,6,1,1,113,113,113
+Apple M2 Pro,portable,1,high-C-rbf,167756.0,110797.5,410190.0,1.5141,3.7022,6,6,1,1,29,29,29
+Apple M2 Pro,portable,1,high-C-linear,346200.0,347212.5,537829.5,0.9971,1.549,1,6,1,1,29,29,29
+Apple M2 Pro,portable,1,duplicate-rbf,996669.5,1018560.0,1498158.0,0.9785,1.4709,0,6,1,1,71,71,71
+Apple M2 Pro,portable,1,duplicate-poly,704244.5,705018.0,1264907.5,0.9989,1.7941,2,6,1,1,71,71,71
+Apple M2 Pro,portable,1,imbalance-rbf,2213037.5,2246848.5,2564243.0,0.985,1.1413,0,6,1,1,176,176,176
+Apple M2 Pro,portable,1,duplicate-linear,650952.0,652891.5,1318467.5,0.997,2.0194,2,6,1,1,71,71,71
+Apple M2 Pro,portable,1,digits-parity-linear,37262969.0,36448364.5,51356104.5,1.0223,1.409,6,6,1,1,395,395,396
+Apple M2 Pro,portable,1,tall-linear,15846765.5,15797573.0,22956271.0,1.0031,1.4532,3,6,1,1,451,451,451
+Apple M2 Pro,portable,1,wide-linear,4915817.0,3622499.0,15130197.5,1.357,4.1767,6,6,1,1,71,71,71
+Apple M2 Pro,portable,1,rank-deficient-linear,2245747.0,2226751.5,3996614.0,1.0085,1.7948,5,6,1,1,141,141,141
+Apple M2 Pro,portable,1,small-overlap-32x4-rbf,14250.0,11402.0,282605.0,1.2498,24.7856,6,6,1,1,40,40,40
+Apple M2 Pro,portable,1,small-separated-32x4-rbf,5779.0,5841.0,273488.5,0.9894,46.8222,1,6,1,1,40,40,40
+Apple M2 Pro,portable,1,small-overlap-64x4-rbf,44374.5,36609.5,314546.0,1.2121,8.5919,6,6,1,1,40,40,40
+Apple M2 Pro,portable,1,small-separated-64x4-rbf,16903.0,17795.0,284451.5,0.9499,15.9849,0,6,1,1,40,40,40
+Apple M2 Pro,portable,1,small-overlap-128x8-rbf,174280.5,139962.5,477376.5,1.2452,3.4107,6,6,1,1,40,40,40
+Apple M2 Pro,portable,1,small-separated-128x8-rbf,50676.0,49375.5,318741.5,1.0263,6.4555,6,6,1,1,40,40,40
+Apple M2 Pro,portable,1,small-overlap-256x12-rbf,664915.5,544152.0,1064719.0,1.2219,1.9567,6,6,1,1,40,40,40
+Apple M2 Pro,portable,1,small-separated-256x12-rbf,90577.5,95525.0,392182.5,0.9482,4.1055,0,6,1,1,40,40,40
+Apple M2 Pro,portable,1,small-overlap-192x48-rbf,800032.0,528262.5,1061786.5,1.5145,2.01,6,6,1,1,40,40,40
+Apple M2 Pro,portable,1,small-separated-192x48-rbf,221603.5,208008.0,476825.5,1.0654,2.2923,6,6,1,1,40,40,40
+Apple M2 Pro,portable,1,small-overlap-96x4-rbf,87057.0,72606.5,361405.0,1.199,4.9776,6,6,1,1,40,40,40
+Apple M2 Pro,portable,1,small-separated-96x4-rbf,24277.5,25823.0,291523.5,0.9402,11.2893,0,6,1,1,40,40,40
+Apple M2 Pro,portable,1,small-overlap-160x16-rbf,342602.5,266000.5,665863.0,1.288,2.5032,6,6,1,1,40,40,40
+Apple M2 Pro,portable,1,small-separated-160x16-rbf,60226.5,64697.5,341594.5,0.9309,5.2799,0,6,1,1,40,40,40
+Apple M2 Pro,portable,12,scorecard-rbf,2255230.0,2264310.5,3418864.0,0.996,1.5099,2,6,1,1,256,256,256
+Apple M2 Pro,portable,12,breast-cancer-rbf,902130.0,919719.0,1256931.5,0.9809,1.3666,0,6,1,1,126,126,126
+Apple M2 Pro,portable,12,breast-cancer-linear,389440.5,387841.5,1126518.5,1.0041,2.9046,4,6,1,1,126,126,126
+Apple M2 Pro,portable,12,digits-parity-rbf,12852696.0,13000691.5,15353552.0,0.9886,1.181,0,6,1,1,396,396,396
+Apple M2 Pro,portable,12,overlap-rbf,1475444.0,1507259.5,2093731.5,0.9789,1.3891,0,6,1,1,113,113,113
+Apple M2 Pro,portable,12,overlap-linear,1962463.5,1952803.0,2936764.5,1.0049,1.5039,4,6,1,1,113,113,113
+Apple M2 Pro,portable,12,overlap-poly,1350644.5,1350519.0,1995446.5,1.0001,1.4775,3,6,1,1,113,113,113
+Apple M2 Pro,portable,12,high-C-rbf,165135.0,108394.5,409288.0,1.5235,3.7759,6,6,1,1,29,29,29
+Apple M2 Pro,portable,12,high-C-linear,340958.5,342495.5,537915.0,0.9955,1.5706,0,6,1,1,29,29,29
+Apple M2 Pro,portable,12,duplicate-rbf,967970.0,991088.0,1500780.5,0.9767,1.5143,0,6,1,1,71,71,71
+Apple M2 Pro,portable,12,duplicate-poly,690282.0,685859.0,1263718.0,1.0064,1.8425,4,6,1,1,71,71,71
+Apple M2 Pro,portable,12,imbalance-rbf,2189256.5,2233742.0,2563466.0,0.9801,1.1476,1,6,1,1,176,176,176
+Apple M2 Pro,portable,12,duplicate-linear,631905.0,636915.0,1317985.0,0.9921,2.0693,0,6,1,1,71,71,71
+Apple M2 Pro,portable,12,digits-parity-linear,37534177.0,36766260.0,51423854.0,1.0209,1.3987,6,6,1,1,395,395,396
+Apple M2 Pro,portable,12,tall-linear,15690703.0,15736739.5,22927771.0,0.9971,1.457,4,6,1,1,451,451,451
+Apple M2 Pro,portable,12,wide-linear,5505639.0,4215566.5,15129291.0,1.306,3.5889,6,6,1,1,71,71,71
+Apple M2 Pro,portable,12,rank-deficient-linear,2208039.5,2195718.5,3993749.5,1.0056,1.8189,4,6,1,1,141,141,141
+Apple M2 Pro,portable,12,small-overlap-32x4-rbf,13457.5,10574.5,282269.0,1.2726,26.6934,6,6,1,1,40,40,40
+Apple M2 Pro,portable,12,small-separated-32x4-rbf,5436.5,5427.0,273700.0,1.0018,50.433,2,6,1,1,40,40,40
+Apple M2 Pro,portable,12,small-overlap-64x4-rbf,42471.5,34581.0,313766.5,1.2282,9.0734,6,6,1,1,40,40,40
+Apple M2 Pro,portable,12,small-separated-64x4-rbf,16211.5,16973.5,284118.5,0.9551,16.7389,0,6,1,1,40,40,40
+Apple M2 Pro,portable,12,small-overlap-128x8-rbf,167939.5,135803.5,475888.0,1.2366,3.5042,6,6,1,1,40,40,40
+Apple M2 Pro,portable,12,small-separated-128x8-rbf,49198.0,48045.5,318014.0,1.024,6.619,6,6,1,1,40,40,40
+Apple M2 Pro,portable,12,small-overlap-256x12-rbf,649414.5,531418.5,1062276.0,1.222,1.9989,6,6,1,1,40,40,40
+Apple M2 Pro,portable,12,small-separated-256x12-rbf,88035.5,92981.0,391598.5,0.9468,4.2116,0,6,1,1,40,40,40
+Apple M2 Pro,portable,12,small-overlap-192x48-rbf,783880.5,515847.0,1060876.5,1.5196,2.0566,6,6,1,1,40,40,40
+Apple M2 Pro,portable,12,small-separated-192x48-rbf,218378.0,205474.0,475800.0,1.0628,2.3156,6,6,1,1,40,40,40
+Apple M2 Pro,portable,12,small-overlap-96x4-rbf,83911.5,70122.0,361617.0,1.1967,5.157,6,6,1,1,40,40,40
+Apple M2 Pro,portable,12,small-separated-96x4-rbf,23731.0,24928.5,292135.0,0.952,11.7189,1,6,1,1,40,40,40
+Apple M2 Pro,portable,12,small-overlap-160x16-rbf,333812.0,259700.5,667032.5,1.2854,2.5685,6,6,1,1,40,40,40
+Apple M2 Pro,portable,12,small-separated-160x16-rbf,58686.5,62784.5,342182.5,0.9347,5.4501,0,6,1,1,40,40,40
+Apple M2 Pro,simd,1,scorecard-rbf,2132871.0,2122485.5,3415197.5,1.0049,1.6091,5,6,1,1,256,256,256
+Apple M2 Pro,simd,1,breast-cancer-rbf,760454.5,765215.0,1251430.0,0.9938,1.6354,1,6,1,1,126,126,126
+Apple M2 Pro,simd,1,breast-cancer-linear,392097.0,398699.0,1128785.5,0.9834,2.8312,1,6,1,1,126,126,126
+Apple M2 Pro,simd,1,digits-parity-rbf,12694445.5,12679654.5,15387718.5,1.0012,1.2136,3,6,1,1,396,396,396
+Apple M2 Pro,simd,1,overlap-rbf,1116061.0,1120852.0,2094277.0,0.9957,1.8685,1,6,1,1,113,113,113
+Apple M2 Pro,simd,1,overlap-linear,1988284.5,1987849.5,2938282.0,1.0002,1.4781,3,6,1,1,113,113,113
+Apple M2 Pro,simd,1,overlap-poly,1367905.5,1379073.0,1998671.0,0.9919,1.4493,3,6,1,1,113,113,113
+Apple M2 Pro,simd,1,high-C-rbf,143491.0,111054.5,410125.5,1.2921,3.693,6,6,1,1,29,29,29
+Apple M2 Pro,simd,1,high-C-linear,346096.0,356130.5,536769.5,0.9718,1.5072,0,6,1,1,29,29,29
+Apple M2 Pro,simd,1,duplicate-rbf,694890.0,694521.0,1495832.0,1.0005,2.1538,3,6,1,1,71,71,71
+Apple M2 Pro,simd,1,duplicate-poly,706055.5,710913.0,1264515.5,0.9932,1.7787,1,6,1,1,71,71,71
+Apple M2 Pro,simd,1,imbalance-rbf,1777201.0,1782229.0,2570608.5,0.9972,1.4424,1,6,1,1,176,176,176
+Apple M2 Pro,simd,1,duplicate-linear,649958.0,657939.5,1319639.5,0.9879,2.0057,0,6,1,1,71,71,71
+Apple M2 Pro,simd,1,digits-parity-linear,37303458.0,36493156.5,51431562.5,1.0222,1.4093,6,6,1,1,395,395,396
+Apple M2 Pro,simd,1,tall-linear,15762260.5,15793302.0,22961145.5,0.998,1.4539,2,6,1,1,451,451,451
+Apple M2 Pro,simd,1,wide-linear,4918775.5,3625884.0,15132166.5,1.3566,4.1734,6,6,1,1,71,71,71
+Apple M2 Pro,simd,1,rank-deficient-linear,2235054.0,2232608.0,3998853.5,1.0011,1.7911,4,6,1,1,141,141,141
+Apple M2 Pro,simd,1,small-overlap-32x4-rbf,11469.0,11434.0,282885.5,1.0031,24.7407,5,6,1,1,40,40,40
+Apple M2 Pro,simd,1,small-separated-32x4-rbf,4846.0,5866.0,274657.0,0.8261,46.8219,0,6,1,1,40,40,40
+Apple M2 Pro,simd,1,small-overlap-64x4-rbf,34006.0,36627.0,315665.0,0.9284,8.6184,0,6,1,1,40,40,40
+Apple M2 Pro,simd,1,small-separated-64x4-rbf,14048.5,17767.0,285374.0,0.7907,16.062,0,6,1,1,40,40,40
+Apple M2 Pro,simd,1,small-overlap-128x8-rbf,127349.5,139450.0,480765.5,0.9132,3.4476,0,6,1,1,40,40,40
+Apple M2 Pro,simd,1,small-separated-128x8-rbf,41148.0,49072.0,321875.0,0.8385,6.5592,0,6,1,1,40,40,40
+Apple M2 Pro,simd,1,small-overlap-256x12-rbf,499300.0,543414.5,1068157.0,0.9188,1.9656,0,6,1,1,40,40,40
+Apple M2 Pro,simd,1,small-separated-256x12-rbf,72537.0,95375.0,392516.5,0.7605,4.1155,0,6,1,1,40,40,40
+Apple M2 Pro,simd,1,small-overlap-192x48-rbf,686556.0,523890.0,1064519.5,1.3105,2.032,6,6,1,1,40,40,40
+Apple M2 Pro,simd,1,small-separated-192x48-rbf,194137.5,209570.0,480335.5,0.9264,2.292,0,6,1,1,40,40,40
+Apple M2 Pro,simd,1,small-overlap-96x4-rbf,64434.5,72306.5,363039.0,0.8911,5.0208,0,6,1,1,40,40,40
+Apple M2 Pro,simd,1,small-separated-96x4-rbf,19559.0,25623.5,293218.0,0.7633,11.4433,0,6,1,1,40,40,40
+Apple M2 Pro,simd,1,small-overlap-160x16-rbf,269133.5,264762.5,668185.5,1.0165,2.5237,5,6,1,1,40,40,40
+Apple M2 Pro,simd,1,small-separated-160x16-rbf,48627.5,64523.5,342121.0,0.7536,5.3023,0,6,1,1,40,40,40
+Apple M2 Pro,simd,12,scorecard-rbf,2053078.5,2055663.5,3413718.5,0.9987,1.6606,2,6,1,1,256,256,256
+Apple M2 Pro,simd,12,breast-cancer-rbf,746649.0,751576.0,1247803.0,0.9934,1.6602,1,6,1,1,126,126,126
+Apple M2 Pro,simd,12,breast-cancer-linear,388911.0,393997.0,1128410.0,0.9871,2.864,1,6,1,1,126,126,126
+Apple M2 Pro,simd,12,digits-parity-rbf,12089698.0,12083945.0,15376333.0,1.0005,1.2725,4,6,1,1,396,396,396
+Apple M2 Pro,simd,12,overlap-rbf,1085466.0,1095783.5,2092347.0,0.9906,1.9095,2,6,1,1,113,113,113
+Apple M2 Pro,simd,12,overlap-linear,1948317.5,1961141.5,2936164.5,0.9935,1.4972,2,6,1,1,113,113,113
+Apple M2 Pro,simd,12,overlap-poly,1330349.5,1354082.5,1997827.5,0.9825,1.4754,0,6,1,1,113,113,113
+Apple M2 Pro,simd,12,high-C-rbf,139715.0,107442.5,412034.5,1.3004,3.8349,6,6,1,1,29,29,29
+Apple M2 Pro,simd,12,high-C-linear,338694.5,348857.5,539545.0,0.9709,1.5466,0,6,1,1,29,29,29
+Apple M2 Pro,simd,12,duplicate-rbf,657127.0,663984.0,1499369.5,0.9897,2.2581,1,6,1,1,71,71,71
+Apple M2 Pro,simd,12,duplicate-poly,684499.0,689918.0,1264938.5,0.9921,1.8335,1,6,1,1,71,71,71
+Apple M2 Pro,simd,12,imbalance-rbf,1740060.5,1747962.0,2567541.0,0.9955,1.4689,2,6,1,1,176,176,176
+Apple M2 Pro,simd,12,duplicate-linear,631266.5,637068.5,1319261.5,0.9909,2.0708,2,6,1,1,71,71,71
+Apple M2 Pro,simd,12,digits-parity-linear,37579667.0,36623688.0,51471208.5,1.0261,1.4054,6,6,1,1,395,395,396
+Apple M2 Pro,simd,12,tall-linear,15705859.5,15693442.5,22970646.0,1.0008,1.4637,3,6,1,1,451,451,451
+Apple M2 Pro,simd,12,wide-linear,5492215.5,4191626.0,15143853.5,1.3103,3.6129,6,6,1,1,71,71,71
+Apple M2 Pro,simd,12,rank-deficient-linear,2182750.5,2183726.0,4001091.0,0.9996,1.8322,3,6,1,1,141,141,141
+Apple M2 Pro,simd,12,small-overlap-32x4-rbf,10628.5,10533.5,283456.0,1.009,26.91,5,6,1,1,40,40,40
+Apple M2 Pro,simd,12,small-separated-32x4-rbf,4497.5,5374.5,274235.0,0.8368,51.0252,0,6,1,1,40,40,40
+Apple M2 Pro,simd,12,small-overlap-64x4-rbf,32394.5,34437.0,314202.0,0.9407,9.124,0,6,1,1,40,40,40
+Apple M2 Pro,simd,12,small-separated-64x4-rbf,13276.0,16766.0,284664.0,0.7918,16.9786,0,6,1,1,40,40,40
+Apple M2 Pro,simd,12,small-overlap-128x8-rbf,122046.0,133725.5,476893.5,0.9127,3.5662,0,6,1,1,40,40,40
+Apple M2 Pro,simd,12,small-separated-128x8-rbf,39358.0,47373.0,320789.5,0.8308,6.7716,0,6,1,1,40,40,40
+Apple M2 Pro,simd,12,small-overlap-256x12-rbf,482774.5,527518.5,1065118.5,0.9152,2.0191,0,6,1,1,40,40,40
+Apple M2 Pro,simd,12,small-separated-256x12-rbf,69836.5,92442.5,392501.5,0.7555,4.2459,0,6,1,1,40,40,40
+Apple M2 Pro,simd,12,small-overlap-192x48-rbf,665419.0,511893.5,1063947.0,1.2999,2.0785,6,6,1,1,40,40,40
+Apple M2 Pro,simd,12,small-separated-192x48-rbf,190344.5,205346.5,478065.0,0.9269,2.3281,0,6,1,1,40,40,40
+Apple M2 Pro,simd,12,small-overlap-96x4-rbf,61453.5,69024.0,361696.0,0.8903,5.2401,0,6,1,1,40,40,40
+Apple M2 Pro,simd,12,small-separated-96x4-rbf,18764.0,24385.0,292816.0,0.7695,12.008,0,6,1,1,40,40,40
+Apple M2 Pro,simd,12,small-overlap-160x16-rbf,259021.0,258102.0,667216.5,1.0036,2.5851,4,6,1,1,40,40,40
+Apple M2 Pro,simd,12,small-separated-160x16-rbf,46727.5,62293.5,341754.5,0.7501,5.4862,0,6,1,1,40,40,40
+AMD EPYC 9V45 96-Core Processor,portable,1,scorecard-rbf,2922842.5,2932013.5,3844647.5,0.9969,1.3113,2,6,1,1,256,256,256
+AMD EPYC 9V45 96-Core Processor,portable,1,breast-cancer-rbf,999490.5,1010916.5,1641920.5,0.9887,1.6242,1,6,1,1,126,126,126
+AMD EPYC 9V45 96-Core Processor,portable,1,breast-cancer-linear,348796.0,350630.0,1502007.0,0.9948,4.2837,3,6,1,1,126,126,126
+AMD EPYC 9V45 96-Core Processor,portable,1,digits-parity-rbf,15631802.0,16176518.5,12989703.5,0.9663,0.803,1,0,1,1,396,396,396
+AMD EPYC 9V45 96-Core Processor,portable,1,overlap-rbf,1741901.0,1753000.5,2609860.5,0.9937,1.4888,2,6,1,1,113,113,113
+AMD EPYC 9V45 96-Core Processor,portable,1,overlap-linear,2185649.0,2191590.0,3368938.0,0.9973,1.5372,1,6,1,1,113,113,113
+AMD EPYC 9V45 96-Core Processor,portable,1,overlap-poly,1485704.0,1518372.5,2584086.0,0.9785,1.7019,0,6,1,1,113,113,113
+AMD EPYC 9V45 96-Core Processor,portable,1,high-C-rbf,159699.0,106460.0,551552.5,1.5001,5.1808,6,6,1,1,29,29,29
+AMD EPYC 9V45 96-Core Processor,portable,1,high-C-linear,302982.0,317144.0,682630.0,0.9553,2.1524,1,6,1,1,29,29,29
+AMD EPYC 9V45 96-Core Processor,portable,1,duplicate-rbf,1141079.0,1158542.0,1885102.5,0.9849,1.6271,2,6,1,1,71,71,71
+AMD EPYC 9V45 96-Core Processor,portable,1,duplicate-poly,820298.5,838549.5,1605456.5,0.9782,1.9146,2,6,1,1,71,71,71
+AMD EPYC 9V45 96-Core Processor,portable,1,imbalance-rbf,2458203.0,2499953.5,2919306.5,0.9833,1.1677,1,6,1,1,176,176,176
+AMD EPYC 9V45 96-Core Processor,portable,1,duplicate-linear,797133.0,822822.5,1547129.0,0.9688,1.8803,0,6,1,1,71,71,71
+AMD EPYC 9V45 96-Core Processor,portable,1,digits-parity-linear,34134409.0,34126546.0,53734010.5,1.0002,1.5746,2,6,1,1,395,395,396
+AMD EPYC 9V45 96-Core Processor,portable,1,tall-linear,18851855.0,19290131.5,25306744.0,0.9773,1.3119,1,6,1,1,451,451,451
+AMD EPYC 9V45 96-Core Processor,portable,1,wide-linear,4166805.5,3643061.0,18965660.5,1.1438,5.206,6,6,1,1,71,71,71
+AMD EPYC 9V45 96-Core Processor,portable,1,rank-deficient-linear,2560214.0,2635774.5,4178474.5,0.9713,1.5853,0,6,1,1,141,141,141
+AMD EPYC 9V45 96-Core Processor,portable,1,small-overlap-32x4-rbf,16746.5,12400.5,399037.5,1.3505,32.1791,6,6,1,1,40,40,40
+AMD EPYC 9V45 96-Core Processor,portable,1,small-separated-32x4-rbf,6825.0,6363.5,388802.5,1.0725,61.0988,6,6,1,1,40,40,40
+AMD EPYC 9V45 96-Core Processor,portable,1,small-overlap-64x4-rbf,49701.0,36563.5,442198.5,1.3593,12.094,6,6,1,1,40,40,40
+AMD EPYC 9V45 96-Core Processor,portable,1,small-separated-64x4-rbf,18928.0,17984.5,401567.0,1.0525,22.3285,6,6,1,1,40,40,40
+AMD EPYC 9V45 96-Core Processor,portable,1,small-overlap-128x8-rbf,197371.5,137892.5,626676.5,1.4313,4.5447,6,6,1,1,40,40,40
+AMD EPYC 9V45 96-Core Processor,portable,1,small-separated-128x8-rbf,54677.5,48460.5,445492.5,1.1283,9.1929,6,6,1,1,40,40,40
+AMD EPYC 9V45 96-Core Processor,portable,1,small-overlap-256x12-rbf,765575.5,524911.0,1361391.5,1.4585,2.5936,6,6,1,1,40,40,40
+AMD EPYC 9V45 96-Core Processor,portable,1,small-separated-256x12-rbf,102621.0,96289.0,541936.5,1.0658,5.6282,6,6,1,1,40,40,40
+AMD EPYC 9V45 96-Core Processor,portable,1,small-overlap-192x48-rbf,896664.5,537661.0,1057630.0,1.6677,1.9671,6,6,1,1,40,40,40
+AMD EPYC 9V45 96-Core Processor,portable,1,small-separated-192x48-rbf,243332.5,209936.5,579138.5,1.1591,2.7586,6,6,1,1,40,40,40
+AMD EPYC 9V45 96-Core Processor,portable,1,small-overlap-96x4-rbf,97290.0,68802.0,499616.5,1.4141,7.2617,6,6,1,1,40,40,40
+AMD EPYC 9V45 96-Core Processor,portable,1,small-separated-96x4-rbf,24928.0,25722.5,418126.0,0.9691,16.2553,0,6,1,1,40,40,40
+AMD EPYC 9V45 96-Core Processor,portable,1,small-overlap-160x16-rbf,395523.0,255625.0,779863.5,1.5473,3.0508,6,6,1,1,40,40,40
+AMD EPYC 9V45 96-Core Processor,portable,1,small-separated-160x16-rbf,71211.0,67971.0,464073.5,1.0477,6.8275,6,6,1,1,40,40,40
+AMD EPYC 9V45 96-Core Processor,portable,4,scorecard-rbf,2799538.5,2872615.5,3816059.0,0.9746,1.3284,0,6,1,1,256,256,256
+AMD EPYC 9V45 96-Core Processor,portable,4,breast-cancer-rbf,942822.0,958381.5,1655344.5,0.9838,1.7272,1,6,1,1,126,126,126
+AMD EPYC 9V45 96-Core Processor,portable,4,breast-cancer-linear,330253.0,331520.0,1518548.0,0.9962,4.5806,2,6,1,1,126,126,126
+AMD EPYC 9V45 96-Core Processor,portable,4,digits-parity-rbf,16045298.0,16104713.5,12491731.5,0.9963,0.7757,3,0,1,1,396,396,396
+AMD EPYC 9V45 96-Core Processor,portable,4,overlap-rbf,1662317.5,1671856.0,2627194.5,0.9943,1.5714,1,6,1,1,113,113,113
+AMD EPYC 9V45 96-Core Processor,portable,4,overlap-linear,2076783.5,2078698.5,3362680.5,0.9991,1.6177,3,6,1,1,113,113,113
+AMD EPYC 9V45 96-Core Processor,portable,4,overlap-poly,1402013.0,1419122.0,2588588.0,0.9879,1.8241,2,6,1,1,113,113,113
+AMD EPYC 9V45 96-Core Processor,portable,4,high-C-rbf,148343.5,96196.5,552796.5,1.5421,5.7465,6,6,1,1,29,29,29
+AMD EPYC 9V45 96-Core Processor,portable,4,high-C-linear,297722.0,308476.0,674475.5,0.9651,2.1865,1,6,1,1,29,29,29
+AMD EPYC 9V45 96-Core Processor,portable,4,duplicate-rbf,1073931.5,1095061.5,1880404.5,0.9807,1.7172,2,6,1,1,71,71,71
+AMD EPYC 9V45 96-Core Processor,portable,4,duplicate-poly,765252.5,764697.0,1606152.0,1.0007,2.1004,2,6,1,1,71,71,71
+AMD EPYC 9V45 96-Core Processor,portable,4,imbalance-rbf,2360660.5,2395502.0,2916753.0,0.9855,1.2176,3,6,1,1,176,176,176
+AMD EPYC 9V45 96-Core Processor,portable,4,duplicate-linear,743350.5,744661.0,1571160.0,0.9982,2.1099,4,6,1,1,71,71,71
+AMD EPYC 9V45 96-Core Processor,portable,4,digits-parity-linear,39451893.0,39603589.0,53462906.5,0.9962,1.35,3,6,1,1,395,395,396
+AMD EPYC 9V45 96-Core Processor,portable,4,tall-linear,18680620.0,19214047.0,24582343.0,0.9722,1.2794,2,6,1,1,451,451,451
+AMD EPYC 9V45 96-Core Processor,portable,4,wide-linear,4788829.0,4286728.0,18910555.5,1.1171,4.4114,6,6,1,1,71,71,71
+AMD EPYC 9V45 96-Core Processor,portable,4,rank-deficient-linear,2420755.5,2456751.0,4208649.0,0.9853,1.7131,2,6,1,1,141,141,141
+AMD EPYC 9V45 96-Core Processor,portable,4,small-overlap-32x4-rbf,14573.5,10373.5,400872.5,1.4049,38.6439,6,6,1,1,40,40,40
+AMD EPYC 9V45 96-Core Processor,portable,4,small-separated-32x4-rbf,6146.5,5548.5,391592.0,1.1078,70.5762,6,6,1,1,40,40,40
+AMD EPYC 9V45 96-Core Processor,portable,4,small-overlap-64x4-rbf,44728.5,32613.5,444335.5,1.3715,13.6243,6,6,1,1,40,40,40
+AMD EPYC 9V45 96-Core Processor,portable,4,small-separated-64x4-rbf,16958.0,15930.0,406146.5,1.0645,25.4957,6,6,1,1,40,40,40
+AMD EPYC 9V45 96-Core Processor,portable,4,small-overlap-128x8-rbf,180430.5,126385.5,628882.5,1.4276,4.9759,6,6,1,1,40,40,40
+AMD EPYC 9V45 96-Core Processor,portable,4,small-separated-128x8-rbf,49457.0,44614.0,447992.0,1.1086,10.0415,6,6,1,1,40,40,40
+AMD EPYC 9V45 96-Core Processor,portable,4,small-overlap-256x12-rbf,706708.0,495347.5,1371241.0,1.4267,2.7682,6,6,1,1,40,40,40
+AMD EPYC 9V45 96-Core Processor,portable,4,small-separated-256x12-rbf,93101.5,88322.5,540404.5,1.0541,6.1185,6,6,1,1,40,40,40
+AMD EPYC 9V45 96-Core Processor,portable,4,small-overlap-192x48-rbf,837518.0,507569.5,1071867.0,1.6501,2.1118,6,6,1,1,40,40,40
+AMD EPYC 9V45 96-Core Processor,portable,4,small-separated-192x48-rbf,228806.0,198702.0,581495.0,1.1515,2.9265,6,6,1,1,40,40,40
+AMD EPYC 9V45 96-Core Processor,portable,4,small-overlap-96x4-rbf,86117.5,63095.5,502324.0,1.3649,7.9613,6,6,1,1,40,40,40
+AMD EPYC 9V45 96-Core Processor,portable,4,small-separated-96x4-rbf,22468.0,22677.5,420833.5,0.9908,18.5573,2,6,1,1,40,40,40
+AMD EPYC 9V45 96-Core Processor,portable,4,small-overlap-160x16-rbf,358080.0,239331.0,783186.0,1.4962,3.2724,6,6,1,1,40,40,40
+AMD EPYC 9V45 96-Core Processor,portable,4,small-separated-160x16-rbf,64553.5,61970.5,469417.5,1.0417,7.5749,5,6,1,1,40,40,40
+AMD EPYC 9V45 96-Core Processor,simd,1,scorecard-rbf,2061332.0,2084072.0,3927137.0,0.9891,1.8844,3,6,1,1,256,256,256
+AMD EPYC 9V45 96-Core Processor,simd,1,breast-cancer-rbf,744184.0,746340.0,1689588.0,0.9971,2.2638,2,6,1,1,126,126,126
+AMD EPYC 9V45 96-Core Processor,simd,1,breast-cancer-linear,345606.0,365994.5,1546164.0,0.9443,4.2246,0,6,1,1,126,126,126
+AMD EPYC 9V45 96-Core Processor,simd,1,digits-parity-rbf,13427573.5,13459317.0,12730848.5,0.9976,0.9459,2,2,1,1,396,396,396
+AMD EPYC 9V45 96-Core Processor,simd,1,overlap-rbf,1110413.0,1106045.0,2693655.0,1.0039,2.4354,4,6,1,1,113,113,113
+AMD EPYC 9V45 96-Core Processor,simd,1,overlap-linear,2148992.5,2128624.0,3425109.0,1.0096,1.6091,4,6,1,1,113,113,113
+AMD EPYC 9V45 96-Core Processor,simd,1,overlap-poly,1480759.5,1476572.0,2674869.5,1.0028,1.8115,3,6,1,1,113,113,113
+AMD EPYC 9V45 96-Core Processor,simd,1,high-C-rbf,118063.0,82992.0,571896.0,1.4226,6.891,6,6,1,1,29,29,29
+AMD EPYC 9V45 96-Core Processor,simd,1,high-C-linear,301913.0,297390.0,707067.5,1.0152,2.3776,4,6,1,1,29,29,29
+AMD EPYC 9V45 96-Core Processor,simd,1,duplicate-rbf,630029.0,639992.5,1952348.5,0.9844,3.0506,3,6,1,1,71,71,71
+AMD EPYC 9V45 96-Core Processor,simd,1,duplicate-poly,800356.5,793881.0,1649258.0,1.0082,2.0775,3,6,1,1,71,71,71
+AMD EPYC 9V45 96-Core Processor,simd,1,imbalance-rbf,1755342.5,1776060.0,3019997.5,0.9883,1.7004,0,6,1,1,176,176,176
+AMD EPYC 9V45 96-Core Processor,simd,1,duplicate-linear,773615.5,784522.0,1601553.0,0.9861,2.0414,3,6,1,1,71,71,71
+AMD EPYC 9V45 96-Core Processor,simd,1,digits-parity-linear,35050764.0,35527861.5,53421833.0,0.9866,1.5037,1,6,1,1,395,395,396
+AMD EPYC 9V45 96-Core Processor,simd,1,tall-linear,18636391.0,18240094.5,25062562.5,1.0217,1.374,3,6,1,1,451,451,451
+AMD EPYC 9V45 96-Core Processor,simd,1,wide-linear,4216723.0,3718605.0,19419766.5,1.134,5.2223,6,6,1,1,71,71,71
+AMD EPYC 9V45 96-Core Processor,simd,1,rank-deficient-linear,2531840.0,2501972.0,4285944.5,1.0119,1.713,4,6,1,1,141,141,141
+AMD EPYC 9V45 96-Core Processor,simd,1,small-overlap-32x4-rbf,11871.0,9475.0,411714.5,1.2529,43.4527,6,6,1,1,40,40,40
+AMD EPYC 9V45 96-Core Processor,simd,1,small-separated-32x4-rbf,5218.5,5218.5,407503.5,1.0,78.0882,3,6,1,1,40,40,40
+AMD EPYC 9V45 96-Core Processor,simd,1,small-overlap-64x4-rbf,31705.5,27093.0,459924.0,1.1702,16.9758,6,6,1,1,40,40,40
+AMD EPYC 9V45 96-Core Processor,simd,1,small-separated-64x4-rbf,13084.5,13725.5,414937.5,0.9533,30.2311,1,6,1,1,40,40,40
+AMD EPYC 9V45 96-Core Processor,simd,1,small-overlap-128x8-rbf,119879.5,100893.5,647795.0,1.1882,6.4206,6,6,1,1,40,40,40
+AMD EPYC 9V45 96-Core Processor,simd,1,small-separated-128x8-rbf,38336.0,35762.5,459895.5,1.072,12.8597,6,6,1,1,40,40,40
+AMD EPYC 9V45 96-Core Processor,simd,1,small-overlap-256x12-rbf,479619.0,386423.5,1411855.5,1.2412,3.6536,6,6,1,1,40,40,40
+AMD EPYC 9V45 96-Core Processor,simd,1,small-separated-256x12-rbf,72106.5,69730.5,560180.5,1.0341,8.0335,5,6,1,1,40,40,40
+AMD EPYC 9V45 96-Core Processor,simd,1,small-overlap-192x48-rbf,707675.0,457022.0,1094187.5,1.5484,2.3942,6,6,1,1,40,40,40
+AMD EPYC 9V45 96-Core Processor,simd,1,small-separated-192x48-rbf,199255.0,176844.5,593373.0,1.1267,3.3553,6,6,1,1,40,40,40
+AMD EPYC 9V45 96-Core Processor,simd,1,small-overlap-96x4-rbf,57516.5,50113.5,513007.5,1.1477,10.2369,6,6,1,1,40,40,40
+AMD EPYC 9V45 96-Core Processor,simd,1,small-separated-96x4-rbf,17285.0,19329.0,430035.0,0.8943,22.2482,0,6,1,1,40,40,40
+AMD EPYC 9V45 96-Core Processor,simd,1,small-overlap-160x16-rbf,267062.0,199726.5,800964.0,1.3371,4.0103,6,6,1,1,40,40,40
+AMD EPYC 9V45 96-Core Processor,simd,1,small-separated-160x16-rbf,51488.0,51534.5,488954.0,0.9991,9.4879,2,6,1,1,40,40,40
+AMD EPYC 9V45 96-Core Processor,simd,4,scorecard-rbf,2291241.5,2291796.5,3897208.5,0.9998,1.7005,3,6,1,1,256,256,256
+AMD EPYC 9V45 96-Core Processor,simd,4,breast-cancer-rbf,728276.0,724332.5,1705981.0,1.0054,2.3552,4,6,1,1,126,126,126
+AMD EPYC 9V45 96-Core Processor,simd,4,breast-cancer-linear,340604.5,357147.0,1554549.0,0.9537,4.3527,0,6,1,1,126,126,126
+AMD EPYC 9V45 96-Core Processor,simd,4,digits-parity-rbf,14425582.0,14398278.0,12841962.0,1.0019,0.8919,3,0,1,1,396,396,396
+AMD EPYC 9V45 96-Core Processor,simd,4,overlap-rbf,1065382.5,1090856.0,2696987.0,0.9766,2.4724,2,6,1,1,113,113,113
+AMD EPYC 9V45 96-Core Processor,simd,4,overlap-linear,2083544.0,2123511.0,3436611.5,0.9812,1.6184,1,6,1,1,113,113,113
+AMD EPYC 9V45 96-Core Processor,simd,4,overlap-poly,1460328.5,1470112.5,2643974.5,0.9933,1.7985,3,6,1,1,113,113,113
+AMD EPYC 9V45 96-Core Processor,simd,4,high-C-rbf,110430.5,79561.5,570274.0,1.388,7.1677,6,6,1,1,29,29,29
+AMD EPYC 9V45 96-Core Processor,simd,4,high-C-linear,299044.5,304125.5,700571.5,0.9833,2.3036,3,6,1,1,29,29,29
+AMD EPYC 9V45 96-Core Processor,simd,4,duplicate-rbf,604524.5,619837.5,1934333.0,0.9753,3.1207,1,6,1,1,71,71,71
+AMD EPYC 9V45 96-Core Processor,simd,4,duplicate-poly,773827.5,781201.0,1637522.0,0.9906,2.0962,2,6,1,1,71,71,71
+AMD EPYC 9V45 96-Core Processor,simd,4,imbalance-rbf,1720441.0,1743488.5,3008873.0,0.9868,1.7258,1,6,1,1,176,176,176
+AMD EPYC 9V45 96-Core Processor,simd,4,duplicate-linear,741433.5,752063.5,1595127.5,0.9859,2.121,1,6,1,1,71,71,71
+AMD EPYC 9V45 96-Core Processor,simd,4,digits-parity-linear,39629469.5,39680805.0,54237629.5,0.9987,1.3668,3,6,1,1,395,395,396
+AMD EPYC 9V45 96-Core Processor,simd,4,tall-linear,19981506.0,18922729.5,24870317.0,1.056,1.3143,4,6,1,1,451,451,451
+AMD EPYC 9V45 96-Core Processor,simd,4,wide-linear,4928434.5,4271987.0,19351724.0,1.1537,4.5299,6,6,1,1,71,71,71
+AMD EPYC 9V45 96-Core Processor,simd,4,rank-deficient-linear,2489208.0,2502822.5,4335616.5,0.9946,1.7323,4,6,1,1,141,141,141
+AMD EPYC 9V45 96-Core Processor,simd,4,small-overlap-32x4-rbf,10859.5,8377.5,416226.5,1.2963,49.6839,6,6,1,1,40,40,40
+AMD EPYC 9V45 96-Core Processor,simd,4,small-separated-32x4-rbf,4820.0,4596.5,407197.5,1.0486,88.5886,5,6,1,1,40,40,40
+AMD EPYC 9V45 96-Core Processor,simd,4,small-overlap-64x4-rbf,30118.0,24760.5,458275.0,1.2164,18.5083,6,6,1,1,40,40,40
+AMD EPYC 9V45 96-Core Processor,simd,4,small-separated-64x4-rbf,12489.5,12737.5,418862.5,0.9805,32.8842,1,6,1,1,40,40,40
+AMD EPYC 9V45 96-Core Processor,simd,4,small-overlap-128x8-rbf,113987.5,96588.5,654695.5,1.1801,6.7782,5,6,1,1,40,40,40
+AMD EPYC 9V45 96-Core Processor,simd,4,small-separated-128x8-rbf,36308.0,33951.5,461536.5,1.0694,13.594,6,6,1,1,40,40,40
+AMD EPYC 9V45 96-Core Processor,simd,4,small-overlap-256x12-rbf,464585.5,375072.5,1424851.5,1.2387,3.7989,6,6,1,1,40,40,40
+AMD EPYC 9V45 96-Core Processor,simd,4,small-separated-256x12-rbf,67021.0,66348.0,564095.5,1.0101,8.5021,4,6,1,1,40,40,40
+AMD EPYC 9V45 96-Core Processor,simd,4,small-overlap-192x48-rbf,682549.0,440368.0,1082018.5,1.55,2.4571,6,6,1,1,40,40,40
+AMD EPYC 9V45 96-Core Processor,simd,4,small-separated-192x48-rbf,193704.0,170713.5,594054.0,1.1347,3.4798,6,6,1,1,40,40,40
+AMD EPYC 9V45 96-Core Processor,simd,4,small-overlap-96x4-rbf,54196.0,46798.5,515233.0,1.1581,11.0096,6,6,1,1,40,40,40
+AMD EPYC 9V45 96-Core Processor,simd,4,small-separated-96x4-rbf,16097.0,17994.5,431814.0,0.8946,23.997,0,6,1,1,40,40,40
+AMD EPYC 9V45 96-Core Processor,simd,4,small-overlap-160x16-rbf,256920.0,193011.5,808375.5,1.3311,4.1882,6,6,1,1,40,40,40
+AMD EPYC 9V45 96-Core Processor,simd,4,small-separated-160x16-rbf,48497.5,48076.5,482762.5,1.0088,10.0415,5,6,1,1,40,40,40
+Neoverse-N2,portable,1,scorecard-rbf,4898151.5,4951644.5,8193352.0,0.9892,1.6547,2,6,1,1,256,256,256
+Neoverse-N2,portable,1,breast-cancer-rbf,1700065.5,1658944.0,2934555.5,1.0248,1.7689,6,6,1,1,126,126,126
+Neoverse-N2,portable,1,breast-cancer-linear,579303.5,576022.0,2194020.5,1.0057,3.8089,5,6,1,1,126,126,126
+Neoverse-N2,portable,1,digits-parity-rbf,27505523.0,27339222.0,31337344.5,1.0061,1.1462,4,6,1,1,396,396,396
+Neoverse-N2,portable,1,overlap-rbf,2890297.0,2859395.0,5249260.5,1.0108,1.8358,3,6,1,1,113,113,113
+Neoverse-N2,portable,1,overlap-linear,2871764.5,2863104.5,5533823.5,1.003,1.9328,3,6,1,1,113,113,113
+Neoverse-N2,portable,1,overlap-poly,2087719.5,2092748.0,4553185.0,0.9976,2.1757,2,6,1,1,113,113,113
+Neoverse-N2,portable,1,high-C-rbf,274951.5,175196.0,1049297.0,1.5694,5.9893,6,6,1,1,29,29,29
+Neoverse-N2,portable,1,high-C-linear,464211.0,463965.0,1202217.0,1.0005,2.5912,2,6,1,1,29,29,29
+Neoverse-N2,portable,1,duplicate-rbf,1946925.0,1927609.0,4054894.0,1.01,2.1036,5,6,1,1,71,71,71
+Neoverse-N2,portable,1,duplicate-poly,1134747.0,1145130.5,3144865.0,0.9909,2.7463,2,6,1,1,71,71,71
+Neoverse-N2,portable,1,imbalance-rbf,3969427.0,3964974.5,6159864.5,1.0011,1.5536,3,6,1,1,176,176,176
+Neoverse-N2,portable,1,duplicate-linear,1066151.5,1072138.5,3061460.5,0.9944,2.8555,4,6,1,1,71,71,71
+Neoverse-N2,portable,1,digits-parity-linear,55490855.0,55143803.5,82064785.5,1.0063,1.4882,4,6,1,1,395,395,396
+Neoverse-N2,portable,1,tall-linear,22970287.5,23652773.5,52183484.0,0.9711,2.2062,2,6,1,1,451,451,451
+Neoverse-N2,portable,1,wide-linear,6438312.0,5053077.0,22553880.5,1.2741,4.4634,6,6,1,1,71,71,71
+Neoverse-N2,portable,1,rank-deficient-linear,3230739.5,3263446.5,7620362.0,0.99,2.3351,2,6,1,1,141,141,141
+Neoverse-N2,portable,1,small-overlap-32x4-rbf,26046.5,19592.5,697911.0,1.3294,35.6213,6,6,1,1,40,40,40
+Neoverse-N2,portable,1,small-separated-32x4-rbf,10031.5,9963.5,667396.5,1.0068,66.9841,3,6,1,1,40,40,40
+Neoverse-N2,portable,1,small-overlap-64x4-rbf,79179.5,61597.0,800097.5,1.2854,12.9892,6,6,1,1,40,40,40
+Neoverse-N2,portable,1,small-separated-64x4-rbf,28363.0,27996.5,697359.5,1.0131,24.9088,4,6,1,1,40,40,40
+Neoverse-N2,portable,1,small-overlap-128x8-rbf,330573.5,239559.0,1228362.5,1.3799,5.1276,6,6,1,1,40,40,40
+Neoverse-N2,portable,1,small-separated-128x8-rbf,86330.5,80464.5,787523.0,1.0729,9.7872,6,6,1,1,40,40,40
+Neoverse-N2,portable,1,small-overlap-256x12-rbf,1280472.5,941788.5,2659618.5,1.3596,2.824,6,6,1,1,40,40,40
+Neoverse-N2,portable,1,small-separated-256x12-rbf,161980.5,159406.5,959529.0,1.0161,6.0194,5,6,1,1,40,40,40
+Neoverse-N2,portable,1,small-overlap-192x48-rbf,1502044.5,919669.0,2458613.0,1.6332,2.6734,6,6,1,1,40,40,40
+Neoverse-N2,portable,1,small-separated-192x48-rbf,401980.0,361457.5,1142059.0,1.1121,3.1596,6,6,1,1,40,40,40
+Neoverse-N2,portable,1,small-overlap-96x4-rbf,156859.5,119504.5,947297.5,1.3126,7.9269,6,6,1,1,40,40,40
+Neoverse-N2,portable,1,small-separated-96x4-rbf,39432.0,40025.5,720767.5,0.9852,18.0077,0,6,1,1,40,40,40
+Neoverse-N2,portable,1,small-overlap-160x16-rbf,674137.0,454371.5,1646948.5,1.4837,3.6247,6,6,1,1,40,40,40
+Neoverse-N2,portable,1,small-separated-160x16-rbf,114908.5,111002.5,839800.0,1.0352,7.5656,5,6,1,1,40,40,40
+Neoverse-N2,portable,4,scorecard-rbf,3716634.5,3692465.0,8067866.0,1.0065,2.185,4,6,1,1,256,256,256
+Neoverse-N2,portable,4,breast-cancer-rbf,1665112.5,1633757.5,2927878.5,1.0192,1.7921,6,6,1,1,126,126,126
+Neoverse-N2,portable,4,breast-cancer-linear,561511.0,562040.5,2195686.0,0.9991,3.9066,3,6,1,1,126,126,126
+Neoverse-N2,portable,4,digits-parity-rbf,21953874.5,21899834.0,30762558.5,1.0025,1.4047,4,6,1,1,396,396,396
+Neoverse-N2,portable,4,overlap-rbf,2827322.0,2796867.5,5193689.0,1.0109,1.857,3,6,1,1,113,113,113
+Neoverse-N2,portable,4,overlap-linear,2815409.0,2836580.0,5480798.0,0.9925,1.9322,2,6,1,1,113,113,113
+Neoverse-N2,portable,4,overlap-poly,2022329.5,2023248.0,4533657.5,0.9995,2.2408,4,6,1,1,113,113,113
+Neoverse-N2,portable,4,high-C-rbf,266928.0,168853.0,1051142.0,1.5808,6.2252,6,6,1,1,29,29,29
+Neoverse-N2,portable,4,high-C-linear,452969.0,455235.5,1202766.5,0.995,2.6421,1,6,1,1,29,29,29
+Neoverse-N2,portable,4,duplicate-rbf,1873376.5,1850608.0,4031173.0,1.0123,2.1783,5,6,1,1,71,71,71
+Neoverse-N2,portable,4,duplicate-poly,1073385.0,1086650.5,3139299.5,0.9878,2.889,2,6,1,1,71,71,71
+Neoverse-N2,portable,4,imbalance-rbf,3938757.0,3934007.5,6132994.0,1.0012,1.559,4,6,1,1,176,176,176
+Neoverse-N2,portable,4,duplicate-linear,1007714.5,1010027.0,3052120.5,0.9977,3.0218,2,6,1,1,71,71,71
+Neoverse-N2,portable,4,digits-parity-linear,60082876.5,59131448.0,81211457.0,1.0161,1.3734,5,6,1,1,395,395,396
+Neoverse-N2,portable,4,tall-linear,24183833.5,23871239.5,51498771.5,1.0131,2.1574,2,6,1,1,451,451,451
+Neoverse-N2,portable,4,wide-linear,7682983.5,6357242.0,22498083.0,1.2085,3.539,6,6,1,1,71,71,71
+Neoverse-N2,portable,4,rank-deficient-linear,3200249.0,3206349.0,7533971.0,0.9981,2.3497,4,6,1,1,141,141,141
+Neoverse-N2,portable,4,small-overlap-32x4-rbf,25545.5,17732.5,697579.0,1.4406,39.339,6,6,1,1,40,40,40
+Neoverse-N2,portable,4,small-separated-32x4-rbf,9961.0,9254.5,667953.0,1.0763,72.176,6,6,1,1,40,40,40
+Neoverse-N2,portable,4,small-overlap-64x4-rbf,77534.0,57144.0,800332.0,1.3568,14.0055,6,6,1,1,40,40,40
+Neoverse-N2,portable,4,small-separated-64x4-rbf,27549.5,26293.5,699887.0,1.0478,26.6183,6,6,1,1,40,40,40
+Neoverse-N2,portable,4,small-overlap-128x8-rbf,321193.5,230981.0,1229448.5,1.3906,5.3227,6,6,1,1,40,40,40
+Neoverse-N2,portable,4,small-separated-128x8-rbf,84000.5,76961.0,785502.5,1.0915,10.2065,6,6,1,1,40,40,40
+Neoverse-N2,portable,4,small-overlap-256x12-rbf,1247623.5,909128.0,2658923.5,1.3723,2.9247,6,6,1,1,40,40,40
+Neoverse-N2,portable,4,small-separated-256x12-rbf,157550.5,154126.5,953280.5,1.0222,6.1851,5,6,1,1,40,40,40
+Neoverse-N2,portable,4,small-overlap-192x48-rbf,1476974.0,900885.0,2453701.0,1.6395,2.7237,6,6,1,1,40,40,40
+Neoverse-N2,portable,4,small-separated-192x48-rbf,396296.5,353213.0,1145819.5,1.122,3.244,6,6,1,1,40,40,40
+Neoverse-N2,portable,4,small-overlap-96x4-rbf,151813.5,114016.0,947286.0,1.3315,8.3084,6,6,1,1,40,40,40
+Neoverse-N2,portable,4,small-separated-96x4-rbf,37867.5,38011.5,721155.0,0.9962,18.972,2,6,1,1,40,40,40
+Neoverse-N2,portable,4,small-overlap-160x16-rbf,653374.0,443404.0,1646097.0,1.4735,3.7124,6,6,1,1,40,40,40
+Neoverse-N2,portable,4,small-separated-160x16-rbf,109727.5,106808.5,836938.0,1.0273,7.8359,5,6,1,1,40,40,40
+Neoverse-N2,simd,1,scorecard-rbf,4076039.5,3994687.0,8066087.0,1.0204,2.0192,5,6,1,1,256,256,256
+Neoverse-N2,simd,1,breast-cancer-rbf,1452564.0,1401496.0,2930090.0,1.0364,2.0907,6,6,1,1,126,126,126
+Neoverse-N2,simd,1,breast-cancer-linear,572894.5,568654.0,2193597.5,1.0075,3.8575,4,6,1,1,126,126,126
+Neoverse-N2,simd,1,digits-parity-rbf,24968617.0,24811298.0,31156264.5,1.0063,1.2557,2,6,1,1,396,396,396
+Neoverse-N2,simd,1,overlap-rbf,2242737.0,2239530.5,5207065.0,1.0014,2.3251,4,6,1,1,113,113,113
+Neoverse-N2,simd,1,overlap-linear,2862614.0,2828294.0,5482374.5,1.0121,1.9384,5,6,1,1,113,113,113
+Neoverse-N2,simd,1,overlap-poly,2074177.0,2057771.0,4546042.5,1.008,2.2092,3,6,1,1,113,113,113
+Neoverse-N2,simd,1,high-C-rbf,231685.5,174009.0,1058097.0,1.3315,6.0807,6,6,1,1,29,29,29
+Neoverse-N2,simd,1,high-C-linear,458603.5,465038.0,1213244.0,0.9862,2.6089,0,6,1,1,29,29,29
+Neoverse-N2,simd,1,duplicate-rbf,1454849.5,1423989.5,4033698.5,1.0217,2.8327,6,6,1,1,71,71,71
+Neoverse-N2,simd,1,duplicate-poly,1118848.0,1122272.5,3139591.0,0.9969,2.7975,3,6,1,1,71,71,71
+Neoverse-N2,simd,1,imbalance-rbf,3319478.5,3258823.5,6136349.5,1.0186,1.883,6,6,1,1,176,176,176
+Neoverse-N2,simd,1,duplicate-linear,1050158.0,1051023.0,3062394.5,0.9992,2.9137,2,6,1,1,71,71,71
+Neoverse-N2,simd,1,digits-parity-linear,55325907.0,55190329.0,82033645.5,1.0025,1.4864,2,6,1,1,395,395,396
+Neoverse-N2,simd,1,tall-linear,23320890.5,23022295.0,51707904.5,1.013,2.246,5,6,1,1,451,451,451
+Neoverse-N2,simd,1,wide-linear,6417428.5,5035507.0,22503551.0,1.2744,4.469,6,6,1,1,71,71,71
+Neoverse-N2,simd,1,rank-deficient-linear,3197402.0,3205572.0,7569069.0,0.9975,2.3612,3,6,1,1,141,141,141
+Neoverse-N2,simd,1,small-overlap-32x4-rbf,20765.5,19086.0,704579.0,1.088,36.916,6,6,1,1,40,40,40
+Neoverse-N2,simd,1,small-separated-32x4-rbf,8314.5,9702.5,674539.0,0.8569,69.5222,0,6,1,1,40,40,40
+Neoverse-N2,simd,1,small-overlap-64x4-rbf,61275.5,59934.0,806267.5,1.0224,13.4526,6,6,1,1,40,40,40
+Neoverse-N2,simd,1,small-separated-64x4-rbf,23315.0,27670.5,705127.5,0.8426,25.483,0,6,1,1,40,40,40
+Neoverse-N2,simd,1,small-overlap-128x8-rbf,248547.5,236871.0,1231279.5,1.0493,5.1981,6,6,1,1,40,40,40
+Neoverse-N2,simd,1,small-separated-128x8-rbf,70159.5,79212.0,792634.0,0.8857,10.0065,0,6,1,1,40,40,40
+Neoverse-N2,simd,1,small-overlap-256x12-rbf,1014585.5,929705.5,2663303.0,1.0913,2.8647,6,6,1,1,40,40,40
+Neoverse-N2,simd,1,small-separated-256x12-rbf,132563.5,158952.0,959969.0,0.834,6.0394,0,6,1,1,40,40,40
+Neoverse-N2,simd,1,small-overlap-192x48-rbf,1309386.5,915897.5,2459165.5,1.4296,2.685,6,6,1,1,40,40,40
+Neoverse-N2,simd,1,small-separated-192x48-rbf,357662.5,359906.5,1147353.0,0.9938,3.1879,3,6,1,1,40,40,40
+Neoverse-N2,simd,1,small-overlap-96x4-rbf,117353.5,118038.0,959110.5,0.9942,8.1254,1,6,1,1,40,40,40
+Neoverse-N2,simd,1,small-separated-96x4-rbf,31139.0,39766.5,724619.0,0.783,18.2218,0,6,1,1,40,40,40
+Neoverse-N2,simd,1,small-overlap-160x16-rbf,548095.5,453174.5,1641372.0,1.2095,3.6219,6,6,1,1,40,40,40
+Neoverse-N2,simd,1,small-separated-160x16-rbf,94875.5,110180.5,842725.0,0.8611,7.6486,0,6,1,1,40,40,40
+Neoverse-N2,simd,4,scorecard-rbf,3316535.5,3364712.5,8025120.0,0.9857,2.3851,3,6,1,1,256,256,256
+Neoverse-N2,simd,4,breast-cancer-rbf,1406997.0,1383136.5,2921687.0,1.0173,2.1124,6,6,1,1,126,126,126
+Neoverse-N2,simd,4,breast-cancer-linear,558738.0,561180.5,2185360.0,0.9956,3.8942,2,6,1,1,126,126,126
+Neoverse-N2,simd,4,digits-parity-rbf,20945738.0,20999069.5,30767825.0,0.9975,1.4652,2,6,1,1,396,396,396
+Neoverse-N2,simd,4,overlap-rbf,2214358.5,2181690.0,5188622.0,1.015,2.3783,6,6,1,1,113,113,113
+Neoverse-N2,simd,4,overlap-linear,2828771.0,2823115.5,5478404.0,1.002,1.9406,4,6,1,1,113,113,113
+Neoverse-N2,simd,4,overlap-poly,2015106.5,2025502.0,4530119.0,0.9949,2.2365,3,6,1,1,113,113,113
+Neoverse-N2,simd,4,high-C-rbf,226457.0,168222.0,1038859.0,1.3462,6.1755,6,6,1,1,29,29,29
+Neoverse-N2,simd,4,high-C-linear,450410.5,456138.0,1192526.0,0.9874,2.6144,0,6,1,1,29,29,29
+Neoverse-N2,simd,4,duplicate-rbf,1395015.5,1369020.5,4023715.5,1.019,2.9391,6,6,1,1,71,71,71
+Neoverse-N2,simd,4,duplicate-poly,1075092.5,1082997.5,3127101.0,0.9927,2.8874,3,6,1,1,71,71,71
+Neoverse-N2,simd,4,imbalance-rbf,3257688.0,3239994.5,6123367.0,1.0055,1.8899,5,6,1,1,176,176,176
+Neoverse-N2,simd,4,duplicate-linear,1007756.0,1009334.5,3046061.5,0.9984,3.0179,2,6,1,1,71,71,71
+Neoverse-N2,simd,4,digits-parity-linear,59996422.0,59017702.0,81416234.5,1.0166,1.3795,5,6,1,1,395,395,396
+Neoverse-N2,simd,4,tall-linear,23323167.0,23463939.5,51716007.0,0.994,2.2041,3,6,1,1,451,451,451
+Neoverse-N2,simd,4,wide-linear,7640852.0,6295349.0,22464571.0,1.2137,3.5684,6,6,1,1,71,71,71
+Neoverse-N2,simd,4,rank-deficient-linear,3228877.0,3210107.5,7518810.5,1.0058,2.3422,5,6,1,1,141,141,141
+Neoverse-N2,simd,4,small-overlap-32x4-rbf,21025.5,17830.0,688442.5,1.1792,38.6115,6,6,1,1,40,40,40
+Neoverse-N2,simd,4,small-separated-32x4-rbf,8571.5,9307.0,660175.0,0.921,70.9332,0,6,1,1,40,40,40
+Neoverse-N2,simd,4,small-overlap-64x4-rbf,61311.0,57251.5,792366.0,1.0709,13.8401,6,6,1,1,40,40,40
+Neoverse-N2,simd,4,small-separated-64x4-rbf,23003.0,26456.0,688094.0,0.8695,26.009,0,6,1,1,40,40,40
+Neoverse-N2,simd,4,small-overlap-128x8-rbf,247578.5,231334.5,1212771.5,1.0702,5.2425,6,6,1,1,40,40,40
+Neoverse-N2,simd,4,small-separated-128x8-rbf,68823.0,77008.5,773642.5,0.8937,10.0462,0,6,1,1,40,40,40
+Neoverse-N2,simd,4,small-overlap-256x12-rbf,997094.5,914651.5,2648176.5,1.0901,2.8953,6,6,1,1,40,40,40
+Neoverse-N2,simd,4,small-separated-256x12-rbf,129571.5,154467.5,944615.5,0.8388,6.1153,0,6,1,1,40,40,40
+Neoverse-N2,simd,4,small-overlap-192x48-rbf,1305631.5,899206.0,2442171.0,1.452,2.7159,6,6,1,1,40,40,40
+Neoverse-N2,simd,4,small-separated-192x48-rbf,356577.0,352716.5,1132310.0,1.0109,3.2103,5,6,1,1,40,40,40
+Neoverse-N2,simd,4,small-overlap-96x4-rbf,116949.0,114199.5,936776.0,1.0241,8.203,5,6,1,1,40,40,40
+Neoverse-N2,simd,4,small-separated-96x4-rbf,30908.0,38103.5,710660.0,0.8112,18.6508,0,6,1,1,40,40,40
+Neoverse-N2,simd,4,small-overlap-160x16-rbf,532189.0,440929.0,1627778.0,1.207,3.6917,6,6,1,1,40,40,40
+Neoverse-N2,simd,4,small-separated-160x16-rbf,91945.5,106745.0,831644.0,0.8614,7.7909,0,6,1,1,40,40,40

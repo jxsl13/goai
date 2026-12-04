@@ -1,0 +1,26 @@
+ProductName:		macOS
+ProductVersion:		27.0.1
+BuildVersion:		26A434
+hw.model: Mac14,10
+hw.memsize: 34359738368
+hw.physicalcpu: 12
+hw.logicalcpu: 12
+hw.perflevel0.physicalcpu: 8
+hw.perflevel1.physicalcpu: 4
+machdep.cpu.brand_string: Apple M2 Pro
+go version go1.27.4 darwin/arm64
+Python 3.14.7
+numpy==2.5.5
+scipy==1.18.1
+scikit-learn==1.9.1
+threadpoolctl==3.8.0
+de421777e92014f796984cdaacb8b47fbd6b810e
+b3e94f0bb7aa63950763f35e2330fbc6737bc93c
+C++ flags: -O3 -DNDEBUG -std=c++20 -march=native
+OpenMP adds: -Xpreprocessor -fopenmp -lomp (Homebrew libomp 22.1.8)
+Apple clang version 21.0.0 (clang-2100.4.1.1)
+Target: arm64-apple-darwin27.0.0
+Thread model: posix
+InstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin
+6b907139084abf2da4d6d3cb10dc3b7eaffa2fbb
+de421777e92014f796984cdaacb8b47fbd6b810e

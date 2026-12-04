@@ -136,11 +136,11 @@ figure on file to pair).
 
 ---
 
-On December 4, GoAI fitted all 17 binary SVM fixtures faster than scikit-learn
-1.9.1 on M2 Pro in portable and SIMD builds, with one and twelve workers.
-Against upstream C++ LIBSVM 3.37, GoAI led on 16 of 17. On the remaining
-99-row high-C RBF fit, one-worker SIMD GoAI took 0.143 ms and serial LIBSVM
-took 0.114 ms. [Fit times, hardware and model quality](internal/benchcompare/leadership/evidence/svc-linear-20261204/README.md)
+On December 4, one-worker SIMD GoAI on M2 Pro fitted 17 of the original 17
+binary SVM fixtures faster than scikit-learn and both upstream C++ LIBSVM
+builds. With fourteen additional small RBF fixtures, it led on 24 of 31.
+The 99-row high-C fit took 0.111 ms for GoAI and 0.114 ms for serial
+LIBSVM. [All shapes, timing boundaries and model quality](internal/benchcompare/leadership/evidence/svc-small-rbf-20261204/README.md)
 
 For masked-diffusion generation on M2 Pro, the fastest tested GoAI SIMD and
 PyTorch 2.15.0 eager CPU latencies were 2.549 and 2.705 ms at vocabulary
@@ -673,6 +673,9 @@ Other kernels vs the same-box incumbents:
 | MatMul f32 1024³ on GPU, queued resident | 5,097 GFLOP/s | MLX 4,831, torch-mps 4,743 | GoAI led 8/8 M2 campaigns on December 3 |
 
 ## 5. Classical ML — vs scikit-learn
+
+The small-RBF extension adds fourteen overlapping and separated datasets.
+[31-fixture comparison with C++ LIBSVM and scikit-learn](internal/benchcompare/leadership/evidence/svc-small-rbf-20261204/README.md)
 
 The December SVC comparison uses 17 fixtures and checks training convergence
 and held-out predictions. In the one-worker M2 Pro SIMD build, solving the

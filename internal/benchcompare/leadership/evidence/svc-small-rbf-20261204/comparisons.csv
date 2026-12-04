@@ -1,0 +1,13 @@
+host,build,workers,previous_qualified,current_qualified,previous_faster_sklearn,new_faster_previous,new_faster_sklearn,previous_sign_matches,current_sign_matches,queries
+Apple M2 Pro,portable,1,31,31,31,16,31,3308,3308,3309
+Apple M2 Pro,portable,12,31,31,31,18,31,3308,3308,3309
+Apple M2 Pro,simd,1,31,31,31,11,31,3308,3308,3309
+Apple M2 Pro,simd,12,31,31,31,8,31,3308,3308,3309
+AMD EPYC 9V45 96-Core Processor,portable,1,31,31,30,16,30,3308,3308,3309
+AMD EPYC 9V45 96-Core Processor,portable,4,31,31,30,16,30,3308,3308,3309
+AMD EPYC 9V45 96-Core Processor,simd,1,31,31,30,19,30,3308,3308,3309
+AMD EPYC 9V45 96-Core Processor,simd,4,31,31,30,17,30,3308,3308,3309
+Neoverse-N2,portable,1,31,31,31,24,31,3308,3308,3309
+Neoverse-N2,portable,4,31,31,31,23,31,3308,3308,3309
+Neoverse-N2,simd,1,31,31,31,19,31,3308,3308,3309
+Neoverse-N2,simd,4,31,31,31,17,31,3308,3308,3309
