@@ -1,4 +1,4 @@
-//go:build arm64 && goexperiment.simd
+//go:build (amd64 || arm64) && goexperiment.simd
 
 package classic
 

@@ -5,6 +5,8 @@ import (
 	"math"
 	"runtime"
 	"sync/atomic"
+
+	"github.com/jxsl13/goai/internal/simd"
 )
 
 // SVMKernel selects the kernel function K(x,z) an [SVC] uses to measure
@@ -373,7 +375,7 @@ func rbfColumnBand(dst, x []float64, rows [][]float64, gamma float64) {
 		}
 		dst[i] = sum
 	}
-	rbfExp(dst, -gamma)
+	simd.ExpScaledF64(dst, dst, -gamma)
 }
 
 // column returns K(:,i): K(xᵢ,xₜ) for every t, computing and caching on a miss.
