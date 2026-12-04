@@ -14,7 +14,7 @@ import (
 func TestPreparedDecodeAttention(t *testing.T) {
 	old := runtime.GOMAXPROCS(1)
 	defer runtime.GOMAXPROCS(old)
-	const heads, kv, dim = 16, 2, 64
+	const heads, kv, dim = 40, 2, 64
 	cpu, _ := backend.Get(backend.CPU)
 	native, _ := backend.Get(backend.BLAS)
 	ctx := backend.NewContext().WithBackend(cpu)
@@ -187,5 +187,40 @@ func TestPackedSlidingWindowRetainsBoundedRows(t *testing.T) {
 	}
 	if !c.update(k, v, 3, 4, 0) || c.first != 0 || c.lastInvalid != 6 {
 		t.Fatal("growing the window failed to restore the earlier rows")
+	}
+}
+
+func TestPreparedShortLinuxArmGroupUsesOrdinaryAttention(t *testing.T) {
+	if runtime.GOOS != "linux" || runtime.GOARCH != "arm64" {
+		t.Skip("Linux Arm short-group dispatch")
+	}
+	old := runtime.GOMAXPROCS(1)
+	defer runtime.GOMAXPROCS(old)
+	cpu, _ := backend.Get(backend.CPU)
+	native, _ := backend.Get(backend.BLAS)
+	q := tensor.New(tensor.F32, tensor.Shape{1, 16 * 64})
+	k := tensor.New(tensor.F32, tensor.Shape{32, 2 * 64})
+	v := tensor.New(tensor.F32, k.Shape())
+	for j := range v.Storage().F32() {
+		v.Storage().F32()[j] = float32(j%31) / 31
+	}
+	in := []*tensor.Tensor{q, k, v}
+	a := backend.AttnAttrs{Heads: 16, KVHeads: 2}
+	ctx := backend.NewContext().WithBackend(cpu)
+	if decodeAttentionWithCache(ctx.WithBackend(native), in, a, new(attentionCache)) != nil {
+		t.Fatal("short group used the native kernel")
+	}
+	want, err := backend.Execute(ctx, backend.OpMHA, in, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := ctx.WithOpBackend(backend.OpMHA, backend.BLAS).NewAppendOnlyAttention(tensor.F32)(q, k, v, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for j, x := range want[0].Storage().F32() {
+		if math.Float32bits(x) != math.Float32bits(got.Storage().F32()[j]) {
+			t.Fatalf("fallback feature %d differs", j)
+		}
 	}
 }
