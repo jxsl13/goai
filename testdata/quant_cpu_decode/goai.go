@@ -57,7 +57,9 @@ func main() {
 		if _, ok := p.Kernel(backend.OpMHA, tensor.F32); !ok {
 			panic(fmt.Sprintf("attention backend %q does not provide float32 MHA", name))
 		}
-		ctx = ctx.WithOpBackend(backend.OpMHA, name)
+		if name != cpu.Name() {
+			ctx = ctx.WithOpBackend(backend.OpMHA, name)
+		}
 	}
 	f, err := os.Open(path)
 	check(err)
@@ -169,8 +171,18 @@ func concurrent(model *nlp.QuantLlama, ctx *backend.Context, ids []int, out stri
 		u1, s1 := usage()
 		return ns, u1 - u0, s1 - s0
 	}
+	prefixes := []int{0, 16}
+	tracePrefix := 0
+	if value := os.Getenv("GOAI_QUANT_CPU_BENCH_PREFIX"); value != "" {
+		n, err := strconv.Atoi(value)
+		if err != nil || n < 0 || n > model.Config.Ctx-len(ids) {
+			panic("concurrent prefix outside model context")
+		}
+		prefixes = []int{n}
+		tracePrefix = n
+	}
 	trace := make([]float32, streams*len(ids)*model.Config.Vocab)
-	run(0, len(ids), trace)
+	run(tracePrefix, len(ids), trace)
 	f, err := os.Create(filepath.Join(out, "logits.f32"))
 	check(err)
 	check(binary.Write(f, binary.LittleEndian, trace))
@@ -179,7 +191,7 @@ func concurrent(model *nlp.QuantLlama, ctx *backend.Context, ids []int, out stri
 	check(err)
 	_, err = fmt.Fprintln(f, "streams,prefix,steps,sample,ns,user_ns,sys_ns")
 	check(err)
-	for _, prefix := range []int{0, 16} {
+	for _, prefix := range prefixes {
 		for rep := -1; rep < samples; rep++ {
 			ns, user, system := run(prefix, 16, nil)
 			if rep >= 0 {
@@ -224,7 +236,7 @@ func longAttention(model *nlp.QuantLlama, ctx *backend.Context, ids []int, out s
 	check(err)
 	logits, err := os.Create(filepath.Join(out, "logits.f32"))
 	check(err)
-	_, err = fmt.Fprintln(timings, "prefix,position,steps,sample,ns")
+	_, err = fmt.Fprintln(timings, "prefix,position,steps,sample,ns,user_ns,sys_ns")
 	check(err)
 	pos := 0
 	next := func() *tensor.Tensor {
@@ -240,12 +252,14 @@ func longAttention(model *nlp.QuantLlama, ctx *backend.Context, ids []int, out s
 		for sample := 1; sample <= samples; sample++ {
 			var trace [steps]*tensor.Tensor
 			startPos := pos
+			u0, s0 := usage()
 			start := time.Now()
 			for i := range trace {
 				trace[i] = next()
 			}
 			ns := time.Since(start).Nanoseconds()
-			_, err = fmt.Fprintf(timings, "%d,%d,%d,%d,%d\n", prefix, startPos, steps, sample, ns)
+			u1, s1 := usage()
+			_, err = fmt.Fprintf(timings, "%d,%d,%d,%d,%d,%d,%d\n", prefix, startPos, steps, sample, ns, u1-u0, s1-s0)
 			check(err)
 			for _, t := range trace {
 				check(binary.Write(logits, binary.LittleEndian, t.Storage().F32()[t.Offset():][:model.Config.Vocab]))

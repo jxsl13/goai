@@ -1,0 +1,33 @@
+//go:build q8k && cgo && (arm64 || amd64) && (darwin || linux)
+
+package cpuq8k
+
+import (
+	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/tensor"
+)
+
+// The ordinary CPU attention kernel can use the same cores as the native
+// projection helpers. Park idle helpers before a sufficiently large
+// single-query call. The next projection wakes only the helpers it needs.
+func (p provider) attention(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs) ([]*tensor.Tensor, error) {
+	if p.pool != nil && shouldParkForAttention(in, attrs) {
+		p.pool.parkIdle()
+	}
+	return p.mha(ctx.WithBackend(p.cpu), in, attrs)
+}
+
+func shouldParkForAttention(in []*tensor.Tensor, attrs backend.Attrs) bool {
+	if len(in) != 3 || in[0].Ndim() != 2 || in[1].Ndim() != 2 || in[0].Shape()[0] != 1 {
+		return false
+	}
+	width, keys := in[0].Shape()[1], in[1].Shape()[0]
+	a, _ := attrs.(backend.AttnAttrs)
+	if a.Window > 0 {
+		keys = min(keys, a.Window)
+	}
+	// Use visible key rows so a short sliding window stays on the warm
+	// projection path regardless of the total cache length.
+	const minElements = 1 << 19
+	return width > 0 && keys > (minElements-1)/width
+}

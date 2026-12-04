@@ -1,4 +1,4 @@
-"""Compare long-cache CPUQ8K decoding with ordinary and native BLAS attention."""
+"""Compare CPUQ8K attention providers and optional llama.cpp on long caches."""
 
 import argparse
 import csv
@@ -62,6 +62,8 @@ def compare(args):
         "minimum_cosine",
         "top1_matches_of_16",
         "max_abs_logit_difference",
+        "user_ns",
+        "sys_ns",
     ]
     with (
         tempfile.TemporaryDirectory() as td,
@@ -79,7 +81,11 @@ def compare(args):
             ):
                 env[name] = str(workers)
             for campaign in range(1, args.rounds + 1):
-                engines = ["cpu", "blas", "llamacpp"] if args.cpp else ["cpu", "blas"]
+                engines = (
+                    [args.control_backend, args.attention_backend, "llamacpp"]
+                    if args.cpp
+                    else [args.control_backend, args.attention_backend]
+                )
                 offset = (campaign - 1) % len(engines)
                 order = engines[offset:] + engines[:offset]
                 if args.cpp and (campaign - 1) // len(engines) % 2:
@@ -135,9 +141,16 @@ def compare(args):
                         )
                     results[engine] = read_trace(dest, args.samples)
                 top1 = 0
-                for i, cpu_row in enumerate(results["cpu"][0]):
-                    reference = results["cpu"][1][i]
-                    native = agreement(reference, results["blas"][1][i])
+                for i, cpu_row in enumerate(results[args.control_backend][0]):
+                    reference = results[args.control_backend][1][i]
+                    if args.attention_backend == "cpu-q8k" and not np.array_equal(
+                        reference.view(np.uint32),
+                        results[args.attention_backend][1][i].view(np.uint32),
+                    ):
+                        raise ValueError(
+                            f"parked projection workers changed logit bytes at position {cpu_row['position']}"
+                        )
+                    native = agreement(reference, results[args.attention_backend][1][i])
                     if native[0] < 0.9995:
                         raise ValueError(
                             f"long-cache logit cosine {native[0]} at position {cpu_row['position']}"
@@ -161,9 +174,11 @@ def compare(args):
                                 row["sample"],
                                 row["ns"],
                                 *stats,
+                                row.get("user_ns", ""),
+                                row.get("sys_ns", ""),
                             ]
                         )
-                if top1 < 0.97 * len(results["cpu"][0]) * 16:
+                if top1 < 0.97 * len(results[args.control_backend][0]) * 16:
                     raise ValueError(
                         f"top-token agreement below 97 percent in campaign {campaign}"
                     )
@@ -184,7 +199,21 @@ if __name__ == "__main__":
     )
     p.add_argument("--cpp", type=Path, help="matched llama.cpp CPU worker")
     p.add_argument("--libdir", type=Path, help="llama.cpp shared library directory")
+    p.add_argument(
+        "--attention-backend",
+        choices=["blas", "cpu-q8k"],
+        default="blas",
+        help="alternative to the ordinary CPU attention control",
+    )
+    p.add_argument(
+        "--control-backend",
+        choices=["cpu", "cpu-q8k"],
+        default="cpu",
+        help="baseline attention provider",
+    )
     args = p.parse_args()
+    if args.control_backend == args.attention_backend:
+        p.error("control and comparison attention providers must differ")
     if bool(args.cpp) != bool(args.libdir):
         p.error("provide both --cpp and --libdir for a llama.cpp comparison")
     if args.blas_threads is not None and args.blas_threads < 1:

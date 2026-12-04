@@ -43,6 +43,8 @@ static void *exercise(void *arg) {
     assert(out[0] == -1 && out[4 * tiles + 1] == -1);
     free(out);
     free(w);
+    if (j % 3 == 0)
+      q8k_team_park_idle(c->team);
     if (j % 40 == 0) {
       struct timespec gap = {0, 3000000};
       nanosleep(&gap, NULL);

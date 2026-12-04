@@ -31,7 +31,7 @@ typedef struct {
 struct q8k_team {
   pthread_mutex_t dispatch, park;
   pthread_cond_t finished, capacity;
-  _Atomic int callers, joiners, computing, queued;
+  _Atomic int callers, joiners, computing, queued, park_idle;
   int width, created;
   member members[];
 };
@@ -94,7 +94,8 @@ static tile_job *next_job(member *m) {
   uint64_t deadline = now_ns() + 400000;
   // Callers also compute. Park surplus helpers immediately when independent
   // projections are already occupying the available CPUs.
-  while (m->slot < t->width - atomic_load_explicit(&t->callers,
+  while (!atomic_load_explicit(&t->park_idle, memory_order_relaxed) &&
+         m->slot < t->width - atomic_load_explicit(&t->callers,
                                                    memory_order_relaxed) &&
          now_ns() < deadline) {
     for (int i = 0; i < 64; i++) {
@@ -155,6 +156,12 @@ static void publish(member *m, tile_job *j) {
   }
 }
 
+// Assigned jobs still run. Idle helpers observe this hint on their next
+// polling check and park until a subsequent projection publishes work.
+void q8k_team_park_idle(q8k_team *t) {
+  atomic_store_explicit(&t->park_idle, 1, memory_order_relaxed);
+}
+
 void q8k_team_free(q8k_team *t) {
   if (!t)
     return;
@@ -187,6 +194,7 @@ q8k_team *q8k_team_new(int width) {
     pthread_cond_destroy(&t->finished);
     goto destroy_park;
   }
+  atomic_init(&t->park_idle, 0);
   atomic_init(&t->computing, 0);
   atomic_init(&t->queued, 0);
   atomic_init(&t->callers, 0);
@@ -252,6 +260,7 @@ void q8k_team_run(q8k_team *t, int q6, const uint8_t *weights,
                 .activation = x,
                 .output = dst};
   pthread_mutex_lock(&t->dispatch);
+  atomic_store_explicit(&t->park_idle, 0, memory_order_relaxed);
   atomic_fetch_add_explicit(&t->callers, 1, memory_order_relaxed);
   if (atomic_load(&t->computing) >= t->width) {
     atomic_fetch_add(&t->queued, 1);
