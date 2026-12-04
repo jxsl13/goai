@@ -11,6 +11,7 @@ on:
       - ".github/workflows/bench-quant-cpu-decode.yml"
       - "testdata/quant_cpu_decode/**"
       - "backend/cpuq8k/**"
+      - "backend/blas/attention.*"
       - "backend/cpu/mha.go"
       - "backend/cpu/mha_decode_*"
       - "testdata/bench_grouped_decode.py"
@@ -201,6 +202,15 @@ jobs:
               --previous "$RUNNER_TEMP/previous-portable-attention.test" --current "$RUNNER_TEMP/current-portable-attention.test" \
               --shapes "$RUNNER_TEMP/single-key.csv" --workers "$workers" --rounds 8 --output "results/single-key-portable-$workers.csv"
           done
+      - name: Compare ordinary and native attention on trained long-cache decoding
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends libopenblas-dev pkg-config
+          pkg-config --modversion openblas > results/openblas-version.txt
+          go -C current build -tags 'q8k blas' -o "$RUNNER_TEMP/attention-worker" ./testdata/quant_cpu_decode/goai.go
+          python current/testdata/quant_cpu_decode/attention.py --go "$RUNNER_TEMP/attention-worker" \
+            --model "$RUNNER_TEMP/model.gguf" --tokens results/tokens.txt --workers 1 "$(nproc)" \
+            --rounds 6 --samples 3 --output results/long-attention
       - uses: actions/upload-artifact@v7
         if: always()
         with:

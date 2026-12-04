@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jxsl13/goai/backend"
+	_ "github.com/jxsl13/goai/backend/blas"
 	_ "github.com/jxsl13/goai/backend/cpu"
 	_ "github.com/jxsl13/goai/backend/cpuq8k"
 	_ "github.com/jxsl13/goai/backend/ref"
@@ -28,7 +29,7 @@ func check(err error) {
 
 func main() {
 	if len(os.Args) != 5 && len(os.Args) != 6 {
-		fmt.Fprintln(os.Stderr, "usage: goai-worker model.gguf tokens.txt output-dir samples [parallel-streams]")
+		fmt.Fprintln(os.Stderr, "usage: goai-worker model.gguf tokens.txt output-dir samples [parallel-streams|attention]")
 		os.Exit(2)
 	}
 	path, tokens, out := os.Args[1], os.Args[2], os.Args[3]
@@ -48,6 +49,16 @@ func main() {
 	}
 	backend.SetPreference(name, backend.CPU)
 	ctx := backend.NewContext().WithBackend(cpu)
+	if name := backend.Name(os.Getenv("GOAI_QUANT_CPU_ATTENTION")); name != "" {
+		p, ok := backend.Get(name)
+		if !ok {
+			panic(fmt.Sprintf("attention backend %q unavailable", name))
+		}
+		if _, ok := p.Kernel(backend.OpMHA, tensor.F32); !ok {
+			panic(fmt.Sprintf("attention backend %q does not provide float32 MHA", name))
+		}
+		ctx = ctx.WithOpBackend(backend.OpMHA, name)
+	}
 	f, err := os.Open(path)
 	check(err)
 	raw, err := gguf.ReadRaw(f)
@@ -71,6 +82,10 @@ func main() {
 		panic("expected 32 tokens")
 	}
 	if len(os.Args) == 6 {
+		if os.Args[5] == "attention" {
+			longAttention(model, ctx, ids, out, samples)
+			return
+		}
 		streams, err := strconv.Atoi(os.Args[5])
 		check(err)
 		if streams < 1 {
@@ -194,4 +209,49 @@ func usage() (int64, int64) {
 	user, system, err := cputime.Read()
 	check(err)
 	return user, system
+}
+
+// longAttention advances one cache through four prefix lengths. All engines
+// consume the same token IDs, cycling the 32-token fixture. Each sample
+// starts 16 positions after the previous sample. Logit export is untimed.
+func longAttention(model *nlp.QuantLlama, ctx *backend.Context, ids []int, out string, samples int) {
+	const steps = 16
+	if samples > 6 || model.Config.Ctx < 1024+steps*samples {
+		panic("long attention requires at most six samples and room for the final cache window")
+	}
+	cache := model.NewCache()
+	timings, err := os.Create(filepath.Join(out, "samples.csv"))
+	check(err)
+	logits, err := os.Create(filepath.Join(out, "logits.f32"))
+	check(err)
+	_, err = fmt.Fprintln(timings, "prefix,position,steps,sample,ns")
+	check(err)
+	pos := 0
+	next := func() *tensor.Tensor {
+		t, err := model.DecodeStep(ctx, cache, ids[pos%len(ids)], pos)
+		check(err)
+		pos++
+		return t
+	}
+	for _, prefix := range []int{32, 128, 512, 1024} {
+		for pos < prefix {
+			next()
+		}
+		for sample := 1; sample <= samples; sample++ {
+			var trace [steps]*tensor.Tensor
+			startPos := pos
+			start := time.Now()
+			for i := range trace {
+				trace[i] = next()
+			}
+			ns := time.Since(start).Nanoseconds()
+			_, err = fmt.Fprintf(timings, "%d,%d,%d,%d,%d\n", prefix, startPos, steps, sample, ns)
+			check(err)
+			for _, t := range trace {
+				check(binary.Write(logits, binary.LittleEndian, t.Storage().F32()[t.Offset():][:model.Config.Vocab]))
+			}
+		}
+	}
+	check(logits.Close())
+	check(timings.Close())
 }

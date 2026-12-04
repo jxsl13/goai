@@ -1,11 +1,14 @@
-// Package blas supplies native float32 and float64 CPU matrix multiplication.
+// Package blas supplies native CPU matrix products and float32 decode attention.
 //
 // # For the AI professional
 //
 // Build with cgo and the blas tag to register backend.BLAS on macOS
 // (Accelerate) or Linux (OpenBLAS via pkg-config). Select it for a context
-// with backend.Get and Context.WithBackend or route just OpMatMul with
-// Context.WithOpBackend. Other operators use the usual CPU fallback. The
+// with backend.Get and Context.WithBackend, or route OpMatMul or OpMHA with
+// Context.WithOpBackend. Single-query float32 attention widens eligible row-major inputs
+// to float64 and uses tiled DGEMM for its scores and weighted values. The
+// softmax accumulates in float64 before each final float32 output store. Other layouts, prefill and exceptional
+// values use the ordinary CPU attention kernel. The
 // native library controls floating-point reduction order. Low bits can
 // differ from the ordinary CPU backend. Large short-batch products on M2 Pro
 // use concurrent GEMV calls bounded by GOMAXPROCS and the startup value of

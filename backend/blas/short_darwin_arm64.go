@@ -21,6 +21,7 @@ func init() {
 	if n, err := strconv.Atoi(os.Getenv("VECLIB_MAXIMUM_THREADS")); err == nil && n > 0 {
 		limit = min(limit, n)
 	}
+	attentionWorkerLimit = limit
 	shortProduct = func(p multiplication) bool { return shortM2Pro(p, limit) }
 }
 

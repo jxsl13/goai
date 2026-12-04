@@ -6,6 +6,8 @@ on:
       - ".github/workflows/bench-blas.yml"
       - "backend/blas/**"
       - "internal/hostmatmul/**"
+      - "testdata/bench_grouped_decode.py"
+      - "testdata/cpu_grouped_decode_shapes.csv"
       - "register_blas.go"
 
 permissions:
@@ -29,7 +31,7 @@ jobs:
 
   compare:
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -81,6 +83,13 @@ jobs:
                 --blas "$RUNNER_TEMP/compare.test" --workers "$workers" --dtype "$dtype" \
                 --shapes "$RUNNER_TEMP/shapes.csv" --rounds 8 --output "results/$dtype-$workers.csv"
             done
+          done
+      - name: Compare native and ordinary Go attention against NumPy and PyTorch
+        run: |
+          for workers in $(printf '%s\n' 1 "$(nproc)" | sort -un); do
+            OPENBLAS_NUM_THREADS=1 python testdata/bench_grouped_decode.py \
+              --current "$RUNNER_TEMP/compare.test" --blas "$RUNNER_TEMP/compare.test" \
+              --workers "$workers" --rounds 8 --output "results/attention-$workers.csv"
           done
       - uses: actions/upload-artifact@v7
         if: always()
