@@ -1,0 +1,23 @@
+host,workers,prompt,engine_compared_to_ordinary_go,positions_per_campaign,minimum_top1_matches,minimum_cosine,maximum_absolute_logit_difference
+Apple M2 Pro,1,default,blas,192,192,0.9999999999999998,0.0
+Apple M2 Pro,1,default,llamacpp,192,192,0.9988992344401596,0.8390297889709473
+Apple M2 Pro,4,default,blas,192,192,0.9999999999999998,0.0
+Apple M2 Pro,4,default,llamacpp,192,192,0.9985579166840298,0.8390297889709473
+Apple M2 Pro,8,default,blas,192,192,0.9999999999999998,0.0
+Apple M2 Pro,8,default,llamacpp,192,192,0.9988992344401596,0.8390297889709473
+Apple M2 Pro,12,default,blas,192,192,0.9999999999999998,0.0
+Apple M2 Pro,12,default,llamacpp,192,192,0.9988992344401596,0.8390297889709473
+AMD EPYC 7763 64-Core Processor,1,default,blas,192,192,0.9999999999999998,0.0
+AMD EPYC 7763 64-Core Processor,1,default,llamacpp,192,192,0.9987170385083474,0.8214969635009766
+AMD EPYC 7763 64-Core Processor,4,default,blas,192,192,0.9999999999999998,0.0
+AMD EPYC 7763 64-Core Processor,4,default,llamacpp,192,192,0.9984312205048116,0.8214969635009766
+Neoverse-N2,1,default,blas,192,192,0.9999999999999998,0.0
+Neoverse-N2,1,default,llamacpp,192,192,0.9989094153509434,0.7276914864778519
+Neoverse-N2,4,default,blas,192,192,0.9999999999999998,0.0
+Neoverse-N2,4,default,llamacpp,192,192,0.9989094153509434,0.7276914864778519
+Apple M2 Pro,8,arithmetic,blas,64,64,0.9999999999999998,0.0
+Apple M2 Pro,8,arithmetic,llamacpp,64,64,0.9987363936011401,0.9446549415588379
+Apple M2 Pro,8,code,blas,64,64,0.9999999999999998,0.0
+Apple M2 Pro,8,code,llamacpp,64,64,0.9966368268363102,1.0929241180419922
+Apple M2 Pro,8,german,blas,64,64,0.9999999999999998,0.0
+Apple M2 Pro,8,german,llamacpp,64,64,0.9974973822351139,1.3368887603282928

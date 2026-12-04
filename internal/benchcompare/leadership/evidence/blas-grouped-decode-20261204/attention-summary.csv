@@ -1,0 +1,261 @@
+host,workers,native_library_threads,case,blas_path,ordinary_us,blas_us,numpy_us,pytorch_us,speedup,wins_vs_go_of_8,wins_vs_numpy_of_8,wins_vs_pytorch_of_8
+Apple M2 Pro,1,Accelerate,key-1,ordinary,2.0345,2.1055,6.002,6.754,0.966,1,8,8
+Apple M2 Pro,1,Accelerate,keys-4,ordinary,6.051,6.1455,8.4695,7.3165,0.985,0,8,8
+Apple M2 Pro,1,Accelerate,keys-8,ordinary,8.7405,8.8235,9.4345,7.75,0.991,1,8,0
+Apple M2 Pro,1,Accelerate,keys-16,DGEMM,13.948,9.094,11.244,9.235,1.534,8,8,7
+Apple M2 Pro,1,Accelerate,keys-24,DGEMM,18.967,11.2085,13.175,10.7465,1.692,8,8,1
+Apple M2 Pro,1,Accelerate,keys-32,DGEMM,24.1845,12.489,14.967,12.215,1.936,8,8,1
+Apple M2 Pro,1,Accelerate,keys-63,DGEMM,44.1625,20.757,22.8395,23.231,2.128,8,7,5
+Apple M2 Pro,1,Accelerate,keys-64,DGEMM,44.7165,21.419,22.872,20.6145,2.088,8,7,3
+Apple M2 Pro,1,Accelerate,keys-127,DGEMM,84.775,37.116,40.2185,41.4245,2.284,8,7,7
+Apple M2 Pro,1,Accelerate,keys-128,DGEMM,85.2465,36.543,39.619,41.548,2.333,8,5,5
+Apple M2 Pro,1,Accelerate,keys-256,DGEMM,164.688,66.994,72.727,72.37,2.458,8,8,8
+Apple M2 Pro,1,Accelerate,keys-512,DGEMM,320.269,123.857,93.4945,87.784,2.586,8,0,0
+Apple M2 Pro,1,Accelerate,keys-1024,DGEMM,631.016,220.911,177.2435,174.776,2.856,8,0,0
+Apple M2 Pro,1,Accelerate,keys-2048,DGEMM,1255.519,446.4815,452.5265,341.439,2.812,8,8,0
+Apple M2 Pro,1,Accelerate,window-17,DGEMM,14.8675,10.2145,11.5565,9.797,1.456,8,8,2
+Apple M2 Pro,1,Accelerate,one-kv-head,DGEMM,21.168,9.093,13.258,9.7365,2.328,8,8,8
+Apple M2 Pro,1,Accelerate,four-query-group,DGEMM,23.5345,18.1665,14.939,13.6175,1.295,8,0,0
+Apple M2 Pro,1,Accelerate,control-mha,ordinary,41.53,41.522,19.3985,17.04,1.0,3,0,0
+Apple M2 Pro,1,Accelerate,control-three-query-group,ordinary,42.6525,42.677,15.431,11.7995,0.999,3,0,0
+Apple M2 Pro,1,Accelerate,control-wide-head,DGEMM,69.875,20.835,19.118,23.1015,3.354,8,3,5
+Apple M2 Pro,1,Accelerate,control-four-queries,ordinary,597.877,594.2375,105.0805,77.981,1.006,6,0,0
+Apple M2 Pro,1,Accelerate,single-key-window,ordinary,1.8805,1.94,6.0555,6.659,0.969,0,8,8
+Apple M2 Pro,1,Accelerate,single-key-mha,ordinary,2.331,2.4,5.142,4.8045,0.971,1,8,8
+Apple M2 Pro,1,Accelerate,single-key-mqa,ordinary,2.5965,2.6695,6.889,6.869,0.973,1,8,8
+Apple M2 Pro,1,Accelerate,single-key-group-three,ordinary,0.7613,0.8263,4.6215,3.6725,0.921,0,8,8
+Apple M2 Pro,1,Accelerate,single-key-wide,ordinary,4.237,4.309,8.1555,8.3265,0.983,1,8,8
+Apple M2 Pro,4,Accelerate,key-1,ordinary,1.947,1.9715,6.0265,17.164,0.988,3,8,8
+Apple M2 Pro,4,Accelerate,keys-4,ordinary,5.8065,5.887,8.5005,17.4025,0.986,1,8,8
+Apple M2 Pro,4,Accelerate,keys-8,ordinary,8.4195,8.5255,9.4215,17.585,0.988,1,8,8
+Apple M2 Pro,4,Accelerate,keys-16,ordinary,13.576,13.6855,11.2755,18.3245,0.992,1,0,8
+Apple M2 Pro,4,Accelerate,keys-24,ordinary,18.621,18.664,13.2975,19.1,0.998,2,0,8
+Apple M2 Pro,4,Accelerate,keys-32,ordinary,13.7605,13.827,14.991,19.6645,0.995,1,8,8
+Apple M2 Pro,4,Accelerate,keys-63,ordinary,23.9325,24.052,22.9335,25.4735,0.995,0,0,8
+Apple M2 Pro,4,Accelerate,keys-64,ordinary,24.2775,24.325,22.9095,24.854,0.998,1,0,5
+Apple M2 Pro,4,Accelerate,keys-127,ordinary,44.615,44.76,40.3205,30.785,0.997,2,0,0
+Apple M2 Pro,4,Accelerate,keys-128,ordinary,50.031,50.28,39.7435,30.946,0.995,2,0,0
+Apple M2 Pro,4,Accelerate,keys-256,DGEMM,70.803,39.009,72.747,39.0755,1.815,8,8,6
+Apple M2 Pro,4,Accelerate,keys-512,DGEMM,111.76,60.306,93.5755,58.767,1.853,8,8,1
+Apple M2 Pro,4,Accelerate,keys-1024,DGEMM,194.217,101.0915,177.441,97.013,1.921,8,8,2
+Apple M2 Pro,4,Accelerate,keys-2048,DGEMM,355.575,171.385,452.433,178.1175,2.075,8,8,5
+Apple M2 Pro,4,Accelerate,window-17,ordinary,14.758,14.871,11.563,19.038,0.992,1,0,8
+Apple M2 Pro,4,Accelerate,one-kv-head,ordinary,21.0365,21.139,13.2845,19.25,0.995,2,0,1
+Apple M2 Pro,4,Accelerate,four-query-group,ordinary,12.937,13.04,14.9785,20.333,0.992,2,8,8
+Apple M2 Pro,4,Accelerate,control-mha,ordinary,21.975,22.1375,19.4255,21.076,0.993,0,0,1
+Apple M2 Pro,4,Accelerate,control-three-query-group,ordinary,24.9285,25.0085,15.4995,23.339,0.997,1,0,1
+Apple M2 Pro,4,Accelerate,control-wide-head,ordinary,36.788,36.9045,19.148,26.7325,0.997,3,0,0
+Apple M2 Pro,4,Accelerate,control-four-queries,ordinary,184.98,185.541,105.101,50.6385,0.997,3,0,0
+Apple M2 Pro,4,Accelerate,single-key-window,ordinary,1.857,1.9195,6.044,17.149,0.967,0,8,8
+Apple M2 Pro,4,Accelerate,single-key-mha,ordinary,2.2305,2.2995,5.1555,16.211,0.97,0,8,8
+Apple M2 Pro,4,Accelerate,single-key-mqa,ordinary,2.466,2.552,6.9105,17.281,0.966,0,8,8
+Apple M2 Pro,4,Accelerate,single-key-group-three,ordinary,0.7073,0.7777,4.614,15.3935,0.91,0,8,8
+Apple M2 Pro,4,Accelerate,single-key-wide,ordinary,4.065,4.119,8.1695,17.7385,0.987,0,8,8
+Apple M2 Pro,8,Accelerate,key-1,ordinary,2.046,2.0965,6.021,35.6005,0.976,1,8,8
+Apple M2 Pro,8,Accelerate,keys-4,ordinary,5.9945,6.0635,8.4995,35.691,0.989,1,8,8
+Apple M2 Pro,8,Accelerate,keys-8,ordinary,8.662,8.7165,9.4325,36.0985,0.994,1,8,8
+Apple M2 Pro,8,Accelerate,keys-16,ordinary,13.842,13.939,11.2665,36.6635,0.993,1,0,8
+Apple M2 Pro,8,Accelerate,keys-24,ordinary,18.8545,18.9695,13.2445,37.3825,0.994,1,0,8
+Apple M2 Pro,8,Accelerate,keys-32,ordinary,13.893,14.0185,15.001,38.0435,0.991,1,7,8
+Apple M2 Pro,8,Accelerate,keys-63,ordinary,19.8425,19.902,22.9265,40.0145,0.997,2,8,8
+Apple M2 Pro,8,Accelerate,keys-64,ordinary,15.5395,15.725,22.906,40.3415,0.988,2,8,8
+Apple M2 Pro,8,Accelerate,keys-127,ordinary,26.4135,26.546,40.3175,44.486,0.995,3,8,8
+Apple M2 Pro,8,Accelerate,keys-128,ordinary,47.087,47.224,39.7175,44.157,0.997,2,0,0
+Apple M2 Pro,8,Accelerate,keys-256,DGEMM,71.1145,39.2795,72.771,48.58,1.81,8,8,7
+Apple M2 Pro,8,Accelerate,keys-512,DGEMM,99.3735,62.624,93.52,60.0395,1.587,8,8,0
+Apple M2 Pro,8,Accelerate,keys-1024,DGEMM,152.7315,99.3105,177.4195,82.7195,1.538,8,8,0
+Apple M2 Pro,8,Accelerate,keys-2048,DGEMM,232.919,178.1225,452.715,122.114,1.308,7,8,0
+Apple M2 Pro,8,Accelerate,window-17,ordinary,15.0295,15.0335,11.561,37.272,1.0,4,0,8
+Apple M2 Pro,8,Accelerate,one-kv-head,ordinary,21.1505,21.2455,13.2955,37.2595,0.996,1,0,8
+Apple M2 Pro,8,Accelerate,four-query-group,ordinary,12.954,13.0905,15.013,37.8325,0.99,1,8,8
+Apple M2 Pro,8,Accelerate,control-mha,ordinary,22.2665,22.369,19.424,38.7735,0.995,1,0,8
+Apple M2 Pro,8,Accelerate,control-three-query-group,ordinary,25.001,25.0825,15.452,37.6455,0.997,2,0,8
+Apple M2 Pro,8,Accelerate,control-wide-head,ordinary,23.937,23.955,19.135,42.1715,0.999,4,0,8
+Apple M2 Pro,8,Accelerate,control-four-queries,ordinary,150.6015,153.1235,104.9755,77.4675,0.984,1,0,0
+Apple M2 Pro,8,Accelerate,single-key-window,ordinary,1.958,2.017,6.0275,35.9725,0.971,0,8,8
+Apple M2 Pro,8,Accelerate,single-key-mha,ordinary,2.3415,2.3925,5.152,35.409,0.979,1,8,8
+Apple M2 Pro,8,Accelerate,single-key-mqa,ordinary,2.6525,2.7195,6.9005,35.9,0.975,2,8,8
+Apple M2 Pro,8,Accelerate,single-key-group-three,ordinary,0.7644,0.8174,4.62,34.9155,0.935,0,8,8
+Apple M2 Pro,8,Accelerate,single-key-wide,ordinary,4.312,4.386,8.161,35.967,0.983,0,8,8
+Apple M2 Pro,12,Accelerate,key-1,ordinary,2.106,2.1655,6.0035,49.084,0.973,0,8,8
+Apple M2 Pro,12,Accelerate,keys-4,ordinary,6.0465,6.1015,8.469,49.169,0.991,1,8,8
+Apple M2 Pro,12,Accelerate,keys-8,ordinary,8.67,8.7595,9.434,49.195,0.99,1,8,8
+Apple M2 Pro,12,Accelerate,keys-16,ordinary,13.949,13.9995,11.26,49.654,0.996,3,0,8
+Apple M2 Pro,12,Accelerate,keys-24,ordinary,18.916,18.9675,13.2285,49.5685,0.997,3,0,8
+Apple M2 Pro,12,Accelerate,keys-32,ordinary,13.995,14.0515,14.96,50.2525,0.996,2,8,8
+Apple M2 Pro,12,Accelerate,keys-63,ordinary,20.006,20.074,22.8395,51.2365,0.997,3,8,8
+Apple M2 Pro,12,Accelerate,keys-64,ordinary,16.063,15.978,22.8665,51.2585,1.005,6,8,8
+Apple M2 Pro,12,Accelerate,keys-127,ordinary,26.556,27.033,40.2495,53.195,0.982,2,8,8
+Apple M2 Pro,12,Accelerate,keys-128,ordinary,47.021,47.1865,39.6205,53.4715,0.996,3,0,8
+Apple M2 Pro,12,Accelerate,keys-256,DGEMM,71.173,39.6585,72.7235,60.306,1.795,8,8,8
+Apple M2 Pro,12,Accelerate,keys-512,DGEMM,99.945,62.723,93.633,69.6645,1.593,8,8,7
+Apple M2 Pro,12,Accelerate,keys-1024,DGEMM,158.991,99.635,177.3295,93.008,1.596,8,8,0
+Apple M2 Pro,12,Accelerate,keys-2048,DGEMM,241.2005,177.984,452.6625,140.3065,1.355,7,8,0
+Apple M2 Pro,12,Accelerate,window-17,ordinary,14.977,15.156,11.58,49.513,0.988,0,0,8
+Apple M2 Pro,12,Accelerate,one-kv-head,ordinary,21.1445,21.234,13.269,49.682,0.996,0,0,8
+Apple M2 Pro,12,Accelerate,four-query-group,ordinary,12.986,13.0765,14.979,50.662,0.993,1,8,8
+Apple M2 Pro,12,Accelerate,control-mha,ordinary,22.339,22.4785,19.4245,50.759,0.994,0,0,8
+Apple M2 Pro,12,Accelerate,control-three-query-group,ordinary,24.975,25.1065,15.4215,50.385,0.995,0,0,8
+Apple M2 Pro,12,Accelerate,control-wide-head,ordinary,24.494,24.6785,19.1485,54.2875,0.993,1,0,8
+Apple M2 Pro,12,Accelerate,control-four-queries,ordinary,145.4795,145.853,105.0545,94.8805,0.997,5,0,0
+Apple M2 Pro,12,Accelerate,single-key-window,ordinary,1.9975,2.097,6.0555,49.0045,0.953,0,8,8
+Apple M2 Pro,12,Accelerate,single-key-mha,ordinary,2.386,2.4465,5.1525,48.706,0.975,0,8,8
+Apple M2 Pro,12,Accelerate,single-key-mqa,ordinary,2.7375,2.816,6.901,48.8435,0.972,1,8,8
+Apple M2 Pro,12,Accelerate,single-key-group-three,ordinary,0.7775,0.8435,4.6175,48.54,0.922,0,8,8
+Apple M2 Pro,12,Accelerate,single-key-wide,ordinary,4.422,4.51,8.1845,49.435,0.98,2,8,8
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,key-1,ordinary,3.5175,3.717,12.4785,12.3375,0.946,1,8,8
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,keys-4,ordinary,11.256,11.473,15.983,14.4535,0.981,1,8,8
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,keys-8,ordinary,14.743,15.068,17.322,15.6075,0.978,0,8,8
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,keys-16,DGEMM,22.3915,25.9235,20.2355,19.8585,0.864,0,0,0
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,keys-24,DGEMM,31.291,34.232,22.27,23.82,0.914,0,0,0
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,keys-32,DGEMM,39.4985,43.035,25.3835,28.634,0.918,0,0,0
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,keys-63,DGEMM,75.336,78.323,41.58,46.895,0.962,0,0,0
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,keys-64,DGEMM,72.3995,79.7485,39.3945,45.027,0.908,0,0,0
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,keys-127,DGEMM,141.4305,160.2785,66.437,78.458,0.882,0,0,0
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,keys-128,DGEMM,138.88,167.42,63.4475,77.057,0.83,0,0,0
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,keys-256,DGEMM,263.6955,302.176,115.0795,141.8615,0.873,0,0,0
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,keys-512,DGEMM,521.135,631.2135,239.1915,292.201,0.826,0,0,0
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,keys-1024,DGEMM,1059.9405,1267.5605,410.5185,749.196,0.836,0,0,0
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,keys-2048,DGEMM,2316.864,2649.304,1051.414,1560.057,0.875,0,0,0
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,window-17,DGEMM,24.937,27.5705,20.396,20.184,0.904,0,0,0
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,one-kv-head,DGEMM,35.5925,36.5685,21.733,22.189,0.973,1,0,0
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,four-query-group,DGEMM,40.065,64.2475,26.3645,26.455,0.624,0,0,0
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,control-mha,ordinary,72.8635,73.1455,30.445,33.7105,0.996,4,0,0
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,control-three-query-group,ordinary,75.3865,75.288,25.5575,25.9985,1.001,4,0,0
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,control-wide-head,DGEMM,126.6085,74.3975,36.264,41.3725,1.702,8,0,0
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,control-four-queries,ordinary,1061.9275,1059.254,206.76,165.274,1.003,5,0,0
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,single-key-window,ordinary,3.536,3.705,12.425,12.2775,0.954,1,8,8
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,single-key-mha,ordinary,4.0215,4.31,10.8235,8.874,0.933,0,8,8
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,single-key-mqa,ordinary,4.221,4.457,13.9935,11.1035,0.947,0,8,8
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,single-key-group-three,ordinary,1.3275,1.4985,9.4235,7.2195,0.886,0,8,8
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,single-key-wide,ordinary,7.0865,7.2995,16.017,13.141,0.971,0,8,8
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,key-1,ordinary,4.5175,5.0325,18.508,13.4335,0.898,2,8,8
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,keys-4,ordinary,11.542,11.697,15.97,14.393,0.987,1,8,8
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,keys-8,ordinary,15.0985,15.36,17.3655,14.9875,0.983,2,8,0
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,keys-16,ordinary,22.801,22.9245,20.3595,17.211,0.995,3,1,0
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,keys-24,ordinary,31.466,31.724,22.3465,19.382,0.992,2,0,0
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,keys-32,ordinary,26.08,28.082,25.6185,21.8475,0.929,1,0,0
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,keys-63,ordinary,47.0195,46.5985,41.545,30.308,1.009,4,1,0
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,keys-64,ordinary,44.034,44.061,41.5185,29.837,0.999,4,1,0
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,keys-127,ordinary,79.224,81.019,66.858,46.218,0.978,2,0,0
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,keys-128,ordinary,98.513,98.351,63.2445,46.12,1.002,4,0,0
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,keys-256,ordinary,158.8965,160.0905,114.63,78.188,0.993,1,0,0
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,keys-512,ordinary,277.8085,277.727,237.4755,168.83,1.0,3,0,0
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,keys-1024,ordinary,508.101,507.9845,476.4675,367.6375,1.0,4,0,0
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,keys-2048,ordinary,1007.9775,1014.9315,896.339,740.131,0.993,2,2,0
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,window-17,ordinary,24.7185,24.7635,20.6,17.748,0.998,4,0,0
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,one-kv-head,ordinary,35.722,36.1795,21.8855,18.5605,0.987,1,0,0
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,four-query-group,ordinary,25.667,26.337,26.464,20.413,0.975,4,6,0
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,control-mha,ordinary,50.798,48.899,30.1375,26.49,1.039,4,0,0
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,control-three-query-group,ordinary,48.866,52.1405,25.9015,23.451,0.937,3,0,0
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,control-wide-head,ordinary,86.3785,81.7875,35.464,27.588,1.056,7,0,0
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,control-four-queries,ordinary,578.101,577.309,209.6955,125.5835,1.001,4,0,0
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,single-key-window,ordinary,3.585,3.809,12.39,13.4155,0.941,0,8,8
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,single-key-mha,ordinary,4.2485,4.3995,10.8965,11.746,0.966,1,8,8
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,single-key-mqa,ordinary,4.552,4.714,14.094,12.9315,0.966,0,8,8
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,single-key-group-three,ordinary,1.4115,1.583,9.4875,11.1125,0.892,0,8,8
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,single-key-wide,ordinary,7.5415,7.681,16.0705,14.002,0.982,3,8,8
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,key-1,ordinary,5.495,4.0305,18.4905,13.38,1.363,8,8,8
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,keys-4,ordinary,11.4735,11.6485,15.9675,14.4195,0.985,0,8,8
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,keys-8,ordinary,14.9495,15.2615,17.3515,14.988,0.98,3,8,2
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,keys-16,ordinary,22.6265,22.861,20.2605,17.182,0.99,3,0,0
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,keys-24,ordinary,31.305,31.609,22.305,19.2285,0.99,2,0,0
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,keys-32,ordinary,27.5055,27.617,25.4405,21.4675,0.996,5,1,0
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,keys-63,ordinary,46.934,49.6535,41.557,30.294,0.945,2,0,0
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,keys-64,ordinary,42.901,46.9375,39.4495,28.971,0.914,2,1,0
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,keys-127,ordinary,82.2005,80.9875,66.761,46.523,1.015,2,0,0
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,keys-128,ordinary,98.495,98.009,67.9235,45.698,1.005,4,0,0
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,keys-256,DGEMM,159.1525,163.1665,115.5655,77.622,0.975,0,0,0
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,keys-512,DGEMM,275.322,303.465,238.493,170.426,0.907,0,0,0
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,keys-1024,DGEMM,506.7025,559.9845,406.4295,379.4655,0.905,0,0,0
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,keys-2048,DGEMM,1010.9155,1063.516,1060.9705,732.7085,0.951,0,4,0
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,window-17,ordinary,24.626,24.868,20.479,17.791,0.99,2,0,0
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,one-kv-head,ordinary,35.385,35.8895,21.8895,18.5685,0.986,0,0,0
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,four-query-group,ordinary,26.0335,25.3,26.2145,20.2295,1.029,5,6,0
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,control-mha,ordinary,48.544,49.6535,29.949,26.1525,0.978,3,0,0
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,control-three-query-group,ordinary,48.502,50.995,25.4345,23.4575,0.951,1,0,0
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,control-wide-head,ordinary,87.314,87.69,36.279,27.782,0.996,2,0,0
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,control-four-queries,ordinary,576.4355,578.338,207.844,125.8335,0.997,2,0,0
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,single-key-window,ordinary,3.544,3.7515,12.339,13.322,0.945,0,8,8
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,single-key-mha,ordinary,4.188,4.37,10.8515,11.669,0.958,0,8,8
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,single-key-mqa,ordinary,4.536,4.733,13.97,12.813,0.958,0,8,8
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,single-key-group-three,ordinary,1.4135,1.5975,9.4195,11.119,0.885,0,8,8
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,single-key-wide,ordinary,7.521,7.642,16.0135,14.1155,0.984,4,8,8
+Neoverse-N2,1,OpenBLAS 1,key-1,ordinary,3.438,3.5575,10.49,20.4405,0.966,1,8,8
+Neoverse-N2,1,OpenBLAS 1,keys-4,ordinary,8.9945,9.14,13.2005,21.2125,0.984,0,8,8
+Neoverse-N2,1,OpenBLAS 1,keys-8,ordinary,13.736,13.9245,15.295,22.907,0.986,1,8,8
+Neoverse-N2,1,OpenBLAS 1,keys-16,ordinary,23.5905,23.726,19.3745,25.729,0.994,1,0,8
+Neoverse-N2,1,OpenBLAS 1,keys-24,ordinary,33.4655,33.603,22.77,28.571,0.996,0,0,0
+Neoverse-N2,1,OpenBLAS 1,keys-32,ordinary,43.616,43.563,27.0435,33.156,1.001,3,0,0
+Neoverse-N2,1,OpenBLAS 1,keys-63,ordinary,82.9485,83.13,42.2905,51.341,0.998,2,0,0
+Neoverse-N2,1,OpenBLAS 1,keys-64,DGEMM,83.9095,77.6075,43.1165,48.7915,1.081,8,0,0
+Neoverse-N2,1,OpenBLAS 1,keys-127,DGEMM,163.1945,150.9105,82.3015,82.75,1.081,8,0,0
+Neoverse-N2,1,OpenBLAS 1,keys-128,DGEMM,164.0915,149.22,83.229,81.2725,1.1,8,0,0
+Neoverse-N2,1,OpenBLAS 1,keys-256,DGEMM,322.6165,292.7735,153.3735,146.46,1.102,8,0,0
+Neoverse-N2,1,OpenBLAS 1,keys-512,DGEMM,646.9385,548.741,321.3365,285.708,1.179,8,0,0
+Neoverse-N2,1,OpenBLAS 1,keys-1024,DGEMM,1369.007,1110.121,621.2045,543.052,1.233,8,0,0
+Neoverse-N2,1,OpenBLAS 1,keys-2048,DGEMM,2771.378,2235.6085,1193.001,1148.3815,1.24,8,0,0
+Neoverse-N2,1,OpenBLAS 1,window-17,ordinary,25.0215,25.27,20.087,27.139,0.99,1,0,8
+Neoverse-N2,1,OpenBLAS 1,one-kv-head,DGEMM,41.0455,34.668,23.411,28.071,1.184,8,0,0
+Neoverse-N2,1,OpenBLAS 1,four-query-group,ordinary,44.1345,44.302,27.5975,33.5355,0.996,2,0,0
+Neoverse-N2,1,OpenBLAS 1,control-mha,ordinary,67.8845,68.0095,33.569,40.3455,0.998,4,0,0
+Neoverse-N2,1,OpenBLAS 1,control-three-query-group,ordinary,70.886,70.771,27.24,31.6365,1.002,6,0,0
+Neoverse-N2,1,OpenBLAS 1,control-wide-head,DGEMM,119.4325,73.162,38.7445,50.977,1.632,8,0,0
+Neoverse-N2,1,OpenBLAS 1,control-four-queries,ordinary,976.9915,976.292,279.591,235.566,1.001,5,0,0
+Neoverse-N2,1,OpenBLAS 1,single-key-window,ordinary,3.2035,3.333,10.4105,20.395,0.961,1,8,8
+Neoverse-N2,1,OpenBLAS 1,single-key-mha,ordinary,3.6985,3.82,8.6795,16.321,0.968,1,8,8
+Neoverse-N2,1,OpenBLAS 1,single-key-mqa,ordinary,4.119,4.2485,11.7055,19.35,0.97,0,8,8
+Neoverse-N2,1,OpenBLAS 1,single-key-group-three,ordinary,1.306,1.444,7.4645,14.565,0.904,0,8,8
+Neoverse-N2,1,OpenBLAS 1,single-key-wide,ordinary,6.685,6.898,13.9675,21.803,0.969,1,8,8
+Neoverse-N2,4,OpenBLAS 4,key-1,ordinary,3.915,4.033,10.531,17.1465,0.971,2,8,8
+Neoverse-N2,4,OpenBLAS 4,keys-4,ordinary,9.1515,9.38,13.2745,17.177,0.976,0,8,8
+Neoverse-N2,4,OpenBLAS 4,keys-8,ordinary,13.8945,14.114,15.394,18.36,0.984,0,8,8
+Neoverse-N2,4,OpenBLAS 4,keys-16,ordinary,23.672,23.9715,19.5385,19.4945,0.988,0,0,0
+Neoverse-N2,4,OpenBLAS 4,keys-24,ordinary,33.7355,33.9085,23.044,20.0105,0.995,0,0,0
+Neoverse-N2,4,OpenBLAS 4,keys-32,ordinary,24.6585,24.9535,27.1865,21.223,0.988,1,8,0
+Neoverse-N2,4,OpenBLAS 4,keys-63,ordinary,44.0915,44.462,42.5275,25.657,0.992,1,0,0
+Neoverse-N2,4,OpenBLAS 4,keys-64,ordinary,44.53,44.8915,43.142,24.9545,0.992,1,0,0
+Neoverse-N2,4,OpenBLAS 4,keys-127,ordinary,83.576,83.994,81.85,33.4575,0.995,0,0,0
+Neoverse-N2,4,OpenBLAS 4,keys-128,ordinary,91.525,94.51,83.391,33.213,0.968,0,0,0
+Neoverse-N2,4,OpenBLAS 4,keys-256,ordinary,169.029,171.299,152.8045,49.16,0.987,2,0,0
+Neoverse-N2,4,OpenBLAS 4,keys-512,ordinary,263.2745,258.68,219.3075,90.834,1.018,7,0,0
+Neoverse-N2,4,OpenBLAS 4,keys-1024,ordinary,453.2675,451.485,430.8035,169.547,1.004,3,0,0
+Neoverse-N2,4,OpenBLAS 4,keys-2048,ordinary,793.127,801.985,731.473,379.3565,0.989,1,0,0
+Neoverse-N2,4,OpenBLAS 4,window-17,ordinary,25.5175,25.676,20.2895,19.9935,0.994,2,0,0
+Neoverse-N2,4,OpenBLAS 4,one-kv-head,ordinary,40.9835,41.1945,23.5815,20.0245,0.995,0,0,0
+Neoverse-N2,4,OpenBLAS 4,four-query-group,ordinary,24.263,24.496,27.748,21.031,0.99,2,8,0
+Neoverse-N2,4,OpenBLAS 4,control-mha,ordinary,37.104,37.3675,33.906,21.827,0.993,2,0,0
+Neoverse-N2,4,OpenBLAS 4,control-three-query-group,ordinary,40.9425,41.2185,27.402,22.06,0.993,1,0,0
+Neoverse-N2,4,OpenBLAS 4,control-wide-head,ordinary,63.8535,64.2295,38.9285,25.2985,0.994,2,0,0
+Neoverse-N2,4,OpenBLAS 4,control-four-queries,ordinary,344.805,345.8425,280.6835,74.1565,0.997,4,0,0
+Neoverse-N2,4,OpenBLAS 4,single-key-window,ordinary,3.4725,3.634,10.4655,17.2775,0.956,0,8,8
+Neoverse-N2,4,OpenBLAS 4,single-key-mha,ordinary,3.7765,3.9325,8.697,15.2095,0.96,0,8,8
+Neoverse-N2,4,OpenBLAS 4,single-key-mqa,ordinary,4.365,4.5335,11.722,16.9055,0.963,1,8,8
+Neoverse-N2,4,OpenBLAS 4,single-key-group-three,ordinary,1.389,1.545,7.4585,14.383,0.899,0,8,8
+Neoverse-N2,4,OpenBLAS 4,single-key-wide,ordinary,6.9465,7.1475,14.0315,18.284,0.972,0,8,8
+Neoverse-N2,4,OpenBLAS 1,key-1,ordinary,3.854,3.857,10.547,17.1185,0.999,3,8,8
+Neoverse-N2,4,OpenBLAS 1,keys-4,ordinary,9.187,9.3685,13.279,17.282,0.981,0,8,8
+Neoverse-N2,4,OpenBLAS 1,keys-8,ordinary,13.93,14.1095,15.3675,18.2,0.987,1,8,8
+Neoverse-N2,4,OpenBLAS 1,keys-16,ordinary,23.7405,23.953,19.598,19.257,0.991,0,0,0
+Neoverse-N2,4,OpenBLAS 1,keys-24,ordinary,33.736,33.9,23.0325,20.0255,0.995,3,0,0
+Neoverse-N2,4,OpenBLAS 1,keys-32,ordinary,24.769,24.8925,27.2285,21.1415,0.995,3,8,0
+Neoverse-N2,4,OpenBLAS 1,keys-63,ordinary,44.1775,44.345,42.466,25.486,0.996,2,0,0
+Neoverse-N2,4,OpenBLAS 1,keys-64,ordinary,44.6545,44.9425,43.1155,25.051,0.994,1,0,0
+Neoverse-N2,4,OpenBLAS 1,keys-127,ordinary,83.692,83.8645,82.316,33.523,0.998,3,0,0
+Neoverse-N2,4,OpenBLAS 1,keys-128,ordinary,92.0795,94.13,83.2225,33.8285,0.978,2,0,0
+Neoverse-N2,4,OpenBLAS 1,keys-256,DGEMM,169.719,120.965,152.7985,49.5315,1.403,8,8,0
+Neoverse-N2,4,OpenBLAS 1,keys-512,DGEMM,263.0825,197.867,224.777,90.784,1.33,8,7,0
+Neoverse-N2,4,OpenBLAS 1,keys-1024,DGEMM,456.6215,342.8855,420.978,183.394,1.332,8,8,0
+Neoverse-N2,4,OpenBLAS 1,keys-2048,DGEMM,798.402,616.3875,731.98,374.7725,1.295,7,7,0
+Neoverse-N2,4,OpenBLAS 1,window-17,ordinary,25.5525,25.711,20.392,19.8375,0.994,3,0,0
+Neoverse-N2,4,OpenBLAS 1,one-kv-head,ordinary,41.019,41.1685,23.6145,20.386,0.996,1,0,0
+Neoverse-N2,4,OpenBLAS 1,four-query-group,ordinary,24.3125,24.564,27.6865,20.862,0.99,2,8,0
+Neoverse-N2,4,OpenBLAS 1,control-mha,ordinary,37.202,37.369,33.534,21.7055,0.996,2,0,0
+Neoverse-N2,4,OpenBLAS 1,control-three-query-group,ordinary,41.115,41.2405,27.514,22.7035,0.997,3,0,0
+Neoverse-N2,4,OpenBLAS 1,control-wide-head,ordinary,63.947,64.2375,38.958,25.576,0.995,1,0,0
+Neoverse-N2,4,OpenBLAS 1,control-four-queries,ordinary,344.6295,344.92,281.19,73.779,0.999,4,0,0
+Neoverse-N2,4,OpenBLAS 1,single-key-window,ordinary,3.5205,3.643,10.455,17.1345,0.966,0,8,8
+Neoverse-N2,4,OpenBLAS 1,single-key-mha,ordinary,3.788,3.9435,8.712,15.48,0.961,0,8,8
+Neoverse-N2,4,OpenBLAS 1,single-key-mqa,ordinary,4.387,4.548,11.6875,16.7885,0.965,1,8,8
+Neoverse-N2,4,OpenBLAS 1,single-key-group-three,ordinary,1.394,1.537,7.5025,14.774,0.907,0,8,8
+Neoverse-N2,4,OpenBLAS 1,single-key-wide,ordinary,6.9785,7.1625,14.0,17.8735,0.974,1,8,8
