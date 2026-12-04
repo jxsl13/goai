@@ -101,7 +101,10 @@ func mhaKernelCPU(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs
 		// f32-native SIMD gemmF32 (ADR-0021/0026 tolerance, not ulps-exact).
 		mhaFwdGemmF32(qc.Storage().F32(), kc.Storage().F32(), vc.Storage().F32(), out.Storage().F32(), geo)
 	default:
-		mhaFwd(qc.Storage().F32(), kc.Storage().F32(), vc.Storage().F32(), out.Storage().F32(), geo)
+		qf, kf, vf, dst := qc.Storage().F32(), kc.Storage().F32(), vc.Storage().F32(), out.Storage().F32()
+		if !singleKeyDecodeF32(qf, kf, vf, dst, geo) && !groupedDecodeF32(qf, kf, vf, dst, geo) {
+			mhaFwd(qf, kf, vf, dst, geo)
+		}
 	}
 	return []*tensor.Tensor{out}, nil
 }
