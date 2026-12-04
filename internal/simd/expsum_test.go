@@ -45,6 +45,24 @@ func TestExpScaledF64Parity(t *testing.T) {
 	}
 }
 
+func TestExpScaledF64ExtremeLanes(t *testing.T) {
+	// Mix normal lanes with values outside the vector exponent-bit range.
+	src := []float64{-1, -709, -744, -745, 708.5, 709, 710, math.Inf(1), math.Inf(-1), math.NaN(), 0, -0.5, -744}
+	for _, scale := range []float64{1, -1} {
+		got := slices.Clone(src)
+		ExpScaledF64(got, got, scale)
+		for i, v := range src {
+			want := math.Exp(scale * v)
+			if math.IsNaN(want) && math.IsNaN(got[i]) || got[i] == want {
+				continue
+			}
+			if math.IsNaN(got[i]) || math.IsNaN(want) || math.IsInf(want, 0) || math.Abs(got[i]-want) > 2e-15*want {
+				t.Fatalf("exp(%g * %g) = %g, want %g", scale, v, got[i], want)
+			}
+		}
+	}
+}
+
 func TestExpSumF64Parity(t *testing.T) {
 	for _, n := range []int{1, 3, 4, 7, 100, 4096, 128000} {
 		src := make([]float64, n)

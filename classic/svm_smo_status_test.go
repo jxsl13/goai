@@ -3,6 +3,8 @@ package classic
 import (
 	"math"
 	"testing"
+
+	"github.com/jxsl13/goai/internal/simd"
 )
 
 func TestSVCSMOStatusMatchesIndexPredicates(t *testing.T) {
@@ -58,7 +60,7 @@ func TestRBFColumnBandMatchesScalarDistances(t *testing.T) {
 					want[i] += diff * diff
 				}
 			}
-			rbfExp(want, -0.75)
+			simd.ExpScaledF64(want, want, -0.75)
 			got := make([]float64, n+1)
 			got[n] = -1
 			rbfColumnBand(got[:n], x, rows, 0.75)
