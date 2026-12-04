@@ -45,15 +45,20 @@ def inputs(case):
     return query, key, value
 
 
-def numpy_op(query, key, value):
+def numpy_op(query, key, value, causal=False):
     import numpy as np
 
     kt = key.transpose(0, 2, 1)[:, None]
     values = value[:, None]
     scale = 1 / math.sqrt(query.shape[-1])
 
+    queries, keys = query.shape[-2], key.shape[-2]
+    masked = np.arange(keys)[None, :] > (keys - queries) + np.arange(queries)[:, None] if causal else None
+
     def run():
         scores = np.matmul(query, kt) * scale
+        if masked is not None:
+            np.copyto(scores, -np.inf, where=masked)
         scores -= scores.max(axis=-1, keepdims=True)
         np.exp(scores, out=scores)
         scores /= scores.sum(axis=-1, keepdims=True)
@@ -62,16 +67,23 @@ def numpy_op(query, key, value):
     return run
 
 
-def torch_op(q, k, v):
+def torch_op(q, k, v, causal=False, packed=False):
     import torch
 
     kv, rep, rows, d = q.shape
     query = torch.from_numpy(q.reshape(1, kv * rep, rows, d))
     key, value = torch.from_numpy(k[None]), torch.from_numpy(v[None])
 
+    if packed:
+        query, key, value = (t.contiguous() for t in (query, key, value))
+    keys = key.shape[-2]
+    mask = None
+    if causal and rows != keys:
+        mask = torch.arange(keys)[None, :] <= keys - rows + torch.arange(rows)[:, None]
+
     def run():
         return torch.nn.functional.scaled_dot_product_attention(
-            query, key, value, enable_gqa=rep != 1
+            query, key, value, attn_mask=mask, is_causal=causal and mask is None, enable_gqa=rep != 1
         )
 
     return run
@@ -79,7 +91,7 @@ def torch_op(q, k, v):
 
 def python_worker(args):
 
-    if args.worker == "pytorch":
+    if args.worker in ("pytorch", "pytorch-packed"):
         import torch
 
         torch.set_num_threads(args.workers)
@@ -88,10 +100,11 @@ def python_worker(args):
         writer = csv.writer(stream, lineterminator="\n")
         for case in shapes(args.shapes):
             q, k, v = inputs(case)
-            if args.worker == "pytorch":
-                run = torch_op(q, k, v)
+            causal = bool(int(case.get("causal", 0)))
+            if args.worker in ("pytorch", "pytorch-packed"):
+                run = torch_op(q, k, v, causal, packed=args.worker == "pytorch-packed")
             else:
-                run = numpy_op(q, k, v)
+                run = numpy_op(q, k, v, causal)
             start = time.perf_counter()
             count = 0
             while count < 2 or time.perf_counter() - start < 0.03:
@@ -111,7 +124,7 @@ def python_worker(args):
                         "",
                     ]
                 )
-            if args.worker == "pytorch":
+            if args.worker in ("pytorch", "pytorch-packed"):
                 result = result.numpy().reshape(q.shape)
             result.transpose(2, 0, 1, 3).astype("<f4").tofile(
                 args.output / (case["case"] + ".f32")
@@ -164,7 +177,7 @@ def compare(args):
 
     cases = shapes(args.shapes)
     ref = {
-        case["case"]: numpy_op(*(a.astype(np.float64) for a in inputs(case)))()
+        case["case"]: numpy_op(*(a.astype(np.float64) for a in inputs(case)), causal=bool(int(case.get("causal", 0))))()
         .transpose(2, 0, 1, 3)
         .ravel()
         for case in cases
@@ -185,6 +198,8 @@ def compare(args):
     if args.blas:
         go["blas"] = args.blas
     arms = [*go, "numpy", "pytorch"]
+    if args.packed_reference:
+        arms.append("pytorch-packed")
     expected = {(c["case"], i) for c in cases for i in range(1, 4)}
     hashes = {}
     with (
@@ -291,7 +306,8 @@ if __name__ == "__main__":
         "--blas-threads", type=int, help="OpenBLAS threads per call for the native arm"
     )
     p.add_argument("--current", type=lambda v: Path(v).resolve())
-    p.add_argument("--worker", choices=["numpy", "pytorch"])
+    p.add_argument("--worker", choices=["numpy", "pytorch", "pytorch-packed"])
+    p.add_argument("--packed-reference", action="store_true", help="also time PyTorch with prepacked head-major inputs")
     p.add_argument("--workers", type=int, required=True)
     p.add_argument("--rounds", type=int, default=8)
     p.add_argument("--output", type=Path, required=True)

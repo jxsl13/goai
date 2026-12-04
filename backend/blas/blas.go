@@ -63,7 +63,7 @@ func (provider) Kernel(op backend.Op, dtype tensor.Dtype) (backend.Kernel, bool)
 		return product, true
 	}
 	if op == backend.OpMHA && dtype == tensor.F32 {
-		return attention, true
+		return promptAttention, true
 	}
 	return nil, false
 }

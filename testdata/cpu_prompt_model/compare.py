@@ -1,0 +1,117 @@
+"""Compare complete float32 SmolLM2 CPU prompt forwards, including every vocabulary logit."""
+import argparse
+import csv
+import hashlib
+import itertools
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+
+import numpy as np
+
+
+def torch_worker(model_dir, inputs, workers, samples, dest):
+    import torch
+    from transformers import AutoModelForCausalLM
+
+    torch.set_num_threads(workers)
+    torch.set_num_interop_threads(1)
+    torch.set_float32_matmul_precision("highest")
+    model = AutoModelForCausalLM.from_pretrained(
+        model_dir, dtype=torch.float32, attn_implementation="sdpa", local_files_only=True,
+    ).eval()
+    with torch.inference_mode(), (dest / "samples.csv").open("w", newline="") as stream:
+        writer = csv.writer(stream, lineterminator="\n")
+        writer.writerow(("case", "sample", "ns"))
+        for case, ids in enumerate(json.loads(inputs.read_text())):
+            tokens = torch.tensor([ids], dtype=torch.long)
+            for rep in range(samples + 1):
+                start = time.perf_counter_ns()
+                logits = model(input_ids=tokens, use_cache=False).logits
+                ns = time.perf_counter_ns() - start
+                if rep:
+                    writer.writerow((case, rep, ns))
+                else:
+                    logits.numpy().astype("<f4", copy=False).tofile(dest / f"case-{case}.f32")
+
+
+def compare(args):
+    with tempfile.TemporaryDirectory() as tmp, args.output.open("w", newline="") as stream:
+        td = Path(tmp)
+        prompt = json.loads(args.prompts.read_text())
+        cases = [(0, n) for n in (32, 128, 256, 512)] + [(i, 128) for i in range(1, len(prompt))]
+        inputs = [(prompt[i]["ids"] * n)[:n] for i, n in cases]
+        inputs_file = td / "inputs.json"
+        inputs_file.write_text(json.dumps(inputs))
+        vocab = json.loads((args.model_dir / "config.json").read_text())["vocab_size"]
+        env = dict(os.environ, GOMAXPROCS=str(args.workers), VECLIB_MAXIMUM_THREADS=str(args.workers),
+                   OMP_NUM_THREADS=str(args.workers), OPENBLAS_NUM_THREADS=str(args.workers))
+        writer = csv.writer(stream, lineterminator="\n")
+        writer.writerow(("campaign", "workers", "prompt", "length", "engine", "sample", "ns",
+                         "minimum_cosine", "top_tokens_matched", "max_abs_error", "tokens_sha256"))
+        for campaign, order in enumerate(itertools.permutations(("cpu", "blas", "pytorch")), 1):
+            observations = {}
+            for engine in order:
+                dest = td / engine
+                dest.mkdir(exist_ok=True)
+                if engine == "pytorch":
+                    cmd = [sys.executable, __file__, "--torch-worker", "--model-dir", args.model_dir,
+                           "--inputs", inputs_file, "--workers", str(args.workers),
+                           "--samples", str(args.samples), "--output", dest]
+                else:
+                    cmd = [args.go, args.model_dir, inputs_file, engine, str(args.samples), dest]
+                subprocess.run(cmd, env=env, check=True)
+                with (dest / "samples.csv").open() as f:
+                    observations[engine] = list(csv.DictReader(f))
+            for case, (prompt_id, length) in enumerate(cases):
+                reference = np.fromfile(td / "cpu" / f"case-{case}.f32", "<f4").reshape(length, vocab)
+                token_hash = hashlib.sha256(np.asarray(inputs[case], dtype="<i4").tobytes()).hexdigest()
+                for engine in order:
+                    other = np.fromfile(td / engine / f"case-{case}.f32", "<f4").reshape(length, vocab)
+                    cosine, hits, error = 1.0, 0, 0.0
+                    for a, b in zip(reference, other):
+                        a, b = a.astype(np.float64), b.astype(np.float64)
+                        value = np.dot(a, b) / (np.linalg.norm(a) * np.linalg.norm(b))
+                        if not np.isfinite(value):
+                            raise ValueError(f"{engine} returned nonfinite logits for case {case}")
+                        cosine = min(cosine, value)
+                        hits += int(np.argmax(a) == np.argmax(b))
+                        error = max(error, float(np.max(np.abs(a - b))))
+                    if cosine < 0.9995 or hits < 0.97 * length:
+                        raise ValueError(f"{engine} disagrees with ordinary Go on case {case}: {cosine}, {hits}")
+                    obs = [row for row in observations[engine] if int(row["case"]) == case]
+                    if [int(v["sample"]) for v in obs] != list(range(1, args.samples + 1)) or any(int(v["ns"]) <= 0 for v in obs):
+                        raise ValueError(f"incomplete {engine} timings for case {case}")
+                    for row in obs:
+                        writer.writerow((campaign, args.workers, prompt_id, length, engine, row["sample"],
+                                         row["ns"], cosine, hits, error, token_hash))
+            stream.flush()
+            print(f"campaign {campaign} passed", flush=True)
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--model-dir", type=Path, required=True)
+    p.add_argument("--output", type=Path, required=True)
+    p.add_argument("--workers", type=int, required=True)
+    p.add_argument("--samples", type=int, default=3)
+    p.add_argument("--go", type=Path)
+    p.add_argument("--torch-worker", action="store_true")
+    p.add_argument("--inputs", type=Path)
+    p.add_argument("--prompts", type=Path, default=Path(__file__).parents[1] / "smollm2_dense_prompts.json")
+    args = p.parse_args()
+    if min(args.workers, args.samples) < 1:
+        p.error("worker and sample counts must be positive")
+    if args.torch_worker:
+        if not args.inputs:
+            p.error("provide the token inputs")
+        torch_worker(args.model_dir, args.inputs, args.workers, args.samples, args.output)
+    else:
+        if not args.go:
+            p.error("provide the compiled Go worker")
+        args.go = args.go.resolve(strict=True)
+        compare(args)
