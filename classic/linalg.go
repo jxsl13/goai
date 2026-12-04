@@ -9,56 +9,54 @@ import (
 	"math"
 )
 
-// cholSolve solves the symmetric positive-definite system A·x = b in place via
-// Cholesky decomposition (A = L·Lᵀ) — the standard direct solver for
-// normal-equation OLS (Golub & Van Loan, Matrix Computations §4.2).
+// cholSolve solves A·x = b and leaves A and b available for damped Newton retries.
 func cholSolve(a [][]float64, b []float64) ([]float64, error) {
-	n := len(a)
-	l := make([][]float64, n)
-	for i := range l {
-		//perfscan:ignore PS2008,PS3064 resource-only; desc says expect no speedup; cold OLS fit | resource-only slab; clock flat; cold OLS fit
-		l[i] = make([]float64, n)
+	n := len(b)
+	factor := make([][]float64, n)
+	data := make([]float64, n*n)
+	for i := range factor {
+		factor[i] = data[i*n : (i+1)*n]
 	}
-	//perfscan:ignore PS3034 false-positive: Cholesky rows not independent; cold fit
-	for i := range n {
-		for j := 0; j <= i; j++ {
-			//perfscan:ignore PS3016 cold OLS Fit path, small feature-count n
-			sum := a[i][j]
-			//perfscan:ignore PS4006 cold OLS Fit path, small feature-count n
-			for k := range j {
-				sum -= l[i][k] * l[j][k]
-			}
-			if i == j {
-				if sum <= 0 {
-					return nil, fmt.Errorf("classic: matrix not positive definite (pivot %g at %d)", sum, i)
-				}
-				l[i][i] = math.Sqrt(sum)
-			} else {
-				//perfscan:ignore PS3016 cold OLS Fit path, small feature-count n
-				l[i][j] = sum / l[j][j]
-			}
-		}
-	}
-	// forward substitution L·z = b
-	z := make([]float64, n)
-	for i := range n {
-		s := b[i]
-		for k := range i {
-			s -= l[i][k] * z[k]
-		}
-		z[i] = s / l[i][i]
-	}
-	// back substitution Lᵀ·x = z
 	x := make([]float64, n)
-	for i := n - 1; i >= 0; i-- {
-		s := z[i]
-		for k := i + 1; k < n; k++ {
-			//perfscan:ignore PS1010,PS3016 back-substitution, cold OLS Fit, small n
-			s -= l[k][i] * x[k]
-		}
-		x[i] = s / l[i][i]
+	if err := cholSolveTo(a, b, factor, x); err != nil {
+		return nil, err
 	}
 	return x, nil
+}
+
+// cholSolveTo factors the lower triangle of A and solves L·z = b then Lᵀ·x = z.
+// The factor can alias A and x can alias b when the input may be overwritten.
+func cholSolveTo(a [][]float64, b []float64, factor [][]float64, x []float64) error {
+	for i := range b {
+		for j := 0; j <= i; j++ {
+			s := a[i][j]
+			for k := range j {
+				s -= factor[i][k] * factor[j][k]
+			}
+			if i != j {
+				factor[i][j] = s / factor[j][j]
+				continue
+			}
+			if s <= 0 {
+				return fmt.Errorf("classic: matrix not positive definite (pivot %g at %d)", s, i)
+			}
+			factor[i][i] = math.Sqrt(s)
+		}
+	}
+	for i, v := range b {
+		for j := range i {
+			v -= factor[i][j] * x[j]
+		}
+		x[i] = v / factor[i][i]
+	}
+	for i := len(b) - 1; i >= 0; i-- {
+		v := x[i]
+		for j := i + 1; j < len(b); j++ {
+			v -= factor[j][i] * x[j]
+		}
+		x[i] = v / factor[i][i]
+	}
+	return nil
 }
 
 // The symmetric eigendecomposition PCA uses now lives in internal/linalg.SymEig

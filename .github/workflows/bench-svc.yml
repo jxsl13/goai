@@ -67,7 +67,7 @@ jobs:
             done
             for workers in $(printf '%s\n' 1 "$(nproc)" | sort -un); do
               python current/testdata/bench_svc_working_sets.py --current "$RUNNER_TEMP/current-$build.test" \
-                --previous "$RUNNER_TEMP/previous-$build.test" --workers "$workers" --rounds 6 \
+                --previous "$RUNNER_TEMP/previous-$build.test" --workers "$workers" --rounds 6 --extended-linear \
                 --output "results/$build-$workers"
             done
           done
