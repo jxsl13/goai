@@ -94,10 +94,10 @@ func WithSVMCoef0(c float64) SVMOption { return func(cfg *svmConfig) { cfg.coef0
 // as in libsvm/sklearn).
 func WithSVMTol(tol float64) SVMOption { return func(cfg *svmConfig) { cfg.tol = tol } }
 
-// WithSVMMaxIter caps the SMO work (default 5000). The solver stops early once
-// no KKT violator remains beyond the tolerance; the cap is a safety limit on
-// the number of working-set steps (scaled up with n internally so it never
-// under-runs convergence on larger problems).
+// WithSVMMaxIter sets the SMO iteration budget (default 5000). For n
+// training rows the solver allows at least 100*n working-set steps.
+// An ill-conditioned fit can reach its numerical or iteration limit
+// before satisfying WithSVMTol.
 func WithSVMMaxIter(n int) SVMOption { return func(cfg *svmConfig) { cfg.maxIter = n } }
 
 // WithSVMSeed is retained for API compatibility (default 0). The second-order
@@ -116,10 +116,9 @@ func WithSVMSeed(s int64) SVMOption { return func(cfg *svmConfig) { cfg.seed = s
 // Using Second Order Information for Training SVM", JMLR 2005). Each step picks
 // the maximal-violating pair (i,j) from a maintained gradient, solves the
 // two-variable sub-problem analytically with box/equality clipping, and only
-// the two selected kernel columns are (lazily, cached) evaluated — so a step is
-// O(n) and the full O(n²) Gram matrix is never materialized. Because the dual
-// is convex it converges to the global optimum, so predictions agree with
-// libsvm/sklearn (§V golden parity).
+// the selected kernel columns are evaluated and cached on demand. A reduced
+// working set can skip rows temporarily. The solver restores their errors
+// before computing the intercept and can exit at its work limit.
 //
 // The prediction rule is the sign of the decision function
 //
