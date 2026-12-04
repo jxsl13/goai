@@ -1,0 +1,18 @@
+ProductName:		macOS
+ProductVersion:		27.0.1
+BuildVersion:		26A434
+hw.model: Mac14,10
+hw.memsize: 34359738368
+hw.physicalcpu: 12
+hw.logicalcpu: 12
+hw.perflevel0.physicalcpu: 8
+hw.perflevel1.physicalcpu: 4
+machdep.cpu.brand_string: Apple M2 Pro
+go version go1.27.4 darwin/arm64
+Python 3.14.7
+numpy==2.5.5
+scipy==1.18.1
+scikit-learn==1.9.1
+threadpoolctl==3.8.0
+c1929ec8a01511af0cc4420ccd1635116a7608df
+fc74615435a7e7c629cd4818db868325c9579e9f
