@@ -348,11 +348,14 @@ func ExpScaledF64(dst, src []float64, scale float64) {
 		if x.GreaterEqual(eLo).And(x.LessEqual(hi)).ToBits() == 0xf {
 			expF64x4v(x).Store(dst[i:])
 		} else {
+			archsimd.ClearAVXUpperBits()
 			for j := range 4 {
 				dst[i+j] = math.Exp(scale * src[i+j])
 			}
 		}
 	}
+	// math.Exp and callers can use legacy scalar SSE instructions.
+	archsimd.ClearAVXUpperBits()
 	for ; i < n; i++ {
 		dst[i] = math.Exp(scale * src[i])
 	}

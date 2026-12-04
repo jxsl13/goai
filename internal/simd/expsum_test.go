@@ -47,7 +47,7 @@ func TestExpScaledF64Parity(t *testing.T) {
 
 func TestExpScaledF64ExtremeLanes(t *testing.T) {
 	// Mix normal lanes with values outside the vector exponent-bit range.
-	src := []float64{-1, -709, -744, -745, 708.5, 709, 710, math.Inf(1), math.Inf(-1), math.NaN(), 0, -0.5, -744}
+	src := []float64{-1, -709, -744, -745, 708.5, 709, 710, math.Inf(1), math.Inf(-1), math.NaN(), 0, -0.5, -1, -2, -3, -4, -744}
 	for _, scale := range []float64{1, -1} {
 		got := slices.Clone(src)
 		ExpScaledF64(got, got, scale)
