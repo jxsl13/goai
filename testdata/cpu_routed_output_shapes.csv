@@ -1,0 +1,9 @@
+case,operation,rows,inner,columns,layout,padded
+single,reuse,1,16,8,nn,false
+rank-one,reuse,384,1,512,nn,false
+rank-three,reuse,257,3,385,nt,false
+low-rank,reuse,384,16,512,nn,false
+rectangular,reuse,96,256,512,nt,true
+square,reuse,384,384,384,nn,false
+vector,reuse,1,2048,1024,nt,true
+allocating-control,allocate,384,1,512,nn,false

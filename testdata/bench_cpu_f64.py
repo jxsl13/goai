@@ -122,6 +122,7 @@ def compare(args):
                     cmd = [sys.executable, __file__, "--worker", arm, "--dtype", args.dtype, "--workers", str(args.workers), "--shapes", str(shapes), "--output", str(path)]
                 subprocess.run(cmd, check=True, env={**env, "GOAI_CPU_F64_CSV": str(path),
                                                    "GOAI_CPU_MATMUL_DTYPE": args.dtype,
+                                                   "GOAI_CPU_MATMUL_ROUTE": "1" if args.routed else "0",
                                                    "GOAI_CPU_MATMUL_BACKEND": "blas" if arm in native else "cpu"})
                 with path.open() as f:
                     observations = list(csv.DictReader(f))
@@ -141,6 +142,7 @@ if __name__ == "__main__":
     parser.add_argument("--blas", action="append", default=[], metavar="[ENGINE=]BINARY",
                         help="Go test binary compiled with -tags blas and cgo")
     parser.add_argument("--dtype", choices=["f32", "f64"], default="f64")
+    parser.add_argument("--routed", action="store_true", help="explicitly route Go forward matrix operations from the reference backend")
     parser.add_argument("--workers", type=int, required=True)
     parser.add_argument("--rounds", type=int, default=6)
     parser.add_argument("--worker", choices=["pytorch", "numpy"])

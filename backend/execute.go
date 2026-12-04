@@ -320,12 +320,7 @@ func Execute(ctx *Context, op Op, inputs []*tensor.Tensor, attrs Attrs) ([]*tens
 	}
 	out, err := k(kctx, inputs, attrs)
 	if debugTimeOps {
-		shp := ""
-		if len(inputs) > 0 {
-			shp = inputs[0].Shape().String()
-		}
-		fmt.Fprintf(os.Stderr, "OPTIME %v %s %s %.3f\n", op, executionBackend.Name(), shp,
-			float64(time.Since(opStart).Microseconds())/1000)
+		logOpTime(op, executionBackend, inputs, opStart)
 	}
 	if err != nil {
 		return nil, err
@@ -334,4 +329,12 @@ func Execute(ctx *Context, op Op, inputs []*tensor.Tensor, attrs Attrs) ([]*tens
 		ctx.Recorder.Record(op, inputs, out, attrs)
 	}
 	return out, nil
+}
+
+func logOpTime(op Op, b Backend, inputs []*tensor.Tensor, start time.Time) {
+	var shape string
+	if len(inputs) > 0 {
+		shape = inputs[0].Shape().String()
+	}
+	fmt.Fprintf(os.Stderr, "OPTIME %v %s %s %.3f\n", op, b.Name(), shape, float64(time.Since(start).Microseconds())/1000)
 }
