@@ -1,0 +1,353 @@
+host,campaign_directory,workers,streams,engine,campaign,window,wall_ns,user_ns,sys_ns
+Apple M2 Pro,concurrent-short-4,4,1,previous,1,1,102047750,2237000,48000
+Apple M2 Pro,concurrent-short-4,4,1,previous,1,2,102022333,15000,26000
+Apple M2 Pro,concurrent-short-4,4,1,current,1,1,102026417,1750000,29000
+Apple M2 Pro,concurrent-short-4,4,1,current,1,2,102065209,45000,55000
+Apple M2 Pro,concurrent-short-4,4,1,current,2,1,102030875,1878000,46000
+Apple M2 Pro,concurrent-short-4,4,1,current,2,2,102072667,39000,45000
+Apple M2 Pro,concurrent-short-4,4,1,previous,2,1,102019583,1421000,34000
+Apple M2 Pro,concurrent-short-4,4,1,previous,2,2,102010625,9000,8000
+Apple M2 Pro,concurrent-short-4,4,1,previous,3,1,102034666,2235000,44000
+Apple M2 Pro,concurrent-short-4,4,1,previous,3,2,102035792,21000,46000
+Apple M2 Pro,concurrent-short-4,4,1,current,3,1,102039041,2206000,62000
+Apple M2 Pro,concurrent-short-4,4,1,current,3,2,102042958,28000,29000
+Apple M2 Pro,concurrent-short-4,4,1,current,4,1,102038666,2211000,59000
+Apple M2 Pro,concurrent-short-4,4,1,current,4,2,102053541,47000,54000
+Apple M2 Pro,concurrent-short-4,4,1,previous,4,1,102033250,1440000,39000
+Apple M2 Pro,concurrent-short-4,4,1,previous,4,2,102065958,52000,73000
+Apple M2 Pro,concurrent-short-4,4,2,previous,1,1,102044250,4044000,46000
+Apple M2 Pro,concurrent-short-4,4,2,previous,1,2,102059208,62000,72000
+Apple M2 Pro,concurrent-short-4,4,2,current,1,1,102051042,6462000,54000
+Apple M2 Pro,concurrent-short-4,4,2,current,1,2,102068833,48000,50000
+Apple M2 Pro,concurrent-short-4,4,2,current,2,1,102021917,20000,45000
+Apple M2 Pro,concurrent-short-4,4,2,current,2,2,102046833,20000,44000
+Apple M2 Pro,concurrent-short-4,4,2,previous,2,1,100134500,6255000,47000
+Apple M2 Pro,concurrent-short-4,4,2,previous,2,2,100868083,39000,43000
+Apple M2 Pro,concurrent-short-4,4,2,previous,3,1,102042625,3167000,49000
+Apple M2 Pro,concurrent-short-4,4,2,previous,3,2,101110917,38000,51000
+Apple M2 Pro,concurrent-short-4,4,2,current,3,1,102035959,24000,35000
+Apple M2 Pro,concurrent-short-4,4,2,current,3,2,102070792,44000,46000
+Apple M2 Pro,concurrent-short-4,4,2,current,4,1,102035042,1958000,36000
+Apple M2 Pro,concurrent-short-4,4,2,current,4,2,102071916,44000,47000
+Apple M2 Pro,concurrent-short-4,4,2,previous,4,1,102017583,2164000,30000
+Apple M2 Pro,concurrent-short-4,4,2,previous,4,2,102063500,43000,49000
+Apple M2 Pro,concurrent-short-4,4,4,previous,1,1,102036958,6421000,54000
+Apple M2 Pro,concurrent-short-4,4,4,previous,1,2,102059792,43000,40000
+Apple M2 Pro,concurrent-short-4,4,4,current,1,1,102043667,4038000,49000
+Apple M2 Pro,concurrent-short-4,4,4,current,1,2,101769291,52000,67000
+Apple M2 Pro,concurrent-short-4,4,4,current,2,1,102022875,3325000,80000
+Apple M2 Pro,concurrent-short-4,4,4,current,2,2,100096167,46000,64000
+Apple M2 Pro,concurrent-short-4,4,4,previous,2,1,102033041,7575000,78000
+Apple M2 Pro,concurrent-short-4,4,4,previous,2,2,102060959,38000,41000
+Apple M2 Pro,concurrent-short-4,4,4,previous,3,1,102033125,883000,52000
+Apple M2 Pro,concurrent-short-4,4,4,previous,3,2,102051291,40000,46000
+Apple M2 Pro,concurrent-short-4,4,4,current,3,1,102028916,8025000,39000
+Apple M2 Pro,concurrent-short-4,4,4,current,3,2,102017084,9000,13000
+Apple M2 Pro,concurrent-short-4,4,4,current,4,1,102029541,8507000,55000
+Apple M2 Pro,concurrent-short-4,4,4,current,4,2,102090625,69000,74000
+Apple M2 Pro,concurrent-short-4,4,4,previous,4,1,102048167,10396000,48000
+Apple M2 Pro,concurrent-short-4,4,4,previous,4,2,102073000,43000,52000
+Apple M2 Pro,concurrent-long-4,4,2,previous,1,1,102049792,23000,40000
+Apple M2 Pro,concurrent-long-4,4,2,previous,1,2,102054083,42000,52000
+Apple M2 Pro,concurrent-long-4,4,2,current,1,1,102040875,3067000,32000
+Apple M2 Pro,concurrent-long-4,4,2,current,1,2,102031958,11000,20000
+Apple M2 Pro,concurrent-long-4,4,2,current,2,1,102034041,3165000,49000
+Apple M2 Pro,concurrent-long-4,4,2,current,2,2,102046875,32000,42000
+Apple M2 Pro,concurrent-long-4,4,2,previous,2,1,102026750,4732000,49000
+Apple M2 Pro,concurrent-long-4,4,2,previous,2,2,102078500,50000,49000
+Apple M2 Pro,concurrent-long-4,4,2,previous,3,1,102032125,6373000,65000
+Apple M2 Pro,concurrent-long-4,4,2,previous,3,2,102072708,41000,44000
+Apple M2 Pro,concurrent-long-4,4,2,current,3,1,102047792,1815000,31000
+Apple M2 Pro,concurrent-long-4,4,2,current,3,2,102061958,37000,45000
+Apple M2 Pro,concurrent-long-4,4,2,current,4,1,102048167,22000,34000
+Apple M2 Pro,concurrent-long-4,4,2,current,4,2,100503458,51000,60000
+Apple M2 Pro,concurrent-long-4,4,2,previous,4,1,102031000,1798000,50000
+Apple M2 Pro,concurrent-long-4,4,2,previous,4,2,102065625,47000,42000
+Apple M2 Pro,concurrent-long-4,4,4,previous,1,1,102056292,4357000,45000
+Apple M2 Pro,concurrent-long-4,4,4,previous,1,2,102063416,38000,42000
+Apple M2 Pro,concurrent-long-4,4,4,current,1,1,102039458,3044000,73000
+Apple M2 Pro,concurrent-long-4,4,4,current,1,2,102053167,55000,48000
+Apple M2 Pro,concurrent-long-4,4,4,current,2,1,102023167,14000,24000
+Apple M2 Pro,concurrent-long-4,4,4,current,2,2,102016416,7000,11000
+Apple M2 Pro,concurrent-long-4,4,4,previous,2,1,102039917,8301000,52000
+Apple M2 Pro,concurrent-long-4,4,4,previous,2,2,102059125,41000,38000
+Apple M2 Pro,concurrent-long-4,4,4,previous,3,1,102048542,5491000,57000
+Apple M2 Pro,concurrent-long-4,4,4,previous,3,2,102069458,42000,48000
+Apple M2 Pro,concurrent-long-4,4,4,current,3,1,102047292,3218000,44000
+Apple M2 Pro,concurrent-long-4,4,4,current,3,2,102032167,12000,27000
+Apple M2 Pro,concurrent-long-4,4,4,current,4,1,102029875,3078000,41000
+Apple M2 Pro,concurrent-long-4,4,4,current,4,2,102051083,52000,51000
+Apple M2 Pro,concurrent-long-4,4,4,previous,4,1,102043875,14441000,57000
+Apple M2 Pro,concurrent-long-4,4,4,previous,4,2,102059167,32000,30000
+Apple M2 Pro,concurrent-short-8,8,1,previous,1,1,102029959,2223000,70000
+Apple M2 Pro,concurrent-short-8,8,1,previous,1,2,100073750,51000,66000
+Apple M2 Pro,concurrent-short-8,8,1,current,1,1,102031459,742000,64000
+Apple M2 Pro,concurrent-short-8,8,1,current,1,2,102063209,55000,69000
+Apple M2 Pro,concurrent-short-8,8,1,current,2,1,102040792,1883000,69000
+Apple M2 Pro,concurrent-short-8,8,1,current,2,2,102055667,71000,68000
+Apple M2 Pro,concurrent-short-8,8,1,previous,2,1,102044875,2217000,58000
+Apple M2 Pro,concurrent-short-8,8,1,previous,2,2,102084541,44000,54000
+Apple M2 Pro,concurrent-short-8,8,1,previous,3,1,102026917,2213000,48000
+Apple M2 Pro,concurrent-short-8,8,1,previous,3,2,100397000,59000,91000
+Apple M2 Pro,concurrent-short-8,8,1,current,3,1,102036083,2217000,51000
+Apple M2 Pro,concurrent-short-8,8,1,current,3,2,102067833,41000,46000
+Apple M2 Pro,concurrent-short-8,8,1,current,4,1,102034125,1681000,28000
+Apple M2 Pro,concurrent-short-8,8,1,current,4,2,102067292,29000,40000
+Apple M2 Pro,concurrent-short-8,8,1,previous,4,1,102045625,1995000,56000
+Apple M2 Pro,concurrent-short-8,8,1,previous,4,2,102053417,36000,32000
+Apple M2 Pro,concurrent-short-8,8,2,previous,1,1,102035417,21517000,74000
+Apple M2 Pro,concurrent-short-8,8,2,previous,1,2,102075000,41000,46000
+Apple M2 Pro,concurrent-short-8,8,2,current,1,1,102030375,6746000,46000
+Apple M2 Pro,concurrent-short-8,8,2,current,1,2,102078625,48000,55000
+Apple M2 Pro,concurrent-short-8,8,2,current,2,1,102041916,37591000,48000
+Apple M2 Pro,concurrent-short-8,8,2,current,2,2,102068208,32000,32000
+Apple M2 Pro,concurrent-short-8,8,2,previous,2,1,102034791,17942000,47000
+Apple M2 Pro,concurrent-short-8,8,2,previous,2,2,102049333,24000,30000
+Apple M2 Pro,concurrent-short-8,8,2,previous,3,1,102053125,18869000,84000
+Apple M2 Pro,concurrent-short-8,8,2,previous,3,2,102055833,32000,25000
+Apple M2 Pro,concurrent-short-8,8,2,current,3,1,102026542,28236000,38000
+Apple M2 Pro,concurrent-short-8,8,2,current,3,2,102070125,41000,33000
+Apple M2 Pro,concurrent-short-8,8,2,current,4,1,102018541,8385000,32000
+Apple M2 Pro,concurrent-short-8,8,2,current,4,2,102015291,12000,10000
+Apple M2 Pro,concurrent-short-8,8,2,previous,4,1,102021334,14865000,52000
+Apple M2 Pro,concurrent-short-8,8,2,previous,4,2,102028000,16000,21000
+Apple M2 Pro,concurrent-short-8,8,4,previous,1,1,102046709,9445000,68000
+Apple M2 Pro,concurrent-short-8,8,4,previous,1,2,102047709,27000,35000
+Apple M2 Pro,concurrent-short-8,8,4,current,1,1,102055083,3527000,67000
+Apple M2 Pro,concurrent-short-8,8,4,current,1,2,102067125,60000,55000
+Apple M2 Pro,concurrent-short-8,8,4,current,2,1,102042875,12305000,37000
+Apple M2 Pro,concurrent-short-8,8,4,current,2,2,102083084,37000,40000
+Apple M2 Pro,concurrent-short-8,8,4,previous,2,1,102036875,11722000,50000
+Apple M2 Pro,concurrent-short-8,8,4,previous,2,2,102069917,35000,52000
+Apple M2 Pro,concurrent-short-8,8,4,previous,3,1,102031500,3236000,55000
+Apple M2 Pro,concurrent-short-8,8,4,previous,3,2,102070875,43000,44000
+Apple M2 Pro,concurrent-short-8,8,4,current,3,1,102035250,14664000,47000
+Apple M2 Pro,concurrent-short-8,8,4,current,3,2,102072709,37000,30000
+Apple M2 Pro,concurrent-short-8,8,4,current,4,1,102036833,7370000,63000
+Apple M2 Pro,concurrent-short-8,8,4,current,4,2,102044375,44000,53000
+Apple M2 Pro,concurrent-short-8,8,4,previous,4,1,102040583,13111000,66000
+Apple M2 Pro,concurrent-short-8,8,4,previous,4,2,102052250,34000,62000
+Apple M2 Pro,concurrent-long-8,8,2,previous,1,1,102032334,6641000,39000
+Apple M2 Pro,concurrent-long-8,8,2,previous,1,2,102060166,30000,31000
+Apple M2 Pro,concurrent-long-8,8,2,current,1,1,102027958,4436000,40000
+Apple M2 Pro,concurrent-long-8,8,2,current,1,2,102075458,39000,29000
+Apple M2 Pro,concurrent-long-8,8,2,current,2,1,102028459,4448000,38000
+Apple M2 Pro,concurrent-long-8,8,2,current,2,2,102066417,53000,67000
+Apple M2 Pro,concurrent-long-8,8,2,previous,2,1,102036791,18800000,116000
+Apple M2 Pro,concurrent-long-8,8,2,previous,2,2,102053375,30000,40000
+Apple M2 Pro,concurrent-long-8,8,2,previous,3,1,102026416,15173000,34000
+Apple M2 Pro,concurrent-long-8,8,2,previous,3,2,102054917,40000,33000
+Apple M2 Pro,concurrent-long-8,8,2,current,3,1,102026458,7577000,39000
+Apple M2 Pro,concurrent-long-8,8,2,current,3,2,102077709,50000,50000
+Apple M2 Pro,concurrent-long-8,8,2,current,4,1,102043834,2923000,35000
+Apple M2 Pro,concurrent-long-8,8,2,current,4,2,102031834,16000,22000
+Apple M2 Pro,concurrent-long-8,8,2,previous,4,1,102025000,372000,26000
+Apple M2 Pro,concurrent-long-8,8,2,previous,4,2,102025875,11000,17000
+Apple M2 Pro,concurrent-long-8,8,4,previous,1,1,102034334,1751000,63000
+Apple M2 Pro,concurrent-long-8,8,4,previous,1,2,102053375,33000,49000
+Apple M2 Pro,concurrent-long-8,8,4,current,1,1,101916542,3066000,46000
+Apple M2 Pro,concurrent-long-8,8,4,current,1,2,102071792,40000,41000
+Apple M2 Pro,concurrent-long-8,8,4,current,2,1,102031542,9371000,68000
+Apple M2 Pro,concurrent-long-8,8,4,current,2,2,102030250,18000,34000
+Apple M2 Pro,concurrent-long-8,8,4,previous,2,1,102042042,4709000,49000
+Apple M2 Pro,concurrent-long-8,8,4,previous,2,2,102054708,27000,29000
+Apple M2 Pro,concurrent-long-8,8,4,previous,3,1,102026875,9089000,40000
+Apple M2 Pro,concurrent-long-8,8,4,previous,3,2,102047000,48000,44000
+Apple M2 Pro,concurrent-long-8,8,4,current,3,1,102032250,3126000,58000
+Apple M2 Pro,concurrent-long-8,8,4,current,3,2,102073375,44000,52000
+Apple M2 Pro,concurrent-long-8,8,4,current,4,1,102026792,3186000,31000
+Apple M2 Pro,concurrent-long-8,8,4,current,4,2,102080833,59000,75000
+Apple M2 Pro,concurrent-long-8,8,4,previous,4,1,102036708,4313000,57000
+Apple M2 Pro,concurrent-long-8,8,4,previous,4,2,102058125,31000,32000
+Apple M2 Pro,normal-512,8,1,previous,1,1,102018833,16408000,47000
+Apple M2 Pro,normal-512,8,1,previous,1,2,102074166,39000,48000
+Apple M2 Pro,normal-512,8,1,current,1,1,102042125,3156000,35000
+Apple M2 Pro,normal-512,8,1,current,1,2,102051959,35000,39000
+Apple M2 Pro,normal-512,8,1,current,2,1,102048333,3152000,58000
+Apple M2 Pro,normal-512,8,1,current,2,2,102055542,45000,51000
+Apple M2 Pro,normal-512,8,1,previous,2,1,102045041,11754000,40000
+Apple M2 Pro,normal-512,8,1,previous,2,2,102058208,44000,45000
+Apple M2 Pro,normal-512,8,1,previous,3,1,102045708,19007000,35000
+Apple M2 Pro,normal-512,8,1,previous,3,2,102050625,53000,49000
+Apple M2 Pro,normal-512,8,1,current,3,1,102049792,3145000,56000
+Apple M2 Pro,normal-512,8,1,current,3,2,102072625,40000,40000
+Apple M2 Pro,normal-512,8,1,current,4,1,102043875,3146000,44000
+Apple M2 Pro,normal-512,8,1,current,4,2,102054958,51000,52000
+Apple M2 Pro,normal-512,8,1,previous,4,1,102038583,14933000,62000
+Apple M2 Pro,normal-512,8,1,previous,4,2,102053416,36000,49000
+Apple M2 Pro,normal-1024,8,1,previous,1,1,102036459,16327000,48000
+Apple M2 Pro,normal-1024,8,1,previous,1,2,102086708,40000,51000
+Apple M2 Pro,normal-1024,8,1,current,1,1,102044458,2681000,45000
+Apple M2 Pro,normal-1024,8,1,current,1,2,101335250,40000,47000
+Apple M2 Pro,normal-1024,8,1,current,2,1,102029792,3133000,47000
+Apple M2 Pro,normal-1024,8,1,current,2,2,102075416,44000,30000
+Apple M2 Pro,normal-1024,8,1,previous,2,1,102031458,15226000,39000
+Apple M2 Pro,normal-1024,8,1,previous,2,2,102065792,27000,33000
+Apple M2 Pro,normal-1024,8,1,previous,3,1,102028416,2119000,31000
+Apple M2 Pro,normal-1024,8,1,previous,3,2,102013750,9000,10000
+Apple M2 Pro,normal-1024,8,1,current,3,1,102030417,2723000,44000
+Apple M2 Pro,normal-1024,8,1,current,3,2,102070708,42000,39000
+Apple M2 Pro,normal-1024,8,1,current,4,1,101773000,2667000,57000
+Apple M2 Pro,normal-1024,8,1,current,4,2,102109083,48000,59000
+Apple M2 Pro,normal-1024,8,1,previous,4,1,102040041,11319000,54000
+Apple M2 Pro,normal-1024,8,1,previous,4,2,102059625,56000,46000
+AMD EPYC 9V74 80-Core Processor,concurrent,4,1,previous,1,1,100235444,1823000,142000
+AMD EPYC 9V74 80-Core Processor,concurrent,4,1,previous,1,2,100304157,111000,9000
+AMD EPYC 9V74 80-Core Processor,concurrent,4,1,current,1,1,100251679,1774000,56000
+AMD EPYC 9V74 80-Core Processor,concurrent,4,1,current,1,2,100238681,97000,7000
+AMD EPYC 9V74 80-Core Processor,concurrent,4,1,current,2,1,100261735,351000,26000
+AMD EPYC 9V74 80-Core Processor,concurrent,4,1,current,2,2,100226442,106000,8000
+AMD EPYC 9V74 80-Core Processor,concurrent,4,1,previous,2,1,100232881,1333000,96000
+AMD EPYC 9V74 80-Core Processor,concurrent,4,1,previous,2,2,100277629,127000,10000
+AMD EPYC 9V74 80-Core Processor,concurrent,4,1,previous,3,1,100214896,324000,24000
+AMD EPYC 9V74 80-Core Processor,concurrent,4,1,previous,3,2,100211379,103000,8000
+AMD EPYC 9V74 80-Core Processor,concurrent,4,1,current,3,1,100238083,1744000,127000
+AMD EPYC 9V74 80-Core Processor,concurrent,4,1,current,3,2,100237891,101000,7000
+AMD EPYC 9V74 80-Core Processor,concurrent,4,1,current,4,1,100258670,937000,73000
+AMD EPYC 9V74 80-Core Processor,concurrent,4,1,current,4,2,100253953,111000,8000
+AMD EPYC 9V74 80-Core Processor,concurrent,4,1,previous,4,1,100207665,574000,41000
+AMD EPYC 9V74 80-Core Processor,concurrent,4,1,previous,4,2,100264939,122000,9000
+AMD EPYC 9V74 80-Core Processor,concurrent,4,2,previous,1,1,100241717,787000,46000
+AMD EPYC 9V74 80-Core Processor,concurrent,4,2,previous,1,2,100232481,92000,6000
+AMD EPYC 9V74 80-Core Processor,concurrent,4,2,current,1,1,100205984,83000,5000
+AMD EPYC 9V74 80-Core Processor,concurrent,4,2,current,1,2,100247255,112000,7000
+AMD EPYC 9V74 80-Core Processor,concurrent,4,2,current,2,1,100240345,408000,23000
+AMD EPYC 9V74 80-Core Processor,concurrent,4,2,current,2,2,100231902,91000,6000
+AMD EPYC 9V74 80-Core Processor,concurrent,4,2,previous,2,1,100213857,782000,46000
+AMD EPYC 9V74 80-Core Processor,concurrent,4,2,previous,2,2,100246993,111000,7000
+AMD EPYC 9V74 80-Core Processor,concurrent,4,2,previous,3,1,100241256,503000,29000
+AMD EPYC 9V74 80-Core Processor,concurrent,4,2,previous,3,2,100249136,108000,6000
+AMD EPYC 9V74 80-Core Processor,concurrent,4,2,current,3,1,100169227,89000,6000
+AMD EPYC 9V74 80-Core Processor,concurrent,4,2,current,3,2,100249330,117000,7000
+AMD EPYC 9V74 80-Core Processor,concurrent,4,2,current,4,1,100239071,1635000,95000
+AMD EPYC 9V74 80-Core Processor,concurrent,4,2,current,4,2,100273752,0,156000
+AMD EPYC 9V74 80-Core Processor,concurrent,4,2,previous,4,1,100226901,1737000,99000
+AMD EPYC 9V74 80-Core Processor,concurrent,4,2,previous,4,2,100245117,105000,6000
+AMD EPYC 9V74 80-Core Processor,concurrent,4,4,previous,1,1,100204707,91000,4000
+AMD EPYC 9V74 80-Core Processor,concurrent,4,4,previous,1,2,100228453,93000,5000
+AMD EPYC 9V74 80-Core Processor,concurrent,4,4,current,1,1,100247850,119000,7000
+AMD EPYC 9V74 80-Core Processor,concurrent,4,4,current,1,2,100236955,140000,8000
+AMD EPYC 9V74 80-Core Processor,concurrent,4,4,current,2,1,100240321,111000,6000
+AMD EPYC 9V74 80-Core Processor,concurrent,4,4,current,2,2,100266419,139000,7000
+AMD EPYC 9V74 80-Core Processor,concurrent,4,4,previous,2,1,100213452,1533000,84000
+AMD EPYC 9V74 80-Core Processor,concurrent,4,4,previous,2,2,100258929,135000,7000
+AMD EPYC 9V74 80-Core Processor,concurrent,4,4,previous,3,1,100244379,144000,0
+AMD EPYC 9V74 80-Core Processor,concurrent,4,4,previous,3,2,100257047,135000,0
+AMD EPYC 9V74 80-Core Processor,concurrent,4,4,current,3,1,100209427,197000,10000
+AMD EPYC 9V74 80-Core Processor,concurrent,4,4,current,3,2,100244378,115000,6000
+AMD EPYC 9V74 80-Core Processor,concurrent,4,4,current,4,1,100270778,765000,41000
+AMD EPYC 9V74 80-Core Processor,concurrent,4,4,current,4,2,100254803,130000,7000
+AMD EPYC 9V74 80-Core Processor,concurrent,4,4,previous,4,1,100237789,186000,10000
+AMD EPYC 9V74 80-Core Processor,concurrent,4,4,previous,4,2,100258619,132000,7000
+AMD EPYC 9V74 80-Core Processor,concurrent-512,4,2,previous,1,1,100247323,103000,2000
+AMD EPYC 9V74 80-Core Processor,concurrent-512,4,2,previous,1,2,100252701,107000,3000
+AMD EPYC 9V74 80-Core Processor,concurrent-512,4,2,current,1,1,100243094,100000,2000
+AMD EPYC 9V74 80-Core Processor,concurrent-512,4,2,current,1,2,100270504,125000,3000
+AMD EPYC 9V74 80-Core Processor,concurrent-512,4,2,current,2,1,100204864,1404000,32000
+AMD EPYC 9V74 80-Core Processor,concurrent-512,4,2,current,2,2,100234557,107000,3000
+AMD EPYC 9V74 80-Core Processor,concurrent-512,4,2,previous,2,1,100247361,1221000,28000
+AMD EPYC 9V74 80-Core Processor,concurrent-512,4,2,previous,2,2,100304692,113000,3000
+AMD EPYC 9V74 80-Core Processor,concurrent-512,4,2,previous,3,1,100246823,107000,0
+AMD EPYC 9V74 80-Core Processor,concurrent-512,4,2,previous,3,2,100236607,116000,0
+AMD EPYC 9V74 80-Core Processor,concurrent-512,4,2,current,3,1,100259687,301000,7000
+AMD EPYC 9V74 80-Core Processor,concurrent-512,4,2,current,3,2,100265355,131000,3000
+AMD EPYC 9V74 80-Core Processor,concurrent-512,4,2,current,4,1,100226142,278000,7000
+AMD EPYC 9V74 80-Core Processor,concurrent-512,4,2,current,4,2,100219340,98000,2000
+AMD EPYC 9V74 80-Core Processor,concurrent-512,4,2,previous,4,1,100274121,640000,15000
+AMD EPYC 9V74 80-Core Processor,concurrent-512,4,2,previous,4,2,100262826,126000,3000
+AMD EPYC 9V74 80-Core Processor,concurrent-512,4,4,previous,1,1,100217407,563000,11000
+AMD EPYC 9V74 80-Core Processor,concurrent-512,4,4,previous,1,2,100223438,121000,3000
+AMD EPYC 9V74 80-Core Processor,concurrent-512,4,4,current,1,1,100234282,1056000,20000
+AMD EPYC 9V74 80-Core Processor,concurrent-512,4,4,current,1,2,100243376,0,109000
+AMD EPYC 9V74 80-Core Processor,concurrent-512,4,4,current,2,1,100197295,1062000,21000
+AMD EPYC 9V74 80-Core Processor,concurrent-512,4,4,current,2,2,100215324,89000,2000
+AMD EPYC 9V74 80-Core Processor,concurrent-512,4,4,previous,2,1,100228999,128000,3000
+AMD EPYC 9V74 80-Core Processor,concurrent-512,4,4,previous,2,2,100272654,0,150000
+AMD EPYC 9V74 80-Core Processor,concurrent-512,4,4,previous,3,1,100217383,1425000,29000
+AMD EPYC 9V74 80-Core Processor,concurrent-512,4,4,previous,3,2,100251444,127000,3000
+AMD EPYC 9V74 80-Core Processor,concurrent-512,4,4,current,3,1,100252903,113000,0
+AMD EPYC 9V74 80-Core Processor,concurrent-512,4,4,current,3,2,100263105,168000,4000
+AMD EPYC 9V74 80-Core Processor,concurrent-512,4,4,current,4,1,100264672,132000,3000
+AMD EPYC 9V74 80-Core Processor,concurrent-512,4,4,current,4,2,100275047,150000,3000
+AMD EPYC 9V74 80-Core Processor,concurrent-512,4,4,previous,4,1,100230267,112000,2000
+AMD EPYC 9V74 80-Core Processor,concurrent-512,4,4,previous,4,2,100284237,142000,3000
+Neoverse-N2,concurrent,4,1,previous,1,1,100192052,2244000,155000
+Neoverse-N2,concurrent,4,1,previous,1,2,100326164,119000,8000
+Neoverse-N2,concurrent,4,1,current,1,1,100198994,2831000,178000
+Neoverse-N2,concurrent,4,1,current,1,2,100324570,130000,8000
+Neoverse-N2,concurrent,4,1,current,2,1,100192731,922000,59000
+Neoverse-N2,concurrent,4,1,current,2,2,100313826,111000,7000
+Neoverse-N2,concurrent,4,1,previous,2,1,100192957,54000,4000
+Neoverse-N2,concurrent,4,1,previous,2,2,100181696,43000,3000
+Neoverse-N2,concurrent,4,1,previous,3,1,100187230,60000,4000
+Neoverse-N2,concurrent,4,1,previous,3,2,100220253,84000,6000
+Neoverse-N2,concurrent,4,1,current,3,1,100190071,1527000,99000
+Neoverse-N2,concurrent,4,1,current,3,2,100193814,64000,4000
+Neoverse-N2,concurrent,4,1,current,4,1,100212123,2429000,161000
+Neoverse-N2,concurrent,4,1,current,4,2,100202926,67000,4000
+Neoverse-N2,concurrent,4,1,previous,4,1,100168518,2818000,187000
+Neoverse-N2,concurrent,4,1,previous,4,2,100426511,141000,9000
+Neoverse-N2,concurrent,4,2,previous,1,1,100529524,494000,21000
+Neoverse-N2,concurrent,4,2,previous,1,2,100215368,80000,3000
+Neoverse-N2,concurrent,4,2,current,1,1,100203566,819000,35000
+Neoverse-N2,concurrent,4,2,current,1,2,100204349,70000,3000
+Neoverse-N2,concurrent,4,2,current,2,1,100198765,873000,38000
+Neoverse-N2,concurrent,4,2,current,2,2,100712680,119000,5000
+Neoverse-N2,concurrent,4,2,previous,2,1,100200733,261000,11000
+Neoverse-N2,concurrent,4,2,previous,2,2,100215692,98000,4000
+Neoverse-N2,concurrent,4,2,previous,3,1,100166059,2586000,111000
+Neoverse-N2,concurrent,4,2,previous,3,2,100195635,92000,4000
+Neoverse-N2,concurrent,4,2,current,3,1,100187455,1085000,46000
+Neoverse-N2,concurrent,4,2,current,3,2,100196456,80000,4000
+Neoverse-N2,concurrent,4,2,current,4,1,100200872,1066000,48000
+Neoverse-N2,concurrent,4,2,current,4,2,100215184,126000,6000
+Neoverse-N2,concurrent,4,2,previous,4,1,100211482,811000,36000
+Neoverse-N2,concurrent,4,2,previous,4,2,100322011,107000,4000
+Neoverse-N2,concurrent,4,4,previous,1,1,100332781,0,103000
+Neoverse-N2,concurrent,4,4,previous,1,2,100221235,0,107000
+Neoverse-N2,concurrent,4,4,current,1,1,100219757,85000,3000
+Neoverse-N2,concurrent,4,4,current,1,2,100336885,152000,5000
+Neoverse-N2,concurrent,4,4,current,2,1,100214471,86000,3000
+Neoverse-N2,concurrent,4,4,current,2,2,100253782,128000,4000
+Neoverse-N2,concurrent,4,4,previous,2,1,100225978,488000,17000
+Neoverse-N2,concurrent,4,4,previous,2,2,100223891,127000,4000
+Neoverse-N2,concurrent,4,4,previous,3,1,100203358,488000,17000
+Neoverse-N2,concurrent,4,4,previous,3,2,100189861,64000,2000
+Neoverse-N2,concurrent,4,4,current,3,1,100206257,0,73000
+Neoverse-N2,concurrent,4,4,current,3,2,100224305,0,124000
+Neoverse-N2,concurrent,4,4,current,4,1,100156550,60000,2000
+Neoverse-N2,concurrent,4,4,current,4,2,100201805,107000,4000
+Neoverse-N2,concurrent,4,4,previous,4,1,100200541,120000,0
+Neoverse-N2,concurrent,4,4,previous,4,2,100208532,121000,0
+Neoverse-N2,concurrent-512,4,2,previous,1,1,100192875,2054000,39000
+Neoverse-N2,concurrent-512,4,2,previous,1,2,100198123,114000,2000
+Neoverse-N2,concurrent-512,4,2,current,1,1,100190728,503000,10000
+Neoverse-N2,concurrent-512,4,2,current,1,2,100323968,148000,3000
+Neoverse-N2,concurrent-512,4,2,current,2,1,100203180,242000,4000
+Neoverse-N2,concurrent-512,4,2,current,2,2,100335108,106000,2000
+Neoverse-N2,concurrent-512,4,2,previous,2,1,100189139,826000,17000
+Neoverse-N2,concurrent-512,4,2,previous,2,2,100327787,161000,0
+Neoverse-N2,concurrent-512,4,2,previous,3,1,100203963,445000,9000
+Neoverse-N2,concurrent-512,4,2,previous,3,2,100199811,120000,2000
+Neoverse-N2,concurrent-512,4,2,current,3,1,100352606,1537000,1050000
+Neoverse-N2,concurrent-512,4,2,current,3,2,100327263,112000,2000
+Neoverse-N2,concurrent-512,4,2,current,4,1,100207591,2716000,55000
+Neoverse-N2,concurrent-512,4,2,current,4,2,100199847,112000,2000
+Neoverse-N2,concurrent-512,4,2,previous,4,1,100207964,92000,0
+Neoverse-N2,concurrent-512,4,2,previous,4,2,100331188,134000,0
+Neoverse-N2,concurrent-512,4,4,previous,1,1,100199047,651000,7000
+Neoverse-N2,concurrent-512,4,4,previous,1,2,100210407,142000,2000
+Neoverse-N2,concurrent-512,4,4,current,1,1,100337323,583000,7000
+Neoverse-N2,concurrent-512,4,4,current,1,2,100206043,105000,1000
+Neoverse-N2,concurrent-512,4,4,current,2,1,100171934,83000,1000
+Neoverse-N2,concurrent-512,4,4,current,2,2,100244842,105000,1000
+Neoverse-N2,concurrent-512,4,4,previous,2,1,100200408,71000,1000
+Neoverse-N2,concurrent-512,4,4,previous,2,2,100253557,107000,1000
+Neoverse-N2,concurrent-512,4,4,previous,3,1,100203085,96000,1000
+Neoverse-N2,concurrent-512,4,4,previous,3,2,100205622,128000,1000
+Neoverse-N2,concurrent-512,4,4,current,3,1,100174037,93000,1000
+Neoverse-N2,concurrent-512,4,4,current,3,2,100211986,0,111000
+Neoverse-N2,concurrent-512,4,4,current,4,1,100192065,62000,1000
+Neoverse-N2,concurrent-512,4,4,current,4,2,100199664,70000,1000
+Neoverse-N2,concurrent-512,4,4,previous,4,1,100221689,1224000,14000
+Neoverse-N2,concurrent-512,4,4,previous,4,2,100340306,94000,1000

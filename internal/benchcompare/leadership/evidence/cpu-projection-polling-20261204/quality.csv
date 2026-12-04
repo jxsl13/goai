@@ -1,0 +1,16 @@
+host,prompt,cache_campaign,positions,minimum_matches_vs_llamacpp,minimum_cosine_vs_llamacpp
+Apple M2 Pro,default,short,32,32,0.9995071887969971
+Apple M2 Pro,arithmetic,short,32,30,0.9986759424209595
+Apple M2 Pro,code,short,32,31,0.9990919828414917
+Apple M2 Pro,german,short,32,30,0.9977932572364807
+Apple M2 Pro,arithmetic,long,64,64,0.9987363936011401
+Apple M2 Pro,code,long,64,64,0.9966368268363102
+Apple M2 Pro,german,long,64,64,0.9974973822351139
+AMD EPYC 9V74 80-Core Processor,default,short,32,32,0.9995144605636597
+AMD EPYC 9V74 80-Core Processor,arithmetic,short,32,30,0.9989076256752014
+AMD EPYC 9V74 80-Core Processor,code,short,32,32,0.9989143013954163
+AMD EPYC 9V74 80-Core Processor,german,short,32,32,0.9973853826522827
+Neoverse-N2,default,short,32,31,0.9997009634971619
+Neoverse-N2,arithmetic,short,32,29,0.9991799592971802
+Neoverse-N2,code,short,32,32,0.9991849064826965
+Neoverse-N2,german,short,32,30,0.9973995089530945

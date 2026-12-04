@@ -35,7 +35,9 @@ Two machines appear below:
 
 ## CPU decoding with prepared K-quant weights
 
-CPUQ8K led llama.cpp in all ten M2 Pro TinyLlama Q4_K_M workload medians across one, two, four, eight and twelve workers (60 of 60 paired campaigns). In a separate 24-campaign run with eight workers after a 16-token prefix, GoAI reached 146.60 tokens/s and llama.cpp 144.41. GoAI led all 24 paired campaigns. GoAI also led all four workload medians on both Neoverse-N2 and Xeon 6975P-C. [Trained decoding, spread, CPU time and allocation measurements](internal/benchcompare/leadership/evidence/tinyllama-cpu-activation-20261204/README.md)
+At 1,024 cached tokens with eight M2 Pro workers, parking idle projection helpers raised ordinary CPU attention decode throughput from 74.84 to 89.77 tokens/s. Process CPU time fell from 71.39 to 53.47 ms/token. The complete vocabulary outputs were byte-identical. [Long caches, concurrent requests, CPU time and llama.cpp controls](internal/benchcompare/leadership/evidence/cpu-projection-polling-20261204/README.md)
+
+The preceding activation-buffer revision led llama.cpp in all ten M2 Pro TinyLlama Q4_K_M workload medians across one, two, four, eight and twelve workers (60 of 60 paired campaigns). In a separate 24-campaign run with eight workers after a 16-token prefix, GoAI reached 146.60 tokens/s and llama.cpp 144.41. GoAI led all 24 paired campaigns. GoAI also led all four workload medians on both Neoverse-N2 and Xeon 6975P-C. [Trained decoding, spread, CPU time and allocation measurements](internal/benchcompare/leadership/evidence/tinyllama-cpu-activation-20261204/README.md)
 
 Grouped-query CPU attention on M2 Pro with eight workers and 32 cached keys took 13.33 µs, compared with 20.23 µs previously, 15.05 µs for NumPy and 37.71 µs for PyTorch. The ordinary Go build handled a single cached key in 2.03 µs with one worker, down from 4.39 µs. [All 26 SIMD shapes, six portable single-key shapes and output checks](internal/benchcompare/leadership/evidence/cpu-grouped-decode-20261204/README.md)
 
