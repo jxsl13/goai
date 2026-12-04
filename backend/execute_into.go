@@ -156,16 +156,44 @@ func copyIntoOutputs(dst, src []*tensor.Tensor) error {
 		if !d.IsContiguous() || d.Offset() != 0 || d.Device().Kind() != s.Device().Kind() {
 			return fmt.Errorf("backend: ExecuteInto output %d must be dense offset-zero on %v", i, s.Device().Kind())
 		}
-		s = s.Contiguous()
 		switch d.Dtype() {
-		case tensor.F32:
-			copy(d.Storage().F32(), s.Storage().F32())
-		case tensor.F64:
-			copy(d.Storage().F64(), s.Storage().F64())
-		case tensor.F16, tensor.BF16:
-			copy(d.Storage().U16(), s.Storage().U16())
+		case tensor.F32, tensor.F64, tensor.F16, tensor.BF16:
 		default:
 			return fmt.Errorf("backend: ExecuteInto output %d has unsupported dtype %v", i, d.Dtype())
+		}
+	}
+	// A backend may return a view of one of its inputs. Preserve any source
+	// a preceding destination would overwrite before the first copy starts.
+	var saved []*tensor.Tensor
+	for i, s := range src {
+		for _, prior := range dst[:i] {
+			if s.Storage() != prior.Storage() {
+				continue
+			}
+			if saved == nil {
+				saved = append([]*tensor.Tensor(nil), src...)
+			}
+			if s.IsContiguous() {
+				saved[i] = s.Cast(s.Dtype())
+			} else {
+				saved[i] = s.Contiguous()
+			}
+			break
+		}
+	}
+	if saved != nil {
+		src = saved
+	}
+	for i, d := range dst {
+		s := src[i].Contiguous()
+		n := d.Numel()
+		switch d.Dtype() {
+		case tensor.F32:
+			copy(d.Storage().F32()[:n], s.Storage().F32()[:n])
+		case tensor.F64:
+			copy(d.Storage().F64()[:n], s.Storage().F64()[:n])
+		case tensor.F16, tensor.BF16:
+			copy(d.Storage().U16()[:n], s.Storage().U16()[:n])
 		}
 	}
 	return nil
