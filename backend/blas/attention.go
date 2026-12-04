@@ -97,7 +97,7 @@ func decodeAttentionWithCache(ctx *backend.Context, in []*tensor.Tensor, attrs b
 	}
 	grain := int64(1 << 16)
 	if cache != nil {
-		if !cache.update(k, v, a.KVHeads, dim) || cache.lastInvalid > keys-visible {
+		if !cache.update(k, v, a.KVHeads, dim, keys-visible) || cache.lastInvalid > keys-visible {
 			return nil
 		}
 		grain = 1 << 15
@@ -148,7 +148,7 @@ func decodeAttentionWithCache(ctx *backend.Context, in []*tensor.Tensor, attrs b
 		var headStride C.size_t
 		if cache != nil {
 			stride := cache.capacity * dim
-			offset := first*stride + (keys-visible)*dim
+			offset := first*stride + (keys-visible-cache.first)*dim
 			key, value = unsafe.Pointer(&cache.k[offset]), unsafe.Pointer(&cache.v[offset])
 			headStride = C.size_t(stride)
 		} else {

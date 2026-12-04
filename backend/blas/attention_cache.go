@@ -25,28 +25,37 @@ func (provider) NewAppendOnlyAttention(dtype tensor.Dtype) (backend.Kernel, bool
 }
 
 type attentionCache struct {
-	k, v                       []float64
-	rows, capacity, heads, dim int
-	lastInvalid                int // one-based row of the latest nonfinite K/V value
+	k, v                              []float64
+	first, rows, capacity, heads, dim int
+	lastInvalid                       int // one-based row of the latest nonfinite K/V value
 }
 
 // update widens appended rows from the supplied views. A truncation or a
 // different head geometry rebuilds the packed history.
-func (c *attentionCache) update(k, v *tensor.Tensor, heads, dim int) bool {
+func (c *attentionCache) update(k, v *tensor.Tensor, heads, dim, start int) bool {
 	rows := k.Shape()[0]
 	width := heads * dim
-	if rows > math.MaxInt/16/width {
+	limit := math.MaxInt / 16 / width
+	visible := rows - start
+	if visible > limit {
 		return false
 	}
-	if heads != c.heads || dim != c.dim || rows < c.rows {
-		*c = attentionCache{heads: heads, dim: dim}
+	if heads != c.heads || dim != c.dim || rows < c.rows || start < c.first {
+		*c = attentionCache{heads: heads, dim: dim, first: start, rows: start}
 	}
-	if rows > c.capacity {
-		limit := math.MaxInt / 16 / width
-		size := max(rows, min(8, limit))
+	// Once the packed allocation fills, discard rows before a sliding
+	// window. Leave room for future appends before copying this window
+	// again. The original float32 views can also rebuild a larger window.
+	if rows-c.first > c.capacity && start > c.first {
+		c.first, c.rows, c.lastInvalid = start, start, 0
+	}
+	need := rows - c.first
+	if start > 0 {
+		need = max(need, visible+min(limit-visible, max(8, visible/2)))
+	}
+	if need > c.capacity {
+		size := max(need, min(8, limit))
 		if c.capacity > 0 {
-			// Grow more gradually after the first short prefixes to bound
-			// retained space while keeping total copy work linear.
 			extra := min(c.capacity, max(256, c.capacity/2), limit-c.capacity)
 			size = max(size, c.capacity+extra)
 		}
@@ -54,8 +63,8 @@ func (c *attentionCache) update(k, v *tensor.Tensor, heads, dim int) bool {
 		keys, values := all[:size*width:size*width], all[size*width:]
 		for h := range heads {
 			from, to := h*c.capacity*dim, h*size*dim
-			copy(keys[to:], c.k[from:from+c.rows*dim])
-			copy(values[to:], c.v[from:from+c.rows*dim])
+			copy(keys[to:], c.k[from:from+(c.rows-c.first)*dim])
+			copy(values[to:], c.v[from:from+(c.rows-c.first)*dim])
 		}
 		c.k, c.v, c.capacity = keys, values, size
 	}
@@ -63,7 +72,7 @@ func (c *attentionCache) update(k, v *tensor.Tensor, heads, dim int) bool {
 	for i := c.rows; i < rows; i++ {
 		ki, vi := k.Offset()+i*k.Strides()[0], v.Offset()+i*v.Strides()[0]
 		for h := range heads {
-			to := (h*c.capacity + i) * dim
+			to := (h*c.capacity + i - c.first) * dim
 			keys, values := ks[ki+h*dim:][:dim], vs[vi+h*dim:][:dim]
 			for j, x := range keys {
 				y := values[j]

@@ -66,13 +66,13 @@ func TestPreparedDecodeAttention(t *testing.T) {
 				t.Fatalf("rows %d feature %d difference %g", n, j, diff)
 			}
 		}
-		if storage.rows != n || storage.capacity < n {
+		if storage.rows != n || storage.capacity < n-storage.first {
 			t.Fatal("incorrect packed row count")
 		}
 		for h := range kv {
-			for _, row := range []int{0, n - 1} {
+			for _, row := range []int{storage.first, n - 1} {
 				for j := range dim {
-					off := (h*storage.capacity+row)*dim + j
+					off := (h*storage.capacity+row-storage.first)*dim + j
 					if storage.k[off] != k.AtF64(row, h*dim+j) || storage.v[off] != v.AtF64(row, h*dim+j) {
 						t.Fatal("incorrect cached feature")
 					}
@@ -87,6 +87,9 @@ func TestPreparedDecodeAttention(t *testing.T) {
 	a := backend.AttnAttrs{Heads: heads, KVHeads: kv, Window: 32}
 	if decodeAttentionWithCache(ctx.WithBackend(native), in, a, &invalid) == nil {
 		t.Fatal("masked nonfinite row declined")
+	}
+	if invalid.first != keys.Shape()[0]-32 || invalid.capacity > 64 {
+		t.Fatalf("packed %d rows from %d for a 32-row window", invalid.capacity, invalid.first)
 	}
 	a.Window = 0
 	if decodeAttentionWithCache(ctx.WithBackend(native), in, a, &invalid) != nil {
@@ -149,5 +152,40 @@ func TestPreparedKernelRespectsRoutingAndRecording(t *testing.T) {
 	}
 	if _, err := call(q, nil, k, backend.AttnAttrs{}); err == nil || source.calls != 1 {
 		t.Fatal("invalid tensors reached the prepared backend")
+	}
+}
+
+func TestPackedSlidingWindowRetainsBoundedRows(t *testing.T) {
+	const width, window = 12, 23
+	k, v := tensor.New(tensor.F32, tensor.Shape{400, width}), tensor.New(tensor.F32, tensor.Shape{400, width})
+	for i := range k.Storage().F32() {
+		k.Storage().F32()[i] = float32(i + 1)
+		v.Storage().F32()[i] = -float32(i + 1)
+	}
+	k.SetF64(math.Inf(1), 5, 0)
+	var c attentionCache
+	for n := window; n <= 400; n++ {
+		keys, _ := k.Slice(0, 0, n)
+		values, _ := v.Slice(0, 0, n)
+		start := n - window
+		if !c.update(keys, values, 3, 4, start) {
+			t.Fatal("cache update failed")
+		}
+		if c.first > start || c.capacity > 3*window || (c.lastInvalid > start) != (start <= 5) {
+			t.Fatalf("rows %d start %d, base %d capacity %d last invalid %d", n, start, c.first, c.capacity, c.lastInvalid)
+		}
+		for h := range 3 {
+			for _, row := range []int{start, n - 1} {
+				for j := range 4 {
+					at := (h*c.capacity+row-c.first)*4 + j
+					if c.k[at] != k.AtF64(row, h*4+j) || c.v[at] != v.AtF64(row, h*4+j) {
+						t.Fatal("window compaction lost a visible component")
+					}
+				}
+			}
+		}
+	}
+	if !c.update(k, v, 3, 4, 0) || c.first != 0 || c.lastInvalid != 6 {
+		t.Fatal("growing the window failed to restore the earlier rows")
 	}
 }
