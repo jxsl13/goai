@@ -1,0 +1,1041 @@
+host,workers,native_library_threads,case,engine,max_abs_error,sha256
+Apple M2 Pro,1,Accelerate,key-1,current,0.0,01b35bef8e1440b102419c27fcc8f8bbfba272473ddd5210deae1ed7e0e0aae2
+Apple M2 Pro,1,Accelerate,keys-4,current,2.9552549740685663e-08,90dc9b81511d4a4a2a68a3196a88ab8b96b11f0f23c2f7884647ed2efc7d7f9d
+Apple M2 Pro,1,Accelerate,keys-8,current,2.5413808502072754e-08,cc2a020c9db00daf06bffcf7e10aaef0fe2e6abbac33fee7fbabf55b5f52e59a
+Apple M2 Pro,1,Accelerate,keys-16,current,2.4623488803499072e-08,6863d5bd5f10b0152e31cb2cf1b8b3ad507a3e306936287cd96f518af6e47481
+Apple M2 Pro,1,Accelerate,keys-24,current,1.449039721546086e-08,df639634f2b2569bc06a2fe10fb109b2a0581b32adddabf98937b55ff0784f5f
+Apple M2 Pro,1,Accelerate,keys-32,current,1.4767189970843475e-08,e20c9a461021b43ecb80eca4eb6fe76446f8efff831744a939e723d470fddc58
+Apple M2 Pro,1,Accelerate,keys-63,current,1.4577694495976345e-08,dce2ff33ba41e1e5d8d357bed6acec08065b3ebb3aefa6b5676172c9951f2511
+Apple M2 Pro,1,Accelerate,keys-64,current,1.2565153861832101e-08,d89c76f4c8bb42eeb5c42d8ed923309ffe8dfbee59cc2bc6f1305f1e89396d3e
+Apple M2 Pro,1,Accelerate,keys-127,current,7.399880180836149e-09,ddb84ad28bef518d7a9ad8d7eed91b49ccf005f6fde7f52252d62679e43cc8f0
+Apple M2 Pro,1,Accelerate,keys-128,current,7.352140812821872e-09,341100565b3d429ade94d44bbc3ecd2ff9037dee72ba374855feb4ba7a5e4b0b
+Apple M2 Pro,1,Accelerate,keys-256,current,5.265557351252781e-09,96bcd2928213e4ae98fcfe989b543aefa82e5e7b7bf15ea2b8e2ec47e1367c2b
+Apple M2 Pro,1,Accelerate,keys-512,current,3.7209915981772923e-09,eadeb68db1accaa0f008ec330d1f5178eb625ffe0d8524c024895b4031681867
+Apple M2 Pro,1,Accelerate,keys-1024,current,3.7203249508843683e-09,264dbf63669941ea4d1d9b0f54c4349f625cda26e8289bdbe7219721e8c885a0
+Apple M2 Pro,1,Accelerate,keys-2048,current,3.644483090314843e-09,0fcd2373791dc5e7b6f15836ec997a063d51d6ebc87afc3214b7d242ed1cb7c1
+Apple M2 Pro,1,Accelerate,window-17,current,1.4889284749575182e-08,b46dca7b200871fc9503c9232ccf94ec300e45bdbec8a352e591ef8a2931f7a5
+Apple M2 Pro,1,Accelerate,one-kv-head,current,6.757798043377505e-09,4e4f39dff196af835967d2c844c425a5b4e04aa98186a7d1e85a66ee7c01e3ab
+Apple M2 Pro,1,Accelerate,four-query-group,current,7.4019819162884914e-09,df1edc75539557c1236668d3c032bba7e7c0cdbb3df62e28765ef52fe6bf2fc2
+Apple M2 Pro,1,Accelerate,control-mha,current,1.4630753442101962e-08,3b8c1fe07eca59544d721faa141293cd16b8294e2fb1d4f5d46c239bdb43301c
+Apple M2 Pro,1,Accelerate,control-three-query-group,current,6.402836122409994e-09,a7bf74fea53a834c53cad1640f37db9124ac4f420ddf4f929f12440d442d1c71
+Apple M2 Pro,1,Accelerate,control-wide-head,current,1.480526978792085e-08,401d27f34640a3e6a4beae2c9a581e699b5149d8f3dd57faebea25634664554d
+Apple M2 Pro,1,Accelerate,control-four-queries,current,7.443294453013394e-09,bf1e8f9a706493778dd81eb20030c5344e8e7e1c55fad1f17b032695fb466bdb
+Apple M2 Pro,1,Accelerate,single-key-window,current,0.0,8b926445ce5429a3ec8e1d79d44184bb1aa740fe0ac2908ed217005a933d12e3
+Apple M2 Pro,1,Accelerate,single-key-mha,current,0.0,66529024249d88b9e2f4d8c993a97deb17adbbfd29efa70ae641ffac2df92896
+Apple M2 Pro,1,Accelerate,single-key-mqa,current,0.0,0c167518e1992381707eda5926b83d0dd64bb9e5df92923cfce73d037634dabc
+Apple M2 Pro,1,Accelerate,single-key-group-three,current,0.0,f785f902e3b3d7d70ebe013a43e93cc9b0a7bb5530996db5ac70a7507aacb698
+Apple M2 Pro,1,Accelerate,single-key-wide,current,0.0,2c32c919712617eeac38704d3cf64135bdbd869b40debad6fed288b972079fdf
+Apple M2 Pro,1,Accelerate,key-1,blas,0.0,01b35bef8e1440b102419c27fcc8f8bbfba272473ddd5210deae1ed7e0e0aae2
+Apple M2 Pro,1,Accelerate,keys-4,blas,2.9552549740685663e-08,90dc9b81511d4a4a2a68a3196a88ab8b96b11f0f23c2f7884647ed2efc7d7f9d
+Apple M2 Pro,1,Accelerate,keys-8,blas,2.5413808502072754e-08,cc2a020c9db00daf06bffcf7e10aaef0fe2e6abbac33fee7fbabf55b5f52e59a
+Apple M2 Pro,1,Accelerate,keys-16,blas,2.4623488803499072e-08,6863d5bd5f10b0152e31cb2cf1b8b3ad507a3e306936287cd96f518af6e47481
+Apple M2 Pro,1,Accelerate,keys-24,blas,1.449039721546086e-08,df639634f2b2569bc06a2fe10fb109b2a0581b32adddabf98937b55ff0784f5f
+Apple M2 Pro,1,Accelerate,keys-32,blas,1.4767189970843475e-08,e20c9a461021b43ecb80eca4eb6fe76446f8efff831744a939e723d470fddc58
+Apple M2 Pro,1,Accelerate,keys-63,blas,1.4577694495976345e-08,dce2ff33ba41e1e5d8d357bed6acec08065b3ebb3aefa6b5676172c9951f2511
+Apple M2 Pro,1,Accelerate,keys-64,blas,1.2565153861832101e-08,d89c76f4c8bb42eeb5c42d8ed923309ffe8dfbee59cc2bc6f1305f1e89396d3e
+Apple M2 Pro,1,Accelerate,keys-127,blas,7.399880180836149e-09,ddb84ad28bef518d7a9ad8d7eed91b49ccf005f6fde7f52252d62679e43cc8f0
+Apple M2 Pro,1,Accelerate,keys-128,blas,7.352140812821872e-09,341100565b3d429ade94d44bbc3ecd2ff9037dee72ba374855feb4ba7a5e4b0b
+Apple M2 Pro,1,Accelerate,keys-256,blas,5.265557351252781e-09,96bcd2928213e4ae98fcfe989b543aefa82e5e7b7bf15ea2b8e2ec47e1367c2b
+Apple M2 Pro,1,Accelerate,keys-512,blas,3.7209915981772923e-09,eadeb68db1accaa0f008ec330d1f5178eb625ffe0d8524c024895b4031681867
+Apple M2 Pro,1,Accelerate,keys-1024,blas,3.7203249508843683e-09,264dbf63669941ea4d1d9b0f54c4349f625cda26e8289bdbe7219721e8c885a0
+Apple M2 Pro,1,Accelerate,keys-2048,blas,3.644483090314843e-09,0fcd2373791dc5e7b6f15836ec997a063d51d6ebc87afc3214b7d242ed1cb7c1
+Apple M2 Pro,1,Accelerate,window-17,blas,1.4889284749575182e-08,b46dca7b200871fc9503c9232ccf94ec300e45bdbec8a352e591ef8a2931f7a5
+Apple M2 Pro,1,Accelerate,one-kv-head,blas,6.757798043377505e-09,4e4f39dff196af835967d2c844c425a5b4e04aa98186a7d1e85a66ee7c01e3ab
+Apple M2 Pro,1,Accelerate,four-query-group,blas,7.4019819162884914e-09,df1edc75539557c1236668d3c032bba7e7c0cdbb3df62e28765ef52fe6bf2fc2
+Apple M2 Pro,1,Accelerate,control-mha,blas,1.4630753442101962e-08,3b8c1fe07eca59544d721faa141293cd16b8294e2fb1d4f5d46c239bdb43301c
+Apple M2 Pro,1,Accelerate,control-three-query-group,blas,6.402836122409994e-09,a7bf74fea53a834c53cad1640f37db9124ac4f420ddf4f929f12440d442d1c71
+Apple M2 Pro,1,Accelerate,control-wide-head,blas,1.480526978792085e-08,401d27f34640a3e6a4beae2c9a581e699b5149d8f3dd57faebea25634664554d
+Apple M2 Pro,1,Accelerate,control-four-queries,blas,7.443294453013394e-09,bf1e8f9a706493778dd81eb20030c5344e8e7e1c55fad1f17b032695fb466bdb
+Apple M2 Pro,1,Accelerate,single-key-window,blas,0.0,8b926445ce5429a3ec8e1d79d44184bb1aa740fe0ac2908ed217005a933d12e3
+Apple M2 Pro,1,Accelerate,single-key-mha,blas,0.0,66529024249d88b9e2f4d8c993a97deb17adbbfd29efa70ae641ffac2df92896
+Apple M2 Pro,1,Accelerate,single-key-mqa,blas,0.0,0c167518e1992381707eda5926b83d0dd64bb9e5df92923cfce73d037634dabc
+Apple M2 Pro,1,Accelerate,single-key-group-three,blas,0.0,f785f902e3b3d7d70ebe013a43e93cc9b0a7bb5530996db5ac70a7507aacb698
+Apple M2 Pro,1,Accelerate,single-key-wide,blas,0.0,2c32c919712617eeac38704d3cf64135bdbd869b40debad6fed288b972079fdf
+Apple M2 Pro,1,Accelerate,key-1,numpy,0.0,01b35bef8e1440b102419c27fcc8f8bbfba272473ddd5210deae1ed7e0e0aae2
+Apple M2 Pro,1,Accelerate,keys-4,numpy,9.269951317669722e-08,4d9e5095892b13bcb1041f8925ad3915ada4068233e69096505965a7ed878d32
+Apple M2 Pro,1,Accelerate,keys-8,numpy,9.37954810487085e-08,e27411ced1864d7cfc5ff7bf7ff5ff3551eb302b400eeb2d98752f89312d09b8
+Apple M2 Pro,1,Accelerate,keys-16,numpy,8.42281335788897e-08,9067769dbe3bac8efa8a85df53f4f3941ddcb3edfb3be8a6f941ab49e9ff58d7
+Apple M2 Pro,1,Accelerate,keys-24,numpy,9.208502493862625e-08,6d5ab3cd7d2188a41b65031f8cfa7390d3155bc8d918884f78c8f5541c979f89
+Apple M2 Pro,1,Accelerate,keys-32,numpy,8.259761741236105e-08,2916494441f63630a719da209b8bfb8907f93cfeb329460b8a9d9e692f27ed16
+Apple M2 Pro,1,Accelerate,keys-63,numpy,1.0084418294864506e-07,286dbc8e708b1f1d5a8f7079fdbc82b782c244cc2b6e2152f63825d0c72c5d43
+Apple M2 Pro,1,Accelerate,keys-64,numpy,7.216979863722273e-08,c7c80dccf9bc65016d9d69244069bf7e4b2f88071e2de9ae0179228789ea1711
+Apple M2 Pro,1,Accelerate,keys-127,numpy,7.972130867950344e-08,4cb69ed4a2370e9999f3e4a62a50f3a81d5e90d44bfc3f8ea9363072eeb6dd2e
+Apple M2 Pro,1,Accelerate,keys-128,numpy,9.35727885037485e-08,60742082c3c04330ba14c5190246266d976c93d42e93ca05a81c4142438f697f
+Apple M2 Pro,1,Accelerate,keys-256,numpy,3.7234643347761054e-08,6fb386dbcddb627f4b792e998dc4bfbcb35256fdca7fd3a6e170409987d1ca1d
+Apple M2 Pro,1,Accelerate,keys-512,numpy,5.6666620423806435e-08,e9b9d2b5c5bbff224c773a39b678c759584f7d4646e8797cc0d58681c6b94ec7
+Apple M2 Pro,1,Accelerate,keys-1024,numpy,4.843373922758243e-08,deaf8290a6f58155d15764fa550628c65ad96da31ac93fd792a13d2bd263b562
+Apple M2 Pro,1,Accelerate,keys-2048,numpy,8.9268748393323e-08,064704b837102dd56a71d68002ddf2b01c6e9c5e9ce3aca7d317d36028142e7a
+Apple M2 Pro,1,Accelerate,window-17,numpy,7.857366757235695e-08,5cd93319a563e5a8a5bf0bc6793111418697189a757e9a200b17482ea3deb51f
+Apple M2 Pro,1,Accelerate,one-kv-head,numpy,4.694829935231182e-08,53e9bd9873b74506d8a18df3b86dad5273d190c7dbfc07e9b2abbb218a434b92
+Apple M2 Pro,1,Accelerate,four-query-group,numpy,5.919532927722848e-08,b5fffc0497a39e8eef32f0cb2446b978b642041f15e9350476bfcdc773ddb0da
+Apple M2 Pro,1,Accelerate,control-mha,numpy,8.044198779311174e-08,abdecaf9e00b010c2be93955453d08b2d5321da74d5ed1bfaffcad7390307bef
+Apple M2 Pro,1,Accelerate,control-three-query-group,numpy,4.921858116901934e-08,f7ce7d3397241265a9bc54073d020d35ecc7810b06dccfdb8a9408f1b56abb8b
+Apple M2 Pro,1,Accelerate,control-wide-head,numpy,7.965648010643811e-08,e13f1c9719f594fa6f87470861945c9b701770eecbd5502bffcbf5410f07efd4
+Apple M2 Pro,1,Accelerate,control-four-queries,numpy,1.252237041560189e-07,efe0ac6d0eacb9afee70ec72a9931b5da9899d5db85ffa2ab795908257731849
+Apple M2 Pro,1,Accelerate,single-key-window,numpy,0.0,8b926445ce5429a3ec8e1d79d44184bb1aa740fe0ac2908ed217005a933d12e3
+Apple M2 Pro,1,Accelerate,single-key-mha,numpy,0.0,66529024249d88b9e2f4d8c993a97deb17adbbfd29efa70ae641ffac2df92896
+Apple M2 Pro,1,Accelerate,single-key-mqa,numpy,0.0,0c167518e1992381707eda5926b83d0dd64bb9e5df92923cfce73d037634dabc
+Apple M2 Pro,1,Accelerate,single-key-group-three,numpy,0.0,f785f902e3b3d7d70ebe013a43e93cc9b0a7bb5530996db5ac70a7507aacb698
+Apple M2 Pro,1,Accelerate,single-key-wide,numpy,0.0,2c32c919712617eeac38704d3cf64135bdbd869b40debad6fed288b972079fdf
+Apple M2 Pro,1,Accelerate,key-1,pytorch,0.0,01b35bef8e1440b102419c27fcc8f8bbfba272473ddd5210deae1ed7e0e0aae2
+Apple M2 Pro,1,Accelerate,keys-4,pytorch,9.93493293188763e-08,9d76a71f8148e8408c85c9c1c2e17108f69433081f30ea5d4b709979d60f33ab
+Apple M2 Pro,1,Accelerate,keys-8,pytorch,8.957526148600792e-08,b1ed1cd8b719d29a4217246c9203fd863405bf92234ec38c41bdaa8b52f6dbd6
+Apple M2 Pro,1,Accelerate,keys-16,pytorch,9.67561396558736e-08,020e9f4468537c8209c4c1f1c344bc498c6dc40f2756b868b9a5e52a8d47a69d
+Apple M2 Pro,1,Accelerate,keys-24,pytorch,9.581779650269517e-08,93c600eeccf78ce206827cd487e9646b2db54c01558a21b462b6f1776529e056
+Apple M2 Pro,1,Accelerate,keys-32,pytorch,8.629941861126866e-08,ff6bdc20f0659ace54dc8256186e701254bbb9ed68caa702cdfe1d111b4348a4
+Apple M2 Pro,1,Accelerate,keys-63,pytorch,1.470802123426651e-07,11185fe46e490a0eb53a978f89fb32b3ec2dc69fe96810e1e11a08ffe4d178b2
+Apple M2 Pro,1,Accelerate,keys-64,pytorch,1.1092657026257058e-07,e6b85c1774096d2a3ca3055eca6ecd7d937f2e6c3c1bc6782b0e41473cf85c51
+Apple M2 Pro,1,Accelerate,keys-127,pytorch,6.739508812136918e-08,1557bffbcf639c554fb29409b1d490bc04ec9b1631bca389f6ef5e5984ff3f79
+Apple M2 Pro,1,Accelerate,keys-128,pytorch,6.946784147920937e-08,94f623ec651be4d606bdcb6b9a50308f44af87a0022073dd55a94dfb588f0a80
+Apple M2 Pro,1,Accelerate,keys-256,pytorch,4.6496051717137554e-08,720e5fa51e4063962407074701e0af7d2baf79671cbb818005dd335c5b5186b7
+Apple M2 Pro,1,Accelerate,keys-512,pytorch,4.726761704959559e-08,d1ae7469714e98a47f11295c558aafb984d35831af156665ad16051209661be1
+Apple M2 Pro,1,Accelerate,keys-1024,pytorch,2.8340382096647687e-08,19d8eb1d40317c5378ae7dbc0488e756c6ac847816362fa22de543fc4a8c4790
+Apple M2 Pro,1,Accelerate,keys-2048,pytorch,2.4090781473862233e-08,6a7ef12886b5f85812f398d5e1c21ae4a3d83e335bb2324697130cfd4379d325
+Apple M2 Pro,1,Accelerate,window-17,pytorch,1.0518329968123297e-07,bedb3549abecde9e3ab66cc85199b3465c9ebd91b7a932633cc0dadc2347ab82
+Apple M2 Pro,1,Accelerate,one-kv-head,pytorch,8.415410146511704e-08,8c4b3aa4732e2a9fb51101a2e74c8d75a7095c6d3a25f883d4b236829323170d
+Apple M2 Pro,1,Accelerate,four-query-group,pytorch,8.121676153827195e-08,c69304dabeacf25536d9ff429ccd537d7b77f75d4b3f98026b8ccb5bf41f5db0
+Apple M2 Pro,1,Accelerate,control-mha,pytorch,7.538282964514309e-08,5cb7c931068034eb2c5f187ea136966064b8745d63d9f8063fb5fe56a68dd100
+Apple M2 Pro,1,Accelerate,control-three-query-group,pytorch,5.470704332599663e-08,6747ce4edf8dd0bd57a68f9cf44f7169a0d0120d7a8689cd58f66efca4dd3dcb
+Apple M2 Pro,1,Accelerate,control-wide-head,pytorch,1.0454841425922012e-07,d79d9ad188b2aa08df206ed3a35d82dbc2f39e8e37bd01530c51bce1b4aaa02c
+Apple M2 Pro,1,Accelerate,control-four-queries,pytorch,1.2033351978746332e-07,0aa08b13e993aa43551fc8448024591ca47a12370c6f186016b255375ab6484e
+Apple M2 Pro,1,Accelerate,single-key-window,pytorch,0.0,8b926445ce5429a3ec8e1d79d44184bb1aa740fe0ac2908ed217005a933d12e3
+Apple M2 Pro,1,Accelerate,single-key-mha,pytorch,0.0,66529024249d88b9e2f4d8c993a97deb17adbbfd29efa70ae641ffac2df92896
+Apple M2 Pro,1,Accelerate,single-key-mqa,pytorch,0.0,0c167518e1992381707eda5926b83d0dd64bb9e5df92923cfce73d037634dabc
+Apple M2 Pro,1,Accelerate,single-key-group-three,pytorch,0.0,f785f902e3b3d7d70ebe013a43e93cc9b0a7bb5530996db5ac70a7507aacb698
+Apple M2 Pro,1,Accelerate,single-key-wide,pytorch,0.0,2c32c919712617eeac38704d3cf64135bdbd869b40debad6fed288b972079fdf
+Apple M2 Pro,4,Accelerate,key-1,current,0.0,01b35bef8e1440b102419c27fcc8f8bbfba272473ddd5210deae1ed7e0e0aae2
+Apple M2 Pro,4,Accelerate,keys-4,current,2.9552549740685663e-08,90dc9b81511d4a4a2a68a3196a88ab8b96b11f0f23c2f7884647ed2efc7d7f9d
+Apple M2 Pro,4,Accelerate,keys-8,current,2.5413808502072754e-08,cc2a020c9db00daf06bffcf7e10aaef0fe2e6abbac33fee7fbabf55b5f52e59a
+Apple M2 Pro,4,Accelerate,keys-16,current,2.4623488803499072e-08,6863d5bd5f10b0152e31cb2cf1b8b3ad507a3e306936287cd96f518af6e47481
+Apple M2 Pro,4,Accelerate,keys-24,current,1.449039721546086e-08,df639634f2b2569bc06a2fe10fb109b2a0581b32adddabf98937b55ff0784f5f
+Apple M2 Pro,4,Accelerate,keys-32,current,1.4767189970843475e-08,e20c9a461021b43ecb80eca4eb6fe76446f8efff831744a939e723d470fddc58
+Apple M2 Pro,4,Accelerate,keys-63,current,1.4577694495976345e-08,dce2ff33ba41e1e5d8d357bed6acec08065b3ebb3aefa6b5676172c9951f2511
+Apple M2 Pro,4,Accelerate,keys-64,current,1.2565153861832101e-08,d89c76f4c8bb42eeb5c42d8ed923309ffe8dfbee59cc2bc6f1305f1e89396d3e
+Apple M2 Pro,4,Accelerate,keys-127,current,7.399880180836149e-09,ddb84ad28bef518d7a9ad8d7eed91b49ccf005f6fde7f52252d62679e43cc8f0
+Apple M2 Pro,4,Accelerate,keys-128,current,7.352140812821872e-09,341100565b3d429ade94d44bbc3ecd2ff9037dee72ba374855feb4ba7a5e4b0b
+Apple M2 Pro,4,Accelerate,keys-256,current,5.265557351252781e-09,96bcd2928213e4ae98fcfe989b543aefa82e5e7b7bf15ea2b8e2ec47e1367c2b
+Apple M2 Pro,4,Accelerate,keys-512,current,3.7209915981772923e-09,eadeb68db1accaa0f008ec330d1f5178eb625ffe0d8524c024895b4031681867
+Apple M2 Pro,4,Accelerate,keys-1024,current,3.7203249508843683e-09,264dbf63669941ea4d1d9b0f54c4349f625cda26e8289bdbe7219721e8c885a0
+Apple M2 Pro,4,Accelerate,keys-2048,current,3.644483090314843e-09,0fcd2373791dc5e7b6f15836ec997a063d51d6ebc87afc3214b7d242ed1cb7c1
+Apple M2 Pro,4,Accelerate,window-17,current,1.4889284749575182e-08,b46dca7b200871fc9503c9232ccf94ec300e45bdbec8a352e591ef8a2931f7a5
+Apple M2 Pro,4,Accelerate,one-kv-head,current,6.757798043377505e-09,4e4f39dff196af835967d2c844c425a5b4e04aa98186a7d1e85a66ee7c01e3ab
+Apple M2 Pro,4,Accelerate,four-query-group,current,7.4019819162884914e-09,df1edc75539557c1236668d3c032bba7e7c0cdbb3df62e28765ef52fe6bf2fc2
+Apple M2 Pro,4,Accelerate,control-mha,current,1.4630753442101962e-08,3b8c1fe07eca59544d721faa141293cd16b8294e2fb1d4f5d46c239bdb43301c
+Apple M2 Pro,4,Accelerate,control-three-query-group,current,6.402836122409994e-09,a7bf74fea53a834c53cad1640f37db9124ac4f420ddf4f929f12440d442d1c71
+Apple M2 Pro,4,Accelerate,control-wide-head,current,1.480526978792085e-08,401d27f34640a3e6a4beae2c9a581e699b5149d8f3dd57faebea25634664554d
+Apple M2 Pro,4,Accelerate,control-four-queries,current,7.443294453013394e-09,bf1e8f9a706493778dd81eb20030c5344e8e7e1c55fad1f17b032695fb466bdb
+Apple M2 Pro,4,Accelerate,single-key-window,current,0.0,8b926445ce5429a3ec8e1d79d44184bb1aa740fe0ac2908ed217005a933d12e3
+Apple M2 Pro,4,Accelerate,single-key-mha,current,0.0,66529024249d88b9e2f4d8c993a97deb17adbbfd29efa70ae641ffac2df92896
+Apple M2 Pro,4,Accelerate,single-key-mqa,current,0.0,0c167518e1992381707eda5926b83d0dd64bb9e5df92923cfce73d037634dabc
+Apple M2 Pro,4,Accelerate,single-key-group-three,current,0.0,f785f902e3b3d7d70ebe013a43e93cc9b0a7bb5530996db5ac70a7507aacb698
+Apple M2 Pro,4,Accelerate,single-key-wide,current,0.0,2c32c919712617eeac38704d3cf64135bdbd869b40debad6fed288b972079fdf
+Apple M2 Pro,4,Accelerate,key-1,blas,0.0,01b35bef8e1440b102419c27fcc8f8bbfba272473ddd5210deae1ed7e0e0aae2
+Apple M2 Pro,4,Accelerate,keys-4,blas,2.9552549740685663e-08,90dc9b81511d4a4a2a68a3196a88ab8b96b11f0f23c2f7884647ed2efc7d7f9d
+Apple M2 Pro,4,Accelerate,keys-8,blas,2.5413808502072754e-08,cc2a020c9db00daf06bffcf7e10aaef0fe2e6abbac33fee7fbabf55b5f52e59a
+Apple M2 Pro,4,Accelerate,keys-16,blas,2.4623488803499072e-08,6863d5bd5f10b0152e31cb2cf1b8b3ad507a3e306936287cd96f518af6e47481
+Apple M2 Pro,4,Accelerate,keys-24,blas,1.449039721546086e-08,df639634f2b2569bc06a2fe10fb109b2a0581b32adddabf98937b55ff0784f5f
+Apple M2 Pro,4,Accelerate,keys-32,blas,1.4767189970843475e-08,e20c9a461021b43ecb80eca4eb6fe76446f8efff831744a939e723d470fddc58
+Apple M2 Pro,4,Accelerate,keys-63,blas,1.4577694495976345e-08,dce2ff33ba41e1e5d8d357bed6acec08065b3ebb3aefa6b5676172c9951f2511
+Apple M2 Pro,4,Accelerate,keys-64,blas,1.2565153861832101e-08,d89c76f4c8bb42eeb5c42d8ed923309ffe8dfbee59cc2bc6f1305f1e89396d3e
+Apple M2 Pro,4,Accelerate,keys-127,blas,7.399880180836149e-09,ddb84ad28bef518d7a9ad8d7eed91b49ccf005f6fde7f52252d62679e43cc8f0
+Apple M2 Pro,4,Accelerate,keys-128,blas,7.352140812821872e-09,341100565b3d429ade94d44bbc3ecd2ff9037dee72ba374855feb4ba7a5e4b0b
+Apple M2 Pro,4,Accelerate,keys-256,blas,5.265557351252781e-09,96bcd2928213e4ae98fcfe989b543aefa82e5e7b7bf15ea2b8e2ec47e1367c2b
+Apple M2 Pro,4,Accelerate,keys-512,blas,3.7209915981772923e-09,eadeb68db1accaa0f008ec330d1f5178eb625ffe0d8524c024895b4031681867
+Apple M2 Pro,4,Accelerate,keys-1024,blas,3.7203249508843683e-09,264dbf63669941ea4d1d9b0f54c4349f625cda26e8289bdbe7219721e8c885a0
+Apple M2 Pro,4,Accelerate,keys-2048,blas,3.644483090314843e-09,0fcd2373791dc5e7b6f15836ec997a063d51d6ebc87afc3214b7d242ed1cb7c1
+Apple M2 Pro,4,Accelerate,window-17,blas,1.4889284749575182e-08,b46dca7b200871fc9503c9232ccf94ec300e45bdbec8a352e591ef8a2931f7a5
+Apple M2 Pro,4,Accelerate,one-kv-head,blas,6.757798043377505e-09,4e4f39dff196af835967d2c844c425a5b4e04aa98186a7d1e85a66ee7c01e3ab
+Apple M2 Pro,4,Accelerate,four-query-group,blas,7.4019819162884914e-09,df1edc75539557c1236668d3c032bba7e7c0cdbb3df62e28765ef52fe6bf2fc2
+Apple M2 Pro,4,Accelerate,control-mha,blas,1.4630753442101962e-08,3b8c1fe07eca59544d721faa141293cd16b8294e2fb1d4f5d46c239bdb43301c
+Apple M2 Pro,4,Accelerate,control-three-query-group,blas,6.402836122409994e-09,a7bf74fea53a834c53cad1640f37db9124ac4f420ddf4f929f12440d442d1c71
+Apple M2 Pro,4,Accelerate,control-wide-head,blas,1.480526978792085e-08,401d27f34640a3e6a4beae2c9a581e699b5149d8f3dd57faebea25634664554d
+Apple M2 Pro,4,Accelerate,control-four-queries,blas,7.443294453013394e-09,bf1e8f9a706493778dd81eb20030c5344e8e7e1c55fad1f17b032695fb466bdb
+Apple M2 Pro,4,Accelerate,single-key-window,blas,0.0,8b926445ce5429a3ec8e1d79d44184bb1aa740fe0ac2908ed217005a933d12e3
+Apple M2 Pro,4,Accelerate,single-key-mha,blas,0.0,66529024249d88b9e2f4d8c993a97deb17adbbfd29efa70ae641ffac2df92896
+Apple M2 Pro,4,Accelerate,single-key-mqa,blas,0.0,0c167518e1992381707eda5926b83d0dd64bb9e5df92923cfce73d037634dabc
+Apple M2 Pro,4,Accelerate,single-key-group-three,blas,0.0,f785f902e3b3d7d70ebe013a43e93cc9b0a7bb5530996db5ac70a7507aacb698
+Apple M2 Pro,4,Accelerate,single-key-wide,blas,0.0,2c32c919712617eeac38704d3cf64135bdbd869b40debad6fed288b972079fdf
+Apple M2 Pro,4,Accelerate,key-1,numpy,0.0,01b35bef8e1440b102419c27fcc8f8bbfba272473ddd5210deae1ed7e0e0aae2
+Apple M2 Pro,4,Accelerate,keys-4,numpy,9.269951317669722e-08,4d9e5095892b13bcb1041f8925ad3915ada4068233e69096505965a7ed878d32
+Apple M2 Pro,4,Accelerate,keys-8,numpy,9.37954810487085e-08,e27411ced1864d7cfc5ff7bf7ff5ff3551eb302b400eeb2d98752f89312d09b8
+Apple M2 Pro,4,Accelerate,keys-16,numpy,8.42281335788897e-08,9067769dbe3bac8efa8a85df53f4f3941ddcb3edfb3be8a6f941ab49e9ff58d7
+Apple M2 Pro,4,Accelerate,keys-24,numpy,9.208502493862625e-08,6d5ab3cd7d2188a41b65031f8cfa7390d3155bc8d918884f78c8f5541c979f89
+Apple M2 Pro,4,Accelerate,keys-32,numpy,8.259761741236105e-08,2916494441f63630a719da209b8bfb8907f93cfeb329460b8a9d9e692f27ed16
+Apple M2 Pro,4,Accelerate,keys-63,numpy,1.0084418294864506e-07,286dbc8e708b1f1d5a8f7079fdbc82b782c244cc2b6e2152f63825d0c72c5d43
+Apple M2 Pro,4,Accelerate,keys-64,numpy,7.216979863722273e-08,c7c80dccf9bc65016d9d69244069bf7e4b2f88071e2de9ae0179228789ea1711
+Apple M2 Pro,4,Accelerate,keys-127,numpy,7.972130867950344e-08,4cb69ed4a2370e9999f3e4a62a50f3a81d5e90d44bfc3f8ea9363072eeb6dd2e
+Apple M2 Pro,4,Accelerate,keys-128,numpy,9.35727885037485e-08,60742082c3c04330ba14c5190246266d976c93d42e93ca05a81c4142438f697f
+Apple M2 Pro,4,Accelerate,keys-256,numpy,3.7234643347761054e-08,6fb386dbcddb627f4b792e998dc4bfbcb35256fdca7fd3a6e170409987d1ca1d
+Apple M2 Pro,4,Accelerate,keys-512,numpy,5.6666620423806435e-08,e9b9d2b5c5bbff224c773a39b678c759584f7d4646e8797cc0d58681c6b94ec7
+Apple M2 Pro,4,Accelerate,keys-1024,numpy,4.843373922758243e-08,deaf8290a6f58155d15764fa550628c65ad96da31ac93fd792a13d2bd263b562
+Apple M2 Pro,4,Accelerate,keys-2048,numpy,8.9268748393323e-08,064704b837102dd56a71d68002ddf2b01c6e9c5e9ce3aca7d317d36028142e7a
+Apple M2 Pro,4,Accelerate,window-17,numpy,7.857366757235695e-08,5cd93319a563e5a8a5bf0bc6793111418697189a757e9a200b17482ea3deb51f
+Apple M2 Pro,4,Accelerate,one-kv-head,numpy,4.694829935231182e-08,53e9bd9873b74506d8a18df3b86dad5273d190c7dbfc07e9b2abbb218a434b92
+Apple M2 Pro,4,Accelerate,four-query-group,numpy,5.919532927722848e-08,b5fffc0497a39e8eef32f0cb2446b978b642041f15e9350476bfcdc773ddb0da
+Apple M2 Pro,4,Accelerate,control-mha,numpy,8.044198779311174e-08,abdecaf9e00b010c2be93955453d08b2d5321da74d5ed1bfaffcad7390307bef
+Apple M2 Pro,4,Accelerate,control-three-query-group,numpy,4.921858116901934e-08,f7ce7d3397241265a9bc54073d020d35ecc7810b06dccfdb8a9408f1b56abb8b
+Apple M2 Pro,4,Accelerate,control-wide-head,numpy,7.965648010643811e-08,e13f1c9719f594fa6f87470861945c9b701770eecbd5502bffcbf5410f07efd4
+Apple M2 Pro,4,Accelerate,control-four-queries,numpy,1.252237041560189e-07,efe0ac6d0eacb9afee70ec72a9931b5da9899d5db85ffa2ab795908257731849
+Apple M2 Pro,4,Accelerate,single-key-window,numpy,0.0,8b926445ce5429a3ec8e1d79d44184bb1aa740fe0ac2908ed217005a933d12e3
+Apple M2 Pro,4,Accelerate,single-key-mha,numpy,0.0,66529024249d88b9e2f4d8c993a97deb17adbbfd29efa70ae641ffac2df92896
+Apple M2 Pro,4,Accelerate,single-key-mqa,numpy,0.0,0c167518e1992381707eda5926b83d0dd64bb9e5df92923cfce73d037634dabc
+Apple M2 Pro,4,Accelerate,single-key-group-three,numpy,0.0,f785f902e3b3d7d70ebe013a43e93cc9b0a7bb5530996db5ac70a7507aacb698
+Apple M2 Pro,4,Accelerate,single-key-wide,numpy,0.0,2c32c919712617eeac38704d3cf64135bdbd869b40debad6fed288b972079fdf
+Apple M2 Pro,4,Accelerate,key-1,pytorch,0.0,01b35bef8e1440b102419c27fcc8f8bbfba272473ddd5210deae1ed7e0e0aae2
+Apple M2 Pro,4,Accelerate,keys-4,pytorch,9.93493293188763e-08,9d76a71f8148e8408c85c9c1c2e17108f69433081f30ea5d4b709979d60f33ab
+Apple M2 Pro,4,Accelerate,keys-8,pytorch,8.957526148600792e-08,b1ed1cd8b719d29a4217246c9203fd863405bf92234ec38c41bdaa8b52f6dbd6
+Apple M2 Pro,4,Accelerate,keys-16,pytorch,9.67561396558736e-08,020e9f4468537c8209c4c1f1c344bc498c6dc40f2756b868b9a5e52a8d47a69d
+Apple M2 Pro,4,Accelerate,keys-24,pytorch,9.581779650269517e-08,93c600eeccf78ce206827cd487e9646b2db54c01558a21b462b6f1776529e056
+Apple M2 Pro,4,Accelerate,keys-32,pytorch,8.629941861126866e-08,ff6bdc20f0659ace54dc8256186e701254bbb9ed68caa702cdfe1d111b4348a4
+Apple M2 Pro,4,Accelerate,keys-63,pytorch,1.470802123426651e-07,11185fe46e490a0eb53a978f89fb32b3ec2dc69fe96810e1e11a08ffe4d178b2
+Apple M2 Pro,4,Accelerate,keys-64,pytorch,1.1092657026257058e-07,e6b85c1774096d2a3ca3055eca6ecd7d937f2e6c3c1bc6782b0e41473cf85c51
+Apple M2 Pro,4,Accelerate,keys-127,pytorch,6.739508812136918e-08,1557bffbcf639c554fb29409b1d490bc04ec9b1631bca389f6ef5e5984ff3f79
+Apple M2 Pro,4,Accelerate,keys-128,pytorch,6.946784147920937e-08,94f623ec651be4d606bdcb6b9a50308f44af87a0022073dd55a94dfb588f0a80
+Apple M2 Pro,4,Accelerate,keys-256,pytorch,4.6496051717137554e-08,720e5fa51e4063962407074701e0af7d2baf79671cbb818005dd335c5b5186b7
+Apple M2 Pro,4,Accelerate,keys-512,pytorch,4.726761704959559e-08,d1ae7469714e98a47f11295c558aafb984d35831af156665ad16051209661be1
+Apple M2 Pro,4,Accelerate,keys-1024,pytorch,2.8340382096647687e-08,19d8eb1d40317c5378ae7dbc0488e756c6ac847816362fa22de543fc4a8c4790
+Apple M2 Pro,4,Accelerate,keys-2048,pytorch,2.4090781473862233e-08,6a7ef12886b5f85812f398d5e1c21ae4a3d83e335bb2324697130cfd4379d325
+Apple M2 Pro,4,Accelerate,window-17,pytorch,1.0518329968123297e-07,bedb3549abecde9e3ab66cc85199b3465c9ebd91b7a932633cc0dadc2347ab82
+Apple M2 Pro,4,Accelerate,one-kv-head,pytorch,8.415410146511704e-08,8c4b3aa4732e2a9fb51101a2e74c8d75a7095c6d3a25f883d4b236829323170d
+Apple M2 Pro,4,Accelerate,four-query-group,pytorch,8.121676153827195e-08,c69304dabeacf25536d9ff429ccd537d7b77f75d4b3f98026b8ccb5bf41f5db0
+Apple M2 Pro,4,Accelerate,control-mha,pytorch,7.538282964514309e-08,5cb7c931068034eb2c5f187ea136966064b8745d63d9f8063fb5fe56a68dd100
+Apple M2 Pro,4,Accelerate,control-three-query-group,pytorch,5.470704332599663e-08,6747ce4edf8dd0bd57a68f9cf44f7169a0d0120d7a8689cd58f66efca4dd3dcb
+Apple M2 Pro,4,Accelerate,control-wide-head,pytorch,1.0454841425922012e-07,d79d9ad188b2aa08df206ed3a35d82dbc2f39e8e37bd01530c51bce1b4aaa02c
+Apple M2 Pro,4,Accelerate,control-four-queries,pytorch,1.2033351978746332e-07,0aa08b13e993aa43551fc8448024591ca47a12370c6f186016b255375ab6484e
+Apple M2 Pro,4,Accelerate,single-key-window,pytorch,0.0,8b926445ce5429a3ec8e1d79d44184bb1aa740fe0ac2908ed217005a933d12e3
+Apple M2 Pro,4,Accelerate,single-key-mha,pytorch,0.0,66529024249d88b9e2f4d8c993a97deb17adbbfd29efa70ae641ffac2df92896
+Apple M2 Pro,4,Accelerate,single-key-mqa,pytorch,0.0,0c167518e1992381707eda5926b83d0dd64bb9e5df92923cfce73d037634dabc
+Apple M2 Pro,4,Accelerate,single-key-group-three,pytorch,0.0,f785f902e3b3d7d70ebe013a43e93cc9b0a7bb5530996db5ac70a7507aacb698
+Apple M2 Pro,4,Accelerate,single-key-wide,pytorch,0.0,2c32c919712617eeac38704d3cf64135bdbd869b40debad6fed288b972079fdf
+Apple M2 Pro,8,Accelerate,key-1,current,0.0,01b35bef8e1440b102419c27fcc8f8bbfba272473ddd5210deae1ed7e0e0aae2
+Apple M2 Pro,8,Accelerate,keys-4,current,2.9552549740685663e-08,90dc9b81511d4a4a2a68a3196a88ab8b96b11f0f23c2f7884647ed2efc7d7f9d
+Apple M2 Pro,8,Accelerate,keys-8,current,2.5413808502072754e-08,cc2a020c9db00daf06bffcf7e10aaef0fe2e6abbac33fee7fbabf55b5f52e59a
+Apple M2 Pro,8,Accelerate,keys-16,current,2.4623488803499072e-08,6863d5bd5f10b0152e31cb2cf1b8b3ad507a3e306936287cd96f518af6e47481
+Apple M2 Pro,8,Accelerate,keys-24,current,1.449039721546086e-08,df639634f2b2569bc06a2fe10fb109b2a0581b32adddabf98937b55ff0784f5f
+Apple M2 Pro,8,Accelerate,keys-32,current,1.4767189970843475e-08,e20c9a461021b43ecb80eca4eb6fe76446f8efff831744a939e723d470fddc58
+Apple M2 Pro,8,Accelerate,keys-63,current,1.4577694495976345e-08,dce2ff33ba41e1e5d8d357bed6acec08065b3ebb3aefa6b5676172c9951f2511
+Apple M2 Pro,8,Accelerate,keys-64,current,1.2565153861832101e-08,d89c76f4c8bb42eeb5c42d8ed923309ffe8dfbee59cc2bc6f1305f1e89396d3e
+Apple M2 Pro,8,Accelerate,keys-127,current,7.399880180836149e-09,ddb84ad28bef518d7a9ad8d7eed91b49ccf005f6fde7f52252d62679e43cc8f0
+Apple M2 Pro,8,Accelerate,keys-128,current,7.352140812821872e-09,341100565b3d429ade94d44bbc3ecd2ff9037dee72ba374855feb4ba7a5e4b0b
+Apple M2 Pro,8,Accelerate,keys-256,current,5.265557351252781e-09,96bcd2928213e4ae98fcfe989b543aefa82e5e7b7bf15ea2b8e2ec47e1367c2b
+Apple M2 Pro,8,Accelerate,keys-512,current,3.7209915981772923e-09,eadeb68db1accaa0f008ec330d1f5178eb625ffe0d8524c024895b4031681867
+Apple M2 Pro,8,Accelerate,keys-1024,current,3.7203249508843683e-09,264dbf63669941ea4d1d9b0f54c4349f625cda26e8289bdbe7219721e8c885a0
+Apple M2 Pro,8,Accelerate,keys-2048,current,3.644483090314843e-09,0fcd2373791dc5e7b6f15836ec997a063d51d6ebc87afc3214b7d242ed1cb7c1
+Apple M2 Pro,8,Accelerate,window-17,current,1.4889284749575182e-08,b46dca7b200871fc9503c9232ccf94ec300e45bdbec8a352e591ef8a2931f7a5
+Apple M2 Pro,8,Accelerate,one-kv-head,current,6.757798043377505e-09,4e4f39dff196af835967d2c844c425a5b4e04aa98186a7d1e85a66ee7c01e3ab
+Apple M2 Pro,8,Accelerate,four-query-group,current,7.4019819162884914e-09,df1edc75539557c1236668d3c032bba7e7c0cdbb3df62e28765ef52fe6bf2fc2
+Apple M2 Pro,8,Accelerate,control-mha,current,1.4630753442101962e-08,3b8c1fe07eca59544d721faa141293cd16b8294e2fb1d4f5d46c239bdb43301c
+Apple M2 Pro,8,Accelerate,control-three-query-group,current,6.402836122409994e-09,a7bf74fea53a834c53cad1640f37db9124ac4f420ddf4f929f12440d442d1c71
+Apple M2 Pro,8,Accelerate,control-wide-head,current,1.480526978792085e-08,401d27f34640a3e6a4beae2c9a581e699b5149d8f3dd57faebea25634664554d
+Apple M2 Pro,8,Accelerate,control-four-queries,current,7.443294453013394e-09,bf1e8f9a706493778dd81eb20030c5344e8e7e1c55fad1f17b032695fb466bdb
+Apple M2 Pro,8,Accelerate,single-key-window,current,0.0,8b926445ce5429a3ec8e1d79d44184bb1aa740fe0ac2908ed217005a933d12e3
+Apple M2 Pro,8,Accelerate,single-key-mha,current,0.0,66529024249d88b9e2f4d8c993a97deb17adbbfd29efa70ae641ffac2df92896
+Apple M2 Pro,8,Accelerate,single-key-mqa,current,0.0,0c167518e1992381707eda5926b83d0dd64bb9e5df92923cfce73d037634dabc
+Apple M2 Pro,8,Accelerate,single-key-group-three,current,0.0,f785f902e3b3d7d70ebe013a43e93cc9b0a7bb5530996db5ac70a7507aacb698
+Apple M2 Pro,8,Accelerate,single-key-wide,current,0.0,2c32c919712617eeac38704d3cf64135bdbd869b40debad6fed288b972079fdf
+Apple M2 Pro,8,Accelerate,key-1,blas,0.0,01b35bef8e1440b102419c27fcc8f8bbfba272473ddd5210deae1ed7e0e0aae2
+Apple M2 Pro,8,Accelerate,keys-4,blas,2.9552549740685663e-08,90dc9b81511d4a4a2a68a3196a88ab8b96b11f0f23c2f7884647ed2efc7d7f9d
+Apple M2 Pro,8,Accelerate,keys-8,blas,2.5413808502072754e-08,cc2a020c9db00daf06bffcf7e10aaef0fe2e6abbac33fee7fbabf55b5f52e59a
+Apple M2 Pro,8,Accelerate,keys-16,blas,2.4623488803499072e-08,6863d5bd5f10b0152e31cb2cf1b8b3ad507a3e306936287cd96f518af6e47481
+Apple M2 Pro,8,Accelerate,keys-24,blas,1.449039721546086e-08,df639634f2b2569bc06a2fe10fb109b2a0581b32adddabf98937b55ff0784f5f
+Apple M2 Pro,8,Accelerate,keys-32,blas,1.4767189970843475e-08,e20c9a461021b43ecb80eca4eb6fe76446f8efff831744a939e723d470fddc58
+Apple M2 Pro,8,Accelerate,keys-63,blas,1.4577694495976345e-08,dce2ff33ba41e1e5d8d357bed6acec08065b3ebb3aefa6b5676172c9951f2511
+Apple M2 Pro,8,Accelerate,keys-64,blas,1.2565153861832101e-08,d89c76f4c8bb42eeb5c42d8ed923309ffe8dfbee59cc2bc6f1305f1e89396d3e
+Apple M2 Pro,8,Accelerate,keys-127,blas,7.399880180836149e-09,ddb84ad28bef518d7a9ad8d7eed91b49ccf005f6fde7f52252d62679e43cc8f0
+Apple M2 Pro,8,Accelerate,keys-128,blas,7.352140812821872e-09,341100565b3d429ade94d44bbc3ecd2ff9037dee72ba374855feb4ba7a5e4b0b
+Apple M2 Pro,8,Accelerate,keys-256,blas,5.265557351252781e-09,96bcd2928213e4ae98fcfe989b543aefa82e5e7b7bf15ea2b8e2ec47e1367c2b
+Apple M2 Pro,8,Accelerate,keys-512,blas,3.7209915981772923e-09,eadeb68db1accaa0f008ec330d1f5178eb625ffe0d8524c024895b4031681867
+Apple M2 Pro,8,Accelerate,keys-1024,blas,3.7203249508843683e-09,264dbf63669941ea4d1d9b0f54c4349f625cda26e8289bdbe7219721e8c885a0
+Apple M2 Pro,8,Accelerate,keys-2048,blas,3.644483090314843e-09,0fcd2373791dc5e7b6f15836ec997a063d51d6ebc87afc3214b7d242ed1cb7c1
+Apple M2 Pro,8,Accelerate,window-17,blas,1.4889284749575182e-08,b46dca7b200871fc9503c9232ccf94ec300e45bdbec8a352e591ef8a2931f7a5
+Apple M2 Pro,8,Accelerate,one-kv-head,blas,6.757798043377505e-09,4e4f39dff196af835967d2c844c425a5b4e04aa98186a7d1e85a66ee7c01e3ab
+Apple M2 Pro,8,Accelerate,four-query-group,blas,7.4019819162884914e-09,df1edc75539557c1236668d3c032bba7e7c0cdbb3df62e28765ef52fe6bf2fc2
+Apple M2 Pro,8,Accelerate,control-mha,blas,1.4630753442101962e-08,3b8c1fe07eca59544d721faa141293cd16b8294e2fb1d4f5d46c239bdb43301c
+Apple M2 Pro,8,Accelerate,control-three-query-group,blas,6.402836122409994e-09,a7bf74fea53a834c53cad1640f37db9124ac4f420ddf4f929f12440d442d1c71
+Apple M2 Pro,8,Accelerate,control-wide-head,blas,1.480526978792085e-08,401d27f34640a3e6a4beae2c9a581e699b5149d8f3dd57faebea25634664554d
+Apple M2 Pro,8,Accelerate,control-four-queries,blas,7.443294453013394e-09,bf1e8f9a706493778dd81eb20030c5344e8e7e1c55fad1f17b032695fb466bdb
+Apple M2 Pro,8,Accelerate,single-key-window,blas,0.0,8b926445ce5429a3ec8e1d79d44184bb1aa740fe0ac2908ed217005a933d12e3
+Apple M2 Pro,8,Accelerate,single-key-mha,blas,0.0,66529024249d88b9e2f4d8c993a97deb17adbbfd29efa70ae641ffac2df92896
+Apple M2 Pro,8,Accelerate,single-key-mqa,blas,0.0,0c167518e1992381707eda5926b83d0dd64bb9e5df92923cfce73d037634dabc
+Apple M2 Pro,8,Accelerate,single-key-group-three,blas,0.0,f785f902e3b3d7d70ebe013a43e93cc9b0a7bb5530996db5ac70a7507aacb698
+Apple M2 Pro,8,Accelerate,single-key-wide,blas,0.0,2c32c919712617eeac38704d3cf64135bdbd869b40debad6fed288b972079fdf
+Apple M2 Pro,8,Accelerate,key-1,numpy,0.0,01b35bef8e1440b102419c27fcc8f8bbfba272473ddd5210deae1ed7e0e0aae2
+Apple M2 Pro,8,Accelerate,keys-4,numpy,9.269951317669722e-08,4d9e5095892b13bcb1041f8925ad3915ada4068233e69096505965a7ed878d32
+Apple M2 Pro,8,Accelerate,keys-8,numpy,9.37954810487085e-08,e27411ced1864d7cfc5ff7bf7ff5ff3551eb302b400eeb2d98752f89312d09b8
+Apple M2 Pro,8,Accelerate,keys-16,numpy,8.42281335788897e-08,9067769dbe3bac8efa8a85df53f4f3941ddcb3edfb3be8a6f941ab49e9ff58d7
+Apple M2 Pro,8,Accelerate,keys-24,numpy,9.208502493862625e-08,6d5ab3cd7d2188a41b65031f8cfa7390d3155bc8d918884f78c8f5541c979f89
+Apple M2 Pro,8,Accelerate,keys-32,numpy,8.259761741236105e-08,2916494441f63630a719da209b8bfb8907f93cfeb329460b8a9d9e692f27ed16
+Apple M2 Pro,8,Accelerate,keys-63,numpy,1.0084418294864506e-07,286dbc8e708b1f1d5a8f7079fdbc82b782c244cc2b6e2152f63825d0c72c5d43
+Apple M2 Pro,8,Accelerate,keys-64,numpy,7.216979863722273e-08,c7c80dccf9bc65016d9d69244069bf7e4b2f88071e2de9ae0179228789ea1711
+Apple M2 Pro,8,Accelerate,keys-127,numpy,7.972130867950344e-08,4cb69ed4a2370e9999f3e4a62a50f3a81d5e90d44bfc3f8ea9363072eeb6dd2e
+Apple M2 Pro,8,Accelerate,keys-128,numpy,9.35727885037485e-08,60742082c3c04330ba14c5190246266d976c93d42e93ca05a81c4142438f697f
+Apple M2 Pro,8,Accelerate,keys-256,numpy,3.7234643347761054e-08,6fb386dbcddb627f4b792e998dc4bfbcb35256fdca7fd3a6e170409987d1ca1d
+Apple M2 Pro,8,Accelerate,keys-512,numpy,5.6666620423806435e-08,e9b9d2b5c5bbff224c773a39b678c759584f7d4646e8797cc0d58681c6b94ec7
+Apple M2 Pro,8,Accelerate,keys-1024,numpy,4.843373922758243e-08,deaf8290a6f58155d15764fa550628c65ad96da31ac93fd792a13d2bd263b562
+Apple M2 Pro,8,Accelerate,keys-2048,numpy,8.9268748393323e-08,064704b837102dd56a71d68002ddf2b01c6e9c5e9ce3aca7d317d36028142e7a
+Apple M2 Pro,8,Accelerate,window-17,numpy,7.857366757235695e-08,5cd93319a563e5a8a5bf0bc6793111418697189a757e9a200b17482ea3deb51f
+Apple M2 Pro,8,Accelerate,one-kv-head,numpy,4.694829935231182e-08,53e9bd9873b74506d8a18df3b86dad5273d190c7dbfc07e9b2abbb218a434b92
+Apple M2 Pro,8,Accelerate,four-query-group,numpy,5.919532927722848e-08,b5fffc0497a39e8eef32f0cb2446b978b642041f15e9350476bfcdc773ddb0da
+Apple M2 Pro,8,Accelerate,control-mha,numpy,8.044198779311174e-08,abdecaf9e00b010c2be93955453d08b2d5321da74d5ed1bfaffcad7390307bef
+Apple M2 Pro,8,Accelerate,control-three-query-group,numpy,4.921858116901934e-08,f7ce7d3397241265a9bc54073d020d35ecc7810b06dccfdb8a9408f1b56abb8b
+Apple M2 Pro,8,Accelerate,control-wide-head,numpy,7.965648010643811e-08,e13f1c9719f594fa6f87470861945c9b701770eecbd5502bffcbf5410f07efd4
+Apple M2 Pro,8,Accelerate,control-four-queries,numpy,1.252237041560189e-07,efe0ac6d0eacb9afee70ec72a9931b5da9899d5db85ffa2ab795908257731849
+Apple M2 Pro,8,Accelerate,single-key-window,numpy,0.0,8b926445ce5429a3ec8e1d79d44184bb1aa740fe0ac2908ed217005a933d12e3
+Apple M2 Pro,8,Accelerate,single-key-mha,numpy,0.0,66529024249d88b9e2f4d8c993a97deb17adbbfd29efa70ae641ffac2df92896
+Apple M2 Pro,8,Accelerate,single-key-mqa,numpy,0.0,0c167518e1992381707eda5926b83d0dd64bb9e5df92923cfce73d037634dabc
+Apple M2 Pro,8,Accelerate,single-key-group-three,numpy,0.0,f785f902e3b3d7d70ebe013a43e93cc9b0a7bb5530996db5ac70a7507aacb698
+Apple M2 Pro,8,Accelerate,single-key-wide,numpy,0.0,2c32c919712617eeac38704d3cf64135bdbd869b40debad6fed288b972079fdf
+Apple M2 Pro,8,Accelerate,key-1,pytorch,0.0,01b35bef8e1440b102419c27fcc8f8bbfba272473ddd5210deae1ed7e0e0aae2
+Apple M2 Pro,8,Accelerate,keys-4,pytorch,9.93493293188763e-08,9d76a71f8148e8408c85c9c1c2e17108f69433081f30ea5d4b709979d60f33ab
+Apple M2 Pro,8,Accelerate,keys-8,pytorch,8.957526148600792e-08,b1ed1cd8b719d29a4217246c9203fd863405bf92234ec38c41bdaa8b52f6dbd6
+Apple M2 Pro,8,Accelerate,keys-16,pytorch,9.67561396558736e-08,020e9f4468537c8209c4c1f1c344bc498c6dc40f2756b868b9a5e52a8d47a69d
+Apple M2 Pro,8,Accelerate,keys-24,pytorch,9.581779650269517e-08,93c600eeccf78ce206827cd487e9646b2db54c01558a21b462b6f1776529e056
+Apple M2 Pro,8,Accelerate,keys-32,pytorch,8.629941861126866e-08,ff6bdc20f0659ace54dc8256186e701254bbb9ed68caa702cdfe1d111b4348a4
+Apple M2 Pro,8,Accelerate,keys-63,pytorch,1.470802123426651e-07,11185fe46e490a0eb53a978f89fb32b3ec2dc69fe96810e1e11a08ffe4d178b2
+Apple M2 Pro,8,Accelerate,keys-64,pytorch,1.1092657026257058e-07,e6b85c1774096d2a3ca3055eca6ecd7d937f2e6c3c1bc6782b0e41473cf85c51
+Apple M2 Pro,8,Accelerate,keys-127,pytorch,6.739508812136918e-08,1557bffbcf639c554fb29409b1d490bc04ec9b1631bca389f6ef5e5984ff3f79
+Apple M2 Pro,8,Accelerate,keys-128,pytorch,6.946784147920937e-08,94f623ec651be4d606bdcb6b9a50308f44af87a0022073dd55a94dfb588f0a80
+Apple M2 Pro,8,Accelerate,keys-256,pytorch,4.6496051717137554e-08,720e5fa51e4063962407074701e0af7d2baf79671cbb818005dd335c5b5186b7
+Apple M2 Pro,8,Accelerate,keys-512,pytorch,4.726761704959559e-08,d1ae7469714e98a47f11295c558aafb984d35831af156665ad16051209661be1
+Apple M2 Pro,8,Accelerate,keys-1024,pytorch,2.8340382096647687e-08,19d8eb1d40317c5378ae7dbc0488e756c6ac847816362fa22de543fc4a8c4790
+Apple M2 Pro,8,Accelerate,keys-2048,pytorch,2.4090781473862233e-08,6a7ef12886b5f85812f398d5e1c21ae4a3d83e335bb2324697130cfd4379d325
+Apple M2 Pro,8,Accelerate,window-17,pytorch,1.0518329968123297e-07,bedb3549abecde9e3ab66cc85199b3465c9ebd91b7a932633cc0dadc2347ab82
+Apple M2 Pro,8,Accelerate,one-kv-head,pytorch,8.415410146511704e-08,8c4b3aa4732e2a9fb51101a2e74c8d75a7095c6d3a25f883d4b236829323170d
+Apple M2 Pro,8,Accelerate,four-query-group,pytorch,8.121676153827195e-08,c69304dabeacf25536d9ff429ccd537d7b77f75d4b3f98026b8ccb5bf41f5db0
+Apple M2 Pro,8,Accelerate,control-mha,pytorch,7.538282964514309e-08,5cb7c931068034eb2c5f187ea136966064b8745d63d9f8063fb5fe56a68dd100
+Apple M2 Pro,8,Accelerate,control-three-query-group,pytorch,5.470704332599663e-08,6747ce4edf8dd0bd57a68f9cf44f7169a0d0120d7a8689cd58f66efca4dd3dcb
+Apple M2 Pro,8,Accelerate,control-wide-head,pytorch,1.0454841425922012e-07,d79d9ad188b2aa08df206ed3a35d82dbc2f39e8e37bd01530c51bce1b4aaa02c
+Apple M2 Pro,8,Accelerate,control-four-queries,pytorch,1.2033351978746332e-07,0aa08b13e993aa43551fc8448024591ca47a12370c6f186016b255375ab6484e
+Apple M2 Pro,8,Accelerate,single-key-window,pytorch,0.0,8b926445ce5429a3ec8e1d79d44184bb1aa740fe0ac2908ed217005a933d12e3
+Apple M2 Pro,8,Accelerate,single-key-mha,pytorch,0.0,66529024249d88b9e2f4d8c993a97deb17adbbfd29efa70ae641ffac2df92896
+Apple M2 Pro,8,Accelerate,single-key-mqa,pytorch,0.0,0c167518e1992381707eda5926b83d0dd64bb9e5df92923cfce73d037634dabc
+Apple M2 Pro,8,Accelerate,single-key-group-three,pytorch,0.0,f785f902e3b3d7d70ebe013a43e93cc9b0a7bb5530996db5ac70a7507aacb698
+Apple M2 Pro,8,Accelerate,single-key-wide,pytorch,0.0,2c32c919712617eeac38704d3cf64135bdbd869b40debad6fed288b972079fdf
+Apple M2 Pro,12,Accelerate,key-1,current,0.0,01b35bef8e1440b102419c27fcc8f8bbfba272473ddd5210deae1ed7e0e0aae2
+Apple M2 Pro,12,Accelerate,keys-4,current,2.9552549740685663e-08,90dc9b81511d4a4a2a68a3196a88ab8b96b11f0f23c2f7884647ed2efc7d7f9d
+Apple M2 Pro,12,Accelerate,keys-8,current,2.5413808502072754e-08,cc2a020c9db00daf06bffcf7e10aaef0fe2e6abbac33fee7fbabf55b5f52e59a
+Apple M2 Pro,12,Accelerate,keys-16,current,2.4623488803499072e-08,6863d5bd5f10b0152e31cb2cf1b8b3ad507a3e306936287cd96f518af6e47481
+Apple M2 Pro,12,Accelerate,keys-24,current,1.449039721546086e-08,df639634f2b2569bc06a2fe10fb109b2a0581b32adddabf98937b55ff0784f5f
+Apple M2 Pro,12,Accelerate,keys-32,current,1.4767189970843475e-08,e20c9a461021b43ecb80eca4eb6fe76446f8efff831744a939e723d470fddc58
+Apple M2 Pro,12,Accelerate,keys-63,current,1.4577694495976345e-08,dce2ff33ba41e1e5d8d357bed6acec08065b3ebb3aefa6b5676172c9951f2511
+Apple M2 Pro,12,Accelerate,keys-64,current,1.2565153861832101e-08,d89c76f4c8bb42eeb5c42d8ed923309ffe8dfbee59cc2bc6f1305f1e89396d3e
+Apple M2 Pro,12,Accelerate,keys-127,current,7.399880180836149e-09,ddb84ad28bef518d7a9ad8d7eed91b49ccf005f6fde7f52252d62679e43cc8f0
+Apple M2 Pro,12,Accelerate,keys-128,current,7.352140812821872e-09,341100565b3d429ade94d44bbc3ecd2ff9037dee72ba374855feb4ba7a5e4b0b
+Apple M2 Pro,12,Accelerate,keys-256,current,5.265557351252781e-09,96bcd2928213e4ae98fcfe989b543aefa82e5e7b7bf15ea2b8e2ec47e1367c2b
+Apple M2 Pro,12,Accelerate,keys-512,current,3.7209915981772923e-09,eadeb68db1accaa0f008ec330d1f5178eb625ffe0d8524c024895b4031681867
+Apple M2 Pro,12,Accelerate,keys-1024,current,3.7203249508843683e-09,264dbf63669941ea4d1d9b0f54c4349f625cda26e8289bdbe7219721e8c885a0
+Apple M2 Pro,12,Accelerate,keys-2048,current,3.644483090314843e-09,0fcd2373791dc5e7b6f15836ec997a063d51d6ebc87afc3214b7d242ed1cb7c1
+Apple M2 Pro,12,Accelerate,window-17,current,1.4889284749575182e-08,b46dca7b200871fc9503c9232ccf94ec300e45bdbec8a352e591ef8a2931f7a5
+Apple M2 Pro,12,Accelerate,one-kv-head,current,6.757798043377505e-09,4e4f39dff196af835967d2c844c425a5b4e04aa98186a7d1e85a66ee7c01e3ab
+Apple M2 Pro,12,Accelerate,four-query-group,current,7.4019819162884914e-09,df1edc75539557c1236668d3c032bba7e7c0cdbb3df62e28765ef52fe6bf2fc2
+Apple M2 Pro,12,Accelerate,control-mha,current,1.4630753442101962e-08,3b8c1fe07eca59544d721faa141293cd16b8294e2fb1d4f5d46c239bdb43301c
+Apple M2 Pro,12,Accelerate,control-three-query-group,current,6.402836122409994e-09,a7bf74fea53a834c53cad1640f37db9124ac4f420ddf4f929f12440d442d1c71
+Apple M2 Pro,12,Accelerate,control-wide-head,current,1.480526978792085e-08,401d27f34640a3e6a4beae2c9a581e699b5149d8f3dd57faebea25634664554d
+Apple M2 Pro,12,Accelerate,control-four-queries,current,7.443294453013394e-09,bf1e8f9a706493778dd81eb20030c5344e8e7e1c55fad1f17b032695fb466bdb
+Apple M2 Pro,12,Accelerate,single-key-window,current,0.0,8b926445ce5429a3ec8e1d79d44184bb1aa740fe0ac2908ed217005a933d12e3
+Apple M2 Pro,12,Accelerate,single-key-mha,current,0.0,66529024249d88b9e2f4d8c993a97deb17adbbfd29efa70ae641ffac2df92896
+Apple M2 Pro,12,Accelerate,single-key-mqa,current,0.0,0c167518e1992381707eda5926b83d0dd64bb9e5df92923cfce73d037634dabc
+Apple M2 Pro,12,Accelerate,single-key-group-three,current,0.0,f785f902e3b3d7d70ebe013a43e93cc9b0a7bb5530996db5ac70a7507aacb698
+Apple M2 Pro,12,Accelerate,single-key-wide,current,0.0,2c32c919712617eeac38704d3cf64135bdbd869b40debad6fed288b972079fdf
+Apple M2 Pro,12,Accelerate,key-1,blas,0.0,01b35bef8e1440b102419c27fcc8f8bbfba272473ddd5210deae1ed7e0e0aae2
+Apple M2 Pro,12,Accelerate,keys-4,blas,2.9552549740685663e-08,90dc9b81511d4a4a2a68a3196a88ab8b96b11f0f23c2f7884647ed2efc7d7f9d
+Apple M2 Pro,12,Accelerate,keys-8,blas,2.5413808502072754e-08,cc2a020c9db00daf06bffcf7e10aaef0fe2e6abbac33fee7fbabf55b5f52e59a
+Apple M2 Pro,12,Accelerate,keys-16,blas,2.4623488803499072e-08,6863d5bd5f10b0152e31cb2cf1b8b3ad507a3e306936287cd96f518af6e47481
+Apple M2 Pro,12,Accelerate,keys-24,blas,1.449039721546086e-08,df639634f2b2569bc06a2fe10fb109b2a0581b32adddabf98937b55ff0784f5f
+Apple M2 Pro,12,Accelerate,keys-32,blas,1.4767189970843475e-08,e20c9a461021b43ecb80eca4eb6fe76446f8efff831744a939e723d470fddc58
+Apple M2 Pro,12,Accelerate,keys-63,blas,1.4577694495976345e-08,dce2ff33ba41e1e5d8d357bed6acec08065b3ebb3aefa6b5676172c9951f2511
+Apple M2 Pro,12,Accelerate,keys-64,blas,1.2565153861832101e-08,d89c76f4c8bb42eeb5c42d8ed923309ffe8dfbee59cc2bc6f1305f1e89396d3e
+Apple M2 Pro,12,Accelerate,keys-127,blas,7.399880180836149e-09,ddb84ad28bef518d7a9ad8d7eed91b49ccf005f6fde7f52252d62679e43cc8f0
+Apple M2 Pro,12,Accelerate,keys-128,blas,7.352140812821872e-09,341100565b3d429ade94d44bbc3ecd2ff9037dee72ba374855feb4ba7a5e4b0b
+Apple M2 Pro,12,Accelerate,keys-256,blas,5.265557351252781e-09,96bcd2928213e4ae98fcfe989b543aefa82e5e7b7bf15ea2b8e2ec47e1367c2b
+Apple M2 Pro,12,Accelerate,keys-512,blas,3.7209915981772923e-09,eadeb68db1accaa0f008ec330d1f5178eb625ffe0d8524c024895b4031681867
+Apple M2 Pro,12,Accelerate,keys-1024,blas,3.7203249508843683e-09,264dbf63669941ea4d1d9b0f54c4349f625cda26e8289bdbe7219721e8c885a0
+Apple M2 Pro,12,Accelerate,keys-2048,blas,3.644483090314843e-09,0fcd2373791dc5e7b6f15836ec997a063d51d6ebc87afc3214b7d242ed1cb7c1
+Apple M2 Pro,12,Accelerate,window-17,blas,1.4889284749575182e-08,b46dca7b200871fc9503c9232ccf94ec300e45bdbec8a352e591ef8a2931f7a5
+Apple M2 Pro,12,Accelerate,one-kv-head,blas,6.757798043377505e-09,4e4f39dff196af835967d2c844c425a5b4e04aa98186a7d1e85a66ee7c01e3ab
+Apple M2 Pro,12,Accelerate,four-query-group,blas,7.4019819162884914e-09,df1edc75539557c1236668d3c032bba7e7c0cdbb3df62e28765ef52fe6bf2fc2
+Apple M2 Pro,12,Accelerate,control-mha,blas,1.4630753442101962e-08,3b8c1fe07eca59544d721faa141293cd16b8294e2fb1d4f5d46c239bdb43301c
+Apple M2 Pro,12,Accelerate,control-three-query-group,blas,6.402836122409994e-09,a7bf74fea53a834c53cad1640f37db9124ac4f420ddf4f929f12440d442d1c71
+Apple M2 Pro,12,Accelerate,control-wide-head,blas,1.480526978792085e-08,401d27f34640a3e6a4beae2c9a581e699b5149d8f3dd57faebea25634664554d
+Apple M2 Pro,12,Accelerate,control-four-queries,blas,7.443294453013394e-09,bf1e8f9a706493778dd81eb20030c5344e8e7e1c55fad1f17b032695fb466bdb
+Apple M2 Pro,12,Accelerate,single-key-window,blas,0.0,8b926445ce5429a3ec8e1d79d44184bb1aa740fe0ac2908ed217005a933d12e3
+Apple M2 Pro,12,Accelerate,single-key-mha,blas,0.0,66529024249d88b9e2f4d8c993a97deb17adbbfd29efa70ae641ffac2df92896
+Apple M2 Pro,12,Accelerate,single-key-mqa,blas,0.0,0c167518e1992381707eda5926b83d0dd64bb9e5df92923cfce73d037634dabc
+Apple M2 Pro,12,Accelerate,single-key-group-three,blas,0.0,f785f902e3b3d7d70ebe013a43e93cc9b0a7bb5530996db5ac70a7507aacb698
+Apple M2 Pro,12,Accelerate,single-key-wide,blas,0.0,2c32c919712617eeac38704d3cf64135bdbd869b40debad6fed288b972079fdf
+Apple M2 Pro,12,Accelerate,key-1,numpy,0.0,01b35bef8e1440b102419c27fcc8f8bbfba272473ddd5210deae1ed7e0e0aae2
+Apple M2 Pro,12,Accelerate,keys-4,numpy,9.269951317669722e-08,4d9e5095892b13bcb1041f8925ad3915ada4068233e69096505965a7ed878d32
+Apple M2 Pro,12,Accelerate,keys-8,numpy,9.37954810487085e-08,e27411ced1864d7cfc5ff7bf7ff5ff3551eb302b400eeb2d98752f89312d09b8
+Apple M2 Pro,12,Accelerate,keys-16,numpy,8.42281335788897e-08,9067769dbe3bac8efa8a85df53f4f3941ddcb3edfb3be8a6f941ab49e9ff58d7
+Apple M2 Pro,12,Accelerate,keys-24,numpy,9.208502493862625e-08,6d5ab3cd7d2188a41b65031f8cfa7390d3155bc8d918884f78c8f5541c979f89
+Apple M2 Pro,12,Accelerate,keys-32,numpy,8.259761741236105e-08,2916494441f63630a719da209b8bfb8907f93cfeb329460b8a9d9e692f27ed16
+Apple M2 Pro,12,Accelerate,keys-63,numpy,1.0084418294864506e-07,286dbc8e708b1f1d5a8f7079fdbc82b782c244cc2b6e2152f63825d0c72c5d43
+Apple M2 Pro,12,Accelerate,keys-64,numpy,7.216979863722273e-08,c7c80dccf9bc65016d9d69244069bf7e4b2f88071e2de9ae0179228789ea1711
+Apple M2 Pro,12,Accelerate,keys-127,numpy,7.972130867950344e-08,4cb69ed4a2370e9999f3e4a62a50f3a81d5e90d44bfc3f8ea9363072eeb6dd2e
+Apple M2 Pro,12,Accelerate,keys-128,numpy,9.35727885037485e-08,60742082c3c04330ba14c5190246266d976c93d42e93ca05a81c4142438f697f
+Apple M2 Pro,12,Accelerate,keys-256,numpy,3.7234643347761054e-08,6fb386dbcddb627f4b792e998dc4bfbcb35256fdca7fd3a6e170409987d1ca1d
+Apple M2 Pro,12,Accelerate,keys-512,numpy,5.6666620423806435e-08,e9b9d2b5c5bbff224c773a39b678c759584f7d4646e8797cc0d58681c6b94ec7
+Apple M2 Pro,12,Accelerate,keys-1024,numpy,4.843373922758243e-08,deaf8290a6f58155d15764fa550628c65ad96da31ac93fd792a13d2bd263b562
+Apple M2 Pro,12,Accelerate,keys-2048,numpy,8.9268748393323e-08,064704b837102dd56a71d68002ddf2b01c6e9c5e9ce3aca7d317d36028142e7a
+Apple M2 Pro,12,Accelerate,window-17,numpy,7.857366757235695e-08,5cd93319a563e5a8a5bf0bc6793111418697189a757e9a200b17482ea3deb51f
+Apple M2 Pro,12,Accelerate,one-kv-head,numpy,4.694829935231182e-08,53e9bd9873b74506d8a18df3b86dad5273d190c7dbfc07e9b2abbb218a434b92
+Apple M2 Pro,12,Accelerate,four-query-group,numpy,5.919532927722848e-08,b5fffc0497a39e8eef32f0cb2446b978b642041f15e9350476bfcdc773ddb0da
+Apple M2 Pro,12,Accelerate,control-mha,numpy,8.044198779311174e-08,abdecaf9e00b010c2be93955453d08b2d5321da74d5ed1bfaffcad7390307bef
+Apple M2 Pro,12,Accelerate,control-three-query-group,numpy,4.921858116901934e-08,f7ce7d3397241265a9bc54073d020d35ecc7810b06dccfdb8a9408f1b56abb8b
+Apple M2 Pro,12,Accelerate,control-wide-head,numpy,7.965648010643811e-08,e13f1c9719f594fa6f87470861945c9b701770eecbd5502bffcbf5410f07efd4
+Apple M2 Pro,12,Accelerate,control-four-queries,numpy,1.252237041560189e-07,efe0ac6d0eacb9afee70ec72a9931b5da9899d5db85ffa2ab795908257731849
+Apple M2 Pro,12,Accelerate,single-key-window,numpy,0.0,8b926445ce5429a3ec8e1d79d44184bb1aa740fe0ac2908ed217005a933d12e3
+Apple M2 Pro,12,Accelerate,single-key-mha,numpy,0.0,66529024249d88b9e2f4d8c993a97deb17adbbfd29efa70ae641ffac2df92896
+Apple M2 Pro,12,Accelerate,single-key-mqa,numpy,0.0,0c167518e1992381707eda5926b83d0dd64bb9e5df92923cfce73d037634dabc
+Apple M2 Pro,12,Accelerate,single-key-group-three,numpy,0.0,f785f902e3b3d7d70ebe013a43e93cc9b0a7bb5530996db5ac70a7507aacb698
+Apple M2 Pro,12,Accelerate,single-key-wide,numpy,0.0,2c32c919712617eeac38704d3cf64135bdbd869b40debad6fed288b972079fdf
+Apple M2 Pro,12,Accelerate,key-1,pytorch,0.0,01b35bef8e1440b102419c27fcc8f8bbfba272473ddd5210deae1ed7e0e0aae2
+Apple M2 Pro,12,Accelerate,keys-4,pytorch,9.93493293188763e-08,9d76a71f8148e8408c85c9c1c2e17108f69433081f30ea5d4b709979d60f33ab
+Apple M2 Pro,12,Accelerate,keys-8,pytorch,8.957526148600792e-08,b1ed1cd8b719d29a4217246c9203fd863405bf92234ec38c41bdaa8b52f6dbd6
+Apple M2 Pro,12,Accelerate,keys-16,pytorch,9.67561396558736e-08,020e9f4468537c8209c4c1f1c344bc498c6dc40f2756b868b9a5e52a8d47a69d
+Apple M2 Pro,12,Accelerate,keys-24,pytorch,9.581779650269517e-08,93c600eeccf78ce206827cd487e9646b2db54c01558a21b462b6f1776529e056
+Apple M2 Pro,12,Accelerate,keys-32,pytorch,8.629941861126866e-08,ff6bdc20f0659ace54dc8256186e701254bbb9ed68caa702cdfe1d111b4348a4
+Apple M2 Pro,12,Accelerate,keys-63,pytorch,1.470802123426651e-07,11185fe46e490a0eb53a978f89fb32b3ec2dc69fe96810e1e11a08ffe4d178b2
+Apple M2 Pro,12,Accelerate,keys-64,pytorch,1.1092657026257058e-07,e6b85c1774096d2a3ca3055eca6ecd7d937f2e6c3c1bc6782b0e41473cf85c51
+Apple M2 Pro,12,Accelerate,keys-127,pytorch,6.739508812136918e-08,1557bffbcf639c554fb29409b1d490bc04ec9b1631bca389f6ef5e5984ff3f79
+Apple M2 Pro,12,Accelerate,keys-128,pytorch,6.946784147920937e-08,94f623ec651be4d606bdcb6b9a50308f44af87a0022073dd55a94dfb588f0a80
+Apple M2 Pro,12,Accelerate,keys-256,pytorch,4.6496051717137554e-08,720e5fa51e4063962407074701e0af7d2baf79671cbb818005dd335c5b5186b7
+Apple M2 Pro,12,Accelerate,keys-512,pytorch,4.726761704959559e-08,d1ae7469714e98a47f11295c558aafb984d35831af156665ad16051209661be1
+Apple M2 Pro,12,Accelerate,keys-1024,pytorch,2.8340382096647687e-08,19d8eb1d40317c5378ae7dbc0488e756c6ac847816362fa22de543fc4a8c4790
+Apple M2 Pro,12,Accelerate,keys-2048,pytorch,2.4090781473862233e-08,6a7ef12886b5f85812f398d5e1c21ae4a3d83e335bb2324697130cfd4379d325
+Apple M2 Pro,12,Accelerate,window-17,pytorch,1.0518329968123297e-07,bedb3549abecde9e3ab66cc85199b3465c9ebd91b7a932633cc0dadc2347ab82
+Apple M2 Pro,12,Accelerate,one-kv-head,pytorch,8.415410146511704e-08,8c4b3aa4732e2a9fb51101a2e74c8d75a7095c6d3a25f883d4b236829323170d
+Apple M2 Pro,12,Accelerate,four-query-group,pytorch,8.121676153827195e-08,c69304dabeacf25536d9ff429ccd537d7b77f75d4b3f98026b8ccb5bf41f5db0
+Apple M2 Pro,12,Accelerate,control-mha,pytorch,7.538282964514309e-08,5cb7c931068034eb2c5f187ea136966064b8745d63d9f8063fb5fe56a68dd100
+Apple M2 Pro,12,Accelerate,control-three-query-group,pytorch,5.470704332599663e-08,6747ce4edf8dd0bd57a68f9cf44f7169a0d0120d7a8689cd58f66efca4dd3dcb
+Apple M2 Pro,12,Accelerate,control-wide-head,pytorch,1.0454841425922012e-07,d79d9ad188b2aa08df206ed3a35d82dbc2f39e8e37bd01530c51bce1b4aaa02c
+Apple M2 Pro,12,Accelerate,control-four-queries,pytorch,1.2033351978746332e-07,0aa08b13e993aa43551fc8448024591ca47a12370c6f186016b255375ab6484e
+Apple M2 Pro,12,Accelerate,single-key-window,pytorch,0.0,8b926445ce5429a3ec8e1d79d44184bb1aa740fe0ac2908ed217005a933d12e3
+Apple M2 Pro,12,Accelerate,single-key-mha,pytorch,0.0,66529024249d88b9e2f4d8c993a97deb17adbbfd29efa70ae641ffac2df92896
+Apple M2 Pro,12,Accelerate,single-key-mqa,pytorch,0.0,0c167518e1992381707eda5926b83d0dd64bb9e5df92923cfce73d037634dabc
+Apple M2 Pro,12,Accelerate,single-key-group-three,pytorch,0.0,f785f902e3b3d7d70ebe013a43e93cc9b0a7bb5530996db5ac70a7507aacb698
+Apple M2 Pro,12,Accelerate,single-key-wide,pytorch,0.0,2c32c919712617eeac38704d3cf64135bdbd869b40debad6fed288b972079fdf
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,key-1,current,0.0,01b35bef8e1440b102419c27fcc8f8bbfba272473ddd5210deae1ed7e0e0aae2
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,keys-4,current,2.9552549740685663e-08,90dc9b81511d4a4a2a68a3196a88ab8b96b11f0f23c2f7884647ed2efc7d7f9d
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,keys-8,current,2.5413808502072754e-08,cc2a020c9db00daf06bffcf7e10aaef0fe2e6abbac33fee7fbabf55b5f52e59a
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,keys-16,current,2.4623488803499072e-08,6863d5bd5f10b0152e31cb2cf1b8b3ad507a3e306936287cd96f518af6e47481
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,keys-24,current,1.449039721546086e-08,df639634f2b2569bc06a2fe10fb109b2a0581b32adddabf98937b55ff0784f5f
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,keys-32,current,1.4767189970843475e-08,e20c9a461021b43ecb80eca4eb6fe76446f8efff831744a939e723d470fddc58
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,keys-63,current,1.4577694495976345e-08,dce2ff33ba41e1e5d8d357bed6acec08065b3ebb3aefa6b5676172c9951f2511
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,keys-64,current,1.2565154028365555e-08,d89c76f4c8bb42eeb5c42d8ed923309ffe8dfbee59cc2bc6f1305f1e89396d3e
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,keys-127,current,7.3998801530805736e-09,ddb84ad28bef518d7a9ad8d7eed91b49ccf005f6fde7f52252d62679e43cc8f0
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,keys-128,current,7.352140812821872e-09,341100565b3d429ade94d44bbc3ecd2ff9037dee72ba374855feb4ba7a5e4b0b
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,keys-256,current,5.265557267986054e-09,96bcd2928213e4ae98fcfe989b543aefa82e5e7b7bf15ea2b8e2ec47e1367c2b
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,keys-512,current,3.7209915842995045e-09,eadeb68db1accaa0f008ec330d1f5178eb625ffe0d8524c024895b4031681867
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,keys-1024,current,3.7203250619066708e-09,264dbf63669941ea4d1d9b0f54c4349f625cda26e8289bdbe7219721e8c885a0
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,keys-2048,current,3.644483145825994e-09,0fcd2373791dc5e7b6f15836ec997a063d51d6ebc87afc3214b7d242ed1cb7c1
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,window-17,current,1.4889284749575182e-08,b46dca7b200871fc9503c9232ccf94ec300e45bdbec8a352e591ef8a2931f7a5
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,one-kv-head,current,6.757798043377505e-09,4e4f39dff196af835967d2c844c425a5b4e04aa98186a7d1e85a66ee7c01e3ab
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,four-query-group,current,7.401981888532916e-09,df1edc75539557c1236668d3c032bba7e7c0cdbb3df62e28765ef52fe6bf2fc2
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,control-mha,current,1.4630753442101962e-08,3b8c1fe07eca59544d721faa141293cd16b8294e2fb1d4f5d46c239bdb43301c
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,control-three-query-group,current,6.402836039143267e-09,a7bf74fea53a834c53cad1640f37db9124ac4f420ddf4f929f12440d442d1c71
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,control-wide-head,current,1.480526978792085e-08,401d27f34640a3e6a4beae2c9a581e699b5149d8f3dd57faebea25634664554d
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,control-four-queries,current,7.443294453013394e-09,bf1e8f9a706493778dd81eb20030c5344e8e7e1c55fad1f17b032695fb466bdb
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,single-key-window,current,0.0,8b926445ce5429a3ec8e1d79d44184bb1aa740fe0ac2908ed217005a933d12e3
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,single-key-mha,current,0.0,66529024249d88b9e2f4d8c993a97deb17adbbfd29efa70ae641ffac2df92896
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,single-key-mqa,current,0.0,0c167518e1992381707eda5926b83d0dd64bb9e5df92923cfce73d037634dabc
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,single-key-group-three,current,0.0,f785f902e3b3d7d70ebe013a43e93cc9b0a7bb5530996db5ac70a7507aacb698
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,single-key-wide,current,0.0,2c32c919712617eeac38704d3cf64135bdbd869b40debad6fed288b972079fdf
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,key-1,blas,0.0,01b35bef8e1440b102419c27fcc8f8bbfba272473ddd5210deae1ed7e0e0aae2
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,keys-4,blas,2.9552549740685663e-08,90dc9b81511d4a4a2a68a3196a88ab8b96b11f0f23c2f7884647ed2efc7d7f9d
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,keys-8,blas,2.5413808502072754e-08,cc2a020c9db00daf06bffcf7e10aaef0fe2e6abbac33fee7fbabf55b5f52e59a
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,keys-16,blas,2.4623488803499072e-08,6863d5bd5f10b0152e31cb2cf1b8b3ad507a3e306936287cd96f518af6e47481
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,keys-24,blas,1.449039721546086e-08,df639634f2b2569bc06a2fe10fb109b2a0581b32adddabf98937b55ff0784f5f
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,keys-32,blas,1.4767189970843475e-08,e20c9a461021b43ecb80eca4eb6fe76446f8efff831744a939e723d470fddc58
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,keys-63,blas,1.4577694495976345e-08,dce2ff33ba41e1e5d8d357bed6acec08065b3ebb3aefa6b5676172c9951f2511
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,keys-64,blas,1.2565154028365555e-08,d89c76f4c8bb42eeb5c42d8ed923309ffe8dfbee59cc2bc6f1305f1e89396d3e
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,keys-127,blas,7.3998801530805736e-09,ddb84ad28bef518d7a9ad8d7eed91b49ccf005f6fde7f52252d62679e43cc8f0
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,keys-128,blas,7.352140812821872e-09,341100565b3d429ade94d44bbc3ecd2ff9037dee72ba374855feb4ba7a5e4b0b
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,keys-256,blas,5.265557267986054e-09,96bcd2928213e4ae98fcfe989b543aefa82e5e7b7bf15ea2b8e2ec47e1367c2b
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,keys-512,blas,3.7209915842995045e-09,eadeb68db1accaa0f008ec330d1f5178eb625ffe0d8524c024895b4031681867
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,keys-1024,blas,3.7203250619066708e-09,264dbf63669941ea4d1d9b0f54c4349f625cda26e8289bdbe7219721e8c885a0
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,keys-2048,blas,3.644483145825994e-09,0fcd2373791dc5e7b6f15836ec997a063d51d6ebc87afc3214b7d242ed1cb7c1
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,window-17,blas,1.4889284749575182e-08,b46dca7b200871fc9503c9232ccf94ec300e45bdbec8a352e591ef8a2931f7a5
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,one-kv-head,blas,6.757798043377505e-09,4e4f39dff196af835967d2c844c425a5b4e04aa98186a7d1e85a66ee7c01e3ab
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,four-query-group,blas,7.401981888532916e-09,df1edc75539557c1236668d3c032bba7e7c0cdbb3df62e28765ef52fe6bf2fc2
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,control-mha,blas,1.4630753442101962e-08,3b8c1fe07eca59544d721faa141293cd16b8294e2fb1d4f5d46c239bdb43301c
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,control-three-query-group,blas,6.402836039143267e-09,a7bf74fea53a834c53cad1640f37db9124ac4f420ddf4f929f12440d442d1c71
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,control-wide-head,blas,1.480526978792085e-08,401d27f34640a3e6a4beae2c9a581e699b5149d8f3dd57faebea25634664554d
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,control-four-queries,blas,7.443294453013394e-09,bf1e8f9a706493778dd81eb20030c5344e8e7e1c55fad1f17b032695fb466bdb
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,single-key-window,blas,0.0,8b926445ce5429a3ec8e1d79d44184bb1aa740fe0ac2908ed217005a933d12e3
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,single-key-mha,blas,0.0,66529024249d88b9e2f4d8c993a97deb17adbbfd29efa70ae641ffac2df92896
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,single-key-mqa,blas,0.0,0c167518e1992381707eda5926b83d0dd64bb9e5df92923cfce73d037634dabc
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,single-key-group-three,blas,0.0,f785f902e3b3d7d70ebe013a43e93cc9b0a7bb5530996db5ac70a7507aacb698
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,single-key-wide,blas,0.0,2c32c919712617eeac38704d3cf64135bdbd869b40debad6fed288b972079fdf
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,key-1,numpy,0.0,01b35bef8e1440b102419c27fcc8f8bbfba272473ddd5210deae1ed7e0e0aae2
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,keys-4,numpy,9.269951317669722e-08,359f71a6b972131a3553d25b42c019ee55219412c3af35c577bebd7e84b463ec
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,keys-8,numpy,6.489676573906422e-08,eeafb5c5e6b55f4c7d7d739fb16b8b89ec7cd60e296377b92f52e2886a9832a7
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,keys-16,numpy,6.000998253874457e-08,4b4249b5d03d828c568002b6ef60ef391b5200597dbb38da67c50378f7d56d87
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,keys-24,numpy,5.996113849882079e-08,5bd8ee909120561044b7fa5f4e9eb6b02b0190a3bd44e48cd3a0c29884b2ce31
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,keys-32,numpy,4.692379562687421e-08,da557de711c66ad975dc67c4f07b03ce88358b629a468024f49fcd73029ddf00
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,keys-63,numpy,6.545188402373725e-08,7a09ef6de4eb87aef89cc2a81f7169bc6eaa044eb849231468ddaf45a2882acc
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,keys-64,numpy,6.788736411911245e-08,d8ec7ff71619a59aaa180f5ec083d7e1db3d30eb8870ebc507b8359899902ba1
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,keys-127,numpy,4.070330331118477e-08,76fe049b9c213eea421cb2fcb834a1bbbc18c8aa1abe574e90a51c9414c0cd99
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,keys-128,numpy,3.601715703460684e-08,215177161f9296635d3dfaccfea81a1617927f1a567096b4acf39c6c71b56dfd
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,keys-256,numpy,3.561234411531e-08,37d9a8a612db3e6baae526bd0293070282dc256b4fd465dccc8b2c85cda227b3
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,keys-512,numpy,2.8185936751246032e-08,ce945410fb7831050ac61b2a67299200fa621a3c81fef718e8a715b418a0ae72
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,keys-1024,numpy,3.774533498257515e-08,df97f021f1d1e11c3e845fbe5737fed94479527243426a0e7d096c4ca4731dfe
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,keys-2048,numpy,3.940096685722816e-08,dcdb7292343e9e5c6968c094b23a739380573ec6827e24ff68eb5bd3b19b013a
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,window-17,numpy,6.210913161552867e-08,8b4bcef911fc1981b8c6a9a83b102b196c3753dd3fcd3ce247a592e0a68bb2d5
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,one-kv-head,numpy,3.204945744905707e-08,40b675c9020999d3011b550c7d6820959c2b3b450043c8b8560fcc74e49277f9
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,four-query-group,numpy,3.1392191901513655e-08,9efff9133ad3bc40ec731c62a1ef23cd4bb2bfbcc9b07fb24f03b6ef22790d1e
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,control-mha,numpy,4.471920822535225e-08,77e191c6460bd60a40ead825b40b80f73806a45782720b19d34a6f19cc2dd37a
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,control-three-query-group,numpy,3.865179278028652e-08,e54e24912cef36fcded738d2fdd5d7c393d7b9b05d73ac6fda23d6b50aefe637
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,control-wide-head,numpy,5.1085778829396133e-08,c94bb70b52ccb22e66e965549ebe574a200f5291073d883aa76b1f60ed8dbb87
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,control-four-queries,numpy,6.08056360262843e-08,4e1c70080ed661dece8296ddae62c4424e6bbfc79bb7144a325e8ba658aca3a5
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,single-key-window,numpy,0.0,8b926445ce5429a3ec8e1d79d44184bb1aa740fe0ac2908ed217005a933d12e3
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,single-key-mha,numpy,0.0,66529024249d88b9e2f4d8c993a97deb17adbbfd29efa70ae641ffac2df92896
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,single-key-mqa,numpy,0.0,0c167518e1992381707eda5926b83d0dd64bb9e5df92923cfce73d037634dabc
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,single-key-group-three,numpy,0.0,f785f902e3b3d7d70ebe013a43e93cc9b0a7bb5530996db5ac70a7507aacb698
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,single-key-wide,numpy,0.0,2c32c919712617eeac38704d3cf64135bdbd869b40debad6fed288b972079fdf
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,key-1,pytorch,0.0,01b35bef8e1440b102419c27fcc8f8bbfba272473ddd5210deae1ed7e0e0aae2
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,keys-4,pytorch,1.200571405624018e-07,8952497d019ffb9e9814b4848c91308941f0a967994ab79d8d125569dbb25412
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,keys-8,pytorch,9.781644771944542e-08,070d41d4fef9286010d765864c2cc52ece51fbb088a9fb228f1287258fb2bad1
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,keys-16,pytorch,1.0268962707948859e-07,339272199c944c419028834efeac3b353cd404e0fab3299fe2d983843d56d3b3
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,keys-24,pytorch,9.58177964749396e-08,9c3c79fa136d7e43d600d488c5250eb1f423c86a5482e375a7a9ea3353d8fc68
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,keys-32,pytorch,1.2524571529892725e-07,5c58858ac7d356b106ca8186c18f7a1c139758117707bf2f4b8105c19e88a911
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,keys-63,pytorch,8.747556745625218e-08,49db78602fb18f5708dc9c3bb326be4fdfc52a9d05fc70d43617cb25f90cc75f
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,keys-64,pytorch,8.112424781936411e-08,99ce3edd4d590699f57af5aff748df8a9ef5d38dd2d90943af20bdd48bc529c5
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,keys-127,pytorch,7.46457222422503e-08,015c9b00f92b57b7aa0f52dea0e201d584d1a0fe7dbb66889236ce352c2c6b2f
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,keys-128,pytorch,8.077774441006547e-08,d9e5896ae5ea887fe071491f337663b943564009d8dfbac6cdf3af6b8ad6e692
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,keys-256,pytorch,7.931380850006997e-08,633a1c950b76862b0d9bef63988efaae22c9a4c7337b0acf6bd0f4bee9d35339
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,keys-512,pytorch,1.0592451399338287e-07,a97c25e1289962cfa221f8ebe70f64f0ffd1d471138c8da97f0a371f432f6d06
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,keys-1024,pytorch,9.950078336956603e-08,fbd7926485a05662c374c33a27ba2363a735f093a3856c54e92a1c468ca21944
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,keys-2048,pytorch,1.1754378867467885e-07,9e8b27b8d21840f3ac60b5011729819d99f93c430c0d579277e824942a235c66
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,window-17,pytorch,9.660687311230376e-08,bc332d726fe85b6366a46170c40b180d52041f114b2cd75049ea011872b17872
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,one-kv-head,pytorch,5.615009909809565e-08,83dafc730bba33871d3567c59c24cec4bcbc4cf916a81863a6f84fbbc16fbe6c
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,four-query-group,pytorch,8.12167614827608e-08,fe4924fad2c807423fe7a44218b3c825fa755a0590b4631edbce78cd71ac07bb
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,control-mha,pytorch,6.856962414536483e-08,d7e38efb3274b58643a0bec1746a8c9464189f46fce827eb9b8bae41e7f9d2af
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,control-three-query-group,pytorch,5.514692311137104e-08,06aee1254ed28143e65c25f5956b72c8469ef6962b43ddded95e2fb3b2a56af3
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,control-wide-head,pytorch,8.861775074864298e-08,a65baf71fc2263924527fd91777bc4b009f8c5f4cf476119aa772be044e23e53
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,control-four-queries,pytorch,1.3523468098131097e-07,18f2c53d649b8317ab6918767fa533995b815533321d0122294fc74ba96e3db2
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,single-key-window,pytorch,0.0,8b926445ce5429a3ec8e1d79d44184bb1aa740fe0ac2908ed217005a933d12e3
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,single-key-mha,pytorch,0.0,66529024249d88b9e2f4d8c993a97deb17adbbfd29efa70ae641ffac2df92896
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,single-key-mqa,pytorch,0.0,0c167518e1992381707eda5926b83d0dd64bb9e5df92923cfce73d037634dabc
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,single-key-group-three,pytorch,0.0,f785f902e3b3d7d70ebe013a43e93cc9b0a7bb5530996db5ac70a7507aacb698
+AMD EPYC 9V74 80-Core Processor,1,OpenBLAS 1,single-key-wide,pytorch,0.0,2c32c919712617eeac38704d3cf64135bdbd869b40debad6fed288b972079fdf
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,key-1,current,0.0,01b35bef8e1440b102419c27fcc8f8bbfba272473ddd5210deae1ed7e0e0aae2
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,keys-4,current,2.9552549740685663e-08,90dc9b81511d4a4a2a68a3196a88ab8b96b11f0f23c2f7884647ed2efc7d7f9d
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,keys-8,current,2.5413808502072754e-08,cc2a020c9db00daf06bffcf7e10aaef0fe2e6abbac33fee7fbabf55b5f52e59a
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,keys-16,current,2.4623488803499072e-08,6863d5bd5f10b0152e31cb2cf1b8b3ad507a3e306936287cd96f518af6e47481
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,keys-24,current,1.449039721546086e-08,df639634f2b2569bc06a2fe10fb109b2a0581b32adddabf98937b55ff0784f5f
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,keys-32,current,1.4767189970843475e-08,e20c9a461021b43ecb80eca4eb6fe76446f8efff831744a939e723d470fddc58
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,keys-63,current,1.4577694495976345e-08,dce2ff33ba41e1e5d8d357bed6acec08065b3ebb3aefa6b5676172c9951f2511
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,keys-64,current,1.2565154028365555e-08,d89c76f4c8bb42eeb5c42d8ed923309ffe8dfbee59cc2bc6f1305f1e89396d3e
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,keys-127,current,7.3998801530805736e-09,ddb84ad28bef518d7a9ad8d7eed91b49ccf005f6fde7f52252d62679e43cc8f0
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,keys-128,current,7.352140812821872e-09,341100565b3d429ade94d44bbc3ecd2ff9037dee72ba374855feb4ba7a5e4b0b
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,keys-256,current,5.265557267986054e-09,96bcd2928213e4ae98fcfe989b543aefa82e5e7b7bf15ea2b8e2ec47e1367c2b
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,keys-512,current,3.7209915842995045e-09,eadeb68db1accaa0f008ec330d1f5178eb625ffe0d8524c024895b4031681867
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,keys-1024,current,3.7203250619066708e-09,264dbf63669941ea4d1d9b0f54c4349f625cda26e8289bdbe7219721e8c885a0
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,keys-2048,current,3.644483145825994e-09,0fcd2373791dc5e7b6f15836ec997a063d51d6ebc87afc3214b7d242ed1cb7c1
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,window-17,current,1.4889284749575182e-08,b46dca7b200871fc9503c9232ccf94ec300e45bdbec8a352e591ef8a2931f7a5
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,one-kv-head,current,6.757798043377505e-09,4e4f39dff196af835967d2c844c425a5b4e04aa98186a7d1e85a66ee7c01e3ab
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,four-query-group,current,7.401981888532916e-09,df1edc75539557c1236668d3c032bba7e7c0cdbb3df62e28765ef52fe6bf2fc2
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,control-mha,current,1.4630753442101962e-08,3b8c1fe07eca59544d721faa141293cd16b8294e2fb1d4f5d46c239bdb43301c
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,control-three-query-group,current,6.402836039143267e-09,a7bf74fea53a834c53cad1640f37db9124ac4f420ddf4f929f12440d442d1c71
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,control-wide-head,current,1.480526978792085e-08,401d27f34640a3e6a4beae2c9a581e699b5149d8f3dd57faebea25634664554d
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,control-four-queries,current,7.443294453013394e-09,bf1e8f9a706493778dd81eb20030c5344e8e7e1c55fad1f17b032695fb466bdb
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,single-key-window,current,0.0,8b926445ce5429a3ec8e1d79d44184bb1aa740fe0ac2908ed217005a933d12e3
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,single-key-mha,current,0.0,66529024249d88b9e2f4d8c993a97deb17adbbfd29efa70ae641ffac2df92896
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,single-key-mqa,current,0.0,0c167518e1992381707eda5926b83d0dd64bb9e5df92923cfce73d037634dabc
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,single-key-group-three,current,0.0,f785f902e3b3d7d70ebe013a43e93cc9b0a7bb5530996db5ac70a7507aacb698
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,single-key-wide,current,0.0,2c32c919712617eeac38704d3cf64135bdbd869b40debad6fed288b972079fdf
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,key-1,blas,0.0,01b35bef8e1440b102419c27fcc8f8bbfba272473ddd5210deae1ed7e0e0aae2
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,keys-4,blas,2.9552549740685663e-08,90dc9b81511d4a4a2a68a3196a88ab8b96b11f0f23c2f7884647ed2efc7d7f9d
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,keys-8,blas,2.5413808502072754e-08,cc2a020c9db00daf06bffcf7e10aaef0fe2e6abbac33fee7fbabf55b5f52e59a
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,keys-16,blas,2.4623488803499072e-08,6863d5bd5f10b0152e31cb2cf1b8b3ad507a3e306936287cd96f518af6e47481
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,keys-24,blas,1.449039721546086e-08,df639634f2b2569bc06a2fe10fb109b2a0581b32adddabf98937b55ff0784f5f
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,keys-32,blas,1.4767189970843475e-08,e20c9a461021b43ecb80eca4eb6fe76446f8efff831744a939e723d470fddc58
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,keys-63,blas,1.4577694495976345e-08,dce2ff33ba41e1e5d8d357bed6acec08065b3ebb3aefa6b5676172c9951f2511
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,keys-64,blas,1.2565154028365555e-08,d89c76f4c8bb42eeb5c42d8ed923309ffe8dfbee59cc2bc6f1305f1e89396d3e
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,keys-127,blas,7.3998801530805736e-09,ddb84ad28bef518d7a9ad8d7eed91b49ccf005f6fde7f52252d62679e43cc8f0
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,keys-128,blas,7.352140812821872e-09,341100565b3d429ade94d44bbc3ecd2ff9037dee72ba374855feb4ba7a5e4b0b
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,keys-256,blas,5.265557267986054e-09,96bcd2928213e4ae98fcfe989b543aefa82e5e7b7bf15ea2b8e2ec47e1367c2b
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,keys-512,blas,3.7209915842995045e-09,eadeb68db1accaa0f008ec330d1f5178eb625ffe0d8524c024895b4031681867
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,keys-1024,blas,3.7203250619066708e-09,264dbf63669941ea4d1d9b0f54c4349f625cda26e8289bdbe7219721e8c885a0
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,keys-2048,blas,3.644483145825994e-09,0fcd2373791dc5e7b6f15836ec997a063d51d6ebc87afc3214b7d242ed1cb7c1
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,window-17,blas,1.4889284749575182e-08,b46dca7b200871fc9503c9232ccf94ec300e45bdbec8a352e591ef8a2931f7a5
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,one-kv-head,blas,6.757798043377505e-09,4e4f39dff196af835967d2c844c425a5b4e04aa98186a7d1e85a66ee7c01e3ab
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,four-query-group,blas,7.401981888532916e-09,df1edc75539557c1236668d3c032bba7e7c0cdbb3df62e28765ef52fe6bf2fc2
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,control-mha,blas,1.4630753442101962e-08,3b8c1fe07eca59544d721faa141293cd16b8294e2fb1d4f5d46c239bdb43301c
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,control-three-query-group,blas,6.402836039143267e-09,a7bf74fea53a834c53cad1640f37db9124ac4f420ddf4f929f12440d442d1c71
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,control-wide-head,blas,1.480526978792085e-08,401d27f34640a3e6a4beae2c9a581e699b5149d8f3dd57faebea25634664554d
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,control-four-queries,blas,7.443294453013394e-09,bf1e8f9a706493778dd81eb20030c5344e8e7e1c55fad1f17b032695fb466bdb
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,single-key-window,blas,0.0,8b926445ce5429a3ec8e1d79d44184bb1aa740fe0ac2908ed217005a933d12e3
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,single-key-mha,blas,0.0,66529024249d88b9e2f4d8c993a97deb17adbbfd29efa70ae641ffac2df92896
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,single-key-mqa,blas,0.0,0c167518e1992381707eda5926b83d0dd64bb9e5df92923cfce73d037634dabc
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,single-key-group-three,blas,0.0,f785f902e3b3d7d70ebe013a43e93cc9b0a7bb5530996db5ac70a7507aacb698
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,single-key-wide,blas,0.0,2c32c919712617eeac38704d3cf64135bdbd869b40debad6fed288b972079fdf
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,key-1,numpy,0.0,01b35bef8e1440b102419c27fcc8f8bbfba272473ddd5210deae1ed7e0e0aae2
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,keys-4,numpy,9.269951317669722e-08,359f71a6b972131a3553d25b42c019ee55219412c3af35c577bebd7e84b463ec
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,keys-8,numpy,6.489676573906422e-08,eeafb5c5e6b55f4c7d7d739fb16b8b89ec7cd60e296377b92f52e2886a9832a7
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,keys-16,numpy,6.000998253874457e-08,4b4249b5d03d828c568002b6ef60ef391b5200597dbb38da67c50378f7d56d87
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,keys-24,numpy,5.996113849882079e-08,5bd8ee909120561044b7fa5f4e9eb6b02b0190a3bd44e48cd3a0c29884b2ce31
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,keys-32,numpy,4.692379562687421e-08,da557de711c66ad975dc67c4f07b03ce88358b629a468024f49fcd73029ddf00
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,keys-63,numpy,6.545188402373725e-08,7a09ef6de4eb87aef89cc2a81f7169bc6eaa044eb849231468ddaf45a2882acc
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,keys-64,numpy,6.788736411911245e-08,d8ec7ff71619a59aaa180f5ec083d7e1db3d30eb8870ebc507b8359899902ba1
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,keys-127,numpy,4.070330331118477e-08,76fe049b9c213eea421cb2fcb834a1bbbc18c8aa1abe574e90a51c9414c0cd99
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,keys-128,numpy,3.601715703460684e-08,215177161f9296635d3dfaccfea81a1617927f1a567096b4acf39c6c71b56dfd
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,keys-256,numpy,3.561234411531e-08,37d9a8a612db3e6baae526bd0293070282dc256b4fd465dccc8b2c85cda227b3
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,keys-512,numpy,2.8185936751246032e-08,ce945410fb7831050ac61b2a67299200fa621a3c81fef718e8a715b418a0ae72
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,keys-1024,numpy,3.774533498257515e-08,df97f021f1d1e11c3e845fbe5737fed94479527243426a0e7d096c4ca4731dfe
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,keys-2048,numpy,3.940096685722816e-08,dcdb7292343e9e5c6968c094b23a739380573ec6827e24ff68eb5bd3b19b013a
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,window-17,numpy,6.210913161552867e-08,8b4bcef911fc1981b8c6a9a83b102b196c3753dd3fcd3ce247a592e0a68bb2d5
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,one-kv-head,numpy,3.204945744905707e-08,40b675c9020999d3011b550c7d6820959c2b3b450043c8b8560fcc74e49277f9
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,four-query-group,numpy,3.1392191901513655e-08,9efff9133ad3bc40ec731c62a1ef23cd4bb2bfbcc9b07fb24f03b6ef22790d1e
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,control-mha,numpy,4.471920822535225e-08,77e191c6460bd60a40ead825b40b80f73806a45782720b19d34a6f19cc2dd37a
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,control-three-query-group,numpy,3.865179278028652e-08,e54e24912cef36fcded738d2fdd5d7c393d7b9b05d73ac6fda23d6b50aefe637
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,control-wide-head,numpy,5.1085778829396133e-08,c94bb70b52ccb22e66e965549ebe574a200f5291073d883aa76b1f60ed8dbb87
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,control-four-queries,numpy,6.08056360262843e-08,4e1c70080ed661dece8296ddae62c4424e6bbfc79bb7144a325e8ba658aca3a5
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,single-key-window,numpy,0.0,8b926445ce5429a3ec8e1d79d44184bb1aa740fe0ac2908ed217005a933d12e3
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,single-key-mha,numpy,0.0,66529024249d88b9e2f4d8c993a97deb17adbbfd29efa70ae641ffac2df92896
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,single-key-mqa,numpy,0.0,0c167518e1992381707eda5926b83d0dd64bb9e5df92923cfce73d037634dabc
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,single-key-group-three,numpy,0.0,f785f902e3b3d7d70ebe013a43e93cc9b0a7bb5530996db5ac70a7507aacb698
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,single-key-wide,numpy,0.0,2c32c919712617eeac38704d3cf64135bdbd869b40debad6fed288b972079fdf
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,key-1,pytorch,0.0,01b35bef8e1440b102419c27fcc8f8bbfba272473ddd5210deae1ed7e0e0aae2
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,keys-4,pytorch,1.200571405624018e-07,8952497d019ffb9e9814b4848c91308941f0a967994ab79d8d125569dbb25412
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,keys-8,pytorch,9.781644771944542e-08,c2883472561a87ecbedad28ac5fa5a263a2ca50290f7dbcddc14643f5c559860
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,keys-16,pytorch,1.0268962707948859e-07,9284dd0a7d9f707ae7b41eb5b9c640255cd13928ece4c8e795603730916de714
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,keys-24,pytorch,9.58177964749396e-08,91b2628d6b604e42bad532c12dd136a28a6feae4e4998921501930fd96eabb13
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,keys-32,pytorch,1.2524571529892725e-07,9e4a879ae17fe6356029d1df7578497a3a2b27ceeb67304f18c1216b44fae25c
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,keys-63,pytorch,8.747556745625218e-08,be93c7c8e5716f226784596b3af5d72929e5ccb82443b0f579d39511fda8ffce
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,keys-64,pytorch,8.112424781936411e-08,6f725690e7399e45b24824dd05c1787e6364cb98804b18fe4f4b9c3016323d4b
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,keys-127,pytorch,7.46457222422503e-08,5c9aa123de4548765bb74684e444b268495097ceb1bd807d31571b97497398ec
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,keys-128,pytorch,8.077774441006547e-08,286fa5578187c2c1238b3478d8dc781581c1be3ed8ca58cf6c269970eda4e9d1
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,keys-256,pytorch,7.931380850006997e-08,4b4bdf9abc32d1cbbdf6ab1d83647ebc420dac0149dd376377a5c6e8c12dec5f
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,keys-512,pytorch,1.0592451399338287e-07,6dfb9cf711a30dcf048d53ac492050cbb36add293c18a21341a45a2402b632c1
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,keys-1024,pytorch,9.950078336956603e-08,698c5b0a1aa1e960d64484033d842f400147e4daca9de4b9caeb4070f713d278
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,keys-2048,pytorch,1.1754378867467885e-07,36d060b9d604fe83592f0c348b971a90af7475423801a3913ae72839ff9e6388
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,window-17,pytorch,9.660687311230376e-08,ea462658f00a96ac7201eab219cba07c85490c31f66257c37481cc84a5dc9ca3
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,one-kv-head,pytorch,5.615009909809565e-08,4a7cabddba5aef44da1bd5cd3215a88670d09b94a64896765d97c628bb00c738
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,four-query-group,pytorch,8.12167614827608e-08,c2e836f3dd2b914e6dbba34566125c1f3ee990c69d7888f4366eca40b67f6148
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,control-mha,pytorch,6.856962414536483e-08,1692242a144d8394ea69c9e0a58fae8e5eb360bac38d10ebc15b0c0d275002e9
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,control-three-query-group,pytorch,5.514692311137104e-08,262eb48a9d4cf98a1d26e2ec8d33e263729aab927de37a0cfb40bf052a2572db
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,control-wide-head,pytorch,8.861775074864298e-08,d040dc95c654e624c79c921b64ea8eec173940db9a48b26e875f44bfa801b0ad
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,control-four-queries,pytorch,1.3523468098131097e-07,18f2c53d649b8317ab6918767fa533995b815533321d0122294fc74ba96e3db2
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,single-key-window,pytorch,0.0,8b926445ce5429a3ec8e1d79d44184bb1aa740fe0ac2908ed217005a933d12e3
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,single-key-mha,pytorch,0.0,66529024249d88b9e2f4d8c993a97deb17adbbfd29efa70ae641ffac2df92896
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,single-key-mqa,pytorch,0.0,0c167518e1992381707eda5926b83d0dd64bb9e5df92923cfce73d037634dabc
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,single-key-group-three,pytorch,0.0,f785f902e3b3d7d70ebe013a43e93cc9b0a7bb5530996db5ac70a7507aacb698
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 4,single-key-wide,pytorch,0.0,2c32c919712617eeac38704d3cf64135bdbd869b40debad6fed288b972079fdf
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,key-1,current,0.0,01b35bef8e1440b102419c27fcc8f8bbfba272473ddd5210deae1ed7e0e0aae2
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,keys-4,current,2.9552549740685663e-08,90dc9b81511d4a4a2a68a3196a88ab8b96b11f0f23c2f7884647ed2efc7d7f9d
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,keys-8,current,2.5413808502072754e-08,cc2a020c9db00daf06bffcf7e10aaef0fe2e6abbac33fee7fbabf55b5f52e59a
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,keys-16,current,2.4623488803499072e-08,6863d5bd5f10b0152e31cb2cf1b8b3ad507a3e306936287cd96f518af6e47481
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,keys-24,current,1.449039721546086e-08,df639634f2b2569bc06a2fe10fb109b2a0581b32adddabf98937b55ff0784f5f
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,keys-32,current,1.4767189970843475e-08,e20c9a461021b43ecb80eca4eb6fe76446f8efff831744a939e723d470fddc58
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,keys-63,current,1.4577694495976345e-08,dce2ff33ba41e1e5d8d357bed6acec08065b3ebb3aefa6b5676172c9951f2511
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,keys-64,current,1.2565154028365555e-08,d89c76f4c8bb42eeb5c42d8ed923309ffe8dfbee59cc2bc6f1305f1e89396d3e
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,keys-127,current,7.3998801530805736e-09,ddb84ad28bef518d7a9ad8d7eed91b49ccf005f6fde7f52252d62679e43cc8f0
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,keys-128,current,7.352140812821872e-09,341100565b3d429ade94d44bbc3ecd2ff9037dee72ba374855feb4ba7a5e4b0b
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,keys-256,current,5.265557267986054e-09,96bcd2928213e4ae98fcfe989b543aefa82e5e7b7bf15ea2b8e2ec47e1367c2b
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,keys-512,current,3.7209915842995045e-09,eadeb68db1accaa0f008ec330d1f5178eb625ffe0d8524c024895b4031681867
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,keys-1024,current,3.7203250619066708e-09,264dbf63669941ea4d1d9b0f54c4349f625cda26e8289bdbe7219721e8c885a0
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,keys-2048,current,3.644483145825994e-09,0fcd2373791dc5e7b6f15836ec997a063d51d6ebc87afc3214b7d242ed1cb7c1
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,window-17,current,1.4889284749575182e-08,b46dca7b200871fc9503c9232ccf94ec300e45bdbec8a352e591ef8a2931f7a5
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,one-kv-head,current,6.757798043377505e-09,4e4f39dff196af835967d2c844c425a5b4e04aa98186a7d1e85a66ee7c01e3ab
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,four-query-group,current,7.401981888532916e-09,df1edc75539557c1236668d3c032bba7e7c0cdbb3df62e28765ef52fe6bf2fc2
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,control-mha,current,1.4630753442101962e-08,3b8c1fe07eca59544d721faa141293cd16b8294e2fb1d4f5d46c239bdb43301c
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,control-three-query-group,current,6.402836039143267e-09,a7bf74fea53a834c53cad1640f37db9124ac4f420ddf4f929f12440d442d1c71
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,control-wide-head,current,1.480526978792085e-08,401d27f34640a3e6a4beae2c9a581e699b5149d8f3dd57faebea25634664554d
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,control-four-queries,current,7.443294453013394e-09,bf1e8f9a706493778dd81eb20030c5344e8e7e1c55fad1f17b032695fb466bdb
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,single-key-window,current,0.0,8b926445ce5429a3ec8e1d79d44184bb1aa740fe0ac2908ed217005a933d12e3
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,single-key-mha,current,0.0,66529024249d88b9e2f4d8c993a97deb17adbbfd29efa70ae641ffac2df92896
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,single-key-mqa,current,0.0,0c167518e1992381707eda5926b83d0dd64bb9e5df92923cfce73d037634dabc
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,single-key-group-three,current,0.0,f785f902e3b3d7d70ebe013a43e93cc9b0a7bb5530996db5ac70a7507aacb698
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,single-key-wide,current,0.0,2c32c919712617eeac38704d3cf64135bdbd869b40debad6fed288b972079fdf
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,key-1,blas,0.0,01b35bef8e1440b102419c27fcc8f8bbfba272473ddd5210deae1ed7e0e0aae2
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,keys-4,blas,2.9552549740685663e-08,90dc9b81511d4a4a2a68a3196a88ab8b96b11f0f23c2f7884647ed2efc7d7f9d
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,keys-8,blas,2.5413808502072754e-08,cc2a020c9db00daf06bffcf7e10aaef0fe2e6abbac33fee7fbabf55b5f52e59a
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,keys-16,blas,2.4623488803499072e-08,6863d5bd5f10b0152e31cb2cf1b8b3ad507a3e306936287cd96f518af6e47481
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,keys-24,blas,1.449039721546086e-08,df639634f2b2569bc06a2fe10fb109b2a0581b32adddabf98937b55ff0784f5f
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,keys-32,blas,1.4767189970843475e-08,e20c9a461021b43ecb80eca4eb6fe76446f8efff831744a939e723d470fddc58
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,keys-63,blas,1.4577694495976345e-08,dce2ff33ba41e1e5d8d357bed6acec08065b3ebb3aefa6b5676172c9951f2511
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,keys-64,blas,1.2565154028365555e-08,d89c76f4c8bb42eeb5c42d8ed923309ffe8dfbee59cc2bc6f1305f1e89396d3e
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,keys-127,blas,7.3998801530805736e-09,ddb84ad28bef518d7a9ad8d7eed91b49ccf005f6fde7f52252d62679e43cc8f0
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,keys-128,blas,7.352140812821872e-09,341100565b3d429ade94d44bbc3ecd2ff9037dee72ba374855feb4ba7a5e4b0b
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,keys-256,blas,5.265557267986054e-09,96bcd2928213e4ae98fcfe989b543aefa82e5e7b7bf15ea2b8e2ec47e1367c2b
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,keys-512,blas,3.7209915842995045e-09,eadeb68db1accaa0f008ec330d1f5178eb625ffe0d8524c024895b4031681867
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,keys-1024,blas,3.7203250619066708e-09,264dbf63669941ea4d1d9b0f54c4349f625cda26e8289bdbe7219721e8c885a0
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,keys-2048,blas,3.644483145825994e-09,0fcd2373791dc5e7b6f15836ec997a063d51d6ebc87afc3214b7d242ed1cb7c1
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,window-17,blas,1.4889284749575182e-08,b46dca7b200871fc9503c9232ccf94ec300e45bdbec8a352e591ef8a2931f7a5
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,one-kv-head,blas,6.757798043377505e-09,4e4f39dff196af835967d2c844c425a5b4e04aa98186a7d1e85a66ee7c01e3ab
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,four-query-group,blas,7.401981888532916e-09,df1edc75539557c1236668d3c032bba7e7c0cdbb3df62e28765ef52fe6bf2fc2
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,control-mha,blas,1.4630753442101962e-08,3b8c1fe07eca59544d721faa141293cd16b8294e2fb1d4f5d46c239bdb43301c
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,control-three-query-group,blas,6.402836039143267e-09,a7bf74fea53a834c53cad1640f37db9124ac4f420ddf4f929f12440d442d1c71
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,control-wide-head,blas,1.480526978792085e-08,401d27f34640a3e6a4beae2c9a581e699b5149d8f3dd57faebea25634664554d
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,control-four-queries,blas,7.443294453013394e-09,bf1e8f9a706493778dd81eb20030c5344e8e7e1c55fad1f17b032695fb466bdb
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,single-key-window,blas,0.0,8b926445ce5429a3ec8e1d79d44184bb1aa740fe0ac2908ed217005a933d12e3
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,single-key-mha,blas,0.0,66529024249d88b9e2f4d8c993a97deb17adbbfd29efa70ae641ffac2df92896
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,single-key-mqa,blas,0.0,0c167518e1992381707eda5926b83d0dd64bb9e5df92923cfce73d037634dabc
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,single-key-group-three,blas,0.0,f785f902e3b3d7d70ebe013a43e93cc9b0a7bb5530996db5ac70a7507aacb698
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,single-key-wide,blas,0.0,2c32c919712617eeac38704d3cf64135bdbd869b40debad6fed288b972079fdf
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,key-1,numpy,0.0,01b35bef8e1440b102419c27fcc8f8bbfba272473ddd5210deae1ed7e0e0aae2
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,keys-4,numpy,9.269951317669722e-08,359f71a6b972131a3553d25b42c019ee55219412c3af35c577bebd7e84b463ec
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,keys-8,numpy,6.489676573906422e-08,eeafb5c5e6b55f4c7d7d739fb16b8b89ec7cd60e296377b92f52e2886a9832a7
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,keys-16,numpy,6.000998253874457e-08,4b4249b5d03d828c568002b6ef60ef391b5200597dbb38da67c50378f7d56d87
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,keys-24,numpy,5.996113849882079e-08,5bd8ee909120561044b7fa5f4e9eb6b02b0190a3bd44e48cd3a0c29884b2ce31
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,keys-32,numpy,4.692379562687421e-08,da557de711c66ad975dc67c4f07b03ce88358b629a468024f49fcd73029ddf00
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,keys-63,numpy,6.545188402373725e-08,7a09ef6de4eb87aef89cc2a81f7169bc6eaa044eb849231468ddaf45a2882acc
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,keys-64,numpy,6.788736411911245e-08,d8ec7ff71619a59aaa180f5ec083d7e1db3d30eb8870ebc507b8359899902ba1
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,keys-127,numpy,4.070330331118477e-08,76fe049b9c213eea421cb2fcb834a1bbbc18c8aa1abe574e90a51c9414c0cd99
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,keys-128,numpy,3.601715703460684e-08,215177161f9296635d3dfaccfea81a1617927f1a567096b4acf39c6c71b56dfd
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,keys-256,numpy,3.561234411531e-08,37d9a8a612db3e6baae526bd0293070282dc256b4fd465dccc8b2c85cda227b3
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,keys-512,numpy,2.8185936751246032e-08,ce945410fb7831050ac61b2a67299200fa621a3c81fef718e8a715b418a0ae72
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,keys-1024,numpy,3.774533498257515e-08,df97f021f1d1e11c3e845fbe5737fed94479527243426a0e7d096c4ca4731dfe
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,keys-2048,numpy,3.940096685722816e-08,dcdb7292343e9e5c6968c094b23a739380573ec6827e24ff68eb5bd3b19b013a
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,window-17,numpy,6.210913161552867e-08,8b4bcef911fc1981b8c6a9a83b102b196c3753dd3fcd3ce247a592e0a68bb2d5
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,one-kv-head,numpy,3.204945744905707e-08,40b675c9020999d3011b550c7d6820959c2b3b450043c8b8560fcc74e49277f9
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,four-query-group,numpy,3.1392191901513655e-08,9efff9133ad3bc40ec731c62a1ef23cd4bb2bfbcc9b07fb24f03b6ef22790d1e
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,control-mha,numpy,4.471920822535225e-08,77e191c6460bd60a40ead825b40b80f73806a45782720b19d34a6f19cc2dd37a
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,control-three-query-group,numpy,3.865179278028652e-08,e54e24912cef36fcded738d2fdd5d7c393d7b9b05d73ac6fda23d6b50aefe637
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,control-wide-head,numpy,5.1085778829396133e-08,c94bb70b52ccb22e66e965549ebe574a200f5291073d883aa76b1f60ed8dbb87
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,control-four-queries,numpy,6.08056360262843e-08,4e1c70080ed661dece8296ddae62c4424e6bbfc79bb7144a325e8ba658aca3a5
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,single-key-window,numpy,0.0,8b926445ce5429a3ec8e1d79d44184bb1aa740fe0ac2908ed217005a933d12e3
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,single-key-mha,numpy,0.0,66529024249d88b9e2f4d8c993a97deb17adbbfd29efa70ae641ffac2df92896
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,single-key-mqa,numpy,0.0,0c167518e1992381707eda5926b83d0dd64bb9e5df92923cfce73d037634dabc
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,single-key-group-three,numpy,0.0,f785f902e3b3d7d70ebe013a43e93cc9b0a7bb5530996db5ac70a7507aacb698
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,single-key-wide,numpy,0.0,2c32c919712617eeac38704d3cf64135bdbd869b40debad6fed288b972079fdf
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,key-1,pytorch,0.0,01b35bef8e1440b102419c27fcc8f8bbfba272473ddd5210deae1ed7e0e0aae2
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,keys-4,pytorch,1.200571405624018e-07,8952497d019ffb9e9814b4848c91308941f0a967994ab79d8d125569dbb25412
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,keys-8,pytorch,9.781644771944542e-08,c2883472561a87ecbedad28ac5fa5a263a2ca50290f7dbcddc14643f5c559860
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,keys-16,pytorch,1.0268962707948859e-07,9284dd0a7d9f707ae7b41eb5b9c640255cd13928ece4c8e795603730916de714
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,keys-24,pytorch,9.58177964749396e-08,91b2628d6b604e42bad532c12dd136a28a6feae4e4998921501930fd96eabb13
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,keys-32,pytorch,1.2524571529892725e-07,9e4a879ae17fe6356029d1df7578497a3a2b27ceeb67304f18c1216b44fae25c
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,keys-63,pytorch,8.747556745625218e-08,be93c7c8e5716f226784596b3af5d72929e5ccb82443b0f579d39511fda8ffce
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,keys-64,pytorch,8.112424781936411e-08,6f725690e7399e45b24824dd05c1787e6364cb98804b18fe4f4b9c3016323d4b
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,keys-127,pytorch,7.46457222422503e-08,5c9aa123de4548765bb74684e444b268495097ceb1bd807d31571b97497398ec
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,keys-128,pytorch,8.077774441006547e-08,286fa5578187c2c1238b3478d8dc781581c1be3ed8ca58cf6c269970eda4e9d1
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,keys-256,pytorch,7.931380850006997e-08,4b4bdf9abc32d1cbbdf6ab1d83647ebc420dac0149dd376377a5c6e8c12dec5f
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,keys-512,pytorch,1.0592451399338287e-07,6dfb9cf711a30dcf048d53ac492050cbb36add293c18a21341a45a2402b632c1
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,keys-1024,pytorch,9.950078336956603e-08,698c5b0a1aa1e960d64484033d842f400147e4daca9de4b9caeb4070f713d278
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,keys-2048,pytorch,1.1754378867467885e-07,36d060b9d604fe83592f0c348b971a90af7475423801a3913ae72839ff9e6388
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,window-17,pytorch,9.660687311230376e-08,ea462658f00a96ac7201eab219cba07c85490c31f66257c37481cc84a5dc9ca3
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,one-kv-head,pytorch,5.615009909809565e-08,4a7cabddba5aef44da1bd5cd3215a88670d09b94a64896765d97c628bb00c738
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,four-query-group,pytorch,8.12167614827608e-08,c2e836f3dd2b914e6dbba34566125c1f3ee990c69d7888f4366eca40b67f6148
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,control-mha,pytorch,6.856962414536483e-08,1692242a144d8394ea69c9e0a58fae8e5eb360bac38d10ebc15b0c0d275002e9
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,control-three-query-group,pytorch,5.514692311137104e-08,262eb48a9d4cf98a1d26e2ec8d33e263729aab927de37a0cfb40bf052a2572db
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,control-wide-head,pytorch,8.861775074864298e-08,d040dc95c654e624c79c921b64ea8eec173940db9a48b26e875f44bfa801b0ad
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,control-four-queries,pytorch,1.3523468098131097e-07,18f2c53d649b8317ab6918767fa533995b815533321d0122294fc74ba96e3db2
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,single-key-window,pytorch,0.0,8b926445ce5429a3ec8e1d79d44184bb1aa740fe0ac2908ed217005a933d12e3
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,single-key-mha,pytorch,0.0,66529024249d88b9e2f4d8c993a97deb17adbbfd29efa70ae641ffac2df92896
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,single-key-mqa,pytorch,0.0,0c167518e1992381707eda5926b83d0dd64bb9e5df92923cfce73d037634dabc
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,single-key-group-three,pytorch,0.0,f785f902e3b3d7d70ebe013a43e93cc9b0a7bb5530996db5ac70a7507aacb698
+AMD EPYC 9V74 80-Core Processor,4,OpenBLAS 1,single-key-wide,pytorch,0.0,2c32c919712617eeac38704d3cf64135bdbd869b40debad6fed288b972079fdf
+Neoverse-N2,1,OpenBLAS 1,key-1,current,0.0,01b35bef8e1440b102419c27fcc8f8bbfba272473ddd5210deae1ed7e0e0aae2
+Neoverse-N2,1,OpenBLAS 1,keys-4,current,2.9552549740685663e-08,90dc9b81511d4a4a2a68a3196a88ab8b96b11f0f23c2f7884647ed2efc7d7f9d
+Neoverse-N2,1,OpenBLAS 1,keys-8,current,2.5413808502072754e-08,cc2a020c9db00daf06bffcf7e10aaef0fe2e6abbac33fee7fbabf55b5f52e59a
+Neoverse-N2,1,OpenBLAS 1,keys-16,current,2.4623488803499072e-08,6863d5bd5f10b0152e31cb2cf1b8b3ad507a3e306936287cd96f518af6e47481
+Neoverse-N2,1,OpenBLAS 1,keys-24,current,1.449039721546086e-08,df639634f2b2569bc06a2fe10fb109b2a0581b32adddabf98937b55ff0784f5f
+Neoverse-N2,1,OpenBLAS 1,keys-32,current,1.4767189915332324e-08,e20c9a461021b43ecb80eca4eb6fe76446f8efff831744a939e723d470fddc58
+Neoverse-N2,1,OpenBLAS 1,keys-63,current,1.4577694495976345e-08,dce2ff33ba41e1e5d8d357bed6acec08065b3ebb3aefa6b5676172c9951f2511
+Neoverse-N2,1,OpenBLAS 1,keys-64,current,1.2565153861832101e-08,d89c76f4c8bb42eeb5c42d8ed923309ffe8dfbee59cc2bc6f1305f1e89396d3e
+Neoverse-N2,1,OpenBLAS 1,keys-127,current,7.399880180836149e-09,ddb84ad28bef518d7a9ad8d7eed91b49ccf005f6fde7f52252d62679e43cc8f0
+Neoverse-N2,1,OpenBLAS 1,keys-128,current,7.352140840577448e-09,341100565b3d429ade94d44bbc3ecd2ff9037dee72ba374855feb4ba7a5e4b0b
+Neoverse-N2,1,OpenBLAS 1,keys-256,current,5.265557323497205e-09,96bcd2928213e4ae98fcfe989b543aefa82e5e7b7bf15ea2b8e2ec47e1367c2b
+Neoverse-N2,1,OpenBLAS 1,keys-512,current,3.7209915981772923e-09,eadeb68db1accaa0f008ec330d1f5178eb625ffe0d8524c024895b4031681867
+Neoverse-N2,1,OpenBLAS 1,keys-1024,current,3.720325048028883e-09,264dbf63669941ea4d1d9b0f54c4349f625cda26e8289bdbe7219721e8c885a0
+Neoverse-N2,1,OpenBLAS 1,keys-2048,current,3.644483215214933e-09,0fcd2373791dc5e7b6f15836ec997a063d51d6ebc87afc3214b7d242ed1cb7c1
+Neoverse-N2,1,OpenBLAS 1,window-17,current,1.4889284749575182e-08,b46dca7b200871fc9503c9232ccf94ec300e45bdbec8a352e591ef8a2931f7a5
+Neoverse-N2,1,OpenBLAS 1,one-kv-head,current,6.757798071133081e-09,4e4f39dff196af835967d2c844c425a5b4e04aa98186a7d1e85a66ee7c01e3ab
+Neoverse-N2,1,OpenBLAS 1,four-query-group,current,7.4019819162884914e-09,df1edc75539557c1236668d3c032bba7e7c0cdbb3df62e28765ef52fe6bf2fc2
+Neoverse-N2,1,OpenBLAS 1,control-mha,current,1.4630753497613114e-08,3b8c1fe07eca59544d721faa141293cd16b8294e2fb1d4f5d46c239bdb43301c
+Neoverse-N2,1,OpenBLAS 1,control-three-query-group,current,6.402836094654418e-09,a7bf74fea53a834c53cad1640f37db9124ac4f420ddf4f929f12440d442d1c71
+Neoverse-N2,1,OpenBLAS 1,control-wide-head,current,1.4805269898943152e-08,401d27f34640a3e6a4beae2c9a581e699b5149d8f3dd57faebea25634664554d
+Neoverse-N2,1,OpenBLAS 1,control-four-queries,current,7.443294453013394e-09,bf1e8f9a706493778dd81eb20030c5344e8e7e1c55fad1f17b032695fb466bdb
+Neoverse-N2,1,OpenBLAS 1,single-key-window,current,0.0,8b926445ce5429a3ec8e1d79d44184bb1aa740fe0ac2908ed217005a933d12e3
+Neoverse-N2,1,OpenBLAS 1,single-key-mha,current,0.0,66529024249d88b9e2f4d8c993a97deb17adbbfd29efa70ae641ffac2df92896
+Neoverse-N2,1,OpenBLAS 1,single-key-mqa,current,0.0,0c167518e1992381707eda5926b83d0dd64bb9e5df92923cfce73d037634dabc
+Neoverse-N2,1,OpenBLAS 1,single-key-group-three,current,0.0,f785f902e3b3d7d70ebe013a43e93cc9b0a7bb5530996db5ac70a7507aacb698
+Neoverse-N2,1,OpenBLAS 1,single-key-wide,current,0.0,2c32c919712617eeac38704d3cf64135bdbd869b40debad6fed288b972079fdf
+Neoverse-N2,1,OpenBLAS 1,key-1,blas,0.0,01b35bef8e1440b102419c27fcc8f8bbfba272473ddd5210deae1ed7e0e0aae2
+Neoverse-N2,1,OpenBLAS 1,keys-4,blas,2.9552549740685663e-08,90dc9b81511d4a4a2a68a3196a88ab8b96b11f0f23c2f7884647ed2efc7d7f9d
+Neoverse-N2,1,OpenBLAS 1,keys-8,blas,2.5413808502072754e-08,cc2a020c9db00daf06bffcf7e10aaef0fe2e6abbac33fee7fbabf55b5f52e59a
+Neoverse-N2,1,OpenBLAS 1,keys-16,blas,2.4623488803499072e-08,6863d5bd5f10b0152e31cb2cf1b8b3ad507a3e306936287cd96f518af6e47481
+Neoverse-N2,1,OpenBLAS 1,keys-24,blas,1.449039721546086e-08,df639634f2b2569bc06a2fe10fb109b2a0581b32adddabf98937b55ff0784f5f
+Neoverse-N2,1,OpenBLAS 1,keys-32,blas,1.4767189915332324e-08,e20c9a461021b43ecb80eca4eb6fe76446f8efff831744a939e723d470fddc58
+Neoverse-N2,1,OpenBLAS 1,keys-63,blas,1.4577694495976345e-08,dce2ff33ba41e1e5d8d357bed6acec08065b3ebb3aefa6b5676172c9951f2511
+Neoverse-N2,1,OpenBLAS 1,keys-64,blas,1.2565153861832101e-08,d89c76f4c8bb42eeb5c42d8ed923309ffe8dfbee59cc2bc6f1305f1e89396d3e
+Neoverse-N2,1,OpenBLAS 1,keys-127,blas,7.399880180836149e-09,ddb84ad28bef518d7a9ad8d7eed91b49ccf005f6fde7f52252d62679e43cc8f0
+Neoverse-N2,1,OpenBLAS 1,keys-128,blas,7.352140840577448e-09,341100565b3d429ade94d44bbc3ecd2ff9037dee72ba374855feb4ba7a5e4b0b
+Neoverse-N2,1,OpenBLAS 1,keys-256,blas,5.265557323497205e-09,96bcd2928213e4ae98fcfe989b543aefa82e5e7b7bf15ea2b8e2ec47e1367c2b
+Neoverse-N2,1,OpenBLAS 1,keys-512,blas,3.7209915981772923e-09,eadeb68db1accaa0f008ec330d1f5178eb625ffe0d8524c024895b4031681867
+Neoverse-N2,1,OpenBLAS 1,keys-1024,blas,3.720325048028883e-09,264dbf63669941ea4d1d9b0f54c4349f625cda26e8289bdbe7219721e8c885a0
+Neoverse-N2,1,OpenBLAS 1,keys-2048,blas,3.644483215214933e-09,0fcd2373791dc5e7b6f15836ec997a063d51d6ebc87afc3214b7d242ed1cb7c1
+Neoverse-N2,1,OpenBLAS 1,window-17,blas,1.4889284749575182e-08,b46dca7b200871fc9503c9232ccf94ec300e45bdbec8a352e591ef8a2931f7a5
+Neoverse-N2,1,OpenBLAS 1,one-kv-head,blas,6.757798071133081e-09,4e4f39dff196af835967d2c844c425a5b4e04aa98186a7d1e85a66ee7c01e3ab
+Neoverse-N2,1,OpenBLAS 1,four-query-group,blas,7.4019819162884914e-09,df1edc75539557c1236668d3c032bba7e7c0cdbb3df62e28765ef52fe6bf2fc2
+Neoverse-N2,1,OpenBLAS 1,control-mha,blas,1.4630753497613114e-08,3b8c1fe07eca59544d721faa141293cd16b8294e2fb1d4f5d46c239bdb43301c
+Neoverse-N2,1,OpenBLAS 1,control-three-query-group,blas,6.402836094654418e-09,a7bf74fea53a834c53cad1640f37db9124ac4f420ddf4f929f12440d442d1c71
+Neoverse-N2,1,OpenBLAS 1,control-wide-head,blas,1.4805269898943152e-08,401d27f34640a3e6a4beae2c9a581e699b5149d8f3dd57faebea25634664554d
+Neoverse-N2,1,OpenBLAS 1,control-four-queries,blas,7.443294453013394e-09,bf1e8f9a706493778dd81eb20030c5344e8e7e1c55fad1f17b032695fb466bdb
+Neoverse-N2,1,OpenBLAS 1,single-key-window,blas,0.0,8b926445ce5429a3ec8e1d79d44184bb1aa740fe0ac2908ed217005a933d12e3
+Neoverse-N2,1,OpenBLAS 1,single-key-mha,blas,0.0,66529024249d88b9e2f4d8c993a97deb17adbbfd29efa70ae641ffac2df92896
+Neoverse-N2,1,OpenBLAS 1,single-key-mqa,blas,0.0,0c167518e1992381707eda5926b83d0dd64bb9e5df92923cfce73d037634dabc
+Neoverse-N2,1,OpenBLAS 1,single-key-group-three,blas,0.0,f785f902e3b3d7d70ebe013a43e93cc9b0a7bb5530996db5ac70a7507aacb698
+Neoverse-N2,1,OpenBLAS 1,single-key-wide,blas,0.0,2c32c919712617eeac38704d3cf64135bdbd869b40debad6fed288b972079fdf
+Neoverse-N2,1,OpenBLAS 1,key-1,numpy,0.0,01b35bef8e1440b102419c27fcc8f8bbfba272473ddd5210deae1ed7e0e0aae2
+Neoverse-N2,1,OpenBLAS 1,keys-4,numpy,9.269951317669722e-08,21564bf82b93eef3bda6b0cddfa04ef920daedc5cbce568c35db3ec6b13f59d2
+Neoverse-N2,1,OpenBLAS 1,keys-8,numpy,1.0491684399038803e-07,96c687e333e41d51ef29795527eea70a0d1289ae9e9aca49c600598627a4997a
+Neoverse-N2,1,OpenBLAS 1,keys-16,numpy,8.30708132282254e-08,db895f62b247c031a94edb7b9d18b96f5d4dcd2c348ed8095d44a8b38c6c3465
+Neoverse-N2,1,OpenBLAS 1,keys-24,numpy,7.665145329571743e-08,c54b282acc3827389ae77441897b4e2296a2c02f6f61479d7c8d43435254b0da
+Neoverse-N2,1,OpenBLAS 1,keys-32,numpy,6.657496298689836e-08,fdbc45dbbc46f3ccaf444e5043f670ef506a2446a70798e36c4d2a846b0aaddd
+Neoverse-N2,1,OpenBLAS 1,keys-63,numpy,8.709508911297625e-08,a337e83c7fc4742dc60abc5ccd3a9dcbc4251ce790de83d1e44ed7e4648e9036
+Neoverse-N2,1,OpenBLAS 1,keys-64,numpy,8.512538335336828e-08,35ebd2397fa6cfd8ab9576ba38bde9bb50c2243378eb372033757809af7aa3fb
+Neoverse-N2,1,OpenBLAS 1,keys-127,numpy,1.0437593375711707e-07,2e62ccb349c034d4f5d32ffc5ea54d274f6b9be6c15969f5d7ae2bd63f071897
+Neoverse-N2,1,OpenBLAS 1,keys-128,numpy,8.974638282532865e-08,f6c874511251ac80562841580a67ab05c7e9aad78f6e8981c0aa54fdc350c038
+Neoverse-N2,1,OpenBLAS 1,keys-256,numpy,8.210240559636262e-08,bec385a45db3d272c6d2f8852da7730e1847e0070bf9a88418d2741cfae2af00
+Neoverse-N2,1,OpenBLAS 1,keys-512,numpy,8.738018772436185e-08,9a4d1e4dbdc46021a76e68c79cbdced427e4b0b7886227b52d91588683cddf0b
+Neoverse-N2,1,OpenBLAS 1,keys-1024,numpy,1.0455543028586867e-07,ea93b111549d9562bdddd6410a042cca2845691291c929af8e70cf2f7ee09da1
+Neoverse-N2,1,OpenBLAS 1,keys-2048,numpy,1.2228992103680003e-07,2b08b0c64999aaf31ecb8f263663b920cf1b6e49d1b77f44be1ec248b586aa6f
+Neoverse-N2,1,OpenBLAS 1,window-17,numpy,7.385884526200925e-08,48efdb70ba9d8067d1e1458235b995ba14aaa1f5cc6bf55ff7a39bf81832332f
+Neoverse-N2,1,OpenBLAS 1,one-kv-head,numpy,5.1297857586729556e-08,6dc790a8f8033d0a3e2954dfbdb351d2cb55efff2ccd2693ed3ceebcab9c09b2
+Neoverse-N2,1,OpenBLAS 1,four-query-group,numpy,5.919532930498406e-08,6f63a794786fbcc3bc439e2e51f656458e0a10945039fd38fa84542dfe5ba26d
+Neoverse-N2,1,OpenBLAS 1,control-mha,numpy,5.8366122157593736e-08,13b237699f97bc194c9f87048d27bd428f898dcd83ed9a4ef5cd0e387f9f9748
+Neoverse-N2,1,OpenBLAS 1,control-three-query-group,numpy,7.728310283394713e-08,220394308d46fe1dba2f0eec45628c6f5b1641dc3c5e603c0fbc21bc423ede12
+Neoverse-N2,1,OpenBLAS 1,control-wide-head,numpy,6.89595015535005e-08,d1145e34fd3c9d646fb7cf79444d41aa6697e5eafa13a5d5f59e326860e38ebd
+Neoverse-N2,1,OpenBLAS 1,control-four-queries,numpy,1.252237041560189e-07,18b770902cc01ad778c926fc6cf0689b36170eaab0a8f93a80996ab069f4903e
+Neoverse-N2,1,OpenBLAS 1,single-key-window,numpy,0.0,8b926445ce5429a3ec8e1d79d44184bb1aa740fe0ac2908ed217005a933d12e3
+Neoverse-N2,1,OpenBLAS 1,single-key-mha,numpy,0.0,66529024249d88b9e2f4d8c993a97deb17adbbfd29efa70ae641ffac2df92896
+Neoverse-N2,1,OpenBLAS 1,single-key-mqa,numpy,0.0,0c167518e1992381707eda5926b83d0dd64bb9e5df92923cfce73d037634dabc
+Neoverse-N2,1,OpenBLAS 1,single-key-group-three,numpy,0.0,f785f902e3b3d7d70ebe013a43e93cc9b0a7bb5530996db5ac70a7507aacb698
+Neoverse-N2,1,OpenBLAS 1,single-key-wide,numpy,0.0,2c32c919712617eeac38704d3cf64135bdbd869b40debad6fed288b972079fdf
+Neoverse-N2,1,OpenBLAS 1,key-1,pytorch,0.0,01b35bef8e1440b102419c27fcc8f8bbfba272473ddd5210deae1ed7e0e0aae2
+Neoverse-N2,1,OpenBLAS 1,keys-4,pytorch,8.211183322170967e-08,b1311de3cbf0aaa8bdcc31103f7663c4e1300c9ea49a31ed422159ac227a55b7
+Neoverse-N2,1,OpenBLAS 1,keys-8,pytorch,9.781644771944542e-08,fc06abc5fe3e3032f2f84e77e030fc7e205c16f857132c10505e1e166d4910e8
+Neoverse-N2,1,OpenBLAS 1,keys-16,pytorch,1.3308282453827758e-07,249224ec1f5f89a09176534bef44853e2bc15816c5501172c315a05afa0cc2c7
+Neoverse-N2,1,OpenBLAS 1,keys-24,pytorch,8.357420994142828e-08,777012fd2b381695a118b284988c9039e0ba3227925f09729981844bb71390a8
+Neoverse-N2,1,OpenBLAS 1,keys-32,pytorch,8.24366489515782e-08,0ba12658b49b10fe545c8a352fff3e72e97d1db7846e2ba5d84ff30c10ef68ff
+Neoverse-N2,1,OpenBLAS 1,keys-63,pytorch,8.747556728971873e-08,9cf624ae13c455d23f6813d48053f70203813757dfb09192cb8b257ed2e61922
+Neoverse-N2,1,OpenBLAS 1,keys-64,pytorch,1.1092657026257058e-07,ae19cfd5aac0efcd53be54107f05167451e1253ce61350a187d62ff1b22929da
+Neoverse-N2,1,OpenBLAS 1,keys-127,pytorch,7.364526914688252e-08,a96471ee4da6d0c6d858f4f25c5eaff67eca1a087090d614edb9c46e7982c7b1
+Neoverse-N2,1,OpenBLAS 1,keys-128,pytorch,7.367412299674747e-08,cc2b053153415d010379f87c71b8dd7871da149b759283628a2bea859ea45b20
+Neoverse-N2,1,OpenBLAS 1,keys-256,pytorch,8.234170226217863e-08,01b16d6ae4b227f5c1f43082723ab77474729d5d7d7351bdcff5610e0c4b5fec
+Neoverse-N2,1,OpenBLAS 1,keys-512,pytorch,9.846829382431643e-08,3de953bfdb9d8e4d23cbe714b4ea660b69222b5129c89e9458250340518bdc63
+Neoverse-N2,1,OpenBLAS 1,keys-1024,pytorch,1.1017120681022785e-07,4c9167975838afd446aa32683dc9148818b662c2b061c5c8f8dd3376794f610f
+Neoverse-N2,1,OpenBLAS 1,keys-2048,pytorch,1.0819250635674127e-07,e2eb053c7e5a10751c6b27e7787fc53a0efc7c0cbcc41c495ff1254a6879bc6b
+Neoverse-N2,1,OpenBLAS 1,window-17,pytorch,8.881755525491641e-08,33d8802234de516a97f2866b1777cecc33b2ffab6b1b3ae3510fa0ffaaa45803
+Neoverse-N2,1,OpenBLAS 1,one-kv-head,pytorch,8.05197177405903e-08,acafdfed8a4f551581ca185a73d0eaa5849a825ca4100a02a0325a3b75d4de21
+Neoverse-N2,1,OpenBLAS 1,four-query-group,pytorch,5.9319549244873926e-08,754207dd67497e9f4d2e9eb103bf090cc0f1b5c086b3050d611ce8e96d627b07
+Neoverse-N2,1,OpenBLAS 1,control-mha,pytorch,8.592385214445386e-08,51ad91599da7c03fa24a9758d222553ea8987e6602aab15b0769dffd99c99c8b
+Neoverse-N2,1,OpenBLAS 1,control-three-query-group,pytorch,7.589898436133335e-08,7c2c1e95f18f9f7f8a195d9f2f13d35af74053c4ad00a252b8f79e35c764c297
+Neoverse-N2,1,OpenBLAS 1,control-wide-head,pytorch,8.175015361877591e-08,18768755a25e1c3db1db2eff695d8f2f1e3e0272d06471607a25fc63dee504d7
+Neoverse-N2,1,OpenBLAS 1,control-four-queries,pytorch,1.5013584217515863e-07,363fd05cf740a471eacfd1e60efc878d8091b11d045ac228ab0a8e184950d47a
+Neoverse-N2,1,OpenBLAS 1,single-key-window,pytorch,0.0,8b926445ce5429a3ec8e1d79d44184bb1aa740fe0ac2908ed217005a933d12e3
+Neoverse-N2,1,OpenBLAS 1,single-key-mha,pytorch,0.0,66529024249d88b9e2f4d8c993a97deb17adbbfd29efa70ae641ffac2df92896
+Neoverse-N2,1,OpenBLAS 1,single-key-mqa,pytorch,0.0,0c167518e1992381707eda5926b83d0dd64bb9e5df92923cfce73d037634dabc
+Neoverse-N2,1,OpenBLAS 1,single-key-group-three,pytorch,0.0,f785f902e3b3d7d70ebe013a43e93cc9b0a7bb5530996db5ac70a7507aacb698
+Neoverse-N2,1,OpenBLAS 1,single-key-wide,pytorch,0.0,2c32c919712617eeac38704d3cf64135bdbd869b40debad6fed288b972079fdf
+Neoverse-N2,4,OpenBLAS 4,key-1,current,0.0,01b35bef8e1440b102419c27fcc8f8bbfba272473ddd5210deae1ed7e0e0aae2
+Neoverse-N2,4,OpenBLAS 4,keys-4,current,2.9552549740685663e-08,90dc9b81511d4a4a2a68a3196a88ab8b96b11f0f23c2f7884647ed2efc7d7f9d
+Neoverse-N2,4,OpenBLAS 4,keys-8,current,2.5413808502072754e-08,cc2a020c9db00daf06bffcf7e10aaef0fe2e6abbac33fee7fbabf55b5f52e59a
+Neoverse-N2,4,OpenBLAS 4,keys-16,current,2.4623488803499072e-08,6863d5bd5f10b0152e31cb2cf1b8b3ad507a3e306936287cd96f518af6e47481
+Neoverse-N2,4,OpenBLAS 4,keys-24,current,1.449039721546086e-08,df639634f2b2569bc06a2fe10fb109b2a0581b32adddabf98937b55ff0784f5f
+Neoverse-N2,4,OpenBLAS 4,keys-32,current,1.4767189915332324e-08,e20c9a461021b43ecb80eca4eb6fe76446f8efff831744a939e723d470fddc58
+Neoverse-N2,4,OpenBLAS 4,keys-63,current,1.4577694495976345e-08,dce2ff33ba41e1e5d8d357bed6acec08065b3ebb3aefa6b5676172c9951f2511
+Neoverse-N2,4,OpenBLAS 4,keys-64,current,1.2565153861832101e-08,d89c76f4c8bb42eeb5c42d8ed923309ffe8dfbee59cc2bc6f1305f1e89396d3e
+Neoverse-N2,4,OpenBLAS 4,keys-127,current,7.399880180836149e-09,ddb84ad28bef518d7a9ad8d7eed91b49ccf005f6fde7f52252d62679e43cc8f0
+Neoverse-N2,4,OpenBLAS 4,keys-128,current,7.352140840577448e-09,341100565b3d429ade94d44bbc3ecd2ff9037dee72ba374855feb4ba7a5e4b0b
+Neoverse-N2,4,OpenBLAS 4,keys-256,current,5.265557323497205e-09,96bcd2928213e4ae98fcfe989b543aefa82e5e7b7bf15ea2b8e2ec47e1367c2b
+Neoverse-N2,4,OpenBLAS 4,keys-512,current,3.7209915981772923e-09,eadeb68db1accaa0f008ec330d1f5178eb625ffe0d8524c024895b4031681867
+Neoverse-N2,4,OpenBLAS 4,keys-1024,current,3.720325048028883e-09,264dbf63669941ea4d1d9b0f54c4349f625cda26e8289bdbe7219721e8c885a0
+Neoverse-N2,4,OpenBLAS 4,keys-2048,current,3.644483215214933e-09,0fcd2373791dc5e7b6f15836ec997a063d51d6ebc87afc3214b7d242ed1cb7c1
+Neoverse-N2,4,OpenBLAS 4,window-17,current,1.4889284749575182e-08,b46dca7b200871fc9503c9232ccf94ec300e45bdbec8a352e591ef8a2931f7a5
+Neoverse-N2,4,OpenBLAS 4,one-kv-head,current,6.757798071133081e-09,4e4f39dff196af835967d2c844c425a5b4e04aa98186a7d1e85a66ee7c01e3ab
+Neoverse-N2,4,OpenBLAS 4,four-query-group,current,7.4019819162884914e-09,df1edc75539557c1236668d3c032bba7e7c0cdbb3df62e28765ef52fe6bf2fc2
+Neoverse-N2,4,OpenBLAS 4,control-mha,current,1.4630753497613114e-08,3b8c1fe07eca59544d721faa141293cd16b8294e2fb1d4f5d46c239bdb43301c
+Neoverse-N2,4,OpenBLAS 4,control-three-query-group,current,6.402836094654418e-09,a7bf74fea53a834c53cad1640f37db9124ac4f420ddf4f929f12440d442d1c71
+Neoverse-N2,4,OpenBLAS 4,control-wide-head,current,1.4805269898943152e-08,401d27f34640a3e6a4beae2c9a581e699b5149d8f3dd57faebea25634664554d
+Neoverse-N2,4,OpenBLAS 4,control-four-queries,current,7.443294453013394e-09,bf1e8f9a706493778dd81eb20030c5344e8e7e1c55fad1f17b032695fb466bdb
+Neoverse-N2,4,OpenBLAS 4,single-key-window,current,0.0,8b926445ce5429a3ec8e1d79d44184bb1aa740fe0ac2908ed217005a933d12e3
+Neoverse-N2,4,OpenBLAS 4,single-key-mha,current,0.0,66529024249d88b9e2f4d8c993a97deb17adbbfd29efa70ae641ffac2df92896
+Neoverse-N2,4,OpenBLAS 4,single-key-mqa,current,0.0,0c167518e1992381707eda5926b83d0dd64bb9e5df92923cfce73d037634dabc
+Neoverse-N2,4,OpenBLAS 4,single-key-group-three,current,0.0,f785f902e3b3d7d70ebe013a43e93cc9b0a7bb5530996db5ac70a7507aacb698
+Neoverse-N2,4,OpenBLAS 4,single-key-wide,current,0.0,2c32c919712617eeac38704d3cf64135bdbd869b40debad6fed288b972079fdf
+Neoverse-N2,4,OpenBLAS 4,key-1,blas,0.0,01b35bef8e1440b102419c27fcc8f8bbfba272473ddd5210deae1ed7e0e0aae2
+Neoverse-N2,4,OpenBLAS 4,keys-4,blas,2.9552549740685663e-08,90dc9b81511d4a4a2a68a3196a88ab8b96b11f0f23c2f7884647ed2efc7d7f9d
+Neoverse-N2,4,OpenBLAS 4,keys-8,blas,2.5413808502072754e-08,cc2a020c9db00daf06bffcf7e10aaef0fe2e6abbac33fee7fbabf55b5f52e59a
+Neoverse-N2,4,OpenBLAS 4,keys-16,blas,2.4623488803499072e-08,6863d5bd5f10b0152e31cb2cf1b8b3ad507a3e306936287cd96f518af6e47481
+Neoverse-N2,4,OpenBLAS 4,keys-24,blas,1.449039721546086e-08,df639634f2b2569bc06a2fe10fb109b2a0581b32adddabf98937b55ff0784f5f
+Neoverse-N2,4,OpenBLAS 4,keys-32,blas,1.4767189915332324e-08,e20c9a461021b43ecb80eca4eb6fe76446f8efff831744a939e723d470fddc58
+Neoverse-N2,4,OpenBLAS 4,keys-63,blas,1.4577694495976345e-08,dce2ff33ba41e1e5d8d357bed6acec08065b3ebb3aefa6b5676172c9951f2511
+Neoverse-N2,4,OpenBLAS 4,keys-64,blas,1.2565153861832101e-08,d89c76f4c8bb42eeb5c42d8ed923309ffe8dfbee59cc2bc6f1305f1e89396d3e
+Neoverse-N2,4,OpenBLAS 4,keys-127,blas,7.399880180836149e-09,ddb84ad28bef518d7a9ad8d7eed91b49ccf005f6fde7f52252d62679e43cc8f0
+Neoverse-N2,4,OpenBLAS 4,keys-128,blas,7.352140840577448e-09,341100565b3d429ade94d44bbc3ecd2ff9037dee72ba374855feb4ba7a5e4b0b
+Neoverse-N2,4,OpenBLAS 4,keys-256,blas,5.265557323497205e-09,96bcd2928213e4ae98fcfe989b543aefa82e5e7b7bf15ea2b8e2ec47e1367c2b
+Neoverse-N2,4,OpenBLAS 4,keys-512,blas,3.7209915981772923e-09,eadeb68db1accaa0f008ec330d1f5178eb625ffe0d8524c024895b4031681867
+Neoverse-N2,4,OpenBLAS 4,keys-1024,blas,3.720325048028883e-09,264dbf63669941ea4d1d9b0f54c4349f625cda26e8289bdbe7219721e8c885a0
+Neoverse-N2,4,OpenBLAS 4,keys-2048,blas,3.644483215214933e-09,0fcd2373791dc5e7b6f15836ec997a063d51d6ebc87afc3214b7d242ed1cb7c1
+Neoverse-N2,4,OpenBLAS 4,window-17,blas,1.4889284749575182e-08,b46dca7b200871fc9503c9232ccf94ec300e45bdbec8a352e591ef8a2931f7a5
+Neoverse-N2,4,OpenBLAS 4,one-kv-head,blas,6.757798071133081e-09,4e4f39dff196af835967d2c844c425a5b4e04aa98186a7d1e85a66ee7c01e3ab
+Neoverse-N2,4,OpenBLAS 4,four-query-group,blas,7.4019819162884914e-09,df1edc75539557c1236668d3c032bba7e7c0cdbb3df62e28765ef52fe6bf2fc2
+Neoverse-N2,4,OpenBLAS 4,control-mha,blas,1.4630753497613114e-08,3b8c1fe07eca59544d721faa141293cd16b8294e2fb1d4f5d46c239bdb43301c
+Neoverse-N2,4,OpenBLAS 4,control-three-query-group,blas,6.402836094654418e-09,a7bf74fea53a834c53cad1640f37db9124ac4f420ddf4f929f12440d442d1c71
+Neoverse-N2,4,OpenBLAS 4,control-wide-head,blas,1.4805269898943152e-08,401d27f34640a3e6a4beae2c9a581e699b5149d8f3dd57faebea25634664554d
+Neoverse-N2,4,OpenBLAS 4,control-four-queries,blas,7.443294453013394e-09,bf1e8f9a706493778dd81eb20030c5344e8e7e1c55fad1f17b032695fb466bdb
+Neoverse-N2,4,OpenBLAS 4,single-key-window,blas,0.0,8b926445ce5429a3ec8e1d79d44184bb1aa740fe0ac2908ed217005a933d12e3
+Neoverse-N2,4,OpenBLAS 4,single-key-mha,blas,0.0,66529024249d88b9e2f4d8c993a97deb17adbbfd29efa70ae641ffac2df92896
+Neoverse-N2,4,OpenBLAS 4,single-key-mqa,blas,0.0,0c167518e1992381707eda5926b83d0dd64bb9e5df92923cfce73d037634dabc
+Neoverse-N2,4,OpenBLAS 4,single-key-group-three,blas,0.0,f785f902e3b3d7d70ebe013a43e93cc9b0a7bb5530996db5ac70a7507aacb698
+Neoverse-N2,4,OpenBLAS 4,single-key-wide,blas,0.0,2c32c919712617eeac38704d3cf64135bdbd869b40debad6fed288b972079fdf
+Neoverse-N2,4,OpenBLAS 4,key-1,numpy,0.0,01b35bef8e1440b102419c27fcc8f8bbfba272473ddd5210deae1ed7e0e0aae2
+Neoverse-N2,4,OpenBLAS 4,keys-4,numpy,9.269951317669722e-08,21564bf82b93eef3bda6b0cddfa04ef920daedc5cbce568c35db3ec6b13f59d2
+Neoverse-N2,4,OpenBLAS 4,keys-8,numpy,1.0491684399038803e-07,96c687e333e41d51ef29795527eea70a0d1289ae9e9aca49c600598627a4997a
+Neoverse-N2,4,OpenBLAS 4,keys-16,numpy,8.30708132282254e-08,db895f62b247c031a94edb7b9d18b96f5d4dcd2c348ed8095d44a8b38c6c3465
+Neoverse-N2,4,OpenBLAS 4,keys-24,numpy,7.665145329571743e-08,c54b282acc3827389ae77441897b4e2296a2c02f6f61479d7c8d43435254b0da
+Neoverse-N2,4,OpenBLAS 4,keys-32,numpy,6.657496298689836e-08,fdbc45dbbc46f3ccaf444e5043f670ef506a2446a70798e36c4d2a846b0aaddd
+Neoverse-N2,4,OpenBLAS 4,keys-63,numpy,8.709508911297625e-08,a337e83c7fc4742dc60abc5ccd3a9dcbc4251ce790de83d1e44ed7e4648e9036
+Neoverse-N2,4,OpenBLAS 4,keys-64,numpy,8.512538335336828e-08,35ebd2397fa6cfd8ab9576ba38bde9bb50c2243378eb372033757809af7aa3fb
+Neoverse-N2,4,OpenBLAS 4,keys-127,numpy,1.0437593375711707e-07,2e62ccb349c034d4f5d32ffc5ea54d274f6b9be6c15969f5d7ae2bd63f071897
+Neoverse-N2,4,OpenBLAS 4,keys-128,numpy,8.974638282532865e-08,f6c874511251ac80562841580a67ab05c7e9aad78f6e8981c0aa54fdc350c038
+Neoverse-N2,4,OpenBLAS 4,keys-256,numpy,8.210240559636262e-08,bec385a45db3d272c6d2f8852da7730e1847e0070bf9a88418d2741cfae2af00
+Neoverse-N2,4,OpenBLAS 4,keys-512,numpy,8.738018772436185e-08,9a4d1e4dbdc46021a76e68c79cbdced427e4b0b7886227b52d91588683cddf0b
+Neoverse-N2,4,OpenBLAS 4,keys-1024,numpy,1.0455543028586867e-07,ea93b111549d9562bdddd6410a042cca2845691291c929af8e70cf2f7ee09da1
+Neoverse-N2,4,OpenBLAS 4,keys-2048,numpy,1.2228992103680003e-07,2b08b0c64999aaf31ecb8f263663b920cf1b6e49d1b77f44be1ec248b586aa6f
+Neoverse-N2,4,OpenBLAS 4,window-17,numpy,7.385884526200925e-08,48efdb70ba9d8067d1e1458235b995ba14aaa1f5cc6bf55ff7a39bf81832332f
+Neoverse-N2,4,OpenBLAS 4,one-kv-head,numpy,5.1297857586729556e-08,6dc790a8f8033d0a3e2954dfbdb351d2cb55efff2ccd2693ed3ceebcab9c09b2
+Neoverse-N2,4,OpenBLAS 4,four-query-group,numpy,5.919532930498406e-08,6f63a794786fbcc3bc439e2e51f656458e0a10945039fd38fa84542dfe5ba26d
+Neoverse-N2,4,OpenBLAS 4,control-mha,numpy,5.8366122157593736e-08,13b237699f97bc194c9f87048d27bd428f898dcd83ed9a4ef5cd0e387f9f9748
+Neoverse-N2,4,OpenBLAS 4,control-three-query-group,numpy,7.728310283394713e-08,220394308d46fe1dba2f0eec45628c6f5b1641dc3c5e603c0fbc21bc423ede12
+Neoverse-N2,4,OpenBLAS 4,control-wide-head,numpy,6.89595015535005e-08,d1145e34fd3c9d646fb7cf79444d41aa6697e5eafa13a5d5f59e326860e38ebd
+Neoverse-N2,4,OpenBLAS 4,control-four-queries,numpy,1.252237041560189e-07,18b770902cc01ad778c926fc6cf0689b36170eaab0a8f93a80996ab069f4903e
+Neoverse-N2,4,OpenBLAS 4,single-key-window,numpy,0.0,8b926445ce5429a3ec8e1d79d44184bb1aa740fe0ac2908ed217005a933d12e3
+Neoverse-N2,4,OpenBLAS 4,single-key-mha,numpy,0.0,66529024249d88b9e2f4d8c993a97deb17adbbfd29efa70ae641ffac2df92896
+Neoverse-N2,4,OpenBLAS 4,single-key-mqa,numpy,0.0,0c167518e1992381707eda5926b83d0dd64bb9e5df92923cfce73d037634dabc
+Neoverse-N2,4,OpenBLAS 4,single-key-group-three,numpy,0.0,f785f902e3b3d7d70ebe013a43e93cc9b0a7bb5530996db5ac70a7507aacb698
+Neoverse-N2,4,OpenBLAS 4,single-key-wide,numpy,0.0,2c32c919712617eeac38704d3cf64135bdbd869b40debad6fed288b972079fdf
+Neoverse-N2,4,OpenBLAS 4,key-1,pytorch,0.0,01b35bef8e1440b102419c27fcc8f8bbfba272473ddd5210deae1ed7e0e0aae2
+Neoverse-N2,4,OpenBLAS 4,keys-4,pytorch,8.211183322170967e-08,b1311de3cbf0aaa8bdcc31103f7663c4e1300c9ea49a31ed422159ac227a55b7
+Neoverse-N2,4,OpenBLAS 4,keys-8,pytorch,9.781644771944542e-08,fc06abc5fe3e3032f2f84e77e030fc7e205c16f857132c10505e1e166d4910e8
+Neoverse-N2,4,OpenBLAS 4,keys-16,pytorch,1.3308282453827758e-07,249224ec1f5f89a09176534bef44853e2bc15816c5501172c315a05afa0cc2c7
+Neoverse-N2,4,OpenBLAS 4,keys-24,pytorch,8.357420994142828e-08,777012fd2b381695a118b284988c9039e0ba3227925f09729981844bb71390a8
+Neoverse-N2,4,OpenBLAS 4,keys-32,pytorch,8.24366489515782e-08,0ba12658b49b10fe545c8a352fff3e72e97d1db7846e2ba5d84ff30c10ef68ff
+Neoverse-N2,4,OpenBLAS 4,keys-63,pytorch,8.747556728971873e-08,9cf624ae13c455d23f6813d48053f70203813757dfb09192cb8b257ed2e61922
+Neoverse-N2,4,OpenBLAS 4,keys-64,pytorch,1.1092657026257058e-07,ae19cfd5aac0efcd53be54107f05167451e1253ce61350a187d62ff1b22929da
+Neoverse-N2,4,OpenBLAS 4,keys-127,pytorch,7.364526914688252e-08,a96471ee4da6d0c6d858f4f25c5eaff67eca1a087090d614edb9c46e7982c7b1
+Neoverse-N2,4,OpenBLAS 4,keys-128,pytorch,7.367412299674747e-08,cc2b053153415d010379f87c71b8dd7871da149b759283628a2bea859ea45b20
+Neoverse-N2,4,OpenBLAS 4,keys-256,pytorch,8.234170226217863e-08,01b16d6ae4b227f5c1f43082723ab77474729d5d7d7351bdcff5610e0c4b5fec
+Neoverse-N2,4,OpenBLAS 4,keys-512,pytorch,9.846829382431643e-08,3de953bfdb9d8e4d23cbe714b4ea660b69222b5129c89e9458250340518bdc63
+Neoverse-N2,4,OpenBLAS 4,keys-1024,pytorch,1.1017120681022785e-07,4c9167975838afd446aa32683dc9148818b662c2b061c5c8f8dd3376794f610f
+Neoverse-N2,4,OpenBLAS 4,keys-2048,pytorch,1.0819250635674127e-07,e2eb053c7e5a10751c6b27e7787fc53a0efc7c0cbcc41c495ff1254a6879bc6b
+Neoverse-N2,4,OpenBLAS 4,window-17,pytorch,8.881755525491641e-08,33d8802234de516a97f2866b1777cecc33b2ffab6b1b3ae3510fa0ffaaa45803
+Neoverse-N2,4,OpenBLAS 4,one-kv-head,pytorch,8.05197177405903e-08,acafdfed8a4f551581ca185a73d0eaa5849a825ca4100a02a0325a3b75d4de21
+Neoverse-N2,4,OpenBLAS 4,four-query-group,pytorch,5.9319549244873926e-08,754207dd67497e9f4d2e9eb103bf090cc0f1b5c086b3050d611ce8e96d627b07
+Neoverse-N2,4,OpenBLAS 4,control-mha,pytorch,8.592385214445386e-08,51ad91599da7c03fa24a9758d222553ea8987e6602aab15b0769dffd99c99c8b
+Neoverse-N2,4,OpenBLAS 4,control-three-query-group,pytorch,7.589898436133335e-08,7c2c1e95f18f9f7f8a195d9f2f13d35af74053c4ad00a252b8f79e35c764c297
+Neoverse-N2,4,OpenBLAS 4,control-wide-head,pytorch,8.175015361877591e-08,18768755a25e1c3db1db2eff695d8f2f1e3e0272d06471607a25fc63dee504d7
+Neoverse-N2,4,OpenBLAS 4,control-four-queries,pytorch,1.5013584217515863e-07,363fd05cf740a471eacfd1e60efc878d8091b11d045ac228ab0a8e184950d47a
+Neoverse-N2,4,OpenBLAS 4,single-key-window,pytorch,0.0,8b926445ce5429a3ec8e1d79d44184bb1aa740fe0ac2908ed217005a933d12e3
+Neoverse-N2,4,OpenBLAS 4,single-key-mha,pytorch,0.0,66529024249d88b9e2f4d8c993a97deb17adbbfd29efa70ae641ffac2df92896
+Neoverse-N2,4,OpenBLAS 4,single-key-mqa,pytorch,0.0,0c167518e1992381707eda5926b83d0dd64bb9e5df92923cfce73d037634dabc
+Neoverse-N2,4,OpenBLAS 4,single-key-group-three,pytorch,0.0,f785f902e3b3d7d70ebe013a43e93cc9b0a7bb5530996db5ac70a7507aacb698
+Neoverse-N2,4,OpenBLAS 4,single-key-wide,pytorch,0.0,2c32c919712617eeac38704d3cf64135bdbd869b40debad6fed288b972079fdf
+Neoverse-N2,4,OpenBLAS 1,key-1,current,0.0,01b35bef8e1440b102419c27fcc8f8bbfba272473ddd5210deae1ed7e0e0aae2
+Neoverse-N2,4,OpenBLAS 1,keys-4,current,2.9552549740685663e-08,90dc9b81511d4a4a2a68a3196a88ab8b96b11f0f23c2f7884647ed2efc7d7f9d
+Neoverse-N2,4,OpenBLAS 1,keys-8,current,2.5413808502072754e-08,cc2a020c9db00daf06bffcf7e10aaef0fe2e6abbac33fee7fbabf55b5f52e59a
+Neoverse-N2,4,OpenBLAS 1,keys-16,current,2.4623488803499072e-08,6863d5bd5f10b0152e31cb2cf1b8b3ad507a3e306936287cd96f518af6e47481
+Neoverse-N2,4,OpenBLAS 1,keys-24,current,1.449039721546086e-08,df639634f2b2569bc06a2fe10fb109b2a0581b32adddabf98937b55ff0784f5f
+Neoverse-N2,4,OpenBLAS 1,keys-32,current,1.4767189915332324e-08,e20c9a461021b43ecb80eca4eb6fe76446f8efff831744a939e723d470fddc58
+Neoverse-N2,4,OpenBLAS 1,keys-63,current,1.4577694495976345e-08,dce2ff33ba41e1e5d8d357bed6acec08065b3ebb3aefa6b5676172c9951f2511
+Neoverse-N2,4,OpenBLAS 1,keys-64,current,1.2565153861832101e-08,d89c76f4c8bb42eeb5c42d8ed923309ffe8dfbee59cc2bc6f1305f1e89396d3e
+Neoverse-N2,4,OpenBLAS 1,keys-127,current,7.399880180836149e-09,ddb84ad28bef518d7a9ad8d7eed91b49ccf005f6fde7f52252d62679e43cc8f0
+Neoverse-N2,4,OpenBLAS 1,keys-128,current,7.352140840577448e-09,341100565b3d429ade94d44bbc3ecd2ff9037dee72ba374855feb4ba7a5e4b0b
+Neoverse-N2,4,OpenBLAS 1,keys-256,current,5.265557323497205e-09,96bcd2928213e4ae98fcfe989b543aefa82e5e7b7bf15ea2b8e2ec47e1367c2b
+Neoverse-N2,4,OpenBLAS 1,keys-512,current,3.7209915981772923e-09,eadeb68db1accaa0f008ec330d1f5178eb625ffe0d8524c024895b4031681867
+Neoverse-N2,4,OpenBLAS 1,keys-1024,current,3.720325048028883e-09,264dbf63669941ea4d1d9b0f54c4349f625cda26e8289bdbe7219721e8c885a0
+Neoverse-N2,4,OpenBLAS 1,keys-2048,current,3.644483215214933e-09,0fcd2373791dc5e7b6f15836ec997a063d51d6ebc87afc3214b7d242ed1cb7c1
+Neoverse-N2,4,OpenBLAS 1,window-17,current,1.4889284749575182e-08,b46dca7b200871fc9503c9232ccf94ec300e45bdbec8a352e591ef8a2931f7a5
+Neoverse-N2,4,OpenBLAS 1,one-kv-head,current,6.757798071133081e-09,4e4f39dff196af835967d2c844c425a5b4e04aa98186a7d1e85a66ee7c01e3ab
+Neoverse-N2,4,OpenBLAS 1,four-query-group,current,7.4019819162884914e-09,df1edc75539557c1236668d3c032bba7e7c0cdbb3df62e28765ef52fe6bf2fc2
+Neoverse-N2,4,OpenBLAS 1,control-mha,current,1.4630753497613114e-08,3b8c1fe07eca59544d721faa141293cd16b8294e2fb1d4f5d46c239bdb43301c
+Neoverse-N2,4,OpenBLAS 1,control-three-query-group,current,6.402836094654418e-09,a7bf74fea53a834c53cad1640f37db9124ac4f420ddf4f929f12440d442d1c71
+Neoverse-N2,4,OpenBLAS 1,control-wide-head,current,1.4805269898943152e-08,401d27f34640a3e6a4beae2c9a581e699b5149d8f3dd57faebea25634664554d
+Neoverse-N2,4,OpenBLAS 1,control-four-queries,current,7.443294453013394e-09,bf1e8f9a706493778dd81eb20030c5344e8e7e1c55fad1f17b032695fb466bdb
+Neoverse-N2,4,OpenBLAS 1,single-key-window,current,0.0,8b926445ce5429a3ec8e1d79d44184bb1aa740fe0ac2908ed217005a933d12e3
+Neoverse-N2,4,OpenBLAS 1,single-key-mha,current,0.0,66529024249d88b9e2f4d8c993a97deb17adbbfd29efa70ae641ffac2df92896
+Neoverse-N2,4,OpenBLAS 1,single-key-mqa,current,0.0,0c167518e1992381707eda5926b83d0dd64bb9e5df92923cfce73d037634dabc
+Neoverse-N2,4,OpenBLAS 1,single-key-group-three,current,0.0,f785f902e3b3d7d70ebe013a43e93cc9b0a7bb5530996db5ac70a7507aacb698
+Neoverse-N2,4,OpenBLAS 1,single-key-wide,current,0.0,2c32c919712617eeac38704d3cf64135bdbd869b40debad6fed288b972079fdf
+Neoverse-N2,4,OpenBLAS 1,key-1,blas,0.0,01b35bef8e1440b102419c27fcc8f8bbfba272473ddd5210deae1ed7e0e0aae2
+Neoverse-N2,4,OpenBLAS 1,keys-4,blas,2.9552549740685663e-08,90dc9b81511d4a4a2a68a3196a88ab8b96b11f0f23c2f7884647ed2efc7d7f9d
+Neoverse-N2,4,OpenBLAS 1,keys-8,blas,2.5413808502072754e-08,cc2a020c9db00daf06bffcf7e10aaef0fe2e6abbac33fee7fbabf55b5f52e59a
+Neoverse-N2,4,OpenBLAS 1,keys-16,blas,2.4623488803499072e-08,6863d5bd5f10b0152e31cb2cf1b8b3ad507a3e306936287cd96f518af6e47481
+Neoverse-N2,4,OpenBLAS 1,keys-24,blas,1.449039721546086e-08,df639634f2b2569bc06a2fe10fb109b2a0581b32adddabf98937b55ff0784f5f
+Neoverse-N2,4,OpenBLAS 1,keys-32,blas,1.4767189915332324e-08,e20c9a461021b43ecb80eca4eb6fe76446f8efff831744a939e723d470fddc58
+Neoverse-N2,4,OpenBLAS 1,keys-63,blas,1.4577694495976345e-08,dce2ff33ba41e1e5d8d357bed6acec08065b3ebb3aefa6b5676172c9951f2511
+Neoverse-N2,4,OpenBLAS 1,keys-64,blas,1.2565153861832101e-08,d89c76f4c8bb42eeb5c42d8ed923309ffe8dfbee59cc2bc6f1305f1e89396d3e
+Neoverse-N2,4,OpenBLAS 1,keys-127,blas,7.399880180836149e-09,ddb84ad28bef518d7a9ad8d7eed91b49ccf005f6fde7f52252d62679e43cc8f0
+Neoverse-N2,4,OpenBLAS 1,keys-128,blas,7.352140840577448e-09,341100565b3d429ade94d44bbc3ecd2ff9037dee72ba374855feb4ba7a5e4b0b
+Neoverse-N2,4,OpenBLAS 1,keys-256,blas,5.265557323497205e-09,96bcd2928213e4ae98fcfe989b543aefa82e5e7b7bf15ea2b8e2ec47e1367c2b
+Neoverse-N2,4,OpenBLAS 1,keys-512,blas,3.7209915981772923e-09,eadeb68db1accaa0f008ec330d1f5178eb625ffe0d8524c024895b4031681867
+Neoverse-N2,4,OpenBLAS 1,keys-1024,blas,3.720325048028883e-09,264dbf63669941ea4d1d9b0f54c4349f625cda26e8289bdbe7219721e8c885a0
+Neoverse-N2,4,OpenBLAS 1,keys-2048,blas,3.644483215214933e-09,0fcd2373791dc5e7b6f15836ec997a063d51d6ebc87afc3214b7d242ed1cb7c1
+Neoverse-N2,4,OpenBLAS 1,window-17,blas,1.4889284749575182e-08,b46dca7b200871fc9503c9232ccf94ec300e45bdbec8a352e591ef8a2931f7a5
+Neoverse-N2,4,OpenBLAS 1,one-kv-head,blas,6.757798071133081e-09,4e4f39dff196af835967d2c844c425a5b4e04aa98186a7d1e85a66ee7c01e3ab
+Neoverse-N2,4,OpenBLAS 1,four-query-group,blas,7.4019819162884914e-09,df1edc75539557c1236668d3c032bba7e7c0cdbb3df62e28765ef52fe6bf2fc2
+Neoverse-N2,4,OpenBLAS 1,control-mha,blas,1.4630753497613114e-08,3b8c1fe07eca59544d721faa141293cd16b8294e2fb1d4f5d46c239bdb43301c
+Neoverse-N2,4,OpenBLAS 1,control-three-query-group,blas,6.402836094654418e-09,a7bf74fea53a834c53cad1640f37db9124ac4f420ddf4f929f12440d442d1c71
+Neoverse-N2,4,OpenBLAS 1,control-wide-head,blas,1.4805269898943152e-08,401d27f34640a3e6a4beae2c9a581e699b5149d8f3dd57faebea25634664554d
+Neoverse-N2,4,OpenBLAS 1,control-four-queries,blas,7.443294453013394e-09,bf1e8f9a706493778dd81eb20030c5344e8e7e1c55fad1f17b032695fb466bdb
+Neoverse-N2,4,OpenBLAS 1,single-key-window,blas,0.0,8b926445ce5429a3ec8e1d79d44184bb1aa740fe0ac2908ed217005a933d12e3
+Neoverse-N2,4,OpenBLAS 1,single-key-mha,blas,0.0,66529024249d88b9e2f4d8c993a97deb17adbbfd29efa70ae641ffac2df92896
+Neoverse-N2,4,OpenBLAS 1,single-key-mqa,blas,0.0,0c167518e1992381707eda5926b83d0dd64bb9e5df92923cfce73d037634dabc
+Neoverse-N2,4,OpenBLAS 1,single-key-group-three,blas,0.0,f785f902e3b3d7d70ebe013a43e93cc9b0a7bb5530996db5ac70a7507aacb698
+Neoverse-N2,4,OpenBLAS 1,single-key-wide,blas,0.0,2c32c919712617eeac38704d3cf64135bdbd869b40debad6fed288b972079fdf
+Neoverse-N2,4,OpenBLAS 1,key-1,numpy,0.0,01b35bef8e1440b102419c27fcc8f8bbfba272473ddd5210deae1ed7e0e0aae2
+Neoverse-N2,4,OpenBLAS 1,keys-4,numpy,9.269951317669722e-08,21564bf82b93eef3bda6b0cddfa04ef920daedc5cbce568c35db3ec6b13f59d2
+Neoverse-N2,4,OpenBLAS 1,keys-8,numpy,1.0491684399038803e-07,96c687e333e41d51ef29795527eea70a0d1289ae9e9aca49c600598627a4997a
+Neoverse-N2,4,OpenBLAS 1,keys-16,numpy,8.30708132282254e-08,db895f62b247c031a94edb7b9d18b96f5d4dcd2c348ed8095d44a8b38c6c3465
+Neoverse-N2,4,OpenBLAS 1,keys-24,numpy,7.665145329571743e-08,c54b282acc3827389ae77441897b4e2296a2c02f6f61479d7c8d43435254b0da
+Neoverse-N2,4,OpenBLAS 1,keys-32,numpy,6.657496298689836e-08,fdbc45dbbc46f3ccaf444e5043f670ef506a2446a70798e36c4d2a846b0aaddd
+Neoverse-N2,4,OpenBLAS 1,keys-63,numpy,8.709508911297625e-08,a337e83c7fc4742dc60abc5ccd3a9dcbc4251ce790de83d1e44ed7e4648e9036
+Neoverse-N2,4,OpenBLAS 1,keys-64,numpy,8.512538335336828e-08,35ebd2397fa6cfd8ab9576ba38bde9bb50c2243378eb372033757809af7aa3fb
+Neoverse-N2,4,OpenBLAS 1,keys-127,numpy,1.0437593375711707e-07,2e62ccb349c034d4f5d32ffc5ea54d274f6b9be6c15969f5d7ae2bd63f071897
+Neoverse-N2,4,OpenBLAS 1,keys-128,numpy,8.974638282532865e-08,f6c874511251ac80562841580a67ab05c7e9aad78f6e8981c0aa54fdc350c038
+Neoverse-N2,4,OpenBLAS 1,keys-256,numpy,8.210240559636262e-08,bec385a45db3d272c6d2f8852da7730e1847e0070bf9a88418d2741cfae2af00
+Neoverse-N2,4,OpenBLAS 1,keys-512,numpy,8.738018772436185e-08,9a4d1e4dbdc46021a76e68c79cbdced427e4b0b7886227b52d91588683cddf0b
+Neoverse-N2,4,OpenBLAS 1,keys-1024,numpy,1.0455543028586867e-07,ea93b111549d9562bdddd6410a042cca2845691291c929af8e70cf2f7ee09da1
+Neoverse-N2,4,OpenBLAS 1,keys-2048,numpy,1.2228992103680003e-07,2b08b0c64999aaf31ecb8f263663b920cf1b6e49d1b77f44be1ec248b586aa6f
+Neoverse-N2,4,OpenBLAS 1,window-17,numpy,7.385884526200925e-08,48efdb70ba9d8067d1e1458235b995ba14aaa1f5cc6bf55ff7a39bf81832332f
+Neoverse-N2,4,OpenBLAS 1,one-kv-head,numpy,5.1297857586729556e-08,6dc790a8f8033d0a3e2954dfbdb351d2cb55efff2ccd2693ed3ceebcab9c09b2
+Neoverse-N2,4,OpenBLAS 1,four-query-group,numpy,5.919532930498406e-08,6f63a794786fbcc3bc439e2e51f656458e0a10945039fd38fa84542dfe5ba26d
+Neoverse-N2,4,OpenBLAS 1,control-mha,numpy,5.8366122157593736e-08,13b237699f97bc194c9f87048d27bd428f898dcd83ed9a4ef5cd0e387f9f9748
+Neoverse-N2,4,OpenBLAS 1,control-three-query-group,numpy,7.728310283394713e-08,220394308d46fe1dba2f0eec45628c6f5b1641dc3c5e603c0fbc21bc423ede12
+Neoverse-N2,4,OpenBLAS 1,control-wide-head,numpy,6.89595015535005e-08,d1145e34fd3c9d646fb7cf79444d41aa6697e5eafa13a5d5f59e326860e38ebd
+Neoverse-N2,4,OpenBLAS 1,control-four-queries,numpy,1.252237041560189e-07,18b770902cc01ad778c926fc6cf0689b36170eaab0a8f93a80996ab069f4903e
+Neoverse-N2,4,OpenBLAS 1,single-key-window,numpy,0.0,8b926445ce5429a3ec8e1d79d44184bb1aa740fe0ac2908ed217005a933d12e3
+Neoverse-N2,4,OpenBLAS 1,single-key-mha,numpy,0.0,66529024249d88b9e2f4d8c993a97deb17adbbfd29efa70ae641ffac2df92896
+Neoverse-N2,4,OpenBLAS 1,single-key-mqa,numpy,0.0,0c167518e1992381707eda5926b83d0dd64bb9e5df92923cfce73d037634dabc
+Neoverse-N2,4,OpenBLAS 1,single-key-group-three,numpy,0.0,f785f902e3b3d7d70ebe013a43e93cc9b0a7bb5530996db5ac70a7507aacb698
+Neoverse-N2,4,OpenBLAS 1,single-key-wide,numpy,0.0,2c32c919712617eeac38704d3cf64135bdbd869b40debad6fed288b972079fdf
+Neoverse-N2,4,OpenBLAS 1,key-1,pytorch,0.0,01b35bef8e1440b102419c27fcc8f8bbfba272473ddd5210deae1ed7e0e0aae2
+Neoverse-N2,4,OpenBLAS 1,keys-4,pytorch,8.211183322170967e-08,b1311de3cbf0aaa8bdcc31103f7663c4e1300c9ea49a31ed422159ac227a55b7
+Neoverse-N2,4,OpenBLAS 1,keys-8,pytorch,9.781644771944542e-08,fc06abc5fe3e3032f2f84e77e030fc7e205c16f857132c10505e1e166d4910e8
+Neoverse-N2,4,OpenBLAS 1,keys-16,pytorch,1.3308282453827758e-07,249224ec1f5f89a09176534bef44853e2bc15816c5501172c315a05afa0cc2c7
+Neoverse-N2,4,OpenBLAS 1,keys-24,pytorch,8.357420994142828e-08,777012fd2b381695a118b284988c9039e0ba3227925f09729981844bb71390a8
+Neoverse-N2,4,OpenBLAS 1,keys-32,pytorch,8.24366489515782e-08,0ba12658b49b10fe545c8a352fff3e72e97d1db7846e2ba5d84ff30c10ef68ff
+Neoverse-N2,4,OpenBLAS 1,keys-63,pytorch,8.747556728971873e-08,9cf624ae13c455d23f6813d48053f70203813757dfb09192cb8b257ed2e61922
+Neoverse-N2,4,OpenBLAS 1,keys-64,pytorch,1.1092657026257058e-07,ae19cfd5aac0efcd53be54107f05167451e1253ce61350a187d62ff1b22929da
+Neoverse-N2,4,OpenBLAS 1,keys-127,pytorch,7.364526914688252e-08,a96471ee4da6d0c6d858f4f25c5eaff67eca1a087090d614edb9c46e7982c7b1
+Neoverse-N2,4,OpenBLAS 1,keys-128,pytorch,7.367412299674747e-08,cc2b053153415d010379f87c71b8dd7871da149b759283628a2bea859ea45b20
+Neoverse-N2,4,OpenBLAS 1,keys-256,pytorch,8.234170226217863e-08,01b16d6ae4b227f5c1f43082723ab77474729d5d7d7351bdcff5610e0c4b5fec
+Neoverse-N2,4,OpenBLAS 1,keys-512,pytorch,9.846829382431643e-08,3de953bfdb9d8e4d23cbe714b4ea660b69222b5129c89e9458250340518bdc63
+Neoverse-N2,4,OpenBLAS 1,keys-1024,pytorch,1.1017120681022785e-07,4c9167975838afd446aa32683dc9148818b662c2b061c5c8f8dd3376794f610f
+Neoverse-N2,4,OpenBLAS 1,keys-2048,pytorch,1.0819250635674127e-07,e2eb053c7e5a10751c6b27e7787fc53a0efc7c0cbcc41c495ff1254a6879bc6b
+Neoverse-N2,4,OpenBLAS 1,window-17,pytorch,8.881755525491641e-08,33d8802234de516a97f2866b1777cecc33b2ffab6b1b3ae3510fa0ffaaa45803
+Neoverse-N2,4,OpenBLAS 1,one-kv-head,pytorch,8.05197177405903e-08,acafdfed8a4f551581ca185a73d0eaa5849a825ca4100a02a0325a3b75d4de21
+Neoverse-N2,4,OpenBLAS 1,four-query-group,pytorch,5.9319549244873926e-08,754207dd67497e9f4d2e9eb103bf090cc0f1b5c086b3050d611ce8e96d627b07
+Neoverse-N2,4,OpenBLAS 1,control-mha,pytorch,8.592385214445386e-08,51ad91599da7c03fa24a9758d222553ea8987e6602aab15b0769dffd99c99c8b
+Neoverse-N2,4,OpenBLAS 1,control-three-query-group,pytorch,7.589898436133335e-08,7c2c1e95f18f9f7f8a195d9f2f13d35af74053c4ad00a252b8f79e35c764c297
+Neoverse-N2,4,OpenBLAS 1,control-wide-head,pytorch,8.175015361877591e-08,18768755a25e1c3db1db2eff695d8f2f1e3e0272d06471607a25fc63dee504d7
+Neoverse-N2,4,OpenBLAS 1,control-four-queries,pytorch,1.5013584217515863e-07,363fd05cf740a471eacfd1e60efc878d8091b11d045ac228ab0a8e184950d47a
+Neoverse-N2,4,OpenBLAS 1,single-key-window,pytorch,0.0,8b926445ce5429a3ec8e1d79d44184bb1aa740fe0ac2908ed217005a933d12e3
+Neoverse-N2,4,OpenBLAS 1,single-key-mha,pytorch,0.0,66529024249d88b9e2f4d8c993a97deb17adbbfd29efa70ae641ffac2df92896
+Neoverse-N2,4,OpenBLAS 1,single-key-mqa,pytorch,0.0,0c167518e1992381707eda5926b83d0dd64bb9e5df92923cfce73d037634dabc
+Neoverse-N2,4,OpenBLAS 1,single-key-group-three,pytorch,0.0,f785f902e3b3d7d70ebe013a43e93cc9b0a7bb5530996db5ac70a7507aacb698
+Neoverse-N2,4,OpenBLAS 1,single-key-wide,pytorch,0.0,2c32c919712617eeac38704d3cf64135bdbd869b40debad6fed288b972079fdf

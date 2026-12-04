@@ -1,0 +1,10 @@
+{
+  "tokens.txt": {
+    "bytes": 152,
+    "sha256": "8549cf0eaebcc48d4e1bf965f73e564b2498928db90739c3a8be0b14700ce270"
+  },
+  "logits.f32": {
+    "bytes": 4096000,
+    "sha256": "276b40095d2039e46a0113e6263b606da102fb65135d2b480faf194a489530d8"
+  }
+}
