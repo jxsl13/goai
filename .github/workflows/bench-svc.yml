@@ -26,7 +26,6 @@ jobs:
     env:
       CGO_ENABLED: "0"
       OPENBLAS_NUM_THREADS: "1"
-      OMP_NUM_THREADS: "1"
     steps:
       - uses: actions/checkout@v7
         with:
@@ -50,6 +49,7 @@ jobs:
           mkdir -p results
           {
             lscpu
+            nproc
             go version
             go env -json GOARCH GOAMD64 GOARM64 CGO_ENABLED
             python --version
