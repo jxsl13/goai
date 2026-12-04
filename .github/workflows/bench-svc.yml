@@ -83,6 +83,11 @@ jobs:
             export GOEXPERIMENT=""
             if [ "$build" = simd ]; then export GOEXPERIMENT=simd; fi
             go -C current test -cpu="1,$(nproc)" -run '^TestSVC' -count=1 ./classic
+            if [ "$build" = simd ] && [ "$(go env GOARCH)" = amd64 ]; then
+              for features in "" cpu.fma=off cpu.avx2=off; do
+                GODEBUG="$features" go -C current test -count=1 -run '^TestExpScaledF64Exact' ./internal/simd
+              done
+            fi
             go -C current test -c -o "$RUNNER_TEMP/current-$build.test" ./classic
             if [ "$REFERENCE" = previous ]; then
               go -C previous test -c -o "$RUNNER_TEMP/previous-$build.test" ./classic
@@ -92,7 +97,7 @@ jobs:
             fi
             for workers in $(printf '%s\n' 1 "$(nproc)" | sort -un); do
               python current/testdata/bench_svc_working_sets.py --current "$RUNNER_TEMP/current-$build.test" \
-                "${compare[@]}" --workers "$workers" --extended-linear \
+                "${compare[@]}" --workers "$workers" --extended-linear --small-rbf \
                 --output "results/$build-$workers"
             done
           done

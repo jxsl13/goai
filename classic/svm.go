@@ -119,9 +119,9 @@ func WithSVMSeed(s int64) SVMOption { return func(cfg *svmConfig) { cfg.seed = s
 // two-variable sub-problem analytically with box/equality clipping, and only
 // the selected kernel columns are evaluated and cached on demand. A reduced
 // working set can skip rows temporarily. The solver restores their errors
-// before computing the intercept and can exit at its work limit. For a
-// linear kernel it can solve several free coefficients together and check
-// the full kernel expansion before accepting that solution.
+// before computing the intercept and can exit at its work limit. For linear
+// and small RBF problems it can solve several free coefficients together
+// and check the full kernel expansion before accepting that solution.
 //
 // The prediction rule is the sign of the decision function
 //
@@ -321,17 +321,18 @@ func (m *SVC) fit(x [][]float64, y []float64) (int, error) {
 // small fraction of the full O(n²) Gram matrix. The cache is bounded (FIFO
 // eviction past a memory budget) and single-threaded, so it needs no locking.
 type kernelCache struct {
-	m     *SVC
-	x     [][]float64
-	n     int
-	diag  []float64 // K(xᵢ,xᵢ), precomputed (the QP curvature diagonal)
-	cols  map[int][]float64
-	order []int // FIFO insertion order for eviction
-	cap   int   // max cached columns (0 ⇒ unbounded)
+	smallRBF *smallRBFCache
+	m        *SVC
+	x        [][]float64
+	n        int
+	diag     []float64 // K(xᵢ,xᵢ), precomputed (the QP curvature diagonal)
+	cols     map[int][]float64
+	order    []int // FIFO insertion order for eviction
+	cap      int   // max cached columns (0 ⇒ unbounded)
 }
 
 func newKernelCache(m *SVC, x [][]float64, n int) *kernelCache {
-	kc := &kernelCache{m: m, x: x, n: n, cols: make(map[int][]float64), diag: make([]float64, n)}
+	kc := &kernelCache{m: m, x: x, n: n, diag: make([]float64, n)}
 	// Every diagonal entry is an independent kernel evaluation writing only its own slot.
 	parallelBands(n, len(x[0]), func(lo, hi int) {
 		for i := lo; i < hi; i++ {
@@ -355,12 +356,23 @@ func newKernelCache(m *SVC, x [][]float64, n int) *kernelCache {
 		c = n
 	}
 	kc.cap = c
+	// Up to 256 rows the complete float64 cache fits in 512 KiB.
+	if n <= 256 && m.cfg.kernel == SVMKernelRBF && !m.forceScalarRBF {
+		kc.smallRBF = newSmallRBFCache(x)
+	} else {
+		kc.cols = make(map[int][]float64)
+	}
 	return kc
 }
 
 // rbfColumnBand interleaves four independent distance sums. Each sum visits
 // the features in order, preserving the scalar working-set trajectory.
 func rbfColumnBand(dst, x []float64, rows [][]float64, gamma float64) {
+	rbfDistanceBand(dst, x, rows)
+	simd.ExpScaledF64(dst, dst, -gamma)
+}
+
+func rbfDistanceBand(dst, x []float64, rows [][]float64) {
 	rows = rows[:len(dst)]
 	i := 0
 	for ; i+4 <= len(rows); i += 4 {
@@ -377,7 +389,6 @@ func rbfColumnBand(dst, x []float64, rows [][]float64, gamma float64) {
 		}
 		dst[i] = sum
 	}
-	simd.ExpScaledF64(dst, dst, -gamma)
 }
 
 // dotColumnBand interleaves four independent dot products. Each output
@@ -404,6 +415,9 @@ func dotColumnBand(dst, x []float64, rows [][]float64) {
 
 // column returns K(:,i): K(xᵢ,xₜ) for every t, computing and caching on a miss.
 func (kc *kernelCache) column(i int) []float64 {
+	if kc.smallRBF != nil {
+		return kc.smallRBF.column(i, kc.x[i], kc.m.gammaVal)
+	}
 	if col, ok := kc.cols[i]; ok {
 		return col
 	}
@@ -488,8 +502,21 @@ func (m *SVC) smo(kc *kernelCache, y []float64, n int) ([]float64, float64, int)
 	const progressWindow = 2000
 	objectiveResolution := C * (float64(n) * 0x1p-52)
 	steps := 0
-	var trial svcLinearTrial
+	var trial svcDualTrial
+	var nextTrial, trialEvery, trialBudget int
+	switch {
+	case m.cfg.kernel == SVMKernelLinear:
+		nextTrial, trialEvery, trialBudget = 256, 256, 128
+	case kc.smallRBF != nil:
+		// Give the pair solver at least one step per row before trying
+		// a short solve with the current bound coefficients fixed.
+		trialEvery, trialBudget = 128, 4
+		nextTrial = ((n + trialEvery - 1) / trialEvery) * trialEvery
+	}
 	shrinkEvery := max(64, min(256, n/8))
+	if kc.smallRBF != nil {
+		shrinkEvery = 32
+	}
 	for phase := range 2 {
 		var windowGain float64
 		var windowSteps int
@@ -498,8 +525,9 @@ func (m *SVC) smo(kc *kernelCache, y []float64, n int) ([]float64, float64, int)
 		var active []int
 		for steps < maxSteps {
 			steps++
-			if m.cfg.kernel == SVMKernelLinear && steps%256 == 0 {
-				rho, moves, ok := trial.finish(kc, alpha, e, y, active == nil, min(128, maxSteps-steps))
+			if steps == nextTrial {
+				nextTrial += trialEvery
+				rho, moves, ok := trial.finish(kc, alpha, e, y, active == nil, min(trialBudget, maxSteps-steps))
 				steps += moves
 				if ok {
 					return trial.alpha, rho, steps
@@ -519,7 +547,13 @@ func (m *SVC) smo(kc *kernelCache, y []float64, n int) ([]float64, float64, int)
 			Ki := kc.column(i)
 			j, eta, eLowMax := svcWorkingPartner(sets, e, kc.diag, Ki, kc.diag[i], eUpMin)
 			gap := eLowMax - eUpMin
-			if gap < tol || (remaining < n && gap < 10*tol) {
+			// A small RBF solve can continue on the reduced set before
+			// the mandatory global check. Restore earlier on a long fit.
+			restoreEarly := remaining < n && gap < 10*tol
+			if kc.smallRBF != nil && steps <= 10*n {
+				restoreEarly = false
+			}
+			if gap < tol || restoreEarly {
 				break // check the full set before accepting a reduced-set stop
 			}
 			if gap < bestGap {
@@ -532,7 +566,11 @@ func (m *SVC) smo(kc *kernelCache, y []float64, n int) ([]float64, float64, int)
 				dropped := shrinkSMOBlocks(sets, e, eUpMin, eLowMax)
 				remaining -= dropped
 				// A dense pass is cheaper for small inputs or a mostly full set.
-				if dropped > 0 && n >= 256 && remaining <= n/2 {
+				compact := n >= 256 && remaining <= n/2
+				if kc.smallRBF != nil {
+					compact = remaining*4 <= n*3
+				}
+				if dropped > 0 && compact {
 					active = svcActiveRows(active, sets)
 				}
 			}

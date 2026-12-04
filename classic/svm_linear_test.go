@@ -13,7 +13,7 @@ func TestSVCLinearTrialUsesFullExpansion(t *testing.T) {
 	errors := []float64{0, .5, -.5, 0}
 	m := NewSVC(WithSVMKernel(SVMKernelLinear))
 	kc := newKernelCache(m, x, len(x))
-	var s svcLinearTrial
+	var s svcDualTrial
 	for _, full := range []bool{true, false} {
 		e := slices.Clone(errors)
 		if !full {
@@ -47,7 +47,7 @@ func TestSVCLinearTrialFallsBack(t *testing.T) {
 	y := []float64{-1, -1, 1, 1}
 	alpha := []float64{0, .25, .25, 0}
 	e := []float64{0, .5, -.5, 0}
-	var s svcLinearTrial
+	var s svcDualTrial
 	if _, _, ok := s.finish(kc, alpha, e, y, true, 1); ok {
 		t.Fatal("accepted before checking the new coefficients")
 	}
@@ -58,22 +58,6 @@ func TestSVCLinearTrialFallsBack(t *testing.T) {
 	order := slices.Clone(kc.order)
 	if _, _, ok := s.finish(kc, alpha, e, y, false, 32); ok || !slices.Equal(kc.order, order) {
 		t.Fatal("trial evicted a working column")
-	}
-}
-
-func TestCholSolvePreservesNewtonInputs(t *testing.T) {
-	b := []float64{5, 3}
-	a := [][]float64{{4, 1}, {1, 2}}
-	x, err := cholSolve(a, b)
-	if err != nil || math.Abs(x[0]-1) > 1e-14 || math.Abs(x[1]-1) > 1e-14 {
-		t.Fatalf("solution %v, err %v", x, err)
-	}
-	if !slices.Equal(a[0], []float64{4, 1}) || !slices.Equal(a[1], []float64{1, 2}) || !slices.Equal(b, []float64{5, 3}) {
-		t.Fatal("successful solve modified Newton inputs")
-	}
-	a[1][1] = 0
-	if _, err := cholSolve(a, b); err == nil || !slices.Equal(a[1], []float64{1, 0}) || !slices.Equal(b, []float64{5, 3}) {
-		t.Fatal("failed solve did not preserve the damped-Newton retry")
 	}
 }
 

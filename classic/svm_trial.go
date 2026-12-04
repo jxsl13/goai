@@ -2,10 +2,10 @@ package classic
 
 import "math"
 
-// A linear kernel has rank at most the feature count. Once few coefficients
-// remain between their bounds, solve on that small face of the dual. All
-// speculative updates use separate storage until the full model passes KKT.
-type svcLinearTrial struct {
+// A trial solves over free dual coefficients in a separate workspace.
+// Only a model satisfying the KKT conditions on all training rows can
+// replace the feasible SMO state.
+type svcDualTrial struct {
 	alpha, errors []float64
 	free          []int
 	gram          [][]float64
@@ -13,11 +13,15 @@ type svcLinearTrial struct {
 	cols          [][]float64
 }
 
-func (s *svcLinearTrial) finish(kc *kernelCache, alpha, errors, y []float64, fullGradient bool, budget int) (float64, int, bool) {
+func (s *svcDualTrial) finish(kc *kernelCache, alpha, errors, y []float64, fullGradient bool, budget int) (float64, int, bool) {
 	C, tol := kc.m.cfg.c, kc.m.cfg.tol
 	// Allow a few dependent rows while moving coefficients to their bounds.
 	// Keep the cubic-time factorization small even on wide inputs.
 	limit := min(len(kc.x[0])+6, 128)
+	fixedBounds := kc.smallRBF != nil
+	if fixedBounds {
+		limit = min(kc.n, 64)
+	}
 	// Each trial iteration can introduce two new kernel columns. A trial
 	// must leave every cached column available if the pair solver resumes.
 	if kc.cap < kc.n {
@@ -42,6 +46,11 @@ func (s *svcLinearTrial) finish(kc *kernelCache, alpha, errors, y []float64, ful
 		s.alpha = make([]float64, len(y))
 		s.errors = make([]float64, len(y))
 		s.free = make([]int, 0, limit+2)
+	}
+	if fixedBounds {
+		limit = free
+	} // This trial can only lose free rows.
+	if len(s.direction) < limit {
 		s.direction = make([]float64, limit)
 		s.cols = make([][]float64, limit)
 		s.gram = make([][]float64, limit-1)
@@ -52,6 +61,11 @@ func (s *svcLinearTrial) finish(kc *kernelCache, alpha, errors, y []float64, ful
 	}
 	defer clear(s.cols) // A failed trial must release references before FIFO eviction resumes.
 	copy(s.alpha, alpha)
+	if fixedBounds {
+		// Shrinking always keeps free-row errors current.
+		copy(s.errors, errors)
+		return s.finishOnFace(kc, y, C, tol, budget)
+	}
 	if fullGradient {
 		copy(s.errors, errors)
 	} else {
@@ -82,7 +96,32 @@ func (s *svcLinearTrial) finish(kc *kernelCache, alpha, errors, y []float64, ful
 	return 0, budget, false
 }
 
-func (s *svcLinearTrial) extrema(y []float64, C float64) (up, low int, gap float64) {
+// finishOnFace keeps bound coefficients fixed. Its incremental updates
+// need only touch the remaining free rows. The final check uses all rows.
+func (s *svcDualTrial) finishOnFace(kc *kernelCache, y []float64, C, tol float64, budget int) (float64, int, bool) {
+	s.free = s.free[:0]
+	for i, a := range s.alpha {
+		if a > 0 && a < C {
+			s.free = append(s.free, i)
+		}
+	}
+	for moves := range budget {
+		if !s.freeStep(kc, y, C, tol) {
+			rho, ok := s.certify(kc, y)
+			return rho, moves, ok
+		}
+		retained := s.free[:0]
+		for _, i := range s.free {
+			if a := s.alpha[i]; a > 0 && a < C {
+				retained = append(retained, i)
+			}
+		}
+		s.free = retained
+	}
+	return 0, budget, false
+}
+
+func (s *svcDualTrial) extrema(y []float64, C float64) (up, low int, gap float64) {
 	up, low = -1, -1
 	lo, hi := math.Inf(1), math.Inf(-1)
 	s.free = s.free[:0]
@@ -102,7 +141,7 @@ func (s *svcLinearTrial) extrema(y []float64, C float64) (up, low int, gap float
 	return up, low, hi - lo
 }
 
-func (s *svcLinearTrial) update(i int, a, y float64, col []float64) {
+func (s *svcDualTrial) update(i int, a, y float64, col []float64) {
 	change := y * (a - s.alpha[i])
 	s.alpha[i] = a
 	for j, v := range col {
@@ -113,7 +152,7 @@ func (s *svcLinearTrial) update(i int, a, y float64, col []float64) {
 // Eliminate one coefficient using the equality constraint. For each of the
 // others the coordinate direction is x_i - x_ref. A small ridge permits a
 // trial step on a singular face. Acceptance uses the original kernel and objective constraints.
-func (s *svcLinearTrial) freeStep(kc *kernelCache, y []float64, C, tol float64) bool {
+func (s *svcDualTrial) freeStep(kc *kernelCache, y []float64, C, tol float64) bool {
 	k := len(s.free) - 1
 	if k < 1 {
 		return false
@@ -177,14 +216,23 @@ func (s *svcLinearTrial) freeStep(kc *kernelCache, y []float64, C, tol float64) 
 		if i == hit {
 			a = bound
 		}
-		s.update(i, a, y[i], s.cols[j])
+		if kc.smallRBF != nil {
+			change := y[i] * (a - s.alpha[i])
+			s.alpha[i] = a
+			col := s.cols[j]
+			for _, t := range s.free {
+				s.errors[t] += change * col[t]
+			}
+		} else {
+			s.update(i, a, y[i], s.cols[j])
+		}
 	}
 	return true
 }
 
 // expand starts each row at the intercept and adds supports in prediction
 // order. Subtracting the label produces the error used by the KKT test.
-func (s *svcLinearTrial) expand(kc *kernelCache, y []float64, intercept float64) {
+func (s *svcDualTrial) expand(kc *kernelCache, y []float64, intercept float64) {
 	for i := range s.errors {
 		s.errors[i] = intercept
 	}
@@ -201,7 +249,7 @@ func (s *svcLinearTrial) expand(kc *kernelCache, y []float64, intercept float64)
 	}
 }
 
-func (s *svcLinearTrial) certify(kc *kernelCache, y []float64) (float64, bool) {
+func (s *svcDualTrial) certify(kc *kernelCache, y []float64) (float64, bool) {
 	C, tol := kc.m.cfg.c, kc.m.cfg.tol
 	var balance float64
 	for i, a := range s.alpha {
@@ -213,7 +261,9 @@ func (s *svcLinearTrial) certify(kc *kernelCache, y []float64) (float64, bool) {
 	if !(math.Abs(balance) <= 1e-12*C) {
 		return 0, false
 	}
-	s.expand(kc, y, 0)
+	if kc.smallRBF == nil || len(s.free) == 0 {
+		s.expand(kc, y, 0)
+	}
 	rho := kc.m.calcRho(s.alpha, s.errors, y, len(y))
 	s.expand(kc, y, -rho)
 	lo, hi := math.Inf(1), math.Inf(-1)
