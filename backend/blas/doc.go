@@ -1,4 +1,4 @@
-// Package blas supplies native CPU matrix products and float32 decode attention.
+// Package blas supplies native CPU matrix products and float32 attention.
 //
 // # For the AI professional
 //
@@ -7,7 +7,7 @@
 // with backend.Get and Context.WithBackend, or route OpMatMul or OpMHA with
 // Context.WithOpBackend. Single-query float32 attention widens eligible row-major inputs
 // to float64 and uses tiled DGEMM for its scores and weighted values. The
-// softmax accumulates in float64 before each final float32 output store. Other layouts, prefill and exceptional
+// softmax accumulates in float64 before each final float32 output store. Other layouts and exceptional
 // values use the ordinary CPU attention kernel. The
 // native library controls floating-point reduction order. Low bits can
 // differ from the ordinary CPU backend. Large short-batch products on M2 Pro
@@ -15,7 +15,15 @@
 // VECLIB_MAXIMUM_THREADS. On Linux, a pthread OpenBLAS build configured
 // with OPENBLAS_NUM_THREADS=1 lets Go distribute independent attention
 // heads across GOMAXPROCS workers. With multiple Go workers and an
-// internally threaded BLAS, attention uses the ordinary CPU implementation.
+// internally threaded BLAS, single-query attention uses the ordinary CPU implementation.
+//
+// On Apple Silicon with macOS 15 or newer, builds with GOEXPERIMENT=simd
+// can also use float32 SGEMM for groups of at least
+// 32 prompt queries. Query bands bound the score workspace. Causal attention
+// aligns the last query with the last key. Window and ALiBi masks use ordinary
+// attention. GOMAXPROCS and the startup value of VECLIB_MAXIMUM_THREADS
+// bound concurrent prompt bands. Each worker uses thread-local single-threaded
+// Accelerate calls. Linux uses ordinary Go attention for prompt queries.
 //
 // # For the newcomer
 //

@@ -8,6 +8,7 @@ on:
       - "internal/hostmatmul/**"
       - "testdata/bench_grouped_decode.py"
       - "testdata/cpu_grouped_decode_shapes.csv"
+      - "testdata/cpu_prompt_attention_shapes.csv"
       - "register_blas.go"
 
 permissions:
@@ -99,6 +100,14 @@ jobs:
                 --current "$RUNNER_TEMP/compare.test" --blas "$RUNNER_TEMP/compare.test" \
                 --workers "$workers" --blas-threads 1 --rounds 8 --output "results/attention-heads-$workers.csv"
             fi
+          done
+      - name: Compare CPU prompt attention with both PyTorch input layouts
+        run: |
+          for workers in $(printf '%s\n' 1 "$(nproc)" | sort -un); do
+            OPENBLAS_NUM_THREADS=1 python testdata/bench_grouped_decode.py \
+              --current "$RUNNER_TEMP/compare.test" --blas "$RUNNER_TEMP/compare.test" \
+              --workers "$workers" --blas-threads 1 --rounds 10 --packed-reference \
+              --shapes testdata/cpu_prompt_attention_shapes.csv --output "results/prompt-$workers.csv"
           done
       - uses: actions/upload-artifact@v7
         if: always()

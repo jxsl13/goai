@@ -59,6 +59,15 @@ func BenchmarkGroupedQueryDecode(b *testing.B) {
 			q, k, h, kv, dim, window := dims[0], dims[1], dims[2], dims[3], dims[4], dims[5]
 			ins := []*tensor.Tensor{input(q, h*dim, 13), input(k, kv*dim, 14), input(k, kv*dim, 15)}
 			attr := backend.AttnAttrs{Heads: h, KVHeads: kv, Window: window}
+			if len(s) > 7 {
+				switch s[7] {
+				case "1":
+					attr.Causal = true
+				case "0":
+				default:
+					b.Fatalf("invalid causal flag %q", s[7])
+				}
+			}
 			var result []*tensor.Tensor
 			b.ReportAllocs()
 			for b.Loop() {
