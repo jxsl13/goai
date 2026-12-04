@@ -92,7 +92,7 @@ jobs:
             fi
             for workers in $(printf '%s\n' 1 "$(nproc)" | sort -un); do
               python current/testdata/bench_svc_working_sets.py --current "$RUNNER_TEMP/current-$build.test" \
-                "${compare[@]}" --workers "$workers" --extended-linear \
+                "${compare[@]}" --workers "$workers" --extended-linear --small-rbf \
                 --output "results/$build-$workers"
             done
           done

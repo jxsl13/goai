@@ -1,0 +1,57 @@
+package classic
+
+// smallRBFCache materializes a column only when SMO selects it. RBF is
+// symmetric, so a selected column already contains its entries for future
+// columns. Only rows of uncomputed columns need another exponential.
+type smallRBFCache struct {
+	columns      [][]float64
+	rows         [][]float64
+	order        []int // uncomputed indices precede the cached indices
+	left         int
+	values, slab []float64
+}
+
+func newSmallRBFCache(x [][]float64) *smallRBFCache {
+	n := len(x)
+	c := &smallRBFCache{
+		columns: make([][]float64, n),
+		rows:    append([][]float64(nil), x...),
+		order:   make([]int, n),
+		left:    n,
+		values:  make([]float64, n),
+	}
+	for i := range c.order {
+		c.order[i] = i
+	}
+	return c
+}
+
+func (c *smallRBFCache) column(i int, x []float64, gamma float64) []float64 {
+	if col := c.columns[i]; col != nil {
+		return col
+	}
+	n := len(c.columns)
+	if len(c.slab) < n {
+		// Separated data often uses only a few columns.
+		c.slab = make([]float64, n*min(8, c.left))
+	}
+	col := c.slab[:n:n]
+	c.slab = c.slab[n:]
+	for _, j := range c.order[c.left:] {
+		col[j] = c.columns[j][i]
+	}
+	values := c.values[:c.left]
+	rbfColumnBand(values, x, c.rows[:c.left], gamma)
+	pos := 0
+	for k, j := range c.order[:c.left] {
+		col[j] = values[k]
+		if j == i {
+			pos = k
+		}
+	}
+	c.left--
+	c.order[pos], c.order[c.left] = c.order[c.left], c.order[pos]
+	c.rows[pos], c.rows[c.left] = c.rows[c.left], c.rows[pos]
+	c.columns[i] = col
+	return col
+}

@@ -18,7 +18,7 @@ from sklearn.preprocessing import StandardScaler
 from sklearn.svm import SVC
 
 
-def make_fixtures(binary, dest, extended_linear=False):
+def make_fixtures(binary, dest, extended_linear=False, small_rbf=False):
     scorecard = dest / "scorecard.json"
     subprocess.run(
         [binary, "-test.run=^TestExportSVCScorecard$"],
@@ -97,6 +97,31 @@ def make_fixtures(binary, dest, extended_linear=False):
             if name == "rank-deficient":
                 x = np.hstack((x, x, x[:, :2] - x[:, 2:4]))
             add(name, x, y, ["linear"], 0.75)
+    if small_rbf:
+        for seed, shapes in [
+            (81573, [(32, 4), (64, 4), (128, 8), (256, 12), (192, 48)]),
+            (893123, [(96, 4), (160, 16)]),
+        ]:
+            rng = np.random.default_rng(seed)
+            for n, d in shapes:
+                for kind in ("overlap", "separated"):
+                    x = rng.normal(size=(n + 40, d))
+                    y = rng.choice([-1.0, 1.0], n + 40)
+                    if kind == "overlap":
+                        x[:, :2] += y[:, None] * 0.35
+                    else:
+                        x += y[:, None] * 2
+                    cases.append(
+                        {
+                            "Name": f"small-{kind}-{n}x{d}-rbf",
+                            "Kernel": "rbf",
+                            "C": 1.0,
+                            "X": x[:n].tolist(),
+                            "Y": y[:n].tolist(),
+                            "Query": x[n:].tolist(),
+                            "QueryY": y[n:].tolist(),
+                        }
+                    )
     for case in cases:
         train = np.asarray(case["X"])
         if not case.get("Gamma"):
@@ -273,7 +298,7 @@ def compare(args):
         (args.output / "quality.csv").open("w", newline="") as scores,
     ):
         d = Path(td)
-        cases = make_fixtures(args.current, d, args.extended_linear)
+        cases = make_fixtures(args.current, d, args.extended_linear, args.small_rbf)
         fixture = d / "cases.json"
         fixture.write_text(json.dumps(cases, allow_nan=False))
         (args.output / "fixtures.sha256").write_text(
@@ -386,6 +411,7 @@ def compare(args):
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--small-rbf", action="store_true")
     p.add_argument("--extended-linear", action="store_true")
     p.add_argument("--libsvm-openmp", type=lambda s: Path(s).resolve())
     ref = p.add_mutually_exclusive_group()

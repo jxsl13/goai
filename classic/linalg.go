@@ -28,19 +28,45 @@ func cholSolve(a [][]float64, b []float64) ([]float64, error) {
 // The factor can alias A and x can alias b when the input may be overwritten.
 func cholSolveTo(a [][]float64, b []float64, factor [][]float64, x []float64) error {
 	for i := range b {
-		for j := 0; j <= i; j++ {
-			s := a[i][j]
-			for k := range j {
-				s -= factor[i][k] * factor[j][k]
+		row, out := a[i][:i+1], factor[i][:i+1]
+		j := 0
+		// Four off-diagonal entries share the same prefix of this row.
+		// Finish the short triangular dependency between them in order.
+		for ; j+4 <= i; j += 4 {
+			f0, f1 := factor[j][:j+1], factor[j+1][:j+2]
+			f2, f3 := factor[j+2][:j+3], factor[j+3][:j+4]
+			s0, s1, s2, s3 := row[j], row[j+1], row[j+2], row[j+3]
+			for k, v := range out[:j] {
+				s0 -= v * f0[k]
+				s1 -= v * f1[k]
+				s2 -= v * f2[k]
+				s3 -= v * f3[k]
+			}
+			v0 := s0 / f0[j]
+			s1 -= v0 * f1[j]
+			v1 := s1 / f1[j+1]
+			s2 -= v0 * f2[j]
+			s2 -= v1 * f2[j+1]
+			v2 := s2 / f2[j+2]
+			s3 -= v0 * f3[j]
+			s3 -= v1 * f3[j+1]
+			s3 -= v2 * f3[j+2]
+			out[j], out[j+1], out[j+2], out[j+3] = v0, v1, v2, s3/f3[j+3]
+		}
+		for ; j <= i; j++ {
+			v := row[j]
+			f := factor[j][:j+1]
+			for k, x := range out[:j] {
+				v -= x * f[k]
 			}
 			if i != j {
-				factor[i][j] = s / factor[j][j]
+				out[j] = v / f[j]
 				continue
 			}
-			if s <= 0 {
-				return fmt.Errorf("classic: matrix not positive definite (pivot %g at %d)", s, i)
+			if v <= 0 {
+				return fmt.Errorf("classic: matrix not positive definite (pivot %g at %d)", v, i)
 			}
-			factor[i][i] = math.Sqrt(s)
+			out[i] = math.Sqrt(v)
 		}
 	}
 	for i, v := range b {
