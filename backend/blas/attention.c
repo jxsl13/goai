@@ -1,4 +1,4 @@
-// go:build blas && cgo && (darwin || linux)
+//go:build blas && cgo && (darwin || linux)
 
 #include <math.h>
 #include <stddef.h>
