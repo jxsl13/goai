@@ -11,6 +11,7 @@ on:
       - ".github/workflows/bench-svc.yml"
       - "classic/svm*.go"
       - "testdata/bench_svc_working_sets.py"
+      - "testdata/bench_svc_libsvm.cpp"
 
 permissions:
   contents: read
@@ -23,7 +24,9 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, ubuntu-24.04-arm]
+        reference: [previous, libsvm]
     env:
+      REFERENCE: ${{ matrix.reference }}
       CGO_ENABLED: "0"
       OPENBLAS_NUM_THREADS: "1"
     steps:
@@ -32,9 +35,17 @@ jobs:
           path: current
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/checkout@v7
+        if: matrix.reference == 'previous'
         with:
           path: previous
           ref: ${{ github.event.pull_request.base.sha || inputs.baseline }}
+      - uses: actions/checkout@v7
+        if: matrix.reference == 'libsvm'
+        with:
+          repository: cjlin1/libsvm
+          ref: 6b907139084abf2da4d6d3cb10dc3b7eaffa2fbb
+          path: libsvm
+          persist-credentials: false
       - uses: actions/setup-go@v6
         with:
           go-version-file: current/go.mod
@@ -44,6 +55,13 @@ jobs:
           python-version: "3.14"
       - name: Install comparison libraries
         run: python -m pip install numpy==2.5.5 scipy==1.18.1 scikit-learn==1.9.1
+      - name: Build upstream LIBSVM 3.37 with and without OpenMP
+        if: matrix.reference == 'libsvm'
+        run: |
+          flags=(-O3 -DNDEBUG -std=c++20 -march=native -Ilibsvm)
+          sources=(current/testdata/bench_svc_libsvm.cpp libsvm/svm.cpp)
+          c++ "${flags[@]}" "${sources[@]}" -o "$RUNNER_TEMP/svc-serial"
+          c++ "${flags[@]}" -fopenmp "${sources[@]}" -o "$RUNNER_TEMP/svc-openmp"
       - name: Compare SVC fitting and convergence
         run: |
           mkdir -p results
@@ -55,24 +73,31 @@ jobs:
             python --version
             python -m pip freeze
             git -C current rev-parse HEAD
-            git -C previous rev-parse HEAD
+            git -C "$REFERENCE" rev-parse HEAD
+            if [ "$REFERENCE" = libsvm ]; then c++ --version; fi
           } > results/host.txt
-          cp current/classic/svm_compare_test.go previous/classic/
+          if [ "$REFERENCE" = previous ]; then
+            cp current/classic/svm_compare_test.go previous/classic/
+          fi
           for build in portable simd; do
             export GOEXPERIMENT=""
             if [ "$build" = simd ]; then export GOEXPERIMENT=simd; fi
             go -C current test -cpu="1,$(nproc)" -run '^TestSVC' -count=1 ./classic
-            for rev in previous current; do
-              go -C "$rev" test -c -o "$RUNNER_TEMP/$rev-$build.test" ./classic
-            done
+            go -C current test -c -o "$RUNNER_TEMP/current-$build.test" ./classic
+            if [ "$REFERENCE" = previous ]; then
+              go -C previous test -c -o "$RUNNER_TEMP/previous-$build.test" ./classic
+              compare=(--previous "$RUNNER_TEMP/previous-$build.test" --rounds 6)
+            else
+              compare=(--libsvm "$RUNNER_TEMP/svc-serial" --libsvm-openmp "$RUNNER_TEMP/svc-openmp" --rounds 8)
+            fi
             for workers in $(printf '%s\n' 1 "$(nproc)" | sort -un); do
               python current/testdata/bench_svc_working_sets.py --current "$RUNNER_TEMP/current-$build.test" \
-                --previous "$RUNNER_TEMP/previous-$build.test" --workers "$workers" --rounds 6 --extended-linear \
+                "${compare[@]}" --workers "$workers" --extended-linear \
                 --output "results/$build-$workers"
             done
           done
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: svc-${{ matrix.os }}
+          name: ${{ matrix.reference == 'previous' && 'svc' || 'svc-libsvm' }}-${{ matrix.os }}
           path: results
