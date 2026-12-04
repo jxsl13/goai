@@ -64,7 +64,9 @@ func groupedDecodeF32(q, k, v, out []float32, g mhaGeo) bool {
 		}
 	}
 	groups := g.heads / 4
-	if g.heads*keys*g.dk < 1<<17 {
+	// Below two workers' worth of arithmetic, the scheduler also runs
+	// inline. Skip its bookkeeping until it can use a second worker.
+	if g.heads*keys*g.dk < 2*parWorkPerWorker {
 		work(0, groups)
 	} else {
 		parallelWork(groups, 4*keys*g.dk, work)
