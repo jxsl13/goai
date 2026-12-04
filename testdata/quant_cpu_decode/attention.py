@@ -31,6 +31,19 @@ def read_trace(directory, samples):
     return rows, logits
 
 
+def agreement(reference, candidate):
+    if reference.shape != candidate.shape:
+        raise ValueError("vocabulary shape differs between decoders")
+    a, b = reference.astype(np.float64), candidate.astype(np.float64)
+    cosine = np.sum(a * b, axis=1) / (
+        np.linalg.norm(a, axis=1) * np.linalg.norm(b, axis=1)
+    )
+    if not np.isfinite(cosine).all():
+        raise ValueError("undefined vocabulary logit cosine")
+    matches = int(np.sum(np.argmax(a, axis=1) == np.argmax(b, axis=1)))
+    return float(cosine.min()), matches, float(np.max(np.abs(a - b)))
+
+
 def compare(args):
     with args.model.open("rb") as stream:
         model_sha = hashlib.file_digest(stream, "sha256").hexdigest()
@@ -66,46 +79,76 @@ def compare(args):
             ):
                 env[name] = str(workers)
             for campaign in range(1, args.rounds + 1):
-                order = ("cpu", "blas") if campaign % 2 else ("blas", "cpu")
+                engines = ["cpu", "blas", "llamacpp"] if args.cpp else ["cpu", "blas"]
+                offset = (campaign - 1) % len(engines)
+                order = engines[offset:] + engines[:offset]
+                if args.cpp and (campaign - 1) // len(engines) % 2:
+                    order.reverse()
                 results = {}
                 for engine in order:
                     dest = Path(td) / engine
-                    native_env = {**env, "GOAI_QUANT_CPU_ATTENTION": engine}
-                    if engine == "blas" and args.blas_threads:
-                        native_env["OPENBLAS_NUM_THREADS"] = str(args.blas_threads)
-                    subprocess.run(
-                        [
-                            args.go,
+                    if engine == "llamacpp":
+                        cmd = [
+                            args.cpp,
+                            args.libdir,
                             args.model,
-                            args.tokens,
                             dest,
+                            str(workers),
                             str(args.samples),
                             "attention",
-                        ],
-                        env=native_env,
-                        check=True,
-                    )
+                            args.tokens,
+                        ]
+                        native_env = dict(env)
+                        for var in ("LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH"):
+                            native_env[var] = os.pathsep.join(
+                                [str(args.libdir), *filter(None, [native_env.get(var)])]
+                            )
+                        with (args.output / f"llamacpp-{workers}-{campaign}.log").open(
+                            "w"
+                        ) as log:
+                            subprocess.run(
+                                cmd,
+                                env=native_env,
+                                check=True,
+                                stdout=log,
+                                stderr=subprocess.STDOUT,
+                            )
+                        if list(
+                            map(int, (dest / "tokens.txt").read_text().split())
+                        ) != list(map(int, args.tokens.read_text().split())):
+                            raise ValueError("llama.cpp used different token IDs")
+                    else:
+                        native_env = {**env, "GOAI_QUANT_CPU_ATTENTION": engine}
+                        if engine == "blas" and args.blas_threads:
+                            native_env["OPENBLAS_NUM_THREADS"] = str(args.blas_threads)
+                        subprocess.run(
+                            [
+                                args.go,
+                                args.model,
+                                args.tokens,
+                                dest,
+                                str(args.samples),
+                                "attention",
+                            ],
+                            env=native_env,
+                            check=True,
+                        )
                     results[engine] = read_trace(dest, args.samples)
                 top1 = 0
                 for i, cpu_row in enumerate(results["cpu"][0]):
-                    a, b = [
-                        results[e][1][i].astype(np.float64) for e in ("cpu", "blas")
-                    ]
-                    if a.shape != b.shape:
+                    reference = results["cpu"][1][i]
+                    native = agreement(reference, results["blas"][1][i])
+                    if native[0] < 0.9995:
                         raise ValueError(
-                            "vocabulary shape differs between attention engines"
+                            f"long-cache logit cosine {native[0]} at position {cpu_row['position']}"
                         )
-                    cos = np.sum(a * b, axis=1) / (
-                        np.linalg.norm(a, axis=1) * np.linalg.norm(b, axis=1)
-                    )
-                    if not np.isfinite(cos).all() or cos.min() < 0.9995:
-                        raise ValueError(
-                            f"long-cache logit cosine {cos.min()} at position {cpu_row['position']}"
+                    top1 += native[1]
+                    for engine in engines:
+                        stats = (
+                            agreement(reference, results[engine][1][i])
+                            if engine == "llamacpp"
+                            else native
                         )
-                    agree = int(np.sum(np.argmax(a, axis=1) == np.argmax(b, axis=1)))
-                    top1 += agree
-                    error = float(np.max(np.abs(a - b)))
-                    for engine in ("cpu", "blas"):
                         row = results[engine][0][i]
                         writer.writerow(
                             [
@@ -117,9 +160,7 @@ def compare(args):
                                 row["steps"],
                                 row["sample"],
                                 row["ns"],
-                                cos.min(),
-                                agree,
-                                error,
+                                *stats,
                             ]
                         )
                 if top1 < 0.97 * len(results["cpu"][0]) * 16:
@@ -141,7 +182,11 @@ if __name__ == "__main__":
     p.add_argument(
         "--blas-threads", type=int, help="OpenBLAS threads per call for the native arm"
     )
+    p.add_argument("--cpp", type=Path, help="matched llama.cpp CPU worker")
+    p.add_argument("--libdir", type=Path, help="llama.cpp shared library directory")
     args = p.parse_args()
+    if bool(args.cpp) != bool(args.libdir):
+        p.error("provide both --cpp and --libdir for a llama.cpp comparison")
     if args.blas_threads is not None and args.blas_threads < 1:
         p.error("BLAS thread count must be positive")
     if min(*args.workers, args.rounds, args.samples) < 1 or args.samples > 6:

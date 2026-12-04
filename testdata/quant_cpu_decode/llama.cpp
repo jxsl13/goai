@@ -1,5 +1,6 @@
 #include "llama.h"
 #include "ggml-backend.h"
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -9,14 +10,50 @@
 #include <string>
 #include <vector>
 
+// Keep each returned vocabulary row on the host. The next llama.cpp step
+// reuses its logits buffer, so copy the row before advancing the cache.
+template <class Step>
+static void long_attention(const std::filesystem::path &dir, int vocab,
+                           int samples, Step step) {
+  constexpr int steps = 16;
+  std::ofstream obs(dir / "samples.csv");
+  obs.exceptions(std::ios::badbit | std::ios::failbit);
+  std::ofstream logits(dir / "logits.f32", std::ios::binary);
+  logits.exceptions(std::ios::badbit | std::ios::failbit);
+  obs << "prefix,position,steps,sample,ns\n";
+  std::vector<float> trace(static_cast<size_t>(steps) * vocab);
+  int pos = 0;
+  for (int prefix : {32, 128, 512, 1024}) {
+    while (pos < prefix)
+      step(pos++);
+    for (int sample = 1; sample <= samples; ++sample) {
+      int start_pos = pos;
+      auto start = std::chrono::steady_clock::now();
+      for (int i = 0; i < steps; ++i)
+        std::copy_n(step(pos++), vocab,
+                    trace.data() + static_cast<size_t>(i) * vocab);
+      auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now() - start)
+                    .count();
+      obs << prefix << ',' << start_pos << ',' << steps << ',' << sample << ','
+          << ns << '\n';
+      logits.write(reinterpret_cast<const char *>(trace.data()),
+                   trace.size() * sizeof(float));
+    }
+  }
+  logits.close();
+  obs.close();
+}
+
 int main(int argc, char **argv) {
-  if (argc != 6) {
+  const bool long_cache = argc == 8 && std::string(argv[6]) == "attention";
+  if (argc != 6 && !long_cache) {
     std::cerr << "usage: llama-worker library-dir model.gguf output-dir "
-                 "workers samples\n";
+                 "workers samples [attention tokens.txt]\n";
     return 2;
   }
   const int workers = std::stoi(argv[4]), samples = std::stoi(argv[5]);
-  if (workers < 1 || samples < 1)
+  if (workers < 1 || samples < 1 || (long_cache && samples > 6))
     return 2;
   const std::filesystem::path dir(argv[3]);
   std::filesystem::create_directories(dir);
@@ -45,23 +82,37 @@ int main(int argc, char **argv) {
     return 5;
   const auto vocab = llama_model_get_vocab(model);
   const int nv = llama_vocab_n_tokens(vocab);
-  const char *custom_prompt = std::getenv("GOAI_QUANT_CPU_PROMPT");
-  const std::string prompt =
-      custom_prompt && *custom_prompt
-          ? custom_prompt
-          : "The research team measured how quickly the model could answer a "
-            "question about the weather. They repeated the experiment on three "
-            "different computers and recorded the results in a table.";
-  const int count =
-      -llama_tokenize(vocab, prompt.c_str(), static_cast<int>(prompt.size()),
-                      nullptr, 0, true, false);
-  if (count < 32)
-    throw std::invalid_argument(
-        "the prompt must tokenize to at least 32 tokens");
-  std::vector<llama_token> ids(count);
-  if (llama_tokenize(vocab, prompt.c_str(), static_cast<int>(prompt.size()),
-                     ids.data(), count, true, false) != count)
-    throw std::runtime_error("tokenization failed");
+  std::vector<llama_token> ids;
+  if (long_cache) {
+    std::ifstream input(argv[7]);
+    llama_token id;
+    while (input >> id) {
+      if (id < 0 || id >= nv)
+        throw std::invalid_argument("token outside model vocabulary");
+      ids.push_back(id);
+    }
+    if (!input.eof() || ids.size() != 32)
+      throw std::invalid_argument("long-cache input must contain 32 token IDs");
+  } else {
+    const char *custom_prompt = std::getenv("GOAI_QUANT_CPU_PROMPT");
+    const std::string prompt =
+        custom_prompt && *custom_prompt
+            ? custom_prompt
+            : "The research team measured how quickly the model could answer a "
+              "question about the weather. They repeated the experiment on "
+              "three "
+              "different computers and recorded the results in a table.";
+    const int count =
+        -llama_tokenize(vocab, prompt.c_str(), static_cast<int>(prompt.size()),
+                        nullptr, 0, true, false);
+    if (count < 32)
+      throw std::invalid_argument(
+          "the prompt must tokenize to at least 32 tokens");
+    ids.resize(count);
+    if (llama_tokenize(vocab, prompt.c_str(), static_cast<int>(prompt.size()),
+                       ids.data(), count, true, false) != count)
+      throw std::runtime_error("tokenization failed");
+  }
   std::ofstream tokens(dir / "tokens.txt");
   tokens.exceptions(std::ios::badbit | std::ios::failbit);
   for (int i = 0; i < 32; ++i)
@@ -69,7 +120,8 @@ int main(int argc, char **argv) {
   tokens.close();
   auto step = [&](int pos) {
     llama_batch_ext_clear(batch);
-    int idx = llama_batch_ext_add_token(batch, 0, ids[pos]);
+    int idx = llama_batch_ext_add_token(
+        batch, 0, ids[static_cast<size_t>(pos) % ids.size()]);
     llama_pos p = pos;
     if (idx < 0 || !llama_batch_ext_set_pos(batch, idx, &p) ||
         !llama_batch_ext_set_output_logits(batch, idx, true))
@@ -82,30 +134,34 @@ int main(int argc, char **argv) {
       throw std::runtime_error("logits");
     return logits;
   };
-  auto mem = llama_get_memory(ctx);
-  std::ofstream truth(dir / "logits.f32", std::ios::binary);
-  truth.exceptions(std::ios::badbit | std::ios::failbit);
-  for (int i = 0; i < 32; ++i)
-    truth.write(reinterpret_cast<const char *>(step(i)), nv * sizeof(float));
-  truth.close();
-  std::ofstream obs(dir / "samples.csv");
-  obs.exceptions(std::ios::badbit | std::ios::failbit);
-  obs << "prefix,steps,sample,ns\n";
-  for (int prefix : {0, 16})
-    for (int rep = -1; rep < samples; ++rep) {
-      llama_memory_clear(mem, false);
-      for (int i = 0; i < prefix; ++i)
-        step(i);
-      auto start = std::chrono::steady_clock::now();
-      for (int i = prefix; i < prefix + 16; ++i)
-        step(i);
-      auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
-                    std::chrono::steady_clock::now() - start)
-                    .count();
-      if (rep >= 0)
-        obs << prefix << ",16," << rep + 1 << "," << ns << "\n";
-    }
-  obs.close();
+  if (long_cache) {
+    long_attention(dir, nv, samples, step);
+  } else {
+    auto mem = llama_get_memory(ctx);
+    std::ofstream truth(dir / "logits.f32", std::ios::binary);
+    truth.exceptions(std::ios::badbit | std::ios::failbit);
+    for (int i = 0; i < 32; ++i)
+      truth.write(reinterpret_cast<const char *>(step(i)), nv * sizeof(float));
+    truth.close();
+    std::ofstream obs(dir / "samples.csv");
+    obs.exceptions(std::ios::badbit | std::ios::failbit);
+    obs << "prefix,steps,sample,ns\n";
+    for (int prefix : {0, 16})
+      for (int rep = -1; rep < samples; ++rep) {
+        llama_memory_clear(mem, false);
+        for (int i = 0; i < prefix; ++i)
+          step(i);
+        auto start = std::chrono::steady_clock::now();
+        for (int i = prefix; i < prefix + 16; ++i)
+          step(i);
+        auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                      std::chrono::steady_clock::now() - start)
+                      .count();
+        if (rep >= 0)
+          obs << prefix << ",16," << rep + 1 << "," << ns << "\n";
+      }
+    obs.close();
+  }
   llama_batch_ext_free(batch);
   llama_free(ctx);
   llama_model_free(model);

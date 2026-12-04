@@ -208,8 +208,10 @@ jobs:
           sudo apt-get install -y --no-install-recommends libopenblas-dev pkg-config
           pkg-config --modversion openblas > results/openblas-version.txt
           go -C current build -tags 'q8k blas' -o "$RUNNER_TEMP/attention-worker" ./testdata/quant_cpu_decode/goai.go
+          libdir=$(dirname "$(find "$RUNNER_TEMP/llama-libs" -type f -name 'libllama.so*' -print -quit)")
           python current/testdata/quant_cpu_decode/attention.py --go "$RUNNER_TEMP/attention-worker" \
             --model "$RUNNER_TEMP/model.gguf" --tokens results/tokens.txt --workers 1 "$(nproc)" \
+            --cpp "$RUNNER_TEMP/cpp-worker" --libdir "$libdir" \
             --blas-threads 1 --rounds 6 --samples 3 --output results/long-attention
       - uses: actions/upload-artifact@v7
         if: always()
