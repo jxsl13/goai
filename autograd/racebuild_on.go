@@ -2,6 +2,5 @@
 
 package autograd
 
-// raceBuild reports whether this binary was built with the race detector. See racebuild_off.go
-// for why an exact-bits golden has to skip under it.
+// raceBuild selects build-mode-specific numerical checks.
 const raceBuild = true
