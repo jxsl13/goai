@@ -3,7 +3,6 @@ package classic
 import (
 	"fmt"
 	"math"
-	"math/bits"
 	"runtime"
 	"sync/atomic"
 )
@@ -185,10 +184,22 @@ func (m *SVC) kernel(a, b []float64) float64 {
 		}
 		return math.Exp(-m.gammaVal * s)
 	case SVMKernelPoly:
-		return math.Pow(m.gammaVal*dot(a, b)+m.cfg.coef0, float64(m.cfg.degree))
+		return svcPolynomialPower(m.gammaVal*dot(a, b)+m.cfg.coef0, m.cfg.degree)
 	default:
 		return dot(a, b)
 	}
+}
+
+// In this range the square and cube use normal intermediate and final
+// products. Direct multiplication preserves the integer-power result.
+func svcPolynomialPower(value float64, degree int) float64 {
+	if degree == 3 {
+		magnitude := math.Abs(value)
+		if magnitude == 0 || (magnitude >= 0x1p-340 && magnitude <= 0x1p340) {
+			return (value * value) * value
+		}
+	}
+	return math.Pow(value, float64(degree))
 }
 
 func dot(a, b []float64) float64 {
@@ -406,8 +417,8 @@ func (kc *kernelCache) column(i int) []float64 {
 // b, the maximal-violating pair (Fan et al.'s second-order working-set
 // selection, JMLR 2005 — the rule libsvm uses) reduces to ranking eᵢ over the
 // up/low index sets, so each step is O(n) and touches only two kernel columns.
-// The dual is convex, so this reaches the same global optimum as libsvm/sklearn
-// (§V golden parity), just via a different iteration order.
+// Shrinking limits the rows scanned between full working-set checks. The
+// numerical-progress and iteration limits also apply to ill-conditioned fits.
 func (m *SVC) smo(kc *kernelCache, y []float64, n int) ([]float64, float64, int) {
 	C := m.cfg.c
 	tol := m.cfg.tol
@@ -422,7 +433,6 @@ func (m *SVC) smo(kc *kernelCache, y []float64, n int) ([]float64, float64, int)
 		e[i] = -y[i]
 		sets[i/64].set(i, svcSMOStatus(y[i], alpha[i], C))
 	}
-	const tau = 1e-12
 
 	// The working set is chosen from two index sets:
 	//   I_up  : (y=+1 ∧ α<C) ∨ (y=−1 ∧ α>0)
@@ -441,104 +451,94 @@ func (m *SVC) smo(kc *kernelCache, y []float64, n int) ([]float64, float64, int)
 	// the KKT gap has also stopped improving.
 	const progressWindow = 2000
 	objectiveResolution := C * (float64(n) * 0x1p-52)
-	var windowGain float64
-	var windowSteps int
-	bestGap := math.Inf(1)
-
-	//perfscan:ignore PS3044 sequential SMO iteration, step depends on previous
 	steps := 0
-	for step := 0; step < maxSteps; step++ {
-		steps = step + 1
-		// pass 1: select i over I_up and track the I_low maximum for stopping
-		iUp := -1
-		eUpMin := math.Inf(1)
-		eLowMax := math.Inf(-1)
-		for block, set := range sets {
-			for mask := set.up; mask != 0; mask &= mask - 1 {
-				t := block*64 + bits.TrailingZeros64(mask)
-				if e[t] <= eUpMin {
-					eUpMin, iUp = e[t], t
+	shrinkEvery := max(64, min(256, n/8))
+	for phase := range 2 {
+		var windowGain float64
+		var windowSteps int
+		bestGap := math.Inf(1)
+		remaining := n
+		var active []int
+		for steps < maxSteps {
+			steps++
+			// While the full gradient is current, reconsider every row at
+			// each shrinking pass. A formerly excluded bound can violate
+			// the margin again as the dual moves.
+			if phase == 0 && steps%shrinkEvery == 0 && remaining < n && active == nil {
+				resetSMOBlocks(sets, alpha, y, C)
+				remaining = n
+			}
+			iUp, eUpMin, eLowMax := svcWorkingSetExtrema(sets, e)
+			gap := eLowMax - eUpMin
+			if iUp < 0 || gap < tol || (remaining < n && gap < 10*tol) {
+				break // check the full set before accepting a reduced-set stop
+			}
+			if gap < bestGap {
+				bestGap = gap
+				windowGain, windowSteps = 0, 0
+			}
+
+			// Once the reduced solve ends, the second phase checks all rows.
+			if phase == 0 && steps%shrinkEvery == 0 {
+				dropped := shrinkSMOBlocks(sets, e, eUpMin, eLowMax)
+				remaining -= dropped
+				// A dense pass is cheaper for small inputs or a mostly full set.
+				if dropped > 0 && n >= 256 && remaining <= n/2 {
+					active = svcActiveRows(active, sets)
 				}
 			}
-			for mask := set.low; mask != 0; mask &= mask - 1 {
-				t := block*64 + bits.TrailingZeros64(mask)
-				if e[t] > eLowMax {
-					eLowMax = e[t]
-				}
-			}
-		}
-		gap := eLowMax - eUpMin
-		if iUp < 0 || gap < tol {
-			break // KKT satisfied to tolerance
-		}
-		if gap < bestGap {
-			bestGap = gap
-			windowGain, windowSteps = 0, 0
-		}
 
-		// pass 2: second-order selection of j over I_low
-		i := iUp
-		Ki := kc.column(i)
-		Kii := kc.diag[i]
-		jLow := -1
-		objMin := math.Inf(1)
-		for block, set := range sets {
-			for mask := set.low; mask != 0; mask &= mask - 1 {
-				t := block*64 + bits.TrailingZeros64(mask)
-				gradDiff := e[t] - eUpMin
-				if gradDiff > 0 {
-					eta := Kii + kc.diag[t] - 2*Ki[t]
-					if eta <= 0 {
-						eta = tau
-					}
-					obj := -(gradDiff * gradDiff) / eta
-					if obj <= objMin {
-						objMin = obj
-						jLow = t
-					}
-				}
-			}
-		}
-		if jLow < 0 {
-			break
-		}
-		j := jLow
-
-		// two-variable analytic sub-problem on (i, j)
-		a1, a2 := alpha[i], alpha[j]
-		y1, y2 := y[i], y[j]
-		eta := Kii + kc.diag[j] - 2*Ki[j]
-		if eta <= 0 {
-			eta = tau
-		}
-		gradDiff := e[j] - e[i]
-		a1new, a2new, move := svcPairStep(a1, a2, y1, y2, C, gradDiff/eta)
-		if a1new == a1 && a2new == a2 {
-			// Reselecting from identical alphas and errors repeats this pair.
-			break
-		}
-
-		// incremental gradient update: e_t += y1·Δα1·K(i,t) + y2·Δα2·K(j,t)
-		d1 := y1 * (a1new - a1)
-		d2 := y2 * (a2new - a2)
-		Kj := kc.column(j)
-		for t := range n {
-			//perfscan:ignore PS3075 bandwidth-bound axpy inside sequential SMO step
-			e[t] += d1*Ki[t] + d2*Kj[t]
-		}
-		alpha[i] = a1new
-		alpha[j] = a2new
-		sets[i/64].set(i, svcSMOStatus(y1, a1new, C))
-		sets[j/64].set(j, svcSMOStatus(y2, a2new, C))
-
-		windowGain += move * (gradDiff - 0.5*eta*move)
-		windowSteps++
-		if windowSteps == progressWindow {
-			if windowGain <= objectiveResolution {
+			i := iUp
+			Ki := kc.column(i)
+			j, eta := svcWorkingPartner(sets, e, kc.diag, Ki, kc.diag[i], eUpMin)
+			if j < 0 {
 				break
 			}
-			windowGain, windowSteps = 0, 0
+
+			// two-variable analytic sub-problem on (i, j)
+			a1, a2 := alpha[i], alpha[j]
+			y1, y2 := y[i], y[j]
+			gradDiff := e[j] - e[i]
+			a1new, a2new, move := svcPairStep(a1, a2, y1, y2, C, gradDiff/eta)
+			if a1new == a1 && a2new == a2 {
+				// Reselecting from identical alphas and errors repeats this pair.
+				break
+			}
+
+			// incremental gradient update: e_t += y1·Δα1·K(i,t) + y2·Δα2·K(j,t)
+			d1 := y1 * (a1new - a1)
+			d2 := y2 * (a2new - a2)
+			Kj := kc.column(j)
+			if active == nil {
+				for t := range n {
+					e[t] += d1*Ki[t] + d2*Kj[t]
+				}
+			} else {
+				for _, t := range active {
+					e[t] += d1*Ki[t] + d2*Kj[t]
+				}
+			}
+			alpha[i] = a1new
+			alpha[j] = a2new
+			sets[i/64].set(i, svcSMOStatus(y1, a1new, C))
+			sets[j/64].set(j, svcSMOStatus(y2, a2new, C))
+
+			windowGain += move * (gradDiff - 0.5*eta*move)
+			windowSteps++
+			if windowSteps == progressWindow {
+				if windowGain <= objectiveResolution {
+					break
+				}
+				windowGain, windowSteps = 0, 0
+			}
 		}
+		if remaining == n {
+			break
+		}
+		if active != nil {
+			restoreSMOErrors(kc, sets, alpha, y, e)
+		}
+		resetSMOBlocks(sets, alpha, y, C)
 	}
 
 	return alpha, m.calcRho(alpha, e, y, n), steps
