@@ -284,9 +284,8 @@ func (m *SVC) fit(x [][]float64, y []float64) (int, error) {
 	m.dualCoef = m.dualCoef[:0]
 	m.svAlpha = m.svAlpha[:0]
 	m.svY = m.svY[:0]
-	const svEps = 1e-12
 	for i := range n {
-		if alpha[i] > svEps {
+		if alpha[i] > 0 {
 			m.sv = append(m.sv, append([]float64(nil), x[i]...))
 			m.dualCoef = append(m.dualCoef, alpha[i]*yi[i])
 			m.svAlpha = append(m.svAlpha, alpha[i])
@@ -373,118 +372,10 @@ func (kc *kernelCache) column(i int) []float64 {
 	}
 	col := make([]float64, kc.n)
 	xi := kc.x[i]
-	// ATTEMPTED AND REVERTED: the distance identity ‖a-b‖² = ‖a‖² + ‖b‖² - 2a·b, with ‖xᵢ‖²
-	// precomputed once per sample. It replaces the difference form's 3 operations per dimension
-	// (sub, mul, add) with a dot product's 2, and removes the subtract that feeds the multiply.
-	// Measured interleaved on the 4000x20 scorecard fit: 5.95 vs 5.80 ms and 5.52 vs 5.44 — slower
-	// in both runs. At d=20 the difference loop is already tight, and the identity adds two norm
-	// loads plus a clamp for the cancellation case (‖·‖² can come out negative) per pair, which
-	// costs more than the saved operation. The textbook rewrite pays at large d, not here.
-	//
-	// A kernel column is n INDEPENDENT evaluations — entry t reads xi and x[t] and writes only
-	// col[t] — so banding it is race-free and bit-identical: each entry performs exactly the
-	// arithmetic it did before, and only which goroutine performs it moves. This is where the
-	// RBF fit spends its time: kernelCache.column was 40.6% of a serial profile, of which
-	// math.archExp alone is 11.4%.
-	//
-	// The "scaled at 1.02x on twelve cores" this comment used to carry does not reproduce.
-	// Measured on the 4000x20 scorecard fit: GOMAXPROCS=1 gives 7.49/7.28 ms against 5.69/5.66
-	// with all cores — 1.3x, not 1.02x. Parallelising the column is worth keeping.
-	//
-	// CORRECTED 2026-08-16 by instrumenting the loop. The paragraph that stood here concluded the
-	// solver was negligible and the gap was per-core kernel throughput. Both halves were wrong,
-	// and they were wrong because the column COUNT was assumed rather than counted:
-	//
-	//	                     was recorded here   actually measured (4000x20)
-	//	  kernel columns          ~156                44   (the cache hits far more than assumed)
-	//	  kernel evaluations      ~624k              176k
-	//	  scan index visits       ~312k "negligible" 632k
-	//
-	// The O(n) scans are the MAJORITY of the per-step work, outnumbering kernel evaluations 3.6
-	// to 1 — the opposite of the claim they replaced. Shrinking was dismissed on those bad numbers.
-	//
-	// What actually caps this fit is AMDAHL, and the number is decisive. Only the kernel column is
-	// parallelised; both working-set scans and the gradient update run serially. Measured on the
-	// scorecard fit: 6.82 ms at GOMAXPROCS=1 against 5.19 ms on twelve cores = 1.31x, which puts
-	// the parallelised fraction at 26.1%. A 73.9% serial remainder caps this design at 1.35x with
-	// INFINITE cores, so it is already at its ceiling: adding cores, or making the fan-out cheaper,
-	// cannot move it. Two attempts confirmed that prediction rather than beating it —
-	//
-	//	  persistent worker pool instead of per-column goroutine spawning   1.01x (n=4000)
-	//	  RBF specialised per column, hoisting the per-pair kernel switch   0.99x
-	//
-	// — both interleaved, alternating, first sample of each burst discarded. The CPU profile that
-	// motivated the first (45% pthread_cond_wait, 40% pthread_cond_signal) was idle workers parked
-	// on the barrier, not critical-path cost; a profile of a partly-serial program shows the
-	// waiting, and that is not where the time goes.
-	//
-	// THE LEVER IS THEREFORE THE SERIAL 74%, not the kernel: parallelise the two working-set scans
-	// (an argmin/max reduction — tie-breaking must reproduce the serial `<=` exactly to stay
-	// bit-identical) and the gradient update (embarrassingly parallel, one write per index).
-	// scikit-learn's libsvm is SINGLE-THREADED at 3.54 ms against our 6.82 ms serial, so ~1.9x
-	// per-core remains on top of that; the two are independent and either alone is insufficient.
-	//
-	// ATTEMPTED AND REVERTED: a fast exp for the x<=0 domain (range reduction plus a degree-6
-	// series, ~1.6e-7 relative error, verified against math.Exp). The reasoning looked safe —
-	// kernel values live in [0,1] and the SMO stopping tolerance is 1e-3, so 1e-7 is four orders
-	// below what the solver tests. Measured, the fit went from 5.79 ms to 9452 ms: 1600x SLOWER,
-	// which is the solver running to maxIter instead of converging in 78 steps.
-	//
-	// CORRECTED 2026-08-16: there is NO accuracy budget, and framing it as one is what made the
-	// 1600x look like an accuracy failure. Injecting a controlled relative perturbation into every
-	// kernel value and sweeping its magnitude (4000x20, steps and test accuracy recorded):
-	//
-	//	  none   79 steps   7.24 ms      1e-15   79 steps    7.59 ms
-	//	  1e-16  2025 steps 66.60 ms     1e-14   2025 steps 63.18 ms
-	//	  1e-13  79 steps   7.84 ms      1e-9    79 steps    7.97 ms
-	//	  1e-7   79 steps   8.03 ms
-	//
-	// The damage is NOT monotonic in the error: one-ulp noise costs 9x while 1e-7 costs nothing.
-	// The SMO trajectory is chaotically sensitive to WHICH pair each step selects, so any change to
-	// the kernel values is a coin flip, and an error bound cannot predict the outcome. A faster exp
-	// is therefore admissible exactly when it is MEASURED to keep the step count, per dataset —
-	// never on the strength of its accuracy.
-	//
-	// Test accuracy stayed 1.0000 in every case, including the stalled ones: the cost is time, not
-	// correctness. And 2025 = the stall detector's 2000-step window plus the 25 it took to get
-	// there, so the detector is what turns the recorded 1600x into 9x. It is load-bearing.
-	//
-	// Where the serial time actually goes, measured by timing the column work in isolation rather
-	// than reading it off a profile (the profiles here disagreed with each other and both misread
-	// background scavenger samples as critical path):
-	//
-	//	  44 columns x 4000 evaluations   3.68 ms of the 6.82 ms fit   54%
-	//	  of which math.Exp                12.39 ns/eval               32% of the whole fit
-	//	  of which the distance loop        9.58 ns/eval
-	//
-	// The distance loop is NOT latency-bound on its accumulator chain as its shape suggests: four
-	// independent accumulators buy only 1.16x.
-	//
-	// The original scalar budget was as follows. Go's assembly math.Exp on arm64 ran at 10.27 ns
-	// standalone (8.51 ns 4-way interleaved, so only 1.21x of scalar ILP was left on the table):
-	//
-	//	  kernel columns     3.68 ms   54%
-	//	    math.Exp         1.81 ms   27%   176k x 10.27 ns
-	//	    distance loop    1.87 ms   27%
-	//	  solver + updates   3.14 ms   46%   948k visits = 3.31 ns/visit
-	//	  TOTAL              6.82 ms         scikit-learn's WHOLE fit: 3.54 ms
-	//
-	// With math.Exp entirely free this fit would still be 5.01 ms, and with the entire kernel free
-	// it would be 3.14 ms. That budget correctly said a kernel optimisation alone could not establish
-	// overall leadership, but incorrectly treated scalar math.Exp as the only available execution
-	// shape.
-	//
-	// CORRECTED 2026-08-24: preserve the scalar squared-distance accumulation order, stage the
-	// completed distances in the destination column, then evaluate one ExpScaledF64 batch per band.
-	// On M2 Pro with GOEXPERIMENT=simd, seven order-alternated frozen pre/post pairs all won: median
-	// 10.726 ms -> 8.948 ms (1.2218x) with no allocation-count increase. A same-binary scalar control
-	// showed 1.3078x at GOMAXPROCS=12 and 1.3785x at GOMAXPROCS=1. The acceptance gate retained the
-	// exact 79-step SMO trajectory and 42 support vectors; maximum decision delta was 3.33e-15,
-	// decision signs matched, and repeated SIMD fits were bit-deterministic.
-	//
-	// This standalone gain narrows but does not close the incumbent gap: the candidate's best fresh
-	// process was 4.71 ms versus scikit-learn 1.9.0 at 3.6215 ms on identical data (1.30x behind).
-	// Batched/decomposition SMO therefore remains the next frontier for overall leadership.
+	// Each band owns its output rows. The RBF path accumulates squared
+	// feature differences directly, in order, and batches exponentials
+	// after the distances are complete. Rounding in these columns can
+	// change the solver's working-set trajectory.
 	if kc.m.cfg.kernel == SVMKernelRBF && !kc.m.forceScalarRBF {
 		parallelBands(kc.n, len(xi), func(lo, hi int) {
 			rbfColumnBand(col[lo:hi], xi, kc.x[lo:hi], kc.m.gammaVal)
@@ -543,18 +434,16 @@ func (m *SVC) smo(kc *kernelCache, y []float64, n int) ([]float64, float64, int)
 		maxSteps = lim // WSS steps are single pairs, not sweeps; ensure room to converge
 	}
 
-	// Stall detector. SMO is supposed to drive the KKT gap monotonically toward tol; if it stops
-	// improving, further steps are wasted and the loop would otherwise grind to maxSteps. That is
-	// not hypothetical: on amd64 this fit EXHAUSTS 400,000 steps where arm64 converges in 78,
-	// because the arithmetic differs by enough that the working-set choice stops making progress
-	// (this package has measured that a 1.6e-7 kernel perturbation is sufficient to cause it).
-	//
-	// Terminating on a stalled gap returns the best solution found rather than the one maxSteps
-	// happens to land on, and costs nothing on a converging fit, where the gap improves until the
-	// tol check fires first.
+	// The KKT gap can grow between successful steps. Measure progress in
+	// the dual objective, whose upper bound is n*C because the penalty
+	// term is nonnegative. Guard ill-conditioned fits when a whole
+	// window gains less than floating-point resolution at that scale and
+	// the KKT gap has also stopped improving.
+	const progressWindow = 2000
+	objectiveResolution := C * (float64(n) * 0x1p-52)
+	var windowGain float64
+	var windowSteps int
 	bestGap := math.Inf(1)
-	stall := 0
-	const stallWindow = 2000
 
 	//perfscan:ignore PS3044 sequential SMO iteration, step depends on previous
 	steps := 0
@@ -578,13 +467,13 @@ func (m *SVC) smo(kc *kernelCache, y []float64, n int) ([]float64, float64, int)
 				}
 			}
 		}
-		if iUp < 0 || eLowMax-eUpMin < tol {
+		gap := eLowMax - eUpMin
+		if iUp < 0 || gap < tol {
 			break // KKT satisfied to tolerance
 		}
-		if gap := eLowMax - eUpMin; gap < bestGap-1e-12 {
-			bestGap, stall = gap, 0
-		} else if stall++; stall > stallWindow {
-			break // gap has not improved in stallWindow steps: no further progress is available
+		if gap < bestGap {
+			bestGap = gap
+			windowGain, windowSteps = 0, 0
 		}
 
 		// pass 2: second-order selection of j over I_low
@@ -618,43 +507,15 @@ func (m *SVC) smo(kc *kernelCache, y []float64, n int) ([]float64, float64, int)
 		// two-variable analytic sub-problem on (i, j)
 		a1, a2 := alpha[i], alpha[j]
 		y1, y2 := y[i], y[j]
-		s := y1 * y2
-		var L, H float64
-		if y1 != y2 {
-			//perfscan:ignore PS3082 scalar box-clip min/max, per-step not loop
-			L = math.Max(0, a2-a1)
-			//perfscan:ignore PS3082 scalar box-clip min/max, per-step not loop
-			H = math.Min(C, C+a2-a1)
-		} else {
-			//perfscan:ignore PS3082 scalar box-clip min/max, per-step not loop
-			L = math.Max(0, a2+a1-C)
-			//perfscan:ignore PS3082 scalar box-clip min/max, per-step not loop
-			H = math.Min(C, a2+a1)
-		}
-		if L >= H {
-			continue
-		}
 		eta := Kii + kc.diag[j] - 2*Ki[j]
 		if eta <= 0 {
 			eta = tau
 		}
-		a2new := a2 + y2*(e[i]-e[j])/eta
-		if a2new < L {
-			a2new = L
-		} else if a2new > H {
-			a2new = H
-		}
-		if math.Abs(a2new-a2) < 1e-12*(a2new+a2+1e-12) {
-			continue
-		}
-		a1new := a1 + s*(a2-a2new)
-		// guard tiny box violations from round-off
-		if a1new < 0 {
-			a2new += s * a1new
-			a1new = 0
-		} else if a1new > C {
-			a2new += s * (a1new - C)
-			a1new = C
+		gradDiff := e[j] - e[i]
+		a1new, a2new, move := svcPairStep(a1, a2, y1, y2, C, gradDiff/eta)
+		if a1new == a1 && a2new == a2 {
+			// Reselecting from identical alphas and errors repeats this pair.
+			break
 		}
 
 		// incremental gradient update: e_t += y1·Δα1·K(i,t) + y2·Δα2·K(j,t)
@@ -669,9 +530,41 @@ func (m *SVC) smo(kc *kernelCache, y []float64, n int) ([]float64, float64, int)
 		alpha[j] = a2new
 		sets[i/64].set(i, svcSMOStatus(y1, a1new, C))
 		sets[j/64].set(j, svcSMOStatus(y2, a2new, C))
+
+		windowGain += move * (gradDiff - 0.5*eta*move)
+		windowSteps++
+		if windowSteps == progressWindow {
+			if windowGain <= objectiveResolution {
+				break
+			}
+			windowGain, windowSteps = 0, 0
+		}
 	}
 
 	return alpha, m.calcRho(alpha, e, y, n), steps
+}
+
+// svcPairStep moves i in direction yi and j in direction -yj, keeping
+// their signed sum constant to rounding precision. Assigning a reached
+// endpoint exactly keeps roundoff from creating a spurious free variable.
+func svcPairStep(ai, aj, yi, yj, C, requested float64) (nextI, nextJ, move float64) {
+	var boundI, boundJ float64
+	if yi > 0 {
+		boundI = C
+	}
+	if yj < 0 {
+		boundJ = C
+	}
+	roomI, roomJ := math.Abs(boundI-ai), math.Abs(boundJ-aj)
+	move = min(requested, roomI, roomJ)
+	nextI, nextJ = ai+yi*move, aj-yj*move
+	if move == roomI {
+		nextI = boundI
+	}
+	if move == roomJ {
+		nextJ = boundJ
+	}
+	return nextI, nextJ, move
 }
 
 const (

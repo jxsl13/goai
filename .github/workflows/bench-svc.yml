@@ -1,9 +1,16 @@
 name: Benchmark SVC against scikit-learn
 on:
   workflow_dispatch:
+    inputs:
+      baseline:
+        description: Previous revision for the matched fit comparison
+        required: true
+        type: string
   pull_request:
     paths:
       - ".github/workflows/bench-svc.yml"
+      - "classic/svm*.go"
+      - "testdata/bench_svc_working_sets.py"
 
 permissions:
   contents: read
@@ -11,36 +18,61 @@ permissions:
 jobs:
   compare:
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, ubuntu-24.04-arm]
     env:
       CGO_ENABLED: "0"
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
     steps:
       - uses: actions/checkout@v7
+        with:
+          path: current
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/checkout@v7
+        with:
+          path: previous
+          ref: ${{ github.event.pull_request.base.sha || inputs.baseline }}
       - uses: actions/setup-go@v6
         with:
-          go-version-file: go.mod
+          go-version-file: current/go.mod
           cache: false
       - uses: actions/setup-python@v6
         with:
           python-version: "3.14"
       - name: Install comparison libraries
-        run: python -m pip install numpy==2.5.5 scikit-learn==1.9.1
-      - name: Identify the benchmark host
+        run: python -m pip install numpy==2.5.5 scipy==1.18.1 scikit-learn==1.9.1
+      - name: Compare SVC fitting and convergence
         run: |
-          lscpu
-          go version
-          go env GOARCH GOAMD64 GOARM64 CGO_ENABLED
-      - name: Compare both Go builds on the same runner
-        run: |
-          for experiment in "" simd; do
-            export GOEXPERIMENT="$experiment"
-            echo "Go build: ${GOEXPERIMENT:-portable}"
-            go test -c -o "$RUNNER_TEMP/classic.test" ./classic
-            for procs in 1 "$(nproc)"; do
-              GOMAXPROCS="$procs" python testdata/bench_svc_fit.py "$RUNNER_TEMP/classic.test"
+          mkdir -p results
+          {
+            lscpu
+            go version
+            go env -json GOARCH GOAMD64 GOARM64 CGO_ENABLED
+            python --version
+            python -m pip freeze
+            git -C current rev-parse HEAD
+            git -C previous rev-parse HEAD
+          } > results/host.txt
+          cp current/classic/svm_compare_test.go previous/classic/
+          for build in portable simd; do
+            export GOEXPERIMENT=""
+            if [ "$build" = simd ]; then export GOEXPERIMENT=simd; fi
+            go -C current test -cpu="1,$(nproc)" -run '^TestSVC' -count=1 ./classic
+            for rev in previous current; do
+              go -C "$rev" test -c -o "$RUNNER_TEMP/$rev-$build.test" ./classic
+            done
+            for workers in $(printf '%s\n' 1 "$(nproc)" | sort -un); do
+              python current/testdata/bench_svc_working_sets.py --current "$RUNNER_TEMP/current-$build.test" \
+                --previous "$RUNNER_TEMP/previous-$build.test" --workers "$workers" --rounds 6 \
+                --output "results/$build-$workers"
             done
           done
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: svc-${{ matrix.os }}
+          path: results
