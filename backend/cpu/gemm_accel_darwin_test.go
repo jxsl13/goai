@@ -4,6 +4,7 @@ package cpu
 
 import (
 	"math"
+	"runtime"
 	"testing"
 
 	"github.com/jxsl13/goai/backend"
@@ -11,8 +12,8 @@ import (
 )
 
 func TestM2NEONCheckpointPreservesExceptionalResults(t *testing.T) {
-	if !std.ParallelMatMul(4) {
-		t.Skip("requires a native M2 Pro worker budget of at least four")
+	if m2ProjectionWorkers < 4 || !m2NEONCheckpointWorkers(runtime.GOMAXPROCS(0)) {
+		t.Skip("requires a native M2 Pro with eight to twelve Go workers and at least four native threads")
 	}
 	const m, k, n = 4, 1024, 2048
 	a := tensor.Ones(tensor.F32, tensor.Shape{m, k})
