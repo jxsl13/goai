@@ -41,3 +41,16 @@ func gemmF32RowsCols(A, B, C []float32, loRow, hiRow, k, n, jLo, jHi int) {
 		gemmF32BandDirectCols(A, B, C, m6end, hiRow, k, n, jLo, n16end)
 	}
 }
+
+// mhaCompactScoresF32 writes the live score prefix directly with stride n.
+func mhaCompactScoresF32(a, b, out []float32, m, k, sk, n int) bool {
+	if !gemmAsmF32Ok(m, n) || m%6 != 0 || n%16 != 0 {
+		return false
+	}
+	for i := 0; i < m; i += 6 {
+		for j := 0; j < n; j += 16 {
+			gemmF32Tile6x16AVX2(&a[i*k], &b[j], &out[i*n+j], k, k, sk, n)
+		}
+	}
+	return true
+}

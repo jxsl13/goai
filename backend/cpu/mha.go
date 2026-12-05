@@ -198,25 +198,20 @@ func mhaFwdGemmBand(q, kt, vh, out []float32, g mhaGeo, h, i0, iN int) {
 	if g.causal {
 		jHi = min((g.off+i0+iN+15)&^15, sk)
 	}
-	gemmF32RowsCols(qb, kth, sb, 0, iN, dk, sk, 0, jHi)
-	mhaSoftmaxBandF32(sb, g, h, i0, iN)
-	// P·V. The score gemm above is column-bounded to jHi but the P·V contraction was
-	// not — it multiplied the full sk columns even though the softmax zeroed every
-	// weight in [jHi, sk) (every band row's jmax ≤ jHi). P·V is the larger of the two
-	// band gemms, so for causal shapes ~1/3 of all forward gemm flops were spent on
-	// provably-zero weights. Bound the contraction to jHi: compact each row's live
-	// [0,jHi) weights to stride jHi (in place — jHi ≤ sk so the forward row copy never
-	// clobbers an unread row) and read only the first jHi rows of V. The dropped
-	// columns held exactly 0.0, so 0·v=0 adds nothing — the retained terms keep their
-	// order, so the result matches the full-width gemm within the f32 MHA parity budget.
-	if jHi < sk {
-		for r := 1; r < iN; r++ {
-			copy(sb[r*jHi:r*jHi+jHi], sb[r*sk:r*sk+jHi])
-		}
-		gemmF32Rows(sb, vhh, ob, 0, iN, jHi, dk)
+	stride := sk
+	if jHi < sk && mhaCompactScoresF32(qb, kth, sb, iN, dk, sk, jHi) {
+		stride = jHi
 	} else {
-		gemmF32Rows(sb, vhh, ob, 0, iN, sk, dk)
+		gemmF32RowsCols(qb, kth, sb, 0, iN, dk, sk, 0, jHi)
 	}
+	mhaSoftmaxBandF32Strided(sb, g, h, i0, iN, stride)
+	// P·V only needs the columns computed by the score GEMM.
+	if jHi < stride {
+		for r := 1; r < iN; r++ {
+			copy(sb[r*jHi:r*jHi+jHi], sb[r*stride:r*stride+jHi])
+		}
+	}
+	gemmF32Rows(sb, vhh, ob, 0, iN, jHi, dk)
 	for r := range iN {
 		copy(out[(i0+r)*dm+qOff:(i0+r)*dm+qOff+dk], ob[r*dk:(r+1)*dk])
 	}
@@ -228,12 +223,16 @@ func mhaFwdGemmBand(q, kt, vh, out []float32, g mhaGeo, h, i0, iN int) {
 // f32 once, and every masked column is zeroed so a following full-rectangle
 // P·V gemm adds exactly 0 for it.
 func mhaSoftmaxBandF32(sb []float32, g mhaGeo, h, i0, iN int) {
+	mhaSoftmaxBandF32Strided(sb, g, h, i0, iN, g.sk)
+}
+
+func mhaSoftmaxBandF32Strided(sb []float32, g mhaGeo, h, i0, iN, stride int) {
 	if vexpF32Fast {
 		// SIMD perf build: f32-native band softmax with a vectorized exp — 4-wide
 		// NEON on arm64, 8-wide AVX2 on amd64 (vexp.go / vexp_amd64.go). After the
 		// T657 gemm routing, scalar math.Exp was ~35% of the forward. Compile-time
 		// const: the plain (no-simd) build keeps this scalar body bit-for-bit.
-		mhaSoftmaxBandVexpF32(sb, g, h, i0, iN)
+		mhaSoftmaxBandVexpF32(sb, g, h, i0, iN, stride)
 		return
 	}
 	sk := g.sk
@@ -243,7 +242,7 @@ func mhaSoftmaxBandF32(sb []float32, g mhaGeo, h, i0, iN int) {
 	for r := range iN {
 		i := i0 + r
 		jmin, jmax := g.bounds(i)
-		sr := sb[r*sk : (r+1)*sk : (r+1)*sk]
+		sr := sb[r*stride : (r+1)*stride : (r+1)*stride]
 		m := math.Inf(-1)
 		for j := jmin; j < jmax; j++ {
 			x := float64(sr[j]) * g.scale

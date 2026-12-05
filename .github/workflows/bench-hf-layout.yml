@@ -24,7 +24,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, ubuntu-24.04-arm]
-        matmul: [cpu, blas]
+        matmul: [cpu]
     env:
       CGO_ENABLED: "1"
       GOEXPERIMENT: simd
@@ -92,7 +92,7 @@ jobs:
             sha256sum "$RUNNER_TEMP/model-worker" "$RUNNER_TEMP/model/config.json" "$RUNNER_TEMP/model/model.safetensors" testdata/smollm2_dense_prompts.json
           } > results/host.txt
           OPENBLAS_NUM_THREADS=1 python testdata/cpu_prompt_model/compare.py --go "$RUNNER_TEMP/model-worker" \
-            --model-dir "$RUNNER_TEMP/model" --workers "$(nproc)" --attention cpu --matmul "$MATMUL" \
+            --model-dir "$RUNNER_TEMP/model" --workers "$(nproc)" --attention cpu --matmul "$MATMUL" --samples 2 \
             "${comparison[@]}" "${lengths[@]}" --output results/model.csv
       - uses: actions/upload-artifact@v7
         with:

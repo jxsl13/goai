@@ -18,3 +18,5 @@ func gemmF32Rows(A, B, C []float32, loRow, hiRow, k, n int) {
 func gemmF32RowsCols(A, B, C []float32, loRow, hiRow, k, n, jLo, jHi int) {
 	gemmF32RowsColsPortable(A, B, C, loRow, hiRow, k, n, jLo, jHi)
 }
+
+func mhaCompactScoresF32(a, b, out []float32, m, k, sk, n int) bool { return false }

@@ -427,13 +427,12 @@ func logF32(x float32) float32 {
 // ~90 post-clamp → ≤ 6e-6 relative on the weight), the poly adds ~3e-7, and
 // the 4-lane f32 sum of ≤ sk positives adds ≤ sk/4·2⁻²⁴ — all far inside the
 // 5e-5 f32 MHA parity budget dominated by the surrounding f32-native gemms.
-func mhaSoftmaxBandVexpF32(sb []float32, g mhaGeo, h, i0, iN int) {
-	sk := g.sk
+func mhaSoftmaxBandVexpF32(sb []float32, g mhaGeo, h, i0, iN, stride int) {
 	scale := float32(g.scale)
 	for r := range iN {
 		i := i0 + r
 		jmin, jmax := g.bounds(i)
-		sr := sb[r*sk : (r+1)*sk : (r+1)*sk]
+		sr := sb[r*stride : (r+1)*stride : (r+1)*stride]
 		span := sr[jmin:jmax]
 		m := float32(math.Inf(-1))
 		if g.slopes != nil {
