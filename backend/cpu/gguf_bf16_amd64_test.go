@@ -10,9 +10,9 @@ import (
 	"github.com/jxsl13/goai/tensor"
 )
 
-func TestResidentBF16WideAVX512MatchesPortable(t *testing.T) {
-	if !gemmHasAVX512 {
-		t.Skip("AVX-512 unavailable")
+func TestResidentBF16WideMatchesPortable(t *testing.T) {
+	if !bf16CheckpointSupported {
+		t.Skip("packed BF16 projection instructions unavailable")
 	}
 	const m, n, k = 129, 288, 516
 	x := tensor.New(tensor.F32, tensor.Shape{m, k})
@@ -38,9 +38,9 @@ func TestResidentBF16WideAVX512MatchesPortable(t *testing.T) {
 	}
 	got := make([]float32, m*n)
 	if !handle.(*residentBF16Weight).matmulWide(x.Storage().F32(), got, m) {
-		t.Fatal("wide BF16 projection did not use AVX-512")
+		t.Fatal("wide BF16 projection did not use the packed kernel")
 	}
 	if !slices.Equal(got, want.Storage().F32()) {
-		t.Fatal("wide AVX-512 projection differs from portable BF16")
+		t.Fatal("wide packed projection differs from portable BF16")
 	}
 }
