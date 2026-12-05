@@ -263,6 +263,24 @@ func ExampleSwiGLU() {
 	// Output: (2, 4)
 }
 
+// ForwardCheckpoint accepts checkpoint-order gate and up weights as transpose
+// views of their stored rows.
+func ExampleSwiGLU_ForwardCheckpoint() {
+	gateRows := tensor.Ones(tensor.F32, tensor.Shape{128, 256})
+	upRows := tensor.Ones(tensor.F32, tensor.Shape{128, 256})
+	gate, _ := gateRows.Transpose(0, 1)
+	up, _ := upRows.Transpose(0, 1)
+	ff := nn.SwiGLU{
+		Wgate: gate,
+		Wup:   up,
+		Wdown: tensor.Ones(tensor.F32, tensor.Shape{128, 256}),
+	}
+	x := tensor.Ones(tensor.F32, tensor.Shape{2, 256})
+	y, _ := ff.ForwardCheckpoint(backend.NewContext(), x)
+	fmt.Println(y.Shape())
+	// Output: (2, 256)
+}
+
 // SGD is plain stochastic gradient descent: each Step nudges every parameter a
 // little way down its gradient. One step on p=[1,2] with gradient [0.5,0.5] and
 // learning rate 0.1 gives [0.95, 1.95].

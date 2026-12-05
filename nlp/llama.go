@@ -344,15 +344,7 @@ func (m *Llama) forwardBlock(ctx *backend.Context, x *tensor.Tensor, layer int, 
 	if err != nil {
 		return nil, err
 	}
-	q, err := project(layerCtx, xb, b.Wq)
-	if err != nil {
-		return nil, err
-	}
-	k, err := project(layerCtx, xb, b.Wk)
-	if err != nil {
-		return nil, err
-	}
-	v, err := project(layerCtx, xb, b.Wv)
+	q, k, v, err := b.projectQKV(layerCtx, xb)
 	if err != nil {
 		return nil, err
 	}
@@ -403,7 +395,7 @@ func (m *Llama) forwardBlock(ctx *backend.Context, x *tensor.Tensor, layer int, 
 	if err != nil {
 		return nil, err
 	}
-	ff, err := b.FFN.Forward(layerCtx, xf)
+	ff, err := b.FFN.ForwardCheckpoint(layerCtx, xf)
 	if err != nil {
 		return nil, err
 	}
@@ -412,6 +404,22 @@ func (m *Llama) forwardBlock(ctx *backend.Context, x *tensor.Tensor, layer int, 
 		return nil, err
 	}
 	return exec1(layerCtx, backend.OpAdd, nil, x, ff)
+}
+
+func (b *LlamaBlock) projectQKV(ctx *backend.Context, x *tensor.Tensor) (q, k, v *tensor.Tensor, err error) {
+	if projected, handled, err := backend.TryParallelMatMul(ctx, x, b.Wq, b.Wk, b.Wv); handled {
+		return projected[0], projected[1], projected[2], err
+	}
+	q, err = project(ctx, x, b.Wq)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	k, err = project(ctx, x, b.Wk)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	v, err = project(ctx, x, b.Wv)
+	return q, k, v, err
 }
 
 // project computes x·W (a bias-free linear layer).
