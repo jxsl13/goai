@@ -1,6 +1,10 @@
 package tensor
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/jxsl13/goai/internal/strided"
+)
 
 // Tensor is an n-dimensional view over a shared Storage (§I.L0). shape and
 // strides describe this view; offset is its base element position in the
@@ -188,35 +192,11 @@ type gatherElem interface{ ~float32 | ~float64 | ~uint16 }
 // S/D pairs where the plain Go conversion IS the desired numeric cast
 // (float32/float64 combos, or S==D for raw uint16 half bits) — for f16↔f32
 // value conversion use the generic setF64 path instead.
-// gatherBlocked2D gathers a rank-2 strided view into a contiguous dst in 32×32 tiles.
-// For a transpose (innermost stride = #rows) the naive row-major walk reads src down a
-// full column between consecutive writes, thrashing the cache; tiling keeps each block's
-// source footprint cache-resident. Same (i,j)→dst[i*cols+j] mapping as gatherCast, just
-// reordered — bit-identical values.
-func gatherBlocked2D[S, D gatherElem](dst []D, src []S, rows, cols, s0, s1, off int) {
-	const blk = 16
-	//perfscan:ignore PS3051 gatherRows already bulk copy() per row, optimal
-	for i0 := 0; i0 < rows; i0 += blk {
-		iMax := min(i0+blk, rows)
-		for j0 := 0; j0 < cols; j0 += blk {
-			jMax := min(j0+blk, cols)
-			for i := i0; i < iMax; i++ {
-				d := dst[i*cols+j0 : i*cols+jMax]
-				s := off + i*s0 + j0*s1
-				for p := range d { // increment the source offset (no per-element multiply)
-					d[p] = D(src[s])
-					s += s1
-				}
-			}
-		}
-	}
-}
-
 func gatherCast[S, D gatherElem](dst []D, src []S, shape Shape, strides Strides, off int) {
 	nd := len(shape)
 	// Hoist the INNERMOST axis out of the odometer: its stride is constant across a
 	// run, so the run is a straight strided walk and the odometer ticks once per run
-	// instead of once per element (the same trick gatherBlocked2D uses inline).
+	// instead of once per element (as in strided.GatherMatrix).
 	// Traversal order and the per-element D() conversion are unchanged, and over a
 	// full run the innermost axis contributes inner*sInner - sInner*inner = 0 to off,
 	// so the outer tick is identical — bit-identical values.
@@ -460,31 +440,31 @@ func (t *Tensor) Cast(dtype Dtype) *Tensor {
 	switch {
 	case sd == F64 && dtype == F32:
 		if blk2d {
-			gatherBlocked2D(out.storage.F32()[:n], t.storage.F64(), cshape[0], cshape[1], cstrides[0], cstrides[1], t.offset)
+			strided.GatherMatrix(out.storage.F32()[:n], t.storage.F64(), cshape[0], cshape[1], cstrides[0], cstrides[1], t.offset)
 		} else {
 			gatherCast(out.storage.F32()[:n], t.storage.F64(), cshape, cstrides, t.offset)
 		}
 	case sd == F32 && dtype == F64:
 		if blk2d {
-			gatherBlocked2D(out.storage.F64()[:n], t.storage.F32(), cshape[0], cshape[1], cstrides[0], cstrides[1], t.offset)
+			strided.GatherMatrix(out.storage.F64()[:n], t.storage.F32(), cshape[0], cshape[1], cstrides[0], cstrides[1], t.offset)
 		} else {
 			gatherCast(out.storage.F64()[:n], t.storage.F32(), cshape, cstrides, t.offset)
 		}
 	case sd == dtype && dtype == F32:
 		if blk2d {
-			gatherBlocked2D(out.storage.F32()[:n], t.storage.F32(), cshape[0], cshape[1], cstrides[0], cstrides[1], t.offset)
+			strided.GatherMatrix(out.storage.F32()[:n], t.storage.F32(), cshape[0], cshape[1], cstrides[0], cstrides[1], t.offset)
 		} else {
 			gatherCast(out.storage.F32()[:n], t.storage.F32(), cshape, cstrides, t.offset)
 		}
 	case sd == dtype && dtype == F64:
 		if blk2d {
-			gatherBlocked2D(out.storage.F64()[:n], t.storage.F64(), cshape[0], cshape[1], cstrides[0], cstrides[1], t.offset)
+			strided.GatherMatrix(out.storage.F64()[:n], t.storage.F64(), cshape[0], cshape[1], cstrides[0], cstrides[1], t.offset)
 		} else {
 			gatherCast(out.storage.F64()[:n], t.storage.F64(), cshape, cstrides, t.offset)
 		}
 	case sd == dtype && (dtype == F16 || dtype == BF16):
 		if blk2d {
-			gatherBlocked2D(out.storage.U16()[:n], t.storage.U16(), cshape[0], cshape[1], cstrides[0], cstrides[1], t.offset)
+			strided.GatherMatrix(out.storage.U16()[:n], t.storage.U16(), cshape[0], cshape[1], cstrides[0], cstrides[1], t.offset)
 		} else {
 			gatherCast(out.storage.U16()[:n], t.storage.U16(), cshape, cstrides, t.offset)
 		}
@@ -548,7 +528,7 @@ func (t *Tensor) Contiguous() *Tensor {
 		case rowRuns:
 			gatherRows(out.storage.F32()[:n], t.storage.F32(), cshape, cstrides, t.offset)
 		case blk2d:
-			gatherBlocked2D(out.storage.F32()[:n], t.storage.F32(), cshape[0], cshape[1], cstrides[0], cstrides[1], t.offset)
+			strided.GatherMatrix(out.storage.F32()[:n], t.storage.F32(), cshape[0], cshape[1], cstrides[0], cstrides[1], t.offset)
 		default:
 			gatherCast(out.storage.F32()[:n], t.storage.F32(), cshape, cstrides, t.offset)
 		}
@@ -557,7 +537,7 @@ func (t *Tensor) Contiguous() *Tensor {
 		case rowRuns:
 			gatherRows(out.storage.F64()[:n], t.storage.F64(), cshape, cstrides, t.offset)
 		case blk2d:
-			gatherBlocked2D(out.storage.F64()[:n], t.storage.F64(), cshape[0], cshape[1], cstrides[0], cstrides[1], t.offset)
+			strided.GatherMatrix(out.storage.F64()[:n], t.storage.F64(), cshape[0], cshape[1], cstrides[0], cstrides[1], t.offset)
 		default:
 			gatherCast(out.storage.F64()[:n], t.storage.F64(), cshape, cstrides, t.offset)
 		}
@@ -567,7 +547,7 @@ func (t *Tensor) Contiguous() *Tensor {
 		case rowRuns:
 			gatherRows(out.storage.U16()[:n], t.storage.U16(), cshape, cstrides, t.offset)
 		case blk2d:
-			gatherBlocked2D(out.storage.U16()[:n], t.storage.U16(), cshape[0], cshape[1], cstrides[0], cstrides[1], t.offset)
+			strided.GatherMatrix(out.storage.U16()[:n], t.storage.U16(), cshape[0], cshape[1], cstrides[0], cstrides[1], t.offset)
 		default:
 			gatherCast(out.storage.U16()[:n], t.storage.U16(), cshape, cstrides, t.offset)
 		}

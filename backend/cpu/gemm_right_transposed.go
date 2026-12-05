@@ -20,7 +20,7 @@ func matmulRightTransposedF64(a, b, out *tensor.Tensor, m, k, n int) bool {
 		return true
 	}
 	if a.Strides()[1] != 1 || a.Strides()[0] < 0 {
-		a = matContiguousF64(a)
+		a = matContiguous(a)
 	}
 	x := a.Storage().F64()[a.Offset():]
 	weights := b.Storage().F64()[b.Offset():]
@@ -131,7 +131,7 @@ func dotPairF64x4(a0, a1, b0, b1, b2, b3, c0, c1 []float64) {
 func packedRightF64(a *tensor.Tensor, weights, dst []float64, m, k, n, ldb int) {
 	// The band kernels consume dense rows. Materialize the smaller left
 	// operand when needed, including a non-unit leading dimension.
-	a = matContiguousF64(a)
+	a = matContiguous(a)
 	x := a.Storage().F64()
 	const width = 8
 	parallelWork((n+width-1)/width, width*m*k, func(lo, hi int) {

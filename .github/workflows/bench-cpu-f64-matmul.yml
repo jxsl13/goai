@@ -1,4 +1,4 @@
-name: Benchmark CPU float64 matrix views
+name: Benchmark CPU matrix views
 on:
   workflow_dispatch:
     inputs:
@@ -9,6 +9,11 @@ on:
   pull_request:
     paths:
       - ".github/workflows/bench-cpu-f64-matmul.yml"
+      - "backend/cpu/gemm.go"
+      - "backend/cpu/gemm_accel_darwin.go"
+      - "backend/cpu/gemm_views*"
+      - "internal/strided/**"
+      - "testdata/cpu_f32_view_shapes.csv"
 
 permissions:
   contents: read
@@ -16,7 +21,7 @@ permissions:
 jobs:
   compare:
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
@@ -71,6 +76,10 @@ jobs:
           for workers in $(printf '%s\n' 1 "$(nproc)" | sort -un); do
             python current/testdata/bench_cpu_f64.py "${args[@]}" --workers "$workers" \
               --rounds 6 --output "results/cpu-$workers.csv"
+          done
+          for workers in $(printf '%s\n' 1 "$(nproc)" | sort -un); do
+            python current/testdata/bench_cpu_f64.py "${args[@]}" --workers "$workers" --dtype f32 \
+              --shapes current/testdata/cpu_f32_view_shapes.csv --rounds 12 --output "results/views-f32-$workers.csv"
           done
       - name: Repeat contiguous and tall SIMD controls in isolation
         run: |

@@ -1,0 +1,14 @@
+case,operation,rows,inner,columns,layout,padded
+short-head,allocate,1,576,8192,nt,false
+two-rows,reuse,2,2048,1024,nt,true
+qkv-decode,reuse,8,576,576,nt,false
+small-gate,reuse,32,576,1536,nt,false
+short-output,allocate,32,576,4096,nt,false
+prompt-gate,reuse,128,576,1536,nt,false
+prompt-down,reuse,128,1536,576,nt,false
+large-gate,reuse,512,576,1536,nt,false
+offset-tail,reuse,17,257,513,nt,true
+two-views,reuse,33,255,129,tt,true
+offset-single,allocate,1,65,257,nt,true
+contiguous-gate,reuse,128,576,1536,nn,false
+contiguous-small,allocate,9,65,33,nn,false

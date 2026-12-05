@@ -11,6 +11,22 @@ package accel
 #cgo CFLAGS: -DACCELERATE_NEW_LAPACK=1
 #cgo LDFLAGS: -framework Accelerate
 #include <Accelerate/Accelerate.h>
+#include <stdint.h>
+#include <string.h>
+
+static int sgemm_views(const float *a, const float *b, float *c, int m, int k, int n,
+                       int lda, int ldb, int ta, int tb) {
+    cblas_sgemm(CblasRowMajor, ta ? CblasTrans : CblasNoTrans,
+                tb ? CblasTrans : CblasNoTrans, m, n, k, 1, a, lda, b, ldb, 0, c, n);
+    uint32_t invalid = 0;
+    for (size_t i = 0; i < (size_t)m*n; ++i) {
+        uint32_t bits;
+        memcpy(&bits, c+i, sizeof(bits));
+        invalid |= (bits & 0x7f800000u) == 0x7f800000u;
+    }
+    return invalid == 0;
+}
+
 */
 import "C"
 
@@ -34,4 +50,18 @@ func sgemv(w, x, y []float32, k, n int) {
 		(*C.float)(&w[0]), C.int(n),
 		(*C.float)(&x[0]), 1, 0.0,
 		(*C.float)(&y[0]), 1)
+}
+
+// SGEMMViews multiplies two row-major views using their physical row strides.
+// It reports whether all output values are finite. The slices start at
+// the first logical element of each operand.
+func SGEMMViews(a, b, c []float32, m, k, n, lda, ldb int, transA, transB bool) bool {
+	var ta, tb C.int
+	if transA {
+		ta = 1
+	}
+	if transB {
+		tb = 1
+	}
+	return C.sgemm_views((*C.float)(&a[0]), (*C.float)(&b[0]), (*C.float)(&c[0]), C.int(m), C.int(k), C.int(n), C.int(lda), C.int(ldb), ta, tb) != 0
 }
