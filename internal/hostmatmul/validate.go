@@ -3,6 +3,7 @@ package hostmatmul
 
 import (
 	"fmt"
+	"math"
 
 	"github.com/jxsl13/goai/tensor"
 )
@@ -50,4 +51,18 @@ func Destination(name string, in, outputs []*tensor.Tensor, m, n int) (*tensor.T
 		return nil, fmt.Errorf("%s: matmul into output must not alias an input", name)
 	}
 	return out, nil
+}
+
+// BLASLayout reports the row stride and transpose flag of a matrix that
+// BLAS can address from its first logical element without gathering.
+func BLASLayout(t *tensor.Tensor) (stride int, transposed, ok bool) {
+	rows, cols := t.Shape()[0], t.Shape()[1]
+	s := t.Strides()
+	if s[1] == 1 && s[0] >= cols && s[0] <= math.MaxInt32 {
+		return s[0], false, true
+	}
+	if s[0] == 1 && s[1] >= rows && s[1] <= math.MaxInt32 {
+		return s[1], true, true
+	}
+	return 0, false, false
 }

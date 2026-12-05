@@ -7,6 +7,7 @@ import (
 
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/internal/hostmatmul"
+	"github.com/jxsl13/goai/internal/strided"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -35,81 +36,38 @@ import (
 // neutral, numerics untouched. Lives in gemm_simd.go (amd64+simd only); the
 // portable scalar kernels below stay unblocked per the arm64 result.
 
-// matContiguousF32 returns a dense row-major copy of a rank-2 F32 tensor,
-// parallelizing the gather over output ROWS. matmulKernel's backward calls
-// materialize a TRANSPOSED operand (Wᵀ/Aᵀ) whose Contiguous() runs a single
-// serial per-element gather (~2 GB/s, a textbook transpose cache-thrash) before
-// the parallel GEMM — an Amdahl serialization the profile put at ~5-7% of a GPT
-// training step. Each output row is independent, so a row-band split removes it.
-// The gather order (out[r*C+c] = src[off + r·s0 + c·s1], ascending r then c) is
-// identical to tensor.Contiguous, so the result is bit-for-bit the same. The
-// parThreshold gate inside parallelWork keeps small operands serial (no fork
-// cost), and nested calls degrade to inline via the pool, so this is safe even
-// if a caller is already inside a parallel region. Non-rank-2 / already-dense
-// tensors fall back to the shared Contiguous fast paths.
-func matContiguousF32(t *tensor.Tensor) *tensor.Tensor {
+// matContiguous materializes matrix views in disjoint row bands. A
+// transposed source is gathered in cache-sized tiles within each band.
+func matContiguous(t *tensor.Tensor) *tensor.Tensor {
 	if t.IsContiguous() && t.Offset() == 0 {
 		return t
 	}
-	sh := t.Shape()
-	if len(sh) != 2 {
+	if t.Ndim() != 2 || t.Numel() == 0 {
 		return t.Contiguous()
 	}
-	rows, cols := sh[0], sh[1]
-	st := t.Strides()
-	s0, s1, off := st[0], st[1], t.Offset()
-	src := t.Storage().F32()
-	out := tensor.NewOn(t.Device(), tensor.F32, tensor.Shape{rows, cols})
-	dst := out.Storage().F32()
-	parallelWork(rows, cols, func(lo, hi int) {
-		for r := lo; r < hi; r++ {
-			drow := dst[r*cols : r*cols+cols]
-			so := off + r*s0
-			if s1 == 1 {
-				copy(drow, src[so:so+cols])
-			} else {
-				for c := 0; c < cols; c++ {
-					drow[c] = src[so+c*s1]
-				}
-			}
-		}
-	})
+	rows, cols := t.Shape()[0], t.Shape()[1]
+	out := tensor.NewOn(t.Device(), t.Dtype(), t.Shape())
+	switch t.Dtype() {
+	case tensor.F32:
+		gatherMatrixRows(out.Storage().F32(), t.Storage().F32(), rows, cols, t.Strides()[0], t.Strides()[1], t.Offset())
+	case tensor.F64:
+		gatherMatrixRows(out.Storage().F64(), t.Storage().F64(), rows, cols, t.Strides()[0], t.Strides()[1], t.Offset())
+	default:
+		return t.Contiguous()
+	}
 	return out
 }
 
-// matContiguousF64 is matContiguousF32 for F64 operands: a row-band-PARALLEL materialization of a
-// strided/transposed rank-2 view, so the F64 matmul no longer pays a single-threaded transpose gather
-// (the backward dX=dO·Wᵀ / dW=Xᵀ·dO shapes) in front of its parallel GEMM — the same Amdahl
-// serialization the F32 path already removed. Bit-for-bit identical to tensor.Contiguous: the gather
-// order is ascending r then c, dense/offset-0 tensors self-return, and non-rank-2 falls back.
-func matContiguousF64(t *tensor.Tensor) *tensor.Tensor {
-	if t.IsContiguous() && t.Offset() == 0 {
-		return t
-	}
-	sh := t.Shape()
-	if len(sh) != 2 {
-		return t.Contiguous()
-	}
-	rows, cols := sh[0], sh[1]
-	st := t.Strides()
-	s0, s1, off := st[0], st[1], t.Offset()
-	src := t.Storage().F64()
-	out := tensor.NewOn(t.Device(), tensor.F64, tensor.Shape{rows, cols})
-	dst := out.Storage().F64()
+func gatherMatrixRows[T float32 | float64](dst, src []T, rows, cols, s0, s1, off int) {
 	parallelWork(rows, cols, func(lo, hi int) {
-		for r := lo; r < hi; r++ {
-			drow := dst[r*cols : r*cols+cols]
-			so := off + r*s0
-			if s1 == 1 {
-				copy(drow, src[so:so+cols])
-			} else {
-				for c := 0; c < cols; c++ {
-					drow[c] = src[so+c*s1]
-				}
+		if s1 == 1 {
+			for i := lo; i < hi; i++ {
+				copy(dst[i*cols:(i+1)*cols], src[off+i*s0:off+i*s0+cols])
 			}
+			return
 		}
+		strided.GatherMatrix(dst[lo*cols:hi*cols], src, hi-lo, cols, s0, s1, off+lo*s0)
 	})
-	return out
 }
 
 // matmulInlineWork gates the F64 matmul's serial fast path: below this m·k·n it runs on
@@ -144,6 +102,24 @@ func matmulIntoKernel(_ *backend.Context, in, outputs []*tensor.Tensor, _ backen
 }
 
 func matmulInto(a, b, out *tensor.Tensor, m, k, n int, reuseOutput bool) error {
+	// Native and vector kernels can take the address of the first input
+	// element. An empty contraction has no inputs to read.
+	if m == 0 || n == 0 {
+		return nil
+	}
+	if k == 0 {
+		if reuseOutput {
+			switch out.Dtype() {
+			case tensor.F32:
+				clear(out.Storage().F32()[:m*n])
+			case tensor.F64:
+				clear(out.Storage().F64()[:m*n])
+			default:
+				return fmt.Errorf("cpu: unsupported dtype %v", out.Dtype())
+			}
+		}
+		return nil
+	}
 	if a.Dtype() == tensor.F64 && b.Strides()[0] == 1 && matmulRightTransposedF64(a, b, out, m, k, n) {
 		dst := out.Storage().F64()[:m*n]
 		if !slices.ContainsFunc(dst, math.IsNaN) {
@@ -153,12 +129,10 @@ func matmulInto(a, b, out *tensor.Tensor, m, k, n int, reuseOutput bool) error {
 		// payload survives. Replay the ordinary kernel for these results.
 		clear(dst)
 	}
-	ac, bc := a, b
-	if a.Dtype() == tensor.F32 {
-		ac, bc = matContiguousF32(a), matContiguousF32(b)
-	} else {
-		ac, bc = matContiguousF64(a), matContiguousF64(b)
+	if a.Dtype() == tensor.F32 && matmulViewsF32(a, b, out, m, k, n) {
+		return nil
 	}
+	ac, bc := matContiguous(a), matContiguous(b)
 
 	switch a.Dtype() {
 	case tensor.F64:

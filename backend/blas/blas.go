@@ -143,15 +143,14 @@ func address(t *tensor.Tensor) unsafe.Pointer {
 // layout expresses dense, padded and transposed views directly in CBLAS.
 // Other strided views are gathered in logical row order before the call.
 func layout(t *tensor.Tensor) matrix {
-	rows, cols := t.Shape()[0], t.Shape()[1]
-	s := t.Strides()
-	if s[1] == 1 && s[0] >= cols && s[0] <= math.MaxInt32 {
-		return matrix{data: address(t), ld: C.int(s[0])}
+	if ld, tr, ok := hostmatmul.BLASLayout(t); ok {
+		var flag C.int
+		if tr {
+			flag = 1
+		}
+		return matrix{data: address(t), ld: C.int(ld), trans: flag}
 	}
-	if s[0] == 1 && s[1] >= rows && s[1] <= math.MaxInt32 {
-		return matrix{data: address(t), ld: C.int(s[1]), trans: 1}
-	}
-	return matrix{data: address(t.Contiguous()), ld: C.int(cols)}
+	return matrix{data: address(t.Contiguous()), ld: C.int(t.Shape()[1])}
 }
 
 func multiply(a, b, out *tensor.Tensor, m, k, n int) {

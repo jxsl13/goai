@@ -19,7 +19,12 @@ package cpu
 // Accelerate self-threads across the AMX blocks, so it is called ONCE for the
 // whole matrix — never from inside parallelWork.
 
-import "github.com/jxsl13/goai/backend/cpu/internal/accel"
+import (
+	"github.com/jxsl13/goai/backend/cpu/internal/accel"
+	"github.com/jxsl13/goai/internal/hostmatmul"
+	"github.com/jxsl13/goai/tensor"
+	"math"
+)
 
 func init() {
 	if accel.SGEMM != nil {
@@ -29,4 +34,26 @@ func init() {
 		}
 	}
 	gemmF32GemvAccel = accel.SGEMV
+}
+
+// matmulViewsF32 passes transpose flags, physical leading dimensions and
+// slice offsets to Accelerate. Dense products retain their normal dispatch.
+func matmulViewsF32(a, b, out *tensor.Tensor, m, k, n int) bool {
+	if m == 0 || k == 0 || n == 0 || max(m, k, n) > math.MaxInt32 {
+		return false
+	}
+	if a.IsContiguous() && a.Offset() == 0 && b.IsContiguous() && b.Offset() == 0 {
+		return false
+	}
+	lda, ta, ok := hostmatmul.BLASLayout(a)
+	if !ok {
+		return false
+	}
+	ldb, tb, ok := hostmatmul.BLASLayout(b)
+	if !ok {
+		return false
+	}
+	// The vendor's strided kernel can pick a different NaN payload. Let
+	// the materialized path reproduce its original exceptional result.
+	return accel.SGEMMViews(a.Storage().F32()[a.Offset():], b.Storage().F32()[b.Offset():], out.Storage().F32(), m, k, n, lda, ldb, ta, tb)
 }
