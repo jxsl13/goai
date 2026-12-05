@@ -1,0 +1,10 @@
+Apple clang version 21.0.0 (clang-2100.4.1.1)
+Target: arm64-apple-darwin27.0.0
+Thread model: posix
+InstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin
+smol-cpp 272227ddbda5f7e9fca683cbcc54bbf7fae3dbcf47475deb7a77489f3b6deb1d
+libllama.1.1.1.dylib 30bf9856068f13ffcc7ecb80a6f1c0165a5ac27568ff3570b5422cc9a838c3a1
+libggml-cpu.1.2.0.dylib 547cabafb36b9f1b006cf7d706c9f41504243ae9394e55f97827e20b0c5bc70f
+libggml-blas.1.2.0.dylib 4b9151acb5060111cb53a78b0e05ae12f713fb2aeb8f7932072ba4818d1e26bc
+libggml-base.1.2.0.dylib 1262f63cdbf6f1765d04bbf4845b89c195fac65680a6ff52155b7f162560c92c
+libggml.1.2.0.dylib 584c41dd68ce78b360f4e979217b1510b4b95624de2374fbec8e8db97d46980d

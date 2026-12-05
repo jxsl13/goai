@@ -1,0 +1,21 @@
+ProductName:		macOS
+ProductVersion:		27.0.1
+BuildVersion:		26A434
+hw.model: Mac14,10
+hw.memsize: 34359738368
+hw.physicalcpu: 12
+hw.perflevel0.physicalcpu: 8
+hw.perflevel1.physicalcpu: 4
+machdep.cpu.brand_string: Apple M2 Pro
+go version go1.27.4 darwin/arm64
+507a60da58ebeb2dfd6c985a323e1fa31f505be7
+{
+	"CGO_ENABLED": "1",
+	"GOARCH": "arm64",
+	"GOEXPERIMENT": "simd"
+}
+3.14.7 (main, Aug  5 2026, 10:29:49) [Clang 21.0.0 (clang-2100.1.1.101)] 2.15.0 2.5.5 5.25.1
+model.safetensors 5af571cbf074e6d21a03528d2330792e532ca608f24ac70a143f6b369968ab8c
+config.json 8eb740e8bbe4cff95ea7b4588d17a2432deb16e8075bc5828ff7ba9be94d982a
+smollm2_dense_prompts.json 93ffe5e371bfaa1205a0aca9fee7576b7042b19cb845c337de192ee930f8564c
+model d2820fe03e8e43582bba836e2a95bd2c88038b3e810d4af2a8b9ad9df847e6e5

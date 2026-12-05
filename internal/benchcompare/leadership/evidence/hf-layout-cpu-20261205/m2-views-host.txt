@@ -1,0 +1,20 @@
+ProductName:		macOS
+ProductVersion:		27.0.1
+BuildVersion:		26A434
+hw.model: Mac14,10
+hw.memsize: 34359738368
+hw.physicalcpu: 12
+hw.perflevel0.physicalcpu: 8
+hw.perflevel1.physicalcpu: 4
+machdep.cpu.brand_string: Apple M2 Pro
+go version go1.27.4 darwin/arm64
+1d7cf81c17600a26389e7631f6a15424d8b02e26
+7c3ec461331614ce8de18556b71c701924df7b7f
+3.14.7 (main, Aug  5 2026, 10:29:49) [Clang 21.0.0 (clang-2100.1.1.101)] 2.15.0 2.5.5
+model a47e137e81993c2576a9358733cca06eca65b6430fb897bf2cc0680b0f244cea
+native-current.test a18445b8e5a510f0722548537486bc96eda001a8f9d7e8106cdeda47891f9af1
+native-previous.test 8caff7a649c741843525cf948ce8d96d223ac105bfa4410918a25fb0bdd364ae
+portable-current.test ec4663557c82e677852a196b284dae4ccea108372a576f37824c3e7977cb24a7
+portable-previous.test 888206ec4392c3dd39c01e94d5e39a30535217a3f969e92d802980bd7c0ef5f6
+simd-current.test d1e9bfbe1c7c0f507108cc3708dc29a7f244e6ed29cf5acdca91f25c1c612601
+simd-previous.test 2e41233d9c334d2766a0be84ae083a079b6b2429688e16055e7c26c130bfaafa
