@@ -19,7 +19,7 @@ func checkpointFloat(x archsimd.Uint32x4) archsimd.Float32x4 { return x.AsFloat3
 // and reuses it across the AVX tiles and remaining rows.
 func matmulBatchedTransposedSIMDF32(a, b, out *tensor.Tensor, m, k, n int) bool {
 	const columns = checkpointPanelColumns
-	if !gemmHasFMA || m < 3 || m > 128 || n < 32 || n%columns != 0 || k < 32 || k > 8192 || k%4 != 0 ||
+	if !gemmHasFMA || m < 3 || m > 512 || n < 32 || n%columns != 0 || k < 32 || k > 8192 || k%4 != 0 ||
 		a.Strides()[1] != 1 || a.Strides()[0] < k || b.Strides()[0] != 1 || b.Strides()[1] < k {
 		return false
 	}
