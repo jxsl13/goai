@@ -11,7 +11,7 @@ import (
 )
 
 func TestM2NEONCheckpointPreservesExceptionalResults(t *testing.T) {
-	const m, k, n = 4, 1024, 2048
+	const m, k, n = 4, 2048, 4096
 	if !m2NEONCheckpointWorkers(m) {
 		t.Skip("requires a native M2 Pro with eight to twelve Go workers and at least eight native threads")
 	}
@@ -49,6 +49,46 @@ func TestM2NEONCheckpointPreservesExceptionalResults(t *testing.T) {
 			if math.Float32bits(got) != math.Float32bits(v) {
 				t.Fatalf("input %08x, element %d = %08x, want %08x", bits, i, math.Float32bits(got), math.Float32bits(v))
 			}
+		}
+	}
+}
+
+func TestM2FusedCheckpointMatchesPackedNEON(t *testing.T) {
+	const m, k, n = 4, 2048, 4096
+	if !m2NEONCheckpointWorkers(m) {
+		t.Skip("requires a native M2 Pro with eight to twelve Go workers and at least eight native threads")
+	}
+	x := tensor.Randn(tensor.F32, 19, tensor.Shape{m, k + 5})
+	a, err := x.Slice(1, 2, k+2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := tensor.Randn(tensor.F32, 31, tensor.Shape{n + 1, k + 7})
+	w, err := raw.Slice(0, 1, n+1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err = w.Slice(1, 3, k+3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	weights, err := w.Transpose(0, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := tensor.New(tensor.F32, tensor.Shape{m, n})
+	if !matmulBatchedTransposedNeonF32(a, weights, want, m, k, n) {
+		t.Fatal("packed NEON declined the finite checkpoint")
+	}
+	ctx := backend.NewContext().WithBackend(std)
+	got, err := backend.Execute(ctx, backend.OpMatMul, []*tensor.Tensor{a, weights}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, v := range want.Storage().F32() {
+		value := got[0].Storage().F32()[i]
+		if math.Float32bits(value) != math.Float32bits(v) {
+			t.Fatalf("element %d = %08x, want %08x", i, math.Float32bits(value), math.Float32bits(v))
 		}
 	}
 }
