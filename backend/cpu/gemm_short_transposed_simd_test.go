@@ -20,10 +20,13 @@ func TestShortSIMDF32ProjectionMatchesDense(t *testing.T) {
 	if runtime.GOARCH == "arm64" {
 		rows = append(rows, 3, 4, 5, 7, 8, 31, 32)
 	} else {
-		rows = append(rows, 3, 4, 5, 6, 8, 12, 31, 32, 63, 64, 127, 128)
+		rows = append(rows, 3, 4, 5, 6, 8, 12, 31, 32, 63, 64, 127, 128, 129, 512)
 	}
 	for _, m := range rows {
-		const k, n = 68, 144
+		k, n := 68, 144
+		if m > 128 {
+			k, n = 512, 8192
+		}
 		x := tensor.Randn(tensor.F32, 19, tensor.Shape{m, k + 5})
 		a, err := x.Slice(1, 1, k+1)
 		if err != nil {
