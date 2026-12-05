@@ -42,17 +42,20 @@ func TestBF16GGUFRoundTripAndMatMul(t *testing.T) {
 		t.Fatalf("Dequantize got %v with error %v", dq, err)
 	}
 
-	input := tensor.New(tensor.F32, tensor.Shape{5, 3})
-	copy(input.Storage().F32(), []float32{1, 2, 4, -1, 2, 3, 1, 1, 1, 4, 0, -2, 0, -1, 0})
+	input := tensor.New(tensor.F32, tensor.Shape{9, 3})
+	copy(input.Storage().F32(), []float32{
+		1, 2, 4, -1, 2, 3, 1, 1, 1, 4, 0, -2, 0, -1, 0,
+		1, -1, 0, -1, 0, 1, 0, 2, 1, 0, 0, 2,
+	})
 	out, err := QMatMul(input, raw.Data, BF16, 2, 3)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := out.Storage().F32(), []float32{-1, 10, -3.5, 0, -0.5, 5, 3, 12, 2, 1}; !slices.Equal(got, want) {
+	if got, want := out.Storage().F32(), []float32{-1, 10, -3.5, 0, -0.5, 5, 3, 12, 2, 1, 3, 5, -0.5, -2, -3.5, 0, 1, 4}; !slices.Equal(got, want) {
 		t.Fatalf("QMatMul got %v, want %v", got, want)
 	}
 
-	for _, rows := range []int{1, 2, 4} {
+	for _, rows := range []int{1, 2, 4, 8} {
 		short, err := input.Slice(0, 0, rows)
 		if err != nil {
 			t.Fatal(err)
