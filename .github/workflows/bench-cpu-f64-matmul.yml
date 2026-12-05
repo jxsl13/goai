@@ -12,6 +12,7 @@ on:
       - "backend/cpu/gemm.go"
       - "backend/cpu/gemm_accel_darwin.go"
       - "backend/cpu/gemm_views*"
+      - "backend/cpu/gemm_short_transposed*"
       - "internal/strided/**"
       - "testdata/cpu_f32_view_shapes.csv"
 
@@ -66,7 +67,7 @@ jobs:
           for build in portable simd; do
             export GOEXPERIMENT=""
             if [ "$build" = simd ]; then export GOEXPERIMENT=simd; fi
-            (cd current && go test -cpu="1,$(nproc)" -count=1 -run '^TestRightTransposedF64' ./backend/cpu)
+            (cd current && go test -cpu="1,$(nproc)" -count=1 -run '^Test(RightTransposedF64|ShortSIMDF32ProjectionMatchesDense)' ./backend/cpu)
             for revision in previous current; do
               binary="$RUNNER_TEMP/$revision-$build.test"
               (cd "$revision" && go test -c -o "$binary" ./backend/cpu)
