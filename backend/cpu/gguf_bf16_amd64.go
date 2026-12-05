@@ -26,3 +26,20 @@ func checkpointBF16Tile2x16(x *float32, weights *uint16, dst *float32, k, lda, l
 	}
 	checkpointBF16Tile2x16AVX512(x, weights, dst, k, lda, ldc)
 }
+
+func (w *residentBF16Weight) matmulWide(input, dst []float32, m int) bool {
+	k, n := w.k, w.n
+	minColumns := 512
+	if m >= 128 {
+		minColumns = 192
+	}
+	if !gemmHasAVX512 || m < 32 || m > 512 || k < 512 || k > 8192 || k%4 != 0 ||
+		n < minColumns || n%(2*checkpointBF16Columns) != 0 {
+		return false
+	}
+	gemmCheckpointPanelsAVX512WithPack(input, dst, m, k, n, k, func(first, second []float32, col int) {
+		widenCheckpointBF16Panel(&first[0], &w.packed[col*k], k)
+		widenCheckpointBF16Panel(&second[0], &w.packed[(col+checkpointBF16Columns)*k], k)
+	})
+	return true
+}

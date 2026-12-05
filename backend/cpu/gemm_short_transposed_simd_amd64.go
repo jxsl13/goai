@@ -87,6 +87,13 @@ func gemmCheckpointTile6x32AVX512(a, panel, out *float32, k, lda, ldc int)
 func gemmCheckpointTile12x32AVX512(a, panel, out *float32, k, lda, ldc int)
 
 func gemmCheckpointPanelsAVX512(x, weights, dst []float32, m, k, n, lda, ldb int) {
+	gemmCheckpointPanelsAVX512WithPack(x, dst, m, k, n, lda, func(first, second []float32, col int) {
+		packCheckpointPanelF32(first, weights[col*ldb:], k, ldb)
+		packCheckpointPanelF32(second, weights[(col+checkpointPanelColumns)*ldb:], k, ldb)
+	})
+}
+
+func gemmCheckpointPanelsAVX512WithPack(x, dst []float32, m, k, n, lda int, packWeights func(first, second []float32, col int)) {
 	const columns = checkpointPanelColumns
 	const width = 2 * columns
 	const tileRows = 12
@@ -108,8 +115,7 @@ func gemmCheckpointPanelsAVX512(x, weights, dst []float32, m, k, n, lda, ldb int
 			panel := tile / rowTiles
 			next := min(end, (panel+1)*rowTiles)
 			col := panel * width
-			packCheckpointPanelF32(first, weights[col*ldb:], k, ldb)
-			packCheckpointPanelF32(second, weights[(col+columns)*ldb:], k, ldb)
+			packWeights(first, second, col)
 			i := (tile % rowTiles) * tileRows
 			stop := min(m, (next-panel*rowTiles)*tileRows)
 			for ; i+tileRows <= stop; i += tileRows {
