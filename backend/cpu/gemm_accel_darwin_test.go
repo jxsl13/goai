@@ -13,7 +13,7 @@ import (
 )
 
 func TestM2NEONCheckpointPreservesExceptionalResults(t *testing.T) {
-	for _, rows := range []int{1, 2, 3, 4, 7, 8, 16, 32} {
+	for _, rows := range []int{1, 2, 3, 4, 7, 8, 16, 24, 32, 48} {
 		t.Run(strconv.Itoa(rows), func(t *testing.T) {
 			testM2NEONCheckpointPreservesExceptionalResults(t, rows)
 		})
@@ -22,11 +22,15 @@ func TestM2NEONCheckpointPreservesExceptionalResults(t *testing.T) {
 
 func testM2NEONCheckpointPreservesExceptionalResults(t *testing.T, m int) {
 	t.Helper()
-	const k, n = 2048, 4096
+	const n = 4096
+	k := 2048
+	if m > 32 && m%32 != 0 {
+		k = 4096
+	}
 	if !m2NEONCheckpointWorkers(m, true) {
 		t.Skip("requires a native M2 Pro with eight to twelve Go workers and at least eight native threads")
 	}
-	if m == 32 && (!m2CheckpointAMXPhysical || gemmF32AMX == nil) {
+	if m >= 24 && (!m2CheckpointAMXPhysical || gemmF32AMX == nil) {
 		t.Skip("requires the physical M2 checkpoint AMX path")
 	}
 	a := tensor.Ones(tensor.F32, tensor.Shape{m, k})
@@ -40,7 +44,7 @@ func testM2NEONCheckpointPreservesExceptionalResults(t *testing.T, m int) {
 		t.Fatal("declined a finite checkpoint projection")
 	}
 	for i, v := range dst.Storage().F32() {
-		if v != k {
+		if v != float32(k) {
 			t.Fatalf("element %d = %g, want %d", i, v, k)
 		}
 	}
@@ -68,10 +72,10 @@ func testM2NEONCheckpointPreservesExceptionalResults(t *testing.T, m int) {
 }
 
 func TestM2FusedCheckpointMatchesPackedNEON(t *testing.T) {
-	for _, rows := range []int{1, 2, 3, 4, 5, 6, 7, 8, 16, 32} {
+	for _, rows := range []int{1, 2, 3, 4, 5, 6, 7, 8, 16, 24, 32, 48, 80} {
 		t.Run(strconv.Itoa(rows), func(t *testing.T) {
 			n := 2048
-			if rows == 32 {
+			if rows >= 24 {
 				n = 4096
 			}
 			testM2FusedCheckpointMatchesPackedNEON(t, rows, n)
@@ -87,11 +91,14 @@ func TestM2FusedCheckpointMatchesPackedNEON(t *testing.T) {
 
 func testM2FusedCheckpointMatchesPackedNEON(t *testing.T, m, n int) {
 	t.Helper()
-	const k = 2048
+	k := 2048
+	if m > 32 && m%32 != 0 {
+		k = 4096
+	}
 	if !m2NEONCheckpointWorkers(m, true) {
 		t.Skip("requires a native M2 Pro with eight to twelve Go workers and at least eight native threads")
 	}
-	if m == 32 && (!m2CheckpointAMXPhysical || gemmF32AMX == nil) {
+	if m >= 24 && (!m2CheckpointAMXPhysical || gemmF32AMX == nil) {
 		t.Skip("requires the physical M2 checkpoint AMX path")
 	}
 	x := tensor.Randn(tensor.F32, 19, tensor.Shape{m, k + 5})
@@ -112,31 +119,37 @@ func testM2FusedCheckpointMatchesPackedNEON(t *testing.T, m, n int) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The packed reference requires three rows. Add zero rows only for
-	// that reference so the public call still projects the original view.
-	refRows := max(m, 3)
-	refInput := a
-	if m < refRows {
-		refInput = tensor.New(tensor.F32, tensor.Shape{refRows, k})
-		src := a.Storage().F32()[a.Offset():]
-		dst := refInput.Storage().F32()
-		for i := range m {
-			copy(dst[i*k:][:k], src[i*a.Strides()[0]:][:k])
-		}
-	}
-	want := tensor.New(tensor.F32, tensor.Shape{refRows, n})
-	if !matmulBatchedTransposedNeonF32(refInput, weights, want, refRows, k, n) {
-		t.Fatal("packed NEON declined the finite checkpoint")
-	}
 	ctx := backend.NewContext().WithBackend(std)
 	got, err := backend.Execute(ctx, backend.OpMatMul, []*tensor.Tensor{a, weights}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i, v := range want.Storage().F32()[:m*n] {
-		value := got[0].Storage().F32()[i]
-		if math.Float32bits(value) != math.Float32bits(v) {
-			t.Fatalf("element %d = %08x, want %08x", i, math.Float32bits(value), math.Float32bits(v))
+	for lo := 0; lo < m; lo += 32 {
+		hi := min(lo+32, m)
+		refInput, err := a.Slice(0, lo, hi)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The packed reference needs three activation rows.
+		refRows := max(hi-lo, 3)
+		if hi-lo < refRows {
+			refInput = tensor.New(tensor.F32, tensor.Shape{refRows, k})
+			src := a.Storage().F32()[a.Offset():]
+			dst := refInput.Storage().F32()
+			for i := range hi - lo {
+				copy(dst[i*k:][:k], src[(lo+i)*a.Strides()[0]:][:k])
+			}
+		}
+		want := tensor.New(tensor.F32, tensor.Shape{refRows, n})
+		if !matmulBatchedTransposedNeonF32(refInput, weights, want, refRows, k, n) {
+			t.Fatal("packed NEON declined the finite checkpoint")
+		}
+		for i, v := range want.Storage().F32()[:(hi-lo)*n] {
+			idx := lo*n + i
+			value := got[0].Storage().F32()[idx]
+			if math.Float32bits(value) != math.Float32bits(v) {
+				t.Fatalf("element %d = %08x, want %08x", idx, math.Float32bits(value), math.Float32bits(v))
+			}
 		}
 	}
 }

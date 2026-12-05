@@ -79,8 +79,11 @@ func matmulViewsF32(a, b, out *tensor.Tensor, m, k, n int) bool {
 	x := a.Storage().F32()[a.Offset():]
 	weights := b.Storage().F32()[b.Offset():]
 	dst := out.Storage().F32()
+	// Medium batches amortize a partial AMX tile at twenty-four rows or
+	// when their feature width is large enough.
 	if m2CheckpointAMXPhysical && gemmF32AMX != nil && !ta && tb &&
-		m >= 24 && m <= 128 && m%8 == 0 && k >= 2048 && k <= 8192 && k%4 == 0 && n%32 == 0 &&
+		m >= 24 && m <= 128 && m%8 == 0 && (m == 24 || m%32 == 0 || k >= 4096) &&
+		k >= 2048 && k <= 8192 && k%4 == 0 && n%32 == 0 &&
 		m2NEONCheckpointWorkers(m, true) &&
 		(n >= 4096 || m == 32 && n >= 2048 && k <= n && runtime.GOMAXPROCS(0) == 8) {
 		matmulAMXCheckpoint(x, weights, dst, m, k, n, lda, ldb)
