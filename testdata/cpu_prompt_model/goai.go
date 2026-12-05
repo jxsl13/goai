@@ -15,6 +15,7 @@ import (
 
 	"github.com/jxsl13/goai/backend"
 	_ "github.com/jxsl13/goai/backend/blas"
+	_ "github.com/jxsl13/goai/backend/cpu"
 	_ "github.com/jxsl13/goai/backend/ref"
 	"github.com/jxsl13/goai/format/safetensors"
 	"github.com/jxsl13/goai/nlp"
