@@ -51,7 +51,7 @@ loop_checkpointBF16Tile2x16AVX512:
 	VZEROUPPER
 	RET
 
-TEXT ·checkpointBF16Tile4x16(SB), NOSPLIT, $0-48
+TEXT ·checkpointBF16Tile4x16AVX512(SB), NOSPLIT, $0-48
 	MOVQ x+0(FP), AX
 	MOVQ weights+8(FP), BX
 	MOVQ dst+16(FP), CX
@@ -95,7 +95,7 @@ loop_checkpointBF16Tile4x16:
 	VZEROUPPER
 	RET
 
-TEXT ·checkpointWidenedTile4x16(SB), NOSPLIT, $0-48
+TEXT ·checkpointWidenedTile4x16AVX512(SB), NOSPLIT, $0-48
 	MOVQ x+0(FP), AX
 	MOVQ weights+8(FP), BX
 	MOVQ dst+16(FP), CX
@@ -139,7 +139,7 @@ loop_checkpointWidenedTile4x16:
 	RET
 
 // Widen complete 16-column feature rows by shifting the raw BF16 bits.
-TEXT ·widenCheckpointBF16Panel(SB), NOSPLIT, $0-24
+TEXT ·widenCheckpointBF16PanelAVX512(SB), NOSPLIT, $0-24
 	MOVQ dst+0(FP), AX
 	MOVQ weights+8(FP), BX
 	MOVQ features+16(FP), CX
