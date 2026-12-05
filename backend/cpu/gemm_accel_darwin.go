@@ -23,6 +23,7 @@ import (
 	"math"
 	"os"
 	"runtime"
+	"slices"
 	"strconv"
 	"sync/atomic"
 	"syscall"
@@ -78,6 +79,14 @@ func matmulViewsF32(a, b, out *tensor.Tensor, m, k, n int) bool {
 	x := a.Storage().F32()[a.Offset():]
 	weights := b.Storage().F32()[b.Offset():]
 	dst := out.Storage().F32()
+	// Four- and eight-row checkpoint projections with large weights benefit
+	// from reusing packed NEON panels across the activation rows.
+	if (m == 4 || m == 8) && !ta && tb &&
+		int64(k)*int64(n) >= 2<<20 && m2NEONCheckpointWorkers(m) &&
+		matmulBatchedTransposedNeonF32(a, b, out, m, k, n) &&
+		!slices.ContainsFunc(dst[:m*n], func(v float32) bool { return math.IsInf(float64(v), 0) }) {
+		return true
+	}
 	if m2ProjectionWorkers > 0 && !ta && tb && m <= 4 && k >= 256 && n >= 256 {
 		workers := min(runtime.GOMAXPROCS(0), m2ProjectionWorkers)
 		if splitM2Checkpoint(m, k, n, workers) {
@@ -90,6 +99,16 @@ func matmulViewsF32(a, b, out *tensor.Tensor, m, k, n int) bool {
 	// The vendor's strided kernel can pick a different NaN payload. Let
 	// the materialized path reproduce its original exceptional result.
 	return accel.SGEMMViews(x, weights, dst, m, k, n, lda, ldb, ta, tb)
+}
+
+func m2NEONCheckpointWorkers(rows int) bool {
+	// Keep the Accelerate path for smaller native or Go worker budgets.
+	if m2ProjectionWorkers < 8 {
+		return false
+	}
+	workers := runtime.GOMAXPROCS(0)
+	// Eight-row trained prompts lost throughput at twelve Go workers.
+	return workers == 8 || rows == 4 && workers > 8 && workers <= 12
 }
 
 // One or two rows benefit from splitting wide bandwidth-bound products.
