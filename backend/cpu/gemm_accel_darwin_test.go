@@ -4,6 +4,7 @@ package cpu
 
 import (
 	"math"
+	"strconv"
 	"testing"
 
 	"github.com/jxsl13/goai/backend"
@@ -11,8 +12,17 @@ import (
 )
 
 func TestM2NEONCheckpointPreservesExceptionalResults(t *testing.T) {
-	const m, k, n = 4, 2048, 4096
-	if !m2NEONCheckpointWorkers(m) {
+	for _, rows := range []int{4, 8} {
+		t.Run(strconv.Itoa(rows), func(t *testing.T) {
+			testM2NEONCheckpointPreservesExceptionalResults(t, rows)
+		})
+	}
+}
+
+func testM2NEONCheckpointPreservesExceptionalResults(t *testing.T, m int) {
+	t.Helper()
+	const k, n = 2048, 4096
+	if !m2NEONCheckpointWorkers(m, true) {
 		t.Skip("requires a native M2 Pro with eight to twelve Go workers and at least eight native threads")
 	}
 	a := tensor.Ones(tensor.F32, tensor.Shape{m, k})
@@ -54,8 +64,17 @@ func TestM2NEONCheckpointPreservesExceptionalResults(t *testing.T) {
 }
 
 func TestM2FusedCheckpointMatchesPackedNEON(t *testing.T) {
-	const m, k, n = 4, 2048, 4096
-	if !m2NEONCheckpointWorkers(m) {
+	for _, rows := range []int{4, 8} {
+		t.Run(strconv.Itoa(rows), func(t *testing.T) {
+			testM2FusedCheckpointMatchesPackedNEON(t, rows)
+		})
+	}
+}
+
+func testM2FusedCheckpointMatchesPackedNEON(t *testing.T, m int) {
+	t.Helper()
+	const k, n = 2048, 4096
+	if !m2NEONCheckpointWorkers(m, true) {
 		t.Skip("requires a native M2 Pro with eight to twelve Go workers and at least eight native threads")
 	}
 	x := tensor.Randn(tensor.F32, 19, tensor.Shape{m, k + 5})

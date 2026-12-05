@@ -82,7 +82,7 @@ func matmulViewsF32(a, b, out *tensor.Tensor, m, k, n int) bool {
 	// Four- and eight-row checkpoint projections with large weights benefit
 	// from reusing NEON weight tiles across the activation rows.
 	if (m == 4 || m == 8) && !ta && tb &&
-		int64(k)*int64(n) >= 2<<20 && m2NEONCheckpointWorkers(m) &&
+		int64(k)*int64(n) >= 2<<20 &&
 		matmulM2NEONCheckpoint(a, b, out, m, k, n, lda, ldb) {
 		return true
 	}
@@ -101,14 +101,22 @@ func matmulViewsF32(a, b, out *tensor.Tensor, m, k, n int) bool {
 }
 
 func matmulM2NEONCheckpoint(a, b, out *tensor.Tensor, m, k, n, lda, ldb int) bool {
+	fused := k >= 2048 && k <= 8192 && k%4 == 0 &&
+		n%checkpointPanelColumns == 0 && int64(k)*int64(n) >= 8<<20
+	if !m2NEONCheckpointWorkers(m, fused) {
+		return false
+	}
 	dst := out.Storage().F32()[:m*n]
-	if m == 4 && k >= 2048 && k <= 8192 && k%4 == 0 &&
-		n%checkpointPanelColumns == 0 && int64(k)*int64(n) >= 8<<20 {
+	if fused {
+		tile := gemmFused4x8Checkpoint
+		if m == 8 {
+			tile = gemmFused8x8Checkpoint
+		}
 		x := a.Storage().F32()[a.Offset():]
 		weights := b.Storage().F32()[b.Offset():]
 		parallelWork(n/checkpointPanelColumns, m*k*checkpointPanelColumns, func(lo, hi int) {
 			for j := lo * checkpointPanelColumns; j < hi*checkpointPanelColumns; j += 8 {
-				gemmFused4x8Checkpoint(&x[0], &weights[j*ldb], &dst[j], k, lda, ldb, n)
+				tile(&x[0], &weights[j*ldb], &dst[j], k, lda, ldb, n)
 			}
 		})
 	} else if !matmulBatchedTransposedNeonF32(a, b, out, m, k, n) {
@@ -127,14 +135,19 @@ func matmulM2NEONCheckpoint(a, b, out *tensor.Tensor, m, k, n, lda, ldb int) boo
 //go:noescape
 func gemmFused4x8Checkpoint(x, weights, dst *float32, k, lda, ldb, ldc int)
 
-func m2NEONCheckpointWorkers(rows int) bool {
+// gemmFused8x8Checkpoint applies the same feature reduction to eight rows.
+//
+//go:noescape
+func gemmFused8x8Checkpoint(x, weights, dst *float32, k, lda, ldb, ldc int)
+
+func m2NEONCheckpointWorkers(rows int, fused bool) bool {
 	// Keep the Accelerate path for smaller native or Go worker budgets.
 	if m2ProjectionWorkers < 8 {
 		return false
 	}
 	workers := runtime.GOMAXPROCS(0)
-	// Eight-row trained prompts lost throughput at twelve Go workers.
-	return workers == 8 || rows == 4 && workers > 8 && workers <= 12
+	// Eight-row prompts using packed panels lost throughput at twelve Go workers.
+	return workers == 8 || (rows == 4 || fused) && workers > 8 && workers <= 12
 }
 
 // One or two rows benefit from splitting wide bandwidth-bound products.
