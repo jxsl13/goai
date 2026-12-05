@@ -8,15 +8,27 @@ import (
 // TryParallelMatMul projects the same short input through two or three
 // checkpoint-order weights. When handled is true, the first len(weights)
 // result slots hold the corresponding outputs. On error no outputs are
-// returned. Routed and recording contexts use the caller's serial path.
+// returned. Recording contexts and routes to other backends use the
+// caller's serial path.
 func TryParallelMatMul(ctx *Context, x *tensor.Tensor, weights ...*tensor.Tensor) (out [3]*tensor.Tensor, handled bool, err error) {
 	count := len(weights)
-	if ctx == nil || ctx.Recorder != nil || len(ctx.opBackends) != 0 || count < 2 || count > 3 {
+	if ctx == nil || ctx.Recorder != nil || count < 2 || count > 3 {
 		return out, false, nil
 	}
 	capable, ok := ctx.Backend.(interface{ ParallelMatMul() bool })
 	if !ok || !capable.ParallelMatMul() || registeredDispatchTable(ctx.Backend) == nil {
 		return out, false, nil
+	}
+	if len(ctx.opBackends) != 0 {
+		if _, observes := ctx.Backend.(RoutedKernelObserver); observes {
+			return out, false, nil
+		}
+		active := ctx.Backend.Name()
+		for _, name := range ctx.opBackends {
+			if name != active {
+				return out, false, nil
+			}
+		}
 	}
 	if x == nil || x.Ndim() != 2 || x.Dtype() != tensor.F32 || !x.IsContiguous() {
 		return out, false, nil

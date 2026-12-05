@@ -47,14 +47,16 @@ func TestTryParallelMatMulPreservesRoutingAndOutputOrder(t *testing.T) {
 	for _, serial := range []*Context{
 		nil,
 		ctx.WithRecorder(&countingRecorder{}),
-		ctx.WithOpBackend(OpMatMul, b.Name()),
+		ctx.WithOpBackend(OpMatMul, Ref),
+		ctx.WithOpBackend(OpSiLU, Ref),
 		ctx.WithBackend(&parallelMatMulTestBackend{name: b.Name()}),
 	} {
 		if _, handled, err := TryParallelMatMul(serial, x, weights[:]...); handled || err != nil {
 			t.Fatalf("serial context was handled: %v, %v", handled, err)
 		}
 	}
-	out, handled, err := TryParallelMatMul(ctx, x, weights[:]...)
+	same := ctx.WithOpBackend(OpMatMul, b.Name()).WithOpBackend(OpSiLU, b.Name())
+	out, handled, err := TryParallelMatMul(same, x, weights[:]...)
 	if !handled || err != nil {
 		t.Fatalf("parallel context was declined: %v, %v", handled, err)
 	}

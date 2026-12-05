@@ -14,7 +14,7 @@ func TestParallelCheckpointMatMulMatchesSerialM2(t *testing.T) {
 	if !std.ParallelMatMul() {
 		t.Skip("concurrent short Accelerate projections unavailable")
 	}
-	ctx := backend.NewContext().WithBackend(std)
+	ctx := backend.NewContext().WithBackend(std).WithOpBackend(backend.OpMatMul, backend.CPU)
 	x := tensor.Randn(tensor.F32, 99, tensor.Shape{2, 576})
 	var weights [3]*tensor.Tensor
 	for i, n := range []int{576, 192, 1536} {
