@@ -109,7 +109,16 @@ func matmulM2NEONCheckpoint(a, b, out *tensor.Tensor, m, k, n, lda, ldb int) boo
 		return false
 	}
 	dst := out.Storage().F32()[:m*n]
-	if fused && !fullTile {
+	if fused && m <= 2 {
+		x := a.Storage().F32()[a.Offset():]
+		weights := b.Storage().F32()[b.Offset():]
+		const width = 16
+		parallelWork(n/width, m*k*width, func(lo, hi int) {
+			for j := lo * width; j < hi*width; j += width {
+				gemmFused2x16Checkpoint(&x[0], &weights[j*ldb], &dst[j], k, lda, ldb, n, m)
+			}
+		})
+	} else if fused && !fullTile {
 		matmulM2PaddedCheckpoint(a, b, dst, m, k, n, lda, ldb)
 	} else if fused {
 		tile := gemmFused4x8Checkpoint
@@ -219,3 +228,9 @@ func matmulM2PaddedCheckpoint(a, b *tensor.Tensor, dst []float32, m, k, n, lda, 
 		}
 	})
 }
+
+// gemmFused2x16Checkpoint stores one or two rows without padded output.
+// The feature reduction uses the same ascending order as the other tiles.
+//
+//go:noescape
+func gemmFused2x16Checkpoint(x, weights, dst *float32, k, lda, ldb, ldc, rows int)
