@@ -3996,10 +3996,8 @@ func (d *Decoder) Generate(prompt []int, maxNew int, s nlp.TokenSampler) ([]int,
 		return nil, err
 	}
 	pos := len(prompt)
+	hostLogits := logits
 	var buf []float64
-	if logits != nil {
-		buf = make([]float64, d.v)
-	}
 	// Device-resident top-k sampling fast-path: for a penalty-free TopK sampler AND a logits buffer that
 	// can TopK (CUDA GPU reduction or Metal coherent-UMA selection), skip the whole-vocab host download.
 	// Read the K highest logits at the resident boundary and draw over them, bit-identical to the
@@ -4011,6 +4009,7 @@ func (d *Decoder) Generate(prompt []int, maxNew int, s nlp.TokenSampler) ([]int,
 		}
 		var next int
 		if fast && logits == nil { // decode step, logits resident on device (first d.v of the buffer)
+			var resolved bool
 			if sp != nil { // top-k (± post-shrink top-p/min-p): draw over the K-candidate superset
 				var gi []int32
 				var gv []float32
@@ -4026,13 +4025,15 @@ func (d *Decoder) Generate(prompt []int, maxNew int, s nlp.TokenSampler) ([]int,
 						return nil, e
 					}
 				}
-				next = sampleTopKCandidatesInto(sp, gi, gv, d.topKLogits[:fastK])
+				if completeTopK(sp, gv, d.v) {
+					next = sampleTopKCandidatesInto(sp, gi, gv, d.topKLogits[:fastK])
+					resolved = true
+				}
 			} else { // pure top-p: resolve the nucleus over the top-C candidates using full-vocab stats
 				maxL, zexp, e2 := dtP.SoftmaxStatsN(d.v, spP.Temperature)
 				if e2 != nil {
 					return nil, e2
 				}
-				resolved := false
 				// Cheap overflow guard (stats only): top-C mass ≤ C/Zexp; below TopP the nucleus can't fit,
 				// so skip the O(n·C) device TopK and fall straight to the host path (see the graph decoder).
 				if float64(fastC)/zexp >= spP.TopP {
@@ -4059,22 +4060,21 @@ func (d *Decoder) Generate(prompt []int, maxNew int, s nlp.TokenSampler) ([]int,
 						resolved = true
 					}
 				}
-				if !resolved { // guard predicted overflow, or TopK confirmed it → full-vocab host sample
-					l, e3 := dtP.ToHost()
-					if e3 != nil {
-						return nil, e3
-					}
-					if buf == nil {
-						buf = make([]float64, d.v)
-					}
-					lf := l.Storage().F32()
-					for i := 0; i < d.v; i++ {
-						buf[i] = float64(lf[i])
-					}
-					next = s.SampleWithHistory(buf, out)
-				}
 			}
-		} else { // host prefill or the full-vocab fallback
+			if !resolved {
+				if hostLogits == nil {
+					hostLogits = make([]float32, d.v)
+				}
+				if err := d.logits.b.DownloadF32(hostLogits); err != nil {
+					return nil, err
+				}
+				logits = hostLogits
+			}
+		}
+		if logits != nil {
+			if buf == nil {
+				buf = make([]float64, d.v)
+			}
 			for i, x := range logits {
 				buf[i] = float64(x)
 			}

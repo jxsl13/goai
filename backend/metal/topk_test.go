@@ -150,7 +150,10 @@ func BenchmarkMetalResidentTopKN32K56(b *testing.B) {
 	}
 }
 
-func BenchmarkMetalResidentTopKNInto32K56(b *testing.B) {
+func BenchmarkMetalResidentTopKNInto32K56(b *testing.B) { benchMetalResidentTopKNInto32K(b, 56) }
+func BenchmarkMetalResidentTopKNInto32K41(b *testing.B) { benchMetalResidentTopKNInto32K(b, 41) }
+
+func benchMetalResidentTopKNInto32K(b *testing.B, k int) {
 	if !metal.Available() {
 		b.Skip("Metal unavailable")
 	}
@@ -164,8 +167,8 @@ func BenchmarkMetalResidentTopKNInto32K56(b *testing.B) {
 		b.Fatal(err)
 	}
 	defer buf.Release()
-	indices := make([]int32, 56)
-	values := make([]float32, 56)
+	indices := make([]int32, k)
+	values := make([]float32, k)
 	b.ReportAllocs()
 	b.ResetTimer()
 	for range b.N {

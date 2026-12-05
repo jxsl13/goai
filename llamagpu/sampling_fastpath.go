@@ -1,10 +1,10 @@
 package llamagpu
 
 import (
+	"math"
 	"os"
 
 	"github.com/jxsl13/goai/nlp"
-	"github.com/jxsl13/goai/tensor"
 )
 
 // deviceTopKer is implemented by a device logits buffer that can return its k highest (index, value)
@@ -13,7 +13,7 @@ import (
 // does not implement it, so the sampling fast-path type-asserts this and falls back to the full-vocab
 // host path when it is absent. Keeping this an interface keeps decoder.go backend-neutral.
 type deviceTopKer interface {
-	// TopKN returns the k highest (index, value) pairs over the FIRST n elements (n = vocab; the decode
+	// TopKN returns the k highest (index, value) pairs in descending value order over the FIRST n elements (n = vocab; the decode
 	// logits occupy [0,n) of a buffer that may be over-allocated for prefill/batch).
 	TopKN(n, k int) ([]int32, []float32, error)
 }
@@ -24,15 +24,11 @@ type deviceTopKIntoer interface {
 	TopKNInto(n int, indices []int32, values []float32) error
 }
 
-// deviceTopPer extends deviceTopKer with the full-vocab softmax stats and a whole-buffer download needed
-// to resolve a pure-top-p nucleus on-device (see fastTopPSampler / nlp.SampleTopPFromCandidates): the
-// nucleus is Z-dependent, so the candidates alone don't determine it — SoftmaxStatsN supplies (max, Zexp)
-// and ToHost is the overflow fallback. The CUDA logits buffer (cBuf, which embeds *cuda.DeviceF32)
-// satisfies it for free; other backends fall back to the full-vocab host path.
+// A pure top-p draw also needs full-vocabulary softmax statistics to decide
+// whether the nucleus fits in the returned candidates.
 type deviceTopPer interface {
-	TopKN(n, k int) ([]int32, []float32, error)
+	deviceTopKer
 	SoftmaxStatsN(n int, temperature float64) (maxLogit, zexp float64, err error)
-	ToHost() (*tensor.Tensor, error)
 }
 
 // deviceTopKSamplingDisabled honors the backend-neutral switch and the original CUDA-named switch
@@ -41,34 +37,41 @@ func deviceTopKSamplingDisabled() bool {
 	return os.Getenv("GOAI_DEVICE_TOPK_SAMPLE") == "0" || os.Getenv("GOAI_CUDA_TOPK_SAMPLE") == "0"
 }
 
-// fastTopKSampler reports (sampler, K) when s is a penalty-free *nlp.Sampler with TopK>0 whose selection
-// is confined to the top-TopK — so a device TopK(K>TopK) superset lets the CPU draw EXACTLY on the K
-// candidates (see sampleTopKCandidates), avoiding the whole-vocab logits D2H + CPU sort per token.
-// Returns (nil, 0) for any other sampler (penalties on, TopK off/too large, a non-*Sampler impl, or
-// GOAI_DEVICE_TOPK_SAMPLE=0) → the flexible full-vocab host fallback. The original
-// GOAI_CUDA_TOPK_SAMPLE=0 spelling remains a compatibility alias.
+// fastTopKSampler requests the top-k values and one extra value to detect a
+// cutoff tie. Penalties and top-n-sigma depend on the full vocabulary.
 func fastTopKSampler(s nlp.TokenSampler, vocab int) (*nlp.Sampler, int) {
-	if deviceTopKSamplingDisabled() {
-		return nil, 0
-	}
 	sp, ok := s.(*nlp.Sampler)
-	if !ok {
+	if !ok || deviceTopKSamplingDisabled() || vocab < 1 || sp.TopK < 1 {
 		return nil, 0
 	}
-	// Penalties rewrite arbitrary tokens' logits from history, so a raw-logit top-k is not the effective
-	// top-k → require them off (RepeatPenalty 0 or 1 are both no-ops). XTC/MinP/Typical/TopP are fine:
-	// they only ever shrink the post-TopK set, which stays ⊆ the K candidates.
-	if !(sp.RepeatPenalty == 0 || sp.RepeatPenalty == 1) || sp.FreqPenalty != 0 || sp.PresencePenalty != 0 || sp.DRYMultiplier != 0 {
+	if !(sp.RepeatPenalty == 0 || sp.RepeatPenalty == 1) || sp.FreqPenalty != 0 || sp.PresencePenalty != 0 || sp.DRYMultiplier != 0 || sp.TopNSigma > 0 {
 		return nil, 0
 	}
-	if sp.TopK <= 0 || sp.TopK > 240 { // K = TopK+16 must stay within the cu_topk cap (256)
-		return nil, 0
+	k := min(sp.TopK, vocab)
+	if k < vocab {
+		k++
 	}
-	k := sp.TopK + 16 // margin so a tie at rank TopK can't push a real top-TopK token out of the K set
-	if k > vocab {
-		k = vocab
+	if k > 256 {
+		return nil, 0
 	}
 	return sp, k
+}
+
+// completeTopK checks the cutoff before sampling consumes any random numbers.
+// The host keeps every tie after temperature scaling. A tie with the extra
+// value can therefore extend to tokens outside the device result.
+func completeTopK(sp *nlp.Sampler, ranked []float32, vocab int) bool {
+	if len(ranked) == vocab {
+		return true
+	}
+	if sp.Temperature <= 0 {
+		// Greedy sampling needs all maxima to break ties in token-ID order.
+		return ranked[0] > ranked[len(ranked)-1]
+	}
+	invT := 1 / sp.Temperature
+	peak := float64(ranked[0]) * invT
+	return !math.IsNaN(peak) && !math.IsInf(peak, 0) &&
+		float64(ranked[sp.TopK-1])*invT > float64(ranked[len(ranked)-1])*invT
 }
 
 // toppCandidateK is the device-TopK width used to resolve a pure-top-p nucleus on-device. 64 covers a
