@@ -20,7 +20,7 @@ func TestShortSIMDF32ProjectionMatchesDense(t *testing.T) {
 	if runtime.GOARCH == "arm64" {
 		rows = append(rows, 4, 8, 32)
 	} else {
-		rows = append(rows, 6, 8, 12, 31, 32)
+		rows = append(rows, 3, 4, 5, 6, 8, 12, 31, 32)
 	}
 	for _, m := range rows {
 		const k, n = 68, 144
@@ -44,7 +44,7 @@ func TestShortSIMDF32ProjectionMatchesDense(t *testing.T) {
 		}
 		out := tensor.New(tensor.F32, tensor.Shape{m, n})
 		project := matmulRightTransposedSIMDF32
-		if m >= 4 {
+		if m > 2 {
 			project = matmulBatchedTransposedSIMDF32
 		}
 		if !project(a, b, out, m, k, n) {
