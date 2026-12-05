@@ -566,6 +566,17 @@ func sigmoidKernelCPU(ctx *backend.Context, in []*tensor.Tensor, _ backend.Attrs
 	}
 	return []*tensor.Tensor{out}, nil
 }
+
+// Keep every worker boundary on a SIMD lane group so only the end of the
+// tensor can use the scalar SiLU tail. Eight covers both precisions on the
+// supported vector backends.
+func parallelSiLU(n int, body func(lo, hi int)) {
+	const lanes = 8
+	parallelWork((n+lanes-1)/lanes, lanes, func(lo, hi int) {
+		body(lo*lanes, min(hi*lanes, n))
+	})
+}
+
 func siluKernelCPU(ctx *backend.Context, in []*tensor.Tensor, _ backend.Attrs) ([]*tensor.Tensor, error) {
 	xc := in[0].Contiguous()
 	out := tensor.NewOn(ctx.Device(), in[0].Dtype(), in[0].Shape())
@@ -580,7 +591,7 @@ func siluKernelCPU(ctx *backend.Context, in []*tensor.Tensor, _ backend.Attrs) (
 			// only; its other f64 activations stay scalar. Not under the CPU==Ref exact
 			// invariant (that test skips OpSiLU/F64); rides the model f64 tolerance.
 			// Builds without a vector lane keep the scalar path below bit-for-bit.
-			parallel(len(o), func(lo, hi int) { vsiluF64(o[lo:hi], d[lo:hi]) })
+			parallelSiLU(len(o), func(lo, hi int) { vsiluF64(o[lo:hi], d[lo:hi]) })
 			break
 		}
 		parallel(len(o), func(lo, hi int) {
@@ -598,7 +609,7 @@ func siluKernelCPU(ctx *backend.Context, in []*tensor.Tensor, _ backend.Attrs) (
 			// §T665) — the SwiGLU FFN activation on every Llama/Qwen/Mistral layer
 			// was scalar f64 math.Exp here. Compile-time const: the plain (no-simd)
 			// build keeps the f64 path below bit-for-bit; rides the ADR-0021 tolerance.
-			parallel(len(o), func(lo, hi int) { vsiluF32(o[lo:hi], d[lo:hi]) })
+			parallelSiLU(len(o), func(lo, hi int) { vsiluF32(o[lo:hi], d[lo:hi]) })
 			break
 		}
 		parallel(len(o), func(lo, hi int) {
@@ -745,7 +756,7 @@ func siluBackwardKernelCPU(ctx *backend.Context, in []*tensor.Tensor, attrs back
 		xc, gc := in[0].Contiguous(), in[1].Contiguous()
 		dx := tensor.NewOn(ctx.Device(), tensor.F32, in[0].Shape())
 		xs, gs, ds := xc.Storage().F32(), gc.Storage().F32(), dx.Storage().F32()
-		parallel(len(ds), func(lo, hi int) { vsiluGradF32(ds[lo:hi], xs[lo:hi], gs[lo:hi]) })
+		parallelSiLU(len(ds), func(lo, hi int) { vsiluGradF32(ds[lo:hi], xs[lo:hi], gs[lo:hi]) })
 		return []*tensor.Tensor{dx}, nil
 	}
 	return backend.Execute(ctx.WithBackend(backend.Reference()).WithRecorder(nil), backend.OpSiLUBackward, in, attrs)

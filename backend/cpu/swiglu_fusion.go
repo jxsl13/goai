@@ -45,8 +45,13 @@ func (b *Backend) FuseSwiGLUInPlace(gate, up *tensor.Tensor) bool {
 		return false
 	}
 	g, u := gate.Storage().F32(), up.Storage().F32()
-	parallel(len(g), func(lo, hi int) {
+	fuse := func(lo, hi int) {
 		fuseSwiGLUF32(g[lo:hi], u[lo:hi])
-	})
+	}
+	if vexpF32Fast {
+		parallelSiLU(len(g), fuse)
+	} else {
+		parallel(len(g), fuse)
+	}
 	return true
 }
