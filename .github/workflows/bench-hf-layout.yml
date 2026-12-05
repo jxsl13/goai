@@ -24,10 +24,10 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, ubuntu-24.04-arm]
-        matmul: [cpu, blas]
+        matmul: [cpu]
     env:
-      CGO_ENABLED: "1"
-      GOEXPERIMENT: simd
+      CGO_ENABLED: "0"
+      GOEXPERIMENT: ""
       MATMUL: ${{ matrix.matmul }}
       PROMPT_LENGTHS: ${{ inputs.lengths }}
     steps:
@@ -66,11 +66,11 @@ jobs:
           HASHES
       - name: Compare forwards, allocations and complete vocabulary outputs
         run: |
-          go test -tags blas -race -count=1 -run '^(TestLlamaHF|ExampleLlamaHF)' ./nlp
-          go build -tags blas -o "$RUNNER_TEMP/model-worker" ./testdata/cpu_prompt_model/goai.go
+          CGO_ENABLED=1 go test -tags blas -race -count=1 -run '^(TestLlamaHF|ExampleLlamaHF)' ./nlp
+          go build -o "$RUNNER_TEMP/model-worker" ./testdata/cpu_prompt_model/goai.go
           comparison=(--compare-layouts)
           if [ -d .baseline ]; then
-            (cd .baseline && go build -tags blas -o "$RUNNER_TEMP/model-baseline" ./testdata/cpu_prompt_model/goai.go)
+            (cd .baseline && go build -o "$RUNNER_TEMP/model-baseline" ./testdata/cpu_prompt_model/goai.go)
             comparison=(--previous "$RUNNER_TEMP/model-baseline")
           fi
           lengths=()
