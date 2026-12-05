@@ -104,7 +104,7 @@ def compare(args):
                     worker = args.previous if engine == "previous" else args.go
                     cmd = [worker, args.model_dir, inputs_file, attention, str(args.samples), dest]
                     if compare_weights:
-                        cmd.append(engine if args.compare_layouts else "checkpoint")
+                        cmd.append(engine if args.compare_layouts else "dense")
                     if args.blas_threads:
                         worker_env = {**worker_env, "VECLIB_MAXIMUM_THREADS": str(args.blas_threads),
                                       "OPENBLAS_NUM_THREADS": str(args.blas_threads)}
