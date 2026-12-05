@@ -7,6 +7,7 @@ five-rows-head,allocate,5,576,8192,nt,false
 four-rows-qkv,reuse,4,576,576,nt,false
 four-rows-gate,reuse,4,576,1536,nt,false
 four-rows-head,allocate,4,576,8192,nt,false
+seven-rows-padded,reuse,7,576,1031,nt,true
 qkv-decode,reuse,8,576,576,nt,false
 eight-rows-gate,reuse,8,2048,5632,nt,false
 eight-rows-down,reuse,8,5632,2048,nt,false
