@@ -25,7 +25,7 @@ func matmulBatchedTransposedSIMDF32(a, b, out *tensor.Tensor, m, k, n int) bool 
 		a.Strides()[1] != 1 || a.Strides()[0] < k || b.Strides()[0] != 1 || b.Strides()[1] < k {
 		return false
 	}
-	useAVX512 := m >= 32 && k >= 512 && n >= 512 && n%32 == 0 && gemmHasAVX512
+	useAVX512 := m >= 32 && k >= 512 && n >= 192 && n%32 == 0 && gemmHasAVX512
 	// At long lengths, the narrower kernels rely on vocabulary width
 	// to amortize packing. The AVX-512 tile also serves narrower panels.
 	if m > 128 && !useAVX512 && (n < 8192 || k < 512) {

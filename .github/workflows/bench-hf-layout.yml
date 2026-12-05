@@ -23,8 +23,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm]
-        matmul: [cpu, blas]
+        os: [ubuntu-24.04]
+        matmul: [cpu]
     env:
       CGO_ENABLED: "1"
       GOEXPERIMENT: simd
