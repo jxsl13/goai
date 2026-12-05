@@ -1,4 +1,4 @@
-//go:build !goexperiment.simd || !arm64 || (darwin && cgo)
+//go:build !goexperiment.simd || (!amd64 && !arm64) || (darwin && cgo)
 
 package cpu
 
