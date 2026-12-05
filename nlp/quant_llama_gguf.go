@@ -8,11 +8,11 @@ import (
 	"github.com/jxsl13/goai/tensor"
 )
 
-// quantMatMulSupported reports whether a ggml type code is a block-quantized format that
-// QuantLinear can run (gguf.QMatMul + the GPU kernels) — i.e. a genuine quantized projection.
+// quantMatMulSupported reports whether QuantLinear can multiply a weight format
+// directly from its compact GGUF bytes.
 func quantMatMulSupported(gg uint32) bool {
 	switch gguf.QuantType(gg) {
-	case gguf.Q8_0, gguf.Q4_0, gguf.Q4_1, gguf.Q2_K, gguf.Q3_K, gguf.Q4_K, gguf.Q5_K, gguf.Q6_K, gguf.IQ2_XXS, gguf.IQ2_XS, gguf.IQ3_XXS, gguf.IQ1_S, gguf.IQ4_NL, gguf.IQ3_S, gguf.IQ2_S, gguf.IQ4_XS, gguf.IQ1_M, gguf.TQ1_0, gguf.TQ2_0, gguf.MXFP4, gguf.Q1_0:
+	case gguf.Q8_0, gguf.Q4_0, gguf.Q4_1, gguf.Q2_K, gguf.Q3_K, gguf.Q4_K, gguf.Q5_K, gguf.Q6_K, gguf.IQ2_XXS, gguf.IQ2_XS, gguf.IQ3_XXS, gguf.IQ1_S, gguf.IQ4_NL, gguf.IQ3_S, gguf.IQ2_S, gguf.IQ4_XS, gguf.IQ1_M, gguf.TQ1_0, gguf.TQ2_0, gguf.MXFP4, gguf.Q1_0, gguf.BF16:
 		return true
 	}
 	return false
