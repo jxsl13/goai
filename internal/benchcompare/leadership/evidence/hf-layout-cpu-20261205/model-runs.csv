@@ -1,0 +1,17 @@
+run,host,revision,matmul,attention,workers,go_native_thread_cap,launch_orders
+m2-loader-blas-8-4,m2,507a60da,blas,blas,8,4,8
+m2-loader-blas-8-8,m2,507a60da,blas,blas,8,8,8
+m2-loader-blas-4-4,m2,507a60da,blas,blas,4,4,8
+m2-loader-cpu-8-8,m2,507a60da,cpu,cpu,8,8,8
+m2-views-model-cpu-cpu-8,m2,1d7cf81c,cpu,cpu,8,8,8
+m2-views-model-cpu-blas-4,m2,1d7cf81c,cpu,blas,8,4,8
+m2-views-borrowed-cpu-8,m2,1d7cf81c,cpu,cpu,8,8,12
+m2-views-borrowed-blas-4,m2,1d7cf81c,blas,blas,8,4,12
+x86-loader-cpu,x86-loader-cpu,507a60da,cpu,cpu,4,4,8
+x86-loader-blas,x86-loader-blas,507a60da,blas,cpu,4,4,8
+arm-loader-cpu,arm-loader-cpu,507a60da,cpu,cpu,4,4,8
+arm-loader-blas,arm-loader-blas,507a60da,blas,cpu,4,4,8
+x86-views-cpu,x86-views-cpu,1d7cf81c,cpu,cpu,4,4,8
+x86-views-blas,x86-views-blas,1d7cf81c,blas,cpu,4,4,8
+arm-views-cpu,arm-views-cpu,1d7cf81c,cpu,cpu,4,4,8
+arm-views-blas,arm-views-blas,1d7cf81c,blas,cpu,4,4,8
