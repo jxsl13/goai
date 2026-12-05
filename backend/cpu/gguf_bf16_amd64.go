@@ -64,11 +64,19 @@ func checkpointBF16Tile2x16(x *float32, weights *uint16, dst *float32, k, lda, l
 
 func (w *residentBF16Weight) matmulWide(input, dst []float32, m int) bool {
 	k, n := w.k, w.n
+	if !gemmHasAVX512 {
+		if m < 128 || m > 512 || k < 512 || k > 8192 || k%4 != 0 || n < 192 {
+			return false
+		}
+		w.matmulWideAVX2(input, dst, m)
+		return true
+	}
+
 	minColumns := 512
 	if m >= 128 {
 		minColumns = 192
 	}
-	if !gemmHasAVX512 || m < 32 || m > 512 || k < 512 || k > 8192 || k%4 != 0 ||
+	if m < 32 || m > 512 || k < 512 || k > 8192 || k%4 != 0 ||
 		n < minColumns || n%(2*checkpointBF16Columns) != 0 {
 		return false
 	}
@@ -77,4 +85,26 @@ func (w *residentBF16Weight) matmulWide(input, dst []float32, m int) bool {
 		widenCheckpointBF16Panel(&second[0], &w.packed[(col+checkpointBF16Columns)*k], k)
 	})
 	return true
+}
+
+func (w *residentBF16Weight) matmulWideAVX2(input, dst []float32, m int) {
+	k, n := w.k, w.n
+	const columns = checkpointBF16Columns
+	const rows = 6
+	parallelWork(n/columns, m*k*columns, func(lo, hi int) {
+		scratch := getF32Raw(k * columns)
+		defer putF32(scratch)
+		panel := *scratch
+		for tile := lo; tile < hi; tile++ {
+			col := tile * columns
+			widenCheckpointBF16PanelAVX2(&panel[0], &w.packed[col*k], k)
+			row := 0
+			for ; row+rows <= m; row += rows {
+				gemmF32Tile6x16AVX2(&input[row*k], &panel[0], &dst[row*n+col], k, k, columns, n)
+			}
+			for ; row < m; row++ {
+				gemmF32SmallM(input[row*k:][:k], panel, dst[row*n+col:][:columns], 0, columns, 1, k, columns)
+			}
+		}
+	})
 }
