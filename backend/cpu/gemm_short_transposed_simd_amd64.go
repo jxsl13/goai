@@ -23,9 +23,9 @@ func matmulBatchedTransposedSIMDF32(a, b, out *tensor.Tensor, m, k, n int) bool 
 		a.Strides()[1] != 1 || a.Strides()[0] < k || b.Strides()[0] != 1 || b.Strides()[1] < k {
 		return false
 	}
-	// Long batches amortize this packing best at vocabulary widths.
-	// Keep the dense driver for their narrower projections.
-	if m > 128 && n < 8192 {
+	// Long batches amortize the panel at vocabulary widths with a
+	// substantial reduction. Keep the dense driver for smaller products.
+	if m > 128 && (n < 8192 || k < 512) {
 		return false
 	}
 	x, weights, dst := a.Storage().F32()[a.Offset():], b.Storage().F32()[b.Offset():], out.Storage().F32()

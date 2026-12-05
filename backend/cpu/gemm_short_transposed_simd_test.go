@@ -25,7 +25,7 @@ func TestShortSIMDF32ProjectionMatchesDense(t *testing.T) {
 	for _, m := range rows {
 		k, n := 68, 144
 		if m > 128 {
-			k, n = 32, 8192
+			k, n = 512, 8192
 		}
 		x := tensor.Randn(tensor.F32, 19, tensor.Shape{m, k + 5})
 		a, err := x.Slice(1, 1, k+1)
