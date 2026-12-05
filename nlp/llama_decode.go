@@ -138,7 +138,15 @@ func (m *Llama) blockRange(ctx *backend.Context, x *tensor.Tensor, start, end in
 		if err != nil {
 			return nil, err
 		}
-		q, k, v, err := b.projectQKV(layerCtx, xb)
+		q, err := project(layerCtx, xb, b.Wq)
+		if err != nil {
+			return nil, err
+		}
+		k, err := project(layerCtx, xb, b.Wk)
+		if err != nil {
+			return nil, err
+		}
+		v, err := project(layerCtx, xb, b.Wv)
 		if err != nil {
 			return nil, err
 		}

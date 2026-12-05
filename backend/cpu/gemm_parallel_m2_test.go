@@ -11,7 +11,7 @@ import (
 )
 
 func TestParallelCheckpointMatMulMatchesSerialM2(t *testing.T) {
-	if !std.ParallelMatMul() {
+	if !std.ParallelMatMul(2) {
 		t.Skip("concurrent short Accelerate projections unavailable")
 	}
 	ctx := backend.NewContext().WithBackend(std).WithOpBackend(backend.OpMatMul, backend.CPU)

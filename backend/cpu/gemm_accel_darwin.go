@@ -121,6 +121,8 @@ func gemvM2Checkpoint(x, weights, dst []float32, m, k, n, lda, ldb, workers int)
 
 // ParallelMatMul reports whether this host is tuned to schedule short
 // checkpoint projections concurrently.
-func (*Backend) ParallelMatMul() bool {
-	return m2ProjectionWorkers >= 4 && runtime.GOMAXPROCS(0) >= 4
+func (*Backend) ParallelMatMul(rows int) bool {
+	workers := min(m2ProjectionWorkers, runtime.GOMAXPROCS(0))
+	// Single-row measurements favored the four-thread native budget.
+	return workers >= 4 && (rows > 1 || workers == 4)
 }

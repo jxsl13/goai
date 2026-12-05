@@ -9,10 +9,10 @@ import (
 
 type parallelMatMulTestBackend struct{ name Name }
 
-func (b *parallelMatMulTestBackend) Name() Name          { return b.name }
-func (*parallelMatMulTestBackend) Device() tensor.Device { return tensor.CPU() }
-func (*parallelMatMulTestBackend) Synchronize() error    { return nil }
-func (*parallelMatMulTestBackend) ParallelMatMul() bool  { return true }
+func (b *parallelMatMulTestBackend) Name() Name            { return b.name }
+func (*parallelMatMulTestBackend) Device() tensor.Device   { return tensor.CPU() }
+func (*parallelMatMulTestBackend) Synchronize() error      { return nil }
+func (*parallelMatMulTestBackend) ParallelMatMul(int) bool { return true }
 
 func (*parallelMatMulTestBackend) Kernel(op Op, dtype tensor.Dtype) (Kernel, bool) {
 	if op != OpMatMul || dtype != tensor.F32 {

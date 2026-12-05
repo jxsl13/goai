@@ -31,14 +31,30 @@ func NewSwiGLU(dtype tensor.Dtype, dim, hidden int, seed uint64) *SwiGLU {
 // slice per op instead of allocating a fresh one; under a tape (training) they fall back
 // to a fresh slice the tape node can keep — see execpool.go.
 func (s *SwiGLU) Forward(ctx *backend.Context, x *tensor.Tensor) (*tensor.Tensor, error) {
+	return s.forward(ctx, x, false)
+}
+
+// ForwardPrefill computes the same FFN as Forward and allows the gate and
+// up projections to run concurrently on a tuned eager backend.
+func (s *SwiGLU) ForwardPrefill(ctx *backend.Context, x *tensor.Tensor) (*tensor.Tensor, error) {
+	return s.forward(ctx, x, true)
+}
+
+func (s *SwiGLU) forward(ctx *backend.Context, x *tensor.Tensor, allowParallel bool) (*tensor.Tensor, error) {
 	if x.Shape()[x.Ndim()-1] != s.Wgate.Shape()[0] {
 		return nil, fmt.Errorf("nn: SwiGLU in-dim %d != x last %d", s.Wgate.Shape()[0], x.Shape()[x.Ndim()-1])
 	}
-	projected, handled, err := backend.TryParallelMatMul(ctx, x, s.Wgate, s.Wup)
-	if err != nil {
-		return nil, err
+	var gate, up *tensor.Tensor
+	var handled bool
+	var err error
+	if allowParallel {
+		var projected [3]*tensor.Tensor
+		projected, handled, err = backend.TryParallelMatMul(ctx, x, s.Wgate, s.Wup)
+		if err != nil {
+			return nil, err
+		}
+		gate, up = projected[0], projected[1]
 	}
-	gate, up := projected[0], projected[1]
 	if !handled {
 		gate, err = execPool2(ctx, backend.OpMatMul, nil, x, s.Wgate)
 		if err != nil {

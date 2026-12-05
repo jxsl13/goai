@@ -395,7 +395,7 @@ func (m *Llama) forwardBlock(ctx *backend.Context, x *tensor.Tensor, layer int, 
 	if err != nil {
 		return nil, err
 	}
-	ff, err := b.FFN.Forward(layerCtx, xf)
+	ff, err := b.FFN.ForwardPrefill(layerCtx, xf)
 	if err != nil {
 		return nil, err
 	}

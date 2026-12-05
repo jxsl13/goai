@@ -15,8 +15,19 @@ func TryParallelMatMul(ctx *Context, x *tensor.Tensor, weights ...*tensor.Tensor
 	if ctx == nil || ctx.Recorder != nil || count < 2 || count > 3 {
 		return out, false, nil
 	}
-	capable, ok := ctx.Backend.(interface{ ParallelMatMul() bool })
-	if !ok || !capable.ParallelMatMul() || registeredDispatchTable(ctx.Backend) == nil {
+	capable, ok := ctx.Backend.(interface{ ParallelMatMul(rows int) bool })
+	if !ok {
+		return out, false, nil
+	}
+	if x == nil || x.Ndim() != 2 || x.Dtype() != tensor.F32 || !x.IsContiguous() {
+		return out, false, nil
+	}
+	rows, cols := x.Shape()[0], x.Shape()[1]
+	if rows < 1 || rows > 8 || cols < 256 || cols > 8192 {
+		return out, false, nil
+	}
+
+	if !capable.ParallelMatMul(rows) || registeredDispatchTable(ctx.Backend) == nil {
 		return out, false, nil
 	}
 	if len(ctx.opBackends) != 0 {
@@ -29,13 +40,6 @@ func TryParallelMatMul(ctx *Context, x *tensor.Tensor, weights ...*tensor.Tensor
 				return out, false, nil
 			}
 		}
-	}
-	if x == nil || x.Ndim() != 2 || x.Dtype() != tensor.F32 || !x.IsContiguous() {
-		return out, false, nil
-	}
-	rows, cols := x.Shape()[0], x.Shape()[1]
-	if rows < 1 || rows > 8 || cols < 256 || cols > 8192 {
-		return out, false, nil
 	}
 	for _, w := range weights {
 		if w == nil || w.Ndim() != 2 || w.Dtype() != x.Dtype() || w.Shape()[0] != cols ||
