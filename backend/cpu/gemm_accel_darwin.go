@@ -81,8 +81,8 @@ func matmulViewsF32(a, b, out *tensor.Tensor, m, k, n int) bool {
 	dst := out.Storage().F32()
 	// Four- and eight-row checkpoint projections with large weights benefit
 	// from reusing packed NEON panels across the activation rows.
-	if m2ProjectionWorkers >= 4 && (m == 4 || m == 8) && !ta && tb &&
-		int64(k)*int64(n) >= 2<<20 && m2NEONCheckpointWorkers(runtime.GOMAXPROCS(0)) &&
+	if (m == 4 || m == 8) && !ta && tb &&
+		int64(k)*int64(n) >= 2<<20 && m2NEONCheckpointWorkers(m) &&
 		matmulBatchedTransposedNeonF32(a, b, out, m, k, n) &&
 		!slices.ContainsFunc(dst[:m*n], func(v float32) bool { return math.IsInf(float64(v), 0) }) {
 		return true
@@ -101,10 +101,14 @@ func matmulViewsF32(a, b, out *tensor.Tensor, m, k, n int) bool {
 	return accel.SGEMMViews(x, weights, dst, m, k, n, lda, ldb, ta, tb)
 }
 
-func m2NEONCheckpointWorkers(workers int) bool {
-	// The larger short-prompt projections need at least eight Go workers
-	// to beat Accelerate on the M2 Pro.
-	return workers >= 8 && workers <= 12
+func m2NEONCheckpointWorkers(rows int) bool {
+	// Keep the Accelerate path for smaller native or Go worker budgets.
+	if m2ProjectionWorkers < 8 {
+		return false
+	}
+	workers := runtime.GOMAXPROCS(0)
+	// Eight-row trained prompts lost throughput at twelve Go workers.
+	return workers == 8 || rows == 4 && workers > 8 && workers <= 12
 }
 
 // One or two rows benefit from splitting wide bandwidth-bound products.
