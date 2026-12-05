@@ -1,4 +1,4 @@
-//go:build goexperiment.simd
+//go:build goexperiment.simd && (arm64 || amd64)
 
 package cpu
 
@@ -13,6 +13,9 @@ import (
 )
 
 func TestResidentBF16WeightUsesOwnedSnapshot(t *testing.T) {
+	if !bf16CheckpointSupported {
+		t.Skip("packed BF16 projection instructions unavailable")
+	}
 	const n, k = 32, 23
 	weights := tensor.New(tensor.F32, tensor.Shape{n, k})
 	for i := range weights.Numel() {
