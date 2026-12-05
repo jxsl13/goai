@@ -77,6 +77,9 @@ func matmulBatchedTransposedSIMDF32(a, b, out *tensor.Tensor, m, k, n int) bool 
 //go:noescape
 func gemmCheckpointTile6x32AVX512(a, panel, out *float32, k, lda, ldc int)
 
+//go:noescape
+func gemmCheckpointTile12x32AVX512(a, panel, out *float32, k, lda, ldc int)
+
 func gemmCheckpointPanelsAVX512(x, weights, dst []float32, m, k, n, lda, ldb int) {
 	const columns = checkpointPanelColumns
 	const width = 2 * columns
@@ -89,6 +92,9 @@ func gemmCheckpointPanelsAVX512(x, weights, dst []float32, m, k, n, lda, ldb int
 			packCheckpointPanelF32(first, weights[col*ldb:], k, ldb)
 			packCheckpointPanelF32(second, weights[(col+columns)*ldb:], k, ldb)
 			i := 0
+			for ; i+12 <= m; i += 12 {
+				gemmCheckpointTile12x32AVX512(&x[i*lda], &first[0], &dst[i*n+col], k, lda, n)
+			}
 			for ; i+6 <= m; i += 6 {
 				gemmCheckpointTile6x32AVX512(&x[i*lda], &first[0], &dst[i*n+col], k, lda, n)
 			}
