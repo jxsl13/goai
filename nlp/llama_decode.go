@@ -186,7 +186,7 @@ func (m *Llama) blockRange(ctx *backend.Context, x *tensor.Tensor, start, end in
 		if err != nil {
 			return nil, err
 		}
-		ff, err := b.FFN.Forward(layerCtx, xf)
+		ff, err := b.FFN.ForwardCheckpoint(layerCtx, xf)
 		if err != nil {
 			return nil, err
 		}

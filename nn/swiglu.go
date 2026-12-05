@@ -34,9 +34,9 @@ func (s *SwiGLU) Forward(ctx *backend.Context, x *tensor.Tensor) (*tensor.Tensor
 	return s.forward(ctx, x, false)
 }
 
-// ForwardPrefill computes the same FFN as Forward and allows the gate and
+// ForwardCheckpoint computes the same FFN as Forward and allows the gate and
 // up projections to run concurrently on a tuned eager backend.
-func (s *SwiGLU) ForwardPrefill(ctx *backend.Context, x *tensor.Tensor) (*tensor.Tensor, error) {
+func (s *SwiGLU) ForwardCheckpoint(ctx *backend.Context, x *tensor.Tensor) (*tensor.Tensor, error) {
 	return s.forward(ctx, x, true)
 }
 

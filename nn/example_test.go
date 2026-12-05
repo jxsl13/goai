@@ -263,9 +263,9 @@ func ExampleSwiGLU() {
 	// Output: (2, 4)
 }
 
-// ForwardPrefill accepts checkpoint-order gate and up weights as transpose
+// ForwardCheckpoint accepts checkpoint-order gate and up weights as transpose
 // views of their stored rows.
-func ExampleSwiGLU_ForwardPrefill() {
+func ExampleSwiGLU_ForwardCheckpoint() {
 	gateRows := tensor.Ones(tensor.F32, tensor.Shape{128, 256})
 	upRows := tensor.Ones(tensor.F32, tensor.Shape{128, 256})
 	gate, _ := gateRows.Transpose(0, 1)
@@ -276,7 +276,7 @@ func ExampleSwiGLU_ForwardPrefill() {
 		Wdown: tensor.Ones(tensor.F32, tensor.Shape{128, 256}),
 	}
 	x := tensor.Ones(tensor.F32, tensor.Shape{2, 256})
-	y, _ := ff.ForwardPrefill(backend.NewContext(), x)
+	y, _ := ff.ForwardCheckpoint(backend.NewContext(), x)
 	fmt.Println(y.Shape())
 	// Output: (2, 256)
 }
