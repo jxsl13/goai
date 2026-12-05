@@ -106,8 +106,8 @@ static int compile_kernel(const char* src, const char* name, const char* entry, 
 // One block, K passes of the argmax reduction over a SCRATCH COPY (each found max marked -inf so the
 // next pass excludes it) — O(K·n) but K is tiny (<=256) and only K·8 bytes leave the device (vs the
 // whole n-float logits vector). Powers on-device top-k SAMPLING: a penalty-free TopK=k sampler needs
-// only a SUPERSET of the top-k (K>k), so CPU temp/top-p/multinomial on these K candidates is exact.
-// Returns 0 on success. Ties at the K boundary are harmless to callers using k<K.
+// a superset of the sampling support. Callers must check ties at the cutoff.
+// Returns 0 on success.
 // cu_topk_f32 returns the K highest (index, value) of dX[n], descending. TWO-PHASE MULTI-BLOCK: the old
 // single-block kernel used ONE SM doing K passes of find-global-max over all n (O(n·K) on 1/28 of the
 // GPU — TopK(256)@128k measured 3.1ms). Now B blocks each compute the top-K of their n/B slice (phase 1),

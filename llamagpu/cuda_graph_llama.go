@@ -526,6 +526,7 @@ func (gd *GraphLlamaDecoder) Generate(prompt []int, maxNew int, s nlp.TokenSampl
 	spP, fastC := fastTopPSampler(s, gd.vocab) // pure-top-p device path (mutually exclusive with sp: it needs top-k off)
 	fast := sp != nil || spP != nil            // either device fast-path avoids the whole-vocab D2H + host sort per token
 	pos := len(prompt)
+	var hostLogits []float32
 	buf := make([]float64, gd.vocab)
 	for range maxNew {
 		if pos >= gd.maxLen {
@@ -533,18 +534,21 @@ func (gd *GraphLlamaDecoder) Generate(prompt []int, maxNew int, s nlp.TokenSampl
 		}
 		var next int
 		if fast && logits == nil { // decode step, logits device-resident — sample on-device
+			var resolved bool
 			if sp != nil { // top-k (± post-shrink top-p/min-p): draw over the K-candidate superset
 				gi, gv, e := gd.logits.TopK(fastK)
 				if e != nil {
 					return nil, e
 				}
-				next = sampleTopKCandidates(sp, gi, gv)
+				if completeTopK(sp, gv, gd.vocab) {
+					next = sampleTopKCandidates(sp, gi, gv)
+					resolved = true
+				}
 			} else { // pure top-p: resolve the nucleus over the top-C candidates using full-vocab stats
 				maxL, zexp, e2 := gd.logits.SoftmaxStatsN(gd.vocab, spP.Temperature)
 				if e2 != nil {
 					return nil, e2
 				}
-				resolved := false
 				// Cheap overflow guard (stats only, no TopK): every prob ≤ the max's 1/Zexp, so the top-C mass
 				// ≤ C/Zexp. When that upper bound is below TopP the nucleus provably exceeds C candidates, so
 				// skip the O(n·C) device TopK and fall straight to the host path — this keeps flat/high-entropy
@@ -563,18 +567,18 @@ func (gd *GraphLlamaDecoder) Generate(prompt []int, maxNew int, s nlp.TokenSampl
 						resolved = true
 					}
 				}
-				if !resolved { // guard predicted overflow, or TopK confirmed it → full-vocab host sample
-					l, e3 := gd.logits.ToHost()
-					if e3 != nil {
-						return nil, e3
-					}
-					for i, x := range l.Storage().F32() {
-						buf[i] = float64(x)
-					}
-					next = s.SampleWithHistory(buf, out)
-				}
 			}
-		} else { // first token (prefill host logits) or CPU-sampler fallback
+			if !resolved {
+				if hostLogits == nil {
+					hostLogits = make([]float32, gd.vocab)
+				}
+				if err := gd.logits.DownloadF32(hostLogits); err != nil {
+					return nil, err
+				}
+				logits = hostLogits
+			}
+		}
+		if logits != nil {
 			for i, x := range logits {
 				buf[i] = float64(x)
 			}
