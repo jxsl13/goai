@@ -2,6 +2,7 @@ package cpu
 
 import (
 	"math"
+	"runtime"
 
 	"github.com/jxsl13/goai/tensor"
 )
@@ -11,6 +12,12 @@ import (
 // the dense path and narrows each output once.
 func matmulRightTransposedF32(a, b, out *tensor.Tensor, m, k, n int) bool {
 	if m > 8 || n < 8 || k < 8 || a.Strides()[1] != 1 || a.Strides()[0] < k || b.Strides()[0] != 1 || b.Strides()[1] < k {
+		return false
+	}
+	// With one worker, the dense kernel was faster for large eight-row
+	// projections on the Linux ARM64 runner.
+	if runtime.GOOS == "linux" && runtime.GOARCH == "arm64" && m == 8 &&
+		k*n >= 1<<18 && runtime.GOMAXPROCS(0) == 1 {
 		return false
 	}
 	x, weights, dst := a.Storage().F32()[a.Offset():], b.Storage().F32()[b.Offset():], out.Storage().F32()
