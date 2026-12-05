@@ -80,11 +80,10 @@ func matmulViewsF32(a, b, out *tensor.Tensor, m, k, n int) bool {
 	weights := b.Storage().F32()[b.Offset():]
 	dst := out.Storage().F32()
 	// Four- and eight-row checkpoint projections with large weights benefit
-	// from reusing packed NEON panels across the activation rows.
+	// from reusing NEON weight tiles across the activation rows.
 	if (m == 4 || m == 8) && !ta && tb &&
 		int64(k)*int64(n) >= 2<<20 && m2NEONCheckpointWorkers(m) &&
-		matmulBatchedTransposedNeonF32(a, b, out, m, k, n) &&
-		!slices.ContainsFunc(dst[:m*n], func(v float32) bool { return math.IsInf(float64(v), 0) }) {
+		matmulM2NEONCheckpoint(a, b, out, m, k, n, lda, ldb) {
 		return true
 	}
 	if m2ProjectionWorkers > 0 && !ta && tb && m <= 4 && k >= 256 && n >= 256 {
@@ -100,6 +99,33 @@ func matmulViewsF32(a, b, out *tensor.Tensor, m, k, n int) bool {
 	// the materialized path reproduce its original exceptional result.
 	return accel.SGEMMViews(x, weights, dst, m, k, n, lda, ldb, ta, tb)
 }
+
+func matmulM2NEONCheckpoint(a, b, out *tensor.Tensor, m, k, n, lda, ldb int) bool {
+	dst := out.Storage().F32()[:m*n]
+	if m == 4 && k >= 2048 && k <= 8192 && k%4 == 0 &&
+		n%checkpointPanelColumns == 0 && int64(k)*int64(n) >= 8<<20 {
+		x := a.Storage().F32()[a.Offset():]
+		weights := b.Storage().F32()[b.Offset():]
+		parallelWork(n/checkpointPanelColumns, m*k*checkpointPanelColumns, func(lo, hi int) {
+			for j := lo * checkpointPanelColumns; j < hi*checkpointPanelColumns; j += 8 {
+				gemmFused4x8Checkpoint(&x[0], &weights[j*ldb], &dst[j], k, lda, ldb, n)
+			}
+		})
+	} else if !matmulBatchedTransposedNeonF32(a, b, out, m, k, n) {
+		return false
+	}
+	// Reproduce the materialized kernel's exceptional results.
+	return !slices.ContainsFunc(dst, func(v float32) bool {
+		return math.Float32bits(v)&0x7f800000 == 0x7f800000
+	})
+}
+
+// gemmFused4x8Checkpoint reads rows of checkpoint weights, transposes four
+// features at a time in NEON registers and accumulates in ascending feature
+// order. k is positive and divisible by four.
+//
+//go:noescape
+func gemmFused4x8Checkpoint(x, weights, dst *float32, k, lda, ldb, ldc int)
 
 func m2NEONCheckpointWorkers(rows int) bool {
 	// Keep the Accelerate path for smaller native or Go worker budgets.
