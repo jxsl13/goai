@@ -58,7 +58,10 @@ def compare(args):
     with tempfile.TemporaryDirectory() as tmp, args.output.open("w", newline="") as stream:
         td = Path(tmp)
         prompt = json.loads(args.prompts.read_text())
-        cases = [(0, n) for n in (32, 128, 256, 512)] + [(i, 128) for i in range(1, len(prompt))]
+        if args.lengths:
+            cases = [(i, n) for i in range(len(prompt)) for n in args.lengths]
+        else:
+            cases = [(0, n) for n in (32, 128, 256, 512)] + [(i, 128) for i in range(1, len(prompt))]
         inputs = [(prompt[i]["ids"] * n)[:n] for i, n in cases]
         inputs_file = td / "inputs.json"
         inputs_file.write_text(json.dumps(inputs))
@@ -68,9 +71,17 @@ def compare(args):
         writer = csv.writer(stream, lineterminator="\n")
         writer.writerow(("campaign", "workers", "prompt", "length", "engine", "sample", "ns",
                          "minimum_cosine", "top_tokens_matched", "max_abs_error", "tokens_sha256", "go_blas_threads"))
-        reference_engine = "legacy" if args.compare_layouts else "cpu"
-        orders = layout_orders() if args.compare_layouts else itertools.permutations(("cpu", "blas", "pytorch"))
-        go_engines = ("legacy", "dense", "checkpoint") if args.compare_layouts else ("cpu", "blas")
+        compare_weights = args.compare_layouts or args.previous is not None
+        if args.previous:
+            go_engines = ("previous", "current")
+            orders = itertools.permutations((*go_engines, "pytorch"))
+        elif args.compare_layouts:
+            go_engines = ("legacy", "dense", "checkpoint")
+            orders = layout_orders()
+        else:
+            go_engines = ("cpu", "blas")
+            orders = itertools.permutations((*go_engines, "pytorch"))
+        reference_engine = go_engines[0]
         if args.cpp:
             orders = cpp_orders(go_engines)
         loads = []
@@ -89,10 +100,11 @@ def compare(args):
                     mode = engine.removeprefix("llamacpp-")
                     cmd = [args.cpp, args.libdir, args.gguf, inputs_file, dest, mode, str(args.workers), str(args.samples)]
                 else:
-                    attention = args.attention if args.compare_layouts else engine
-                    cmd = [args.go, args.model_dir, inputs_file, attention, str(args.samples), dest]
-                    if args.compare_layouts:
-                        cmd.append(engine)
+                    attention = args.attention if compare_weights else engine
+                    worker = args.previous if engine == "previous" else args.go
+                    cmd = [worker, args.model_dir, inputs_file, attention, str(args.samples), dest]
+                    if compare_weights:
+                        cmd.append(engine if args.compare_layouts else "checkpoint")
                     if args.blas_threads:
                         worker_env = {**worker_env, "VECLIB_MAXIMUM_THREADS": str(args.blas_threads),
                                       "OPENBLAS_NUM_THREADS": str(args.blas_threads)}
@@ -103,7 +115,7 @@ def compare(args):
                         subprocess.run(cmd, env=worker_env, stdout=log, stderr=subprocess.STDOUT, check=True)
                 else:
                     subprocess.run(cmd, env=worker_env, check=True)
-                if args.compare_layouts and engine in go_engines:
+                if compare_weights and engine in go_engines:
                     with (dest / "load.csv").open() as f:
                         record, = csv.DictReader(f)
                     digest = record["parameter_sha256"]
@@ -160,8 +172,11 @@ if __name__ == "__main__":
     p.add_argument("--libdir", type=Path, help="directory containing the llama.cpp release libraries")
     p.add_argument("--gguf", type=Path, help="float32 GGUF verified against the Hugging Face checkpoint")
     p.add_argument("--matmul", choices=("cpu", "blas"), default="blas", help="matrix product provider for the Go engines")
-    p.add_argument("--compare-layouts", action="store_true", help="compare three Go checkpoint loaders with PyTorch")
-    p.add_argument("--attention", choices=("cpu", "blas"), default="blas", help="attention provider for the layout comparison")
+    comparison = p.add_mutually_exclusive_group()
+    comparison.add_argument("--compare-layouts", action="store_true", help="compare three Go checkpoint loaders with PyTorch")
+    comparison.add_argument("--previous", type=Path, help="compare two Go revisions using the checkpoint layout")
+    p.add_argument("--attention", choices=("cpu", "blas"), default="blas", help="attention provider for the layout or revision comparison")
+    p.add_argument("--lengths", type=int, nargs="+", help="run these prompt lengths for every input")
     p.add_argument("--torch-worker", action="store_true")
     p.add_argument("--inputs", type=Path)
     p.add_argument("--prompts", type=Path, default=Path(__file__).parents[1] / "smollm2_dense_prompts.json")
@@ -170,6 +185,8 @@ if __name__ == "__main__":
         p.error("worker and sample counts must be positive")
     if args.blas_threads is not None and not 1 <= args.blas_threads <= args.workers:
         p.error("the native thread cap must be within the worker budget")
+    if args.lengths and (min(args.lengths) < 1 or len(args.lengths) != len(set(args.lengths))):
+        p.error("prompt lengths must be positive and distinct")
     if any((args.cpp, args.libdir, args.gguf)):
         if not all((args.cpp, args.libdir, args.gguf)):
             p.error("provide --cpp, --libdir and --gguf together")
@@ -184,4 +201,6 @@ if __name__ == "__main__":
         if not args.go:
             p.error("provide the compiled Go worker")
         args.go = args.go.resolve(strict=True)
+        if args.previous:
+            args.previous = args.previous.resolve(strict=True)
         compare(args)

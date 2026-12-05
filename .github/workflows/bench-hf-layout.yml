@@ -1,6 +1,13 @@
 name: Benchmark Llama checkpoint layouts
 on:
   workflow_dispatch:
+    inputs:
+      baseline:
+        description: Optional GoAI commit to compare on the same host
+        type: string
+      lengths:
+        description: Optional space-separated prompt lengths, applied to all three inputs
+        type: string
   pull_request:
     paths:
       - ".github/workflows/bench-hf-layout.yml"
@@ -22,10 +29,16 @@ jobs:
       CGO_ENABLED: "1"
       GOEXPERIMENT: simd
       MATMUL: ${{ matrix.matmul }}
+      PROMPT_LENGTHS: ${{ inputs.lengths }}
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/checkout@v7
+        if: github.event_name == 'workflow_dispatch' && inputs.baseline != ''
+        with:
+          path: .baseline
+          ref: ${{ inputs.baseline }}
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
@@ -55,8 +68,22 @@ jobs:
         run: |
           go test -tags blas -race -count=1 -run '^(TestLlamaHF|ExampleLlamaHF)' ./nlp
           go build -tags blas -o "$RUNNER_TEMP/model-worker" ./testdata/cpu_prompt_model/goai.go
+          comparison=(--compare-layouts)
+          if [ -d .baseline ]; then
+            (cd .baseline && go build -tags blas -o "$RUNNER_TEMP/model-baseline" ./testdata/cpu_prompt_model/goai.go)
+            comparison=(--previous "$RUNNER_TEMP/model-baseline")
+          fi
+          lengths=()
+          if [ -n "$PROMPT_LENGTHS" ]; then
+            read -r -a requested_lengths <<< "$PROMPT_LENGTHS"
+            lengths=(--lengths "${requested_lengths[@]}")
+          fi
           {
             git rev-parse HEAD
+            if [ -d .baseline ]; then
+              git -C .baseline rev-parse HEAD
+              sha256sum "$RUNNER_TEMP/model-baseline"
+            fi
             go version
             go env -json GOARCH GOAMD64 GOARM64 GOEXPERIMENT CGO_ENABLED
             lscpu
@@ -66,7 +93,7 @@ jobs:
           } > results/host.txt
           OPENBLAS_NUM_THREADS=1 python testdata/cpu_prompt_model/compare.py --go "$RUNNER_TEMP/model-worker" \
             --model-dir "$RUNNER_TEMP/model" --workers "$(nproc)" --attention cpu --matmul "$MATMUL" \
-            --compare-layouts --output results/model.csv
+            "${comparison[@]}" "${lengths[@]}" --output results/model.csv
       - uses: actions/upload-artifact@v7
         with:
           name: hf-layout-${{ matrix.os }}-${{ matrix.matmul }}
