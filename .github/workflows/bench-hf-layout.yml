@@ -1,4 +1,4 @@
-name: Benchmark trained AVX2-only BF16 inference
+name: Benchmark trained AVX2 BF16 inference
 on:
   workflow_dispatch:
     inputs:
@@ -28,16 +28,22 @@ jobs:
         with:
           go-version: '1.27.4'
           cache: false
-      - name: Gate native AVX2-only
+      - name: Select AVX2
         id: cpu
         shell: bash
         run: |
           mkdir -p results
           { git rev-parse HEAD; go version; lscpu; } > results/cpu.txt
-          if grep -qw avx2 /proc/cpuinfo && grep -qw fma /proc/cpuinfo && ! grep -qw avx512f /proc/cpuinfo; then
+          if grep -qw avx2 /proc/cpuinfo && grep -qw fma /proc/cpuinfo; then
             echo "supported=true" >> "$GITHUB_OUTPUT"
+            if grep -qw avx512f /proc/cpuinfo; then
+              echo "GODEBUG=cpu.avx512f=off,cpu.avx512cd=off,cpu.avx512bw=off,cpu.avx512dq=off,cpu.avx512vl=off" >> "$GITHUB_ENV"
+              echo "AVX-512 disabled by the Go CPU feature mask" > results/feature-mode.txt
+            else
+              echo "Native AVX2-only host" > results/feature-mode.txt
+            fi
           else
-            echo "AVX2-only unavailable on this runner" > results/unsupported.txt
+            echo "AVX2 or FMA unavailable on this runner" > results/unsupported.txt
           fi
       - uses: actions/checkout@v7
         if: steps.cpu.outputs.supported == 'true'
@@ -53,7 +59,20 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          CGO_ENABLED=1 go test -race -v -count=1 -cpu=1,4 -run '^TestResidentBF16(WeightUsesOwnedSnapshot|WideMatchesPortable)$' ./backend/cpu | tee results/kernel-parity.txt
+          cat > backend/cpu/gguf_bf16_avx2_evidence_amd64_test.go <<'GOEOF'
+          //go:build goexperiment.simd
+
+          package cpu
+
+          import "testing"
+
+          func TestResidentBF16AVX2Selected(t *testing.T) {
+            if gemmHasAVX512 || !gemmHasFMA || !bf16CheckpointSupported {
+              t.Fatal("BF16 must use the AVX2 implementation for this comparison")
+            }
+          }
+          GOEOF
+          CGO_ENABLED=1 go test -race -v -count=1 -cpu=1,4 -run '^TestResidentBF16(WeightUsesOwnedSnapshot|WideMatchesPortable|AVX2Selected)$' ./backend/cpu | tee results/kernel-parity.txt
           grep -q '^--- PASS: TestResidentBF16WeightUsesOwnedSnapshot' results/kernel-parity.txt
           python -m pip install numpy==2.5.5 'torch==2.15.0+cpu' --extra-index-url https://download.pytorch.org/whl/cpu
           python -m pip install transformers==5.25.1
