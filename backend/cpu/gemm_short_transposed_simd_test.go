@@ -19,6 +19,8 @@ func TestShortSIMDF32ProjectionMatchesDense(t *testing.T) {
 	rows := []int{1, 2}
 	if runtime.GOARCH == "arm64" {
 		rows = append(rows, 4, 8, 32)
+	} else {
+		rows = append(rows, 6, 8, 12, 31, 32)
 	}
 	for _, m := range rows {
 		const k, n = 68, 144
