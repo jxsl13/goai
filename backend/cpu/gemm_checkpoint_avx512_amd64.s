@@ -2,8 +2,9 @@
 
 #include "textflag.h"
 
-// The two k-by-16 packed halves are consecutive in panel.
-// Each output accumulates in ascending feature order.
+// Six rows and 32 output columns. The two k-by-16 packed halves
+// are consecutive in panel. Each output accumulates in ascending
+// feature order. The caller guarantees k > 0 and AVX-512 support.
 TEXT ·gemmCheckpointTile6x32AVX512(SB), NOSPLIT, $0-48
 	MOVQ a+0(FP), AX
 	MOVQ panel+8(FP), BX

@@ -9,6 +9,8 @@ import (
 	"github.com/jxsl13/goai/tensor"
 )
 
+var gemmHasAVX512 = archsimd.X86.AVX512()
+
 func shortProjectionSIMD() bool { return gemmHasFMA }
 
 func checkpointBits(x archsimd.Float32x4) archsimd.Uint32x4 { return x.AsUint32x4() }
@@ -36,7 +38,7 @@ func matmulBatchedTransposedSIMDF32(a, b, out *tensor.Tensor, m, k, n int) bool 
 	if useFourRowTile && lda != k {
 		x, lda = a.Contiguous().Storage().F32(), k
 	}
-	if archsimd.X86.AVX512() && n%32 == 0 && m >= 16 && k >= 256 {
+	if m >= 32 && k >= 512 && n >= 512 && n%32 == 0 && gemmHasAVX512 {
 		gemmCheckpointPanelsAVX512(x, weights, dst, m, k, n, lda, ldb)
 	} else {
 		parallelWork(n/columns, m*k*columns, func(lo, hi int) {
