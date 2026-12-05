@@ -18,7 +18,7 @@ func TestShortSIMDF32ProjectionMatchesDense(t *testing.T) {
 	ctx := backend.NewContext().WithBackend(std)
 	rows := []int{1, 2}
 	if runtime.GOARCH == "arm64" {
-		rows = append(rows, 4, 8, 32)
+		rows = append(rows, 3, 4, 5, 7, 8, 31, 32)
 	} else {
 		rows = append(rows, 3, 4, 5, 6, 8, 12, 31, 32)
 	}
