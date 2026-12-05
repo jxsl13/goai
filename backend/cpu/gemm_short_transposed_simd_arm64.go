@@ -1,4 +1,4 @@
-//go:build goexperiment.simd && !(darwin && arm64 && cgo)
+//go:build goexperiment.simd
 
 package cpu
 
@@ -15,10 +15,10 @@ func checkpointBits(x archsimd.Float32x4) archsimd.Uint32x4 { return x.ToBits() 
 
 func checkpointFloat(x archsimd.Uint32x4) archsimd.Float32x4 { return x.BitsToFloat32() }
 
-// matmulBatchedTransposedSIMDF32 packs one 16-column panel per active
+// matmulBatchedTransposedNeonF32 packs one 16-column panel per active
 // worker and reuses it across the four-row NEON tiles. The reduction
 // stays in ascending feature order. Larger panels use the dense path.
-func matmulBatchedTransposedSIMDF32(a, b, out *tensor.Tensor, m, k, n int) bool {
+func matmulBatchedTransposedNeonF32(a, b, out *tensor.Tensor, m, k, n int) bool {
 	const columns = 16
 	if m < 3 || m > 32 || n < 32 || n%columns != 0 || k < 32 || k > 8192 || k%4 != 0 ||
 		a.Strides()[1] != 1 || a.Strides()[0] < k || b.Strides()[0] != 1 || b.Strides()[1] < k {

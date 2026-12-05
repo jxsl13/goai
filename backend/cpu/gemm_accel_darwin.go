@@ -23,6 +23,7 @@ import (
 	"math"
 	"os"
 	"runtime"
+	"slices"
 	"strconv"
 	"sync/atomic"
 	"syscall"
@@ -78,6 +79,14 @@ func matmulViewsF32(a, b, out *tensor.Tensor, m, k, n int) bool {
 	x := a.Storage().F32()[a.Offset():]
 	weights := b.Storage().F32()[b.Offset():]
 	dst := out.Storage().F32()
+	// Four- and eight-row checkpoint projections with large weights benefit
+	// from reusing packed NEON panels across the activation rows.
+	if m2ProjectionWorkers >= 4 && (m == 4 || m == 8) && !ta && tb &&
+		int64(k)*int64(n) >= 2<<20 && runtime.GOMAXPROCS(0) >= 4 &&
+		matmulBatchedTransposedNeonF32(a, b, out, m, k, n) &&
+		!slices.ContainsFunc(dst[:m*n], func(v float32) bool { return math.IsInf(float64(v), 0) }) {
+		return true
+	}
 	if m2ProjectionWorkers > 0 && !ta && tb && m <= 4 && k >= 256 && n >= 256 {
 		workers := min(runtime.GOMAXPROCS(0), m2ProjectionWorkers)
 		if splitM2Checkpoint(m, k, n, workers) {
