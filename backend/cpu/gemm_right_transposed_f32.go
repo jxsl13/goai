@@ -14,9 +14,10 @@ func matmulRightTransposedF32(a, b, out *tensor.Tensor, m, k, n int) bool {
 	if m > 8 && (runtime.GOARCH != "arm64" || m > 32) {
 		return false
 	}
-	// The larger tiles amortize their cost across workers on Linux ARM64.
+	// Trained comparisons on Linux ARM64 favored the dense kernel above
+	// twenty-four rows, or above sixteen rows with one worker.
 	if runtime.GOOS == "linux" && runtime.GOARCH == "arm64" &&
-		m > 16 && runtime.GOMAXPROCS(0) == 1 {
+		(m > 24 || m > 16 && runtime.GOMAXPROCS(0) == 1) {
 		return false
 	}
 	if n < 8 || k < 8 || a.Strides()[1] != 1 || a.Strides()[0] < k || b.Strides()[0] != 1 || b.Strides()[1] < k {
