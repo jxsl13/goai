@@ -36,28 +36,33 @@ func matmulBatchedTransposedSIMDF32(a, b, out *tensor.Tensor, m, k, n int) bool 
 	if useFourRowTile && lda != k {
 		x, lda = a.Contiguous().Storage().F32(), k
 	}
-	parallelWork(n/columns, m*k*columns, func(lo, hi int) {
-		buf := getF32Raw(k * columns)
-		defer putF32(buf)
-		var fourRows [4 * columns]float32
-		for p := lo; p < hi; p++ {
-			col := p * columns
-			packCheckpointPanelF32(*buf, weights[col*ldb:], k, ldb)
-			i := 0
-			if useFourRowTile {
-				gemmF32BandDirectCols(x, *buf, fourRows[:], 0, 4, k, columns, 0, columns)
-				for ; i < 4; i++ {
-					copy(dst[i*n+col:][:columns], fourRows[i*columns:][:columns])
+	if archsimd.X86.AVX512() && n%32 == 0 && m >= 16 && k >= 256 {
+		gemmCheckpointPanelsAVX512(x, weights, dst, m, k, n, lda, ldb)
+	} else {
+		parallelWork(n/columns, m*k*columns, func(lo, hi int) {
+			buf := getF32Raw(k * columns)
+			defer putF32(buf)
+			var fourRows [4 * columns]float32
+			for p := lo; p < hi; p++ {
+				col := p * columns
+				packCheckpointPanelF32(*buf, weights[col*ldb:], k, ldb)
+				i := 0
+				if useFourRowTile {
+					gemmF32BandDirectCols(x, *buf, fourRows[:], 0, 4, k, columns, 0, columns)
+					for ; i < 4; i++ {
+						copy(dst[i*n+col:][:columns], fourRows[i*columns:][:columns])
+					}
+				}
+				for ; i+6 <= m; i += 6 {
+					gemmF32Tile6x16AVX2(&x[i*lda], &(*buf)[0], &dst[i*n+col], k, lda, columns, n)
+				}
+				for ; i < m; i++ {
+					gemmF32SmallM(x[i*lda:][:k], *buf, dst[i*n+col:][:columns], 0, columns, 1, k, columns)
 				}
 			}
-			for ; i+6 <= m; i += 6 {
-				gemmF32Tile6x16AVX2(&x[i*lda], &(*buf)[0], &dst[i*n+col], k, lda, columns, n)
-			}
-			for ; i < m; i++ {
-				gemmF32SmallM(x[i*lda:][:k], *buf, dst[i*n+col:][:columns], 0, columns, 1, k, columns)
-			}
-		}
-	})
+		})
+	}
+
 	// Replay the materialized path so its NaN payload survives.
 	for _, v := range dst[:m*n] {
 		if math.IsNaN(float64(v)) {
@@ -65,4 +70,32 @@ func matmulBatchedTransposedSIMDF32(a, b, out *tensor.Tensor, m, k, n int) bool 
 		}
 	}
 	return true
+}
+
+//go:noescape
+func gemmCheckpointTile6x32AVX512(a, panel, out *float32, k, lda, ldc int)
+
+func gemmCheckpointPanelsAVX512(x, weights, dst []float32, m, k, n, lda, ldb int) {
+	const columns = checkpointPanelColumns
+	const width = 2 * columns
+	parallelWork(n/width, m*k*width, func(lo, hi int) {
+		scratch := getF32Raw(k * width)
+		defer putF32(scratch)
+		first, second := (*scratch)[:k*columns], (*scratch)[k*columns:]
+		for panel := lo; panel < hi; panel++ {
+			col := panel * width
+			packCheckpointPanelF32(first, weights[col*ldb:], k, ldb)
+			packCheckpointPanelF32(second, weights[(col+columns)*ldb:], k, ldb)
+			i := 0
+			for ; i+6 <= m; i += 6 {
+				gemmCheckpointTile6x32AVX512(&x[i*lda], &first[0], &dst[i*n+col], k, lda, n)
+			}
+			for ; i < m; i++ {
+				row := x[i*lda:][:k]
+				out := dst[i*n+col:][:width]
+				gemmF32SmallM(row, first, out[:columns], 0, columns, 1, k, columns)
+				gemmF32SmallM(row, second, out[columns:], 0, columns, 1, k, columns)
+			}
+		}
+	})
 }
