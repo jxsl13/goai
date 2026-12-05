@@ -3,13 +3,14 @@ package gguf
 import (
 	"encoding/binary"
 	"fmt"
+	"math"
 	"runtime"
 	"sync"
 
 	"github.com/jxsl13/goai/tensor"
 )
 
-// QuantType identifies a supported quantized weight format for QMatMul.
+// QuantType identifies a compact GGUF weight format supported by QMatMul.
 type QuantType uint32
 
 const (
@@ -34,6 +35,7 @@ const (
 	IQ1_S   QuantType = tIQ1_S   // 1.56-bit ternary i-quant: 2048×8 {−1,0,+1} grid + ±δ, READ path (§T554)
 	IQ1_M   QuantType = tIQ1_M   // 1.75-bit ternary i-quant: split-f16 super-scale, READ path (§T554)
 	MXFP4   QuantType = tMXFP4   // OCP microscaling FP4 (gpt-oss): E2M1 elements + E8M0 block scale (§T555)
+	BF16    QuantType = tBF16    // 16-bit bfloat weights widened exactly for multiplication
 )
 
 // dotQ4KRowFn is dotQ4_KRow (scalar) on portable builds. ARM64 and amd64+simd
@@ -199,6 +201,9 @@ func QMatMul(x *tensor.Tensor, weight []byte, qt QuantType, n, k int) (*tensor.T
 	rowBytes, err := byteSize(uint32(qt), k)
 	if err != nil {
 		return nil, err
+	}
+	if n < 0 || (rowBytes > 0 && n > math.MaxInt/rowBytes) {
+		return nil, fmt.Errorf("gguf: QMatMul invalid output width %d for %d weight bytes per row", n, rowBytes)
 	}
 	if len(weight) != n*rowBytes {
 		return nil, fmt.Errorf("gguf: QMatMul weight %d bytes != %d rows × %d", len(weight), n, rowBytes)
@@ -403,7 +408,7 @@ func QMatMul(x *tensor.Tensor, weight []byte, qt QuantType, n, k int) (*tensor.T
 	// aggressive quants — complete the set). Fill + dot are byte-for-byte the per-row form.
 	// qt is validated once here (loop-invariant), so the per-ni body below cannot error.
 	switch qt {
-	case TQ1_0, TQ2_0, Q1_0, Q8_0, Q4_0, Q4_1, Q2_K, Q3_K, Q4_K, Q5_K, Q6_K, IQ4_NL, IQ4_XS, IQ3_S, IQ3_XXS, IQ2_XXS, IQ2_XS, IQ2_S, IQ1_S, IQ1_M, MXFP4:
+	case TQ1_0, TQ2_0, Q1_0, Q8_0, Q4_0, Q4_1, Q2_K, Q3_K, Q4_K, Q5_K, Q6_K, IQ4_NL, IQ4_XS, IQ3_S, IQ3_XXS, IQ2_XXS, IQ2_XS, IQ2_S, IQ1_S, IQ1_M, MXFP4, BF16:
 	default:
 		return nil, fmt.Errorf("gguf: QMatMul unsupported quant type %d", qt)
 	}
@@ -414,6 +419,8 @@ func QMatMul(x *tensor.Tensor, weight []byte, qt QuantType, n, k int) (*tensor.T
 	dequantInto := func(scratch []float32, ni int) {
 		rowBits := weight[ni*rowBytes : (ni+1)*rowBytes]
 		switch qt {
+		case BF16:
+			dequantBF16Into(scratch, rowBits)
 		case TQ1_0:
 			dequantTQ1_0Into(scratch, rowBits)
 		case TQ2_0:

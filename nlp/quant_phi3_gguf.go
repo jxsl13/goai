@@ -95,7 +95,7 @@ func QuantPhi3FromGGUF(meta map[string]any, tensors map[string]gguf.QuantTensor)
 // 256 for the k-quant super-blocks, 1 for the unblocked float types (F32=0, F16=1 — element-
 // granular, so any row split is legal). Matches the byteSize geometry in format/gguf.
 func ggBlockElems(gg uint32) (int, error) {
-	if gg == 0 || gg == 1 { // F32 / F16
+	if gg == 0 || gg == 1 || gg == uint32(gguf.BF16) { // F32 / F16 / BF16
 		return 1, nil
 	}
 	switch gguf.QuantType(gg) {

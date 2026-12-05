@@ -83,6 +83,7 @@ const (
 	tQ4_K = 12 // k-quant super-block, asymmetric affine (§R100)
 	tQ5_K = 13 // k-quant super-block, asymmetric affine + high-bit plane (§R102)
 	tQ6_K = 14 // k-quant super-block (§R99)
+	tBF16 = 30
 )
 
 // File is a parsed GGUF file: metadata and dequantized tensors.
@@ -461,7 +462,7 @@ func readParsed(p *parsed) (*File, error) {
 	return out, nil
 }
 
-// QuantTensor is a tensor kept in its ggml block-quantized (or F32/F16) byte form as read from a
+// QuantTensor is a tensor kept in its ggml block-quantized (or F32/F16/BF16) byte form as read from a
 // GGUF file — the memory-efficient representation for running a model quantized, instead of a
 // dequantized float tensor (§T150). Dequantize expands it on demand.
 type QuantTensor struct {
@@ -698,6 +699,8 @@ func decodeTensor(ti tensorInfo, data []byte) (*tensor.Tensor, error) {
 			}
 		}
 		return t, nil
+	case tBF16:
+		return dequantBF16(ti.shape, raw), nil
 	case tQ8_0:
 		return dequantQ8_0(ti.shape, raw)
 	case tQ4_0:
@@ -752,6 +755,11 @@ func byteSize(ggType uint32, n int) (int, error) {
 	case tF32:
 		return n * 4, nil
 	case tF16:
+		return n * 2, nil
+	case tBF16:
+		if n < 0 || n > math.MaxInt/2 {
+			return 0, fmt.Errorf("gguf: BF16 element count %d overflows the byte size", n)
+		}
 		return n * 2, nil
 	case tQ8_0:
 		if n%blockElems != 0 {

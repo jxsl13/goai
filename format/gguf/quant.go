@@ -20,6 +20,21 @@ import (
 //perfscan:ignore PS6004 Quantize is one-time model-write path; resource-only
 func Quantize(t *tensor.Tensor, qt QuantType) ([]byte, error) {
 	n := t.Numel()
+	if qt == BF16 {
+		size, err := byteSize(tBF16, n)
+		if err != nil {
+			return nil, err
+		}
+		if t.Dtype() != tensor.BF16 {
+			t = t.Cast(tensor.BF16)
+		}
+		bits := t.Contiguous().Storage().U16()[:n]
+		out := make([]byte, size)
+		for i, word := range bits {
+			binary.LittleEndian.PutUint16(out[2*i:], word)
+		}
+		return out, nil
+	}
 	be := blockElems // 32 for Q8_0/Q4_0
 	if qt == Q1_0 {
 		be = q1BlockElems
@@ -103,6 +118,8 @@ func Dequantize(data []byte, qt QuantType, n int) (*tensor.Tensor, error) {
 		return nil, fmt.Errorf("gguf: Dequantize %d bytes != %d for %d values", len(data), need, n)
 	}
 	switch qt {
+	case BF16:
+		return dequantBF16(tensor.Shape{n}, data), nil
 	case TQ2_0:
 		return dequantTQ2_0(tensor.Shape{n}, data)
 	case TQ1_0:
