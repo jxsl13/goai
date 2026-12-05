@@ -3,8 +3,7 @@
 package cpu
 
 // Non-(amd64 SIMD) builds keep the existing scalar-f64 backward write pass.
-// The arm64 SIMD build is included deliberately: its NEON specialization is
-// forward-only, so backward remains a performance and numerical negative control.
+// ARM64 SIMD separately accelerates the parameter gradient reduction.
 const normF32BackwardFast = false
 
 func rmsNormDxF32(u, g, x, dx []float32, inv, c float32) {

@@ -549,6 +549,8 @@ func layerNormBwd[T normFloat](x, gamma, up, dx, dgamma, dbeta []T, rows, d int,
 	u32, _ := any(up).([]float32)
 	g32, _ := any(gamma).([]float32)
 	d32, _ := any(dx).([]float32)
+	dg32, _ := any(dgamma).([]float32)
+	db32, _ := any(dbeta).([]float32)
 	gm := gamma[:d:d]
 	parallelWork(rows, 6*d, func(lo, hi int) {
 		for r := lo; r < hi; r++ {
@@ -616,6 +618,9 @@ func layerNormBwd[T normFloat](x, gamma, up, dx, dgamma, dbeta []T, rows, d int,
 			j0 := b * normColBlock
 			j1 := min(j0+normColBlock, d)
 			w := j1 - j0
+			if isF32 && layerNormGradColumnsF32(x32, u32, dg32, db32, mean, inv, d, j0, j1) {
+				continue
+			}
 			ag, ab := accG[:w], accB[:w]
 			for jj := 0; jj < w; jj++ {
 				ag[jj] = 0
