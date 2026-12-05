@@ -39,6 +39,14 @@ def torch_worker(model_dir, inputs, workers, samples, dest):
                     logits.numpy().astype("<f4", copy=False).tofile(dest / f"case-{case}.f32")
 
 
+def layout_orders():
+    # Two Williams squares balance launch positions and adjacent engine pairs.
+    labels = ("legacy", "dense", "checkpoint", "pytorch")
+    for square in (labels, (labels[0], labels[2], labels[1], labels[3])):
+        for i in range(4):
+            yield tuple(square[(i + j) % 4] for j in (0, 1, 3, 2))
+
+
 def compare(args):
     with tempfile.TemporaryDirectory() as tmp, args.output.open("w", newline="") as stream:
         td = Path(tmp)
@@ -53,10 +61,14 @@ def compare(args):
         writer = csv.writer(stream, lineterminator="\n")
         writer.writerow(("campaign", "workers", "prompt", "length", "engine", "sample", "ns",
                          "minimum_cosine", "top_tokens_matched", "max_abs_error", "tokens_sha256", "go_blas_threads"))
-        for campaign, order in enumerate(itertools.permutations(("cpu", "blas", "pytorch")), 1):
+        reference_engine = "legacy" if args.compare_layouts else "cpu"
+        orders = layout_orders() if args.compare_layouts else itertools.permutations(("cpu", "blas", "pytorch"))
+        loads = []
+        parameter_hash = None
+        for campaign, order in enumerate(orders, 1):
             observations = {}
             for engine in order:
-                worker_env = env
+                worker_env = {**env, "GOAI_BENCH_MATMUL": args.matmul}
                 dest = td / engine
                 dest.mkdir(exist_ok=True)
                 if engine == "pytorch":
@@ -64,18 +76,31 @@ def compare(args):
                            "--inputs", inputs_file, "--workers", str(args.workers),
                            "--samples", str(args.samples), "--output", dest]
                 else:
-                    cmd = [args.go, args.model_dir, inputs_file, engine, str(args.samples), dest]
+                    attention = args.attention if args.compare_layouts else engine
+                    cmd = [args.go, args.model_dir, inputs_file, attention, str(args.samples), dest]
+                    if args.compare_layouts:
+                        cmd.append(engine)
                     if args.blas_threads:
-                        worker_env = {**env, "VECLIB_MAXIMUM_THREADS": str(args.blas_threads),
+                        worker_env = {**worker_env, "VECLIB_MAXIMUM_THREADS": str(args.blas_threads),
                                       "OPENBLAS_NUM_THREADS": str(args.blas_threads)}
                 subprocess.run(cmd, env=worker_env, check=True)
+                if args.compare_layouts and engine != "pytorch":
+                    with (dest / "load.csv").open() as f:
+                        record, = csv.DictReader(f)
+                    digest = record["parameter_sha256"]
+                    if len(digest) != 64 or parameter_hash not in (None, digest):
+                        raise ValueError(f"{engine} changed prepared weights in campaign {campaign}")
+                    parameter_hash = digest
+                    loads.append({"campaign": campaign, "engine": engine, **record})
                 with (dest / "samples.csv").open() as f:
                     observations[engine] = list(csv.DictReader(f))
             for case, (prompt_id, length) in enumerate(cases):
-                reference = np.fromfile(td / "cpu" / f"case-{case}.f32", "<f4").reshape(length, vocab)
+                reference = np.fromfile(td / reference_engine / f"case-{case}.f32", "<f4").reshape(length, vocab)
                 token_hash = hashlib.sha256(np.asarray(inputs[case], dtype="<i4").tobytes()).hexdigest()
                 for engine in order:
                     other = np.fromfile(td / engine / f"case-{case}.f32", "<f4").reshape(length, vocab)
+                    if engine == "dense" and not np.array_equal(reference.view("<u4"), other.view("<u4")):
+                        raise ValueError(f"direct float32 loading changed dense logits for case {case}")
                     cosine, hits, error = 1.0, 0, 0.0
                     for a, b in zip(reference, other):
                         a, b = a.astype(np.float64), b.astype(np.float64)
@@ -97,6 +122,12 @@ def compare(args):
             stream.flush()
             print(f"campaign {campaign} passed", flush=True)
 
+        if loads:
+            with args.output.with_suffix(".load.csv").open("w", newline="") as f:
+                out = csv.DictWriter(f, fieldnames=loads[0], lineterminator="\n")
+                out.writeheader()
+                out.writerows(loads)
+
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
@@ -106,6 +137,9 @@ if __name__ == "__main__":
     p.add_argument("--samples", type=int, default=3)
     p.add_argument("--blas-threads", type=int, help="cap native threads for the Go engines")
     p.add_argument("--go", type=Path)
+    p.add_argument("--matmul", choices=("cpu", "blas"), default="blas", help="matrix product provider for the Go engines")
+    p.add_argument("--compare-layouts", action="store_true", help="compare three Go checkpoint loaders with PyTorch")
+    p.add_argument("--attention", choices=("cpu", "blas"), default="blas", help="attention provider for the layout comparison")
     p.add_argument("--torch-worker", action="store_true")
     p.add_argument("--inputs", type=Path)
     p.add_argument("--prompts", type=Path, default=Path(__file__).parents[1] / "smollm2_dense_prompts.json")
