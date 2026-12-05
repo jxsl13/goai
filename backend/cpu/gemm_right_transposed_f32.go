@@ -29,6 +29,13 @@ func matmulRightTransposedF32(a, b, out *tensor.Tensor, m, k, n int) bool {
 		end := min(hi*columns, n)
 		i := 0
 		if m > 2 {
+			for ; i+3 < m; i += 4 {
+				j := portableCheckpointFourRows(x[i*lda:], weights, dst[i*n:], k, lda, ldb, n, lo*columns, end)
+				for r := i; r < i+4; r += 2 {
+					portableCheckpointTwoRows(x[r*lda:][:k], x[(r+1)*lda:][:k], weights,
+						dst[r*n:][:n], dst[(r+1)*n:][:n], k, ldb, j, end)
+				}
+			}
 			for ; i+1 < m; i += 2 {
 				portableCheckpointTwoRows(x[i*lda:][:k], x[(i+1)*lda:][:k], weights,
 					dst[i*n:][:n], dst[(i+1)*n:][:n], k, ldb, lo*columns, end)
@@ -102,4 +109,45 @@ func portableCheckpointTwoRows(row0, row1, weights, dst0, dst1 []float32, k, ldb
 		}
 		dst0[j], dst1[j] = float32(d0), float32(d1)
 	}
+}
+
+func portableCheckpointFourRows(x, weights, dst []float32, k, lda, ldb, n, j, end int) int {
+	x0, x1 := x[:k], x[lda:][:k]
+	x2, x3 := x[2*lda:][:k], x[3*lda:][:k]
+	y0, y1 := dst[:n], dst[n:][:n]
+	y2, y3 := dst[2*n:][:n], dst[3*n:][:n]
+	for ; j+3 < end; j += 4 {
+		w0, w1 := weights[j*ldb:][:k], weights[(j+1)*ldb:][:k]
+		w2, w3 := weights[(j+2)*ldb:][:k], weights[(j+3)*ldb:][:k]
+		var d00, d01, d02, d03 float64
+		var d10, d11, d12, d13 float64
+		var d20, d21, d22, d23 float64
+		var d30, d31, d32, d33 float64
+		for q, v := range x0 {
+			z0, z1 := float64(v), float64(x1[q])
+			z2, z3 := float64(x2[q]), float64(x3[q])
+			b0, b1, b2, b3 := float64(w0[q]), float64(w1[q]), float64(w2[q]), float64(w3[q])
+			d00 += z0 * b0
+			d01 += z0 * b1
+			d02 += z0 * b2
+			d03 += z0 * b3
+			d10 += z1 * b0
+			d11 += z1 * b1
+			d12 += z1 * b2
+			d13 += z1 * b3
+			d20 += z2 * b0
+			d21 += z2 * b1
+			d22 += z2 * b2
+			d23 += z2 * b3
+			d30 += z3 * b0
+			d31 += z3 * b1
+			d32 += z3 * b2
+			d33 += z3 * b3
+		}
+		y0[j+0], y0[j+1], y0[j+2], y0[j+3] = float32(d00), float32(d01), float32(d02), float32(d03)
+		y1[j+0], y1[j+1], y1[j+2], y1[j+3] = float32(d10), float32(d11), float32(d12), float32(d13)
+		y2[j+0], y2[j+1], y2[j+2], y2[j+3] = float32(d20), float32(d21), float32(d22), float32(d23)
+		y3[j+0], y3[j+1], y3[j+2], y3[j+3] = float32(d30), float32(d31), float32(d32), float32(d33)
+	}
+	return j
 }
