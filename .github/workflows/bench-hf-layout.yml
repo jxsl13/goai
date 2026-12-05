@@ -1,57 +1,21 @@
-name: Benchmark Llama checkpoint layouts
+name: Profile Xeon checkpoint forwards
 on:
   workflow_dispatch:
-    inputs:
-      baseline:
-        description: Optional GoAI commit to compare on the same host
-        type: string
-      lengths:
-        description: Optional space-separated prompt lengths, applied to all three inputs
-        type: string
-  pull_request:
-    paths:
-      - ".github/workflows/bench-hf-layout.yml"
-      - "nlp/llama_hf.go"
-      - "testdata/cpu_prompt_model/**"
 permissions:
   contents: read
-
 jobs:
-  compare:
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 120
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm]
-        matmul: [cpu, blas]
+  profile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     env:
-      CGO_ENABLED: "1"
+      CGO_ENABLED: "0"
       GOEXPERIMENT: simd
-      MATMUL: ${{ matrix.matmul }}
-      PROMPT_LENGTHS: ${{ inputs.lengths }}
     steps:
       - uses: actions/checkout@v7
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - uses: actions/checkout@v7
-        if: github.event_name == 'workflow_dispatch' && inputs.baseline != ''
-        with:
-          path: .baseline
-          ref: ${{ inputs.baseline }}
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
           cache: false
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.14"
-      - name: Install CPU comparison libraries
-        run: |
-          sudo apt-get update -q
-          sudo apt-get install -y --no-install-recommends libopenblas-dev pkg-config
-          python -m pip install numpy==2.5.5 'torch==2.15.0+cpu' --extra-index-url https://download.pytorch.org/whl/cpu
-          python -m pip install transformers==5.25.1
       - name: Fetch and verify the trained weights
         run: |
           mkdir -p "$RUNNER_TEMP/model" results
@@ -64,37 +28,18 @@ jobs:
           5af571cbf074e6d21a03528d2330792e532ca608f24ac70a143f6b369968ab8c  model.safetensors
           8eb740e8bbe4cff95ea7b4588d17a2432deb16e8075bc5828ff7ba9be94d982a  config.json
           HASHES
-      - name: Compare forwards, allocations and complete vocabulary outputs
+      - name: Profile warmed 512-token CPU forwards
         run: |
-          go test -tags blas -race -count=1 -run '^(TestLlamaHF|ExampleLlamaHF)' ./nlp
-          go build -tags blas -o "$RUNNER_TEMP/model-worker" ./testdata/cpu_prompt_model/goai.go
-          comparison=(--compare-layouts)
-          if [ -d .baseline ]; then
-            (cd .baseline && go build -tags blas -o "$RUNNER_TEMP/model-baseline" ./testdata/cpu_prompt_model/goai.go)
-            comparison=(--previous "$RUNNER_TEMP/model-baseline")
-          fi
-          lengths=()
-          if [ -n "$PROMPT_LENGTHS" ]; then
-            read -r -a requested_lengths <<< "$PROMPT_LENGTHS"
-            lengths=(--lengths "${requested_lengths[@]}")
-          fi
           {
             git rev-parse HEAD
-            if [ -d .baseline ]; then
-              git -C .baseline rev-parse HEAD
-              sha256sum "$RUNNER_TEMP/model-baseline"
-            fi
             go version
-            go env -json GOARCH GOAMD64 GOARM64 GOEXPERIMENT CGO_ENABLED
             lscpu
-            pkg-config --modversion openblas
-            python -m pip freeze
-            sha256sum "$RUNNER_TEMP/model-worker" "$RUNNER_TEMP/model/config.json" "$RUNNER_TEMP/model/model.safetensors" testdata/smollm2_dense_prompts.json
           } > results/host.txt
-          OPENBLAS_NUM_THREADS=1 python testdata/cpu_prompt_model/compare.py --go "$RUNNER_TEMP/model-worker" \
-            --model-dir "$RUNNER_TEMP/model" --workers "$(nproc)" --attention cpu --matmul "$MATMUL" \
-            "${comparison[@]}" "${lengths[@]}" --output results/model.csv
+          go build -o "$RUNNER_TEMP/profile" ./testdata/cpu_checkpoint_profile
+          GOMAXPROCS="$(nproc)" "$RUNNER_TEMP/profile" "$RUNNER_TEMP/model" results/cpu.pprof
+          go tool pprof -top -nodecount=50 "$RUNNER_TEMP/profile" results/cpu.pprof > results/top.txt
+          go tool pprof -top -cum -nodecount=50 "$RUNNER_TEMP/profile" results/cpu.pprof > results/cumulative.txt
       - uses: actions/upload-artifact@v7
         with:
-          name: hf-layout-${{ matrix.os }}-${{ matrix.matmul }}
+          name: xeon-checkpoint-profile
           path: results
