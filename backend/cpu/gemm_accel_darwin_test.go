@@ -12,7 +12,7 @@ import (
 )
 
 func TestM2NEONCheckpointPreservesExceptionalResults(t *testing.T) {
-	for _, rows := range []int{3, 4, 7, 8} {
+	for _, rows := range []int{1, 2, 3, 4, 7, 8, 16} {
 		t.Run(strconv.Itoa(rows), func(t *testing.T) {
 			testM2NEONCheckpointPreservesExceptionalResults(t, rows)
 		})
@@ -64,7 +64,7 @@ func testM2NEONCheckpointPreservesExceptionalResults(t *testing.T, m int) {
 }
 
 func TestM2FusedCheckpointMatchesPackedNEON(t *testing.T) {
-	for _, rows := range []int{3, 4, 5, 6, 7, 8} {
+	for _, rows := range []int{1, 2, 3, 4, 5, 6, 7, 8, 16} {
 		t.Run(strconv.Itoa(rows), func(t *testing.T) {
 			testM2FusedCheckpointMatchesPackedNEON(t, rows)
 		})
@@ -95,8 +95,20 @@ func testM2FusedCheckpointMatchesPackedNEON(t *testing.T, m int) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := tensor.New(tensor.F32, tensor.Shape{m, n})
-	if !matmulBatchedTransposedNeonF32(a, weights, want, m, k, n) {
+	// The packed reference requires three rows. Add zero rows only for
+	// that reference so the public call still projects the original view.
+	refRows := max(m, 3)
+	refInput := a
+	if m < refRows {
+		refInput = tensor.New(tensor.F32, tensor.Shape{refRows, k})
+		src := a.Storage().F32()[a.Offset():]
+		dst := refInput.Storage().F32()
+		for i := range m {
+			copy(dst[i*k:][:k], src[i*a.Strides()[0]:][:k])
+		}
+	}
+	want := tensor.New(tensor.F32, tensor.Shape{refRows, n})
+	if !matmulBatchedTransposedNeonF32(refInput, weights, want, refRows, k, n) {
 		t.Fatal("packed NEON declined the finite checkpoint")
 	}
 	ctx := backend.NewContext().WithBackend(std)
@@ -104,7 +116,7 @@ func testM2FusedCheckpointMatchesPackedNEON(t *testing.T, m int) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i, v := range want.Storage().F32() {
+	for i, v := range want.Storage().F32()[:m*n] {
 		value := got[0].Storage().F32()[i]
 		if math.Float32bits(value) != math.Float32bits(v) {
 			t.Fatalf("element %d = %08x, want %08x", i, math.Float32bits(value), math.Float32bits(v))

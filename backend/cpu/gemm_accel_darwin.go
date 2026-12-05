@@ -81,7 +81,7 @@ func matmulViewsF32(a, b, out *tensor.Tensor, m, k, n int) bool {
 	dst := out.Storage().F32()
 	// Short checkpoint projections with large weights can reuse NEON
 	// weight tiles across the activation rows.
-	if m >= 3 && m <= 8 && !ta && tb &&
+	if (m >= 1 && m <= 8 || m == 16) && !ta && tb &&
 		int64(k)*int64(n) >= 2<<20 &&
 		matmulM2NEONCheckpoint(a, b, out, m, k, n, lda, ldb) {
 		return true
@@ -101,10 +101,11 @@ func matmulViewsF32(a, b, out *tensor.Tensor, m, k, n int) bool {
 }
 
 func matmulM2NEONCheckpoint(a, b, out *tensor.Tensor, m, k, n, lda, ldb int) bool {
-	fullTile := m == 4 || m == 8
+	packedRows := m == 4 || m == 8
+	fullTile := packedRows || m == 16
 	fused := k >= 2048 && k <= 8192 && k%4 == 0 &&
 		n%checkpointPanelColumns == 0 && int64(k)*int64(n) >= 4<<20
-	if (!fullTile && !fused) || !m2NEONCheckpointWorkers(m, fused) {
+	if (!packedRows && !fused) || !m2NEONCheckpointWorkers(m, fused) {
 		return false
 	}
 	dst := out.Storage().F32()[:m*n]
@@ -112,7 +113,7 @@ func matmulM2NEONCheckpoint(a, b, out *tensor.Tensor, m, k, n, lda, ldb int) boo
 		matmulM2PaddedCheckpoint(a, b, dst, m, k, n, lda, ldb)
 	} else if fused {
 		tile := gemmFused4x8Checkpoint
-		if m == 8 {
+		if m >= 8 {
 			tile = gemmFused8x8Checkpoint
 		}
 		x := a.Storage().F32()[a.Offset():]
@@ -120,6 +121,9 @@ func matmulM2NEONCheckpoint(a, b, out *tensor.Tensor, m, k, n, lda, ldb int) boo
 		parallelWork(n/checkpointPanelColumns, m*k*checkpointPanelColumns, func(lo, hi int) {
 			for j := lo * checkpointPanelColumns; j < hi*checkpointPanelColumns; j += 8 {
 				tile(&x[0], &weights[j*ldb], &dst[j], k, lda, ldb, n)
+				if m == 16 {
+					tile(&x[8*lda], &weights[j*ldb], &dst[8*n+j], k, lda, ldb, n)
+				}
 			}
 		})
 	} else if !matmulBatchedTransposedNeonF32(a, b, out, m, k, n) {
