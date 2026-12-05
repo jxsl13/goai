@@ -11,6 +11,7 @@ on:
       - ".github/workflows/bench-cpu-f64-matmul.yml"
       - "backend/cpu/gemm.go"
       - "backend/cpu/gemm_avx2*"
+      - "backend/cpu/gemm_checkpoint_avx512*"
       - "backend/cpu/gemm_accel_darwin.go"
       - "backend/cpu/gemm_views*"
       - "backend/cpu/gemm_short_transposed*"

@@ -24,6 +24,9 @@ func TestShortSIMDF32ProjectionMatchesDense(t *testing.T) {
 	}
 	for _, m := range rows {
 		k, n := 68, 144
+		if runtime.GOARCH == "amd64" && m == 32 {
+			k, n = 512, 576
+		}
 		if m > 128 {
 			k, n = 512, 8192
 		}
