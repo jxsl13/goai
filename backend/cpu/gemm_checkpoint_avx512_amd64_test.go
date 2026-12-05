@@ -9,4 +9,5 @@ func TestShortSIMDF32ProjectionMatchesDenseLongAVX512(t *testing.T) {
 		t.Skip("AVX-512 unavailable")
 	}
 	checkSIMDF32ProjectionMatchesDense(t, 129, 516, 576)
+	checkSIMDF32ProjectionMatchesDense(t, 129, 516, 192)
 }
