@@ -16,3 +16,5 @@ func widenCheckpointBF16Panel(dst *float32, weights *uint16, features int)
 func checkpointWidenedTile4x16(x, weights, dst *float32, k, lda, ldc int) {
 	gemmF32Tile4x16Neon(x, weights, dst, k, lda, checkpointBF16Columns, ldc)
 }
+
+func (*residentBF16Weight) matmulWide(_, _ []float32, _ int) bool { return false }

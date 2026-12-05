@@ -73,6 +73,9 @@ func (w *residentBF16Weight) QMatMul(x *tensor.Tensor) (*tensor.Tensor, error) {
 	}
 
 	input, dst := x.Contiguous().Storage().F32(), out.Storage().F32()
+	if w.matmulWide(input, dst, m) {
+		return out, nil
+	}
 	if m >= 128 {
 		w.denseMatMul(input, dst, m)
 		return out, nil
