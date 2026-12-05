@@ -1,4 +1,4 @@
-//go:build blas && cgo && linux
+//go:build blas && cgo && linux && !goexperiment.simd
 
 package blas
 

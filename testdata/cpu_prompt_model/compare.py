@@ -47,8 +47,7 @@ def layout_orders():
             yield tuple(square[(i + j) % 4] for j in (0, 1, 3, 2))
 
 
-def cpp_orders(go_engines):
-    engines = (*go_engines, "pytorch", "llamacpp-auto", "llamacpp-off")
+def rotated_orders(engines):
     for direction in (engines, engines[::-1]):
         for i in range(len(engines)):
             yield direction[i:] + direction[:i]
@@ -72,7 +71,11 @@ def compare(args):
         orders = layout_orders() if args.compare_layouts else itertools.permutations(("cpu", "blas", "pytorch"))
         go_engines = ("legacy", "dense", "checkpoint") if args.compare_layouts else ("cpu", "blas")
         if args.cpp:
-            orders = cpp_orders(go_engines)
+            orders = rotated_orders((*go_engines, "pytorch", "llamacpp-auto", "llamacpp-off"))
+        if args.compare_attention:
+            reference_engine = "dense-cpu"
+            go_engines = ("dense-cpu", "dense-blas", "checkpoint-cpu", "checkpoint-blas")
+            orders = rotated_orders((*go_engines, "pytorch"))
         loads = []
         parameter_hash = None
         for campaign, order in enumerate(orders, 1):
@@ -89,10 +92,16 @@ def compare(args):
                     mode = engine.removeprefix("llamacpp-")
                     cmd = [args.cpp, args.libdir, args.gguf, inputs_file, dest, mode, str(args.workers), str(args.samples)]
                 else:
-                    attention = args.attention if args.compare_layouts else engine
+                    layout = None
+                    if args.compare_attention:
+                        layout, attention = engine.split("-")
+                    elif args.compare_layouts:
+                        layout, attention = engine, args.attention
+                    else:
+                        attention = engine
                     cmd = [args.go, args.model_dir, inputs_file, attention, str(args.samples), dest]
-                    if args.compare_layouts:
-                        cmd.append(engine)
+                    if layout:
+                        cmd.append(layout)
                     if args.blas_threads:
                         worker_env = {**worker_env, "VECLIB_MAXIMUM_THREADS": str(args.blas_threads),
                                       "OPENBLAS_NUM_THREADS": str(args.blas_threads)}
@@ -103,7 +112,7 @@ def compare(args):
                         subprocess.run(cmd, env=worker_env, stdout=log, stderr=subprocess.STDOUT, check=True)
                 else:
                     subprocess.run(cmd, env=worker_env, check=True)
-                if args.compare_layouts and engine in go_engines:
+                if (args.compare_layouts or args.compare_attention) and engine in go_engines:
                     with (dest / "load.csv").open() as f:
                         record, = csv.DictReader(f)
                     digest = record["parameter_sha256"]
@@ -160,7 +169,10 @@ if __name__ == "__main__":
     p.add_argument("--libdir", type=Path, help="directory containing the llama.cpp release libraries")
     p.add_argument("--gguf", type=Path, help="float32 GGUF verified against the Hugging Face checkpoint")
     p.add_argument("--matmul", choices=("cpu", "blas"), default="blas", help="matrix product provider for the Go engines")
-    p.add_argument("--compare-layouts", action="store_true", help="compare three Go checkpoint loaders with PyTorch")
+    comparison = p.add_mutually_exclusive_group()
+    comparison.add_argument("--compare-layouts", action="store_true", help="compare three Go checkpoint loaders with PyTorch")
+    comparison.add_argument("--compare-attention", action="store_true",
+                            help="compare CPU and BLAS attention with dense and checkpoint-layout weights")
     p.add_argument("--attention", choices=("cpu", "blas"), default="blas", help="attention provider for the layout comparison")
     p.add_argument("--torch-worker", action="store_true")
     p.add_argument("--inputs", type=Path)
@@ -170,6 +182,8 @@ if __name__ == "__main__":
         p.error("worker and sample counts must be positive")
     if args.blas_threads is not None and not 1 <= args.blas_threads <= args.workers:
         p.error("the native thread cap must be within the worker budget")
+    if args.compare_attention and args.cpp:
+        p.error("--cpp requires a layout or backend comparison")
     if any((args.cpp, args.libdir, args.gguf)):
         if not all((args.cpp, args.libdir, args.gguf)):
             p.error("provide --cpp, --libdir and --gguf together")
