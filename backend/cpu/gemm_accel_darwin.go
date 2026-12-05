@@ -79,9 +79,9 @@ func matmulViewsF32(a, b, out *tensor.Tensor, m, k, n int) bool {
 	x := a.Storage().F32()[a.Offset():]
 	weights := b.Storage().F32()[b.Offset():]
 	dst := out.Storage().F32()
-	// Four- and eight-row checkpoint projections with large weights benefit
-	// from reusing NEON weight tiles across the activation rows.
-	if (m == 4 || m == 8) && !ta && tb &&
+	// Short checkpoint projections with large weights can reuse NEON
+	// weight tiles across the activation rows.
+	if m >= 3 && m <= 8 && !ta && tb &&
 		int64(k)*int64(n) >= 2<<20 &&
 		matmulM2NEONCheckpoint(a, b, out, m, k, n, lda, ldb) {
 		return true
@@ -101,13 +101,16 @@ func matmulViewsF32(a, b, out *tensor.Tensor, m, k, n int) bool {
 }
 
 func matmulM2NEONCheckpoint(a, b, out *tensor.Tensor, m, k, n, lda, ldb int) bool {
+	fullTile := m == 4 || m == 8
 	fused := k >= 2048 && k <= 8192 && k%4 == 0 &&
-		n%checkpointPanelColumns == 0 && int64(k)*int64(n) >= 8<<20
-	if !m2NEONCheckpointWorkers(m, fused) {
+		n%checkpointPanelColumns == 0 && int64(k)*int64(n) >= 4<<20
+	if (!fullTile && !fused) || !m2NEONCheckpointWorkers(m, fused) {
 		return false
 	}
 	dst := out.Storage().F32()[:m*n]
-	if fused {
+	if fused && !fullTile {
+		matmulM2PaddedCheckpoint(a, b, dst, m, k, n, lda, ldb)
+	} else if fused {
 		tile := gemmFused4x8Checkpoint
 		if m == 8 {
 			tile = gemmFused8x8Checkpoint
@@ -183,4 +186,32 @@ func (*Backend) ParallelMatMul(rows int) bool {
 	workers := min(m2ProjectionWorkers, runtime.GOMAXPROCS(0))
 	// Single-row measurements favored the four-thread native budget.
 	return workers >= 4 && (rows > 1 || workers == 4)
+}
+
+// matmulM2PaddedCheckpoint pads only the activation and copies only the
+// valid output rows from each tile.
+func matmulM2PaddedCheckpoint(a, b *tensor.Tensor, dst []float32, m, k, n, lda, ldb int) {
+	rows := 4
+	tile := gemmFused4x8Checkpoint
+	if m > 4 {
+		rows = 8
+		tile = gemmFused8x8Checkpoint
+	}
+	x := a.Storage().F32()[a.Offset():]
+	weights := b.Storage().F32()[b.Offset():]
+	padded := getF32Raw(rows * k)
+	defer putF32(padded)
+	for i := range m {
+		copy((*padded)[i*k:][:k], x[i*lda:][:k])
+	}
+	clear((*padded)[m*k:])
+	parallelWork(n/checkpointPanelColumns, m*k*checkpointPanelColumns, func(lo, hi int) {
+		var scratch [8 * 8]float32
+		for j := lo * checkpointPanelColumns; j < hi*checkpointPanelColumns; j += 8 {
+			tile(&(*padded)[0], &weights[j*ldb], &scratch[0], k, k, ldb, 8)
+			for i := range m {
+				copy(dst[i*n+j:][:8], scratch[i*8:][:8])
+			}
+		}
+	})
 }

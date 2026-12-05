@@ -12,7 +12,7 @@ import (
 )
 
 func TestM2NEONCheckpointPreservesExceptionalResults(t *testing.T) {
-	for _, rows := range []int{4, 8} {
+	for _, rows := range []int{3, 4, 7, 8} {
 		t.Run(strconv.Itoa(rows), func(t *testing.T) {
 			testM2NEONCheckpointPreservesExceptionalResults(t, rows)
 		})
@@ -64,7 +64,7 @@ func testM2NEONCheckpointPreservesExceptionalResults(t *testing.T, m int) {
 }
 
 func TestM2FusedCheckpointMatchesPackedNEON(t *testing.T) {
-	for _, rows := range []int{4, 8} {
+	for _, rows := range []int{3, 4, 5, 6, 7, 8} {
 		t.Run(strconv.Itoa(rows), func(t *testing.T) {
 			testM2FusedCheckpointMatchesPackedNEON(t, rows)
 		})
@@ -73,7 +73,7 @@ func TestM2FusedCheckpointMatchesPackedNEON(t *testing.T) {
 
 func testM2FusedCheckpointMatchesPackedNEON(t *testing.T, m int) {
 	t.Helper()
-	const k, n = 2048, 4096
+	const k, n = 2048, 2048
 	if !m2NEONCheckpointWorkers(m, true) {
 		t.Skip("requires a native M2 Pro with eight to twelve Go workers and at least eight native threads")
 	}
