@@ -23,6 +23,7 @@ func matmulBatchedTransposedSIMDF32(a, b, out *tensor.Tensor, m, k, n int) bool 
 		a.Strides()[1] != 1 || a.Strides()[0] < k || b.Strides()[0] != 1 || b.Strides()[1] < k {
 		return false
 	}
+	wide := archsimd.X86.AVX512() && m >= 16 && k >= 256
 	x, weights, dst := a.Storage().F32()[a.Offset():], b.Storage().F32()[b.Offset():], out.Storage().F32()
 	lda, ldb := a.Strides()[0], b.Strides()[1]
 	// The four-row Go SIMD tile takes contiguous input rows. The
@@ -46,7 +47,11 @@ func matmulBatchedTransposedSIMDF32(a, b, out *tensor.Tensor, m, k, n int) bool 
 				}
 			}
 			for ; i+6 <= m; i += 6 {
-				gemmF32Tile6x16AVX2(&x[i*lda], &(*buf)[0], &dst[i*n+col], k, lda, columns, n)
+				if wide {
+					gemmCheckpointTile6AVX512(x[i*lda:], *buf, dst[i*n+col:], k, lda, n)
+				} else {
+					gemmF32Tile6x16AVX2(&x[i*lda], &(*buf)[0], &dst[i*n+col], k, lda, columns, n)
+				}
 			}
 			for ; i < m; i++ {
 				gemmF32SmallM(x[i*lda:][:k], *buf, dst[i*n+col:][:columns], 0, columns, 1, k, columns)
@@ -60,4 +65,28 @@ func matmulBatchedTransposedSIMDF32(a, b, out *tensor.Tensor, m, k, n int) bool 
 		}
 	}
 	return true
+}
+
+// gemmCheckpointTile6AVX512 computes a six-row tile from one packed
+// 16-column checkpoint panel. Each output preserves ascending FMA order.
+func gemmCheckpointTile6AVX512(a, panel, out []float32, k, lda, ldc int) {
+	a0, a1 := a[:k], a[lda:][:k]
+	a2, a3 := a[2*lda:][:k], a[3*lda:][:k]
+	a4, a5 := a[4*lda:][:k], a[5*lda:][:k]
+	var s0, s1, s2, s3, s4, s5 archsimd.Float32x16
+	for p, v := range a0 {
+		w := archsimd.LoadFloat32x16(panel[p*checkpointPanelColumns:])
+		s0 = archsimd.BroadcastFloat32x16(v).MulAdd(w, s0)
+		s1 = archsimd.BroadcastFloat32x16(a1[p]).MulAdd(w, s1)
+		s2 = archsimd.BroadcastFloat32x16(a2[p]).MulAdd(w, s2)
+		s3 = archsimd.BroadcastFloat32x16(a3[p]).MulAdd(w, s3)
+		s4 = archsimd.BroadcastFloat32x16(a4[p]).MulAdd(w, s4)
+		s5 = archsimd.BroadcastFloat32x16(a5[p]).MulAdd(w, s5)
+	}
+	s0.Store(out)
+	s1.Store(out[ldc:])
+	s2.Store(out[2*ldc:])
+	s3.Store(out[3*ldc:])
+	s4.Store(out[4*ldc:])
+	s5.Store(out[5*ldc:])
 }
