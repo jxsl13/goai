@@ -132,6 +132,9 @@ func matmulInto(a, b, out *tensor.Tensor, m, k, n int, reuseOutput bool) error {
 	if a.Dtype() == tensor.F32 && matmulViewsF32(a, b, out, m, k, n) {
 		return nil
 	}
+	if !f32NativeKernels && a.Dtype() == tensor.F32 && matmulRightTransposedF32(a, b, out, m, k, n) {
+		return nil
+	}
 	ac, bc := matContiguous(a), matContiguous(b)
 
 	switch a.Dtype() {
