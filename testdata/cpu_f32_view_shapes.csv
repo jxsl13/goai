@@ -10,6 +10,9 @@ four-rows-head,allocate,4,576,8192,nt,false
 qkv-decode,reuse,8,576,576,nt,false
 small-gate,reuse,32,576,1536,nt,false
 short-output,allocate,32,576,4096,nt,false
+medium-gate,reuse,64,576,1536,nt,false
+prompt-qkv,reuse,128,576,576,nt,false
+prompt-head,allocate,128,576,8192,nt,false
 prompt-gate,reuse,128,576,1536,nt,false
 prompt-down,reuse,128,1536,576,nt,false
 large-gate,reuse,512,576,1536,nt,false
