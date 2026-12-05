@@ -135,6 +135,9 @@ func matmulInto(a, b, out *tensor.Tensor, m, k, n int, reuseOutput bool) error {
 	if f32NativeKernels && a.Dtype() == tensor.F32 && matmulRightTransposedSIMDF32(a, b, out, m, k, n) {
 		return nil
 	}
+	if f32NativeKernels && a.Dtype() == tensor.F32 && matmulBatchedTransposedSIMDF32(a, b, out, m, k, n) {
+		return nil
+	}
 	if !f32NativeKernels && a.Dtype() == tensor.F32 && matmulRightTransposedF32(a, b, out, m, k, n) {
 		return nil
 	}

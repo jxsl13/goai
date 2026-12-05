@@ -41,7 +41,11 @@ func TestShortSIMDF32ProjectionMatchesDense(t *testing.T) {
 			t.Fatal(err)
 		}
 		out := tensor.New(tensor.F32, tensor.Shape{m, n})
-		if !matmulRightTransposedSIMDF32(a, b, out, m, k, n) {
+		project := matmulRightTransposedSIMDF32
+		if m >= 4 {
+			project = matmulBatchedTransposedSIMDF32
+		}
+		if !project(a, b, out, m, k, n) {
 			t.Fatal("declined a supported finite projection")
 		}
 		for _, bad := range []bool{false, true} {
