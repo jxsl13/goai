@@ -20,11 +20,33 @@ package cpu
 // whole matrix — never from inside parallelWork.
 
 import (
+	"math"
+	"os"
+	"runtime"
+	"strconv"
+	"sync/atomic"
+	"syscall"
+
 	"github.com/jxsl13/goai/backend/cpu/internal/accel"
 	"github.com/jxsl13/goai/internal/hostmatmul"
+	nativeParallel "github.com/jxsl13/goai/internal/parallel"
 	"github.com/jxsl13/goai/tensor"
-	"math"
 )
+
+var m2ProjectionWorkers = func() int {
+	brand, err := syscall.Sysctl("machdep.cpu.brand_string")
+	if err != nil || brand != "Apple M2 Pro" {
+		return 0
+	}
+	if !accel.HasThreadMode() {
+		return 1
+	}
+	workers := nativeParallel.Workers()
+	if limit, err := strconv.Atoi(os.Getenv("VECLIB_MAXIMUM_THREADS")); err == nil && limit > 0 {
+		workers = min(workers, limit)
+	}
+	return workers
+}()
 
 func init() {
 	if accel.SGEMM != nil {
@@ -53,7 +75,46 @@ func matmulViewsF32(a, b, out *tensor.Tensor, m, k, n int) bool {
 	if !ok {
 		return false
 	}
+	x := a.Storage().F32()[a.Offset():]
+	weights := b.Storage().F32()[b.Offset():]
+	dst := out.Storage().F32()
+	if m2ProjectionWorkers > 0 && !ta && tb && m <= 4 && k >= 256 && n >= 256 {
+		workers := min(runtime.GOMAXPROCS(0), m2ProjectionWorkers)
+		if splitM2Checkpoint(m, k, n, workers) {
+			return gemvM2Checkpoint(x, weights, dst, m, k, n, lda, ldb, workers)
+		}
+		if m == 2 {
+			return accel.SGEMVCheckpoint(x, weights, dst, m, k, n, lda, ldb, n, false)
+		}
+	}
 	// The vendor's strided kernel can pick a different NaN payload. Let
 	// the materialized path reproduce its original exceptional result.
-	return accel.SGEMMViews(a.Storage().F32()[a.Offset():], b.Storage().F32()[b.Offset():], out.Storage().F32(), m, k, n, lda, ldb, ta, tb)
+	return accel.SGEMMViews(x, weights, dst, m, k, n, lda, ldb, ta, tb)
+}
+
+// One or two rows benefit from splitting wide bandwidth-bound products.
+// For three or four rows, several GEMVs can reuse smaller weight matrices.
+func splitM2Checkpoint(m, k, n, workers int) bool {
+	if workers < 4 || n < 8192 {
+		return false
+	}
+	weights := int64(k) * int64(n)
+	if m <= 2 && weights >= 16<<20 {
+		return true
+	}
+	return workers >= 8 && weights >= 2<<20 && (m <= 2 || weights <= 8<<20)
+}
+
+func gemvM2Checkpoint(x, weights, dst []float32, m, k, n, lda, ldb, workers int) bool {
+	const width = 64
+	blocks := (n + width - 1) / width
+	workers = min(workers, blocks)
+	var bad atomic.Bool
+	nativeParallel.Rows(workers, func(lo, hi int) {
+		start, end := lo*blocks/workers*width, min(hi*blocks/workers*width, n)
+		if !accel.SGEMVCheckpoint(x, weights[start*ldb:], dst[start:], m, k, end-start, lda, ldb, n, true) {
+			bad.Store(true)
+		}
+	})
+	return !bad.Load()
 }
