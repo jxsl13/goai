@@ -4,6 +4,7 @@ package cpu
 
 import (
 	"math"
+	"runtime"
 	"simd/archsimd"
 
 	"github.com/jxsl13/goai/tensor"
@@ -84,27 +85,42 @@ func gemmCheckpointTile12x32AVX512(a, panel, out *float32, k, lda, ldc int)
 func gemmCheckpointPanelsAVX512(x, weights, dst []float32, m, k, n, lda, ldb int) {
 	const columns = checkpointPanelColumns
 	const width = 2 * columns
-	parallelWork(n/width, m*k*width, func(lo, hi int) {
+	const tileRows = 12
+	panels := n / width
+	rowTiles := (m + tileRows - 1) / tileRows
+	workItems := panels
+	workers := runtime.GOMAXPROCS(0)
+	if m >= 128 && panels >= 2*workers && panels%workers != 0 {
+		// Split an uneven set of panels at row-tile boundaries. Workers
+		// sharing a boundary panel pack it independently.
+		workItems = workers
+	}
+	tiles := panels * rowTiles
+	parallelWork(workItems, m*k*n/workItems, func(lo, hi int) {
 		scratch := getF32Raw(k * width)
 		defer putF32(scratch)
 		first, second := (*scratch)[:k*columns], (*scratch)[k*columns:]
-		for panel := lo; panel < hi; panel++ {
+		for tile, end := lo*tiles/workItems, hi*tiles/workItems; tile < end; {
+			panel := tile / rowTiles
+			next := min(end, (panel+1)*rowTiles)
 			col := panel * width
 			packCheckpointPanelF32(first, weights[col*ldb:], k, ldb)
 			packCheckpointPanelF32(second, weights[(col+columns)*ldb:], k, ldb)
-			i := 0
-			for ; i+12 <= m; i += 12 {
+			i := (tile % rowTiles) * tileRows
+			stop := min(m, (next-panel*rowTiles)*tileRows)
+			for ; i+tileRows <= stop; i += tileRows {
 				gemmCheckpointTile12x32AVX512(&x[i*lda], &first[0], &dst[i*n+col], k, lda, n)
 			}
-			for ; i+6 <= m; i += 6 {
+			for ; i+6 <= stop; i += 6 {
 				gemmCheckpointTile6x32AVX512(&x[i*lda], &first[0], &dst[i*n+col], k, lda, n)
 			}
-			for ; i < m; i++ {
+			for ; i < stop; i++ {
 				row := x[i*lda:][:k]
 				out := dst[i*n+col:][:width]
 				gemmF32SmallM(row, first, out[:columns], 0, columns, 1, k, columns)
 				gemmF32SmallM(row, second, out[columns:], 0, columns, 1, k, columns)
 			}
+			tile = next
 		}
 	})
 }
