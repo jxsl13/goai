@@ -4,6 +4,7 @@ package cpu
 
 import (
 	"math"
+	"runtime"
 	"strconv"
 	"testing"
 
@@ -69,23 +70,29 @@ func testM2NEONCheckpointPreservesExceptionalResults(t *testing.T, m int) {
 func TestM2FusedCheckpointMatchesPackedNEON(t *testing.T) {
 	for _, rows := range []int{1, 2, 3, 4, 5, 6, 7, 8, 16, 32} {
 		t.Run(strconv.Itoa(rows), func(t *testing.T) {
-			testM2FusedCheckpointMatchesPackedNEON(t, rows)
+			n := 2048
+			if rows == 32 {
+				n = 4096
+			}
+			testM2FusedCheckpointMatchesPackedNEON(t, rows, n)
 		})
 	}
+	t.Run("32-midwidth", func(t *testing.T) {
+		if runtime.GOMAXPROCS(0) != 8 {
+			t.Skip("midwidth AMX uses eight Go workers")
+		}
+		testM2FusedCheckpointMatchesPackedNEON(t, 32, 2048)
+	})
 }
 
-func testM2FusedCheckpointMatchesPackedNEON(t *testing.T, m int) {
+func testM2FusedCheckpointMatchesPackedNEON(t *testing.T, m, n int) {
 	t.Helper()
 	const k = 2048
-	n := 2048
 	if !m2NEONCheckpointWorkers(m, true) {
 		t.Skip("requires a native M2 Pro with eight to twelve Go workers and at least eight native threads")
 	}
 	if m == 32 && (!m2CheckpointAMXPhysical || gemmF32AMX == nil) {
 		t.Skip("requires the physical M2 checkpoint AMX path")
-	}
-	if m == 32 {
-		n = 4096
 	}
 	x := tensor.Randn(tensor.F32, 19, tensor.Shape{m, k + 5})
 	a, err := x.Slice(1, 2, k+2)
