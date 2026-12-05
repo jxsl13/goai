@@ -17,29 +17,49 @@ var m2CheckpointAMXPhysical = func() bool {
 
 func matmulAMXCheckpoint(x, weights, dst []float32, m, k, n, lda, ldb int) {
 	const tile = 32
-	activations := getF32Raw(m*k + 64)
+	fullRows := m &^ (tile - 1)
+	remainder := m - fullRows
+	paddedRows := (m + tile - 1) &^ (tile - 1)
+	activations := getF32Raw(paddedRows*k + 64)
 	defer putF32(activations)
-	a := alignedF32(*activations, m*k)
-	for row := 0; row < m; row += tile {
-		packAMXCheckpointPanel(a[row*k:][:tile*k], x[row*lda:], k, lda)
+	a := alignedF32(*activations, paddedRows*k)
+	for row := 0; row < fullRows; row += tile {
+		packAMXCheckpointPanel(a[row*k:][:tile*k], x[row*lda:], k, lda, tile)
+	}
+	if remainder != 0 {
+		last := a[fullRows*k:][:tile*k]
+		clear(last)
+		packAMXCheckpointPanel(last, x[fullRows*lda:], k, lda, remainder)
 	}
 	parallelWork(n/tile, m*k*tile, func(lo, hi int) {
 		weightPage := getF32Raw(k*tile + 64)
 		defer putF32(weightPage)
 		b := alignedF32(*weightPage, k*tile)
+		var tail []float32
+		if remainder != 0 {
+			tailPage := getF32Raw(tile*tile + 64)
+			defer putF32(tailPage)
+			tail = alignedF32(*tailPage, tile*tile)
+		}
 		for p := lo; p < hi; p++ {
 			col := p * tile
-			packAMXCheckpointPanel(b, weights[col*ldb:], k, ldb)
-			for row := 0; row < m; row += tile {
+			packAMXCheckpointPanel(b, weights[col*ldb:], k, ldb, tile)
+			for row := 0; row < fullRows; row += tile {
 				gemmF32TileAMX32x32(&a[row*k], &b[0], &dst[row*n+col], k, n)
+			}
+			if remainder != 0 {
+				gemmF32TileAMX32x32(&a[fullRows*k], &b[0], &tail[0], k, tile)
+				for r := range remainder {
+					copy(dst[(fullRows+r)*n+col:][:tile], tail[r*tile:][:tile])
+				}
 			}
 		}
 	})
 }
 
-func packAMXCheckpointPanel(dst, weights []float32, k, stride int) {
+func packAMXCheckpointPanel(dst, weights []float32, k, stride, rows int) {
 	const width = 32
-	for col := 0; col < width; col += 4 {
+	for col := 0; col < rows; col += 4 {
 		w0, w1 := weights[col*stride:][:k], weights[(col+1)*stride:][:k]
 		w2, w3 := weights[(col+2)*stride:][:k], weights[(col+3)*stride:][:k]
 		for p := 0; p < k; p += 4 {
