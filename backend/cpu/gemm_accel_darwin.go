@@ -79,6 +79,14 @@ func matmulViewsF32(a, b, out *tensor.Tensor, m, k, n int) bool {
 	x := a.Storage().F32()[a.Offset():]
 	weights := b.Storage().F32()[b.Offset():]
 	dst := out.Storage().F32()
+	if m2CheckpointAMXPhysical && gemmF32AMX != nil && !ta && tb && m >= 32 && m <= 128 && m%32 == 0 &&
+		k >= 2048 && k <= 8192 && k%4 == 0 && n >= 4096 && n%32 == 0 &&
+		m2NEONCheckpointWorkers(m, true) {
+		matmulAMXCheckpoint(x, weights, dst, m, k, n, lda, ldb)
+		if m2CheckpointResultsFinite(dst[:m*n]) {
+			return true
+		}
+	}
 	// Short checkpoint projections with large weights can reuse NEON
 	// weight tiles across the activation rows.
 	if (m >= 1 && m <= 8 || m == 16) && !ta && tb &&
@@ -138,7 +146,11 @@ func matmulM2NEONCheckpoint(a, b, out *tensor.Tensor, m, k, n, lda, ldb int) boo
 	} else if !matmulBatchedTransposedNeonF32(a, b, out, m, k, n) {
 		return false
 	}
-	// Reproduce the materialized kernel's exceptional results.
+	return m2CheckpointResultsFinite(dst)
+}
+
+// Reject exceptional values so the materialized kernel can reproduce them.
+func m2CheckpointResultsFinite(dst []float32) bool {
 	return !slices.ContainsFunc(dst, func(v float32) bool {
 		return math.Float32bits(v)&0x7f800000 == 0x7f800000
 	})

@@ -1,0 +1,57 @@
+//go:build cgo && goexperiment.simd
+
+package cpu
+
+import (
+	"simd/archsimd"
+	"syscall"
+)
+
+var m2CheckpointAMXPhysical = func() bool {
+	if m2ProjectionWorkers < 8 {
+		return false
+	}
+	guest, err := syscall.SysctlUint32("kern.hv_vmm_present")
+	return err == nil && guest == 0
+}()
+
+func matmulAMXCheckpoint(x, weights, dst []float32, m, k, n, lda, ldb int) {
+	const tile = 32
+	activations := getF32Raw(m*k + 64)
+	defer putF32(activations)
+	a := alignedF32(*activations, m*k)
+	for row := 0; row < m; row += tile {
+		packAMXCheckpointPanel(a[row*k:][:tile*k], x[row*lda:], k, lda)
+	}
+	parallelWork(n/tile, m*k*tile, func(lo, hi int) {
+		weightPage := getF32Raw(k*tile + 64)
+		defer putF32(weightPage)
+		b := alignedF32(*weightPage, k*tile)
+		for p := lo; p < hi; p++ {
+			col := p * tile
+			packAMXCheckpointPanel(b, weights[col*ldb:], k, ldb)
+			for row := 0; row < m; row += tile {
+				gemmF32TileAMX32x32(&a[row*k], &b[0], &dst[row*n+col], k, n)
+			}
+		}
+	})
+}
+
+func packAMXCheckpointPanel(dst, weights []float32, k, stride int) {
+	const width = 32
+	for col := 0; col < width; col += 4 {
+		w0, w1 := weights[col*stride:][:k], weights[(col+1)*stride:][:k]
+		w2, w3 := weights[(col+2)*stride:][:k], weights[(col+3)*stride:][:k]
+		for p := 0; p < k; p += 4 {
+			a, b := checkpointBits(archsimd.LoadFloat32x4(w0[p:])), checkpointBits(archsimd.LoadFloat32x4(w1[p:]))
+			c, d := checkpointBits(archsimd.LoadFloat32x4(w2[p:])), checkpointBits(archsimd.LoadFloat32x4(w3[p:]))
+			lo0, lo1 := a.InterleaveLo(c), b.InterleaveLo(d)
+			hi0, hi1 := a.InterleaveHi(c), b.InterleaveHi(d)
+			tile := dst[p*width+col:]
+			checkpointFloat(lo0.InterleaveLo(lo1)).Store(tile)
+			checkpointFloat(lo0.InterleaveHi(lo1)).Store(tile[width:])
+			checkpointFloat(hi0.InterleaveLo(hi1)).Store(tile[2*width:])
+			checkpointFloat(hi0.InterleaveHi(hi1)).Store(tile[3*width:])
+		}
+	}
+}
