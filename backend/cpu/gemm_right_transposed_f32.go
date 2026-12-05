@@ -11,7 +11,11 @@ import (
 // batches. The portable kernel uses the same float64 accumulation as
 // the dense path and narrows each output once.
 func matmulRightTransposedF32(a, b, out *tensor.Tensor, m, k, n int) bool {
-	if m > 8 || n < 8 || k < 8 || a.Strides()[1] != 1 || a.Strides()[0] < k || b.Strides()[0] != 1 || b.Strides()[1] < k {
+	maxRows := 8
+	if runtime.GOARCH == "arm64" {
+		maxRows = 32
+	}
+	if m > maxRows || n < 8 || k < 8 || a.Strides()[1] != 1 || a.Strides()[0] < k || b.Strides()[0] != 1 || b.Strides()[1] < k {
 		return false
 	}
 	// With one worker, the dense kernel was faster for large eight-row
