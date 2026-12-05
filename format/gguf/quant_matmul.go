@@ -224,6 +224,14 @@ func QMatMul(x *tensor.Tensor, weight []byte, qt QuantType, n, k int) (*tensor.T
 
 	out := tensor.New(tensor.F32, tensor.Shape{m, n})
 	outf := out.Storage().F32()
+	if qt == BF16 && m == 1 && xf32 != nil {
+		qmatmulParallelChunks(n, k, func(lo, hi int) {
+			for j := lo; j < hi; j++ {
+				outf[j] = float32(dotBF16Row(xf32[:k], weight[j*rowBytes:][:rowBytes]))
+			}
+		})
+		return out, nil
+	}
 
 	// Fused single-token (decode) path for Q8_0: the general path below dequantizes
 	// every weight row into a freshly-allocated [k] tensor before dotting it — n such

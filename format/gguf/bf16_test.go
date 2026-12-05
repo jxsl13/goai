@@ -51,4 +51,16 @@ func TestBF16GGUFRoundTripAndMatMul(t *testing.T) {
 	if got, want := out.Storage().F32(), []float32{-1, 10, -3.5, 0}; !slices.Equal(got, want) {
 		t.Fatalf("QMatMul got %v, want %v", got, want)
 	}
+
+	first, err := input.Slice(0, 0, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row, err := QMatMul(first, raw.Data, BF16, 2, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := row.Storage().F32(), out.Storage().F32()[:2]; !slices.Equal(got, want) {
+		t.Fatalf("single-row QMatMul got %v, want %v", got, want)
+	}
 }

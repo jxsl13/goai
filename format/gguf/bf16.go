@@ -19,3 +19,13 @@ func dequantBF16Into(dst []float32, raw []byte) {
 		dst[i] = math.Float32frombits(uint32(bits) << 16)
 	}
 }
+
+func dotBF16Row(input []float32, weights []byte) float64 {
+	var sum float64
+	for j, x := range input {
+		bits := binary.LittleEndian.Uint16(weights[j*2:])
+		w := math.Float32frombits(uint32(bits) << 16)
+		sum += float64(x) * float64(w)
+	}
+	return sum
+}
