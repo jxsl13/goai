@@ -80,12 +80,26 @@ func gemmF32Asm6x16(A, B, C []float32, m, k, n int) {
 			// worker reuses a small B-column slice from L2 rather than every worker re-reading all of B
 			// from L3. Each (col-block, row-tile) writes a disjoint C tile. +4% @512/1024.
 			nb := n16 / 16
+			pack := m >= 32 && n >= 128 && k >= 128 && k <= 8192
 			parallelWork(nb, rowTiles*6*k, func(loB, hiB int) {
+				var panel []float32
+				if pack {
+					scratch := getF32Raw(k * 16)
+					defer putF32(scratch)
+					panel = *scratch
+				}
 				for cb := loB; cb < hiB; cb++ {
 					j := cb * 16
+					b, stride := &B[j], n
+					if pack {
+						for p := range k {
+							copy(panel[p*16:][:16], B[p*n+j:][:16])
+						}
+						b, stride = &panel[0], 16
+					}
 					for t := 0; t < rowTiles; t++ {
 						i := t * 6
-						gemmF32Tile6x16AVX2(&A[i*k], &B[j], &C[i*n+j], k, k, n, n)
+						gemmF32Tile6x16AVX2(&A[i*k], b, &C[i*n+j], k, k, stride, n)
 					}
 				}
 			})
