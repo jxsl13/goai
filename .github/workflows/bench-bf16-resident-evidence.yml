@@ -1,0 +1,85 @@
+name: Benchmark native ARM64 BF16 projections
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04-arm
+    env:
+      GOTOOLCHAIN: local
+      CGO_ENABLED: "1"
+      GOEXPERIMENT: simd
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Verify native CPU and BF16 API
+        run: |
+          mkdir -p results
+          test "$(uname -m)" = aarch64
+          test "$(go env GOARCH)" = arm64
+          { git rev-parse HEAD; go version; lscpu; } > results/host.txt
+          set -o pipefail
+          go test -race -v -count=1 -cpu=1,4 -run '^Test(BF16GGUF|ResidentBF16WeightUsesOwnedSnapshot)' ./format/gguf ./backend/cpu | tee results/parity.txt
+          grep -q '^--- PASS: TestResidentBF16WeightUsesOwnedSnapshot' results/parity.txt
+      - name: Compare FP32 checkpoint views and resident BF16
+        run: |
+          cat > backend/cpu/gguf_bf16_evidence_test.go <<'GOEOF'
+          package cpu
+
+          import (
+            "fmt"
+            "math"
+            "math/rand/v2"
+            "testing"
+
+            "github.com/jxsl13/goai/format/gguf"
+            "github.com/jxsl13/goai/tensor"
+          )
+
+          func BenchmarkBF16ResidentEvidence(b *testing.B) {
+            for _, shape := range [][3]int{{1,576,1536}, {1,2048,5632}, {4,2048,5632}, {8,5632,2048}, {24,2048,5632}} {
+              m,k,n := shape[0],shape[1],shape[2]
+              if !b.Run(fmt.Sprintf("%dx%dx%d",m,k,n),func(b *testing.B) {
+                rng := rand.New(rand.NewPCG(4,21))
+                weights := tensor.New(tensor.BF16,tensor.Shape{n,k})
+                for i := range weights.Numel() {
+                  weights.Storage().U16()[i] = uint16(math.Float32bits(rng.Float32()*2-1)>>16)
+                }
+                raw, err := gguf.Quantize(weights,gguf.BF16)
+                if err != nil { b.Fatal(err) }
+                pack, err := std.UploadQuant(raw, uint32(gguf.BF16),n,k)
+                if err != nil { b.Fatal(err) }
+                defer pack.Close()
+                view,err:=weights.Cast(tensor.F32).Transpose(0,1)
+                if err != nil { b.Fatal(err) }
+                x:=tensor.New(tensor.F32,tensor.Shape{m,k})
+                for i := range x.Numel() {x.Storage().F32()[i] = rng.Float32()*2-1}
+                denseProject:=func() (*tensor.Tensor,error){
+                  out:=tensor.New(tensor.F32,tensor.Shape{m,n})
+                  return out, matmulInto(x,view,out,m,k,n,false)
+                }
+                dense, err := denseProject()
+                if err != nil { b.Fatal(err) }
+                compact, err := pack.QMatMul(x)
+                if err != nil { b.Fatal(err) }
+                for i,v:=range dense.Storage().F32() {
+                  actual:=float64(compact.Storage().F32()[i])
+                  if math.Abs(float64(v)-actual)>1e-4+2e-3*math.Abs(float64(v)) {
+                    b.Fatalf("output %d: BF16 %g, FP32 %g",i,actual,v)
+                  }
+                }
+                b.Run("FP32View",func(b *testing.B){for b.Loop(){ if _,err:=denseProject();err!=nil{b.Fatal(err)} }})
+                b.Run("BF16Resident",func(b *testing.B){for b.Loop(){ if _,err:=pack.QMatMul(x);err!=nil{b.Fatal(err)} }})
+              }) { return }
+            }
+          }
+          GOEOF
+          go test -run='^$' -bench='^BenchmarkBF16ResidentEvidence$' -benchmem -count=7 -benchtime=100ms -cpu=1,4 ./backend/cpu > results/bench.txt
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: bf16-resident-arm64
+          path: results
