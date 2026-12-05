@@ -2,9 +2,9 @@
 
 #include "textflag.h"
 
-// func vexpQuadsNeonF32(p *float32, quads int, m float32) float32
+// func vexpQuadsNeonF32(dst, src *float32, quads int, m float32) float32
 //
-// 4-wide f32 exp for the MHA softmax (vexp.go): p[i] = exp(p[i]-m) in place
+// 4-wide f32 exp for softmax and cross-entropy: dst[i] = exp(src[i]-m)
 // for i in [0, 4*quads), returns the sum of the results. Cephes expf range
 // reduction per lane — clamp to [-87.336, 88], n = FRINTN(x·log2e),
 // r = x − n·ln2hi − n·ln2lo, degree-5 Horner poly in r, scaled by 2^n via
@@ -98,12 +98,12 @@ DATA vexpConsts<>+264(SB)/4, $0x7F800000 // +Inf
 DATA vexpConsts<>+268(SB)/4, $0x7F800000 // +Inf
 GLOBL vexpConsts<>(SB), RODATA|NOPTR, $272
 
-TEXT ·vexpQuadsNeonF32(SB), NOSPLIT, $0-28
-	MOVD  p+0(FP), R0
-	MOVD  quads+8(FP), R2
-	FMOVS m+16(FP), F0
+TEXT ·vexpQuadsNeonF32(SB), NOSPLIT, $0-36
+	MOVD  src+8(FP), R0
+	MOVD  dst+0(FP), R1
+	MOVD  quads+16(FP), R2
+	FMOVS m+24(FP), F0
 	VDUP  V0.S[0], V0.S4
-	MOVD  R0, R1
 	MOVD  $vexpConsts<>(SB), R3
 	VLD1.P 64(R3), [V16.S4, V17.S4, V18.S4, V19.S4]
 	VLD1.P 64(R3), [V20.S4, V21.S4, V22.S4, V23.S4]
@@ -228,7 +228,7 @@ reduce:
 	WORD  $0x4E3ED7BD // FADD V29.4S, V29.4S, V30.4S
 	WORD  $0x6E3DD7BD // FADDP V29.4S, V29.4S, V29.4S
 	WORD  $0x6E3DD7BD // FADDP V29.4S, V29.4S, V29.4S
-	FMOVS F29, ret+24(FP)
+	FMOVS F29, ret+32(FP)
 	RET
 
 // func vgeluQuadsNeonF32(dst, src *float32, quads int)

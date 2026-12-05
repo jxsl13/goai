@@ -1183,3 +1183,33 @@ func TestVlogF32MatchesScalarTail(t *testing.T) {
 		}
 	}
 }
+
+func TestVexpRowToF32MatchesInPlace(t *testing.T) {
+	for _, size := range []int{0, 3, 4, 8, 12, 17, 1031} {
+		src := make([]float32, size)
+		for i := range src {
+			src[i] = float32(i%31-15) / 7
+		}
+		input := append([]float32(nil), src...)
+		want := append([]float32(nil), src...)
+		dst := make([]float32, size+2)
+		dst[0], dst[size+1] = -1, -2
+		const shift = 1.75
+		wantSum := vexpRowF32(want, shift)
+		gotSum := vexpRowToF32(dst[1:size+1], src, shift)
+		if math.Float32bits(gotSum) != math.Float32bits(wantSum) {
+			t.Fatalf("width %d sum: got %g, want %g", size, gotSum, wantSum)
+		}
+		if dst[0] != -1 || dst[size+1] != -2 {
+			t.Fatalf("width %d: changed surrounding output", size)
+		}
+		for i := range src {
+			if math.Float32bits(dst[i+1]) != math.Float32bits(want[i]) {
+				t.Fatalf("width %d column %d: got %g, want %g", size, i, dst[i+1], want[i])
+			}
+			if math.Float32bits(src[i]) != math.Float32bits(input[i]) {
+				t.Fatalf("width %d column %d: changed input", size, i)
+			}
+		}
+	}
+}

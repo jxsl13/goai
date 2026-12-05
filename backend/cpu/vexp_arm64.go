@@ -32,16 +32,30 @@ const (
 )
 
 // vexpQuadsNeonF32 is the 4-wide NEON exp kernel (vexp_arm64.s):
-// p[i] = exp(p[i]-m) in place for i in [0, 4·quads), returns Σ of the results.
+// dst[i] = exp(src[i]-m) for i in [0, 4·quads), returns Σ of the results.
 //
 //go:noescape
-func vexpQuadsNeonF32(p *float32, quads int, m float32) float32
+func vexpQuadsNeonF32(dst, src *float32, quads int, m float32) float32
 
 // vexpF32 computes p[i] = exp(p[i]-m) in place and returns Σ p[i].
 // len(p) must be a non-zero multiple of 4 (the NEON kernel's quad contract);
 // the softmax driver routes the len%4 tail through scalar expF32.
 func vexpF32(p []float32, m float32) float32 {
-	return vexpQuadsNeonF32(&p[0], len(p)>>2, m)
+	return vexpQuadsNeonF32(&p[0], &p[0], len(p)>>2, m)
+}
+
+func vexpRowToF32(dst, src []float32, m float32) float32 {
+	nv := len(src) &^ 3
+	var sum float32
+	if nv > 0 {
+		sum = vexpQuadsNeonF32(&dst[0], &src[0], nv>>2, m)
+	}
+	for i := nv; i < len(src); i++ {
+		e := expF32(src[i] - m)
+		dst[i] = e
+		sum += e
+	}
+	return sum
 }
 
 // vgeluQuadsNeonF32 is the 4-wide NEON GELU kernel (vexp_arm64.s):

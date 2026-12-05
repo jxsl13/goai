@@ -507,8 +507,7 @@ func softmaxVexpF32(x, out []float32, rows, d int) {
 			xr := x[base : base+d : base+d]
 			or := out[base : base+d : base+d]
 			m := rowMaxF32(xr) // AVX2/NEON SIMD, scalar −Inf-start reduction elsewhere
-			copy(or, xr)
-			sum := vexpRowF32(or, m)
+			sum := vexpRowToF32(or, xr, m)
 			scaleRowF32(or, 1/sum) // AVX2/NEON ×1/sum, scalar elsewhere
 		}
 	})
@@ -538,9 +537,7 @@ func softmaxWideVexpF32(x, out []float32, d, nw int) {
 	parallelWork(nch, 4*chunk, func(lo, hi int) {
 		for c := lo; c < hi; c++ {
 			j0, j1 := c*chunk, min((c+1)*chunk, d)
-			or := out[j0:j1]
-			copy(or, x[j0:j1])
-			sums[c] = float64(vexpRowF32(or, m))
+			sums[c] = float64(vexpRowToF32(out[j0:j1], x[j0:j1], m))
 		}
 	})
 	var sum float64
