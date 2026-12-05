@@ -33,7 +33,7 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y --no-install-recommends nlohmann-json3-dev libopenblas-dev
           python -m pip install numpy==2.5.5 'torch==2.15.0+cpu' --extra-index-url https://download.pytorch.org/whl/cpu
-          python -m pip install transformers==5.25.1
+          python -m pip install transformers==5.25.1 sentencepiece==0.2.3
       - name: Build the pinned Go and C++ workers
         run: |
           mkdir -p "$RUNNER_TEMP/llama" results
@@ -73,7 +73,7 @@ jobs:
           } > results/host.txt
       - name: Compare forwards and complete vocabulary outputs
         run: |
-          python testdata/cpu_prompt_model/compare.py --go "$RUNNER_TEMP/go-current" --previous "$RUNNER_TEMP/go-previous"             --model-dir "$RUNNER_TEMP/smollm2-hf" --workers "$(nproc)" --attention cpu --matmul cpu --lengths 32 128 256 512             --cpp "$RUNNER_TEMP/llama-worker" --libdir "$LLAMA_LIBDIR" --gguf "$RUNNER_TEMP/smollm2-f32.gguf" --output results/model.csv
+          python testdata/cpu_prompt_model/compare.py --go "$RUNNER_TEMP/go-current" --previous "$RUNNER_TEMP/go-previous"             --model-dir "$RUNNER_TEMP/smollm2-hf" --workers "$(nproc)" --attention cpu --matmul cpu --samples 2 --lengths 32 128 256 512             --cpp "$RUNNER_TEMP/llama-worker" --libdir "$LLAMA_LIBDIR" --gguf "$RUNNER_TEMP/smollm2-f32.gguf" --output results/model.csv
       - uses: actions/upload-artifact@v7
         if: always()
         with:
