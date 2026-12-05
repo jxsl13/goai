@@ -25,9 +25,10 @@ func matmulBatchedTransposedSIMDF32(a, b, out *tensor.Tensor, m, k, n int) bool 
 		a.Strides()[1] != 1 || a.Strides()[0] < k || b.Strides()[0] != 1 || b.Strides()[1] < k {
 		return false
 	}
-	// Long batches amortize the panel at vocabulary widths with a
-	// substantial reduction. Keep the dense driver for smaller products.
-	if m > 128 && (n < 8192 || k < 512) {
+	useAVX512 := m >= 32 && k >= 512 && n >= 512 && n%32 == 0 && gemmHasAVX512
+	// At long lengths, the narrower kernels rely on vocabulary width
+	// to amortize packing. The AVX-512 tile also serves narrower panels.
+	if m > 128 && !useAVX512 && (n < 8192 || k < 512) {
 		return false
 	}
 	x, weights, dst := a.Storage().F32()[a.Offset():], b.Storage().F32()[b.Offset():], out.Storage().F32()
@@ -38,7 +39,7 @@ func matmulBatchedTransposedSIMDF32(a, b, out *tensor.Tensor, m, k, n int) bool 
 	if useFourRowTile && lda != k {
 		x, lda = a.Contiguous().Storage().F32(), k
 	}
-	if m >= 32 && k >= 512 && n >= 512 && n%32 == 0 && gemmHasAVX512 {
+	if useAVX512 {
 		gemmCheckpointPanelsAVX512(x, weights, dst, m, k, n, lda, ldb)
 	} else {
 		parallelWork(n/columns, m*k*columns, func(lo, hi int) {
