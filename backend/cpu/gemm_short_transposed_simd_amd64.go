@@ -23,6 +23,11 @@ func matmulBatchedTransposedSIMDF32(a, b, out *tensor.Tensor, m, k, n int) bool 
 		a.Strides()[1] != 1 || a.Strides()[0] < k || b.Strides()[0] != 1 || b.Strides()[1] < k {
 		return false
 	}
+	// Long batches amortize this packing best at vocabulary widths.
+	// Keep the dense driver for their narrower projections.
+	if m > 128 && n < 8192 {
+		return false
+	}
 	x, weights, dst := a.Storage().F32()[a.Offset():], b.Storage().F32()[b.Offset():], out.Storage().F32()
 	lda, ldb := a.Strides()[0], b.Strides()[1]
 	// The four-row Go SIMD tile takes contiguous input rows. The
