@@ -102,6 +102,24 @@ func matmulIntoKernel(_ *backend.Context, in, outputs []*tensor.Tensor, _ backen
 }
 
 func matmulInto(a, b, out *tensor.Tensor, m, k, n int, reuseOutput bool) error {
+	// Native and vector kernels can take the address of the first input
+	// element. An empty contraction has no inputs to read.
+	if m == 0 || n == 0 {
+		return nil
+	}
+	if k == 0 {
+		if reuseOutput {
+			switch out.Dtype() {
+			case tensor.F32:
+				clear(out.Storage().F32()[:m*n])
+			case tensor.F64:
+				clear(out.Storage().F64()[:m*n])
+			default:
+				return fmt.Errorf("cpu: unsupported dtype %v", out.Dtype())
+			}
+		}
+		return nil
+	}
 	if a.Dtype() == tensor.F64 && b.Strides()[0] == 1 && matmulRightTransposedF64(a, b, out, m, k, n) {
 		dst := out.Storage().F64()[:m*n]
 		if !slices.ContainsFunc(dst, math.IsNaN) {
