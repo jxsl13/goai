@@ -27,6 +27,49 @@ static int sgemm_views(const float *a, const float *b, float *c, int m, int k, i
     return invalid == 0;
 }
 
+#if __has_include(<vecLib/thread_api.h>)
+#include <vecLib/thread_api.h>
+#define ACCEL_HAS_THREAD_MODE 1
+#endif
+
+static int has_thread_mode(void) {
+#ifdef ACCEL_HAS_THREAD_MODE
+    if (__builtin_available(macOS 15.0, *)) return 1;
+#endif
+    return 0;
+}
+
+static int sgemv_checkpoint(const float *a, const float *b, float *out, int m, int k, int n,
+                            int lda, int ldb, int ldc, int single_thread) {
+#ifdef ACCEL_HAS_THREAD_MODE
+    enum BLAS_THREADING old;
+    if (__builtin_available(macOS 15.0, *)) {
+        if (single_thread) {
+            old = BLASGetThreading();
+            BLASSetThreading(BLAS_THREADING_SINGLE_THREADED);
+        }
+    }
+#endif
+    for (int i = 0; i < m; ++i) {
+        cblas_sgemv(CblasRowMajor, CblasNoTrans, n, k, 1, b, ldb,
+                    a + (size_t)i*lda, 1, 0, out + (size_t)i*ldc, 1);
+    }
+#ifdef ACCEL_HAS_THREAD_MODE
+    if (__builtin_available(macOS 15.0, *)) {
+        if (single_thread) BLASSetThreading(old);
+    }
+#endif
+    uint32_t invalid = 0;
+    for (int i = 0; i < m; ++i) {
+        for (int j = 0; j < n; ++j) {
+            uint32_t bits;
+            memcpy(&bits, out + (size_t)i*ldc + j, sizeof(bits));
+            invalid |= (bits & 0x7f800000u) == 0x7f800000u;
+        }
+    }
+    return invalid == 0;
+}
+
 */
 import "C"
 
@@ -64,4 +107,20 @@ func SGEMMViews(a, b, c []float32, m, k, n, lda, ldb int, transA, transB bool) b
 		tb = 1
 	}
 	return C.sgemm_views((*C.float)(&a[0]), (*C.float)(&b[0]), (*C.float)(&c[0]), C.int(m), C.int(k), C.int(n), C.int(lda), C.int(ldb), ta, tb) != 0
+}
+
+// HasThreadMode reports whether Accelerate can limit a BLAS call on its
+// current thread without changing other workers' settings.
+func HasThreadMode() bool { return C.has_thread_mode() != 0 }
+
+// SGEMVCheckpoint multiplies consecutive rows of checkpoint weights and
+// stores only the requested output columns. All slices start at the first
+// element of their view. It reports whether every result is finite.
+func SGEMVCheckpoint(a, b, out []float32, m, k, n, lda, ldb, ldc int, singleThread bool) bool {
+	var one C.int
+	if singleThread {
+		one = 1
+	}
+	return C.sgemv_checkpoint((*C.float)(&a[0]), (*C.float)(&b[0]), (*C.float)(&out[0]),
+		C.int(m), C.int(k), C.int(n), C.int(lda), C.int(ldb), C.int(ldc), one) != 0
 }

@@ -25,3 +25,9 @@ two-views,reuse,33,255,129,tt,true
 offset-single,allocate,1,65,257,nt,true
 contiguous-gate,reuse,128,576,1536,nn,false
 contiguous-small,allocate,9,65,33,nn,false
+dense-small-gate,reuse,32,576,1536,nn,false
+dense-prompt-down,reuse,128,1536,576,nn,false
+dense-prompt-head,reuse,128,576,8192,nn,false
+dense-large-gate,reuse,512,576,1536,nn,false
+dense-square-256,reuse,256,256,256,nn,false
+dense-square-1024,reuse,1024,1024,1024,nn,false
