@@ -39,7 +39,9 @@ func matmulBatchedTransposedSIMDF32(a, b, out *tensor.Tensor, m, k, n int) bool 
 	if useFourRowTile && lda != k {
 		x, lda = a.Contiguous().Storage().F32(), k
 	}
-	if useAVX512 {
+	if useAVX512 && n%64 == 0 {
+		gemmCheckpointWideAVX512(x, weights, dst, m, k, n, lda, ldb)
+	} else if useAVX512 {
 		gemmCheckpointPanelsAVX512(x, weights, dst, m, k, n, lda, ldb)
 	} else {
 		parallelWork(n/columns, m*k*columns, func(lo, hi int) {
@@ -104,6 +106,37 @@ func gemmCheckpointPanelsAVX512(x, weights, dst []float32, m, k, n, lda, ldb int
 				out := dst[i*n+col:][:width]
 				gemmF32SmallM(row, first, out[:columns], 0, columns, 1, k, columns)
 				gemmF32SmallM(row, second, out[columns:], 0, columns, 1, k, columns)
+			}
+		}
+	})
+}
+
+//go:noescape
+func gemmCheckpointTile6x64AVX512(a, panel, out *float32, k, lda, ldc int)
+
+func gemmCheckpointWideAVX512(x, weights, dst []float32, m, k, n, lda, ldb int) {
+	const columns = checkpointPanelColumns
+	const width = 4 * columns
+	parallelWork(n/width, m*k*width, func(lo, hi int) {
+		scratch := getF32Raw(k * width)
+		defer putF32(scratch)
+		for p := lo; p < hi; p++ {
+			col := p * width
+			for part := range 4 {
+				packed := (*scratch)[part*k*columns:][:k*columns]
+				packCheckpointPanelF32(packed, weights[(col+part*columns)*ldb:], k, ldb)
+			}
+			i := 0
+			for ; i+6 <= m; i += 6 {
+				gemmCheckpointTile6x64AVX512(&x[i*lda], &(*scratch)[0], &dst[i*n+col], k, lda, n)
+			}
+			for ; i < m; i++ {
+				row := x[i*lda:][:k]
+				for part := range 4 {
+					packed := (*scratch)[part*k*columns:][:k*columns]
+					out := dst[i*n+col+part*columns:][:columns]
+					gemmF32SmallM(row, packed, out, 0, columns, 1, k, columns)
+				}
 			}
 		}
 	})
