@@ -91,3 +91,31 @@ func TestGemmF32Asm6x16Edges(t *testing.T) {
 		}
 	}
 }
+
+func TestGemmF32PackedDensePreservesTileBits(t *testing.T) {
+	if !gemmHasFMA {
+		t.Skip("FMA unavailable")
+	}
+	cpu, _ := backend.Get(backend.CPU)
+	ctx := backend.NewContext().WithBackend(cpu)
+	const m, k, n = 130, 513, 1057
+	a := tensor.Randn(tensor.F32, 7, tensor.Shape{m, k})
+	b := tensor.Randn(tensor.F32, 8, tensor.Shape{k, n})
+	out := tensor.New(tensor.F32, tensor.Shape{m, n})
+	if err := backend.ExecuteInto(ctx, backend.OpMatMul, []*tensor.Tensor{a, b}, []*tensor.Tensor{out}, nil); err != nil {
+		t.Fatal(err)
+	}
+	af, bf, cf := a.Storage().F32(), b.Storage().F32(), out.Storage().F32()
+	for _, row := range []int{0, 60, 120} {
+		for _, col := range []int{0, 16, 512, 1040} {
+			var tile [6 * 16]float32
+			gemmF32Tile6x16AVX2(&af[row*k], &bf[col], &tile[0], k, k, n, 16)
+			for i, want := range tile {
+				r, c := row+i/16, col+i%16
+				if got := cf[r*n+c]; math.Float32bits(got) != math.Float32bits(want) {
+					t.Fatalf("output (%d,%d) = %08x, unpacked = %08x", r, c, math.Float32bits(got), math.Float32bits(want))
+				}
+			}
+		}
+	}
+}

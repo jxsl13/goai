@@ -10,6 +10,7 @@ on:
     paths:
       - ".github/workflows/bench-cpu-f64-matmul.yml"
       - "backend/cpu/gemm.go"
+      - "backend/cpu/gemm_avx2*"
       - "backend/cpu/gemm_accel_darwin.go"
       - "backend/cpu/gemm_views*"
       - "backend/cpu/gemm_short_transposed*"
@@ -67,7 +68,7 @@ jobs:
           for build in portable simd; do
             export GOEXPERIMENT=""
             if [ "$build" = simd ]; then export GOEXPERIMENT=simd; fi
-            (cd current && go test -cpu="1,$(nproc)" -count=1 -run '^Test(RightTransposedF64|ShortSIMDF32ProjectionMatchesDense)' ./backend/cpu)
+            (cd current && go test -cpu="1,$(nproc)" -count=1 -run '^Test(RightTransposedF64|ShortSIMDF32ProjectionMatchesDense|GemmF32PackedDensePreservesTileBits)' ./backend/cpu)
             for revision in previous current; do
               binary="$RUNNER_TEMP/$revision-$build.test"
               (cd "$revision" && go test -c -o "$binary" ./backend/cpu)
