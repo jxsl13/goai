@@ -8,6 +8,8 @@ four-rows-qkv,reuse,4,576,576,nt,false
 four-rows-gate,reuse,4,576,1536,nt,false
 four-rows-head,allocate,4,576,8192,nt,false
 qkv-decode,reuse,8,576,576,nt,false
+eight-rows-gate,reuse,8,2048,5632,nt,false
+eight-rows-down,reuse,8,5632,2048,nt,false
 small-gate,reuse,32,576,1536,nt,false
 short-output,allocate,32,576,4096,nt,false
 medium-gate,reuse,64,576,1536,nt,false

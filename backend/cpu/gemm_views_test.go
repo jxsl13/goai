@@ -13,7 +13,7 @@ func TestMatrixProductViewsAndReusedDestination(t *testing.T) {
 	cpu, _ := backend.Get(backend.CPU)
 	ctx := backend.NewContext().WithBackend(cpu)
 	for _, dt := range []tensor.Dtype{tensor.F32, tensor.F64} {
-		for _, shape := range [][3]int{{1, 31, 9}, {2, 67, 13}, {19, 37, 11}, {73, 71, 67}, {31, 0, 9}, {0, 13, 9}, {11, 7, 0}} {
+		for _, shape := range [][3]int{{1, 31, 9}, {2, 67, 13}, {3, 29, 19}, {4, 33, 17}, {8, 41, 31}, {19, 37, 11}, {73, 71, 67}, {31, 0, 9}, {0, 13, 9}, {11, 7, 0}} {
 			for _, at := range []bool{false, true} {
 				for _, bt := range []bool{false, true} {
 					t.Run(fmt.Sprint(dt, shape, at, bt), func(t *testing.T) {
