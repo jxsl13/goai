@@ -56,18 +56,22 @@
 	VORR V7.B16, V6.B16, V6.B16; \
 	VADD V23.B16, V6.B16, V6.B16
 
-// func dotQ6KBlockNeon(x *float32, raw *byte, d float32, indexes *byte) float32
-TEXT ·dotQ6KBlockNeon(SB), NOSPLIT, $0-36
+// func dotQ6KNeon(x *float32, raw, indexes *byte, blocks int) float64
+TEXT ·dotQ6KNeon(SB), NOSPLIT, $0-40
 	MOVD x+0(FP), R0
 	MOVD raw+8(FP), R1
-	FMOVS d+16(FP), F28
-	VDUP V28.S[0], V28.S4
-	MOVD indexes+24(FP), R3
+	MOVD indexes+16(FP), R3
+	MOVD blocks+24(FP), R7
 
 	VLD1 (R3), [V24.B16, V25.B16, V26.B16, V27.B16]
 	VMOVI $0x0f, V21.B16
 	VMOVI $0x30, V22.B16
 	VMOVI $0xe0, V23.B16
+	VEOR V29.B16, V29.B16, V29.B16
+q6_block:
+	WORD $0x7D41A03C // ldr h28, [x1, #208]
+	WORD $0x1EE2439C // fcvt s28, h28
+	VDUP V28.S[0], V28.S4
 	ADD $192, R1, R2
 	VLD1 (R2), [V19.B16]
 	VTBL V24.B16, [V19.B16], V12.B16
@@ -158,5 +162,11 @@ TEXT ·dotQ6KBlockNeon(SB), NOSPLIT, $0-36
 	WORD $0x4E32D610 // FADD V16.4S, V16.4S, V18.4S
 	WORD $0x6E30D610 // FADDP V16.4S, V16.4S, V16.4S
 	WORD $0x6E30D610 // FADDP V16.4S, V16.4S, V16.4S
-	FMOVS F16, ret+32(FP)
+	WORD $0x1E22C21E // fcvt d30, s16
+	FADDD F30, F29, F29
+	ADD $1024, R0, R0
+	ADD $210, R1, R1
+	SUBS $1, R7, R7
+	BNE q6_block
+	FMOVD F29, ret+32(FP)
 	RET
