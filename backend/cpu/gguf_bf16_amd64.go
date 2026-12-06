@@ -34,24 +34,18 @@ func checkpointBF16Tile4x16AVX512(x *float32, weights *uint16, dst *float32, k, 
 func checkpointBF16Tile8x16AVX512(x *float32, weights *uint16, dst *float32, k, lda, ldc int)
 
 //go:noescape
-func checkpointBF16Tile8x16BroadcastAVX512(x *float32, weights *uint16, dst *float32, k, lda, ldc int)
-
-//go:noescape
 func checkpointBF16Tile16x16BroadcastAVX512(x *float32, weights *uint16, dst *float32, k, lda, ldc int)
 
-func checkpointBF16BroadcastRows(rows int, input []float32) func(*float32, *uint16, *float32, int, int, int) {
-	if !gemmHasAVX512 || rows != 8 && rows != 16 {
+func checkpointBF16SixteenRowKernel(input []float32) func(*float32, *uint16, *float32, int, int, int) {
+	if !gemmHasAVX512 {
 		return nil
 	}
-	// The scalar memory operand exchanges the two multiplicands. Preserve
-	// pre-existing NaN payload selection by using the ordinary kernel for NaN inputs.
+	// The scalar memory operand exchanges the two multiplicands. Use the
+	// ordinary kernel for NaN inputs to preserve payload selection.
 	for _, value := range input {
 		if value != value {
 			return nil
 		}
-	}
-	if rows == 8 {
-		return checkpointBF16Tile8x16BroadcastAVX512
 	}
 	return checkpointBF16Tile16x16BroadcastAVX512
 }
