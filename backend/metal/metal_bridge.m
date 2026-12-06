@@ -11308,12 +11308,15 @@ int mtl_patch_embed_sequence_backward_f32(
 #define VIT_OBJECTIVE_MAX_OUTPUTS (1 + VIT_OBJECTIVE_MAX_PARAMS)
 #define VIT_OBJECTIVE_CACHE_CAP 4
 
-static MPSGraph* gViTObjectiveGraphs[VIT_OBJECTIVE_CACHE_CAP] = {nil};
-static MPSGraphTensor* gViTObjectiveInputs[VIT_OBJECTIVE_CACHE_CAP][VIT_OBJECTIVE_MAX_INPUTS] = {{nil}};
-static MPSGraphTensor* gViTObjectiveOutputs[VIT_OBJECTIVE_CACHE_CAP][VIT_OBJECTIVE_MAX_OUTPUTS] = {{nil}};
-static int gViTObjectiveSigs[VIT_OBJECTIVE_CACHE_CAP][8] = {{0}};
-static int gViTObjectiveValid[VIT_OBJECTIVE_CACHE_CAP] = {0};
-static int gViTObjectiveNext = 0;
+// Inference and training keep independent geometry slots. The inference
+// graph builds just the classifier and its forward dependencies.
+#define VIT_GRAPH_CACHE_SLOTS (2 * VIT_OBJECTIVE_CACHE_CAP)
+static MPSGraph* gViTObjectiveGraphs[VIT_GRAPH_CACHE_SLOTS] = {nil};
+static MPSGraphTensor* gViTObjectiveInputs[VIT_GRAPH_CACHE_SLOTS][VIT_OBJECTIVE_MAX_INPUTS] = {{nil}};
+static MPSGraphTensor* gViTObjectiveOutputs[VIT_GRAPH_CACHE_SLOTS][VIT_OBJECTIVE_MAX_OUTPUTS] = {{nil}};
+static int gViTObjectiveSigs[VIT_GRAPH_CACHE_SLOTS][8] = {{0}};
+static int gViTObjectiveValid[VIT_GRAPH_CACHE_SLOTS] = {0};
+static int gViTObjectiveNext[2] = {0, 0};
 
 static size_t vit_objective_param_length(
     int param, int depth, size_t dLen, size_t posLen, size_t patchWLen,
@@ -11353,9 +11356,11 @@ static MPSGraphTensor* vit_objective_param_placeholder(
 
 static int ensure_vit_objective_graph(
     int depth, int batch, int patches, int patchDim,
-    int dim, int hidden, int heads, int classes) {
+    int dim, int hidden, int heads, int classes, bool training) {
     int sig[8] = {depth, batch, patches, patchDim, dim, hidden, heads, classes};
-    for (int i = 0; i < VIT_OBJECTIVE_CACHE_CAP; i++)
+    int mode = training ? 0 : 1;
+    int firstSlot = mode * VIT_OBJECTIVE_CACHE_CAP;
+    for (int i = firstSlot; i < firstSlot + VIT_OBJECTIVE_CACHE_CAP; i++)
         if (gViTObjectiveValid[i] &&
             memcmp(sig, gViTObjectiveSigs[i], sizeof(sig)) == 0) return i;
     @autoreleasepool {
@@ -11369,8 +11374,10 @@ static int ensure_vit_objective_graph(
         MPSGraphTensor* outputs[VIT_OBJECTIVE_MAX_OUTPUTS] = {nil};
         inputs[0] = [g placeholderWithShape:@[@(patchRows), @(patchDim)]
                                    dataType:MPSDataTypeFloat32 name:nil];
-        inputs[1] = [g placeholderWithShape:@[@(batch)]
-                                   dataType:MPSDataTypeFloat32 name:nil];
+        if (training) {
+            inputs[1] = [g placeholderWithShape:@[@(batch)]
+                                       dataType:MPSDataTypeFloat32 name:nil];
+        }
         for (int param = 0; param < paramCount; param++)
             inputs[2 + param] = vit_objective_param_placeholder(
                 g, param, depth, seq, patchDim, dim, hidden, classes);
@@ -11404,97 +11411,102 @@ static int ensure_vit_objective_graph(
             g, h, inputs[final], inputs[final + 1], inputs[final + 2],
             inputs[final + 3], inputs[epsIndex + 2],
             rows, dim, classes, batch, seq);
-        MPSGraphTensor* targetIndices = [g castTensor:inputs[1]
-                                                toType:MPSDataTypeInt32 name:nil];
-        MPSGraphTensor* labels = [g oneHotWithIndicesTensor:targetIndices
-                                                     depth:(NSUInteger)classes axis:1
-                                                  dataType:MPSDataTypeFloat32
-                                                   onValue:1.0 offValue:0.0 name:nil];
-        MPSGraphTensor* loss = [g softMaxCrossEntropyWithSourceTensor:classifier.y
-                                                         labelsTensor:labels axis:1
-                                                        reductionType:MPSGraphLossReductionTypeMean
-                                                                 name:nil];
-        outputs[0] = [g reshapeTensor:loss withShape:@[@1] name:nil];
+        if (training) {
+            MPSGraphTensor* targetIndices = [g castTensor:inputs[1]
+                                                    toType:MPSDataTypeInt32 name:nil];
+            MPSGraphTensor* labels = [g oneHotWithIndicesTensor:targetIndices
+                                                         depth:(NSUInteger)classes axis:1
+                                                      dataType:MPSDataTypeFloat32
+                                                       onValue:1.0 offValue:0.0 name:nil];
+            MPSGraphTensor* loss = [g softMaxCrossEntropyWithSourceTensor:classifier.y
+                                                             labelsTensor:labels axis:1
+                                                            reductionType:MPSGraphLossReductionTypeMean
+                                                                     name:nil];
+            outputs[0] = [g reshapeTensor:loss withShape:@[@1] name:nil];
 
-        // MPSGraph automatic differentiation supports the compact classifier
-        // subgraph, but not the class-token broadcast/concat path. Stop at the
-        // encoder output, then apply the already exact explicit block and
-        // patch VJPs while staying inside this same graph and submission.
-        NSArray<MPSGraphTensor*>* classifierWrt = @[
-            h, inputs[final], inputs[final + 1], inputs[final + 2], inputs[final + 3],
-        ];
-        NSDictionary<MPSGraphTensor*, MPSGraphTensor*>* classifierGradients =
-            [g gradientForPrimaryTensor:loss withTensors:classifierWrt name:nil];
-        int finalParam = 4 + 12 * depth;
-        MPSGraphTensor* upstream = classifierGradients[h];
-        for (int local = 0; local < 4; local++)
-            outputs[1 + finalParam + local] = classifierGradients[inputs[final + local]];
+            // MPSGraph automatic differentiation supports the compact classifier
+            // subgraph, but not the class-token broadcast/concat path. Stop at the
+            // encoder output, then apply the already exact explicit block and
+            // patch VJPs while staying inside this same graph and submission.
+            NSArray<MPSGraphTensor*>* classifierWrt = @[
+                h, inputs[final], inputs[final + 1], inputs[final + 2], inputs[final + 3],
+            ];
+            NSDictionary<MPSGraphTensor*, MPSGraphTensor*>* classifierGradients =
+                [g gradientForPrimaryTensor:loss withTensors:classifierWrt name:nil];
+            int finalParam = 4 + 12 * depth;
+            MPSGraphTensor* upstream = classifierGradients[h];
+            for (int local = 0; local < 4; local++)
+                outputs[1 + finalParam + local] = classifierGradients[inputs[final + local]];
 
-        for (int block = depth - 1; block >= 0; block--) {
-            int p = 2 + 4 + 12 * block;
-            int out = 1 + 4 + 12 * block;
-            prenorm_ffn_backward_nodes ffnBackward = build_prenorm_ffn_backward_nodes(
-                g, ffn[block], inputs[p + 6], inputs[p + 8], inputs[p + 10],
-                upstream, dim, hidden);
-            prenorm_attention_backward_nodes attentionBackward = build_prenorm_attention_backward_nodes(
-                g, attention[block], inputs[p], inputs[p + 2], inputs[p + 3],
-                inputs[p + 4], inputs[p + 5], ffnBackward.dX,
-                rows, dim, batch, seq, heads);
-            outputs[out] = attentionBackward.dGamma;
-            outputs[out + 1] = attentionBackward.dBeta;
-            outputs[out + 2] = attentionBackward.dWq;
-            outputs[out + 3] = attentionBackward.dWk;
-            outputs[out + 4] = attentionBackward.dWv;
-            outputs[out + 5] = attentionBackward.dWo;
-            outputs[out + 6] = ffnBackward.dGamma;
-            outputs[out + 7] = ffnBackward.dBeta;
-            outputs[out + 8] = ffnBackward.dW1;
-            outputs[out + 9] = ffnBackward.dB1;
-            outputs[out + 10] = ffnBackward.dW2;
-            outputs[out + 11] = ffnBackward.dB2;
-            upstream = attentionBackward.dX;
+            for (int block = depth - 1; block >= 0; block--) {
+                int p = 2 + 4 + 12 * block;
+                int out = 1 + 4 + 12 * block;
+                prenorm_ffn_backward_nodes ffnBackward = build_prenorm_ffn_backward_nodes(
+                    g, ffn[block], inputs[p + 6], inputs[p + 8], inputs[p + 10],
+                    upstream, dim, hidden);
+                prenorm_attention_backward_nodes attentionBackward = build_prenorm_attention_backward_nodes(
+                    g, attention[block], inputs[p], inputs[p + 2], inputs[p + 3],
+                    inputs[p + 4], inputs[p + 5], ffnBackward.dX,
+                    rows, dim, batch, seq, heads);
+                outputs[out] = attentionBackward.dGamma;
+                outputs[out + 1] = attentionBackward.dBeta;
+                outputs[out + 2] = attentionBackward.dWq;
+                outputs[out + 3] = attentionBackward.dWk;
+                outputs[out + 4] = attentionBackward.dWv;
+                outputs[out + 5] = attentionBackward.dWo;
+                outputs[out + 6] = ffnBackward.dGamma;
+                outputs[out + 7] = ffnBackward.dBeta;
+                outputs[out + 8] = ffnBackward.dW1;
+                outputs[out + 9] = ffnBackward.dB1;
+                outputs[out + 10] = ffnBackward.dW2;
+                outputs[out + 11] = ffnBackward.dB2;
+                upstream = attentionBackward.dX;
+            }
+
+            MPSGraphTensor* dY3 = [g reshapeTensor:upstream
+                                               withShape:@[@(batch), @(seq), @(dim)] name:nil];
+            MPSGraphTensor* dClass3 = [g sliceTensor:dY3 dimension:1 start:0 length:1 name:nil];
+            outputs[1] = [g reshapeTensor:[g reductionSumWithTensor:dClass3 axis:0 name:nil]
+                                withShape:@[@1, @(dim)] name:nil];
+            outputs[2] = [g reshapeTensor:[g reductionSumWithTensor:dY3 axis:0 name:nil]
+                                withShape:@[@(seq), @(dim)] name:nil];
+            MPSGraphTensor* dProjected3 = [g sliceTensor:dY3
+                                                dimension:1 start:1 length:patches name:nil];
+            MPSGraphTensor* dProjected = [g reshapeTensor:dProjected3
+                                                   withShape:@[@(patchRows), @(dim)] name:nil];
+            MPSGraphTensor* patchesT = [g transposeTensor:inputs[0]
+                                                  dimension:0 withDimension:1 name:nil];
+            outputs[3] = [g matrixMultiplicationWithPrimaryTensor:patchesT
+                                                   secondaryTensor:dProjected name:nil];
+            outputs[4] = [g reshapeTensor:[g reductionSumWithTensor:dProjected axis:0 name:nil]
+                                withShape:@[@(dim)] name:nil];
+        } else {
+            outputs[0] = classifier.y;
         }
-
-        MPSGraphTensor* dY3 = [g reshapeTensor:upstream
-                                           withShape:@[@(batch), @(seq), @(dim)] name:nil];
-        MPSGraphTensor* dClass3 = [g sliceTensor:dY3 dimension:1 start:0 length:1 name:nil];
-        outputs[1] = [g reshapeTensor:[g reductionSumWithTensor:dClass3 axis:0 name:nil]
-                            withShape:@[@1, @(dim)] name:nil];
-        outputs[2] = [g reshapeTensor:[g reductionSumWithTensor:dY3 axis:0 name:nil]
-                            withShape:@[@(seq), @(dim)] name:nil];
-        MPSGraphTensor* dProjected3 = [g sliceTensor:dY3
-                                            dimension:1 start:1 length:patches name:nil];
-        MPSGraphTensor* dProjected = [g reshapeTensor:dProjected3
-                                               withShape:@[@(patchRows), @(dim)] name:nil];
-        MPSGraphTensor* patchesT = [g transposeTensor:inputs[0]
-                                              dimension:0 withDimension:1 name:nil];
-        outputs[3] = [g matrixMultiplicationWithPrimaryTensor:patchesT
-                                               secondaryTensor:dProjected name:nil];
-        outputs[4] = [g reshapeTensor:[g reductionSumWithTensor:dProjected axis:0 name:nil]
-                            withShape:@[@(dim)] name:nil];
         if (!g || !patch.y || !classifier.y || !outputs[0]) return -20;
-        for (int i = 0; i < 1 + paramCount; i++) if (!outputs[i]) return -20;
+        int outputCount = training ? 1 + paramCount : 1;
+        for (int i = 0; i < outputCount; i++) if (!outputs[i]) return -20;
 
-        int slot = gViTObjectiveNext;
+        int slot = firstSlot + gViTObjectiveNext[mode];
         for (int i = 0; i < VIT_OBJECTIVE_MAX_INPUTS; i++)
             gViTObjectiveInputs[slot][i] = nil;
         for (int i = 0; i < VIT_OBJECTIVE_MAX_OUTPUTS; i++)
             gViTObjectiveOutputs[slot][i] = nil;
         gViTObjectiveGraphs[slot] = g;
         for (int i = 0; i < epsIndex + 3; i++) gViTObjectiveInputs[slot][i] = inputs[i];
-        for (int i = 0; i < 1 + paramCount; i++) gViTObjectiveOutputs[slot][i] = outputs[i];
+        for (int i = 0; i < outputCount; i++) gViTObjectiveOutputs[slot][i] = outputs[i];
         memcpy(gViTObjectiveSigs[slot], sig, sizeof(sig));
         gViTObjectiveValid[slot] = 1;
-        gViTObjectiveNext = (slot + 1) % VIT_OBJECTIVE_CACHE_CAP;
+        gViTObjectiveNext[mode] = (gViTObjectiveNext[mode] + 1) % VIT_OBJECTIVE_CACHE_CAP;
         return slot;
     }
 }
 
-int mtl_vit_loss_and_grad_f32(
+static int mtl_vit_graph_f32(
     const uintptr_t* inputs, const uintptr_t* outputs,
     int depth, int batch, int patches, int patchDim,
     int dim, int hidden, int heads, int classes,
-    float eps1, float eps2, float finalEps) {
+    float eps1, float eps2, float finalEps, bool training) {
     if (ensure_init() != 0) return -1;
     if (!inputs || !outputs || depth < 1 || depth > VIT_OBJECTIVE_MAX_DEPTH ||
         batch <= 0 || patches <= 0 || patchDim <= 0 || dim <= 0 || hidden <= 0 ||
@@ -11502,14 +11514,14 @@ int mtl_vit_loss_and_grad_f32(
     OP_BEGIN;
     @autoreleasepool {
         int slot = ensure_vit_objective_graph(
-            depth, batch, patches, patchDim, dim, hidden, heads, classes);
+            depth, batch, patches, patchDim, dim, hidden, heads, classes, training);
         if (slot < 0) return slot;
         int seq = patches + 1;
         int paramCount = 8 + 12 * depth;
         int hostInputCount = 2 + paramCount;
         int epsIndex = hostInputCount;
         int graphInputCount = epsIndex + 3;
-        int outputCount = 1 + paramCount;
+        int outputCount = training ? 1 + paramCount : 1;
         size_t dLen = (size_t)dim * sizeof(float);
         size_t posLen = (size_t)seq * dim * sizeof(float);
         size_t patchWLen = (size_t)patchDim * dim * sizeof(float);
@@ -11548,6 +11560,7 @@ int mtl_vit_loss_and_grad_f32(
         id<MTLBuffer> in[VIT_OBJECTIVE_MAX_INPUTS] = {nil};
         MPSGraphTensorData* inputData[VIT_OBJECTIVE_MAX_INPUTS] = {nil};
         for (int i = 0; i < graphInputCount; i++) {
+            if (i == 1 && !training) continue;
             if (!hostIn[i]) return -6;
             in[i] = pool_in(hostIn[i], inputLengths[i]);
             if (!in[i]) return -2;
@@ -11559,14 +11572,19 @@ int mtl_vit_loss_and_grad_f32(
 
         size_t outputLengths[VIT_OBJECTIVE_MAX_OUTPUTS] = {0};
         NSArray<NSNumber*>* outputShapes[VIT_OBJECTIVE_MAX_OUTPUTS] = {nil};
-        outputLengths[0] = sizeof(float);
-        outputShapes[0] = @[@1];
-        for (int param = 0; param < paramCount; param++) {
-            outputLengths[1 + param] = vit_objective_param_length(
-                param, depth, dLen, posLen, patchWLen, hLen,
-                aWLen, fWLen, headWLen, classLen);
-            outputShapes[1 + param] = vit_objective_param_shape(
-                param, depth, seq, patchDim, dim, hidden, classes);
+        if (training) {
+            outputLengths[0] = sizeof(float);
+            outputShapes[0] = @[@1];
+            for (int param = 0; param < paramCount; param++) {
+                outputLengths[1 + param] = vit_objective_param_length(
+                    param, depth, dLen, posLen, patchWLen, hLen,
+                    aWLen, fWLen, headWLen, classLen);
+                outputShapes[1 + param] = vit_objective_param_shape(
+                    param, depth, seq, patchDim, dim, hidden, classes);
+            }
+        } else {
+            outputLengths[0] = (size_t)batch * classes * sizeof(float);
+            outputShapes[0] = @[@(batch), @(classes)];
         }
         id<MTLBuffer> out[VIT_OBJECTIVE_MAX_OUTPUTS] = {nil};
         MPSGraphTensorData* outputData[VIT_OBJECTIVE_MAX_OUTPUTS] = {nil};
@@ -11581,8 +11599,9 @@ int mtl_vit_loss_and_grad_f32(
         }
         NSMutableDictionary* feeds = [NSMutableDictionary dictionaryWithCapacity:graphInputCount];
         NSMutableDictionary* results = [NSMutableDictionary dictionaryWithCapacity:outputCount];
-        for (int i = 0; i < graphInputCount; i++)
-            feeds[gViTObjectiveInputs[slot][i]] = inputData[i];
+        for (int i = 0; i < graphInputCount; i++) {
+            if (inputData[i]) feeds[gViTObjectiveInputs[slot][i]] = inputData[i];
+        }
         for (int i = 0; i < outputCount; i++)
             results[gViTObjectiveOutputs[slot][i]] = outputData[i];
         MPSCommandBuffer* cmd = [MPSCommandBuffer commandBufferFromCommandQueue:gQueue];
@@ -11596,6 +11615,24 @@ int mtl_vit_loss_and_grad_f32(
             memcpy((float*)(uintptr_t)outputs[i], out[i].contents, outputLengths[i]);
         return 0;
     }
+}
+
+int mtl_vit_loss_and_grad_f32(
+    const uintptr_t* inputs, const uintptr_t* outputs,
+    int depth, int batch, int patches, int patchDim,
+    int dim, int hidden, int heads, int classes,
+    float eps1, float eps2, float finalEps) {
+    return mtl_vit_graph_f32(inputs, outputs, depth, batch, patches, patchDim,
+                            dim, hidden, heads, classes, eps1, eps2, finalEps, true);
+}
+
+int mtl_vit_forward_f32(
+    const uintptr_t* inputs, uintptr_t output,
+    int depth, int batch, int patches, int patchDim,
+    int dim, int hidden, int heads, int classes,
+    float eps1, float eps2, float finalEps) {
+    return mtl_vit_graph_f32(inputs, &output, depth, batch, patches, patchDim,
+                            dim, hidden, heads, classes, eps1, eps2, finalEps, false);
 }
 
 // ---- Cached complete causal GPT objective and parameter-gradient graphs ---
@@ -12111,7 +12148,7 @@ uintptr_t mtl_vit_adamw_session_new(
     }
     @autoreleasepool {
         int slot = ensure_vit_objective_graph(
-            depth, batch, patches, patchDim, dim, hidden, heads, classes);
+            depth, batch, patches, patchDim, dim, hidden, heads, classes, true);
         if (slot < 0) {
             *status = slot;
             return 0;

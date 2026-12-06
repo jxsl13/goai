@@ -491,7 +491,15 @@ func (m *ViT) LossAndGrad(ctx *backend.Context, images, targets *tensor.Tensor) 
 }
 
 func (m *ViT) lossAndGradAttrs(images, targets *tensor.Tensor) (backend.ViTLossAndGradAttrs, bool) {
-	if images.Ndim() != 4 || targets.Dtype() != tensor.F32 || targets.Ndim() != 1 ||
+	if targets.Dtype() != tensor.F32 || targets.Ndim() != 1 ||
+		images.Ndim() != 4 || targets.Shape()[0] != images.Shape()[0] {
+		return backend.ViTLossAndGradAttrs{}, false
+	}
+	return m.graphAttrs(images)
+}
+
+func (m *ViT) graphAttrs(images *tensor.Tensor) (backend.ViTLossAndGradAttrs, bool) {
+	if images.Ndim() != 4 ||
 		m.Patch <= 0 || m.Embed == nil || m.Embed.W == nil || m.Embed.B == nil ||
 		m.Class == nil || m.Class.Dtype() != tensor.F32 || m.Pos == nil || m.Pos.Ndim() != 2 ||
 		m.Norm == nil || m.Norm.Gamma == nil ||
@@ -504,7 +512,7 @@ func (m *ViT) lossAndGradAttrs(images, targets *tensor.Tensor) (backend.ViTLossA
 	classes := m.Head.W.Shape()[1]
 	patches := m.Pos.Shape()[0] - 1
 	patchDim := m.Embed.W.Shape()[0]
-	if batch <= 0 || targets.Shape()[0] != batch || dim <= 0 || classes <= 0 || patches <= 0 {
+	if batch <= 0 || dim <= 0 || classes <= 0 || patches <= 0 {
 		return backend.ViTLossAndGradAttrs{}, false
 	}
 	first := m.Blocks[0]
@@ -697,6 +705,44 @@ func makeReader(t *tensor.Tensor) func(int) float64 {
 	return func(i int) float64 { return float64(s[i]) }
 }
 
+type vitForwardGraphBackend interface {
+	ViTForwardF32([]*tensor.Tensor, backend.ViTLossAndGradAttrs) (*tensor.Tensor, bool, error)
+}
+
+func (m *ViT) forwardGraph(ctx *backend.Context, images *tensor.Tensor) (*tensor.Tensor, bool, error) {
+	if ctx == nil || ctx.Recorder != nil {
+		return nil, false, nil
+	}
+	graph, ok := ctx.Backend.(vitForwardGraphBackend)
+	if !ok {
+		return nil, false, nil
+	}
+	for _, op := range []backend.Op{
+		backend.OpPatchEmbedSequence, backend.OpMatMul, backend.OpAddBias, backend.OpLayerNorm,
+		backend.OpMHA, backend.OpGELU, backend.OpAdd, backend.OpConcat, backend.OpSlice, backend.OpReshape,
+		backend.OpPreNormTransformerStack, backend.OpPreNormTransformerBlock, backend.OpPreNormAttention,
+		backend.OpPreNormFFN, backend.OpLayerNormSequenceClassifier,
+	} {
+		if _, overridden := ctx.OpBackendOverride(op); overridden {
+			return nil, false, nil
+		}
+	}
+	attrs, eligible := m.graphAttrs(images)
+	if !eligible {
+		return nil, false, nil
+	}
+	patches, err := m.patchifyBatch(images)
+	if err != nil {
+		return nil, true, err
+	}
+	inputs := append([]*tensor.Tensor{patches, nil}, m.Params()...)
+	logits, supported, err := graph.ViTForwardF32(inputs, attrs)
+	if supported && err == nil && logits == nil {
+		return nil, true, errors.New("vision: ViT forward graph returned nil logits")
+	}
+	return logits, supported, err
+}
+
 // Forward computes class logits [batch, classes] for images x [batch, C, H, W]
 // (a single [C,H,W] image is also accepted and treated as batch 1).
 func (m *ViT) Forward(ctx *backend.Context, x *tensor.Tensor) (*tensor.Tensor, error) {
@@ -705,6 +751,9 @@ func (m *ViT) Forward(ctx *backend.Context, x *tensor.Tensor) (*tensor.Tensor, e
 	}
 	if x.Ndim() != 4 {
 		return nil, fmt.Errorf("vision: ViT expects [batch,C,H,W] or [C,H,W], got %v", x.Shape())
+	}
+	if logits, supported, err := m.forwardGraph(ctx, x); supported {
+		return logits, err
 	}
 	// Batched path: run the whole batch through the encoder as ONE packed [B·(N+1), D] sequence set,
 	// so every projection/embed/MLP/head is a single large GEMM instead of B tiny per-image ones (the
