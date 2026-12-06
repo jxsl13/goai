@@ -302,6 +302,9 @@ var typeExampleExempt = map[string]bool{
 	"rl.ContinuousEnv":                true, // interface (PointMass is the example impl)
 	"rl.DDPGOption":                   true, // functional-option type (shown via WithDDPGHidden/WithDDPGActorLR etc.)
 	"rl.SACOption":                    true, // functional-option type (shown via WithSACHidden/WithSACLR etc.)
+
+	"backend.ResidentQuantMatMulGrouper": true, // optional capability exercised through grouped projections
+
 }
 
 func moduleRoot(t *testing.T) string {
