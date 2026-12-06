@@ -39,8 +39,11 @@ func checkpointBF16Tile8x16BroadcastAVX512(x *float32, weights *uint16, dst *flo
 //go:noescape
 func checkpointBF16Tile16x16BroadcastAVX512(x *float32, weights *uint16, dst *float32, k, lda, ldc int)
 
+//go:noescape
+func checkpointBF16Tile24x16BroadcastAVX512(x *float32, weights *uint16, dst *float32, k, lda, ldc int)
+
 func checkpointBF16BroadcastRows(rows int, input []float32) func(*float32, *uint16, *float32, int, int, int) {
-	if !gemmHasAVX512 || rows != 8 && rows != 16 {
+	if !gemmHasAVX512 || rows != 8 && rows != 16 && rows != 24 {
 		return nil
 	}
 	// The scalar memory operand exchanges the two multiplicands. Preserve
@@ -50,10 +53,14 @@ func checkpointBF16BroadcastRows(rows int, input []float32) func(*float32, *uint
 			return nil
 		}
 	}
-	if rows == 8 {
+	switch rows {
+	case 8:
 		return checkpointBF16Tile8x16BroadcastAVX512
+	case 16:
+		return checkpointBF16Tile16x16BroadcastAVX512
+	default:
+		return checkpointBF16Tile24x16BroadcastAVX512
 	}
-	return checkpointBF16Tile16x16BroadcastAVX512
 }
 
 func checkpointBF16EightRows(x *float32, weights *uint16, dst *float32, k, lda, ldc int) bool {

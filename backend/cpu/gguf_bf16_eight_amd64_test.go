@@ -38,7 +38,7 @@ func TestCheckpointBF16BroadcastRows(t *testing.T) {
 		t.Skip("AVX-512 unavailable")
 	}
 	const k, lda, ldc = 133, 139, 23
-	for _, rows := range []int{8, 16} {
+	for _, rows := range []int{8, 16, 24} {
 		input, weights := make([]float32, rows*lda), make([]uint16, k*16)
 		for i := range input {
 			input[i] = float32((i*37)%77-38) / 19
