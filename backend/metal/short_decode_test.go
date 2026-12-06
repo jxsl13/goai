@@ -16,9 +16,13 @@ func TestShortDecodeMatchesFinalQuery(t *testing.T) {
 		t.Skip("requires M2 Metal")
 	}
 	for _, heads := range [][2]int{{4, 1}, {8, 8}, {32, 4}} {
-		for _, half := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%d_%d/half_%t", heads[0], heads[1], half), func(t *testing.T) {
-				const dk, capacity = 64, 127
+		for _, layout := range []struct {
+			width int
+			half  bool
+		}{{64, false}, {64, true}, {128, false}} {
+			dk, half := layout.width, layout.half
+			t.Run(fmt.Sprintf("%d_%d/width_%d/half_%t", heads[0], heads[1], dk, half), func(t *testing.T) {
+				const capacity = 128
 				dm, kvDim := heads[0]*dk, heads[1]*dk
 				data := func(n int, offset float64) []float32 {
 					x := make([]float32, n)
@@ -56,8 +60,17 @@ func TestShortDecodeMatchesFinalQuery(t *testing.T) {
 					got[i] = guard
 				}
 				o, ref := profileBuffer(t, got), profileBuffer(t, want)
-				for _, length := range []int{1, 2, 7, 15, 16, 31, 32, 33, 63, 64, 65, 95, 96, 126, 127} {
-					r, err := metal.NewRecorder()
+				lengths := []int{1, 2, 7, 15, 16, 31, 32, 33, 63, 64, 65, 95, 96, 126, 127}
+				if dk == 128 {
+					lengths = append(lengths, 128)
+				}
+				for _, length := range lengths {
+					profileRoute := (length == 127 || length == 128) && metal.RecorderProfilingAvailable()
+					newRecorder := metal.NewRecorder
+					if profileRoute {
+						newRecorder = func() (*metal.Recorder, error) { return metal.NewProfilingRecorder(8) }
+					}
+					r, err := newRecorder()
 					check(err)
 					mha := r.MHAAt
 					if half {
@@ -68,6 +81,24 @@ func TestShortDecodeMatchesFinalQuery(t *testing.T) {
 					check(mha(q, k, v, ref, 0, 2, length, dm, heads[0], heads[1], dk, 1, 0, .125))
 					check(mha(q, k, v, o, dm, 1, length, dm, heads[0], heads[1], dk, 1, 0, .125))
 					check(r.Finish())
+					if profileRoute {
+						profile, err := r.Profile()
+						check(err)
+						label := "mha.short"
+						if half {
+							label = "mha.f16kv.short"
+						} else if dk == 128 {
+							label = "mha.short128"
+						}
+						gotShort := false
+						for _, event := range profile.Events {
+							gotShort = gotShort || event.Label == label
+						}
+						if gotShort != (length == 127) {
+							r.Free()
+							t.Fatalf("%d keys: short attention route = %t, labels = %v", length, gotShort, profile.Events)
+						}
+					}
 					r.Free()
 					check(ref.DownloadF32(want))
 					check(o.DownloadF32(got))
