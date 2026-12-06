@@ -12,6 +12,16 @@ import (
 // accumulation when their source tensors are F32.
 var convGradDGEMM func(a, b, out []float64, m, k, n int, transposedA bool)
 
+func conv2dBackwardKernel(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs) ([]*tensor.Tensor, error) {
+	return conv2dBackward(ctx, in, attrs, true)
+}
+
+// Conv2DParameterGradients returns the convolution weight and bias gradients
+// in the usual backward result slots, with a nil image-gradient slot.
+func (*Backend) Conv2DParameterGradients(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs) ([]*tensor.Tensor, error) {
+	return conv2dBackward(ctx, in, attrs, false)
+}
+
 // Optimized conv2d backward (§T460): the three gradients decompose onto the same
 // im2col + blocked-GEMM machinery as the forward (§T24b):
 //
@@ -25,7 +35,7 @@ var convGradDGEMM func(a, b, out []float64, m, k, n int, transposedA bool)
 // (f64 ~1e-13 relative) rather than bit-exact — documented, §V11.
 //
 //perfscan:ignore PS6004 correctness-invariant probe, perfscan says not a perf finding
-func conv2dBackwardKernel(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs) ([]*tensor.Tensor, error) {
+func conv2dBackward(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs, needInputGrad bool) ([]*tensor.Tensor, error) {
 	if len(in) != 3 {
 		return nil, fmt.Errorf("cpu: conv2d-backward wants (X,W,dO), got %d inputs", len(in))
 	}
@@ -60,38 +70,41 @@ func conv2dBackwardKernel(ctx *backend.Context, in []*tensor.Tensor, attrs backe
 	// and wmat, so one rows-parallel pass fills the band and multiplies it —
 	// one fork/join instead of two, same per-row operations (bit-identical).
 	//perfscan:ignore PS3042 already pool-backed via getF64/putF64, no alloc win
-	colsP, dOP, wmatP := getF64(rows*k), getF64(rows*f), getF64(f*k)
+	colsP, dOP := getF64(rows*k), getF64(rows*f)
 	defer putF64(colsP)
 	defer putF64(dOP)
-	defer putF64(wmatP)
-	cols, dO, wmat := *colsP, *dOP, *wmatP // W row-major [F, C·KH·KW]
-	//perfscan:ignore PS3042 already pool-backed via getF64/putF64
-	dXcolsP := getF64(rows * k)
-	defer putF64(dXcolsP)
-	dXcols := *dXcolsP
-	// devirtualized im2col(X) + dO + weight fill (§base-perf): concrete []T reads.
+	cols, dO := *colsP, *dOP
+	var wmat, dXcols []float64
+	if needInputGrad {
+		wmatP, dXcolsP := getF64(f*k), getF64(rows*k)
+		defer putF64(wmatP)
+		defer putF64(dXcolsP)
+		wmat, dXcols = *wmatP, *dXcolsP
+	}
+	bandInputGrad := needInputGrad && !useDGEMM
+	work := k + f
+	if bandInputGrad {
+		work += f * k
+	}
 	switch x.Dtype() {
 	case tensor.F64:
 		xs, gs := xc.Storage().F64(), gc.Storage().F64()
-		for i, v := range wcont.Storage().F64()[:f*k] {
-			wmat[i] = float64(v)
-		}
-		parallelWork(rows, k+f+f*k, func(lo, hi int) {
+		copy(wmat, wcont.Storage().F64())
+		parallelWork(rows, work, func(lo, hi int) {
 			conv2dBwdFillBand(cols, dO, xs, gs, lo, hi, k, f, ho, wo, c, kh, kw, s, p, h, wd)
-			gemmF64Band(dO, wmat, dXcols, lo, hi, f, k)
+			if bandInputGrad {
+				gemmF64Band(dO, wmat, dXcols, lo, hi, f, k)
+			}
 		})
 	case tensor.F32:
 		xs, gs := xc.Storage().F32(), gc.Storage().F32()
-		for i, v := range wcont.Storage().F32()[:f*k] {
-			wmat[i] = float64(v)
-		}
-		work := k + f
-		if !useDGEMM {
-			work += f * k
+		ws := wcont.Storage().F32()
+		for i := range wmat {
+			wmat[i] = float64(ws[i])
 		}
 		parallelWork(rows, work, func(lo, hi int) {
 			conv2dBwdFillBand(cols, dO, xs, gs, lo, hi, k, f, ho, wo, c, kh, kw, s, p, h, wd)
-			if !useDGEMM {
+			if bandInputGrad {
 				gemmF64Band(dO, wmat, dXcols, lo, hi, f, k)
 			}
 		})
@@ -109,7 +122,9 @@ func conv2dBackwardKernel(ctx *backend.Context, in []*tensor.Tensor, attrs backe
 	dWt := *dWtP
 	if useDGEMM {
 		// Submit each full matrix once and let Accelerate schedule its workers.
-		convGradDGEMM(dO, wmat, dXcols, rows, f, k, false)
+		if needInputGrad {
+			convGradDGEMM(dO, wmat, dXcols, rows, f, k, false)
+		}
 		convGradDGEMM(cols, dO, dWt, k, rows, f, true)
 	} else {
 		parallelWork(k, rows*f, func(lo, hi int) {
@@ -117,12 +132,57 @@ func conv2dBackwardKernel(ctx *backend.Context, in []*tensor.Tensor, attrs backe
 		})
 	}
 
+	var dX *tensor.Tensor
+	if needInputGrad {
+		dX = conv2dBackwardImage(ctx, x, dXcols, convGeo{n: n, c: c, h: h, wd: wd, kh: kh, kw: kw, s: s, p: p, ho: ho, wo: wo, k: k})
+	}
+	dW := tensor.NewOn(ctx.Device(), w.Dtype(), w.Shape())
+	dB := tensor.NewOn(ctx.Device(), w.Dtype(), tensor.Shape{f})
+
+	// dW is a [k,f]→[f,k] transpose by direct index (§base-perf, no per-element
+	// Unravel alloc).
+	switch w.Dtype() {
+	case tensor.F64:
+		dw := dW.Storage().F64()
+		for fi := 0; fi < f; fi++ {
+			//perfscan:ignore PS4004 strided source kk*f+fi weight transpose, no contiguous run to copy()
+			for kk := 0; kk < k; kk++ {
+				dw[fi*k+kk] = dWt[kk*f+fi]
+			}
+		}
+	case tensor.F32:
+		dw := dW.Storage().F32()
+		for fi := 0; fi < f; fi++ {
+			for kk := 0; kk < k; kk++ {
+				dw[fi*k+kk] = float32(dWt[kk*f+fi])
+			}
+		}
+	}
+	// dBias in the reference's exact order: per filter over r ascending (n, oy, ox).
+	// One row-major pass with f accumulators — each filter's sum keeps ascending-r
+	// order (bit-identical) but dO is read contiguously instead of f strided columns.
+	bsum := make([]float64, f)
+	for r := 0; r < rows; r++ {
+		row := dO[r*f : r*f+f]
+		for fi, v := range row {
+			//perfscan:ignore PS3017 dBias streaming reduction, memory-bound, ref-order bit-exact
+			bsum[fi] += v
+		}
+	}
+	for fi := range f {
+		dB.SetF64(bsum[fi], fi)
+	}
+	return []*tensor.Tensor{dX, dW, dB}, nil
+}
+
+func conv2dBackwardImage(ctx *backend.Context, x *tensor.Tensor, dXcols []float64, g convGeo) *tensor.Tensor {
+	n, c, h, wd := g.n, g.c, g.h, g.wd
+	kh, kw, s, p, ho, wo, k := g.kh, g.kw, g.s, g.p, g.ho, g.wo, g.k
+
 	// col2im scatter-add of dXcols + the dX store, fused per image (windows of the
 	// same image overlap; different images never share input pixels, so the dXf
 	// region AND the dX output block of an image are disjoint across tasks).
 	dX := tensor.NewOn(ctx.Device(), x.Dtype(), x.Shape())
-	dW := tensor.NewOn(ctx.Device(), w.Dtype(), w.Shape())
-	dB := tensor.NewOn(ctx.Device(), w.Dtype(), tensor.Shape{f})
 	//perfscan:ignore PS3042 already pool-backed via getF64/putF64
 	dXfP := getF64(n * c * h * wd)
 	defer putF64(dXfP)
@@ -190,40 +250,7 @@ func conv2dBackwardKernel(ctx *backend.Context, in []*tensor.Tensor, attrs backe
 			}
 		})
 	}
-	// dW is a [k,f]→[f,k] transpose by direct index (§base-perf, no per-element
-	// Unravel alloc).
-	switch w.Dtype() {
-	case tensor.F64:
-		dw := dW.Storage().F64()
-		for fi := 0; fi < f; fi++ {
-			//perfscan:ignore PS4004 strided source kk*f+fi weight transpose, no contiguous run to copy()
-			for kk := 0; kk < k; kk++ {
-				dw[fi*k+kk] = dWt[kk*f+fi]
-			}
-		}
-	case tensor.F32:
-		dw := dW.Storage().F32()
-		for fi := 0; fi < f; fi++ {
-			for kk := 0; kk < k; kk++ {
-				dw[fi*k+kk] = float32(dWt[kk*f+fi])
-			}
-		}
-	}
-	// dBias in the reference's exact order: per filter over r ascending (n, oy, ox).
-	// One row-major pass with f accumulators — each filter's sum keeps ascending-r
-	// order (bit-identical) but dO is read contiguously instead of f strided columns.
-	bsum := make([]float64, f)
-	for r := 0; r < rows; r++ {
-		row := dO[r*f : r*f+f]
-		for fi, v := range row {
-			//perfscan:ignore PS3017 dBias streaming reduction, memory-bound, ref-order bit-exact
-			bsum[fi] += v
-		}
-	}
-	for fi := range f {
-		dB.SetF64(bsum[fi], fi)
-	}
-	return []*tensor.Tensor{dX, dW, dB}, nil
+	return dX
 }
 
 // Bound the F32 inputs before allowing a different F64 summation order. The

@@ -879,6 +879,12 @@ compiled MLX 0.32.5 took 1.102 ms for forward and 3.055 ms for loss and
 gradients with host copies. The maximum relative L2 difference across
 parameter gradients was 1.18×10⁻⁶.
 
+`CNN.LossAndGrad` now omits the unused first-convolution image gradient on
+CPU. On the M2 Pro, the complete loss and parameter-gradient step for eight
+32×32 images went from 1.792 ms to 1.587 ms across eight alternating campaigns.
+All returned parameter gradients were bit-identical. An image tensor that also
+serves as a trainable parameter receives its full gradient.
+
 ## 8. Speculative and assisted decoding — measured on real trained models
 
 *M2 Pro, in-repo-trained char-level models (the schemes' value depends on
