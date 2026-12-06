@@ -6,10 +6,52 @@
 #include <string.h>
 #if defined(__APPLE__)
 #include <Accelerate/Accelerate.h>
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 #else
 #include <cblas.h>
 #endif
 
+#if defined(__APPLE__) && defined(__aarch64__)
+static inline uint32x4_t widen_checked(double *dst, const float *src, uint32x4_t largest) {
+  float32x4_t x = vld1q_f32(src);
+  vst1q_f64(dst, vcvt_f64_f32(vget_low_f32(x)));
+  vst1q_f64(dst + 2, vcvt_high_f64_f32(x));
+  // Drop the sign bit so infinity and NaNs sort above every finite value.
+  return vmaxq_u32(largest, vshlq_n_u32(vreinterpretq_u32_f32(x), 1));
+}
+
+static int pack_rows(double *dst, const float *src, int rows, int dim,
+                     int stride) {
+  uint32x4_t a = vdupq_n_u32(0), b = a, c = a, d = a;
+  uint32_t tail = 0;
+  for (int i = 0; i < rows; ++i) {
+    const float *row = src + (size_t)i * stride;
+    double *packed = dst + (size_t)i * dim;
+    int j = 0;
+    for (; j + 15 < dim; j += 16) {
+      a = widen_checked(packed + j, row + j, a);
+      b = widen_checked(packed + j + 4, row + j + 4, b);
+      c = widen_checked(packed + j + 8, row + j + 8, c);
+      d = widen_checked(packed + j + 12, row + j + 12, d);
+    }
+    for (; j + 3 < dim; j += 4)
+      a = widen_checked(packed + j, row + j, a);
+    for (; j < dim; ++j) {
+      uint32_t bits;
+      memcpy(&bits, row + j, sizeof(bits));
+      bits <<= 1;
+      tail = bits > tail ? bits : tail;
+      packed[j] = row[j];
+    }
+  }
+  uint32x4_t largest = vmaxq_u32(vmaxq_u32(a, b), vmaxq_u32(c, d));
+  const uint32_t infinity = 0xff000000u;
+  return tail < infinity && vmaxvq_u32(largest) < infinity;
+}
+
+#else
 // Pack only the visible features of each token. Check finiteness while
 // widening so that padding and masked tokens are never read.
 static int pack_rows(double *dst, const float *src, int rows, int dim,
@@ -27,6 +69,8 @@ static int pack_rows(double *dst, const float *src, int rows, int dim,
   }
   return !invalid;
 }
+
+#endif
 
 static double row_max(const double *x, int n) {
   double peak = -INFINITY;

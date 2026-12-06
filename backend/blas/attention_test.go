@@ -40,7 +40,7 @@ func TestDecodeAttention(t *testing.T) {
 		slopes                       bool
 	}{
 		{32, 4, 64, 257, 0, 1, false}, {16, 4, 96, 701, 431, .75, true},
-		{40, 2, 32, 677, 433, -.75, true}, {24, 4, 80, 383, 300, 1, false},
+		{40, 2, 32, 677, 433, -.75, true}, {24, 4, 80, 383, 300, 1, false}, {16, 4, 67, 541, 0, .75, false},
 		{8, 1, 128, 2048, 0, 2, true}, {32, 4, 64, 2067, 0, .125, false},
 	} {
 		t.Run(fmt.Sprint(tc), func(t *testing.T) {
