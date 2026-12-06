@@ -10,10 +10,22 @@ import (
 )
 
 func TestHalfAMXMatchesRoundedOperands(t *testing.T) {
-	const m, n, k = 64, 128, 128
-	if !Eligible(m, n, k) {
+	if !available {
 		t.Skip("requires physical M2 AMX")
 	}
+	t.Run("full", func(t *testing.T) {
+		checkHalfAMX(t, 64, 128, nil)
+	})
+	t.Run("wide", func(t *testing.T) {
+		// 8 MiB of activation scratch holds 448 tiled rows at this width.
+		// Check both sides of that split and the end of the last chunk.
+		checkHalfAMX(t, 480, 8960, []int{0, 447, 448, 479})
+	})
+}
+
+func checkHalfAMX(t *testing.T, m, k int, rows []int) {
+	t.Helper()
+	const n = 128
 	x := tensor.New(tensor.F32, tensor.Shape{m, k})
 	w := tensor.New(tensor.F32, tensor.Shape{n, k})
 	for i := range x.Storage().F32() {
@@ -33,7 +45,13 @@ func TestHalfAMXMatchesRoundedOperands(t *testing.T) {
 	}
 	x16 := x.Cast(tensor.F16).Cast(tensor.F32).Storage().F32()
 	w16 := w.Cast(tensor.F16).Cast(tensor.F32).Storage().F32()
-	for i := range m {
+	if rows == nil {
+		rows = make([]int, m)
+		for i := range rows {
+			rows[i] = i
+		}
+	}
+	for _, i := range rows {
 		for j := range n {
 			var want float32
 			for feature := range k {

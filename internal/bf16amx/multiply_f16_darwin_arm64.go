@@ -31,11 +31,17 @@ var dequantizedF16Pool = sync.Pool{New: func() any { return new(dequantizedF16Sc
 // The pack callback writes the feature-major F16 weight panel.
 func PackedF16(input, output []float32, m, n, k int,
 	parallel func(int, int, func(int, int)), pack func([]uint16, int)) bool {
-	const size, group, maxHalfBlockRows = 32, 4, 512
-	if m%size != 0 || n%size != 0 || k%4 != 0 || !Eligible(m, n, k) {
+	const size, group = 32, 4
+	const maxRows, maxWidth = 512, 16384
+	// Keep packed activations within the original eight-mebibyte limit
+	// by taking fewer rows per chunk for wider projections.
+	const maxElements = 4 << 20
+	if !available || m < size || m%size != 0 || n < 128 || n%size != 0 ||
+		k < 128 || k > maxWidth || k%group != 0 {
 		return false
 	}
-	block := min(m, maxHalfBlockRows)
+	rowsPerChunk := maxElements / k / size * size
+	block := min(m, maxRows, rowsPerChunk)
 	a := alignF16(make([]uint16, block*k+127), block*k)
 	for first := 0; first < m; first += block {
 		rows := min(block, m-first)
