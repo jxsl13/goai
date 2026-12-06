@@ -8,6 +8,14 @@ const checkpointBF16Columns = 16
 
 func (w *residentBF16Weight) matmul(input, dst []float32, m int) bool {
 	k, n := w.k, w.n
+	if m == 1 && w.dotPacked != nil {
+		if rounded := residentBF16DotInput(input); rounded != nil {
+			parallelWork(n/checkpointBF16Columns, k*checkpointBF16Columns, func(lo, hi int) {
+				residentBF16DotProduct(rounded, w.dotPacked, dst, k, lo, hi)
+			})
+			return true
+		}
+	}
 	if w.matmulWide(input, dst, m) {
 		return true
 	}

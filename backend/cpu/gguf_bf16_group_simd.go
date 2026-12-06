@@ -46,9 +46,20 @@ func (*Backend) QMatMulResidentGroup(x *tensor.Tensor, weights []backend.Residen
 		ends[i+1] = ends[i] + w.n/columns
 	}
 	input := x.Contiguous().Storage().F32()
+	var rounded []uint32
+	for _, w := range group[:len(weights)] {
+		if w.dotPacked != nil {
+			rounded = residentBF16DotInput(input)
+			break
+		}
+	}
 	parallelWork(ends[len(weights)], k*columns, func(lo, hi int) {
 		for i, w := range group[:len(weights)] {
 			from, end := max(lo, ends[i])-ends[i], min(hi, ends[i+1])-ends[i]
+			if rounded != nil && w.dotPacked != nil {
+				residentBF16DotProduct(rounded, w.dotPacked, dst[i], k, from, end)
+				continue
+			}
 			for tile := from; tile < end; tile++ {
 				checkpointBF16Tile2x16(&input[0], &w.packed[tile*k*columns], &dst[i][tile*columns], k, k, w.n, 1)
 			}
