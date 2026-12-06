@@ -20,7 +20,7 @@ import (
 
 // SupportsResidentQuantGroupRows reports whether short I8MM jobs can share prefill activations.
 func (p groupedProvider) SupportsResidentQuantGroupRows(rows int) bool {
-	return runtime.GOOS == "darwin" && i8mmBatchAvailable && rows >= 16 && rows <= shortI8MMPrefillRows
+	return runtime.GOOS == "darwin" && rows <= shortI8MMPrefillRows && supportsI8MMPrefillRows(rows)
 }
 
 func (p groupedProvider) tryI8MMGroup(x *tensor.Tensor, weights [3]*weight, count int) ([3]*tensor.Tensor, bool, error) {
