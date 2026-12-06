@@ -8486,9 +8486,10 @@ static BOOL encode_cached_attention(void *rec, id<MTLBuffer> q, id<MTLBuffer> k,
 
 static BOOL encode_m2_attention(void *rec, void *qh, void *kh, void *vh, void *oh, int qOff,
                                 int queries, int keys, int heads, int kvHeads, int dk, float scale, bool halfKV) {
-    // Cap 128-wide score scratch at 4 KiB per group.
-    int maxKeys = dk == 128 ? 1024 : 127;
-    if (!m2PrefillSource || queries < 1 || keys < queries || keys > maxKeys || heads < 1 || kvHeads < 1 || heads % kvHeads) return NO;
+    bool singleWide = dk == 128 && queries == 1;
+    int maxBatchKeys = dk == 128 ? 1024 : 127;
+    if (!m2PrefillSource || queries < 1 || keys < queries || (!singleWide && keys > maxBatchKeys) ||
+        heads < 1 || kvHeads < 1 || heads % kvHeads) return NO;
     id<MTLBuffer> q = (__bridge id<MTLBuffer>)qh, k = (__bridge id<MTLBuffer>)kh;
     id<MTLBuffer> v = (__bridge id<MTLBuffer>)vh, out = (__bridge id<MTLBuffer>)oh;
     size_t queryBytes = (size_t)queries * heads * dk * sizeof(float);
@@ -8498,13 +8499,15 @@ static BOOL encode_m2_attention(void *rec, void *qh, void *kh, void *vh, void *o
 
     bool wide = dk == 128;
     bool longCache = keys >= 128;
-    int index = longCache ? 3 : (wide ? 2 : (int)halfKV);
-    static dispatch_once_t init[4];
-    static id<MTLComputePipelineState> pipelines[4];
+    bool streamed = keys > 4096;
+    int index = streamed ? 4 : (longCache ? 3 : (wide ? 2 : (int)halfKV));
+    static dispatch_once_t init[5];
+    static id<MTLComputePipelineState> pipelines[5];
     dispatch_once(&init[index], ^{
         MTLFunctionConstantValues *constants = [MTLFunctionConstantValues new];
         [constants setConstantValue:&halfKV type:MTLDataTypeBool atIndex:2];
-        if (!longCache) [constants setConstantValue:&wide type:MTLDataTypeBool atIndex:10];
+        if (longCache) [constants setConstantValue:&streamed type:MTLDataTypeBool atIndex:12];
+        else [constants setConstantValue:&wide type:MTLDataTypeBool atIndex:10];
         NSString *name = longCache ? @"decode128_tiled" : @"short_decode";
         id<MTLFunction> fn = [m2_prefill_library() newFunctionWithName:name constantValues:constants error:NULL];
         if (fn) pipelines[index] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
@@ -8513,7 +8516,8 @@ static BOOL encode_m2_attention(void *rec, void *qh, void *kh, void *vh, void *o
     if (pipe.threadExecutionWidth != 32 || pipe.maxTotalThreadsPerThreadgroup < 256) return NO;
     struct { uint32_t keys, heads, kvHeads, queries; float scale; } shape = {keys, heads, kvHeads, queries, scale};
     NSString *label = halfKV ? @"mha.f16kv.short" : @"mha.short";
-    if (longCache) label = queries > 1 ? @"mha.prefill128.tiled" : @"mha.decode128.tiled";
+    if (streamed) label = @"mha.decode128.streamed";
+    else if (longCache) label = queries > 1 ? @"mha.prefill128.tiled" : @"mha.decode128.tiled";
     else if (wide) label = queries > 1 ? @"mha.short128.batch" : @"mha.short128";
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, label);
     [enc setComputePipelineState:pipe];
@@ -8523,7 +8527,7 @@ static BOOL encode_m2_attention(void *rec, void *qh, void *kh, void *vh, void *o
     [enc setBuffer:out offset:0 atIndex:3];
     [enc setBytes:&shape length:sizeof(shape) atIndex:4];
     if (longCache) {
-        size_t scoreBytes = ((size_t)keys * sizeof(float) + 15) & ~(size_t)15;
+        size_t scoreBytes = ((size_t)MIN(keys, 4096) * sizeof(float) + 15) & ~(size_t)15;
         [enc setThreadgroupMemoryLength:scoreBytes atIndex:0];
     }
     [enc dispatchThreadgroups:MTLSizeMake(heads, queries, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
