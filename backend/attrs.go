@@ -319,6 +319,13 @@ type GPTLossAndGradAttrs struct {
 	FinalEps float64 // final LayerNorm epsilon
 }
 
+// ViTInferenceSession evaluates a fixed F32 model snapshot with resident
+// parameters. Forward accepts the packed patches for one configured batch.
+type ViTInferenceSession interface {
+	Forward(patches *tensor.Tensor) (*tensor.Tensor, error)
+	Close() error
+}
+
 // AdamWAttrs configures an incumbent-precision AdamW update: parameters,
 // gradients, and both moment tensors use F32. It is kept separate from Attrs
 // because a training session is a stateful model boundary, not an Execute op.

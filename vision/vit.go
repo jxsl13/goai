@@ -495,19 +495,17 @@ func (m *ViT) lossAndGradAttrs(images, targets *tensor.Tensor) (backend.ViTLossA
 		images.Ndim() != 4 || targets.Shape()[0] != images.Shape()[0] || len(m.Blocks) > 8 {
 		return backend.ViTLossAndGradAttrs{}, false
 	}
-	return m.graphAttrs(images)
+	return m.graphAttrs(images.Shape()[0])
 }
 
-func (m *ViT) graphAttrs(images *tensor.Tensor) (backend.ViTLossAndGradAttrs, bool) {
-	if images.Ndim() != 4 ||
-		m.Patch <= 0 || m.Embed == nil || m.Embed.W == nil || m.Embed.B == nil ||
+func (m *ViT) graphAttrs(batch int) (backend.ViTLossAndGradAttrs, bool) {
+	if m.Patch <= 0 || m.Embed == nil || m.Embed.W == nil || m.Embed.B == nil ||
 		m.Class == nil || m.Class.Dtype() != tensor.F32 || m.Pos == nil || m.Pos.Ndim() != 2 ||
 		m.Norm == nil || m.Norm.Gamma == nil ||
 		m.Norm.Beta == nil || m.Head == nil || m.Head.W == nil || m.Head.B == nil ||
 		len(m.Blocks) == 0 || len(m.Blocks) > 12 || m.Embed.W.Ndim() != 2 || m.Head.W.Ndim() != 2 {
 		return backend.ViTLossAndGradAttrs{}, false
 	}
-	batch := images.Shape()[0]
 	dim := m.Embed.W.Shape()[1]
 	classes := m.Head.W.Shape()[1]
 	patches := m.Pos.Shape()[0] - 1
@@ -717,17 +715,10 @@ func (m *ViT) forwardGraph(ctx *backend.Context, images *tensor.Tensor) (*tensor
 	if !ok {
 		return nil, false, nil
 	}
-	for _, op := range []backend.Op{
-		backend.OpPatchEmbedSequence, backend.OpMatMul, backend.OpAddBias, backend.OpLayerNorm,
-		backend.OpMHA, backend.OpGELU, backend.OpAdd, backend.OpConcat, backend.OpSlice, backend.OpReshape,
-		backend.OpPreNormTransformerStack, backend.OpPreNormTransformerBlock, backend.OpPreNormAttention,
-		backend.OpPreNormFFN, backend.OpLayerNormSequenceClassifier,
-	} {
-		if _, overridden := ctx.OpBackendOverride(op); overridden {
-			return nil, false, nil
-		}
+	if vitGraphHasOverrides(ctx) {
+		return nil, false, nil
 	}
-	attrs, eligible := m.graphAttrs(images)
+	attrs, eligible := m.graphAttrs(images.Shape()[0])
 	if !eligible {
 		return nil, false, nil
 	}
@@ -741,6 +732,20 @@ func (m *ViT) forwardGraph(ctx *backend.Context, images *tensor.Tensor) (*tensor
 		return nil, true, errors.New("vision: ViT forward graph returned nil logits")
 	}
 	return logits, supported, err
+}
+
+func vitGraphHasOverrides(ctx *backend.Context) bool {
+	for _, op := range []backend.Op{
+		backend.OpPatchEmbedSequence, backend.OpMatMul, backend.OpAddBias, backend.OpLayerNorm,
+		backend.OpMHA, backend.OpGELU, backend.OpAdd, backend.OpConcat, backend.OpSlice, backend.OpReshape,
+		backend.OpPreNormTransformerStack, backend.OpPreNormTransformerBlock, backend.OpPreNormAttention,
+		backend.OpPreNormFFN, backend.OpLayerNormSequenceClassifier,
+	} {
+		if _, overridden := ctx.OpBackendOverride(op); overridden {
+			return true
+		}
+	}
+	return false
 }
 
 // Forward computes class logits [batch, classes] for images x [batch, C, H, W]
