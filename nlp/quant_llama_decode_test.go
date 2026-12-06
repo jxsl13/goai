@@ -115,6 +115,37 @@ func TestQuantLlamaGenerateGreedy(t *testing.T) {
 	}
 }
 
+type quantLlamaFirstSample struct {
+	nlp.TokenSampler
+	logits []float64
+}
+
+func (s *quantLlamaFirstSample) SampleWithHistory(logits []float64, history []int) int {
+	if s.logits == nil {
+		s.logits = slices.Clone(logits)
+	}
+	return s.TokenSampler.SampleWithHistory(logits, history)
+}
+
+func TestQuantLlamaSingleTokenStatelessPrefill(t *testing.T) {
+	model := tinyQuantLlama(t)
+	prompt := []int{2, 7, 0, 4}
+	single := &quantLlamaFirstSample{TokenSampler: nlp.Greedy()}
+	multiple := &quantLlamaFirstSample{TokenSampler: nlp.Greedy()}
+	one, err := model.Generate(prompt, 1, single)
+	if err != nil {
+		t.Fatal(err)
+	}
+	two, err := model.Generate(prompt, 2, multiple)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(one) != len(prompt)+1 || len(two) != len(prompt)+2 ||
+		!slices.Equal(one, two[:len(one)]) || !slices.Equal(single.logits, multiple.logits) {
+		t.Fatal("single-token prefill differs from the first cached sample")
+	}
+}
+
 type appendOnlyTestCPU struct {
 	backend.Backend
 	fail    bool
