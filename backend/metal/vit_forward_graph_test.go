@@ -8,6 +8,7 @@ import (
 	"github.com/jxsl13/goai/autograd"
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/tensor"
+	"github.com/jxsl13/goai/vision"
 )
 
 type vitForwardGraphCapability interface {
@@ -64,5 +65,41 @@ func TestViTForwardGraphMetalParity(t *testing.T) {
 	}
 	if graph.runs != 2 || tape.Len() == 0 {
 		t.Fatalf("got %d graph calls and %d tape nodes", graph.runs, tape.Len())
+	}
+}
+
+func TestViTForwardGraphTwelveBlocks(t *testing.T) {
+	metal, ok := backend.Get(backend.Metal)
+	if !ok {
+		t.Skip("Metal unavailable")
+	}
+	model, err := vision.NewViT(3, 64, 10, 7,
+		vision.WithViTPatch(8), vision.WithViTDim(192), vision.WithViTDepth(12), vision.WithViTHeads(3))
+	if err != nil {
+		t.Fatal(err)
+	}
+	graph := &countingViTForwardGraphBackend{
+		Backend: metal,
+		graph:   metal.(vitForwardGraphCapability),
+	}
+	images := tensor.Randn(tensor.F32, 29, tensor.Shape{1, 3, 64, 64})
+	ctx := backend.NewContext().WithBackend(graph)
+	want, err := model.Forward(ctx.WithOpBackend(backend.OpMatMul, backend.Metal), images)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := model.Forward(ctx, images)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeViTLossGradF32(t, "twelve-block forward logits", got, want)
+	if graph.runs != 1 {
+		t.Fatalf("got %d graph calls, want 1", graph.runs)
+	}
+	objective := &countingViTLossGradBackend{Backend: metal, capability: metal.(vitLossGradCapability)}
+	targets := tensor.New(tensor.F32, tensor.Shape{1})
+	_, grads, err := model.LossAndGrad(backend.NewContext().WithBackend(objective), images, targets)
+	if err != nil || len(grads) != len(model.Params()) || objective.calls != 0 {
+		t.Fatalf("training fallback produced %d gradients, %d graph calls, error %v", len(grads), objective.calls, err)
 	}
 }

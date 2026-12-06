@@ -2427,7 +2427,11 @@ func vitLossAndGradMetalGeometry(in []*tensor.Tensor, attrs backend.ViTLossAndGr
 }
 
 func vitMetalGraphGeometry(in []*tensor.Tensor, attrs backend.ViTLossAndGradAttrs) bool {
-	if attrs.Depth < 1 || attrs.Depth > 8 || attrs.Batch <= 0 || attrs.Patches <= 0 ||
+	maxDepth := 8
+	if len(in) >= 2 && in[1] == nil {
+		maxDepth = 12
+	}
+	if attrs.Depth < 1 || attrs.Depth > maxDepth || attrs.Batch <= 0 || attrs.Patches <= 0 ||
 		attrs.PatchDim <= 0 || attrs.Dim <= 0 || attrs.Hidden <= 0 || attrs.Heads <= 0 ||
 		attrs.Classes <= 0 || attrs.Dim%attrs.Heads != 0 || attrs.Eps1 <= 0 ||
 		attrs.Eps2 <= 0 || attrs.FinalEps <= 0 || math.IsInf(attrs.Eps1, 0) ||
