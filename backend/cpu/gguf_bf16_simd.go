@@ -25,6 +25,9 @@ func (w *residentBF16Weight) matmul(input, dst []float32, m int) bool {
 		}
 		for t := lo; t < hi; t++ {
 			weights, col := &w.packed[t*k*tile], t*tile
+			if m == 8 && checkpointBF16EightRows(&input[0], weights, &dst[col], k, k, n) {
+				continue
+			}
 			if panel != nil {
 				widenCheckpointBF16Panel(&panel[0], weights, k)
 			}
