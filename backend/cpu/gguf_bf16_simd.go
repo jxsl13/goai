@@ -16,6 +16,16 @@ func (w *residentBF16Weight) matmul(input, dst []float32, m int) bool {
 		return true
 	}
 	const tile = checkpointBF16Columns
+	if m == 16 {
+		if kernel := checkpointBF16SixteenRowKernel(input[:m*k]); kernel != nil {
+			parallelWork(n/tile, m*k*tile, func(lo, hi int) {
+				for t := lo; t < hi; t++ {
+					kernel(&input[0], &w.packed[t*k*tile], &dst[t*tile], k, k, n)
+				}
+			})
+			return true
+		}
+	}
 	parallelBF16PromptWork(n/tile, m*k*tile, m, func(lo, hi int) {
 		var panel []float32
 		if m > 8 {
