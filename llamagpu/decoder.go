@@ -502,6 +502,7 @@ type Decoder struct {
 	qkv                                                            *bufSlot       // fused QKV output rows [·, d+2·kvDim] (§T613)
 	pending                                                        recorder       // pre-encoded next-step command buffer (§T614)
 	pendingPos                                                     int            // position pending encodes; -1 = none
+	pendingLogits                                                  bool           // whether the pending step writes vocabulary logits
 	table                                                          *tensor.Tensor // token embedding, host-side gather source
 	invHost                                                        []float32      // RoPE inverse freqs (uploaded by allocScratch)
 	embedHost                                                      []float32      // reusable single-token embedding upload row [d]
@@ -3433,12 +3434,12 @@ func newQuantDecoder(m *nlp.QuantLlama, ops backendOps) (*Decoder, error) {
 	return d, nil
 }
 
-// encodeStep records the whole single-token layer stack + vocab head for absolute position
-// pos into a fresh command buffer WITHOUT committing it. The recorded commands depend only
+// encodeStep records a single-token cache update and, when requested, vocabulary logits
+// into a fresh command buffer without committing it. The recorded commands depend only
 // on pos — not on the token, whose embedding is read from d.dx at execution time — which is
 // what makes the §T614 encode-overlap legal: while the GPU executes step pos, the host
 // pre-encodes step pos+1, and the next Step only uploads dx and commits.
-func (d *Decoder) encodeStep(pos int) (recorder, error) {
+func (d *Decoder) encodeStep(pos int, logits bool) (recorder, error) {
 	newRecorder := d.ops.newRecorder
 	if d.ops.newDecodeRecorder != nil {
 		newRecorder = d.ops.newDecodeRecorder
@@ -3454,7 +3455,7 @@ func (d *Decoder) encodeStep(pos int) (recorder, error) {
 			return nil, e
 		}
 	}
-	for _, b := range d.blocks {
+	for index, b := range d.blocks {
 		if d.rwkv { // RWKV-4 block: WKV time-mix + gated squared-ReLU channel-mix, no attention/KV cache
 			if e := d.recordRWKVBlock(r, b); e != nil {
 				r.Free()
@@ -3544,6 +3545,14 @@ func (d *Decoder) encodeStep(pos int) (recorder, error) {
 			}
 		}
 		e = firstErr(e, recordBarrier(r))
+		if !logits && index == len(d.blocks)-1 {
+			// With the final layer's KV rows written, only the unused output remains.
+			if e != nil {
+				r.Free()
+				return nil, e
+			}
+			return r, nil
+		}
 		e = firstErr(e, d.recordMHA(r, qBuf, b.kC, b.vC, d.attn.b, 1, pos+1))
 		e = firstErr(e, recordBarrier(r))
 		e = firstErr(e, d.recordOProj(r, b, 1)) // dx += attn·Wo (+ optional o-bias)
@@ -3554,6 +3563,9 @@ func (d *Decoder) encodeStep(pos int) (recorder, error) {
 			r.Free()
 			return nil, e
 		}
+	}
+	if !logits {
+		return r, nil
 	}
 	e := d.norm(r, d.dx.b, d.gFinal.b, d.bFinalBeta(), d.xn.b, 1)
 	e = firstErr(e, recordBarrier(r))
@@ -3573,6 +3585,7 @@ func (d *Decoder) dropPending() {
 		d.pending = nil
 	}
 	d.pendingPos = -1
+	d.pendingLogits = false
 }
 
 // Step advances the decoder by one token at absolute position pos (== cache length before the call),
@@ -3580,6 +3593,10 @@ func (d *Decoder) dropPending() {
 // logits. pos must be < the model's Ctx. Sequential calls run the §T614 encode-overlap: while the
 // GPU executes this step, the next position's command buffer is pre-encoded on the host.
 func (d *Decoder) stepInto(token, pos int) error {
+	return d.stepIntoWithLogits(token, pos, true, true)
+}
+
+func (d *Decoder) stepIntoWithLogits(token, pos int, logits, nextLogits bool) error {
 	if pos < 0 || pos >= d.maxLen {
 		return fmt.Errorf("llamagpu(%s): pos %d out of [0,%d)", d.ops.name, pos, d.maxLen)
 	}
@@ -3616,12 +3633,12 @@ func (d *Decoder) stepInto(token, pos int) error {
 		return err
 	}
 	var r recorder
-	if d.pending != nil && d.pendingPos == pos {
-		r, d.pending, d.pendingPos = d.pending, nil, -1
+	if d.pending != nil && d.pendingPos == pos && d.pendingLogits == logits {
+		r, d.pending, d.pendingPos, d.pendingLogits = d.pending, nil, -1, false
 	} else {
 		d.dropPending()
 		var err error
-		if r, err = d.encodeStep(pos); err != nil {
+		if r, err = d.encodeStep(pos, logits); err != nil {
 			return err
 		}
 	}
@@ -3632,9 +3649,9 @@ func (d *Decoder) stepInto(token, pos int) error {
 	// encode-overlap (§T614): pre-encode pos+1 while the GPU executes pos. Failure is not fatal — the
 	// next Step simply encodes fresh. Disabled for Mamba: its blocks mutate resident conv/SSM state, so
 	// a pre-encoded pos+1 must not be recorded until pos's state writes are committed.
-	if d.ops.asyncEncode && !d.mamba && !d.mamba2 && !d.rwkv && pos+1 < d.maxLen {
-		if nr, err := d.encodeStep(pos + 1); err == nil {
-			d.pending, d.pendingPos = nr, pos+1
+	if logits && d.ops.asyncEncode && !d.mamba && !d.mamba2 && !d.rwkv && pos+1 < d.maxLen {
+		if nr, err := d.encodeStep(pos+1, nextLogits); err == nil {
+			d.pending, d.pendingPos, d.pendingLogits = nr, pos+1, nextLogits
 		}
 	}
 	if err := r.Wait(); err != nil {
@@ -4005,7 +4022,8 @@ func (d *Decoder) Generate(prompt []int, maxNew int, s nlp.TokenSampler) ([]int,
 	// Read the K highest logits at the resident boundary and draw over them, bit-identical to the
 	// full-vocab sampler (see fastTopKSampler/sampleTopKCandidates). Any other sampler/backend takes the
 	// flexible host path.
-	for range maxNew {
+	fullOutput := d.eagerGenerateResultControl
+	for generated := range maxNew {
 		if pos >= d.maxLen {
 			break
 		}
@@ -4088,18 +4106,20 @@ func (d *Decoder) Generate(prompt []int, maxNew int, s nlp.TokenSampler) ([]int,
 			next = s.SampleWithHistory(buf, out)
 		}
 		out = append(out, next)
-		if fast {
-			if e := d.stepInto(next, pos); e != nil { // leaves logits on device — no host download
-				return nil, e
-			}
+		remaining := min(maxNew-generated, d.maxLen-pos)
+		needLogits := fullOutput || remaining > 1
+		if err := d.stepIntoWithLogits(next, pos, needLogits, fullOutput || remaining > 2); err != nil {
+			return nil, err
+		}
+		if fast || !needLogits {
 			logits = nil
-		} else if d.eagerGenerateResultControl {
-			logits, err = d.Step(next, pos)
-			if err != nil {
+		} else {
+			if d.eagerGenerateResultControl {
+				logits = make([]float32, d.v)
+			}
+			if err := d.logits.b.DownloadF32(logits); err != nil {
 				return nil, err
 			}
-		} else if err = d.StepInto(next, pos, logits); err != nil {
-			return nil, err
 		}
 		pos++
 	}
