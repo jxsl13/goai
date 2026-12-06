@@ -10,6 +10,9 @@ var bf16CheckpointSupported = gemmHasAVX512 || gemmHasFMA && archsimd.X86.AVX2()
 func checkpointBF16Tile1x16AVX512(x *float32, weights *uint16, dst *float32, k, lda, ldc int)
 
 //go:noescape
+func checkpointBF16Tile1x64AVX512(x *float32, weights *uint16, dst *float32, k int)
+
+//go:noescape
 func checkpointBF16Tile1x16AVX2(x *float32, weights *uint16, dst *float32, k, lda, ldc int)
 
 //go:noescape
@@ -47,6 +50,8 @@ var (
 func init() {
 	if gemmHasAVX512 {
 		checkpointBF16Tile1 = checkpointBF16Tile1x16AVX512
+		checkpointBF16DecodeColumns = 64
+		checkpointBF16Decode64 = checkpointBF16Tile1x64AVX512
 		checkpointBF16Tile2 = checkpointBF16Tile2x16AVX512
 		checkpointBF16Tile4x16 = checkpointBF16Tile4x16AVX512
 		checkpointWidenedTile4x16 = checkpointWidenedTile4x16AVX512

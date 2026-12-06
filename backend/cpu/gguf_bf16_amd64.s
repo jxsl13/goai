@@ -21,6 +21,48 @@ loop_checkpointBF16Tile1x16AVX512:
 	VZEROUPPER
 	RET
 
+// Four adjacent packed weight tiles share the activation broadcast. Each tile
+// has its own accumulator, using the same feature order as the 16-column kernel.
+TEXT ·checkpointBF16Tile1x64AVX512(SB), NOSPLIT, $0-32
+	MOVQ x+0(FP), AX
+	MOVQ weights+8(FP), BX
+	MOVQ dst+16(FP), CX
+	MOVQ k+24(FP), DX
+	MOVQ DX, R8
+	SHLQ $5, R8
+	LEAQ (BX)(R8*1), R9
+	LEAQ (R9)(R8*1), R10
+	LEAQ (R10)(R8*1), R11
+	SHLQ $2, DX
+	XORQ SI, SI
+	VXORPS Z0, Z0, Z0
+	VXORPS Z1, Z1, Z1
+	VXORPS Z2, Z2, Z2
+	VXORPS Z3, Z3, Z3
+loop_checkpointBF16Tile1x64AVX512:
+	VPMOVZXWD (BX)(SI*8), Z4
+	VPMOVZXWD (R9)(SI*8), Z5
+	VPMOVZXWD (R10)(SI*8), Z6
+	VPMOVZXWD (R11)(SI*8), Z7
+	VPSLLD $16, Z4, Z4
+	VPSLLD $16, Z5, Z5
+	VPSLLD $16, Z6, Z6
+	VPSLLD $16, Z7, Z7
+	VBROADCASTSS (AX)(SI*1), Z8
+	VFMADD231PS Z4, Z8, Z0
+	VFMADD231PS Z5, Z8, Z1
+	VFMADD231PS Z6, Z8, Z2
+	VFMADD231PS Z7, Z8, Z3
+	ADDQ $4, SI
+	CMPQ SI, DX
+	JNE loop_checkpointBF16Tile1x64AVX512
+	VMOVUPS Z0, 0(CX)
+	VMOVUPS Z1, 64(CX)
+	VMOVUPS Z2, 128(CX)
+	VMOVUPS Z3, 192(CX)
+	VZEROUPPER
+	RET
+
 TEXT ·checkpointBF16Tile2x16AVX512(SB), NOSPLIT, $0-48
 	MOVQ x+0(FP), AX
 	MOVQ weights+8(FP), BX

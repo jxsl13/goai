@@ -6,8 +6,36 @@ import "math"
 
 const checkpointBF16Columns = 16
 
+var (
+	checkpointBF16DecodeColumns = checkpointBF16Columns
+	checkpointBF16Decode64      func(*float32, *uint16, *float32, int)
+)
+
+func (w *residentBF16Weight) decodeTileCount() int {
+	return (w.n + checkpointBF16DecodeColumns - 1) / checkpointBF16DecodeColumns
+}
+
+func (w *residentBF16Weight) decodeTiles(input, dst []float32, lo, hi int) {
+	columns := checkpointBF16DecodeColumns
+	col, end := lo*columns, min(hi*columns, w.n)
+	if checkpointBF16Decode64 != nil {
+		for ; col+columns <= end; col += columns {
+			checkpointBF16Decode64(&input[0], &w.packed[col*w.k], &dst[col], w.k)
+		}
+	}
+	for ; col < end; col += checkpointBF16Columns {
+		checkpointBF16Tile2x16(&input[0], &w.packed[col*w.k], &dst[col], w.k, w.k, w.n, 1)
+	}
+}
+
 func (w *residentBF16Weight) matmul(input, dst []float32, m int) bool {
 	k, n := w.k, w.n
+	if m == 1 {
+		parallelWork(w.decodeTileCount(), k*checkpointBF16DecodeColumns, func(lo, hi int) {
+			w.decodeTiles(input, dst, lo, hi)
+		})
+		return true
+	}
 	if w.matmulWide(input, dst, m) {
 		return true
 	}
