@@ -53,6 +53,12 @@ The earlier vectorization of Q8_K activation conversion improved single-worker M
 
 CPUQ8K rounds activations to eight bits and prepares groups of four weight rows. In the initial M2 Pro memory campaign, the prepared backend used 2.01 GiB of peak process memory and ordinary CPU used 1.26 GiB. Against llama.cpp, CPUQ8K matched 30 to 32 top tokens per 32-position prompt across four inputs on M2 Pro. [Ordinary CPU comparisons, accuracy and memory measurements](internal/benchcompare/leadership/evidence/tinyllama-cpu-q8k-20261203/README.md)
 
+## Direct BF16 CPU decoding
+
+On M2 Pro with eight workers, TinyLlama 1.1B with exact BF16 GGUF weights took 46.22 ms for a two-token forward and 67.41 ms for four tokens. The previous builds took 174.66 ms and 189.97 ms in the respective paired campaigns. PyTorch 2.15 CPU took 230.07 ms and 231.59 ms. The GoAI logits matched exactly. On Neoverse N2, the same kernels improved all 24 operator configurations by 1.94–2.72× with identical output hashes. [M2 conditions and Linux artifacts](https://github.com/jxsl13/goai/pull/1371)
+
+On two Xeon 6975P-C runners, grouped resident BF16 Q/K/V and SwiGLU projections reduced SmolLM2-135M-Instruct one-token forward latency from 16.52–17.72 ms to 13.18–14.13 ms across six prompt and runner pairs. PyTorch 2.15 CPU took 26.84–28.25 ms. All GoAI logits matched exactly at one, two, four, and eight tokens. This path uses Go SIMD on amd64. [Paired trained-model results](https://github.com/jxsl13/goai/actions/runs/47592907298)
+
 ## Native CPU BLAS on M2 Pro and Linux
 
 On M2 Pro, the 512-token SmolLM2 float32 prompt took **127.50 ms** with checkpoint-layout weights and the BLAS route, compared with 150.10 ms for legacy loading, 137.82 ms for PyTorch and 137.18 ms for the faster llama.cpp mode. All engines returned the same highest-scoring token at each of the 1,184 tested positions. On Linux, PyTorch still led the 512-token fixtures on the final four-worker hosts. [Matched CPU forwards, model loads and matrix views](internal/benchcompare/leadership/evidence/hf-layout-cpu-20261205/README.md)
@@ -748,6 +754,8 @@ companion `testdata/bench_gpt_train_torch.py`; torch median of 12.*
 | Apple GPU | 3,263 tok/s | **12,338 tok/s** | torch-mps 13,958 | torch-mps 1.131× ahead |
 | Vulkan | 1,966 tok/s | portable fallback | — | MoltenVK; no torch Vulkan path |
 
+A December 6 retest on the same M2 Pro geometry measured 18.38 ms for Metal `LossAndGrad`, down from 21.64 ms before parallel transfers. PyTorch 2.15 MPS took 28.72 ms with a host copy of the loss and all gradients, and 14.83 ms with gradients left on the GPU. The six campaign medians use the same next-token targets and a host synchronization at each step. [Benchmark protocol and parity](https://github.com/jxsl13/goai/pull/1372)
+
 | Objective + F32 AdamW | GoAI host-state control | GoAI resident session | PyTorch | Verdict |
 |---|---:|---:|---:|---|
 | Apple GPU | 9,081 tok/s | **16,485 tok/s** (15.530 ms) | torch-mps 9,889 tok/s (25.888 ms) | **GoAI 1.667×** |
@@ -924,7 +932,7 @@ honestly documented deficit with a root cause is a deliverable):
 | Serving decode throughput vs vLLM (matched precision) | 1.1–1.4× | ≈18× CAPABILITY gap CLOSED (paged KV + admit/evict continuous batching + graph-captured f16-KV GQA decode), but at matched f32-accumulate precision vLLM's decode kernels are still 1.1–1.4× faster on this RTX 3060 (FlashAttention + GEMM scheduling); GoAI only reaches parity via its GeForce f16-accumulate trade (§1) | fused FlashAttention/FlashDecoding kernel (shared with the prefill lever) |
 | Same-class Q4 decode vs llama.cpp Q4_K_M | 1.19–1.27× | their iterative quant encoder + fused attention | Q4_K encoder quality + attention fusion |
 | Apple-GPU f32 matmul | 4 of 67 measured comparisons still favor an incumbent | Small latency gaps depend on shape and synchronization | [All shapes, timing boundaries and results](internal/benchcompare/leadership/evidence/m2-dense-matmul-20261203/README.md) |
-| Materialized GPT objective vs torch-mps (Apple GPU) | 1.131× | `LossAndGrad` intentionally returns 77 host-visible gradients; torch keeps them in MPS tensors | resident `GPTAdamWSession` closes this boundary for full steps and leads 1.667×; retain the objective row as the honest API-specific deficit |
+| GPT objective vs torch-mps with GPU-resident gradients (Apple GPU) | PyTorch 1.24× | GoAI `LossAndGrad` returns 77 host-visible gradients | GoAI leads 1.56× when both return host gradients. The separate resident AdamW comparison is in §6. |
 | Training step vs torch-cpu | 2.24× | GEMM is at AMX parity, but torch fuses SDPA attention + autograd backward; GoAI runs separate NEON kernels | fused-attention/backward CPU kernels |
 | Eager ViT tape training vs torch-mps (Apple GPU) | ≈9.4× | the legacy compositional API materializes an op-by-op tape | complete `LossAndGrad` plus resident `ViTAdamWSession` closes the full-step boundary and leads torch-mps 2.090×; retain the eager row as a distinct API cell |
 | AMD EPYC CPU decode vs llama.cpp | On EPYC 9V45 with one worker and 16 cached tokens, the earlier grouped-query build reached 30.35 tokens/s and llama.cpp 42.37 | The latest matched x86 run used Xeon 6975P-C. A current EPYC comparison remains open. | [EPYC comparison and build revision](internal/benchcompare/leadership/evidence/cpu-grouped-decode-20261204/README.md#earlier-amd-epyc-run) |
