@@ -4,6 +4,7 @@ import "runtime"
 
 // Set at initialization only on the measured M2 Accelerate configuration.
 var mhaBandAccelerate func(a, b, out []float32, rows, inner, stride, columns int) bool
+var mhaBandAccelerateView func(a, b, out []float32, rows, inner, columns, lda, ldb, ldc int, transposeA bool) bool
 
 func mhaAcceleratedBand(g mhaGeo) bool {
 	return mhaBandAccelerate != nil && runtime.GOMAXPROCS(0) >= 8 && g.causal && g.window == 0 && g.off == 0 && g.slopes == nil &&

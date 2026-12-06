@@ -70,7 +70,7 @@ static int sgemv_checkpoint(const float *a, const float *b, float *out, int m, i
     return invalid == 0;
 }
 
-static int mha_band_sgemm(const float *a, const float *b, float *out, int m, int k, int stride, int n) {
+static int mha_band_sgemm(const float *a, const float *b, float *out, int m, int k, int lda, int ldb, int ldc, int n, int ta) {
 #ifdef ACCEL_HAS_THREAD_MODE
     enum BLAS_THREADING old;
     if (__builtin_available(macOS 15.0, *)) {
@@ -78,8 +78,8 @@ static int mha_band_sgemm(const float *a, const float *b, float *out, int m, int
         BLASSetThreading(BLAS_THREADING_SINGLE_THREADED);
     }
 #endif
-    cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, m, n, k,
-                1.0, a, k, b, stride, 0.0, out, stride);
+    cblas_sgemm(CblasRowMajor, ta ? CblasTrans : CblasNoTrans, CblasNoTrans, m, n, k,
+                1.0, a, lda, b, ldb, 0.0, out, ldc);
 #ifdef ACCEL_HAS_THREAD_MODE
     if (__builtin_available(macOS 15.0, *)) {
         BLASSetThreading(old);
@@ -90,7 +90,7 @@ static int mha_band_sgemm(const float *a, const float *b, float *out, int m, int
     for (int i = 0; i < m; ++i) {
         for (int j = 0; j < n; ++j) {
             uint32_t bits;
-            memcpy(&bits, out + (size_t)i*stride + j, sizeof(bits));
+            memcpy(&bits, out + (size_t)i*ldc + j, sizeof(bits));
             uint32_t magnitude = bits & 0x7fffffffu;
             exceptional |= magnitude < 0x00800000u || magnitude >= 0x7f800000u;
         }
@@ -169,6 +169,17 @@ func SGEMVCheckpoint(a, b, out []float32, m, k, n, lda, ldb, ldc int, singleThre
 // caller schedules independent attention heads and row bands. It reports
 // whether all written elements were normal finite float32 values.
 func MHABandSGEMM(a, b, out []float32, rows, inner, stride, columns int) bool {
+	return MHABandSGEMMView(a, b, out, rows, inner, columns, inner, stride, stride, false)
+}
+
+// MHABandSGEMMView passes physical row strides and an optional left
+// transpose without materializing either operand. It checks the written
+// rectangle for the same exceptional values as MHABandSGEMM.
+func MHABandSGEMMView(a, b, out []float32, rows, inner, columns, lda, ldb, ldc int, transposeA bool) bool {
+	var ta C.int
+	if transposeA {
+		ta = 1
+	}
 	return C.mha_band_sgemm((*C.float)(&a[0]), (*C.float)(&b[0]), (*C.float)(&out[0]),
-		C.int(rows), C.int(inner), C.int(stride), C.int(columns)) != 0
+		C.int(rows), C.int(inner), C.int(lda), C.int(ldb), C.int(ldc), C.int(columns), ta) != 0
 }
