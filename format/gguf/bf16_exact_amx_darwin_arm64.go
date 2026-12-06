@@ -34,6 +34,21 @@ type amxBF16Scratch struct {
 
 var amxBF16Pool = sync.Pool{New: func() any { return new(amxBF16Scratch) }}
 
+const amxBF16ActivationPoolLimit = 1 << 19
+
+var amxBF16ActivationPool = sync.Pool{New: func() any { return new([]float64) }}
+
+func borrowAMXBF16Activation(n int) ([]float64, *[]float64) {
+	if n > amxBF16ActivationPoolLimit {
+		return make([]float64, n), nil
+	}
+	holder := amxBF16ActivationPool.Get().(*[]float64)
+	if cap(*holder) < n {
+		*holder = make([]float64, n)
+	}
+	return (*holder)[:n], holder
+}
+
 func alignBF16AMXF64(values []float64, align int) []float64 {
 	address := uintptr(unsafe.Pointer(&values[0]))
 	offset := int(-address&uintptr(align-1)) / 8
@@ -53,7 +68,17 @@ func bf16DecodeExactAMX(input []float32, weights []byte, output []float32, m, n,
 	// Pack each input row once. Workers independently pack the current
 	// weight panel and reuse it across every activation tile.
 	padded := ((m + rowTile - 1) / rowTile) * rowTile
-	a := alignBF16AMXF64(make([]float64, padded*k+15), 128)
+	activation, holder := borrowAMXBF16Activation(padded*k + 15)
+	if holder != nil {
+		defer amxBF16ActivationPool.Put(holder)
+	}
+	a := alignBF16AMXF64(activation, 128)
+	if padded != m {
+		for feature := range k {
+			start := (padded-rowTile)*k + feature*rowTile
+			clear(a[start+m%rowTile : start+rowTile])
+		}
+	}
 	for row := range m {
 		panel, lane := row/rowTile, row%rowTile
 		dst := a[panel*k*rowTile+lane:]
