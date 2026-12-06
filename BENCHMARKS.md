@@ -77,14 +77,15 @@ three prompts. On EPYC 9V74 it led on all three, at 7.65–7.75 ms versus
 8.74–8.78 ms. All GoAI logits matched exactly.
 [Matched native results](https://github.com/jxsl13/goai/actions/runs/47614506395)
 
-For two-token prompts on four Linux amd64 workers, short polling also
-reduced SmolLM2 latency from 19.31–19.52 ms to 15.14–15.77 ms on Xeon
-6975P-C, compared with 16.17–16.64 ms for qualified llama.cpp. EPYC 9V45
-improved from 11.44–12.09 ms to 7.59–7.72 ms, compared with 8.86–9.06 ms
-for qualified llama.cpp. Eight-token latency improved on both hosts.
-Four-row products use the original scheduling policy, which ran faster on
-Xeon in this comparison. GoAI logits matched exactly.
-[Native short-prompt comparisons](https://github.com/jxsl13/goai/actions/runs/47614995756)
+For two-token prompts on four Linux amd64 workers, the scoped short polling
+policy reduced SmolLM2 latency from 19.25–19.32 ms to 14.77–15.43 ms on Xeon
+6975P-C and from 11.32–11.38 ms to 6.93–7.04 ms on EPYC 9V45. Eight-token
+latency improved on both hosts. Four-row products use the original scheduling
+policy, which ran faster on Xeon in the broader trial. GoAI logits matched
+exactly. In that earlier comparison, qualified llama.cpp took 16.17–16.64 ms
+on Xeon and 8.86–9.06 ms on EPYC for two-token prompts.
+[Scoped comparison](https://github.com/jxsl13/goai/actions/runs/47616739797)
+[Paired comparisons with llama.cpp](https://github.com/jxsl13/goai/actions/runs/47614995756)
 
 The default amd64 build also decodes one BF16 activation row directly, without requiring the Go SIMD experiment. SmolLM2 took 33.97–36.01 ms on EPYC 7763 and 19.55–21.24 ms on EPYC 9V45, down from 98.92–104.52 ms and 56.12–58.75 ms. Both GoAI revisions returned exact matching logits at one, four, and eight tokens. PyTorch 2.15 CPU led the four- and eight-token controls on both hosts. [Native amd64 operator and model results](https://github.com/jxsl13/goai/actions/runs/47595505943)
 
