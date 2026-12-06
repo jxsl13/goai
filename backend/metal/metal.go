@@ -4248,6 +4248,19 @@ func (b *DeviceBuffer) DownloadF32(dst []float32) error {
 	return nil
 }
 
+// ArgmaxN returns the earliest maximum of the first n resident float32 values.
+// A NaN in the first position selects index zero, as in the host greedy sampler.
+func (b *DeviceBuffer) ArgmaxN(n int) (int, error) {
+	if b.handle == nil || b.bytes != 4 || n < 1 || n > b.n || n > math.MaxInt32 {
+		return 0, fmt.Errorf("metal: invalid buffer or count %d for ArgmaxN", n)
+	}
+	index := int(C.mtl_devbuf_greedy_index(b.handle, C.int(n)))
+	if index < 0 {
+		return 0, fmt.Errorf("metal: ArgmaxN failed (code %d)", index)
+	}
+	return index, nil
+}
+
 // TopKN returns the k highest (index, value) pairs among the first n resident f32 elements. The
 // Metal buffer uses Shared storage on Apple Silicon, so the bridge scans coherent UMA directly and
 // materializes only O(k) result data in Go. Results are ordered by descending value, then ascending

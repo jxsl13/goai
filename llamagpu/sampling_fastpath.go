@@ -18,6 +18,17 @@ type deviceTopKer interface {
 	TopKN(n, k int) ([]int32, []float32, error)
 }
 
+type deviceArgmaxNer interface {
+	ArgmaxN(n int) (int, error)
+}
+
+func fastGreedySampler(s nlp.TokenSampler) bool {
+	sp, ok := s.(*nlp.Sampler)
+	return ok && sp != nil && sp.Temperature <= 0 && !deviceTopKSamplingDisabled() &&
+		!(sp.RepeatPenalty > 0 && sp.RepeatPenalty != 1) && sp.FreqPenalty == 0 &&
+		sp.PresencePenalty == 0 && sp.DRYMultiplier <= 0
+}
+
 // deviceTopKIntoer is the allocation-free sibling implemented by current Metal and CUDA buffers.
 // Generate retains fixed-capacity scratch and falls back to deviceTopKer for older implementations.
 type deviceTopKIntoer interface {

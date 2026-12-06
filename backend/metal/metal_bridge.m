@@ -8,7 +8,12 @@
 #import <objc/runtime.h>
 #import <os/lock.h>
 #include <stdatomic.h>
+#include <math.h>
 #include <sys/sysctl.h>
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
+
 
 // gCoopMaxM is the largest batch that takes the SIMD-group-cooperative quantized kernels. It was
 // effectively 1 (the gate read `M == 1`), on the reasoning that these kernels dispatch one
@@ -4996,6 +5001,53 @@ static inline int topk_better(float av, int ai, float bv, int bi) {
     if (an != bn) return !an;
     if (an) return ai < bi;
     return av > bv || (av == bv && ai < bi);
+}
+
+// Select the earliest maximum, matching the host greedy scan including its
+// first-logit NaN behavior. The caller has already waited for the buffer.
+#if defined(__aarch64__)
+static inline float32x4_t greedy_max(float32x4_t current, float32x4_t candidate) {
+    // Ordered comparison ignores NaNs of either payload in later positions.
+    return vbslq_f32(vcgtq_f32(candidate, current), candidate, current);
+}
+#endif
+
+int mtl_devbuf_greedy_index(void* handle, int n) {
+    if (handle == NULL || n < 1) return -2;
+    id<MTLBuffer> buf = (__bridge id<MTLBuffer>)handle;
+    if ((NSUInteger)n > buf.length / sizeof(float)) return -3;
+    const float* input = (const float*)buf.contents;
+    if (input == NULL) return -4;
+    float best = input[0];
+#if defined(__aarch64__)
+    if (isnan(best)) return 0;
+    if (n >= 16) {
+        float32x4_t a = vdupq_n_f32(best), b = a, c = a, d = a;
+        int i = 0;
+        for (; i <= n - 16; i += 16) {
+            a = greedy_max(a, vld1q_f32(input + i));
+            b = greedy_max(b, vld1q_f32(input + i + 4));
+            c = greedy_max(c, vld1q_f32(input + i + 8));
+            d = greedy_max(d, vld1q_f32(input + i + 12));
+        }
+        best = vmaxvq_f32(vmaxq_f32(vmaxq_f32(a, b), vmaxq_f32(c, d)));
+        for (; i < n; ++i) if (input[i] > best) best = input[i];
+        const float32x4_t peak = vdupq_n_f32(best);
+        for (i = 0; i <= n - 4; i += 4) {
+            if (vmaxvq_u32(vceqq_f32(peak, vld1q_f32(input + i)))) break;
+        }
+        for (; i < n; ++i) if (input[i] == best) return i;
+        return -5;
+    }
+#endif
+    int index = 0;
+    for (int i = 1; i < n; ++i) {
+        if (input[i] > best) {
+            best = input[i];
+            index = i;
+        }
+    }
+    return index;
 }
 
 static inline int topk_worse(float av, int ai, float bv, int bi) {
