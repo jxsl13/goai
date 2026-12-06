@@ -105,6 +105,42 @@ func TestGPTLossAndGradMetalParityAndImmutability(t *testing.T) {
 	}
 }
 
+func TestGPTLossAndGradMetalLargeTransfers(t *testing.T) {
+	be, ok := backend.Get(backend.Metal)
+	if !ok {
+		t.Skip("Metal unavailable")
+	}
+	// The parameter and gradient buffers exceed the parallel copy threshold.
+	cfg := nlp.GPTConfig{Vocab: 4096, Ctx: 32, Dim: 256, Heads: 4, Layers: 3, Eps: 1e-5}
+	model := randGPTf32(t, cfg, 4*cfg.Dim)
+	tokens := []int{1, 2, 1, 4, 5, 6, 7, 8}
+	targets := tensor.FromFloat32(tensor.Shape{len(tokens)}, []float32{2, 1, 4, 5, 6, 7, 8, 9})
+	ctx := backend.NewContext().WithBackend(be)
+
+	wantLoss, wantGrads := controlGPTLossAndGrad(t, be, model, tokens, targets)
+	loss, grads, err := model.LossAndGrad(ctx, tokens, targets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeGPTLossGradF32(t, "loss", loss, wantLoss)
+	for i, grad := range grads {
+		closeGPTLossGradF32(t, "gradient after parallel readback", grad, wantGrads[i])
+	}
+
+	firstHeadGrad := slices.Clone(grads[len(grads)-1].Storage().F32())
+	targets.SetF64(25, 0)
+	_, secondGrads, err := model.LossAndGrad(ctx, tokens, targets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(firstHeadGrad, grads[len(grads)-1].Storage().F32()) {
+		t.Fatal("a later objective changed an earlier gradient")
+	}
+	if slices.Equal(firstHeadGrad, secondGrads[len(secondGrads)-1].Storage().F32()) {
+		t.Fatal("a changed target did not change the head gradient")
+	}
+}
+
 func benchmarkGPTObjectiveModel(t testing.TB) (*nlp.GPT, []int, *tensor.Tensor) {
 	t.Helper()
 	cfg := nlp.GPTConfig{Vocab: 4096, Ctx: 256, Dim: 512, Heads: 8, Layers: 6, Eps: 1e-5}

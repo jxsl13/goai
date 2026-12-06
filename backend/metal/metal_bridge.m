@@ -11827,6 +11827,24 @@ static int ensure_gpt_objective_graph(
     }
 }
 
+// All buffers belong to the synchronous objective call. Distribute whole tensors
+// across workers so each copy has one writer, including when sizes differ.
+static void copy_gpt_objective_tensors(void* const* dst, const void* const* src,
+                                       const size_t* lengths, int count) {
+    size_t bytes = 0;
+    for (int i = 0; i < count; i++) bytes += lengths[i];
+    if (bytes < ((size_t)16 << 20)) {
+        for (int i = 0; i < count; i++) memcpy(dst[i], src[i], lengths[i]);
+        return;
+    }
+    NSUInteger active = NSProcessInfo.processInfo.activeProcessorCount;
+    size_t workers = MIN(MIN(active, (NSUInteger)count), 8);
+    dispatch_apply(workers, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t worker) {
+        for (size_t i = worker; i < (size_t)count; i += workers)
+            memcpy(dst[i], src[i], lengths[i]);
+    });
+}
+
 int mtl_gpt_loss_and_grad_f32(
     const uintptr_t* inputs, const uintptr_t* outputs,
     int depth, int seq, int ctx, int vocab,
@@ -11853,7 +11871,7 @@ int mtl_gpt_loss_and_grad_f32(
         size_t fWLen = (size_t)dim * hidden * sizeof(float);
         size_t headLen = (size_t)dim * vocab * sizeof(float);
 
-        const float* hostIn[GPT_OBJECTIVE_MAX_INPUTS] = {nil};
+        const void* hostIn[GPT_OBJECTIVE_MAX_INPUTS] = {nil};
         size_t inputLengths[GPT_OBJECTIVE_MAX_INPUTS] = {0};
         NSArray<NSNumber*>* inputShapes[GPT_OBJECTIVE_MAX_INPUTS] = {nil};
         hostIn[0] = (const float*)(uintptr_t)inputs[0];
@@ -11877,17 +11895,21 @@ int mtl_gpt_loss_and_grad_f32(
             inputShapes[i] = @[@1];
         }
 
+        void* inputDst[GPT_OBJECTIVE_MAX_INPUTS] = {NULL};
         id<MTLBuffer> in[GPT_OBJECTIVE_MAX_INPUTS] = {nil};
         MPSGraphTensorData* inputData[GPT_OBJECTIVE_MAX_INPUTS] = {nil};
         for (int i = 0; i < graphInputCount; i++) {
             if (!hostIn[i] || inputLengths[i] == 0 || !inputShapes[i]) return -6;
-            in[i] = pool_in(hostIn[i], inputLengths[i]);
+            in[i] = pool_buf(inputLengths[i]);
             if (!in[i]) return -2;
+            inputDst[i] = in[i].contents;
             inputData[i] = [[MPSGraphTensorData alloc] initWithMTLBuffer:in[i]
                                                                   shape:inputShapes[i]
                                                                dataType:MPSDataTypeFloat32];
             if (!inputData[i]) return -2;
         }
+
+        copy_gpt_objective_tensors(inputDst, hostIn, inputLengths, graphInputCount);
 
         size_t outputLengths[GPT_OBJECTIVE_MAX_OUTPUTS] = {0};
         NSArray<NSNumber*>* outputShapes[GPT_OBJECTIVE_MAX_OUTPUTS] = {nil};
@@ -11923,8 +11945,13 @@ int mtl_gpt_loss_and_grad_f32(
         [cmd commit];
         [cmd waitUntilCompleted];
         if (cmd.status != MTLCommandBufferStatusCompleted) return -4;
-        for (int i = 0; i < outputCount; i++)
-            memcpy((float*)(uintptr_t)outputs[i], out[i].contents, outputLengths[i]);
+        void* hostOut[GPT_OBJECTIVE_MAX_OUTPUTS] = {NULL};
+        const void* outputSrc[GPT_OBJECTIVE_MAX_OUTPUTS] = {NULL};
+        for (int i = 0; i < outputCount; i++) {
+            hostOut[i] = (void*)(uintptr_t)outputs[i];
+            outputSrc[i] = out[i].contents;
+        }
+        copy_gpt_objective_tensors(hostOut, outputSrc, outputLengths, outputCount);
         return 0;
     }
 }
