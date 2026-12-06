@@ -1,4 +1,4 @@
-name: Benchmark matched Linux llama.cpp and BF16 GoAI
+name: Benchmark matched Linux BF16 llama.cpp and GoAI
 on:
   workflow_dispatch:
 permissions:
@@ -49,7 +49,7 @@ jobs:
           c++ -std=c++17 -O3 -I.llama-cpp/include -I.llama-cpp/ggml/include             testdata/bench_smollm2_llamacpp.cpp "$llama_lib" "$ggml_lib"             -Wl,-rpath,"$libdir" -o "$RUNNER_TEMP/llama-worker"
           go build -o "$RUNNER_TEMP/go-current" ./testdata/cpu_prompt_model/goai_bf16_evidence.go
           (cd .baseline && go build -o "$RUNNER_TEMP/go-previous" ./testdata/cpu_prompt_model/goai.go)
-      - name: Verify the original checkpoint and export it as float32
+      - name: Verify the original checkpoint and export it as BF16
         run: |
           mkdir -p "$RUNNER_TEMP/smollm2-hf"
           repo=https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct/resolve/12fd25f77366fa6b3b4b768ec3050bf629380bac
@@ -61,19 +61,19 @@ jobs:
           8eb740e8bbe4cff95ea7b4588d17a2432deb16e8075bc5828ff7ba9be94d982a  config.json
           HASHES
           )
-          python .llama-cpp/convert_hf_to_gguf.py "$RUNNER_TEMP/smollm2-hf" --outfile "$RUNNER_TEMP/smollm2-f32.gguf" --outtype f32 > results/export.log 2>&1
+          python .llama-cpp/convert_hf_to_gguf.py "$RUNNER_TEMP/smollm2-hf" --outfile "$RUNNER_TEMP/smollm2-bf16.gguf" --outtype bf16 > results/export.log 2>&1
           {
             git rev-parse HEAD
             git -C .baseline rev-parse HEAD
             git -C .llama-cpp rev-parse HEAD
             go version
             lscpu
-            sha256sum "$RUNNER_TEMP/smollm2-f32.gguf"
+            sha256sum "$RUNNER_TEMP/smollm2-bf16.gguf"
             python -m pip freeze
           } > results/host.txt
       - name: Compare forwards and complete vocabulary outputs
         run: |
-          python testdata/cpu_prompt_model/compare.py --go "$RUNNER_TEMP/go-current" --previous "$RUNNER_TEMP/go-previous"             --model-dir "$RUNNER_TEMP/smollm2-hf" --workers "$(nproc)" --attention cpu --matmul cpu --samples 2 --lengths 1 4 8 16 24 32 128 512             --cpp "$RUNNER_TEMP/llama-worker" --libdir "$LLAMA_LIBDIR" --gguf "$RUNNER_TEMP/smollm2-f32.gguf" --output results/model.csv
+          python testdata/cpu_prompt_model/compare.py --go "$RUNNER_TEMP/go-current" --previous "$RUNNER_TEMP/go-previous"             --model-dir "$RUNNER_TEMP/smollm2-hf" --workers "$(nproc)" --attention cpu --matmul cpu --samples 2 --lengths 1 4 8 16 24 32 128 512             --cpp "$RUNNER_TEMP/llama-worker" --libdir "$LLAMA_LIBDIR" --gguf "$RUNNER_TEMP/smollm2-bf16.gguf" --output results/model.csv
       - uses: actions/upload-artifact@v7
         if: always()
         with:
