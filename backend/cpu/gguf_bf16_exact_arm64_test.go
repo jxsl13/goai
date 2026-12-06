@@ -69,7 +69,7 @@ func TestResidentBF16ExactWideRows(t *testing.T) {
 	}
 	defer handle.Close()
 	equalBits := func(a, b float32) bool { return math.Float32bits(a) == math.Float32bits(b) }
-	for _, rows := range []int{16, 24, 32, 33, 64, 96, 128, 192, 255, 256} {
+	for _, rows := range []int{16, 24, 32, 33, 64, 96, 128, 192, 255, 256, 257, 272, 384, 512, 513} {
 		input := tensor.New(tensor.F32, tensor.Shape{rows, k})
 		for i := range rows * k {
 			input.Storage().F32()[i] = float32((i*31)%257-128) / 129
