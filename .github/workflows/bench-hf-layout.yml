@@ -20,7 +20,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/checkout@v7
         with:
-          ref: 1c0f3698
+          ref: 1c0f36980ef9b1ba5b233b98f2e84692a4426e09
           path: .baseline
       - uses: actions/setup-go@v6
         with:
