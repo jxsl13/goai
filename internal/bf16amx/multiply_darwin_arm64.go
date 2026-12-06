@@ -63,7 +63,7 @@ func alignBF16AMXF64(values []float64, align int) []float64 {
 // Eligible reports whether the physical processor and the matrix size
 // can use the exact BF16 AMX path.
 func Eligible(m, n, k int) bool {
-	if !available || m < 16 || m > 128 || n < 128 ||
+	if !available || m < 16 || m > 256 || n < 128 ||
 		k < 128 || k > 8192 {
 		return false
 	}
