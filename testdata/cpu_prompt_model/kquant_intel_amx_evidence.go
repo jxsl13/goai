@@ -99,6 +99,9 @@ func loadQuantizedModel(path string) (*nlp.QuantLlama, error) {
 func main() {
 	if os.Getenv("GOAI_Q8K_EXPERIMENT_X86_BATCH") == "1" {
 		backend.SetPreference(backend.CPUQ8K, backend.CPU)
+		if backend.Default().Name() != backend.CPUQ8K {
+			panic("native Q8K backend was not registered")
+		}
 	}
 	if len(os.Args) != 6 && len(os.Args) != 7 {
 		fmt.Fprintln(os.Stderr, "usage: worker model-dir inputs.json attention-backend samples output-dir [layout]")

@@ -29,9 +29,10 @@ with Path("results/peers.csv").open("w", newline="") as stream:
                 args = [root/f"go-{binary}", model, inputs, "cpu", "1", dest]
             worker_env = dict(env, GOAI_Q8K_EXPERIMENT_X86_BATCH="1" if variant == "amx" else "0")
             with Path(f"results/{campaign}-{variant}.log").open("w") as log:
-                subprocess.run(args, env=env, check=True, stdout=log, stderr=subprocess.STDOUT)
+                subprocess.run(args, env=worker_env, check=True, stdout=log, stderr=subprocess.STDOUT)
         for i,n in enumerate(lengths):
             a=np.fromfile(paths["exact"]/f"case-{i}.f32",'<f4').reshape(n,-1).astype(np.float64)
+            assert (paths["amx"]/f"case-{i}.f32").read_bytes() != (paths["simd"]/f"case-{i}.f32").read_bytes(), "AMX worker selected the ordinary SIMD backend"
             for variant in engines:
                 b=np.fromfile(paths[variant]/f"case-{i}.f32",'<f4').reshape(n,-1).astype(np.float64)
                 cosine=float(np.min(np.sum(a*b,axis=1)/(np.linalg.norm(a,axis=1)*np.linalg.norm(b,axis=1))))
