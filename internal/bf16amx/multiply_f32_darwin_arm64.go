@@ -26,6 +26,27 @@ func alignF32(values []float32, n int) []float32 {
 type dequantizedF32Scratch struct {
 	weights []float32
 	results [tileF32 * tileF32]float32
+	wide    [tileF32 * tileF32]float64
+}
+
+func (work *dequantizedF32Scratch) multiplyWide(a, b []float32, out []float32, k, stride, rows int) {
+	// Limit the length of each F32 reduction, then sum its partials in F64.
+	const segment = 512
+	clear(work.wide[:])
+	for start := 0; start < k; start += segment {
+		offset := start * tileF32
+		TileF32(&a[offset], &b[offset], &work.results[0], min(segment, k-start), tileF32)
+		for i, value := range work.results {
+			work.wide[i] += float64(value)
+		}
+	}
+	for row := range rows {
+		to := out[row*stride:][:tileF32]
+		from := work.wide[row*tileF32:][:tileF32]
+		for i, value := range from {
+			to[i] = float32(value)
+		}
+	}
 }
 
 var dequantizedF32Pool = sync.Pool{New: func() any { return new(dequantizedF32Scratch) }}
@@ -34,13 +55,17 @@ var dequantizedF32Pool = sync.Pool{New: func() any { return new(dequantizedF32Sc
 // scratch. Exceptional values use the caller's existing fallback.
 func DequantizedF32(input, output []float32, m, n, k int,
 	parallel func(int, int, func(int, int)), decode func([]float32, int)) bool {
-	if m < tileF32 || n%tileF32 != 0 || !Eligible(m, n, k) {
+	const maxWidth = 16384
+	if !available || m < tileF32 || n < 128 || n%tileF32 != 0 ||
+		k < 128 || k > maxWidth {
 		return false
 	}
-	padded := ((min(m, maxBlockRows) + tileF32 - 1) / tileF32) * tileF32
+	const maxElements = 2 << 20 // 8 MiB packed activation budget
+	blockRows := min(maxBlockRows, maxElements/k/tileF32*tileF32)
+	padded := (min(m, blockRows) + tileF32 - 1) / tileF32 * tileF32
 	a := alignF32(make([]float32, padded*k+63), padded*k)
-	for first := 0; first < m; first += maxBlockRows {
-		rows := min(maxBlockRows, m-first)
+	for first := 0; first < m; first += blockRows {
+		rows := min(blockRows, m-first)
 		last := rows / tileF32 * tileF32
 		if last < rows {
 			clear(a[last*k:][:tileF32*k])
@@ -73,6 +98,12 @@ func DequantizedF32(input, output []float32, m, n, k int,
 						decode(weights[r*k:][:k], column+c+r)
 					}
 					PackF32Panel(panel[c:], weights, k, k, packedRows)
+				}
+				if k > 8192 {
+					for row := 0; row < rows; row += tileF32 {
+						work.multiplyWide(a[row*k:], panel, y[row*n+column:], k, n, min(tileF32, rows-row))
+					}
+					continue
 				}
 				for row := 0; row < last; row += tileF32 {
 					TileF32(&a[row*k], &panel[0], &y[row*n+column], k, n)
