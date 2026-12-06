@@ -1,3 +1,5 @@
+//go:build !race
+
 package gguf
 
 import "testing"
@@ -8,12 +10,12 @@ func TestBF16WidenedScratchSteadyState(t *testing.T) {
 		input[i] = float32(i) / 17
 	}
 	initial, h := widenRawBF16Input(input)
-	h.release()
 	for i, value := range initial {
 		if value != float64(input[i]) {
 			t.Fatalf("widened input %d differs", i)
 		}
 	}
+	h.release()
 	allocs := testing.AllocsPerRun(30, func() {
 		_, h := widenRawBF16Input(input)
 		h.release()

@@ -161,8 +161,17 @@ func main() {
 	check(err)
 	_, err = fmt.Fprintln(f, "case,sample,ns")
 	check(err)
+	allocs, err := os.Create(filepath.Join(dir, "heap.csv"))
+	check(err)
+	defer allocs.Close()
+	_, err = fmt.Fprintln(allocs, "case,sample,bytes,mallocs")
+	check(err)
 	for i, ids := range inputs {
 		for rep := 0; rep <= samples; rep++ {
+			var left, right runtime.MemStats
+			if rep > 0 {
+				runtime.ReadMemStats(&left)
+			}
 			start := time.Now()
 			logits, err := model.Forward(ctx, ids)
 			check(err)
@@ -189,6 +198,9 @@ func main() {
 				check(binary.Write(out, binary.LittleEndian, view.Storage().F32()[view.Offset():][:view.Numel()]))
 				check(out.Close())
 			} else {
+				runtime.ReadMemStats(&right)
+				_, err = fmt.Fprintf(allocs, "%d,%d,%d,%d\n", i, rep, right.TotalAlloc-left.TotalAlloc, right.Mallocs-left.Mallocs)
+				check(err)
 				_, err = fmt.Fprintf(f, "%d,%d,%d\n", i, rep, ns)
 				check(err)
 			}

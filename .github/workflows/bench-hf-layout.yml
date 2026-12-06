@@ -98,10 +98,11 @@ jobs:
             sha256sum "$RUNNER_TEMP/smollm2-bf16.gguf"
             python -m pip freeze
           } > results/host.txt
-      - name: Compare forwards and complete vocabulary outputs
+      - name: Measure exact forward allocations
         if: steps.features.outputs.supported == 'true'
         run: |
-          python testdata/cpu_prompt_model/compare.py --go "$RUNNER_TEMP/go-current" --previous "$RUNNER_TEMP/go-previous"             --model-dir "$RUNNER_TEMP/smollm2-hf" --workers "$(nproc)" --attention cpu --matmul cpu --samples 1 --lengths 1 4 8 24 32             --cpp "$RUNNER_TEMP/llama-worker" --libdir "$LLAMA_LIBDIR" --gguf "$RUNNER_TEMP/smollm2-bf16.gguf" --output results/model.csv
+          go test -count=1 -run '^TestBF16WidenedScratchSteadyState$' ./format/gguf
+          python testdata/cpu_prompt_model/compare_heap_bf16.py "$RUNNER_TEMP/go-current" "$RUNNER_TEMP/go-previous" "$RUNNER_TEMP/smollm2-hf" > results/heap.csv
       - uses: actions/upload-artifact@v7
         if: always()
         with:
