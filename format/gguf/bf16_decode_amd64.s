@@ -67,3 +67,100 @@ features:
 	MOVQ X4, 0(CX)
 	MOVQ X5, 8(CX)
 	RET
+
+// X13 and X14 hold the two output-column pairs for the current feature.
+#define UPDATE_ROW(feature, lo, hi) \
+	CVTSS2SD feature, X15; \
+	UNPCKLPD X15, X15; \
+	MOVAPD X13, X9; \
+	MOVAPD X14, X10; \
+	MULPD X15, X9; \
+	MULPD X15, X10; \
+	ADDPD X9, lo; \
+	ADDPD X10, hi
+
+TEXT ·directBF16F64Tile4x4(SB), NOSPLIT, $0-40
+	MOVQ x+0(FP), AX
+	MOVQ weights+8(FP), BX
+	MOVQ dst+16(FP), CX
+	MOVQ k+24(FP), DX
+	MOVQ ldc+32(FP), SI
+	SHLQ $2, SI
+	LEAQ (DX)(DX*1), R8
+	MOVQ DX, R15
+	SHLQ $2, R15
+	SHRQ $1, DX
+	LEAQ (BX)(R8*1), R9
+	LEAQ (R9)(R8*1), R10
+	LEAQ (R10)(R8*1), R11
+	LEAQ (AX)(R15*1), R12
+	LEAQ (R12)(R15*1), R13
+	LEAQ (R13)(R15*1), DI
+	PXOR X0, X0
+	PXOR X1, X1
+	PXOR X2, X2
+	PXOR X3, X3
+	PXOR X4, X4
+	PXOR X5, X5
+	PXOR X6, X6
+	PXOR X7, X7
+four_features:
+	// Gather two BF16 features from each of four weight rows.
+	MOVL (BX), X8
+	MOVL (R9), X9
+	MOVL (R10), X10
+	MOVL (R11), X11
+	ADDQ $4, BX
+	ADDQ $4, R9
+	ADDQ $4, R10
+	ADDQ $4, R11
+	PUNPCKLWL X9, X8
+	PUNPCKLWL X11, X10
+	PUNPCKLLQ X10, X8
+
+	// Widen the current feature once for all four activation rows.
+	PXOR X11, X11
+	PUNPCKLWL X8, X11
+	CVTPS2PD X11, X13
+	PSHUFD $0x4e, X11, X14
+	CVTPS2PD X14, X14
+	UPDATE_ROW((AX), X0, X1)
+	UPDATE_ROW((R12), X2, X3)
+	UPDATE_ROW((R13), X4, X5)
+	UPDATE_ROW((DI), X6, X7)
+	PXOR X11, X11
+	PUNPCKHWL X8, X11
+	CVTPS2PD X11, X13
+	PSHUFD $0x4e, X11, X14
+	CVTPS2PD X14, X14
+	UPDATE_ROW(4(AX), X0, X1)
+	UPDATE_ROW(4(R12), X2, X3)
+	UPDATE_ROW(4(R13), X4, X5)
+	UPDATE_ROW(4(DI), X6, X7)
+	ADDQ $8, AX
+	ADDQ $8, R12
+	ADDQ $8, R13
+	ADDQ $8, DI
+	DECQ DX
+	JNZ four_features
+
+	CVTPD2PS X0, X8
+	CVTPD2PS X1, X9
+	MOVQ X8, 0(CX)
+	MOVQ X9, 8(CX)
+	ADDQ SI, CX
+	CVTPD2PS X2, X8
+	CVTPD2PS X3, X9
+	MOVQ X8, 0(CX)
+	MOVQ X9, 8(CX)
+	ADDQ SI, CX
+	CVTPD2PS X4, X8
+	CVTPD2PS X5, X9
+	MOVQ X8, 0(CX)
+	MOVQ X9, 8(CX)
+	ADDQ SI, CX
+	CVTPD2PS X6, X8
+	CVTPD2PS X7, X9
+	MOVQ X8, 0(CX)
+	MOVQ X9, 8(CX)
+	RET

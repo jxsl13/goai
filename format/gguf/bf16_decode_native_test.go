@@ -15,10 +15,10 @@ func TestBF16NativeDecodeMatchesPortableBits(t *testing.T) {
 		rows int
 		run  func([]float32, []byte, []float32) bool
 	}
-	kernels := []nativeKernel{{1, bf16DecodeNative}}
+	kernels := []nativeKernel{{1, bf16DecodeNative}, {4, bf16DecodeFourNative}}
 	if runtime.GOARCH == "arm64" {
 		kernels = append(kernels, nativeKernel{2, bf16DecodePairNative},
-			nativeKernel{4, bf16DecodeFourNative}, nativeKernel{8, bf16DecodeEightNative})
+			nativeKernel{8, bf16DecodeEightNative})
 	}
 	for _, kernel := range kernels {
 		for _, shape := range [][2]int{{17, 12}, {1025, 132}} {
