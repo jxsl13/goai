@@ -2,7 +2,10 @@
 
 package gguf
 
-import "math"
+import (
+	"math"
+	"sync/atomic"
+)
 
 func bf16DecodeNative(input []float32, weights []byte, output []float32) bool {
 	const columns = nativeBF16DecodeColumns
@@ -57,4 +60,38 @@ func bf16DecodeFourNative(input []float32, weights []byte, output []float32) boo
 		}
 	})
 	return true
+}
+
+func bf16DecodeMixedNative(input []float32, weights []byte, output []float32, m, n, k int) bool {
+	columns := nativeBF16MixedColumns(m)
+	if columns == 0 || !nativeLittleEndian || k < 4 || k%4 != 0 || n < columns {
+		return false
+	}
+	var needsScalar atomic.Bool
+	rowBytes := 2 * k
+	qmatmulParallelChunksAligned(n, m*k, columns, func(lo, hi int) {
+		col := lo
+		for ; col+columns <= hi; col += columns {
+			directBF16MixedTile(input, weights[col*rowBytes:], output[col:], m, n, k, columns)
+		}
+
+		for j := col; j < hi; j++ {
+			weightRow := weights[j*rowBytes:][:rowBytes]
+			for row := range m {
+				activation := input[row*k : (row+1)*k]
+				output[row*n+j] = float32(dotBF16Row(activation, weightRow))
+			}
+		}
+
+		// Nonfinite outputs use the existing general path for its exact NaN bits.
+		for row := range m {
+			for _, value := range output[row*n+lo : row*n+hi] {
+				if math.IsNaN(float64(value)) {
+					needsScalar.Store(true)
+					return
+				}
+			}
+		}
+	})
+	return !needsScalar.Load()
 }

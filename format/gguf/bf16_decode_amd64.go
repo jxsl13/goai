@@ -11,3 +11,25 @@ func directBF16F64Tile1(x *float32, weights *byte, dst *float32, k int)
 //
 //go:noescape
 func directBF16F64Tile4x4(x *float32, weights *byte, dst *float32, k, ldc int)
+
+func nativeBF16MixedColumns(rows int) int {
+	// Wider batches favor the portable loop in single-worker benchmarks.
+	if rows > 8 {
+		return 0
+	}
+	return nativeBF16DecodeColumns
+}
+
+func directBF16MixedTile(input []float32, weights []byte, output []float32, m, n, k, _ int) {
+	row := 0
+	for ; row+4 <= m; row += 4 {
+		directBF16F64Tile4x4(&input[row*k], &weights[0], &output[row*n], k, n)
+	}
+	for ; row < m; row++ {
+		directBF16F64Tile1(&input[row*k], &weights[0], &output[row*n], k)
+	}
+}
+
+func bf16DecodeEightNative(input []float32, weights []byte, output []float32) bool {
+	return bf16DecodeMixedNative(input, weights, output, 8, len(output)/8, len(input)/8)
+}
