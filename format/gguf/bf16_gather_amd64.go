@@ -46,6 +46,9 @@ func rawBF16GatherTile4x8(input *float64, weights *byte, output *float32, k, ldc
 //go:noescape
 func rawBF16GatherTile8x8(input *float64, weights *byte, output *float32, k, ldc int)
 
+//go:noescape
+func rawBF16GatherTile16x8(input *float64, weights *byte, output *float32, k, ldc int)
+
 func bf16DecodeGatherBatch(input []float32, weights []byte, output []float32, m, n, k int) bool {
 	const columns = 8
 	if !rawBF16GatherAvailable || n < columns || k < 2 || k > 1<<20 {
@@ -58,9 +61,12 @@ func bf16DecodeGatherBatch(input []float32, weights []byte, output []float32, m,
 		tileRows = 2
 		kernel = rawBF16GatherTile2x8
 	case 4:
-	case 8, 16, 24, 32:
+	case 8, 16, 24:
 		tileRows = 8
 		kernel = rawBF16GatherTile8x8
+	case 32:
+		tileRows = 16
+		kernel = rawBF16GatherTile16x8
 	default:
 		return false
 	}
