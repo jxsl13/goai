@@ -1,0 +1,147 @@
+//go:build goexperiment.simd
+
+#include "textflag.h"
+
+#define Q4HALF_LOW(IDX) \
+	VTBL IDX.B16, [V16.B16], V12.B16; \
+	WORD $0x6F28E58C; \
+	/* ucvtf v12.4s, v12.4s, #24 */ 	WORD $0x6E34DD8C; \
+	/* fmul v12.4s, v12.4s, v20.4s */ 	WORD $0x4EB5D58C; \
+	/* fsub v12.4s, v12.4s, v21.4s */ 	WORD $0x0E21698C; \
+	/* fcvtn v12.4h, v12.4s */ 	VST1 [V12.H4], (R0); \
+	ADD $64, R0, R0
+
+#define Q4HALF_HIGH(IDX) \
+	VTBL IDX.B16, [V17.B16], V12.B16; \
+	WORD $0x6F28E58C; \
+	/* ucvtf v12.4s, v12.4s, #24 */ 	WORD $0x6E36DD8C; \
+	/* fmul v12.4s, v12.4s, v22.4s */ 	WORD $0x4EB7D58C; \
+	/* fsub v12.4s, v12.4s, v23.4s */ 	WORD $0x0E21698C; \
+	/* fcvtn v12.4h, v12.4s */ 	VST1 [V12.H4], (R8); \
+	ADD $64, R8, R8
+
+#define Q4HALF_STORE4(SRC) \
+	VAND V31.B16, SRC.B16, V16.B16; \
+	VUSHR $4, SRC.B16, V17.B16; \
+	Q4HALF_LOW(V24); \
+	Q4HALF_LOW(V25); \
+	Q4HALF_LOW(V26); \
+	Q4HALF_LOW(V27); \
+	Q4HALF_HIGH(V24); \
+	Q4HALF_HIGH(V25); \
+	Q4HALF_HIGH(V26); \
+	Q4HALF_HIGH(V27)
+
+#define HALF_TRANSPOSE \
+	VZIP1 V1.B16, V0.B16, V4.B16; \
+	VZIP1 V3.B16, V2.B16, V5.B16; \
+	VZIP2 V1.B16, V0.B16, V6.B16; \
+	VZIP2 V3.B16, V2.B16, V7.B16; \
+	VZIP1 V5.H8, V4.H8, V8.H8; \
+	VZIP2 V5.H8, V4.H8, V9.H8; \
+	VZIP1 V7.H8, V6.H8, V10.H8; \
+	VZIP2 V7.H8, V6.H8, V11.H8
+
+#define Q4HALF_PACK16 \
+	VLD1.P 16(R1), [V0.B16]; \
+	VLD1.P 16(R2), [V1.B16]; \
+	VLD1.P 16(R3), [V2.B16]; \
+	VLD1.P 16(R4), [V3.B16]; \
+	HALF_TRANSPOSE; \
+	Q4HALF_STORE4(V8); \
+	Q4HALF_STORE4(V9); \
+	Q4HALF_STORE4(V10); \
+	Q4HALF_STORE4(V11)
+
+// Decode four Q4_K weight rows directly into adjacent half lanes.
+TEXT ·packQ4KBlockF16(SB), NOSPLIT, $0-56
+	MOVD dst+0(FP), R0
+	MOVD q0+8(FP), R1
+	MOVD q1+16(FP), R2
+	MOVD q2+24(FP), R3
+	MOVD q3+32(FP), R4
+	MOVD coeff+40(FP), R5
+	MOVD indexes+48(FP), R6
+	VLD1 (R6), [V24.B16, V25.B16, V26.B16, V27.B16]
+	VMOVI $15, V31.B16
+	MOVD $4, R7
+q4half_pair:
+	VLD1.P 64(R5), [V20.S4, V21.S4, V22.S4, V23.S4]
+	ADD $2048, R0, R8
+	Q4HALF_PACK16
+	Q4HALF_PACK16
+	MOVD R8, R0
+	SUBS $1, R7, R7
+	BNE q4half_pair
+	RET
+
+#define Q6HALF_LOAD(RAW, DEST) \
+	ADD R12, RAW, R16; \
+	VLD1 (R16), [V12.B16]; \
+	ADD R13, RAW, R16; \
+	VLD1 (R16), [V13.B16]; \
+	WORD $0x6E3C458C; /* ushl v12.16b, v12.16b, v28.16b */ \
+	WORD $0x6E3745AD; /* ushl v13.16b, v13.16b, v23.16b */ \
+	VAND V29.B16, V12.B16, V12.B16; \
+	VAND V30.B16, V13.B16, V13.B16; \
+	VSHL $4, V13.B16, V13.B16; \
+	VORR V13.B16, V12.B16, V12.B16; \
+	VADD V31.B16, V12.B16, DEST.B16
+
+#define Q6HALF_CONVERT(SRC, IDX) \
+	VTBL IDX.B16, [SRC.B16], V12.B16; \
+	WORD $0x4F28E58C; /* scvtf v12.4s, v12.4s, #24 */ \
+	WORD $0x6E34DD8C; /* fmul v12.4s, v12.4s, v20.4s */ \
+	WORD $0x0E21698C; /* fcvtn v12.4h, v12.4s */ \
+	VST1 [V12.H4], (R0); \
+	ADD $64, R0, R0
+
+#define Q6HALF_STORE4(SRC) \
+	Q6HALF_CONVERT(SRC,V24); Q6HALF_CONVERT(SRC,V25); \
+	Q6HALF_CONVERT(SRC,V26); Q6HALF_CONVERT(SRC,V27)
+
+// Decode four Q6_K weight rows directly into adjacent half lanes.
+TEXT ·packQ6KBlockF16(SB), NOSPLIT, $0-56
+	MOVD dst+0(FP), R0
+	MOVD q0+8(FP), R1
+	MOVD q1+16(FP), R2
+	MOVD q2+24(FP), R3
+	MOVD q3+32(FP), R4
+	MOVD coeff+40(FP), R5
+	MOVD indexes+48(FP), R6
+	VLD1 (R6), [V24.B16, V25.B16, V26.B16, V27.B16]
+	VMOVI $15, V29.B16
+	VMOVI $3, V30.B16
+	VMOVI $0xe0, V31.B16
+	MOVD $0, R7
+q6half_group:
+	LSR $3, R7, R14
+	AND $3, R7, R12
+	LSL $4, R12, R12
+	ADD R14<<6, R12, R12
+	AND $1, R7, R13
+	LSL $4, R13, R13
+	ADD R14<<5, R13, R13
+	ADD $128, R13, R13
+	AND $4, R7, R15
+	NEG R15, R15
+	VDUP R15, V28.B16
+	LSR $1, R7, R15
+	AND $3, R15, R15
+	LSL $1, R15, R15
+	NEG R15, R15
+	VDUP R15, V23.B16
+	VLD1.P 16(R5), [V20.S4]
+	Q6HALF_LOAD(R1,V0)
+	Q6HALF_LOAD(R2,V1)
+	Q6HALF_LOAD(R3,V2)
+	Q6HALF_LOAD(R4,V3)
+	HALF_TRANSPOSE
+	Q6HALF_STORE4(V8)
+	Q6HALF_STORE4(V9)
+	Q6HALF_STORE4(V10)
+	Q6HALF_STORE4(V11)
+	ADD $1, R7, R7
+	CMP $16, R7
+	BNE q6half_group
+	RET
