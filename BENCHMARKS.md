@@ -182,6 +182,14 @@ also improved on each host. Full vocabulary logits matched bit for bit
 and both PyTorch CPU and qualified llama.cpp modes remained faster.
 [Paired native benchmarks](https://github.com/jxsl13/goai/actions/runs/47634186365)
 
+The ordinary Linux raw BF16 path now covers every prompt length through
+64 tokens. At 63 tokens, SmolLM2 took 235–244 ms on EPYC 9V45 and
+264–267 ms on two Xeon 6975P-C runners, down from 1180–1192 ms
+and 1603–1615 ms respectively. The same builds improved all measured
+3-, 7-, 17-, and 31-token cases. Full vocabulary logits matched bit for
+bit. Qualified llama.cpp modes remained faster in this campaign.
+[Native comparisons and exact tail checks](https://github.com/jxsl13/goai/actions/runs/47635506530)
+
 Using one gather for all eight activation rows lowered the eight-token
 range from 47.96–48.98 ms to 41.75–42.72 ms on two Xeon 6975P-C runners,
 with bit-identical logits. PyTorch CPU took 45.27–47.53 ms and led none
