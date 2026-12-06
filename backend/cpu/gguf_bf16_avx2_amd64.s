@@ -2,27 +2,53 @@
 
 #include "textflag.h"
 
+// Interleaving zero words with packed BF16 directly gives the F32 bit pattern.
+// Each 128-bit lane accumulates its own columns in the original feature order.
+#define BF16_DECODE_STEP(weights, activation) \
+	VMOVDQU weights, Y11; \
+	VPUNPCKLWD Y11, Y15, Y8; \
+	VPUNPCKHWD Y11, Y15, Y9; \
+	VBROADCASTSS activation, Y10; \
+	VFMADD231PS Y8, Y10, Y0; \
+	VFMADD231PS Y9, Y10, Y1
+
 TEXT ·checkpointBF16Tile1x16AVX2(SB), NOSPLIT, $0-48
 	MOVQ x+0(FP), AX
 	MOVQ weights+8(FP), BX
 	MOVQ dst+16(FP), CX
 	MOVQ k+24(FP), DX
+	MOVQ DX, R8
+	SHRQ $2, R8
+	ANDQ $3, DX
 	VXORPS Y0, Y0, Y0
 	VXORPS Y1, Y1, Y1
+	VPXOR Y15, Y15, Y15
+	TESTQ R8, R8
+	JE decode_bf16_avx2_tail
 loop_checkpointBF16Tile1x16AVX2:
-	VPMOVZXWD (BX), Y8
-	VPMOVZXWD 16(BX), Y9
-	VPSLLD $16, Y8, Y8
-	VPSLLD $16, Y9, Y9
+	BF16_DECODE_STEP(0(BX), 0(AX))
+	BF16_DECODE_STEP(32(BX), 4(AX))
+	BF16_DECODE_STEP(64(BX), 8(AX))
+	BF16_DECODE_STEP(96(BX), 12(AX))
+	ADDQ $128, BX
+	ADDQ $16, AX
+	DECQ R8
+	JNE loop_checkpointBF16Tile1x16AVX2
+decode_bf16_avx2_tail:
+	TESTQ DX, DX
+	JE decode_bf16_avx2_store
+loop_decode_bf16_avx2_tail:
+	BF16_DECODE_STEP((BX), (AX))
 	ADDQ $32, BX
-	VBROADCASTSS (AX), Y10
-	VFMADD231PS Y8, Y10, Y0
-	VFMADD231PS Y9, Y10, Y1
 	ADDQ $4, AX
 	DECQ DX
-	JNE loop_checkpointBF16Tile1x16AVX2
-	VMOVUPS Y0, (CX)
-	VMOVUPS Y1, 32(CX)
+	JNE loop_decode_bf16_avx2_tail
+decode_bf16_avx2_store:
+	// Reassemble columns 0–7 and 8–15 from the per-lane accumulators.
+	VPERM2F128 $0x20, Y1, Y0, Y8
+	VPERM2F128 $0x31, Y1, Y0, Y9
+	VMOVUPS Y8, (CX)
+	VMOVUPS Y9, 32(CX)
 	VZEROUPPER
 	RET
 

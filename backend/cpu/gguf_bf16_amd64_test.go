@@ -3,6 +3,8 @@
 package cpu
 
 import (
+	"math"
+	"simd/archsimd"
 	"slices"
 	"testing"
 
@@ -42,5 +44,37 @@ func TestResidentBF16WideMatchesPortable(t *testing.T) {
 	}
 	if !slices.Equal(got, want.Storage().F32()) {
 		t.Fatal("wide packed projection differs from portable BF16")
+	}
+}
+
+func TestResidentBF16AVX2DecodeKeepsFeatureOrder(t *testing.T) {
+	if !gemmHasFMA || !archsimd.X86.AVX2() {
+		t.Skip("AVX2 and FMA unavailable")
+	}
+	const cols = 16
+	for _, k := range []int{1, 2, 3, 4, 5, 6, 7, 8, 23, 576} {
+		input := make([]float32, k)
+		packed := make([]uint16, k*cols)
+		var want, got [cols]float32
+		for feature := range k {
+			x := math.Float32frombits(0x3f800000 + uint32(feature*1237%1000003))
+			if feature%3 == 0 {
+				x = -x
+			}
+			input[feature] = x
+			for col := range cols {
+				bits := uint16(0x3d00 + (feature*19+col*37)%513)
+				packed[feature*cols+col] = bits
+				w := math.Float32frombits(uint32(bits) << 16)
+				want[col] = float32(math.FMA(float64(x), float64(w), float64(want[col])))
+			}
+		}
+
+		checkpointBF16Tile1x16AVX2(&input[0], &packed[0], &got[0], k, k, cols)
+		for col := range got {
+			if math.Float32bits(got[col]) != math.Float32bits(want[col]) {
+				t.Fatalf("k=%d, column %d: got bits %08x, want %08x", k, col, math.Float32bits(got[col]), math.Float32bits(want[col]))
+			}
+		}
 	}
 }
