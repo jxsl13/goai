@@ -16,6 +16,9 @@ func checkKQuantNativePrefill(t *testing.T, run func([]float32, []float32, int, 
 	t.Run("standard", func(t *testing.T) {
 		checkKQuantNativePrefillWidth(t, run, 256, []int{64, 128, 256, 384, 512})
 	})
+	t.Run("partial", func(t *testing.T) {
+		checkKQuantNativePrefillWidth(t, run, 512, []int{16, 17, 31, 65, 257, 513})
+	})
 	t.Run("wide", func(t *testing.T) {
 		checkKQuantNativePrefillWidth(t, run, 8960, []int{64})
 	})

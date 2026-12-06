@@ -14,6 +14,7 @@ type quantTileValue interface {
 type quantTileScratch[T quantTileValue] struct {
 	row   []float32
 	panel []T
+	tail  []float32
 }
 
 type quantTiler[T quantTileValue] struct {
@@ -44,17 +45,30 @@ func packNativeQuantInput[T quantTileValue](dst []T, input []float32, m, k, rows
 			}
 		}
 	})
+	if remaining := m % rows; remaining != 0 {
+		start := (m - remaining) * k
+		src, panel := input[start:], dst[start:][:rows*k]
+		for feature := range k {
+			values := panel[feature*rows:][:rows]
+			for row := range remaining {
+				values[row] = T(src[row*k+feature])
+			}
+			clear(values[remaining:])
+		}
+	}
 }
 
 func (t *quantTiler[T]) decode(input, output []float32, m, n, k, rows, columns int,
 	decode func([]float32, int), kernel func(*T, *T, *float32, int, int), rejectInf bool) bool {
-	// Preserve the packed input budget while admitting wider projections.
-	const maxPackedInput = 512 * 8192
-	if !nativeLittleEndian || m < 64 || m > 512 || m%rows != 0 ||
-		n < 128 || n%columns != 0 || k < 128 || k > 16384 || m*k > maxPackedInput {
+	if !nativeLittleEndian || m < 16 || n < 128 || n%columns != 0 || k < 128 || k > 16384 ||
+		m < 64 && int64(m)*int64(n)*int64(k) < 1<<20 {
 		return false
 	}
-	size := m * k
+	// Reuse a bounded input buffer across blocks of a long prompt.
+	const maxPackedInput = 512 * 8192
+	blockRows := min(512, maxPackedInput/k) / rows * rows
+	packedRows := (min(m, blockRows) + rows - 1) / rows * rows
+	size := packedRows * k
 	var x []T
 	if size <= 1<<19 {
 		holder := t.inputs.Get().(*[]T)
@@ -66,7 +80,23 @@ func (t *quantTiler[T]) decode(input, output []float32, m, n, k, rows, columns i
 	} else {
 		x = make([]T, size)
 	}
-	packNativeQuantInput(x, input, m, k, rows)
+	for first := 0; first < m; first += blockRows {
+		live := min(blockRows, m-first)
+		packNativeQuantInput(x, input[first*k:], live, k, rows)
+		t.decodeColumns(x, output[first*n:], live, n, k, rows, columns, decode, kernel)
+	}
+	// Preserve the portable fallback's NaN payload selection.
+	for _, value := range output[:m*n] {
+		if value != value || rejectInf && math.IsInf(float64(value), 0) {
+			return false
+		}
+	}
+	return true
+}
+
+func (t *quantTiler[T]) decodeColumns(x []T, output []float32, m, n, k, rows, columns int,
+	decode func([]float32, int), kernel func(*T, *T, *float32, int, int)) {
+	fullRows := m / rows * rows
 	qmatmulParallelChunksAligned(n, m*k, columns, func(lo, hi int) {
 		work := t.panels.Get().(*quantTileScratch[T])
 		defer t.panels.Put(work)
@@ -77,6 +107,9 @@ func (t *quantTiler[T]) decode(input, output []float32, m, n, k, rows, columns i
 			work.panel = make([]T, k*columns)
 		}
 		weights, panel := work.row[:k], work.panel[:k*columns]
+		if fullRows < m && cap(work.tail) < rows*columns {
+			work.tail = make([]float32, rows*columns)
+		}
 		for column := lo; column < hi; column += columns {
 			for c := range columns {
 				decode(weights, column+c)
@@ -84,16 +117,16 @@ func (t *quantTiler[T]) decode(input, output []float32, m, n, k, rows, columns i
 					panel[feature*columns+c] = T(value)
 				}
 			}
-			for row := 0; row < m; row += rows {
+			for row := 0; row < fullRows; row += rows {
 				kernel(&x[row*k], &panel[0], &output[row*n+column], k, n)
+			}
+			if fullRows < m {
+				kernel(&x[fullRows*k], &panel[0], &work.tail[0], k, columns)
+				for row := range m - fullRows {
+					start := (fullRows+row)*n + column
+					copy(output[start:][:columns], work.tail[row*columns:][:columns])
+				}
 			}
 		}
 	})
-	// Preserve the portable fallback's NaN payload selection.
-	for _, value := range output[:m*n] {
-		if value != value || rejectInf && math.IsInf(float64(value), 0) {
-			return false
-		}
-	}
-	return true
 }
