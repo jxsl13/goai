@@ -13,7 +13,7 @@ func TestBF16AMXExactPrefill(t *testing.T) {
 		t.Skip("AMX exact prefill requires physical M2")
 	}
 	const n, k = 513, 132
-	for _, m := range []int{16, 17, 24, 31, 32, 33, 48, 63, 64, 96, 128, 192, 255, 256} {
+	for _, m := range []int{16, 17, 24, 31, 32, 33, 48, 63, 64, 96, 128, 192, 255, 256, 257, 272, 384, 512, 513} {
 		raw := make([]byte, n*k*2)
 		for i := range n * k {
 			bits := uint16(0x3900 + (i*37)%1400)
@@ -27,6 +27,7 @@ func TestBF16AMXExactPrefill(t *testing.T) {
 			in[i] = float32((i*31)%257-128) / 129
 		}
 		in[0] = math.Float32frombits(0x7fc01234)
+		in[(m-1)*k] = math.Float32frombits(0xffc31234)
 		if !bf16DecodeExactAMX(in, raw, out, m, n, k) {
 			t.Fatal("declined eligible shape")
 		}

@@ -7,6 +7,7 @@ import (
 )
 
 const rowTile, columnTile = 16, 32
+const maxBlockRows = 256
 
 // Enable the quad-load kernel on physical M2 systems where macOS
 // preserves AMX registers across operating-system preemption.
@@ -63,7 +64,7 @@ func alignBF16AMXF64(values []float64, align int) []float64 {
 // Eligible reports whether the physical processor and the matrix size
 // can use the exact BF16 AMX path.
 func Eligible(m, n, k int) bool {
-	if !available || m < 16 || m > 256 || n < 128 ||
+	if !available || m < 16 || n < 128 ||
 		k < 128 || k > 8192 {
 		return false
 	}
@@ -100,14 +101,34 @@ func Packed(input []float32, weights []uint16, output []float32, m, n, k int,
 
 func multiply(input, output []float32, m, n, k int,
 	parallel func(int, int, func(int, int)), pack func(int, []float64), scalar func(int, int) float32) {
-	// Pack each input row once. Workers independently pack the current
-	// weight panel and reuse it across every activation tile.
-	padded := ((m + rowTile - 1) / rowTile) * rowTile
+	// Reuse a bounded activation buffer across the blocks of a long prompt.
+	// Keep a short remainder with the preceding block to avoid repacking
+	// the weights for a single partial tile.
+	blockRows := maxBlockRows
+	if m > maxBlockRows && m%maxBlockRows <= rowTile {
+		blockRows += m % maxBlockRows
+	}
+	padded := ((min(m, blockRows) + rowTile - 1) / rowTile) * rowTile
 	activation, holder := borrowAMXBF16Activation(padded*k + 15)
 	if holder != nil {
 		defer amxBF16ActivationPool.Put(holder)
 	}
 	a := alignBF16AMXF64(activation, 128)
+	for first := 0; first < m; {
+		rows := min(maxBlockRows, m-first)
+		if m-first-rows <= rowTile {
+			rows = m - first
+		}
+		multiplyBlock(input[first*k:], output[first*n:], a, first, rows, n, k, parallel, pack, scalar)
+		first += rows
+	}
+}
+
+func multiplyBlock(input, output []float32, a []float64, first, m, n, k int,
+	parallel func(int, int, func(int, int)), pack func(int, []float64), scalar func(int, int) float32) {
+	// Pack each input row once. Workers independently pack the current
+	// weight panel and reuse it across every activation tile.
+	padded := ((m + rowTile - 1) / rowTile) * rowTile
 	if padded != m {
 		for feature := range k {
 			start := (padded-rowTile)*k + feature*rowTile
@@ -136,7 +157,7 @@ func multiply(input, output []float32, m, n, k int,
 			if column+columnTile > n {
 				for row := range m {
 					for c := column; c < n; c++ {
-						output[row*n+c] = scalar(row, c)
+						output[row*n+c] = scalar(first+row, c)
 					}
 				}
 				continue
@@ -148,7 +169,7 @@ func multiply(input, output []float32, m, n, k int,
 					dst := output[(row+r)*n+column:][:columnTile]
 					for c, value := range tile[r*columnTile:][:columnTile] {
 						if value != value && scalar != nil {
-							dst[c] = scalar(row+r, column+c)
+							dst[c] = scalar(first+row+r, column+c)
 						} else {
 							dst[c] = float32(value)
 						}
