@@ -15,11 +15,13 @@ import (
 )
 
 type residentBF16Weight struct {
-	mu        sync.RWMutex
-	packed    []uint16
-	n, k      int
-	boundOnce sync.Once
-	maxWeight float64
+	mu              sync.RWMutex
+	packed          []uint16
+	packed12        []byte
+	packed12Offsets []int
+	n, k            int
+	boundOnce       sync.Once
+	maxWeight       float64
 }
 
 // UploadQuant prepares a compact BF16 checkpoint matrix for repeated CPU products.
@@ -46,13 +48,16 @@ func (*Backend) UploadQuant(raw []byte, code uint32, n, k int) (backend.Resident
 			}
 		}
 	})
-	return &residentBF16Weight{packed: packed, n: n, k: k}, nil
+	packed12, packed12Offsets := encodeCheckpointBF16Pack12(packed, k, n)
+	return &residentBF16Weight{packed: packed, packed12: packed12, packed12Offsets: packed12Offsets, n: n, k: k}, nil
 }
 
 func (w *residentBF16Weight) Close() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.packed = nil
+	w.packed12 = nil
+	w.packed12Offsets = nil
 	return nil
 }
 

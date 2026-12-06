@@ -17,6 +17,9 @@ func (w *residentBF16Weight) matmul(input, dst []float32, m int) bool {
 	}
 	const tile = checkpointBF16Columns
 	parallelWork(n/tile, m*k*tile, func(lo, hi int) {
+		if m == 1 && w.matmulPackedSingle(input, dst, lo, hi) {
+			return
+		}
 		var panel []float32
 		if m > 8 {
 			scratch := getF32Raw(k * tile)
