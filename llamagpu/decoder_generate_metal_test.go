@@ -38,36 +38,40 @@ func TestDecoderGenerateLogitsReusePreservesTokensAndCache(t *testing.T) {
 	control.eagerGenerateResultControl = true
 
 	prompt := []int{5, 12, 3}
-	const maxNew = 8
-	got, err := candidate.Generate(prompt, maxNew, nlp.Greedy())
-	if err != nil {
-		t.Fatal(err)
-	}
-	want, err := control.Generate(prompt, maxNew, nlp.Greedy())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(got) != len(want) {
-		t.Fatalf("token count = %d, historical control %d", len(got), len(want))
-	}
-	for i := range got {
-		if got[i] != want[i] {
-			t.Fatalf("token[%d] = %d, historical control %d", i, got[i], want[i])
+	for _, maxNew := range []int{1, 2, 8, cfg.Ctx} {
+		got, err := candidate.Generate(prompt, maxNew, nlp.Greedy())
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
+		want, err := control.Generate(prompt, maxNew, nlp.Greedy())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != len(want) {
+			t.Fatalf("token count = %d, historical control %d", len(got), len(want))
+		}
+		for i := range got {
+			if got[i] != want[i] {
+				t.Fatalf("token[%d] = %d, historical control %d", i, got[i], want[i])
+			}
+		}
 
-	probe := (got[len(got)-1] + 7) % cfg.Vocab
-	gotLogits, err := candidate.Step(probe, len(got))
-	if err != nil {
-		t.Fatal(err)
-	}
-	wantLogits, err := control.Step(probe, len(want))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for i := range gotLogits {
-		if math.Float32bits(gotLogits[i]) != math.Float32bits(wantLogits[i]) {
-			t.Fatalf("continuation logit[%d] = %v, historical control %v", i, gotLogits[i], wantLogits[i])
+		if len(got) == cfg.Ctx {
+			continue
+		}
+		probe := (got[len(got)-1] + 7) % cfg.Vocab
+		gotLogits, err := candidate.Step(probe, len(got))
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantLogits, err := control.Step(probe, len(want))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range gotLogits {
+			if math.Float32bits(gotLogits[i]) != math.Float32bits(wantLogits[i]) {
+				t.Fatalf("continuation logit[%d] = %v, historical control %v", i, gotLogits[i], wantLogits[i])
+			}
 		}
 	}
 }
