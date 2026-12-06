@@ -52,7 +52,7 @@ func bf16DecodeGatherBatch(input []float32, weights []byte, output []float32, m,
 	if !rawBF16GatherAvailable || n < columns || k < 2 || k > 1<<20 {
 		return false
 	}
-	if m < 2 || m > 64 {
+	if m < 2 || m > 128 {
 		return false
 	}
 	tileRows := 8
