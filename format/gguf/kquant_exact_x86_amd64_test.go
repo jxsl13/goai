@@ -9,10 +9,10 @@ import (
 	"github.com/jxsl13/goai/tensor"
 )
 
-func TestKQuantAVX512PrefillMatchesPortable(t *testing.T) {
+func TestKQuantX86PrefillMatchesPortable(t *testing.T) {
 	const n, k = 160, 256
-	if !rawBF16GatherAvailable && !rawBF16ContiguousAVX512Available {
-		t.Skip("requires qualified AVX-512")
+	if !rawBF16AVX2Available && !rawBF16GatherAvailable && !rawBF16ContiguousAVX512Available {
+		t.Skip("requires qualified AVX2 or AVX-512")
 	}
 	matrix := tensor.New(tensor.F32, tensor.Shape{n, k})
 	for i := range matrix.Storage().F32() {

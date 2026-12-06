@@ -20,7 +20,7 @@ func bf16DecodePackedAVX512(input []float32, weights []byte, output []float32, m
 		m < 64 || m > 256 || m%rows != 0 || n < 128 || k < 128 || k > 8192 || k%8 != 0 {
 		return false
 	}
-	x, scratch := packAVX512Input(input, m, k)
+	x, scratch := packNativeF64Input(input, m, k, rows)
 	defer scratch.release()
 	rowBytes := 2 * k
 	qmatmulParallelChunksAligned(n, m*k, columns, func(lo, hi int) {
@@ -53,8 +53,7 @@ func bf16DecodePackedAVX512(input []float32, weights []byte, output []float32, m
 	return true
 }
 
-func packAVX512Input(input []float32, m, k int) ([]float64, *rawBF16Scratch) {
-	const rows = 16
+func packNativeF64Input(input []float32, m, k, rows int) ([]float64, *rawBF16Scratch) {
 	x, scratch := borrowRawBF16Input(m * k)
 	// Pack each tile by feature so the kernel reads adjacent activations.
 	qmatmulParallelChunks(m/rows, rows*k, func(lo, hi int) {

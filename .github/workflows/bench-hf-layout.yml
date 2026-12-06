@@ -1,4 +1,4 @@
-name: Benchmark exact K-quant AVX-512 prefill
+name: Benchmark exact K-quant x86 prefill
 on:
   workflow_dispatch:
 permissions:
@@ -34,7 +34,7 @@ jobs:
           CGO_ENABLED=1 go test -race -v -cpu="1,$(nproc)" -run 'Test(KQuantAVX512PrefillMatchesPortable|BF16TransientPanelMatchesScalar|BF16LongAVXMatchesScalar)' -count=1 ./format/gguf | tee results/parity.txt
       - name: Compare timings and every logit on qualified hosts
         run: |
-          if ! grep -q '^--- PASS: TestKQuantAVX512PrefillMatchesPortable' results/parity.txt; then exit 0; fi
+          if ! grep -q '^--- PASS: TestKQuantX86PrefillMatchesPortable' results/parity.txt; then exit 0; fi
           go build -o "$RUNNER_TEMP/go-after" ./testdata/cpu_prompt_model/kquant_evidence.go
           cp testdata/cpu_prompt_model/kquant_evidence.go .baseline/testdata/cpu_prompt_model/
           go -C .baseline build -o "$RUNNER_TEMP/go-before" ./testdata/cpu_prompt_model/kquant_evidence.go
@@ -44,5 +44,5 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: kquant-avx512-${{ matrix.lane }}
+          name: kquant-avx2-pair-${{ matrix.lane }}
           path: results
