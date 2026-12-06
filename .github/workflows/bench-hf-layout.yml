@@ -1,100 +1,120 @@
-name: Benchmark Llama checkpoint layouts
+name: Verify gated ordinary-build Intel BF16 gathers
 on:
   workflow_dispatch:
-    inputs:
-      baseline:
-        description: Optional GoAI commit to compare on the same host
-        type: string
-      lengths:
-        description: Optional space-separated prompt lengths, applied to all three inputs
-        type: string
-  pull_request:
-    paths:
-      - ".github/workflows/bench-hf-layout.yml"
-      - "nlp/llama_hf.go"
-      - "testdata/cpu_prompt_model/**"
 permissions:
   contents: read
-
 jobs:
   compare:
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 120
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm]
-        matmul: [cpu, blas]
+        lane: [a, b, c]
     env:
-      CGO_ENABLED: "1"
-      GOEXPERIMENT: simd
-      MATMUL: ${{ matrix.matmul }}
-      PROMPT_LENGTHS: ${{ inputs.lengths }}
+      CGO_ENABLED: "0"
+      GOEXPERIMENT: ""
+      GOAMD64: v1
     steps:
       - uses: actions/checkout@v7
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/checkout@v7
-        if: github.event_name == 'workflow_dispatch' && inputs.baseline != ''
         with:
+          ref: b67c49ebc5e66b4c63e604ce438a1d7022440760
           path: .baseline
-          ref: ${{ inputs.baseline }}
+      - uses: actions/checkout@v7
+        with:
+          repository: ggml-org/llama.cpp
+          ref: 1579b02545274244eb159d204218d8dfab37baf0
+          path: .llama-cpp
       - uses: actions/setup-go@v6
         with:
-          go-version-file: go.mod
+          go-version: '1.27.4'
           cache: false
       - uses: actions/setup-python@v6
         with:
           python-version: "3.14"
-      - name: Install CPU comparison libraries
+      - name: Check AVX-512 support
+        id: features
+        run: |
+          mkdir -p results
+          lscpu > results/host.txt
+          if grep -qw GenuineIntel /proc/cpuinfo && grep -qw avx512_bf16 /proc/cpuinfo; then
+            echo "supported=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "AVX-512 unavailable" > results/unsupported.txt
+          fi
+      - name: Verify native and portable GGUF BF16 cases
+        run: |
+          set -o pipefail
+          CGO_ENABLED=1 go test -race -v -count=1 -cpu=1,4 -run '^TestBF16' ./format/gguf | tee results/gate-parity.txt
+          if [[ "${{ steps.features.outputs.supported }}" == 'true' ]]; then
+            grep -q '^--- PASS: TestBF16RawGatherMatchesScalar' results/gate-parity.txt
+            grep -q '^--- PASS: TestBF16RawGatherBatchMatchesScalar' results/gate-parity.txt
+          else
+            grep -q '^--- SKIP: TestBF16RawGatherMatchesScalar' results/gate-parity.txt
+            grep -q '^--- SKIP: TestBF16RawGatherBatchMatchesScalar' results/gate-parity.txt
+          fi
+      - name: Install comparison libraries
+        if: steps.features.outputs.supported == 'true'
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y --no-install-recommends libopenblas-dev pkg-config
+          sudo apt-get install -y --no-install-recommends nlohmann-json3-dev libopenblas-dev
           python -m pip install numpy==2.5.5 'torch==2.15.0+cpu' --extra-index-url https://download.pytorch.org/whl/cpu
-          python -m pip install transformers==5.25.1
-      - name: Fetch and verify the trained weights
+          python -m pip install transformers==5.25.1 sentencepiece==0.2.3
+      - name: Build the pinned Go and C++ workers
+        if: steps.features.outputs.supported == 'true'
         run: |
-          mkdir -p "$RUNNER_TEMP/model" results
+          mkdir -p "$RUNNER_TEMP/llama" results
+          curl -fL --retry 4 --retry-all-errors https://github.com/ggml-org/llama.cpp/releases/download/b12977/llama-b12977-bin-ubuntu-x64.tar.gz -o "$RUNNER_TEMP/llama.tar.gz"
+          echo "59087e9af2e630a53bc41949c297b69a34d8c2b5aa6b60e1aa1fe11804d0a76b  $RUNNER_TEMP/llama.tar.gz" | sha256sum -c
+          tar -xf "$RUNNER_TEMP/llama.tar.gz" -C "$RUNNER_TEMP/llama"
+          llama_lib=$(find "$RUNNER_TEMP/llama" -name 'libllama.so*' -type f -print -quit)
+          ggml_lib=$(find "$RUNNER_TEMP/llama" -name 'libggml.so*' -type f -print -quit)
+          test -n "$llama_lib" -a -n "$ggml_lib"
+          libdir=$(dirname "$llama_lib")
+          echo "LLAMA_LIBDIR=$libdir" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$libdir" >> "$GITHUB_ENV"
+          c++ -std=c++17 -O3 -I.llama-cpp/include -I.llama-cpp/ggml/include             testdata/bench_smollm2_llamacpp.cpp "$llama_lib" "$ggml_lib"             -Wl,-rpath,"$libdir" -o "$RUNNER_TEMP/llama-worker"
+          go build -o "$RUNNER_TEMP/go-current" ./testdata/cpu_prompt_model/goai_bf16_evidence.go
+          cp testdata/cpu_prompt_model/goai_bf16_evidence.go .baseline/testdata/cpu_prompt_model/
+          (cd .baseline && go build -o "$RUNNER_TEMP/go-previous" ./testdata/cpu_prompt_model/goai_bf16_evidence.go)
+          set -o pipefail
+          CGO_ENABLED=1 go test -race -v -count=1 -cpu=1,4 -run '^TestBF16RawGather(Batch)?MatchesScalar$' ./format/gguf | tee results/kernel-parity.txt
+          if grep -qw GenuineIntel /proc/cpuinfo; then
+            grep -q '^--- PASS: TestBF16RawGatherMatchesScalar' results/kernel-parity.txt
+            grep -q '^--- PASS: TestBF16RawGatherBatchMatchesScalar' results/kernel-parity.txt
+          else
+            grep -q '^--- SKIP: TestBF16RawGatherMatchesScalar' results/kernel-parity.txt
+          fi
+      - name: Verify the original checkpoint and export it as BF16
+        if: steps.features.outputs.supported == 'true'
+        run: |
+          mkdir -p "$RUNNER_TEMP/smollm2-hf"
           repo=https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct/resolve/12fd25f77366fa6b3b4b768ec3050bf629380bac
-          for file in config.json model.safetensors; do
-            curl -fL --retry 4 --retry-all-errors "$repo/$file" -o "$RUNNER_TEMP/model/$file"
+          for file in config.json generation_config.json model.safetensors tokenizer.json tokenizer_config.json special_tokens_map.json vocab.json merges.txt; do
+            curl -fL --retry 4 --retry-all-errors "$repo/$file" -o "$RUNNER_TEMP/smollm2-hf/$file"
           done
-          cd "$RUNNER_TEMP/model"
-          sha256sum --check <<'HASHES'
+          (cd "$RUNNER_TEMP/smollm2-hf" && sha256sum --check <<'HASHES'
           5af571cbf074e6d21a03528d2330792e532ca608f24ac70a143f6b369968ab8c  model.safetensors
           8eb740e8bbe4cff95ea7b4588d17a2432deb16e8075bc5828ff7ba9be94d982a  config.json
           HASHES
-      - name: Compare forwards, allocations and complete vocabulary outputs
-        run: |
-          go test -tags blas -race -count=1 -run '^(TestLlamaHF|ExampleLlamaHF)' ./nlp
-          go build -tags blas -o "$RUNNER_TEMP/model-worker" ./testdata/cpu_prompt_model/goai.go
-          comparison=(--compare-layouts)
-          if [ -d .baseline ]; then
-            (cd .baseline && go build -tags blas -o "$RUNNER_TEMP/model-baseline" ./testdata/cpu_prompt_model/goai.go)
-            comparison=(--previous "$RUNNER_TEMP/model-baseline")
-          fi
-          lengths=()
-          if [ -n "$PROMPT_LENGTHS" ]; then
-            read -r -a requested_lengths <<< "$PROMPT_LENGTHS"
-            lengths=(--lengths "${requested_lengths[@]}")
-          fi
+          )
+          python .llama-cpp/convert_hf_to_gguf.py "$RUNNER_TEMP/smollm2-hf" --outfile "$RUNNER_TEMP/smollm2-bf16.gguf" --outtype bf16 > results/export.log 2>&1
           {
             git rev-parse HEAD
-            if [ -d .baseline ]; then
-              git -C .baseline rev-parse HEAD
-              sha256sum "$RUNNER_TEMP/model-baseline"
-            fi
+            git -C .baseline rev-parse HEAD
+            git -C .llama-cpp rev-parse HEAD
             go version
-            go env -json GOARCH GOAMD64 GOARM64 GOEXPERIMENT CGO_ENABLED
             lscpu
-            pkg-config --modversion openblas
+            sha256sum "$RUNNER_TEMP/smollm2-bf16.gguf"
             python -m pip freeze
-            sha256sum "$RUNNER_TEMP/model-worker" "$RUNNER_TEMP/model/config.json" "$RUNNER_TEMP/model/model.safetensors" testdata/smollm2_dense_prompts.json
           } > results/host.txt
-          OPENBLAS_NUM_THREADS=1 python testdata/cpu_prompt_model/compare.py --go "$RUNNER_TEMP/model-worker" \
-            --model-dir "$RUNNER_TEMP/model" --workers "$(nproc)" --attention cpu --matmul "$MATMUL" \
-            "${comparison[@]}" "${lengths[@]}" --output results/model.csv
+      - name: Compare forwards and complete vocabulary outputs
+        if: steps.features.outputs.supported == 'true'
+        run: |
+          python testdata/cpu_prompt_model/compare.py --go "$RUNNER_TEMP/go-current" --previous "$RUNNER_TEMP/go-previous"             --model-dir "$RUNNER_TEMP/smollm2-hf" --workers "$(nproc)" --attention cpu --matmul cpu --samples 2 --lengths 1 2 4 8             --cpp "$RUNNER_TEMP/llama-worker" --libdir "$LLAMA_LIBDIR" --gguf "$RUNNER_TEMP/smollm2-bf16.gguf" --output results/model.csv
       - uses: actions/upload-artifact@v7
+        if: always()
         with:
-          name: hf-layout-${{ matrix.os }}-${{ matrix.matmul }}
+          name: bf16-intel-raw-gated-linux-${{ matrix.lane }}
           path: results
