@@ -12,6 +12,9 @@ var _ backend.SwiGLUInPlaceFuser = (*Backend)(nil)
 var _ backend.SwiGLUF32ChunkFuser = (*Backend)(nil)
 
 func fuseSwiGLUF32(gate, up []float32) {
+	if fuseSwiGLUNeonF32(gate, up) {
+		return
+	}
 	if vexpF32Fast {
 		vsiluF32(gate, gate)
 	} else {
