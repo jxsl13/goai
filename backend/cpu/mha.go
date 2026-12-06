@@ -356,6 +356,11 @@ func dot4x4[T float32 | float64](a []float64, b0, b1, b2, b3 []T) (float64, floa
 // element of the F64 parity test moved by a single ULP with no arithmetic of that arm touched.
 // Keeping the jam behind its own call restores that arm to its previous code exactly.
 func scoreRowF32[T float32 | float64](row, qw []float64, k []T, g mhaGeo, h, i, jmin, jmax, kvOff, dk int) float64 {
+	if keys, ok := any(k).([]float32); ok {
+		if peak, used := scoreShortMHA(row, qw, keys, g, h, i, jmin, jmax, kvOff, dk); used {
+			return peak
+		}
+	}
 	m := math.Inf(-1)
 	j := jmin
 	//perfscan:ignore PS3066 already 4-key-jammed scoreRowF32 fastpath plus remainder
