@@ -18,6 +18,9 @@ func TestKQuantAMXPrefillMatchesPortable(t *testing.T) {
 	t.Run("short", func(t *testing.T) {
 		checkKQuantNativePrefillWidth(t, quantDecodeExactAMX, 512, []int{16, 17, 31})
 	})
+	t.Run("wide", func(t *testing.T) {
+		checkKQuantNativePrefillWidth(t, quantDecodeExactAMX, 8960, []int{64, 257})
+	})
 	matrix := tensor.New(tensor.F32, tensor.Shape{n, k})
 	for i := range matrix.Storage().F32() {
 		matrix.Storage().F32()[i] = float32(math.Sin(float64(i) * .63))
