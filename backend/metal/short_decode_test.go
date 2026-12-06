@@ -24,7 +24,7 @@ func TestShortDecodeMatchesFinalQuery(t *testing.T) {
 			t.Run(fmt.Sprintf("%d_%d/width_%d/half_%t", heads[0], heads[1], dk, half), func(t *testing.T) {
 				capacity := 127
 				if dk == 128 {
-					capacity = 4097
+					capacity = 8193
 				}
 				dm, kvDim := heads[0]*dk, heads[1]*dk
 				data := func(n int, offset float64) []float32 {
@@ -65,7 +65,7 @@ func TestShortDecodeMatchesFinalQuery(t *testing.T) {
 				o, ref := profileBuffer(t, got), profileBuffer(t, want)
 				lengths := []int{1, 2, 7, 15, 16, 31, 32, 33, 63, 64, 65, 95, 96, 126, 127}
 				if dk == 128 {
-					lengths = append(lengths, 128, 129, 255, 256, 257, 511, 512, 513, 1023, 1024, 1025, 2048, 4095, 4096, 4097)
+					lengths = append(lengths, 128, 129, 255, 256, 257, 511, 512, 513, 1023, 1024, 1025, 2048, 4095, 4096, 4097, 6145, 8192, 8193)
 				}
 				for _, length := range lengths {
 					profileRoute := (length == 127 || length == 128 || length == 1024 || length >= 4096) && metal.RecorderProfilingAvailable()
@@ -91,6 +91,8 @@ func TestShortDecodeMatchesFinalQuery(t *testing.T) {
 						switch {
 						case half:
 							label = "mha.f16kv.short"
+						case dk == 128 && length > 4096:
+							label = "mha.decode128.streamed"
 						case dk == 128 && length >= 128:
 							label = "mha.decode128.tiled"
 						case dk == 128:
@@ -100,7 +102,7 @@ func TestShortDecodeMatchesFinalQuery(t *testing.T) {
 						for _, event := range profile.Events {
 							gotRoute = gotRoute || event.Label == label
 						}
-						wantRoute := length < 128 || (dk == 128 && length <= 4096)
+						wantRoute := length < 128 || dk == 128
 						if gotRoute != wantRoute {
 							r.Free()
 							t.Fatalf("%d keys: %s route = %t, labels = %v", length, label, gotRoute, profile.Events)
