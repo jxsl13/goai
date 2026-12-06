@@ -224,7 +224,14 @@ backend.SetPreference(b.Name(), backend.CPU)
 ctx := backend.NewContext().WithBackend(b)
 ```
 
-Packing requires an output row count divisible by four and complete input blocks of 256 weights. Each resident handle owns its packed snapshot and reconstructs the original GGUF layout lazily for fallback calls. The packed layout costs 592 bytes per four Q4_K blocks. Four Q6_K blocks occupy 840 bytes on NEON and AVX-512 VNNI/VL/BW CPUs, or 1,096 bytes on the AVX2 fallback. Each block contains 256 weights. Close the model to release the prepared storage. Activations are rounded to eight bits per block, which can change logits and token choices. Dense batch products and unsupported quantization formats use the existing CPU computation.
+Packing requires an output row count divisible by four and complete input blocks of 256 weights. Each resident handle owns its packed snapshot and reconstructs the original GGUF layout lazily for fallback calls. The packed layout costs 592 bytes per four Q4_K blocks. Four Q6_K blocks occupy 840 bytes on NEON and AVX-512 VNNI/VL/BW CPUs, or 1,096 bytes on the AVX2 fallback. Each block contains 256 weights. Close the model to release the prepared storage. Activations are rounded to eight bits per block, which can change logits and token choices. Other formats use the existing CPU computation.
+
+On Linux amd64, build with cgo and `-tags 'q8k q8kamx'` to extend the Q8_K
+activation path to prefill on CPUs with AMX INT8 and AVX-512 VNNI. The path
+covers batches of 16 to 512 tokens in multiples of 16 and requires the output
+width to be divisible by 16. The kernel requests permission for AMX tile data
+from Linux. Other batches, unavailable AMX support, and activations that cannot
+be quantized use the existing CPU computation.
 
 Large CPUQ8K projections reuse native workers across weight handles. The caller computes a range of output rows, and workers poll for up to 400 µs between projections before parking. The pool observes `GOMAXPROCS`, the logical CPU count and, on Apple silicon, the performance-core count reported by macOS. On M2 Pro a single group uses at most the core count per performance L2 cache. Overlapping projections share available helpers. When independent callers fill the CPU limit, the Go row scheduler handles the busy period. An unshared projection restores native dispatch. Closing the last handle retires the workers.
 

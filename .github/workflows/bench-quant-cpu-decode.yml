@@ -118,6 +118,7 @@ jobs:
             done
             GOAI_TEST_Q6_TILE_BYTES=1096 CGO_CFLAGS="-O2 -g -DQ8K_TEST_AVX2_ONLY" \
               go -C current test -tags q8k -cpu="1,$(nproc)" -count=1 ./backend/cpuq8k
+            go -C current test -tags 'q8k q8kamx' -race -v -cpu="1,$(nproc)" -count=1 ./backend/cpuq8k
           fi
           GOAI_TEST_Q6_TILE_BYTES="$expected_tile" go -C current test -tags q8k -run TestWeightSnapshot -v -count=1 ./backend/cpuq8k
           go -C current test -tags q8k -cpu="1,$(nproc)" -count=1 ./backend/cpuq8k

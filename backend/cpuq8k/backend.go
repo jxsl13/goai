@@ -165,6 +165,11 @@ func (w *weight) QMatMul(x *tensor.Tensor) (*tensor.Tensor, error) {
 	if x.Shape()[0] == 0 {
 		return tensor.New(tensor.F32, tensor.Shape{0, w.rows}), nil
 	}
+	if x.Shape()[0] > 1 && x.Dtype() == tensor.F32 {
+		if batch := w.tryIntelBatch(x); batch != nil {
+			return batch, nil
+		}
+	}
 	if x.Shape()[0] != 1 || x.Dtype() != tensor.F32 {
 		return gguf.QMatMul(x, w.original(), w.qt, w.rows, w.cols)
 	}
