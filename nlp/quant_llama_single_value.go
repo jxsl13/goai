@@ -18,7 +18,11 @@ func canUseStatelessBF16Value(ctx *backend.Context, cfg LlamaConfig, kvHeads int
 	if !ok || backend.Default() != cpu {
 		return false
 	}
-	if _, ok := cpu.(backend.ResidentQuantMatMuler); !ok {
+	policy, ok := cpu.(interface {
+		backend.ResidentQuantMatMuler
+		PreferStatelessBF16Value() bool
+	})
+	if !ok || !policy.PreferStatelessBF16Value() {
 		return false
 	}
 	if ctx == nil {
