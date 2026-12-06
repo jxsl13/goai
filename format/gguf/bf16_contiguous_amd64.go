@@ -12,10 +12,33 @@ func rawBF16AVX2Tile1x4(input *float64, weights *byte, output *float32, k int)
 //go:noescape
 func rawBF16AVX2Tile4x4(input *float64, weights *byte, output *float32, k, n int)
 
+//go:noescape
+func rawBF16AVX2Tile2x4(input *float64, weights *byte, output *float32, k, n int)
+
+//go:noescape
+func rawBF16AVX2Tile8x4(input *float64, weights *byte, output *float32, k, n int)
+
 func bf16DecodeAVX2(input []float32, weights []byte, output []float32, m int) bool {
 	const columns = 4
 	k, n := len(input)/m, len(output)/m
-	if !rawBF16AVX2Available || k < 4 || k%4 != 0 || n < columns || len(input)*n < 1<<16 {
+	if !rawBF16AVX2Available || k < 4 || k%4 != 0 || n < columns || len(input) <= ((1<<16)-1)/n {
+		return false
+	}
+	tileRows := m
+	var kernel func(*float64, *byte, *float32, int, int)
+	switch m {
+	case 1:
+		kernel = func(x *float64, w *byte, dst *float32, k, _ int) {
+			rawBF16AVX2Tile1x4(x, w, dst, k)
+		}
+	case 2:
+		kernel = rawBF16AVX2Tile2x4
+	case 4:
+		kernel = rawBF16AVX2Tile4x4
+	case 8, 16, 24, 32:
+		tileRows = 8
+		kernel = rawBF16AVX2Tile8x4
+	default:
 		return false
 	}
 	// A finite F32 value times a BF16 weight is exact in F64. The kernels
@@ -28,10 +51,8 @@ func bf16DecodeAVX2(input []float32, weights []byte, output []float32, m int) bo
 	qmatmulParallelChunksAligned(n, m*k, columns, func(lo, hi int) {
 		col := lo
 		for ; col+columns <= hi; col += columns {
-			if m == 1 {
-				rawBF16AVX2Tile1x4(&x[0], &weights[col*rowBytes], &output[col], k)
-			} else {
-				rawBF16AVX2Tile4x4(&x[0], &weights[col*rowBytes], &output[col], k, n)
+			for r := 0; r < m; r += tileRows {
+				kernel(&x[r*k], &weights[col*rowBytes], &output[r*n+col], k, n)
 			}
 		}
 		for ; col < hi; col++ {
