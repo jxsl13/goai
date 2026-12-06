@@ -215,13 +215,21 @@ func (m *QuantLlama) Generate(prompt []int, maxNew int, s TokenSampler, opts ...
 	if err != nil {
 		return nil, err
 	}
-	for range maxNew {
+	for generated := range maxNew {
 		if pos >= m.Config.Ctx {
 			break
 		}
 		next := s.SampleWithHistory(rowLogits(logits), out)
 		out = append(out, next)
 		if gc.stopEOS(next, s) {
+			break
+		}
+		if generated+1 == maxNew || pos+1 == m.Config.Ctx {
+			// The next logit row would have no consumer. Keep the token
+			// validation normally performed by DecodeStep.
+			if next < 0 || next >= m.Config.Vocab {
+				return nil, fmt.Errorf("nlp: token %d outside vocab %d", next, m.Config.Vocab)
+			}
 			break
 		}
 		l, err := m.DecodeStep(ctx, cache, next, pos)
