@@ -1,4 +1,4 @@
-name: Benchmark longer raw BF16 prompts on Intel
+name: Benchmark the sixteen-row raw BF16 tile on Intel
 on:
   workflow_dispatch:
 permissions:
@@ -19,7 +19,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/checkout@v7
         with:
-          ref: 4bf80328bb1a64aba5b34c643381ab8f76111a93
+          ref: df413045bf507fdcb1c3b5682d40d9a85f68f17d
           path: .baseline
       - uses: actions/checkout@v7
         with:
@@ -117,5 +117,5 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: bf16-intel-raw-longer-linux-${{ matrix.lane }}
+          name: bf16-intel-raw-16-row-linux-${{ matrix.lane }}
           path: results
