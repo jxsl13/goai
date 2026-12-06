@@ -266,6 +266,9 @@ func QMatMul(x *tensor.Tensor, weight []byte, qt QuantType, n, k int) (*tensor.T
 	}
 
 	if qt == BF16 && m == 8 && xf32 != nil {
+		if bf16DecodeEightNative(xf32[:8*k], weight, outf) {
+			return out, nil
+		}
 		qmatmulParallelChunks(n, 8*k, func(lo, hi int) {
 			for j := lo; j < hi; j++ {
 				a, b, c, d, e, f, g, h := dotBF16Eight(xf32, weight[j*rowBytes:][:rowBytes], k)

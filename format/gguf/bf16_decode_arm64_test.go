@@ -15,6 +15,7 @@ func TestBF16NativeDecodeMatchesPortableBits(t *testing.T) {
 		{1, bf16DecodeNative},
 		{2, bf16DecodePairNative},
 		{4, bf16DecodeFourNative},
+		{8, bf16DecodeEightNative},
 	}
 	for _, kernel := range kernels {
 		for _, shape := range [][2]int{{17, 12}, {1025, 132}} {
@@ -48,7 +49,7 @@ func TestBF16NativeDecodeMatchesPortableBits(t *testing.T) {
 					}
 					for col := range n {
 						weights := raw[col*k*2:][:k*2]
-						var want [4]float64
+						var want [8]float64
 						switch kernel.rows {
 						case 1:
 							want[0] = dotBF16Row(x, weights)
@@ -56,6 +57,8 @@ func TestBF16NativeDecodeMatchesPortableBits(t *testing.T) {
 							want[0], want[1] = dotBF16Pair(x[:k], x[k:], weights)
 						case 4:
 							want[0], want[1], want[2], want[3] = dotBF16Four(x[:k], x[k:2*k], x[2*k:3*k], x[3*k:], weights)
+						case 8:
+							want[0], want[1], want[2], want[3], want[4], want[5], want[6], want[7] = dotBF16Eight(x, weights, k)
 						}
 						for row := range kernel.rows {
 							actual := math.Float32bits(got[row*n+col])
