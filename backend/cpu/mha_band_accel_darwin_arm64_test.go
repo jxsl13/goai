@@ -46,3 +46,38 @@ func TestM2AcceleratedAttentionForwardExact(t *testing.T) {
 		})
 	}
 }
+
+func TestM2AttentionBandWritesOnlyHeadColumns(t *testing.T) {
+	if mhaBandAccelerateView == nil {
+		t.Skip("requires native M2 Accelerate")
+	}
+	const rows, inner, width, stride, offset = 128, 256, 64, 512, 64
+	a, b := make([]float32, rows*inner), make([]float32, inner*width)
+	for i := range a {
+		a[i] = float32(i%17+1) / 32
+	}
+	for i := range b {
+		b[i] = float32(i%29+1) / 64
+	}
+	want := make([]float32, rows*width)
+	gemmF32Rows(a, b, want, 0, rows, inner, width)
+
+	const guard = -321
+	got := make([]float32, rows*stride)
+	for i := range got {
+		got[i] = guard
+	}
+	if !mhaBandAccelerateView(a, b, got[offset:], rows, inner, width, inner, width, stride, false) {
+		t.Fatal("Accelerate rejected finite, normal products")
+	}
+	for i, value := range got {
+		column := i % stride
+		expected := float32(guard)
+		if column >= offset && column < offset+width {
+			expected = want[(i/stride)*width+column-offset]
+		}
+		if math.Float32bits(value) != math.Float32bits(expected) {
+			t.Fatalf("output %d = %g, want %g", i, value, expected)
+		}
+	}
+}

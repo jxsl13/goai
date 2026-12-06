@@ -800,15 +800,11 @@ func mhaBwdGemmBand(q, g, dQ, pack []float32, partK, partV []float32, geo mhaGeo
 
 	qbP, gbP := getF32Raw(iN*dk), getF32Raw(iN*dk)
 	sbP, daP := getF32Raw(iN*seq), getF32Raw(iN*seq)
-	ptP, dqbP := getF32Raw(2*seq*iN), getF32Raw(iN*dk)
 	defer putF32(qbP)
 	defer putF32(gbP)
 	defer putF32(sbP)
 	defer putF32(daP)
-	defer putF32(ptP)
-	defer putF32(dqbP)
-	qb, gb, sb, da, dqb := *qbP, *gbP, *sbP, *daP, *dqbP
-	pt, dat := (*ptP)[:seq*iN], (*ptP)[seq*iN:]
+	qb, gb, sb, da := *qbP, *gbP, *sbP, *daP
 
 	for r := range iN {
 		copy(qb[r*dk:(r+1)*dk], q[(i0+r)*dm+qOff:(i0+r)*dm+qOff+dk])
@@ -845,6 +841,35 @@ func mhaBwdGemmBand(q, g, dQ, pack []float32, partK, partV []float32, geo mhaGeo
 	// dQ band = dS·K. Fully masked right-hand rows can be omitted from
 	// the contraction if their K values are finite.
 	compactDQ := mhaTrimCausalBackward && jHi < seq && !mhaExceptionalF32(kh[jHi*dk:], false)
+	// dV and dK outside the band's causal prefix sum only zeros when
+	// packed dO and Q are finite.
+	live := seq
+	if mhaTrimCausalBackward && jHi < seq && !mhaExceptionalF32(qb, false) && !mhaExceptionalF32(gb, false) {
+		live = jHi
+	}
+	if live < seq {
+		clear(partV[live*dk:])
+		clear(partK[live*dk:])
+	}
+	// Accelerate can consume the transposed views of P/dS directly, and
+	// write dQ into this head's columns of the interleaved output. Replay
+	// the ordinary products if a result needs the exceptional-value path.
+	width := seq
+	if compactDQ {
+		width = jHi
+	}
+	if accelerated && mhaBandAccelerateView != nil &&
+		mhaBandAccelerateView(da, kh, dQ[i0*dm+qOff:], iN, width, dk, seq, dk, dm, false) &&
+		mhaBandAccelerateView(sb, gb, partV, live, iN, dk, seq, dk, dk, true) &&
+		mhaBandAccelerateView(da, qb, partK, live, iN, dk, seq, dk, dk, true) {
+		return
+	}
+
+	ptP, dqbP := getF32Raw(2*seq*iN), getF32Raw(iN*dk)
+	defer putF32(ptP)
+	defer putF32(dqbP)
+	dqb := *dqbP
+	pt, dat := (*ptP)[:seq*iN], (*ptP)[seq*iN:]
 	if compactDQ {
 		for r := range iN {
 			copy(dat[r*jHi:][:jHi], da[r*seq:][:jHi])
@@ -859,12 +884,6 @@ func mhaBwdGemmBand(q, g, dQ, pack []float32, partK, partV []float32, geo mhaGeo
 	for r := range iN {
 		copy(dQ[(i0+r)*dm+qOff:(i0+r)*dm+qOff+dk], dqb[r*dk:(r+1)*dk])
 	}
-	// dV and dK outside the band's causal prefix sum only zeros when
-	// packed dO and Q are finite.
-	live := seq
-	if mhaTrimCausalBackward && jHi < seq && !mhaExceptionalF32(qb, false) && !mhaExceptionalF32(gb, false) {
-		live = jHi
-	}
 	for r := range iN {
 		pr := sb[r*seq : (r+1)*seq : (r+1)*seq]
 		dar := da[r*seq : (r+1)*seq : (r+1)*seq]
@@ -875,10 +894,6 @@ func mhaBwdGemmBand(q, g, dQ, pack []float32, partK, partV []float32, geo mhaGeo
 	}
 	mhaBandProduct(accelerated, pt, gb, partV, live, iN, dk, dk)
 	mhaBandProduct(accelerated, dat, qb, partK, live, iN, dk, dk)
-	if live < seq {
-		clear(partV[live*dk:])
-		clear(partK[live*dk:])
-	}
 }
 
 // mhaBwdScratch is the per-worker scratch of one backward head pass.
