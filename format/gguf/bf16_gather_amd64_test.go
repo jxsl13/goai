@@ -35,3 +35,37 @@ func TestBF16RawGatherMatchesScalar(t *testing.T) {
 		}
 	}
 }
+
+func TestBF16RawGatherBatchMatchesScalar(t *testing.T) {
+	if !rawBF16GatherAvailable {
+		t.Skip("AVX-512 gather unavailable")
+	}
+	const k, n = 137, 21
+	raw := make([]byte, n*k*2)
+	for i := range n * k {
+		value := float32((i*37)%109-54) / 17
+		binary.LittleEndian.PutUint16(raw[2*i:], uint16(math.Float32bits(value)>>16))
+	}
+	for _, rows := range []int{2, 4, 8} {
+		input, output := make([]float32, rows*k), make([]float32, rows*n)
+		for i := range input {
+			input[i] = float32((i*31)%89-44) / 19
+		}
+		if !bf16DecodeGatherBatch(input, raw, output, rows, n, k) {
+			t.Fatal("gather path declined valid input")
+		}
+		for r := range rows {
+			for col := range n {
+				want := float32(dotBF16Row(input[r*k:(r+1)*k], raw[col*2*k:(col+1)*2*k]))
+				got := output[r*n+col]
+				if math.Float32bits(got) != math.Float32bits(want) {
+					t.Fatalf("batch %d, row %d, col %d: got %08x, want %08x", rows, r, col, math.Float32bits(got), math.Float32bits(want))
+				}
+			}
+		}
+		input[(rows-1)*k+7] = math.Float32frombits(0xffc31234)
+		if bf16DecodeGatherBatch(input, raw, output, rows, n, k) {
+			t.Fatal("gather path accepted a NaN result")
+		}
+	}
+}
