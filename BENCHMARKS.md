@@ -59,6 +59,15 @@ On M2 Pro with eight workers, TinyLlama 1.1B with exact BF16 GGUF weights took 4
 
 On two Xeon 6975P-C runners, grouped resident BF16 Q/K/V and SwiGLU projections reduced SmolLM2-135M-Instruct one-token forward latency from 16.52–17.72 ms to 13.18–14.13 ms across six prompt and runner pairs. PyTorch 2.15 CPU took 26.84–28.25 ms. All GoAI logits matched exactly at one, two, four, and eight tokens. This path uses Go SIMD on amd64. [Paired trained-model results](https://github.com/jxsl13/goai/actions/runs/47592907298)
 
+Grouping the same resident projections also improved SmolLM2-135M-Instruct
+forwards on two Xeon 6975P-C runners with Go SIMD and four workers. Across
+six prompt and runner pairs per length, 16-token forwards went from
+38.79–41.45 ms to 35.67–38.28 ms, 24-token forwards from 46.18–49.87 ms to
+42.24–46.20 ms, and 32-token forwards from 57.83–64.24 ms to 53.85–59.29 ms.
+GoAI led the qualified llama.cpp comparison in every paired case and
+returned bit-identical logits to the ungrouped build.
+[Paired model comparisons](https://github.com/jxsl13/goai/actions/runs/47625921865)
+
 With four Linux amd64 workers, short full-width polling accelerates single-row
 resident BF16 projections. On EPYC 7763, SmolLM2 one-token forwards improved
 from 11.47–11.76 ms to 8.51–8.99 ms across three prompts. The fastest qualified
