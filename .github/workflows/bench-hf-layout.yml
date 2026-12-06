@@ -1,4 +1,4 @@
-name: Benchmark exact Intel AVX-512 multirow raw BF16 gathers
+name: Benchmark adjacent-weight Intel AVX-512 raw BF16 gathers
 on:
   workflow_dispatch:
 permissions:
@@ -19,7 +19,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/checkout@v7
         with:
-          ref: 90bbd560ac06bacd4235644676415a843a99dec5
+          ref: 42cf1fcb4b38e27b91a824a8d509b1d33798b2fb
           path: .baseline
       - uses: actions/checkout@v7
         with:
