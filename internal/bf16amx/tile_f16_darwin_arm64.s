@@ -55,6 +55,7 @@ TEXT ·packF16Four(SB), NOSPLIT, $0-24
 	ADD R3, R4, R5
 	ADD R3, R5, R6
 	LSR $2, R2, R2
+	MOVD $64, R7 // byte stride between features
 pack_half_loop:
 	VLD1.P 16(R1), [V0.S4]
 	VLD1.P 16(R4), [V1.S4]
@@ -72,14 +73,10 @@ pack_half_loop:
 	WORD $0x0E216929 // fcvtn v9.4h, v9.4s
 	WORD $0x0E21694A // fcvtn v10.4h, v10.4s
 	WORD $0x0E21696B // fcvtn v11.4h, v11.4s
-	VST1 [V8.H4], (R0)
-	ADD $64, R0, R0
-	VST1 [V9.H4], (R0)
-	ADD $64, R0, R0
-	VST1 [V10.H4], (R0)
-	ADD $64, R0, R0
-	VST1 [V11.H4], (R0)
-	ADD $64, R0, R0
+	VST1.P [V8.H4], (R0)(R7)
+	VST1.P [V9.H4], (R0)(R7)
+	VST1.P [V10.H4], (R0)(R7)
+	VST1.P [V11.H4], (R0)(R7)
 	SUBS $1, R2, R2
 	BNE pack_half_loop
 	RET
