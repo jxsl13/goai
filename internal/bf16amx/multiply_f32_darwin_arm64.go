@@ -56,8 +56,7 @@ var dequantizedF32Pool = sync.Pool{New: func() any { return new(dequantizedF32Sc
 func DequantizedF32(input, output []float32, m, n, k int,
 	parallel func(int, int, func(int, int)), decode func([]float32, int)) bool {
 	const maxWidth = 16384
-	if !available || m < tileF32 || n < 128 || n%tileF32 != 0 ||
-		k < 128 || k > maxWidth {
+	if n%tileF32 != 0 || !eligible(m, n, k, maxWidth) {
 		return false
 	}
 	const maxElements = 2 << 20 // 8 MiB packed activation budget

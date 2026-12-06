@@ -16,6 +16,9 @@ func TestKQuantAMXF32Prefill(t *testing.T) {
 	if !bf16amx.Eligible(32, 160, 256) {
 		t.Skip("requires physical M2 AMX")
 	}
+	t.Run("short", func(t *testing.T) {
+		checkKQuantAMXF32Prefill(t, 512, []int{16, 17, 31})
+	})
 	t.Run("standard", func(t *testing.T) {
 		checkKQuantAMXF32Prefill(t, 256, []int{32, 63, 128, 257, 513})
 	})

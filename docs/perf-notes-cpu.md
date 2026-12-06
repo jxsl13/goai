@@ -763,6 +763,12 @@ resident composite lesson is recorded on
 These are local same-machine kernel claims, not cross-library leadership
 evidence.
 
+## Short K-quant prefill on M2
+
+The default exact and SIMD F32 AMX paths accept eligible Q4_K and Q6_K
+prompts starting at 16 rows. Both paths pad incomplete activation tiles,
+and the exact path preserves ordered F64 accumulation.
+
 ## Half-precision AMX operands for K-quant prefill on M2
 
 Build with `GOEXPERIMENT=simd go build -tags amxhalf` to enable this path in
