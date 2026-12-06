@@ -74,16 +74,21 @@ func TestResidentBF16ExactWideRows(t *testing.T) {
 		for i := range rows * k {
 			input.Storage().F32()[i] = float32((i*31)%257-128) / 129
 		}
-		want, err := gguf.QMatMul(input, raw, gguf.BF16, n, k)
-		if err != nil {
-			t.Fatal(err)
-		}
-		got, err := handle.QMatMul(input)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !slices.EqualFunc(got.Storage().F32(), want.Storage().F32(), equalBits) {
-			t.Fatalf("resident result differs from the raw product for %d rows", rows)
+		for _, nonfinite := range []bool{false, true} {
+			if nonfinite {
+				input.Storage().F32()[(rows-1)*k] = math.Float32frombits(0xffc31234)
+			}
+			want, err := gguf.QMatMul(input, raw, gguf.BF16, n, k)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := handle.QMatMul(input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.EqualFunc(got.Storage().F32(), want.Storage().F32(), equalBits) {
+				t.Fatalf("resident result differs from the raw product for %d rows (nonfinite=%t)", rows, nonfinite)
+			}
 		}
 	}
 }
