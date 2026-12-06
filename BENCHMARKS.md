@@ -769,6 +769,8 @@ companion `testdata/bench_gpt_train_torch.py`; torch median of 12.*
 
 A December 6 retest on the same M2 Pro geometry measured 18.38 ms for Metal `LossAndGrad`, down from 21.64 ms before parallel transfers. PyTorch 2.15 MPS took 28.72 ms with a host copy of the loss and all gradients, and 14.83 ms with gradients left on the GPU. The six campaign medians use the same next-token targets and a host synchronization at each step. [Benchmark protocol and parity](https://github.com/jxsl13/goai/pull/1372)
 
+On the same M2 Pro GPT geometry, running the independent input and weight gradients concurrently reduced CPU objective time from 49.90 ms to 46.19 ms with eight workers. PyTorch 2.15 CPU measured 42.86 ms with eight threads. Six order-balanced campaigns excluded three warm-up steps per arm. The GoAI loss and all 77 parameter gradients matched byte for byte.
+
 | Objective + F32 AdamW | GoAI host-state control | GoAI resident session | PyTorch | Verdict |
 |---|---:|---:|---:|---|
 | Apple GPU | 9,081 tok/s | **16,485 tok/s** (15.530 ms) | torch-mps 9,889 tok/s (25.888 ms) | **GoAI 1.667×** |
