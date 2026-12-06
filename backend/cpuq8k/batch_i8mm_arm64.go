@@ -1,4 +1,4 @@
-//go:build q8k && cgo && q8ki8mm
+//go:build q8k && cgo && q8ki8mm && (darwin || linux)
 
 package cpuq8k
 
