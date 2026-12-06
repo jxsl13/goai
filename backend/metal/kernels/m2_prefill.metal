@@ -543,6 +543,18 @@ struct ShortDecodeShape {
 constant bool wideShortDecode [[function_constant(10)]];
 
 template<ushort Width>
+inline float short_decode_score(device const float *q, device const uchar *keys,
+                                ulong base, float scale) {
+    float dot = 0;
+    for (ushort d = 0; d < Width; d++) {
+        float k = halfKV ? float(((device const half *)keys)[base + d])
+                         : ((device const float *)keys)[base + d];
+        dot += q[d] * k;
+    }
+    return dot * scale;
+}
+
+template<ushort Width, bool LongCache>
 inline void short_decode_row(device const float *q, device const uchar *keys, device const uchar *values,
                              device float *out, constant ShortDecodeShape &s, threadgroup float *scores,
                              uint2 rowHead, ushort tid, ushort lane, ushort group) {
@@ -551,15 +563,12 @@ inline void short_decode_row(device const float *q, device const uchar *keys, de
     ulong queryBase = (ulong(query) * s.heads + head) * Width;
     constexpr ushort features = Width / 8;
     uint kvWidth = s.kvHeads * Width, kvOff = (head / (s.heads / s.kvHeads)) * Width;
-    if (tid < end) {
-        float dot = 0;
-        ulong base = ulong(tid) * kvWidth + kvOff;
-        for (ushort d = 0; d < Width; d++) {
-            float k = halfKV ? float(((device const half *)keys)[base + d])
-                             : ((device const float *)keys)[base + d];
-            dot += q[queryBase + d] * k;
+    if (LongCache) {
+        for (uint key = tid; key < end; key += 256) {
+            scores[key] = short_decode_score<Width>(q + queryBase, keys, ulong(key) * kvWidth + kvOff, s.scale);
         }
-        scores[tid] = dot * s.scale;
+    } else if (tid < end) {
+        scores[tid] = short_decode_score<Width>(q + queryBase, keys, ulong(tid) * kvWidth + kvOff, s.scale);
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
@@ -599,10 +608,18 @@ kernel void short_decode(device const float *q [[buffer(0)]], device const uchar
                          ushort group [[simdgroup_index_in_threadgroup]]) {
     threadgroup float scores[128];
     if (wideShortDecode) {
-        short_decode_row<128>(q, keys, values, out, s, scores, rowHead, tid, lane, group);
+        short_decode_row<128, false>(q, keys, values, out, s, scores, rowHead, tid, lane, group);
     } else {
-        short_decode_row<64>(q, keys, values, out, s, scores, rowHead, tid, lane, group);
+        short_decode_row<64, false>(q, keys, values, out, s, scores, rowHead, tid, lane, group);
     }
+}
+
+kernel void decode128_tiled(device const float *q [[buffer(0)]], device const uchar *keys [[buffer(1)]],
+                            device const uchar *values [[buffer(2)]], device float *out [[buffer(3)]],
+                            constant ShortDecodeShape &s [[buffer(4)]], threadgroup float *scores [[threadgroup(0)]],
+                            uint2 rowHead [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]],
+                            ushort lane [[thread_index_in_simdgroup]], ushort group [[simdgroup_index_in_threadgroup]]) {
+    short_decode_row<128, true>(q, keys, values, out, s, scores, rowHead, tid, lane, group);
 }
 
 // One SIMD group handles a rectangular array of 8x8 result fragments.
