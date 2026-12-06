@@ -22,3 +22,7 @@ func (*residentBF16Weight) matmulWide(_, _ []float32, _ int) bool { return false
 func checkpointBF16EightRows(*float32, *uint16, *float32, int, int, int) bool {
 	return false
 }
+
+func checkpointBF16SixteenRowKernel([]float32) func(*float32, *uint16, *float32, int, int, int) {
+	return nil
+}
