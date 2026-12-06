@@ -101,6 +101,29 @@ distance 1.28049e-05, and largest KL divergence 1.12853e-10 nats. It matched
 its own logits and continuations in all eight campaigns.
 [Per-vector differences, hashes and token IDs](model-quality.csv).
 
+## December 6 model recheck
+
+GoAI revision `aa56358a` ran with Go 1.27.4, cgo, and SIMD. MLX used
+the same 0.32.5 and MLX LM 0.32.2 versions as above. The pinned checkpoint,
+last-row projection, F32 weights and caches, and warm-up protocol were the
+same. The engine order alternated over four paired campaigns. The table
+takes the median of each campaign’s seven timed samples, then the median
+of the four campaigns.
+
+| Workload | GoAI, ms | MLX, ms | GoAI wins |
+|---|---:|---:|---:|
+| pp1 | 5.550 | 5.932 | 3/4 |
+| pp8 | 4.938 | 8.377 | 4/4 |
+| pp17 | 5.780 | 8.882 | 4/4 |
+| pp32 | 5.633 | 8.919 | 4/4 |
+| pp64 | 6.566 | 10.586 | 4/4 |
+| pp128 | 9.237 | 13.224 | 4/4 |
+| tg32 | 144.944 | 182.150 | 4/4 |
+
+All 72 top-logit choices and 1,152 greedy continuation tokens matched.
+Maximum absolute logit difference was 0.000111 and maximum relative L2
+distance was 5.77e-6. [Recheck samples](model-recheck-samples.csv).
+
 ## Implementation and reproduction
 
 An 8×8 matrix fragment stays in registers. Larger output tiles reuse each
