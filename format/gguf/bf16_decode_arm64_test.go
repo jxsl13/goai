@@ -2,35 +2,71 @@ package gguf
 
 import (
 	"encoding/binary"
+	"fmt"
 	"math"
 	"testing"
 )
 
 func TestBF16NativeDecodeMatchesPortableBits(t *testing.T) {
-	const n, k = 17, 12
-	raw := make([]byte, n*k*2)
-	for col := range n {
-		for feature := range k {
-			bits := uint16(0x3f00 + col + feature)
-			if col%5 == 0 && feature == 3 {
-				bits = 0x7fc0 + uint16(col)
-			}
-			binary.LittleEndian.PutUint16(raw[(col*k+feature)*2:], bits)
-		}
+	kernels := []struct {
+		rows int
+		run  func([]float32, []byte, []float32) bool
+	}{
+		{1, bf16DecodeNative},
+		{2, bf16DecodePairNative},
+		{4, bf16DecodeFourNative},
 	}
-	x := make([]float32, k)
-	for i := range x {
-		x[i] = float32(i-5) / 8
-	}
+	for _, kernel := range kernels {
+		for _, shape := range [][2]int{{17, 12}, {1025, 132}} {
+			n, k := shape[0], shape[1]
+			for _, nonfinite := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%dx%dx%d/nonfinite=%t", kernel.rows, n, k, nonfinite), func(t *testing.T) {
+					raw := make([]byte, n*k*2)
+					for col := range n {
+						for feature := range k {
+							bits := uint16(0x3900 + (col*23+feature*19)%2048)
+							if (col+feature)%2 == 0 {
+								bits |= 0x8000
+							}
+							if nonfinite && col%5 == 0 && feature == 3 {
+								bits = 0x7fc0 + uint16(col%64)
+							}
+							binary.LittleEndian.PutUint16(raw[(col*k+feature)*2:], bits)
+						}
+					}
+					x := make([]float32, kernel.rows*k)
+					for i := range x {
+						x[i] = float32((i*17)%137-68) / 64
+					}
+					if nonfinite {
+						x[(kernel.rows-1)*k+7] = math.Float32frombits(0xffc31234)
+					}
 
-	got := make([]float32, n)
-	if !bf16DecodeNative(x, raw, got) {
-		t.Fatal("BF16 decode did not use the ARM64 kernel")
-	}
-	for col, actual := range got {
-		want := float32(dotBF16Row(x, raw[col*k*2:][:k*2]))
-		if math.Float32bits(actual) != math.Float32bits(want) {
-			t.Fatalf("column %d: got bits %08x, want %08x", col, math.Float32bits(actual), math.Float32bits(want))
+					got := make([]float32, kernel.rows*n)
+					if !kernel.run(x, raw, got) {
+						t.Fatal("BF16 decode did not use the ARM64 kernel")
+					}
+					for col := range n {
+						weights := raw[col*k*2:][:k*2]
+						var want [4]float64
+						switch kernel.rows {
+						case 1:
+							want[0] = dotBF16Row(x, weights)
+						case 2:
+							want[0], want[1] = dotBF16Pair(x[:k], x[k:], weights)
+						case 4:
+							want[0], want[1], want[2], want[3] = dotBF16Four(x[:k], x[k:2*k], x[2*k:3*k], x[3*k:], weights)
+						}
+						for row := range kernel.rows {
+							actual := math.Float32bits(got[row*n+col])
+							expected := math.Float32bits(float32(want[row]))
+							if actual != expected {
+								t.Fatalf("row %d column %d: got bits %08x, want %08x", row, col, actual, expected)
+							}
+						}
+					}
+				})
+			}
 		}
 	}
 }

@@ -237,6 +237,9 @@ func QMatMul(x *tensor.Tensor, weight []byte, qt QuantType, n, k int) (*tensor.T
 	}
 
 	if qt == BF16 && m == 2 && xf32 != nil {
+		if bf16DecodePairNative(xf32[:2*k], weight, outf) {
+			return out, nil
+		}
 		first, second := xf32[:k], xf32[k:][:k]
 		qmatmulParallelChunks(n, 2*k, func(lo, hi int) {
 			for j := lo; j < hi; j++ {
@@ -248,6 +251,9 @@ func QMatMul(x *tensor.Tensor, weight []byte, qt QuantType, n, k int) (*tensor.T
 	}
 
 	if qt == BF16 && m == 4 && xf32 != nil {
+		if bf16DecodeFourNative(xf32[:4*k], weight, outf) {
+			return out, nil
+		}
 		first, second := xf32[:k], xf32[k:][:k]
 		third, fourth := xf32[2*k:][:k], xf32[3*k:][:k]
 		qmatmulParallelChunks(n, 4*k, func(lo, hi int) {
