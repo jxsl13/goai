@@ -19,7 +19,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/checkout@v7
         with:
-          ref: e85368fcd59cb5e61147c5a55cba5952dce6c7c7
+          ref: 92183de79bf7842755b3ce7e3ffe0e5101dcf9a9
           path: .baseline
       - uses: actions/checkout@v7
         with:
@@ -101,9 +101,9 @@ jobs:
       - name: Compare forwards and complete vocabulary outputs
         if: steps.features.outputs.supported == 'true'
         run: |
-          python testdata/cpu_prompt_model/compare.py --go "$RUNNER_TEMP/go-current" --previous "$RUNNER_TEMP/go-previous"             --model-dir "$RUNNER_TEMP/smollm2-hf" --workers "$(nproc)" --attention cpu --matmul cpu --samples 2 --lengths 8 16 24 32 48 64             --cpp "$RUNNER_TEMP/llama-worker" --libdir "$LLAMA_LIBDIR" --gguf "$RUNNER_TEMP/smollm2-bf16.gguf" --output results/model.csv
+          python testdata/cpu_prompt_model/compare.py --go "$RUNNER_TEMP/go-current" --previous "$RUNNER_TEMP/go-previous"             --model-dir "$RUNNER_TEMP/smollm2-hf" --workers "$(nproc)" --attention cpu --matmul cpu --samples 2 --lengths 9 17 31 32 63             --cpp "$RUNNER_TEMP/llama-worker" --libdir "$LLAMA_LIBDIR" --gguf "$RUNNER_TEMP/smollm2-bf16.gguf" --output results/model.csv
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: bf16-amd-avx512-long-linux-${{ matrix.lane }}
+          name: bf16-amd-avx512-mixed-linux-${{ matrix.lane }}
           path: results
