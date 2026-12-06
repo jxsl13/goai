@@ -98,17 +98,48 @@ func (p *workerPool) resize(width int) {
 	}
 }
 
-func (p *workerPool) run(w *weight, q []C.q8k_activation, dst []float32, tiles, limit, width int) bool {
+// readLockTeam returns the current team with mu read-locked.
+func (p *workerPool) readLockTeam(limit int) *C.q8k_team {
 	p.mu.RLock()
 	if p.width != limit {
 		p.mu.RUnlock()
 		p.resize(limit)
 		p.mu.RLock()
 	}
+	return p.team
+}
+
+func (p *workerPool) run(w *weight, q []C.q8k_activation, dst []float32, tiles, limit, width int) bool {
+	team := p.readLockTeam(limit)
 	defer p.mu.RUnlock()
-	if p.team == nil {
+	if team == nil {
 		return false
 	}
-	C.q8k_team_run(p.team, w.six, (*C.uint8_t)(&w.packed[0]), &q[0], (*C.float)(&dst[0]), C.int(tiles), C.int(len(q)), C.int(width))
+	C.q8k_team_run(team, w.six, (*C.uint8_t)(&w.packed[0]), &q[0], (*C.float)(&dst[0]), C.int(tiles), C.int(len(q)), C.int(width))
+	return true
+}
+
+func (p *workerPool) runGroup(w [3]*weight, q []C.q8k_activation, dst [3][]float32, limit, width int) bool {
+	team := p.readLockTeam(limit)
+	defer p.mu.RUnlock()
+	if team == nil {
+		return false
+	}
+	var six [3]C.int
+	var packed [3]*C.uint8_t
+	var output [3]*C.float
+	var tiles [3]C.int
+	for i, projection := range w {
+		if projection != nil {
+			six[i] = projection.six
+			packed[i] = (*C.uint8_t)(&projection.packed[0])
+			output[i] = (*C.float)(&dst[i][0])
+			tiles[i] = C.int(projection.rows / 4)
+		}
+	}
+	C.q8k_team_run_group(team, &q[0], C.int(len(q)), C.int(width),
+		six[0], packed[0], output[0], tiles[0],
+		six[1], packed[1], output[1], tiles[1],
+		six[2], packed[2], output[2], tiles[2])
 	return true
 }

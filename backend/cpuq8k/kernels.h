@@ -83,4 +83,8 @@ void q8k_team_park_idle(q8k_team *team);
 void q8k_team_run(q8k_team *team, int q6, const uint8_t *weights,
                   const q8k_activation *x, float *dst, int tiles, int blocks,
                   int limit);
+void q8k_team_run_group(q8k_team *t, const q8k_activation *x, int blocks,
+                        int limit, int q0, const uint8_t *w0, float *d0, int n0,
+                        int q1, const uint8_t *w1, float *d1, int n1, int q2,
+                        const uint8_t *w2, float *d2, int n2);
 #endif

@@ -35,8 +35,19 @@ static void *exercise(void *arg) {
     q8k_activation x[4] = {{0}};
     x[0].scale = (float)(c->id * 1000 + j);
     out[0] = out[4 * tiles + 1] = -1;
-    q8k_team_run(c->team, q6, w, x, out + 1, tiles, blocks,
-                 1 + (j + c->id) % c->width);
+    int limit = 1 + (j + c->id) % c->width;
+    if (j % 3 == 0) {
+      q8k_team_run(c->team, q6, w, x, out + 1, tiles, blocks, limit);
+    } else {
+      int n0 = 1 + tiles / 3;
+      int n2 = j % 3 == 2 ? (tiles - n0) / 2 : 0;
+      int n1 = tiles - n0 - n2;
+      q8k_team_run_group(c->team, x, blocks, limit,
+                         q6, w, out + 1, n0,
+                         q6, w + n0 * stride, out + 1 + 4 * n0, n1,
+                         q6, w + (n0 + n1) * stride,
+                         out + 1 + 4 * (n0 + n1), n2);
+    }
     for (int t = 0; t < tiles; ++t)
       for (int r = 0; r < 4; ++r)
         assert(out[1 + 4 * t + r] == x[0].scale + w[t * stride + r]);

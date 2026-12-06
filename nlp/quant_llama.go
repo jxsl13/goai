@@ -228,7 +228,7 @@ func (m *QuantLlama) logitsFromHidden(ctx *backend.Context, x *tensor.Tensor) (*
 // quantAttentionProjections keeps the accelerator and recorded QuantLinear
 // routes intact, but coalesces eager CPU M1 Q/K/V row work behind one fan-out.
 func quantAttentionProjections(ctx *backend.Context, b *QuantBlock, x *tensor.Tensor) (_, _, _ *tensor.Tensor, err error) {
-	if outs, handled, err := nn.TryResidentBF16Group(ctx, x, b.Wq, b.Wk, b.Wv); handled {
+	if outs, handled, err := nn.TryResidentQuantGroup(ctx, x, b.Wq, b.Wk, b.Wv); handled {
 		return outs[0], outs[1], outs[2], err
 	}
 	projectionBackend := backend.Default()

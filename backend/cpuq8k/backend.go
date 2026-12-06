@@ -56,7 +56,16 @@ func init() {
 	if cores := int(C.q8k_core_limit()); cores > 0 {
 		limit = min(limit, cores)
 	}
-	backend.Register(&provider{cpu: cpu, mha: mha, fuser: fuser, pool: &workerPool{limit: limit, groupLimit: int(C.q8k_group_limit())}})
+	p := &provider{cpu: cpu, mha: mha, fuser: fuser, pool: &workerPool{
+		limit: limit, groupLimit: int(C.q8k_group_limit()),
+	}}
+	// The shared submission improves the M2 Pro cluster-sized worker
+	// group. Other hosts retain the established per-projection scheduling.
+	if p.pool.groupLimit > 0 {
+		backend.Register(&groupedProvider{p})
+	} else {
+		backend.Register(p)
+	}
 }
 
 // A resident weight owns a lossless packed snapshot. The ordinary CPU path
