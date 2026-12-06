@@ -1,21 +1,16 @@
-//go:build cgo && goexperiment.simd
+//go:build goexperiment.simd
 
 package cpu
 
-import (
-	"simd/archsimd"
-	"syscall"
-)
-
-var m2CheckpointAMXPhysical = func() bool {
-	if m2ProjectionWorkers < 8 {
-		return false
-	}
-	guest, err := syscall.SysctlUint32("kern.hv_vmm_present")
-	return err == nil && guest == 0
-}()
+import "simd/archsimd"
 
 func matmulAMXCheckpoint(x, weights, dst []float32, m, k, n, lda, ldb int) {
+	matmulAMXPackedWeights(x, dst, m, k, n, lda, func(panel []float32, col int) {
+		packAMXCheckpointPanel(panel, weights[col*ldb:], k, ldb, 32)
+	})
+}
+
+func matmulAMXPackedWeights(x, dst []float32, m, k, n, lda int, packWeights func([]float32, int)) {
 	const tile = 32
 	fullRows := m &^ (tile - 1)
 	remainder := m - fullRows
@@ -43,7 +38,7 @@ func matmulAMXCheckpoint(x, weights, dst []float32, m, k, n, lda, ldb int) {
 		}
 		for p := lo; p < hi; p++ {
 			col := p * tile
-			packAMXCheckpointPanel(b, weights[col*ldb:], k, ldb, tile)
+			packWeights(b, col)
 			for row := 0; row < fullRows; row += tile {
 				gemmF32TileAMX32x32(&a[row*k], &b[0], &dst[row*n+col], k, n)
 			}
@@ -59,7 +54,8 @@ func matmulAMXCheckpoint(x, weights, dst []float32, m, k, n, lda, ldb int) {
 
 func packAMXCheckpointPanel(dst, weights []float32, k, stride, rows int) {
 	const width = 32
-	for col := 0; col < rows; col += 4 {
+	fullRows := rows &^ 3
+	for col := 0; col < fullRows; col += 4 {
 		w0, w1 := weights[col*stride:][:k], weights[(col+1)*stride:][:k]
 		w2, w3 := weights[(col+2)*stride:][:k], weights[(col+3)*stride:][:k]
 		for p := 0; p < k; p += 4 {
@@ -72,6 +68,11 @@ func packAMXCheckpointPanel(dst, weights []float32, k, stride, rows int) {
 			checkpointFloat(lo0.InterleaveHi(lo1)).Store(tile[width:])
 			checkpointFloat(hi0.InterleaveLo(hi1)).Store(tile[2*width:])
 			checkpointFloat(hi0.InterleaveHi(hi1)).Store(tile[3*width:])
+		}
+	}
+	for col := fullRows; col < rows; col++ {
+		for feature, value := range weights[col*stride:][:k] {
+			dst[feature*width+col] = value
 		}
 	}
 }

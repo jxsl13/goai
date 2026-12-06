@@ -49,6 +49,14 @@ var m2ProjectionWorkers = func() int {
 	return workers
 }()
 
+var m2CheckpointAMXPhysical = func() bool {
+	if m2ProjectionWorkers < 8 {
+		return false
+	}
+	guest, err := syscall.SysctlUint32("kern.hv_vmm_present")
+	return err == nil && guest == 0
+}()
+
 func init() {
 	if accel.SGEMM != nil {
 		gemmF32Accel = func(a, b, c []float32, m, k, n int) bool {
