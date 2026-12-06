@@ -259,13 +259,13 @@ static inline void pack_q6_i8mm(i8mm_panel panel, const q6_tile *w) {
 I8MM_INLINE void dot_q4_pairs(const q8k_activation *x, const q4_tile *w,
                              const i8mm_panel panel, const int8_t *input,
                              int blocks, int pairs, float32x4_t *out) {
-  int32x4_t sum01[2], sum23[2];
+  int32x4_t sum01[3], sum23[3];
   for (int p = 0; p < pairs; ++p) {
     sum01[p] = vdupq_n_s32(0);
     sum23[p] = vdupq_n_s32(0);
   }
   for (int h = 0; h < 4; ++h) {
-    int32x4_t lo01[2], lo23[2], hi01[2], hi23[2];
+    int32x4_t lo01[3], lo23[3], hi01[3], hi23[3];
     for (int p = 0; p < pairs; ++p) {
       lo01[p] = vdupq_n_s32(0);
       lo23[p] = vdupq_n_s32(0);
@@ -309,7 +309,7 @@ I8MM_INLINE void dot_q4_pairs(const q8k_activation *x, const q4_tile *w,
 I8MM_INLINE void dot_q6_pairs(const q8k_activation *x, const q6_tile *w,
                              const i8mm_panel panel, const int8_t *input,
                              int blocks, int pairs, float32x4_t *out) {
-  int32x4_t sum01[2], sum23[2];
+  int32x4_t sum01[3], sum23[3];
   for (int p = 0; p < pairs; ++p) {
     sum01[p] = vdupq_n_s32(0);
     sum23[p] = vdupq_n_s32(0);
@@ -346,8 +346,11 @@ I8MM void q8k_matmat_i8mm(int q6, const uint8_t *weights, const q8k_activation *
   int paired = rows & ~1;
 #ifdef __APPLE__
   // Two row pairs reuse weight loads in the measured short-prompt range.
+  // Six rows fill three pairs, with no second pass over the weight panel.
+  const int six_rows = rows == 6;
   const int four_rows = rows <= 32;
 #else
+  const int six_rows = 0;
   const int four_rows = 0;
 #endif
   // Keep the block accumulation order for each live output row.
@@ -361,6 +364,12 @@ I8MM void q8k_matmat_i8mm(int q6, const uint8_t *weights, const q8k_activation *
         const q6_tile *w = (const q6_tile *)weights_tile + b;
         pack_q6_i8mm(panel, w);
         int row = 0;
+        if (six_rows) {
+          float32x4_t z[6];
+          dot_q6_pairs(x+b, w, panel, input+(size_t)b*512, blocks, 3, z);
+          for (; row < 6; ++row)
+            acc[row] = vaddq_f32(acc[row], z[row]);
+        }
         if (four_rows) {
           for (; row+3 < paired; row += 4) {
             const q8k_activation *x0 = x + (size_t)row*blocks + b;
@@ -383,6 +392,12 @@ I8MM void q8k_matmat_i8mm(int q6, const uint8_t *weights, const q8k_activation *
         const q4_tile *w = (const q4_tile *)weights_tile + b;
         pack_q4_i8mm(panel, w);
         int row = 0;
+        if (six_rows) {
+          float32x4_t z[6];
+          dot_q4_pairs(x+b, w, panel, input+(size_t)b*512, blocks, 3, z);
+          for (; row < 6; ++row)
+            acc[row] = vaddq_f32(acc[row], z[row]);
+        }
         if (four_rows) {
           for (; row+3 < paired; row += 4) {
             const q8k_activation *x0 = x + (size_t)row*blocks + b;

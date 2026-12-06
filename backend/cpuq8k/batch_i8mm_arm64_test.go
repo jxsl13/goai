@@ -25,7 +25,7 @@ func TestI8MMBatchMatchesIndividual(t *testing.T) {
 	p := cpu.(backend.ResidentQuantMatMuler)
 	sizes := []int{17}
 	if runtime.GOOS == "darwin" {
-		sizes = append(sizes, 4, 5, 8, 12)
+		sizes = append(sizes, 4, 5, 6, 8, 12)
 	}
 	for _, rows := range sizes {
 		t.Run(strconv.Itoa(rows), func(t *testing.T) {
@@ -99,7 +99,7 @@ func TestI8MMShortGroupMatchesIndependent(t *testing.T) {
 	if !ok || !group.SupportsResidentQuantGroupRows(17) {
 		t.Skip("requires an Apple I8MM native projection group")
 	}
-	for _, rows := range []int{4, 5, 17} {
+	for _, rows := range []int{4, 5, 6, 17} {
 		t.Run(strconv.Itoa(rows), func(t *testing.T) {
 			testI8MMShortGroupRows(t, group, rows)
 		})
