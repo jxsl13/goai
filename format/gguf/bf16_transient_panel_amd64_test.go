@@ -10,18 +10,30 @@ func TestBF16TransientPanelMatchesScalar(t *testing.T) {
 	if !rawBF16GatherAvailable && !rawBF16ContiguousAVX512Available {
 		t.Skip("raw BF16 AVX-512 unavailable")
 	}
+	checkBF16PanelProducts(t, []int{64, 96, 128, 256}, bf16DecodePackedAVX512)
+}
+
+func TestBF16LongAVXMatchesScalar(t *testing.T) {
+	if !rawBF16AVX2Available && !rawBF16GatherAvailable {
+		t.Skip("raw BF16 AVX unavailable")
+	}
+	checkBF16PanelProducts(t, []int{257, 272, 384, 512, 513}, bf16DecodeLongAVX)
+}
+
+func checkBF16PanelProducts(t *testing.T, shapes []int, product func([]float32, []byte, []float32, int, int, int) bool) {
+	t.Helper()
 	const k, n = 136, 137
 	raw := make([]byte, n*k*2)
 	for i := range n * k {
 		value := float32((i*37)%109-54) / 17
 		binary.LittleEndian.PutUint16(raw[2*i:], uint16(math.Float32bits(value)>>16))
 	}
-	for _, rows := range []int{64, 96, 128, 256} {
+	for _, rows := range shapes {
 		in, out := make([]float32, rows*k), make([]float32, rows*n)
 		for i := range in {
 			in[i] = float32((i*31)%89-44) / 19
 		}
-		if !bf16DecodePackedAVX512(in, raw, out, rows, n, k) {
+		if !product(in, raw, out, rows, n, k) {
 			t.Fatalf("declined eligible shape with %d rows", rows)
 		}
 		for r := range rows {
