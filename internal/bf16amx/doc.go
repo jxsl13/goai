@@ -1,2 +1,2 @@
-// Package bf16amx shares exact Apple M2 tiles for BF16 and dequantized weights.
+// Package bf16amx shares packed Apple AMX tiles for BF16 and quantized weights.
 package bf16amx

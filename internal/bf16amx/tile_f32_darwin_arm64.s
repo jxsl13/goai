@@ -89,8 +89,8 @@
 	AMX_FMA32_R25; \
 	AMX_FMA32_R26
 
-// func gemmF32TileAMX32x32(apack, bpack, c *float32, k, ldc int)
-TEXT ·gemmF32TileAMX32x32(SB), NOSPLIT, $0-40
+// func TileF32(apack, bpack, c *float32, k, ldc int)
+TEXT ·TileF32(SB), NOSPLIT, $0-40
 	MOVD apack+0(FP), R0
 	MOVD bpack+8(FP), R1
 	MOVD c+16(FP), R2

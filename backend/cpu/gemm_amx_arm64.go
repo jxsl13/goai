@@ -4,7 +4,7 @@ package cpu
 
 // Raw Apple-AMX F32 GEMM driver (ADR-0027, Path B — pure Go, no cgo). The
 // dense 32-aligned interior runs the 32×32 AMX tile kernel in
-// gemm_amx_arm64.s (see that file for the encoding + preemption-safety
+// internal/bf16amx (see its assembly for the encoding and preemption-safety
 // story); the m%32 / n%32 tails reuse the ADR-0026 NEON band kernels. Both
 // operands are pre-packed so the tile streams its A columns and B rows with
 // 256-byte quad loads:
@@ -27,14 +27,9 @@ import (
 	"sync/atomic"
 	"syscall"
 	"unsafe"
-)
 
-// gemmF32TileAMX32x32 computes one dense 32×32 store-once tile on the AMX
-// unit; apack/bpack are 256-byte-aligned packed panels (see gemm_amx_arm64.s).
-// k must be ≥ 1.
-//
-//go:noescape
-func gemmF32TileAMX32x32(apack, bpack, c *float32, k, ldc int)
+	"github.com/jxsl13/goai/internal/bf16amx"
+)
 
 func init() {
 	brand, err := syscall.Sysctl("machdep.cpu.brand_string")
@@ -140,7 +135,7 @@ func gemmF32AMXCompute(A, B, C []float32, m, k, n int) bool {
 			gr, gc := s/sgCols, s%sgCols
 			for rt := gr * gRows; rt < min((gr+1)*gRows, rowT); rt++ {
 				for ct := gc * gCols; ct < min((gc+1)*gCols, colT); ct++ {
-					gemmF32TileAMX32x32(&ap[rt*k*32], &bp[ct*k*32], &C[(rt*32)*n+ct*32], k, n)
+					bf16amx.TileF32(&ap[rt*k*32], &bp[ct*k*32], &C[(rt*32)*n+ct*32], k, n)
 				}
 			}
 		}
