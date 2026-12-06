@@ -599,6 +599,12 @@ int mtl_patch_embed_sequence_backward_f32(
 // targets, and parameters in ViT.Params order; outputs contains scalar loss
 // followed by one gradient per parameter. All addresses are consumed
 // synchronously and retained nowhere.
+uintptr_t mtl_vit_inference_session_new(
+    const uintptr_t* inputs, int depth, int batch, int patches, int patchDim,
+    int dim, int hidden, int heads, int classes, float eps1, float eps2, float finalEps, int* status);
+int mtl_vit_inference_session_forward(uintptr_t handle, const float* patches, float* output);
+void mtl_vit_inference_session_close(uintptr_t handle);
+
 int mtl_vit_forward_f32(
     const uintptr_t* inputs, uintptr_t output,
     int depth, int batch, int patches, int patchDim,

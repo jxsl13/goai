@@ -11662,6 +11662,105 @@ int mtl_vit_forward_f32(
                             dim, hidden, heads, classes, eps1, eps2, finalEps, false);
 }
 
+@interface GOAIViTInferenceSession : NSObject
+@property(nonatomic, strong) MPSGraph* graph;
+@property(nonatomic, strong) NSDictionary* feeds;
+@property(nonatomic, strong) NSDictionary* results;
+@property(nonatomic, strong) id<MTLBuffer> patches;
+@property(nonatomic, strong) id<MTLBuffer> logits;
+@property(nonatomic) size_t patchBytes;
+@property(nonatomic) size_t logitBytes;
+@end
+
+@implementation GOAIViTInferenceSession
+@end
+
+uintptr_t mtl_vit_inference_session_new(
+    const uintptr_t* inputs, int depth, int batch, int patches, int patchDim,
+    int dim, int hidden, int heads, int classes, float eps1, float eps2, float finalEps, int* status) {
+    if (!status) return 0;
+    *status = ensure_init();
+    if (*status != 0) return 0;
+    if (!inputs || depth < 1 || depth > VIT_FORWARD_MAX_DEPTH ||
+        batch <= 0 || patches <= 0 || patchDim <= 0 || dim <= 0 || hidden <= 0 ||
+        heads <= 0 || dim % heads != 0 || classes <= 0) {
+        *status = -6;
+        return 0;
+    }
+    OP_BEGIN;
+    @autoreleasepool {
+        int slot = ensure_vit_objective_graph(
+            depth, batch, patches, patchDim, dim, hidden, heads, classes, false);
+        if (slot < 0) {
+            *status = slot;
+            return 0;
+        }
+        GOAIViTInferenceSession* session = [GOAIViTInferenceSession new];
+        session.graph = gViTObjectiveGraphs[slot];
+        session.patchBytes = (size_t)batch * patches * patchDim * sizeof(float);
+        session.logitBytes = (size_t)batch * classes * sizeof(float);
+        session.patches = [gDevice newBufferWithLength:session.patchBytes options:MTLResourceStorageModeShared];
+        session.logits = [gDevice newBufferWithLength:session.logitBytes options:MTLResourceStorageModeShared];
+        *status = -2;
+        if (!session.patches || !session.logits) return 0;
+
+        int epsIndex = 2 + 8 + 12 * depth;
+        float eps[3] = {eps1, eps2, finalEps};
+        NSMutableDictionary* feeds = [NSMutableDictionary dictionaryWithCapacity:epsIndex+3];
+        for (int i = 0; i < epsIndex+3; ++i) {
+            MPSGraphTensor* node = gViTObjectiveInputs[slot][i];
+            if (!node) continue;
+            NSArray<NSNumber*>* shape = node.shape;
+            id<MTLBuffer> buffer = session.patches;
+            if (i != 0) {
+                size_t length = sizeof(float);
+                for (NSNumber* axis in shape) length *= axis.unsignedLongLongValue;
+                const void* src = i < epsIndex ? (const void*)inputs[i] : &eps[i-epsIndex];
+                if (!src) {
+                    *status = -6;
+                    return 0;
+                }
+                buffer = [gDevice newBufferWithBytes:src length:length options:MTLResourceStorageModeShared];
+            }
+            if (!buffer) return 0;
+            MPSGraphTensorData* data = [[MPSGraphTensorData alloc] initWithMTLBuffer:buffer
+                shape:shape dataType:MPSDataTypeFloat32];
+            if (!data) return 0;
+            feeds[node] = data;
+        }
+        MPSGraphTensor* logits = gViTObjectiveOutputs[slot][0];
+        MPSGraphTensorData* result = [[MPSGraphTensorData alloc] initWithMTLBuffer:session.logits
+            shape:logits.shape dataType:MPSDataTypeFloat32];
+        if (!result) return 0;
+        session.feeds = feeds;
+        session.results = @{logits:result};
+        *status = 0;
+        return (uintptr_t)CFBridgingRetain(session);
+    }
+}
+
+int mtl_vit_inference_session_forward(uintptr_t handle, const float* patches, float* output) {
+    if (!handle || !patches || !output) return -6;
+    OP_BEGIN;
+    @autoreleasepool {
+        GOAIViTInferenceSession* session = (__bridge GOAIViTInferenceSession*)(void*)handle;
+        memcpy(session.patches.contents, patches, session.patchBytes);
+        MPSCommandBuffer* cmd = [MPSCommandBuffer commandBufferFromCommandQueue:gQueue];
+        if (!cmd) return -3;
+        [session.graph encodeToCommandBuffer:cmd feeds:session.feeds targetOperations:nil
+                           resultsDictionary:session.results executionDescriptor:nil];
+        [cmd commit];
+        [cmd waitUntilCompleted];
+        if (cmd.status != MTLCommandBufferStatusCompleted) return -4;
+        memcpy(output, session.logits.contents, session.logitBytes);
+        return 0;
+    }
+}
+
+void mtl_vit_inference_session_close(uintptr_t handle) {
+    if (handle) CFRelease((CFTypeRef)(void*)handle);
+}
+
 // ---- Cached complete causal GPT objective and parameter-gradient graphs ---
 #define GPT_OBJECTIVE_MAX_DEPTH 8
 #define GPT_OBJECTIVE_MAX_PARAMS (5 + 12 * GPT_OBJECTIVE_MAX_DEPTH)

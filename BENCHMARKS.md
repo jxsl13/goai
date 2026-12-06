@@ -911,6 +911,13 @@ across the compared GoAI builds. In a separate same-weight run compiled
 MLX took 2.478 ms for one image and 4.857 ms for four with host outputs.
 GoAI took 4.259 ms and 6.036 ms in that run.
 
+`ViT.NewInferenceSession` captures the model's F32 weights for repeated
+fixed-batch forwards. On the M2 Pro, the resident Metal session reduced the
+one-image 224×224 forward from 3.957 ms to 2.564 ms, with identical logits.
+In a separate same-weight run with host outputs, four images took 4.673 ms
+in GoAI and 4.852 ms in compiled MLX. MLX took 2.555 ms for one image
+versus 3.140 ms for GoAI in that run.
+
 ### CNN graph on M2 Pro
 
 `CNN.Forward` can submit the full inference graph to Metal in one command
