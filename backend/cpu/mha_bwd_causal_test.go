@@ -432,6 +432,8 @@ func TestMHABwdCausalFrozenCurrentExact(t *testing.T) {
 		{name: "seq257_noncausal_d7_alibi_control", seq: 257, heads: 2, kvHeads: 2, dk: 7, causal: false, alibi: true},
 		{name: "seq257_finite_overflow_multiband_d64", seq: 257, heads: 1, kvHeads: 1, dk: 64, causal: true, kind: frozenMhaOverflow},
 		{name: "seq512_mha_d64", seq: 512, heads: 8, kvHeads: 8, dk: 64, causal: true},
+		{name: "seq512_underflow_negative_zero_d64", seq: 512, heads: 1, kvHeads: 1, dk: 64, causal: true, kind: frozenMhaUnderflowNegativeZero},
+		{name: "seq512_finite_overflow_d64", seq: 512, heads: 1, kvHeads: 1, dk: 64, causal: true, kind: frozenMhaOverflow},
 		{name: "seq512_batch2_per_sequence256_d17", seq: 512, heads: 2, kvHeads: 1, dk: 17, batch: 2, causal: true},
 		{name: "finite_overflow_reachability", seq: 16, heads: 1, kvHeads: 1, dk: 3, causal: true, kind: frozenMhaOverflow},
 	}
@@ -441,6 +443,7 @@ func TestMHABwdCausalFrozenCurrentExact(t *testing.T) {
 	}{
 		{name: "reachability", seq: 16, dk: 1},
 		{name: "multiband", seq: 129, dk: 17},
+		{name: "accelerate_band", seq: 512, dk: 64},
 	} {
 		for input := range 4 {
 			for valueKind, valueName := range []string{"NaN", "+Inf", "-Inf"} {

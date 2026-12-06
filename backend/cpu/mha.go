@@ -178,6 +178,7 @@ func mhaFwdGemmF32(q, k, v, out []float32, g mhaGeo) {
 // mhaFwdGemmBand runs the forward pipeline for rows [i0,i0+iN) of head h.
 func mhaFwdGemmBand(q, kt, vh, out []float32, g mhaGeo, h, i0, iN int) {
 	sk, dk, dm := g.sk, g.dk, g.dm
+	accelerated := mhaAcceleratedBand(g)
 	kv := h / g.rep
 	kth := kt[kv*dk*sk : (kv+1)*dk*sk]
 	vhh := vh[kv*sk*dk : (kv+1)*sk*dk]
@@ -198,7 +199,7 @@ func mhaFwdGemmBand(q, kt, vh, out []float32, g mhaGeo, h, i0, iN int) {
 	if g.causal {
 		jHi = min((g.off+i0+iN+15)&^15, sk)
 	}
-	gemmF32RowsCols(qb, kth, sb, 0, iN, dk, sk, 0, jHi)
+	mhaBandProduct(accelerated, qb, kth, sb, iN, dk, sk, jHi)
 	mhaSoftmaxBandF32(sb, g, h, i0, iN)
 	// P·V. The score gemm above is column-bounded to jHi but the P·V contraction was
 	// not — it multiplied the full sk columns even though the softmax zeroed every
@@ -213,9 +214,9 @@ func mhaFwdGemmBand(q, kt, vh, out []float32, g mhaGeo, h, i0, iN int) {
 		for r := 1; r < iN; r++ {
 			copy(sb[r*jHi:r*jHi+jHi], sb[r*sk:r*sk+jHi])
 		}
-		gemmF32Rows(sb, vhh, ob, 0, iN, jHi, dk)
+		mhaBandProduct(accelerated, sb, vhh, ob, iN, jHi, dk, dk)
 	} else {
-		gemmF32Rows(sb, vhh, ob, 0, iN, sk, dk)
+		mhaBandProduct(accelerated, sb, vhh, ob, iN, sk, dk, dk)
 	}
 	for r := range iN {
 		copy(out[(i0+r)*dm+qOff:(i0+r)*dm+qOff+dk], ob[r*dk:(r+1)*dk])
@@ -789,6 +790,7 @@ func mhaBwdGemmF32(q, k, v, g, dQ, dK, dV []float32, geo mhaGeo) {
 // h, writing that band's dQ rows and its dK/dV partials (partK/partV, [sk,dk]).
 func mhaBwdGemmBand(q, g, dQ, pack []float32, partK, partV []float32, geo mhaGeo, h, i0, iN int) {
 	seq, dk, dm := geo.sq, geo.dk, geo.dm
+	accelerated := mhaAcceleratedBand(geo)
 	kv := h / geo.rep
 	kvStride := 3 * dk * seq
 	kt := pack[kv*kvStride : kv*kvStride+dk*seq]
@@ -818,9 +820,9 @@ func mhaBwdGemmBand(q, g, dQ, pack []float32, partK, partV []float32, geo mhaGeo
 	if geo.causal {
 		jHi = min((i0+iN+15)&^15, seq)
 	}
-	gemmF32RowsCols(qb, kt, sb, 0, iN, dk, seq, 0, jHi)
+	mhaBandProduct(accelerated, qb, kt, sb, iN, dk, seq, jHi)
 	mhaSoftmaxBandF32(sb, geo, h, i0, iN)
-	gemmF32RowsCols(gb, vt, da, 0, iN, dk, seq, 0, jHi)
+	mhaBandProduct(accelerated, gb, vt, da, iN, dk, seq, jHi)
 	// dS = scale·P∘(dA − rowdot), rowdot = Σ_j P·dA in f64, on each row's live
 	// [jmin,jmax) span; the masked span is explicitly zeroed so the dSᵀ·Q
 	// partial gemm adds exactly 0 for it.
@@ -847,12 +849,12 @@ func mhaBwdGemmBand(q, g, dQ, pack []float32, partK, partV []float32, geo mhaGeo
 		for r := range iN {
 			copy(dat[r*jHi:][:jHi], da[r*seq:][:jHi])
 		}
-		gemmF32Rows(dat, kh, dqb, 0, iN, jHi, dk)
+		mhaBandProduct(accelerated, dat, kh, dqb, iN, jHi, dk, dk)
 	}
 	// Preserve the full contraction when adding the omitted zeros could
 	// change the sign of a zero or an exceptional result.
 	if !compactDQ || mhaExceptionalF32(dqb, true) {
-		gemmF32Rows(da, kh, dqb, 0, iN, seq, dk)
+		mhaBandProduct(accelerated, da, kh, dqb, iN, seq, dk, dk)
 	}
 	for r := range iN {
 		copy(dQ[(i0+r)*dm+qOff:(i0+r)*dm+qOff+dk], dqb[r*dk:(r+1)*dk])
@@ -871,8 +873,8 @@ func mhaBwdGemmBand(q, g, dQ, pack []float32, partK, partV []float32, geo mhaGeo
 			dat[j*iN+r] = dar[j]
 		}
 	}
-	gemmF32Rows(pt, gb, partV, 0, live, iN, dk)
-	gemmF32Rows(dat, qb, partK, 0, live, iN, dk)
+	mhaBandProduct(accelerated, pt, gb, partV, live, iN, dk, dk)
+	mhaBandProduct(accelerated, dat, qb, partK, live, iN, dk, dk)
 	if live < seq {
 		clear(partV[live*dk:])
 		clear(partK[live*dk:])
