@@ -8485,7 +8485,9 @@ static BOOL encode_cached_attention(void *rec, id<MTLBuffer> q, id<MTLBuffer> k,
 
 static BOOL encode_short_decode(void *rec, void *qh, void *kh, void *vh, void *oh, int qOff,
                                 int queries, int keys, int heads, int kvHeads, int dk, float scale, bool halfKV) {
-    if (!m2PrefillSource || queries < 1 || keys < queries || keys >= 128 || heads < 1 || kvHeads < 1 || heads % kvHeads) return NO;
+    // Cap one-query 128-wide score scratch at 4 KiB per group.
+    int maxKeys = dk == 128 && queries == 1 ? 1024 : 127;
+    if (!m2PrefillSource || queries < 1 || keys < queries || keys > maxKeys || heads < 1 || kvHeads < 1 || heads % kvHeads) return NO;
     id<MTLBuffer> q = (__bridge id<MTLBuffer>)qh, k = (__bridge id<MTLBuffer>)kh;
     id<MTLBuffer> v = (__bridge id<MTLBuffer>)vh, out = (__bridge id<MTLBuffer>)oh;
     size_t queryBytes = (size_t)queries * heads * dk * sizeof(float);
@@ -8494,21 +8496,24 @@ static BOOL encode_short_decode(void *rec, void *qh, void *kh, void *vh, void *o
     if (offset + queryBytes > q.length || queryBytes > out.length || cacheBytes > k.length || cacheBytes > v.length) return NO;
 
     bool wide = dk == 128;
-    int index = wide ? 2 : (int)halfKV;
-    static dispatch_once_t init[3];
-    static id<MTLComputePipelineState> pipelines[3];
+    bool longCache = keys >= 128;
+    int index = longCache ? 3 : (wide ? 2 : (int)halfKV);
+    static dispatch_once_t init[4];
+    static id<MTLComputePipelineState> pipelines[4];
     dispatch_once(&init[index], ^{
         MTLFunctionConstantValues *constants = [MTLFunctionConstantValues new];
         [constants setConstantValue:&halfKV type:MTLDataTypeBool atIndex:2];
-        [constants setConstantValue:&wide type:MTLDataTypeBool atIndex:10];
-        id<MTLFunction> fn = [m2_prefill_library() newFunctionWithName:@"short_decode" constantValues:constants error:NULL];
+        if (!longCache) [constants setConstantValue:&wide type:MTLDataTypeBool atIndex:10];
+        NSString *name = longCache ? @"decode128_tiled" : @"short_decode";
+        id<MTLFunction> fn = [m2_prefill_library() newFunctionWithName:name constantValues:constants error:NULL];
         if (fn) pipelines[index] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
     id<MTLComputePipelineState> pipe = pipelines[index];
     if (pipe.threadExecutionWidth != 32 || pipe.maxTotalThreadsPerThreadgroup < 256) return NO;
     struct { uint32_t keys, heads, kvHeads, queries; float scale; } shape = {keys, heads, kvHeads, queries, scale};
     NSString *label = halfKV ? @"mha.f16kv.short" : @"mha.short";
-    if (wide) label = queries > 1 ? @"mha.short128.batch" : @"mha.short128";
+    if (longCache) label = @"mha.decode128.tiled";
+    else if (wide) label = queries > 1 ? @"mha.short128.batch" : @"mha.short128";
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, label);
     [enc setComputePipelineState:pipe];
     [enc setBuffer:q offset:offset atIndex:0];
@@ -8516,6 +8521,10 @@ static BOOL encode_short_decode(void *rec, void *qh, void *kh, void *vh, void *o
     [enc setBuffer:v offset:0 atIndex:2];
     [enc setBuffer:out offset:0 atIndex:3];
     [enc setBytes:&shape length:sizeof(shape) atIndex:4];
+    if (longCache) {
+        size_t scoreBytes = ((size_t)keys * sizeof(float) + 15) & ~(size_t)15;
+        [enc setThreadgroupMemoryLength:scoreBytes atIndex:0];
+    }
     [enc dispatchThreadgroups:MTLSizeMake(heads, queries, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
     recorder_end_compute_encoder(rec, enc);
     return YES;
@@ -8582,7 +8591,7 @@ int mtl_recorder_mha(void* rec, void* qh, void* kh, void* vh, void* oh,
     }
     if (window == 0 && dk <= 128 && (causal != 0 || sq == 1)) {
         if (ensure_mha_decode() != 0) return -5;
-        if (sk < 128 && ((sq == 1 && dk == 64) || dk == 128) && dm % dk == 0 && heads == dm / dk && causal &&
+        if (((sk < 128 && sq == 1 && dk == 64) || dk == 128) && dm % dk == 0 && heads == dm / dk && causal &&
             encode_short_decode(rec, qh, kh, vh, oh, qElemOff, sq, sk, heads, kvHeads, dk, scale, false)) return 0;
         id<MTLBuffer> dqb = (__bridge id<MTLBuffer>)qh;
         id<MTLBuffer> dkb = (__bridge id<MTLBuffer>)kh;

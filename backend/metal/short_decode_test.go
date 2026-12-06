@@ -22,7 +22,10 @@ func TestShortDecodeMatchesFinalQuery(t *testing.T) {
 		}{{64, false}, {64, true}, {128, false}} {
 			dk, half := layout.width, layout.half
 			t.Run(fmt.Sprintf("%d_%d/width_%d/half_%t", heads[0], heads[1], dk, half), func(t *testing.T) {
-				const capacity = 128
+				capacity := 127
+				if dk == 128 {
+					capacity = 1025
+				}
 				dm, kvDim := heads[0]*dk, heads[1]*dk
 				data := func(n int, offset float64) []float32 {
 					x := make([]float32, n)
@@ -62,10 +65,10 @@ func TestShortDecodeMatchesFinalQuery(t *testing.T) {
 				o, ref := profileBuffer(t, got), profileBuffer(t, want)
 				lengths := []int{1, 2, 7, 15, 16, 31, 32, 33, 63, 64, 65, 95, 96, 126, 127}
 				if dk == 128 {
-					lengths = append(lengths, 128)
+					lengths = append(lengths, 128, 129, 255, 256, 257, 511, 512, 513, 1023, 1024, 1025)
 				}
 				for _, length := range lengths {
-					profileRoute := (length == 127 || length == 128) && metal.RecorderProfilingAvailable()
+					profileRoute := (length == 127 || length == 128 || length >= 1024) && metal.RecorderProfilingAvailable()
 					newRecorder := metal.NewRecorder
 					if profileRoute {
 						newRecorder = func() (*metal.Recorder, error) { return metal.NewProfilingRecorder(8) }
@@ -85,18 +88,22 @@ func TestShortDecodeMatchesFinalQuery(t *testing.T) {
 						profile, err := r.Profile()
 						check(err)
 						label := "mha.short"
-						if half {
+						switch {
+						case half:
 							label = "mha.f16kv.short"
-						} else if dk == 128 {
+						case dk == 128 && length >= 128:
+							label = "mha.decode128.tiled"
+						case dk == 128:
 							label = "mha.short128"
 						}
-						gotShort := false
+						gotRoute := false
 						for _, event := range profile.Events {
-							gotShort = gotShort || event.Label == label
+							gotRoute = gotRoute || event.Label == label
 						}
-						if gotShort != (length == 127) {
+						wantRoute := length < 128 || (dk == 128 && length <= 1024)
+						if gotRoute != wantRoute {
 							r.Free()
-							t.Fatalf("%d keys: short attention route = %t, labels = %v", length, gotShort, profile.Events)
+							t.Fatalf("%d keys: %s route = %t, labels = %v", length, label, gotRoute, profile.Events)
 						}
 					}
 					r.Free()
