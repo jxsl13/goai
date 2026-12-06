@@ -171,13 +171,28 @@ func (m *QuantLlama) decodeStep(ctx *backend.Context, cache *LlamaCache, token, 
 	return divLogits(ctx, logits, cfg.LogitsScale)
 }
 
-// Generate autoregressively decodes up to maxNew tokens after the prompt on the quantized model,
-// using the KV-cache (each step is one token, not a full re-forward), and returns prompt+new. The
-// sampler s selects each token (Greedy() for deterministic argmax). Stops at the context limit.
+// prefillLastLogits fills a fresh cache in one causal pass and projects only
+// the last hidden row, since generation samples only that token.
+func (m *QuantLlama) prefillLastLogits(ctx *backend.Context, cache *LlamaCache, tokens []int) (*tensor.Tensor, error) {
+	hidden, err := m.forwardHidden(ctx, tokens, func(layer int, k, v *tensor.Tensor) {
+		cache.K[layer], cache.V[layer] = cache.bufs.appendKV(cache.K, cache.V, layer, k, v)
+	})
+	if err != nil {
+		return nil, err
+	}
+	last, err := hidden.Slice(0, len(tokens)-1, len(tokens))
+	if err != nil {
+		return nil, err
+	}
+	return m.logitsFromHidden(ctx, last)
+}
+
+// Generate fills the KV cache from the prompt and samples up to maxNew tokens
+// autoregressively. It returns the prompt followed by the sampled tokens and
+// stops at the context limit. Use [Greedy] for deterministic argmax sampling.
 //
-// Pass [WithEOS] to also stop on a stop token (the token is included in the result); without it the
-// loop runs the full maxNew steps exactly as it always has. [WithBackend] is accepted but ignored on
-// the quantized path — see its documentation.
+// [WithEOS] also stops after including a stop token. The quantized path accepts
+// [WithBackend] for API compatibility.
 func (m *QuantLlama) Generate(prompt []int, maxNew int, s TokenSampler, opts ...GenerateOption) ([]int, error) {
 	var gc genConfig
 	for _, o := range opts {
@@ -190,14 +205,15 @@ func (m *QuantLlama) Generate(prompt []int, maxNew int, s TokenSampler, opts ...
 	cache := m.NewCache()
 	out := append([]int(nil), prompt...)
 	var logits *tensor.Tensor
-	pos := 0
-	for _, tok := range prompt {
-		l, err := m.DecodeStep(ctx, cache, tok, pos)
-		if err != nil {
-			return nil, err
-		}
-		logits = l
-		pos++
+	var err error
+	pos := len(prompt)
+	if pos == 1 {
+		logits, err = m.DecodeStep(ctx, cache, prompt[0], 0)
+	} else {
+		logits, err = m.prefillLastLogits(ctx, cache, prompt)
+	}
+	if err != nil {
+		return nil, err
 	}
 	for range maxNew {
 		if pos >= m.Config.Ctx {
