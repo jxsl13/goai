@@ -5,6 +5,8 @@ import (
 	"math/rand/v2"
 	"sort"
 	"testing"
+
+	"github.com/jxsl13/goai/tensor"
 )
 
 // realisticLogits builds a V-vocab logit vector with a peaked-but-heavy-tail shape
@@ -368,5 +370,32 @@ func BenchmarkSampleWithHistoryRealistic(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		_ = s.SampleWithHistory(logits, history)
+	}
+}
+
+func TestSampleTokenGreedyView(t *testing.T) {
+	for _, dtype := range []tensor.Dtype{tensor.F32, tensor.F64} {
+		logits := tensor.New(dtype, tensor.Shape{2, 4})
+		logits.SetF64(100, 0, 3)
+		logits.SetF64(10, 1, 1)
+		logits.SetF64(10, 1, 2)
+		logits.SetF64(math.NaN(), 1, 3)
+		row, err := logits.Slice(0, 1, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		history := []int{1, 1, 1}
+		if got := sampleToken(Greedy(), row, history); got != 1 {
+			t.Fatalf("%v: greedy token %d, want the first maximum 1", dtype, got)
+		}
+		for _, sampler := range []*Sampler{{RepeatPenalty: 2}, {DRYMultiplier: 1}} {
+			if got := sampleToken(sampler, row, history); got != 2 {
+				t.Fatalf("%v: penalized token %d, want 2", dtype, got)
+			}
+		}
+		logits.SetF64(math.NaN(), 1, 0)
+		if got := sampleToken(Greedy(), row, history); got != 0 {
+			t.Fatalf("%v: token %d with first logit NaN, want 0", dtype, got)
+		}
 	}
 }

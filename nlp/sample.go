@@ -502,11 +502,14 @@ func NewSampler(seed uint64, opts ...SamplerOption) *Sampler {
 // deterministic regardless.
 func Greedy() *Sampler { return &Sampler{Temperature: 0, rng: rand.New(rand.NewPCG(0, 0x5a3d))} }
 
-func argmax(x []float64) int {
-	best := 0
-	for i := 1; i < len(x); i++ {
-		if x[i] > x[best] {
-			best = i
+func argmax[T float32 | float64](x []T) int {
+	if len(x) == 0 {
+		return 0
+	}
+	best, value := 0, x[0]
+	for i, candidate := range x[1:] {
+		if candidate > value {
+			best, value = i+1, candidate
 		}
 	}
 	return best
@@ -1182,12 +1185,15 @@ func (s *Sampler) source() *rand.Rand {
 	return s.rng
 }
 
+func (s *Sampler) hasTokenPenalties() bool {
+	return (s.RepeatPenalty > 0 && s.RepeatPenalty != 1) || s.FreqPenalty != 0 || s.PresencePenalty != 0
+}
+
 // penalize returns the logits with the repetition penalties applied over the recent
 // history via ApplyPenalties (on a copy; the input is never mutated). No-op when all
 // penalties are off.
 func (s *Sampler) penalize(logits []float64, history []int) []float64 {
-	rp := s.RepeatPenalty > 0 && s.RepeatPenalty != 1
-	if !rp && s.FreqPenalty == 0 && s.PresencePenalty == 0 {
+	if !s.hasTokenPenalties() {
 		return logits
 	}
 	w := history
@@ -1449,6 +1455,24 @@ func truncateAboveKeeping(probs []float64, thresh float64, top int) {
 	}
 }
 
+// sampleToken reads dense CPU logits directly for a plain greedy Sampler.
+// Other samplers receive their own float64 copy and the original history.
+func sampleToken(s TokenSampler, t *tensor.Tensor, history []int) int {
+	if sampler, ok := s.(*Sampler); ok && sampler.Temperature <= 0 &&
+		!sampler.hasTokenPenalties() && sampler.DRYMultiplier <= 0 &&
+		t.Device().Kind() == tensor.KindCPU && t.IsContiguous() {
+		start := t.Offset()
+		end := start + t.Shape()[1]
+		switch t.Dtype() {
+		case tensor.F32:
+			return argmax(t.Storage().F32()[start:end])
+		case tensor.F64:
+			return argmax(t.Storage().F64()[start:end])
+		}
+	}
+	return s.SampleWithHistory(rowLogits(t), history)
+}
+
 // rowLogits copies row 0 of a [1,vocab] logits tensor to a slice. On the hot
 // per-token sampling path, so it uses typed []T access (§base-perf) instead of a
 // per-element AtF64 dispatch over the whole vocab.
@@ -1614,7 +1638,7 @@ func (g *GPT) Generate(prompt []int, maxNew int, s TokenSampler, opts ...Generat
 		if pos >= g.Config.Ctx {
 			break
 		}
-		next := s.SampleWithHistory(rowLogits(logits), out)
+		next := sampleToken(s, logits, out)
 		out = append(out, next)
 		if gc.stopEOS(next, s) {
 			break

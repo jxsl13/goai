@@ -520,7 +520,7 @@ func (m *Mamba2) Generate(prompt []int, maxNew int, s TokenSampler, opts ...Gene
 		return nil, err
 	}
 	for range maxNew {
-		next := s.SampleWithHistory(rowLogits(logits), out)
+		next := sampleToken(s, logits, out)
 		out = append(out, next)
 		if gc.stopEOS(next, s) {
 			break
