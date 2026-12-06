@@ -35,7 +35,7 @@ func bf16DecodeAVX2(input []float32, weights []byte, output []float32, m int) bo
 		return false
 	}
 	kernel := rawBF16AVX2Tile8x4
-	if m == 8 && n >= 8 && rawBF16ContiguousAVX512Available {
+	if m >= 8 && m%8 == 0 && n >= 8 && rawBF16ContiguousAVX512Available {
 		columns = 8
 		kernel = rawBF16ContiguousAVX512Tile8x8
 	}
