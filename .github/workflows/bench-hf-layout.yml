@@ -15,7 +15,6 @@ jobs:
       CGO_ENABLED: "0"
       GOEXPERIMENT: simd
       GOAMD64: v1
-      GOAI_BF16_SPIN: "8192"
     steps:
       - uses: actions/checkout@v7
       - uses: actions/checkout@v7

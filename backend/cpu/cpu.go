@@ -6,9 +6,7 @@
 package cpu
 
 import (
-	"os"
 	"runtime"
-	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -127,7 +125,7 @@ type poolTask struct {
 //     simply drained by a sibling or the caller. Wakes still cost the sender a
 //     goready (~µs) but no longer serialize the barrier.
 //
-//   - Spin-before-park (dense regime only, see poolDense): a parked thread
+//   - Spin-before-park (dense regime only, see poolDispatchPolls): a parked thread
 //     costs a full OS wake to restart (measured ~100µs of pthread_cond_signal/
 //     _wait per barrier on an M2 Pro — 71% of the whole
 //     BenchmarkLlamaGenerate500RowBuf profile), which dwarfs the µs-scale
@@ -192,18 +190,8 @@ const (
 
 var (
 	poolLastBarrierEnd atomic.Int64 // UnixNano when the last parallelWork returned
-	poolDense          atomic.Bool  // regime of the most recent dispatch
+	poolDispatchPolls  atomic.Int32 // spin budget of the most recent dispatch, zero when parked
 )
-
-var poolDecodeSpin = func() int {
-	if runtime.GOARCH != "amd64" {
-		return 0
-	}
-	n, _ := strconv.Atoi(os.Getenv("GOAI_BF16_SPIN"))
-	return max(n, 0)
-}()
-
-var poolDenseSpin atomic.Int32
 
 // poolWideMinWork is the total work above which parallelWork fans out to the
 // full machine width; below it, chunks are µs-scale and the barrier is
@@ -242,12 +230,8 @@ func poolWorker(w int) {
 	for {
 		var t poolTask
 		var run bool
-		if poolDense.Load() {
-			// Dense regime: spin long, steal from siblings while spinning.
-			polls := int(poolDenseSpin.Load())
-			if polls == 0 {
-				polls = poolSpinPolls
-			}
+		if polls := int(poolDispatchPolls.Load()); polls > 0 {
+			// Poll the worker's mailbox and periodically look for unclaimed work.
 		spin:
 			for i := 0; i < polls; i++ {
 				select {
@@ -292,18 +276,14 @@ func poolWorker(w int) {
 // once inline when the estimated total work (n × workPerItem) is small.
 // body must be safe on disjoint sub-ranges.
 func parallelWork(n, workPerItem int, body func(lo, hi int)) {
-	parallelWorkWithDecodeSpin(n, workPerItem, 0, body)
+	parallelWorkWithMode(n, workPerItem, false, body)
 }
 
 func parallelBF16DecodeWork(n, workPerItem int, body func(lo, hi int)) {
-	spin := 0
-	if n*workPerItem <= poolWideMinWork {
-		spin = poolDecodeSpin
-	}
-	parallelWorkWithDecodeSpin(n, workPerItem, spin, body)
+	parallelWorkWithMode(n, workPerItem, runtime.GOOS == "linux" && runtime.GOARCH == "amd64", body)
 }
 
-func parallelWorkWithDecodeSpin(n, workPerItem, decodeSpin int, body func(lo, hi int)) {
+func parallelWorkWithMode(n, workPerItem int, bf16Decode bool, body func(lo, hi int)) {
 	workers := runtime.GOMAXPROCS(0)
 	total := n * workPerItem
 	if workers <= 1 || total < parThreshold {
@@ -311,10 +291,18 @@ func parallelWorkWithDecodeSpin(n, workPerItem, decodeSpin int, body func(lo, hi
 		return
 	}
 	// Classify the regime (see poolDenseGapNs) and publish it for the workers.
-	dense := decodeSpin > 0 || total < poolDenseMaxWork &&
+	dense := total < poolDenseMaxWork &&
 		time.Now().UnixNano()-poolLastBarrierEnd.Load() < poolDenseGapNs
-	poolDenseSpin.Store(int32(decodeSpin))
-	poolDense.Store(dense)
+	polls := 0
+	if bf16Decode && workers == 4 && total <= poolWideMinWork {
+		// Four-worker native x86 BF16 decode issues a burst of medium
+		// projections. A short full-width poll avoids parking between
+		// those projections while keeping the vocabulary head throughput-bound.
+		polls = 8192
+	} else if dense {
+		polls = poolSpinPolls
+	}
+	poolDispatchPolls.Store(int32(polls))
 	// DENSE small ops must not fan out to the whole machine. Probed on the
 	// M2 Pro host (12 = 8P+4E cores) with ~5µs chunks arriving back to
 	// back: barriers scale to ~4.6× at 8 participants but COLLAPSE below
@@ -326,7 +314,7 @@ func parallelWorkWithDecodeSpin(n, workPerItem, decodeSpin int, body func(lo, hi
 	// mid-size op is throughput-bound, and capping it off the E cluster cost
 	// a measured +20-34% on bandwidth-bound elementwise ops (Mul/AddBias)
 	// whose full-width split the old pool handled fine.
-	if dense && decodeSpin == 0 {
+	if polls == poolSpinPolls {
 		workers = max(workers*2/3, 2)
 	}
 	// EVERY WORKER MUST BE GIVEN ENOUGH WORK TO PAY FOR ITS OWN BARRIER. parThreshold decides
@@ -381,15 +369,11 @@ func parallelWorkWithDecodeSpin(n, workPerItem, decodeSpin int, body func(lo, hi
 	// thread wake (the cold-pool small-op case degrades to ~serial execution
 	// with no waking at all). Barriers that outlive the spin budget (big
 	// training ops) fall back to the blocking wait, whose one park is noise.
-	if dense {
+	if polls > 0 {
 		// Dense wait: spin (parking would dominate the µs-scale tail) and
 		// HELP — drain unclaimed tasks from the mailboxes and run them here,
 		// so a chunk destined for a parked or descheduled worker never puts a
 		// thread wake on the barrier's critical path.
-		polls := poolSpinPolls
-		if decodeSpin > 0 {
-			polls = decodeSpin
-		}
 		for i := 0; i < polls && b.pending.Load() != 0; i++ {
 			if i%poolStealEvery == poolStealEvery-1 {
 				for _, ch := range poolChs {
