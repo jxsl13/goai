@@ -228,6 +228,10 @@ func QMatMul(x *tensor.Tensor, weight []byte, qt QuantType, n, k int) (*tensor.T
 		bf16DecodeGatherBatch(xf32, weight, outf, m, n, k) {
 		return out, nil
 	}
+	if qt == BF16 && xf32 != nil && (m == 2 || m >= 8) &&
+		bf16DecodeAVX2(xf32, weight, outf, m) {
+		return out, nil
+	}
 	if qt == BF16 && m == 1 && xf32 != nil {
 		if bf16DecodeNative(xf32[:k], weight, outf) {
 			return out, nil
