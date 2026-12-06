@@ -959,6 +959,14 @@ In a separate same-weight run with host outputs, four images took 4.673 ms
 in GoAI and 4.852 ms in compiled MLX. MLX took 2.555 ms for one image
 versus 3.140 ms for GoAI in that run.
 
+For batches of two through four on the width-192, 224×224 patch-16
+resident session, the last block computes attention outputs only for the
+class token on Apple Silicon. In a paired M2 Pro run of the 12-block
+F32 model, two images took 3.484 ms, three took 3.968 ms, and four took
+4.481 ms, down from 3.677 ms, 4.112 ms, and 4.674 ms respectively. The
+maximum absolute logit difference was 5×10⁻⁷. The one-image control
+took about 2.35 ms in both builds.
+
 For small host-resident F32 models on Apple Silicon, the Metal backend
 selects CPU execution below separate forward and training work limits.
 In paired M2 Pro runs with the default Go toolchain build, a width-32,

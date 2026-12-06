@@ -9838,11 +9838,18 @@ typedef struct {
     __unsafe_unretained MPSGraphTensor* y;
 } prenorm_attention_nodes;
 
+static MPSGraphTensor* vit_class_rows(
+    MPSGraph* g, MPSGraphTensor* input, int batch, int seq, int dim) {
+    MPSGraphTensor* grouped = [g reshapeTensor:input withShape:@[@(batch), @(seq), @(dim)] name:nil];
+    MPSGraphTensor* first = [g sliceTensor:grouped dimension:1 start:0 length:1 name:nil];
+    return [g reshapeTensor:first withShape:@[@(batch), @(dim)] name:nil];
+}
+
 static prenorm_attention_nodes build_prenorm_attention_nodes_mode(
     MPSGraph* g, MPSGraphTensor* X, MPSGraphTensor* Gamma, MPSGraphTensor* Beta,
     MPSGraphTensor* Wq, MPSGraphTensor* Wk, MPSGraphTensor* Wv, MPSGraphTensor* Wo,
     MPSGraphTensor* Eps, int rows, int dim, int batch, int seq, int heads,
-    MPSGraphTensor* scoreBias, bool packedQKV) {
+    MPSGraphTensor* scoreBias, bool packedQKV, bool classOnly) {
     int dk = dim / heads;
     MPSGraphTensor* mean = [g meanOfTensor:X axes:@[@1] name:nil];
     MPSGraphTensor* centered = [g subtractionWithPrimaryTensor:X secondaryTensor:mean name:nil];
@@ -9858,19 +9865,23 @@ static prenorm_attention_nodes build_prenorm_attention_nodes_mode(
     MPSGraphTensor* norm = [g additionWithPrimaryTensor:
                               [g multiplicationWithPrimaryTensor:xhat secondaryTensor:Gamma name:nil]
                                           secondaryTensor:Beta name:nil];
+    MPSGraphTensor* residual = classOnly ? vit_class_rows(g, X, batch, seq, dim) : X;
     MPSGraphTensor* q2, *k2, *v2;
     if (packedQKV) {
         MPSGraphTensor* qkv = [g matrixMultiplicationWithPrimaryTensor:norm secondaryTensor:Wq name:nil];
         q2 = [g sliceTensor:qkv dimension:1 start:0 length:dim name:nil];
+        if (classOnly) q2 = vit_class_rows(g, q2, batch, seq, dim);
         k2 = [g sliceTensor:qkv dimension:1 start:dim length:dim name:nil];
         v2 = [g sliceTensor:qkv dimension:1 start:2*dim length:dim name:nil];
     } else {
-        q2 = [g matrixMultiplicationWithPrimaryTensor:norm secondaryTensor:Wq name:nil];
+        MPSGraphTensor* queryInput = classOnly ? vit_class_rows(g, norm, batch, seq, dim) : norm;
+        q2 = [g matrixMultiplicationWithPrimaryTensor:queryInput secondaryTensor:Wq name:nil];
         k2 = [g matrixMultiplicationWithPrimaryTensor:norm secondaryTensor:Wk name:nil];
         v2 = [g matrixMultiplicationWithPrimaryTensor:norm secondaryTensor:Wv name:nil];
     }
     NSArray<NSNumber*>* packedShape = @[@(batch), @(seq), @(heads), @(dk)];
-    MPSGraphTensor* qr = [g reshapeTensor:q2 withShape:packedShape name:nil];
+    NSArray<NSNumber*>* queryShape = classOnly ? @[@(batch), @1, @(heads), @(dk)] : packedShape;
+    MPSGraphTensor* qr = [g reshapeTensor:q2 withShape:queryShape name:nil];
     MPSGraphTensor* kr = [g reshapeTensor:k2 withShape:packedShape name:nil];
     MPSGraphTensor* vr = [g reshapeTensor:v2 withShape:packedShape name:nil];
     MPSGraphTensor* q4 = [g transposeTensor:qr permutation:@[@0,@2,@1,@3] name:nil];
@@ -9886,12 +9897,12 @@ static prenorm_attention_nodes build_prenorm_attention_nodes_mode(
     MPSGraphTensor* p = [g softMaxWithTensor:scores axis:3 name:nil];
     MPSGraphTensor* attn4 = [g matrixMultiplicationWithPrimaryTensor:p secondaryTensor:v4 name:nil];
     MPSGraphTensor* attnPacked = [g transposeTensor:attn4 permutation:@[@0,@2,@1,@3] name:nil];
-    MPSGraphTensor* attn2 = [g reshapeTensor:attnPacked withShape:@[@(rows), @(dim)] name:nil];
+    MPSGraphTensor* attn2 = [g reshapeTensor:attnPacked withShape:@[@(classOnly ? batch : rows), @(dim)] name:nil];
     MPSGraphTensor* projected = [g matrixMultiplicationWithPrimaryTensor:attn2 secondaryTensor:Wo name:nil];
     prenorm_attention_nodes n = {
         .xhat = xhat, .norm = norm, .q4 = q4, .qsc = qsc, .k4 = k4,
         .v4 = v4, .p = p, .attn2 = attn2, .inv = inv,
-        .y = [g additionWithPrimaryTensor:X secondaryTensor:projected name:nil],
+        .y = [g additionWithPrimaryTensor:residual secondaryTensor:projected name:nil],
     };
     return n;
 }
@@ -9902,7 +9913,7 @@ static prenorm_attention_nodes build_prenorm_attention_nodes(
     MPSGraphTensor* Eps, int rows, int dim, int batch, int seq, int heads,
     MPSGraphTensor* scoreBias) {
     return build_prenorm_attention_nodes_mode(g, X, Gamma, Beta, Wq, Wk, Wv, Wo,
-                                             Eps, rows, dim, batch, seq, heads, scoreBias, false);
+                                             Eps, rows, dim, batch, seq, heads, scoreBias, false, false);
 }
 
 typedef struct {
@@ -11332,7 +11343,7 @@ int mtl_patch_embed_sequence_backward_f32(
 static MPSGraph* gViTObjectiveGraphs[VIT_GRAPH_CACHE_SLOTS] = {nil};
 static MPSGraphTensor* gViTObjectiveInputs[VIT_GRAPH_CACHE_SLOTS][VIT_OBJECTIVE_MAX_INPUTS] = {{nil}};
 static MPSGraphTensor* gViTObjectiveOutputs[VIT_GRAPH_CACHE_SLOTS][VIT_OBJECTIVE_MAX_OUTPUTS] = {{nil}};
-static int gViTObjectiveSigs[VIT_GRAPH_CACHE_SLOTS][8] = {{0}};
+static int gViTObjectiveSigs[VIT_GRAPH_CACHE_SLOTS][9] = {{0}};
 static int gViTObjectiveValid[VIT_GRAPH_CACHE_SLOTS] = {0};
 static int gViTObjectiveNext[3] = {0, 0, 0};
 
@@ -11374,8 +11385,8 @@ static MPSGraphTensor* vit_objective_param_placeholder(
 
 static int ensure_vit_objective_graph(
     int depth, int batch, int patches, int patchDim,
-    int dim, int hidden, int heads, int classes, bool training, bool packedQKV) {
-    int sig[8] = {depth, batch, patches, patchDim, dim, hidden, heads, classes};
+    int dim, int hidden, int heads, int classes, bool training, bool packedQKV, bool classTail) {
+    int sig[9] = {depth, batch, patches, patchDim, dim, hidden, heads, classes, classTail};
     int mode = training ? 0 : (packedQKV ? 2 : 1);
     int firstSlot = mode * VIT_OBJECTIVE_CACHE_CAP;
     for (int i = firstSlot; i < firstSlot + VIT_OBJECTIVE_CACHE_CAP; i++)
@@ -11422,10 +11433,13 @@ static int ensure_vit_objective_graph(
         MPSGraphTensor* h = patch.y;
         for (int block = 0; block < depth; block++) {
             int p = 2 + 4 + 12 * block;
+            // The classifier consumes only the class token. The last inference
+            // block still reads every key and value, but needs one query per image.
+            bool classOnly = classTail && block == depth - 1;
             attention[block] = build_prenorm_attention_nodes_mode(
                 g, h, inputs[p], inputs[p + 1], inputs[p + 2], inputs[p + 3],
                 inputs[p + 4], inputs[p + 5], inputs[epsIndex],
-                rows, dim, batch, seq, heads, nil, packedQKV);
+                rows, dim, batch, seq, heads, nil, packedQKV, classOnly);
             ffn[block] = build_prenorm_ffn_nodes(
                 g, attention[block].y, inputs[p + 6], inputs[p + 7], inputs[p + 8],
                 inputs[p + 9], inputs[p + 10], inputs[p + 11], inputs[epsIndex + 1]);
@@ -11436,7 +11450,7 @@ static int ensure_vit_objective_graph(
         sequence_classifier_nodes classifier = build_sequence_classifier_nodes(
             g, h, inputs[final], inputs[final + 1], inputs[final + 2],
             inputs[final + 3], inputs[epsIndex + 2],
-            rows, dim, classes, batch, seq);
+            classTail ? batch : rows, dim, classes, batch, classTail ? 1 : seq);
         if (training) {
             MPSGraphTensor* targetIndices = [g castTensor:inputs[1]
                                                     toType:MPSDataTypeInt32 name:nil];
@@ -11544,7 +11558,7 @@ static int mtl_vit_graph_f32(
     OP_BEGIN;
     @autoreleasepool {
         int slot = ensure_vit_objective_graph(
-            depth, batch, patches, patchDim, dim, hidden, heads, classes, training, false);
+            depth, batch, patches, patchDim, dim, hidden, heads, classes, training, false, false);
         if (slot < 0) return slot;
         int seq = patches + 1;
         int paramCount = 8 + 12 * depth;
@@ -11724,8 +11738,13 @@ uintptr_t mtl_vit_inference_session_new(
     OP_BEGIN;
     @autoreleasepool {
         bool packedQKV = vit_inference_packs_qkv(batch, dim);
+        bool classTail = false;
+#if defined(__arm64__)
+        // The small class-only matmul pays for its extra slices on this shape.
+        classTail = batch >= 2 && batch <= 4 && patches == 196 && dim == 192 && hidden == 4*dim;
+#endif
         int slot = ensure_vit_objective_graph(
-            depth, batch, patches, patchDim, dim, hidden, heads, classes, false, packedQKV);
+            depth, batch, patches, patchDim, dim, hidden, heads, classes, false, packedQKV, classTail);
         if (slot < 0) {
             *status = slot;
             return 0;
@@ -12325,7 +12344,7 @@ uintptr_t mtl_vit_adamw_session_new(
     }
     @autoreleasepool {
         int slot = ensure_vit_objective_graph(
-            depth, batch, patches, patchDim, dim, hidden, heads, classes, true, false);
+            depth, batch, patches, patchDim, dim, hidden, heads, classes, true, false, false);
         if (slot < 0) {
             *status = slot;
             return 0;
