@@ -225,6 +225,9 @@ func QMatMul(x *tensor.Tensor, weight []byte, qt QuantType, n, k int) (*tensor.T
 	out := tensor.New(tensor.F32, tensor.Shape{m, n})
 	outf := out.Storage().F32()
 	if qt == BF16 && m == 1 && xf32 != nil {
+		if bf16DecodeNative(xf32[:k], weight, outf) {
+			return out, nil
+		}
 		qmatmulParallelChunks(n, k, func(lo, hi int) {
 			for j := lo; j < hi; j++ {
 				outf[j] = float32(dotBF16Row(xf32[:k], weight[j*rowBytes:][:rowBytes]))
