@@ -10,8 +10,8 @@ func TestBF16AMXExactPrefill(t *testing.T) {
 	if !bf16ExactAMXAvailable {
 		t.Skip("AMX exact prefill requires physical M2")
 	}
-	const n, k = 161, 132
-	for _, m := range []int{32, 33, 48, 63, 64, 96, 128} {
+	const n, k = 513, 132
+	for _, m := range []int{16, 17, 24, 31, 32, 33, 48, 63, 64, 96, 128} {
 		raw := make([]byte, n*k*2)
 		for i := range n * k {
 			bits := uint16(0x3900 + (i*37)%1400)

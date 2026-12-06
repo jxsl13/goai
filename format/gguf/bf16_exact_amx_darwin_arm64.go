@@ -42,8 +42,12 @@ func alignBF16AMXF64(values []float64, align int) []float64 {
 
 func bf16DecodeExactAMX(input []float32, weights []byte, output []float32, m, n, k int) bool {
 	const rowTile, columnTile = 16, 32
-	if !bf16ExactAMXAvailable || m < 32 || m > 128 || n < 128 ||
+	if !bf16ExactAMXAvailable || m < 16 || m > 128 || n < 128 ||
 		k < 128 || k%4 != 0 || k > 8192 {
+		return false
+	}
+	// Small partial tiles can spend more time packing than computing.
+	if m < 32 && int64(m)*int64(n)*int64(k) < 1<<20 {
 		return false
 	}
 	// Pack each input row once. Workers independently pack the current

@@ -294,6 +294,12 @@ median from 2465.89 ms to 541.73 ms. All vocabulary logits matched
 bit for bit. Repeated matrix benchmarks over the tested shapes
 improved at one, four, eight, and twelve workers.
 
+The same M2 AMX kernel speeds up shorter prefill workloads with enough
+work to amortize packing. On M2 Pro with eight workers, TinyLlama
+medians went from 158.51 ms to 133.66 ms at 16 tokens, 222.24 ms to
+177.76 ms at 24, and 308.07 ms to 183.31 ms at 31. Every vocabulary
+logit matched bit for bit. Smaller partial tiles keep the NEON path.
+
 For stateless one-token BF16 inference on M2 Pro, the SIMD resident build used the value projection directly after proving the query and key projections finite. Warm TinyLlama median latency improved from 25.13 ms to 21.56 ms, with identical full logits. Four- and eight-token controls also matched exactly. The optimization applies to single-token `Forward` calls and has no KV cache to populate.
 
 ## Native CPU BLAS on M2 Pro and Linux
