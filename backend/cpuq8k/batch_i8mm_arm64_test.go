@@ -134,10 +134,14 @@ func testI8MMShortGroupRows(t *testing.T, group *groupedProvider, rows int) {
 		t.Cleanup(func() { _ = weight.Close() })
 		weights = append(weights, weight)
 	}
+	wantGroup := runtime.GOMAXPROCS(0) > 1
 	for _, size := range []int{2, 3} {
 		got, used, err := group.QMatMulResidentGroup(x, weights[:size])
-		if err != nil || !used {
-			t.Fatalf("group of %d: used %t, error %v", size, used, err)
+		if err != nil || used != wantGroup {
+			t.Fatalf("group of %d: used %t, want %t, error %v", size, used, wantGroup, err)
+		}
+		if !used {
+			continue
 		}
 		for i, w := range weights[:size] {
 			want, err := w.QMatMul(x)
