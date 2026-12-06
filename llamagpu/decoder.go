@@ -409,7 +409,9 @@ type block struct {
 	// projection biases (nil ⇒ no bias): the fused-QKV bias [D+2·kvDim], the o-proj bias [D],
 	// and the GELU-MLP fc [hidden] / proj [D] biases — GPT-NeoX/Phi/StarCoder2 carry them.
 	qkvBias, oBias, fcBias, projBias                      buffer
-	qN, kN                                                buffer   // per-head query/key RMSNorm gains [dk] (Qwen3); nil ⇒ no QK-norm
+	qBias, kBias, vBias                                   buffer // separate Q/K/V projections
+	qN, kN                                                buffer // per-head query/key RMSNorm gains [dk] (Qwen3); nil ⇒ no QK-norm
+	qNEps, kNEps                                          float32
 	gAttn2, gFFN2                                         buffer   // sandwich-norm OUTPUT gains (Gemma2 post_attention/post_feedforward); nil otherwise
 	moeRouter                                             linear   // sparse-MoE gate: dim → nExperts logits (Mixtral); nil unless d.moe
 	moeExperts                                            []moeFFN // the per-expert SwiGLU FFNs (Mixtral); len == d.nExperts
@@ -622,6 +624,30 @@ func (d *Decoder) recordQKVProjWith(r recorder, w linear, bias buffer, rows int)
 	return e
 }
 
+func (d *Decoder) recordSeparateQKV(r recorder, b block, rows int) error {
+	e := firstErr(
+		b.wq.record(r, d.xn.b, d.q.b, rows),
+		b.wk.record(r, d.xn.b, d.k.b, rows),
+		b.wv.record(r, d.xn.b, d.v_.b, rows),
+	)
+	if b.qBias != nil {
+		e = firstErr(e, r.AddBias(d.q.b, b.qBias, d.q.b, rows, d.qDim))
+	}
+	if b.kBias != nil {
+		e = firstErr(e, r.AddBias(d.k.b, b.kBias, d.k.b, rows, d.kvDim))
+	}
+	if b.vBias != nil {
+		e = firstErr(e, r.AddBias(d.v_.b, b.vBias, d.v_.b, rows, d.kvDim))
+	}
+	if b.qN != nil {
+		e = firstErr(e, r.RMSNorm(d.q.b, b.qN, d.q.b, rows*d.h, d.dk, b.qNEps))
+	}
+	if b.kN != nil {
+		e = firstErr(e, r.RMSNorm(d.k.b, b.kN, d.k.b, rows*d.kvH, d.dk, b.kNEps))
+	}
+	return e
+}
+
 // recordQKNorm records Qwen3's per-head RMSNorm on the Q and K bands of the fused QKV buffer,
 // applied BEFORE RoPE. Each head's dk channels are normed independently with a shared gain — the
 // reference reshapes [seq, heads·dk] → [seq·heads, dk], RMSNorms, reshapes back. The heads of one
@@ -638,13 +664,20 @@ func (d *Decoder) recordQKNorm(r recorder, b block, seq, stride int) error {
 	if d.qkNormFull {
 		qRows, qCols, kRows, kCols = seq, d.qDim, seq, d.kvDim
 	}
-	e := r.Copy2D(d.qkv.b, 0, stride, d.q.b, 0, d.qDim, seq, d.qDim) // extract Q band [seq, qDim]
-	e = firstErr(e, r.RMSNorm(d.q.b, b.qN, d.q.b, qRows, qCols, d.eps))
-	e = firstErr(e, r.Copy2D(d.q.b, 0, d.qDim, d.qkv.b, 0, stride, seq, d.qDim)) // write Q band back
-	e = firstErr(e, r.Copy2D(d.qkv.b, d.qDim, stride, d.k.b, 0, d.kvDim, seq, d.kvDim))
-	e = firstErr(e, r.RMSNorm(d.k.b, b.kN, d.k.b, kRows, kCols, d.eps))
-	e = firstErr(e, r.Copy2D(d.k.b, 0, d.kvDim, d.qkv.b, d.qDim, stride, seq, d.kvDim))
-	return e
+	normalizeBand := func(gain, scratch buffer, offset, width, rows, cols int, eps float32) error {
+		if gain == nil {
+			return nil
+		}
+		return firstErr(
+			r.Copy2D(d.qkv.b, offset, stride, scratch, 0, width, seq, width),
+			r.RMSNorm(scratch, gain, scratch, rows, cols, eps),
+			r.Copy2D(scratch, 0, width, d.qkv.b, offset, stride, seq, width),
+		)
+	}
+	return firstErr(
+		normalizeBand(b.qN, d.q.b, 0, d.qDim, qRows, qCols, b.qNEps),
+		normalizeBand(b.kN, d.k.b, d.qDim, d.kvDim, kRows, kCols, b.kNEps),
+	)
 }
 
 // recordOProj records the attention output projection with its residual-add epilogue (dx +=
@@ -1748,7 +1781,7 @@ func newDecoder(m *nlp.Llama, ops backendOps) (*Decoder, error) {
 		gb := block{
 			wqkv: fused(b.Wq, b.Wk, b.Wv), qkvBias: fusedBias(b.Bq, b.Bk, b.Bv), wo: linS(b.Wo, resMult),
 			gAttn: mk(flat1D(b.AttnNorm.Gamma)).b, gFFN: mk(flat1D(b.FFNNorm.Gamma)).b,
-			qN: qkGain(b.QNorm), kN: qkGain(b.KNorm),
+			qN: qkGain(b.QNorm), kN: qkGain(b.KNorm), qNEps: d.eps, kNEps: d.eps,
 			wGU: wgu, wG: wg, wU: wu, wD: linS(b.FFN.Wdown, resMult),
 			kC: mk(make([]float32, d.maxLen*d.kvDim)).b, vC: mk(make([]float32, d.maxLen*d.kvDim)).b,
 		}
@@ -2646,7 +2679,7 @@ func newOLMo2Decoder(m *nlp.OLMo2, ops backendOps) (*Decoder, error) {
 			wqkv: fused(b.Wq, b.Wk, b.Wv), wo: lin(b.Wo),
 			// post-norm: gAttn = post_attention_layernorm (on the attn output), gFFN = post_feedforward_layernorm.
 			gAttn: mk(flat1D(b.PostAttnNorm.Gamma)).b, gFFN: mk(flat1D(b.PostFFNNorm.Gamma)).b,
-			qN: mk(flat1D(b.QNorm.Gamma)).b, kN: mk(flat1D(b.KNorm.Gamma)).b, // full-width [qDim]/[kvDim]
+			qN: mk(flat1D(b.QNorm.Gamma)).b, kN: mk(flat1D(b.KNorm.Gamma)).b, qNEps: d.eps, kNEps: d.eps,
 			wGU: wgu, wG: wg, wU: wu, wD: lin(b.FFN.Wdown),
 			kC: mk(make([]float32, d.maxLen*d.kvDim)).b, vC: mk(make([]float32, d.maxLen*d.kvDim)).b,
 		}
@@ -2861,7 +2894,7 @@ func newMixtralDecoder(m *nlp.Mixtral, ops backendOps) (*Decoder, error) {
 		gb := block{
 			wqkv: fused(b.Wq, b.Wk, b.Wv), wo: lin(b.Wo),
 			gAttn: mk(flat1D(b.AttnNorm.Gamma)).b, gFFN: mk(flat1D(b.FFNNorm.Gamma)).b,
-			qN: qkGain(b.QNorm), kN: qkGain(b.KNorm),
+			qN: qkGain(b.QNorm), kN: qkGain(b.KNorm), qNEps: d.eps, kNEps: d.eps,
 			moeRouter: d.f32Lin(mk)(b.MoE.Router.W), moeExperts: experts, // router stays f32 (routing is selection-sensitive)
 			kC: mk(make([]float32, d.maxLen*d.kvDim)).b, vC: mk(make([]float32, d.maxLen*d.kvDim)).b,
 		}
@@ -3077,7 +3110,7 @@ func newOLMoEDecoder(m *nlp.OLMoE, ops backendOps) (*Decoder, error) {
 		gb := block{
 			wqkv: fused(b.Wq, b.Wk, b.Wv), wo: lin(b.Wo),
 			gAttn: mk(flat1D(b.AttnNorm.Gamma)).b, gFFN: mk(flat1D(b.FFNNorm.Gamma)).b,
-			qN: mk(flat1D(b.QNorm.Gamma)).b, kN: mk(flat1D(b.KNorm.Gamma)).b, // full-width [qDim]/[kvDim]
+			qN: mk(flat1D(b.QNorm.Gamma)).b, kN: mk(flat1D(b.KNorm.Gamma)).b, qNEps: d.eps, kNEps: d.eps,
 			moeRouter: d.f32Lin(mk)(b.MoE.Router.W), moeExperts: experts, // router stays f32 (routing is selection-sensitive)
 			kC: mk(make([]float32, d.maxLen*d.kvDim)).b, vC: mk(make([]float32, d.maxLen*d.kvDim)).b,
 		}
@@ -3406,6 +3439,12 @@ func newQuantDecoder(m *nlp.QuantLlama, ops backendOps) (*Decoder, error) {
 		d.qweights = append(d.qweights, w)
 		return quantLinear{w: w}
 	}
+	optionalBias := func(bias *tensor.Tensor) buffer {
+		if bias == nil {
+			return nil
+		}
+		return mk(flat1D(bias)).b
+	}
 	//perfscan:ignore PS3032 newQuantDecoder block-upload, one-time model build
 	for _, b := range m.Blocks {
 		wgu := qfused2(b.FFN.Gate, b.FFN.Up)
@@ -3421,6 +3460,28 @@ func newQuantDecoder(m *nlp.QuantLlama, ops backendOps) (*Decoder, error) {
 		if gb.wqkv == nil { // mixed quant types: keep exact raw projections for single-token decode
 			gb.wq, gb.wk, gb.wv = qlin(b.Wq), qlin(b.Wk), qlin(b.Wv)
 			gb.wqkvPrefill = qgroup(gb.wq, gb.wk, gb.wv)
+			gb.qBias, gb.kBias, gb.vBias = optionalBias(b.Bq), optionalBias(b.Bk), optionalBias(b.Bv)
+		}
+		if (gb.wqkv != nil || gb.wqkvPrefill != nil) && (b.Bq != nil || b.Bk != nil || b.Bv != nil) {
+			bias := make([]float32, d.qDim+2*d.kvDim)
+			if b.Bq != nil {
+				copy(bias[:d.qDim], flat1D(b.Bq))
+			}
+			if b.Bk != nil {
+				copy(bias[d.qDim:d.qDim+d.kvDim], flat1D(b.Bk))
+			}
+			if b.Bv != nil {
+				copy(bias[d.qDim+d.kvDim:], flat1D(b.Bv))
+			}
+			gb.qkvBias = mk(bias).b
+		}
+		if b.QNorm != nil {
+			gb.qN, gb.qNEps = mk(flat1D(b.QNorm.Gamma)).b, float32(b.QNorm.Eps)
+			d.qkNorm = true
+		}
+		if b.KNorm != nil {
+			gb.kN, gb.kNEps = mk(flat1D(b.KNorm.Gamma)).b, float32(b.KNorm.Eps)
+			d.qkNorm = true
 		}
 		d.blocks = append(d.blocks, gb)
 	}
@@ -3524,11 +3585,7 @@ func (d *Decoder) encodeStep(pos int, logits bool) (recorder, error) {
 				)
 			}
 		} else if e == nil {
-			e = firstErr(
-				b.wq.record(r, d.xn.b, d.q.b, 1),
-				b.wk.record(r, d.xn.b, d.k.b, 1),
-				b.wv.record(r, d.xn.b, d.v_.b, 1),
-			)
+			e = d.recordSeparateQKV(r, b, 1)
 			e = firstErr(e, recordBarrier(r))
 			if fr, ok := r.(ropeF16KVAppendRecorder); e == nil && ok && d.f16KV &&
 				!d.noRope && d.rotaryDim == dk && dk == 64 {
@@ -3917,9 +3974,7 @@ func (d *Decoder) stepNInto(tokens []int, pos int, lastOnly bool, out []float32)
 			}
 		} else if e == nil {
 			e = firstErr(
-				b.wq.record(r, d.xn.b, d.q.b, k),
-				b.wk.record(r, d.xn.b, d.k.b, k),
-				b.wv.record(r, d.xn.b, d.v_.b, k),
+				d.recordSeparateQKV(r, b, k),
 				r.RoPE(d.q.b, d.dinv.b, d.q.b, k, D, H, dk, d.half, pos, d.posDiv),
 				r.RoPE(d.k.b, d.dinv.b, d.k.b, k, kvDim, KVH, dk, d.half, pos, d.posDiv),
 				d.recordKVPairBlit(r, d.k.b, 0, d.v_.b, 0, b.kC, b.vC, pos*kvDim, k*kvDim),
