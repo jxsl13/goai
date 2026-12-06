@@ -944,6 +944,16 @@ In a separate same-weight run with host outputs, four images took 4.673 ms
 in GoAI and 4.852 ms in compiled MLX. MLX took 2.555 ms for one image
 versus 3.140 ms for GoAI in that run.
 
+For small host-resident F32 models on Apple Silicon, the Metal backend
+selects CPU execution below separate forward and training work limits.
+In paired M2 Pro runs with the default Go toolchain build, a width-32,
+two-block ViT with one 16×16 RGB input took 0.146 ms for forward and
+0.456 ms for loss and gradients, down from 0.868 ms and 1.430 ms.
+Forward latency improved across the four tested shapes routed to the CPU.
+The eight-image, width-128 forward control stayed near 1.22 ms. Logits,
+loss, and individual parameter gradients agreed within the tested F32
+tolerance of 1×10⁻⁵ absolute and 3×10⁻⁴ relative.
+
 ### CNN graph on M2 Pro
 
 `CNN.Forward` can submit the full inference graph to Metal in one command
