@@ -13,21 +13,24 @@ type smallRBFCache struct {
 	columns      [][]float64
 	rows         [][]float64
 	order        []int // uncomputed indices precede the cached indices
+	positions    []int // positions of the uncomputed indices within order
 	left         int
 	values, slab []float64
 }
 
 func newSmallRBFCache(x [][]float64) *smallRBFCache {
 	n := len(x)
+	indices := make([]int, 2*n)
 	c := &smallRBFCache{
-		columns: make([][]float64, n),
-		rows:    append([][]float64(nil), x...),
-		order:   make([]int, n),
-		left:    n,
-		values:  make([]float64, n),
+		columns:   make([][]float64, n),
+		rows:      append([][]float64(nil), x...),
+		order:     indices[:n:n],
+		positions: indices[n:],
+		left:      n,
+		values:    make([]float64, n),
 	}
 	for i := range c.order {
-		c.order[i] = i
+		c.order[i], c.positions[i] = i, i
 	}
 	return c
 }
@@ -48,21 +51,20 @@ func (c *smallRBFCache) column(i int, x []float64, gamma float64) []float64 {
 	}
 	values := c.values[:c.left]
 	rbfDistanceBand(values, x, c.rows[:c.left])
-	vector := simd.TryExpScaledF64Exact(values, values, -gamma)
-	pos := 0
-	for k, j := range c.order[:c.left] {
-		// Use the prediction kernel's exponential for both symmetric entries.
-		v := values[k]
-		if !vector {
-			v = math.Exp(-gamma * v)
+	if simd.TryExpScaledF64Exact(values, values, -gamma) {
+		for k, j := range c.order[:c.left] {
+			col[j] = values[k]
 		}
-		col[j] = v
-		if j == i {
-			pos = k
+	} else {
+		for k, j := range c.order[:c.left] {
+			col[j] = math.Exp(-gamma * values[k])
 		}
 	}
+	pos := c.positions[i]
 	c.left--
-	c.order[pos], c.order[c.left] = c.order[c.left], c.order[pos]
+	moved := c.order[c.left]
+	c.order[pos], c.order[c.left] = moved, i
+	c.positions[moved] = pos
 	c.rows[pos], c.rows[c.left] = c.rows[c.left], c.rows[pos]
 	c.columns[i] = col
 	return col
