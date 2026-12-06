@@ -150,11 +150,24 @@ func cnnTensorData(t *tensor.Tensor) []float32 {
 }
 
 func cnnMaxAbs(t *tensor.Tensor) float64 {
+	return float64(math.Float32frombits(cnnAbsBits(cnnTensorData(t))))
+}
+
+func cnnAbsBits(data []float32) uint32 {
+	// Keep small parameter groups in Go. For larger tensors, the vector
+	// reduction amortizes the cgo call.
+	if len(data) >= 4096 {
+		return uint32(C.mtl_cnn_abs_bits((*C.float)(&data[0]), C.size_t(len(data))))
+	}
+	return cnnScalarAbsBits(data)
+}
+
+func cnnScalarAbsBits(data []float32) uint32 {
 	var largest uint32
-	for _, v := range cnnTensorData(t) {
+	for _, v := range data {
 		// Unsigned absolute F32 bits are ordered by magnitude, with Inf and
 		// NaN above all finite values.
 		largest = max(largest, math.Float32bits(v)&0x7fffffff)
 	}
-	return float64(math.Float32frombits(largest))
+	return largest
 }
