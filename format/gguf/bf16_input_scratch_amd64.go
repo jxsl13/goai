@@ -13,7 +13,14 @@ var rawBF16ScratchPool = sync.Pool{
 }
 
 func widenRawBF16Input(input []float32) ([]float64, *rawBF16Scratch) {
-	n := len(input)
+	values, holder := borrowRawBF16Input(len(input))
+	for i, value := range input {
+		values[i] = float64(value)
+	}
+	return values, holder
+}
+
+func borrowRawBF16Input(n int) ([]float64, *rawBF16Scratch) {
 	var holder *rawBF16Scratch
 	var values []float64
 	if n <= rawBF16ScratchMaxElements {
@@ -24,9 +31,6 @@ func widenRawBF16Input(input []float32) ([]float64, *rawBF16Scratch) {
 		values = holder.values[:n]
 	} else {
 		values = make([]float64, n)
-	}
-	for i, value := range input {
-		values[i] = float64(value)
 	}
 	return values, holder
 }

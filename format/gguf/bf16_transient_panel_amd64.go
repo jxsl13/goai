@@ -20,8 +20,21 @@ func bf16DecodePackedAVX512(input []float32, weights []byte, output []float32, m
 		m < 64 || m > 256 || m%rows != 0 || n < 128 || k < 128 || k > 8192 || k%8 != 0 {
 		return false
 	}
-	x, scratch := widenRawBF16Input(input[:m*k])
+	x, scratch := borrowRawBF16Input(m * k)
 	defer scratch.release()
+	// Pack each tile by feature so the kernel reads adjacent activations.
+	qmatmulParallelChunks(m/rows, rows*k, func(lo, hi int) {
+		for tile := lo; tile < hi; tile++ {
+			from := tile * rows * k
+			src, dst := input[from:][:rows*k], x[from:][:rows*k]
+			for feature := range k {
+				values := dst[feature*rows:][:rows]
+				for row := range rows {
+					values[row] = float64(src[row*k+feature])
+				}
+			}
+		}
+	})
 	rowBytes := 2 * k
 	qmatmulParallelChunksAligned(n, m*k, columns, func(lo, hi int) {
 		holder := transientBF16WeightPool.Get().(*[]uint16)
