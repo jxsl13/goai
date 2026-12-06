@@ -16,7 +16,21 @@ func TestResidentBF16WideMatchesPortable(t *testing.T) {
 	if !bf16CheckpointSupported {
 		t.Skip("packed BF16 projection instructions unavailable")
 	}
-	const m, n, k = 129, 288, 516
+	t.Run("wide panels", func(t *testing.T) {
+		checkResidentBF16WideMatchesPortable(t, 129, 288, 516, true)
+	})
+	if gemmHasAVX512 {
+		t.Run("direct 32 rows", func(t *testing.T) {
+			checkResidentBF16WideMatchesPortable(t, 32, 512, 576, false)
+		})
+		t.Run("direct 64 rows", func(t *testing.T) {
+			checkResidentBF16WideMatchesPortable(t, 64, 512, 576, false)
+		})
+	}
+}
+
+func checkResidentBF16WideMatchesPortable(t *testing.T, m, n, k int, panels bool) {
+	t.Helper()
 	x := tensor.New(tensor.F32, tensor.Shape{m, k})
 	for i := range x.Numel() {
 		x.Storage().F32()[i] = float32(i%17-8) / 8
@@ -39,8 +53,13 @@ func TestResidentBF16WideMatchesPortable(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := make([]float32, m*n)
-	if !handle.(*residentBF16Weight).matmulWide(x.Storage().F32(), got, m) {
-		t.Fatal("wide BF16 projection did not use the packed kernel")
+	resident := handle.(*residentBF16Weight)
+	product := resident.matmul
+	if panels {
+		product = resident.matmulWide
+	}
+	if !product(x.Storage().F32(), got, m) {
+		t.Fatal("BF16 projection did not use the packed kernel")
 	}
 	if !slices.Equal(got, want.Storage().F32()) {
 		t.Fatal("wide packed projection differs from portable BF16")
