@@ -169,6 +169,9 @@ func (w *weight) QMatMul(x *tensor.Tensor) (*tensor.Tensor, error) {
 		if batch := w.tryIntelBatch(x); batch != nil {
 			return batch, nil
 		}
+		if useAMXHalfPrefill {
+			return gguf.QMatMulF32(x, w.original(), w.qt, w.rows, w.cols)
+		}
 	}
 	if x.Shape()[0] != 1 || x.Dtype() != tensor.F32 {
 		return gguf.QMatMul(x, w.original(), w.qt, w.rows, w.cols)
