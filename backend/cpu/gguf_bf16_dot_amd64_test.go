@@ -11,7 +11,7 @@ func TestResidentHardwareBF16Dot(t *testing.T) {
 	if !residentBF16DotSupported {
 		t.Skip("hardware BF16 dot products unavailable")
 	}
-	const k, n = 6, 32
+	const k, n = 64, 32
 	weights := make([]uint16, k*n)
 	for tile := range n / 16 {
 		for feature := range k {
@@ -25,7 +25,11 @@ func TestResidentHardwareBF16Dot(t *testing.T) {
 	if len(packed) != len(weights) {
 		t.Fatal("hardware layout was not prepared")
 	}
-	x := []float32{1 + 1.0/1024, -2, 4, 8, -16, 32}
+	x := make([]float32, k)
+	for i := range x {
+		x[i] = float32(i%19 - 8)
+	}
+	x[0] = 1 + 1.0/1024
 	rounded := residentBF16DotInput(x)
 	want := make([]float32, n)
 	got := make([]float32, n)

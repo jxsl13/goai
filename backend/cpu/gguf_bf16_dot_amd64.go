@@ -8,12 +8,12 @@ import "math"
 func hasBF16Dot() bool
 
 //go:noescape
-func bf16DotTile(input *uint32, weight *uint16, output *float32, pairs int)
+func bf16DotRows4(input *uint32, weight *uint16, output *float32, blocks, rowBytes int)
 
 var residentBF16DotSupported = gemmHasAVX512 && hasBF16Dot()
 
 func prepareResidentBF16Dot(packed []uint16, k, n int) []uint16 {
-	if !residentBF16DotSupported || k%2 != 0 {
+	if !residentBF16DotSupported || k%32 != 0 {
 		return nil
 	}
 	for _, bits := range packed {
@@ -27,11 +27,10 @@ func prepareResidentBF16Dot(packed []uint16, k, n int) []uint16 {
 	parallelWork(n/tile, k*tile, func(lo, hi int) {
 		for t := lo; t < hi; t++ {
 			base := t * k * tile
-			for i := 0; i < k; i += 2 {
-				src := base + i*tile
-				for j := range tile {
-					out[src+2*j] = packed[src+j]
-					out[src+2*j+1] = packed[src+tile+j]
+			for col := range tile {
+				dst := out[base+col*k:][:k]
+				for feature := range k {
+					dst[feature] = packed[base+feature*tile+col]
 				}
 			}
 		}
@@ -64,6 +63,8 @@ func bf16DotRound(v float32) uint16 {
 func residentBF16DotProduct(input []uint32, weights []uint16, output []float32, k, lo, hi int) {
 	const tile = checkpointBF16Columns
 	for t := lo; t < hi; t++ {
-		bf16DotTile(&input[0], &weights[t*k*tile], &output[t*tile], k/2)
+		for col := t * tile; col < (t+1)*tile; col += 4 {
+			bf16DotRows4(&input[0], &weights[col*k], &output[col], k/32, 2*k)
+		}
 	}
 }

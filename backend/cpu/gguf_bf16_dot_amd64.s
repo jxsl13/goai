@@ -19,21 +19,49 @@ noBF16Dot:
 	MOVB $0, ret+0(FP)
 	RET
 
-TEXT ·bf16DotTile(SB), NOSPLIT, $0-32
+#define STORE_ROW_DOT(Z, Y, X, OUT) \
+	VEXTRACTF32X8 $1, Z, Y5; \
+	VADDPS Y5, Y, Y; \
+	VEXTRACTF128 $1, Y, X5; \
+	VADDPS X5, X, X; \
+	VHADDPS X, X, X; \
+	VHADDPS X, X, X; \
+	VMOVSS X, OUT
+
+TEXT ·bf16DotRows4(SB), NOSPLIT, $0-40
 	MOVQ input+0(FP), AX
 	MOVQ weight+8(FP), BX
 	MOVQ output+16(FP), CX
-	MOVQ pairs+24(FP), DX
+	MOVQ blocks+24(FP), DX
+	MOVQ rowBytes+32(FP), SI
+	LEAQ (BX)(SI*1), R8
+	LEAQ (R8)(SI*1), R9
+	LEAQ (R9)(SI*1), R10
 	VXORPS Z0, Z0, Z0
-loopBF16Dot:
-	VPBROADCASTD (AX), Z1
-	// VDPBF16PS (BX), Z1, Z0. Go's assembler does not encode this instruction.
-	LONG $0x4876f262
+	VXORPS Z1, Z1, Z1
+	VXORPS Z2, Z2, Z2
+	VXORPS Z3, Z3, Z3
+loopBF16RowDot:
+	VMOVDQU32 (AX), Z4
+	// VDPBF16PS (weight), Z4, destination. The Go assembler lacks the mnemonics.
+	LONG $0x485ef262
 	WORD $0x0352
-	ADDQ $4, AX
+	LONG $0x485ed262
+	WORD $0x0852
+	LONG $0x485ed262
+	WORD $0x1152
+	LONG $0x485ed262
+	WORD $0x1a52
+	ADDQ $64, AX
 	ADDQ $64, BX
+	ADDQ $64, R8
+	ADDQ $64, R9
+	ADDQ $64, R10
 	DECQ DX
-	JNE loopBF16Dot
-	VMOVUPS Z0, (CX)
+	JNE loopBF16RowDot
+	STORE_ROW_DOT(Z0, Y0, X0, 0(CX))
+	STORE_ROW_DOT(Z1, Y1, X1, 4(CX))
+	STORE_ROW_DOT(Z2, Y2, X2, 8(CX))
+	STORE_ROW_DOT(Z3, Y3, X3, 12(CX))
 	VZEROUPPER
 	RET
