@@ -8486,8 +8486,9 @@ static BOOL encode_cached_attention(void *rec, id<MTLBuffer> q, id<MTLBuffer> k,
 
 static BOOL encode_m2_attention(void *rec, void *qh, void *kh, void *vh, void *oh, int qOff,
                                 int queries, int keys, int heads, int kvHeads, int dk, float scale, bool halfKV) {
-    // Cap 128-wide score scratch at 4 KiB per group.
-    int maxKeys = dk == 128 ? 1024 : 127;
+    // Decode can use a larger score buffer while keeping batched-query
+    // scratch bounded at 4 KiB per group.
+    int maxKeys = dk == 128 ? (queries == 1 ? 4096 : 1024) : 127;
     if (!m2PrefillSource || queries < 1 || keys < queries || keys > maxKeys || heads < 1 || kvHeads < 1 || heads % kvHeads) return NO;
     id<MTLBuffer> q = (__bridge id<MTLBuffer>)qh, k = (__bridge id<MTLBuffer>)kh;
     id<MTLBuffer> v = (__bridge id<MTLBuffer>)vh, out = (__bridge id<MTLBuffer>)oh;
