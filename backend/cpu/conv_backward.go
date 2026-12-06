@@ -62,8 +62,12 @@ func conv2dBackward(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Att
 	xc, wcont, gc := x.Contiguous(), w.Contiguous(), g.Contiguous()
 	k := c * kh * kw
 	rows := n * ho * wo
+	// Parameter-only backward avoids the narrow input-gradient product.
+	// Once the row count is large enough, the remaining transposed product
+	// also benefits from DGEMM with eight to fifteen filters.
+	favorableFilters := f >= 16 || (!needInputGrad && f >= 8 && rows >= 2048)
 	useDGEMM := convGradDGEMM != nil && rows >= 512 && rows <= 8192 &&
-		f >= 16 && f <= 48 && k >= 24 && k <= 400 && convGradOperandsBounded(xc, wcont, gc)
+		favorableFilters && f <= 48 && k >= 24 && k <= 400 && convGradOperandsBounded(xc, wcont, gc)
 
 	// im2col of X (identical layout to the forward, §T24b) and dO as [rows, f],
 	// FUSED with the dXcols = dO·W band GEMM: dXcols row r needs only dO row r

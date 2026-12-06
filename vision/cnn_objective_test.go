@@ -40,11 +40,11 @@ func TestCNNLossAndGradOmitsOnlyImageGradient(t *testing.T) {
 		channels  []int
 		wantCalls int
 	}{
-		{name: "two stages", shape: tensor.Shape{2, 1, 16, 16}, channels: []int{8, 16}, wantCalls: 1},
+		{name: "two stages", shape: tensor.Shape{8, 3, 16, 16}, channels: []int{8, 16}, wantCalls: 1},
 		{name: "image also used as weights", shape: tensor.Shape{2, 1, 2, 2}, channels: []int{2}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			model, err := vision.NewCNN(1, 3, 5, vision.WithChannels(test.channels...))
+			model, err := vision.NewCNN(test.shape[1], 3, 5, vision.WithChannels(test.channels...))
 			if err != nil {
 				t.Fatal(err)
 			}
