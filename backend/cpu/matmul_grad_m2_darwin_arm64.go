@@ -29,3 +29,23 @@ func (cpu *Backend) CanParallelMatMulGrad(ctx *backend.Context, a, b, cotangent 
 	work := int64(m) * int64(k) * int64(n)
 	return work >= 1<<25 && work <= 1<<29
 }
+
+// GPTAdamWWorkspaceBackend binds temporary training outputs to the supplied
+// allocator when the standard M2 Accelerate path is active.
+func (cpu *Backend) GPTAdamWWorkspaceBackend(alloc tensor.Allocator) backend.Backend {
+	if cpu != std || !m2CheckpointAMXPhysical || gemmF32Accel == nil || runtime.GOMAXPROCS(0) < 8 {
+		return nil
+	}
+	return &gptAdamWWorkspaceBackend{Backend: cpu, device: tensor.NewCPUDevice(alloc)}
+}
+
+type gptAdamWWorkspaceBackend struct {
+	*Backend
+	device tensor.Device
+}
+
+func (b *gptAdamWWorkspaceBackend) Device() tensor.Device { return b.device }
+
+func (b *gptAdamWWorkspaceBackend) CanParallelMatMulGrad(ctx *backend.Context, a, w, grad *tensor.Tensor) bool {
+	return b.Backend.CanParallelMatMulGrad(ctx.WithBackend(b.Backend), a, w, grad)
+}

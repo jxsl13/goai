@@ -156,6 +156,11 @@ func (c *Context) OpBackendOverride(op Op) (Name, bool) {
 	return name, ok
 }
 
+// HasOpBackendOverrides reports whether the context contains explicit operator routes.
+func (c *Context) HasOpBackendOverrides() bool {
+	return len(c.opBackends) != 0
+}
+
 // WithLayerBackend is the per-layer convenience over WithOpBackend: it routes
 // every op in ops to the backend named name in a single copy-on-write step —
 // e.g. pinning a whole attention or MLP block to one device for T631 layer

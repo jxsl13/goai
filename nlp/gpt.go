@@ -71,6 +71,7 @@ type GPTAdamWSession struct {
 	tokenIndices *tensor.Tensor
 	resident     backend.GPTAdamWSession
 	portable     *nn.AdamF32
+	workspace    *gptAdamWWorkspace
 	paramIndex   map[*tensor.Tensor]int
 	grads        []*tensor.Tensor
 	closed       bool
@@ -369,6 +370,15 @@ func (g *GPT) NewAdamWSession(ctx *backend.Context, seq int, config GPTAdamWConf
 			}
 		}
 	}
+	if seq >= 128 && len(g.LayerBackends) == 0 && ctx.Recorder == nil && !ctx.HasOpBackendOverrides() {
+		if provider, ok := ctx.Backend.(gptAdamWWorkspaceProvider); ok {
+			workspace := new(gptAdamWWorkspace)
+			if b := provider.GPTAdamWWorkspaceBackend(workspace); b != nil {
+				workspace.ctx = ctx.WithBackend(b)
+				s.workspace = workspace
+			}
+		}
+	}
 	s.portable = nn.NewAdamWF32(params, config.LR, config.WeightDecay)
 	s.portable.Beta1, s.portable.Beta2, s.portable.Eps = config.Beta1, config.Beta2, config.Eps
 	return s, nil
@@ -414,15 +424,26 @@ func (s *GPTAdamWSession) Step(tokens []int, targets *tensor.Tensor) (*tensor.Te
 		}
 		return s.resident.Step(s.tokenIndices, targets)
 	}
-	loss, grads, err := s.model.LossAndGrad(s.ctx, tokens, targets)
+	ctx := s.ctx
+	if s.workspace != nil {
+		ctx = s.workspace.ctx
+		defer s.workspace.reset()
+	}
+	loss, grads, err := s.model.LossAndGrad(ctx, tokens, targets)
 	if err != nil {
 		return nil, err
 	}
 	copy(s.grads, grads)
+	defer clear(s.grads)
 	if err := s.portable.Step(func(parameter *tensor.Tensor) *tensor.Tensor {
 		return s.grads[s.paramIndex[parameter]]
 	}); err != nil {
 		return nil, err
+	}
+	if s.workspace != nil {
+		owned := tensor.New(tensor.F32, loss.Shape())
+		owned.Storage().F32()[0] = loss.Storage().F32()[loss.Offset()]
+		loss = owned
 	}
 	return loss, nil
 }
@@ -478,6 +499,7 @@ func (s *GPTAdamWSession) Close() error {
 		return nil
 	}
 	s.closed = true
+	s.workspace = nil
 	if s.resident == nil {
 		return nil
 	}
