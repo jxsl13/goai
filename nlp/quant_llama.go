@@ -140,27 +140,39 @@ func (m *QuantLlama) Forward(ctx *backend.Context, tokens []int) (*tensor.Tensor
 		if err != nil {
 			return nil, err
 		}
-		q, k, v, err := quantAttentionProjections(ctx, b, xb)
-		if err != nil {
-			return nil, err
+		var a *tensor.Tensor
+		if pilotSingleTokenValue && seq == 1 && ctx != nil && ctx.Recorder == nil &&
+			ctx.Backend.Name() == backend.CPU && backend.Default().Name() == backend.CPU &&
+			b.QNorm == nil && b.KNorm == nil && b.Bq == nil && b.Bk == nil &&
+			cfg.AttentionMult == 0 && b.Wq.QT == gguf.BF16 && b.Wk.QT == gguf.BF16 {
+			a, err = pilotQuantSingleTokenValue(ctx, b, xb, cfg.Heads, kv)
+			if err != nil {
+				return nil, err
+			}
 		}
-		// Qwen2-family q/k/v biases then Qwen3 per-head QK-norm, both BEFORE RoPE — the same
-		// order and position as Llama.hiddenFromEmbedCapture; nil fields are byte-identical no-ops.
-		if q, k, v, err = applyQwenAttnExtras(ctx, b, q, k, v, cfg.Heads, kv); err != nil {
-			return nil, err
-		}
-		//perfscan:ignore PS6016,PS6017 OpRoPE exec attrs, attn-dominated resource-micro
-		if q, err = exec1(ctx, backend.OpRoPE, backend.RoPEAttrs{Base: cfg.RopeBase, Heads: cfg.Heads}, q); err != nil {
-			return nil, err
-		}
-		//perfscan:ignore PS6016,PS6017 OpRoPE exec attrs, attn-dominated resource-micro
-		if k, err = exec1(ctx, backend.OpRoPE, backend.RoPEAttrs{Base: cfg.RopeBase, Heads: kv}, k); err != nil {
-			return nil, err
-		}
-		//perfscan:ignore PS6017 OpMHA exec, attention-dominated resource-micro
-		a, err := exec1(ctx, backend.OpMHA, attn, q, k, v)
-		if err != nil {
-			return nil, err
+		if a == nil {
+			q, k, v, err := quantAttentionProjections(ctx, b, xb)
+			if err != nil {
+				return nil, err
+			}
+			// Qwen2-family q/k/v biases then Qwen3 per-head QK-norm, both BEFORE RoPE — the same
+			// order and position as Llama.hiddenFromEmbedCapture; nil fields are byte-identical no-ops.
+			if q, k, v, err = applyQwenAttnExtras(ctx, b, q, k, v, cfg.Heads, kv); err != nil {
+				return nil, err
+			}
+			//perfscan:ignore PS6016,PS6017 OpRoPE exec attrs, attn-dominated resource-micro
+			if q, err = exec1(ctx, backend.OpRoPE, backend.RoPEAttrs{Base: cfg.RopeBase, Heads: cfg.Heads}, q); err != nil {
+				return nil, err
+			}
+			//perfscan:ignore PS6016,PS6017 OpRoPE exec attrs, attn-dominated resource-micro
+			if k, err = exec1(ctx, backend.OpRoPE, backend.RoPEAttrs{Base: cfg.RopeBase, Heads: kv}, k); err != nil {
+				return nil, err
+			}
+			//perfscan:ignore PS6017 OpMHA exec, attention-dominated resource-micro
+			a, err = exec1(ctx, backend.OpMHA, attn, q, k, v)
+			if err != nil {
+				return nil, err
+			}
 		}
 		o, err := b.Wo.Forward(ctx, a)
 		if err != nil {
