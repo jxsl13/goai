@@ -70,6 +70,34 @@ static int sgemv_checkpoint(const float *a, const float *b, float *out, int m, i
     return invalid == 0;
 }
 
+static int mha_band_sgemm(const float *a, const float *b, float *out, int m, int k, int stride, int n) {
+#ifdef ACCEL_HAS_THREAD_MODE
+    enum BLAS_THREADING old;
+    if (__builtin_available(macOS 15.0, *)) {
+        old = BLASGetThreading();
+        BLASSetThreading(BLAS_THREADING_SINGLE_THREADED);
+    }
+#endif
+    cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, m, n, k,
+                1.0, a, k, b, stride, 0.0, out, stride);
+#ifdef ACCEL_HAS_THREAD_MODE
+    if (__builtin_available(macOS 15.0, *)) {
+        BLASSetThreading(old);
+    }
+#endif
+
+    uint32_t exceptional = 0;
+    for (int i = 0; i < m; ++i) {
+        for (int j = 0; j < n; ++j) {
+            uint32_t bits;
+            memcpy(&bits, out + (size_t)i*stride + j, sizeof(bits));
+            uint32_t magnitude = bits & 0x7fffffffu;
+            exceptional |= magnitude < 0x00800000u || magnitude >= 0x7f800000u;
+        }
+    }
+    return exceptional == 0;
+}
+
 */
 import "C"
 
@@ -135,4 +163,12 @@ func SGEMVCheckpoint(a, b, out []float32, m, k, n, lda, ldb, ldc int, singleThre
 	}
 	return C.sgemv_checkpoint((*C.float)(&a[0]), (*C.float)(&b[0]), (*C.float)(&out[0]),
 		C.int(m), C.int(k), C.int(n), C.int(lda), C.int(ldb), C.int(ldc), one) != 0
+}
+
+// MHABandSGEMM runs one single-threaded Accelerate product while the
+// caller schedules independent attention heads and row bands. It reports
+// whether all written elements were normal finite float32 values.
+func MHABandSGEMM(a, b, out []float32, rows, inner, stride, columns int) bool {
+	return C.mha_band_sgemm((*C.float)(&a[0]), (*C.float)(&b[0]), (*C.float)(&out[0]),
+		C.int(rows), C.int(inner), C.int(stride), C.int(columns)) != 0
 }
