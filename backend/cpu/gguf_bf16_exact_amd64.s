@@ -1,0 +1,167 @@
+//go:build amd64 && bf16resident && !goexperiment.simd
+
+#include "textflag.h"
+
+TEXT ·exactBF16AVX512Available(SB), NOSPLIT, $0-1
+	XORL AX, AX
+	CPUID
+	CMPL AX, $7
+	JB noExactBF16AVX512
+	MOVL $1, AX
+	CPUID
+	ANDL $0x18000000, CX
+	CMPL CX, $0x18000000
+	JNE noExactBF16AVX512
+	XORL CX, CX
+	XGETBV
+	ANDL $0xe6, AX
+	CMPL AX, $0xe6
+	JNE noExactBF16AVX512
+	MOVL $7, AX
+	XORL CX, CX
+	CPUID
+	ANDL $0x40010020, BX
+	CMPL BX, $0x40010020
+	JNE noExactBF16AVX512
+	MOVB $1, ret+0(FP)
+	RET
+noExactBF16AVX512:
+	MOVB $0, ret+0(FP)
+	RET
+
+// A BF16 times F32 product has at most 32 significant bits and fits
+// exactly in F64. FMA preserves the ordered F64 sum for finite inputs.
+#define WIDEN_WEIGHTS \
+	VPMOVZXWD (BX), Y8; \
+	VPSLLD $16, Y8, Y8; \
+	VCVTPS2PD Y8, Z8; \
+	ADDQ $16, BX
+
+#define ADVANCE_ROW(input, accum) \
+	VFMADD231PD.BCST (input), Z8, accum; \
+	ADDQ $8, input
+
+#define STORE_ROW(accum) \
+	VCVTPD2PS accum, Y8; \
+	VMOVUPS Y8, (CX); \
+	ADDQ DI, CX
+
+TEXT ·exactBF16Tile1x8(SB), NOSPLIT, $0-48
+	MOVQ x+0(FP), AX
+	MOVQ weights+8(FP), BX
+	MOVQ dst+16(FP), CX
+	MOVQ k+24(FP), DX
+	VXORPD Z0, Z0, Z0
+exact_1_rows:
+	WIDEN_WEIGHTS
+	ADVANCE_ROW(AX, Z0)
+	DECQ DX
+	JNE exact_1_rows
+	VCVTPD2PS Z0, Y8
+	VMOVUPS Y8, (CX)
+	VZEROUPPER
+	RET
+
+TEXT ·exactBF16Tile2x8(SB), NOSPLIT, $0-48
+	MOVQ x+0(FP), AX
+	MOVQ weights+8(FP), BX
+	MOVQ dst+16(FP), CX
+	MOVQ k+24(FP), DX
+	MOVQ lda+32(FP), SI
+	SHLQ $3, SI
+	MOVQ ldc+40(FP), DI
+	SHLQ $2, DI
+	LEAQ (AX)(SI*1), R8
+	VXORPD Z0, Z0, Z0
+	VXORPD Z1, Z1, Z1
+exact_2_rows:
+	WIDEN_WEIGHTS
+	ADVANCE_ROW(AX, Z0)
+	ADVANCE_ROW(R8, Z1)
+	DECQ DX
+	JNE exact_2_rows
+	STORE_ROW(Z0)
+	VCVTPD2PS Z1, Y8
+	VMOVUPS Y8, (CX)
+	VZEROUPPER
+	RET
+
+TEXT ·exactBF16Tile4x8(SB), NOSPLIT, $0-48
+	MOVQ x+0(FP), AX
+	MOVQ weights+8(FP), BX
+	MOVQ dst+16(FP), CX
+	MOVQ k+24(FP), DX
+	MOVQ lda+32(FP), SI
+	SHLQ $3, SI
+	MOVQ ldc+40(FP), DI
+	SHLQ $2, DI
+	LEAQ (AX)(SI*1), R8
+	LEAQ (R8)(SI*1), R9
+	LEAQ (R9)(SI*1), R10
+	VXORPD Z0, Z0, Z0
+	VXORPD Z1, Z1, Z1
+	VXORPD Z2, Z2, Z2
+	VXORPD Z3, Z3, Z3
+exact_4_rows:
+	WIDEN_WEIGHTS
+	ADVANCE_ROW(AX, Z0)
+	ADVANCE_ROW(R8, Z1)
+	ADVANCE_ROW(R9, Z2)
+	ADVANCE_ROW(R10, Z3)
+	DECQ DX
+	JNE exact_4_rows
+	STORE_ROW(Z0)
+	STORE_ROW(Z1)
+	STORE_ROW(Z2)
+	VCVTPD2PS Z3, Y8
+	VMOVUPS Y8, (CX)
+	VZEROUPPER
+	RET
+
+TEXT ·exactBF16Tile8x8(SB), NOSPLIT, $0-48
+	MOVQ x+0(FP), AX
+	MOVQ weights+8(FP), BX
+	MOVQ dst+16(FP), CX
+	MOVQ k+24(FP), DX
+	MOVQ lda+32(FP), SI
+	SHLQ $3, SI
+	MOVQ ldc+40(FP), DI
+	SHLQ $2, DI
+	LEAQ (AX)(SI*1), R8
+	LEAQ (R8)(SI*1), R9
+	LEAQ (R9)(SI*1), R10
+	LEAQ (R10)(SI*1), R11
+	LEAQ (R11)(SI*1), R12
+	LEAQ (R12)(SI*1), R13
+	LEAQ (R13)(SI*1), R15
+	VXORPD Z0, Z0, Z0
+	VXORPD Z1, Z1, Z1
+	VXORPD Z2, Z2, Z2
+	VXORPD Z3, Z3, Z3
+	VXORPD Z4, Z4, Z4
+	VXORPD Z5, Z5, Z5
+	VXORPD Z6, Z6, Z6
+	VXORPD Z7, Z7, Z7
+exact_8_rows:
+	WIDEN_WEIGHTS
+	ADVANCE_ROW(AX, Z0)
+	ADVANCE_ROW(R8, Z1)
+	ADVANCE_ROW(R9, Z2)
+	ADVANCE_ROW(R10, Z3)
+	ADVANCE_ROW(R11, Z4)
+	ADVANCE_ROW(R12, Z5)
+	ADVANCE_ROW(R13, Z6)
+	ADVANCE_ROW(R15, Z7)
+	DECQ DX
+	JNE exact_8_rows
+	STORE_ROW(Z0)
+	STORE_ROW(Z1)
+	STORE_ROW(Z2)
+	STORE_ROW(Z3)
+	STORE_ROW(Z4)
+	STORE_ROW(Z5)
+	STORE_ROW(Z6)
+	VCVTPD2PS Z7, Y8
+	VMOVUPS Y8, (CX)
+	VZEROUPPER
+	RET
