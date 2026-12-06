@@ -36,6 +36,10 @@ func TestViTInferenceSessionMetalSnapshot(t *testing.T) {
 	ctx := backend.NewContext().WithBackend(capability)
 	model := newPreNormFFNViT(t)
 	images, _ := preNormFFNViTInputs()
+	images, err := images.Slice(0, 0, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
 	other := tensor.Randn(tensor.F32, 73, images.Shape())
 	full := backend.NewContext().WithBackend(metal)
 	want, err := model.Forward(full, images)

@@ -9838,11 +9838,11 @@ typedef struct {
     __unsafe_unretained MPSGraphTensor* y;
 } prenorm_attention_nodes;
 
-static prenorm_attention_nodes build_prenorm_attention_nodes(
+static prenorm_attention_nodes build_prenorm_attention_nodes_mode(
     MPSGraph* g, MPSGraphTensor* X, MPSGraphTensor* Gamma, MPSGraphTensor* Beta,
     MPSGraphTensor* Wq, MPSGraphTensor* Wk, MPSGraphTensor* Wv, MPSGraphTensor* Wo,
     MPSGraphTensor* Eps, int rows, int dim, int batch, int seq, int heads,
-    MPSGraphTensor* scoreBias) {
+    MPSGraphTensor* scoreBias, bool packedQKV) {
     int dk = dim / heads;
     MPSGraphTensor* mean = [g meanOfTensor:X axes:@[@1] name:nil];
     MPSGraphTensor* centered = [g subtractionWithPrimaryTensor:X secondaryTensor:mean name:nil];
@@ -9858,9 +9858,17 @@ static prenorm_attention_nodes build_prenorm_attention_nodes(
     MPSGraphTensor* norm = [g additionWithPrimaryTensor:
                               [g multiplicationWithPrimaryTensor:xhat secondaryTensor:Gamma name:nil]
                                           secondaryTensor:Beta name:nil];
-    MPSGraphTensor* q2 = [g matrixMultiplicationWithPrimaryTensor:norm secondaryTensor:Wq name:nil];
-    MPSGraphTensor* k2 = [g matrixMultiplicationWithPrimaryTensor:norm secondaryTensor:Wk name:nil];
-    MPSGraphTensor* v2 = [g matrixMultiplicationWithPrimaryTensor:norm secondaryTensor:Wv name:nil];
+    MPSGraphTensor* q2, *k2, *v2;
+    if (packedQKV) {
+        MPSGraphTensor* qkv = [g matrixMultiplicationWithPrimaryTensor:norm secondaryTensor:Wq name:nil];
+        q2 = [g sliceTensor:qkv dimension:1 start:0 length:dim name:nil];
+        k2 = [g sliceTensor:qkv dimension:1 start:dim length:dim name:nil];
+        v2 = [g sliceTensor:qkv dimension:1 start:2*dim length:dim name:nil];
+    } else {
+        q2 = [g matrixMultiplicationWithPrimaryTensor:norm secondaryTensor:Wq name:nil];
+        k2 = [g matrixMultiplicationWithPrimaryTensor:norm secondaryTensor:Wk name:nil];
+        v2 = [g matrixMultiplicationWithPrimaryTensor:norm secondaryTensor:Wv name:nil];
+    }
     NSArray<NSNumber*>* packedShape = @[@(batch), @(seq), @(heads), @(dk)];
     MPSGraphTensor* qr = [g reshapeTensor:q2 withShape:packedShape name:nil];
     MPSGraphTensor* kr = [g reshapeTensor:k2 withShape:packedShape name:nil];
@@ -9886,6 +9894,15 @@ static prenorm_attention_nodes build_prenorm_attention_nodes(
         .y = [g additionWithPrimaryTensor:X secondaryTensor:projected name:nil],
     };
     return n;
+}
+
+static prenorm_attention_nodes build_prenorm_attention_nodes(
+    MPSGraph* g, MPSGraphTensor* X, MPSGraphTensor* Gamma, MPSGraphTensor* Beta,
+    MPSGraphTensor* Wq, MPSGraphTensor* Wk, MPSGraphTensor* Wv, MPSGraphTensor* Wo,
+    MPSGraphTensor* Eps, int rows, int dim, int batch, int seq, int heads,
+    MPSGraphTensor* scoreBias) {
+    return build_prenorm_attention_nodes_mode(g, X, Gamma, Beta, Wq, Wk, Wv, Wo,
+                                             Eps, rows, dim, batch, seq, heads, scoreBias, false);
 }
 
 typedef struct {
@@ -11311,13 +11328,13 @@ int mtl_patch_embed_sequence_backward_f32(
 
 // Inference and training keep independent geometry slots. The inference
 // graph builds just the classifier and its forward dependencies.
-#define VIT_GRAPH_CACHE_SLOTS (2 * VIT_OBJECTIVE_CACHE_CAP)
+#define VIT_GRAPH_CACHE_SLOTS (3 * VIT_OBJECTIVE_CACHE_CAP)
 static MPSGraph* gViTObjectiveGraphs[VIT_GRAPH_CACHE_SLOTS] = {nil};
 static MPSGraphTensor* gViTObjectiveInputs[VIT_GRAPH_CACHE_SLOTS][VIT_OBJECTIVE_MAX_INPUTS] = {{nil}};
 static MPSGraphTensor* gViTObjectiveOutputs[VIT_GRAPH_CACHE_SLOTS][VIT_OBJECTIVE_MAX_OUTPUTS] = {{nil}};
 static int gViTObjectiveSigs[VIT_GRAPH_CACHE_SLOTS][8] = {{0}};
 static int gViTObjectiveValid[VIT_GRAPH_CACHE_SLOTS] = {0};
-static int gViTObjectiveNext[2] = {0, 0};
+static int gViTObjectiveNext[3] = {0, 0, 0};
 
 static size_t vit_objective_param_length(
     int param, int depth, size_t dLen, size_t posLen, size_t patchWLen,
@@ -11357,9 +11374,9 @@ static MPSGraphTensor* vit_objective_param_placeholder(
 
 static int ensure_vit_objective_graph(
     int depth, int batch, int patches, int patchDim,
-    int dim, int hidden, int heads, int classes, bool training) {
+    int dim, int hidden, int heads, int classes, bool training, bool packedQKV) {
     int sig[8] = {depth, batch, patches, patchDim, dim, hidden, heads, classes};
-    int mode = training ? 0 : 1;
+    int mode = training ? 0 : (packedQKV ? 2 : 1);
     int firstSlot = mode * VIT_OBJECTIVE_CACHE_CAP;
     for (int i = firstSlot; i < firstSlot + VIT_OBJECTIVE_CACHE_CAP; i++)
         if (gViTObjectiveValid[i] &&
@@ -11379,9 +11396,17 @@ static int ensure_vit_objective_graph(
             inputs[1] = [g placeholderWithShape:@[@(batch)]
                                        dataType:MPSDataTypeFloat32 name:nil];
         }
-        for (int param = 0; param < paramCount; param++)
-            inputs[2 + param] = vit_objective_param_placeholder(
-                g, param, depth, seq, patchDim, dim, hidden, classes);
+        for (int param = 0; param < paramCount; param++) {
+            int local = param >= 4 && param < 4+12*depth ? (param-4)%12 : -1;
+            if (packedQKV && (local == 3 || local == 4)) continue;
+            if (packedQKV && local == 2) {
+                inputs[2 + param] = [g placeholderWithShape:@[@(dim), @(3*dim)]
+                                                    dataType:MPSDataTypeFloat32 name:nil];
+            } else {
+                inputs[2 + param] = vit_objective_param_placeholder(
+                    g, param, depth, seq, patchDim, dim, hidden, classes);
+            }
+        }
         inputs[epsIndex] = [g placeholderWithShape:@[@1]
                                          dataType:MPSDataTypeFloat32 name:nil];
         inputs[epsIndex + 1] = [g placeholderWithShape:@[@1]
@@ -11397,10 +11422,10 @@ static int ensure_vit_objective_graph(
         MPSGraphTensor* h = patch.y;
         for (int block = 0; block < depth; block++) {
             int p = 2 + 4 + 12 * block;
-            attention[block] = build_prenorm_attention_nodes(
+            attention[block] = build_prenorm_attention_nodes_mode(
                 g, h, inputs[p], inputs[p + 1], inputs[p + 2], inputs[p + 3],
                 inputs[p + 4], inputs[p + 5], inputs[epsIndex],
-                rows, dim, batch, seq, heads, nil);
+                rows, dim, batch, seq, heads, nil, packedQKV);
             ffn[block] = build_prenorm_ffn_nodes(
                 g, attention[block].y, inputs[p + 6], inputs[p + 7], inputs[p + 8],
                 inputs[p + 9], inputs[p + 10], inputs[p + 11], inputs[epsIndex + 1]);
@@ -11519,7 +11544,7 @@ static int mtl_vit_graph_f32(
     OP_BEGIN;
     @autoreleasepool {
         int slot = ensure_vit_objective_graph(
-            depth, batch, patches, patchDim, dim, hidden, heads, classes, training);
+            depth, batch, patches, patchDim, dim, hidden, heads, classes, training, false);
         if (slot < 0) return slot;
         int seq = patches + 1;
         int paramCount = 8 + 12 * depth;
@@ -11675,6 +11700,15 @@ int mtl_vit_forward_f32(
 @implementation GOAIViTInferenceSession
 @end
 
+static bool vit_inference_packs_qkv(int batch, int dim) {
+#if defined(__arm64__)
+    // Measured Apple Silicon range for the packed resident projection.
+    return (dim == 128 || dim == 192) && batch <= 512 / dim;
+#else
+    return false;
+#endif
+}
+
 uintptr_t mtl_vit_inference_session_new(
     const uintptr_t* inputs, int depth, int batch, int patches, int patchDim,
     int dim, int hidden, int heads, int classes, float eps1, float eps2, float finalEps, int* status) {
@@ -11689,8 +11723,9 @@ uintptr_t mtl_vit_inference_session_new(
     }
     OP_BEGIN;
     @autoreleasepool {
+        bool packedQKV = vit_inference_packs_qkv(batch, dim);
         int slot = ensure_vit_objective_graph(
-            depth, batch, patches, patchDim, dim, hidden, heads, classes, false);
+            depth, batch, patches, patchDim, dim, hidden, heads, classes, false, packedQKV);
         if (slot < 0) {
             *status = slot;
             return 0;
@@ -11720,7 +11755,23 @@ uintptr_t mtl_vit_inference_session_new(
                     *status = -6;
                     return 0;
                 }
-                buffer = [gDevice newBufferWithBytes:src length:length options:MTLResourceStorageModeShared];
+                bool projection = i >= 6 && i < 6+12*depth && (i-6)%12 == 2;
+                if (packedQKV && projection) {
+                    const float* query = (const float*)inputs[i];
+                    const float* key = (const float*)inputs[i+1];
+                    const float* value = (const float*)inputs[i+2];
+                    if (!query || !key || !value) return 0;
+                    buffer = [gDevice newBufferWithLength:length options:MTLResourceStorageModeShared];
+                    if (!buffer) return 0;
+                    float* packed = buffer.contents;
+                    for (int r = 0; r < dim; ++r) {
+                        memcpy(packed + (size_t)r*3*dim, query + (size_t)r*dim, dim*sizeof(float));
+                        memcpy(packed + (size_t)r*3*dim + dim, key + (size_t)r*dim, dim*sizeof(float));
+                        memcpy(packed + (size_t)r*3*dim + 2*dim, value + (size_t)r*dim, dim*sizeof(float));
+                    }
+                } else {
+                    buffer = [gDevice newBufferWithBytes:src length:length options:MTLResourceStorageModeShared];
+                }
             }
             if (!buffer) return 0;
             MPSGraphTensorData* data = [[MPSGraphTensorData alloc] initWithMTLBuffer:buffer
@@ -12274,7 +12325,7 @@ uintptr_t mtl_vit_adamw_session_new(
     }
     @autoreleasepool {
         int slot = ensure_vit_objective_graph(
-            depth, batch, patches, patchDim, dim, hidden, heads, classes, true);
+            depth, batch, patches, patchDim, dim, hidden, heads, classes, true, false);
         if (slot < 0) {
             *status = slot;
             return 0;
