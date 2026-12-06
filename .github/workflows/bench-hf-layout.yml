@@ -1,4 +1,4 @@
-name: Benchmark partial INT8 AMX K-quant prompt tiles
+name: Compare partial INT8 AMX K-quant tiles directly with llama.cpp
 on:
   workflow_dispatch:
 permissions:
@@ -59,12 +59,10 @@ jobs:
           libdir=$(dirname "$(find "$RUNNER_TEMP/llama" -type f -name 'libllama.so*' -print -quit)")
           export LLAMA_LIBDIR="$libdir" LD_LIBRARY_PATH="$libdir"
           c++ -O3 -std=c++17 -I.llama-cpp/include -I.llama-cpp/ggml/include testdata/bench_smollm2_llamacpp.cpp -L"$libdir" -Wl,-rpath,"$libdir" -lllama -lggml -lggml-base -o "$RUNNER_TEMP/llama-cpu"
-          go build -tags q8k -o "$RUNNER_TEMP/go-exact" ./testdata/cpu_prompt_model/kquant_intel_amx_evidence.go
-          GOEXPERIMENT=simd go build -tags q8k -o "$RUNNER_TEMP/go-simd" ./testdata/cpu_prompt_model/kquant_intel_amx_evidence.go
           GOEXPERIMENT=simd go build -tags q8k,q8kamx -o "$RUNNER_TEMP/go-amx" ./testdata/cpu_prompt_model/kquant_intel_amx_evidence.go
           python testdata/cpu_prompt_model/kquant_intel_amx_batch.py
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: kquant-partial-amx-peers-${{ matrix.lane }}
+          name: kquant-partial-amx-direct-peers-${{ matrix.lane }}
           path: results

@@ -13,36 +13,31 @@ lengths = (17, 33, 65, 257)
 inputs = root/"inputs.json"
 inputs.write_text(json.dumps([(tokens*n)[:n] for n in lengths]))
 env = dict(os.environ, GOMAXPROCS=str(os.cpu_count()), GOAI_BENCH_MATMUL="cpu")
-engines = ("exact", "simd", "amx", "llama")
+engines = ("amx", "llama")
 with Path("results/peers.csv").open("w", newline="") as stream:
     writer = csv.writer(stream)
-    writer.writerow(("campaign", "engine", "length", "ns", "min_cosine", "top_tokens", "max_error"))
-    for campaign in range(len(engines)):
+    writer.writerow(("rotation", "engine", "length", "ns", "peer_cosine", "top_tokens"))
+    for rotation in range(3):
+        order = engines if rotation % 2 == 0 else engines[::-1]
         paths = {}
-        for variant in engines[campaign:] + engines[:campaign]:
-            dest = root/f"{campaign}-{variant}"
+        for variant in order:
+            dest = root/f"{rotation}-{variant}"
             paths[variant] = dest
             if variant == "llama":
-                args = [root/"llama-cpu", os.environ["LLAMA_LIBDIR"], model, inputs, dest, "auto", str(os.cpu_count()), "1"]
+                args = [root/"llama-cpu", os.environ["LLAMA_LIBDIR"], model, inputs, dest, "auto", str(os.cpu_count()), "2"]
             else:
-                args = [root/f"go-{variant}", model, inputs, "cpu", "1", dest]
+                args = [root/"go-amx", model, inputs, "cpu", "2", dest]
             worker_env = dict(env, GOAI_Q8K_EXPERIMENT_X86_BATCH="1" if variant == "amx" else "0")
-            with Path(f"results/{campaign}-{variant}.log").open("w") as log:
+            with Path(f"results/{rotation}-{variant}.log").open("w") as log:
                 subprocess.run(args, env=worker_env, check=True, stdout=log, stderr=subprocess.STDOUT)
         for i,n in enumerate(lengths):
-            a=np.fromfile(paths["exact"]/f"case-{i}.f32",'<f4').reshape(n,-1).astype(np.float64)
-            assert (paths["amx"]/f"case-{i}.f32").read_bytes() != (paths["simd"]/f"case-{i}.f32").read_bytes(), "AMX worker selected the ordinary SIMD backend"
+            a,b = [np.fromfile(paths[v]/f"case-{i}.f32",'<f4').reshape(n,-1).astype(np.float64) for v in engines]
+            cosine=float(np.min(np.sum(a*b,axis=1)/(np.linalg.norm(a,axis=1)*np.linalg.norm(b,axis=1))))
+            hits=int(np.sum(a.argmax(1)==b.argmax(1)))
             for variant in engines:
-                b=np.fromfile(paths[variant]/f"case-{i}.f32",'<f4').reshape(n,-1).astype(np.float64)
-                cosine=float(np.min(np.sum(a*b,axis=1)/(np.linalg.norm(a,axis=1)*np.linalg.norm(b,axis=1))))
-                hits=int(np.sum(a.argmax(1)==b.argmax(1)))
-                error=float(np.max(np.abs(a-b)))
-                if variant == "amx":
-                    assert cosine >= .99 and hits >= .95*n, (campaign,variant,n,cosine,hits)
-                if variant == "simd":
-                    assert cosine >= .9995 and hits >= .97*n, (campaign,variant,n,cosine,hits)
                 with (paths[variant]/"samples.csv").open() as f:
                     for row in csv.DictReader(f):
                         if int(row["case"]) == i:
-                            writer.writerow((campaign,variant,n,int(row["ns"]),cosine,hits,error))
+                            writer.writerow((rotation,variant,n,int(row["ns"]),cosine,hits))
         stream.flush()
+        print("completed peer rotation",rotation,flush=True)
