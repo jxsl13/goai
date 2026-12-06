@@ -1,4 +1,4 @@
-name: Benchmark two- through eight-token BF16 scheduling
+name: Benchmark AVX-512 eight-row BF16 projection
 on:
   workflow_dispatch:
 permissions:
@@ -19,7 +19,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/checkout@v7
         with:
-          ref: 354cd86163a029b4c0f6d3bab4d17afa1e48954f
+          ref: e3c016363392db71087787593a38cd01e3443ded
           path: .baseline
       - uses: actions/checkout@v7
         with:
@@ -33,15 +33,15 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.14"
-      - name: Check AVX2 and FMA support
+      - name: Check AVX-512 support
         id: features
         run: |
           mkdir -p results
           lscpu > results/host.txt
-          if grep -qw avx2 /proc/cpuinfo && grep -qw fma /proc/cpuinfo; then
+          if grep -qw avx512f /proc/cpuinfo && grep -qw avx512bw /proc/cpuinfo; then
             echo "supported=true" >> "$GITHUB_OUTPUT"
           else
-            echo "AVX2 and FMA unavailable" > results/unsupported.txt
+            echo "AVX-512 unavailable" > results/unsupported.txt
           fi
       - name: Install comparison libraries
         if: steps.features.outputs.supported == 'true'
@@ -68,8 +68,8 @@ jobs:
           cp testdata/cpu_prompt_model/goai_bf16_evidence.go .baseline/testdata/cpu_prompt_model/
           (cd .baseline && go build -o "$RUNNER_TEMP/go-previous" ./testdata/cpu_prompt_model/goai_bf16_evidence.go)
           set -o pipefail
-          CGO_ENABLED=1 go test -race -v -count=1 -cpu=1,4 -run '^Test(ResidentBF16GroupMatchesIndependentProducts)$' ./backend/cpu | tee results/kernel-parity.txt
-          grep -q '^--- PASS: TestResidentBF16GroupMatchesIndependentProducts' results/kernel-parity.txt
+          CGO_ENABLED=1 go test -race -v -count=1 -cpu=1,4 -run '^Test(CheckpointBF16EightRows|ResidentBF16GroupMatchesIndependentProducts)$' ./backend/cpu | tee results/kernel-parity.txt
+          grep -q '^--- PASS: TestCheckpointBF16EightRows' results/kernel-parity.txt
       - name: Verify the original checkpoint and export it as BF16
         if: steps.features.outputs.supported == 'true'
         run: |
@@ -100,5 +100,5 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: bf16-short-prompt-scheduling-linux-${{ matrix.lane }}
+          name: bf16-eight-row-avx512-linux-${{ matrix.lane }}
           path: results

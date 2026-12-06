@@ -31,6 +31,17 @@ func checkpointBF16Tile2x16AVX512(x *float32, weights *uint16, dst *float32, k, 
 func checkpointBF16Tile4x16AVX512(x *float32, weights *uint16, dst *float32, k, lda, ldc int)
 
 //go:noescape
+func checkpointBF16Tile8x16AVX512(x *float32, weights *uint16, dst *float32, k, lda, ldc int)
+
+func checkpointBF16EightRows(x *float32, weights *uint16, dst *float32, k, lda, ldc int) bool {
+	if !gemmHasAVX512 {
+		return false
+	}
+	checkpointBF16Tile8x16AVX512(x, weights, dst, k, lda, ldc)
+	return true
+}
+
+//go:noescape
 func checkpointWidenedTile4x16AVX512(x, weights, dst *float32, k, lda, ldc int)
 
 //go:noescape
