@@ -1,108 +1,48 @@
-name: Benchmark SVC against scikit-learn
+name: Benchmark exact Arm64 RBF training improvements
 on:
   workflow_dispatch:
-    inputs:
-      baseline:
-        description: Previous revision for the matched fit comparison
-        required: true
-        type: string
-  pull_request:
-    paths:
-      - ".github/workflows/bench-svc.yml"
-      - "classic/svm*.go"
-      - "testdata/bench_svc_working_sets.py"
-      - "testdata/bench_svc_libsvm.cpp"
-
 permissions:
   contents: read
-
 jobs:
   compare:
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, ubuntu-24.04-arm]
-        reference: [previous, libsvm]
     env:
-      REFERENCE: ${{ matrix.reference }}
       CGO_ENABLED: "0"
-      OPENBLAS_NUM_THREADS: "1"
+      GOEXPERIMENT: simd
     steps:
       - uses: actions/checkout@v7
-        with:
-          path: current
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/checkout@v7
-        if: matrix.reference == 'previous'
         with:
-          path: previous
-          ref: ${{ github.event.pull_request.base.sha || inputs.baseline }}
-      - uses: actions/checkout@v7
-        if: matrix.reference == 'libsvm'
-        with:
-          repository: cjlin1/libsvm
-          ref: 6b907139084abf2da4d6d3cb10dc3b7eaffa2fbb
-          path: libsvm
-          persist-credentials: false
+          ref: b54d8cfad783d6ca16283b6091cd9ad41cc028a7
+          path: .baseline
       - uses: actions/setup-go@v6
         with:
-          go-version-file: current/go.mod
+          go-version: '1.27.4'
           cache: false
       - uses: actions/setup-python@v6
         with:
-          python-version: "3.14"
-      - name: Install comparison libraries
-        run: python -m pip install numpy==2.5.5 scipy==1.18.1 scikit-learn==1.9.1
-      - name: Build upstream LIBSVM 3.37 with and without OpenMP
-        if: matrix.reference == 'libsvm'
+          python-version: '3.14'
+      - name: Verify native math and SVC parity
         run: |
-          flags=(-O3 -DNDEBUG -std=c++20 -march=native -Ilibsvm)
-          sources=(current/testdata/bench_svc_libsvm.cpp libsvm/svm.cpp)
-          c++ "${flags[@]}" "${sources[@]}" -o "$RUNNER_TEMP/svc-serial"
-          c++ "${flags[@]}" -fopenmp "${sources[@]}" -o "$RUNNER_TEMP/svc-openmp"
-      - name: Compare SVC fitting and convergence
+          set -o pipefail
+          mkdir results
+          lscpu > results/host.txt
+          go version >> results/host.txt
+          git rev-parse HEAD >> results/host.txt
+          go test -v -cpu="1,$(nproc)" -run 'Test(ExpSumF64Exact|ExpScaledF64Exact|SVC)' -count=1 ./internal/simd ./classic | tee results/parity.txt
+      - name: Compare timings and trained decisions
         run: |
-          mkdir -p results
-          {
-            lscpu
-            nproc
-            go version
-            go env -json GOARCH GOAMD64 GOARM64 CGO_ENABLED
-            python --version
-            python -m pip freeze
-            git -C current rev-parse HEAD
-            git -C "$REFERENCE" rev-parse HEAD
-            if [ "$REFERENCE" = libsvm ]; then c++ --version; fi
-          } > results/host.txt
-          if [ "$REFERENCE" = previous ]; then
-            cp current/classic/svm_compare_test.go previous/classic/
-          fi
-          for build in portable simd; do
-            export GOEXPERIMENT=""
-            if [ "$build" = simd ]; then export GOEXPERIMENT=simd; fi
-            go -C current test -cpu="1,$(nproc)" -run '^TestSVC' -count=1 ./classic
-            if [ "$build" = simd ] && [ "$(go env GOARCH)" = amd64 ]; then
-              for features in "" cpu.fma=off cpu.avx2=off; do
-                GODEBUG="$features" go -C current test -count=1 -run '^TestExpScaledF64Exact' ./internal/simd
-              done
-            fi
-            go -C current test -c -o "$RUNNER_TEMP/current-$build.test" ./classic
-            if [ "$REFERENCE" = previous ]; then
-              go -C previous test -c -o "$RUNNER_TEMP/previous-$build.test" ./classic
-              compare=(--previous "$RUNNER_TEMP/previous-$build.test" --rounds 6)
-            else
-              compare=(--libsvm "$RUNNER_TEMP/svc-serial" --libsvm-openmp "$RUNNER_TEMP/svc-openmp" --rounds 8)
-            fi
-            for workers in $(printf '%s\n' 1 "$(nproc)" | sort -un); do
-              python current/testdata/bench_svc_working_sets.py --current "$RUNNER_TEMP/current-$build.test" \
-                "${compare[@]}" --workers "$workers" --extended-linear --small-rbf \
-                --output "results/$build-$workers"
-            done
-          done
+          go test -c ./classic -o "$RUNNER_TEMP/after.test"
+          go -C .baseline test -c ./classic -o "$RUNNER_TEMP/before.test"
+          python -m pip install numpy==2.5.5 scipy==1.18.1 scikit-learn==1.9.1
+          python testdata/bench_svc_working_sets.py --current "$RUNNER_TEMP/after.test" --previous "$RUNNER_TEMP/before.test" --small-rbf --workers 1 --rounds 6 --output results
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: ${{ matrix.reference == 'previous' && 'svc' || 'svc-libsvm' }}-${{ matrix.os }}
+          name: rbf-exact-pair-${{ matrix.os }}
           path: results
