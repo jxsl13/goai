@@ -114,3 +114,5 @@ func directBF16MixedTile(input []float32, weights []byte, output []float32, m, n
 		directBF16F64Tile1(&input[row*k], &weights[0], &output[row*n], k)
 	}
 }
+
+func bf16DecodeAVX2([]float32, []byte, []float32, int) bool { return false }
