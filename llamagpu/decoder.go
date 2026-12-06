@@ -3978,7 +3978,9 @@ func (d *Decoder) Generate(prompt []int, maxNew int, s nlp.TokenSampler) ([]int,
 	dt, hasDev := d.logits.b.(deviceTopKer)
 	dtInto, hasDevInto := d.logits.b.(deviceTopKIntoer)
 	dtP, hasDevP := d.logits.b.(deviceTopPer)
-	fast := (sp != nil && hasDev) || (spP != nil && hasDevP)
+	argmax, hasArgmax := d.logits.b.(deviceArgmaxNer)
+	fastGreedy := hasArgmax && !d.eagerGenerateResultControl && fastGreedySampler(s)
+	fast := fastGreedy || (sp != nil && hasDev) || (spP != nil && hasDevP)
 	// prefill the whole prompt in ONE recorded step (§T418) — one dispatch round-trip instead of one
 	// per prompt token. lastOnly: generation samples only the post-prompt row, so the LM head projects
 	// that single row. Device sampling leaves it resident; host sampling downloads exactly that row.
@@ -4008,7 +4010,12 @@ func (d *Decoder) Generate(prompt []int, maxNew int, s nlp.TokenSampler) ([]int,
 			break
 		}
 		var next int
-		if fast && logits == nil { // decode step, logits resident on device (first d.v of the buffer)
+		if fastGreedy && logits == nil {
+			next, err = argmax.ArgmaxN(d.v)
+			if err != nil {
+				return nil, err
+			}
+		} else if fast && logits == nil { // decode step, logits resident on device (first d.v of the buffer)
 			var resolved bool
 			if sp != nil { // top-k (± post-shrink top-p/min-p): draw over the K-candidate superset
 				var gi []int32

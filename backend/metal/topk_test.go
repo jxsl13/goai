@@ -3,6 +3,7 @@
 package metal_test
 
 import (
+	"math"
 	"math/rand/v2"
 	"sort"
 	"testing"
@@ -175,5 +176,45 @@ func benchMetalResidentTopKNInto32K(b *testing.B, k int) {
 		if err := buf.TopKNInto(32000, indices, values); err != nil {
 			b.Fatal(err)
 		}
+	}
+}
+
+func TestMetalResidentArgmax(t *testing.T) {
+	if !metal.Available() {
+		t.Skip("Metal unavailable")
+	}
+	x := make([]float32, 37)
+	for i := range x {
+		x[i] = -9
+	}
+	x[3], x[22], x[36] = 8, 8, 100
+	x[17] = math.Float32frombits(0x7f800001) // signaling NaN after the first element
+	buf, err := metal.NewDeviceBufferF32(x)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer buf.Release()
+	check := func(n, want int) {
+		t.Helper()
+		got, err := buf.ArgmaxN(n)
+		if err != nil || got != want {
+			t.Fatalf("ArgmaxN(%d) = %d, %v; want %d", n, got, err, want)
+		}
+	}
+	check(4, 3)
+	check(36, 3)
+	check(len(x), 36)
+	x[0] = float32(math.NaN())
+	if err := buf.UploadF32(x); err != nil {
+		t.Fatal(err)
+	}
+	check(len(x), 0)
+	x[0], x[3], x[22], x[36] = -9, math.Float32frombits(1<<31), 0, -9
+	if err := buf.UploadF32(x); err != nil {
+		t.Fatal(err)
+	}
+	check(len(x), 3)
+	if _, err := buf.ArgmaxN(len(x) + 1); err == nil {
+		t.Fatal("argmax accepted a count past the buffer")
 	}
 }
