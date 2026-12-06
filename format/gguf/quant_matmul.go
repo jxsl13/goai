@@ -228,7 +228,7 @@ func QMatMul(x *tensor.Tensor, weight []byte, qt QuantType, n, k int) (*tensor.T
 		bf16DecodeGatherBatch(xf32, weight, outf, m, n, k) {
 		return out, nil
 	}
-	if qt == BF16 && xf32 != nil && m > 1 && m != 4 && m <= 64 &&
+	if qt == BF16 && xf32 != nil && m > 1 && m != 4 && m <= 128 &&
 		bf16DecodeAVX2(xf32, weight, outf, m) {
 		return out, nil
 	}
@@ -290,7 +290,7 @@ func QMatMul(x *tensor.Tensor, weight []byte, qt QuantType, n, k int) (*tensor.T
 	if qt == BF16 && xf32 != nil && bf16DecodeExactAMX(xf32, weight, outf, m, n, k) {
 		return out, nil
 	}
-	if qt == BF16 && m >= 3 && m <= 64 && xf32 != nil && bf16DecodeMixedNative(xf32, weight, outf, m, n, k) {
+	if qt == BF16 && m >= 3 && m <= 128 && xf32 != nil && bf16DecodeMixedNative(xf32, weight, outf, m, n, k) {
 		return out, nil
 	}
 

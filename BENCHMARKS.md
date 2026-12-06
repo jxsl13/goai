@@ -190,6 +190,13 @@ and 1603–1615 ms respectively. The same builds improved all measured
 bit. Qualified llama.cpp modes remained faster in this campaign.
 [Native comparisons and exact tail checks](https://github.com/jxsl13/goai/actions/runs/47635506530)
 
+The native raw BF16 path also covers prefill through 128 tokens.
+In ordinary Go builds with four workers, paired SmolLM2 medians at
+128 tokens fell from 2250.27 to 320.16 ms on EPYC 9V45, from 3966.11
+to 958.82 ms on EPYC 7763, and from 1473.35 to 838.60 ms on Neoverse
+N2. Every compared vocabulary logit matched bit for bit.
+[Native comparisons](https://github.com/jxsl13/goai/actions/runs/47642127381)
+
 Reusing bounded raw BF16 input scratch lowered allocated bytes per
 32-token SmolLM2 forward from 75.55 MiB to 38.85 MiB on one Xeon
 6975P-C runner and two EPYC 7763 runners. At eight tokens the
