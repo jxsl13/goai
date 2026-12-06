@@ -9,9 +9,6 @@ import (
 	"unsafe"
 )
 
-// MinKQuantRows is the smallest prompt sent to the AMX K-quant dispatcher.
-const MinKQuantRows = 16
-
 //go:noescape
 func tileF16(activation, weights *uint16, output *float32, k int)
 
@@ -39,11 +36,7 @@ func PackedF16(input, output []float32, m, n, k int,
 	// Keep packed activations within the original eight-mebibyte limit
 	// by taking fewer rows per chunk for wider projections.
 	const maxElements = 4 << 20
-	if !available || m < MinKQuantRows || n < 128 || n%size != 0 ||
-		k < 128 || k > maxWidth || k%group != 0 {
-		return false
-	}
-	if m < size && int64(m)*int64(n)*int64(k) < 1<<20 {
+	if n%size != 0 || k%group != 0 || !eligible(m, n, k, maxWidth) {
 		return false
 	}
 	rowsPerChunk := maxElements / k / size * size

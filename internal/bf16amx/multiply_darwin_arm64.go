@@ -61,11 +61,18 @@ func alignBF16AMXF64(values []float64, align int) []float64 {
 	return values[offset:]
 }
 
+// MinKQuantRows is the smallest prompt sent to the AMX K-quant dispatcher.
+const MinKQuantRows = 16
+
 // Eligible reports whether the physical processor and the matrix size
 // can use the exact BF16 AMX path.
 func Eligible(m, n, k int) bool {
-	if !available || m < 16 || n < 128 ||
-		k < 128 || k > 8192 {
+	return eligible(m, n, k, 8192)
+}
+
+func eligible(m, n, k, maxWidth int) bool {
+	if !available || m < MinKQuantRows || n < 128 ||
+		k < 128 || k > maxWidth {
 		return false
 	}
 	// Small partial tiles can spend more time packing than computing.
@@ -184,7 +191,7 @@ func multiplyBlock(input, output []float32, a []float64, first, m, n, k int,
 // rows. Widening both inputs preserves the ordered F64 accumulation.
 func Dequantized(input, output []float32, m, n, k int,
 	parallel func(int, int, func(int, int)), decode func([]float32, int)) bool {
-	if m < 32 || n%columnTile != 0 || !Eligible(m, n, k) {
+	if n%columnTile != 0 || !Eligible(m, n, k) {
 		return false
 	}
 	multiply(input, output, m, n, k, parallel, func(column int, panel []float64) {
