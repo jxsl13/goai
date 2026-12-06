@@ -21,7 +21,13 @@ func TestAMXIntegerBatchMatchesIndividual(t *testing.T) {
 		t.Skip("requires a supported Q8K backend")
 	}
 	p := active.(backend.ResidentQuantMatMuler)
-	const rows, n, k = 32, 64, 768
+	t.Run("full", func(t *testing.T) { checkAMXIntegerBatch(t, p, 32) })
+	t.Run("partial", func(t *testing.T) { checkAMXIntegerBatch(t, p, 33) })
+}
+
+func checkAMXIntegerBatch(t *testing.T, p backend.ResidentQuantMatMuler, rows int) {
+	t.Helper()
+	const n, k = 64, 768
 	for _, qt := range []gguf.QuantType{gguf.Q4_K, gguf.Q6_K} {
 		w := tensor.New(tensor.F32, tensor.Shape{n, k})
 		for i := range w.Storage().F32() {
