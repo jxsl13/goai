@@ -173,11 +173,15 @@ func (m *QuantLlama) decodeStep(ctx *backend.Context, cache *LlamaCache, token, 
 
 // prefillLastLogits projects only the last hidden row in one causal pass.
 // A non-nil cache retains the prompt's keys and values for subsequent steps.
-func (m *QuantLlama) prefillLastLogits(ctx *backend.Context, cache *LlamaCache, tokens []int) (*tensor.Tensor, error) {
+func (m *QuantLlama) prefillLastLogits(ctx *backend.Context, cache *LlamaCache, tokens []int, maxNew int) (*tensor.Tensor, error) {
 	var captureKV func(int, *tensor.Tensor, *tensor.Tensor)
 	if cache != nil {
+		// The last sampled token needs no DecodeStep, so only its predecessors
+		// can append rows. Bound the initial allocation by that count.
+		rows := len(tokens)
+		capacity := rows + min(maxNew-1, m.Config.Ctx-rows-1)
 		captureKV = func(layer int, k, v *tensor.Tensor) {
-			cache.K[layer], cache.V[layer] = cache.bufs.appendKV(cache.K, cache.V, layer, k, v)
+			cache.K[layer], cache.V[layer] = cache.bufs.appendKVWithCapacity(cache.K, cache.V, layer, k, v, capacity)
 		}
 	}
 	hidden, err := m.forwardHidden(ctx, tokens, captureKV)
@@ -217,7 +221,7 @@ func (m *QuantLlama) Generate(prompt []int, maxNew int, s TokenSampler, opts ...
 	if pos == 1 {
 		logits, err = m.DecodeStep(ctx, cache, prompt[0], 0)
 	} else {
-		logits, err = m.prefillLastLogits(ctx, cache, prompt)
+		logits, err = m.prefillLastLogits(ctx, cache, prompt, maxNew)
 	}
 	if err != nil {
 		return nil, err

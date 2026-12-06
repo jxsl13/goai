@@ -155,6 +155,24 @@ func TestRowBufAppendMatchesConcatRows(t *testing.T) {
 	}
 }
 
+func TestRowBufCapsInitialAllocation(t *testing.T) {
+	prompt := tensor.FromFloat32(tensor.Shape{4, 1}, []float32{1, 2, 3, 4})
+	next := tensor.FromFloat32(tensor.Shape{1, 1}, []float32{5})
+	var rows rowBuf
+	prefix := rows.appendWithCapacity(nil, prompt, 5)
+	if got := rows.buf.Shape()[0]; got != 5 {
+		t.Fatalf("initial capacity = %d, want 5", got)
+	}
+	view := rows.Append(prefix, next)
+	if view.Storage() != prefix.Storage() || view.AtF64(4, 0) != 5 {
+		t.Fatal("first continuation did not fit in the reserved capacity")
+	}
+	larger := rows.Append(view, next)
+	if larger.Storage() == view.Storage() || larger.AtF64(5, 0) != 5 || prefix.AtF64(3, 0) != 4 {
+		t.Fatal("growing the reserved buffer did not preserve the old rows")
+	}
+}
+
 // TestRowBufResyncsWithForeignViews pins the resynchronization contract: when
 // the public cache entry is not the view the buffer handed out — evicted /
 // truncated / replaced externally, or reset to nil — Append adopts the foreign
