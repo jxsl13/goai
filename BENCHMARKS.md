@@ -167,6 +167,13 @@ at 32, down from 459.47–467.24 ms, 624.16–627.24 ms, and
 PyTorch CPU and qualified llama.cpp modes remained faster at these lengths.
 [Native comparisons and exact logit checks](https://github.com/jxsl13/goai/actions/runs/47631950851)
 
+Using sixteen activation rows per gather lowered exact 32-token
+SmolLM2 latency on Xeon 6975P-C from 129.54–133.72 ms to
+124.81–128.73 ms across two paired trials. All vocabulary logits
+matched bit for bit.
+[First tile trial](https://github.com/jxsl13/goai/actions/runs/47632907252)
+[Independent repeat](https://github.com/jxsl13/goai/actions/runs/47633608905)
+
 Using one gather for all eight activation rows lowered the eight-token
 range from 47.96–48.98 ms to 41.75–42.72 ms on two Xeon 6975P-C runners,
 with bit-identical logits. PyTorch CPU took 45.27–47.53 ms and led none
