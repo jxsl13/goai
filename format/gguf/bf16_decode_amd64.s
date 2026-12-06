@@ -1,0 +1,69 @@
+#include "textflag.h"
+
+// Convert four F32 weights in X9 to F64 in pairs, then apply one input.
+#define ACCUMULATE(activation) \
+	CVTPS2PD X9, X10; \
+	PSHUFD $0x4e, X9, X11; \
+	CVTPS2PD X11, X11; \
+	MULPD activation, X10; \
+	MULPD activation, X11; \
+	ADDPD X10, X0; \
+	ADDPD X11, X1
+
+TEXT ·directBF16F64Tile1(SB), NOSPLIT, $0-32
+	MOVQ x+0(FP), AX
+	MOVQ weights+8(FP), BX
+	MOVQ dst+16(FP), CX
+	MOVQ k+24(FP), DX
+	LEAQ (DX)(DX*1), R8
+	SHRQ $2, DX
+	LEAQ (BX)(R8*1), R9
+	LEAQ (R9)(R8*1), R10
+	LEAQ (R10)(R8*1), R11
+	PXOR X0, X0
+	PXOR X1, X1
+	PXOR X2, X2
+features:
+	// Gather four BF16 features from each of four weight rows.
+	MOVQ (BX), X4
+	MOVQ (R9), X5
+	MOVQ (R10), X6
+	MOVQ (R11), X7
+	ADDQ $8, BX
+	ADDQ $8, R9
+	ADDQ $8, R10
+	ADDQ $8, R11
+	PUNPCKLWL X5, X4
+	PUNPCKLWL X7, X6
+	MOVO X4, X8
+	PUNPCKLLQ X6, X4
+	PUNPCKHLQ X6, X8
+	// Insert zero low halfwords to widen each BF16 feature to F32.
+	CVTPS2PD (AX), X3
+	MOVAPD X3, X13
+	UNPCKLPD X3, X3
+	UNPCKHPD X13, X13
+	MOVO X2, X9
+	PUNPCKLWL X4, X9
+	ACCUMULATE(X3)
+	MOVO X2, X9
+	PUNPCKHWL X4, X9
+	ACCUMULATE(X13)
+	CVTPS2PD 8(AX), X3
+	MOVAPD X3, X13
+	UNPCKLPD X3, X3
+	UNPCKHPD X13, X13
+	MOVO X2, X9
+	PUNPCKLWL X8, X9
+	ACCUMULATE(X3)
+	MOVO X2, X9
+	PUNPCKHWL X8, X9
+	ACCUMULATE(X13)
+	ADDQ $16, AX
+	DECQ DX
+	JNZ features
+	CVTPD2PS X0, X4
+	CVTPD2PS X1, X5
+	MOVQ X4, 0(CX)
+	MOVQ X5, 8(CX)
+	RET

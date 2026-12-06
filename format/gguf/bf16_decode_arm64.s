@@ -13,7 +13,7 @@
 
 // One D2 accumulator per pair of output columns keeps feature order intact.
 // The by-element FMLA and SHLL #16 encodings below lack Go assembler forms.
-TEXT ·directBF16F64Tile1x8(SB), NOSPLIT, $0-32
+TEXT ·directBF16F64Tile1(SB), NOSPLIT, $0-32
 	MOVD x+0(FP), R0
 	MOVD weights+8(FP), R1
 	MOVD dst+16(FP), R2
