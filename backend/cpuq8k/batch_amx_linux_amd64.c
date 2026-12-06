@@ -1,4 +1,4 @@
-// go:build q8k && q8kamx && cgo
+//go:build q8k && q8kamx && cgo
 
 #include "kernels.h"
 #include <asm/prctl.h>
