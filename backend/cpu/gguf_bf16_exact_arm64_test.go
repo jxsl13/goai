@@ -52,3 +52,38 @@ func TestResidentBF16ExactMatchesExceptionalBits(t *testing.T) {
 		}
 	}
 }
+
+func TestResidentBF16ExactWideRows(t *testing.T) {
+	const n, k = 32, 132
+	weights := tensor.New(tensor.BF16, tensor.Shape{n, k})
+	for i := range n * k {
+		weights.Storage().U16()[i] = uint16(0x3900 + (i*37)%1024)
+	}
+	raw, err := gguf.Quantize(weights, gguf.BF16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handle, err := std.UploadQuant(raw, uint32(gguf.BF16), n, k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer handle.Close()
+	equalBits := func(a, b float32) bool { return math.Float32bits(a) == math.Float32bits(b) }
+	for _, rows := range []int{16, 24, 32} {
+		input := tensor.New(tensor.F32, tensor.Shape{rows, k})
+		for i := range rows * k {
+			input.Storage().F32()[i] = float32((i*31)%257-128) / 129
+		}
+		want, err := gguf.QMatMul(input, raw, gguf.BF16, n, k)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := handle.QMatMul(input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.EqualFunc(got.Storage().F32(), want.Storage().F32(), equalBits) {
+			t.Fatalf("resident result differs from the raw product for %d rows", rows)
+		}
+	}
+}
