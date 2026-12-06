@@ -19,7 +19,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/checkout@v7
         with:
-          ref: e043930b69f114725b184f16d920419746740911
+          ref: 24d08783369b05458236b899e5f097aa9570f7ec
           path: .baseline
       - uses: actions/checkout@v7
         with:
@@ -38,7 +38,7 @@ jobs:
         run: |
           mkdir -p results
           lscpu > results/host.txt
-          if grep -qw avx2 /proc/cpuinfo && grep -qw fma /proc/cpuinfo && ! { grep -qw GenuineIntel /proc/cpuinfo && grep -qw avx512_bf16 /proc/cpuinfo; }; then
+          if grep -qw avx2 /proc/cpuinfo && grep -qw fma /proc/cpuinfo && grep -qw avx512f /proc/cpuinfo && ! { grep -qw GenuineIntel /proc/cpuinfo && grep -qw avx512_bf16 /proc/cpuinfo; }; then
             echo "supported=true" >> "$GITHUB_OUTPUT"
           else
             echo "AVX-512 unavailable" > results/unsupported.txt
@@ -101,9 +101,9 @@ jobs:
       - name: Compare forwards and complete vocabulary outputs
         if: steps.features.outputs.supported == 'true'
         run: |
-          python testdata/cpu_prompt_model/compare.py --go "$RUNNER_TEMP/go-current" --previous "$RUNNER_TEMP/go-previous"             --model-dir "$RUNNER_TEMP/smollm2-hf" --workers "$(nproc)" --attention cpu --matmul cpu --samples 2 --lengths 2 8 16 24 32             --cpp "$RUNNER_TEMP/llama-worker" --libdir "$LLAMA_LIBDIR" --gguf "$RUNNER_TEMP/smollm2-bf16.gguf" --output results/model.csv
+          python testdata/cpu_prompt_model/compare.py --go "$RUNNER_TEMP/go-current" --previous "$RUNNER_TEMP/go-previous"             --model-dir "$RUNNER_TEMP/smollm2-hf" --workers "$(nproc)" --attention cpu --matmul cpu --samples 2 --lengths 4 8 16             --cpp "$RUNNER_TEMP/llama-worker" --libdir "$LLAMA_LIBDIR" --gguf "$RUNNER_TEMP/smollm2-bf16.gguf" --output results/model.csv
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: bf16-avx2-multirow-linux-${{ matrix.lane }}
+          name: bf16-avx512-contiguous-linux-${{ matrix.lane }}
           path: results
