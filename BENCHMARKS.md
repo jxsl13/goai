@@ -111,6 +111,15 @@ vocabulary logits from the previous GoAI build.
 
 The default amd64 build also decodes one BF16 activation row directly, without requiring the Go SIMD experiment. SmolLM2 took 33.97–36.01 ms on EPYC 7763 and 19.55–21.24 ms on EPYC 9V45, down from 98.92–104.52 ms and 56.12–58.75 ms. Both GoAI revisions returned exact matching logits at one, four, and eight tokens. PyTorch 2.15 CPU led the four- and eight-token controls on both hosts. [Native amd64 operator and model results](https://github.com/jxsl13/goai/actions/runs/47595505943)
 
+With the ordinary Go toolchain build and the optional `bf16resident` tag,
+AVX-512 amd64 can keep compact packed weights and accumulate in F64.
+Across two Xeon 6975P-C runners, SmolLM2 took 14.82–16.71 ms for one token
+versus 30.25–31.14 ms with raw weights. Sixteen tokens took
+61.96–63.30 ms versus 461.07–463.61 ms. The raw and resident vocabulary
+logits matched bit for bit at one, four, eight, and sixteen tokens.
+The resident mode keeps a compact packed copy of the weights.
+[Native comparisons and exact tests](https://github.com/jxsl13/goai/actions/runs/47624461127)
+
 On M2 Pro, the optional ARM64 resident modes used the same exact BF16 TinyLlama 1.1B checkpoint. Measurements use eight workers, Go 1.27.4, and the median first timed forward in eight counterbalanced campaigns, with one warm-up per prompt.
 
 | Prompt tokens | Default GoAI, raw F64 | `-tags bf16resident`, packed F64 | `GOEXPERIMENT=simd`, packed F32 | PyTorch 2.15 CPU |
