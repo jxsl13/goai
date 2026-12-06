@@ -159,6 +159,14 @@ Xeon 6975P-C runners. Two- and four-token prompts also improved on both
 runners, with bit-identical vocabulary logits in every paired comparison.
 [Paired adjacent-weight trial](https://github.com/jxsl13/goai/actions/runs/47628605170)
 
+The ordinary Linux Intel build can also apply the raw gather kernel to
+16-, 24-, and 32-token prompts. On Xeon 6975P-C, SmolLM2 took
+89.79–90.69 ms at 16 tokens, 102.22–103.33 ms at 24, and 131.34–132.28 ms
+at 32, down from 459.47–467.24 ms, 624.16–627.24 ms, and
+817.47–817.80 ms, respectively. All logits matched bit for bit.
+PyTorch CPU and qualified llama.cpp modes remained faster at these lengths.
+[Native comparisons and exact logit checks](https://github.com/jxsl13/goai/actions/runs/47631950851)
+
 Using one gather for all eight activation rows lowered the eight-token
 range from 47.96–48.98 ms to 41.75–42.72 ms on two Xeon 6975P-C runners,
 with bit-identical logits. PyTorch CPU took 45.27–47.53 ms and led none

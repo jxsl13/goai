@@ -224,7 +224,7 @@ func QMatMul(x *tensor.Tensor, weight []byte, qt QuantType, n, k int) (*tensor.T
 
 	out := tensor.New(tensor.F32, tensor.Shape{m, n})
 	outf := out.Storage().F32()
-	if qt == BF16 && xf32 != nil && (m == 2 || m == 4 || m == 8) &&
+	if qt == BF16 && xf32 != nil && m > 1 &&
 		bf16DecodeGatherBatch(xf32, weight, outf, m, n, k) {
 		return out, nil
 	}

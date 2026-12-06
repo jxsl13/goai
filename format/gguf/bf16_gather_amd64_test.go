@@ -46,7 +46,7 @@ func TestBF16RawGatherBatchMatchesScalar(t *testing.T) {
 		value := float32((i*37)%109-54) / 17
 		binary.LittleEndian.PutUint16(raw[2*i:], uint16(math.Float32bits(value)>>16))
 	}
-	for _, rows := range []int{2, 4, 8} {
+	for _, rows := range []int{2, 4, 8, 16, 24, 32} {
 		input, output := make([]float32, rows*k), make([]float32, rows*n)
 		for i := range input {
 			input[i] = float32((i*31)%89-44) / 19
