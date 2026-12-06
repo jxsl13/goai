@@ -8,6 +8,19 @@ const checkpointBF16Columns = 16
 
 func (w *residentBF16Weight) matmul(input, dst []float32, m int) bool {
 	k, n := w.k, w.n
+	if m == 32 {
+		if kernel := checkpointBF16WideRowKernel(16, input[:m*k]); kernel != nil {
+			const tile = checkpointBF16Columns
+			parallelWork(n/tile, m*k*tile, func(lo, hi int) {
+				for t := lo; t < hi; t++ {
+					weights := &w.packed[t*k*tile]
+					kernel(&input[0], weights, &dst[t*tile], k, k, n)
+					kernel(&input[16*k], weights, &dst[16*n+t*tile], k, k, n)
+				}
+			})
+			return true
+		}
+	}
 	if w.matmulWide(input, dst, m) {
 		return true
 	}
