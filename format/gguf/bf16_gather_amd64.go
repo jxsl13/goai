@@ -51,17 +51,7 @@ func bf16DecodeGatherBatch(input []float32, weights []byte, output []float32, m,
 	if !rawBF16GatherAvailable || n < columns || k < 2 || k > 1<<20 {
 		return false
 	}
-	tileRows := 4
-	kernel := rawBF16GatherTile4x8
-	switch m {
-	case 2:
-		tileRows = 2
-		kernel = rawBF16GatherTile2x8
-	case 4:
-	case 8, 16, 24, 32, 48, 64:
-		tileRows = 8
-		kernel = rawBF16GatherTile8x8
-	default:
+	if m < 2 || m > 64 {
 		return false
 	}
 	x := make([]float64, m*k)
@@ -73,8 +63,20 @@ func bf16DecodeGatherBatch(input []float32, weights []byte, output []float32, m,
 		col := lo
 		for ; col+columns <= hi; col += columns {
 			w := &weights[col*rowBytes]
-			for row := 0; row < m; row += tileRows {
-				kernel(&x[row*k], w, &output[row*n+col], k, n)
+			row := 0
+			for ; row+8 <= m; row += 8 {
+				rawBF16GatherTile8x8(&x[row*k], w, &output[row*n+col], k, n)
+			}
+			if row+4 <= m {
+				rawBF16GatherTile4x8(&x[row*k], w, &output[row*n+col], k, n)
+				row += 4
+			}
+			if row+2 <= m {
+				rawBF16GatherTile2x8(&x[row*k], w, &output[row*n+col], k, n)
+				row += 2
+			}
+			if row < m {
+				rawBF16GatherTile(&x[row*k], w, &output[row*n+col], k)
 			}
 		}
 		for ; col < hi; col++ {
