@@ -21,14 +21,18 @@ func (singleValueTestRecorder) Record(backend.Op, []*tensor.Tensor, []*tensor.Te
 }
 
 func TestQuantLlamaStatelessBF16ValueExactlyMatchesAttention(t *testing.T) {
-	if runtime.GOARCH == "amd64" && (runtime.GOOS != "linux" || runtime.GOMAXPROCS(0) != 4) {
-		t.Skip("requires the Linux amd64 four-worker scheduling policy")
-	}
 	cpu, ok := backend.Get(backend.CPU)
 	if !ok || backend.Default() != cpu {
 		t.Skip("requires a default CPU backend")
 	}
 	cfg := LlamaConfig{Vocab: 64, Ctx: 16, Dim: 64, Heads: 4, KVHeads: 2, Layers: 1, Hidden: 128}
+	ctx := backend.NewContext().WithBackend(cpu).WithOpBackend(backend.OpMHA, backend.CPU)
+	if runtime.GOARCH == "amd64" && (runtime.GOOS != "linux" || runtime.GOMAXPROCS(0) != 4) {
+		if canUseStatelessBF16Value(ctx, cfg, cfg.KVHeads) {
+			t.Fatal("stateless attention shortcut enabled outside the Linux amd64 four-worker policy")
+		}
+		return
+	}
 	dense, err := NewLlama(cfg, 7)
 	if err != nil {
 		t.Fatal(err)
@@ -38,7 +42,6 @@ func TestQuantLlamaStatelessBF16ValueExactlyMatchesAttention(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer model.Close()
-	ctx := backend.NewContext().WithBackend(cpu).WithOpBackend(backend.OpMHA, backend.CPU)
 	normalized := tensor.New(tensor.F32, tensor.Shape{1, cfg.Dim})
 	for i := range normalized.Storage().F32() {
 		normalized.Storage().F32()[i] = float32(i%11-5) / 7

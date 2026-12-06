@@ -29,7 +29,7 @@ jobs:
           go version >> results/host.txt
           git rev-parse HEAD >> results/host.txt
           go test -race -v -count=1 -cpu=1,4 -run '^TestQuantLlamaStatelessBF16ValueExactlyMatchesAttention$' ./nlp | tee results/parity.txt
-          grep -q '^--- PASS: TestQuantLlamaStatelessBF16ValueExactlyMatchesAttention' results/parity.txt
+          test "$(grep -c '^--- PASS: TestQuantLlamaStatelessBF16ValueExactlyMatchesAttention' results/parity.txt)" -eq 2
       - uses: actions/upload-artifact@v7
         if: always()
         with:
