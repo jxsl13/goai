@@ -34,6 +34,12 @@ type rowBuf struct {
 // after which growth is amortized O(1) per token again. Mixed or exotic
 // dtypes fall back to concatRows and adopt its result.
 func (r *rowBuf) Append(cur, row *tensor.Tensor) *tensor.Tensor {
+	return r.appendWithCapacity(cur, row, 0)
+}
+
+// A nonzero limit caps the first allocation for callers that know how many
+// rows they can append. Later growth follows the ordinary row buffer policy.
+func (r *rowBuf) appendWithCapacity(cur, row *tensor.Tensor, maxInitialRows int) *tensor.Tensor {
 	if row == nil {
 		return cur
 	}
@@ -69,6 +75,9 @@ func (r *rowBuf) Append(cur, row *tensor.Tensor) *tensor.Tensor {
 		// Grow by doubling: each existing row is recopied O(log T) times total
 		// across a decode, amortizing to O(1) copies per row.
 		newCap := max(2*need, 8)
+		if r.buf == nil && maxInitialRows > 0 && maxInitialRows >= need {
+			newCap = min(newCap, maxInitialRows)
+		}
 		nb := tensor.NewOn(row.Device(), dt, tensor.Shape{newCap, width})
 		if r.n > 0 {
 			copyRows(nb, 0, r.buf, r.n*width)
@@ -217,6 +226,10 @@ var kvAppendViaConcat bool
 // public views. The internal buffer slices grow on demand so caches built as
 // struct literals (bypassing NewCache) work identically.
 func (b *kvBufs) appendKV(K, V []*tensor.Tensor, l int, k, v *tensor.Tensor) (kNew, vNew *tensor.Tensor) {
+	return b.appendKVWithCapacity(K, V, l, k, v, 0)
+}
+
+func (b *kvBufs) appendKVWithCapacity(K, V []*tensor.Tensor, l int, k, v *tensor.Tensor, maxInitialRows int) (kNew, vNew *tensor.Tensor) {
 	if kvAppendViaConcat {
 		return concatRows(K[l], k), concatRows(V[l], v)
 	}
@@ -226,8 +239,8 @@ func (b *kvBufs) appendKV(K, V []*tensor.Tensor, l int, k, v *tensor.Tensor) (kN
 	if len(b.v) <= l {
 		b.v = growSlice(b.v, max(l+1, len(V)))
 	}
-	kNew = b.k[l].Append(K[l], k)
-	vNew = b.v[l].Append(V[l], v)
+	kNew = b.k[l].appendWithCapacity(K[l], k, maxInitialRows)
+	vNew = b.v[l].appendWithCapacity(V[l], v, maxInitialRows)
 	return kNew, vNew
 }
 
