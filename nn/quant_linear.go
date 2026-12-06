@@ -73,7 +73,7 @@ func (q *QuantLinear) prepareResident() {
 func TryResidentBF16Group(ctx *backend.Context, x *tensor.Tensor, weights ...*QuantLinear) ([3]*tensor.Tensor, bool, error) {
 	var outs [3]*tensor.Tensor
 	if ctx == nil || ctx.Recorder != nil || ctx.Backend == nil || ctx.Backend.Name() != backend.CPU ||
-		x == nil || x.Ndim() != 2 || x.Shape()[0] != 1 || x.Dtype() != tensor.F32 || !x.IsContiguous() ||
+		x == nil || x.Ndim() != 2 || x.Shape()[0] <= 0 || x.Dtype() != tensor.F32 || !x.IsContiguous() ||
 		len(weights) < 2 || len(weights) > len(outs) {
 		return outs, false, nil
 	}
@@ -81,6 +81,12 @@ func TryResidentBF16Group(ctx *backend.Context, x *tensor.Tensor, weights ...*Qu
 	grouper, ok := b.(backend.ResidentQuantMatMulGrouper)
 	if !ok || b.Name() != backend.CPU {
 		return outs, false, nil
+	}
+	if rows := x.Shape()[0]; rows != 1 {
+		multi, ok := grouper.(interface{ SupportsResidentBF16GroupRows(int) bool })
+		if !ok || !multi.SupportsResidentBF16GroupRows(rows) {
+			return outs, false, nil
+		}
 	}
 	for _, weight := range weights {
 		if weight == nil || weight.QT != gguf.BF16 || weight.In != x.Shape()[1] {
