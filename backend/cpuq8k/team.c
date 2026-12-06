@@ -21,6 +21,10 @@ typedef struct {
   const projection *projections;
   int count, tiles, blocks, width;
   const q8k_activation *activation;
+#ifdef GOAI_Q8K_I8MM
+  int rows;
+  const int8_t *packed_input;
+#endif
   _Atomic int remaining;
 } tile_job;
 
@@ -84,6 +88,12 @@ static inline void relax_cpu(void) {
 #endif
 }
 
+#ifdef GOAI_Q8K_I8MM
+void q8k_matmat_i8mm(int q6, const uint8_t *weights, const q8k_activation *x,
+                     const int8_t *input, float *dst, int tiles, int blocks,
+                     int rows, int stride);
+#endif
+
 static void run_slice(const tile_job *j, int index) {
   int begin = (int)((int64_t)index * j->tiles / j->width);
   int end = (int)((int64_t)(index + 1) * j->tiles / j->width);
@@ -91,9 +101,18 @@ static void run_slice(const tile_job *j, int index) {
     const projection *p = &j->projections[i];
     int lo = begin > 0 ? begin : 0;
     int hi = end < p->tiles ? end : p->tiles;
-    if (lo < hi)
-      q8k_matvec(p->q6, p->weights + lo * p->tile_bytes, j->activation,
-                 p->output + (size_t)4 * lo, hi - lo, j->blocks);
+    if (lo < hi) {
+#ifdef GOAI_Q8K_I8MM
+      if (j->rows != 0)
+        q8k_matmat_i8mm(p->q6, p->weights + lo * p->tile_bytes,
+                       j->activation, j->packed_input,
+                       p->output + (size_t)4 * lo, hi - lo, j->blocks,
+                       j->rows, 4*p->tiles);
+      else
+#endif
+        q8k_matvec(p->q6, p->weights + lo * p->tile_bytes, j->activation,
+                   p->output + (size_t)4 * lo, hi - lo, j->blocks);
+    }
     begin -= p->tiles;
     end -= p->tiles;
   }
@@ -326,3 +345,28 @@ void q8k_team_run_group(q8k_team *t, const q8k_activation *x, int blocks,
                 .tiles = n0 + n1 + n2, .blocks = blocks, .activation = x};
   q8k_dispatch(t, &j, limit);
 }
+
+#ifdef GOAI_Q8K_I8MM
+void q8k_team_run_i8mm(q8k_team *t, int q6, const uint8_t *weights,
+                      const q8k_activation *x, const int8_t *packed_input,
+                      float *dst, int tiles, int blocks, int rows, int limit) {
+  projection p = q8k_projection(q6, weights, dst, tiles, blocks);
+  tile_job j = {.projections = &p, .count = 1, .tiles = tiles,
+                .blocks = blocks, .activation = x, .rows = rows,
+                .packed_input = packed_input};
+  q8k_dispatch(t, &j, limit);
+}
+void q8k_team_run_group_i8mm(q8k_team *t, const q8k_activation *x, const int8_t *input,
+                            int blocks, int rows, int limit,
+                            int q0, const uint8_t *w0, float *d0, int n0,
+                            int q1, const uint8_t *w1, float *d1, int n1,
+                            int q2, const uint8_t *w2, float *d2, int n2) {
+  projection p[] = {q8k_projection(q0, w0, d0, n0, blocks),
+                    q8k_projection(q1, w1, d1, n1, blocks),
+                    q8k_projection(q2, w2, d2, n2, blocks)};
+  tile_job j = {.projections = p, .count = n2 > 0 ? 3 : 2,
+                .tiles = n0 + n1 + n2, .blocks = blocks, .activation = x,
+                .rows = rows, .packed_input = input};
+  q8k_dispatch(t, &j, limit);
+}
+#endif

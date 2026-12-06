@@ -153,6 +153,8 @@ func (r *activationRow) quantize(x []float32) bool {
 	return n == 0 || C.q8k_quantize((*C.float)(&x[0]), &(*r)[0], C.int(n)) != 0
 }
 
+const shortI8MMPrefillRows = 32
+
 func (w *weight) QMatMul(x *tensor.Tensor) (*tensor.Tensor, error) {
 	w.mu.RLock()
 	defer w.mu.RUnlock()
@@ -171,7 +173,7 @@ func (w *weight) QMatMul(x *tensor.Tensor) (*tensor.Tensor, error) {
 		}
 		// On M2, I8MM wins for a single AMX-sized prompt tile. When
 		// both paths are enabled, use half AMX for longer prompts.
-		if !useAMXHalfPrefill || x.Shape()[0] <= 32 {
+		if !useAMXHalfPrefill || x.Shape()[0] <= shortI8MMPrefillRows {
 			if batch := w.tryI8MMBatch(x); batch != nil {
 				return batch, nil
 			}
