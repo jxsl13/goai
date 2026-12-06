@@ -3,6 +3,7 @@ package autograd
 import (
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/tensor"
+	"sync"
 )
 
 // Linear-algebra VJPs (§T14). MatMul composes backend ops (transpose views cost
@@ -40,6 +41,10 @@ func scaleInto(dst, src *tensor.Tensor, scale float64) {
 	}
 }
 
+type parallelMatMulGradBackend interface {
+	CanParallelMatMulGrad(ctx *backend.Context, a, b, cotangent *tensor.Tensor) bool
+}
+
 func init() {
 	// C = A·B → gA = g·Bᵀ, gB = Aᵀ·g
 	RegisterVJP(backend.OpMatMul, func(ctx *backend.Context, in, _ []*tensor.Tensor, _ backend.Attrs, g *tensor.Tensor) ([]*tensor.Tensor, error) {
@@ -47,6 +52,29 @@ func init() {
 		bt, err := b.Transpose(0, 1)
 		if err != nil {
 			return nil, err
+		}
+		// Tape VJPs receive an unrouted, non-recording context. Only an
+		// explicitly eligible backend can run the two products concurrently.
+		if candidate, ok := ctx.Backend.(parallelMatMulGradBackend); ok && candidate.CanParallelMatMulGrad(ctx, a, b, g) {
+			at, err := a.Transpose(0, 1)
+			if err != nil {
+				return nil, err
+			}
+			var gb *tensor.Tensor
+			var bErr error
+			var worker sync.WaitGroup
+			worker.Go(func() {
+				gb, bErr = exec1(ctx, backend.OpMatMul, at, g)
+			})
+			ga, err := exec1(ctx, backend.OpMatMul, g, bt)
+			worker.Wait()
+			if err != nil {
+				return nil, err
+			}
+			if bErr != nil {
+				return nil, bErr
+			}
+			return []*tensor.Tensor{ga, gb}, nil
 		}
 		ga, err := exec1(ctx, backend.OpMatMul, g, bt)
 		if err != nil {
