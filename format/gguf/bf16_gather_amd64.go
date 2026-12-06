@@ -15,10 +15,8 @@ func bf16DecodeGather(input []float32, weights []byte, output []float32) bool {
 	if !rawBF16GatherAvailable || k < 2 || k > 1<<20 || n < columns {
 		return false
 	}
-	x := make([]float64, k)
-	for i, value := range input {
-		x[i] = float64(value)
-	}
+	x, scratch := widenRawBF16Input(input)
+	defer scratch.release()
 	rowBytes := 2 * k
 	qmatmulParallelChunksAligned(n, k, columns, func(lo, hi int) {
 		j := lo
@@ -63,10 +61,8 @@ func bf16DecodeGatherBatch(input []float32, weights []byte, output []float32, m,
 		tileRows = 16
 		kernel = rawBF16GatherTile16x8
 	}
-	x := make([]float64, m*k)
-	for i := range x {
-		x[i] = float64(input[i])
-	}
+	x, scratch := widenRawBF16Input(input[:m*k])
+	defer scratch.release()
 	rowBytes := 2 * k
 	qmatmulParallelChunksAligned(n, m*k, columns, func(lo, hi int) {
 		col := lo

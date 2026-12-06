@@ -190,6 +190,15 @@ and 1603–1615 ms respectively. The same builds improved all measured
 bit. Qualified llama.cpp modes remained faster in this campaign.
 [Native comparisons and exact tail checks](https://github.com/jxsl13/goai/actions/runs/47635506530)
 
+Reusing bounded raw BF16 input scratch lowered allocated bytes per
+32-token SmolLM2 forward from 75.55 MiB to 38.85 MiB on one Xeon
+6975P-C runner and two EPYC 7763 runners. At eight tokens the
+corresponding medians fell from 19.75 MiB to 9.87 MiB. Vocabulary
+logits matched bit for bit. Matched Intel timings mostly changed
+by less than 2%.
+[Model allocation comparison](https://github.com/jxsl13/goai/actions/runs/47635921909)
+[Matched timing comparison](https://github.com/jxsl13/goai/actions/runs/47634841173)
+
 Using one gather for all eight activation rows lowered the eight-token
 range from 47.96–48.98 ms to 41.75–42.72 ms on two Xeon 6975P-C runners,
 with bit-identical logits. PyTorch CPU took 45.27–47.53 ms and led none
