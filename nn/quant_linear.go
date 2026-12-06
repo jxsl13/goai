@@ -71,15 +71,27 @@ func (q *QuantLinear) prepareResident() {
 // together when the active CPU backend can schedule their resident tiles.
 // The second result reports whether the group ran.
 func TryResidentBF16Group(ctx *backend.Context, x *tensor.Tensor, weights ...*QuantLinear) ([3]*tensor.Tensor, bool, error) {
+	return tryResidentProjectionGroup(ctx, x, backend.CPU, weights)
+}
+
+// TryResidentQuantGroup uses a shared activation for eager CPU projections.
+func TryResidentQuantGroup(ctx *backend.Context, x *tensor.Tensor, weights ...*QuantLinear) ([3]*tensor.Tensor, bool, error) {
+	if ctx != nil && ctx.Backend != nil && ctx.Backend.Name() == backend.CPUQ8K {
+		return tryResidentProjectionGroup(ctx, x, backend.CPUQ8K, weights)
+	}
+	return TryResidentBF16Group(ctx, x, weights...)
+}
+
+func tryResidentProjectionGroup(ctx *backend.Context, x *tensor.Tensor, name backend.Name, weights []*QuantLinear) ([3]*tensor.Tensor, bool, error) {
 	var outs [3]*tensor.Tensor
-	if ctx == nil || ctx.Recorder != nil || ctx.Backend == nil || ctx.Backend.Name() != backend.CPU ||
+	if ctx == nil || ctx.Recorder != nil || ctx.Backend == nil || ctx.Backend.Name() != name ||
 		x == nil || x.Ndim() != 2 || x.Shape()[0] <= 0 || x.Dtype() != tensor.F32 || !x.IsContiguous() ||
 		len(weights) < 2 || len(weights) > len(outs) {
 		return outs, false, nil
 	}
 	b := backend.Default()
 	grouper, ok := b.(backend.ResidentQuantMatMulGrouper)
-	if !ok || b.Name() != backend.CPU {
+	if !ok || b.Name() != name {
 		return outs, false, nil
 	}
 	if rows := x.Shape()[0]; rows != 1 {
@@ -89,7 +101,11 @@ func TryResidentBF16Group(ctx *backend.Context, x *tensor.Tensor, weights ...*Qu
 		}
 	}
 	for _, weight := range weights {
-		if weight == nil || weight.QT != gguf.BF16 || weight.In != x.Shape()[1] {
+		if weight == nil || weight.In != x.Shape()[1] {
+			return outs, false, nil
+		}
+		if name == backend.CPU && weight.QT != gguf.BF16 ||
+			name == backend.CPUQ8K && weight.QT != gguf.Q4_K && weight.QT != gguf.Q6_K {
 			return outs, false, nil
 		}
 	}
