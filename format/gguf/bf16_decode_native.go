@@ -37,6 +37,9 @@ func bf16DecodeNative(input []float32, weights []byte, output []float32) bool {
 func bf16DecodeFourNative(input []float32, weights []byte, output []float32) bool {
 	const columns = 4
 	k, n := len(input)/4, len(output)/4
+	if bf16DecodeGatherBatch(input, weights, output, 4, n, k) {
+		return true
+	}
 	if !nativeLittleEndian || k < 4 || k%4 != 0 || n < columns {
 		return false
 	}
@@ -66,6 +69,9 @@ func bf16DecodeFourNative(input []float32, weights []byte, output []float32) boo
 }
 
 func bf16DecodeMixedNative(input []float32, weights []byte, output []float32, m, n, k int) bool {
+	if bf16DecodeGatherBatch(input, weights, output, m, n, k) {
+		return true
+	}
 	columns := nativeBF16MixedColumns(m)
 	if columns == 0 || !nativeLittleEndian || k < 4 || k%4 != 0 || n < columns {
 		return false
