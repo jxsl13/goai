@@ -13,10 +13,20 @@ import (
 )
 
 func TestKQuantAMXF32Prefill(t *testing.T) {
-	const n, k = 160, 256
-	if !bf16amx.Eligible(32, n, k) {
+	if !bf16amx.Eligible(32, 160, 256) {
 		t.Skip("requires physical M2 AMX")
 	}
+	t.Run("standard", func(t *testing.T) {
+		checkKQuantAMXF32Prefill(t, 256, []int{32, 63, 128, 257, 513})
+	})
+	t.Run("wide", func(t *testing.T) {
+		checkKQuantAMXF32Prefill(t, 8960, []int{257})
+	})
+}
+
+func checkKQuantAMXF32Prefill(t *testing.T, k int, batches []int) {
+	t.Helper()
+	const n = 160
 	matrix := tensor.New(tensor.F32, tensor.Shape{n, k})
 	for i := range matrix.Storage().F32() {
 		matrix.Storage().F32()[i] = float32(math.Sin(float64(i) * .63))
@@ -38,7 +48,7 @@ func TestKQuantAMXF32Prefill(t *testing.T) {
 				dequantQ6_KInto(dst, data)
 			}
 		}
-		for _, rows := range []int{32, 63, 128, 257, 513} {
+		for _, rows := range batches {
 			t.Run(fmt.Sprintf("%v/%d", qt, rows), func(t *testing.T) {
 				x := tensor.New(tensor.F32, tensor.Shape{rows, k})
 				data := x.Storage().F32()
