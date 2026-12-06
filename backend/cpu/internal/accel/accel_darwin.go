@@ -83,6 +83,18 @@ func sgemm(a, b, c []float32, m, k, n int) {
 		(*C.float)(&c[0]), C.int(n))
 }
 
+// DGEMM stores a dense row-major product, optionally transposing A.
+func DGEMM(a, b, out []float64, m, k, n int, transposedA bool) {
+	lda := k
+	transpose := C.enum_CBLAS_TRANSPOSE(C.CblasNoTrans)
+	if transposedA {
+		lda = m
+		transpose = C.CblasTrans
+	}
+	C.cblas_dgemm(C.CblasRowMajor, transpose, C.CblasNoTrans, C.int(m), C.int(n), C.int(k), 1,
+		(*C.double)(&a[0]), C.int(lda), (*C.double)(&b[0]), C.int(n), 0, (*C.double)(&out[0]), C.int(n))
+}
+
 // sgemv: y[n] = x[k]·w[k,n]. w is row-major [k,n] (lda=n), so the op is
 // y = wᵀ·x → CblasTrans with M=k rows, N=n cols; BLAS then takes x of length
 // M=k and writes y of length N=n. Orientation is pinned by the parity test in

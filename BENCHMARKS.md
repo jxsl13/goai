@@ -864,6 +864,13 @@ step. The separate MLX 0.32.5 comparison measured 0.431 ms for compiled forward
 and 0.541 ms for compiled loss and gradients with host copies. GoAI measured
 0.388 ms and 0.685 ms in that campaign.
 
+On the M2 Pro CPU, bounded F32 convolution backward now uses Accelerate
+DGEMM for the two matrix products and retains float64 accumulation. The
+two-stage CNN training objective improved from 1.795 to 1.722 ms across ten
+alternating campaigns. Six eligible standalone convolution shapes, covering
+3×3 and 5×5 kernels and strides one and two, improved by 1.11× to 2.42×. Smaller
+shapes use the portable kernel.
+
 ## 8. Speculative and assisted decoding — measured on real trained models
 
 *M2 Pro, in-repo-trained char-level models (the schemes' value depends on
