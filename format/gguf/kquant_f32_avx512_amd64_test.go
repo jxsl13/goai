@@ -37,7 +37,7 @@ func TestKQuantAVX512F32Prefill(t *testing.T) {
 				dequantQ6_KInto(dst, data)
 			}
 		}
-		for _, rows := range []int{64, 128, 256, 384, 512} {
+		for _, rows := range []int{32, 64, 65, 128, 256, 257, 384, 512, 513} {
 			t.Run(fmt.Sprintf("%v/%d", qt, rows), func(t *testing.T) {
 				x := tensor.New(tensor.F32, tensor.Shape{rows, k})
 				data := x.Storage().F32()
