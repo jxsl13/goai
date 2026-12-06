@@ -11303,7 +11303,8 @@ int mtl_patch_embed_sequence_backward_f32(
 // This boundary keeps patch projection, all encoder activations, classification
 // loss, and reverse-mode differentiation inside one MPSGraph submission.
 #define VIT_OBJECTIVE_MAX_DEPTH 8
-#define VIT_OBJECTIVE_MAX_PARAMS (8 + 12 * VIT_OBJECTIVE_MAX_DEPTH)
+#define VIT_FORWARD_MAX_DEPTH 12
+#define VIT_OBJECTIVE_MAX_PARAMS (8 + 12 * VIT_FORWARD_MAX_DEPTH)
 #define VIT_OBJECTIVE_MAX_INPUTS (2 + VIT_OBJECTIVE_MAX_PARAMS + 3)
 #define VIT_OBJECTIVE_MAX_OUTPUTS (1 + VIT_OBJECTIVE_MAX_PARAMS)
 #define VIT_OBJECTIVE_CACHE_CAP 4
@@ -11391,8 +11392,8 @@ static int ensure_vit_objective_graph(
         patch_sequence_nodes patch = build_patch_sequence_nodes(
             g, inputs[0], inputs[2], inputs[3], inputs[4], inputs[5],
             patchRows, patchDim, dim, batch, patches, seq);
-        prenorm_attention_nodes attention[VIT_OBJECTIVE_MAX_DEPTH];
-        prenorm_ffn_nodes ffn[VIT_OBJECTIVE_MAX_DEPTH];
+        prenorm_attention_nodes attention[VIT_FORWARD_MAX_DEPTH];
+        prenorm_ffn_nodes ffn[VIT_FORWARD_MAX_DEPTH];
         MPSGraphTensor* h = patch.y;
         for (int block = 0; block < depth; block++) {
             int p = 2 + 4 + 12 * block;
@@ -11502,13 +11503,17 @@ static int ensure_vit_objective_graph(
     }
 }
 
+static const size_t kObjectiveParallelCopyBytes = (size_t)16 << 20;
+static void copy_objective_tensors(void* const* dst, const void* const* src,
+                                   const size_t* lengths, int count);
+
 static int mtl_vit_graph_f32(
     const uintptr_t* inputs, const uintptr_t* outputs,
     int depth, int batch, int patches, int patchDim,
     int dim, int hidden, int heads, int classes,
     float eps1, float eps2, float finalEps, bool training) {
     if (ensure_init() != 0) return -1;
-    if (!inputs || !outputs || depth < 1 || depth > VIT_OBJECTIVE_MAX_DEPTH ||
+    if (!inputs || !outputs || depth < 1 || depth > (training ? VIT_OBJECTIVE_MAX_DEPTH : VIT_FORWARD_MAX_DEPTH) ||
         batch <= 0 || patches <= 0 || patchDim <= 0 || dim <= 0 || hidden <= 0 ||
         heads <= 0 || dim % heads != 0 || classes <= 0) return -6;
     OP_BEGIN;
@@ -11557,17 +11562,39 @@ static int mtl_vit_graph_f32(
             inputShapes[i] = @[@1];
         }
 
+        size_t uploadBytes = 0;
+        if (!training) {
+            for (int i = 0; i < graphInputCount; i++) {
+                if (hostIn[i]) uploadBytes += inputLengths[i];
+            }
+        }
+        bool parallelUpload = uploadBytes >= kObjectiveParallelCopyBytes;
+        void* uploadDst[VIT_OBJECTIVE_MAX_INPUTS];
+        const void* uploadSrc[VIT_OBJECTIVE_MAX_INPUTS];
+        size_t uploadLengths[VIT_OBJECTIVE_MAX_INPUTS];
+        int uploadCount = 0;
+
         id<MTLBuffer> in[VIT_OBJECTIVE_MAX_INPUTS] = {nil};
         MPSGraphTensorData* inputData[VIT_OBJECTIVE_MAX_INPUTS] = {nil};
         for (int i = 0; i < graphInputCount; i++) {
             if (i == 1 && !training) continue;
             if (!hostIn[i]) return -6;
-            in[i] = pool_in(hostIn[i], inputLengths[i]);
+            in[i] = parallelUpload ? pool_buf(inputLengths[i]) : pool_in(hostIn[i], inputLengths[i]);
             if (!in[i]) return -2;
+            if (parallelUpload) {
+                uploadDst[uploadCount] = in[i].contents;
+                uploadSrc[uploadCount] = hostIn[i];
+                uploadLengths[uploadCount++] = inputLengths[i];
+            }
             inputData[i] = [[MPSGraphTensorData alloc] initWithMTLBuffer:in[i]
                                                                   shape:inputShapes[i]
                                                                dataType:MPSDataTypeFloat32];
             if (!inputData[i]) return -2;
+        }
+
+        if (parallelUpload) {
+            // The Go forward call pins these buffers until submission completes.
+            copy_objective_tensors(uploadDst, uploadSrc, uploadLengths, uploadCount);
         }
 
         size_t outputLengths[VIT_OBJECTIVE_MAX_OUTPUTS] = {0};
@@ -11866,11 +11893,11 @@ static int ensure_gpt_objective_graph(
 
 // All buffers belong to the synchronous objective call. Distribute whole tensors
 // across workers so each copy has one writer, including when sizes differ.
-static void copy_gpt_objective_tensors(void* const* dst, const void* const* src,
+static void copy_objective_tensors(void* const* dst, const void* const* src,
                                        const size_t* lengths, int count) {
     size_t bytes = 0;
     for (int i = 0; i < count; i++) bytes += lengths[i];
-    if (bytes < ((size_t)16 << 20)) {
+    if (bytes < kObjectiveParallelCopyBytes) {
         for (int i = 0; i < count; i++) memcpy(dst[i], src[i], lengths[i]);
         return;
     }
@@ -11946,7 +11973,7 @@ int mtl_gpt_loss_and_grad_f32(
             if (!inputData[i]) return -2;
         }
 
-        copy_gpt_objective_tensors(inputDst, hostIn, inputLengths, graphInputCount);
+        copy_objective_tensors(inputDst, hostIn, inputLengths, graphInputCount);
 
         size_t outputLengths[GPT_OBJECTIVE_MAX_OUTPUTS] = {0};
         NSArray<NSNumber*>* outputShapes[GPT_OBJECTIVE_MAX_OUTPUTS] = {nil};
@@ -11988,7 +12015,7 @@ int mtl_gpt_loss_and_grad_f32(
             hostOut[i] = (void*)(uintptr_t)outputs[i];
             outputSrc[i] = out[i].contents;
         }
-        copy_gpt_objective_tensors(hostOut, outputSrc, outputLengths, outputCount);
+        copy_objective_tensors(hostOut, outputSrc, outputLengths, outputCount);
         return 0;
     }
 }

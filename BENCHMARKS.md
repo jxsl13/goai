@@ -895,6 +895,14 @@ campaigns. The maximum absolute logit difference was 4×10⁻⁷. The 1×32,
 the 8×32 shape, GoAI took 1.230 ms and compiled MLX took 1.120 ms with
 host-visible logits.
 
+For a twelve-block, 192-wide patch-16 ViT with 224×224 inputs, the default
+Metal build now uses the inference graph and parallel uploads for the large
+parameter set. On the M2 Pro, one image took 3.947 ms, down from 6.420 ms,
+and four images took 6.031 ms, down from 9.141 ms. The full logits matched
+across the compared GoAI builds. In a separate same-weight run compiled
+MLX took 2.478 ms for one image and 4.857 ms for four with host outputs.
+GoAI took 4.259 ms and 6.036 ms in that run.
+
 ### CNN graph on M2 Pro
 
 `CNN.Forward` can submit the full inference graph to Metal in one command
