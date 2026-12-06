@@ -46,7 +46,7 @@ var (
 
 func init() {
 	if gemmHasAVX512 {
-		checkpointBF16Tile1 = checkpointBF16Tile1x16AVX512
+		checkpointBF16Tile1 = checkpointBF16AVX512Single
 		checkpointBF16Tile2 = checkpointBF16Tile2x16AVX512
 		checkpointBF16Tile4x16 = checkpointBF16Tile4x16AVX512
 		checkpointWidenedTile4x16 = checkpointWidenedTile4x16AVX512
