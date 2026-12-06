@@ -871,6 +871,14 @@ alternating campaigns. Six eligible standalone convolution shapes, covering
 3×3 and 5×5 kernels and strides one and two, improved by 1.11× to 2.42×. Smaller
 shapes use the portable kernel.
 
+Metal now vectorizes the magnitude check for large CNN inputs and gradients
+in the default build. On the M2 Pro, four 224×224 images took 0.529 ms for
+forward and 1.256 ms for loss and gradients, down from 0.869 ms and 1.597 ms
+across eight alternating campaigns. With the same F32 inputs and weights,
+compiled MLX 0.32.5 took 1.102 ms for forward and 3.055 ms for loss and
+gradients with host copies. The maximum relative L2 difference across
+parameter gradients was 1.18×10⁻⁶.
+
 ## 8. Speculative and assisted decoding — measured on real trained models
 
 *M2 Pro, in-repo-trained char-level models (the schemes' value depends on

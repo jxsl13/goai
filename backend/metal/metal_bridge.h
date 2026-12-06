@@ -694,4 +694,6 @@ int mtl_conv2d_backward_f32(const float* X, const float* W, const float* dO,
 int mtl_cnn_graph_f32(const uintptr_t* in, const uintptr_t* out, const size_t* out_bytes,
                       const int* channels, const int* kernels, int depth, int batch, int side, int classes, int train);
 
+uint32_t mtl_cnn_abs_bits(const float* data, size_t count);
+
 #endif

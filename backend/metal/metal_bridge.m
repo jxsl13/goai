@@ -13546,3 +13546,16 @@ int mtl_cnn_graph_f32(const uintptr_t* in, const uintptr_t* out, const size_t* o
         return 0;
     }
 }
+
+// Integer comparison preserves the ordering of all finite magnitudes and
+// detects infinities and NaNs without converting a floating-point operand.
+uint32_t mtl_cnn_abs_bits(const float* data, size_t count) {
+    uint32_t highest = 0;
+    for (size_t i = 0; i < count; ++i) {
+        uint32_t bits;
+        memcpy(&bits, &data[i], sizeof(bits));
+        bits &= UINT32_C(0x7fffffff);
+        highest = highest > bits ? highest : bits;
+    }
+    return highest;
+}
