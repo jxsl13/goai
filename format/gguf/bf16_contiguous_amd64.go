@@ -43,10 +43,8 @@ func bf16DecodeAVX2(input []float32, weights []byte, output []float32, m int) bo
 	}
 	// A finite F32 value times a BF16 weight is exact in F64. The kernels
 	// retain the scalar feature order and share each widened activation.
-	x := make([]float64, len(input))
-	for i, value := range input {
-		x[i] = float64(value)
-	}
+	x, scratch := widenRawBF16Input(input)
+	defer scratch.release()
 	rowBytes := 2 * k
 	qmatmulParallelChunksAligned(n, m*k, columns, func(lo, hi int) {
 		col := lo
