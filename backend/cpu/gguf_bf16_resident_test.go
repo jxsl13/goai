@@ -1,4 +1,4 @@
-//go:build goexperiment.simd && (arm64 || amd64)
+//go:build (goexperiment.simd && (arm64 || amd64)) || (arm64 && bf16resident)
 
 package cpu
 
