@@ -2,7 +2,6 @@ package nlp
 
 import (
 	"math"
-	"runtime"
 
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/nn"
@@ -10,7 +9,7 @@ import (
 )
 
 func canUseStatelessBF16Value(ctx *backend.Context, cfg LlamaConfig, kvHeads int) bool {
-	if runtime.GOARCH != "arm64" || cfg.Heads <= 0 || kvHeads <= 0 || cfg.Dim <= 0 ||
+	if cfg.Heads <= 0 || kvHeads <= 0 || cfg.Dim <= 0 ||
 		cfg.Dim%cfg.Heads != 0 || cfg.Heads%kvHeads != 0 || (cfg.Dim/cfg.Heads)%2 != 0 ||
 		cfg.AttentionMult != 0 || !(cfg.RopeBase == 0 || cfg.RopeBase >= 1 && cfg.RopeBase <= math.MaxFloat64) {
 		return false
@@ -19,7 +18,11 @@ func canUseStatelessBF16Value(ctx *backend.Context, cfg LlamaConfig, kvHeads int
 	if !ok || backend.Default() != cpu {
 		return false
 	}
-	if _, ok := cpu.(backend.ResidentQuantMatMuler); !ok {
+	policy, ok := cpu.(interface {
+		backend.ResidentQuantMatMuler
+		PreferStatelessBF16Value() bool
+	})
+	if !ok || !policy.PreferStatelessBF16Value() {
 		return false
 	}
 	if ctx == nil {

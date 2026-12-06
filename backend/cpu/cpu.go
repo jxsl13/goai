@@ -153,8 +153,9 @@ var (
 )
 
 const (
-	poolSpinPolls  = 131_072 // dense-regime polls (~200µs+) before a worker parks
-	poolStealEvery = 128     // polls between steal sweeps over the sibling mailboxes
+	poolSpinPolls       = 131_072 // dense-regime polls (~200µs+) before a worker parks
+	bf16DecodeSpinPolls = 8_192   // short full-width polls for four-worker Linux BF16 decode
+	poolStealEvery      = 128     // polls between steal sweeps over the sibling mailboxes
 )
 
 // Dense-regime detection: the aggressive latency machinery (worker spin,
@@ -279,14 +280,22 @@ func parallelWork(n, workPerItem int, body func(lo, hi int)) {
 	parallelWorkWithMode(n, workPerItem, 0, body)
 }
 
+const bf16DecodeShortPollPlatform = runtime.GOOS == "linux" && runtime.GOARCH == "amd64"
+const bf16DecodeShortPollWorkers = 4
+
 func parallelBF16DecodeWork(n, workPerItem int, body func(lo, hi int)) {
 	parallelBF16PromptWork(n, workPerItem, 1, body)
 }
 
 func parallelBF16PromptWork(n, workPerItem, rows int, body func(lo, hi int)) {
 	spinMaxWork := 0
-	if runtime.GOOS == "linux" && runtime.GOARCH == "amd64" && rows <= 8 {
-		spinMaxWork = poolWideMinWork * rows
+	if bf16DecodeShortPollPlatform {
+		switch rows {
+		case 1, 2, 8:
+			// The rows share the weights. Scale the work threshold by
+			// the tested row count so it tracks the weight footprint.
+			spinMaxWork = poolWideMinWork * rows
+		}
 	}
 	parallelWorkWithMode(n, workPerItem, spinMaxWork, body)
 }
@@ -302,11 +311,11 @@ func parallelWorkWithMode(n, workPerItem, spinMaxWork int, body func(lo, hi int)
 	dense := total < poolDenseMaxWork &&
 		time.Now().UnixNano()-poolLastBarrierEnd.Load() < poolDenseGapNs
 	polls := 0
-	if workers == 4 && total <= spinMaxWork {
+	if workers == bf16DecodeShortPollWorkers && total <= spinMaxWork {
 		// Four-worker native x86 BF16 decode issues a burst of medium
 		// projections. A short full-width poll avoids parking between
 		// those projections while keeping the vocabulary head throughput-bound.
-		polls = 8192
+		polls = bf16DecodeSpinPolls
 	} else if dense {
 		polls = poolSpinPolls
 	}
