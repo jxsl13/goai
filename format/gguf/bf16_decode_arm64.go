@@ -1,6 +1,9 @@
 package gguf
 
-import "math"
+import (
+	"math"
+	"sync/atomic"
+)
 
 const nativeBF16DecodeColumns = 8
 
@@ -113,4 +116,62 @@ func bf16DecodeEightNative(input []float32, weights []byte, output []float32) bo
 		}
 	})
 	return true
+}
+
+// The two- and one-row tail kernels need eight output columns.
+func bf16DecodeMixedNative(input []float32, weights []byte, output []float32, m, n, k int) bool {
+	columns := 4
+	if m%4 != 0 {
+		columns = 8
+	}
+	if !nativeLittleEndian || k < 4 || k%4 != 0 || n < columns {
+		return false
+	}
+	var needsScalar atomic.Bool
+	rowBytes := 2 * k
+	qmatmulParallelChunksAligned(n, m*k, columns, func(lo, hi int) {
+		col := lo
+		for ; col+columns <= hi; col += columns {
+			row := 0
+			for ; row+8 <= m; row += 8 {
+				for offset := 0; offset < columns; offset += 4 {
+					j := col + offset
+					directBF16F64Tile8x4(&input[row*k], &weights[j*rowBytes], &output[row*n+j], k, n)
+				}
+			}
+			if row+4 <= m {
+				for offset := 0; offset < columns; offset += 4 {
+					j := col + offset
+					directBF16F64Tile4x4(&input[row*k], &weights[j*rowBytes], &output[row*n+j], k, n)
+				}
+				row += 4
+			}
+			if row+2 <= m {
+				directBF16F64Tile2x8(&input[row*k], &weights[col*rowBytes], &output[row*n+col], k, n)
+				row += 2
+			}
+			if row < m {
+				directBF16F64Tile1(&input[row*k], &weights[col*rowBytes], &output[row*n+col], k)
+			}
+		}
+
+		for j := col; j < hi; j++ {
+			weightRow := weights[j*rowBytes:][:rowBytes]
+			for row := range m {
+				activation := input[row*k : (row+1)*k]
+				output[row*n+j] = float32(dotBF16Row(activation, weightRow))
+			}
+		}
+
+		// Nonfinite outputs use the existing general path for its exact NaN bits.
+		for row := range m {
+			for _, value := range output[row*n+lo : row*n+hi] {
+				if math.IsNaN(float64(value)) {
+					needsScalar.Store(true)
+					return
+				}
+			}
+		}
+	})
+	return !needsScalar.Load()
 }
