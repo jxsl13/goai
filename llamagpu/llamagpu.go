@@ -492,7 +492,7 @@ func concurrentMetalDecodeEligible(d *Decoder) bool {
 	}
 	for i := range d.blocks {
 		b := &d.blocks[i]
-		if b.moeRouter != nil || b.qkvBias != nil ||
+		if b.moeRouter != nil || b.qkvBias != nil || b.qBias != nil || b.kBias != nil || b.vBias != nil ||
 			b.oBias != nil || b.fcBias != nil || b.projBias != nil {
 			return false
 		}
