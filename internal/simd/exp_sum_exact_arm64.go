@@ -10,6 +10,16 @@ import (
 	"simd/archsimd"
 )
 
+const (
+	expArm64Ln2Hi = 6.93147180369123816490e-01
+	expArm64Ln2Lo = 1.90821492927058770002e-10
+	expArm64P1    = 1.66666666666666657415e-01
+	expArm64P2    = -2.77777777770155933842e-03
+	expArm64P3    = 6.61375632143793436117e-05
+	expArm64P4    = -1.65339022054652515390e-06
+	expArm64P5    = 4.13813679705723846039e-08
+)
+
 // ExpSumF64Exact computes exp(src[i]-bias) and sums in input order with math.Exp precision.
 // dst may be nil for a sum only, or it may alias src exactly.
 // Inputs in [-700, 0] use Go's ARM64 range reduction and rational approximation
@@ -21,13 +31,13 @@ func ExpSumF64Exact(dst, src []float64, bias float64) float64 {
 	shift := archsimd.BroadcastFloat64x2(bias)
 	// Match the scalar FMAs and argument reduction before adjusting the exponent.
 	log2e := archsimd.BroadcastFloat64x2(math.Log2E)
-	ln2Hi := archsimd.BroadcastFloat64x2(6.93147180369123816490e-01)
-	ln2Lo := archsimd.BroadcastFloat64x2(1.90821492927058770002e-10)
-	p1 := archsimd.BroadcastFloat64x2(1.66666666666666657415e-01)
-	p2 := archsimd.BroadcastFloat64x2(-2.77777777770155933842e-03)
-	p3 := archsimd.BroadcastFloat64x2(6.61375632143793436117e-05)
-	p4 := archsimd.BroadcastFloat64x2(-1.65339022054652515390e-06)
-	p5 := archsimd.BroadcastFloat64x2(4.13813679705723846039e-08)
+	ln2Hi := archsimd.BroadcastFloat64x2(expArm64Ln2Hi)
+	ln2Lo := archsimd.BroadcastFloat64x2(expArm64Ln2Lo)
+	p1 := archsimd.BroadcastFloat64x2(expArm64P1)
+	p2 := archsimd.BroadcastFloat64x2(expArm64P2)
+	p3 := archsimd.BroadcastFloat64x2(expArm64P3)
+	p4 := archsimd.BroadcastFloat64x2(expArm64P4)
+	p5 := archsimd.BroadcastFloat64x2(expArm64P5)
 	minusHalf := archsimd.BroadcastFloat64x2(-0.5)
 	one := archsimd.BroadcastFloat64x2(1)
 	two := archsimd.BroadcastFloat64x2(2)
