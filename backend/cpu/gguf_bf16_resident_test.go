@@ -3,7 +3,9 @@
 package cpu
 
 import (
+	"encoding/binary"
 	"errors"
+	"math"
 	"slices"
 	"testing"
 
@@ -63,5 +65,51 @@ func TestResidentBF16WeightUsesOwnedSnapshot(t *testing.T) {
 	}
 	if _, err := std.UploadQuant(raw, uint32(gguf.Q8_0), n, k); !errors.Is(err, backend.ErrQuantUnsupported) {
 		t.Fatalf("non-BF16 weight returned %v", err)
+	}
+}
+
+func TestResidentBF16ProjectionBound(t *testing.T) {
+	if !bf16CheckpointSupported {
+		t.Skip("packed BF16 projection instructions unavailable")
+	}
+	const k, n = 8, 32
+	for _, tc := range []struct {
+		name   string
+		weight float32
+		want   bool
+	}{
+		{"finite", 2, true},
+		{"positive infinity", float32(math.Inf(1)), false},
+		{"negative infinity", float32(math.Inf(-1)), false},
+		{"NaN", math.Float32frombits(0x7fc00000), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := make([]byte, 2*k*n)
+			binary.LittleEndian.PutUint16(raw, uint16(math.Float32bits(tc.weight)>>16))
+			weight, err := std.UploadQuant(raw, uint32(gguf.BF16), n, k)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer weight.Close()
+			w := weight.(*residentBF16Weight)
+			clear(raw)
+			if got := w.CanBoundF32Projection(1, k, n); got != tc.want {
+				t.Fatalf("bound accepted = %v, want %v", got, tc.want)
+			}
+			if !tc.want && w.CanBoundF32Projection(0, k, n) {
+				t.Fatal("an exceptional weight was accepted with a zero input")
+			}
+			if w.CanBoundF32Projection(math.MaxFloat32, k, n) ||
+				w.CanBoundF32Projection(1, k-1, n) ||
+				w.CanBoundF32Projection(1, k, n+1) {
+				t.Fatal("an overflowing or mismatched projection was accepted")
+			}
+			if err := w.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if w.CanBoundF32Projection(1, k, n) {
+				t.Fatal("a closed projection was accepted")
+			}
+		})
 	}
 }
