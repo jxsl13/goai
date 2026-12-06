@@ -287,7 +287,7 @@ func QMatMul(x *tensor.Tensor, weight []byte, qt QuantType, n, k int) (*tensor.T
 		return out, nil
 	}
 
-	if qt == BF16 && m >= 3 && m <= 32 && xf32 != nil && bf16DecodeMixedNative(xf32, weight, outf, m, n, k) {
+	if qt == BF16 && m >= 3 && m <= 64 && xf32 != nil && bf16DecodeMixedNative(xf32, weight, outf, m, n, k) {
 		return out, nil
 	}
 
