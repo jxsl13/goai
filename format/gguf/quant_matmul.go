@@ -198,7 +198,9 @@ func QMatMul(x *tensor.Tensor, weight []byte, qt QuantType, n, k int) (*tensor.T
 }
 
 // QMatMulF32 permits native float32 accumulation for supported quantized
-// products. It falls back to QMatMul's arithmetic if unavailable.
+// products. With the opt-in amxhalf build tag, eligible M2 products can
+// round operands to F16 before F32 accumulation. It falls back to QMatMul's
+// arithmetic if native accumulation is unavailable.
 func QMatMulF32(x *tensor.Tensor, weight []byte, qt QuantType, n, k int) (*tensor.Tensor, error) {
 	return qMatMul(x, weight, qt, n, k, true)
 }
@@ -550,9 +552,14 @@ func qMatMul(x *tensor.Tensor, weight []byte, qt QuantType, n, k int, allowF32 b
 			dequantMXFP4Into(scratch, rowBits)
 		}
 	}
-	if allowF32 && xf32 != nil && (qt == Q4_K || qt == Q6_K) && (quantDecodeAMXF32(xf32, outf, m, n, k, dequantInto) || quantDecodeAVX512F32(xf32, outf, m, n, k, dequantInto)) {
-		return out, nil
+	if allowF32 && xf32 != nil && (qt == Q4_K || qt == Q6_K) {
+		if quantDecodeAMXHalf(xf32, weight, outf, qt, m, n, k, rowBytes) ||
+			quantDecodeAMXF32(xf32, outf, m, n, k, dequantInto) ||
+			quantDecodeAVX512F32(xf32, outf, m, n, k, dequantInto) {
+			return out, nil
+		}
 	}
+
 	if xf32 != nil && (qt == Q4_K || qt == Q6_K) && quantDecodeExactNative(xf32, outf, m, n, k, dequantInto) {
 		return out, nil
 	}

@@ -762,3 +762,16 @@ resident composite lesson is recorded on
 [perfscan issue #917](https://github.com/jxsl13/perfscan/issues/917#issuecomment-5408382260).
 These are local same-machine kernel claims, not cross-library leadership
 evidence.
+
+## Half-precision AMX operands for K-quant prefill on M2
+
+Build with `GOEXPERIMENT=simd go build -tags amxhalf` to enable this path in
+the CPU SIMD backend. Eligible Q4_K and Q6_K projections round activations
+and dequantized weights to F16 before multiplying in AMX with F32
+accumulation. Packing weights directly from the quantized blocks avoids an
+intermediate F32 panel.
+
+The path uses 32-row and 32-column tiles and requires at least 128 output
+columns. Inputs that do not fit those tiles, or results containing NaN or
+infinity, use the existing F32 or exact path. The default build and direct
+`gguf.QMatMul` calls retain their existing arithmetic.
