@@ -244,6 +244,18 @@ func QMatMul(x *tensor.Tensor, weight []byte, qt QuantType, n, k int) (*tensor.T
 		return out, nil
 	}
 
+	if qt == BF16 && m == 4 && xf32 != nil {
+		first, second := xf32[:k], xf32[k:][:k]
+		third, fourth := xf32[2*k:][:k], xf32[3*k:][:k]
+		qmatmulParallelChunks(n, 4*k, func(lo, hi int) {
+			for j := lo; j < hi; j++ {
+				a, b, c, d := dotBF16Four(first, second, third, fourth, weight[j*rowBytes:][:rowBytes])
+				outf[j], outf[n+j], outf[2*n+j], outf[3*n+j] = float32(a), float32(b), float32(c), float32(d)
+			}
+		})
+		return out, nil
+	}
+
 	// Fused single-token (decode) path for Q8_0: the general path below dequantizes
 	// every weight row into a freshly-allocated [k] tensor before dotting it — n such
 	// allocations per matmul, which dominate decode (dequant + GC churn measured at
