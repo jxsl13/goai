@@ -11,11 +11,16 @@
 #endif
 
 typedef struct {
-  int q6, tiles, blocks, width;
+  int q6, tiles;
   size_t tile_bytes;
   const uint8_t *weights;
-  const q8k_activation *activation;
   float *output;
+} projection;
+
+typedef struct {
+  const projection *projections;
+  int count, tiles, blocks, width;
+  const q8k_activation *activation;
   _Atomic int remaining;
 } tile_job;
 
@@ -82,8 +87,16 @@ static inline void relax_cpu(void) {
 static void run_slice(const tile_job *j, int index) {
   int begin = (int)((int64_t)index * j->tiles / j->width);
   int end = (int)((int64_t)(index + 1) * j->tiles / j->width);
-  q8k_matvec(j->q6, j->weights + begin * j->tile_bytes, j->activation,
-             j->output + 4 * begin, end - begin, j->blocks);
+  for (int i = 0; i < j->count && end > 0; i++) {
+    const projection *p = &j->projections[i];
+    int lo = begin > 0 ? begin : 0;
+    int hi = end < p->tiles ? end : p->tiles;
+    if (lo < hi)
+      q8k_matvec(p->q6, p->weights + lo * p->tile_bytes, j->activation,
+                 p->output + (size_t)4 * lo, hi - lo, j->blocks);
+    begin -= p->tiles;
+    end -= p->tiles;
+  }
 }
 
 static tile_job *next_job(member *m) {
@@ -249,16 +262,7 @@ static void join_job(q8k_team *t, tile_job *j) {
 
 static int minimum(int a, int b) { return a < b ? a : b; }
 
-void q8k_team_run(q8k_team *t, int q6, const uint8_t *weights,
-                  const q8k_activation *x, float *dst, int tiles, int blocks,
-                  int limit) {
-  tile_job j = {.q6 = q6,
-                .tiles = tiles,
-                .blocks = blocks,
-                .tile_bytes = (size_t)blocks * q8k_tile_bytes(q6),
-                .weights = weights,
-                .activation = x,
-                .output = dst};
+static void q8k_dispatch(q8k_team *t, tile_job *j, int limit) {
   pthread_mutex_lock(&t->dispatch);
   atomic_store_explicit(&t->park_idle, 0, memory_order_relaxed);
   atomic_fetch_add_explicit(&t->callers, 1, memory_order_relaxed);
@@ -278,20 +282,47 @@ void q8k_team_run(q8k_team *t, int q6, const uint8_t *weights,
   helpers = minimum(helpers, t->width - atomic_load(&t->computing) - 1);
   if (helpers < 0)
     helpers = 0;
-  j.width = helpers + 1;
-  atomic_fetch_add(&t->computing, j.width);
-  atomic_init(&j.remaining, helpers);
+  j->width = helpers + 1;
+  atomic_fetch_add(&t->computing, j->width);
+  atomic_init(&j->remaining, helpers);
   int assigned = 0;
   for (int i = 0; assigned < helpers; ++i) {
     member *m = &t->members[i];
     if (atomic_load(&m->job))
       continue;
     m->index = ++assigned;
-    publish(m, &j);
+    publish(m, j);
   }
   pthread_mutex_unlock(&t->dispatch);
-  run_slice(&j, 0);
+  run_slice(j, 0);
   release_cpu(t);
-  join_job(t, &j);
+  join_job(t, j);
   atomic_fetch_sub_explicit(&t->callers, 1, memory_order_relaxed);
+}
+
+static projection q8k_projection(int q6, const uint8_t *weights, float *output,
+                                 int tiles, int blocks) {
+  return (projection){q6, tiles, (size_t)blocks * q8k_tile_bytes(q6), weights,
+                      output};
+}
+
+void q8k_team_run(q8k_team *t, int q6, const uint8_t *weights,
+                  const q8k_activation *x, float *dst, int tiles, int blocks,
+                  int limit) {
+  projection p = q8k_projection(q6, weights, dst, tiles, blocks);
+  tile_job j = {.projections = &p, .count = 1, .tiles = tiles,
+                .blocks = blocks, .activation = x};
+  q8k_dispatch(t, &j, limit);
+}
+
+void q8k_team_run_group(q8k_team *t, const q8k_activation *x, int blocks,
+                        int limit, int q0, const uint8_t *w0, float *d0, int n0,
+                        int q1, const uint8_t *w1, float *d1, int n1, int q2,
+                        const uint8_t *w2, float *d2, int n2) {
+  projection p[] = {q8k_projection(q0, w0, d0, n0, blocks),
+                    q8k_projection(q1, w1, d1, n1, blocks),
+                    q8k_projection(q2, w2, d2, n2, blocks)};
+  tile_job j = {.projections = p, .count = n2 > 0 ? 3 : 2,
+                .tiles = n0 + n1 + n2, .blocks = blocks, .activation = x};
+  q8k_dispatch(t, &j, limit);
 }

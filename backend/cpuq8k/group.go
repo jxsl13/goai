@@ -1,0 +1,86 @@
+//go:build q8k && cgo && (arm64 || amd64) && (darwin || linux)
+
+package cpuq8k
+
+import (
+	"runtime"
+
+	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/internal/parallel"
+	"github.com/jxsl13/goai/tensor"
+)
+
+func (p provider) QMatMulResidentGroup(x *tensor.Tensor, handles []backend.ResidentWeight) ([3]*tensor.Tensor, bool, error) {
+	var out [3]*tensor.Tensor
+	if x == nil || x.Ndim() != 2 || x.Shape()[0] != 1 || x.Dtype() != tensor.F32 ||
+		len(handles) < 2 || len(handles) > len(out) {
+		return out, false, nil
+	}
+	var weights [3]*weight
+	for i, handle := range handles {
+		w, ok := handle.(*weight)
+		if !ok || w == nil || w.cols != x.Shape()[1] {
+			return out, false, nil
+		}
+		for _, previous := range weights[:i] {
+			if previous == w {
+				return out, false, nil
+			}
+		}
+		weights[i] = w
+	}
+	var ends [4]int
+	for i, w := range weights[:len(handles)] {
+		// A pending Close must not block this group while it holds
+		// other weights whose groups may lock them in a different order.
+		if !w.mu.TryRLock() {
+			return out, false, nil
+		}
+		defer w.mu.RUnlock()
+		if w.packed == nil || w.pool != p.pool {
+			return out, false, nil
+		}
+		ends[i+1] = ends[i] + w.rows/4
+	}
+	input := x.Contiguous()
+	row := activations.Get().(*activationRow)
+	defer activations.Put(row)
+	if !row.quantize(input.Storage().F32()[input.Offset():][:weights[0].cols]) {
+		return out, false, nil
+	}
+	var dst [3][]float32
+	for i, w := range weights[:len(handles)] {
+		out[i] = tensor.New(tensor.F32, tensor.Shape{1, w.rows})
+		dst[i] = out[i].Storage().F32()
+	}
+	tiles := ends[len(handles)]
+	limit := runtime.GOMAXPROCS(0)
+	useGroup := false
+	if p.pool != nil {
+		limit = min(limit, p.pool.limit)
+		if limit > 1 {
+			useGroup = p.pool.enter(limit)
+			defer p.pool.leave()
+		}
+	}
+	width := limit
+	if useGroup && p.pool.groupLimit > 0 {
+		width = min(width, p.pool.groupLimit)
+	}
+	workers := min(tiles, width, max(1, tiles*len(*row)/32))
+	if useGroup && workers >= 2 && workers == width && p.pool.runGroup(weights, *row, dst, limit, width) {
+		return out, true, nil
+	}
+	parallel.Rows(workers, func(lo, hi int) {
+		begin, end := lo*tiles/workers, hi*tiles/workers
+		for i, w := range weights[:len(handles)] {
+			from := max(begin, ends[i])
+			to := min(end, ends[i+1])
+			if from < to {
+				first, last := from-ends[i], to-ends[i]
+				w.matvec(*row, dst[i], first, last)
+			}
+		}
+	})
+	return out, true, nil
+}

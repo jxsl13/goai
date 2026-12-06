@@ -22,7 +22,7 @@ func (s *QuantSwiGLU) Forward(ctx *backend.Context, x *tensor.Tensor) (*tensor.T
 	projectionBackend := backend.Default()
 	var gate, up *tensor.Tensor
 	var err error
-	group, grouped, err := TryResidentBF16Group(ctx, x, s.Gate, s.Up)
+	group, grouped, err := TryResidentQuantGroup(ctx, x, s.Gate, s.Up)
 	if err != nil {
 		return nil, err
 	}
