@@ -101,7 +101,7 @@ func gemmCheckpointPanelsAVX512WithPack(x, dst []float32, m, k, n, lda int, pack
 	rowTiles := (m + tileRows - 1) / tileRows
 	workItems := panels
 	workers := runtime.GOMAXPROCS(0)
-	if m >= 128 && panels >= 2*workers && panels%workers != 0 {
+	if m >= 128 && panels >= workers && panels%workers != 0 {
 		// Split an uneven set of panels at row-tile boundaries. Workers
 		// sharing a boundary panel pack it independently.
 		workItems = workers
