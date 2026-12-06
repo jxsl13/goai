@@ -166,6 +166,16 @@ of the six pairs. Qualified llama.cpp configurations took 25.47–29.11 ms.
 The four-token control stayed near 30 ms.
 [Paired eight-row trial](https://github.com/jxsl13/goai/actions/runs/47629608734)
 
+On Linux CPUs that use the AVX2/FMA fallback, transposing contiguous
+raw BF16 loads sped up SmolLM2 with the ordinary Go toolchain and four
+workers. On EPYC 7763, one token went from 34.20–35.52 ms to
+30.58–31.33 ms and four from 92.40–96.71 ms to 46.43–46.78 ms.
+On EPYC 9V45, one token went from 22.10–23.67 ms to 18.79–19.30 ms
+and four from 75.24–78.12 ms to 32.55–33.30 ms. Vocabulary logits
+matched bit for bit. GoAI led PyTorch CPU on one and four tokens on
+both hosts, and llama.cpp led the qualified comparisons.
+[Native comparisons and exact logit checks](https://github.com/jxsl13/goai/actions/runs/47631882513)
+
 With the ordinary Go toolchain build and the optional `bf16resident` tag,
 AVX-512 amd64 can keep compact packed weights and accumulate in F64.
 Across two Xeon 6975P-C runners, SmolLM2 took 14.82–16.71 ms for one token
