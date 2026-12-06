@@ -320,6 +320,13 @@ at 128 tokens. Every logit matched bit for bit in both the raw and
 resident comparisons. Raw-weight medians changed by less than 0.5%
 after sharing the kernel.
 
+The same exact AMX kernel also covers raw and compact resident prefill
+through 256 tokens. On M2 Pro, 256-token TinyLlama prefill fell from
+4447.98 ms to 1117.26 ms in the ordinary raw build, and from
+2305.45 ms to 1170.69 ms with compact resident BF16 weights.
+The Go builds returned bit-identical vocabulary logits in both
+comparisons.
+
 For stateless one-token BF16 inference on M2 Pro, the SIMD resident build used the value projection directly after proving the query and key projections finite. Warm TinyLlama median latency improved from 25.13 ms to 21.56 ms, with identical full logits. Four- and eight-token controls also matched exactly. The optimization applies to single-token `Forward` calls and has no KV cache to populate.
 
 ## Native CPU BLAS on M2 Pro and Linux
