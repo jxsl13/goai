@@ -1,4 +1,4 @@
-name: Benchmark native INT8 AMX K-quant batched prefill
+name: Benchmark scaled INT8 AMX K-quant tiles
 on:
   workflow_dispatch:
 permissions:
@@ -65,5 +65,5 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: kquant-int8-amx-peers-${{ matrix.lane }}
+          name: kquant-scaled-amx-peers-${{ matrix.lane }}
           path: results
