@@ -27,3 +27,34 @@ func bf16DecodeNative(input []float32, weights []byte, output []float32) bool {
 	})
 	return true
 }
+
+func bf16DecodeFourNative(input []float32, weights []byte, output []float32) bool {
+	const columns = 4
+	k, n := len(input)/4, len(output)/4
+	if !nativeLittleEndian || k < 4 || k%4 != 0 || n < columns {
+		return false
+	}
+	rowBytes := 2 * k
+	first, second := input[:k], input[k:][:k]
+	third, fourth := input[2*k:][:k], input[3*k:]
+	fallback := func(j int) {
+		a, b, c, d := dotBF16Four(first, second, third, fourth, weights[j*rowBytes:][:rowBytes])
+		output[j], output[n+j], output[2*n+j], output[3*n+j] = float32(a), float32(b), float32(c), float32(d)
+	}
+	qmatmulParallelChunksAligned(n, 4*k, columns, func(lo, hi int) {
+		j := lo
+		for ; j+columns <= hi; j += columns {
+			directBF16F64Tile4x4(&input[0], &weights[j*rowBytes], &output[j], k, n)
+			for col := j; col < j+columns; col++ {
+				if math.IsNaN(float64(output[col])) || math.IsNaN(float64(output[n+col])) ||
+					math.IsNaN(float64(output[2*n+col])) || math.IsNaN(float64(output[3*n+col])) {
+					fallback(col)
+				}
+			}
+		}
+		for ; j < hi; j++ {
+			fallback(j)
+		}
+	})
+	return true
+}
