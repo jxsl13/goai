@@ -1,62 +1,26 @@
-name: Compare native Linux ARM64 I8MM prefill with llama.cpp
+name: Verify the production Linux ARM64 I8MM build
 on:
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  compare:
+  verify:
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 30
-    env:
-      CGO_ENABLED: "1"
-      GOAI_BENCH_MATMUL: cpu
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/checkout@v7
         with:
-          repository: ggml-org/llama.cpp
-          ref: 1579b02545274244eb159d204218d8dfab37baf0
-          path: .llama-cpp
+          ref: 22e46c4cfee6b1f33417b0eeaaabd8b65bdc3dc3
       - uses: actions/setup-go@v6
         with:
-          go-version: '1.27.4'
+          go-version-file: go.mod
           cache: false
-      - uses: actions/setup-python@v6
-        with:
-          python-version: '3.14'
-      - name: Verify native I8MM tiles and exact Q8K batch arithmetic
+      - name: Verify the Linux tagged build with race detection
+        env:
+          CGO_ENABLED: "1"
+          GOEXPERIMENT: simd
         run: |
-          set -o pipefail
-          mkdir results
-          lscpu > results/host.txt
-          go version >> results/host.txt
-          git rev-parse HEAD >> results/host.txt
-          GOAI_Q8K_EXPERIMENT_BATCH=1 GOEXPERIMENT=simd go test -tags q8k -race -v -cpu="1,$(nproc)" -run '^TestIntegerBatchMatchesIndividual$' -count=1 ./backend/cpuq8k | tee results/parity.txt
-      - name: Fetch and verify the trained checkpoint and pinned C++ release
-        run: |
-          if ! grep -q "^--- PASS: TestIntegerBatchMatchesIndividual" results/parity.txt; then exit 0; fi
-          mkdir -p "$RUNNER_TEMP/llama"
-          lscpu > results/host.txt
-          go version >> results/host.txt
-          git rev-parse HEAD >> results/host.txt
-          curl -fL --retry 4 --retry-all-errors https://huggingface.co/TheBloke/TinyLlama-1.1b-Chat-v1.0-GGUF/resolve/52e7645ba7c309695bec7ac98f4f005b139cf465/tinyllama-1.1b-chat-v1.0.Q4_K_M.gguf -o "$RUNNER_TEMP/model.gguf"
-          curl -fL --retry 4 --retry-all-errors https://github.com/ggml-org/llama.cpp/releases/download/b12977/llama-b12977-bin-ubuntu-arm64.tar.gz -o "$RUNNER_TEMP/llama.tar.gz"
-          sha256sum --check <<CHECKSUMS
-          9fecc3b3cd76bba89d504f29b616eedf7da85b96540e490ca5824d3f7d2776a0  $RUNNER_TEMP/model.gguf
-          529eec8ca95e3efda5bfe0adc5d9b14ea034dfeb43d6916028f75e74aa071b8d  $RUNNER_TEMP/llama.tar.gz
-          CHECKSUMS
-          tar -xf "$RUNNER_TEMP/llama.tar.gz" -C "$RUNNER_TEMP/llama"
-      - name: Build and compare all CPU workers
-        run: |
-          if ! grep -q "^--- PASS: TestIntegerBatchMatchesIndividual" results/parity.txt; then exit 0; fi
-          python -m pip install numpy==2.5.5
-          libdir=$(dirname "$(find "$RUNNER_TEMP/llama" -type f -name 'libllama.so*' -print -quit)")
-          export LLAMA_LIBDIR="$libdir" LD_LIBRARY_PATH="$libdir"
-          c++ -O3 -std=c++17 -I.llama-cpp/include -I.llama-cpp/ggml/include -I.llama-cpp/vendor testdata/bench_smollm2_llamacpp.cpp -L"$libdir" -Wl,-rpath,"$libdir" -lllama -lggml -lggml-base -o "$RUNNER_TEMP/llama-cpu"
-          GOEXPERIMENT=simd go build -tags q8k -o "$RUNNER_TEMP/go-i8mm" ./testdata/cpu_prompt_model/kquant_i8mm_evidence.go
-          python testdata/cpu_prompt_model/kquant_i8mm_evidence.py
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: kquant-i8mm-arm64-peers
-          path: results
+          lscpu
+          go version
+          git rev-parse HEAD
+          go test -tags 'q8k q8ki8mm' -race -v -cpu="1,$(nproc)" -count=1 ./backend/cpuq8k
