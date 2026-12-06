@@ -1,0 +1,108 @@
+package vision
+
+import (
+	"errors"
+	"fmt"
+
+	"github.com/jxsl13/goai/autograd"
+	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/nn"
+	"github.com/jxsl13/goai/tensor"
+)
+
+type cnnGraphBackend interface {
+	CNNGraphF32([]*tensor.Tensor) (out []*tensor.Tensor, supported bool, err error)
+}
+
+// LossAndGrad evaluates mean hard-label cross-entropy and returns a gradient
+// for every parameter in Params order. It owns a private tape when the backend
+// does not support a fused objective.
+func (m *CNN) LossAndGrad(ctx *backend.Context, images, targets *tensor.Tensor) (*tensor.Tensor, []*tensor.Tensor, error) {
+	if m == nil || images == nil || targets == nil {
+		return nil, nil, errors.New("vision: CNN.LossAndGrad needs a model, images, and targets")
+	}
+	if ctx == nil {
+		ctx = backend.NewContext()
+	}
+	if ctx.Backend == nil {
+		return nil, nil, errors.New("vision: CNN.LossAndGrad needs a context backend")
+	}
+	if out, supported, err := m.runGraph(ctx, images, targets); supported {
+		if err != nil {
+			return nil, nil, err
+		}
+		return out[0], out[1:], nil
+	}
+
+	tape := autograd.NewTapeOn(ctx.Backend)
+	recording := ctx.WithRecorder(tape)
+	logits, err := m.Forward(recording, images)
+	if err != nil {
+		return nil, nil, err
+	}
+	loss, err := nn.CrossEntropy(recording, logits, targets)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := tape.Backward(loss); err != nil {
+		return nil, nil, err
+	}
+	params := m.Params()
+	grads := make([]*tensor.Tensor, len(params))
+	for i, p := range params {
+		grads[i] = tape.Grad(p)
+		if grads[i] == nil {
+			return nil, nil, fmt.Errorf("vision: CNN parameter %d has no gradient", i)
+		}
+	}
+	return loss, grads, nil
+}
+
+func (m *CNN) runGraph(ctx *backend.Context, images, targets *tensor.Tensor) ([]*tensor.Tensor, bool, error) {
+	if ctx == nil || ctx.Recorder != nil {
+		return nil, false, nil
+	}
+	graph, ok := ctx.Backend.(cnnGraphBackend)
+	if !ok {
+		return nil, false, nil
+	}
+	for _, op := range []backend.Op{
+		backend.OpConv2D, backend.OpReLU, backend.OpMaxPool2D, backend.OpAvgPool2D,
+		backend.OpReshape, backend.OpMatMul, backend.OpAddBias, backend.OpCrossEntropy,
+		backend.OpCrossEntropyBackward, backend.OpAddBiasBackward, backend.OpConv2DBackward,
+	} {
+		if _, overridden := ctx.OpBackendOverride(op); overridden {
+			return nil, false, nil
+		}
+	}
+	if m.relu == nil || m.Head == nil || m.Head.B == nil {
+		return nil, false, nil
+	}
+	in := make([]*tensor.Tensor, 0, 4+2*len(m.Convs))
+	in = append(in, images, targets)
+	for _, conv := range m.Convs {
+		if conv == nil || conv.W == nil || conv.W.Ndim() != 4 || conv.B == nil ||
+			conv.Stride > 1 || conv.Stride < 0 || conv.Pad != conv.W.Shape()[2]/2 {
+			return nil, false, nil
+		}
+		in = append(in, conv.W, conv.B)
+	}
+	in = append(in, m.Head.W, m.Head.B)
+	want := 1
+	if targets != nil {
+		// Tape accumulates tied parameter occurrences into the same gradient.
+		for i, parameter := range in[2:] {
+			for _, earlier := range in[:i+2] {
+				if parameter == earlier {
+					return nil, false, nil
+				}
+			}
+		}
+		want += len(in) - 2
+	}
+	out, supported, err := graph.CNNGraphF32(in)
+	if supported && err == nil && (len(out) != want || out[0] == nil) {
+		return nil, true, fmt.Errorf("vision: CNN graph returned %d outputs, expected %d", len(out), want)
+	}
+	return out, supported, err
+}

@@ -70,3 +70,14 @@ func ExampleCNN_Safetensors() {
 	fmt.Println(len(ts) > 0, restored != nil)
 	// Output: true true
 }
+
+// LossAndGrad returns gradients in the same order as the model's parameters.
+func ExampleCNN_LossAndGrad() {
+	model, _ := vision.NewCNN(1, 2, 42, vision.WithChannels(4))
+	images := tensor.New(tensor.F32, tensor.Shape{2, 1, 8, 8})
+	targets := tensor.New(tensor.F32, tensor.Shape{2})
+	targets.SetF64(1, 1)
+	loss, grads, err := model.LossAndGrad(backend.NewContext(), images, targets)
+	fmt.Println(err == nil, loss.Numel(), len(grads) == len(model.Params()))
+	// Output: true 1 true
+}

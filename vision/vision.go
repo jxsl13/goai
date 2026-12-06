@@ -127,6 +127,12 @@ func (m *CNN) Forward(ctx *backend.Context, x *tensor.Tensor) (*tensor.Tensor, e
 	if x.Ndim() != 4 {
 		return nil, fmt.Errorf("vision: CNN expects x [batch,in,H,W], got %v", x.Shape())
 	}
+	if out, supported, err := m.runGraph(ctx, x, nil); supported {
+		if err != nil {
+			return nil, err
+		}
+		return out[0], nil
+	}
 	pool := &nn.MaxPool2D{Kernel: 2}
 	var err error
 	for i, conv := range m.Convs {

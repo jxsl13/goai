@@ -690,4 +690,8 @@ int mtl_conv2d_backward_f32(const float* X, const float* W, const float* dO,
                             int N, int C, int H, int Wd, int F, int KH, int KW,
                             int stride, int pad, int ho, int wo);
 
+// Runs the complete CNN forward or mean cross-entropy and parameter gradients.
+int mtl_cnn_graph_f32(const uintptr_t* in, const uintptr_t* out, const size_t* out_bytes,
+                      const int* channels, const int* kernels, int depth, int batch, int side, int classes, int train);
+
 #endif
