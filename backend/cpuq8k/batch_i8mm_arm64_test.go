@@ -6,6 +6,7 @@ import (
 	"math"
 	"runtime"
 	"slices"
+	"strconv"
 	"testing"
 
 	"github.com/jxsl13/goai/backend"
@@ -21,8 +22,21 @@ func TestI8MMBatchMatchesIndividual(t *testing.T) {
 	if !ok {
 		t.Skip("requires the CPUQ8K backend")
 	}
-	const rows, n, k = 17, 132, 768
 	p := cpu.(backend.ResidentQuantMatMuler)
+	sizes := []int{17}
+	if runtime.GOOS == "darwin" {
+		sizes = append(sizes, 4, 5, 8, 12)
+	}
+	for _, rows := range sizes {
+		t.Run(strconv.Itoa(rows), func(t *testing.T) {
+			testI8MMBatchRows(t, p, rows)
+		})
+	}
+}
+
+func testI8MMBatchRows(t *testing.T, p backend.ResidentQuantMatMuler, rows int) {
+	t.Helper()
+	const n, k = 132, 768
 	equal := func(a, b float32) bool { return math.Float32bits(a) == math.Float32bits(b) }
 	for _, qt := range []gguf.QuantType{gguf.Q4_K, gguf.Q6_K} {
 		w := tensor.New(tensor.F32, tensor.Shape{n, k})
@@ -77,15 +91,24 @@ func TestI8MMBatchMatchesIndividual(t *testing.T) {
 }
 
 func TestI8MMShortGroupMatchesIndependent(t *testing.T) {
-	const rows, k = 17, 512
 	active, ok := backend.Get(backend.CPUQ8K)
 	if !ok {
 		t.Skip("requires the CPUQ8K backend")
 	}
 	group, ok := active.(*groupedProvider)
-	if !ok || !group.SupportsResidentQuantGroupRows(rows) {
+	if !ok || !group.SupportsResidentQuantGroupRows(17) {
 		t.Skip("requires an Apple I8MM native projection group")
 	}
+	for _, rows := range []int{4, 5, 17} {
+		t.Run(strconv.Itoa(rows), func(t *testing.T) {
+			testI8MMShortGroupRows(t, group, rows)
+		})
+	}
+}
+
+func testI8MMShortGroupRows(t *testing.T, group *groupedProvider, rows int) {
+	t.Helper()
+	const k = 512
 	x := tensor.New(tensor.F32, tensor.Shape{rows, k})
 	for i := range x.Storage().F32() {
 		x.Storage().F32()[i] = float32(math.Sin(float64(i) * .63))
