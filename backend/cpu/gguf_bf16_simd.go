@@ -1,84 +1,19 @@
-//go:build goexperiment.simd && (arm64 || amd64)
+//go:build goexperiment.simd && (amd64 || (arm64 && !bf16resident))
 
 package cpu
 
-import (
-	"encoding/binary"
-	"errors"
-	"fmt"
-	"math"
-	"sync"
-
-	"github.com/jxsl13/goai/backend"
-	"github.com/jxsl13/goai/format/gguf"
-	"github.com/jxsl13/goai/tensor"
-)
+import "math"
 
 const checkpointBF16Columns = 16
 
-type residentBF16Weight struct {
-	mu     sync.RWMutex
-	packed []uint16
-	n, k   int
-}
-
-// UploadQuant prepares a compact BF16 checkpoint matrix for repeated CPU products.
-func (*Backend) UploadQuant(raw []byte, code uint32, n, k int) (backend.ResidentWeight, error) {
-	if gguf.QuantType(code) != gguf.BF16 || !bf16CheckpointSupported {
-		return nil, backend.ErrQuantUnsupported
-	}
-	if n <= 0 || k <= 0 || n > (math.MaxInt/2)/k || len(raw) != 2*n*k {
-		return nil, fmt.Errorf("cpu: BF16 weight length %d does not match %d by %d", len(raw), n, k)
-	}
-	if n%checkpointBF16Columns != 0 {
-		return nil, backend.ErrQuantUnsupported
-	}
-	const tile = checkpointBF16Columns
-	packed := make([]uint16, n*k)
-	parallelWork(n/tile, k*tile, func(lo, hi int) {
-		for t := lo; t < hi; t++ {
-			panel := packed[t*k*tile:][:k*tile]
-			for j := range tile {
-				row := raw[(t*tile+j)*k*2:][:k*2]
-				for i := range k {
-					panel[i*tile+j] = binary.LittleEndian.Uint16(row[2*i:])
-				}
-			}
-		}
-	})
-	return &residentBF16Weight{packed: packed, n: n, k: k}, nil
-}
-
-func (w *residentBF16Weight) Close() error {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.packed = nil
-	return nil
-}
-
-func (w *residentBF16Weight) QMatMul(x *tensor.Tensor) (*tensor.Tensor, error) {
-	if x == nil || x.Ndim() != 2 || x.Shape()[1] != w.k || x.Dtype() != tensor.F32 {
-		return nil, fmt.Errorf("cpu: BF16 weight requires an F32 input shaped [M,%d]", w.k)
-	}
-	w.mu.RLock()
-	defer w.mu.RUnlock()
-	if w.packed == nil {
-		return nil, errors.New("cpu: BF16 weight is closed")
-	}
-
-	m, k, n := x.Shape()[0], w.k, w.n
-	out := tensor.New(tensor.F32, tensor.Shape{m, n})
-	if m == 0 {
-		return out, nil
-	}
-
-	input, dst := x.Contiguous().Storage().F32(), out.Storage().F32()
+func (w *residentBF16Weight) matmul(input, dst []float32, m int) bool {
+	k, n := w.k, w.n
 	if w.matmulWide(input, dst, m) {
-		return out, nil
+		return true
 	}
 	if m >= 128 {
 		w.denseMatMul(input, dst, m)
-		return out, nil
+		return true
 	}
 	const tile = checkpointBF16Columns
 	parallelWork(n/tile, m*k*tile, func(lo, hi int) {
@@ -109,7 +44,7 @@ func (w *residentBF16Weight) QMatMul(x *tensor.Tensor) (*tensor.Tensor, error) {
 			}
 		}
 	})
-	return out, nil
+	return true
 }
 
 // denseMatMul widens the packed weights in temporary storage for larger batches.

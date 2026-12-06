@@ -205,6 +205,10 @@ ctx := backend.NewContext().WithBackend(b)
 
 This context uses native BLAS for matrix multiplication and the CPU fallback for other operators. Applications can also select BLAS for an individual operator with `WithOpBackend(backend.OpMatMul, backend.BLAS)`. The vendor library controls accumulation order. Set `OPENBLAS_NUM_THREADS` on Linux or `VECLIB_MAXIMUM_THREADS` on macOS before starting the process when you need a native thread limit. On M2 Pro, large transposed products with up to four input rows can split the output columns across Go workers. The number of simultaneous BLAS calls also observes `GOMAXPROCS` and the configured Accelerate limit.
 
+### Exact ARM64 BF16 inference
+
+Build your ARM64 application with `-tags bf16resident` to prepare BF16 GGUF weights through the CPU resident backend and accumulate in float64. This applies to models loaded with `gguf.OpenRaw` and `nlp.QuantLlamaFromGGUF`. The resident snapshot owns a packed copy of the BF16 projection weights. On an M2 Pro running TinyLlama, peak process memory footprint grew from 0.54 GB to 2.61 GB in a cold one- and eight-token comparison.
+
 ### CPU decoding with Q8_K activations
 
 For single-token Q4_K and Q6_K inference, build with cgo and `-tags q8k` on macOS or Linux. The optional backend uses AVX2, FMA and F16C on amd64 or NEON dot products and FP16 on arm64. Import the root GoAI package and set the process-wide preference before using the model. Quantized layers select their resident weight backend on first use.
