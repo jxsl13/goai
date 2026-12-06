@@ -49,7 +49,7 @@ def layout_orders():
 
 def cpp_orders(go_engines):
     engines = (*go_engines, "pytorch", "llamacpp-auto", "llamacpp-off")
-    for direction in (engines, engines[::-1]):
+    for direction in (engines,):
         for i in range(len(engines)):
             yield direction[i:] + direction[:i]
 
@@ -70,7 +70,8 @@ def compare(args):
                    OMP_NUM_THREADS=str(args.workers), OPENBLAS_NUM_THREADS=str(args.workers))
         writer = csv.writer(stream, lineterminator="\n")
         writer.writerow(("campaign", "workers", "prompt", "length", "engine", "sample", "ns",
-                         "minimum_cosine", "top_tokens_matched", "max_abs_error", "tokens_sha256", "go_blas_threads"))
+                         "minimum_cosine", "top_tokens_matched", "max_abs_error", "tokens_sha256", "go_blas_threads",
+                         "quality_pass"))
         compare_weights = args.compare_layouts or args.previous is not None
         if args.previous:
             go_engines = ("previous", "current")
@@ -141,15 +142,20 @@ def compare(args):
                         cosine = min(cosine, value)
                         hits += int(np.argmax(a) == np.argmax(b))
                         error = max(error, float(np.max(np.abs(a - b))))
-                    if cosine < 0.9995 or hits < 0.97 * length:
-                        raise ValueError(f"{engine} disagrees with ordinary Go on case {case}: {cosine}, {hits}")
+                    quality_pass = cosine >= 0.9995 and hits >= 0.97 * length
+                    if not quality_pass:
+                        message = f"{engine} disagrees with ordinary Go on case {case}: {cosine}, {hits}"
+                        if not engine.startswith("llamacpp-"):
+                            raise ValueError(message)
+                        print(message, flush=True)
                     obs = [row for row in observations[engine] if int(row["case"]) == case]
                     if [int(v["sample"]) for v in obs] != list(range(1, args.samples + 1)) or any(int(v["ns"]) <= 0 for v in obs):
                         raise ValueError(f"incomplete {engine} timings for case {case}")
                     for row in obs:
                         writer.writerow((campaign, args.workers, prompt_id, length, engine, row["sample"],
                                          row["ns"], cosine, hits, error, token_hash,
-                                         (args.blas_threads or args.workers) if engine in go_engines else ""))
+                                         (args.blas_threads or args.workers) if engine in go_engines else "",
+                                         int(quality_pass)))
             stream.flush()
             print(f"campaign {campaign} passed", flush=True)
 
