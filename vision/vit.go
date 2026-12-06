@@ -444,23 +444,27 @@ func (m *ViT) LossAndGrad(ctx *backend.Context, images, targets *tensor.Tensor) 
 	if ctx.Recorder == nil {
 		if accelerated, ok := ctx.Backend.(vitLossAndGradBackend); ok {
 			if attrs, eligible := m.lossAndGradAttrs(images, targets); eligible {
-				patches, err := m.patchifyBatch(images)
-				if err != nil {
-					return nil, nil, err
-				}
 				params := m.Params()
-				inputs := make([]*tensor.Tensor, 0, 2+len(params))
-				inputs = append(inputs, patches, targets)
-				inputs = append(inputs, params...)
-				loss, grads, supported, err := accelerated.ViTLossAndGradF32(inputs, attrs)
-				if supported {
+				if host := vitGraphHostContext(ctx, images, targets, params, attrs); host != nil {
+					ctx = host
+				} else {
+					patches, err := m.patchifyBatch(images)
 					if err != nil {
 						return nil, nil, err
 					}
-					if loss == nil || len(grads) != len(params) {
-						return nil, nil, fmt.Errorf("vision: ViT loss-and-gradient backend returned %d gradients for %d parameters", len(grads), len(params))
+					inputs := make([]*tensor.Tensor, 0, 2+len(params))
+					inputs = append(inputs, patches, targets)
+					inputs = append(inputs, params...)
+					loss, grads, supported, err := accelerated.ViTLossAndGradF32(inputs, attrs)
+					if supported {
+						if err != nil {
+							return nil, nil, err
+						}
+						if loss == nil || len(grads) != len(params) {
+							return nil, nil, fmt.Errorf("vision: ViT loss-and-gradient backend returned %d gradients for %d parameters", len(grads), len(params))
+						}
+						return loss, grads, nil
 					}
-					return loss, grads, nil
 				}
 			}
 		}
@@ -707,31 +711,70 @@ type vitForwardGraphBackend interface {
 	ViTForwardF32([]*tensor.Tensor, backend.ViTLossAndGradAttrs) (*tensor.Tensor, bool, error)
 }
 
-func (m *ViT) forwardGraph(ctx *backend.Context, images *tensor.Tensor) (*tensor.Tensor, bool, error) {
+type vitGraphHostPlanner interface {
+	ViTGraphHostBackend(backend.ViTLossAndGradAttrs, bool) backend.Backend
+}
+
+func vitGraphHostContext(ctx *backend.Context, images, targets *tensor.Tensor, params []*tensor.Tensor, attrs backend.ViTLossAndGradAttrs) *backend.Context {
+	planner, ok := ctx.Backend.(vitGraphHostPlanner)
+	if !ok || vitGraphHasOverrides(ctx) {
+		return nil
+	}
+	host := planner.ViTGraphHostBackend(attrs, targets != nil)
+	if host == nil || images.Dtype() != tensor.F32 || images.Device().Kind() != tensor.KindCPU {
+		return nil
+	}
+	if targets != nil {
+		if targets.Device().Kind() != tensor.KindCPU {
+			return nil
+		}
+		for row := range attrs.Batch {
+			label := targets.AtF64(row)
+			if !(label >= 0 && label < float64(attrs.Classes) && label == float64(int(label))) {
+				return nil
+			}
+		}
+	}
+	for _, param := range params {
+		if param == nil || param.Dtype() != tensor.F32 || param.Device().Kind() != tensor.KindCPU {
+			return nil
+		}
+	}
+	return ctx.WithBackend(host)
+}
+
+func (m *ViT) executeForwardGraph(ctx *backend.Context, images *tensor.Tensor) (*backend.Context, *tensor.Tensor, error) {
 	if ctx == nil || ctx.Recorder != nil {
-		return nil, false, nil
+		return ctx, nil, nil
 	}
 	graph, ok := ctx.Backend.(vitForwardGraphBackend)
-	if !ok {
-		return nil, false, nil
-	}
-	if vitGraphHasOverrides(ctx) {
-		return nil, false, nil
+	if !ok || vitGraphHasOverrides(ctx) {
+		return ctx, nil, nil
 	}
 	attrs, eligible := m.graphAttrs(images.Shape()[0])
 	if !eligible {
-		return nil, false, nil
+		return ctx, nil, nil
+	}
+	params := m.Params()
+	if host := vitGraphHostContext(ctx, images, nil, params, attrs); host != nil {
+		return host, nil, nil
 	}
 	patches, err := m.patchifyBatch(images)
 	if err != nil {
-		return nil, true, err
+		return ctx, nil, err
 	}
-	inputs := append([]*tensor.Tensor{patches, nil}, m.Params()...)
+	inputs := append([]*tensor.Tensor{patches, nil}, params...)
 	logits, supported, err := graph.ViTForwardF32(inputs, attrs)
-	if supported && err == nil && logits == nil {
-		return nil, true, errors.New("vision: ViT forward graph returned nil logits")
+	if !supported {
+		return ctx, nil, nil
 	}
-	return logits, supported, err
+	if err != nil {
+		return ctx, nil, err
+	}
+	if logits == nil {
+		return ctx, nil, errors.New("vision: ViT forward graph returned nil logits")
+	}
+	return ctx, logits, nil
 }
 
 func vitGraphHasOverrides(ctx *backend.Context) bool {
@@ -757,7 +800,8 @@ func (m *ViT) Forward(ctx *backend.Context, x *tensor.Tensor) (*tensor.Tensor, e
 	if x.Ndim() != 4 {
 		return nil, fmt.Errorf("vision: ViT expects [batch,C,H,W] or [C,H,W], got %v", x.Shape())
 	}
-	if logits, supported, err := m.forwardGraph(ctx, x); supported {
+	ctx, logits, err := m.executeForwardGraph(ctx, x)
+	if err != nil || logits != nil {
 		return logits, err
 	}
 	// Batched path: run the whole batch through the encoder as ONE packed [B·(N+1), D] sequence set,
