@@ -475,6 +475,8 @@ samples, commands, semantic boundaries, and Metal trace omissions are retained
 under
 `internal/benchcompare/leadership/evidence/m2-llamacpp-attribution-20260817`.
 
+A December 6 recheck of matched float32 SmolLM2 inference on M2 Pro found lower GoAI medians on all seven workloads. A 128-token prompt took 9.237 ms versus 13.224 ms for MLX 0.32.5, and 32 generated tokens took 144.944 ms versus 182.150 ms. All top-logit choices and greedy continuations matched across the four paired campaigns. [Protocol, timings and numerical checks](internal/benchcompare/leadership/evidence/m2-dense-matmul-20261203/README.md#december-6-model-recheck).
+
 In December, GoAI and MLX 0.32.5 ran a matched float32 attention operator
 on the same M2 Pro. At 256 queries over a 1,536-token prefix, GoAI’s default
 dispatch took 3.356 ms, explicit FlashMM took 1.883 ms and MLX took 1.219 ms.
