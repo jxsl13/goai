@@ -236,3 +236,20 @@ func TestGuidedSamplerStopTokens(t *testing.T) {
 		t.Errorf("StopTokens() with eos<0 = %v, want none", got)
 	}
 }
+
+func TestQuantLlamaGenerateValidatesFinalSample(t *testing.T) {
+	q := eosQuantLlama(t)
+	for _, tc := range []struct {
+		prompt []int
+		budget int
+	}{
+		{[]int{1, 2}, 1},
+		{make([]int, q.Config.Ctx-1), 2},
+	} {
+		for _, token := range []int{-1, q.Config.Vocab} {
+			if _, err := q.Generate(tc.prompt, tc.budget, &scriptSampler{toks: []int{token}}); err == nil {
+				t.Fatalf("Generate accepted final token %d outside the vocabulary", token)
+			}
+		}
+	}
+}
