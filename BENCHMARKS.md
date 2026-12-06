@@ -843,13 +843,26 @@ leads its matched torch-mps cell:
   over the exact materialized control with a 1.216x floor; multi-step parity,
   checkpoint sync, stale-host isolation, and lifetime tests pass. Evidence:
   `internal/benchcompare/leadership/evidence/m2-metal-vit-adamw-session-20260824/`.
-- **CNN is a normal fusion gap (2.4× fwd / 5.6× train on the GPU).** The CNN is
-  natively batched on both sides, so this is the same fused-conv + fused-backward
-  story as the training-step section (§6): torch's fused kernels vs GoAI's separate
-  conv/pool/backward ops.
+### CNN graph on M2 Pro
 
-Note the inversion: for these toy models GoAI's CPU beats its own Metal/Vulkan
-(dispatch-bound at 32²/batch-8) — the GPU pays off only at larger shapes.
+`CNN.Forward` can submit the full inference graph to Metal in one command
+buffer. `CNN.LossAndGrad` submits the objective and returns the scalar loss
+and every parameter gradient in `Params` order. The training measurement
+includes the forward pass, mean cross-entropy, backward pass, and materialized
+outputs. The optimizer runs separately.
+
+| Batch of eight, ms | GoAI eager Metal | GoAI Metal graph | PyTorch CPU | PyTorch MPS host output | PyTorch MPS resident |
+|---|---:|---:|---:|---:|---:|
+| Forward | 0.921 | 0.387 | 0.392 | 0.436 | 0.431 |
+| Loss and gradients | 5.716 | 0.686 | 1.049 | 1.973 | 0.908 |
+
+Measurements use the same CNN geometry above, Go 1.27.4 with SIMD, PyTorch
+2.15.0, and six order-varied campaigns of 96 synchronized samples per arm.
+Entries are medians of the campaign medians. PyTorch MPS host output keeps its
+inputs resident and reads the logits or loss and gradients back after each
+step. The separate MLX 0.32.5 comparison measured 0.431 ms for compiled forward
+and 0.541 ms for compiled loss and gradients with host copies. GoAI measured
+0.388 ms and 0.685 ms in that campaign.
 
 ## 8. Speculative and assisted decoding — measured on real trained models
 

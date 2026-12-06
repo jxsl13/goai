@@ -170,30 +170,20 @@ func BenchmarkCNNForward(b *testing.B) {
 func BenchmarkCNNTrainStep(b *testing.B) {
 	m := newCNN(b)
 	x, targets := visionInputs()
-	step := func(be backend.Backend) {
-		tape := autograd.NewTapeOn(be)
-		ctx := tape.Context()
-		logits, err := m.Forward(ctx, x)
-		if err != nil {
-			b.Fatal(err)
-		}
-		loss, err := nn.CrossEntropy(ctx, logits, targets)
-		if err != nil {
-			b.Fatal(err)
-		}
-		if err := tape.Backward(loss); err != nil {
-			b.Fatal(err)
-		}
-	}
 	for _, name := range gptBackends {
 		be, ok := backend.Get(name)
 		if !ok {
 			continue
 		}
-		step(be) // warm-up
+		ctx := backend.NewContext().WithBackend(be)
+		if _, _, err := m.LossAndGrad(ctx, x, targets); err != nil {
+			b.Fatal(err)
+		}
 		b.Run(string(name), func(b *testing.B) {
 			for range b.N {
-				step(be)
+				if _, _, err := m.LossAndGrad(ctx, x, targets); err != nil {
+					b.Fatal(err)
+				}
 			}
 			b.ReportMetric(float64(visBatch)*float64(b.N)/b.Elapsed().Seconds(), "img/s")
 		})

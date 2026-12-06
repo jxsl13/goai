@@ -1,0 +1,122 @@
+//go:build darwin && cgo
+
+package metal_test
+
+import (
+	"math/rand/v2"
+	"testing"
+
+	"github.com/jxsl13/goai/autograd"
+	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/nn"
+	"github.com/jxsl13/goai/tensor"
+	"github.com/jxsl13/goai/vision"
+)
+
+type cnnGraphCapability interface {
+	CNNGraphF32([]*tensor.Tensor) ([]*tensor.Tensor, bool, error)
+}
+
+type countingCNNGraphBackend struct {
+	backend.Backend
+	capability cnnGraphCapability
+	runs       int
+}
+
+func (b *countingCNNGraphBackend) CNNGraphF32(in []*tensor.Tensor) ([]*tensor.Tensor, bool, error) {
+	out, supported, err := b.capability.CNNGraphF32(in)
+	if supported {
+		b.runs++
+	}
+	return out, supported, err
+}
+
+func TestCNNGraphMetalParity(t *testing.T) {
+	be, ok := backend.Get(backend.Metal)
+	if !ok {
+		t.Skip("Metal unavailable")
+	}
+	capability := be.(cnnGraphCapability)
+	for _, name := range []string{"random", "pooling ties"} {
+		t.Run(name, func(t *testing.T) {
+			m, err := vision.NewCNN(3, 10, 11)
+			if err != nil {
+				t.Fatal(err)
+			}
+			x := tensor.New(tensor.F32, tensor.Shape{2, 3, 16, 16})
+			targets := tensor.New(tensor.F32, tensor.Shape{2})
+			copy(targets.Storage().F32(), []float32{2, 7})
+			random := rand.New(rand.NewPCG(123, 456))
+			for i := range x.Storage().F32() {
+				x.Storage().F32()[i] = random.Float32()
+			}
+			if name == "pooling ties" {
+				for _, conv := range m.Convs {
+					w := conv.W.Storage().F32()
+					clear(w)
+					shape := conv.W.Shape()
+					for channel := range shape[0] {
+						w[(channel*shape[1]+channel%shape[1])*9+4] = 1
+						conv.B.Storage().F32()[channel] = 0.1
+					}
+				}
+				for i, value := range x.Storage().F32() {
+					if (i/16+i%16)%2 == 0 {
+						x.Storage().F32()[i] = 0.5
+					} else {
+						x.Storage().F32()[i] = value * 0.45
+					}
+				}
+			}
+
+			tape := autograd.NewTapeOn(be)
+			wantLogits, err := m.Forward(tape.Context(), x)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantLoss, err := nn.CrossEntropy(tape.Context(), wantLogits, targets)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := tape.Backward(wantLoss); err != nil {
+				t.Fatal(err)
+			}
+
+			observed := &countingCNNGraphBackend{Backend: be, capability: capability}
+			ctx := backend.NewContext().WithBackend(observed)
+			gotLogits, err := m.Forward(ctx, x)
+			if err != nil {
+				t.Fatal(err)
+			}
+			closeViTLossGradF32(t, "logits", gotLogits, wantLogits)
+			gotLoss, grads, err := m.LossAndGrad(ctx, x, targets)
+			if err != nil {
+				t.Fatal(err)
+			}
+			closeViTLossGradF32(t, "loss", gotLoss, wantLoss)
+			for i, param := range m.Params() {
+				closeViTLossGradF32(t, "parameter gradient", grads[i], tape.Grad(param))
+			}
+			if observed.runs != 2 {
+				t.Fatalf("Metal graph ran %d times, want one inference and one training call", observed.runs)
+			}
+
+			routed := ctx.WithOpBackend(backend.OpConv2D, backend.Metal)
+			if _, _, err := m.LossAndGrad(routed, x, targets); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := m.Forward(ctx.WithRecorder(tape), x); err != nil {
+				t.Fatal(err)
+			}
+			if observed.runs != 2 {
+				t.Fatalf("routed and recorded calls must use eager execution, graph ran %d times", observed.runs)
+			}
+
+			targets.Storage().F32()[0] = 10
+			inputs := append([]*tensor.Tensor{x, targets}, m.Params()...)
+			if _, supported, err := capability.CNNGraphF32(inputs); supported || err != nil {
+				t.Fatalf("graph accepted an out-of-range label, supported=%v, err=%v", supported, err)
+			}
+		})
+	}
+}
