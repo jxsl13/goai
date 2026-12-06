@@ -114,6 +114,10 @@ func (w *residentBF16Weight) matmulWide(input, dst []float32, m int) bool {
 		n < minColumns || n%(2*checkpointBF16Columns) != 0 {
 		return false
 	}
+	if m >= 128 && n%64 == 0 {
+		w.matmulWide64AVX512(input, dst, m)
+		return true
+	}
 	gemmCheckpointPanelsAVX512WithPack(input, dst, m, k, n, k, func(first, second []float32, col int) {
 		widenCheckpointBF16Panel(&first[0], &w.packed[col*k], k)
 		widenCheckpointBF16Panel(&second[0], &w.packed[(col+checkpointBF16Columns)*k], k)
