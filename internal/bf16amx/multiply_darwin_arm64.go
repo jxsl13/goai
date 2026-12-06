@@ -179,3 +179,35 @@ func multiplyBlock(input, output []float32, a []float64, first, m, n, k int,
 		}
 	})
 }
+
+// Dequantized multiplies F32 input by weights decoded into temporary F32
+// rows. Widening both inputs preserves the ordered F64 accumulation.
+func Dequantized(input, output []float32, m, n, k int,
+	parallel func(int, int, func(int, int)), decode func([]float32, int)) bool {
+	if m < 32 || n%columnTile != 0 || !Eligible(m, n, k) {
+		return false
+	}
+	multiply(input, output, m, n, k, parallel, func(column int, panel []float64) {
+		holder := dequantizedRows.Get().(*[]float32)
+		defer dequantizedRows.Put(holder)
+		if cap(*holder) < k {
+			*holder = make([]float32, k)
+		}
+		row := (*holder)[:k]
+		for c := range columnTile {
+			decode(row, column+c)
+			for feature, value := range row {
+				panel[feature*columnTile+c] = float64(value)
+			}
+		}
+	}, nil)
+	// Let the portable path preserve the original NaN bits.
+	for _, value := range output[:m*n] {
+		if value != value {
+			return false
+		}
+	}
+	return true
+}
+
+var dequantizedRows = sync.Pool{New: func() any { return new([]float32) }}

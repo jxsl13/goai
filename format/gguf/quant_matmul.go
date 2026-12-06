@@ -540,6 +540,9 @@ func QMatMul(x *tensor.Tensor, weight []byte, qt QuantType, n, k int) (*tensor.T
 			dequantMXFP4Into(scratch, rowBits)
 		}
 	}
+	if xf32 != nil && (qt == Q4_K || qt == Q6_K) && quantDecodeExactAMX(xf32, outf, m, n, k, dequantInto) {
+		return out, nil
+	}
 	process := func(scratch []float32, ni int) {
 		dequantInto(scratch, ni)
 		wf := scratch

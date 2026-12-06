@@ -11,3 +11,7 @@ func bf16DecodeExactAMX(input []float32, weights []byte, output []float32, m, n,
 	})
 	return true
 }
+
+func quantDecodeExactAMX(input, output []float32, m, n, k int, decode func([]float32, int)) bool {
+	return bf16amx.Dequantized(input, output, m, n, k, qmatmulParallelChunks, decode)
+}
