@@ -1,4 +1,4 @@
-name: Benchmark lossless 12-bit BF16 against llama.cpp
+name: Benchmark paired BF16 unpack against llama.cpp
 on:
   workflow_dispatch:
 permissions:
@@ -100,5 +100,5 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: lossless-bf16-linux-${{ matrix.lane }}
+          name: paired-unpack-bf16-linux-${{ matrix.lane }}
           path: results

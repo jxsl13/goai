@@ -4,51 +4,25 @@ package cpu
 
 import "encoding/binary"
 
-const bf16PackedFeatures = 16
-const bf16ExponentPrefix = 0x7800
-
 //go:noescape
-func checkpointBF16Pack12Tile(x *float32, packed *byte, dst *float32, blocks int)
+func checkpointBF16Unpack32(x *float32, packed *byte, dst *float32, features int)
 
 func encodeCheckpointBF16Pack12(weights []uint16, k, n int) ([]byte, []int) {
-	if !gemmHasAVX512 || k%bf16PackedFeatures != 0 {
+	if !gemmHasAVX512 || n%32 != 0 {
 		return nil, nil
 	}
-	const tile = checkpointBF16Columns
-	const blockWords = bf16PackedFeatures * tile
-	out := make([]byte, 0, len(weights)*13/8)
-	offsets := make([]int, n/tile)
-	for t := range offsets {
-		offsets[t] = len(out)
-		weightsTile := weights[t*k*tile:][:k*tile]
-		for start := 0; start < len(weightsTile); start += blockWords {
-			block := weightsTile[start:][:blockWords]
-			prefix := block[0] & bf16ExponentPrefix
-			match := true
-			for _, w := range block[1:] {
-				if w&bf16ExponentPrefix != prefix {
-					match = false
-					break
-				}
-			}
-			if !match {
-				out = binary.LittleEndian.AppendUint32(out, 1)
-				for _, w := range block {
-					out = binary.LittleEndian.AppendUint16(out, w)
-				}
-				continue
-			}
-			out = binary.LittleEndian.AppendUint32(out, uint32(prefix)<<16)
-			for j := 0; j < len(block); j += 2 * tile {
-				pair := block[j:][:2*tile]
-				for _, w := range pair {
-					out = append(out, byte(w))
-				}
-				for col := range tile {
-					a := byte(pair[col]>>8)&7 | byte(pair[col]>>12)&8
-					b := byte(pair[col+tile]>>8)&7 | byte(pair[col+tile]>>12)&8
-					out = append(out, a|b<<4)
-				}
+	out := make([]byte, len(weights)*2)
+	offsets := make([]int, n/32)
+	for pair := range offsets {
+		first := weights[2*pair*k*16:][:k*16]
+		second := weights[(2*pair+1)*k*16:][:k*16]
+		offsets[pair] = pair * k * 64
+		panel := out[offsets[pair]:][:k*64]
+		for feature := range k {
+			row := panel[feature*64:][:64]
+			for column := range 16 {
+				binary.LittleEndian.PutUint16(row[column*2:], first[feature*16+column])
+				binary.LittleEndian.PutUint16(row[32+column*2:], second[feature*16+column])
 			}
 		}
 	}
@@ -59,8 +33,18 @@ func (w *residentBF16Weight) matmulPackedSingle(input, dst []float32, lo, hi int
 	if w.packed12Offsets == nil {
 		return false
 	}
-	for t := lo; t < hi; t++ {
-		checkpointBF16Pack12Tile(&input[0], &w.packed12[w.packed12Offsets[t]], &dst[t*checkpointBF16Columns], w.k/bf16PackedFeatures)
+	runTail := func(tile int) {
+		checkpointBF16Tile1x16AVX512(&input[0], &w.packed[tile*w.k*16], &dst[tile*16], w.k, w.k, w.n)
+	}
+	if lo%2 != 0 && lo < hi {
+		runTail(lo)
+		lo++
+	}
+	for ; lo+2 <= hi; lo += 2 {
+		checkpointBF16Unpack32(&input[0], &w.packed12[w.packed12Offsets[lo/2]], &dst[lo*16], w.k)
+	}
+	if lo < hi {
+		runTail(lo)
 	}
 	return true
 }
