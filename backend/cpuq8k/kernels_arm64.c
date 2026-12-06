@@ -187,6 +187,20 @@ static inline int8x16_t activation_pair(const int8_t *a, const int8_t *b) {
   return vcombine_s8(vld1_s8(a), vld1_s8(b));
 }
 
+void q8k_pack_i8mm_input(int8_t *packed, const q8k_activation *x,
+                         int blocks, int rows) {
+  for (int row = 0; row + 1 < rows; row += 2) {
+    for (int b = 0; b < blocks; ++b) {
+      const q8k_activation *x0 = x + (size_t)row*blocks + b;
+      const q8k_activation *x1 = x0 + blocks;
+      for (int i = 0; i < 256; i += 8) {
+        vst1q_s8(packed, activation_pair(x0->qs+i, x1->qs+i));
+        packed += 16;
+      }
+    }
+  }
+}
+
 static inline int8x16_t weight_zip(uint8x16_t a, uint8x16_t b, int high) {
   uint32x4_t u = vreinterpretq_u32_u8(a);
   uint32x4_t v = vreinterpretq_u32_u8(b);
@@ -240,62 +254,102 @@ static inline void pack_q6_i8mm(i8mm_panel panel, const q6_tile *w) {
   }
 }
 
-static I8MM void dot_q4_pair(const q8k_activation *x0,
-                             const q8k_activation *x1, const q4_tile *w,
-                             const i8mm_panel panel, float32x4_t *r0, float32x4_t *r1) {
-  int32x4_t sum01 = vdupq_n_s32(0), sum23 = vdupq_n_s32(0);
-  for (int h = 0; h < 4; ++h) {
-    int32x4_t lo01 = vdupq_n_s32(0), lo23 = vdupq_n_s32(0);
-    int32x4_t hi01 = vdupq_n_s32(0), hi23 = vdupq_n_s32(0);
-    for (int j = 0; j < 4; ++j) {
-      int off = h*64+j*8;
-      int8x16_t lo = activation_pair(x0->qs+off, x1->qs+off);
-      int8x16_t hi = activation_pair(x0->qs+off+32, x1->qs+off+32);
-      const int8x16_t *t = panel[4*h+j];
-      lo01 = vmmlaq_s32(lo01, lo, t[0]);
-      lo23 = vmmlaq_s32(lo23, lo, t[1]);
-      hi01 = vmmlaq_s32(hi01, hi, t[2]);
-      hi23 = vmmlaq_s32(hi23, hi, t[3]);
-    }
-    int32x4_t sl=unsigned_scales(w->scale[2*h]);
-    int32x4_t sh=unsigned_scales(w->scale[2*h+1]);
-    sum01=vmlaq_s32(sum01,lo01,repeat_pair(sl,0));
-    sum23=vmlaq_s32(sum23,lo23,repeat_pair(sl,1));
-    sum01=vmlaq_s32(sum01,hi01,repeat_pair(sh,0));
-    sum23=vmlaq_s32(sum23,hi23,repeat_pair(sh,1));
+#define I8MM_INLINE static inline I8MM __attribute__((always_inline))
+
+I8MM_INLINE void dot_q4_pairs(const q8k_activation *x, const q4_tile *w,
+                             const i8mm_panel panel, const int8_t *input,
+                             int blocks, int pairs, float32x4_t *out) {
+  int32x4_t sum01[2], sum23[2];
+  for (int p = 0; p < pairs; ++p) {
+    sum01[p] = vdupq_n_s32(0);
+    sum23[p] = vdupq_n_s32(0);
   }
-  float32x4_t d=half_scales(w->d), dm=half_scales(w->dm);
-  *r0=vmulq_n_f32(vfmsq_f32(vmulq_f32(d,vcvtq_f32_s32(join_pair(sum01,sum23,0))),
-                             dm,vcvtq_f32_s32(q4_minimum_sum(x0,w))),x0->scale);
-  *r1=vmulq_n_f32(vfmsq_f32(vmulq_f32(d,vcvtq_f32_s32(join_pair(sum01,sum23,1))),
-                             dm,vcvtq_f32_s32(q4_minimum_sum(x1,w))),x1->scale);
+  for (int h = 0; h < 4; ++h) {
+    int32x4_t lo01[2], lo23[2], hi01[2], hi23[2];
+    for (int p = 0; p < pairs; ++p) {
+      lo01[p] = vdupq_n_s32(0);
+      lo23[p] = vdupq_n_s32(0);
+      hi01[p] = vdupq_n_s32(0);
+      hi23[p] = vdupq_n_s32(0);
+    }
+    for (int j = 0; j < 4; ++j) {
+      int off = h*128+j*16;
+      const int8x16_t *t = panel[4*h+j];
+      for (int p = 0; p < pairs; ++p) {
+        const int8_t *src = input + (size_t)p*blocks*512 + off;
+        int8x16_t lo = vld1q_s8(src), hi = vld1q_s8(src+64);
+        lo01[p] = vmmlaq_s32(lo01[p], lo, t[0]);
+        lo23[p] = vmmlaq_s32(lo23[p], lo, t[1]);
+        hi01[p] = vmmlaq_s32(hi01[p], hi, t[2]);
+        hi23[p] = vmmlaq_s32(hi23[p], hi, t[3]);
+      }
+    }
+    int32x4_t sl = unsigned_scales(w->scale[2*h]);
+    int32x4_t sh = unsigned_scales(w->scale[2*h+1]);
+    for (int p = 0; p < pairs; ++p) {
+      sum01[p] = vmlaq_s32(sum01[p], lo01[p], repeat_pair(sl, 0));
+      sum23[p] = vmlaq_s32(sum23[p], lo23[p], repeat_pair(sl, 1));
+      sum01[p] = vmlaq_s32(sum01[p], hi01[p], repeat_pair(sh, 0));
+      sum23[p] = vmlaq_s32(sum23[p], hi23[p], repeat_pair(sh, 1));
+    }
+  }
+  float32x4_t d = half_scales(w->d), dm = half_scales(w->dm);
+  for (int p = 0; p < pairs; ++p) {
+    const q8k_activation *x0 = x + (size_t)2*p*blocks;
+    const q8k_activation *x1 = x0+blocks;
+    out[2*p] = vmulq_n_f32(vfmsq_f32(
+        vmulq_f32(d, vcvtq_f32_s32(join_pair(sum01[p], sum23[p], 0))),
+        dm, vcvtq_f32_s32(q4_minimum_sum(x0, w))), x0->scale);
+    out[2*p+1] = vmulq_n_f32(vfmsq_f32(
+        vmulq_f32(d, vcvtq_f32_s32(join_pair(sum01[p], sum23[p], 1))),
+        dm, vcvtq_f32_s32(q4_minimum_sum(x1, w))), x1->scale);
+  }
 }
 
-static I8MM void dot_q6_pair(const q8k_activation *x0,
-                             const q8k_activation *x1, const q6_tile *w,
-                             const i8mm_panel panel, float32x4_t *r0, float32x4_t *r1) {
-  int32x4_t sum01 = vdupq_n_s32(0), sum23 = vdupq_n_s32(0);
-  for (int h = 0; h < 16; ++h) {
-    int8x16_t lo = activation_pair(x0->qs+16*h,x1->qs+16*h);
-    int8x16_t hi = activation_pair(x0->qs+16*h+8,x1->qs+16*h+8);
-    const int8x16_t *t = panel[h];
-    int32x4_t a01 = vmmlaq_s32(vdupq_n_s32(0), lo, t[0]);
-    int32x4_t a23 = vmmlaq_s32(vdupq_n_s32(0), lo, t[1]);
-    a01 = vmmlaq_s32(a01, hi, t[2]);
-    a23 = vmmlaq_s32(a23, hi, t[3]);
-    int32x4_t scales=signed_scales(w->scale[h]);
-    sum01=vmlaq_s32(sum01,a01,repeat_pair(scales,0));
-    sum23=vmlaq_s32(sum23,a23,repeat_pair(scales,1));
+I8MM_INLINE void dot_q6_pairs(const q8k_activation *x, const q6_tile *w,
+                             const i8mm_panel panel, const int8_t *input,
+                             int blocks, int pairs, float32x4_t *out) {
+  int32x4_t sum01[2], sum23[2];
+  for (int p = 0; p < pairs; ++p) {
+    sum01[p] = vdupq_n_s32(0);
+    sum23[p] = vdupq_n_s32(0);
   }
-  float32x4_t d=half_scales(w->d);
-  *r0=vmulq_f32(vmulq_n_f32(d,x0->scale),vcvtq_f32_s32(join_pair(sum01,sum23,0)));
-  *r1=vmulq_f32(vmulq_n_f32(d,x1->scale),vcvtq_f32_s32(join_pair(sum01,sum23,1)));
+  for (int h = 0; h < 16; ++h) {
+    const int8x16_t *t = panel[h];
+    int32x4_t scale = signed_scales(w->scale[h]);
+    for (int p = 0; p < pairs; ++p) {
+      const int8_t *src = input + (size_t)p*blocks*512 + 32*h;
+      int8x16_t lo = vld1q_s8(src), hi = vld1q_s8(src+16);
+      int32x4_t a01 = vmmlaq_s32(vdupq_n_s32(0), lo, t[0]);
+      int32x4_t a23 = vmmlaq_s32(vdupq_n_s32(0), lo, t[1]);
+      a01 = vmmlaq_s32(a01, hi, t[2]);
+      a23 = vmmlaq_s32(a23, hi, t[3]);
+      sum01[p] = vmlaq_s32(sum01[p], a01, repeat_pair(scale, 0));
+      sum23[p] = vmlaq_s32(sum23[p], a23, repeat_pair(scale, 1));
+    }
+  }
+  float32x4_t d = half_scales(w->d);
+  for (int p = 0; p < pairs; ++p) {
+    const q8k_activation *x0 = x + (size_t)2*p*blocks;
+    const q8k_activation *x1 = x0+blocks;
+    out[2*p] = vmulq_f32(vmulq_n_f32(d, x0->scale),
+                         vcvtq_f32_s32(join_pair(sum01[p], sum23[p], 0)));
+    out[2*p+1] = vmulq_f32(vmulq_n_f32(d, x1->scale),
+                           vcvtq_f32_s32(join_pair(sum01[p], sum23[p], 1)));
+  }
 }
 
 I8MM void q8k_matmat_i8mm(int q6, const uint8_t *weights, const q8k_activation *x,
-                      float *dst, int tiles, int blocks, int rows, int stride) {
+                      const int8_t *input, float *dst, int tiles, int blocks,
+                      int rows, int stride) {
   size_t pitch = (size_t)q8k_tile_bytes(q6) * blocks;
   int paired = rows & ~1;
+#ifdef __APPLE__
+  // Two row pairs reuse weight loads in the measured short-prompt range.
+  const int four_rows = rows <= 32;
+#else
+  const int four_rows = 0;
+#endif
   // Keep the block accumulation order for each live output row.
   float32x4_t acc[512];
   i8mm_panel panel;
@@ -306,22 +360,46 @@ I8MM void q8k_matmat_i8mm(int q6, const uint8_t *weights, const q8k_activation *
       if (q6) {
         const q6_tile *w = (const q6_tile *)weights_tile + b;
         pack_q6_i8mm(panel, w);
-        for (int row = 0; row < paired; row += 2) {
+        int row = 0;
+        if (four_rows) {
+          for (; row+3 < paired; row += 4) {
+            const q8k_activation *x0 = x + (size_t)row*blocks + b;
+            const int8_t *pair = input + ((size_t)row*blocks + 2*b)*256;
+            float32x4_t z[4];
+            dot_q6_pairs(x0, w, panel, pair, blocks, 2, z);
+            for (int r = 0; r < 4; ++r)
+              acc[row+r] = vaddq_f32(acc[row+r], z[r]);
+          }
+        }
+        for (; row < paired; row += 2) {
           const q8k_activation *x0 = x + (size_t)row*blocks + b;
-          float32x4_t a, z;
-          dot_q6_pair(x0, x0+blocks, w, panel, &a, &z);
-          acc[row] = vaddq_f32(acc[row], a);
-          acc[row+1] = vaddq_f32(acc[row+1], z);
+          const int8_t *pair = input + ((size_t)row*blocks + 2*b)*256;
+          float32x4_t z[2];
+          dot_q6_pairs(x0, w, panel, pair, blocks, 1, z);
+          acc[row] = vaddq_f32(acc[row], z[0]);
+          acc[row+1] = vaddq_f32(acc[row+1], z[1]);
         }
       } else {
         const q4_tile *w = (const q4_tile *)weights_tile + b;
         pack_q4_i8mm(panel, w);
-        for (int row = 0; row < paired; row += 2) {
+        int row = 0;
+        if (four_rows) {
+          for (; row+3 < paired; row += 4) {
+            const q8k_activation *x0 = x + (size_t)row*blocks + b;
+            const int8_t *pair = input + ((size_t)row*blocks + 2*b)*256;
+            float32x4_t z[4];
+            dot_q4_pairs(x0, w, panel, pair, blocks, 2, z);
+            for (int r = 0; r < 4; ++r)
+              acc[row+r] = vaddq_f32(acc[row+r], z[r]);
+          }
+        }
+        for (; row < paired; row += 2) {
           const q8k_activation *x0 = x + (size_t)row*blocks + b;
-          float32x4_t a, z;
-          dot_q4_pair(x0, x0+blocks, w, panel, &a, &z);
-          acc[row] = vaddq_f32(acc[row], a);
-          acc[row+1] = vaddq_f32(acc[row+1], z);
+          const int8_t *pair = input + ((size_t)row*blocks + 2*b)*256;
+          float32x4_t z[2];
+          dot_q4_pairs(x0, w, panel, pair, blocks, 1, z);
+          acc[row] = vaddq_f32(acc[row], z[0]);
+          acc[row+1] = vaddq_f32(acc[row+1], z[1]);
         }
       }
     }

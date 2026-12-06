@@ -14,8 +14,11 @@ type groupedProvider struct{ *provider }
 
 func (p groupedProvider) QMatMulResidentGroup(x *tensor.Tensor, handles []backend.ResidentWeight) ([3]*tensor.Tensor, bool, error) {
 	var out [3]*tensor.Tensor
-	if x == nil || x.Ndim() != 2 || x.Shape()[0] != 1 || x.Dtype() != tensor.F32 ||
+	if x == nil || x.Ndim() != 2 || x.Shape()[0] <= 0 || x.Dtype() != tensor.F32 ||
 		len(handles) < 2 || len(handles) > len(out) {
+		return out, false, nil
+	}
+	if rows := x.Shape()[0]; rows > 1 && !p.SupportsResidentQuantGroupRows(rows) {
 		return out, false, nil
 	}
 	var weights [3]*weight
@@ -43,6 +46,9 @@ func (p groupedProvider) QMatMulResidentGroup(x *tensor.Tensor, handles []backen
 			return out, false, nil
 		}
 		ends[i+1] = ends[i] + w.rows/4
+	}
+	if x.Shape()[0] > 1 {
+		return p.tryI8MMGroup(x, weights, len(handles))
 	}
 	input := x.Contiguous()
 	row := activations.Get().(*activationRow)

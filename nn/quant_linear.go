@@ -95,8 +95,10 @@ func tryResidentProjectionGroup(ctx *backend.Context, x *tensor.Tensor, name bac
 		return outs, false, nil
 	}
 	if rows := x.Shape()[0]; rows != 1 {
-		multi, ok := grouper.(interface{ SupportsResidentBF16GroupRows(int) bool })
-		if !ok || !multi.SupportsResidentBF16GroupRows(rows) {
+		quant, quantOK := grouper.(interface{ SupportsResidentQuantGroupRows(int) bool })
+		bf16, bf16OK := grouper.(interface{ SupportsResidentBF16GroupRows(int) bool })
+		if !(quantOK && quant.SupportsResidentQuantGroupRows(rows)) &&
+			!(bf16OK && bf16.SupportsResidentBF16GroupRows(rows)) {
 			return outs, false, nil
 		}
 	}

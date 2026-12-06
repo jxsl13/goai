@@ -41,7 +41,8 @@ type ResidentQuantMatMuler interface {
 }
 
 // ResidentQuantMatMulGrouper schedules two or three independent resident
-// projections for the same single-row activation. Output order matches weights.
+// projections for the same input. Output order matches weights. Backends may
+// advertise multi-row support through SupportsResidentQuantGroupRows(int) bool.
 // The second result is false when the caller should run the projections separately.
 type ResidentQuantMatMulGrouper interface {
 	QMatMulResidentGroup(x *tensor.Tensor, weights []ResidentWeight) ([3]*tensor.Tensor, bool, error)

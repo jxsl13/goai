@@ -74,3 +74,57 @@ func TestI8MMBatchMatchesIndividual(t *testing.T) {
 		}
 	}
 }
+
+func TestI8MMShortGroupMatchesIndependent(t *testing.T) {
+	const rows, k = 17, 512
+	active, ok := backend.Get(backend.CPUQ8K)
+	if !ok {
+		t.Skip("requires the CPUQ8K backend")
+	}
+	group, ok := active.(*groupedProvider)
+	if !ok || !group.SupportsResidentQuantGroupRows(rows) {
+		t.Skip("requires an Apple I8MM native projection group")
+	}
+	x := tensor.New(tensor.F32, tensor.Shape{rows, k})
+	for i := range x.Storage().F32() {
+		x.Storage().F32()[i] = float32(math.Sin(float64(i) * .63))
+	}
+	var weights []backend.ResidentWeight
+	for i, n := range []int{128, 132, 260} {
+		qt := gguf.Q4_K
+		if i == 1 {
+			qt = gguf.Q6_K
+		}
+		matrix := tensor.New(tensor.F32, tensor.Shape{n, k})
+		for j := range matrix.Storage().F32() {
+			matrix.Storage().F32()[j] = float32(math.Cos(float64(j+i) * .89))
+		}
+		raw, err := gguf.Quantize(matrix, qt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		weight, err := group.UploadQuant(raw, uint32(qt), n, k)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = weight.Close() })
+		weights = append(weights, weight)
+	}
+	for _, size := range []int{2, 3} {
+		got, used, err := group.QMatMulResidentGroup(x, weights[:size])
+		if err != nil || !used {
+			t.Fatalf("group of %d: used %t, error %v", size, used, err)
+		}
+		for i, w := range weights[:size] {
+			want, err := w.QMatMul(x)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.EqualFunc(got[i].Storage().F32(), want.Storage().F32(), func(a, b float32) bool {
+				return math.Float32bits(a) == math.Float32bits(b)
+			}) {
+				t.Fatalf("group of %d: projection %d changed bits", size, i)
+			}
+		}
+	}
+}
