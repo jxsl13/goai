@@ -449,7 +449,7 @@ func (g mhaGeo) bounds(i int) (int, int) {
 //     identical operands, so the result is unchanged (§V9 parity intact).
 func mhaFwd[T float32 | float64](q, k, v, out []T, g mhaGeo) {
 	_, isF32 := any(q).([]float32) // dot4 reassociation fits the f32 budget only
-	parallelWork(g.heads*g.sq, g.sk*g.dk, func(lo, hi int) {
+	rows := func(lo, hi int) {
 		//perfscan:ignore PS6008 per-worker scratch once per chunk; negligible vs compute
 		row := make([]float64, g.sk)
 		//perfscan:ignore PS6008 per-worker scratch once per chunk; negligible vs compute
@@ -587,7 +587,17 @@ func mhaFwd[T float32 | float64](q, k, v, out []T, g mhaGeo) {
 				or[d] = T(ac[d])
 			}
 		}
-	})
+	}
+	// On Apple Silicon, worker wakeups dominate small causal prefill calls
+	// below the GEMM crossover. Run the same row kernel inline there.
+	const serialWork = 1 << 18
+	if runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" && f32NativeKernels && isF32 &&
+		g.causal && g.sq >= 8 && g.sq < mhaGemmMinSeq && g.sk == g.sq &&
+		g.dm <= (serialWork-1)/(g.sq*g.sq) && runtime.GOMAXPROCS(0) >= 8 {
+		rows(0, g.heads*g.sq)
+		return
+	}
+	parallelWork(g.heads*g.sq, g.sk*g.dk, rows)
 }
 
 // mhaBackwardKernelCPU: see the package comment above. Training has sq==sk.
