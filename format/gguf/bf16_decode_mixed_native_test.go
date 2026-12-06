@@ -21,7 +21,7 @@ func TestBF16NativeMixedDecodeMatchesPortableBits(t *testing.T) {
 	}
 	rowsToTest := []int{2, 3, 5, 6, 7, 8}
 	if runtime.GOARCH == "arm64" {
-		rowsToTest = append(rowsToTest, 9, 12, 16, 24, 31, 32, 40, 48, 56, 64, 96, 127, 128, 192, 255, 256)
+		rowsToTest = append(rowsToTest, 9, 12, 16, 24, 31, 32, 40, 48, 56, 64, 96, 127, 128, 192, 255, 256, 257, 384, 512, 513)
 	}
 	for _, rows := range rowsToTest {
 		t.Run(fmt.Sprint(rows), func(t *testing.T) {
