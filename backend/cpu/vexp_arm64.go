@@ -116,6 +116,20 @@ func vsiluF32(dst, src []float32) {
 	}
 }
 
+//go:noescape
+func vsiluMulQuadsNeonF32(dst, src, up *float32, quads int)
+
+func fuseSwiGLUNeonF32(gate, up []float32) bool {
+	n := len(gate) &^ 3
+	if n != 0 {
+		vsiluMulQuadsNeonF32(&gate[0], &gate[0], &up[0], n/4)
+	}
+	for i := n; i < len(gate); i++ {
+		gate[i] = siluF32(gate[i]) * up[i]
+	}
+	return true
+}
+
 // vsiluGradQuadsNeonF32 is the 4-wide NEON SiLU-backward kernel (vexp_arm64.s):
 // dst[i] = g[i]·silu'(x[i]) with silu'(x) = (num·(1+z)+x·z)/(1+z)², z=e^(−|x|)
 // (numerics in vexp.go, §T665).

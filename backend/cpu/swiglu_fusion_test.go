@@ -91,6 +91,33 @@ func TestSwiGLUF32ChunksMatchWholeTensor(t *testing.T) {
 	}
 }
 
+func TestSwiGLUF32ExceptionalValues(t *testing.T) {
+	be, _ := backend.Get(backend.CPU)
+	fuser := be.(backend.SwiGLUF32ChunkFuser)
+	ctx := backend.NewContext().WithBackend(be)
+	negativeZero := math.Float32frombits(0x80000000)
+	inf, nan := float32(math.Inf(1)), float32(math.NaN())
+	x := []float32{inf, -inf, nan, 0, negativeZero, -1, 2, 1, negativeZero}
+	y := []float32{0, 2, 3, -1, -2, -inf, nan, inf, 3}
+	act, err := backend.Execute(ctx, backend.OpSiLU, []*tensor.Tensor{tensor.FromFloat32(tensor.Shape{1, len(x)}, x)}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := backend.Execute(ctx, backend.OpMul, []*tensor.Tensor{act[0], tensor.FromFloat32(tensor.Shape{1, len(y)}, y)}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fuser.FuseSwiGLUF32Chunk(x, y)
+	for i, v := range want[0].Storage().F32() {
+		if math.IsNaN(float64(v)) && math.IsNaN(float64(x[i])) {
+			continue
+		}
+		if math.Float32bits(x[i]) != math.Float32bits(v) {
+			t.Fatalf("element %d = %08x, want %08x", i, math.Float32bits(x[i]), math.Float32bits(v))
+		}
+	}
+}
+
 func BenchmarkSwiGLUInPlaceFusion(b *testing.B) {
 	const hidden = 5632
 	be, ok := backend.Get(backend.CPU)
