@@ -197,6 +197,12 @@ to 958.82 ms on EPYC 7763, and from 1473.35 to 838.60 ms on Neoverse
 N2. Every compared vocabulary logit matched bit for bit.
 [Native comparisons](https://github.com/jxsl13/goai/actions/runs/47642127381)
 
+At 256 tokens, the same exact native paths reduced SmolLM2 prefill
+from 6363.33 ms to 1117.69 ms on Xeon 6975P-C and from 2852.17 ms
+to 1587.23 ms on Neoverse V3. The four-worker Go builds returned
+bit-identical vocabulary logits.
+[Native comparisons](https://github.com/jxsl13/goai/actions/runs/47644859652)
+
 Reusing bounded raw BF16 input scratch lowered allocated bytes per
 32-token SmolLM2 forward from 75.55 MiB to 38.85 MiB on one Xeon
 6975P-C runner and two EPYC 7763 runners. At eight tokens the
