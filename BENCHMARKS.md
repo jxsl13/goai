@@ -184,6 +184,16 @@ matched bit for bit. GoAI led PyTorch CPU on one and four tokens on
 both hosts, and llama.cpp led the qualified comparisons.
 [Native comparisons and exact logit checks](https://github.com/jxsl13/goai/actions/runs/47631882513)
 
+The AVX2 path also shares loads across two and eight activation rows.
+On EPYC 9V45, SmolLM2 took 25.09–25.68 ms at two tokens, 36.48–37.14 ms
+at eight, and 83.36–84.13 ms at sixteen, down from 43.50–45.17 ms,
+133.94–144.01 ms, and 357.82–375.60 ms. On EPYC 7763 the same lengths took
+34.31–34.98 ms, 67.39–68.38 ms, and 140.69–142.49 ms, down from
+55.51–56.46 ms, 167.48–180.33 ms, and 578.52–599.60 ms. All output logits
+matched bit for bit. PyTorch CPU led at sixteen tokens and at eight on
+EPYC 7763. llama.cpp led the qualified comparisons.
+[Native comparisons and exact output checks](https://github.com/jxsl13/goai/actions/runs/47632765226)
+
 With the ordinary Go toolchain build and the optional `bf16resident` tag,
 AVX-512 amd64 can keep compact packed weights and accumulate in F64.
 Across two Xeon 6975P-C runners, SmolLM2 took 14.82–16.71 ms for one token
