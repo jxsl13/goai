@@ -19,7 +19,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/checkout@v7
         with:
-          ref: 667cdcc0
+          ref: 667cdcc0e8ae78c222301152e8b2a6739f4c2132
           path: .baseline
       - uses: actions/checkout@v7
         with:
