@@ -23,6 +23,6 @@ func checkpointBF16EightRows(*float32, *uint16, *float32, int, int, int) bool {
 	return false
 }
 
-func checkpointBF16BroadcastRows(int, []float32) func(*float32, *uint16, *float32, int, int, int) {
+func checkpointBF16WideRowKernel(int, []float32) func(*float32, *uint16, *float32, int, int, int) {
 	return nil
 }
