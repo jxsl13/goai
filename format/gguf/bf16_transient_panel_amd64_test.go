@@ -37,8 +37,8 @@ func TestBF16TransientPanelMatchesScalar(t *testing.T) {
 }
 
 func TestBF16LongAVXMatchesScalar(t *testing.T) {
-	if !rawBF16AVX2Available {
-		t.Skip("raw BF16 AVX2 unavailable")
+	if !rawBF16AVX2Available && !rawBF16GatherAvailable {
+		t.Skip("raw BF16 AVX unavailable")
 	}
 	const k, n = 136, 137
 	raw := make([]byte, n*k*2)
