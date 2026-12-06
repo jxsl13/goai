@@ -111,19 +111,22 @@ func multiply(input, output []float32, m, n, k int,
 	// Reuse a bounded activation buffer across the blocks of a long prompt.
 	// Keep a short remainder with the preceding block to avoid repacking
 	// the weights for a single partial tile.
-	blockRows := maxBlockRows
-	if m > maxBlockRows && m%maxBlockRows <= rowTile {
-		blockRows += m % maxBlockRows
+	const maxPackedInput = (maxBlockRows + rowTile) * 8192
+	maxRows := maxPackedInput / k / rowTile * rowTile
+	blockRows := min(maxBlockRows, maxRows)
+	lastBlockRows := blockRows
+	if tail := m % blockRows; m > blockRows && tail <= rowTile && blockRows+rowTile <= maxRows {
+		lastBlockRows += tail
 	}
-	padded := ((min(m, blockRows) + rowTile - 1) / rowTile) * rowTile
+	padded := ((min(m, lastBlockRows) + rowTile - 1) / rowTile) * rowTile
 	activation, holder := borrowAMXBF16Activation(padded*k + 15)
 	if holder != nil {
 		defer amxBF16ActivationPool.Put(holder)
 	}
 	a := alignBF16AMXF64(activation, 128)
 	for first := 0; first < m; {
-		rows := min(maxBlockRows, m-first)
-		if m-first-rows <= rowTile {
+		rows := min(blockRows, m-first)
+		if m-first <= lastBlockRows {
 			rows = m - first
 		}
 		multiplyBlock(input[first*k:], output[first*n:], a, first, rows, n, k, parallel, pack, scalar)
@@ -191,7 +194,12 @@ func multiplyBlock(input, output []float32, a []float64, first, m, n, k int,
 // rows. Widening both inputs preserves the ordered F64 accumulation.
 func Dequantized(input, output []float32, m, n, k int,
 	parallel func(int, int, func(int, int)), decode func([]float32, int)) bool {
-	if n%columnTile != 0 || !Eligible(m, n, k) {
+	maxWidth := 8192
+	// Wider panels repay the packing cost once several row tiles reuse them.
+	if m >= 64 {
+		maxWidth = 16384
+	}
+	if n%columnTile != 0 || !eligible(m, n, k, maxWidth) {
 		return false
 	}
 	multiply(input, output, m, n, k, parallel, func(column int, panel []float64) {
