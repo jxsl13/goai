@@ -8,14 +8,19 @@ const checkpointBF16Columns = 16
 
 func (w *residentBF16Weight) matmul(input, dst []float32, m int) bool {
 	k, n := w.k, w.n
+	const tile = checkpointBF16Columns
+	rows := m
 	if m == 32 {
-		if kernel := checkpointBF16WideRowKernel(16, input[:m*k]); kernel != nil {
-			const tile = checkpointBF16Columns
+		rows = 16
+	}
+	if rows == 16 || rows == 24 {
+		if kernel := checkpointBF16WideRowKernel(rows, input[:m*k]); kernel != nil {
 			parallelWork(n/tile, m*k*tile, func(lo, hi int) {
 				for t := lo; t < hi; t++ {
 					weights := &w.packed[t*k*tile]
-					kernel(&input[0], weights, &dst[t*tile], k, k, n)
-					kernel(&input[16*k], weights, &dst[16*n+t*tile], k, k, n)
+					for row := 0; row < m; row += rows {
+						kernel(&input[row*k], weights, &dst[row*n+t*tile], k, k, n)
+					}
 				}
 			})
 			return true
@@ -27,17 +32,6 @@ func (w *residentBF16Weight) matmul(input, dst []float32, m int) bool {
 	if m >= 128 {
 		w.denseMatMul(input, dst, m)
 		return true
-	}
-	const tile = checkpointBF16Columns
-	if m == 16 || m == 24 {
-		if kernel := checkpointBF16WideRowKernel(m, input[:m*k]); kernel != nil {
-			parallelWork(n/tile, m*k*tile, func(lo, hi int) {
-				for t := lo; t < hi; t++ {
-					kernel(&input[0], &w.packed[t*k*tile], &dst[t*tile], k, k, n)
-				}
-			})
-			return true
-		}
 	}
 	parallelBF16PromptWork(n/tile, m*k*tile, m, func(lo, hi int) {
 		var panel []float32
