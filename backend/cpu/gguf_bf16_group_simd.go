@@ -46,7 +46,7 @@ func (*Backend) QMatMulResidentGroup(x *tensor.Tensor, weights []backend.Residen
 		ends[i+1] = ends[i] + w.n/columns
 	}
 	input := x.Contiguous().Storage().F32()
-	parallelWork(ends[len(weights)], k*columns, func(lo, hi int) {
+	parallelBF16DecodeWork(ends[len(weights)], k*columns, func(lo, hi int) {
 		for i, w := range group[:len(weights)] {
 			from, end := max(lo, ends[i])-ends[i], min(hi, ends[i+1])-ends[i]
 			for tile := from; tile < end; tile++ {
