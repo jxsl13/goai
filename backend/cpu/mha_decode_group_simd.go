@@ -40,18 +40,28 @@ func groupedDecodeF32(q, k, v, out []float32, g mhaGeo) bool {
 				widen(queries[r][:], q[(head+r)*g.dk:][:g.dk])
 			}
 			top := [4]float64{math.Inf(-1), math.Inf(-1), math.Inf(-1), math.Inf(-1)}
-			for key := range keys {
-				dots := groupedDecodeScores(&queries, k[kv+key*g.kvDM:][:g.dk])
-				for r, s := range dots {
-					s *= g.scale
+			record := func(key int, dots [4]float64) {
+				for r, score := range dots {
+					score *= g.scale
 					if g.slopes != nil {
-						s += g.slopes[head+r] * float64(start+key-g.off)
+						score += g.slopes[head+r] * float64(start+key-g.off)
 					}
-					scores[r*keys+key] = s
-					if s > top[r] {
-						top[r] = s
+					scores[r*keys+key] = score
+					if score > top[r] {
+						top[r] = score
 					}
 				}
+			}
+			key := 0
+			for ; key+1 < keys; key += 2 {
+				first := k[kv+key*g.kvDM:][:g.dk]
+				second := k[kv+(key+1)*g.kvDM:][:g.dk]
+				x, y := groupedDecodeScoresPair(&queries, first, second)
+				record(key, x)
+				record(key+1, y)
+			}
+			if key < keys {
+				record(key, groupedDecodeScores(&queries, k[kv+key*g.kvDM:][:g.dk]))
 			}
 			for r, m := range top {
 				row := scores[r*keys:][:keys]
@@ -91,6 +101,25 @@ func groupedDecodeScores(q *[4][decodeHeadWidth]float64, k []float32) [4]float64
 		d = key.productAdd(decodeLoadF64(q[3][i:]), d)
 	}
 	return decodeSums(a, b, c, d)
+}
+
+// Two key scores share each query load while retaining separate dot4 accumulators.
+func groupedDecodeScoresPair(q *[4][decodeHeadWidth]float64, ka, kb []float32) ([4]float64, [4]float64) {
+	var a0, a1, b0, b1, c0, c1, d0, d1 decodeVec
+	for i := 0; i < decodeHeadWidth; i += 4 {
+		kaVec, kbVec := decodeLoadF32(ka[i:]), decodeLoadF32(kb[i:])
+		a, b := decodeLoadF64(q[0][i:]), decodeLoadF64(q[1][i:])
+		c, d := decodeLoadF64(q[2][i:]), decodeLoadF64(q[3][i:])
+		a0 = kaVec.productAdd(a, a0)
+		a1 = kbVec.productAdd(a, a1)
+		b0 = kaVec.productAdd(b, b0)
+		b1 = kbVec.productAdd(b, b1)
+		c0 = kaVec.productAdd(c, c0)
+		c1 = kbVec.productAdd(c, c1)
+		d0 = kaVec.productAdd(d, d0)
+		d1 = kbVec.productAdd(d, d1)
+	}
+	return decodeSums(a0, b0, c0, d0), decodeSums(a1, b1, c1, d1)
 }
 
 // Accumulate two feature vectors per key so the four head weights can be
