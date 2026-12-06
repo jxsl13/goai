@@ -1,0 +1,71 @@
+//go:build cgo && goexperiment.simd
+
+package cpu
+
+import (
+	"math"
+	"testing"
+
+	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/tensor"
+)
+
+func TestGPTAttentionScopeExactAndReleased(t *testing.T) {
+	const seq, heads, dk = 1024, 2, 64
+	const budget = 32 << 20
+	base := backend.NewContext().WithBackend(std)
+	scoped, closeScope := std.GPTAttentionScope(base, seq, budget)
+	if scoped == nil {
+		t.Skip("requires native M2 Accelerate")
+	}
+	defer closeScope()
+	state := scoped.(*gptAttentionBackend)
+	ctx := base.WithBackend(scoped)
+	data := frozenMhaInputs(t, frozenMhaCase{seq: seq, heads: heads, kvHeads: heads, dk: dk, causal: true})
+	attrs := backend.AttnAttrs{Heads: heads, Causal: true}
+	exec := func(ctx *backend.Context, op backend.Op, in []*tensor.Tensor) []*tensor.Tensor {
+		t.Helper()
+		out, err := backend.Execute(ctx, op, in, attrs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	exact := func(want, got *tensor.Tensor) {
+		t.Helper()
+		a, b := want.Storage().F32(), got.Storage().F32()
+		for i, value := range a {
+			if math.Float32bits(value) != math.Float32bits(b[i]) {
+				t.Fatalf("element %d = %g, want %g", i, b[i], value)
+			}
+		}
+	}
+	exact(exec(base, backend.OpMHA, data[:3])[0], exec(ctx, backend.OpMHA, data[:3])[0])
+	if len(state.saved) != 1 || state.elements == 0 || state.elements*4 > budget {
+		t.Fatalf("retained %d entries with %d elements", len(state.saved), state.elements)
+	}
+	want, got := exec(base, backend.OpMHABackward, data), exec(ctx, backend.OpMHABackward, data)
+	for i := range want {
+		exact(want[i], got[i])
+	}
+	if len(state.saved) != 0 || state.elements != 0 {
+		t.Fatal("backward kept a retained probability buffer")
+	}
+
+	limited, closeLimited := std.GPTAttentionScope(base, seq, 1024)
+	if limited == nil {
+		t.Fatal("expected scoped backend for nonzero budget")
+	}
+	defer closeLimited()
+	exact(exec(base, backend.OpMHA, data[:3])[0], exec(base.WithBackend(limited), backend.OpMHA, data[:3])[0])
+	if limited.(*gptAttentionBackend).elements != 0 {
+		t.Fatal("forward retained probabilities beyond its memory budget")
+	}
+
+	// A forward stopped before backward still releases the scope's buffers.
+	exec(ctx, backend.OpMHA, data[:3])
+	closeScope()
+	if len(state.saved) != 0 || state.elements != 0 {
+		t.Fatal("scope cleanup kept a retained probability buffer")
+	}
+}
