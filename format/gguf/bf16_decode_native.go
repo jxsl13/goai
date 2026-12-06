@@ -8,6 +8,9 @@ import (
 )
 
 func bf16DecodeNative(input []float32, weights []byte, output []float32) bool {
+	if bf16DecodeGather(input, weights, output) {
+		return true
+	}
 	const columns = nativeBF16DecodeColumns
 	k, n := len(input), len(output)
 	if !nativeLittleEndian || k < 4 || k%4 != 0 || n < columns {
