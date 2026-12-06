@@ -61,6 +61,17 @@ On two Xeon 6975P-C runners, grouped resident BF16 Q/K/V and SwiGLU projections 
 
 The default amd64 build also decodes one BF16 activation row directly, without requiring the Go SIMD experiment. SmolLM2 took 33.97–36.01 ms on EPYC 7763 and 19.55–21.24 ms on EPYC 9V45, down from 98.92–104.52 ms and 56.12–58.75 ms. Both GoAI revisions returned exact matching logits at one, four, and eight tokens. PyTorch 2.15 CPU led the four- and eight-token controls on both hosts. [Native amd64 operator and model results](https://github.com/jxsl13/goai/actions/runs/47595505943)
 
+On M2 Pro, the optional ARM64 resident modes used the same exact BF16 TinyLlama 1.1B checkpoint. Measurements use eight workers, Go 1.27.4, and the median first timed forward in eight counterbalanced campaigns, with one warm-up per prompt.
+
+| Prompt tokens | Default GoAI, raw F64 | `-tags bf16resident`, packed F64 | `GOEXPERIMENT=simd`, packed F32 | PyTorch 2.15 CPU |
+|---:|---:|---:|---:|---:|
+| 8 | 103.34 ms | 90.82 ms | 41.68 ms | 154.73 ms |
+| 16 | 154.84 ms | 158.86 ms | 71.89 ms | 158.28 ms |
+| 24 | 218.19 ms | 226.16 ms | 98.33 ms | 155.75 ms |
+| 32 | 327.33 ms | 294.75 ms | 123.48 ms | 152.19 ms |
+
+The two F64 modes produced byte-identical logits. Packed F32 matched the highest-scoring token at all 3,840 scored positions and had a maximum absolute logit difference of 0.000184 after rounding up. Go heap after the first forward was 0.47 GB with raw weights and 2.54 GB with either resident mode. That initial eight-token forward, which includes resident weight preparation, took 101.94 ms with raw weights, 321.85 ms with packed F64, and 272.69 ms with packed F32.
+
 ## Native CPU BLAS on M2 Pro and Linux
 
 On M2 Pro, the 512-token SmolLM2 float32 prompt took **127.50 ms** with checkpoint-layout weights and the BLAS route, compared with 150.10 ms for legacy loading, 137.82 ms for PyTorch and 137.18 ms for the faster llama.cpp mode. All engines returned the same highest-scoring token at each of the 1,184 tested positions. On Linux, PyTorch still led the 512-token fixtures on the final four-worker hosts. [Matched CPU forwards, model loads and matrix views](internal/benchcompare/leadership/evidence/hf-layout-cpu-20261205/README.md)
