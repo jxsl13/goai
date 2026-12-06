@@ -2,16 +2,27 @@
 
 #include "textflag.h"
 
-DATA ·bf16Pack12NibbleMask+0(SB)/4, $0x87000000
-GLOBL ·bf16Pack12NibbleMask(SB), RODATA|NOPTR, $4
+DATA ·bf16Pack12NibbleBits+0(SB)/4, $0x00000000
+DATA ·bf16Pack12NibbleBits+4(SB)/4, $0x01000000
+DATA ·bf16Pack12NibbleBits+8(SB)/4, $0x02000000
+DATA ·bf16Pack12NibbleBits+12(SB)/4, $0x03000000
+DATA ·bf16Pack12NibbleBits+16(SB)/4, $0x04000000
+DATA ·bf16Pack12NibbleBits+20(SB)/4, $0x05000000
+DATA ·bf16Pack12NibbleBits+24(SB)/4, $0x06000000
+DATA ·bf16Pack12NibbleBits+28(SB)/4, $0x07000000
+DATA ·bf16Pack12NibbleBits+32(SB)/4, $0x80000000
+DATA ·bf16Pack12NibbleBits+36(SB)/4, $0x81000000
+DATA ·bf16Pack12NibbleBits+40(SB)/4, $0x82000000
+DATA ·bf16Pack12NibbleBits+44(SB)/4, $0x83000000
+DATA ·bf16Pack12NibbleBits+48(SB)/4, $0x84000000
+DATA ·bf16Pack12NibbleBits+52(SB)/4, $0x85000000
+DATA ·bf16Pack12NibbleBits+56(SB)/4, $0x86000000
+DATA ·bf16Pack12NibbleBits+60(SB)/4, $0x87000000
+GLOBL ·bf16Pack12NibbleBits(SB), RODATA|NOPTR, $64
 
-// The nibble retains the sign and three low exponent bits. Sign extension
-// places the sign at bit 31 before recombining the fixed exponent prefix.
-#define PACK12_STEP(shift, low, activation) \
-	VPSLLD $shift, Z7, Z4; \
-	VPSRAD $4, Z4, Z4; \
-	VPANDD Z15, Z4, Z4; \
-	VPORD Z16, Z4, Z4; \
+// Permute takes the least significant four bits of each lane as the index.
+#define PACK12_STEP(low, activation) \
+	VPERMD Z16, Z7, Z4; \
 	VPMOVZXBD low, Z5; \
 	VPSLLD $16, Z5, Z5; \
 	VPORD Z5, Z4, Z4; \
@@ -23,18 +34,20 @@ TEXT ·checkpointBF16Pack12Tile(SB), NOSPLIT, $0-32
 	MOVQ packed+8(FP), BX
 	MOVQ dst+16(FP), CX
 	MOVQ blocks+24(FP), DX
-	VPBROADCASTD ·bf16Pack12NibbleMask(SB), Z15
+	VMOVUPS ·bf16Pack12NibbleBits(SB), Z15
 	VXORPS Z0, Z0, Z0
 pack12_block:
 	TESTB $1, (BX)
 	JNE pack12_raw
 	VPBROADCASTD (BX), Z16
+	VPORD Z15, Z16, Z16
 	ADDQ $4, BX
 	MOVQ $8, R8
 pack12_pair:
 	VPMOVZXBD 32(BX), Z7
-	PACK12_STEP(28, 0(BX), 0(AX))
-	PACK12_STEP(24, 16(BX), 4(AX))
+	PACK12_STEP(0(BX), 0(AX))
+	VPSRLD $4, Z7, Z7
+	PACK12_STEP(16(BX), 4(AX))
 	ADDQ $48, BX
 	ADDQ $8, AX
 	DECQ R8
