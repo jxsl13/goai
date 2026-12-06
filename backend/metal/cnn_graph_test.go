@@ -4,6 +4,7 @@ package metal_test
 
 import (
 	"math/rand/v2"
+	"runtime"
 	"testing"
 
 	"github.com/jxsl13/goai/autograd"
@@ -134,10 +135,12 @@ func TestCNNGraphReusesAndReplacesPlans(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx := backend.NewContext().WithBackend(be)
+	observed := &countingCNNGraphBackend{Backend: be, capability: be.(cnnGraphCapability)}
+	ctx := backend.NewContext().WithBackend(observed)
 	inferenceControl := ctx.WithRecorder(autograd.NewTapeOn(be))
 	trainingControl := ctx.WithOpBackend(backend.OpConv2D, backend.Metal)
-	for _, batch := range []int{1, 2, 1, 3, 4, 5, 1, 4} {
+	batches := []int{1, 2, 1, 3, 4, 5, 1, 4}
+	for _, batch := range batches {
 		images := tensor.Randn(tensor.F32, uint64(batch), tensor.Shape{batch, 3, 8, 8})
 		targets := tensor.New(tensor.F32, tensor.Shape{batch})
 		want, err := model.Forward(inferenceControl, images)
@@ -161,6 +164,49 @@ func TestCNNGraphReusesAndReplacesPlans(t *testing.T) {
 		closeViTLossGradF32(t, "loss", gotLoss, wantLoss)
 		for i := range wantGrads {
 			closeViTLossGradF32(t, "parameter gradient", gotGrads[i], wantGrads[i])
+		}
+	}
+	if observed.runs != 2*len(batches) {
+		t.Fatalf("Metal graph ran %d times, want %d", observed.runs, 2*len(batches))
+	}
+
+}
+
+func TestCNNGraphHostCrossover(t *testing.T) {
+	if runtime.GOARCH != "arm64" {
+		t.Skip("host crossover applies to Apple Silicon")
+	}
+	be, ok := backend.Get(backend.Metal)
+	if !ok {
+		t.Skip("Metal unavailable")
+	}
+	planner := be.(interface {
+		CNNGraphHostBackend([]*tensor.Tensor) backend.Backend
+	})
+	model, err := vision.NewCNN(3, 10, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		batch, side int
+		train, host bool
+	}{
+		{1, 16, false, true},
+		{1, 16, true, true},
+		{2, 32, false, true},
+		{2, 32, true, false},
+		{8, 32, false, false},
+		{8, 32, true, false},
+	} {
+		images := tensor.Randn(tensor.F32, 7, tensor.Shape{tc.batch, 3, tc.side, tc.side})
+		var targets *tensor.Tensor
+		if tc.train {
+			targets = tensor.New(tensor.F32, tensor.Shape{tc.batch})
+		}
+		in := append([]*tensor.Tensor{images, targets}, model.Params()...)
+		host := planner.CNNGraphHostBackend(in)
+		if (host != nil) != tc.host || host != nil && host.Name() != backend.CPU {
+			t.Fatalf("batch=%d side=%d train=%v: backend %v, want host=%v", tc.batch, tc.side, tc.train, host, tc.host)
 		}
 	}
 }

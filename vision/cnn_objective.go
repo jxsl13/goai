@@ -15,6 +15,10 @@ type cnnGraphBackend interface {
 	CNNGraphF32([]*tensor.Tensor) (out []*tensor.Tensor, supported bool, err error)
 }
 
+type cnnGraphHostPlanner interface {
+	CNNGraphHostBackend([]*tensor.Tensor) backend.Backend
+}
+
 type cnnParameterGradBackend interface {
 	Conv2DParameterGradients(*backend.Context, []*tensor.Tensor, backend.Attrs) ([]*tensor.Tensor, error)
 }
@@ -54,11 +58,12 @@ func (m *CNN) LossAndGrad(ctx *backend.Context, images, targets *tensor.Tensor) 
 	if ctx.Backend == nil {
 		return nil, nil, errors.New("vision: CNN.LossAndGrad needs a context backend")
 	}
-	if out, supported, err := m.runGraph(ctx, images, targets); supported {
-		if err != nil {
-			return nil, nil, err
-		}
-		return out[0], out[1:], nil
+	ctx, graphOut, err := m.executeCNNGraph(ctx, images, targets)
+	if err != nil {
+		return nil, nil, err
+	}
+	if graphOut != nil {
+		return graphOut[0], graphOut[1:], nil
 	}
 
 	var parameterBackward *cnnBackwardBackend
@@ -94,13 +99,13 @@ func (m *CNN) LossAndGrad(ctx *backend.Context, images, targets *tensor.Tensor) 
 	return loss, grads, nil
 }
 
-func (m *CNN) runGraph(ctx *backend.Context, images, targets *tensor.Tensor) ([]*tensor.Tensor, bool, error) {
+func (m *CNN) executeCNNGraph(ctx *backend.Context, images, targets *tensor.Tensor) (*backend.Context, []*tensor.Tensor, error) {
 	if ctx == nil || ctx.Recorder != nil {
-		return nil, false, nil
+		return ctx, nil, nil
 	}
 	graph, ok := ctx.Backend.(cnnGraphBackend)
 	if !ok {
-		return nil, false, nil
+		return ctx, nil, nil
 	}
 	for _, op := range []backend.Op{
 		backend.OpConv2D, backend.OpReLU, backend.OpMaxPool2D, backend.OpAvgPool2D,
@@ -108,18 +113,18 @@ func (m *CNN) runGraph(ctx *backend.Context, images, targets *tensor.Tensor) ([]
 		backend.OpCrossEntropyBackward, backend.OpAddBiasBackward, backend.OpConv2DBackward,
 	} {
 		if _, overridden := ctx.OpBackendOverride(op); overridden {
-			return nil, false, nil
+			return ctx, nil, nil
 		}
 	}
 	if m.relu == nil || m.Head == nil || m.Head.B == nil {
-		return nil, false, nil
+		return ctx, nil, nil
 	}
 	in := make([]*tensor.Tensor, 0, 4+2*len(m.Convs))
 	in = append(in, images, targets)
 	for _, conv := range m.Convs {
 		if conv == nil || conv.W == nil || conv.W.Ndim() != 4 || conv.B == nil ||
 			conv.Stride > 1 || conv.Stride < 0 || conv.Pad != conv.W.Shape()[2]/2 {
-			return nil, false, nil
+			return ctx, nil, nil
 		}
 		in = append(in, conv.W, conv.B)
 	}
@@ -130,15 +135,26 @@ func (m *CNN) runGraph(ctx *backend.Context, images, targets *tensor.Tensor) ([]
 		for i, parameter := range in[2:] {
 			for _, earlier := range in[:i+2] {
 				if parameter == earlier {
-					return nil, false, nil
+					return ctx, nil, nil
 				}
 			}
 		}
 		want += len(in) - 2
 	}
-	out, supported, err := graph.CNNGraphF32(in)
-	if supported && err == nil && (len(out) != want || out[0] == nil) {
-		return nil, true, fmt.Errorf("vision: CNN graph returned %d outputs, expected %d", len(out), want)
+	if planner, ok := graph.(cnnGraphHostPlanner); ok {
+		if host := planner.CNNGraphHostBackend(in); host != nil {
+			return ctx.WithBackend(host), nil, nil
+		}
 	}
-	return out, supported, err
+	out, supported, err := graph.CNNGraphF32(in)
+	if !supported {
+		return ctx, nil, nil
+	}
+	if err != nil {
+		return ctx, nil, err
+	}
+	if len(out) != want || out[0] == nil {
+		return ctx, nil, fmt.Errorf("vision: CNN graph returned %d outputs, expected %d", len(out), want)
+	}
+	return ctx, out, nil
 }
