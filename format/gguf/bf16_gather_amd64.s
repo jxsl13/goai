@@ -5,6 +5,14 @@ TEXT ·haveRawBF16Gather(SB), NOSPLIT, $0-1
 	CPUID
 	CMPL AX, $7
 	JB noRawBF16Gather
+	// The gather path is qualified on Intel. The CPU vendor string is
+	// returned as EBX, EDX, ECX by CPUID leaf zero.
+	CMPL BX, $0x756e6547
+	JNE noRawBF16Gather
+	CMPL DX, $0x49656e69
+	JNE noRawBF16Gather
+	CMPL CX, $0x6c65746e
+	JNE noRawBF16Gather
 	MOVL $1, AX
 	CPUID
 	ANDL $0x18000000, CX

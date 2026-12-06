@@ -1,4 +1,4 @@
-name: Benchmark exact AVX-512 raw BF16 gathers
+name: Benchmark exact Intel AVX-512 raw BF16 gathers
 on:
   workflow_dispatch:
 permissions:
@@ -69,7 +69,11 @@ jobs:
           (cd .baseline && go build -o "$RUNNER_TEMP/go-previous" ./testdata/cpu_prompt_model/goai_bf16_evidence.go)
           set -o pipefail
           CGO_ENABLED=1 go test -race -v -count=1 -cpu=1,4 -run '^TestBF16RawGatherMatchesScalar$' ./format/gguf | tee results/kernel-parity.txt
-          grep -q '^--- PASS: TestBF16RawGatherMatchesScalar' results/kernel-parity.txt
+          if grep -qw GenuineIntel /proc/cpuinfo; then
+            grep -q '^--- PASS: TestBF16RawGatherMatchesScalar' results/kernel-parity.txt
+          else
+            grep -q '^--- SKIP: TestBF16RawGatherMatchesScalar' results/kernel-parity.txt
+          fi
       - name: Verify the original checkpoint and export it as BF16
         if: steps.features.outputs.supported == 'true'
         run: |
@@ -100,5 +104,5 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: bf16-raw-gather-linux-${{ matrix.lane }}
+          name: bf16-intel-raw-gather-linux-${{ matrix.lane }}
           path: results
