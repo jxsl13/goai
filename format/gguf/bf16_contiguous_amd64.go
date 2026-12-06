@@ -26,7 +26,7 @@ var rawBF16ContiguousAVX512Available = rawBF16AVX2Available && haveRawBF16Contig
 func rawBF16ContiguousAVX512Tile8x8(input *float64, weights *byte, output *float32, k, n int)
 
 func bf16DecodeAVX2(input []float32, weights []byte, output []float32, m int) bool {
-	if !rawBF16AVX2Available || m < 1 || m > 64 {
+	if !rawBF16AVX2Available || m < 1 || m > 128 {
 		return false
 	}
 	columns := 4
