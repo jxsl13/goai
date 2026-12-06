@@ -328,7 +328,7 @@ func (m *DeepSeekV2) Generate(prompt []int, maxNew int, s TokenSampler, opts ...
 		if pos >= m.Config.Ctx {
 			break
 		}
-		next := s.SampleWithHistory(rowLogits(logits), out)
+		next := sampleToken(s, logits, out)
 		out = append(out, next)
 		if gc.stopEOS(next, s) {
 			break

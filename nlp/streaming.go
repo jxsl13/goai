@@ -152,7 +152,7 @@ func (m *Llama) StreamGenerate(prompt []int, maxNew, sinks, window int, s TokenS
 		}
 	}
 	for range maxNew {
-		next := s.SampleWithHistory(rowLogits(logits), out)
+		next := sampleToken(s, logits, out)
 		out = append(out, next)
 		if gc.stopEOS(next, s) {
 			break
