@@ -50,7 +50,11 @@ func (c *smallRBFCache) column(i int, x []float64, gamma float64) []float64 {
 		col[j] = c.columns[j][i]
 	}
 	values := c.values[:c.left]
-	rbfDistanceBand(values, x, c.rows[:c.left])
+	if len(x) == 4 {
+		rbfDistanceBandFourFeatures(values, x, c.rows[:c.left])
+	} else {
+		rbfDistanceBand(values, x, c.rows[:c.left])
+	}
 	if simd.TryExpScaledF64Exact(values, values, -gamma) {
 		for k, j := range c.order[:c.left] {
 			col[j] = values[k]
@@ -68,4 +72,19 @@ func (c *smallRBFCache) column(i int, x []float64, gamma float64) []float64 {
 	c.rows[pos], c.rows[c.left] = c.rows[c.left], c.rows[pos]
 	c.columns[i] = col
 	return col
+}
+
+// rbfDistanceBandFourFeatures eliminates loop overhead in small, narrow fits
+// while retaining the scalar feature order.
+func rbfDistanceBandFourFeatures(dst, x []float64, rows [][]float64) {
+	rows = rows[:len(dst)]
+	x0, x1, x2, x3 := x[0], x[1], x[2], x[3]
+	for i, row := range rows {
+		row = row[:4]
+		d0, d1, d2, d3 := x0-row[0], x1-row[1], x2-row[2], x3-row[3]
+		sum := d0*d0 + d1*d1
+		sum += d2 * d2
+		sum += d3 * d3
+		dst[i] = sum
+	}
 }
