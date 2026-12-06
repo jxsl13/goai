@@ -306,6 +306,13 @@ forward and from 733.63 MiB to 466.58 MiB at 128 tokens. Median latency
 stayed near 295 ms and 544 ms, respectively, and the full vocabulary
 logits matched bit for bit.
 
+With `-tags bf16resident` on M2 Pro, the compact weights can use the
+same exact F64 AMX kernel. The paired TinyLlama median went from
+693.81 ms to 295.31 ms at 64 tokens and from 1317.14 ms to 553.68 ms
+at 128 tokens. Every logit matched bit for bit in both the raw and
+resident comparisons. Raw-weight medians changed by less than 0.5%
+after sharing the kernel.
+
 For stateless one-token BF16 inference on M2 Pro, the SIMD resident build used the value projection directly after proving the query and key projections finite. Warm TinyLlama median latency improved from 25.13 ms to 21.56 ms, with identical full logits. Four- and eight-token controls also matched exactly. The optimization applies to single-token `Forward` calls and has no KV cache to populate.
 
 ## Native CPU BLAS on M2 Pro and Linux
