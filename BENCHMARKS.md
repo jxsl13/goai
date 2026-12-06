@@ -878,6 +878,16 @@ leads its matched torch-mps cell:
   over the exact materialized control with a 1.216x floor; multi-step parity,
   checkpoint sync, stale-host isolation, and lifetime tests pass. Evidence:
   `internal/benchcompare/leadership/evidence/m2-metal-vit-adamw-session-20260824/`.
+### ViT inference graph on M2 Pro
+
+The default Metal build can run an eligible batched ViT forward in one
+cached graph. For a four-layer, 128-wide classifier with a 4×4 patch, eight
+32×32 RGB inputs took 1.244 ms, down from 1.450 ms across six paired
+campaigns. The maximum absolute logit difference was 4×10⁻⁷. The 1×32,
+2×64, and 2×96 controls also improved. In a separate same-weight run on
+the 8×32 shape, GoAI took 1.230 ms and compiled MLX took 1.120 ms with
+host-visible logits.
+
 ### CNN graph on M2 Pro
 
 `CNN.Forward` can submit the full inference graph to Metal in one command
