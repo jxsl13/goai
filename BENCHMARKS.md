@@ -174,6 +174,14 @@ matched bit for bit.
 [First tile trial](https://github.com/jxsl13/goai/actions/runs/47632907252)
 [Independent repeat](https://github.com/jxsl13/goai/actions/runs/47633608905)
 
+The raw paths also reuse their eight-row tiles at 48 and 64 tokens.
+Across two Xeon 6975P-C runners, ordinary GoAI 64-token forwards went
+from 1547–1579 ms to 245–252 ms. On Xeon Platinum 8370C, the AVX2
+fallback took 402–408 ms, down from 2363–2372 ms. The 48-token cases
+also improved on each host. Full vocabulary logits matched bit for bit
+and both PyTorch CPU and qualified llama.cpp modes remained faster.
+[Paired native benchmarks](https://github.com/jxsl13/goai/actions/runs/47634186365)
+
 Using one gather for all eight activation rows lowered the eight-token
 range from 47.96–48.98 ms to 41.75–42.72 ms on two Xeon 6975P-C runners,
 with bit-identical logits. PyTorch CPU took 45.27–47.53 ms and led none

@@ -35,7 +35,7 @@ func bf16DecodeAVX2(input []float32, weights []byte, output []float32, m int) bo
 		kernel = rawBF16AVX2Tile2x4
 	case 4:
 		kernel = rawBF16AVX2Tile4x4
-	case 8, 16, 24, 32:
+	case 8, 16, 24, 32, 48, 64:
 		tileRows = 8
 		kernel = rawBF16AVX2Tile8x4
 	default:
