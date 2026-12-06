@@ -76,6 +76,7 @@ jobs:
           echo "LD_LIBRARY_PATH=$libdir" >> "$GITHUB_ENV"
           c++ -std=c++17 -O3 -I.llama-cpp/include -I.llama-cpp/ggml/include             testdata/bench_smollm2_llamacpp.cpp "$llama_lib" "$ggml_lib"             -Wl,-rpath,"$libdir" -o "$RUNNER_TEMP/llama-worker"
           go build -o "$RUNNER_TEMP/go-current" ./testdata/cpu_prompt_model/goai_bf16_evidence.go
+          mkdir -p .baseline/testdata/cpu_prompt_model
           cp testdata/cpu_prompt_model/goai_bf16_evidence.go .baseline/testdata/cpu_prompt_model/
           (cd .baseline && go build -o "$RUNNER_TEMP/go-previous" ./testdata/cpu_prompt_model/goai_bf16_evidence.go)
           set -o pipefail
