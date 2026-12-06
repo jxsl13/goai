@@ -233,6 +233,17 @@ bit for bit. PyTorch CPU took 41.22–45.77 ms, and the qualified
 llama.cpp modes took 14.54–15.79 ms.
 [Native comparisons](https://github.com/jxsl13/goai/actions/runs/47634549910)
 
+For longer prompts on those AMD AVX-512 paths, eight-column tiles
+combine with the existing AVX2 row tails. At 64 tokens, paired SmolLM2
+latency on EPYC 9V45 fell from 225–233 ms to 157–163 ms and on EPYC
+9V74 from 367–370 ms to 259–262 ms. The 63-token cases improved on
+both hosts, from 234–247 ms to 177–183 ms and from 376–381 ms to
+283–290 ms respectively. All compared vocabulary logits matched bit
+for bit. PyTorch CPU and qualified llama.cpp modes remained faster
+at these lengths.
+[Aligned prompts](https://github.com/jxsl13/goai/actions/runs/47640222370)
+[Mixed-length prompts](https://github.com/jxsl13/goai/actions/runs/47641085840)
+
 With the ordinary Go toolchain build and the optional `bf16resident` tag,
 AVX-512 amd64 can keep compact packed weights and accumulate in F64.
 Across two Xeon 6975P-C runners, SmolLM2 took 14.82–16.71 ms for one token

@@ -35,7 +35,7 @@ func bf16DecodeAVX2(input []float32, weights []byte, output []float32, m int) bo
 		return false
 	}
 	kernel := rawBF16AVX2Tile8x4
-	if m == 8 && n >= 8 && rawBF16ContiguousAVX512Available {
+	if m >= 8 && n >= 8 && rawBF16ContiguousAVX512Available {
 		columns = 8
 		kernel = rawBF16ContiguousAVX512Tile8x8
 	}
@@ -52,16 +52,20 @@ func bf16DecodeAVX2(input []float32, weights []byte, output []float32, m int) bo
 			for ; row+8 <= m; row += 8 {
 				kernel(&x[row*k], w, &output[row*n+col], k, n)
 			}
-			if row+4 <= m {
-				rawBF16AVX2Tile4x4(&x[row*k], w, &output[row*n+col], k, n)
-				row += 4
-			}
-			if row+2 <= m {
-				rawBF16AVX2Tile2x4(&x[row*k], w, &output[row*n+col], k, n)
-				row += 2
-			}
-			if row < m {
-				rawBF16AVX2Tile1x4(&x[row*k], w, &output[row*n+col], k)
+			for c := col; row < m && c < col+columns; c += 4 {
+				tail := row
+				weight := &weights[c*rowBytes]
+				if tail+4 <= m {
+					rawBF16AVX2Tile4x4(&x[tail*k], weight, &output[tail*n+c], k, n)
+					tail += 4
+				}
+				if tail+2 <= m {
+					rawBF16AVX2Tile2x4(&x[tail*k], weight, &output[tail*n+c], k, n)
+					tail += 2
+				}
+				if tail < m {
+					rawBF16AVX2Tile1x4(&x[tail*k], weight, &output[tail*n+c], k)
+				}
 			}
 		}
 		for ; col < hi; col++ {
