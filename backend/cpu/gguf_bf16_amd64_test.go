@@ -23,6 +23,9 @@ func TestResidentBF16WideMatchesPortable(t *testing.T) {
 		t.Run("direct 32 rows", func(t *testing.T) {
 			checkResidentBF16WideMatchesPortable(t, 32, 512, 576, false)
 		})
+		t.Run("direct 64 rows", func(t *testing.T) {
+			checkResidentBF16WideMatchesPortable(t, 64, 512, 576, false)
+		})
 	}
 }
 

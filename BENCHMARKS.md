@@ -116,6 +116,16 @@ runner, GoAI led both qualified llama.cpp cases. The GoAI logits matched
 bit for bit at 32 and 64 tokens.
 [Native comparisons](https://github.com/jxsl13/goai/actions/runs/47623381929)
 
+For 64-token prompts, two 24-row products and one sixteen-row product
+reduced SmolLM2 latency on Xeon 6975P-C from 116.72–127.20 ms to
+101.23–106.41 ms, compared with 115.63–116.05 ms for qualified llama.cpp.
+On Xeon 6973P-C, latency fell from 126.03–136.10 ms to 106.80–120.08 ms,
+compared with 122.34–125.44 ms for qualified llama.cpp. GoAI logits
+matched bit for bit. PyTorch CPU led the 64-token comparisons on both
+hosts.
+[6975P-C comparison](https://github.com/jxsl13/goai/actions/runs/47624083395)
+[6973P-C comparison](https://github.com/jxsl13/goai/actions/runs/47625281379)
+
 The default amd64 build also decodes one BF16 activation row directly, without requiring the Go SIMD experiment. SmolLM2 took 33.97–36.01 ms on EPYC 7763 and 19.55–21.24 ms on EPYC 9V45, down from 98.92–104.52 ms and 56.12–58.75 ms. Both GoAI revisions returned exact matching logits at one, four, and eight tokens. PyTorch 2.15 CPU led the four- and eight-token controls on both hosts. [Native amd64 operator and model results](https://github.com/jxsl13/goai/actions/runs/47595505943)
 
 With the ordinary Go toolchain build and the optional `bf16resident` tag,
