@@ -6,19 +6,23 @@ package cpuq8k
 #cgo CFLAGS: -DGOAI_Q8K_I8MM
 #include "kernels.h"
 int q8k_has_i8mm(void);
+void q8k_pack_i8mm_input(int8_t *packed, const q8k_activation *x, int blocks, int rows);
 void q8k_matmat_i8mm(int q6, const uint8_t *weights, const q8k_activation *x,
-                 float *dst, int tiles, int blocks, int rows, int stride);
+                 const int8_t *packed, float *dst, int tiles, int blocks, int rows, int stride);
 */
 import "C"
 
 import (
 	"runtime"
+	"sync"
 
 	"github.com/jxsl13/goai/internal/parallel"
 	"github.com/jxsl13/goai/tensor"
 )
 
 var i8mmBatchAvailable = C.q8k_has_i8mm() != 0
+
+var i8mmInputPool = sync.Pool{New: func() any { return new([]int8) }}
 
 func (w *weight) tryI8MMBatch(x *tensor.Tensor) *tensor.Tensor {
 	rows := x.Shape()[0]
@@ -39,6 +43,19 @@ func (w *weight) tryI8MMBatch(x *tensor.Tensor) *tensor.Tensor {
 			return nil
 		}
 	}
+	size := (rows &^ 1) * w.cols
+	var local []int8
+	scratch := &local
+	if size <= 1<<20 {
+		pooled := i8mmInputPool.Get().(*[]int8)
+		defer i8mmInputPool.Put(pooled)
+		scratch = pooled
+	}
+	if cap(*scratch) < size {
+		*scratch = make([]int8, size)
+	}
+	packed := (*scratch)[:size]
+	C.q8k_pack_i8mm_input((*C.int8_t)(&packed[0]), &act[0], C.int(blocks), C.int(rows))
 	out := tensor.New(tensor.F32, tensor.Shape{rows, w.rows})
 	dst := out.Storage().F32()
 	tiles := w.rows / 4
@@ -46,7 +63,7 @@ func (w *weight) tryI8MMBatch(x *tensor.Tensor) *tensor.Tensor {
 	parallel.Rows(workers, func(lo, hi int) {
 		begin, end := lo*tiles/workers, hi*tiles/workers
 		C.q8k_matmat_i8mm(w.six, (*C.uint8_t)(&w.packed[begin*w.tileBytes]), &act[0],
-			(*C.float)(&dst[begin*4]), C.int(end-begin), C.int(blocks), C.int(rows), C.int(w.rows))
+			(*C.int8_t)(&packed[0]), (*C.float)(&dst[begin*4]), C.int(end-begin), C.int(blocks), C.int(rows), C.int(w.rows))
 	})
 	return out
 }

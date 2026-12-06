@@ -187,6 +187,20 @@ static inline int8x16_t activation_pair(const int8_t *a, const int8_t *b) {
   return vcombine_s8(vld1_s8(a), vld1_s8(b));
 }
 
+void q8k_pack_i8mm_input(int8_t *packed, const q8k_activation *x,
+                         int blocks, int rows) {
+  for (int row = 0; row + 1 < rows; row += 2) {
+    for (int b = 0; b < blocks; ++b) {
+      const q8k_activation *x0 = x + (size_t)row*blocks + b;
+      const q8k_activation *x1 = x0 + blocks;
+      for (int i = 0; i < 256; i += 8) {
+        vst1q_s8(packed, activation_pair(x0->qs+i, x1->qs+i));
+        packed += 16;
+      }
+    }
+  }
+}
+
 static inline int8x16_t weight_zip(uint8x16_t a, uint8x16_t b, int high) {
   uint32x4_t u = vreinterpretq_u32_u8(a);
   uint32x4_t v = vreinterpretq_u32_u8(b);
@@ -242,15 +256,16 @@ static inline void pack_q6_i8mm(i8mm_panel panel, const q6_tile *w) {
 
 static I8MM void dot_q4_pair(const q8k_activation *x0,
                              const q8k_activation *x1, const q4_tile *w,
-                             const i8mm_panel panel, float32x4_t *r0, float32x4_t *r1) {
+                             const i8mm_panel panel, const int8_t *input,
+                            float32x4_t *r0, float32x4_t *r1) {
   int32x4_t sum01 = vdupq_n_s32(0), sum23 = vdupq_n_s32(0);
   for (int h = 0; h < 4; ++h) {
     int32x4_t lo01 = vdupq_n_s32(0), lo23 = vdupq_n_s32(0);
     int32x4_t hi01 = vdupq_n_s32(0), hi23 = vdupq_n_s32(0);
     for (int j = 0; j < 4; ++j) {
-      int off = h*64+j*8;
-      int8x16_t lo = activation_pair(x0->qs+off, x1->qs+off);
-      int8x16_t hi = activation_pair(x0->qs+off+32, x1->qs+off+32);
+      int off = h*128+j*16;
+      int8x16_t lo = vld1q_s8(input+off);
+      int8x16_t hi = vld1q_s8(input+off+64);
       const int8x16_t *t = panel[4*h+j];
       lo01 = vmmlaq_s32(lo01, lo, t[0]);
       lo23 = vmmlaq_s32(lo23, lo, t[1]);
@@ -273,11 +288,12 @@ static I8MM void dot_q4_pair(const q8k_activation *x0,
 
 static I8MM void dot_q6_pair(const q8k_activation *x0,
                              const q8k_activation *x1, const q6_tile *w,
-                             const i8mm_panel panel, float32x4_t *r0, float32x4_t *r1) {
+                             const i8mm_panel panel, const int8_t *input,
+                            float32x4_t *r0, float32x4_t *r1) {
   int32x4_t sum01 = vdupq_n_s32(0), sum23 = vdupq_n_s32(0);
   for (int h = 0; h < 16; ++h) {
-    int8x16_t lo = activation_pair(x0->qs+16*h,x1->qs+16*h);
-    int8x16_t hi = activation_pair(x0->qs+16*h+8,x1->qs+16*h+8);
+    int8x16_t lo = vld1q_s8(input+32*h);
+    int8x16_t hi = vld1q_s8(input+32*h+16);
     const int8x16_t *t = panel[h];
     int32x4_t a01 = vmmlaq_s32(vdupq_n_s32(0), lo, t[0]);
     int32x4_t a23 = vmmlaq_s32(vdupq_n_s32(0), lo, t[1]);
@@ -293,7 +309,8 @@ static I8MM void dot_q6_pair(const q8k_activation *x0,
 }
 
 I8MM void q8k_matmat_i8mm(int q6, const uint8_t *weights, const q8k_activation *x,
-                      float *dst, int tiles, int blocks, int rows, int stride) {
+                      const int8_t *input, float *dst, int tiles, int blocks,
+                      int rows, int stride) {
   size_t pitch = (size_t)q8k_tile_bytes(q6) * blocks;
   int paired = rows & ~1;
   // Keep the block accumulation order for each live output row.
@@ -309,7 +326,8 @@ I8MM void q8k_matmat_i8mm(int q6, const uint8_t *weights, const q8k_activation *
         for (int row = 0; row < paired; row += 2) {
           const q8k_activation *x0 = x + (size_t)row*blocks + b;
           float32x4_t a, z;
-          dot_q6_pair(x0, x0+blocks, w, panel, &a, &z);
+          const int8_t *pair = input + ((size_t)row*blocks + 2*b)*256;
+          dot_q6_pair(x0, x0+blocks, w, panel, pair, &a, &z);
           acc[row] = vaddq_f32(acc[row], a);
           acc[row+1] = vaddq_f32(acc[row+1], z);
         }
@@ -319,7 +337,8 @@ I8MM void q8k_matmat_i8mm(int q6, const uint8_t *weights, const q8k_activation *
         for (int row = 0; row < paired; row += 2) {
           const q8k_activation *x0 = x + (size_t)row*blocks + b;
           float32x4_t a, z;
-          dot_q4_pair(x0, x0+blocks, w, panel, &a, &z);
+          const int8_t *pair = input + ((size_t)row*blocks + 2*b)*256;
+          dot_q4_pair(x0, x0+blocks, w, panel, pair, &a, &z);
           acc[row] = vaddq_f32(acc[row], a);
           acc[row+1] = vaddq_f32(acc[row+1], z);
         }
