@@ -1,4 +1,4 @@
-//go:build amd64 && goexperiment.simd
+//go:build amd64 && (goexperiment.simd || bf16resident)
 
 package cpu
 
@@ -45,14 +45,27 @@ func (*Backend) QMatMulResidentGroup(x *tensor.Tensor, weights []backend.Residen
 		dst[i] = outs[i].Storage().F32()
 		ends[i+1] = ends[i] + w.n/columns
 	}
-	input := x.Contiguous().Storage().F32()
+	input := x.Contiguous().Storage().F32()[:k]
+	project, widened := checkpointBF16GroupProjection(input)
+	if widened != nil {
+		defer putF64(widened)
+	}
 	parallelBF16DecodeWork(ends[len(weights)], k*columns, func(lo, hi int) {
 		for i, w := range group[:len(weights)] {
 			from, end := max(lo, ends[i])-ends[i], min(hi, ends[i+1])-ends[i]
 			for tile := from; tile < end; tile++ {
-				checkpointBF16Tile2x16(&input[0], &w.packed[tile*k*columns], &dst[i][tile*columns], k, k, w.n, 1)
+				project(&w.packed[tile*k*columns], &dst[i][tile*columns], k, w.n)
 			}
 		}
 	})
+	if widened != nil {
+		for _, output := range dst[:len(weights)] {
+			for _, value := range output {
+				if value != value {
+					return [3]*tensor.Tensor{}, false, nil
+				}
+			}
+		}
+	}
 	return outs, true, nil
 }

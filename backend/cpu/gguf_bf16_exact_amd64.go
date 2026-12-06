@@ -54,3 +54,14 @@ func (w *residentBF16Weight) matmul(input, dst []float32, m int) bool {
 	}
 	return true
 }
+
+func checkpointBF16GroupProjection(input []float32) (func(*uint16, *float32, int, int), *[]float64) {
+	buffer := getF64(len(input))
+	values := *buffer
+	for i, v := range input {
+		values[i] = float64(v)
+	}
+	return func(weights *uint16, output *float32, k, n int) {
+		exactBF16Tile1x8(&values[0], weights, output, k, k, n)
+	}, buffer
+}

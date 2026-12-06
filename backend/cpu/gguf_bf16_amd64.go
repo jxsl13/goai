@@ -142,3 +142,9 @@ func (w *residentBF16Weight) matmulWideAVX2(input, dst []float32, m int) {
 		}
 	})
 }
+
+func checkpointBF16GroupProjection(input []float32) (func(*uint16, *float32, int, int), *[]float64) {
+	return func(weights *uint16, output *float32, k, n int) {
+		checkpointBF16Tile2x16(&input[0], weights, output, k, k, n, 1)
+	}, nil
+}
