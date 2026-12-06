@@ -2390,7 +2390,43 @@ func (Backend) ViTLossAndGradF32(in []*tensor.Tensor, attrs backend.ViTLossAndGr
 	return loss, grads, true, nil
 }
 
+// ViTForwardF32 evaluates the classifier portion of the cached ViT graph.
+func (Backend) ViTForwardF32(in []*tensor.Tensor, attrs backend.ViTLossAndGradAttrs) (*tensor.Tensor, bool, error) {
+	if len(in) < 2 || in[1] != nil || !vitMetalGraphGeometry(in, attrs) {
+		return nil, false, nil
+	}
+	out := tensor.New(tensor.F32, tensor.Shape{attrs.Batch, attrs.Classes})
+	inputPtrs := make([]C.uintptr_t, len(in))
+	var pins runtime.Pinner
+	defer pins.Unpin()
+	for i, value := range in {
+		if value == nil {
+			continue
+		}
+		data := &value.Storage().F32()[0]
+		pins.Pin(data)
+		inputPtrs[i] = C.uintptr_t(uintptr(unsafe.Pointer(data)))
+	}
+	data := &out.Storage().F32()[0]
+	pins.Pin(data)
+	output := C.uintptr_t(uintptr(unsafe.Pointer(data)))
+	rc := C.mtl_vit_forward_f32(
+		&inputPtrs[0], output,
+		C.int(attrs.Depth), C.int(attrs.Batch), C.int(attrs.Patches), C.int(attrs.PatchDim),
+		C.int(attrs.Dim), C.int(attrs.Hidden), C.int(attrs.Heads), C.int(attrs.Classes),
+		C.float(attrs.Eps1), C.float(attrs.Eps2), C.float(attrs.FinalEps),
+	)
+	if rc != 0 {
+		return nil, true, fmt.Errorf("metal: ViT forward failed (code %d)", int(rc))
+	}
+	return out, true, nil
+}
+
 func vitLossAndGradMetalGeometry(in []*tensor.Tensor, attrs backend.ViTLossAndGradAttrs) bool {
+	return len(in) >= 2 && in[1] != nil && vitMetalGraphGeometry(in, attrs)
+}
+
+func vitMetalGraphGeometry(in []*tensor.Tensor, attrs backend.ViTLossAndGradAttrs) bool {
 	if attrs.Depth < 1 || attrs.Depth > 8 || attrs.Batch <= 0 || attrs.Patches <= 0 ||
 		attrs.PatchDim <= 0 || attrs.Dim <= 0 || attrs.Hidden <= 0 || attrs.Heads <= 0 ||
 		attrs.Classes <= 0 || attrs.Dim%attrs.Heads != 0 || attrs.Eps1 <= 0 ||
@@ -2398,20 +2434,27 @@ func vitLossAndGradMetalGeometry(in []*tensor.Tensor, attrs backend.ViTLossAndGr
 		math.IsInf(attrs.Eps2, 0) || math.IsInf(attrs.FinalEps, 0) || len(in) != 10+12*attrs.Depth {
 		return false
 	}
-	for _, value := range in {
+	for i, value := range in {
+		if i == 1 && value == nil {
+			continue
+		}
 		if value == nil || value.Dtype() != tensor.F32 || !value.IsContiguous() ||
 			value.Offset() != 0 || value.Numel() == 0 {
 			return false
 		}
 	}
-	if !vitMetalShape2(in[0], attrs.Batch*attrs.Patches, attrs.PatchDim) ||
-		!vitMetalShape1(in[1], attrs.Batch) {
+	if !vitMetalShape2(in[0], attrs.Batch*attrs.Patches, attrs.PatchDim) {
 		return false
 	}
-	for _, target := range in[1].Storage().F32() {
-		class := int(target)
-		if target != float32(class) || class < 0 || class >= attrs.Classes {
+	if targets := in[1]; targets != nil {
+		if !vitMetalShape1(targets, attrs.Batch) {
 			return false
+		}
+		for _, target := range targets.Storage().F32() {
+			class := int(target)
+			if target != float32(class) || class < 0 || class >= attrs.Classes {
+				return false
+			}
 		}
 	}
 	params := in[2:]
