@@ -233,6 +233,9 @@ width to be divisible by 16. The kernel requests permission for AMX tile data
 from Linux. Other batches, unavailable AMX support, and activations that cannot
 be quantized use the existing CPU computation.
 
+On Linux arm64 with I8MM, build with cgo and `-tags 'q8k q8ki8mm'` to use
+Q8_K activations for Q4_K and Q6_K prefill with 16–512 tokens.
+
 On Apple M2, build with cgo, `GOEXPERIMENT=simd`, and `-tags 'q8k amxhalf'`
 to use half-operand AMX for eligible prompt projections and Q8_K activations
 for single-token decoding with the same CPUQ8K backend.
