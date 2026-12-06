@@ -13,7 +13,17 @@ import (
 
 func checkKQuantNativePrefill(t *testing.T, run func([]float32, []float32, int, int, int, func([]float32, int)) bool) {
 	t.Helper()
-	const n, k = 160, 256
+	t.Run("standard", func(t *testing.T) {
+		checkKQuantNativePrefillWidth(t, run, 256, []int{64, 128, 256, 384, 512})
+	})
+	t.Run("wide", func(t *testing.T) {
+		checkKQuantNativePrefillWidth(t, run, 8960, []int{64})
+	})
+}
+
+func checkKQuantNativePrefillWidth(t *testing.T, run func([]float32, []float32, int, int, int, func([]float32, int)) bool, k int, batches []int) {
+	t.Helper()
+	const n = 160
 	matrix := tensor.New(tensor.F32, tensor.Shape{n, k})
 	for i := range matrix.Storage().F32() {
 		matrix.Storage().F32()[i] = float32(math.Sin(float64(i) * .63))
@@ -35,7 +45,7 @@ func checkKQuantNativePrefill(t *testing.T, run func([]float32, []float32, int, 
 				dequantQ6_KInto(dst, data)
 			}
 		}
-		for _, rows := range []int{64, 128, 256, 384, 512} {
+		for _, rows := range batches {
 			t.Run(fmt.Sprintf("%v/%d", qt, rows), func(t *testing.T) {
 				x := tensor.New(tensor.F32, tensor.Shape{rows, k})
 				for i := range x.Storage().F32() {

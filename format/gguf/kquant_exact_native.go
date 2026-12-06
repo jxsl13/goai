@@ -48,8 +48,10 @@ func packNativeQuantInput[T quantTileValue](dst []T, input []float32, m, k, rows
 
 func (t *quantTiler[T]) decode(input, output []float32, m, n, k, rows, columns int,
 	decode func([]float32, int), kernel func(*T, *T, *float32, int, int), rejectInf bool) bool {
+	// Preserve the packed input budget while admitting wider projections.
+	const maxPackedInput = 512 * 8192
 	if !nativeLittleEndian || m < 64 || m > 512 || m%rows != 0 ||
-		n < 128 || n%columns != 0 || k < 128 || k > 8192 {
+		n < 128 || n%columns != 0 || k < 128 || k > 16384 || m*k > maxPackedInput {
 		return false
 	}
 	size := m * k
