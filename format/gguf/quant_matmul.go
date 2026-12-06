@@ -550,7 +550,7 @@ func qMatMul(x *tensor.Tensor, weight []byte, qt QuantType, n, k int, allowF32 b
 			dequantMXFP4Into(scratch, rowBits)
 		}
 	}
-	if allowF32 && xf32 != nil && (qt == Q4_K || qt == Q6_K) && quantDecodeAMXF32(xf32, outf, m, n, k, dequantInto) {
+	if allowF32 && xf32 != nil && (qt == Q4_K || qt == Q6_K) && (quantDecodeAMXF32(xf32, outf, m, n, k, dequantInto) || quantDecodeAVX512F32(xf32, outf, m, n, k, dequantInto)) {
 		return out, nil
 	}
 	if xf32 != nil && (qt == Q4_K || qt == Q6_K) && quantDecodeExactNative(xf32, outf, m, n, k, dequantInto) {
