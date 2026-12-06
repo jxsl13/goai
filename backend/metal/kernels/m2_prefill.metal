@@ -540,21 +540,21 @@ struct ShortDecodeShape {
 // One group handles a query head. Compute each key's score once, then let
 // eight SIMD groups update disjoint features. Each lane still visits the
 // same keys and combines the same partials as the one-row decode kernel.
-kernel void short_decode(device const float *q [[buffer(0)]], device const uchar *keys [[buffer(1)]],
-                         device const uchar *values [[buffer(2)]], device float *out [[buffer(3)]],
-                         constant ShortDecodeShape &s [[buffer(4)]], uint head [[threadgroup_position_in_grid]],
-                         ushort tid [[thread_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]],
-                         ushort group [[simdgroup_index_in_threadgroup]]) {
-    constexpr ushort features = 8;
-    uint kvWidth = s.kvHeads * 64, kvOff = (head / (s.heads / s.kvHeads)) * 64;
-    threadgroup float scores[128];
+constant bool wideShortDecode [[function_constant(10)]];
+
+template<ushort Width>
+inline void short_decode_row(device const float *q, device const uchar *keys, device const uchar *values,
+                             device float *out, constant ShortDecodeShape &s, threadgroup float *scores,
+                             uint head, ushort tid, ushort lane, ushort group) {
+    constexpr ushort features = Width / 8;
+    uint kvWidth = s.kvHeads * Width, kvOff = (head / (s.heads / s.kvHeads)) * Width;
     if (tid < s.keys) {
         float dot = 0;
         ulong base = ulong(tid) * kvWidth + kvOff;
-        for (ushort d = 0; d < 64; d++) {
+        for (ushort d = 0; d < Width; d++) {
             float k = halfKV ? float(((device const half *)keys)[base + d])
                              : ((device const float *)keys)[base + d];
-            dot += q[head * 64 + d] * k;
+            dot += q[head * Width + d] * k;
         }
         scores[tid] = dot * s.scale;
     }
@@ -585,7 +585,20 @@ kernel void short_decode(device const float *q [[buffer(0)]], device const uchar
         peak = next;
     }
     if (lane == 0) {
-        for (ushort d = 0; d < features; d++) out[head * 64 + group * features + d] = acc[d] / total;
+        for (ushort d = 0; d < features; d++) out[head * Width + group * features + d] = acc[d] / total;
+    }
+}
+
+kernel void short_decode(device const float *q [[buffer(0)]], device const uchar *keys [[buffer(1)]],
+                         device const uchar *values [[buffer(2)]], device float *out [[buffer(3)]],
+                         constant ShortDecodeShape &s [[buffer(4)]], uint head [[threadgroup_position_in_grid]],
+                         ushort tid [[thread_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]],
+                         ushort group [[simdgroup_index_in_threadgroup]]) {
+    threadgroup float scores[128];
+    if (wideShortDecode) {
+        short_decode_row<128>(q, keys, values, out, s, scores, head, tid, lane, group);
+    } else {
+        short_decode_row<64>(q, keys, values, out, s, scores, head, tid, lane, group);
     }
 }
 
