@@ -13406,16 +13406,28 @@ int mtl_matmul_f32(const float* A, const float* B, float* C, int M, int K, int N
 #define CNN_GRAPH_MAX_DEPTH 8
 #define CNN_GRAPH_MAX_INPUTS (4 + 2 * CNN_GRAPH_MAX_DEPTH)
 
-static MPSGraph* cnnGraphGraphs[2];
-static MPSGraphTensor* cnnGraphInputs[2][CNN_GRAPH_MAX_INPUTS];
-static MPSGraphTensor* cnnGraphOutputs[2][CNN_GRAPH_MAX_INPUTS];
-static int cnnGraphKeys[2][5 + 2 * CNN_GRAPH_MAX_DEPTH];
+#define CNN_GRAPH_CACHE_CAPACITY 4
 
-static int cnn_build_graph(const int* channels, const int* kernels, int depth, int batch, int side, int classes, int train) {
+typedef struct {
+    MPSGraph* graph;
+    MPSGraphTensor* inputs[CNN_GRAPH_MAX_INPUTS];
+    MPSGraphTensor* outputs[CNN_GRAPH_MAX_INPUTS];
+    int key[5 + 2 * CNN_GRAPH_MAX_DEPTH];
+} CNNGraphPlan;
+
+// Keep inference and training plans independent. The Metal op lock guards
+// the cache and every use of its graphs.
+static CNNGraphPlan cnnGraphPlans[2][CNN_GRAPH_CACHE_CAPACITY];
+static unsigned cnnGraphNext[2];
+
+static CNNGraphPlan* cnn_graph_plan(const int* channels, const int* kernels, int depth, int batch, int side, int classes, int train) {
     int key[5 + 2 * CNN_GRAPH_MAX_DEPTH] = {depth, batch, side, classes};
     for (int i = 0; i <= depth; ++i) key[4+i] = channels[i];
     for (int i = 0; i < depth; ++i) key[5+CNN_GRAPH_MAX_DEPTH+i] = kernels[i];
-    if (cnnGraphGraphs[train] && memcmp(key, cnnGraphKeys[train], sizeof(key)) == 0) return 0;
+    for (unsigned i = 0; i < CNN_GRAPH_CACHE_CAPACITY; ++i) {
+        CNNGraphPlan* plan = &cnnGraphPlans[train][i];
+        if (plan->graph && memcmp(key, plan->key, sizeof(key)) == 0) return plan;
+    }
 
     MPSGraph* graph = [MPSGraph new];
     MPSGraphTensor* inputs[CNN_GRAPH_MAX_INPUTS] = {nil};
@@ -13426,7 +13438,7 @@ static int cnn_build_graph(const int* channels, const int* kernels, int depth, i
     MPSGraphPooling2DOpDescriptor* pool = [MPSGraphPooling2DOpDescriptor
         descriptorWithKernelWidth:2 kernelHeight:2 strideInX:2 strideInY:2
         paddingStyle:MPSGraphPaddingStyleTF_VALID dataLayout:MPSGraphTensorNamedDataLayoutNCHW];
-    if (!pool) return -6;
+    if (!pool) return NULL;
     for (int stage = 0; stage < depth; ++stage) {
         int i = 2 + 2*stage;
         int in = channels[stage], out = channels[stage+1];
@@ -13437,12 +13449,20 @@ static int cnn_build_graph(const int* channels, const int* kernels, int depth, i
             descriptorWithStrideInX:1 strideInY:1 dilationRateInX:1 dilationRateInY:1 groups:1
             paddingLeft:pad paddingRight:pad paddingTop:pad paddingBottom:pad paddingStyle:MPSGraphPaddingStyleExplicit
             dataLayout:MPSGraphTensorNamedDataLayoutNCHW weightsLayout:MPSGraphTensorNamedDataLayoutOIHW];
-        if (!conv) return -6;
+        if (!conv) return NULL;
         MPSGraphTensor* convOut = [graph convolution2DWithSourceTensor:current weightsTensor:inputs[i] descriptor:conv name:nil];
         MPSGraphTensor* bias = [graph reshapeTensor:inputs[i+1] withShape:@[@1,@(out),@1,@1] name:nil];
         MPSGraphTensor* biased = [graph additionWithPrimaryTensor:convOut secondaryTensor:bias name:nil];
-        current = [graph maxPooling2DWithSourceTensor:[graph reLUWithTensor:biased name:nil] descriptor:pool name:nil];
-        if (!current) return -6;
+        // Moving ReLU after max pooling reduces the training activation and
+        // its derivative to the pooled shape. A positive maximum keeps its
+        // original index and a nonpositive maximum has zero derivative.
+        if (train) {
+            MPSGraphTensor* pooled = [graph maxPooling2DWithSourceTensor:biased descriptor:pool name:nil];
+            current = [graph reLUWithTensor:pooled name:nil];
+        } else {
+            current = [graph maxPooling2DWithSourceTensor:[graph reLUWithTensor:biased name:nil] descriptor:pool name:nil];
+        }
+        if (!current) return NULL;
     }
     int head = 2 + 2*depth;
     inputs[head] = [graph placeholderWithShape:@[@(channels[depth]), @(classes)] dataType:MPSDataTypeFloat32 name:nil];
@@ -13464,18 +13484,21 @@ static int cnn_build_graph(const int* channels, const int* kernels, int depth, i
         NSDictionary<MPSGraphTensor*,MPSGraphTensor*>* grads = [graph gradientForPrimaryTensor:loss withTensors:params name:nil];
         for (int i = 2; i < head+2; ++i) {
             outputs[i-1] = grads[inputs[i]];
-            if (!outputs[i-1]) return -6;
+            if (!outputs[i-1]) return NULL;
         }
     } else {
         outputs[0] = logits;
     }
+    unsigned slot = cnnGraphNext[train];
+    CNNGraphPlan* plan = &cnnGraphPlans[train][slot];
     for (int i = 0; i < CNN_GRAPH_MAX_INPUTS; ++i) {
-        cnnGraphInputs[train][i] = inputs[i];
-        cnnGraphOutputs[train][i] = outputs[i];
+        plan->inputs[i] = inputs[i];
+        plan->outputs[i] = outputs[i];
     }
-    memcpy(cnnGraphKeys[train], key, sizeof(key));
-    cnnGraphGraphs[train] = graph;
-    return 0;
+    memcpy(plan->key, key, sizeof(key));
+    plan->graph = graph;
+    cnnGraphNext[train] = (slot + 1) % CNN_GRAPH_CACHE_CAPACITY;
+    return plan;
 }
 
 static size_t cnn_tensor_bytes(NSArray<NSNumber*>* shape) {
@@ -13489,15 +13512,15 @@ int mtl_cnn_graph_f32(const uintptr_t* in, const uintptr_t* out, const size_t* o
     if (ensure_init() != 0) return -1;
     OP_BEGIN;
     @autoreleasepool {
-        int rc = cnn_build_graph(channels, kernels, depth, batch, side, classes, train);
-        if (rc) return rc;
+        CNNGraphPlan* plan = cnn_graph_plan(channels, kernels, depth, batch, side, classes, train);
+        if (!plan) return -6;
         int nInputs = 4 + 2 * depth, nOutputs = train ? nInputs-1 : 1;
         NSMutableDictionary* feeds = [NSMutableDictionary dictionaryWithCapacity:nInputs];
         NSMutableDictionary* results = [NSMutableDictionary dictionaryWithCapacity:nOutputs];
         id<MTLBuffer> outputBuffers[CNN_GRAPH_MAX_INPUTS] = {nil};
         size_t outputSizes[CNN_GRAPH_MAX_INPUTS] = {0};
         for (int i = 0; i < nInputs; ++i) {
-            MPSGraphTensor* node = cnnGraphInputs[train][i];
+            MPSGraphTensor* node = plan->inputs[i];
             if (!node) continue;
             NSArray<NSNumber*>* shape = node.shape;
             id<MTLBuffer> buf = pool_in((const void*)in[i], cnn_tensor_bytes(shape));
@@ -13505,7 +13528,7 @@ int mtl_cnn_graph_f32(const uintptr_t* in, const uintptr_t* out, const size_t* o
             feeds[node] = [[MPSGraphTensorData alloc] initWithMTLBuffer:buf shape:shape dataType:MPSDataTypeFloat32];
         }
         for (int i = 0; i < nOutputs; ++i) {
-            MPSGraphTensor* node = cnnGraphOutputs[train][i];
+            MPSGraphTensor* node = plan->outputs[i];
             NSArray<NSNumber*>* shape = node.shape;
             outputSizes[i] = cnn_tensor_bytes(shape);
             if (!shape || outputSizes[i] != outBytes[i]) return -6;
@@ -13514,7 +13537,7 @@ int mtl_cnn_graph_f32(const uintptr_t* in, const uintptr_t* out, const size_t* o
             results[node] = [[MPSGraphTensorData alloc] initWithMTLBuffer:outputBuffers[i] shape:shape dataType:MPSDataTypeFloat32];
         }
         MPSCommandBuffer* cmd = [MPSCommandBuffer commandBufferFromCommandQueue:gQueue];
-        [cnnGraphGraphs[train] encodeToCommandBuffer:cmd feeds:feeds targetOperations:nil
+        [plan->graph encodeToCommandBuffer:cmd feeds:feeds targetOperations:nil
                                   resultsDictionary:results executionDescriptor:nil];
         [cmd commit];
         [cmd waitUntilCompleted];

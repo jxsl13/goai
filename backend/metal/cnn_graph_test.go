@@ -37,7 +37,7 @@ func TestCNNGraphMetalParity(t *testing.T) {
 		t.Skip("Metal unavailable")
 	}
 	capability := be.(cnnGraphCapability)
-	for _, name := range []string{"random", "pooling ties"} {
+	for _, name := range []string{"random", "pooling ties", "zeros"} {
 		t.Run(name, func(t *testing.T) {
 			m, err := vision.NewCNN(3, 10, 11)
 			if err != nil {
@@ -67,6 +67,10 @@ func TestCNNGraphMetalParity(t *testing.T) {
 						x.Storage().F32()[i] = value * 0.45
 					}
 				}
+			}
+
+			if name == "zeros" {
+				clear(x.Storage().F32())
 			}
 
 			tape := autograd.NewTapeOn(be)
@@ -118,5 +122,45 @@ func TestCNNGraphMetalParity(t *testing.T) {
 				t.Fatalf("graph accepted an out-of-range label, supported=%v, err=%v", supported, err)
 			}
 		})
+	}
+}
+
+func TestCNNGraphReusesAndReplacesPlans(t *testing.T) {
+	be, ok := backend.Get(backend.Metal)
+	if !ok {
+		t.Skip("Metal unavailable")
+	}
+	model, err := vision.NewCNN(3, 5, 11)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := backend.NewContext().WithBackend(be)
+	inferenceControl := ctx.WithRecorder(autograd.NewTapeOn(be))
+	trainingControl := ctx.WithOpBackend(backend.OpConv2D, backend.Metal)
+	for _, batch := range []int{1, 2, 1, 3, 4, 5, 1, 4} {
+		images := tensor.Randn(tensor.F32, uint64(batch), tensor.Shape{batch, 3, 8, 8})
+		targets := tensor.New(tensor.F32, tensor.Shape{batch})
+		want, err := model.Forward(inferenceControl, images)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := model.Forward(ctx, images)
+		if err != nil {
+			t.Fatal(err)
+		}
+		closeViTLossGradF32(t, "logits", got, want)
+
+		wantLoss, wantGrads, err := model.LossAndGrad(trainingControl, images, targets)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gotLoss, gotGrads, err := model.LossAndGrad(ctx, images, targets)
+		if err != nil {
+			t.Fatal(err)
+		}
+		closeViTLossGradF32(t, "loss", gotLoss, wantLoss)
+		for i := range wantGrads {
+			closeViTLossGradF32(t, "parameter gradient", gotGrads[i], wantGrads[i])
+		}
 	}
 }

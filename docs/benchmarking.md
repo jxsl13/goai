@@ -1060,6 +1060,25 @@ useful compute. GoAI's GPU backends pay off at larger shapes (the LLM sections),
 Measuring the incumbent again surfaced a concrete GoAI optimization (T908), the vision analog
 of the GGUF per-element finding (T907).
 
+### Metal CNN graphs with changing batch sizes
+
+`CNN.Forward` and `CNN.LossAndGrad` use the Metal graph for eligible inputs.
+The [current CNN comparison](../BENCHMARKS.md#cnn-graph-on-m2-pro) measures the
+fixed-size case. For changing batch sizes, Metal retains four graph shapes
+each for inference and training. The training graph applies ReLU after max
+pooling to compute the same activation on the smaller tensor.
+
+An M2 Pro running Go 1.27.4 with SIMD measured the two-stage F32 CNN with
+32×32 RGB inputs. The host received logits for inference and the loss and all
+parameter gradients for training. Each entry is the median of six alternating
+campaign medians after warming all shapes.
+
+| Batch sizes | One cached shape, forward | Four cached shapes, forward | One cached shape, loss and gradients | Four cached shapes, loss and gradients |
+|---|---:|---:|---:|---:|
+| 8 and 2 | 6.322 ms | 0.395 ms | 15.175 ms | 0.863 ms |
+| 8, 2, 4, and 1 | 6.109 ms | 0.386 ms | 15.101 ms | 0.623 ms |
+| 8, 2, 4, 1, and 3 | 6.106 ms | 6.134 ms | 15.069 ms | 14.947 ms |
+
 ### Sampler top-k via quickselect (§T626, 2026-07-14)
 
 `Sampler.Dist` is the other end of every generated token: it turns a logit vector
