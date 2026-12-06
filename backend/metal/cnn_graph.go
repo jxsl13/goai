@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"unsafe"
 
+	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -25,6 +26,58 @@ type cnnGraphGeometry struct {
 	batch    int
 	side     int
 	classes  int
+}
+
+// CNNGraphHostBackend prefers CPU execution for small host-resident CNN
+// workloads whose estimated compute fits below the Metal submission crossover.
+func (Backend) CNNGraphHostBackend(in []*tensor.Tensor) backend.Backend {
+	if runtime.GOARCH != "arm64" || len(in) < 6 || len(in) > 4+2*cnnGraphMaxDepth ||
+		len(in)%2 != 0 || in[0] == nil || in[0].Ndim() != 4 {
+		return nil
+	}
+	training := in[1] != nil
+	pixelLimit, work := 2048, 1<<20
+	if training {
+		pixelLimit, work = 1024, 1<<19
+	}
+	shape := in[0].Shape()
+	batch, side := shape[0], shape[2]
+	stages := (len(in) - 4) / 2
+	if batch <= 0 || side <= 0 || side != shape[3] || side%(1<<stages) != 0 ||
+		batch > pixelLimit/side/side {
+		return nil
+	}
+	pixels := batch * side * side
+	for i := 2; i < len(in)-2; i += 2 {
+		w := in[i]
+		if w == nil || w.Numel() > work/pixels {
+			return nil
+		}
+		work -= w.Numel() * pixels
+		pixels /= 4
+	}
+	head := in[len(in)-2]
+	if head == nil || head.Numel() > work/batch {
+		return nil
+	}
+	for _, t := range in {
+		if t != nil && t.Device().Kind() != tensor.KindCPU {
+			return nil
+		}
+	}
+	if _, ok := cnnMetalGeometry(in); !ok {
+		return nil
+	}
+	cpu, ok := cpuPrefers(backend.OpConv2D, tensor.F32)
+	if !ok {
+		return nil
+	}
+	if training {
+		if _, ok := cpu.Kernel(backend.OpConv2DBackward, tensor.F32); !ok {
+			return nil
+		}
+	}
+	return cpu
 }
 
 // CNNGraphF32 runs the vision CNN on a single Metal graph. Inputs are images,

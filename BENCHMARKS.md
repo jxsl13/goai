@@ -916,6 +916,15 @@ pure-Go build. Returned losses and parameter gradients were bit-identical.
 An image tensor that also serves as a trainable parameter receives its full
 gradient.
 
+For small host-resident CNN inputs on Apple Silicon, Metal dispatch can
+select CPU execution when the estimated work fits below the measured
+submission crossover. On M2 Pro, the default build's one-image 16×16
+objective took 0.134 ms, down from 0.565 ms, and the forward took 0.049 ms,
+down from 0.377 ms. With identical F32 inputs and weights, compiled MLX took
+0.579 ms for loss and host gradients versus 0.135 ms for GoAI's routed CPU
+path. The maximum relative L2 difference in parameter gradients was
+1.10×10⁻⁷. The 8×32 and 4×224 controls kept Metal execution.
+
 ## 8. Speculative and assisted decoding — measured on real trained models
 
 *M2 Pro, in-repo-trained char-level models (the schemes' value depends on
