@@ -149,6 +149,13 @@ func (c *Context) WithOpBackend(op Op, name Name) *Context {
 	return newContext(c.Backend, c.Recorder, m)
 }
 
+// OpBackendOverride reports the backend configured for op, if any.
+// Dispatch can still fall back when that backend lacks the requested kernel.
+func (c *Context) OpBackendOverride(op Op) (Name, bool) {
+	name, ok := c.opBackends[op]
+	return name, ok
+}
+
 // WithLayerBackend is the per-layer convenience over WithOpBackend: it routes
 // every op in ops to the backend named name in a single copy-on-write step —
 // e.g. pinning a whole attention or MLP block to one device for T631 layer

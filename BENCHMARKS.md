@@ -72,6 +72,8 @@ On M2 Pro, the optional ARM64 resident modes used the same exact BF16 TinyLlama 
 
 The two F64 modes produced byte-identical logits. Packed F32 matched the highest-scoring token at all 3,840 scored positions and had a maximum absolute logit difference of 0.000184 after rounding up. Go heap after the first forward was 0.47 GB with raw weights and 2.54 GB with either resident mode. That initial eight-token forward, which includes resident weight preparation, took 101.94 ms with raw weights, 321.85 ms with packed F64, and 272.69 ms with packed F32.
 
+For stateless one-token BF16 inference on M2 Pro, the SIMD resident build used the value projection directly after proving the query and key projections finite. Warm TinyLlama median latency improved from 25.13 ms to 21.56 ms, with identical full logits. Four- and eight-token controls also matched exactly. The optimization applies to single-token `Forward` calls and has no KV cache to populate.
+
 ## Native CPU BLAS on M2 Pro and Linux
 
 On M2 Pro, the 512-token SmolLM2 float32 prompt took **127.50 ms** with checkpoint-layout weights and the BLAS route, compared with 150.10 ms for legacy loading, 137.82 ms for PyTorch and 137.18 ms for the faster llama.cpp mode. All engines returned the same highest-scoring token at each of the 1,184 tested positions. On Linux, PyTorch still led the 512-token fixtures on the final four-worker hosts. [Matched CPU forwards, model loads and matrix views](internal/benchcompare/leadership/evidence/hf-layout-cpu-20261205/README.md)

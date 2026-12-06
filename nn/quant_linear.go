@@ -3,6 +3,7 @@ package nn
 import (
 	"errors"
 	"fmt"
+	"math"
 	"sync"
 
 	"github.com/jxsl13/goai/backend"
@@ -95,6 +96,37 @@ func TryResidentBF16Group(ctx *backend.Context, x *tensor.Tensor, weights ...*Qu
 		}
 	}
 	return grouper.QMatMulResidentGroup(x, resident[:len(weights)])
+}
+
+// ResidentBF16ProjectionsFinite reports whether the CPU resident backend
+// proves all the given BF16 projections are finite for one F32 input row.
+func ResidentBF16ProjectionsFinite(x *tensor.Tensor, weights ...*QuantLinear) bool {
+	if backend.Default().Name() != backend.CPU || x == nil || x.Ndim() != 2 ||
+		x.Shape()[0] != 1 || x.Dtype() != tensor.F32 || !x.IsContiguous() {
+		return false
+	}
+	k := x.Shape()[1]
+	var maxBits uint32
+	for _, v := range x.Storage().F32()[x.Offset():][:k] {
+		maxBits = max(maxBits, math.Float32bits(v)&0x7fffffff)
+	}
+	if maxBits >= 0x7f800000 {
+		return false
+	}
+	maxInput := float64(math.Float32frombits(maxBits))
+	for _, w := range weights {
+		if w == nil || w.QT != gguf.BF16 || w.In != k {
+			return false
+		}
+		w.prepareResident()
+		bound, ok := w.res.(interface {
+			CanBoundF32Projection(maxInput float64, inputs, outputs int) bool
+		})
+		if !ok || !bound.CanBoundF32Projection(maxInput, w.In, w.Out) {
+			return false
+		}
+	}
+	return len(weights) > 0
 }
 
 // Close frees the device-resident weight buffer if one was uploaded. Idempotent; after Close the

@@ -15,9 +15,11 @@ import (
 )
 
 type residentBF16Weight struct {
-	mu     sync.RWMutex
-	packed []uint16
-	n, k   int
+	mu        sync.RWMutex
+	packed    []uint16
+	n, k      int
+	boundOnce sync.Once
+	maxWeight float64
 }
 
 // UploadQuant prepares a compact BF16 checkpoint matrix for repeated CPU products.
@@ -75,6 +77,29 @@ func (w *residentBF16Weight) QMatMul(x *tensor.Tensor) (*tensor.Tensor, error) {
 		return out, nil
 	}
 	return gguf.QMatMul(x, w.rawSnapshot(), gguf.BF16, n, k)
+}
+
+// CanBoundF32Projection checks the dimensions and proves the finite F32
+// accumulation cannot overflow for an input bounded by maxInput.
+func (w *residentBF16Weight) CanBoundF32Projection(maxInput float64, inputs, outputs int) bool {
+	if w.k != inputs || w.n != outputs || inputs > 1<<20 || !(maxInput >= 0 && maxInput <= math.MaxFloat32) {
+		return false
+	}
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	if w.packed == nil {
+		return false
+	}
+	w.boundOnce.Do(func() {
+		var maxBits uint16
+		for _, bits := range w.packed {
+			maxBits = max(maxBits, bits&0x7fff)
+		}
+		w.maxWeight = float64(math.Float32frombits(uint32(maxBits) << 16))
+	})
+	// At most 2²⁰ f32 updates have less than a factor of two total
+	// rounding amplification. This also bounds each individual product.
+	return maxInput*w.maxWeight*float64(inputs) <= math.MaxFloat32/2
 }
 
 func (w *residentBF16Weight) rawSnapshot() []byte {
