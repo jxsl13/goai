@@ -197,6 +197,12 @@ to 958.82 ms on EPYC 7763, and from 1473.35 to 838.60 ms on Neoverse
 N2. Every compared vocabulary logit matched bit for bit.
 [Native comparisons](https://github.com/jxsl13/goai/actions/runs/47642127381)
 
+At 256 tokens, the same exact native paths reduced SmolLM2 prefill
+from 6363.33 ms to 1117.69 ms on Xeon 6975P-C and from 2852.17 ms
+to 1587.23 ms on Neoverse V3. The four-worker Go builds returned
+bit-identical vocabulary logits.
+[Native comparisons](https://github.com/jxsl13/goai/actions/runs/47644859652)
+
 Reusing bounded raw BF16 input scratch lowered allocated bytes per
 32-token SmolLM2 forward from 75.55 MiB to 38.85 MiB on one Xeon
 6975P-C runner and two EPYC 7763 runners. At eight tokens the
@@ -319,6 +325,13 @@ same exact F64 AMX kernel. The paired TinyLlama median went from
 at 128 tokens. Every logit matched bit for bit in both the raw and
 resident comparisons. Raw-weight medians changed by less than 0.5%
 after sharing the kernel.
+
+The same exact AMX kernel also covers raw and compact resident prefill
+through 256 tokens. On M2 Pro, 256-token TinyLlama prefill fell from
+4447.98 ms to 1117.26 ms in the ordinary raw build, and from
+2305.45 ms to 1170.69 ms with compact resident BF16 weights.
+The Go builds returned bit-identical vocabulary logits in both
+comparisons.
 
 For stateless one-token BF16 inference on M2 Pro, the SIMD resident build used the value projection directly after proving the query and key projections finite. Warm TinyLlama median latency improved from 25.13 ms to 21.56 ms, with identical full logits. Four- and eight-token controls also matched exactly. The optimization applies to single-token `Forward` calls and has no KV cache to populate.
 
