@@ -221,6 +221,14 @@ per projection reduced exact TinyLlama prompt latency from 167.80 ms to
 and four alternating launch orders. All vocabulary logits matched bit
 for bit, including the one-, four-, and eight-token controls.
 
+Sharing resident BF16 weight decoding across six activation rows improved
+four exact F64 products on M2 Pro by 3.4–8.2%. With Go 1.27.4,
+`-tags bf16resident`, and eight workers, a 16×2048 by 2048×2048 product
+went from 0.811 ms to 0.745 ms and a 24×2048 by 2048×32000 product from
+10.621 ms to 9.936 ms. Both paths returned identical bits in every
+matrix case. The paired TinyLlama runs also returned identical logits
+at 1, 4, 8, 16, 24, and 32 tokens.
+
 For stateless one-token BF16 inference on M2 Pro, the SIMD resident build used the value projection directly after proving the query and key projections finite. Warm TinyLlama median latency improved from 25.13 ms to 21.56 ms, with identical full logits. Four- and eight-token controls also matched exactly. The optimization applies to single-token `Forward` calls and has no KV cache to populate.
 
 ## Native CPU BLAS on M2 Pro and Linux

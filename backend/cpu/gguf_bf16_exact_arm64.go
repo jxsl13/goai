@@ -63,6 +63,9 @@ func (w *residentBF16Weight) matmulF32Input(input, dst []float32, m int) {
 	})
 }
 
+//go:noescape
+func checkpointBF16F64WideTile6x8(x *float64, weights *uint16, dst *float32, k, lda, ldc int)
+
 func (w *residentBF16Weight) matmulWidened(input, dst []float32, m int) {
 	k, n := w.k, w.n
 	const tile = checkpointBF16Columns
@@ -73,8 +76,16 @@ func (w *residentBF16Weight) matmulWidened(input, dst []float32, m int) {
 	parallelWork(n/tile, m*k*tile, func(lo, hi int) {
 		for t := lo; t < hi; t++ {
 			weights, col := &w.packed[t*k*tile], t*tile
-			for row := 0; row < m; row += 4 {
+			row := 0
+			for ; row+6 <= m; row += 6 {
+				checkpointBF16F64WideTile6x8(&x[row*k], weights, &dst[row*n+col], k, k, n)
+			}
+			if row+4 <= m {
 				checkpointBF16F64WideTile4x8(&x[row*k], weights, &dst[row*n+col], k, k, n)
+				row += 4
+			}
+			if row < m {
+				checkpointBF16F64Tile2x8(&input[row*k], weights, &dst[row*n+col], k, k, n)
 			}
 		}
 	})
