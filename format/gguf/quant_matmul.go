@@ -194,6 +194,16 @@ func qmatmulParallelChunksAligned(n, workPerRow, alignment int, body func(lo, hi
 // partials before the public f32 result. Dequantization follows the ggml-verified path
 // (§R19/§R21).
 func QMatMul(x *tensor.Tensor, weight []byte, qt QuantType, n, k int) (*tensor.Tensor, error) {
+	return qMatMul(x, weight, qt, n, k, false)
+}
+
+// QMatMulF32 permits native float32 accumulation for supported quantized
+// products. It falls back to QMatMul's arithmetic if unavailable.
+func QMatMulF32(x *tensor.Tensor, weight []byte, qt QuantType, n, k int) (*tensor.Tensor, error) {
+	return qMatMul(x, weight, qt, n, k, true)
+}
+
+func qMatMul(x *tensor.Tensor, weight []byte, qt QuantType, n, k int, allowF32 bool) (*tensor.Tensor, error) {
 	if x.Ndim() != 2 || x.Shape()[1] != k {
 		return nil, fmt.Errorf("gguf: QMatMul x must be [M,%d], got %v", k, x.Shape())
 	}
@@ -539,6 +549,9 @@ func QMatMul(x *tensor.Tensor, weight []byte, qt QuantType, n, k int) (*tensor.T
 		case MXFP4:
 			dequantMXFP4Into(scratch, rowBits)
 		}
+	}
+	if allowF32 && xf32 != nil && (qt == Q4_K || qt == Q6_K) && quantDecodeAMXF32(xf32, outf, m, n, k, dequantInto) {
+		return out, nil
 	}
 	if xf32 != nil && (qt == Q4_K || qt == Q6_K) && quantDecodeExactAMX(xf32, outf, m, n, k, dequantInto) {
 		return out, nil
