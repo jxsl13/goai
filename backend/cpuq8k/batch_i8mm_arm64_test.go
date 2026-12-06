@@ -99,7 +99,7 @@ func TestI8MMShortGroupMatchesIndependent(t *testing.T) {
 	if !ok || !group.SupportsResidentQuantGroupRows(17) {
 		t.Skip("requires an Apple I8MM native projection group")
 	}
-	for _, rows := range []int{4, 5, 6, 17} {
+	for _, rows := range []int{4, 5, 6, 8, 17} {
 		t.Run(strconv.Itoa(rows), func(t *testing.T) {
 			testI8MMShortGroupRows(t, group, rows)
 		})

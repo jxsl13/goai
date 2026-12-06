@@ -219,39 +219,43 @@ static inline int32x4_t join_pair(int32x4_t a, int32x4_t b, int high) {
 
 typedef int8x16_t i8mm_panel[16][4];
 
-// Expand and transpose each weight block once, then reuse it across row pairs.
-static inline void pack_q4_i8mm(i8mm_panel panel, const q4_tile *w) {
+static inline void unpack_q4_i8mm_group(int8x16_t t[4], const q4_tile *w, int h, int j) {
   const uint8x16_t mask = vdupq_n_u8(15);
-  for (int h = 0; h < 4; ++h) {
-    for (int j = 0; j < 4; ++j) {
-      uint8x16_t a = vld1q_u8(w->q[h][2*j]);
-      uint8x16_t b = vld1q_u8(w->q[h][2*j+1]);
-      uint8x16_t lo_a = vandq_u8(a, mask), lo_b = vandq_u8(b, mask);
-      uint8x16_t hi_a = vshrq_n_u8(a, 4), hi_b = vshrq_n_u8(b, 4);
-      int8x16_t *t = panel[4*h+j];
-      t[0] = weight_zip(lo_a, lo_b, 0);
-      t[1] = weight_zip(lo_a, lo_b, 1);
-      t[2] = weight_zip(hi_a, hi_b, 0);
-      t[3] = weight_zip(hi_a, hi_b, 1);
-    }
-  }
+  uint8x16_t a = vld1q_u8(w->q[h][2*j]);
+  uint8x16_t b = vld1q_u8(w->q[h][2*j+1]);
+  uint8x16_t lo_a = vandq_u8(a, mask), lo_b = vandq_u8(b, mask);
+  uint8x16_t hi_a = vshrq_n_u8(a, 4), hi_b = vshrq_n_u8(b, 4);
+  t[0] = weight_zip(lo_a, lo_b, 0);
+  t[1] = weight_zip(lo_a, lo_b, 1);
+  t[2] = weight_zip(hi_a, hi_b, 0);
+  t[3] = weight_zip(hi_a, hi_b, 1);
+}
+
+static inline void unpack_q6_i8mm_group(int8x16_t t[4], const q6_tile *w, int h) {
+  uint8x16_t a = vld1q_u8(w->q[h][0]);
+  uint8x16_t b = vld1q_u8(w->q[h][1]);
+  uint8x16_t c = vld1q_u8(w->q[h][2]);
+  int8x16_t tail = vreinterpretq_s8_u8(vsliq_n_u8(a, vsliq_n_u8(b, c, 2), 2));
+  uint8x16_t q0 = vreinterpretq_u8_s8(vshrq_n_s8(vreinterpretq_s8_u8(a), 2));
+  uint8x16_t q1 = vreinterpretq_u8_s8(vshrq_n_s8(vreinterpretq_s8_u8(b), 2));
+  uint8x16_t q2 = vreinterpretq_u8_s8(vshrq_n_s8(vreinterpretq_s8_u8(c), 2));
+  uint8x16_t q3 = vreinterpretq_u8_s8(vshrq_n_s8(vshlq_n_s8(tail, 2), 2));
+  t[0] = weight_zip(q0, q1, 0);
+  t[1] = weight_zip(q0, q1, 1);
+  t[2] = weight_zip(q2, q3, 0);
+  t[3] = weight_zip(q2, q3, 1);
+}
+
+// Expand each block once when the prompt spans several output row tiles.
+static inline void pack_q4_i8mm(i8mm_panel panel, const q4_tile *w) {
+  for (int h = 0; h < 4; ++h)
+    for (int j = 0; j < 4; ++j)
+      unpack_q4_i8mm_group(panel[4*h+j], w, h, j);
 }
 
 static inline void pack_q6_i8mm(i8mm_panel panel, const q6_tile *w) {
-  for (int h = 0; h < 16; ++h) {
-    uint8x16_t a = vld1q_u8(w->q[h][0]);
-    uint8x16_t b = vld1q_u8(w->q[h][1]);
-    uint8x16_t c = vld1q_u8(w->q[h][2]);
-    int8x16_t tail = vreinterpretq_s8_u8(vsliq_n_u8(a, vsliq_n_u8(b, c, 2), 2));
-    uint8x16_t q0 = vreinterpretq_u8_s8(vshrq_n_s8(vreinterpretq_s8_u8(a), 2));
-    uint8x16_t q1 = vreinterpretq_u8_s8(vshrq_n_s8(vreinterpretq_s8_u8(b), 2));
-    uint8x16_t q2 = vreinterpretq_u8_s8(vshrq_n_s8(vreinterpretq_s8_u8(c), 2));
-    uint8x16_t q3 = vreinterpretq_u8_s8(vshrq_n_s8(vshlq_n_s8(tail, 2), 2));
-    panel[h][0] = weight_zip(q0, q1, 0);
-    panel[h][1] = weight_zip(q0, q1, 1);
-    panel[h][2] = weight_zip(q2, q3, 0);
-    panel[h][3] = weight_zip(q2, q3, 1);
-  }
+  for (int h = 0; h < 16; ++h)
+    unpack_q6_i8mm_group(panel[h], w, h);
 }
 
 #define I8MM_INLINE static inline I8MM __attribute__((always_inline))
@@ -259,13 +263,13 @@ static inline void pack_q6_i8mm(i8mm_panel panel, const q6_tile *w) {
 I8MM_INLINE void dot_q4_pairs(const q8k_activation *x, const q4_tile *w,
                              const i8mm_panel panel, const int8_t *input,
                              int blocks, int pairs, float32x4_t *out) {
-  int32x4_t sum01[3], sum23[3];
+  int32x4_t sum01[4], sum23[4];
   for (int p = 0; p < pairs; ++p) {
     sum01[p] = vdupq_n_s32(0);
     sum23[p] = vdupq_n_s32(0);
   }
   for (int h = 0; h < 4; ++h) {
-    int32x4_t lo01[3], lo23[3], hi01[3], hi23[3];
+    int32x4_t lo01[4], lo23[4], hi01[4], hi23[4];
     for (int p = 0; p < pairs; ++p) {
       lo01[p] = vdupq_n_s32(0);
       lo23[p] = vdupq_n_s32(0);
@@ -274,7 +278,12 @@ I8MM_INLINE void dot_q4_pairs(const q8k_activation *x, const q4_tile *w,
     }
     for (int j = 0; j < 4; ++j) {
       int off = h*128+j*16;
-      const int8x16_t *t = panel[4*h+j];
+      int8x16_t unpacked[4];
+      const int8x16_t *t = unpacked;
+      if (panel)
+        t = panel[4*h+j];
+      else
+        unpack_q4_i8mm_group(unpacked, w, h, j);
       for (int p = 0; p < pairs; ++p) {
         const int8_t *src = input + (size_t)p*blocks*512 + off;
         int8x16_t lo = vld1q_s8(src), hi = vld1q_s8(src+64);
@@ -309,13 +318,18 @@ I8MM_INLINE void dot_q4_pairs(const q8k_activation *x, const q4_tile *w,
 I8MM_INLINE void dot_q6_pairs(const q8k_activation *x, const q6_tile *w,
                              const i8mm_panel panel, const int8_t *input,
                              int blocks, int pairs, float32x4_t *out) {
-  int32x4_t sum01[3], sum23[3];
+  int32x4_t sum01[4], sum23[4];
   for (int p = 0; p < pairs; ++p) {
     sum01[p] = vdupq_n_s32(0);
     sum23[p] = vdupq_n_s32(0);
   }
   for (int h = 0; h < 16; ++h) {
-    const int8x16_t *t = panel[h];
+    int8x16_t unpacked[4];
+    const int8x16_t *t = unpacked;
+    if (panel)
+      t = panel[h];
+    else
+      unpack_q6_i8mm_group(unpacked, w, h);
     int32x4_t scale = signed_scales(w->scale[h]);
     for (int p = 0; p < pairs; ++p) {
       const int8_t *src = input + (size_t)p*blocks*512 + 32*h;
@@ -346,10 +360,12 @@ I8MM void q8k_matmat_i8mm(int q6, const uint8_t *weights, const q8k_activation *
   int paired = rows & ~1;
 #ifdef __APPLE__
   // Two row pairs reuse weight loads in the measured short-prompt range.
-  // Six rows fill three pairs, with no second pass over the weight panel.
+  // Eight rows consume the whole tile as each weight group is unpacked.
+  const int direct_rows = rows == 8;
   const int six_rows = rows == 6;
   const int four_rows = rows <= 32;
 #else
+  const int direct_rows = 0;
   const int six_rows = 0;
   const int four_rows = 0;
 #endif
@@ -362,6 +378,14 @@ I8MM void q8k_matmat_i8mm(int q6, const uint8_t *weights, const q8k_activation *
     for (int b = 0; b < blocks; ++b) {
       if (q6) {
         const q6_tile *w = (const q6_tile *)weights_tile + b;
+        if (direct_rows) {
+          float32x4_t z[8];
+          const int8_t *pair = input+(size_t)b*512;
+          dot_q6_pairs(x+b, w, NULL, pair, blocks, 4, z);
+          for (int row = 0; row < 8; ++row)
+            acc[row] = vaddq_f32(acc[row], z[row]);
+          continue;
+        }
         pack_q6_i8mm(panel, w);
         int row = 0;
         if (six_rows) {
@@ -390,6 +414,14 @@ I8MM void q8k_matmat_i8mm(int q6, const uint8_t *weights, const q8k_activation *
         }
       } else {
         const q4_tile *w = (const q4_tile *)weights_tile + b;
+        if (direct_rows) {
+          float32x4_t z[8];
+          const int8_t *pair = input+(size_t)b*512;
+          dot_q4_pairs(x+b, w, NULL, pair, blocks, 4, z);
+          for (int row = 0; row < 8; ++row)
+            acc[row] = vaddq_f32(acc[row], z[row]);
+          continue;
+        }
         pack_q4_i8mm(panel, w);
         int row = 0;
         if (six_rows) {
