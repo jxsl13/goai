@@ -2,10 +2,15 @@ package cpu
 
 import (
 	"fmt"
+	"math"
 
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/tensor"
 )
+
+// Installed by the measured Apple Accelerate path. Both products retain F64
+// accumulation when their source tensors are F32.
+var convGradDGEMM func(a, b, out []float64, m, k, n int, transposedA bool)
 
 // Optimized conv2d backward (§T460): the three gradients decompose onto the same
 // im2col + blocked-GEMM machinery as the forward (§T24b):
@@ -47,6 +52,8 @@ func conv2dBackwardKernel(ctx *backend.Context, in []*tensor.Tensor, attrs backe
 	xc, wcont, gc := x.Contiguous(), w.Contiguous(), g.Contiguous()
 	k := c * kh * kw
 	rows := n * ho * wo
+	useDGEMM := convGradDGEMM != nil && rows >= 512 && rows <= 8192 &&
+		f >= 16 && f <= 48 && k >= 24 && k <= 400 && convGradOperandsBounded(xc, wcont, gc)
 
 	// im2col of X (identical layout to the forward, §T24b) and dO as [rows, f],
 	// FUSED with the dXcols = dO·W band GEMM: dXcols row r needs only dO row r
@@ -66,7 +73,7 @@ func conv2dBackwardKernel(ctx *backend.Context, in []*tensor.Tensor, attrs backe
 	switch x.Dtype() {
 	case tensor.F64:
 		xs, gs := xc.Storage().F64(), gc.Storage().F64()
-		for i, v := range wcont.Storage().F64() {
+		for i, v := range wcont.Storage().F64()[:f*k] {
 			wmat[i] = float64(v)
 		}
 		parallelWork(rows, k+f+f*k, func(lo, hi int) {
@@ -75,12 +82,18 @@ func conv2dBackwardKernel(ctx *backend.Context, in []*tensor.Tensor, attrs backe
 		})
 	case tensor.F32:
 		xs, gs := xc.Storage().F32(), gc.Storage().F32()
-		for i, v := range wcont.Storage().F32() {
+		for i, v := range wcont.Storage().F32()[:f*k] {
 			wmat[i] = float64(v)
 		}
-		parallelWork(rows, k+f+f*k, func(lo, hi int) {
+		work := k + f
+		if !useDGEMM {
+			work += f * k
+		}
+		parallelWork(rows, work, func(lo, hi int) {
 			conv2dBwdFillBand(cols, dO, xs, gs, lo, hi, k, f, ho, wo, c, kh, kw, s, p, h, wd)
-			gemmF64Band(dO, wmat, dXcols, lo, hi, f, k)
+			if !useDGEMM {
+				gemmF64Band(dO, wmat, dXcols, lo, hi, f, k)
+			}
 		})
 	default:
 		return nil, fmt.Errorf("cpu: unsupported dtype %v", x.Dtype())
@@ -94,9 +107,15 @@ func conv2dBackwardKernel(ctx *backend.Context, in []*tensor.Tensor, attrs backe
 	dWtP := getF64(k * f)
 	defer putF64(dWtP)
 	dWt := *dWtP
-	parallelWork(k, rows*f, func(lo, hi int) {
-		gemmATF64Band(cols, dO, dWt, lo, hi, k, rows, f)
-	})
+	if useDGEMM {
+		// Submit each full matrix once and let Accelerate schedule its workers.
+		convGradDGEMM(dO, wmat, dXcols, rows, f, k, false)
+		convGradDGEMM(cols, dO, dWt, k, rows, f, true)
+	} else {
+		parallelWork(k, rows*f, func(lo, hi int) {
+			gemmATF64Band(cols, dO, dWt, lo, hi, k, rows, f)
+		})
+	}
 
 	// col2im scatter-add of dXcols + the dX store, fused per image (windows of the
 	// same image overlap; different images never share input pixels, so the dXf
@@ -205,6 +224,24 @@ func conv2dBackwardKernel(ctx *backend.Context, in []*tensor.Tensor, attrs backe
 		dB.SetF64(bsum[fi], fi)
 	}
 	return []*tensor.Tensor{dX, dW, dB}, nil
+}
+
+// Bound the F32 inputs before allowing a different F64 summation order. The
+// geometry cap and this magnitude cap keep the absolute error of the reordered
+// F64 products below the F32 gradient tolerance, including cancellation.
+func convGradOperandsBounded(operands ...*tensor.Tensor) bool {
+	const absLimit uint32 = 0x42000000 // float32(32)
+	for _, operand := range operands {
+		if operand.Dtype() != tensor.F32 {
+			return false
+		}
+		for _, value := range operand.Storage().F32()[:operand.Numel()] {
+			if math.Float32bits(value)&0x7fffffff > absLimit {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func init() {

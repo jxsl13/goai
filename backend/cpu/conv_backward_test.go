@@ -28,6 +28,7 @@ func TestConv2DBackwardCrossReference(t *testing.T) {
 		{2, 2, 9, 7, 3, 3, 2, 2, 1},
 		{1, 4, 6, 6, 8, 5, 5, 1, 2},
 		{3, 1, 7, 7, 2, 2, 2, 2, 0},
+		{2, 8, 16, 16, 16, 3, 3, 1, 1},
 	}
 	for _, dt := range []tensor.Dtype{tensor.F64, tensor.F32} {
 		tol := 1e-12
@@ -36,7 +37,12 @@ func TestConv2DBackwardCrossReference(t *testing.T) {
 		}
 		for _, tc := range cases {
 			x := tensor.New(dt, tensor.Shape{tc.n, tc.c, tc.h, tc.w})
-			w := tensor.New(dt, tensor.Shape{tc.f, tc.c, tc.kh, tc.kw})
+			// A contiguous prefix still owns the parent's larger backing slice.
+			weights := tensor.New(dt, tensor.Shape{tc.f + 1, tc.c, tc.kh, tc.kw})
+			w, err := weights.Slice(0, 0, tc.f)
+			if err != nil {
+				t.Fatal(err)
+			}
 			ho := (tc.h+2*tc.p-tc.kh)/tc.s + 1
 			wo := (tc.w+2*tc.p-tc.kw)/tc.s + 1
 			g := tensor.New(dt, tensor.Shape{tc.n, tc.f, ho, wo})

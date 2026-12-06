@@ -57,6 +57,9 @@ func init() {
 		}
 	}
 	gemmF32GemvAccel = accel.SGEMV
+	if m2ProjectionWorkers > 0 {
+		convGradDGEMM = accel.DGEMM
+	}
 }
 
 // matmulViewsF32 passes transpose flags, physical leading dimensions and
