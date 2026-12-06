@@ -39,3 +39,10 @@ type ResidentWeight interface {
 type ResidentQuantMatMuler interface {
 	UploadQuant(weight []byte, quantType uint32, n, k int) (ResidentWeight, error)
 }
+
+// ResidentQuantMatMulGrouper schedules two or three independent resident
+// projections for the same single-row activation. Output order matches weights.
+// The second result is false when the caller should run the projections separately.
+type ResidentQuantMatMulGrouper interface {
+	QMatMulResidentGroup(x *tensor.Tensor, weights []ResidentWeight) ([3]*tensor.Tensor, bool, error)
+}

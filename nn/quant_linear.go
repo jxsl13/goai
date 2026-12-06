@@ -38,14 +38,7 @@ func (q *QuantLinear) Forward(_ *backend.Context, x *tensor.Tensor) (*tensor.Ten
 	if x.Ndim() != 2 || x.Shape()[1] != q.In {
 		return nil, fmt.Errorf("nn: QuantLinear x must be [M,%d], got %v", q.In, x.Shape())
 	}
-	// Once: try to make the weight device-resident (uploaded a single time). Reused every call after.
-	q.resOnce.Do(func() {
-		if rb, ok := backend.Default().(backend.ResidentQuantMatMuler); ok {
-			if rw, err := rb.UploadQuant(q.Weight, uint32(q.QT), q.Out, q.In); err == nil {
-				q.res = rw
-			}
-		}
-	})
+	q.prepareResident()
 	if q.res != nil {
 		return q.res.QMatMul(asF32(x))
 	}
@@ -60,6 +53,48 @@ func (q *QuantLinear) Forward(_ *backend.Context, x *tensor.Tensor) (*tensor.Ten
 		// quant type not accelerated on this backend → fall through to the CPU reference
 	}
 	return gguf.QMatMul(x, q.Weight, q.QT, q.Out, q.In)
+}
+
+func (q *QuantLinear) prepareResident() {
+	// Once: try to make the weight device-resident (uploaded a single time). Reused every call after.
+	q.resOnce.Do(func() {
+		if rb, ok := backend.Default().(backend.ResidentQuantMatMuler); ok {
+			if rw, err := rb.UploadQuant(q.Weight, uint32(q.QT), q.Out, q.In); err == nil {
+				q.res = rw
+			}
+		}
+	})
+}
+
+// TryResidentBF16Group runs two or three independent BF16 decode projections
+// together when the active CPU backend can schedule their resident tiles.
+// The second result reports whether the group ran.
+func TryResidentBF16Group(ctx *backend.Context, x *tensor.Tensor, weights ...*QuantLinear) ([3]*tensor.Tensor, bool, error) {
+	var outs [3]*tensor.Tensor
+	if ctx == nil || ctx.Recorder != nil || ctx.Backend == nil || ctx.Backend.Name() != backend.CPU ||
+		x == nil || x.Ndim() != 2 || x.Shape()[0] != 1 || x.Dtype() != tensor.F32 || !x.IsContiguous() ||
+		len(weights) < 2 || len(weights) > len(outs) {
+		return outs, false, nil
+	}
+	b := backend.Default()
+	grouper, ok := b.(backend.ResidentQuantMatMulGrouper)
+	if !ok || b.Name() != backend.CPU {
+		return outs, false, nil
+	}
+	for _, weight := range weights {
+		if weight == nil || weight.QT != gguf.BF16 || weight.In != x.Shape()[1] {
+			return outs, false, nil
+		}
+	}
+	var resident [3]backend.ResidentWeight
+	for i, weight := range weights {
+		weight.prepareResident()
+		resident[i] = weight.res
+		if resident[i] == nil {
+			return outs, false, nil
+		}
+	}
+	return grouper.QMatMulResidentGroup(x, resident[:len(weights)])
 }
 
 // Close frees the device-resident weight buffer if one was uploaded. Idempotent; after Close the
