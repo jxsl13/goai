@@ -19,7 +19,7 @@ func TestBF16NativeMixedDecodeMatchesPortableBits(t *testing.T) {
 		value := float32((i*23)%97-48) / 64
 		binary.LittleEndian.PutUint16(raw[2*i:], uint16(math.Float32bits(value)>>16))
 	}
-	rowsToTest := []int{3, 5, 6, 7, 8}
+	rowsToTest := []int{2, 3, 5, 6, 7, 8}
 	if runtime.GOARCH == "arm64" {
 		rowsToTest = append(rowsToTest, 9, 12, 16, 24, 31, 32)
 	}

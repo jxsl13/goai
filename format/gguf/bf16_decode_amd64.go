@@ -30,6 +30,10 @@ func directBF16MixedTile(input []float32, weights []byte, output []float32, m, n
 	}
 }
 
+func bf16DecodePairNative(input []float32, weights []byte, output []float32) bool {
+	return bf16DecodeMixedNative(input, weights, output, 2, len(output)/2, len(input)/2)
+}
+
 func bf16DecodeEightNative(input []float32, weights []byte, output []float32) bool {
 	return bf16DecodeMixedNative(input, weights, output, 8, len(output)/8, len(input)/8)
 }
