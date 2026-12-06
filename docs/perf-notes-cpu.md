@@ -771,8 +771,10 @@ and dequantized weights to F16 before multiplying in AMX with F32
 accumulation. Packing weights directly from the quantized blocks avoids an
 intermediate F32 panel.
 
-The path uses 32-row and 32-column tiles, supports up to 16,384 input
-features, and requires at least 128 output columns. It uses fewer rows per
+The path uses 32-row and 32-column tiles and supports up to 16,384 input
+features. It accepts prompts with at least 16 rows and pads incomplete
+activation tiles. It requires a multiple of 32 output columns and at least
+128 columns. It uses fewer rows per
 chunk for wide projections to keep packed activation scratch within 8 MiB.
 Inputs that do not fit those tiles, or results containing NaN or infinity, use the existing F32 or exact path. The default build and direct
 `gguf.QMatMul` calls retain their existing arithmetic.

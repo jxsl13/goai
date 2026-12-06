@@ -16,6 +16,12 @@ func TestHalfAMXMatchesRoundedOperands(t *testing.T) {
 	t.Run("full", func(t *testing.T) {
 		checkHalfAMX(t, 64, 128, nil)
 	})
+	t.Run("partial-first-tile", func(t *testing.T) {
+		checkHalfAMX(t, 17, 512, nil)
+	})
+	t.Run("partial-final-chunk", func(t *testing.T) {
+		checkHalfAMX(t, 513, 128, []int{0, 511, 512})
+	})
 	t.Run("wide", func(t *testing.T) {
 		// 8 MiB of activation scratch holds 448 tiled rows at this width.
 		// Check both sides of that split and the end of the last chunk.
