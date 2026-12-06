@@ -59,6 +59,8 @@ On M2 Pro with eight workers, TinyLlama 1.1B with exact BF16 GGUF weights took 4
 
 On two Xeon 6975P-C runners, grouped resident BF16 Q/K/V and SwiGLU projections reduced SmolLM2-135M-Instruct one-token forward latency from 16.52–17.72 ms to 13.18–14.13 ms across six prompt and runner pairs. PyTorch 2.15 CPU took 26.84–28.25 ms. All GoAI logits matched exactly at one, two, four, and eight tokens. This path uses Go SIMD on amd64. [Paired trained-model results](https://github.com/jxsl13/goai/actions/runs/47592907298)
 
+The default amd64 build also decodes one BF16 activation row directly, without requiring the Go SIMD experiment. SmolLM2 took 33.97–36.01 ms on EPYC 7763 and 19.55–21.24 ms on EPYC 9V45, down from 98.92–104.52 ms and 56.12–58.75 ms. Both GoAI revisions returned exact matching logits at one, four, and eight tokens. PyTorch 2.15 CPU led the four- and eight-token controls on both hosts. [Native amd64 operator and model results](https://github.com/jxsl13/goai/actions/runs/47595505943)
+
 ## Native CPU BLAS on M2 Pro and Linux
 
 On M2 Pro, the 512-token SmolLM2 float32 prompt took **127.50 ms** with checkpoint-layout weights and the BLAS route, compared with 150.10 ms for legacy loading, 137.82 ms for PyTorch and 137.18 ms for the faster llama.cpp mode. All engines returned the same highest-scoring token at each of the 1,184 tested positions. On Linux, PyTorch still led the 512-token fixtures on the final four-worker hosts. [Matched CPU forwards, model loads and matrix views](internal/benchcompare/leadership/evidence/hf-layout-cpu-20261205/README.md)

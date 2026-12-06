@@ -1,21 +1,24 @@
+//go:build amd64 || arm64
+
 package gguf
 
 import (
 	"encoding/binary"
 	"fmt"
 	"math"
+	"runtime"
 	"testing"
 )
 
 func TestBF16NativeDecodeMatchesPortableBits(t *testing.T) {
-	kernels := []struct {
+	type nativeKernel struct {
 		rows int
 		run  func([]float32, []byte, []float32) bool
-	}{
-		{1, bf16DecodeNative},
-		{2, bf16DecodePairNative},
-		{4, bf16DecodeFourNative},
-		{8, bf16DecodeEightNative},
+	}
+	kernels := []nativeKernel{{1, bf16DecodeNative}}
+	if runtime.GOARCH == "arm64" {
+		kernels = append(kernels, nativeKernel{2, bf16DecodePairNative},
+			nativeKernel{4, bf16DecodeFourNative}, nativeKernel{8, bf16DecodeEightNative})
 	}
 	for _, kernel := range kernels {
 		for _, shape := range [][2]int{{17, 12}, {1025, 132}} {
@@ -45,7 +48,7 @@ func TestBF16NativeDecodeMatchesPortableBits(t *testing.T) {
 
 					got := make([]float32, kernel.rows*n)
 					if !kernel.run(x, raw, got) {
-						t.Fatal("BF16 decode did not use the ARM64 kernel")
+						t.Fatal("BF16 decode did not use the native kernel")
 					}
 					for col := range n {
 						weights := raw[col*k*2:][:k*2]
