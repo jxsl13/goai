@@ -3,6 +3,7 @@ package cpu
 import (
 	"fmt"
 	"math"
+	"runtime"
 	"sync"
 
 	"github.com/jxsl13/goai/backend"
@@ -410,7 +411,7 @@ func ropeApplyKernel(ctx *backend.Context, q *tensor.Tensor, attrs backend.Attrs
 func ropeApply[T normFloat](x, out []T, seq, width, heads, half, posOff int,
 	posDiv float64, inv, zeta []float64, fk ropeFreqKey, downscale, backward bool) {
 	hd := 2 * half
-	parallelWork(seq, width*8, func(plo, phi int) {
+	apply := func(plo, phi int) {
 		var sc []float64
 		if zeta != nil {
 			sc = make([]float64, half)
@@ -463,7 +464,17 @@ func ropeApply[T normFloat](x, out []T, seq, width, heads, half, posOff int,
 				}
 			}
 		}
-	})
+	}
+	// At the measured Apple Silicon worker count, warming the pool costs
+	// more than rotating these short F32 prompt rows on the caller's core.
+	if runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" && f32NativeKernels && !backward && zeta == nil &&
+		seq >= 4 && seq < 16 && width <= (1<<15)/seq && runtime.GOMAXPROCS(0) == 8 {
+		if _, ok := any(x).([]float32); ok {
+			apply(0, seq)
+			return
+		}
+	}
+	parallelWork(seq, width*8, apply)
 }
 
 // decayTable precomputes γ^d with the SAME math.Pow calls ref makes per pair.
