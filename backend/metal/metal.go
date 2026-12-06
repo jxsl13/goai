@@ -5758,8 +5758,9 @@ func (r *Recorder) FlashMM(q, k, v, o *DeviceBuffer, sq, sk, dm, heads, kvHeads,
 	return nil
 }
 
-// SetFlashMM enables or disables matrix-unit attention, including cached-prompt score
-// computation on supported devices. Disabling it selects the established reference path.
+// SetFlashMM enables or disables matrix-unit attention on supported devices.
+// Tiled prefill can use a different float32 reduction order. Disabling this
+// selects the ordinary attention path.
 func SetFlashMM(on bool) {
 	v := C.int(0)
 	if on {
