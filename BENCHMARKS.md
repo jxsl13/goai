@@ -978,6 +978,14 @@ A December 6 retest on the same M2 Pro geometry measured 18.38 ms for Metal `Los
 
 On the same M2 Pro GPT geometry, running the independent input and weight gradients concurrently reduced CPU objective time from 49.90 ms to 46.19 ms with eight workers. PyTorch 2.15 CPU measured 42.86 ms with eight threads. Six order-balanced campaigns excluded three warm-up steps per arm. The GoAI loss and all 77 parameter gradients matched byte for byte.
 
+On M2 Pro, the CPU GPT AdamW session can reuse its temporary F32 buffers
+between steps. On the geometry above, the median of eight alternating
+campaigns fell from 54.51 ms to 51.80 ms and Go allocation traffic from
+253.08 MB to 16.26 MB per step. The workspace holds at most 256 MiB until
+the session closes. The session returns each loss in ordinary storage,
+and the regression test checks retained losses and updated parameters
+against the original path.
+
 | Objective + F32 AdamW | GoAI host-state control | GoAI resident session | PyTorch | Verdict |
 |---|---:|---:|---:|---|
 | Apple GPU | 9,081 tok/s | **16,485 tok/s** (15.530 ms) | torch-mps 9,889 tok/s (25.888 ms) | **GoAI 1.667×** |
