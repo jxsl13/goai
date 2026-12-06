@@ -14,7 +14,7 @@ func TestResidentBF16AMXMatchesNEON(t *testing.T) {
 		t.Skip("AMX quad loads unavailable")
 	}
 	random := rand.New(rand.NewPCG(1, 2))
-	for _, m := range []int{32, 33, 36, 63, 64, 124, 128, 255, 256} {
+	for _, m := range []int{32, 33, 36, 63, 64, 124, 128, 255, 256, 257, 288, 289, 384, 512, 513} {
 		t.Run(fmt.Sprint(m), func(t *testing.T) {
 			const n, k = 160, 132
 			w := residentBF16Weight{k: k, n: n, packed: make([]uint16, k*n)}
