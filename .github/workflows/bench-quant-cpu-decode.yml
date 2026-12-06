@@ -44,6 +44,7 @@ jobs:
             "$RUNNER_TEMP/team-stress"
           done
           CGO_ENABLED=1 GOEXPERIMENT=simd go test -tags q8k -race -cpu=1,4 -count=1 ./backend/cpuq8k
+          CGO_ENABLED=1 GOEXPERIMENT=simd go test -tags 'q8k q8ki8mm amxhalf' -race -cpu=1,4 -count=1 ./backend/cpuq8k
 
   compare:
     name: CPU decode / ${{ matrix.os }}

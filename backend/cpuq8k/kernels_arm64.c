@@ -170,7 +170,11 @@ int q8k_quantize(const float *x, q8k_activation *dst, int blocks) {
 
 #ifdef GOAI_Q8K_I8MM
 int q8k_has_i8mm(void) {
+#ifdef __APPLE__
+  return feature("hw.optional.arm.FEAT_I8MM");
+#else
   return (getauxval(AT_HWCAP2) & HWCAP2_I8MM) != 0;
+#endif
 }
 
 #ifdef __clang__

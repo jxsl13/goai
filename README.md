@@ -233,12 +233,14 @@ width to be divisible by 16. The kernel requests permission for AMX tile data
 from Linux. Other batches, unavailable AMX support, and activations that cannot
 be quantized use the existing CPU computation.
 
-On Linux arm64 with I8MM, build with cgo and `-tags 'q8k q8ki8mm'` to use
+On Linux arm64 or Apple Silicon with I8MM, build with cgo and `-tags 'q8k q8ki8mm'` to use
 Q8_K activations for Q4_K and Q6_K prefill with 16–512 tokens.
 
 On Apple M2, build with cgo, `GOEXPERIMENT=simd`, and `-tags 'q8k amxhalf'`
 to use half-operand AMX for eligible prompt projections and Q8_K activations
 for single-token decoding with the same CPUQ8K backend.
+With both `q8ki8mm` and `amxhalf` enabled, eligible prompts of up to
+32 tokens use I8MM. Longer prompts use half AMX.
 
 Large CPUQ8K projections reuse native workers across weight handles. The caller computes a range of output rows, and workers poll for up to 400 µs between projections before parking. The pool observes `GOMAXPROCS`, the logical CPU count and, on Apple silicon, the performance-core count reported by macOS. On M2 Pro a single group uses at most the core count per performance L2 cache. Overlapping projections share available helpers. When independent callers fill the CPU limit, the Go row scheduler handles the busy period. An unshared projection restores native dispatch. Closing the last handle retires the workers.
 

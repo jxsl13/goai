@@ -13,7 +13,7 @@ import (
 )
 
 func TestPreparedAMXHalfPrefill(t *testing.T) {
-	const rows, n, k = 32, 128, 256
+	const rows, n, k = 64, 128, 256
 	if !bf16amx.Eligible(rows, n, k) {
 		t.Skip("requires physical M2 AMX")
 	}

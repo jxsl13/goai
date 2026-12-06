@@ -169,8 +169,12 @@ func (w *weight) QMatMul(x *tensor.Tensor) (*tensor.Tensor, error) {
 		if batch := w.tryIntelBatch(x); batch != nil {
 			return batch, nil
 		}
-		if batch := w.tryI8MMBatch(x); batch != nil {
-			return batch, nil
+		// On M2, I8MM wins for a single AMX-sized prompt tile. When
+		// both paths are enabled, use half AMX for longer prompts.
+		if !useAMXHalfPrefill || x.Shape()[0] <= 32 {
+			if batch := w.tryI8MMBatch(x); batch != nil {
+				return batch, nil
+			}
 		}
 		if useAMXHalfPrefill {
 			return gguf.QMatMulF32(x, w.original(), w.qt, w.rows, w.cols)
