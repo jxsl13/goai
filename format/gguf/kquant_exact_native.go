@@ -12,7 +12,7 @@ type quantF64Scratch struct {
 var quantF64Panels = sync.Pool{New: func() any { return new(quantF64Scratch) }}
 var quantF64Inputs = sync.Pool{New: func() any { return new([]float64) }}
 
-func packNativeQuantInput(dst []float64, input []float32, m, k, rows int) {
+func packNativeQuantInput[F float32 | float64](dst []F, input []float32, m, k, rows int) {
 	// Adjacent packed values belong to the same feature of different rows.
 	qmatmulParallelChunks(m/rows, rows*k, func(lo, hi int) {
 		for tile := lo; tile < hi; tile++ {
@@ -21,7 +21,7 @@ func packNativeQuantInput(dst []float64, input []float32, m, k, rows int) {
 			for feature := range k {
 				values := panel[feature*rows:][:rows]
 				for row := range rows {
-					values[row] = float64(src[row*k+feature])
+					values[row] = F(src[row*k+feature])
 				}
 			}
 		}
