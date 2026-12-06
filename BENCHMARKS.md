@@ -243,6 +243,13 @@ went from 0.811 ms to 0.745 ms and a 24×2048 by 2048×32000 product from
 matrix case. The paired TinyLlama runs also returned identical logits
 at 1, 4, 8, 16, 24, and 32 tokens.
 
+In the ordinary ARM64 build on M2 Pro, exact raw BF16 TinyLlama
+prefill took 430.28 ms at 40 tokens, 455.70 ms at 48, 532.40 ms at 56,
+and 633.11 ms at 64. The previous builds took 964.25 ms, 982.61 ms,
+1253.62 ms, and 1233.81 ms respectively. The paired measurements used
+Go 1.27.4, eight workers, and two prompts across four alternating
+launch orders. Every vocabulary logit matched bit for bit.
+
 For stateless one-token BF16 inference on M2 Pro, the SIMD resident build used the value projection directly after proving the query and key projections finite. Warm TinyLlama median latency improved from 25.13 ms to 21.56 ms, with identical full logits. Four- and eight-token controls also matched exactly. The optimization applies to single-token `Forward` calls and has no KV cache to populate.
 
 ## Native CPU BLAS on M2 Pro and Linux
