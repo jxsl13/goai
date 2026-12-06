@@ -840,23 +840,43 @@ func mhaBwdGemmBand(q, g, dQ, pack []float32, partK, partV []float32, geo mhaGeo
 		}
 		clear(dar[jmax:])
 	}
-	// dQ band = dS·K → disjoint dQ rows.
-	gemmF32Rows(da, kh, dqb, 0, iN, seq, dk)
+	// dQ band = dS·K. Fully masked right-hand rows can be omitted from
+	// the contraction if their K values are finite.
+	compactDQ := mhaTrimCausalBackward && jHi < seq && !mhaExceptionalF32(kh[jHi*dk:], false)
+	if compactDQ {
+		for r := range iN {
+			copy(dat[r*jHi:][:jHi], da[r*seq:][:jHi])
+		}
+		gemmF32Rows(dat, kh, dqb, 0, iN, jHi, dk)
+	}
+	// Preserve the full contraction when adding the omitted zeros could
+	// change the sign of a zero or an exceptional result.
+	if !compactDQ || mhaExceptionalF32(dqb, true) {
+		gemmF32Rows(da, kh, dqb, 0, iN, seq, dk)
+	}
 	for r := range iN {
 		copy(dQ[(i0+r)*dm+qOff:(i0+r)*dm+qOff+dk], dqb[r*dk:(r+1)*dk])
 	}
-	// Band partials: dV += Pᵀ·dO, dK += dSᵀ·Q — as store-semantics gemms into
-	// this band's own slots, via the [seq,iN] transposes of P and dS.
+	// dV and dK outside the band's causal prefix sum only zeros when
+	// packed dO and Q are finite.
+	live := seq
+	if mhaTrimCausalBackward && jHi < seq && !mhaExceptionalF32(qb, false) && !mhaExceptionalF32(gb, false) {
+		live = jHi
+	}
 	for r := range iN {
 		pr := sb[r*seq : (r+1)*seq : (r+1)*seq]
 		dar := da[r*seq : (r+1)*seq : (r+1)*seq]
-		for j := range seq {
+		for j := range live {
 			pt[j*iN+r] = pr[j]
 			dat[j*iN+r] = dar[j]
 		}
 	}
-	gemmF32Rows(pt, gb, partV, 0, seq, iN, dk)
-	gemmF32Rows(dat, qb, partK, 0, seq, iN, dk)
+	gemmF32Rows(pt, gb, partV, 0, live, iN, dk)
+	gemmF32Rows(dat, qb, partK, 0, live, iN, dk)
+	if live < seq {
+		clear(partV[live*dk:])
+		clear(partK[live*dk:])
+	}
 }
 
 // mhaBwdScratch is the per-worker scratch of one backward head pass.
