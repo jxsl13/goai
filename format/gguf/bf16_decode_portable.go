@@ -11,3 +11,5 @@ func bf16DecodeEightNative(_ []float32, _ []byte, _ []float32) bool { return fal
 func bf16DecodeMixedNative(_ []float32, _ []byte, _ []float32, _, _, _ int) bool { return false }
 
 func bf16DecodePairNative(_ []float32, _ []byte, _ []float32) bool { return false }
+
+func bf16DecodeGatherBatch([]float32, []byte, []float32, int, int, int) bool { return false }

@@ -143,6 +143,22 @@ gather kernel reduced one-token SmolLM2 latency on Xeon 6975P-C from
 The kernel uses canonical weights directly, with no resident packed copy.
 [Paired default-build measurements](https://github.com/jxsl13/goai/actions/runs/47626298585)
 
+On Xeon 6975P-C, sharing raw BF16 weight gathers across input rows in
+the ordinary Go build reduced SmolLM2 latency from 50.55–52.67 ms to
+24.27–25.32 ms at two tokens, from 80.80–90.17 ms to 29.12–29.98 ms at
+four, and from 155.38–167.85 ms to 50.18–51.39 ms at eight. The vocabulary
+logits matched bit for bit. PyTorch CPU led the eight-token comparison,
+and qualified llama.cpp modes led all three lengths. These gathers are
+enabled on Linux Intel CPUs with AVX-512 BF16 support.
+[Native comparisons and exact logit checks](https://github.com/jxsl13/goai/actions/runs/47627364240)
+
+With the same shapes and compiler, fetching two adjacent BF16 weights per
+gather brought the one-token range from 23.96–24.98 ms to 22.13–22.88 ms
+and the eight-token range from 52.91–53.71 ms to 47.04–48.05 ms across two
+Xeon 6975P-C runners. Two- and four-token prompts also improved on both
+runners, with bit-identical vocabulary logits in every paired comparison.
+[Paired adjacent-weight trial](https://github.com/jxsl13/goai/actions/runs/47628605170)
+
 With the ordinary Go toolchain build and the optional `bf16resident` tag,
 AVX-512 amd64 can keep compact packed weights and accumulate in F64.
 Across two Xeon 6975P-C runners, SmolLM2 took 14.82–16.71 ms for one token
