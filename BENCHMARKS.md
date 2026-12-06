@@ -159,6 +159,13 @@ Xeon 6975P-C runners. Two- and four-token prompts also improved on both
 runners, with bit-identical vocabulary logits in every paired comparison.
 [Paired adjacent-weight trial](https://github.com/jxsl13/goai/actions/runs/47628605170)
 
+Using one gather for all eight activation rows lowered the eight-token
+range from 47.96–48.98 ms to 41.75–42.72 ms on two Xeon 6975P-C runners,
+with bit-identical logits. PyTorch CPU took 45.27–47.53 ms and led none
+of the six pairs. Qualified llama.cpp configurations took 25.47–29.11 ms.
+The four-token control stayed near 30 ms.
+[Paired eight-row trial](https://github.com/jxsl13/goai/actions/runs/47629608734)
+
 With the ordinary Go toolchain build and the optional `bf16resident` tag,
 AVX-512 amd64 can keep compact packed weights and accumulate in F64.
 Across two Xeon 6975P-C runners, SmolLM2 took 14.82–16.71 ms for one token
