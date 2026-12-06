@@ -59,6 +59,22 @@ func TestGPTLossAndGradPortableParity(t *testing.T) {
 	for i, parameter := range model.Params() {
 		closeGPTLossGradF64(t, "parameter gradient", gotGrads[i], tape.Grad(parameter))
 	}
+
+	cachedLoss, cachedGrads, err := model.LossAndGradWithAttentionCache(
+		backend.NewContext().WithBackend(be), golden.Tokens, targets, 64<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cachedGrads) != len(gotGrads) {
+		t.Fatalf("cached fallback returned %d gradients, want %d", len(cachedGrads), len(gotGrads))
+	}
+	closeGPTLossGradF64(t, "cached fallback loss", cachedLoss, gotLoss)
+	for i, grad := range gotGrads {
+		closeGPTLossGradF64(t, "cached fallback gradient", cachedGrads[i], grad)
+	}
+	if _, _, err := model.LossAndGradWithAttentionCache(nil, golden.Tokens, targets, -1); err == nil {
+		t.Fatal("LossAndGradWithAttentionCache accepted a negative budget")
+	}
 }
 
 func TestGPTLossAndGradCapabilityFallbackAndRecorderIsolation(t *testing.T) {

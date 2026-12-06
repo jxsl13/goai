@@ -512,6 +512,22 @@ func (s *GPTAdamWSession) Close() error {
 // exactly the same order as Params. The method owns a private tape, so it is an
 // eager objective boundary even when ctx already carries a recorder.
 func (g *GPT) LossAndGrad(ctx *backend.Context, tokens []int, targets *tensor.Tensor) (*tensor.Tensor, []*tensor.Tensor, error) {
+	return g.lossAndGrad(ctx, tokens, targets, 0)
+}
+
+// LossAndGradWithAttentionCache is LossAndGrad with a budget for retaining
+// forward attention probabilities on supported backends. maxBytes bounds the
+// capacity of the retained probability buffers, independent of other training
+// storage. The cache uses more memory to reduce backward work. A zero budget
+// or an unsupported configuration uses ordinary recomputation.
+func (g *GPT) LossAndGradWithAttentionCache(ctx *backend.Context, tokens []int, targets *tensor.Tensor, maxBytes int) (*tensor.Tensor, []*tensor.Tensor, error) {
+	if maxBytes < 0 {
+		return nil, nil, fmt.Errorf("nlp: GPT attention cache budget must be non-negative")
+	}
+	return g.lossAndGrad(ctx, tokens, targets, maxBytes)
+}
+
+func (g *GPT) lossAndGrad(ctx *backend.Context, tokens []int, targets *tensor.Tensor, attentionBytes int) (*tensor.Tensor, []*tensor.Tensor, error) {
 	if g == nil {
 		return nil, nil, fmt.Errorf("nlp: GPT.LossAndGrad called on nil model")
 	}
@@ -558,6 +574,17 @@ func (g *GPT) LossAndGrad(ctx *backend.Context, tokens []int, targets *tensor.Te
 		}
 	}
 
+	if attentionBytes > 0 && ctx.Recorder == nil && len(g.LayerBackends) == 0 && !ctx.HasOpBackendOverrides() &&
+		g.Config.Heads > 0 && g.Config.Dim/g.Config.Heads == 64 && g.TokEmb != nil && g.TokEmb.Dtype() == tensor.F32 {
+		if provider, ok := ctx.Backend.(interface {
+			GPTAttentionScope(*backend.Context, int, int) (backend.Backend, func())
+		}); ok {
+			if scoped, close := provider.GPTAttentionScope(ctx, len(tokens), attentionBytes); scoped != nil {
+				defer close()
+				ctx = ctx.WithBackend(scoped)
+			}
+		}
+	}
 	tape := autograd.NewTapeOn(ctx.Backend)
 	recording := ctx.WithRecorder(tape)
 	logits, err := g.Forward(recording, tokens)

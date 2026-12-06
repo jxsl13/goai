@@ -51,3 +51,20 @@ func exampleGPTParameters(cfg nlp.GPTConfig) map[string]*tensor.Tensor {
 		"head":               zeros(cfg.Dim, cfg.Vocab),
 	}
 }
+
+func ExampleGPT_LossAndGradWithAttentionCache() {
+	cfg := nlp.GPTConfig{Vocab: 4, Ctx: 2, Dim: 2, Heads: 1, Layers: 1, Eps: 1e-5}
+	model, err := nlp.FromSafetensors(cfg, exampleGPTParameters(cfg))
+	if err != nil {
+		panic(err)
+	}
+	targets := tensor.New(tensor.F32, tensor.Shape{2})
+	targets.SetF64(1, 0)
+	targets.SetF64(2, 1)
+	loss, grads, err := model.LossAndGradWithAttentionCache(backend.NewContext(), []int{0, 1}, targets, 512<<20)
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(loss.Numel(), len(grads))
+	// Output: 1 17
+}

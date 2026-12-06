@@ -99,7 +99,11 @@ func mhaKernelCPU(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs
 	case f32NativeKernels && sq >= mhaGemmMinSeq:
 		// Perf builds: route the two per-head matmuls (QKᵀ, A·V) through the
 		// f32-native SIMD gemmF32 (ADR-0021/0026 tolerance, not ulps-exact).
-		mhaFwdGemmF32(qc.Storage().F32(), kc.Storage().F32(), vc.Storage().F32(), out.Storage().F32(), geo)
+		var saved *gptSavedAttention
+		if scope, ok := ctx.Backend.(*gptAttentionBackend); ok {
+			saved = scope.retain(q, k, v, pa, geo)
+		}
+		mhaFwdGemmF32Saved(qc.Storage().F32(), kc.Storage().F32(), vc.Storage().F32(), out.Storage().F32(), geo, saved)
 	default:
 		qf, kf, vf, dst := qc.Storage().F32(), kc.Storage().F32(), vc.Storage().F32(), out.Storage().F32()
 		if !singleKeyDecodeF32(qf, kf, vf, dst, geo) && !groupedDecodeF32(qf, kf, vf, dst, geo) {
@@ -132,6 +136,10 @@ const mhaGemmMinSeq = 16
 // (scores) or zeroed (weights), and uniform per-row work keeps the static
 // chunking balanced.
 func mhaFwdGemmF32(q, k, v, out []float32, g mhaGeo) {
+	mhaFwdGemmF32Saved(q, k, v, out, g, nil)
+}
+
+func mhaFwdGemmF32Saved(q, k, v, out []float32, g mhaGeo, saved *gptSavedAttention) {
 	sq, sk, dk, kvDM := g.sq, g.sk, g.dk, g.kvDM
 	kvHeads := g.heads / g.rep
 	ktP, vhP := getF32Raw(kvHeads*dk*sk), getF32Raw(kvHeads*sk*dk) // fully overwritten
@@ -170,13 +178,13 @@ func mhaFwdGemmF32(q, k, v, out []float32, g mhaGeo) {
 			h, b := t%g.heads, bands-1-t/g.heads
 			i0 := b * mhaFwdBandRows
 			iN := min(mhaFwdBandRows, sq-i0)
-			mhaFwdGemmBand(q, kt, vh, out, g, h, i0, iN)
+			mhaFwdGemmBand(q, kt, vh, out, g, h, i0, iN, saved)
 		}
 	})
 }
 
 // mhaFwdGemmBand runs the forward pipeline for rows [i0,i0+iN) of head h.
-func mhaFwdGemmBand(q, kt, vh, out []float32, g mhaGeo, h, i0, iN int) {
+func mhaFwdGemmBand(q, kt, vh, out []float32, g mhaGeo, h, i0, iN int, saved *gptSavedAttention) {
 	sk, dk, dm := g.sk, g.dk, g.dm
 	accelerated := mhaAcceleratedBand(g)
 	kv := h / g.rep
@@ -199,8 +207,29 @@ func mhaFwdGemmBand(q, kt, vh, out []float32, g mhaGeo, h, i0, iN int) {
 	if g.causal {
 		jHi = min((g.off+i0+iN+15)&^15, sk)
 	}
+	var slot []float32
+	var width int
+	if saved != nil {
+		slot, width = saved.rows(h, i0, iN)
+		if mhaBandAccelerateView(qb, kth, slot, iN, dk, jHi, dk, sk, width, false) {
+			band := g
+			band.sk = width
+			mhaSoftmaxBandF32(slot, band, h, i0, iN)
+			if mhaBandAccelerateView(slot, vhh, ob, iN, jHi, dk, width, dk, dk, false) {
+				for r := range iN {
+					copy(out[(i0+r)*dm+qOff:(i0+r)*dm+qOff+dk], ob[r*dk:(r+1)*dk])
+				}
+				return
+			}
+		}
+	}
 	mhaBandProduct(accelerated, qb, kth, sb, iN, dk, sk, jHi)
 	mhaSoftmaxBandF32(sb, g, h, i0, iN)
+	if slot != nil {
+		for r := range iN {
+			copy(slot[r*width:][:width], sb[r*sk:][:width])
+		}
+	}
 	// P·V. The score gemm above is column-bounded to jHi but the P·V contraction was
 	// not — it multiplied the full sk columns even though the softmax zeroed every
 	// weight in [jHi, sk) (every band row's jmax ≤ jHi). P·V is the larger of the two
@@ -683,8 +712,15 @@ func mhaBackwardKernelCPU(ctx *backend.Context, in []*tensor.Tensor, attrs backe
 	case f32NativeKernels && seq >= mhaGemmMinSeq:
 		// Perf builds: route the five per-head matmuls (S, dA, dQ, dV, dK)
 		// through the f32-native SIMD band kernel (ADR-0021/0026 tolerance).
-		mhaBwdGemmF32(qc.Storage().F32(), kc.Storage().F32(), vc.Storage().F32(), gc.Storage().F32(),
-			dQ.Storage().F32(), dK.Storage().F32(), dV.Storage().F32(), geo)
+		var saved *gptSavedAttention
+		if scope, ok := ctx.Backend.(*gptAttentionBackend); ok {
+			saved = scope.take(gptAttentionKey{q, k, v, pa})
+			if saved != nil {
+				defer scope.release(saved)
+			}
+		}
+		mhaBwdGemmF32Saved(qc.Storage().F32(), kc.Storage().F32(), vc.Storage().F32(), gc.Storage().F32(),
+			dQ.Storage().F32(), dK.Storage().F32(), dV.Storage().F32(), geo, saved)
 	default:
 		mhaBwd(qc.Storage().F32(), kc.Storage().F32(), vc.Storage().F32(), gc.Storage().F32(),
 			dQ.Storage().F32(), dK.Storage().F32(), dV.Storage().F32(), geo)
@@ -714,6 +750,10 @@ const mhaBwdBandRows = 128
 // accumulation — inside the f32 tolerance this path is gated to (the f64
 // backward keeps the exact-order kernels above).
 func mhaBwdGemmF32(q, k, v, g, dQ, dK, dV []float32, geo mhaGeo) {
+	mhaBwdGemmF32Saved(q, k, v, g, dQ, dK, dV, geo, nil)
+}
+
+func mhaBwdGemmF32Saved(q, k, v, g, dQ, dK, dV []float32, geo mhaGeo, saved *gptSavedAttention) {
 	seq, dk, kvDM := geo.sq, geo.dk, geo.kvDM
 	rep, heads := geo.rep, geo.heads
 	kvHeads := heads / rep
@@ -772,7 +812,7 @@ func mhaBwdGemmF32(q, k, v, g, dQ, dK, dV []float32, geo mhaGeo) {
 				keys = i0 + iN
 			}
 			start, end := row*dk, (row+keys)*dk
-			mhaBwdGemmBand(q, g, dQ, pack, pk[start:end], pv[start:end], geo, h, i0, iN)
+			mhaBwdGemmBand(q, g, dQ, pack, pk[start:end], pv[start:end], geo, h, i0, iN, saved)
 		}
 	})
 
@@ -838,7 +878,7 @@ func mhaReduceCompactPartials(dK, dV, pk, pv []float32, geo mhaGeo, bands, headR
 
 // mhaBwdGemmBand runs the backward pipeline for query rows [i0,i0+iN) of head
 // h, writing that band's dQ rows and its dK/dV partials (partK/partV, [sk,dk]).
-func mhaBwdGemmBand(q, g, dQ, pack []float32, partK, partV []float32, geo mhaGeo, h, i0, iN int) {
+func mhaBwdGemmBand(q, g, dQ, pack []float32, partK, partV []float32, geo mhaGeo, h, i0, iN int, saved *gptSavedAttention) {
 	seq, dk, dm := geo.sq, geo.dk, geo.dm
 	accelerated := mhaAcceleratedBand(geo)
 	kv := h / geo.rep
@@ -849,12 +889,20 @@ func mhaBwdGemmBand(q, g, dQ, pack []float32, partK, partV []float32, geo mhaGeo
 	qOff := h * dk
 
 	qbP, gbP := getF32Raw(iN*dk), getF32Raw(iN*dk)
-	sbP, daP := getF32Raw(iN*seq), getF32Raw(iN*seq)
+	daP := getF32Raw(iN * seq)
 	defer putF32(qbP)
 	defer putF32(gbP)
-	defer putF32(sbP)
 	defer putF32(daP)
-	qb, gb, sb, da := *qbP, *gbP, *sbP, *daP
+	qb, gb, da := *qbP, *gbP, *daP
+	pStride := seq
+	var sb []float32
+	if saved != nil {
+		sb, pStride = saved.rows(h, i0, iN)
+	} else {
+		sbP := getF32Raw(iN * seq)
+		defer putF32(sbP)
+		sb = *sbP
+	}
 
 	for r := range iN {
 		copy(qb[r*dk:(r+1)*dk], q[(i0+r)*dm+qOff:(i0+r)*dm+qOff+dk])
@@ -866,8 +914,10 @@ func mhaBwdGemmBand(q, g, dQ, pack []float32, partK, partV []float32, geo mhaGeo
 	if geo.causal {
 		jHi = min((i0+iN+15)&^15, seq)
 	}
-	mhaBandProduct(accelerated, qb, kt, sb, iN, dk, seq, jHi)
-	mhaSoftmaxBandF32(sb, geo, h, i0, iN)
+	if saved == nil {
+		mhaBandProduct(accelerated, qb, kt, sb, iN, dk, seq, jHi)
+		mhaSoftmaxBandF32(sb, geo, h, i0, iN)
+	}
 	mhaBandProduct(accelerated, gb, vt, da, iN, dk, seq, jHi)
 	// dS = scale·P∘(dA − rowdot), rowdot = Σ_j P·dA in f64, on each row's live
 	// [jmin,jmax) span; the masked span is explicitly zeroed so the dSᵀ·Q
@@ -875,7 +925,7 @@ func mhaBwdGemmBand(q, g, dQ, pack []float32, partK, partV []float32, geo mhaGeo
 	scale := geo.scale
 	for r := range iN {
 		jmin, jmax := geo.bounds(i0 + r)
-		pr := sb[r*seq : (r+1)*seq : (r+1)*seq]
+		pr := sb[r*pStride : (r+1)*pStride : (r+1)*pStride]
 		dar := da[r*seq : (r+1)*seq : (r+1)*seq]
 		var dot float64
 		//perfscan:ignore PS3010 small O(seq) rowdot; five band-gemms dominate
@@ -910,7 +960,7 @@ func mhaBwdGemmBand(q, g, dQ, pack []float32, partK, partV []float32, geo mhaGeo
 	}
 	if accelerated && mhaBandAccelerateView != nil &&
 		mhaBandAccelerateView(da, kh, dQ[i0*dm+qOff:], iN, width, dk, seq, dk, dm, false) &&
-		mhaBandAccelerateView(sb, gb, partV, live, iN, dk, seq, dk, dk, true) &&
+		live <= pStride && mhaBandAccelerateView(sb, gb, partV, live, iN, dk, pStride, dk, dk, true) &&
 		mhaBandAccelerateView(da, qb, partK, live, iN, dk, seq, dk, dk, true) {
 		return
 	}
@@ -935,10 +985,14 @@ func mhaBwdGemmBand(q, g, dQ, pack []float32, partK, partV []float32, geo mhaGeo
 		copy(dQ[(i0+r)*dm+qOff:(i0+r)*dm+qOff+dk], dqb[r*dk:(r+1)*dk])
 	}
 	for r := range iN {
-		pr := sb[r*seq : (r+1)*seq : (r+1)*seq]
+		pr := sb[r*pStride : (r+1)*pStride : (r+1)*pStride]
 		dar := da[r*seq : (r+1)*seq : (r+1)*seq]
 		for j := range live {
-			pt[j*iN+r] = pr[j]
+			if j < pStride {
+				pt[j*iN+r] = pr[j]
+			} else {
+				pt[j*iN+r] = 0
+			}
 			dat[j*iN+r] = dar[j]
 		}
 	}
