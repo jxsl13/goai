@@ -209,6 +209,8 @@ This context uses native BLAS for matrix multiplication and the CPU fallback for
 
 Build your ARM64 application with `-tags bf16resident` to prepare BF16 GGUF weights through the CPU resident backend and accumulate in float64. This applies to models loaded with `gguf.OpenRaw` and `nlp.QuantLlamaFromGGUF`. The resident snapshot owns a packed copy of the BF16 projection weights. On an M2 Pro running TinyLlama, peak process memory footprint grew from 0.54 GB to 2.61 GB in a cold one- and eight-token comparison.
 
+On ARM64, Go 1.27.4 with `GOEXPERIMENT=simd` enables the packed resident BF16 path with float32 accumulation. This mode improves short-prompt throughput and changes logit rounding. The default raw-weight path and `-tags bf16resident` use float64 accumulation. [M2 Pro throughput, accuracy, and memory measurements](BENCHMARKS.md#direct-bf16-cpu-decoding).
+
 ### CPU decoding with Q8_K activations
 
 For single-token Q4_K and Q6_K inference, build with cgo and `-tags q8k` on macOS or Linux. The optional backend uses AVX2, FMA and F16C on amd64 or NEON dot products and FP16 on arm64. Import the root GoAI package and set the process-wide preference before using the model. Quantized layers select their resident weight backend on first use.
