@@ -2,21 +2,43 @@
 
 #include "textflag.h"
 
+// Keep the same FMA order while batching pointer updates and loop branches.
+#define AVX512_BF16_DECODE_STEP(weights, activation) \
+	VPMOVZXWD weights, Z4; \
+	VPSLLD $16, Z4, Z4; \
+	VBROADCASTSS activation, Z5; \
+	VFMADD231PS Z4, Z5, Z0
+
 TEXT ·checkpointBF16Tile1x16AVX512(SB), NOSPLIT, $0-48
 	MOVQ x+0(FP), AX
 	MOVQ weights+8(FP), BX
 	MOVQ dst+16(FP), CX
 	MOVQ k+24(FP), DX
+	MOVQ DX, R8
+	SHRQ $2, R8
+	ANDQ $3, DX
 	VXORPS Z0, Z0, Z0
+	TESTQ R8, R8
+	JE decode_bf16_avx512_tail
 loop_checkpointBF16Tile1x16AVX512:
-	VPMOVZXWD (BX), Z4
-	VPSLLD $16, Z4, Z4
+	AVX512_BF16_DECODE_STEP(0(BX), 0(AX))
+	AVX512_BF16_DECODE_STEP(32(BX), 4(AX))
+	AVX512_BF16_DECODE_STEP(64(BX), 8(AX))
+	AVX512_BF16_DECODE_STEP(96(BX), 12(AX))
+	ADDQ $128, BX
+	ADDQ $16, AX
+	DECQ R8
+	JNE loop_checkpointBF16Tile1x16AVX512
+decode_bf16_avx512_tail:
+	TESTQ DX, DX
+	JE decode_bf16_avx512_store
+loop_decode_bf16_avx512_tail:
+	AVX512_BF16_DECODE_STEP((BX), (AX))
 	ADDQ $32, BX
-	VBROADCASTSS (AX), Z5
-	VFMADD231PS Z4, Z5, Z0
 	ADDQ $4, AX
 	DECQ DX
-	JNE loop_checkpointBF16Tile1x16AVX512
+	JNE loop_decode_bf16_avx512_tail
+decode_bf16_avx512_store:
 	VMOVUPS Z0, (CX)
 	VZEROUPPER
 	RET
