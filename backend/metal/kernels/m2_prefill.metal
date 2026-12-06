@@ -299,6 +299,7 @@ kernel void cached_values(device const float *scores [[buffer(0)]],
 constant bool largeFlashTile [[function_constant(3)]];
 constant bool alignedFlashTile [[function_constant(4)]];
 constant bool orderedFlashTile [[function_constant(5)]];
+constant bool wideFlashTile [[function_constant(11)]];
 
 struct FlashShape {
     uint queries, keys, heads, kvHeads, parts;
@@ -338,12 +339,12 @@ inline float4 flash_kv4(device const uchar *data, ulong index) {
 // One SIMD group owns eight query rows of one head. K occupies the tile
 // transposed for Q*K^T. Once those scores are in registers, V reuses the
 // same storage. A lane owns two columns of each 8-by-8 fragment.
-template <ushort Rows, ushort Keys, bool Ordered>
+template <ushort dim, ushort Rows, ushort Keys, bool Ordered>
 inline void flash_tile(device const float *q, device const uchar *k,
                        device const uchar *v, device float *out,
                        constant FlashShape &s, threadgroup float *shared,
                        uint3 group, ushort tid, ushort sg, ushort lane) {
-    constexpr ushort dim = 64, strideK = Keys + 4, strideV = dim + 4;
+    constexpr ushort strideK = Keys + 4, strideV = dim + 4;
     constexpr ushort threads = Rows * 4;
     ushort2 xy = fragment_position(lane);
     uint head = group.x, first = group.y * Rows;
@@ -479,12 +480,14 @@ kernel void m2_flash_attention(device const float *q [[buffer(0)]], device const
                                constant FlashShape &s [[buffer(4)]], threadgroup float *shared [[threadgroup(0)]],
                                uint3 group [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]],
                                ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
-    if (orderedFlashTile) {
-        if (largeFlashTile) flash_tile<64, 32, true>(q, k, v, out, s, shared, group, tid, sg, lane);
-        else flash_tile<32, 32, true>(q, k, v, out, s, shared, group, tid, sg, lane);
+    if (wideFlashTile) {
+        flash_tile<128, 64, 32, false>(q, k, v, out, s, shared, group, tid, sg, lane);
+    } else if (orderedFlashTile) {
+        if (largeFlashTile) flash_tile<64, 64, 32, true>(q, k, v, out, s, shared, group, tid, sg, lane);
+        else flash_tile<64, 32, 32, true>(q, k, v, out, s, shared, group, tid, sg, lane);
     } else {
-        if (largeFlashTile) flash_tile<64, 64, false>(q, k, v, out, s, shared, group, tid, sg, lane);
-        else flash_tile<32, 32, false>(q, k, v, out, s, shared, group, tid, sg, lane);
+        if (largeFlashTile) flash_tile<64, 64, 64, false>(q, k, v, out, s, shared, group, tid, sg, lane);
+        else flash_tile<64, 32, 32, false>(q, k, v, out, s, shared, group, tid, sg, lane);
     }
 }
 

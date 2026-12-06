@@ -16,6 +16,8 @@ func TestM2AttentionBatchMatchesCausalPrefix(t *testing.T) {
 	if !strings.HasPrefix(metal.DeviceName(), "Apple M2") {
 		t.Skip("requires M2 Metal")
 	}
+	metal.SetFlashMM(false)
+	t.Cleanup(func() { metal.SetFlashMM(true) })
 	const heads, kvHeads, width, capacity = 4, 2, 128, 1025
 	const dim, kvDim = heads * width, kvHeads * width
 

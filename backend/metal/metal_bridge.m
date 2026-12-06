@@ -5497,7 +5497,7 @@ static int ensure_flash_mm(void) {
 
 
 static BOOL encode_m2_flash_mm(void *rec, void *q, void *k, void *v, void *out,
-                               int sq, int sk, int heads, int kvHeads, int causal, float scale, bool ordered, bool halfKV);
+                               int sq, int sk, int heads, int kvHeads, int causal, float scale, bool ordered, bool halfKV, bool wide);
 
 // Record matrix-unit attention for 64 features per head. The default square
 // MHA route preserves the order of its established softmax reduction.
@@ -5505,7 +5505,7 @@ static int record_flash_mm(void* rec, void* qh, void* kh, void* vh, void* oh,
                            int sq, int sk, int dm, int heads, int kvHeads, int causal, float scale, bool ordered) {
     if (rec == NULL || qh == NULL || kh == NULL || vh == NULL || oh == NULL) return -2;
     if (dm > 0 && dm % 64 == 0 && heads == dm / 64 && kvHeads > 0 && heads % kvHeads == 0 &&
-        encode_m2_flash_mm(rec, qh, kh, vh, oh, sq, sk, heads, kvHeads, causal, scale, ordered, false)) return 0;
+        encode_m2_flash_mm(rec, qh, kh, vh, oh, sq, sk, heads, kvHeads, causal, scale, ordered, false, false)) return 0;
     if (ensure_flash_mm() != 0) return -6;
     int P[7] = {sq, sk, dm, heads, kvHeads, 64, causal};
     float FP[1] = {scale};
@@ -6081,35 +6081,36 @@ static BOOL encode_m2_matmul(void *rec, id<MTLBuffer> a, size_t aOff, id<MTLBuff
 }
 
 static BOOL encode_m2_flash_mm(void *rec, void *qh, void *kh, void *vh, void *oh,
-                               int sq, int sk, int heads, int kvHeads, int causal, float scale, bool ordered, bool halfKV) {
+                               int sq, int sk, int heads, int kvHeads, int causal, float scale, bool ordered, bool halfKV, bool wide) {
     if (!m2PrefillSource || sq < 32 || sk < sq) return NO;
     bool large = sq >= 64;
     unsigned tile = large ? 64 : 32;
-    unsigned keyTile = ordered ? 32 : tile;
+    unsigned keyTile = (ordered || wide) ? 32 : tile;
     bool aligned = sq % tile == 0 && sk % keyTile == 0;
     unsigned blocks = ((unsigned)sq + tile - 1) / tile;
     size_t groups = (size_t)heads * blocks, rows = (size_t)heads * sq;
     unsigned parts = 1;
     // A long prefix with few query/head tiles leaves key blocks on the
     // critical path. Split those blocks when a second dispatch pays off.
-    if (!ordered && sk >= 1536 && sk - sq >= 1024 && groups < 512) {
+    if (!wide && !ordered && sk >= 1536 && sk - sq >= 1024 && groups < 512) {
         parts = (unsigned)MIN((size_t)8, (512 + groups - 1) / groups);
         if (rows > (16u << 20) / (parts * 66 * sizeof(float))) parts = 1;
     }
 
-    static dispatch_once_t init[2][2][2][2], mergeInit;
-    static id<MTLComputePipelineState> pipelines[2][2][2][2], merge;
-    dispatch_once(&init[large][aligned][ordered][halfKV], ^{
+    static dispatch_once_t init[2][2][2][2][2], mergeInit;
+    static id<MTLComputePipelineState> pipelines[2][2][2][2][2], merge;
+    dispatch_once(&init[large][aligned][ordered][halfKV][wide], ^{
         MTLFunctionConstantValues *constants = [MTLFunctionConstantValues new];
         [constants setConstantValue:&halfKV type:MTLDataTypeBool atIndex:2];
         [constants setConstantValue:&large type:MTLDataTypeBool atIndex:3];
         [constants setConstantValue:&aligned type:MTLDataTypeBool atIndex:4];
         [constants setConstantValue:&ordered type:MTLDataTypeBool atIndex:5];
+        [constants setConstantValue:&wide type:MTLDataTypeBool atIndex:11];
         id<MTLFunction> fn = [m2_prefill_library() newFunctionWithName:@"m2_flash_attention"
                                                        constantValues:constants error:NULL];
-        if (fn) pipelines[large][aligned][ordered][halfKV] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+        if (fn) pipelines[large][aligned][ordered][halfKV][wide] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
-    id<MTLComputePipelineState> pipe = pipelines[large][aligned][ordered][halfKV];
+    id<MTLComputePipelineState> pipe = pipelines[large][aligned][ordered][halfKV][wide];
     if (pipe.threadExecutionWidth != 32 || pipe.maxTotalThreadsPerThreadgroup < tile * 4) return NO;
     id<MTLBuffer> dst = (__bridge id<MTLBuffer>)oh, tmp = dst;
     if (parts > 1) {
@@ -6128,14 +6129,14 @@ static BOOL encode_m2_flash_mm(void *rec, void *qh, void *kh, void *vh, void *oh
     struct { uint32_t queries, keys, heads, kvHeads, parts; int32_t causal; float scale; }
         shape = {sq, sk, heads, kvHeads, parts, causal, scale};
     if (parts > 1) recorder_memory_barrier(rec);
-    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, halfKV ? @"mha.f16kv.flash_mm" : @"mha.flash_mm");
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, halfKV ? @"mha.f16kv.flash_mm" : (wide ? @"mha.flash_mm128" : @"mha.flash_mm"));
     [enc setComputePipelineState:pipe];
     [enc setBuffer:(__bridge id<MTLBuffer>)qh offset:0 atIndex:0];
     [enc setBuffer:(__bridge id<MTLBuffer>)kh offset:0 atIndex:1];
     [enc setBuffer:(__bridge id<MTLBuffer>)vh offset:0 atIndex:2];
     [enc setBuffer:tmp offset:0 atIndex:3];
     [enc setBytes:&shape length:sizeof(shape) atIndex:4];
-    [enc setThreadgroupMemoryLength:64 * (keyTile + 4) * sizeof(float) atIndex:0];
+    [enc setThreadgroupMemoryLength:(wide ? 128 : 64) * (keyTile + 4) * sizeof(float) atIndex:0];
     [enc dispatchThreadgroups:MTLSizeMake(heads, blocks, parts)
         threadsPerThreadgroup:MTLSizeMake(tile * 4, 1, 1)];
     if (parts > 1) {
@@ -8552,6 +8553,11 @@ int mtl_recorder_mha(void* rec, void* qh, void* kh, void* vh, void* oh,
         record_flash_mm(rec, qh, kh, vh, oh, sq, sk, dm, heads, kvHeads, causal, scale, true) == 0) {
         return 0;
     }
+    // Long 128-wide causal batches on M2 keep scores and values in
+    // matrix-unit tiles, accumulating in float with the tiled reduction order.
+    if (gFlashMMEnabled && window == 0 && dk == 128 && sq >= 128 && qElemOff == 0 &&
+        causal && heads > 0 && kvHeads > 0 && heads % kvHeads == 0 && dm / 128 == heads && dm % 128 == 0 &&
+        encode_m2_flash_mm(rec, qh, kh, vh, oh, sq, sk, heads, kvHeads, causal, scale, false, false, true)) return 0;
     // Split-K decode attention: the single-pass kernel launches only `heads` threadgroups of 32
     // threads, so a decode step runs attention at a few percent occupancy. Splitting the key range
     // multiplies parallelism by the chunk count; pass 2 merges the per-chunk (m,l,acc) partials.
@@ -8662,7 +8668,7 @@ int mtl_recorder_mha_f16kv(void* rec, void* qh, void* kh, void* vh, void* oh,
     if (qNeed > qb.length || kvNeed > kb.length || kvNeed > vb.length || oNeed > ob.length) return -3;
     if (fastCached && gFlashMMEnabled && sq % 32 == 0 && sk % 32 == 0 && sk - sq >= 128 &&
         qElemOff == 0 && causal &&
-        encode_m2_flash_mm(rec, qh, kh, vh, oh, sq, sk, heads, kvHeads, causal, scale, false, true)) return 0;
+        encode_m2_flash_mm(rec, qh, kh, vh, oh, sq, sk, heads, kvHeads, causal, scale, false, true, false)) return 0;
     if (sq >= 32 && qElemOff == 0 && causal &&
         encode_cached_attention(rec, qb, kb, vb, ob, sq, sk, heads, kvHeads, scale, true)) return 0;
 

@@ -3,6 +3,7 @@
 package metal_test
 
 import (
+	"fmt"
 	"math"
 	"strings"
 	"testing"
@@ -171,5 +172,86 @@ func TestM2SquareMHAPrefillOrder(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestM2FlashMMWideCausalPrefill(t *testing.T) {
+	if !strings.HasPrefix(metal.DeviceName(), "Apple M2") {
+		t.Skip("requires M2 Metal")
+	}
+	t.Cleanup(func() { metal.SetFlashMM(true) })
+	const heads, kvHeads, dk, maxRows, maxKeys = 12, 2, 128, 512, 768
+	const dm, kvDim = heads * dk, kvHeads * dk
+
+	data := func(n int, phase float64) []float32 {
+		values := make([]float32, n)
+		for i := range values {
+			values[i] = float32(math.Sin(float64(i)*.07+phase) * math.Cos(float64(i/23)*.019))
+		}
+		return values
+	}
+	q := profileBuffer(t, data(maxRows*dm, .12))
+	k := profileBuffer(t, data(maxKeys*kvDim, 2))
+	v := profileBuffer(t, data(maxKeys*kvDim, 16.3))
+	const guard = -1234567
+	got := make([]float32, maxRows*dm+dk)
+	for i := range got {
+		got[i] = guard
+	}
+	ref, candidate := profileBuffer(t, got), profileBuffer(t, got)
+	want := make([]float32, len(got))
+
+	for _, shape := range [][2]int{{127, 127}, {128, 128}, {129, 193}, {256, 256}, {512, 768}} {
+		rows, keys := shape[0], shape[1]
+		t.Run(fmt.Sprintf("%d_%d", rows, keys), func(t *testing.T) {
+			check := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			metal.SetFlashMM(false)
+			control, err := metal.NewRecorder()
+			check(err)
+			defer control.Free()
+			check(control.MHA(q, k, v, ref, rows, keys, dm, heads, kvHeads, dk, 1, 0, .08838835))
+			check(control.Finish())
+			check(ref.DownloadF32(want))
+
+			metal.SetFlashMM(true)
+			profiling := metal.RecorderProfilingAvailable()
+			newRecorder := metal.NewRecorder
+			if profiling {
+				newRecorder = func() (*metal.Recorder, error) { return metal.NewProfilingRecorder(8) }
+			}
+			r, err := newRecorder()
+			check(err)
+			defer r.Free()
+			check(r.MHA(q, k, v, candidate, rows, keys, dm, heads, kvHeads, dk, 1, 0, .08838835))
+			check(r.Finish())
+			if profiling {
+				profile, err := r.Profile()
+				check(err)
+				usedFlash := false
+				for _, event := range profile.Events {
+					usedFlash = usedFlash || event.Label == "mha.flash_mm128"
+				}
+				if usedFlash != (rows >= 128) {
+					t.Fatalf("unexpected flash route for %d queries: %v", rows, profile.Events)
+				}
+			}
+			check(candidate.DownloadF32(got))
+			for i, value := range got[:rows*dm] {
+				delta := math.Abs(float64(value) - float64(want[i]))
+				if !(delta <= 2e-5) {
+					t.Fatalf("output %d: got %.9g, want %.9g (delta %.9g)", i, value, want[i], delta)
+				}
+			}
+			for _, value := range got[rows*dm:] {
+				if value != guard {
+					t.Fatal("wrote past the last query")
+				}
+			}
+		})
 	}
 }
