@@ -167,3 +167,133 @@ int q8k_quantize(const float *x, q8k_activation *dst, int blocks) {
   }
   return 1;
 }
+
+int q8k_has_i8mm(void) {
+#ifdef __APPLE__
+  return feature("hw.optional.arm.FEAT_I8MM");
+#else
+  return (getauxval(AT_HWCAP2) & HWCAP2_I8MM) != 0;
+#endif
+}
+
+#ifdef __clang__
+#define I8MM __attribute__((target("i8mm")))
+#else
+#define I8MM __attribute__((target("+i8mm")))
+#endif
+
+static inline int8x16_t activation_pair(const int8_t *a, const int8_t *b) {
+  return vcombine_s8(vld1_s8(a), vld1_s8(b));
+}
+
+static inline int8x16_t weight_zip(uint8x16_t a, uint8x16_t b, int high) {
+  uint32x4_t u = vreinterpretq_u32_u8(a);
+  uint32x4_t v = vreinterpretq_u32_u8(b);
+  return vreinterpretq_s8_u32(high ? vzip2q_u32(u, v) : vzip1q_u32(u, v));
+}
+
+static inline int32x4_t repeat_pair(int32x4_t scale, int high) {
+  int32x2_t pair = high ? vget_high_s32(scale) : vget_low_s32(scale);
+  return vcombine_s32(pair, pair);
+}
+
+static inline int32x4_t join_pair(int32x4_t a, int32x4_t b, int high) {
+  return high ? vcombine_s32(vget_high_s32(a), vget_high_s32(b))
+              : vcombine_s32(vget_low_s32(a), vget_low_s32(b));
+}
+
+static I8MM void dot_q4_pair(const q8k_activation *x0,
+                             const q8k_activation *x1, const q4_tile *w,
+                             float32x4_t *r0, float32x4_t *r1) {
+  int32x4_t sum01 = vdupq_n_s32(0), sum23 = vdupq_n_s32(0);
+  uint8x16_t mask = vdupq_n_u8(15);
+  for (int h = 0; h < 4; ++h) {
+    int32x4_t lo01 = vdupq_n_s32(0), lo23 = vdupq_n_s32(0);
+    int32x4_t hi01 = vdupq_n_s32(0), hi23 = vdupq_n_s32(0);
+    for (int j = 0; j < 4; ++j) {
+      uint8x16_t a = vld1q_u8(w->q[h][2*j]);
+      uint8x16_t b = vld1q_u8(w->q[h][2*j+1]);
+      int off = h*64+j*8;
+      int8x16_t lo = activation_pair(x0->qs+off, x1->qs+off);
+      int8x16_t hi = activation_pair(x0->qs+off+32, x1->qs+off+32);
+      uint8x16_t la = vandq_u8(a,mask), lb = vandq_u8(b,mask);
+      uint8x16_t ha = vshrq_n_u8(a,4), hb = vshrq_n_u8(b,4);
+      lo01 = vmmlaq_s32(lo01, lo, weight_zip(la,lb,0));
+      lo23 = vmmlaq_s32(lo23, lo, weight_zip(la,lb,1));
+      hi01 = vmmlaq_s32(hi01, hi, weight_zip(ha,hb,0));
+      hi23 = vmmlaq_s32(hi23, hi, weight_zip(ha,hb,1));
+    }
+    int32x4_t sl=unsigned_scales(w->scale[2*h]);
+    int32x4_t sh=unsigned_scales(w->scale[2*h+1]);
+    sum01=vmlaq_s32(sum01,lo01,repeat_pair(sl,0));
+    sum23=vmlaq_s32(sum23,lo23,repeat_pair(sl,1));
+    sum01=vmlaq_s32(sum01,hi01,repeat_pair(sh,0));
+    sum23=vmlaq_s32(sum23,hi23,repeat_pair(sh,1));
+  }
+  float32x4_t d=half_scales(w->d), dm=half_scales(w->dm);
+  *r0=vmulq_n_f32(vfmsq_f32(vmulq_f32(d,vcvtq_f32_s32(join_pair(sum01,sum23,0))),
+                             dm,vcvtq_f32_s32(q4_minimum_sum(x0,w))),x0->scale);
+  *r1=vmulq_n_f32(vfmsq_f32(vmulq_f32(d,vcvtq_f32_s32(join_pair(sum01,sum23,1))),
+                             dm,vcvtq_f32_s32(q4_minimum_sum(x1,w))),x1->scale);
+}
+
+static I8MM void dot_q6_pair(const q8k_activation *x0,
+                             const q8k_activation *x1, const q6_tile *w,
+                             float32x4_t *r0, float32x4_t *r1) {
+  int32x4_t sum01 = vdupq_n_s32(0), sum23 = vdupq_n_s32(0);
+  for (int h = 0; h < 16; ++h) {
+    uint8x16_t a = vld1q_u8(w->q[h][0]);
+    uint8x16_t b = vld1q_u8(w->q[h][1]);
+    uint8x16_t c = vld1q_u8(w->q[h][2]);
+    int8x16_t tail = vreinterpretq_s8_u8(vsliq_n_u8(a, vsliq_n_u8(b,c,2),2));
+    uint8x16_t q0=vreinterpretq_u8_s8(vshrq_n_s8(vreinterpretq_s8_u8(a),2));
+    uint8x16_t q1=vreinterpretq_u8_s8(vshrq_n_s8(vreinterpretq_s8_u8(b),2));
+    uint8x16_t q2=vreinterpretq_u8_s8(vshrq_n_s8(vreinterpretq_s8_u8(c),2));
+    uint8x16_t q3=vreinterpretq_u8_s8(vshrq_n_s8(vshlq_n_s8(tail,2),2));
+    int8x16_t lo=activation_pair(x0->qs+16*h,x1->qs+16*h);
+    int8x16_t hi=activation_pair(x0->qs+16*h+8,x1->qs+16*h+8);
+    int32x4_t a01=vmmlaq_s32(vdupq_n_s32(0),lo,weight_zip(q0,q1,0));
+    int32x4_t a23=vmmlaq_s32(vdupq_n_s32(0),lo,weight_zip(q0,q1,1));
+    a01=vmmlaq_s32(a01,hi,weight_zip(q2,q3,0));
+    a23=vmmlaq_s32(a23,hi,weight_zip(q2,q3,1));
+    int32x4_t scales=signed_scales(w->scale[h]);
+    sum01=vmlaq_s32(sum01,a01,repeat_pair(scales,0));
+    sum23=vmlaq_s32(sum23,a23,repeat_pair(scales,1));
+  }
+  float32x4_t d=half_scales(w->d);
+  *r0=vmulq_f32(vmulq_n_f32(d,x0->scale),vcvtq_f32_s32(join_pair(sum01,sum23,0)));
+  *r1=vmulq_f32(vmulq_n_f32(d,x1->scale),vcvtq_f32_s32(join_pair(sum01,sum23,1)));
+}
+
+I8MM void q8k_matmat(int q6, const uint8_t *weights, const q8k_activation *x,
+                      float *dst, int tiles, int blocks, int rows, int stride) {
+  size_t pitch=(size_t)q8k_tile_bytes(q6)*blocks;
+  for (int tile=0; tile<tiles; ++tile) {
+    const uint8_t *panel=weights+tile*pitch;
+    for (int row=0; row+1<rows; row+=2) {
+      const q8k_activation *x0=x+(size_t)row*blocks, *x1=x0+blocks;
+      float32x4_t acc0=vdupq_n_f32(0), acc1=vdupq_n_f32(0);
+      if (q6) {
+        const q6_tile *w=(const q6_tile *)panel;
+        for (int b=0;b<blocks;++b) {
+          float32x4_t a,z;
+          dot_q6_pair(x0+b,x1+b,w+b,&a,&z);
+          acc0=vaddq_f32(acc0,a);
+          acc1=vaddq_f32(acc1,z);
+        }
+      } else {
+        const q4_tile *w=(const q4_tile *)panel;
+        for (int b=0;b<blocks;++b) {
+          float32x4_t a,z;
+          dot_q4_pair(x0+b,x1+b,w+b,&a,&z);
+          acc0=vaddq_f32(acc0,a);
+          acc1=vaddq_f32(acc1,z);
+        }
+      }
+      vst1q_f32(dst+(size_t)row*stride+4*tile,acc0);
+      vst1q_f32(dst+(size_t)(row+1)*stride+4*tile,acc1);
+    }
+  }
+  if (rows&1)
+    q8k_matvec(q6,weights,x+(size_t)(rows-1)*blocks,dst+(size_t)(rows-1)*stride,tiles,blocks);
+}
