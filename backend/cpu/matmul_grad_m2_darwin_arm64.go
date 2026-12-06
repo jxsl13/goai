@@ -24,10 +24,15 @@ func (cpu *Backend) CanParallelMatMulGrad(ctx *backend.Context, a, b, cotangent 
 		b.Shape()[0] != k || cotangent.Shape()[0] != m || cotangent.Shape()[1] != n {
 		return false
 	}
-	// The range covers the projection, feed-forward and output GEMMs on
-	// which concurrent Accelerate calls were tested.
 	work := int64(m) * int64(k) * int64(n)
-	return work >= 1<<25 && work <= 1<<29
+	if work >= 1<<25 && work <= 1<<29 {
+		return true
+	}
+	// The longer GPT feed-forward and output GEMMs also benefit from
+	// concurrent products at 1,024 tokens. At 1,536 and 2,048 tokens
+	// the additional concurrency had no consistent training gain.
+	return work > 1<<29 && work <= 1<<31 && m == 1024 &&
+		min(k, n) == 512 && max(k, n)%128 == 0
 }
 
 // GPTAdamWWorkspaceBackend binds temporary training outputs to the supplied
