@@ -1,4 +1,4 @@
-//go:build arm64 && (goexperiment.simd || bf16resident)
+//go:build (goexperiment.simd && (amd64 || arm64)) || (arm64 && bf16resident)
 
 package nlp
 
