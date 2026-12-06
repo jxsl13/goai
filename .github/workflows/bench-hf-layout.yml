@@ -1,26 +1,55 @@
-name: Verify the production Linux ARM64 I8MM build
+name: Measure Linux ARM64 I8MM time to first token
 on:
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  verify:
+  compare:
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
         with:
+          path: .production
           ref: 22e46c4cfee6b1f33417b0eeaaabd8b65bdc3dc3
+      - uses: actions/checkout@v7
+        with:
+          repository: ggml-org/llama.cpp
+          ref: 1579b02545274244eb159d204218d8dfab37baf0
+          path: .llama-cpp
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
           cache: false
-      - name: Verify the Linux tagged build with race detection
-        env:
-          CGO_ENABLED: "1"
-          GOEXPERIMENT: simd
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+      - name: Confirm hardware path
         run: |
-          lscpu
-          go version
-          git rev-parse HEAD
-          go test -tags 'q8k q8ki8mm' -race -v -cpu="1,$(nproc)" -count=1 ./backend/cpuq8k
+          set -o pipefail
+          mkdir results
+          lscpu > results/host.txt
+          CGO_ENABLED=1 GOEXPERIMENT=simd go -C .production test -tags 'q8k q8ki8mm' -v -run '^TestI8MMBatchMatchesIndividual$' ./backend/cpuq8k | tee results/parity.txt
+          grep -q '^--- PASS: TestI8MMBatchMatchesIndividual' results/parity.txt
+      - name: Compare serving-style first-token latency
+        run: |
+          mkdir -p "$RUNNER_TEMP/llama-libs"
+          curl -fL --retry 4 --retry-all-errors https://huggingface.co/TheBloke/TinyLlama-1.1b-Chat-v1.0-GGUF/resolve/52e7645ba7c309695bec7ac98f4f005b139cf465/tinyllama-1.1b-chat-v1.0.Q4_K_M.gguf -o "$RUNNER_TEMP/model.gguf"
+          curl -fL --retry 4 --retry-all-errors https://github.com/ggml-org/llama.cpp/releases/download/b12977/llama-b12977-bin-ubuntu-arm64.tar.gz -o "$RUNNER_TEMP/llama.tar.gz"
+          sha256sum --check <<CHECKSUMS
+          9fecc3b3cd76bba89d504f29b616eedf7da85b96540e490ca5824d3f7d2776a0  $RUNNER_TEMP/model.gguf
+          529eec8ca95e3efda5bfe0adc5d9b14ea034dfeb43d6916028f75e74aa071b8d  $RUNNER_TEMP/llama.tar.gz
+          CHECKSUMS
+          tar -xf "$RUNNER_TEMP/llama.tar.gz" -C "$RUNNER_TEMP/llama-libs"
+          libdir=$(dirname "$(find "$RUNNER_TEMP/llama-libs" -type f -name 'libllama.so*' -print -quit)")
+          export LLAMA_LIBDIR="$libdir" LD_LIBRARY_PATH="$libdir"
+          python -m pip install numpy==2.5.5
+          c++ -O3 -std=c++17 -I.llama-cpp/include -I.llama-cpp/ggml/include -I.llama-cpp/vendor testdata/cpu_prompt_model/arm64_i8mm_first_token.cpp -L"$libdir" -Wl,-rpath,"$libdir" -lllama -lggml -lggml-base -o "$RUNNER_TEMP/llama"
+          CGO_ENABLED=1 GOEXPERIMENT=simd go -C .production build -tags 'q8k q8ki8mm' -o "$RUNNER_TEMP/goai" "$PWD/testdata/cpu_prompt_model/arm64_i8mm_first_token.go"
+          GOAI_CORES=$(nproc) python testdata/cpu_prompt_model/arm64_i8mm_first_token.py
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: arm64-i8mm-first-token
+          path: results
