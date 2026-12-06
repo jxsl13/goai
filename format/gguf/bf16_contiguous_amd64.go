@@ -18,8 +18,15 @@ func rawBF16AVX2Tile2x4(input *float64, weights *byte, output *float32, k, n int
 //go:noescape
 func rawBF16AVX2Tile8x4(input *float64, weights *byte, output *float32, k, n int)
 
+func haveRawBF16ContiguousAVX512() bool
+
+var rawBF16ContiguousAVX512Available = rawBF16AVX2Available && haveRawBF16ContiguousAVX512()
+
+//go:noescape
+func rawBF16ContiguousAVX512Tile8x8(input *float64, weights *byte, output *float32, k, n int)
+
 func bf16DecodeAVX2(input []float32, weights []byte, output []float32, m int) bool {
-	const columns = 4
+	columns := 4
 	k, n := len(input)/m, len(output)/m
 	if !rawBF16AVX2Available || k < 4 || k%4 != 0 || n < columns || len(input) <= ((1<<16)-1)/n {
 		return false
@@ -38,6 +45,10 @@ func bf16DecodeAVX2(input []float32, weights []byte, output []float32, m int) bo
 	case 8, 16, 24, 32, 48, 64:
 		tileRows = 8
 		kernel = rawBF16AVX2Tile8x4
+		if m == 8 && n >= 8 && rawBF16ContiguousAVX512Available {
+			columns = 8
+			kernel = rawBF16ContiguousAVX512Tile8x8
+		}
 	default:
 		return false
 	}
