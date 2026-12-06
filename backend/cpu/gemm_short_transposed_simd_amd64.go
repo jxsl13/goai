@@ -124,6 +124,10 @@ func gemmCheckpointPanelsAVX512WithPack(x, dst []float32, m, k, n, lda int, pack
 			for ; i+6 <= stop; i += 6 {
 				gemmCheckpointTile6x32AVX512(&x[i*lda], &first[0], &dst[i*n+col], k, lda, n)
 			}
+			for ; i+4 <= stop; i += 4 {
+				checkpointWidenedTile4x16AVX512(&x[i*lda], &first[0], &dst[i*n+col], k, lda, n)
+				checkpointWidenedTile4x16AVX512(&x[i*lda], &second[0], &dst[i*n+col+columns], k, lda, n)
+			}
 			for ; i < stop; i++ {
 				row := x[i*lda:][:k]
 				out := dst[i*n+col:][:width]
