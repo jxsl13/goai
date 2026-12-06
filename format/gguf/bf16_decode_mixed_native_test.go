@@ -1,9 +1,12 @@
+//go:build arm64 || amd64
+
 package gguf
 
 import (
 	"encoding/binary"
 	"fmt"
 	"math"
+	"runtime"
 	"testing"
 
 	"github.com/jxsl13/goai/tensor"
@@ -16,7 +19,11 @@ func TestBF16NativeMixedDecodeMatchesPortableBits(t *testing.T) {
 		value := float32((i*23)%97-48) / 64
 		binary.LittleEndian.PutUint16(raw[2*i:], uint16(math.Float32bits(value)>>16))
 	}
-	for _, rows := range []int{3, 5, 6, 7, 9, 12, 16, 24, 31, 32} {
+	rowsToTest := []int{3, 5, 6, 7, 8}
+	if runtime.GOARCH == "arm64" {
+		rowsToTest = append(rowsToTest, 9, 12, 16, 24, 31, 32)
+	}
+	for _, rows := range rowsToTest {
 		t.Run(fmt.Sprint(rows), func(t *testing.T) {
 			x := tensor.New(tensor.F32, tensor.Shape{rows, k})
 			input := x.Storage().F32()
@@ -25,7 +32,7 @@ func TestBF16NativeMixedDecodeMatchesPortableBits(t *testing.T) {
 			}
 			got := make([]float32, rows*n)
 			if !bf16DecodeMixedNative(input, raw, got, rows, n, k) {
-				t.Fatal("mixed decode did not use the ARM64 kernel")
+				t.Fatal("mixed decode did not use the native kernel")
 			}
 			for row := range rows {
 				for col := range n {
