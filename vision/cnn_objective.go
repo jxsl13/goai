@@ -3,6 +3,7 @@ package vision
 import (
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/jxsl13/goai/autograd"
 	"github.com/jxsl13/goai/backend"
@@ -12,6 +13,32 @@ import (
 
 type cnnGraphBackend interface {
 	CNNGraphF32([]*tensor.Tensor) (out []*tensor.Tensor, supported bool, err error)
+}
+
+type cnnParameterGradBackend interface {
+	Conv2DParameterGradients(*backend.Context, []*tensor.Tensor, backend.Attrs) ([]*tensor.Tensor, error)
+}
+
+// cnnBackwardBackend specializes only the first convolution of the private
+// objective tape. The forward context and all other gradients use the
+// caller's backend.
+type cnnBackwardBackend struct {
+	backend.Backend
+	params cnnParameterGradBackend
+	images *tensor.Tensor
+}
+
+func (b *cnnBackwardBackend) Kernel(op backend.Op, dtype tensor.Dtype) (backend.Kernel, bool) {
+	kernel, ok := b.Backend.Kernel(op, dtype)
+	if !ok || op != backend.OpConv2DBackward || b.images == nil {
+		return kernel, ok
+	}
+	return func(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs) ([]*tensor.Tensor, error) {
+		if len(in) > 0 && in[0] == b.images {
+			return b.params.Conv2DParameterGradients(ctx, in, attrs)
+		}
+		return kernel(ctx, in, attrs)
+	}, true
 }
 
 // LossAndGrad evaluates mean hard-label cross-entropy and returns a gradient
@@ -34,7 +61,13 @@ func (m *CNN) LossAndGrad(ctx *backend.Context, images, targets *tensor.Tensor) 
 		return out[0], out[1:], nil
 	}
 
-	tape := autograd.NewTapeOn(ctx.Backend)
+	var parameterBackward *cnnBackwardBackend
+	backward := ctx.Backend
+	if params, ok := ctx.Backend.(cnnParameterGradBackend); ok {
+		parameterBackward = &cnnBackwardBackend{Backend: ctx.Backend, params: params}
+		backward = parameterBackward
+	}
+	tape := autograd.NewTapeOn(backward)
 	recording := ctx.WithRecorder(tape)
 	logits, err := m.Forward(recording, images)
 	if err != nil {
@@ -44,10 +77,13 @@ func (m *CNN) LossAndGrad(ctx *backend.Context, images, targets *tensor.Tensor) 
 	if err != nil {
 		return nil, nil, err
 	}
+	params := m.Params()
+	if parameterBackward != nil && !slices.Contains(params, images) {
+		parameterBackward.images = images
+	}
 	if err := tape.Backward(loss); err != nil {
 		return nil, nil, err
 	}
-	params := m.Params()
 	grads := make([]*tensor.Tensor, len(params))
 	for i, p := range params {
 		grads[i] = tape.Grad(p)
