@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"runtime"
 	"sync"
 
 	"github.com/jxsl13/goai/backend"
@@ -20,6 +21,13 @@ type residentBF16Weight struct {
 	n, k      int
 	boundOnce sync.Once
 	maxWeight float64
+}
+
+// PreferStatelessBF16Value reports whether single-token attention benefits
+// from using the value projection directly on this CPU configuration.
+func (*Backend) PreferStatelessBF16Value() bool {
+	return runtime.GOARCH == "arm64" ||
+		bf16DecodeShortPollPlatform && runtime.GOMAXPROCS(0) == bf16DecodeShortPollWorkers
 }
 
 // UploadQuant prepares a compact BF16 checkpoint matrix for repeated CPU products.

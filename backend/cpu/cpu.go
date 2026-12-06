@@ -280,8 +280,11 @@ func parallelWork(n, workPerItem int, body func(lo, hi int)) {
 	parallelWorkWithMode(n, workPerItem, false, body)
 }
 
+const bf16DecodeShortPollPlatform = runtime.GOOS == "linux" && runtime.GOARCH == "amd64"
+const bf16DecodeShortPollWorkers = 4
+
 func parallelBF16DecodeWork(n, workPerItem int, body func(lo, hi int)) {
-	parallelWorkWithMode(n, workPerItem, runtime.GOOS == "linux" && runtime.GOARCH == "amd64", body)
+	parallelWorkWithMode(n, workPerItem, bf16DecodeShortPollPlatform, body)
 }
 
 func parallelWorkWithMode(n, workPerItem int, bf16Decode bool, body func(lo, hi int)) {
@@ -295,7 +298,7 @@ func parallelWorkWithMode(n, workPerItem int, bf16Decode bool, body func(lo, hi 
 	dense := total < poolDenseMaxWork &&
 		time.Now().UnixNano()-poolLastBarrierEnd.Load() < poolDenseGapNs
 	polls := 0
-	if bf16Decode && workers == 4 && total <= poolWideMinWork {
+	if bf16Decode && workers == bf16DecodeShortPollWorkers && total <= poolWideMinWork {
 		// Four-worker native x86 BF16 decode issues a burst of medium
 		// projections. A short full-width poll avoids parking between
 		// those projections while keeping the vocabulary head throughput-bound.
