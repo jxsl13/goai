@@ -29,6 +29,15 @@ TEXT ·haveRawBF16Gather(SB), NOSPLIT, $0-1
 	ANDL $0xc0010020, BX
 	CMPL BX, $0xc0010020
 	JNE noRawBF16Gather
+	// Limit the policy to the newer Xeon class tested for gather throughput.
+	// The kernel itself does not use a BF16 arithmetic instruction.
+	CMPL AX, $1
+	JB noRawBF16Gather
+	MOVL $7, AX
+	MOVL $1, CX
+	CPUID
+	TESTL $0x20, AX
+	JE noRawBF16Gather
 	MOVB $1, ret+0(FP)
 	RET
 noRawBF16Gather:
