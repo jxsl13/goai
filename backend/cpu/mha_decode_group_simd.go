@@ -93,21 +93,34 @@ func groupedDecodeScores(q *[4][decodeHeadWidth]float64, k []float32) [4]float64
 	return decodeSums(a, b, c, d)
 }
 
+// Accumulate two feature vectors per key so the four head weights can be
+// reused. Each feature still sums its contributions in ascending key order.
 func groupedDecodeValues(out []float32, scores []float64, v []float32, keys, stride int) {
 	p0, p1 := scores[:keys], scores[keys:2*keys]
 	p2, p3 := scores[2*keys:3*keys], scores[3*keys:4*keys]
-	for i := 0; i < decodeHeadWidth; i += 4 {
-		var a, b, c, d decodeVec
+	for i := 0; i < decodeHeadWidth; i += 8 {
+		var a0, a1, b0, b1, c0, c1, d0, d1 decodeVec
 		for j := range p0 {
-			value := decodeLoadF32(v[j*stride+i:])
-			a = value.productAdd(decodeBroadcast(p0[j]), a)
-			b = value.productAdd(decodeBroadcast(p1[j]), b)
-			c = value.productAdd(decodeBroadcast(p2[j]), c)
-			d = value.productAdd(decodeBroadcast(p3[j]), d)
+			row := v[j*stride+i:][:8]
+			lo, hi := decodeLoadF32(row[:4]), decodeLoadF32(row[4:])
+			wa, wb := decodeBroadcast(p0[j]), decodeBroadcast(p1[j])
+			wc, wd := decodeBroadcast(p2[j]), decodeBroadcast(p3[j])
+			a0 = lo.productAdd(wa, a0)
+			a1 = hi.productAdd(wa, a1)
+			b0 = lo.productAdd(wb, b0)
+			b1 = hi.productAdd(wb, b1)
+			c0 = lo.productAdd(wc, c0)
+			c1 = hi.productAdd(wc, c1)
+			d0 = lo.productAdd(wd, d0)
+			d1 = hi.productAdd(wd, d1)
 		}
-		a.store(out[i:])
-		b.store(out[decodeHeadWidth+i:])
-		c.store(out[2*decodeHeadWidth+i:])
-		d.store(out[3*decodeHeadWidth+i:])
+		a0.store(out[i:])
+		a1.store(out[i+4:])
+		b0.store(out[decodeHeadWidth+i:])
+		b1.store(out[decodeHeadWidth+i+4:])
+		c0.store(out[2*decodeHeadWidth+i:])
+		c1.store(out[2*decodeHeadWidth+i+4:])
+		d0.store(out[3*decodeHeadWidth+i:])
+		d1.store(out[3*decodeHeadWidth+i+4:])
 	}
 }
