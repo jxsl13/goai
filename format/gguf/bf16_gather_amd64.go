@@ -9,10 +9,13 @@ func haveRawBF16Gather() bool
 //go:noescape
 func rawBF16GatherTile(input *float64, weights *byte, output *float32, k int)
 
+//go:noescape
+func rawBF16GatherTile1x16(input *float64, weights *byte, output *float32, k int)
+
 func bf16DecodeGather(input []float32, weights []byte, output []float32) bool {
-	const columns = 8
+	const columns = 16
 	k, n := len(input), len(output)
-	if !rawBF16GatherAvailable || k < 2 || k > 1<<20 || n < columns {
+	if !rawBF16GatherAvailable || k < 2 || k > 1<<20 || n < 8 {
 		return false
 	}
 	x := make([]float64, k)
@@ -23,11 +26,15 @@ func bf16DecodeGather(input []float32, weights []byte, output []float32) bool {
 	qmatmulParallelChunksAligned(n, k, columns, func(lo, hi int) {
 		j := lo
 		for ; j+columns <= hi; j += columns {
+			rawBF16GatherTile1x16(&x[0], &weights[j*rowBytes], &output[j], k)
+		}
+		if j+8 <= hi {
 			rawBF16GatherTile(&x[0], &weights[j*rowBytes], &output[j], k)
-			for col := j; col < j+columns; col++ {
-				if output[col] != output[col] {
-					output[col] = float32(dotBF16Row(input, weights[col*rowBytes:][:rowBytes]))
-				}
+			j += 8
+		}
+		for col := lo; col < j; col++ {
+			if output[col] != output[col] {
+				output[col] = float32(dotBF16Row(input, weights[col*rowBytes:][:rowBytes]))
 			}
 		}
 		for ; j < hi; j++ {
