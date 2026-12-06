@@ -2593,14 +2593,24 @@ func (Backend) GPTLossAndGradF32(in []*tensor.Tensor, attrs backend.GPTLossAndGr
 	grads := make([]*tensor.Tensor, len(params))
 	inputPtrs := make([]C.uintptr_t, len(in))
 	outputPtrs := make([]C.uintptr_t, 1+len(params))
+	// The native call can copy these numeric buffers on GCD workers.
+	// Keep the backing storage pinned until every copy and GPU command completes.
+	var pins runtime.Pinner
+	defer pins.Unpin()
 	for i, value := range in {
-		inputPtrs[i] = C.uintptr_t(uintptr(unsafe.Pointer(&value.Storage().F32()[0])))
+		data := &value.Storage().F32()[0]
+		pins.Pin(data)
+		inputPtrs[i] = C.uintptr_t(uintptr(unsafe.Pointer(data)))
 	}
-	outputPtrs[0] = C.uintptr_t(uintptr(unsafe.Pointer(&loss.Storage().F32()[0])))
+	lossData := &loss.Storage().F32()[0]
+	pins.Pin(lossData)
+	outputPtrs[0] = C.uintptr_t(uintptr(unsafe.Pointer(lossData)))
 	for i, parameter := range params {
 		//perfscan:ignore PS2001 one owned result tensor is required per parameter gradient
 		grads[i] = tensor.New(tensor.F32, parameter.Shape())
-		outputPtrs[i+1] = C.uintptr_t(uintptr(unsafe.Pointer(&grads[i].Storage().F32()[0])))
+		data := &grads[i].Storage().F32()[0]
+		pins.Pin(data)
+		outputPtrs[i+1] = C.uintptr_t(uintptr(unsafe.Pointer(data)))
 	}
 	rc := C.mtl_gpt_loss_and_grad_f32(
 		(*C.uintptr_t)(unsafe.Pointer(&inputPtrs[0])),
