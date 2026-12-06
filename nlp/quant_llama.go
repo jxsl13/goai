@@ -106,6 +106,14 @@ func QuantizeLlama(m *Llama, qt gguf.QuantType) (*QuantLlama, error) {
 // Llama.ForwardFromEmbed exactly — RMSNorm, RoPE, MHA, residual adds and SwiGLU gating — but
 // every projection is a quantized in-kernel matmul, all in f32.
 func (m *QuantLlama) Forward(ctx *backend.Context, tokens []int) (*tensor.Tensor, error) {
+	hidden, err := m.forwardHidden(ctx, tokens, nil)
+	if err != nil {
+		return nil, err
+	}
+	return m.logitsFromHidden(ctx, hidden)
+}
+
+func (m *QuantLlama) forwardHidden(ctx *backend.Context, tokens []int, captureKV func(int, *tensor.Tensor, *tensor.Tensor)) (*tensor.Tensor, error) {
 	cfg := m.Config
 	seq := len(tokens)
 	if seq == 0 || seq > cfg.Ctx {
@@ -135,8 +143,8 @@ func (m *QuantLlama) Forward(ctx *backend.Context, tokens []int) (*tensor.Tensor
 	if cfg.AttentionMult != 0 {
 		attn.Scale = cfg.AttentionMult * math.Sqrt(float64(cfg.Dim/cfg.Heads))
 	}
-	valueOnly := seq == 1 && canUseStatelessBF16Value(ctx, cfg, kv)
-	for _, b := range m.Blocks {
+	valueOnly := seq == 1 && captureKV == nil && canUseStatelessBF16Value(ctx, cfg, kv)
+	for layer, b := range m.Blocks {
 		xb, err := b.AttnNorm.Forward(ctx, x)
 		if err != nil {
 			return nil, err
@@ -165,6 +173,9 @@ func (m *QuantLlama) Forward(ctx *backend.Context, tokens []int) (*tensor.Tensor
 			//perfscan:ignore PS6016,PS6017 OpRoPE exec attrs, attn-dominated resource-micro
 			if k, err = exec1(ctx, backend.OpRoPE, backend.RoPEAttrs{Base: cfg.RopeBase, Heads: kv}, k); err != nil {
 				return nil, err
+			}
+			if captureKV != nil {
+				captureKV(layer, k, v)
 			}
 			//perfscan:ignore PS6017 OpMHA exec, attention-dominated resource-micro
 			a, err = exec1(ctx, backend.OpMHA, attn, q, k, v)
@@ -199,14 +210,19 @@ func (m *QuantLlama) Forward(ctx *backend.Context, tokens []int) (*tensor.Tensor
 			return nil, err
 		}
 	}
-	if x, err = m.Norm.Forward(ctx, x); err != nil {
+	return x, nil
+}
+
+func (m *QuantLlama) logitsFromHidden(ctx *backend.Context, x *tensor.Tensor) (*tensor.Tensor, error) {
+	x, err := m.Norm.Forward(ctx, x)
+	if err != nil {
 		return nil, err
 	}
 	logits, err := m.Out.Forward(ctx, x)
 	if err != nil {
 		return nil, err
 	}
-	return divLogits(ctx, logits, cfg.LogitsScale)
+	return divLogits(ctx, logits, m.Config.LogitsScale)
 }
 
 // quantAttentionProjections keeps the accelerator and recorded QuantLinear

@@ -90,9 +90,27 @@ func TestQuantLlamaGenerateGreedy(t *testing.T) {
 	if out[len(prompt)] != wantFirst {
 		t.Errorf("first generated token %d, want argmax %d", out[len(prompt)], wantFirst)
 	}
-	for i, tok := range out {
-		if tok < 0 || tok >= vocab {
-			t.Errorf("out[%d] = %d outside vocab %d", i, tok, vocab)
+	ctx, cache := backend.NewContext(), q.NewCache()
+	var sequential *tensor.Tensor
+	for pos, token := range prompt {
+		sequential, err = q.DecodeStep(ctx, cache, token, pos)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for pos := len(prompt); pos < len(out); pos++ {
+		want := 0
+		for token := 1; token < vocab; token++ {
+			if sequential.AtF64(0, token) > sequential.AtF64(0, want) {
+				want = token
+			}
+		}
+		if out[pos] != want {
+			t.Fatalf("generated token at position %d = %d, sequential prefill wanted %d", pos, out[pos], want)
+		}
+		sequential, err = q.DecodeStep(ctx, cache, want, pos)
+		if err != nil {
+			t.Fatal(err)
 		}
 	}
 }
