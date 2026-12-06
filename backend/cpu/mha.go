@@ -739,7 +739,15 @@ func mhaBwdGemmF32(q, k, v, g, dQ, dK, dV []float32, geo mhaGeo) {
 	})
 
 	bands := (seq + mhaBwdBandRows - 1) / mhaBwdBandRows
-	part := heads * bands * seq * dk
+	// Bands preceding a key's first visible query contribute only
+	// positive zero to its partial gradients when Q and dO are finite.
+	compact := mhaTrimCausalBackward && geo.causal && seq >= 512 &&
+		!mhaExceptionalF32(q, false) && !mhaExceptionalF32(g, false)
+	headRows := bands * seq
+	if compact {
+		headRows = mhaCausalBandRowOffset(bands-1) + seq
+	}
+	part := heads * headRows * dk
 	partP := getF32Raw(2 * part) // store-semantics gemm outputs: fully written
 	defer putF32(partP)
 	pk, pv := (*partP)[:part], (*partP)[part:]
@@ -758,10 +766,20 @@ func mhaBwdGemmF32(q, k, v, g, dQ, dK, dV []float32, geo mhaGeo) {
 			h, b := t%heads, bands-1-t/heads
 			i0 := b * mhaBwdBandRows
 			iN := min(mhaBwdBandRows, seq-i0)
-			slot := (h*bands + b) * seq * dk
-			mhaBwdGemmBand(q, g, dQ, pack, pk[slot:slot+seq*dk], pv[slot:slot+seq*dk], geo, h, i0, iN)
+			row, keys := h*headRows+b*seq, seq
+			if compact {
+				row = h*headRows + mhaCausalBandRowOffset(b)
+				keys = i0 + iN
+			}
+			start, end := row*dk, (row+keys)*dk
+			mhaBwdGemmBand(q, g, dQ, pack, pk[start:end], pv[start:end], geo, h, i0, iN)
 		}
 	})
+
+	if compact {
+		mhaReduceCompactPartials(dK, dV, pk, pv, geo, bands, headRows)
+		return
+	}
 
 	// Reduce each KV group's rep·bands partials (ascending head, then band —
 	// a fixed fold order) into dK/dV. Row-parallel; disjoint outputs.
@@ -781,6 +799,38 @@ func mhaBwdGemmF32(q, k, v, g, dQ, dK, dV []float32, geo mhaGeo) {
 				}
 				ko[d] = sk
 				vo[d] = sv
+			}
+		}
+	})
+}
+
+// Each full causal band stores a prefix through its last query row.
+func mhaCausalBandRowOffset(band int) int {
+	return mhaBwdBandRows * band * (band + 1) / 2
+}
+
+// Reduce heads and bands in the original order, omitting each head's
+// leading all-zero partials for this key.
+func mhaReduceCompactPartials(dK, dV, pk, pv []float32, geo mhaGeo, bands, headRows int) {
+	seq, dk, kvDM, rep := geo.sq, geo.dk, geo.kvDM, geo.rep
+	parallelWork(geo.heads/rep*seq, rep*bands*dk, func(lo, hi int) {
+		for t := lo; t < hi; t++ {
+			kv, key := t/seq, t%seq
+			base := key*kvDM + kv*dk
+			ko, vo := dK[base:][:dk], dV[base:][:dk]
+			clear(ko)
+			clear(vo)
+			first := key / mhaBwdBandRows
+			for head := kv * rep; head < (kv+1)*rep; head++ {
+				offset := (head*headRows + mhaCausalBandRowOffset(first) + key) * dk
+				for band := first; band < bands; band++ {
+					kr, vr := pk[offset:][:dk], pv[offset:][:dk]
+					for d := range ko {
+						ko[d] += kr[d]
+						vo[d] += vr[d]
+					}
+					offset += (band + 1) * mhaBwdBandRows * dk
+				}
 			}
 		}
 	})
@@ -843,8 +893,8 @@ func mhaBwdGemmBand(q, g, dQ, pack []float32, partK, partV []float32, geo mhaGeo
 	compactDQ := mhaTrimCausalBackward && jHi < seq && !mhaExceptionalF32(kh[jHi*dk:], false)
 	// dV and dK outside the band's causal prefix sum only zeros when
 	// packed dO and Q are finite.
-	live := seq
-	if mhaTrimCausalBackward && jHi < seq && !mhaExceptionalF32(qb, false) && !mhaExceptionalF32(gb, false) {
+	live := len(partK) / dk
+	if mhaTrimCausalBackward && live == seq && jHi < seq && !mhaExceptionalF32(qb, false) && !mhaExceptionalF32(gb, false) {
 		live = jHi
 	}
 	if live < seq {
