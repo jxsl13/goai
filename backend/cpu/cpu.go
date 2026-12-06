@@ -276,14 +276,22 @@ func poolWorker(w int) {
 // once inline when the estimated total work (n × workPerItem) is small.
 // body must be safe on disjoint sub-ranges.
 func parallelWork(n, workPerItem int, body func(lo, hi int)) {
-	parallelWorkWithMode(n, workPerItem, false, body)
+	parallelWorkWithMode(n, workPerItem, 0, body)
 }
 
 func parallelBF16DecodeWork(n, workPerItem int, body func(lo, hi int)) {
-	parallelWorkWithMode(n, workPerItem, runtime.GOOS == "linux" && runtime.GOARCH == "amd64", body)
+	parallelBF16PromptWork(n, workPerItem, 1, body)
 }
 
-func parallelWorkWithMode(n, workPerItem int, bf16Decode bool, body func(lo, hi int)) {
+func parallelBF16PromptWork(n, workPerItem, rows int, body func(lo, hi int)) {
+	spinMaxWork := 0
+	if runtime.GOOS == "linux" && runtime.GOARCH == "amd64" && rows <= 8 {
+		spinMaxWork = poolWideMinWork * rows
+	}
+	parallelWorkWithMode(n, workPerItem, spinMaxWork, body)
+}
+
+func parallelWorkWithMode(n, workPerItem, spinMaxWork int, body func(lo, hi int)) {
 	workers := runtime.GOMAXPROCS(0)
 	total := n * workPerItem
 	if workers <= 1 || total < parThreshold {
@@ -294,7 +302,7 @@ func parallelWorkWithMode(n, workPerItem int, bf16Decode bool, body func(lo, hi 
 	dense := total < poolDenseMaxWork &&
 		time.Now().UnixNano()-poolLastBarrierEnd.Load() < poolDenseGapNs
 	polls := 0
-	if bf16Decode && workers == 4 && total <= poolWideMinWork {
+	if workers == 4 && total <= spinMaxWork {
 		// Four-worker native x86 BF16 decode issues a burst of medium
 		// projections. A short full-width poll avoids parking between
 		// those projections while keeping the vocabulary head throughput-bound.
