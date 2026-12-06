@@ -163,6 +163,13 @@ On M2 Pro, the optional ARM64 resident modes used the same exact BF16 TinyLlama 
 
 The two F64 modes produced byte-identical logits. Packed F32 matched the highest-scoring token at all 3,840 scored positions and had a maximum absolute logit difference of 0.000184 after rounding up. Go heap after the first forward was 0.47 GB with raw weights and 2.54 GB with either resident mode. That initial eight-token forward, which includes resident weight preparation, took 101.94 ms with raw weights, 321.85 ms with packed F64, and 272.69 ms with packed F32.
 
+With `-tags bf16resident` on M2 Pro, widening the activation matrix once
+per projection reduced exact TinyLlama prompt latency from 167.80 ms to
+145.25 ms at 16 tokens, 235.01 ms to 199.68 ms at 24, and 303.62 ms to
+265.79 ms at 32. The paired run used Go 1.27.4, eight workers, two prompts,
+and four alternating launch orders. All vocabulary logits matched bit
+for bit, including the one-, four-, and eight-token controls.
+
 For stateless one-token BF16 inference on M2 Pro, the SIMD resident build used the value projection directly after proving the query and key projections finite. Warm TinyLlama median latency improved from 25.13 ms to 21.56 ms, with identical full logits. Four- and eight-token controls also matched exactly. The optimization applies to single-token `Forward` calls and has no KV cache to populate.
 
 ## Native CPU BLAS on M2 Pro and Linux
