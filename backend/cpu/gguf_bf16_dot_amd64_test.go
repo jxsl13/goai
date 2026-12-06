@@ -39,3 +39,29 @@ func TestResidentHardwareBF16Dot(t *testing.T) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
 }
+
+func TestResidentHardwareBF16DotBatch(t *testing.T) {
+	if !residentBF16DotSupported {
+		t.Skip("hardware BF16 dot products unavailable")
+	}
+	const k, n, m = 66, 64, 7
+	weights := make([]uint16, k*n)
+	for i := range weights {
+		weights[i] = uint16(0x3e00 + i%377)
+	}
+	packed := prepareResidentBF16Dot(weights, k, n)
+	input := make([]float32, m*k)
+	for i := range input {
+		input[i] = float32((i*15)%19-9) / 113
+	}
+	rounded := residentBF16DotInput(input)
+	want := make([]float32, m*n)
+	got := make([]float32, m*n)
+	for row := range m {
+		residentBF16DotProduct(rounded[row*k/2:], packed, want[row*n:], k, 0, n/16)
+	}
+	residentBF16DotBatch(rounded, packed, got, m, n, k)
+	if !slices.Equal(got, want) {
+		t.Fatal("hardware BF16 batch differs from the individual rows")
+	}
+}

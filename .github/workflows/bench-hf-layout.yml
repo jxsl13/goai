@@ -1,4 +1,4 @@
-name: Benchmark opt-in hardware BF16 dot products against llama.cpp
+name: Benchmark opt-in batched hardware BF16 against llama.cpp
 on:
   workflow_dispatch:
 permissions:
@@ -68,8 +68,8 @@ jobs:
           cp testdata/cpu_prompt_model/goai_bf16_evidence.go .baseline/testdata/cpu_prompt_model/
           (cd .baseline && go build -o "$RUNNER_TEMP/go-previous" ./testdata/cpu_prompt_model/goai_bf16_evidence.go)
           set -o pipefail
-          CGO_ENABLED=1 go test -tags bf16dot -race -v -count=1 -cpu=1,4 -run '^TestResident(HardwareBF16Dot|BF16GroupMatchesIndependentProducts)$' ./backend/cpu | tee results/kernel-parity.txt
-          grep -q '^--- PASS: TestResidentHardwareBF16Dot' results/kernel-parity.txt
+          CGO_ENABLED=1 go test -tags bf16dot -race -v -count=1 -cpu=1,4 -run '^TestResident(HardwareBF16Dot.*|BF16GroupMatchesIndependentProducts)$' ./backend/cpu | tee results/kernel-parity.txt
+          grep -q '^--- PASS: TestResidentHardwareBF16DotBatch' results/kernel-parity.txt
       - name: Verify the original checkpoint and export it as BF16
         if: steps.features.outputs.supported == 'true'
         run: |
@@ -96,9 +96,9 @@ jobs:
       - name: Compare forwards and complete vocabulary outputs
         if: steps.features.outputs.supported == 'true'
         run: |
-          python testdata/cpu_prompt_model/compare.py --go "$RUNNER_TEMP/go-current" --previous "$RUNNER_TEMP/go-previous"             --model-dir "$RUNNER_TEMP/smollm2-hf" --workers "$(nproc)" --attention cpu --matmul cpu --samples 2 --lengths 1 2 4 8             --cpp "$RUNNER_TEMP/llama-worker" --libdir "$LLAMA_LIBDIR" --gguf "$RUNNER_TEMP/smollm2-bf16.gguf" --output results/model.csv
+          python testdata/cpu_prompt_model/compare.py --go "$RUNNER_TEMP/go-current" --previous "$RUNNER_TEMP/go-previous"             --model-dir "$RUNNER_TEMP/smollm2-hf" --workers "$(nproc)" --attention cpu --matmul cpu --samples 2 --lengths 1 2 4 8 24             --cpp "$RUNNER_TEMP/llama-worker" --libdir "$LLAMA_LIBDIR" --gguf "$RUNNER_TEMP/smollm2-bf16.gguf" --output results/model.csv
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: hardware-bf16-linux-${{ matrix.lane }}
+          name: hardware-bf16-batch-linux-${{ matrix.lane }}
           path: results

@@ -10,6 +10,12 @@ func hasBF16Dot() bool
 //go:noescape
 func bf16DotTile(input *uint32, weight *uint16, output *float32, pairs int)
 
+//go:noescape
+func bf16DotTile2(input *uint32, weight *uint16, output *float32, pairs, stride int)
+
+//go:noescape
+func bf16DotTile4(input *uint32, weight *uint16, output *float32, pairs, stride int)
+
 var residentBF16DotSupported = gemmHasAVX512 && hasBF16Dot()
 
 func prepareResidentBF16Dot(packed []uint16, k, n int) []uint16 {
@@ -66,4 +72,24 @@ func residentBF16DotProduct(input []uint32, weights []uint16, output []float32, 
 	for t := lo; t < hi; t++ {
 		bf16DotTile(&input[0], &weights[t*k*tile], &output[t*tile], k/2)
 	}
+}
+
+func residentBF16DotBatch(input []uint32, weights []uint16, output []float32, m, n, k int) {
+	const tile = checkpointBF16Columns
+	pairs := k / 2
+	parallelWork(n/tile, m*k*tile, func(lo, hi int) {
+		for t := lo; t < hi; t++ {
+			weight := &weights[t*k*tile]
+			row := 0
+			for ; row+4 <= m; row += 4 {
+				bf16DotTile4(&input[row*pairs], weight, &output[row*n+t*tile], pairs, n)
+			}
+			for ; row+2 <= m; row += 2 {
+				bf16DotTile2(&input[row*pairs], weight, &output[row*n+t*tile], pairs, n)
+			}
+			if row < m {
+				bf16DotTile(&input[row*pairs], weight, &output[row*n+t*tile], pairs)
+			}
+		}
+	})
 }

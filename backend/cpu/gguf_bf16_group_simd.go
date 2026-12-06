@@ -49,7 +49,7 @@ func (*Backend) QMatMulResidentGroup(x *tensor.Tensor, weights []backend.Residen
 	var rounded []uint32
 	for _, w := range group[:len(weights)] {
 		if w.dotPacked != nil {
-			rounded = residentBF16DotInput(input)
+			rounded = residentBF16DotInput(input[:k])
 			break
 		}
 	}
