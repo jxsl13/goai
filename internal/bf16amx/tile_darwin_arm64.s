@@ -112,3 +112,22 @@ bf16_amx_store_lower:
 	BNE bf16_amx_store_lower
 	BF16_AMX_CLR
 	RET
+
+TEXT ·packResidentBF16AMXEightColumns(SB), NOSPLIT, $0-24
+	MOVD packed+0(FP), R0
+	MOVD weights+8(FP), R1
+	MOVD k+16(FP), R2
+resident_bf16_amx_pack:
+	VLD1.P 16(R1), [V16.H8]
+	WORD $0x2E613A11 // shll v17.4s, v16.4h, #16
+	WORD $0x6E613A12 // shll2 v18.4s, v16.8h, #16
+	VFCVTL V17.S2, V20.D2
+	VFCVTL2 V17.S4, V21.D2
+	VFCVTL V18.S2, V22.D2
+	VFCVTL2 V18.S4, V23.D2
+	VST1 [V20.D2, V21.D2, V22.D2, V23.D2], (R0)
+	ADD $256, R0, R0
+	SUBS $1, R2, R2
+	BNE resident_bf16_amx_pack
+	RET
+

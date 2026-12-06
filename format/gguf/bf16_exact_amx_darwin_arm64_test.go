@@ -4,10 +4,12 @@ import (
 	"encoding/binary"
 	"math"
 	"testing"
+
+	"github.com/jxsl13/goai/internal/bf16amx"
 )
 
 func TestBF16AMXExactPrefill(t *testing.T) {
-	if !bf16ExactAMXAvailable {
+	if !bf16amx.Eligible(32, 513, 132) {
 		t.Skip("AMX exact prefill requires physical M2")
 	}
 	const n, k = 513, 132

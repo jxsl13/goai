@@ -27,13 +27,17 @@ func checkpointBF16F64Tile4x8(x *float32, weights *uint16, dst *float32, k, lda,
 //go:noescape
 func checkpointBF16F64WideTile4x8(x *float64, weights *uint16, dst *float32, k, lda, ldc int)
 
+var residentBF16ExactAMX func(w *residentBF16Weight, input, dst []float32, m int) bool
+
 func (w *residentBF16Weight) matmul(input, dst []float32, m int) bool {
 	// Longer Apple Silicon prompts reuse widened activations across the
 	// output tiles. The original kernels handle smaller and mixed tails.
-	if runtime.GOOS == "darwin" && m >= 16 && m <= 32 && m%4 == 0 {
-		w.matmulWidened(input, dst, m)
-	} else {
-		w.matmulF32Input(input, dst, m)
+	if residentBF16ExactAMX == nil || !residentBF16ExactAMX(w, input, dst, m) {
+		if runtime.GOOS == "darwin" && m >= 16 && m <= 32 && m%4 == 0 {
+			w.matmulWidened(input, dst, m)
+		} else {
+			w.matmulF32Input(input, dst, m)
+		}
 	}
 	for _, value := range dst {
 		if math.IsNaN(float64(value)) {
