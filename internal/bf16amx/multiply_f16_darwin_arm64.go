@@ -9,6 +9,9 @@ import (
 	"unsafe"
 )
 
+// MinKQuantRows is the smallest prompt sent to the AMX K-quant dispatcher.
+const MinKQuantRows = 16
+
 //go:noescape
 func tileF16(activation, weights *uint16, output *float32, k int)
 
@@ -36,19 +39,36 @@ func PackedF16(input, output []float32, m, n, k int,
 	// Keep packed activations within the original eight-mebibyte limit
 	// by taking fewer rows per chunk for wider projections.
 	const maxElements = 4 << 20
-	if !available || m < size || m%size != 0 || n < 128 || n%size != 0 ||
+	if !available || m < MinKQuantRows || n < 128 || n%size != 0 ||
 		k < 128 || k > maxWidth || k%group != 0 {
 		return false
 	}
+	if m < size && int64(m)*int64(n)*int64(k) < 1<<20 {
+		return false
+	}
 	rowsPerChunk := maxElements / k / size * size
-	block := min(m, maxRows, rowsPerChunk)
+	rows := min(m, maxRows, rowsPerChunk)
+	block := (rows + size - 1) / size * size
+	var lastGroup []float32
+	if remainder := m % group; remainder != 0 {
+		lastGroup = make([]float32, group*k)
+		copy(lastGroup, input[(m-remainder)*k:m*k])
+	}
 	a := alignF16(make([]uint16, block*k+127), block*k)
 	for first := 0; first < m; first += block {
 		rows := min(block, m-first)
 		x := input[first*k:]
 		for row := 0; row < rows; row += size {
-			for c := 0; c < size; c += group {
-				packF16Four(&a[row*k+c], &x[(row+c)*k], k)
+			valid := min(size, rows-row)
+			if valid < size {
+				clear(a[row*k:][:size*k])
+			}
+			for c := 0; c < valid; c += group {
+				source := x[(row+c)*k:]
+				if valid-c < group {
+					source = lastGroup
+				}
+				packF16Four(&a[row*k+c], &source[0], k)
 			}
 		}
 
@@ -67,7 +87,7 @@ func PackedF16(input, output []float32, m, n, k int,
 
 				for row := 0; row < rows; row += size {
 					tileF16(&a[row*k], &panel[0], &tile[0], k)
-					for r := range size {
+					for r := range min(size, rows-row) {
 						dst, src := y[(row+r)*n+column:][:size], tile[r*size:][:size]
 						for j := 0; j < 16; j += 4 {
 							e, o := archsimd.LoadFloat32x4(src[j:]).ToBits(), archsimd.LoadFloat32x4(src[16+j:]).ToBits()
