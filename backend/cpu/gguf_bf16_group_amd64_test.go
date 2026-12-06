@@ -57,6 +57,28 @@ func TestResidentBF16GroupMatchesIndependentProducts(t *testing.T) {
 			}
 		}
 	}
+	for _, rows := range []int{16, 24, 32} {
+		if !std.SupportsResidentBF16GroupRows(rows) {
+			continue
+		}
+		input := tensor.New(tensor.F32, tensor.Shape{rows, k})
+		for i := range input.Numel() {
+			input.Storage().F32()[i] = float32(i%29-14) / 17
+		}
+		got, handled, err := std.QMatMulResidentGroup(input, handles)
+		if err != nil || !handled {
+			t.Fatalf("rows %d: handled=%t err=%v", rows, handled, err)
+		}
+		for i, handle := range handles {
+			want, err := handle.QMatMul(input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !got[i].Shape().Equal(want.Shape()) || !slices.Equal(got[i].Storage().F32(), want.Storage().F32()) {
+				t.Fatalf("rows %d, projection %d differs from independent product", rows, i)
+			}
+		}
+	}
 	for _, unsupported := range [][]backend.ResidentWeight{{handles[0], handles[0]}, {handles[0], nil}} {
 		if _, handled, err := std.QMatMulResidentGroup(view, unsupported); handled || err != nil {
 			t.Fatalf("unsupported group: handled=%t err=%v", handled, err)
