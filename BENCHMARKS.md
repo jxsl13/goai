@@ -275,6 +275,14 @@ and 633.11 ms at 64. The previous builds took 964.25 ms, 982.61 ms,
 Go 1.27.4, eight workers, and two prompts across four alternating
 launch orders. Every vocabulary logit matched bit for bit.
 
+On physical Apple M2, the ordinary Go build can use exact F64 AMX
+tiles for raw BF16 prefill. In a paired M2 Pro TinyLlama run with eight
+workers, the 64-token median fell from 611.94 ms to 307.85 ms,
+the 96-token median from 1879.61 ms to 415.84 ms, and the 128-token
+median from 2465.89 ms to 541.73 ms. All vocabulary logits matched
+bit for bit. Repeated matrix benchmarks over the tested shapes
+improved at one, four, eight, and twelve workers.
+
 For stateless one-token BF16 inference on M2 Pro, the SIMD resident build used the value projection directly after proving the query and key projections finite. Warm TinyLlama median latency improved from 25.13 ms to 21.56 ms, with identical full logits. Four- and eight-token controls also matched exactly. The optimization applies to single-token `Forward` calls and has no KV cache to populate.
 
 ## Native CPU BLAS on M2 Pro and Linux
