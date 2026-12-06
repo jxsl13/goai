@@ -27,6 +27,13 @@ type dequantizedF16Scratch struct {
 
 var dequantizedF16Pool = sync.Pool{New: func() any { return new(dequantizedF16Scratch) }}
 
+type activationF16Scratch struct {
+	packed []uint16
+	tail   []float32
+}
+
+var activationF16Pool = sync.Pool{New: func() any { return new(activationF16Scratch) }}
+
 // PackedF16 rounds activations to F16 and accumulates with F32 AMX tiles.
 // The pack callback writes the feature-major F16 weight panel.
 func PackedF16(input, output []float32, m, n, k int,
@@ -42,12 +49,28 @@ func PackedF16(input, output []float32, m, n, k int,
 	rowsPerChunk := maxElements / k / size * size
 	rows := min(m, maxRows, rowsPerChunk)
 	block := (rows + size - 1) / size * size
+	need := block*k + 127
+	var local activationF16Scratch
+	work := &local
+	// Keep at most one mebibyte of packed input in a reusable buffer.
+	if need <= 1<<19 {
+		pooled := activationF16Pool.Get().(*activationF16Scratch)
+		defer activationF16Pool.Put(pooled)
+		work = pooled
+	}
+	if cap(work.packed) < need {
+		work.packed = make([]uint16, need)
+	}
+	a := alignF16(work.packed[:need], block*k)
 	var lastGroup []float32
 	if remainder := m % group; remainder != 0 {
-		lastGroup = make([]float32, group*k)
+		if cap(work.tail) < group*k {
+			work.tail = make([]float32, group*k)
+		}
+		lastGroup = work.tail[:group*k]
 		copy(lastGroup, input[(m-remainder)*k:m*k])
+		clear(lastGroup[remainder*k:])
 	}
-	a := alignF16(make([]uint16, block*k+127), block*k)
 	for first := 0; first < m; first += block {
 		rows := min(block, m-first)
 		x := input[first*k:]
