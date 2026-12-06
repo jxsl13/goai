@@ -3,10 +3,13 @@
 package metal_test
 
 import (
+	"fmt"
+	"runtime"
 	"testing"
 
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/tensor"
+	"github.com/jxsl13/goai/vision"
 )
 
 type vitInferenceCapability interface {
@@ -93,5 +96,44 @@ func TestViTInferenceSessionMetalSnapshot(t *testing.T) {
 	}
 	if _, err := first.Forward(images); err == nil {
 		t.Fatal("closed inference session accepted an input")
+	}
+}
+
+func TestViTInferenceSessionMetalClassToken(t *testing.T) {
+	if runtime.GOARCH != "arm64" {
+		t.Skip("class-token routing is qualified for Apple Silicon")
+	}
+	metal, ok := backend.Get(backend.Metal)
+	if !ok {
+		t.Skip("Metal unavailable")
+	}
+	capability := &countingViTInferenceBackend{Backend: metal, resident: metal.(vitInferenceCapability)}
+	ctx := backend.NewContext().WithBackend(capability)
+	model, err := vision.NewViT(3, 224, 10, 7,
+		vision.WithViTPatch(16), vision.WithViTDim(192), vision.WithViTDepth(2), vision.WithViTHeads(3))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, batch := range []int{2, 4} {
+		t.Run(fmt.Sprint(batch), func(t *testing.T) {
+			images := tensor.Randn(tensor.F32, 29, tensor.Shape{batch, 3, 224, 224})
+			session, err := model.NewInferenceSession(ctx, batch)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer session.Close()
+			want, err := model.Forward(backend.NewContext().WithBackend(metal), images)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := session.Forward(images)
+			if err != nil {
+				t.Fatal(err)
+			}
+			closeViTLossGradF32(t, "class logits", got, want)
+		})
+	}
+	if capability.runs != 2 {
+		t.Fatalf("got %d resident sessions, want 2", capability.runs)
 	}
 }
