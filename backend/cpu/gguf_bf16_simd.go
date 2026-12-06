@@ -15,6 +15,16 @@ func (w *residentBF16Weight) matmul(input, dst []float32, m int) bool {
 		w.denseMatMul(input, dst, m)
 		return true
 	}
+	if m == 1 && w.half != nil {
+		scratch := getF32Raw(k)
+		defer putF32(scratch)
+		if checkpointHalfActivations(input[:k], *scratch, w.halfScale) {
+			parallelWork(n/checkpointBF16Columns, k*checkpointBF16Columns, func(lo, hi int) {
+				w.halfSingle(*scratch, dst, lo, hi)
+			})
+			return true
+		}
+	}
 	const tile = checkpointBF16Columns
 	parallelWork(n/tile, m*k*tile, func(lo, hi int) {
 		var panel []float32

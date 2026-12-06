@@ -46,9 +46,24 @@ func (*Backend) QMatMulResidentGroup(x *tensor.Tensor, weights []backend.Residen
 		ends[i+1] = ends[i] + w.n/columns
 	}
 	input := x.Contiguous().Storage().F32()
+	var scaled [3][]float32
+	for i, w := range group[:len(weights)] {
+		if w.half == nil {
+			continue
+		}
+		scratch := getF32Raw(k)
+		defer putF32(scratch)
+		if checkpointHalfActivations(input[:k], *scratch, w.halfScale) {
+			scaled[i] = *scratch
+		}
+	}
 	parallelWork(ends[len(weights)], k*columns, func(lo, hi int) {
 		for i, w := range group[:len(weights)] {
 			from, end := max(lo, ends[i])-ends[i], min(hi, ends[i+1])-ends[i]
+			if scaled[i] != nil {
+				w.halfSingle(scaled[i], dst[i], from, end)
+				continue
+			}
 			for tile := from; tile < end; tile++ {
 				checkpointBF16Tile2x16(&input[0], &w.packed[tile*k*columns], &dst[i][tile*columns], k, k, w.n, 1)
 			}

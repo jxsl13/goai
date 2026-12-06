@@ -17,6 +17,8 @@ import (
 type residentBF16Weight struct {
 	mu        sync.RWMutex
 	packed    []uint16
+	half      []uint16
+	halfScale float32
 	n, k      int
 	boundOnce sync.Once
 	maxWeight float64
@@ -46,13 +48,15 @@ func (*Backend) UploadQuant(raw []byte, code uint32, n, k int) (backend.Resident
 			}
 		}
 	})
-	return &residentBF16Weight{packed: packed, n: n, k: k}, nil
+	half, halfScale := prepareCheckpointHalf(packed)
+	return &residentBF16Weight{packed: packed, half: half, halfScale: halfScale, n: n, k: k}, nil
 }
 
 func (w *residentBF16Weight) Close() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.packed = nil
+	w.half = nil
 	return nil
 }
 
