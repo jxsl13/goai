@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       baseline:
-        description: FP32 GoAI revision
+        description: Baseline GoAI revision
         required: true
         type: string
       lengths:

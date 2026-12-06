@@ -47,17 +47,20 @@ var methodExampleExempt = map[string]bool{
 }
 
 var typeExampleExempt = map[string]bool{
-	"format/safetensors.TensorInfo":   true, // plain header descriptor; exercised via ExampleLoadTensor (Names)
-	"backend.Op":                      true, // opcode enum; shown via ops/nn examples, not per-op
-	"llamagpu.Stepper":                true, // parameter-constraint interface (Decoder/GPTDecoder); shown via ExampleSpeculativeGenerate
-	"llamagpu.HiddenStepper":          true, // parameter-constraint interface (Decoder/GPTDecoder + StepHidden); consumed by MedusaGenerate
-	"backend.Attrs":                   true, // internal op-parameter bag
-	"backend.Kernel":                  true, // function type (backend author surface)
-	"backend.Backend":                 true, // backend-author interface, not user-called
-	"backend.Recorder":                true, // autograd-integration interface
-	"backend.QuantMatMuler":           true, // optional accelerator capability; shown via nn.QuantLinear
-	"backend.ResidentWeight":          true, // resident-weight handle interface; shown via nn.QuantLinear
-	"backend.ResidentQuantMatMuler":   true, // optional resident-upload capability; shown via nn.QuantLinear
+	"format/safetensors.TensorInfo": true, // plain header descriptor; exercised via ExampleLoadTensor (Names)
+	"backend.Op":                    true, // opcode enum; shown via ops/nn examples, not per-op
+	"llamagpu.Stepper":              true, // parameter-constraint interface (Decoder/GPTDecoder); shown via ExampleSpeculativeGenerate
+	"llamagpu.HiddenStepper":        true, // parameter-constraint interface (Decoder/GPTDecoder + StepHidden); consumed by MedusaGenerate
+	"backend.Attrs":                 true, // internal op-parameter bag
+	"backend.Kernel":                true, // function type (backend author surface)
+	"backend.Backend":               true, // backend-author interface, not user-called
+	"backend.Recorder":              true, // autograd-integration interface
+	"backend.QuantMatMuler":         true, // optional accelerator capability; shown via nn.QuantLinear
+	"backend.ResidentWeight":        true, // resident-weight handle interface; shown via nn.QuantLinear
+	"backend.ResidentQuantMatMuler": true, // optional resident-upload capability; shown via nn.QuantLinear
+
+	"backend.ResidentQuantMatMulGrouper": true, // optional capability exercised through grouped projections
+
 	"backend.Context":                 true, // plumbing; used implicitly by every op example
 	"tensor.Dtype":                    true, // scalar enum
 	"tensor.DeviceKind":               true, // device enum
