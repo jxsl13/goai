@@ -8,31 +8,52 @@ import (
 	"github.com/jxsl13/goai/internal/bf16amx"
 )
 
-//go:noescape
-func packQ4KBlockF16(dst *uint16, q0, q1, q2, q3 *byte, coeff *float32, indexes *byte)
-
-func packQ4KPanelF16(panel []uint16, weight []byte, k, rowBytes, col int) {
-	var coeff [16][4]float32
-	var from [4]*byte
-	for column := 0; column < 32; column += 4 {
-		for feature := 0; feature < k; feature += qkK {
-			for r := 0; r < 4; r++ {
-				start := (col+column+r)*rowBytes + (feature/qkK)*q4kBlockSize
-				blk := weight[start:][:q4kBlockSize]
-				from[r] = &blk[16]
-				d := f16ToF32(binary.LittleEndian.Uint16(blk[0:]))
-				dmin := f16ToF32(binary.LittleEndian.Uint16(blk[2:]))
-				for pair := range 4 {
-					sc0, m0 := getScaleMinK4(2*pair, blk[4:16])
-					sc1, m1 := getScaleMinK4(2*pair+1, blk[4:16])
-					coeff[4*pair+0][r] = d * float32(sc0)
-					coeff[4*pair+1][r] = dmin * float32(m0)
-					coeff[4*pair+2][r] = d * float32(sc1)
-					coeff[4*pair+3][r] = dmin * float32(m1)
+// The four headers occupy one 64-byte lookup table. A scale byte is
+// placed in the top byte of each 32-bit lane for the integer conversion.
+var q4KHalfHeaderIndexes = func() [25][16]byte {
+	var indexes [25][16]byte
+	for lane := range 4 {
+		base := 16 * lane
+		indexes[0][2*lane], indexes[0][2*lane+1] = byte(base), byte(base+1)
+		indexes[0][8+2*lane], indexes[0][9+2*lane] = byte(base+2), byte(base+3)
+	}
+	for i := 1; i < len(indexes); i++ {
+		for j := range indexes[i] {
+			indexes[i][j] = 0xff
+		}
+	}
+	start := 1
+	for pair := range 4 {
+		for j := range 4 {
+			subblock := 2*pair + j/2
+			isMin := j % 2
+			for lane := range 4 {
+				base := 16 * lane
+				if subblock < 4 {
+					indexes[start+j][4*lane+3] = byte(base + 4 + subblock + 4*isMin)
+				} else {
+					indexes[start+j][4*lane+3] = byte(base + 8 + subblock)
+					indexes[start+4+j][4*lane+3] = byte(base + subblock + 4*isMin)
 				}
 			}
-			packQ4KBlockF16(&panel[feature*32+column], from[0], from[1], from[2], from[3], &coeff[0][0], &qKByteToF32Indexes[0])
 		}
+		start += 4
+		if pair >= 2 {
+			start += 4
+		}
+	}
+	return indexes
+}()
+
+//go:noescape
+func packQ4KBlocksF16(dst *uint16, q0, q1, q2, q3 *byte, headers, indexes *byte, blocks int)
+
+func packQ4KPanelF16(panel []uint16, weight []byte, k, rowBytes, col int) {
+	for column := 0; column < 32; column += 4 {
+		start := (col + column) * rowBytes
+		packQ4KBlocksF16(&panel[column],
+			&weight[start], &weight[start+rowBytes], &weight[start+2*rowBytes], &weight[start+3*rowBytes],
+			&q4KHalfHeaderIndexes[0][0], &qKByteToF32Indexes[0], k/qkK)
 	}
 }
 

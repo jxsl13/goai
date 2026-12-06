@@ -8,8 +8,7 @@
 	/* ucvtf v12.4s, v12.4s, #24 */ 	WORD $0x6E34DD8C; \
 	/* fmul v12.4s, v12.4s, v20.4s */ 	WORD $0x4EB5D58C; \
 	/* fsub v12.4s, v12.4s, v21.4s */ 	WORD $0x0E21698C; \
-	/* fcvtn v12.4h, v12.4s */ 	VST1 [V12.H4], (R0); \
-	ADD $64, R0, R0
+	/* fcvtn v12.4h, v12.4s */ 	VST1.P [V12.H4], (R0)(R17)
 
 #define Q4HALF_HIGH(IDX) \
 	VTBL IDX.B16, [V17.B16], V12.B16; \
@@ -17,11 +16,10 @@
 	/* ucvtf v12.4s, v12.4s, #24 */ 	WORD $0x6E36DD8C; \
 	/* fmul v12.4s, v12.4s, v22.4s */ 	WORD $0x4EB7D58C; \
 	/* fsub v12.4s, v12.4s, v23.4s */ 	WORD $0x0E21698C; \
-	/* fcvtn v12.4h, v12.4s */ 	VST1 [V12.H4], (R8); \
-	ADD $64, R8, R8
+	/* fcvtn v12.4h, v12.4s */ 	VST1.P [V12.H4], (R8)(R17)
 
 #define Q4HALF_STORE4(SRC) \
-	VAND V31.B16, SRC.B16, V16.B16; \
+	VAND V19.B16, SRC.B16, V16.B16; \
 	VUSHR $4, SRC.B16, V17.B16; \
 	Q4HALF_LOW(V24); \
 	Q4HALF_LOW(V25); \
@@ -54,25 +52,82 @@
 	Q4HALF_STORE4(V11)
 
 // Decode four Q4_K weight rows directly into adjacent half lanes.
-TEXT ·packQ4KBlockF16(SB), NOSPLIT, $0-56
+TEXT ·packQ4KBlocksF16(SB), NOSPLIT, $0-64
 	MOVD dst+0(FP), R0
 	MOVD q0+8(FP), R1
 	MOVD q1+16(FP), R2
 	MOVD q2+24(FP), R3
 	MOVD q3+32(FP), R4
-	MOVD coeff+40(FP), R5
 	MOVD indexes+48(FP), R6
+	MOVD blocks+56(FP), R9
+	MOVD $64, R17 // byte stride between features
 	VLD1 (R6), [V24.B16, V25.B16, V26.B16, V27.B16]
-	VMOVI $15, V31.B16
+	VMOVI $15, V19.B16
+	VMOVI $63, V18.B16
+q4half_block:
+	MOVD headers+40(FP), R5
+	VLD1.P 16(R1), [V28.B16]
+	VLD1.P 16(R2), [V29.B16]
+	VLD1.P 16(R3), [V30.B16]
+	VLD1.P 16(R4), [V31.B16]
+	VLD1.P 16(R5), [V13.B16]
+	VTBL V13.B16, [V28.B16, V29.B16, V30.B16, V31.B16], V13.B16
+	WORD $0x0E2179AE // fcvtl v14.4s, v13.4h
+	WORD $0x4E2179AF // fcvtl2 v15.4s, v13.8h
 	MOVD $4, R7
 q4half_pair:
-	VLD1.P 64(R5), [V20.S4, V21.S4, V22.S4, V23.S4]
+	VLD1.P 64(R5), [V20.B16, V21.B16, V22.B16, V23.B16]
+	VTBL V20.B16, [V28.B16, V29.B16, V30.B16, V31.B16], V20.B16
+	VTBL V21.B16, [V28.B16, V29.B16, V30.B16, V31.B16], V21.B16
+	VTBL V22.B16, [V28.B16, V29.B16, V30.B16, V31.B16], V22.B16
+	VTBL V23.B16, [V28.B16, V29.B16, V30.B16, V31.B16], V23.B16
+	CMP $2, R7
+	BLE q4half_high_scales
+	VAND V18.B16, V20.B16, V20.B16
+	VAND V18.B16, V21.B16, V21.B16
+	VAND V18.B16, V22.B16, V22.B16
+	VAND V18.B16, V23.B16, V23.B16
+	B q4half_coeff
+q4half_high_scales:
+	// The last four sub-blocks store a low nibble and two separate high bits.
+	VAND V19.B16, V20.B16, V20.B16
+	VUSHR $4, V21.B16, V21.B16
+	VAND V19.B16, V22.B16, V22.B16
+	VUSHR $4, V23.B16, V23.B16
+	VLD1.P 64(R5), [V0.B16, V1.B16, V2.B16, V3.B16]
+	VTBL V0.B16, [V28.B16, V29.B16, V30.B16, V31.B16], V0.B16
+	VTBL V1.B16, [V28.B16, V29.B16, V30.B16, V31.B16], V1.B16
+	VTBL V2.B16, [V28.B16, V29.B16, V30.B16, V31.B16], V2.B16
+	VTBL V3.B16, [V28.B16, V29.B16, V30.B16, V31.B16], V3.B16
+	VUSHR $6, V0.B16, V0.B16
+	VUSHR $6, V1.B16, V1.B16
+	VUSHR $6, V2.B16, V2.B16
+	VUSHR $6, V3.B16, V3.B16
+	VSHL $4, V0.B16, V0.B16
+	VSHL $4, V1.B16, V1.B16
+	VSHL $4, V2.B16, V2.B16
+	VSHL $4, V3.B16, V3.B16
+	VORR V0.B16, V20.B16, V20.B16
+	VORR V1.B16, V21.B16, V21.B16
+	VORR V2.B16, V22.B16, V22.B16
+	VORR V3.B16, V23.B16, V23.B16
+q4half_coeff:
+	WORD $0x6F28E694 // ucvtf v20.4s, v20.4s, #24
+	WORD $0x6F28E6B5 // ucvtf v21.4s, v21.4s, #24
+	WORD $0x6F28E6D6 // ucvtf v22.4s, v22.4s, #24
+	WORD $0x6F28E6F7 // ucvtf v23.4s, v23.4s, #24
+	WORD $0x6E2EDE94 // fmul v20.4s, v20.4s, v14.4s
+	WORD $0x6E2FDEB5 // fmul v21.4s, v21.4s, v15.4s
+	WORD $0x6E2EDED6 // fmul v22.4s, v22.4s, v14.4s
+	WORD $0x6E2FDEF7 // fmul v23.4s, v23.4s, v15.4s
 	ADD $2048, R0, R8
 	Q4HALF_PACK16
 	Q4HALF_PACK16
 	MOVD R8, R0
 	SUBS $1, R7, R7
 	BNE q4half_pair
+	SUBS $1, R9, R9
+	BNE q4half_block
 	RET
 
 #define Q6HALF_LOAD(RAW, DEST) \
@@ -93,8 +148,7 @@ q4half_pair:
 	WORD $0x4F28E58C; /* scvtf v12.4s, v12.4s, #24 */ \
 	WORD $0x6E34DD8C; /* fmul v12.4s, v12.4s, v20.4s */ \
 	WORD $0x0E21698C; /* fcvtn v12.4h, v12.4s */ \
-	VST1 [V12.H4], (R0); \
-	ADD $64, R0, R0
+	VST1.P [V12.H4], (R0)(R17)
 
 #define Q6HALF_STORE4(SRC) \
 	Q6HALF_CONVERT(SRC,V24); Q6HALF_CONVERT(SRC,V25); \
@@ -113,6 +167,7 @@ TEXT ·packQ6KBlockF16(SB), NOSPLIT, $0-56
 	VMOVI $15, V29.B16
 	VMOVI $3, V30.B16
 	VMOVI $0xe0, V31.B16
+	MOVD $64, R17 // byte stride between features
 	MOVD $0, R7
 q6half_group:
 	LSR $3, R7, R14
