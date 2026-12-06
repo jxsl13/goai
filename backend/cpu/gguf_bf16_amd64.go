@@ -36,8 +36,11 @@ func checkpointBF16Tile8x16AVX512(x *float32, weights *uint16, dst *float32, k, 
 //go:noescape
 func checkpointBF16Tile16x16BroadcastAVX512(x *float32, weights *uint16, dst *float32, k, lda, ldc int)
 
-func checkpointBF16SixteenRowKernel(input []float32) func(*float32, *uint16, *float32, int, int, int) {
-	if !gemmHasAVX512 {
+//go:noescape
+func checkpointBF16Tile24x16BroadcastAVX512(x *float32, weights *uint16, dst *float32, k, lda, ldc int)
+
+func checkpointBF16WideRowKernel(rows int, input []float32) func(*float32, *uint16, *float32, int, int, int) {
+	if !gemmHasAVX512 || rows != 16 && rows != 24 {
 		return nil
 	}
 	// The scalar memory operand exchanges the two multiplicands. Use the
@@ -47,7 +50,10 @@ func checkpointBF16SixteenRowKernel(input []float32) func(*float32, *uint16, *fl
 			return nil
 		}
 	}
-	return checkpointBF16Tile16x16BroadcastAVX512
+	if rows == 16 {
+		return checkpointBF16Tile16x16BroadcastAVX512
+	}
+	return checkpointBF16Tile24x16BroadcastAVX512
 }
 
 func checkpointBF16EightRows(x *float32, weights *uint16, dst *float32, k, lda, ldc int) bool {
