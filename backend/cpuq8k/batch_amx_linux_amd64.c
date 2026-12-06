@@ -198,7 +198,7 @@ AMX_TARGET void q8k_matmat_amx(int q6, const uint8_t *weights,
         }
         _tile_stored(0, lo, 64);
         _tile_stored(1, hi, 64);
-        for (int r = 0; r < 16; ++r) {
+        for (int r = 0; r < 16 && row + r < rows; ++r) {
           float *y = dst + (size_t)(row + r) * stride + 16 * tile;
           const q8k_activation *row_x = a + r * blocks;
           __m512 scale = _mm512_set1_ps(row_x->scale);

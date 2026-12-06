@@ -23,8 +23,9 @@ var intelBatchAvailable = sync.OnceValue(func() bool {
 })
 
 func (w *weight) tryIntelBatch(x *tensor.Tensor) *tensor.Tensor {
+	const tileSize = 16
 	rows := x.Shape()[0]
-	if rows > 512 || rows%16 != 0 || w.rows%16 != 0 || !intelBatchAvailable() {
+	if rows < tileSize || rows > 512 || w.rows%tileSize != 0 || !intelBatchAvailable() {
 		return nil
 	}
 	x = x.Contiguous()
@@ -32,10 +33,12 @@ func (w *weight) tryIntelBatch(x *tensor.Tensor) *tensor.Tensor {
 	blocks := w.cols / 256
 	holder := activations.Get().(*activationRow)
 	defer activations.Put(holder)
-	if cap(*holder) < rows*blocks {
-		*holder = make(activationRow, rows*blocks)
+	packedRows := (rows + tileSize - 1) / tileSize * tileSize
+	if cap(*holder) < packedRows*blocks {
+		*holder = make(activationRow, packedRows*blocks)
 	}
-	act := (*holder)[:rows*blocks]
+	act := (*holder)[:packedRows*blocks]
+	clear(act[rows*blocks:])
 	for row := range rows {
 		if C.q8k_quantize((*C.float)(&data[row*w.cols]), &act[row*blocks], C.int(blocks)) == 0 {
 			return nil

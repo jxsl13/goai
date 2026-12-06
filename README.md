@@ -228,7 +228,7 @@ Packing requires an output row count divisible by four and complete input blocks
 
 On Linux amd64, build with cgo and `-tags 'q8k q8kamx'` to extend the Q8_K
 activation path to prefill on CPUs with AMX INT8 and AVX-512 VNNI. The path
-covers batches of 16 to 512 tokens in multiples of 16 and requires the output
+covers batches of 16 to 512 tokens and requires the output
 width to be divisible by 16. The kernel requests permission for AMX tile data
 from Linux. Other batches, unavailable AMX support, and activations that cannot
 be quantized use the existing CPU computation.
