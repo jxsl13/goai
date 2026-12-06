@@ -58,7 +58,7 @@ func bf16DecodeGatherBatch(input []float32, weights []byte, output []float32, m,
 		tileRows = 2
 		kernel = rawBF16GatherTile2x8
 	case 4:
-	case 8, 16, 24, 32:
+	case 8, 16, 24, 32, 48, 64:
 		tileRows = 8
 		kernel = rawBF16GatherTile8x8
 	default:
