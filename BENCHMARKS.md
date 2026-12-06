@@ -87,6 +87,13 @@ on Xeon and 8.86–9.06 ms on EPYC for two-token prompts.
 [Scoped comparison](https://github.com/jxsl13/goai/actions/runs/47616739797)
 [Paired comparisons with llama.cpp](https://github.com/jxsl13/goai/actions/runs/47614995756)
 
+An AVX-512 kernel reuses each packed weight tile across all eight prompt rows.
+On two Xeon 6975P-C runners, this reduced eight-token SmolLM2 latency from
+28.39–29.65 ms to 27.12–28.72 ms across six prompt and runner pairs. GoAI
+returned bit-identical vocabulary logits. Qualified llama.cpp medians were
+25.85–28.63 ms in the same campaigns.
+[Native comparisons and exact kernel tests](https://github.com/jxsl13/goai/actions/runs/47616129516)
+
 The default amd64 build also decodes one BF16 activation row directly, without requiring the Go SIMD experiment. SmolLM2 took 33.97–36.01 ms on EPYC 7763 and 19.55–21.24 ms on EPYC 9V45, down from 98.92–104.52 ms and 56.12–58.75 ms. Both GoAI revisions returned exact matching logits at one, four, and eight tokens. PyTorch 2.15 CPU led the four- and eight-token controls on both hosts. [Native amd64 operator and model results](https://github.com/jxsl13/goai/actions/runs/47595505943)
 
 On M2 Pro, the optional ARM64 resident modes used the same exact BF16 TinyLlama 1.1B checkpoint. Measurements use eight workers, Go 1.27.4, and the median first timed forward in eight counterbalanced campaigns, with one warm-up per prompt.

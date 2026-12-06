@@ -18,3 +18,7 @@ func checkpointWidenedTile4x16(x, weights, dst *float32, k, lda, ldc int) {
 }
 
 func (*residentBF16Weight) matmulWide(_, _ []float32, _ int) bool { return false }
+
+func checkpointBF16EightRows(*float32, *uint16, *float32, int, int, int) bool {
+	return false
+}
