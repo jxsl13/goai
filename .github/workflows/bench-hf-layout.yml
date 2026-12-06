@@ -1,4 +1,4 @@
-name: Compare reusable Linux ARM64 I8MM activation panels
+name: Validate production ARM64 I8MM prefill grouping
 on:
   workflow_dispatch:
 permissions:
@@ -13,6 +13,10 @@ jobs:
         with:
           path: .production
           ref: e01c178fea4f9bb0a658a4b09ef46e1f869b56c2
+      - uses: actions/checkout@v7
+        with:
+          path: .candidate
+          ref: 3250a0d8ca94f4a76aaf9dac4e9bbe51fd49cf43
       - uses: actions/checkout@v7
         with:
           repository: ggml-org/llama.cpp
@@ -30,7 +34,7 @@ jobs:
           set -o pipefail
           mkdir results
           lscpu > results/host.txt
-          CGO_ENABLED=1 GOEXPERIMENT=simd go test -tags 'q8k q8ki8mm' -v -run '^TestI8MMBatchMatchesIndividual$' ./backend/cpuq8k | tee results/parity.txt
+          CGO_ENABLED=1 GOEXPERIMENT=simd go -C .candidate test -tags 'q8k q8ki8mm' -race -v -cpu="1,$(nproc)" -run '^TestI8MMBatchMatchesIndividual$' ./backend/cpuq8k | tee results/parity.txt
           grep -q '^--- PASS: TestI8MMBatchMatchesIndividual' results/parity.txt
       - name: Compare serving-style first-token latency
         run: |
@@ -47,10 +51,10 @@ jobs:
           python -m pip install numpy==2.5.5
           c++ -O3 -std=c++17 -I.llama-cpp/include -I.llama-cpp/ggml/include -I.llama-cpp/vendor testdata/cpu_prompt_model/arm64_i8mm_first_token.cpp -L"$libdir" -Wl,-rpath,"$libdir" -lllama -lggml -lggml-base -o "$RUNNER_TEMP/llama"
           CGO_ENABLED=1 GOEXPERIMENT=simd go -C .production build -tags 'q8k q8ki8mm' -o "$RUNNER_TEMP/goai-before" "$PWD/testdata/cpu_prompt_model/arm64_i8mm_first_token.go"
-          CGO_ENABLED=1 GOEXPERIMENT=simd go build -tags 'q8k q8ki8mm' -o "$RUNNER_TEMP/goai-after" "$PWD/testdata/cpu_prompt_model/arm64_i8mm_first_token.go"
+          CGO_ENABLED=1 GOEXPERIMENT=simd go -C .candidate build -tags 'q8k q8ki8mm' -o "$RUNNER_TEMP/goai-after" "$PWD/testdata/cpu_prompt_model/arm64_i8mm_first_token.go"
           GOAI_CORES=$(nproc) python testdata/cpu_prompt_model/arm64_i8mm_first_token.py
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: arm64-i8mm-activation-first-token
+          name: arm64-i8mm-production-group-first-token
           path: results
