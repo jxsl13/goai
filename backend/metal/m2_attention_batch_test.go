@@ -12,11 +12,11 @@ import (
 	"github.com/jxsl13/goai/backend/metal"
 )
 
-func TestShortAttentionBatchMatchesCausalPrefix(t *testing.T) {
+func TestM2AttentionBatchMatchesCausalPrefix(t *testing.T) {
 	if !strings.HasPrefix(metal.DeviceName(), "Apple M2") {
 		t.Skip("requires M2 Metal")
 	}
-	const heads, kvHeads, width, capacity = 12, 2, 128, 128
+	const heads, kvHeads, width, capacity = 4, 2, 128, 1025
 	const dim, kvDim = heads * width, kvHeads * width
 
 	data := func(n int, phase float64) []float32 {
@@ -40,7 +40,7 @@ func TestShortAttentionBatchMatchesCausalPrefix(t *testing.T) {
 	control, err := metal.NewRecorder()
 	check(err)
 	defer control.Free()
-	// At 128 keys the ordinary attention kernel handles every row. Each
+	// At 1025 keys the ordinary attention kernel handles every row. Each
 	// output has the causal prefix for the query at that same position.
 	check(control.MHA(q, k, v, ref, capacity, capacity, dim, heads, kvHeads, width, 1, 0, .125))
 	check(control.Finish())
@@ -51,7 +51,7 @@ func TestShortAttentionBatchMatchesCausalPrefix(t *testing.T) {
 	if profiling {
 		newRecorder = func() (*metal.Recorder, error) { return metal.NewProfilingRecorder(8) }
 	}
-	for _, shape := range [][2]int{{0, 2}, {0, 32}, {0, 127}, {7, 5}, {32, 63}, {98, 29}} {
+	for _, shape := range [][2]int{{0, 2}, {0, 32}, {0, 127}, {0, 128}, {0, 256}, {127, 1}, {255, 1}, {7, 5}, {32, 63}, {98, 29}, {511, 2}, {993, 31}, {1023, 1}} {
 		prefix, queries := shape[0], shape[1]
 		t.Run(fmt.Sprintf("%d_%d", prefix, queries), func(t *testing.T) {
 			const guard = -1234567
@@ -65,8 +65,15 @@ func TestShortAttentionBatchMatchesCausalPrefix(t *testing.T) {
 			if profiling {
 				profile, err := r.Profile()
 				check(err)
+				label := "mha.short128.batch"
+				if prefix+queries >= 128 {
+					label = "mha.prefill128.tiled"
+					if queries == 1 {
+						label = "mha.decode128.tiled"
+					}
+				}
 				if !slices.ContainsFunc(profile.Events, func(event metal.RecorderProfileEvent) bool {
-					return event.Label == "mha.short128.batch"
+					return event.Label == label
 				}) {
 					t.Fatalf("short batch attention missing from %v", profile.Events)
 				}
