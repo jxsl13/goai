@@ -13,7 +13,7 @@ import (
 // two independent matmul gradients concurrently.
 func (cpu *Backend) CanParallelMatMulGrad(ctx *backend.Context, a, b, cotangent *tensor.Tensor) bool {
 	if a != nil && a.Dtype() == tensor.F64 {
-		return cpu.canParallelMatMulGradAMX(ctx, a, b, cotangent, tensor.F64)
+		return cpu.canParallelMatMulGradM2(ctx, a, b, cotangent, tensor.F64)
 	}
 	if !m2CheckpointAMXPhysical || gemmF32Accel == nil || runtime.GOMAXPROCS(0) < 8 ||
 		cpu != std || ctx == nil || ctx.Backend != cpu || ctx.Recorder != nil ||
