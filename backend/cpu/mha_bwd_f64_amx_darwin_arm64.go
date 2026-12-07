@@ -19,55 +19,81 @@ var mhaAMXBackwardScratch sync.Pool
 // The score and adjoint matrices belong to one worker and are reused by heads.
 func mhaBackwardF64AMXCompute(q, k, v, g, dq, dk, dv []float64, geo mhaGeo) bool {
 	seq, width := geo.sq, geo.dk
-	// Bound the two seq×seq scratch matrices per worker.
-	if seq < 256 || seq > 1024 || seq != geo.sk || seq%mhaAMXCols != 0 ||
-		width < mhaAMXCols || width%mhaAMXCols != 0 || geo.rep != 1 ||
-		geo.slopes != nil || geo.window != 0 || !(geo.scale > 0 && geo.scale <= 1) ||
+	if !mhaAMXBackwardGeometry(geo) ||
 		!mhaBoundedF64Inputs(q[:seq*geo.dm], k[:seq*geo.kvDM], v[:seq*geo.kvDM], g[:seq*geo.dm]) {
 		return false
 	}
-	matrix, panel, left := seq*seq, seq*width, seq*mhaAMXRows
-	size := 2*matrix + 2*panel + left
+	// Keep the score keys packed across query blocks.
+	size := mhaAMXBackwardSize(seq, width) + seq*width
 	parallelWork(geo.heads, seq*seq*width, func(lo, hi int) {
-		need := size + 32
-		work, _ := mhaAMXBackwardScratch.Get().(*[]float64)
-		if work == nil {
-			work = new([]float64)
-		}
-		if cap(*work) < need {
-			*work = make([]float64, need)
-		}
+		work := getMHAAMXBackwardScratch(size)
 		defer mhaAMXBackwardScratch.Put(work)
-		scratch := alignF64GemmPanel((*work)[:need], size)
-		p, ds := scratch[:matrix], scratch[matrix:2*matrix]
-		packedK := scratch[2*matrix : 2*matrix+panel]
-		packedRight := scratch[2*matrix+panel : 2*matrix+2*panel]
-		packedLeft := scratch[2*matrix+2*panel:]
+		scratch := alignF64GemmPanel(*work, size)
 		for h := lo; h < hi; h++ {
 			off := h * width
-			packKeys := geo.savedF64.row(h, 0) == nil
-			for col := 0; col < seq; col += mhaAMXCols {
-				if packKeys {
-					packF64AMXPanel(packedK[col*width:], k[off:], col, mhaAMXCols, width, geo.kvDM, false)
-				}
-				packF64AMXPanel(packedRight[col*width:], v[off:], col, mhaAMXCols, width, geo.kvDM, false)
-			}
-			mhaAMXScoreAdjoint(q[off:], g[off:], p, ds, packedK, packedRight, packedLeft, geo, h)
-			mhaAMXQueryGrad(k[off:], ds, dq[off:], packedLeft, packedRight, geo)
-			mhaAMXKVGrad(q[off:], ds, dk[off:], packedLeft, packedRight, geo)
-			mhaAMXKVGrad(g[off:], p, dv[off:], packedLeft, packedRight, geo)
+			mhaAMXBackwardHead(q[off:], k[off:], v[off:], g[off:], dq[off:], dk[off:], dv[off:], scratch, geo, h, nil)
 		}
 	})
 	return true
 }
 
+func mhaAMXBackwardGeometry(geo mhaGeo) bool {
+	seq, width := geo.sq, geo.dk
+	return seq >= 256 && seq <= 1024 && seq == geo.sk && seq%mhaAMXCols == 0 &&
+		width >= mhaAMXCols && width%mhaAMXCols == 0 && geo.rep == 1 &&
+		geo.slopes == nil && geo.window == 0 && geo.scale > 0 && geo.scale <= 1
+}
+
+func mhaAMXBackwardSize(seq, width int) int {
+	return 2*seq*seq + seq*width + seq*mhaAMXRows
+}
+
+func getMHAAMXBackwardScratch(size int) *[]float64 {
+	need := size + 32
+	work, _ := mhaAMXBackwardScratch.Get().(*[]float64)
+	if work == nil {
+		work = new([]float64)
+	}
+	if cap(*work) < need {
+		*work = make([]float64, need)
+	}
+	*work = (*work)[:need]
+	return work
+}
+
+// scoreRow, when supplied, fills a row with scaled scores and returns its
+// maximum. Each gradient is written after the last read of the input it
+// may replace: dQ for v, dK for k, and dV for q.
+func mhaAMXBackwardHead(q, k, v, g, dq, dk, dv, scratch []float64, geo mhaGeo, h int, scoreRow func([]float64, int) float64) {
+	seq, width := geo.sq, geo.dk
+	matrix, panel := seq*seq, seq*width
+	p, ds := scratch[:matrix], scratch[matrix:2*matrix]
+	panels := scratch[2*matrix:]
+	var packedK []float64
+	if scoreRow == nil {
+		packedK, panels = panels[:panel], panels[panel:]
+	}
+	packedRight, packedLeft := panels[:panel], panels[panel:]
+	packKeys := packedK != nil && geo.savedF64.row(h, 0) == nil
+	for col := 0; col < seq; col += mhaAMXCols {
+		if packKeys {
+			packF64AMXPanel(packedK[col*width:], k, col, mhaAMXCols, width, geo.kvDM, false)
+		}
+		packF64AMXPanel(packedRight[col*width:], v, col, mhaAMXCols, width, geo.kvDM, false)
+	}
+	mhaAMXScoreAdjoint(q, g, p, ds, packedK, packedRight, packedLeft, geo, h, scoreRow)
+	mhaAMXQueryGrad(k, ds, dq, packedLeft, packedRight, geo)
+	mhaAMXKVGrad(q, ds, dk, packedLeft, packedRight, geo)
+	mhaAMXKVGrad(g, p, dv, packedLeft, packedRight, geo)
+}
+
 // dS first holds the value adjoint dA. Each row is converted after its
 // probability-weighted dot product is known.
-func mhaAMXScoreAdjoint(q, g, p, ds, packedK, packedV, left []float64, geo mhaGeo, h int) {
+func mhaAMXScoreAdjoint(q, g, p, ds, packedK, packedV, left []float64, geo mhaGeo, h int, scoreRow func([]float64, int) float64) {
 	seq, width := geo.sq, geo.dk
 	for i := 0; i < seq; i += mhaAMXRows {
 		_, lastKey := geo.bounds(i + mhaAMXRows - 1)
-		if geo.savedF64.row(h, i) == nil {
+		if scoreRow == nil && geo.savedF64.row(h, i) == nil {
 			packF64AMXPanel(left, q, i, mhaAMXRows, width, geo.dm, false)
 			for j := 0; j < lastKey; j += mhaAMXCols {
 				bf16amx.TileF64(&left[0], &packedK[j*width], &p[i*seq+j], width, seq)
@@ -84,11 +110,15 @@ func mhaAMXScoreAdjoint(q, g, p, ds, packedK, packedV, left []float64, geo mhaGe
 				copy(pr[:end], saved)
 			} else {
 				peak := math.Inf(-1)
-				for j, score := range pr[:end] {
-					value := score * geo.scale
-					pr[j] = value
-					if value > peak {
-						peak = value
+				if scoreRow != nil {
+					peak = scoreRow(pr[:end], row)
+				} else {
+					for j, score := range pr[:end] {
+						value := score * geo.scale
+						pr[j] = value
+						if value > peak {
+							peak = value
+						}
 					}
 				}
 				sum := simd.ExpSumF64Exact(pr[:end], pr[:end], peak)
