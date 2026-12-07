@@ -62,13 +62,15 @@ func main() {
 			ctx = ctx.WithOpBackend(backend.OpMHA, name)
 		}
 	}
-	raw, err := gguf.OpenRawModel(path)
+	f, err := os.Open(path)
 	check(err)
-	defer raw.Close()
+	raw, err := gguf.ReadRaw(f)
+	check(err)
+	check(f.Close())
 	model, err := nlp.QuantLlamaFromGGUF(raw.Metadata, raw.Tensors)
 	check(err)
 	defer model.Close()
-	f, err := os.Open(tokens)
+	f, err = os.Open(tokens)
 	check(err)
 	var ids []int
 	scanner := bufio.NewScanner(f)
