@@ -597,7 +597,12 @@ func layerNormBwd[T normFloat](x, gamma, up, dx, dgamma, dbeta []T, rows, d int,
 					float32(mu), float32(iv), float32(meanA), float32(meanAX))
 			} else {
 				//perfscan:ignore PS3074 non-SIMD f32 fallback dx loop; amd64 uses layerNormDxF32
-				for j, g := range gm {
+				start := 0
+				if isF32 {
+					start = layerNormDxF32ExactPrefix(u32[base:][:d], g32[:d], x32[base:][:d], d32[base:][:d], mu, iv, meanA, meanAX)
+				}
+				for j, g := range gm[start:] {
+					j += start
 					xhat := (float64(xr[j]) - mu) * iv
 					//perfscan:ignore PS6012 resource-only in non-SIMD fallback dx loop
 					a := float64(ur[j]) * float64(g)
@@ -655,6 +660,9 @@ func layerNormBwd[T normFloat](x, gamma, up, dx, dgamma, dbeta []T, rows, d int,
 // lnGradSumsF32 returns (Σa, Σa·x̂) with a=u·γ, x̂=(x−mu)·iv — the layernorm
 // backward's per-row gradient sums — with two independent accumulators per sum.
 func lnGradSumsF32(u, g, x []float32, mu, iv float64) (meanA, meanAX float64) {
+	if a, ax, ok := tryLayerNormGradSumsF32(u, g, x, mu, iv); ok {
+		return a, ax
+	}
 	var a0, a1, ax0, ax1 float64
 	i := 0
 	for ; i+1 < len(u) && i+1 < len(g) && i+1 < len(x); i += 2 {
