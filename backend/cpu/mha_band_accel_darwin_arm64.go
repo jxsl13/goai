@@ -12,6 +12,7 @@ func init() {
 	if m2CheckpointAMXPhysical {
 		mhaBandAccelerate = accel.MHABandSGEMM
 		mhaBandAccelerateView = accel.MHABandSGEMMView
+		mhaBandScore = accel.MHABandScore
 	}
 }
 

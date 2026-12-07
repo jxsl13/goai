@@ -16,10 +16,11 @@ func TestM2AcceleratedAttentionForwardExact(t *testing.T) {
 	if accelerate == nil {
 		t.Skip("requires native M2 Accelerate")
 	}
-	view := mhaBandAccelerateView
+	view, score := mhaBandAccelerateView, mhaBandScore
 	t.Cleanup(func() {
 		mhaBandAccelerate = accelerate
 		mhaBandAccelerateView = view
+		mhaBandScore = score
 	})
 	for _, shape := range [][2]int{
 		{512, 512}, {1024, 1024}, {1537, 1537}, {2048, 2048},
@@ -46,6 +47,17 @@ func TestM2AcceleratedAttentionForwardExact(t *testing.T) {
 				return true
 			}
 			var compact atomic.Int64
+			mhaBandScore = func(q, kt, out []float32, rows, inner, columns, lda, ldb, ldc, firstLive int) ([mhaBwdBandRows]float32, bool) {
+				maxes, ok := score(q, kt, out, rows, inner, columns, lda, ldb, ldc, firstLive)
+				if !ok {
+					return maxes, false
+				}
+				accelerated.Add(1)
+				if lda == dm && ldb == sk && ldc == columns && columns < sk {
+					compact.Add(1)
+				}
+				return maxes, true
+			}
 			mhaBandAccelerateView = func(a, b, out []float32, rows, inner, columns, lda, ldb, ldc int, transposeA bool) bool {
 				if !view(a, b, out, rows, inner, columns, lda, ldb, ldc, transposeA) {
 					return false
@@ -157,5 +169,52 @@ func TestM2CompactAttentionBackwardKeepsNonfiniteKeys(t *testing.T) {
 	}
 	for i, name := range []string{"dQ", "dK", "dV"} {
 		frozenMhaCompareGradient(t, name, got[i], want[i])
+	}
+}
+
+func TestM2ScoreMaxChecksMaskedOutputs(t *testing.T) {
+	if mhaBandScore == nil {
+		t.Skip("requires native Accelerate")
+	}
+	const rows, columns, stride, firstLive = 2, 16, 20, 9
+	q := []float32{1, 2}
+	kt := []float32{-2, 1, -3, 2, -4, 3, -5, 1, -6, 4, 20, 20, 20, 20, 20, 20}
+	scores := make([]float32, rows*stride)
+	maxima, ok := mhaBandScore(q, kt, scores, rows, 1, columns, 1, columns, stride, firstLive)
+	if !ok {
+		t.Fatal("declined a normal score band")
+	}
+	if maxima[0] != 3 || maxima[1] != 8 {
+		t.Fatalf("causal maxima = %v, want [3 8]", maxima[:rows])
+	}
+	kt[columns-1] = 0
+	if _, ok := mhaBandScore(q, kt, scores, rows, 1, columns, 1, columns, stride, firstLive); ok {
+		t.Fatal("accepted a nonnormal score in the written masked suffix")
+	}
+}
+
+func TestM2FusedSoftmaxMatchesSeparateScaling(t *testing.T) {
+	const rows, stride, firstLive = 7, 320, 257
+	for _, scale := range []float32{0.125, 0.0731, math.SmallestNonzeroFloat32} {
+		scores := make([]float32, rows*stride)
+		maxes := make([]float32, rows)
+		for r := range rows {
+			row := scores[r*stride:][:stride]
+			for i := range row {
+				row[i] = float32((i*71+r*17)%137-69) / 31
+				if scale == math.SmallestNonzeroFloat32 {
+					row[i] *= 0.125
+				}
+			}
+			maxes[r] = rowMaxF32(row[:firstLive+r])
+		}
+		want := append([]float32(nil), scores...)
+		mhaSoftmaxBandF32(want, mhaGeo{sk: stride, causal: true, scale: float64(scale)}, 0, firstLive-1, rows)
+		mhaNormalizeScoredRows(scores, maxes, stride, firstLive, scale)
+		for i, value := range scores {
+			if math.Float32bits(value) != math.Float32bits(want[i]) {
+				t.Fatalf("scale %g, element %d = %g, want %g", scale, i, value, want[i])
+			}
+		}
 	}
 }
