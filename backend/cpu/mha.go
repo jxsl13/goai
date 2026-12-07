@@ -94,7 +94,10 @@ func mhaKernelCPU(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs
 	// reads were 11% of the training profile; generics devirtualize them.
 	switch {
 	case q.Dtype() == tensor.F64:
-		mhaFwd(qc.Storage().F64(), kc.Storage().F64(), vc.Storage().F64(), out.Storage().F64(), geo)
+		qf, kf, vf, dst := qc.Storage().F64(), kc.Storage().F64(), vc.Storage().F64(), out.Storage().F64()
+		if !mhaForwardVector(qf, kf, vf, dst, geo, mhaF64Vector, mhaBoundedF64Inputs, simd.ExpSumF64Exact) {
+			mhaFwd(qf, kf, vf, dst, geo)
+		}
 	//perfscan:ignore PS3070 one-time routing-gate constant reused fwd/bwd; not a loop
 	case f32NativeKernels && sq >= mhaGemmMinSeq:
 		// Perf builds: route the two per-head matmuls (QKᵀ, A·V) through the
@@ -1172,17 +1175,12 @@ type mhaBwdScratch struct {
 // mhaBwdHead runs the backward for query head h: writes head h's dQ columns
 // and ACCUMULATES (+=, ascending i) its dK/dV contributions into the seq×dk
 // f64 buffers dkAcc/dvAcc. f64 accumulation throughout (§V10).
-func mhaBwdHead[T float32 | float64](q, k, v, g, dQ []T, dkAcc, dvAcc []float64, sc *mhaBwdScratch, geo mhaGeo, h int, isF32 bool, kernels *mhaF32Kernels) {
+func mhaBwdHead[T float32 | float64](q, k, v, g, dQ []T, dkAcc, dvAcc []float64, sc *mhaBwdScratch, geo mhaGeo, h int, isF32 bool, kernels *mhaVectorKernels[T]) {
 	seq, dk, dm, kvDM := geo.sq, geo.dk, geo.dm, geo.kvDM
 	causal, window, scale, slopes := geo.causal, geo.window, geo.scale, geo.slopes
 	kvOff := (h / geo.rep) * dk
 	qOff := h * dk
 	a, dA, dqRow := sc.a, sc.dA, sc.dqRow
-	var q32, k32, v32, g32 []float32
-	if kernels != nil {
-		q32, k32 = any(q).([]float32), any(k).([]float32)
-		v32, g32 = any(v).([]float32), any(g).([]float32)
-	}
 	//perfscan:ignore PS3043,PS3046 false-positive: dS depends on i via recomputed a[j] | dV reduction over query rows; axis not hoistable
 	for i := range seq {
 		jmax := seq
@@ -1200,7 +1198,7 @@ func mhaBwdHead[T float32 | float64](q, k, v, g, dQ []T, dkAcc, dvAcc []float64,
 		gr := g[qBase : qBase+dk : qBase+dk]
 		m := math.Inf(-1)
 		if kernels != nil {
-			m = kernels.scoreRow(a, q32[qBase:qBase+dk], k32, geo, jmin, jmax, kvOff)
+			m = kernels.scoreRow(a, q[qBase:qBase+dk], k, geo, jmin, jmax, kvOff)
 		} else {
 			for j := jmin; j < jmax; j++ {
 				kBase := j*kvDM + kvOff
@@ -1247,7 +1245,7 @@ func mhaBwdHead[T float32 | float64](q, k, v, g, dQ []T, dkAcc, dvAcc []float64,
 		for ; jj+3 < jmax; jj += 4 {
 			b0 := jj*kvDM + kvOff
 			if kernels != nil {
-				kernels.values(&v32[b0], &g32[qBase], &dvAcc[jj*dk], &dA[jj], dk, kvDM, a[jj], a[jj+1], a[jj+2], a[jj+3])
+				kernels.values(&v[b0], &g[qBase], &dvAcc[jj*dk], &dA[jj], dk, kvDM, a[jj], a[jj+1], a[jj+2], a[jj+3])
 				for j := jj; j < jj+4; j++ {
 					dot += dA[j] * a[j]
 				}
@@ -1313,7 +1311,7 @@ func mhaBwdHead[T float32 | float64](q, k, v, g, dQ []T, dkAcc, dvAcc []float64,
 			d3 := scale * a[jd+3] * (dA[jd+3] - dot)
 			b0 := jd*kvDM + kvOff
 			if kernels != nil {
-				kernels.keys(&k32[b0], &q32[qBase], &dq[0], &dkAcc[jd*dk], dk, kvDM, d0, d1, d2, d3)
+				kernels.keys(&k[b0], &q[qBase], &dq[0], &dkAcc[jd*dk], dk, kvDM, d0, d1, d2, d3)
 				continue
 			}
 			b1, b2, b3 := b0+kvDM, b0+2*kvDM, b0+3*kvDM
@@ -1375,15 +1373,7 @@ func mhaBwd[T float32 | float64](q, k, v, g, dQ, dK, dV []T, geo mhaGeo) {
 	heads := geo.heads
 	kvHeads := heads / rep
 	_, isF32 := any(q).([]float32) // dot4 + partial regrouping fit the f32 budget only
-	// Finite operands and bounded scaling keep the vector loops on the
-	// same arithmetic path. The scalar loops preserve exceptional results.
-	var kernels *mhaF32Kernels
-	if isF32 && mhaF32Vector != nil && seq >= 128 && dk >= 16 && dk%4 == 0 &&
-		geo.slopes == nil && geo.scale > 0 && geo.scale <= 1 &&
-		mhaFiniteInputs(any(q).([]float32)[:seq*geo.dm], any(k).([]float32)[:seq*kvDM],
-			any(v).([]float32)[:seq*kvDM], any(g).([]float32)[:seq*geo.dm]) {
-		kernels = mhaF32Vector
-	}
+	kernels := mhaSelectBackwardKernels(q, k, v, g, geo)
 
 	if rep > 1 && !isF32 {
 		// f64 GQA: per-group tasks, rep heads accumulate sequentially — ref's order.
@@ -1400,7 +1390,7 @@ func mhaBwd[T float32 | float64](q, k, v, g, dQ, dK, dV []T, geo mhaGeo) {
 					dvAcc[x] = 0
 				}
 				for hr := range rep {
-					mhaBwdHead(q, k, v, g, dQ, dkAcc, dvAcc, sc, geo, kv*rep+hr, false, nil)
+					mhaBwdHead(q, k, v, g, dQ, dkAcc, dvAcc, sc, geo, kv*rep+hr, false, kernels)
 				}
 				for j := range seq {
 					dkr := dkAcc[j*dk : j*dk+dk : j*dk+dk]
@@ -1468,14 +1458,50 @@ func init() {
 	std.add(backend.OpMHABackward, tensor.F64, mhaBackwardKernelCPU)
 }
 
-type mhaF32Kernels struct {
-	keys           func(k, q *float32, dq, dkAcc *float64, dk, stride int, d0, d1, d2, d3 float64)
-	values         func(v, grad *float32, dv, dA *float64, dk, stride int, a0, a1, a2, a3 float64)
-	scores         func(q, k *float32, scores *float64, dk, stride, count int)
-	weightedValues func(out, values *float32, weights *float64, dk, stride, count int)
+type mhaVectorKernels[T float32 | float64] struct {
+	keys           func(k, q *T, dq, dkAcc *float64, dk, stride int, d0, d1, d2, d3 float64)
+	values         func(v, grad *T, dv, dA *float64, dk, stride int, a0, a1, a2, a3 float64)
+	scores         func(q, k *T, scores *float64, dk, stride, count int)
+	weightedValues func(out, values *T, weights *float64, dk, stride, count int)
+	grouped        bool
 }
 
-var mhaF32Vector *mhaF32Kernels
+var mhaF32Vector *mhaVectorKernels[float32]
+var mhaF64Vector *mhaVectorKernels[float64]
+
+func mhaSelectBackwardKernels[T float32 | float64](q, k, v, g []T, geo mhaGeo) *mhaVectorKernels[T] {
+	seq, dk := geo.sq, geo.dk
+	if (mhaF32Vector == nil && mhaF64Vector == nil) || seq < 128 || dk < 16 || dk%4 != 0 || geo.slopes != nil || !(geo.scale > 0 && geo.scale <= 1) {
+		return nil
+	}
+	q, g = q[:seq*geo.dm], g[:seq*geo.dm]
+	k, v = k[:seq*geo.kvDM], v[:seq*geo.kvDM]
+	switch q := any(q).(type) {
+	case []float32:
+		if mhaF32Vector != nil && mhaFiniteInputs(q, any(k).([]float32), any(v).([]float32), any(g).([]float32)) {
+			return any(mhaF32Vector).(*mhaVectorKernels[T])
+		}
+	case []float64:
+		if mhaF64Vector != nil && mhaBoundedF64Inputs(q, any(k).([]float64), any(v).([]float64), any(g).([]float64)) {
+			return any(mhaF64Vector).(*mhaVectorKernels[T])
+		}
+	}
+	return nil
+}
+
+// This bound leaves exponent headroom for dot products and backward reductions
+// involving three input factors, even at the largest addressable shapes.
+func mhaBoundedF64Inputs(inputs ...[]float64) bool {
+	const limit = 0x1p128
+	for _, input := range inputs {
+		for _, x := range input {
+			if !(x >= -limit && x <= limit) {
+				return false
+			}
+		}
+	}
+	return true
+}
 
 func mhaFiniteInputs(inputs ...[]float32) bool {
 	for _, input := range inputs {
@@ -1488,14 +1514,23 @@ func mhaFiniteInputs(inputs ...[]float32) bool {
 	return true
 }
 
-func (kernels *mhaF32Kernels) scoreRow(scores []float64, q, k []float32, geo mhaGeo, jmin, jmax, kvOff int) float64 {
+func (kernels *mhaVectorKernels[T]) scoreRow(scores []float64, q, k []T, geo mhaGeo, jmin, jmax, kvOff int) float64 {
 	count := (jmax - jmin) &^ 3
 	if count != 0 {
 		kernels.scores(&q[0], &k[jmin*geo.kvDM+kvOff], &scores[jmin], geo.dk, geo.kvDM, count)
 	}
 	for j := jmin + count; j < jmax; j++ {
 		base := j*geo.kvDM + kvOff
-		scores[j] = dot4T(q, k[base:][:geo.dk])
+		key := k[base:][:geo.dk]
+		if kernels.grouped {
+			scores[j] = dot4T(q, key)
+		} else {
+			var sum float64
+			for d, x := range q {
+				sum += float64(x) * float64(key[d])
+			}
+			scores[j] = sum
+		}
 	}
 	maximum := math.Inf(-1)
 	for j := jmin; j < jmax; j++ {
