@@ -59,6 +59,19 @@ func TestQwen4BPEVocabularyLookup(t *testing.T) {
 	if got := tokenizer.EncodeSpecial("marker"); !slices.Equal(got, []int{special}) {
 		t.Fatal(got)
 	}
+	data, err := tokenizer.ToJSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := BPEFromJSON(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{"word_id", "abc", "marker", "ax", "123"} {
+		if !slices.Equal(reloaded.Encode(s), tokenizer.Encode(s)) || !slices.Equal(reloaded.EncodeSpecial(s), tokenizer.EncodeSpecial(s)) {
+			t.Fatalf("Qwen4 tokenizer JSON round trip changed %q", s)
+		}
+	}
 	delete(meta, "tokenizer.ggml.pre")
 	ordinary, err := BPEFromGGUF(meta)
 	if err != nil {
@@ -66,5 +79,17 @@ func TestQwen4BPEVocabularyLookup(t *testing.T) {
 	}
 	if got := ordinary.Encode("word"); !slices.Equal(got, []int{'w', 'o', 'r', 'd'}) {
 		t.Fatalf("ordinary BPE changed: %v", got)
+	}
+}
+
+func TestNewBPEOwnsDecodeVocabulary(t *testing.T) {
+	vocab := []string{"a", "b"}
+	tok, err := NewBPE(vocab, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vocab[0] = "changed"
+	if got := tok.Decode([]int{-1, 0, 1, 2}); got != "ab" {
+		t.Fatalf("Decode after input mutation = %q", got)
 	}
 }

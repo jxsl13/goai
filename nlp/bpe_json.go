@@ -9,17 +9,20 @@ import (
 // HuggingFace tokenizer.json interop for byte-level BPE (the "model":{"type":"BPE"} form
 // used by GPT-2, Llama-3, Qwen, Mistral). Definitional source: the tokenizers library
 // schema — verified by round-trip + fuzz (§V15). Only the BPE model core (vocab + merges,
-// plus any added_tokens) is read; normalizer/pre_tokenizer/decoder sections are ignored
-// (the tokenizer already applies GPT-2 pre-tokenization and the byte↔unicode map).
+// plus any added_tokens) and the Qwen4 compatibility pre-tokenizer are read.
+// Other preprocessing rules retain the default byte-level GPT-2 behavior.
 
 // hfTokJSON is the minimal tokenizer.json shape needed to rebuild a byte-level BPE.
 type hfTokJSON struct {
 	Model struct {
-		Type   string          `json:"type"`
-		Vocab  map[string]int  `json:"vocab"`  // byte-mapped token → id
-		Merges json.RawMessage `json:"merges"` // ["l r", …] or [["l","r"], …]
+		Type         string          `json:"type"`
+		IgnoreMerges bool            `json:"ignore_merges,omitempty"`
+		Vocab        map[string]int  `json:"vocab"`  // byte-mapped token → id
+		Merges       json.RawMessage `json:"merges"` // ["l r", …] or [["l","r"], …]
 	} `json:"model"`
-	AddedTokens []addedToken `json:"added_tokens"`
+	AddedTokens  []addedToken    `json:"added_tokens"`
+	PreTokenizer json.RawMessage `json:"pre_tokenizer,omitempty"`
+	Decoder      json.RawMessage `json:"decoder,omitempty"`
 }
 
 // parseMerges accepts both tokenizer.json merge encodings: a list of "left right" strings
@@ -74,7 +77,7 @@ func BPEFromJSON(data []byte, opts ...BPEOption) (*BPETokenizer, error) {
 	// hostile-input guard (§B47): the vocab slice is indexed by id, so an
 	// implausibly large id (fuzz found 1e13) would allocate terabytes. Real
 	// tokenizers have near-dense ids; allow generous slack, reject the rest.
-	if nTok := len(tj.Model.Vocab) + len(tj.AddedTokens); maxID+1 > 4*nTok+1024 {
+	if nTok := len(tj.Model.Vocab) + len(tj.AddedTokens); maxID >= 4*nTok+1024 {
 		return nil, fmt.Errorf("nlp: tokenizer.json max token id %d implausible for %d tokens", maxID, nTok)
 	}
 	vocab := make([]string, maxID+1)
@@ -92,10 +95,11 @@ func BPEFromJSON(data []byte, opts ...BPEOption) (*BPETokenizer, error) {
 	if err != nil {
 		return nil, err
 	}
-	t, err := NewBPE(vocab, merges, opts...)
+	t, err := newBPE(vocab, merges, opts...)
 	if err != nil {
 		return nil, err
 	}
+	t.qwen4 = tj.Model.IgnoreMerges && hasQwen4Split(tj.PreTokenizer)
 	t.AddSpecialTokens(addedTokenSpecials(tj.AddedTokens))
 	return t, nil
 }
@@ -119,18 +123,18 @@ func addedTokenSpecials(added []addedToken) map[string]int {
 // flag; it is retained for provenance (BOS/EOS/PAD vs. an ordinary added word) even
 // though the pre-split takes both kinds.
 type addedToken struct {
-	ID      int    `json:"id"`
-	Content string `json:"content"`
-	Special bool   `json:"special"`
+	ID         int    `json:"id"`
+	Content    string `json:"content"`
+	Special    bool   `json:"special"`
+	SingleWord bool   `json:"single_word"`
+	LStrip     bool   `json:"lstrip"`
+	RStrip     bool   `json:"rstrip"`
+	Normalized bool   `json:"normalized"`
 }
 
 // ToJSON serializes the tokenizer to the minimal HuggingFace tokenizer.json BPE form
 // (model.type "BPE" with vocab and merges), so BPEFromJSON(t.ToJSON()) round-trips it.
 func (t *BPETokenizer) ToJSON() ([]byte, error) {
-	vocab := make(map[string]int, len(t.decoder))
-	for id, tok := range t.decoder {
-		vocab[tok] = id
-	}
 	// merges ordered by their rank (lowest first = highest priority).
 	type mr struct {
 		m [2]string
@@ -148,11 +152,76 @@ func (t *BPETokenizer) ToJSON() ([]byte, error) {
 	}
 	var out hfTokJSON
 	out.Model.Type = "BPE"
-	out.Model.Vocab = vocab
+	out.Model.Vocab = t.vocab
+	if t.qwen4 {
+		out.AddedTokens = make([]addedToken, 0, len(t.specials.byText))
+		out.Model.IgnoreMerges = true
+		pre, err := json.Marshal(struct {
+			Type   string `json:"type"`
+			Stages []any  `json:"pretokenizers"`
+		}{"Sequence", []any{qwen4SplitStage(), hfByteLevel{Type: "ByteLevel"}}})
+		if err != nil {
+			return nil, err
+		}
+		out.PreTokenizer = pre
+		out.Decoder, err = json.Marshal(hfByteLevel{Type: "ByteLevel"})
+		if err != nil {
+			return nil, err
+		}
+		for marker, id := range t.specials.byText {
+			out.AddedTokens = append(out.AddedTokens, addedToken{ID: id, Content: marker, Special: true})
+		}
+		sort.Slice(out.AddedTokens, func(i, j int) bool {
+			a, b := out.AddedTokens[i], out.AddedTokens[j]
+			if a.ID == b.ID {
+				return a.Content < b.Content
+			}
+			return a.ID < b.ID
+		})
+	}
 	mj, err := json.Marshal(merges)
 	if err != nil {
 		return nil, err
 	}
 	out.Model.Merges = mj
 	return json.Marshal(out)
+}
+
+type hfByteLevel struct {
+	Type           string `json:"type"`
+	AddPrefixSpace bool   `json:"add_prefix_space"`
+	TrimOffsets    bool   `json:"trim_offsets"`
+	UseRegex       bool   `json:"use_regex"`
+}
+
+type hfSplit struct {
+	Type    string `json:"type"`
+	Pattern struct {
+		Regex string `json:"Regex"`
+	} `json:"pattern"`
+	Behavior string `json:"behavior"`
+	Invert   bool   `json:"invert"`
+}
+
+func qwen4SplitStage() hfSplit {
+	s := hfSplit{Type: "Split", Behavior: "Isolated"}
+	s.Pattern.Regex = `(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|\p{N}| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+`
+	return s
+}
+
+func hasQwen4Split(raw json.RawMessage) bool {
+	var sequence struct {
+		Type   string            `json:"type"`
+		Stages []json.RawMessage `json:"pretokenizers"`
+	}
+	if json.Unmarshal(raw, &sequence) != nil || sequence.Type != "Sequence" || len(sequence.Stages) != 2 {
+		return false
+	}
+	var split hfSplit
+	if json.Unmarshal(sequence.Stages[0], &split) != nil || split != qwen4SplitStage() {
+		return false
+	}
+	// The Hugging Face ByteLevel defaults enable both preprocessing options.
+	level := hfByteLevel{AddPrefixSpace: true, UseRegex: true}
+	return json.Unmarshal(sequence.Stages[1], &level) == nil && level.Type == "ByteLevel" && !level.AddPrefixSpace && !level.UseRegex
 }

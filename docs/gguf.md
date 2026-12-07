@@ -50,6 +50,8 @@ current token and preceding token IDs in sequence order.
 For Qwen4 text, `nlp.BPEFromGGUF` selects the Unicode pre-tokenizer and
 whole-piece vocabulary lookup from `tokenizer.ggml.pre`. Use `Encode` for
 ordinary input and `EncodeSpecial` for a rendered chat template.
+`BPEFromJSON` also accepts Qwen's `tokenizer-compat/tokenizer.json`, and
+`ToJSON` preserves its split rule and registered markers.
 
 ## Float loaders (20 architectures)
 
