@@ -99,9 +99,8 @@ func BenchmarkGELUF32_1x2048_cpu(b *testing.B) { // decode-step shape (serial pa
 	benchOn(b, backend.CPU, backend.OpGELU, bench.RandF32(tensor.Shape{1, 2048}, 3))
 }
 
-// --- GELU backward (§T664 §V22 A/B): FFN training shape. On the arm64 perf
-// build _cpu runs the NEON vgeluGrad kernel; _ref is the scalar-f64 baseline
-// (and on every other build _cpu falls back to it — identical numbers). ---
+// --- GELU backward at the FFN training shape. The CPU runs the SIMD leaf
+// or the exact parallel derivative, and ref is the serial baseline. ---
 
 func BenchmarkGELUBackwardF32_256x2048_cpu(b *testing.B) {
 	benchOn(b, backend.CPU, backend.OpGELUBackward,
@@ -112,12 +111,8 @@ func BenchmarkGELUBackwardF32_256x2048_ref(b *testing.B) {
 		bench.RandF32(tensor.Shape{256, 2048}, 3), bench.RandF32(tensor.Shape{256, 2048}, 4))
 }
 
-// --- SiLU forward + backward (§T665 §V22 A/B): SwiGLU FFN shapes —
-// [256,1365] is the Llama Dim512 hidden (≈ 8·512/3, non-multiple-of-4 width
-// exercises the NEON tail), [256,2048] the round training shape. On the arm64
-// perf build _cpu runs the NEON vsilu/vsiluGrad kernels; the backward _ref
-// lane is the serial scalar baseline the cpu dispatch previously fell back to
-// (and still does on every other build — identical numbers there). ---
+// --- SiLU forward and backward at the SwiGLU FFN shapes. The 1,365
+// width exercises partial SIMD vectors. ---
 
 func BenchmarkSiLUF32_256x1365_cpu(b *testing.B) {
 	benchOn(b, backend.CPU, backend.OpSiLU, bench.RandF32(tensor.Shape{256, 1365}, 3))
