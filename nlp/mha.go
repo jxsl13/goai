@@ -4,6 +4,7 @@ package nlp
 import (
 	"fmt"
 
+	"github.com/jxsl13/goai/autograd"
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/nn"
 	"github.com/jxsl13/goai/tensor"
@@ -66,15 +67,7 @@ func (m *MHA) Forward(ctx *backend.Context, x *tensor.Tensor) (*tensor.Tensor, e
 	if x.Ndim() != 2 || x.Shape()[1] != m.Wq.Shape()[0] {
 		return nil, fmt.Errorf("nlp: MHA expects x[seq,%d], got %v", m.Wq.Shape()[0], x.Shape())
 	}
-	q, err := m.proj(ctx, x, m.Wq, "q")
-	if err != nil {
-		return nil, err
-	}
-	k, err := m.proj(ctx, x, m.Wk, "k")
-	if err != nil {
-		return nil, err
-	}
-	v, err := m.proj(ctx, x, m.Wv, "v")
+	q, k, v, err := m.projectQKV(ctx, x)
 	if err != nil {
 		return nil, err
 	}
@@ -106,15 +99,7 @@ func (m *MHA) ForwardBatched(ctx *backend.Context, x *tensor.Tensor, batch int) 
 		return nil, fmt.Errorf("nlp: MHA.ForwardBatched batch %d must divide rows %d", batch, rows)
 	}
 	seq := rows / batch
-	q, err := m.proj(ctx, x, m.Wq, "q")
-	if err != nil {
-		return nil, err
-	}
-	k, err := m.proj(ctx, x, m.Wk, "k")
-	if err != nil {
-		return nil, err
-	}
-	v, err := m.proj(ctx, x, m.Wv, "v")
+	q, k, v, err := m.projectQKV(ctx, x)
 	if err != nil {
 		return nil, err
 	}
@@ -157,6 +142,42 @@ func (m *MHA) ForwardBatched(ctx *backend.Context, x *tensor.Tensor, batch int) 
 	return m.proj(ctx, attn, m.Wo, "o")
 }
 
+func (m *MHA) projectQKV(ctx *backend.Context, x *tensor.Tensor) (q, k, v *tensor.Tensor, err error) {
+	if ctx == nil {
+		ctx = backend.NewContext()
+	}
+	if fused, ok := ctx.Backend.(interface {
+		QKVMatMul(*backend.Context, *tensor.Tensor, [3]*tensor.Tensor) ([3]*tensor.Tensor, bool)
+	}); ok {
+		// The tape records independent MatMul nodes in the original order.
+		// A user recorder may have side effects between individual products.
+		_, tape := ctx.Recorder.(*autograd.Tape)
+		if (ctx.Recorder == nil || tape) && m.LoRA["q"] == nil && m.LoRA["k"] == nil && m.LoRA["v"] == nil {
+			weights := [3]*tensor.Tensor{m.Wq, m.Wk, m.Wv}
+			if outputs, used := fused.QKVMatMul(ctx, x, weights); used {
+				for i, name := range [...]string{"q", "k", "v"} {
+					if ctx.Recorder != nil {
+						ctx.Recorder.Record(backend.OpMatMul, []*tensor.Tensor{x, weights[i]}, []*tensor.Tensor{outputs[i]}, nil)
+					}
+					outputs[i], err = m.addProjectionBias(ctx, outputs[i], name)
+					if err != nil {
+						return nil, nil, nil, err
+					}
+				}
+				return outputs[0], outputs[1], outputs[2], nil
+			}
+		}
+	}
+	if q, err = m.proj(ctx, x, m.Wq, "q"); err != nil {
+		return nil, nil, nil, err
+	}
+	if k, err = m.proj(ctx, x, m.Wk, "k"); err != nil {
+		return nil, nil, nil, err
+	}
+	v, err = m.proj(ctx, x, m.Wv, "v")
+	return q, k, v, err
+}
+
 // proj applies one attention projection — through its LoRA adapter when attached
 // (§T504), else the plain matmul — and adds the projection's bias when one is set
 // (§T505). With LoRA's zero-initialized B and no bias the path is numerically
@@ -172,7 +193,11 @@ func (m *MHA) proj(ctx *backend.Context, x, w *tensor.Tensor, name string) (*ten
 	if err != nil {
 		return nil, err
 	}
-	if b, ok := m.Bias[name]; ok && b != nil {
+	return m.addProjectionBias(ctx, y, name)
+}
+
+func (m *MHA) addProjectionBias(ctx *backend.Context, y *tensor.Tensor, name string) (*tensor.Tensor, error) {
+	if b := m.Bias[name]; b != nil {
 		return exec2(ctx, backend.OpAddBias, nil, y, b)
 	}
 	return y, nil

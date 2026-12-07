@@ -20,34 +20,47 @@ func matmulWidenedF32AMX(a, b, out *tensor.Tensor, m, k, n int) bool {
 	if !okA || !okB {
 		return false
 	}
-	x, w, c := a.Storage().F32()[a.Offset():], b.Storage().F32()[b.Offset():], out.Storage().F32()[:m*n]
+	x := a.Storage().F32()[a.Offset():]
+	projection := amxProjection[float32]{
+		weight: b.Storage().F32()[b.Offset():], stride: ldb, featureMajor: !transposedB,
+		out: out.Storage().F32()[:m*n],
+	}
+	return runWidenedF32AMX(x, lda, transposedA, m, k, n, []amxProjection[float32]{projection})
+}
+
+func runWidenedF32AMX(x []float32, stride int, featureMajor bool, m, k, n int, projections []amxProjection[float32]) bool {
+	const rowTile, columnTile = 16, 32
 	left := borrowF64AMXScratch(m * k)
 	defer releaseF64AMXScratch(left)
 	packed := alignF64GemmPanel(*left, m*k)
 	parallelWork(m/rowTile, rowTile*k, func(lo, hi int) {
 		for tile := lo; tile < hi; tile++ {
 			row := tile * rowTile
-			packWidenedAMXPanel(packed[row*k:][:rowTile*k], x, row, rowTile, k, lda, transposedA)
+			packWidenedAMXPanel(packed[row*k:][:rowTile*k], x, row, rowTile, k, stride, featureMajor)
 		}
 	})
-	parallelWork(n/columnTile, columnTile*m*k, func(lo, hi int) {
+	columns := n / columnTile
+	parallelWork(columns*len(projections), columnTile*m*k, func(lo, hi int) {
 		buffer := getF64GemmPack(k*columnTile + rowTile*columnTile + 32)
 		defer putF64GemmPack(buffer)
 		aligned := alignF64GemmPanel(*buffer, (k+rowTile)*columnTile)
 		panel, result := aligned[:k*columnTile], aligned[k*columnTile:]
 		for tile := lo; tile < hi; tile++ {
-			col := tile * columnTile
-			packWidenedAMXPanel(panel, w, col, columnTile, k, ldb, !transposedB)
+			projection := projections[tile/columns]
+			col := tile % columns * columnTile
+			packWidenedAMXPanel(panel, projection.weight, col, columnTile, k, projection.stride, projection.featureMajor)
 			for row := 0; row < m; row += rowTile {
 				bf16amx.TileF64(&packed[row*k], &panel[0], &result[0], k, columnTile)
-				narrowAMXTileF32(&c[row*n+col], &result[0], n)
+				narrowAMXTileF32(&projection.out[row*n+col], &result[0], n)
 			}
 		}
 	})
 	// Replay exceptional products with the ordinary kernel's NaN payload rules.
-	for _, v := range c {
-		if v != v {
-			return false
+	for _, projection := range projections {
+		for _, v := range projection.out {
+			if v != v {
+				return false
+			}
 		}
 	}
 	return true
