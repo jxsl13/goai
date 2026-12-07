@@ -15,14 +15,19 @@ func TestM2AcceleratedAttentionForwardExact(t *testing.T) {
 		t.Skip("requires native M2 Accelerate")
 	}
 	t.Cleanup(func() { mhaBandAccelerate = accelerate })
-	for _, seq := range []int{512, 1024, 2048} {
-		t.Run(fmt.Sprint(seq), func(t *testing.T) {
+	for _, shape := range [][2]int{
+		{512, 512}, {1024, 1024}, {1537, 1537}, {2048, 2048},
+		{3072, 3072}, {4095, 4095}, {4096, 4096}, {512, 4096}, {1023, 3072}, {512, 8192},
+	} {
+		sq, sk := shape[0], shape[1]
+		t.Run(fmt.Sprintf("%dx%d", sq, sk), func(t *testing.T) {
 			const heads, kvHeads, dk = 4, 2, 64
 			const dm, kvDim = heads * dk, kvHeads * dk
-			inputs := frozenMhaInputs(t, frozenMhaCase{seq: seq, heads: heads, kvHeads: kvHeads, dk: dk, causal: true})
-			q, k, v := inputs[0].Storage().F32(), inputs[1].Storage().F32(), inputs[2].Storage().F32()
-			g := mhaGeo{sq: seq, sk: seq, dm: dm, kvDM: kvDim, dk: dk, heads: heads, rep: heads / kvHeads, scale: .125, causal: true}
-			got, want := make([]float32, seq*dm), make([]float32, seq*dm)
+			inputs := frozenMhaInputs(t, frozenMhaCase{seq: sk, heads: heads, kvHeads: kvHeads, dk: dk, causal: true})
+			q := inputs[0].Storage().F32()[:sq*dm]
+			k, v := inputs[1].Storage().F32(), inputs[2].Storage().F32()
+			g := mhaGeo{sq: sq, sk: sk, dm: dm, kvDM: kvDim, dk: dk, heads: heads, rep: heads / kvHeads, off: sk - sq, scale: .125, causal: true}
+			got, want := make([]float32, sq*dm), make([]float32, sq*dm)
 
 			mhaBandAccelerate = nil
 			mhaFwdGemmF32(q, k, v, want, g)

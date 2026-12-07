@@ -186,7 +186,7 @@ func mhaFwdGemmF32Saved(q, k, v, out []float32, g mhaGeo, saved *gptSavedAttenti
 // mhaFwdGemmBand runs the forward pipeline for rows [i0,i0+iN) of head h.
 func mhaFwdGemmBand(q, kt, vh, out []float32, g mhaGeo, h, i0, iN int, saved *gptSavedAttention) {
 	sk, dk, dm := g.sk, g.dk, g.dm
-	accelerated := mhaAcceleratedBand(g)
+	accelerated := mhaAcceleratedBand(g) && iN%16 == 0
 	kv := h / g.rep
 	kth := kt[kv*dk*sk : (kv+1)*dk*sk]
 	vhh := vh[kv*sk*dk : (kv+1)*sk*dk]
@@ -880,7 +880,7 @@ func mhaReduceCompactPartials(dK, dV, pk, pv []float32, geo mhaGeo, bands, headR
 // h, writing that band's dQ rows and its dK/dV partials (partK/partV, [sk,dk]).
 func mhaBwdGemmBand(q, g, dQ, pack []float32, partK, partV []float32, geo mhaGeo, h, i0, iN int, saved *gptSavedAttention) {
 	seq, dk, dm := geo.sq, geo.dk, geo.dm
-	accelerated := mhaAcceleratedBand(geo)
+	accelerated := mhaAcceleratedBand(geo) && iN%16 == 0
 	kv := h / geo.rep
 	kvStride := 3 * dk * seq
 	kt := pack[kv*kvStride : kv*kvStride+dk*seq]
