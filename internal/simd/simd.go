@@ -5,6 +5,7 @@ package simd
 import (
 	"math"
 	"runtime"
+	"unsafe"
 )
 
 // Portable SIMD-class primitives: tight, allocation-free elementwise loops the
@@ -93,6 +94,9 @@ func ExpSumF64(dst, src []float64, bias float64) float64 {
 // ExpScaledF64 writes dst[i] = exp(scale·src[i]). Portable scalar fallback; the
 // amd64 SIMD build vectorizes the body. See the AVX variant for the parity note.
 func ExpScaledF64(dst, src []float64, scale float64) {
+	if runtime.GOARCH == "arm64" && TryExpScaledF64Exact(dst, src, scale) {
+		return
+	}
 	for i, v := range src {
 		dst[i] = math.Exp(scale * v)
 	}
@@ -101,7 +105,12 @@ func ExpScaledF64(dst, src []float64, scale float64) {
 // SigmoidF64 sets dst[i] = 1/(1+e^(−src[i])) (overflow-safe). Portable scalar
 // fallback; the amd64 SIMD build vectorizes the body.
 func SigmoidF64(dst, src []float64) {
-	for i, x := range src {
+	done := 0
+	if runtime.GOARCH == "arm64" {
+		done = sigmoidF64ExactPrefix(dst, src)
+	}
+	for i := done; i < len(src); i++ {
+		x := src[i]
 		if x >= 0 {
 			dst[i] = 1 / (1 + math.Exp(-x))
 		} else {
@@ -109,6 +118,12 @@ func SigmoidF64(dst, src []float64) {
 			dst[i] = z / (1 + z)
 		}
 	}
+}
+
+// The elementwise scalar loops also support shifted overlap.
+func overlapF64(a, b []float64) bool {
+	return uintptr(unsafe.Pointer(&a[0])) <= uintptr(unsafe.Pointer(&b[len(b)-1])) &&
+		uintptr(unsafe.Pointer(&b[0])) <= uintptr(unsafe.Pointer(&a[len(a)-1]))
 }
 
 // SoftplusNegLLSumF64 returns Σ softplus((1−2·y[i])·f[i]) — binary cross-entropy sum

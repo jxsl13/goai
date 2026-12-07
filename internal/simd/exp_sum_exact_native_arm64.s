@@ -33,6 +33,42 @@ DATA expSumExactConsts<>+192(SB)/8, $0xbfe0000000000000 // negative half
 DATA expSumExactConsts<>+200(SB)/8, $0xbfe0000000000000
 GLOBL expSumExactConsts<>(SB), RODATA|NOPTR, $208
 
+#define LOAD_EXP_F64_EXACT_CONSTS \
+	MOVD $expSumExactConsts<>(SB), R3; \
+	VLD1.P 64(R3), [V16.D2, V17.D2, V18.D2, V19.D2]; \
+	VLD1.P 64(R3), [V20.D2, V21.D2, V22.D2, V23.D2]; \
+	VLD1.P 64(R3), [V24.D2, V25.D2, V26.D2, V27.D2]; \
+	VLD1 (R3), [V29.D2]
+
+// Evaluate Go math.Exp after the caller sets x in V0 and rounding bias in V3.
+#define EXP_F64_EXACT_APPROX \
+	WORD $0x4e70cc03; /* FMLA V3.2D, V0.2D, V16.2D */ \
+	WORD $0x4ee1b864; /* FCVTZS V4.2D, V3.2D */ \
+	WORD $0x4e61d883; /* SCVTF V3.2D, V4.2D */ \
+	VMOV V0.B16, V5.B16; \
+	WORD $0x4ef1cc65; /* FMLS V5.2D, V3.2D, V17.2D */ \
+	WORD $0x6e72dc66; /* FMUL V6.2D, V3.2D, V18.2D */ \
+	WORD $0x4ee6d4a7; /* FSUB V7.2D, V5.2D, V6.2D */ \
+	WORD $0x6e67dce8; /* FMUL V8.2D, V7.2D, V7.2D */ \
+	VMOV V20.B16, V9.B16; \
+	WORD $0x4e73cd09; /* FMLA V9.2D, V8.2D, V19.2D */ \
+	VMOV V21.B16, V10.B16; \
+	WORD $0x4e69cd0a; /* FMLA V10.2D, V8.2D, V9.2D */ \
+	VMOV V22.B16, V11.B16; \
+	WORD $0x4e6acd0b; /* FMLA V11.2D, V8.2D, V10.2D */ \
+	VMOV V23.B16, V12.B16; \
+	WORD $0x4e6bcd0c; /* FMLA V12.2D, V8.2D, V11.2D */ \
+	VMOV V7.B16, V13.B16; \
+	WORD $0x4eeccd07; /* FMLS V7.2D, V8.2D, V12.2D */ \
+	WORD $0x4ee7d729; /* FSUB V9.2D, V25.2D, V7.2D */ \
+	WORD $0x6e6ddcea; /* FMUL V10.2D, V7.2D, V13.2D */ \
+	WORD $0x6e69fd4a; /* FDIV V10.2D, V10.2D, V9.2D */ \
+	WORD $0x4eead4ca; /* FSUB V10.2D, V6.2D, V10.2D */ \
+	WORD $0x4ee5d54a; /* FSUB V10.2D, V10.2D, V5.2D */ \
+	WORD $0x4eead70a; /* FSUB V10.2D, V24.2D, V10.2D */ \
+	WORD $0x4f745484; /* SHL V4.2D, V4.2D, #52 */ \
+	WORD $0x4ee4854a; /* ADD V10.2D, V10.2D, V4.2D */
+
 // The caller passes an even length. Stop at the first pair outside the
 // normal negative exp domain. Return its start and the ordered prefix sum.
 TEXT ·expSumF64ExactNEON(SB), NOSPLIT, $0-48
@@ -41,11 +77,7 @@ TEXT ·expSumF64ExactNEON(SB), NOSPLIT, $0-48
 	MOVD length+16(FP), R2
 	FMOVD bias+24(FP), F28
 	VDUP V28.D[0], V28.D2
-	MOVD $expSumExactConsts<>(SB), R3
-	VLD1.P 64(R3), [V16.D2, V17.D2, V18.D2, V19.D2]
-	VLD1.P 64(R3), [V20.D2, V21.D2, V22.D2, V23.D2]
-	VLD1.P 64(R3), [V24.D2, V25.D2, V26.D2, V27.D2]
-	VLD1 (R3), [V29.D2]
+	LOAD_EXP_F64_EXACT_CONSTS
 	MOVD ZR, R4
 	FMOVD ZR, F31
 
@@ -62,32 +94,7 @@ pair:
 	// k = trunc(x*log2(e)-0.5). Keep the scalar math.Exp's fused
 	// range reduction and rational polynomial in each lane.
 	VMOV V29.B16, V3.B16
-	WORD $0x4e70cc03 // FMLA V3.2D, V0.2D, V16.2D
-	WORD $0x4ee1b864 // FCVTZS V4.2D, V3.2D
-	WORD $0x4e61d883 // SCVTF V3.2D, V4.2D
-	VMOV V0.B16, V5.B16
-	WORD $0x4ef1cc65 // FMLS V5.2D, V3.2D, V17.2D
-	WORD $0x6e72dc66 // FMUL V6.2D, V3.2D, V18.2D
-	WORD $0x4ee6d4a7 // FSUB V7.2D, V5.2D, V6.2D
-	WORD $0x6e67dce8 // FMUL V8.2D, V7.2D, V7.2D
-	VMOV V20.B16, V9.B16
-	WORD $0x4e73cd09 // FMLA V9.2D, V8.2D, V19.2D
-	VMOV V21.B16, V10.B16
-	WORD $0x4e69cd0a // FMLA V10.2D, V8.2D, V9.2D
-	VMOV V22.B16, V11.B16
-	WORD $0x4e6acd0b // FMLA V11.2D, V8.2D, V10.2D
-	VMOV V23.B16, V12.B16
-	WORD $0x4e6bcd0c // FMLA V12.2D, V8.2D, V11.2D
-	VMOV V7.B16, V13.B16
-	WORD $0x4eeccd07 // FMLS V7.2D, V8.2D, V12.2D
-	WORD $0x4ee7d729 // FSUB V9.2D, V25.2D, V7.2D
-	WORD $0x6e6ddcea // FMUL V10.2D, V7.2D, V13.2D
-	WORD $0x6e69fd4a // FDIV V10.2D, V10.2D, V9.2D
-	WORD $0x4eead4ca // FSUB V10.2D, V6.2D, V10.2D
-	WORD $0x4ee5d54a // FSUB V10.2D, V10.2D, V5.2D
-	WORD $0x4eead70a // FSUB V10.2D, V24.2D, V10.2D
-	WORD $0x4f745484 // SHL V4.2D, V4.2D, #52
-	WORD $0x4ee4854a // ADD V10.2D, V10.2D, V4.2D
+	EXP_F64_EXACT_APPROX
 	WORD $0x6efae401 // FCMGT V1.2D, V0.2D, V26.2D
 	WORD $0x4e60d700 // FADD V0.2D, V24.2D, V0.2D
 	VBSL V10.B16, V0.B16, V1.B16
@@ -106,4 +113,80 @@ no_store:
 done:
 	FMOVD F31, sum+32(FP)
 	MOVD R4, done+40(FP)
+	RET
+
+
+// Evaluate exp(scale*src[i]) for an even-length prefix of normal exponents.
+// Return the start of the first pair left to the scalar implementation.
+TEXT ·expScaledF64ExactNEON(SB), NOSPLIT, $0-40
+	MOVD dst+0(FP), R0
+	MOVD src+8(FP), R1
+	MOVD length+16(FP), R2
+	FMOVD scale+24(FP), F28
+	VDUP V28.D[0], V28.D2
+	LOAD_EXP_F64_EXACT_CONSTS
+	WORD $0x6ee0fb7b // FNEG V27.2D, V27.2D: positive magnitude cutoff
+	WORD $0x6ee0fb5a // FNEG V26.2D, V26.2D: positive near-zero cutoff
+	FMOVD $0.5, F30
+	VDUP V30.D[0], V30.D2
+	MOVD ZR, R4
+
+scaled_pair:
+	VLD1.P 16(R1), [V0.D2]
+	WORD $0x6e7cdc00 // FMUL V0.2D, V0.2D, V28.2D
+	WORD $0x4ee0f80e // FABS V14.2D, V0.2D
+	WORD $0x6e6ee761 // FCMGE V1.2D, V27.2D, V14.2D
+	WORD $0x6e31a821 // UMINV B1, V1.16B
+	VMOV V1.B[0], R6
+	CBZ R6, scaled_done
+
+	WORD $0x4ee0e803 // FCMLT V3.2D, V0.2D, #0.0
+	VBSL V30.B16, V29.B16, V3.B16
+	EXP_F64_EXACT_APPROX
+	WORD $0x6eeee741 // FCMGT V1.2D, V26.2D, V14.2D
+	WORD $0x4e60d700 // FADD V0.2D, V24.2D, V0.2D
+	VBSL V10.B16, V0.B16, V1.B16
+	VST1.P [V1.D2], 16(R0)
+	ADD $2, R4, R4
+	CMP R2, R4
+	BLT scaled_pair
+
+scaled_done:
+	MOVD R4, done+32(FP)
+	RET
+
+
+// Keep the stable sigmoid numerator and denominator in each lane.
+TEXT ·sigmoidF64ExactNEON(SB), NOSPLIT, $0-32
+	MOVD dst+0(FP), R0
+	MOVD src+8(FP), R1
+	MOVD length+16(FP), R2
+	LOAD_EXP_F64_EXACT_CONSTS
+	MOVD ZR, R4
+
+sigmoid_pair:
+	VLD1.P 16(R1), [V0.D2]
+	WORD $0x4ee0e80f // FCMLT V15.2D, V0.2D, #0.0
+	WORD $0x4ee0f800 // FABS V0.2D, V0.2D
+	WORD $0x6ee0f800 // FNEG V0.2D, V0.2D
+	WORD $0x6e7be401 // FCMGE V1.2D, V0.2D, V27.2D
+	WORD $0x6e31a821 // UMINV B1, V1.16B
+	VMOV V1.B[0], R6
+	CBZ R6, sigmoid_done
+
+	VMOV V29.B16, V3.B16
+	EXP_F64_EXACT_APPROX
+	WORD $0x6efae401 // FCMGT V1.2D, V0.2D, V26.2D
+	WORD $0x4e60d700 // FADD V0.2D, V24.2D, V0.2D
+	VBSL V10.B16, V0.B16, V1.B16
+	VBSL V24.B16, V1.B16, V15.B16
+	WORD $0x4e61d702 // FADD V2.2D, V24.2D, V1.2D
+	WORD $0x6e62fdef // FDIV V15.2D, V15.2D, V2.2D
+	VST1.P [V15.D2], 16(R0)
+	ADD $2, R4, R4
+	CMP R2, R4
+	BLT sigmoid_pair
+
+sigmoid_done:
+	MOVD R4, done+24(FP)
 	RET

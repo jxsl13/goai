@@ -497,10 +497,7 @@ func sigmoidKernelCPU(ctx *backend.Context, in []*tensor.Tensor, _ backend.Attrs
 	case tensor.F64:
 		d, o := xc.Storage().F64(), out.Storage().F64()
 		if vsigmoidF64Fast {
-			// SIMD build: f64-native sigmoid on the shared stable logistic leaf —
-			// four-wide AVX2 or two-wide ARM64 NEON. Not under the CPU==Ref exact
-			// invariant (that test skips OpSigmoid/F64); rides the model f64
-			// tolerance. The non-SIMD build below keeps the scalar path bit-for-bit.
+			// Share the stable float64 logistic path with SiLU backward.
 			parallel(len(o), func(lo, hi int) { vsigmoidF64(o[lo:hi], d[lo:hi]) })
 			break
 		}
@@ -562,13 +559,8 @@ func siluKernelCPU(ctx *backend.Context, in []*tensor.Tensor, _ backend.Attrs) (
 	case tensor.F64:
 		d, o := xc.Storage().F64(), out.Storage().F64()
 		if vsiluF64Fast {
-			// f64-native vector SiLU: 4-wide on the AVX2 expF64x4 primitive on amd64
-			// (§T667), two-wide on a NEON degree-13 FMA exp lane on arm64 — the SwiGLU
-			// FFN gate was scalar f64 math.Exp here (~40% of Llama f64 prefill). Gated
-			// by vsiluF64Fast rather than vexpF64Fast because arm64 enables THIS lane
-			// only; its other f64 activations stay scalar. Not under the CPU==Ref exact
-			// invariant (that test skips OpSiLU/F64); rides the model f64 tolerance.
-			// Builds without a vector lane keep the scalar path below bit-for-bit.
+			// The default ARM64 path keeps the exact scalar formula.
+			// Experimental SIMD builds use their native activation kernels.
 			parallelSiLU(len(o), func(lo, hi int) { vsiluF64(o[lo:hi], d[lo:hi]) })
 			break
 		}
@@ -609,7 +601,7 @@ func siluKernelCPU(ctx *backend.Context, in []*tensor.Tensor, _ backend.Attrs) (
 // the 4-wide vsoftplusF64 (expF64x4 + Cephes double log); F32 stays on the ref
 // fallback (unregistered). Not under the CPU==Ref exact invariant (that test omits
 // OpSoftplus); rides the model f64 tolerance (Mamba goldens gate at 1e-9). The
-// non-SIMD build keeps the scalar formula bit-for-bit.
+// default build keeps the scalar formula bit-for-bit.
 func softplusKernelCPU(ctx *backend.Context, in []*tensor.Tensor, _ backend.Attrs) ([]*tensor.Tensor, error) {
 	xc := in[0].Contiguous()
 	switch xc.Dtype() {
