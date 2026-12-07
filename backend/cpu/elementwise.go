@@ -272,44 +272,23 @@ func binOp(f64 func(dst, a, b []float64), f32 func(dst, a, b []float32)) backend
 func geluKernelCPU(ctx *backend.Context, in []*tensor.Tensor, _ backend.Attrs) ([]*tensor.Tensor, error) {
 	xc := in[0].Contiguous()
 	out := tensor.NewOn(ctx.Device(), in[0].Dtype(), in[0].Shape())
-	const s = math.Sqrt2
 	switch in[0].Dtype() {
 	case tensor.F64:
 		d, o := xc.Storage().F64(), out.Storage().F64()
 		if vexpF64Fast {
-			// SIMD perf build: f64-native vectorized GELU — the Cephes erf (erfF64x4,
-			// built on expF64x4; vexp_amd64.go) replacing scalar math.Erf, the last
-			// transcendental activation still scalar in F64 (SiLU/Sigmoid/Tanh/Softplus
-			// F64 already vectorized). ~1 ulp, rides the model f64 tolerance. The default
-			// build keeps the scalar math.Erf path below, bit-for-bit vs ref.
+			// The native SIMD build uses the vectorized Cephes approximation.
 			parallel(len(o), func(lo, hi int) { vgeluF64(o[lo:hi], d[lo:hi]) })
 			break
 		}
-		parallel(len(o), func(lo, hi int) {
-			//perfscan:ignore PS4002 F64 gelu erf ref-exact-locked (CPU==Ref tol0 on the default build)
-			for i := lo; i < hi; i++ {
-				x := d[i]
-				o[i] = 0.5 * x * (1 + math.Erf(x/s))
-			}
-		})
+		parallel(len(o), func(lo, hi int) { geluExactForward(o[lo:hi], d[lo:hi]) })
 	case tensor.F32:
 		d, o := xc.Storage().F32(), out.Storage().F32()
 		if vexpF32Fast {
-			// SIMD perf build: f32-native vectorized GELU — AS-7.1.26 erf assembled
-			// on the vexp exp primitive (4-wide NEON on arm64, 8-wide AVX2 on amd64;
-			// vexp.go / vexp_amd64.go). Scalar math.Erf was 13.6% of the f32 GPT
-			// forward. Compile-time const: the plain (no-simd) build keeps the f64
-			// path below bit-for-bit; this path rides the ADR-0021 f32 tolerance.
+			// The native SIMD build uses the vectorized AS-7.1.26 approximation.
 			parallel(len(o), func(lo, hi int) { vgeluF32(o[lo:hi], d[lo:hi]) })
 			break
 		}
-		parallel(len(o), func(lo, hi int) {
-			//perfscan:ignore PS4002 F32 no-simd fallback; vgeluF32 SIMD sibling already registered
-			for i := lo; i < hi; i++ {
-				x := float64(d[i])
-				o[i] = float32(0.5 * x * (1 + math.Erf(x/s)))
-			}
-		})
+		parallel(len(o), func(lo, hi int) { geluExactForward(o[lo:hi], d[lo:hi]) })
 	default:
 		return nil, fmt.Errorf("cpu: gelu unsupported dtype %v", in[0].Dtype())
 	}
