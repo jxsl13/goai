@@ -15,7 +15,7 @@ var amxPerformanceCores = func() uint32 {
 	return cores
 }()
 
-func (cpu *Backend) canParallelMatMulGradAMX(ctx *backend.Context, a, b, cotangent *tensor.Tensor, dtype tensor.Dtype) bool {
+func (cpu *Backend) canParallelMatMulGradM2(ctx *backend.Context, a, b, cotangent *tensor.Tensor, dtype tensor.Dtype) bool {
 	if !bf16amx.Available() || amxPerformanceCores < 8 || runtime.GOMAXPROCS(0) < 8 ||
 		cpu != std || ctx == nil || ctx.Recorder != nil || ctx.HasOpBackendOverrides() ||
 		a == nil || b == nil || cotangent == nil ||
@@ -30,13 +30,20 @@ func (cpu *Backend) canParallelMatMulGradAMX(ctx *backend.Context, a, b, cotange
 		}
 	}
 	m, k, n := a.Shape()[0], a.Shape()[1], b.Shape()[1]
-	if min(m, k, n) < 128 || max(m, k, n) > 4096 ||
-		m%32 != 0 || k%32 != 0 || n%32 != 0 ||
+	if min(m, k, n) < 1 || max(m, k, n) > 8192 ||
 		b.Shape()[0] != k || cotangent.Shape()[0] != m || cotangent.Shape()[1] != n {
 		return false
 	}
 	work := int64(m) * int64(k) * int64(n)
-	if work < 1<<25 || work > 1<<29 {
+	if n == 2 || n == 4 {
+		// The two narrow gradients use the short-contraction and
+		// transposed-left NEON paths. Small workloads lose to fork/join.
+		return m >= 512 && m <= 8192 && k >= 128 && k <= 4096 && k%4 == 0 &&
+			work >= 1<<19 && work <= 1<<24 &&
+			a.IsContiguous() && b.IsContiguous() && cotangent.IsContiguous()
+	}
+	if min(m, k, n) < 128 || max(m, k, n) > 4096 ||
+		m%32 != 0 || k%32 != 0 || n%32 != 0 || work < 1<<25 || work > 1<<29 {
 		return false
 	}
 	// Both transposed views must remain eligible for the native products.
