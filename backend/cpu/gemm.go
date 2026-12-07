@@ -123,6 +123,9 @@ func matmulInto(a, b, out *tensor.Tensor, m, k, n int, reuseOutput bool) error {
 		}
 		return nil
 	}
+	if (n == 2 || n == 4) && matmulDenseNarrow(a, b, out, m, k, n) {
+		return nil
+	}
 	if (k == 2 || k == 4) && matmulShortTransposedRight(a, b, out, m, k, n) {
 		return nil
 	}
