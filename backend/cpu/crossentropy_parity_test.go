@@ -9,19 +9,8 @@ import (
 	"github.com/jxsl13/goai/tensor"
 )
 
-// Guards cpu's cross-entropy against ref — but ONLY when cpu actually provides it.
-//
-// cpu/crossentropy.go registers itself inside `if vexpF32Fast`, the SIMD perf build,
-// and for F32 only. In the DEFAULT build cpu registers nothing for OpCrossEntropy
-// and the dispatcher falls back to ref, so an unguarded parity test here would
-// compare ref against ref and pass while exercising none of the cpu code. That was
-// this test's first form, and a panic probe caught it: neither cpu/crossentropy.go
-// line 86 nor line 98 executed (PROC-012 — confirm the line runs before believing a
-// probe).
-//
-// The skip below makes the vacuity visible instead of silent. Under the SIMD build
-// the test becomes meaningful, and cpu and ref were measured to agree bit-for-bit
-// there before this was relied upon.
+// The portable CPU loss is exact to the reference. The SIMD float32
+// loss uses the f32-native tolerance budget.
 func TestCPUCrossEntropyBitIdenticalToRef(t *testing.T) {
 	rb, ok := backend.Get(backend.Ref)
 	if !ok {
@@ -31,10 +20,8 @@ func TestCPUCrossEntropyBitIdenticalToRef(t *testing.T) {
 	if !ok {
 		t.Skip("cpu backend unavailable")
 	}
-	// Without a cpu-registered kernel the dispatcher falls back to ref and this
-	// degenerates into ref-vs-ref. Skip loudly rather than pass vacuously.
 	if _, has := cb.Kernel(backend.OpCrossEntropy, tensor.F32); !has {
-		t.Skip("cpu registers no OpCrossEntropy kernel in this build (needs the vexpF32Fast SIMD build); parity would be ref-vs-ref")
+		t.Fatal("CPU float32 cross-entropy kernel is unregistered")
 	}
 	for _, sz := range [][2]int{{1, 2}, {4, 3}, {8, 5}, {17, 11}} {
 		b, c := sz[0], sz[1]

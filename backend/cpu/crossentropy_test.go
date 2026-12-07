@@ -9,14 +9,8 @@ import (
 	"github.com/jxsl13/goai/tensor"
 )
 
-// §V3/§V11 CROSS for the vexp-routed F32 cross-entropy (§T664): on the default
-// build (and amd64, and F64 everywhere) the cpu backend registers no
-// crossentropy kernels, so dispatch falls back to ref — asserted BIT-EXACT
-// here. On the arm64 perf build the F32 kernels run the vexpRowF32 pipeline
-// (crossentropy.go) — asserted within the ADR-0021 tolerant budget (rtol 2e-3,
-// the 4-lane f32 row sum at c=4096 is ~6e-5). geluF32Tolerant gates on exactly
-// the vexpNeon build combination. Covers label smoothing, z-loss, a d%4 tail
-// shape, and the [256,4096] training shape (parallel rows).
+// Portable CPU cross-entropy preserves the reference's float64 arithmetic.
+// The F32 SIMD path uses the ADR-0021 tolerance.
 func TestCPUCrossEntropyParity(t *testing.T) {
 	cpu := cpuBackend(t)
 	ref, _ := backend.Get(backend.Ref)
@@ -90,7 +84,7 @@ func TestCPUCrossEntropyParity(t *testing.T) {
 			// scaled by g/b the gradient there is ≤ ~1e-9 either way.
 			budget := 1e-9 + rtol*math.Abs(rf)
 			if !geluF32Tolerant {
-				budget = 0 // default build: cpu IS the ref fallback
+				budget = 0 // the portable CPU path is bit-exact
 			}
 			if d := math.Abs(cf - rf); d > budget {
 				t.Fatalf("%s: dz[%d] cpu %v vs ref %v", tc.label, i, cg[i], rg[i])
@@ -110,11 +104,13 @@ func TestCPUCrossEntropyParity(t *testing.T) {
 	if _, err := backend.Execute(backend.NewContext().WithBackend(cpu), backend.OpCrossEntropy, []*tensor.Tensor{z, tg}, nil); err == nil {
 		t.Fatal("out-of-range target: want error, got nil")
 	}
+	if _, err := backend.Execute(backend.NewContext().WithBackend(cpu), backend.OpCrossEntropyBackward, []*tensor.Tensor{z, tg, upstream}, nil); err != nil {
+		t.Fatalf("out-of-range backward target: %v", err)
+	}
 }
 
 // --- §V22 A/B benchmarks (§T664): training loss shape [seq=256, vocab=4096].
-// On the arm64 perf build _cpu runs the vexp kernels; _ref is the scalar-f64
-// serial baseline (and on every other build _cpu falls back to it). ---
+// CPU uses SIMD or the exact parallel kernels. Ref is the serial baseline.
 
 func benchCE(b *testing.B, name backend.Name, op backend.Op) {
 	be, _ := backend.Get(name)
