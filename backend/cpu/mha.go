@@ -261,12 +261,51 @@ func mhaFwdGemmBandCompact(q, kt, v, out []float32, g mhaGeo, h, i0, iN, columns
 }
 
 func mhaFwdGemmBandView(q, kt, v, out, probabilities []float32, g mhaGeo, h, i0, iN, columns, stride int) bool {
-	if !mhaBandAccelerateView(q, kt, probabilities, iN, g.dk, columns, g.dm, g.sk, stride, false) {
+	if !mhaScoreProbabilities(q, kt, probabilities, g, h, i0, iN, columns, stride) {
+		return false
+	}
+	return mhaBandAccelerateView(probabilities, v, out, iN, columns, g.dk, stride, g.dk, g.dm, false)
+}
+
+var mhaBandScore func(q, kt, out []float32, rows, inner, columns, lda, ldb, ldc, firstLive int) ([mhaBwdBandRows]float32, bool)
+var mhaScaledExp func([]float32, float32, float32) float32
+
+func mhaScoreProbabilities(q, kt, out []float32, g mhaGeo, h, i0, iN, columns, stride int) bool {
+	scale := float32(g.scale)
+	if mhaBandScore != nil && mhaScaledExp != nil && g.causal && g.off == 0 && g.window == 0 &&
+		g.slopes == nil && iN <= mhaBwdBandRows && columns >= 256 && i0+iN <= columns && scale > 0 && scale <= 1 {
+		maxes, ok := mhaBandScore(q, kt, out, iN, g.dk, columns, g.dm, g.sk, stride, i0+1)
+		if !ok {
+			return false
+		}
+		mhaNormalizeScoredRows(out, maxes[:iN], stride, i0+1, scale)
+		return true
+	}
+	if !mhaBandAccelerateView(q, kt, out, iN, g.dk, columns, g.dm, g.sk, stride, false) {
 		return false
 	}
 	g.sk = stride
-	mhaSoftmaxBandF32(probabilities, g, h, i0, iN)
-	return mhaBandAccelerateView(probabilities, v, out, iN, columns, g.dk, stride, g.dk, g.dm, false)
+	mhaSoftmaxBandF32(out, g, h, i0, iN)
+	return true
+}
+
+func mhaNormalizeScoredRows(scores, maxes []float32, stride, firstLive int, scale float32) {
+	for r, rawMax := range maxes {
+		row := scores[r*stride:][:stride]
+		live := row[:firstLive+r]
+		// Multiplication by a positive scale preserves the maximum. Recompute
+		// after scaling if underflow creates signed-zero ties.
+		m := rawMax * scale
+		var sum float32
+		if m == 0 {
+			scaleRowF32(live, scale)
+			sum = vexpRowF32(live, rowMaxF32(live))
+		} else {
+			sum = mhaScaledExp(live, m, scale)
+		}
+		scaleRowF32(live, 1/sum)
+		clear(row[len(live):])
+	}
 }
 
 // mhaSoftmaxBandF32 turns rows [i0,i0+iN) of head h's raw QKᵀ products (sb,
@@ -1093,12 +1132,9 @@ func mhaBwdGemmBandStrided(q, g, dQ, kt, vt, kh, partK, partV []float32, geo mha
 		p := getF32Raw(iN * pStride)
 		defer putF32(p)
 		sb = *p
-		if !mhaBandAccelerateView(q, kt, sb, iN, dk, jHi, dm, seq, pStride, false) {
+		if !mhaScoreProbabilities(q, kt, sb, geo, h, i0, iN, jHi, pStride) {
 			return false
 		}
-		band := geo
-		band.sk = pStride
-		mhaSoftmaxBandF32(sb, band, h, i0, iN)
 	}
 	if live > pStride {
 		return false

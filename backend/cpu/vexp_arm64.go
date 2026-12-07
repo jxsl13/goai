@@ -519,3 +519,22 @@ func vgeluGradF64(dst, x, g []float64) {
 		dst[i] = geluGradF64(x[i], g[i])
 	}
 }
+
+//go:noescape
+func vexpScaledQuadsNeonF32(dst, src *float32, quads int, m, scale float32) float32
+
+func init() { mhaScaledExp = vexpScaledRowNeonF32 }
+
+func vexpScaledRowNeonF32(row []float32, m, scale float32) float32 {
+	nv := len(row) &^ 3
+	var sum float32
+	if nv > 0 {
+		sum = vexpScaledQuadsNeonF32(&row[0], &row[0], nv>>2, m, scale)
+	}
+	for i := nv; i < len(row); i++ {
+		e := expF32(float32(row[i]*scale) - m)
+		row[i] = e
+		sum += e
+	}
+	return sum
+}

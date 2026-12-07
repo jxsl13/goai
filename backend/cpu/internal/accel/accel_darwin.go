@@ -10,7 +10,10 @@ package accel
 /*
 #cgo CFLAGS: -DACCELERATE_NEW_LAPACK=1
 #cgo LDFLAGS: -framework Accelerate
+#cgo noescape mha_band_score
+#cgo nocallback mha_band_score
 #include <Accelerate/Accelerate.h>
+#include <arm_neon.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -70,7 +73,7 @@ static int sgemv_checkpoint(const float *a, const float *b, float *out, int m, i
     return invalid == 0;
 }
 
-static int mha_band_sgemm(const float *a, const float *b, float *out, int m, int k, int lda, int ldb, int ldc, int n, int ta) {
+static void mha_band_multiply(const float *a, const float *b, float *out, int m, int k, int lda, int ldb, int ldc, int n, int ta) {
 #ifdef ACCEL_HAS_THREAD_MODE
     enum BLAS_THREADING old;
     if (__builtin_available(macOS 15.0, *)) {
@@ -86,6 +89,11 @@ static int mha_band_sgemm(const float *a, const float *b, float *out, int m, int
     }
 #endif
 
+}
+
+static int mha_band_sgemm(const float *a, const float *b, float *out, int m, int k, int lda, int ldb, int ldc, int n, int ta) {
+    mha_band_multiply(a, b, out, m, k, lda, ldb, ldc, n, ta);
+
     uint32_t exceptional = 0;
     for (int i = 0; i < m; ++i) {
         for (int j = 0; j < n; ++j) {
@@ -96,6 +104,48 @@ static int mha_band_sgemm(const float *a, const float *b, float *out, int m, int
         }
     }
     return exceptional == 0;
+}
+
+static int mha_band_score(const float *q, const float *kt, float *out, float *maxes, int rows, int inner,
+                          int columns, int lda, int ldb, int ldc, int first_live) {
+    mha_band_multiply(q, kt, out, rows, inner, lda, ldb, ldc, columns, 0);
+    uint32x4_t invalid = vdupq_n_u32(0);
+    uint32_t tail_invalid = 0;
+    const uint32x4_t exponent = vdupq_n_u32(0x7f800000u);
+    const uint32x4_t minimum = vdupq_n_u32(0x00800000u);
+    const uint32x4_t range = vdupq_n_u32(0x7f000000u);
+    for (int i = 0; i < rows; ++i) {
+        const float *row = out+(size_t)i*ldc;
+        float32x4_t vmax0 = vdupq_n_f32(-__builtin_inff());
+        float32x4_t vmax1 = vmax0;
+        int j = 0;
+        int live = first_live + i;
+        for (; j+8 <= live; j+=8) {
+            float32x4_t x0 = vld1q_f32(row+j);
+            float32x4_t x1 = vld1q_f32(row+j+4);
+            vmax0 = vmaxq_f32(vmax0, x0);
+            vmax1 = vmaxq_f32(vmax1, x1);
+            uint32x4_t e0 = vandq_u32(vreinterpretq_u32_f32(x0), exponent);
+            uint32x4_t e1 = vandq_u32(vreinterpretq_u32_f32(x1), exponent);
+            invalid = vorrq_u32(invalid, vcgeq_u32(vsubq_u32(e0, minimum), range));
+            invalid = vorrq_u32(invalid, vcgeq_u32(vsubq_u32(e1, minimum), range));
+        }
+        float maximum = vmaxvq_f32(vmaxq_f32(vmax0, vmax1));
+        for (; j < live; ++j) {
+            float x = row[j];
+            if (x > maximum) maximum = x;
+            uint32_t e;
+            memcpy(&e, &x, sizeof(e));
+            tail_invalid |= (e & 0x7f800000u) - 0x00800000u >= 0x7f000000u;
+        }
+        maxes[i] = maximum;
+        for (; j < columns; ++j) {
+            uint32_t e;
+            memcpy(&e, row+j, sizeof(e));
+            tail_invalid |= (e & 0x7f800000u) - 0x00800000u >= 0x7f000000u;
+        }
+    }
+    return tail_invalid == 0 && vmaxvq_u32(invalid) == 0;
 }
 
 */
@@ -182,4 +232,18 @@ func MHABandSGEMMView(a, b, out []float32, rows, inner, columns, lda, ldb, ldc i
 	}
 	return C.mha_band_sgemm((*C.float)(&a[0]), (*C.float)(&b[0]), (*C.float)(&out[0]),
 		C.int(rows), C.int(inner), C.int(lda), C.int(ldb), C.int(ldc), C.int(columns), ta) != 0
+}
+
+const mhaScoreMaxRows = 128
+
+// MHABandScore forms a score band and finds its causal row maxima. It rejects
+// exceptional products across the same written rectangle as MHABandSGEMMView.
+func MHABandScore(q, kt, out []float32, rows, inner, columns, lda, ldb, ldc, firstLive int) ([mhaScoreMaxRows]float32, bool) {
+	var maxes [mhaScoreMaxRows]float32
+	if rows > len(maxes) {
+		return maxes, false
+	}
+	ok := C.mha_band_score((*C.float)(&q[0]), (*C.float)(&kt[0]), (*C.float)(&out[0]), (*C.float)(&maxes[0]),
+		C.int(rows), C.int(inner), C.int(columns), C.int(lda), C.int(ldb), C.int(ldc), C.int(firstLive)) != 0
+	return maxes, ok
 }
