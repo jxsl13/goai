@@ -598,9 +598,11 @@ func (g *GPT) lossAndGrad(ctx *backend.Context, tokens []int, targets *tensor.Te
 		return nil, nil, err
 	}
 	params := g.Params()
-	if hasAttentionScope {
-		// The consuming walk did not reduce peak memory with the
-		// separate probability cache enabled.
+	needsFullTape := hasAttentionScope
+	if scope, ok := ctx.Backend.(interface{ UsesHeapAttentionStorage() bool }); hasAttentionScope && ok {
+		needsFullTape = scope.UsesHeapAttentionStorage()
+	}
+	if needsFullTape {
 		err = tape.Backward(loss)
 	} else {
 		err = tape.BackwardOnce(loss, params)

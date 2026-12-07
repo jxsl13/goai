@@ -192,7 +192,15 @@ func mhaFwdGemmBand(q, kt, vh, out []float32, g mhaGeo, h, i0, iN int, saved *gp
 	if g.causal {
 		jHi = min((g.off+i0+iN+15)&^15, sk)
 	}
-	if saved == nil && accelerated && g.off == 0 && sk >= 4096 && mhaBandAccelerateView != nil &&
+	var slot []float32
+	var width int
+	if saved != nil {
+		slot, width = saved.rows(h, i0, iN)
+		if saved.unmap != nil &&
+			mhaFwdGemmBandView(q[i0*dm+qOff:], kth, vhh, out[i0*dm+qOff:], slot, g, h, i0, iN, jHi, width) {
+			return
+		}
+	} else if accelerated && g.off == 0 && sk >= 4096 && mhaBandAccelerateView != nil &&
 		mhaFwdGemmBandCompact(q[i0*dm+qOff:], kth, vhh, out[i0*dm+qOff:], g, h, i0, iN, jHi) {
 		return
 	}
@@ -204,20 +212,14 @@ func mhaFwdGemmBand(q, kt, vh, out []float32, g mhaGeo, h, i0, iN int, saved *gp
 	for r := range iN {
 		copy(qb[r*dk:(r+1)*dk], q[(i0+r)*dm+qOff:(i0+r)*dm+qOff+dk])
 	}
-	var slot []float32
-	var width int
-	if saved != nil {
-		slot, width = saved.rows(h, i0, iN)
-		if mhaBandAccelerateView(qb, kth, slot, iN, dk, jHi, dk, sk, width, false) {
-			band := g
-			band.sk = width
-			mhaSoftmaxBandF32(slot, band, h, i0, iN)
-			if mhaBandAccelerateView(slot, vhh, ob, iN, jHi, dk, width, dk, dk, false) {
-				for r := range iN {
-					copy(out[(i0+r)*dm+qOff:(i0+r)*dm+qOff+dk], ob[r*dk:(r+1)*dk])
-				}
-				return
+	if slot != nil {
+		packed := g
+		packed.dm = dk
+		if mhaFwdGemmBandView(qb, kth, vhh, ob, slot, packed, h, i0, iN, jHi, width) {
+			for r := range iN {
+				copy(out[(i0+r)*dm+qOff:][:dk], ob[r*dk:][:dk])
 			}
+			return
 		}
 	}
 	mhaBandProduct(accelerated, qb, kth, sb, iN, dk, sk, jHi)
@@ -255,12 +257,16 @@ func mhaFwdGemmBand(q, kt, vh, out []float32, g mhaGeo, h, i0, iN int, saved *gp
 func mhaFwdGemmBandCompact(q, kt, v, out []float32, g mhaGeo, h, i0, iN, columns int) bool {
 	probabilities := getF32Raw(iN * columns)
 	defer putF32(probabilities)
-	if !mhaBandAccelerateView(q, kt, *probabilities, iN, g.dk, columns, g.dm, g.sk, columns, false) {
+	return mhaFwdGemmBandView(q, kt, v, out, *probabilities, g, h, i0, iN, columns, columns)
+}
+
+func mhaFwdGemmBandView(q, kt, v, out, probabilities []float32, g mhaGeo, h, i0, iN, columns, stride int) bool {
+	if !mhaBandAccelerateView(q, kt, probabilities, iN, g.dk, columns, g.dm, g.sk, stride, false) {
 		return false
 	}
-	g.sk = columns
-	mhaSoftmaxBandF32(*probabilities, g, h, i0, iN)
-	return mhaBandAccelerateView(*probabilities, v, out, iN, columns, g.dk, columns, g.dk, g.dm, false)
+	g.sk = stride
+	mhaSoftmaxBandF32(probabilities, g, h, i0, iN)
+	return mhaBandAccelerateView(probabilities, v, out, iN, columns, g.dk, stride, g.dk, g.dm, false)
 }
 
 // mhaSoftmaxBandF32 turns rows [i0,i0+iN) of head h's raw QKᵀ products (sb,

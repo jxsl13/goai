@@ -26,9 +26,11 @@ func acquireGPTAttentionRows(n, remaining int) *[]float32 {
 // A scope belongs to one private GPT forward and backward pass.
 type gptAttentionBackend struct {
 	*Backend
-	saved    map[gptAttentionKey]*gptSavedAttention
-	elements int
-	limit    int
+	saved        map[gptAttentionKey]*gptSavedAttention
+	elements     int
+	heapElements int
+	limit        int
+	mapRows      func(int) (*[]float32, func())
 }
 
 type gptAttentionKey struct {
@@ -38,6 +40,7 @@ type gptAttentionKey struct {
 
 type gptSavedAttention struct {
 	data      *[]float32
+	unmap     func()
 	headCells int
 }
 
@@ -59,8 +62,16 @@ func (b *gptAttentionBackend) retain(q, k, v *tensor.Tensor, attrs backend.AttnA
 		return nil
 	}
 	count := g.heads * headCells
-	data := acquireGPTAttentionRows(count, remaining)
-	saved := &gptSavedAttention{data: data, headCells: headCells}
+	var data *[]float32
+	var unmap func()
+	if b.mapRows != nil {
+		data, unmap = b.mapRows(count)
+	}
+	if data == nil {
+		data = acquireGPTAttentionRows(count, remaining)
+		b.heapElements += cap(*data)
+	}
+	saved := &gptSavedAttention{data: data, unmap: unmap, headCells: headCells}
 	if b.saved == nil {
 		b.saved = make(map[gptAttentionKey]*gptSavedAttention)
 	}
@@ -78,9 +89,20 @@ func (b *gptAttentionBackend) take(key gptAttentionKey) *gptSavedAttention {
 }
 
 func (b *gptAttentionBackend) release(saved *gptSavedAttention) {
-	b.elements -= cap(*saved.data)
-	gptAttentionRowsPool[bits.Len(uint(cap(*saved.data)-1))].Put(saved.data)
+	capacity := cap(*saved.data)
+	b.elements -= capacity
+	if saved.unmap != nil {
+		saved.unmap()
+	} else {
+		b.heapElements -= capacity
+		gptAttentionRowsPool[bits.Len(uint(capacity-1))].Put(saved.data)
+	}
+	saved.data, saved.unmap = nil, nil
 }
+
+// UsesHeapAttentionStorage reports whether the scope has retained probabilities
+// on the Go heap.
+func (b *gptAttentionBackend) UsesHeapAttentionStorage() bool { return b.heapElements != 0 }
 
 func (b *gptAttentionBackend) close() {
 	for key, saved := range b.saved {
