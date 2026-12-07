@@ -519,7 +519,7 @@ func (g *GPT) LossAndGrad(ctx *backend.Context, tokens []int, targets *tensor.Te
 // forward attention probabilities on supported backends. maxBytes bounds the
 // capacity of the retained probability buffers, independent of other training
 // storage. If only part of a causal layer fits, supported backends can retain
-// its final query bands. A zero budget or unsupported configuration uses
+// its final query rows. A zero budget or unsupported configuration uses
 // ordinary recomputation.
 func (g *GPT) LossAndGradWithAttentionCache(ctx *backend.Context, tokens []int, targets *tensor.Tensor, maxBytes int) (*tensor.Tensor, []*tensor.Tensor, error) {
 	if maxBytes < 0 {
@@ -575,16 +575,28 @@ func (g *GPT) lossAndGrad(ctx *backend.Context, tokens []int, targets *tensor.Te
 		}
 	}
 
-	hasAttentionScope := false
+	hasF32AttentionScope := false
 	if attentionBytes > 0 && ctx.Recorder == nil && len(g.LayerBackends) == 0 && !ctx.HasOpBackendOverrides() &&
-		g.Config.Heads > 0 && g.Config.Dim/g.Config.Heads == 64 && g.TokEmb != nil && g.TokEmb.Dtype() == tensor.F32 {
-		if provider, ok := ctx.Backend.(interface {
-			GPTAttentionScope(*backend.Context, int, int) (backend.Backend, func())
-		}); ok {
-			if scoped, close := provider.GPTAttentionScope(ctx, len(tokens), attentionBytes); scoped != nil {
-				defer close()
-				ctx = ctx.WithBackend(scoped)
-				hasAttentionScope = true
+		g.Config.Heads > 0 && g.TokEmb != nil {
+		switch g.TokEmb.Dtype() {
+		case tensor.F32:
+			if provider, ok := ctx.Backend.(interface {
+				GPTAttentionScope(*backend.Context, int, int) (backend.Backend, func())
+			}); ok && g.Config.Dim/g.Config.Heads == 64 {
+				if scoped, close := provider.GPTAttentionScope(ctx, len(tokens), attentionBytes); scoped != nil {
+					defer close()
+					ctx = ctx.WithBackend(scoped)
+					hasF32AttentionScope = true
+				}
+			}
+		case tensor.F64:
+			if provider, ok := ctx.Backend.(interface {
+				GPTAttentionScopeF64(*backend.Context, int, int) (backend.Backend, func())
+			}); ok {
+				if scoped, close := provider.GPTAttentionScopeF64(ctx, len(tokens), attentionBytes); scoped != nil {
+					defer close()
+					ctx = ctx.WithBackend(scoped)
+				}
 			}
 		}
 	}
@@ -599,8 +611,8 @@ func (g *GPT) lossAndGrad(ctx *backend.Context, tokens []int, targets *tensor.Te
 		return nil, nil, err
 	}
 	params := g.Params()
-	needsFullTape := hasAttentionScope
-	if scope, ok := ctx.Backend.(interface{ UsesHeapAttentionStorage() bool }); hasAttentionScope && ok {
+	needsFullTape := hasF32AttentionScope
+	if scope, ok := ctx.Backend.(interface{ UsesHeapAttentionStorage() bool }); hasF32AttentionScope && ok {
 		needsFullTape = scope.UsesHeapAttentionStorage()
 	}
 	if needsFullTape {

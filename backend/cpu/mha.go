@@ -95,6 +95,9 @@ func mhaKernelCPU(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs
 	switch {
 	case q.Dtype() == tensor.F64:
 		qf, kf, vf, dst := qc.Storage().F64(), kc.Storage().F64(), vc.Storage().F64(), out.Storage().F64()
+		if scope, ok := ctx.Backend.(*gptAttentionF64Backend); ok {
+			geo.savedF64 = scope.retain(gptAttentionKey{q, k, v, pa}, geo, qf, kf)
+		}
 		if !mhaForwardVector(qf, kf, vf, dst, geo, mhaF64Vector, mhaBoundedF64Inputs, simd.ExpSumF64Exact) {
 			mhaFwd(qf, kf, vf, dst, geo)
 		}
@@ -364,6 +367,7 @@ type mhaGeo struct {
 	causal                                        bool
 	scale                                         float64
 	slopes                                        []float64
+	savedF64                                      *gptSavedF64Attention
 }
 
 // dot4 is Σ a[d]·b[d] in f64 with FOUR independent accumulators — the
@@ -544,7 +548,7 @@ func mhaFwd[T float32 | float64](q, k, v, out []T, g mhaGeo) {
 	_, isF32 := any(q).([]float32) // dot4 reassociation fits the f32 budget only
 	rows := func(lo, hi int) {
 		//perfscan:ignore PS6008 per-worker scratch once per chunk; negligible vs compute
-		row := make([]float64, g.sk)
+		scratch := make([]float64, g.sk)
 		//perfscan:ignore PS6008 per-worker scratch once per chunk; negligible vs compute
 		acc := make([]float64, g.dk)
 		//perfscan:ignore PS6008 per-worker scratch once per chunk; negligible vs compute
@@ -555,6 +559,11 @@ func mhaFwd[T float32 | float64](q, k, v, out []T, g mhaGeo) {
 			qOff := h * dk
 			kvOff := (h / g.rep) * dk
 			jmin, jmax := g.bounds(i)
+			row := scratch
+			saved := g.savedF64.row(h, i)
+			if saved != nil {
+				row = saved
+			}
 			qBase := i*g.dm + qOff
 			qr := q[qBase : qBase+dk : qBase+dk]
 			m := math.Inf(-1)
@@ -658,6 +667,9 @@ func mhaFwd[T float32 | float64](q, k, v, out []T, g mhaGeo) {
 			for ; j+1 < jmax; j += 2 {
 				p0 := row[j] / sum
 				p1 := row[j+1] / sum
+				if saved != nil {
+					saved[j], saved[j+1] = p0, p1
+				}
 				v0Base := j*g.kvDM + kvOff
 				v1Base := (j+1)*g.kvDM + kvOff
 				v0 := v[v0Base : v0Base+dk : v0Base+dk]
@@ -669,6 +681,9 @@ func mhaFwd[T float32 | float64](q, k, v, out []T, g mhaGeo) {
 			}
 			for ; j < jmax; j++ {
 				p := row[j] / sum
+				if saved != nil {
+					saved[j] = p
+				}
 				vBase := j*g.kvDM + kvOff
 				vr := v[vBase : vBase+dk : vBase+dk]
 				for d, vv := range vr {
@@ -764,6 +779,9 @@ func mhaBackwardKernelCPU(ctx *backend.Context, in []*tensor.Tensor, attrs backe
 	qc, kc, vc, gc := q.Contiguous(), k.Contiguous(), v.Contiguous(), g.Contiguous()
 	switch {
 	case q.Dtype() == tensor.F64:
+		if scope, ok := ctx.Backend.(*gptAttentionF64Backend); ok {
+			geo.savedF64 = scope.take(gptAttentionKey{q, k, v, pa})
+		}
 		mhaBwd(qc.Storage().F64(), kc.Storage().F64(), vc.Storage().F64(), gc.Storage().F64(),
 			dQ.Storage().F64(), dK.Storage().F64(), dV.Storage().F64(), geo)
 	//perfscan:ignore PS3070 one-time routing-gate constant; not a loop
@@ -1180,7 +1198,7 @@ func mhaBwdHead[T float32 | float64](q, k, v, g, dQ []T, dkAcc, dvAcc []float64,
 	causal, window, scale, slopes := geo.causal, geo.window, geo.scale, geo.slopes
 	kvOff := (h / geo.rep) * dk
 	qOff := h * dk
-	a, dA, dqRow := sc.a, sc.dA, sc.dqRow
+	dA, dqRow := sc.dA, sc.dqRow
 	//perfscan:ignore PS3043,PS3046 false-positive: dS depends on i via recomputed a[j] | dV reduction over query rows; axis not hoistable
 	for i := range seq {
 		jmax := seq
@@ -1196,42 +1214,42 @@ func mhaBwdHead[T float32 | float64](q, k, v, g, dQ []T, dkAcc, dvAcc []float64,
 		qBase := i*dm + qOff
 		qr := q[qBase : qBase+dk : qBase+dk]
 		gr := g[qBase : qBase+dk : qBase+dk]
-		m := math.Inf(-1)
-		if kernels != nil {
-			m = kernels.scoreRow(a, q[qBase:qBase+dk], k, geo, jmin, jmax, kvOff)
-		} else {
-			for j := jmin; j < jmax; j++ {
-				kBase := j*kvDM + kvOff
-				kr := k[kBase : kBase+dk : kBase+dk]
-				var s float64
-				if isF32 {
-					//perfscan:ignore PS3073 dot4T only on non-perf/seq<16 f32 backward; gemm otherwise
-					s = dot4T(qr, kr)
-				} else {
-					//perfscan:ignore PS3010 f64 backward score kept sequential-dot for ulp parity
-					for d, qv := range qr {
-						s += float64(qv) * float64(kr[d])
+		a := geo.savedF64.row(h, i)
+		if a == nil {
+			a = sc.a
+			m := math.Inf(-1)
+			if kernels != nil {
+				m = kernels.scoreRow(a, q[qBase:qBase+dk], k, geo, jmin, jmax, kvOff)
+			} else {
+				for j := jmin; j < jmax; j++ {
+					kBase := j*kvDM + kvOff
+					kr := k[kBase : kBase+dk : kBase+dk]
+					var s float64
+					if isF32 {
+						//perfscan:ignore PS3073 dot4T only on non-perf/seq<16 f32 backward; gemm otherwise
+						s = dot4T(qr, kr)
+					} else {
+						//perfscan:ignore PS3010 f64 backward score kept sequential-dot for ulp parity
+						for d, qv := range qr {
+							s += float64(qv) * float64(kr[d])
+						}
+					}
+					s *= scale
+					if slopes != nil {
+						//perfscan:ignore PS3014 ALiBi relative-position bias; algorithmically required
+						s += slopes[h] * float64(j-i)
+					}
+					a[j] = s
+					if s > m {
+						m = s
 					}
 				}
-				s *= scale
-				if slopes != nil {
-					//perfscan:ignore PS3014 ALiBi relative-position bias; algorithmically required
-					s += slopes[h] * float64(j-i)
-				}
-				a[j] = s
-				if s > m {
-					m = s
-				}
 			}
-		}
-		var sum float64
-		//perfscan:ignore PS3010,PS3066 exp-dominated softmax sum; exact-order f64 | softmax passes data-dependent (max/exp/normalize); not fusable
-		for j := jmin; j < jmax; j++ {
-			a[j] = math.Exp(a[j] - m)
-			sum += a[j]
-		}
-		for j := jmin; j < jmax; j++ {
-			a[j] /= sum
+			weights := a[jmin:jmax]
+			sum := simd.ExpSumF64Exact(weights, weights, m)
+			for j := range weights {
+				weights[j] /= sum
+			}
 		}
 		var dot float64
 		// FOUR KEYS PER PASS OVER THE GRADIENT ROW. gr does not vary with j, so the row-at-a-time
