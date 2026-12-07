@@ -173,11 +173,19 @@ func matmulInto(a, b, out *tensor.Tensor, m, k, n int, reuseOutput bool) error {
 			// matmul uses this higher gate — bandwidth-bound elementwise and expensive-
 			// per-element transcendentals keep parThreshold so they still parallelize.
 			gemmF64Band(A, B, C, 0, m, k, n)
-		} else if !gemmF64Full(A, B, C, m, k, n) {
-			parallelWork(m, k*n, func(loRow, hiRow int) {
-				gemmF64Band(A, B, C, loRow, hiRow, k, n)
-			})
+			return nil
 		}
+		if gemmF64Full(A, B, C, m, k, n) {
+			if f32NativeKernels || !slices.ContainsFunc(C[:m*n], math.IsNaN) {
+				return nil
+			}
+			// Replay exceptional products to keep the default build's
+			// scalar NaN payload selection.
+			clear(C[:m*n])
+		}
+		parallelWork(m, k*n, func(loRow, hiRow int) {
+			gemmF64Band(A, B, C, loRow, hiRow, k, n)
+		})
 	case tensor.F32:
 		A, B := ac.Storage().F32(), bc.Storage().F32()
 		C := out.Storage().F32()

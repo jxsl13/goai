@@ -1,5 +1,3 @@
-//go:build arm64 && goexperiment.simd
-
 package cpu
 
 import "runtime"
@@ -33,6 +31,12 @@ func gemmF64Full(A, B, C []float64, m, k, n int) bool {
 		})
 		return true
 	}
+	// The default build can consume a full panel as soon as its worker
+	// packs it, keeping one right panel per worker on full-tile shapes.
+	if !f32NativeKernels && m >= 16 && k >= 64 && n >= 64 && m%4 == 0 && n%8 == 0 {
+		gemmF64Panels(A, B, C, m, k, n)
+		return true
+	}
 	panels := n / 8
 	packP := getF64GemmPack(panels * k * 8)
 	defer putF64GemmPack(packP)
@@ -61,11 +65,13 @@ func gemmF64Full(A, B, C []float64, m, k, n int) bool {
 
 func packBPanelsF64(B, packed []float64, loPanel, hiPanel, k, n int) {
 	for panel := loPanel; panel < hiPanel; panel++ {
-		src := panel * 8
-		dst := packed[panel*k*8 : (panel+1)*k*8]
-		for p := 0; p < k; p++ {
-			copy(dst[p*8:p*8+8], B[p*n+src:p*n+src+8])
-		}
+		packBPanelF64(B, packed[panel*k*8:(panel+1)*k*8], panel*8, k, n)
+	}
+}
+
+func packBPanelF64(B, dst []float64, col, k, n int) {
+	for p := 0; p < k; p++ {
+		copy(dst[p*8:p*8+8], B[p*n+col:p*n+col+8])
 	}
 }
 
@@ -109,4 +115,19 @@ func gemmF64TransposedPanel(a, b, c []float64, m, k, n int) {
 	if i < m {
 		gemmF64BandPortable(a, b, c, i, m, k, n)
 	}
+}
+
+func gemmF64Panels(a, b, c []float64, m, k, n int) {
+	const width = 8
+	parallelWork(n/width, width*m*k, func(lo, hi int) {
+		pack := getF64GemmPack(k * width)
+		defer putF64GemmPack(pack)
+		for p := lo; p < hi; p++ {
+			col := p * width
+			packBPanelF64(b, *pack, col, k, n)
+			for row := 0; row < m; row += 4 {
+				gemmF64Tile4x8Neon(&a[row*k], &(*pack)[0], &c[row*n+col], k, k, width, n)
+			}
+		}
+	})
 }
