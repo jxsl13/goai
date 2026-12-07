@@ -88,8 +88,8 @@ import (
 type GradHook func(grad *tensor.Tensor) *tensor.Tensor
 
 // RegisterGradHook registers fn as a gradient hook on x: during every
-// subsequent Backward/BackwardScaled/BackwardGrad on this tape, fn is called
-// exactly once with x's fully-accumulated (final) gradient, at the moment that
+// subsequent backward pass on this tape, including [Tape.BackwardOnce], fn
+// is called exactly once with x's fully-accumulated (final) gradient, at the moment that
 // gradient is complete — for a tensor produced by a taped op, right before the
 // producing op's VJP consumes it (so a replacement propagates upstream); for a
 // leaf, at the end of the walk. fn returns nil to observe only, or a
