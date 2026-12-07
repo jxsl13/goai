@@ -2,6 +2,6 @@
 
 package cpu
 
-func mhaBwdLongHeads(q, g, dQ, dK, dV, pack []float32, geo mhaGeo, bands int) bool {
+func mhaBwdLongHeads(q, g, dQ, dK, dV, pack []float32, geo mhaGeo, bands int, saved *gptSavedAttention) bool {
 	return false
 }

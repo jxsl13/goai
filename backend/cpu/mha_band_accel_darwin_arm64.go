@@ -20,7 +20,7 @@ func init() {
 // releases any saved bands that backward did not consume.
 func (b *Backend) GPTAttentionScope(ctx *backend.Context, seq, maxBytes int) (backend.Backend, func()) {
 	if b != std || ctx == nil || ctx.Backend != b || mhaBandAccelerateView == nil ||
-		seq < 1024 || seq > 2048 || seq%128 != 0 || maxBytes < 4 {
+		seq < 1024 || seq > 4096 || seq%128 != 0 || maxBytes < 4 {
 		return nil, nil
 	}
 	scope := &gptAttentionBackend{Backend: b, limit: maxBytes / 4}

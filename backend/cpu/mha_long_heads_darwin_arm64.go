@@ -8,7 +8,7 @@ import "simd/archsimd"
 // and running gradients together. Bands are added in the same ascending
 // order as the compact reduction. The caller has already checked finite
 // Q/dO, so each band writes only the keys it can attend to.
-func mhaBwdLongHeads(q, g, dQ, dK, dV, pack []float32, geo mhaGeo, bands int) bool {
+func mhaBwdLongHeads(q, g, dQ, dK, dV, pack []float32, geo mhaGeo, bands int, saved *gptSavedAttention) bool {
 	seq, dk, kvDM := geo.sq, geo.dk, geo.kvDM
 	if geo.rep != 1 || seq < 3072 || seq > 4096 ||
 		geo.heads < 8 || !mhaAcceleratedBand(geo) {
@@ -28,7 +28,7 @@ func mhaBwdLongHeads(q, g, dQ, dK, dV, pack []float32, geo mhaGeo, bands int) bo
 				i0 := band * mhaBwdBandRows
 				iN := min(mhaBwdBandRows, seq-i0)
 				live := (i0 + iN) * dk
-				mhaBwdGemmBand(q, g, dQ, pack, pk[:live], pv[:live], geo, h, i0, iN, nil)
+				mhaBwdGemmBand(q, g, dQ, pack, pk[:live], pv[:live], geo, h, i0, iN, saved)
 				for i := 0; i < live; i += 4 {
 					archsimd.LoadFloat32x4(sk[i:]).Add(archsimd.LoadFloat32x4(pk[i:])).Store(sk[i:])
 					archsimd.LoadFloat32x4(sv[i:]).Add(archsimd.LoadFloat32x4(pv[i:])).Store(sv[i:])

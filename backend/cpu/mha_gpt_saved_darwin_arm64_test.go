@@ -4,6 +4,7 @@ package cpu
 
 import (
 	"math"
+	"strconv"
 	"testing"
 
 	"github.com/jxsl13/goai/backend"
@@ -11,8 +12,18 @@ import (
 )
 
 func TestGPTAttentionScopeExactAndReleased(t *testing.T) {
-	const seq, heads, dk = 1024, 2, 64
-	const budget = 32 << 20
+	for _, shape := range [][2]int{{1024, 2}, {3072, 8}, {4096, 2}} {
+		seq, heads := shape[0], shape[1]
+		t.Run(strconv.Itoa(seq), func(t *testing.T) {
+			testGPTAttentionScopeExactAndReleased(t, seq, heads)
+		})
+	}
+}
+
+func testGPTAttentionScopeExactAndReleased(t *testing.T, seq, heads int) {
+	t.Helper()
+	const dk = 64
+	const budget = 256 << 20
 	base := backend.NewContext().WithBackend(std)
 	scoped, closeScope := std.GPTAttentionScope(base, seq, budget)
 	if scoped == nil {
