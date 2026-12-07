@@ -439,18 +439,14 @@ func ClipGradNorm(params []*tensor.Tensor, grad GradFn, maxNorm float64) (GradFn
 			of := out.Storage().F64()
 			// element-wise (of[i] written once) ⇒ chunking is bit-identical; large grads fan out.
 			parStep(len(gf), func(lo, hi int) {
-				for i := lo; i < hi; i++ {
-					of[i] = gf[i] * scale
-				}
+				scaleClippedGradients(of[lo:hi], gf[lo:hi], scale)
 			})
 			return out
 		}
 		if gf := flatF32(g); gf != nil {
 			of := out.Storage().F32()
 			parStep(len(gf), func(lo, hi int) {
-				for i := lo; i < hi; i++ {
-					of[i] = float32(float64(gf[i]) * scale)
-				}
+				scaleClippedGradients(of[lo:hi], gf[lo:hi], scale)
 			})
 			return out
 		}
@@ -460,6 +456,13 @@ func ClipGradNorm(params []*tensor.Tensor, grad GradFn, maxNorm float64) (GradFn
 		}
 		return out
 	}, norm
+}
+
+func scaleClippedGradients[T float32 | float64](out, grad []T, scale float64) {
+	done := scaleGradVectorPrefix(out, grad, scale)
+	for i, value := range grad[done:] {
+		out[done+i] = T(float64(value) * scale)
+	}
 }
 
 // WarmupCosine is the standard LLM learning-rate schedule: linear warmup over

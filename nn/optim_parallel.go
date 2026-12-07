@@ -97,20 +97,26 @@ func parSumF64x2(n int, chunk func(lo, hi int) (float64, float64)) (float64, flo
 }
 
 // parSumSqF32 is parSumSqF64 for an f32 grad, accumulating in float64 exactly as the serial path does.
-func parSumSqF32(gf []float32, sum float64) float64 {
-	if len(gf) < parStepMinElems || parallel.Workers() == 1 {
-		for _, gv := range gf {
-			v := float64(gv)
-			sum += v * v
-		}
-		return sum
+func parSumSqF32(g []float32, sum float64) float64 {
+	if len(g) < parStepMinElems || parallel.Workers() == 1 {
+		return sumSqOrderedF32(g, sum)
 	}
-	return sum + parallel.SumF64(len(gf), func(lo, hi int) float64 {
-		var s float64
-		for i := lo; i < hi; i++ {
-			v := float64(gf[i])
-			s += v * v
-		}
-		return s
+	return sum + parallel.SumF64(len(g), func(lo, hi int) float64 {
+		return sumSqOrderedF32(g[lo:hi], 0)
 	})
+}
+
+func sumSqOrderedF32(g []float32, sum float64) float64 {
+	prefix, done := sumSqF32VectorPrefix(g, sum)
+	// Replay exceptional inputs to retain the scalar NaN behavior.
+	if prefix == prefix {
+		sum = prefix
+	} else {
+		done = 0
+	}
+	for _, value := range g[done:] {
+		v := float64(value)
+		sum += v * v
+	}
+	return sum
 }

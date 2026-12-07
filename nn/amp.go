@@ -141,50 +141,11 @@ func (mp *MixedPrecision) UnscaleGrads(grad GradFn, scale float64, foundInf *boo
 		of := flatF32(out) // fresh F32 → contiguous
 		// Contiguous fast paths (§base-perf: no per-element Unravel/AtF64/SetF64).
 		if gf := flatF32(g); gf != nil {
-			// Unscale of[j]=gv*inv is per-element (disjoint writes ⇒ bit-identical chunking); the
-			// inf/nan check is an OR reduction, counted per chunk (SumF64) and OR'd once after —
-			// exact regardless of order (no float reassociation). Large grads fan across cores.
-			if len(gf) < parStepMinElems {
-				for j, gv := range gf {
-					v := float64(gv) * inv
-					if math.IsInf(v, 0) || math.IsNaN(v) {
-						*foundInf = true
-					}
-					of[j] = float32(v)
-				}
-			} else if parallel.SumF64(len(gf), func(lo, hi int) float64 {
-				var bad float64
-				for j := lo; j < hi; j++ {
-					v := float64(gf[j]) * inv
-					if math.IsInf(v, 0) || math.IsNaN(v) {
-						bad++
-					}
-					of[j] = float32(v)
-				}
-				return bad
-			}) > 0 {
+			if unscaleGradients(of, gf, inv) {
 				*foundInf = true
 			}
 		} else if gf := flatF64(g); gf != nil {
-			if len(gf) < parStepMinElems {
-				for j, gv := range gf {
-					v := gv * inv
-					if math.IsInf(v, 0) || math.IsNaN(v) {
-						*foundInf = true
-					}
-					of[j] = float32(v)
-				}
-			} else if parallel.SumF64(len(gf), func(lo, hi int) float64 {
-				var bad float64
-				for j := lo; j < hi; j++ {
-					v := gf[j] * inv
-					if math.IsInf(v, 0) || math.IsNaN(v) {
-						bad++
-					}
-					of[j] = float32(v)
-				}
-				return bad
-			}) > 0 {
+			if unscaleGradients(of, gf, inv) {
 				*foundInf = true
 			}
 		} else {
@@ -199,6 +160,30 @@ func (mp *MixedPrecision) UnscaleGrads(grad GradFn, scale float64, foundInf *boo
 		}
 		return out
 	}
+}
+
+func unscaleGradients[T float32 | float64](out []float32, grad []T, inv float64) bool {
+	chunk := func(lo, hi int) bool {
+		dst, g := out[lo:hi], grad[lo:hi]
+		done, bad := unscaleGradVectorPrefix(dst, g, inv)
+		for i, value := range g[done:] {
+			v := float64(value) * inv
+			if math.IsInf(v, 0) || math.IsNaN(v) {
+				bad = true
+			}
+			dst[done+i] = float32(v)
+		}
+		return bad
+	}
+	if len(grad) < parStepMinElems {
+		return chunk(0, len(grad))
+	}
+	return parallel.SumF64(len(grad), func(lo, hi int) float64 {
+		if chunk(lo, hi) {
+			return 1
+		}
+		return 0
+	}) > 0
 }
 
 // roundHalf rounds v to the given 16-bit float format and back to f64, so callers
