@@ -13,10 +13,17 @@ type widenedGemmOperand struct {
 	transposed bool
 }
 
-// matmulWidenedF32 widens each input once and runs the existing float64
-// ARM64 tile in ascending feature order. A product of finite float32 values
-// is exactly representable in float64, including subnormal inputs.
 func matmulWidenedF32(a, b, out *tensor.Tensor, m, k, n int) bool {
+	if matmulWidenedF32AMX(a, b, out, m, k, n) {
+		return true
+	}
+	return matmulWidenedF32NEON(a, b, out, m, k, n)
+}
+
+// matmulWidenedF32NEON widens each input once and runs the float64 tile in
+// ascending feature order. Products of finite float32 values are representable
+// exactly in float64, including subnormal inputs.
+func matmulWidenedF32NEON(a, b, out *tensor.Tensor, m, k, n int) bool {
 	// Below this crossover the portable loop avoids the cost of packing.
 	const minWork = 1 << 18
 	if m < 16 || k < 64 || n < 64 || int64(m)*int64(k)*int64(n) < minWork {

@@ -11,7 +11,11 @@ import (
 )
 
 func TestWidenedPortableMatMulBits(t *testing.T) {
-	const m, k, n = 37, 129, 73
+	testWidenedMatMulBits(t, matmulWidenedF32NEON, 37, 129, 73)
+}
+
+func testWidenedMatMulBits(t *testing.T, kernel func(a, b, out *tensor.Tensor, m, k, n int) bool, m, k, n int) {
+	t.Helper()
 	for _, layout := range []struct {
 		name      string
 		left      bool
@@ -34,16 +38,15 @@ func TestWidenedPortableMatMulBits(t *testing.T) {
 			acc := make([]float64, m*n)
 			gemmF32Band(a.Contiguous().Storage().F32(), b.Contiguous().Storage().F32(), acc, 0, m, k, n)
 
-			out := tensor.New(tensor.F32, tensor.Shape{m, n})
-			if ok := matmulWidenedF32(a, b, out, m, k, n); ok == layout.exception {
+			out := tensor.Full(tensor.F32, tensor.Shape{m, n}, 77)
+			if ok := kernel(a, b, out, m, k, n); ok == layout.exception {
 				t.Fatalf("widened kernel accepted = %v with exceptional inputs = %v", ok, layout.exception)
 			}
 			ctx := backend.NewContext().WithBackend(std)
-			product, err := backend.Execute(ctx, backend.OpMatMul, []*tensor.Tensor{a, b}, nil)
-			if err != nil {
+			if err := backend.ExecuteInto(ctx, backend.OpMatMul, []*tensor.Tensor{a, b}, []*tensor.Tensor{out}, nil); err != nil {
 				t.Fatal(err)
 			}
-			for i, value := range product[0].Storage().F32() {
+			for i, value := range out.Storage().F32() {
 				want := float32(acc[i])
 				if math.Float32bits(value) != math.Float32bits(want) {
 					t.Fatalf("element %d = %08x, want %08x", i, math.Float32bits(value), math.Float32bits(want))
