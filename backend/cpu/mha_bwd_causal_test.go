@@ -434,6 +434,7 @@ func TestMHABwdCausalFrozenCurrentExact(t *testing.T) {
 		{name: "seq512_mha_d64", seq: 512, heads: 8, kvHeads: 8, dk: 64, causal: true},
 		{name: "seq1025_accelerate_tail_d64", seq: 1025, heads: 4, kvHeads: 2, dk: 64, causal: true},
 		{name: "seq3072_accelerate_d64", seq: 3072, heads: 2, kvHeads: 2, dk: 64, causal: true},
+		{name: "seq3072_local_partials_d64", seq: 3072, heads: 8, kvHeads: 8, dk: 64, causal: true},
 		{name: "seq4095_accelerate_tail_d64", seq: 4095, heads: 2, kvHeads: 2, dk: 64, causal: true},
 		{name: "seq4096_accelerate_d64", seq: 4096, heads: 2, kvHeads: 2, dk: 64, causal: true},
 		{name: "seq8192_accelerate_d64", seq: 8192, heads: 1, kvHeads: 1, dk: 64, causal: true},
