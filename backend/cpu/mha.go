@@ -783,8 +783,11 @@ func mhaBackwardKernelCPU(ctx *backend.Context, in []*tensor.Tensor, attrs backe
 		if scope, ok := ctx.Backend.(*gptAttentionF64Backend); ok {
 			geo.savedF64 = scope.take(gptAttentionKey{q, k, v, pa})
 		}
-		mhaBwd(qc.Storage().F64(), kc.Storage().F64(), vc.Storage().F64(), gc.Storage().F64(),
-			dQ.Storage().F64(), dK.Storage().F64(), dV.Storage().F64(), geo)
+		qf, kf, vf, gf := qc.Storage().F64(), kc.Storage().F64(), vc.Storage().F64(), gc.Storage().F64()
+		dq, dk, dv := dQ.Storage().F64(), dK.Storage().F64(), dV.Storage().F64()
+		if mhaBackwardF64AMX == nil || !mhaBackwardF64AMX(qf, kf, vf, gf, dq, dk, dv, geo) {
+			mhaBwd(qf, kf, vf, gf, dq, dk, dv, geo)
+		}
 	//perfscan:ignore PS3070 one-time routing-gate constant; not a loop
 	case f32NativeKernels && seq >= mhaGemmMinSeq:
 		// Perf builds: route the five per-head matmuls (S, dA, dQ, dV, dK)
