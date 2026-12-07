@@ -78,9 +78,7 @@ func mhaForwardF64AMXCompute(q, k, v, out []float64, geo mhaGeo) bool {
 					}
 				}
 				sum := simd.ExpSumF64Exact(weights, weights, peak)
-				for j := range weights {
-					weights[j] /= sum
-				}
+				divideAttentionRow(weights, sum)
 				if saved := geo.savedF64.row(h, i); saved != nil {
 					copy(saved, weights)
 				}

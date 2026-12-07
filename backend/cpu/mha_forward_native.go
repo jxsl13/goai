@@ -38,9 +38,7 @@ func mhaForwardVector[T float32 | float64](q, k, v, out []T, geo mhaGeo, kernels
 			peak := kernels.scoreRow(row, q[qbase:][:dk], k, geo, jmin, jmax, kvOff)
 			weights := row[jmin:jmax]
 			sum := expSum(weights, weights, peak)
-			for j := range weights {
-				weights[j] /= sum
-			}
+			divideAttentionRow(weights, sum)
 			kernels.weightedValues(&dst[0], &v[jmin*geo.kvDM+kvOff], &weights[0], dk, geo.kvDM, len(weights))
 		}
 	})

@@ -1254,9 +1254,7 @@ func mhaBwdHead[T float32 | float64](q, k, v, g, dQ []T, dkAcc, dvAcc []float64,
 			}
 			weights := a[jmin:jmax]
 			sum := simd.ExpSumF64Exact(weights, weights, m)
-			for j := range weights {
-				weights[j] /= sum
-			}
+			divideAttentionRow(weights, sum)
 		}
 		var dot float64
 		// FOUR KEYS PER PASS OVER THE GRADIENT ROW. gr does not vary with j, so the row-at-a-time
