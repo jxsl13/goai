@@ -44,6 +44,17 @@ func ExecuteInto(ctx *Context, op Op, inputs, outputs []*tensor.Tensor, attrs At
 			}
 			into = outputKernel(resolved.backend, op, dtype)
 			kernelCtx = resolved.kernelCtx
+		} else if into = outputKernel(ctx.Backend, op, dtype); into != nil {
+			// A scoped backend can implement a native destination kernel
+			// without owning a registered dispatch table.
+			if _, has := ctx.Backend.Kernel(op, dtype); has {
+				kernelCtx = ctx
+				if ctx.Recorder != nil {
+					kernelCtx = ctx.WithRecorder(nil)
+				}
+			} else {
+				into = nil
+			}
 		}
 	} else {
 		into, kernelCtx = ctx.routedOutputKernel(op, dtype, inputs, outputs, attrs)

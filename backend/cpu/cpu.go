@@ -51,6 +51,8 @@ func (b *Backend) IntoKernel(op backend.Op, dtype tensor.Dtype) (backend.IntoKer
 			return matmulIntoKernel, true
 		case backend.OpAddBias:
 			return addBiasIntoKernel, true
+		case backend.OpAdd:
+			return addIntoKernel, true
 		}
 	}
 	return nil, false
