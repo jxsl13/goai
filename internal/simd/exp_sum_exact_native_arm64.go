@@ -70,3 +70,17 @@ func sigmoidF64ExactPrefix(dst, src []float64) (done int) {
 	}
 	return sigmoidF64ExactNEON(&dst[0], &src[0], len(src)&^1)
 }
+
+//go:noescape
+func expSumF32ExactNEON(dst *float64, src *float32, length int, bias float64) (sum float64, done int)
+
+func expSumF32ExactPrefix(dst []float64, src []float32, bias float64) (sum float64, done int) {
+	if len(src) < 2 {
+		return 0, 0
+	}
+	var out *float64
+	if dst != nil {
+		out = &dst[0]
+	}
+	return expSumF32ExactNEON(out, &src[0], len(src)&^1, bias)
+}
