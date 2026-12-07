@@ -85,3 +85,59 @@ func testGPTAttentionScopeExactAndReleased(t *testing.T, seq, heads int) {
 		t.Fatal("scope cleanup kept a retained probability buffer")
 	}
 }
+
+func TestGPTAttentionScopeRetainsCausalSuffix(t *testing.T) {
+	for _, seq := range []int{1024, 4096} {
+		t.Run(fmt.Sprint(seq), func(t *testing.T) {
+			const heads, dk, bandRows = 2, 64, mhaBwdBandRows
+			// Cache the last two bands exactly, across both heads.
+			budget := heads * bandRows * (2*seq - bandRows) * 4
+			base := backend.NewContext().WithBackend(std)
+			scoped, closeScope := std.GPTAttentionScope(base, seq, budget)
+			if scoped == nil {
+				t.Skip("requires native M2 Accelerate")
+			}
+			defer closeScope()
+
+			inputs := frozenMhaInputs(t, frozenMhaCase{seq: seq, heads: heads, kvHeads: heads, dk: dk, causal: true})
+			attrs := backend.AttnAttrs{Heads: heads, Causal: true}
+			ctx := base.WithBackend(scoped)
+			exec := func(ctx *backend.Context, op backend.Op, in []*tensor.Tensor) []*tensor.Tensor {
+				t.Helper()
+				out, err := backend.Execute(ctx, op, in, attrs)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return out
+			}
+			want := exec(base, backend.OpMHA, inputs[:3])
+			got := exec(ctx, backend.OpMHA, inputs[:3])
+			frozenMhaCompareGradient(t, "forward", got[0], want[0])
+
+			state := scoped.(*gptAttentionBackend)
+			if len(state.saved) != 1 || state.elements*4 != budget || state.UsesHeapAttentionStorage() {
+				t.Fatalf("retained %d buffers using %d bytes, want one mapped buffer of %d bytes",
+					len(state.saved), state.elements*4, budget)
+			}
+			for _, saved := range state.saved {
+				first := seq - 2*bandRows
+				if saved.complete() || saved.hasRows(first-1) || !saved.hasRows(first) {
+					t.Fatalf("retained suffix starts at %d, want %d", saved.firstBand*bandRows, first)
+				}
+				last, width := saved.rows(heads-1, seq-bandRows, bandRows)
+				if width != seq || len(last) != bandRows*seq {
+					t.Fatalf("last band length and stride = %d and %d", len(last), width)
+				}
+			}
+
+			want = exec(base, backend.OpMHABackward, inputs)
+			got = exec(ctx, backend.OpMHABackward, inputs)
+			for i, name := range []string{"dQ", "dK", "dV"} {
+				frozenMhaCompareGradient(t, name, got[i], want[i])
+			}
+			if len(state.saved) != 0 || state.elements != 0 {
+				t.Fatal("backward kept a partial cache")
+			}
+		})
+	}
+}
