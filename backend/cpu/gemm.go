@@ -3,6 +3,7 @@ package cpu
 import (
 	"fmt"
 	"math"
+	"runtime"
 	"slices"
 
 	"github.com/jxsl13/goai/backend"
@@ -122,7 +123,9 @@ func matmulInto(a, b, out *tensor.Tensor, m, k, n int, reuseOutput bool) error {
 		}
 		return nil
 	}
-	leftGEMV := n == 1 && m >= 8 && a.Strides()[0] == 1 && a.Strides()[1] >= m
+	// The AMD64 SIMD build uses its fused Float64 kernel for this shape.
+	leftGEMV := !(runtime.GOARCH == "amd64" && f32NativeKernels) &&
+		n == 1 && m >= 8 && a.Strides()[0] == 1 && a.Strides()[1] >= m
 	if a.Dtype() == tensor.F64 &&
 		((gemmF64AMX != nil && gemmF64AMX(a, b, out, m, k, n)) ||
 			(leftGEMV && matmulLeftTransposedGEMVF64(a, b, out, m, k, reuseOutput)) ||

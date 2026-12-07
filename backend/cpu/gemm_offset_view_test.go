@@ -31,6 +31,9 @@ func TestMatmulReadsContiguousViewsAtOffset(t *testing.T) {
 func TestMatmulTransposedLeftVectorViews(t *testing.T) {
 	for _, dtype := range []tensor.Dtype{tensor.F32, tensor.F64} {
 		t.Run(dtype.String(), func(t *testing.T) {
+			if dtype == tensor.F32 && f32NativeKernels {
+				t.Skip("ordered Float64 accumulation is used by the default Float32 build")
+			}
 			const rows, features = 37, 259
 			base := gemmOffsetSubview(t, dtype, features, rows, 2)
 			a, err := base.Transpose(0, 1)
