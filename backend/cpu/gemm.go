@@ -123,6 +123,9 @@ func matmulInto(a, b, out *tensor.Tensor, m, k, n int, reuseOutput bool) error {
 		}
 		return nil
 	}
+	if (k == 2 || k == 4) && matmulShortTransposedRight(a, b, out, m, k, n) {
+		return nil
+	}
 	// The AMD64 SIMD build uses its fused Float64 kernel for this shape.
 	leftTransposed := !(runtime.GOARCH == "amd64" && f32NativeKernels) &&
 		m >= 8 && a.Strides()[0] == 1 && a.Strides()[1] >= m

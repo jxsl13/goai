@@ -56,6 +56,12 @@ func gemmLeftTransposedNarrow[T float32 | float64](a, bt, dst []T, stride, m, k,
 
 // Retain two output accumulators per row and share each load from A.
 func gemvPairToF64[T float32 | float64](u, v, a []T, first, second []float64, k, stride, lo, hi int) {
+	done := gemvPairF64Prefix(u, v, a, first, second, k, stride, lo, hi)
+	lo += done
+	if lo == hi {
+		return
+	}
+	first, second = first[done:], second[done:]
 	p := 0
 	for ; p+3 < k; p += 4 {
 		u0, u1, u2, u3 := float64(u[p]), float64(u[p+1]), float64(u[p+2]), float64(u[p+3])
