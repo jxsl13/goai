@@ -212,6 +212,13 @@ func NewAdamW(params []*tensor.Tensor, lr, wd float64) *Adam {
 	return a
 }
 
+// adamF64Coefficients holds the constants loaded by the vector kernels.
+type adamF64Coefficients struct {
+	beta1, beta2, oneMinusBeta1, oneMinusBeta2 float64
+	invCorrection1, invCorrection2, lr, eps    float64
+	decay                                      float64
+}
+
 // Step applies one Adam/AdamW update. The timestep advances once per Step call.
 func (a *Adam) Step(grad GradFn) error {
 	a.t++
@@ -228,6 +235,11 @@ func (a *Adam) Step(grad GradFn) error {
 			return fmt.Errorf("nn: Adam grad shape %v != param %v", g.Shape(), p.Shape())
 		}
 		m, v := a.m[pi], a.v[pi]
+		vectorOK := p.Storage() != g.Storage()
+		rates := adamF64Coefficients{
+			beta1: a.Beta1, beta2: a.Beta2, oneMinusBeta1: 1 - a.Beta1, oneMinusBeta2: 1 - a.Beta2,
+			invCorrection1: ic1, invCorrection2: ic2, lr: a.LR, eps: a.Eps, decay: decay,
+		}
 		// Typed fast paths (contiguous f64/f32 pairs): flat loops, moments and the
 		// update arithmetic in float64 exactly as the generic path computes them.
 		if pf := flatF64(p); pf != nil {
@@ -235,6 +247,9 @@ func (a *Adam) Step(grad GradFn) error {
 				// Per-element (m[i],v[i],pf[i] each written once) ⇒ chunking is bit-identical; large
 				// DRAM-resident params fan across cores, small ones stay inline. See parStep.
 				parStep(len(gf), func(lo, hi int) {
+					if vectorOK {
+						lo += adamF64VectorPrefix(pf[lo:hi], gf[lo:hi], m[lo:hi], v[lo:hi], &rates)
+					}
 					for i := lo; i < hi; i++ {
 						gv := gf[i]
 						//perfscan:ignore PS3084 Adam moment update bandwidth-bound; sqrt/div dominates
@@ -251,6 +266,9 @@ func (a *Adam) Step(grad GradFn) error {
 		} else if pf := flatF32(p); pf != nil {
 			if gf := flatF32(g); gf != nil {
 				parStep(len(gf), func(lo, hi int) {
+					if vectorOK {
+						lo += adamF32F64VectorPrefix(pf[lo:hi], gf[lo:hi], m[lo:hi], v[lo:hi], &rates)
+					}
 					for i := lo; i < hi; i++ {
 						gv := float64(gf[i])
 						//perfscan:ignore PS3084 Adam F32 moment update bandwidth-bound; sqrt/div dominates
