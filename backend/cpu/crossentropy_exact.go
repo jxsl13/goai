@@ -5,6 +5,7 @@ import (
 	"math"
 
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/internal/simd"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -95,6 +96,7 @@ func crossEntropyExactRows[T float32 | float64](out, logits []T, targets []int, 
 	if pa.Reduction != backend.ReductionNone {
 		losses = make([]rowLoss, len(targets))
 	}
+	logitsF64, isF64 := any(logits).([]float64)
 	parallelWork(len(targets), 8*classes, func(lo, hi int) {
 		for i := lo; i < hi; i++ {
 			target := targets[i]
@@ -104,8 +106,12 @@ func crossEntropyExactRows[T float32 | float64](out, logits []T, targets []int, 
 			row := logits[i*stride:][:classes]
 			m := crossEntropyRowMax(row)
 			var sum float64
-			for _, value := range row {
-				sum += math.Exp(float64(value) - m)
+			if isF64 {
+				sum = simd.ExpSumF64Exact(nil, logitsF64[i*stride:][:classes], m)
+			} else {
+				for _, value := range row {
+					sum += math.Exp(float64(value) - m)
+				}
 			}
 			lse := m + math.Log(sum)
 			base := lse - float64(row[target])
@@ -192,6 +198,7 @@ func crossEntropyBackwardExactCPU(ctx *backend.Context, in []*tensor.Tensor, att
 func crossEntropyExactGradRows[T float32 | float64](dst, logits []T, reuse []float64, targets []int, rowGrad []float64, classes, stride int, scalarGrad, divisor float64, pa backend.CrossEntropyAttrs) {
 	eps, zl := pa.LabelSmoothing, pa.ZLoss
 	q0 := eps / float64(classes)
+	logitsF64, isF64 := any(logits).([]float64)
 	parallelWork(len(targets), 8*classes, func(lo, hi int) {
 		var scratch []float64
 		if reuse == nil {
@@ -212,10 +219,14 @@ func crossEntropyExactGradRows[T float32 | float64](dst, logits []T, reuse []flo
 			}
 			m := crossEntropyRowMax(src)
 			var sum float64
-			for j, value := range src {
-				e := math.Exp(float64(value) - m)
-				exp[j] = e
-				sum += e
+			if isF64 {
+				sum = simd.ExpSumF64Exact(exp, logitsF64[i*stride:][:classes], m)
+			} else {
+				for j, value := range src {
+					e := math.Exp(float64(value) - m)
+					exp[j] = e
+					sum += e
+				}
 			}
 			var lseTerm float64
 			if zl != 0 {
