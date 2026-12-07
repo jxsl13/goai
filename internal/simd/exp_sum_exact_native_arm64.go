@@ -36,3 +36,37 @@ func ExpSumF64Exact(dst, src []float64, bias float64) float64 {
 	}
 	return sum
 }
+
+//go:noescape
+func expScaledF64ExactNEON(dst, src *float64, length int, scale float64) (done int)
+
+// TryExpScaledF64Exact writes math.Exp(scale*src[i]) to dst. The source and
+// destination may be identical. Shifted overlap and short inputs use the caller's scalar loop.
+func TryExpScaledF64Exact(dst, src []float64, scale float64) bool {
+	if len(src) < 8 {
+		return false
+	}
+	dst = dst[:len(src)]
+	if &dst[0] != &src[0] && overlapF64(dst, src) {
+		return false
+	}
+	done := expScaledF64ExactNEON(&dst[0], &src[0], len(src)&^1, scale)
+	for i := done; i < len(src); i++ {
+		dst[i] = math.Exp(scale * src[i])
+	}
+	return true
+}
+
+//go:noescape
+func sigmoidF64ExactNEON(dst, src *float64, length int) (done int)
+
+func sigmoidF64ExactPrefix(dst, src []float64) (done int) {
+	if len(src) < 8 {
+		return 0
+	}
+	dst = dst[:len(src)]
+	if &dst[0] != &src[0] && overlapF64(dst, src) {
+		return 0
+	}
+	return sigmoidF64ExactNEON(&dst[0], &src[0], len(src)&^1)
+}

@@ -2,7 +2,12 @@
 
 package cpu
 
-import "math"
+import (
+	"math"
+	"runtime"
+
+	"github.com/jxsl13/goai/internal/simd"
+)
 
 // Every build that is NOT a SIMD perf build (arm64 → vexp_arm64.go, amd64 →
 // vexp_amd64.go) keeps the f64 math.Exp softmax bit-for-bit: vexpNeon gates the
@@ -10,15 +15,13 @@ import "math"
 // off, and this vexpF32 exists only so the driver type-checks (dead code at run
 // time here — same pattern as gemm_rows_default.go).
 const (
-	vexpNeon    = false
-	vexpF32Fast = false
-	vexpF64Fast = false // no F64 vector SiLU off the amd64 SIMD build; scalar path stays exact
-	// vsiluF64Fast gates ONLY the F64 SiLU lane (see vexp_amd64.go); false here, so
-	// the scalar exact path runs, exactly as before.
-	vsiluF64Fast     = false
-	vsigmoidF64Fast  = false
+	vexpNeon         = false
+	vexpF32Fast      = false
+	vexpF64Fast      = false // no F64 vector SiLU off the amd64 SIMD build; scalar path stays exact
+	vsiluF64Fast     = runtime.GOARCH == "arm64"
+	vsigmoidF64Fast  = runtime.GOARCH == "arm64"
 	vtanhF64Fast     = false
-	vsoftplusF64Fast = false
+	vsoftplusF64Fast = runtime.GOARCH == "arm64"
 	vsoftcapF64Fast  = false
 )
 
@@ -103,11 +106,11 @@ func vlogF32(dst, src []float32) {
 	}
 }
 
-// vsiluF64 exists only so siluKernelCPU type-checks on non-amd64-SIMD builds;
-// vexpF64Fast is false here, so it is dead at run time (the scalar exact path runs).
+// vsiluF64 uses the exact ARM64 exponential in the default build.
 func vsiluF64(dst, src []float64) {
+	simd.ExpScaledF64(dst, src, -1)
 	for i, v := range src {
-		dst[i] = v / (1 + math.Exp(-v))
+		dst[i] = v / (1 + dst[i])
 	}
 }
 
@@ -119,28 +122,24 @@ func vtanhF64(dst, src []float64) {
 	}
 }
 
-// vsigmoidF64 exists only so sigmoidKernelCPU type-checks off the amd64 SIMD build; vexpF64Fast is
-// false here, so it is dead at run time (the scalar exact path runs).
 func vsigmoidF64(dst, src []float64) {
-	for i, v := range src {
-		if v >= 0 {
-			dst[i] = 1 / (1 + math.Exp(-v))
-		} else {
-			z := math.Exp(v)
-			dst[i] = z / (1 + z)
-		}
-	}
+	simd.SigmoidF64(dst, src)
 }
 
-// vsoftplusF64 exists only so softplusKernelCPU type-checks off the amd64 SIMD
-// build; vexpF64Fast is false here, so it is dead at run time.
 func vsoftplusF64(dst, src []float64) {
-	for i, v := range src {
-		if v > 0 {
-			dst[i] = v + math.Log1p(math.Exp(-v))
-		} else {
-			dst[i] = math.Log1p(math.Exp(v))
+	for i, x := range src {
+		if x > 0 {
+			x = -x
 		}
+		dst[i] = x
+	}
+	simd.ExpSumF64Exact(dst, dst, 0)
+	for i, x := range src {
+		z := math.Log1p(dst[i])
+		if x > 0 {
+			z = x + z
+		}
+		dst[i] = z
 	}
 }
 
