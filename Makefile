@@ -314,7 +314,8 @@ preflight-metal:
 install-hooks:
 	printf '#!/bin/sh\nbad=$$(gofmt -l $$(git ls-files "*.go"))\n[ -z "$$bad" ] || { echo "unformatted — run: gofmt -w $$bad"; exit 1; }\n' > .git/hooks/pre-commit
 	chmod +x .git/hooks/pre-commit
-	printf '#!/bin/sh\nexec make preflight\n' > .git/hooks/pre-push
+	# Let subprocesses, including Go module fetches, discover their own repositories.
+	printf '%s\n' '#!/bin/sh' 'unset $$(git rev-parse --local-env-vars)' 'exec make preflight' > .git/hooks/pre-push
 	chmod +x .git/hooks/pre-push
 	@echo "wired pre-commit → inline gofmt gate (self-contained, no make dep; catches fmt even when push --no-verify), pre-push → make preflight"
 
