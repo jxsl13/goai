@@ -802,8 +802,11 @@ func mhaBackwardKernelCPU(ctx *backend.Context, in []*tensor.Tensor, attrs backe
 		mhaBwdGemmF32Saved(qc.Storage().F32(), kc.Storage().F32(), vc.Storage().F32(), gc.Storage().F32(),
 			dQ.Storage().F32(), dK.Storage().F32(), dV.Storage().F32(), geo, saved)
 	default:
-		mhaBwd(qc.Storage().F32(), kc.Storage().F32(), vc.Storage().F32(), gc.Storage().F32(),
-			dQ.Storage().F32(), dK.Storage().F32(), dV.Storage().F32(), geo)
+		qf, kf, vf, gf := qc.Storage().F32(), kc.Storage().F32(), vc.Storage().F32(), gc.Storage().F32()
+		dq, dk, dv := dQ.Storage().F32(), dK.Storage().F32(), dV.Storage().F32()
+		if mhaBackwardF32AMX == nil || !mhaBackwardF32AMX(qf, kf, vf, gf, dq, dk, dv, geo) {
+			mhaBwd(qf, kf, vf, gf, dq, dk, dv, geo)
+		}
 	}
 	return []*tensor.Tensor{dQ, dK, dV}, nil
 }
