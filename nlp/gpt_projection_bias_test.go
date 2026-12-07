@@ -33,14 +33,24 @@ func TestGPTProjectionBiasPreservesTapeIdentities(t *testing.T) {
 	if got := out.Storage().F64(); !slices.Equal(got, []float64{20, 33, 32, 49}) {
 		t.Fatalf("biased output = %v", got)
 	}
-	if err := tape.BackwardOnce(out, []*tensor.Tensor{x, w, bias}); err != nil {
+	residual, err := gptResidualAdd(tape.Context(), x, out, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if residual == out || residual.Storage() != out.Storage() {
+		t.Fatal("residual output must share projection storage with a distinct tape identity")
+	}
+	if got := residual.Storage().F64(); !slices.Equal(got, []float64{21, 35, 35, 53}) {
+		t.Fatalf("residual output = %v", got)
+	}
+	if err := tape.BackwardOnce(residual, []*tensor.Tensor{x, w, bias}); err != nil {
 		t.Fatal(err)
 	}
 	for _, entry := range []struct {
 		param *tensor.Tensor
 		want  []float64
 	}{
-		{x, []float64{5, 9, 5, 9}},
+		{x, []float64{6, 10, 6, 10}},
 		{w, []float64{4, 4, 6, 6}},
 		{bias, []float64{2, 2}},
 	} {

@@ -247,20 +247,90 @@ func binOp(f64 func(dst, a, b []float64), f32 func(dst, a, b []float32)) backend
 			// shape, then run the same SIMD path.
 			a, b = broadcastContig(a, outShape), broadcastContig(b, outShape)
 		}
-		ac, bc := a.Contiguous(), b.Contiguous()
 		out := tensor.NewOn(ctx.Device(), a.Dtype(), a.Shape())
-		switch a.Dtype() {
-		case tensor.F64:
-			da, db, do := ac.Storage().F64(), bc.Storage().F64(), out.Storage().F64()
-			parallel(len(do), func(lo, hi int) { f64(do[lo:hi], da[lo:hi], db[lo:hi]) })
-		case tensor.F32:
-			da, db, do := ac.Storage().F32(), bc.Storage().F32(), out.Storage().F32()
-			parallel(len(do), func(lo, hi int) { f32(do[lo:hi], da[lo:hi], db[lo:hi]) })
-		default:
-			return nil, fmt.Errorf("cpu: unsupported dtype %v", a.Dtype())
+		if err := binarySameShapeInto(out, a, b, f64, f32); err != nil {
+			return nil, err
 		}
 		return []*tensor.Tensor{out}, nil
 	}
+}
+
+func binarySameShapeInto(out, a, b *tensor.Tensor, f64 func(dst, a, b []float64), f32 func(dst, a, b []float32)) error {
+	ac, bc := a.Contiguous(), b.Contiguous()
+	n := out.Numel()
+	switch a.Dtype() {
+	case tensor.F64:
+		da, db, do := ac.Storage().F64(), bc.Storage().F64(), out.Storage().F64()
+		parallel(n, func(lo, hi int) { f64(do[lo:hi], da[lo:hi], db[lo:hi]) })
+	case tensor.F32:
+		da, db, do := ac.Storage().F32(), bc.Storage().F32(), out.Storage().F32()
+		parallel(n, func(lo, hi int) { f32(do[lo:hi], da[lo:hi], db[lo:hi]) })
+	default:
+		return fmt.Errorf("cpu: unsupported dtype %v", a.Dtype())
+	}
+	return nil
+}
+
+func addF64(dst, a, b []float64) {
+	if n := len(dst) &^ 7; addBiasRowsF64 != nil && n > 0 {
+		addBiasRowsF64(&dst[0], &a[0], &b[0], 1, n)
+		dst, a, b = dst[n:], a[n:], b[n:]
+	}
+	simd.AddF64(dst, a, b)
+}
+
+func addF32(dst, a, b []float32) {
+	if n := len(dst) &^ 15; addBiasRowsF32 != nil && n > 0 {
+		addBiasRowsF32(&dst[0], &a[0], &b[0], 1, n)
+		dst, a, b = dst[n:], a[n:], b[n:]
+	}
+	simd.AddF32(dst, a, b)
+}
+
+var addKernelCPU = binOp(addF64, addF32)
+
+func addIntoKernel(ctx *backend.Context, in, outputs []*tensor.Tensor, attrs backend.Attrs) error {
+	if len(in) != 2 {
+		return fmt.Errorf("cpu: binary op wants 2 inputs, got %d", len(in))
+	}
+	a, b := in[0], in[1]
+	if a.Dtype() != b.Dtype() {
+		return fmt.Errorf("cpu: binary dtype mismatch %v vs %v", a.Dtype(), b.Dtype())
+	}
+	if len(outputs) != 1 || outputs[0] == nil {
+		return fmt.Errorf("cpu: add into requires one output")
+	}
+	out := outputs[0]
+	shape := a.Shape()
+	sameShape := shape.Equal(b.Shape())
+	if !sameShape {
+		var err error
+		shape, err = backend.BroadcastShape(shape, b.Shape())
+		if err != nil {
+			return err
+		}
+	}
+	if !out.Shape().Equal(shape) || out.Dtype() != a.Dtype() ||
+		!out.IsContiguous() || out.Offset() != 0 || out.Device().Kind() != ctx.Device().Kind() {
+		return fmt.Errorf("cpu: add into needs a dense output matching the broadcast shape and input dtype")
+	}
+	if sameShape {
+		return binarySameShapeInto(out, a, b, addF64, addF32)
+	}
+	// The ordinary broadcasting kernel produces a separate result, so even
+	// a broadcast operand that shares the destination remains valid.
+	values, err := addKernelCPU(ctx, in, attrs)
+	if err != nil {
+		return err
+	}
+	n := out.Numel()
+	switch out.Dtype() {
+	case tensor.F64:
+		copy(out.Storage().F64()[:n], values[0].Storage().F64()[:n])
+	case tensor.F32:
+		copy(out.Storage().F32()[:n], values[0].Storage().F32()[:n])
+	}
+	return nil
 }
 
 // reluKernel / geluKernel / siluKernel / expKernel / logKernel / tanhKernel /
@@ -938,7 +1008,7 @@ func init() {
 		std.add(op, tensor.F32, k)
 		std.add(op, tensor.F64, k)
 	}
-	reg(backend.OpAdd, binOp(simd.AddF64, simd.AddF32))
+	reg(backend.OpAdd, addKernelCPU)
 	reg(backend.OpSub, binOp(simd.SubF64, simd.SubF32))
 	reg(backend.OpMul, binOp(simd.MulF64, simd.MulF32))
 	reg(backend.OpDiv, binOp(simd.DivF64, simd.DivF32))

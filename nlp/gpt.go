@@ -904,7 +904,9 @@ func (g *GPT) forwardBlock(ctx *backend.Context, x *tensor.Tensor, layer int, re
 	if h, err = b.Attn.Forward(layerCtx, h); err != nil {
 		return nil, err
 	}
-	if x, err = exec2(layerCtx, backend.OpAdd, nil, x, h); err != nil {
+	// The ordinary output projection ends in MatMul or AddBias. Neither
+	// gradient rule reads its output values.
+	if x, err = gptResidualAdd(layerCtx, x, h, reuseProjection && b.Attn.LoRA["o"] == nil); err != nil {
 		return nil, err
 	}
 
@@ -927,7 +929,7 @@ func (g *GPT) forwardBlock(ctx *backend.Context, x *tensor.Tensor, layer int, re
 	if h, err = gptProjectionBias(layerCtx, h, b.B2, reuseProjection); err != nil {
 		return nil, err
 	}
-	return exec2(layerCtx, backend.OpAdd, nil, x, h)
+	return gptResidualAdd(layerCtx, x, h, reuseProjection)
 }
 
 // The private projection's MatMul VJP uses its inputs. Give the biased
@@ -941,6 +943,22 @@ func gptProjectionBias(ctx *backend.Context, h, bias *tensor.Tensor, reuse bool)
 		return exec1(ctx, backend.OpAddBias, nil, h, bias)
 	}
 	if err := backend.ExecuteInto(ctx, backend.OpAddBias, []*tensor.Tensor{h, bias}, []*tensor.Tensor{out}, nil); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// Keep the residual input intact for the rest of the tape.
+func gptResidualAdd(ctx *backend.Context, residual, projection *tensor.Tensor, reuse bool) (*tensor.Tensor, error) {
+	if !reuse || (projection.Dtype() != tensor.F32 && projection.Dtype() != tensor.F64) ||
+		!residual.Shape().Equal(projection.Shape()) || residual.Storage() == projection.Storage() {
+		return exec2(ctx, backend.OpAdd, nil, residual, projection)
+	}
+	out, err := projection.Reshape(projection.Shape())
+	if err != nil {
+		return exec2(ctx, backend.OpAdd, nil, residual, projection)
+	}
+	if err := backend.ExecuteInto(ctx, backend.OpAdd, []*tensor.Tensor{residual, projection}, []*tensor.Tensor{out}, nil); err != nil {
 		return nil, err
 	}
 	return out, nil

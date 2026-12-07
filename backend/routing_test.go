@@ -3,6 +3,7 @@ package backend
 import (
 	"errors"
 	"maps"
+	"slices"
 	"testing"
 
 	"github.com/jxsl13/goai/tensor"
@@ -256,6 +257,37 @@ type outputRouteProbe struct {
 
 func (b *outputRouteProbe) IntoKernel(op Op, dt tensor.Dtype) (IntoKernel, bool) {
 	return b.into, b.into != nil && op == OpAdd && dt == tensor.F64
+}
+
+func TestExecuteIntoUsesUnregisteredBackendKernel(t *testing.T) {
+	target := &outputRouteProbe{spyBackend: &spyBackend{name: "unregistered-into", kern: scaleKernel}}
+	x := tensor.FromFloat64(tensor.Shape{2}, []float64{2, 3})
+	out, err := x.Reshape(x.Shape())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := &capRecorder{}
+	ctx := newRoutingCtx(target).WithRecorder(rec)
+	calls := 0
+	target.into = func(kernelCtx *Context, inputs, outputs []*tensor.Tensor, _ Attrs) error {
+		if kernelCtx.Backend != target || kernelCtx.Recorder != nil || inputs[0] != x || outputs[0] != out {
+			t.Fatal("unexpected context, operands, or destination")
+		}
+		calls++
+		for i := range x.Numel() {
+			outputs[0].SetF64(x.AtF64(i)*2, i)
+		}
+		return nil
+	}
+	if err := ExecuteInto(ctx, OpAdd, []*tensor.Tensor{x}, []*tensor.Tensor{out}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 || len(target.ran) != 0 || len(rec.outputs) != 1 || rec.outputs[0][0] != out {
+		t.Fatal("expected one native call recorded against the supplied output")
+	}
+	if got := out.Storage().F64(); !slices.Equal(got, []float64{4, 6}) {
+		t.Fatalf("output = %v", got)
+	}
 }
 
 func TestRoutedOutputDispatch(t *testing.T) {

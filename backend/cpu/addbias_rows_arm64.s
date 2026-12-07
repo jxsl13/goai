@@ -1,6 +1,7 @@
 #include "textflag.h"
 
-// Both destinations may exactly alias their matrix input. Bias is separate.
+// The destination may exactly alias the matrix input. A single-row call
+// may also alias bias because there are no later rows that reread it.
 TEXT ·addBiasRowsF64NEON(SB), NOSPLIT, $0-40
 	MOVD dst+0(FP), R0
 	MOVD x+8(FP), R1
