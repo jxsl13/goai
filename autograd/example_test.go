@@ -28,6 +28,21 @@ func ExampleTape_Backward() {
 	// Output: 2 4 6
 }
 
+// A training step can keep the parameter gradient and consume its tape.
+func ExampleTape_BackwardOnce() {
+	tape := autograd.NewTape()
+	x := tensor.FromFloat64(tensor.Shape{1}, []float64{3})
+	y, err := backend.Execute(tape.Context(), backend.OpMul, []*tensor.Tensor{x, x}, nil)
+	if err != nil {
+		panic(err)
+	}
+	if err := tape.BackwardOnce(y[0], []*tensor.Tensor{x}); err != nil {
+		panic(err)
+	}
+	fmt.Println(tape.Grad(x).AtF64(0), tape.Len())
+	// Output: 6 0
+}
+
 // BackwardGrad computes a vector-Jacobian product (VJP): the cotangent says
 // how strongly each output element should contribute to the input gradient.
 // Here y=x², so the result is cotangent⊙2x. This is useful when the output is a

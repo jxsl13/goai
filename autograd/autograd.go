@@ -141,54 +141,24 @@ func (t *Tape) BackwardGrad(out *tensor.Tensor, cotangent *tensor.Tensor) error 
 // Split out from backward so a checkpoint's recomputation sub-tape can be driven with a
 // pre-seeded, multi-output gradient map.
 func (t *Tape) runBackward() error {
+	return t.walkBackward(nil)
+}
+
+func (t *Tape) walkBackward(firstUse map[*tensor.Tensor]int) error {
 	if t.hooks != nil {
 		t.hookFired = make(map[*tensor.Tensor]bool, len(t.hooks))
 	}
-	//perfscan:ignore PS3003 vjps[op] lookup once per node negligible vs the VJP tensor op it selects
 	for i := len(t.nodes) - 1; i >= 0; i-- {
 		n := t.nodes[i]
-		// Gradient hooks on n's outputs fire HERE: every consumer of those
-		// outputs sits later on the tape and has therefore already contributed
-		// its VJP — the cotangents are final — and n's own VJP has not yet
-		// consumed them, so a hook's replacement propagates upstream (hooks.go).
-		if t.hooks != nil {
-			if err := t.fireOutputHooks(i, n); err != nil {
-				return err
-			}
+		if firstUse != nil {
+			t.nodes[i] = node{}
 		}
-		if n.ckpt != nil {
-			if err := t.backwardCheckpoint(n); err != nil {
-				return err
-			}
-			continue
-		}
-		// Multi-output ops (e.g. QR → Q,R) route through the multi-output VJP,
-		// which receives every output's cotangent (zero where unused).
-		if len(n.outputs) > 1 {
-			if err := t.backwardMulti(i, n); err != nil {
-				return err
-			}
-			continue
-		}
-		gout := t.grads[n.outputs[0]]
-		if gout == nil {
-			continue // this node does not influence `out`
-		}
-		rule, ok := vjps[n.op]
-		if !ok {
-			return fmt.Errorf("autograd: no VJP registered for op %v", n.op)
-		}
-		gins, err := rule(t.exec, n.inputs, n.outputs, n.attrs, gout)
-		if err != nil {
-			return fmt.Errorf("autograd: VJP %v: %w", n.op, err)
-		}
-		if t.anomaly {
-			if err := t.checkBackward(i, n, []*tensor.Tensor{gout}, gins); err != nil {
-				return err
-			}
-		}
-		if err := t.accumulateGrads(n, gins); err != nil {
+		if err := t.backwardNode(i, n); err != nil {
 			return err
+		}
+		if firstUse != nil {
+			t.dropConsumedGradients(firstUse, n.inputs, i+1)
+			t.dropConsumedGradients(firstUse, n.outputs, i+1)
 		}
 	}
 	// Leaf tensors have no producer node; their gradients are final only now,
@@ -197,6 +167,40 @@ func (t *Tape) runBackward() error {
 		return t.fireLeafHooks()
 	}
 	return nil
+}
+
+func (t *Tape) backwardNode(i int, n node) error {
+	// All consumers of the node's outputs have already contributed their
+	// gradients. Output hooks can replace the final cotangents before the VJP.
+	if t.hooks != nil {
+		if err := t.fireOutputHooks(i, n); err != nil {
+			return err
+		}
+	}
+	if n.ckpt != nil {
+		return t.backwardCheckpoint(n)
+	}
+	if len(n.outputs) > 1 {
+		return t.backwardMulti(i, n)
+	}
+	gout := t.grads[n.outputs[0]]
+	if gout == nil {
+		return nil
+	}
+	rule, ok := vjps[n.op]
+	if !ok {
+		return fmt.Errorf("autograd: no VJP registered for op %v", n.op)
+	}
+	gins, err := rule(t.exec, n.inputs, n.outputs, n.attrs, gout)
+	if err != nil {
+		return fmt.Errorf("autograd: VJP %v: %w", n.op, err)
+	}
+	if t.anomaly {
+		if err := t.checkBackward(i, n, []*tensor.Tensor{gout}, gins); err != nil {
+			return err
+		}
+	}
+	return t.accumulateGrads(n, gins)
 }
 
 // backwardMulti applies a multi-output op's VJP, gathering every output cotangent

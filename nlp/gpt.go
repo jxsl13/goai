@@ -574,6 +574,7 @@ func (g *GPT) lossAndGrad(ctx *backend.Context, tokens []int, targets *tensor.Te
 		}
 	}
 
+	hasAttentionScope := false
 	if attentionBytes > 0 && ctx.Recorder == nil && len(g.LayerBackends) == 0 && !ctx.HasOpBackendOverrides() &&
 		g.Config.Heads > 0 && g.Config.Dim/g.Config.Heads == 64 && g.TokEmb != nil && g.TokEmb.Dtype() == tensor.F32 {
 		if provider, ok := ctx.Backend.(interface {
@@ -582,6 +583,7 @@ func (g *GPT) lossAndGrad(ctx *backend.Context, tokens []int, targets *tensor.Te
 			if scoped, close := provider.GPTAttentionScope(ctx, len(tokens), attentionBytes); scoped != nil {
 				defer close()
 				ctx = ctx.WithBackend(scoped)
+				hasAttentionScope = true
 			}
 		}
 	}
@@ -595,10 +597,17 @@ func (g *GPT) lossAndGrad(ctx *backend.Context, tokens []int, targets *tensor.Te
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := tape.Backward(loss); err != nil {
+	params := g.Params()
+	if hasAttentionScope {
+		// The consuming walk did not reduce peak memory with the
+		// separate probability cache enabled.
+		err = tape.Backward(loss)
+	} else {
+		err = tape.BackwardOnce(loss, params)
+	}
+	if err != nil {
 		return nil, nil, err
 	}
-	params := g.Params()
 	grads := make([]*tensor.Tensor, len(params))
 	for i, parameter := range params {
 		grads[i] = tape.Grad(parameter)
