@@ -318,6 +318,13 @@ func NewAdamWF32(params []*tensor.Tensor, lr, wd float64) *AdamF32 {
 	return a
 }
 
+// adamF32Coefficients holds the constants loaded by the vector kernel.
+type adamF32Coefficients struct {
+	beta1, beta2, oneMinusBeta1, oneMinusBeta2 float32
+	invCorrection1, invCorrection2, lr, eps    float32
+	decay                                      float32
+}
+
 // Step applies one F32 Adam/AdamW update. The scalar configuration is narrowed
 // once per step, then all state and arithmetic remain F32.
 func (a *AdamF32) Step(grad GradFn) error {
@@ -327,6 +334,10 @@ func (a *AdamF32) Step(grad GradFn) error {
 	ic1 := float32(1) / (float32(1) - float32(math.Pow(float64(b1), float64(a.t))))
 	ic2 := float32(1) / (float32(1) - float32(math.Pow(float64(b2), float64(a.t))))
 	decay := float32(1) - lr*float32(a.WeightDecay)
+	rates := adamF32Coefficients{
+		beta1: b1, beta2: b2, oneMinusBeta1: 1 - b1, oneMinusBeta2: 1 - b2,
+		invCorrection1: ic1, invCorrection2: ic2, lr: lr, eps: eps, decay: decay,
+	}
 	for pi, p := range a.Params {
 		g := grad(p)
 		if g == nil {
@@ -340,7 +351,11 @@ func (a *AdamF32) Step(grad GradFn) error {
 			return fmt.Errorf("nn: AdamF32 parameter %d requires contiguous F32 parameter and gradient", pi)
 		}
 		m, v := a.m[pi], a.v[pi]
+		vectorOK := p.Storage() != g.Storage()
 		parStep(len(gf), func(lo, hi int) {
+			if vectorOK {
+				lo += adamF32VectorPrefix(pf[lo:hi], gf[lo:hi], m[lo:hi], v[lo:hi], &rates)
+			}
 			for i := lo; i < hi; i++ {
 				gv := gf[i]
 				m[i] = b1*m[i] + (float32(1)-b1)*gv
