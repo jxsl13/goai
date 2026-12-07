@@ -47,6 +47,10 @@ encoded bytes in IQ4_NL and writes 2,048 float32 values.
 lookup from the metadata and tensor map. Its `Lookup` method takes the
 current token and preceding token IDs in sequence order.
 
+For Qwen4 text, `nlp.BPEFromGGUF` selects the Unicode pre-tokenizer and
+whole-piece vocabulary lookup from `tokenizer.ggml.pre`. Use `Encode` for
+ordinary input and `EncodeSpecial` for a rendered chat template.
+
 ## Float loaders (20 architectures)
 
 Each loader has a matching `*ToGGUF` inverse (used for round-trip tests and for

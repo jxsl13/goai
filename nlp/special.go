@@ -127,8 +127,8 @@ func (s *specialSet) add(specials map[string]int) {
 // because its added tokens live outside the model vocab; here they do not, so Encode must
 // exclude them explicitly. SPM merges pairs bottom-up and is guarded for the same reason.
 //
-// Byte-level BPE (Tokenizer, BPETokenizer) needs no guard: GPT-2 pre-tokenization splits
-// a marker at its punctuation/letter boundaries, so no single piece can ever span one.
+// The GPT-2 splitter separates standard chat markers at punctuation/letter boundaries.
+// The Qwen4 splitter also checks whole-piece vocabulary entries.
 func (s *specialSet) blocked(text string) bool {
 	if s == nil || len(s.byText) == 0 {
 		return false
@@ -309,9 +309,23 @@ func (t *Tokenizer) EncodeSpecial(text string) []int {
 // will match as single tokens. [BPEFromGGUF] and [BPEFromJSON] populate this from file
 // metadata already; use it for vocabularies built by hand with [NewBPE].
 //
-// Registering never changes [BPETokenizer.Encode]. Not safe for concurrent use with
-// encoding — call it during setup.
-func (t *BPETokenizer) AddSpecialTokens(specials map[string]int) { t.specials.add(specials) }
+// Register markers during setup, before concurrent encoding.
+func (t *BPETokenizer) AddSpecialTokens(specials map[string]int) {
+	t.specials.add(specials)
+	if t.qwen4 {
+		// A Qwen4 pre-token can span a marker. Ordinary BPE must also
+		// exclude the final merge into its control ID on the fallback path.
+		for marker, id := range specials {
+			if ordinary, ok := t.vocab[marker]; ok && ordinary == id {
+				for cut := range marker {
+					if cut > 0 {
+						delete(t.mergeRank, [2]string{marker[:cut], marker[cut:]})
+					}
+				}
+			}
+		}
+	}
+}
 
 func (t *BPETokenizer) lookupSpecialID(text string) (int, bool) {
 	id, ok := t.vocab[text]
