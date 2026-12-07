@@ -8,33 +8,78 @@ import (
 	"github.com/jxsl13/goai/tensor"
 )
 
+var (
+	addBiasRowsF64 func(dst, x, bias *float64, rows, cols int)
+	addBiasRowsF32 func(dst, x, bias *float32, rows, cols int)
+)
+
 // Optimized row-broadcast bias add: out[i,j] = x[i,j] + b[j]. Each row is one
 // simd.Add over contiguous slices (AVX 8/4-lane under GOEXPERIMENT=simd, plain
 // loop otherwise), parallel over rows. Bit-identical to ref (§V3): a SIMD lane
 // add is the same IEEE-754 add, and every out[i,j] depends on exactly one
 // (x[i,j], b[j]) pair, so lane order cannot change results.
 func addBiasKernel(ctx *backend.Context, in []*tensor.Tensor, _ backend.Attrs) ([]*tensor.Tensor, error) {
+	x, b, err := addBiasInputs(in)
+	if err != nil {
+		return nil, err
+	}
+	out := tensor.NewOn(ctx.Device(), x.Dtype(), x.Shape())
+	addBiasTo(out, x, b)
+	return []*tensor.Tensor{out}, nil
+}
+
+func addBiasIntoKernel(ctx *backend.Context, in, outputs []*tensor.Tensor, _ backend.Attrs) error {
+	x, b, err := addBiasInputs(in)
+	if err != nil {
+		return err
+	}
+	if len(outputs) != 1 || outputs[0] == nil {
+		return fmt.Errorf("cpu: addbias into requires one output")
+	}
+	out := outputs[0]
+	if !out.Shape().Equal(x.Shape()) || out.Dtype() != x.Dtype() ||
+		!out.IsContiguous() || out.Offset() != 0 || out.Device().Kind() != ctx.Device().Kind() {
+		return fmt.Errorf("cpu: addbias into needs a dense output matching the input shape and dtype")
+	}
+	addBiasTo(out, x, b)
+	return nil
+}
+
+func addBiasInputs(in []*tensor.Tensor) (*tensor.Tensor, *tensor.Tensor, error) {
 	if len(in) != 2 {
-		return nil, fmt.Errorf("cpu: addbias wants 2 inputs, got %d", len(in))
+		return nil, nil, fmt.Errorf("cpu: addbias wants 2 inputs, got %d", len(in))
 	}
 	x, b := in[0], in[1]
 	if x.Ndim() != 2 || b.Ndim() != 1 {
-		return nil, fmt.Errorf("cpu: addbias needs x rank-2 and b rank-1, got %dD, %dD", x.Ndim(), b.Ndim())
+		return nil, nil, fmt.Errorf("cpu: addbias needs x rank-2 and b rank-1, got %dD, %dD", x.Ndim(), b.Ndim())
 	}
 	if x.Dtype() != b.Dtype() {
-		return nil, fmt.Errorf("cpu: addbias dtype mismatch %v vs %v", x.Dtype(), b.Dtype())
+		return nil, nil, fmt.Errorf("cpu: addbias dtype mismatch %v vs %v", x.Dtype(), b.Dtype())
 	}
-	m, n := x.Shape()[0], x.Shape()[1]
+	n := x.Shape()[1]
 	if b.Shape()[0] != n {
-		return nil, fmt.Errorf("cpu: addbias bias len %d != cols %d", b.Shape()[0], n)
+		return nil, nil, fmt.Errorf("cpu: addbias bias len %d != cols %d", b.Shape()[0], n)
 	}
-	xc, bc := x.Contiguous(), b.Contiguous()
-	out := tensor.NewOn(ctx.Device(), x.Dtype(), x.Shape())
+	if x.Dtype() != tensor.F32 && x.Dtype() != tensor.F64 {
+		return nil, nil, fmt.Errorf("cpu: unsupported dtype %v", x.Dtype())
+	}
+	return x, b, nil
+}
 
+func addBiasTo(out, x, b *tensor.Tensor) {
+	m, n := x.Shape()[0], x.Shape()[1]
+	xc, bc := x.Contiguous(), b.Contiguous()
+	if bc.Storage() == out.Storage() {
+		bc = bc.Cast(bc.Dtype())
+	}
 	switch x.Dtype() {
 	case tensor.F64:
 		X, B, O := xc.Storage().F64(), bc.Storage().F64(), out.Storage().F64()
 		parallelWork(m, n, func(lo, hi int) {
+			if addBiasRowsF64 != nil && n >= 8 && n%8 == 0 && hi > lo {
+				addBiasRowsF64(&O[lo*n], &X[lo*n], &B[0], hi-lo, n)
+				return
+			}
 			for i := lo; i < hi; i++ {
 				simd.AddF64(O[i*n:(i+1)*n], X[i*n:(i+1)*n], B)
 			}
@@ -42,14 +87,15 @@ func addBiasKernel(ctx *backend.Context, in []*tensor.Tensor, _ backend.Attrs) (
 	case tensor.F32:
 		X, B, O := xc.Storage().F32(), bc.Storage().F32(), out.Storage().F32()
 		parallelWork(m, n, func(lo, hi int) {
+			if addBiasRowsF32 != nil && n >= 16 && n%16 == 0 && hi > lo {
+				addBiasRowsF32(&O[lo*n], &X[lo*n], &B[0], hi-lo, n)
+				return
+			}
 			for i := lo; i < hi; i++ {
 				simd.AddF32(O[i*n:(i+1)*n], X[i*n:(i+1)*n], B)
 			}
 		})
-	default:
-		return nil, fmt.Errorf("cpu: unsupported dtype %v", x.Dtype())
 	}
-	return []*tensor.Tensor{out}, nil
 }
 
 // addBiasBackwardKernel computes dbias[j] = Σ_i g[i,j] — the column sum of
