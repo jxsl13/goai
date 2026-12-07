@@ -2,6 +2,8 @@ package cpu
 
 import "github.com/jxsl13/goai/internal/simd"
 
+var mhaForwardF64AMX func(q, k, v, out []float64, geo mhaGeo) bool
+
 // mhaForwardF32Native reuses the four-lane scores and keeps the value
 // accumulators in float64 until the output store.
 func mhaForwardF32Native(q, k, v, out []float32, geo mhaGeo) bool {

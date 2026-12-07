@@ -16,11 +16,11 @@ func init() {
 	}
 }
 
-// Retain one packed left operand across calls. It can serve smaller shapes
+// Retain one packing buffer across calls. It can serve smaller shapes
 // without per-P or GC-dependent eviction. Cache at most 16 MiB plus alignment.
-const maxCachedAMXLeft = 2 << 20
+const maxCachedAMXScratch = 2 << 20
 
-var f64AMXLeftScratch atomic.Pointer[[]float64]
+var f64AMXScratch atomic.Pointer[[]float64]
 
 func gemmF64AMXCompute(a, b, out *tensor.Tensor, m, k, n int) bool {
 	const rowTile, columnTile = 16, 32
@@ -33,8 +33,8 @@ func gemmF64AMXCompute(a, b, out *tensor.Tensor, m, k, n int) bool {
 		return false
 	}
 	x, w, c := a.Storage().F64()[a.Offset():], b.Storage().F64()[b.Offset():], out.Storage().F64()
-	left := borrowF64AMXLeft(m * k)
-	defer releaseF64AMXLeft(left)
+	left := borrowF64AMXScratch(m * k)
+	defer releaseF64AMXScratch(left)
 	packed := alignF64GemmPanel(*left, m*k)
 	parallelWork(m/rowTile, rowTile*k, func(lo, hi int) {
 		for tile := lo; tile < hi; tile++ {
@@ -79,9 +79,9 @@ func packF64AMXPanel(dst, src []float64, start, width, features, stride int, fea
 	}
 }
 
-func borrowF64AMXLeft(n int) *[]float64 {
-	if n <= maxCachedAMXLeft {
-		if buffer := f64AMXLeftScratch.Swap(nil); buffer != nil && len(*buffer) >= n+32 {
+func borrowF64AMXScratch(n int) *[]float64 {
+	if n <= maxCachedAMXScratch {
+		if buffer := f64AMXScratch.Swap(nil); buffer != nil && len(*buffer) >= n+32 {
 			return buffer
 		}
 	}
@@ -89,13 +89,13 @@ func borrowF64AMXLeft(n int) *[]float64 {
 	return &buf
 }
 
-func releaseF64AMXLeft(buf *[]float64) {
-	if len(*buf) > maxCachedAMXLeft+32 {
+func releaseF64AMXScratch(buf *[]float64) {
+	if len(*buf) > maxCachedAMXScratch+32 {
 		return
 	}
-	old := f64AMXLeftScratch.Load()
+	old := f64AMXScratch.Load()
 	if old == nil || len(*old) < len(*buf) {
-		f64AMXLeftScratch.CompareAndSwap(old, buf)
+		f64AMXScratch.CompareAndSwap(old, buf)
 	}
 }
 
