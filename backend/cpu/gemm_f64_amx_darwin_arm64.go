@@ -59,11 +59,22 @@ func gemmF64AMXCompute(a, b, out *tensor.Tensor, m, k, n int) bool {
 	return true
 }
 
+//go:noescape
+func packF64AMXTranspose(dst, src *float64, width, features, stride int)
+
 // Pack width adjacent output rows or columns into contiguous feature rows.
 func packF64AMXPanel(dst, src []float64, start, width, features, stride int, featureMajor bool) {
 	if featureMajor {
 		for p := range features {
 			copy(dst[p*width:][:width], src[p*stride+start:][:width])
+		}
+		return
+	}
+	if width%4 == 0 && features >= 64 && features%4 == 0 {
+		// Complete a cache-sized span before advancing to the next features.
+		const featuresPerBlock = 128
+		for p := 0; p < features; p += featuresPerBlock {
+			packF64AMXTranspose(&dst[p*width], &src[start*stride+p], width, min(features-p, featuresPerBlock), stride)
 		}
 		return
 	}

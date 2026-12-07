@@ -74,14 +74,15 @@ value_row:
 	BNE feature_tile
 	RET
 
-// The float64 entry keeps the same key order and stores the accumulators directly.
-TEXT ·mhaWeightedValuesF64NEON(SB), NOSPLIT, $0-48
+// Keep the key order, optionally starting from an existing output prefix.
+TEXT ·mhaWeightedValuesF64NEON(SB), NOSPLIT, $0-49
 	MOVD out+0(FP), R0
 	MOVD values+8(FP), R1
 	MOVD weights+16(FP), R2
 	MOVD dk+24(FP), R3
 	MOVD stride+32(FP), R4
 	MOVD count+40(FP), R5
+	MOVBU accumulate+48(FP), R10
 	LSL $3, R4, R4
 	SUB $256, R4, R4
 
@@ -89,6 +90,7 @@ feature_tile:
 	MOVD R1, R6
 	MOVD R2, R7
 	MOVD R5, R8
+	CBNZ R10, load_accumulators
 	VMOVI $0, V0.B16
 	VMOVI $0, V1.B16
 	VMOVI $0, V2.B16
@@ -105,6 +107,15 @@ feature_tile:
 	VMOVI $0, V13.B16
 	VMOVI $0, V14.B16
 	VMOVI $0, V15.B16
+	B value_row
+
+load_accumulators:
+	MOVD R0, R9
+	VLD1.P 64(R9), [V0.D2, V1.D2, V2.D2, V3.D2]
+	VLD1.P 64(R9), [V4.D2, V5.D2, V6.D2, V7.D2]
+	VLD1.P 64(R9), [V8.D2, V9.D2, V10.D2, V11.D2]
+	VLD1 (R9), [V12.D2, V13.D2, V14.D2, V15.D2]
+
 value_row:
 	FMOVD.P 8(R7), F31
 	VLD1.P 64(R6), [V16.D2, V17.D2, V18.D2, V19.D2]

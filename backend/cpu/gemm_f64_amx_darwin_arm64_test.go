@@ -76,3 +76,25 @@ func TestFloat64AMXMatchesPortable(t *testing.T) {
 		})
 	}
 }
+
+func TestPackF64AMXTransposePaddedRows(t *testing.T) {
+	const features, stride, first = 260, 265, 2
+	for _, width := range []int{16, 32} {
+		src := make([]float64, (width+first)*stride)
+		for i := range src {
+			src[i] = float64(i) - 0.125
+		}
+		src[first*stride+3] = math.Float64frombits(0x7ff8000000000034)
+		dst := make([]float64, width*features)
+		packF64AMXPanel(dst, src, first, width, features, stride, false)
+		for feature := range features {
+			for row := range width {
+				got := math.Float64bits(dst[feature*width+row])
+				want := math.Float64bits(src[(first+row)*stride+feature])
+				if got != want {
+					t.Fatalf("width %d feature %d row %d = %016x, want %016x", width, feature, row, got, want)
+				}
+			}
+		}
+	}
+}

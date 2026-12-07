@@ -123,12 +123,9 @@ func mhaAMXQueryGrad(k, ds, dq, left, right []float64, geo mhaGeo) {
 		}
 		for row := i; row < i+mhaAMXRows; row++ {
 			_, end := geo.bounds(row)
-			dst := dq[row*geo.dm:][:width]
-			for key := common; key < end; key++ {
-				d := ds[row*seq+key]
-				for feature, value := range k[key*geo.kvDM:][:width] {
-					dst[feature] += d * value
-				}
+			if end > common {
+				mhaWeightedValuesF64NEON(&dq[row*geo.dm], &k[common*geo.kvDM],
+					&ds[row*seq+common], width, geo.kvDM, end-common, true)
 			}
 		}
 	}
