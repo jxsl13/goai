@@ -24,7 +24,11 @@ func mhaValues4F64NEON(v, grad *float64, dv, dA *float64, dk, stride int, a0, a1
 func mhaScoresF64NEON(q, k *float64, scores *float64, dk, stride, count int)
 
 //go:noescape
-func mhaWeightedValuesF64NEON(out, values *float64, weights *float64, dk, stride, count int)
+func mhaWeightedValuesF64NEON(out, values *float64, weights *float64, dk, stride, count int, accumulate bool)
+
+func mhaWeightedValuesF64(out, values *float64, weights *float64, dk, stride, count int) {
+	mhaWeightedValuesF64NEON(out, values, weights, dk, stride, count, false)
+}
 
 var mhaF32NEON = mhaVectorKernels[float32]{
 	keys: mhaKeys4F32NEON, values: mhaValues4F32NEON, scores: mhaScoresF32NEON,
@@ -33,7 +37,7 @@ var mhaF32NEON = mhaVectorKernels[float32]{
 
 var mhaF64NEON = mhaVectorKernels[float64]{
 	keys: mhaKeys4F64NEON, values: mhaValues4F64NEON, scores: mhaScoresF64NEON,
-	weightedValues: mhaWeightedValuesF64NEON,
+	weightedValues: mhaWeightedValuesF64,
 }
 
 func init() {

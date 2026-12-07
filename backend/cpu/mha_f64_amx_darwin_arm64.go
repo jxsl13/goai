@@ -95,12 +95,9 @@ func mhaForwardF64AMXCompute(q, k, v, out []float64, geo mhaGeo) bool {
 			for r := range rowTile {
 				i := first + r
 				_, jmax := geo.bounds(i)
-				dst := out[i*geo.dm+h*dk:][:dk]
-				for j := common; j < jmax; j++ {
-					weight := scores[r*sk+j]
-					for d, value := range v[j*geo.kvDM+kv*dk:][:dk] {
-						dst[d] += weight * value
-					}
+				if jmax > common {
+					mhaWeightedValuesF64NEON(&out[i*geo.dm+h*dk], &v[common*geo.kvDM+kv*dk],
+						&scores[r*sk+common], dk, geo.kvDM, jmax-common, true)
 				}
 			}
 		}
