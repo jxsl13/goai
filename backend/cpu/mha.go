@@ -783,6 +783,9 @@ func mhaBwdGemmF32Saved(q, k, v, g, dQ, dK, dV []float32, geo mhaGeo, saved *gpt
 	// positive zero to its partial gradients when Q and dO are finite.
 	compact := mhaTrimCausalBackward && geo.causal && seq >= 512 &&
 		!mhaExceptionalF32(q, false) && !mhaExceptionalF32(g, false)
+	if compact && saved == nil && mhaBwdLongHeads(q, g, dQ, dK, dV, pack, geo, bands) {
+		return
+	}
 	headRows := bands * seq
 	if compact {
 		headRows = mhaCausalBandRowOffset(bands-1) + seq
