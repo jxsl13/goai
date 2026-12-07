@@ -600,9 +600,20 @@ func (g *GPT) lossAndGrad(ctx *backend.Context, tokens []int, targets *tensor.Te
 			}
 		}
 	}
+	// Reuse the large projection buffers where it reduces peak training
+	// memory. Short contexts keep the ordinary bias dispatch.
+	const minProjectionReuseTokens = 512
+	reuseProjection := false
+	if len(tokens) >= minProjectionReuseTokens && len(g.LayerBackends) == 0 {
+		if provider, ok := ctx.Backend.(interface {
+			GPTCanReusePrivateBuffers(*backend.Context) bool
+		}); ok {
+			reuseProjection = provider.GPTCanReusePrivateBuffers(ctx)
+		}
+	}
 	tape := autograd.NewTapeOn(ctx.Backend)
 	recording := ctx.WithRecorder(tape)
-	logits, err := g.Forward(recording, tokens)
+	logits, err := g.forward(recording, tokens, reuseProjection)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -746,11 +757,15 @@ func (g *GPT) Safetensors() map[string]*tensor.Tensor {
 
 // Forward computes logits [seq, vocab] for the prompt tokens.
 func (g *GPT) Forward(ctx *backend.Context, tokens []int) (*tensor.Tensor, error) {
+	return g.forward(ctx, tokens, false)
+}
+
+func (g *GPT) forward(ctx *backend.Context, tokens []int, reuseProjection bool) (*tensor.Tensor, error) {
 	x, err := g.Embed(ctx, tokens)
 	if err != nil {
 		return nil, err
 	}
-	return g.ForwardFromEmbed(ctx, x)
+	return g.forwardFromEmbed(ctx, x, reuseProjection)
 }
 
 // ForwardExit computes early-exit logits after the zero-based transformer block
@@ -778,7 +793,7 @@ func (g *GPT) ForwardExit(ctx *backend.Context, tokens []int, exitLayer int) (*t
 		return nil, err
 	}
 	for layer := 0; layer <= exitLayer; layer++ {
-		if x, err = g.forwardBlock(ctx, x, layer); err != nil {
+		if x, err = g.forwardBlock(ctx, x, layer, false); err != nil {
 			return nil, err
 		}
 	}
@@ -789,7 +804,11 @@ func (g *GPT) ForwardExit(ctx *backend.Context, tokens []int, exitLayer int) (*t
 // x [seq, dim], returning logits [seq, vocab]. Splitting the embedding step out lets a
 // training loop inject NEFTune noise (nn.NEFTune) between the embedding and the blocks.
 func (g *GPT) ForwardFromEmbed(ctx *backend.Context, x *tensor.Tensor) (*tensor.Tensor, error) {
-	h, err := g.hiddenFromEmbed(ctx, x)
+	return g.forwardFromEmbed(ctx, x, false)
+}
+
+func (g *GPT) forwardFromEmbed(ctx *backend.Context, x *tensor.Tensor, reuseProjection bool) (*tensor.Tensor, error) {
+	h, err := g.hiddenFromEmbedCapture(ctx, x, nil, reuseProjection)
 	if err != nil {
 		return nil, err
 	}
@@ -810,7 +829,7 @@ func (g *GPT) ForwardHidden(ctx *backend.Context, tokens []int) (*tensor.Tensor,
 
 // hiddenFromEmbed is the shared block stack + final LayerNorm.
 func (g *GPT) hiddenFromEmbed(ctx *backend.Context, x *tensor.Tensor) (*tensor.Tensor, error) {
-	return g.hiddenFromEmbedCapture(ctx, x, nil)
+	return g.hiddenFromEmbedCapture(ctx, x, nil, false)
 }
 
 // ForwardResiduals is Forward's residual-stream observer (§T810, the J-lens
@@ -828,7 +847,7 @@ func (g *GPT) ForwardResiduals(ctx *backend.Context, tokens []int, capture Resid
 	if err != nil {
 		return nil, err
 	}
-	return g.hiddenFromEmbedCapture(ctx, x, capture)
+	return g.hiddenFromEmbedCapture(ctx, x, capture, false)
 }
 
 // Unembed maps residual-stream rows h [n, dim] to logits [n, vocab] through the
@@ -847,7 +866,7 @@ func (g *GPT) Unembed(ctx *backend.Context, h *tensor.Tensor) (*tensor.Tensor, e
 // hiddenFromEmbedCapture is hiddenFromEmbed with an optional residual-stream tap
 // (the GPT sibling of Llama.hiddenFromEmbedTaps). The tap is a pure observer: a
 // nil capture is byte-identical to the historical hiddenFromEmbed.
-func (g *GPT) hiddenFromEmbedCapture(ctx *backend.Context, x *tensor.Tensor, capture ResidualCapture) (*tensor.Tensor, error) {
+func (g *GPT) hiddenFromEmbedCapture(ctx *backend.Context, x *tensor.Tensor, capture ResidualCapture, reuseProjection bool) (*tensor.Tensor, error) {
 	if err := validateLayerBackends(g.LayerBackends, len(g.Blocks)); err != nil {
 		return nil, err
 	}
@@ -856,7 +875,7 @@ func (g *GPT) hiddenFromEmbedCapture(ctx *backend.Context, x *tensor.Tensor, cap
 	}
 	for l := range g.Blocks {
 		var err error
-		if x, err = g.forwardBlock(ctx, x, l); err != nil {
+		if x, err = g.forwardBlock(ctx, x, l, reuseProjection); err != nil {
 			return nil, err
 		}
 		if capture != nil {
@@ -873,7 +892,7 @@ func (g *GPT) hiddenFromEmbedCapture(ctx *backend.Context, x *tensor.Tensor, cap
 // forwardBlock applies one GPT block through its configured layer backend. Keeping
 // this step shared makes the normal full stack and bounded early-exit execution use
 // exactly the same operator order.
-func (g *GPT) forwardBlock(ctx *backend.Context, x *tensor.Tensor, layer int) (*tensor.Tensor, error) {
+func (g *GPT) forwardBlock(ctx *backend.Context, x *tensor.Tensor, layer int, reuseProjection bool) (*tensor.Tensor, error) {
 	b := g.Blocks[layer]
 	layerCtx := contextForLayer(ctx, g.LayerBackends, layer)
 
@@ -896,7 +915,7 @@ func (g *GPT) forwardBlock(ctx *backend.Context, x *tensor.Tensor, layer int) (*
 	if h, err = exec1(layerCtx, backend.OpMatMul, nil, h, b.W1); err != nil {
 		return nil, err
 	}
-	if h, err = exec1(layerCtx, backend.OpAddBias, nil, h, b.B1); err != nil {
+	if h, err = gptProjectionBias(layerCtx, h, b.B1, reuseProjection); err != nil {
 		return nil, err
 	}
 	if h, err = exec1a(layerCtx, backend.OpGELU, nil, h); err != nil {
@@ -905,8 +924,24 @@ func (g *GPT) forwardBlock(ctx *backend.Context, x *tensor.Tensor, layer int) (*
 	if h, err = exec1(layerCtx, backend.OpMatMul, nil, h, b.W2); err != nil {
 		return nil, err
 	}
-	if h, err = exec1(layerCtx, backend.OpAddBias, nil, h, b.B2); err != nil {
+	if h, err = gptProjectionBias(layerCtx, h, b.B2, reuseProjection); err != nil {
 		return nil, err
 	}
 	return exec2(layerCtx, backend.OpAdd, nil, x, h)
+}
+
+// The private projection's MatMul VJP uses its inputs. Give the biased
+// result a distinct tensor identity for the tape while sharing its storage.
+func gptProjectionBias(ctx *backend.Context, h, bias *tensor.Tensor, reuse bool) (*tensor.Tensor, error) {
+	if !reuse || (h.Dtype() != tensor.F32 && h.Dtype() != tensor.F64) {
+		return exec1(ctx, backend.OpAddBias, nil, h, bias)
+	}
+	out, err := h.Reshape(h.Shape())
+	if err != nil {
+		return exec1(ctx, backend.OpAddBias, nil, h, bias)
+	}
+	if err := backend.ExecuteInto(ctx, backend.OpAddBias, []*tensor.Tensor{h, bias}, []*tensor.Tensor{out}, nil); err != nil {
+		return nil, err
+	}
+	return out, nil
 }

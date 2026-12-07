@@ -5,22 +5,28 @@ import (
 	"github.com/jxsl13/goai/tensor"
 )
 
+// GPTCanReusePrivateBuffers identifies CPU contexts without external
+// recording or routing, where the model can reuse its private buffers.
+func (b *Backend) GPTCanReusePrivateBuffers(ctx *backend.Context) bool {
+	if b != std || ctx == nil || ctx.Recorder != nil || ctx.HasOpBackendOverrides() {
+		return false
+	}
+	if ctx.Backend == b {
+		return true
+	}
+	scope, ok := ctx.Backend.(*gptAttentionF64Backend)
+	return ok && scope != nil && scope.Backend == b
+}
+
 // GPTCrossEntropyGradIntoLogits returns the mean cross-entropy for class-index
 // targets and overwrites private logits with their gradient. A nil return leaves the inputs
 // untouched so the caller can use the regular cross-entropy operation.
 func (b *Backend) GPTCrossEntropyGradIntoLogits(ctx *backend.Context, logits, targets *tensor.Tensor) *tensor.Tensor {
-	if b != std || ctx == nil || ctx.Recorder != nil || ctx.HasOpBackendOverrides() ||
-		logits == nil || logits.Ndim() != 2 ||
+	if !b.GPTCanReusePrivateBuffers(ctx) || logits == nil || logits.Ndim() != 2 ||
 		!logits.IsContiguous() || logits.Offset() != 0 || logits.Device().Kind() != tensor.KindCPU ||
 		targets == nil || targets.Ndim() != 1 || targets.Device().Kind() != tensor.KindCPU ||
 		logits.Storage() == targets.Storage() {
 		return nil
-	}
-	if ctx.Backend != b {
-		scope, ok := ctx.Backend.(*gptAttentionF64Backend)
-		if !ok || scope == nil || scope.Backend != b {
-			return nil
-		}
 	}
 	dtype := logits.Dtype()
 	if dtype != tensor.F64 && (dtype != tensor.F32 || f32NativeKernels) {
