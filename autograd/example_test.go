@@ -43,6 +43,23 @@ func ExampleTape_BackwardOnce() {
 	// Output: 6 0
 }
 
+// A caller-provided cotangent weights the output gradient before consuming the tape.
+func ExampleTape_BackwardOnceGrad() {
+	tape := autograd.NewTape()
+	x := tensor.FromFloat64(tensor.Shape{2}, []float64{2, 3})
+	y, err := backend.Execute(tape.Context(), backend.OpMul, []*tensor.Tensor{x, x}, nil)
+	if err != nil {
+		panic(err)
+	}
+	cotangent := tensor.FromFloat64(tensor.Shape{2}, []float64{0.5, 2})
+	if err := tape.BackwardOnceGrad(y[0], cotangent, []*tensor.Tensor{x}); err != nil {
+		panic(err)
+	}
+	g := tape.Grad(x)
+	fmt.Println(g.AtF64(0), g.AtF64(1), tape.Len())
+	// Output: 2 12 0
+}
+
 // BackwardGrad computes a vector-Jacobian product (VJP): the cotangent says
 // how strongly each output element should contribute to the input gradient.
 // Here y=x², so the result is cotangent⊙2x. This is useful when the output is a

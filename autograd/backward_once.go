@@ -14,6 +14,24 @@ func (t *Tape) BackwardOnce(out *tensor.Tensor, inputs []*tensor.Tensor) error {
 	if out == nil {
 		return fmt.Errorf("autograd: BackwardOnce: nil output")
 	}
+	return t.backwardOnceGrad(out, nil, inputs)
+}
+
+// BackwardOnceGrad consumes the graph like [Tape.BackwardOnce], seeding the
+// output with a caller-provided cotangent of the same shape and dtype.
+// The cotangent is referenced directly and is retained if out is requested.
+func (t *Tape) BackwardOnceGrad(out, cotangent *tensor.Tensor, inputs []*tensor.Tensor) error {
+	if out == nil || cotangent == nil {
+		return fmt.Errorf("autograd: BackwardOnceGrad: nil output or cotangent")
+	}
+	if cotangent.Dtype() != out.Dtype() || !cotangent.Shape().Equal(out.Shape()) {
+		return fmt.Errorf("autograd: BackwardOnceGrad: cotangent %v %v must match output %v %v",
+			cotangent.Dtype(), cotangent.Shape(), out.Dtype(), out.Shape())
+	}
+	return t.backwardOnceGrad(out, cotangent, inputs)
+}
+
+func (t *Tape) backwardOnceGrad(out, cotangent *tensor.Tensor, inputs []*tensor.Tensor) error {
 	if t.anomalyErr != nil {
 		return t.anomalyErr
 	}
@@ -23,7 +41,10 @@ func (t *Tape) BackwardOnce(out *tensor.Tensor, inputs []*tensor.Tensor) error {
 	for _, input := range inputs {
 		firstUse[input] = retain
 	}
-	t.grads = map[*tensor.Tensor]*tensor.Tensor{out: scaledLike(out, 1)}
+	if cotangent == nil {
+		cotangent = scaledLike(out, 1)
+	}
+	t.grads = map[*tensor.Tensor]*tensor.Tensor{out: cotangent}
 	var err error
 	if t.hooks != nil {
 		// Hooks may inspect other gradients mid-walk. Prune them only

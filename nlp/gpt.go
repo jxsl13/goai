@@ -606,19 +606,33 @@ func (g *GPT) lossAndGrad(ctx *backend.Context, tokens []int, targets *tensor.Te
 	if err != nil {
 		return nil, nil, err
 	}
-	loss, err := nn.CrossEntropy(recording, logits, targets)
-	if err != nil {
-		return nil, nil, err
-	}
 	params := g.Params()
-	needsFullTape := hasF32AttentionScope
-	if scope, ok := ctx.Backend.(interface{ UsesHeapAttentionStorage() bool }); hasF32AttentionScope && ok {
-		needsFullTape = scope.UsesHeapAttentionStorage()
+	var loss *tensor.Tensor
+	if ctx.Recorder == nil && len(g.LayerBackends) == 0 && !ctx.HasOpBackendOverrides() {
+		if fused, ok := ctx.Backend.(interface {
+			GPTCrossEntropyGradIntoLogits(*backend.Context, *tensor.Tensor, *tensor.Tensor) *tensor.Tensor
+		}); ok {
+			// The recorded final MatMul's gradient uses its inputs, not its
+			// output values. These logits have no other consumer.
+			loss = fused.GPTCrossEntropyGradIntoLogits(ctx, logits, targets)
+		}
 	}
-	if needsFullTape {
-		err = tape.Backward(loss)
+	if loss != nil {
+		err = tape.BackwardOnceGrad(logits, logits, params)
 	} else {
-		err = tape.BackwardOnce(loss, params)
+		loss, err = nn.CrossEntropy(recording, logits, targets)
+		if err != nil {
+			return nil, nil, err
+		}
+		needsFullTape := hasF32AttentionScope
+		if scope, ok := ctx.Backend.(interface{ UsesHeapAttentionStorage() bool }); hasF32AttentionScope && ok {
+			needsFullTape = scope.UsesHeapAttentionStorage()
+		}
+		if needsFullTape {
+			err = tape.Backward(loss)
+		} else {
+			err = tape.BackwardOnce(loss, params)
+		}
 	}
 	if err != nil {
 		return nil, nil, err

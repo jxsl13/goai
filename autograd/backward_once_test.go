@@ -76,3 +76,22 @@ func TestBackwardOnceTracksRepeatedTensorOutputs(t *testing.T) {
 		t.Fatalf("gradient after reuse = %v, want %g", got, want)
 	}
 }
+
+func TestBackwardOnceGradUsesCotangent(t *testing.T) {
+	tape := autograd.NewTape()
+	x := tensor.FromFloat64(tensor.Shape{2}, []float64{2, 5})
+	y := tensor.FromFloat64(tensor.Shape{2}, []float64{3, 7})
+	out := mustExec(t, tape.Context(), backend.OpMul, x, y)
+	if err := tape.BackwardOnceGrad(out, tensor.Full(tensor.F64, tensor.Shape{1}, 2), []*tensor.Tensor{x}); err == nil {
+		t.Fatal("accepted a mismatched cotangent")
+	}
+	cotangent := tensor.FromFloat64(tensor.Shape{2}, []float64{-2, 0.5})
+	if err := tape.BackwardOnceGrad(out, cotangent, []*tensor.Tensor{x}); err != nil {
+		t.Fatal(err)
+	}
+	g := tape.Grad(x)
+	if tape.Len() != 0 || tape.Grad(y) != nil || tape.Grad(out) != nil ||
+		g == nil || g.AtF64(0) != -6 || g.AtF64(1) != 3.5 {
+		t.Fatalf("unexpected retained gradients: %v", g)
+	}
+}

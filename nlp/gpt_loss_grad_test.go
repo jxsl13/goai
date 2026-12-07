@@ -77,6 +77,57 @@ func TestGPTLossAndGradPortableParity(t *testing.T) {
 	}
 }
 
+func TestGPTLossAndGradFusedCPUParity(t *testing.T) {
+	model, golden := loadGPT(t)
+	cpu, ok := backend.Get(backend.CPU)
+	if !ok {
+		t.Fatal("CPU backend unavailable")
+	}
+	ctx := backend.NewContext().WithBackend(cpu)
+	targets := tensor.New(tensor.F64, tensor.Shape{len(golden.Tokens)})
+	for i, token := range golden.Tokens {
+		targets.SetF64(float64((token+1)%golden.Config.Vocab), i)
+	}
+	params := model.Params()
+	tape := autograd.NewTapeOn(cpu)
+	logits, err := model.Forward(tape.Context(), golden.Tokens)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantLoss, err := nn.CrossEntropy(tape.Context(), logits, targets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tape.BackwardOnce(wantLoss, params); err != nil {
+		t.Fatal(err)
+	}
+	gotLoss, gotGrads, err := model.LossAndGrad(ctx, golden.Tokens, targets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A later evaluation must leave the earlier loss and gradients intact.
+	targets.SetF64(float64((int(targets.AtF64(0))+1)%golden.Config.Vocab), 0)
+	if _, _, err := model.LossAndGrad(ctx, golden.Tokens, targets); err != nil {
+		t.Fatal(err)
+	}
+	equal := func(got, want *tensor.Tensor) {
+		t.Helper()
+		if !got.Shape().Equal(want.Shape()) {
+			t.Fatalf("shape = %v, want %v", got.Shape(), want.Shape())
+		}
+		x, y := got.Contiguous().Storage().F64(), want.Contiguous().Storage().F64()
+		for i := range x {
+			if math.Float64bits(x[i]) != math.Float64bits(y[i]) {
+				t.Fatalf("value %d = %x, want %x", i, x[i], y[i])
+			}
+		}
+	}
+	equal(gotLoss, wantLoss)
+	for i, parameter := range params {
+		equal(gotGrads[i], tape.Grad(parameter))
+	}
+}
+
 func TestGPTLossAndGradCapabilityFallbackAndRecorderIsolation(t *testing.T) {
 	model, golden := loadGPT(t)
 	f32 := make(map[string]*tensor.Tensor, len(model.Safetensors()))
