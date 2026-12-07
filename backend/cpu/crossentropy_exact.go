@@ -97,6 +97,7 @@ func crossEntropyExactRows[T float32 | float64](out, logits []T, targets []int, 
 		losses = make([]rowLoss, len(targets))
 	}
 	logitsF64, isF64 := any(logits).([]float64)
+	logitsF32, _ := any(logits).([]float32)
 	parallelWork(len(targets), 8*classes, func(lo, hi int) {
 		for i := lo; i < hi; i++ {
 			target := targets[i]
@@ -109,9 +110,7 @@ func crossEntropyExactRows[T float32 | float64](out, logits []T, targets []int, 
 			if isF64 {
 				sum = simd.ExpSumF64Exact(nil, logitsF64[i*stride:][:classes], m)
 			} else {
-				for _, value := range row {
-					sum += math.Exp(float64(value) - m)
-				}
+				sum = simd.ExpSumF32Exact(nil, logitsF32[i*stride:][:classes], m)
 			}
 			lse := m + math.Log(sum)
 			base := lse - float64(row[target])
@@ -199,6 +198,8 @@ func crossEntropyExactGradRows[T float32 | float64](dst, logits []T, reuse []flo
 	eps, zl := pa.LabelSmoothing, pa.ZLoss
 	q0 := eps / float64(classes)
 	logitsF64, isF64 := any(logits).([]float64)
+	logitsF32, _ := any(logits).([]float32)
+	dstF32, _ := any(dst).([]float32)
 	parallelWork(len(targets), 8*classes, func(lo, hi int) {
 		var scratch []float64
 		if reuse == nil {
@@ -226,11 +227,7 @@ func crossEntropyExactGradRows[T float32 | float64](dst, logits []T, reuse []flo
 			if isF64 {
 				sum = simd.ExpSumF64Exact(exp, logitsF64[i*stride:][:classes], m)
 			} else {
-				for j, value := range src {
-					e := math.Exp(float64(value) - m)
-					exp[j] = e
-					sum += e
-				}
+				sum = simd.ExpSumF32Exact(exp, logitsF32[i*stride:][:classes], m)
 			}
 			if losses != nil {
 				losses[i] = m + math.Log(sum) - targetLogit
@@ -242,6 +239,10 @@ func crossEntropyExactGradRows[T float32 | float64](dst, logits []T, reuse []flo
 			g := scalarGrad
 			if rowGrad != nil {
 				g = rowGrad[i]
+			}
+			if crossEntropyPlainF32NEON && !isF64 && eps == 0 && zl == 0 && g == 1 &&
+				tryCrossEntropyPlainGradientF32(dstF32[base:][:classes], exp, target, sum, divisor) {
+				continue
 			}
 			// Keep the reference's float64 operation order and narrow only
 			// when writing the finished gradient.

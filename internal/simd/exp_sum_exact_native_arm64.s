@@ -69,6 +69,41 @@ GLOBL expSumExactConsts<>(SB), RODATA|NOPTR, $208
 	WORD $0x4f745484; /* SHL V4.2D, V4.2D, #52 */ \
 	WORD $0x4ee4854a; /* ADD V10.2D, V10.2D, V4.2D */
 
+#define LOAD_EXP_SUM_F64 VLD1.P 16(R1), [V0.D2]
+#define LOAD_EXP_SUM_F32 VLD1.P 8(R1), [V0.S2]; VFCVTL V0.S2, V0.D2
+
+// k = trunc(x*log2(e)-0.5). Keep the scalar math.Exp's fused
+// range reduction and rational polynomial in each lane.
+#define EXP_SUM_EXACT_LOOP(LOAD) \
+	pair: \
+	LOAD; \
+	WORD $0x4efcd400; /* FSUB V0.2D, V0.2D, V28.2D */ \
+	WORD $0x6e7be401; /* FCMGE V1.2D, V0.2D, V27.2D */ \
+	WORD $0x6ee0d802; /* FCMLE V2.2D, V0.2D, #0.0 */ \
+	VAND V2.B16, V1.B16, V1.B16; \
+	WORD $0x6e31a821; /* UMINV B1, V1.16B */ \
+	VMOV V1.B[0], R6; \
+	CBZ R6, done; \
+	VMOV V29.B16, V3.B16; \
+	EXP_F64_EXACT_APPROX; \
+	WORD $0x6efae401; /* FCMGT V1.2D, V0.2D, V26.2D */ \
+	WORD $0x4e60d700; /* FADD V0.2D, V24.2D, V0.2D */ \
+	VBSL V10.B16, V0.B16, V1.B16; \
+	CBZ R0, no_store; \
+	VST1.P [V1.D2], 16(R0); \
+	no_store: \
+	FADDD F1, F31, F31; \
+	VMOV V1.D[1], R6; \
+	FMOVD R6, F2; \
+	FADDD F2, F31, F31; \
+	ADD $2, R4, R4; \
+	CMP R2, R4; \
+	BLT pair; \
+	done: \
+	FMOVD F31, sum+32(FP); \
+	MOVD R4, done+40(FP); \
+	RET
+
 // The caller passes an even length. Stop at the first pair outside the
 // normal negative exp domain. Return its start and the ordered prefix sum.
 TEXT ·expSumF64ExactNEON(SB), NOSPLIT, $0-48
@@ -80,41 +115,18 @@ TEXT ·expSumF64ExactNEON(SB), NOSPLIT, $0-48
 	LOAD_EXP_F64_EXACT_CONSTS
 	MOVD ZR, R4
 	FMOVD ZR, F31
+	EXP_SUM_EXACT_LOOP(LOAD_EXP_SUM_F64)
 
-pair:
-	VLD1.P 16(R1), [V0.D2]
-	WORD $0x4efcd400 // FSUB V0.2D, V0.2D, V28.2D
-	WORD $0x6e7be401 // FCMGE V1.2D, V0.2D, V27.2D
-	WORD $0x6ee0d802 // FCMLE V2.2D, V0.2D, #0.0
-	VAND V2.B16, V1.B16, V1.B16
-	WORD $0x6e31a821 // UMINV B1, V1.16B
-	VMOV V1.B[0], R6
-	CBZ R6, done
-
-	// k = trunc(x*log2(e)-0.5). Keep the scalar math.Exp's fused
-	// range reduction and rational polynomial in each lane.
-	VMOV V29.B16, V3.B16
-	EXP_F64_EXACT_APPROX
-	WORD $0x6efae401 // FCMGT V1.2D, V0.2D, V26.2D
-	WORD $0x4e60d700 // FADD V0.2D, V24.2D, V0.2D
-	VBSL V10.B16, V0.B16, V1.B16
-	CBZ R0, no_store
-	VST1.P [V1.D2], 16(R0)
-
-no_store:
-	FADDD F1, F31, F31
-	VMOV V1.D[1], R6
-	FMOVD R6, F2
-	FADDD F2, F31, F31
-	ADD $2, R4, R4
-	CMP R2, R4
-	BLT pair
-
-done:
-	FMOVD F31, sum+32(FP)
-	MOVD R4, done+40(FP)
-	RET
-
+TEXT ·expSumF32ExactNEON(SB), NOSPLIT, $0-48
+	MOVD dst+0(FP), R0
+	MOVD src+8(FP), R1
+	MOVD length+16(FP), R2
+	FMOVD bias+24(FP), F28
+	VDUP V28.D[0], V28.D2
+	LOAD_EXP_F64_EXACT_CONSTS
+	MOVD ZR, R4
+	FMOVD ZR, F31
+	EXP_SUM_EXACT_LOOP(LOAD_EXP_SUM_F32)
 
 // Evaluate exp(scale*src[i]) for an even-length prefix of normal exponents.
 // Return the start of the first pair left to the scalar implementation.
