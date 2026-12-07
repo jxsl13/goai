@@ -30,7 +30,7 @@ type gptAttentionBackend struct {
 	elements     int
 	heapElements int
 	limit        int
-	mapRows      func(int) (*[]float32, func())
+	mapRows      func(int, bool) (*[]float32, func())
 }
 
 type gptAttentionKey struct {
@@ -39,9 +39,10 @@ type gptAttentionKey struct {
 }
 
 type gptSavedAttention struct {
-	data      *[]float32
-	unmap     func()
-	headCells int
+	data           *[]float32
+	releaseMapping func()
+	headCells      int
+	firstBand      int
 }
 
 func (b *gptAttentionBackend) retain(q, k, v *tensor.Tensor, attrs backend.AttnAttrs, g mhaGeo) *gptSavedAttention {
@@ -58,20 +59,31 @@ func (b *gptAttentionBackend) retain(q, k, v *tensor.Tensor, attrs backend.AttnA
 	bands := g.sq / mhaBwdBandRows
 	headCells := mhaCausalBandRowOffset(bands) * mhaBwdBandRows
 	remaining := b.limit - b.elements
-	if g.heads > remaining/headCells {
+	available := remaining / g.heads
+	// If a full layer does not fit, keep its final bands. They have
+	// the longest causal prefixes and cost the most to recompute.
+	firstBand := 0
+	for headCells > available && firstBand < bands {
+		firstBand++
+		headCells -= firstBand * mhaBwdBandRows * mhaBwdBandRows
+	}
+	if headCells == 0 || headCells > available {
 		return nil
 	}
 	count := g.heads * headCells
 	var data *[]float32
-	var unmap func()
+	var releaseMapping func()
 	if b.mapRows != nil {
-		data, unmap = b.mapRows(count)
+		data, releaseMapping = b.mapRows(count, firstBand != 0)
 	}
 	if data == nil {
+		if firstBand != 0 {
+			return nil
+		}
 		data = acquireGPTAttentionRows(count, remaining)
 		b.heapElements += cap(*data)
 	}
-	saved := &gptSavedAttention{data: data, unmap: unmap, headCells: headCells}
+	saved := &gptSavedAttention{data: data, releaseMapping: releaseMapping, headCells: headCells, firstBand: firstBand}
 	if b.saved == nil {
 		b.saved = make(map[gptAttentionKey]*gptSavedAttention)
 	}
@@ -91,13 +103,13 @@ func (b *gptAttentionBackend) take(key gptAttentionKey) *gptSavedAttention {
 func (b *gptAttentionBackend) release(saved *gptSavedAttention) {
 	capacity := cap(*saved.data)
 	b.elements -= capacity
-	if saved.unmap != nil {
-		saved.unmap()
+	if saved.releaseMapping != nil {
+		saved.releaseMapping()
 	} else {
 		b.heapElements -= capacity
 		gptAttentionRowsPool[bits.Len(uint(capacity-1))].Put(saved.data)
 	}
-	saved.data, saved.unmap = nil, nil
+	saved.data, saved.releaseMapping = nil, nil
 }
 
 // UsesHeapAttentionStorage reports whether the scope has retained probabilities
@@ -111,9 +123,18 @@ func (b *gptAttentionBackend) close() {
 	}
 }
 
+func (p *gptSavedAttention) complete() bool { return p != nil && p.firstBand == 0 }
+
+func (p *gptSavedAttention) hasRows(start int) bool {
+	return p != nil && start/mhaBwdBandRows >= p.firstBand
+}
+
 func (p *gptSavedAttention) rows(h, start, count int) ([]float32, int) {
+	if !p.hasRows(start) {
+		return nil, 0
+	}
 	band := start / mhaBwdBandRows
 	width := (band + 1) * mhaBwdBandRows
-	base := h*p.headCells + mhaCausalBandRowOffset(band)*mhaBwdBandRows + (start-band*mhaBwdBandRows)*width
+	base := h*p.headCells + (mhaCausalBandRowOffset(band)-mhaCausalBandRowOffset(p.firstBand))*mhaBwdBandRows + (start-band*mhaBwdBandRows)*width
 	return (*p.data)[base : base+count*width], width
 }

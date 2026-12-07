@@ -518,8 +518,9 @@ func (g *GPT) LossAndGrad(ctx *backend.Context, tokens []int, targets *tensor.Te
 // LossAndGradWithAttentionCache is LossAndGrad with a budget for retaining
 // forward attention probabilities on supported backends. maxBytes bounds the
 // capacity of the retained probability buffers, independent of other training
-// storage. The cache uses more memory to reduce backward work. A zero budget
-// or an unsupported configuration uses ordinary recomputation.
+// storage. If only part of a causal layer fits, supported backends can retain
+// its final query bands. A zero budget or unsupported configuration uses
+// ordinary recomputation.
 func (g *GPT) LossAndGradWithAttentionCache(ctx *backend.Context, tokens []int, targets *tensor.Tensor, maxBytes int) (*tensor.Tensor, []*tensor.Tensor, error) {
 	if maxBytes < 0 {
 		return nil, nil, fmt.Errorf("nlp: GPT attention cache budget must be non-negative")

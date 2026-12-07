@@ -192,11 +192,9 @@ func mhaFwdGemmBand(q, kt, vh, out []float32, g mhaGeo, h, i0, iN int, saved *gp
 	if g.causal {
 		jHi = min((g.off+i0+iN+15)&^15, sk)
 	}
-	var slot []float32
-	var width int
-	if saved != nil {
-		slot, width = saved.rows(h, i0, iN)
-		if saved.unmap != nil &&
+	slot, width := saved.rows(h, i0, iN)
+	if slot != nil {
+		if saved.releaseMapping != nil &&
 			mhaFwdGemmBandView(q[i0*dm+qOff:], kth, vhh, out[i0*dm+qOff:], slot, g, h, i0, iN, jHi, width) {
 			return
 		}
@@ -813,10 +811,10 @@ func mhaBwdGemmF32Saved(q, k, v, g, dQ, dK, dV []float32, geo mhaGeo, saved *gpt
 	seq, dk, kvDM := geo.sq, geo.dk, geo.kvDM
 	rep, heads := geo.rep, geo.heads
 	kvHeads := heads / rep
-	// Retained probabilities already contain the result of Q·Kᵀ.
-	// Backward still needs Vᵀ and K for its other products.
+	// A fully retained layer can omit Kᵀ because backward already has
+	// every Q·Kᵀ result. Partial caches still recompute the early bands.
 	kSections := 3
-	if saved != nil {
+	if saved.complete() {
 		kSections = 2
 	}
 	packP := getF32Raw(kvHeads * kSections * dk * seq)
@@ -826,7 +824,7 @@ func mhaBwdGemmF32Saved(q, k, v, g, dQ, dK, dV []float32, geo mhaGeo, saved *gpt
 	headStride := kSections * span
 	valueT := mhaHeadPack{src: v, dst: pack[(kSections-2)*span:], headStride: headStride, transpose: true}
 	keyRows := mhaHeadPack{src: k, dst: pack[(kSections-1)*span:], headStride: headStride}
-	if saved == nil {
+	if !saved.complete() {
 		keyT := mhaHeadPack{src: k, dst: pack, headStride: headStride, transpose: true}
 		mhaPackHeadMatrices(seq, dk, kvDM, kvHeads, keyT, valueT, keyRows)
 	} else {
@@ -942,7 +940,7 @@ func mhaBwdGemmBand(q, g, dQ, pack []float32, partK, partV []float32, geo mhaGeo
 	kv := h / geo.rep
 	span := dk * seq
 	kSections := 3
-	if saved != nil {
+	if saved.complete() {
 		kSections = 2
 	}
 	kvStride := kSections * span
@@ -950,6 +948,9 @@ func mhaBwdGemmBand(q, g, dQ, pack []float32, partK, partV []float32, geo mhaGeo
 	kt := parts[:span]
 	vt := parts[(kSections-2)*span:][:span]
 	kh := parts[(kSections-1)*span:]
+	if !saved.hasRows(i0) {
+		saved = nil
+	}
 	qOff := h * dk
 	if accelerated && mhaBandAccelerateView != nil && seq >= 3072 && seq <= 4096 &&
 		mhaBwdGemmBandStrided(q[i0*dm+qOff:], g[i0*dm+qOff:], dQ[i0*dm+qOff:], kt, vt, kh, partK, partV, geo, h, i0, iN, saved) {

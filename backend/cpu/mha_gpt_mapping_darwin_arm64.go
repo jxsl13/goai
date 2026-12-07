@@ -29,10 +29,11 @@ type idleAttentionMapping struct {
 }
 
 // Large probability matrices live outside the Go heap and can reuse mappings
-// from recent evaluations. Smaller matrices reuse the existing heap pool.
-func mapGPTAttentionRows(count int) (*[]float32, func()) {
+// from recent evaluations. Small full matrices reuse the existing heap pool.
+// Partial matrices stay mapped so these budgets can use the consuming tape.
+func mapGPTAttentionRows(count int, partial bool) (*[]float32, func()) {
 	const minMappedElements = (256 << 20) / 4
-	if count < minMappedElements {
+	if count < minMappedElements && !partial {
 		return nil, nil
 	}
 	size := count * 4
