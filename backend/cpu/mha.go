@@ -757,24 +757,36 @@ func mhaBwdGemmF32Saved(q, k, v, g, dQ, dK, dV []float32, geo mhaGeo, saved *gpt
 	seq, dk, kvDM := geo.sq, geo.dk, geo.kvDM
 	rep, heads := geo.rep, geo.heads
 	kvHeads := heads / rep
-	// Packs, per KV head: Kᵀ[dk,seq] | Vᵀ[dk,seq] | K[sk,dk].
-	packP := getF32Raw(kvHeads * 3 * dk * seq)
+	// Retained probabilities already contain the result of Q·Kᵀ.
+	// Backward still needs Vᵀ and K for its other products.
+	kSections := 3
+	if saved != nil {
+		kSections = 2
+	}
+	packP := getF32Raw(kvHeads * kSections * dk * seq)
 	defer putF32(packP)
 	pack := *packP
-	kvStride := 3 * dk * seq
-	parallelWork(kvHeads*seq, 3*dk, func(lo, hi int) {
+	span := dk * seq
+	kvStride := kSections * span
+	parallelWork(kvHeads*seq, kSections*dk, func(lo, hi int) {
 		for t := lo; t < hi; t++ {
 			kv, j := t/seq, t%seq
 			base := j*kvDM + kv*dk
-			kr := k[base : base+dk : base+dk]
-			vr := v[base : base+dk : base+dk]
-			kt := pack[kv*kvStride:]
-			vt := pack[kv*kvStride+dk*seq:]
-			for d := range dk {
-				kt[d*seq+j] = kr[d]
-				vt[d*seq+j] = vr[d]
+			kr := k[base:][:dk]
+			vr := v[base:][:dk]
+			vt := pack[kv*kvStride+(kSections-2)*span:]
+			if kSections == 3 {
+				kt := pack[kv*kvStride:]
+				for d := range dk {
+					kt[d*seq+j] = kr[d]
+					vt[d*seq+j] = vr[d]
+				}
+			} else {
+				for d := range dk {
+					vt[d*seq+j] = vr[d]
+				}
 			}
-			copy(pack[kv*kvStride+2*dk*seq+j*dk:kv*kvStride+2*dk*seq+(j+1)*dk], kr)
+			copy(pack[kv*kvStride+(kSections-1)*span+j*dk:][:dk], kr)
 		}
 	})
 
@@ -885,11 +897,21 @@ func mhaBwdGemmBand(q, g, dQ, pack []float32, partK, partV []float32, geo mhaGeo
 	seq, dk, dm := geo.sq, geo.dk, geo.dm
 	accelerated := mhaAcceleratedBand(geo) && iN%16 == 0
 	kv := h / geo.rep
-	kvStride := 3 * dk * seq
-	kt := pack[kv*kvStride : kv*kvStride+dk*seq]
-	vt := pack[kv*kvStride+dk*seq : kv*kvStride+2*dk*seq]
-	kh := pack[kv*kvStride+2*dk*seq : (kv+1)*kvStride]
+	span := dk * seq
+	kSections := 3
+	if saved != nil {
+		kSections = 2
+	}
+	kvStride := kSections * span
+	parts := pack[kv*kvStride:][:kvStride]
+	kt := parts[:span]
+	vt := parts[(kSections-2)*span:][:span]
+	kh := parts[(kSections-1)*span:]
 	qOff := h * dk
+	if accelerated && mhaBandAccelerateView != nil && seq >= 3072 && seq <= 4096 &&
+		mhaBwdGemmBandStrided(q[i0*dm+qOff:], g[i0*dm+qOff:], dQ[i0*dm+qOff:], kt, vt, kh, partK, partV, geo, h, i0, iN, saved) {
+		return
+	}
 
 	qbP, gbP := getF32Raw(iN*dk), getF32Raw(iN*dk)
 	daP := getF32Raw(iN * seq)
@@ -925,22 +947,7 @@ func mhaBwdGemmBand(q, g, dQ, pack []float32, partK, partV []float32, geo mhaGeo
 	// dS = scale·P∘(dA − rowdot), rowdot = Σ_j P·dA in f64, on each row's live
 	// [jmin,jmax) span; the masked span is explicitly zeroed so the dSᵀ·Q
 	// partial gemm adds exactly 0 for it.
-	scale := geo.scale
-	for r := range iN {
-		jmin, jmax := geo.bounds(i0 + r)
-		pr := sb[r*pStride : (r+1)*pStride : (r+1)*pStride]
-		dar := da[r*seq : (r+1)*seq : (r+1)*seq]
-		var dot float64
-		//perfscan:ignore PS3010 small O(seq) rowdot; five band-gemms dominate
-		for j := jmin; j < jmax; j++ {
-			dot += float64(pr[j]) * float64(dar[j])
-		}
-		clear(dar[:jmin])
-		for j := jmin; j < jmax; j++ {
-			dar[j] = float32(scale * float64(pr[j]) * (float64(dar[j]) - dot))
-		}
-		clear(dar[jmax:])
-	}
+	mhaScoreAdjointBand(sb, da, pStride, geo, i0, iN)
 	// dQ band = dS·K. Fully masked right-hand rows can be omitted from
 	// the contraction if their K values are finite.
 	compactDQ := mhaTrimCausalBackward && jHi < seq && !mhaExceptionalF32(kh[jHi*dk:], false)
@@ -1001,6 +1008,65 @@ func mhaBwdGemmBand(q, g, dQ, pack []float32, partK, partV []float32, geo mhaGeo
 	}
 	mhaBandProduct(accelerated, pt, gb, partV, live, iN, dk, dk)
 	mhaBandProduct(accelerated, dat, qb, partK, live, iN, dk, dk)
+}
+
+func mhaScoreAdjointBand(sb, da []float32, pStride int, geo mhaGeo, i0, iN int) {
+	seq := geo.sk
+	scale := geo.scale
+	for r := range iN {
+		jmin, jmax := geo.bounds(i0 + r)
+		pr := sb[r*pStride : (r+1)*pStride : (r+1)*pStride]
+		dar := da[r*seq : (r+1)*seq : (r+1)*seq]
+		var dot float64
+		//perfscan:ignore PS3010 small O(seq) rowdot; five band-gemms dominate
+		for j := jmin; j < jmax; j++ {
+			dot += float64(pr[j]) * float64(dar[j])
+		}
+		clear(dar[:jmin])
+		for j := jmin; j < jmax; j++ {
+			dar[j] = float32(scale * float64(pr[j]) * (float64(dar[j]) - dot))
+		}
+		clear(dar[jmax:])
+	}
+}
+
+// Feed the original query and cotangent rows to Accelerate using their
+// physical strides. A rejected product leaves the packed replay path in
+// charge of all three gradients.
+func mhaBwdGemmBandStrided(q, g, dQ, kt, vt, kh, partK, partV []float32, geo mhaGeo, h, i0, iN int, saved *gptSavedAttention) bool {
+	seq, dk, dm := geo.sq, geo.dk, geo.dm
+	jHi := min((i0+iN+15)&^15, seq)
+	var sb []float32
+	pStride := seq
+	if saved != nil {
+		sb, pStride = saved.rows(h, i0, iN)
+	} else {
+		p := getF32Raw(iN * seq)
+		defer putF32(p)
+		sb = *p
+		if !mhaBandAccelerateView(q, kt, sb, iN, dk, jHi, dm, seq, seq, false) {
+			return false
+		}
+		mhaSoftmaxBandF32(sb, geo, h, i0, iN)
+	}
+	live := len(partK) / dk
+	if live > pStride {
+		return false
+	}
+	daP := getF32Raw(iN * seq)
+	defer putF32(daP)
+	da := *daP
+	if !mhaBandAccelerateView(g, vt, da, iN, dk, jHi, dm, seq, seq, false) {
+		return false
+	}
+	mhaScoreAdjointBand(sb, da, pStride, geo, i0, iN)
+	width := seq
+	if jHi < seq && !mhaExceptionalF32(kh[jHi*dk:], false) {
+		width = jHi
+	}
+	return mhaBandAccelerateView(da, kh, dQ, iN, width, dk, seq, dk, dm, false) &&
+		mhaBandAccelerateView(sb, g, partV, live, iN, dk, pStride, dm, dk, true) &&
+		mhaBandAccelerateView(da, q, partK, live, iN, dk, seq, dm, dk, true)
 }
 
 // mhaBwdScratch is the per-worker scratch of one backward head pass.
