@@ -124,11 +124,14 @@ func matmulInto(a, b, out *tensor.Tensor, m, k, n int, reuseOutput bool) error {
 		return nil
 	}
 	// The AMD64 SIMD build uses its fused Float64 kernel for this shape.
-	leftGEMV := !(runtime.GOARCH == "amd64" && f32NativeKernels) &&
-		n == 1 && m >= 8 && a.Strides()[0] == 1 && a.Strides()[1] >= m
+	leftTransposed := !(runtime.GOARCH == "amd64" && f32NativeKernels) &&
+		m >= 8 && a.Strides()[0] == 1 && a.Strides()[1] >= m
+	leftGEMV := leftTransposed && n == 1
+	leftNarrow := leftTransposed && m >= 16 && k >= 32 && n >= 2 && n <= 4
 	if a.Dtype() == tensor.F64 &&
 		((gemmF64AMX != nil && gemmF64AMX(a, b, out, m, k, n)) ||
 			(leftGEMV && matmulLeftTransposedGEMVF64(a, b, out, m, k, reuseOutput)) ||
+			(leftNarrow && matmulLeftTransposedNarrow(a, b, out, m, k, n)) ||
 			(b.Strides()[0] == 1 && matmulRightTransposedF64(a, b, out, m, k, n))) {
 		dst := out.Storage().F64()[:m*n]
 		if !slices.ContainsFunc(dst, math.IsNaN) {
@@ -149,6 +152,7 @@ func matmulInto(a, b, out *tensor.Tensor, m, k, n int, reuseOutput bool) error {
 	}
 	if !f32NativeKernels && a.Dtype() == tensor.F32 {
 		if (leftGEMV && matmulLeftTransposedGEMVF32(a, b, out, m, k)) ||
+			(leftNarrow && matmulLeftTransposedNarrow(a, b, out, m, k, n)) ||
 			matmulRightTransposedF32(a, b, out, m, k, n) || matmulWidenedF32(a, b, out, m, k, n) {
 			return nil
 		}
