@@ -1,5 +1,3 @@
-//go:build goexperiment.simd
-
 #include "textflag.h"
 
 // func gemmF64Tile4x8Neon(a, b, c *float64, k, lda, ldb, ldc int)
