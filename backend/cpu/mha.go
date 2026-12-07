@@ -184,14 +184,6 @@ func mhaFwdGemmBand(q, kt, vh, out []float32, g mhaGeo, h, i0, iN int, saved *gp
 	kth := kt[kv*dk*sk : (kv+1)*dk*sk]
 	vhh := vh[kv*sk*dk : (kv+1)*sk*dk]
 	qOff := h * dk
-	qbP, sbP, obP := getF32Raw(iN*dk), getF32Raw(iN*sk), getF32Raw(iN*dk)
-	defer putF32(qbP)
-	defer putF32(sbP)
-	defer putF32(obP)
-	qb, sb, ob := *qbP, *sbP, *obP
-	for r := range iN {
-		copy(qb[r*dk:(r+1)*dk], q[(i0+r)*dm+qOff:(i0+r)*dm+qOff+dk])
-	}
 	// Causal: no row of this band attends beyond key g.off+i0+iN-1, so the
 	// score gemm skips the fully-masked column span (rounded up to whole
 	// 16-wide tiles). The skipped columns hold stale scratch — the softmax
@@ -199,6 +191,18 @@ func mhaFwdGemmBand(q, kt, vh, out []float32, g mhaGeo, h, i0, iN int, saved *gp
 	jHi := sk
 	if g.causal {
 		jHi = min((g.off+i0+iN+15)&^15, sk)
+	}
+	if saved == nil && accelerated && g.off == 0 && sk >= 4096 && mhaBandAccelerateView != nil &&
+		mhaFwdGemmBandCompact(q[i0*dm+qOff:], kth, vhh, out[i0*dm+qOff:], g, h, i0, iN, jHi) {
+		return
+	}
+	qbP, sbP, obP := getF32Raw(iN*dk), getF32Raw(iN*sk), getF32Raw(iN*dk)
+	defer putF32(qbP)
+	defer putF32(sbP)
+	defer putF32(obP)
+	qb, sb, ob := *qbP, *sbP, *obP
+	for r := range iN {
+		copy(qb[r*dk:(r+1)*dk], q[(i0+r)*dm+qOff:(i0+r)*dm+qOff+dk])
 	}
 	var slot []float32
 	var width int
@@ -243,6 +247,20 @@ func mhaFwdGemmBand(q, kt, vh, out []float32, g mhaGeo, h, i0, iN int, saved *gp
 	for r := range iN {
 		copy(out[(i0+r)*dm+qOff:(i0+r)*dm+qOff+dk], ob[r*dk:(r+1)*dk])
 	}
+}
+
+// mhaFwdGemmBandCompact writes scores into the causal prefix directly and
+// consumes them in place. The caller replays the packed band if Accelerate
+// encounters an exceptional value in either product.
+func mhaFwdGemmBandCompact(q, kt, v, out []float32, g mhaGeo, h, i0, iN, columns int) bool {
+	probabilities := getF32Raw(iN * columns)
+	defer putF32(probabilities)
+	if !mhaBandAccelerateView(q, kt, *probabilities, iN, g.dk, columns, g.dm, g.sk, columns, false) {
+		return false
+	}
+	g.sk = columns
+	mhaSoftmaxBandF32(*probabilities, g, h, i0, iN)
+	return mhaBandAccelerateView(*probabilities, v, out, iN, columns, g.dk, columns, g.dk, g.dm, false)
 }
 
 // mhaSoftmaxBandF32 turns rows [i0,i0+iN) of head h's raw QKᵀ products (sb,
@@ -1055,37 +1073,51 @@ func mhaScoreAdjointDots4(p0, p1, p2, p3, a0, a1, a2, a3 []float32) (float64, fl
 func mhaBwdGemmBandStrided(q, g, dQ, kt, vt, kh, partK, partV []float32, geo mhaGeo, h, i0, iN int, saved *gptSavedAttention) bool {
 	seq, dk, dm := geo.sq, geo.dk, geo.dm
 	jHi := min((i0+iN+15)&^15, seq)
+	live := len(partK) / dk
+	compact := saved == nil && seq >= 4096 && live <= jHi
+	stride := seq
+	if compact {
+		stride = jHi
+	}
 	var sb []float32
-	pStride := seq
+	pStride := stride
 	if saved != nil {
 		sb, pStride = saved.rows(h, i0, iN)
 	} else {
-		p := getF32Raw(iN * seq)
+		p := getF32Raw(iN * pStride)
 		defer putF32(p)
 		sb = *p
-		if !mhaBandAccelerateView(q, kt, sb, iN, dk, jHi, dm, seq, seq, false) {
+		if !mhaBandAccelerateView(q, kt, sb, iN, dk, jHi, dm, seq, pStride, false) {
 			return false
 		}
-		mhaSoftmaxBandF32(sb, geo, h, i0, iN)
+		band := geo
+		band.sk = pStride
+		mhaSoftmaxBandF32(sb, band, h, i0, iN)
 	}
-	live := len(partK) / dk
 	if live > pStride {
 		return false
 	}
-	daP := getF32Raw(iN * seq)
+	daP := getF32Raw(iN * stride)
 	defer putF32(daP)
 	da := *daP
-	if !mhaBandAccelerateView(g, vt, da, iN, dk, jHi, dm, seq, seq, false) {
+	if !mhaBandAccelerateView(g, vt, da, iN, dk, jHi, dm, seq, stride, false) {
 		return false
 	}
-	mhaScoreAdjointBand(sb, da, pStride, geo, i0, iN)
+	band := geo
+	band.sk = stride
+	mhaScoreAdjointBand(sb, da, pStride, band, i0, iN)
 	width := seq
 	if jHi < seq && !mhaExceptionalF32(kh[jHi*dk:], false) {
 		width = jHi
 	}
-	return mhaBandAccelerateView(da, kh, dQ, iN, width, dk, seq, dk, dm, false) &&
+	// A nonfinite key in the omitted suffix needs the full contraction.
+	// The packed replay keeps those keys and the corresponding zero scores.
+	if width > stride {
+		return false
+	}
+	return mhaBandAccelerateView(da, kh, dQ, iN, width, dk, stride, dk, dm, false) &&
 		mhaBandAccelerateView(sb, g, partV, live, iN, dk, pStride, dm, dk, true) &&
-		mhaBandAccelerateView(da, q, partK, live, iN, dk, seq, dm, dk, true)
+		mhaBandAccelerateView(da, q, partK, live, iN, dk, stride, dm, dk, true)
 }
 
 // mhaBwdScratch is the per-worker scratch of one backward head pass.
