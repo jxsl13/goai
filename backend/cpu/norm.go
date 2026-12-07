@@ -110,7 +110,7 @@ func rmsNormKernelCPU(ctx *backend.Context, in []*tensor.Tensor, attrs backend.A
 	if xc.Dtype() == gc.Dtype() {
 		switch xc.Dtype() {
 		case tensor.F32:
-			if normF32ForwardFast {
+			if normF32ForwardFast || normF32ExactNEON && d >= normExactMinWidth {
 				rmsNormFwdF32Fast(xc.Storage().F32(), gc.Storage().F32(), out.Storage().F32(), rows, d, eps)
 			} else {
 				rmsNormFwd(xc.Storage().F32(), gc.Storage().F32(), out.Storage().F32(), rows, d, eps)
@@ -176,9 +176,20 @@ func rmsNormFwdF32Fast(x, gamma, out []float32, rows, d int, eps float64) {
 	parallelWork(rows, 3*d, func(lo, hi int) {
 		for r := lo; r < hi; r++ {
 			base := r * d
-			ms := sumSqF32(x[base : base+d])
-			inv := float32(1 / math.Sqrt(ms/float64(d)+eps))
-			rmsNormNormalizeF32(x[base:base+d], gamma, out[base:base+d], inv)
+			row, dst := x[base:][:d], out[base:][:d]
+			ms, ok := normSumSqF32Exact(row)
+			if !ok {
+				ms = sumSqF32(row)
+			}
+			inv := 1 / math.Sqrt(ms/float64(d)+eps)
+			if normF32ForwardFast {
+				rmsNormNormalizeF32(row, gamma, dst, float32(inv))
+				continue
+			}
+			start := rmsNormNormalizeExactPrefix(row, gamma, dst, inv)
+			for j := start; j < d; j++ {
+				dst[j] = float32(float64(row[j]) * inv * float64(gamma[j]))
+			}
 		}
 	})
 }
@@ -201,7 +212,7 @@ func layerNormKernelCPU(ctx *backend.Context, in []*tensor.Tensor, attrs backend
 	if xc.Dtype() == gc.Dtype() && xc.Dtype() == bc.Dtype() {
 		switch xc.Dtype() {
 		case tensor.F32:
-			if normF32ForwardFast {
+			if normF32ForwardFast || normF32ExactNEON && d >= normExactMinWidth {
 				layerNormFwdF32Fast(xc.Storage().F32(), gc.Storage().F32(), bc.Storage().F32(), out.Storage().F32(), rows, d, eps)
 			} else {
 				layerNormFwd(xc.Storage().F32(), gc.Storage().F32(), bc.Storage().F32(), out.Storage().F32(), rows, d, eps)
@@ -272,19 +283,33 @@ func layerNormFwd[T normFloat](x, gamma, beta, out []T, rows, d int, eps float64
 	})
 }
 
-// layerNormFwdF32Fast keeps f64 row-statistic reductions but performs the
-// normalize/write pass in F32 SIMD. Keeping this outside the generic driver is
-// required to preserve the F64 instantiation's pre-existing code generation.
+// layerNormFwdF32Fast shares the row statistics between the native and exact
+// Float32 paths. The normalize pass chooses the arithmetic of the active build.
 func layerNormFwdF32Fast(x, gamma, beta, out []float32, rows, d int, eps float64) {
 	gamma, beta = gamma[:d:d], beta[:d:d]
 	parallelWork(rows, 4*d, func(lo, hi int) {
 		for r := lo; r < hi; r++ {
 			base := r * d
 			row := x[base : base+d]
-			mean := sumF32(row) / float64(d)
-			varsum := varSumF32(row, mean)
+			sum, ok := normSumF32Exact(row)
+			if !ok {
+				sum = sumF32(row)
+			}
+			mean := sum / float64(d)
+			varsum, ok := normVarSumF32Exact(row, mean)
+			if !ok {
+				varsum = varSumF32(row, mean)
+			}
 			inv := 1 / math.Sqrt(varsum/float64(d)+eps)
-			layerNormNormalizeF32(row, gamma, beta, out[base:base+d], float32(mean), float32(inv))
+			dst := out[base:][:d]
+			if normF32ForwardFast {
+				layerNormNormalizeF32(row, gamma, beta, dst, float32(mean), float32(inv))
+				continue
+			}
+			start := layerNormNormalizeExactPrefix(row, gamma, beta, dst, mean, inv)
+			for j := start; j < d; j++ {
+				dst[j] = float32((float64(row[j])-mean)*inv*float64(gamma[j]) + float64(beta[j]))
+			}
 		}
 	})
 }
