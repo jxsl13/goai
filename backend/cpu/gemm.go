@@ -101,6 +101,8 @@ func matmulIntoKernel(_ *backend.Context, in, outputs []*tensor.Tensor, _ backen
 	return matmulInto(in[0], in[1], out, m, k, n, true)
 }
 
+var gemmF64AMX func(a, b, out *tensor.Tensor, m, k, n int) bool
+
 func matmulInto(a, b, out *tensor.Tensor, m, k, n int, reuseOutput bool) error {
 	// Native and vector kernels can take the address of the first input
 	// element. An empty contraction has no inputs to read.
@@ -120,7 +122,9 @@ func matmulInto(a, b, out *tensor.Tensor, m, k, n int, reuseOutput bool) error {
 		}
 		return nil
 	}
-	if a.Dtype() == tensor.F64 && b.Strides()[0] == 1 && matmulRightTransposedF64(a, b, out, m, k, n) {
+	if a.Dtype() == tensor.F64 &&
+		((gemmF64AMX != nil && gemmF64AMX(a, b, out, m, k, n)) ||
+			(b.Strides()[0] == 1 && matmulRightTransposedF64(a, b, out, m, k, n))) {
 		dst := out.Storage().F64()[:m*n]
 		if !slices.ContainsFunc(dst, math.IsNaN) {
 			return nil
