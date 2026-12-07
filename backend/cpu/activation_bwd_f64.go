@@ -5,7 +5,6 @@ import (
 	"runtime"
 
 	"github.com/jxsl13/goai/backend"
-	"github.com/jxsl13/goai/internal/simd"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -46,11 +45,7 @@ func geluGradF64Batch(dst, x, grad []float64) {
 	for i, value := range x {
 		dst[i] = -0.5 * value * value
 	}
-	if !simd.TryExpScaledF64Exact(dst, dst, 1) {
-		for i, value := range dst {
-			dst[i] = math.Exp(value)
-		}
-	}
+	expGaussianInPlace(dst)
 	if geluMostlyCentral(x) {
 		for i, value := range x {
 			dst[i] = geluGradFromGaussian(value, grad[i], geluErf(value/math.Sqrt2), dst[i])

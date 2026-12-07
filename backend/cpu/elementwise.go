@@ -377,9 +377,7 @@ func geluBackwardKernelCPU(ctx *backend.Context, in []*tensor.Tensor, attrs back
 			parallel(len(ds), func(lo, hi int) { vgeluGradF32(ds[lo:hi], xs[lo:hi], gs[lo:hi]) })
 		} else {
 			parallelWork(len(ds), 8, func(lo, hi int) {
-				for i := lo; i < hi; i++ {
-					ds[i] = float32(geluGradF64(float64(xs[i]), float64(gs[i])))
-				}
+				geluGradF32Exact(ds[lo:hi], xs[lo:hi], gs[lo:hi])
 			})
 		}
 		return []*tensor.Tensor{dx}, nil
