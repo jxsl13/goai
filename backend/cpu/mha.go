@@ -98,7 +98,8 @@ func mhaKernelCPU(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs
 		if scope, ok := ctx.Backend.(*gptAttentionF64Backend); ok {
 			geo.savedF64 = scope.retain(gptAttentionKey{q, k, v, pa}, geo, qf, kf)
 		}
-		if !mhaForwardVector(qf, kf, vf, dst, geo, mhaF64Vector, mhaBoundedF64Inputs, simd.ExpSumF64Exact) {
+		if (mhaForwardF64AMX == nil || !mhaForwardF64AMX(qf, kf, vf, dst, geo)) &&
+			!mhaForwardVector(qf, kf, vf, dst, geo, mhaF64Vector, mhaBoundedF64Inputs, simd.ExpSumF64Exact) {
 			mhaFwd(qf, kf, vf, dst, geo)
 		}
 	//perfscan:ignore PS3070 one-time routing-gate constant reused fwd/bwd; not a loop
