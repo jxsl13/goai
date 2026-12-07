@@ -36,10 +36,10 @@ import (
 // neutral, numerics untouched. Lives in gemm_simd.go (amd64+simd only); the
 // portable scalar kernels below stay unblocked per the arm64 result.
 
-// matContiguous materializes matrix views in disjoint row bands. A
-// transposed source is gathered in cache-sized tiles within each band.
+// matContiguous materializes strided matrices in disjoint row bands. A
+// contiguous view keeps its original storage offset.
 func matContiguous(t *tensor.Tensor) *tensor.Tensor {
-	if t.IsContiguous() && t.Offset() == 0 {
+	if t.IsContiguous() {
 		return t
 	}
 	if t.Ndim() != 2 || t.Numel() == 0 {
@@ -122,8 +122,10 @@ func matmulInto(a, b, out *tensor.Tensor, m, k, n int, reuseOutput bool) error {
 		}
 		return nil
 	}
+	leftGEMV := n == 1 && m >= 8 && a.Strides()[0] == 1 && a.Strides()[1] >= m
 	if a.Dtype() == tensor.F64 &&
 		((gemmF64AMX != nil && gemmF64AMX(a, b, out, m, k, n)) ||
+			(leftGEMV && matmulLeftTransposedGEMVF64(a, b, out, m, k, reuseOutput)) ||
 			(b.Strides()[0] == 1 && matmulRightTransposedF64(a, b, out, m, k, n))) {
 		dst := out.Storage().F64()[:m*n]
 		if !slices.ContainsFunc(dst, math.IsNaN) {
@@ -143,7 +145,8 @@ func matmulInto(a, b, out *tensor.Tensor, m, k, n int, reuseOutput bool) error {
 		return nil
 	}
 	if !f32NativeKernels && a.Dtype() == tensor.F32 {
-		if matmulRightTransposedF32(a, b, out, m, k, n) || matmulWidenedF32(a, b, out, m, k, n) {
+		if (leftGEMV && matmulLeftTransposedGEMVF32(a, b, out, m, k)) ||
+			matmulRightTransposedF32(a, b, out, m, k, n) || matmulWidenedF32(a, b, out, m, k, n) {
 			return nil
 		}
 	}
@@ -151,7 +154,9 @@ func matmulInto(a, b, out *tensor.Tensor, m, k, n int, reuseOutput bool) error {
 
 	switch a.Dtype() {
 	case tensor.F64:
-		A, B, C := ac.Storage().F64(), bc.Storage().F64(), out.Storage().F64()
+		A := ac.Storage().F64()[ac.Offset():][:m*k]
+		B := bc.Storage().F64()[bc.Offset():][:k*n]
+		C := out.Storage().F64()
 		if reuseOutput {
 			clear(C[:m*n])
 		}
@@ -191,13 +196,54 @@ func matmulInto(a, b, out *tensor.Tensor, m, k, n int, reuseOutput bool) error {
 			gemmF64Band(A, B, C, loRow, hiRow, k, n)
 		})
 	case tensor.F32:
-		A, B := ac.Storage().F32(), bc.Storage().F32()
+		A := ac.Storage().F32()[ac.Offset():][:m*k]
+		B := bc.Storage().F32()[bc.Offset():][:k*n]
 		C := out.Storage().F32()
 		gemmF32(A, B, C, m, k, n)
 	default:
 		return fmt.Errorf("cpu: unsupported dtype %v", a.Dtype())
 	}
 	return nil
+}
+
+// matmulLeftTransposedGEMVF64 computes Aᵀ·b as bᵀ·A. Reuse the
+// ordered row kernel on A's physical layout without copying the matrix.
+func matmulLeftTransposedGEMVF64(a, b, out *tensor.Tensor, m, k int, reuseOutput bool) bool {
+	b = matContiguous(b)
+	x := b.Storage().F64()[b.Offset():][:k]
+	weights := a.Storage().F64()[a.Offset():]
+	stride := a.Strides()[1]
+	dst := out.Storage().F64()[:m]
+	if reuseOutput {
+		clear(dst)
+	}
+	parallelWork(m, k, func(lo, hi int) {
+		gemvF64Cols(x, weights, dst, k, stride, lo, hi)
+	})
+	return true
+}
+
+func matmulLeftTransposedGEMVF32(a, b, out *tensor.Tensor, m, k int) bool {
+	b = matContiguous(b)
+	x := b.Storage().F32()[b.Offset():][:k]
+	weights := a.Storage().F32()[a.Offset():]
+	stride := a.Strides()[1]
+	dst := out.Storage().F32()[:m]
+	parallelWork(m, k, func(lo, hi int) {
+		acc := getF64(hi - lo)
+		defer putF64(acc)
+		gemvColsToF64(x, weights, *acc, k, stride, lo, hi)
+		for j, value := range *acc {
+			dst[lo+j] = float32(value)
+		}
+	})
+	// Swapped multiplication operands can select different NaN payloads.
+	for _, value := range dst {
+		if value != value {
+			return false
+		}
+	}
+	return true
 }
 
 // gemvF64Cols computes C[0, lo:hi] of the single-row product C[1,n] =
@@ -208,7 +254,10 @@ func matmulInto(a, b, out *tensor.Tensor, m, k, n int, reuseOutput bool) error {
 // each B row); C starts zeroed by the tensor allocation, matching the band
 // kernel's += contract.
 func gemvF64Cols(A, B, C []float64, k, n, lo, hi int) {
-	c := C[lo:hi:hi]
+	gemvColsToF64(A, B, C[lo:hi:hi], k, n, lo, hi)
+}
+
+func gemvColsToF64[T float32 | float64](A, B []T, c []float64, k, stride, lo, hi int) {
 	// FOUR B ROWS PER PASS OVER C. The one-row form reads and writes every owned c element once
 	// per k, so each element carries a load-FMA-store chain through memory k times over; taking
 	// four rows at a time keeps the running value in a register across four contributions and
@@ -221,25 +270,25 @@ func gemvF64Cols(A, B, C []float64, k, n, lo, hi int) {
 	p := 0
 	//perfscan:ignore PS3051,PS3066 init() kernel registration, one-time | init() std.add registration, one-time startup
 	for ; p+3 < k; p += 4 {
-		a0, a1, a2, a3 := A[p], A[p+1], A[p+2], A[p+3]
-		b0 := B[p*n+lo : p*n+hi : p*n+hi]
-		b1 := B[(p+1)*n+lo : (p+1)*n+hi : (p+1)*n+hi]
-		b2 := B[(p+2)*n+lo : (p+2)*n+hi : (p+2)*n+hi]
-		b3 := B[(p+3)*n+lo : (p+3)*n+hi : (p+3)*n+hi]
+		a0, a1, a2, a3 := float64(A[p]), float64(A[p+1]), float64(A[p+2]), float64(A[p+3])
+		b0 := B[p*stride+lo : p*stride+hi : p*stride+hi]
+		b1 := B[(p+1)*stride+lo : (p+1)*stride+hi : (p+1)*stride+hi]
+		b2 := B[(p+2)*stride+lo : (p+2)*stride+hi : (p+2)*stride+hi]
+		b3 := B[(p+3)*stride+lo : (p+3)*stride+hi : (p+3)*stride+hi]
 		for j, v0 := range b0 {
 			v := c[j]
-			v += a0 * v0
-			v += a1 * b1[j]
-			v += a2 * b2[j]
-			v += a3 * b3[j]
+			v += a0 * float64(v0)
+			v += a1 * float64(b1[j])
+			v += a2 * float64(b2[j])
+			v += a3 * float64(b3[j])
 			c[j] = v
 		}
 	}
 	for ; p < k; p++ {
-		ap := A[p]
-		bp := B[p*n+lo : p*n+hi : p*n+hi]
+		ap := float64(A[p])
+		bp := B[p*stride+lo : p*stride+hi : p*stride+hi]
 		for j, bv := range bp {
-			c[j] += ap * bv
+			c[j] += ap * float64(bv)
 		}
 	}
 }
