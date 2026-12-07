@@ -39,6 +39,11 @@ from all shards. On supported Unix systems it maps the files read-only.
 Closing the handle releases every mapping and invalidates the tensor views.
 Use `OpenRaw` to inspect one individual file or `ReadRaw(r)` for a stream.
 
+For large embedding tables, `QuantTensor.GatherRowsF32` decodes selected
+rows into a caller-owned buffer. Qwen4's `per_layer_token_embd.weight` has
+128 features per row. A lookup of 16 model-resolved row IDs decodes 1,152
+encoded bytes in IQ4_NL and writes 2,048 float32 values.
+
 ## Float loaders (20 architectures)
 
 Each loader has a matching `*ToGGUF` inverse (used for round-trip tests and for

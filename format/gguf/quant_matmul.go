@@ -489,68 +489,13 @@ func qMatMul(x *tensor.Tensor, weight []byte, qt QuantType, n, k int, allowF32 b
 		return out, nil
 	}
 
-	// Every supported quant type dequantizes each weight row into ONE reused buffer
-	// rather than a per-row tensor — the n-allocs-per-matmul anti-pattern is gone for all
-	// of them (Q8_0/Q4_0/Q4_K/Q6_K landed first as the common formats; Q2_K/Q3_K/Q5_K —
-	// aggressive quants — complete the set). Fill + dot are byte-for-byte the per-row form.
-	// qt is validated once here (loop-invariant), so the per-ni body below cannot error.
-	switch qt {
-	case TQ1_0, TQ2_0, Q1_0, Q8_0, Q4_0, Q4_1, Q2_K, Q3_K, Q4_K, Q5_K, Q6_K, IQ4_NL, IQ4_XS, IQ3_S, IQ3_XXS, IQ2_XXS, IQ2_XS, IQ2_S, IQ1_S, IQ1_M, MXFP4, BF16:
-	default:
+	// Select the row decoder once and give each worker its own scratch.
+	decode := quantRowDecoder(qt)
+	if decode == nil {
 		return nil, fmt.Errorf("gguf: QMatMul unsupported quant type %d", qt)
 	}
-	// process dequantizes weight row ni into its OWN scratch and writes the disjoint output
-	// column outf[*n+ni] for all m activation rows. Rows ni are independent (per-ni scratch,
-	// disjoint output column, no cross-ni reduction), so chunk-parallel across GOMAXPROCS is
-	// byte-for-byte identical to the serial loop; the default dtype branch reads x read-only.
 	dequantInto := func(scratch []float32, ni int) {
-		rowBits := weight[ni*rowBytes : (ni+1)*rowBytes]
-		switch qt {
-		case BF16:
-			dequantBF16Into(scratch, rowBits)
-		case TQ1_0:
-			dequantTQ1_0Into(scratch, rowBits)
-		case TQ2_0:
-			dequantTQ2_0Into(scratch, rowBits)
-		case Q1_0:
-			dequantQ1_0Into(scratch, rowBits)
-		case Q8_0:
-			dequantQ8_0Into(scratch, rowBits)
-		case Q4_0:
-			dequantQ4_0Into(scratch, rowBits)
-		case Q4_1:
-			dequantQ4_1Into(scratch, rowBits)
-		case Q2_K:
-			dequantQ2_KInto(scratch, rowBits)
-		case Q3_K:
-			dequantQ3_KInto(scratch, rowBits)
-		case Q4_K:
-			dequantQ4_KInto(scratch, rowBits)
-		case Q5_K:
-			dequantQ5_KInto(scratch, rowBits)
-		case Q6_K:
-			dequantQ6_KInto(scratch, rowBits)
-		case IQ4_NL:
-			dequantIQ4_NLInto(scratch, rowBits)
-		case IQ4_XS:
-			dequantIQ4_XSInto(scratch, rowBits)
-		case IQ3_S:
-			dequantIQ3_SInto(scratch, rowBits)
-		case IQ3_XXS:
-			dequantIQ3_XXSInto(scratch, rowBits)
-		case IQ2_XXS:
-			dequantIQ2_XXSInto(scratch, rowBits)
-		case IQ2_XS:
-			dequantIQ2_XSInto(scratch, rowBits)
-		case IQ2_S:
-			dequantIQ2_SInto(scratch, rowBits)
-		case IQ1_S:
-			dequantIQ1_SInto(scratch, rowBits)
-		case IQ1_M:
-			dequantIQ1_MInto(scratch, rowBits)
-		case MXFP4:
-			dequantMXFP4Into(scratch, rowBits)
-		}
+		decode(scratch, weight[ni*rowBytes:(ni+1)*rowBytes])
 	}
 	if allowF32 && xf32 != nil && (qt == Q4_K || qt == Q6_K) {
 		if quantDecodeAMXHalf(xf32, weight, outf, qt, m, n, k, rowBytes) ||
