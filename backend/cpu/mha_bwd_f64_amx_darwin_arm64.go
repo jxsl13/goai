@@ -122,9 +122,7 @@ func mhaAMXScoreAdjoint(q, g, p, ds, packedK, packedV, left []float64, geo mhaGe
 					}
 				}
 				sum := simd.ExpSumF64Exact(pr[:end], pr[:end], peak)
-				for j := range pr[:end] {
-					pr[j] /= sum
-				}
+				divideAttentionRow(pr[:end], sum)
 			}
 			var dot float64
 			for j, a := range pr[:end] {
