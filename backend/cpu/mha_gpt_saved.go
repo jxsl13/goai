@@ -43,7 +43,7 @@ type gptSavedAttention struct {
 
 func (b *gptAttentionBackend) retain(q, k, v *tensor.Tensor, attrs backend.AttnAttrs, g mhaGeo) *gptSavedAttention {
 	// Forward bands must divide the retained backward-band layout.
-	if !mhaAcceleratedBand(g) || mhaBandAccelerateView == nil || g.sq < 1024 ||
+	if !mhaAcceleratedBand(g) || mhaBandAccelerateView == nil || g.sq < 1024 || g.sq != g.sk ||
 		mhaBwdBandRows%mhaFwdBandRows != 0 || attrs.Scale != 1 {
 		return nil
 	}
