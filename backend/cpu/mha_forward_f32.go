@@ -1,0 +1,37 @@
+package cpu
+
+import "github.com/jxsl13/goai/internal/simd"
+
+// mhaForwardF32Native reuses the four-lane scores and keeps the value
+// accumulators in float64 until the output store.
+func mhaForwardF32Native(q, k, v, out []float32, geo mhaGeo) bool {
+	kernels := mhaF32Vector
+	dk := geo.dk
+	if kernels == nil || geo.sq < 128 || geo.sk < 128 || dk < 32 || dk%32 != 0 ||
+		geo.slopes != nil || !(geo.scale > 0 && geo.scale <= 1) ||
+		!mhaFiniteInputs(q[:geo.sq*geo.dm], k[:geo.sk*geo.kvDM], v[:geo.sk*geo.kvDM]) {
+		return false
+	}
+	parallelWork(geo.heads*geo.sq, geo.sk*dk, func(lo, hi int) {
+		row := make([]float64, geo.sk)
+		for t := lo; t < hi; t++ {
+			h, i := t/geo.sq, t%geo.sq
+			jmin, jmax := geo.bounds(i)
+			qbase := i*geo.dm + h*dk
+			dst := out[qbase:][:dk]
+			if jmin == jmax {
+				clear(dst)
+				continue
+			}
+			kvOff := (h / geo.rep) * dk
+			peak := kernels.scoreRow(row, q[qbase:][:dk], k, geo, jmin, jmax, kvOff)
+			weights := row[jmin:jmax]
+			sum := simd.ExpSumF64(weights, weights, peak)
+			for j := range weights {
+				weights[j] /= sum
+			}
+			kernels.weightedValues(&dst[0], &v[jmin*geo.kvDM+kvOff], &weights[0], dk, geo.kvDM, len(weights))
+		}
+	})
+	return true
+}

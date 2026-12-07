@@ -106,7 +106,8 @@ func mhaKernelCPU(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs
 		mhaFwdGemmF32Saved(qc.Storage().F32(), kc.Storage().F32(), vc.Storage().F32(), out.Storage().F32(), geo, saved)
 	default:
 		qf, kf, vf, dst := qc.Storage().F32(), kc.Storage().F32(), vc.Storage().F32(), out.Storage().F32()
-		if !singleKeyDecodeF32(qf, kf, vf, dst, geo) && !groupedDecodeF32(qf, kf, vf, dst, geo) {
+		if !singleKeyDecodeF32(qf, kf, vf, dst, geo) && !groupedDecodeF32(qf, kf, vf, dst, geo) &&
+			!mhaForwardF32Native(qf, kf, vf, dst, geo) {
 			mhaFwd(qf, kf, vf, dst, geo)
 		}
 	}
@@ -1171,7 +1172,7 @@ type mhaBwdScratch struct {
 // mhaBwdHead runs the backward for query head h: writes head h's dQ columns
 // and ACCUMULATES (+=, ascending i) its dK/dV contributions into the seq×dk
 // f64 buffers dkAcc/dvAcc. f64 accumulation throughout (§V10).
-func mhaBwdHead[T float32 | float64](q, k, v, g, dQ []T, dkAcc, dvAcc []float64, sc *mhaBwdScratch, geo mhaGeo, h int, isF32 bool, kernels *mhaBackwardF32Kernels) {
+func mhaBwdHead[T float32 | float64](q, k, v, g, dQ []T, dkAcc, dvAcc []float64, sc *mhaBwdScratch, geo mhaGeo, h int, isF32 bool, kernels *mhaF32Kernels) {
 	seq, dk, dm, kvDM := geo.sq, geo.dk, geo.dm, geo.kvDM
 	causal, window, scale, slopes := geo.causal, geo.window, geo.scale, geo.slopes
 	kvOff := (h / geo.rep) * dk
@@ -1376,12 +1377,12 @@ func mhaBwd[T float32 | float64](q, k, v, g, dQ, dK, dV []T, geo mhaGeo) {
 	_, isF32 := any(q).([]float32) // dot4 + partial regrouping fit the f32 budget only
 	// Finite operands and bounded scaling keep the vector loops on the
 	// same arithmetic path. The scalar loops preserve exceptional results.
-	var kernels *mhaBackwardF32Kernels
-	if isF32 && mhaBackwardF32Vector != nil && seq >= 128 && dk >= 16 && dk%4 == 0 &&
+	var kernels *mhaF32Kernels
+	if isF32 && mhaF32Vector != nil && seq >= 128 && dk >= 16 && dk%4 == 0 &&
 		geo.slopes == nil && geo.scale > 0 && geo.scale <= 1 &&
 		mhaFiniteInputs(any(q).([]float32)[:seq*geo.dm], any(k).([]float32)[:seq*kvDM],
 			any(v).([]float32)[:seq*kvDM], any(g).([]float32)[:seq*geo.dm]) {
-		kernels = mhaBackwardF32Vector
+		kernels = mhaF32Vector
 	}
 
 	if rep > 1 && !isF32 {
@@ -1467,13 +1468,14 @@ func init() {
 	std.add(backend.OpMHABackward, tensor.F64, mhaBackwardKernelCPU)
 }
 
-type mhaBackwardF32Kernels struct {
-	keys   func(k, q *float32, dq, dkAcc *float64, dk, stride int, d0, d1, d2, d3 float64)
-	values func(v, grad *float32, dv, dA *float64, dk, stride int, a0, a1, a2, a3 float64)
-	scores func(q, k *float32, scores *float64, dk, stride, count int)
+type mhaF32Kernels struct {
+	keys           func(k, q *float32, dq, dkAcc *float64, dk, stride int, d0, d1, d2, d3 float64)
+	values         func(v, grad *float32, dv, dA *float64, dk, stride int, a0, a1, a2, a3 float64)
+	scores         func(q, k *float32, scores *float64, dk, stride, count int)
+	weightedValues func(out, values *float32, weights *float64, dk, stride, count int)
 }
 
-var mhaBackwardF32Vector *mhaBackwardF32Kernels
+var mhaF32Vector *mhaF32Kernels
 
 func mhaFiniteInputs(inputs ...[]float32) bool {
 	for _, input := range inputs {
@@ -1486,7 +1488,7 @@ func mhaFiniteInputs(inputs ...[]float32) bool {
 	return true
 }
 
-func (kernels *mhaBackwardF32Kernels) scoreRow(scores []float64, q, k []float32, geo mhaGeo, jmin, jmax, kvOff int) float64 {
+func (kernels *mhaF32Kernels) scoreRow(scores []float64, q, k []float32, geo mhaGeo, jmin, jmax, kvOff int) float64 {
 	count := (jmax - jmin) &^ 3
 	if count != 0 {
 		kernels.scores(&q[0], &k[jmin*geo.kvDM+kvOff], &scores[jmin], geo.dk, geo.kvDM, count)
