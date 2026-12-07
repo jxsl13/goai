@@ -32,7 +32,23 @@ func gemmF64AMXCompute(a, b, out *tensor.Tensor, m, k, n int) bool {
 	if !okA || !okB {
 		return false
 	}
-	x, w, c := a.Storage().F64()[a.Offset():], b.Storage().F64()[b.Offset():], out.Storage().F64()
+	x := a.Storage().F64()[a.Offset():]
+	product := amxProjection[float64]{
+		weight: b.Storage().F64()[b.Offset():], stride: ldb, featureMajor: !transposedB,
+		out: out.Storage().F64(),
+	}
+	runF64AMX(x, lda, transposedA, m, k, n, []amxProjection[float64]{product})
+	return true
+}
+
+type amxProjection[T float32 | float64] struct {
+	weight, out  []T
+	stride       int
+	featureMajor bool
+}
+
+func runF64AMX(x []float64, stride int, featureMajor bool, m, k, n int, projections []amxProjection[float64]) {
+	const rowTile, columnTile = 16, 32
 	left := borrowF64AMXScratch(m * k)
 	defer releaseF64AMXScratch(left)
 	packed := alignF64GemmPanel(*left, m*k)
@@ -40,23 +56,24 @@ func gemmF64AMXCompute(a, b, out *tensor.Tensor, m, k, n int) bool {
 		for tile := lo; tile < hi; tile++ {
 			row := tile * rowTile
 			panel := packed[row*k:][:rowTile*k]
-			packF64AMXPanel(panel, x, row, rowTile, k, lda, transposedA)
+			packF64AMXPanel(panel, x, row, rowTile, k, stride, featureMajor)
 		}
 	})
 	// Each worker owns disjoint columns and reuses a single right panel.
-	parallelWork(n/columnTile, columnTile*m*k, func(lo, hi int) {
+	columns := n / columnTile
+	parallelWork(columns*len(projections), columnTile*m*k, func(lo, hi int) {
 		buffer := getF64GemmPack(k*columnTile + 32)
 		defer putF64GemmPack(buffer)
 		panel := alignF64GemmPanel(*buffer, k*columnTile)
 		for tile := lo; tile < hi; tile++ {
-			col := tile * columnTile
-			packF64AMXPanel(panel, w, col, columnTile, k, ldb, !transposedB)
+			projection := projections[tile/columns]
+			col := tile % columns * columnTile
+			packF64AMXPanel(panel, projection.weight, col, columnTile, k, projection.stride, projection.featureMajor)
 			for row := 0; row < m; row += rowTile {
-				bf16amx.TileF64(&packed[row*k], &panel[0], &c[row*n+col], k, n)
+				bf16amx.TileF64(&packed[row*k], &panel[0], &projection.out[row*n+col], k, n)
 			}
 		}
 	})
-	return true
 }
 
 //go:noescape
