@@ -10,8 +10,8 @@ import (
 )
 
 func TestPortableARM64AttentionBackwardMatchesScalar(t *testing.T) {
-	native := mhaBackwardF32Vector
-	t.Cleanup(func() { mhaBackwardF32Vector = native })
+	native := mhaF32Vector
+	t.Cleanup(func() { mhaF32Vector = native })
 	const heads, rep, dk = 4, 2, 36
 	for _, scenario := range []struct {
 		name      string
@@ -51,7 +51,7 @@ func TestPortableARM64AttentionBackwardMatchesScalar(t *testing.T) {
 				mhaBwd(q, k, v, g, dq, dk, dv, geo)
 				return [3][]float32{dq, dk, dv}
 			}
-			mhaBackwardF32Vector = nil
+			mhaF32Vector = nil
 			want := run()
 			checked := *native
 			var calls atomic.Int64
@@ -59,7 +59,7 @@ func TestPortableARM64AttentionBackwardMatchesScalar(t *testing.T) {
 				calls.Add(1)
 				native.scores(q, k, scores, dk, stride, count)
 			}
-			mhaBackwardF32Vector = &checked
+			mhaF32Vector = &checked
 			got := run()
 			if (calls.Load() == 0) != scenario.nonfinite {
 				t.Fatalf("native score calls = %d with nonfinite input = %v", calls.Load(), scenario.nonfinite)

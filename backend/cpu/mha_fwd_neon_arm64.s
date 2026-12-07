@@ -1,0 +1,75 @@
+//go:build !goexperiment.simd
+
+#include "textflag.h"
+
+// The element form of float64 FMLA broadcasts V31.D[0] across both lanes.
+#define MHA_WEIGHTED_FMA(SRC, LO, HI) \
+	VFCVTL SRC.S2, V24.D2; \
+	VFCVTL2 SRC.S4, V25.D2; \
+	WORD $(0x4fdf1000 | 24<<5 | LO); \
+	WORD $(0x4fdf1000 | 25<<5 | HI)
+
+#define MHA_WEIGHTED_STORE(LO, HI) \
+	VFCVTN LO.D2, V24.S2; \
+	VFCVTN2 HI.D2, V24.S4; \
+	VST1.P [V24.S4], 16(R0)
+
+// Sum 32 output features at a time, keeping each feature's key order.
+TEXT ·mhaWeightedValuesF32NEON(SB), NOSPLIT, $0-48
+	MOVD out+0(FP), R0
+	MOVD values+8(FP), R1
+	MOVD weights+16(FP), R2
+	MOVD dk+24(FP), R3
+	MOVD stride+32(FP), R4
+	MOVD count+40(FP), R5
+	LSL $2, R4, R4
+	SUB $128, R4, R4
+
+feature_tile:
+	MOVD R1, R6
+	MOVD R2, R7
+	MOVD R5, R8
+	VMOVI $0, V0.B16
+	VMOVI $0, V1.B16
+	VMOVI $0, V2.B16
+	VMOVI $0, V3.B16
+	VMOVI $0, V4.B16
+	VMOVI $0, V5.B16
+	VMOVI $0, V6.B16
+	VMOVI $0, V7.B16
+	VMOVI $0, V8.B16
+	VMOVI $0, V9.B16
+	VMOVI $0, V10.B16
+	VMOVI $0, V11.B16
+	VMOVI $0, V12.B16
+	VMOVI $0, V13.B16
+	VMOVI $0, V14.B16
+	VMOVI $0, V15.B16
+value_row:
+	FMOVD.P 8(R7), F31
+	VLD1.P 64(R6), [V16.S4, V17.S4, V18.S4, V19.S4]
+	MHA_WEIGHTED_FMA(V16, 0, 1)
+	MHA_WEIGHTED_FMA(V17, 2, 3)
+	MHA_WEIGHTED_FMA(V18, 4, 5)
+	MHA_WEIGHTED_FMA(V19, 6, 7)
+	VLD1.P 64(R6), [V16.S4, V17.S4, V18.S4, V19.S4]
+	MHA_WEIGHTED_FMA(V16, 8, 9)
+	MHA_WEIGHTED_FMA(V17, 10, 11)
+	MHA_WEIGHTED_FMA(V18, 12, 13)
+	MHA_WEIGHTED_FMA(V19, 14, 15)
+	ADD R4, R6, R6
+	SUBS $1, R8
+	BNE value_row
+
+	MHA_WEIGHTED_STORE(V0, V1)
+	MHA_WEIGHTED_STORE(V2, V3)
+	MHA_WEIGHTED_STORE(V4, V5)
+	MHA_WEIGHTED_STORE(V6, V7)
+	MHA_WEIGHTED_STORE(V8, V9)
+	MHA_WEIGHTED_STORE(V10, V11)
+	MHA_WEIGHTED_STORE(V12, V13)
+	MHA_WEIGHTED_STORE(V14, V15)
+	ADD $128, R1, R1
+	SUBS $32, R3
+	BNE feature_tile
+	RET
