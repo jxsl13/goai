@@ -467,6 +467,9 @@ func TestMHABwdCausalFrozenCurrentExact(t *testing.T) {
 		}
 	}
 
+	// The CI guard compares its RUN and PASS records against this fixture count.
+	t.Logf("MHA_ORACLE_CASES %d", len(cases))
+
 	var totals frozenMhaCompareCounts
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

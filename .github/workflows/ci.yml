@@ -554,16 +554,21 @@ jobs:
             "$output_path" >"$run_raw_path"
           awk '$1 == "---" && $2 == "PASS:" && $3 ~ /^TestMHABwdCausalFrozenCurrentExact\/[^[:space:]]+$/ { print $3 }' \
             "$output_path" >"$pass_raw_path"
+          expected_cases="$(awk '$1 ~ /^mha_bwd_causal_test[.]go:[0-9]+:$/ && $2 == "MHA_ORACLE_CASES" && NF == 3 && $3 ~ /^[1-9][0-9]*$/ { print $3 }' "$output_path")"
+          if [[ ! "$expected_cases" =~ ^[1-9][0-9]*$ ]]; then
+            echo 'strict MHA backward oracle guard: expected exactly one positive fixture count' >&2
+            exit 1
+          fi
           run_count="$(awk 'END { print NR }' "$run_raw_path")"
           pass_count="$(awk 'END { print NR }' "$pass_raw_path")"
-          [ "$run_count" -eq 44 ] || { echo "strict MHA backward oracle guard: child RUN count=$run_count, want 44" >&2; exit 1; }
-          [ "$pass_count" -eq 44 ] || { echo "strict MHA backward oracle guard: child PASS count=$pass_count, want 44" >&2; exit 1; }
+          [ "$run_count" -eq "$expected_cases" ] || { echo "strict MHA backward oracle guard: child RUN count=$run_count, want $expected_cases" >&2; exit 1; }
+          [ "$pass_count" -eq "$expected_cases" ] || { echo "strict MHA backward oracle guard: child PASS count=$pass_count, want $expected_cases" >&2; exit 1; }
           LC_ALL=C sort -u "$run_raw_path" >"$run_names_path"
           LC_ALL=C sort -u "$pass_raw_path" >"$pass_names_path"
           run_distinct="$(awk 'END { print NR }' "$run_names_path")"
           pass_distinct="$(awk 'END { print NR }' "$pass_names_path")"
-          [ "$run_distinct" -eq 44 ] || { echo "strict MHA backward oracle guard: distinct child RUN count=$run_distinct, want 44" >&2; exit 1; }
-          [ "$pass_distinct" -eq 44 ] || { echo "strict MHA backward oracle guard: distinct child PASS count=$pass_distinct, want 44" >&2; exit 1; }
+          [ "$run_distinct" -eq "$expected_cases" ] || { echo "strict MHA backward oracle guard: distinct child RUN count=$run_distinct, want $expected_cases" >&2; exit 1; }
+          [ "$pass_distinct" -eq "$expected_cases" ] || { echo "strict MHA backward oracle guard: distinct child PASS count=$pass_distinct, want $expected_cases" >&2; exit 1; }
           cmp -s "$run_names_path" "$pass_names_path" || {
             echo 'strict MHA backward oracle guard: child RUN/PASS name sets differ' >&2
             exit 1
