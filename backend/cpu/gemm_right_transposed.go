@@ -132,7 +132,7 @@ func packedRightF64(a *tensor.Tensor, weights, dst []float64, m, k, n, ldb int) 
 	// The band kernels consume dense rows. Materialize the smaller left
 	// operand when needed, including a non-unit leading dimension.
 	a = matContiguous(a)
-	x := a.Storage().F64()
+	x := a.Storage().F64()[a.Offset():][:m*k]
 	const width = 8
 	parallelWork((n+width-1)/width, width*m*k, func(lo, hi int) {
 		scratch := getF64((m + k) * width)
