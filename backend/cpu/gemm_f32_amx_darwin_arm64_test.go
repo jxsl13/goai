@@ -12,5 +12,10 @@ func TestFloat32AMXMatchesPortable(t *testing.T) {
 	if !bf16amx.Available() {
 		t.Skip("physical M2 AMX is unavailable")
 	}
-	testWidenedMatMulBits(t, matmulWidenedF32AMX, 64, 261, 160)
+	t.Run("one tile", func(t *testing.T) {
+		testWidenedMatMulBits(t, matmulWidenedF32AMX, 16, 35, 32)
+	})
+	t.Run("multiple tiles", func(t *testing.T) {
+		testWidenedMatMulBits(t, matmulWidenedF32AMX, 64, 261, 160)
+	})
 }

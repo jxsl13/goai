@@ -12,7 +12,7 @@ import (
 // accumulation in feature order. Widening makes each finite product exact.
 func matmulWidenedF32AMX(a, b, out *tensor.Tensor, m, k, n int) bool {
 	const rowTile, columnTile = 16, 32
-	if !bf16amx.Available() || m < 64 || n < 128 || k < 64 || m%rowTile != 0 || n%columnTile != 0 {
+	if !bf16amx.Available() || m < rowTile || n < columnTile || k < 32 || m%rowTile != 0 || n%columnTile != 0 {
 		return false
 	}
 	lda, transposedA, okA := hostmatmul.BLASLayout(a)
@@ -40,12 +40,7 @@ func matmulWidenedF32AMX(a, b, out *tensor.Tensor, m, k, n int) bool {
 			packWidenedAMXPanel(panel, w, col, columnTile, k, ldb, !transposedB)
 			for row := 0; row < m; row += rowTile {
 				bf16amx.TileF64(&packed[row*k], &panel[0], &result[0], k, columnTile)
-				for i := range rowTile {
-					dst := c[(row+i)*n+col:][:columnTile]
-					for j, v := range result[i*columnTile:][:columnTile] {
-						dst[j] = float32(v)
-					}
-				}
+				narrowAMXTileF32(&c[row*n+col], &result[0], n)
 			}
 		}
 	})
@@ -58,23 +53,26 @@ func matmulWidenedF32AMX(a, b, out *tensor.Tensor, m, k, n int) bool {
 	return true
 }
 
+//go:noescape
+func packWidenedAMXRows(dst *float64, src *float32, width, features, stride int)
+
+//go:noescape
+func packWidenedAMXTranspose(dst *float64, src *float32, width, features, stride int)
+
+//go:noescape
+func narrowAMXTileF32(dst *float32, src *float64, stride int)
+
 func packWidenedAMXPanel(dst []float64, src []float32, start, width, features, stride int, featureMajor bool) {
 	if featureMajor {
-		for p := range features {
-			row := dst[p*width:][:width]
-			for i, v := range src[p*stride+start:][:width] {
-				row[i] = float64(v)
-			}
-		}
+		packWidenedAMXRows(&dst[0], &src[start], width, features, stride)
 		return
 	}
-	const featuresPerBlock = 128
-	for block := 0; block < features; block += featuresPerBlock {
-		end := min(block+featuresPerBlock, features)
-		for i := range width {
-			for p, v := range src[(start+i)*stride+block:][:end-block] {
-				dst[(block+p)*width+i] = float64(v)
-			}
+	prefix := features &^ 3
+	packWidenedAMXTranspose(&dst[0], &src[start*stride], width, prefix, stride)
+	for p := prefix; p < features; p++ {
+		row := dst[p*width:][:width]
+		for i := range row {
+			row[i] = float64(src[(start+i)*stride+p])
 		}
 	}
 }
