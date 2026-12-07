@@ -7,8 +7,8 @@ import (
 	"github.com/jxsl13/goai/tensor"
 )
 
-// F64 GELU/SiLU backward (VJP) CPU kernels. The F32 VJPs ride vectorized SIMD kernels (registered
-// under vexpF32Fast), but the F64 variants had NO CPU kernel and fell to the single-threaded reference
+// F64 GELU/SiLU backward (VJP) CPU kernels. The F32 VJPs use SIMD when selected by the build.
+// The F64 variants previously fell to the single-threaded reference
 // — a hot cpu→ref fallback on the F64 training path (GELU-backward was ~19% of the GPT step; SiLU-
 // backward is the SwiGLU-FFN VJP on every Llama/Qwen/Mistral layer). The per-element work is a real
 // erf/exp (GELU) or a stable sigmoid (SiLU), i.e. compute-bound, so fanning the flat range across cores

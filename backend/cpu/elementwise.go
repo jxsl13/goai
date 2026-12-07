@@ -316,24 +316,23 @@ func geluKernelCPU(ctx *backend.Context, in []*tensor.Tensor, _ backend.Attrs) (
 	return []*tensor.Tensor{out}, nil
 }
 
-// geluBackwardKernelCPU is the arm64 perf-build F32 GELU VJP (§T664): dx =
-// g·(Φ(x) + x·φ(x)) evaluated f32-native through the NEON vgeluGrad pipeline
-// (vexp.go / vexp_arm64.s) — the same AS-7.1.26 erf + shared e^(−x²/2) the
-// forward vgelu path uses, so ONE exp feeds both terms. gelu_backward was
-// 18.9% of the f32 GPT training step as the scalar-f64 ref fallback (§V22
-// op-profile). Formula identical to ref's geluGrad (§T353); only the
-// evaluation is vectorized, riding the ADR-0021 f32 tolerant-parity budget
-// (TestGeluGradF32Accuracy). Registered ONLY when vexpNeon and ONLY for F32 —
-// the default build and amd64 keep the untouched ref fallback bit-for-bit,
-// and so does F64 on this build. A mixed-dtype or mismatched-shape input pair
-// is handed to the reference kernel unchanged.
+// geluBackwardKernelCPU evaluates the float32 GELU derivative on disjoint
+// worker ranges. The default build keeps the reference's float64 formula.
 func geluBackwardKernelCPU(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs) ([]*tensor.Tensor, error) {
 	if len(in) == 2 && in[0].Dtype() == tensor.F32 && in[1].Dtype() == tensor.F32 &&
 		in[1].Shape().Equal(in[0].Shape()) {
 		xc, gc := in[0].Contiguous(), in[1].Contiguous()
 		dx := tensor.NewOn(ctx.Device(), tensor.F32, in[0].Shape())
 		xs, gs, ds := xc.Storage().F32(), gc.Storage().F32(), dx.Storage().F32()
-		parallel(len(ds), func(lo, hi int) { vgeluGradF32(ds[lo:hi], xs[lo:hi], gs[lo:hi]) })
+		if vexpF32Fast {
+			parallel(len(ds), func(lo, hi int) { vgeluGradF32(ds[lo:hi], xs[lo:hi], gs[lo:hi]) })
+		} else {
+			parallelWork(len(ds), 8, func(lo, hi int) {
+				for i := lo; i < hi; i++ {
+					ds[i] = float32(geluGradF64(float64(xs[i]), float64(gs[i])))
+				}
+			})
+		}
 		return []*tensor.Tensor{dx}, nil
 	}
 	return backend.Execute(ctx.WithBackend(backend.Reference()).WithRecorder(nil), backend.OpGELUBackward, in, attrs)
@@ -740,32 +739,32 @@ func softCapKernelCPU(ctx *backend.Context, in []*tensor.Tensor, attrs backend.A
 	return nil, fmt.Errorf("cpu: softcap unsupported dtype %v", xc.Dtype())
 }
 
-// siluBackwardKernelCPU is the arm64 perf-build F32 SiLU VJP (§T665): dx =
-// g·silu'(x) evaluated f32-native through the NEON vsiluGrad pipeline
-// (vexp.go / vexp_arm64.s) — one exp per element instead of the ref
-// fallback's serial scalar f64 sigmoid. Formula identical to ref's
-// siluBackwardKernel (§T362); only the evaluation is vectorized, riding the
-// ADR-0021 f32 tolerant-parity budget (TestSiluGradF32Accuracy). Registered
-// ONLY when vexpNeon and ONLY for F32 — the default build and amd64 keep the
-// untouched ref fallback bit-for-bit, and so does F64 on this build. A
-// mixed-dtype or mismatched-shape input pair is handed to the reference
-// kernel unchanged.
+// siluBackwardKernelCPU evaluates the float32 SiLU derivative in parallel.
+// The default build uses the same stable sigmoid and operation order as ref.
 func siluBackwardKernelCPU(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs) ([]*tensor.Tensor, error) {
 	if len(in) == 2 && in[0].Dtype() == tensor.F32 && in[1].Dtype() == tensor.F32 &&
 		in[1].Shape().Equal(in[0].Shape()) {
 		xc, gc := in[0].Contiguous(), in[1].Contiguous()
 		dx := tensor.NewOn(ctx.Device(), tensor.F32, in[0].Shape())
 		xs, gs, ds := xc.Storage().F32(), gc.Storage().F32(), dx.Storage().F32()
-		parallelSiLU(len(ds), func(lo, hi int) { vsiluGradF32(ds[lo:hi], xs[lo:hi], gs[lo:hi]) })
+		if vexpF32Fast {
+			parallelSiLU(len(ds), func(lo, hi int) { vsiluGradF32(ds[lo:hi], xs[lo:hi], gs[lo:hi]) })
+		} else {
+			parallelWork(len(ds), 8, func(lo, hi int) {
+				for i := lo; i < hi; i++ {
+					x := float64(xs[i])
+					sigmoid := stableSigmoid64(x)
+					ds[i] = float32(float64(gs[i]) * sigmoid * (1 + x*(1-sigmoid)))
+				}
+			})
+		}
 		return []*tensor.Tensor{dx}, nil
 	}
 	return backend.Execute(ctx.WithBackend(backend.Reference()).WithRecorder(nil), backend.OpSiLUBackward, in, attrs)
 }
 
-// softplusBackwardKernelCPU computes dx = g·softplus'(x) = g·σ(x). The F64 case
-// (Mamba/Jamba Δ backward) runs vsoftplusGradF64 over parallel chunks: four-wide
-// AVX2 on amd64 or the shared two-lane NEON logistic leaf plus an in-place g
-// multiply on arm64. Other dtypes fall back to the reference kernel.
+// softplusBackwardKernelCPU computes g·σ(x) in parallel. The default
+// float32 build uses the reference's float64 stable sigmoid.
 func softplusBackwardKernelCPU(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs) ([]*tensor.Tensor, error) {
 	if len(in) == 2 && in[0].Dtype() == tensor.F64 && in[1].Dtype() == tensor.F64 &&
 		in[1].Shape().Equal(in[0].Shape()) {
@@ -780,7 +779,15 @@ func softplusBackwardKernelCPU(ctx *backend.Context, in []*tensor.Tensor, attrs 
 		xc, gc := in[0].Contiguous(), in[1].Contiguous()
 		dx := tensor.NewOn(ctx.Device(), tensor.F32, in[0].Shape())
 		xs, gs, ds := xc.Storage().F32(), gc.Storage().F32(), dx.Storage().F32()
-		parallel(len(ds), func(lo, hi int) { vsoftplusGradF32(ds[lo:hi], xs[lo:hi], gs[lo:hi]) })
+		if vexpF32Fast {
+			parallel(len(ds), func(lo, hi int) { vsoftplusGradF32(ds[lo:hi], xs[lo:hi], gs[lo:hi]) })
+		} else {
+			parallelWork(len(ds), 8, func(lo, hi int) {
+				for i := lo; i < hi; i++ {
+					ds[i] = float32(float64(gs[i]) * stableSigmoid64(float64(xs[i])))
+				}
+			})
+		}
 		return []*tensor.Tensor{dx}, nil
 	}
 	return backend.Execute(ctx.WithBackend(backend.Reference()).WithRecorder(nil), backend.OpSoftplusBackward, in, attrs)
@@ -995,18 +1002,9 @@ func init() {
 	std.add(backend.OpSoftCap, tensor.F64, softCapKernelCPU)
 	std.add(backend.OpSoftCap, tensor.F32, softCapKernelCPU)
 
-	if vexpF32Fast {
-		// SIMD perf build, F32 only (§T664/§T665): the vectorized GELU and SiLU VJPs
-		// — 4-wide NEON on arm64, 8-wide AVX2 on amd64. gelu_backward was 18.9% of
-		// the f32 GPT training step; silu_backward is the SwiGLU-FFN VJP on every
-		// Llama/Qwen/Mistral layer. The plain build keeps the ref fallbacks.
-		std.add(backend.OpGELUBackward, tensor.F32, geluBackwardKernelCPU)
-		std.add(backend.OpSiLUBackward, tensor.F32, siluBackwardKernelCPU)
-		// Softplus VJP (dx = g·σ(x)) — the Mamba/Jamba Δ, Griffin/Hymba gate, and focal-loss
-		// backward; forward vsoftplusF32 + the silu/gelu backward F32 kernels above all shipped,
-		// this was the one sibling left on the serial ref fallback.
-		std.add(backend.OpSoftplusBackward, tensor.F32, softplusBackwardKernelCPU)
-	}
+	std.add(backend.OpGELUBackward, tensor.F32, geluBackwardKernelCPU)
+	std.add(backend.OpSiLUBackward, tensor.F32, siluBackwardKernelCPU)
+	std.add(backend.OpSoftplusBackward, tensor.F32, softplusBackwardKernelCPU)
 }
 
 // broadcastRuns materializes a broadcast by hoisting the INNERMOST axis out of the
