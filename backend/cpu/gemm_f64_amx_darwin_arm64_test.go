@@ -28,7 +28,12 @@ func TestFloat64AMXMatchesPortable(t *testing.T) {
 		{name: "NaN payload replay", a: []float64{math.Inf(1), math.Inf(-1), math.Float64frombits(0x7ff8000000000034), -0.125, 0}, b: []float64{1.5, 0, math.Float64frombits(0x7ff8000000000056), -3.1}},
 	} {
 		t.Run(values.name, func(t *testing.T) {
-			const m, k, n = 64, 131, 160
+			t.Parallel()
+			const m, n = 64, 160
+			k := 131
+			if values.transposedB {
+				k = 261
+			}
 			rng := rand.New(rand.NewPCG(4, 21))
 			view := func(rows, cols int, transposed bool, values []float64) *tensor.Tensor {
 				if transposed {
