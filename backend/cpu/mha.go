@@ -146,18 +146,11 @@ func mhaFwdGemmF32Saved(q, k, v, out []float32, g mhaGeo, saved *gptSavedAttenti
 	defer putF32(ktP)
 	defer putF32(vhP)
 	kt, vh := *ktP, *vhP
-	parallelWork(kvHeads*sk, 2*dk, func(lo, hi int) {
-		for t := lo; t < hi; t++ {
-			kv, j := t/sk, t%sk
-			base := j*kvDM + kv*dk
-			kr := k[base : base+dk : base+dk]
-			kth := kt[kv*dk*sk:]
-			for d, kvv := range kr {
-				kth[d*sk+j] = kvv
-			}
-			copy(vh[kv*sk*dk+j*dk:kv*sk*dk+(j+1)*dk], v[base:base+dk])
-		}
-	})
+	span := dk * sk
+	mhaPackHeadMatrices(sk, dk, kvDM, kvHeads,
+		mhaHeadPack{src: k, dst: kt, headStride: span, transpose: true},
+		mhaHeadPack{src: v, dst: vh, headStride: span},
+	)
 	// Dynamic band scheduling (the NEON gemm entry's scheme): static equal
 	// chunks leave the wall clock to the slowest worker — the causal work
 	// (score-gemm columns and softmax exps) grows with the row index, and the
@@ -767,28 +760,15 @@ func mhaBwdGemmF32Saved(q, k, v, g, dQ, dK, dV []float32, geo mhaGeo, saved *gpt
 	defer putF32(packP)
 	pack := *packP
 	span := dk * seq
-	kvStride := kSections * span
-	parallelWork(kvHeads*seq, kSections*dk, func(lo, hi int) {
-		for t := lo; t < hi; t++ {
-			kv, j := t/seq, t%seq
-			base := j*kvDM + kv*dk
-			kr := k[base:][:dk]
-			vr := v[base:][:dk]
-			vt := pack[kv*kvStride+(kSections-2)*span:]
-			if kSections == 3 {
-				kt := pack[kv*kvStride:]
-				for d := range dk {
-					kt[d*seq+j] = kr[d]
-					vt[d*seq+j] = vr[d]
-				}
-			} else {
-				for d := range dk {
-					vt[d*seq+j] = vr[d]
-				}
-			}
-			copy(pack[kv*kvStride+(kSections-1)*span+j*dk:][:dk], kr)
-		}
-	})
+	headStride := kSections * span
+	valueT := mhaHeadPack{src: v, dst: pack[(kSections-2)*span:], headStride: headStride, transpose: true}
+	keyRows := mhaHeadPack{src: k, dst: pack[(kSections-1)*span:], headStride: headStride}
+	if saved == nil {
+		keyT := mhaHeadPack{src: k, dst: pack, headStride: headStride, transpose: true}
+		mhaPackHeadMatrices(seq, dk, kvDM, kvHeads, keyT, valueT, keyRows)
+	} else {
+		mhaPackHeadMatrices(seq, dk, kvDM, kvHeads, valueT, keyRows)
+	}
 
 	bands := (seq + mhaBwdBandRows - 1) / mhaBwdBandRows
 	// Bands preceding a key's first visible query contribute only
