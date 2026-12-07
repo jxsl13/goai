@@ -3,6 +3,9 @@ package cpu
 import "github.com/jxsl13/goai/tensor"
 
 func matmulLeftTransposedNarrow(a, b, out *tensor.Tensor, m, k, n int) bool {
+	if n == 4 && gemmLeftTransposedQuad(a, b, out, m, k) {
+		return validNarrowMatmulResult(out)
+	}
 	bt, err := b.Transpose(0, 1)
 	if err != nil {
 		return false
@@ -16,8 +19,16 @@ func matmulLeftTransposedNarrow(a, b, out *tensor.Tensor, m, k, n int) bool {
 	dst := out.Storage().F32()[:m*n]
 	gemmLeftTransposedNarrow(a.Storage().F32()[a.Offset():], bt.Storage().F32()[bt.Offset():],
 		dst, a.Strides()[1], m, k, n)
+	return validNarrowMatmulResult(out)
+}
+
+func validNarrowMatmulResult(out *tensor.Tensor) bool {
+	// Float64 is checked by the caller, which also handles its AMX route.
+	if out.Dtype() != tensor.F32 {
+		return true
+	}
 	// Swapped multiplication operands can select different NaN payloads.
-	for _, value := range dst {
+	for _, value := range out.Storage().F32()[:out.Numel()] {
 		if value != value {
 			return false
 		}
