@@ -12,6 +12,7 @@ import (
 func init() {
 	if bf16amx.Available() {
 		mhaForwardF64AMX = mhaForwardF64AMXCompute
+		mhaBackwardF64AMX = mhaBackwardF64AMXCompute
 	}
 }
 
