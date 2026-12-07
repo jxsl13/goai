@@ -1,5 +1,3 @@
-//go:build arm64 && goexperiment.simd
-
 package cpu
 
 import (
