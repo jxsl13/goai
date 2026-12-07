@@ -16,7 +16,7 @@ func mhaForwardVector[T float32 | float64](q, k, v, out []T, geo mhaGeo, kernels
 		return false
 	}
 	parallelWork(geo.heads*geo.sq, geo.sk*dk, func(lo, hi int) {
-		row := make([]float64, geo.sk)
+		scratch := make([]float64, geo.sk)
 		for t := lo; t < hi; t++ {
 			h, i := t/geo.sq, t%geo.sq
 			jmin, jmax := geo.bounds(i)
@@ -25,6 +25,10 @@ func mhaForwardVector[T float32 | float64](q, k, v, out []T, geo mhaGeo, kernels
 			if jmin == jmax {
 				clear(dst)
 				continue
+			}
+			row := scratch
+			if saved := geo.savedF64.row(h, i); saved != nil {
+				row = saved
 			}
 			kvOff := (h / geo.rep) * dk
 			peak := kernels.scoreRow(row, q[qbase:][:dk], k, geo, jmin, jmax, kvOff)
