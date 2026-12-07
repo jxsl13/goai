@@ -43,6 +43,9 @@ For large embedding tables, `QuantTensor.GatherRowsF32` decodes selected
 rows into a caller-owned buffer. Qwen4's `per_layer_token_embd.weight` has
 128 features per row. A lookup of 16 model-resolved row IDs decodes 1,152
 encoded bytes in IQ4_NL and writes 2,048 float32 values.
+`nlp.Qwen4NGramEmbeddingFromGGUF` constructs this per-layer embedding
+lookup from the metadata and tensor map. Its `Lookup` method takes the
+current token and preceding token IDs in sequence order.
 
 ## Float loaders (20 architectures)
 
