@@ -57,11 +57,14 @@ bf16_amx_pack:
 // X has four packed eight-column vectors and Y has two eight-row vectors.
 // Eight independent F64 banks cover the full output tile. Each bank receives
 // products in ascending feature order, with no scheduler call inside the frame.
-TEXT ·bf16AMXTile16x32(SB), NOSPLIT, $0-32
+TEXT ·TileF64(SB), NOSPLIT, $0-40
 	MOVD activation+0(FP), R0
 	MOVD weights+8(FP), R1
 	MOVD output+16(FP), R2
 	MOVD k+24(FP), R3
+	MOVD stride+32(FP), R4
+	LSL $3, R4, R4
+	SUB $256, R4, R4
 	ORR $0x4000000000000000, R0, R0
 	ORR $0x5000000000000000, R1, R1
 	MOVD $0x00000000, R10
@@ -98,6 +101,7 @@ bf16_amx_store_upper:
 	BF16_AMX_STORE_BANK
 	BF16_AMX_STORE_BANK
 	ADD R20, R7, R7
+	ADD R4, R2, R2
 	SUBS $1, R6, R6
 	BNE bf16_amx_store_upper
 	MOVD R20, R7
@@ -108,6 +112,7 @@ bf16_amx_store_lower:
 	BF16_AMX_STORE_BANK
 	BF16_AMX_STORE_BANK
 	ADD R20, R7, R7
+	ADD R4, R2, R2
 	SUBS $1, R6, R6
 	BNE bf16_amx_store_lower
 	BF16_AMX_CLR

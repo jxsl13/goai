@@ -27,8 +27,15 @@ var available = func() bool {
 //go:noescape
 func packBF16AMXFourColumns(packed *float64, weights *byte, k int)
 
+// Available reports whether the physical machine supports the AMX kernels.
+func Available() bool { return available }
+
+// TileF64 stores one 16×32 product tile. The feature-major input panels
+// have 16 and 32 float64 values per feature and are 128-byte and 256-byte
+// aligned respectively. The output stride is in elements. k must be positive.
+//
 //go:noescape
-func bf16AMXTile16x32(activation, weights, output *float64, k int)
+func TileF64(activation, weights, output *float64, k, stride int)
 
 //go:noescape
 func packResidentBF16AMXEightColumns(packed *float64, weights *uint16, k int)
@@ -174,7 +181,7 @@ func multiplyBlock(input, output []float32, a []float64, first, m, n, k int,
 			}
 			pack(column, b)
 			for row := 0; row < m; row += rowTile {
-				bf16AMXTile16x32(&a[row*k], &b[0], &tile[0], k)
+				TileF64(&a[row*k], &b[0], &tile[0], k, columnTile)
 				for r := 0; r < min(rowTile, m-row); r++ {
 					dst := output[(row+r)*n+column:][:columnTile]
 					for c, value := range tile[r*columnTile:][:columnTile] {
