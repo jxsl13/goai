@@ -90,6 +90,7 @@ func (s *SGD) Step(grad GradFn) error {
 		if s.Momentum != 0 {
 			vel = s.vel[pi]
 		}
+		vectorOK := p.Storage() != g.Storage() && sgdVectorEligible(p.Numel(), vel != nil)
 		// Typed fast paths (contiguous f64/f32 pairs): flat loops with the update
 		// arithmetic in float64 exactly as the generic path computes it.
 		if pf := flatF64(p); pf != nil {
@@ -97,6 +98,9 @@ func (s *SGD) Step(grad GradFn) error {
 				// Per-element (vel[i],pf[i] each written once) ⇒ chunking is bit-identical; large
 				// DRAM-resident params fan across cores, small ones stay inline. See parStep.
 				parStep(len(gf), func(lo, hi int) {
+					if vectorOK {
+						lo += sgdF64VectorPrefix(pf, gf, vel, lo, hi, s.LR, s.Momentum)
+					}
 					for i := lo; i < hi; i++ {
 						gv := gf[i]
 						if vel != nil {
@@ -111,6 +115,9 @@ func (s *SGD) Step(grad GradFn) error {
 		} else if pf := flatF32(p); pf != nil {
 			if gf := flatF32(g); gf != nil {
 				parStep(len(gf), func(lo, hi int) {
+					if vectorOK {
+						lo += sgdF32VectorPrefix(pf, gf, vel, lo, hi, s.LR, s.Momentum)
+					}
 					for i := lo; i < hi; i++ {
 						gv := float64(gf[i])
 						if vel != nil {
