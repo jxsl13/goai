@@ -2,6 +2,7 @@ package cpu
 
 import (
 	"math"
+	"runtime"
 	"slices"
 	"testing"
 
@@ -47,6 +48,39 @@ func TestMatmulTransposedLeftVectorViews(t *testing.T) {
 			a.SetF64(math.Float64frombits(0x7ff8000020000000), 0, 0)
 			b.SetF64(math.Float64frombits(0x7ff8000200000000), 0, 0)
 			checkMatmulViewBits(t, a, b)
+		})
+	}
+}
+
+func TestMatmulTransposedLeftNarrowViews(t *testing.T) {
+	for _, dtype := range []tensor.Dtype{tensor.F32, tensor.F64} {
+		t.Run(dtype.String(), func(t *testing.T) {
+			if f32NativeKernels && (dtype == tensor.F32 || runtime.GOARCH == "amd64") {
+				t.Skip("the native SIMD matrix kernel has its own accumulation contract")
+			}
+			const rows, features = 37, 259
+			base := gemmOffsetSubview(t, dtype, features, rows, 2)
+			left, err := base.Transpose(0, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, cols := range []int{2, 3, 4} {
+				var right *tensor.Tensor
+				if cols == 3 {
+					base := gemmOffsetSubview(t, dtype, cols, features, 2)
+					right, err = base.Transpose(0, 1)
+					if err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					right = gemmOffsetSubview(t, dtype, features, cols, 2)
+				}
+				checkMatmulViewBits(t, left, right)
+			}
+			right := gemmOffsetSubview(t, dtype, features, 3, 2)
+			left.SetF64(math.Float64frombits(0x7ff8000020000000), 0, 0)
+			right.SetF64(math.Float64frombits(0x7ff8000200000000), 0, 2)
+			checkMatmulViewBits(t, left, right)
 		})
 	}
 }
