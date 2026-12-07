@@ -128,7 +128,12 @@ const wideSoftmaxMinD = 8192
 // bit-identical to the row-serial path; F32 skips that path's second rounding
 // (scratch keeps unrounded f64 exp), landing bit-identical to ref's order.
 func softmaxWide[T normFloat](x, out []T, rows, d, nw int) {
-	scratch := make([]float64, d)
+	xf64, isF64 := any(x).([]float64)
+	of64, _ := any(out).([]float64)
+	var scratch []float64
+	if !isF64 {
+		scratch = make([]float64, d)
+	}
 	chunk := (d + nw - 1) / nw
 	nch := (d + chunk - 1) / chunk
 	maxs := make([]float64, nch)
@@ -153,12 +158,20 @@ func softmaxWide[T normFloat](x, out []T, rows, d, nw int) {
 				m = cm
 			}
 		}
-		// pass 2: exp into f64 scratch, parallel over the row.
-		parallelWork(d, 4, func(lo, hi int) {
-			for j := lo; j < hi; j++ {
-				scratch[j] = math.Exp(float64(xr[j]) - m)
-			}
-		})
+		// Store float64 exponentials directly in the output.
+		if isF64 {
+			input := xf64[r*d:][:d]
+			scratch = of64[r*d:][:d]
+			parallelWork(d, 4, func(lo, hi int) {
+				simd.ExpSumF64Exact(scratch[lo:hi], input[lo:hi], m)
+			})
+		} else {
+			parallelWork(d, 4, func(lo, hi int) {
+				for j := lo; j < hi; j++ {
+					scratch[j] = math.Exp(float64(xr[j]) - m)
+				}
+			})
+		}
 		// pass 3: serial ordered sum (parity-exact with the row-serial path).
 		var sum float64
 		for _, ev := range scratch {

@@ -1,4 +1,4 @@
-//go:build !arm64 || !goexperiment.simd
+//go:build !arm64
 
 package simd
 
