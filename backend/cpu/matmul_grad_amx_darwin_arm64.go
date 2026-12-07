@@ -5,32 +5,33 @@ import (
 	"syscall"
 
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/internal/bf16amx"
 	"github.com/jxsl13/goai/internal/hostmatmul"
 	"github.com/jxsl13/goai/tensor"
 )
 
-var f64AMXPerformanceCores = func() uint32 {
+var amxPerformanceCores = func() uint32 {
 	cores, _ := syscall.SysctlUint32("hw.perflevel0.logicalcpu")
 	return cores
 }()
 
-func (cpu *Backend) canParallelMatMulGradF64(ctx *backend.Context, a, b, cotangent *tensor.Tensor) bool {
-	if gemmF64AMX == nil || f64AMXPerformanceCores < 8 || runtime.GOMAXPROCS(0) < 8 ||
+func (cpu *Backend) canParallelMatMulGradAMX(ctx *backend.Context, a, b, cotangent *tensor.Tensor, dtype tensor.Dtype) bool {
+	if !bf16amx.Available() || amxPerformanceCores < 8 || runtime.GOMAXPROCS(0) < 8 ||
 		cpu != std || ctx == nil || ctx.Recorder != nil || ctx.HasOpBackendOverrides() ||
 		a == nil || b == nil || cotangent == nil ||
-		a.Dtype() != tensor.F64 || b.Dtype() != tensor.F64 || cotangent.Dtype() != tensor.F64 ||
+		a.Dtype() != dtype || b.Dtype() != dtype || cotangent.Dtype() != dtype ||
 		a.Ndim() != 2 || b.Ndim() != 2 || cotangent.Ndim() != 2 {
 		return false
 	}
 	if ctx.Backend != cpu {
 		scope, ok := ctx.Backend.(*gptAttentionF64Backend)
-		if !ok || scope == nil || scope.Backend != cpu {
+		if dtype != tensor.F64 || !ok || scope == nil || scope.Backend != cpu {
 			return false
 		}
 	}
 	m, k, n := a.Shape()[0], a.Shape()[1], b.Shape()[1]
 	if min(m, k, n) < 128 || max(m, k, n) > 4096 ||
-		m%16 != 0 || k%32 != 0 || n%32 != 0 ||
+		m%32 != 0 || k%32 != 0 || n%32 != 0 ||
 		b.Shape()[0] != k || cotangent.Shape()[0] != m || cotangent.Shape()[1] != n {
 		return false
 	}
