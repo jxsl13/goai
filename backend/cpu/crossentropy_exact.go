@@ -188,14 +188,14 @@ func crossEntropyBackwardExactCPU(ctx *backend.Context, in []*tensor.Tensor, att
 	storage, offset, stride := crossEntropyLogitsRows(z)
 	if z.Dtype() == tensor.F64 {
 		dzs := dz.Storage().F64()
-		crossEntropyExactGradRows(dzs, storage.F64()[offset:], dzs, targets, rowGrad, classes, stride, scalarGrad, divisor, pa)
+		crossEntropyExactGradRows(dzs, storage.F64()[offset:], dzs, targets, rowGrad, nil, classes, stride, scalarGrad, divisor, pa)
 	} else {
-		crossEntropyExactGradRows(dz.Storage().F32(), storage.F32()[offset:], nil, targets, rowGrad, classes, stride, scalarGrad, divisor, pa)
+		crossEntropyExactGradRows(dz.Storage().F32(), storage.F32()[offset:], nil, targets, rowGrad, nil, classes, stride, scalarGrad, divisor, pa)
 	}
 	return []*tensor.Tensor{dz}, nil
 }
 
-func crossEntropyExactGradRows[T float32 | float64](dst, logits []T, reuse []float64, targets []int, rowGrad []float64, classes, stride int, scalarGrad, divisor float64, pa backend.CrossEntropyAttrs) {
+func crossEntropyExactGradRows[T float32 | float64](dst, logits []T, reuse []float64, targets []int, rowGrad, losses []float64, classes, stride int, scalarGrad, divisor float64, pa backend.CrossEntropyAttrs) {
 	eps, zl := pa.LabelSmoothing, pa.ZLoss
 	q0 := eps / float64(classes)
 	logitsF64, isF64 := any(logits).([]float64)
@@ -217,6 +217,10 @@ func crossEntropyExactGradRows[T float32 | float64](dst, logits []T, reuse []flo
 			if reuse != nil {
 				exp = reuse[base:][:classes]
 			}
+			var targetLogit float64
+			if losses != nil {
+				targetLogit = float64(src[target])
+			}
 			m := crossEntropyRowMax(src)
 			var sum float64
 			if isF64 {
@@ -227,6 +231,9 @@ func crossEntropyExactGradRows[T float32 | float64](dst, logits []T, reuse []flo
 					exp[j] = e
 					sum += e
 				}
+			}
+			if losses != nil {
+				losses[i] = m + math.Log(sum) - targetLogit
 			}
 			var lseTerm float64
 			if zl != 0 {
