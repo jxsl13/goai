@@ -16,11 +16,11 @@ func init() {
 	}
 }
 
-// Retain one packing buffer across calls. It can serve smaller shapes
-// without per-P or GC-dependent eviction. Cache at most 16 MiB plus alignment.
+// Keep a packing buffer for each of the two concurrent gradient products.
+// Each slot holds at most 16 MiB plus alignment padding.
 const maxCachedAMXScratch = 2 << 20
 
-var f64AMXScratch atomic.Pointer[[]float64]
+var f64AMXScratch [2]atomic.Pointer[[]float64]
 
 func gemmF64AMXCompute(a, b, out *tensor.Tensor, m, k, n int) bool {
 	const rowTile, columnTile = 16, 32
@@ -91,12 +91,22 @@ func packF64AMXPanel(dst, src []float64, start, width, features, stride int, fea
 }
 
 func borrowF64AMXScratch(n int) *[]float64 {
+	need := n + 32
 	if n <= maxCachedAMXScratch {
-		if buffer := f64AMXScratch.Swap(nil); buffer != nil && len(*buffer) >= n+32 {
-			return buffer
+		var slot *atomic.Pointer[[]float64]
+		var best *[]float64
+		for i := range f64AMXScratch {
+			entry := &f64AMXScratch[i]
+			if buffer := entry.Load(); buffer != nil && len(*buffer) >= need &&
+				(best == nil || len(*buffer) < len(*best)) {
+				slot, best = entry, buffer
+			}
+		}
+		if best != nil && slot.CompareAndSwap(best, nil) {
+			return best
 		}
 	}
-	buf := make([]float64, n+32)
+	buf := make([]float64, need)
 	return &buf
 }
 
@@ -104,9 +114,21 @@ func releaseF64AMXScratch(buf *[]float64) {
 	if len(*buf) > maxCachedAMXScratch+32 {
 		return
 	}
-	old := f64AMXScratch.Load()
-	if old == nil || len(*old) < len(*buf) {
-		f64AMXScratch.CompareAndSwap(old, buf)
+	var slot *atomic.Pointer[[]float64]
+	var smallest *[]float64
+	for i := range f64AMXScratch {
+		entry := &f64AMXScratch[i]
+		old := entry.Load()
+		if old == nil {
+			if entry.CompareAndSwap(nil, buf) {
+				return
+			}
+		} else if smallest == nil || len(*old) < len(*smallest) {
+			slot, smallest = entry, old
+		}
+	}
+	if smallest != nil && len(*buf) > len(*smallest) {
+		slot.CompareAndSwap(smallest, buf)
 	}
 }
 

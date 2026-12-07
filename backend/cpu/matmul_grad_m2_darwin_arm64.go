@@ -9,9 +9,12 @@ import (
 	"github.com/jxsl13/goai/tensor"
 )
 
-// CanParallelMatMulGrad reports whether the built-in Accelerate path can run
-// the two independent F32 matmul gradients concurrently on the M2 Pro.
+// CanParallelMatMulGrad reports whether the native backend can run the
+// two independent matmul gradients concurrently.
 func (cpu *Backend) CanParallelMatMulGrad(ctx *backend.Context, a, b, cotangent *tensor.Tensor) bool {
+	if a != nil && a.Dtype() == tensor.F64 {
+		return cpu.canParallelMatMulGradF64(ctx, a, b, cotangent)
+	}
 	if !m2CheckpointAMXPhysical || gemmF32Accel == nil || runtime.GOMAXPROCS(0) < 8 ||
 		cpu != std || ctx == nil || ctx.Backend != cpu || ctx.Recorder != nil ||
 		a == nil || b == nil || cotangent == nil ||
