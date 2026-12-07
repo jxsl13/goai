@@ -108,14 +108,17 @@ func (b widenedGemmOperand) packPanel(dst []float64, k, column, cols int) {
 	}
 }
 
+//go:noescape
+func gemmF64ToF32Tile4x8Neon(a, b *float64, out *float32, k, lda, ldb, ldc int)
+
 func storeWidenedTile(a, b []float64, out []float32, k, stride, rows, cols int) {
-	var acc [4 * 8]float64
-	gemmF64Tile4x8Neon(&a[0], &b[0], &acc[0], k, k, 8, 8)
+	if rows == 4 && cols == 8 {
+		gemmF64ToF32Tile4x8Neon(&a[0], &b[0], &out[0], k, k, 8, stride)
+		return
+	}
+	var tile [4 * 8]float32
+	gemmF64ToF32Tile4x8Neon(&a[0], &b[0], &tile[0], k, k, 8, 8)
 	for r := range rows {
-		wide := acc[r*8:][:cols]
-		dst := out[r*stride:][:cols]
-		for j, value := range wide {
-			dst[j] = float32(value)
-		}
+		copy(out[r*stride:][:cols], tile[r*8:][:cols])
 	}
 }
