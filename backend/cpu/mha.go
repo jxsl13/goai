@@ -1013,7 +1013,22 @@ func mhaBwdGemmBand(q, g, dQ, pack []float32, partK, partV []float32, geo mhaGeo
 func mhaScoreAdjointBand(sb, da []float32, pStride int, geo mhaGeo, i0, iN int) {
 	seq := geo.sk
 	scale := geo.scale
-	for r := range iN {
+	r := 0
+	// Interleave independent reductions while retaining each row's
+	// original ascending-key sum. Cached training uses the same prefixes.
+	if geo.sq >= 3072 && geo.sk <= 4096 && geo.off == 0 && mhaAcceleratedBand(geo) {
+		for ; r+3 < iN; r += 4 {
+			n := i0 + r + 1
+			p0, p1, p2, p3 := sb[r*pStride:][:n], sb[(r+1)*pStride:][:n+1], sb[(r+2)*pStride:][:n+2], sb[(r+3)*pStride:][:n+3]
+			a0, a1, a2, a3 := da[r*seq:][:seq], da[(r+1)*seq:][:seq], da[(r+2)*seq:][:seq], da[(r+3)*seq:][:seq]
+			d0, d1, d2, d3 := mhaScoreAdjointDots4(p0, p1, p2, p3, a0, a1, a2, a3)
+			mhaApplyScoreAdjoint(p0, a0, d0, scale)
+			mhaApplyScoreAdjoint(p1, a1, d1, scale)
+			mhaApplyScoreAdjoint(p2, a2, d2, scale)
+			mhaApplyScoreAdjoint(p3, a3, d3, scale)
+		}
+	}
+	for ; r < iN; r++ {
 		jmin, jmax := geo.bounds(i0 + r)
 		pr := sb[r*pStride : (r+1)*pStride : (r+1)*pStride]
 		dar := da[r*seq : (r+1)*seq : (r+1)*seq]
@@ -1023,11 +1038,35 @@ func mhaScoreAdjointBand(sb, da []float32, pStride int, geo mhaGeo, i0, iN int) 
 			dot += float64(pr[j]) * float64(dar[j])
 		}
 		clear(dar[:jmin])
-		for j := jmin; j < jmax; j++ {
-			dar[j] = float32(scale * float64(pr[j]) * (float64(dar[j]) - dot))
-		}
-		clear(dar[jmax:])
+		mhaApplyScoreAdjoint(pr[jmin:jmax], dar[jmin:], dot, scale)
 	}
+}
+
+func mhaApplyScoreAdjoint(p, da []float32, dot, scale float64) {
+	for j := range p {
+		da[j] = float32(scale * float64(p[j]) * (float64(da[j]) - dot))
+	}
+	clear(da[len(p):])
+}
+
+func mhaScoreAdjointDots4(p0, p1, p2, p3, a0, a1, a2, a3 []float32) (float64, float64, float64, float64) {
+	n := len(p0)
+	p1, p2, p3 = p1[:n+1], p2[:n+2], p3[:n+3]
+	a0, a1, a2, a3 = a0[:n], a1[:n+1], a2[:n+2], a3[:n+3]
+	var d0, d1, d2, d3 float64
+	for j := range p0 {
+		d0 += float64(p0[j]) * float64(a0[j])
+		d1 += float64(p1[j]) * float64(a1[j])
+		d2 += float64(p2[j]) * float64(a2[j])
+		d3 += float64(p3[j]) * float64(a3[j])
+	}
+	d1 += float64(p1[n]) * float64(a1[n])
+	d2 += float64(p2[n]) * float64(a2[n])
+	d2 += float64(p2[n+1]) * float64(a2[n+1])
+	d3 += float64(p3[n]) * float64(a3[n])
+	d3 += float64(p3[n+1]) * float64(a3[n+1])
+	d3 += float64(p3[n+2]) * float64(a3[n+2])
+	return d0, d1, d2, d3
 }
 
 // Feed the original query and cotangent rows to Accelerate using their
