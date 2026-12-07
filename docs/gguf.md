@@ -1,8 +1,7 @@
 # GGUF loading in GoAI
 
-GoAI loads [llama.cpp](https://github.com/ggml-org/llama.cpp) GGUF checkpoints —
-the single-file format the local-inference ecosystem distributes models in —
-straight into runnable, trainable GoAI models. Twenty architectures load in
+GoAI loads [llama.cpp](https://github.com/ggml-org/llama.cpp) GGUF checkpoints
+into runnable, trainable GoAI models. Twenty architectures load in
 full precision; twenty families additionally decode
 **directly from the quantized ggml blocks**, never materializing full-precision
 weights.
@@ -26,15 +25,19 @@ tok, err := nlp.BPEFromGGUF(f.Metadata) // the embedded tokenizer
 For quantized decode the tensors stay in their ggml block form:
 
 ```go
-raw, err := gguf.OpenRaw("model.Q4_K_M.gguf") // mmap-backed on supported Unix systems
+raw, err := gguf.OpenRawModel("model-00001-of-00003.gguf")
+if err != nil {
+    return err
+}
 defer raw.Close() // keep open while the quantized model uses raw.Tensors
 qmodel, err := nlp.QuantLlamaFromGGUF(raw.Metadata, raw.Tensors)
 ```
 
-`OpenRaw` avoids copying the encoded model into Go heap and retains its read-only
-mapping behind the explicit handle. Every `QuantTensor.Data` view becomes invalid
-after `Close`. Use `ReadRaw(r)` for streams; that API owns a heap buffer and needs
-no close.
+`OpenRawModel` accepts a single file or the first shard of a numbered model.
+It reads the model metadata from the first shard and combines tensor views
+from all shards. On supported Unix systems it maps the files read-only.
+Closing the handle releases every mapping and invalidates the tensor views.
+Use `OpenRaw` to inspect one individual file or `ReadRaw(r)` for a stream.
 
 ## Float loaders (20 architectures)
 
