@@ -2,9 +2,11 @@ package nn
 
 import (
 	"math"
+	"slices"
 	"sort"
 
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/internal/simd"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -33,23 +35,11 @@ func TopKGating(gateLogits []float64, k int) (experts []int, weights []float64) 
 		}
 	}
 	probs := make([]float64, n)
-	var sum float64
-	//perfscan:ignore PS3010 router softmax over small E; dominated by expert FFNs
-	for i, v := range gateLogits {
-		probs[i] = math.Exp(v - m)
-		sum += probs[i]
-	}
+	sum := simd.ExpSumF64Exact(probs, gateLogits, m)
 	for i := range probs {
 		probs[i] /= sum
 	}
-	idx := make([]int, n)
-	for i := range idx {
-		idx[i] = i
-	}
-	//perfscan:ignore PS3002,PS3006,PS6009 sort of E experts (short); radix loses per PS3002 precondition | top-k of small E; dominated by dense expert F
-	sort.SliceStable(idx, func(a, b int) bool { return probs[idx[a]] > probs[idx[b]] })
-
-	experts = append([]int(nil), idx[:k]...)
+	experts = topExpertIndices(probs, k)
 	var wsum float64
 	//perfscan:ignore PS3010 wsum over topK (few), trivial trip count
 	for _, e := range experts {
@@ -60,6 +50,35 @@ func TopKGating(gateLogits []float64, k int) (experts []int, weights []float64) 
 		weights[i] = probs[e] / wsum // renormalized over the selected experts
 	}
 	return experts, weights
+}
+
+// topExpertIndices keeps earlier expert indices first on ties.
+func topExpertIndices(scores []float64, k int) []int {
+	// Sparse routers typically select only a handful of experts. Once the
+	// list fills, most scores need just one comparison against the cutoff.
+	if k <= 16 && !slices.ContainsFunc(scores, math.IsNaN) {
+		best := make([]int, 0, k)
+		for i, score := range scores {
+			if len(best) < k {
+				best = append(best, i)
+			} else if !(score > scores[best[k-1]]) {
+				continue
+			}
+			j := len(best) - 1
+			for j > 0 && score > scores[best[j-1]] {
+				best[j] = best[j-1]
+				j--
+			}
+			best[j] = i
+		}
+		return best
+	}
+	idx := make([]int, len(scores))
+	for i := range idx {
+		idx[i] = i
+	}
+	sort.SliceStable(idx, func(a, b int) bool { return scores[idx[a]] > scores[idx[b]] })
+	return append([]int(nil), idx[:k]...)
 }
 
 // TopKGatingBiased is the auxiliary-loss-free load-balancing router (Wang et al.
@@ -101,22 +120,14 @@ func TopKGatingBiased(gateLogits, bias []float64, k int) (experts []int, weights
 	for i, v := range gateLogits {
 		affinity[i] = sigmoidAffinity(v)
 	}
-	idx := make([]int, n)
-	for i := range idx {
-		idx[i] = i
-	}
-	// SELECTION key = sigmoid affinity + bias (the only place bias participates).
-	//perfscan:ignore PS3002,PS3006,PS6009 sort of E experts (short slice); radix loses | top-k of small E; FFN-dominated | router sort over small E, neg
-	sort.SliceStable(idx, func(a, b int) bool {
-		ai, bi := affinity[idx[a]], affinity[idx[b]]
-		if bias != nil {
-			ai += bias[idx[a]]
-			bi += bias[idx[b]]
+	selection := affinity
+	if bias != nil {
+		selection = make([]float64, n)
+		for i, score := range affinity {
+			selection[i] = score + bias[i]
 		}
-		return ai > bi
-	})
-
-	experts = append([]int(nil), idx[:k]...)
+	}
+	experts = topExpertIndices(selection, k)
 	var wsum float64
 	//perfscan:ignore PS3010 wsum over topK, trivial trip count
 	for _, e := range experts {
