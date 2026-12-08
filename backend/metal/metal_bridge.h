@@ -357,6 +357,10 @@ int mtl_recorder_matmul(void* rec, void* ah, void* bh, void* ch, int M, int K, i
                         int accumulate);
 int mtl_recorder_matmul_strided_b(void* rec, void* ah, void* bh, void* ch,
                                   int M, int K, int N, int bStride, int bOffset);
+int mtl_gated_delta_available(const char *source, size_t sourceLen);
+int mtl_recorder_gated_delta(void *rec, const char *source, size_t sourceLen,
+                             void *q, void *k, void *v, void *decay, void *beta, void *state, void *out,
+                             int start, int tokens, int keyHeads, int valueHeads, int barrierBefore);
 int mtl_recorder_rmsnorm(void* rec, void* xh, void* gh, void* oh, int rows, int dim, float eps, int barrierBefore);
 int mtl_recorder_layernorm(void* rec, void* xh, void* gh, void* bh, void* oh, int rows, int dim, float eps);
 int mtl_recorder_addbias(void* rec, void* xh, void* bh, void* oh, int rows, int n);

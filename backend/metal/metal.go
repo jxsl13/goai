@@ -4186,6 +4186,9 @@ func NewDeviceBufferF32(data []float32) (*DeviceBuffer, error) {
 	if len(data) == 0 {
 		return &DeviceBuffer{bytes: 4}, nil
 	}
+	if len(data) > math.MaxInt32/4 {
+		return nil, fmt.Errorf("metal: f32 buffer length %d exceeds Metal bridge limit", len(data))
+	}
 	h := C.mtl_devbuf_upload(unsafe.Pointer(&data[0]), C.int(len(data)*4))
 	if h == nil {
 		return nil, fmt.Errorf("metal: devbuf upload failed")
@@ -4199,24 +4202,24 @@ func NewDeviceBufferF32(data []float32) (*DeviceBuffer, error) {
 // Metal buffer. It is intentionally narrow: callers populate it on-device through
 // Recorder.CopyF32ToF16 rather than exposing half storage through tensor.
 func NewDeviceBufferF16Zeros(n int) (*DeviceBuffer, error) {
+	return newZeroDeviceBuffer(n, 2)
+}
+
+func newZeroDeviceBuffer(n, bytesPerElement int) (*DeviceBuffer, error) {
 	if !Available() {
 		return nil, fmt.Errorf("metal: no GPU (§V4)")
 	}
-	if n < 0 {
-		return nil, fmt.Errorf("metal: negative f16 buffer length %d", n)
-	}
-	const maxCInt = int(^uint32(0) >> 1)
-	if n > maxCInt/2 {
-		return nil, fmt.Errorf("metal: f16 buffer length %d exceeds Metal bridge limit", n)
+	if n < 0 || n > math.MaxInt32/bytesPerElement {
+		return nil, fmt.Errorf("metal: invalid buffer length %d for %d-byte elements", n, bytesPerElement)
 	}
 	if n == 0 {
-		return &DeviceBuffer{bytes: 2}, nil
+		return &DeviceBuffer{bytes: bytesPerElement}, nil
 	}
-	h := C.mtl_devbuf_alloc_zero(C.int(n * 2))
+	h := C.mtl_devbuf_alloc_zero(C.int(n * bytesPerElement))
 	if h == nil {
-		return nil, fmt.Errorf("metal: f16 devbuf allocation failed")
+		return nil, fmt.Errorf("metal: devbuf allocation failed")
 	}
-	b := &DeviceBuffer{handle: h, n: n, bytes: 2}
+	b := &DeviceBuffer{handle: h, n: n, bytes: bytesPerElement}
 	runtime.SetFinalizer(b, (*DeviceBuffer).Release)
 	return b, nil
 }

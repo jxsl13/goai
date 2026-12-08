@@ -1,0 +1,151 @@
+//go:build darwin && cgo
+
+package metal
+
+// #include "metal_bridge.h"
+import "C"
+
+import (
+	_ "embed"
+	"errors"
+	"fmt"
+	"math"
+	"runtime"
+	"unsafe"
+
+	"github.com/jxsl13/goai/tensor"
+)
+
+//go:embed kernels/gated_delta.metal
+var gatedDeltaSource string
+
+// GatedDeltaNet128F32 normalizes queries and keys and evaluates one 128-wide
+// head with activated decay and beta gates. It returns used=false for unsupported shapes or devices.
+// GatedDeltaNet uses it for unrecorded Metal inference.
+func (Backend) GatedDeltaNet128F32(q, k, v, decay, beta *tensor.Tensor) (*tensor.Tensor, bool, error) {
+	if q == nil || q.Ndim() != 2 || q.Shape()[1] != 128 || !Available() {
+		return nil, false, nil
+	}
+	tokens := q.Shape()[0]
+	if tokens < 1 || tokens > math.MaxInt32/(128*4) {
+		return nil, false, nil
+	}
+	inputs := [...]*tensor.Tensor{q, k, v, decay, beta}
+	for i, t := range inputs {
+		width := 128
+		if i >= 3 {
+			width = 1
+		}
+		if t == nil || t.Dtype() != tensor.F32 || t.Ndim() != 2 || t.Shape()[0] != tokens || t.Shape()[1] != width || !t.IsContiguous() {
+			return nil, false, nil
+		}
+	}
+	if C.mtl_gated_delta_available((*C.char)(unsafe.Pointer(unsafe.StringData(gatedDeltaSource))), C.size_t(len(gatedDeltaSource))) == 0 {
+		return nil, false, nil
+	}
+	var buffers [5]*DeviceBuffer
+	for i, t := range inputs {
+		data := t.Storage().F32()[t.Offset() : t.Offset()+t.Numel()]
+		if i < 2 {
+			// Normalize once before uploading. The resident recorder entry also
+			// accepts vectors normalized on device by a preceding model layer.
+			normalized := make([]float32, len(data))
+			for start := 0; start < len(data); start += 128 {
+				row := data[start : start+128]
+				var sum float64
+				for _, x := range row {
+					sum += float64(x * x)
+				}
+				norm := float32(math.Sqrt(float64(float32(sum) + 1e-12)))
+				for j, x := range row {
+					normalized[start+j] = x / norm
+				}
+			}
+			data = normalized
+		}
+		b, err := NewDeviceBufferF32(data)
+		if err != nil {
+			return nil, true, err
+		}
+		defer b.Release()
+		buffers[i] = b
+	}
+	state, err := newZeroDeviceBuffer(128*128, 4)
+	if err != nil {
+		return nil, true, err
+	}
+	defer state.Release()
+	out := tensor.NewOn(device{}, tensor.F32, q.Shape())
+	result, err := newZeroDeviceBuffer(out.Numel(), 4)
+	if err != nil {
+		return nil, true, err
+	}
+	defer result.Release()
+	r, err := NewRecorder()
+	if err != nil {
+		return nil, true, err
+	}
+	defer r.Free()
+	if err := r.GatedDelta128(buffers[0], buffers[1], buffers[2], buffers[3], buffers[4], state, result, 0, tokens, 1, 1); err != nil {
+		return nil, true, err
+	}
+	if err := r.Finish(); err != nil {
+		return nil, true, err
+	}
+	if err := result.DownloadF32(out.Storage().F32()); err != nil {
+		return nil, true, err
+	}
+	return out, true, nil
+}
+
+// GatedDelta128 records a chunk of gated delta attention over one sequence.
+// Query and key are [tokens,keyHeads,128], value and out are [tokens,valueHeads,128],
+// and the activated decay and beta gates are [tokens,valueHeads]. Value head h
+// uses key head h % keyHeads. The caller supplies normalized query/key vectors
+// with any readout scale folded into query. The [valueHeads,128,128] state is
+// updated in place. Start selects the first token in every input and output
+// buffer. A zero state begins a sequence. State and out must not alias each
+// other or any input. On a concurrent recorder, use Barrier between dependent
+// dispatches.
+func (r *Recorder) GatedDelta128(q, k, v, decay, beta, state, out *DeviceBuffer, start, tokens, keyHeads, valueHeads int) error {
+	if r == nil || r.handle == nil || start < 0 || tokens <= 0 || start > math.MaxInt32-tokens ||
+		keyHeads <= 0 || valueHeads < keyHeads || valueHeads%keyHeads != 0 || valueHeads > math.MaxInt32/(128*128) {
+		return errors.New("metal: invalid gated delta recorder or dimensions")
+	}
+	end := start + tokens
+	if end > math.MaxInt32/(valueHeads*128) {
+		return errors.New("metal: gated delta token range exceeds buffer indexing")
+	}
+	gates := end * valueHeads
+	keys := end * keyHeads * 128
+	fits := func(b *DeviceBuffer, n int) bool {
+		return b != nil && b.handle != nil && b.bytes == 4 && b.n >= n
+	}
+	if !fits(q, keys) || !fits(k, keys) || !fits(v, gates*128) || !fits(decay, gates) || !fits(beta, gates) ||
+		!fits(state, valueHeads*128*128) || !fits(out, gates*128) {
+		return errors.New("metal: gated delta requires live float32 buffers of sufficient size")
+	}
+	if state.handle == out.handle {
+		return errors.New("metal: aliased gated delta state and output")
+	}
+	for _, b := range [...]*DeviceBuffer{q, k, v, decay, beta} {
+		if b.handle == out.handle || b.handle == state.handle {
+			return errors.New("metal: aliased gated delta output or state")
+		}
+	}
+	rc := C.mtl_recorder_gated_delta(r.handle, (*C.char)(unsafe.Pointer(unsafe.StringData(gatedDeltaSource))), C.size_t(len(gatedDeltaSource)),
+		q.handle, k.handle, v.handle, decay.handle, beta.handle, state.handle, out.handle,
+		C.int(start), C.int(tokens), C.int(keyHeads), C.int(valueHeads), boolToCInt(r.pendingBarrier))
+	runtime.KeepAlive(q)
+	runtime.KeepAlive(k)
+	runtime.KeepAlive(v)
+	runtime.KeepAlive(decay)
+	runtime.KeepAlive(beta)
+	runtime.KeepAlive(state)
+	runtime.KeepAlive(out)
+	if rc != 0 {
+		return fmt.Errorf("metal: recording gated delta attention failed (%d)", int(rc))
+	}
+	r.pendingBarrier = false
+	return nil
+}
