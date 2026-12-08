@@ -123,6 +123,31 @@ func GatedDeltaNet(ctx *backend.Context, q, k, v, alpha, beta *tensor.Tensor) (*
 			return out, nil
 		}
 	}
+	// Preserve operator routing and the recorded graph for training. A stream
+	// state avoids allocating a new value-by-key matrix at every CPU step.
+	if seq > 0 && dk > 0 && dv > 0 && ctx.Recorder == nil && ctx.Backend.Name() == backend.CPU && !ctx.HasOpBackendOverrides() {
+		hostF32 := func(t *tensor.Tensor) []float32 {
+			if t.Device().Kind() != tensor.KindCPU {
+				return nil
+			}
+			return flatF32(t)
+		}
+		qs, ks, vs, as, bs := hostF32(qn), hostF32(kn), hostF32(v), hostF32(alpha), hostF32(beta)
+		if qs != nil && ks != nil && vs != nil && as != nil && bs != nil {
+			state, err := NewGatedDeltaState(dk, dv)
+			if err != nil {
+				return nil, err
+			}
+			out := tensor.NewOn(ctx.Device(), tensor.F32, tensor.Shape{seq, dv})
+			os := out.Storage().F32()
+			for i := range seq {
+				k0, k1 := i*dk, (i+1)*dk
+				v0, v1 := i*dv, (i+1)*dv
+				state.step(os[v0:v1], qs[k0:k1], ks[k0:k1], vs[v0:v1], as[i], bs[i])
+			}
+			return out, nil
+		}
+	}
 	row := func(t *tensor.Tensor, i int) (*tensor.Tensor, error) {
 		return ex(backend.OpSlice, backend.SliceAttrs{Axis: 0, Start: i, End: i + 1}, t)
 	}
