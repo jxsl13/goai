@@ -127,3 +127,152 @@ func TestGatedDelta128Validation(t *testing.T) {
 		t.Fatal("accepted undersized state")
 	}
 }
+
+func TestGatedDelta128HostDeviceHandoff(t *testing.T) {
+	if !Available() {
+		t.Skip("no Metal device")
+	}
+	const steps, keys, heads, width = 5, 2, 4, 128
+	makeData := func(n, seed int) []float32 {
+		data := make([]float32, n+1)[1:]
+		for i := range data {
+			data[i] = float32(math.Sin(float64(i*seed+1))) * 0.125
+		}
+		return data
+	}
+	upload := func(x []float32) *DeviceBuffer {
+		b, err := NewDeviceBufferF32(x)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(b.Release)
+		return b
+	}
+	q, k := makeData(steps*keys*width, 2), makeData(steps*keys*width, 3)
+	v, g, b := makeData(steps*heads*width, 5), makeData(steps*heads, 7), makeData(steps*heads, 11)
+	for i := range g {
+		g[i] += 0.9
+		b[i] += 0.5
+	}
+	qb, kb, vb, gb, bb := upload(q), upload(k), upload(v), upload(g), upload(b)
+	initial := makeData(heads*width*width, 13)
+	reference, state := upload(initial), upload(initial)
+	outputs := upload(make([]float32, len(v)))
+	record := func(s *DeviceBuffer, start, count int) {
+		r, err := NewRecorder()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Free()
+		if err = r.GatedDelta128(qb, kb, vb, gb, bb, s, outputs, start, count, keys, heads); err != nil {
+			t.Fatal(err)
+		}
+		if err = r.Finish(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record(reference, 0, steps)
+	want := make([]float32, len(v))
+	if err := outputs.DownloadF32(want); err != nil {
+		t.Fatal(err)
+	}
+	got := make([]float32, len(v))
+	if err := outputs.UploadF32(got); err != nil {
+		t.Fatal(err)
+	}
+	for step := range steps {
+		i, j := step*keys*width, step*heads*width
+		if step%2 == 0 {
+			err := state.StepGatedDelta128(got[j:j+heads*width], q[i:i+keys*width], k[i:i+keys*width], v[j:j+heads*width], g[step*heads:(step+1)*heads], b[step*heads:(step+1)*heads])
+			if err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			record(state, step, 1)
+			tmp := make([]float32, j+heads*width)
+			if err := outputs.DownloadF32(tmp); err != nil {
+				t.Fatal(err)
+			}
+			copy(got[j:], tmp[j:])
+		}
+	}
+	closeEnough := func(got, want []float32) {
+		t.Helper()
+		for i, x := range got {
+			if !(math.Abs(float64(x-want[i])) <= 1e-6) {
+				t.Fatalf("value %d: got %g, want %g", i, x, want[i])
+			}
+		}
+	}
+	closeEnough(got, want)
+	a, z := make([]float32, len(initial)), make([]float32, len(initial))
+	if err := reference.DownloadF32(a); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.DownloadF32(z); err != nil {
+		t.Fatal(err)
+	}
+	closeEnough(z, a)
+	if err := state.StepGatedDelta128(nil, q, k, v, g, b); err == nil {
+		t.Fatal("accepted inconsistent head dimensions")
+	}
+	state.Release()
+	if err := state.StepGatedDelta128(got[:heads*width], q[:keys*width], k[:keys*width], v[:heads*width], g[:heads], b[:heads]); err == nil {
+		t.Fatal("accepted released state")
+	}
+}
+
+func BenchmarkGatedDelta128SingleToken(b *testing.B) {
+	if !Available() {
+		b.Skip("no Metal device")
+	}
+	const keys, heads, width = 16, 32, 128
+	q, k := make([]float32, keys*width), make([]float32, keys*width)
+	v, dst := make([]float32, heads*width), make([]float32, heads*width)
+	decay, beta := make([]float32, heads), make([]float32, heads)
+	for i := range q {
+		q[i] = float32(i%17-8) / 128
+		k[i] = float32(i%13-6) / 128
+	}
+	for i := range v {
+		v[i] = float32(i%23-11) / 16
+	}
+	for i := range decay {
+		decay[i] = 0.9
+		beta[i] = 0.5
+	}
+	buffer := func(x []float32) *DeviceBuffer {
+		v, err := NewDeviceBufferF32(x)
+		if err != nil {
+			b.Fatal(err)
+		}
+		b.Cleanup(v.Release)
+		return v
+	}
+	stateData := make([]float32, heads*width*width)
+	hostState, gpuState := buffer(stateData), buffer(stateData)
+	qb, kb, vb, gb, bb, ob := buffer(q), buffer(k), buffer(v), buffer(decay), buffer(beta), buffer(dst)
+	b.Run("host", func(b *testing.B) {
+		for b.Loop() {
+			if err := hostState.StepGatedDelta128(dst, q, k, v, decay, beta); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	b.Run("gpu_resident", func(b *testing.B) {
+		for b.Loop() {
+			r, err := NewRecorder()
+			if err != nil {
+				b.Fatal(err)
+			}
+			err = r.GatedDelta128(qb, kb, vb, gb, bb, gpuState, ob, 0, 1, keys, heads)
+			if err == nil {
+				err = r.Finish()
+			}
+			r.Free()
+			if err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+}
