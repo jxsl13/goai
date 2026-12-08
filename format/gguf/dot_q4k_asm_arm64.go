@@ -2,6 +2,8 @@
 
 package gguf
 
+import "math"
+
 // dotQ4KBlockNeon fuses one 256-weight Q4_K super-block's nibble unpack,
 // affine dequantization, and activation dot. The vector kernel accumulates in
 // f32; dotQ4_KRowASM widens each super-block subtotal to f64 before combining
@@ -51,6 +53,28 @@ func dotQ4KPairRowASM(row []float32, raw0, raw1 []byte, k int) (float64, float64
 func init() {
 	dotQ4KRowFn = dotQ4_KRowASM
 	dotQ4KPairRowFn = dotQ4KPairRowASM
+	q4kTwoInputsNative = q4kTwoInputs
 }
 
 const q4kDotIsAsm = true
+
+//go:noescape
+func dotQ4KTwoInputsNeon(x0, x1 *float32, raw *byte, f16 *float32, indexes *byte, blocks int) (out0, out1 float64)
+
+func q4kTwoInputs(input []float32, weight []byte, output []float32, n, k, rowBytes int) bool {
+	if k == 0 {
+		return false
+	}
+	qmatmulParallelChunks(n, 2*k, func(lo, hi int) {
+		for col := lo; col < hi; col++ {
+			a, b := dotQ4KTwoInputsNeon(&input[0], &input[k], &weight[col*rowBytes], &f16Table[0], &qKByteToF32Indexes[0], k/qkK)
+			output[col], output[n+col] = float32(a), float32(b)
+		}
+	})
+	for _, v := range output {
+		if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
+			return false
+		}
+	}
+	return true
+}

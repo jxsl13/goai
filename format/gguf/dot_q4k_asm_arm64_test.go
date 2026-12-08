@@ -4,8 +4,11 @@ package gguf
 
 import (
 	"encoding/binary"
+	"fmt"
 	"math"
 	"testing"
+
+	"github.com/jxsl13/goai/tensor"
 )
 
 var dotQ4KRowSink, dotQ4KPairRowSink0, dotQ4KPairRowSink1 float64
@@ -166,5 +169,78 @@ func BenchmarkDotQ4KRowASM_K2048(b *testing.B) {
 	b.ResetTimer()
 	for range b.N {
 		dotQ4KRowSink = dotQ4_KRowASM(x, raw, k)
+	}
+}
+
+func TestQ4KTwoInputs(t *testing.T) {
+	const n, k = 19, 2048
+	w := tensor.FromFloat32(tensor.Shape{n * k}, benchF32(n*k))
+	raw, err := Quantize(w, Q4_K)
+	if err != nil {
+		t.Fatal(err)
+	}
+	x := tensor.FromFloat32(tensor.Shape{2, k}, benchF32(2*k))
+	got, err := QMatMulF32(x, raw, Q4_K, n, k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 2 {
+		row := tensor.FromFloat32(tensor.Shape{1, k}, x.Storage().F32()[i*k:(i+1)*k])
+		want, err := QMatMul(row, raw, Q4_K, n, k)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for j, v := range want.Storage().F32() {
+			if math.Float32bits(got.Storage().F32()[i*n+j]) != math.Float32bits(v) {
+				t.Fatalf("row %d column %d: got %g want %g", i, j, got.Storage().F32()[i*n+j], v)
+			}
+		}
+	}
+	x.Storage().F32()[k] = math.Float32frombits(0xffc12345)
+	got, err = QMatMulF32(x, raw, Q4_K, n, k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exact, err := QMatMul(x, raw, Q4_K, n, k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for j, v := range exact.Storage().F32() {
+		if math.Float32bits(got.Storage().F32()[j]) != math.Float32bits(v) {
+			t.Fatalf("nonfinite fallback differs at %d", j)
+		}
+	}
+}
+
+func BenchmarkQ4KTwoInputs(b *testing.B) {
+	for _, shape := range [][2]int{{512, 2048}, {2048, 512}} {
+		n, k := shape[0], shape[1]
+		raw, err := Quantize(tensor.FromFloat32(tensor.Shape{n, k}, benchF32(n*k)), Q4_K)
+		if err != nil {
+			b.Fatal(err)
+		}
+		x := tensor.FromFloat32(tensor.Shape{2, k}, benchF32(2*k))
+		b.Run(fmt.Sprintf("%dx%d", n, k), func(b *testing.B) {
+			b.Run("two_rows", func(b *testing.B) {
+				b.ReportAllocs()
+				for b.Loop() {
+					if _, err := QMatMulF32(x, raw, Q4_K, n, k); err != nil {
+						b.Fatal(err)
+					}
+				}
+			})
+			b.Run("independent", func(b *testing.B) {
+				input := x.Storage().F32()
+				rows := [2]*tensor.Tensor{tensor.FromFloat32(tensor.Shape{1, k}, input[:k]), tensor.FromFloat32(tensor.Shape{1, k}, input[k:])}
+				b.ReportAllocs()
+				for b.Loop() {
+					for _, row := range rows {
+						if _, err := QMatMulF32(row, raw, Q4_K, n, k); err != nil {
+							b.Fatal(err)
+						}
+					}
+				}
+			})
+		})
 	}
 }
