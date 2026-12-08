@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strconv"
 	"testing"
+	"unsafe"
 
 	"github.com/jxsl13/goai/tensor"
 )
@@ -129,5 +130,79 @@ func TestQ8RowDecodeAllHalfScales(t *testing.T) {
 	}
 	if guarded[0] != 1234 || guarded[len(guarded)-1] != -1234 {
 		t.Fatal("Q8_0 decoder wrote outside the selected row")
+	}
+}
+
+func TestGatherRowsF32Large(t *testing.T) {
+	const rows, width = 129, 2048
+	raw := make([]byte, rows*width/blockElems*34)
+	for b := range len(raw) / 34 {
+		raw[34*b+1] = 60
+		for i := range blockElems {
+			raw[34*b+2+i] = byte(b*3 + i*17)
+		}
+	}
+	table := QuantTensor{GGType: tQ8_0, Shape: tensor.Shape{rows, width}, Data: raw}
+	ids := make([]int, rows)
+	for i := range ids {
+		ids[i] = (i % 7) * 17
+	}
+	dst := make([]float32, rows*width)
+	if err := table.GatherRowsF32(dst, ids); err != nil {
+		t.Fatal(err)
+	}
+	for i, row := range ids {
+		for j := range width {
+			want := float32(int8(raw[(row*width+j)/blockElems*34+2+j%blockElems]))
+			if dst[i*width+j] != want {
+				t.Fatalf("output row %d feature %d: got %g, want %g", i, j, dst[i*width+j], want)
+			}
+		}
+	}
+}
+
+func TestGatherRowsF32OverlappingStorage(t *testing.T) {
+	const rows, width = 128, 2048
+	buf := make([]float32, rows*width)
+	for i := range buf {
+		buf[i] = float32(i + 1)
+	}
+	data := unsafe.Slice((*byte)(unsafe.Pointer(&buf[0])), len(buf)*4)
+	table := QuantTensor{GGType: tF32, Shape: tensor.Shape{rows, width}, Data: data}
+	ids := make([]int, rows)
+	for i := 1; i < rows; i++ {
+		ids[i] = i - 1
+	}
+	if err := table.GatherRowsF32(buf, ids); err != nil {
+		t.Fatal(err)
+	}
+	for i, x := range buf {
+		if x != float32(1+i%width) {
+			t.Fatalf("value %d: got %g", i, x)
+		}
+	}
+}
+
+func BenchmarkGatherRowsF32Q8(b *testing.B) {
+	const width = 2048
+	for _, rows := range []int{32, 128, 768, 2048} {
+		b.Run(strconv.Itoa(rows), func(b *testing.B) {
+			raw := make([]byte, 34*rows*width/blockElems)
+			for i := range raw {
+				raw[i] = byte(i % 53)
+			}
+			table := QuantTensor{GGType: tQ8_0, Shape: tensor.Shape{rows, width}, Data: raw}
+			dst, ids := make([]float32, rows*width), make([]int, rows)
+			for i := range ids {
+				ids[i] = i
+			}
+			b.SetBytes(int64(len(raw)))
+			b.ReportAllocs()
+			for b.Loop() {
+				if err := table.GatherRowsF32(dst, ids); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
 	}
 }

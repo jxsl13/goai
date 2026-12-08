@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
+	"slices"
 	"unsafe"
 )
 
@@ -46,10 +47,31 @@ func (q QuantTensor) GatherRowsF32(dst []float32, indices []int) error {
 			return fmt.Errorf("gguf: unsupported row type %d", q.GGType)
 		}
 	}
-	for i, row := range indices {
-		decode(dst[i*width:(i+1)*width], q.Data[row*stride:(row+1)*stride])
+	// Amortize worker startup over at least one MiB of decoded output.
+	// Preserve serial read/write order if the caller supplied shared storage.
+	if len(dst) >= 1<<18 && len(indices) > 1 && !gatherSourceOverlaps(dst, q.Data) {
+		// Keep short caller-owned index arrays on the stack. Only the large
+		// path needs a slice whose lifetime escapes into worker closures.
+		workerRows := slices.Clone(indices)
+		qmatmulParallelChunks(len(indices), width, func(lo, hi int) {
+			decodeGatherRows(dst[lo*width:hi*width], q.Data, workerRows[lo:hi], width, stride, decode)
+		})
+	} else {
+		decodeGatherRows(dst, q.Data, indices, width, stride, decode)
 	}
 	return nil
+}
+
+func gatherSourceOverlaps(dst []float32, raw []byte) bool {
+	start := uintptr(unsafe.Pointer(unsafe.SliceData(dst)))
+	source := uintptr(unsafe.Pointer(unsafe.SliceData(raw)))
+	return start < source+uintptr(len(raw)) && source < start+uintptr(len(dst))*4
+}
+
+func decodeGatherRows(dst []float32, data []byte, indices []int, width, stride int, decode func([]float32, []byte)) {
+	for i, row := range indices {
+		decode(dst[i*width:(i+1)*width], data[row*stride:(row+1)*stride])
+	}
 }
 
 func decodeF32Into(dst []float32, raw []byte) {
