@@ -106,7 +106,7 @@ func TestEveryOptimizerIsAccountedForByBindLR(t *testing.T) {
 	for typ := range found {
 		// Not optimizers: these carry a Step method with an unrelated meaning.
 		switch typ {
-		case "RWKVBlock", "ReduceLROnPlateau", "LRScheduler":
+		case "GatedDeltaState", "RWKVBlock", "ReduceLROnPlateau", "LRScheduler":
 			continue
 		}
 		if _, ok := bindableOptimizers[typ]; !ok {
