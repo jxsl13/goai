@@ -69,7 +69,7 @@ func (Backend) RoutedMappedQ4KSwiGLU(x *tensor.Tensor, model *gguf.RawFileHandle
 }
 
 // RoutedQ4KSwiGLU evaluates routed expert projections together on Metal.
-// Each expert's last tile is zero-padded. The input and result stay in token order.
+// Each expert receives only its selected rows. The result is in input order.
 func (Backend) RoutedQ4KSwiGLU(x *tensor.Tensor, experts []backend.Q4KExpert, hidden, topK int) (*tensor.Tensor, bool, error) {
 	return routedQ4KSwiGLU(x, experts, hidden, topK, nil)
 }
@@ -86,7 +86,7 @@ func routedQ4KSwiGLU(x *tensor.Tensor, experts []backend.Q4KExpert, hidden, topK
 	// The encoding is 144 bytes per 256 weights. Both dimensions are
 	// block aligned, so transposing the down projection preserves its size.
 	bytesPerExpert := (dim * hidden / 256) * 144
-	active, padded, selected := 0, 0, 0
+	active, tileCount, selected := 0, 0, 0
 	for _, e := range experts {
 		if len(e.Tokens) == 0 {
 			continue
@@ -96,17 +96,17 @@ func routedQ4KSwiGLU(x *tensor.Tensor, experts []backend.Q4KExpert, hidden, topK
 			return nil, false, fmt.Errorf("metal: inconsistent routed expert dimensions")
 		}
 		selected += len(e.Tokens)
-		padded += (len(e.Tokens) + 31) / 32 * 32
+		tileCount += (len(e.Tokens) + 31) / 32
 	}
 	if selected != n*topK {
 		return nil, false, fmt.Errorf("metal: got %d routed rows, want %d", selected, n*topK)
 	}
-	if (views == nil && active > math.MaxInt32/bytesPerExpert) || padded == 0 || padded > math.MaxInt32/max(dim, hidden) {
+	if (views == nil && active > math.MaxInt32/bytesPerExpert) || selected == 0 || selected > math.MaxInt32/max(dim, hidden) {
 		return nil, false, nil
 	}
 
-	rows := make([]int32, padded)
-	tiles := make([]int32, padded/32)
+	rows := make([]int32, selected)
+	tiles := make([]int32, 0, tileCount*3)
 	mapping := make([]int32, n*topK)
 	coeff := make([]float32, n*topK)
 	counts := make([]int, n)
@@ -123,20 +123,18 @@ func routedQ4KSwiGLU(x *tensor.Tensor, experts []backend.Q4KExpert, hidden, topK
 			}
 			prev = t
 			if j%32 == 0 {
-				tiles[offset/32] = int32(packedExpert)
+				bankIndex := packedExpert
 				if views != nil {
-					tiles[offset/32] = int32(i)
+					bankIndex = i
 				}
+				tiles = append(tiles, int32(bankIndex), int32(offset), int32(min(32, len(e.Tokens)-j)))
 			}
 			slot := t*topK + counts[t]
 			rows[offset], mapping[slot], coeff[slot] = int32(t), int32(offset), route.Weight
 			offset++
 			counts[t]++
 		}
-		for offset%32 != 0 {
-			rows[offset] = -1
-			offset++
-		}
+
 		packedExpert++
 	}
 	for i, count := range counts {
@@ -146,8 +144,8 @@ func routedQ4KSwiGLU(x *tensor.Tensor, experts []backend.Q4KExpert, hidden, topK
 	}
 
 	bank := active * bytesPerExpert
-	maxBuffer := 4 * max(padded*max(dim, hidden), n*dim, n*topK)
-	workingSet := 4 * (2*n*dim + 2*n*topK + padded + padded/32 + 2*padded*hidden + padded*dim)
+	maxBuffer := 4 * max(selected*max(dim, hidden), n*dim, n*topK)
+	workingSet := 4 * (2*n*dim + 2*n*topK + selected + len(tiles) + selected*hidden + selected*dim)
 	var handles [3]unsafe.Pointer
 	var offsets [3]C.size_t
 	if views != nil {
@@ -167,7 +165,8 @@ func routedQ4KSwiGLU(x *tensor.Tensor, experts []backend.Q4KExpert, hidden, topK
 			offsets[i] = C.size_t(v.offset)
 		}
 	} else {
-		handle := C.mtl_expert_weights_new(C.size_t(3*bank), C.size_t(max(maxBuffer, 3*bank)), C.size_t(workingSet+3*bank))
+		workingSet += 3 * bank
+		handle := C.mtl_expert_weights_new(C.size_t(3*bank), C.size_t(max(maxBuffer, 3*bank)), C.size_t(workingSet))
 		if handle == nil {
 			return nil, false, nil
 		}
@@ -190,7 +189,7 @@ func routedQ4KSwiGLU(x *tensor.Tensor, experts []backend.Q4KExpert, hidden, topK
 	input := x.Contiguous().Storage().F32()
 	out := tensor.NewOn(device{}, tensor.F32, tensor.Shape{n, dim})
 	rc := C.mtl_experts_q4k(handles[0], offsets[0], handles[1], offsets[1], handles[2], offsets[2], (*C.float)(&input[0]), (*C.int32_t)(&rows[0]), (*C.int32_t)(&tiles[0]),
-		(*C.int32_t)(&mapping[0]), (*C.float)(&coeff[0]), (*C.float)(&out.Storage().F32()[0]), C.int(n), C.int(padded), C.int(dim), C.int(hidden), C.int(topK))
+		(*C.int32_t)(&mapping[0]), (*C.float)(&coeff[0]), (*C.float)(&out.Storage().F32()[0]), C.int(n), C.int(tileCount), C.int(dim), C.int(hidden), C.int(topK), C.size_t(workingSet))
 	if rc == 1 {
 		return nil, false, nil
 	}

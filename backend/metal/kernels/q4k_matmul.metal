@@ -1,5 +1,18 @@
 #include <metal_stdlib>
+#include <metal_simdgroup_matrix>
 using namespace metal;
+
+// Decode the scale and minimum shared by 32 Q4_K values.
+inline float2 q4k_factors(device const uchar *block, uint sub) {
+    ushort d = ushort(block[0]) | (ushort(block[1]) << 8);
+    ushort dmin = ushort(block[2]) | (ushort(block[3]) << 8);
+    device const uchar *sc = block + 4;
+    uint scale = sub < 4 ? sc[sub] & 63 : (sc[sub+4] & 15) | ((sc[sub-4] >> 6) << 4);
+    uint minimum = sub < 4 ? sc[sub+4] & 63 : (sc[sub+4] >> 4) | ((sc[sub] >> 6) << 4);
+    return float2(float(as_type<half>(d))*scale, float(as_type<half>(dmin))*minimum);
+}
+
+#ifndef ROUTED
 // Batched Q4_K matmul on the SIMD matrix units.
 //
 // Tiling is the whole point. A 32x32 output tile per threadgroup with 128 threads (4 simdgroups):
@@ -16,10 +29,6 @@ kernel void qmatmul_q4k_mm(device const float* X [[buffer(0)]],
                            device const uchar* W [[buffer(1)]],
                            device float* O [[buffer(2)]],
                            constant int* P [[buffer(3)]],
-#ifdef ROUTED
-                           device const int* tokens [[buffer(4)]],
-                           device const int* experts [[buffer(5)]],
-#endif
                            uint2 tg [[threadgroup_position_in_grid]],
                            ushort tid [[thread_index_in_threadgroup]],
                            ushort sg [[simdgroup_index_in_threadgroup]]) {
@@ -27,9 +36,6 @@ kernel void qmatmul_q4k_mm(device const float* X [[buffer(0)]],
   int ni0=(int)tg.x*32, mi0=(int)tg.y*32;
   if (ni0>=N || mi0>=M) return;
   int rowBytes=(K/256)*144;
-#ifdef ROUTED
-  W += size_t(experts[tg.y]) * N * rowBytes;
-#endif
   threadgroup float sW[64*32];
   threadgroup float sX[32*64];
   threadgroup float sO[32*32];
@@ -40,9 +46,6 @@ kernel void qmatmul_q4k_mm(device const float* X [[buffer(0)]],
     for (int idx=(int)tid; idx<32*64; idx+=128){
       int m=idx>>6, kl=idx&63;
       int token = mi0+m;
-#ifdef ROUTED
-      if (P[3]) token = tokens[token]; // -1 pads the expert's final tile
-#endif
       sX[idx] = (token >= 0 && mi0+m<M) ? X[token*K + k0 + kl] : 0.0f;
     }
     // Hoist the per-sub-block constants. The previous form recomputed base, d, dmin and the
@@ -55,14 +58,10 @@ kernel void qmatmul_q4k_mm(device const float* X [[buffer(0)]],
       int n=(int)tid&31, kbase=((int)tid>>5)*16;
       if (ni0+n<N){
         int base=(ni0+n)*rowBytes + sb*144;
-        ushort dr=(ushort)W[base] | ((ushort)W[base+1]<<8);
-        ushort dmr=(ushort)W[base+2] | ((ushort)W[base+3]<<8);
-        float d=float(as_type<half>(dr)), dmin=float(as_type<half>(dmr));
-        int sbase=base+4, qbase=base+16;
-        int hf=kbase>>5, is=pr*2+hf, sc, mn;
-        if (is<4){ sc=W[sbase+is]&63; mn=W[sbase+is+4]&63; }
-        else { sc=(W[sbase+is+4]&0xF)|((W[sbase+is-4]>>6)<<4); mn=(W[sbase+is+4]>>4)|((W[sbase+is]>>6)<<4); }
-        float dl=d*(float)sc, ml=dmin*(float)mn;
+        int hf=kbase>>5;
+        float2 factors=q4k_factors(W+base,pr*2+hf);
+        float dl=factors.x, ml=factors.y;
+        int qbase=base+16;
         int qb=qbase+pr*32;
         for (int l=0;l<16;l++){
           int kl=kbase+l; uchar qbyte=W[qb+(kl&31)];
@@ -93,10 +92,102 @@ kernel void qmatmul_q4k_mm(device const float* X [[buffer(0)]],
   }
 }
 
-#ifdef ROUTED
-kernel void expert_swiglu(device float *gate, device const float *up, uint i [[thread_position_in_grid]]) {
-    float x = gate[i];
-    gate[i] = (x / (1.0f + exp(-x))) * up[i];
+#else
+struct ExpertTile { int expert, first, count; };
+
+// Four SIMD groups share a tile of 32 token rows by 64 output features.
+// Each group accumulates two by four 8x8 fragments. Store both operand tiles
+// in fragment order so every matrix load reads 64 consecutive floats.
+kernel void qmatmul_q4k_mm(device const float *x [[buffer(0)]],
+                           device const uchar *w [[buffer(1)]],
+                           device float *out [[buffer(2)]],
+                           constant int *p [[buffer(3)]],
+                           device const int *tokens [[buffer(4)]],
+                           device const ExpertTile *tiles [[buffer(5)]],
+                           uint2 group [[threadgroup_position_in_grid]],
+                           ushort tid [[thread_index_in_threadgroup]],
+                           ushort sg [[simdgroup_index_in_threadgroup]]) {
+    int k = p[0], n = p[1], pass = p[2];
+    ExpertTile tile = tiles[group.y];
+    int row0 = tile.first, valid = tile.count;
+    int col0 = group.x*64;
+    int wr = tid/2, wk = (tid%2)*16;
+    int xr = tid/4, xk = (tid%4)*8;
+    int token = xr >= valid ? -1 : (pass ? tokens[row0+xr] : row0+xr);
+    w += (size_t(tile.expert)*n + col0+wr) * (k/256*144);
+
+    threadgroup float weights[4*8*64];
+    threadgroup float input[4*4*64];
+    simdgroup_float8x8 acc[2][4];
+    #pragma clang loop unroll(full)
+    for (ushort a = 0; a < 2; a++) {
+        for (ushort b = 0; b < 4; b++) {
+            acc[a][b] = make_filled_simdgroup_matrix<float,8,8>(0.f);
+        }
+    }
+
+    for (int base = 0; base < k; base += 32) {
+        device const uchar *block = w + (base/256)*144;
+        ushort sub = (base/32)%8;
+        float2 factors = q4k_factors(block, sub);
+        device const uchar *packed = block + 16 + 32*(sub/2) + wk;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        #pragma clang loop unroll(full)
+        for (ushort i = 0; i < 16; i++) {
+            uint inner = wk+i;
+            uchar q = sub%2 ? packed[i] >> 4 : packed[i] & 15;
+            uint fragmentIndex = (inner/8)*8 + wr/8;
+            weights[fragmentIndex*64 + (inner%8)*8 + wr%8] = factors.x*float(q) - factors.y;
+        }
+        threadgroup float *dest = input + ((xk/8)*4 + xr/8)*64 + (xr%8)*8;
+        for (ushort i = 0; i < 8; i += 4) {
+            float4 a = token < 0 ? float4(0) : *(device const float4 *)(x+token*k+base+xk+i);
+            *(threadgroup float4 *)(dest+i) = a;
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        // All threads stage the tile, but a group covering only absent
+        // tokens can skip its matrix multiplies.
+        if (sg/2*16 >= valid) continue;
+        #pragma clang loop unroll(full)
+        for (ushort j = 0; j < 4; j++) {
+            simdgroup_float8x8 a[2], b[4];
+            for (ushort i = 0; i < 2; i++) simdgroup_load(a[i], input+(j*4+(sg/2)*2+i)*64, 8);
+            for (ushort i = 0; i < 4; i++) simdgroup_load(b[i], weights+(j*8+(sg%2)*4+i)*64, 8);
+            for (ushort v = 0; v < 2; v++) {
+                for (ushort u = 0; u < 4; u++) {
+                    simdgroup_multiply_accumulate(acc[v][u], a[v], b[u], acc[v][u]);
+                }
+            }
+        }
+    }
+    uint mr = (sg/2)*16, nc = (sg%2)*32;
+    if (pass != 2 && valid == 32) {
+        for (ushort v = 0; v < 2; v++) {
+            for (ushort u = 0; u < 4; u++) {
+                simdgroup_store(acc[v][u], out+(row0+mr+8*v)*n+col0+nc+8*u, n);
+            }
+        }
+        return;
+    }
+    // The up projection consumes and replaces the gate at the same index.
+    // Reuse the weight tile after the last matrix multiply.
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (ushort v = 0; v < 2; v++) {
+        for (ushort u = 0; u < 4; u++) {
+            simdgroup_store(acc[v][u], weights+(mr+8*v)*64+nc+8*u, 64);
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint i = 4*tid; i < uint(valid)*64; i += 4*128) {
+        device float4 *dst = (device float4 *)(out+(row0+i/64)*n+col0+i%64);
+        float4 value = *(threadgroup float4 *)(weights+i);
+        if (pass == 2) {
+            float4 gate = *dst;
+            value *= gate/(1.f+exp(-gate));
+        }
+        *dst = value;
+    }
 }
 
 kernel void expert_combine(device const float *rows, device const int *assignments,
