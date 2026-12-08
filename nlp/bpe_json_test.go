@@ -86,6 +86,9 @@ func TestBPEJSONRoundTrip(t *testing.T) {
 }
 
 func TestBPEFromJSONErrors(t *testing.T) {
+	if _, err := nlp.BPEFromJSON([]byte(`{"model":{"type":"BPE","vocab":{"a":9223372036854775807}}}`)); err == nil {
+		t.Fatal("accepted an overflowing dense vocabulary length")
+	}
 	if _, err := nlp.BPEFromJSON([]byte(`{bad json`)); err == nil {
 		t.Error("malformed JSON: want error")
 	}

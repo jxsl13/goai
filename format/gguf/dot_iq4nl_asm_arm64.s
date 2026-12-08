@@ -2,10 +2,8 @@
 
 #include "textflag.h"
 
-// Convert sixteen signed nonlinear-codebook bytes in SRC to four float32
-// vectors, apply the current f16-derived block scale in V29, then widen weights
-// and activations before accumulating in eight float64 lanes.
-#define DOT_IQ4NL(SRC) \
+// Decode sixteen signed codebook bytes into four scaled float32 vectors.
+#define UNPACK_IQ4NL(SRC) \
 	VTBL V24.B16, [SRC.B16], V8.B16; \
 	VTBL V25.B16, [SRC.B16], V9.B16; \
 	VTBL V26.B16, [SRC.B16], V10.B16; \
@@ -17,7 +15,10 @@
 	WORD $0x6E3DDD08; /* FMUL V8.4S, V8.4S, V29.4S */ \
 	WORD $0x6E3DDD29; /* FMUL V9.4S, V9.4S, V29.4S */ \
 	WORD $0x6E3DDD4A; /* FMUL V10.4S, V10.4S, V29.4S */ \
-	WORD $0x6E3DDD6B; /* FMUL V11.4S, V11.4S, V29.4S */ \
+	WORD $0x6E3DDD6B /* FMUL V11.4S, V11.4S, V29.4S */
+
+#define DOT_IQ4NL(SRC) \
+	UNPACK_IQ4NL(SRC); \
 	VLD1 (R6), [V12.S4, V13.S4, V14.S4, V15.S4]; \
 	WORD $0x0E617904; /* FCVTL  V4.2D, V8.2S */ \
 	WORD $0x4E617905; /* FCVTL2 V5.2D, V8.4S */ \
@@ -89,4 +90,38 @@ block:
 	WORD $0x4E71D610 // FADD V16.2D, V16.2D, V17.2D
 	WORD $0x7E70DA10 // FADDP V16.2D, F16
 	FMOVD F16, ret+48(FP)
+	RET
+
+// func dequantIQ4NLBlocksNeon(dst *float32, raw *byte, scales *float32, codebook *int8, indexes *byte, blocks int)
+TEXT ·dequantIQ4NLBlocksNeon(SB), NOSPLIT, $0-48
+	MOVD dst+0(FP), R0
+	MOVD raw+8(FP), R1
+	MOVD scales+16(FP), R2
+	MOVD codebook+24(FP), R3
+	MOVD indexes+32(FP), R4
+	MOVD blocks+40(FP), R7
+	VLD1 (R3), [V31.B16]
+	VLD1 (R4), [V24.B16, V25.B16, V26.B16, V27.B16]
+	VMOVI $0x0f, V30.B16
+
+decode_block:
+	MOVHU (R1), R5
+	LSL $2, R5, R5
+	ADD R2, R5, R5
+	VLD1R (R5), [V29.S4]
+	ADD $2, R1, R5
+	VLD1 (R5), [V0.B16]
+
+	VAND V30.B16, V0.B16, V1.B16
+	VTBL V1.B16, [V31.B16], V2.B16
+	UNPACK_IQ4NL(V2)
+	VST1.P [V8.S4, V9.S4, V10.S4, V11.S4], 64(R0)
+
+	VUSHR $4, V0.B16, V1.B16
+	VTBL V1.B16, [V31.B16], V2.B16
+	UNPACK_IQ4NL(V2)
+	VST1.P [V8.S4, V9.S4, V10.S4, V11.S4], 64(R0)
+	ADD $18, R1, R1
+	SUBS $1, R7, R7
+	BNE decode_block
 	RET

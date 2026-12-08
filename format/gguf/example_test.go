@@ -21,6 +21,23 @@ func ExampleReadFile() {
 	// Output: goai-test 7
 }
 
+// Decode selected embedding rows directly into a reusable float32 buffer.
+func ExampleQuantTensor_GatherRowsF32() {
+	f, err := gguf.OpenRawModel("testdata/sample.gguf")
+	if err != nil {
+		panic(err)
+	}
+	defer f.Close()
+	table := f.Tensors["dense_f32"]
+	rows := []int{1, 0}
+	dst := make([]float32, len(rows)*table.Shape[1])
+	if err := table.GatherRowsF32(dst, rows); err != nil {
+		panic(err)
+	}
+	fmt.Println(dst[2], dst[3])
+	// Output: 4.75 1.5
+}
+
 // --- Level 2: realistic use case ----------------------------------------------
 
 // Tensors come back keyed by name and indexable straight away. A plain f32 weight

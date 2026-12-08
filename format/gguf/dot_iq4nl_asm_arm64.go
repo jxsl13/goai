@@ -26,3 +26,15 @@ func dotIQ4NLRowASM(row []float32, raw []byte, k int) float64 {
 }
 
 func init() { dotIQ4NLRowFn = dotIQ4NLRowASM }
+
+//go:noescape
+func dequantIQ4NLBlocksNeon(dst *float32, raw *byte, scales *float32, codebook *int8, indexes *byte, blocks int)
+
+func dequantIQ4_NLInto(dst []float32, raw []byte) {
+	if len(dst) == 0 {
+		return
+	}
+	blocks := len(dst) / blockElems
+	_ = raw[blocks*iq4nlBlockSize-1]
+	dequantIQ4NLBlocksNeon(&dst[0], &raw[0], &f16Table[0], &iq4KValuesI8[0], &qKByteToF32Indexes[0], blocks)
+}

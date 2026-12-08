@@ -3,6 +3,7 @@ package nlp
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"unicode/utf8"
 	"unsafe"
@@ -32,45 +33,59 @@ func bytesToUnicode() (b2u [256]rune, u2b map[rune]byte) {
 	return b2u, u2b
 }
 
+// The byte alphabet is shared by every byte-level BPE tokenizer.
+var bpeByteRunes, bpeRuneBytes = func() ([256]rune, []int16) {
+	forward, inverse := bytesToUnicode()
+	back := make([]int16, slices.Max(forward[:])+1)
+	for i := range back {
+		back[i] = -1
+	}
+	for r, b := range inverse {
+		back[r] = int16(b)
+	}
+	return forward, back
+}()
+
 // BPETokenizer is a GPT-2 / HuggingFace byte-level BPE tokenizer (Sennrich et al. 2016
 // BPE §R33; GPT-2 byte-level variant, Radford 2019, §R90) — the tokenizer of the
-// Llama-3, Qwen and Mistral GGUF model families ("gpt2"/"bpe"). Text is pre-tokenized
-// (the GPT-2 regex), each pre-token's raw bytes are mapped through bytesToUnicode, and
+// Llama-3, Qwen and Mistral GGUF model families ("gpt2"/"bpe"). The splitter defaults to
+// GPT-2. Qwen4 GGUF metadata selects Qwen4's Unicode boundaries and gives a vocabulary
+// entry for a complete pre-token priority over merges. Raw bytes use bytesToUnicode, and
 // BPE merges are applied by RANK: the vocabulary's merge list is an ordered set of
 // symbol pairs, and at each step the adjacent pair with the lowest rank (earliest in
 // the list) is merged, until none remains. Because all 256 byte code points are base
 // tokens, decode∘encode is byte-exact for any input (§V15).
 type BPETokenizer struct {
 	vocab     map[string]int    // byte-mapped symbol → id
-	decoder   map[int]string    // id → byte-mapped symbol
+	decoder   []string          // id → byte-mapped symbol
 	mergeRank map[[2]string]int // {left, right} → merge priority (list index). A struct key, not
 	//                            "left right", so the O(L²) merge scan looks up a pair with ZERO
 	//                            string allocation (no per-pair concat, no string() — T625 class).
-	b2u      [256]rune
-	u2b      map[rune]byte
-	decSlice []string // id → symbol as a dense slice (Decode fast path; nil until built)
-	u2bSlice []int16  // rune → byte (−1 = unmapped) for Decode's byte-inversion, sized to the max u2b rune
 	unkID    int
 	hasUnk   bool
 	specials specialSet // markers parsed only by EncodeSpecial (§B60)
+	qwen4    bool       // GGUF Qwen4 pre-tokenization and whole-piece vocabulary lookup
 }
 
 // NewBPE builds a byte-level BPE tokenizer from a vocabulary (byte-mapped token strings
 // indexed by id) and an ordered merges list ("left right" per entry, lowest index =
 // highest priority) — the form GGUF stores. It errors on an empty vocabulary.
 func NewBPE(vocab []string, merges []string, opts ...BPEOption) (*BPETokenizer, error) {
+	return newBPE(slices.Clone(vocab), merges, opts...)
+}
+
+// newBPE takes ownership of a dense vocabulary created by the file readers.
+func newBPE(vocab []string, merges []string, opts ...BPEOption) (*BPETokenizer, error) {
 	if len(vocab) == 0 {
 		return nil, fmt.Errorf("nlp: BPE needs a non-empty vocabulary")
 	}
 	t := &BPETokenizer{
 		vocab:     make(map[string]int, len(vocab)),
-		decoder:   make(map[int]string, len(vocab)),
+		decoder:   vocab,
 		mergeRank: make(map[[2]string]int, len(merges)),
 	}
-	t.b2u, t.u2b = bytesToUnicode()
 	for id, tok := range vocab {
 		t.vocab[tok] = id
-		t.decoder[id] = tok
 	}
 	for i, m := range merges {
 		l, r, ok := strings.Cut(m, " ")
@@ -85,7 +100,6 @@ func NewBPE(vocab []string, merges []string, opts ...BPEOption) (*BPETokenizer, 
 	for _, o := range opts {
 		o(t)
 	}
-	t.buildDecodeSlices()
 	return t, nil
 }
 
@@ -302,65 +316,49 @@ func (t *BPETokenizer) bpeIntoHeap(mapped string, out []int, parts []ggufPart) [
 	return out
 }
 
-// Encode turns text into token ids: GPT-2 pre-tokenization → byte→Unicode mapping →
-// rank-ordered BPE merges → vocab lookup.
-//
-// It ranges gpt2SplitSeq (an iterator, no pieces []string) and threads one ids (the whole
-// result), one parts merge scratch, AND one mapped byte→Unicode buffer across every piece
-// (§T939/§T954, mirrors Tokenizer.Encode). mapped is a reused []byte truncated per piece; the
-// string handed to bpeInto ALIASES it via unsafe.String (no copy). That is sound because bpeInto
-// only does map-key lookups on mapped[a:b] substrings and never retains them, so the alias is
-// dead before the next piece overwrites the buffer — turning the old per-piece strings.Builder
-// allocation (Reset nils its backing, so each piece grew a fresh one: ~82% of Encode's allocs)
-// into O(1) heap traffic for the whole text. mapped stays contiguous so the merge key
-// [2]string{mapped[a:b],mapped[b:c]} aliases its backing and the pair lookup allocates nothing.
+// Encode maps ordinary text to token IDs using the tokenizer's pre-tokenization
+// rules, byte vocabulary and merge ranks. It reuses merge and mapping scratch
+// across pieces. EncodeSpecial also recognizes registered marker text.
 func (t *BPETokenizer) Encode(text string) []int {
 	var ids []int
 	var parts []ggufPart // merge scratch, reused across pieces
 	var mapped []byte    // byte→Unicode buffer, reused (truncated) across pieces
-	for piece := range gpt2SplitSeq(text) {
+	emit := func(piece string) bool {
+		// Printable ASCII is already in the byte vocabulary's representation.
+		// Copy only spans around bytes that require a mapping.
 		mapped = mapped[:0]
+		start := 0
 		for i := 0; i < len(piece); i++ {
-			mapped = utf8.AppendRune(mapped, t.b2u[piece[i]]) // map each raw byte
+			b := piece[i]
+			if b < '!' || b > '~' {
+				mapped = append(mapped, piece[start:i]...)
+				mapped = utf8.AppendRune(mapped, bpeByteRunes[b])
+				start = i + 1
+			}
 		}
-		// unsafe.String aliases the reused buffer (no copy); safe because bpeInto never
-		// retains the string past the call, so the next piece may overwrite mapped (§T954).
-		ids, parts = t.bpeInto(unsafe.String(unsafe.SliceData(mapped), len(mapped)), ids, parts)
+		word := piece
+		if start != 0 {
+			mapped = append(mapped, piece[start:]...)
+			// The merge and vocabulary lookups consume this buffer within the iteration.
+			word = unsafe.String(unsafe.SliceData(mapped), len(mapped))
+		}
+		if t.qwen4 {
+			if id, ok := t.vocab[word]; ok {
+				if _, special := t.specials.byID[id]; !special {
+					ids = append(ids, id)
+					return true
+				}
+			}
+		}
+		ids, parts = t.bpeInto(word, ids, parts)
+		return true
+	}
+	if t.qwen4 {
+		qwen4SplitSeq(text)(emit)
+	} else {
+		gpt2SplitSeq(text)(emit)
 	}
 	return ids
-}
-
-// buildDecodeSlices flattens the two id/rune-keyed maps Decode walks into dense slices:
-// decoder (dense ids 0..vocab−1) → []string, and u2b (runes ≤ ~323 with gaps) → []int16
-// with −1 for the unmapped runes. Both replace a per-element map hash in Decode with a
-// bounds-checked slice load; gaps/out-of-range resolve to the same skip the maps' !ok did.
-func (t *BPETokenizer) buildDecodeSlices() {
-	maxID := -1
-	for id := range t.decoder {
-		if id > maxID {
-			maxID = id
-		}
-	}
-	ds := make([]string, maxID+1)
-	for id, tok := range t.decoder {
-		ds[id] = tok
-	}
-	t.decSlice = ds
-
-	maxR := rune(-1)
-	for r := range t.u2b {
-		if r > maxR {
-			maxR = r
-		}
-	}
-	u2s := make([]int16, maxR+1)
-	for i := range u2s {
-		u2s[i] = -1
-	}
-	for r, b := range t.u2b {
-		u2s[r] = int16(b)
-	}
-	t.u2bSlice = u2s
 }
 
 // Decode reconstructs the original text: token ids → byte-mapped symbols → invert the
@@ -368,36 +366,16 @@ func (t *BPETokenizer) buildDecodeSlices() {
 func (t *BPETokenizer) Decode(ids []int) string {
 	var mapped strings.Builder
 	mapped.Grow(len(ids) * 4) // pre-size (§T929): skip the log(n) builder growth churn
-	if ds := t.decSlice; ds != nil {
-		for _, id := range ids {
-			if uint(id) < uint(len(ds)) {
-				mapped.WriteString(ds[id])
-			}
-		}
-	} else {
-		//perfscan:ignore PS3003 decSlice is the map→slice fast path; this is the defensive fallback
-		for _, id := range ids {
-			if s, ok := t.decoder[id]; ok {
-				mapped.WriteString(s)
-			}
+	for _, id := range ids {
+		if uint(id) < uint(len(t.decoder)) {
+			mapped.WriteString(t.decoder[id])
 		}
 	}
 	m := mapped.String()
-	out := make([]byte, 0, len(m)) // one byte per rune ≤ len(m) bytes — pre-sized, no append growth
-	if u2s := t.u2bSlice; u2s != nil {
-		for _, r := range m {
-			if uint(r) < uint(len(u2s)) {
-				if b := u2s[r]; b >= 0 {
-					out = append(out, byte(b))
-				}
-			}
-		}
-	} else {
-		//perfscan:ignore PS3003 u2bSlice is the map→slice fast path; this is the defensive fallback
-		for _, r := range m {
-			if b, ok := t.u2b[r]; ok {
-				out = append(out, b)
-			}
+	out := make([]byte, 0, len(m))
+	for _, r := range m {
+		if uint(r) < uint(len(bpeRuneBytes)) && bpeRuneBytes[r] >= 0 {
+			out = append(out, byte(bpeRuneBytes[r]))
 		}
 	}
 	return string(out)
@@ -446,12 +424,13 @@ func BPEFromGGUF(meta map[string]any) (*BPETokenizer, error) {
 	if unk, ok := ggufTokenID(meta[ggufTokUnkID]); ok {
 		opts = append(opts, WithBPEUnkID(unk))
 	}
-	t, err := NewBPE(vocab, merges, opts...)
+	t, err := newBPE(vocab, merges, opts...)
 	if err != nil {
 		return nil, err
 	}
 	// Control / user-defined / unknown tokens become the EncodeSpecial marker set (§B60).
 	// Plain Encode is unaffected: it still treats every marker as literal text.
+	t.qwen4 = meta["tokenizer.ggml.pre"] == "qwen4"
 	t.AddSpecialTokens(ggufSpecials(meta, vocab))
 	return t, nil
 }

@@ -1,0 +1,95 @@
+package nlp
+
+import (
+	"slices"
+	"testing"
+)
+
+func TestQwen4Split(t *testing.T) {
+	for _, tc := range []struct {
+		text string
+		want []string
+	}{
+		{"foo_bar(中文)\r\n 19", []string{"foo", "_bar", "(中文", ")\r\n", " ", "1", "9"}},
+		{"I'LL we'd e\u0301", []string{"I", "'LL", " we", "'d", " e\u0301"}},
+		{"\tfoo\n \n  bar ", []string{"\tfoo", "\n \n", " ", " bar", " "}},
+		{" !\n", []string{" !\n"}},
+		{"a\u0308\u093f١Ⅳ层", []string{"a\u0308\u093f", "١", "Ⅳ", "层"}},
+		{"\u202fß..Foo", []string{"\u202fß", "..", "Foo"}},
+		{"", nil},
+	} {
+		if got := slices.Collect(qwen4SplitSeq(tc.text)); !slices.Equal(got, tc.want) {
+			t.Errorf("%q split into %q, want %q", tc.text, got, tc.want)
+		}
+	}
+}
+
+func TestQwen4BPEVocabularyLookup(t *testing.T) {
+	b2u, _ := bytesToUnicode()
+	var vocab, types []any
+	for _, r := range b2u {
+		vocab = append(vocab, string(r))
+		types = append(types, int32(1))
+	}
+	const word, prefix, merged, special = 256, 257, 259, 260
+	vocab = append(vocab, "word", "_id", "123", "ab", "marker", "ax")
+	types = append(types, int32(1), int32(1), int32(1), int32(1), int32(3), int32(3))
+	meta := map[string]any{
+		ggufTokModel: "gpt2", ggufTokTokens: vocab, ggufTokTypes: types,
+		"tokenizer.ggml.pre": "qwen4", "tokenizer.ggml.merges": []any{"a b", "a x"},
+	}
+	tokenizer, err := BPEFromGGUF(meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		text string
+		ids  []int
+	}{
+		{"word_id", []int{word, prefix}},
+		{"123", []int{'1', '2', '3'}},
+		{"abc", []int{merged, 'c'}},
+		{"marker", []int{'m', 'a', 'r', 'k', 'e', 'r'}},
+		{"ax", []int{'a', 'x'}},
+	} {
+		if got := tokenizer.Encode(tc.text); !slices.Equal(got, tc.ids) || tokenizer.Decode(got) != tc.text {
+			t.Fatalf("%q: got %v, want %v", tc.text, got, tc.ids)
+		}
+	}
+	if got := tokenizer.EncodeSpecial("marker"); !slices.Equal(got, []int{special}) {
+		t.Fatal(got)
+	}
+	data, err := tokenizer.ToJSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := BPEFromJSON(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{"word_id", "abc", "marker", "ax", "123"} {
+		if !slices.Equal(reloaded.Encode(s), tokenizer.Encode(s)) || !slices.Equal(reloaded.EncodeSpecial(s), tokenizer.EncodeSpecial(s)) {
+			t.Fatalf("Qwen4 tokenizer JSON round trip changed %q", s)
+		}
+	}
+	delete(meta, "tokenizer.ggml.pre")
+	ordinary, err := BPEFromGGUF(meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ordinary.Encode("word"); !slices.Equal(got, []int{'w', 'o', 'r', 'd'}) {
+		t.Fatalf("ordinary BPE changed: %v", got)
+	}
+}
+
+func TestNewBPEOwnsDecodeVocabulary(t *testing.T) {
+	vocab := []string{"a", "b"}
+	tok, err := NewBPE(vocab, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vocab[0] = "changed"
+	if got := tok.Decode([]int{-1, 0, 1, 2}); got != "ab" {
+		t.Fatalf("Decode after input mutation = %q", got)
+	}
+}
