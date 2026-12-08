@@ -375,9 +375,8 @@ func specSymbols(gd *ast.GenDecl) []struct {
 	return out
 }
 
-// Walk tagged and untagged Go source in this checkout. Like the go command,
-// skip dot- and underscore-prefixed subdirectories. Project tools may keep
-// entire checkouts below them.
+// Walk tagged and untagged Go source within this module. Like the go command,
+// skip nested modules and dot- and underscore-prefixed subdirectories.
 func walkSourceFiles(root string, visit func(path string) error) error {
 	return filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
@@ -387,6 +386,15 @@ func walkSourceFiles(root string, visit func(path string) error) error {
 			name := d.Name()
 			if path != root && (strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") || name == "testdata" || name == "docs") {
 				return filepath.SkipDir
+			}
+			if path != root {
+				info, err := os.Stat(filepath.Join(path, "go.mod"))
+				if err == nil && info.Mode().IsRegular() {
+					return filepath.SkipDir
+				}
+				if err != nil && !os.IsNotExist(err) {
+					return err
+				}
 			}
 			return nil
 		}
@@ -400,7 +408,8 @@ func walkSourceFiles(root string, visit func(path string) error) error {
 func TestSourceWalkExcludesNestedToolWorktrees(t *testing.T) {
 	root := filepath.Join(t.TempDir(), ".checkout")
 	for _, name := range []string{
-		"backend/cpu/impl_arm64.go", "pkg/api_test.go", "pkg/README.md",
+		"go.mod", "backend/cpu/impl_arm64.go", "pkg/api_test.go", "pkg/README.md",
+		"bench/local/go.mod", "bench/local/main.go", "bench/local/sub/other.go",
 		".spectackle/wt/old/pkg.go", ".claude/worktrees/old/pkg.go",
 		"_scratch/foo.go", "testdata/old.go", "docs/example.go",
 	} {
