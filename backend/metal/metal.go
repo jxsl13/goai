@@ -5797,12 +5797,16 @@ func chainMatMulReLU(a, b []float32, m, k, n int) ([]float32, error) {
 	return out, nil
 }
 
+//go:embed kernels/q4k_matmul.metal
+var q4kMMSource string
+
 //go:embed kernels/m2_prefill.metal
 var m2PrefillSource string
 
 func init() {
 	concurrentDecodeRecorder.Store(true)
 	if Available() {
+		C.mtl_set_q4k_mm_source((*C.char)(unsafe.Pointer(unsafe.StringData(q4kMMSource))), C.size_t(len(q4kMMSource)))
 		C.mtl_set_m2_prefill_source((*C.char)(unsafe.Pointer(unsafe.StringData(m2PrefillSource))), C.size_t(len(m2PrefillSource)))
 		backend.Register(Backend{})
 	}

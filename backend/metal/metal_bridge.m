@@ -6442,90 +6442,10 @@ int mtl_recorder_dequant_qk(void* rec, void* wbuf, void* oh, int K, int N, int q
     return 0;
 }
 
-static NSString* const kQ4KMMSource =
-    @"#include <metal_stdlib>\n"
-     "using namespace metal;\n"
-     "// Batched Q4_K matmul on the SIMD matrix units.\n"
-     "//\n"
-     "// Tiling is the whole point. A 32x32 output tile per threadgroup with 128 threads (4 simdgroups):\n"
-     "// the dequantized weight tile is staged ONCE and consumed by all 32 query rows, so each\n"
-     "// dequantization feeds 32*2*64 = 4096 FLOP of matrix work. The first version of this kernel used an\n"
-     "// 8-row tile and measured 12.5x SLOWER than the scalar cooperative path, because rebuilding the\n"
-     "// weight tile per 8 query rows gave no more amortization than the cooperative kernel already had,\n"
-     "// while adding staging and barriers on top.\n"
-     "//\n"
-     "// K is walked in 64-wide chunks. 64 divides the 256-element Q4_K super-block, so a chunk lies\n"
-     "// entirely within one 64-element quarter (constant pr) and covers exactly its two 32-element\n"
-     "// sub-blocks (hf=0 then hf=1), making the scale/min lookup uniform across the chunk.\n"
-     "kernel void qmatmul_q4k_mm(device const float* X [[buffer(0)]],\n"
-     "                           device const uchar* W [[buffer(1)]],\n"
-     "                           device float* O [[buffer(2)]],\n"
-     "                           constant int* P [[buffer(3)]],\n"
-     "                           uint2 tg [[threadgroup_position_in_grid]],\n"
-     "                           ushort tid [[thread_index_in_threadgroup]],\n"
-     "                           ushort sg [[simdgroup_index_in_threadgroup]]) {\n"
-     "  int M=P[0], K=P[1], N=P[2];\n"
-     "  int ni0=(int)tg.x*32, mi0=(int)tg.y*32;\n"
-     "  if (ni0>=N || mi0>=M) return;\n"
-     "  int rowBytes=(K/256)*144;\n"
-     "  threadgroup float sW[64*32];\n"
-     "  threadgroup float sX[32*64];\n"
-     "  threadgroup float sO[32*32];\n"
-     "  simdgroup_float8x8 acc[4];\n"
-     "  for (short j=0;j<4;j++) acc[j]=make_filled_simdgroup_matrix<float,8,8>(0.0f);\n"
-     "  for (int k0=0; k0<K; k0+=64){\n"
-     "    int sb=k0>>8, pr=(k0>>6)&3;\n"
-     "    for (int idx=(int)tid; idx<32*64; idx+=128){\n"
-     "      int m=idx>>6, kl=idx&63;\n"
-     "      sX[idx] = (mi0+m<M) ? X[(mi0+m)*K + k0 + kl] : 0.0f;\n"
-     "    }\n"
-     "    // Hoist the per-sub-block constants. The previous form recomputed base, d, dmin and the\n"
-     "    // 6-bit scale/min unpack for EVERY element — about 15 operations per weight, of which 12\n"
-     "    // were identical across the 32 elements sharing a sub-block. Each thread now owns one\n"
-     "    // (n, 16-element run) pair, computes those constants once, and pays only the nibble\n"
-     "    // extraction per element. 16 divides 32, so a run never straddles a sub-block boundary\n"
-     "    // and hf is constant within it.\n"
-     "    {\n"
-     "      int n=(int)tid&31, kbase=((int)tid>>5)*16;\n"
-     "      if (ni0+n<N){\n"
-     "        int base=(ni0+n)*rowBytes + sb*144;\n"
-     "        ushort dr=(ushort)W[base] | ((ushort)W[base+1]<<8);\n"
-     "        ushort dmr=(ushort)W[base+2] | ((ushort)W[base+3]<<8);\n"
-     "        float d=float(as_type<half>(dr)), dmin=float(as_type<half>(dmr));\n"
-     "        int sbase=base+4, qbase=base+16;\n"
-     "        int hf=kbase>>5, is=pr*2+hf, sc, mn;\n"
-     "        if (is<4){ sc=W[sbase+is]&63; mn=W[sbase+is+4]&63; }\n"
-     "        else { sc=(W[sbase+is+4]&0xF)|((W[sbase+is-4]>>6)<<4); mn=(W[sbase+is+4]>>4)|((W[sbase+is]>>6)<<4); }\n"
-     "        float dl=d*(float)sc, ml=dmin*(float)mn;\n"
-     "        int qb=qbase+pr*32;\n"
-     "        for (int l=0;l<16;l++){\n"
-     "          int kl=kbase+l; uchar qbyte=W[qb+(kl&31)];\n"
-     "          int nib=(hf==0)?(qbyte&0xF):(qbyte>>4);\n"
-     "          sW[kl*32+n] = dl*(float)nib - ml;\n"
-     "        }\n"
-     "      } else {\n"
-     "        for (int l=0;l<16;l++) sW[(kbase+l)*32+n]=0.0f;\n"
-     "      }\n"
-     "    }\n"
-     "    threadgroup_barrier(mem_flags::mem_threadgroup);\n"
-     "    for (int kk=0; kk<64; kk+=8){\n"
-     "      simdgroup_float8x8 a;\n"
-     "      simdgroup_load(a, sX + (int)sg*8*64 + kk, 64);\n"
-     "      for (short j=0;j<4;j++){\n"
-     "        simdgroup_float8x8 b;\n"
-     "        simdgroup_load(b, sW + kk*32 + j*8, 32);\n"
-     "        simdgroup_multiply_accumulate(acc[j], a, b, acc[j]);\n"
-     "      }\n"
-     "    }\n"
-     "    threadgroup_barrier(mem_flags::mem_threadgroup);\n"
-     "  }\n"
-     "  for (short j=0;j<4;j++) simdgroup_store(acc[j], sO + (int)sg*8*32 + j*8, 32);\n"
-     "  threadgroup_barrier(mem_flags::mem_threadgroup);\n"
-     "  for (int idx=(int)tid; idx<32*32; idx+=128){\n"
-     "    int m=idx>>5, n=idx&31;\n"
-     "    if (mi0+m<M && ni0+n<N) O[(mi0+m)*N + ni0+n] = sO[idx];\n"
-     "  }\n"
-     "}\n";
+static NSString *kQ4KMMSource;
+void mtl_set_q4k_mm_source(const char *source, size_t length) {
+    kQ4KMMSource = [[NSString alloc] initWithBytes:source length:length encoding:NSUTF8StringEncoding];
+}
 
 static id<MTLComputePipelineState> gQ4KMM = nil;
 static int ensure_q4k_mm(void) {
@@ -6537,6 +6457,99 @@ static int ensure_q4k_mm(void) {
     if (fn == nil) return -11;
     gQ4KMM = [gDevice newComputePipelineStateWithFunction:fn error:&err];
     return gQ4KMM != nil ? 0 : -12;
+}
+
+// The routed variant shares the dequantization and matrix tile with q4k_mm.
+static id<MTLComputePipelineState> gExpertMM, gExpertAct, gExpertReduce;
+static bool expert_pipelines(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        MTLCompileOptions *opts = [MTLCompileOptions new];
+        opts.preprocessorMacros = @{@"ROUTED": @1};
+        id<MTLLibrary> lib = [gDevice newLibraryWithSource:kQ4KMMSource options:opts error:NULL];
+        if (!lib) return;
+        gExpertMM = [gDevice newComputePipelineStateWithFunction:[lib newFunctionWithName:@"qmatmul_q4k_mm"] error:NULL];
+        gExpertAct = [gDevice newComputePipelineStateWithFunction:[lib newFunctionWithName:@"expert_swiglu"] error:NULL];
+        gExpertReduce = [gDevice newComputePipelineStateWithFunction:[lib newFunctionWithName:@"expert_combine"] error:NULL];
+    });
+    return gExpertMM.threadExecutionWidth == 32 && gExpertMM.maxTotalThreadsPerThreadgroup >= 128 &&
+           gExpertAct.maxTotalThreadsPerThreadgroup >= 256 && gExpertReduce.maxTotalThreadsPerThreadgroup >= 256;
+}
+
+void *mtl_expert_weights_new(size_t bytes, size_t maxBuffer, size_t workingSet) {
+    if (ensure_init() || maxBuffer > gDevice.maxBufferLength || workingSet > gDevice.recommendedMaxWorkingSetSize || !expert_pipelines()) return NULL;
+    return (__bridge_retained void *)[gDevice newBufferWithLength:bytes options:MTLResourceStorageModeShared];
+}
+
+void mtl_expert_weights_set(void *handle, size_t offset, const void *bytes, size_t length) {
+    id<MTLBuffer> buf = (__bridge id<MTLBuffer>)handle;
+    memcpy((char *)buf.contents + offset, bytes, length);
+}
+
+static bool encode_expert_mm(id<MTLCommandBuffer> cmd, id<MTLBuffer> x, id<MTLBuffer> w,
+                             NSUInteger off, id<MTLBuffer> out, id<MTLBuffer> ids, id<MTLBuffer> tiles,
+                             int rows, int k, int n, int gather) {
+    id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+    if (!enc) return false;
+    int p[] = {rows,k,n,gather};
+    [enc setComputePipelineState:gExpertMM];
+    [enc setBuffer:x offset:0 atIndex:0];
+    [enc setBuffer:w offset:off atIndex:1];
+    [enc setBuffer:out offset:0 atIndex:2];
+    [enc setBytes:p length:sizeof(p) atIndex:3];
+    [enc setBuffer:ids offset:0 atIndex:4];
+    [enc setBuffer:tiles offset:0 atIndex:5];
+    [enc dispatchThreadgroups:MTLSizeMake(n/32,rows/32,1) threadsPerThreadgroup:MTLSizeMake(128,1,1)];
+    [enc endEncoding];
+    return true;
+}
+
+int mtl_experts_q4k(void *handle, size_t bankBytes, const float *x, const int32_t *tokens, const int32_t *experts,
+                    const int32_t *mapping, const float *coeff, float *y, int rows, int padded, int dim, int hidden, int topK) {
+    @autoreleasepool {
+        id<MTLBuffer> w = (__bridge id<MTLBuffer>)handle;
+        NSUInteger xyBytes = (NSUInteger)rows*dim*sizeof(float);
+        NSUInteger routeBytes = (NSUInteger)rows*topK*sizeof(int32_t);
+        NSUInteger hiddenBytes = (NSUInteger)padded*hidden*sizeof(float);
+        id<MTLBuffer> input = [gDevice newBufferWithBytes:x length:xyBytes options:MTLResourceStorageModeShared];
+        id<MTLBuffer> ids = [gDevice newBufferWithBytes:tokens length:(NSUInteger)padded*4 options:MTLResourceStorageModeShared];
+        id<MTLBuffer> tiles = [gDevice newBufferWithBytes:experts length:(NSUInteger)padded/32*4 options:MTLResourceStorageModeShared];
+        id<MTLBuffer> map = [gDevice newBufferWithBytes:mapping length:routeBytes options:MTLResourceStorageModeShared];
+        id<MTLBuffer> scales = [gDevice newBufferWithBytes:coeff length:routeBytes options:MTLResourceStorageModeShared];
+        id<MTLBuffer> gate = [gDevice newBufferWithLength:hiddenBytes options:MTLResourceStorageModePrivate];
+        id<MTLBuffer> up = [gDevice newBufferWithLength:hiddenBytes options:MTLResourceStorageModePrivate];
+        id<MTLBuffer> down = [gDevice newBufferWithLength:(NSUInteger)padded*dim*4 options:MTLResourceStorageModePrivate];
+        id<MTLBuffer> out = [gDevice newBufferWithLength:xyBytes options:MTLResourceStorageModeShared];
+        if (!input || !ids || !tiles || !map || !scales || !gate || !up || !down || !out) return 1;
+        id<MTLCommandBuffer> cmd = [gQueue commandBuffer];
+        if (!cmd) return -3;
+        if (!encode_expert_mm(cmd,input,w,0,gate,ids,tiles,padded,dim,hidden,1)) return -3;
+        if (!encode_expert_mm(cmd,input,w,bankBytes,up,ids,tiles,padded,dim,hidden,1)) return -3;
+        id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+        if (!enc) return -3;
+        [enc setComputePipelineState:gExpertAct];
+        [enc setBuffer:gate offset:0 atIndex:0];
+        [enc setBuffer:up offset:0 atIndex:1];
+        [enc dispatchThreads:MTLSizeMake((NSUInteger)padded*hidden,1,1) threadsPerThreadgroup:MTLSizeMake(256,1,1)];
+        [enc endEncoding];
+        if (!encode_expert_mm(cmd,gate,w,2*bankBytes,down,ids,tiles,padded,hidden,dim,0)) return -3;
+        enc = [cmd computeCommandEncoder];
+        if (!enc) return -3;
+        uint32_t shape[] = {(uint32_t)dim,(uint32_t)topK};
+        [enc setComputePipelineState:gExpertReduce];
+        [enc setBuffer:down offset:0 atIndex:0];
+        [enc setBuffer:map offset:0 atIndex:1];
+        [enc setBuffer:scales offset:0 atIndex:2];
+        [enc setBuffer:out offset:0 atIndex:3];
+        [enc setBytes:shape length:sizeof(shape) atIndex:4];
+        [enc dispatchThreads:MTLSizeMake((NSUInteger)rows*dim,1,1) threadsPerThreadgroup:MTLSizeMake(256,1,1)];
+        [enc endEncoding];
+        [cmd commit];
+        [cmd waitUntilCompleted];
+        if (cmd.status != MTLCommandBufferStatusCompleted) return -4;
+        memcpy(y,out.contents,xyBytes);
+        return 0;
+    }
 }
 
 // q4k_mm_eligible: the matrix-unit path pays off only once the batch is deep enough to amortize
