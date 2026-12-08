@@ -84,3 +84,18 @@ func Example_inspectTensors() {
 	// q4 (64)
 	// q8 (64)
 }
+
+func ExampleRawFileHandle_MappedTensorPages() {
+	model, err := gguf.OpenRawModel("testdata/sample.gguf")
+	if err != nil {
+		panic(err)
+	}
+	defer model.Close()
+	weight := model.Tensors["dense_f32"].Data
+	if pages, offset, ok := model.MappedTensorPages("dense_f32"); ok {
+		// An accelerator can wrap pages and bind the tensor at offset.
+		weight = pages[offset : offset+len(weight)]
+	}
+	fmt.Println(len(weight))
+	// Output: 24
+}

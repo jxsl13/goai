@@ -4,6 +4,10 @@ package metal
 
 import (
 	"math"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
 	"testing"
 
 	"github.com/jxsl13/goai/backend"
@@ -93,5 +97,90 @@ func TestRoutedQ4KSwiGLU(t *testing.T) {
 	experts[1].Tokens[1].Row = 0
 	if _, _, err := (Backend{}).RoutedQ4KSwiGLU(x, experts, hidden, 2); err == nil {
 		t.Fatal("accepted duplicate expert assignment")
+	}
+}
+
+// Compare both bindings of the same kernel, including an unused expert between
+// active experts. Its original index must survive grouping in the mapped banks.
+func TestMappedRoutedQ4KSwiGLU(t *testing.T) {
+	if !Available() {
+		t.Skip("Metal unavailable")
+	}
+	const n, dim, hidden, e = 65, 256, 512, 3
+	names := [3]string{"gate", "up", "down"}
+	f := &gguf.File{Tensors: make(map[string]*tensor.Tensor)}
+	types := make(map[string]gguf.QuantType)
+	for i, name := range names {
+		rows, cols := hidden, dim
+		if i == 2 {
+			rows, cols = cols, rows
+		}
+		w := tensor.New(tensor.F32, tensor.Shape{e, rows, cols})
+		for j := range w.Storage().F32() {
+			w.Storage().F32()[j] = float32(math.Sin(float64(j*(2*i+1)+7)) * .03)
+		}
+		f.Tensors[name] = w
+		types[name] = gguf.Q4_K
+	}
+	path := filepath.Join(t.TempDir(), "experts.gguf")
+	file, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = gguf.WriteQuantized(file, f, types)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = file.Write(make([]byte, os.Getpagesize())); err != nil {
+		t.Fatal(err)
+	}
+	if err = file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	model, err := gguf.OpenRaw(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer model.Close()
+	x := tensor.New(tensor.F32, tensor.Shape{n, dim})
+	for i := range x.Storage().F32() {
+		x.Storage().F32()[i] = float32(math.Cos(float64(i)))
+	}
+	routes := make([][]backend.ExpertToken, e)
+	for i := range n {
+		index := 2 * (i % 2)
+		routes[index] = append(routes[index], backend.ExpertToken{Row: i, Weight: 1})
+	}
+	result, used, err := (Backend{}).RoutedMappedQ4KSwiGLU(x, model, names, routes, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !used {
+		if runtime.GOARCH == "arm64" {
+			t.Fatal("mapped expert dispatch declined on Apple Silicon")
+		}
+		t.Skip("mapped Metal pipeline unavailable")
+	}
+	experts := make([]backend.Q4KExpert, e)
+	for i := range experts {
+		part := func(name string) []byte {
+			w := model.Tensors[name].Data
+			stride := len(w) / e
+			return w[i*stride : (i+1)*stride]
+		}
+		experts[i] = backend.Q4KExpert{Gate: part("gate"), Up: part("up"), Down: part("down"), Tokens: routes[i]}
+	}
+	want, used, err := (Backend{}).RoutedQ4KSwiGLU(x, experts, hidden, 1)
+	if err != nil || !used {
+		t.Fatalf("copied: used=%v err=%v", used, err)
+	}
+	if !slices.Equal(result.Storage().F32(), want.Storage().F32()) {
+		t.Fatal("mapped and copied outputs differ")
+	}
+	if err := model.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, used, _ := (Backend{}).RoutedMappedQ4KSwiGLU(x, model, names, routes, 1); used {
+		t.Fatal("used closed mapping")
 	}
 }

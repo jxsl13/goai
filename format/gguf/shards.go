@@ -84,5 +84,11 @@ func OpenRawModel(path string) (_ *RawFileHandle, err error) {
 	if len(first.Tensors) != int(total) {
 		return nil, fmt.Errorf("gguf: found %d tensors in %d shards, expected %d", len(first.Tensors), count, total)
 	}
-	return &RawFileHandle{RawFile: first.RawFile, owner: &rawFileOwner{release: closeParts}}, nil
+	owner := &rawFileOwner{release: closeParts}
+	for _, part := range parts {
+		if part.owner != nil {
+			owner.mappings = append(owner.mappings, part.owner.mappings...)
+		}
+	}
+	return &RawFileHandle{RawFile: first.RawFile, owner: owner}, nil
 }
