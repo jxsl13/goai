@@ -149,3 +149,25 @@ func (r *Recorder) GatedDelta128(q, k, v, decay, beta, state, out *DeviceBuffer,
 	r.pendingBarrier = false
 	return nil
 }
+
+// StepGatedDelta128 updates this shared float32 state on the CPU for one token.
+// Query and key contain normalized 128-wide heads, with any readout scale
+// folded into query. Each value head has 128 values and one activated decay
+// and beta. Head mapping and state layout match [Recorder.GatedDelta128].
+// Finish outstanding GPU work on the state before calling this method. The
+// caller must have exclusive access to the state and dst for the call, and
+// dst must not overlap any input.
+func (state *DeviceBuffer) StepGatedDelta128(dst, query, key, value, decay, beta []float32) error {
+	const width = 128
+	heads, keyHeads := len(decay), len(key)/width
+	if heads == 0 || heads > math.MaxInt32/(width*width) || keyHeads == 0 || heads%keyHeads != 0 ||
+		len(key)%width != 0 || len(query) != len(key) || len(value) != heads*width || len(dst) != len(value) || len(beta) != heads {
+		return errors.New("metal: invalid gated delta step dimensions")
+	}
+	if state == nil || state.handle == nil || state.bytes != 4 || state.n < heads*width*width {
+		return errors.New("metal: gated delta step requires sufficient live float32 state")
+	}
+	C.mtl_host_gated_delta_step(state.handle, (*C.float)(&query[0]), (*C.float)(&key[0]), (*C.float)(&value[0]), (*C.float)(&decay[0]), (*C.float)(&beta[0]), (*C.float)(&dst[0]), C.int(keyHeads), C.int(heads))
+	runtime.KeepAlive(state)
+	return nil
+}

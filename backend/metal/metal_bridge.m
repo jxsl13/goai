@@ -4760,6 +4760,61 @@ static id<MTLComputePipelineState> gated_delta_pipeline(const char *source, size
     return pipeline;
 }
 
+// A host step uses the same four lanes and eight float4 accumulations per
+// lane as gated_delta128. memcpy also accepts word-aligned Go subslices.
+typedef float DeltaVector __attribute__((ext_vector_type(4)));
+
+static inline DeltaVector delta_load(const float *p) {
+    DeltaVector x;
+    memcpy(&x, p, sizeof x);
+    return x;
+}
+
+static inline float delta_reduce(const DeltaVector lanes[4]) {
+    float sums[4];
+    for (int i = 0; i < 4; ++i) {
+        DeltaVector x = lanes[i];
+        sums[i] = ((x[0] + x[1]) + x[2]) + x[3];
+    }
+    return (sums[0] + sums[1]) + (sums[2] + sums[3]);
+}
+
+void mtl_host_gated_delta_step(void *state, const float *q, const float *k,
+                               const float *v, const float *decay, const float *beta,
+                               float *out, int key_heads, int value_heads) {
+    id<MTLBuffer> buffer = (__bridge id<MTLBuffer>)state;
+    float *memory = buffer.contents;
+    for (int h = 0; h < value_heads; ++h) {
+        const float *key = k + (h % key_heads) * 128;
+        const float *query = q + (h % key_heads) * 128;
+        for (int feature = 0; feature < 128; ++feature) {
+            int row = h * 128 + feature;
+            float *s = memory + row * 128;
+            DeltaVector prediction[4] = {0}, projection[4] = {0};
+            for (int j = 0; j < 128; j += 16) {
+#pragma clang loop unroll(full)
+                for (int lane = 0; lane < 4; ++lane) {
+                    int i = j + 4*lane;
+                    DeltaVector x = delta_load(s + i) * decay[h];
+                    memcpy(s + i, &x, sizeof x);
+                    prediction[lane] = __builtin_elementwise_fma(x, delta_load(key + i), prediction[lane]);
+                }
+            }
+            DeltaVector delta = (v[row] - delta_reduce(prediction)) * beta[h];
+            for (int j = 0; j < 128; j += 16) {
+#pragma clang loop unroll(full)
+                for (int lane = 0; lane < 4; ++lane) {
+                    int i = j + 4*lane;
+                    DeltaVector x = __builtin_elementwise_fma(delta_load(key + i), delta, delta_load(s + i));
+                    memcpy(s + i, &x, sizeof x);
+                    projection[lane] = __builtin_elementwise_fma(x, delta_load(query + i), projection[lane]);
+                }
+            }
+            out[row] = delta_reduce(projection);
+        }
+    }
+}
+
 int mtl_gated_delta_available(const char *source, size_t sourceLen) {
     id<MTLComputePipelineState> p = gated_delta_pipeline(source, sourceLen);
     return p && p.threadExecutionWidth >= 4 && p.maxTotalThreadsPerThreadgroup >= 64;
