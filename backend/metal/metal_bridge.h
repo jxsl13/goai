@@ -365,7 +365,7 @@ int mtl_recorder_matmul(void* rec, void* ah, void* bh, void* ch, int M, int K, i
                         int accumulate);
 int mtl_recorder_matmul_strided_b(void* rec, void* ah, void* bh, void* ch,
                                   int M, int K, int N, int bStride, int bOffset);
-void mtl_host_gated_delta_step(void *state, const float *q, const float *k,
+void mtl_host_gated_delta_step(void *state, void *next, const float *q, const float *k,
                                const float *v, const float *decay, const float *beta,
                                float *out, int key_heads, int value_heads);
 int mtl_gated_delta_available(const char *source, size_t sourceLen);

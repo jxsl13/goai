@@ -158,16 +158,29 @@ func (r *Recorder) GatedDelta128(q, k, v, decay, beta, state, out *DeviceBuffer,
 // caller must have exclusive access to the state and dst for the call, and
 // dst must not overlap any input.
 func (state *DeviceBuffer) StepGatedDelta128(dst, query, key, value, decay, beta []float32) error {
+	return state.StepGatedDelta128Into(state, dst, query, key, value, decay, beta)
+}
+
+// StepGatedDelta128Into computes [DeviceBuffer.StepGatedDelta128] into next.
+// With distinct state buffers the receiver is preserved, so a caller can keep
+// either state after verifying a token. Passing the receiver as next updates
+// it in place. Complete pending GPU work on both buffers before the call
+// and give the caller exclusive write access to next and dst.
+func (state *DeviceBuffer) StepGatedDelta128Into(next *DeviceBuffer, dst, query, key, value, decay, beta []float32) error {
 	const width = 128
 	heads, keyHeads := len(decay), len(key)/width
 	if heads == 0 || heads > math.MaxInt32/(width*width) || keyHeads == 0 || heads%keyHeads != 0 ||
 		len(key)%width != 0 || len(query) != len(key) || len(value) != heads*width || len(dst) != len(value) || len(beta) != heads {
 		return errors.New("metal: invalid gated delta step dimensions")
 	}
-	if state == nil || state.handle == nil || state.bytes != 4 || state.n < heads*width*width {
+	validState := func(b *DeviceBuffer) bool {
+		return b != nil && b.handle != nil && b.bytes == 4 && b.n >= heads*width*width
+	}
+	if !validState(state) || !validState(next) {
 		return errors.New("metal: gated delta step requires sufficient live float32 state")
 	}
-	C.mtl_host_gated_delta_step(state.handle, (*C.float)(&query[0]), (*C.float)(&key[0]), (*C.float)(&value[0]), (*C.float)(&decay[0]), (*C.float)(&beta[0]), (*C.float)(&dst[0]), C.int(keyHeads), C.int(heads))
+	C.mtl_host_gated_delta_step(state.handle, next.handle, (*C.float)(&query[0]), (*C.float)(&key[0]), (*C.float)(&value[0]), (*C.float)(&decay[0]), (*C.float)(&beta[0]), (*C.float)(&dst[0]), C.int(keyHeads), C.int(heads))
+	runtime.KeepAlive(next)
 	runtime.KeepAlive(state)
 	return nil
 }

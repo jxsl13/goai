@@ -259,6 +259,27 @@ func BenchmarkGatedDelta128SingleToken(b *testing.B) {
 			}
 		}
 	})
+	child := buffer(stateData)
+	b.Run("host_branch_copy", func(b *testing.B) {
+		for b.Loop() {
+			if err := hostState.DownloadF32(stateData); err != nil {
+				b.Fatal(err)
+			}
+			if err := child.UploadF32(stateData); err != nil {
+				b.Fatal(err)
+			}
+			if err := child.StepGatedDelta128(dst, q, k, v, decay, beta); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	b.Run("host_branch_into", func(b *testing.B) {
+		for b.Loop() {
+			if err := hostState.StepGatedDelta128Into(child, dst, q, k, v, decay, beta); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
 	b.Run("gpu_resident", func(b *testing.B) {
 		for b.Loop() {
 			r, err := NewRecorder()
@@ -275,4 +296,63 @@ func BenchmarkGatedDelta128SingleToken(b *testing.B) {
 			}
 		}
 	})
+}
+
+func TestGatedDelta128PreservesSpeculativeParent(t *testing.T) {
+	if !Available() {
+		t.Skip("no Metal device")
+	}
+	const width, heads = 128, 2
+	input := make([]float32, heads*width*width)
+	for i := range input {
+		input[i] = float32(i%19-9) / 128
+	}
+	upload := func(x []float32) *DeviceBuffer {
+		buf, err := NewDeviceBufferF32(x)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(buf.Release)
+		return buf
+	}
+	parent, child, reference := upload(input), upload(make([]float32, len(input))), upload(input)
+	q, k := input[:width], input[width:2*width]
+	v := input[2*width : (2+heads)*width]
+	g, b := []float32{0.87, 0.96}, []float32{0.5, 0.25}
+	got, want := make([]float32, len(v)), make([]float32, len(v))
+	if err := parent.StepGatedDelta128Into(child, got, q, k, v, g, b); err != nil {
+		t.Fatal(err)
+	}
+	if err := reference.StepGatedDelta128(want, q, k, v, g, b); err != nil {
+		t.Fatal(err)
+	}
+	compare := func(got, want []float32) {
+		t.Helper()
+		for i, x := range got {
+			if math.Float32bits(x) != math.Float32bits(want[i]) {
+				t.Fatalf("value %d: got %g, want %g", i, x, want[i])
+			}
+		}
+	}
+	compare(got, want)
+	read := func(b *DeviceBuffer) []float32 {
+		dst := make([]float32, len(input))
+		if err := b.DownloadF32(dst); err != nil {
+			t.Fatal(err)
+		}
+		return dst
+	}
+	compare(read(parent), input)
+	compare(read(child), read(reference))
+	if err := child.StepGatedDelta128Into(parent, got, q, k, v, g, b); err != nil {
+		t.Fatal(err)
+	}
+	if err := reference.StepGatedDelta128(want, q, k, v, g, b); err != nil {
+		t.Fatal(err)
+	}
+	compare(got, want)
+	compare(read(parent), read(reference))
+	if err := parent.StepGatedDelta128Into(nil, got, q, k, v, g, b); err == nil {
+		t.Fatal("accepted missing destination state")
+	}
 }
