@@ -42,6 +42,16 @@ func GatedDeltaNet(ctx *backend.Context, q, k, v, alpha, beta *tensor.Tensor) (*
 	if alpha.Shape()[1] != 1 || beta.Shape()[1] != 1 {
 		return nil, fmt.Errorf("nn: GatedDeltaNet alpha and beta must be [seq,1]")
 	}
+	dv := v.Shape()[1]
+	if ctx.Recorder == nil && !ctx.HasOpBackendOverrides() && dk == 128 && dv == 128 && q.Dtype() == tensor.F32 {
+		if fused, ok := ctx.Backend.(interface {
+			GatedDeltaNet128F32(q, k, v, decay, beta *tensor.Tensor) (*tensor.Tensor, bool, error)
+		}); ok {
+			if out, used, err := fused.GatedDeltaNet128F32(q, k, v, alpha, beta); used || err != nil {
+				return out, err
+			}
+		}
+	}
 	ex := func(op backend.Op, at backend.Attrs, in ...*tensor.Tensor) (*tensor.Tensor, error) {
 		o, err := backend.Execute(ctx, op, in, at)
 		if err != nil {
@@ -57,7 +67,6 @@ func GatedDeltaNet(ctx *backend.Context, q, k, v, alpha, beta *tensor.Tensor) (*
 	if err != nil {
 		return nil, err
 	}
-	dv := v.Shape()[1]
 	// Fused typed-F64 fast path: the per-step recurrence otherwise dispatches ~16 backend
 	// ops AND heap-allocates ~16 tiny tensors per timestep — O(seq) dispatch/alloc overhead
 	// on microscopic [d_v,d_k] work. Run the whole recurrence on raw []float64 with the

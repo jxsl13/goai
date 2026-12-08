@@ -4748,6 +4748,49 @@ double mtl_probe_gemm_dtype(int M, int K, int N, int f16, int reps) {
     }
 }
 
+static id<MTLComputePipelineState> gated_delta_pipeline(const char *source, size_t sourceLen) {
+    static dispatch_once_t once;
+    static id<MTLComputePipelineState> pipeline;
+    dispatch_once(&once, ^{
+        NSString *text = [[NSString alloc] initWithBytes:source length:sourceLen encoding:NSUTF8StringEncoding];
+        id<MTLLibrary> lib = [gDevice newLibraryWithSource:text options:nil error:NULL];
+        id<MTLFunction> fn = [lib newFunctionWithName:@"gated_delta128"];
+        if (fn) pipeline = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    });
+    return pipeline;
+}
+
+int mtl_gated_delta_available(const char *source, size_t sourceLen) {
+    id<MTLComputePipelineState> p = gated_delta_pipeline(source, sourceLen);
+    return p && p.threadExecutionWidth >= 4 && p.maxTotalThreadsPerThreadgroup >= 64;
+}
+
+int mtl_recorder_gated_delta(void *rec, const char *source, size_t sourceLen,
+                             void *q, void *k, void *v, void *decay, void *beta, void *state, void *out,
+                             int start, int tokens, int keyHeads, int valueHeads, int barrierBefore) {
+    id<MTLComputePipelineState> pipeline = gated_delta_pipeline(source, sourceLen);
+    if (!pipeline || pipeline.threadExecutionWidth < 4 || pipeline.maxTotalThreadsPerThreadgroup < 64) return -6;
+    if (barrierBefore) recorder_memory_barrier(rec);
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"gated_delta128");
+    if (!enc) return -3;
+    NSUInteger keyOff = (NSUInteger)start * keyHeads * 128 * sizeof(float);
+    NSUInteger gateOff = (NSUInteger)start * valueHeads * sizeof(float);
+    [enc setComputePipelineState:pipeline];
+    [enc setBuffer:(__bridge id<MTLBuffer>)q offset:keyOff atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)k offset:keyOff atIndex:1];
+    [enc setBuffer:(__bridge id<MTLBuffer>)v offset:gateOff * 128 atIndex:2];
+    [enc setBuffer:(__bridge id<MTLBuffer>)decay offset:gateOff atIndex:3];
+    [enc setBuffer:(__bridge id<MTLBuffer>)beta offset:gateOff atIndex:4];
+    [enc setBuffer:(__bridge id<MTLBuffer>)state offset:0 atIndex:5];
+    [enc setBuffer:(__bridge id<MTLBuffer>)out offset:gateOff * 128 atIndex:6];
+    uint32_t shape[] = {(uint32_t)tokens, (uint32_t)keyHeads, (uint32_t)valueHeads};
+    [enc setBytes:shape length:sizeof(shape) atIndex:7];
+    [enc dispatchThreads:MTLSizeMake((NSUInteger)valueHeads * 128 * 4, 1, 1)
+        threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+    return 0;
+}
+
 // mtl_recorder_rmsnorm encodes O = rmsnorm(X)·gamma over device buffers xh (rows×dim),
 // gh (dim gamma weights), oh (rows×dim) into the recorder's command buffer. Cooperative
 // kernel: one 256-thread threadgroup per row (§T345). No commit.
