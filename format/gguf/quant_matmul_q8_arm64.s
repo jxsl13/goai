@@ -2,10 +2,8 @@
 
 #include "textflag.h"
 
-// Convert sixteen signed q8 bytes in SRC to four f32 vectors, apply the
-// current block scale in V28, and accumulate their dot against sixteen
-// consecutive activations at R5. Four accumulators hide the FMLA latency.
-#define DOT_Q8(SRC) \
+// Widen sixteen signed bytes and multiply them by the Q8_0 block scale.
+#define DEQUANT_Q8(SRC) \
 	VTBL V24.B16, [SRC.B16], V8.B16; \
 	VTBL V25.B16, [SRC.B16], V9.B16; \
 	VTBL V26.B16, [SRC.B16], V10.B16; \
@@ -17,7 +15,10 @@
 	WORD $0x6E3CDD08; /* FMUL V8.4S, V8.4S, V28.4S */ \
 	WORD $0x6E3CDD29; /* FMUL V9.4S, V9.4S, V28.4S */ \
 	WORD $0x6E3CDD4A; /* FMUL V10.4S, V10.4S, V28.4S */ \
-	WORD $0x6E3CDD6B; /* FMUL V11.4S, V11.4S, V28.4S */ \
+	WORD $0x6E3CDD6B; /* FMUL V11.4S, V11.4S, V28.4S */
+
+#define DOT_Q8(SRC) \
+	DEQUANT_Q8(SRC); \
 	VLD1 (R5), [V12.S4, V13.S4, V14.S4, V15.S4]; \
 	VFMLA V8.S4, V12.S4, V16.S4; \
 	VFMLA V9.S4, V13.S4, V17.S4; \
@@ -62,4 +63,27 @@ block:
 	WORD $0x6E30D610 // FADDP V16.4S, V16.4S, V16.4S
 	WORD $0x6E30D610 // FADDP V16.4S, V16.4S, V16.4S
 	FMOVS F16, ret+40(FP)
+	RET
+
+// func dequantQ8BlocksNeon(dst *float32, raw *byte, scales *float32, indexes *byte, blocks int)
+TEXT ·dequantQ8BlocksNeon(SB), NOSPLIT, $0-40
+	MOVD dst+0(FP), R0
+	MOVD raw+8(FP), R1
+	MOVD scales+16(FP), R2
+	MOVD indexes+24(FP), R3
+	MOVD blocks+32(FP), R7
+	VLD1 (R3), [V24.B16, V25.B16, V26.B16, V27.B16]
+decode_block:
+	MOVHU (R1), R5
+	ADD R5<<2, R2, R5
+	VLD1R (R5), [V28.S4]
+	ADD $2, R1, R5
+	VLD1 (R5), [V0.B16, V1.B16]
+	DEQUANT_Q8(V0)
+	VST1.P [V8.S4, V9.S4, V10.S4, V11.S4], 64(R0)
+	DEQUANT_Q8(V1)
+	VST1.P [V8.S4, V9.S4, V10.S4, V11.S4], 64(R0)
+	ADD $34, R1, R1
+	SUBS $1, R7, R7
+	BNE decode_block
 	RET

@@ -106,3 +106,28 @@ func TestIQ4NLRowDecodeAllHalfScales(t *testing.T) {
 		t.Fatal("IQ4_NL decoder wrote outside the selected row")
 	}
 }
+
+func TestQ8RowDecodeAllHalfScales(t *testing.T) {
+	// Odd input alignment also occurs for views into caller-owned buffers.
+	raw := make([]byte, 34+1)[1:]
+	for i := range blockElems {
+		raw[2+i] = byte(i * 17)
+	}
+	var guarded [blockElems + 2]float32
+	guarded[0], guarded[len(guarded)-1] = 1234, -1234
+	dst := guarded[1 : len(guarded)-1]
+	for scale := range 1 << 16 {
+		raw[0], raw[1] = byte(scale), byte(scale>>8)
+		dequantQ8_0Into(dst, raw)
+		d := f16ToF32(uint16(scale))
+		for i, got := range dst {
+			want := d * float32(int8(raw[2+i]))
+			if math.Float32bits(want) != math.Float32bits(got) {
+				t.Fatalf("scale %#x feature %d: bits %#x, want %#x", scale, i, math.Float32bits(got), math.Float32bits(want))
+			}
+		}
+	}
+	if guarded[0] != 1234 || guarded[len(guarded)-1] != -1234 {
+		t.Fatal("Q8_0 decoder wrote outside the selected row")
+	}
+}

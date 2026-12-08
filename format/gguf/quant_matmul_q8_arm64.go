@@ -23,4 +23,21 @@ func q8FusedDecodeM1Neon(row []float32, weight []byte, n, k, rowBytes int, outf 
 	}
 }
 
-func init() { q8FusedDecodeM1 = q8FusedDecodeM1Neon }
+//go:noescape
+func dequantQ8BlocksNeon(dst *float32, raw *byte, scales *float32, indexes *byte, blocks int)
+
+func dequantQ8IntoNeon(dst []float32, raw []byte) {
+	if len(dst) == 0 {
+		return
+	}
+	blocks := len(dst) / blockElems
+	if len(dst)%blockElems != 0 || blocks > len(raw)/34 {
+		panic("gguf: incomplete Q8_0 block")
+	}
+	dequantQ8BlocksNeon(&dst[0], &raw[0], &f16Table[0], &qKByteToF32Indexes[0], blocks)
+}
+
+func init() {
+	q8FusedDecodeM1 = q8FusedDecodeM1Neon
+	dequantQ8Into0 = dequantQ8IntoNeon
+}
