@@ -4779,23 +4779,26 @@ static inline float delta_reduce(const DeltaVector lanes[4]) {
     return (sums[0] + sums[1]) + (sums[2] + sums[3]);
 }
 
-void mtl_host_gated_delta_step(void *state, const float *q, const float *k,
+void mtl_host_gated_delta_step(void *state, void *next, const float *q, const float *k,
                                const float *v, const float *decay, const float *beta,
                                float *out, int key_heads, int value_heads) {
     id<MTLBuffer> buffer = (__bridge id<MTLBuffer>)state;
-    float *memory = buffer.contents;
+    const float *previous = buffer.contents;
+    id<MTLBuffer> nextBuffer = (__bridge id<MTLBuffer>)next;
+    float *memory = nextBuffer.contents;
     for (int h = 0; h < value_heads; ++h) {
         const float *key = k + (h % key_heads) * 128;
         const float *query = q + (h % key_heads) * 128;
         for (int feature = 0; feature < 128; ++feature) {
             int row = h * 128 + feature;
+            const float *input = previous + row * 128;
             float *s = memory + row * 128;
             DeltaVector prediction[4] = {0}, projection[4] = {0};
             for (int j = 0; j < 128; j += 16) {
 #pragma clang loop unroll(full)
                 for (int lane = 0; lane < 4; ++lane) {
                     int i = j + 4*lane;
-                    DeltaVector x = delta_load(s + i) * decay[h];
+                    DeltaVector x = delta_load(input + i) * decay[h];
                     memcpy(s + i, &x, sizeof x);
                     prediction[lane] = __builtin_elementwise_fma(x, delta_load(key + i), prediction[lane]);
                 }
