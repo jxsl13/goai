@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"sync"
 	"testing"
 
 	"github.com/jxsl13/goai/backend"
@@ -94,6 +95,39 @@ func TestRoutedQ4KSwiGLU(t *testing.T) {
 			t.Fatalf("output %d = %g, want %g", i, v, want[i])
 		}
 	}
+	t.Run("concurrent scratch", func(t *testing.T) {
+		zero := tensor.New(tensor.F32, x.Shape())
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		for worker := range 4 {
+			wg.Go(func() {
+				<-start
+				input := x
+				if worker%2 == 1 {
+					input = zero
+				}
+				for range 3 {
+					y, used, err := (Backend{}).RoutedQ4KSwiGLU(input, experts, hidden, 2)
+					if !used || err != nil {
+						t.Errorf("used=%t, err=%v", used, err)
+						return
+					}
+					for j, v := range y.Storage().F32() {
+						target := float32(0)
+						if worker%2 == 0 {
+							target = got.Storage().F32()[j]
+						}
+						if v != target {
+							t.Errorf("worker %d output %d = %g, want %g", worker, j, v, target)
+							return
+						}
+					}
+				}
+			})
+		}
+		close(start)
+		wg.Wait()
+	})
 	experts[1].Tokens[1].Row = 0
 	if _, _, err := (Backend{}).RoutedQ4KSwiGLU(x, experts, hidden, 2); err == nil {
 		t.Fatal("accepted duplicate expert assignment")

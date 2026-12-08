@@ -6459,8 +6459,8 @@ static int ensure_q4k_mm(void) {
     return gQ4KMM != nil ? 0 : -12;
 }
 
-// The routed variant shares the dequantization and matrix tile with q4k_mm.
-static id<MTLComputePipelineState> gExpertMM, gExpertAct, gExpertReduce;
+// The routed variant shares Q4_K scale decoding with the dense kernel.
+static id<MTLComputePipelineState> gExpertMM, gExpertReduce;
 static bool expert_pipelines(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
@@ -6469,11 +6469,10 @@ static bool expert_pipelines(void) {
         id<MTLLibrary> lib = [gDevice newLibraryWithSource:kQ4KMMSource options:opts error:NULL];
         if (!lib) return;
         gExpertMM = [gDevice newComputePipelineStateWithFunction:[lib newFunctionWithName:@"qmatmul_q4k_mm"] error:NULL];
-        gExpertAct = [gDevice newComputePipelineStateWithFunction:[lib newFunctionWithName:@"expert_swiglu"] error:NULL];
         gExpertReduce = [gDevice newComputePipelineStateWithFunction:[lib newFunctionWithName:@"expert_combine"] error:NULL];
     });
     return gExpertMM.threadExecutionWidth == 32 && gExpertMM.maxTotalThreadsPerThreadgroup >= 128 &&
-           gExpertAct.maxTotalThreadsPerThreadgroup >= 256 && gExpertReduce.maxTotalThreadsPerThreadgroup >= 256;
+           gExpertReduce.maxTotalThreadsPerThreadgroup >= 256;
 }
 
 int mtl_expert_weights_supported(size_t maxBuffer, size_t workingSet) {
@@ -6496,12 +6495,14 @@ void mtl_expert_weights_set(void *handle, size_t offset, const void *bytes, size
     memcpy((char *)buf.contents + offset, bytes, length);
 }
 
+typedef enum { ExpertDown, ExpertGate, ExpertUp } ExpertPass;
+
 static bool encode_expert_mm(id<MTLCommandBuffer> cmd, id<MTLBuffer> x, id<MTLBuffer> w,
                              NSUInteger off, id<MTLBuffer> out, id<MTLBuffer> ids, id<MTLBuffer> tiles,
-                             int rows, int k, int n, int gather) {
+                             int tilesCount, int k, int n, ExpertPass pass) {
     id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
     if (!enc) return false;
-    int p[] = {rows,k,n,gather};
+    int p[] = {k,n,pass};
     [enc setComputePipelineState:gExpertMM];
     [enc setBuffer:x offset:0 atIndex:0];
     [enc setBuffer:w offset:off atIndex:1];
@@ -6509,40 +6510,73 @@ static bool encode_expert_mm(id<MTLCommandBuffer> cmd, id<MTLBuffer> x, id<MTLBu
     [enc setBytes:p length:sizeof(p) atIndex:3];
     [enc setBuffer:ids offset:0 atIndex:4];
     [enc setBuffer:tiles offset:0 atIndex:5];
-    [enc dispatchThreadgroups:MTLSizeMake(n/32,rows/32,1) threadsPerThreadgroup:MTLSizeMake(128,1,1)];
+    [enc dispatchThreadgroups:MTLSizeMake(n/64,tilesCount,1) threadsPerThreadgroup:MTLSizeMake(128,1,1)];
     [enc endEncoding];
     return true;
 }
 
-int mtl_experts_q4k(void *gateW, size_t gateOffset, void *upW, size_t upOffset, void *downW, size_t downOffset, const float *x, const int32_t *tokens, const int32_t *experts,
-                    const int32_t *mapping, const float *coeff, float *y, int rows, int padded, int dim, int hidden, int topK) {
+// A checked-out pair belongs exclusively to this dispatch until the GPU
+// completes. Keep at most one pair idle; Metal can reclaim its contents.
+static os_unfair_lock expertScratchLock = OS_UNFAIR_LOCK_INIT;
+static id<MTLBuffer> spareExpertGate, spareExpertDown;
+
+static id<MTLBuffer> resize_expert_buffer(id<MTLBuffer> buffer, NSUInteger length, NSUInteger slack) {
+    if (buffer.length >= length && buffer.length-length <= MIN(length/4, slack)) {
+        [buffer setPurgeableState:MTLPurgeableStateNonVolatile];
+        return buffer;
+    }
+    return [gDevice newBufferWithLength:length options:MTLResourceStorageModePrivate];
+}
+
+static void take_expert_buffers(id<MTLBuffer> __strong *gate, NSUInteger gateBytes,
+                                id<MTLBuffer> __strong *down, NSUInteger downBytes, NSUInteger slack) {
+    os_unfair_lock_lock(&expertScratchLock);
+    *gate = spareExpertGate;
+    *down = spareExpertDown;
+    spareExpertGate = nil;
+    spareExpertDown = nil;
+    os_unfair_lock_unlock(&expertScratchLock);
+    *gate = resize_expert_buffer(*gate, gateBytes, slack);
+    if (*gate) slack -= (*gate).length - gateBytes;
+    *down = resize_expert_buffer(*down, downBytes, slack);
+}
+
+static void recycle_expert_buffers(id<MTLBuffer> gate, id<MTLBuffer> down) {
+    // Includes the 2,430-token, 256-expert Qwen4 prefill on M2 Pro.
+    if (gate.length + down.length > MIN((NSUInteger)256 << 20, gDevice.recommendedMaxWorkingSetSize/16)) return;
+    [gate setPurgeableState:MTLPurgeableStateVolatile];
+    [down setPurgeableState:MTLPurgeableStateVolatile];
+    os_unfair_lock_lock(&expertScratchLock);
+    if (!spareExpertGate && !spareExpertDown) {
+        spareExpertGate = gate;
+        spareExpertDown = down;
+    }
+    os_unfair_lock_unlock(&expertScratchLock);
+}
+
+int mtl_experts_q4k(void *gateW, size_t gateOffset, void *upW, size_t upOffset, void *downW, size_t downOffset, const float *x, const int32_t *tokens, const int32_t *tileInfo,
+                    const int32_t *mapping, const float *coeff, float *y, int rows, int tilesCount, int dim, int hidden, int topK, size_t workingSet) {
     @autoreleasepool {
+        NSUInteger selected = (NSUInteger)rows*topK;
         NSUInteger xyBytes = (NSUInteger)rows*dim*sizeof(float);
         NSUInteger routeBytes = (NSUInteger)rows*topK*sizeof(int32_t);
-        NSUInteger hiddenBytes = (NSUInteger)padded*hidden*sizeof(float);
+        NSUInteger hiddenBytes = selected*hidden*sizeof(float);
         id<MTLBuffer> input = [gDevice newBufferWithBytes:x length:xyBytes options:MTLResourceStorageModeShared];
-        id<MTLBuffer> ids = [gDevice newBufferWithBytes:tokens length:(NSUInteger)padded*4 options:MTLResourceStorageModeShared];
-        id<MTLBuffer> tiles = [gDevice newBufferWithBytes:experts length:(NSUInteger)padded/32*4 options:MTLResourceStorageModeShared];
+        id<MTLBuffer> ids = [gDevice newBufferWithBytes:tokens length:selected*4 options:MTLResourceStorageModeShared];
+        id<MTLBuffer> tiles = [gDevice newBufferWithBytes:tileInfo length:(NSUInteger)tilesCount*3*4 options:MTLResourceStorageModeShared];
         id<MTLBuffer> map = [gDevice newBufferWithBytes:mapping length:routeBytes options:MTLResourceStorageModeShared];
         id<MTLBuffer> scales = [gDevice newBufferWithBytes:coeff length:routeBytes options:MTLResourceStorageModeShared];
-        id<MTLBuffer> gate = [gDevice newBufferWithLength:hiddenBytes options:MTLResourceStorageModePrivate];
-        id<MTLBuffer> up = [gDevice newBufferWithLength:hiddenBytes options:MTLResourceStorageModePrivate];
-        id<MTLBuffer> down = [gDevice newBufferWithLength:(NSUInteger)padded*dim*4 options:MTLResourceStorageModePrivate];
+        id<MTLBuffer> gate, down;
+        NSUInteger limit = gDevice.recommendedMaxWorkingSetSize;
+        take_expert_buffers(&gate, hiddenBytes, &down, selected*dim*4, limit > workingSet ? limit-workingSet : 0);
         id<MTLBuffer> out = [gDevice newBufferWithLength:xyBytes options:MTLResourceStorageModeShared];
-        if (!input || !ids || !tiles || !map || !scales || !gate || !up || !down || !out) return 1;
+        if (!input || !ids || !tiles || !map || !scales || !gate || !down || !out) return 1;
         id<MTLCommandBuffer> cmd = [gQueue commandBuffer];
         if (!cmd) return -3;
-        if (!encode_expert_mm(cmd,input,(__bridge id<MTLBuffer>)gateW,gateOffset,gate,ids,tiles,padded,dim,hidden,1)) return -3;
-        if (!encode_expert_mm(cmd,input,(__bridge id<MTLBuffer>)upW,upOffset,up,ids,tiles,padded,dim,hidden,1)) return -3;
+        if (!encode_expert_mm(cmd,input,(__bridge id<MTLBuffer>)gateW,gateOffset,gate,ids,tiles,tilesCount,dim,hidden,ExpertGate)) return -3;
+        if (!encode_expert_mm(cmd,input,(__bridge id<MTLBuffer>)upW,upOffset,gate,ids,tiles,tilesCount,dim,hidden,ExpertUp)) return -3;
+        if (!encode_expert_mm(cmd,gate,(__bridge id<MTLBuffer>)downW,downOffset,down,ids,tiles,tilesCount,hidden,dim,ExpertDown)) return -3;
         id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
-        if (!enc) return -3;
-        [enc setComputePipelineState:gExpertAct];
-        [enc setBuffer:gate offset:0 atIndex:0];
-        [enc setBuffer:up offset:0 atIndex:1];
-        [enc dispatchThreads:MTLSizeMake((NSUInteger)padded*hidden,1,1) threadsPerThreadgroup:MTLSizeMake(256,1,1)];
-        [enc endEncoding];
-        if (!encode_expert_mm(cmd,gate,(__bridge id<MTLBuffer>)downW,downOffset,down,ids,tiles,padded,hidden,dim,0)) return -3;
-        enc = [cmd computeCommandEncoder];
         if (!enc) return -3;
         uint32_t shape[] = {(uint32_t)dim,(uint32_t)topK};
         [enc setComputePipelineState:gExpertReduce];
@@ -6556,6 +6590,7 @@ int mtl_experts_q4k(void *gateW, size_t gateOffset, void *upW, size_t upOffset, 
         [cmd commit];
         [cmd waitUntilCompleted];
         if (cmd.status != MTLCommandBufferStatusCompleted) return -4;
+        recycle_expert_buffers(gate,down);
         memcpy(y,out.contents,xyBytes);
         return 0;
     }
