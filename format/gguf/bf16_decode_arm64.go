@@ -25,9 +25,13 @@ func bf16DecodePairNative(input []float32, weights []byte, output []float32) boo
 	first, second := input[:k], input[k:]
 	qmatmulParallelChunksAligned(n, 2*k, columns, func(lo, hi int) {
 		j := lo
-		for ; j+columns <= hi; j += columns {
-			directBF16F64Tile2x8(&input[0], &weights[j*rowBytes], &output[j], k, n)
-			for col := j; col < j+columns; col++ {
+		for ; j < hi; j += columns {
+			start, ok := bf16TileStart(j, lo, hi, columns)
+			if !ok {
+				break
+			}
+			directBF16F64Tile2x8(&input[0], &weights[start*rowBytes], &output[start], k, n)
+			for col := start; col < start+columns; col++ {
 				if math.IsNaN(float64(output[col])) || math.IsNaN(float64(output[n+col])) {
 					a, b := dotBF16Pair(first, second, weights[col*rowBytes:][:rowBytes])
 					output[col], output[n+col] = float32(a), float32(b)
