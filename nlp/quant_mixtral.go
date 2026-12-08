@@ -140,12 +140,8 @@ func (m *QuantMoE) Forward(ctx *backend.Context, x *tensor.Tensor) (*tensor.Tens
 }
 
 func (m *QuantMoE) forwardRoutedRows(ctx *backend.Context, x, logits *tensor.Tensor) (*tensor.Tensor, error) {
-	type routedRow struct {
-		token  int
-		weight float32
-	}
 	tokens, experts := logits.Shape()[0], logits.Shape()[1]
-	routes := make([][]routedRow, experts)
+	routes := make([][]backend.ExpertToken, experts)
 	scores := make([]float64, experts)
 	raw := logits.Contiguous().Storage().F32()
 	for t := range tokens {
@@ -154,10 +150,15 @@ func (m *QuantMoE) forwardRoutedRows(ctx *backend.Context, x, logits *tensor.Ten
 		}
 		selected, weights := nn.TopKGating(scores, m.TopK)
 		for j, e := range selected {
-			routes[e] = append(routes[e], routedRow{t, float32(weights[j])})
+			routes[e] = append(routes[e], backend.ExpertToken{Row: t, Weight: float32(weights[j])})
 		}
 	}
 
+	if fused, ok := ctx.Backend.(backend.RoutedQ4KSwiGLU); ok {
+		if out, used, err := m.tryRoutedQ4K(fused, x, routes); used || err != nil {
+			return out, err
+		}
+	}
 	src := x.Contiguous()
 	dim := x.Shape()[1]
 	input := src.Storage().F32()
@@ -171,7 +172,7 @@ func (m *QuantMoE) forwardRoutedRows(ctx *backend.Context, x, logits *tensor.Ten
 			batch = tensor.NewOn(x.Device(), tensor.F32, tensor.Shape{len(rows), dim})
 			packed := batch.Storage().F32()
 			for i, r := range rows {
-				copy(packed[i*dim:(i+1)*dim], input[r.token*dim:(r.token+1)*dim])
+				copy(packed[i*dim:(i+1)*dim], input[r.Row*dim:(r.Row+1)*dim])
 			}
 		}
 		y, err := m.Experts[e].Forward(ctx, batch)
@@ -186,13 +187,33 @@ func (m *QuantMoE) forwardRoutedRows(ctx *backend.Context, x, logits *tensor.Ten
 		}
 		out, values := result.Storage().F32(), y.Contiguous().Storage().F32()
 		for i, r := range rows {
-			dst := out[r.token*width : (r.token+1)*width]
+			dst := out[r.Row*width : (r.Row+1)*width]
 			for j, v := range values[i*width : (i+1)*width] {
-				dst[j] += float32(r.weight * v)
+				dst[j] += float32(r.Weight * v)
 			}
 		}
 	}
 	return result, nil
+}
+
+func (m *QuantMoE) tryRoutedQ4K(fused backend.RoutedQ4KSwiGLU, x *tensor.Tensor, routes [][]backend.ExpertToken) (*tensor.Tensor, bool, error) {
+	var weights []backend.Q4KExpert
+	dim, hidden := x.Shape()[1], 0
+	for i, rows := range routes {
+		if len(rows) == 0 {
+			continue
+		}
+		expert := m.Experts[i]
+		g, u, d := expert.Gate, expert.Up, expert.Down
+		if g.QT != gguf.Q4_K || u.QT != g.QT || d.QT != g.QT ||
+			g.In != dim || u.In != dim || d.Out != dim || u.Out != g.Out || d.In != g.Out ||
+			(hidden != 0 && hidden != g.Out) {
+			return nil, false, nil
+		}
+		hidden = g.Out
+		weights = append(weights, backend.Q4KExpert{Gate: g.Weight, Up: u.Weight, Down: d.Weight, Tokens: rows})
+	}
+	return fused.RoutedQ4KSwiGLU(x, weights, hidden, m.TopK)
 }
 
 // Close frees any device-resident weight buffers held by the expert projections. Idempotent.

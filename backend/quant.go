@@ -47,3 +47,24 @@ type ResidentQuantMatMuler interface {
 type ResidentQuantMatMulGrouper interface {
 	QMatMulResidentGroup(x *tensor.Tensor, weights []ResidentWeight) ([3]*tensor.Tensor, bool, error)
 }
+
+// ExpertToken identifies one input row and its normalized contribution from a routed expert.
+type ExpertToken struct {
+	Row    int     // Zero-based row of the input tensor.
+	Weight float32 // Router weight applied when combining this expert's result.
+}
+
+// Q4KExpert contains the GGUF gate, up and down matrices for a SwiGLU expert.
+type Q4KExpert struct {
+	Gate   []byte        // Q4_K gate projection, [hidden, input].
+	Up     []byte        // Q4_K up projection, [hidden, input].
+	Down   []byte        // Q4_K down projection, [input, hidden].
+	Tokens []ExpertToken // Selected rows in strictly increasing input order.
+}
+
+// RoutedQ4KSwiGLU is an optional inference capability. Experts are supplied in
+// combination order. Each token occurs in exactly topK experts. A backend can
+// decline an unsupported geometry by returning used=false and a nil error.
+type RoutedQ4KSwiGLU interface {
+	RoutedQ4KSwiGLU(x *tensor.Tensor, experts []Q4KExpert, hidden, topK int) (out *tensor.Tensor, used bool, err error)
+}

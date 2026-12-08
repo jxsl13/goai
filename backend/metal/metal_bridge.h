@@ -8,6 +8,12 @@
 #include <stdint.h>
 
 // Copies the embedded MSL source for lazy compilation on supported devices.
+void mtl_set_q4k_mm_source(const char *source, size_t length);
+void *mtl_expert_weights_new(size_t bytes, size_t maxBuffer, size_t workingSet);
+void mtl_expert_weights_set(void *handle, size_t offset, const void *bytes, size_t length);
+int mtl_experts_q4k(void *weights, size_t bankBytes, const float *x, const int32_t *tokens,
+                    const int32_t *experts, const int32_t *mapping, const float *coeff, float *out,
+                    int rows, int padded, int dim, int hidden, int topK);
 void mtl_set_m2_prefill_source(const char *source, size_t length);
 int mtl_can_reduce_prefill_rows(int rows, int tile, int k, int n, int qt);
 
