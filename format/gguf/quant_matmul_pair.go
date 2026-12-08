@@ -68,8 +68,7 @@ func validateQMatMulPair(x *tensor.Tensor, weight0, weight1 []byte, qt QuantType
 
 // QMatMulPair computes two same-shape Q4_K matrix-vector products under one
 // output-row fan-out. It is the eager CPU projection primitive for paired
-// gates such as SwiGLU. Each output row still calls the ordinary Q4_K row dot,
-// so both returned tensors are bit-identical to independent QMatMul calls.
+// gates such as SwiGLU. Both results are bit-identical to independent QMatMul calls.
 // Other quant types, activation dtypes, and batch sizes return an error.
 func QMatMulPair(x *tensor.Tensor, weight0, weight1 []byte, qt QuantType, n, k int) (*tensor.Tensor, *tensor.Tensor, error) {
 	rowBytes, err := validateQMatMulPair(x, weight0, weight1, qt, n, k)
@@ -85,8 +84,8 @@ func QMatMulPair(x *tensor.Tensor, weight0, weight1 []byte, qt QuantType, n, k i
 	qmatmulParallelChunks(n, 2*k, func(lo, hi int) {
 		for ni := lo; ni < hi; ni++ {
 			off := ni * rowBytes
-			dst0[ni] = float32(dotQ4KRowFn(row, weight0[off:off+rowBytes], k))
-			dst1[ni] = float32(dotQ4KRowFn(row, weight1[off:off+rowBytes], k))
+			a, b := dotQ4KPairRowFn(row, weight0[off:off+rowBytes], weight1[off:off+rowBytes], k)
+			dst0[ni], dst1[ni] = float32(a), float32(b)
 		}
 	})
 	return out0, out1, nil
