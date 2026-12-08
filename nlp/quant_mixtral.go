@@ -62,13 +62,9 @@ type QuantMixtralBlock struct {
 // block) whose output decides the DISCRETE top-k expert choice, where a quantization
 // wobble near a routing tie would swap experts rather than nudge a logit.
 //
-// Forward mirrors [nn.SparseMoE.ForwardDecode]'s exact math and kernel sequence: raw
-// router logits, per-token top-k selection via [nn.TopKGating] (softmax over ALL raw
-// logits, then the k winners' probabilities renormalized to sum to 1), and
-// y = Σ weight_col ⊙ expert_i(x) accumulated with OpMul/OpAdd over the union of
-// selected experts. Matching the float path's renormalization order and kernel
-// sequence is what makes quantized-vs-float parity a pure quantization error, with no
-// routing-algebra residual on top.
+// Routing uses [nn.TopKGating]: softmax over all raw logits, followed by
+// renormalization over the selected experts. Expert outputs are combined
+// in ascending expert order.
 type QuantMoE struct {
 	Router  *tensor.Tensor    // [dim, E] f32 gate projection — never quantized (see type doc)
 	Experts []*nn.QuantSwiGLU // E quantized SwiGLU experts (dim → hidden → dim)
@@ -76,18 +72,20 @@ type QuantMoE struct {
 }
 
 // Forward routes x [T, dim] through the top-k experts per token and returns the mixed
-// output [T, dim]. Only the UNION of experts selected by some row is evaluated — for a
-// single decode row that is exactly the top-k, the sparse-decode fast path; for a
-// multi-row prefill each used expert runs once over all rows, weighted zero where a row
-// did not select it (identical math to per-row dispatch, same as
-// [nn.SparseMoE.ForwardDecode]). Inference-only: the routing is discrete and nothing is
-// recorded for autograd.
+// output [T, dim]. During eager float32 prefill each expert receives just
+// the tokens routed to it. Recording and explicit backend routing retain the
+// individual multiply and add operations.
 func (m *QuantMoE) Forward(ctx *backend.Context, x *tensor.Tensor) (*tensor.Tensor, error) {
 	logits, err := exec1(ctx, backend.OpMatMul, nil, x, m.Router) // [T, E] f32 gate logits
 	if err != nil {
 		return nil, err
 	}
 	tks, e := logits.Shape()[0], logits.Shape()[1]
+
+	if tks > 1 && m.TopK > 0 && m.TopK < e && x.Dtype() == tensor.F32 && logits.Dtype() == tensor.F32 &&
+		ctx != nil && ctx.Recorder == nil && !ctx.HasOpBackendOverrides() {
+		return m.forwardRoutedRows(ctx, x, logits)
+	}
 
 	// Per-token top-k routing. TopKGating's weights ARE the renormalized combine
 	// weights (softmax over the raw logits, renormalized over the selected set) —
@@ -139,6 +137,62 @@ func (m *QuantMoE) Forward(ctx *backend.Context, x *tensor.Tensor) (*tensor.Tens
 		}
 	}
 	return y, nil
+}
+
+func (m *QuantMoE) forwardRoutedRows(ctx *backend.Context, x, logits *tensor.Tensor) (*tensor.Tensor, error) {
+	type routedRow struct {
+		token  int
+		weight float32
+	}
+	tokens, experts := logits.Shape()[0], logits.Shape()[1]
+	routes := make([][]routedRow, experts)
+	scores := make([]float64, experts)
+	raw := logits.Contiguous().Storage().F32()
+	for t := range tokens {
+		for e, logit := range raw[t*experts : (t+1)*experts] {
+			scores[e] = float64(logit)
+		}
+		selected, weights := nn.TopKGating(scores, m.TopK)
+		for j, e := range selected {
+			routes[e] = append(routes[e], routedRow{t, float32(weights[j])})
+		}
+	}
+
+	src := x.Contiguous()
+	dim := x.Shape()[1]
+	input := src.Storage().F32()
+	var result *tensor.Tensor
+	for e, rows := range routes {
+		if len(rows) == 0 {
+			continue
+		}
+		batch := src
+		if len(rows) < tokens {
+			batch = tensor.NewOn(x.Device(), tensor.F32, tensor.Shape{len(rows), dim})
+			packed := batch.Storage().F32()
+			for i, r := range rows {
+				copy(packed[i*dim:(i+1)*dim], input[r.token*dim:(r.token+1)*dim])
+			}
+		}
+		y, err := m.Experts[e].Forward(ctx, batch)
+		if err != nil {
+			return nil, err
+		}
+		width := y.Shape()[1]
+		if result == nil {
+			result = tensor.NewOn(ctx.Device(), tensor.F32, tensor.Shape{tokens, width})
+		} else if result.Shape()[1] != width {
+			return nil, fmt.Errorf("nlp: quantized expert %d returned width %d, want %d", e, width, result.Shape()[1])
+		}
+		out, values := result.Storage().F32(), y.Contiguous().Storage().F32()
+		for i, r := range rows {
+			dst := out[r.token*width : (r.token+1)*width]
+			for j, v := range values[i*width : (i+1)*width] {
+				dst[j] += float32(r.weight * v)
+			}
+		}
+	}
+	return result, nil
 }
 
 // Close frees any device-resident weight buffers held by the expert projections. Idempotent.

@@ -343,3 +343,58 @@ func ExampleQuantMixtralFromGGUF() {
 	fmt.Println(logits.Shape(), "experts:", len(q.Blocks[0].MoE.Experts), "top-k:", q.Blocks[0].MoE.TopK)
 	// Output: (3, 12) experts: 4 top-k: 2
 }
+
+func TestQuantMoERoutedPrefill(t *testing.T) {
+	rf, err := gguf.ReadRaw(bytes.NewReader(quantMixtralGGUFBytes(t, newQuantTestMixtral())))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := nlp.QuantMixtralFromGGUF(rf.Metadata, rf.Tensors)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	moe := m.Blocks[0].MoE
+	const tokens, dim = 7, 32
+	// A transposed view exercises the gather's source strides. Expert zero
+	// serves every row, experts one and two serve alternating subsets, and
+	// expert three is never selected.
+	storage := tensor.New(tensor.F32, tensor.Shape{dim, tokens})
+	x, err := storage.Transpose(0, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for row := range tokens {
+		for j := range dim {
+			x.SetF64(math.Sin(float64(row*dim+j)), row, j)
+		}
+		x.SetF64(1, row, 0)
+		x.SetF64(float64(2*(row%2)-1), row, 1)
+	}
+	moe.Router = tensor.New(tensor.F32, tensor.Shape{dim, 4})
+	moe.Router.SetF64(3, 0, 0)
+	moe.Router.SetF64(1, 1, 1)
+	moe.Router.SetF64(-1, 1, 2)
+	moe.Router.SetF64(-3, 0, 3)
+	ctx := backend.NewContext()
+	batch, err := moe.Forward(ctx, x)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for row := range tokens {
+		input, err := x.Slice(0, row, row+1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := moe.Forward(ctx, input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for j := range dim {
+			got, w := batch.AtF64(row, j), want.AtF64(0, j)
+			if !(math.Abs(got-w) <= 1e-5*math.Max(1, math.Abs(w))) {
+				t.Fatalf("row %d col %d: got %g want %g", row, j, got, w)
+			}
+		}
+	}
+}
