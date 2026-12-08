@@ -34,12 +34,20 @@ func TopKGating(gateLogits []float64, k int) (experts []int, weights []float64) 
 			m = v
 		}
 	}
-	probs := make([]float64, n)
+	// Most routers fit in this stack buffer, including Qwen4's 256 experts.
+	var local [256]float64
+	var probs []float64
+	if n <= len(local) {
+		probs = local[:n]
+	} else {
+		probs = make([]float64, n)
+	}
 	sum := simd.ExpSumF64Exact(probs, gateLogits, m)
 	for i := range probs {
 		probs[i] /= sum
 	}
-	experts = topExpertIndices(probs, k)
+	// A NaN softmax denominator makes every probability NaN, preserving input order.
+	experts = topExpertIndices(probs, k, false)
 	var wsum float64
 	//perfscan:ignore PS3010 wsum over topK (few), trivial trip count
 	for _, e := range experts {
@@ -53,10 +61,10 @@ func TopKGating(gateLogits []float64, k int) (experts []int, weights []float64) 
 }
 
 // topExpertIndices keeps earlier expert indices first on ties.
-func topExpertIndices(scores []float64, k int) []int {
+func topExpertIndices(scores []float64, k int, mixedNaNsPossible bool) []int {
 	// Sparse routers typically select only a handful of experts. Once the
 	// list fills, most scores need just one comparison against the cutoff.
-	if k <= 16 && !slices.ContainsFunc(scores, math.IsNaN) {
+	if k <= 16 && (!mixedNaNsPossible || !slices.ContainsFunc(scores, math.IsNaN)) {
 		best := make([]int, 0, k)
 		for i, score := range scores {
 			if len(best) < k {
@@ -127,7 +135,7 @@ func TopKGatingBiased(gateLogits, bias []float64, k int) (experts []int, weights
 			selection[i] = score + bias[i]
 		}
 	}
-	experts = topExpertIndices(selection, k)
+	experts = topExpertIndices(selection, k, true)
 	var wsum float64
 	//perfscan:ignore PS3010 wsum over topK, trivial trip count
 	for _, e := range experts {
