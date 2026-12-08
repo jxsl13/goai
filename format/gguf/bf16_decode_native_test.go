@@ -21,7 +21,7 @@ func TestBF16NativeDecodeMatchesPortableBits(t *testing.T) {
 			nativeKernel{8, bf16DecodeEightNative})
 	}
 	for _, kernel := range kernels {
-		for _, shape := range [][2]int{{17, 12}, {1025, 132}} {
+		for _, shape := range [][2]int{{14, 12}, {17, 12}, {20, 8192}, {260, 64}, {1025, 132}} {
 			n, k := shape[0], shape[1]
 			for _, nonfinite := range []bool{false, true} {
 				t.Run(fmt.Sprintf("%dx%dx%d/nonfinite=%t", kernel.rows, n, k, nonfinite), func(t *testing.T) {
@@ -74,5 +74,13 @@ func TestBF16NativeDecodeMatchesPortableBits(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+func BenchmarkBF16DecodePartialTile(b *testing.B) {
+	for _, rows := range []int{1, 2} {
+		b.Run(fmt.Sprintf("rows=%d", rows), func(b *testing.B) {
+			benchQMatMulNK(b, rows, 260, 8192, BF16)
+		})
 	}
 }
