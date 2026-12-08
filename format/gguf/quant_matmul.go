@@ -42,6 +42,9 @@ const (
 // override it with tolerance-gated vector unpack-and-dot kernels.
 var dotQ4KRowFn = dotQ4_KRow
 
+// q4kTwoInputsNative shares decoded weights between two independent F32 row dots.
+var q4kTwoInputsNative func(input []float32, weight []byte, output []float32, n, k, rowBytes int) bool
+
 func dotQ4KPairRow(row []float32, raw0, raw1 []byte, k int) (float64, float64) {
 	return dotQ4KRowFn(row, raw0, k), dotQ4KRowFn(row, raw1, k)
 }
@@ -198,7 +201,9 @@ func QMatMul(x *tensor.Tensor, weight []byte, qt QuantType, n, k int) (*tensor.T
 }
 
 // QMatMulF32 permits native float32 accumulation for supported quantized
-// products. With the opt-in amxhalf build tag, eligible M2 products can
+// products. ARM64 can share Q4_K weight decoding across two input rows,
+// using the single-row block reduction for each. With the opt-in amxhalf
+// build tag, eligible M2 products can
 // round operands to F16 before F32 accumulation. It falls back to QMatMul's
 // arithmetic if native accumulation is unavailable.
 func QMatMulF32(x *tensor.Tensor, weight []byte, qt QuantType, n, k int) (*tensor.Tensor, error) {
@@ -498,6 +503,9 @@ func qMatMul(x *tensor.Tensor, weight []byte, qt QuantType, n, k int, allowF32 b
 		decode(scratch, weight[ni*rowBytes:(ni+1)*rowBytes])
 	}
 	if allowF32 && xf32 != nil && (qt == Q4_K || qt == Q6_K) {
+		if m == 2 && qt == Q4_K && q4kTwoInputsNative != nil && q4kTwoInputsNative(xf32, weight, outf, n, k, rowBytes) {
+			return out, nil
+		}
 		if quantDecodeAMXHalf(xf32, weight, outf, qt, m, n, k, rowBytes) ||
 			quantDecodeAMXF32(xf32, outf, m, n, k, dequantInto) ||
 			quantDecodeAVX512F32(xf32, outf, m, n, k, dequantInto) {
