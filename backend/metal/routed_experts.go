@@ -8,15 +8,73 @@ import "C"
 import (
 	"fmt"
 	"math"
+	"runtime"
+	"slices"
 	"unsafe"
 
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/tensor"
 )
+
+type expertPages struct {
+	data   []byte
+	offset int
+}
+
+// RoutedMappedQ4KSwiGLU evaluates GGUF-backed SwiGLU experts without copying
+// their weights. The tensor names are ordered gate, up, down. Routes are
+// indexed by the expert index in those tensors. Keep model open until return.
+// When the file pages or geometry cannot be shared, used is false.
+func (Backend) RoutedMappedQ4KSwiGLU(x *tensor.Tensor, model *gguf.RawFileHandle, names [3]string, routes [][]backend.ExpertToken, topK int) (*tensor.Tensor, bool, error) {
+	if model == nil || model.RawFile == nil || x == nil || x.Ndim() != 2 || x.Dtype() != tensor.F32 || x.Shape()[0] < 64 || topK < 1 || topK > len(routes) || len(routes) > math.MaxInt32 {
+		return nil, false, nil
+	}
+	var views [3]expertPages
+	var banks [3][]byte
+	dim := x.Shape()[1]
+	gate := model.Tensors[names[0]]
+	if len(gate.Shape) != 3 || dim <= 0 || gate.Shape[1] <= 0 || dim > math.MaxInt32/gate.Shape[1] || dim%256 != 0 || gate.Shape[1]%256 != 0 {
+		return nil, false, nil
+	}
+	hidden := gate.Shape[1]
+	stride := dim * hidden / 256 * 144
+	for i, name := range names {
+		w, ok := model.Tensors[name]
+		if !ok || w.GGType != uint32(gguf.Q4_K) {
+			return nil, false, nil
+		}
+		rows, cols := hidden, dim
+		if i == 2 {
+			rows, cols = cols, rows
+		}
+		if !slices.Equal(w.Shape, []int{len(routes), rows, cols}) || len(w.Data)%stride != 0 || len(w.Data)/stride != len(routes) {
+			return nil, false, fmt.Errorf("metal: inconsistent mapped expert tensor %q", name)
+		}
+		pages, offset, ok := model.MappedTensorPages(name)
+		if !ok {
+			return nil, false, nil
+		}
+		views[i] = expertPages{pages, offset}
+		banks[i] = w.Data
+	}
+	experts := make([]backend.Q4KExpert, len(routes))
+	for i, rows := range routes {
+		start, end := i*stride, (i+1)*stride
+		experts[i] = backend.Q4KExpert{Gate: banks[0][start:end], Up: banks[1][start:end], Down: banks[2][start:end], Tokens: rows}
+	}
+	out, used, err := routedQ4KSwiGLU(x, experts, hidden, topK, &views)
+	runtime.KeepAlive(model)
+	return out, used, err
+}
 
 // RoutedQ4KSwiGLU evaluates routed expert projections together on Metal.
 // Each expert's last tile is zero-padded. The input and result stay in token order.
 func (Backend) RoutedQ4KSwiGLU(x *tensor.Tensor, experts []backend.Q4KExpert, hidden, topK int) (*tensor.Tensor, bool, error) {
+	return routedQ4KSwiGLU(x, experts, hidden, topK, nil)
+}
+
+func routedQ4KSwiGLU(x *tensor.Tensor, experts []backend.Q4KExpert, hidden, topK int, views *[3]expertPages) (*tensor.Tensor, bool, error) {
 	if x == nil || x.Ndim() != 2 || x.Dtype() != tensor.F32 || topK < 1 || topK > len(experts) {
 		return nil, false, nil
 	}
@@ -43,7 +101,7 @@ func (Backend) RoutedQ4KSwiGLU(x *tensor.Tensor, experts []backend.Q4KExpert, hi
 	if selected != n*topK {
 		return nil, false, fmt.Errorf("metal: got %d routed rows, want %d", selected, n*topK)
 	}
-	if active > math.MaxInt32/bytesPerExpert || padded == 0 || padded > math.MaxInt32/max(dim, hidden) {
+	if (views == nil && active > math.MaxInt32/bytesPerExpert) || padded == 0 || padded > math.MaxInt32/max(dim, hidden) {
 		return nil, false, nil
 	}
 
@@ -66,6 +124,9 @@ func (Backend) RoutedQ4KSwiGLU(x *tensor.Tensor, experts []backend.Q4KExpert, hi
 			prev = t
 			if j%32 == 0 {
 				tiles[offset/32] = int32(packedExpert)
+				if views != nil {
+					tiles[offset/32] = int32(i)
+				}
 			}
 			slot := t*topK + counts[t]
 			rows[offset], mapping[slot], coeff[slot] = int32(t), int32(offset), route.Weight
@@ -85,26 +146,50 @@ func (Backend) RoutedQ4KSwiGLU(x *tensor.Tensor, experts []backend.Q4KExpert, hi
 	}
 
 	bank := active * bytesPerExpert
-	maxBuffer := max(3*bank, 4*padded*max(dim, hidden), 4*n*dim, 4*n*topK)
-	workingSet := 3*bank + 4*(2*n*dim+2*n*topK+padded+padded/32+2*padded*hidden+padded*dim)
-	handle := C.mtl_expert_weights_new(C.size_t(3*bank), C.size_t(maxBuffer), C.size_t(workingSet))
-	if handle == nil {
-		return nil, false, nil
-	}
-	defer C.mtl_devbuf_free(handle)
-	packedExpert = 0
-	for _, e := range experts {
-		if len(e.Tokens) == 0 {
-			continue
+	maxBuffer := 4 * max(padded*max(dim, hidden), n*dim, n*topK)
+	workingSet := 4 * (2*n*dim + 2*n*topK + padded + padded/32 + 2*padded*hidden + padded*dim)
+	var handles [3]unsafe.Pointer
+	var offsets [3]C.size_t
+	if views != nil {
+		for _, v := range views {
+			workingSet += len(v.data)
+			maxBuffer = max(maxBuffer, len(v.data))
 		}
-		for part, weights := range [...][]byte{e.Gate, e.Up, e.Down} {
-			C.mtl_expert_weights_set(handle, C.size_t(part*bank+packedExpert*bytesPerExpert), unsafe.Pointer(&weights[0]), C.size_t(bytesPerExpert))
+		if C.mtl_expert_weights_supported(C.size_t(maxBuffer), C.size_t(workingSet)) == 0 {
+			return nil, false, nil
 		}
-		packedExpert++
+		for i, v := range views {
+			handles[i] = C.mtl_expert_weights_map(unsafe.Pointer(&v.data[0]), C.size_t(len(v.data)))
+			if handles[i] == nil {
+				return nil, false, nil
+			}
+			defer C.mtl_devbuf_free(handles[i])
+			offsets[i] = C.size_t(v.offset)
+		}
+	} else {
+		handle := C.mtl_expert_weights_new(C.size_t(3*bank), C.size_t(max(maxBuffer, 3*bank)), C.size_t(workingSet+3*bank))
+		if handle == nil {
+			return nil, false, nil
+		}
+		defer C.mtl_devbuf_free(handle)
+		packedExpert = 0
+		for _, e := range experts {
+			if len(e.Tokens) == 0 {
+				continue
+			}
+			for part, weights := range [...][]byte{e.Gate, e.Up, e.Down} {
+				C.mtl_expert_weights_set(handle, C.size_t(part*bank+packedExpert*bytesPerExpert), unsafe.Pointer(&weights[0]), C.size_t(bytesPerExpert))
+			}
+			packedExpert++
+		}
+		for i := range handles {
+			handles[i] = handle
+			offsets[i] = C.size_t(i * bank)
+		}
 	}
 	input := x.Contiguous().Storage().F32()
 	out := tensor.NewOn(device{}, tensor.F32, tensor.Shape{n, dim})
-	rc := C.mtl_experts_q4k(handle, C.size_t(bank), (*C.float)(&input[0]), (*C.int32_t)(&rows[0]), (*C.int32_t)(&tiles[0]),
+	rc := C.mtl_experts_q4k(handles[0], offsets[0], handles[1], offsets[1], handles[2], offsets[2], (*C.float)(&input[0]), (*C.int32_t)(&rows[0]), (*C.int32_t)(&tiles[0]),
 		(*C.int32_t)(&mapping[0]), (*C.float)(&coeff[0]), (*C.float)(&out.Storage().F32()[0]), C.int(n), C.int(padded), C.int(dim), C.int(hidden), C.int(topK))
 	if rc == 1 {
 		return nil, false, nil

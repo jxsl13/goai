@@ -487,6 +487,7 @@ type RawFile struct {
 // rawFileOwner is indirect so even an accidental value-copy of RawFileHandle shares one close state
 // instead of copying a used sync.Once and risking a second munmap of the same address range.
 type rawFileOwner struct {
+	mappings  [][]byte
 	closeOnce sync.Once
 	closeErr  error
 	release   func() error
@@ -515,9 +516,46 @@ func (h *RawFileHandle) Close() error {
 		if h.owner.release != nil {
 			h.owner.closeErr = h.owner.release()
 			h.owner.release = nil
+			h.owner.mappings = nil
 		}
 	})
 	return h.owner.closeErr
+}
+
+// MappedTensorPages returns the complete read-only file pages covering a tensor
+// and the byte offset of its first element in those pages. This lets a device
+// share page-aligned mapped memory. The view may include neighboring file bytes.
+// Keep the handle open for the entire use of the view. A buffered tensor or a
+// range extending past the last complete page returns ok=false.
+func (h *RawFileHandle) MappedTensorPages(name string) (pages []byte, offset int, ok bool) {
+	if h == nil || h.RawFile == nil || h.owner == nil || len(h.owner.mappings) == 0 {
+		return nil, 0, false
+	}
+	data := h.Tensors[name].Data
+	if len(data) == 0 {
+		return nil, 0, false
+	}
+	addr := uintptr(unsafe.Pointer(unsafe.SliceData(data)))
+	page := uintptr(os.Getpagesize())
+	for _, mapped := range h.owner.mappings {
+		base := uintptr(unsafe.Pointer(unsafe.SliceData(mapped)))
+		size := uintptr(len(mapped))
+		if base%page != 0 || addr < base || addr-base >= size {
+			continue
+		}
+		start := addr - base
+		if uintptr(len(data)) > size-start {
+			return nil, 0, false
+		}
+		end := start + uintptr(len(data))
+		padding := (page - end%page) % page
+		if padding > size-end {
+			return nil, 0, false
+		}
+		begin, limit := start-start%page, end+padding
+		return mapped[begin:limit:limit], int(start - begin), true
+	}
+	return nil, 0, false
 }
 
 // ReadRaw parses a GGUF stream KEEPING each tensor quantized (QuantTensor) — the inverse of the
@@ -584,7 +622,7 @@ func openRawMapped(mapped []byte, release func() error) (*RawFileHandle, error) 
 		var out *RawFile
 		out, err = readRawParsed(p)
 		if err == nil {
-			return &RawFileHandle{RawFile: out, owner: &rawFileOwner{release: release}}, nil
+			return &RawFileHandle{RawFile: out, owner: &rawFileOwner{release: release, mappings: [][]byte{mapped}}}, nil
 		}
 	}
 	return nil, errors.Join(err, release())
