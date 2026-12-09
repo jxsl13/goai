@@ -124,6 +124,63 @@ func BenchmarkGPTAdamWSessionWideVocabulary(b *testing.B) {
 	}
 }
 
+// Repeated inputs share one gradient row. When a token leaves the next batch
+// its zero gradient must still decay the weight and advance its AdamW moments.
+func TestGPTAdamWSessionTokenRows(t *testing.T) {
+	be, ok := backend.Get(backend.Metal)
+	if !ok {
+		t.Skip("Metal unavailable")
+	}
+	const seq = 256
+	cfg := nlp.GPTConfig{Vocab: 8192, Ctx: seq, Dim: 128, Heads: 2, Layers: 1, Eps: 1e-5}
+	model := randGPTf32(t, cfg, 4*cfg.Dim)
+	ctx := backend.NewContext().WithBackend(be)
+	config := nlp.DefaultGPTAdamWConfig(1e-3, 0.1)
+	session, err := model.NewAdamWSession(ctx, seq, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+
+	want := tensor.New(tensor.F32, model.TokEmb.Shape())
+	copy(want.Storage().F32(), model.TokEmb.Storage().F32())
+	optimizer := nn.NewAdamWF32([]*tensor.Tensor{want}, config.LR, config.WeightDecay)
+	tokens := make([]int, seq)
+	targets := tensor.New(tensor.F32, tensor.Shape{seq})
+	for step, ids := range [][]int{{0, 0, cfg.Vocab - 1}, {5}, {6, 9}, {cfg.Vocab - 1, 0}} {
+		for i := range tokens {
+			tokens[i] = ids[i%len(ids)]
+			targets.Storage().F32()[i] = float32((tokens[i] + i + 1) % cfg.Vocab)
+		}
+		// Use the full embedding gradient produced by the public objective on
+		// the current synchronized model as the reference for this update.
+		wantLoss, grads, err := model.LossAndGrad(ctx, tokens, targets)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := optimizer.Step(func(*tensor.Tensor) *tensor.Tensor { return grads[0] }); err != nil {
+			t.Fatal(err)
+		}
+		loss, err := session.Step(tokens, targets)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if delta := math.Abs(loss.AtF64() - wantLoss.AtF64()); !(delta <= 1e-5) {
+			t.Fatalf("step %d loss differs by %g", step, delta)
+		}
+		if err := session.Sync(); err != nil {
+			t.Fatal(err)
+		}
+		got, dense := model.TokEmb.Storage().F32(), want.Storage().F32()
+		for i, value := range got {
+			expected := dense[i]
+			if delta := math.Abs(float64(value - expected)); !(delta <= 2e-6) {
+				t.Fatalf("step %d token %d column %d: got %g, dense AdamW %g", step, i/cfg.Dim, i%cfg.Dim, value, expected)
+			}
+		}
+	}
+}
+
 func BenchmarkGPTAdamWSessionPaired(b *testing.B) {
 	be, ok := backend.Get(backend.Metal)
 	if !ok {
