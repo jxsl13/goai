@@ -10218,7 +10218,19 @@ static prenorm_attention_nodes build_prenorm_attention_nodes_mode(
     if (scoreBias)
         scores = [g additionWithPrimaryTensor:scores secondaryTensor:scoreBias name:nil];
     MPSGraphTensor* p = [g softMaxWithTensor:scores axis:3 name:nil];
-    MPSGraphTensor* attn4 = [g matrixMultiplicationWithPrimaryTensor:p secondaryTensor:v4 name:nil];
+    MPSGraphTensor* attn4 = nil;
+#if defined(__arm64__) && __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000
+    // These longer GPT shapes benefit on M2 Pro. The backward pass still consumes p.
+    if (scoreBias && batch == 1 && seq >= 512 && seq <= 1024 && dk == 64 &&
+        (heads == 2 || heads == 4 || heads == 8)) {
+        if (@available(macOS 15.0, *)) {
+            attn4 = [g scaledDotProductAttentionWithQueryTensor:qsc keyTensor:k4 valueTensor:v4
+                                                     maskTensor:scoreBias scale:1.0f name:nil];
+        }
+    }
+#endif
+    if (!attn4)
+        attn4 = [g matrixMultiplicationWithPrimaryTensor:p secondaryTensor:v4 name:nil];
     MPSGraphTensor* attnPacked = [g transposeTensor:attn4 permutation:@[@0,@2,@1,@3] name:nil];
     MPSGraphTensor* attn2 = [g reshapeTensor:attnPacked withShape:@[@(classOnly ? batch : rows), @(dim)] name:nil];
     MPSGraphTensor* projected = [g matrixMultiplicationWithPrimaryTensor:attn2 secondaryTensor:Wo name:nil];

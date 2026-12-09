@@ -227,6 +227,51 @@ func TestGPTLossAndGradMetalSparseCrossEntropy(t *testing.T) {
 	}
 }
 
+func TestGPTLossAndGradMetalCausalAttention(t *testing.T) {
+	be, ok := backend.Get(backend.Metal)
+	if !ok {
+		t.Skip("Metal unavailable")
+	}
+	cpu, ok := backend.Get(backend.CPU)
+	if !ok {
+		t.Fatal("CPU reference backend unavailable")
+	}
+	const seq = 512
+	cfg := nlp.GPTConfig{Vocab: 31, Ctx: seq, Dim: 128, Heads: 2, Layers: 1, Eps: 1e-5}
+	model := randGPTf32(t, cfg, 4*cfg.Dim)
+	// Let values from the second half substantially affect the logits if the causal mask is lost.
+	attn := model.Blocks[0].Attn
+	for _, weight := range []*tensor.Tensor{attn.Wv, attn.Wo} {
+		clear(weight.Storage().F32())
+		for i := range cfg.Dim {
+			weight.SetF64(1, i, i)
+		}
+	}
+	tokens := make([]int, seq)
+	targets := tensor.New(tensor.F32, tensor.Shape{seq})
+	for i := range tokens {
+		tokens[i] = i / (seq / 2)
+		targets.SetF64(float64(1-tokens[i]), i)
+	}
+	wantLoss, wantGrads := controlGPTLossAndGrad(t, cpu, model, tokens, targets)
+	capability, ok := be.(gptLossGradCapability)
+	if !ok {
+		t.Fatal("Metal backend lacks GPT loss-and-gradient capability")
+	}
+	counter := &countingGPTLossGradBackend{Backend: be, capability: capability}
+	loss, grads, err := model.LossAndGrad(backend.NewContext().WithBackend(counter), tokens, targets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if counter.calls != 1 || !counter.used {
+		t.Fatalf("Metal GPT objective calls=%d used=%t", counter.calls, counter.used)
+	}
+	closeGPTLossGradF32(t, "loss", loss, wantLoss)
+	for i, grad := range grads {
+		closeGPTLossGradF32(t, "causal attention parameter gradient", grad, wantGrads[i])
+	}
+}
+
 func TestGPTLossAndGradMetalLargeTransfers(t *testing.T) {
 	be, ok := backend.Get(backend.Metal)
 	if !ok {
