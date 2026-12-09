@@ -1,0 +1,128 @@
+package main
+
+import (
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/json"
+	"fmt"
+	"math"
+	"os"
+	"reflect"
+	"time"
+
+	"github.com/jxsl13/goai/backend"
+	_ "github.com/jxsl13/goai/backend/blas"
+	_ "github.com/jxsl13/goai/backend/cpu"
+	_ "github.com/jxsl13/goai/backend/cpuq8k"
+	_ "github.com/jxsl13/goai/backend/ref"
+	"github.com/jxsl13/goai/format/gguf"
+	"github.com/jxsl13/goai/nlp"
+	"github.com/jxsl13/goai/nn"
+)
+
+func check(err error) {
+	if err != nil {
+		panic(err)
+	}
+}
+
+// Diagnostic only, after the complete first pass, before all timed repetitions.
+// Inspect the actual packed fields retained by each selected layer rather than creating duplicate weights.
+func residency(m *nlp.QuantMixtral) (int, int, int) {
+	packed, total, original := 0, 0, 0
+	inspect := func(q *nn.QuantLinear) {
+		total++
+		r := reflect.ValueOf(q).Elem().FieldByName("res")
+		if r.IsNil() {
+			return
+		}
+		w := r.Elem().Elem()
+		if w.Type().PkgPath() != "github.com/jxsl13/goai/backend/cpuq8k" {
+			panic("unexpected resident provider " + w.Type().PkgPath())
+		}
+		n := w.FieldByName("packed").Len()
+		if n == 0 {
+			panic("empty CPUQ8K resident weight")
+		}
+		packed++
+		original += n
+	}
+	inspect(m.Out)
+	for _, b := range m.Blocks {
+		for _, q := range []*nn.QuantLinear{b.Wq, b.Wk, b.Wv, b.Wo} {
+			inspect(q)
+		}
+		for _, e := range b.MoE.Experts {
+			inspect(e.Gate)
+			inspect(e.Up)
+			inspect(e.Down)
+		}
+	}
+	return packed, total, original
+}
+func main() {
+	if len(os.Args) != 3 {
+		panic("q8k MODEL LOGITS|-")
+	}
+	b, ok := backend.Get(backend.CPUQ8K)
+	if !ok {
+		panic("cpu-q8k is not registered")
+	}
+	backend.SetPreference(backend.CPUQ8K, backend.CPU, backend.Ref)
+	if backend.Default().Name() != b.Name() {
+		panic("cpu-q8k is not active")
+	}
+	f, err := gguf.OpenRawModel(os.Args[1])
+	check(err)
+	defer f.Close()
+	m, err := nlp.QuantMixtralFromGGUF(f.Metadata, f.Tensors)
+	check(err)
+	defer m.Close()
+	ctx := backend.NewContext().WithBackend(b)
+	iters := 4
+	var output *os.File
+	if os.Args[2] != "-" {
+		output, err = os.Create(os.Args[2])
+		check(err)
+		defer output.Close()
+		iters = 1
+	}
+	var stamps []float64
+	var hashes []string
+	var count, total, nbytes int
+	vocab := m.Config.Vocab
+	for j := 0; j < iters; j++ {
+		cache := m.NewCache()
+		h := sha256.New()
+		buf := make([]byte, 4*vocab)
+		var dt time.Duration
+		for i := range 64 {
+			start := time.Now()
+			z, err := m.DecodeStep(ctx, cache, (3+53*i)%vocab, i)
+			dt += time.Since(start)
+			check(err)
+			row := z.Contiguous().Storage().F32()
+			if len(row) != vocab {
+				panic("logit row missing")
+			}
+			for k, v := range row {
+				binary.LittleEndian.PutUint32(buf[k*4:], math.Float32bits(v))
+			}
+			h.Write(buf)
+			if output != nil {
+				_, err = output.Write(buf)
+				check(err)
+			}
+		}
+		hashes = append(hashes, fmt.Sprintf("%x", h.Sum(nil)))
+		if j == 0 {
+			count, total, nbytes = residency(m)
+			if count != total {
+				panic(fmt.Sprintf("only %d of %d matrices resident", count, total))
+			}
+		} else {
+			stamps = append(stamps, float64(dt)/1e6)
+		}
+	}
+	check(json.NewEncoder(os.Stdout).Encode(map[string]any{"backend": b.Name(), "packed_matrices": count, "model_matrices": total, "packed_bytes": nbytes, "ms": stamps, "hashes": hashes}))
+}

@@ -1,0 +1,106 @@
+{
+  "hardware": "Apple M2 Pro, 8 performance + 4 efficiency cores, 32 GiB unified memory",
+  "os": "macOS 27.0.1 arm64",
+  "go_toolchain": "go1.27.5 darwin/arm64",
+  "go_setup": {
+    "GOEXPERIMENT": "simd",
+    "CGO_ENABLED": "1",
+    "tags": [
+      "blas",
+      "q8k"
+    ]
+  },
+  "before": "fa107170bd48f3832f561972967a0e3eb0592299",
+  "after": "8a41ad1bb83a6985c681766a0ffa18677d2ce3bd",
+  "baseline_sources": {
+    "backend/cpuq8k/backend.go": "3d76f0b8d1c7b55e1fcb016c7ce228c991a77a68ce7018f77426e72256a8395c",
+    "nlp/quant_mixtral.go": "b66cf412db793f3b9b34671b0415a89a0837cd186e44e31049df70208e72b265",
+    "nn/moe.go": "4c184fe42c53c4924b9aabb5dfe38d71bde7dc191e86f284ee224b2f7dc63f9b",
+    "nn/moe_host_decode.go": "ec5d1fa24e098b62db326180be85899d5ed37274a6e80a2d4d991b4a5d3866f6",
+    "nn/quant_linear.go": "cf1cedfe302891e578a01cc544b88d230d15ce4fdc5f4b0f27d701826d2aa9a9",
+    "nn/quant_swiglu.go": "91ec58b443031a7e268cc8115c16a1fa352e2fd601cd4dbeaf64e51b4aa76111"
+  },
+  "measured_sources": {
+    "backend/cpuq8k/backend.go": "cf6e447e1dc57a183fcf1426468e830016e9750e2908b979fb41a0b23cbe210c",
+    "internal/hostmoe/decode.go": "299e07768eb270f3ee2a53327a5bbf1d48ced3cf60af2b785ab0352f7d7a22e0",
+    "nlp/quant_mixtral.go": "cca38db4f6f6b4a51d545282d2095107bcbbb3c6cff04bad4e32c9f178ec42ee",
+    "nn/moe.go": "a7de130f6620995bfa11d3fd73db3c7811322813b1348d8a63ecedfb2e6d67d5",
+    "nn/moe_host_decode.go": "59c8254e289bffb2cf1ead23a27c7559ad5e204a49705dfe2f7ce95581501a3d",
+    "nn/quant_linear.go": "15fa87e1dfbd11acb44f6c467a889777a6b86ae6218e038ae5e8657bad3b0a62",
+    "nn/quant_moe_row.go": "6e7ebc3981cf04cfa47d05a51e3c6b33263a4147a2c600acd5bafa923ccbd5a6",
+    "nn/quant_swiglu.go": "d14e7d5ca0d2ff1009a5d154d88a783952af10c0864d6cc055cf5e51c8576faf"
+  },
+  "binary_sha256": {
+    "previous": "dd33dd94965b620006654182a7002736086a45c788bb9dc7ee1b3d05cb8c2b00",
+    "final": "0004aa3ff1e6b589c2fa3d8c704ee4344abecb2b2a009b4c30e889acfb68fd27",
+    "cpp": "a3f97c3487b8f6b7e8c84ff33ada88b61c64c29b51eccaadd82b8274f2fb8382"
+  },
+  "llama_cpp": {
+    "tag": "b13132",
+    "commit": "756aea708a097e27c1aa437c4f1a2059c592ab8a",
+    "release_url": "https://github.com/ggml-org/llama.cpp/releases/tag/b13132",
+    "published_at": "2026-12-09T22:07:55Z",
+    "checked_at": "2026-12-09T23:07:50.299892+00:00",
+    "asset": "llama-b13132-bin-macos-arm64.tar.gz",
+    "asset_url": "https://github.com/ggml-org/llama.cpp/releases/download/b13132/llama-b13132-bin-macos-arm64.tar.gz",
+    "archive_sha256": "32af61fb235f2cced4a291977c425926884e6f2dc59bdd72017fa8285cabe7db",
+    "headers": {
+      "llama.h": {
+        "path": "include/llama.h",
+        "sha256": "17919510e657b54bd1e0da1aff7b52984bb70fa51f843cb6d255dcc4d48f7680"
+      },
+      "ggml.h": {
+        "path": "ggml/include/ggml.h",
+        "sha256": "2c37ae7e63c6b1db28891fea892d5001d24c27b9bc13dfad8b487f3909b2ba35"
+      },
+      "ggml-alloc.h": {
+        "path": "ggml/include/ggml-alloc.h",
+        "sha256": "d114067f9099c4a0e2bbc0625c676d4894d9cf0ea27168ee072c7de0e71bb51d"
+      },
+      "ggml-backend.h": {
+        "path": "ggml/include/ggml-backend.h",
+        "sha256": "31879e16308b7894f2156d34d0fb4fbf62e919c11799ebe656e5f9b2d2415052"
+      },
+      "ggml-cpu.h": {
+        "path": "ggml/include/ggml-cpu.h",
+        "sha256": "316279e004cdeb8e6ef78599acb602bf79a8abdf897fed9fd1914808c1518c6e"
+      },
+      "ggml-opt.h": {
+        "path": "ggml/include/ggml-opt.h",
+        "sha256": "3586de1bc8a934b5c72339e2b6937b0641e8f149b512231e666f67de0736eea2"
+      },
+      "ggml-blas.h": {
+        "path": "ggml/include/ggml-blas.h",
+        "sha256": "e76cb8594dc9866d99e7d63191b9fff6ab8b50244b4a28ce3af0f962964a6b5b"
+      },
+      "gguf.h": {
+        "path": "ggml/include/gguf.h",
+        "sha256": "108cb431b4e2c04e1ff1f1f21a8588a019da7d1f24ceca610d0d1ff0e24769fa"
+      }
+    },
+    "libraries": {
+      "libggml-metal.1.2.0.dylib": "4dda4d66400ff9be129a7ef096b04a1fa5ffd8c6aded2140b47774a1fd885f3c",
+      "libggml-blas.1.2.0.dylib": "4b9151acb5060111cb53a78b0e05ae12f713fb2aeb8f7932072ba4818d1e26bc",
+      "libggml-base.1.2.0.dylib": "64faf20ecc29c0f7f46f0caadcc4b7f47ea6f63aca6f060cc7c1cebf729a8dd9",
+      "libllama.1.1.1.dylib": "ca301df96e9b6cada791fff202deb429e0125852f758df120c041dd11c1b6c5b",
+      "libmtmd.1.1.1.dylib": "99df10f0fffa87847733b8e594421ee77a53ffabb6590ea57e3f3e20918c9152",
+      "libllama-common.1.1.1.dylib": "e4b27a48ea88d49f0592e6f7af4def282d4b8064388f12effb32dd5d952207c3",
+      "libggml.1.2.0.dylib": "584c41dd68ce78b360f4e979217b1510b4b95624de2374fbec8e8db97d46980d",
+      "libggml-cpu.1.2.0.dylib": "313316a1cfd36b07a09c638b2f1e83eb7c67e003a98f7a0e2896093a67af9cf7",
+      "libggml-rpc.1.2.0.dylib": "bdc48989f0dd47a13a94722bbf39cff5955d1e3b472006d6707270983ae8a9dd"
+    }
+  },
+  "tensor_payload_sha256": "715a42cadfefb25b7ad28a271e85d6e48660316c0b4aeb73a9832fcffb4df85c",
+  "weight_check": {
+    "copied": 14,
+    "different_bits": 0,
+    "expanded": 29,
+    "expanded_values": 46399488,
+    "max_absolute_weight_error": 0
+  },
+  "logits_sha256": {
+    "go": "6109d08199665e9547277815ef42bc17e99cbb84ecc875130afe0261aa97a916",
+    "cpp": "4c4d0219e6996411d1638976cf3b2cac4fb5effd2c4f36c57182dceb39be2e73",
+    "fp64": "14566f03071898d96334cae8c10e4ba6e819fc3133dbd2cd3509e7702ded3e34"
+  }
+}

@@ -19,32 +19,37 @@ type QuantSwiGLU struct {
 // Forward computes SwiGLU(x): SiLU(x·gate) ⊙ (x·up), projected down. x is [seq, dim] (f32 for
 // the accelerator path).
 func (s *QuantSwiGLU) Forward(ctx *backend.Context, x *tensor.Tensor) (*tensor.Tensor, error) {
-	projectionBackend := backend.Default()
-	var gate, up *tensor.Tensor
-	var err error
-	group, grouped, err := TryResidentQuantGroup(ctx, x, s.Gate, s.Up)
-	if err != nil {
-		return nil, err
-	}
-	pairedQ4K := ctx != nil && ctx.Recorder == nil && ctx.Backend != nil &&
+	return s.forwardOn(ctx, x, backend.Default())
+}
+
+func (s *QuantSwiGLU) pairedQ4K(ctx *backend.Context, x *tensor.Tensor, projectionBackend backend.Backend) bool {
+	return ctx != nil && ctx.Recorder == nil && ctx.Backend != nil &&
 		ctx.Backend.Name() == backend.CPU && projectionBackend.Name() == backend.CPU &&
 		x.Ndim() == 2 && x.Shape()[0] == 1 && x.Dtype() == tensor.F32 &&
 		x.IsContiguous() && x.Offset() == 0 &&
 		s.Gate.QT == gguf.Q4_K && s.Up.QT == gguf.Q4_K &&
 		s.Gate.In == s.Up.In && s.Gate.Out == s.Up.Out
+}
+
+func (s *QuantSwiGLU) forwardOn(ctx *backend.Context, x *tensor.Tensor, projectionBackend backend.Backend) (*tensor.Tensor, error) {
+	var gate, up *tensor.Tensor
+	group, grouped, err := tryResidentQuantGroupOn(ctx, x, projectionBackend, []*QuantLinear{s.Gate, s.Up})
+	if err != nil {
+		return nil, err
+	}
 	if grouped {
 		gate, up = group[0], group[1]
-	} else if pairedQ4K {
+	} else if s.pairedQ4K(ctx, x, projectionBackend) {
 		if fuser, ok := projectionBackend.(backend.SwiGLUF32ChunkFuser); ok {
 			gate, err = gguf.QMatMulPairApply(x, s.Gate.Weight, s.Up.Weight, gguf.Q4_K, s.Gate.Out, s.Gate.In, fuser.FuseSwiGLUF32Chunk)
 			if err != nil {
 				return nil, err
 			}
-			return s.Down.Forward(ctx, gate)
+			return s.Down.forwardOn(projectionBackend, gate)
 		}
 		gate, up, err = gguf.QMatMulPair(x, s.Gate.Weight, s.Up.Weight, gguf.Q4_K, s.Gate.Out, s.Gate.In)
 	} else {
-		gate, err = s.Gate.Forward(ctx, x)
+		gate, err = s.Gate.forwardOn(projectionBackend, x)
 	}
 	if err != nil {
 		return nil, err
@@ -58,13 +63,13 @@ func (s *QuantSwiGLU) Forward(ctx *backend.Context, x *tensor.Tensor) (*tensor.T
 		ctx.Backend.Name() == projectionBackend.Name() {
 		if fuser, ok := projectionBackend.(backend.SwiGLUInPlaceFuser); ok {
 			if up == nil {
-				up, err = s.Up.Forward(ctx, x)
+				up, err = s.Up.forwardOn(projectionBackend, x)
 				if err != nil {
 					return nil, err
 				}
 			}
 			if fuser.FuseSwiGLUInPlace(gate, up) {
-				return s.Down.Forward(ctx, gate)
+				return s.Down.forwardOn(projectionBackend, gate)
 			}
 		}
 	}
@@ -74,7 +79,7 @@ func (s *QuantSwiGLU) Forward(ctx *backend.Context, x *tensor.Tensor) (*tensor.T
 		return nil, err
 	}
 	if up == nil {
-		up, err = s.Up.Forward(ctx, x)
+		up, err = s.Up.forwardOn(projectionBackend, x)
 		if err != nil {
 			return nil, err
 		}
@@ -84,7 +89,7 @@ func (s *QuantSwiGLU) Forward(ctx *backend.Context, x *tensor.Tensor) (*tensor.T
 	if err != nil {
 		return nil, err
 	}
-	return s.Down.Forward(ctx, h[0])
+	return s.Down.forwardOn(projectionBackend, h[0])
 }
 
 // Close frees any device-resident weight buffers held by the three projections. Idempotent.

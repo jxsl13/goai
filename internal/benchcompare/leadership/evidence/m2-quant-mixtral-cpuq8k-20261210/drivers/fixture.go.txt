@@ -1,0 +1,90 @@
+package main
+
+import (
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/json"
+	"fmt"
+	"math"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jxsl13/goai/backend"
+	_ "github.com/jxsl13/goai/backend/blas"
+	_ "github.com/jxsl13/goai/backend/cpu"
+	_ "github.com/jxsl13/goai/backend/ref"
+	"github.com/jxsl13/goai/format/gguf"
+	"github.com/jxsl13/goai/nlp"
+)
+
+func ck(e error) {
+	if e != nil {
+		panic(e)
+	}
+}
+func number(s string) int { n, e := strconv.Atoi(s); ck(e); return n }
+func main() {
+	if os.Args[1] == "make" {
+		width, hidden, topk := number(os.Args[3]), number(os.Args[4]), number(os.Args[5])
+		cfg := nlp.MixtralConfig{Vocab: 4096, Ctx: 64, Dim: width, Heads: width / 64, KVHeads: 2, Layers: 2, Hidden: hidden, Experts: 8, TopK: topk, Eps: 1e-5, RopeBase: 10000}
+		seed := uint64(37)
+		if len(os.Args) > 7 {
+			cfg.Layers = number(os.Args[7])
+			seed = 21
+		}
+		model, e := nlp.NewMixtral(cfg, seed)
+		ck(e)
+		meta, ts := nlp.MixtralToGGUF(model)
+		qt := map[string]gguf.QuantType{}
+		for k, t := range ts {
+			if !strings.Contains(k, "gate_inp") && k != "token_embd.weight" && t.Ndim() > 1 {
+				qt[k] = gguf.QuantType(number(os.Args[6]))
+			}
+		}
+		fd, e := os.Create(os.Args[2])
+		ck(e)
+		ck(gguf.WriteQuantized(fd, &gguf.File{Version: 3, Metadata: meta, Tensors: ts}, qt))
+		ck(fd.Close())
+		return
+	}
+	if os.Getenv("MIXTRAL_BACKEND") == "blas" {
+		backend.SetPreference(backend.BLAS, backend.CPU, backend.Ref)
+		if backend.Default().Name() != backend.BLAS {
+			panic("no BLAS")
+		}
+	} else {
+		backend.SetPreference(backend.CPU, backend.Ref)
+	}
+	m, e := gguf.OpenRawModel(os.Args[2])
+	ck(e)
+	defer m.Close()
+	model, e := nlp.QuantMixtralFromGGUF(m.Metadata, m.Tensors)
+	ck(e)
+	defer model.Close()
+	ctx := backend.NewContext().WithBackend(backend.Default())
+	var times []float64
+	var hashes []string
+	for it := 0; it < 4; it++ {
+		cache := model.NewCache()
+		h := sha256.New()
+		buf := make([]byte, 4*model.Config.Vocab)
+		var dt time.Duration
+		for i := range 64 {
+			start := time.Now()
+			z, e := model.DecodeStep(ctx, cache, (3+i*53)%model.Config.Vocab, i)
+			dt += time.Since(start)
+			ck(e)
+			for c, v := range z.Contiguous().Storage().F32() {
+				binary.LittleEndian.PutUint32(buf[c*4:], math.Float32bits(v))
+			}
+			h.Write(buf)
+		}
+		hashes = append(hashes, fmt.Sprintf("%x", h.Sum(nil)))
+		if it > 0 {
+			times = append(times, float64(dt)/1e6)
+		}
+	}
+	ck(json.NewEncoder(os.Stdout).Encode(map[string]any{"ms": times, "hashes": hashes, "topk": model.Config.TopK, "dim": model.Config.Dim, "hidden": model.Config.Hidden}))
+}

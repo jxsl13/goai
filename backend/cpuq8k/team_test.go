@@ -117,9 +117,15 @@ func TestCloseWithActiveReaders(t *testing.T) {
 	defer runtime.GOMAXPROCS(prev)
 	pool := &workerPool{limit: 4, groupLimit: 2}
 	const n, k = 512, 1024
-	h, err := (provider{pool: pool}).UploadQuant(make([]byte, n*(k/256)*144), uint32(gguf.Q4_K), n, k)
+	owner := &provider{pool: pool}
+	h, err := owner.UploadQuant(make([]byte, n*(k/256)*144), uint32(gguf.Q4_K), n, k)
 	if err != nil {
 		t.Fatal(err)
+	}
+	w := h.(*weight)
+	if !w.SupportsHostExpertRow(owner, n, k) || w.SupportsHostExpertRow(owner, n+1, k) ||
+		w.SupportsHostExpertRow(&provider{pool: &workerPool{}}, n, k) {
+		t.Fatal("expected only the original pool and dimensions to match")
 	}
 	x := tensor.New(tensor.F32, tensor.Shape{1, k})
 	var jobs, ready sync.WaitGroup
@@ -133,6 +139,9 @@ func TestCloseWithActiveReaders(t *testing.T) {
 			}
 			ready.Done()
 			for {
+				if !w.SupportsHostExpertRow(owner, n, k) {
+					return
+				}
 				if _, err := h.QMatMul(x); err != nil {
 					return
 				}
@@ -144,6 +153,9 @@ func TestCloseWithActiveReaders(t *testing.T) {
 		t.Fatal(err)
 	}
 	jobs.Wait()
+	if w.SupportsHostExpertRow(owner, n, k) {
+		t.Fatal("closed weight reported a live host binding")
+	}
 	if pool.team != nil || pool.refs != 0 {
 		t.Fatal("closed weight retained workers")
 	}

@@ -82,6 +82,27 @@ type weight struct {
 	six                   C.int
 }
 
+// SupportsHostExpertRow reports whether this projection owns a matching
+// host-resident weight and returns independent F32 outputs on this backend.
+func (w *weight) SupportsHostExpertRow(b backend.Backend, rows, cols int) bool {
+	if w == nil || w.rows != rows || w.cols != cols {
+		return false
+	}
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	if w.pool == nil {
+		return false
+	}
+	switch p := b.(type) {
+	case *provider:
+		return w.pool == p.pool
+	case *groupedProvider:
+		return w.pool == p.pool
+	default:
+		return false
+	}
+}
+
 func (p provider) UploadQuant(raw []byte, code uint32, rows, cols int) (backend.ResidentWeight, error) {
 	qt := gguf.QuantType(code)
 	if qt != gguf.Q4_K && qt != gguf.Q6_K {

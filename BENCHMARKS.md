@@ -35,6 +35,10 @@ Two machines appear below:
 
 ## CPU decoding with prepared K-quant weights
 
+On a 32 GiB M2 Pro, the public CPUQ8K decoder evaluated 64 fixed input tokens on a four-layer Q4_K Mixtral fixture in **20.96 ms (3,053 tokens/s)**. Prior GoAI took 23.77 ms and llama.cpp b13132 took 21.48 ms (2,980 tokens/s) at the same four-worker budget, the fastest tested setting for both updated GoAI and llama.cpp. The comparison used 72 fresh CPU processes across 1, 4, 8 and 12 workers. Rebuilding the fixture and decoders reproduced the ordering at four workers with medians of 21.05 ms for GoAI and 21.22 ms for llama.cpp.
+
+GoAI preserved every vocabulary logit bit across the update. GoAI and llama.cpp each matched the FP64 control’s top token at 57 of the 64 positions. [Per-budget results, output checks and reproducible drivers](internal/benchcompare/leadership/evidence/m2-quant-mixtral-cpuq8k-20261210/README.md)
+
 At 1,024 cached tokens with eight M2 Pro workers, parking idle projection helpers raised ordinary CPU attention decode throughput from 74.84 to 89.77 tokens/s. Process CPU time fell from 71.39 to 53.47 ms/token. The complete vocabulary outputs were byte-identical. [Long caches, concurrent requests, CPU time and llama.cpp controls](internal/benchcompare/leadership/evidence/cpu-projection-polling-20261204/README.md)
 
 The preceding activation-buffer revision led llama.cpp in all ten M2 Pro TinyLlama Q4_K_M workload medians across one, two, four, eight and twelve workers (60 of 60 paired campaigns). In a separate 24-campaign run with eight workers after a 16-token prefix, GoAI reached 146.60 tokens/s and llama.cpp 144.41. GoAI led all 24 paired campaigns. GoAI also led all four workload medians on both Neoverse-N2 and Xeon 6975P-C. [Trained decoding, spread, CPU time and allocation measurements](internal/benchcompare/leadership/evidence/tinyllama-cpu-activation-20261204/README.md)
