@@ -24,13 +24,16 @@ type countingGPTLossGradBackend struct {
 	backend.Backend
 	capability gptLossGradCapability
 	calls      int
+	used       bool
 }
 
 func (b *countingGPTLossGradBackend) GPTLossAndGradF32(
 	in []*tensor.Tensor, attrs backend.GPTLossAndGradAttrs,
 ) (*tensor.Tensor, []*tensor.Tensor, bool, error) {
 	b.calls++
-	return b.capability.GPTLossAndGradF32(in, attrs)
+	loss, grads, used, err := b.capability.GPTLossAndGradF32(in, attrs)
+	b.used = used
+	return loss, grads, used, err
 }
 
 func controlGPTLossAndGrad(
@@ -101,6 +104,68 @@ func TestGPTLossAndGradMetalParityAndImmutability(t *testing.T) {
 	for i, value := range allInputs {
 		if !slices.Equal(value.Storage().F32(), before[i]) {
 			t.Fatalf("input or parameter %d mutated", i)
+		}
+	}
+}
+
+func TestGPTLossAndGradMetalIndexedEmbeddings(t *testing.T) {
+	be, ok := backend.Get(backend.Metal)
+	if !ok {
+		t.Skip("Metal unavailable")
+	}
+	const seq = 256
+	cfg := nlp.GPTConfig{Vocab: 8192, Ctx: seq + 1, Dim: 16, Heads: 2, Layers: 1, Eps: 1e-5}
+	model := randGPTf32(t, cfg, 4*cfg.Dim)
+	tokens := make([]int, seq)
+	targets := tensor.New(tensor.F32, tensor.Shape{seq})
+	ids := [...]int{0, cfg.Vocab - 1, 5}
+	for i := range tokens {
+		// Repeated rows need accumulation, and the final vocabulary row is valid.
+		tokens[i] = ids[i%len(ids)]
+		targets.SetF64(float64((tokens[i]+1)%cfg.Vocab), i)
+	}
+	cpu, ok := backend.Get(backend.CPU)
+	if !ok {
+		t.Fatal("CPU reference backend unavailable")
+	}
+	wantLoss, wantGrads := controlGPTLossAndGrad(t, cpu, model, tokens, targets)
+	capability, ok := be.(gptLossGradCapability)
+	if !ok {
+		t.Fatal("Metal backend lacks GPT loss-and-gradient capability")
+	}
+	counting := &countingGPTLossGradBackend{Backend: be, capability: capability}
+	loss, grads, err := model.LossAndGrad(backend.NewContext().WithBackend(counting), tokens, targets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if counting.calls != 1 || !counting.used {
+		t.Fatalf("Metal GPT objective calls=%d used=%t", counting.calls, counting.used)
+	}
+	closeGPTLossGradF32(t, "loss", loss, wantLoss)
+	closeGPTLossGradF32(t, "token embeddings", grads[0], wantGrads[0])
+	closeGPTLossGradF32(t, "position embeddings", grads[1], wantGrads[1])
+	_, again, err := model.LossAndGrad(backend.NewContext().WithBackend(counting), tokens, targets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if counting.calls != 2 || !counting.used {
+		t.Fatalf("repeated Metal GPT objective calls=%d used=%t", counting.calls, counting.used)
+	}
+	for i, name := range []string{"token", "position"} {
+		if !slices.EqualFunc(grads[i].Storage().F32(), again[i].Storage().F32(), func(a, b float32) bool {
+			return math.Float32bits(a) == math.Float32bits(b)
+		}) {
+			t.Fatalf("repeated Metal objective changed the %s embedding gradient", name)
+		}
+	}
+	for i, g := range grads[0].Storage().F32() {
+		if !slices.Contains(ids[:], i/cfg.Dim) && g != 0 {
+			t.Fatalf("unused token gradient[%d] = %g", i, g)
+		}
+	}
+	for i, g := range grads[1].Storage().F32()[seq*cfg.Dim:] {
+		if g != 0 {
+			t.Fatalf("unused position gradient[%d] = %g", i, g)
 		}
 	}
 }
@@ -225,7 +290,7 @@ func closeGPTLossGradF32(t *testing.T, name string, got, want *tensor.Tensor) {
 	for i, value := range got.Storage().F32() {
 		w := want.Storage().F32()[i]
 		tolerance := float32(5e-4 + 8e-4*math.Abs(float64(w)))
-		if delta := float32(math.Abs(float64(value - w))); delta > tolerance {
+		if delta := float32(math.Abs(float64(value - w))); !(delta <= tolerance) {
 			t.Fatalf("%s[%d]: candidate=%g control=%g delta=%g tolerance=%g", name, i, value, w, delta, tolerance)
 		}
 	}
