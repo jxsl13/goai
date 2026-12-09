@@ -12,7 +12,7 @@ Companion to [`benchmarking.md`](benchmarking.md), [`alignment.md`](alignment.md
 and [`inference.md`](inference.md): the training toolbox exercised on a REAL
 transformer for the first time. Harness: identical architecture, identical init
 seed, identical data order — only the component under test differs; models train
-in-repo per run (`-short`-skipped tests in `llamagpu/`).
+in-repo per run (`-short`-skipped tests in `nlp/gpu/`).
 
 ## The optimizer zoo (`optimizers_trained_test.go`, 120 steps, CE 3.135 start)
 
@@ -98,7 +98,7 @@ lessons baked into the test: tasks must be JOINTLY representable (pointwise
 label conflicts make retention impossible — hence the indicator feature), and λ
 must scale with the fine-tune pressure (500 retained only ~60%).
 
-## Model merging (`llamagpu/merge_trained_test.go`)
+## Model merging (`nlp/gpu/merge_trained_test.go`)
 
 Two dialect-specialized fine-tunes of a shared base (verb subsets of the grammar)
 merged back into one model: each specialist is strong on its dialect and drifts on
@@ -152,7 +152,7 @@ MLA (DeepSeek latent attention) passes the same LM harness
 bit-exactly and the LM trains to CE 0.21 — the architecture-e2e set now spans
 SSM, retention, sparse MoE, and latent attention.
 
-## PEFT on the built-in GPT: LoRA (`llamagpu/lora_trained_test.go`)
+## PEFT on the built-in GPT: LoRA (`nlp/gpu/lora_trained_test.go`)
 
 `nlp.ApplyLoRAGPT` attaches rank-r adapters to every attention projection —
 attaching is a bit-exact no-op (zero-init B), training only the 24 adapter

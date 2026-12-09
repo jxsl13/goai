@@ -106,7 +106,7 @@ func ExampleApplyPenalties() {
 
 // TokenSampler is the interface every sequential generation loop accepts — both the
 // truncation-based Sampler and the adaptive Mirostat satisfy it, so either plugs into
-// GPT/Llama Generate (or a llamagpu decoder) interchangeably. Greedy argmax picks
+// GPT/Llama Generate (or a nlp/gpu decoder) interchangeably. Greedy argmax picks
 // token 0; a repeat penalty on the same history steers it to the runner-up.
 func ExampleTokenSampler() {
 	logits := []float64{2.0, 1.5, 0.1}

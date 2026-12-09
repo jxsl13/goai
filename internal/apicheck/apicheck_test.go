@@ -49,8 +49,8 @@ var methodExampleExempt = map[string]bool{
 var typeExampleExempt = map[string]bool{
 	"format/safetensors.TensorInfo":   true, // plain header descriptor; exercised via ExampleLoadTensor (Names)
 	"backend.Op":                      true, // opcode enum; shown via ops/nn examples, not per-op
-	"llamagpu.Stepper":                true, // parameter-constraint interface (Decoder/GPTDecoder); shown via ExampleSpeculativeGenerate
-	"llamagpu.HiddenStepper":          true, // parameter-constraint interface (Decoder/GPTDecoder + StepHidden); consumed by MedusaGenerate
+	"nlp/gpu.Stepper":                 true, // parameter-constraint interface (Decoder/GPTDecoder); shown via ExampleSpeculativeGenerate
+	"nlp/gpu.HiddenStepper":           true, // parameter-constraint interface (Decoder/GPTDecoder + StepHidden); consumed by MedusaGenerate
 	"backend.Attrs":                   true, // internal op-parameter bag
 	"backend.Kernel":                  true, // function type (backend author surface)
 	"backend.Backend":                 true, // backend-author interface, not user-called
@@ -543,9 +543,13 @@ func TestPublicAPIDocumentedWithExamples(t *testing.T) {
 							continue
 						}
 						for _, s := range specSymbols(dd) {
-							if _, isType := anyTypeSpec(dd, s.name); isType {
+							if ts := namedType(dd, s.name); ts != nil {
 								exportedSyms++
-								typeNames = append(typeNames, s.name)
+								// The deprecated aliases share their examples with the identical
+								// nlp/gpu types. The concrete legacy CUDA wrapper has its own example.
+								if rel != "llamagpu" || !ts.Assign.IsValid() {
+									typeNames = append(typeNames, s.name)
+								}
 							}
 							if !s.hasDoc {
 								missingDoc = append(missingDoc, rel+": "+s.name)
@@ -660,14 +664,13 @@ func implPkg(rel string) bool {
 	return false
 }
 
-// anyTypeSpec reports whether name is declared by a TypeSpec in gd.
-func anyTypeSpec(gd *ast.GenDecl, name string) (bool, bool) {
+func namedType(gd *ast.GenDecl, name string) *ast.TypeSpec {
 	for _, s := range gd.Specs {
 		if ts, ok := s.(*ast.TypeSpec); ok && ts.Name.Name == name {
-			return true, true
+			return ts
 		}
 	}
-	return false, false
+	return nil
 }
 
 // TestPackageDocsCarryLaymanAndFurtherReading (§T595, §C18): every PUBLIC package's

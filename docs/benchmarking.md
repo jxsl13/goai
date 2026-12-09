@@ -297,7 +297,7 @@ The 64-token prefill still trails llama.cpp. The other three differences were
 below 0.3% in this run. Put `llama-bench` on PATH and run the live comparison.
 
 ```sh
-GOEXPERIMENT=simd GOAI_TINYLLAMA_GGUF=/path/to/tinyllama.gguf go test -count=1 -v -run '^TestTinyLlamaVsLlamaCpp$' ./llamagpu
+GOEXPERIMENT=simd GOAI_TINYLLAMA_GGUF=/path/to/tinyllama.gguf go test -count=1 -v -run '^TestTinyLlamaVsLlamaCpp$' ./nlp/gpu
 ```
 
 ## CPU worker barrier reuse on M2 Pro, 2026-12-02
@@ -1316,7 +1316,7 @@ section preserves the original campaign as history; its 9.9 tok/s GoAI decode,
 2026-08-17 current-main attribution below. A real TinyLlama-1.1B Q4_K_M GGUF (669 MB, downloaded to
 models/) timed by both engines on the same M2 Pro Metal GPU, same file: llama.cpp llama-bench
 b9960 (3 reps) vs GoAI's batched quant decoder (gguf.ReadRaw -> nlp.QuantLlamaFromGGUF ->
-llamagpu.NewQuant, best-of-3; harness internal/benchcompare/prod_decode_external_test.go gated
+gpu.NewQuantMetal, best-of-3; harness internal/benchcompare/prod_decode_external_test.go gated
 on TINYLLAMA_GGUF).
 
 Three Apple-Metal engines on TinyLlama-1.1B at ~4-bit -- GoAI and llama.cpp share the Q4_K_M
@@ -1554,7 +1554,7 @@ dominates, and the CPU — which runs the tiny compute with no round-trip — **
 
 So Metal is ≈2.3× **slower** than cpu for decode *on the per-op path*. The systemic fix — batch a
 whole decode step into one command buffer (one submit + one wait instead of ≈95) — is **done**:
-the recorder / `llamagpu` program below (ADR-0019, §T404–§T432).
+the recorder / `nlp/gpu` program below (ADR-0019, §T404–§T432).
 
 But this is **size-dependent** (§T361): as the model grows, the per-op GPU *compute* eventually
 outweighs the fixed dispatch overhead and the GPU wins decode too. Measured decode, metal/cpu ratio
@@ -1578,14 +1578,16 @@ rose as §T353/§T354 moved the GELU and bias-add **backwards** onto the GPU too
 next measured training bottleneck is the MHA backward (≈21 ms/layer, a naive
 one-thread-per-query atomic kernel).
 
-## Batched GPU decode: the recorder & `llamagpu` (ADR-0019, §T404–§T432)
+## Batched GPU decode: the recorder & `nlp/gpu` (ADR-0019, §T404–§T432)
 
 The per-op decode problem above (≈95 dispatch round-trips per token) is solved by the
 **recorder**: record every op of a decode step into ONE command buffer over device-resident
-weights and KV cache, then submit + wait once. `llamagpu` is the public API
-(`New`/`NewVulkan`/`NewQuant`/`NewGPT` → `Decoder.Step`/`StepN`/`Generate`, plus lossless
-`SpeculativeGenerate` and `PromptLookupGenerate`). Standing benchmarks in
-`internal/benchcompare/decode_bench_test.go` (needs `-tags vulkan`; §T425/§T430):
+weights and KV cache, then submit + wait once. The public constructors in
+`nlp/gpu` select a registered driver. `gpu.NewMetal` and `gpu.NewVulkan`
+pin the backend in these comparisons. The returned decoder exposes `Step`,
+`StepN` and `Generate`. The corresponding benchmarks live in
+`internal/benchcompare/decode_bench_test.go` and build with `-tags vulkan`
+on macOS with cgo (§T425/§T430).
 
 | Benchmark (M2 Pro, 2026-07-12, tok/s) | metal | vulkan | per-op metal |
 |---------------------------------------|------:|-------:|-------------:|
@@ -1640,7 +1642,7 @@ draft **host-side for free** (one [dim,vocab] projection each), so a round costs
 up to K+1 tokens. Lesson pair: on dispatch-bound decoders use free-drafting schemes (Medusa,
 prompt-lookup); draft-model speculative needs compute-bound (large) targets where
 t_draft/t_target is small. Standing measurements: `TestSpeculativeWithTrainedModels` and
-`TestMedusaGenerateGPTTrainedThroughput` in `llamagpu` (skipped under `-short`) train their
+`TestMedusaGenerateGPTTrainedThroughput` in `nlp/gpu` (skipped under `-short`) train their
 models in-repo and re-measure on every full suite run.
 
 ## Regression policy (§V5)
@@ -1850,17 +1852,17 @@ hand-tuned implementation** on the same GPU + model — competitive. The remaini
 gap needs a better quantized kernel (Q4_K) or flash-style attention; prefill (less
 optimized) trails more because llama.cpp fuses + batches attention.
 
-### Unified llamagpu API vs the bespoke graph engine (worker linux-amd64)
+### Unified nlp/gpu API vs the bespoke graph engine (worker linux-amd64)
 
 The bespoke engine above is a hand-tuned test harness. The public, backend-agnostic
-`llamagpu` decoder (one `Decoder` core shared by metal, vulkan and now CUDA — `Generate`,
+`nlp/gpu` decoder (one `Decoder` core shared by metal, vulkan and now CUDA — `Generate`,
 `Step`, and every sampler for free) drives the CUDA `Recorder` instead. What does that
 API uniformity cost in throughput? `TestCUDAUnifiedVsGraphDecodeThroughput` measures both
 on the **same** TinyLlama-1.1B Q8 weights in one quiet window:
 
 | CUDA decode path | tok/s | notes |
 |---|---:|---|
-| unified `llamagpu.NewQuantCUDA` (recorder, eager submit, no graph) | 44.4 | per-op launches + full-logit D2H + host argmax each token |
+| unified `gpu.NewQuantCUDA` (recorder, eager submit, no graph) | 44.4 | per-op launches + full-logit D2H + host argmax each token |
 | bespoke (fixed buffers + CUDA graph + on-device argmax) | 160.6 | one graph replay + device argmax per token |
 | **graph / unified** | **3.61×** | the launch-bound cost of the uniform API |
 
@@ -1872,7 +1874,7 @@ is the dominant decode lever (≈2×) and the per-token host round-trip is most 
 
 Takeaway: the uniform API buys correctness and the entire `Generate`/sampler surface for
 free at ≈0.28× of peak — a legitimate trade. Recovering peak means wiring graph capture
-into the shared `llamagpu` `Decoder` (a capture hook in `decoder.go`); the CUDA recorder
+into the shared `nlp/gpu` `Decoder` (a capture hook in `decoder.go`); the CUDA recorder
 already submits eagerly onto one stream, which is the capturable shape.
 
 ### T631 CPU-offload viability (ADR-0021 measurement gate, worker linux-amd64)
@@ -2392,7 +2394,7 @@ GEMV is bit-exact per row — `TestCUDAQKVFuseTokenParity` confirms 24/24 tokens
 The interleaved A/B (`TestCUDAQKVFuseSpeedAB`, 5 reps) lands at fused **265.4** vs separate
 **256.0 tok/s = +3.7%** @TinyLlama-1.1B — close to the estimate, and a genuine win where
 the Tw55(a) SwiGLU-epilogue fusion was −0.9%. Opt-in via `GOAI_CUDA_QKV_FUSE=1` (Q4_K +
-no-bias path for now; generalization to Q8 / qwen2 bias / the production `llamagpu` decoder
+no-bias path for now; generalization to Q8 / qwen2 bias / the production `nlp/gpu` decoder
 is booked as Tw57). Same finding sizes the bigger FFN opportunity: gate/up/down are ~73%
 of decode time at only ~53% of peak — the larger, harder lever (a genuine memory-schedule
 rewrite, e.g. split-K), tracked as Tw56.
@@ -3027,7 +3029,7 @@ The repository contract is `M2-INCUMBENT-ATTRIBUTION-HARNESS-001`.
 
 ### Opt-in Metal f16 KV cache follow-up (2026-08-18)
 
-The feature-attribution branch promoted `llamagpu.NewQuantF16KV` at commit
+The feature-attribution branch promoted `NewQuantF16KV` (now in `nlp/gpu`) at commit
 `5ade743b3457370a7b3e40c70ae064696f568d0d`. It stores retained K/V as IEEE
 binary16, converts paired K/V projection rows in one Metal dispatch, and reads
 the half cache in dk=64 cooperative/split-K attention while retaining f32 Q/O

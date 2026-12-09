@@ -22,7 +22,7 @@ import (
 // exactly as a float (§B12 — an f32 holds every integer below 2^24 exactly, and
 // vocabularies are far smaller). This matches the six hand-rolled lookups already
 // in the tree (nlp/gpt.go, nlp/llama.go, nlp/bert.go, nlp/eagle.go,
-// llamagpu/bert.go); [Embedding.Forward] takes that same tensor so the layer is a
+// nlp/gpu/bert.go); [Embedding.Forward] takes that same tensor so the layer is a
 // drop-in replacement for them. [Embedding.Lookup] is the convenience form that
 // takes a []int and builds the index tensor for you.
 //

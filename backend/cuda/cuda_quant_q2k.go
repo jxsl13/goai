@@ -115,7 +115,7 @@ func (r *ResidentBQ2K) Free() {
 	}
 }
 
-// Close frees the resident weight, satisfying the llamagpu qweight interface (so a Q2_K resident from
+// Close frees the resident weight, satisfying the shared gpudecode.Weight interface (so a Q2_K resident from
 // a native Q2_K GGUF upload is dispatched by the recorder's QMatMulResidentQ2K alongside the others).
 func (r *ResidentBQ2K) Close() error {
 	r.Free()

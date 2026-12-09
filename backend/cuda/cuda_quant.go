@@ -112,7 +112,7 @@ func NewResidentBQ8(b *tensor.Tensor) (*ResidentBQ8, error) {
 // int8), one per 32 elements along K — which is EXACTLY ResidentBQ8's per-output-row layout (q int8
 // [N*K] + scale f32 [N*nb]), so the repack is a byte copy plus an f16→f32 on the scales. This is the
 // Q8 twin of the k-quant NewResidentBQ*KFromBlocks paths (Q4_K/Q5_K/Q6_K/…): loading a Q8_0 GGUF this
-// way skips the wasteful Q8_0→f32→Q8 dequant+requant (llamagpu.cudaUploadQWeight's fall-through),
+// way skips the wasteful Q8_0→f32→Q8 dequant+requant (Backend.UploadDecodeWeight's fall-through),
 // cutting peak host RAM (no [N,K] f32 materialization — a 7B Q8 that OOMs the f32 path fits) and the
 // load work, at HIGHER fidelity (it keeps the GGUF's own quants; the round-trip re-rounds them).
 // K must be a multiple of 32 (the Q8_0 block size), which real transformer dims satisfy.
@@ -205,7 +205,7 @@ func (r *ResidentBQ8) QMatMulDevice(a *DeviceF32) (*DeviceF32, error) {
 // the weight-streaming K-loop and writes out[m,:]=0. Bit-identical to the dense eval whose non-selected
 // experts are zeroed by RowAxpy(weight=0), but ~E/K faster at decode (only the top-K experts stream
 // their weight). All E expert dispatches stay recorded so a captured CUDA graph remains static. beta=0.
-// m is passed explicitly (not derived from a.rows) so this works on the flat llamagpu scratch buffers
+// m is passed explicitly (not derived from a.rows) so this works on the flat nlp/gpu scratch buffers
 // whose DeviceF32 rows/cols don't carry the logical [m,k] — same contract as the recorder GEMV path.
 func (r *ResidentBQ8) QMatMulMoeInto(a, out, moeGate *DeviceF32, m, gateStride, expertIdx int) error {
 	if r.q == nil || a.ptr == nil || out.ptr == nil || moeGate.ptr == nil {
@@ -285,7 +285,7 @@ func (r *ResidentBQ8) Free() {
 	}
 }
 
-// Close frees the resident weight — the llamagpu `qweight` interface (alias for Free).
+// Close frees the resident weight — the shared gpudecode.Weight interface (alias for Free).
 func (r *ResidentBQ8) Close() error {
 	r.Free()
 	return nil

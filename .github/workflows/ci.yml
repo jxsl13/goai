@@ -190,9 +190,8 @@ jobs:
           ./.venv/bin/python -c "import numpy; print('numpy', numpy.__version__)"
       - name: compile everything incl. tests via go vet (§V23)
         run: go vet ./...
-      # NOTE on the cuda test corpus, deliberately NOT added here. llamagpu's 56
-      # cuda test files are `//go:build cuda && cgo && (linux || windows)` and
-      # import backend/cuda, so compiling them on this ubuntu lane would require the
+      # The GPU decoder's CUDA test files use `//go:build cuda && cgo && (linux || windows)` and
+      # exercise backend/cuda, so compiling them on this ubuntu lane would require the
       # CUDA toolkit headers, which the runner does not have — the step would fail
       # for a reason unrelated to the change under test. (Running `go vet -tags
       # cuda` on darwin instead only LOOKS clean: the OS constraint excludes every
@@ -306,9 +305,10 @@ jobs:
           CGO_LDFLAGS: -L/usr/local/cuda-12.6/lib64 -L/usr/local/cuda-12.6/lib64/stubs
         run: |
           set -euxo pipefail
-          go vet -tags cuda ./backend/cuda/ ./llamagpu/
+          go vet -tags cuda ./backend/gpudecode/ ./backend/cuda/ ./nlp/gpu/ ./llamagpu/
           # -c links the test binary without running it: proves the LDFLAGS and every
           # extern symbol actually resolve, which vet alone does not.
+          go test -c -tags cuda -o /dev/null ./nlp/gpu/
           go test -c -tags cuda -o /dev/null ./llamagpu/
           go test -c -tags cuda -o /dev/null ./backend/cuda/
 
@@ -373,13 +373,13 @@ jobs:
             export CGO_CFLAGS="-I$SDK/Include" CGO_LDFLAGS="-L$SDK/Lib"
           fi
           go build -tags vulkan ./...
-          # `go build` skips _test.go entirely, so llamagpu's vulkan-tagged test
+          # `go build` skips _test.go entirely, so the nlp/gpu vulkan-tagged test
           # files were compiled by nothing — they could rot indefinitely while this
           # lane stayed green. `go vet` does compile them. Verified non-vacuous by
           # injecting a syntax error and confirming it is caught (unlike the cuda
           # corpus, whose OS constraint makes the same check compile nothing — see
           # the note in the cgo lane and ADR-0029).
-          go vet -tags vulkan ./llamagpu/
+          go vet -tags vulkan ./backend/gpudecode/ ./nlp/gpu/ ./llamagpu/
       - name: run backend/vulkan tests — only if this change touches it AND an ICD is present (§T600)
         shell: bash
         run: |

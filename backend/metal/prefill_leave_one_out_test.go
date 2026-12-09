@@ -111,7 +111,7 @@ import (
 // ~15% of its matmul TIME. Widening N from 256 to 2560 by fusing is exactly the fix for a shape
 // that narrow.
 //
-// NOT confirmed in the code, and that is the next step rather than a conclusion: llamagpu builds
+// NOT confirmed in the code, and that is the next step rather than a conclusion: nlp/gpu builds
 // wqkv via fused(b.Wq, b.Wk, b.Wv) in the dense constructors, but whether the QUANTIZED path
 // reaches that (concatenating Q4_K blocks is not the same operation as concatenating f32 rows) was
 // not established here. The timing evidence says it does not; the code should be read before

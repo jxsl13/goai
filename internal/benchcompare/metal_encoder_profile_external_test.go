@@ -14,13 +14,14 @@ import (
 	"testing"
 	"time"
 
+	_ "github.com/jxsl13/goai/backend/metal" // register the Metal decoder
 	"github.com/jxsl13/goai/format/gguf"
-	"github.com/jxsl13/goai/llamagpu"
 	"github.com/jxsl13/goai/nlp"
+	"github.com/jxsl13/goai/nlp/gpu"
 )
 
 // TestProdMetalEncoderProfile loads the same real GGUF used by the production leadership matrix
-// and attributes one ordinary llamagpu decode step to explicit Metal encoder labels. It is gated
+// and attributes one ordinary GPU decode step to explicit Metal encoder labels. It is gated
 // by TINYLLAMA_GGUF because the 638 MiB model is intentionally not a repository fixture.
 func TestProdMetalEncoderProfile(t *testing.T) {
 	path := os.Getenv("TINYLLAMA_GGUF")
@@ -40,9 +41,9 @@ func TestProdMetalEncoderProfile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("QuantLlamaFromGGUF: %v", err)
 	}
-	dec, err := llamagpu.NewQuant(model)
+	dec, err := gpu.NewQuantMetal(model)
 	if err != nil {
-		t.Fatalf("llamagpu.NewQuant: %v", err)
+		t.Fatalf("gpu.NewQuantMetal: %v", err)
 	}
 	defer dec.Release()
 

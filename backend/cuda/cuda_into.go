@@ -140,7 +140,7 @@ func (d *DeviceF32) CopyFrom(src *DeviceF32) error {
 }
 
 // Blit copies n floats from src[srcOff:] into d[dstOff:] (contiguous device→device)
-// — the llamagpu recorder Blit for offset band moves.
+// — the nlp/gpu recorder Blit for offset band moves.
 func (d *DeviceF32) Blit(dstOff int, src *DeviceF32, srcOff, n int) error {
 	if d.ptr == nil || src.ptr == nil {
 		return fmt.Errorf("cuda: Blit on a freed handle")
@@ -152,7 +152,7 @@ func (d *DeviceF32) Blit(dstOff int, src *DeviceF32, srcOff, n int) error {
 }
 
 // Copy2D copies a rows×rowFloats sub-matrix from src into d, each with its own row
-// stride/offset — the llamagpu recorder Copy2D (fused-QKV band extraction).
+// stride/offset — the nlp/gpu recorder Copy2D (fused-QKV band extraction).
 func (d *DeviceF32) Copy2D(dstOff, dstStride int, src *DeviceF32, srcOff, srcStride, rows, rowFloats int) error {
 	if d.ptr == nil || src.ptr == nil {
 		return fmt.Errorf("cuda: Copy2D on a freed handle")
@@ -165,7 +165,7 @@ func (d *DeviceF32) Copy2D(dstOff, dstStride int, src *DeviceF32, srcOff, srcStr
 
 // RoPEAtBand rotates `heads` heads (hd wide each) that start at float-element
 // column `off` inside rows of `stride` floats, in place, at position posOffset —
-// the strided-band RoPE the llamagpu recorder's RoPEAt needs for the fused-QKV
+// the strided-band RoPE the nlp/gpu recorder's RoPEAt needs for the fused-QKV
 // path (rotate the q or k band of a single [seq,stride] buffer without copying it
 // out). inv is a resident [hd/2] table from BuildRoPEInv. posDiv==0 ⇒ 1.
 func (d *DeviceF32) RoPEAtBand(inv *DeviceF32, off, heads, hd, posOffset int, posDiv float64, stride int) error {
@@ -189,7 +189,7 @@ func (d *DeviceF32) RoPEAtBand(inv *DeviceF32, off, heads, hd, posOffset int, po
 
 // RoPEPairBand rotates the q band (headsQ heads at column offQ) AND the k band
 // (headsK heads at offK) of a single fused [seq,stride] QKV buffer, in place — the
-// llamagpu recorder's RoPEPair. Both bands share the same inv table, head dim hd,
+// nlp/gpu recorder's RoPEPair. Both bands share the same inv table, head dim hd,
 // and position, so this is two RoPEAtBand launches with no host round-trip; the v
 // band (past offK+headsK·hd) is left untouched.
 func (d *DeviceF32) RoPEPairBand(inv *DeviceF32, stride, headsQ, offQ, headsK, offK, hd, posOffset int, posDiv float64) error {
@@ -203,7 +203,7 @@ func (d *DeviceF32) RoPEPairBand(inv *DeviceF32, stride, headsQ, offQ, headsK, o
 }
 
 // NewDeviceBufferF32 allocates a device buffer holding data as a flat [1,len] buffer
-// — the llamagpu `newBuffer` constructor (weights, KV cache and scratch are resident
+// — the model recorder buffer constructor (weights, KV cache and scratch are resident
 // flat buffers; every op carries its own explicit dims, so the [1,len] shape is just
 // bookkeeping). Free/Release when done.
 func NewDeviceBufferF32(data []float32) (*DeviceF32, error) {
@@ -219,7 +219,7 @@ func NewDeviceBufferF32(data []float32) (*DeviceF32, error) {
 }
 
 // UploadF32 overwrites this buffer's contents with host data (same element count),
-// keeping the device pointer valid — the llamagpu `buffer` interface upload.
+// keeping the device pointer valid — the shared gpudecode.Buffer interface upload.
 func (d *DeviceF32) UploadF32(data []float32) error {
 	if d.ptr == nil {
 		return fmt.Errorf("cuda: UploadF32 on a freed handle")
@@ -239,7 +239,7 @@ func (d *DeviceF32) UploadF32(data []float32) error {
 }
 
 // DownloadF32 copies this buffer's contents into a host slice (same element count)
-// — the llamagpu `buffer` interface download.
+// — the shared gpudecode.Buffer interface download.
 func (d *DeviceF32) DownloadF32(dst []float32) error {
 	if d.ptr == nil {
 		return fmt.Errorf("cuda: DownloadF32 on a freed handle")
@@ -256,7 +256,7 @@ func (d *DeviceF32) DownloadF32(dst []float32) error {
 	return nil
 }
 
-// Release frees the buffer — the llamagpu `buffer` interface Release (alias for Free).
+// Release frees the buffer — the shared gpudecode.Buffer interface Release (alias for Free).
 func (d *DeviceF32) Release() { d.Free() }
 
 // Zero sets the buffer to all zeros (on the stream).

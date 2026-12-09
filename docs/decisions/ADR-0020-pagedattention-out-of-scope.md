@@ -13,7 +13,7 @@ one memory pool.
 ## Decision
 
 Not implemented. GoAI's inference surface is single-sequence: the batched GPU
-decoders (`llamagpu`) hold one device-resident KV cache per decoder, the
+decoders (`nlp/gpu`) hold one device-resident KV cache per decoder, the
 analysis-path caches are per-model, and there is no request scheduler or
 continuous-batching engine that would consume a block table. Building the
 block-table machinery without that consumer would create exactly the orphan

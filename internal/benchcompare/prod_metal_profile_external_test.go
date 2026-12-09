@@ -7,9 +7,10 @@ import (
 	"os"
 	"testing"
 
+	_ "github.com/jxsl13/goai/backend/metal" // register the Metal decoder
 	"github.com/jxsl13/goai/format/gguf"
-	"github.com/jxsl13/goai/llamagpu"
 	"github.com/jxsl13/goai/nlp"
+	"github.com/jxsl13/goai/nlp/gpu"
 )
 
 type prodMetalStageProfile struct {
@@ -67,9 +68,9 @@ func BenchmarkProdMetalProfiledDecodeGGUF(b *testing.B) {
 		b.Fatalf("stage profile requires exactly one fixed iteration, got %d", b.N)
 	}
 	model := loadProfileQuantLlama(b)
-	dec, err := llamagpu.NewQuant(model)
+	dec, err := gpu.NewQuantMetal(model)
 	if err != nil {
-		b.Fatalf("llamagpu.NewQuant: %v", err)
+		b.Fatalf("gpu.NewQuantMetal: %v", err)
 	}
 	defer dec.Release()
 	warmLogits, err := dec.Step(1, 0)

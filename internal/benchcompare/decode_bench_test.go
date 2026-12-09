@@ -6,8 +6,10 @@ import (
 	"testing"
 
 	"github.com/jxsl13/goai/backend"
-	"github.com/jxsl13/goai/llamagpu"
+	_ "github.com/jxsl13/goai/backend/metal"  // register the Metal decoder
+	_ "github.com/jxsl13/goai/backend/vulkan" // register the Vulkan decoder
 	"github.com/jxsl13/goai/nlp"
+	"github.com/jxsl13/goai/nlp/gpu"
 )
 
 // Batched-decode benchmarks (§T425): keep the ADR-0019 wins (§T404 24×, §T418 41× prefill)
@@ -31,7 +33,7 @@ func benchLlama(b *testing.B) *nlp.Llama {
 func BenchmarkLlamaDecode(b *testing.B) {
 	m := benchLlama(b)
 
-	runDecoder := func(b *testing.B, dec *llamagpu.Decoder) {
+	runDecoder := func(b *testing.B, dec *gpu.Decoder) {
 		b.Helper()
 		defer dec.Release()
 		if _, err := dec.Step(0, 0); err != nil {
@@ -52,14 +54,14 @@ func BenchmarkLlamaDecode(b *testing.B) {
 	}
 
 	b.Run("batched-metal", func(b *testing.B) {
-		dec, err := llamagpu.New(m)
+		dec, err := gpu.NewMetal(m)
 		if err != nil {
 			b.Skip(err)
 		}
 		runDecoder(b, dec)
 	})
 	b.Run("batched-vulkan", func(b *testing.B) {
-		dec, err := llamagpu.NewVulkan(m)
+		dec, err := gpu.NewVulkan(m)
 		if err != nil {
 			b.Skip(err)
 		}
@@ -103,7 +105,7 @@ func BenchmarkLlamaPrefill(b *testing.B) {
 	}
 
 	b.Run("stepn-metal", func(b *testing.B) {
-		dec, err := llamagpu.New(m)
+		dec, err := gpu.NewMetal(m)
 		if err != nil {
 			b.Skip(err)
 		}
@@ -120,7 +122,7 @@ func BenchmarkLlamaPrefill(b *testing.B) {
 		b.ReportMetric(float64(b.N)*float64(len(prompt))/b.Elapsed().Seconds(), "tok/s")
 	})
 	b.Run("sequential-metal", func(b *testing.B) {
-		dec, err := llamagpu.New(m)
+		dec, err := gpu.NewMetal(m)
 		if err != nil {
 			b.Skip(err)
 		}
@@ -147,7 +149,7 @@ func BenchmarkLlamaDecodeLongContext(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	run := func(b *testing.B, dec *llamagpu.Decoder) {
+	run := func(b *testing.B, dec *gpu.Decoder) {
 		b.Helper()
 		defer dec.Release()
 		win := make([]int, 128)
@@ -171,14 +173,14 @@ func BenchmarkLlamaDecodeLongContext(b *testing.B) {
 		b.ReportMetric(float64(b.N)/b.Elapsed().Seconds(), "tok/s")
 	}
 	b.Run("batched-metal", func(b *testing.B) {
-		dec, err := llamagpu.New(m)
+		dec, err := gpu.NewMetal(m)
 		if err != nil {
 			b.Skip(err)
 		}
 		run(b, dec)
 	})
 	b.Run("batched-vulkan", func(b *testing.B) {
-		dec, err := llamagpu.NewVulkan(m)
+		dec, err := gpu.NewVulkan(m)
 		if err != nil {
 			b.Skip(err)
 		}

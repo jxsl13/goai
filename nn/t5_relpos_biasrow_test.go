@@ -46,7 +46,7 @@ func TestT5BiasRowMatchesFull(t *testing.T) {
 }
 
 // benchmarks: the incremental-decode bias row at a large position — the old full-table-then-slice
-// path vs BiasRow. selfBiasRow (llamagpu) calls this once per generated token.
+// path vs BiasRow. selfBiasRow (nlp/gpu) calls this once per generated token.
 const biasRowPos = 512
 
 func BenchmarkT5BiasRow_FullThenSlice(b *testing.B) {

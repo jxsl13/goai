@@ -33,7 +33,7 @@ func closeVec(t *testing.T, tag string, got []float32, want []float32, tol float
 }
 
 // The recorder's resident-Q8 GEMV (QMatMulResident) must match a host f32 matmul within
-// Q8 quantization tolerance — the quantized-decode path the llamagpu NewQuantCUDA uses.
+// Q8 quantization tolerance — the quantized-decode path the nlp/gpu NewQuantCUDA uses.
 func TestCUDARecorderQ8(t *testing.T) {
 	skipNoGPU(t)
 	rec, err := cuda.NewRecorder()
@@ -84,7 +84,7 @@ func TestCUDARecorderQ8(t *testing.T) {
 	t.Logf("QMatMulResident (resident Q8 GEMV) == host f32 within Q8 tol (max abs err %.4f, max rel err %.3f%% over |out|>1)", maxAbs, maxRel*100)
 }
 
-// The CUDA Recorder (the llamagpu backend-agnostic decode interface on NVIDIA) must
+// The CUDA Recorder (the nlp/gpu backend-agnostic decode interface on NVIDIA) must
 // produce the same results as host references for the ops with real wiring risk:
 // the 3-buffer MatMul/MatMulAcc, the op-code + copy-path Unary/Binary, and the
 // GQA-causal MHA offset chain.

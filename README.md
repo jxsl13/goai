@@ -126,9 +126,8 @@ for step := 0; step < 150; step++ {
   Mirostat, repetition/frequency/presence penalties, **DRY** sequence-repetition
   and **XTC** top-choice exclusion, classifier-free guidance, DoLa,
   contrastive search & decoding, beam/diverse beam, watermarking.
-- **GPU inference (Metal + Vulkan/MoltenVK)**: the `llamagpu` batched decoders
-  record a whole decode step into one command buffer over device-resident
-  weights and KV (key/value attention cache) cache — measured **24× (Metal) / 21× (Vulkan)** over per-op
+- **GPU inference (Metal, CUDA, and Vulkan/MoltenVK)**: the `nlp/gpu` batched decoders
+  keep the weights and key/value cache resident. Recording a full step on Metal and Vulkan measured **24× (Metal) / 21× (Vulkan)** over per-op
   decode, **41×** prompt prefill, cooperative long-context attention on every
   surface, and quantized (ggml Q-block) decode at 4–8× less weight memory.
 - **Accelerated decoding, measured on real trained models**: Medusa
@@ -183,13 +182,35 @@ further-reading pointers (papers, surveys, textbooks) for going deeper.
 | Layer | Package | Role |
 |------|---------|------|
 | L0 | `tensor` | Tensor, Dtype, strides/views |
-| L1 | `backend`, `backend/ref` | op dispatch + pure-Go reference (numerical truth) |
-| L1b | `backend/cpu`, `backend/metal`, `backend/vulkan`, `backend/cuda` | optimized + GPU backends, auto-selected, always with fallback |
+| L1 | `backend`, `backend/gpudecode`, `backend/ref` | Operator dispatch, device execution contracts, and pure-Go reference kernels |
+| L1b | `backend/cpu`, `backend/blas`, `backend/cpuq8k`, `backend/metal`, `backend/vulkan`, `backend/cuda` | Concrete CPU and GPU drivers |
 | L2 | `autograd` | reverse-mode tape + VJPs |
 | L3 | `nn`, `ops`, `linalg` | layers, optimizers, losses; eager op API |
-| L4 | `nlp`, `vision`, `classic`, `rl` | domain packages |
+| L4 | `nlp`, `nlp/gpu`, `vision`, `classic`, `rl` | Domain models and algorithms, including device-resident NLP inference |
 | L5 | `format` | safetensors, GGUF, npy/npz |
-| — | `llamagpu` | batched GPU decoding for GPT/Llama (Metal/Vulkan) |
+
+### GPU inference
+
+Import `github.com/jxsl13/goai/nlp/gpu` for resident language-model inference. Importing the root `goai` package registers the drivers enabled for the build. `gpu.New`, `gpu.NewGPT`, and `gpu.NewQuant` use the first capable GPU in the configured backend preference order and return `gpu.ErrNoBackend` when none is available. The portable inference methods remain available in `nlp`. Model weights and sampling belong to L4. Native recorders, memory ownership, and CUDA graph and paged-KV execution belong to the L1b drivers.
+
+```go
+import (
+	_ "github.com/jxsl13/goai"
+	"github.com/jxsl13/goai/nlp"
+	"github.com/jxsl13/goai/nlp/gpu"
+)
+
+func generate(model *nlp.Llama, prompt []int) ([]int, error) {
+	decoder, err := gpu.New(model)
+	if err != nil {
+		return nil, err
+	}
+	defer decoder.Release()
+	return decoder.Generate(prompt, 32, nlp.Greedy())
+}
+```
+
+The deprecated `github.com/jxsl13/goai/llamagpu` import path remains available to existing programs. When migrating code that explicitly targets Metal, use `gpu.NewMetal`, `gpu.NewGPTMetal`, or `gpu.NewQuantMetal`. The new batched CUDA API returns `gpu.BatchedLogits`, a caller-owned device result with readback and release methods. The legacy wrapper preserves its concrete `*cuda.DeviceF32` return type.
 
 ### Native CPU matrix multiplication
 
@@ -198,7 +219,7 @@ Build with `CGO_ENABLED=1` and `-tags blas` to enable float32 and float64 matrix
 ```go
 b, ok := backend.Get(backend.BLAS)
 if !ok {
-    return fmt.Errorf("native CPU BLAS unavailable")
+	return fmt.Errorf("native CPU BLAS unavailable")
 }
 ctx := backend.NewContext().WithBackend(b)
 ```
@@ -218,7 +239,7 @@ For single-token Q4_K and Q6_K inference, build with cgo and `-tags q8k` on macO
 ```go
 b, ok := backend.Get(backend.CPUQ8K)
 if !ok {
-    return fmt.Errorf("Q8_K CPU backend unavailable")
+	return fmt.Errorf("Q8_K CPU backend unavailable")
 }
 backend.SetPreference(b.Name(), backend.CPU)
 ctx := backend.NewContext().WithBackend(b)

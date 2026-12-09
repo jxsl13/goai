@@ -35,7 +35,7 @@ func ropeBandRef(x []float32, seq, stride, off, heads, hd, posOffset int, posDiv
 	}
 }
 
-// RoPEPairBand (fused-QKV strided RoPE — the last llamagpu CUDA-adapter recorder
+// RoPEPairBand (fused-QKV strided RoPE — the last nlp/gpu CUDA-adapter recorder
 // gap) must rotate the q and k bands of one [seq,stride] buffer to match the host
 // reference, AND leave the v band (past the k band) untouched.
 func TestCUDARoPEBand(t *testing.T) {

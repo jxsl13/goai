@@ -89,7 +89,7 @@ type Sampler struct {
 
 // TokenSampler is anything that turns a logit row into a token id — the sequential
 // generation loops (GPT/Llama/QuantLlama Generate, StreamGenerate, ContrastiveDecode,
-// and the llamagpu decoders) accept any implementation. Sampler (temperature/top-k/
+// and the nlp/gpu decoders) accept any implementation. Sampler (temperature/top-k/
 // top-p/… truncation) and Mirostat (adaptive surprise targeting) both satisfy it.
 // SampleWithHistory receives the running sequence (prompt + generated) so
 // history-aware strategies (repetition penalties) can act; implementations without

@@ -9,7 +9,7 @@ import "github.com/jxsl13/goai/backend"
 // returns the up-to-draftLen tokens that FOLLOWED that occurrence — the guess that the
 // same continuation repeats. Returns nil when no n-gram recurs. Because every draft is
 // verified against the model, a wrong guess only costs speed, never correctness.
-// Exported for external speculative loops (e.g. the llamagpu batched decoders, §T426).
+// Exported for external speculative loops (e.g. the nlp/gpu batched decoders, §T426).
 func NgramLookup(seq []int, maxNgram, draftLen int) []int {
 	n := len(seq)
 	for size := maxNgram; size >= 1; size-- {

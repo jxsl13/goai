@@ -182,7 +182,7 @@ WHEN a GGUF type-3 Q4_1 block is decoded, the Metal kernel SHALL decode each 20-
 Rationale: This is the exact GGUF Q4_1 wire contract.
 
 ## METAL-Q4-1-DISPATCH-001
-WHEN host-bound QuantMatMul or UploadQuant receives type-3 Q4_1, the Metal backend SHALL return ErrQuantUnsupported while explicit Q4_1 and llamagpu resident recorder APIs provide native dispatch.
+WHEN host-bound QuantMatMul or UploadQuant receives type-3 Q4_1, the Metal backend SHALL return ErrQuantUnsupported while explicit Q4_1 and nlp/gpu resident recorder APIs provide native dispatch.
 
 Rationale: M2 measurements show standalone Metal submissions lose to the ARM64 fused CPU kernel; recorder residency amortizes submission boundaries.
 
@@ -204,7 +204,7 @@ WHEN M2 host input and output benchmarks do not beat ARM64 Q4_1 by at least 1.10
 WHEN a GGUF type-20 block is decoded, the Metal IQ4_NL kernel SHALL read one f16 scale and sixteen split-half nibble bytes, applying the verified 16-entry nonlinear codebook to exactly 32 values.
 
 ## METAL-IQ4NL-DISPATCH-001
-WHEN host-bound QuantMatMul or UploadQuant receives type-20 IQ4_NL, the Metal backend SHALL return ErrQuantUnsupported while explicit IQ4_NL and llamagpu resident recorder APIs provide native dispatch.
+WHEN host-bound QuantMatMul or UploadQuant receives type-20 IQ4_NL, the Metal backend SHALL return ErrQuantUnsupported while explicit IQ4_NL and nlp/gpu resident recorder APIs provide native dispatch.
 
 ## METAL-IQ4NL-NUMERIC-001
 WHEN a valid IQ4_NL matmul executes, the Metal IQ4_NL kernel SHALL match gguf.QMatMul within 2e-5 relative error, preserve floating-point class, and mutate zero activation or weight bytes.
@@ -222,7 +222,7 @@ WHEN M2 equal host-boundary benchmarks do not beat ARM64 IQ4_NL by at least 1.10
 WHEN a GGUF type-23 IQ4_XS super-block is decoded, the Metal IQ4_XS kernel SHALL read one f16 super-scale, eight packed signed six-bit sub-scales, and eight split-half nonlinear nibble groups from exactly 136 bytes.
 
 ## METAL-IQ4XS-DISPATCH-001
-WHEN host-bound QuantMatMul or UploadQuant receives type-23 IQ4_XS, the Metal backend SHALL return backend.ErrQuantUnsupported while explicit IQ4_XS and llamagpu resident recorder APIs provide native dispatch.
+WHEN host-bound QuantMatMul or UploadQuant receives type-23 IQ4_XS, the Metal backend SHALL return backend.ErrQuantUnsupported while explicit IQ4_XS and nlp/gpu resident recorder APIs provide native dispatch.
 
 ## METAL-IQ4XS-NUMERIC-001
 WHEN a valid IQ4_XS matmul executes, the Metal IQ4_XS kernel SHALL match gguf.QMatMul within 2e-5 relative error, preserve floating-point class, and mutate zero activation or weight bytes.
