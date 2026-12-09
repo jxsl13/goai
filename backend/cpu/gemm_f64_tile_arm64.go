@@ -9,6 +9,9 @@ import "sync"
 //go:noescape
 func gemmF64Tile4x8Neon(a, b, c *float64, k, lda, ldb, ldc int)
 
+//go:noescape
+func gemmF64ToF32Tile4x8Neon(a, b *float64, out *float32, k, lda, ldb, ldc int)
+
 var f64GemmPackScratch = sync.Pool{New: func() any { b := make([]float64, 0); return &b }}
 
 func getF64GemmPack(n int) *[]float64 {

@@ -49,6 +49,7 @@ import (
 	"github.com/jxsl13/goai/backend"
 	_ "github.com/jxsl13/goai/backend/cpu"
 	"github.com/jxsl13/goai/internal/hostmatmul"
+	"github.com/jxsl13/goai/internal/hostmoe"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -56,7 +57,7 @@ import (
 // and thread-local Accelerate controls are available.
 var attentionKernel backend.Kernel = attention
 
-type provider struct{}
+type provider struct{ hostExpertKernels }
 
 func (provider) Name() backend.Name    { return backend.BLAS }
 func (provider) Device() tensor.Device { return tensor.CPU() }
@@ -78,6 +79,8 @@ func (provider) IntoKernel(op backend.Op, dtype tensor.Dtype) (backend.IntoKerne
 	}
 	return nil, false
 }
+
+type hostExpertKernels = hostmoe.Provider[provider]
 
 func init() { backend.Register(provider{}) }
 

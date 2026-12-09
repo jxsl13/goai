@@ -1,11 +1,13 @@
 package nn
 
 import (
+	"fmt"
 	"math"
 	"slices"
 	"sort"
 
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/internal/hostmoe"
 	"github.com/jxsl13/goai/internal/simd"
 	"github.com/jxsl13/goai/tensor"
 )
@@ -172,12 +174,9 @@ func sigmoidAffinity(x float64) float64 {
 // [WithLossFreeBalance], g is the renormalized sigmoid affinity of the selected
 // experts (DeepSeek-V3); the control bias affects selection only.
 //
-// Forward evaluates every expert densely and combines with masked gates via the
-// fused OpMoECombine; this is numerically identical to sparse top-k dispatch
-// (only the selected experts contribute), and skipping the non-selected experts
-// is a compute optimization (follow-up), not a numeric change. It is fully
-// differentiable: gradients reach the router (through the surviving gate weights)
-// and every selected expert's parameters; the discrete top-k choice is detached.
+// Forward gathers the tokens selected for each expert. The recording path uses
+// differentiable gather, weighting, and scatter operations so gradients reach
+// the router, input, and expert parameters.
 type SparseMoE struct {
 	Router  *Linear   // dim → E gate logits
 	Experts []*SwiGLU // E expert FFNs (dim → hidden → dim)
@@ -255,30 +254,26 @@ func (m *SparseMoE) Forward(ctx *backend.Context, x *tensor.Tensor) (y, gateLogi
 	}
 	tks, e := logits.Shape()[0], logits.Shape()[1]
 
-	gateOp := backend.OpSoftmax
-	if m.balancer != nil {
-		gateOp = backend.OpSigmoid // §R242: DeepSeek loss-free routing uses sigmoid affinities.
-	}
-	//perfscan:ignore PS3038 single vectorized softmax/sigmoid dispatch, not inner loop
-	gates, err := backend.Execute(ctx, gateOp, []*tensor.Tensor{logits}, nil)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	// Inference prefill (ctx.Recorder == nil): evaluate each expert ONLY on the tokens routed to it
-	// (token-sparse), instead of the dense all-tokens-through-every-expert path below. Every token
-	// hits topK of E experts, so dense wastes (E−topK)/E of each expert FFN's GEMM; the sparse path
-	// gathers each expert's tokens (OpEmbed), runs the FFN on that slab, weights by the renormalized
-	// top-k gate, and scatter-adds back (OpEmbedBackward) — the same value OpMoECombine forms from the
-	// dense masked gates. Numerically identical to Forward (token-wise experts; TopKGating's renormalized
-	// weights equal the masked-then-combine weights) — F64 bit-identical, F32 f32-tol. The dense path is
-	// kept for training (autograd) and stays below.
-	if ctx.Recorder == nil {
-		ys, serr := m.forwardSparsePrefill(ctx, x, logits)
-		if serr != nil {
-			return nil, nil, serr
+	// Eager routing computes the selected weights directly from the logits.
+	// Keep the gate dispatch when recording or honoring explicit operator routes.
+	kernel := hostmoe.Select(ctx, x, e)
+	var gates []*tensor.Tensor
+	if kernel == nil {
+		gateOp := backend.OpSoftmax
+		if m.balancer != nil {
+			gateOp = backend.OpSigmoid
 		}
-		return ys, logits, nil
+		gates, err = backend.Execute(ctx, gateOp, []*tensor.Tensor{logits}, nil)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	if ctx.Recorder == nil {
+		y, err := m.forwardSparsePrefill(ctx, x, logits, kernel)
+		if err != nil {
+			return nil, nil, err
+		}
+		return y, logits, nil
 	}
 
 	// top-k routing mask (constant: the discrete choice is non-differentiable) + per-expert token lists.
@@ -456,16 +451,12 @@ func (m *SparseMoE) ForwardDecode(ctx *backend.Context, x *tensor.Tensor) (y, ga
 	return y, logits, nil
 }
 
-// forwardSparsePrefill is the Recorder==nil token-sparse counterpart of Forward: it evaluates each
-// expert only on its routed tokens (gather → FFN → weight → scatter-add), giving the same renormalized
-// top-k combine Forward's dense masked-gates + OpMoECombine produce, but without the (E−topK)/E of each
-// expert GEMM the dense path wastes. loadCount is accumulated exactly as Forward does (so the load-free
-// balancer's UpdateLoadBias sees the same counts). Bit-identical to Forward for F64.
-func (m *SparseMoE) forwardSparsePrefill(ctx *backend.Context, x, logits *tensor.Tensor) (*tensor.Tensor, error) {
+// forwardSparsePrefill runs each expert only on its selected rows and updates
+// load counts in token order. Combining in expert order keeps inference reproducible.
+func (m *SparseMoE) forwardSparsePrefill(ctx *backend.Context, x, logits *tensor.Tensor, kernel hostmoe.Kernel) (*tensor.Tensor, error) {
 	tks, e := logits.Shape()[0], logits.Shape()[1]
 	dim := x.Shape()[1]
-	perTok := make([][]int, e)
-	perW := make([][]float64, e)
+	routes := make([][]hostmoe.Route, e)
 	row := make([]float64, e)
 	for t := 0; t < tks; t++ {
 		for i := 0; i < e; i++ {
@@ -482,9 +473,24 @@ func (m *SparseMoE) forwardSparsePrefill(ctx *backend.Context, x, logits *tensor
 			sel, wts = TopKGating(row, m.TopK)
 		}
 		for j, i := range sel {
-			perTok[i] = append(perTok[i], t)
-			perW[i] = append(perW[i], wts[j])
+			routes[i] = append(routes[i], hostmoe.Route{Row: t, Weight: wts[j]})
 		}
+	}
+	if kernel != nil {
+		var fuser backend.SwiGLUInPlaceFuser
+		if x.Dtype() == tensor.F32 {
+			fuser, _ = ctx.Backend.(backend.SwiGLUInPlaceFuser)
+		}
+		return kernel(x, routes, func(i int, batch *tensor.Tensor) (*tensor.Tensor, error) {
+			if i >= len(m.Experts) || m.Experts[i] == nil {
+				return nil, fmt.Errorf("nn: missing sparse expert %d", i)
+			}
+			ex := m.Experts[i]
+			if ex.Wgate == nil || ex.Wup == nil || ex.Wdown == nil || ex.Wgate.Ndim() != 2 || ex.Wup.Ndim() != 2 || ex.Wdown.Ndim() != 2 {
+				return nil, fmt.Errorf("nn: expert %d requires three projection matrices", i)
+			}
+			return ex.forward(ctx, batch, false, fuser)
+		})
 	}
 	ex := func(op backend.Op, at backend.Attrs, in ...*tensor.Tensor) (*tensor.Tensor, error) {
 		o, err := backend.Execute(ctx, op, in, at)
@@ -496,7 +502,7 @@ func (m *SparseMoE) forwardSparsePrefill(ctx *backend.Context, x, logits *tensor
 	dt := x.Dtype()
 	var y *tensor.Tensor
 	for i := 0; i < e; i++ {
-		n := len(perTok[i])
+		n := len(routes[i])
 		if n == 0 {
 			continue
 		}
@@ -504,8 +510,8 @@ func (m *SparseMoE) forwardSparsePrefill(ctx *backend.Context, x, logits *tensor
 		wcol := tensor.New(dt, tensor.Shape{n, 1})
 		idf := idx.Storage().F64()
 		for k := 0; k < n; k++ {
-			idf[k] = float64(perTok[i][k])
-			wcol.SetF64(perW[i][k], k, 0)
+			idf[k] = float64(routes[i][k].Row)
+			wcol.SetF64(routes[i][k].Weight, k, 0)
 		}
 		xi, err := ex(backend.OpEmbed, nil, x, idx) // [n, dim] gathered rows
 		if err != nil {
