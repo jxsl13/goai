@@ -49,14 +49,17 @@ func TestGPUInferenceLayerDependencies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, exists := deps["llamagpu"]; exists {
+		t.Fatal("GPU model inference belongs in nlp/gpu; remove the top-level llamagpu package")
+	}
 	drivers := []string{"backend/cpu", "backend/ref", "backend/blas", "backend/cpuq8k", "backend/cuda", "backend/metal", "backend/vulkan", "backend/npu"}
-	higherLayers := []string{"autograd", "nn", "ops", "linalg", "nlp", "vision", "classic", "rl", "llamagpu", "."}
+	higherLayers := []string{"autograd", "nn", "ops", "linalg", "nlp", "vision", "classic", "rl", "."}
 	for _, tc := range []struct {
 		start  string
 		forbid []string
 	}{
-		{"nlp/gpu", append([]string{"llamagpu", "."}, drivers...)},
-		{"nlp", append([]string{"nlp/gpu", "llamagpu", "."}, drivers...)},
+		{"nlp/gpu", append([]string{"."}, drivers...)},
+		{"nlp", append([]string{"nlp/gpu", "."}, drivers...)},
 		{"backend/gpudecode", slices.Concat(higherLayers, drivers)},
 		{"backend/metal", higherLayers},
 		{"backend/cuda", higherLayers},

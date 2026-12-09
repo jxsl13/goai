@@ -12,7 +12,7 @@ func newVulkanOps() (backendOps, error) {
 	be, _ := backend.Get(backend.Vulkan)
 	dev, ok := be.(gpudecode.RecorderFactory)
 	if !ok {
-		return backendOps{}, fmt.Errorf("llamagpu: no vulkan GPU")
+		return backendOps{}, fmt.Errorf("nlp/gpu: no vulkan GPU")
 	}
 	return recorderOps(dev), nil
 }

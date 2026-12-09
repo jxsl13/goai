@@ -23,7 +23,7 @@ func newCUDAModel[M, D any](m *M, build func(*M, backendOps) (*D, error), format
 	b, _ := backend.Get(backend.CUDA)
 	factory, ok := b.(gpudecode.CUDAFactory)
 	if !ok {
-		return nil, fmt.Errorf("llamagpu: no CUDA GPU")
+		return nil, fmt.Errorf("nlp/gpu: no CUDA GPU")
 	}
 	ops := backendOps{
 		name:        string(backend.CUDA),
@@ -45,16 +45,17 @@ func newCUDAModel[M, D any](m *M, build func(*M, backendOps) (*D, error), format
 // NewCUDA uploads an nlp.Llama's weights into CUDA device buffers and prepares a KV cache up to
 // m.Config.Ctx tokens — the NVIDIA variant of New/NewVulkan. It reuses the backend-agnostic batched
 // Decoder core (§T409) via the cuda.Recorder, so Generate/Step/StepN and every sampler work
-// unchanged. This constructor uploads f32 projections.
+// unchanged. This constructor uploads f32 projections. It also accepts Llama models
+// loaded as Qwen2/2.5 (projection biases), Qwen3 (per-head QK normalization),
+// Phi-3 (weights split by the loader), and dense Granite (configuration scalars).
 func NewCUDA(m *nlp.Llama) (*Decoder, error) {
 	return newCUDAModel(m, newDecoder, cudaF32, false)
 }
 
-// NewLlamaQ8CUDA is NewCUDA with every projection (fused QKV, o_proj, gate/up/down, lm_head) quantized
-// to resident Q8_0 — a direct f32→Q8 decode path that needs NO ggml QuantLlama conversion. Transformer
-// decode is weight-bandwidth-bound, so streaming ~4× smaller Q8 projections speeds it up substantially.
-// Unlike nlp.QuantLlama (Llama-only), this reaches the Qwen2 (qkv-bias) and Qwen3 (QK-norm) variants —
-// biases and QK-norm gains stay f32 and apply after the Q8 matmul. Q8 is not bit-exact (cosine-validated).
+// NewLlamaQ8CUDA quantizes the fused QKV, output, feed-forward and LM-head projections
+// of an F32 Llama model to resident Q8_0. The smaller projections reduce decode weight
+// bandwidth. Qwen2/2.5 projection biases and Qwen3 QK-norm gains stay in F32 and
+// apply after the Q8 matmul. Phi-3 and dense Granite use the same constructor.
 func NewLlamaQ8CUDA(m *nlp.Llama) (*Decoder, error) {
 	return newCUDAModel(m, newDecoder, cudaQ8, true)
 }
@@ -63,37 +64,10 @@ func NewLlamaQ8CUDA(m *nlp.Llama) (*Decoder, error) {
 // than Q8, matching ggml Q4_K_M accuracy, with a direct f32 path (no ggml file needed). It lets the 12GB
 // 3060 run models that don't fit at Q8. Decode is a Q4_K GEMV (weight-bandwidth win over Q8); prefill has no
 // int-tensor-core GEMM so is slower than Q8's MMQ — prefer Q8 when prefill throughput dominates. Reaches the
-// Qwen2/Qwen3 variants nlp.QuantLlama can't. K%256==0 required (typical transformer dims satisfy it). cuda-only.
+// Qwen2/Qwen3 variants nlp.QuantLlama can't, as well as Phi-3. K%256==0 required (typical transformer dims satisfy it). cuda-only.
 func NewLlamaQ4KCUDA(m *nlp.Llama) (*Decoder, error) {
 	return newCUDAModel(m, newDecoder, cudaQ4K, true)
 }
-
-// NewQwen2Q4KCUDA / NewQwen3Q4KCUDA / NewPhi3Q4KCUDA are NewLlamaQ4KCUDA typed entry points for the popular
-// Llama variants (Qwen2/2.5 qkv-bias, Qwen3 QK-norm, Phi-3) — their 4-bit path so a bigger model fits the
-// 12GB 3060. Load with nlp.LlamaFromHF / Phi3FromHF; biases/QK-norm stay f32.
-func NewQwen2Q4KCUDA(m *nlp.Llama) (*Decoder, error) { return NewLlamaQ4KCUDA(m) }
-
-// NewQwen3Q4KCUDA is NewQwen2Q4KCUDA's Qwen3 sibling (see above): NewLlamaQ4KCUDA with a Qwen3-typed
-// signature, so it picks up Qwen3's per-head QK-norm automatically from the checkpoint.
-func NewQwen3Q4KCUDA(m *nlp.Llama) (*Decoder, error) { return NewLlamaQ4KCUDA(m) }
-
-// NewPhi3Q4KCUDA is NewQwen2Q4KCUDA's Phi-3 sibling (see above): NewLlamaQ4KCUDA with a Phi-3-typed
-// signature. Load with nlp.Phi3FromHF.
-func NewPhi3Q4KCUDA(m *nlp.Llama) (*Decoder, error) { return NewLlamaQ4KCUDA(m) }
-
-// NewQwen2Q8CUDA / NewQwen3Q8CUDA / NewPhi3Q8CUDA are NewLlamaQ8CUDA typed entry points for the Llama
-// variants that nlp.QuantLlama cannot represent (Qwen2 qkv-bias, Qwen3 QK-norm) or that only had an f32
-// GPU path (Phi-3). They give those models their first quantized decode. Load with nlp.LlamaFromHF /
-// Phi3FromHF; biases and QK-norm gains are picked up and kept f32.
-func NewQwen2Q8CUDA(m *nlp.Llama) (*Decoder, error) { return NewLlamaQ8CUDA(m) }
-
-// NewQwen3Q8CUDA is NewQwen2Q8CUDA's Qwen3 sibling (see above): NewLlamaQ8CUDA with a Qwen3-typed
-// signature, so it picks up Qwen3's per-head QK-norm automatically from the checkpoint.
-func NewQwen3Q8CUDA(m *nlp.Llama) (*Decoder, error) { return NewLlamaQ8CUDA(m) }
-
-// NewPhi3Q8CUDA is NewQwen2Q8CUDA's Phi-3 sibling (see above): NewLlamaQ8CUDA with a Phi-3-typed
-// signature — Phi-3's first quantized GPU decode path. Load with nlp.Phi3FromHF.
-func NewPhi3Q8CUDA(m *nlp.Llama) (*Decoder, error) { return NewLlamaQ8CUDA(m) }
 
 // NewGemma2Q8CUDA is NewGemma2CUDA with every projection (fused QKV, o_proj, gate/up/down) and the
 // tied lm_head quantized to resident Q8_0 — Gemma2's vocab is huge (256k), so newGemma2Decoder routes
@@ -108,11 +82,6 @@ func NewGemma2Q8CUDA(m *nlp.Gemma2) (*Decoder, error) {
 func NewGemmaQ8CUDA(m *nlp.Gemma) (*Decoder, error) {
 	return newCUDAModel(m, newGemmaDecoder, cudaQ8, true)
 }
-
-// NewGraniteQ8CUDA is the Q8 entry point for IBM Granite (dense) — Granite maps to nlp.Llama (Llama core +
-// embMult/attn-scale/residual-mult/logit-scale config scalars, all folded into the upload), so this is
-// NewLlamaQ8CUDA with a Granite-typed signature. The scaled Wo/Wdown are quantized post-scale.
-func NewGraniteQ8CUDA(m *nlp.Llama) (*Decoder, error) { return NewLlamaQ8CUDA(m) }
 
 // NewCohereQ8CUDA is NewCohereCUDA with every projection (fused QKV, o_proj, gate/up/down) quantized to
 // resident Q8_0 — Command-R's weight-bandwidth win. The logit_scale-folded tied lm_head is quantized
@@ -188,13 +157,10 @@ func NewMixtralQ4KCUDA(m *nlp.Mixtral) (*Decoder, error) {
 // within Q8_0's much tighter error bound, over the same ~E/K gated expert decode. Prefer it when a
 // Q4_K MoE loses accuracy on the target task and the model still fits. Returns an error when no
 // CUDA GPU is available.
+// Models from [nlp.Qwen3MoeFromHF] use this constructor with their per-head QK normalization.
 func NewMixtralQ8CUDA(m *nlp.Mixtral) (*Decoder, error) {
 	return newCUDAModel(m, newMixtralDecoder, cudaQ8, true)
 }
-
-// NewQwen3MoEQ8CUDA is NewMixtralQ8CUDA's Qwen3-MoE entry point (see the MoE Q8 note above) —
-// Qwen3-MoE loads as an nlp.Mixtral, so this is exactly NewMixtralQ8CUDA. Load with nlp.Qwen3MoeFromHF.
-func NewQwen3MoEQ8CUDA(m *nlp.Mixtral) (*Decoder, error) { return NewMixtralQ8CUDA(m) }
 
 // NewQwen2MoEQ8CUDA is the Q8 entry point for nlp.Qwen2MoE (see the MoE Q8 note above): the routed and
 // shared-expert matrices plus the Qwen2 attention (with its q/k/v projection biases) go resident Q8_0;
@@ -205,7 +171,7 @@ func NewQwen2MoEQ8CUDA(m *nlp.Qwen2MoE) (*Decoder, error) {
 
 // NewGraniteMoEQ8CUDA is the Q8 entry point for nlp.GraniteMoE (see the MoE Q8 note above): the
 // attention projections and the routed expert gate/up/down matrices go resident Q8_0, with
-// ResidualMult/LogitsScale folded pre-quantization into Wo/expert-Wdown/lm_head (as NewGraniteQ8CUDA
+// ResidualMult/LogitsScale folded pre-quantization into Wo/expert-Wdown/lm_head (as NewLlamaQ8CUDA
 // does for dense Granite). The top-k router stays f32 (routing is selection-sensitive). cuda-only.
 func NewGraniteMoEQ8CUDA(m *nlp.GraniteMoE) (*Decoder, error) {
 	return newCUDAModel(m, newGraniteMoEDecoder, cudaQ8, true)
@@ -225,26 +191,6 @@ func NewOLMoEQ8CUDA(m *nlp.OLMoE) (*Decoder, error) {
 func NewDeepSeekV2Q8CUDA(m *nlp.DeepSeekV2) (*Decoder, error) {
 	return newCUDAModel(m, newDeepSeekV2Decoder, cudaQ8, true)
 }
-
-// NewQwen2CUDA uploads a Qwen2 / Qwen2.5 model onto the batched Decoder core. Qwen2 shares
-// nlp.Llama (SwiGLU MLP, RMSNorm, GQA, full rope) and departs only in carrying q/k/v projection
-// biases (o_proj has none) — the newDecoder core adds them via qkvBias when b.Bq/Bk/Bv are set, so
-// this is exactly NewCUDA with a Qwen2-typed entry point. Load with nlp.LlamaFromHF; the biases are
-// picked up automatically from the checkpoint. (Qwen3's per-head QK-norm is a separate follow-up.)
-func NewQwen2CUDA(m *nlp.Llama) (*Decoder, error) { return NewCUDA(m) }
-
-// NewQwen3CUDA uploads a Qwen3 model onto the batched Decoder core. Qwen3 shares nlp.Llama and adds
-// per-head RMSNorm on Q and K before RoPE (b.QNorm/b.KNorm), which newDecoder wires into recordQKNorm
-// — it drops Qwen2's q/k/v projection bias, so this is again NewCUDA with a Qwen3-typed entry point.
-// Load with nlp.LlamaFromHF; the QK-norm gains are picked up automatically from the checkpoint.
-func NewQwen3CUDA(m *nlp.Llama) (*Decoder, error) { return NewCUDA(m) }
-
-// NewPhi3CUDA uploads a Phi-3 model onto the batched Decoder core. Phi-3 is structurally a plain
-// Llama (RMSNorm, SwiGLU, GQA, full rope, no biases) — nlp.Phi3FromHF just unpacks its row-packed
-// qkv_proj / gate_up_proj into the standard projections and returns an *nlp.Llama — so this is
-// NewCUDA with a Phi-3-typed entry point. Distinct from NewPhiCUDA (the older Phi-1/1.5/2 family,
-// which is parallel-residual with LayerNorm and partial rotary).
-func NewPhi3CUDA(m *nlp.Llama) (*Decoder, error) { return NewCUDA(m) }
 
 // NewNemotronCUDA uploads an nlp.Nemotron onto the batched Decoder core: sequential two-norm
 // residual with LayerNorm1P (mean-centered LayerNorm, γ=w+1/β folded at load), a squared-ReLU
@@ -365,7 +311,7 @@ func NewRWKVQ8CUDA(m *nlp.RWKV) (*Decoder, error) {
 }
 
 // NewBertCUDA uploads an nlp.Bert bidirectional encoder onto the GPU — the first non-decoder GPU
-// model in llamagpu. It runs one bidirectional forward (post-LN, learned absolute positions, no
+// model in nlp/gpu. It runs one bidirectional forward (post-LN, learned absolute positions, no
 // causal mask, no KV cache) returning the [seq, dim] hidden states, reusing the existing recorder
 // ops (MHA with causal=0, LayerNorm, GELU MLP) with no new kernel. cuda-only.
 func NewBertCUDA(m *nlp.Bert) (*BertEncoder, error) {
@@ -418,15 +364,10 @@ func NewT5DecoderQ8CUDA(m *nlp.T5Decoder) (*T5Decoder, error) {
 // per token — the routing weights are computed on-device (cu_moe_gate) so the whole step stays a
 // pre-recorded batched command buffer. Dense expert eval (correct); sparse top-k gather is a
 // follow-up. cuda-only.
+// Models from [nlp.Qwen3MoeFromHF] use this constructor with their per-head QK normalization.
 func NewMixtralCUDA(m *nlp.Mixtral) (*Decoder, error) {
 	return newCUDAModel(m, newMixtralDecoder, cudaF32, false)
 }
-
-// NewQwen3MoECUDA uploads a Qwen3-MoE model onto the batched Decoder core. Qwen3-MoE loads as an
-// nlp.Mixtral whose blocks additionally carry per-head q/k RMSNorm gains (the same optional QK-norm
-// newMixtralDecoder already wires), so this is exactly NewMixtralCUDA with a Qwen3-MoE entry point.
-// Load with nlp.Qwen3MoeFromHF.
-func NewQwen3MoECUDA(m *nlp.Mixtral) (*Decoder, error) { return NewMixtralCUDA(m) }
 
 // NewMPTCUDA uploads an nlp.MPT (MosaicML) onto the batched Decoder core: the first ALiBi decoder —
 // position enters solely through a per-head linear bias on the attention scores (no RoPE), with
@@ -458,13 +399,6 @@ func NewGemmaCUDA(m *nlp.Gemma) (*Decoder, error) {
 func NewCohereCUDA(m *nlp.Cohere) (*Decoder, error) {
 	return newCUDAModel(m, newCohereDecoder, cudaF32, false)
 }
-
-// NewGraniteCUDA uploads an IBM Granite model onto the batched Decoder core. Granite is a plain
-// Llama plus four learned-at-config scalars — embedding_multiplier, attention_multiplier,
-// residual_multiplier and logits_scaling — which newDecoder folds into the upload (embedding gather
-// scale, softmax scale override, Wo/Wdown pre-scale, and 1/logits_scaling into the lm_head), so this
-// is NewCUDA with a Granite-typed entry point. Load with nlp.GraniteFromHF.
-func NewGraniteCUDA(m *nlp.Llama) (*Decoder, error) { return NewCUDA(m) }
 
 // NewStableLMCUDA uploads an nlp.StableLM into CUDA device buffers and runs it through the same
 // batched Decoder core as NewCUDA — but with LayerNorm-with-bias norms and PARTIAL rotary (the

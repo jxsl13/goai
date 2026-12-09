@@ -104,7 +104,7 @@ func benchLlamaStep(b *testing.B, dec *gpu.Decoder) {
 // BenchmarkLlamaDecodeStepF32 / _Q8 quantify the Q8 transformer decode win at a realistic (Dim=2048,
 // 8-layer) geometry where decode streams the full f32 projection weights per token. The Q8 variant should
 // approach the ~4× the 8-bit projections imply, diluted by the f32 attention/KV work.
-// Run: go test -tags 'cuda cgo' -run x -bench LlamaDecodeStep ./llamagpu/
+// Run: go test -tags 'cuda cgo' -run x -bench LlamaDecodeStep ./nlp/gpu/
 func BenchmarkLlamaDecodeStepF32(b *testing.B) {
 	if !cuda.Available() {
 		b.Skip("cuda: no CUDA-capable device")

@@ -6,7 +6,7 @@ import (
 	"github.com/jxsl13/goai/backend/gpudecode"
 )
 
-// A provider with fixed-size pages can recover its own state from the public handle.
+// A simple provider tracks token count and the IDs of its reserved pages.
 type pageTable struct {
 	pageIDs []int
 	tokens  int
@@ -18,12 +18,12 @@ func (p *pageTable) Release() {
 	p.tokens = 0
 }
 
-func ExampleBatchedSeq() {
-	var state gpudecode.BatchSequence = &pageTable{pageIDs: []int{9, 2}, tokens: 17}
-	seq := gpudecode.NewBatchedSeq(state)
-	defer seq.Release()
-
-	pages := gpudecode.SequenceState(seq).(*pageTable)
-	fmt.Println(seq.Len(), pages.pageIDs)
-	// Output: 17 [9 2]
+func ExampleBatchSequence() {
+	var seq gpudecode.BatchSequence = &pageTable{pageIDs: []int{9, 2}, tokens: 17}
+	fmt.Println(seq.Len())
+	seq.Release()
+	fmt.Println(seq.Len())
+	// Output:
+	// 17
+	// 0
 }

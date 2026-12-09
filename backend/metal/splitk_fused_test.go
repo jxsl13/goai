@@ -7,6 +7,8 @@ import (
 	"math"
 	"testing"
 	"time"
+
+	"github.com/jxsl13/goai/backend"
 )
 
 type splitKFusedFixture struct {
@@ -210,7 +212,7 @@ func BenchmarkMetalSplitKFusedPaired(b *testing.B) {
 			const fusedLabel = "mha.f16kv.decode.splitk.fused"
 			const pass1Label = "mha.f16kv.decode.splitk.pass1"
 			const pass2Label = "mha.f16kv.decode.splitk.pass2"
-			profile := RecorderProfile{Events: make([]RecorderProfileEvent, 0, repeats*3)}
+			profile := backend.RecorderProfile{Events: make([]backend.RecorderProfileEvent, 0, repeats*3)}
 			measurePair := func(reverse bool) (time.Duration, time.Duration) {
 				r, err := NewProfilingRecorder(repeats * 3)
 				if err != nil {

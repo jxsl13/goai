@@ -51,7 +51,7 @@ func TestVulkanGenerateMatchesReference(t *testing.T) {
 			t.Fatalf("token[%d]: vulkan %d vs ref %d\ngpu=%v\nref=%v", i, gpuOut[i], refOut[i], gpuOut, refOut)
 		}
 	}
-	t.Logf("llamagpu vulkan Decoder.Generate == nlp.Llama.Generate greedy: %d tokens", len(gpuOut))
+	t.Logf("nlp/gpu vulkan Decoder.Generate == nlp.Llama.Generate greedy: %d tokens", len(gpuOut))
 }
 
 // §T409 (§C3): batched vulkan decode vs the library's per-op DecodeStep on the SAME vulkan backend,

@@ -305,11 +305,10 @@ jobs:
           CGO_LDFLAGS: -L/usr/local/cuda-12.6/lib64 -L/usr/local/cuda-12.6/lib64/stubs
         run: |
           set -euxo pipefail
-          go vet -tags cuda ./backend/gpudecode/ ./backend/cuda/ ./nlp/gpu/ ./llamagpu/
+          go vet -tags cuda ./backend/gpudecode/ ./backend/cuda/ ./nlp/gpu/
           # -c links the test binary without running it: proves the LDFLAGS and every
           # extern symbol actually resolve, which vet alone does not.
           go test -c -tags cuda -o /dev/null ./nlp/gpu/
-          go test -c -tags cuda -o /dev/null ./llamagpu/
           go test -c -tags cuda -o /dev/null ./backend/cuda/
 
   # §T604 capability matrix, vulkan axis: the tagged backend compiles on every
@@ -379,7 +378,7 @@ jobs:
           # injecting a syntax error and confirming it is caught (unlike the cuda
           # corpus, whose OS constraint makes the same check compile nothing — see
           # the note in the cgo lane and ADR-0029).
-          go vet -tags vulkan ./backend/gpudecode/ ./nlp/gpu/ ./llamagpu/
+          go vet -tags vulkan ./backend/gpudecode/ ./nlp/gpu/
       - name: run backend/vulkan tests — only if this change touches it AND an ICD is present (§T600)
         shell: bash
         run: |

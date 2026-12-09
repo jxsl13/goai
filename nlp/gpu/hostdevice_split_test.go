@@ -18,7 +18,7 @@ import (
 // a CPU-SIMD ∥ GPU overlap pipeline is worth building). Not an assertion test —
 // run with -run TestHostDeviceSplit -v to print the numbers.
 //
-//	CGO_ENABLED=1 go test ./llamagpu/ -run TestHostDeviceSplit -count=1 -v
+//	CGO_ENABLED=1 go test ./nlp/gpu/ -run TestHostDeviceSplit -count=1 -v
 func TestHostDeviceSplit(t *testing.T) {
 	if !metal.Available() {
 		t.Skip("metal not available on this machine")

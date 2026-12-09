@@ -81,7 +81,7 @@ func TestCUDAJambaMatchesReference(t *testing.T) {
 			}
 		}
 	}
-	t.Logf("llamagpu NewJambaCUDA matches reference Jamba.Forward at all %d positions (Step + StepN); first hybrid (Mamba+attention+MoE) GPU decoder", len(prompt))
+	t.Logf("nlp/gpu NewJambaCUDA matches reference Jamba.Forward at all %d positions (Step + StepN); first hybrid (Mamba+attention+MoE) GPU decoder", len(prompt))
 }
 
 // TestCUDAJambaGenerateReuseSafe checks the serving-safety property of the hybrid decoder: a second

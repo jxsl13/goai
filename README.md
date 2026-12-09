@@ -210,7 +210,7 @@ func generate(model *nlp.Llama, prompt []int) ([]int, error) {
 }
 ```
 
-The deprecated `github.com/jxsl13/goai/llamagpu` import path remains available to existing programs. When migrating code that explicitly targets Metal, use `gpu.NewMetal`, `gpu.NewGPTMetal`, or `gpu.NewQuantMetal`. The new batched CUDA API returns `gpu.BatchedLogits`, a caller-owned device result with readback and release methods. The legacy wrapper preserves its concrete `*cuda.DeviceF32` return type.
+To update an application that imported `github.com/jxsl13/goai/llamagpu`, change its import to `github.com/jxsl13/goai/nlp/gpu`. To select Metal explicitly, use `gpu.NewMetal`, `gpu.NewGPTMetal`, or `gpu.NewQuantMetal`. For batched CUDA decoding, `gpu.NewBatchedDecoderF16` returns a `gpudecode.BatchedLlama`. The caller owns the device buffer returned by its `Logits` method and releases it with `Free`.
 
 ### Native CPU matrix multiplication
 

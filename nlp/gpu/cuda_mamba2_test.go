@@ -82,5 +82,5 @@ func TestCUDAMamba2MatchesReference(t *testing.T) {
 			}
 		}
 	}
-	t.Logf("llamagpu NewMamba2CUDA matches reference Mamba2.Forward at all %d positions (Step + StepN); SSD GPU decoder", len(prompt))
+	t.Logf("nlp/gpu NewMamba2CUDA matches reference Mamba2.Forward at all %d positions (Step + StepN); SSD GPU decoder", len(prompt))
 }

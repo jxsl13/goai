@@ -250,7 +250,7 @@ func benchMambaStep(b *testing.B, dec *gpu.Decoder) {
 
 // BenchmarkMambaDecodeStepF32 / _Q8 quantify the Q8_0 decode win. Mamba decode streams the full f32
 // projection weights per token (bandwidth-bound), so the Q8 variant should cut per-step latency toward
-// the ~4× the 8-bit weights imply. Run: go test -tags 'cuda cgo' -run x -bench MambaDecodeStep ./llamagpu/
+// the ~4× the 8-bit weights imply. Run: go test -tags 'cuda cgo' -run x -bench MambaDecodeStep ./nlp/gpu/
 func BenchmarkMambaDecodeStepF32(b *testing.B) {
 	if !cuda.Available() {
 		b.Skip("cuda: no CUDA-capable device")

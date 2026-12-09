@@ -52,7 +52,7 @@ func TestCUDAGenerateMatchesReference(t *testing.T) {
 			t.Fatalf("token[%d]: cuda %d vs ref %d\ncuda=%v\nref=%v", i, gpuOut[i], refOut[i], gpuOut, refOut)
 		}
 	}
-	t.Logf("llamagpu CUDA Decoder.Generate == nlp.Llama.Generate greedy: %d tokens", len(gpuOut))
+	t.Logf("nlp/gpu CUDA Decoder.Generate == nlp.Llama.Generate greedy: %d tokens", len(gpuOut))
 }
 
 // StepN prefill then per-token Step over a longer GQA model — exercises the fused-QKV RoPEPair band
@@ -94,7 +94,7 @@ func TestCUDAPrefillStepMatchesReference(t *testing.T) {
 			t.Fatalf("token[%d]: cuda %d vs ref %d\ncuda=%v\nref=%v", i, gpuOut[i], refOut[i], gpuOut, refOut)
 		}
 	}
-	t.Logf("llamagpu CUDA prefill+decode == reference greedy: %d-token prompt → %d tokens", len(prompt), len(gpuOut))
+	t.Logf("nlp/gpu CUDA prefill+decode == reference greedy: %d-token prompt → %d tokens", len(prompt), len(gpuOut))
 }
 
 // NewQuantCUDA decodes a Q8-quantized Llama through the unified Decoder: every projection is a
@@ -142,7 +142,7 @@ func TestCUDAQuantGenerateValid(t *testing.T) {
 			t.Fatalf("token[%d]=%d out of vocab %d", i, tok, cfg.Vocab)
 		}
 	}
-	t.Logf("llamagpu NewQuantCUDA (Q8) greedy: %d-token prompt → %d valid tokens", len(prompt), len(out))
+	t.Logf("nlp/gpu NewQuantCUDA (Q8) greedy: %d-token prompt → %d valid tokens", len(prompt), len(out))
 }
 
 // TestCUDAQuantGenerateValidQ4K drives a Q4_K-quantized Llama through NewQuantCUDA, exercising the
@@ -190,7 +190,7 @@ func TestCUDAQuantGenerateValidQ4K(t *testing.T) {
 			t.Fatalf("token[%d]=%d out of vocab %d", i, tok, cfg.Vocab)
 		}
 	}
-	t.Logf("llamagpu NewQuantCUDA (native Q4_K) greedy: %d-token prompt → %d valid tokens", len(prompt), len(out))
+	t.Logf("nlp/gpu NewQuantCUDA (native Q4_K) greedy: %d-token prompt → %d valid tokens", len(prompt), len(out))
 }
 
 // TestCUDAQuantGenerateValidQ6K drives a Q6_K-quantized Llama through NewQuantCUDA, exercising the
@@ -237,7 +237,7 @@ func TestCUDAQuantGenerateValidQ6K(t *testing.T) {
 			t.Fatalf("token[%d]=%d out of vocab %d", i, tok, cfg.Vocab)
 		}
 	}
-	t.Logf("llamagpu NewQuantCUDA (native Q6_K) greedy: %d-token prompt → %d valid tokens", len(prompt), len(out))
+	t.Logf("nlp/gpu NewQuantCUDA (native Q6_K) greedy: %d-token prompt → %d valid tokens", len(prompt), len(out))
 }
 
 // TestCUDAQuantGenerateValidQ5K drives a Q5_K-quantized Llama through NewQuantCUDA, exercising the
@@ -284,7 +284,7 @@ func TestCUDAQuantGenerateValidQ5K(t *testing.T) {
 			t.Fatalf("token[%d]=%d out of vocab %d", i, tok, cfg.Vocab)
 		}
 	}
-	t.Logf("llamagpu NewQuantCUDA (native Q5_K) greedy: %d-token prompt → %d valid tokens", len(prompt), len(out))
+	t.Logf("nlp/gpu NewQuantCUDA (native Q5_K) greedy: %d-token prompt → %d valid tokens", len(prompt), len(out))
 }
 
 // TestCUDAQuantGenerateValidQ2K drives a Q2_K-quantized Llama through NewQuantCUDA, exercising the
@@ -330,7 +330,7 @@ func TestCUDAQuantGenerateValidQ2K(t *testing.T) {
 			t.Fatalf("token[%d]=%d out of vocab %d", i, tok, cfg.Vocab)
 		}
 	}
-	t.Logf("llamagpu NewQuantCUDA (native Q2_K) greedy: %d-token prompt → %d valid tokens", len(prompt), len(out))
+	t.Logf("nlp/gpu NewQuantCUDA (native Q2_K) greedy: %d-token prompt → %d valid tokens", len(prompt), len(out))
 }
 
 // TestCUDAQuantGenerateValidQ3K drives a Q3_K-quantized Llama through NewQuantCUDA, exercising the
@@ -376,5 +376,5 @@ func TestCUDAQuantGenerateValidQ3K(t *testing.T) {
 			t.Fatalf("token[%d]=%d out of vocab %d", i, tok, cfg.Vocab)
 		}
 	}
-	t.Logf("llamagpu NewQuantCUDA (native Q3_K) greedy: %d-token prompt → %d valid tokens", len(prompt), len(out))
+	t.Logf("nlp/gpu NewQuantCUDA (native Q3_K) greedy: %d-token prompt → %d valid tokens", len(prompt), len(out))
 }

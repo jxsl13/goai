@@ -78,34 +78,11 @@ type LlamaGraphProvider interface {
 	NewQ4KLlamaGraph(weights LlamaWeights, maxLen int, f16KV bool) (LlamaGraph, error)
 }
 
-// BatchSequence owns the per-layer KV state of one active sequence.
+// BatchSequence is the KV state for one active sequence. Pass it only to the decoder
+// that created it, once per batch. Release returns its reserved pages to the decoder.
 type BatchSequence interface {
 	Len() int
 	Release()
-}
-
-// BatchedSeq is the opaque handle for one sequence. Value copies share the same state.
-type BatchedSeq struct{ state BatchSequence }
-
-// NewBatchedSeq wraps a backend's KV state.
-func NewBatchedSeq(state BatchSequence) *BatchedSeq { return &BatchedSeq{state: state} }
-
-// Len returns the token count in the paged cache.
-func (s *BatchedSeq) Len() int { return s.state.Len() }
-
-// Release returns the sequence's pages to the backend.
-func (s *BatchedSeq) Release() {
-	if s != nil && s.state != nil {
-		s.state.Release()
-	}
-}
-
-// SequenceState gives a provider access to its implementation. A zero or nil handle has no state.
-func SequenceState(s *BatchedSeq) BatchSequence {
-	if s == nil {
-		return nil
-	}
-	return s.state
 }
 
 // BatchLogits is a caller-owned [batch, vocab] float32 result.
@@ -122,9 +99,9 @@ type BatchLogits interface {
 // Each sequence in a call belongs to this decoder and appears once, paired with its input token.
 // Logits and Decode advance the KV state. Release each sequence before closing the decoder.
 type BatchedLlama interface {
-	NewSequence() *BatchedSeq
-	Logits(active []*BatchedSeq, tokens []int32) (BatchLogits, error)
-	Decode(active []*BatchedSeq, tokens []int32) ([]int32, error)
+	NewSequence() BatchSequence
+	Logits(active []BatchSequence, tokens []int32) (BatchLogits, error)
+	Decode(active []BatchSequence, tokens []int32) ([]int32, error)
 	Close()
 }
 

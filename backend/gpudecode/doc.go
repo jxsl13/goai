@@ -17,5 +17,5 @@
 // (MLSys 2023), discusses batching and the cost of moving weights and caches.
 // Kwon et al., “Efficient Memory Management for Large Language Model Serving
 // with PagedAttention” (SOSP 2023), explains the paged KV state represented
-// by [BatchedSeq].
+// by [BatchSequence].
 package gpudecode

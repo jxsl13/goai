@@ -85,7 +85,7 @@ func TestCUDAT5DecoderMatchesReference(t *testing.T) {
 			}
 		}
 	}
-	t.Logf("llamagpu NewT5DecoderCUDA matches reference T5Decoder.DecodeStep logits across %d positions (self-attn+relpos, cross-attn, gated FFN); seq2seq GPU decoder — nlp catalogue complete", len(decTokens))
+	t.Logf("nlp/gpu NewT5DecoderCUDA matches reference T5Decoder.DecodeStep logits across %d positions (self-attn+relpos, cross-attn, gated FFN); seq2seq GPU decoder — nlp catalogue complete", len(decTokens))
 }
 
 // TestCUDAT5Generate checks the GPU seq2seq generation loop: greedy autoregressive Generate must
@@ -144,7 +144,7 @@ func TestCUDAT5Generate(t *testing.T) {
 			t.Fatalf("token %d: cuda %d vs reference %d (%v vs %v)", i, gotTokens[i], refTokens[i], gotTokens, refTokens)
 		}
 	}
-	t.Logf("llamagpu GPUT5Decoder.Generate matches reference greedy T5Decoder.Generate: %v", gotTokens)
+	t.Logf("nlp/gpu GPUT5Decoder.Generate matches reference greedy T5Decoder.Generate: %v", gotTokens)
 }
 
 // TestCUDAT5DecoderQ8CloseToF32 validates Q8 on the seq2seq decoder (NewT5DecoderQ8CUDA): self/cross

@@ -58,6 +58,11 @@ The L4 nlp/gpu package SHALL request recorder and native graph execution through
 
 Rationale: NLP owns model orchestration and sampling. New, NewGPT and NewQuant are available on every platform and follow backend.Preference when selecting a registered RecorderFactory. Explicit constructors request their named backend. Device buffers, kernels and command submission belong to the concrete backend. TestGPUInferenceLayerDependencies checks the import graph across build variants.
 
+## ARCH-022 {applies: go:apicheck.TestGPUInferenceLayerDependencies}
+WHEN a refactoring moves or renames a Go package or declaration, the repository SHALL migrate its implementation and callers, remove its former path or name, and retain 0 compatibility packages, wrappers, aliases or deprecated declarations for it.
+
+Rationale: A package move has one canonical import path. Examples, documentation and build configuration use the destination in the same change. The GPU inference layer test checks the move from the former top-level llamagpu package to nlp/gpu. API-019 governs independently justified changes in public API behavior or signatures.
+
 ## BUILD-009
 The repository SHALL keep the CGO_ENABLED=0 pure-Go build and test suite green on macOS, Windows and Linux against Go 1.26.
 
@@ -219,9 +224,9 @@ The documentation of an implementation, novel algorithm or method SHALL referenc
 Rationale: Depth-entry points are part of the deliverable rather than optional garnish. Migrated from cavekit SPEC.md C18.
 
 ## API-019
-IF a change would alter existing public API behavior or signatures, THEN the library SHALL route it through a documented deprecation path rather than breaking callers in place.
+WHEN public API behavior or a signature changes, the library SHALL document the affected API, its new behavior or signature, and the caller's migration in its Go documentation.
 
-Rationale: Migrated from cavekit SPEC.md V8.
+Rationale: A declaration retained after an API change needs a current purpose independent of source compatibility. A documented migration identifies the replacement directly. Package and declaration moves also follow ARCH-022. Migrated from cavekit SPEC.md V8.
 
 ## API-020
 The internal tooling that does not need the Python scientific stack SHALL be implemented in Go rather than Python, with the .venv reserved for reference-library parity such as golden generation.

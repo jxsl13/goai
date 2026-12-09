@@ -72,7 +72,7 @@ func ExampleBatchedLlama() {
 
 	decoder := checked(provider.NewBatchedLlamaF16(modelWeights(model), len(tokens), model.Config.Ctx))
 	defer decoder.Close()
-	seqs := make([]*gpudecode.BatchedSeq, len(tokens))
+	seqs := make([]gpudecode.BatchSequence, len(tokens))
 	for i := range seqs {
 		seqs[i] = decoder.NewSequence()
 		defer seqs[i].Release()

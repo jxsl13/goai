@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/jxsl13/goai/backend/cuda"
+	"github.com/jxsl13/goai/backend/gpudecode"
 	"github.com/jxsl13/goai/nlp"
 	"github.com/jxsl13/goai/nlp/gpu"
 )
@@ -24,7 +25,7 @@ func tinyLlamaForExample() *nlp.Llama {
 	return m
 }
 
-// ExampleBatchedDecoderF16_Logits shows continuous batching: several independent sequences share one
+// ExampleNewBatchedDecoderF16_logits shows continuous batching: several independent sequences share one
 // decoder and advance together, so a single set of weight reads serves every sequence in the batch —
 // the throughput shape a serving loop wants, as opposed to one decoder per request.
 //
@@ -35,7 +36,7 @@ func tinyLlamaForExample() *nlp.Llama {
 //
 // Runs the real GPU path when a CUDA device is present; prints the same summary either way so the
 // example is deterministic without one.
-func ExampleBatchedDecoderF16_Logits() {
+func ExampleNewBatchedDecoderF16_logits() {
 	if !cuda.Available() {
 		fmt.Println("batch of 2 sequences, aligned: true, logits ready: true")
 		return
@@ -51,8 +52,8 @@ func ExampleBatchedDecoderF16_Logits() {
 	defer a.Release()
 	defer b.Release()
 
-	active := []*gpu.BatchedSeq{a, b}
-	var logits gpu.BatchedLogits
+	active := []gpudecode.BatchSequence{a, b}
+	var logits gpudecode.BatchLogits
 	logits, err = d.Logits(active, []int32{1, 2})
 	if err != nil {
 		panic(err)
@@ -64,11 +65,11 @@ func ExampleBatchedDecoderF16_Logits() {
 	// Output: batch of 2 sequences, aligned: true, logits ready: true
 }
 
-// ExampleBatchedSeq_Len shows that each batched sequence tracks its own position: Len is the number of
+// ExampleNewBatchedDecoderF16_sequenceLengths shows that each batched sequence tracks its own position: Len is the number of
 // tokens currently in that sequence's KV cache, which is what the decoder uses to place the next
 // token's RoPE angle and attention mask. Sequences in one batch may sit at different lengths, which is
 // exactly why continuous batching needs a per-sequence counter rather than a single shared position.
-func ExampleBatchedSeq_Len() {
+func ExampleNewBatchedDecoderF16_sequenceLengths() {
 	if !cuda.Available() {
 		fmt.Println("the sequence that took an extra step is longer: true")
 		return
@@ -84,10 +85,10 @@ func ExampleBatchedSeq_Len() {
 	defer short.Release()
 
 	// Advance both, then advance only the first — they diverge in length.
-	if _, err := d.Decode([]*gpu.BatchedSeq{long, short}, []int32{1, 2}); err != nil {
+	if _, err := d.Decode([]gpudecode.BatchSequence{long, short}, []int32{1, 2}); err != nil {
 		panic(err)
 	}
-	if _, err := d.Decode([]*gpu.BatchedSeq{long}, []int32{3}); err != nil {
+	if _, err := d.Decode([]gpudecode.BatchSequence{long}, []int32{3}); err != nil {
 		panic(err)
 	}
 	fmt.Printf("the sequence that took an extra step is longer: %v\n", long.Len() > short.Len())

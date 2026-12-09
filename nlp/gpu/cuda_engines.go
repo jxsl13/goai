@@ -223,17 +223,8 @@ func (gd *GraphLlamaDecoder) Release() {
 	}
 }
 
-// BatchedDecoderF16 advances concurrent sequences at their own positions using F16 weights.
-type BatchedDecoderF16 struct{ engine gpudecode.BatchedLlama }
-
-// BatchedSeq holds the KV state for one active sequence.
-type BatchedSeq = gpudecode.BatchedSeq
-
-// BatchedLogits is a caller-owned [batch, vocab] F32 device result. Free it when finished.
-type BatchedLogits = gpudecode.BatchLogits
-
 // NewBatchedDecoderF16 uploads the model and allocates its paged KV pools.
-func NewBatchedDecoderF16(m *nlp.Llama, maxSeqs, maxLen int) (*BatchedDecoderF16, error) {
+func NewBatchedDecoderF16(m *nlp.Llama, maxSeqs, maxLen int) (gpudecode.BatchedLlama, error) {
 	device, _ := backend.Get(backend.CUDA)
 	provider, ok := device.(gpudecode.BatchedLlamaProvider)
 	if !ok {
@@ -243,29 +234,5 @@ func NewBatchedDecoderF16(m *nlp.Llama, maxSeqs, maxLen int) (*BatchedDecoderF16
 	if err != nil {
 		return nil, err
 	}
-	engine, err := provider.NewBatchedLlamaF16(model, maxSeqs, maxLen)
-	if err != nil {
-		return nil, err
-	}
-	return &BatchedDecoderF16{engine: engine}, nil
-}
-
-// NewSequence creates an empty sequence in this decoder's pools.
-func (d *BatchedDecoderF16) NewSequence() *BatchedSeq { return d.engine.NewSequence() }
-
-// Close frees the resident weights and KV pools.
-func (d *BatchedDecoderF16) Close() {
-	if d != nil && d.engine != nil {
-		d.engine.Close()
-	}
-}
-
-// Logits appends one token for each distinct active sequence and returns device-resident logits.
-func (d *BatchedDecoderF16) Logits(active []*BatchedSeq, toks []int32) (BatchedLogits, error) {
-	return d.engine.Logits(active, toks)
-}
-
-// Decode appends one token per sequence and returns the greedy next tokens.
-func (d *BatchedDecoderF16) Decode(active []*BatchedSeq, toks []int32) ([]int32, error) {
-	return d.engine.Decode(active, toks)
+	return provider.NewBatchedLlamaF16(model, maxSeqs, maxLen)
 }

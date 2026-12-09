@@ -28,10 +28,10 @@ type Stepper interface {
 func SpeculativeGenerate(target, draft Stepper, prompt []int, maxNew, lookahead int, s *nlp.Sampler, seed uint64) ([]int, nlp.SpecStats, error) {
 	var stats nlp.SpecStats
 	if target.Vocab() != draft.Vocab() {
-		return nil, stats, fmt.Errorf("llamagpu: speculative vocab mismatch: target %d vs draft %d", target.Vocab(), draft.Vocab())
+		return nil, stats, fmt.Errorf("nlp/gpu: speculative vocab mismatch: target %d vs draft %d", target.Vocab(), draft.Vocab())
 	}
 	if len(prompt) == 0 {
-		return nil, stats, fmt.Errorf("llamagpu: SpeculativeGenerate needs a non-empty prompt")
+		return nil, stats, fmt.Errorf("nlp/gpu: SpeculativeGenerate needs a non-empty prompt")
 	}
 	if lookahead < 2 {
 		lookahead = 4

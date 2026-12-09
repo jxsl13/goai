@@ -43,7 +43,7 @@ type t5Block struct {
 func newT5Encoder(m *nlp.T5, ops backendOps) (*T5Encoder, error) {
 	cfg := m.Config
 	if len(m.Blocks) == 0 {
-		return nil, fmt.Errorf("llamagpu(%s): T5 has no blocks", ops.name)
+		return nil, fmt.Errorf("nlp/gpu(%s): T5 has no blocks", ops.name)
 	}
 	e := &T5Encoder{
 		ops: ops, dim: cfg.Dim, heads: cfg.Heads, headDim: cfg.HeadDim, ffn: cfg.FFN,
@@ -135,12 +135,12 @@ func (e *T5Encoder) relPosBias(seq int) ([]float32, error) {
 func (e *T5Encoder) Forward(tokens []int) ([]float32, error) {
 	seq := len(tokens)
 	if seq == 0 {
-		return nil, fmt.Errorf("llamagpu(%s): T5 empty token sequence", e.ops.name)
+		return nil, fmt.Errorf("nlp/gpu(%s): T5 empty token sequence", e.ops.name)
 	}
 	emb := make([]float32, seq*e.dim)
 	for i, tok := range tokens {
 		if tok < 0 || tok >= e.vocab {
-			return nil, fmt.Errorf("llamagpu(%s): token %d outside vocab %d", e.ops.name, tok, e.vocab)
+			return nil, fmt.Errorf("nlp/gpu(%s): token %d outside vocab %d", e.ops.name, tok, e.vocab)
 		}
 		for j := 0; j < e.dim; j++ {
 			emb[i*e.dim+j] = float32(e.shared.AtF64(tok, j))

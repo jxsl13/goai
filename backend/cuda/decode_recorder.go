@@ -129,7 +129,7 @@ func (c decodeRecorder) QMatMulResident(x gpudecode.Buffer, w gpudecode.Weight, 
 	case *ResidentBQ3K:
 		return c.r.QMatMulResidentQ3K(decodeBuffer(x), rw, decodeBuffer(o), m) // Q3_K: 3-bit k-quant decode GEMV + tensor-core prefill
 	default:
-		return fmt.Errorf("llamagpu: cuda QMatMulResident: unsupported resident weight %T", w)
+		return fmt.Errorf("cuda: QMatMulResident: unsupported resident weight %T", w)
 	}
 }
 

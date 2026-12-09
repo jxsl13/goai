@@ -15,7 +15,7 @@ func metalFactory() (gpudecode.MetalFactory, error) {
 	be, _ := backend.Get(backend.Metal)
 	factory, ok := be.(gpudecode.MetalFactory)
 	if !ok {
-		return nil, fmt.Errorf("llamagpu: no metal GPU")
+		return nil, fmt.Errorf("nlp/gpu: no metal GPU")
 	}
 	return factory, nil
 }
@@ -160,16 +160,16 @@ func concurrentMetalDecodeEligible(d *Decoder) bool {
 // documented as not safe for concurrent use.
 func (d *Decoder) ProfileMetalStep(token, pos, maxEvents int) ([]float32, backend.RecorderProfile, error) {
 	if d.ops.name != string(backend.Metal) || d.ops.newProfilingRecorder == nil {
-		return nil, backend.RecorderProfile{}, fmt.Errorf("llamagpu: ProfileMetalStep requires the Metal backend, got %s", d.ops.name)
+		return nil, backend.RecorderProfile{}, fmt.Errorf("nlp/gpu: ProfileMetalStep requires the Metal backend, got %s", d.ops.name)
 	}
 	if pos < 0 || pos >= d.maxLen {
-		return nil, backend.RecorderProfile{}, fmt.Errorf("llamagpu(%s): pos %d out of [0,%d)", d.ops.name, pos, d.maxLen)
+		return nil, backend.RecorderProfile{}, fmt.Errorf("nlp/gpu(%s): pos %d out of [0,%d)", d.ops.name, pos, d.maxLen)
 	}
 	if token < 0 || token >= d.v {
-		return nil, backend.RecorderProfile{}, fmt.Errorf("llamagpu(%s): token %d out of vocab %d", d.ops.name, token, d.v)
+		return nil, backend.RecorderProfile{}, fmt.Errorf("nlp/gpu(%s): token %d out of vocab %d", d.ops.name, token, d.v)
 	}
 	if maxEvents < 1 || maxEvents > 2048 {
-		return nil, backend.RecorderProfile{}, fmt.Errorf("llamagpu: ProfileMetalStep maxEvents=%d outside [1,2048]", maxEvents)
+		return nil, backend.RecorderProfile{}, fmt.Errorf("nlp/gpu: ProfileMetalStep maxEvents=%d outside [1,2048]", maxEvents)
 	}
 	d.dropPending()
 	oldNewRecorder, oldNewDecodeRecorder, oldAsyncEncode := d.ops.newRecorder, d.ops.newDecodeRecorder, d.ops.asyncEncode

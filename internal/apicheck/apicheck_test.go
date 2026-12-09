@@ -543,13 +543,9 @@ func TestPublicAPIDocumentedWithExamples(t *testing.T) {
 							continue
 						}
 						for _, s := range specSymbols(dd) {
-							if ts := namedType(dd, s.name); ts != nil {
+							if dd.Tok == token.TYPE {
 								exportedSyms++
-								// The deprecated aliases share their examples with the identical
-								// nlp/gpu types. The concrete legacy CUDA wrapper has its own example.
-								if rel != "llamagpu" || !ts.Assign.IsValid() {
-									typeNames = append(typeNames, s.name)
-								}
+								typeNames = append(typeNames, s.name)
 							}
 							if !s.hasDoc {
 								missingDoc = append(missingDoc, rel+": "+s.name)
@@ -662,15 +658,6 @@ func implPkg(rel string) bool {
 		return true
 	}
 	return false
-}
-
-func namedType(gd *ast.GenDecl, name string) *ast.TypeSpec {
-	for _, s := range gd.Specs {
-		if ts, ok := s.(*ast.TypeSpec); ok && ts.Name.Name == name {
-			return ts
-		}
-	}
-	return nil
 }
 
 // TestPackageDocsCarryLaymanAndFurtherReading (§T595, §C18): every PUBLIC package's

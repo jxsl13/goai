@@ -177,7 +177,7 @@ func newGPTDecoder(m *nlp.GPT, ops backendOps) (*GPTDecoder, error) {
 		embedHost: make([]float32, cfg.Dim),
 	}
 	if d.h <= 0 || d.d%d.h != 0 {
-		return nil, fmt.Errorf("llamagpu(%s): gpt dim %d not divisible by heads %d", ops.name, d.d, d.h)
+		return nil, fmt.Errorf("nlp/gpu(%s): gpt dim %d not divisible by heads %d", ops.name, d.d, d.h)
 	}
 	d.dk = d.d / d.h
 	d.scale = float32(1.0 / math.Sqrt(float64(d.dk)))
@@ -302,10 +302,10 @@ func (d *GPTDecoder) batchEmbedHost(rows int) []float32 {
 // stepInto records one token at absolute position pos and leaves its logits resident.
 func (d *GPTDecoder) stepInto(token, pos int) error {
 	if pos < 0 || pos >= d.maxLen {
-		return fmt.Errorf("llamagpu(%s): gpt pos %d out of [0,%d)", d.ops.name, pos, d.maxLen)
+		return fmt.Errorf("nlp/gpu(%s): gpt pos %d out of [0,%d)", d.ops.name, pos, d.maxLen)
 	}
 	if token < 0 || token >= d.v {
-		return fmt.Errorf("llamagpu(%s): gpt token %d out of vocab %d", d.ops.name, token, d.v)
+		return fmt.Errorf("nlp/gpu(%s): gpt token %d out of vocab %d", d.ops.name, token, d.v)
 	}
 	x := d.embedHost
 	if d.eagerBoundaryControl {
@@ -374,7 +374,7 @@ func (d *GPTDecoder) stepInto(token, pos int) error {
 // Its length is validated before any cache mutation.
 func (d *GPTDecoder) StepInto(token, pos int, out []float32) error {
 	if len(out) != d.v {
-		return fmt.Errorf("llamagpu(%s): gpt StepInto output length %d != vocab %d", d.ops.name, len(out), d.v)
+		return fmt.Errorf("nlp/gpu(%s): gpt StepInto output length %d != vocab %d", d.ops.name, len(out), d.v)
 	}
 	if err := d.stepInto(token, pos); err != nil {
 		return err
@@ -406,7 +406,7 @@ func (d *GPTDecoder) StepN(tokens []int, pos int) ([]float32, error) {
 func (d *GPTDecoder) StepNInto(tokens []int, pos int, out []float32) error {
 	want := len(tokens) * d.v
 	if len(out) != want {
-		return fmt.Errorf("llamagpu(%s): gpt StepNInto output length %d != tokens*vocab %d", d.ops.name, len(out), want)
+		return fmt.Errorf("nlp/gpu(%s): gpt StepNInto output length %d != tokens*vocab %d", d.ops.name, len(out), want)
 	}
 	return d.gptStepNInto(tokens, pos, false, out)
 }
@@ -422,7 +422,7 @@ func (d *GPTDecoder) StepNLast(tokens []int, pos int) ([]float32, error) {
 // StepNLastInto is StepNLast with exactly Vocab caller-owned output elements.
 func (d *GPTDecoder) StepNLastInto(tokens []int, pos int, out []float32) error {
 	if len(out) != d.v {
-		return fmt.Errorf("llamagpu(%s): gpt StepNLastInto output length %d != vocab %d", d.ops.name, len(out), d.v)
+		return fmt.Errorf("nlp/gpu(%s): gpt StepNLastInto output length %d != vocab %d", d.ops.name, len(out), d.v)
 	}
 	return d.gptStepNInto(tokens, pos, true, out)
 }
@@ -445,14 +445,14 @@ func (d *GPTDecoder) gptStepN(tokens []int, pos int, lastOnly bool) ([]float32, 
 func (d *GPTDecoder) validateStepN(tokens []int, pos int) error {
 	k := len(tokens)
 	if k == 0 {
-		return fmt.Errorf("llamagpu(%s): gpt StepN needs ≥1 token", d.ops.name)
+		return fmt.Errorf("nlp/gpu(%s): gpt StepN needs ≥1 token", d.ops.name)
 	}
 	if pos < 0 || pos+k > d.maxLen {
-		return fmt.Errorf("llamagpu(%s): gpt StepN [%d,%d) out of [0,%d)", d.ops.name, pos, pos+k, d.maxLen)
+		return fmt.Errorf("nlp/gpu(%s): gpt StepN [%d,%d) out of [0,%d)", d.ops.name, pos, pos+k, d.maxLen)
 	}
 	for _, tok := range tokens {
 		if tok < 0 || tok >= d.v {
-			return fmt.Errorf("llamagpu(%s): gpt token %d out of vocab %d", d.ops.name, tok, d.v)
+			return fmt.Errorf("nlp/gpu(%s): gpt token %d out of vocab %d", d.ops.name, tok, d.v)
 		}
 	}
 	return nil
@@ -564,7 +564,7 @@ func (d *GPTDecoder) gptStepNInto(tokens []int, pos int, lastOnly bool, out []fl
 // tokens (bounded by Ctx), returning prompt+generated ids.
 func (d *GPTDecoder) Generate(prompt []int, maxNew int, s nlp.TokenSampler) ([]int, error) {
 	if len(prompt) == 0 {
-		return nil, fmt.Errorf("llamagpu(%s): gpt Generate needs a non-empty prompt", d.ops.name)
+		return nil, fmt.Errorf("nlp/gpu(%s): gpt Generate needs a non-empty prompt", d.ops.name)
 	}
 	out := append([]int(nil), prompt...)
 	// generation samples only the post-prompt row, so project just the last prompt row's logits

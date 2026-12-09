@@ -16,7 +16,7 @@ import (
 // worth on a whole model decode rather than an isolated leaf.
 //
 // Every other measurement of those shaders drives one kernel per recorder submit,
-// which is how you isolate a kernel but is not how the decoder runs: llamagpu records
+// which is how you isolate a kernel but is not how the decoder runs: nlp/gpu records
 // a whole decode step into one recorder. This runs the real generate loop with the
 // cooperative shaders forced off and on, alternating, so the result includes the
 // LayerNorm, RoPE, attention and residual work the shaders do not touch — i.e. the

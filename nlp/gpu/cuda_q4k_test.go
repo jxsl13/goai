@@ -74,7 +74,7 @@ func TestCUDALlamaQ4KCloseToF32(t *testing.T) {
 
 // TestCUDALlamaQ4KGenerateReuseSafe checks end-to-end Q4_K generation is deterministic and reuse-safe:
 // a reused decoder's greedy Generate must equal a fresh one's (Q4_K weights are resident + immutable, KV
-// cache reset by StepN(_,0)). Also exercises the NewQwen3Q4KCUDA typed entry point (== NewLlamaQ4KCUDA).
+// cache reset by StepN(_,0)).
 func TestCUDALlamaQ4KGenerateReuseSafe(t *testing.T) {
 	if !cuda.Available() {
 		t.Skip("cuda: no CUDA-capable device")
@@ -84,9 +84,9 @@ func TestCUDALlamaQ4KGenerateReuseSafe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dec, err := gpu.NewQwen3Q4KCUDA(m) // typed alias for NewLlamaQ4KCUDA
+	dec, err := gpu.NewLlamaQ4KCUDA(m)
 	if err != nil {
-		t.Fatalf("NewQwen3Q4KCUDA: %v", err)
+		t.Fatalf("NewLlamaQ4KCUDA: %v", err)
 	}
 	defer dec.Release()
 	fresh, err := gpu.NewLlamaQ4KCUDA(m)
@@ -128,7 +128,7 @@ func TestCUDALlamaQ4KGenerateReuseSafe(t *testing.T) {
 // 1.21× vs Q8). The modest speed gain over Q8 — despite 2× less weight bandwidth — is because the
 // non-weight decode cost (attention, activations, launches) doesn't shrink and Q4_K's affine super-block
 // dequant is heavier per byte. Q4_K's PRIMARY win is memory (2× smaller than Q8), letting bigger models fit
-// the 12 GB 3060; the decode speedup is a bonus. Run: go test -tags 'cuda cgo' -run x -bench DecodeStepQ4K ./llamagpu/
+// the 12 GB 3060; the decode speedup is a bonus. Run: go test -tags 'cuda cgo' -run x -bench DecodeStepQ4K ./nlp/gpu/
 func BenchmarkLlamaDecodeStepQ4K(b *testing.B) {
 	if !cuda.Available() {
 		b.Skip("cuda: no CUDA-capable device")

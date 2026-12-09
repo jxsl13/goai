@@ -9,7 +9,7 @@ import (
 )
 
 // BertEncoder is a device-resident BERT bidirectional encoder — the first non-decoder GPU model in
-// llamagpu. Unlike the autoregressive Decoder (Step/StepN produce next-token logits over a growing
+// nlp/gpu. Unlike the autoregressive Decoder (Step/StepN produce next-token logits over a growing
 // KV cache), an encoder runs ONE bidirectional forward over the whole sequence and returns the
 // contextualized hidden states [seq, dim]. It is post-LN (LayerNorm AFTER each residual add), attends
 // with NO causal mask, and takes its position signal from a learned absolute position embedding —
@@ -42,10 +42,10 @@ type bertBlock struct {
 func newBertEncoder(m *nlp.Bert, ops backendOps) (*BertEncoder, error) {
 	cfg := m.Config
 	if len(m.Layers) == 0 {
-		return nil, fmt.Errorf("llamagpu(%s): BERT has no layers", ops.name)
+		return nil, fmt.Errorf("nlp/gpu(%s): BERT has no layers", ops.name)
 	}
 	if cfg.Heads <= 0 || cfg.Dim%cfg.Heads != 0 {
-		return nil, fmt.Errorf("llamagpu(%s): dim %d not divisible by heads %d", ops.name, cfg.Dim, cfg.Heads)
+		return nil, fmt.Errorf("nlp/gpu(%s): dim %d not divisible by heads %d", ops.name, cfg.Dim, cfg.Heads)
 	}
 	e := &BertEncoder{
 		ops: ops, dim: cfg.Dim, heads: cfg.Heads, dk: cfg.Dim / cfg.Heads,
@@ -116,7 +116,7 @@ func (e *BertEncoder) summedEmbedding(tokens, segments []int) ([]float32, error)
 	out := make([]float32, seq*e.dim)
 	for i, tok := range tokens {
 		if tok < 0 || tok >= e.vocab {
-			return nil, fmt.Errorf("llamagpu(%s): token %d outside vocab %d", e.ops.name, tok, e.vocab)
+			return nil, fmt.Errorf("nlp/gpu(%s): token %d outside vocab %d", e.ops.name, tok, e.vocab)
 		}
 		pos := e.posOffset + i
 		seg := 0
@@ -129,7 +129,7 @@ func (e *BertEncoder) summedEmbedding(tokens, segments []int) ([]float32, error)
 		// (§V29 — a malformed input is an error, not a panic). Only models that carry a segment
 		// table have a bound: DistilBERT has segEmb nil and typeVocab 0, and never reads seg.
 		if e.segEmb != nil && (seg < 0 || seg >= e.typeVocab) {
-			return nil, fmt.Errorf("llamagpu(%s): segment id %d outside token-type vocab %d", e.ops.name, seg, e.typeVocab)
+			return nil, fmt.Errorf("nlp/gpu(%s): segment id %d outside token-type vocab %d", e.ops.name, seg, e.typeVocab)
 		}
 		row := out[i*e.dim : (i+1)*e.dim]
 		//perfscan:ignore PS1005 embed gather O(s·d) « transformer forward, sub-1pct
@@ -151,10 +151,10 @@ func (e *BertEncoder) summedEmbedding(tokens, segments []int) ([]float32, error)
 func (e *BertEncoder) Forward(tokens, segments []int) ([]float32, error) {
 	seq := len(tokens)
 	if seq == 0 || e.posOffset+seq > e.maxPos {
-		return nil, fmt.Errorf("llamagpu(%s): seq %d (+offset %d) outside (0,%d]", e.ops.name, seq, e.posOffset, e.maxPos)
+		return nil, fmt.Errorf("nlp/gpu(%s): seq %d (+offset %d) outside (0,%d]", e.ops.name, seq, e.posOffset, e.maxPos)
 	}
 	if segments != nil && len(segments) != seq {
-		return nil, fmt.Errorf("llamagpu(%s): segments %d != tokens %d", e.ops.name, len(segments), seq)
+		return nil, fmt.Errorf("nlp/gpu(%s): segments %d != tokens %d", e.ops.name, len(segments), seq)
 	}
 	emb, err := e.summedEmbedding(tokens, segments)
 	if err != nil {

@@ -22,6 +22,13 @@ for the build. `gpu.New`, `gpu.NewGPT` and `gpu.NewQuant` follow
 the backend preference order. Use `gpu.NewMetal`, `gpu.NewVulkan` or
 `gpu.NewCUDA` to select a device explicitly.
 
+On CUDA, the constructor follows the Go model type. Qwen2/2.5, Qwen3, Phi-3
+and dense Granite loaders return `*nlp.Llama`. Use `gpu.NewCUDA` for F32
+or `gpu.NewLlamaQ8CUDA` for resident Q8_0. The direct Q4_K constructor
+is `gpu.NewLlamaQ4KCUDA` for compatible projection sizes. Qwen3-MoE loads
+as `*nlp.Mixtral` and uses `gpu.NewMixtralCUDA` or `gpu.NewMixtralQ8CUDA`.
+Qwen2-MoE and GraniteMoE have their own model types and constructors.
+
 | Claim | Result | Test |
 |-------|--------|------|
 | Distilled drafts beat independent drafts at speculative decoding | 73% → 88% acceptance, same arch/steps/init | `nlp/gpu/distill_spec_test.go` |
