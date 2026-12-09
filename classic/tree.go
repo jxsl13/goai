@@ -1159,31 +1159,18 @@ func NewDecisionTreeClassifier(opts ...TreeOption) *DecisionTreeClassifier {
 // non-negative-or-negative integers; the sorted distinct set defines the classes
 // and Predict returns labels from that set. Errors on empty or mismatched input.
 func (m *DecisionTreeClassifier) Fit(x [][]float64, y []int) error {
-	classes, _ := encodeLabels(y)
-	return m.fitWithSeed(x, y, classes, 0x9e3779b97f4a7c15)
-}
-
-// fitWithSeed grows the classifier using a caller-supplied class set (so every
-// tree in a forest shares one label→index space even when a bootstrap sample
-// omits a class) and split RNG seed. Used by RandomForestClassifier.
-func (m *DecisionTreeClassifier) fitWithSeed(x [][]float64, y, classes []int, seed uint64) error {
 	d, err := validateXY(x, len(x), len(y))
 	if err != nil {
 		return err
 	}
-	pos := make(map[int]int, len(classes))
-	for i, v := range classes {
-		pos[v] = i
-	}
-	yi := make([]int, len(y))
-	//perfscan:ignore PS3003 stale line past EOF; classic fit already swept
-	for i, v := range y {
-		p, ok := pos[v]
-		if !ok {
-			return fmt.Errorf("classic: label %d not in class set", v)
-		}
-		yi[i] = p
-	}
+	classes, indices := encodeLabels(y)
+	m.fitEncoded(x, indices, classes, d, 0x9e3779b97f4a7c15)
+	return nil
+}
+
+// fitEncoded builds a tree from validated rows and labels indexed into classes.
+// A forest uses the same class indices for all its bootstrap samples.
+func (m *DecisionTreeClassifier) fitEncoded(x [][]float64, yi, classes []int, d int, seed uint64) {
 	b := &cartBuilder{x: x, yi: yi, nClasses: len(classes), cfg: m.cfg, rng: &lcg{state: nonzero(seed)}}
 	if b.subsampled(d) {
 		b.initIdx(len(x))
@@ -1195,7 +1182,6 @@ func (m *DecisionTreeClassifier) fitWithSeed(x [][]float64, y, classes []int, se
 	}
 	m.classes = classes
 	m.nFeature = d
-	return nil
 }
 
 // Predict returns the predicted label for each row of X. It errors if called

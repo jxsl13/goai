@@ -133,7 +133,7 @@ func (m *RandomForestClassifier) Fit(x [][]float64, y []int) error {
 	if err != nil {
 		return err
 	}
-	classes, _ := encodeLabels(y)
+	classes, indices := encodeLabels(y)
 	mf := resolveMaxFeatures(m.cfg.maxFeatures, d, false)
 	n := len(x)
 	nt := m.cfg.nTrees
@@ -152,13 +152,13 @@ func (m *RandomForestClassifier) Fit(x [][]float64, y []int) error {
 		// slice and label copy — two allocations the size of the training set, once per tree,
 		// and together they were the largest single source of bytes in a forest fit.
 		//
-		// SAFE BECAUSE THE TREE KEEPS NEITHER: fitWithSeed stores only the fitted root, the
+		// SAFE BECAUSE THE TREE KEEPS NEITHER: fitEncoded stores only the fitted root, the
 		// class set and the feature count, and the builder that holds x and y dies with the
 		// call. Both buffers are fully overwritten before they are read, so a recycled one
 		// carries nothing forward.
 		gb := gatherPool.Get().(*gatherBuf)
 		defer gatherPool.Put(gb)
-		bx, by := gb.take(x, y, samples[t])
+		bx, by := gb.take(x, indices, samples[t])
 		tree := NewDecisionTreeClassifier(
 			WithMaxDepth(m.cfg.tree.maxDepth),
 			WithMinSamplesSplit(m.cfg.tree.minSamplesSplit),
@@ -167,9 +167,7 @@ func (m *RandomForestClassifier) Fit(x [][]float64, y []int) error {
 			withMaxFeatures(mf),
 		)
 		// each tree gets its own deterministic split RNG stream
-		if err := tree.fitWithSeed(bx, by, classes, seeds[t]); err != nil {
-			return err
-		}
+		tree.fitEncoded(bx, by, classes, d, seeds[t])
 		m.trees[t] = tree // goroutine writes only its own slot — race-free
 		return nil
 	}); err != nil {
@@ -187,58 +185,12 @@ func (m *RandomForestClassifier) Predict(x [][]float64) ([]int, error) {
 	if m.trees == nil {
 		return nil, fmt.Errorf("classic: RandomForestClassifier.Predict before Fit")
 	}
-	out := make([]int, len(x))
-	pos := make(map[int]int, len(m.classes))
-	for i, c := range m.classes {
-		pos[c] = i
-	}
-	// Precompute each tree's class-index → forest vote-index once, so the hot per-(sample,
-	// tree) loop does a plain slice lookup instead of the pos[label] map access (measured
-	// ~14% of Predict). A tree's classes are a subset of the forest's, so every lookup hits.
-	// One flat backing array (not a slice per tree) keeps this at two allocations.
-	total := 0
-	for _, tree := range m.trees {
-		total += len(tree.classes)
-	}
-	flat := make([]int, total)
-	treeVote := make([][]int, len(m.trees))
-	off := 0
-	for t, tree := range m.trees {
-		tv := flat[off : off+len(tree.classes)]
-		//perfscan:ignore PS3003 pos map read is once-per-Predict vote-table setup, not per-sample
-		for ci, label := range tree.classes {
-			tv[ci] = pos[label]
-		}
-		treeVote[t] = tv
-		off += len(tree.classes)
-	}
 	for i, row := range x {
 		if len(row) != m.nFeature {
 			return nil, fmt.Errorf("classic: row %d width %d, want %d", i, len(row), m.nFeature)
 		}
 	}
-	// Single-row tree walk (tree.root.predict) avoids the per-(sample,tree) wrapper +
-	// result-slice allocation. Chunk-parallel across GOMAXPROCS with a PER-WORKER votes
-	// scratch: rows are independent (each writes only out[i]; treeVote/flat are read-only),
-	// so this is bit-identical to the serial loop. NOTE: an earlier per-ROW parallelBuild
-	// channel dispatch measured slower (497µs seq vs 832µs pooled), but COARSE chunking (nw
-	// goroutines, ~len(x)/nw rows each — the shape gbmPredictSum already uses) amortizes the
-	// spawn and wins. Serial below a small work threshold.
-	predictRow := func(votes []int, i int) {
-		for k := range votes {
-			votes[k] = 0
-		}
-		for t, tree := range m.trees {
-			votes[treeVote[t][tree.root.predict(x[i]).predClass]]++
-		}
-		best, bc := 0, -1
-		for k, v := range votes {
-			if v > bc {
-				bc, best = v, k
-			}
-		}
-		out[i] = m.classes[best]
-	}
+	out := make([]int, len(x))
 	nw := runtime.GOMAXPROCS(0)
 	if nw > len(x) {
 		nw = len(x)
@@ -246,32 +198,77 @@ func (m *RandomForestClassifier) Predict(x [][]float64) ([]int, error) {
 	if nw <= 1 || len(x)*len(m.trees) < 1<<13 {
 		votes := make([]int, len(m.classes))
 		for i := range x {
-			predictRow(votes, i)
+			out[i] = m.vote(x[i], votes)
 		}
 		return out, nil
 	}
-	// Rows are CLAIMED in blocks, not dealt one equal chunk per worker. The GOMAXPROCS screen this
-	// change was made under is what selected it: this benchmark got SLOWER from 8 to 12 cores
-	// (139273 -> 165529 ns/op), the signature PS3011 names for efficiency-core imbalance, where a
-	// chunk landing on an E core sets the barrier. The scratch stays PER WORKER, allocated once
-	// outside the claim loop, so claiming costs nothing per claim.
+	// Workers claim blocks to balance different tree depths and core speeds.
 	const grain = 64
+	width := 1
+	if len(m.classes) > 2 {
+		// Walking one tree for several rows improves locality on multiclass
+		// batches. Limit the extra per-worker scratch to 256 vote counters.
+		width = max(1, min(16, 256/len(m.classes)))
+	}
 	var next atomic.Int64
 	_ = parallelBuild(nw, func(int) error {
-		//perfscan:ignore PS6008 Fit setup, one-time; build already parallelized
-		votes := make([]int, len(m.classes)) // per-worker scratch
+		//perfscan:ignore PS6008 one vote buffer per worker, reused across claimed rows
+		votes := make([]int, width*len(m.classes))
 		for {
 			lo := int(next.Add(grain)) - grain
 			if lo >= len(x) {
 				return nil
 			}
 			hi := min(lo+grain, len(x))
+			if width > 1 {
+				for ; lo+width <= hi; lo += width {
+					m.voteRows(x[lo:lo+width], out[lo:lo+width], votes)
+				}
+			}
 			for i := lo; i < hi; i++ {
-				predictRow(votes, i)
+				out[i] = m.vote(x[i], votes[:len(m.classes)])
 			}
 		}
 	})
 	return out, nil
+}
+
+// vote counts indices in the sorted class space shared by every bootstrap tree.
+func (m *RandomForestClassifier) vote(row []float64, votes []int) int {
+	clear(votes)
+	majority := len(m.trees)/2 + 1
+	for _, tree := range m.trees {
+		class := tree.root.predict(row).predClass
+		votes[class]++
+		if votes[class] == majority {
+			return m.classes[class]
+		}
+	}
+	return m.classes[mostVotes(votes)]
+}
+
+func (m *RandomForestClassifier) voteRows(x [][]float64, out, votes []int) {
+	clear(votes)
+	k := len(m.classes)
+	for _, tree := range m.trees {
+		for i, row := range x {
+			votes[i*k+tree.root.predict(row).predClass]++
+		}
+	}
+	for i := range x {
+		out[i] = m.classes[mostVotes(votes[i*k:(i+1)*k])]
+	}
+}
+
+// mostVotes resolves ties in favor of the first (lowest) class.
+func mostVotes(votes []int) int {
+	best := 0
+	for i := 1; i < len(votes); i++ {
+		if votes[i] > votes[best] {
+			best = i
+		}
+	}
+	return best
 }
 
 // --- regressor ----------------------------------------------------------------
