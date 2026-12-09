@@ -12184,17 +12184,37 @@ static int ensure_gpt_objective_graph(
         MPSGraphTensor* logits = [g matrixMultiplicationWithPrimaryTensor:norm
                                                           secondaryTensor:inputs[final + 2] name:nil];
         MPSGraphTensor* targetIndices = [g castTensor:inputs[1] toType:MPSDataTypeInt32 name:nil];
-        MPSGraphTensor* labels = [g oneHotWithIndicesTensor:targetIndices
-                                                 depth:(NSUInteger)vocab axis:1
-                                              dataType:MPSDataTypeFloat32
-                                               onValue:1.0 offValue:0.0 name:nil];
-        MPSGraphTensor* loss = [g softMaxCrossEntropyWithSourceTensor:logits
-                                                         labelsTensor:labels axis:1
-                                                        reductionType:MPSGraphLossReductionTypeMean
-                                                                 name:nil];
+        MPSGraphTensor *labels, *probabilities, *loss;
+        // The large-vocabulary loss shares shifted exponentials with the softmax gradient.
+        if (seq >= 64 && vocab >= 8192 && (uint64_t)seq * vocab >= (1u << 21)) {
+            MPSGraphTensor* targets = [g reshapeTensor:targetIndices withShape:@[@(seq), @1] name:nil];
+            MPSGraphTensor* classes = [g coordinateAlongAxis:1 withShape:@[@1, @(vocab)] name:nil];
+            labels = [g castTensor:[g equalWithPrimaryTensor:targets secondaryTensor:classes name:nil]
+                            toType:MPSDataTypeFloat32 name:nil];
+            MPSGraphTensor* peak = [g reductionMaximumWithTensor:logits axis:1 name:nil];
+            MPSGraphTensor* shifted = [g subtractionWithPrimaryTensor:logits secondaryTensor:peak name:nil];
+            MPSGraphTensor* exp = [g exponentWithTensor:shifted name:nil];
+            MPSGraphTensor* sum = [g reductionSumWithTensor:exp axis:1 name:nil];
+            probabilities = [g divisionWithPrimaryTensor:exp secondaryTensor:sum name:nil];
+            MPSGraphTensor* chosen = [g gatherAlongAxis:1 withUpdatesTensor:logits
+                                          indicesTensor:targets name:nil];
+            // Subtract first so a large common logit offset cancels before adding log(sum).
+            MPSGraphTensor* gap = [g subtractionWithPrimaryTensor:peak secondaryTensor:chosen name:nil];
+            MPSGraphTensor* losses = [g additionWithPrimaryTensor:gap
+                                                   secondaryTensor:[g logarithmWithTensor:sum name:nil] name:nil];
+            loss = [g meanOfTensor:losses axes:@[@0] name:nil];
+        } else {
+            labels = [g oneHotWithIndicesTensor:targetIndices
+                                                     depth:(NSUInteger)vocab axis:1
+                                                  dataType:MPSDataTypeFloat32
+                                                   onValue:1.0 offValue:0.0 name:nil];
+            loss = [g softMaxCrossEntropyWithSourceTensor:logits
+                                                             labelsTensor:labels axis:1
+                                                            reductionType:MPSGraphLossReductionTypeMean
+                                                                     name:nil];
+            probabilities = [g softMaxWithTensor:logits axis:1 name:nil];
+        }
         outputs[0] = [g reshapeTensor:loss withShape:@[@1] name:nil];
-
-        MPSGraphTensor* probabilities = [g softMaxWithTensor:logits axis:1 name:nil];
         MPSGraphTensor* invSeq = [g constantWithScalar:1.0 / (double)seq
                                               dataType:MPSDataTypeFloat32];
         MPSGraphTensor* dLogits = [g multiplicationWithPrimaryTensor:
