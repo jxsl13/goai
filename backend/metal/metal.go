@@ -4170,6 +4170,7 @@ func boolToCInt(b bool) C.int {
 }
 
 // DeviceBuffer is a host-visible GPU-resident buffer (ADR-0019 Phase 1, §T367).
+// Pass the pointer returned by the constructor and do not copy the buffer value.
 // Ordinary buffers hold f32. NewDeviceBufferF16Zeros creates the specialized f16
 // storage used only by the opt-in KV-cache path; arithmetic still accumulates in f32.
 type DeviceBuffer struct {
