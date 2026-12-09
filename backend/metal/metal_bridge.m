@@ -4818,6 +4818,95 @@ void mtl_host_gated_delta_step(void *state, void *next, const float *q, const fl
     }
 }
 
+typedef struct {
+    float *first;
+    float *second;
+    const float *query;
+    const float *key;
+    const float *value;
+    const float *decay;
+    const float *beta;
+    float *out;
+    int key_heads;
+    int value_heads;
+    int groups;
+} DeltaPairJob;
+
+static void delta_pair_heads(void *arg, size_t group) {
+    const DeltaPairJob *p = arg;
+    int begin = (int)((size_t)p->value_heads * group / p->groups);
+    int end = (int)((size_t)p->value_heads * (group + 1) / p->groups);
+    for (int h = begin; h < end; ++h) {
+        int base = (h % p->key_heads) * 128;
+        const float *k0 = p->key + base;
+        const float *k1 = k0 + p->key_heads * 128;
+        const float *q0 = p->query + base;
+        const float *q1 = q0 + p->key_heads * 128;
+        const float decay0 = p->decay[h], decay1 = p->decay[p->value_heads + h];
+        const float beta0 = p->beta[h], beta1 = p->beta[p->value_heads + h];
+
+        for (int row = h * 128; row < (h + 1) * 128; ++row) {
+            float *first = p->first + row * 128;
+            float *second = p->second + row * 128;
+            DeltaVector prediction0[4] = {0}, projection0[4] = {0};
+            DeltaVector prediction1[4] = {0}, projection1[4] = {0};
+
+            for (int j = 0; j < 128; j += 16) {
+#pragma clang loop unroll(full)
+                for (int lane = 0; lane < 4; ++lane) {
+                    int i = j + 4 * lane;
+                    DeltaVector scaled = delta_load(first + i) * decay0;
+                    prediction0[lane] = __builtin_elementwise_fma(scaled, delta_load(k0 + i), prediction0[lane]);
+                }
+            }
+
+            // Keep the first state for a rejected second token, and form its
+            // readout and the second prediction during this same row pass.
+            DeltaVector correction0 = (p->value[row] - delta_reduce(prediction0)) * beta0;
+            for (int j = 0; j < 128; j += 16) {
+#pragma clang loop unroll(full)
+                for (int lane = 0; lane < 4; ++lane) {
+                    int i = j + 4 * lane;
+                    DeltaVector updated = __builtin_elementwise_fma(delta_load(k0 + i), correction0,
+                                                                    delta_load(first + i) * decay0);
+                    memcpy(first + i, &updated, sizeof updated);
+                    projection0[lane] = __builtin_elementwise_fma(updated, delta_load(q0 + i), projection0[lane]);
+                    prediction1[lane] = __builtin_elementwise_fma(updated * decay1, delta_load(k1 + i), prediction1[lane]);
+                }
+            }
+            p->out[row] = delta_reduce(projection0);
+
+            int row1 = p->value_heads * 128 + row;
+            DeltaVector correction1 = (p->value[row1] - delta_reduce(prediction1)) * beta1;
+            for (int j = 0; j < 128; j += 16) {
+#pragma clang loop unroll(full)
+                for (int lane = 0; lane < 4; ++lane) {
+                    int i = j + 4 * lane;
+                    DeltaVector updated = __builtin_elementwise_fma(delta_load(k1 + i), correction1,
+                                                                    delta_load(first + i) * decay1);
+                    memcpy(second + i, &updated, sizeof updated);
+                    projection1[lane] = __builtin_elementwise_fma(updated, delta_load(q1 + i), projection1[lane]);
+                }
+            }
+            p->out[row1] = delta_reduce(projection1);
+        }
+    }
+}
+
+void mtl_host_gated_delta_pair(void *first, void *second, const float *query, const float *key,
+                               const float *value, const float *decay, const float *beta,
+                               float *out, int key_heads, int value_heads, int groups) {
+    id<MTLBuffer> first_buffer = (__bridge id<MTLBuffer>)first;
+    id<MTLBuffer> second_buffer = (__bridge id<MTLBuffer>)second;
+    DeltaPairJob job = {first_buffer.contents, second_buffer.contents, query, key, value, decay, beta,
+                        out, key_heads, value_heads, groups};
+    if (groups == 1) {
+        delta_pair_heads(&job, 0);
+    } else {
+        dispatch_apply_f(groups, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), &job, delta_pair_heads);
+    }
+}
+
 int mtl_gated_delta_available(const char *source, size_t sourceLen) {
     id<MTLComputePipelineState> p = gated_delta_pipeline(source, sourceLen);
     return p && p.threadExecutionWidth >= 4 && p.maxTotalThreadsPerThreadgroup >= 64;

@@ -4,6 +4,7 @@ package metal
 
 import (
 	"math"
+	"math/rand/v2"
 	"testing"
 )
 
@@ -354,5 +355,142 @@ func TestGatedDelta128PreservesSpeculativeParent(t *testing.T) {
 	compare(read(parent), read(reference))
 	if err := parent.StepGatedDelta128Into(nil, got, q, k, v, g, b); err == nil {
 		t.Fatal("accepted missing destination state")
+	}
+}
+
+func TestGatedDeltaPair128RetainsBothSpeculativeStates(t *testing.T) {
+	if !Available() {
+		t.Skip("no Metal device")
+	}
+	const width, keyHeads, heads = 128, 2, 6
+	rng := rand.New(rand.NewPCG(337, 73))
+	values := func(n int, center, radius float32) []float32 {
+		x := make([]float32, n)
+		for i := range x {
+			x[i] = center + radius*(2*rng.Float32()-1)
+		}
+		return x
+	}
+	initial := values(heads*width*width, 0, 0.03)
+	upload := func(data []float32) *DeviceBuffer {
+		t.Helper()
+		b, err := NewDeviceBufferF32(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(b.Release)
+		return b
+	}
+	same := func(name string, got, want []float32) {
+		t.Helper()
+		for i, v := range got {
+			if math.Float32bits(v) != math.Float32bits(want[i]) {
+				t.Fatalf("%s[%d] = %08x, want %08x", name, i, math.Float32bits(v), math.Float32bits(want[i]))
+			}
+		}
+	}
+	read := func(b *DeviceBuffer) []float32 {
+		t.Helper()
+		x := make([]float32, len(initial))
+		if err := b.DownloadF32(x); err != nil {
+			t.Fatal(err)
+		}
+		return x
+	}
+	first, second := upload(initial), upload(initial)
+	refFirst, refSecond := upload(initial), upload(initial)
+	// Alternate rejection and acceptance so both state checkpoints are consumed.
+	for step, workers := range []int{1, 4, 8, 2} {
+		q, k := values(2*keyHeads*width, 0, .1), values(2*keyHeads*width, 0, .1)
+		v := values(2*heads*width, 0, .9)
+		decay, beta := values(2*heads, .7, .25), values(2*heads, .4, .32)
+		got, want := make([]float32, len(v)), make([]float32, len(v))
+		kh, vh := keyHeads*width, heads*width
+		if err := refFirst.StepGatedDelta128(want[:vh], q[:kh], k[:kh], v[:vh], decay[:heads], beta[:heads]); err != nil {
+			t.Fatal(err)
+		}
+		if err := refFirst.StepGatedDelta128Into(refSecond, want[vh:], q[kh:], k[kh:], v[vh:], decay[heads:], beta[heads:]); err != nil {
+			t.Fatal(err)
+		}
+		if err := first.StepGatedDeltaPair128(second, got, q, k, v, decay, beta, workers); err != nil {
+			t.Fatal(err)
+		}
+		same("readout", got, want)
+		same("first state", read(first), read(refFirst))
+		same("second state", read(second), read(refSecond))
+		if step == 0 {
+			if first.StepGatedDeltaPair128(first, got, q, k, v, decay, beta, 1) == nil {
+				t.Fatal("accepted aliased state")
+			}
+			if first.StepGatedDeltaPair128(nil, got, q, k, v, decay, beta, 1) == nil {
+				t.Fatal("accepted missing destination")
+			}
+			if first.StepGatedDeltaPair128(second, got[:vh], q, k, v, decay, beta, 1) == nil {
+				t.Fatal("accepted short output")
+			}
+			if first.StepGatedDeltaPair128(second, got, q, k, v, decay, beta, 0) == nil {
+				t.Fatal("accepted zero workers")
+			}
+		}
+		if step%2 == 1 {
+			first, second = second, first
+			refFirst, refSecond = refSecond, refFirst
+		}
+	}
+}
+
+func BenchmarkGatedDeltaPair128(b *testing.B) {
+	if !Available() {
+		b.Skip("no Metal device")
+	}
+	const width, keyHeads, heads = 128, 16, 32
+	rng := rand.New(rand.NewPCG(337, 73))
+	makeValues := func(n int, scale float32) []float32 {
+		x := make([]float32, n)
+		for i := range x {
+			x[i] = scale * (2*rng.Float32() - 1)
+		}
+		return x
+	}
+	initial := makeValues(heads*width*width, 0.03)
+	q, k := makeValues(2*keyHeads*width, .05), makeValues(2*keyHeads*width, .05)
+	v := makeValues(2*heads*width, .8)
+	decay, beta := make([]float32, 2*heads), make([]float32, 2*heads)
+	for i := range decay {
+		decay[i] = 0.92
+		beta[i] = 0.4
+	}
+	for _, tc := range []struct {
+		name    string
+		workers int
+	}{{"TwoSteps", 0}, {"Fused1", 1}, {"Fused8", 8}} {
+		b.Run(tc.name, func(b *testing.B) {
+			first, err := NewDeviceBufferF32(initial)
+			if err != nil {
+				b.Fatal(err)
+			}
+			defer first.Release()
+			second, err := NewDeviceBufferF32(initial)
+			if err != nil {
+				b.Fatal(err)
+			}
+			defer second.Release()
+			out := make([]float32, len(v))
+			kh, vh := keyHeads*width, heads*width
+			b.ReportAllocs()
+			for b.Loop() {
+				if tc.workers == 0 {
+					if err := first.StepGatedDelta128(out[:vh], q[:kh], k[:kh], v[:vh], decay[:heads], beta[:heads]); err != nil {
+						b.Fatal(err)
+					}
+					if err := first.StepGatedDelta128Into(second, out[vh:], q[kh:], k[kh:], v[vh:], decay[heads:], beta[heads:]); err != nil {
+						b.Fatal(err)
+					}
+				} else if err := first.StepGatedDeltaPair128(second, out, q, k, v, decay, beta, tc.workers); err != nil {
+					b.Fatal(err)
+				}
+				first, second = second, first
+			}
+		})
 	}
 }

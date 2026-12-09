@@ -173,14 +173,46 @@ func (state *DeviceBuffer) StepGatedDelta128Into(next *DeviceBuffer, dst, query,
 		len(key)%width != 0 || len(query) != len(key) || len(value) != heads*width || len(dst) != len(value) || len(beta) != heads {
 		return errors.New("metal: invalid gated delta step dimensions")
 	}
-	validState := func(b *DeviceBuffer) bool {
-		return b != nil && b.handle != nil && b.bytes == 4 && b.n >= heads*width*width
-	}
-	if !validState(state) || !validState(next) {
+	if !state.validGatedDeltaState(heads) || !next.validGatedDeltaState(heads) {
 		return errors.New("metal: gated delta step requires sufficient live float32 state")
 	}
 	C.mtl_host_gated_delta_step(state.handle, next.handle, (*C.float)(&query[0]), (*C.float)(&key[0]), (*C.float)(&value[0]), (*C.float)(&decay[0]), (*C.float)(&beta[0]), (*C.float)(&dst[0]), C.int(keyHeads), C.int(heads))
 	runtime.KeepAlive(next)
 	runtime.KeepAlive(state)
 	return nil
+}
+
+// StepGatedDeltaPair128 evaluates two consecutive tokens on the CPU. Input and
+// output slices use token-major order and the head layout of [DeviceBuffer.StepGatedDelta128].
+// On return, state holds the state after the first token and next holds the
+// state after both. Finish pending GPU work on both buffers before calling.
+// The caller must own the two distinct buffers exclusively and dst must not
+// overlap any input. workers bounds the number of concurrent head groups.
+func (state *DeviceBuffer) StepGatedDeltaPair128(next *DeviceBuffer, dst, query, key, value, decay, beta []float32, workers int) error {
+	const tokens = 2
+	const width = 128
+	heads := len(decay) / tokens
+	keyHeads := len(key) / (tokens * width)
+	if workers < 1 || heads == 0 || heads > math.MaxInt32/(width*width) ||
+		len(decay) != tokens*heads || keyHeads == 0 || heads%keyHeads != 0 ||
+		len(key) != tokens*keyHeads*width || len(query) != len(key) ||
+		len(value) != tokens*heads*width || len(dst) != len(value) || len(beta) != len(decay) {
+		return errors.New("metal: invalid gated delta pair dimensions or worker limit")
+	}
+	if !state.validGatedDeltaState(heads) || !next.validGatedDeltaState(heads) || state.handle == next.handle {
+		return errors.New("metal: gated delta pair requires distinct live float32 states of sufficient size")
+	}
+	groups := min(workers, heads, runtime.GOMAXPROCS(0))
+	C.mtl_host_gated_delta_pair(state.handle, next.handle,
+		(*C.float)(&query[0]), (*C.float)(&key[0]), (*C.float)(&value[0]),
+		(*C.float)(&decay[0]), (*C.float)(&beta[0]), (*C.float)(&dst[0]),
+		C.int(keyHeads), C.int(heads), C.int(groups))
+	runtime.KeepAlive(state)
+	runtime.KeepAlive(next)
+	return nil
+}
+
+func (state *DeviceBuffer) validGatedDeltaState(heads int) bool {
+	const width = 128
+	return state != nil && state.handle != nil && state.bytes == 4 && state.n >= heads*width*width
 }
