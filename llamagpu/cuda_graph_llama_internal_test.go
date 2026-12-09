@@ -3,6 +3,7 @@
 package llamagpu
 
 import (
+	"math"
 	"os"
 	"testing"
 	"time"
@@ -13,6 +14,41 @@ import (
 )
 
 const glModelPath = "../models/tinyllama-1.1b-chat-q8_0.gguf"
+
+func TestDownloadLastLogitRow(t *testing.T) {
+	if !cuda.Available() {
+		t.Skip("cuda: no CUDA-capable device")
+	}
+	const vocab = 5
+	last := []float32{-3.5, math.Float32frombits(0x80000000), 0.125, math.Float32frombits(0x7fc01234), 9}
+	for _, rows := range []int{1, 3} {
+		matrix := make([]float32, rows*vocab)
+		for i := range matrix {
+			matrix[i] = float32(i + 100)
+		}
+		copy(matrix[(rows-1)*vocab:], last)
+		d, err := cuda.NewDeviceF32(rows, vocab)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(d.Free)
+		if err := d.UploadF32(matrix); err != nil {
+			t.Fatal(err)
+		}
+		got, err := downloadLastLogitRow(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != vocab {
+			t.Fatalf("rows=%d: got %d logits, want %d", rows, len(got), vocab)
+		}
+		for i, want := range last {
+			if math.Float32bits(got[i]) != math.Float32bits(want) {
+				t.Fatalf("rows=%d column=%d: got bits %08x, want %08x", rows, i, math.Float32bits(got[i]), math.Float32bits(want))
+			}
+		}
+	}
+}
 
 // generateEager decodes greedily using stepEager for EVERY token (no graph) — the reference the
 // graph path must reproduce exactly.

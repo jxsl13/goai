@@ -424,12 +424,21 @@ func (gd *GraphLlamaDecoder) prefillForward(tokens []int) ([]float32, error) {
 	if err = gd.rec.Wait(); err != nil {
 		return nil, err
 	}
-	full, err := dlM.ToHost()
+	return downloadLastLogitRow(dlM)
+}
+
+// Keep the batched head's arithmetic and copy only the row consumed by generation.
+func downloadLastLogitRow(logits *cuda.DeviceF32) ([]float32, error) {
+	vocab := logits.Cols()
+	row, err := logits.View((logits.Rows()-1)*vocab, 1, vocab)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("llamagpu: view last CUDA logit row: %w", err)
 	}
-	fs := full.Storage().F32()
-	return fs[(m-1)*gd.vocab:], nil // last row = logits for the first generated token
+	out := make([]float32, vocab)
+	if err := row.DownloadF32(out); err != nil {
+		return nil, fmt.Errorf("llamagpu: download last CUDA logit row: %w", err)
+	}
+	return out, nil
 }
 
 // stepEager runs one full decode step (embedding token at pos), executing eagerly, and returns the
