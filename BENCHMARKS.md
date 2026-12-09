@@ -1267,6 +1267,25 @@ Pro and same 668,788,096-byte file. The open row is startup/API latency, not dis
 throughput. The explicit handle must remain open while any tensor view is used.
 Evidence: `internal/benchcompare/leadership/evidence/m2-gguf-openraw-mmap-20260821`.
 
+**Qwen4-35B-A3B Q4_K_M, three shards (December 9, 2026).** On an Apple M2 Pro, GoAI
+(`833c13d08`, Go 1.27.5) opened the mapped model and indexed its 882 tensors in
+15.302 ms. The mapped C++ reader from llama.cpp b13120 took 19.170 ms (1.25× the
+GoAI latency). Both consumed identical model metadata, tokenizer arrays and tensor
+descriptors. The file-based C++ control returns descriptors without payload views.
+
+| Native reader | Open and index | Open through canonical digests |
+|---|---:|---:|
+| GoAI `gguf.OpenRawModel` | 15.302 ms | 24.948 ms |
+| llama.cpp `gguf_init_from_buffer` on mmap | 19.170 ms | 32.915 ms |
+| llama.cpp `gguf_init_from_file` header control | 42.722 ms | 56.466 ms |
+
+Each native median uses 12 fresh processes with warm headers. In a separate
+eight-block comparison on the same files, GoAI took 14.668 ms to open and 23.643 ms
+through digest. Python's `gguf.GGUFReader` 0.19.0 took 4,133.697 ms and
+4,234.109 ms respectively. The 32.89 GB of encoded weights remained on file-backed
+storage. Cold payload reads, GPU upload and inference are outside the timed interval.
+[Raw timings, input hashes, drivers and reproduction](internal/benchcompare/leadership/evidence/m2-gguf-sharded-readers-20261209/README.md).
+
 **Safetensors single-tensor loading.** On the same M2 Pro, GoAI now validates one selected entry
 and reads common little-endian dtypes directly into final tensor storage. The old path allocated
 the payload, rebuilt a synthetic one-tensor container, parsed it again, and copied the payload a

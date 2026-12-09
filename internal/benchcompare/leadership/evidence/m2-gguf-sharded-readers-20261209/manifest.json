@@ -1,0 +1,94 @@
+{
+  "date": "2026-12-09",
+  "host": {
+    "cpu": "Apple M2 Pro",
+    "os": "macOS 27.0.1 (26A434)",
+    "arch": "arm64"
+  },
+  "goai": {
+    "commit": "833c13d08ab3e718c53005aa9f6a672bb7f1484e",
+    "go": "go1.27.5",
+    "CGO_ENABLED": "1",
+    "GOEXPERIMENT": "simd"
+  },
+  "llama_cpp": {
+    "tag": "b13120",
+    "commit": "1352b6e50fec1ad22dbeb400da6966e391ca7d4e",
+    "asset_name": "llama-b13120-bin-macos-arm64.tar.gz",
+    "asset_sha256": "9c93ded76e4f61f1cbef6c81bf7b0578280c48c7c2f0c56e53377d3890f71226",
+    "libggml_base_1_2_0_dylib_sha256": "044135841c712e195db42d901a3ba53859d5b5c6b01ba3e7c9be4552a498b3a5",
+    "headers_sha256": {
+      "ggml.h": "2c37ae7e63c6b1db28891fea892d5001d24c27b9bc13dfad8b487f3909b2ba35",
+      "gguf.h": "108cb431b4e2c04e1ff1f1f21a8588a019da7d1f24ceca610d0d1ff0e24769fa"
+    }
+  },
+  "python": {
+    "version": "3.14.7",
+    "numpy": "2.5.5",
+    "gguf": "0.19.0",
+    "gguf_wheel_sha256": "70bcd10edfe697fb2dad6e40af2234b9d8ece9a41a99761405121ebda1c3c1cd"
+  },
+  "model": {
+    "repo": "ggml-org/Qwen4-35B-A3B-GGUF",
+    "revision": "a13293c9b6e09d4a3d767b3f5cad8e0b8491eb11",
+    "shards": [
+      {
+        "file": "Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf",
+        "bytes": 10948032,
+        "sha256": "3541f3a49fa532033534566924d059f408365636fb0bb7e43743e3a1868e972c",
+        "tensors": 0,
+        "keys": 63,
+        "header_bytes": 10948001,
+        "data_offset": 10948032
+      },
+      {
+        "file": "Qwen4-35B-A3B-Q4_K_M-00002-of-00003.gguf",
+        "bytes": 27989660224,
+        "sha256": "5adee87dac6970b651dae0221d822f8ffbe99f3dbd49b9f654c750ae091a0634",
+        "tensors": 118,
+        "keys": 3,
+        "header_bytes": 8753,
+        "data_offset": 8768
+      },
+      {
+        "file": "Qwen4-35B-A3B-Q4_K_M-00003-of-00003.gguf",
+        "bytes": 4897230240,
+        "sha256": "70d8ede707bb6c36bdd91c3d728b76378e61a991177cdcc7b65bee70dde5f5e7",
+        "tensors": 764,
+        "keys": 3,
+        "header_bytes": 48022,
+        "data_offset": 48032
+      }
+    ]
+  },
+  "oracle": {
+    "metadata_sha256": "582817a8e37ac917aa64a036165cc6417a2682a97e8847d31d69688fc983f5e6",
+    "tokenizer_sha256": "442e847af67c8bc3da51e8345dda8b5f778e9199cded2b4f62d981b320edbe8e",
+    "tensors_sha256": "9918ebebe8af90eb0e8df70f51e000027069a50d582ec2287a3b5d2d75b177e9",
+    "keys": 63,
+    "tensors": 882,
+    "weight_bytes": 32886833664,
+    "endpoint_order": [
+      "view_output.weight",
+      "view_per_layer_token_embd.weight"
+    ],
+    "endpoint_concat_sha256": "0f3f043e2373db42213d071d3392b177d054459419aee7dcc6971af43f0b85fa",
+    "architecture": "qwen4exp",
+    "blocks": "40",
+    "tokens": "248320",
+    "merges": "247587",
+    "token_types": "248320"
+  },
+  "campaigns": {
+    "native": {
+      "measured_processes_per_reader": 12,
+      "warmups_per_reader": 1,
+      "order": "All six permutations of Go, C++ file and C++ mapped, twice."
+    },
+    "go_python": {
+      "measured_processes_per_reader": 8,
+      "warmups_per_reader": 1,
+      "order": "Go/Python paired by block in a separate four-reader campaign; only these two arms are retained here. The original slot is preserved in the CSV."
+    }
+  }
+}
