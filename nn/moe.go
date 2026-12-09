@@ -45,6 +45,10 @@ func TopKGating(gateLogits []float64, k int) (experts []int, weights []float64) 
 		probs = make([]float64, n)
 	}
 	sum := simd.ExpSumF64Exact(probs, gateLogits, m)
+	// Sparse rows usually reject most experts at the cutoff; normalize dense rows in bulk.
+	if k <= 16 && k <= n/16 && !math.IsNaN(sum) {
+		return topSoftmaxExperts(probs, sum, k)
+	}
 	for i := range probs {
 		probs[i] /= sum
 	}
@@ -60,6 +64,43 @@ func TopKGating(gateLogits []float64, k int) (experts []int, weights []float64) 
 		weights[i] = probs[e] / wsum // renormalized over the selected experts
 	}
 	return experts, weights
+}
+
+// topSoftmaxExperts compares most exponentials before division. Dividing by the
+// positive softmax sum preserves order but can turn distinct values into ties.
+// Rank candidates by their rounded probabilities to retain the earlier ID on ties.
+func topSoftmaxExperts(exps []float64, sum float64, k int) ([]int, []float64) {
+	ids := make([]int, 0, k)
+	weights := make([]float64, k)
+	cutoff := -1.0 // every exponential is nonnegative
+	for id, exp := range exps {
+		if exp <= cutoff {
+			continue
+		}
+		p := exp / sum
+		if len(ids) < k {
+			ids = append(ids, id)
+		} else if p <= weights[k-1] {
+			continue
+		}
+		j := len(ids) - 1
+		for j > 0 && p > weights[j-1] {
+			ids[j], weights[j] = ids[j-1], weights[j-1]
+			j--
+		}
+		ids[j], weights[j] = id, p
+		if len(ids) == k {
+			cutoff = exps[ids[k-1]]
+		}
+	}
+	var selectedSum float64
+	for _, p := range weights {
+		selectedSum += p
+	}
+	for i := range weights {
+		weights[i] /= selectedSum
+	}
+	return ids, weights
 }
 
 // topExpertIndices keeps earlier expert indices first on ties.
