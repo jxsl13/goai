@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/internal/hostmoe"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -22,10 +23,13 @@ type kernelKey struct {
 
 // Backend is the optimized CPU backend. Synchronous, so Synchronize is a no-op.
 type Backend struct {
+	hostExpertKernels
 	table map[kernelKey]backend.Kernel
 }
 
 var std = &Backend{table: make(map[kernelKey]backend.Kernel)}
+
+type hostExpertKernels = hostmoe.Provider[*Backend]
 
 func init() { backend.RegisterDefault(std) }
 
