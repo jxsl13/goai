@@ -177,17 +177,30 @@ func (d *BatchedDecoderF16) Close() {
 }
 
 // Logits runs one ragged batched decode step and returns the on-device f32 logits [B, vocab]. active[b]
-// is the sequence for row b (at position active[b].Len()); toks[b] is its new token. Each sequence's K/V
-// for this token is appended to its paged cache. The caller owns the returned buffer (Free it). Use
-// Decode for greedy tokens directly.
+// is the sequence for row b (at position active[b].Len()); toks[b] is its new token. Each sequence
+// must appear only once in active. The step appends its new K/V to its paged cache. The caller owns
+// the returned buffer (Free it). Use Decode for greedy tokens directly.
 func (d *BatchedDecoderF16) Logits(active []*BatchedSeq, toks []int32) (*cuda.DeviceF32, error) {
 	B := len(active)
 	if B == 0 || len(toks) != B {
 		return nil, fmt.Errorf("llamagpu: Logits: %d seqs, %d toks", B, len(toks))
 	}
 	positions := make([]int32, B)
-	for b := range active {
-		positions[b] = int32(active[b].Len())
+	seen := make(map[*cuda.SeqKV]struct{}, B)
+	for b, seq := range active {
+		if seq == nil {
+			return nil, fmt.Errorf("llamagpu: Logits: nil sequence at row %d", b)
+		}
+		if len(seq.kv) == 0 || len(seq.kv) != len(d.layers) {
+			return nil, fmt.Errorf("llamagpu: Logits: sequence at row %d has %d KV layers, want %d", b, len(seq.kv), len(d.layers))
+		}
+		// Copies of a BatchedSeq share every layer's KV handle.
+		first := seq.kv[0]
+		if _, ok := seen[first]; ok {
+			return nil, fmt.Errorf("llamagpu: Logits: repeated sequence at row %d", b)
+		}
+		seen[first] = struct{}{}
+		positions[b] = int32(first.Len())
 	}
 	xf, err := d.emb.Embed(toks)
 	if err != nil {
@@ -244,10 +257,20 @@ func (d *BatchedDecoderF16) Logits(active []*BatchedSeq, toks []int32) (*cuda.De
 			dv.Free()
 			return nil, err
 		}
-		dkf, _ := dk.ToF32()
-		dvf, _ := dv.ToF32()
+		dkf, err := dk.ToF32()
 		dk.Free()
+		if err != nil {
+			dq.Free()
+			dv.Free()
+			return nil, err
+		}
+		dvf, err := dv.ToF32()
 		dv.Free()
+		if err != nil {
+			dq.Free()
+			dkf.Free()
+			return nil, err
+		}
 		for b := range layerSeqs {
 			if err := layerSeqs[b].Reserve1(); err != nil {
 				dq.Free()
@@ -256,31 +279,37 @@ func (d *BatchedDecoderF16) Logits(active []*BatchedSeq, toks []int32) (*cuda.De
 				return nil, err
 			}
 		}
-		viewPre, err := d.pools[li].UploadBatchView(layerSeqs)
+		view, err := d.pools[li].UploadBatchView(layerSeqs)
 		if err != nil {
 			dq.Free()
 			dkf.Free()
 			dvf.Free()
 			return nil, err
 		}
-		err = d.pools[li].AppendBatched(layerSeqs, dkf, dvf, viewPre)
-		viewPre.Free()
+		err = d.pools[li].AppendBatchedDev(dkf, dvf, view)
 		dkf.Free()
 		dvf.Free()
 		if err != nil {
 			dq.Free()
+			view.Free()
 			return nil, err
 		}
-		viewPost, err := d.pools[li].UploadBatchView(layerSeqs)
-		if err != nil {
+		// Reserve1 included the append slot in the uploaded page table.
+		// Attention needs only the new per-sequence lengths on the same stream.
+		if err := view.BumpLens(1); err != nil {
 			dq.Free()
+			view.Free()
 			return nil, err
 		}
-		dqf, _ := dq.ToF32()
+		dqf, err := dq.ToF32()
 		dq.Free()
-		da, err := d.pools[li].BatchedDecodeAttnViewGQA(dqf, viewPost, d.heads, d.kv)
+		if err != nil {
+			view.Free()
+			return nil, err
+		}
+		da, err := d.pools[li].BatchedDecodeAttnViewGQA(dqf, view, d.heads, d.kv)
 		dqf.Free()
-		viewPost.Free()
+		view.Free()
 		if err != nil {
 			return nil, err
 		}
@@ -348,6 +377,12 @@ func (d *BatchedDecoderF16) Logits(active []*BatchedSeq, toks []int32) (*cuda.De
 	nh.Free()
 	if err != nil {
 		return nil, err
+	}
+	// Commit all layers together. A failed step can overwrite its reserved slots on retry.
+	for _, seq := range active {
+		for _, kv := range seq.kv {
+			kv.Advance(1)
+		}
 	}
 	return lg, nil
 }
