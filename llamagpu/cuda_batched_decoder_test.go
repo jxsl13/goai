@@ -3,8 +3,10 @@
 package llamagpu_test
 
 import (
+	"math"
 	"testing"
 
+	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/backend/cuda"
 	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/llamagpu"
@@ -12,6 +14,72 @@ import (
 )
 
 const b4ModelPath = "../models/tinyllama-1.1b-chat-q8_0.gguf"
+
+func TestBatchedDecoderF16RaggedPageBoundary(t *testing.T) {
+	if !cuda.Available() {
+		t.Skip("no CUDA device")
+	}
+	cfg := nlp.LlamaConfig{Vocab: 64, Ctx: 32, Dim: 128, Heads: 2, KVHeads: 1, Layers: 2,
+		Hidden: 256, Eps: 1e-5, RopeBase: 10000}
+	m, err := nlp.NewLlama(cfg, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dec, err := llamagpu.NewBatchedDecoderF16(m, 2, cfg.Ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dec.Close()
+	a, b := dec.NewSequence(), dec.NewSequence()
+	defer a.Release()
+	defer b.Release()
+	refA, refB := m.NewCache(), m.NewCache()
+	ctx := backend.NewContext().WithBackend(backend.Reference())
+	step := func(seqs []*llamagpu.BatchedSeq, refs []*nlp.LlamaCache, toks []int32) {
+		t.Helper()
+		out, err := dec.Logits(seqs, toks)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer out.Free()
+		got := make([]float32, len(seqs)*cfg.Vocab)
+		if err := out.DownloadF32(got); err != nil {
+			t.Fatal(err)
+		}
+		for row, ref := range refs {
+			pos := ref.Len()
+			want, err := m.DecodeStep(ctx, ref, int(toks[row]), pos)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if n := seqs[row].Len(); n != pos+1 {
+				t.Fatalf("row %d length = %d, want %d", row, n, pos+1)
+			}
+			for j, x := range got[row*cfg.Vocab : (row+1)*cfg.Vocab] {
+				y := want.AtF64(0, j)
+				if !(math.Abs(float64(x)-y) <= 0.03*math.Max(1, math.Abs(y))) {
+					t.Fatalf("row %d position %d logit %d = %g, want %g", row, pos, j, x, y)
+				}
+			}
+		}
+	}
+	for pos := range 16 {
+		step([]*llamagpu.BatchedSeq{a}, []*nlp.LlamaCache{refA}, []int32{int32(pos)})
+	}
+	alias := *a
+	for _, invalid := range []*llamagpu.BatchedSeq{a, &alias, {}, nil} {
+		if out, err := dec.Logits([]*llamagpu.BatchedSeq{a, invalid}, []int32{16, 17}); err == nil {
+			out.Free()
+			t.Fatal("invalid batch accepted")
+		}
+		if a.Len() != 16 {
+			t.Fatalf("rejected batch advanced the sequence to %d", a.Len())
+		}
+	}
+	// B needs its first page and A its second. Reverse the order on the next step.
+	step([]*llamagpu.BatchedSeq{b, a}, []*nlp.LlamaCache{refB, refA}, []int32{33, 16})
+	step([]*llamagpu.BatchedSeq{a, b}, []*nlp.LlamaCache{refA, refB}, []int32{17, 34})
+}
 
 // TestBatchedDecoderF16Ragged exercises the production BatchedDecoderF16 end-to-end (construct from a
 // real model, NewSequence, ragged Decode with mid-stream admit, Close) and proves it's per-sequence
