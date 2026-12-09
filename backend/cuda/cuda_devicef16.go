@@ -151,6 +151,29 @@ func (d *DeviceF16) RoPERagged(inv *DeviceF32, positions []int32, attrs backend.
 	return nil
 }
 
+// RoPEAtBatchLengths rotates row i in place at the current device length of row i
+// in view. Queue it before BumpLens to rotate the new token at its zero-based
+// position. The rotation and subsequent view operations run on the same stream.
+// inv is the [1, headDim/2] table and posDiv is the position divisor from
+// backend.RoPEFreqs. All buffers remain caller-owned.
+func (d *DeviceF16) RoPEAtBatchLengths(view *PagedBatchView, inv *DeviceF32, heads int, posDiv float64) error {
+	if d == nil || d.ptr == nil || view == nil || view.dsl == nil || inv == nil || inv.ptr == nil {
+		return fmt.Errorf("cuda: RoPEAtBatchLengths needs live activation, batch view and frequency buffers")
+	}
+	if d.rows != view.batch || heads <= 0 || d.cols%heads != 0 || !(posDiv > 0) {
+		return fmt.Errorf("cuda: RoPEAtBatchLengths: activation [%d,%d], batch %d, heads %d, position divisor %g",
+			d.rows, d.cols, view.batch, heads, posDiv)
+	}
+	hd := d.cols / heads
+	if hd%2 != 0 || inv.rows != 1 || inv.cols != hd/2 {
+		return fmt.Errorf("cuda: RoPEAtBatchLengths: head dimension %d, frequency table [%d,%d]", hd, inv.rows, inv.cols)
+	}
+	if rc := C.cu_rope_f16_dpos_arr(d.ptr, inv.ptr, C.int(d.rows), C.int(heads), C.int(hd), view.dsl, C.double(posDiv)); rc != 0 {
+		return fmt.Errorf("cuda: RoPEAtBatchLengths failed (code %d)", int(rc))
+	}
+	return nil
+}
+
 // SwiGLU applies gate = silu(gate)·up in place.
 func (d *DeviceF16) SwiGLU(up *DeviceF16) error {
 	if up.rows != d.rows || up.cols != d.cols {
