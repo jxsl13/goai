@@ -108,6 +108,46 @@ func TestSparseRouterMatchesStableSort(t *testing.T) {
 	}
 }
 
+func TestTopKGatingRoundedCutoff(t *testing.T) {
+	// exp(-745) is a positive subnormal, but after division by 2 its
+	// probability ties exp(-Inf). The earlier expert keeps the third slot.
+	for _, n := range []int{47, 48, 49, 256, 257} {
+		logits := make([]float64, n)
+		for i := range logits {
+			logits[i] = -745
+		}
+		logits[0], logits[1], logits[2] = 0, 0, math.Inf(-1)
+		ids, weights := nn.TopKGating(logits, 3)
+		if !slices.Equal(ids, []int{0, 1, 2}) || !slices.Equal(weights, []float64{0.5, 0.5, 0}) {
+			t.Errorf("%d experts: got IDs %v and weights %v", n, ids, weights)
+		}
+	}
+}
+
+func TestTopKGatingAdjacentNormalProbabilities(t *testing.T) {
+	logits := make([]float64, 128)
+	for i := 7; i < len(logits); i++ {
+		logits[i] = math.Inf(-1)
+	}
+	// Adjacent logits near this value can have distinct exponentials that
+	// become equal normal probabilities when divided by the common sum.
+	logits[5] = -0x1.14p-3
+	logits[6] = math.Nextafter(logits[5], 0)
+	a, b := math.Exp(logits[5]), math.Exp(logits[6])
+	sum := 5.0 + a + b
+	first, second := 5, 6
+	if b/sum > a/sum {
+		first, second = second, first
+	}
+	for _, k := range []int{6, 7} {
+		ids, _ := nn.TopKGating(logits, k)
+		want := []int{0, 1, 2, 3, 4, first, second}
+		if !slices.Equal(ids, want[:k]) {
+			t.Errorf("k=%d: IDs %v, want %v", k, ids, want[:k])
+		}
+	}
+}
+
 func BenchmarkTopKGating256x8(b *testing.B) {
 	rng := rand.New(rand.NewPCG(123, 456))
 	var logits [64][256]float64
