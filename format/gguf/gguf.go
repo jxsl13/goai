@@ -166,6 +166,9 @@ func (rd *reader) str() (string, error) {
 	if n > maxMetadataString {
 		return "", fmt.Errorf("gguf: unreasonable string length %d", n)
 	}
+	if n > 64<<10 && rd.r != nil {
+		return rd.longStreamString(int(n))
+	}
 	// Read into the reader's own scratch and convert once. The old form allocated the byte
 	// slice AND the string; only the string survives the call, so the slice was pure churn.
 	if cap(rd.sbuf) < int(n) {
@@ -240,18 +243,30 @@ func (rd *reader) valueDepth(vt uint32, depth int) (any, error) {
 		if n > 1<<24 {
 			return nil, fmt.Errorf("gguf: unreasonable array length %d", n)
 		}
-		capacity := min(n, 1024) // A stream's element count is still unverified.
-		if rd.mapped != nil && n > capacity && depth < 64 {
+		capacity := min(n, 1024)
+		if n > capacity && depth < 64 {
 			if et == vtString {
-				values, err := rd.mappedStrings(int(n))
+				var values []any
+				if rd.mapped != nil {
+					values, err = rd.mappedStrings(int(n))
+				} else {
+					values, err = rd.streamStringArray(int(n))
+				}
 				if err != nil {
 					return nil, err
 				}
 				return values, nil
 			}
-			// A fixed-width array can be sized as soon as its bytes are present.
 			if et < uint32(len(metadataWidths)) && metadataWidths[et] != 0 {
 				width := int(metadataWidths[et])
+				if rd.mapped == nil {
+					values, err := rd.streamFixedArray(et, int(n), width)
+					if err != nil {
+						return nil, err
+					}
+					return values, nil
+				}
+				// A fixed-width mapped array can be sized as soon as its bytes are present.
 				remaining := len(rd.mapped) - int(rd.n)
 				if n > uint64(remaining/width) {
 					return nil, shortRead(remaining % width)
