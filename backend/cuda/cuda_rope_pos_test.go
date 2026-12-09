@@ -10,6 +10,82 @@ import (
 	"github.com/jxsl13/goai/backend/cuda"
 )
 
+func TestRoPEAtBatchLengths(t *testing.T) {
+	if !cuda.Available() {
+		t.Skip("no CUDA device")
+	}
+	const heads, hd = 2, 8
+	positions := []int32{16, 0, 9}
+	pool, err := cuda.NewPagedKVPool(4, 16, hd)
+	mustTB(t, err)
+	defer pool.Free()
+	seqs := make([]*cuda.SeqKV, len(positions))
+	for row, pos := range positions {
+		s := pool.NewSeqKV()
+		defer s.Release()
+		for range pos {
+			mustTB(t, s.Reserve1())
+			s.Advance(1)
+		}
+		mustTB(t, s.Reserve1())
+		seqs[row] = s
+	}
+	view, err := pool.UploadBatchView(seqs)
+	mustTB(t, err)
+	defer view.Free()
+	const posDiv = 2.5
+	attrs := backend.RoPEAttrs{Heads: heads, Base: 10000, PosScale: posDiv}
+	inv, err := cuda.BuildRoPEInv(hd, attrs.Base)
+	mustTB(t, err)
+	defer inv.Free()
+	src, err := cuda.NewDeviceF32(len(seqs), heads*hd)
+	mustTB(t, err)
+	defer src.Free()
+	data := make([]float32, len(seqs)*heads*hd)
+	for i := range data {
+		data[i] = float32(i+1) / 32
+	}
+	mustTB(t, src.UploadF32(data))
+	got, err := cuda.F16FromF32(src)
+	mustTB(t, err)
+	defer got.Free()
+	want, err := cuda.F16FromF32(src)
+	mustTB(t, err)
+	defer want.Free()
+	read := func(d *cuda.DeviceF16) []float32 {
+		t.Helper()
+		f, err := d.ToF32()
+		mustTB(t, err)
+		defer f.Free()
+		host := make([]float32, len(data))
+		mustTB(t, f.DownloadF32(host))
+		return host
+	}
+	for step := range 2 {
+		if step > 0 {
+			mustTB(t, view.BumpLens(1))
+			for i := range positions {
+				positions[i]++
+			}
+		}
+		mustTB(t, got.RoPEAtBatchLengths(view, inv, heads, posDiv))
+		mustTB(t, want.RoPERagged(inv, positions, attrs))
+		a, b := read(got), read(want)
+		for i := range a {
+			if math.Float32bits(a[i]) != math.Float32bits(b[i]) {
+				t.Fatalf("step %d, position %d, element %d: device lengths %g, host positions %g", step, positions[i/(heads*hd)], i, a[i], b[i])
+			}
+		}
+	}
+	if err := got.RoPEAtBatchLengths(view, inv, 1, posDiv); err == nil {
+		t.Fatal("accepted a frequency table for a different head dimension")
+	}
+	view.Free()
+	if err := got.RoPEAtBatchLengths(view, inv, heads, posDiv); err == nil {
+		t.Fatal("accepted a freed batch view")
+	}
+}
+
 // Resolve whether rope_f16_dpos with seq=B applies *dPos (uniform, correct for decode) or *dPos+row
 // (a bug that the batched decoder test would have masked if the model were position-insensitive).
 func TestRoPEDposRowSemantics(t *testing.T) {

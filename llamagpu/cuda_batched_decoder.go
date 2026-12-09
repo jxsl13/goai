@@ -16,7 +16,7 @@ import (
 // the regime that turns bandwidth-bound single-stream decode into high aggregate serving throughput
 // (measured ~30× at batch 32 vs batch 1 on GA106; BenchmarkBatchedDecodeThroughput). Sequences may be
 // admitted or dropped between steps, so the batch composition can change every call. Per-sequence
-// positions ride DeviceF16.RoPERagged; the ragged attention reads each sequence's own paged KV; greedy
+// positions come from the paged KV lengths; ragged attention reads each sequence's own KV; greedy
 // sampling is the on-device BatchArgmax (only B ints cross back to the host).
 //
 // This is the f16-resident B4 forward. Correctness is covered by TestBatchedDecodeRaggedPositions
@@ -24,7 +24,7 @@ import (
 type BatchedDecoderF16 struct {
 	dim, heads, kv, hd, vocab int
 	eps                       float32
-	ropeBase                  float64
+	posDiv                    float64
 	emb                       *cuda.ResidentB
 	fnorm                     *cuda.ResidentVec
 	outW                      *cuda.ResidentBF16
@@ -71,7 +71,7 @@ func NewBatchedDecoderF16(m *nlp.Llama, maxSeqs, maxLen int) (*BatchedDecoderF16
 	cast := func(tt *tensor.Tensor) *tensor.Tensor { return tt.Cast(tensor.F32) }
 	d := &BatchedDecoderF16{
 		dim: dim, heads: heads, kv: kv, hd: hd, vocab: cfg.Vocab,
-		eps: float32(cfg.Eps), ropeBase: cfg.RopeBase,
+		eps: float32(cfg.Eps),
 	}
 	var err error
 	fail := func(e error) (*BatchedDecoderF16, error) { d.Close(); return nil, e }
@@ -117,7 +117,8 @@ func NewBatchedDecoderF16(m *nlp.Llama, maxSeqs, maxLen int) (*BatchedDecoderF16
 			return fail(fmt.Errorf("llamagpu: layer %d pool: %w", i, err))
 		}
 	}
-	invD, _ := backend.RoPEFreqs(hd, backend.RoPEAttrs{Base: cfg.RopeBase, Heads: heads})
+	invD, posDiv := backend.RoPEFreqs(hd, backend.RoPEAttrs{Base: cfg.RopeBase, Heads: heads})
+	d.posDiv = posDiv
 	inv32 := make([]float32, len(invD))
 	for i := range invD {
 		inv32[i] = float32(invD[i])
@@ -185,7 +186,6 @@ func (d *BatchedDecoderF16) Logits(active []*BatchedSeq, toks []int32) (*cuda.De
 	if B == 0 || len(toks) != B {
 		return nil, fmt.Errorf("llamagpu: Logits: %d seqs, %d toks", B, len(toks))
 	}
-	positions := make([]int32, B)
 	seen := make(map[*cuda.SeqKV]struct{}, B)
 	for b, seq := range active {
 		if seq == nil {
@@ -200,7 +200,6 @@ func (d *BatchedDecoderF16) Logits(active []*BatchedSeq, toks []int32) (*cuda.De
 			return nil, fmt.Errorf("llamagpu: Logits: repeated sequence at row %d", b)
 		}
 		seen[first] = struct{}{}
-		positions[b] = int32(first.Len())
 	}
 	xf, err := d.emb.Embed(toks)
 	if err != nil {
@@ -212,12 +211,13 @@ func (d *BatchedDecoderF16) Logits(active []*BatchedSeq, toks []int32) (*cuda.De
 		return nil, err
 	}
 	defer x.Free()
-	rqa := backend.RoPEAttrs{Base: d.ropeBase, Heads: d.heads}
-	rka := backend.RoPEAttrs{Base: d.ropeBase, Heads: d.kv}
 	layerSeqs := make([]*cuda.SeqKV, B)
 	for li, l := range d.layers {
 		for b := range active {
 			layerSeqs[b] = active[b].kv[li]
+			if err := layerSeqs[b].Reserve1(); err != nil {
+				return nil, err
+			}
 		}
 		dh, err := cuda.NewDeviceF16(B, d.dim)
 		if err != nil {
@@ -245,13 +245,20 @@ func (d *BatchedDecoderF16) Logits(active []*BatchedSeq, toks []int32) (*cuda.De
 			dk.Free()
 			return nil, err
 		}
-		if err := dq.RoPERagged(d.invDev, positions, rqa); err != nil {
+		view, err := d.pools[li].UploadBatchView(layerSeqs)
+		if err != nil {
 			dq.Free()
 			dk.Free()
 			dv.Free()
 			return nil, err
 		}
-		if err := dk.RoPERagged(d.invDev, positions, rka); err != nil {
+		// Both projections use the same positions that append will write into.
+		err = dq.RoPEAtBatchLengths(view, d.invDev, d.heads, d.posDiv)
+		if err == nil {
+			err = dk.RoPEAtBatchLengths(view, d.invDev, d.kv, d.posDiv)
+		}
+		if err != nil {
+			view.Free()
 			dq.Free()
 			dk.Free()
 			dv.Free()
@@ -260,6 +267,7 @@ func (d *BatchedDecoderF16) Logits(active []*BatchedSeq, toks []int32) (*cuda.De
 		dkf, err := dk.ToF32()
 		dk.Free()
 		if err != nil {
+			view.Free()
 			dq.Free()
 			dv.Free()
 			return nil, err
@@ -267,23 +275,9 @@ func (d *BatchedDecoderF16) Logits(active []*BatchedSeq, toks []int32) (*cuda.De
 		dvf, err := dv.ToF32()
 		dv.Free()
 		if err != nil {
+			view.Free()
 			dq.Free()
 			dkf.Free()
-			return nil, err
-		}
-		for b := range layerSeqs {
-			if err := layerSeqs[b].Reserve1(); err != nil {
-				dq.Free()
-				dkf.Free()
-				dvf.Free()
-				return nil, err
-			}
-		}
-		view, err := d.pools[li].UploadBatchView(layerSeqs)
-		if err != nil {
-			dq.Free()
-			dkf.Free()
-			dvf.Free()
 			return nil, err
 		}
 		err = d.pools[li].AppendBatchedDev(dkf, dvf, view)
