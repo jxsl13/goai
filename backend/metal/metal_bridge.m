@@ -12170,7 +12170,8 @@ void mtl_vit_inference_session_close(uintptr_t handle) {
 #define GPT_OBJECTIVE_MAX_DEPTH 8
 #define GPT_OBJECTIVE_MAX_PARAMS (5 + 12 * GPT_OBJECTIVE_MAX_DEPTH)
 #define GPT_OBJECTIVE_MAX_INPUTS (2 + GPT_OBJECTIVE_MAX_PARAMS + 3)
-#define GPT_OBJECTIVE_MAX_OUTPUTS (1 + GPT_OBJECTIVE_MAX_PARAMS)
+// After loss and the dense gradients, two optional outputs expose the compact token gradient.
+#define GPT_OBJECTIVE_MAX_OUTPUTS (3 + GPT_OBJECTIVE_MAX_PARAMS)
 #define GPT_OBJECTIVE_CACHE_CAP 2
 
 static MPSGraph* gGPTObjectiveGraphs[GPT_OBJECTIVE_CACHE_CAP] = {nil};
@@ -12392,6 +12393,8 @@ static int ensure_gpt_objective_graph(
             MPSGraphTensor* representatives = [g scatterWithDataTensor:zeros updatesTensor:oneBased
                                                          indicesTensor:tokenIndices axis:0
                                                                   mode:MPSGraphScatterModeMax name:nil];
+            outputs[1 + paramCount] = sums;
+            outputs[2 + paramCount] = representatives;
             MPSGraphTensor* padded = [g padTensor:sums withPaddingMode:MPSGraphPaddingModeConstant
                                     leftPadding:@[@1, @0] rightPadding:@[@0, @0] constantValue:0.0 name:nil];
             outputs[1] = [g gatherWithUpdatesTensor:padded indicesTensor:representatives
@@ -12421,7 +12424,7 @@ static int ensure_gpt_objective_graph(
             gGPTObjectiveOutputs[slot][i] = nil;
         gGPTObjectiveGraphs[slot] = g;
         for (int i = 0; i < epsIndex + 3; i++) gGPTObjectiveInputs[slot][i] = inputs[i];
-        for (int i = 0; i < 1 + paramCount; i++) gGPTObjectiveOutputs[slot][i] = outputs[i];
+        for (int i = 0; i < 3 + paramCount; i++) gGPTObjectiveOutputs[slot][i] = outputs[i];
         memcpy(gGPTObjectiveSigs[slot], sig, sizeof(sig));
         gGPTObjectiveValid[slot] = 1;
         gGPTObjectiveNext = (slot + 1) % GPT_OBJECTIVE_CACHE_CAP;
@@ -12574,6 +12577,8 @@ int mtl_gpt_loss_and_grad_f32(
 @property(nonatomic, strong) id<MTLBuffer> lossBuffer;
 @property(nonatomic, strong) NSDictionary* feeds;
 @property(nonatomic, strong) NSDictionary* results;
+@property(nonatomic, strong) id<MTLBuffer> tokenGradientIndex;
+@property(nonatomic) int dim;
 @property(nonatomic) int seq;
 @property(nonatomic) int step;
 @property(nonatomic) float lr;
@@ -12598,6 +12603,8 @@ typedef struct {
 } adamw_args;
 
 static id<MTLComputePipelineState> gAdamWPipeline = nil;
+static id<MTLFunction> gIndexedAdamWFunction = nil;
+static id<MTLComputePipelineState> gIndexedAdamWPipeline = nil;
 
 static int ensure_adamw_pipeline(void) {
     static dispatch_once_t once;
@@ -12606,29 +12613,57 @@ static int ensure_adamw_pipeline(void) {
             @"#include <metal_stdlib>\n"
              "using namespace metal;\n"
              "struct AdamArgs { uint n; float lr; float b1; float b2; float eps; float decay; float ic1; float ic2; };\n"
-             "kernel void adamw_f32(device float* p [[buffer(0)]], device const float* g [[buffer(1)]],\n"
-             "                      device float* m [[buffer(2)]], device float* v [[buffer(3)]],\n"
-             "                      constant AdamArgs& a [[buffer(4)]], uint i [[thread_position_in_grid]]) {\n"
-             "  if (i >= a.n) return;\n"
-             "  float gv = g[i];\n"
+             "inline void adam_update(device float* p, device float* m, device float* v,\n"
+             "                        constant AdamArgs& a, uint i, float gv) {\n"
              "  float mi = a.b1*m[i] + (1.0f-a.b1)*gv;\n"
              "  float vi = a.b2*v[i] + (1.0f-a.b2)*gv*gv;\n"
              "  m[i] = mi; v[i] = vi;\n"
              "  p[i] = p[i]*a.decay - a.lr*(mi*a.ic1)/(sqrt(vi*a.ic2)+a.eps);\n"
+             "}\n"
+             "kernel void adamw_f32(device float* p [[buffer(0)]], device const float* g [[buffer(1)]],\n"
+             "                      device float* m [[buffer(2)]], device float* v [[buffer(3)]],\n"
+             "                      constant AdamArgs& a [[buffer(4)]], uint i [[thread_position_in_grid]]) {\n"
+             "  if (i < a.n) adam_update(p, m, v, a, i, g[i]);\n"
+             "}\n"
+             "kernel void adamw_token_f32(device float* p [[buffer(0)]], device const float* sums [[buffer(1)]],\n"
+             "                            device float* m [[buffer(2)]], device float* v [[buffer(3)]],\n"
+             "                            constant AdamArgs& a [[buffer(4)]], device const int* rows [[buffer(5)]],\n"
+             "                            uint2 pos [[thread_position_in_grid]], uint2 grid [[threads_per_grid]]) {\n"
+             "  uint i = pos.y * grid.x + pos.x;\n"
+             "  int row = rows[pos.y];\n"
+             "  float gv = row == 0 ? 0.0f : sums[uint(row - 1) * grid.x + pos.x];\n"
+             "  adam_update(p, m, v, a, i, gv);\n"
              "}\n";
         NSError* error = nil;
         id<MTLLibrary> library = [gDevice newLibraryWithSource:source options:nil error:&error];
         id<MTLFunction> function = [library newFunctionWithName:@"adamw_f32"];
         if (function) gAdamWPipeline = [gDevice newComputePipelineStateWithFunction:function error:&error];
+        gIndexedAdamWFunction = [library newFunctionWithName:@"adamw_token_f32"];
     });
     return gAdamWPipeline ? 0 : -2;
+}
+
+// Building this variant is optional. Other sessions use the ordinary dense pipeline.
+static bool use_indexed_adamw_pipeline(int dim) {
+#if defined(__arm64__)
+    if (dim != 128 && dim != 256 && dim != 512) return false;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        if (gIndexedAdamWFunction) {
+            gIndexedAdamWPipeline = [gDevice newComputePipelineStateWithFunction:gIndexedAdamWFunction error:NULL];
+        }
+    });
+    return gIndexedAdamWPipeline != nil;
+#else
+    return false;
+#endif
 }
 
 static int encode_adamw_updates(
     MPSCommandBuffer* commandBuffer,
     NSArray* paramBuffers, NSArray* gradBuffers,
     NSArray* moment1Buffers, NSArray* moment2Buffers, NSArray* paramLengths,
-    int nextStep, float lr, float beta1, float beta2, float epsilon, float weightDecay) {
+    id<MTLBuffer> tokenGradientIndex, NSUInteger dim, int nextStep, float lr, float beta1, float beta2, float epsilon, float weightDecay) {
     id<MTLComputeCommandEncoder> encoder = [commandBuffer computeCommandEncoder];
     if (!encoder || !gAdamWPipeline) return -3;
     [encoder setComputePipelineState:gAdamWPipeline];
@@ -12655,8 +12690,18 @@ static int encode_adamw_updates(
         [encoder setBuffer:moment1Buffers[param] offset:0 atIndex:2];
         [encoder setBuffer:moment2Buffers[param] offset:0 atIndex:3];
         [encoder setBytes:&args length:sizeof(args) atIndex:4];
-        [encoder dispatchThreads:MTLSizeMake(args.n, 1, 1)
-            threadsPerThreadgroup:MTLSizeMake(threads, 1, 1)];
+        if (param == 0 && tokenGradientIndex) {
+            // Every vocabulary row still receives its AdamW update, including rows with zero gradient.
+            [encoder setComputePipelineState:gIndexedAdamWPipeline];
+            [encoder setBuffer:tokenGradientIndex offset:0 atIndex:5];
+            NSUInteger group = MIN(dim, MIN(threads, gIndexedAdamWPipeline.maxTotalThreadsPerThreadgroup));
+            [encoder dispatchThreads:MTLSizeMake(dim, args.n / dim, 1)
+                threadsPerThreadgroup:MTLSizeMake(group, 1, 1)];
+            [encoder setComputePipelineState:gAdamWPipeline];
+        } else {
+            [encoder dispatchThreads:MTLSizeMake(args.n, 1, 1)
+                threadsPerThreadgroup:MTLSizeMake(threads, 1, 1)];
+        }
     }
     [encoder endEncoding];
     return 0;
@@ -12871,7 +12916,7 @@ int mtl_vit_adamw_session_step(
         int updateStatus = encode_adamw_updates(
             commandBuffer, session.paramBuffers, session.gradBuffers,
             session.moment1Buffers, session.moment2Buffers, session.paramLengths,
-            nextStep, session.lr, session.beta1, session.beta2,
+            nil, 0, nextStep, session.lr, session.beta1, session.beta2,
             session.epsilon, session.weightDecay);
         if (updateStatus != 0) return updateStatus;
         [commandBuffer commit];
@@ -12942,6 +12987,18 @@ uintptr_t mtl_gpt_adamw_session_new(
         GOAIGPTAdamWSession* session = [GOAIGPTAdamWSession new];
         session.graph = gGPTObjectiveGraphs[slot];
         session.seq = seq;
+        session.dim = dim;
+        MPSGraphTensor* compactRows = gGPTObjectiveOutputs[slot][1 + paramCount];
+        MPSGraphTensor* rowIndex = gGPTObjectiveOutputs[slot][2 + paramCount];
+        MPSGraphTensorData* indexData = nil;
+        if (compactRows && rowIndex && (uint64_t)vocab * dim <= UINT32_MAX && use_indexed_adamw_pipeline(dim)) {
+            id<MTLBuffer> index = [gDevice newBufferWithLength:(size_t)vocab * sizeof(int32_t)
+                                                       options:MTLResourceStorageModeShared];
+            if (index) {
+                indexData = [[MPSGraphTensorData alloc] initWithMTLBuffer:index shape:@[@(vocab)] dataType:MPSDataTypeInt32];
+                if (indexData) session.tokenGradientIndex = index;
+            }
+        }
         session.lr = lr;
         session.beta1 = beta1;
         session.beta2 = beta2;
@@ -12973,7 +13030,8 @@ uintptr_t mtl_gpt_adamw_session_new(
             }
             id<MTLBuffer> parameter = [gDevice newBufferWithBytes:host length:length
                                                            options:MTLResourceStorageModeShared];
-            id<MTLBuffer> gradient = [gDevice newBufferWithLength:length options:MTLResourceStorageModeShared];
+            size_t gradLength = param == 0 && session.tokenGradientIndex ? (size_t)seq * dim * sizeof(float) : length;
+            id<MTLBuffer> gradient = [gDevice newBufferWithLength:gradLength options:MTLResourceStorageModeShared];
             id<MTLBuffer> moment1 = [gDevice newBufferWithLength:length options:MTLResourceStorageModeShared];
             id<MTLBuffer> moment2 = [gDevice newBufferWithLength:length options:MTLResourceStorageModeShared];
             if (!parameter || !gradient || !moment1 || !moment2) {
@@ -13038,16 +13096,21 @@ uintptr_t mtl_gpt_adamw_session_new(
             return 0;
         }
         results[gGPTObjectiveOutputs[slot][0]] = lossData;
+        if (indexData) results[rowIndex] = indexData;
         for (int param = 0; param < paramCount; param++) {
+            MPSGraphTensor* output = gGPTObjectiveOutputs[slot][1 + param];
+            NSArray<NSNumber*>* shape = gpt_objective_param_shape(param, depth, ctx, vocab, dim, hidden);
+            if (param == 0 && session.tokenGradientIndex) {
+                output = compactRows;
+                shape = @[@(seq), @(dim)];
+            }
             MPSGraphTensorData* data = [[MPSGraphTensorData alloc]
-                initWithMTLBuffer:gradBuffers[param]
-                             shape:gpt_objective_param_shape(param, depth, ctx, vocab, dim, hidden)
-                          dataType:MPSDataTypeFloat32];
+                initWithMTLBuffer:gradBuffers[param] shape:shape dataType:MPSDataTypeFloat32];
             if (!data) {
                 *status = -2;
                 return 0;
             }
-            results[gGPTObjectiveOutputs[slot][1 + param]] = data;
+            results[output] = data;
         }
         session.results = results;
         *status = 0;
@@ -13072,7 +13135,7 @@ int mtl_gpt_adamw_session_step(
         int updateStatus = encode_adamw_updates(
             commandBuffer, session.paramBuffers, session.gradBuffers,
             session.moment1Buffers, session.moment2Buffers, session.paramLengths,
-            nextStep, session.lr, session.beta1, session.beta2,
+            session.tokenGradientIndex, session.dim, nextStep, session.lr, session.beta1, session.beta2,
             session.epsilon, session.weightDecay);
         if (updateStatus != 0) return updateStatus;
         [commandBuffer commit];
