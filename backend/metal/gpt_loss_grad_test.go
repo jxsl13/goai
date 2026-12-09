@@ -170,6 +170,63 @@ func TestGPTLossAndGradMetalIndexedEmbeddings(t *testing.T) {
 	}
 }
 
+func TestGPTLossAndGradMetalSparseCrossEntropy(t *testing.T) {
+	be, ok := backend.Get(backend.Metal)
+	if !ok {
+		t.Skip("Metal unavailable")
+	}
+	const seq, vocab = 256, 8192
+	cfg := nlp.GPTConfig{Vocab: vocab, Ctx: seq, Dim: 16, Heads: 2, Layers: 1, Eps: 1e-5}
+	model := randGPTf32(t, cfg, 4*cfg.Dim)
+	// A unit first output feature makes each row of logits equal to head row zero.
+	clear(model.LNf.Gamma.Storage().F32())
+	clear(model.LNf.Beta.Storage().F32())
+	model.LNf.Beta.Storage().F32()[0] = 1
+	head := model.Head.Storage().F32()
+	clear(head)
+	const peak = 1e6
+	for i := range vocab {
+		head[i] = peak - 1200
+	}
+	head[0], head[1] = peak, peak-1
+	targets := tensor.New(tensor.F32, tensor.Shape{seq})
+	for i := 1; i < seq; i += 2 {
+		targets.Storage().F32()[i] = vocab - 1
+	}
+	capability, ok := be.(gptLossGradCapability)
+	if !ok {
+		t.Fatal("Metal backend lacks GPT loss-and-gradient capability")
+	}
+	counter := &countingGPTLossGradBackend{Backend: be, capability: capability}
+	loss, grads, err := model.LossAndGrad(backend.NewContext().WithBackend(counter), make([]int, seq), targets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if counter.calls != 1 || !counter.used {
+		t.Fatalf("Metal GPT objective calls=%d used=%t", counter.calls, counter.used)
+	}
+	// Half the target probabilities underflow in FP32. The logit gap still contributes 600.
+	wantLoss := 600 + math.Log1p(math.Exp(-1))
+	if got := loss.AtF64(); !(math.Abs(got-wantLoss) <= 2e-4) {
+		t.Fatalf("loss=%g want %g", got, wantLoss)
+	}
+	p0 := 1 / (1 + math.Exp(-1))
+	for i, g := range grads[len(grads)-1].Storage().F32() {
+		want := 0.
+		switch i {
+		case 0:
+			want = p0 - 0.5
+		case 1:
+			want = 1 - p0
+		case vocab - 1:
+			want = -0.5
+		}
+		if !(math.Abs(float64(g)-want) <= 2e-6) {
+			t.Fatalf("head gradient[%d]=%g want %g", i, g, want)
+		}
+	}
+}
+
 func TestGPTLossAndGradMetalLargeTransfers(t *testing.T) {
 	be, ok := backend.Get(backend.Metal)
 	if !ok {
