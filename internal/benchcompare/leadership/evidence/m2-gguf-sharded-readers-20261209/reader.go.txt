@@ -1,0 +1,153 @@
+package main
+
+import (
+	"crypto/sha256"
+	"encoding/binary"
+	"fmt"
+	"math"
+	"os"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/jxsl13/goai/format/gguf"
+)
+
+func u32(b []byte, n uint32) []byte { return binary.LittleEndian.AppendUint32(b, n) }
+func u64(b []byte, n uint64) []byte { return binary.LittleEndian.AppendUint64(b, n) }
+func str(b []byte, s string) []byte { return append(u64(b, uint64(len(s))), s...) }
+func kind(v any) uint32 {
+	switch v.(type) {
+	case uint8:
+		return 0
+	case int8:
+		return 1
+	case uint16:
+		return 2
+	case int16:
+		return 3
+	case uint32:
+		return 4
+	case int32:
+		return 5
+	case float32:
+		return 6
+	case bool:
+		return 7
+	case string:
+		return 8
+	case []any:
+		return 9
+	case uint64:
+		return 10
+	case int64:
+		return 11
+	case float64:
+		return 12
+	}
+	panic(fmt.Sprintf("unknown metadata type %T", v))
+}
+func scalar(b []byte, v any) []byte {
+	switch x := v.(type) {
+	case uint8:
+		return append(b, x)
+	case int8:
+		return append(b, byte(x))
+	case uint16:
+		return binary.LittleEndian.AppendUint16(b, x)
+	case int16:
+		return binary.LittleEndian.AppendUint16(b, uint16(x))
+	case uint32:
+		return u32(b, x)
+	case int32:
+		return u32(b, uint32(x))
+	case float32:
+		return u32(b, math.Float32bits(x))
+	case bool:
+		if x {
+			return append(b, 1)
+		}
+		return append(b, 0)
+	case string:
+		return str(b, x)
+	case uint64:
+		return u64(b, x)
+	case int64:
+		return u64(b, uint64(x))
+	case float64:
+		return u64(b, math.Float64bits(x))
+	}
+	panic("unsupported scalar")
+}
+func main() {
+	if len(os.Args) != 4 {
+		panic("three shard paths required")
+	}
+	start := time.Now()
+	m, e := gguf.OpenRawModel(os.Args[1])
+	if e != nil {
+		panic(e)
+	}
+	defer m.Close()
+	opened := time.Now()
+	metak := make([]string, 0, len(m.Metadata))
+	for k := range m.Metadata {
+		metak = append(metak, k)
+	}
+	sort.Strings(metak)
+	var meta, tok, inv []byte
+	buf := make([]byte, 0, 16<<20)
+	for _, k := range metak {
+		v := m.Metadata[k]
+		buf = u32(buf[:0], kind(v))
+		if a, ok := v.([]any); ok {
+			if len(a) == 0 {
+				panic("empty untyped metadata array")
+			}
+			buf = u32(buf, kind(a[0]))
+			buf = u64(buf, uint64(len(a)))
+			for _, e := range a {
+				buf = scalar(buf, e)
+			}
+		} else {
+			buf = scalar(buf, v)
+		}
+		digest := sha256.Sum256(buf)
+		meta = append(str(meta, k), digest[:]...)
+		if strings.HasPrefix(k, "tokenizer.") {
+			tok = append(str(tok, k), digest[:]...)
+		}
+	}
+	names := make([]string, 0, len(m.Tensors))
+	for k := range m.Tensors {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	var total uint64
+	for _, k := range names {
+		v := m.Tensors[k]
+		inv = str(inv, k)
+		inv = u32(inv, v.GGType)
+		inv = u32(inv, uint32(len(v.Shape)))
+		for i := len(v.Shape) - 1; i >= 0; i-- {
+			inv = u64(inv, uint64(v.Shape[i]))
+		}
+		inv = u64(inv, uint64(len(v.Data)))
+		total += uint64(len(v.Data))
+	}
+	keyHash, tokHash, invHash := sha256.Sum256(meta), sha256.Sum256(tok), sha256.Sum256(inv)
+	ts := m.Metadata["tokenizer.ggml.tokens"].([]any)
+	merges := m.Metadata["tokenizer.ggml.merges"].([]any)
+	tt := m.Metadata["tokenizer.ggml.token_type"].([]any)
+	architecture := m.Metadata["general.architecture"].(string)
+	blocks := m.Metadata["qwen4exp.block_count"].(uint32)
+	token0, tokenMid, tokenLast := ts[0].(string), ts[len(ts)/2].(string), ts[len(ts)-1].(string)
+	mergeMid := merges[len(merges)/2].(string)
+	typeMid := tt[len(tt)/2].(int32)
+	end := time.Now()
+	fmt.Printf("open_ns %d\nconsume_ns %d\nmetadata_sha256 %x\ntokenizer_sha256 %x\ntensors_sha256 %x\nkeys %d\ntensors %d\nweight_bytes %d\narchitecture %s\nblocks %d\ntokens %d\nmerges %d\ntoken_types %d\nfirst_token_hex %x\nmid_token_hex %x\nlast_token_hex %x\nmid_merge_hex %x\nmid_token_type %d\n", opened.Sub(start).Nanoseconds(), end.Sub(opened).Nanoseconds(), keyHash, tokHash, invHash, len(metak), len(names), total, architecture, blocks, len(ts), len(merges), len(tt), token0, tokenMid, tokenLast, mergeMid, typeMid)
+	for _, k := range []string{"output.weight", "per_layer_token_embd.weight"} {
+		b := m.Tensors[k].Data
+		fmt.Printf("view_%s %02x%02x\n", k, b[0], b[len(b)-1])
+	}
+}
