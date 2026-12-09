@@ -92,6 +92,38 @@ func TestGPTAdamWSessionMetalParitySyncAndLifetime(t *testing.T) {
 	}
 }
 
+func BenchmarkGPTAdamWSessionWideVocabulary(b *testing.B) {
+	be, ok := backend.Get(backend.Metal)
+	if !ok {
+		b.Skip("Metal unavailable")
+	}
+	cfg := nlp.GPTConfig{Vocab: 32768, Ctx: 256, Dim: 256, Heads: 4, Layers: 2, Eps: 1e-5}
+	model := randGPTf32(b, cfg, 4*cfg.Dim)
+	tokens := make([]int, cfg.Ctx)
+	targets := tensor.New(tensor.F32, tensor.Shape{cfg.Ctx})
+	for i := range tokens {
+		tokens[i] = i % 64
+		targets.SetF64(float64((i+1)%64), i)
+	}
+	session, err := model.NewAdamWSession(backend.NewContext().WithBackend(be), len(tokens), nlp.DefaultGPTAdamWConfig(1e-3, 0.1))
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Cleanup(func() {
+		if err := session.Close(); err != nil {
+			b.Error(err)
+		}
+	})
+	if _, err := session.Step(tokens, targets); err != nil {
+		b.Fatal(err)
+	}
+	for b.Loop() {
+		if _, err := session.Step(tokens, targets); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
 func BenchmarkGPTAdamWSessionPaired(b *testing.B) {
 	be, ok := backend.Get(backend.Metal)
 	if !ok {

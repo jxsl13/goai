@@ -12255,28 +12255,42 @@ static int ensure_gpt_objective_graph(
             upstream = attentionBackward.dX;
         }
 
-        MPSGraphTensor* tokenHot = [g oneHotWithIndicesTensor:tokenIndices
-                                                depth:(NSUInteger)vocab axis:1
-                                             dataType:MPSDataTypeFloat32
-                                              onValue:1.0 offValue:0.0 name:nil];
-        MPSGraphTensor* tokenHotT = [g transposeTensor:tokenHot dimension:0 withDimension:1 name:nil];
-        outputs[1] = [g matrixMultiplicationWithPrimaryTensor:tokenHotT
-                                              secondaryTensor:upstream name:nil];
-        int32_t* positionValues = (int32_t*)malloc((size_t)seq * sizeof(int32_t));
-        if (!positionValues) return -20;
-        for (int i = 0; i < seq; i++) positionValues[i] = i;
-        NSData* positionData = [NSData dataWithBytes:positionValues length:(size_t)seq * sizeof(int32_t)];
-        free(positionValues);
-        if (!positionData) return -20;
-        MPSGraphTensor* positionIndices = [g constantWithData:positionData shape:@[@(seq)]
-                                                    dataType:MPSDataTypeInt32];
-        MPSGraphTensor* positionHot = [g oneHotWithIndicesTensor:positionIndices
-                                                   depth:(NSUInteger)ctx axis:1
-                                                dataType:MPSDataTypeFloat32
-                                                 onValue:1.0 offValue:0.0 name:nil];
-        MPSGraphTensor* positionHotT = [g transposeTensor:positionHot dimension:0 withDimension:1 name:nil];
-        outputs[2] = [g matrixMultiplicationWithPrimaryTensor:positionHotT
-                                              secondaryTensor:upstream name:nil];
+        // Keep the compact [seq, seq] FP32 mask within 4 MiB and at most one eighth of [seq, vocab].
+        if (seq >= 256 && seq <= 1024 && vocab >= 8192) {
+            // Each token position sums the upstream rows with the same ID in a fixed order.
+            MPSGraphTensor* column = [g reshapeTensor:tokenIndices withShape:@[@(seq), @1] name:nil];
+            MPSGraphTensor* matches = [g equalWithPrimaryTensor:column secondaryTensor:tokenIndices name:nil];
+            MPSGraphTensor* sums = [g matrixMultiplicationWithPrimaryTensor:
+                                      [g castTensor:matches toType:MPSDataTypeFloat32 name:nil]
+                                                           secondaryTensor:upstream name:nil];
+            // One-based positions reserve row zero for vocabulary entries absent from the sequence.
+            MPSGraphTensor* positions = [g coordinateAlongAxis:0 withShape:@[@(seq)] name:nil];
+            MPSGraphTensor* oneBased = [g additionWithPrimaryTensor:positions secondaryTensor:
+                                         [g constantWithScalar:1 dataType:MPSDataTypeInt32] name:nil];
+            MPSGraphTensor* zeros = [g constantWithScalar:0 shape:@[@(vocab)] dataType:MPSDataTypeInt32];
+            MPSGraphTensor* representatives = [g scatterWithDataTensor:zeros updatesTensor:oneBased
+                                                         indicesTensor:tokenIndices axis:0
+                                                                  mode:MPSGraphScatterModeMax name:nil];
+            MPSGraphTensor* padded = [g padTensor:sums withPaddingMode:MPSGraphPaddingModeConstant
+                                    leftPadding:@[@1, @0] rightPadding:@[@0, @0] constantValue:0.0 name:nil];
+            outputs[1] = [g gatherWithUpdatesTensor:padded indicesTensor:representatives
+                                              axis:0 batchDimensions:0 name:nil];
+        } else {
+            MPSGraphTensor* tokenHot = [g oneHotWithIndicesTensor:tokenIndices
+                                                    depth:(NSUInteger)vocab axis:1
+                                                 dataType:MPSDataTypeFloat32
+                                                  onValue:1.0 offValue:0.0 name:nil];
+            MPSGraphTensor* tokenHotT = [g transposeTensor:tokenHot dimension:0 withDimension:1 name:nil];
+            outputs[1] = [g matrixMultiplicationWithPrimaryTensor:tokenHotT
+                                                  secondaryTensor:upstream name:nil];
+        }
+        // The forward position slice covers the first seq rows. Unused rows have zero gradient.
+        outputs[2] = upstream;
+        if (seq < ctx) {
+            outputs[2] = [g padTensor:upstream withPaddingMode:MPSGraphPaddingModeConstant
+                         leftPadding:@[@0, @0] rightPadding:@[@(ctx - seq), @0]
+                       constantValue:0.0 name:nil];
+        }
 
         for (int i = 0; i < 1 + paramCount; i++) if (!outputs[i]) return -20;
         int slot = gGPTObjectiveNext;
