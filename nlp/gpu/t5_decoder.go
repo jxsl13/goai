@@ -44,10 +44,10 @@ type t5DecBlock struct {
 func newT5Decoder(m *nlp.T5Decoder, ops backendOps) (*T5Decoder, error) {
 	cfg := m.Config
 	if len(m.Blocks) == 0 {
-		return nil, fmt.Errorf("llamagpu(%s): T5Decoder has no blocks", ops.name)
+		return nil, fmt.Errorf("nlp/gpu(%s): T5Decoder has no blocks", ops.name)
 	}
 	if m.LMHead == nil {
-		return nil, fmt.Errorf("llamagpu(%s): T5Decoder has no LM head", ops.name)
+		return nil, fmt.Errorf("nlp/gpu(%s): T5Decoder has no LM head", ops.name)
 	}
 	// Derive dims from the weight shapes — T5DecoderFromHF only sets Heads/HeadDim/Eps in Config, not
 	// Dim/FFN/Vocab. Shared is [vocab, dim]; SWq is [dim, heads·headDim]; Wi0 is [dim, ffn].
@@ -154,7 +154,7 @@ type t5DecSession struct {
 // newSession allocates a decode session for up to maxSteps tokens and projects the fixed encoder K/V.
 func (d *T5Decoder) newSession(encOut []float32, eseq, maxSteps int) (*t5DecSession, error) {
 	if len(encOut) != eseq*d.dim {
-		return nil, fmt.Errorf("llamagpu(%s): encOut %d != eseq·dim %d", d.ops.name, len(encOut), eseq*d.dim)
+		return nil, fmt.Errorf("nlp/gpu(%s): encOut %d != eseq·dim %d", d.ops.name, len(encOut), eseq*d.dim)
 	}
 	r, err := newT5Recorder(d.ops)
 	if err != nil {
@@ -222,7 +222,7 @@ func (s *t5DecSession) free() {
 func (s *t5DecSession) step(token, pos int) ([]float32, error) {
 	d, r := s.d, s.r
 	if token < 0 || token >= d.vocab {
-		return nil, fmt.Errorf("llamagpu(%s): token %d outside vocab %d", d.ops.name, token, d.vocab)
+		return nil, fmt.Errorf("nlp/gpu(%s): token %d outside vocab %d", d.ops.name, token, d.vocab)
 	}
 	emb := make([]float32, d.dim)
 	for j := 0; j < d.dim; j++ {
@@ -291,7 +291,7 @@ func (s *t5DecSession) step(token, pos int) ([]float32, error) {
 func (d *T5Decoder) Decode(encOut []float32, eseq int, decTokens []int) ([]float32, error) {
 	dlen := len(decTokens)
 	if dlen == 0 {
-		return nil, fmt.Errorf("llamagpu(%s): T5 decode needs ≥1 token", d.ops.name)
+		return nil, fmt.Errorf("nlp/gpu(%s): T5 decode needs ≥1 token", d.ops.name)
 	}
 	s, err := d.newSession(encOut, eseq, dlen)
 	if err != nil {
@@ -314,7 +314,7 @@ func (d *T5Decoder) Decode(encOut []float32, eseq int, decTokens []int) ([]float
 // seq2seq translation/summarization use case; sampled generation is a follow-up.
 func (d *T5Decoder) Generate(encOut []float32, eseq, maxNew, startToken, eosToken int) ([]int, error) {
 	if maxNew <= 0 {
-		return nil, fmt.Errorf("llamagpu(%s): maxNew must be > 0", d.ops.name)
+		return nil, fmt.Errorf("nlp/gpu(%s): maxNew must be > 0", d.ops.name)
 	}
 	s, err := d.newSession(encOut, eseq, maxNew)
 	if err != nil {

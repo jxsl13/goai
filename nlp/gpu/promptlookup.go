@@ -18,7 +18,7 @@ import (
 func PromptLookupGenerate(target Stepper, prompt []int, maxNew, maxNgram, draftLen int, s *nlp.Sampler, seed uint64) ([]int, nlp.SpecStats, error) {
 	var stats nlp.SpecStats
 	if len(prompt) == 0 {
-		return nil, stats, fmt.Errorf("llamagpu: PromptLookupGenerate needs a non-empty prompt")
+		return nil, stats, fmt.Errorf("nlp/gpu: PromptLookupGenerate needs a non-empty prompt")
 	}
 	if maxNgram <= 0 {
 		maxNgram = 3
@@ -65,7 +65,7 @@ func PromptLookupGenerate(target Stepper, prompt []int, maxNew, maxNgram, draftL
 		qs := make([][]float64, k-1)
 		for i, g := range guesses[:k-1] {
 			if g < 0 || g >= v {
-				return nil, stats, fmt.Errorf("llamagpu: n-gram guess %d out of vocab %d", g, v)
+				return nil, stats, fmt.Errorf("nlp/gpu: n-gram guess %d out of vocab %d", g, v)
 			}
 			//perfscan:ignore PS2008 resource-class alloc; tiny k-1 one-hot draft build
 			q := make([]float64, v)

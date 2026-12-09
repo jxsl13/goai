@@ -301,8 +301,8 @@ preflight-full: preflight
 .PHONY: preflight-metal
 preflight-metal:
 	@if [ "$$(uname -s)" != "Darwin" ]; then echo "  (skipped: not darwin)"; exit 0; fi
-	@echo "→ cgo+metal lane (backend/metal, nlp/gpu, compatibility package)"
-	@CGO_ENABLED=1 $(GO) test -tags metal -short -count=1 -timeout 20m ./backend/metal/ ./nlp/gpu/ ./llamagpu/
+	@echo "→ cgo+metal lane (backend/metal and nlp/gpu)"
+	@CGO_ENABLED=1 $(GO) test -tags metal -short -count=1 -timeout 20m ./backend/metal/ ./nlp/gpu/
 
 ## install-hooks: wire two git hooks — a FAST pre-commit (`make gofmt-check`, milliseconds)
 ## and the comprehensive pre-push (`make preflight`, the full CI mirror). The pre-commit

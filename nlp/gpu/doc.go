@@ -9,6 +9,12 @@
 // The domain API compiles with cgo disabled. Generation algorithms also work
 // with a caller-supplied [Stepper].
 //
+// Applications moving from github.com/jxsl13/goai/llamagpu import this package.
+// [New], [NewGPT], and [NewQuant] follow backend preference order. Use
+// [NewMetal], [NewGPTMetal], or [NewQuantMetal] to select Metal explicitly.
+// [NewBatchedDecoderF16] returns the device contract
+// [github.com/jxsl13/goai/backend/gpudecode.BatchedLlama].
+//
 // In plain terms, the weights stay on the GPU while successive tokens are generated.
 //
 // Further reading: Pope et al., “Efficiently Scaling Transformer Inference” (2022), and

@@ -145,7 +145,7 @@ func TestCUDAT5MatchesReference(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s: GPU T5 diverges from reference: %v", c.name, err)
 			}
-			t.Logf("llamagpu NewT5CUDA (%s) matches reference nlp.T5.Forward (max abs %.2e); relpos-bias GPU encoder", c.name, maxAbs)
+			t.Logf("nlp/gpu NewT5CUDA (%s) matches reference nlp.T5.Forward (max abs %.2e); relpos-bias GPU encoder", c.name, maxAbs)
 		})
 	}
 }

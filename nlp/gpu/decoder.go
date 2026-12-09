@@ -442,7 +442,7 @@ func newDecoderCommon(cfg nlp.LlamaConfig, tokEmb *tensor.Tensor, ops backendOps
 		d.kvH = d.h
 	}
 	if d.h <= 0 || d.d%d.h != 0 {
-		return nil, fmt.Errorf("llamagpu(%s): dim %d not divisible by heads %d", ops.name, d.d, d.h)
+		return nil, fmt.Errorf("nlp/gpu(%s): dim %d not divisible by heads %d", ops.name, d.d, d.h)
 	}
 	d.dk = d.d / d.h
 	d.qDim = d.h * d.dk // = d.d for standard models; decoupled-head_dim constructors (Gemma) override
@@ -582,7 +582,7 @@ func (d *Decoder) recordMHAStorage(r recorder, features *modelRecorders, q, kC, 
 		}
 		fr, ok := r.(f16KVRecorder)
 		if !ok {
-			return fmt.Errorf("llamagpu(%s): f16 KV cache requires recorder conversion/attention capability", d.ops.name)
+			return fmt.Errorf("nlp/gpu(%s): f16 KV cache requires recorder conversion/attention capability", d.ops.name)
 		}
 		return fr.MHAF16KV(q, kC, vC, o, sq, sk, d.qDim, d.h, d.kvH, d.dk, 1, 0, d.scale)
 	}
@@ -601,7 +601,7 @@ func (d *Decoder) recordKVPairBlit(r recorder,
 	}
 	fr, ok := r.(f16KVRecorder)
 	if !ok {
-		return fmt.Errorf("llamagpu(%s): f16 KV cache requires recorder conversion capability", d.ops.name)
+		return fmt.Errorf("nlp/gpu(%s): f16 KV cache requires recorder conversion capability", d.ops.name)
 	}
 	return fr.Copy2DF32ToF16Pair(
 		kSrc, kSrcOff, n,
@@ -625,7 +625,7 @@ func (d *Decoder) recordKVPairCopy2D(r recorder,
 	}
 	fr, ok := r.(f16KVRecorder)
 	if !ok {
-		return fmt.Errorf("llamagpu(%s): f16 KV cache requires recorder conversion capability", d.ops.name)
+		return fmt.Errorf("nlp/gpu(%s): f16 KV cache requires recorder conversion capability", d.ops.name)
 	}
 	return fr.Copy2DF32ToF16Pair(
 		kSrc, kSrcOff, kSrcStride,
@@ -1529,14 +1529,14 @@ func newDecoder(m *nlp.Llama, ops backendOps) (*Decoder, error) {
 	// MoE builders; newDecoder (behind New, NewCUDA, NewVulkan, NewLlamaQ8CUDA, NewLlamaQ4KCUDA and
 	// the Qwen2/Qwen3/Phi3/Granite constructors) was the only sibling missing it.
 	if len(m.Blocks) == 0 {
-		return nil, fmt.Errorf("llamagpu(%s): Llama has no blocks", ops.name)
+		return nil, fmt.Errorf("nlp/gpu(%s): Llama has no blocks", ops.name)
 	}
 	// The same silence one step milder: a config claiming more (or fewer) layers than the checkpoint
 	// carries decodes the blocks it has and says nothing about the ones it does not. Nothing here
 	// reads cfg.Layers, so a config that leaves it unset (0) is not a claim and stays accepted —
 	// only an explicit disagreement is rejected.
 	if cfg.Layers > 0 && cfg.Layers != len(m.Blocks) {
-		return nil, fmt.Errorf("llamagpu(%s): config claims %d layers but model has %d blocks", ops.name, cfg.Layers, len(m.Blocks))
+		return nil, fmt.Errorf("nlp/gpu(%s): config claims %d layers but model has %d blocks", ops.name, cfg.Layers, len(m.Blocks))
 	}
 	d, derr := newDecoderCommon(cfg, m.TokEmb, ops)
 	if derr != nil {
@@ -1546,7 +1546,7 @@ func newDecoder(m *nlp.Llama, ops backendOps) (*Decoder, error) {
 	var err error
 	mk := d.mkBuf(&err)
 	// qOrF32 is the projection core: resident Q8_0 when the backend set ops.quantizeF32 (the
-	// NewLlamaQ8CUDA / NewQwen2Q8CUDA / NewQwen3Q8CUDA / NewPhi3Q8CUDA family), else the f32 weight.
+	// NewLlamaQ8CUDA path for Llama, Qwen2/3, Phi-3, and dense Granite), else the f32 weight.
 	// EVERY projection — fused QKV, o_proj, gate/up/down, lm_head — flows through it, so an f32
 	// checkpoint gets a direct Q8 decode path (~4× less projection weight bandwidth) without a ggml
 	// conversion — and it reaches the Qwen2 (qkv-bias) / Qwen3 (QK-norm) variants that nlp.QuantLlama
@@ -1705,7 +1705,7 @@ func newStableLMDecoder(m *nlp.StableLM, ops backendOps) (*Decoder, error) {
 	d.lnBias = true
 	d.rotaryDim = rotaryDim
 	if d.rotaryDim <= 0 || d.rotaryDim > d.dk || d.rotaryDim%2 != 0 {
-		return nil, fmt.Errorf("llamagpu(%s): StableLM rotaryDim %d invalid for headDim %d", ops.name, d.rotaryDim, d.dk)
+		return nil, fmt.Errorf("nlp/gpu(%s): StableLM rotaryDim %d invalid for headDim %d", ops.name, d.rotaryDim, d.dk)
 	}
 	invF64, posDiv64 := backend.RoPEFreqs(d.rotaryDim, backend.RoPEAttrs{Base: cfg.RopeBase, Heads: d.h})
 	d.invHost = make([]float32, d.rotaryDim/2)
@@ -1756,7 +1756,7 @@ func newCohereDecoder(m *nlp.Cohere, ops backendOps) (*Decoder, error) {
 		kvH = cfg.Heads
 	}
 	if cfg.HeadDim != 0 && cfg.HeadDim != cfg.Dim/cfg.Heads {
-		return nil, fmt.Errorf("llamagpu(%s): Cohere decoupled head_dim %d (≠ dim/heads %d) not supported on the GPU decoder yet", ops.name, cfg.HeadDim, cfg.Dim/cfg.Heads)
+		return nil, fmt.Errorf("nlp/gpu(%s): Cohere decoupled head_dim %d (≠ dim/heads %d) not supported on the GPU decoder yet", ops.name, cfg.HeadDim, cfg.Dim/cfg.Heads)
 	}
 	lc := nlp.LlamaConfig{
 		Vocab: cfg.Vocab, Ctx: cfg.Ctx, Dim: cfg.Dim, Heads: cfg.Heads, KVHeads: kvH,
@@ -1819,7 +1819,7 @@ func newNemotronDecoder(m *nlp.Nemotron, ops backendOps) (*Decoder, error) {
 		headDim = cfg.Dim / cfg.Heads
 	}
 	if headDim != cfg.Dim/cfg.Heads {
-		return nil, fmt.Errorf("llamagpu(%s): Nemotron decoupled head_dim %d (≠ dim/heads %d) not supported on the GPU decoder yet", ops.name, headDim, cfg.Dim/cfg.Heads)
+		return nil, fmt.Errorf("nlp/gpu(%s): Nemotron decoupled head_dim %d (≠ dim/heads %d) not supported on the GPU decoder yet", ops.name, headDim, cfg.Dim/cfg.Heads)
 	}
 	rotaryDim := cfg.RotaryDim
 	if rotaryDim <= 0 {
@@ -1841,7 +1841,7 @@ func newNemotronDecoder(m *nlp.Nemotron, ops backendOps) (*Decoder, error) {
 	d.ffnReLU2 = true // squared-ReLU 2-layer MLP
 	d.rotaryDim = rotaryDim
 	if d.rotaryDim <= 0 || d.rotaryDim > d.dk || d.rotaryDim%2 != 0 {
-		return nil, fmt.Errorf("llamagpu(%s): Nemotron rotaryDim %d invalid for headDim %d", ops.name, d.rotaryDim, d.dk)
+		return nil, fmt.Errorf("nlp/gpu(%s): Nemotron rotaryDim %d invalid for headDim %d", ops.name, d.rotaryDim, d.dk)
 	}
 	invF64, posDiv64 := backend.RoPEFreqs(d.rotaryDim, backend.RoPEAttrs{Base: cfg.RopeBase, Heads: d.h})
 	d.invHost = make([]float32, d.rotaryDim/2)
@@ -1975,7 +1975,7 @@ func newGemmaDecoder(m *nlp.Gemma, ops backendOps) (*Decoder, error) {
 func newDeepSeekV2Decoder(m *nlp.DeepSeekV2, ops backendOps) (*Decoder, error) {
 	cfg := m.Config
 	if len(m.Blocks) == 0 {
-		return nil, fmt.Errorf("llamagpu(%s): DeepSeek-V2 has no blocks", ops.name)
+		return nil, fmt.Errorf("nlp/gpu(%s): DeepSeek-V2 has no blocks", ops.name)
 	}
 	qkHead := cfg.QKNope + cfg.QKRope
 	// hidden must cover the widest SwiGLU across every block (dense, routed-expert, shared) since the
@@ -2087,7 +2087,7 @@ func newDeepSeekV2Decoder(m *nlp.DeepSeekV2, ops backendOps) (*Decoder, error) {
 func newMambaDecoder(m *nlp.Mamba, ops backendOps) (*Decoder, error) {
 	cfg := m.Config
 	if len(m.Layers) == 0 {
-		return nil, fmt.Errorf("llamagpu(%s): Mamba has no layers", ops.name)
+		return nil, fmt.Errorf("nlp/gpu(%s): Mamba has no layers", ops.name)
 	}
 	mix0 := m.Layers[0].Mixer
 	// Mamba has no attention: Heads=1 satisfies newDecoderCommon's geometry (all attention/KV scratch
@@ -2166,7 +2166,7 @@ func newMambaDecoder(m *nlp.Mamba, ops backendOps) (*Decoder, error) {
 func newJambaDecoder(m *nlp.Jamba, ops backendOps) (*Decoder, error) {
 	cfg := m.Config
 	if len(m.Layers) == 0 {
-		return nil, fmt.Errorf("llamagpu(%s): Jamba has no layers", ops.name)
+		return nil, fmt.Errorf("nlp/gpu(%s): Jamba has no layers", ops.name)
 	}
 	// Infer the shared dims from whichever layers carry them: a Mamba layer fixes the SSM geometry,
 	// any FFN fixes the hidden width, a MoE layer fixes the expert count.
@@ -2189,7 +2189,7 @@ func newJambaDecoder(m *nlp.Jamba, ops backendOps) (*Decoder, error) {
 		}
 	}
 	if mix0 == nil {
-		return nil, fmt.Errorf("llamagpu(%s): Jamba has no Mamba layer", ops.name)
+		return nil, fmt.Errorf("nlp/gpu(%s): Jamba has no Mamba layer", ops.name)
 	}
 	kvH := cfg.KVHeads
 	if kvH <= 0 {
@@ -2283,7 +2283,7 @@ func newJambaDecoder(m *nlp.Jamba, ops backendOps) (*Decoder, error) {
 func newMamba2Decoder(m *nlp.Mamba2, ops backendOps) (*Decoder, error) {
 	cfg := m.Config
 	if len(m.Layers) == 0 {
-		return nil, fmt.Errorf("llamagpu(%s): Mamba2 has no layers", ops.name)
+		return nil, fmt.Errorf("nlp/gpu(%s): Mamba2 has no layers", ops.name)
 	}
 	lc := nlp.LlamaConfig{
 		Vocab: cfg.Vocab, Ctx: 1 << 20, Dim: cfg.DModel, Heads: 1, KVHeads: 1,
@@ -2372,7 +2372,7 @@ func newMamba2Decoder(m *nlp.Mamba2, ops backendOps) (*Decoder, error) {
 func newRWKVDecoder(m *nlp.RWKV, ops backendOps) (*Decoder, error) {
 	cfg := m.Config
 	if len(m.Blocks) == 0 {
-		return nil, fmt.Errorf("llamagpu(%s): RWKV has no blocks", ops.name)
+		return nil, fmt.Errorf("nlp/gpu(%s): RWKV has no blocks", ops.name)
 	}
 	lc := nlp.LlamaConfig{
 		Vocab: cfg.Vocab, Ctx: 1 << 20, Dim: cfg.Dim, Heads: 1, KVHeads: 1,
@@ -2718,7 +2718,7 @@ func newMixtralDecoder(m *nlp.Mixtral, ops backendOps) (*Decoder, error) {
 		kvH = cfg.Heads
 	}
 	if len(m.Blocks) == 0 || m.Blocks[0].MoE == nil || len(m.Blocks[0].MoE.Experts) == 0 {
-		return nil, fmt.Errorf("llamagpu(%s): Mixtral has no MoE experts", ops.name)
+		return nil, fmt.Errorf("nlp/gpu(%s): Mixtral has no MoE experts", ops.name)
 	}
 	// Derive the expert count / top-k from the loaded SparseMoE (MixtralFromHF infers Experts and
 	// may not write it back into Config).
@@ -2792,7 +2792,7 @@ func newQwen2MoEDecoder(m *nlp.Qwen2MoE, ops backendOps) (*Decoder, error) {
 		kvH = cfg.Heads
 	}
 	if len(m.Blocks) == 0 || m.Blocks[0].MoE == nil || len(m.Blocks[0].MoE.Experts) == 0 {
-		return nil, fmt.Errorf("llamagpu(%s): Qwen2MoE has no MoE experts", ops.name)
+		return nil, fmt.Errorf("nlp/gpu(%s): Qwen2MoE has no MoE experts", ops.name)
 	}
 	b0 := m.Blocks[0]
 	nExperts := len(b0.MoE.Experts)
@@ -2864,7 +2864,7 @@ func newGraniteMoEDecoder(m *nlp.GraniteMoE, ops backendOps) (*Decoder, error) {
 		kvH = cfg.Heads
 	}
 	if len(m.Blocks) == 0 || m.Blocks[0].MoE == nil || len(m.Blocks[0].MoE.Experts) == 0 {
-		return nil, fmt.Errorf("llamagpu(%s): GraniteMoE has no MoE experts", ops.name)
+		return nil, fmt.Errorf("nlp/gpu(%s): GraniteMoE has no MoE experts", ops.name)
 	}
 	b0 := m.Blocks[0]
 	nExperts := len(b0.MoE.Experts)
@@ -2940,7 +2940,7 @@ func newOLMoEDecoder(m *nlp.OLMoE, ops backendOps) (*Decoder, error) {
 		kvH = cfg.Heads
 	}
 	if len(m.Blocks) == 0 || m.Blocks[0].MoE == nil || len(m.Blocks[0].MoE.Experts) == 0 {
-		return nil, fmt.Errorf("llamagpu(%s): OLMoE has no MoE experts", ops.name)
+		return nil, fmt.Errorf("nlp/gpu(%s): OLMoE has no MoE experts", ops.name)
 	}
 	b0 := m.Blocks[0]
 	nExperts := len(b0.MoE.Experts)
@@ -3087,7 +3087,7 @@ func newPhiDecoder(m *nlp.Phi, ops backendOps) (*Decoder, error) {
 	d.parallelRes = true // one-norm parallel residual (input_layernorm feeds attn AND mlp)
 	d.rotaryDim = rotaryDim
 	if d.rotaryDim <= 0 || d.rotaryDim > d.dk || d.rotaryDim%2 != 0 {
-		return nil, fmt.Errorf("llamagpu(%s): Phi rotaryDim %d invalid for headDim %d", ops.name, d.rotaryDim, d.dk)
+		return nil, fmt.Errorf("nlp/gpu(%s): Phi rotaryDim %d invalid for headDim %d", ops.name, d.rotaryDim, d.dk)
 	}
 	invF64, posDiv64 := backend.RoPEFreqs(d.rotaryDim, backend.RoPEAttrs{Base: cfg.RopeBase, Heads: d.h})
 	d.invHost = make([]float32, d.rotaryDim/2)
@@ -3163,7 +3163,7 @@ func newGPTNeoXDecoder(m *nlp.GPTNeoX, ops backendOps) (*Decoder, error) {
 	d.parallelTwoNorm = true // two-norm parallel residual (input_ln → attn, post_attn_ln → mlp, both over x0)
 	d.rotaryDim = rotaryDim
 	if d.rotaryDim <= 0 || d.rotaryDim > d.dk || d.rotaryDim%2 != 0 {
-		return nil, fmt.Errorf("llamagpu(%s): GPT-NeoX rotaryDim %d invalid for headDim %d", ops.name, d.rotaryDim, d.dk)
+		return nil, fmt.Errorf("nlp/gpu(%s): GPT-NeoX rotaryDim %d invalid for headDim %d", ops.name, d.rotaryDim, d.dk)
 	}
 	invF64, posDiv64 := backend.RoPEFreqs(d.rotaryDim, backend.RoPEAttrs{Base: cfg.RopeBase, Heads: d.h})
 	d.invHost = make([]float32, d.rotaryDim/2)
@@ -3210,7 +3210,7 @@ func newGPTNeoXDecoder(m *nlp.GPTNeoX, ops backendOps) (*Decoder, error) {
 // limited to dk=64, the Metal kernel shape proven by P-01M093C3MFF0E8E1THCWYA1757.
 func newQuantDecoder(m *nlp.QuantLlama, ops backendOps) (*Decoder, error) {
 	if ops.uploadQWeight == nil {
-		return nil, fmt.Errorf("llamagpu(%s): backend has no resident quantized upload", ops.name)
+		return nil, fmt.Errorf("nlp/gpu(%s): backend has no resident quantized upload", ops.name)
 	}
 	cfg := m.Config
 	d, derr := newDecoderCommon(cfg, m.TokEmb, ops)
@@ -3219,7 +3219,7 @@ func newQuantDecoder(m *nlp.QuantLlama, ops backendOps) (*Decoder, error) {
 	}
 	if ops.newF16KVBuffer != nil {
 		if d.dk != 64 {
-			return nil, fmt.Errorf("llamagpu(%s): f16 KV cache requires head dimension 64, got %d", ops.name, d.dk)
+			return nil, fmt.Errorf("nlp/gpu(%s): f16 KV cache requires head dimension 64, got %d", ops.name, d.dk)
 		}
 		d.f16KV = true
 	}
@@ -3547,10 +3547,10 @@ func (d *Decoder) stepInto(token, pos int) error {
 
 func (d *Decoder) stepIntoWithLogits(token, pos int, logits, nextLogits bool) error {
 	if pos < 0 || pos >= d.maxLen {
-		return fmt.Errorf("llamagpu(%s): pos %d out of [0,%d)", d.ops.name, pos, d.maxLen)
+		return fmt.Errorf("nlp/gpu(%s): pos %d out of [0,%d)", d.ops.name, pos, d.maxLen)
 	}
 	if token < 0 || token >= d.v {
-		return fmt.Errorf("llamagpu(%s): token %d out of vocab %d", d.ops.name, token, d.v)
+		return fmt.Errorf("nlp/gpu(%s): token %d out of vocab %d", d.ops.name, token, d.v)
 	}
 	// the token's embedding must be resident BEFORE commit — the recorded chain reads d.dx.
 	d.gatherEmbedInto(d.embedHost, token)
@@ -3592,7 +3592,7 @@ func (d *Decoder) stepIntoWithLogits(token, pos int, logits, nextLogits bool) er
 // recurrent-state mutation. The on-device sampling fast-path (Generate) avoids this host download.
 func (d *Decoder) StepInto(token, pos int, out []float32) error {
 	if len(out) != d.v {
-		return fmt.Errorf("llamagpu(%s): StepInto output length %d != vocab %d", d.ops.name, len(out), d.v)
+		return fmt.Errorf("nlp/gpu(%s): StepInto output length %d != vocab %d", d.ops.name, len(out), d.v)
 	}
 	if err := d.stepInto(token, pos); err != nil {
 		return err
@@ -3625,7 +3625,7 @@ func (d *Decoder) StepN(tokens []int, pos int) ([]float32, error) { return d.ste
 func (d *Decoder) StepNInto(tokens []int, pos int, out []float32) error {
 	want := len(tokens) * d.v
 	if len(out) != want {
-		return fmt.Errorf("llamagpu(%s): StepNInto output length %d != tokens*vocab %d", d.ops.name, len(out), want)
+		return fmt.Errorf("nlp/gpu(%s): StepNInto output length %d != tokens*vocab %d", d.ops.name, len(out), want)
 	}
 	return d.stepNInto(tokens, pos, false, out)
 }
@@ -3645,7 +3645,7 @@ func (d *Decoder) StepNLast(tokens []int, pos int) ([]float32, error) {
 // elements. Its length is validated before any cache or recurrent-state mutation.
 func (d *Decoder) StepNLastInto(tokens []int, pos int, out []float32) error {
 	if len(out) != d.v {
-		return fmt.Errorf("llamagpu(%s): StepNLastInto output length %d != vocab %d", d.ops.name, len(out), d.v)
+		return fmt.Errorf("nlp/gpu(%s): StepNLastInto output length %d != vocab %d", d.ops.name, len(out), d.v)
 	}
 	return d.stepNInto(tokens, pos, true, out)
 }
@@ -3707,14 +3707,14 @@ func (d *Decoder) finalProjectionRows(b *block, rows int) int {
 func (d *Decoder) stepNInto(tokens []int, pos int, lastOnly bool, out []float32) error {
 	k := len(tokens)
 	if k == 0 {
-		return fmt.Errorf("llamagpu(%s): StepN needs ≥1 token", d.ops.name)
+		return fmt.Errorf("nlp/gpu(%s): StepN needs ≥1 token", d.ops.name)
 	}
 	if pos < 0 || pos+k > d.maxLen {
-		return fmt.Errorf("llamagpu(%s): StepN [%d,%d) out of [0,%d)", d.ops.name, pos, pos+k, d.maxLen)
+		return fmt.Errorf("nlp/gpu(%s): StepN [%d,%d) out of [0,%d)", d.ops.name, pos, pos+k, d.maxLen)
 	}
 	for _, tok := range tokens {
 		if tok < 0 || tok >= d.v {
-			return fmt.Errorf("llamagpu(%s): token %d out of vocab %d", d.ops.name, tok, d.v)
+			return fmt.Errorf("nlp/gpu(%s): token %d out of vocab %d", d.ops.name, tok, d.v)
 		}
 	}
 	if d.mamba || d.mamba2 || d.rwkv || d.jamba {
@@ -3913,7 +3913,7 @@ func (d *Decoder) stepNInto(tokens []int, pos int, lastOnly bool, out []float32)
 // token ids. With a greedy sampler it produces the same ids as nlp.Llama.Generate.
 func (d *Decoder) Generate(prompt []int, maxNew int, s nlp.TokenSampler) ([]int, error) {
 	if len(prompt) == 0 {
-		return nil, fmt.Errorf("llamagpu(%s): Generate needs a non-empty prompt", d.ops.name)
+		return nil, fmt.Errorf("nlp/gpu(%s): Generate needs a non-empty prompt", d.ops.name)
 	}
 	out := append([]int(nil), prompt...)
 	// Resolve device-sampler capability before prefill. Eligible paths can consume the final prompt

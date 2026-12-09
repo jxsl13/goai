@@ -91,7 +91,7 @@ func ExampleBertEncoder_Forward() {
 	// Output: hidden states: 3x8
 }
 
-// TestCUDABertMatchesReference is the parity anchor for the GPU BERT encoder — llamagpu's first
+// TestCUDABertMatchesReference is the parity anchor for the GPU BERT encoder — nlp/gpu's first
 // non-decoder (bidirectional-encoder) model. On CUDA its [seq, dim] hidden states must match the
 // reference nlp.Bert.Forward. BERT is post-LN, attends bidirectionally (no causal mask), takes its
 // position from a learned absolute embedding and sums a segment embedding — all reusing the existing
@@ -143,7 +143,7 @@ func TestCUDABertMatchesReference(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BERT (nil segments) diverges: %v", err)
 	}
-	t.Logf("llamagpu NewBertCUDA matches reference nlp.Bert.Forward (2-segment %.2e, single-sentence %.2e); first non-decoder GPU model", maxAbs, max2)
+	t.Logf("nlp/gpu NewBertCUDA matches reference nlp.Bert.Forward (2-segment %.2e, single-sentence %.2e); first non-decoder GPU model", maxAbs, max2)
 }
 
 // bertVariantParity runs a loaded *nlp.Bert (BERT/RoBERTa/DistilBERT — all the same encoder type)

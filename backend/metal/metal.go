@@ -4456,12 +4456,6 @@ type Recorder struct {
 	pendingGroups  []pendingQGroup
 }
 
-// RecorderProfileEvent is a timed operation in a completed Metal command buffer.
-type RecorderProfileEvent = backend.RecorderProfileEvent
-
-// RecorderProfile contains Metal command-buffer timings and sample coverage.
-type RecorderProfile = backend.RecorderProfile
-
 const recorderProfileInlineLabels = 16
 
 type recorderProfileLabelEntry struct {
@@ -4575,11 +4569,11 @@ func (labels *recorderProfileIntoLabels) ownExisting(existing string, token uint
 	return owned
 }
 
-func fillRecorderProfileEvents(p *RecorderProfile, nativeEvents []C.mtl_recorder_profile_event_snapshot, tokens []C.uintptr_t) {
+func fillRecorderProfileEvents(p *backend.RecorderProfile, nativeEvents []C.mtl_recorder_profile_event_snapshot, tokens []C.uintptr_t) {
 	var labels recorderProfileLabels
 	for i := range p.Events {
 		event := &nativeEvents[i]
-		p.Events[i] = RecorderProfileEvent{
+		p.Events[i] = backend.RecorderProfileEvent{
 			Label:       labels.own(uintptr(tokens[i]), &event.label[0]),
 			StartOffset: time.Duration(uint64(event.startOffsetNS)),
 			Ticks:       uint64(event.ticks),
@@ -4592,12 +4586,12 @@ func fillRecorderProfileEvents(p *RecorderProfile, nativeEvents []C.mtl_recorder
 	}
 }
 
-func fillRecorderProfileEventsInto(p *RecorderProfile, nativeEvents []C.mtl_recorder_profile_event_snapshot, tokens []C.uintptr_t) {
+func fillRecorderProfileEventsInto(p *backend.RecorderProfile, nativeEvents []C.mtl_recorder_profile_event_snapshot, tokens []C.uintptr_t) {
 	var labels recorderProfileIntoLabels
 	for i := range p.Events {
 		event := &nativeEvents[i]
 		label := labels.ownExisting(p.Events[i].Label, uintptr(tokens[i]), &event.label[0])
-		p.Events[i] = RecorderProfileEvent{
+		p.Events[i] = backend.RecorderProfileEvent{
 			Label:       label,
 			StartOffset: time.Duration(uint64(event.startOffsetNS)),
 			Ticks:       uint64(event.ticks),
@@ -4713,9 +4707,9 @@ func NewProfilingRecorder(maxEvents int) (*Recorder, error) {
 // Profile resolves a completed profiling recorder. Call it after Finish, or after Commit followed
 // by Wait, and before Free. Calling it on a default recorder or an incomplete command buffer is an
 // error; no partial timings are returned.
-func (r *Recorder) Profile() (RecorderProfile, error) {
+func (r *Recorder) Profile() (backend.RecorderProfile, error) {
 	if r == nil || r.handle == nil {
-		return RecorderProfile{}, fmt.Errorf("metal: Recorder profile after Free")
+		return backend.RecorderProfile{}, fmt.Errorf("metal: Recorder profile after Free")
 	}
 	var events *C.mtl_recorder_profile_event_snapshot
 	var count, omittedMPS, omittedOverflow, omittedUnsupported C.int
@@ -4723,21 +4717,21 @@ func (r *Recorder) Profile() (RecorderProfile, error) {
 	rc := C.mtl_recorder_profile_snapshot(r.handle, &events, &count, &omittedMPS,
 		&omittedOverflow, &omittedUnsupported, &frequency, &commandDurationNS)
 	if rc != 0 {
-		return RecorderProfile{}, fmt.Errorf("metal: Recorder profile unavailable (code %d)", int(rc))
+		return backend.RecorderProfile{}, fmt.Errorf("metal: Recorder profile unavailable (code %d)", int(rc))
 	}
 	if count < 0 || count > 0 && events == nil {
-		return RecorderProfile{}, fmt.Errorf("metal: Recorder profile returned invalid event storage")
+		return backend.RecorderProfile{}, fmt.Errorf("metal: Recorder profile returned invalid event storage")
 	}
 	if count == 1 {
 		event := events
-		profileEvent := RecorderProfileEvent{
+		profileEvent := backend.RecorderProfileEvent{
 			Label:       C.GoString(&event.label[0]),
 			StartOffset: time.Duration(uint64(event.startOffsetNS)),
 			Ticks:       uint64(event.ticks),
 			Duration:    time.Duration(uint64(event.durationNS)),
 		}
-		return RecorderProfile{
-			Events:             []RecorderProfileEvent{profileEvent},
+		return backend.RecorderProfile{
+			Events:             []backend.RecorderProfileEvent{profileEvent},
 			OmittedMPS:         int(omittedMPS),
 			OmittedOverflow:    int(omittedOverflow),
 			OmittedUnsupported: int(omittedUnsupported),
@@ -4746,8 +4740,8 @@ func (r *Recorder) Profile() (RecorderProfile, error) {
 			EventSpan:          profileEvent.StartOffset + profileEvent.Duration,
 		}, nil
 	}
-	p := RecorderProfile{
-		Events:             make([]RecorderProfileEvent, int(count)),
+	p := backend.RecorderProfile{
+		Events:             make([]backend.RecorderProfileEvent, int(count)),
 		OmittedMPS:         int(omittedMPS),
 		OmittedOverflow:    int(omittedOverflow),
 		OmittedUnsupported: int(omittedUnsupported),
@@ -4758,7 +4752,7 @@ func (r *Recorder) Profile() (RecorderProfile, error) {
 	if len(p.Events) > 1 {
 		var tokenStorage *C.uintptr_t
 		if rc := C.mtl_recorder_profile_label_tokens(r.handle, &tokenStorage); rc != 0 || tokenStorage == nil {
-			return RecorderProfile{}, fmt.Errorf("metal: Recorder profile labels unavailable (code %d)", int(rc))
+			return backend.RecorderProfile{}, fmt.Errorf("metal: Recorder profile labels unavailable (code %d)", int(rc))
 		}
 		fillRecorderProfileEvents(&p, nativeEvents, unsafe.Slice(tokenStorage, len(p.Events)))
 	}
@@ -4768,7 +4762,7 @@ func (r *Recorder) Profile() (RecorderProfile, error) {
 // ProfileInto resolves a completed profiling recorder into dst, reusing dst.Events capacity and
 // matching Go-owned label strings. Call it after Finish, or after Commit followed by Wait, and
 // before Free. On error, dst is unchanged.
-func (r *Recorder) ProfileInto(dst *RecorderProfile) error {
+func (r *Recorder) ProfileInto(dst *backend.RecorderProfile) error {
 	if dst == nil {
 		return fmt.Errorf("metal: Recorder profile destination is nil")
 	}
@@ -4786,11 +4780,11 @@ func (r *Recorder) ProfileInto(dst *RecorderProfile) error {
 
 	events := dst.Events
 	if cap(events) < count {
-		events = make([]RecorderProfileEvent, count)
+		events = make([]backend.RecorderProfileEvent, count)
 	} else {
 		events = events[:count]
 	}
-	p := RecorderProfile{
+	p := backend.RecorderProfile{
 		Events:             events,
 		OmittedMPS:         int(view.omittedMPS),
 		OmittedOverflow:    int(view.omittedOverflow),
@@ -4806,7 +4800,7 @@ func (r *Recorder) ProfileInto(dst *RecorderProfile) error {
 		} else {
 			label = p.Events[0].Label
 		}
-		p.Events[0] = RecorderProfileEvent{
+		p.Events[0] = backend.RecorderProfileEvent{
 			Label:       label,
 			StartOffset: time.Duration(uint64(event.startOffsetNS)),
 			Ticks:       uint64(event.ticks),

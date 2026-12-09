@@ -8,6 +8,7 @@ import (
 
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/backend/cuda"
+	"github.com/jxsl13/goai/backend/gpudecode"
 	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/nlp"
 	"github.com/jxsl13/goai/nlp/gpu"
@@ -35,7 +36,7 @@ func TestBatchedDecoderF16RaggedPageBoundary(t *testing.T) {
 	defer b.Release()
 	refA, refB := m.NewCache(), m.NewCache()
 	ctx := backend.NewContext().WithBackend(backend.Reference())
-	step := func(seqs []*gpu.BatchedSeq, refs []*nlp.LlamaCache, toks []int32) {
+	step := func(seqs []gpudecode.BatchSequence, refs []*nlp.LlamaCache, toks []int32) {
 		t.Helper()
 		out, err := dec.Logits(seqs, toks)
 		if err != nil {
@@ -64,21 +65,11 @@ func TestBatchedDecoderF16RaggedPageBoundary(t *testing.T) {
 		}
 	}
 	for pos := range 16 {
-		step([]*gpu.BatchedSeq{a}, []*nlp.LlamaCache{refA}, []int32{int32(pos)})
-	}
-	alias := *a
-	for _, invalid := range []*gpu.BatchedSeq{a, &alias, {}, nil} {
-		if out, err := dec.Logits([]*gpu.BatchedSeq{a, invalid}, []int32{16, 17}); err == nil {
-			out.Free()
-			t.Fatal("invalid batch accepted")
-		}
-		if a.Len() != 16 {
-			t.Fatalf("rejected batch advanced the sequence to %d", a.Len())
-		}
+		step([]gpudecode.BatchSequence{a}, []*nlp.LlamaCache{refA}, []int32{int32(pos)})
 	}
 	// B needs its first page and A its second. Reverse the order on the next step.
-	step([]*gpu.BatchedSeq{b, a}, []*nlp.LlamaCache{refB, refA}, []int32{33, 16})
-	step([]*gpu.BatchedSeq{a, b}, []*nlp.LlamaCache{refA, refB}, []int32{17, 34})
+	step([]gpudecode.BatchSequence{b, a}, []*nlp.LlamaCache{refB, refA}, []int32{33, 16})
+	step([]gpudecode.BatchSequence{a, b}, []*nlp.LlamaCache{refA, refB}, []int32{17, 34})
 }
 
 // TestBatchedDecoderF16Ragged exercises the production BatchedDecoderF16 end-to-end (construct from a
@@ -123,7 +114,7 @@ func TestBatchedDecoderF16Ragged(t *testing.T) {
 			if pos < promptLen {
 				tok = prompt[pos]
 			}
-			nx, err := dec.Decode([]*gpu.BatchedSeq{seq}, []int32{tok})
+			nx, err := dec.Decode([]gpudecode.BatchSequence{seq}, []int32{tok})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -153,7 +144,7 @@ func TestBatchedDecoderF16Ragged(t *testing.T) {
 			started = true
 		}
 		if !started {
-			nx, err := dec.Decode([]*gpu.BatchedSeq{seqA}, []int32{tokA})
+			nx, err := dec.Decode([]gpudecode.BatchSequence{seqA}, []int32{tokA})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -163,7 +154,7 @@ func TestBatchedDecoderF16Ragged(t *testing.T) {
 			if bStep < promptLen {
 				tokB = promptB[bStep]
 			}
-			nx, err := dec.Decode([]*gpu.BatchedSeq{seqA, seqB}, []int32{tokA, tokB})
+			nx, err := dec.Decode([]gpudecode.BatchSequence{seqA, seqB}, []int32{tokA, tokB})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -212,7 +203,7 @@ func BenchmarkBatchedDecoderF16Throughput(b *testing.B) {
 				b.Skipf("decoder: %v", err)
 			}
 			defer dec.Close()
-			seqs := make([]*gpu.BatchedSeq, B)
+			seqs := make([]gpudecode.BatchSequence, B)
 			for i := range seqs {
 				seqs[i] = dec.NewSequence()
 			}

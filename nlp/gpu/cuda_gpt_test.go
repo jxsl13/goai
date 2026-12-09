@@ -117,5 +117,5 @@ func TestCUDAGPTMatchesReference(t *testing.T) {
 		}
 		tok = bi // autoregressive
 	}
-	t.Logf("llamagpu NewGPTCUDA matches nlp.GPT DecodeStep across an autoregressive run (%d layers) — GPT-2 now decodes on CUDA", cfg.Layers)
+	t.Logf("nlp/gpu NewGPTCUDA matches nlp.GPT DecodeStep across an autoregressive run (%d layers) — GPT-2 now decodes on CUDA", cfg.Layers)
 }

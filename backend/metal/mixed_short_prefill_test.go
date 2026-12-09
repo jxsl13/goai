@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/jxsl13/goai/backend"
 )
 
 func TestMixedShortPrefillPreservesExpandedPath(t *testing.T) {
@@ -71,7 +73,7 @@ func TestMixedShortPrefillPreservesExpandedPath(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				direct := slices.ContainsFunc(profile.Events, func(e RecorderProfileEvent) bool { return e.Label == "qmatmul.short.qkv" })
+				direct := slices.ContainsFunc(profile.Events, func(e backend.RecorderProfileEvent) bool { return e.Label == "qmatmul.short.qkv" })
 				if direct != short {
 					t.Fatalf("rows %d direct=%t, want %t (events %v)", m, direct, short, profile.Events)
 				}

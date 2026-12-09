@@ -9,6 +9,63 @@ import (
 	"github.com/jxsl13/goai/nlp"
 )
 
+type otherBatchSequence []int
+
+func (s otherBatchSequence) Len() int { return len(s) }
+func (otherBatchSequence) Release()   {}
+
+func TestBatchedDecoderF16RejectsInvalidSequencesBeforeReservation(t *testing.T) {
+	newDecoder := func() *batchedLlamaF16 {
+		return &batchedLlamaF16{
+			layers: make([]*b4Layer, 2),
+			pools: []*PagedKVPool{
+				{blockSize: 16, free: []int32{0, 1}},
+				{blockSize: 16, free: []int32{0, 1}},
+			},
+		}
+	}
+	d, other := newDecoder(), newDecoder()
+	s := d.NewSequence()
+	alias := *s.(*batchedLlamaSeq)
+	mixed := &batchedLlamaSeq{kv: []*SeqKV{d.pools[0].NewSeqKV(), other.pools[1].NewSeqKV()}}
+	for _, tc := range []struct {
+		name string
+		bad  gpudecode.BatchSequence
+	}{
+		{"nil", nil},
+		{"typed nil", (*batchedLlamaSeq)(nil)},
+		{"foreign type", otherBatchSequence{1}},
+		{"other decoder", other.NewSequence()},
+		{"duplicate", s},
+		{"aliased KV", &alias},
+		{"missing layers", &batchedLlamaSeq{}},
+		{"short layer list", &batchedLlamaSeq{kv: alias.kv[:1]}},
+		{"long layer list", &batchedLlamaSeq{kv: []*SeqKV{alias.kv[0], alias.kv[1], alias.kv[1]}}},
+		{"nil second layer", &batchedLlamaSeq{kv: []*SeqKV{d.pools[0].NewSeqKV(), nil}}},
+		{"foreign second pool", mixed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// A valid first row must also remain untouched when a later row is invalid.
+			active := []gpudecode.BatchSequence{s, tc.bad}
+			tokens := []int32{1, 2}
+			if out, err := d.Logits(active, tokens); err == nil || out != nil {
+				t.Fatalf("Logits returned %v, %v; want nil and an error", out, err)
+			}
+			if out, err := d.Decode(active, tokens); err == nil || out != nil {
+				t.Fatalf("Decode returned %v, %v; want nil and an error", out, err)
+			}
+			if s.Len() != 0 {
+				t.Fatalf("rejected batch advanced the first row to %d", s.Len())
+			}
+			for i := range d.pools {
+				if d.pools[i].FreeBlocks() != 2 || other.pools[i].FreeBlocks() != 2 {
+					t.Fatalf("rejected batch reserved a page in layer %d", i)
+				}
+			}
+		})
+	}
+}
+
 func TestBatchedDecoderF16RetryAfterAppend(t *testing.T) {
 	if !Available() {
 		t.Skip("no CUDA device")
@@ -25,18 +82,12 @@ func TestBatchedDecoderF16RetryAfterAppend(t *testing.T) {
 	}
 	defer d.Close()
 	s := d.NewSequence()
-	handles := gpudecode.SequenceState(s).(*batchedLlamaSeq).kv
+	handles := s.(*batchedLlamaSeq).kv
 	defer s.Release()
-	for _, invalid := range [][]*SeqKV{handles[:1], {handles[0], handles[1], handles[0]}} {
-		if out, err := d.Logits([]*gpudecode.BatchedSeq{gpudecode.NewBatchedSeq(&batchedLlamaSeq{kv: invalid})}, []int32{3}); err == nil {
-			out.Free()
-			t.Fatalf("accepted %d KV layers, want %d", len(invalid), cfg.Layers)
-		}
-	}
 	// Fail the output projection after every layer has reserved and written its KV slot.
 	head := d.outW
 	d.outW = &ResidentBF16{}
-	out, err := d.Logits([]*gpudecode.BatchedSeq{s}, []int32{3})
+	out, err := d.Logits([]gpudecode.BatchSequence{s}, []int32{3})
 	d.outW = head
 	if err == nil {
 		out.Free()
@@ -50,7 +101,7 @@ func TestBatchedDecoderF16RetryAfterAppend(t *testing.T) {
 			t.Fatalf("failed step reserved %d blocks for layer %d, want 1", p.NumBlocks()-p.FreeBlocks(), i)
 		}
 	}
-	out, err = d.Logits([]*gpudecode.BatchedSeq{s}, []int32{17})
+	out, err = d.Logits([]gpudecode.BatchSequence{s}, []int32{17})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +116,7 @@ func TestBatchedDecoderF16RetryAfterAppend(t *testing.T) {
 	}
 	fresh := d.NewSequence()
 	defer fresh.Release()
-	ref, err := d.Logits([]*gpudecode.BatchedSeq{fresh}, []int32{17})
+	ref, err := d.Logits([]gpudecode.BatchSequence{fresh}, []int32{17})
 	if err != nil {
 		t.Fatal(err)
 	}

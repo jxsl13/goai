@@ -13,7 +13,7 @@ import (
 // that is NaN or further than tol from the reference.
 //
 // The NaN test lives in the SAME branch as the tolerance test and that branch is the FAILING one —
-// the form used by TestDecoderMatchesReference (llamagpu_test.go:63-65, §T428) and by every other
+// the form used by TestDecoderMatchesReference (metal_test.go, §T428) and by every other
 // IsNaN site in this package. The tempting alternative — folding the NaN test into a running
 // maximum, `if math.IsNaN(got) || d > maxAbs { maxAbs = d }` — is not a guard at all but an
 // ASSIGNMENT: it sets maxAbs to NaN, the deferred `maxAbs > tol` check is then false (NaN loses

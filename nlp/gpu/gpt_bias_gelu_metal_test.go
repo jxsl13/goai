@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/backend/metal"
 	"github.com/jxsl13/goai/nlp"
 	"github.com/jxsl13/goai/tensor"
@@ -52,9 +53,9 @@ func nonzeroGPTBiasGELUModel(t *testing.T) *nlp.GPT {
 	return m
 }
 
-func newMetalGPTBiasGELUTestDecoder(t *testing.T, m *nlp.GPT, fused, profiled bool) (*GPTDecoder, *metal.RecorderProfile) {
+func newMetalGPTBiasGELUTestDecoder(t *testing.T, m *nlp.GPT, fused, profiled bool) (*GPTDecoder, *backend.RecorderProfile) {
 	t.Helper()
-	profile := new(metal.RecorderProfile)
+	profile := new(backend.RecorderProfile)
 	ops := backendOps{
 		name:          "metal-test",
 		fusedF32QKV:   true,

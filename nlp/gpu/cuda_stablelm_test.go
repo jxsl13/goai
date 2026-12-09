@@ -56,7 +56,7 @@ func TestCUDAStableLMMatchesReference(t *testing.T) {
 			t.Fatalf("token[%d]: cuda %d vs ref %d\ncuda=%v\nref=%v", i, gpuOut[i], refOut[i], gpuOut, refOut)
 		}
 	}
-	t.Logf("llamagpu NewStableLMCUDA.Generate == nlp.StableLM.Generate greedy: %d tokens (LayerNorm-bias + partial rotary)", len(gpuOut))
+	t.Logf("nlp/gpu NewStableLMCUDA.Generate == nlp.StableLM.Generate greedy: %d tokens (LayerNorm-bias + partial rotary)", len(gpuOut))
 }
 
 // The CUDA StarCoder2 decoder (LayerNorm-bias + biased q/k/v/o + biased GELU-MLP + full rope,
@@ -101,7 +101,7 @@ func TestCUDAStarCoder2MatchesReference(t *testing.T) {
 			t.Fatalf("token[%d]: cuda %d vs ref %d\ncuda=%v\nref=%v", i, gpuOut[i], refOut[i], gpuOut, refOut)
 		}
 	}
-	t.Logf("llamagpu NewStarCoder2CUDA.Generate == nlp.StarCoder2.Generate greedy: %d tokens (biased proj + GELU-MLP)", len(gpuOut))
+	t.Logf("nlp/gpu NewStarCoder2CUDA.Generate == nlp.StarCoder2.Generate greedy: %d tokens (biased proj + GELU-MLP)", len(gpuOut))
 }
 
 // The CUDA Phi decoder exercises EVERY core generalization at once: one-norm parallel residual,
@@ -146,7 +146,7 @@ func TestCUDAPhiMatchesReference(t *testing.T) {
 			t.Fatalf("token[%d]: cuda %d vs ref %d\ncuda=%v\nref=%v", i, gpuOut[i], refOut[i], gpuOut, refOut)
 		}
 	}
-	t.Logf("llamagpu NewPhiCUDA.Generate == nlp.Phi.Generate greedy: %d tokens (all six generalizations)", len(gpuOut))
+	t.Logf("nlp/gpu NewPhiCUDA.Generate == nlp.Phi.Generate greedy: %d tokens (all six generalizations)", len(gpuOut))
 }
 
 // TestCUDAGPTNeoXMatchesReference checks the two-norm parallel-residual GPU decoder
@@ -191,10 +191,10 @@ func TestCUDAGPTNeoXMatchesReference(t *testing.T) {
 			t.Fatalf("token[%d]: cuda %d vs ref %d\ncuda=%v\nref=%v", i, gpuOut[i], refOut[i], gpuOut, refOut)
 		}
 	}
-	t.Logf("llamagpu NewGPTNeoXCUDA.Generate == nlp.GPTNeoX.Generate greedy: %d tokens (two-norm parallel residual)", len(gpuOut))
+	t.Logf("nlp/gpu NewGPTNeoXCUDA.Generate == nlp.GPTNeoX.Generate greedy: %d tokens (two-norm parallel residual)", len(gpuOut))
 }
 
-// TestCUDAQwen2MatchesReference checks the Qwen2/Qwen2.5 GPU path (NewQwen2CUDA) generates
+// TestCUDAQwen2MatchesReference checks the Qwen2/Qwen2.5 GPU path (NewCUDA) generates
 // greedy-identical tokens to the reference nlp.Llama with q/k/v projection biases. Guards that
 // newDecoder now wires b.Bq/Bk/Bv into qkvBias — before this the biases were silently dropped.
 func TestCUDAQwen2MatchesReference(t *testing.T) {
@@ -213,9 +213,9 @@ func TestCUDAQwen2MatchesReference(t *testing.T) {
 		t.Fatal("qwen2 block 0 has no q_proj bias — golden or loader broke; test would be vacuous")
 	}
 
-	dec, err := gpu.NewQwen2CUDA(m)
+	dec, err := gpu.NewCUDA(m)
 	if err != nil {
-		t.Fatalf("NewQwen2CUDA: %v", err)
+		t.Fatalf("NewCUDA: %v", err)
 	}
 	defer dec.Release()
 
@@ -237,16 +237,16 @@ func TestCUDAQwen2MatchesReference(t *testing.T) {
 			t.Fatalf("token[%d]: cuda %d vs ref %d\ncuda=%v\nref=%v", i, gpuOut[i], refOut[i], gpuOut, refOut)
 		}
 	}
-	t.Logf("llamagpu NewQwen2CUDA.Generate == nlp.Llama(qwen2).Generate greedy: %d tokens (q/k/v bias path)", len(gpuOut))
+	t.Logf("nlp/gpu NewCUDA.Generate == nlp.Llama(qwen2).Generate greedy: %d tokens (q/k/v bias path)", len(gpuOut))
 }
 
-// TestCUDAQwen3MatchesReference checks the Qwen3 GPU path (NewQwen3CUDA) matches the reference
+// TestCUDAQwen3MatchesReference checks the Qwen3 GPU path (NewCUDA) matches the reference
 // nlp.Llama with per-head QK-norm, logit-for-logit within tolerance across an autoregressive run.
 // Exercises recordQKNorm (Copy2D-extract → per-head RMSNorm → Copy2D-back on the Q and K bands of
 // the fused QKV buffer before RoPE). A logit-tolerance compare, not exact-argmax: the golden is a
 // random-weight model whose near-uniform logits make greedy argmax hypersensitive, and Qwen3's
 // extra Q+K RMSNorms feed the attention dot-products — the same per-step logit check the core
-// Llama numerics test (llamagpu_test.go) uses, which directly validates the QK-norm math.
+// Llama numerics test (metal_test.go) uses, which directly validates the QK-norm math.
 func TestCUDAQwen3MatchesReference(t *testing.T) {
 	if !cuda.Available() {
 		t.Skip("cuda: no CUDA-capable device")
@@ -263,9 +263,9 @@ func TestCUDAQwen3MatchesReference(t *testing.T) {
 		t.Fatal("qwen3 block 0 has no QK-norm — golden or loader broke; test would be vacuous")
 	}
 
-	dec, err := gpu.NewQwen3CUDA(m)
+	dec, err := gpu.NewCUDA(m)
 	if err != nil {
-		t.Fatalf("NewQwen3CUDA: %v", err)
+		t.Fatalf("NewCUDA: %v", err)
 	}
 	defer dec.Release()
 
@@ -313,10 +313,10 @@ func TestCUDAQwen3MatchesReference(t *testing.T) {
 		}
 		tok = argmax(got)
 	}
-	t.Logf("llamagpu NewQwen3CUDA matches reference nlp.Llama(qwen3) logits within %g across 8 autoregressive steps + exact first-token argmax (per-head QK-norm)", tol)
+	t.Logf("nlp/gpu NewCUDA matches reference nlp.Llama(qwen3) logits within %g across 8 autoregressive steps + exact first-token argmax (per-head QK-norm)", tol)
 }
 
-// TestCUDAPhi3MatchesReference checks the Phi-3 GPU path (NewPhi3CUDA) generates greedy-identical
+// TestCUDAPhi3MatchesReference checks the Phi-3 GPU path (NewCUDA) generates greedy-identical
 // tokens to the reference. Phi-3 is a plain Llama once nlp.Phi3FromHF unpacks its row-packed
 // qkv_proj / gate_up_proj, so this guards that the fused-weight split flows through the standard
 // decoder unchanged (exact tokens — no QK-norm, so no argmax amplification).
@@ -333,9 +333,9 @@ func TestCUDAPhi3MatchesReference(t *testing.T) {
 		t.Fatalf("Phi3FromHF: %v", err)
 	}
 
-	dec, err := gpu.NewPhi3CUDA(m)
+	dec, err := gpu.NewCUDA(m)
 	if err != nil {
-		t.Fatalf("NewPhi3CUDA: %v", err)
+		t.Fatalf("NewCUDA: %v", err)
 	}
 	defer dec.Release()
 
@@ -357,10 +357,10 @@ func TestCUDAPhi3MatchesReference(t *testing.T) {
 			t.Fatalf("token[%d]: cuda %d vs ref %d\ncuda=%v\nref=%v", i, gpuOut[i], refOut[i], gpuOut, refOut)
 		}
 	}
-	t.Logf("llamagpu NewPhi3CUDA.Generate == nlp.Phi3.Generate greedy: %d tokens (fused-weight split → plain Llama path)", len(gpuOut))
+	t.Logf("nlp/gpu NewCUDA.Generate == nlp.Phi3.Generate greedy: %d tokens (fused-weight split → plain Llama path)", len(gpuOut))
 }
 
-// TestCUDAGraniteMatchesReference checks the IBM Granite GPU path (NewGraniteCUDA) generates
+// TestCUDAGraniteMatchesReference checks the IBM Granite GPU path (NewCUDA) generates
 // greedy-identical tokens to the reference. Granite is a plain Llama plus four config scalars
 // (embedding/attention/residual multipliers + logits scaling); this guards that newDecoder folds
 // all four into the upload (gather scale, softmax scale, Wo/Wdown pre-scale, lm_head 1/scale)
@@ -381,9 +381,9 @@ func TestCUDAGraniteMatchesReference(t *testing.T) {
 		t.Fatalf("GraniteFromHF: %v", err)
 	}
 
-	dec, err := gpu.NewGraniteCUDA(m)
+	dec, err := gpu.NewCUDA(m)
 	if err != nil {
-		t.Fatalf("NewGraniteCUDA: %v", err)
+		t.Fatalf("NewCUDA: %v", err)
 	}
 	defer dec.Release()
 
@@ -405,7 +405,7 @@ func TestCUDAGraniteMatchesReference(t *testing.T) {
 			t.Fatalf("token[%d]: cuda %d vs ref %d\ncuda=%v\nref=%v", i, gpuOut[i], refOut[i], gpuOut, refOut)
 		}
 	}
-	t.Logf("llamagpu NewGraniteCUDA.Generate == nlp.Granite.Generate greedy: %d tokens (4 config scalars folded into upload)", len(gpuOut))
+	t.Logf("nlp/gpu NewCUDA.Generate == nlp.Granite.Generate greedy: %d tokens (4 config scalars folded into upload)", len(gpuOut))
 }
 
 // TestCUDACohereMatchesReference checks the Cohere / Command-R GPU path (NewCohereCUDA) generates
@@ -451,7 +451,7 @@ func TestCUDACohereMatchesReference(t *testing.T) {
 			t.Fatalf("token[%d]: cuda %d vs ref %d\ncuda=%v\nref=%v", i, gpuOut[i], refOut[i], gpuOut, refOut)
 		}
 	}
-	t.Logf("llamagpu NewCohereCUDA.Generate == nlp.Cohere.Generate greedy: %d tokens (parallel residual + LayerNorm + logit_scale)", len(gpuOut))
+	t.Logf("nlp/gpu NewCohereCUDA.Generate == nlp.Cohere.Generate greedy: %d tokens (parallel residual + LayerNorm + logit_scale)", len(gpuOut))
 }
 
 // TestCUDANemotronMatchesReference checks the Nemotron GPU path (NewNemotronCUDA) generates
@@ -497,7 +497,7 @@ func TestCUDANemotronMatchesReference(t *testing.T) {
 			t.Fatalf("token[%d]: cuda %d vs ref %d\ncuda=%v\nref=%v", i, gpuOut[i], refOut[i], gpuOut, refOut)
 		}
 	}
-	t.Logf("llamagpu NewNemotronCUDA.Generate == nlp.Nemotron.Generate greedy: %d tokens (squared-ReLU MLP + LayerNorm1P + partial rotary)", len(gpuOut))
+	t.Logf("nlp/gpu NewNemotronCUDA.Generate == nlp.Nemotron.Generate greedy: %d tokens (squared-ReLU MLP + LayerNorm1P + partial rotary)", len(gpuOut))
 }
 
 // TestCUDAGemmaMatchesReference checks the Gemma v1 GPU path (NewGemmaCUDA) generates greedy-
@@ -540,7 +540,7 @@ func TestCUDAGemmaMatchesReference(t *testing.T) {
 			t.Fatalf("token[%d]: cuda %d vs ref %d\ncuda=%v\nref=%v", i, gpuOut[i], refOut[i], gpuOut, refOut)
 		}
 	}
-	t.Logf("llamagpu NewGemmaCUDA.Generate == nlp.Gemma.Generate greedy: %d tokens (GeGLU + √dim embed + tied head)", len(gpuOut))
+	t.Logf("nlp/gpu NewGemmaCUDA.Generate == nlp.Gemma.Generate greedy: %d tokens (GeGLU + √dim embed + tied head)", len(gpuOut))
 }
 
 // TestCUDAOLMo2MatchesReference checks the OLMo2 GPU path (NewOLMo2CUDA) generates greedy-identical
@@ -584,7 +584,7 @@ func TestCUDAOLMo2MatchesReference(t *testing.T) {
 			t.Fatalf("token[%d]: cuda %d vs ref %d\ncuda=%v\nref=%v", i, gpuOut[i], refOut[i], gpuOut, refOut)
 		}
 	}
-	t.Logf("llamagpu NewOLMo2CUDA.Generate == nlp.OLMo2.Generate greedy: %d tokens (post-norm + full-width QK-norm)", len(gpuOut))
+	t.Logf("nlp/gpu NewOLMo2CUDA.Generate == nlp.OLMo2.Generate greedy: %d tokens (post-norm + full-width QK-norm)", len(gpuOut))
 }
 
 // TestCUDAFalconMatchesReference checks the Falcon GPU path (NewFalconCUDA) generates greedy-
@@ -628,7 +628,7 @@ func TestCUDAFalconMatchesReference(t *testing.T) {
 			t.Fatalf("token[%d]: cuda %d vs ref %d\ncuda=%v\nref=%v", i, gpuOut[i], refOut[i], gpuOut, refOut)
 		}
 	}
-	t.Logf("llamagpu NewFalconCUDA.Generate == nlp.Falcon.Generate greedy: %d tokens (parallel residual + MQA + GELU-MLP)", len(gpuOut))
+	t.Logf("nlp/gpu NewFalconCUDA.Generate == nlp.Falcon.Generate greedy: %d tokens (parallel residual + MQA + GELU-MLP)", len(gpuOut))
 }
 
 // TestCUDAGemma2MatchesReference checks the Gemma2 GPU path (NewGemma2CUDA) generates greedy-
@@ -676,7 +676,7 @@ func TestCUDAGemma2MatchesReference(t *testing.T) {
 			t.Fatalf("token[%d]: cuda %d vs ref %d\ncuda=%v\nref=%v", i, gpuOut[i], refOut[i], gpuOut, refOut)
 		}
 	}
-	t.Logf("llamagpu NewGemma2CUDA.Generate == nlp.Gemma2.Generate greedy: %d tokens (sandwich norms + attn softcap + query scalar)", len(gpuOut))
+	t.Logf("nlp/gpu NewGemma2CUDA.Generate == nlp.Gemma2.Generate greedy: %d tokens (sandwich norms + attn softcap + query scalar)", len(gpuOut))
 }
 
 // TestCUDAMPTMatchesReference checks the MPT GPU path (NewMPTCUDA) generates greedy-identical
@@ -720,7 +720,7 @@ func TestCUDAMPTMatchesReference(t *testing.T) {
 			t.Fatalf("token[%d]: cuda %d vs ref %d\ncuda=%v\nref=%v", i, gpuOut[i], refOut[i], gpuOut, refOut)
 		}
 	}
-	t.Logf("llamagpu NewMPTCUDA.Generate == nlp.MPT.Generate greedy: %d tokens (ALiBi + weight-only LayerNorm + GELU-MLP)", len(gpuOut))
+	t.Logf("nlp/gpu NewMPTCUDA.Generate == nlp.MPT.Generate greedy: %d tokens (ALiBi + weight-only LayerNorm + GELU-MLP)", len(gpuOut))
 }
 
 // TestCUDAMixtralMatchesReference checks the Mixtral GPU path (NewMixtralCUDA) generates greedy-
@@ -766,10 +766,10 @@ func TestCUDAMixtralMatchesReference(t *testing.T) {
 			t.Fatalf("token[%d]: cuda %d vs ref %d\ncuda=%v\nref=%v", i, gpuOut[i], refOut[i], gpuOut, refOut)
 		}
 	}
-	t.Logf("llamagpu NewMixtralCUDA.Generate == nlp.Mixtral.Generate greedy: %d tokens (sparse MoE: route → experts → combine)", len(gpuOut))
+	t.Logf("nlp/gpu NewMixtralCUDA.Generate == nlp.Mixtral.Generate greedy: %d tokens (sparse MoE: route → experts → combine)", len(gpuOut))
 }
 
-// TestCUDAQwen3MoEMatchesReference checks the Qwen3-MoE GPU path (NewQwen3MoECUDA) generates greedy-
+// TestCUDAQwen3MoEMatchesReference checks the Qwen3-MoE GPU path (NewMixtralCUDA) generates greedy-
 // identical tokens to the reference. Qwen3-MoE loads as an nlp.Mixtral with per-head QK-norm, so this
 // exercises the sparse-MoE decoder AND the QK-norm path together — greedy-exact (no QK-norm argmax
 // amplification issue here since the router/expert structure dominates).
@@ -789,9 +789,9 @@ func TestCUDAQwen3MoEMatchesReference(t *testing.T) {
 		t.Fatal("qwen3moe block 0 has no QK-norm — golden or loader broke; test would not cover QK-norm")
 	}
 
-	dec, err := gpu.NewQwen3MoECUDA(m)
+	dec, err := gpu.NewMixtralCUDA(m)
 	if err != nil {
-		t.Fatalf("NewQwen3MoECUDA: %v", err)
+		t.Fatalf("NewMixtralCUDA: %v", err)
 	}
 	defer dec.Release()
 
@@ -831,7 +831,7 @@ func TestCUDAQwen3MoEMatchesReference(t *testing.T) {
 		}
 		tok = argmax(got)
 	}
-	t.Logf("llamagpu NewQwen3MoECUDA matches reference nlp.Qwen3Moe logits within %g across 8 autoregressive steps (sparse MoE + per-head QK-norm)", tol)
+	t.Logf("nlp/gpu NewMixtralCUDA matches reference nlp.Qwen3Moe logits within %g across 8 autoregressive steps (sparse MoE + per-head QK-norm)", tol)
 }
 
 // TestCUDAOLMoEMatchesReference checks the OLMoE GPU path (NewOLMoECUDA): pre-norm attention with
@@ -887,7 +887,7 @@ func TestCUDAOLMoEMatchesReference(t *testing.T) {
 		}
 		tok = argmax(got)
 	}
-	t.Logf("llamagpu NewOLMoECUDA matches reference nlp.OLMoE logits within %g across 8 autoregressive steps (sparse MoE + full-width QK-norm)", tol)
+	t.Logf("nlp/gpu NewOLMoECUDA matches reference nlp.OLMoE logits within %g across 8 autoregressive steps (sparse MoE + full-width QK-norm)", tol)
 }
 
 // TestCUDAGraniteMoEMatchesReference checks the GraniteMoE GPU path (NewGraniteMoECUDA): a sparse
@@ -934,7 +934,7 @@ func TestCUDAGraniteMoEMatchesReference(t *testing.T) {
 			t.Fatalf("token[%d]: cuda %d vs ref %d\ncuda=%v\nref=%v", i, gpuOut[i], refOut[i], gpuOut, refOut)
 		}
 	}
-	t.Logf("llamagpu NewGraniteMoECUDA.Generate == nlp.GraniteMoE.Generate greedy: %d tokens (sparse MoE + 4 Granite scalars)", len(gpuOut))
+	t.Logf("nlp/gpu NewGraniteMoECUDA.Generate == nlp.GraniteMoE.Generate greedy: %d tokens (sparse MoE + 4 Granite scalars)", len(gpuOut))
 }
 
 // TestCUDAQwen2MoEMatchesReference checks the Qwen2-MoE GPU path (NewQwen2MoECUDA): a routed sparse
@@ -981,7 +981,7 @@ func TestCUDAQwen2MoEMatchesReference(t *testing.T) {
 			t.Fatalf("token[%d]: cuda %d vs ref %d\ncuda=%v\nref=%v", i, gpuOut[i], refOut[i], gpuOut, refOut)
 		}
 	}
-	t.Logf("llamagpu NewQwen2MoECUDA.Generate == nlp.Qwen2MoE.Generate greedy: %d tokens (routed MoE + sigmoid-gated shared expert)", len(gpuOut))
+	t.Logf("nlp/gpu NewQwen2MoECUDA.Generate == nlp.Qwen2MoE.Generate greedy: %d tokens (routed MoE + sigmoid-gated shared expert)", len(gpuOut))
 }
 
 // TestCUDADeepSeekV2MatchesReference checks the dense MLA GPU path (NewDeepSeekV2CUDA) matches the
@@ -1039,7 +1039,7 @@ func TestCUDADeepSeekV2MatchesReference(t *testing.T) {
 		}
 		tok = argmax(got)
 	}
-	t.Logf("llamagpu NewDeepSeekV2CUDA matches reference DecodeStep across an autoregressive run (dense MLA)")
+	t.Logf("nlp/gpu NewDeepSeekV2CUDA matches reference DecodeStep across an autoregressive run (dense MLA)")
 }
 
 // TestCUDADeepSeekV2MoEMatchesReference checks the FULL DeepSeek-V2 GPU path (MLA + DeepSeekMoE):
@@ -1103,7 +1103,7 @@ func TestCUDADeepSeekV2MoEMatchesReference(t *testing.T) {
 		}
 		tok = argmax(got)
 	}
-	t.Logf("llamagpu NewDeepSeekV2CUDA (MLA + DeepSeekMoE) matches reference DecodeStep across an autoregressive run")
+	t.Logf("nlp/gpu NewDeepSeekV2CUDA (MLA + DeepSeekMoE) matches reference DecodeStep across an autoregressive run")
 }
 
 // TestCUDADeepSeekV2PrefillMatchesReference exercises the MLA StepN PREFILL path (multiple new
@@ -1148,7 +1148,7 @@ func TestCUDADeepSeekV2PrefillMatchesReference(t *testing.T) {
 			t.Fatalf("deepseekv2 prefill logit[%d]: cuda %v vs reference %v", j, got[last+j], want)
 		}
 	}
-	t.Logf("llamagpu NewDeepSeekV2CUDA StepN prefill (%d tokens) matches reference Forward last-token logits (MLA batched-prefill path)", len(prompt))
+	t.Logf("nlp/gpu NewDeepSeekV2CUDA StepN prefill (%d tokens) matches reference Forward last-token logits (MLA batched-prefill path)", len(prompt))
 }
 
 // TestCUDADeepSeekV2MoEPrefillMatchesReference exercises the StepN prefill path for the FULL
@@ -1195,5 +1195,5 @@ func TestCUDADeepSeekV2MoEPrefillMatchesReference(t *testing.T) {
 			t.Fatalf("deepseekv2moe prefill logit[%d]: cuda %v vs reference %v", j, got[last+j], want)
 		}
 	}
-	t.Logf("llamagpu NewDeepSeekV2CUDA (MLA + MoE) StepN prefill matches reference Forward (batched MLA+MoE prefill)")
+	t.Logf("nlp/gpu NewDeepSeekV2CUDA (MLA + MoE) StepN prefill matches reference Forward (batched MLA+MoE prefill)")
 }

@@ -92,5 +92,5 @@ func TestCUDAMambaMatchesReference(t *testing.T) {
 			t.Fatalf("mamba StepNLastInto logit[%d]: cuda %v vs reference %v", j, last[j], want)
 		}
 	}
-	t.Logf("llamagpu NewMambaCUDA matches reference Mamba.Forward at all %d positions (Step + StepN); first non-transformer GPU decoder", len(prompt))
+	t.Logf("nlp/gpu NewMambaCUDA matches reference Mamba.Forward at all %d positions (Step + StepN); first non-transformer GPU decoder", len(prompt))
 }

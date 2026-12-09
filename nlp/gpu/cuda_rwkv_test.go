@@ -91,5 +91,5 @@ func TestCUDARWKVMatchesReference(t *testing.T) {
 			t.Fatalf("rwkv StepNLastInto logit[%d]: cuda %v vs reference %v", j, last[j], want)
 		}
 	}
-	t.Logf("llamagpu NewRWKVCUDA matches reference RWKV.Forward at all %d positions (Step + StepN); WKV recurrent GPU decoder", len(prompt))
+	t.Logf("nlp/gpu NewRWKVCUDA matches reference RWKV.Forward at all %d positions (Step + StepN); WKV recurrent GPU decoder", len(prompt))
 }

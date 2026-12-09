@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/backend/metal"
 	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/nlp"
@@ -81,9 +82,9 @@ func TestTinyLlamaPrefillEncoderProfile(t *testing.T) {
 	}
 }
 
-func profilePrefill(t *testing.T, d *Decoder, input []int, pos int, want []float32) metal.RecorderProfile {
+func profilePrefill(t *testing.T, d *Decoder, input []int, pos int, want []float32) backend.RecorderProfile {
 	t.Helper()
-	var profile metal.RecorderProfile
+	var profile backend.RecorderProfile
 	original := d.ops.newRecorder
 	defer func() { d.ops.newRecorder = original }()
 	d.ops.newRecorder = func() (recorder, error) {

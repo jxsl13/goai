@@ -108,17 +108,17 @@ var (
 func MedusaGenerate(dec HiddenStepper, heads *nlp.MedusaHeads, prompt []int, maxNew int, epsilon, delta float64) ([]int, nlp.SpecStats, error) {
 	var stats nlp.SpecStats
 	if len(prompt) == 0 {
-		return nil, stats, fmt.Errorf("llamagpu: MedusaGenerate needs a non-empty prompt")
+		return nil, stats, fmt.Errorf("nlp/gpu: MedusaGenerate needs a non-empty prompt")
 	}
 	if heads == nil || len(heads.W) == 0 {
-		return nil, stats, fmt.Errorf("llamagpu: MedusaGenerate needs ≥1 Medusa head")
+		return nil, stats, fmt.Errorf("nlp/gpu: MedusaGenerate needs ≥1 Medusa head")
 	}
 	for k, w := range heads.W {
 		if w.Ndim() != 2 || w.Shape()[1] != dec.Vocab() {
-			return nil, stats, fmt.Errorf("llamagpu: Medusa head %d shape %v != [dim,%d]", k, w.Shape(), dec.Vocab())
+			return nil, stats, fmt.Errorf("nlp/gpu: Medusa head %d shape %v != [dim,%d]", k, w.Shape(), dec.Vocab())
 		}
 		if w.Dtype() != tensor.F32 {
-			return nil, stats, fmt.Errorf("llamagpu: Medusa head %d dtype %v, want F32 (the decoder is f32)", k, w.Dtype())
+			return nil, stats, fmt.Errorf("nlp/gpu: Medusa head %d dtype %v, want F32 (the decoder is f32)", k, w.Dtype())
 		}
 	}
 	if epsilon <= 0 {
@@ -155,7 +155,7 @@ func MedusaGenerate(dec HiddenStepper, heads *nlp.MedusaHeads, prompt []int, max
 			return nil, stats, err
 		}
 		if len(vhid) != len(window)*dim {
-			return nil, stats, fmt.Errorf("llamagpu: Medusa heads dim %d != decoder hidden %d", dim, len(vhid)/len(window))
+			return nil, stats, fmt.Errorf("nlp/gpu: Medusa heads dim %d != decoder hidden %d", dim, len(vhid)/len(window))
 		}
 		// accept the longest typical prefix of the proposals; row j-1 is the base's
 		// distribution after window[..j-1], scoring proposal window[j].

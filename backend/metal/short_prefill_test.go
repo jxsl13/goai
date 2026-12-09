@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/backend/metal"
 	"github.com/jxsl13/goai/format/gguf"
 )
@@ -63,7 +64,7 @@ func TestShortPrefillMatchesExpandedWeights(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				short := slices.ContainsFunc(profile.Events, func(e metal.RecorderProfileEvent) bool { return e.Label == tc.label })
+				short := slices.ContainsFunc(profile.Events, func(e backend.RecorderProfileEvent) bool { return e.Label == tc.label })
 				if short != wantShort {
 					t.Fatalf("M=%d short projection=%t, want %t (events %v)", m, short, wantShort, profile.Events)
 				}

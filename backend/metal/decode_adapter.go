@@ -5,6 +5,7 @@ package metal
 import (
 	"fmt"
 
+	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/backend/gpudecode"
 )
 
@@ -46,7 +47,7 @@ func (Backend) NewDecodeRecorderPool() func(concurrent bool) (gpudecode.Recorder
 func (Backend) SupportsPackedSwiGLU() bool { return SupportsPackedSwiGLU() }
 
 // NewDecodeProfilingRecorder fills dst after completion of the recorded work.
-func (Backend) NewDecodeProfilingRecorder(maxEvents int, dst *RecorderProfile) (gpudecode.Recorder, error) {
+func (Backend) NewDecodeProfilingRecorder(maxEvents int, dst *backend.RecorderProfile) (gpudecode.Recorder, error) {
 	if dst == nil {
 		return nil, fmt.Errorf("metal: nil decode profile destination")
 	}
@@ -129,7 +130,7 @@ func (m decodeRecorder) Barrier() error { return m.r.Barrier() }
 // identical.
 type profileDecodeRecorder struct {
 	decodeRecorder
-	profile *RecorderProfile
+	profile *backend.RecorderProfile
 }
 
 func (m decodeRecorder) RMSNorm(x, g, o gpudecode.Buffer, rows, dim int, eps float32) error {
@@ -260,7 +261,7 @@ func (m decodeRecorder) QMatMulResident(x gpudecode.Buffer, w gpudecode.Weight, 
 	case *ResidentQGroup:
 		return m.r.QMatMulResidentGroup(decodeBuffer(x), w, decodeBuffer(o), mm)
 	default:
-		return fmt.Errorf("llamagpu(metal): unsupported resident quant weight %T", w)
+		return fmt.Errorf("metal: unsupported resident quant weight %T", w)
 	}
 }
 func (m decodeRecorder) Commit() error { return m.r.Commit() }
@@ -346,14 +347,14 @@ func (Backend) UploadDecodeWeight(weight []byte, qt uint32, n, k int) (gpudecode
 // GroupDecodeWeights groups three compatible QKV projections for one prefill dispatch.
 func (Backend) GroupDecodeWeights(weights []gpudecode.Weight) (gpudecode.Weight, error) {
 	if len(weights) != 3 {
-		return nil, fmt.Errorf("llamagpu(metal): mixed QKV group needs 3 weights, got %d", len(weights))
+		return nil, fmt.Errorf("metal: mixed QKV group needs 3 weights, got %d", len(weights))
 	}
 	concrete := make([]*ResidentQWeight, 3)
 	for i, w := range weights {
 		var ok bool
 		concrete[i], ok = w.(*ResidentQWeight)
 		if !ok {
-			return nil, fmt.Errorf("llamagpu(metal): mixed QKV weight %d has type %T", i, w)
+			return nil, fmt.Errorf("metal: mixed QKV weight %d has type %T", i, w)
 		}
 	}
 	return NewResidentQGroup(concrete...)

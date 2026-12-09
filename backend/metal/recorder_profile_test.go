@@ -9,6 +9,7 @@ import (
 	"testing"
 	"unsafe"
 
+	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/backend/metal"
 	"github.com/jxsl13/goai/format/gguf"
 )
@@ -132,7 +133,7 @@ func TestRecorderProfileLabelsDurationsAndParity(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(again, p) {
 		t.Fatalf("second Profile = (%+v, %v), want stable %+v", again, err, p)
 	}
-	into := metal.RecorderProfile{Events: make([]metal.RecorderProfileEvent, 0, len(p.Events))}
+	into := backend.RecorderProfile{Events: make([]backend.RecorderProfileEvent, 0, len(p.Events))}
 	if err := r.ProfileInto(&into); err != nil || !reflect.DeepEqual(into, p) {
 		t.Fatalf("ProfileInto = (%+v, %v), want %+v", into, err, p)
 	}
@@ -178,7 +179,7 @@ func TestRecorderProfileLabelsRemainOwnedAfterFree(t *testing.T) {
 		r.Free()
 		t.Fatal(err)
 	}
-	var into metal.RecorderProfile
+	var into backend.RecorderProfile
 	if err := r.ProfileInto(&into); err != nil {
 		r.Free()
 		t.Fatal(err)
@@ -486,13 +487,13 @@ func TestRecorderProfileErrorsAreExplicit(t *testing.T) {
 	if err := r.ProfileInto(nil); err == nil {
 		t.Fatal("default Recorder ProfileInto(nil) unexpectedly succeeded")
 	}
-	sentinel := metal.RecorderProfile{
-		Events:             []metal.RecorderProfileEvent{{Label: "keep", Ticks: 9}},
+	sentinel := backend.RecorderProfile{
+		Events:             []backend.RecorderProfileEvent{{Label: "keep", Ticks: 9}},
 		OmittedMPS:         7,
 		TimestampFrequency: 11,
 	}
-	wantSentinel := metal.RecorderProfile{
-		Events:             append([]metal.RecorderProfileEvent(nil), sentinel.Events...),
+	wantSentinel := backend.RecorderProfile{
+		Events:             append([]backend.RecorderProfileEvent(nil), sentinel.Events...),
 		OmittedMPS:         sentinel.OmittedMPS,
 		TimestampFrequency: sentinel.TimestampFrequency,
 	}

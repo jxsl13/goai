@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/backend/metal"
 )
 
@@ -99,7 +100,7 @@ func BenchmarkMetalRecorderProfileInto(b *testing.B) {
 		b.Run("events"+strconv.Itoa(events), func(b *testing.B) {
 			r, cleanup := benchmarkCompletedProfileRecorder(b, events, true)
 			b.Cleanup(cleanup)
-			var p metal.RecorderProfile
+			var p backend.RecorderProfile
 			if err := r.ProfileInto(&p); err != nil {
 				b.Fatal(err)
 			}
@@ -144,7 +145,7 @@ func BenchmarkMetalRecorderProfileIntoMixedLabels(b *testing.B) {
 	ops := []int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9}
 	r, cleanup := benchmarkCompletedProfileRecorderOps(b, events, true, ops)
 	b.Cleanup(cleanup)
-	var p metal.RecorderProfile
+	var p backend.RecorderProfile
 	if err := r.ProfileInto(&p); err != nil {
 		b.Fatal(err)
 	}

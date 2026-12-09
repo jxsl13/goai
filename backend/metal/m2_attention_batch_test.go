@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/backend/metal"
 )
 
@@ -74,7 +75,7 @@ func TestM2AttentionBatchMatchesCausalPrefix(t *testing.T) {
 						label = "mha.decode128.tiled"
 					}
 				}
-				if !slices.ContainsFunc(profile.Events, func(event metal.RecorderProfileEvent) bool {
+				if !slices.ContainsFunc(profile.Events, func(event backend.RecorderProfileEvent) bool {
 					return event.Label == label
 				}) {
 					t.Fatalf("short batch attention missing from %v", profile.Events)

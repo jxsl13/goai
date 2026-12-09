@@ -74,7 +74,7 @@ func TestCUDAGemmaQ8CloseToF32(t *testing.T) {
 	t.Logf("NewGemmaQ8CUDA tracks f32 CUDA decode: min cosine %.6f (all projections + tied lm_head Q8)", minCos)
 }
 
-// TestCUDAGraniteQ8CloseToF32 validates Q8 for IBM Granite (NewGraniteQ8CUDA) — fills the Q8 gap. Granite
+// TestCUDAGraniteQ8CloseToF32 validates Q8 for IBM Granite (NewLlamaQ8CUDA) — fills the Q8 gap. Granite
 // maps to nlp.Llama with config scalars (embMult/attn-scale/residual-mult/logit-scale, folded into the
 // upload), so the scaled Wo/Wdown are quantized post-scale.
 func TestCUDAGraniteQ8CloseToF32(t *testing.T) {
@@ -92,21 +92,21 @@ func TestCUDAGraniteQ8CloseToF32(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GraniteFromHF: %v", err)
 	}
-	f32Dec, err := gpu.NewGraniteCUDA(m)
+	f32Dec, err := gpu.NewCUDA(m)
 	if err != nil {
-		t.Fatalf("NewGraniteCUDA: %v", err)
+		t.Fatalf("NewCUDA: %v", err)
 	}
 	defer f32Dec.Release()
-	q8Dec, err := gpu.NewGraniteQ8CUDA(m)
+	q8Dec, err := gpu.NewLlamaQ8CUDA(m)
 	if err != nil {
-		t.Fatalf("NewGraniteQ8CUDA: %v", err)
+		t.Fatalf("NewLlamaQ8CUDA: %v", err)
 	}
 	defer q8Dec.Release()
 	minCos := cosStep(t, f32Dec, q8Dec, []int{3, 7, 1, 9, 4})
 	if minCos < 0.999 {
 		t.Fatalf("Granite Q8 min cosine %.5f < 0.999 vs f32", minCos)
 	}
-	t.Logf("NewGraniteQ8CUDA tracks f32 CUDA decode: min cosine %.6f (Llama-core + scaled Wo/Wdown Q8)", minCos)
+	t.Logf("NewLlamaQ8CUDA tracks f32 CUDA decode: min cosine %.6f (Llama-core + scaled Wo/Wdown Q8)", minCos)
 }
 
 // TestCUDACohereQ8CloseToF32 validates that the mkLinS fix fully quantizes Cohere Q8: Cohere folds a

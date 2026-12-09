@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/backend/metal"
 	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/nlp"
@@ -131,7 +132,7 @@ func TestMetalSplitKFusedRealModelGate(t *testing.T) {
 				}
 				return float64(steps) / controlWall.Seconds(), float64(steps) / candidateWall.Seconds(), controlLogits, candidateLogits
 			}
-			profileAt := func(decoder *gpu.Decoder, context int, fused bool) metal.RecorderProfile {
+			profileAt := func(decoder *gpu.Decoder, context int, fused bool) backend.RecorderProfile {
 				prompt := make([]int, context)
 				for i := range prompt {
 					prompt[i] = 1 + (i*131)%min(model.Config.Vocab-1, 30000)

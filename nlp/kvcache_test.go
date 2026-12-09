@@ -258,7 +258,7 @@ func TestEvictedCacheDecodesAtTruePositions(t *testing.T) {
 	}
 }
 
-// The legitimate bounded-cache flow must still work end to end: the llamagpu
+// The legitimate bounded-cache flow must still work end to end: the nlp/gpu
 // StreamingLLM loop (evict to sink+recent after every step, keep passing the true
 // position) runs to completion, stays bounded, and agrees token-for-token with the same
 // loop driven straight off NextPos instead of a caller-side counter.

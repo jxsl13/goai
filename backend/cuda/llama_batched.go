@@ -139,12 +139,12 @@ func newBatchedLlamaF16(m gpudecode.LlamaWeights, maxSeqs, maxLen int) (*batched
 }
 
 // NewSequence allocates a fresh in-flight sequence (one paged-KV handle per layer).
-func (d *batchedLlamaF16) NewSequence() *gpudecode.BatchedSeq {
+func (d *batchedLlamaF16) NewSequence() gpudecode.BatchSequence {
 	s := &batchedLlamaSeq{kv: make([]*SeqKV, len(d.layers))}
 	for li := range d.layers {
 		s.kv[li] = d.pools[li].NewSeqKV()
 	}
-	return gpudecode.NewBatchedSeq(s)
+	return s
 }
 
 // Close frees all resident weights and KV pools.
@@ -187,7 +187,7 @@ func (d *batchedLlamaF16) Close() {
 // is the sequence for row b (at position active[b].Len()); toks[b] is its new token. Each sequence
 // must appear only once in active. The step appends its new K/V to its paged cache. The caller owns
 // the returned buffer (Free it). Use Decode for greedy tokens directly.
-func (d *batchedLlamaF16) Logits(active []*gpudecode.BatchedSeq, toks []int32) (gpudecode.BatchLogits, error) {
+func (d *batchedLlamaF16) Logits(active []gpudecode.BatchSequence, toks []int32) (gpudecode.BatchLogits, error) {
 	out, err := d.logits(active, toks)
 	if err != nil {
 		return nil, err
@@ -195,21 +195,27 @@ func (d *batchedLlamaF16) Logits(active []*gpudecode.BatchedSeq, toks []int32) (
 	return out, nil
 }
 
-func (d *batchedLlamaF16) logits(active []*gpudecode.BatchedSeq, toks []int32) (*DeviceF32, error) {
+func (d *batchedLlamaF16) logits(active []gpudecode.BatchSequence, toks []int32) (*DeviceF32, error) {
 	B := len(active)
 	if B == 0 || len(toks) != B {
 		return nil, fmt.Errorf("cuda: Logits: %d seqs, %d toks", B, len(toks))
 	}
 	seen := make(map[*SeqKV]struct{}, B)
 	for b, item := range active {
-		seq, ok := gpudecode.SequenceState(item).(*batchedLlamaSeq)
+		seq, ok := item.(*batchedLlamaSeq)
 		if !ok || seq == nil {
 			return nil, fmt.Errorf("cuda: Logits: invalid batch sequence at row %d", b)
 		}
 		if len(seq.kv) == 0 || len(seq.kv) != len(d.layers) {
 			return nil, fmt.Errorf("cuda: Logits: sequence at row %d has %d KV layers, want %d", b, len(seq.kv), len(d.layers))
 		}
-		// Copies of a batchedLlamaSeq share every layer's KV handle.
+		// Reserve only after every sequence has passed validation. Even an invalid
+		// final row must leave earlier rows' page tables untouched.
+		for li, kv := range seq.kv {
+			if kv == nil || kv.pool != d.pools[li] {
+				return nil, fmt.Errorf("cuda: Logits: sequence at row %d has invalid KV pool for layer %d", b, li)
+			}
+		}
 		first := seq.kv[0]
 		if _, ok := seen[first]; ok {
 			return nil, fmt.Errorf("cuda: Logits: repeated sequence at row %d", b)
@@ -229,7 +235,7 @@ func (d *batchedLlamaF16) logits(active []*gpudecode.BatchedSeq, toks []int32) (
 	layerSeqs := make([]*SeqKV, B)
 	for li, l := range d.layers {
 		for b := range active {
-			layerSeqs[b] = gpudecode.SequenceState(active[b]).(*batchedLlamaSeq).kv[li]
+			layerSeqs[b] = active[b].(*batchedLlamaSeq).kv[li]
 			if err := layerSeqs[b].Reserve1(); err != nil {
 				return nil, err
 			}
@@ -389,7 +395,7 @@ func (d *batchedLlamaF16) logits(active []*gpudecode.BatchedSeq, toks []int32) (
 	}
 	// Commit all layers together. A failed step can overwrite its reserved slots on retry.
 	for _, seq := range active {
-		for _, kv := range gpudecode.SequenceState(seq).(*batchedLlamaSeq).kv {
+		for _, kv := range seq.(*batchedLlamaSeq).kv {
 			kv.Advance(1)
 		}
 	}
@@ -398,7 +404,7 @@ func (d *batchedLlamaF16) logits(active []*gpudecode.BatchedSeq, toks []int32) (
 
 // Decode runs one ragged batched decode step and returns the greedy (argmax) next token for each
 // sequence, computed on-device (only B ints cross to the host). Appends each sequence's K/V.
-func (d *batchedLlamaF16) Decode(active []*gpudecode.BatchedSeq, toks []int32) ([]int32, error) {
+func (d *batchedLlamaF16) Decode(active []gpudecode.BatchSequence, toks []int32) ([]int32, error) {
 	lg, err := d.logits(active, toks)
 	if err != nil {
 		return nil, err
