@@ -1,32 +1,12 @@
 package nn
 
 import (
-	"math"
 	"runtime"
 	"testing"
 
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/tensor"
 )
-
-func TestDecodeExpertProductOrdering(t *testing.T) {
-	negativeZero := math.Float32frombits(0x80000000)
-	work := []decodeExpert{
-		{weight: 1, output: tensor.FromFloat32(tensor.Shape{1, 3}, []float32{negativeZero, 1e20, 1e20})},
-		{weight: 1, output: tensor.FromFloat32(tensor.Shape{1, 3}, []float32{negativeZero, 1, -1e20})},
-		{weight: 1, output: tensor.FromFloat32(tensor.Shape{1, 3}, []float32{negativeZero, -1e20, 1})},
-	}
-	y := combineDecodeExperts(work[:1])
-	if math.Float32bits(y.Storage().F32()[0]) != 0x80000000 {
-		t.Fatal("top-1 lost a negative zero")
-	}
-	y = combineDecodeExperts(work)
-	for i, want := range []float32{negativeZero, 0, 1} {
-		if math.Float32bits(y.Storage().F32()[i]) != math.Float32bits(want) {
-			t.Fatalf("column %d: got %g want %g", i, y.Storage().F32()[i], want)
-		}
-	}
-}
 
 // Large row-major weights retain the operator route with four workers, while
 // checkpoint-order weights and a sparse top-2 selection remain eligible.

@@ -36,14 +36,23 @@ type QuantLinear struct {
 // not accelerate this quant type — so the same call transparently runs on GPU or CPU. A real
 // (non-"unsupported") accelerator error propagates rather than being masked by the fallback.
 func (q *QuantLinear) Forward(_ *backend.Context, x *tensor.Tensor) (*tensor.Tensor, error) {
+	return q.forwardOn(nil, x)
+}
+
+// forwardOn uses one backend for the resident attempt and any per-call fallback.
+// A nil backend resolves the application preference after checking the input.
+func (q *QuantLinear) forwardOn(b backend.Backend, x *tensor.Tensor) (*tensor.Tensor, error) {
 	if x.Ndim() != 2 || x.Shape()[1] != q.In {
 		return nil, fmt.Errorf("nn: QuantLinear x must be [M,%d], got %v", q.In, x.Shape())
 	}
-	q.prepareResident()
+	if b == nil {
+		b = backend.Default()
+	}
+	q.prepareResident(b)
 	if q.res != nil {
 		return q.res.QMatMul(asF32(x))
 	}
-	if qm, ok := backend.Default().(backend.QuantMatMuler); ok {
+	if qm, ok := b.(backend.QuantMatMuler); ok {
 		y, err := qm.QMatMul(asF32(x), q.Weight, uint32(q.QT), q.Out, q.In)
 		if err == nil {
 			return y, nil
@@ -56,10 +65,10 @@ func (q *QuantLinear) Forward(_ *backend.Context, x *tensor.Tensor) (*tensor.Ten
 	return gguf.QMatMul(x, q.Weight, q.QT, q.Out, q.In)
 }
 
-func (q *QuantLinear) prepareResident() {
+func (q *QuantLinear) prepareResident(b backend.Backend) {
 	// Once: try to make the weight device-resident (uploaded a single time). Reused every call after.
 	q.resOnce.Do(func() {
-		if rb, ok := backend.Default().(backend.ResidentQuantMatMuler); ok {
+		if rb, ok := b.(backend.ResidentQuantMatMuler); ok {
 			if rw, err := rb.UploadQuant(q.Weight, uint32(q.QT), q.Out, q.In); err == nil {
 				q.res = rw
 			}
@@ -71,25 +80,32 @@ func (q *QuantLinear) prepareResident() {
 // together when the active CPU backend can schedule their resident tiles.
 // The second result reports whether the group ran.
 func TryResidentBF16Group(ctx *backend.Context, x *tensor.Tensor, weights ...*QuantLinear) ([3]*tensor.Tensor, bool, error) {
-	return tryResidentProjectionGroup(ctx, x, backend.CPU, weights)
+	return tryResidentProjectionGroup(ctx, x, backend.CPU, nil, weights)
 }
 
 // TryResidentQuantGroup uses a shared activation for eager CPU projections.
 func TryResidentQuantGroup(ctx *backend.Context, x *tensor.Tensor, weights ...*QuantLinear) ([3]*tensor.Tensor, bool, error) {
-	if ctx != nil && ctx.Backend != nil && ctx.Backend.Name() == backend.CPUQ8K {
-		return tryResidentProjectionGroup(ctx, x, backend.CPUQ8K, weights)
-	}
-	return TryResidentBF16Group(ctx, x, weights...)
+	return tryResidentQuantGroupOn(ctx, x, nil, weights)
 }
 
-func tryResidentProjectionGroup(ctx *backend.Context, x *tensor.Tensor, name backend.Name, weights []*QuantLinear) ([3]*tensor.Tensor, bool, error) {
+func tryResidentQuantGroupOn(ctx *backend.Context, x *tensor.Tensor, b backend.Backend, weights []*QuantLinear) ([3]*tensor.Tensor, bool, error) {
+	name := backend.CPU
+	if ctx != nil && ctx.Backend != nil && ctx.Backend.Name() == backend.CPUQ8K {
+		name = backend.CPUQ8K
+	}
+	return tryResidentProjectionGroup(ctx, x, name, b, weights)
+}
+
+func tryResidentProjectionGroup(ctx *backend.Context, x *tensor.Tensor, name backend.Name, b backend.Backend, weights []*QuantLinear) ([3]*tensor.Tensor, bool, error) {
 	var outs [3]*tensor.Tensor
 	if ctx == nil || ctx.Recorder != nil || ctx.Backend == nil || ctx.Backend.Name() != name ||
 		x == nil || x.Ndim() != 2 || x.Shape()[0] <= 0 || x.Dtype() != tensor.F32 || !x.IsContiguous() ||
 		len(weights) < 2 || len(weights) > len(outs) {
 		return outs, false, nil
 	}
-	b := backend.Default()
+	if b == nil {
+		b = backend.Default()
+	}
 	grouper, ok := b.(backend.ResidentQuantMatMulGrouper)
 	if !ok || b.Name() != name {
 		return outs, false, nil
@@ -113,7 +129,7 @@ func tryResidentProjectionGroup(ctx *backend.Context, x *tensor.Tensor, name bac
 	}
 	var resident [3]backend.ResidentWeight
 	for i, weight := range weights {
-		weight.prepareResident()
+		weight.prepareResident(b)
 		resident[i] = weight.res
 		if resident[i] == nil {
 			return outs, false, nil
@@ -125,7 +141,8 @@ func tryResidentProjectionGroup(ctx *backend.Context, x *tensor.Tensor, name bac
 // ResidentBF16ProjectionsFinite reports whether the CPU resident backend
 // proves all the given BF16 projections are finite for one F32 input row.
 func ResidentBF16ProjectionsFinite(x *tensor.Tensor, weights ...*QuantLinear) bool {
-	if backend.Default().Name() != backend.CPU || x == nil || x.Ndim() != 2 ||
+	b := backend.Default()
+	if b.Name() != backend.CPU || x == nil || x.Ndim() != 2 ||
 		x.Shape()[0] != 1 || x.Dtype() != tensor.F32 || !x.IsContiguous() {
 		return false
 	}
@@ -142,7 +159,7 @@ func ResidentBF16ProjectionsFinite(x *tensor.Tensor, weights ...*QuantLinear) bo
 		if w == nil || w.QT != gguf.BF16 || w.In != k {
 			return false
 		}
-		w.prepareResident()
+		w.prepareResident(b)
 		bound, ok := w.res.(interface {
 			CanBoundF32Projection(maxInput float64, inputs, outputs int) bool
 		})

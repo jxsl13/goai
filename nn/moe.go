@@ -440,9 +440,13 @@ func (m *SparseMoE) ForwardDecode(ctx *backend.Context, x *tensor.Tensor) (y, ga
 	tks, e := logits.Shape()[0], logits.Shape()[1]
 	if tks == 1 && m.TopK > 0 && x.Dtype() == tensor.F32 && logits.Dtype() == tensor.F32 &&
 		hostmoe.Select(ctx, x, e) != nil {
-		selected, weights := m.decodeHostGates(logits)
+		var scratch [256]float64
+		selected, weights := m.decodeGates(hostmoe.GateScores(logits, scratch[:]))
 		if m.canDecodeHostRow(ctx, selected) {
-			y, err := m.decodeHostRow(ctx, x, selected, weights)
+			fuser, _ := ctx.Backend.(backend.SwiGLUInPlaceFuser)
+			y, err := hostmoe.DecodeRow(x, selected, weights, true, func(id int, in *tensor.Tensor) (*tensor.Tensor, error) {
+				return m.Experts[id].forward(ctx, in, false, fuser)
+			})
 			if err != nil {
 				return nil, nil, err
 			}

@@ -72,15 +72,22 @@ type QuantMoE struct {
 }
 
 // Forward routes x [T, dim] through the top-k experts per token and returns the mixed
-// output [T, dim]. During eager float32 prefill each expert receives just
-// the tokens routed to it. Recording and explicit backend routing retain the
-// individual multiply and add operations.
+// output [T, dim]. During eager float32 prefill each expert receives the tokens
+// routed to it. For one host row the selected experts can run concurrently;
+// their results are combined in expert order. Recording and explicit backend
+// routing use the individual multiply and add operations.
 func (m *QuantMoE) Forward(ctx *backend.Context, x *tensor.Tensor) (*tensor.Tensor, error) {
 	logits, err := exec1(ctx, backend.OpMatMul, nil, x, m.Router) // [T, E] f32 gate logits
 	if err != nil {
 		return nil, err
 	}
 	tks, e := logits.Shape()[0], logits.Shape()[1]
+
+	if tks == 1 {
+		if y, used, err := nn.TryQuantMoERow(ctx, x, logits, m.Experts, m.TopK); used || err != nil {
+			return y, err
+		}
+	}
 
 	if tks > 1 && m.TopK > 0 && m.TopK < e && x.Dtype() == tensor.F32 && logits.Dtype() == tensor.F32 &&
 		ctx != nil && ctx.Recorder == nil && !ctx.HasOpBackendOverrides() {
