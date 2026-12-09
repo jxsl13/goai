@@ -221,3 +221,51 @@ func TestTreeForestEdgeCases(t *testing.T) {
 		t.Error("Predict width mismatch must error")
 	}
 }
+
+func TestForestVoteWithMissingBootstrapClasses(t *testing.T) {
+	// With this seed the first bootstrap contains only row 1 and the second
+	// only row 0. A tie must still favor the smaller original label.
+	x := [][]float64{{0}, {1}}
+	y := []int{-103, 9001}
+	for _, tc := range []struct{ trees, want int }{{1, 9001}, {2, -103}} {
+		m := NewRandomForestClassifier(WithNumTrees(tc.trees), WithSeed(3))
+		if err := m.Fit(x, y); err != nil {
+			t.Fatal(err)
+		}
+		got, err := m.Predict(x)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, label := range got {
+			if label != tc.want {
+				t.Fatalf("%d trees: got %d, want %d", tc.trees, label, tc.want)
+			}
+		}
+	}
+}
+
+func BenchmarkForestNoisyMulticlass(b *testing.B) {
+	const features = 12
+	x, y, _ := synthFitData(1200, features, 11)
+	for i, label := range y {
+		y[i] = label*97 - 293
+	}
+	m := NewRandomForestClassifier(WithNumTrees(100), WithSeed(17), WithForestMaxDepth(12))
+	if err := m.Fit(x, y); err != nil {
+		b.Fatal(err)
+	}
+	// Recombine features into unseen rows so the trees also encounter close votes.
+	query := make([][]float64, 800)
+	for i := range query {
+		query[i] = make([]float64, features)
+		for j := range query[i] {
+			query[i][j] = x[(17*i+31*j)%len(x)][j]
+		}
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := m.Predict(query); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

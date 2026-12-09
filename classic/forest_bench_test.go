@@ -2,6 +2,7 @@ package classic_test
 
 import (
 	"math"
+	"strconv"
 	"testing"
 
 	"github.com/jxsl13/goai/classic"
@@ -69,5 +70,21 @@ func BenchmarkForestRegressorPredict(b *testing.B) {
 		if _, err := m.Predict(Xq); err != nil {
 			b.Fatal(err)
 		}
+	}
+}
+
+// BenchmarkForestPredictBatch also covers single predictions and small batches
+// where setup costs are a significant part of prediction time.
+func BenchmarkForestPredictBatch(b *testing.B) {
+	m, x := forestFixture(b)
+	for _, n := range []int{1, 32, 800} {
+		b.Run(strconv.Itoa(n), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, err := m.Predict(x[:n]); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
 	}
 }
