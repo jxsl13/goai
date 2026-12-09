@@ -12,7 +12,7 @@ import (
 	"unsafe"
 )
 
-// Recorder is the CUDA implementation of the llamagpu backend-agnostic recorder: it
+// Recorder is the CUDA implementation of the nlp/gpu backend-agnostic recorder: it
 // records a transformer decode step's ops (RMSNorm, projections, RoPE, attention,
 // SwiGLU, residuals) so ONE Decoder core can drive metal, vulkan and CUDA alike.
 //
@@ -37,7 +37,7 @@ func NewRecorder() (*Recorder, error) {
 	return &Recorder{}, nil
 }
 
-// llamagpu unary/binary op selectors (must match llamagpu/decoder.go's constants,
+// nlp/gpu unary/binary op selectors (must match nlp/gpu/decoder.go's constants,
 // which in turn match the metal/vulkan kernel switch tables).
 const (
 	recUnarySiLU     = 6
@@ -641,13 +641,13 @@ func (rec *Recorder) QMatMulResidentQ4K(x *DeviceF32, w *ResidentBQ4K, o *Device
 	if x.ptr == nil || w.q == nil || o.ptr == nil {
 		return fmt.Errorf("cuda: rec QMatMulResidentQ4K on a freed handle")
 	}
-	// Explicit m / w.k / w.n (like the Q8 recorder path) — the llamagpu scratch buffers are flat, so their
+	// Explicit m / w.k / w.n (like the Q8 recorder path) — the nlp/gpu scratch buffers are flat, so their
 	// DeviceF32 rows/cols don't carry the logical [m,k]; QMatMulInto's shape check would reject them.
 	//
 	// PREFILL/BATCH (m>=8): route to the weight-read-once M-tiled GEMM so column n's Q4_K block is decoded
 	// ONCE across all M rows, not re-read per row (the dominant weight-bandwidth cost in this bandwidth-bound
 	// path). BIT-IDENTICAL to the GEMV (same fp ops/order — TestCUDAQ4KMatMulMTParity). Mirrors the routing
-	// ResidentBQ4K.qmatmul already has (cuda_quant_q4k.go); this recorder method is the path llamagpu's decoder
+	// ResidentBQ4K.qmatmul already has (cuda_quant_q4k.go); this recorder method is the path NLP GPU decoder
 	// actually calls for Q4_K weights, so it was silently stuck on the GEMV for all M. Falls back on error.
 	// Threshold m>=4 (measured crossover, cuda_q4k_mt_crossover_bench_internal_test.go): the MT
 	// GEMM decodes each Q4_K block ONCE across all M rows while the GEMV re-decodes it per row,

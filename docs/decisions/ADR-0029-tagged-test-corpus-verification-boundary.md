@@ -21,12 +21,12 @@ So of 117 test funcs in `llamagpu`, CI reached 32. The other 85 — including ev
 architecture `MatchesReference` and every Q8 `CloseToF32` — were neither run, nor compiled,
 nor vet-checked. They could rot indefinitely behind a green pipeline.
 
-The obvious remedy is to add `go vet -tags cuda ./llamagpu/` and `go vet -tags vulkan
-./llamagpu/`. Only one of those is real.
+The obvious remedy is to add `go vet -tags cuda ./nlp/gpu/` and `go vet -tags vulkan
+./nlp/gpu/`. Only one of those is real.
 
 ## The trap
 
-`go vet -tags cuda ./llamagpu/` **succeeds on darwin and verifies nothing.** The cuda test
+`go vet -tags cuda ./nlp/gpu/` **succeeds on darwin and verifies nothing.** The cuda test
 files are:
 
 ```text
@@ -48,7 +48,7 @@ runner where it is both meaningful and green.
 
 **Add the vulkan check; decline the cuda one and write down why.**
 
-`go vet -tags vulkan ./llamagpu/` goes into the vulkan lane, next to `go build -tags vulkan
+`go vet -tags vulkan ./nlp/gpu/` goes into the vulkan lane, next to `go build -tags vulkan
 ./...`, because that lane already provisions the SDK. It was verified non-vacuous by the
 same injected-syntax-error method: it catches the error that the cuda equivalent misses.
 
@@ -96,7 +96,7 @@ Nothing blocks it. The build needs no GPU and no driver:
 
 So a `cuda-compile` lane installs the dev subset (`cuda-cudart-dev`, `libcublas-dev`,
 `cuda-nvrtc-dev`, `cuda-nvcc` for its crt/ headers — not the ~3 GB full toolkit) from NVIDIA's own apt repo, and runs
-`go vet -tags cuda` over `backend/cuda` and `llamagpu`, then `go test -c -o /dev/null` to
+`go vet -tags cuda` over `backend/cuda` and `nlp/gpu`, then `go test -c -o /dev/null` to
 LINK the test binaries. The link step matters: `vet` typechecks but does not resolve extern
 symbols or validate `LDFLAGS`.
 

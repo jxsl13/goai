@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """MLX (Apple's own ML framework) datapoint for the T887 Apple-silicon LLM
 head-to-head. Times mlx-lm decoding a native-4-bit TinyLlama-1.1B on the M2 Metal
-GPU, so GoAI's llamagpu and llama.cpp can be compared against Apple's framework too.
+GPU, so GoAI's nlp/gpu and llama.cpp can be compared against Apple's framework too.
 
 Fairness note: MLX loads its OWN 4-bit affine-quantized TinyLlama (group size 64),
 converted from the same TinyLlama-1.1B-Chat-v1.0 the others use via

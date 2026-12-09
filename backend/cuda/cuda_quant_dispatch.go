@@ -33,7 +33,7 @@ func wrapQuant[T ResidentQuant](r T, err error) (ResidentQuant, error) {
 //
 // Formats WITHOUT a native kernel (F32/F16, Q4_1, Q5_0/Q5_1, Q8_0, …) return an error; the caller
 // can dequantize (gguf.QuantTensor.Dequantize) and use NewResidentBQ8 for those. This is the
-// backend/cuda primitive; wiring it into the llamagpu decoder is a separate (coordinated) step.
+// backend/cuda primitive; wiring it into the nlp/gpu decoder is a separate (coordinated) step.
 func NewResidentQuant(qt gguf.QuantTensor) (ResidentQuant, error) {
 	if qt.Shape.Ndim() != 2 {
 		return nil, fmt.Errorf("cuda: NewResidentQuant needs a rank-2 weight, got %dD", qt.Shape.Ndim())

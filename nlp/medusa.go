@@ -169,7 +169,7 @@ func (m *MedusaHeads) Logits(ctx *backend.Context, hidden *tensor.Tensor) ([]*te
 // the heads propose them. Greedy-only by construction (candidates are argmax
 // proposals). Returns prompt+generated and the proposal/acceptance stats. Every
 // round is O(seq) full forwards (analysis-scale, like DoLaDecode); the batched GPU
-// variant belongs to llamagpu.
+// variant belongs to nlp/gpu.
 func MedusaGenerate(model *GPT, heads *MedusaHeads, prompt []int, maxNew int, epsilon, delta float64) ([]int, SpecStats, error) {
 	var stats SpecStats
 	if len(prompt) == 0 {

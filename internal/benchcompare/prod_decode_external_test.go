@@ -11,8 +11,8 @@ import (
 
 	"github.com/jxsl13/goai/backend/metal"
 	"github.com/jxsl13/goai/format/gguf"
-	"github.com/jxsl13/goai/llamagpu"
 	"github.com/jxsl13/goai/nlp"
+	"github.com/jxsl13/goai/nlp/gpu"
 )
 
 // TestProdDecodeGGUF loads a real quantized Llama GGUF (env TINYLLAMA_GGUF) and
@@ -55,17 +55,17 @@ func TestProdDecodeGGUF(t *testing.T) {
 		defer metal.SetConcurrentDecodeRecorder(previous)
 		concurrent = strconv.FormatBool(on)
 	}
-	var dec *llamagpu.Decoder
+	var dec *gpu.Decoder
 	switch kv {
 	case "f32":
-		dec, err = llamagpu.NewQuant(qm)
+		dec, err = gpu.NewQuantMetal(qm)
 	case "f16":
-		dec, err = llamagpu.NewQuantF16KV(qm)
+		dec, err = gpu.NewQuantF16KV(qm)
 	default:
 		t.Fatalf("GOAI_PROD_KV=%q must be f32 or f16", kv)
 	}
 	if err != nil {
-		t.Fatalf("llamagpu quant decoder kv=%s: %v", kv, err)
+		t.Fatalf("gpu quant decoder kv=%s: %v", kv, err)
 	}
 	defer dec.Release()
 

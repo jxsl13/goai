@@ -7,13 +7,14 @@ import (
 	"strings"
 	"testing"
 
+	_ "github.com/jxsl13/goai/backend/cuda" // register the CUDA decoder
 	"github.com/jxsl13/goai/format/gguf"
-	"github.com/jxsl13/goai/llamagpu"
 	"github.com/jxsl13/goai/nlp"
+	"github.com/jxsl13/goai/nlp/gpu"
 )
 
 // End-to-end validation of the UNIFIED public API on a REAL model: load TinyLlama-1.1B (f32) + its
-// SentencePiece tokenizer, drive the whole decode through llamagpu.NewCUDA (the backend-agnostic
+// SentencePiece tokenizer, drive the whole decode through gpu.NewCUDA (the backend-agnostic
 // Decoder over the cuda.Recorder — every op on the GPU), and check it writes the correct text.
 //
 // This exercises the full f32 stack (embed, RMSNorm, fused-QKV RoPEPair, GQA attention, SwiGLU,
@@ -41,7 +42,7 @@ func TestCUDAUnifiedRealModelGenerate(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	dec, err := llamagpu.NewCUDA(model)
+	dec, err := gpu.NewCUDA(model)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +59,7 @@ func TestCUDAUnifiedRealModelGenerate(t *testing.T) {
 	gen := out[len(ids):]
 	genText := renderPieces(tok.Decode(gen))
 	t.Logf("PROMPT:    %q", prompt)
-	t.Logf("UNIFIED llamagpu.NewCUDA (f32) greedy: %q", strings.TrimSpace(genText))
+	t.Logf("UNIFIED gpu.NewCUDA (f32) greedy: %q", strings.TrimSpace(genText))
 
 	if len(gen) == 0 {
 		t.Fatal("generated nothing")

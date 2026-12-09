@@ -9,8 +9,8 @@ import (
 
 	"github.com/jxsl13/goai/backend/cuda"
 	"github.com/jxsl13/goai/format/gguf"
-	"github.com/jxsl13/goai/llamagpu"
 	"github.com/jxsl13/goai/nlp"
+	"github.com/jxsl13/goai/nlp/gpu"
 )
 
 // argmaxF32 returns the index of the max element (host greedy pick).
@@ -27,7 +27,7 @@ func argmaxF32(v []float32) int {
 // TestCUDAUnifiedVsGraphDecodeThroughput measures, in ONE quiet window on the SAME TinyLlama-1.1B
 // Q8 weights, the decode throughput of two CUDA paths:
 //
-//   - the UNIFIED llamagpu path (NewQuantCUDA): the backend-agnostic batched Decoder driving the
+//   - the UNIFIED nlp/gpu path (NewQuantCUDA): the backend-agnostic batched Decoder driving the
 //     cuda.Recorder — eager per-op submit, no graph capture, but Generate/samplers for free;
 //   - the BESPOKE graph path (q8GraphDecoder): fixed persistent buffers + a captured CUDA graph
 //     replayed per token + on-device argmax (the §PERF 164.7 tok/s engine).
@@ -42,12 +42,12 @@ func TestCUDAUnifiedVsGraphDecodeThroughput(t *testing.T) {
 	m := loadTinyLlama(t)
 	const prefill, decode = 32, 64
 
-	// --- UNIFIED llamagpu path (NewQuantCUDA) ---
+	// --- UNIFIED nlp/gpu path (NewQuantCUDA) ---
 	qm, err := nlp.QuantizeLlama(m, gguf.Q8_0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	dec, err := llamagpu.NewQuantCUDA(qm)
+	dec, err := gpu.NewQuantCUDA(qm)
 	if err != nil {
 		qm.Close()
 		t.Fatal(err)
@@ -108,7 +108,7 @@ func TestCUDAUnifiedVsGraphDecodeThroughput(t *testing.T) {
 	graphTokps := float64(decode) / time.Since(tGraph).Seconds()
 
 	t.Logf("TinyLlama-1.1B Q8 decode (%d prefill + %d decode), SAME weights/window:", prefill, decode)
-	t.Logf("  UNIFIED llamagpu (recorder, eager submit, no graph): %.1f tok/s", uniTokps)
+	t.Logf("  UNIFIED nlp/gpu (recorder, eager submit, no graph): %.1f tok/s", uniTokps)
 	t.Logf("  BESPOKE graph (fixed buffers + CUDA graph + dev argmax): %.1f tok/s", graphTokps)
 	t.Logf("  → graph is %.2fx the unified path (cost of API uniformity)", graphTokps/uniTokps)
 }

@@ -16,22 +16,28 @@ test run (§T434 pattern — char-grammar corpus, GPT on Metal in ~9s, Llama on 
 CPU backend in ~3s), so every number re-derives with the full suite; all tests are
 `-short`-skipped.
 
+GPU inference applications import `github.com/jxsl13/goai/nlp/gpu`.
+A blank import of `github.com/jxsl13/goai` registers the drivers enabled
+for the build. `gpu.New`, `gpu.NewGPT` and `gpu.NewQuant` follow
+the backend preference order. Use `gpu.NewMetal`, `gpu.NewVulkan` or
+`gpu.NewCUDA` to select a device explicitly.
+
 | Claim | Result | Test |
 |-------|--------|------|
-| Distilled drafts beat independent drafts at speculative decoding | 73% → 88% acceptance, same arch/steps/init | `llamagpu/distill_spec_test.go` |
-| Mirostat controls surprise to τ | One-sided: tracks τ BELOW the model's entropy (0.5→0.87 bits from 1.80); saturates at plain sampling above it | `llamagpu/mirostat_trained_test.go` |
-| Soft watermark (γ=0.25, δ=2) is detectable | z=4.08 at 50 tokens, 9.07 at 300, on ~1.8-bit/token text; plain text never flagged | `llamagpu/watermark_trained_test.go` |
-| Bounded KV cache decodes at full quality | 68 rows vs 300+: +0.05 bits/token | `llamagpu/streaming_trained_test.go` |
-| Streaming generates far past the training context | 4× context on a RoPE model: far-tail 0.95 bits vs 0.35 in-context — no cliff | `llamagpu/streamgen_trained_test.go` |
-| Quantization costs quality | Q8_0 +0.001 bits / 99% agreement; Q4_0 −0.013 / 97% — near-lossless here | `llamagpu/quant_quality_test.go` |
-| K-quants: the ladder shows in AGREEMENT | Q6_K 97%, Q4_K 97%, Q2_K 86% — Q2_K flips 14% of decisions even where its small-window CE looks harmless; agreement is the sensitive metric under aggressive quantization | `llamagpu/kquant_quality_test.go` |
-| Contrastive decoding contrasts | β=0 ≡ expert exactly; β=0.5 raises the amateur's surprise (1.19→1.33 bits) while expert-surprise even drops (0.85→0.81) | `llamagpu/contrastive_trained_test.go` |
-| Beam search beats greedy likelihood | beam-4 +0.31 nats over greedy (greedy ≠ sequence argmax); scores match independent scoring; diverse beam: 4/4 distinct groups at bounded cost | `llamagpu/beam_trained_test.go` |
-| DoLa contrasts layers within its guarantee | α=1 ≡ greedy; α=0.1 raises early-exit surprise 1.0→3.1 bits, mature stays within the log₂(1/α) plausibility bound; α=0.5 tightens to below greedy | `llamagpu/dola_trained_test.go` |
-| Tree-Medusa never decodes below chain-Medusa | trained heads, same base: tree (topK=2) 4.00 tok/round vs chain 3.92; the all-top-1 chain path is a member of every round's tree | `llamagpu/medusa_tree_trained_test.go` |
-| Self-Extend extrapolates length with NO fine-tuning | trained only on 32-token windows, evaluated at 4×: plain CE 0.316→1.488 beyond training length; Self-Extend (w=8, G=8) holds 0.515 | `llamagpu/self_extend_trained_test.go` |
-| Self-Extend stays nearly FLAT out to 8× | extension curve, far-half CE at 2×/4×/8× training length: plain 0.91→1.95→2.40 (marching toward uniform ≈2.9); Self-Extend (w=8, G per length) 0.57→0.68→0.70 | `llamagpu/self_extend_curve_test.go` |
-| Self-Extend GENERATION stays coherent at 4× | far-half windowed surprise of generated text: Self-Extend 0.50 (≈ trained level) vs plain greedy 2.30 (degenerated) | `llamagpu/self_extend_trained_test.go` |
+| Distilled drafts beat independent drafts at speculative decoding | 73% → 88% acceptance, same arch/steps/init | `nlp/gpu/distill_spec_test.go` |
+| Mirostat controls surprise to τ | One-sided: tracks τ BELOW the model's entropy (0.5→0.87 bits from 1.80); saturates at plain sampling above it | `nlp/gpu/mirostat_trained_test.go` |
+| Soft watermark (γ=0.25, δ=2) is detectable | z=4.08 at 50 tokens, 9.07 at 300, on ~1.8-bit/token text; plain text never flagged | `nlp/gpu/watermark_trained_test.go` |
+| Bounded KV cache decodes at full quality | 68 rows vs 300+: +0.05 bits/token | `nlp/gpu/streaming_trained_test.go` |
+| Streaming generates far past the training context | 4× context on a RoPE model: far-tail 0.95 bits vs 0.35 in-context — no cliff | `nlp/gpu/streamgen_trained_test.go` |
+| Quantization costs quality | Q8_0 +0.001 bits / 99% agreement; Q4_0 −0.013 / 97% — near-lossless here | `nlp/gpu/quant_quality_test.go` |
+| K-quants: the ladder shows in AGREEMENT | Q6_K 97%, Q4_K 97%, Q2_K 86% — Q2_K flips 14% of decisions even where its small-window CE looks harmless; agreement is the sensitive metric under aggressive quantization | `nlp/gpu/kquant_quality_test.go` |
+| Contrastive decoding contrasts | β=0 ≡ expert exactly; β=0.5 raises the amateur's surprise (1.19→1.33 bits) while expert-surprise even drops (0.85→0.81) | `nlp/gpu/contrastive_trained_test.go` |
+| Beam search beats greedy likelihood | beam-4 +0.31 nats over greedy (greedy ≠ sequence argmax); scores match independent scoring; diverse beam: 4/4 distinct groups at bounded cost | `nlp/gpu/beam_trained_test.go` |
+| DoLa contrasts layers within its guarantee | α=1 ≡ greedy; α=0.1 raises early-exit surprise 1.0→3.1 bits, mature stays within the log₂(1/α) plausibility bound; α=0.5 tightens to below greedy | `nlp/gpu/dola_trained_test.go` |
+| Tree-Medusa never decodes below chain-Medusa | trained heads, same base: tree (topK=2) 4.00 tok/round vs chain 3.92; the all-top-1 chain path is a member of every round's tree | `nlp/gpu/medusa_tree_trained_test.go` |
+| Self-Extend extrapolates length with NO fine-tuning | trained only on 32-token windows, evaluated at 4×: plain CE 0.316→1.488 beyond training length; Self-Extend (w=8, G=8) holds 0.515 | `nlp/gpu/self_extend_trained_test.go` |
+| Self-Extend stays nearly FLAT out to 8× | extension curve, far-half CE at 2×/4×/8× training length: plain 0.91→1.95→2.40 (marching toward uniform ≈2.9); Self-Extend (w=8, G per length) 0.57→0.68→0.70 | `nlp/gpu/self_extend_curve_test.go` |
+| Self-Extend GENERATION stays coherent at 4× | far-half windowed surprise of generated text: Self-Extend 0.50 (≈ trained level) vs plain greedy 2.30 (degenerated) | `nlp/gpu/self_extend_trained_test.go` |
 | LayerSkip self-speculation is lossless — one model drafts against itself | drafting from an early exit of the SAME model, verified by the full model: greedy output token-for-token equal to plain `Generate`, at every draft depth | `nlp/llama_self_speculative_test.go` |
 | LayerSkip early exits need the paper's training curriculum | layer-dropout + early-exit loss (`D(l)=2^(l/(L-1))-1`, Eq. 5/6 rotation) trains a Llama's early exit from CE 1.985 to 0.076; untrained early exits draft poorly by design | `nlp/layerskip_train_test.go` |
 | Sharing one KV cache between draft and verify pays | asymmetric per-layer draft/verify cache + saved exit residuals: median **1.83×** per-window latency vs the reference self-speculative driver, with logits, every K/V cell and the sampled tokens bit-exact | `nlp/llama_layerskip_decode_internal_test.go` |

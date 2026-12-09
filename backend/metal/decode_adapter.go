@@ -1,0 +1,360 @@
+//go:build darwin && cgo
+
+package metal
+
+import (
+	"fmt"
+
+	"github.com/jxsl13/goai/backend/gpudecode"
+)
+
+var _ gpudecode.MetalFactory = Backend{}
+
+// NewDecodeBuffer uploads one float32 buffer for a resident decode session.
+func (Backend) NewDecodeBuffer(data []float32) (gpudecode.Buffer, error) {
+	b, err := NewDeviceBufferF32(data)
+	if err != nil {
+		return nil, err
+	}
+	return b, nil
+}
+
+// NewDecodeF16KVBuffer allocates zeroed half-precision cache storage.
+func (Backend) NewDecodeF16KVBuffer(n int) (gpudecode.Buffer, error) {
+	b, err := NewDeviceBufferF16Zeros(n)
+	if err != nil {
+		return nil, err
+	}
+	return b, nil
+}
+
+// NewDecodeRecorder creates a one-shot recorder with an independently owned command buffer.
+func (Backend) NewDecodeRecorder() (gpudecode.Recorder, error) {
+	r, err := NewRecorder()
+	if err != nil {
+		return nil, err
+	}
+	return decodeRecorder{r}, nil
+}
+
+// NewDecodeRecorderPool returns the recorder factory for one serially driven decoder.
+func (Backend) NewDecodeRecorderPool() func(concurrent bool) (gpudecode.Recorder, error) {
+	return new(decodeRecorderPool).acquire
+}
+
+// SupportsPackedSwiGLU reports whether the decoder can combine gate and up projections.
+func (Backend) SupportsPackedSwiGLU() bool { return SupportsPackedSwiGLU() }
+
+// NewDecodeProfilingRecorder fills dst after completion of the recorded work.
+func (Backend) NewDecodeProfilingRecorder(maxEvents int, dst *RecorderProfile) (gpudecode.Recorder, error) {
+	if dst == nil {
+		return nil, fmt.Errorf("metal: nil decode profile destination")
+	}
+	r, err := NewProfilingRecorder(maxEvents)
+	if err != nil {
+		return nil, err
+	}
+	return profileDecodeRecorder{decodeRecorder{r}, dst}, nil
+}
+
+type decodeRecorder struct{ r *Recorder }
+
+// pooledDecodeRecorder keeps the two Go recorder wrappers used by Decoder's current/next command-buffer
+// overlap resident. Metal command buffers remain one-shot; only their allocation-free Go shells
+// alternate. Decoder is not safe for concurrent use, so this deliberately tiny pool needs no lock.
+type pooledDecodeRecorder struct {
+	decodeRecorder
+	pool   *decodeRecorderPool
+	active bool
+}
+
+type decodeRecorderPool struct {
+	spare [2]*pooledDecodeRecorder
+	n     int
+}
+
+func (p *decodeRecorderPool) acquire(concurrent bool) (gpudecode.Recorder, error) {
+	var m *pooledDecodeRecorder
+	if p.n != 0 {
+		p.n--
+		m, p.spare[p.n] = p.spare[p.n], nil
+		var err error
+		if concurrent {
+			err = m.r.ResetConcurrent()
+		} else {
+			err = m.r.Reset()
+		}
+		if err != nil {
+			p.release(m)
+			return nil, err
+		}
+	} else {
+		var r *Recorder
+		var err error
+		if concurrent {
+			r, err = NewConcurrentRecorder()
+		} else {
+			r, err = NewRecorder()
+		}
+		if err != nil {
+			return nil, err
+		}
+		m = &pooledDecodeRecorder{decodeRecorder: decodeRecorder{r: r}, pool: p}
+	}
+	m.active = true
+	return m, nil
+}
+
+func (p *decodeRecorderPool) release(m *pooledDecodeRecorder) {
+	if p.n == len(p.spare) {
+		return
+	}
+	p.spare[p.n] = m
+	p.n++
+}
+
+func (m *pooledDecodeRecorder) Free() {
+	if !m.active {
+		return
+	}
+	m.r.Free()
+	m.active = false
+	m.pool.release(m)
+}
+
+func (m decodeRecorder) Barrier() error { return m.r.Barrier() }
+
+// profileDecodeRecorder is used only by ProfileMetalStep. It captures the completed recorder before the
+// normal Step lifecycle frees it; embedding decodeRecorder keeps the production adapter and operation set
+// identical.
+type profileDecodeRecorder struct {
+	decodeRecorder
+	profile *RecorderProfile
+}
+
+func (m decodeRecorder) RMSNorm(x, g, o gpudecode.Buffer, rows, dim int, eps float32) error {
+	return m.r.RMSNorm(decodeBuffer(x), decodeBuffer(g), decodeBuffer(o), rows, dim, eps)
+}
+func (m decodeRecorder) LayerNorm(x, g, bb, o gpudecode.Buffer, rows, dim int, eps float32) error {
+	return m.r.LayerNorm(decodeBuffer(x), decodeBuffer(g), decodeBuffer(bb), decodeBuffer(o), rows, dim, eps)
+}
+func (m decodeRecorder) AddBias(x, bb, o gpudecode.Buffer, rows, n int) error {
+	return m.r.AddBias(decodeBuffer(x), decodeBuffer(bb), decodeBuffer(o), rows, n)
+}
+func (m decodeRecorder) BiasGELU(x, bb, o gpudecode.Buffer, rows, n int) error {
+	return m.r.BiasGELU(decodeBuffer(x), decodeBuffer(bb), decodeBuffer(o), rows, n)
+}
+func (m decodeRecorder) MatMul(a, b, c gpudecode.Buffer, mm, k, n int) error {
+	return m.r.MatMul(decodeBuffer(a), decodeBuffer(b), decodeBuffer(c), mm, k, n)
+}
+func (m decodeRecorder) MatMulAcc(a, b, c gpudecode.Buffer, mm, k, n int) error {
+	return m.r.MatMulAcc(decodeBuffer(a), decodeBuffer(b), decodeBuffer(c), mm, k, n)
+}
+func (m decodeRecorder) F32QKVBands(x, w, q, k, v gpudecode.Buffer, rows, dim int) error {
+	stride := 3 * dim
+	for _, err := range [...]error{
+		m.r.MatMulStridedB(decodeBuffer(x), decodeBuffer(w), decodeBuffer(q), rows, dim, dim, stride, 0),
+		m.r.MatMulStridedB(decodeBuffer(x), decodeBuffer(w), decodeBuffer(k), rows, dim, dim, stride, dim),
+		m.r.MatMulStridedB(decodeBuffer(x), decodeBuffer(w), decodeBuffer(v), rows, dim, dim, stride, 2*dim),
+	} {
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+func (m decodeRecorder) RoPE(q, inv, o gpudecode.Buffer, seq, width, heads, hd, half, pos int, posDiv float32) error {
+	return m.r.RoPE(decodeBuffer(q), decodeBuffer(inv), decodeBuffer(o), seq, width, heads, hd, half, pos, posDiv)
+}
+func (m decodeRecorder) RoPEAt(q, inv, o gpudecode.Buffer, off, seq, width, heads, hd, half, pos int, posDiv float32) error {
+	return m.r.RoPEAt(decodeBuffer(q), decodeBuffer(inv), decodeBuffer(o), off, seq, width, heads, hd, half, pos, posDiv)
+}
+func (m decodeRecorder) RoPEPair(qkv, inv gpudecode.Buffer, seq, stride, headsQ, offQ, headsK, offK, hd, half, pos int, posDiv float32) error {
+	return m.r.RoPEPair(decodeBuffer(qkv), decodeBuffer(inv), seq, stride, headsQ, offQ, headsK, offK, hd, half, pos, posDiv)
+}
+func (m decodeRecorder) RoPEPairSplitF32KV(qkv, inv, q, k, v gpudecode.Buffer,
+	seq, stride, headsQ, offQ, headsK, offK, hd, half, vOff, vDim, pos, cacheOff int, posDiv float32,
+) error {
+	return m.r.RoPEPairSplitF32KV(decodeBuffer(qkv), decodeBuffer(inv), decodeBuffer(q), decodeBuffer(k), decodeBuffer(v),
+		seq, stride, headsQ, offQ, headsK, offK, hd, half, vOff, vDim, pos, cacheOff, posDiv)
+}
+func (m decodeRecorder) RoPEPairSplitF16KV(qkv, inv, q, k, v, kCache, vCache gpudecode.Buffer,
+	seq, stride, headsQ, offQ, headsK, offK, hd, half, vOff, vDim, pos, cacheOff int, posDiv float32,
+) error {
+	return m.r.RoPEPairSplitF16KV(decodeBuffer(qkv), decodeBuffer(inv), decodeBuffer(q), decodeBuffer(k), decodeBuffer(v), decodeBuffer(kCache), decodeBuffer(vCache),
+		seq, stride, headsQ, offQ, headsK, offK, hd, half, vOff, vDim, pos, cacheOff, posDiv)
+}
+func (m decodeRecorder) Blit(src gpudecode.Buffer, srcOff int, dst gpudecode.Buffer, dstOff, n int) error {
+	return m.r.Blit(decodeBuffer(src), srcOff, decodeBuffer(dst), dstOff, n)
+}
+func (m decodeRecorder) Copy2D(src gpudecode.Buffer, srcOff, srcStride int, dst gpudecode.Buffer, dstOff, dstStride, rows, rowFloats int) error {
+	return m.r.Copy2D(decodeBuffer(src), srcOff, srcStride, decodeBuffer(dst), dstOff, dstStride, rows, rowFloats)
+}
+func (m decodeRecorder) Copy2DF32ToF16Pair(
+	kSrc gpudecode.Buffer, kSrcOff, kSrcStride int,
+	vSrc gpudecode.Buffer, vSrcOff, vSrcStride int,
+	kDst gpudecode.Buffer, kDstOff, kDstStride int,
+	vDst gpudecode.Buffer, vDstOff, vDstStride int,
+	rows, rowFloats int,
+) error {
+	return m.r.Copy2DF32ToF16Pair(
+		decodeBuffer(kSrc), kSrcOff, kSrcStride,
+		decodeBuffer(vSrc), vSrcOff, vSrcStride,
+		decodeBuffer(kDst), kDstOff, kDstStride,
+		decodeBuffer(vDst), vDstOff, vDstStride,
+		rows, rowFloats,
+	)
+}
+func (m decodeRecorder) RoPEF16KVAppend(q, k, v, inv, kCache, vCache gpudecode.Buffer,
+	headsQ, headsK, hd, half, pos, cacheOff int, posDiv float32,
+) error {
+	return m.r.RoPEF16KVAppend(
+		decodeBuffer(q), decodeBuffer(k), decodeBuffer(v), decodeBuffer(inv), decodeBuffer(kCache), decodeBuffer(vCache),
+		headsQ, headsK, hd, half, pos, cacheOff, posDiv,
+	)
+}
+func (m decodeRecorder) RoPEPairF16KVAppend(qkv, inv, kCache, vCache gpudecode.Buffer,
+	stride, headsQ, offQ, headsK, offK, hd, half, vOff, vDim, pos, cacheOff int, posDiv float32,
+) error {
+	return m.r.RoPEPairF16KVAppend(
+		decodeBuffer(qkv), decodeBuffer(inv), decodeBuffer(kCache), decodeBuffer(vCache),
+		stride, headsQ, offQ, headsK, offK, hd, half, vOff, vDim, pos, cacheOff, posDiv,
+	)
+}
+func (m decodeRecorder) MHA(q, k, v, o gpudecode.Buffer, sq, sk, dm, heads, kvHeads, dk, causal, window int, scale float32) error {
+	return m.r.MHA(decodeBuffer(q), decodeBuffer(k), decodeBuffer(v), decodeBuffer(o), sq, sk, dm, heads, kvHeads, dk, causal, window, scale)
+}
+func (m decodeRecorder) FastCachedAttentionF16KV(q, k, v, out gpudecode.Buffer, queries, keys, heads, kvHeads int, scale float32) error {
+	return m.r.FastCachedAttentionF16KV(decodeBuffer(q), decodeBuffer(k), decodeBuffer(v), decodeBuffer(out), queries, keys, heads, kvHeads, scale)
+}
+func (m decodeRecorder) MHAF16KV(q, k, v, o gpudecode.Buffer, sq, sk, dm, heads, kvHeads, dk, causal, window int, scale float32) error {
+	return m.r.MHAF16KV(decodeBuffer(q), decodeBuffer(k), decodeBuffer(v), decodeBuffer(o), sq, sk, dm, heads, kvHeads, dk, causal, window, scale)
+}
+func (m decodeRecorder) Unary(x, o gpudecode.Buffer, op int) error {
+	return m.r.Unary(decodeBuffer(x), decodeBuffer(o), op)
+}
+func (m decodeRecorder) Binary(a, b, o gpudecode.Buffer, op int) error {
+	return m.r.Binary(decodeBuffer(a), decodeBuffer(b), decodeBuffer(o), op)
+}
+func (m decodeRecorder) BinaryN(a, b, o gpudecode.Buffer, op, n int) error {
+	return m.r.BinaryN(decodeBuffer(a), decodeBuffer(b), decodeBuffer(o), op, n)
+}
+func (m decodeRecorder) GatedFFNAdd(x gpudecode.Buffer, gu, down gpudecode.Weight, residual gpudecode.Buffer, rows int) (bool, error) {
+	g, ok := gu.(*ResidentQWeight)
+	if !ok {
+		return false, nil
+	}
+	d, ok := down.(*ResidentQWeight)
+	if !ok {
+		return false, nil
+	}
+	return m.r.GatedFFNAdd(decodeBuffer(x), g, d, decodeBuffer(residual), rows)
+}
+func (m decodeRecorder) SwiGLUHalves(gu, out gpudecode.Buffer, rows, hidden int) error {
+	return m.r.SwiGLUHalves(decodeBuffer(gu), decodeBuffer(out), rows, hidden)
+}
+func (m decodeRecorder) QMatMulResident(x gpudecode.Buffer, w gpudecode.Weight, o gpudecode.Buffer, mm int) error {
+	switch w := w.(type) {
+	case *ResidentQWeight:
+		return m.r.QMatMulResident(decodeBuffer(x), w, decodeBuffer(o), mm)
+	case *ResidentQGroup:
+		return m.r.QMatMulResidentGroup(decodeBuffer(x), w, decodeBuffer(o), mm)
+	default:
+		return fmt.Errorf("llamagpu(metal): unsupported resident quant weight %T", w)
+	}
+}
+func (m decodeRecorder) Commit() error { return m.r.Commit() }
+func (m decodeRecorder) Wait() error   { return m.r.Wait() }
+func (m decodeRecorder) Finish() error { return m.r.Finish() }
+func (m decodeRecorder) Free()         { m.r.Free() }
+
+func (m profileDecodeRecorder) Finish() error {
+	if err := m.r.Finish(); err != nil {
+		return err
+	}
+	p, err := m.r.Profile()
+	if err == nil {
+		*m.profile = p
+	}
+	return err
+}
+
+func (m profileDecodeRecorder) Wait() error {
+	if err := m.r.Wait(); err != nil {
+		return err
+	}
+	p, err := m.r.Profile()
+	if err == nil {
+		*m.profile = p
+	}
+	return err
+}
+
+func decodeBuffer(b gpudecode.Buffer) *DeviceBuffer { return b.(*DeviceBuffer) }
+
+// UploadDecodeWeight uploads the recorder-compatible representation of a quantized matrix.
+func (Backend) UploadDecodeWeight(weight []byte, qt uint32, n, k int) (gpudecode.Weight, error) {
+	if qt == 3 { // GGUF Q4_1: recorder-only residency; host QuantLinear stays on faster ARM64.
+		return UploadQWeightQ4_1(weight, n, k)
+	}
+	if qt == 16 { // GGUF IQ2_XXS: exact eight-value grids, recorder-only after the M2 host-route gate.
+		return UploadQWeightIQ2_XXS(weight, n, k)
+	}
+	if qt == 17 { // GGUF IQ2_XS: exact 9-bit grid blocks, recorder-only after the M2 host-route gate.
+		return UploadQWeightIQ2_XS(weight, n, k)
+	}
+	if qt == 18 { // GGUF IQ3_XXS: exact grid blocks, recorder-only after the M2 host-route gate.
+		return UploadQWeightIQ3_XXS(weight, n, k)
+	}
+	if qt == 19 { // GGUF IQ1_S: shared exact packed ternary grid, recorder-only on M2.
+		return UploadQWeightIQ1_S(weight, n, k)
+	}
+	if qt == 20 { // GGUF IQ4_NL: same recorder-only boundary after the M2 host-route gate.
+		return UploadQWeightIQ4_NL(weight, n, k)
+	}
+	if qt == 21 { // GGUF IQ3_S: exact 9-bit grid blocks, recorder-only after the M2 host-route gate.
+		return UploadQWeightIQ3_S(weight, n, k)
+	}
+	if qt == 22 { // GGUF IQ2_S: exact packed 10-bit grid blocks, recorder-only after the M2 host-route gate.
+		return UploadQWeightIQ2_S(weight, n, k)
+	}
+	if qt == 23 { // GGUF IQ4_XS: exact 256-value nonlinear super-blocks, recorder-only on M2.
+		return UploadQWeightIQ4_XS(weight, n, k)
+	}
+	if qt == 29 { // GGUF IQ1_M: split-f16 ternary blocks, recorder-only on M2.
+		return UploadQWeightIQ1_M(weight, n, k)
+	}
+	if qt == 34 { // GGUF TQ1_0: base-243 ternary blocks, recorder-only on M2.
+		return UploadQWeightTQ1_0(weight, n, k)
+	}
+	if qt == 35 { // GGUF TQ2_0: two-bit ternary blocks, recorder-only on M2.
+		return UploadQWeightTQ2_0(weight, n, k)
+	}
+	if qt == 39 { // GGUF MXFP4: OCP E8M0/E2M1 blocks, recorder-only on M2.
+		return UploadQWeightMXFP4(weight, n, k)
+	}
+	if qt == 41 { // GGUF Q1_0: packed binary blocks, recorder-only on M2.
+		return UploadQWeightQ1_0(weight, n, k)
+	}
+	rw, err := Backend{}.UploadQuant(weight, qt, n, k)
+	if err != nil {
+		return nil, err
+	}
+	return rw.(*ResidentQWeight), nil
+}
+
+// GroupDecodeWeights groups three compatible QKV projections for one prefill dispatch.
+func (Backend) GroupDecodeWeights(weights []gpudecode.Weight) (gpudecode.Weight, error) {
+	if len(weights) != 3 {
+		return nil, fmt.Errorf("llamagpu(metal): mixed QKV group needs 3 weights, got %d", len(weights))
+	}
+	concrete := make([]*ResidentQWeight, 3)
+	for i, w := range weights {
+		var ok bool
+		concrete[i], ok = w.(*ResidentQWeight)
+		if !ok {
+			return nil, fmt.Errorf("llamagpu(metal): mixed QKV weight %d has type %T", i, w)
+		}
+	}
+	return NewResidentQGroup(concrete...)
+}

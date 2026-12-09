@@ -137,7 +137,7 @@ const (
 func (Backend) UploadQuant(weight []byte, quantType uint32, n, k int) (backend.ResidentWeight, error) {
 	// The fused Q4_1, IQ1, IQ2, IQ3, IQ4_NL, and IQ4_XS ARM64 host kernels beat standalone Metal submissions
 	// for the latency-sensitive small/medium shapes on M2.
-	// Keep generic QuantLinear on those CPU routes; llamagpu opts into explicit compressed
+	// Keep generic QuantLinear on those CPU routes; nlp/gpu opts into explicit compressed
 	// device residency, where a whole decode step amortizes submission overhead.
 	if quantType == qtQ4_1 || quantType == qtIQ2_XXS || quantType == qtIQ2_XS || quantType == qtIQ3_XXS || quantType == qtIQ1_S || quantType == qtIQ4_NL || quantType == qtIQ3_S || quantType == qtIQ2_S || quantType == qtIQ4_XS || quantType == qtIQ1_M || quantType == qtTQ1_0 || quantType == qtTQ2_0 || quantType == qtMXFP4 || quantType == qtQ1_0 {
 		return nil, backend.ErrQuantUnsupported
@@ -936,14 +936,14 @@ func UploadQWeightQ8_0(weight []byte, n, k int) (*ResidentQWeight, error) {
 
 // UploadQWeightQ4_1 uploads exact GGUF type-3 blocks for the device-resident recorder path.
 // Generic Backend.UploadQuant deliberately declines Q4_1 because standalone host-I/O Metal calls
-// lose to the M2 ARM64 kernel; llamagpu uses this opt-in API to amortize a full decode command.
+// lose to the M2 ARM64 kernel; nlp/gpu uses this opt-in API to amortize a full decode command.
 func UploadQWeightQ4_1(weight []byte, n, k int) (*ResidentQWeight, error) {
 	return uploadResident(weight, qtQ4_1, n, k)
 }
 
 // UploadQWeightIQ4_NL uploads exact GGUF type-20 blocks for the device-resident recorder path.
 // Generic Backend.UploadQuant deliberately declines IQ4_NL because standalone host-I/O Metal
-// calls lose to the M2 ARM64 kernel; llamagpu uses this opt-in API for a full decode command.
+// calls lose to the M2 ARM64 kernel; nlp/gpu uses this opt-in API for a full decode command.
 func UploadQWeightIQ4_NL(weight []byte, n, k int) (*ResidentQWeight, error) {
 	return uploadResident(weight, qtIQ4_NL, n, k)
 }
@@ -4456,29 +4456,11 @@ type Recorder struct {
 	pendingGroups  []pendingQGroup
 }
 
-// RecorderProfileEvent is one explicit custom Metal compute/blit encoder measured at its GPU
-// stage boundaries. Ticks are retained alongside Duration so profiles remain auditable against
-// the recorder's CPU/GPU clock-pair calibration rather than assuming that one tick is one
-// nanosecond.
-type RecorderProfileEvent struct {
-	Label       string
-	StartOffset time.Duration
-	Ticks       uint64
-	Duration    time.Duration
-}
+// RecorderProfileEvent is a timed operation in a completed Metal command buffer.
+type RecorderProfileEvent = backend.RecorderProfileEvent
 
-// RecorderProfile is available after a profiling recorder has completed. MPS matrix operations
-// are counted rather than silently attributed because MPS owns their internal encoders. Overflow
-// and invalid/unsupported samples are likewise explicit.
-type RecorderProfile struct {
-	Events             []RecorderProfileEvent
-	OmittedMPS         int
-	OmittedOverflow    int
-	OmittedUnsupported int
-	TimestampFrequency uint64 // effective calibrated GPU counter ticks per second
-	CommandDuration    time.Duration
-	EventSpan          time.Duration
-}
+// RecorderProfile contains Metal command-buffer timings and sample coverage.
+type RecorderProfile = backend.RecorderProfile
 
 const recorderProfileInlineLabels = 16
 

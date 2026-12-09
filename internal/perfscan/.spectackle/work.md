@@ -10,7 +10,7 @@ targets: internal/perfscan/perfscan.go, internal/perfscan/perfscan_test.go
 
 DETECTOR GAP, now diagnosed on a CORRECT baseline and quantified. Prior rounds of this task were measured without perfscan's config, which silently disables the domain checks — that contamination is fixed (see the separate task and commit 5854d2b, which now warns) and every number below was taken WITH -config internal/perfscan/perfscan.json.
 
-BASELINE, config loaded: PS1001 reports 44 findings tree-wide. It does NOT report nlp/kvevict.go, nlp/quant_llama_decode.go, rl/continuous.go or llamagpu/t5_decoder.go.
+BASELINE, config loaded: PS1001 reports 44 findings tree-wide. It does NOT report nlp/kvevict.go, nlp/quant_llama_decode.go, rl/continuous.go or nlp/gpu/t5_decoder.go.
 
 CAUSE, instrumented at the kvevict SetF64 call site with config loaded:
   name=SetF64  acc=true  hasFlat=false  perElem=false

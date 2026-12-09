@@ -9,7 +9,7 @@ created: 2026-07-27
 
 SITE: tensor/tensor.go:430 — blk2d := nd == 2 && !rowRuns (in Contiguous) and tensor/tensor.go:347 — blk2d := nd == 2 && t.strides[nd-1] != 1 (in Cast). Both fall through to gatherCast at tensor/tensor.go:153.
 
-WHY HOT: Contiguous() has 343 non-test call sites. Concrete rank-3 chain, once per forward pass per model: nlp/t5.go:76-82 — m.RelBias.Bias(ctx, seq, seq) returns [seq, seq, heads], then bias.Permute(2,0,1) gives [heads, seq, seq] with strides [1, seq*heads, heads], then bias.Contiguous(). Identical code at nlp/t5_decoder.go:73-79 and llamagpu/t5.go:115. nd == 3 and strides[nd-1] == heads != 1, so rowRuns is false AND blk2d is false — naive gatherCast.
+WHY HOT: Contiguous() has 343 non-test call sites. Concrete rank-3 chain, once per forward pass per model: nlp/t5.go:76-82 — m.RelBias.Bias(ctx, seq, seq) returns [seq, seq, heads], then bias.Permute(2,0,1) gives [heads, seq, seq] with strides [1, seq*heads, heads], then bias.Contiguous(). Identical code at nlp/t5_decoder.go:73-79 and nlp/gpu/t5.go. nd == 3 and strides[nd-1] == heads != 1, so rowRuns is false AND blk2d is false — naive gatherCast.
 
 DEFECT: gatherCast walks output row-major, advancing the source by strides[nd-1] per element. For the T5 shape that stride is heads (8-32 elements, 32-128 bytes), so consecutive reads land on a different cache line every 1-2 elements while the source plane spans seq*seq*heads*4 bytes — 8MiB at seq=512, heads=8. It sweeps the entire working set once per output row. This is exactly the pattern already fixed for rank 2 and MEASURED at 1.89x (Contiguous) / 1.50x (Cast) on this machine; the fix was simply never generalized past nd == 2.
 

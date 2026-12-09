@@ -54,12 +54,12 @@ static CUfunction gRopeDpos = NULL, gRopePartialDpos = NULL, gAttnSoftmaxDpos = 
 static CUfunction gGqaFlashPart = NULL, gGqaFlashMerge = NULL; // flash decode: GQA K/V-shared split-K partials + merge
 static CUfunction gGqaFlashPartF16 = NULL, gAppendDposF16 = NULL; // f16 KV-cache twins (u16 storage, f32 compute)
 static CUfunction gArgmax = NULL, gTopK = NULL, gLayerNorm = NULL, gLayerNormC = NULL, gAddBias = NULL; // greedy argmax; layernorm; broadcast bias-add
-static CUfunction gCopy2d = NULL; // strided 2D copy (fused-QKV band extraction, llamagpu adapter)
+static CUfunction gCopy2d = NULL; // strided 2D copy (fused-QKV band extraction, nlp/gpu adapter)
 static int ensure_init(void); // fwd decls (defined later)
 static int compile_kernel(const char* src, const char* name, const char* entry, CUfunction* out);
 
 // cu_blit: contiguous device→device copy of n floats, src[srcOff:] → dst[dstOff:]
-// (the llamagpu recorder Blit — offset band moves in the fused-QKV path).
+// (the nlp/gpu recorder Blit — offset band moves in the fused-QKV path).
 int cu_blit(void* dst, int dstOff, const void* src, int srcOff, int n) {
     int rc = -1;
     pthread_mutex_lock(&gLock);
@@ -73,7 +73,7 @@ done:
 }
 
 // cu_copy2d: copy a rows×rowFloats sub-matrix with independent src/dst row strides
-// (the llamagpu recorder Copy2D — extracts the q/k/v bands from a fused-QKV output).
+// (the nlp/gpu recorder Copy2D — extracts the q/k/v bands from a fused-QKV output).
 int cu_copy2d(void* dst, int dstOff, int dstStride, const void* src, int srcOff, int srcStride, int rows, int rowFloats) {
     int rc = -1;
     pthread_mutex_lock(&gLock);
@@ -9712,7 +9712,7 @@ done:
 }
 
 // cu_upload_into: H2D copy of n floats into an EXISTING device buffer (dst keeps its
-// pointer, so references stay valid) — the buffer.UploadF32 the llamagpu recorder
+// pointer, so references stay valid) — the buffer.UploadF32 the nlp/gpu recorder
 // needs to (re)fill a resident buffer. Synchronous (host src must stay live only
 // for the call).
 int cu_upload_into(void* dst, const float* src, int n) {

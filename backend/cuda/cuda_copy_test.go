@@ -10,7 +10,7 @@ import (
 	"github.com/jxsl13/goai/tensor"
 )
 
-// Blit + Copy2D (the fused-QKV band-move primitives the llamagpu CUDA adapter needs)
+// Blit + Copy2D (the fused-QKV band-move primitives the nlp/gpu CUDA adapter needs)
 // must match a host reference.
 func TestCUDABlitCopy2D(t *testing.T) {
 	skipNoGPU(t)

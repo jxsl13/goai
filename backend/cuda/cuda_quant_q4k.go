@@ -57,7 +57,7 @@ func (r *ResidentBQ4K) QMatMulInto(a, out *DeviceF32) error {
 // QMatMulMoeInto is the Q4_K twin of ResidentBQ8.QMatMulMoeInto: a token (output row) whose expert
 // routing weight moeGate[row*gateStride+expertIdx] is 0 skips the dequant+dot K-loop and writes 0 —
 // bit-identical to the dense eval + RowAxpy(weight=0), ~E/K faster for Q4_K MoE decode. Explicit m for
-// the flat llamagpu scratch buffers. beta=0.
+// the flat nlp/gpu scratch buffers. beta=0.
 func (r *ResidentBQ4K) QMatMulMoeInto(a, out, moeGate *DeviceF32, m, gateStride, expertIdx int) error {
 	if r.q == nil || a.ptr == nil || out.ptr == nil || moeGate.ptr == nil {
 		return fmt.Errorf("cuda: Q4_K QMatMulMoeInto on a freed handle")
@@ -124,7 +124,7 @@ func (r *ResidentBQ4K) QMatMulAccInto(a, c *DeviceF32) error {
 // GEMM with beta=1) — the accumulate/residual-fuse twin of the recorder's q4kPrefillWMMA, for the o and
 // down projections in PREFILL (m large). Several× the scalar-MT QMatMulAccInto that qmatmul routes m>=2
 // to (MT has no WMMA path), matching what the eager Decoder already does for these projections. Explicit
-// m for the flat llamagpu scratch buffers (no shape check). Rides the incumbent f16-accum tolerance.
+// m for the flat nlp/gpu scratch buffers (no shape check). Rides the incumbent f16-accum tolerance.
 func (r *ResidentBQ4K) QMatMulWMMAAccInto(a, c *DeviceF32, m int) error {
 	if r.q == nil || a.ptr == nil || c.ptr == nil {
 		return fmt.Errorf("cuda: Q4_K WMMA acc matmul on a freed handle")
@@ -183,7 +183,7 @@ func (r *ResidentBQ4K) Free() {
 	}
 }
 
-// Close frees the resident weight, satisfying the llamagpu qweight interface (so a Q4_K resident can be
+// Close frees the resident weight, satisfying the shared gpudecode.Weight interface (so a Q4_K resident can be
 // carried by a quantLinear alongside Q8, dispatched by the recorder's QMatMulResidentQ4K).
 func (r *ResidentBQ4K) Close() error {
 	r.Free()

@@ -5,19 +5,19 @@
 //
 // Layer model:
 //
-//	L0  tensor          core: Tensor, Dtype, strides/views
-//	L1  backend         Backend/Kernel interface + Pure-Go reference (truth)
-//	L1b backend/*        swappable accel backends (metal, vulkan, cuda) + fallback
-//	L2  autograd        tape/graph + VJP rules
-//	L3  nn, ops, linalg layers/optimizers/losses; eager ops; dense linear algebra
-//	L4  nlp, vision,    domains
-//	    classic, rl
-//	L5  format          safetensors, GGUF, npy/npz
-//	—   llamagpu        batched GPU decoding for GPT/Llama
+//	L0   tensor                      tensor, dtype, device and views
+//	L1   backend, backend/gpudecode  dispatch and resident execution contracts
+//	     backend/ref                 reference kernels
+//	L1b  backend/cpu, backend/blas, backend/cpuq8k, backend/metal,
+//	     backend/cuda, backend/vulkan   concrete drivers
+//	L2   autograd                    tape and gradient rules
+//	L3   nn, ops, linalg             layers, eager operations and linear algebra
+//	L4   nlp, nlp/gpu, vision, classic, rl   domain models and inference
+//	L5   format                      model and tensor file formats
 //
 // Invariant: higher layers never import backend internals; every op has a
 // Pure-Go fallback; CGO_ENABLED=0 builds green on macOS, Windows, Linux.
-// These are contracts ARCH-001, ARCH-002 and BUILD-001 in the spec bundle.
+// These are contracts ARCH-011, ARCH-012 and ARCH-013 in the spec bundle.
 package goai
 
 // Version is the current library version. Pre-release: API unstable (§V8).

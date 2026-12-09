@@ -29,7 +29,7 @@ per-layer backend split (T630), off by default, auto-engaged when the model
 exceeds VRAM (T631) or when explicitly measured beneficial.
 
 **2. Pipeline overlap (CPU-SIMD host work ∥ GPU forward) — the clean lever.**
-The decode loop (`llamagpu.Decoder.Generate`) is currently serial: GPU `Step` →
+The decode loop (`gpu.Decoder.Generate`) is currently serial: GPU `Step` →
 CPU `SampleWithHistory` → next `Step`. The GPU idles while the CPU samples and
 vice-versa. The host-side work (penalties, the truncation samplers, KV
 bookkeeping) is CPU-SIMD-eligible and could overlap the *next* step's GPU
@@ -43,7 +43,7 @@ it to 7.5 ms — see below; before the fix the host work would have *dominated*
 the step and the whole overlap analysis would have been wrong.)
 
 **CONFIRMED by a real instrumented metal decode (§T644,
-`llamagpu/hostdevice_split_test.go`):** on a D512/h8/kv2/6L/vocab-32k model,
+`nlp/gpu/hostdevice_split_test.go`):** on a D512/h8/kv2/6L/vocab-32k model,
 per-token host `SampleWithHistory` ≈ 0.56–1.3 ms vs device `Step` ≈ 3.45–5.8 ms
 → **host fraction ≈ 14–18 %** (absolute times vary with machine load; the ratio
 is the signal). So the composed estimate holds. **Verdict: decode-overlap is LOW
@@ -61,7 +61,7 @@ highest-potential lever.** This is the one place SIMD + GPU genuinely multiply: 
 small draft model runs on the fast CPU-SIMD path proposing k tokens while the
 GPU target verifies them in one batched pass. Draft cost is the lever
 (§T434/§T446), and a CPU draft costs the GPU nothing — true different-device
-co-execution. `llamagpu.SpeculativeGenerate` exists but runs draft and target on
+co-execution. `gpu.SpeculativeGenerate` exists but runs draft and target on
 the same backend today.
 
 ## Consequence

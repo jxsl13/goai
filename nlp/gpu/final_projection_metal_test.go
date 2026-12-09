@@ -1,0 +1,95 @@
+//go:build darwin && cgo
+
+package gpu
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/jxsl13/goai/backend/metal"
+	"github.com/jxsl13/goai/format/gguf"
+	"github.com/jxsl13/goai/nlp"
+)
+
+// Retain the same projection methods and weights while exercising the ordinary
+// path for a projection whose row-tiling behavior is unknown to the decoder.
+type fullBatchLinear struct{ linear }
+
+func TestFinalProjectionRowsPreservePrefillAndCache(t *testing.T) {
+	if !metal.Available() {
+		t.Skip("requires Metal")
+	}
+	device := metal.DeviceName()
+	m2 := strings.HasPrefix(device, "Apple M2")
+	t.Logf("Metal device %q", device)
+
+	model, err := nlp.NewLlama(nlp.LlamaConfig{
+		Vocab: 96, Ctx: 160, Dim: 512, Heads: 8, KVHeads: 2, Layers: 2, Hidden: 768, Eps: 1e-5,
+	}, 19)
+	if err != nil {
+		t.Fatal(err)
+	}
+	quant, err := nlp.QuantizeLlama(model, gguf.Q4_K)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer quant.Close()
+	d, err := NewQuantF16KV(quant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Release()
+	last := &d.blocks[len(d.blocks)-1]
+	wo := last.wo
+
+	for _, rows := range []int{15, 16, 25, 32, 33, 128} {
+		t.Run(fmt.Sprint(rows), func(t *testing.T) {
+			prompt := make([]int, rows)
+			for i := range prompt {
+				prompt[i] = 1 + (13*i)%(d.v-1)
+			}
+			forward := func(output linear) (prefill, next []float32) {
+				t.Helper()
+				last.wo = output
+				if _, err := d.StepNLast([]int{5, 1, 4}, 0); err != nil {
+					t.Fatal(err)
+				}
+				prefill, err := d.StepNLast(prompt, 3)
+				if err != nil {
+					t.Fatal(err)
+				}
+				next, err = d.Step(11, 3+rows)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return prefill, next
+			}
+			before, nextBefore := forward(fullBatchLinear{wo})
+			if got := d.finalProjectionRows(last, rows); got != rows {
+				t.Fatalf("unrecognized output projection reduced %d rows to %d", rows, got)
+			}
+			after, nextAfter := forward(wo)
+			wantRows := rows
+			if m2 && rows >= 16 {
+				wantRows = 8
+			}
+			if got := d.finalProjectionRows(last, rows); got != wantRows {
+				t.Fatalf("final projection uses %d rows, want %d", got, wantRows)
+			}
+			if !slices.Equal(before, after) {
+				t.Fatal("last prompt logits differ from full-batch execution")
+			}
+			if !slices.Equal(nextBefore, nextAfter) {
+				t.Fatal("next token logits differ after appending the prompt to the cache")
+			}
+		})
+	}
+	// A runtime control can change the projection's precision after construction.
+	metal.SetQ4KDequantGemmF16(false)
+	defer metal.SetQ4KDequantGemmF16(true)
+	if got := d.finalProjectionRows(last, 32); got != 32 {
+		t.Fatalf("disabled f16 route reduced 32 rows to %d", got)
+	}
+}

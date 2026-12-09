@@ -19,7 +19,7 @@ import (
 // with just pos.Set + EmbedInto), but the projection weights are resident Q4_K (0.5625 B/w) instead
 // of the older asymmetric Q4 (0.75 B/w) — the format this session wired for native GGUF serving.
 // Fewer weight bytes ⇒ the weight-bandwidth-bound decode should be even faster than the Q4 250.6 tok/s.
-// This is the proof-of-concept for a production graph-captured Q4_K decode path (llamagpu is eager today).
+// This is the proof-of-concept for a production graph-captured Q4_K decode path (nlp/gpu is eager today).
 type q4kGraphDecoder struct {
 	emb                    *cuda.ResidentB
 	norm                   *cuda.ResidentVec
@@ -131,7 +131,7 @@ func (gd *q4kGraphDecoder) forwardBody(tb testing.TB) {
 
 // TestCUDAQ4KGraphDecodeSpeed measures native-Q4_K CUDA-graph decode tok/s on real TinyLlama — the
 // proof-of-concept confirming this session's native-Q4_K weights, driven through a graph-captured
-// decode (the technique production llamagpu does NOT yet use), beat the incumbent. A capture of the
+// decode (the technique production nlp/gpu does NOT yet use), beat the incumbent. A capture of the
 // whole per-token op chain replays with only pos.Set + EmbedInto between launches.
 func TestCUDAQ4KGraphDecodeSpeed(t *testing.T) {
 	if testing.Short() {

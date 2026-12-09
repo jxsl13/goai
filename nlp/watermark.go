@@ -206,7 +206,7 @@ func (w *Watermark) BiasLogits(logits []float64, prevToken int) ([]float64, erro
 // Sampler wraps inner so every sampled token is watermarked (§T439): before inner
 // draws, BiasLogits adds δ to the green list seeded by the LAST history token, so the
 // wrapper plugs straight into any generation loop that takes a TokenSampler
-// (GPT/Llama/QuantLlama Generate, StreamGenerate, the llamagpu decoders). The
+// (GPT/Llama/QuantLlama Generate, StreamGenerate, the nlp/gpu decoders). The
 // history — prompt included — is what the loops already pass to SampleWithHistory.
 // A history-less Sample (or a logits length ≠ VocabSize) draws unbiased: with no
 // predecessor there is no green list to seed. Detect/IsWatermarked verify the output.

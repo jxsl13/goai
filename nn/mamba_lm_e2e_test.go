@@ -22,7 +22,7 @@ func TestMambaCharLM(t *testing.T) {
 		t.Skip("trains a Mamba LM; skipped in -short")
 	}
 	rng := rand.New(rand.NewPCG(2, 0x3a3))
-	// tiny grammar corpus (self-contained; the llamagpu helpers live in another package).
+	// tiny grammar corpus (self-contained; the nlp/gpu helpers live in another package).
 	subjects := []string{"the cat", "a dog"}
 	verbs := []string{" sees ", " fears "}
 	objects := []string{"a star", "the sun"}

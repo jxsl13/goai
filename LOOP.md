@@ -42,7 +42,7 @@ library in this repository. Complete EXACTLY ONE item per fire, end to end.
    MANDATORY via `CGO_ENABLED=0 go vet ./...` or `go test ./...` (`BUILD-002`:
    `go build` alone compiles NO _test.go files and misses missing build tags);
    accel stays behind build tags with a fallback. Full sweeps (`go test ./...`)
-   ALWAYS with `-timeout 1800s` (llamagpu exceeds the 600s default) and the exit
+   ALWAYS with `-timeout 1800s` (nlp/gpu exceeds the 600s default) and the exit
    code checked UN-PIPED — `| grep | tail` masks a FAIL as exit 0 (`CI-002`).
 8. **Completion:** `check` until it reports ok — drift records mean spec and code
    disagree and are resolved by fixing one or the other. Then `work op=submit`

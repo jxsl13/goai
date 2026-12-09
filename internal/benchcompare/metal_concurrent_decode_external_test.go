@@ -15,8 +15,8 @@ import (
 
 	"github.com/jxsl13/goai/backend/metal"
 	"github.com/jxsl13/goai/format/gguf"
-	"github.com/jxsl13/goai/llamagpu"
 	"github.com/jxsl13/goai/nlp"
+	"github.com/jxsl13/goai/nlp/gpu"
 )
 
 // TestProdMetalConcurrentDecodeCampaign is the same-binary M2 promotion campaign for the
@@ -41,7 +41,7 @@ func TestProdMetalConcurrentDecodeCampaign(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer model.Close()
-	dec, err := llamagpu.NewQuantF16KV(model)
+	dec, err := gpu.NewQuantF16KV(model)
 	if err != nil {
 		t.Fatal(err)
 	}

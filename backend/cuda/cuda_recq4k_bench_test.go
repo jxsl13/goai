@@ -11,7 +11,7 @@ import (
 	"github.com/jxsl13/goai/tensor"
 )
 
-// benchRecQ4K times the RECORDER Q4_K projection (QMatMulResidentQ4K — the path llamagpu's decoder
+// benchRecQ4K times the RECORDER Q4_K projection (QMatMulResidentQ4K — the path NLP GPU decoder
 // actually calls) at batch M. Before the routing fix this ran the per-row GEMV for all M; after, M>=8
 // routes to the weight-read-once MT GEMM.
 func benchRecQ4K(b *testing.B, m, k, n int) {
