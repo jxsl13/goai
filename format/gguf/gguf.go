@@ -15,7 +15,6 @@ package gguf
 
 import (
 	"bufio"
-	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -71,6 +70,14 @@ const (
 	vtF64
 )
 
+// Zero denotes a variable-width metadata type.
+var metadataWidths = [...]uint8{
+	vtU8: 1, vtI8: 1, vtU16: 2, vtI16: 2, vtU32: 4, vtI32: 4,
+	vtF32: 4, vtBool: 1, vtU64: 8, vtI64: 8, vtF64: 8,
+}
+
+const maxMetadataString = 1 << 24
+
 // ggml tensor types we support.
 const (
 	tF32  = 0
@@ -101,8 +108,9 @@ type tensorInfo struct {
 }
 
 type reader struct {
-	r io.Reader
-	n int64 // bytes consumed
+	r      io.Reader // nil when reading mapped
+	n      int64     // bytes consumed
+	mapped []byte
 	// SCRATCH, because the fixed-size arrays these primitives used to declare LOCALLY were
 	// heap-allocated on every call: rd.read hands the slice to io.ReadFull, an interface
 	// method, so it escapes and the array escapes with it. A header-heavy file paid one
@@ -113,9 +121,25 @@ type reader struct {
 }
 
 func (rd *reader) read(p []byte) error {
+	if rd.r == nil {
+		n := copy(p, rd.mapped[rd.n:])
+		rd.n += int64(n)
+		if n == len(p) {
+			return nil
+		}
+		return shortRead(n)
+	}
 	m, err := io.ReadFull(rd.r, p)
 	rd.n += int64(m)
 	return err
+}
+
+// Match io.ReadFull on the stream path, including an empty partial read.
+func shortRead(available int) error {
+	if available == 0 {
+		return io.EOF
+	}
+	return io.ErrUnexpectedEOF
 }
 
 func (rd *reader) u32() (uint32, error) {
@@ -139,7 +163,7 @@ func (rd *reader) str() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if n > 1<<24 {
+	if n > maxMetadataString {
 		return "", fmt.Errorf("gguf: unreasonable string length %d", n)
 	}
 	// Read into the reader's own scratch and convert once. The old form allocated the byte
@@ -216,7 +240,26 @@ func (rd *reader) valueDepth(vt uint32, depth int) (any, error) {
 		if n > 1<<24 {
 			return nil, fmt.Errorf("gguf: unreasonable array length %d", n)
 		}
-		arr := make([]any, 0, min(n, 1024)) // grow, don't pre-alloc n·16B from a claim
+		capacity := min(n, 1024) // A stream's element count is still unverified.
+		if rd.mapped != nil && n > capacity && depth < 64 {
+			if et == vtString {
+				values, err := rd.mappedStrings(int(n))
+				if err != nil {
+					return nil, err
+				}
+				return values, nil
+			}
+			// A fixed-width array can be sized as soon as its bytes are present.
+			if et < uint32(len(metadataWidths)) && metadataWidths[et] != 0 {
+				width := int(metadataWidths[et])
+				remaining := len(rd.mapped) - int(rd.n)
+				if n > uint64(remaining/width) {
+					return nil, shortRead(remaining % width)
+				}
+				capacity = n
+			}
+		}
+		arr := make([]any, 0, capacity)
 		for range n {
 			v, err := rd.valueDepth(et, depth+1)
 			if err != nil {
@@ -228,6 +271,69 @@ func (rd *reader) valueDepth(vt uint32, depth int) (any, error) {
 	default:
 		return nil, fmt.Errorf("gguf: unknown metadata type %d", vt)
 	}
+}
+
+// mappedStrings validates the entire array before sizing its result. Vocabulary
+// and merge tables contain many small strings. Copying groups into Go strings
+// keeps metadata valid after unmapping and bounds what retaining one token pins.
+func (rd *reader) mappedStrings(count int) ([]any, error) {
+	data := rd.mapped[rd.n:]
+	var ends []int
+	start, pos := 0, 0
+	for range count {
+		size, err := stringRecordSize(data[pos:])
+		if err != nil {
+			return nil, err
+		}
+		next := pos + size
+		if next-start > 64<<10 && pos > start {
+			ends = append(ends, pos)
+			start = pos
+		}
+		pos = next
+	}
+	ends = append(ends, pos)
+	rd.n += int64(pos)
+
+	values := make([]any, 0, count)
+	start = 0
+	for _, end := range ends {
+		block := string(data[start:end])
+		for len(block) > 0 {
+			// A mapped file may have been modified before the copy. Validate
+			// the bytes we own before slicing them or growing beyond count.
+			size, err := stringRecordSize(block)
+			if err != nil {
+				return nil, err
+			}
+			if len(values) == count {
+				return nil, fmt.Errorf("gguf: string array changed while reading")
+			}
+			values = append(values, block[8:size])
+			block = block[size:]
+		}
+		start = end
+	}
+	if len(values) != count {
+		return nil, fmt.Errorf("gguf: string array changed while reading")
+	}
+	return values, nil
+}
+
+// stringRecordSize includes the eight-byte length prefix. The same check applies
+// to bytes in a mapping and an owned string copied from it.
+func stringRecordSize[T ~[]byte | ~string](data T) (int, error) {
+	if len(data) < 8 {
+		return 0, shortRead(len(data))
+	}
+	n := binary.LittleEndian.Uint64([]byte(data[:8]))
+	if n > maxMetadataString {
+		return 0, fmt.Errorf("gguf: unreasonable string length %d", n)
+	}
+	if n > uint64(len(data)-8) {
+		return 0, shortRead(len(data) - 8)
+	}
+	return 8 + int(n), nil
 }
 
 // parsed is the raw result of reading a GGUF header — metadata + tensor infos + the (still
@@ -247,11 +353,11 @@ func parse(r io.Reader) (*parsed, error) { return parseSource(r, nil) }
 // the aligned data section, parsed.data can view the mapping directly instead of allocating and
 // copying the model-sized section. The caller owns mapped for the lifetime of the returned parsed.
 func parseMapped(mapped []byte) (*parsed, error) {
-	return parseSource(bytes.NewReader(mapped), mapped)
+	return parseSource(nil, mapped)
 }
 
 func parseSource(r io.Reader, mapped []byte) (*parsed, error) {
-	rd := &reader{r: r}
+	rd := &reader{r: r, mapped: mapped}
 	m, err := rd.u32()
 	if err != nil {
 		return nil, fmt.Errorf("gguf: read magic: %w", err)
