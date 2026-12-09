@@ -1,0 +1,10 @@
+{
+  "checked_at": "2026-12-09T23:07:50.299892+00:00",
+  "rolling": "b13132",
+  "commit": "756aea708a097e27c1aa437c4f1a2059c592ab8a",
+  "url": "https://github.com/ggml-org/llama.cpp/releases/tag/b13132",
+  "stable": "v1.1.1",
+  "stable_url": "https://github.com/ggml-org/llama.cpp/releases/tag/v1.1.1",
+  "sha256": "sha256:32af61fb235f2cced4a291977c425926884e6f2dc59bdd72017fa8285cabe7db",
+  "published_at": "2026-12-09T22:07:55Z"
+}

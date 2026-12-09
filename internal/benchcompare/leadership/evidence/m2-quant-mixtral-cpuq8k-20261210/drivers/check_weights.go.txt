@@ -1,0 +1,64 @@
+// Compare the official F32 expansion against an independent GGUF implementation before using it as an oracle.
+package main
+
+import (
+	"bytes"
+	"encoding/binary"
+	"encoding/json"
+	"github.com/jxsl13/goai/format/gguf"
+	"math"
+	"os"
+	"slices"
+)
+
+func must(e error) {
+	if e != nil {
+		panic(e)
+	}
+}
+
+// GGUF raw tensor type 0 stores IEEE 754 binary32.
+const ggufFloat32 = 0
+
+func main() {
+	src, e := gguf.OpenRawModel(os.Args[1])
+	must(e)
+	defer src.Close()
+	dst, e := gguf.OpenRawModel(os.Args[2])
+	must(e)
+	defer dst.Close()
+	if len(src.Tensors) != len(dst.Tensors) {
+		panic("missing tensor")
+	}
+	var copied, expanded, values, differences int
+	var maxerr float64
+	for name, a := range src.Tensors {
+		b, ok := dst.Tensors[name]
+		if !ok || b.GGType != ggufFloat32 || !slices.Equal(a.Shape, b.Shape) {
+			panic(name)
+		}
+		if a.GGType == ggufFloat32 {
+			if !bytes.Equal(a.Data, b.Data) {
+				panic("different unchanged F32 weight " + name)
+			}
+			copied++
+			continue
+		}
+		t, e := a.Dequantize()
+		must(e)
+		row := t.Storage().F32()
+		if len(row)*4 != len(b.Data) {
+			panic(name)
+		}
+		for i, v := range row {
+			u := math.Float32frombits(binary.LittleEndian.Uint32(b.Data[4*i:]))
+			if math.Float32bits(v) != math.Float32bits(u) {
+				differences++
+				maxerr = max(maxerr, math.Abs(float64(v)-float64(u)))
+			}
+		}
+		values += len(row)
+		expanded++
+	}
+	must(json.NewEncoder(os.Stdout).Encode(map[string]any{"copied": copied, "expanded": expanded, "expanded_values": values, "different_bits": differences, "max_absolute_weight_error": maxerr}))
+}

@@ -1,0 +1,58 @@
+package main
+
+import (
+	"encoding/binary"
+	"fmt"
+	"github.com/jxsl13/goai/backend"
+	_ "github.com/jxsl13/goai/backend/blas"
+	_ "github.com/jxsl13/goai/backend/cpu"
+	_ "github.com/jxsl13/goai/backend/ref"
+	"github.com/jxsl13/goai/format/gguf"
+	"github.com/jxsl13/goai/nlp"
+	"github.com/jxsl13/goai/tensor"
+	"math"
+	"os"
+)
+
+func must(e error) {
+	if e != nil {
+		panic(e)
+	}
+}
+func main() {
+	backend.SetPreference(backend.BLAS, backend.CPU, backend.Ref)
+	if backend.Default().Name() != backend.BLAS {
+		panic("no BLAS")
+	}
+	f, e := gguf.ReadFile(os.Args[1])
+	must(e)
+	m, e := nlp.MixtralFromGGUF(f.Metadata, f.Tensors)
+	must(e)
+	if m.TokEmb.Dtype() != tensor.F64 || m.Out.Dtype() != tensor.F64 {
+		panic("unexpected model dtype")
+	}
+	cache := m.NewCache()
+	ctx := backend.NewContext().WithBackend(backend.Default())
+	o, e := os.Create(os.Args[2])
+	must(e)
+	defer o.Close()
+	v := m.Config.Vocab
+	b := make([]byte, 8*v)
+	for i := range 64 {
+		t, e := m.DecodeStep(ctx, cache, (3+53*i)%v, i)
+		must(e)
+		if t.Dtype() != tensor.F64 {
+			panic("unexpected logit dtype")
+		}
+		row := t.Contiguous().Storage().F64()
+		if len(row) != v {
+			panic("incomplete output")
+		}
+		for j, x := range row {
+			binary.LittleEndian.PutUint64(b[8*j:], math.Float64bits(x))
+		}
+		_, e = o.Write(b)
+		must(e)
+	}
+	fmt.Println("64 rows of 4096 unrounded F64 reference logits")
+}
