@@ -397,6 +397,17 @@ func (m *SparseMoE) ForwardDecode(ctx *backend.Context, x *tensor.Tensor) (y, ga
 		return nil, nil, err
 	}
 	tks, e := logits.Shape()[0], logits.Shape()[1]
+	if tks == 1 && m.TopK > 0 && x.Dtype() == tensor.F32 && logits.Dtype() == tensor.F32 &&
+		hostmoe.Select(ctx, x, e) != nil {
+		selected, weights := m.decodeHostGates(logits)
+		if m.canDecodeHostRow(ctx, selected) {
+			y, err := m.decodeHostRow(ctx, x, selected, weights)
+			if err != nil {
+				return nil, nil, err
+			}
+			return y, logits, nil
+		}
+	}
 
 	// Per-token top-k routing + renormalized weights, and the union of experts any
 	// token selected. TopKGating(Biased)'s weights ARE the renormalized combine
@@ -409,13 +420,7 @@ func (m *SparseMoE) ForwardDecode(ctx *backend.Context, x *tensor.Tensor) (y, ga
 		for i := range e {
 			row[i] = logits.AtF64(t, i)
 		}
-		var selected []int
-		var weights []float64
-		if m.balancer != nil {
-			selected, weights = TopKGatingBiased(row, m.balancer.Bias, m.TopK)
-		} else {
-			selected, weights = TopKGating(row, m.TopK)
-		}
+		selected, weights := m.decodeGates(row)
 		//perfscan:ignore PS1001 Txk weight scatter, negligible vs FFNs
 		for j, i := range selected {
 			weight.SetF64(weights[j], t, i) // dtype-agnostic: Storage().F64() panics on F32/F16
@@ -449,6 +454,13 @@ func (m *SparseMoE) ForwardDecode(ctx *backend.Context, x *tensor.Tensor) (y, ga
 		}
 	}
 	return y, logits, nil
+}
+
+func (m *SparseMoE) decodeGates(row []float64) ([]int, []float64) {
+	if m.balancer != nil {
+		return TopKGatingBiased(row, m.balancer.Bias, m.TopK)
+	}
+	return TopKGating(row, m.TopK)
 }
 
 // forwardSparsePrefill runs each expert only on its selected rows and updates
