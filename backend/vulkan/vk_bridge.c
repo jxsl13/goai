@@ -258,6 +258,22 @@ static int ensure_init(void) {
 
 int vk_available(void) { return ensure_init() == 0 ? 1 : 0; }
 
+int vk_mha_decode_supported(void) {
+    if (ensure_init() != 0) return 0;
+    VkPhysicalDeviceProperties device;
+    vkGetPhysicalDeviceProperties(gPhys, &device);
+    if (device.apiVersion < VK_API_VERSION_1_1) return 0;
+    VkPhysicalDeviceSubgroupProperties subgroup = {0};
+    subgroup.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES;
+    VkPhysicalDeviceProperties2 props = {0};
+    props.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+    props.pNext = &subgroup;
+    vkGetPhysicalDeviceProperties2(gPhys, &props);
+    VkSubgroupFeatureFlags required = VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_SHUFFLE_RELATIVE_BIT;
+    return subgroup.subgroupSize == 32 && (subgroup.supportedStages & VK_SHADER_STAGE_COMPUTE_BIT)
+        && (subgroup.supportedOperations & required) == required;
+}
+
 unsigned long long vk_available_memory(void) {
 #ifdef VK_EXT_memory_budget
     if (ensure_init() != 0 || !gMemoryBudget) return 0;

@@ -1597,6 +1597,13 @@ func (r *Recorder) RoPEPair(qkv, inv *DeviceBuffer, seq, stride, headsQ, offQ, h
 	return nil
 }
 
+// Both the recorder and eager path use the selected device's capabilities.
+var mhaDecodeSupported bool
+
+func useCooperativeMHA(sq, dk, causal, window int) bool {
+	return mhaDecodeSupported && len(mhaDecodeSpirv) > 0 && window == 0 && dk <= 128 && (causal != 0 || sq == 1)
+}
+
 // MHA records O = attention(Q,K,V) into the command buffer with separate query/key lengths —
 // the decode-against-KV-cache shape (sq=1 query row, sk=cache length). q, o are [sq,dm]; k, v are
 // [sk,kvHeads*dk] and may be over-allocated caches (only the first sk rows are read).
@@ -1614,7 +1621,7 @@ func (r *Recorder) MHAAt(q, k, v, o *DeviceBuffer, qOff, sq, sk, dm, heads, kvHe
 	// Cooperative fast path (§T429 decode, §T431 generalized to sq>1 for prefill windows): one
 	// 32-lane subgroup per (query row, head); per-row causal bound jmax = sk-sq+i+1. Window stays
 	// on the two-pass kernel. At sq==1 causal is irrelevant, so non-causal decode routes here too.
-	if window == 0 && dk <= 128 && (causal != 0 || sq == 1) && len(mhaDecodeSpirv) > 0 {
+	if useCooperativeMHA(sq, dk, causal, window) {
 		rc := C.vk_recorder_mha_decode(r.handle,
 			(*C.uint32_t)(unsafe.Pointer(&mhaDecodeSpirv[0])), C.int(len(mhaDecodeSpirv)),
 			q.handle, k.handle, v.handle, o.handle,
@@ -2713,7 +2720,7 @@ func mhaF32(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs) ([]*
 		return []*tensor.Tensor{out}, nil
 	}
 	// Cooperative decode/prefill path (§T432, the per-op twin of the recorder's §T429/431 route).
-	if p.Window == 0 && dk <= 128 && (causal != 0 || sq == 1) && len(mhaDecodeSpirv) > 0 {
+	if useCooperativeMHA(sq, dk, causal, p.Window) {
 		rc := C.vk_mha_decode_f32(
 			(*C.uint32_t)(unsafe.Pointer(&mhaDecodeSpirv[0])), C.int(len(mhaDecodeSpirv)),
 			(*C.float)(&qc.Storage().F32()[0]),
@@ -2962,6 +2969,7 @@ func boolToCInt(b bool) C.int {
 
 func init() {
 	if Available() {
+		mhaDecodeSupported = C.vk_mha_decode_supported() != 0
 		backend.Register(Backend{})
 	}
 	// no Vulkan device → not registered → feature detection via backend.Available() (§I4/§V4)
