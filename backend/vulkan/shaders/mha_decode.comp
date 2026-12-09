@@ -24,7 +24,12 @@ void main() {
     int h = int(gl_WorkGroupID.x);
     int i = int(gl_WorkGroupID.y);
     if (h >= p.heads || i >= p.sq) return;
-    uint lane = gl_SubgroupInvocationID;
+    // SPIR-V 1.3 does not require full subgroups. On a device that splits
+    // this workgroup into partial subgroups, one invocation covers every key.
+    bool full = gl_NumSubgroups == 1u && gl_SubgroupSize == 32u;
+    uint lane = full ? gl_SubgroupInvocationID : gl_LocalInvocationIndex;
+    if (!full && lane != 0u) return;
+    int stride = full ? 32 : 1;
     int rep = p.heads / p.kvHeads;
     int dkv = p.kvHeads * p.dk;
     int qOff = h * p.dk;
@@ -38,7 +43,7 @@ void main() {
     float acc[128];
     for (int d = 0; d < p.dk; d++) acc[d] = 0.0;
 
-    for (int j = int(lane); j < jmax; j += 32) {
+    for (int j = int(lane); j < jmax; j += stride) {
         float s = 0.0;
         for (int d = 0; d < p.dk; d++) s += qreg[d] * k[j * dkv + kvOff + d];
         s *= p.scale;
@@ -49,7 +54,7 @@ void main() {
         for (int d = 0; d < p.dk; d++) acc[d] = corr * acc[d] + pw * v[j * dkv + kvOff + d];
         m = mNew;
     }
-    for (uint off = 16u; off > 0u; off >>= 1u) {
+    for (uint off = full ? 16u : 0u; off > 0u; off >>= 1u) {
         float mo = subgroupShuffleDown(m, off);
         float lo = subgroupShuffleDown(l, off);
         float M = max(m, mo);

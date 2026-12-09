@@ -12,6 +12,10 @@
 // device is present.
 int vk_available(void);
 
+// Reports whether the selected device supports the decode shader's 32-lane
+// compute subgroups and relative shuffles.
+int vk_mha_decode_supported(void);
+
 // vk_available_memory returns the unused device-local heap budget reported by
 // VK_EXT_memory_budget, or 0 when the extension/device cannot report one.
 unsigned long long vk_available_memory(void);
