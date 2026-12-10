@@ -41,10 +41,9 @@ func groupedDecodeF32(q, k, v, out []float32, g mhaGeo, pack packDecodeKeys) boo
 	if runtime.GOARCH == "amd64" && g.dk > groupedDecodeTile && groups < runtime.GOMAXPROCS(0) {
 		return false
 	}
-	keyHeadStride, keyRowStride := g.dk, g.kvDM
+	var blocks [][]float32
 	if pack != nil && start == 0 && keys >= 2048 && g.kvDM >= 2048 {
-		k, keyHeadStride = pack(k, g)
-		keyRowStride = g.dk
+		blocks = pack(k, g)
 	}
 	work := func(lo, hi int) {
 		var small [4 * 32]float64
@@ -52,7 +51,9 @@ func groupedDecodeF32(q, k, v, out []float32, g mhaGeo, pack packDecodeKeys) boo
 		if groupSize*keys <= len(small) {
 			scores = small[:groupSize*keys]
 		} else {
-			scratch := getF64(groupSize * keys)
+			// Leave room for subsequent decode steps in the pooled score buffer.
+			scoreRows := (keys + 63) &^ 63
+			scratch := getF64(groupSize * scoreRows)
 			defer putF64(scratch)
 			scores = *scratch
 		}
@@ -60,8 +61,7 @@ func groupedDecodeF32(q, k, v, out []float32, g mhaGeo, pack packDecodeKeys) boo
 		for group := lo; group < hi; group++ {
 			head := groupSize * group
 			kvHead := head / g.rep
-			kbase := kvHead*keyHeadStride + start*keyRowStride
-			vbase := kvHead*g.dk + start*g.kvDM
+			rowBase := kvHead*g.dk + start*g.kvDM
 			for r := range groupSize {
 				widen(queries[r][:g.dk], q[(head+r)*g.dk:][:g.dk])
 			}
@@ -78,23 +78,33 @@ func groupedDecodeF32(q, k, v, out []float32, g mhaGeo, pack packDecodeKeys) boo
 					}
 				}
 			}
-			key := 0
-			for ; key+1 < keys; key += 2 {
-				first := k[kbase+key*keyRowStride:][:g.dk]
-				second := k[kbase+(key+1)*keyRowStride:][:g.dk]
-				if groupSize == 2 {
-					dots := groupedDecodeTwoByTwo(&queries, first, second)
-					record(key, dots[:2])
-					record(key+1, dots[2:])
-				} else {
-					x, y := groupedDecodeScoresPair(&queries, first, second)
-					record(key, x[:])
-					record(key+1, y[:])
+			offset := 0
+			for offset < keys {
+				data, rows := k, keys
+				kbase, stride := rowBase, g.kvDM
+				if blocks != nil {
+					data, rows = blocks[offset/decodeKeyBlockRows], min(decodeKeyBlockRows, keys-offset)
+					kbase, stride = kvHead*decodeKeyBlockRows*g.dk, g.dk
 				}
-			}
-			if key < keys {
-				dots := groupedDecodeScores(&queries, k[kbase+key*keyRowStride:][:g.dk])
-				record(key, dots[:groupSize])
+				key := 0
+				for ; key+1 < rows; key += 2 {
+					first := data[kbase+key*stride:][:g.dk]
+					second := data[kbase+(key+1)*stride:][:g.dk]
+					if groupSize == 2 {
+						dots := groupedDecodeTwoByTwo(&queries, first, second)
+						record(offset+key, dots[:2])
+						record(offset+key+1, dots[2:])
+					} else {
+						x, y := groupedDecodeScoresPair(&queries, first, second)
+						record(offset+key, x[:])
+						record(offset+key+1, y[:])
+					}
+				}
+				if key < rows {
+					dots := groupedDecodeScores(&queries, data[kbase+key*stride:][:g.dk])
+					record(offset+key, dots[:groupSize])
+				}
+				offset += rows
 			}
 			for r, m := range top[:groupSize] {
 				row := scores[r*keys:][:keys]
@@ -105,9 +115,9 @@ func groupedDecodeF32(q, k, v, out []float32, g mhaGeo, pack packDecodeKeys) boo
 			}
 			dst := out[head*g.dk:][:groupSize*g.dk]
 			if groupSize == 2 {
-				groupedDecodeTwoValues(dst, scores, v[vbase:], keys, g.kvDM)
+				groupedDecodeTwoValues(dst, scores, v[rowBase:], keys, g.kvDM)
 			} else {
-				groupedDecodeValues(dst, scores, v[vbase:], keys, g.kvDM)
+				groupedDecodeValues(dst, scores, v[rowBase:], keys, g.kvDM)
 			}
 		}
 	}

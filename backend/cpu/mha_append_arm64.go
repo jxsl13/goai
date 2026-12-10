@@ -3,8 +3,6 @@
 package cpu
 
 import (
-	"math"
-
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/tensor"
 )
@@ -27,38 +25,30 @@ func (b *Backend) NewAppendOnlyAttention(dtype tensor.Dtype) (backend.Kernel, bo
 }
 
 type groupedKeyCache struct {
-	data                       []float32
-	rows, capacity, width, dim int
+	blocks           [][]float32
+	rows, width, dim int
 }
 
-func (c *groupedKeyCache) update(src []float32, g mhaGeo) ([]float32, int) {
+func (c *groupedKeyCache) update(src []float32, g mhaGeo) [][]float32 {
 	if c.width != g.kvDM || c.dim != g.dk {
 		*c = groupedKeyCache{width: g.kvDM, dim: g.dk}
 	}
 	heads := g.kvDM / g.dk
-	if g.sk > c.capacity {
-		// Keep the initial reserve small for streams with a large prefill.
-		// Subsequent growth amortizes the cost of copying the prefix.
-		limit := math.MaxInt / 4 / g.kvDM
-		reserve := 64
-		if c.capacity > 0 {
-			reserve = max(reserve, c.capacity/4)
+	for c.rows < g.sk {
+		index, first := c.rows/decodeKeyBlockRows, c.rows%decodeKeyBlockRows
+		if index == len(c.blocks) {
+			c.blocks = append(c.blocks, make([]float32, decodeKeyBlockRows*g.kvDM))
 		}
-		capacity := g.sk + min(reserve, limit-g.sk)
-		next := make([]float32, capacity*g.kvDM)
-		for h := range heads {
-			srcBase := h * c.capacity * g.dk
-			copy(next[h*capacity*g.dk:], c.data[srcBase:srcBase+c.rows*g.dk])
+		block := c.blocks[index]
+		count := min(g.sk-c.rows, decodeKeyBlockRows-first)
+		for row := range count {
+			for h := range heads {
+				from := (c.rows+row)*g.kvDM + h*g.dk
+				to := (h*decodeKeyBlockRows + first + row) * g.dk
+				copy(block[to:to+g.dk], src[from:from+g.dk])
+			}
 		}
-		c.data, c.capacity = next, capacity
+		c.rows += count
 	}
-	for row := c.rows; row < g.sk; row++ {
-		for h := range heads {
-			from := row*g.kvDM + h*g.dk
-			to := (h*c.capacity + row) * g.dk
-			copy(c.data[to:to+g.dk], src[from:from+g.dk])
-		}
-	}
-	c.rows = g.sk
-	return c.data, c.capacity * g.dk
+	return c.blocks
 }
