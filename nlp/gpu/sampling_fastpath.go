@@ -42,10 +42,8 @@ type deviceTopPer interface {
 	SoftmaxStatsN(n int, temperature float64) (maxLogit, zexp float64, err error)
 }
 
-// deviceTopKSamplingDisabled honors the backend-neutral switch and the original CUDA-named switch
-// for compatibility with existing benchmark and fallback-parity campaigns.
 func deviceTopKSamplingDisabled() bool {
-	return os.Getenv("GOAI_DEVICE_TOPK_SAMPLE") == "0" || os.Getenv("GOAI_CUDA_TOPK_SAMPLE") == "0"
+	return os.Getenv("GOAI_DEVICE_TOPK_SAMPLE") == "0"
 }
 
 // fastTopKSampler requests the top-k values and one extra value to detect a

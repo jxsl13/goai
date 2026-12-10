@@ -240,7 +240,7 @@ static CUfunction gSoftmaxStats = NULL; // full-vocab (max, Σexp((x-max)/T)) fo
 // accumulated in DOUBLE and returned as double to stay within ulps of the CPU f64 softmax; the tree
 // reduction order still differs from the CPU's sequential sum, so the resulting draw is top-p-correct
 // and matches the host path except in astronomically rare ulp-boundary coincidences (opt-out via the
-// GOAI_CUDA_TOPK_SAMPLE switch at the Go layer). exp uses the fast f32 __expf.
+// GOAI_DEVICE_TOPK_SAMPLE switch at the Go layer). exp uses the fast f32 __expf.
 int cu_softmax_stats_f32(const void* x, int n, float invT, double* outMax, double* outZexp) {
     static double* dOut = NULL;
     int rc = -1;

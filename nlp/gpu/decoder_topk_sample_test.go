@@ -12,7 +12,7 @@ import (
 
 // TestDecoderTopKSampleMatchesFallback proves the generic Decoder's on-device top-k sampling fast-path
 // (Q8 + all families, via the deviceTopKer interface on the CUDA logits buffer) produces the EXACT same
-// token sequence as the full-vocab CPU sampler fallback (GOAI_CUDA_TOPK_SAMPLE=0) for a penalty-free
+// token sequence as the full-vocab CPU sampler fallback (GOAI_DEVICE_TOPK_SAMPLE=0) for a penalty-free
 // TopK sampler with the same seed — the same soundness guarantee as the graph decoder's fast-path.
 func TestDecoderTopKSampleMatchesFallback(t *testing.T) {
 	if !cuda.Available() {
@@ -42,7 +42,7 @@ func TestDecoderTopKSampleMatchesFallback(t *testing.T) {
 		t.Fatalf("fast Generate: %v", err)
 	}
 	// forced fallback
-	t.Setenv("GOAI_CUDA_TOPK_SAMPLE", "0")
+	t.Setenv("GOAI_DEVICE_TOPK_SAMPLE", "0")
 	decS, err := gpu.NewLlamaQ8CUDA(m)
 	if err != nil {
 		t.Fatal(err)

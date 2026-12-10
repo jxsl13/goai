@@ -13,7 +13,7 @@ const glModelPath = "../../models/tinyllama-1.1b-chat-q8_0.gguf"
 
 // BenchmarkGraphLlamaGenerate times end-to-end sampled generation (prefill + maxNew decode+sample) at a
 // LARGE vocab — the regime where the per-token full-logits D2H + CPU full-vocab sort dominates. A/B with
-// GOAI_CUDA_TOPK_SAMPLE=0 (fallback) vs default (on-device top-k) isolates the sampling win.
+// GOAI_DEVICE_TOPK_SAMPLE=0 (fallback) vs default (on-device top-k) isolates the sampling win.
 func benchGenerate(b *testing.B, vocab, maxNew int) {
 	if !cuda.Available() {
 		b.Skip("cuda: no CUDA-capable device")
@@ -52,7 +52,7 @@ func BenchmarkGraphLlamaGenerate128k(b *testing.B) { benchGenerate(b, 128000, 64
 func BenchmarkGraphLlamaGenerate32k(b *testing.B)  { benchGenerate(b, 32000, 64) }
 
 // TestGraphLlamaTopKSampleMatchesFallback proves the on-device top-k sampling fast-path produces the
-// EXACT same token sequence as the full-vocab CPU sampler fallback (GOAI_CUDA_TOPK_SAMPLE=0) for a
+// EXACT same token sequence as the full-vocab CPU sampler fallback (GOAI_DEVICE_TOPK_SAMPLE=0) for a
 // penalty-free TopK sampler with the same seed — the GPU TopK(K) superset + vocab-index-ordered draw
 // must reproduce the full-vocab top-k/top-p/multinomial bit-for-bit, or the fast-path is unsound.
 func TestGraphLlamaTopKSampleMatchesFallback(t *testing.T) {
@@ -83,7 +83,7 @@ func TestGraphLlamaTopKSampleMatchesFallback(t *testing.T) {
 		t.Fatalf("fast Generate: %v", err)
 	}
 	// forced fallback (full-vocab CPU sampler)
-	t.Setenv("GOAI_CUDA_TOPK_SAMPLE", "0")
+	t.Setenv("GOAI_DEVICE_TOPK_SAMPLE", "0")
 	gdS, err := NewLlamaQ4KGraphCUDA(m, cfg.Ctx)
 	if err != nil {
 		t.Fatal(err)
