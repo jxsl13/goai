@@ -17,8 +17,8 @@ import (
 )
 
 type gptAdamWSessionCapability interface {
-	NewGPTAdamWSessionF32([]*tensor.Tensor, backend.GPTLossAndGradAttrs, backend.GPTAdamWAttrs) (
-		backend.GPTAdamWSession, bool, error)
+	NewGPTAdamWSessionF32([]*tensor.Tensor, backend.GPTLossAndGradAttrs, backend.AdamWAttrs) (
+		backend.AdamWSession, bool, error)
 }
 
 func TestGPTAdamWSessionMetalParitySyncAndLifetime(t *testing.T) {
@@ -34,7 +34,7 @@ func TestGPTAdamWSessionMetalParitySyncAndLifetime(t *testing.T) {
 		t.Fatal("Metal backend lacks GPT AdamW session capability")
 	}
 	unsupported, supported, err := capability.NewGPTAdamWSessionF32(
-		candidate.Params(), backend.GPTLossAndGradAttrs{}, backend.GPTAdamWAttrs{})
+		candidate.Params(), backend.GPTLossAndGradAttrs{}, backend.AdamWAttrs{})
 	if err != nil || supported || unsupported != nil {
 		t.Fatalf("invalid geometry: session=%v supported=%v err=%v", unsupported, supported, err)
 	}

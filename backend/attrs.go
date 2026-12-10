@@ -347,20 +347,6 @@ type AdamWSession interface {
 	Close() error
 }
 
-// GPTAdamWAttrs preserves the original GPT configuration name as a
-// source-compatible alias of AdamWAttrs.
-type GPTAdamWAttrs = AdamWAttrs
-
-// GPTAdamWSession preserves the original GPT capability name as a
-// source-compatible alias of AdamWSession.
-type GPTAdamWSession = AdamWSession
-
-// ViTAdamWAttrs names AdamWAttrs at the ViT capability boundary.
-type ViTAdamWAttrs = AdamWAttrs
-
-// ViTAdamWSession names AdamWSession at the ViT capability boundary.
-type ViTAdamWSession = AdamWSession
-
 // RoPEAttrs parameterises rotary position embedding (OpRoPE), including linear
 // position interpolation (PosScale) and YaRN NTK-by-parts scaling (the YaRN*
 // fields). Leaving the YaRN fields zero disables YaRN.

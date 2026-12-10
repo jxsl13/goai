@@ -71,7 +71,7 @@ type ViTAdamWSession struct {
 	ctx        *backend.Context
 	batch      int
 	patches    *tensor.Tensor
-	resident   backend.ViTAdamWSession
+	resident   backend.AdamWSession
 	portable   *nn.AdamF32
 	paramIndex map[*tensor.Tensor]int
 	grads      []*tensor.Tensor
@@ -250,8 +250,8 @@ type vitLossAndGradBackend interface {
 }
 
 type vitAdamWSessionBackend interface {
-	NewViTAdamWSessionF32(params []*tensor.Tensor, attrs backend.ViTLossAndGradAttrs, optim backend.ViTAdamWAttrs) (
-		session backend.ViTAdamWSession, supported bool, err error)
+	NewViTAdamWSessionF32(params []*tensor.Tensor, attrs backend.ViTLossAndGradAttrs, optim backend.AdamWAttrs) (
+		session backend.AdamWSession, supported bool, err error)
 }
 
 // NewAdamWSession creates a fixed-batch F32 AdamW training session. The
@@ -288,7 +288,7 @@ func (m *ViT) NewAdamWSession(ctx *backend.Context, batch int, config ViTAdamWCo
 	for i, parameter := range params {
 		s.paramIndex[parameter] = i
 	}
-	optim := backend.ViTAdamWAttrs{
+	optim := backend.AdamWAttrs{
 		LR: config.LR, Beta1: config.Beta1, Beta2: config.Beta2,
 		Eps: config.Eps, WeightDecay: config.WeightDecay,
 	}

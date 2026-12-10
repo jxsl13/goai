@@ -199,8 +199,8 @@ func (m *QuantLlama) prefillLastLogits(ctx *backend.Context, cache *LlamaCache, 
 // autoregressively. It returns the prompt followed by the sampled tokens and
 // stops at the context limit. Use [Greedy] for deterministic argmax sampling.
 //
-// [WithEOS] also stops after including a stop token. The quantized path accepts
-// [WithBackend] for API compatibility.
+// [WithEOS] also stops after including a stop token. [WithBackend] selects the backend
+// for prompt processing and subsequent decode steps.
 func (m *QuantLlama) Generate(prompt []int, maxNew int, s TokenSampler, opts ...GenerateOption) ([]int, error) {
 	var gc genConfig
 	for _, o := range opts {
@@ -210,6 +210,9 @@ func (m *QuantLlama) Generate(prompt []int, maxNew int, s TokenSampler, opts ...
 		return nil, fmt.Errorf("nlp: Generate needs a non-empty prompt")
 	}
 	ctx := backend.NewContext()
+	if gc.be != nil {
+		ctx = ctx.WithBackend(gc.be)
+	}
 	pos := len(prompt)
 	var cache *LlamaCache
 	if pos == 1 || maxNew > 1 && pos+1 < m.Config.Ctx {

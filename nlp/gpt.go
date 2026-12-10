@@ -69,7 +69,7 @@ type GPTAdamWSession struct {
 	ctx          *backend.Context
 	seq          int
 	tokenIndices *tensor.Tensor
-	resident     backend.GPTAdamWSession
+	resident     backend.AdamWSession
 	portable     *nn.AdamF32
 	workspace    *gptAdamWWorkspace
 	paramIndex   map[*tensor.Tensor]int
@@ -311,8 +311,8 @@ type gptLossAndGradBackend interface {
 }
 
 type gptAdamWSessionBackend interface {
-	NewGPTAdamWSessionF32(params []*tensor.Tensor, attrs backend.GPTLossAndGradAttrs, optim backend.GPTAdamWAttrs) (
-		session backend.GPTAdamWSession, supported bool, err error)
+	NewGPTAdamWSessionF32(params []*tensor.Tensor, attrs backend.GPTLossAndGradAttrs, optim backend.AdamWAttrs) (
+		session backend.AdamWSession, supported bool, err error)
 }
 
 // NewAdamWSession creates a fixed-sequence F32 AdamW training session. The
@@ -350,7 +350,7 @@ func (g *GPT) NewAdamWSession(ctx *backend.Context, seq int, config GPTAdamWConf
 	for i, parameter := range params {
 		s.paramIndex[parameter] = i
 	}
-	optim := backend.GPTAdamWAttrs{
+	optim := backend.AdamWAttrs{
 		LR: config.LR, Beta1: config.Beta1, Beta2: config.Beta2,
 		Eps: config.Eps, WeightDecay: config.WeightDecay,
 	}
