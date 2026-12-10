@@ -202,7 +202,7 @@ func testQuantMoEMetalMappedGGUF(t *testing.T, qwen3 bool) {
 	}
 	types := make(map[string]gguf.QuantType)
 	for name, tensor := range tensors {
-		if tensor.Ndim() >= 2 && name != "token_embd.weight" && !strings.HasSuffix(name, "ffn_gate_inp.weight") {
+		if tensor.Ndim() >= 2 && (qwen3 || name != "token_embd.weight") && !strings.HasSuffix(name, "ffn_gate_inp.weight") {
 			types[name] = gguf.Q4_K
 		}
 	}
@@ -228,6 +228,11 @@ func testQuantMoEMetalMappedGGUF(t *testing.T, qwen3 bool) {
 		t.Fatal(err)
 	}
 	defer model.Close()
+	tokenTable, ok := model.MappedEmbedding()
+	rawEmbedding := raw.Tensors["token_embd.weight"]
+	if !ok || model.TokEmb != nil || &tokenTable.Data[0] != &rawEmbedding.Data[0] {
+		t.Fatal("GGUF constructor did not retain the mapped embedding")
+	}
 	rawGate := raw.Tensors["blk.0.ffn_gate_exps.weight"].Data
 	if &model.Blocks[0].MoE.Experts[0].Gate.Weight[0] != &rawGate[0] {
 		t.Fatal("GGUF constructor copied the expert bank")
@@ -246,6 +251,20 @@ func testQuantMoEMetalMappedGGUF(t *testing.T, qwen3 bool) {
 		t.Fatalf("mapped context is %d, want 48", mapped.Ctx())
 	}
 	prompt := []int{1, 21, 76, 43}
+	packedRows := make([]float32, len(prompt)*model.Config.Dim)
+	if err := mapped.gatherEmbeddings(packedRows, prompt); err != nil {
+		t.Fatal(err)
+	}
+	denseEmbedding, err := rawEmbedding.Dequantize()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, token := range prompt {
+		width := model.Config.Dim
+		if !slices.Equal(packedRows[i*width:(i+1)*width], denseEmbedding.Storage().F32()[token*width:(token+1)*width]) {
+			t.Fatalf("mapped embedding row %d differs from dense dequantization", token)
+		}
+	}
 	want, err := uploaded.StepN(prompt, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -280,6 +299,19 @@ func testQuantMoEMetalMappedGGUF(t *testing.T, qwen3 bool) {
 		}
 		if nrmse := math.Sqrt(error2 / magnitude2); math.IsNaN(nrmse) || nrmse > 0.003 {
 			t.Fatalf("Qwen3-MoE Metal prefill and decode NRMSE: %g", nrmse)
+		}
+		cache := model.NewCache()
+		ctx := backend.NewContext().WithBackend(cpu)
+		for i, token := range withNext {
+			row, err := model.DecodeStep(ctx, cache, token, i)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for j, v := range row.Storage().F32() {
+				if math.Abs(float64(v-want[i*model.Config.Vocab+j])) > 1e-4 {
+					t.Fatalf("mapped CPU decode row %d logit %d differs from forward", i, j)
+				}
+			}
 		}
 	}
 }

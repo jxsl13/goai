@@ -6,6 +6,7 @@ import (
 
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/backend/gpudecode"
+	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/nlp"
 	"github.com/jxsl13/goai/nn"
 	"github.com/jxsl13/goai/tensor"
@@ -398,7 +399,8 @@ type Decoder struct {
 	table                                                          *tensor.Tensor // token embedding, host-side gather source
 	invHost                                                        []float32      // RoPE inverse freqs (uploaded by allocScratch)
 	embedHost                                                      []float32      // reusable single-token embedding upload row [d]
-	embedBatchHost                                                 []float32      // reusable batched embedding upload rows, retained at the high-water row count
+	mappedEmbed                                                    *gguf.QuantTensor
+	embedBatchHost                                                 []float32 // reusable batched embedding upload rows, retained at the high-water row count
 	// eagerGenerateResultControl retains the historical per-token logits allocations for same-binary benchmarks.
 	eagerGenerateResultControl bool
 	// eagerGeneratePrefillReadbackControl retains the historical first-token host sampling boundary.
@@ -3582,7 +3584,9 @@ func (d *Decoder) stepIntoWithLogits(token, pos int, logits, nextLogits bool) er
 		return fmt.Errorf("nlp/gpu(%s): token %d out of vocab %d", d.ops.name, token, d.v)
 	}
 	// the token's embedding must be resident BEFORE commit — the recorded chain reads d.dx.
-	d.gatherEmbedInto(d.embedHost, token)
+	if err := d.gatherEmbeddings(d.embedHost, []int{token}); err != nil {
+		return err
+	}
 	if err := d.dx.b.UploadF32(d.embedHost); err != nil {
 		return err
 	}
@@ -3794,8 +3798,8 @@ func (d *Decoder) stepNInto(tokens []int, pos int, lastOnly bool, out []float32)
 	if d.ops.eagerPrefillHostStaging {
 		host = make([]float32, k*d.d)
 	}
-	for i, tok := range tokens {
-		d.gatherEmbedInto(host[i*d.d:(i+1)*d.d], tok)
+	if err := d.gatherEmbeddings(host, tokens); err != nil {
+		return err
 	}
 	if err := d.dx.b.UploadF32(host); err != nil {
 		return err
@@ -4249,15 +4253,23 @@ func embedRow(table *tensor.Tensor, row, cols int) []float32 {
 	return o
 }
 
-// gatherEmbedInto reads a token's embedding row into caller-owned storage and applies the Granite
-// EmbeddingMult (embMult == 1 for every non-Granite model).
-func (d *Decoder) gatherEmbedInto(dst []float32, token int) {
-	embedRowInto(dst, d.table, token, d.d)
+// gatherEmbeddings reads the requested rows into caller-owned storage.
+func (d *Decoder) gatherEmbeddings(dst []float32, tokens []int) error {
+	if d.mappedEmbed != nil {
+		if err := d.mappedEmbed.GatherRowsF32(dst, tokens); err != nil {
+			return err
+		}
+	} else {
+		for i, token := range tokens {
+			embedRowInto(dst[i*d.d:(i+1)*d.d], d.table, token, d.d)
+		}
+	}
 	if d.embMult != 1 {
 		for i := range dst {
 			dst[i] *= d.embMult
 		}
 	}
+	return nil
 }
 
 func compactKVHead(dk int) bool {

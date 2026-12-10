@@ -100,12 +100,19 @@ func newQuantMoEMetal(m *nlp.QuantMixtral, raw *gguf.RawFileHandle) (*Decoder, e
 			return nil, fmt.Errorf("nlp/gpu: MoE layer %d has no experts", i)
 		}
 	}
-	return newQuantizedTransformer(lc, m.TokEmb, m.Norm, m.Out, len(m.Blocks), headDim, ops,
+	d, err := newQuantizedTransformer(lc, m.TokEmb, m.Norm, m.Out, len(m.Blocks), headDim, ops,
 		func(i int) (nlp.QuantBlock, *nlp.QuantMoE) {
 			b := m.Blocks[i]
 			return nlp.QuantBlock{AttnNorm: b.AttnNorm, Wq: b.Wq, Wk: b.Wk, Wv: b.Wv, Wo: b.Wo,
 				QNorm: b.QNorm, KNorm: b.KNorm, FFNNorm: b.FFNNorm}, b.MoE
 		})
+	if err != nil {
+		return nil, err
+	}
+	if embedding, ok := m.MappedEmbedding(); ok {
+		d.mappedEmbed = &embedding
+	}
+	return d, nil
 }
 
 func (d *Decoder) uploadResidentMoE(mk func([]float32) *bufSlot, layer int, b *block, moe *nlp.QuantMoE) error {
