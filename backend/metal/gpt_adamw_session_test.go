@@ -216,22 +216,26 @@ func TestGPTAdamWSessionTokenRows(t *testing.T) {
 	}
 	t.Run("long", func(t *testing.T) {
 		cfg := nlp.GPTConfig{Vocab: 8192, Ctx: 256, Dim: 128, Heads: 2, Layers: 1, Eps: 1e-5}
-		checkAdamWTokenRows(t, be, cfg, 256, 4*cfg.Dim)
+		checkAdamWTokenRows(t, be, cfg, 256, 4*cfg.Dim, 0.1)
+	})
+	t.Run("identity decay", func(t *testing.T) {
+		cfg := nlp.GPTConfig{Vocab: 8192, Ctx: 256, Dim: 128, Heads: 2, Layers: 1, Eps: 1e-5}
+		checkAdamWTokenRows(t, be, cfg, 256, 4*cfg.Dim, 0)
 	})
 	t.Run("short unpacked attention", func(t *testing.T) {
 		if metal.DeviceName() != "Apple M2 Pro" {
 			t.Skip("requires the M2 Pro short compact gradient path")
 		}
 		cfg := nlp.GPTConfig{Vocab: 8192, Ctx: 64, Dim: 256, Heads: 4, Layers: 2, Eps: 1e-5}
-		checkAdamWTokenRows(t, be, cfg, 63, 769)
+		checkAdamWTokenRows(t, be, cfg, 63, 769, 0.1)
 	})
 }
 
-func checkAdamWTokenRows(t *testing.T, be backend.Backend, cfg nlp.GPTConfig, seq, hidden int) {
+func checkAdamWTokenRows(t *testing.T, be backend.Backend, cfg nlp.GPTConfig, seq, hidden int, weightDecay float64) {
 	t.Helper()
 	model := randGPTf32(t, cfg, hidden)
 	ctx := backend.NewContext().WithBackend(be)
-	config := nlp.DefaultGPTAdamWConfig(1e-3, 0.1)
+	config := nlp.DefaultGPTAdamWConfig(1e-3, weightDecay)
 	session, err := model.NewAdamWSession(ctx, seq, config)
 	if err != nil {
 		t.Fatal(err)
