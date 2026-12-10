@@ -2,7 +2,11 @@
 
 package gguf
 
-import "math"
+import (
+	"math"
+
+	"github.com/jxsl13/goai/internal/half"
+)
 
 // dotQ4KBlockNeon fuses one 256-weight Q4_K super-block's nibble unpack,
 // affine dequantization, and activation dot. The vector kernel accumulates in
@@ -38,7 +42,7 @@ func dotQ4_KRowASM(row []float32, raw []byte, k int) float64 {
 	if k == 0 {
 		return 0
 	}
-	return dotQ4KRowNeon(&row[0], &raw[0], &f16Table[0], &qKByteToF32Indexes[0], k/qkK)
+	return dotQ4KRowNeon(&row[0], &raw[0], half.F16TableBase(), &qKByteToF32Indexes[0], k/qkK)
 }
 
 func dotQ4KPairRowASM(row []float32, raw0, raw1 []byte, k int) (float64, float64) {
@@ -46,7 +50,7 @@ func dotQ4KPairRowASM(row []float32, raw0, raw1 []byte, k int) (float64, float64
 		return 0, 0
 	}
 	return dotQ4KPairRowNeon(
-		&row[0], &raw0[0], &raw1[0], &f16Table[0], &qKByteToF32Indexes[0], k/qkK,
+		&row[0], &raw0[0], &raw1[0], half.F16TableBase(), &qKByteToF32Indexes[0], k/qkK,
 	)
 }
 
@@ -67,7 +71,7 @@ func q4kTwoInputs(input []float32, weight []byte, output []float32, n, k, rowByt
 	}
 	qmatmulParallelChunks(n, 2*k, func(lo, hi int) {
 		for col := lo; col < hi; col++ {
-			a, b := dotQ4KTwoInputsNeon(&input[0], &input[k], &weight[col*rowBytes], &f16Table[0], &qKByteToF32Indexes[0], k/qkK)
+			a, b := dotQ4KTwoInputsNeon(&input[0], &input[k], &weight[col*rowBytes], half.F16TableBase(), &qKByteToF32Indexes[0], k/qkK)
 			output[col], output[n+col] = float32(a), float32(b)
 		}
 	})

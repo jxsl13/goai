@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 
+	"github.com/jxsl13/goai/internal/half"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -21,7 +22,7 @@ func dequantQ1_0Into(dst []float32, raw []byte) {
 	for b := 0; b*q1BlockSize < len(raw); b++ {
 		blk := raw[b*q1BlockSize : (b+1)*q1BlockSize]
 		//perfscan:ignore PS4001 Q1 scales are strided every 18 bytes; no same-layout bulk decode exists
-		d := f16ToF32(binary.LittleEndian.Uint16(blk))
+		d := half.WidenF16(binary.LittleEndian.Uint16(blk))
 		signs := blk[2:]
 		out := dst[b*q1BlockElems : (b+1)*q1BlockElems]
 		for i := range out {
@@ -78,7 +79,7 @@ func dotQ1Row(row []float32, raw []byte, k int) float64 {
 	for b := 0; b*q1BlockElems < k; b++ {
 		blk := raw[b*q1BlockSize : (b+1)*q1BlockSize]
 		//perfscan:ignore PS4001 Q1 scales are strided every 18 bytes; no same-layout bulk decode exists
-		d := f16ToF32(binary.LittleEndian.Uint16(blk))
+		d := half.WidenF16(binary.LittleEndian.Uint16(blk))
 		signs := blk[2:]
 		base := b * q1BlockElems
 		for i := range q1BlockElems {

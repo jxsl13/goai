@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 
 	"github.com/jxsl13/goai/internal/bf16amx"
+	"github.com/jxsl13/goai/internal/half"
 )
 
 // The four headers occupy one 64-byte lookup table. A scale byte is
@@ -69,7 +70,7 @@ func packQ6KPanelF16(panel []uint16, weight []byte, k, rowBytes, col int) {
 				start := (col+column+r)*rowBytes + (feature/qkK)*q6kBlockSize
 				blk := weight[start:][:q6kBlockSize]
 				from[r] = &blk[0]
-				d := f16ToF32(binary.LittleEndian.Uint16(blk[208:]))
+				d := half.WidenF16(binary.LittleEndian.Uint16(blk[208:]))
 				for h := range 16 {
 					coeff[h][r] = d * float32(int8(blk[192+h]))
 				}

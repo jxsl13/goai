@@ -3,6 +3,7 @@ package gguf
 import (
 	"encoding/binary"
 
+	"github.com/jxsl13/goai/internal/half"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -29,8 +30,8 @@ func dequantQ5_K(shape tensor.Shape, raw []byte) (*tensor.Tensor, error) {
 func dequantQ5_KInto(dst []float32, raw []byte) {
 	for sb := 0; sb*qkK < len(dst); sb++ {
 		blk := raw[sb*q5kBlockSize:]
-		d := f16ToF32(binary.LittleEndian.Uint16(blk[0:]))
-		dmin := f16ToF32(binary.LittleEndian.Uint16(blk[2:]))
+		d := half.WidenF16(binary.LittleEndian.Uint16(blk[0:]))
+		dmin := half.WidenF16(binary.LittleEndian.Uint16(blk[2:]))
 		scales := blk[4:16]
 		qh := blk[16:48]
 		qs := blk[48:176]
@@ -158,8 +159,8 @@ func dotQ5_KRow(row []float32, raw []byte, k int) float64 {
 	var acc float64
 	for sb := 0; sb*qkK < k; sb++ {
 		blk := raw[sb*q5kBlockSize:]
-		d := f16ToF32(binary.LittleEndian.Uint16(blk[0:]))
-		dmin := f16ToF32(binary.LittleEndian.Uint16(blk[2:]))
+		d := half.WidenF16(binary.LittleEndian.Uint16(blk[0:]))
+		dmin := half.WidenF16(binary.LittleEndian.Uint16(blk[2:]))
 		scales := blk[4:16]
 		qh := blk[16:48]
 		qs := blk[48:176]

@@ -2,7 +2,11 @@
 
 package gguf
 
-import "encoding/binary"
+import (
+	"encoding/binary"
+
+	"github.com/jxsl13/goai/internal/half"
+)
 
 // iq3sSignNibbles expands four direct sign bits into float32 sign masks. The
 // 256-byte table stays hot while avoiding a branch or scalar sign operation
@@ -33,7 +37,7 @@ func dotIQ3SRowASM(row []float32, raw []byte, k int) float64 {
 	for b := 0; b*qkK < k; b++ {
 		blk := raw[b*iq3sBlockSize : (b+1)*iq3sBlockSize]
 		//perfscan:ignore PS4001 one strided f16 scale per 110-byte quant block cannot use a same-layout bulk copy
-		d := f16ToF32(binary.LittleEndian.Uint16(blk))
+		d := half.WidenF16(binary.LittleEndian.Uint16(blk))
 		scales := blk[106:110]
 		for g := range coeff {
 			sc := scales[g/2] >> (4 * (g % 2)) & 0x0f

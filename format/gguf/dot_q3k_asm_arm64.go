@@ -2,7 +2,11 @@
 
 package gguf
 
-import "encoding/binary"
+import (
+	"encoding/binary"
+
+	"github.com/jxsl13/goai/internal/half"
+)
 
 // dotQ3KBlockNeon fuses one 256-weight Q3_K super-block's two-bit and
 // inverted high-mask unpack, signed-scale dequantization, and activation
@@ -23,7 +27,7 @@ func dotQ3_KRowASM(row []float32, raw []byte, k int) float64 {
 		blk := raw[sb*q3kBlockSize : (sb+1)*q3kBlockSize]
 		sc := q3kUnpackScales(blk[96:108])
 		//perfscan:ignore PS4001 one f16 scale per 256-weight block uses a lookup conversion, not a same-layout bulk copy
-		d := f16ToF32(binary.LittleEndian.Uint16(blk[108:]))
+		d := half.WidenF16(binary.LittleEndian.Uint16(blk[108:]))
 		for i := range coeff {
 			coeff[i] = d * float32(int(sc[i])-32)
 		}

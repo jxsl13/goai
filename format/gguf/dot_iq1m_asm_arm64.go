@@ -2,6 +2,8 @@
 
 package gguf
 
+import "github.com/jxsl13/goai/internal/half"
+
 // iq1mQHOffsets expands both packed qh nibbles into byte offsets spanning the
 // pre-adjusted grid's 11-bit row index and signed-delta plane. The 2 KiB table
 // removes repeated high-index and sign bitfield assembly from the native leaf.
@@ -30,7 +32,7 @@ func dotIQ1MRowNeon(x *float32, raw *byte, f16 *float32, grid *float32, oddScale
 
 func dotIQ1MRowASM(row []float32, raw []byte, k int) float64 {
 	return dotIQ1MRowNeon(
-		&row[0], &raw[0], &f16Table[0], &iq1sDeltaGrid[0][0][0], &iq1sOddScales[0], &iq1mQHOffsets[0][0], k/qkK,
+		&row[0], &raw[0], half.F16TableBase(), &iq1sDeltaGrid[0][0][0], &iq1sOddScales[0], &iq1mQHOffsets[0][0], k/qkK,
 	)
 }
 

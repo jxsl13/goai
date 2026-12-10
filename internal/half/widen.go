@@ -1,16 +1,22 @@
 // Package half widens binary16 and bfloat16 storage values.
 package half
 
-import "math"
+import (
+	"encoding/binary"
+	"math"
+)
 
 // f16LUT contains the exact FP32 value for every binary16 bit pattern.
-var f16LUT = func() *[65536]float32 {
-	t := new([65536]float32)
-	for h := 0; h < 65536; h++ {
-		t[h] = f16ToF32Bits(uint16(h))
+var f16LUT [1 << 16]float32
+
+func init() {
+	for h := range f16LUT {
+		f16LUT[h] = f16ToF32Bits(uint16(h))
 	}
-	return t
-}()
+}
+
+// F16TableBase returns the first of 65536 read-only entries for native kernels.
+func F16TableBase() *float32 { return &f16LUT[0] }
 
 // WidenF16 widens an IEEE-754 half to f32 via the precomputed table (bit-identical to
 // f16ToF32Bits, which built it).
@@ -43,6 +49,17 @@ func f16ToF32Bits(h uint16) float32 {
 
 // WidenBF16 converts bfloat16 bits to float32 (a pure left shift).
 func WidenBF16(h uint16) float32 { return math.Float32frombits(uint32(h) << 16) }
+
+// WidenF16LE decodes one little-endian binary16 word per destination value.
+func WidenF16LE(dst []float32, src []byte) {
+	if len(src)/2 < len(dst) {
+		panic("half: short F16 input")
+	}
+	i := widenF16Prefix(dst, src)
+	for ; i < len(dst); i++ {
+		dst[i] = WidenF16(binary.LittleEndian.Uint16(src[2*i:]))
+	}
+}
 
 // WidenF16Words converts binary16 storage words, preserving all NaN payload bits.
 func WidenF16Words(dst []float32, src []uint16) {

@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"math"
 
+	"github.com/jxsl13/goai/internal/half"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -39,7 +40,7 @@ func dequantQ6_KIntoScalar(dst []float32, raw []byte) {
 	for sb := 0; sb*qkK < len(dst); sb++ {
 		blk := raw[sb*q6kBlockSize:]
 		ql, qh, sc := blk[0:128], blk[128:192], blk[192:208]
-		d := f16ToF32(binary.LittleEndian.Uint16(blk[208:]))
+		d := half.WidenF16(binary.LittleEndian.Uint16(blk[208:]))
 		base := sb * qkK
 		for grp := range 2 { // two 128-element groups per super-block
 			qlo, qho, sco, yo := grp*64, grp*32, grp*8, base+grp*128
@@ -156,7 +157,7 @@ func dotQ6_KRow(row []float32, raw []byte, k int) float64 {
 	for sb := 0; sb*qkK < k; sb++ {
 		blk := raw[sb*q6kBlockSize:]
 		ql, qh, sc := blk[0:128], blk[128:192], blk[192:208]
-		d := f16ToF32(binary.LittleEndian.Uint16(blk[208:]))
+		d := half.WidenF16(binary.LittleEndian.Uint16(blk[208:]))
 		base := sb * qkK
 		for grp := range 2 { // two 128-element groups per super-block
 			qlo, qho, sco, yo := grp*64, grp*32, grp*8, base+grp*128

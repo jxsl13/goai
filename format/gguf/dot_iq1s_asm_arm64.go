@@ -2,6 +2,8 @@
 
 package gguf
 
+import "github.com/jxsl13/goai/internal/half"
+
 // iq1sDeltaGrid folds the two possible signed deltas into the ternary grid.
 // The leaf trades 128 KiB of extra read-only codebook data for removing two
 // vector additions from every eight-weight gather.
@@ -43,7 +45,7 @@ func dotIQ1SRowNeon(x *float32, raw *byte, f16 *float32, grid *float32, oddScale
 
 func dotIQ1SRowASM(row []float32, raw []byte, k int) float64 {
 	return dotIQ1SRowNeon(
-		&row[0], &raw[0], &f16Table[0], &iq1sDeltaGrid[0][0][0], &iq1sOddScales[0], k/qkK,
+		&row[0], &raw[0], half.F16TableBase(), &iq1sDeltaGrid[0][0][0], &iq1sOddScales[0], k/qkK,
 	)
 }
 

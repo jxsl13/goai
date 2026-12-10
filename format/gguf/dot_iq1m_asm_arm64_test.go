@@ -10,6 +10,8 @@ import (
 	"os"
 	"slices"
 	"testing"
+
+	"github.com/jxsl13/goai/internal/half"
 )
 
 func TestDotIQ1MRowNeonKnownValue(t *testing.T) {
@@ -20,7 +22,7 @@ func TestDotIQ1MRowNeonKnownValue(t *testing.T) {
 	}
 	binary.LittleEndian.PutUint16(raw[52:54], 0xc000)
 	binary.LittleEndian.PutUint16(raw[54:56], 0x3000)
-	got := dotIQ1MRowNeon(&x[0], &raw[0], &f16Table[0], &iq1sDeltaGrid[0][0][0], &iq1sOddScales[0], &iq1mQHOffsets[0][0], 1)
+	got := dotIQ1MRowNeon(&x[0], &raw[0], half.F16TableBase(), &iq1sDeltaGrid[0][0][0], &iq1sOddScales[0], &iq1mQHOffsets[0][0], 1)
 	const want = -224
 	if got != want {
 		t.Fatalf("dotIQ1MRowNeon = %v (%#016x), want %d", got, math.Float64bits(got), want)

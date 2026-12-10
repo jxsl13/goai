@@ -2,7 +2,11 @@
 
 package gguf
 
-import "encoding/binary"
+import (
+	"encoding/binary"
+
+	"github.com/jxsl13/goai/internal/half"
+)
 
 // dotIQ4XSBlockNeon fuses one 256-weight IQ4_XS super-block's nonlinear
 // lookup, sub-scale application, and activation dot. Go supplies the exact
@@ -17,7 +21,7 @@ func dotIQ4XSRowASM(row []float32, raw []byte, k int) float64 {
 	for b := 0; b*qkK < k; b++ {
 		blk := raw[b*iq4xsBlockSize : (b+1)*iq4xsBlockSize]
 		//perfscan:ignore PS4001 one strided f16 scale per 136-byte quant block cannot use a same-layout bulk copy
-		d := f16ToF32(binary.LittleEndian.Uint16(blk))
+		d := half.WidenF16(binary.LittleEndian.Uint16(blk))
 		scalesH := binary.LittleEndian.Uint16(blk[2:])
 		scalesL := blk[4:8]
 		for sb := range coeff {

@@ -2,7 +2,11 @@
 
 package gguf
 
-import "encoding/binary"
+import (
+	"encoding/binary"
+
+	"github.com/jxsl13/goai/internal/half"
+)
 
 // qKByteToF32Indexes starts with four byte-to-f32 expansion indexes. The
 // trailing vectors describe the packed Q4_K scale/minimum shuffle: per-lane
@@ -27,7 +31,7 @@ func dequantQ6KBlockNeon(dst *float32, raw *byte, d float32, indexes *byte)
 func dequantQ6_KIntoArch(dst []float32, raw []byte) {
 	for sb := 0; sb*qkK < len(dst); sb++ {
 		blk := raw[sb*q6kBlockSize : (sb+1)*q6kBlockSize]
-		d := f16ToF32(binary.LittleEndian.Uint16(blk[208:]))
+		d := half.WidenF16(binary.LittleEndian.Uint16(blk[208:]))
 		dequantQ6KBlockNeon(&dst[sb*qkK], &blk[0], d, &qKByteToF32Indexes[0])
 	}
 }

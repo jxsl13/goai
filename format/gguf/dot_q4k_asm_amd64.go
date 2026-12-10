@@ -2,7 +2,11 @@
 
 package gguf
 
-import "encoding/binary"
+import (
+	"encoding/binary"
+
+	"github.com/jxsl13/goai/internal/half"
+)
 
 // dotQ4KRowAsm: dot of activation x (k floats) with one Q4_K weight row (raw, nsb
 // super-blocks). scales holds, per sub-block-pair, [d1,-off1,d2,-off2] (negated offsets
@@ -18,8 +22,8 @@ func dotQ4_KRowASM(row []float32, raw []byte, k int) float64 {
 	scales := make([]float32, nsb*4*4) // 4 pairs × 4 vals per super-block
 	for sb := 0; sb < nsb; sb++ {
 		blk := raw[sb*q4kBlockSize : sb*q4kBlockSize+q4kBlockSize]
-		d := f16ToF32(binary.LittleEndian.Uint16(blk[0:]))
-		dmin := f16ToF32(binary.LittleEndian.Uint16(blk[2:]))
+		d := half.WidenF16(binary.LittleEndian.Uint16(blk[0:]))
+		dmin := half.WidenF16(binary.LittleEndian.Uint16(blk[2:]))
 		sbs := blk[4:16]
 		for pair := 0; pair < 4; pair++ {
 			is := pair * 2

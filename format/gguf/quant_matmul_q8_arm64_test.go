@@ -10,6 +10,8 @@ import (
 	"os"
 	"slices"
 	"testing"
+
+	"github.com/jxsl13/goai/internal/half"
 )
 
 func scalarQ8RowReference(x []float32, raw []byte) float32 {
@@ -17,7 +19,7 @@ func scalarQ8RowReference(x []float32, raw []byte) float32 {
 	for b := 0; b*blockElems < len(x); b++ {
 		blk := raw[b*34 : b*34+34]
 		//perfscan:ignore PS4001 scalar oracle intentionally decodes one scale per quant block
-		d := f16ToF32(binary.LittleEndian.Uint16(blk))
+		d := half.WidenF16(binary.LittleEndian.Uint16(blk))
 		for i, q := range blk[2:] {
 			acc += float64(x[b*blockElems+i]) * float64(d*float32(int8(q)))
 		}
@@ -33,7 +35,7 @@ func TestDotQ8RowNeonKnownValue(t *testing.T) {
 		raw[i+2] = 1
 	}
 	binary.LittleEndian.PutUint16(raw[:2], 0x3c00) // f16(1)
-	got := dotQ8RowNeon(&x[0], &raw[0], &f16Table[0], &qKByteToF32Indexes[0], 1)
+	got := dotQ8RowNeon(&x[0], &raw[0], half.F16TableBase(), &qKByteToF32Indexes[0], 1)
 	if got != blockElems {
 		t.Fatalf("dotQ8RowNeon = %v (%#08x), want %d", got, math.Float32bits(got), blockElems)
 	}
@@ -61,7 +63,7 @@ func TestDotQ8RowNeonMatchesScalarAndPreservesInputs(t *testing.T) {
 		}
 		xBefore := slices.Clone(x)
 		rawBefore := slices.Clone(raw)
-		got := dotQ8RowNeon(&x[0], &raw[0], &f16Table[0], &qKByteToF32Indexes[0], blocks)
+		got := dotQ8RowNeon(&x[0], &raw[0], half.F16TableBase(), &qKByteToF32Indexes[0], blocks)
 		want := scalarQ8RowReference(x, raw)
 		diff := math.Abs(float64(got - want))
 		scale := max(1, math.Abs(float64(want)))
@@ -98,7 +100,7 @@ func BenchmarkDotQ8RowARM64(b *testing.B) {
 	modes := []mode{
 		{"scalar", func() float32 { return scalarQ8RowReference(x, raw) }},
 		{"neon", func() float32 {
-			return dotQ8RowNeon(&x[0], &raw[0], &f16Table[0], &qKByteToF32Indexes[0], k/blockElems)
+			return dotQ8RowNeon(&x[0], &raw[0], half.F16TableBase(), &qKByteToF32Indexes[0], k/blockElems)
 		}},
 	}
 	if os.Getenv("GOAI_Q8_NEON_FIRST") != "" {

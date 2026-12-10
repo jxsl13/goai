@@ -242,7 +242,7 @@ func q4nibble(v float32) byte {
 func roundHalfAway(v float32) float32 { return float32(math.Round(float64(v))) }
 
 // f32ToF16 encodes an IEEE-754 float32 as binary16 with round-to-nearest-even
-// (inverse of f16ToF32), handling overflow→inf, subnormals and NaN.
+// (inverse of binary16 widening), handling overflow→inf, subnormals and NaN.
 func f32ToF16(f float32) uint16 {
 	b := math.Float32bits(f)
 	sign := uint16(b >> 16 & 0x8000)

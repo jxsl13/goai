@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 
+	"github.com/jxsl13/goai/internal/half"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -90,7 +91,7 @@ func dequantIQ3_XXSInto(dst []float32, data []byte) {
 	for b := 0; b*qkK < len(dst); b++ {
 		blk := data[b*iq3xxsBlockSize : (b+1)*iq3xxsBlockSize]
 		//perfscan:ignore PS4001 one strided f16 scale per 98-byte quant block cannot use a same-layout bulk copy
-		d := f16ToF32(binary.LittleEndian.Uint16(blk[0:]))
+		d := half.WidenF16(binary.LittleEndian.Uint16(blk[0:]))
 		qs := blk[2:66]
 		for g := range 8 { // one uint32 → 32 elements (4 sub-groups of 8)
 			//perfscan:ignore PS4001 eight unaligned sign/scale words per heterogeneous 98-byte block cannot use a same-layout bulk copy

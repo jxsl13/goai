@@ -2,7 +2,11 @@
 
 package gguf
 
-import "encoding/binary"
+import (
+	"encoding/binary"
+
+	"github.com/jxsl13/goai/internal/half"
+)
 
 // dotQ2KBlockNeon fuses one 256-weight Q2_K super-block's two-bit unpack,
 // affine dequantization, and activation dot. The vector kernel accumulates
@@ -21,8 +25,8 @@ func dotQ2_KRowASM(row []float32, raw []byte, k int) float64 {
 	for sb := 0; sb*qkK < k; sb++ {
 		blk := raw[sb*q2kBlockSize : (sb+1)*q2kBlockSize]
 		//perfscan:ignore PS4001 two f16 scales per 256-weight block use lookup conversions, not a same-layout bulk copy
-		d := f16ToF32(binary.LittleEndian.Uint16(blk[80:]))
-		dmin := f16ToF32(binary.LittleEndian.Uint16(blk[82:]))
+		d := half.WidenF16(binary.LittleEndian.Uint16(blk[80:]))
+		dmin := half.WidenF16(binary.LittleEndian.Uint16(blk[82:]))
 		for i, sc := range blk[:16] {
 			coeff[2*i] = d * float32(sc&0x0f)
 			coeff[2*i+1] = dmin * float32(sc>>4)

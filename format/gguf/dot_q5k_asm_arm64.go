@@ -2,7 +2,11 @@
 
 package gguf
 
-import "encoding/binary"
+import (
+	"encoding/binary"
+
+	"github.com/jxsl13/goai/internal/half"
+)
 
 // dotQ5KBlockNeon fuses one 256-weight Q5_K super-block's nibble and
 // fifth-bit unpack, affine dequantization, and activation dot. The vector
@@ -21,8 +25,8 @@ func dotQ5_KRowASM(row []float32, raw []byte, k int) float64 {
 	for sb := 0; sb*qkK < k; sb++ {
 		blk := raw[sb*q5kBlockSize : (sb+1)*q5kBlockSize]
 		//perfscan:ignore PS4001 two f16 scales per 256-weight block use lookup conversions, not a same-layout bulk copy
-		d := f16ToF32(binary.LittleEndian.Uint16(blk[0:]))
-		dmin := f16ToF32(binary.LittleEndian.Uint16(blk[2:]))
+		d := half.WidenF16(binary.LittleEndian.Uint16(blk[0:]))
+		dmin := half.WidenF16(binary.LittleEndian.Uint16(blk[2:]))
 		scales := blk[4:16]
 		for pair := range 4 {
 			is := pair * 2

@@ -6,6 +6,8 @@ import (
 	"math"
 	"slices"
 	"unsafe"
+
+	"github.com/jxsl13/goai/internal/half"
 )
 
 // GatherRowsF32 decodes rows of a two-dimensional GGUF tensor into dst, in
@@ -35,12 +37,16 @@ func (q QuantTensor) GatherRowsF32(dst []float32, indices []int) error {
 			return fmt.Errorf("gguf: row %d outside matrix with %d rows", row, rows)
 		}
 	}
+	overlap := gatherSourceOverlaps(dst, q.Data)
 	var decode func([]float32, []byte)
 	switch q.GGType {
 	case tF32:
 		decode = decodeF32Into
 	case tF16:
-		decode = decodeF16Into
+		decode = half.WidenF16LE
+		if overlap {
+			decode = decodeOverlappingF16
+		}
 	default:
 		decode = quantRowDecoder(QuantType(q.GGType))
 		if decode == nil {
@@ -49,7 +55,7 @@ func (q QuantTensor) GatherRowsF32(dst []float32, indices []int) error {
 	}
 	// Amortize worker startup over at least one MiB of decoded output.
 	// Preserve serial read/write order if the caller supplied shared storage.
-	if len(dst) >= 1<<18 && len(indices) > 1 && !gatherSourceOverlaps(dst, q.Data) {
+	if len(dst) >= 1<<18 && len(indices) > 1 && !overlap {
 		// Dense projections request adjacent rows. Their starting row and
 		// count suffice, so workers need no private copy of the indices.
 		first := indices[0]
@@ -101,17 +107,10 @@ func decodeF32Into(dst []float32, raw []byte) {
 	}
 }
 
-func decodeF16Into(dst []float32, raw []byte) {
-	// Read aligned halfwords directly on little-endian hosts.
-	if nativeLittleEndian && len(dst) > 0 && len(raw)/2 >= len(dst) && uintptr(unsafe.Pointer(&raw[0]))%2 == 0 {
-		src := unsafe.Slice((*uint16)(unsafe.Pointer(&raw[0])), len(dst))
-		for i, h := range src {
-			dst[i] = f16ToF32(h)
-		}
-	} else {
-		for i := range dst {
-			dst[i] = f16ToF32(binary.LittleEndian.Uint16(raw[i*2:]))
-		}
+// Read each halfword immediately before writing its result when storage overlaps.
+func decodeOverlappingF16(dst []float32, raw []byte) {
+	for i := range dst {
+		dst[i] = half.WidenF16(binary.LittleEndian.Uint16(raw[i*2:]))
 	}
 }
 

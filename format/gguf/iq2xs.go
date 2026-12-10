@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 
+	"github.com/jxsl13/goai/internal/half"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -93,7 +94,7 @@ func dequantIQ2_XSInto(dst []float32, data []byte) {
 	for b := 0; b*iq2xsBlockSize < len(data); b++ {
 		blk := data[b*iq2xsBlockSize : (b+1)*iq2xsBlockSize]
 		//perfscan:ignore PS4001 one strided f16 scale per 74-byte quant block cannot use a same-layout bulk copy
-		d := f16ToF32(binary.LittleEndian.Uint16(blk[0:]))
+		d := half.WidenF16(binary.LittleEndian.Uint16(blk[0:]))
 		scales := blk[66:74]
 		var codeScratch [32]uint16
 		codes := iq2xsCodeWords(blk, &codeScratch)

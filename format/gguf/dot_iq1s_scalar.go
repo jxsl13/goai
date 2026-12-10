@@ -1,6 +1,10 @@
 package gguf
 
-import "encoding/binary"
+import (
+	"encoding/binary"
+
+	"github.com/jxsl13/goai/internal/half"
+)
 
 // dotIQ1SRow folds the 11-bit ternary-grid lookup, odd qh multiplier, signed
 // delta, and activation dot into one ascending-weight pass. Every float32
@@ -11,7 +15,7 @@ func dotIQ1SRow(row []float32, raw []byte, k int) float64 {
 	for b := 0; b*qkK < k; b++ {
 		blk := raw[b*iq1sBlockSize : (b+1)*iq1sBlockSize]
 		//perfscan:ignore PS4001 one strided f16 scale per 50-byte quant block cannot use a same-layout bulk copy
-		d := f16ToF32(binary.LittleEndian.Uint16(blk))
+		d := half.WidenF16(binary.LittleEndian.Uint16(blk))
 		qs := blk[2:34]
 		for g := range 8 {
 			qh := binary.LittleEndian.Uint16(blk[34+g*2:]) //perfscan:ignore PS4001 alignment/endian-safe oracle; architecture bulk view tracked in perfscan#811

@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"fmt"
 
+	"github.com/jxsl13/goai/internal/half"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -54,7 +55,7 @@ func dequantIQ4NLScalarInto(dst []float32, data []byte) {
 	for b := 0; b*blockElems < len(dst); b++ {
 		blk := data[b*iq4nlBlockSize : (b+1)*iq4nlBlockSize]
 		//perfscan:ignore PS4001 one strided f16 scale per 18-byte quant block cannot use a same-layout bulk copy
-		d := f16ToF32(binary.LittleEndian.Uint16(blk[0:]))
+		d := half.WidenF16(binary.LittleEndian.Uint16(blk[0:]))
 		iq4Nibbles(blk[2:18], d, dst[b*blockElems:])
 	}
 }
@@ -86,7 +87,7 @@ func dequantIQ4_XSInto(dst []float32, data []byte) {
 	for b := 0; b*qkK < len(dst); b++ {
 		blk := data[b*iq4xsBlockSize : (b+1)*iq4xsBlockSize]
 		//perfscan:ignore PS4001 one strided f16 scale per 136-byte quant block cannot use a same-layout bulk copy
-		d := f16ToF32(binary.LittleEndian.Uint16(blk[0:]))
+		d := half.WidenF16(binary.LittleEndian.Uint16(blk[0:]))
 		scalesH := binary.LittleEndian.Uint16(blk[2:])
 		scalesL := blk[4:8]
 		qs := blk[8:136]

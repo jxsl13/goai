@@ -1,12 +1,14 @@
 package gguf
 
 import (
+	"encoding/binary"
 	"math"
 	"slices"
 	"strconv"
 	"testing"
 	"unsafe"
 
+	"github.com/jxsl13/goai/internal/half"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -120,7 +122,7 @@ func TestQ8RowDecodeAllHalfScales(t *testing.T) {
 	for scale := range 1 << 16 {
 		raw[0], raw[1] = byte(scale), byte(scale>>8)
 		dequantQ8_0Into(dst, raw)
-		d := f16ToF32(uint16(scale))
+		d := half.WidenF16(uint16(scale))
 		for i, got := range dst {
 			want := d * float32(int8(raw[2+i]))
 			if math.Float32bits(want) != math.Float32bits(got) {
@@ -231,5 +233,47 @@ func BenchmarkGatherRowsF32Q8(b *testing.B) {
 				}
 			}
 		})
+	}
+}
+
+func TestGatherOverlappingF16Rows(t *testing.T) {
+	const width = 67
+	initial := make([]float32, 2*width)
+	bytesOf := func(x []float32) []byte { return unsafe.Slice((*byte)(unsafe.Pointer(&x[0])), 4*len(x)) }
+	for i := range 2 * width {
+		binary.LittleEndian.PutUint16(bytesOf(initial)[2*i:], uint16(31231+i*547))
+	}
+	got, want := slices.Clone(initial), slices.Clone(initial)
+	raw := bytesOf(want)
+	ids := []int{1, 0}
+	for i, row := range ids {
+		for col := range width {
+			want[i*width+col] = half.WidenF16(binary.LittleEndian.Uint16(raw[2*(row*width+col):]))
+		}
+	}
+	q := QuantTensor{Data: bytesOf(got)[:4*width], Shape: tensor.Shape{2, width}, GGType: tF16}
+	if err := q.GatherRowsF32(got, ids); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(bytesOf(got), bytesOf(want)) {
+		t.Fatal("overlapping gather changed serial read/write order")
+	}
+}
+
+func TestDequantizeF16UnevenSpans(t *testing.T) {
+	const n = 1<<20 + 13
+	raw := make([]byte, n*2+1)[1:]
+	for i := range n {
+		binary.LittleEndian.PutUint16(raw[i*2:], uint16(i*13))
+	}
+	q := QuantTensor{GGType: tF16, Shape: tensor.Shape{n}, Data: raw}
+	out, err := q.Dequantize()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, x := range out.Storage().F32() {
+		if math.Float32bits(x) != math.Float32bits(half.WidenF16(uint16(i*13))) {
+			t.Fatalf("different FP32 output at %d", i)
+		}
 	}
 }

@@ -2,4 +2,4 @@
 
 package half
 
-func widenF16Prefix([]float32, []uint16) int { return 0 }
+func widenF16Prefix[T byte | uint16]([]float32, []T) int { return 0 }

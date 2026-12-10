@@ -2,7 +2,11 @@
 
 package gguf
 
-import "encoding/binary"
+import (
+	"encoding/binary"
+
+	"github.com/jxsl13/goai/internal/half"
+)
 
 // iq2sSignMasks expands one direct sign byte into eight float32 sign masks.
 // The 8 KiB table replaces per-group scalar bit extraction in the leaf.
@@ -32,7 +36,7 @@ func dotIQ2SRowASM(row []float32, raw []byte, k int) float64 {
 	for b := 0; b*qkK < k; b++ {
 		blk := raw[b*iq2sBlockSize : (b+1)*iq2sBlockSize]
 		//perfscan:ignore PS4001 one strided f16 scale per 82-byte quant block cannot use a same-layout bulk copy
-		d := f16ToF32(binary.LittleEndian.Uint16(blk))
+		d := half.WidenF16(binary.LittleEndian.Uint16(blk))
 		scales := blk[74:82]
 		for s := range coeff {
 			scale := scales[s/2] >> (4 * (s % 2)) & 0x0f

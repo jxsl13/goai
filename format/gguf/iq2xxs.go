@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 
+	"github.com/jxsl13/goai/internal/half"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -93,7 +94,7 @@ func dequantIQ2_XXSInto(dst []float32, data []byte) {
 	for b := 0; b*iq2xxsBlockSize < len(data); b++ {
 		blk := data[b*iq2xxsBlockSize : (b+1)*iq2xxsBlockSize]
 		//perfscan:ignore PS4001 one strided f16 scale per 66-byte quant block cannot use a same-layout bulk copy
-		d := f16ToF32(binary.LittleEndian.Uint16(blk[0:]))
+		d := half.WidenF16(binary.LittleEndian.Uint16(blk[0:]))
 		for pair := range 8 {
 			pairBits := blk[2+pair*8:]
 			//perfscan:ignore PS4001 all 28 sign bits and the high scale nibble are consumed from this heterogeneous pair

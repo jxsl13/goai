@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 
+	"github.com/jxsl13/goai/internal/half"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -25,7 +26,7 @@ func dequantTQ2_0Into(dst []float32, raw []byte) {
 	for b := 0; b*tq2BlockSize < len(raw); b++ {
 		blk := raw[b*tq2BlockSize : (b+1)*tq2BlockSize]
 		//perfscan:ignore PS4001 TQ2_0 scales are strided 66-byte f16 fields, not a same-layout bulk plane.
-		d := f16ToF32(binary.LittleEndian.Uint16(blk[tq2PackedBytes:]))
+		d := half.WidenF16(binary.LittleEndian.Uint16(blk[tq2PackedBytes:]))
 		out := dst[b*tq2BlockElems : (b+1)*tq2BlockElems]
 		pos := 0
 		for packed := 0; packed < tq2PackedBytes; packed += 32 {
@@ -97,7 +98,7 @@ func dotTQ2Row(row []float32, raw []byte, k int) float64 {
 	for b := 0; b*tq2BlockElems < k; b++ {
 		blk := raw[b*tq2BlockSize : (b+1)*tq2BlockSize]
 		//perfscan:ignore PS4001 TQ2_0 scales are strided 66-byte f16 fields, not a same-layout bulk plane.
-		d := f16ToF32(binary.LittleEndian.Uint16(blk[tq2PackedBytes:]))
+		d := half.WidenF16(binary.LittleEndian.Uint16(blk[tq2PackedBytes:]))
 		base := b * tq2BlockElems
 		pos := 0
 		for packed := 0; packed < tq2PackedBytes; packed += 32 {

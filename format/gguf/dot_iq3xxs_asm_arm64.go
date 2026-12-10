@@ -2,7 +2,11 @@
 
 package gguf
 
-import "encoding/binary"
+import (
+	"encoding/binary"
+
+	"github.com/jxsl13/goai/internal/half"
+)
 
 // iqKSignMasks expands one shared i-quant ksigns byte into eight float32 sign
 // masks. The 4 KiB table avoids branchy per-lane sign extraction in the IQ2_XXS
@@ -34,7 +38,7 @@ func dotIQ3XXSRowASM(row []float32, raw []byte, k int) float64 {
 	for b := 0; b*qkK < k; b++ {
 		blk := raw[b*iq3xxsBlockSize : (b+1)*iq3xxsBlockSize]
 		//perfscan:ignore PS4001 one strided f16 scale per 98-byte quant block cannot use a same-layout bulk copy
-		d := f16ToF32(binary.LittleEndian.Uint16(blk))
+		d := half.WidenF16(binary.LittleEndian.Uint16(blk))
 		for g := range coeff {
 			scale := blk[69+g*4] >> 4
 			coeff[g] = d * (0.5 + float32(scale)) * 0.5

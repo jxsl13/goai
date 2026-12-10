@@ -3,6 +3,8 @@ package gguf
 import (
 	"encoding/binary"
 	"math"
+
+	"github.com/jxsl13/goai/internal/half"
 )
 
 // dotIQ2XXSRow folds the eight-wide grid lookup, ksigns expansion, and
@@ -14,7 +16,7 @@ func dotIQ2XXSRow(row []float32, raw []byte, k int) float64 {
 	for b := 0; b*qkK < k; b++ {
 		blk := raw[b*iq2xxsBlockSize : (b+1)*iq2xxsBlockSize]
 		//perfscan:ignore PS4001 one strided f16 scale per 66-byte quant block cannot use a same-layout bulk copy
-		d := f16ToF32(binary.LittleEndian.Uint16(blk))
+		d := half.WidenF16(binary.LittleEndian.Uint16(blk))
 		for pair := range 8 {
 			pairBits := blk[2+pair*8:]
 			//perfscan:ignore PS4001 all 28 sign bits and the high scale nibble are consumed from this heterogeneous pair

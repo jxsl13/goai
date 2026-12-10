@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"fmt"
 
+	"github.com/jxsl13/goai/internal/half"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -188,7 +189,7 @@ func dequantIQ1_SInto(dst []float32, data []byte) {
 	for b := 0; b*iq1sBlockSize < len(data); b++ {
 		blk := data[b*iq1sBlockSize : (b+1)*iq1sBlockSize]
 		//perfscan:ignore PS4001 one strided f16 scale per 50-byte quant block cannot use a same-layout bulk copy
-		d := f16ToF32(binary.LittleEndian.Uint16(blk[0:]))
+		d := half.WidenF16(binary.LittleEndian.Uint16(blk[0:]))
 		qs := blk[2:34]
 		for g := range 8 { // one qh u16 → 32 elements (4 grid rows)
 			qh := binary.LittleEndian.Uint16(blk[34+g*2:]) //perfscan:ignore PS4001 alignment/endian-safe fallback; architecture bulk view tracked in perfscan#811
@@ -240,7 +241,7 @@ func dequantIQ1_MInto(dst []float32, data []byte) {
 			w := binary.LittleEndian.Uint16(scales[i*2:])
 			dbits |= (w & 0xF000) >> (12 - 4*i)
 		}
-		d := f16ToF32(dbits)
+		d := half.WidenF16(dbits)
 		for i := range 32 { // one qs byte → one 8-wide grid row
 			//perfscan:ignore PS4001 paired 3-bit scales are interleaved with split f16 nibbles in four words
 			sw := binary.LittleEndian.Uint16(scales[(i/8)*2:])

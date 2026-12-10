@@ -3,6 +3,7 @@ package gguf
 import (
 	"encoding/binary"
 
+	"github.com/jxsl13/goai/internal/half"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -74,7 +75,7 @@ func dequantQ3_KInto(dst []float32, raw []byte) {
 		hm := blk[0:32]
 		qsAll := blk[32:96]
 		sc := q3kUnpackScales(blk[96:108])
-		dAll := f16ToF32(binary.LittleEndian.Uint16(blk[108:110]))
+		dAll := half.WidenF16(binary.LittleEndian.Uint16(blk[108:110]))
 		yi := sb * qkK
 		m := byte(1)
 		is := 0
@@ -194,7 +195,7 @@ func dotQ3_KRow(row []float32, raw []byte, k int) float64 {
 		hm := blk[0:32]
 		qsAll := blk[32:96]
 		sc := q3kUnpackScales(blk[96:108])
-		dAll := f16ToF32(binary.LittleEndian.Uint16(blk[108:110]))
+		dAll := half.WidenF16(binary.LittleEndian.Uint16(blk[108:110]))
 		yi := sb * qkK
 		m := byte(1)
 		is := 0

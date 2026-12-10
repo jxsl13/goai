@@ -8,6 +8,7 @@ import (
 	"math"
 	"testing"
 
+	"github.com/jxsl13/goai/internal/half"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -18,8 +19,8 @@ func dotQ4KRowASMHeaderReference(row []float32, raw []byte, k int) float64 {
 	var acc float64
 	for sb := 0; sb*qkK < k; sb++ {
 		blk := raw[sb*q4kBlockSize : (sb+1)*q4kBlockSize]
-		d := f16ToF32(binary.LittleEndian.Uint16(blk[0:]))
-		dmin := f16ToF32(binary.LittleEndian.Uint16(blk[2:]))
+		d := half.WidenF16(binary.LittleEndian.Uint16(blk[0:]))
+		dmin := half.WidenF16(binary.LittleEndian.Uint16(blk[2:]))
 		scales := blk[4:16]
 		for pair := range 4 {
 			is := pair * 2

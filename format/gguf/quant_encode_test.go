@@ -6,10 +6,11 @@ import (
 	"math"
 	"testing"
 
+	"github.com/jxsl13/goai/internal/half"
 	"github.com/jxsl13/goai/tensor"
 )
 
-// §R94: the f32→f16 encoder inverts f16ToF32 on f16-representable values and matches
+// §R94: the f32→f16 encoder inverts binary16 widening on f16-representable values and matches
 // the canonical bit patterns; overflow saturates to inf.
 func TestF32ToF16(t *testing.T) {
 	cases := []struct {
@@ -26,7 +27,7 @@ func TestF32ToF16(t *testing.T) {
 	}
 	// round-trip: encoding then decoding an f16-representable value is exact
 	for _, v := range []float32{0.15625, -3.5, 1024, 0.0001220703125, 100.5} {
-		if back := f16ToF32(f32ToF16(v)); back != v {
+		if back := half.WidenF16(f32ToF16(v)); back != v {
 			t.Errorf("f16 round-trip %v → %v", v, back)
 		}
 	}
