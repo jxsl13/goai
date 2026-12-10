@@ -60,6 +60,19 @@ func TestQuantLlamaDecodeMatchesForward(t *testing.T) {
 	}
 }
 
+func TestQuantLlamaGenerateUsesBackend(t *testing.T) {
+	q := tinyQuantLlama(t)
+	for _, prompt := range [][]int{{2}, {2, 7}} {
+		be := &countingBackend{name: offloadFastName, delegate: backend.Reference()}
+		if _, err := q.Generate(prompt, 1, nlp.Greedy(), nlp.WithBackend(be)); err != nil {
+			t.Fatal(err)
+		}
+		if be.calls.Load() == 0 {
+			t.Fatalf("no backend calls for prompt %v", prompt)
+		}
+	}
+}
+
 // §V3 (§T152): greedy Generate on the quantized model is deterministic and consistent — the first
 // generated token equals the argmax of Forward(prompt)'s last row, the output is prompt+maxNew and
 // stays within the context window and vocab.
