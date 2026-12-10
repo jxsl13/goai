@@ -37,6 +37,7 @@ func TestMetalQMatMulQ8CrossReference(t *testing.T) {
 		// ≤4.4e-7 @K4096, ~145× under the (unchanged) tight 1e-6·√k tol. So this tol
 		// needs NO recalibration at model scale; the large-K cases simply confirm it.
 		{1, 1024, 8}, {4, 2048, 6}, {1, 4096, 4},
+		{2, 1056, 4097}, // partial four-block group and odd output width
 	}
 	for _, c := range cases {
 		x := tensor.FromFloat64(tensor.Shape{c.m, c.k}, qmRand(c.m*c.k, 1))
@@ -69,7 +70,7 @@ func TestMetalQMatMulQ8CrossReference(t *testing.T) {
 				if rel := math.Abs(g-r) / math.Max(1, math.Abs(r)); rel > maxRel {
 					maxRel = rel
 				}
-				if math.Abs(g-r) > rtol*math.Max(1, math.Abs(r))+atol {
+				if !(math.Abs(g-r) <= rtol*math.Max(1, math.Abs(r))+atol) {
 					t.Errorf("case %+v [%d,%d]: metal %g vs ref %g (Δ %g)", c, mi, ni, g, r, math.Abs(g-r))
 				}
 			}
