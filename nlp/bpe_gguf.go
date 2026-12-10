@@ -389,21 +389,55 @@ func (t *BPETokenizer) Encode(text string) []int {
 // Decode reconstructs the original text: token ids → byte-mapped symbols → invert the
 // byte→Unicode map back to raw bytes. Byte-exact for any input the vocabulary covers.
 func (t *BPETokenizer) Decode(ids []int) string {
-	var mapped strings.Builder
-	mapped.Grow(len(ids) * 4) // pre-size (§T929): skip the log(n) builder growth churn
+	if len(ids) == 1 {
+		id := ids[0]
+		if uint(id) >= uint(len(t.decoder)) {
+			return ""
+		}
+		return decodeBPEBytes(t.decoder[id])
+	}
+	var out strings.Builder
+	out.Grow(len(ids) * 4)
+	var tail string
 	for _, id := range ids {
-		if uint(id) < uint(len(t.decoder)) {
-			mapped.WriteString(t.decoder[id])
+		if uint(id) >= uint(len(t.decoder)) {
+			continue
 		}
+		symbol := t.decoder[id]
+		if len(tail) != 0 {
+			symbol = tail + symbol
+		}
+		tail = writeBPEBytes(&out, symbol)
 	}
-	m := mapped.String()
-	out := make([]byte, 0, len(m))
-	for _, r := range m {
+	return out.String()
+}
+
+// Printable ASCII represents itself in the byte alphabet.
+func decodeBPEBytes(mapped string) string {
+	for i := 0; i < len(mapped); i++ {
+		if b := mapped[i]; b >= '!' && b <= '~' {
+			continue
+		}
+		var out strings.Builder
+		out.Grow(len(mapped))
+		out.WriteString(mapped[:i])
+		writeBPEBytes(&out, mapped[i:])
+		return out.String()
+	}
+	return mapped
+}
+
+// A caller-supplied vocabulary may split a mapped rune across token boundaries.
+// Return its incomplete suffix so Decode can finish it with the next symbol.
+func writeBPEBytes(out *strings.Builder, symbol string) string {
+	for i, r := range symbol {
 		if uint(r) < uint(len(bpeRuneBytes)) && bpeRuneBytes[r] >= 0 {
-			out = append(out, byte(bpeRuneBytes[r]))
+			out.WriteByte(byte(bpeRuneBytes[r]))
+		} else if r == utf8.RuneError && !utf8.FullRuneInString(symbol[i:]) {
+			return symbol[i:]
 		}
 	}
-	return string(out)
+	return ""
 }
 
 // BPEFromGGUF builds a byte-level BPE tokenizer from the metadata map of a parsed GGUF
