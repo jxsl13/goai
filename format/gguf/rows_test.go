@@ -161,6 +161,33 @@ func TestGatherRowsF32Large(t *testing.T) {
 	}
 }
 
+func TestGatherRowsF32ContiguousRange(t *testing.T) {
+	const rows, width = 131, 2048
+	raw := make([]byte, 34*rows*width/blockElems)
+	for block := range rows * width / blockElems {
+		raw[34*block+1] = 0x3c // float16 scale 1
+		for j := range blockElems {
+			raw[34*block+2+j] = byte(13*block + j)
+		}
+	}
+	table := QuantTensor{GGType: tQ8_0, Shape: tensor.Shape{rows, width}, Data: raw}
+	ids := make([]int, 128)
+	for i := range ids {
+		ids[i] = i + 2
+	}
+	dst := make([]float32, len(ids)*width)
+	if err := table.GatherRowsF32(dst, ids); err != nil {
+		t.Fatal(err)
+	}
+	for i, v := range dst {
+		pos := 2*width + i
+		want := float32(int8(13*(pos/blockElems) + pos%blockElems))
+		if v != want {
+			t.Fatalf("value %d: got %g, want %g", i, v, want)
+		}
+	}
+}
+
 func TestGatherRowsF32OverlappingStorage(t *testing.T) {
 	const rows, width = 128, 2048
 	buf := make([]float32, rows*width)
