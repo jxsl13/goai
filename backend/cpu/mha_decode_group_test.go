@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"math/rand/v2"
+	"runtime"
 	"testing"
 
 	"github.com/jxsl13/goai/backend"
@@ -32,6 +33,11 @@ func TestGroupedDecodeMatchesOrdinary(t *testing.T) {
 	} {
 		t.Run(fmt.Sprint(tc), func(t *testing.T) {
 			dk := tc.width
+			if runtime.GOARCH == "amd64" && dk > groupedDecodeTile {
+				// Exercise the AVX2 path with a worker budget covered by its head groups.
+				previous := runtime.GOMAXPROCS(tc.heads / 4)
+				t.Cleanup(func() { runtime.GOMAXPROCS(previous) })
+			}
 			dm, kvDM := tc.heads*dk, tc.kv*dk
 			matrix := func(n, width int) *tensor.Tensor {
 				// Slice and transpose so neither gathering nor an offset can

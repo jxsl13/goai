@@ -4,6 +4,7 @@ package cpu
 
 import (
 	"math"
+	"runtime"
 
 	"github.com/jxsl13/goai/internal/simd"
 )
@@ -18,6 +19,12 @@ const (
 // The value sum for each feature still advances in ascending key order.
 func groupedDecodeF32(q, k, v, out []float32, g mhaGeo) bool {
 	if !groupedDecodeAvailable || g.sq != 1 || g.dk <= 0 || g.dk > maxGroupedDecodeWidth || g.dk%groupedDecodeTile != 0 || g.rep%4 != 0 {
+		return false
+	}
+	groups := g.heads / 4
+	// Wide AVX2 heads benefit from grouping when the groups fill the worker budget.
+	// Otherwise the ordinary kernel can distribute individual heads to more workers.
+	if runtime.GOARCH == "amd64" && g.dk > groupedDecodeTile && groups < runtime.GOMAXPROCS(0) {
 		return false
 	}
 	start, end := g.bounds(0)
@@ -76,7 +83,6 @@ func groupedDecodeF32(q, k, v, out []float32, g mhaGeo) bool {
 			groupedDecodeValues(out[head*g.dk:][:4*g.dk], scores, v[kv:], keys, g.kvDM)
 		}
 	}
-	groups := g.heads / 4
 	// Below two workers' worth of arithmetic, the scheduler also runs
 	// inline. Skip its bookkeeping until it can use a second worker.
 	if g.heads*keys*g.dk < 2*parWorkPerWorker {
