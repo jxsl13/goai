@@ -12683,6 +12683,7 @@ typedef struct {
     float decay;
     float invCorrection1;
     float invCorrection2;
+    uint32_t skipUntouchedDecay;
 } adamw_args;
 
 static id<MTLComputePipelineState> gAdamWPipeline = nil;
@@ -12695,7 +12696,7 @@ static int ensure_adamw_pipeline(void) {
         NSString* source =
             @"#include <metal_stdlib>\n"
              "using namespace metal;\n"
-             "struct AdamArgs { uint n; float lr; float b1; float b2; float eps; float decay; float ic1; float ic2; };\n"
+             "struct AdamArgs { uint n; float lr; float b1; float b2; float eps; float decay; float ic1; float ic2; uint skipUntouchedDecay; };\n"
              "inline void adam_update(device float* p, device float* m, device float* v,\n"
              "                        constant AdamArgs& a, uint i, float gv) {\n"
              "  float mi = a.b1*m[i] + (1.0f-a.b1)*gv;\n"
@@ -12718,7 +12719,10 @@ static int ensure_adamw_pipeline(void) {
              // decay alone there. Previously touched rows still advance both moments.
              // Keep the full recurrence for subnormal epsilons.
              "  if (row == 0) {\n"
-             "    if (seen[pos.y] == 0 && a.eps >= 0x1p-126f) { p[i] *= a.decay; return; }\n"
+             "    if (seen[pos.y] == 0 && a.eps >= 0x1p-126f) {\n"
+             "      if (!a.skipUntouchedDecay) p[i] *= a.decay;\n"
+             "      return;\n"
+             "    }\n"
              "  } else if (pos.x == 0) { seen[pos.y] = 1; }\n"
              "  float gv = row == 0 ? 0.0f : sums[uint(row - 1) * grid.x + pos.x];\n"
              "  adam_update(p, m, v, a, i, gv);\n"
@@ -12773,6 +12777,9 @@ static int encode_adamw_updates(
             .decay = decay,
             .invCorrection1 = invCorrection1,
             .invCorrection2 = invCorrection2,
+            // The first step already multiplied every unseen weight by this fixed
+            // factor. Repeating an identity decay leaves that stored result intact.
+            .skipUntouchedDecay = nextStep > 1 && decay == 1.0f,
         };
         [encoder setBuffer:paramBuffers[param] offset:0 atIndex:0];
         [encoder setBuffer:gradBuffers[param] offset:0 atIndex:1];
