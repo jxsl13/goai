@@ -235,7 +235,8 @@ func quantAttentionProjections(ctx *backend.Context, b *QuantBlock, x *tensor.Te
 	if ctx != nil && ctx.Recorder == nil && ctx.Backend != nil &&
 		ctx.Backend.Name() == backend.CPU && projectionBackend.Name() == backend.CPU &&
 		x.Ndim() == 2 && x.Shape()[0] == 1 && x.Shape()[1] == b.Wq.In &&
-		x.Dtype() == tensor.F32 && x.IsContiguous() && x.Offset() == 0 &&
+		x.Dtype() == tensor.F32 && x.IsContiguous() &&
+		b.Wq.In > 0 && b.Wq.Out > 0 && b.Wk.Out > 0 && b.Wv.Out > 0 &&
 		b.Wq.In == b.Wk.In && b.Wq.In == b.Wv.In &&
 		groupedQKVQuant(b.Wq.QT) && groupedQKVQuant(b.Wk.QT) && groupedQKVQuant(b.Wv.QT) {
 		outs, groupedErr := gguf.QMatMulTriple(

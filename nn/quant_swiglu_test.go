@@ -77,6 +77,19 @@ func TestQuantSwiGLUInPlaceFusionMatchesRecordedFallback(t *testing.T) {
 					t.Fatalf("public input element %d was mutated", i)
 				}
 			}
+			parent := tensor.New(tensor.F32, tensor.Shape{2, tc.dim})
+			copy(parent.Storage().F32()[tc.dim:], xData)
+			row, err := parent.Slice(0, 1, 2)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fromView, err := block.Forward(ctx, row)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(fromView.Storage().F32(), recorded.Storage().F32()) || !slices.Equal(parent.Storage().F32()[tc.dim:], xData) {
+				t.Fatal("offset row changed the output or was mutated")
+			}
 		})
 	}
 }

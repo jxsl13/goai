@@ -25,11 +25,11 @@ func TestQMatMulTripleMatchesIndependentMixedQuantsAndShapes(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	x := tensor.FromFloat32(tensor.Shape{1, k}, benchF32(k))
+	x := offsetActivationRow(t, k)
 	var want [3]*tensor.Tensor
 	for matrix := range want {
 		var err error
-		want[matrix], err = QMatMul(x, weights[matrix], qts[matrix], ns[matrix], k)
+		want[matrix], err = QMatMul(x.Contiguous(), weights[matrix], qts[matrix], ns[matrix], k)
 		if err != nil {
 			t.Fatal(err)
 		}
