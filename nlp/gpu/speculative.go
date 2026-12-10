@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 
+	"github.com/jxsl13/goai/internal/sampling"
 	"github.com/jxsl13/goai/nlp"
 )
 
@@ -114,25 +115,36 @@ func SpeculativeGenerate(target, draft Stepper, prompt []int, maxNew, lookahead 
 	return out, stats, nil
 }
 
-// A greedy draft and target both assign all probability to one token. The
-// first mismatch emits the target token, and a full match earns one bonus.
 func verifyWindow(s *nlp.Sampler, logits []float32, vocab int, draft [][]float64, guesses []int, rng *rand.Rand) []int {
 	if s.Temperature <= 0 {
-		accepted := make([]int, 0, len(guesses)+1)
-		for i := range len(guesses) + 1 {
-			token := argmaxF32(logits[i*vocab : (i+1)*vocab])
-			accepted = append(accepted, token)
-			if i < len(guesses) && token != guesses[i] {
-				break
-			}
+		return verifyGreedyWindow(logits, vocab, guesses)
+	}
+	accepted := make([]int, 0, len(guesses)+1)
+	for i, guess := range guesses {
+		p := speculativeDist(s, logits[i*vocab:(i+1)*vocab])
+		token, ok := nlp.SpeculativeSample(p, draft[i], guess, rng)
+		accepted = append(accepted, token)
+		if !ok {
+			return accepted
 		}
-		return accepted
 	}
-	target := make([][]float64, len(guesses)+1)
-	for i := range target {
-		target[i] = speculativeDist(s, logits[i*vocab:(i+1)*vocab])
+	start := len(guesses) * vocab
+	bonus := speculativeDist(s, logits[start:start+vocab])
+	return append(accepted, sampling.Draw(bonus, rng))
+}
+
+// A greedy draft and target both assign all probability to one token. The
+// first mismatch emits the target token, and a full match earns one bonus.
+func verifyGreedyWindow(logits []float32, vocab int, guesses []int) []int {
+	accepted := make([]int, 0, len(guesses)+1)
+	for i := range len(guesses) + 1 {
+		token := argmaxF32(logits[i*vocab : (i+1)*vocab])
+		accepted = append(accepted, token)
+		if i < len(guesses) && token != guesses[i] {
+			break
+		}
 	}
-	return nlp.SpeculativeRun(target, draft, guesses, rng)
+	return accepted
 }
 
 func speculativeDist(s *nlp.Sampler, logits []float32) []float64 {

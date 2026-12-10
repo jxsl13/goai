@@ -1,6 +1,9 @@
 package nlp
 
-import "github.com/jxsl13/goai/backend"
+import (
+	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/internal/sampling"
+)
 
 // NgramLookup is the prompt-lookup drafter (Saxena; the reference-copy of LLMA, Yang
 // et al. 2023, §R89): it proposes a continuation for seq WITHOUT a draft model by
@@ -171,23 +174,9 @@ func lookupDecode(model *GPT, prompt []int, maxNew, maxNgram, draftLen int, s *S
 		if err != nil {
 			return nil, stats, err
 		}
-		ps := make([][]float64, 0, k+1)
-		for i := 0; i <= k; i++ {
-			ps = append(ps, s.Dist(rowAt(lg, len(out)-1+i)))
-		}
-		// the drafter is deterministic, so each proposed token has a point-mass
-		// distribution — the speculative rule then reduces to exact verification.
-		vocab := len(ps[0])
-		qs := make([][]float64, k)
-		for i, t := range toks {
-			//perfscan:ignore PS2008 resource-only alloc, low trip count (k drafts)
-			q := make([]float64, vocab)
-			if t >= 0 && t < vocab {
-				q[t] = 1
-			}
-			qs[i] = q
-		}
-		acc := SpeculativeRun(ps, qs, toks, s.source())
+		acc := sampling.VerifyLookup(toks, func(i int) []float64 {
+			return s.Dist(rowAt(lg, len(out)-1+i))
+		}, s.source())
 		stats.Proposed += k
 		stats.Accepted += len(acc) - 1 // last token is the residual/bonus, not a draft accept
 		for _, t := range acc {

@@ -4,6 +4,8 @@ import (
 	"math"
 	"math/rand/v2"
 	"testing"
+
+	"github.com/jxsl13/goai/internal/sampling"
 )
 
 // §V16 losslessness theorem (Leviathan Thm 1 / Chen): the token produced by
@@ -16,7 +18,7 @@ func TestSpeculativeLossless(t *testing.T) {
 	const N = 300000
 	counts := make([]int, len(p))
 	for range N {
-		dt := sampleDist(q, rng) // token drafted from q
+		dt := sampling.Draw(q, rng) // token drafted from q
 		out, _ := SpeculativeSample(p, q, dt, rng)
 		counts[out]++
 	}
@@ -39,7 +41,7 @@ func TestSpeculativeAcceptRate(t *testing.T) {
 	const N = 300000
 	accepted := 0
 	for range N {
-		dt := sampleDist(q, rng)
+		dt := sampling.Draw(q, rng)
 		if _, a := SpeculativeSample(p, q, dt, rng); a {
 			accepted++
 		}
@@ -55,7 +57,7 @@ func TestSpeculativeIdenticalAlwaysAccepts(t *testing.T) {
 	p := []float64{0.3, 0.5, 0.2}
 	rng := rand.New(rand.NewPCG(3, 4))
 	for range 2000 {
-		dt := sampleDist(p, rng)
+		dt := sampling.Draw(p, rng)
 		out, a := SpeculativeSample(p, p, dt, rng)
 		if !a {
 			t.Fatal("p==q must always accept")
@@ -73,7 +75,7 @@ func TestSpeculativeResidualSupport(t *testing.T) {
 	rng := rand.New(rand.NewPCG(5, 6))
 	sawReject := false
 	for range 5000 {
-		dt := sampleDist(q, rng)
+		dt := sampling.Draw(q, rng)
 		out, a := SpeculativeSample(p, q, dt, rng)
 		if !a {
 			sawReject = true
