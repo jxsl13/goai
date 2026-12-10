@@ -1048,6 +1048,15 @@ the session closes. The session returns each loss in ordinary storage,
 and the regression test checks retained losses and updated parameters
 against the original path.
 
+With eight Go workers and four Accelerate threads on the M2 Pro, reusing
+temporary buffers and scheduling both matrix gradients concurrently
+reduced the complete CPU AdamW step from **53.69 to 49.54 ms** on the
+six-block geometry above. Go allocation traffic fell from about 248 MB
+to 12 MB per step. PyTorch 2.15.0 with eight threads and fused CPU AdamW
+took **47.84 ms**. All three used the same initial weights and rotating
+batches across six fresh processes per implementation. The GoAI losses
+matched bit for bit within each pair.
+
 | Objective + F32 AdamW | GoAI host-state control | GoAI resident session | PyTorch | Verdict |
 |---|---:|---:|---:|---|
 | Apple GPU | 9,081 tok/s | **16,485 tok/s** (15.530 ms) | torch-mps 9,889 tok/s (25.888 ms) | **GoAI 1.667×** |

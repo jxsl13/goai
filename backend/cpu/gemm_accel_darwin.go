@@ -34,9 +34,13 @@ import (
 	"github.com/jxsl13/goai/tensor"
 )
 
-var m2ProjectionWorkers = func() int {
+var isM2Pro = func() bool {
 	brand, err := syscall.Sysctl("machdep.cpu.brand_string")
-	if err != nil || brand != "Apple M2 Pro" {
+	return err == nil && brand == "Apple M2 Pro"
+}()
+
+var m2ProjectionWorkers = func() int {
+	if !isM2Pro {
 		return 0
 	}
 	if !accel.HasThreadMode() {
@@ -49,13 +53,15 @@ var m2ProjectionWorkers = func() int {
 	return workers
 }()
 
-var m2CheckpointAMXPhysical = func() bool {
-	if m2ProjectionWorkers < 8 {
+var physicalM2Pro = func() bool {
+	if !isM2Pro {
 		return false
 	}
 	guest, err := syscall.SysctlUint32("kern.hv_vmm_present")
 	return err == nil && guest == 0
 }()
+
+var m2CheckpointAMXPhysical = physicalM2Pro && m2ProjectionWorkers >= 8
 
 func init() {
 	if accel.SGEMM != nil {
