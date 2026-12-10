@@ -150,7 +150,7 @@ func routedQ4KSwiGLU(x *tensor.Tensor, experts []backend.Q4KExpert, hidden, topK
 
 	bank := active * bytesPerExpert
 	maxBuffer := 4 * max(selected*max(dim, hidden), n*dim, n*topK)
-	workingSet := 4 * (2*n*dim + 2*n*topK + selected + len(tiles) + selected*hidden + selected*dim)
+	workingSet := 4 * (n*dim + 2*n*topK + selected + len(tiles) + selected*hidden + selected*dim)
 	var handles [3]unsafe.Pointer
 	var offsets [3]C.size_t
 	if views != nil {
@@ -191,7 +191,10 @@ func routedQ4KSwiGLU(x *tensor.Tensor, experts []backend.Q4KExpert, hidden, topK
 			offsets[i] = C.size_t(i * bank)
 		}
 	}
-	input := x.Contiguous().Storage().F32()
+	if !x.IsContiguous() {
+		x = x.Contiguous()
+	}
+	input := x.Storage().F32()[x.Offset():][:n*dim]
 	out := tensor.NewOn(device{}, tensor.F32, tensor.Shape{n, dim})
 	rc := C.mtl_experts_q4k(handles[0], offsets[0], handles[1], offsets[1], handles[2], offsets[2], (*C.float)(&input[0]), (*C.int32_t)(&rows[0]), (*C.int32_t)(&tiles[0]),
 		(*C.int32_t)(&mapping[0]), (*C.float)(&coeff[0]), (*C.float)(&out.Storage().F32()[0]), C.int(n), C.int(tileCount), C.int(dim), C.int(hidden), C.int(topK), C.size_t(workingSet))
