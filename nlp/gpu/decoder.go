@@ -1424,8 +1424,7 @@ func (d *Decoder) mkLinS(mk func([]float32) *bufSlot, ops backendOps, errp *erro
 		if ops.quantizeF32 == nil {
 			return f32Linear{w: mk(f).b, k: in, n: out}
 		}
-		t := tensor.New(tensor.F32, tensor.Shape{in, out})
-		copy(t.Storage().F32(), f)
+		t := tensor.WrapFloat32(tensor.Shape{in, out}, f)
 		qw, qe := ops.quantizeF32(t)
 		if qe != nil {
 			if *errp == nil {
@@ -1457,8 +1456,7 @@ func (d *Decoder) mkFused(mk func([]float32) *bufSlot, ops backendOps, errp *err
 		if ops.quantizeF32 == nil {
 			return f32Linear{w: mk(w).b, k: in, n: nt}
 		}
-		t := tensor.New(tensor.F32, tensor.Shape{in, nt})
-		copy(t.Storage().F32(), w)
+		t := tensor.WrapFloat32(tensor.Shape{in, nt}, w)
 		qw, qe := ops.quantizeF32(t)
 		if qe != nil {
 			if *errp == nil {
@@ -1490,8 +1488,7 @@ func (d *Decoder) mkFused2(mk func([]float32) *bufSlot, ops backendOps, errp *er
 		if ops.quantizeF32 == nil {
 			return f32Linear{w: mk(w).b, k: in, n: nt}
 		}
-		t := tensor.New(tensor.F32, tensor.Shape{in, nt})
-		copy(t.Storage().F32(), w)
+		t := tensor.WrapFloat32(tensor.Shape{in, nt}, w)
 		qw, qe := ops.quantizeF32(t)
 		if qe != nil {
 			if *errp == nil {
@@ -1555,8 +1552,7 @@ func newDecoder(m *nlp.Llama, ops backendOps) (*Decoder, error) {
 		if ops.quantizeF32 == nil {
 			return f32Linear{w: mk(f).b, k: in, n: out}
 		}
-		t := tensor.New(tensor.F32, tensor.Shape{in, out})
-		copy(t.Storage().F32(), f)
+		t := tensor.WrapFloat32(tensor.Shape{in, out}, f)
 		qw, qe := ops.quantizeF32(t)
 		if qe != nil {
 			if err == nil {
