@@ -1052,6 +1052,16 @@ against the original path.
 |---|---:|---:|---:|---|
 | Apple GPU | 9,081 tok/s | **16,485 tok/s** (15.530 ms) | torch-mps 9,889 tok/s (25.888 ms) | **GoAI 1.667×** |
 
+On December 10, a separate FP32 GPT with a 32,768-token vocabulary, sequence
+length 256, width 256, four heads and two blocks took **7.499 ms per complete
+Metal AdamW step**, down from 8.124 ms. Compiled MLX 0.32.5 took 7.670 ms on
+the same M2 Pro, weights and repeated 256-token batch. Each median covers 72
+warm steps across six fresh processes with host-synchronized loss. GoAI
+applies weight decay to every embedding row but skips reading and writing
+its zero moment buffers until that row first receives a gradient. In a separate
+272-step run with rotating batches, once every row had appeared, GoAI took
+8.159 ms versus 8.185 ms before the change.
+
 The original Metal objective captures token/position embedding, six causal
 transformer blocks, final norm, mean cross-entropy, and every parameter gradient
 in one cached MPSGraph. Its public `LossAndGrad` API still materializes all 77

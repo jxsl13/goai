@@ -147,6 +147,11 @@ func TestGPTAdamWSessionTokenRows(t *testing.T) {
 	optimizer := nn.NewAdamWF32([]*tensor.Tensor{want}, config.LR, config.WeightDecay)
 	tokens := make([]int, seq)
 	targets := tensor.New(tensor.F32, tensor.Shape{seq})
+	// This row is absent from every batch. Its moments stay zero but its
+	// parameter must still receive one weight decay per step.
+	unseenOffset := (cfg.Vocab / 2) * cfg.Dim
+	unseen := append([]float32(nil), want.Storage().F32()[unseenOffset:unseenOffset+cfg.Dim]...)
+	decay := 1 - float32(config.LR)*float32(config.WeightDecay)
 	for step, ids := range [][]int{{0, 0, cfg.Vocab - 1}, {5}, {6, 9}, {cfg.Vocab - 1, 0}} {
 		for i := range tokens {
 			tokens[i] = ids[i%len(ids)]
@@ -172,6 +177,12 @@ func TestGPTAdamWSessionTokenRows(t *testing.T) {
 			t.Fatal(err)
 		}
 		got, dense := model.TokEmb.Storage().F32(), want.Storage().F32()
+		for i := range unseen {
+			unseen[i] *= decay
+			if math.Float32bits(got[unseenOffset+i]) != math.Float32bits(unseen[i]) {
+				t.Fatalf("step %d unseen weight %d: got %g, want %g", step, i, got[unseenOffset+i], unseen[i])
+			}
+		}
 		for i, value := range got {
 			expected := dense[i]
 			if delta := math.Abs(float64(value - expected)); !(delta <= 2e-6) {
