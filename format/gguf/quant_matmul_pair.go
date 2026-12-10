@@ -3,39 +3,9 @@ package gguf
 import (
 	"errors"
 	"fmt"
-	"sync"
 
 	"github.com/jxsl13/goai/tensor"
 )
-
-const qmatmulPairScratchMaxF32 = 65_536
-
-type qmatmulPairScratch struct {
-	values []float32
-}
-
-var qmatmulPairScratchPool = sync.Pool{
-	New: func() any { return new(qmatmulPairScratch) },
-}
-
-func borrowQMatMulPairScratch(n int) ([]float32, *qmatmulPairScratch) {
-	if n > qmatmulPairScratchMaxF32 {
-		return make([]float32, n), nil
-	}
-	holder := qmatmulPairScratchPool.Get().(*qmatmulPairScratch)
-	if cap(holder.values) < n {
-		holder.values = make([]float32, n)
-	}
-	return holder.values[:n], holder
-}
-
-func releaseQMatMulPairScratch(values []float32, holder *qmatmulPairScratch) {
-	if holder == nil || cap(values) > qmatmulPairScratchMaxF32 {
-		return
-	}
-	holder.values = values[:0]
-	qmatmulPairScratchPool.Put(holder)
-}
 
 func validateQMatMulPair(x *tensor.Tensor, weight0, weight1 []byte, qt QuantType, n, k int) (int, error) {
 	if qt != Q4_K {
@@ -108,8 +78,8 @@ func QMatMulPairApply(x *tensor.Tensor, weight0, weight1 []byte, qt QuantType, n
 
 	out := tensor.New(tensor.F32, tensor.Shape{1, n})
 	gate := out.Storage().F32()
-	up, scratch := borrowQMatMulPairScratch(n)
-	defer releaseQMatMulPairScratch(up, scratch)
+	up, scratch := borrowQuantScratch(n)
+	defer releaseQuantScratch(scratch)
 	row := x.Storage().F32()[x.Offset():][:k]
 	qmatmulParallelChunksAligned(n, 2*k, 8, func(lo, hi int) {
 		for ni := lo; ni < hi; ni++ {
