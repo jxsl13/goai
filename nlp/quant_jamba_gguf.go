@@ -326,7 +326,7 @@ func quantJambaMoEFromGGUF(meta map[string]any, tensors map[string]gguf.QuantTen
 	if up.Shape[0] != e || down.Shape[0] != e || router.Shape[0] != e {
 		return nil, fmt.Errorf("nlp: Jamba GGUF %s expert tensors disagree on the expert count (gate %v, up %v, down %v, router %v)", p, gate.Shape, up.Shape, down.Shape, router.Shape)
 	}
-	moe.Experts, err = loadFusedExperts(p, exps, dim, ffn)
+	moe.Experts, err = loadFusedExperts(p, exps, dim, ffn, false)
 	if err != nil {
 		return nil, err
 	}

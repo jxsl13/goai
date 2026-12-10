@@ -43,6 +43,20 @@ import (
 // round-trip extension) load into QNorm/KNorm. An absent output.weight ties the LM
 // head to token_embd (which must then be quantized).
 func QuantMixtralFromGGUF(meta map[string]any, tensors map[string]gguf.QuantTensor) (*QuantMixtral, error) {
+	return quantMixtralFromGGUF(meta, tensors, false)
+}
+
+// QuantMixtralFromMappedGGUF borrows the quantized expert banks from a raw
+// GGUF handle. Keep the handle open while the model or any of its weight
+// views are in use.
+func QuantMixtralFromMappedGGUF(raw *gguf.RawFileHandle) (*QuantMixtral, error) {
+	if raw == nil || raw.RawFile == nil {
+		return nil, fmt.Errorf("nlp: missing raw Mixtral GGUF")
+	}
+	return quantMixtralFromGGUF(raw.Metadata, raw.Tensors, true)
+}
+
+func quantMixtralFromGGUF(meta map[string]any, tensors map[string]gguf.QuantTensor, borrowed bool) (*QuantMixtral, error) {
 	const arch = "llama"
 	lcfg, err := llamaCfgFromGGUFMeta(arch, meta)
 	if err != nil {
@@ -171,7 +185,7 @@ func QuantMixtralFromGGUF(meta map[string]any, tensors map[string]gguf.QuantTens
 		if qb.FFNNorm, err = mkNorm(p + "ffn_norm.weight"); err != nil {
 			return nil, err
 		}
-		if qb.MoE, err = quantMoEFromGGUF(cfg, tensors, p); err != nil {
+		if qb.MoE, err = quantMoEFromGGUF(cfg, tensors, p, borrowed); err != nil {
 			return nil, err
 		}
 		q.Blocks = append(q.Blocks, qb)
@@ -192,8 +206,8 @@ func QuantMixtralFromGGUF(meta map[string]any, tensors map[string]gguf.QuantTens
 // quantMoEFromGGUF builds one block's [QuantMoE] from the GGUF router ([E, dim], loaded
 // f32 — never quantized in real files, see [QuantMoE]) and the fused quantized expert
 // tensors (gate/up [E, ffn, dim], down [E, dim, ffn]), un-fusing each expert with
-// [loadFusedExperts] — a lossless byte-range copy, no dequantization.
-func quantMoEFromGGUF(cfg MixtralConfig, tensors map[string]gguf.QuantTensor, p string) (*QuantMoE, error) {
+// [loadFusedExperts] preserves the quantized bytes.
+func quantMoEFromGGUF(cfg MixtralConfig, tensors map[string]gguf.QuantTensor, p string, borrowed bool) (*QuantMoE, error) {
 	router, ok := tensors[p+"ffn_gate_inp.weight"]
 	if !ok {
 		return nil, fmt.Errorf("nlp: GGUF missing %sffn_gate_inp.weight", p)
@@ -226,7 +240,7 @@ func quantMoEFromGGUF(cfg MixtralConfig, tensors map[string]gguf.QuantTensor, p 
 		}
 		exps[i] = qt
 	}
-	moe.Experts, err = loadFusedExperts(p, exps, cfg.Dim, cfg.Hidden)
+	moe.Experts, err = loadFusedExperts(p, exps, cfg.Dim, cfg.Hidden, borrowed)
 	if err != nil {
 		return nil, err
 	}

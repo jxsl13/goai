@@ -233,7 +233,8 @@ type backendOps struct {
 	newDecodeRecorder    func() (recorder, error)
 	newProfilingRecorder func(int, *backend.RecorderProfile) (recorder, error)
 	uploadQWeight        func(weight []byte, qt uint32, n, k int) (qweight, error) // resident quantized upload
-	groupQWeights        func(weights []qweight) (qweight, error)                  // optional heterogeneous prefill group
+	uploadMoEExperts     func(int, []gpudecode.MoEExpert, int, int, uint32, uint32) (qweight, error)
+	groupQWeights        func(weights []qweight) (qweight, error) // optional heterogeneous prefill group
 	// quantizeF32 quantizes a host f32 weight [in,out] to a resident Q8_0 device weight in one call
 	// (no pre-quantized ggml bytes needed). Set only by the cuda Q8 recurrent-decode constructors —
 	// nil elsewhere, so the caller keeps the f32 path. Lets a decoder trade the f32 weight's bandwidth
@@ -298,8 +299,9 @@ type block struct {
 	qBias, kBias, vBias                                   buffer // separate Q/K/V projections
 	qN, kN                                                buffer // per-head query/key RMSNorm gains [dk] (Qwen3); nil ⇒ no QK-norm
 	qNEps, kNEps                                          float32
-	gAttn2, gFFN2                                         buffer   // sandwich-norm OUTPUT gains (Gemma2 post_attention/post_feedforward); nil otherwise
-	moeRouter                                             linear   // sparse-MoE gate: dim → nExperts logits (Mixtral); nil unless d.moe
+	gAttn2, gFFN2                                         buffer // sandwich-norm OUTPUT gains (Gemma2 post_attention/post_feedforward); nil otherwise
+	moeRouter                                             linear // sparse-MoE gate: dim → nExperts logits (Mixtral); nil unless d.moe
+	moeBank                                               qweight
 	moeExperts                                            []moeFFN // the per-expert SwiGLU FFNs (Mixtral); len == d.nExperts
 	moeShared                                             moeFFN   // Qwen2-MoE shared expert (SwiGLU on every token); zero-value when absent
 	moeSharedGate                                         linear   // Qwen2-MoE shared-expert gate: dim → 1 logit, sigmoid-scaled; nil when absent
@@ -355,6 +357,7 @@ type Decoder struct {
 	moe                                           bool    // true ⇒ the FFN sublayer is a sparse Mixture-of-Experts (Mixtral): route → experts → combine
 	nExperts, topK                                int     // MoE expert count and experts-per-token (when moe)
 	moeRaw                                        bool    // true ⇒ DeepSeek-V2 raw-softmax·routedScale gating (no top-k renormalization); false ⇒ Mixtral renorm
+	residentMoE                                   bool
 	routedScale                                   float32 // DeepSeek-V2 routed-expert weight multiplier (routed_scaling_factor); 1 otherwise
 	mla                                           bool    // true ⇒ DeepSeek-V2 Multi-head Latent Attention (rectangular, low-rank latent KV, decoupled RoPE)
 	mamba                                         bool    // true ⇒ Mamba selective-state-space blocks (no attention, no KV cache; linear-time recurrent decode)
@@ -739,13 +742,23 @@ func (d *Decoder) recordFFNSublayer(r recorder, experts expertMixRecorder, b blo
 	return d.recordFFN(r, b, d.xn2.b, rows)
 }
 
-// recordMoE records the sparse Mixture-of-Experts FFN sublayer over the normed input `in`:
-// gate logits = in·Router → top-k renormalized weights (MoEGate) → for every expert, SwiGLU(in)
-// scaled by that expert's per-token weight and accumulated straight onto the residual dx (RowAxpy).
-// This is DENSE eval (all experts run); the non-selected experts get weight 0, so it is exact —
-// the sparse top-k gather is a later optimization. The batched command buffer stays valid because
-// the routing weights are computed on-device, not by host control flow.
+// recordMoE computes router logits from the normalized input and adds the
+// weighted expert outputs to the residual. Resident expert banks use indexed
+// routing. Individual expert weights use the recorder's per-expert dispatch.
 func (d *Decoder) recordMoE(r recorder, experts expertMixRecorder, b block, in buffer, rows int) error {
+	if b.moeBank != nil {
+		if err := recordBarrier(r); err != nil {
+			return err
+		}
+		if err := b.moeRouter.record(r, in, d.moeGate.b, rows); err != nil {
+			return err
+		}
+		if err := recordBarrier(r); err != nil {
+			return err
+		}
+		return r.(gpudecode.MoERecorder).MoEAdd(in, d.moeGate.b, d.dx.b, b.moeBank, rows,
+			d.topK, d.moeRaw, d.routedScale)
+	}
 	e := b.moeRouter.record(r, in, d.moeGate.b, rows) // [rows, nExperts] router logits
 	e = firstErr(e, experts.MoEGate(d.moeGate.b, d.moeW.b, rows, d.nExperts, d.topK, boolToInt(d.moeRaw), d.routedScale))
 	sh, canFuse := r.(swiGLUHalvesRecorder)
@@ -1311,8 +1324,10 @@ func (d *Decoder) makeScratch(mk func(data []float32) *bufSlot, rows int) decode
 	}
 	if d.moe {
 		s.moeGate = mk(make([]float32, rows*d.nExperts))
-		s.moeW = mk(make([]float32, rows*d.nExperts))
-		s.moeCol = mk(make([]float32, rows))
+		if !d.residentMoE {
+			s.moeW = mk(make([]float32, rows*d.nExperts))
+			s.moeCol = mk(make([]float32, rows))
+		}
 	}
 	if d.mla {
 		s.mlaCQ = mk(make([]float32, rows*d.qLoRA))
@@ -3193,11 +3208,17 @@ func newGPTNeoXDecoder(m *nlp.GPTNeoX, ops backendOps) (*Decoder, error) {
 // projection as a RESIDENT quantized weight consumed by the record-mode QMatMulResident (§T415).
 // The optional compact Metal cache layouts use 64-wide heads.
 func newQuantDecoder(m *nlp.QuantLlama, ops backendOps) (*Decoder, error) {
+	return newQuantizedTransformer(m.Config, m.TokEmb, m.Norm, m.Out, len(m.Blocks), ops,
+		func(i int) (nlp.QuantBlock, *nlp.QuantMoE) { return *m.Blocks[i], nil })
+}
+
+func newQuantizedTransformer(cfg nlp.LlamaConfig, embedding *tensor.Tensor, norm *nn.RMSNorm,
+	out *nn.QuantLinear, layers int, ops backendOps, layer func(int) (nlp.QuantBlock, *nlp.QuantMoE),
+) (*Decoder, error) {
 	if ops.uploadQWeight == nil {
 		return nil, fmt.Errorf("nlp/gpu(%s): backend has no resident quantized upload", ops.name)
 	}
-	cfg := m.Config
-	d, derr := newDecoderCommon(cfg, m.TokEmb, ops)
+	d, derr := newDecoderCommon(cfg, embedding, ops)
 	if derr != nil {
 		return nil, derr
 	}
@@ -3299,16 +3320,22 @@ func newQuantDecoder(m *nlp.QuantLlama, ops backendOps) (*Decoder, error) {
 		return mk(flat1D(bias)).b
 	}
 	//perfscan:ignore PS3032 newQuantDecoder block-upload, one-time model build
-	for _, b := range m.Blocks {
-		wgu := qfused2(b.FFN.Gate, b.FFN.Up)
+	for i := range layers {
+		b, moe := layer(i)
 		gb := block{
 			wqkv: qfused(b.Wq, b.Wk, b.Wv), wo: qlin(b.Wo),
 			gAttn: mk(flat1D(b.AttnNorm.Gamma)).b, gFFN: mk(flat1D(b.FFNNorm.Gamma)).b,
-			wGU: wgu, wD: qlin(b.FFN.Down),
 			kC: mkCache(d.maxLen * d.kvDim), vC: mkCache(d.maxLen * d.kvDim),
 		}
-		if wgu == nil { // no SwiGLUHalves backend or mixed types: keep the two-GEMV gate/up path
-			gb.wG, gb.wU = qlin(b.FFN.Gate), qlin(b.FFN.Up)
+		if moe != nil {
+			if err == nil {
+				err = d.uploadResidentMoE(mk, i, &gb, moe)
+			}
+		} else {
+			gb.wGU, gb.wD = qfused2(b.FFN.Gate, b.FFN.Up), qlin(b.FFN.Down)
+			if gb.wGU == nil {
+				gb.wG, gb.wU = qlin(b.FFN.Gate), qlin(b.FFN.Up)
+			}
 		}
 		if gb.wqkv == nil { // mixed quant types: keep exact raw projections for single-token decode
 			gb.wq, gb.wk, gb.wv = qlin(b.Wq), qlin(b.Wk), qlin(b.Wv)
@@ -3338,8 +3365,8 @@ func newQuantDecoder(m *nlp.QuantLlama, ops backendOps) (*Decoder, error) {
 		}
 		d.blocks = append(d.blocks, gb)
 	}
-	d.gFinal = mk(flat1D(m.Norm.Gamma))
-	d.out = qlin(m.Out)
+	d.gFinal = mk(flat1D(norm.Gamma))
+	d.out = qlin(out)
 	d.allocScratch(mk)
 	if err != nil {
 		d.Release()

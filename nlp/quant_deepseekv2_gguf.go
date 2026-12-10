@@ -276,7 +276,7 @@ func quantDeepSeekV2KvB(tensors map[string]gguf.QuantTensor, p string, cfg DeepS
 	kb = make([]*nn.QuantLinear, cfg.Heads)
 	vb = make([]*nn.QuantLinear, cfg.Heads)
 	for h := range cfg.Heads {
-		kb[h], vb[h] = keys.linear(h), values.linear(h)
+		kb[h], vb[h] = keys.linear(h, false), values.linear(h, false)
 	}
 	return kb, vb, nil, nil
 }
@@ -321,7 +321,7 @@ func quantDeepSeekV2MoEFromGGUF(tensors map[string]gguf.QuantTensor, p string, c
 		}
 		exps[i] = qt
 	}
-	moe.Experts, err = loadFusedExperts(p, exps, cfg.Dim, inter)
+	moe.Experts, err = loadFusedExperts(p, exps, cfg.Dim, inter, false)
 	if err != nil {
 		return nil, err
 	}

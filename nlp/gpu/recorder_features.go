@@ -3,6 +3,8 @@ package gpu
 import (
 	"errors"
 	"fmt"
+
+	"github.com/jxsl13/goai/backend/gpudecode"
 )
 
 type partialRotaryRecorder interface {
@@ -103,7 +105,11 @@ func (d *Decoder) modelRecorders(r recorder) (modelRecorders, error) {
 			return c, missingRecorderFeature(d.ops.name, "RWKV WKV step")
 		}
 	}
-	if d.moe {
+	if d.residentMoE {
+		if _, ok := r.(gpudecode.MoERecorder); !ok {
+			return c, missingRecorderFeature(d.ops.name, "resident MoE")
+		}
+	} else if d.moe {
 		if c.experts, _ = r.(expertMixRecorder); c.experts == nil {
 			return c, missingRecorderFeature(d.ops.name, "MoE routing and weighted combine")
 		}

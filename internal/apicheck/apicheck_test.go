@@ -47,6 +47,8 @@ var methodExampleExempt = map[string]bool{
 }
 
 var typeExampleExempt = map[string]bool{
+	"backend/gpudecode.MoEExpert":     true, // used to build the resident expert bank in ExampleMoERecorder
+	"backend/gpudecode.MoEFactory":    true, // uploads the expert bank in ExampleMoERecorder
 	"format/safetensors.TensorInfo":   true, // plain header descriptor; exercised via ExampleLoadTensor (Names)
 	"backend.Op":                      true, // opcode enum; shown via ops/nn examples, not per-op
 	"nlp/gpu.Stepper":                 true, // parameter-constraint interface (Decoder/GPTDecoder); shown via ExampleSpeculativeGenerate
