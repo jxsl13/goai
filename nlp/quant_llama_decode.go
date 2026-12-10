@@ -23,7 +23,9 @@ type quantDecodeAttention func(q, k, v *tensor.Tensor, attrs backend.AttnAttrs) 
 //
 // With a BLAS attention route, each layer can retain float64, head-major
 // copies of its float32 keys and values. This saves conversion during long
-// decode and increases memory per stream. Backends without an append-only
+// decode and increases memory per stream. The arm64 SIMD CPU backend can
+// retain an extra float32 key buffer for long, wide grouped-query streams.
+// Backends without an append-only
 // kernel and recording contexts use the ordinary attention path.
 func (m *QuantLlama) NewDecoder(ctx *backend.Context) func(token int) (*tensor.Tensor, error) {
 	if ctx == nil {

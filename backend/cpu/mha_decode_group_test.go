@@ -81,7 +81,7 @@ func TestGroupedDecodeMatchesOrdinary(t *testing.T) {
 			mhaFwd(qf, kf, vf, want, g)
 			buffer := make([]float32, dm+2)
 			buffer[0], buffer[dm+1] = 123, -123
-			grouped := groupedDecodeF32(qf, kf, vf, buffer[1:dm+1], g)
+			grouped := groupedDecodeF32(qf, kf, vf, buffer[1:dm+1], g, nil)
 			wantGrouped := g.rep%4 == 0 || runtime.GOARCH == "arm64" && g.rep%2 == 0
 			if grouped != wantGrouped {
 				t.Fatalf("grouped kernel selected = %t, want %t", grouped, wantGrouped)
