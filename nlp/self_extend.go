@@ -5,6 +5,7 @@ import (
 	"math"
 
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/internal/sampling"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -301,7 +302,7 @@ func (m *Llama) SelfExtendGenerate(ctx *backend.Context, prompt []int, maxNew, w
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, argmax(rowAt(logits, logits.Shape()[0]-1)))
+		out = append(out, sampling.Argmax(rowAt(logits, logits.Shape()[0]-1)))
 	}
 	return out, nil
 }

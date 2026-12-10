@@ -8,6 +8,7 @@ import (
 
 	"github.com/jxsl13/goai/autograd"
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/internal/sampling"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -360,7 +361,7 @@ func TestDiffusionGreedyConfidenceRows(t *testing.T) {
 		fillDiffusionRows(logits, vocab, positions, seq, scores, Greedy())
 		for j, pos := range positions {
 			row := logitsRow(logits, j, vocab+1, vocab)
-			id := argmax(row)
+			id := sampling.Argmax(row)
 			want := softmaxProb(row)[id]
 			if seq[pos] != id || math.Float64bits(scores[j]) != math.Float64bits(want) || seq[pos+1] != 0 {
 				t.Fatalf("dtype=%v row=%d token=%d/%d confidence=%.17g/%.17g", dtype, j, seq[pos], id, scores[j], want)

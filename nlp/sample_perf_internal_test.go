@@ -6,6 +6,7 @@ import (
 	"sort"
 	"testing"
 
+	"github.com/jxsl13/goai/internal/sampling"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -30,7 +31,7 @@ func distNaive(s *Sampler, logits []float64) []float64 {
 	if s.Temperature <= 0 {
 		d := make([]float64, n)
 		if n > 0 {
-			d[argmax(logits)] = 1
+			d[sampling.Argmax(logits)] = 1
 		}
 		return d
 	}
