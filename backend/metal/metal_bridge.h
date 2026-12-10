@@ -10,7 +10,7 @@
 // Copies the embedded MSL source for lazy compilation on supported devices.
 void mtl_set_q4k_mm_source(const char *source, size_t length);
 int mtl_expert_weights_supported(size_t maxBuffer, size_t workingSet);
-void *mtl_expert_weights_map(void *pages, size_t length);
+void *mtl_map_weight_pages(void *pages, size_t length);
 void *mtl_expert_weights_new(size_t bytes, size_t maxBuffer, size_t workingSet);
 void mtl_expert_weights_set(void *handle, size_t offset, const void *bytes, size_t length);
 int mtl_experts_q4k(void *gateW, size_t gateOffset, void *upW, size_t upOffset, void *downW, size_t downOffset, const float *x, const int32_t *tokens,
@@ -452,7 +452,7 @@ void mtl_set_splitk_fused(int on);
 void mtl_set_weight_cache(double max_gb);
 void mtl_weight_cache_stats(int* hits, int* misses, double* bytes);
 void mtl_set_q4k_mm(int on);
-int mtl_recorder_dequant_qk(void* rec, void* wbuf, void* oh, int K, int N, int qt);
+int mtl_recorder_dequant_qk(void* rec, void* wbuf, size_t weightOffset, void* oh, int K, int N, int qt);
 void mtl_set_q4k_dq_gemm(int on);
 void mtl_set_flash_mm(int on);
 int mtl_probe_mixed_mma(void);
@@ -481,7 +481,7 @@ int mtl_recorder_gated_ffn(void *rec, void *x, void *gu, void *down, void *resid
 
 // mtl_recorder_qmatmul (§T413): record-mode quantized matmul over a DeviceBuffer X/O and a resident
 // quantized weight — the quantized batched-decode building block. Same qtype codes as above.
-int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, void* oh, int M, int K, int N, int qtype, int barrierBefore);
+int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, void* oh, int M, int K, int N, int qtype, int barrierBefore);
 
 // Heterogeneous QKV prefill group: q/k/v retain their original resident quantized buffers and
 // types. The caller passes needsFill=1 until the command that prepares the combined f16

@@ -132,7 +132,7 @@ func (Backend) MapDecodeMoEExperts(model *gguf.RawFileHandle, names [3]string) (
 		pages, offset, ok := model.MappedTensorPages(names[i])
 		var handle unsafe.Pointer
 		if ok {
-			handle = C.mtl_expert_weights_map(unsafe.Pointer(&pages[0]), C.size_t(len(pages)))
+			handle = C.mtl_map_weight_pages(unsafe.Pointer(&pages[0]), C.size_t(len(pages)))
 		}
 		if handle == nil {
 			// Metal requires complete mapped pages. A tensor can end at a

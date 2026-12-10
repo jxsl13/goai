@@ -5356,12 +5356,19 @@ func (r *Recorder) QMatMulResident(x *DeviceBuffer, w *ResidentQWeight, o *Devic
 	if w == nil || w.handle == nil {
 		return fmt.Errorf("metal: Recorder qmatmul: resident weight is nil/closed")
 	}
-	if x.n < m*w.k || o.n < m*w.n {
-		return fmt.Errorf("metal: Recorder qmatmul shape mismatch: x=%d (want %d) o=%d (want %d)", x.n, m*w.k, o.n, m*w.n)
-	}
-	rc := C.mtl_recorder_qmatmul(r.handle, x.handle, w.handle, o.handle,
-		C.int(m), C.int(w.k), C.int(w.n), C.int(w.qt), r.takeBarrier())
+	err := r.recordQuantizedProjection(x, w.handle, 0, w.k, w.n, w.qt, o, m)
 	runtime.KeepAlive(w)
+	return err
+}
+
+func (r *Recorder) recordQuantizedProjection(x *DeviceBuffer, weight unsafe.Pointer, offset C.size_t,
+	k, n int, qt uint32, o *DeviceBuffer, m int,
+) error {
+	if m < 1 || x.n/m < k || o.n/m < n {
+		return fmt.Errorf("metal: Recorder qmatmul shape mismatch: x=%d (want %d) o=%d (want %d)", x.n, m*k, o.n, m*n)
+	}
+	rc := C.mtl_recorder_qmatmul(r.handle, x.handle, weight, offset, o.handle,
+		C.int(m), C.int(k), C.int(n), C.int(qt), r.takeBarrier())
 	if rc != 0 {
 		return fmt.Errorf("metal: Recorder qmatmul failed (%d)", int(rc))
 	}
@@ -5712,7 +5719,7 @@ func (r *Recorder) DequantQ4K(w *ResidentQWeight, o *DeviceBuffer) error {
 	if o.n < w.k*w.n {
 		return fmt.Errorf("metal: DequantQ4K: output %d < %d", o.n, w.k*w.n)
 	}
-	rc := C.mtl_recorder_dequant_qk(r.handle, w.handle, o.handle, C.int(w.k), C.int(w.n), C.int(w.qt))
+	rc := C.mtl_recorder_dequant_qk(r.handle, w.handle, 0, o.handle, C.int(w.k), C.int(w.n), C.int(w.qt))
 	if rc != 0 {
 		return fmt.Errorf("metal: DequantQ4K failed (%d)", int(rc))
 	}

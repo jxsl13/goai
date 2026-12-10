@@ -234,6 +234,7 @@ type backendOps struct {
 	newDecodeRecorder    func() (recorder, error)
 	newProfilingRecorder func(int, *backend.RecorderProfile) (recorder, error)
 	uploadQWeight        func(weight []byte, qt uint32, n, k int) (qweight, error) // resident quantized upload
+	mapOutputWeight      func() (qweight, error)
 	uploadMoEExperts     func(int, []gpudecode.MoEExpert, int, int, uint32, uint32) (qweight, error)
 	groupQWeights        func(weights []qweight) (qweight, error) // optional heterogeneous prefill group
 	// quantizeF32 quantizes a host f32 weight [in,out] to a resident Q8_0 device weight in one call
@@ -3384,7 +3385,18 @@ func newQuantizedTransformer(cfg nlp.LlamaConfig, embedding *tensor.Tensor, norm
 		d.blocks = append(d.blocks, gb)
 	}
 	d.gFinal = mk(flat1D(norm.Gamma))
-	d.out = qlin(out)
+	if err == nil && ops.mapOutputWeight != nil {
+		weight, mapErr := ops.mapOutputWeight()
+		if mapErr == nil {
+			d.qweights = append(d.qweights, weight)
+			d.out = quantLinear{w: weight}
+		} else if mapErr != backend.ErrQuantUnsupported {
+			err = mapErr
+		}
+	}
+	if d.out == nil {
+		d.out = qlin(out)
+	}
 	d.allocScratch(mk)
 	if err != nil {
 		d.Release()
