@@ -3,6 +3,8 @@ package tensor
 import (
 	"math"
 	"testing"
+
+	"github.com/jxsl13/goai/internal/half"
 )
 
 // Cross-reference tests pinning the devirtualized Cast/Contiguous fast paths
@@ -284,11 +286,11 @@ func TestF16BoundaryRounding(t *testing.T) {
 func TestBF16NaNLowMantissa(t *testing.T) {
 	nan := math.Float32frombits(0x7F800001)
 	bits := f32ToBF16(nan)
-	if !math.IsNaN(float64(bf16ToF32(bits))) {
+	if !math.IsNaN(float64(half.WidenBF16(bits))) {
 		t.Errorf("f32ToBF16(low-mantissa NaN) = 0x%04X, not NaN", bits)
 	}
 	neg := math.Float32frombits(0xFF800001)
-	if !math.IsNaN(float64(bf16ToF32(f32ToBF16(neg)))) {
+	if !math.IsNaN(float64(half.WidenBF16(f32ToBF16(neg)))) {
 		t.Error("negative low-mantissa NaN lost")
 	}
 }

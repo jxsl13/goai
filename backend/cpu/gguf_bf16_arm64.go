@@ -5,7 +5,7 @@ package cpu
 import (
 	"unsafe"
 
-	"github.com/jxsl13/goai/internal/simd"
+	"github.com/jxsl13/goai/internal/half"
 )
 
 const bf16CheckpointSupported = true
@@ -17,7 +17,7 @@ func checkpointBF16Tile2x16(x *float32, weights *uint16, dst *float32, k, lda, l
 func checkpointBF16Tile4x16(x *float32, weights *uint16, dst *float32, k, lda, ldc int)
 
 func widenCheckpointBF16Panel(dst *float32, weights *uint16, features int) {
-	simd.WidenBF16LE(unsafe.Slice(dst, features*16), unsafe.Slice((*byte)(unsafe.Pointer(weights)), features*32))
+	half.WidenBF16Words(unsafe.Slice(dst, features*16), unsafe.Slice(weights, features*16))
 }
 
 func checkpointWidenedTile4x16(x, weights, dst *float32, k, lda, ldc int) {

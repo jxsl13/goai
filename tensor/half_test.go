@@ -5,6 +5,8 @@ import (
 	"math"
 	"os"
 	"testing"
+
+	"github.com/jxsl13/goai/internal/half"
 )
 
 type halfGolden struct {
@@ -37,9 +39,9 @@ func TestF16BitParity(t *testing.T) {
 		if got != g.F16Bits[i] {
 			t.Errorf("f32ToF16(%g): bits 0x%04X, want 0x%04X", x, got, g.F16Bits[i])
 		}
-		back := float64(f16ToF32(g.F16Bits[i]))
+		back := float64(half.WidenF16(g.F16Bits[i]))
 		if back != g.F16Back[i] {
-			t.Errorf("f16ToF32(0x%04X) = %g, want %g", g.F16Bits[i], back, g.F16Back[i])
+			t.Errorf("half.WidenF16(0x%04X) = %g, want %g", g.F16Bits[i], back, g.F16Back[i])
 		}
 	}
 }
@@ -56,9 +58,9 @@ func TestBF16BitParity(t *testing.T) {
 		if got != g.BF16Bits[i] {
 			t.Errorf("f32ToBF16(%g): bits 0x%04X, want 0x%04X", x, got, g.BF16Bits[i])
 		}
-		back := float64(bf16ToF32(g.BF16Bits[i]))
+		back := float64(half.WidenBF16(g.BF16Bits[i]))
 		if back != g.BF16Back[i] {
-			t.Errorf("bf16ToF32(0x%04X) = %g, want %g", g.BF16Bits[i], back, g.BF16Back[i])
+			t.Errorf("half.WidenBF16(0x%04X) = %g, want %g", g.BF16Bits[i], back, g.BF16Back[i])
 		}
 	}
 }
@@ -82,7 +84,7 @@ func TestBF16RoundNotTruncate(t *testing.T) {
 func TestBF16NaNPreserved(t *testing.T) {
 	nan := float32(math.NaN())
 	bits := f32ToBF16(nan)
-	got := bf16ToF32(bits)
+	got := half.WidenBF16(bits)
 	if !math.IsNaN(float64(got)) {
 		t.Errorf("bf16 NaN not preserved: 0x%04X → %g", bits, got)
 	}

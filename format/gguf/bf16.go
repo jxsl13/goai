@@ -4,7 +4,7 @@ import (
 	"encoding/binary"
 	"math"
 
-	"github.com/jxsl13/goai/internal/simd"
+	"github.com/jxsl13/goai/internal/half"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -15,7 +15,7 @@ func dequantBF16(shape tensor.Shape, raw []byte) *tensor.Tensor {
 }
 
 func dequantBF16Into(dst []float32, raw []byte) {
-	simd.WidenBF16LE(dst, raw)
+	half.WidenBF16LE(dst, raw)
 }
 
 func dotBF16Row(input []float32, weights []byte) float64 {

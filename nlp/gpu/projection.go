@@ -3,6 +3,7 @@ package gpu
 import (
 	"runtime"
 
+	"github.com/jxsl13/goai/internal/half"
 	"github.com/jxsl13/goai/internal/parallel"
 	"github.com/jxsl13/goai/internal/strided"
 	"github.com/jxsl13/goai/tensor"
@@ -67,14 +68,7 @@ func copyProjectionBand(dst []float32, stride int, part *tensor.Tensor, first, e
 		}
 	case tensor.F64:
 		strided.GatherMatrix(dst, part.Storage().F64(), rows, cols, stride, s0, s1, off)
-	default:
-		forEachRowBlockF32(part, first, end, func(row int, block []float32) {
-			offset := (row - first) * stride
-			for len(block) > 0 {
-				copy(dst[offset:][:cols], block[:cols])
-				offset += stride
-				block = block[cols:]
-			}
-		})
+	case tensor.F16, tensor.BF16:
+		half.WidenMatrix(dst, part.Storage().U16(), rows, cols, stride, s0, s1, off, part.Dtype() == tensor.BF16)
 	}
 }
