@@ -29,7 +29,7 @@ func f16KVTestModel(t *testing.T, cfg nlp.LlamaConfig) *nlp.QuantLlama {
 func decoderCacheBytes(d *Decoder) int {
 	n := 0
 	for _, b := range d.blocks {
-		n += b.kC.(*metal.DeviceBuffer).ByteLen() + b.vC.(*metal.DeviceBuffer).ByteLen()
+		n += b.kC.(interface{ ByteLen() int }).ByteLen() + b.vC.(interface{ ByteLen() int }).ByteLen()
 	}
 	return n
 }
@@ -67,8 +67,8 @@ func TestQuantF16KVDecoderStoragePathAndQuality(t *testing.T) {
 		t.Fatal("dense quantized f16-KV Llama did not select the concurrent decode recorder")
 	}
 
-	if f32.f16KV || !f16.f16KV {
-		t.Fatalf("cache mode default=%v opt-in=%v, want false/true", f32.f16KV, f16.f16KV)
+	if f32.kvStorage != kvF32 || f16.kvStorage != kvF16 {
+		t.Fatalf("cache mode default=%v opt-in=%v, want f32/f16", f32.kvStorage, f16.kvStorage)
 	}
 	if got, want := decoderCacheBytes(f16), decoderCacheBytes(f32)/2; got != want {
 		t.Fatalf("f16 KV cache bytes=%d, want exactly half of f32 (%d)", got, want)

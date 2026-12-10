@@ -670,9 +670,9 @@ int mtl_recorder_rope_f16kv_append(void* rec,
     if (barrierBefore) recorder_memory_barrier(rec);
     int qDim = headsQ*hd, kvDim = headsK*hd;
     if (!gRoPEF16KVAppendEnabled) {
-        int rc = mtl_recorder_rope(rec, qh, invh, qh, 1, qDim, headsQ, hd, half, pos, posDiv, 0);
+        int rc = mtl_recorder_rope(rec, qh, invh, qh, 1, qDim, headsQ, hd, half, pos, posDiv, 0, 0);
         if (rc != 0) return rc;
-        rc = mtl_recorder_rope(rec, kh, invh, kh, 1, kvDim, headsK, hd, half, pos, posDiv, 0);
+        rc = mtl_recorder_rope(rec, kh, invh, kh, 1, kvDim, headsK, hd, half, pos, posDiv, 0, 0);
         if (rc != 0) return rc;
         recorder_memory_barrier(rec);
         return mtl_recorder_f32_to_f16_kv_2d(
@@ -712,7 +712,7 @@ int mtl_recorder_rope_pair_f16kv_append(void* rec,
     if (barrierBefore) recorder_memory_barrier(rec);
     if (!gRoPEF16KVAppendEnabled) {
         int rc = mtl_recorder_rope2(
-            rec, qkvh, invh, 1, stride, headsQ, offQ, headsK, offK, hd, half, pos, posDiv);
+            rec, qkvh, invh, 1, stride, headsQ, offQ, headsK, offK, hd, half, pos, posDiv, 0);
         if (rc != 0) return rc;
         recorder_memory_barrier(rec);
         return mtl_recorder_f32_to_f16_kv_2d(
@@ -856,10 +856,11 @@ static id<MTLComputePipelineState> rope2_pipeline(RoPE2Pipeline index) {
 // recorder's command buffer. No commit.
 int mtl_recorder_rope2(void* rec, void* qh, void* invh,
                        int seq, int stride, int headsQ, int offQ, int headsK, int offK,
-                       int hd, int half, int posOffset, float posDiv) {
+                       int hd, int half, int posOffset, float posDiv, int barrierBefore) {
     if (rec == NULL || qh == NULL || invh == NULL) return -2;
     id<MTLComputePipelineState> pipe = rope2_pipeline(RoPE2InPlace);
     if (!pipe) return -6;
+    if (barrierBefore) recorder_memory_barrier(rec);
     id<MTLBuffer> qb = (__bridge id<MTLBuffer>)qh;
     id<MTLBuffer> ib = (__bridge id<MTLBuffer>)invh;
     int P[9] = {seq, stride, headsQ, offQ, headsK, offK, hd, half, posOffset};
@@ -5065,9 +5066,10 @@ int mtl_recorder_addbias(void* rec, void* xh, void* bh, void* oh, int rows, int 
 // query's absolute start position (= KV-cache length at a decode step). No commit.
 int mtl_recorder_rope(void* rec, void* qh, void* invh, void* oh,
                       int seq, int width, int heads, int hd, int half, int posOffset, float posDiv,
-                      int elemOff) {
+                      int elemOff, int barrierBefore) {
     if (rec == NULL || qh == NULL || invh == NULL || oh == NULL || elemOff < 0) return -2;
     if (ensure_rope() != 0) return -6;
+    if (barrierBefore) recorder_memory_barrier(rec);
     id<MTLBuffer> qb = (__bridge id<MTLBuffer>)qh;
     id<MTLBuffer> ib = (__bridge id<MTLBuffer>)invh;
     id<MTLBuffer> ob = (__bridge id<MTLBuffer>)oh;
@@ -5755,7 +5757,7 @@ static int ensure_flash_mm(void) {
 
 
 static BOOL encode_m2_flash_mm(void *rec, void *q, void *k, void *v, void *out,
-                               int sq, int sk, int heads, int kvHeads, int causal, float scale, bool ordered, bool halfKV, bool wide);
+                               int sq, int sk, int heads, int kvHeads, int causal, float scale, bool ordered, bool halfKV, bool wide, uint32_t quantizedValues);
 
 // Record matrix-unit attention for 64 features per head. The default square
 // MHA route preserves the order of its established softmax reduction.
@@ -5763,7 +5765,7 @@ static int record_flash_mm(void* rec, void* qh, void* kh, void* vh, void* oh,
                            int sq, int sk, int dm, int heads, int kvHeads, int causal, float scale, bool ordered) {
     if (rec == NULL || qh == NULL || kh == NULL || vh == NULL || oh == NULL) return -2;
     if (dm > 0 && dm % 64 == 0 && heads == dm / 64 && kvHeads > 0 && heads % kvHeads == 0 &&
-        encode_m2_flash_mm(rec, qh, kh, vh, oh, sq, sk, heads, kvHeads, causal, scale, ordered, false, false)) return 0;
+        encode_m2_flash_mm(rec, qh, kh, vh, oh, sq, sk, heads, kvHeads, causal, scale, ordered, false, false, 0)) return 0;
     if (ensure_flash_mm() != 0) return -6;
     int P[7] = {sq, sk, dm, heads, kvHeads, 64, causal};
     float FP[1] = {scale};
@@ -6339,7 +6341,7 @@ static BOOL encode_m2_matmul(void *rec, id<MTLBuffer> a, size_t aOff, id<MTLBuff
 }
 
 static BOOL encode_m2_flash_mm(void *rec, void *qh, void *kh, void *vh, void *oh,
-                               int sq, int sk, int heads, int kvHeads, int causal, float scale, bool ordered, bool halfKV, bool wide) {
+                               int sq, int sk, int heads, int kvHeads, int causal, float scale, bool ordered, bool halfKV, bool wide, uint32_t quantizedValues) {
     if (!m2PrefillSource || sq < 32 || sk < sq) return NO;
     bool large = sq >= 64;
     unsigned tile = large ? 64 : 32;
@@ -6355,20 +6357,23 @@ static BOOL encode_m2_flash_mm(void *rec, void *qh, void *kh, void *vh, void *oh
         if (rows > (16u << 20) / (parts * 66 * sizeof(float))) parts = 1;
     }
 
-    static dispatch_once_t init[2][2][2][2][2], mergeInit;
-    static id<MTLComputePipelineState> pipelines[2][2][2][2][2], merge;
-    dispatch_once(&init[large][aligned][ordered][halfKV][wide], ^{
+    bool q8KV = quantizedValues != 0;
+    unsigned cacheKind = q8KV ? 2 : (unsigned)halfKV;
+    static dispatch_once_t init[2][2][2][3][2], mergeInit;
+    static id<MTLComputePipelineState> pipelines[2][2][2][3][2], merge;
+    dispatch_once(&init[large][aligned][ordered][cacheKind][wide], ^{
         MTLFunctionConstantValues *constants = [MTLFunctionConstantValues new];
         [constants setConstantValue:&halfKV type:MTLDataTypeBool atIndex:2];
         [constants setConstantValue:&large type:MTLDataTypeBool atIndex:3];
         [constants setConstantValue:&aligned type:MTLDataTypeBool atIndex:4];
         [constants setConstantValue:&ordered type:MTLDataTypeBool atIndex:5];
         [constants setConstantValue:&wide type:MTLDataTypeBool atIndex:11];
+        [constants setConstantValue:&q8KV type:MTLDataTypeBool atIndex:13];
         id<MTLFunction> fn = [m2_prefill_library() newFunctionWithName:@"m2_flash_attention"
                                                        constantValues:constants error:NULL];
-        if (fn) pipelines[large][aligned][ordered][halfKV][wide] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+        if (fn) pipelines[large][aligned][ordered][cacheKind][wide] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
-    id<MTLComputePipelineState> pipe = pipelines[large][aligned][ordered][halfKV][wide];
+    id<MTLComputePipelineState> pipe = pipelines[large][aligned][ordered][cacheKind][wide];
     if (pipe.threadExecutionWidth != 32 || pipe.maxTotalThreadsPerThreadgroup < tile * 4) return NO;
     id<MTLBuffer> dst = (__bridge id<MTLBuffer>)oh, tmp = dst;
     if (parts > 1) {
@@ -6384,10 +6389,12 @@ static BOOL encode_m2_flash_mm(void *rec, void *qh, void *kh, void *vh, void *oh
         }
     }
 
-    struct { uint32_t queries, keys, heads, kvHeads, parts; int32_t causal; float scale; }
-        shape = {sq, sk, heads, kvHeads, parts, causal, scale};
+    struct { uint32_t queries, keys, heads, kvHeads, parts; int32_t causal; float scale; uint32_t quantizedValues; }
+        shape = {sq, sk, heads, kvHeads, parts, causal, scale, quantizedValues};
     if (parts > 1) recorder_memory_barrier(rec);
-    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, halfKV ? @"mha.f16kv.flash_mm" : (wide ? @"mha.flash_mm128" : @"mha.flash_mm"));
+    NSString *label = q8KV ? @"mha.q8kv.flash_mm" : (halfKV ? @"mha.f16kv.flash_mm" :
+        (wide ? @"mha.flash_mm128" : @"mha.flash_mm"));
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, label);
     [enc setComputePipelineState:pipe];
     [enc setBuffer:(__bridge id<MTLBuffer>)qh offset:0 atIndex:0];
     [enc setBuffer:(__bridge id<MTLBuffer>)kh offset:0 atIndex:1];
@@ -8896,7 +8903,7 @@ int mtl_recorder_mha(void* rec, void* qh, void* kh, void* vh, void* oh,
     // matrix-unit tiles, accumulating in float with the tiled reduction order.
     if (gFlashMMEnabled && window == 0 && dk == 128 && sq >= 128 && qElemOff == 0 &&
         causal && heads > 0 && kvHeads > 0 && heads % kvHeads == 0 && dm / 128 == heads && dm % 128 == 0 &&
-        encode_m2_flash_mm(rec, qh, kh, vh, oh, sq, sk, heads, kvHeads, causal, scale, false, false, true)) return 0;
+        encode_m2_flash_mm(rec, qh, kh, vh, oh, sq, sk, heads, kvHeads, causal, scale, false, false, true, 0)) return 0;
     bool decode = window == 0 && dk <= 128 && (causal != 0 || sq == 1);
     if (decode && ensure_mha_decode() != 0) return -5;
     // Split-K decode attention: the single-pass kernel launches only `heads` threadgroups of 32
@@ -9007,7 +9014,7 @@ int mtl_recorder_mha_f16kv(void* rec, void* qh, void* kh, void* vh, void* oh,
     if (qNeed > qb.length || kvNeed > kb.length || kvNeed > vb.length || oNeed > ob.length) return -3;
     if (fastCached && gFlashMMEnabled && sq % 32 == 0 && sk % 32 == 0 && sk - sq >= 128 &&
         qElemOff == 0 && causal &&
-        encode_m2_flash_mm(rec, qh, kh, vh, oh, sq, sk, heads, kvHeads, causal, scale, false, true, false)) return 0;
+        encode_m2_flash_mm(rec, qh, kh, vh, oh, sq, sk, heads, kvHeads, causal, scale, false, true, false, 0)) return 0;
     if (sq >= 32 && qElemOff == 0 && causal &&
         encode_cached_attention(rec, qb, kb, vb, ob, sq, sk, heads, kvHeads, scale, true)) return 0;
 
@@ -9081,6 +9088,76 @@ int mtl_recorder_mha_f16kv(void* rec, void* qh, void* kh, void* vh, void* oh,
     [enc setBytes:P length:sizeof(P) atIndex:4];
     [enc setBytes:FP length:sizeof(FP) atIndex:5];
     [enc dispatchThreadgroups:MTLSizeMake(heads,sq,1) threadsPerThreadgroup:MTLSizeMake(32,1,1)];
+    recorder_end_compute_encoder(rec, enc);
+    return 0;
+}
+
+static NSString *q8KVSource;
+static id<MTLComputePipelineState> q8KVPack, q8KVAttention;
+
+void mtl_set_q8_kv_source(const char *source, size_t length) {
+    q8KVSource = [[NSString alloc] initWithBytes:source length:length encoding:NSUTF8StringEncoding];
+}
+
+int mtl_q8_kv_available(void) {
+    if (!q8KVSource || ensure_init() != 0) return 0;
+    static dispatch_once_t init;
+    dispatch_once(&init, ^{
+        NSError *err = nil;
+        id<MTLLibrary> lib = [gDevice newLibraryWithSource:q8KVSource options:nil error:&err];
+        id<MTLFunction> pack = [lib newFunctionWithName:@"pack_q8_kv"];
+        id<MTLFunction> attention = [lib newFunctionWithName:@"mha_q8_kv"];
+        if (pack) q8KVPack = [gDevice newComputePipelineStateWithFunction:pack error:&err];
+        if (attention) q8KVAttention = [gDevice newComputePipelineStateWithFunction:attention error:&err];
+        if (!q8KVPack || !q8KVAttention)
+            fprintf(stderr, "metal: Q8 KV unavailable: %s\n", err.localizedDescription.UTF8String ?: "missing kernel");
+    });
+    return q8KVPack.threadExecutionWidth == 32 && q8KVPack.maxTotalThreadsPerThreadgroup >= 128 &&
+           q8KVAttention.threadExecutionWidth == 32;
+}
+
+int mtl_recorder_pack_q8_kv(void *rec, void *kSrc, void *vSrc, void *kDst, void *vDst,
+                           int kOffset, int kStride, int vOffset, int vStride,
+                           int dst, int dstStride, int rows, int width, int values, int barrierBefore) {
+    if (!mtl_q8_kv_available()) return -5;
+    if (barrierBefore) recorder_memory_barrier(rec);
+    uint32_t shape[] = {kOffset, kStride, vOffset, vStride, dst, dstStride, rows, width, values};
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"kv.pack.q8");
+    [enc setComputePipelineState:q8KVPack];
+    [enc setBuffer:(__bridge id<MTLBuffer>)kSrc offset:0 atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)vSrc offset:0 atIndex:1];
+    [enc setBuffer:(__bridge id<MTLBuffer>)kDst offset:0 atIndex:2];
+    [enc setBuffer:(__bridge id<MTLBuffer>)vDst offset:0 atIndex:3];
+    [enc setBytes:shape length:sizeof(shape) atIndex:4];
+    [enc dispatchThreadgroups:MTLSizeMake((width + 127) / 128, rows, 1)
+        threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+    return 0;
+}
+
+int mtl_recorder_mha_q8_kv(void *rec, void *query, void *keys, void *vals, void *out,
+                           int sq, int sk, int heads, int kvHeads, int values, float scale, int barrierBefore) {
+    if (!mtl_q8_kv_available()) return -5;
+    if (barrierBefore) recorder_memory_barrier(rec);
+    if (sq >= 32 && gFlashMMEnabled &&
+        encode_m2_flash_mm(rec, query, keys, vals, out, sq, sk, heads, kvHeads, 1, scale,
+                           false, false, false, (uint32_t)values)) return 0;
+    size_t maxChunks = q8KVAttention.maxTotalThreadsPerThreadgroup / 32;
+    // Eight chunks keep the lighter Q8 kernel's merge short on Apple GPUs.
+    size_t chunks = MIN((size_t)8, maxChunks);
+    chunks = MIN(chunks, 1 + (size_t)(sk-1)/gSplitKPerChunk);
+    struct { uint32_t sq, sk, heads, kvHeads, chunks, values; float scale; }
+        shape = {sq, sk, heads, kvHeads, (uint32_t)chunks, values, scale};
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"mha.q8kv");
+    [enc setComputePipelineState:q8KVAttention];
+    [enc setBuffer:(__bridge id<MTLBuffer>)query offset:0 atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)keys offset:0 atIndex:1];
+    [enc setBuffer:(__bridge id<MTLBuffer>)vals offset:0 atIndex:2];
+    [enc setBuffer:(__bridge id<MTLBuffer>)out offset:0 atIndex:3];
+    [enc setBytes:&shape length:sizeof(shape) atIndex:4];
+    [enc setThreadgroupMemoryLength:chunks * 66 * sizeof(float) atIndex:0];
+    [enc dispatchThreadgroups:MTLSizeMake(heads, sq, 1)
+        threadsPerThreadgroup:MTLSizeMake(32*chunks, 1, 1)];
     recorder_end_compute_encoder(rec, enc);
     return 0;
 }

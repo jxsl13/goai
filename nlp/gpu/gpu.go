@@ -68,7 +68,7 @@ func NewQuant(m *nlp.QuantLlama) (*Decoder, error) {
 		return nil, err
 	}
 	if dev, ok := driver.(gpudecode.MetalFactory); ok {
-		return newQuantWithMetalFactory(m, false, true, dev)
+		return newQuantWithMetalFactory(m, kvF32, true, dev)
 	}
 	ops := recorderOps(driver)
 	if fused, ok := driver.(interface{ SupportsPackedSwiGLU() bool }); ok {

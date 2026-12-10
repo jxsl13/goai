@@ -17,6 +17,14 @@ int mtl_experts_q4k(void *gateW, size_t gateOffset, void *upW, size_t upOffset, 
                     const int32_t *tileInfo, const int32_t *mapping, const float *coeff, float *out,
                     int rows, int tilesCount, int dim, int hidden, int topK, size_t workingSet);
 void mtl_set_m2_prefill_source(const char *source, size_t length);
+void mtl_set_q8_kv_source(const char *source, size_t length);
+int mtl_q8_kv_available(void);
+int mtl_recorder_pack_q8_kv(void *rec, void *kSrc, void *vSrc, void *kDst, void *vDst,
+                           int kOffset, int kStride, int vOffset, int vStride,
+                           int dst, int dstStride, int rows, int width, int values, int barrierBefore);
+int mtl_recorder_mha_q8_kv(void *rec, void *query, void *keys, void *vals, void *out,
+                          int sq, int sk, int heads, int kvHeads, int values, float scale, int barrierBefore);
+
 int mtl_can_reduce_prefill_rows(int rows, int tile, int k, int n, int qt);
 
 // mtl_available returns 1 if a Metal device with MPS support exists.
@@ -380,10 +388,10 @@ int mtl_recorder_layernorm(void* rec, void* xh, void* gh, void* bh, void* oh, in
 int mtl_recorder_addbias(void* rec, void* xh, void* bh, void* oh, int rows, int n);
 int mtl_recorder_rope(void* rec, void* qh, void* invh, void* oh,
                       int seq, int width, int heads, int hd, int half, int posOffset, float posDiv,
-                      int elemOff);
+                      int elemOff, int barrierBefore);
 int mtl_recorder_rope2(void* rec, void* qh, void* invh,
                        int seq, int stride, int headsQ, int offQ, int headsK, int offK,
-                       int hd, int half, int posOffset, float posDiv);
+                       int hd, int half, int posOffset, float posDiv, int barrierBefore);
 int mtl_recorder_rope2_split(void* rec, void* qkvh, void* invh,
                              void* qh, void* kh, void* vh,
                              int seq, int stride, int headsQ, int offQ, int headsK, int offK,

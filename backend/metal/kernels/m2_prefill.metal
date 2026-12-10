@@ -300,11 +300,13 @@ constant bool largeFlashTile [[function_constant(3)]];
 constant bool alignedFlashTile [[function_constant(4)]];
 constant bool orderedFlashTile [[function_constant(5)]];
 constant bool wideFlashTile [[function_constant(11)]];
+constant bool q8FlashKV [[function_constant(13)]];
 
 struct FlashShape {
     uint queries, keys, heads, kvHeads, parts;
     int causal;
     float scale;
+    uint quantizedValues;
 };
 
 // Square MHA prefill sums consecutive keys in groups of eight, then
@@ -331,7 +333,12 @@ inline float ordered_flash_sum(thread float2 *weights, ushort lane) {
     return sum + simd_shuffle_xor(sum, 8);
 }
 
-inline float4 flash_kv4(device const uchar *data, ulong index) {
+inline float4 flash_kv4(device const uchar *data, ulong index, uint quantizedValues) {
+    if (q8FlashKV) {
+        float4 quantized = float4(*(device const char4 *)(data + index));
+        device const half *scales = (device const half *)(data + quantizedValues);
+        return quantized * float(scales[index / 32]);
+    }
     if (halfKV) return float4(*(device const half4 *)((device const half *)data + index));
     return *(device const float4 *)((device const float *)data + index);
 }
@@ -375,7 +382,7 @@ inline void flash_tile(device const float *q, device const uchar *k,
             ushort t = e / (dim / 4), d = (e % (dim / 4)) * 4;
             float4 keys = 0;
             if (alignedFlashTile || j0 + t < s.keys)
-                keys = flash_kv4(k, ulong(j0 + t) * kvWidth + kvOffset + d);
+                keys = flash_kv4(k, ulong(j0 + t) * kvWidth + kvOffset + d, s.quantizedValues);
             shared[d * strideK + t] = keys.x;
             shared[(d + 1) * strideK + t] = keys.y;
             shared[(d + 2) * strideK + t] = keys.z;
@@ -402,7 +409,7 @@ inline void flash_tile(device const float *q, device const uchar *k,
             ushort t = e / (dim / 4), d = (e % (dim / 4)) * 4;
             float4 vals = 0;
             if (alignedFlashTile || j0 + t < s.keys)
-                vals = flash_kv4(v, ulong(j0 + t) * kvWidth + kvOffset + d);
+                vals = flash_kv4(v, ulong(j0 + t) * kvWidth + kvOffset + d, s.quantizedValues);
             *(threadgroup float4 *)(shared + t * strideV + d) = vals;
         }
 

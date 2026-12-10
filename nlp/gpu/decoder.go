@@ -49,6 +49,20 @@ type f16KVRecorder interface {
 	MHAF16KV(q, k, v, o buffer, sq, sk, dm, heads, kvHeads, dk, causal, window int, scale float32) error
 }
 
+type kvStorage uint8
+
+const (
+	kvF32 kvStorage = iota
+	kvF16
+	kvQ8
+)
+
+type q8KVRecorder interface {
+	PackQ8KVPair(kSrc buffer, kOff, kStride int, vSrc buffer, vOff, vStride int,
+		kDst, vDst buffer, dst, dstStride, rows, width int) error
+	MHAQ8KV(q, k, v, out buffer, sq, sk, heads, kvHeads int, scale float32) error
+}
+
 type fastCachedAttentionRecorder interface {
 	FastCachedAttentionF16KV(q, k, v, out buffer, queries, keys, heads, kvHeads int, scale float32) error
 }
@@ -209,10 +223,11 @@ type recorder = gpudecode.Recorder
 
 // backendOps is the per-backend constructor vtable the adapters fill in.
 type backendOps struct {
-	name           string
-	newBuffer      func([]float32) (buffer, error)
-	newF16KVBuffer func(int) (buffer, error) // nil unless this constructor opts into binary16 K/V storage
-	newRecorder    func() (recorder, error)
+	name        string
+	newBuffer   func([]float32) (buffer, error)
+	newKVBuffer func(int) (buffer, error)
+	kvStorage   kvStorage
+	newRecorder func() (recorder, error)
 	// newDecodeRecorder optionally specializes only the single-token Step graph. Prefill and every
 	// other recorder consumer retain newRecorder; nil falls back to newRecorder.
 	newDecodeRecorder    func() (recorder, error)
@@ -355,7 +370,7 @@ type Decoder struct {
 	eps, posDiv, scale                            float32
 	embMult                                       float32 // gathered embeddings ×= embMult (IBM Granite EmbeddingMult); 1 for everything else
 	fastCachedAttention                           bool
-	f16KV                                         bool // opt-in: K/V cache storage is IEEE binary16; compute remains f32
+	kvStorage                                     kvStorage
 
 	blocks                                                         []block
 	out                                                            linear
@@ -551,14 +566,10 @@ func (d *Decoder) recordQKNorm(r recorder, b block, seq, stride int) error {
 	)
 }
 
-// recordOProj records the attention output projection with its residual-add epilogue (dx +=
-// attn·Wo) plus the optional o-bias broadcast onto the residual stream.
-// recordMHA runs attention against the Decoder's configured cache storage. The f16 capability is
-// selected only by the opt-in constructor; all established constructors still take the exact f32
-// calls below. Initial batched prefill can explicitly pass f16=false to recordMHAStorage so FlashMM
-// consumes its already-resident f32 K/V rows while those rows are also converted into the cache.
+// recordMHA runs attention against the configured cache. Initial prefill
+// can pass kvF32 to recordMHAStorage to consume its uncompressed K/V rows.
 func (d *Decoder) recordMHA(r recorder, features *modelRecorders, q, kC, vC, o buffer, sq, sk int) error {
-	return d.recordMHAStorage(r, features, q, kC, vC, o, sq, sk, d.f16KV)
+	return d.recordMHAStorage(r, features, q, kC, vC, o, sq, sk, d.kvStorage)
 }
 
 // SetFastCachedAttention enables a different float32 softmax reduction for
@@ -567,14 +578,21 @@ func (d *Decoder) recordMHA(r recorder, features *modelRecorders, q, kC, vC, o b
 // The default preserves the ordinary cached-attention reduction.
 func (d *Decoder) SetFastCachedAttention(enabled bool) { d.fastCachedAttention = enabled }
 
-func (d *Decoder) recordMHAStorage(r recorder, features *modelRecorders, q, kC, vC, o buffer, sq, sk int, f16 bool) error {
+func (d *Decoder) recordMHAStorage(r recorder, features *modelRecorders, q, kC, vC, o buffer, sq, sk int, storage kvStorage) error {
 	if d.aliBiSlopes != nil {
 		return features.alibi.MHAALiBi(q, kC, vC, o, d.aliBiSlopes, sq, sk, d.qDim, d.h, d.kvH, d.dk, 1, 0, d.scale)
 	}
 	if d.attnCap > 0 {
 		return features.capped.MHACap(q, kC, vC, o, sq, sk, d.qDim, d.h, d.kvH, d.dk, 1, 0, d.scale, d.attnCap)
 	}
-	if f16 {
+	if storage == kvQ8 {
+		qr, ok := r.(q8KVRecorder)
+		if !ok {
+			return fmt.Errorf("nlp/gpu(%s): Q8 KV cache requires recorder attention capability", d.ops.name)
+		}
+		return qr.MHAQ8KV(q, kC, vC, o, sq, sk, d.h, d.kvH, d.scale)
+	}
+	if storage == kvF16 {
 		if d.fastCachedAttention && d.dk == 64 && sq > 1 && sk > sq {
 			if fast, ok := r.(fastCachedAttentionRecorder); ok {
 				return fast.FastCachedAttentionF16KV(q, kC, vC, o, sq, sk, d.h, d.kvH, d.scale)
@@ -593,22 +611,12 @@ func (d *Decoder) recordKVPairBlit(r recorder,
 	kSrc buffer, kSrcOff int, vSrc buffer, vSrcOff int,
 	kDst, vDst buffer, dstOff, n int,
 ) error {
-	if !d.f16KV {
-		return firstErr(
-			r.Blit(kSrc, kSrcOff, kDst, dstOff, n),
-			r.Blit(vSrc, vSrcOff, vDst, dstOff, n),
-		)
+	if d.kvStorage != kvF32 {
+		return d.recordKVPairCopy2D(r, kSrc, kSrcOff, n, vSrc, vSrcOff, n, kDst, vDst, dstOff, n, 1, n)
 	}
-	fr, ok := r.(f16KVRecorder)
-	if !ok {
-		return fmt.Errorf("nlp/gpu(%s): f16 KV cache requires recorder conversion capability", d.ops.name)
-	}
-	return fr.Copy2DF32ToF16Pair(
-		kSrc, kSrcOff, n,
-		vSrc, vSrcOff, n,
-		kDst, dstOff, n,
-		vDst, dstOff, n,
-		1, n,
+	return firstErr(
+		r.Blit(kSrc, kSrcOff, kDst, dstOff, n),
+		r.Blit(vSrc, vSrcOff, vDst, dstOff, n),
 	)
 }
 
@@ -617,7 +625,19 @@ func (d *Decoder) recordKVPairCopy2D(r recorder,
 	vSrc buffer, vSrcOff, vSrcStride int,
 	kDst, vDst buffer, dstOff, dstStride, rows, rowFloats int,
 ) error {
-	if !d.f16KV {
+	if d.kvStorage == kvQ8 {
+		qr, ok := r.(q8KVRecorder)
+		if !ok {
+			return fmt.Errorf("nlp/gpu(%s): Q8 KV cache requires recorder append capability", d.ops.name)
+		}
+		// The Q8 pack reads the rotated keys produced by the preceding RoPE.
+		if err := recordBarrier(r); err != nil {
+			return err
+		}
+		return qr.PackQ8KVPair(kSrc, kSrcOff, kSrcStride, vSrc, vSrcOff, vSrcStride,
+			kDst, vDst, dstOff, dstStride, rows, rowFloats)
+	}
+	if d.kvStorage == kvF32 {
 		return firstErr(
 			r.Copy2D(kSrc, kSrcOff, kSrcStride, kDst, dstOff, dstStride, rows, rowFloats),
 			r.Copy2D(vSrc, vSrcOff, vSrcStride, vDst, dstOff, dstStride, rows, rowFloats),
@@ -636,6 +656,8 @@ func (d *Decoder) recordKVPairCopy2D(r recorder,
 	)
 }
 
+// recordOProj records the attention output projection and the residual update,
+// including any output bias.
 func (d *Decoder) recordOProj(r recorder, b block, rows int) error {
 	if d.postNorm || d.sandwich {
 		// Output-normed residual: ao = attn·Wo → norm(ao) → dx += ao. OLMo2 post-norm reuses gAttn;
@@ -3169,8 +3191,7 @@ func newGPTNeoXDecoder(m *nlp.GPTNeoX, ops backendOps) (*Decoder, error) {
 
 // newQuantDecoder uploads a quantized Llama: RMSNorm gains + device-resident KV caches, every
 // projection as a RESIDENT quantized weight consumed by the record-mode QMatMulResident (§T415).
-// Cache storage stays f32 unless the constructor supplies newF16KVBuffer; that opt-in is deliberately
-// limited to dk=64, the Metal kernel shape proven by P-01M093C3MFF0E8E1THCWYA1757.
+// The optional compact Metal cache layouts use 64-wide heads.
 func newQuantDecoder(m *nlp.QuantLlama, ops backendOps) (*Decoder, error) {
 	if ops.uploadQWeight == nil {
 		return nil, fmt.Errorf("nlp/gpu(%s): backend has no resident quantized upload", ops.name)
@@ -3180,22 +3201,20 @@ func newQuantDecoder(m *nlp.QuantLlama, ops backendOps) (*Decoder, error) {
 	if derr != nil {
 		return nil, derr
 	}
-	if ops.newF16KVBuffer != nil {
-		if d.dk != 64 {
-			return nil, fmt.Errorf("nlp/gpu(%s): f16 KV cache requires head dimension 64, got %d", ops.name, d.dk)
-		}
-		d.f16KV = true
+	d.kvStorage = ops.kvStorage
+	if d.kvStorage != kvF32 && d.dk != 64 {
+		return nil, fmt.Errorf("nlp/gpu(%s): compact KV cache requires head dimension 64, got %d", ops.name, d.dk)
 	}
 	var err error
 	mk := d.mkBuf(&err)
 	mkCache := func(n int) buffer {
-		if !d.f16KV {
+		if d.kvStorage == kvF32 {
 			return mk(make([]float32, n)).b
 		}
 		if err != nil {
 			return nil
 		}
-		b, e := ops.newF16KVBuffer(n)
+		b, e := ops.newKVBuffer(n)
 		if e != nil {
 			err = e
 			return nil
@@ -3427,7 +3446,7 @@ func (d *Decoder) encodeStep(pos int, logits bool) (recorder, error) {
 				d.recordQKNorm(r, b, 1, D+2*kvDim), // per-head QK-norm (Qwen3); no-op otherwise
 			)
 			e = firstErr(e, recordBarrier(r))
-			if fr, ok := r.(ropePairF16KVAppendRecorder); e == nil && ok && d.f16KV &&
+			if fr, ok := r.(ropePairF16KVAppendRecorder); e == nil && ok && d.kvStorage == kvF16 &&
 				!d.noRope && d.rotaryDim == dk && dk == 64 {
 				e = fr.RoPEPairF16KVAppend(
 					d.qkv.b, d.dinv.b, b.kC, b.vC, D+2*kvDim,
@@ -3442,7 +3461,7 @@ func (d *Decoder) encodeStep(pos int, logits bool) (recorder, error) {
 		} else if e == nil {
 			e = d.recordSeparateQKV(r, b, 1)
 			e = firstErr(e, recordBarrier(r))
-			if fr, ok := r.(ropeF16KVAppendRecorder); e == nil && ok && d.f16KV &&
+			if fr, ok := r.(ropeF16KVAppendRecorder); e == nil && ok && d.kvStorage == kvF16 &&
 				!d.noRope && d.rotaryDim == dk && dk == 64 {
 				e = fr.RoPEF16KVAppend(
 					d.q.b, d.k.b, d.v_.b, d.dinv.b, b.kC, b.vC,
@@ -3762,7 +3781,7 @@ func (d *Decoder) stepNInto(tokens []int, pos int, lastOnly bool, out []float32)
 		// Rotate and split directly into the query and cache destinations
 		// when the recorder supports it. Otherwise copy the rotated bands.
 		e := d.recordAttnNorm(r, b, k)
-		attnK, attnV, attnF16 := b.kC, b.vC, d.f16KV
+		attnK, attnV, attentionStorage := b.kC, b.vC, d.kvStorage
 		prefillQKV := b.wqkv
 		mixedQKV := prefillQKV == nil && b.wqkvPrefill != nil && k >= 24
 		if mixedQKV {
@@ -3776,9 +3795,9 @@ func (d *Decoder) stepNInto(tokens []int, pos int, lastOnly bool, out []float32)
 			split := false
 			// Float32 attention can read its cache directly. Initial f16 prefill
 			// also needs contiguous float32 K/V alongside the rounded cache.
-			needsContiguousKV := d.f16KV && pos == 0
-			if sr, ok := r.(ropePairSplitRecorder); ok && (!d.f16KV || mixedQKV || needsContiguousKV) && !d.noRope && d.rotaryDim == d.dk && d.dk%2 == 0 {
-				if d.f16KV {
+			needsContiguousKV := d.kvStorage != kvF32 && pos == 0
+			if sr, ok := r.(ropePairSplitRecorder); ok && d.kvStorage != kvQ8 && (d.kvStorage == kvF32 || mixedQKV || needsContiguousKV) && !d.noRope && d.rotaryDim == d.dk && d.dk%2 == 0 {
+				if d.kvStorage == kvF16 {
 					e = firstErr(e, sr.RoPEPairSplitF16KV(d.qkv.b, d.dinv.b, d.q.b, d.k.b, d.v_.b, b.kC, b.vC,
 						k, stride, H, 0, KVH, D, dk, d.half, D+kvDim, kvDim, pos, pos*kvDim, d.posDiv))
 				} else {
@@ -3789,7 +3808,7 @@ func (d *Decoder) stepNInto(tokens []int, pos int, lastOnly bool, out []float32)
 				}
 				split = true
 				if needsContiguousKV {
-					attnK, attnV, attnF16 = d.k.b, d.v_.b, false
+					attnK, attnV, attentionStorage = d.k.b, d.v_.b, kvF32
 				}
 			}
 			if !split {
@@ -3805,7 +3824,7 @@ func (d *Decoder) stepNInto(tokens []int, pos int, lastOnly bool, out []float32)
 						r.Copy2D(d.qkv.b, D, stride, d.k.b, 0, kvDim, k, kvDim),
 						r.Copy2D(d.qkv.b, D+kvDim, stride, d.v_.b, 0, kvDim, k, kvDim),
 					)
-					attnK, attnV, attnF16 = d.k.b, d.v_.b, false
+					attnK, attnV, attentionStorage = d.k.b, d.v_.b, kvF32
 				}
 				e = firstErr(e, d.recordKVPairCopy2D(
 					r, d.qkv.b, D, stride, d.qkv.b, D+kvDim, stride,
@@ -3819,15 +3838,15 @@ func (d *Decoder) stepNInto(tokens []int, pos int, lastOnly bool, out []float32)
 				r.RoPE(d.k.b, d.dinv.b, d.k.b, k, kvDim, KVH, dk, d.half, pos, d.posDiv),
 				d.recordKVPairBlit(r, d.k.b, 0, d.v_.b, 0, b.kC, b.vC, pos*kvDim, k*kvDim),
 			)
-			if d.f16KV && pos == 0 {
-				attnK, attnV, attnF16 = d.k.b, d.v_.b, false
+			if d.kvStorage != kvF32 && pos == 0 {
+				attnK, attnV, attentionStorage = d.k.b, d.v_.b, kvF32
 			}
 		}
 		e = firstErr(
 			e,
 			// sq=k vs sk=pos+k: the kernel's causal offset (sk-sq = pos) makes row i attend
 			// through absolute position pos+i — exactly the prefill/verify semantics.
-			d.recordMHAStorage(r, &features, d.q.b, attnK, attnV, d.attn.b, k, pos+k, attnF16),
+			d.recordMHAStorage(r, &features, d.q.b, attnK, attnV, d.attn.b, k, pos+k, attentionStorage),
 		)
 		if lastOnly && index == len(d.blocks)-1 && e == nil {
 			rows = d.finalProjectionRows(&b, k)
