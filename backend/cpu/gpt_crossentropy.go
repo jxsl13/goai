@@ -1,6 +1,8 @@
 package cpu
 
 import (
+	"math"
+
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/tensor"
 )
@@ -22,14 +24,21 @@ func (b *Backend) GPTCanReusePrivateBuffers(ctx *backend.Context) bool {
 // targets and overwrites private logits with their gradient. A nil return leaves the inputs
 // untouched so the caller can use the regular cross-entropy operation.
 func (b *Backend) GPTCrossEntropyGradIntoLogits(ctx *backend.Context, logits, targets *tensor.Tensor) *tensor.Tensor {
-	if !b.GPTCanReusePrivateBuffers(ctx) || logits == nil || logits.Ndim() != 2 ||
+	if !b.GPTCanReusePrivateBuffers(ctx) {
+		return nil
+	}
+	return gptCrossEntropyGradIntoLogits(ctx, logits, targets)
+}
+
+func gptCrossEntropyGradIntoLogits(ctx *backend.Context, logits, targets *tensor.Tensor) *tensor.Tensor {
+	if logits == nil || logits.Ndim() != 2 ||
 		!logits.IsContiguous() || logits.Offset() != 0 || logits.Device().Kind() != tensor.KindCPU ||
 		targets == nil || targets.Ndim() != 1 || targets.Device().Kind() != tensor.KindCPU ||
 		logits.Storage() == targets.Storage() {
 		return nil
 	}
 	dtype := logits.Dtype()
-	if dtype != tensor.F64 && (dtype != tensor.F32 || f32NativeKernels) {
+	if dtype != tensor.F64 && dtype != tensor.F32 {
 		return nil
 	}
 	batch, classes := logits.Shape()[0], logits.Shape()[1]
@@ -47,6 +56,19 @@ func (b *Backend) GPTCrossEntropyGradIntoLogits(ctx *backend.Context, logits, ta
 	if dtype == tensor.F64 {
 		values := logits.Storage().F64()
 		crossEntropyExactGradRows(values, values, values, ids, nil, rows, classes, classes, 1, float64(batch), attrs)
+	} else if vexpF32Fast {
+		values := logits.Storage().F32()
+		gradient := crossEntropyGradScaleF32{scale: float32(1 / float64(batch))}
+		parallelWork(batch, 8*classes, func(lo, hi int) {
+			for i := lo; i < hi; i++ {
+				row := values[i*classes : (i+1)*classes : (i+1)*classes]
+				maximum := rowMaxF32(row)
+				chosen := row[ids[i]]
+				sum := vexpRowToF32(row, row, maximum)
+				rows[i] = (float64(maximum) + math.Log(float64(sum))) - float64(chosen)
+				gradient.apply(row, ids[i], maximum, sum)
+			}
+		})
 	} else {
 		values := logits.Storage().F32()
 		crossEntropyExactGradRows(values, values, nil, ids, nil, rows, classes, classes, 1, float64(batch), attrs)

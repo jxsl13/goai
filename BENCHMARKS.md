@@ -1057,6 +1057,14 @@ took **47.84 ms**. All three used the same initial weights and rotating
 batches across six fresh processes per implementation. The GoAI losses
 matched bit for bit within each pair.
 
+On the M2 Pro, reusing the F32 logit buffer for the cross-entropy gradient
+reduced the isolated 256-by-32,768 loss and backward pair from **2.44 to
+1.14 ms**. On a two-block GPT of width 256 with that vocabulary, the full
+CPU AdamW step fell from **29.18 to 27.91 ms**. PyTorch 2.15.0's fused CPU
+AdamW took 24.24 ms on the same initial weights and batches. The full-step
+medians cover four fresh processes per implementation. GoAI produced
+bit-identical losses and final parameters in each pair.
+
 | Objective + F32 AdamW | GoAI host-state control | GoAI resident session | PyTorch | Verdict |
 |---|---:|---:|---:|---|
 | Apple GPU | 9,081 tok/s | **16,485 tok/s** (15.530 ms) | torch-mps 9,889 tok/s (25.888 ms) | **GoAI 1.667×** |
