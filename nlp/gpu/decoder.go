@@ -4070,7 +4070,7 @@ const (
 	colTile  = 64
 )
 
-// forEachRowBlockF32 walks rows [first,end) of a rank-2 tensor in blocks of at most rowBlock rows,
+// forEachRowBlockF32 walks a rank-2 tensor in blocks of at most rowBlock rows,
 // calling fn with the block's first row index and its values converted to float32 in contiguous
 // row-major order (len(blk) == (j1-j0)·cols).
 //
@@ -4079,11 +4079,11 @@ const (
 // numerically identical to float32(t.AtF64(j, i)) for every dtype — Cast's F64→F32, F16→F32 and
 // BF16→F32 paths reproduce the widen-then-narrow composition exactly — so callers stay
 // bit-identical to the per-element loops they replace.
-func forEachRowBlockF32(t *tensor.Tensor, first, end int, fn func(j0 int, blk []float32)) {
-	cols := t.Shape()[1]
+func forEachRowBlockF32(t *tensor.Tensor, fn func(j0 int, blk []float32)) {
+	rows, cols := t.Shape()[0], t.Shape()[1]
 	//perfscan:ignore PS2001 Cast alloc per row-BLOCK (256), model-build bulk-slice upload, amortized
-	for j0 := first; j0 < end; j0 += rowBlock {
-		j1 := min(j0+rowBlock, end)
+	for j0 := 0; j0 < rows; j0 += rowBlock {
+		j1 := min(j0+rowBlock, rows)
 		blk, err := t.Slice(0, j0, j1)
 		if err != nil { // unreachable for in-range slices; degrade to the per-element read
 			scratch := make([]float32, (j1-j0)*cols)
@@ -4125,7 +4125,7 @@ func flat2DT(t *tensor.Tensor) []float32 {
 // 256k vocab is a 2 GB allocation and a 2 GB copy saved.
 func flat2DTInto(o []float32, t *tensor.Tensor) {
 	rows, cols := t.Shape()[0], t.Shape()[1]
-	forEachRowBlockF32(t, 0, rows, func(j0 int, blk []float32) {
+	forEachRowBlockF32(t, func(j0 int, blk []float32) {
 		j1 := j0 + len(blk)/cols
 		for i0 := 0; i0 < cols; i0 += colTile {
 			i1 := min(i0+colTile, cols)
@@ -4144,7 +4144,7 @@ func flat2DTInto(o []float32, t *tensor.Tensor) {
 func flat2D(t *tensor.Tensor) []float32 {
 	r, c := t.Shape()[0], t.Shape()[1]
 	o := make([]float32, r*c)
-	forEachRowBlockF32(t, 0, r, func(j0 int, blk []float32) { copy(o[j0*c:], blk) })
+	forEachRowBlockF32(t, func(j0 int, blk []float32) { copy(o[j0*c:], blk) })
 	return o
 }
 

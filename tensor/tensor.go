@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 
+	"github.com/jxsl13/goai/internal/half"
 	"github.com/jxsl13/goai/internal/strided"
 )
 
@@ -381,29 +382,25 @@ func (t *Tensor) Cast(dtype Dtype) *Tensor {
 		case sd == F16 && dtype == F32:
 			src := t.storage.U16()[b : b+n]
 			dst := out.storage.F32()[:n]
-			for i, v := range src {
-				dst[i] = f16ToF32(v)
-			}
+			half.WidenF16Words(dst, src)
 			return out
 		case sd == F16 && dtype == F64:
 			src := t.storage.U16()[b : b+n]
 			dst := out.storage.F64()[:n]
 			for i, v := range src {
-				dst[i] = float64(f16ToF32(v))
+				dst[i] = float64(half.WidenF16(v))
 			}
 			return out
 		case sd == BF16 && dtype == F32:
 			src := t.storage.U16()[b : b+n]
 			dst := out.storage.F32()[:n]
-			for i, v := range src {
-				dst[i] = bf16ToF32(v)
-			}
+			half.WidenBF16Words(dst, src)
 			return out
 		case sd == BF16 && dtype == F64:
 			src := t.storage.U16()[b : b+n]
 			dst := out.storage.F64()[:n]
 			for i, v := range src {
-				dst[i] = float64(bf16ToF32(v))
+				dst[i] = float64(half.WidenBF16(v))
 			}
 			return out
 		case sd == F32 && dtype == F16:
@@ -438,14 +435,14 @@ func (t *Tensor) Cast(dtype Dtype) *Tensor {
 			src := t.storage.U16()[b : b+n]
 			dst := out.storage.U16()[:n]
 			for i, v := range src {
-				dst[i] = f32ToBF16(f16ToF32(v))
+				dst[i] = f32ToBF16(half.WidenF16(v))
 			}
 			return out
 		case sd == BF16 && dtype == F16:
 			src := t.storage.U16()[b : b+n]
 			dst := out.storage.U16()[:n]
 			for i, v := range src {
-				dst[i] = f32ToF16(bf16ToF32(v))
+				dst[i] = f32ToF16(half.WidenBF16(v))
 			}
 			return out
 		}
@@ -495,6 +492,8 @@ func (t *Tensor) Cast(dtype Dtype) *Tensor {
 		} else {
 			gatherCast(out.storage.U16()[:n], t.storage.U16(), cshape, cstrides, t.offset)
 		}
+	case blk2d && (sd == F16 || sd == BF16) && dtype == F32:
+		half.WidenMatrix(out.storage.F32(), t.storage.U16(), cshape[0], cshape[1], cshape[1], cstrides[0], cstrides[1], t.offset, sd == BF16)
 	default:
 		// Strided cross-dtype half casts: widen-through-f64 generic walk.
 		gatherGeneric(out, t, n)
@@ -639,7 +638,7 @@ func gatherHalfTyped(out, t *Tensor, n int) bool {
 		run = func(dstOff, s int) {
 			out := dstF32[dstOff : dstOff+inner]
 			for p := range out {
-				out[p] = float32(float64(bf16ToF32(srcU16[s])))
+				out[p] = float32(float64(half.WidenBF16(srcU16[s])))
 				s += sInner
 			}
 		}
@@ -647,7 +646,7 @@ func gatherHalfTyped(out, t *Tensor, n int) bool {
 		run = func(dstOff, s int) {
 			out := dstF32[dstOff : dstOff+inner]
 			for p := range out {
-				out[p] = float32(float64(f16ToF32(srcU16[s])))
+				out[p] = float32(float64(half.WidenF16(srcU16[s])))
 				s += sInner
 			}
 		}
@@ -655,7 +654,7 @@ func gatherHalfTyped(out, t *Tensor, n int) bool {
 		run = func(dstOff, s int) {
 			out := dstF64[dstOff : dstOff+inner]
 			for p := range out {
-				out[p] = float64(bf16ToF32(srcU16[s]))
+				out[p] = float64(half.WidenBF16(srcU16[s]))
 				s += sInner
 			}
 		}
@@ -663,7 +662,7 @@ func gatherHalfTyped(out, t *Tensor, n int) bool {
 		run = func(dstOff, s int) {
 			out := dstF64[dstOff : dstOff+inner]
 			for p := range out {
-				out[p] = float64(f16ToF32(srcU16[s]))
+				out[p] = float64(half.WidenF16(srcU16[s]))
 				s += sInner
 			}
 		}

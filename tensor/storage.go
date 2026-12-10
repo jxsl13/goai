@@ -1,6 +1,10 @@
 package tensor
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/jxsl13/goai/internal/half"
+)
 
 // Storage is the backing element buffer shared by a Tensor and all zero-copy
 // views derived from it (§C5). It is type-erased: a runtime Dtype tag selects
@@ -147,9 +151,9 @@ func (s *Storage) atF64(i int) float64 {
 		return s.f64[i]
 	case s.u16 != nil:
 		if s.dtype == BF16 {
-			return float64(bf16ToF32(s.u16[i]))
+			return float64(half.WidenBF16(s.u16[i]))
 		}
-		return float64(f16ToF32(s.u16[i]))
+		return float64(half.WidenF16(s.u16[i]))
 	default:
 		panic("tensor: uninitialized storage")
 	}

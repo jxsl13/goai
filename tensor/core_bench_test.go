@@ -1,6 +1,10 @@
 package tensor
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/jxsl13/goai/internal/half"
+)
 
 // Benchmarks for the remaining L0 hot paths (§base-perf): element access,
 // unravel/offset math, stride computation, tensor creation, allocator get/put,
@@ -214,7 +218,7 @@ func BenchmarkContiguousInnerRows(b *testing.B) {
 func BenchmarkF16ToF32(b *testing.B) {
 	var s float32
 	for i := range b.N {
-		s += f16ToF32(uint16(i))
+		s += half.WidenF16(uint16(i))
 	}
 	_ = s
 }
