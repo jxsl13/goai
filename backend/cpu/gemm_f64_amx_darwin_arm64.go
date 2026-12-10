@@ -97,7 +97,7 @@ func packF64AMXPanel(dst, src []float64, start, width, features, stride int, fea
 	}
 	// The narrower left panels fit the gather's 16-element column block.
 	if width == 16 {
-		strided.GatherMatrix(dst, src, features, width, 1, stride, start*stride)
+		strided.GatherMatrix(dst, src, features, width, width, 1, stride, start*stride)
 		return
 	}
 	for i := range width {
