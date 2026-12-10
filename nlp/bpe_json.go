@@ -95,7 +95,7 @@ func BPEFromJSON(data []byte, opts ...BPEOption) (*BPETokenizer, error) {
 	if err != nil {
 		return nil, err
 	}
-	t, err := newBPE(vocab, merges, opts...)
+	t, err := newBPE(vocab, len(merges), func(i int) string { return merges[i] }, opts...)
 	if err != nil {
 		return nil, err
 	}
