@@ -202,11 +202,11 @@ func quantMoEFromGGUF(cfg MixtralConfig, tensors map[string]gguf.QuantTensor, p 
 		return nil, fmt.Errorf("nlp: Mixtral GGUF %sffn_gate_inp.weight shape %v, want [%d, %d]",
 			p, router.Shape, cfg.Experts, cfg.Dim)
 	}
-	rt, err := router.Dequantize()
+	weights, err := decodeRouterWeights(router)
 	if err != nil {
 		return nil, fmt.Errorf("nlp: GGUF %sffn_gate_inp.weight: %w", p, err)
 	}
-	moe := &QuantMoE{Router: f32Transpose(rt), TopK: cfg.TopK} // [E,dim] → [dim,E]
+	moe := &QuantMoE{Router: weights, TopK: cfg.TopK}
 
 	exps := make([]gguf.QuantTensor, 3)
 	for i, name := range []string{"ffn_gate_exps.weight", "ffn_up_exps.weight", "ffn_down_exps.weight"} {
@@ -351,35 +351,4 @@ func quantRowBytes(ggType uint32, dataLen, rows, cols int) (int, error) {
 		return 0, fmt.Errorf("%d data bytes not divisible into %d blocks", dataLen, totalBlocks)
 	}
 	return cols / be * (dataLen / totalBlocks), nil
-}
-
-// f32Transpose returns the [b, a] F32 transpose of an [a, b] tensor, preserving f32
-// values exactly (transpose2D widens to F64; the quantized pipeline's router must stay
-// at the f32 the file stores so the GGUF path is bit-equal to [QuantizeMixtral]'s
-// f32-cloned router).
-//
-//perfscan:ignore PS6004 invariant-verify class, not a perf finding
-func f32Transpose(t *tensor.Tensor) *tensor.Tensor {
-	a, b := t.Shape()[0], t.Shape()[1]
-	out := tensor.New(tensor.F32, tensor.Shape{b, a})
-	dst := out.Storage().F32()
-	tc := t.Contiguous()
-	switch tc.Dtype() {
-	case tensor.F32:
-		src := tc.Storage().F32()
-		for i := 0; i < a; i++ {
-			row := i * b
-			//perfscan:ignore PS4004 false-positive: transpose strided dst, not contiguous memmove; load-time
-			for j := 0; j < b; j++ {
-				dst[j*a+i] = src[row+j]
-			}
-		}
-	default:
-		for i := 0; i < a; i++ {
-			for j := 0; j < b; j++ {
-				dst[j*a+i] = float32(tc.AtF64(i, j))
-			}
-		}
-	}
-	return out
 }
