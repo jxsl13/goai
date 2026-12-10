@@ -129,3 +129,28 @@ func TestBPEOneBytePieces(t *testing.T) {
 		}
 	}
 }
+
+func TestBPEDecodeAcrossVocabularyEntries(t *testing.T) {
+	// U+0120 (Ġ) is a space in the byte alphabet. A vocabulary supplied
+	// directly by the caller can split its two UTF-8 bytes between IDs.
+	tok, err := NewBPE([]string{"A", "\xc4", "", "\xa0", "é", "界", "\xff", "!"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		ids  []int
+		want string
+	}{
+		{nil, ""},
+		{[]int{0}, "A"},
+		{[]int{-1}, ""},
+		{[]int{1}, ""},
+		{[]int{1, 2, -1, 8, 3, 0}, " A"},
+		{[]int{1, 0, 3, 6, 7}, "A!"},
+		{[]int{0, 4, 5, 7, 1}, "A\xe9!"},
+	} {
+		if got := tok.Decode(tc.ids); got != tc.want {
+			t.Errorf("Decode(%v) = %q, want %q", tc.ids, got, tc.want)
+		}
+	}
+}
