@@ -44,11 +44,9 @@ func SpeculativeSample(target, draft []float64, draftToken int, rng *rand.Rand) 
 // everywhere (⇒ p == q since both sum to 1) the residual is empty and we fall
 // back to sampling the target directly.
 func sampleResidual(p, q []float64, rng *rand.Rand) int {
-	resid := make([]float64, len(p))
 	var sum float64
 	for i := range p {
 		if d := p[i] - q[i]; d > 0 {
-			resid[i] = d
 			sum += d
 		}
 	}
@@ -57,10 +55,14 @@ func sampleResidual(p, q []float64, rng *rand.Rand) int {
 	}
 	u := rng.Float64() * sum
 	var c float64
-	for i, d := range resid {
-		c += d
-		if u < c {
-			return i
+	// Recompute the positive mass during the draw to avoid a vocabulary-sized
+	// buffer. The cumulative sum visits the same entries in the same order.
+	for i := range p {
+		if d := p[i] - q[i]; d > 0 {
+			c += d
+			if u < c {
+				return i
+			}
 		}
 	}
 	return len(p) - 1 // float rounding guard
