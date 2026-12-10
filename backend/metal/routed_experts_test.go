@@ -95,6 +95,24 @@ func TestRoutedQ4KSwiGLU(t *testing.T) {
 			t.Fatalf("output %d = %g, want %g", i, v, want[i])
 		}
 	}
+	t.Run("dense view with offset", func(t *testing.T) {
+		storage := tensor.New(tensor.F32, tensor.Shape{tokens + 2, dim})
+		copy(storage.Storage().F32()[dim:], input)
+		view, err := storage.Slice(0, 1, tokens+1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		y, used, err := (Backend{}).RoutedQ4KSwiGLU(view, experts, hidden, 2)
+		if !used || err != nil {
+			t.Fatalf("offset input: used=%t err=%v", used, err)
+		}
+		if !slices.Equal(y.Storage().F32(), got.Storage().F32()) {
+			t.Fatal("dense offset and strided inputs produced different expert outputs")
+		}
+		if !slices.Equal(storage.Storage().F32()[dim:][:len(input)], input) {
+			t.Fatal("expert reduction modified the caller's activation rows")
+		}
+	})
 	t.Run("concurrent scratch", func(t *testing.T) {
 		zero := tensor.New(tensor.F32, x.Shape())
 		var wg sync.WaitGroup

@@ -6765,8 +6765,7 @@ int mtl_experts_q4k(void *gateW, size_t gateOffset, void *upW, size_t upOffset, 
         id<MTLBuffer> gate, down;
         NSUInteger limit = gDevice.recommendedMaxWorkingSetSize;
         take_expert_buffers(&gate, hiddenBytes, &down, selected*dim*4, limit > workingSet ? limit-workingSet : 0);
-        id<MTLBuffer> out = [gDevice newBufferWithLength:xyBytes options:MTLResourceStorageModeShared];
-        if (!input || !ids || !tiles || !map || !scales || !gate || !down || !out) return 1;
+        if (!input || !ids || !tiles || !map || !scales || !gate || !down) return 1;
         id<MTLCommandBuffer> cmd = [gQueue commandBuffer];
         if (!cmd) return -3;
         if (!encode_expert_mm(cmd,input,(__bridge id<MTLBuffer>)gateW,gateOffset,gate,ids,tiles,tilesCount,dim,hidden,ExpertGate)) return -3;
@@ -6779,7 +6778,9 @@ int mtl_experts_q4k(void *gateW, size_t gateOffset, void *upW, size_t upOffset, 
         [enc setBuffer:down offset:0 atIndex:0];
         [enc setBuffer:map offset:0 atIndex:1];
         [enc setBuffer:scales offset:0 atIndex:2];
-        [enc setBuffer:out offset:0 atIndex:3];
+        // The two input projections precede this reduction. Reuse their
+        // tracked input buffer for the equally sized token-ordered result.
+        [enc setBuffer:input offset:0 atIndex:3];
         [enc setBytes:shape length:sizeof(shape) atIndex:4];
         [enc dispatchThreads:MTLSizeMake((NSUInteger)rows*dim,1,1) threadsPerThreadgroup:MTLSizeMake(256,1,1)];
         [enc endEncoding];
@@ -6787,7 +6788,7 @@ int mtl_experts_q4k(void *gateW, size_t gateOffset, void *upW, size_t upOffset, 
         [cmd waitUntilCompleted];
         if (cmd.status != MTLCommandBufferStatusCompleted) return -4;
         recycle_expert_buffers(gate,down);
-        memcpy(y,out.contents,xyBytes);
+        memcpy(y,input.contents,xyBytes);
         return 0;
     }
 }
