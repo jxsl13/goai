@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"runtime"
+	"slices"
 	"testing"
 
 	"github.com/jxsl13/goai/tensor"
@@ -23,25 +24,33 @@ func TestBF16NativeMixedDecodeMatchesPortableBits(t *testing.T) {
 	if runtime.GOARCH == "arm64" {
 		rowsToTest = append(rowsToTest, 9, 12, 16, 24, 31, 32, 40, 48, 56, 64, 96, 127, 128, 192, 255, 256, 257, 384, 512, 513)
 	}
+	// Every batch is a prefix of the same input. Keep the finite reference
+	// rows already computed for smaller batches, including when -run
+	// selects only some of the subtests.
+	maxRows := slices.Max(rowsToTest)
+	source := make([]float32, maxRows*k)
+	for i := range source {
+		source[i] = float32((i*19)%137-68) / 57
+	}
+	want := make([]float32, 0, maxRows*n)
 	for _, rows := range rowsToTest {
 		t.Run(fmt.Sprint(rows), func(t *testing.T) {
 			x := tensor.New(tensor.F32, tensor.Shape{rows, k})
 			input := x.Storage().F32()
-			for i := range input {
-				input[i] = float32((i*19)%137-68) / 57
-			}
+			copy(input, source[:rows*k])
 			got := make([]float32, rows*n)
 			if !bf16DecodeMixedNative(input, raw, got, rows, n, k) {
 				t.Fatal("mixed decode did not use the native kernel")
 			}
-			for row := range rows {
+			for row := len(want) / n; row < rows; row++ {
 				for col := range n {
 					weights := raw[2*col*k:][:2*k]
-					expected := float32(dotBF16Row(input[row*k:][:k], weights))
-					actual := got[row*n+col]
-					if math.Float32bits(actual) != math.Float32bits(expected) {
-						t.Fatalf("row %d column %d: got bits %08x, want %08x", row, col, math.Float32bits(actual), math.Float32bits(expected))
-					}
+					want = append(want, float32(dotBF16Row(source[row*k:][:k], weights)))
+				}
+			}
+			for i, actual := range got {
+				if math.Float32bits(actual) != math.Float32bits(want[i]) {
+					t.Fatalf("row %d column %d: got bits %08x, want %08x", i/n, i%n, math.Float32bits(actual), math.Float32bits(want[i]))
 				}
 			}
 
