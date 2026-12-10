@@ -3,6 +3,7 @@ package nlp_test
 import (
 	"bytes"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/jxsl13/goai/format/gguf"
@@ -25,6 +26,28 @@ func TestBPEMergeByRank(t *testing.T) {
 	want := []int{0, 3} // a, bc  (rank-0 merge b+c wins over left-first a+b)
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Errorf("encode(abc) = %v, want %v (b+c merges before a+b)", got, want)
+	}
+}
+
+func TestBPEIndexPrecedence(t *testing.T) {
+	for _, size := range []int{8, 1 << 15} {
+		vocab := make([]string, size)
+		copy(vocab, []string{"a", "b", "c", "bc", "ab"})
+		vocab[size-1] = "bc"
+		rules := make([]string, size)
+		copy(rules, []string{"b c", "a b", "b c"})
+		tok, err := nlp.NewBPE(vocab, rules, func(tok *nlp.BPETokenizer) {
+			// Options can read both completed indexes.
+			if got := tok.Encode("abc"); !slices.Equal(got, []int{0, size - 1}) {
+				t.Fatalf("size %d: got %v", size, got)
+			}
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := tok.Decode([]int{size - 1}); got != "bc" {
+			t.Fatalf("size %d: decoded %q", size, got)
+		}
 	}
 }
 

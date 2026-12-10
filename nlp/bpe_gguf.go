@@ -5,6 +5,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"sync"
 	"unicode/utf8"
 	"unsafe"
 )
@@ -79,23 +80,32 @@ func newBPE(vocab []string, merges []string, opts ...BPEOption) (*BPETokenizer, 
 	if len(vocab) == 0 {
 		return nil, fmt.Errorf("nlp: BPE needs a non-empty vocabulary")
 	}
-	t := &BPETokenizer{
-		vocab:     make(map[string]int, len(vocab)),
-		decoder:   vocab,
-		mergeRank: make(map[[2]string]int, len(merges)),
-	}
-	for id, tok := range vocab {
-		t.vocab[tok] = id
-	}
-	for i, m := range merges {
-		l, r, ok := strings.Cut(m, " ")
-		if !ok {
-			continue // no separator: a malformed merge that the {left,right} lookup can never match
+	t := &BPETokenizer{decoder: vocab}
+	buildVocab := func() {
+		t.vocab = make(map[string]int, len(vocab))
+		for id, tok := range vocab {
+			t.vocab[tok] = id
 		}
-		key := [2]string{l, r}
-		if _, dup := t.mergeRank[key]; !dup {
-			t.mergeRank[key] = i // earlier = higher priority
+	}
+	buildRanks := func() {
+		t.mergeRank = make(map[[2]string]int, len(merges))
+		// Insert earlier rules last so they win when a pair appears twice.
+		for i := len(merges) - 1; i >= 0; i-- {
+			l, r, ok := strings.Cut(merges[i], " ")
+			if ok {
+				t.mergeRank[[2]string{l, r}] = i
+			}
 		}
+	}
+	// The two indexes are independent. Build large tables concurrently.
+	if len(vocab) >= 1<<15 && len(merges) >= 1<<15 {
+		var wg sync.WaitGroup
+		wg.Go(buildVocab)
+		buildRanks()
+		wg.Wait()
+	} else {
+		buildVocab()
+		buildRanks()
 	}
 	for _, o := range opts {
 		o(t)
