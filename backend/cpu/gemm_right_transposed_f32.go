@@ -31,6 +31,20 @@ func matmulRightTransposedF32(a, b, out *tensor.Tensor, m, k, n int) bool {
 	}
 	x, weights, dst := a.Storage().F32()[a.Offset():], b.Storage().F32()[b.Offset():], out.Storage().F32()
 	lda, ldb := a.Strides()[0], b.Strides()[1]
+	if !checkpointNarrowF32(x, weights, dst, m, k, n, lda, ldb) {
+		portableCheckpointRows(x, weights, dst, m, k, n, lda, ldb)
+	}
+	// Use the materialized kernel for NaNs because the operand order of
+	// floating-point instructions can change which payload survives.
+	for _, v := range dst[:m*n] {
+		if math.IsNaN(float64(v)) {
+			return false
+		}
+	}
+	return true
+}
+
+func portableCheckpointRows(x, weights, dst []float32, m, k, n, lda, ldb int) {
 	// Assign disjoint spans of output columns. Each sum keeps the original
 	// feature order, including when two rows share a weight load.
 	const columns = 16
@@ -83,14 +97,6 @@ func matmulRightTransposedF32(a, b, out *tensor.Tensor, m, k, n int) bool {
 			}
 		}
 	})
-	// Use the materialized kernel for NaNs because the operand order of
-	// floating-point instructions can change which payload survives.
-	for _, v := range dst[:m*n] {
-		if math.IsNaN(float64(v)) {
-			return false
-		}
-	}
-	return true
 }
 
 // portableCheckpointTwoRows converts each checkpoint weight once for both rows.
