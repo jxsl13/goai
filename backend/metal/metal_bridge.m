@@ -12454,8 +12454,9 @@ static int ensure_gpt_objective_graph(
             upstream = attentionBackward.dX;
         }
 
-        // Keep the compact [seq, seq] FP32 mask within 4 MiB and at most one eighth of [seq, vocab].
-        if (seq >= 256 && seq <= 1024 && vocab >= 8192) {
+        // Short packed training sessions also consume the compact gradient directly.
+        // The [seq, seq] mask stays within 4 MiB and one eighth of [seq, vocab].
+        if ((seq >= 256 || packedQKV) && seq <= 1024 && vocab >= 8192) {
             // Each token position sums the upstream rows with the same ID in a fixed order.
             MPSGraphTensor* column = [g reshapeTensor:tokenIndices withShape:@[@(seq), @1] name:nil];
             MPSGraphTensor* matches = [g equalWithPrimaryTensor:column secondaryTensor:tokenIndices name:nil];
@@ -13059,7 +13060,8 @@ uintptr_t mtl_gpt_adamw_session_new(
     }
     @autoreleasepool {
         // Full steps with six to eight blocks benefit over a wider range of FFN sizes.
-        bool packedQKV = seq == 256 && dim == 256 && heads == 4 &&
+        bool packedQKV = seq >= 32 && seq <= 256 && (seq == 256 || depth >= 6) &&
+                         dim == 256 && heads == 4 &&
                          (hidden == 1024 || (depth >= 6 && hidden >= dim && hidden <= 8 * dim)) &&
                          vocab >= 8192 && vocab <= 32768 && [gDevice.name isEqualToString:@"Apple M2 Pro"];
         int slot = ensure_gpt_objective_graph(depth, seq, ctx, vocab, dim, hidden, heads, packedQKV);
