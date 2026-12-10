@@ -54,14 +54,6 @@ func SpeculativeGenerate(target, draft Stepper, prompt []int, maxNew, lookahead 
 	}
 	lastTok := prompt[pos]
 
-	dist := func(logits []float32) []float64 {
-		buf := make([]float64, len(logits))
-		for i, x := range logits {
-			buf[i] = float64(x)
-		}
-		return s.Dist(buf)
-	}
-
 	gen := 0
 	for gen < maxNew {
 		k := lookahead
@@ -78,13 +70,21 @@ func SpeculativeGenerate(target, draft Stepper, prompt []int, maxNew, lookahead 
 		//    proposal distribution q_i. One extra Step keeps the draft cache complete on full accept.
 		window := make([]int, 1, k)
 		window[0] = lastTok
-		qs := make([][]float64, 0, k-1)
+		greedy := s.Temperature <= 0
+		var qs [][]float64
+		if !greedy {
+			qs = make([][]float64, 0, k-1)
+		}
 		for i := 0; i < k-1; i++ {
 			lg, err := draft.Step(window[i], pos+i)
 			if err != nil {
 				return nil, stats, err
 			}
-			q := dist(lg)
+			if greedy {
+				window = append(window, argmaxF32(lg))
+				continue
+			}
+			q := speculativeDist(s, lg)
 			qs = append(qs, q)
 			window = append(window, sampleFrom(q, rng))
 		}
@@ -97,12 +97,7 @@ func SpeculativeGenerate(target, draft Stepper, prompt []int, maxNew, lookahead 
 		if err != nil {
 			return nil, stats, err
 		}
-		ps := make([][]float64, k)
-		for i := range k {
-			ps[i] = dist(tl[i*target.Vocab() : (i+1)*target.Vocab()])
-		}
-		// 3. accept/reject → 1..k tokens, each target-distributed.
-		acc := nlp.SpeculativeRun(ps, qs, window[1:], rng)
+		acc := verifyWindow(s, tl, target.Vocab(), qs, window[1:], rng)
 		stats.Proposed += k - 1
 		stats.Accepted += len(acc) - 1
 		// window KVs sit at pos..pos+k-1; verified = lastTok + the accepted drafts.
@@ -117,6 +112,35 @@ func SpeculativeGenerate(target, draft Stepper, prompt []int, maxNew, lookahead 
 		}
 	}
 	return out, stats, nil
+}
+
+// A greedy draft and target both assign all probability to one token. The
+// first mismatch emits the target token, and a full match earns one bonus.
+func verifyWindow(s *nlp.Sampler, logits []float32, vocab int, draft [][]float64, guesses []int, rng *rand.Rand) []int {
+	if s.Temperature <= 0 {
+		accepted := make([]int, 0, len(guesses)+1)
+		for i := range len(guesses) + 1 {
+			token := argmaxF32(logits[i*vocab : (i+1)*vocab])
+			accepted = append(accepted, token)
+			if i < len(guesses) && token != guesses[i] {
+				break
+			}
+		}
+		return accepted
+	}
+	target := make([][]float64, len(guesses)+1)
+	for i := range target {
+		target[i] = speculativeDist(s, logits[i*vocab:(i+1)*vocab])
+	}
+	return nlp.SpeculativeRun(target, draft, guesses, rng)
+}
+
+func speculativeDist(s *nlp.Sampler, logits []float32) []float64 {
+	values := make([]float64, len(logits))
+	for i, x := range logits {
+		values[i] = float64(x)
+	}
+	return s.Dist(values)
 }
 
 // sampleFrom draws an index from a probability distribution.
