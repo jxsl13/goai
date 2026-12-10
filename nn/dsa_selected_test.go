@@ -2,6 +2,8 @@ package nn
 
 import (
 	"math"
+	"slices"
+	"sort"
 	"testing"
 
 	"github.com/jxsl13/goai/tensor"
@@ -60,5 +62,107 @@ func TestDSASelectedAttentionMatchesDenseMask(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestDSASmallRankingCutoff(t *testing.T) {
+	const self = 79
+	for _, test := range []struct {
+		name  string
+		score func(int) float64
+		fast  bool
+	}{
+		{"increasing", func(j int) float64 { return float64(j) }, true},
+		{"decreasing", func(j int) float64 { return float64(-j) }, true},
+		{"tie above cutoff", func(j int) float64 {
+			if j < 2 {
+				return 100
+			}
+			return float64(-j)
+		}, true},
+		{"tie across cutoff", func(j int) float64 {
+			if j < 6 {
+				return 100
+			}
+			return 0
+		}, false},
+		{"NaN at self", func(j int) float64 {
+			if j == self {
+				return math.NaN()
+			}
+			return float64(j)
+		}, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			candidates := make([]dsaRank, self+1)
+			for j := range candidates {
+				candidates[j] = dsaRank{j, test.score(j)}
+			}
+			got := make([]int, self+1)
+			if fast := dsaSelectSmall(candidates, 8, got, self); fast != test.fast {
+				t.Fatalf("used short selection = %t, want %t", fast, test.fast)
+			}
+			for j, c := range candidates {
+				if c.j != j || math.Float64bits(c.s) != math.Float64bits(test.score(j)) {
+					t.Fatalf("modified candidate %d", j)
+				}
+			}
+			if !test.fast {
+				for _, mark := range got {
+					if mark != 0 {
+						t.Fatal("marked candidate before fallback")
+					}
+				}
+				return
+			}
+			sort.Slice(candidates, func(i, j int) bool { return candidates[i].s > candidates[j].s })
+			want := make([]int, self+1)
+			remaining := 7
+			for _, c := range candidates {
+				if c.j != self {
+					want[c.j] = self
+					remaining--
+					if remaining == 0 {
+						break
+					}
+				}
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("selected marks %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+func TestDSARankScoresMatchesOrderedDots(t *testing.T) {
+	weights := []float64{1, -0.75, 0.125}
+	for _, rows := range []int{1, 7, 8, 9, 17} {
+		for _, dim := range []int{0, 1, 7, 16, 65} {
+			width := len(weights) * dim
+			query, keys := make([]float64, width), make([]float64, rows*width)
+			for i := range query {
+				query[i] = math.Sin(float64(i*5 + 3))
+			}
+			for i := range keys {
+				keys[i] = math.Cos(float64(i*7 - 1))
+			}
+			got := make([]dsaRank, rows)
+			dsaRankScores(got, query, keys, weights, width, dim)
+			for j, c := range got {
+				var want float64
+				for h, weight := range weights {
+					var dot float64
+					for i := 0; i < dim; i++ {
+						dot += query[h*dim+i] * keys[j*width+h*dim+i]
+					}
+					if dot > 0 {
+						want += weight * dot
+					}
+				}
+				if c.j != j || math.Float64bits(c.s) != math.Float64bits(want) {
+					t.Fatalf("rows=%d dim=%d key=%d: got %+v, want %g", rows, dim, j, c, want)
+				}
+			}
+		}
 	}
 }

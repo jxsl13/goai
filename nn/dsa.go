@@ -62,18 +62,14 @@ func DSAAttention(q, k, v, qIdx, kIdx *tensor.Tensor, w []float64, heads, topK i
 			selected = dsaSelectedRows(dsaRows(k), dsaRows(v), dm, scale)
 		}
 	}
-	type ranked struct {
-		j int
-		s float64
-	}
 	idxWidth := qIdx.Shape()[1]
 	parallelRows(seq, seq*dm, func(lo, hi int) {
 		scores := make([]float64, seq)
-		var rank []ranked
+		var rank []dsaRank
 		var selectedAt, positions []int
 		var result []float64
 		if needsRanking && hi > topK {
-			rank = make([]ranked, hi)
+			rank = make([]dsaRank, hi)
 			selectedAt = make([]int, hi)
 		}
 		if selected != nil && (topK == 1 || topK <= hi/2) {
@@ -92,32 +88,20 @@ func DSAAttention(q, k, v, qIdx, kIdx *tensor.Tensor, w []float64, heads, topK i
 			default:
 				qrow := queryIndex[i*idxWidth:][:idxWidth]
 				candidates := rank[:i+1]
-				for j := range candidates {
-					krow := keyIndex[j*idxWidth:][:idxWidth]
-					var score float64
-					for h, weight := range w {
-						base := h * idxDim
-						var dot float64
-						for d := range idxDim {
-							dot += qrow[base+d] * krow[base+d]
+				dsaRankScores(candidates, qrow, keyIndex, w, idxWidth, idxDim)
+				selectedAt[i] = i
+				if !dsaSelectSmall(candidates, topK, selectedAt, i) {
+					sort.Slice(candidates, func(a, b int) bool { return candidates[a].s > candidates[b].s })
+					remaining := topK - 1
+					for _, candidate := range candidates {
+						if candidate.j == i {
+							continue
 						}
-						if dot > 0 {
-							score += weight * dot
+						selectedAt[candidate.j] = i
+						remaining--
+						if remaining == 0 {
+							break
 						}
-					}
-					candidates[j] = ranked{j, score}
-				}
-				sort.Slice(candidates, func(a, b int) bool { return candidates[a].s > candidates[b].s })
-				selectedAt[i] = i // the query itself always has a place
-				remaining := topK - 1
-				for _, candidate := range candidates {
-					if candidate.j == i {
-						continue
-					}
-					selectedAt[candidate.j] = i
-					remaining--
-					if remaining == 0 {
-						break
 					}
 				}
 				keep = func(j int) bool { return selectedAt[j] == i }
@@ -148,6 +132,102 @@ func DSAAttention(q, k, v, qIdx, kIdx *tensor.Tensor, w []float64, heads, topK i
 		}
 	})
 	return out, nil
+}
+
+type dsaRank struct {
+	j int
+	s float64
+}
+
+// dsaRankScores reuses each query feature across eight independent key dots.
+// Every key keeps its ascending feature and head accumulation order.
+func dsaRankScores(candidates []dsaRank, query, keys, weights []float64, width, headWidth int) {
+	j := 0
+	for ; j+8 <= len(candidates); j += 8 {
+		var sums [8]float64
+		for h, weight := range weights {
+			base := h * headWidth
+			off := j*width + base
+			k0 := keys[off:][:headWidth]
+			k1 := keys[off+width:][:headWidth]
+			k2 := keys[off+2*width:][:headWidth]
+			k3 := keys[off+3*width:][:headWidth]
+			k4 := keys[off+4*width:][:headWidth]
+			k5 := keys[off+5*width:][:headWidth]
+			k6 := keys[off+6*width:][:headWidth]
+			k7 := keys[off+7*width:][:headWidth]
+			var s0, s1, s2, s3, s4, s5, s6, s7 float64
+			for f, x := range query[base:][:headWidth] {
+				s0 += x * k0[f]
+				s1 += x * k1[f]
+				s2 += x * k2[f]
+				s3 += x * k3[f]
+				s4 += x * k4[f]
+				s5 += x * k5[f]
+				s6 += x * k6[f]
+				s7 += x * k7[f]
+			}
+			for lane, dot := range [8]float64{s0, s1, s2, s3, s4, s5, s6, s7} {
+				if dot > 0 {
+					sums[lane] += weight * dot
+				}
+			}
+		}
+		for lane, score := range sums {
+			candidates[j+lane] = dsaRank{j + lane, score}
+		}
+	}
+	for ; j < len(candidates); j++ {
+		krow := keys[j*width:][:width]
+		var score float64
+		for h, weight := range weights {
+			base := h * headWidth
+			var dot float64
+			for d := range headWidth {
+				dot += query[base+d] * krow[base+d]
+			}
+			if dot > 0 {
+				score += weight * dot
+			}
+		}
+		candidates[j] = dsaRank{j, score}
+	}
+}
+
+// dsaSelectSmall marks the best topK-1 non-self positions when membership is
+// unambiguous. Keep one extra score to detect a tied cutoff, and leave the
+// input untouched so the ordinary sort can resolve ties or unordered scores.
+func dsaSelectSmall(candidates []dsaRank, topK int, selectedAt []int, self int) bool {
+	const limit = 16
+	if topK > limit || topK > len(candidates)/4 {
+		return false
+	}
+	var best [limit]dsaRank
+	n := 0
+	for _, c := range candidates {
+		if math.IsNaN(c.s) {
+			return false
+		}
+		if c.j == self || n == topK && c.s <= best[n-1].s {
+			continue
+		}
+		if n < topK {
+			n++
+		}
+		j := n - 1
+		for j > 0 && c.s > best[j-1].s {
+			best[j] = best[j-1]
+			j--
+		}
+		best[j] = c
+	}
+	if best[topK-2].s == best[topK-1].s {
+		return false
+	}
+	for _, c := range best[:topK-1] {
+		selectedAt[c.j] = self
+	}
+	return true
 }
 
 type dsaProjectSelected func(query []float64, positions []int, off int, scores, result []float64) bool
