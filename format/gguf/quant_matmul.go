@@ -544,20 +544,6 @@ func qMatMul(x *tensor.Tensor, weight []byte, qt QuantType, n, k int, allowF32 b
 		// dtype switch is hoisted out of the mi loop (loop-invariant). M1 decode is unaffected
 		// (the tail handles m<8).
 		//
-		// THE f32->f64 CONVERSIONS ARE NOT A COST — MEASURED, AND THE ATTEMPT LOST. This loop
-		// converts eight activation elements and one weight element per step, and it runs once
-		// per OUTPUT COLUMN, so an f32 activation matrix is converted n times over. Pre-widening
-		// it once into an m*k f64 buffer removes all of that and measured WORSE:
-		// BenchmarkQuantMamba2Prefill_512 273.5 to 284.1 ms, +3.9%, with decode flat. The loop
-		// is LOAD-bound, so doubling the activation bytes costs more than the conversions saved;
-		// a widening instruction rides in the load pipeline and is close to free.
-		//
-		// The lever that follows from that, and is NOT taken here: blocking over the OUTPUT
-		// COLUMN. Each step reads eight activation elements and one weight element to do eight
-		// FMAs; dequantizing two weight rows per call and computing two outputs per activation
-		// group would give sixteen FMAs for the same eight activation loads. It restructures the
-		// per-column fan-out unit rather than the loop body, so it wants its own round against
-		// the digest this file already carries.
 		switch {
 		case xf32 != nil:
 			mi := 0
@@ -652,28 +638,10 @@ func qMatMul(x *tensor.Tensor, weight []byte, qt QuantType, n, k int, allowF32 b
 			}
 		}
 	}
-	// THREE OUTPUT COLUMNS PER PASS. The eight-row jam reads eight activation elements and
-	// one weight element to do eight FMAs, and it runs once per output column — the
-	// activation matrix is streamed n times and the loop is LOAD-bound, which is why
-	// pre-widening it to f64 measured WORSE (see the note above). Three weight rows per
-	// pass give twenty-four FMAs for the same eight activation loads.
-	//
-	// THREE BECAUSE IT WAS SWEPT: at 2, 3 and 4 columns BenchmarkQuantMamba2Prefill_512
-	// read 237.2, 220.3 and 261.3 ms against 270.8 serial-per-column, so four already
-	// spills — twenty-four accumulators fit and thirty-two do not. Passing the scratch
-	// rows as NAMED parameters rather than a slice of slices is worth another 4%: the
-	// swept forms used sc[c][ki] and measured 237.2 at two columns where the named form
-	// measures 222.5.
-	//
-	// BIT-IDENTICAL: every output keeps its OWN accumulator summing ascending ki over the
-	// same operands, exactly as three separate calls produced.
+	// Decode three output columns together so the activation loads serve
+	// three independent dot products. The eight-row kernel and its shorter
+	// tail both accumulate each output in ascending feature order.
 	process3 := func(sa, sb, scc []float32, ni int) {
-		if xf32 == nil || m < 8 {
-			process(sa, ni)
-			process(sb, ni+1)
-			process(scc, ni+2)
-			return
-		}
 		dequantInto(sa, ni+0)
 		dequantInto(sb, ni+1)
 		dequantInto(scc, ni+2)
@@ -765,54 +733,32 @@ func qMatMul(x *tensor.Tensor, weight []byte, qt QuantType, n, k int, allowF32 b
 			outf[mi*n+ni+2] = float32(t2)
 		}
 	}
-	nw := runtime.GOMAXPROCS(0)
-	if nw > n {
-		nw = n
-	}
-	if nw <= 1 || m*n*k < 1<<20 {
-		// One reusable backing allocation owns the three fixed row lanes needed by
-		// process3. Output-column count therefore does not change scratch allocations.
-		scratchSet := make([]float32, 3*k)
-		scratch := scratchSet[:k]
-		sb := scratchSet[k : 2*k]
-		sc := scratchSet[2*k:]
-		ni := 0
-		for ; ni+3 <= n; ni += 3 {
-			process3(scratch, sb, sc, ni)
+	work := func(lo, hi int) {
+		// The three-column kernel consumes the same activation rows for all
+		// three sums, including its tail of fewer than eight input rows.
+		columns := 1
+		if xf32 != nil && hi-lo >= 3 {
+			columns = 3
 		}
-		for ; ni < n; ni++ {
-			process(scratch, ni)
-		}
-		return out, nil
-	}
-	//perfscan:ignore PS3011 stale line past EOF; already-optimized fused quant matmul
-	csz := (n + nw - 1) / nw
-	var wg sync.WaitGroup
-	for c := 0; c < nw; c++ {
-		lo := c * csz
-		if lo >= n {
-			break
-		}
-		hi := lo + csz
-		if hi > n {
-			hi = n
-		}
-		wg.Add(1)
-		go func(lo, hi int) {
-			defer wg.Done()
-			scratchSet := make([]float32, 3*k)
-			scratch := scratchSet[:k]
-			sb := scratchSet[k : 2*k]
-			sc := scratchSet[2*k:]
-			ni := lo
-			for ; ni+3 <= hi; ni += 3 {
-				process3(scratch, sb, sc, ni)
+		buf, holder := borrowQuantScratch(columns * k)
+		defer releaseQuantScratch(holder)
+		row := buf[:k]
+		col := lo
+		if columns == 3 {
+			second, third := buf[k:2*k], buf[2*k:]
+			for ; col+3 <= hi; col += 3 {
+				process3(row, second, third, col)
 			}
-			for ; ni < hi; ni++ {
-				process(scratch, ni)
-			}
-		}(lo, hi)
+		}
+		for ; col < hi; col++ {
+			process(row, col)
+		}
 	}
-	wg.Wait()
+	// The eight-row kernel needs more work to amortize a parallel call.
+	if xf32 != nil && m >= 8 && m*n*k < 1<<18 {
+		work(0, n)
+	} else {
+		qmatmulParallelChunks(n, m*k, work)
+	}
 	return out, nil
 }

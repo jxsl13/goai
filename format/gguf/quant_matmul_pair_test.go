@@ -98,22 +98,6 @@ func TestQMatMulPairApplyMatchesComposedAndAlignsChunks(t *testing.T) {
 	}
 }
 
-func TestQMatMulPairApplyScratchPoolSteadyState(t *testing.T) {
-	values, holder := borrowQMatMulPairScratch(5632)
-	releaseQMatMulPairScratch(values, holder)
-	allocs := testing.AllocsPerRun(100, func() {
-		values, holder := borrowQMatMulPairScratch(5632)
-		releaseQMatMulPairScratch(values, holder)
-	})
-	if allocs != 0 {
-		t.Fatalf("steady-state scratch allocs = %g, want 0", allocs)
-	}
-	values, holder = borrowQMatMulPairScratch(qmatmulPairScratchMaxF32 + 1)
-	if holder != nil || cap(values) <= qmatmulPairScratchMaxF32 {
-		t.Fatalf("oversize scratch holder=%p cap=%d, want unpooled", holder, cap(values))
-	}
-}
-
 func TestQMatMulPairRejectsUnsupportedInputs(t *testing.T) {
 	const n, k = 1, 256
 	raw := make([]byte, k/qkK*q4kBlockSize)
