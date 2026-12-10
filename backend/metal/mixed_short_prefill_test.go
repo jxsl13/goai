@@ -87,6 +87,14 @@ func TestMixedShortPrefillPreservesExpandedPath(t *testing.T) {
 				}
 				return y[:m*g.n]
 			}
+			// These batches read the raw weights even before the combined expansion is filled.
+			coldShort := make(map[int][]float32)
+			for _, m := range []int{2, 7, 8, 9, 15, 16, 17, 23} {
+				coldShort[m] = project(m, true)
+			}
+			if g.ready.Load() != 0 {
+				t.Fatal("short projections published expansion readiness")
+			}
 			abandoned, err := NewRecorder()
 			if err != nil {
 				t.Fatal(err)
@@ -121,6 +129,11 @@ func TestMixedShortPrefillPreservesExpandedPath(t *testing.T) {
 			}
 			if !slices.Equal(cold, want[:len(cold)]) {
 				t.Fatal("first short prompt differs from the longer MPS reference")
+			}
+			for m, got := range coldShort {
+				if !slices.Equal(got, want[:len(got)]) {
+					t.Fatalf("rows %d differ from the expanded reference", m)
+				}
 			}
 			for _, m := range []int{24, 31, 32} {
 				got := project(m, true)

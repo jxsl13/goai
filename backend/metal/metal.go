@@ -755,11 +755,12 @@ type pendingQGroup struct {
 // resident quantized weights for the established decode path and owns one budgeted f16 expansion
 // whose columns preserve the segment order. The current user is mixed Q4_K/Q6_K QKV prefill.
 type ResidentQGroup struct {
-	segments [3]*ResidentQWeight
-	handle   unsafe.Pointer // retained combined f16 MTLBuffer (nil after Close)
-	n, k     int
-	ready    atomic.Uint32
-	cleanup  runtime.Cleanup
+	segments     [3]*ResidentQWeight
+	handle       unsafe.Pointer // retained combined f16 MTLBuffer (nil after Close)
+	n, k         int
+	ready        atomic.Uint32
+	cleanup      runtime.Cleanup
+	shortPrefill bool
 }
 
 // NewResidentQGroup reserves one combined f16 expansion for three Q4_K/Q6_K weights with a common
@@ -797,6 +798,8 @@ func NewResidentQGroup(weights ...*ResidentQWeight) (*ResidentQGroup, error) {
 	}
 	g := &ResidentQGroup{handle: h, n: n, k: k}
 	copy(g.segments[:], weights)
+	g.shortPrefill = n >= 512 && weights[0].n%8 == 0 && weights[1].n%8 == 0 && weights[2].n%8 == 0 &&
+		C.mtl_prepare_short_mixed_qkv() != 0
 	g.cleanup = runtime.AddCleanup(g, func(p unsafe.Pointer) { C.mtl_qgroup_free(p) }, h)
 	return g, nil
 }
@@ -5395,15 +5398,20 @@ func (r *Recorder) GatedFFNAdd(x *DeviceBuffer, gu, down *ResidentQWeight, resid
 	return true, nil
 }
 
+// SupportsShortPrefill reports whether the group can project batches of 2–23 rows directly.
+func (g *ResidentQGroup) SupportsShortPrefill() bool {
+	return g != nil && g.handle != nil && g.shortPrefill
+}
+
 // QMatMulResidentGroup projects three quantized weight segments into a common output.
-// The group uses a combined f16 expansion. Repeated short M2 batches can read
-// the original quantized segments directly.
+// Eligible short M2 batches read the quantized segments directly. Larger
+// batches use the combined f16 expansion.
 func (r *Recorder) QMatMulResidentGroup(x *DeviceBuffer, g *ResidentQGroup, o *DeviceBuffer, m int) error {
 	if g == nil || g.handle == nil {
 		return fmt.Errorf("metal: Recorder mixed qgroup is nil/closed")
 	}
-	if m < 24 {
-		return fmt.Errorf("metal: Recorder mixed qgroup requires measured prefill M>=24, got %d", m)
+	if m < 2 || (m < 24 && !g.SupportsShortPrefill()) {
+		return fmt.Errorf("metal: Recorder mixed qgroup does not support prefill size, got %d", m)
 	}
 	if x.n < m*g.k || o.n < m*g.n {
 		return fmt.Errorf("metal: Recorder mixed qgroup shape mismatch: x=%d (want %d) o=%d (want %d)", x.n, m*g.k, o.n, m*g.n)
@@ -5422,7 +5430,10 @@ func (r *Recorder) QMatMulResidentGroup(x *DeviceBuffer, g *ResidentQGroup, o *D
 	// the expansion. Its setup affects the latency of subsequent batch sizes.
 	want := qGroupExpanded
 	direct := C.int(0)
-	if m <= 32 {
+	if m < 24 {
+		want = 0
+		direct = 1
+	} else if m <= 32 {
 		want |= qGroupShortPrefill
 		if ready&want == want {
 			direct = 1
