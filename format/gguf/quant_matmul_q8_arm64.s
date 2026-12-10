@@ -87,3 +87,76 @@ decode_block:
 	SUBS $1, R7, R7
 	BNE decode_block
 	RET
+
+#define DEQUANT_Q8_SECOND(SRC) \
+	VTBL V24.B16, [SRC.B16], V4.B16; \
+	VTBL V25.B16, [SRC.B16], V5.B16; \
+	VTBL V26.B16, [SRC.B16], V6.B16; \
+	VTBL V27.B16, [SRC.B16], V7.B16; \
+	WORD $0x4f28e484 /* SCVTF V4.4S, V4.4S, #24 */; \
+	WORD $0x4f28e4a5 /* SCVTF V5.4S, V5.4S, #24 */; \
+	WORD $0x4f28e4c6 /* SCVTF V6.4S, V6.4S, #24 */; \
+	WORD $0x4f28e4e7 /* SCVTF V7.4S, V7.4S, #24 */; \
+	WORD $0x6e3ddc84 /* FMUL V4.4S, V4.4S, V29.4S */; \
+	WORD $0x6e3ddca5 /* FMUL V5.4S, V5.4S, V29.4S */; \
+	WORD $0x6e3ddcc6 /* FMUL V6.4S, V6.4S, V29.4S */; \
+	WORD $0x6e3ddce7 /* FMUL V7.4S, V7.4S, V29.4S */
+
+// V16 and V17 each accumulate one weight row, with one lane per input.
+// The two FP32 operands have an exact FP64 product, so FMLA preserves the
+// scalar rounding while adding in the original feature order.
+#define DOT_Q8_TILE4(LO0, HI0, LO1, HI1) \
+	WORD LO0; WORD LO1; \
+	VLD1.P 32(R0), [V20.D2, V21.D2]; \
+	WORD $0x4fcc1290; /* FMLA V16.2D, V20.2D, V12.D[0] */ \
+	WORD $0x4fcd1291; /* FMLA V17.2D, V20.2D, V13.D[0] */ \
+	WORD $0x4fcc1ab0; /* FMLA V16.2D, V21.2D, V12.D[1] */ \
+	WORD $0x4fcd1ab1; \
+	WORD HI0; WORD HI1; \
+	VLD1.P 32(R0), [V20.D2, V21.D2]; \
+	WORD $0x4fcc1290; /* FMLA V16.2D, V20.2D, V12.D[0] */ \
+	WORD $0x4fcd1291; /* FMLA V17.2D, V20.2D, V13.D[0] */ \
+	WORD $0x4fcc1ab0; /* FMLA V16.2D, V21.2D, V12.D[1] */ \
+	WORD $0x4fcd1ab1
+
+// FCVTL then FCVTL2 widen the low and high halves of each weight vector.
+#define DOT_Q8_TILE16(A, B) \
+	DEQUANT_Q8(A); DEQUANT_Q8_SECOND(B); \
+	DOT_Q8_TILE4($0x0e61790c, $0x4e61790c, $0x0e61788d, $0x4e61788d); \
+	DOT_Q8_TILE4($0x0e61792c, $0x4e61792c, $0x0e6178ad, $0x4e6178ad); \
+	DOT_Q8_TILE4($0x0e61794c, $0x4e61794c, $0x0e6178cd, $0x4e6178cd); \
+	DOT_Q8_TILE4($0x0e61796c, $0x4e61796c, $0x0e6178ed, $0x4e6178ed)
+
+// func dotQ8TileExactNeon(x *float64, raw0, raw1 *byte, f16 *float32, indexes *byte, blocks int) (a, b, c, d float32)
+TEXT ·dotQ8TileExactNeon(SB), NOSPLIT, $0-64
+	MOVD x+0(FP), R0
+	MOVD raw0+8(FP), R1
+	MOVD raw1+16(FP), R8
+	MOVD f16+24(FP), R2
+	MOVD indexes+32(FP), R3
+	MOVD blocks+40(FP), R7
+	VLD1 (R3), [V24.B16, V25.B16, V26.B16, V27.B16]
+	VEOR V16.B16, V16.B16, V16.B16
+	VEOR V17.B16, V17.B16, V17.B16
+exact_tile_block:
+	MOVHU (R1), R5
+	ADD R5<<2, R2, R5
+	VLD1R (R5), [V28.S4]
+	ADD $2, R1, R5
+	VLD1 (R5), [V0.B16, V1.B16]
+	MOVHU (R8), R5
+	ADD R5<<2, R2, R5
+	VLD1R (R5), [V29.S4]
+	ADD $2, R8, R5
+	VLD1 (R5), [V2.B16, V3.B16]
+	DOT_Q8_TILE16(V0, V2)
+	DOT_Q8_TILE16(V1, V3)
+	ADD $34, R1, R1
+	ADD $34, R8, R8
+	SUBS $1, R7, R7
+	BNE exact_tile_block
+	WORD $0x0e616a0c // FCVTN V12.2S, V16.2D
+	WORD $0x0e616a2d // FCVTN V13.2S, V17.2D
+	MOVD $a+48(FP), R6
+	VST1 [V12.S2, V13.S2], (R6)
+	RET

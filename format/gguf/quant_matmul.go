@@ -46,6 +46,10 @@ var dotQ4KRowFn = dotQ4_KRow
 // q4kTwoInputsNative shares decoded weights between two independent F32 row dots.
 var q4kTwoInputsNative func(input []float32, weight []byte, output []float32, n, k, rowBytes int) bool
 
+// q8TwoInputsNative preserves ordered FP64 accumulation while sharing decoded
+// Q8_0 weights and activation loads across two input and output rows.
+var q8TwoInputsNative func(input []float32, weight []byte, output []float32, n, k, rowBytes int) bool
+
 func dotQ4KPairRow(row []float32, raw0, raw1 []byte, k int) (float64, float64) {
 	return dotQ4KRowFn(row, raw0, k), dotQ4KRowFn(row, raw1, k)
 }
@@ -327,6 +331,11 @@ func qMatMul(x *tensor.Tensor, weight []byte, qt QuantType, n, k int, allowF32 b
 		return out, nil
 	}
 	if qt == BF16 && m >= 3 && xf32 != nil && bf16DecodeMixedNative(xf32, weight, outf, m, n, k) {
+		return out, nil
+	}
+
+	if qt == Q8_0 && m == 2 && xf32 != nil && q8TwoInputsNative != nil &&
+		q8TwoInputsNative(xf32, weight, outf, n, k, rowBytes) {
 		return out, nil
 	}
 
