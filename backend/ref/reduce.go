@@ -2,10 +2,10 @@ package ref
 
 import (
 	"fmt"
-	"github.com/jxsl13/goai/internal/parallel"
 	"math"
 
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/internal/parallel"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -13,9 +13,6 @@ import (
 // F32 inputs, narrowing only the final result — this is §V10 ACCUM, which keeps
 // f32 sums from drifting with large reduction length. Attrs: "axes" []int
 // (absent → reduce all), "keepdims" bool. argmax uses "axis" int (absent → flat).
-
-// reduceAllAxis marks "no axis given" for argmax.
-const reduceAllAxis = math.MinInt
 
 // reducedShape computes the output shape and a map from input axis → output-axis
 // position (-1 = omitted). reduced[ax] marks axes being reduced.
@@ -267,131 +264,98 @@ func argmaxKernel(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs
 		return nil, fmt.Errorf("ref: argmax wants 1 input, got %d", len(in))
 	}
 	x := in[0]
-	nd := x.Ndim()
-	axis := reduceAllAxis
-	if pa, ok := attrs.(backend.ArgMaxAttrs); ok {
-		axis = pa.Axis
+	shape := x.Shape()
+	axis := backend.ReduceAll
+	if a, ok := attrs.(backend.ArgMaxAttrs); ok {
+		axis = a.Axis
 	}
-
-	if axis == reduceAllAxis {
-		best := math.Inf(-1)
-		bi := 0
-		// Devirtualised flat scan (§T646 follow-up): same ascending-pos order and
-		// strict > comparison as the generic loop — bit-identical tie handling.
-		if xs, ok := f64Data(x); ok {
-			for pos, v := range xs {
-				if v > best {
-					best, bi = v, pos
-				}
-			}
-		} else {
-			for pos := range x.Numel() {
-				v := x.AtF64(tensor.Unravel(pos, x.Shape())...)
-				if v > best {
-					best, bi = v, pos
-				}
-			}
+	outShape := tensor.Shape{}
+	count, stride := x.Numel(), 1
+	if axis != backend.ReduceAll {
+		if axis < 0 {
+			axis += len(shape)
 		}
-		out := tensor.NewOn(ctx.Device(), x.Dtype(), tensor.Shape{})
-		out.SetF64(float64(bi))
-		return []*tensor.Tensor{out}, nil
-	}
-
-	if axis < 0 {
-		axis += nd
-	}
-	if axis < 0 || axis >= nd {
-		return nil, fmt.Errorf("ref: argmax axis %d out of range for rank %d", axis, nd)
-	}
-	reduced := make([]bool, nd)
-	reduced[axis] = true
-	outShape, outAxisOf := reducedShape(x.Shape(), reduced, false)
-	outStrides := tensor.RowMajorStrides(outShape)
-	outNumel := outShape.Numel()
-
-	best := make([]float64, outNumel)
-	bidx := make([]float64, outNumel)
-	for i := range best {
-		best[i] = math.Inf(-1)
-	}
-	// Devirtualised traversal (§T646 follow-up): flat typed input + an odometer
-	// carrying the output offset incrementally (see reduceKernel). Same
-	// ascending-pos order and strict > comparison — bit-identical tie handling.
-	if xs, ok := f64Data(x); ok {
-		shape := x.Shape()
-		if axis == nd-1 {
-			// Trailing axis: each output scans a contiguous [count]-run and the argmax
-			// index is the position k within the run — track (bestVal, k) in registers,
-			// one store per segment (no odometer, no best[of]/bidx[of] memory RMW). Strict
-			// > with ascending k gives the same lowest-index tie as the odometer.
-			count := shape[nd-1]
-			// Each output segment scans its own contiguous [count]-run for the argmax with the
-			// lowest-index tie (strict >, ascending k) and writes bidx[seg] — disjoint, so the
-			// segments parallelize byte-identically.
-			parallel.Rows(outNumel, func(slo, shi int) {
-				for seg := slo; seg < shi; seg++ {
-					base := seg * count
-					bv := math.Inf(-1)
-					bk := 0
-					for k := 0; k < count; k++ {
-						if v := xs[base+k]; v > bv {
-							bv, bk = v, k
-						}
-					}
-					bidx[seg] = float64(bk)
-				}
-			})
-		} else {
-			eff := make([]int, nd)
-			for ax := range nd {
-				if p := outAxisOf[ax]; p >= 0 {
-					eff[ax] = outStrides[p]
-				}
-			}
-			idx := make([]int, nd)
-			of := 0
-			//perfscan:ignore PS4005 reference oracle: intentionally simple, correctness baseline not an optimization target
-			for pos := range xs {
-				if v := xs[pos]; v > best[of] {
-					best[of] = v
-					bidx[of] = float64(idx[axis])
-				}
-				for d := nd - 1; d >= 0; d-- {
-					idx[d]++
-					of += eff[d]
-					if idx[d] < shape[d] {
-						break
-					}
-					idx[d] = 0
-					of -= eff[d] * shape[d]
-				}
-			}
+		if axis < 0 || axis >= len(shape) {
+			return nil, fmt.Errorf("ref: argmax axis %d out of range for rank %d", axis, len(shape))
 		}
-		out := tensor.NewOn(ctx.Device(), x.Dtype(), outShape)
-		os, flush, _ := outF64(out) // dtype is F32/F64 here, outF64 cannot fail
-		copy(os, bidx)
-		flush()
-		return []*tensor.Tensor{out}, nil
-	}
-	// Generic fallback for exotic dtypes (verbatim original loop).
-	for pos := range x.Numel() {
-		idx := tensor.Unravel(pos, x.Shape())
-		of := 0
-		for ax := range nd {
-			if p := outAxisOf[ax]; p >= 0 {
-				of += idx[ax] * outStrides[p]
-			}
-		}
-		if v := x.AtF64(idx...); v > best[of] {
-			best[of] = v
-			bidx[of] = float64(idx[axis])
-		}
+		outShape = make(tensor.Shape, 0, len(shape)-1)
+		outShape = append(outShape, shape[:axis]...)
+		outShape = append(outShape, shape[axis+1:]...)
+		count, stride = shape[axis], shape[axis+1:].Numel()
 	}
 	out := tensor.NewOn(ctx.Device(), x.Dtype(), outShape)
-	for i := range bidx {
-		out.SetF64(bidx[i], tensor.Unravel(i, outShape)...)
+	if count <= 1 || x.Numel() == 0 {
+		return []*tensor.Tensor{out}, nil
+	}
+	if !x.IsContiguous() {
+		x = x.Contiguous()
+	}
+	start, end := x.Offset(), x.Offset()+x.Numel()
+	switch x.Dtype() {
+	case tensor.F32:
+		argmaxRows(x.Storage().F32()[start:end], out.Storage().F32(), count, stride)
+	case tensor.F64:
+		argmaxRows(x.Storage().F64()[start:end], out.Storage().F64(), count, stride)
+	default:
+		for i := range out.Numel() {
+			pos := (i/stride)*count*stride + i%stride
+			peak, winner := math.Inf(-1), 0
+			for k := range count {
+				if v := x.AtF64(tensor.Unravel(pos, shape)...); v > peak {
+					peak, winner = v, k
+				}
+				pos += stride
+			}
+			out.SetF64(float64(winner), tensor.Unravel(i, outShape)...)
+		}
 	}
 	return []*tensor.Tensor{out}, nil
+}
+
+// Each output scans one line along the reduced axis. Start at negative
+// infinity so leading NaNs are skipped and all-NaN lines return zero.
+func argmaxRows[T refFloat](src, dst []T, count, stride int) {
+	scan := func(lo, hi int) {
+		if stride == 1 {
+			for i := lo; i < hi; i++ {
+				peak, winner := T(math.Inf(-1)), 0
+				for k, v := range src[i*count : (i+1)*count] {
+					if v > peak {
+						peak, winner = v, k
+					}
+				}
+				dst[i] = T(winner)
+			}
+			return
+		}
+
+		// Adjacent outputs read adjacent columns of the same input row.
+		// Reduce a tile together so long, strided axes still stream cache lines.
+		var peaks [512]T
+		for lo < hi {
+			column := lo % stride
+			width := min(len(peaks), stride-column, hi-lo)
+			values, winners := peaks[:width], dst[lo:lo+width]
+			for i := range values {
+				values[i] = T(math.Inf(-1))
+			}
+			pos := (lo/stride)*count*stride + column
+			for k := range count {
+				for i, v := range src[pos : pos+width] {
+					if v > values[i] {
+						values[i], winners[i] = v, T(k)
+					}
+				}
+				pos += stride
+			}
+			lo += width
+		}
+	}
+	if len(src) < 4096 || len(dst) == 1 {
+		scan(0, len(dst))
+		return
+	}
+	parallel.Rows(len(dst), scan)
 }
 
 func init() {

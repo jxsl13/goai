@@ -2,6 +2,7 @@ package ref_test
 
 import (
 	"math"
+	"slices"
 	"testing"
 
 	"github.com/jxsl13/goai/backend"
@@ -14,7 +15,7 @@ import (
 // and — the case this transform can actually break — over an input full of TIES,
 // where the contract is that the lowest index wins.
 func TestArgMaxAxisMatchesNaive(t *testing.T) {
-	shapes := []tensor.Shape{{3, 5, 7}, {4, 4, 4}, {6}}
+	shapes := []tensor.Shape{{3, 5, 7}, {4, 4, 4}, {6}, {3, 33, 67}}
 	for _, sh := range shapes {
 		for axis := range len(sh) {
 			for _, tied := range []bool{false, true} {
@@ -91,4 +92,49 @@ func naiveArgMaxAxis(x *tensor.Tensor, axis int) []float64 {
 		res[i] = float64(bi)
 	}
 	return res
+}
+
+func TestArgMaxViewsAndEmptyAxes(t *testing.T) {
+	for _, dtype := range []tensor.Dtype{tensor.F32, tensor.F64} {
+		backing := tensor.New(dtype, tensor.Shape{4, 4})
+		rows := [][]float64{
+			{100, 100, 100, 100},
+			{math.NaN(), -2, 4, 4},
+			{math.Inf(-1), math.NaN(), math.Inf(-1), math.NaN()},
+			{math.Copysign(0, -1), 0, math.NaN(), -1},
+		}
+		for i, row := range rows {
+			for j, v := range row {
+				backing.SetF64(v, i, j)
+			}
+		}
+		sub, err := backing.Slice(0, 1, 4)
+		if err != nil {
+			t.Fatal(err)
+		}
+		transposed, err := sub.Transpose(0, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, x := range []*tensor.Tensor{sub, transposed, tensor.New(dtype, tensor.Shape{2, 0, 3})} {
+			best, winner := math.Inf(-1), 0
+			for i := range x.Numel() {
+				if v := x.AtF64(tensor.Unravel(i, x.Shape())...); v > best {
+					best, winner = v, i
+				}
+			}
+			got := argmaxAxis(t, x, backend.ReduceAll)
+			if len(got) != 1 || got[0] != float64(winner) {
+				t.Fatalf("flat %v %v: got %v, want %d", dtype, x.Shape(), got, winner)
+			}
+			for axis := range x.Ndim() {
+				want := naiveArgMaxAxis(x, axis)
+				for _, a := range []int{axis, axis - x.Ndim()} {
+					if got := argmaxAxis(t, x, a); !slices.Equal(got, want) {
+						t.Fatalf("%v %v axis %d: got %v, want %v", dtype, x.Shape(), a, got, want)
+					}
+				}
+			}
+		}
+	}
 }
