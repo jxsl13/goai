@@ -33,7 +33,7 @@ import (
 //     ffn_down_exps [E, dim, ffn] stack the per-expert matrices on dim 0. Expert e of
 //     a row-major quantized [E, R, C] tensor is the contiguous byte range
 //     [e·R·rowBytes, (e+1)·R·rowBytes) — the 3-D analog of the same row-granularity
-//     argument — so [quantSliceExpert] un-fuses each expert as a lossless byte copy.
+//     argument — so [loadFusedExperts] un-fuses each expert as a lossless byte copy.
 //
 // The router blk.N.ffn_gate_inp.weight [E, dim] is loaded to f32 and transposed to
 // [dim, E] — llama.cpp never quantizes it in real files (it is decoded here whatever
@@ -192,7 +192,7 @@ func QuantMixtralFromGGUF(meta map[string]any, tensors map[string]gguf.QuantTens
 // quantMoEFromGGUF builds one block's [QuantMoE] from the GGUF router ([E, dim], loaded
 // f32 — never quantized in real files, see [QuantMoE]) and the fused quantized expert
 // tensors (gate/up [E, ffn, dim], down [E, dim, ffn]), un-fusing each expert with
-// [quantSliceExpert] — a lossless byte-range copy, no dequantization.
+// [loadFusedExperts] — a lossless byte-range copy, no dequantization.
 func quantMoEFromGGUF(cfg MixtralConfig, tensors map[string]gguf.QuantTensor, p string) (*QuantMoE, error) {
 	router, ok := tensors[p+"ffn_gate_inp.weight"]
 	if !ok {
@@ -208,8 +208,8 @@ func quantMoEFromGGUF(cfg MixtralConfig, tensors map[string]gguf.QuantTensor, p 
 	}
 	moe := &QuantMoE{Router: weights, TopK: cfg.TopK}
 
-	exps := make([]gguf.QuantTensor, 3)
-	for i, name := range []string{"ffn_gate_exps.weight", "ffn_up_exps.weight", "ffn_down_exps.weight"} {
+	var exps [3]gguf.QuantTensor
+	for i, name := range expertWeightNames {
 		qt, ok := tensors[p+name]
 		if !ok {
 			return nil, fmt.Errorf("nlp: GGUF missing %s%s", p, name)
@@ -226,32 +226,9 @@ func quantMoEFromGGUF(cfg MixtralConfig, tensors map[string]gguf.QuantTensor, p 
 		}
 		exps[i] = qt
 	}
-	gate, up, down := exps[0], exps[1], exps[2]
-	if ffn := gate.Shape[1]; ffn != cfg.Hidden || up.Shape[1] != cfg.Hidden || down.Shape[2] != cfg.Hidden {
-		return nil, fmt.Errorf("nlp: Mixtral GGUF %s expert width (gate %v / up %v / down %v) disagrees with llama.feed_forward_length %d",
-			p, gate.Shape, up.Shape, down.Shape, cfg.Hidden)
-	}
-	for e := range cfg.Experts {
-		mk := func(fused gguf.QuantTensor, name string) (*nn.QuantLinear, error) {
-			s, err := quantSliceExpert(fused, e)
-			if err != nil {
-				return nil, fmt.Errorf("nlp: GGUF %s%s expert %d: %w", p, name, e, err)
-			}
-			return &nn.QuantLinear{Weight: s.Data, QT: gguf.QuantType(s.GGType), In: s.Shape[1], Out: s.Shape[0]}, nil
-		}
-		g, err := mk(gate, "ffn_gate_exps.weight")
-		if err != nil {
-			return nil, err
-		}
-		u, err := mk(up, "ffn_up_exps.weight")
-		if err != nil {
-			return nil, err
-		}
-		d, err := mk(down, "ffn_down_exps.weight")
-		if err != nil {
-			return nil, err
-		}
-		moe.Experts = append(moe.Experts, &nn.QuantSwiGLU{Gate: g, Up: u, Down: d})
+	moe.Experts, err = loadFusedExperts(p, exps, cfg.Dim, cfg.Hidden)
+	if err != nil {
+		return nil, err
 	}
 	return moe, nil
 }
@@ -308,30 +285,6 @@ func quantPermuteRows(qt gguf.QuantTensor, perm []int) (gguf.QuantTensor, error)
 		copy(data[dst*rowBytes:(dst+1)*rowBytes], qt.Data[src*rowBytes:(src+1)*rowBytes])
 	}
 	return gguf.QuantTensor{Data: data, GGType: qt.GGType, Shape: tensor.Shape{rows, cols}}, nil
-}
-
-// quantSliceExpert slices expert e out of a fused 3-D [E, R, C] QuantTensor as a 2-D
-// [R, C] QuantTensor WITHOUT dequantizing — the 3-D analog of [quantSliceRows]. It is
-// exact for the same reason: blocks never span rows (C must be a block multiple), the
-// fused tensor is row-major, so expert e's R rows occupy the contiguous byte range
-// [e·R·rowBytes, (e+1)·R·rowBytes) and slicing is one byte copy, bit-identical to
-// quantizing that expert's matrix on its own. This is how [QuantMixtralFromGGUF]
-// un-fuses blk.N.ffn_{gate,up,down}_exps into per-expert QuantLinear weights.
-func quantSliceExpert(qt gguf.QuantTensor, e int) (gguf.QuantTensor, error) {
-	if len(qt.Shape) != 3 {
-		return gguf.QuantTensor{}, fmt.Errorf("expert-slice needs a 3-D tensor, got shape %v", qt.Shape)
-	}
-	experts, r, c := qt.Shape[0], qt.Shape[1], qt.Shape[2]
-	if e < 0 || e >= experts {
-		return gguf.QuantTensor{}, fmt.Errorf("expert %d outside [0,%d)", e, experts)
-	}
-	rowBytes, err := quantRowBytes(qt.GGType, len(qt.Data), experts*r, c)
-	if err != nil {
-		return gguf.QuantTensor{}, err
-	}
-	data := make([]byte, r*rowBytes)
-	copy(data, qt.Data[e*r*rowBytes:(e+1)*r*rowBytes])
-	return gguf.QuantTensor{Data: data, GGType: qt.GGType, Shape: tensor.Shape{r, c}}, nil
 }
 
 // quantRowBytes returns the byte size of one cols-wide row of a block-quantized tensor
