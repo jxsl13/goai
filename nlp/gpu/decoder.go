@@ -284,9 +284,10 @@ type block struct {
 	// is [q | k | v]. Non-nil = Step/StepN run the fused chain (one matmul instead of three);
 	// nil = fall back to wq/wk/wv (quantized blocks whose projections mix quant types).
 	wqkv linear
-	// wqkvPrefill is the Metal-only mixed-quant companion: StepN uses one exact post-expansion
-	// projection, while Step keeps wq/wk/wv and therefore preserves the established decode kernels.
-	wqkvPrefill linear
+	// wqkvPrefill groups mixed quantized projections for StepN. Step uses the
+	// individual wq/wk/wv weights with their single-token projection kernels.
+	wqkvPrefill     linear
+	minMixedQKVRows int
 	// wGU is the column-fused ffn_gate|ffn_up projection: one [in, 2·hidden] weight whose output row
 	// is [gate | up]. Non-nil (built when ops.fusedGateUp) = recordFFN runs one
 	// GEMV into the gu buffer + one SwiGLUHalves; nil = the separate wG/wU two-GEMV SwiGLU path.
@@ -3342,6 +3343,12 @@ func newQuantizedTransformer(cfg nlp.LlamaConfig, embedding *tensor.Tensor, norm
 		if gb.wqkv == nil { // mixed quant types: keep exact raw projections for single-token decode
 			gb.wq, gb.wk, gb.wv = qlin(b.Wq), qlin(b.Wk), qlin(b.Wv)
 			gb.wqkvPrefill = qgroup(gb.wq, gb.wk, gb.wv)
+			gb.minMixedQKVRows = 24
+			if q, ok := gb.wqkvPrefill.(quantLinear); ok {
+				if group, ok := q.w.(interface{ SupportsShortPrefill() bool }); ok && group.SupportsShortPrefill() {
+					gb.minMixedQKVRows = 2
+				}
+			}
 			gb.qBias, gb.kBias, gb.vBias = optionalBias(b.Bq), optionalBias(b.Bk), optionalBias(b.Bv)
 		}
 		if (gb.wqkv != nil || gb.wqkvPrefill != nil) && (b.Bq != nil || b.Bk != nil || b.Bv != nil) {
@@ -3812,7 +3819,7 @@ func (d *Decoder) stepNInto(tokens []int, pos int, lastOnly bool, out []float32)
 		e := d.recordAttnNorm(r, b, k)
 		attnK, attnV, attentionStorage := b.kC, b.vC, d.kvStorage
 		prefillQKV := b.wqkv
-		mixedQKV := prefillQKV == nil && b.wqkvPrefill != nil && k >= 24
+		mixedQKV := prefillQKV == nil && b.wqkvPrefill != nil && k >= b.minMixedQKVRows
 		if mixedQKV {
 			prefillQKV = b.wqkvPrefill
 		}

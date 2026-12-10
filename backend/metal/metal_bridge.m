@@ -6436,34 +6436,51 @@ struct MixedPrefill {
     uint32_t segments[3]; // first end, second end, Q6_K bitmask
 };
 
-static BOOL encode_short_prefill(void *rec, id<MTLBuffer> x, id<MTLBuffer> weight,
-                                 id<MTLBuffer> out, int m, int k, int n, int qt, const struct MixedPrefill *mixed) {
-    // The pack kernel zero-pads partial token tiles. Use the same projection
-    // for verification batches smaller than a tile to avoid the MPS stall.
-    if (!m2PrefillSource || m < 2 || m > 32 || n % 8 != 0) return NO;
-    static dispatch_once_t initPack, initProject[3][4];
-    id<MTLLibrary> library = m2_prefill_library();
-    static id<MTLComputePipelineState> pack, project[3][4];
-    dispatch_once(&initPack, ^{
-        id<MTLFunction> fn = [library newFunctionWithName:@"pack_prefill"];
+static id<MTLComputePipelineState> short_prefill_pack(void) {
+    static dispatch_once_t init;
+    static id<MTLComputePipelineState> pack;
+    dispatch_once(&init, ^{
+        id<MTLFunction> fn = [m2_prefill_library() newFunctionWithName:@"pack_prefill"];
         if (fn) pack = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
-    if (!pack || pack.maxTotalThreadsPerThreadgroup < 128) return NO;
+    return pack.maxTotalThreadsPerThreadgroup >= 128 ? pack : nil;
+}
 
-    uint16_t tiles = (m + 7) / 8;
-    bool q6 = qt == 14;
-    bool grouped = mixed != NULL;
+static id<MTLComputePipelineState> short_prefill_project(uint16_t tiles, bool q6, bool grouped) {
+    static dispatch_once_t init[3][4];
+    static id<MTLComputePipelineState> project[3][4];
     int kind = grouped ? 2 : q6;
-    dispatch_once(&initProject[kind][tiles - 1], ^{
+    dispatch_once(&init[kind][tiles - 1], ^{
         MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
         [values setConstantValue:&tiles type:MTLDataTypeUShort atIndex:0];
         if (!grouped) [values setConstantValue:&q6 type:MTLDataTypeBool atIndex:1];
-        id<MTLFunction> fn = [library newFunctionWithName:(grouped ? @"mixed_prefill" : @"quant_prefill")
+        id<MTLFunction> fn = [m2_prefill_library() newFunctionWithName:(grouped ? @"mixed_prefill" : @"quant_prefill")
                                            constantValues:values error:NULL];
         if (fn) project[kind][tiles - 1] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
-    id<MTLComputePipelineState> pipeline = project[kind][tiles - 1];
-    if (pipeline.threadExecutionWidth != 32 || pipeline.maxTotalThreadsPerThreadgroup < 64) return NO;
+    id<MTLComputePipelineState> pipe = project[kind][tiles - 1];
+    return pipe.threadExecutionWidth == 32 && pipe.maxTotalThreadsPerThreadgroup >= 64 ? pipe : nil;
+}
+
+int mtl_prepare_short_mixed_qkv(void) {
+    if (!m2PrefillSource || ![gDevice.name hasPrefix:@"Apple M2"] || !short_prefill_pack()) return 0;
+    for (uint16_t tiles = 1; tiles <= 3; tiles++) {
+        if (!short_prefill_project(tiles, false, true)) return 0;
+    }
+    return 1;
+}
+
+static BOOL encode_short_prefill(void *rec, id<MTLBuffer> x, id<MTLBuffer> weight,
+                                 id<MTLBuffer> out, int m, int k, int n, int qt, const struct MixedPrefill *mixed) {
+    // The final activation tile is zero-padded when the batch has fewer than eight rows.
+    if (!m2PrefillSource || m < 2 || m > 32 || n % 8 != 0) return NO;
+    id<MTLComputePipelineState> pack = short_prefill_pack();
+    if (!pack) return NO;
+    uint16_t tiles = (m + 7) / 8;
+    bool q6 = qt == 14;
+    bool grouped = mixed != NULL;
+    id<MTLComputePipelineState> pipeline = short_prefill_project(tiles, q6, grouped);
+    if (!pipeline) return NO;
 
     // Reuse storage within a command buffer. Independent recorders can encode
     // concurrently and a pending command keeps its own activation storage alive.
@@ -6540,10 +6557,9 @@ int mtl_recorder_qmatmul_mixed3(void* rec, void* xh,
                                 void* expandedh, void* oh, int M, int K, int needsFill, int allowDirect) {
     if (rec == NULL || xh == NULL || w0h == NULL || w1h == NULL || w2h == NULL ||
         expandedh == NULL || oh == NULL) return -2;
-    if (M < 24 || K <= 0 || K % 256 != 0 || n0 <= 0 || n1 <= 0 || n2 <= 0) return -3;
+    if (M < 2 || K <= 0 || K % 256 != 0 || n0 <= 0 || n1 <= 0 || n2 <= 0) return -3;
     if ((qt0 != 12 && qt0 != 14) || (qt1 != 12 && qt1 != 14) ||
         (qt2 != 12 && qt2 != 14)) return -7;
-    if (ensure_q4k_f16() != 0) return -6;
 
     int N = n0 + n1 + n2;
     id<MTLBuffer> xb = (__bridge id<MTLBuffer>)xh;
@@ -6562,6 +6578,8 @@ int mtl_recorder_qmatmul_mixed3(void* rec, void* xh,
         if (encode_short_prefill(rec, xb, w0, ob, M, K, N, qt0, &mixed)) return 0;
     }
 
+    if (M < 24) return -7;
+    if (ensure_q4k_f16() != 0) return -6;
     if (needsFill) {
         int rc = recorder_dequant_f16_segment(rec, w0, expanded, K, n0, N, 0, qt0,
             qt0 == 14 ? @"dequant.qkv_mixed.q6_k.f16" : @"dequant.qkv_mixed.q4_k.f16");

@@ -489,6 +489,7 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, void* oh, int M, int K
 void* mtl_qgroup_alloc(int nbytes);
 void mtl_qgroup_free(void* handle);
 int mtl_qgroup_download(void* handle, void* dst, int nbytes);
+int mtl_prepare_short_mixed_qkv(void);
 int mtl_recorder_qmatmul_mixed3(void* rec, void* xh,
                                void* w0, int n0, int qt0,
                                void* w1, int n1, int qt1,
