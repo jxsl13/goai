@@ -6,7 +6,7 @@ package cpu
 // in gemm_nosimd.go under GOEXPERIMENT=simd on amd64. They vectorize the FREE
 // dimension j in 4-wide f64 lanes (Float64x4) while the reduction over p stays
 // ascending-ordered — so every C[i][j] sums its k-products in the same order as
-// the scalar kernel. Products use a FUSED MulAdd (VFMADD, one rounding per term),
+// the scalar kernel. On CPUs with FMA, products use MulAdd (one rounding per term),
 // so the result is NOT bit-identical to the reference's Mul-then-Add (two
 // roundings); it is within the incumbent FMA tolerance instead (#581/#531,
 // PERF-INCUMBENT-TOLERANCE-001), gated by gemmF64Tolerant + assertMatMulF64Close
@@ -18,9 +18,8 @@ package cpu
 // depends on it, §T597). F32 has its own f32-NATIVE direct kernel below
 // (ADR-0021 tolerance, FMA-gated).
 //
-// gemmHasAVX runtime-gates the intrinsics (§I4): built with the experiment but
-// run on a pre-AVX CPU, gemmF64Band falls back to a correct scalar accumulate
-// instead of faulting.
+// AVX-only CPUs use separate vector multiply and add. FMA-capable CPUs use
+// the fused kernel, and CPUs without AVX use the scalar implementation.
 
 import (
 	"runtime"
@@ -34,6 +33,10 @@ var gemmHasAVX = archsimd.X86.AVX()
 func gemmF64Band(A, B, C []float64, loRow, hiRow, k, n int) {
 	if !gemmHasAVX {
 		gemmF64BandScalar(A, B, C, loRow, hiRow, k, n)
+		return
+	}
+	if !gemmHasFMA {
+		gemmF64BandAVX(A, B, C, loRow, hiRow, k, n)
 		return
 	}
 	// Column blocking, same rationale as gemmF32BandDirect: keep the k×NC B
@@ -51,6 +54,65 @@ func gemmF64Band(A, B, C []float64, loRow, hiRow, k, n int) {
 	}
 	for jb := 0; jb < n; jb += nc {
 		gemmF64BandCols(A, B, C, loRow, hiRow, k, n, jb, min(jb+nc, n))
+	}
+}
+
+// gemmF64BandAVX processes full eight-column tiles with separate vector
+// multiply and add. The row and column tails retain the same rounding.
+func gemmF64BandAVX(a, b, c []float64, lo, hi, k, n int) {
+	for ; lo+4 <= hi; lo += 4 {
+		x0 := a[lo*k:][:k]
+		c0 := c[lo*n:][:n]
+		x1 := a[(lo+1)*k:][:k]
+		c1 := c[(lo+1)*n:][:n]
+		x2 := a[(lo+2)*k:][:k]
+		c2 := c[(lo+2)*n:][:n]
+		x3 := a[(lo+3)*k:][:k]
+		c3 := c[(lo+3)*n:][:n]
+		j := 0
+		for ; j+8 <= n; j += 8 {
+			s0 := archsimd.LoadFloat64x4(c0[j:])
+			t0 := archsimd.LoadFloat64x4(c0[j+4:])
+			s1 := archsimd.LoadFloat64x4(c1[j:])
+			t1 := archsimd.LoadFloat64x4(c1[j+4:])
+			s2 := archsimd.LoadFloat64x4(c2[j:])
+			t2 := archsimd.LoadFloat64x4(c2[j+4:])
+			s3 := archsimd.LoadFloat64x4(c3[j:])
+			t3 := archsimd.LoadFloat64x4(c3[j+4:])
+			for p := 0; p < k; p++ {
+				row := b[p*n+j:]
+				u := archsimd.LoadFloat64x4(row)
+				v := archsimd.LoadFloat64x4(row[4:])
+				z0 := archsimd.BroadcastFloat64x4(x0[p])
+				s0 = s0.Add(z0.Mul(u))
+				t0 = t0.Add(z0.Mul(v))
+				z1 := archsimd.BroadcastFloat64x4(x1[p])
+				s1 = s1.Add(z1.Mul(u))
+				t1 = t1.Add(z1.Mul(v))
+				z2 := archsimd.BroadcastFloat64x4(x2[p])
+				s2 = s2.Add(z2.Mul(u))
+				t2 = t2.Add(z2.Mul(v))
+				z3 := archsimd.BroadcastFloat64x4(x3[p])
+				s3 = s3.Add(z3.Mul(u))
+				t3 = t3.Add(z3.Mul(v))
+			}
+			s0.Store(c0[j:])
+			t0.Store(c0[j+4:])
+			s1.Store(c1[j:])
+			t1.Store(c1[j+4:])
+			s2.Store(c2[j:])
+			t2.Store(c2[j+4:])
+			s3.Store(c3[j:])
+			t3.Store(c3[j+4:])
+		}
+		if j < n {
+			for r := lo; r < lo+4; r++ {
+				gemvF64Cols(a[r*k:][:k], b, c[r*n:][:n], k, n, j, n)
+			}
+		}
+	}
+	for ; lo < hi; lo++ {
+		gemvF64Cols(a[lo*k:][:k], b, c[lo*n:][:n], k, n, 0, n)
 	}
 }
 
