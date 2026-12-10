@@ -46,6 +46,13 @@ func qwen4PieceLen(s string) int {
 		if qwen4WordRune(first) || qwen4WordRune(next) {
 			end := size
 			for end < len(s) {
+				if b := s[end]; b < utf8.RuneSelf {
+					if !isLetterR(rune(b)) {
+						break
+					}
+					end++
+					continue
+				}
 				r, n := utf8.DecodeRuneInString(s[end:])
 				if !qwen4WordRune(r) {
 					break
