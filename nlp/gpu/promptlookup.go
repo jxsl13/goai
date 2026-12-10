@@ -40,14 +40,6 @@ func PromptLookupGenerate(target Stepper, prompt []int, maxNew, maxNgram, draftL
 	}
 	lastTok := prompt[pos]
 
-	dist := func(logits []float32) []float64 {
-		buf := make([]float64, len(logits))
-		for i, x := range logits {
-			buf[i] = float64(x)
-		}
-		return s.Dist(buf)
-	}
-
 	gen := 0
 	for gen < maxNew {
 		// guesses copied from the sequence's own history; the guessed continuation follows lastTok,
@@ -62,12 +54,19 @@ func PromptLookupGenerate(target Stepper, prompt []int, maxNew, maxNgram, draftL
 		}
 		window := append([]int{lastTok}, guesses[:k-1]...)
 		// deterministic (point-mass) draft distributions: one-hot at each guess.
-		qs := make([][]float64, k-1)
+		greedy := s.Temperature <= 0
+		var qs [][]float64
+		if !greedy {
+			qs = make([][]float64, k-1)
+		}
 		for i, g := range guesses[:k-1] {
 			if g < 0 || g >= v {
 				return nil, stats, fmt.Errorf("nlp/gpu: n-gram guess %d out of vocab %d", g, v)
 			}
-			//perfscan:ignore PS2008 resource-class alloc; tiny k-1 one-hot draft build
+			if greedy {
+				continue
+			}
+			// Each stochastic verification retains its own draft distribution.
 			q := make([]float64, v)
 			q[g] = 1
 			qs[i] = q
@@ -76,11 +75,7 @@ func PromptLookupGenerate(target Stepper, prompt []int, maxNew, maxNgram, draftL
 		if err != nil {
 			return nil, stats, err
 		}
-		ps := make([][]float64, k)
-		for i := range k {
-			ps[i] = dist(tl[i*v : (i+1)*v])
-		}
-		acc := nlp.SpeculativeRun(ps, qs, window[1:], rng)
+		acc := verifyWindow(s, tl, v, qs, window[1:], rng)
 		stats.Proposed += k - 1
 		stats.Accepted += len(acc) - 1
 		pos += len(acc)

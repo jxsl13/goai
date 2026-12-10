@@ -220,10 +220,13 @@ func headArgmax(hidden []float32, w *tensor.Tensor) int {
 }
 
 func argmaxF32(x []float32) int {
-	best := 0
-	for i := 1; i < len(x); i++ {
-		if x[i] > x[best] {
-			best = i
+	if len(x) == 0 {
+		return 0
+	}
+	best, value := 0, x[0]
+	for i, candidate := range x[1:] {
+		if candidate > value {
+			best, value = i+1, candidate
 		}
 	}
 	return best
