@@ -89,9 +89,6 @@ func SpeculativeGenerate(target, draft Stepper, prompt []int, maxNew, lookahead 
 			qs = append(qs, q)
 			window = append(window, sampleFrom(q, rng))
 		}
-		if _, err := draft.Step(window[k-1], pos+k-1); err != nil { // keep draft KV complete
-			return nil, stats, err
-		}
 		// 2. target verifies the whole window in ONE batched step: row i = target logits after
 		//    window[..i], i.e. the k conditional distributions p_0..p_{k-1} SpeculativeRun needs.
 		tl, err := target.StepN(window, pos)
@@ -99,6 +96,13 @@ func SpeculativeGenerate(target, draft Stepper, prompt []int, maxNew, lookahead 
 			return nil, stats, err
 		}
 		acc := verifyWindow(s, tl, target.Vocab(), qs, window[1:], rng)
+		// Only a full acceptance advances past the last proposal. On rejection
+		// the next window overwrites the draft cache from the mismatch onward.
+		if len(acc) == k {
+			if _, err := draft.Step(window[k-1], pos+k-1); err != nil {
+				return nil, stats, err
+			}
+		}
 		stats.Proposed += k - 1
 		stats.Accepted += len(acc) - 1
 		// window KVs sit at pos..pos+k-1; verified = lastTok + the accepted drafts.

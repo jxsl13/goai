@@ -482,6 +482,16 @@ func TestPrefillThroughput(t *testing.T) {
 		len(prompt), cfg.Dim, batched*1e3, float64(len(prompt))/batched, seq*1e3, float64(len(prompt))/seq, seq/batched)
 }
 
+type countedDraft struct {
+	gpu.Stepper
+	steps int
+}
+
+func (s *countedDraft) Step(token, pos int) ([]float32, error) {
+	s.steps++
+	return s.Stepper.Step(token, pos)
+}
+
 // §T419: speculative decoding on the batched decoders — with a greedy sampler the accept/reject
 // math makes the output EXACTLY the target's greedy sequence regardless of the draft, so the test
 // is token-for-token equality with the plain batched Generate, while the stats prove real
@@ -517,7 +527,8 @@ func TestSpeculativeGenerateMatchesTarget(t *testing.T) {
 
 	prompt := []int{5, 12, 3}
 	const maxNew = 24
-	got, stats, err := gpu.SpeculativeGenerate(target, draft, prompt, maxNew, 4, nlp.Greedy(), 7)
+	draftCalls := &countedDraft{Stepper: draft}
+	got, stats, err := gpu.SpeculativeGenerate(target, draftCalls, prompt, maxNew, 4, nlp.Greedy(), 7)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -540,6 +551,10 @@ func TestSpeculativeGenerateMatchesTarget(t *testing.T) {
 	}
 	if stats.Proposed == 0 {
 		t.Fatal("no draft tokens proposed")
+	}
+	// Every full window accepts three proposals and needs one extra draft step.
+	if upper := stats.Proposed + stats.Accepted/3; draftCalls.steps > upper {
+		t.Fatalf("%d draft steps exceed %d for %d proposals and %d acceptances", draftCalls.steps, upper, stats.Proposed, stats.Accepted)
 	}
 	t.Logf("speculative == plain greedy target: %d tokens; draft proposed %d, accepted %d (rate %.0f%%)",
 		len(got), stats.Proposed, stats.Accepted, 100*stats.AcceptanceRate())
@@ -600,8 +615,7 @@ func TestSpeculativeFullAcceptPath(t *testing.T) {
 // §T420 (§V22): the speculative cost structure, measured honestly. A real speedup needs a TRAINED
 // related draft (random models accept 0%, §T419), so instead of faking acceptance this measures the
 // real mechanics — t_draft (1-layer step), t_target (6-layer step), t_verify (StepN k) — and reports
-// the round arithmetic: tokens/round = 1 + a·(k-1), time/round = (k-1)·t_draft + t_verify. With
-// dispatch-bound steps t_verify ≈ t_target, so speedup ≈ k·a / ((k-1)·r + 1) with r = t_draft/t_target.
+// the expected tokens and draft steps per round for a constant conditional acceptance probability.
 func TestSpeculativeCostStructure(t *testing.T) {
 	if !metal.Available() {
 		t.Skip("metal: no gpu")
@@ -654,9 +668,13 @@ func TestSpeculativeCostStructure(t *testing.T) {
 	tVerify := time.Since(s).Seconds() / it * 1e3
 
 	r := tDraft / tTarget
-	roundMs := float64(k-1)*tDraft + tVerify
 	for _, a := range []float64{0.5, 0.8, 1.0} {
-		toks := 1 + a*float64(k-1)
+		toks, fullAccept := 1.0, 1.0
+		for range k - 1 {
+			fullAccept *= a
+			toks += fullAccept
+		}
+		roundMs := (float64(k-1)+fullAccept)*tDraft + tVerify
 		t.Logf("acceptance %.0f%%: %.2f tok/round / %.2f ms = %.0f tok/s (plain %.0f) → speedup %.2fx",
 			100*a, toks, roundMs, toks/roundMs*1e3, 1/tTarget*1e3, toks/roundMs*tTarget)
 	}
