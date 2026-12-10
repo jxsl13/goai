@@ -52,6 +52,16 @@ func DSAAttention(q, k, v, qIdx, kIdx *tensor.Tensor, w []float64, heads, topK i
 	if needsRanking {
 		queryIndex, keyIndex = dsaRows(qIdx), dsaRows(kIdx)
 	}
+	var selected dsaProjectSelected
+	// Packing is useful when at least half the query rows can omit half
+	// or more of their prefix. Small or dense problems use the mask directly.
+	if seq >= 32 && topK <= seq/4 {
+		if k.Dtype() != tensor.F64 && v.Dtype() != tensor.F64 {
+			selected = dsaSelectedRows(dsaF32Rows(k), dsaF32Rows(v), dm, scale)
+		} else {
+			selected = dsaSelectedRows(dsaRows(k), dsaRows(v), dm, scale)
+		}
+	}
 	type ranked struct {
 		j int
 		s float64
@@ -60,13 +70,20 @@ func DSAAttention(q, k, v, qIdx, kIdx *tensor.Tensor, w []float64, heads, topK i
 	parallelRows(seq, seq*dm, func(lo, hi int) {
 		scores := make([]float64, seq)
 		var rank []ranked
-		var selectedAt []int
+		var selectedAt, positions []int
+		var result []float64
 		if needsRanking && hi > topK {
 			rank = make([]ranked, hi)
 			selectedAt = make([]int, hi)
 		}
+		if selected != nil && (topK == 1 || topK <= hi/2) {
+			positions = make([]int, 0, topK)
+			result = make([]float64, dk)
+		}
+
 		for i := lo; i < hi; i++ {
 			var keep func(int) bool
+			sparse := positions != nil && (topK == 1 || topK <= (i+1)/2)
 			switch {
 			case i < topK:
 				keep = func(int) bool { return true }
@@ -105,14 +122,88 @@ func DSAAttention(q, k, v, qIdx, kIdx *tensor.Tensor, w []float64, heads, topK i
 				}
 				keep = func(j int) bool { return selectedAt[j] == i }
 			}
+			if sparse {
+				positions = positions[:0]
+				if topK == 1 {
+					positions = append(positions, i)
+				} else {
+					for j, last := range selectedAt[:i+1] {
+						if last == i {
+							positions = append(positions, j)
+						}
+					}
+				}
+			}
 			for h := range heads {
 				off := h * dk
 				row := queries[i*dm+off:][:dk]
-				attendMask(row, k, v, out, i, off, dk, scale, scores, keep)
+				if sparse && selected(row, positions, off, scores, result) {
+					for j, value := range result {
+						out.SetF64(value, i, off+j)
+					}
+				} else {
+					attendMask(row, k, v, out, i, off, dk, scale, scores, keep)
+				}
 			}
 		}
 	})
 	return out, nil
+}
+
+type dsaProjectSelected func(query []float64, positions []int, off int, scores, result []float64) bool
+
+// Masked nonfinite values can affect even a zero-weight product. Keep those
+// inputs on attendMask. For finite values only the selected rows contribute.
+func dsaSelectedRows[T float32 | float64](keys, values []T, width int, scale float64) dsaProjectSelected {
+	for _, value := range values {
+		v := float64(value)
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return nil
+		}
+	}
+	return func(query []float64, positions []int, off int, scores, result []float64) bool {
+		maximum := math.Inf(-1)
+		for i, pos := range positions {
+			key := keys[pos*width+off:][:len(query)]
+			var dot float64
+			for j, q := range query {
+				dot += q * float64(key[j])
+			}
+			score := dot * scale
+			scores[i] = score
+			if score > maximum {
+				maximum = score
+			}
+		}
+		var sum float64
+		for i := range positions {
+			if math.IsInf(scores[i], -1) {
+				scores[i] = 0
+				continue
+			}
+			scores[i] = math.Exp(scores[i] - maximum)
+			sum += scores[i]
+		}
+		clear(result)
+		if !(sum > 0) {
+			return true
+		}
+		for i, pos := range positions {
+			prob := scores[i] / sum
+			row := values[pos*width+off:][:len(query)]
+			for j, v := range row {
+				result[j] += prob * float64(v)
+			}
+		}
+		// A zero-weight term omitted between selected positions can turn a
+		// negative zero into positive zero. Replay that rare head with the mask.
+		for _, v := range result {
+			if math.Float64bits(v) == 1<<63 {
+				return false
+			}
+		}
+		return true
+	}
 }
 
 // dsaRows provides contiguous rows in the precision used by the indexer.
@@ -122,4 +213,12 @@ func dsaRows(t *tensor.Tensor) []float64 {
 		return row
 	}
 	return t.Cast(tensor.F64).Storage().F64()
+}
+
+// F32 also represents every F16 and BF16 key or value exactly.
+func dsaF32Rows(t *tensor.Tensor) []float32 {
+	if row := flatF32(t); row != nil {
+		return row
+	}
+	return t.Cast(tensor.F32).Storage().F32()
 }
