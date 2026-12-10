@@ -2500,8 +2500,8 @@ type vitAdamWMetalSession struct {
 func (Backend) NewViTAdamWSessionF32(
 	params []*tensor.Tensor,
 	attrs backend.ViTLossAndGradAttrs,
-	optim backend.ViTAdamWAttrs,
-) (backend.ViTAdamWSession, bool, error) {
+	optim backend.AdamWAttrs,
+) (backend.AdamWSession, bool, error) {
 	dummy := []*tensor.Tensor{
 		tensor.New(tensor.F32, tensor.Shape{attrs.Batch * attrs.Patches, attrs.PatchDim}),
 		tensor.New(tensor.F32, tensor.Shape{attrs.Batch}),
@@ -2680,8 +2680,8 @@ type gptAdamWMetalSession struct {
 func (Backend) NewGPTAdamWSessionF32(
 	params []*tensor.Tensor,
 	attrs backend.GPTLossAndGradAttrs,
-	optim backend.GPTAdamWAttrs,
-) (backend.GPTAdamWSession, bool, error) {
+	optim backend.AdamWAttrs,
+) (backend.AdamWSession, bool, error) {
 	dummy := []*tensor.Tensor{
 		tensor.New(tensor.F32, tensor.Shape{attrs.Seq}),
 		tensor.New(tensor.F32, tensor.Shape{attrs.Seq}),

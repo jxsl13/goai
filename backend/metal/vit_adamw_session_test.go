@@ -15,8 +15,8 @@ import (
 )
 
 type vitAdamWSessionCapability interface {
-	NewViTAdamWSessionF32([]*tensor.Tensor, backend.ViTLossAndGradAttrs, backend.ViTAdamWAttrs) (
-		backend.ViTAdamWSession, bool, error)
+	NewViTAdamWSessionF32([]*tensor.Tensor, backend.ViTLossAndGradAttrs, backend.AdamWAttrs) (
+		backend.AdamWSession, bool, error)
 }
 
 func TestViTAdamWSessionMetalParitySyncAndLifetime(t *testing.T) {
@@ -31,7 +31,7 @@ func TestViTAdamWSessionMetalParitySyncAndLifetime(t *testing.T) {
 		t.Fatal("Metal backend lacks ViT AdamW session capability")
 	}
 	unsupported, supported, err := capability.NewViTAdamWSessionF32(
-		candidate.Params(), backend.ViTLossAndGradAttrs{}, backend.ViTAdamWAttrs{})
+		candidate.Params(), backend.ViTLossAndGradAttrs{}, backend.AdamWAttrs{})
 	if err != nil || supported || unsupported != nil {
 		t.Fatalf("invalid geometry: session=%v supported=%v err=%v", unsupported, supported, err)
 	}

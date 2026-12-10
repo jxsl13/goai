@@ -16,8 +16,8 @@ type fallbackViTAdamWBackend struct {
 }
 
 func (b *fallbackViTAdamWBackend) NewViTAdamWSessionF32(
-	[]*tensor.Tensor, backend.ViTLossAndGradAttrs, backend.ViTAdamWAttrs,
-) (backend.ViTAdamWSession, bool, error) {
+	[]*tensor.Tensor, backend.ViTLossAndGradAttrs, backend.AdamWAttrs,
+) (backend.AdamWSession, bool, error) {
 	b.calls++
 	return nil, false, nil
 }
