@@ -11,6 +11,13 @@ import (
 	"github.com/jxsl13/goai/tensor"
 )
 
+// A prepared decoder can provide head-major keys and the stride between heads.
+type packDecodeKeys func([]float32, mhaGeo) ([]float32, int)
+
+func mhaKernelCPU(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs) ([]*tensor.Tensor, error) {
+	return mhaForwardCPU(ctx, in, attrs, nil)
+}
+
 // Optimized fused attention (§T599, profile-driven: the GPT cpu training step
 // spent 45% of its samples in ref's interface-arithmetic MHA backward and 13%
 // in its forward). Same semantics as backend/ref's kernels — GQA/MQA, causal,
@@ -21,7 +28,7 @@ import (
 // no scatter contention and no atomics. All accumulation in f64 (§V10); dK/dV
 // accumulate in f64 scratch and store once — more accurate than ref's
 // through-the-tensor sums, inside the ulps parity budget (§T596's V9 note).
-func mhaKernelCPU(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs) ([]*tensor.Tensor, error) {
+func mhaForwardCPU(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs, pack packDecodeKeys) ([]*tensor.Tensor, error) {
 	if len(in) != 3 {
 		return nil, fmt.Errorf("cpu: mha wants (Q,K,V), got %d inputs", len(in))
 	}
@@ -113,7 +120,7 @@ func mhaKernelCPU(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs
 		mhaFwdGemmF32Saved(qc.Storage().F32(), kc.Storage().F32(), vc.Storage().F32(), out.Storage().F32(), geo, saved)
 	default:
 		qf, kf, vf, dst := qc.Storage().F32(), kc.Storage().F32(), vc.Storage().F32(), out.Storage().F32()
-		if !singleKeyDecodeF32(qf, kf, vf, dst, geo) && !groupedDecodeF32(qf, kf, vf, dst, geo) &&
+		if !singleKeyDecodeF32(qf, kf, vf, dst, geo) && !groupedDecodeF32(qf, kf, vf, dst, geo, pack) &&
 			!mhaForwardF32Native(qf, kf, vf, dst, geo) {
 			mhaFwd(qf, kf, vf, dst, geo)
 		}

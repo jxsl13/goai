@@ -2,4 +2,4 @@
 
 package cpu
 
-func groupedDecodeF32(_, _, _, _ []float32, _ mhaGeo) bool { return false }
+func groupedDecodeF32(_, _, _, _ []float32, _ mhaGeo, _ packDecodeKeys) bool { return false }
