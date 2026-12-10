@@ -30,6 +30,9 @@ func TestGroupedDecodeMatchesOrdinary(t *testing.T) {
 		{8, 2, 33, 5, 128, true}, {16, 2, 128, 0, 128, false},
 		{16, 2, 127, 0, 192, false}, {4, 1, 17, 9, 192, true},
 		{8, 1, 65, 17, 256, true}, {16, 2, 513, 0, 256, false},
+		{16, 8, 1063, 1025, 256, true},
+		{9, 3, 17, 0, 64, false}, {4, 2, 17, 0, 64, false}, {8, 4, 129, 97, 128, true},
+		{18, 3, 257, 0, 192, true}, {16, 8, 128, 0, 256, false},
 		{8, 2, 2051, 2049, 128, true}, {4, 1, 2048, 0, 256, false},
 	} {
 		t.Run(fmt.Sprint(tc), func(t *testing.T) {
@@ -78,8 +81,10 @@ func TestGroupedDecodeMatchesOrdinary(t *testing.T) {
 			mhaFwd(qf, kf, vf, want, g)
 			buffer := make([]float32, dm+2)
 			buffer[0], buffer[dm+1] = 123, -123
-			if !groupedDecodeF32(qf, kf, vf, buffer[1:dm+1], g) {
-				t.Fatal("finite case missed grouped kernel")
+			grouped := groupedDecodeF32(qf, kf, vf, buffer[1:dm+1], g)
+			wantGrouped := g.rep%4 == 0 || runtime.GOARCH == "arm64" && g.rep%2 == 0
+			if grouped != wantGrouped {
+				t.Fatalf("grouped kernel selected = %t, want %t", grouped, wantGrouped)
 			}
 			if buffer[0] != 123 || buffer[dm+1] != -123 {
 				t.Fatal("overwrote output guard")
@@ -88,7 +93,11 @@ func TestGroupedDecodeMatchesOrdinary(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, values := range [][]float32{buffer[1 : dm+1], got[0].Storage().F32()} {
+			results := [][]float32{got[0].Storage().F32()}
+			if grouped {
+				results = append(results, buffer[1:dm+1])
+			}
+			for _, values := range results {
 				for i, x := range values {
 					if math.Float32bits(x) != math.Float32bits(want[i]) {
 						t.Fatalf("element %d = %08x, want %08x", i, math.Float32bits(x), math.Float32bits(want[i]))

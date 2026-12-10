@@ -18,13 +18,7 @@ const (
 // Scores retain dot4's four feature accumulators and its pairwise reduction.
 // The value sum for each feature still advances in ascending key order.
 func groupedDecodeF32(q, k, v, out []float32, g mhaGeo) bool {
-	if !groupedDecodeAvailable || g.sq != 1 || g.dk <= 0 || g.dk > maxGroupedDecodeWidth || g.dk%groupedDecodeTile != 0 || g.rep%4 != 0 {
-		return false
-	}
-	groups := g.heads / 4
-	// Wide AVX2 heads benefit from grouping when the groups fill the worker budget.
-	// Otherwise the ordinary kernel can distribute individual heads to more workers.
-	if runtime.GOARCH == "amd64" && g.dk > groupedDecodeTile && groups < runtime.GOMAXPROCS(0) {
+	if !groupedDecodeAvailable || g.sq != 1 || g.dk <= 0 || g.dk > maxGroupedDecodeWidth || g.dk%groupedDecodeTile != 0 {
 		return false
 	}
 	start, end := g.bounds(0)
@@ -32,11 +26,20 @@ func groupedDecodeF32(q, k, v, out []float32, g mhaGeo) bool {
 	if keys <= 0 {
 		return false
 	}
-	// With long rows, smaller head groups can use otherwise idle workers.
+	// Pairs cover groups that cannot be partitioned into fours. With long
+	// rows on arm64 they can also use otherwise idle workers.
 	groupSize := 4
-	if runtime.GOARCH == "arm64" && g.dk >= 128 && keys >= 2048 && groups*2 <= runtime.GOMAXPROCS(0) {
+	if runtime.GOARCH == "arm64" && (g.rep%4 != 0 || g.dk >= 128 && keys >= 2048 && g.heads/2 <= runtime.GOMAXPROCS(0)) {
 		groupSize = 2
-		groups = g.heads / groupSize
+	}
+	if g.rep%groupSize != 0 {
+		return false
+	}
+	groups := g.heads / groupSize
+	// Wide AVX2 heads benefit from grouping when the groups fill the worker budget.
+	// Otherwise the ordinary kernel can distribute individual heads to more workers.
+	if runtime.GOARCH == "amd64" && g.dk > groupedDecodeTile && groups < runtime.GOMAXPROCS(0) {
+		return false
 	}
 	work := func(lo, hi int) {
 		var small [4 * 32]float64
@@ -220,20 +223,50 @@ func groupedDecodeTwoByTwo(q *[4][maxGroupedDecodeWidth]float64, ka, kb []float3
 func groupedDecodeTwoValues(out []float32, scores []float64, v []float32, keys, stride int) {
 	p0, p1 := scores[:keys], scores[keys:2*keys]
 	width := len(out) / 2
-	for i := 0; i < width; i += 8 {
-		var a0, a1, b0, b1 decodeVec
-		for j := range p0 {
-			row := v[j*stride+i:][:8]
-			lo, hi := decodeLoadF32(row[:4]), decodeLoadF32(row[4:])
-			wa, wb := decodeBroadcast(p0[j]), decodeBroadcast(p1[j])
-			a0 = lo.productAdd(wa, a0)
-			a1 = hi.productAdd(wa, a1)
-			b0 = lo.productAdd(wb, b0)
-			b1 = hi.productAdd(wb, b1)
+	// Wide KV rows can put consecutive values for one head on different pages.
+	// Reuse a short span of those pages across all feature tiles before advancing.
+	block := keys
+	if stride >= 2048 && keys >= 1024 {
+		block = 32
+	}
+	var partial [maxGroupedDecodeWidth / 16][8]decodeVec
+	for first := 0; first < keys; first += block {
+		end := min(first+block, keys)
+		for i := 0; i < width; i += 16 {
+			var a0, a1, a2, a3, b0, b1, b2, b3 decodeVec
+			if first != 0 {
+				saved := &partial[i/16]
+				a0, a1, a2, a3 = saved[0], saved[1], saved[2], saved[3]
+				b0, b1, b2, b3 = saved[4], saved[5], saved[6], saved[7]
+			}
+			for j := first; j < end; j++ {
+				row := v[j*stride+i:][:16]
+				wa, wb := decodeBroadcast(p0[j]), decodeBroadcast(p1[j])
+				x0 := decodeLoadF32(row)
+				a0 = x0.productAdd(wa, a0)
+				b0 = x0.productAdd(wb, b0)
+				x1 := decodeLoadF32(row[4:])
+				a1 = x1.productAdd(wa, a1)
+				b1 = x1.productAdd(wb, b1)
+				x2 := decodeLoadF32(row[8:])
+				a2 = x2.productAdd(wa, a2)
+				b2 = x2.productAdd(wb, b2)
+				x3 := decodeLoadF32(row[12:])
+				a3 = x3.productAdd(wa, a3)
+				b3 = x3.productAdd(wb, b3)
+			}
+			if end < keys {
+				partial[i/16] = [8]decodeVec{a0, a1, a2, a3, b0, b1, b2, b3}
+				continue
+			}
+			a0.store(out[i:])
+			a1.store(out[i+4:])
+			a2.store(out[i+8:])
+			a3.store(out[i+12:])
+			b0.store(out[width+i:])
+			b1.store(out[width+i+4:])
+			b2.store(out[width+i+8:])
+			b3.store(out[width+i+12:])
 		}
-		a0.store(out[i:])
-		a1.store(out[i+4:])
-		b0.store(out[width+i:])
-		b1.store(out[width+i+4:])
 	}
 }
