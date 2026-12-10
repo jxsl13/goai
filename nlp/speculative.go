@@ -5,6 +5,7 @@ import (
 	"math/rand/v2"
 
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/internal/sampling"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -52,7 +53,7 @@ func sampleResidual(p, q []float64, rng *rand.Rand) int {
 		}
 	}
 	if sum <= 0 {
-		return sampleDist(p, rng)
+		return sampling.Draw(p, rng)
 	}
 	u := rng.Float64() * sum
 	var c float64
@@ -63,19 +64,6 @@ func sampleResidual(p, q []float64, rng *rand.Rand) int {
 		}
 	}
 	return len(p) - 1 // float rounding guard
-}
-
-// sampleDist draws one index from a probability vector (assumed normalized).
-func sampleDist(p []float64, rng *rand.Rand) int {
-	u := rng.Float64()
-	var c float64
-	for i, v := range p {
-		c += v
-		if u < c {
-			return i
-		}
-	}
-	return len(p) - 1
 }
 
 // SpeculativeRun verifies a whole run of drafted tokens (Leviathan Algorithm 1).
@@ -98,7 +86,7 @@ func SpeculativeRun(target, draft [][]float64, draftTokens []int, rng *rand.Rand
 			return out // stop at first rejection
 		}
 	}
-	return append(out, sampleDist(target[k], rng)) // all accepted → bonus token
+	return append(out, sampling.Draw(target[k], rng)) // all accepted → bonus token
 }
 
 // SpecStats reports a speculative run: how many draft tokens were Proposed across
@@ -182,7 +170,7 @@ func SpeculativeDecode(target, draft *GPT, prompt []int, maxNew, lookahead int, 
 				return nil, stats, err
 			}
 			q := s.Dist(rowAt(lg, len(cur)-1))
-			tok := sampleDist(q, s.source())
+			tok := sampling.Draw(q, s.source())
 			qs = append(qs, q)
 			toks = append(toks, tok)
 			cur = append(cur, tok)

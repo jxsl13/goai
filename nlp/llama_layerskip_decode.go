@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/internal/sampling"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -180,7 +181,7 @@ func llamaSelfSpeculativeDecodeKVQ(
 			if err != nil {
 				return nil, stats, err
 			}
-			out = append(out, sampleDist(s.Dist(rowAt(logits, 0)), s.source()))
+			out = append(out, sampling.Draw(s.Dist(rowAt(logits, 0)), s.source()))
 			generated++
 			continue
 		}
@@ -208,7 +209,7 @@ func llamaSelfSpeculativeDecodeKVQ(
 				return nil, stats, err
 			}
 			q := s.Dist(rowAt(logits, 0))
-			token = sampleDist(q, s.source())
+			token = sampling.Draw(q, s.source())
 			qs = append(qs, q)
 			drafts = append(drafts, token)
 		}

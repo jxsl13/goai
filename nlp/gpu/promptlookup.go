@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 
+	"github.com/jxsl13/goai/internal/sampling"
 	"github.com/jxsl13/goai/nlp"
 )
 
@@ -53,29 +54,23 @@ func PromptLookupGenerate(target Stepper, prompt []int, maxNew, maxNgram, draftL
 			break
 		}
 		window := append([]int{lastTok}, guesses[:k-1]...)
-		// deterministic (point-mass) draft distributions: one-hot at each guess.
-		greedy := s.Temperature <= 0
-		var qs [][]float64
-		if !greedy {
-			qs = make([][]float64, k-1)
-		}
-		for i, g := range guesses[:k-1] {
+		for _, g := range window[1:] {
 			if g < 0 || g >= v {
 				return nil, stats, fmt.Errorf("nlp/gpu: n-gram guess %d out of vocab %d", g, v)
 			}
-			if greedy {
-				continue
-			}
-			// Each stochastic verification retains its own draft distribution.
-			q := make([]float64, v)
-			q[g] = 1
-			qs[i] = q
 		}
 		tl, err := target.StepN(window, pos)
 		if err != nil {
 			return nil, stats, err
 		}
-		acc := verifyWindow(s, tl, v, qs, window[1:], rng)
+		var acc []int
+		if s.Temperature <= 0 {
+			acc = verifyGreedyWindow(tl, v, window[1:])
+		} else {
+			acc = sampling.VerifyLookup(window[1:], func(i int) []float64 {
+				return speculativeDist(s, tl[i*v:(i+1)*v])
+			}, rng)
+		}
 		stats.Proposed += k - 1
 		stats.Accepted += len(acc) - 1
 		pos += len(acc)

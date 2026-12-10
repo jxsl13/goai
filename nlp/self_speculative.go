@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/internal/sampling"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -107,7 +108,7 @@ func selfSpeculativeDecode(
 				return nil, stats, err
 			}
 			p := s.Dist(rowAt(logits, len(out)-1))
-			out = append(out, sampleDist(p, s.source()))
+			out = append(out, sampling.Draw(p, s.source()))
 			generated++
 			continue
 		}
@@ -125,7 +126,7 @@ func selfSpeculativeDecode(
 				return nil, stats, err
 			}
 			q := s.Dist(rowAt(logits, len(cur)-1))
-			tok := sampleDist(q, s.source())
+			tok := sampling.Draw(q, s.source())
 			qs = append(qs, q)
 			drafts = append(drafts, tok)
 			cur = append(cur, tok)
