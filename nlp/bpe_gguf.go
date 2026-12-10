@@ -72,11 +72,11 @@ type BPETokenizer struct {
 // indexed by id) and an ordered merges list ("left right" per entry, lowest index =
 // highest priority) — the form GGUF stores. It errors on an empty vocabulary.
 func NewBPE(vocab []string, merges []string, opts ...BPEOption) (*BPETokenizer, error) {
-	return newBPE(slices.Clone(vocab), merges, opts...)
+	return newBPE(slices.Clone(vocab), len(merges), func(i int) string { return merges[i] }, opts...)
 }
 
-// newBPE takes ownership of a dense vocabulary created by the file readers.
-func newBPE(vocab []string, merges []string, opts ...BPEOption) (*BPETokenizer, error) {
+// newBPE owns vocab and reads each merge rule from the source list.
+func newBPE(vocab []string, mergeCount int, mergeAt func(int) string, opts ...BPEOption) (*BPETokenizer, error) {
 	if len(vocab) == 0 {
 		return nil, fmt.Errorf("nlp: BPE needs a non-empty vocabulary")
 	}
@@ -88,17 +88,17 @@ func newBPE(vocab []string, merges []string, opts ...BPEOption) (*BPETokenizer, 
 		}
 	}
 	buildRanks := func() {
-		t.mergeRank = make(map[[2]string]int, len(merges))
+		t.mergeRank = make(map[[2]string]int, mergeCount)
 		// Insert earlier rules last so they win when a pair appears twice.
-		for i := len(merges) - 1; i >= 0; i-- {
-			l, r, ok := strings.Cut(merges[i], " ")
+		for i := mergeCount - 1; i >= 0; i-- {
+			l, r, ok := strings.Cut(mergeAt(i), " ")
 			if ok {
 				t.mergeRank[[2]string{l, r}] = i
 			}
 		}
 	}
 	// The two indexes are independent. Build large tables concurrently.
-	if len(vocab) >= 1<<15 && len(merges) >= 1<<15 {
+	if len(vocab) >= 1<<15 && mergeCount >= 1<<15 {
 		var wg sync.WaitGroup
 		wg.Go(buildVocab)
 		buildRanks()
@@ -419,22 +419,17 @@ func BPEFromGGUF(meta map[string]any) (*BPETokenizer, error) {
 		vocab[i] = s
 	}
 	// merges are required for BPE; tolerate absence as an atomic (no-merge) vocab
-	var merges []string
-	if raw, ok := meta["tokenizer.ggml.merges"].([]any); ok {
-		merges = make([]string, 0, len(raw))
-		for i, m := range raw {
-			s, ok := m.(string)
-			if !ok {
-				return nil, fmt.Errorf("nlp: GGUF merge %d is %T, want string", i, m)
-			}
-			merges = append(merges, s)
+	merges, _ := meta["tokenizer.ggml.merges"].([]any)
+	for i, m := range merges {
+		if _, ok := m.(string); !ok {
+			return nil, fmt.Errorf("nlp: GGUF merge %d is %T, want string", i, m)
 		}
 	}
 	var opts []BPEOption
 	if unk, ok := ggufTokenID(meta[ggufTokUnkID]); ok {
 		opts = append(opts, WithBPEUnkID(unk))
 	}
-	t, err := newBPE(vocab, merges, opts...)
+	t, err := newBPE(vocab, len(merges), func(i int) string { return merges[i].(string) }, opts...)
 	if err != nil {
 		return nil, err
 	}

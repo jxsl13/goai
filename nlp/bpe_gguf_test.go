@@ -88,6 +88,15 @@ func TestBPEFromGGUF(t *testing.T) {
 	}
 }
 
+func TestBPEFromGGUFInvalidMerge(t *testing.T) {
+	meta := bpeGGUFMeta("gpt2")
+	meta["tokenizer.ggml.merges"] = []any{"h e", 42, false}
+	tok, err := nlp.BPEFromGGUF(meta)
+	if tok != nil || err == nil || err.Error() != "nlp: GGUF merge 1 is int, want string" {
+		t.Fatalf("invalid merges: tokenizer=%v err=%v", tok, err)
+	}
+}
+
 // §V15 / E2E: the BPE tokenizer survives a full GGUF write→read cycle — build a File
 // with gpt2 tokenizer metadata, serialize it (T107), read it back, and load the
 // tokenizer; it encodes identically to one built from the metadata directly.
