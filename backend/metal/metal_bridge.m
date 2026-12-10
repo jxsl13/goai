@@ -6417,7 +6417,9 @@ struct MixedPrefill {
 
 static BOOL encode_short_prefill(void *rec, id<MTLBuffer> x, id<MTLBuffer> weight,
                                  id<MTLBuffer> out, int m, int k, int n, int qt, const struct MixedPrefill *mixed) {
-    if (!m2PrefillSource || m < 8 || m > 32 || n % 8 != 0) return NO;
+    // The pack kernel zero-pads partial token tiles. Use the same projection
+    // for verification batches smaller than a tile to avoid the MPS stall.
+    if (!m2PrefillSource || m < 2 || m > 32 || n % 8 != 0) return NO;
     static dispatch_once_t initPack, initProject[3][4];
     id<MTLLibrary> library = m2_prefill_library();
     static id<MTLComputePipelineState> pack, project[3][4];
