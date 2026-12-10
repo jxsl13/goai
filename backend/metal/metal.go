@@ -5219,7 +5219,7 @@ func (r *Recorder) RoPEAt(q, inv, o *DeviceBuffer, off, seq, width, heads, hd, h
 		return fmt.Errorf("metal: Recorder rope shape mismatch: q=%d o=%d (want %d at off %d) inv=%d (want %d)", q.n, o.n, seq*width, off, inv.n, half)
 	}
 	rc := C.mtl_recorder_rope(r.handle, q.handle, inv.handle, o.handle,
-		C.int(seq), C.int(width), C.int(heads), C.int(hd), C.int(half), C.int(posOffset), C.float(posDiv), C.int(off))
+		C.int(seq), C.int(width), C.int(heads), C.int(hd), C.int(half), C.int(posOffset), C.float(posDiv), C.int(off), r.takeBarrier())
 	if rc != 0 {
 		return fmt.Errorf("metal: Recorder rope failed (%d)", int(rc))
 	}
@@ -5238,7 +5238,7 @@ func (r *Recorder) RoPEPair(qkv, inv *DeviceBuffer, seq, stride, headsQ, offQ, h
 	}
 	rc := C.mtl_recorder_rope2(r.handle, qkv.handle, inv.handle,
 		C.int(seq), C.int(stride), C.int(headsQ), C.int(offQ), C.int(headsK), C.int(offK),
-		C.int(hd), C.int(half), C.int(posOffset), C.float(posDiv))
+		C.int(hd), C.int(half), C.int(posOffset), C.float(posDiv), r.takeBarrier())
 	if rc != 0 {
 		return fmt.Errorf("metal: Recorder rope2 failed (%d)", int(rc))
 	}

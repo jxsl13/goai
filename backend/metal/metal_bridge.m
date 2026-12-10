@@ -670,9 +670,9 @@ int mtl_recorder_rope_f16kv_append(void* rec,
     if (barrierBefore) recorder_memory_barrier(rec);
     int qDim = headsQ*hd, kvDim = headsK*hd;
     if (!gRoPEF16KVAppendEnabled) {
-        int rc = mtl_recorder_rope(rec, qh, invh, qh, 1, qDim, headsQ, hd, half, pos, posDiv, 0);
+        int rc = mtl_recorder_rope(rec, qh, invh, qh, 1, qDim, headsQ, hd, half, pos, posDiv, 0, 0);
         if (rc != 0) return rc;
-        rc = mtl_recorder_rope(rec, kh, invh, kh, 1, kvDim, headsK, hd, half, pos, posDiv, 0);
+        rc = mtl_recorder_rope(rec, kh, invh, kh, 1, kvDim, headsK, hd, half, pos, posDiv, 0, 0);
         if (rc != 0) return rc;
         recorder_memory_barrier(rec);
         return mtl_recorder_f32_to_f16_kv_2d(
@@ -712,7 +712,7 @@ int mtl_recorder_rope_pair_f16kv_append(void* rec,
     if (barrierBefore) recorder_memory_barrier(rec);
     if (!gRoPEF16KVAppendEnabled) {
         int rc = mtl_recorder_rope2(
-            rec, qkvh, invh, 1, stride, headsQ, offQ, headsK, offK, hd, half, pos, posDiv);
+            rec, qkvh, invh, 1, stride, headsQ, offQ, headsK, offK, hd, half, pos, posDiv, 0);
         if (rc != 0) return rc;
         recorder_memory_barrier(rec);
         return mtl_recorder_f32_to_f16_kv_2d(
@@ -856,10 +856,11 @@ static id<MTLComputePipelineState> rope2_pipeline(RoPE2Pipeline index) {
 // recorder's command buffer. No commit.
 int mtl_recorder_rope2(void* rec, void* qh, void* invh,
                        int seq, int stride, int headsQ, int offQ, int headsK, int offK,
-                       int hd, int half, int posOffset, float posDiv) {
+                       int hd, int half, int posOffset, float posDiv, int barrierBefore) {
     if (rec == NULL || qh == NULL || invh == NULL) return -2;
     id<MTLComputePipelineState> pipe = rope2_pipeline(RoPE2InPlace);
     if (!pipe) return -6;
+    if (barrierBefore) recorder_memory_barrier(rec);
     id<MTLBuffer> qb = (__bridge id<MTLBuffer>)qh;
     id<MTLBuffer> ib = (__bridge id<MTLBuffer>)invh;
     int P[9] = {seq, stride, headsQ, offQ, headsK, offK, hd, half, posOffset};
@@ -5065,9 +5066,10 @@ int mtl_recorder_addbias(void* rec, void* xh, void* bh, void* oh, int rows, int 
 // query's absolute start position (= KV-cache length at a decode step). No commit.
 int mtl_recorder_rope(void* rec, void* qh, void* invh, void* oh,
                       int seq, int width, int heads, int hd, int half, int posOffset, float posDiv,
-                      int elemOff) {
+                      int elemOff, int barrierBefore) {
     if (rec == NULL || qh == NULL || invh == NULL || oh == NULL || elemOff < 0) return -2;
     if (ensure_rope() != 0) return -6;
+    if (barrierBefore) recorder_memory_barrier(rec);
     id<MTLBuffer> qb = (__bridge id<MTLBuffer>)qh;
     id<MTLBuffer> ib = (__bridge id<MTLBuffer>)invh;
     id<MTLBuffer> ob = (__bridge id<MTLBuffer>)oh;

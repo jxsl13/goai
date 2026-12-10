@@ -388,10 +388,10 @@ int mtl_recorder_layernorm(void* rec, void* xh, void* gh, void* bh, void* oh, in
 int mtl_recorder_addbias(void* rec, void* xh, void* bh, void* oh, int rows, int n);
 int mtl_recorder_rope(void* rec, void* qh, void* invh, void* oh,
                       int seq, int width, int heads, int hd, int half, int posOffset, float posDiv,
-                      int elemOff);
+                      int elemOff, int barrierBefore);
 int mtl_recorder_rope2(void* rec, void* qh, void* invh,
                        int seq, int stride, int headsQ, int offQ, int headsK, int offK,
-                       int hd, int half, int posOffset, float posDiv);
+                       int hd, int half, int posOffset, float posDiv, int barrierBefore);
 int mtl_recorder_rope2_split(void* rec, void* qkvh, void* invh,
                              void* qh, void* kh, void* vh,
                              int seq, int stride, int headsQ, int offQ, int headsK, int offK,

@@ -630,6 +630,10 @@ func (d *Decoder) recordKVPairCopy2D(r recorder,
 		if !ok {
 			return fmt.Errorf("nlp/gpu(%s): Q8 KV cache requires recorder append capability", d.ops.name)
 		}
+		// The Q8 pack reads the rotated keys produced by the preceding RoPE.
+		if err := recordBarrier(r); err != nil {
+			return err
+		}
 		return qr.PackQ8KVPair(kSrc, kSrcOff, kSrcStride, vSrc, vSrcOff, vSrcStride,
 			kDst, vDst, dstOff, dstStride, rows, rowFloats)
 	}
