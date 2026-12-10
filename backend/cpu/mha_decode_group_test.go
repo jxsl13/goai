@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"math/rand/v2"
+	"runtime"
 	"testing"
 
 	"github.com/jxsl13/goai/backend"
@@ -20,15 +21,23 @@ func TestGroupedDecodeMatchesOrdinary(t *testing.T) {
 	ctx := backend.NewContext().WithBackend(cpu)
 	rng := rand.New(rand.NewPCG(49171, 2327))
 	for _, tc := range []struct {
-		heads, kv, keys, window int
-		slopes                  bool
+		heads, kv, keys, window, width int
+		slopes                         bool
 	}{
-		{4, 1, 1, 0, false}, {8, 2, 7, 0, false}, {8, 1, 16, 5, true}, {32, 4, 19, 0, false},
-		{32, 4, 33, 8, true}, {16, 1, 65, 0, true}, {12, 3, 127, 0, false}, {32, 4, 256, 97, true},
-		{4, 1, 513, 0, false}, {32, 4, 1024, 0, false}, {32, 4, 2048, 31, true},
+		{4, 1, 1, 0, 64, false}, {8, 2, 7, 0, 64, false}, {8, 1, 16, 5, 64, true}, {32, 4, 19, 0, 64, false},
+		{32, 4, 33, 8, 64, true}, {16, 1, 65, 0, 64, true}, {12, 3, 127, 0, 64, false}, {32, 4, 256, 97, 64, true},
+		{4, 1, 513, 0, 64, false}, {32, 4, 1024, 0, 64, false}, {32, 4, 2048, 31, 64, true},
+		{8, 2, 33, 5, 128, true}, {16, 2, 128, 0, 128, false},
+		{16, 2, 127, 0, 192, false}, {4, 1, 17, 9, 192, true},
+		{8, 1, 65, 17, 256, true}, {16, 2, 513, 0, 256, false},
 	} {
 		t.Run(fmt.Sprint(tc), func(t *testing.T) {
-			const dk = 64
+			dk := tc.width
+			if runtime.GOARCH == "amd64" && dk > groupedDecodeTile {
+				// Exercise the AVX2 path with a worker budget covered by its head groups.
+				previous := runtime.GOMAXPROCS(tc.heads / 4)
+				t.Cleanup(func() { runtime.GOMAXPROCS(previous) })
+			}
 			dm, kvDM := tc.heads*dk, tc.kv*dk
 			matrix := func(n, width int) *tensor.Tensor {
 				// Slice and transpose so neither gathering nor an offset can
@@ -56,7 +65,7 @@ func TestGroupedDecodeMatchesOrdinary(t *testing.T) {
 			q, k, v := matrix(1, dm), matrix(tc.keys, kvDM), matrix(tc.keys, kvDM)
 			attrs := backend.AttnAttrs{Heads: tc.heads, KVHeads: tc.kv, Causal: true, Scale: .8125, Window: tc.window, ALiBi: tc.slopes}
 			g := mhaGeo{sq: 1, sk: tc.keys, dm: dm, dk: dk, kvDM: kvDM, heads: tc.heads, rep: tc.heads / tc.kv,
-				off: tc.keys - 1, window: tc.window, causal: true, scale: attrs.Scale / math.Sqrt(dk)}
+				off: tc.keys - 1, window: tc.window, causal: true, scale: attrs.Scale / math.Sqrt(float64(dk))}
 			if tc.slopes {
 				g.slopes = backend.ALiBiSlopes(tc.heads)
 			}

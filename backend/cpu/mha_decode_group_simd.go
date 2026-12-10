@@ -4,17 +4,27 @@ package cpu
 
 import (
 	"math"
+	"runtime"
 
 	"github.com/jxsl13/goai/internal/simd"
 )
 
-const decodeHeadWidth = 64
+const (
+	groupedDecodeTile     = 64
+	maxGroupedDecodeWidth = 4 * groupedDecodeTile
+)
 
 // groupedDecodeF32 processes four query heads sharing one key/value head.
 // Scores retain dot4's four feature accumulators and its pairwise reduction.
 // The value sum for each feature still advances in ascending key order.
 func groupedDecodeF32(q, k, v, out []float32, g mhaGeo) bool {
-	if !groupedDecodeAvailable || g.sq != 1 || g.dk != decodeHeadWidth || g.rep%4 != 0 {
+	if !groupedDecodeAvailable || g.sq != 1 || g.dk <= 0 || g.dk > maxGroupedDecodeWidth || g.dk%groupedDecodeTile != 0 || g.rep%4 != 0 {
+		return false
+	}
+	groups := g.heads / 4
+	// Wide AVX2 heads benefit from grouping when the groups fill the worker budget.
+	// Otherwise the ordinary kernel can distribute individual heads to more workers.
+	if runtime.GOARCH == "amd64" && g.dk > groupedDecodeTile && groups < runtime.GOMAXPROCS(0) {
 		return false
 	}
 	start, end := g.bounds(0)
@@ -32,12 +42,12 @@ func groupedDecodeF32(q, k, v, out []float32, g mhaGeo) bool {
 			defer putF64(scratch)
 			scores = *scratch
 		}
-		var queries [4][decodeHeadWidth]float64
+		var queries [4][maxGroupedDecodeWidth]float64
 		for group := lo; group < hi; group++ {
 			head := 4 * group
 			kv := (head/g.rep)*g.dk + start*g.kvDM
 			for r := range queries {
-				widen(queries[r][:], q[(head+r)*g.dk:][:g.dk])
+				widen(queries[r][:g.dk], q[(head+r)*g.dk:][:g.dk])
 			}
 			top := [4]float64{math.Inf(-1), math.Inf(-1), math.Inf(-1), math.Inf(-1)}
 			record := func(key int, dots [4]float64) {
@@ -73,7 +83,6 @@ func groupedDecodeF32(q, k, v, out []float32, g mhaGeo) bool {
 			groupedDecodeValues(out[head*g.dk:][:4*g.dk], scores, v[kv:], keys, g.kvDM)
 		}
 	}
-	groups := g.heads / 4
 	// Below two workers' worth of arithmetic, the scheduler also runs
 	// inline. Skip its bookkeeping until it can use a second worker.
 	if g.heads*keys*g.dk < 2*parWorkPerWorker {
@@ -91,33 +100,48 @@ func groupedDecodeF32(q, k, v, out []float32, g mhaGeo) bool {
 	return true
 }
 
-func groupedDecodeScores(q *[4][decodeHeadWidth]float64, k []float32) [4]float64 {
+func groupedDecodeScores(q *[4][maxGroupedDecodeWidth]float64, k []float32) [4]float64 {
 	var a, b, c, d decodeVec
-	for i := 0; i < decodeHeadWidth; i += 4 {
-		key := decodeLoadF32(k[i:])
-		a = key.productAdd(decodeLoadF64(q[0][i:]), a)
-		b = key.productAdd(decodeLoadF64(q[1][i:]), b)
-		c = key.productAdd(decodeLoadF64(q[2][i:]), c)
-		d = key.productAdd(decodeLoadF64(q[3][i:]), d)
+	for base := 0; base < len(k); base += groupedDecodeTile {
+		kRow := (*[groupedDecodeTile]float32)(k[base:])
+		q0 := (*[groupedDecodeTile]float64)(q[0][base:])
+		q1 := (*[groupedDecodeTile]float64)(q[1][base:])
+		q2 := (*[groupedDecodeTile]float64)(q[2][base:])
+		q3 := (*[groupedDecodeTile]float64)(q[3][base:])
+		for i := 0; i < groupedDecodeTile; i += 4 {
+			key := decodeLoadF32(kRow[i:])
+			a = key.productAdd(decodeLoadF64(q0[i:]), a)
+			b = key.productAdd(decodeLoadF64(q1[i:]), b)
+			c = key.productAdd(decodeLoadF64(q2[i:]), c)
+			d = key.productAdd(decodeLoadF64(q3[i:]), d)
+		}
 	}
 	return decodeSums(a, b, c, d)
 }
 
 // Two key scores share each query load while retaining separate dot4 accumulators.
-func groupedDecodeScoresPair(q *[4][decodeHeadWidth]float64, ka, kb []float32) ([4]float64, [4]float64) {
+func groupedDecodeScoresPair(q *[4][maxGroupedDecodeWidth]float64, ka, kb []float32) ([4]float64, [4]float64) {
 	var a0, a1, b0, b1, c0, c1, d0, d1 decodeVec
-	for i := 0; i < decodeHeadWidth; i += 4 {
-		kaVec, kbVec := decodeLoadF32(ka[i:]), decodeLoadF32(kb[i:])
-		a, b := decodeLoadF64(q[0][i:]), decodeLoadF64(q[1][i:])
-		c, d := decodeLoadF64(q[2][i:]), decodeLoadF64(q[3][i:])
-		a0 = kaVec.productAdd(a, a0)
-		a1 = kbVec.productAdd(a, a1)
-		b0 = kaVec.productAdd(b, b0)
-		b1 = kbVec.productAdd(b, b1)
-		c0 = kaVec.productAdd(c, c0)
-		c1 = kbVec.productAdd(c, c1)
-		d0 = kaVec.productAdd(d, d0)
-		d1 = kbVec.productAdd(d, d1)
+	for base := 0; base < len(ka); base += groupedDecodeTile {
+		kaRow := (*[groupedDecodeTile]float32)(ka[base:])
+		kbRow := (*[groupedDecodeTile]float32)(kb[base:])
+		q0 := (*[groupedDecodeTile]float64)(q[0][base:])
+		q1 := (*[groupedDecodeTile]float64)(q[1][base:])
+		q2 := (*[groupedDecodeTile]float64)(q[2][base:])
+		q3 := (*[groupedDecodeTile]float64)(q[3][base:])
+		for i := 0; i < groupedDecodeTile; i += 4 {
+			kaVec, kbVec := decodeLoadF32(kaRow[i:]), decodeLoadF32(kbRow[i:])
+			a, b := decodeLoadF64(q0[i:]), decodeLoadF64(q1[i:])
+			c, d := decodeLoadF64(q2[i:]), decodeLoadF64(q3[i:])
+			a0 = kaVec.productAdd(a, a0)
+			a1 = kbVec.productAdd(a, a1)
+			b0 = kaVec.productAdd(b, b0)
+			b1 = kbVec.productAdd(b, b1)
+			c0 = kaVec.productAdd(c, c0)
+			c1 = kbVec.productAdd(c, c1)
+			d0 = kaVec.productAdd(d, d0)
+			d1 = kbVec.productAdd(d, d1)
+		}
 	}
 	return decodeSums(a0, b0, c0, d0), decodeSums(a1, b1, c1, d1)
 }
@@ -127,7 +151,8 @@ func groupedDecodeScoresPair(q *[4][decodeHeadWidth]float64, ka, kb []float32) (
 func groupedDecodeValues(out []float32, scores []float64, v []float32, keys, stride int) {
 	p0, p1 := scores[:keys], scores[keys:2*keys]
 	p2, p3 := scores[2*keys:3*keys], scores[3*keys:4*keys]
-	for i := 0; i < decodeHeadWidth; i += 8 {
+	width := len(out) / 4
+	for i := 0; i < width; i += 8 {
 		var a0, a1, b0, b1, c0, c1, d0, d1 decodeVec
 		for j := range p0 {
 			row := v[j*stride+i:][:8]
@@ -145,11 +170,11 @@ func groupedDecodeValues(out []float32, scores []float64, v []float32, keys, str
 		}
 		a0.store(out[i:])
 		a1.store(out[i+4:])
-		b0.store(out[decodeHeadWidth+i:])
-		b1.store(out[decodeHeadWidth+i+4:])
-		c0.store(out[2*decodeHeadWidth+i:])
-		c1.store(out[2*decodeHeadWidth+i+4:])
-		d0.store(out[3*decodeHeadWidth+i:])
-		d1.store(out[3*decodeHeadWidth+i+4:])
+		b0.store(out[width+i:])
+		b1.store(out[width+i+4:])
+		c0.store(out[2*width+i:])
+		c1.store(out[2*width+i+4:])
+		d0.store(out[3*width+i:])
+		d1.store(out[3*width+i+4:])
 	}
 }
