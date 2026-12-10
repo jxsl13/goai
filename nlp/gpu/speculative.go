@@ -54,6 +54,15 @@ func SpeculativeGenerate(target, draft Stepper, prompt []int, maxNew, lookahead 
 		}
 	}
 	lastTok := prompt[pos]
+	// The last proposal only needs a cache entry. Built-in decoders can
+	// write it without projecting or downloading logits.
+	stepDraftCache := func(token, pos int) error {
+		_, err := draft.Step(token, pos)
+		return err
+	}
+	if d, ok := draft.(interface{ stepCache(token, pos int) error }); ok {
+		stepDraftCache = d.stepCache
+	}
 
 	gen := 0
 	for gen < maxNew {
@@ -99,7 +108,7 @@ func SpeculativeGenerate(target, draft Stepper, prompt []int, maxNew, lookahead 
 		// Only a full acceptance advances past the last proposal. On rejection
 		// the next window overwrites the draft cache from the mismatch onward.
 		if len(acc) == k {
-			if _, err := draft.Step(window[k-1], pos+k-1); err != nil {
+			if err := stepDraftCache(window[k-1], pos+k-1); err != nil {
 				return nil, stats, err
 			}
 		}
