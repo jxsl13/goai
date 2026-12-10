@@ -4,6 +4,7 @@ package gpu
 
 import (
 	"math"
+	"slices"
 	"strings"
 	"testing"
 
@@ -29,7 +30,7 @@ func f16KVTestModel(t *testing.T, cfg nlp.LlamaConfig) *nlp.QuantLlama {
 func decoderCacheBytes(d *Decoder) int {
 	n := 0
 	for _, b := range d.blocks {
-		n += b.kC.(*metal.DeviceBuffer).ByteLen() + b.vC.(*metal.DeviceBuffer).ByteLen()
+		n += b.kC.(interface{ ByteLen() int }).ByteLen() + b.vC.(interface{ ByteLen() int }).ByteLen()
 	}
 	return n
 }
@@ -67,8 +68,8 @@ func TestQuantF16KVDecoderStoragePathAndQuality(t *testing.T) {
 		t.Fatal("dense quantized f16-KV Llama did not select the concurrent decode recorder")
 	}
 
-	if f32.f16KV || !f16.f16KV {
-		t.Fatalf("cache mode default=%v opt-in=%v, want false/true", f32.f16KV, f16.f16KV)
+	if f32.kvStorage != kvF32 || f16.kvStorage != kvF16 {
+		t.Fatalf("cache mode default=%v opt-in=%v, want f32/f16", f32.kvStorage, f16.kvStorage)
 	}
 	if got, want := decoderCacheBytes(f16), decoderCacheBytes(f32)/2; got != want {
 		t.Fatalf("f16 KV cache bytes=%d, want exactly half of f32 (%d)", got, want)
@@ -220,5 +221,64 @@ func TestQuantF16KVRejectsUnsupportedHeadDimension(t *testing.T) {
 	}
 	if err == nil || !strings.Contains(err.Error(), "head dimension 64") {
 		t.Fatalf("NewQuantF16KV error=%v, want explicit head-dimension rejection", err)
+	}
+}
+
+func TestQuantQ8KVDecoderStorageAndAppend(t *testing.T) {
+	if !metal.Available() || !strings.HasPrefix(metal.DeviceName(), "Apple") {
+		t.Skip("requires Apple Metal")
+	}
+	cfg := nlp.LlamaConfig{Vocab: 128, Ctx: 96, Dim: 256, Heads: 4, KVHeads: 1,
+		Layers: 2, Hidden: 512, Eps: 1e-5, RopeBase: 10000}
+	model := f16KVTestModel(t, cfg)
+	f16, err := NewQuantF16KV(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f16.Release()
+	q8, err := NewQuantQ8KV(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer q8.Release()
+	if size := decoderCacheBytes(q8); size != decoderCacheBytes(f16)*17/32 {
+		t.Fatalf("Q8 cache has %d bytes for %d half-cache bytes", size, decoderCacheBytes(f16))
+	}
+	const prefixRows = 32
+	prompt := make([]int, prefixRows)
+	for i := range prompt {
+		prompt[i] = 1 + (i*29)%100
+	}
+	initialF16, err := f16.StepNLast(prompt, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	initialQ8, err := q8.StepNLast(prompt, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(initialQ8, initialF16) {
+		t.Fatal("Q8 changed initial prefill logits")
+	}
+	position := prefixRows
+	for _, tokens := range [][]int{{11}, {37, 59, 83}, prompt} {
+		want, err := f16.StepN(tokens, position)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := q8.StepN(tokens, position)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var diff2, ref2 float64
+		for i, v := range want {
+			difference := float64(got[i]) - float64(v)
+			diff2 += difference * difference
+			ref2 += float64(v) * float64(v)
+		}
+		if nrmse := math.Sqrt(diff2 / ref2); math.IsNaN(nrmse) || nrmse > 0.02 {
+			t.Fatalf("Q8 normalized logit RMSE at position %d: %g", position, nrmse)
+		}
+		position += len(tokens)
 	}
 }

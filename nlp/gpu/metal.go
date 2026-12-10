@@ -81,6 +81,18 @@ func NewQuantF16KV(m *nlp.QuantLlama) (*Decoder, error) {
 	return newQuantMetal(m, true)
 }
 
+// NewQuantQ8KV prepares a Metal decoder with an eight-bit K/V cache.
+// Each block of 32 values uses one binary16 scale. The cache uses 53.125%
+// of the binary16 cache bytes. Quantization can change logits and tokens.
+// The decoder requires 64-wide attention heads.
+func NewQuantQ8KV(m *nlp.QuantLlama) (*Decoder, error) {
+	dev, err := metalFactory()
+	if err != nil {
+		return nil, err
+	}
+	return newQuantWithMetalFactory(m, kvQ8, true, dev)
+}
+
 func newQuantMetal(m *nlp.QuantLlama, f16KV bool) (*Decoder, error) {
 	return newQuantMetalWithMixedQKV(m, f16KV, true)
 }
@@ -110,18 +122,32 @@ func newQuantMetalWithMixedQKV(m *nlp.QuantLlama, f16KV, mixedQKV bool) (*Decode
 	if err != nil {
 		return nil, err
 	}
-	return newQuantWithMetalFactory(m, f16KV, mixedQKV, dev)
+	storage := kvF32
+	if f16KV {
+		storage = kvF16
+	}
+	return newQuantWithMetalFactory(m, storage, mixedQKV, dev)
 }
 
-func newQuantWithMetalFactory(m *nlp.QuantLlama, f16KV, mixedQKV bool, dev gpudecode.MetalFactory) (*Decoder, error) {
+func newQuantWithMetalFactory(m *nlp.QuantLlama, storage kvStorage, mixedQKV bool, dev gpudecode.MetalFactory) (*Decoder, error) {
 	acquire := dev.NewDecodeRecorderPool()
 	ops := metalOpsWithPool(dev, acquire)
 	ops.fusedGateUp = packedMetalGateUp(m, dev)
 	if mixedQKV {
 		ops.groupQWeights = dev.GroupDecodeWeights
 	}
-	if f16KV {
-		ops.newF16KVBuffer = dev.NewDecodeF16KVBuffer
+	ops.kvStorage = storage
+	switch storage {
+	case kvF16:
+		ops.newKVBuffer = dev.NewDecodeF16KVBuffer
+	case kvQ8:
+		factory, ok := dev.(interface {
+			NewDecodeQ8KVBuffer(int) (gpudecode.Buffer, error)
+		})
+		if !ok {
+			return nil, fmt.Errorf("nlp/gpu: Metal driver has no Q8 KV buffer allocator")
+		}
+		ops.newKVBuffer = factory.NewDecodeQ8KVBuffer
 	}
 	d, err := newQuantDecoder(m, ops)
 	if err != nil {
@@ -137,7 +163,7 @@ func newQuantWithMetalFactory(m *nlp.QuantLlama, f16KV, mixedQKV bool, dev gpude
 // dependencies are explicit in encodeStep. Architectures with biased, parallel, post-norm, MoE,
 // state-space, partial-RoPE, or fused FFN projection graphs retain the established recorder.
 func concurrentMetalDecodeEligible(d *Decoder) bool {
-	if d == nil || !d.f16KV || d.rwkv || d.mamba || d.mamba2 || d.jamba || d.mla ||
+	if d == nil || d.kvStorage == kvF32 || d.rwkv || d.mamba || d.mamba2 || d.jamba || d.mla ||
 		d.postNorm || d.sandwich || d.parallelRes || d.parallelTwoNorm || d.qkNorm || d.noRope ||
 		d.lnBias || d.ffnGELU || d.ffnReLU2 || d.ffnGEGLU || d.rotaryDim != d.dk ||
 		d.attnCap != 0 || d.aliBiSlopes != nil || d.outBias != nil {
