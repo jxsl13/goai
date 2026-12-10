@@ -8,6 +8,7 @@
 #import <objc/runtime.h>
 #import <os/lock.h>
 #include <stdatomic.h>
+#include <limits.h>
 #include <math.h>
 #include <sys/sysctl.h>
 #if defined(__aarch64__)
@@ -12664,6 +12665,19 @@ int mtl_gpt_loss_and_grad_f32(
 // Shared storage is intentional on Apple Silicon: MPSGraph and the custom
 // optimizer consume the same UMA allocations, while host access occurs only at
 // the scalar-loss and explicit synchronization boundaries.
+@interface GOAIAdamWTokenReplay : NSObject
+@property(nonatomic, strong) id<MTLBuffer> rows;
+@property(nonatomic, strong) id<MTLBuffer> updatedSteps;
+@property(nonatomic, strong) id<MTLBuffer> stamps;
+@property(nonatomic, strong) id<MTLBuffer> corrections;
+@property(nonatomic) NSUInteger vocab;
+@property(nonatomic) NSUInteger sweepOffset;
+@property(nonatomic) uint32_t epoch;
+@end
+
+@implementation GOAIAdamWTokenReplay
+@end
+
 @interface GOAIGPTAdamWSession : NSObject
 @property(nonatomic, strong) MPSGraph* graph;
 @property(nonatomic, strong) NSArray* paramBuffers;
@@ -12677,6 +12691,7 @@ int mtl_gpt_loss_and_grad_f32(
 @property(nonatomic, strong) NSDictionary* feeds;
 @property(nonatomic, strong) NSDictionary* results;
 @property(nonatomic, strong) id<MTLBuffer> tokenGradientIndex;
+@property(nonatomic, strong) GOAIAdamWTokenReplay* tokenReplay;
 @property(nonatomic, strong) id<MTLBuffer> touchedTokenRows;
 // Zero for separate projections. Sync uses the packed depth to recover host order.
 @property(nonatomic) int packedDepth;
@@ -12709,45 +12724,95 @@ static id<MTLComputePipelineState> gAdamWPipeline = nil;
 static id<MTLFunction> gIndexedAdamWFunction = nil;
 static id<MTLComputePipelineState> gIndexedAdamWPipeline = nil;
 
+static NSString* const kAdamWSource =
+     @"#include <metal_stdlib>\n"
+      "using namespace metal;\n"
+      "struct AdamArgs { uint n; float lr; float b1; float b2; float eps; float decay; float ic1; float ic2; uint skipUntouchedDecay; };\n"
+      "inline void adam_update(device float* p, device float* m, device float* v,\n"
+      "                        constant AdamArgs& a, uint i, float gv) {\n"
+      "  float mi = a.b1*m[i] + (1.0f-a.b1)*gv;\n"
+      "  float vi = a.b2*v[i] + (1.0f-a.b2)*gv*gv;\n"
+      "  m[i] = mi; v[i] = vi;\n"
+      "  p[i] = p[i]*a.decay - a.lr*(mi*a.ic1)/(sqrt(vi*a.ic2)+a.eps);\n"
+      "}\n"
+      "kernel void adamw_f32(device float* p [[buffer(0)]], device const float* g [[buffer(1)]],\n"
+      "                      device float* m [[buffer(2)]], device float* v [[buffer(3)]],\n"
+      "                      constant AdamArgs& a [[buffer(4)]], uint i [[thread_position_in_grid]]) {\n"
+      "  if (i < a.n) adam_update(p, m, v, a, i, g[i]);\n"
+      "}\n"
+      "kernel void adamw_token_f32(device float* p [[buffer(0)]], device const float* sums [[buffer(1)]],\n"
+      "                            device float* m [[buffer(2)]], device float* v [[buffer(3)]],\n"
+      "                            constant AdamArgs& a [[buffer(4)]], device const int* rows [[buffer(5)]],\n"
+      "                            device uchar* seen [[buffer(6)]], uint2 pos [[thread_position_in_grid]], uint2 grid [[threads_per_grid]]) {\n"
+      "  uint i = pos.y * grid.x + pos.x;\n"
+      "  int row = rows[pos.y];\n"
+      // An absent row keeps zero moments until its first gradient. Apply
+      // decay alone there. Previously touched rows still advance both moments.
+      // Keep the full recurrence for subnormal epsilons.
+      "  if (row == 0) {\n"
+      "    if (seen[pos.y] == 0 && a.eps >= 0x1p-126f) {\n"
+      "      if (!a.skipUntouchedDecay) p[i] *= a.decay;\n"
+      "      return;\n"
+      "    }\n"
+      "  } else if (pos.x == 0) { seen[pos.y] = 1; }\n"
+      "  float gv = row == 0 ? 0.0f : sums[uint(row - 1) * grid.x + pos.x];\n"
+      "  adam_update(p, m, v, a, i, gv);\n"
+      "}\n";
+
+static NSString* const kDeferredAdamWSource =
+    @"struct DeferredArgs { uint dim; uint to; uint allRows; uint history; float lr; float b1; float b2; float eps; float decay; };\n"
+    "kernel void materialize_tokens(device float* p [[buffer(0)]], device float* m [[buffer(1)]],\n"
+    "                               device float* v [[buffer(2)]], device const uint* active [[buffer(3)]],\n"
+    "                               device uint* last [[buffer(4)]], device const float2* correction [[buffer(5)]],\n"
+    "                               constant DeferredArgs& a [[buffer(6)]], uint rowIndex [[threadgroup_position_in_grid]],\n"
+    "                               uint lane [[thread_index_in_threadgroup]]) {\n"
+    "  const uint row = a.allRows ? rowIndex : active[rowIndex];\n"
+    "  threadgroup uint snapshot;\n"
+    "  if (lane == 0) snapshot = last[row];\n"
+    "  threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+    "  const uint from = snapshot & 0x7fffffffu;\n"
+    "  if (from >= a.to) return;\n"
+    "  const uint i = row * a.dim + lane;\n"
+    "  float pv = p[i];\n"
+    "  if (from == 0 || (snapshot >> 31) != 0) {\n"
+    "    if (a.decay == 1.0f) {\n"
+    "      if (from == 0) pv *= a.decay;\n"
+    "    } else {\n"
+    "      for (uint t = from; t < a.to; ++t) pv *= a.decay;\n"
+    "    }\n"
+    "  } else {\n"
+    "    float mi = m[i], vi = v[i];\n"
+    "    for (uint t = from + 1; t <= a.to; ++t) {\n"
+    "      mi = a.b1*mi + (1.0f-a.b1)*0.0f;\n"
+    "      vi = a.b2*vi + (1.0f-a.b2)*0.0f*0.0f;\n"
+    "      float2 c = correction[t % a.history];\n"
+    "      pv = pv*a.decay - a.lr*(mi*c.x)/(sqrt(vi*c.y)+a.eps);\n"
+    "    }\n"
+    "    m[i] = mi; v[i] = vi;\n"
+    "  }\n"
+    "  p[i] = pv;\n"
+    // Keep the zero-moment flag across sweeps and explicit exports. The
+    // first active update clears it when the row receives its gradient.
+    "  if (lane == 0) last[row] = a.to | ((from == 0 || (snapshot >> 31) != 0) ? 0x80000000u : 0u);\n"
+    "}\n"
+    "kernel void update_active_tokens(device float* p [[buffer(0)]], device const float* sums [[buffer(1)]],\n"
+    "                                device float* m [[buffer(2)]], device float* v [[buffer(3)]],\n"
+    "                                constant AdamArgs& a [[buffer(4)]], device const int* rows [[buffer(5)]],\n"
+    "                                device const uint* active [[buffer(6)]], device uint* last [[buffer(7)]],\n"
+    "                                constant uint2& geometry [[buffer(8)]], uint2 pos [[thread_position_in_grid]]) {\n"
+    "  uint row = active[pos.y];\n"
+    "  int representative = rows[row];\n"
+    "  if (representative <= 0) return;\n"
+    "  float gv = sums[uint(representative - 1) * geometry.x + pos.x];\n"
+    "  adam_update(p, m, v, a, row * geometry.x + pos.x, gv);\n"
+    "  if (pos.x == 0) last[row] = geometry.y;\n"
+    "}\n";
+
 static int ensure_adamw_pipeline(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        NSString* source =
-            @"#include <metal_stdlib>\n"
-             "using namespace metal;\n"
-             "struct AdamArgs { uint n; float lr; float b1; float b2; float eps; float decay; float ic1; float ic2; uint skipUntouchedDecay; };\n"
-             "inline void adam_update(device float* p, device float* m, device float* v,\n"
-             "                        constant AdamArgs& a, uint i, float gv) {\n"
-             "  float mi = a.b1*m[i] + (1.0f-a.b1)*gv;\n"
-             "  float vi = a.b2*v[i] + (1.0f-a.b2)*gv*gv;\n"
-             "  m[i] = mi; v[i] = vi;\n"
-             "  p[i] = p[i]*a.decay - a.lr*(mi*a.ic1)/(sqrt(vi*a.ic2)+a.eps);\n"
-             "}\n"
-             "kernel void adamw_f32(device float* p [[buffer(0)]], device const float* g [[buffer(1)]],\n"
-             "                      device float* m [[buffer(2)]], device float* v [[buffer(3)]],\n"
-             "                      constant AdamArgs& a [[buffer(4)]], uint i [[thread_position_in_grid]]) {\n"
-             "  if (i < a.n) adam_update(p, m, v, a, i, g[i]);\n"
-             "}\n"
-             "kernel void adamw_token_f32(device float* p [[buffer(0)]], device const float* sums [[buffer(1)]],\n"
-             "                            device float* m [[buffer(2)]], device float* v [[buffer(3)]],\n"
-             "                            constant AdamArgs& a [[buffer(4)]], device const int* rows [[buffer(5)]],\n"
-             "                            device uchar* seen [[buffer(6)]], uint2 pos [[thread_position_in_grid]], uint2 grid [[threads_per_grid]]) {\n"
-             "  uint i = pos.y * grid.x + pos.x;\n"
-             "  int row = rows[pos.y];\n"
-             // An absent row keeps zero moments until its first gradient. Apply
-             // decay alone there. Previously touched rows still advance both moments.
-             // Keep the full recurrence for subnormal epsilons.
-             "  if (row == 0) {\n"
-             "    if (seen[pos.y] == 0 && a.eps >= 0x1p-126f) {\n"
-             "      if (!a.skipUntouchedDecay) p[i] *= a.decay;\n"
-             "      return;\n"
-             "    }\n"
-             "  } else if (pos.x == 0) { seen[pos.y] = 1; }\n"
-             "  float gv = row == 0 ? 0.0f : sums[uint(row - 1) * grid.x + pos.x];\n"
-             "  adam_update(p, m, v, a, i, gv);\n"
-             "}\n";
         NSError* error = nil;
-        id<MTLLibrary> library = [gDevice newLibraryWithSource:source options:nil error:&error];
+        id<MTLLibrary> library = [gDevice newLibraryWithSource:kAdamWSource options:nil error:&error];
         id<MTLFunction> function = [library newFunctionWithName:@"adamw_f32"];
         if (function) gAdamWPipeline = [gDevice newComputePipelineStateWithFunction:function error:&error];
         gIndexedAdamWFunction = [library newFunctionWithName:@"adamw_token_f32"];
@@ -12771,11 +12836,176 @@ static bool use_indexed_adamw_pipeline(int dim) {
 #endif
 }
 
+static id<MTLComputePipelineState> gAdamWReplayTokens = nil;
+static id<MTLComputePipelineState> gAdamWUpdateActiveTokens = nil;
+
+// Bounds the age of an unused row. Each step visits a different slice of the
+// vocabulary; recently updated rows need no work during the sweep.
+enum {
+    kAdamWTokenSweepPeriod = 256,
+    kAdamWTokenMinReplayAge = 64,
+    kAdamWTokenHistory = 512,
+};
+_Static_assert(kAdamWTokenSweepPeriod + kAdamWTokenMinReplayAge + 1 < kAdamWTokenHistory,
+               "AdamW token correction history must cover all deferred steps");
+
+static GOAIAdamWTokenReplay* new_adamw_token_replay(int vocab, int seq, int dim) {
+    if (@available(macOS 15.0, *)) {
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{
+            MTLCompileOptions* options = [MTLCompileOptions new];
+            // Immediate and replayed steps must evaluate the scalar recurrence
+            // in the same order, even when the previous state stays in registers.
+            options.mathMode = MTLMathModeSafe;
+            options.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsPrecise;
+            NSString* source = [kAdamWSource stringByAppendingString:kDeferredAdamWSource];
+            id<MTLLibrary> library = [gDevice newLibraryWithSource:source options:options error:NULL];
+            id<MTLFunction> replay = [library newFunctionWithName:@"materialize_tokens"];
+            id<MTLFunction> update = [library newFunctionWithName:@"update_active_tokens"];
+            if (replay) gAdamWReplayTokens = [gDevice newComputePipelineStateWithFunction:replay error:NULL];
+            if (update) gAdamWUpdateActiveTokens = [gDevice newComputePipelineStateWithFunction:update error:NULL];
+        });
+    }
+    if (!gAdamWReplayTokens || !gAdamWUpdateActiveTokens ||
+        (NSUInteger)dim > gAdamWReplayTokens.maxTotalThreadsPerThreadgroup ||
+        (NSUInteger)dim > gAdamWUpdateActiveTokens.maxTotalThreadsPerThreadgroup) return nil;
+
+    GOAIAdamWTokenReplay* replay = [GOAIAdamWTokenReplay new];
+    replay.vocab = (NSUInteger)vocab;
+    NSUInteger slice = (replay.vocab + kAdamWTokenSweepPeriod - 1) / kAdamWTokenSweepPeriod;
+    replay.rows = [gDevice newBufferWithLength:((NSUInteger)seq + slice) * sizeof(uint32_t)
+                                       options:MTLResourceStorageModeShared];
+    replay.updatedSteps = [gDevice newBufferWithLength:replay.vocab * sizeof(uint32_t)
+                                               options:MTLResourceStorageModeShared];
+    replay.stamps = [gDevice newBufferWithLength:replay.vocab * sizeof(uint32_t)
+                                         options:MTLResourceStorageModeShared];
+    replay.corrections = [gDevice newBufferWithLength:kAdamWTokenHistory * 2 * sizeof(float)
+                                               options:MTLResourceStorageModeShared];
+    if (!replay.rows || !replay.updatedSteps || !replay.stamps || !replay.corrections) return nil;
+    memset(replay.updatedSteps.contents, 0, replay.updatedSteps.length);
+    memset(replay.stamps.contents, 0, replay.stamps.length);
+    return replay;
+}
+
+typedef struct {
+    NSUInteger active, materialize, nextSweepOffset;
+} adamw_token_batch;
+
+static int prepare_adamw_token_batch(GOAIGPTAdamWSession* session, const float* indices,
+                                    int nextStep, adamw_token_batch* batch) {
+    GOAIAdamWTokenReplay* replay = session.tokenReplay;
+    float* coefficients = replay.corrections.contents;
+    size_t offset = 2 * ((size_t)nextStep % kAdamWTokenHistory);
+    coefficients[offset] = 1.0f / (1.0f - powf(session.beta1, (float)nextStep));
+    coefficients[offset + 1] = 1.0f / (1.0f - powf(session.beta2, (float)nextStep));
+    uint32_t* stamps = replay.stamps.contents;
+    uint32_t* rows = replay.rows.contents;
+    uint32_t epoch = ++replay.epoch;
+    if (epoch == 0) {
+        memset(stamps, 0, replay.stamps.length);
+        replay.epoch = epoch = 1;
+    }
+    NSUInteger active = 0;
+    for (int i = 0; i < session.seq; ++i) {
+        float token = indices[i];
+        if (!isfinite(token) || token < 0 || token >= replay.vocab || truncf(token) != token) return -6;
+        uint32_t row = (uint32_t)token;
+        if (stamps[row] != epoch) {
+            stamps[row] = epoch;
+            rows[active++] = row;
+        }
+    }
+
+    NSUInteger slice = (replay.vocab + kAdamWTokenSweepPeriod - 1) / kAdamWTokenSweepPeriod;
+    NSUInteger end = MIN(replay.sweepOffset + slice, replay.vocab);
+    const uint32_t* updated = replay.updatedSteps.contents;
+    NSUInteger count = active;
+    for (NSUInteger row = replay.sweepOffset; row < end; ++row) {
+        // The high bit records a row with zero moments. The lower bits are
+        // the most recent materialized update for either kind of row.
+        uint32_t last = updated[row] & 0x7fffffffu;
+        if (stamps[row] != epoch && (uint32_t)session.step - last > kAdamWTokenMinReplayAge) {
+            rows[count++] = (uint32_t)row;
+        }
+    }
+    *batch = (adamw_token_batch){active, count, end == replay.vocab ? 0 : end};
+    return 0;
+}
+
+typedef struct {
+    uint32_t dim, to, allRows, history;
+    float lr, beta1, beta2, epsilon, decay;
+} adamw_replay_args;
+
+static int encode_adamw_token_replay(MPSCommandBuffer* commandBuffer, GOAIGPTAdamWSession* session,
+                                    NSUInteger rows, bool allRows) {
+    if (session.step == 0) return 0;
+    GOAIAdamWTokenReplay* replay = session.tokenReplay;
+    id<MTLComputeCommandEncoder> encoder = [commandBuffer computeCommandEncoder];
+    if (!encoder) return -3;
+    adamw_replay_args args = {
+        .dim = (uint32_t)session.dim,
+        .to = (uint32_t)session.step,
+        .allRows = allRows,
+        .history = kAdamWTokenHistory,
+        .lr = session.lr,
+        .beta1 = session.beta1,
+        .beta2 = session.beta2,
+        .epsilon = session.epsilon,
+        .decay = 1.0f - session.lr * session.weightDecay,
+    };
+    [encoder setComputePipelineState:gAdamWReplayTokens];
+    [encoder setBuffer:session.paramBuffers[0] offset:0 atIndex:0];
+    [encoder setBuffer:session.moment1Buffers[0] offset:0 atIndex:1];
+    [encoder setBuffer:session.moment2Buffers[0] offset:0 atIndex:2];
+    [encoder setBuffer:replay.rows offset:0 atIndex:3];
+    [encoder setBuffer:replay.updatedSteps offset:0 atIndex:4];
+    [encoder setBuffer:replay.corrections offset:0 atIndex:5];
+    [encoder setBytes:&args length:sizeof(args) atIndex:6];
+    [encoder dispatchThreadgroups:MTLSizeMake(rows, 1, 1)
+        threadsPerThreadgroup:MTLSizeMake(session.dim, 1, 1)];
+    [encoder endEncoding];
+    return 0;
+}
+
+static int encode_adamw_active_tokens(MPSCommandBuffer* commandBuffer, GOAIGPTAdamWSession* session,
+                                      NSUInteger rows, int nextStep) {
+    GOAIAdamWTokenReplay* replay = session.tokenReplay;
+    id<MTLComputeCommandEncoder> encoder = [commandBuffer computeCommandEncoder];
+    if (!encoder) return -3;
+    const float* coefficients = replay.corrections.contents;
+    size_t offset = 2 * ((size_t)nextStep % kAdamWTokenHistory);
+    adamw_args args = {
+        .lr = session.lr,
+        .beta1 = session.beta1,
+        .beta2 = session.beta2,
+        .epsilon = session.epsilon,
+        .decay = 1.0f - session.lr * session.weightDecay,
+        .invCorrection1 = coefficients[offset],
+        .invCorrection2 = coefficients[offset + 1],
+    };
+    uint32_t geometry[2] = {(uint32_t)session.dim, (uint32_t)nextStep};
+    [encoder setComputePipelineState:gAdamWUpdateActiveTokens];
+    [encoder setBuffer:session.paramBuffers[0] offset:0 atIndex:0];
+    [encoder setBuffer:session.gradBuffers[0] offset:0 atIndex:1];
+    [encoder setBuffer:session.moment1Buffers[0] offset:0 atIndex:2];
+    [encoder setBuffer:session.moment2Buffers[0] offset:0 atIndex:3];
+    [encoder setBytes:&args length:sizeof(args) atIndex:4];
+    [encoder setBuffer:session.tokenGradientIndex offset:0 atIndex:5];
+    [encoder setBuffer:replay.rows offset:0 atIndex:6];
+    [encoder setBuffer:replay.updatedSteps offset:0 atIndex:7];
+    [encoder setBytes:geometry length:sizeof(geometry) atIndex:8];
+    [encoder dispatchThreads:MTLSizeMake(session.dim, rows, 1)
+        threadsPerThreadgroup:MTLSizeMake(session.dim, 1, 1)];
+    [encoder endEncoding];
+    return 0;
+}
+
 static int encode_adamw_updates(
     MPSCommandBuffer* commandBuffer,
     NSArray* paramBuffers, NSArray* gradBuffers,
     NSArray* moment1Buffers, NSArray* moment2Buffers, NSArray* paramLengths,
-    id<MTLBuffer> tokenGradientIndex, id<MTLBuffer> touchedTokenRows, NSUInteger dim, int nextStep, float lr, float beta1, float beta2, float epsilon, float weightDecay) {
+    id<MTLBuffer> tokenGradientIndex, id<MTLBuffer> touchedTokenRows, NSUInteger firstParam, NSUInteger dim, int nextStep, float lr, float beta1, float beta2, float epsilon, float weightDecay) {
     id<MTLComputeCommandEncoder> encoder = [commandBuffer computeCommandEncoder];
     if (!encoder || !gAdamWPipeline) return -3;
     [encoder setComputePipelineState:gAdamWPipeline];
@@ -12785,7 +13015,7 @@ static int encode_adamw_updates(
     NSUInteger threads = MIN((NSUInteger)256, gAdamWPipeline.maxTotalThreadsPerThreadgroup);
     NSUInteger width = gAdamWPipeline.threadExecutionWidth;
     threads = MAX(width, (threads / width) * width);
-    for (NSUInteger param = 0; param < paramBuffers.count; param++) {
+    for (NSUInteger param = firstParam; param < paramBuffers.count; param++) {
         size_t length = [paramLengths[param] unsignedLongLongValue];
         adamw_args args = {
             .n = (uint32_t)(length / sizeof(float)),
@@ -13032,7 +13262,7 @@ int mtl_vit_adamw_session_step(
         int updateStatus = encode_adamw_updates(
             commandBuffer, session.paramBuffers, session.gradBuffers,
             session.moment1Buffers, session.moment2Buffers, session.paramLengths,
-            nil, nil, 0, nextStep, session.lr, session.beta1, session.beta2,
+            nil, nil, 0, 0, nextStep, session.lr, session.beta1, session.beta2,
             session.epsilon, session.weightDecay);
         if (updateStatus != 0) return updateStatus;
         [commandBuffer commit];
@@ -13117,13 +13347,19 @@ uintptr_t mtl_gpt_adamw_session_new(
         if (compactRows && rowIndex && (uint64_t)vocab * dim <= UINT32_MAX && use_indexed_adamw_pipeline(dim)) {
             id<MTLBuffer> index = [gDevice newBufferWithLength:(size_t)vocab * sizeof(int32_t)
                                                        options:MTLResourceStorageModeShared];
-            id<MTLBuffer> seen = [gDevice newBufferWithLength:(size_t)vocab options:MTLResourceStorageModeShared];
-            if (index && seen) {
-                memset(seen.contents, 0, (size_t)vocab);
+            if (index && m2Training && seq >= 128 && adamEps >= 0x1p-126f) {
+                session.tokenReplay = new_adamw_token_replay(vocab, seq, dim);
+            }
+            id<MTLBuffer> seen = session.tokenReplay ? nil :
+                [gDevice newBufferWithLength:(size_t)vocab options:MTLResourceStorageModeShared];
+            if (index && (session.tokenReplay || seen)) {
+                if (seen) memset(seen.contents, 0, (size_t)vocab);
                 indexData = [[MPSGraphTensorData alloc] initWithMTLBuffer:index shape:@[@(vocab)] dataType:MPSDataTypeInt32];
                 if (indexData) {
                     session.tokenGradientIndex = index;
                     session.touchedTokenRows = seen;
+                } else {
+                    session.tokenReplay = nil;
                 }
             }
         }
@@ -13254,19 +13490,33 @@ int mtl_gpt_adamw_session_step(
         memcpy(session.targetBuffer.contents, targets, (size_t)session.seq * sizeof(float));
         MPSCommandBuffer* commandBuffer = [MPSCommandBuffer commandBufferFromCommandQueue:gQueue];
         if (!commandBuffer) return -3;
+        if (session.step == INT_MAX) return -6;
+        int nextStep = session.step + 1;
+        adamw_token_batch batch = {0};
+        if (session.tokenReplay) {
+            int rc = prepare_adamw_token_batch(session, tokenIndices, nextStep, &batch);
+            if (rc != 0) return rc;
+            rc = encode_adamw_token_replay(commandBuffer, session, batch.materialize, false);
+            if (rc != 0) return rc;
+        }
         [session.graph encodeToCommandBuffer:commandBuffer feeds:session.feeds targetOperations:nil
                            resultsDictionary:session.results executionDescriptor:nil];
-        int nextStep = session.step + 1;
         int updateStatus = encode_adamw_updates(
             commandBuffer, session.paramBuffers, session.gradBuffers,
             session.moment1Buffers, session.moment2Buffers, session.paramLengths,
-            session.tokenGradientIndex, session.touchedTokenRows, session.dim, nextStep, session.lr, session.beta1, session.beta2,
+            session.tokenGradientIndex, session.touchedTokenRows, session.tokenReplay ? 1 : 0,
+            session.dim, nextStep, session.lr, session.beta1, session.beta2,
             session.epsilon, session.weightDecay);
         if (updateStatus != 0) return updateStatus;
+        if (session.tokenReplay) {
+            int rc = encode_adamw_active_tokens(commandBuffer, session, batch.active, nextStep);
+            if (rc != 0) return rc;
+        }
         [commandBuffer commit];
         [commandBuffer waitUntilCompleted];
         if (commandBuffer.status != MTLCommandBufferStatusCompleted) return -4;
         session.step = nextStep;
+        if (session.tokenReplay) session.tokenReplay.sweepOffset = batch.nextSweepOffset;
         memcpy(loss, session.lossBuffer.contents, sizeof(float));
         return 0;
     }
@@ -13276,6 +13526,15 @@ int mtl_gpt_adamw_session_sync(uintptr_t handle, const uintptr_t* params) {
     if (!handle || !params) return -6;
     @autoreleasepool {
         GOAIGPTAdamWSession* session = (__bridge GOAIGPTAdamWSession*)(void*)handle;
+        if (session.tokenReplay && session.step > 0) {
+            MPSCommandBuffer* commandBuffer = [MPSCommandBuffer commandBufferFromCommandQueue:gQueue];
+            if (!commandBuffer) return -3;
+            int rc = encode_adamw_token_replay(commandBuffer, session, session.tokenReplay.vocab, true);
+            if (rc != 0) return rc;
+            [commandBuffer commit];
+            [commandBuffer waitUntilCompleted];
+            if (commandBuffer.status != MTLCommandBufferStatusCompleted) return -4;
+        }
         NSUInteger hostIndex = 0;
         for (NSUInteger param = 0; param < session.paramBuffers.count; param++, hostIndex++) {
             void* host = (void*)(uintptr_t)params[hostIndex];
