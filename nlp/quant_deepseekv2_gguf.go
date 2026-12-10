@@ -39,14 +39,14 @@ import (
 //     files (key/value_length_mla present) carry attn_k_b
 //     [heads, KVLoraRank, QKNope] — per-head PRE-TRANSPOSED, i.e. already the
 //     ABSORBED operator — and attn_v_b [heads, VHead, KVLoraRank]; each head is
-//     un-fused with [quantSliceExpert] (a lossless byte-range copy of the 3-D
-//     stack) and wrapped as the per-head KB/VB QuantLinears of the absorbed
+//     copied from its range of the 3-D stack and wrapped as the per-head KB/VB
+//     QuantLinears of the absorbed
 //     latent path. Legacy files carry the unsplit attn_kv_b
 //     [heads·(QKNope+VHead), KVLoraRank], wrapped whole as the fused WkvB of
 //     the reconstructed path. A file carrying both forms is rejected, like
 //     llama.cpp's all-tensors-used check.
 //   - MoE layers (index ≥ leading_dense_block_count) load the f32 router, the
-//     per-expert bank via [quantSliceExpert] and the fused shared expert;
+//     per-expert bank via [loadFusedExperts] and the fused shared expert;
 //     routing config (top-k, routed scaling, softmax-only gating, no
 //     renormalization, no V3 score-correction bias) is validated by the shared
 //     [deepseekV2CfgFromGGUFMeta] rejects plus the exp_probs_b probe below.
@@ -226,7 +226,7 @@ func QuantDeepSeekV2FromGGUF(meta map[string]any, tensors map[string]gguf.QuantT
 // port (see [QuantDeepSeekV2]): the modern split pair wraps per head as the
 // ABSORBED operators (attn_k_b is stored per-head pre-transposed, so its bytes
 // already ARE q_nope→q_lat; attn_v_b's are c_att→value), each head a lossless
-// [quantSliceExpert] byte-range copy of the 3-D stack; the legacy unsplit
+// byte-range copy of the 3-D stack; the legacy unsplit
 // attn_kv_b wraps whole as the fused RECONSTRUCTION operator. Re-fusing the
 // split form (or absorbing the legacy form) would need a per-head transpose,
 // which cannot be done losslessly on Q-blocks — so each form keeps its own
@@ -265,17 +265,18 @@ func quantDeepSeekV2KvB(tensors map[string]gguf.QuantTensor, p string, cfg DeepS
 			return nil, nil, nil, fmt.Errorf("nlp: GGUF %sattn_k_b/attn_v_b ggml type %d is not a quantized-matmul format", p, qt.GGType)
 		}
 	}
+	keys, err := splitQuantizedMatrices(kbT)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("nlp: GGUF %sattn_k_b.weight: %w", p, err)
+	}
+	values, err := splitQuantizedMatrices(vbT)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("nlp: GGUF %sattn_v_b.weight: %w", p, err)
+	}
+	kb = make([]*nn.QuantLinear, cfg.Heads)
+	vb = make([]*nn.QuantLinear, cfg.Heads)
 	for h := range cfg.Heads {
-		ks, err := quantSliceExpert(kbT, h) // [KVLoraRank, QKNope] — the absorbed layout as stored
-		if err != nil {
-			return nil, nil, nil, fmt.Errorf("nlp: GGUF %sattn_k_b.weight head %d: %w", p, h, err)
-		}
-		vs, err := quantSliceExpert(vbT, h) // [VHead, KVLoraRank]
-		if err != nil {
-			return nil, nil, nil, fmt.Errorf("nlp: GGUF %sattn_v_b.weight head %d: %w", p, h, err)
-		}
-		kb = append(kb, &nn.QuantLinear{Weight: ks.Data, QT: gguf.QuantType(ks.GGType), In: ks.Shape[1], Out: ks.Shape[0]})
-		vb = append(vb, &nn.QuantLinear{Weight: vs.Data, QT: gguf.QuantType(vs.GGType), In: vs.Shape[1], Out: vs.Shape[0]})
+		kb[h], vb[h] = keys.linear(h), values.linear(h)
 	}
 	return kb, vb, nil, nil
 }
@@ -283,7 +284,7 @@ func quantDeepSeekV2KvB(tensors map[string]gguf.QuantTensor, p string, cfg DeepS
 // quantDeepSeekV2MoEFromGGUF builds one block's [QuantDeepSeekMoE] from the GGUF
 // router ([E, dim], decoded to f32 — never quantized in real files), the fused
 // quantized expert bank (gate/up [E, moe_ffn, dim], down [E, dim, moe_ffn] —
-// un-fused per expert with [quantSliceExpert], a lossless byte-range copy) and
+// un-fused per expert with [loadFusedExperts], a lossless byte-range copy) and
 // the fused quantized shared expert (ffn_*_shexp, width
 // NSharedExperts·MoEHidden). A DeepSeek-V3-style blk.N.exp_probs_b.bias (the
 // sigmoid router's score-correction bias) is rejected — V2's gating has no such
@@ -306,8 +307,8 @@ func quantDeepSeekV2MoEFromGGUF(tensors map[string]gguf.QuantTensor, p string, c
 	}
 	moe := &QuantDeepSeekMoE{Router: weights, TopK: cfg.TopK, Scale: cfg.routedScale()}
 
-	exps := make([]gguf.QuantTensor, 3)
-	for i, name := range []string{"ffn_gate_exps.weight", "ffn_up_exps.weight", "ffn_down_exps.weight"} {
+	var exps [3]gguf.QuantTensor
+	for i, name := range expertWeightNames {
 		qt, ok := tensors[p+name]
 		if !ok {
 			return nil, fmt.Errorf("nlp: GGUF missing %s%s", p, name)
@@ -320,31 +321,9 @@ func quantDeepSeekV2MoEFromGGUF(tensors map[string]gguf.QuantTensor, p string, c
 		}
 		exps[i] = qt
 	}
-	gate, up, down := exps[0], exps[1], exps[2]
-	if gate.Shape[1] != inter || up.Shape[1] != inter || down.Shape[2] != inter || gate.Shape[2] != cfg.Dim {
-		return nil, fmt.Errorf("nlp: deepseek2 GGUF %sffn_*_exps shapes %v/%v/%v disagree with expert_feed_forward_length %d / dim %d", p, gate.Shape, up.Shape, down.Shape, inter, cfg.Dim)
-	}
-	for x := range e {
-		mk := func(fused gguf.QuantTensor, name string) (*nn.QuantLinear, error) {
-			s, err := quantSliceExpert(fused, x)
-			if err != nil {
-				return nil, fmt.Errorf("nlp: GGUF %s%s expert %d: %w", p, name, x, err)
-			}
-			return &nn.QuantLinear{Weight: s.Data, QT: gguf.QuantType(s.GGType), In: s.Shape[1], Out: s.Shape[0]}, nil
-		}
-		g, err := mk(gate, "ffn_gate_exps.weight")
-		if err != nil {
-			return nil, err
-		}
-		u, err := mk(up, "ffn_up_exps.weight")
-		if err != nil {
-			return nil, err
-		}
-		d, err := mk(down, "ffn_down_exps.weight")
-		if err != nil {
-			return nil, err
-		}
-		moe.Experts = append(moe.Experts, &nn.QuantSwiGLU{Gate: g, Up: u, Down: d})
+	moe.Experts, err = loadFusedExperts(p, exps, cfg.Dim, inter)
+	if err != nil {
+		return nil, err
 	}
 
 	// The FUSED shared expert (expert_shared_count · expert_feed_forward_length wide).

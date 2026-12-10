@@ -35,7 +35,7 @@ import (
 //   - The FFN type comes from TENSOR PRESENCE, llama.cpp's router probe: a present
 //     blk.N.ffn_gate_inp.weight → sparse MoE with the router decoded to f32 (never
 //     quantized in real files — see [QuantJambaMoE]) and the FUSED 3-D
-//     ffn_{gate,up,down}_exps un-fused per expert via [quantSliceExpert], a
+//     ffn_{gate,up,down}_exps un-fused per expert via [loadFusedExperts], a
 //     lossless byte-range copy; absent → dense ffn_gate/up/down wrapped directly.
 //   - TIED head with an optional override: a present output.weight wraps as the
 //     head; an absent one ties the head to token_embd (llama.cpp's
@@ -291,7 +291,7 @@ func QuantJambaFromGGUF(meta map[string]any, tensors map[string]gguf.QuantTensor
 // ([E, dim], decoded to f32 — never quantized in real files, see [QuantJambaMoE])
 // and the fused quantized expert tensors (gate/up [E, ffn, dim], down [E, dim, ffn]
 // — jamba.py's torch.stack, the Mixtral layout), un-fusing each expert with
-// [quantSliceExpert] — a lossless byte-range copy, no dequantization — and checking
+// [loadFusedExperts] — a lossless byte-range copy, no dequantization — and checking
 // the expert count against jamba.expert_count and the width against
 // jamba.feed_forward_length.
 func quantJambaMoEFromGGUF(meta map[string]any, tensors map[string]gguf.QuantTensor, p string, router gguf.QuantTensor, dim, ffn, topK int) (*QuantJambaMoE, error) {
@@ -304,8 +304,8 @@ func quantJambaMoEFromGGUF(meta map[string]any, tensors map[string]gguf.QuantTen
 	}
 	moe := &QuantJambaMoE{Router: weights, TopK: topK}
 
-	exps := make([]gguf.QuantTensor, 3)
-	for i, name := range []string{"ffn_gate_exps.weight", "ffn_up_exps.weight", "ffn_down_exps.weight"} {
+	var exps [3]gguf.QuantTensor
+	for i, name := range expertWeightNames {
 		qt, ok := tensors[p+name]
 		if !ok {
 			return nil, fmt.Errorf("nlp: GGUF %sffn_gate_inp.weight present but %s%s missing (a MoE layer needs the fused expert tensors)", p, p, name)
@@ -326,30 +326,9 @@ func quantJambaMoEFromGGUF(meta map[string]any, tensors map[string]gguf.QuantTen
 	if up.Shape[0] != e || down.Shape[0] != e || router.Shape[0] != e {
 		return nil, fmt.Errorf("nlp: Jamba GGUF %s expert tensors disagree on the expert count (gate %v, up %v, down %v, router %v)", p, gate.Shape, up.Shape, down.Shape, router.Shape)
 	}
-	if gate.Shape[1] != ffn || up.Shape[1] != ffn || down.Shape[2] != ffn || gate.Shape[2] != dim {
-		return nil, fmt.Errorf("nlp: Jamba GGUF %sffn_*_exps shapes %v/%v/%v disagree with feed_forward_length %d / dim %d", p, gate.Shape, up.Shape, down.Shape, ffn, dim)
-	}
-	for x := range e {
-		mk := func(fused gguf.QuantTensor, name string) (*nn.QuantLinear, error) {
-			s, err := quantSliceExpert(fused, x)
-			if err != nil {
-				return nil, fmt.Errorf("nlp: GGUF %s%s expert %d: %w", p, name, x, err)
-			}
-			return &nn.QuantLinear{Weight: s.Data, QT: gguf.QuantType(s.GGType), In: s.Shape[1], Out: s.Shape[0]}, nil
-		}
-		g, err := mk(gate, "ffn_gate_exps.weight")
-		if err != nil {
-			return nil, err
-		}
-		u, err := mk(up, "ffn_up_exps.weight")
-		if err != nil {
-			return nil, err
-		}
-		d, err := mk(down, "ffn_down_exps.weight")
-		if err != nil {
-			return nil, err
-		}
-		moe.Experts = append(moe.Experts, &nn.QuantSwiGLU{Gate: g, Up: u, Down: d})
+	moe.Experts, err = loadFusedExperts(p, exps, dim, ffn)
+	if err != nil {
+		return nil, err
 	}
 	return moe, nil
 }
