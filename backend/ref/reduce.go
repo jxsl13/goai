@@ -5,6 +5,7 @@ import (
 	"math"
 
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/internal/fmath"
 	"github.com/jxsl13/goai/internal/parallel"
 	"github.com/jxsl13/goai/tensor"
 )
@@ -318,13 +319,7 @@ func argmaxRows[T refFloat](src, dst []T, count, stride int) {
 	scan := func(lo, hi int) {
 		if stride == 1 {
 			for i := lo; i < hi; i++ {
-				peak, winner := T(math.Inf(-1)), 0
-				for k, v := range src[i*count : (i+1)*count] {
-					if v > peak {
-						peak, winner = v, k
-					}
-				}
-				dst[i] = T(winner)
+				dst[i] = T(fmath.Argmax(src[i*count : (i+1)*count]))
 			}
 			return
 		}
