@@ -26,9 +26,9 @@ func (s *QuantSwiGLU) pairedQ4K(ctx *backend.Context, x *tensor.Tensor, projecti
 	return ctx != nil && ctx.Recorder == nil && ctx.Backend != nil &&
 		ctx.Backend.Name() == backend.CPU && projectionBackend.Name() == backend.CPU &&
 		x.Ndim() == 2 && x.Shape()[0] == 1 && x.Dtype() == tensor.F32 &&
-		x.IsContiguous() && x.Offset() == 0 &&
+		x.IsContiguous() &&
 		s.Gate.QT == gguf.Q4_K && s.Up.QT == gguf.Q4_K &&
-		s.Gate.In == s.Up.In && s.Gate.Out == s.Up.Out
+		s.Gate.In > 0 && s.Gate.Out > 0 && s.Gate.In == s.Up.In && s.Gate.Out == s.Up.Out
 }
 
 func (s *QuantSwiGLU) forwardOn(ctx *backend.Context, x *tensor.Tensor, projectionBackend backend.Backend) (*tensor.Tensor, error) {

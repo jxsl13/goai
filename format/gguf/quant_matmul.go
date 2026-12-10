@@ -226,17 +226,29 @@ func qMatMul(x *tensor.Tensor, weight []byte, qt QuantType, n, k int, allowF32 b
 		return nil, fmt.Errorf("gguf: QMatMul weight %d bytes != %d rows × %d", len(weight), n, rowBytes)
 	}
 
-	// Read x through contiguous storage once instead of the per-element AtF64
-	// dispatch in the K-loop (§base-perf: the AtF64 anti-pattern; measured
-	// 2.4–3.3× depending on M, docs/perf-notes-lowlevel.md).
-	xc := x.Contiguous()
+	if m == 0 || n == 0 || k == 0 {
+		if quantRowDecoder(qt) == nil {
+			return nil, fmt.Errorf("gguf: QMatMul unsupported quant type %d", qt)
+		}
+		return tensor.New(tensor.F32, tensor.Shape{m, n}), nil
+	}
+
+	// Dense row slices can be read in place, including when the first row
+	// starts partway through the backing storage.
 	var xf32 []float32
 	var xf64 []float64
-	switch xc.Dtype() {
-	case tensor.F32:
-		xf32 = xc.Storage().F32()
-	case tensor.F64:
-		xf64 = xc.Storage().F64()
+	if x.Dtype() == tensor.F32 || x.Dtype() == tensor.F64 {
+		xc := x
+		if !x.IsContiguous() {
+			xc = x.Contiguous()
+		}
+		start := xc.Offset()
+		end := start + m*k
+		if xc.Dtype() == tensor.F32 {
+			xf32 = xc.Storage().F32()[start:end]
+		} else {
+			xf64 = xc.Storage().F64()[start:end]
+		}
 	}
 
 	out := tensor.New(tensor.F32, tensor.Shape{m, n})

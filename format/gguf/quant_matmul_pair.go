@@ -49,8 +49,8 @@ func validateQMatMulPair(x *tensor.Tensor, weight0, weight1 []byte, qt QuantType
 		return 0, fmt.Errorf("gguf: QMatMulPair input dimension overflows paired work: k=%d", k)
 	}
 	if x.Ndim() != 2 || x.Shape()[0] != 1 || x.Shape()[1] != k ||
-		x.Dtype() != tensor.F32 || !x.IsContiguous() || x.Offset() != 0 {
-		return 0, fmt.Errorf("gguf: QMatMulPair x must be contiguous offset-zero F32 [1,%d], got %s %v", k, x.Dtype(), x.Shape())
+		x.Dtype() != tensor.F32 || !x.IsContiguous() {
+		return 0, fmt.Errorf("gguf: QMatMulPair x must be contiguous F32 [1,%d], got %s %v", k, x.Dtype(), x.Shape())
 	}
 	rowBytes, err := byteSize(uint32(qt), k)
 	if err != nil {
@@ -69,6 +69,7 @@ func validateQMatMulPair(x *tensor.Tensor, weight0, weight1 []byte, qt QuantType
 // QMatMulPair computes two same-shape Q4_K matrix-vector products under one
 // output-row fan-out. It is the eager CPU projection primitive for paired
 // gates such as SwiGLU. Both results are bit-identical to independent QMatMul calls.
+// x may be a contiguous row slice of a larger F32 tensor.
 // Other quant types, activation dtypes, and batch sizes return an error.
 func QMatMulPair(x *tensor.Tensor, weight0, weight1 []byte, qt QuantType, n, k int) (*tensor.Tensor, *tensor.Tensor, error) {
 	rowBytes, err := validateQMatMulPair(x, weight0, weight1, qt, n, k)
@@ -80,7 +81,7 @@ func QMatMulPair(x *tensor.Tensor, weight0, weight1 []byte, qt QuantType, n, k i
 	out1 := tensor.New(tensor.F32, tensor.Shape{1, n})
 	dst0 := out0.Storage().F32()
 	dst1 := out1.Storage().F32()
-	row := x.Storage().F32()[:k]
+	row := x.Storage().F32()[x.Offset():][:k]
 	qmatmulParallelChunks(n, 2*k, func(lo, hi int) {
 		for ni := lo; ni < hi; ni++ {
 			off := ni * rowBytes
@@ -94,6 +95,7 @@ func QMatMulPair(x *tensor.Tensor, weight0, weight1 []byte, qt QuantType, n, k i
 // QMatMulPairApply computes paired Q4_K matrix-vector products and immediately
 // applies consume to aligned, disjoint output chunks. Only the consumed gate
 // tensor is retained; the up projection uses bounded pooled raw scratch.
+// x may be a contiguous row slice of a larger F32 tensor.
 // consume may overwrite gate but must not retain either callback slice.
 func QMatMulPairApply(x *tensor.Tensor, weight0, weight1 []byte, qt QuantType, n, k int, consume func(gate, up []float32)) (*tensor.Tensor, error) {
 	if consume == nil {
@@ -108,7 +110,7 @@ func QMatMulPairApply(x *tensor.Tensor, weight0, weight1 []byte, qt QuantType, n
 	gate := out.Storage().F32()
 	up, scratch := borrowQMatMulPairScratch(n)
 	defer releaseQMatMulPairScratch(up, scratch)
-	row := x.Storage().F32()[:k]
+	row := x.Storage().F32()[x.Offset():][:k]
 	qmatmulParallelChunksAligned(n, 2*k, 8, func(lo, hi int) {
 		for ni := lo; ni < hi; ni++ {
 			off := ni * rowBytes

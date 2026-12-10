@@ -13,7 +13,7 @@ var qmatmulPairSink0, qmatmulPairSink1 *tensor.Tensor
 
 func TestQMatMulPairMatchesIndependentQ4K(t *testing.T) {
 	const n, k = 257, 256
-	x := tensor.FromFloat32(tensor.Shape{1, k}, benchF32(k))
+	x := offsetActivationRow(t, k)
 	weights := make([][]byte, 2)
 	for pair := range weights {
 		w := tensor.FromFloat32(tensor.Shape{n * k}, benchF32(n*k))
@@ -26,11 +26,11 @@ func TestQMatMulPairMatchesIndependentQ4K(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	want0, err := QMatMul(x, weights[0], Q4_K, n, k)
+	want0, err := QMatMul(x.Contiguous(), weights[0], Q4_K, n, k)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want1, err := QMatMul(x, weights[1], Q4_K, n, k)
+	want1, err := QMatMul(x.Contiguous(), weights[1], Q4_K, n, k)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +52,7 @@ func TestQMatMulPairApplyMatchesComposedAndAlignsChunks(t *testing.T) {
 	const n, k = 5633, 256
 	previous := runtime.GOMAXPROCS(4)
 	defer runtime.GOMAXPROCS(previous)
-	x := tensor.FromFloat32(tensor.Shape{1, k}, benchF32(k))
+	x := offsetActivationRow(t, k)
 	w := tensor.FromFloat32(tensor.Shape{n * k}, benchF32(n*k))
 	raw0, err := Quantize(w, Q4_K)
 	if err != nil {
@@ -65,7 +65,7 @@ func TestQMatMulPairApplyMatchesComposedAndAlignsChunks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want, up, err := QMatMulPair(x, raw0, raw1, Q4_K, n, k)
+	want, up, err := QMatMulPair(x.Contiguous(), raw0, raw1, Q4_K, n, k)
 	if err != nil {
 		t.Fatal(err)
 	}
