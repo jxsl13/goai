@@ -299,7 +299,7 @@ kernel void cached_values(device const float *scores [[buffer(0)]],
 constant bool largeFlashTile [[function_constant(3)]];
 constant bool alignedFlashTile [[function_constant(4)]];
 constant bool orderedFlashTile [[function_constant(5)]];
-constant bool wideFlashTile [[function_constant(11)]];
+constant ushort flashHead [[function_constant(11)]];
 constant bool q8FlashKV [[function_constant(13)]];
 
 struct FlashShape {
@@ -487,8 +487,15 @@ kernel void m2_flash_attention(device const float *q [[buffer(0)]], device const
                                constant FlashShape &s [[buffer(4)]], threadgroup float *shared [[threadgroup(0)]],
                                uint3 group [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]],
                                ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
-    if (wideFlashTile) {
-        flash_tile<128, 64, 32, false>(q, k, v, out, s, shared, group, tid, sg, lane);
+    if (flashHead == 96) {
+        if (largeFlashTile) flash_tile<96, 64, 32, false>(q, k, v, out, s, shared, group, tid, sg, lane);
+        else flash_tile<96, 32, 32, false>(q, k, v, out, s, shared, group, tid, sg, lane);
+    } else if (flashHead == 128) {
+        if (largeFlashTile) flash_tile<128, 64, 32, false>(q, k, v, out, s, shared, group, tid, sg, lane);
+        else flash_tile<128, 32, 32, false>(q, k, v, out, s, shared, group, tid, sg, lane);
+    } else if (flashHead == 256) {
+        if (largeFlashTile) flash_tile<256, 64, 16, false>(q, k, v, out, s, shared, group, tid, sg, lane);
+        else flash_tile<256, 32, 16, false>(q, k, v, out, s, shared, group, tid, sg, lane);
     } else if (orderedFlashTile) {
         if (largeFlashTile) flash_tile<64, 64, 32, true>(q, k, v, out, s, shared, group, tid, sg, lane);
         else flash_tile<64, 32, 32, true>(q, k, v, out, s, shared, group, tid, sg, lane);

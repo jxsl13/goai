@@ -75,8 +75,7 @@ func NewQuantMetal(m *nlp.QuantLlama) (*Decoder, error) {
 // NewQuantF16KV prepares a Metal decoder with an IEEE-binary16 K/V cache. It halves retained cache
 // storage and uses half-reading Metal attention while Q/O and accumulation remain f32. The initial
 // prompt still uses the established f32 FlashMM path as its K/V rows are converted into the cache.
-// NewQuant and every non-Metal backend remain unchanged. The current M2-specialized path requires
-// head dimension 64 and returns an explicit error for other geometries.
+// The supported head widths are 64, 96, 128, and 256.
 func NewQuantF16KV(m *nlp.QuantLlama) (*Decoder, error) {
 	return newQuantMetal(m, true)
 }
@@ -84,7 +83,7 @@ func NewQuantF16KV(m *nlp.QuantLlama) (*Decoder, error) {
 // NewQuantQ8KV prepares a Metal decoder with an eight-bit K/V cache.
 // Each block of 32 values uses one binary16 scale. The cache uses 53.125%
 // of the binary16 cache bytes. Quantization can change logits and tokens.
-// The decoder requires 64-wide attention heads.
+// The supported head widths are 64, 96, 128, and 256.
 func NewQuantQ8KV(m *nlp.QuantLlama) (*Decoder, error) {
 	dev, err := metalFactory()
 	if err != nil {

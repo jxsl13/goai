@@ -10,31 +10,54 @@ import (
 	"testing"
 
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/backend/gpudecode"
 )
 
-func TestQ8KVAttention(t *testing.T) {
+func TestCompactKVAttentionWidths(t *testing.T) {
 	if !Available() || !strings.HasPrefix(DeviceName(), "Apple") {
 		t.Skip("requires Apple Metal")
 	}
+	for _, dim := range []int{64, 96, 128, 256} {
+		for _, byteCache := range []bool{false, true} {
+			mode := "f16"
+			if byteCache {
+				mode = "q8"
+			}
+			t.Run(fmt.Sprintf("%s/dk%d", mode, dim), func(t *testing.T) { checkCompactKVAttention(t, dim, byteCache) })
+		}
+	}
+}
+
+func checkCompactKVAttention(t *testing.T, dim int, byteCache bool) {
 	const (
-		dim     = 64
-		heads   = 8
-		kvHeads = 2
+		heads   = 4
+		kvHeads = 1
 		keys    = 257
-		width   = dim * kvHeads
-		stride  = width + 8
 	)
-	cache := func() *q8KVBuffer {
-		b, err := (Backend{}).NewDecodeQ8KVBuffer(keys * width)
+	width := dim * kvHeads
+	stride := width + 8
+	cache := func() gpudecode.Buffer {
+		var b gpudecode.Buffer
+		var err error
+		wantBytes := keys * width * 2
+		if byteCache {
+			b, err = (Backend{}).NewDecodeQ8KVBuffer(keys * width)
+			wantBytes = keys * width * 34 / 32
+		} else {
+			b, err = NewDeviceBufferF16Zeros(keys * width)
+		}
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(b.Release)
-		got := b.(*q8KVBuffer)
-		if got.Len() != keys*width || got.ByteLen() != keys*width*34/32 {
-			t.Fatalf("Q8 cache stores %d bytes for %d values", got.ByteLen(), got.Len())
+		got := b.(interface {
+			Len() int
+			ByteLen() int
+		})
+		if got.Len() != keys*width || got.ByteLen() != wantBytes {
+			t.Fatalf("cache stores %d bytes for %d values, want %d bytes", got.ByteLen(), got.Len(), wantBytes)
 		}
-		return got
+		return b
 	}
 	buffer := func(data []float32) *DeviceBuffer {
 		b, err := NewDeviceBufferF32(data)
@@ -50,7 +73,7 @@ func TestQ8KVAttention(t *testing.T) {
 		for feature := range width {
 			i := row*stride + feature
 			// Use exactly representable scales and include ±127 in each block.
-			blockScale := float32(int(1)<<(feature/32)) / 512
+			blockScale := float32(int(1)<<((feature/32)%4)) / 512
 			keyData[i] = float32((row*19+feature*47)%255-127) * blockScale
 			valueData[i] = float32((row*31+feature*23)%255-127) * blockScale
 			if feature%32 == 0 {
@@ -66,24 +89,41 @@ func TestQ8KVAttention(t *testing.T) {
 	defer r.Free()
 	m := decodeRecorder{r}
 	const split = 17
-	if err := m.PackQ8KVPair(k, 0, stride, v, 0, stride, keyCache, valueCache, 0, width, split, width); err != nil {
-		t.Fatal(err)
+	pack := func(first, rows int) error {
+		if byteCache {
+			return m.PackQ8KVPair(k, first*stride, stride, v, first*stride, stride,
+				keyCache, valueCache, first*width, width, rows, width)
+		}
+		return m.Copy2DF32ToF16Pair(k, first*stride, stride,
+			v, first*stride, stride, keyCache, first*width, width, valueCache, first*width, width, rows, width)
 	}
-	if err := m.PackQ8KVPair(k, split*stride, stride, v, split*stride, stride,
-		keyCache, valueCache, split*width, width, keys-split, width); err != nil {
-		t.Fatal(err)
+	for _, part := range [][2]int{{0, split}, {split, keys - split}} {
+		if err := pack(part[0], part[1]); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := r.Finish(); err != nil {
 		t.Fatal(err)
 	}
 
-	for _, rows := range []int{1, 3, 32, 33} {
-		t.Run(fmt.Sprint(rows), func(t *testing.T) {
+	shapes := [][2]int{{1, keys}, {3, keys}, {32, keys}, {33, keys}, {64, keys}, {65, keys}}
+	if !byteCache && dim != 64 {
+		shapes = append(shapes, [2]int{3, 1})
+	}
+	for _, shape := range shapes {
+		rows, prefix := shape[0], shape[1]
+		t.Run(fmt.Sprintf("%dx%d", rows, prefix), func(t *testing.T) {
 			query := make([]float32, rows*heads*dim)
 			for i := range query {
 				query[i] = float32((i*71)%251-125) / 256
 			}
-			x, out := buffer(query), buffer(make([]float32, len(query)))
+			qoff := 0
+			data := query
+			if !byteCache && dim != 64 && (rows < 32 || rows == 33) {
+				qoff = 1
+				data = append([]float32{19}, query...)
+			}
+			x, out := buffer(data), buffer(make([]float32, len(query)))
 			profiled := strings.HasPrefix(DeviceName(), "Apple M2") && rows >= 32 && RecorderProfilingAvailable()
 			var rec *Recorder
 			var err error
@@ -97,21 +137,31 @@ func TestQ8KVAttention(t *testing.T) {
 			}
 			defer rec.Free()
 			const scale = 0.125
-			if err := (decodeRecorder{rec}).MHAQ8KV(x, keyCache, valueCache, out, rows, keys, heads, kvHeads, scale); err != nil {
+			if byteCache {
+				err = (decodeRecorder{rec}).MHAQ8KV(x, keyCache, valueCache, out, rows, prefix, heads, kvHeads, dim, scale)
+			} else {
+				err = rec.MHAF16KVAt(x, keyCache.(*DeviceBuffer), valueCache.(*DeviceBuffer), out,
+					qoff, rows, prefix, heads*dim, heads, kvHeads, dim, 1, 0, scale)
+			}
+			if err != nil {
 				t.Fatal(err)
 			}
 			if err := rec.Finish(); err != nil {
 				t.Fatal(err)
 			}
-			if profiled {
+			if profiled && qoff == 0 && (byteCache || dim != 64) {
 				profile, err := rec.Profile()
 				if err != nil {
 					t.Fatal(err)
 				}
+				label := "mha.q8kv.flash_mm"
+				if !byteCache {
+					label = "mha.f16kv.flash_mm"
+				}
 				if !slices.ContainsFunc(profile.Events, func(e backend.RecorderProfileEvent) bool {
-					return e.Label == "mha.q8kv.flash_mm"
+					return e.Label == label
 				}) {
-					t.Fatalf("Q8 FlashMM route missing from %v", profile.Events)
+					t.Fatalf("FlashMM route %s missing from %v", label, profile.Events)
 				}
 			}
 			got := make([]float32, len(query))
@@ -122,9 +172,9 @@ func TestQ8KVAttention(t *testing.T) {
 				for head := range heads {
 					kv := head / (heads / kvHeads)
 					qOffset := (row*heads + head) * dim
-					var sum [dim]float64
+					var sum [256]float64
 					var mass float64
-					for j := 0; j < keys-rows+row+1; j++ {
+					for j := 0; j < prefix-rows+row+1; j++ {
 						base := j*stride + kv*dim
 						var score float64
 						for d := range dim {
@@ -135,6 +185,9 @@ func TestQ8KVAttention(t *testing.T) {
 						for d := range dim {
 							sum[d] += weight * float64(valueData[base+d])
 						}
+					}
+					if mass == 0 {
+						mass = 1
 					}
 					for d := range dim {
 						want := sum[d] / mass

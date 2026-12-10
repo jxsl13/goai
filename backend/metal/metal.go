@@ -4941,7 +4941,7 @@ func (r *Recorder) Copy2DF32ToF16Pair(
 		vSrc.handle, C.int(vSrcOff), C.int(vSrcStride),
 		kDst.handle, C.int(kDstOff), C.int(kDstStride),
 		vDst.handle, C.int(vDstOff), C.int(vDstStride),
-		C.int(rows), C.int(rowFloats),
+		C.int(rows), C.int(rowFloats), r.takeBarrier(),
 	)
 	if rc != 0 {
 		return fmt.Errorf("metal: Recorder paired f32-to-f16 copy failed (%d)", int(rc))
@@ -5157,8 +5157,7 @@ func (r *Recorder) MHAAt(q, k, v, o *DeviceBuffer, qOff, sq, sk, dm, heads, kvHe
 }
 
 // MHAF16KV records f32 Q × f16 K/V attention with f32 accumulation and output.
-// The initial M2 frontier supports unwindowed dk=64 attention; callers that need
-// another shape receive an explicit error and can retain the established f32 path.
+// It supports unwindowed attention with 64, 96, 128, or 256 features per head.
 func (r *Recorder) MHAF16KV(q, k, v, o *DeviceBuffer, sq, sk, dm, heads, kvHeads, dk, causal, window int, scale float32) error {
 	return r.MHAF16KVAt(q, k, v, o, 0, sq, sk, dm, heads, kvHeads, dk, causal, window, scale)
 }
@@ -5187,8 +5186,8 @@ func (r *Recorder) mhaF16KV(q, k, v, o *DeviceBuffer, qOff, sq, sk, dm, heads, k
 	if q.bytes != 4 || k.bytes != 2 || v.bytes != 2 || o.bytes != 4 {
 		return fmt.Errorf("metal: Recorder f16-KV mha requires f32/f16/f16/f32 buffers, got %d/%d/%d/%d-byte elements", q.bytes, k.bytes, v.bytes, o.bytes)
 	}
-	if dk != 64 || window != 0 {
-		return fmt.Errorf("metal: Recorder f16-KV mha supports dk=64 and window=0, got dk=%d window=%d", dk, window)
+	if !compactKVHead(dk) || window != 0 {
+		return fmt.Errorf("metal: Recorder f16-KV mha requires head width 64, 96, 128, or 256 and window=0, got dk=%d window=%d", dk, window)
 	}
 	if sq < 1 || sk < 1 || heads < 1 || heads > math.MaxInt32/dk || dm != heads*dk || kvHeads < 1 || heads%kvHeads != 0 ||
 		qOff < 0 || qOff > q.n || qOff > math.MaxInt32 || sq > math.MaxInt32 || sk > math.MaxInt32 ||

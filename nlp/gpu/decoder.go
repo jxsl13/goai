@@ -60,7 +60,7 @@ const (
 type q8KVRecorder interface {
 	PackQ8KVPair(kSrc buffer, kOff, kStride int, vSrc buffer, vOff, vStride int,
 		kDst, vDst buffer, dst, dstStride, rows, width int) error
-	MHAQ8KV(q, k, v, out buffer, sq, sk, heads, kvHeads int, scale float32) error
+	MHAQ8KV(q, k, v, out buffer, sq, sk, heads, kvHeads, dk int, scale float32) error
 }
 
 type fastCachedAttentionRecorder interface {
@@ -593,7 +593,7 @@ func (d *Decoder) recordMHAStorage(r recorder, features *modelRecorders, q, kC, 
 		if !ok {
 			return fmt.Errorf("nlp/gpu(%s): Q8 KV cache requires recorder attention capability", d.ops.name)
 		}
-		return qr.MHAQ8KV(q, kC, vC, o, sq, sk, d.h, d.kvH, d.scale)
+		return qr.MHAQ8KV(q, kC, vC, o, sq, sk, d.h, d.kvH, d.dk, d.scale)
 	}
 	if storage == kvF16 {
 		if d.fastCachedAttention && d.dk == 64 && sq > 1 && sk > sq {
@@ -628,14 +628,16 @@ func (d *Decoder) recordKVPairCopy2D(r recorder,
 	vSrc buffer, vSrcOff, vSrcStride int,
 	kDst, vDst buffer, dstOff, dstStride, rows, rowFloats int,
 ) error {
+	if d.kvStorage != kvF32 {
+		// Compact cache writes read the rotated keys produced by the preceding RoPE.
+		if err := recordBarrier(r); err != nil {
+			return err
+		}
+	}
 	if d.kvStorage == kvQ8 {
 		qr, ok := r.(q8KVRecorder)
 		if !ok {
 			return fmt.Errorf("nlp/gpu(%s): Q8 KV cache requires recorder append capability", d.ops.name)
-		}
-		// The Q8 pack reads the rotated keys produced by the preceding RoPE.
-		if err := recordBarrier(r); err != nil {
-			return err
 		}
 		return qr.PackQ8KVPair(kSrc, kSrcOff, kSrcStride, vSrc, vSrcOff, vSrcStride,
 			kDst, vDst, dstOff, dstStride, rows, rowFloats)
@@ -3206,7 +3208,7 @@ func newGPTNeoXDecoder(m *nlp.GPTNeoX, ops backendOps) (*Decoder, error) {
 
 // newQuantDecoder uploads a quantized Llama: RMSNorm gains + device-resident KV caches, every
 // projection as a RESIDENT quantized weight consumed by the record-mode QMatMulResident (§T415).
-// The optional compact Metal cache layouts use 64-wide heads.
+// The optional compact Metal cache layouts support specialized head widths.
 func newQuantDecoder(m *nlp.QuantLlama, ops backendOps) (*Decoder, error) {
 	return newQuantizedTransformer(m.Config, m.TokEmb, m.Norm, m.Out, len(m.Blocks), ops,
 		func(i int) (nlp.QuantBlock, *nlp.QuantMoE) { return *m.Blocks[i], nil })
@@ -3223,8 +3225,8 @@ func newQuantizedTransformer(cfg nlp.LlamaConfig, embedding *tensor.Tensor, norm
 		return nil, derr
 	}
 	d.kvStorage = ops.kvStorage
-	if d.kvStorage != kvF32 && d.dk != 64 {
-		return nil, fmt.Errorf("nlp/gpu(%s): compact KV cache requires head dimension 64, got %d", ops.name, d.dk)
+	if d.kvStorage != kvF32 && !compactKVHead(d.dk) {
+		return nil, fmt.Errorf("nlp/gpu(%s): compact KV cache requires head dimension 64, 96, 128, or 256, got %d", ops.name, d.dk)
 	}
 	var err error
 	mk := d.mkBuf(&err)
@@ -4242,4 +4244,12 @@ func (d *Decoder) gatherEmbedInto(dst []float32, token int) {
 			dst[i] *= d.embMult
 		}
 	}
+}
+
+func compactKVHead(dk int) bool {
+	switch dk {
+	case 64, 96, 128, 256:
+		return true
+	}
+	return false
 }
