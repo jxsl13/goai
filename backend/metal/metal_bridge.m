@@ -8503,18 +8503,34 @@ static NSString* const kMHADecodeSource =
      "  int heads=P[3], nchunk=P[7];\n"
      "  int h=(int)tg;\n"
      "  if (h>=heads) return;\n"
-     "  float m=-INFINITY, l=0.0f, acc[DK];\n"
-     "  for (int d=0; d<DK; d++) acc[d]=0.0f;\n"
+     "  // Each lane owns two consecutive values. Merge chunks in their original order.\n"
+     "  float2 acc=0.0f;\n"
+     "  float m=-INFINITY, l=0.0f;\n"
      "  for (int c=0; c<nchunk; c++){\n"
      "    int base=(h*nchunk+c)*(DK+2);\n"
-     "    float mc=PART[base], lc=PART[base+1];\n"
-     "    float M=max(m,mc);\n"
-     "    if (M==-INFINITY) continue;\n"
-     "    float c1=exp(m-M), c2=exp(mc-M);\n"
-     "    for (int d=0; d<DK; d++) acc[d]=c1*acc[d]+c2*PART[base+2+d];\n"
-     "    l=c1*l+c2*lc; m=M;\n"
+     "    float previousWeight=0.0f, chunkWeight=0.0f;\n"
+     "    bool valid=false;\n"
+     "    if (lane==0){\n"
+     "      float mc=PART[base], mergedMax=max(m,mc);\n"
+     "      if (mergedMax!=-INFINITY){\n"
+     "        previousWeight=exp(m-mergedMax);\n"
+     "        chunkWeight=exp(mc-mergedMax);\n"
+     "        l=previousWeight*l+chunkWeight*PART[base+1];\n"
+     "        m=mergedMax;\n"
+     "        valid=true;\n"
+     "      }\n"
+     "    }\n"
+     "    previousWeight=simd_broadcast_first(previousWeight);\n"
+     "    chunkWeight=simd_broadcast_first(chunkWeight);\n"
+     "    if (simd_broadcast_first(uint(valid))){\n"
+     "      // Each partial has a two-float header and an even value count.\n"
+     "      device const float2* values=(device const float2*)(PART+base+2);\n"
+     "      acc=previousWeight*acc+chunkWeight*values[lane];\n"
+     "    }\n"
      "  }\n"
-     "  if (lane==0){ for (int d=0; d<DK; d++) O[h*DK+d]=acc[d]/l; }\n"
+     "  float mergedL=simd_broadcast_first(l);\n"
+     "  device float2* out=(device float2*)(O+h*DK);\n"
+     "  out[lane]=acc/mergedL;\n"
      "}\n"
      "kernel void mha_decode64_f32(device const float* Q [[buffer(0)]],\n"
      "                           device const float* K [[buffer(1)]],\n"
@@ -8879,12 +8895,13 @@ int mtl_recorder_mha(void* rec, void* qh, void* kh, void* vh, void* oh,
     if (gFlashMMEnabled && window == 0 && dk == 128 && sq >= 128 && qElemOff == 0 &&
         causal && heads > 0 && kvHeads > 0 && heads % kvHeads == 0 && dm / 128 == heads && dm % 128 == 0 &&
         encode_m2_flash_mm(rec, qh, kh, vh, oh, sq, sk, heads, kvHeads, causal, scale, false, false, true)) return 0;
+    bool decode = window == 0 && dk <= 128 && (causal != 0 || sq == 1);
+    if (decode && ensure_mha_decode() != 0) return -5;
     // Split-K decode attention: the single-pass kernel launches only `heads` threadgroups of 32
     // threads, so a decode step runs attention at a few percent occupancy. Splitting the key range
     // multiplies parallelism by the chunk count; pass 2 merges the per-chunk (m,l,acc) partials.
-    if (gSplitKEnabled && gSplitKP1 != nil && gSplitKP2 != nil && window == 0 && sq == 1 &&
+    if (decode && gSplitKEnabled && gSplitKP1 != nil && gSplitKP2 != nil && sq == 1 &&
         dk == 64 && causal != 0 && kvHeads > 0 && heads % kvHeads == 0 && sk >= 128) {
-        if (ensure_mha_decode() != 0) return -5;
         int nchunk = (sk + gSplitKPerChunk - 1) / gSplitKPerChunk;
         if (nchunk > gSplitKMaxChunks) nchunk = gSplitKMaxChunks;
         if (nchunk < 2) nchunk = 2;
@@ -8916,8 +8933,7 @@ int mtl_recorder_mha(void* rec, void* qh, void* kh, void* vh, void* oh,
             return 0;
         }
     }
-    if (window == 0 && dk <= 128 && (causal != 0 || sq == 1)) {
-        if (ensure_mha_decode() != 0) return -5;
+    if (decode) {
         if (((sk < 128 && sq == 1 && dk == 64) || dk == 128) && dm % dk == 0 && heads == dm / dk && causal &&
             encode_m2_attention(rec, qh, kh, vh, oh, qElemOff, sq, sk, heads, kvHeads, dk, scale, false)) return 0;
         id<MTLBuffer> dqb = (__bridge id<MTLBuffer>)qh;

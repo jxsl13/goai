@@ -5,6 +5,9 @@ package metal
 import (
 	"fmt"
 	"math"
+	"os"
+	"os/exec"
+	"slices"
 	"testing"
 	"time"
 
@@ -153,6 +156,28 @@ func splitKFusedProfileLabels(tb testing.TB, f *splitKFusedFixture, f16, fused b
 		labels[i] = p.Events[i].Label
 	}
 	return labels
+}
+
+func TestSplitKFirstF32Decode(t *testing.T) {
+	if !Available() || !RecorderProfilingAvailable() {
+		t.Skip("Metal profiling unavailable")
+	}
+	const child = "GOAI_TEST_SPLIT_K_COLD_PROCESS"
+	if os.Getenv(child) != "1" {
+		// Isolate pipeline initialization from any earlier attention test.
+		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestSplitKFirstF32Decode$")
+		cmd.Env = append(os.Environ(), child+"=1")
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("cold decode: %v\n%s", err, output)
+		}
+		return
+	}
+
+	f := newSplitKFusedFixture(t, 32, 4, 512)
+	want := []string{"mha.decode.splitk.pass1", "mha.decode.splitk.pass2"}
+	if labels := splitKFusedProfileLabels(t, f, false, false); !slices.Equal(labels, want) {
+		t.Fatalf("first decode recorded %v, want %v", labels, want)
+	}
 }
 
 func TestSplitKFusedProfileRoutingAndFallback(t *testing.T) {
