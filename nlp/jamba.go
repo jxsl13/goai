@@ -203,10 +203,11 @@ func (m *JambaMoE) Forward(ctx *backend.Context, x *tensor.Tensor) (*tensor.Tens
 	weight := tensor.New(tensor.F64, tensor.Shape{seq, e})
 	ws := weight.Storage().F64()
 	used := make([]bool, e)
+	ranked := routerRanking(e)
 	for t := range seq {
-		for _, i := range topKIndices(scores, t, e, m.TopK) {
-			ws[t*e+i] = scores.AtF64(t, i)
-			used[i] = true
+		for _, expert := range selectRouterExperts(scores, t, ranked, m.TopK) {
+			ws[t*e+expert.id] = expert.score
+			used[expert.id] = true
 		}
 	}
 

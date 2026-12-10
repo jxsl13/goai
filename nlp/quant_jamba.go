@@ -192,11 +192,12 @@ func (m *QuantJambaMoE) Forward(ctx *backend.Context, x *tensor.Tensor) (*tensor
 	// quantized-expert evals (Jamba: 16→2), each a pair of weight-byte-streaming GEMVs.
 	weight := tensor.New(x.Dtype(), tensor.Shape{seq, e})
 	selected := make([]bool, e)
+	ranked := routerRanking(e)
 	for t := range seq {
 		//perfscan:ignore PS1001 sparse top-k weight fill (seq*TopK), dominated by E expert matmuls
-		for _, i := range topKIndices(scores, t, e, m.TopK) {
-			weight.SetF64(scores.AtF64(t, i), t, i)
-			selected[i] = true
+		for _, expert := range selectRouterExperts(scores, t, ranked, m.TopK) {
+			weight.SetF64(expert.score, t, expert.id)
+			selected[expert.id] = true
 		}
 	}
 

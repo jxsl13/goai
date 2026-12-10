@@ -412,10 +412,11 @@ func (m *DeepSeekV2) moeFFN(ctx *backend.Context, moe *nn.DeepSeekMoE, x *tensor
 	weight := tensor.New(tensor.F64, tensor.Shape{seq, e})
 	ws := weight.Storage().F64()
 	selected := make([]bool, e)
+	ranked := routerRanking(e)
 	for t := range seq {
-		for _, i := range topKIndices(scores, t, e, topK) {
-			ws[t*e+i] = scores.AtF64(t, i) * scale
-			selected[i] = true
+		for _, expert := range selectRouterExperts(scores, t, ranked, topK) {
+			ws[t*e+expert.id] = expert.score * scale
+			selected[expert.id] = true
 		}
 	}
 
@@ -458,29 +459,6 @@ func (m *DeepSeekV2) moeFFN(ctx *backend.Context, moe *nn.DeepSeekMoE, x *tensor
 		}
 	}
 	return y, nil
-}
-
-// topKIndices returns the indices of the k largest values in row t of the [seq,e] score
-// tensor (descending; ties broken by lower index — immaterial for distinct float scores).
-// A tiny partial selection sort over e experts, k ≪ e in practice.
-func topKIndices(scores *tensor.Tensor, t, e, k int) []int {
-	if k > e {
-		k = e
-	}
-	idx := make([]int, e)
-	for i := range idx {
-		idx[i] = i
-	}
-	for a := 0; a < k; a++ {
-		best := a
-		for b := a + 1; b < e; b++ {
-			if scores.AtF64(t, idx[b]) > scores.AtF64(t, idx[best]) {
-				best = b
-			}
-		}
-		idx[a], idx[best] = idx[best], idx[a]
-	}
-	return idx[:k]
 }
 
 // Params returns every trainable tensor for optimizers.
