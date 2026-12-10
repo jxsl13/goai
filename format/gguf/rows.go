@@ -50,6 +50,25 @@ func (q QuantTensor) GatherRowsF32(dst []float32, indices []int) error {
 	// Amortize worker startup over at least one MiB of decoded output.
 	// Preserve serial read/write order if the caller supplied shared storage.
 	if len(dst) >= 1<<18 && len(indices) > 1 && !gatherSourceOverlaps(dst, q.Data) {
+		// Dense projections request adjacent rows. Their starting row and
+		// count suffice, so workers need no private copy of the indices.
+		first := indices[0]
+		sequential := true
+		for i, row := range indices[1:] {
+			if row-first != i+1 {
+				sequential = false
+				break
+			}
+		}
+		if sequential {
+			raw := q.Data[first*stride : (first+len(indices))*stride]
+			qmatmulParallelChunks(len(indices), width, func(lo, hi int) {
+				for i := lo; i < hi; i++ {
+					decode(dst[i*width:(i+1)*width], raw[i*stride:(i+1)*stride])
+				}
+			})
+			return nil
+		}
 		// Keep short caller-owned index arrays on the stack. Only the large
 		// path needs a slice whose lifetime escapes into worker closures.
 		workerRows := slices.Clone(indices)
