@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/backend/metal"
 	"github.com/jxsl13/goai/nlp"
 	"github.com/jxsl13/goai/nn"
 	"github.com/jxsl13/goai/tensor"
@@ -89,6 +90,72 @@ func TestGPTAdamWSessionMetalParitySyncAndLifetime(t *testing.T) {
 	}
 	if _, err := session.Step(tokens, targets); err == nil {
 		t.Fatal("Step succeeded after Close")
+	}
+}
+
+// Interleave the ordinary objective and packed resident graph with the same
+// geometry. Sync and Close must restore all attention matrices in host order.
+func TestGPTAdamWSessionPackedProjections(t *testing.T) {
+	if metal.DeviceName() != "Apple M2 Pro" {
+		t.Skip("requires the M2 Pro packed training path")
+	}
+	be, ok := backend.Get(backend.Metal)
+	if !ok {
+		t.Fatal("Metal backend unavailable")
+	}
+	const seq = 256
+	cfg := nlp.GPTConfig{Vocab: 8192, Ctx: seq + 1, Dim: 256, Heads: 4, Layers: 2, Eps: 1e-5}
+	m := randGPTf32(t, cfg, 4*cfg.Dim)
+	ctx := backend.NewContext().WithBackend(be)
+	options := nlp.DefaultGPTAdamWConfig(1e-4, 0.1)
+	session, err := m.NewAdamWSession(ctx, seq, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	params := m.Params()
+	var reference []*tensor.Tensor
+	indices := make(map[*tensor.Tensor]int)
+	for _, block := range m.Blocks {
+		for _, w := range []*tensor.Tensor{block.Attn.Wq, block.Attn.Wk, block.Attn.Wv, block.Attn.Wo} {
+			copyW := tensor.FromFloat32(w.Shape(), w.Storage().F32())
+			indices[copyW] = slices.Index(params, w)
+			reference = append(reference, copyW)
+		}
+	}
+	optimizer := nn.NewAdamWF32(reference, options.LR, options.WeightDecay)
+	tokens := make([]int, seq)
+	targets := tensor.New(tensor.F32, tensor.Shape{seq})
+	for step := range 2 {
+		for i := range tokens {
+			tokens[i] = step*seq + i
+			targets.Storage().F32()[i] = float32(tokens[i] + 1)
+		}
+		want, grads, err := m.LossAndGrad(ctx, tokens, targets)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := optimizer.Step(func(w *tensor.Tensor) *tensor.Tensor { return grads[indices[w]] }); err != nil {
+			t.Fatal(err)
+		}
+		got, err := session.Step(tokens, targets)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if delta := math.Abs(got.AtF64() - want.AtF64()); !(delta <= 1e-5) {
+			t.Fatalf("step %d loss differs by %g", step, delta)
+		}
+		if step == 0 {
+			err = session.Sync()
+		} else {
+			err = session.Close()
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, w := range reference {
+			closeMetalAdamWF32(t, "attention projection", params[indices[w]], w, 2e-6)
+		}
 	}
 }
 
@@ -277,7 +344,7 @@ func closeMetalAdamWF32(t *testing.T, name string, got, want *tensor.Tensor, tol
 	}
 	for i, value := range got.Storage().F32() {
 		w := want.Storage().F32()[i]
-		if delta := math.Abs(float64(value - w)); delta > tolerance*(1+math.Abs(float64(w))) {
+		if delta := math.Abs(float64(value - w)); !(delta <= tolerance*(1+math.Abs(float64(w)))) {
 			t.Fatalf("%s[%d]: got %g want %g delta %g tolerance %g", name, i, value, w, delta, tolerance)
 		}
 	}

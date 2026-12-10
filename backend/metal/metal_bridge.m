@@ -10351,9 +10351,20 @@ static prenorm_attention_backward_nodes build_prenorm_attention_backward_nodes(
                              [g transposeTensor:dV4 permutation:@[@0,@2,@1,@3] name:nil]
                                        withShape:matrixShape name:nil];
     MPSGraphTensor* normT = [g transposeTensor:n.norm dimension:0 withDimension:1 name:nil];
-    MPSGraphTensor* dWq = [g matrixMultiplicationWithPrimaryTensor:normT secondaryTensor:dQ2 name:nil];
-    MPSGraphTensor* dWk = [g matrixMultiplicationWithPrimaryTensor:normT secondaryTensor:dK2 name:nil];
-    MPSGraphTensor* dWv = [g matrixMultiplicationWithPrimaryTensor:normT secondaryTensor:dV2 name:nil];
+    MPSGraphTensor *dWq, *dWk = nil, *dWv = nil;
+    if (Wk == nil && Wv == nil) {
+        // Wq and its gradient use the packed layout throughout an AdamW session.
+        MPSGraphTensor* gradients = [g concatTensors:@[dQ2, dK2, dV2] dimension:1 name:nil];
+        dWq = [g matrixMultiplicationWithPrimaryTensor:normT secondaryTensor:gradients name:nil];
+        // Preserve the three dot products and their addition order for dNorm.
+        Wk = [g sliceTensor:Wq dimension:1 start:dim length:dim name:nil];
+        Wv = [g sliceTensor:Wq dimension:1 start:2*dim length:dim name:nil];
+        Wq = [g sliceTensor:Wq dimension:1 start:0 length:dim name:nil];
+    } else {
+        dWq = [g matrixMultiplicationWithPrimaryTensor:normT secondaryTensor:dQ2 name:nil];
+        dWk = [g matrixMultiplicationWithPrimaryTensor:normT secondaryTensor:dK2 name:nil];
+        dWv = [g matrixMultiplicationWithPrimaryTensor:normT secondaryTensor:dV2 name:nil];
+    }
     MPSGraphTensor* wqT = [g transposeTensor:Wq dimension:0 withDimension:1 name:nil];
     MPSGraphTensor* wkT = [g transposeTensor:Wk dimension:0 withDimension:1 name:nil];
     MPSGraphTensor* wvT = [g transposeTensor:Wv dimension:0 withDimension:1 name:nil];
@@ -12108,6 +12119,21 @@ static bool vit_inference_packs_qkv(int batch, int dim) {
 #endif
 }
 
+// A single [dim, 3*dim] projection holds the three host matrices side by side.
+static id<MTLBuffer> new_packed_qkv_buffer(const uintptr_t* matrices, int dim) {
+    size_t rowBytes = (size_t)dim * sizeof(float);
+    id<MTLBuffer> buffer = [gDevice newBufferWithLength:3 * rowBytes * dim options:MTLResourceStorageModeShared];
+    if (!buffer) return nil;
+    float* packed = buffer.contents;
+    for (int row = 0; row < dim; row++) {
+        for (int part = 0; part < 3; part++) {
+            const float* src = (const float*)matrices[part];
+            memcpy(packed + ((size_t)row * 3 + part) * dim, src + (size_t)row * dim, rowBytes);
+        }
+    }
+    return buffer;
+}
+
 uintptr_t mtl_vit_inference_session_new(
     const uintptr_t* inputs, int depth, int batch, int patches, int patchDim,
     int dim, int hidden, int heads, int classes, float eps1, float eps2, float finalEps, int* status) {
@@ -12161,18 +12187,8 @@ uintptr_t mtl_vit_inference_session_new(
                 }
                 bool projection = i >= 6 && i < 6+12*depth && (i-6)%12 == 2;
                 if (packedQKV && projection) {
-                    const float* query = (const float*)inputs[i];
-                    const float* key = (const float*)inputs[i+1];
-                    const float* value = (const float*)inputs[i+2];
-                    if (!query || !key || !value) return 0;
-                    buffer = [gDevice newBufferWithLength:length options:MTLResourceStorageModeShared];
-                    if (!buffer) return 0;
-                    float* packed = buffer.contents;
-                    for (int r = 0; r < dim; ++r) {
-                        memcpy(packed + (size_t)r*3*dim, query + (size_t)r*dim, dim*sizeof(float));
-                        memcpy(packed + (size_t)r*3*dim + dim, key + (size_t)r*dim, dim*sizeof(float));
-                        memcpy(packed + (size_t)r*3*dim + 2*dim, value + (size_t)r*dim, dim*sizeof(float));
-                    }
+                    if (!inputs[i+1] || !inputs[i+2]) return 0;
+                    buffer = new_packed_qkv_buffer(inputs+i, dim);
                 } else {
                     buffer = [gDevice newBufferWithBytes:src length:length options:MTLResourceStorageModeShared];
                 }
@@ -12227,7 +12243,7 @@ void mtl_vit_inference_session_close(uintptr_t handle) {
 static MPSGraph* gGPTObjectiveGraphs[GPT_OBJECTIVE_CACHE_CAP] = {nil};
 static MPSGraphTensor* gGPTObjectiveInputs[GPT_OBJECTIVE_CACHE_CAP][GPT_OBJECTIVE_MAX_INPUTS] = {{nil}};
 static MPSGraphTensor* gGPTObjectiveOutputs[GPT_OBJECTIVE_CACHE_CAP][GPT_OBJECTIVE_MAX_OUTPUTS] = {{nil}};
-static int gGPTObjectiveSigs[GPT_OBJECTIVE_CACHE_CAP][7] = {{0}};
+static int gGPTObjectiveSigs[GPT_OBJECTIVE_CACHE_CAP][8] = {{0}};
 static int gGPTObjectiveValid[GPT_OBJECTIVE_CACHE_CAP] = {0};
 static int gGPTObjectiveNext = 0;
 
@@ -12269,9 +12285,17 @@ static MPSGraphTensor* gpt_causal_score_bias(MPSGraph* g, int seq) {
                      dataType:MPSDataTypeFloat32];
 }
 
+// Logical GPT parameter order is token/position, then twelve entries per block.
+// Q, K, V occupy local positions 2, 3, 4.
+static int gpt_qkv_part(int param, int depth) {
+    if (param < 2 || param >= 2 + 12*depth) return -1;
+    int part = (param-2)%12 - 2;
+    return part >= 0 && part < 3 ? part : -1;
+}
+
 static int ensure_gpt_objective_graph(
-    int depth, int seq, int ctx, int vocab, int dim, int hidden, int heads) {
-    int sig[7] = {depth, seq, ctx, vocab, dim, hidden, heads};
+    int depth, int seq, int ctx, int vocab, int dim, int hidden, int heads, bool packedQKV) {
+    int sig[8] = {depth, seq, ctx, vocab, dim, hidden, heads, packedQKV};
     for (int i = 0; i < GPT_OBJECTIVE_CACHE_CAP; i++)
         if (gGPTObjectiveValid[i] && memcmp(sig, gGPTObjectiveSigs[i], sizeof(sig)) == 0)
             return i;
@@ -12283,10 +12307,13 @@ static int ensure_gpt_objective_graph(
         int epsIndex = 2 + paramCount;
         inputs[0] = [g placeholderWithShape:@[@(seq)] dataType:MPSDataTypeFloat32 name:@"gpt_tokens"];
         inputs[1] = [g placeholderWithShape:@[@(seq)] dataType:MPSDataTypeFloat32 name:@"gpt_targets"];
-        for (int param = 0; param < paramCount; param++)
-            inputs[2 + param] = [g placeholderWithShape:
-                gpt_objective_param_shape(param, depth, ctx, vocab, dim, hidden)
-                                                dataType:MPSDataTypeFloat32 name:nil];
+        for (int param = 0; param < paramCount; param++) {
+            int part = gpt_qkv_part(param, depth);
+            if (packedQKV && part > 0) continue;
+            NSArray<NSNumber*>* shape = packedQKV && part == 0 ? @[@(dim), @(3*dim)] :
+                gpt_objective_param_shape(param, depth, ctx, vocab, dim, hidden);
+            inputs[2 + param] = [g placeholderWithShape:shape dataType:MPSDataTypeFloat32 name:nil];
+        }
         inputs[epsIndex] = [g placeholderWithShape:@[@1] dataType:MPSDataTypeFloat32 name:@"gpt_eps1"];
         inputs[epsIndex + 1] = [g placeholderWithShape:@[@1] dataType:MPSDataTypeFloat32 name:@"gpt_eps2"];
         inputs[epsIndex + 2] = [g placeholderWithShape:@[@1] dataType:MPSDataTypeFloat32 name:@"gpt_final_eps"];
@@ -12304,10 +12331,10 @@ static int ensure_gpt_objective_graph(
         prenorm_ffn_nodes ffn[GPT_OBJECTIVE_MAX_DEPTH];
         for (int block = 0; block < depth; block++) {
             int p = 4 + 12 * block;
-            attention[block] = build_prenorm_attention_nodes(
+            attention[block] = build_prenorm_attention_nodes_mode(
                 g, h, inputs[p], inputs[p + 1], inputs[p + 2], inputs[p + 3],
                 inputs[p + 4], inputs[p + 5], inputs[epsIndex],
-                seq, dim, 1, seq, heads, causalBias);
+                seq, dim, 1, seq, heads, causalBias, packedQKV, false);
             ffn[block] = build_prenorm_ffn_nodes(
                 g, attention[block].y, inputs[p + 6], inputs[p + 7], inputs[p + 8],
                 inputs[p + 9], inputs[p + 10], inputs[p + 11], inputs[epsIndex + 1]);
@@ -12466,7 +12493,9 @@ static int ensure_gpt_objective_graph(
                        constantValue:0.0 name:nil];
         }
 
-        for (int i = 0; i < 1 + paramCount; i++) if (!outputs[i]) return -20;
+        for (int i = 0; i < 1 + paramCount; i++) {
+            if (!outputs[i] && !(packedQKV && gpt_qkv_part(i-1, depth) > 0)) return -20;
+        }
         int slot = gGPTObjectiveNext;
         for (int i = 0; i < GPT_OBJECTIVE_MAX_INPUTS; i++)
             gGPTObjectiveInputs[slot][i] = nil;
@@ -12511,7 +12540,7 @@ int mtl_gpt_loss_and_grad_f32(
         heads <= 0 || dim % heads != 0) return -6;
     OP_BEGIN;
     @autoreleasepool {
-        int slot = ensure_gpt_objective_graph(depth, seq, ctx, vocab, dim, hidden, heads);
+        int slot = ensure_gpt_objective_graph(depth, seq, ctx, vocab, dim, hidden, heads, false);
         if (slot < 0) return slot;
         int paramCount = 5 + 12 * depth;
         int hostInputCount = 2 + paramCount;
@@ -12629,6 +12658,8 @@ int mtl_gpt_loss_and_grad_f32(
 @property(nonatomic, strong) NSDictionary* results;
 @property(nonatomic, strong) id<MTLBuffer> tokenGradientIndex;
 @property(nonatomic, strong) id<MTLBuffer> touchedTokenRows;
+// Zero for separate projections. Sync uses the packed depth to recover host order.
+@property(nonatomic) int packedDepth;
 @property(nonatomic) int dim;
 @property(nonatomic) int seq;
 @property(nonatomic) int step;
@@ -13027,7 +13058,10 @@ uintptr_t mtl_gpt_adamw_session_new(
         return 0;
     }
     @autoreleasepool {
-        int slot = ensure_gpt_objective_graph(depth, seq, ctx, vocab, dim, hidden, heads);
+        // The packed training layout paid off for this block geometry on M2 Pro.
+        bool packedQKV = seq == 256 && dim == 256 && heads == 4 && hidden == 1024 &&
+                         vocab >= 8192 && vocab <= 32768 && [gDevice.name isEqualToString:@"Apple M2 Pro"];
+        int slot = ensure_gpt_objective_graph(depth, seq, ctx, vocab, dim, hidden, heads, packedQKV);
         if (slot < 0) {
             *status = slot;
             return 0;
@@ -13046,6 +13080,7 @@ uintptr_t mtl_gpt_adamw_session_new(
         session.graph = gGPTObjectiveGraphs[slot];
         session.seq = seq;
         session.dim = dim;
+        session.packedDepth = packedQKV ? depth : 0;
         MPSGraphTensor* compactRows = gGPTObjectiveOutputs[slot][1 + paramCount];
         MPSGraphTensor* rowIndex = gGPTObjectiveOutputs[slot][2 + paramCount];
         MPSGraphTensorData* indexData = nil;
@@ -13078,6 +13113,8 @@ uintptr_t mtl_gpt_adamw_session_new(
             return 0;
         }
 
+        NSMutableDictionary* feeds = [NSMutableDictionary dictionaryWithCapacity:epsIndex + 3];
+        NSMutableDictionary* results = [NSMutableDictionary dictionaryWithCapacity:1 + paramCount];
         NSMutableArray* paramBuffers = [NSMutableArray arrayWithCapacity:paramCount];
         NSMutableArray* gradBuffers = [NSMutableArray arrayWithCapacity:paramCount];
         NSMutableArray* moment1Buffers = [NSMutableArray arrayWithCapacity:paramCount];
@@ -13091,8 +13128,18 @@ uintptr_t mtl_gpt_adamw_session_new(
                 *status = -6;
                 return 0;
             }
-            id<MTLBuffer> parameter = [gDevice newBufferWithBytes:host length:length
-                                                           options:MTLResourceStorageModeShared];
+            bool projection = packedQKV && gpt_qkv_part(param, depth) == 0;
+            id<MTLBuffer> parameter;
+            if (projection) {
+                if (!params[param + 1] || !params[param + 2]) {
+                    *status = -6;
+                    return 0;
+                }
+                parameter = new_packed_qkv_buffer(params + param, dim);
+                length *= 3;
+            } else {
+                parameter = [gDevice newBufferWithBytes:host length:length options:MTLResourceStorageModeShared];
+            }
             size_t gradLength = param == 0 && session.tokenGradientIndex ? (size_t)seq * dim * sizeof(float) : length;
             id<MTLBuffer> gradient = [gDevice newBufferWithLength:gradLength options:MTLResourceStorageModeShared];
             id<MTLBuffer> moment1 = [gDevice newBufferWithLength:length options:MTLResourceStorageModeShared];
@@ -13108,6 +13155,19 @@ uintptr_t mtl_gpt_adamw_session_new(
             [moment1Buffers addObject:moment1];
             [moment2Buffers addObject:moment2];
             [paramLengths addObject:@(length)];
+            MPSGraphTensor* input = gGPTObjectiveInputs[slot][2 + param];
+            MPSGraphTensor* output = param == 0 && indexData ? compactRows : gGPTObjectiveOutputs[slot][1 + param];
+            MPSGraphTensorData* feed = [[MPSGraphTensorData alloc] initWithMTLBuffer:parameter
+                shape:input.shape dataType:MPSDataTypeFloat32];
+            MPSGraphTensorData* result = [[MPSGraphTensorData alloc] initWithMTLBuffer:gradient
+                shape:output.shape dataType:MPSDataTypeFloat32];
+            if (!feed || !result) {
+                *status = -2;
+                return 0;
+            }
+            feeds[input] = feed;
+            results[output] = result;
+            if (projection) param += 2;
         }
         session.paramBuffers = paramBuffers;
         session.gradBuffers = gradBuffers;
@@ -13115,7 +13175,6 @@ uintptr_t mtl_gpt_adamw_session_new(
         session.moment2Buffers = moment2Buffers;
         session.paramLengths = paramLengths;
 
-        NSMutableDictionary* feeds = [NSMutableDictionary dictionaryWithCapacity:epsIndex + 3];
         MPSGraphTensorData* tokenData = [[MPSGraphTensorData alloc]
             initWithMTLBuffer:session.tokenBuffer shape:@[@(seq)] dataType:MPSDataTypeFloat32];
         MPSGraphTensorData* targetData = [[MPSGraphTensorData alloc]
@@ -13126,17 +13185,6 @@ uintptr_t mtl_gpt_adamw_session_new(
         }
         feeds[gGPTObjectiveInputs[slot][0]] = tokenData;
         feeds[gGPTObjectiveInputs[slot][1]] = targetData;
-        for (int param = 0; param < paramCount; param++) {
-            MPSGraphTensorData* data = [[MPSGraphTensorData alloc]
-                initWithMTLBuffer:paramBuffers[param]
-                             shape:gpt_objective_param_shape(param, depth, ctx, vocab, dim, hidden)
-                          dataType:MPSDataTypeFloat32];
-            if (!data) {
-                *status = -2;
-                return 0;
-            }
-            feeds[gGPTObjectiveInputs[slot][2 + param]] = data;
-        }
         float epsilonValues[3] = {eps1, eps2, finalEps};
         for (int i = 0; i < 3; i++) {
             id<MTLBuffer> buffer = [gDevice newBufferWithBytes:&epsilonValues[i] length:sizeof(float)
@@ -13151,7 +13199,6 @@ uintptr_t mtl_gpt_adamw_session_new(
         }
         session.feeds = feeds;
 
-        NSMutableDictionary* results = [NSMutableDictionary dictionaryWithCapacity:1 + paramCount];
         MPSGraphTensorData* lossData = [[MPSGraphTensorData alloc]
             initWithMTLBuffer:session.lossBuffer shape:@[@1] dataType:MPSDataTypeFloat32];
         if (!lossData) {
@@ -13160,21 +13207,6 @@ uintptr_t mtl_gpt_adamw_session_new(
         }
         results[gGPTObjectiveOutputs[slot][0]] = lossData;
         if (indexData) results[rowIndex] = indexData;
-        for (int param = 0; param < paramCount; param++) {
-            MPSGraphTensor* output = gGPTObjectiveOutputs[slot][1 + param];
-            NSArray<NSNumber*>* shape = gpt_objective_param_shape(param, depth, ctx, vocab, dim, hidden);
-            if (param == 0 && session.tokenGradientIndex) {
-                output = compactRows;
-                shape = @[@(seq), @(dim)];
-            }
-            MPSGraphTensorData* data = [[MPSGraphTensorData alloc]
-                initWithMTLBuffer:gradBuffers[param] shape:shape dataType:MPSDataTypeFloat32];
-            if (!data) {
-                *status = -2;
-                return 0;
-            }
-            results[output] = data;
-        }
         session.results = results;
         *status = 0;
         return (uintptr_t)CFBridgingRetain(session);
@@ -13214,11 +13246,25 @@ int mtl_gpt_adamw_session_sync(uintptr_t handle, const uintptr_t* params) {
     if (!handle || !params) return -6;
     @autoreleasepool {
         GOAIGPTAdamWSession* session = (__bridge GOAIGPTAdamWSession*)(void*)handle;
-        for (NSUInteger param = 0; param < session.paramBuffers.count; param++) {
-            void* host = (void*)(uintptr_t)params[param];
+        NSUInteger hostIndex = 0;
+        for (NSUInteger param = 0; param < session.paramBuffers.count; param++, hostIndex++) {
+            void* host = (void*)(uintptr_t)params[hostIndex];
             size_t length = [session.paramLengths[param] unsignedLongLongValue];
             if (!host || length == 0) return -6;
-            memcpy(host, [session.paramBuffers[param] contents], length);
+            const float* src = [session.paramBuffers[param] contents];
+            if (gpt_qkv_part((int)hostIndex, session.packedDepth) == 0) {
+                if (!params[hostIndex + 1] || !params[hostIndex + 2]) return -6;
+                size_t dim = (size_t)session.dim;
+                for (size_t row = 0; row < dim; row++) {
+                    for (int part = 0; part < 3; part++) {
+                        float* dst = (float*)params[hostIndex + part];
+                        memcpy(dst + row * dim, src + (row * 3 + part) * dim, dim * sizeof(float));
+                    }
+                }
+                hostIndex += 2;
+            } else {
+                memcpy(host, src, length);
+            }
         }
         return 0;
     }

@@ -1062,6 +1062,15 @@ its zero moment buffers until that row first receives a gradient. In a separate
 272-step run with rotating batches, once every row had appeared, GoAI took
 8.159 ms versus 8.185 ms before the change.
 
+With eight blocks at the same width, sequence length and vocabulary, keeping
+Q/K/V weights and their AdamW state packed reduced the M2 Pro training step
+from **15.810 to 15.327 ms**. Compiled MLX 0.32.5 took **12.202 ms**. These
+are medians over steps 128–271 from six fresh processes per implementation,
+with rotating 256-token batches, learning rate 1e-5 and full vocabulary
+coverage. All 101 parameters and both moment buffers matched the previous
+GoAI layout bit for bit at steps 1, 16, 128 and 272 at learning rates 1e-5
+and 1e-3.
+
 The original Metal objective captures token/position embedding, six causal
 transformer blocks, final norm, mean cross-entropy, and every parameter gradient
 in one cached MPSGraph. Its public `LossAndGrad` API still materializes all 77
