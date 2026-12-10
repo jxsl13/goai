@@ -2200,10 +2200,39 @@ static NSString* const kQMatMulQ8Source =
      "  }\n"
      "  float total=simd_sum(acc);\n"
      "  if (lane==0) O[mi*N+ni]=total;\n"
+     "}\n"
+     // Each eight-lane team reads a 32-weight block once for both input rows.
+     // Q8_0 blocks have two-byte alignment, including their signed payload.
+     "kernel void qmatmul_q8_0_pair(device const float4* X [[buffer(0)]],\n"
+     "                              device const uchar* W [[buffer(1)]],\n"
+     "                              device float* O [[buffer(2)]],\n"
+     "                              constant int* P [[buffer(3)]],\n"
+     "                              uint3 group [[threadgroup_position_in_grid]],\n"
+     "                              ushort lane [[thread_index_in_simdgroup]],\n"
+     "                              ushort simdgroup [[simdgroup_index_in_threadgroup]]) {\n"
+     "  uint row = group.x * 2 + simdgroup;\n"
+     "  uint k = P[1], n = P[2], blocks = k / 32;\n"
+     "  if (row >= n) return;\n"
+     "  device const uchar* weights = W + size_t(row) * blocks * 34;\n"
+     "  uint chunk = lane % 8;\n"
+     "  float first = 0, second = 0;\n"
+     "  for (uint block = lane / 8; block < blocks; block += 4) {\n"
+     "    device const uchar* w = weights + block * 34;\n"
+     "    float scale = float(*reinterpret_cast<device const half*>(w));\n"
+     "    device const char2* q = reinterpret_cast<device const char2*>(w + 2 + 4 * chunk);\n"
+     "    float4 values = float4(float2(q[0]), float2(q[1]));\n"
+     "    uint col = block * 8 + chunk;\n"
+     "    first += dot(X[col], values) * scale;\n"
+     "    second += dot(X[k / 4 + col], values) * scale;\n"
+     "  }\n"
+     "  first = simd_sum(first);\n"
+     "  second = simd_sum(second);\n"
+     "  if (lane == 0) { O[row] = first; O[n + row] = second; }\n"
      "}\n";
 
 static id<MTLComputePipelineState> gQMatMulQ8 = nil;
 static id<MTLComputePipelineState> gQMatMulQ8Cooperative = nil;
+static id<MTLComputePipelineState> gQMatMulQ8Pair = nil;
 static int gQMatMulQ8UseCooperative = 1;
 static int gQMatMulQ8CooperativeSupported = 0;
 
@@ -2222,6 +2251,14 @@ static int ensure_qmatmul_q8(void) {
             gQMatMulQ8Cooperative.threadExecutionWidth == 32 &&
             gQMatMulQ8Cooperative.maxTotalThreadsPerThreadgroup >= 64;
     }
+    if (gQMatMulQ8CooperativeSupported && [gDevice.name isEqualToString:@"Apple M2 Pro"]) {
+        id<MTLFunction> pair = [lib newFunctionWithName:@"qmatmul_q8_0_pair"];
+        if (pair != nil) {
+            id<MTLComputePipelineState> pipe = [gDevice newComputePipelineStateWithFunction:pair error:&err];
+            if (pipe.threadExecutionWidth == 32 && pipe.maxTotalThreadsPerThreadgroup >= 64)
+                gQMatMulQ8Pair = pipe;
+        }
+    }
     return gQMatMulQ8 != nil ? 0 : -6;
 }
 
@@ -2233,6 +2270,16 @@ int mtl_q8_0_cooperative_set(int on) {
 
 static int q8_0_cooperative_enabled(void) {
     return gQMatMulQ8UseCooperative && gQMatMulQ8CooperativeSupported;
+}
+
+// Two-token verification shares the weight loads across both output vectors.
+// Use the measured M2 Pro range and retain the general kernel elsewhere.
+static id<MTLComputePipelineState> q8_cooperative_pipeline(int M, int K, int N, int* gridRows) {
+    if (M == 2 && K >= 1024 && K <= 4096 && N >= 4096 && gQMatMulQ8Pair != nil) {
+        *gridRows = 1;
+        return gQMatMulQ8Pair;
+    }
+    return gQMatMulQ8Cooperative;
 }
 
 int mtl_qmatmul_q8_0(const float* X, const unsigned char* W, float* O, int M, int K, int N) {
@@ -2256,14 +2303,15 @@ int mtl_qmatmul_q8_0(const float* X, const unsigned char* W, float* O, int M, in
         if (cmd == nil) return -3;
         id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
         const int cooperative = M <= gCoopMaxM && q8_0_cooperative_enabled();
-        id<MTLComputePipelineState> pipe = cooperative ? gQMatMulQ8Cooperative : gQMatMulQ8;
+        int gridRows = M;
+        id<MTLComputePipelineState> pipe = cooperative ? q8_cooperative_pipeline(M, K, N, &gridRows) : gQMatMulQ8;
         [enc setComputePipelineState:pipe];
         [enc setBuffer:xb offset:0 atIndex:0];
         [enc setBuffer:wb offset:0 atIndex:1];
         [enc setBuffer:ob offset:0 atIndex:2];
         [enc setBuffer:pb offset:0 atIndex:3];
         if (cooperative) {
-            [enc dispatchThreadgroups:MTLSizeMake((N + 1)/2, M, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+            [enc dispatchThreadgroups:MTLSizeMake((N + 1)/2, gridRows, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
         } else {
             int total = M * N;
             NSUInteger tg = pipe.maxTotalThreadsPerThreadgroup;
@@ -5342,11 +5390,12 @@ int mtl_qmatmul_resident(const float* X, void* wbuf, float* O, int M, int K, int
     int cooperative = 0;
     // Rows an enabled cooperative threadgroup covers: Q4_K/Q6_K put 2 rows on each of
     // 2 simdgroups; the Q5_K kernel gives a whole simdgroup to one row, so 2.
+    int gridRows = M;
     int coopRows = 4;
     switch (qtype) {
         case 2:  if (ensure_qmatmul_q4_0() != 0) return -6; cooperative = M <= gCoopMaxM && q4_0_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulQ4_0Cooperative : gQMatMulQ4_0; break;
         case 3:  if (ensure_qmatmul_q4_1() != 0) return -6; cooperative = M <= gCoopMaxM && q4_1_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulQ4_1Cooperative : gQMatMulQ4_1; break;
-        case 8:  if (ensure_qmatmul_q8()  != 0) return -6; cooperative = M <= gCoopMaxM && q8_0_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulQ8Cooperative : gQMatMulQ8;  break;
+        case 8:  if (ensure_qmatmul_q8()  != 0) return -6; cooperative = M <= gCoopMaxM && q8_0_cooperative_enabled(); coopRows = 2; pipe = cooperative ? q8_cooperative_pipeline(M, K, N, &gridRows) : gQMatMulQ8;  break;
         case 10: if (ensure_qmatmul_q2k() != 0) return -6; cooperative = M <= gCoopMaxM && q2k_cooperative_enabled(); coopRows = 2; pipe = cooperative ? q2k_cooperative_pipeline(M, K, N) : gQMatMulQ2K; break;
         case 11: if (ensure_qmatmul_q3k() != 0) return -6; cooperative = M <= gCoopMaxM && q3k_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulQ3KCooperative : gQMatMulQ3K; break;
         case 12: if (ensure_qmatmul_q4k() != 0) return -6; cooperative = M <= gCoopMaxM && q4k_cooperative_enabled(); pipe = cooperative ? gQMatMulQ4KCooperative : gQMatMulQ4K; break;
@@ -5388,7 +5437,7 @@ int mtl_qmatmul_resident(const float* X, void* wbuf, float* O, int M, int K, int
         [enc setBuffer:pb offset:0 atIndex:3];
         if (iqGrid != nil) [enc setBuffer:iqGrid offset:0 atIndex:4];
         if (cooperative) {
-            [enc dispatchThreadgroups:MTLSizeMake((N + coopRows - 1)/coopRows, M, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+            [enc dispatchThreadgroups:MTLSizeMake((N + coopRows - 1)/coopRows, gridRows, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
         } else {
             int total = M * N;
             NSUInteger tg = pipe.maxTotalThreadsPerThreadgroup;
@@ -6914,11 +6963,12 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, void* oh, int M, int K
     int cooperative = 0;
     // Rows an enabled cooperative threadgroup covers: Q4_K/Q6_K put 2 rows on each of
     // 2 simdgroups; the Q5_K kernel gives a whole simdgroup to one row, so 2.
+    int gridRows = M;
     int coopRows = 4;
     switch (qtype) {
         case 2:  if (ensure_qmatmul_q4_0() != 0) return -6; profileLabel = @"qmatmul.q4_0"; cooperative = M <= gCoopMaxM && q4_0_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulQ4_0Cooperative : gQMatMulQ4_0; break;
         case 3:  if (ensure_qmatmul_q4_1() != 0) return -6; profileLabel = @"qmatmul.q4_1"; cooperative = M <= gCoopMaxM && q4_1_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulQ4_1Cooperative : gQMatMulQ4_1; break;
-        case 8:  if (ensure_qmatmul_q8()  != 0) return -6; profileLabel = @"qmatmul.q8_0"; cooperative = M <= gCoopMaxM && q8_0_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulQ8Cooperative : gQMatMulQ8; break;
+        case 8:  if (ensure_qmatmul_q8()  != 0) return -6; profileLabel = @"qmatmul.q8_0"; cooperative = M <= gCoopMaxM && q8_0_cooperative_enabled(); coopRows = 2; pipe = cooperative ? q8_cooperative_pipeline(M, K, N, &gridRows) : gQMatMulQ8; break;
         case 10: if (ensure_qmatmul_q2k() != 0) return -6; profileLabel = @"qmatmul.q2_k"; cooperative = M <= gCoopMaxM && q2k_cooperative_enabled(); coopRows = 2; pipe = cooperative ? q2k_cooperative_pipeline(M, K, N) : gQMatMulQ2K; break;
         case 11: if (ensure_qmatmul_q3k() != 0) return -6; profileLabel = @"qmatmul.q3_k"; cooperative = M <= gCoopMaxM && q3k_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulQ3KCooperative : gQMatMulQ3K; break;
         case 12: if (ensure_qmatmul_q4k() != 0) return -6; profileLabel = @"qmatmul.q4_k"; cooperative = M <= gCoopMaxM && q4k_cooperative_enabled(); pipe = cooperative ? gQMatMulQ4KCooperative : gQMatMulQ4K; break;
@@ -7008,7 +7058,7 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, void* oh, int M, int K
     [enc setBytes:P length:sizeof(P) atIndex:3];
     if (iqGrid != nil) [enc setBuffer:iqGrid offset:0 atIndex:4];
     if (cooperative) {
-        [enc dispatchThreadgroups:MTLSizeMake((N + coopRows - 1)/coopRows, M, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+        [enc dispatchThreadgroups:MTLSizeMake((N + coopRows - 1)/coopRows, gridRows, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
     } else {
         int total = M * N;
         NSUInteger tg = pipe.maxTotalThreadsPerThreadgroup;
