@@ -407,12 +407,13 @@ func TestScanWholeModule(t *testing.T) {
 	}
 	fset := token.NewFileSet()
 	total := 0
+	ns := testSets(t)
 	for _, path := range files {
 		f, err := parser.ParseFile(fset, path, nil, parser.ParseComments)
 		if err != nil {
 			continue // a first-party parse error is not perfscan's concern (main skips too)
 		}
-		total += len(scanFile(fset, f, testSets(t))) // must not panic on any real file
+		total += len(scanFile(fset, f, ns)) // must not panic on any real file
 	}
 	if total == 0 {
 		t.Error("expected perfscan to surface candidates on the real tree; detectors may have silently stopped matching")
@@ -5654,4 +5655,37 @@ func f(a []float64, b [][]float64, out []float64, n int) {
 	if got := countCat(scanSrc(t, src))["output-invariant-operand-reload"]; got != 1 {
 		t.Fatalf("want 1 for a single-accumulator body, got %d", got)
 	}
+}
+
+func TestGoFilesRecursiveModuleBoundary(t *testing.T) {
+	root := filepath.Join(t.TempDir(), ".checkout")
+	for _, name := range []string{"go.mod", "main.go", "pkg/cuda_windows.go", "pkg/model.go", "pkg/model_test.go", "models/model.go", ".cache/scratch.go", "_scratch/tmp.go", "vendor/dep.go", "testdata/fixture.go", "scratch/tool/go.mod", "scratch/tool/kernel_arm64.go", "scratch/tool/sub/util.go"} {
+		path := filepath.Join(root, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, nil, 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(base string, tests bool, want string) {
+		t.Helper()
+		files, err := goFiles([]string{base + "/..."}, tests)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, path := range files {
+			rel, err := filepath.Rel(base, path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			files[i] = filepath.ToSlash(rel)
+		}
+		if got := strings.Join(files, ","); got != want {
+			t.Fatalf("under %s: got %q, want %q", base, got, want)
+		}
+	}
+	check(root, false, "main.go,models/model.go,pkg/cuda_windows.go,pkg/model.go")
+	check(root, true, "main.go,models/model.go,pkg/cuda_windows.go,pkg/model.go,pkg/model_test.go")
+	check(filepath.Join(root, "scratch", "tool"), false, "kernel_arm64.go,sub/util.go")
 }
