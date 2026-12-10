@@ -211,7 +211,7 @@ func matmulInto(a, b, out *tensor.Tensor, m, k, n int, reuseOutput bool) error {
 	case tensor.F32:
 		A := ac.Storage().F32()[ac.Offset():][:m*k]
 		B := bc.Storage().F32()[bc.Offset():][:k*n]
-		C := out.Storage().F32()
+		C := out.Storage().F32()[:m*n]
 		gemmF32(A, B, C, m, k, n)
 	default:
 		return fmt.Errorf("cpu: unsupported dtype %v", a.Dtype())
