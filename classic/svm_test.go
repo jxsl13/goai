@@ -302,13 +302,13 @@ func TestSVMRBFBeatsLinearOnCircles(t *testing.T) {
 		rbfAcc, c.RBFAcc, linAcc, c.LinearAcc)
 }
 
-// §V-SVM determinism: the same seed and data reproduce the fit exactly.
+// §V-SVM determinism: repeated fits on the same data produce identical decisions.
 func TestSVMDeterministic(t *testing.T) {
 	g := loadSVM(t).RBF
 	x := svmRows(g.X, g.N, g.D)
 	y := svmY(g.Y)
 	fit := func() []float64 {
-		m := NewSVC(WithSVMKernel(SVMKernelRBF), WithSVMGamma(g.Gamma), WithSVMSeed(42))
+		m := NewSVC(WithSVMKernel(SVMKernelRBF), WithSVMGamma(g.Gamma))
 		if err := m.Fit(x, y); err != nil {
 			t.Fatal(err)
 		}

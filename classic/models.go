@@ -127,15 +127,9 @@ type SoftmaxRegression struct {
 	B *tensor.Tensor // [k]
 }
 
-// Fit trains multinomial logistic regression by Newton/IRLS. The signature is
-// API-stable; the parameters are reinterpreted for the second-order solver:
-// steps is the MAXIMUM number of Newton iterations (convergence on the gradient
-// norm / loss decrease stops earlier — typically in ~5–15), and lr is accepted
-// but unused for the step size (the solver uses a full damped Newton step with
-// Armijo backtracking, which is scale-free and robust); it is retained only for
-// backward compatibility.
-func (m *SoftmaxRegression) Fit(x [][]float64, y []int, k, steps int, lr float64) error {
-	_ = lr // reinterpreted: step size is chosen by Armijo line search, not lr.
+// Fit trains a k-class multinomial logistic regression for up to steps Newton
+// iterations. An Armijo line search chooses the step size.
+func (m *SoftmaxRegression) Fit(x [][]float64, y []int, k, steps int) error {
 	n := len(x)
 	if n == 0 || len(y) != n {
 		return fmt.Errorf("classic: bad shapes")

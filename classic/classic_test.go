@@ -102,7 +102,7 @@ func TestSoftmaxRegressionParity(t *testing.T) {
 	g := loadClassic(t).Logreg
 	x := rows(g.X, g.N, g.D)
 	var m SoftmaxRegression
-	if err := m.Fit(x, g.Y, g.K, 12000, 0.05); err != nil {
+	if err := m.Fit(x, g.Y, g.K, 12000); err != nil {
 		t.Fatal(err)
 	}
 	probs, err := m.PredictProba(x)

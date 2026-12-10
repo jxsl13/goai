@@ -53,7 +53,6 @@ type svmConfig struct {
 	coef0     float64
 	tol       float64
 	maxIter   int
-	seed      int64
 }
 
 func defaultSVMConfig() svmConfig {
@@ -65,7 +64,6 @@ func defaultSVMConfig() svmConfig {
 		coef0:     0.0,
 		tol:       1e-3,
 		maxIter:   5000,
-		seed:      0,
 	}
 }
 
@@ -100,11 +98,6 @@ func WithSVMTol(tol float64) SVMOption { return func(cfg *svmConfig) { cfg.tol =
 // An ill-conditioned fit can reach its numerical or iteration limit
 // before satisfying WithSVMTol.
 func WithSVMMaxIter(n int) SVMOption { return func(cfg *svmConfig) { cfg.maxIter = n } }
-
-// WithSVMSeed is retained for API compatibility (default 0). The second-order
-// working-set selection is fully deterministic, so fits are reproducible
-// regardless of the seed.
-func WithSVMSeed(s int64) SVMOption { return func(cfg *svmConfig) { cfg.seed = s } }
 
 // SVC is a binary Support Vector Classifier. It solves the soft-margin dual
 //

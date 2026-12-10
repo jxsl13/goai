@@ -66,7 +66,7 @@ func softmaxQuality(t testing.TB, m *SoftmaxRegression, x [][]float64, y []int) 
 func TestSoftmaxRegressionQuality(t *testing.T) {
 	x, y := softmaxSynthetic(4000, 20, 3, 1)
 	var m SoftmaxRegression
-	if err := m.Fit(x, y, 3, 200, 0.05); err != nil {
+	if err := m.Fit(x, y, 3, 200); err != nil {
 		t.Fatal(err)
 	}
 	acc, ll := softmaxQuality(t, &m, x, y)
@@ -80,7 +80,7 @@ func BenchmarkSoftmaxRegressionFit(b *testing.B) {
 	b.ResetTimer()
 	for range b.N {
 		var m SoftmaxRegression
-		if err := m.Fit(x, y, 3, 200, 0.05); err != nil {
+		if err := m.Fit(x, y, 3, 200); err != nil {
 			b.Fatal(err)
 		}
 	}
