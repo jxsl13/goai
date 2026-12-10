@@ -16,12 +16,12 @@ import (
 	"github.com/jxsl13/goai/backend/gpudecode"
 )
 
-//go:embed kernels/q8_kv.metal
-var q8KVSource string
+//go:embed kernels/compact_kv.metal
+var compactKVSource string
 
 func init() {
 	if Available() {
-		C.mtl_set_q8_kv_source((*C.char)(unsafe.Pointer(unsafe.StringData(q8KVSource))), C.size_t(len(q8KVSource)))
+		C.mtl_set_compact_kv_source((*C.char)(unsafe.Pointer(unsafe.StringData(compactKVSource))), C.size_t(len(compactKVSource)))
 	}
 }
 
@@ -34,9 +34,9 @@ type q8KVBuffer struct {
 
 func (b *q8KVBuffer) Len() int { return b.values }
 
-// NewDecodeQ8KVBuffer allocates a Metal cache for n values in 64-wide heads.
+// NewDecodeQ8KVBuffer allocates a Metal cache with n values in groups of 32.
 func (Backend) NewDecodeQ8KVBuffer(n int) (gpudecode.Buffer, error) {
-	if n <= 0 || n%64 != 0 || n > math.MaxInt32-n/16 {
+	if n <= 0 || n%32 != 0 || n > math.MaxInt32-n/16 {
 		return nil, fmt.Errorf("metal: invalid Q8 KV value count %d", n)
 	}
 	if C.mtl_q8_kv_available() == 0 {
@@ -60,7 +60,7 @@ func (m decodeRecorder) PackQ8KVPair(kSrc gpudecode.Buffer, kOff, kStride int,
 	if !okK || !okV || k == nil || v == nil || k.handle == nil || v.handle == nil || k.values != v.values ||
 		!okX || !okY || x == nil || y == nil || x.handle == nil || y.handle == nil || x.bytes != 4 || y.bytes != 4 ||
 		m.r == nil || m.r.handle == nil ||
-		rows <= 0 || width <= 0 || width%64 != 0 || dst < 0 || dst%64 != 0 || dstStride%64 != 0 ||
+		rows <= 0 || width <= 0 || width%32 != 0 || dst < 0 || dst%32 != 0 || dstStride%32 != 0 ||
 		!fitsQ8Rows(kOff, kStride, rows, width, x.Len()) ||
 		!fitsQ8Rows(vOff, vStride, rows, width, y.Len()) ||
 		!fitsQ8Rows(dst, dstStride, rows, width, k.values) {
@@ -80,7 +80,7 @@ func fitsQ8Rows(offset, stride, rows, width, capacity int) bool {
 		(rows-1) <= (capacity-width-offset)/stride
 }
 
-func (m decodeRecorder) MHAQ8KV(q, key, value, out gpudecode.Buffer, sq, sk, heads, kvHeads int, scale float32) error {
+func (m decodeRecorder) MHAQ8KV(q, key, value, out gpudecode.Buffer, sq, sk, heads, kvHeads, dk int, scale float32) error {
 	k, okK := key.(*q8KVBuffer)
 	v, okV := value.(*q8KVBuffer)
 	x, okX := q.(*DeviceBuffer)
@@ -89,13 +89,21 @@ func (m decodeRecorder) MHAQ8KV(q, key, value, out gpudecode.Buffer, sq, sk, hea
 		!okX || !okY || x == nil || y == nil || x.handle == nil || y.handle == nil || x.bytes != 4 || y.bytes != 4 ||
 		m.r == nil || m.r.handle == nil ||
 		sq <= 0 || sk < sq || heads <= 0 || kvHeads <= 0 || heads%kvHeads != 0 ||
-		k.values/64/kvHeads < sk || x.Len()/64/heads < sq || y.Len()/64/heads < sq {
+		!compactKVHead(dk) || k.values/dk/kvHeads < sk || x.Len()/dk/heads < sq || y.Len()/dk/heads < sq {
 		return fmt.Errorf("metal: invalid Q8 KV attention")
 	}
 	code := C.mtl_recorder_mha_q8_kv(m.r.handle, x.handle, k.handle, v.handle, y.handle,
-		C.int(sq), C.int(sk), C.int(heads), C.int(kvHeads), C.int(k.values), C.float(scale), m.r.takeBarrier())
+		C.int(sq), C.int(sk), C.int(heads), C.int(kvHeads), C.int(dk), C.int(k.values), C.float(scale), m.r.takeBarrier())
 	if code != 0 {
 		return fmt.Errorf("metal: Q8 KV attention failed (%d)", int(code))
 	}
 	return nil
+}
+
+func compactKVHead(dk int) bool {
+	switch dk {
+	case 64, 96, 128, 256:
+		return true
+	}
+	return false
 }

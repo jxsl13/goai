@@ -23,13 +23,13 @@ int mtl_recorder_moe_add(void *rec, void *xh, void *logitsH, void *dstH,
                         int rows, int dim, int hidden, int experts, int topK, int gateType, int downType,
                         int raw, float scale, int barrierBefore);
 void mtl_set_m2_prefill_source(const char *source, size_t length);
-void mtl_set_q8_kv_source(const char *source, size_t length);
+void mtl_set_compact_kv_source(const char *source, size_t length);
 int mtl_q8_kv_available(void);
 int mtl_recorder_pack_q8_kv(void *rec, void *kSrc, void *vSrc, void *kDst, void *vDst,
                            int kOffset, int kStride, int vOffset, int vStride,
                            int dst, int dstStride, int rows, int width, int values, int barrierBefore);
 int mtl_recorder_mha_q8_kv(void *rec, void *query, void *keys, void *vals, void *out,
-                          int sq, int sk, int heads, int kvHeads, int values, float scale, int barrierBefore);
+                          int sq, int sk, int heads, int kvHeads, int dk, int values, float scale, int barrierBefore);
 
 int mtl_can_reduce_prefill_rows(int rows, int tile, int k, int n, int qt);
 
@@ -363,7 +363,7 @@ int mtl_recorder_f32_to_f16_kv_2d(void* rec,
                                   void* vSrcH, int vSrcOff, int vSrcStride,
                                   void* kDstH, int kDstOff, int kDstStride,
                                   void* vDstH, int vDstOff, int vDstStride,
-                                  int rows, int rowFloats);
+                                  int rows, int rowFloats, int barrierBefore);
 int mtl_rope_f16kv_append_set(int on);
 int mtl_recorder_rope_f16kv_append(void* rec,
                                    void* qh, void* kh, void* vh, void* invh,

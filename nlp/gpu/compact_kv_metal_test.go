@@ -13,11 +13,28 @@ import (
 	"github.com/jxsl13/goai/nlp"
 )
 
-func TestConcurrentQ8DecodeMatchesSerial(t *testing.T) {
+func TestConcurrentCompactKVDecodeMatchesSerial(t *testing.T) {
 	if !metal.Available() || !strings.HasPrefix(metal.DeviceName(), "Apple") {
 		t.Skip("requires Apple Metal")
 	}
-	model := f16KVTestModel(t, nlp.LlamaConfig{Vocab: 128, Ctx: 96, Dim: 256,
+	for _, test := range []struct {
+		name       string
+		width      int
+		newDecoder func(*nlp.QuantLlama) (*Decoder, error)
+	}{
+		{"q8/64", 64, NewQuantQ8KV},
+		{"q8/128", 128, NewQuantQ8KV},
+		{"f16/128", 128, NewQuantF16KV},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			checkConcurrentCompactKV(t, test.width, test.newDecoder)
+		})
+	}
+}
+
+func checkConcurrentCompactKV(t *testing.T, width int, makeDecoder func(*nlp.QuantLlama) (*Decoder, error)) {
+	t.Helper()
+	model := f16KVTestModel(t, nlp.LlamaConfig{Vocab: 128, Ctx: 96, Dim: 4 * width,
 		Heads: 4, KVHeads: 1, Layers: 2, Hidden: 512, Eps: 1e-5, RopeBase: 10000})
 	// Exercise separate QKV in the first layer and fused QKV in the second.
 	weight := model.Blocks[0].Wv
@@ -32,13 +49,13 @@ func TestConcurrentQ8DecodeMatchesSerial(t *testing.T) {
 	weight.QT = gguf.Q4_0
 
 	newDecoder := func() *Decoder {
-		d, err := NewQuantQ8KV(model)
+		d, err := makeDecoder(model)
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(d.Release)
 		if d.ops.newDecodeRecorder == nil || d.blocks[0].wqkv != nil || d.blocks[1].wqkv == nil {
-			t.Fatal("Q8 decoder did not select the expected recording routes")
+			t.Fatal("compact decoder did not select the expected recording routes")
 		}
 		return d
 	}
@@ -58,7 +75,7 @@ func TestConcurrentQ8DecodeMatchesSerial(t *testing.T) {
 			t.Fatal(err)
 		}
 		if !slices.Equal(got, want) {
-			t.Fatalf("concurrent Q8 logits at position %d differed from serial decode", position)
+			t.Fatalf("concurrent logits at position %d differed from serial decode", position)
 		}
 	}
 }

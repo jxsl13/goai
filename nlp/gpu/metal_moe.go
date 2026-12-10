@@ -12,7 +12,7 @@ import (
 // NewQuantMixtralMetal uploads a quantized Mixtral to Metal. The router and
 // selected experts run in the same recorded graph as attention. Q4_K and Q6_K
 // expert banks require 256-aligned dimensions and matching gate/up formats
-// within each layer. Heads of width 64 use a binary16 KV cache.
+// within each layer. Head widths 64, 96, 128, and 256 use a binary16 KV cache.
 func NewQuantMixtralMetal(m *nlp.QuantMixtral) (*Decoder, error) {
 	return newQuantMixtralMetal(m, nil)
 }
@@ -71,7 +71,7 @@ func newQuantMixtralMetal(m *nlp.QuantMixtral, raw *gguf.RawFileHandle) (*Decode
 		}
 	}
 	ops.groupQWeights = dev.GroupDecodeWeights
-	if cfg.Dim/cfg.Heads == 64 {
+	if compactKVHead(cfg.Dim / cfg.Heads) {
 		ops.kvStorage, ops.newKVBuffer = kvF16, dev.NewDecodeF16KVBuffer
 	}
 	for i, b := range m.Blocks {

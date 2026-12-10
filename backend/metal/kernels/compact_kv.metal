@@ -1,0 +1,204 @@
+#include <metal_stdlib>
+using namespace metal;
+
+struct KVAppend {
+    uint kOffset, kStride, vOffset, vStride;
+    uint destination, destinationStride, rows, width, values;
+};
+
+// The byte plane stores one signed byte per value in token-major rows.
+// The half plane stores one scale for each group of 32 values.
+kernel void pack_q8_kv(device const float *keys [[buffer(0)]],
+                       device const float *values [[buffer(1)]],
+                       device char *keysQ8 [[buffer(2)]],
+                       device char *valuesQ8 [[buffer(3)]],
+                       constant KVAppend &p [[buffer(4)]],
+                       uint2 group [[threadgroup_position_in_grid]],
+                       ushort lane [[thread_index_in_simdgroup]],
+                       ushort simd [[simdgroup_index_in_threadgroup]]) {
+    uint block = 4 * group.x + simd;
+    uint feature = block * 32;
+    if (feature >= p.width) return;
+    uint row = group.y;
+    float k = keys[p.kOffset + row * p.kStride + feature + lane];
+    float v = values[p.vOffset + row * p.vStride + feature + lane];
+    float2 peak = float2(simd_max(abs(k)), simd_max(abs(v)));
+    half2 steps = half2(peak / 127.0f);
+    uint index = p.destination + row * p.destinationStride + feature;
+    if (lane == 0) {
+        ((device half *)(keysQ8 + p.values))[index / 32] = steps.x;
+        ((device half *)(valuesQ8 + p.values))[index / 32] = steps.y;
+    }
+    float2 reciprocal = select(float2(0), float2(127) / peak, steps != half2(0));
+    float2 rounded = clamp(rint(float2(k, v) * reciprocal), -127.0f, 127.0f);
+    keysQ8[index + lane] = char(rounded.x);
+    valuesQ8[index + lane] = char(rounded.y);
+}
+
+constant ushort cacheHead [[function_constant(0)]];
+constant bool byteCache [[function_constant(1)]];
+
+struct KVAttention {
+    uint queries, keys, heads, kvHeads, chunks, values, causal;
+    float scale;
+};
+
+template<ushort Dim>
+struct PartialAttention {
+    float maximum, mass;
+    float2 sum[Dim / 2];
+};
+
+inline float4 q8_values(uint packed) {
+    return float4(as_type<char4>(packed));
+}
+
+// Four, eight or sixteen adjacent lanes consume one K/V vector. Each
+// active lane handles sixteen features regardless of the head dimension.
+template<ushort Dim>
+inline void compact_attention(device const float *q, device const uchar *k,
+    device const uchar *v, device float *out, constant KVAttention &p,
+    threadgroup PartialAttention<Dim> *partial, uint2 group, ushort lane, ushort chunk) {
+    constexpr ushort lanesPerKey = Dim == 64 ? 4 : (Dim <= 128 ? 8 : 16);
+    constexpr ushort columns = (Dim + 63) / 64;
+    uint remaining = p.queries - 1 - group.y;
+    uint keyLimit = p.causal ? p.keys - min(p.keys, remaining) : p.keys;
+    uint kvHead = group.x / (p.heads / p.kvHeads);
+    uint per = (p.keys + p.chunks - 1) / p.chunks;
+    uint start = chunk * per;
+    uint end = min(start + per, keyLimit);
+    uint part = lane % lanesPerKey;
+    uint qRow = (group.y * p.heads + group.x) * Dim;
+    uint feature = part * 16;
+    float4 query[4] = {};
+    if (feature < Dim) {
+        device const float *src = q + qRow + feature;
+        #pragma clang loop unroll(full)
+        for (ushort i = 0; i < 4; i++) {
+            query[i] = float4(src[4*i], src[4*i+1], src[4*i+2], src[4*i+3]);
+        }
+    }
+
+    device const half *ks = (device const half *)(k + p.values);
+    device const half *vs = (device const half *)(v + p.values);
+    float m = -INFINITY, mass = 0.0f;
+    float4 sums[4] = {};
+    for (uint key = start + lane / lanesPerKey; key < end; key += 32 / lanesPerKey) {
+        uint at = (key * p.kvHeads + kvHead) * Dim + feature;
+        float score = 0.0f;
+        uint4 vw = {};
+        float valueScale = 1.0f;
+        if (feature < Dim) {
+            if (byteCache) {
+                uint4 kw = *(device const uint4 *)(k + at);
+                vw = *(device const uint4 *)(v + at);
+                score = dot(query[0], q8_values(kw.x)) + dot(query[1], q8_values(kw.y)) +
+                        dot(query[2], q8_values(kw.z)) + dot(query[3], q8_values(kw.w));
+                score *= float(ks[at / 32]);
+                valueScale = float(vs[at / 32]);
+            } else {
+                device const half4 *keys = (device const half4 *)((device const half *)k + at);
+                score = dot(query[0], float4(keys[0])) + dot(query[1], float4(keys[1])) +
+                        dot(query[2], float4(keys[2])) + dot(query[3], float4(keys[3]));
+            }
+        }
+        #pragma clang loop unroll(full)
+        for (ushort offset = 1; offset < lanesPerKey; offset <<= 1)
+            score += simd_shuffle_xor(score, offset);
+        score *= p.scale;
+
+        float maximum = max(m, score);
+        float previousWeight = exp(m - maximum), weight = exp(score - maximum);
+        mass = previousWeight * mass + weight;
+        if (feature < Dim) {
+            if (byteCache) {
+                float scaledWeight = weight * valueScale;
+                sums[0] = previousWeight * sums[0] + scaledWeight * q8_values(vw.x);
+                sums[1] = previousWeight * sums[1] + scaledWeight * q8_values(vw.y);
+                sums[2] = previousWeight * sums[2] + scaledWeight * q8_values(vw.z);
+                sums[3] = previousWeight * sums[3] + scaledWeight * q8_values(vw.w);
+            } else {
+                device const half4 *values = (device const half4 *)((device const half *)v + at);
+                #pragma clang loop unroll(full)
+                for (ushort i = 0; i < 4; i++)
+                    sums[i] = previousWeight * sums[i] + weight * float4(values[i]);
+            }
+        }
+        m = maximum;
+    }
+    #pragma clang loop unroll(full)
+    for (ushort offset = lanesPerKey; offset < 32; offset <<= 1) {
+        float previous = simd_shuffle_xor(m, offset), weight = simd_shuffle_xor(mass, offset);
+        float maximum = max(m, previous);
+        float a = maximum == -INFINITY ? 0.0f : exp(m - maximum);
+        float b = maximum == -INFINITY ? 0.0f : exp(previous - maximum);
+        mass = a * mass + b * weight;
+        #pragma clang loop unroll(full)
+        for (ushort i = 0; i < 4; i++) sums[i] = a * sums[i] + b * simd_shuffle_xor(sums[i], offset);
+        m = maximum;
+    }
+    if (lane < Dim / 16) {
+        if (lane == 0) {
+            partial[chunk].maximum = m;
+            partial[chunk].mass = mass;
+        }
+        for (ushort i = 0; i < 4; i++) {
+            partial[chunk].sum[8 * lane + 2 * i] = sums[i].xy;
+            partial[chunk].sum[8 * lane + 2 * i + 1] = sums[i].zw;
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (chunk != 0) return;
+
+    m = -INFINITY;
+    mass = 0.0f;
+    float2 sumsOut[columns] = {};
+    for (uint c = 0; c < p.chunks; c++) {
+        float a = 0.0f, b = 0.0f;
+        uint valid = 0;
+        if (lane == 0) {
+            float other = partial[c].maximum;
+            float maximum = max(m, other);
+            if (maximum != -INFINITY) {
+                a = exp(m - maximum);
+                b = exp(other - maximum);
+                mass = a * mass + b * partial[c].mass;
+                m = maximum;
+                valid = 1;
+            }
+        }
+        a = simd_broadcast_first(a);
+        b = simd_broadcast_first(b);
+        if (simd_broadcast_first(valid)) {
+            #pragma clang loop unroll(full)
+            for (ushort i = 0; i < columns; i++) {
+                uint index = i * 32 + lane;
+                if (index < Dim / 2) sumsOut[i] = a * sumsOut[i] + b * partial[c].sum[index];
+            }
+        }
+    }
+    float total = max(1.0f, simd_broadcast_first(mass));
+    device float2 *dst = (device float2 *)(out + qRow);
+    #pragma clang loop unroll(full)
+    for (ushort i = 0; i < columns; i++) {
+        uint index = i * 32 + lane;
+        if (index < Dim / 2) dst[index] = sumsOut[i] / total;
+    }
+}
+
+kernel void mha_compact_kv(device const float *q [[buffer(0)]],
+                           device const uchar *k [[buffer(1)]],
+                           device const uchar *v [[buffer(2)]],
+                           device float *out [[buffer(3)]],
+                           constant KVAttention &p [[buffer(4)]],
+                           threadgroup float *scratch [[threadgroup(0)]],
+                           uint2 group [[threadgroup_position_in_grid]],
+                           ushort lane [[thread_index_in_simdgroup]],
+                           ushort chunk [[simdgroup_index_in_threadgroup]]) {
+    switch (cacheHead) {
+        case 64: compact_attention<64>(q, k, v, out, p, (threadgroup PartialAttention<64> *)scratch, group, lane, chunk); break;
+        case 96: compact_attention<96>(q, k, v, out, p, (threadgroup PartialAttention<96> *)scratch, group, lane, chunk); break;
+        case 128: compact_attention<128>(q, k, v, out, p, (threadgroup PartialAttention<128> *)scratch, group, lane, chunk); break;
+        case 256: compact_attention<256>(q, k, v, out, p, (threadgroup PartialAttention<256> *)scratch, group, lane, chunk); break;
+    }
+}
