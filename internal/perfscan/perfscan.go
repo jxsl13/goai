@@ -3399,11 +3399,30 @@ func goFiles(roots []string, includeTests bool) ([]string, error) {
 			if err != nil {
 				return err
 			}
-			if d.IsDir() && skipDir(d.Name()) {
-				return filepath.SkipDir
-			}
 			if !d.IsDir() {
 				add(path)
+				return nil
+			}
+			name := d.Name()
+			if skipDir(name) {
+				return filepath.SkipDir
+			}
+			if path == base {
+				return nil
+			}
+			if strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") {
+				return filepath.SkipDir
+			}
+			// A nested module is its own recursive scan root.
+			info, err := os.Stat(filepath.Join(path, "go.mod"))
+			if os.IsNotExist(err) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			if info.Mode().IsRegular() {
+				return filepath.SkipDir
 			}
 			return nil
 		})
