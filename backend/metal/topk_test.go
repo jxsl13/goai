@@ -204,11 +204,21 @@ func TestMetalResidentArgmax(t *testing.T) {
 	check(4, 3)
 	check(36, 3)
 	check(len(x), 36)
+	var rows [2]int32
+	if err := buf.ArgmaxRowsInto(18, rows[:]); err != nil || rows != [2]int32{3, 4} {
+		t.Fatalf("row argmax = %v, %v; want [3 4]", rows, err)
+	}
+	if err := buf.ArgmaxRowsInto(19, rows[:]); err == nil {
+		t.Fatal("row argmax accepted a shape past the buffer")
+	}
 	x[0] = float32(math.NaN())
 	if err := buf.UploadF32(x); err != nil {
 		t.Fatal(err)
 	}
 	check(len(x), 0)
+	if err := buf.ArgmaxRowsInto(18, rows[:]); err != nil || rows != [2]int32{0, 4} {
+		t.Fatalf("row argmax with a leading NaN = %v, %v; want [0 4]", rows, err)
+	}
 	x[0], x[3], x[22], x[36] = -9, math.Float32frombits(1<<31), 0, -9
 	if err := buf.UploadF32(x); err != nil {
 		t.Fatal(err)

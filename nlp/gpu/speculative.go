@@ -63,6 +63,12 @@ func SpeculativeGenerate(target, draft Stepper, prompt []int, maxNew, lookahead 
 	if d, ok := draft.(interface{ stepCache(token, pos int) error }); ok {
 		stepDraftCache = d.stepCache
 	}
+	greedy := s.Temperature <= 0
+	verifier := newGreedyVerifier(target)
+	var greedyDraft greedyTokenStepper
+	if greedy && !deviceTopKSamplingDisabled() {
+		greedyDraft, _ = draft.(greedyTokenStepper)
+	}
 
 	gen := 0
 	for gen < maxNew {
@@ -80,12 +86,21 @@ func SpeculativeGenerate(target, draft Stepper, prompt []int, maxNew, lookahead 
 		//    proposal distribution q_i. One extra Step keeps the draft cache complete on full accept.
 		window := make([]int, 1, k)
 		window[0] = lastTok
-		greedy := s.Temperature <= 0
 		var qs [][]float64
 		if !greedy {
 			qs = make([][]float64, 0, k-1)
 		}
 		for i := 0; i < k-1; i++ {
+			if greedyDraft != nil {
+				token, used, err := greedyDraft.stepGreedyToken(window[i], pos+i)
+				if err != nil {
+					return nil, stats, err
+				}
+				if used {
+					window = append(window, token)
+					continue
+				}
+			}
 			lg, err := draft.Step(window[i], pos+i)
 			if err != nil {
 				return nil, stats, err
@@ -100,11 +115,20 @@ func SpeculativeGenerate(target, draft Stepper, prompt []int, maxNew, lookahead 
 		}
 		// 2. target verifies the whole window in ONE batched step: row i = target logits after
 		//    window[..i], i.e. the k conditional distributions p_0..p_{k-1} SpeculativeRun needs.
-		tl, err := target.StepN(window, pos)
+		var acc []int
+		var err error
+		if greedy {
+			acc, err = verifier.verify(window, pos)
+		} else {
+			var logits []float32
+			logits, err = target.StepN(window, pos)
+			if err == nil {
+				acc = verifyWindow(s, logits, target.Vocab(), qs, window[1:], rng)
+			}
+		}
 		if err != nil {
 			return nil, stats, err
 		}
-		acc := verifyWindow(s, tl, target.Vocab(), qs, window[1:], rng)
 		// Only a full acceptance advances past the last proposal. On rejection
 		// the next window overwrites the draft cache from the mismatch onward.
 		if len(acc) == k {

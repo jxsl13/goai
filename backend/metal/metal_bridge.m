@@ -5250,12 +5250,7 @@ static inline float32x4_t greedy_max(float32x4_t current, float32x4_t candidate)
 }
 #endif
 
-int mtl_devbuf_greedy_index(void* handle, int n) {
-    if (handle == NULL || n < 1) return -2;
-    id<MTLBuffer> buf = (__bridge id<MTLBuffer>)handle;
-    if ((NSUInteger)n > buf.length / sizeof(float)) return -3;
-    const float* input = (const float*)buf.contents;
-    if (input == NULL) return -4;
+static int greedy_index(const float* input, int n) {
     float best = input[0];
 #if defined(__aarch64__)
     if (isnan(best)) return 0;
@@ -5286,6 +5281,29 @@ int mtl_devbuf_greedy_index(void* handle, int n) {
         }
     }
     return index;
+}
+
+int mtl_devbuf_greedy_index(void* handle, int n) {
+    if (handle == NULL || n < 1) return -2;
+    id<MTLBuffer> buf = (__bridge id<MTLBuffer>)handle;
+    if ((NSUInteger)n > buf.length / sizeof(float)) return -3;
+    const float* input = (const float*)buf.contents;
+    if (input == NULL) return -4;
+    return greedy_index(input, n);
+}
+
+int mtl_devbuf_greedy_rows(void* handle, int width, int rows, int* indices) {
+    if (handle == NULL || width < 1 || rows < 1 || indices == NULL) return -2;
+    id<MTLBuffer> buf = (__bridge id<MTLBuffer>)handle;
+    if ((NSUInteger)rows > buf.length / sizeof(float) / (NSUInteger)width) return -3;
+    const float* input = (const float*)buf.contents;
+    if (input == NULL) return -4;
+    for (int row = 0; row < rows; ++row) {
+        int index = greedy_index(input + (size_t)row * width, width);
+        if (index < 0) return index;
+        indices[row] = index;
+    }
+    return 0;
 }
 
 static inline int topk_worse(float av, int ai, float bv, int bi) {

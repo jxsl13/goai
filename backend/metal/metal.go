@@ -4253,6 +4253,20 @@ func (b *DeviceBuffer) ArgmaxN(n int) (int, error) {
 	return index, nil
 }
 
+// ArgmaxRowsInto writes the earliest maximum of each consecutive row of width
+// float32 values into indices. A NaN in the first position of a row selects zero
+// for that row. The caller must wait for the buffer's writer before calling.
+func (b *DeviceBuffer) ArgmaxRowsInto(width int, indices []int32) error {
+	if b.handle == nil || b.bytes != 4 || width < 1 || width > math.MaxInt32 ||
+		len(indices) == 0 || len(indices) > math.MaxInt32 || len(indices) > b.n/width {
+		return fmt.Errorf("metal: invalid buffer or shape %d×%d for ArgmaxRowsInto", len(indices), width)
+	}
+	if rc := C.mtl_devbuf_greedy_rows(b.handle, C.int(width), C.int(len(indices)), (*C.int)(unsafe.Pointer(&indices[0]))); rc != 0 {
+		return fmt.Errorf("metal: ArgmaxRowsInto failed (code %d)", int(rc))
+	}
+	return nil
+}
+
 // TopKN returns the k highest (index, value) pairs among the first n resident f32 elements. The
 // Metal buffer uses Shared storage on Apple Silicon, so the bridge scans coherent UMA directly and
 // materializes only O(k) result data in Go. Results are ordered by descending value, then ascending
