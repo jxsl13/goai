@@ -16,6 +16,12 @@ void mtl_expert_weights_set(void *handle, size_t offset, const void *bytes, size
 int mtl_experts_q4k(void *gateW, size_t gateOffset, void *upW, size_t upOffset, void *downW, size_t downOffset, const float *x, const int32_t *tokens,
                     const int32_t *tileInfo, const int32_t *mapping, const float *coeff, float *out,
                     int rows, int tilesCount, int dim, int hidden, int topK, size_t workingSet);
+void mtl_set_resident_moe_source(const char *source, size_t length);
+int mtl_resident_moe_available(int gateType, int downType);
+int mtl_recorder_moe_add(void *rec, void *xh, void *logitsH, void *dstH,
+                        void *gateH, size_t gateOffset, void *upH, size_t upOffset, void *downH, size_t downOffset,
+                        int rows, int dim, int hidden, int experts, int topK, int gateType, int downType,
+                        int raw, float scale, int barrierBefore);
 void mtl_set_m2_prefill_source(const char *source, size_t length);
 void mtl_set_q8_kv_source(const char *source, size_t length);
 int mtl_q8_kv_available(void);

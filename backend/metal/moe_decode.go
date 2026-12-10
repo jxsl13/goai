@@ -1,0 +1,180 @@
+//go:build darwin && cgo
+
+package metal
+
+// #include "metal_bridge.h"
+import "C"
+
+import (
+	_ "embed"
+	"fmt"
+	"math"
+	"runtime"
+	"slices"
+	"unsafe"
+
+	"github.com/jxsl13/goai/backend/gpudecode"
+	"github.com/jxsl13/goai/format/gguf"
+)
+
+//go:embed kernels/moe_decode.metal
+var residentMoESource string
+
+func init() {
+	if Available() {
+		C.mtl_set_resident_moe_source((*C.char)(unsafe.Pointer(unsafe.StringData(residentMoESource))), C.size_t(len(residentMoESource)))
+	}
+}
+
+type residentMoE struct {
+	handles              [3]unsafe.Pointer
+	offsets              [3]C.size_t
+	owned                []unsafe.Pointer
+	model                *gguf.RawFileHandle
+	dim, hidden, experts int
+	gateType, downType   uint32
+}
+
+func (w *residentMoE) Close() error {
+	for _, handle := range w.owned {
+		C.mtl_devbuf_free(handle)
+	}
+	w.owned = nil
+	w.handles = [3]unsafe.Pointer{}
+	w.model = nil
+	return nil
+}
+
+func newResidentMoE(dim, hidden, experts int, gateType, downType uint32) (*residentMoE, [3]int, error) {
+	var sizes [3]int
+	if dim <= 0 || hidden <= 0 || dim%256 != 0 || hidden%256 != 0 ||
+		dim > math.MaxInt32/hidden || experts < 1 || experts > math.MaxInt32 {
+		return nil, sizes, fmt.Errorf("metal: invalid MoE weight geometry")
+	}
+	layout := func(qt uint32) int {
+		switch gguf.QuantType(qt) {
+		case gguf.Q4_K:
+			return 144
+		case gguf.Q6_K:
+			return 210
+		default:
+			return 0
+		}
+	}
+	blocks := dim * hidden / 256
+	gate, down := layout(gateType), layout(downType)
+	if gate == 0 || down == 0 || C.mtl_resident_moe_available(C.int(gateType), C.int(downType)) == 0 {
+		return nil, sizes, fmt.Errorf("metal: indexed MoE unavailable for quant types %d and %d", gateType, downType)
+	}
+	sizes = [3]int{blocks * gate, blocks * gate, blocks * down}
+	if experts > math.MaxInt/(sizes[0]+sizes[1]+sizes[2]) {
+		return nil, sizes, fmt.Errorf("metal: MoE weight banks exceed addressable memory")
+	}
+	return &residentMoE{dim: dim, hidden: hidden, experts: experts, gateType: gateType, downType: downType}, sizes, nil
+}
+
+// UploadDecodeMoEExperts uploads a packed bank used by sparse quantized decode.
+func (Backend) UploadDecodeMoEExperts(experts []gpudecode.MoEExpert, dim, hidden int,
+	gateType, downType uint32,
+) (gpudecode.Weight, error) {
+	weights, sizes, err := newResidentMoE(dim, hidden, len(experts), gateType, downType)
+	if err != nil {
+		return nil, err
+	}
+	for i, expert := range experts {
+		if len(expert.Gate) != sizes[0] || len(expert.Up) != sizes[1] || len(expert.Down) != sizes[2] {
+			return nil, fmt.Errorf("metal: invalid MoE weights for expert %d", i)
+		}
+	}
+	total := len(experts) * (sizes[0] + sizes[1] + sizes[2])
+	handle := C.mtl_expert_weights_new(C.size_t(total), C.size_t(total), C.size_t(total))
+	if handle == nil {
+		return nil, fmt.Errorf("metal: MoE bank allocation failed (%d bytes)", total)
+	}
+	weights.owned = []unsafe.Pointer{handle}
+	for part := range weights.handles {
+		weights.handles[part] = handle
+	}
+	weights.offsets[1] = C.size_t(len(experts) * sizes[0])
+	weights.offsets[2] = C.size_t(len(experts) * (sizes[0] + sizes[1]))
+	for i, expert := range experts {
+		for part, data := range [...][]byte{expert.Gate, expert.Up, expert.Down} {
+			C.mtl_expert_weights_set(handle, weights.offsets[part]+C.size_t(i*sizes[part]), unsafe.Pointer(&data[0]), C.size_t(len(data)))
+		}
+	}
+	return weights, nil
+}
+
+// MapDecodeMoEExperts uses GGUF expert banks in gate, up, down order.
+// Banks with complete file pages are mapped. Others are copied into Metal
+// storage. Keep model open until the weight and its recorded work are released.
+func (Backend) MapDecodeMoEExperts(model *gguf.RawFileHandle, names [3]string) (gpudecode.Weight, error) {
+	if model == nil || model.RawFile == nil {
+		return nil, fmt.Errorf("metal: no mapped MoE model")
+	}
+	gate, up, down := model.Tensors[names[0]], model.Tensors[names[1]], model.Tensors[names[2]]
+	if len(gate.Shape) != 3 || !slices.Equal(up.Shape, gate.Shape) || up.GGType != gate.GGType {
+		return nil, fmt.Errorf("metal: inconsistent mapped gate and up expert banks")
+	}
+	experts, hidden, dim := gate.Shape[0], gate.Shape[1], gate.Shape[2]
+	if !slices.Equal(down.Shape, []int{experts, dim, hidden}) {
+		return nil, fmt.Errorf("metal: inconsistent mapped down expert bank")
+	}
+	weights, sizes, err := newResidentMoE(dim, hidden, experts, gate.GGType, down.GGType)
+	if err != nil {
+		return nil, err
+	}
+	for i, w := range [...]gguf.QuantTensor{gate, up, down} {
+		if len(w.Data) != sizes[i]*experts {
+			_ = weights.Close()
+			return nil, fmt.Errorf("metal: invalid expert bank %s", names[i])
+		}
+		pages, offset, ok := model.MappedTensorPages(names[i])
+		var handle unsafe.Pointer
+		if ok {
+			handle = C.mtl_expert_weights_map(unsafe.Pointer(&pages[0]), C.size_t(len(pages)))
+		}
+		if handle == nil {
+			// Metal requires complete mapped pages. A tensor can end at a
+			// partial file page, so copy just that bank in this case.
+			offset = 0
+			size := C.size_t(len(w.Data))
+			handle = C.mtl_expert_weights_new(size, size, size)
+			if handle == nil {
+				_ = weights.Close()
+				return nil, fmt.Errorf("metal: could not allocate expert bank %s", names[i])
+			}
+			C.mtl_expert_weights_set(handle, 0, unsafe.Pointer(&w.Data[0]), size)
+		}
+		weights.handles[i], weights.offsets[i] = handle, C.size_t(offset)
+		weights.owned = append(weights.owned, handle)
+	}
+	weights.model = model
+	return weights, nil
+}
+
+func (m decodeRecorder) MoEAdd(x, logits, residual gpudecode.Buffer, weights gpudecode.Weight,
+	rows, topK int, raw bool, scale float32,
+) error {
+	w, ok := weights.(*residentMoE)
+	src, srcOK := x.(*DeviceBuffer)
+	gate, gateOK := logits.(*DeviceBuffer)
+	dst, dstOK := residual.(*DeviceBuffer)
+	if !ok || w == nil || w.handles[0] == nil || m.r == nil || m.r.handle == nil ||
+		!srcOK || !gateOK || !dstOK || src == nil || gate == nil || dst == nil || src.handle == nil || gate.handle == nil || dst.handle == nil ||
+		src.bytes != 4 || gate.bytes != 4 || dst.bytes != 4 ||
+		rows <= 0 || topK < 1 || topK > w.experts || rows > src.n/w.dim ||
+		rows > gate.n/w.experts || rows > dst.n/w.dim ||
+		rows > math.MaxInt32/topK/max(w.dim, 2*w.hidden) {
+		return fmt.Errorf("metal: invalid resident MoE shape or buffers")
+	}
+	rc := C.mtl_recorder_moe_add(m.r.handle, src.handle, gate.handle, dst.handle,
+		w.handles[0], w.offsets[0], w.handles[1], w.offsets[1], w.handles[2], w.offsets[2],
+		C.int(rows), C.int(w.dim), C.int(w.hidden), C.int(w.experts), C.int(topK), C.int(w.gateType), C.int(w.downType),
+		boolToCInt(raw), C.float(scale), m.r.takeBarrier())
+	runtime.KeepAlive(w)
+	if rc != 0 {
+		return fmt.Errorf("metal: resident MoE recording failed (%d)", int(rc))
+	}
+	return nil
+}

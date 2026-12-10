@@ -37,14 +37,17 @@ func splitQuantizedMatrices(q gguf.QuantTensor) (quantizedMatrices, error) {
 	return stack, nil
 }
 
-func (s quantizedMatrices) linear(i int) *nn.QuantLinear {
-	src := s.data[i*s.matrixBytes:][:s.matrixBytes]
-	weight := make([]byte, len(src))
-	copy(weight, src)
+func (s quantizedMatrices) linear(i int, borrowed bool) *nn.QuantLinear {
+	weight := s.data[i*s.matrixBytes:][:s.matrixBytes:s.matrixBytes]
+	if !borrowed {
+		owned := make([]byte, len(weight))
+		copy(owned, weight)
+		weight = owned
+	}
 	return &nn.QuantLinear{Weight: weight, QT: s.qt, In: s.in, Out: s.out}
 }
 
-func loadFusedExperts(prefix string, inputs [3]gguf.QuantTensor, dim, hidden int) ([]*nn.QuantSwiGLU, error) {
+func loadFusedExperts(prefix string, inputs [3]gguf.QuantTensor, dim, hidden int, borrowed bool) ([]*nn.QuantSwiGLU, error) {
 	var banks [3]quantizedMatrices
 	for i, q := range inputs {
 		bank, err := splitQuantizedMatrices(q)
@@ -68,20 +71,26 @@ func loadFusedExperts(prefix string, inputs [3]gguf.QuantTensor, dim, hidden int
 		return nil, nil
 	}
 	experts := make([]*nn.QuantSwiGLU, count)
-	// Partition whole experts. Each projection owns its bytes even if a
-	// caller keeps just one weight after releasing the rest of the model.
+	fill := func(lo, hi int) {
+		for i := lo; i < hi; i++ {
+			experts[i] = &nn.QuantSwiGLU{
+				Gate: banks[0].linear(i, borrowed),
+				Up:   banks[1].linear(i, borrowed),
+				Down: banks[2].linear(i, borrowed),
+			}
+		}
+	}
+	// Copy owned banks in chunks. Borrowed banks only need per-expert views.
+	if borrowed {
+		fill(0, count)
+		return experts, nil
+	}
 	const chunkBytes = 8 << 20
 	largest := max(banks[0].matrixBytes, banks[1].matrixBytes, banks[2].matrixBytes)
 	perChunk := 1 + (chunkBytes-1)/largest
 	chunks := 1 + (count-1)/perChunk
 	parallel.Rows(chunks, func(lo, hi int) {
-		for i, end := lo*perChunk, min(hi*perChunk, count); i < end; i++ {
-			experts[i] = &nn.QuantSwiGLU{
-				Gate: banks[0].linear(i),
-				Up:   banks[1].linear(i),
-				Down: banks[2].linear(i),
-			}
-		}
+		fill(lo*perChunk, min(hi*perChunk, count))
 	})
 	return experts, nil
 }

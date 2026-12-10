@@ -1,0 +1,165 @@
+#include <metal_stdlib>
+using namespace metal;
+
+struct Routing {
+    uint experts, topK, raw;
+    float scale;
+};
+
+inline float routing_score(float value) {
+    uint magnitude = as_type<uint>(value) & 0x7fffffffu;
+    return magnitude > 0x7f800000u ? -INFINITY : value;
+}
+
+// One SIMD group handles a token. Select by logit, breaking ties by expert
+// index. Emit selected weights in expert order for the residual reduction.
+kernel void route_experts(device const float *logits [[buffer(0)]],
+                          device uint *experts [[buffer(1)]],
+                          device float *weights [[buffer(2)]],
+                          constant Routing &p [[buffer(3)]],
+                          uint row [[threadgroup_position_in_grid]],
+                          ushort lane [[thread_index_in_simdgroup]]) {
+    logits += ulong(row) * p.experts;
+    experts += ulong(row) * p.topK;
+    weights += ulong(row) * p.topK;
+    float earlier = INFINITY;
+    uint earlierID = 0;
+    float peak = -INFINITY, total = 0.0f;
+    for (uint rank = 0; rank < p.topK; rank++) {
+        float localBest = -INFINITY;
+        uint localID = UINT_MAX;
+        for (uint i = lane; i < p.experts; i += 32) {
+            float score = routing_score(logits[i]);
+            if (score > earlier || (score == earlier && i <= earlierID && rank != 0)) continue;
+            if (score > localBest || (score == localBest && i < localID)) {
+                localBest = score;
+                localID = i;
+            }
+        }
+        float best = simd_max(localBest);
+        uint id = simd_min(localBest == best ? localID : UINT_MAX);
+        if (rank == 0) peak = best;
+        float weight = best == peak ? 1.0f : exp(best - peak);
+        total += weight;
+        if (lane == 0) {
+            experts[rank] = id;
+            weights[rank] = weight;
+        }
+        earlier = best;
+        earlierID = id;
+    }
+    if (p.raw) {
+        float partial = 0.0f;
+        for (uint i = lane; i < p.experts; i += 32) {
+            float score = routing_score(logits[i]);
+            partial += score == peak ? 1.0f : exp(score - peak);
+        }
+        total = simd_sum(partial);
+    }
+    if (lane == 0) {
+        for (uint i = 0; i < p.topK; i++) weights[i] *= p.scale / total;
+        for (uint i = 1; i < p.topK; i++) {
+            uint id = experts[i], j = i;
+            float weight = weights[i];
+            for (; j > 0 && id < experts[j-1]; j--) {
+                experts[j] = experts[j-1];
+                weights[j] = weights[j-1];
+            }
+            experts[j] = id;
+            weights[j] = weight;
+        }
+    }
+}
+
+kernel void activate_experts(device const float *gateUp [[buffer(0)]],
+                             device float *active [[buffer(1)]],
+                             constant uint &hidden [[buffer(2)]],
+                             uint i [[thread_position_in_grid]]) {
+    uint slot = i / hidden;
+    uint feature = i % hidden;
+    ulong base = ulong(slot) * 2 * hidden + feature;
+    float gate = gateUp[base];
+    active[i] = (gate / (1.0f + exp(-gate))) * gateUp[base + hidden];
+}
+
+kernel void accumulate_experts(device const float *outputs [[buffer(0)]],
+                               device const float *weights [[buffer(1)]],
+                               device float *residual [[buffer(2)]],
+                               device const uint *mapping [[buffer(3)]],
+                               constant uint *shape [[buffer(4)]],
+                               uint i [[thread_position_in_grid]]) {
+    uint width = shape[0], topK = shape[1];
+    uint row = i / width, feature = i % width;
+    ulong firstSlot = ulong(row) * topK;
+    float value = residual[i];
+    for (uint j = 0; j < topK; j++) {
+        ulong slot = firstSlot + j;
+        ulong routed = shape[2] ? mapping[slot] : slot;
+        value += weights[slot] * outputs[routed * width + feature];
+    }
+    residual[i] = value;
+}
+
+struct ExpertTile {
+    int expert, first, count;
+};
+
+struct ExpertGroups {
+    atomic_uint rows;
+    uint gateX;
+    atomic_uint gateY;
+    uint gateZ;
+    uint downX;
+    atomic_uint downY;
+    uint downZ;
+};
+
+kernel void init_expert_groups(device ExpertGroups &groups [[buffer(0)]],
+                               constant uint2 &gridWidths [[buffer(1)]]) {
+    atomic_store_explicit(&groups.rows, 0, memory_order_relaxed);
+    atomic_store_explicit(&groups.gateY, 0, memory_order_relaxed);
+    atomic_store_explicit(&groups.downY, 0, memory_order_relaxed);
+    groups.gateX = gridWidths.x;
+    groups.downX = gridWidths.y;
+    groups.gateZ = groups.downZ = 1;
+}
+
+// Reserve one compact range per expert. The inverse mapping restores token
+// and expert order even when GPU scheduling changes the order of those ranges.
+kernel void group_experts(device const uint *routes [[buffer(0)]],
+                          device uint *tokens [[buffer(1)]],
+                          device uint *mapping [[buffer(2)]],
+                          device ExpertTile *tiles [[buffer(3)]],
+                          device ExpertGroups &groups [[buffer(4)]],
+                          constant uint2 &p [[buffer(5)]],
+                          uint expert [[threadgroup_position_in_grid]],
+                          ushort lane [[thread_index_in_simdgroup]]) {
+    uint count = 0;
+    for (uint slot = lane; slot < p.x; slot += 32) count += routes[slot] == expert;
+    count = simd_sum(count);
+    if (!count) return;
+    uint tileCount = (count + 31) / 32;
+    uint first = 0, firstTile = 0;
+    if (lane == 0) {
+        first = atomic_fetch_add_explicit(&groups.rows, count, memory_order_relaxed);
+        firstTile = atomic_fetch_add_explicit(&groups.gateY, tileCount, memory_order_relaxed);
+        atomic_fetch_add_explicit(&groups.downY, tileCount, memory_order_relaxed);
+    }
+    first = simd_broadcast_first(first);
+    firstTile = simd_broadcast_first(firstTile);
+    for (uint i = lane; i < tileCount; i += 32) {
+        tiles[firstTile + i] = ExpertTile{int(expert), int(first + 32*i), int(min(32u, count - 32*i))};
+    }
+    uint position = first;
+    for (uint base = 0; base < p.x; base += 32) {
+        uint slot = base + lane;
+        uint match = (slot < p.x && routes[slot] == expert) ? 1 : 0;
+        uint offset = simd_prefix_exclusive_sum(match);
+        if (match) {
+            uint dest = position + offset;
+            tokens[dest] = slot / p.y;
+            mapping[slot] = dest;
+        }
+        position += simd_sum(match);
+    }
+}
