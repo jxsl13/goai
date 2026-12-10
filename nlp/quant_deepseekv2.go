@@ -130,10 +130,11 @@ func (m *QuantDeepSeekMoE) Forward(ctx *backend.Context, x *tensor.Tensor) (*ten
 	// Per-token greedy top-k over the softmax scores; weight = raw score · Scale
 	// for the selected experts, 0 otherwise (NO renormalization).
 	weight := tensor.New(x.Dtype(), tensor.Shape{seq, e})
+	ranked := routerRanking(e)
 	for t := range seq {
 		//perfscan:ignore PS1001 sparse topk weight-set, negligible vs E dense expert matmuls
-		for _, i := range topKIndices(scores, t, e, m.TopK) {
-			weight.SetF64(scores.AtF64(t, i)*m.Scale, t, i)
+		for _, expert := range selectRouterExperts(scores, t, ranked, m.TopK) {
+			weight.SetF64(expert.score*m.Scale, t, expert.id)
 		}
 	}
 
