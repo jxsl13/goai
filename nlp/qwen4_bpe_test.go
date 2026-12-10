@@ -93,3 +93,39 @@ func TestNewBPEOwnsDecodeVocabulary(t *testing.T) {
 		t.Fatalf("Decode after input mutation = %q", got)
 	}
 }
+
+func TestBPEOneBytePieces(t *testing.T) {
+	vocab := make([]string, 256)
+	for b, symbol := range bpeByteRunes {
+		vocab[b] = string(symbol)
+	}
+	for _, qwen := range []bool{false, true} {
+		tok, err := NewBPE(vocab, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tok.qwen4 = qwen
+		for b := range 256 {
+			got := tok.Encode(string([]byte{byte(b)}))
+			if !slices.Equal(got, []int{b}) {
+				t.Fatalf("qwen=%t byte=%02x: %v", qwen, b, got)
+			}
+		}
+	}
+	for _, opt := range [][]BPEOption{nil, {WithBPEUnkID(2)}} {
+		tok, err := NewBPE([]string{"a", "a", "<unk>"}, nil, opt...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := tok.Encode("a"); !slices.Equal(got, []int{1}) {
+			t.Fatalf("duplicate token: %v", got)
+		}
+		var want []int
+		if len(opt) > 0 {
+			want = []int{2}
+		}
+		if got := tok.Encode("b"); !slices.Equal(got, want) {
+			t.Fatalf("missing byte: got %v, want %v", got, want)
+		}
+	}
+}

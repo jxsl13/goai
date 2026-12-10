@@ -57,6 +57,7 @@ var bpeByteRunes, bpeRuneBytes = func() ([256]rune, []int16) {
 // the list) is merged, until none remains. Because all 256 byte code points are base
 // tokens, decode∘encode is byte-exact for any input (§V15).
 type BPETokenizer struct {
+	byteToken [256]int          // id + 1 for a one-byte piece; zero when absent
 	vocab     map[string]int    // byte-mapped symbol → id
 	decoder   []string          // id → byte-mapped symbol
 	mergeRank map[[2]string]int // {left, right} → merge priority (list index). A struct key, not
@@ -85,6 +86,11 @@ func newBPE(vocab []string, mergeCount int, mergeAt func(int) string, opts ...BP
 		t.vocab = make(map[string]int, len(vocab))
 		for id, tok := range vocab {
 			t.vocab[tok] = id
+		}
+		for b, symbol := range bpeByteRunes {
+			if id, ok := t.vocab[string(symbol)]; ok {
+				t.byteToken[b] = id + 1
+			}
 		}
 	}
 	buildRanks := func() {
@@ -334,6 +340,15 @@ func (t *BPETokenizer) Encode(text string) []int {
 	var parts []ggufPart // merge scratch, reused across pieces
 	var mapped []byte    // byte→Unicode buffer, reused (truncated) across pieces
 	emit := func(piece string) bool {
+		// A single input byte maps to one symbol and has no merge partner.
+		if len(piece) == 1 {
+			if id := t.byteToken[piece[0]]; id != 0 {
+				ids = append(ids, id-1)
+			} else if t.hasUnk {
+				ids = append(ids, t.unkID)
+			}
+			return true
+		}
 		// Printable ASCII is already in the byte vocabulary's representation.
 		// Copy only spans around bytes that require a mapping.
 		mapped = mapped[:0]
