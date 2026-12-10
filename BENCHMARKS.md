@@ -1085,6 +1085,13 @@ The median covers steps 256–319 in six fresh processes per implementation,
 after the rotating batches had visited every one of the 32,768 vocabulary
 rows. All six paired GoAI processes improved.
 
+With two blocks and the same 128-token batches, using compact token
+gradients with separate Q/K/V projections reduced the M2 Pro step from
+**6.837 to 6.126 ms** after full vocabulary coverage. Compiled MLX 0.32.5
+took **5.805 ms**. Earlier in the same sessions (steps 4–31), the medians
+were 6.798 ms, 5.562 ms and 5.831 ms respectively. All 320 GoAI losses
+matched the previous implementation in each of six process pairs.
+
 The original Metal objective captures token/position embedding, six causal
 transformer blocks, final norm, mean cross-entropy, and every parameter gradient
 in one cached MPSGraph. Its public `LossAndGrad` API still materializes all 77

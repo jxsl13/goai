@@ -12243,7 +12243,7 @@ void mtl_vit_inference_session_close(uintptr_t handle) {
 static MPSGraph* gGPTObjectiveGraphs[GPT_OBJECTIVE_CACHE_CAP] = {nil};
 static MPSGraphTensor* gGPTObjectiveInputs[GPT_OBJECTIVE_CACHE_CAP][GPT_OBJECTIVE_MAX_INPUTS] = {{nil}};
 static MPSGraphTensor* gGPTObjectiveOutputs[GPT_OBJECTIVE_CACHE_CAP][GPT_OBJECTIVE_MAX_OUTPUTS] = {{nil}};
-static int gGPTObjectiveSigs[GPT_OBJECTIVE_CACHE_CAP][8] = {{0}};
+static int gGPTObjectiveSigs[GPT_OBJECTIVE_CACHE_CAP][9] = {{0}};
 static int gGPTObjectiveValid[GPT_OBJECTIVE_CACHE_CAP] = {0};
 static int gGPTObjectiveNext = 0;
 
@@ -12294,8 +12294,8 @@ static int gpt_qkv_part(int param, int depth) {
 }
 
 static int ensure_gpt_objective_graph(
-    int depth, int seq, int ctx, int vocab, int dim, int hidden, int heads, bool packedQKV) {
-    int sig[8] = {depth, seq, ctx, vocab, dim, hidden, heads, packedQKV};
+    int depth, int seq, int ctx, int vocab, int dim, int hidden, int heads, bool packedQKV, bool shortTokenGradient) {
+    int sig[9] = {depth, seq, ctx, vocab, dim, hidden, heads, packedQKV, shortTokenGradient};
     for (int i = 0; i < GPT_OBJECTIVE_CACHE_CAP; i++)
         if (gGPTObjectiveValid[i] && memcmp(sig, gGPTObjectiveSigs[i], sizeof(sig)) == 0)
             return i;
@@ -12454,9 +12454,9 @@ static int ensure_gpt_objective_graph(
             upstream = attentionBackward.dX;
         }
 
-        // Short packed training sessions also consume the compact gradient directly.
+        // Short resident training sessions can also consume the compact gradient directly.
         // The [seq, seq] mask stays within 4 MiB and one eighth of [seq, vocab].
-        if ((seq >= 256 || packedQKV) && seq <= 1024 && vocab >= 8192) {
+        if ((seq >= 256 || shortTokenGradient) && seq <= 1024 && vocab >= 8192) {
             // Each token position sums the upstream rows with the same ID in a fixed order.
             MPSGraphTensor* column = [g reshapeTensor:tokenIndices withShape:@[@(seq), @1] name:nil];
             MPSGraphTensor* matches = [g equalWithPrimaryTensor:column secondaryTensor:tokenIndices name:nil];
@@ -12541,7 +12541,7 @@ int mtl_gpt_loss_and_grad_f32(
         heads <= 0 || dim % heads != 0) return -6;
     OP_BEGIN;
     @autoreleasepool {
-        int slot = ensure_gpt_objective_graph(depth, seq, ctx, vocab, dim, hidden, heads, false);
+        int slot = ensure_gpt_objective_graph(depth, seq, ctx, vocab, dim, hidden, heads, false, false);
         if (slot < 0) return slot;
         int paramCount = 5 + 12 * depth;
         int hostInputCount = 2 + paramCount;
@@ -13059,12 +13059,13 @@ uintptr_t mtl_gpt_adamw_session_new(
         return 0;
     }
     @autoreleasepool {
-        // Full steps with six to eight blocks benefit over a wider range of FFN sizes.
-        bool packedQKV = seq >= 32 && seq <= 256 && (seq == 256 || depth >= 6) &&
-                         dim == 256 && heads == 4 &&
-                         (hidden == 1024 || (depth >= 6 && hidden >= dim && hidden <= 8 * dim)) &&
-                         vocab >= 8192 && vocab <= 32768 && [gDevice.name isEqualToString:@"Apple M2 Pro"];
-        int slot = ensure_gpt_objective_graph(depth, seq, ctx, vocab, dim, hidden, heads, packedQKV);
+        bool m2Training = seq >= 32 && seq <= 256 && dim == 256 && heads == 4 &&
+                          hidden >= dim && hidden <= 8 * dim && vocab >= 8192 && vocab <= 32768 &&
+                          [gDevice.name isEqualToString:@"Apple M2 Pro"];
+        bool packedQKV = m2Training && (depth >= 6 || (seq == 256 && hidden == 1024));
+        bool shortTokenGradient = m2Training && seq < 256;
+        int slot = ensure_gpt_objective_graph(depth, seq, ctx, vocab, dim, hidden, heads,
+                                              packedQKV, shortTokenGradient);
         if (slot < 0) {
             *status = slot;
             return 0;
