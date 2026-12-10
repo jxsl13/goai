@@ -467,31 +467,31 @@ func (t *Tensor) Cast(dtype Dtype) *Tensor {
 	switch {
 	case sd == F64 && dtype == F32:
 		if blk2d {
-			strided.GatherMatrix(out.storage.F32()[:n], t.storage.F64(), cshape[0], cshape[1], cstrides[0], cstrides[1], t.offset)
+			strided.GatherMatrix(out.storage.F32()[:n], t.storage.F64(), cshape[0], cshape[1], cshape[1], cstrides[0], cstrides[1], t.offset)
 		} else {
 			gatherCast(out.storage.F32()[:n], t.storage.F64(), cshape, cstrides, t.offset)
 		}
 	case sd == F32 && dtype == F64:
 		if blk2d {
-			strided.GatherMatrix(out.storage.F64()[:n], t.storage.F32(), cshape[0], cshape[1], cstrides[0], cstrides[1], t.offset)
+			strided.GatherMatrix(out.storage.F64()[:n], t.storage.F32(), cshape[0], cshape[1], cshape[1], cstrides[0], cstrides[1], t.offset)
 		} else {
 			gatherCast(out.storage.F64()[:n], t.storage.F32(), cshape, cstrides, t.offset)
 		}
 	case sd == dtype && dtype == F32:
 		if blk2d {
-			strided.GatherMatrix(out.storage.F32()[:n], t.storage.F32(), cshape[0], cshape[1], cstrides[0], cstrides[1], t.offset)
+			strided.GatherMatrix(out.storage.F32()[:n], t.storage.F32(), cshape[0], cshape[1], cshape[1], cstrides[0], cstrides[1], t.offset)
 		} else {
 			gatherCast(out.storage.F32()[:n], t.storage.F32(), cshape, cstrides, t.offset)
 		}
 	case sd == dtype && dtype == F64:
 		if blk2d {
-			strided.GatherMatrix(out.storage.F64()[:n], t.storage.F64(), cshape[0], cshape[1], cstrides[0], cstrides[1], t.offset)
+			strided.GatherMatrix(out.storage.F64()[:n], t.storage.F64(), cshape[0], cshape[1], cshape[1], cstrides[0], cstrides[1], t.offset)
 		} else {
 			gatherCast(out.storage.F64()[:n], t.storage.F64(), cshape, cstrides, t.offset)
 		}
 	case sd == dtype && (dtype == F16 || dtype == BF16):
 		if blk2d {
-			strided.GatherMatrix(out.storage.U16()[:n], t.storage.U16(), cshape[0], cshape[1], cstrides[0], cstrides[1], t.offset)
+			strided.GatherMatrix(out.storage.U16()[:n], t.storage.U16(), cshape[0], cshape[1], cshape[1], cstrides[0], cstrides[1], t.offset)
 		} else {
 			gatherCast(out.storage.U16()[:n], t.storage.U16(), cshape, cstrides, t.offset)
 		}
@@ -555,7 +555,7 @@ func (t *Tensor) Contiguous() *Tensor {
 		case rowRuns:
 			gatherRows(out.storage.F32()[:n], t.storage.F32(), cshape, cstrides, t.offset)
 		case blk2d:
-			strided.GatherMatrix(out.storage.F32()[:n], t.storage.F32(), cshape[0], cshape[1], cstrides[0], cstrides[1], t.offset)
+			strided.GatherMatrix(out.storage.F32()[:n], t.storage.F32(), cshape[0], cshape[1], cshape[1], cstrides[0], cstrides[1], t.offset)
 		default:
 			gatherCast(out.storage.F32()[:n], t.storage.F32(), cshape, cstrides, t.offset)
 		}
@@ -564,7 +564,7 @@ func (t *Tensor) Contiguous() *Tensor {
 		case rowRuns:
 			gatherRows(out.storage.F64()[:n], t.storage.F64(), cshape, cstrides, t.offset)
 		case blk2d:
-			strided.GatherMatrix(out.storage.F64()[:n], t.storage.F64(), cshape[0], cshape[1], cstrides[0], cstrides[1], t.offset)
+			strided.GatherMatrix(out.storage.F64()[:n], t.storage.F64(), cshape[0], cshape[1], cshape[1], cstrides[0], cstrides[1], t.offset)
 		default:
 			gatherCast(out.storage.F64()[:n], t.storage.F64(), cshape, cstrides, t.offset)
 		}
@@ -574,7 +574,7 @@ func (t *Tensor) Contiguous() *Tensor {
 		case rowRuns:
 			gatherRows(out.storage.U16()[:n], t.storage.U16(), cshape, cstrides, t.offset)
 		case blk2d:
-			strided.GatherMatrix(out.storage.U16()[:n], t.storage.U16(), cshape[0], cshape[1], cstrides[0], cstrides[1], t.offset)
+			strided.GatherMatrix(out.storage.U16()[:n], t.storage.U16(), cshape[0], cshape[1], cshape[1], cstrides[0], cstrides[1], t.offset)
 		default:
 			gatherCast(out.storage.U16()[:n], t.storage.U16(), cshape, cstrides, t.offset)
 		}

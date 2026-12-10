@@ -1443,16 +1443,7 @@ func (d *Decoder) mkLinS(mk func([]float32) *bufSlot, ops backendOps, errp *erro
 func (d *Decoder) mkFused(mk func([]float32) *bufSlot, ops backendOps, errp *error) func(wq, wk, wv *tensor.Tensor) linear {
 	return func(wq, wk, wv *tensor.Tensor) linear {
 		in := wq.Shape()[0]
-		nq, nk, nv := wq.Shape()[1], wk.Shape()[1], wv.Shape()[1]
-		fq, fk, fv := flat2D(wq), flat2D(wk), flat2D(wv)
-		nt := nq + nk + nv
-		w := make([]float32, in*nt)
-		for i := range in {
-			row := w[i*nt : (i+1)*nt]
-			copy(row[:nq], fq[i*nq:(i+1)*nq])
-			copy(row[nq:nq+nk], fk[i*nk:(i+1)*nk])
-			copy(row[nq+nk:], fv[i*nv:(i+1)*nv])
-		}
+		w, nt := fusedProjectionData(wq, wk, wv)
 		if ops.quantizeF32 == nil {
 			return f32Linear{w: mk(w).b, k: in, n: nt}
 		}
@@ -1476,15 +1467,7 @@ func (d *Decoder) mkFused(mk func([]float32) *bufSlot, ops backendOps, errp *err
 func (d *Decoder) mkFused2(mk func([]float32) *bufSlot, ops backendOps, errp *error) func(wg, wu *tensor.Tensor) linear {
 	return func(wg, wu *tensor.Tensor) linear {
 		in := wg.Shape()[0]
-		ng, nu := wg.Shape()[1], wu.Shape()[1]
-		fg, fu := flat2D(wg), flat2D(wu)
-		nt := ng + nu
-		w := make([]float32, in*nt)
-		for i := range in {
-			row := w[i*nt : (i+1)*nt]
-			copy(row[:ng], fg[i*ng:(i+1)*ng])
-			copy(row[ng:], fu[i*nu:(i+1)*nu])
-		}
+		w, nt := fusedProjectionData(wg, wu)
 		if ops.quantizeF32 == nil {
 			return f32Linear{w: mk(w).b, k: in, n: nt}
 		}
@@ -1597,23 +1580,7 @@ func newDecoder(m *nlp.Llama, ops backendOps) (*Decoder, error) {
 		}
 		return qOrF32(f, in, out)
 	}
-	// fused QKV weight (§T613): weights are [in,out] with out along the row, so the fusion
-	// concatenates the three output bands PER INPUT ROW — one [in, D+2·kvDim] matrix whose
-	// product row is [q | k | v]. The separate wq/wk/wv uploads are dropped (no dup storage).
-	fused := func(wq, wk, wv *tensor.Tensor) linear {
-		in := wq.Shape()[0]
-		nq, nk, nv := wq.Shape()[1], wk.Shape()[1], wv.Shape()[1]
-		fq, fk, fv := flat2D(wq), flat2D(wk), flat2D(wv)
-		nt := nq + nk + nv
-		w := make([]float32, in*nt)
-		for i := range in {
-			row := w[i*nt : (i+1)*nt]
-			copy(row[:nq], fq[i*nq:(i+1)*nq])
-			copy(row[nq:nq+nk], fk[i*nk:(i+1)*nk])
-			copy(row[nq+nk:], fv[i*nv:(i+1)*nv])
-		}
-		return qOrF32(w, in, nt)
-	}
+	fused := d.mkFused(mk, ops, &err)
 	// fused q/k/v bias [Bq | Bk | Bv] = [D+2·kvDim], for the Qwen2/Qwen2.5 family (q/k/v carry a
 	// projection bias, o_proj does not); nil for Llama/Mistral, which leaves recordQKVProj's
 	// AddBias unrecorded so those models stay byte-identical.
@@ -4103,7 +4070,7 @@ const (
 	colTile  = 64
 )
 
-// forEachRowBlockF32 walks t (rank-2, any dtype, any strides) in blocks of at most rowBlock rows,
+// forEachRowBlockF32 walks rows [first,end) of a rank-2 tensor in blocks of at most rowBlock rows,
 // calling fn with the block's first row index and its values converted to float32 in contiguous
 // row-major order (len(blk) == (j1-j0)·cols).
 //
@@ -4112,11 +4079,11 @@ const (
 // numerically identical to float32(t.AtF64(j, i)) for every dtype — Cast's F64→F32, F16→F32 and
 // BF16→F32 paths reproduce the widen-then-narrow composition exactly — so callers stay
 // bit-identical to the per-element loops they replace.
-func forEachRowBlockF32(t *tensor.Tensor, fn func(j0 int, blk []float32)) {
-	rows, cols := t.Shape()[0], t.Shape()[1]
+func forEachRowBlockF32(t *tensor.Tensor, first, end int, fn func(j0 int, blk []float32)) {
+	cols := t.Shape()[1]
 	//perfscan:ignore PS2001 Cast alloc per row-BLOCK (256), model-build bulk-slice upload, amortized
-	for j0 := 0; j0 < rows; j0 += rowBlock {
-		j1 := min(j0+rowBlock, rows)
+	for j0 := first; j0 < end; j0 += rowBlock {
+		j1 := min(j0+rowBlock, end)
 		blk, err := t.Slice(0, j0, j1)
 		if err != nil { // unreachable for in-range slices; degrade to the per-element read
 			scratch := make([]float32, (j1-j0)*cols)
@@ -4158,7 +4125,7 @@ func flat2DT(t *tensor.Tensor) []float32 {
 // 256k vocab is a 2 GB allocation and a 2 GB copy saved.
 func flat2DTInto(o []float32, t *tensor.Tensor) {
 	rows, cols := t.Shape()[0], t.Shape()[1]
-	forEachRowBlockF32(t, func(j0 int, blk []float32) {
+	forEachRowBlockF32(t, 0, rows, func(j0 int, blk []float32) {
 		j1 := j0 + len(blk)/cols
 		for i0 := 0; i0 < cols; i0 += colTile {
 			i1 := min(i0+colTile, cols)
@@ -4177,7 +4144,7 @@ func flat2DTInto(o []float32, t *tensor.Tensor) {
 func flat2D(t *tensor.Tensor) []float32 {
 	r, c := t.Shape()[0], t.Shape()[1]
 	o := make([]float32, r*c)
-	forEachRowBlockF32(t, func(j0 int, blk []float32) { copy(o[j0*c:], blk) })
+	forEachRowBlockF32(t, 0, r, func(j0 int, blk []float32) { copy(o[j0*c:], blk) })
 	return o
 }
 

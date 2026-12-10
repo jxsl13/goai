@@ -67,7 +67,7 @@ func gatherMatrixRows[T float32 | float64](dst, src []T, rows, cols, s0, s1, off
 			}
 			return
 		}
-		strided.GatherMatrix(dst[lo*cols:hi*cols], src, hi-lo, cols, s0, s1, off+lo*s0)
+		strided.GatherMatrix(dst[lo*cols:hi*cols], src, hi-lo, cols, cols, s0, s1, off+lo*s0)
 	})
 }
 

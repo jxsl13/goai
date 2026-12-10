@@ -201,16 +201,7 @@ func newGPTDecoder(m *nlp.GPT, ops backendOps) (*GPTDecoder, error) {
 	}
 	fusedQKV := func(wq, wk, wv *tensor.Tensor) f32Linear {
 		in := wq.Shape()[0]
-		nq, nk, nv := wq.Shape()[1], wk.Shape()[1], wv.Shape()[1]
-		fq, fk, fv := flat2D(wq), flat2D(wk), flat2D(wv)
-		stride := nq + nk + nv
-		weight := make([]float32, in*stride)
-		for row := range in {
-			dst := weight[row*stride : (row+1)*stride]
-			copy(dst[:nq], fq[row*nq:(row+1)*nq])
-			copy(dst[nq:nq+nk], fk[row*nk:(row+1)*nk])
-			copy(dst[nq+nk:], fv[row*nv:(row+1)*nv])
-		}
+		weight, stride := fusedProjectionData(wq, wk, wv)
 		return f32Linear{w: mk(weight).b, k: in, n: stride}
 	}
 	for _, b := range m.Blocks {
