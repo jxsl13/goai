@@ -13058,8 +13058,9 @@ uintptr_t mtl_gpt_adamw_session_new(
         return 0;
     }
     @autoreleasepool {
-        // The packed training layout paid off for this block geometry on M2 Pro.
-        bool packedQKV = seq == 256 && dim == 256 && heads == 4 && hidden == 1024 &&
+        // Full steps with six to eight blocks benefit over a wider range of FFN sizes.
+        bool packedQKV = seq == 256 && dim == 256 && heads == 4 &&
+                         (hidden == 1024 || (depth >= 6 && hidden >= dim && hidden <= 8 * dim)) &&
                          vocab >= 8192 && vocab <= 32768 && [gDevice.name isEqualToString:@"Apple M2 Pro"];
         int slot = ensure_gpt_objective_graph(depth, seq, ctx, vocab, dim, hidden, heads, packedQKV);
         if (slot < 0) {

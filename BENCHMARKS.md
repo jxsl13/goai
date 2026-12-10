@@ -1071,6 +1071,13 @@ coverage. All 101 parameters and both moment buffers matched the previous
 GoAI layout bit for bit at steps 1, 16, 128 and 272 at learning rates 1e-5
 and 1e-3.
 
+With FFN width 768 and the same eight-block training protocol, using the
+packed projection reduced the complete step from **15.317 to 14.823 ms**.
+Compiled MLX 0.32.5 took **11.625 ms**. In the additional shape sweep,
+packing reduced median step time in all 32 paired runs with six to eight
+blocks, including odd FFN widths. These M2 Pro sessions now use packed QKV
+for FFN widths 256 through 2,048 at the previously tested attention geometry.
+
 The original Metal objective captures token/position embedding, six causal
 transformer blocks, final norm, mean cross-entropy, and every parameter gradient
 in one cached MPSGraph. Its public `LossAndGrad` API still materializes all 77

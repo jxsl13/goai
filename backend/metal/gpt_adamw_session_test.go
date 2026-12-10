@@ -99,13 +99,19 @@ func TestGPTAdamWSessionPackedProjections(t *testing.T) {
 	if metal.DeviceName() != "Apple M2 Pro" {
 		t.Skip("requires the M2 Pro packed training path")
 	}
+	t.Run("standard FFN", func(t *testing.T) { checkPackedProjections(t, 2, 1024) })
+	t.Run("uneven FFN", func(t *testing.T) { checkPackedProjections(t, 6, 769) })
+}
+
+func checkPackedProjections(t *testing.T, depth, hidden int) {
+	t.Helper()
 	be, ok := backend.Get(backend.Metal)
 	if !ok {
 		t.Fatal("Metal backend unavailable")
 	}
 	const seq = 256
-	cfg := nlp.GPTConfig{Vocab: 8192, Ctx: seq + 1, Dim: 256, Heads: 4, Layers: 2, Eps: 1e-5}
-	m := randGPTf32(t, cfg, 4*cfg.Dim)
+	cfg := nlp.GPTConfig{Vocab: 8192, Ctx: seq + 1, Dim: 256, Heads: 4, Layers: depth, Eps: 1e-5}
+	m := randGPTf32(t, cfg, hidden)
 	ctx := backend.NewContext().WithBackend(be)
 	options := nlp.DefaultGPTAdamWConfig(1e-4, 0.1)
 	session, err := m.NewAdamWSession(ctx, seq, options)
