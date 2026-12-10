@@ -14,7 +14,7 @@ const (
 	maxGroupedDecodeWidth = 4 * groupedDecodeTile
 )
 
-// groupedDecodeF32 processes four query heads sharing one key/value head.
+// groupedDecodeF32 processes query heads sharing one key/value head.
 // Scores retain dot4's four feature accumulators and its pairwise reduction.
 // The value sum for each feature still advances in ascending key order.
 func groupedDecodeF32(q, k, v, out []float32, g mhaGeo) bool {
@@ -32,25 +32,31 @@ func groupedDecodeF32(q, k, v, out []float32, g mhaGeo) bool {
 	if keys <= 0 {
 		return false
 	}
+	// With long rows, smaller head groups can use otherwise idle workers.
+	groupSize := 4
+	if runtime.GOARCH == "arm64" && g.dk >= 128 && keys >= 2048 && groups*2 <= runtime.GOMAXPROCS(0) {
+		groupSize = 2
+		groups = g.heads / groupSize
+	}
 	work := func(lo, hi int) {
 		var small [4 * 32]float64
 		var scores []float64
-		if 4*keys <= len(small) {
-			scores = small[:4*keys]
+		if groupSize*keys <= len(small) {
+			scores = small[:groupSize*keys]
 		} else {
-			scratch := getF64(4 * keys)
+			scratch := getF64(groupSize * keys)
 			defer putF64(scratch)
 			scores = *scratch
 		}
 		var queries [4][maxGroupedDecodeWidth]float64
 		for group := lo; group < hi; group++ {
-			head := 4 * group
+			head := groupSize * group
 			kv := (head/g.rep)*g.dk + start*g.kvDM
-			for r := range queries {
+			for r := range groupSize {
 				widen(queries[r][:g.dk], q[(head+r)*g.dk:][:g.dk])
 			}
 			top := [4]float64{math.Inf(-1), math.Inf(-1), math.Inf(-1), math.Inf(-1)}
-			record := func(key int, dots [4]float64) {
+			record := func(key int, dots []float64) {
 				for r, score := range dots {
 					score *= g.scale
 					if g.slopes != nil {
@@ -66,21 +72,33 @@ func groupedDecodeF32(q, k, v, out []float32, g mhaGeo) bool {
 			for ; key+1 < keys; key += 2 {
 				first := k[kv+key*g.kvDM:][:g.dk]
 				second := k[kv+(key+1)*g.kvDM:][:g.dk]
-				x, y := groupedDecodeScoresPair(&queries, first, second)
-				record(key, x)
-				record(key+1, y)
+				if groupSize == 2 {
+					dots := groupedDecodeTwoByTwo(&queries, first, second)
+					record(key, dots[:2])
+					record(key+1, dots[2:])
+				} else {
+					x, y := groupedDecodeScoresPair(&queries, first, second)
+					record(key, x[:])
+					record(key+1, y[:])
+				}
 			}
 			if key < keys {
-				record(key, groupedDecodeScores(&queries, k[kv+key*g.kvDM:][:g.dk]))
+				dots := groupedDecodeScores(&queries, k[kv+key*g.kvDM:][:g.dk])
+				record(key, dots[:groupSize])
 			}
-			for r, m := range top {
+			for r, m := range top[:groupSize] {
 				row := scores[r*keys:][:keys]
 				sum := simd.ExpSumF64(row, row, m)
 				for key := range row {
 					row[key] /= sum
 				}
 			}
-			groupedDecodeValues(out[head*g.dk:][:4*g.dk], scores, v[kv:], keys, g.kvDM)
+			dst := out[head*g.dk:][:groupSize*g.dk]
+			if groupSize == 2 {
+				groupedDecodeTwoValues(dst, scores, v[kv:], keys, g.kvDM)
+			} else {
+				groupedDecodeValues(dst, scores, v[kv:], keys, g.kvDM)
+			}
 		}
 	}
 	// Below two workers' worth of arithmetic, the scheduler also runs
@@ -88,7 +106,7 @@ func groupedDecodeF32(q, k, v, out []float32, g mhaGeo) bool {
 	if g.heads*keys*g.dk < 2*parWorkPerWorker {
 		work(0, groups)
 	} else {
-		parallelWork(groups, 4*keys*g.dk, work)
+		parallelWork(groups, groupSize*keys*g.dk, work)
 	}
 	// Machine instructions can choose different payloads when several NaNs
 	// are present. Replay the ordinary kernel for these exceptional outputs.
@@ -176,5 +194,46 @@ func groupedDecodeValues(out []float32, scores []float64, v []float32, keys, str
 		c1.store(out[2*width+i+4:])
 		d0.store(out[3*width+i:])
 		d1.store(out[3*width+i+4:])
+	}
+}
+
+// groupedDecodeTwoByTwo returns the scores of both heads for each key.
+func groupedDecodeTwoByTwo(q *[4][maxGroupedDecodeWidth]float64, ka, kb []float32) [4]float64 {
+	var a0, a1, b0, b1 decodeVec
+	for base := 0; base < len(ka); base += groupedDecodeTile {
+		kaRow := (*[groupedDecodeTile]float32)(ka[base:])
+		kbRow := (*[groupedDecodeTile]float32)(kb[base:])
+		q0 := (*[groupedDecodeTile]float64)(q[0][base:])
+		q1 := (*[groupedDecodeTile]float64)(q[1][base:])
+		for i := 0; i < groupedDecodeTile; i += 4 {
+			kaVec, kbVec := decodeLoadF32(kaRow[i:]), decodeLoadF32(kbRow[i:])
+			a, b := decodeLoadF64(q0[i:]), decodeLoadF64(q1[i:])
+			a0 = kaVec.productAdd(a, a0)
+			a1 = kbVec.productAdd(a, a1)
+			b0 = kaVec.productAdd(b, b0)
+			b1 = kbVec.productAdd(b, b1)
+		}
+	}
+	return decodeSums(a0, b0, a1, b1)
+}
+
+func groupedDecodeTwoValues(out []float32, scores []float64, v []float32, keys, stride int) {
+	p0, p1 := scores[:keys], scores[keys:2*keys]
+	width := len(out) / 2
+	for i := 0; i < width; i += 8 {
+		var a0, a1, b0, b1 decodeVec
+		for j := range p0 {
+			row := v[j*stride+i:][:8]
+			lo, hi := decodeLoadF32(row[:4]), decodeLoadF32(row[4:])
+			wa, wb := decodeBroadcast(p0[j]), decodeBroadcast(p1[j])
+			a0 = lo.productAdd(wa, a0)
+			a1 = hi.productAdd(wa, a1)
+			b0 = lo.productAdd(wb, b0)
+			b1 = hi.productAdd(wb, b1)
+		}
+		a0.store(out[i:])
+		a1.store(out[i+4:])
+		b0.store(out[width+i:])
+		b1.store(out[width+i+4:])
 	}
 }

@@ -30,10 +30,14 @@ func TestGroupedDecodeMatchesOrdinary(t *testing.T) {
 		{8, 2, 33, 5, 128, true}, {16, 2, 128, 0, 128, false},
 		{16, 2, 127, 0, 192, false}, {4, 1, 17, 9, 192, true},
 		{8, 1, 65, 17, 256, true}, {16, 2, 513, 0, 256, false},
+		{8, 2, 2051, 2049, 128, true}, {4, 1, 2048, 0, 256, false},
 	} {
 		t.Run(fmt.Sprint(tc), func(t *testing.T) {
 			dk := tc.width
-			if runtime.GOARCH == "amd64" && dk > groupedDecodeTile {
+			if runtime.GOARCH == "arm64" && tc.keys >= 2048 && dk >= 128 {
+				previous := runtime.GOMAXPROCS(tc.heads / 2)
+				t.Cleanup(func() { runtime.GOMAXPROCS(previous) })
+			} else if runtime.GOARCH == "amd64" && dk > groupedDecodeTile {
 				// Exercise the AVX2 path with a worker budget covered by its head groups.
 				previous := runtime.GOMAXPROCS(tc.heads / 4)
 				t.Cleanup(func() { runtime.GOMAXPROCS(previous) })
