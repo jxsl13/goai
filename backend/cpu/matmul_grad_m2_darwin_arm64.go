@@ -15,7 +15,9 @@ func (cpu *Backend) CanParallelMatMulGrad(ctx *backend.Context, a, b, cotangent 
 	if a != nil && a.Dtype() == tensor.F64 {
 		return cpu.canParallelMatMulGradM2(ctx, a, b, cotangent, tensor.F64)
 	}
-	if !m2CheckpointAMXPhysical || gemmF32Accel == nil || runtime.GOMAXPROCS(0) < 8 ||
+	// Each independent product can use four Accelerate threads while the
+	// Go runtime schedules both over the eight performance cores.
+	if !physicalM2Pro || m2ProjectionWorkers < 4 || gemmF32Accel == nil || runtime.GOMAXPROCS(0) < 8 ||
 		cpu != std || ctx == nil || ctx.Backend != cpu || ctx.Recorder != nil ||
 		a == nil || b == nil || cotangent == nil ||
 		a.Dtype() != tensor.F32 || b.Dtype() != tensor.F32 || cotangent.Dtype() != tensor.F32 ||
@@ -39,9 +41,10 @@ func (cpu *Backend) CanParallelMatMulGrad(ctx *backend.Context, a, b, cotangent 
 }
 
 // GPTAdamWWorkspaceBackend binds temporary training outputs to the supplied
-// allocator when the standard M2 Accelerate path is active.
+// allocator on the physical M2 Pro. Buffer reuse is independent of the
+// worker budget used by the projection kernels.
 func (cpu *Backend) GPTAdamWWorkspaceBackend(alloc tensor.Allocator) backend.Backend {
-	if cpu != std || !m2CheckpointAMXPhysical || gemmF32Accel == nil || runtime.GOMAXPROCS(0) < 8 {
+	if cpu != std || !physicalM2Pro || gemmF32Accel == nil {
 		return nil
 	}
 	return &gptAdamWWorkspaceBackend{Backend: cpu, device: tensor.NewCPUDevice(alloc)}
