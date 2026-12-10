@@ -71,7 +71,6 @@ func TestMetalDecoderTopKWithTiedLogits(t *testing.T) {
 		t.Skip("Metal unavailable")
 	}
 	t.Setenv("GOAI_DEVICE_TOPK_SAMPLE", "1")
-	t.Setenv("GOAI_CUDA_TOPK_SAMPLE", "1")
 	cfg := nlp.LlamaConfig{Vocab: 4096, Ctx: 16, Dim: 64, Heads: 4, KVHeads: 2, Layers: 1, Hidden: 128, Eps: 1e-5, RopeBase: 10000}
 	m, err := nlp.NewLlama(cfg, 5)
 	if err != nil {

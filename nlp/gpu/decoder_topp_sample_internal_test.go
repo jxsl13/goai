@@ -12,7 +12,7 @@ import (
 
 // TestGraphLlamaTopPSampleMatchesFallback proves the on-device PURE-top-p (no top-k) sampling fast-path
 // — device TopK(256) + full-vocab softmax stats + nlp.SampleTopPFromCandidates, with a host fallback on
-// nucleus overflow — reproduces the full-vocab CPU sampler (GOAI_CUDA_TOPK_SAMPLE=0) token-for-token for
+// nucleus overflow — reproduces the full-vocab CPU sampler (GOAI_DEVICE_TOPK_SAMPLE=0) token-for-token for
 // a penalty-free top-p sampler with the same seed. The device path uses a tree-reduced double Zexp vs the
 // CPU's sequential f64 sum, so agreement is expected everywhere except astronomically rare ulp-boundary
 // coincidences; this small run must match exactly.
@@ -43,7 +43,7 @@ func TestGraphLlamaTopPSampleMatchesFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("fast Generate: %v", err)
 	}
-	t.Setenv("GOAI_CUDA_TOPK_SAMPLE", "0")
+	t.Setenv("GOAI_DEVICE_TOPK_SAMPLE", "0")
 	gdS, err := NewLlamaQ4KGraphCUDA(m, cfg.Ctx)
 	if err != nil {
 		t.Fatal(err)

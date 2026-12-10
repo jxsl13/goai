@@ -65,7 +65,7 @@ func ExampleSoftmaxRegression() {
 	x := [][]float64{{0, 0}, {0.2, 0.1}, {5, 5}, {5.1, 4.9}}
 	y := []int{0, 0, 1, 1}
 	var m classic.SoftmaxRegression
-	if err := m.Fit(x, y, 2 /*classes*/, 3000 /*steps*/, 0.1 /*lr*/); err != nil {
+	if err := m.Fit(x, y, 2, 3000); err != nil {
 		panic(err)
 	}
 	probs, _ := m.PredictProba([][]float64{{5, 5}})

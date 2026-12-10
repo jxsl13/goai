@@ -434,7 +434,7 @@ func TestClassicHostileSoftmaxDegenerate(t *testing.T) {
 	t.Run("single-class", func(t *testing.T) {
 		m := &SoftmaxRegression{}
 		x := [][]float64{{0, 1}, {1, 0}, {2, 2}}
-		if err := m.Fit(x, []int{0, 0, 0}, 1, 50, 0.1); err != nil {
+		if err := m.Fit(x, []int{0, 0, 0}, 1, 50); err != nil {
 			t.Fatal(err)
 		}
 		p, err := m.PredictProba(x)
@@ -449,7 +449,7 @@ func TestClassicHostileSoftmaxDegenerate(t *testing.T) {
 	t.Run("constant-feature", func(t *testing.T) {
 		m := &SoftmaxRegression{}
 		x := classicHostileConstCol(4, 5, 5)
-		if err := m.Fit(x, []int{0, 1, 0, 1}, 2, 50, 0.1); err != nil {
+		if err := m.Fit(x, []int{0, 1, 0, 1}, 2, 50); err != nil {
 			t.Fatal(err)
 		}
 		p, _ := m.PredictProba(x)

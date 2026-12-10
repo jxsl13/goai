@@ -26,7 +26,7 @@ func benchSoftmaxFit(b *testing.B, n, feat, k, steps int) {
 	b.ResetTimer()
 	for range b.N {
 		m := &classic.SoftmaxRegression{}
-		if err := m.Fit(x, y, k, steps, 0.1); err != nil {
+		if err := m.Fit(x, y, k, steps); err != nil {
 			b.Fatal(err)
 		}
 	}

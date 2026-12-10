@@ -706,14 +706,9 @@ shape) within the **same** `crossTol(dk+seq)` as the custom path — no toleranc
 relaxation was needed. Absolutes are ≈2× below a healthy machine (§B55); the
 same-machine relative delta is the signal.
 
-**Disposition — opt-in, NOT the default.** The win is real for *fixed* shapes,
-but the graph carries a **one-time ≈15–30 ms compile per unique
-`(seq,kvHeads,rep,dk,causal)`** (the custom path compiles nothing). A fixed-shape
-training loop amortizes this to zero and should flip it on
-(`metal.SetMHAUseMPSGraph(true)`); variable-length inference prefill would
-recompile per prompt length and regress. So the custom path stays the compiled-in
-default and MPSGraph is a proven, tested opt-in. Flipping the global default is
-blocked pending a small shape-keyed graph cache + a variable-length A/B.
+The measurements above predate the shape-keyed graph cache. MPSGraph now
+handles eligible prefill calls automatically. The first call for a new shape
+pays the graph compilation cost, and later calls can reuse the cached graph.
 
 
 ### CPU kernel devirtualization (§T596/§T602 pattern, class-audit 2026-07-14)

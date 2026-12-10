@@ -10,8 +10,8 @@
 //
 //   - [LinearRegression] — ordinary least squares via the normal equations with a
 //     Cholesky solve, exposing Coef and Intercept.
-//   - [SoftmaxRegression] — multinomial logistic regression (gradient descent with
-//     an Adam-polished solve), returning calibrated class probabilities.
+//   - [SoftmaxRegression] — multinomial logistic regression fitted by damped Newton
+//     iterations, returning class probabilities.
 //   - [KMeans] — Lloyd's algorithm from explicit initial centers, returning final
 //     centers and hard labels.
 //   - [PCA (principal component analysis — finding the directions of largest variation)] — principal components via a symmetric-eigen (Jacobi) decomposition,

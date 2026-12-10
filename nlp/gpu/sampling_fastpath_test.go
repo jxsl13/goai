@@ -37,7 +37,6 @@ func TestSampleTopKCandidatesIntoSortsPairsWithoutAllocating(t *testing.T) {
 
 func TestDeviceTopKBoundary(t *testing.T) {
 	t.Setenv("GOAI_DEVICE_TOPK_SAMPLE", "1")
-	t.Setenv("GOAI_CUDA_TOPK_SAMPLE", "1")
 	for _, tc := range []struct {
 		name        string
 		vocab, topK int

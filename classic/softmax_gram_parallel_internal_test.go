@@ -22,7 +22,7 @@ func TestSoftmaxGramFeatureSplitIsBitExact(t *testing.T) {
 	var wantW uint64 = archgold.Pick(2475455658668323559, 1164580966116236713)
 	x, y := softmaxGramFixture(3000, 24, 3)
 	var m SoftmaxRegression
-	if err := m.Fit(x, y, 3, 200, 0.05); err != nil {
+	if err := m.Fit(x, y, 3, 200); err != nil {
 		t.Fatal(err)
 	}
 	if got := softmaxDigest(m.W.Contiguous().Storage().F64()); got != wantW {
@@ -37,7 +37,7 @@ func TestSoftmaxGramSplitMatchesSerial(t *testing.T) {
 	x, y := softmaxGramFixture(3000, 24, 3)
 	fit := func() []float64 {
 		var m SoftmaxRegression
-		if err := m.Fit(x, y, 3, 200, 0.05); err != nil {
+		if err := m.Fit(x, y, 3, 200); err != nil {
 			t.Fatal(err)
 		}
 		return append([]float64(nil), m.W.Contiguous().Storage().F64()...)

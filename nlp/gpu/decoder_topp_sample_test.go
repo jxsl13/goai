@@ -13,7 +13,7 @@ import (
 // TestDecoderTopPSampleMatchesFallback proves the generic Decoder's on-device PURE-top-p sampling
 // fast-path (device TopKN(64) + SoftmaxStatsN + nlp.SampleTopPFromCandidates, host fallback on nucleus
 // overflow) produces the EXACT same token sequence as the full-vocab CPU sampler fallback
-// (GOAI_CUDA_TOPK_SAMPLE=0) for a penalty-free pure-top-p sampler with the same seed — the same
+// (GOAI_DEVICE_TOPK_SAMPLE=0) for a penalty-free pure-top-p sampler with the same seed — the same
 // soundness guarantee as the graph decoder's top-p fast-path (#1015), extended to the generic Decoder.
 func TestDecoderTopPSampleMatchesFallback(t *testing.T) {
 	if !cuda.Available() {
@@ -42,7 +42,7 @@ func TestDecoderTopPSampleMatchesFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("fast Generate: %v", err)
 	}
-	t.Setenv("GOAI_CUDA_TOPK_SAMPLE", "0")
+	t.Setenv("GOAI_DEVICE_TOPK_SAMPLE", "0")
 	decS, err := gpu.NewLlamaQ8CUDA(m)
 	if err != nil {
 		t.Fatal(err)

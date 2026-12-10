@@ -26,17 +26,7 @@ import (
 	"github.com/jxsl13/goai/tensor"
 )
 
-// mhaUseMPSGraph toggles the EXPERIMENTAL MPSGraph attention prefill path (§T621) in place of the
-// default per-head MPS-matmul path (mtl_mha_mps). Off by default; flipped only by SetMHAUseMPSGraph
-// for the A/B benchmark. Applies to the sq==sk, window==0, non-ALiBi, dk≤128 prefill fast path only.
-var mhaUseMPSGraph atomic.Bool
-
 var concurrentDecodeRecorder atomic.Bool
-
-// SetMHAUseMPSGraph selects the MPSGraph attention prefill path (true) or the default per-head MPS
-// path (false), returning the previous value. Experiment toggle (§T621) — the custom path is the
-// live default. Not goroutine-safe against a concurrent OpMHA on a different backend instance.
-func SetMHAUseMPSGraph(v bool) bool { return mhaUseMPSGraph.Swap(v) }
 
 // device is the metal tensor.Device. Tensor memory stays host-side (Apple
 // Silicon UMA); the kernel copies through shared MTLBuffers per call — honest
@@ -3922,9 +3912,7 @@ func mhaF32(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs) ([]*
 		// per-head kernels, and fully serialized per-stage command buffers all still reproduced it);
 		// the strided-matmul path itself misbehaves at scale. MPSGraph (contiguous, no shared scratch)
 		// is exact at every shape (seq 4…1024, verified by TestMetalMHAMPSGraphCrossReference) and
-		// race-free, so ALL prefill now routes through it. The mhaUseMPSGraph toggle is retained for
-		// the A/B tests but no longer gates correctness here. Decode (sq<sk) and sliding-window stay
-		// on the two-pass kernel below.
+		// race-free. Decode and sliding windows use the two-pass kernel below.
 		rc := C.mtl_mha_mpsgraph(
 			(*C.float)(&qc.Storage().F32()[0]),
 			(*C.float)(&kc.Storage().F32()[0]),

@@ -267,7 +267,7 @@ func TestMetalMHAWindowCrossReference(t *testing.T) {
 	}
 }
 
-// §V3/§V11 (§T621 EXPERIMENT): the MPSGraph prefill attention path (SetMHAUseMPSGraph) matches the
+// The MPSGraph prefill attention path matches the
 // Pure-Go reference within an f32 tolerance across heads, GQA/MQA, causal and attn-scale — the
 // prefill fast-path cases (sq==sk) only, since MPSGraph replaces the mtl_mha_mps prefill path.
 // Same crossTol(dk+seq) as the custom-path MHA cross-ref (sq==sk ⇒ sk==seq): MPSGraph's fused
@@ -277,9 +277,6 @@ func TestMetalMHAMPSGraphCrossReference(t *testing.T) {
 	skipNoGPU(t)
 	mb, _ := backend.Get(backend.Metal)
 	ref, _ := backend.Get(backend.Ref)
-
-	prev := metal.SetMHAUseMPSGraph(true)
-	defer metal.SetMHAUseMPSGraph(prev)
 
 	cases := []struct {
 		name           string
@@ -831,14 +828,6 @@ func benchMHAOn(b *testing.B, name backend.Name, seq, heads, dk int) {
 func BenchmarkMHA_512x8x64_metal(b *testing.B) { benchMHAOn(b, backend.Metal, 512, 8, 64) }
 func BenchmarkMHA_512x8x64_cpu(b *testing.B)   { benchMHAOn(b, backend.CPU, 512, 8, 64) }
 
-// §T621 A/B: same prefill shape as BenchmarkMHA_512x8x64_metal but on the EXPERIMENTAL MPSGraph
-// path — head-to-head against the custom per-head MPS path (the default). Interleave-run the two.
-func BenchmarkMHAMPSGraph_512x8x64_metal(b *testing.B) {
-	prev := metal.SetMHAUseMPSGraph(true)
-	defer metal.SetMHAUseMPSGraph(prev)
-	benchMHAOn(b, backend.Metal, 512, 8, 64)
-}
-
 func benchMHABwdOn(b *testing.B, name backend.Name, seq, heads, dk int) {
 	be, ok := backend.Get(name)
 	if !ok {
@@ -973,7 +962,6 @@ func benchMHAMultiLenPrefill(b *testing.B, cacheCap int) {
 	if !ok {
 		b.Skip("metal not available")
 	}
-	defer metal.SetMHAUseMPSGraph(metal.SetMHAUseMPSGraph(true))
 	defer metal.SetAttnCacheCap(metal.SetAttnCacheCap(cacheCap))
 	const heads, dk = 8, 64
 	dm := heads * dk
