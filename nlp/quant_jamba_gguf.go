@@ -298,11 +298,11 @@ func quantJambaMoEFromGGUF(meta map[string]any, tensors map[string]gguf.QuantTen
 	if len(router.Shape) != 2 || router.Shape[1] != dim {
 		return nil, fmt.Errorf("nlp: Jamba GGUF %sffn_gate_inp.weight shape %v, want [experts, %d]", p, router.Shape, dim)
 	}
-	rt, err := router.Dequantize()
+	weights, err := decodeRouterWeights(router)
 	if err != nil {
 		return nil, fmt.Errorf("nlp: GGUF %sffn_gate_inp.weight: %w", p, err)
 	}
-	moe := &QuantJambaMoE{Router: f32Transpose(rt), TopK: topK} // [E,dim] → [dim,E]
+	moe := &QuantJambaMoE{Router: weights, TopK: topK}
 
 	exps := make([]gguf.QuantTensor, 3)
 	for i, name := range []string{"ffn_gate_exps.weight", "ffn_up_exps.weight", "ffn_down_exps.weight"} {

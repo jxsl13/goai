@@ -300,11 +300,11 @@ func quantDeepSeekV2MoEFromGGUF(tensors map[string]gguf.QuantTensor, p string, c
 	if len(router.Shape) != 2 || router.Shape[0] != e || router.Shape[1] != cfg.Dim {
 		return nil, fmt.Errorf("nlp: deepseek2 GGUF %sffn_gate_inp.weight shape %v, want [%d, %d]", p, router.Shape, e, cfg.Dim)
 	}
-	rt, err := router.Dequantize()
+	weights, err := decodeRouterWeights(router)
 	if err != nil {
 		return nil, fmt.Errorf("nlp: GGUF %sffn_gate_inp.weight: %w", p, err)
 	}
-	moe := &QuantDeepSeekMoE{Router: f32Transpose(rt), TopK: cfg.TopK, Scale: cfg.routedScale()} // [E,dim] → [dim,E]
+	moe := &QuantDeepSeekMoE{Router: weights, TopK: cfg.TopK, Scale: cfg.routedScale()}
 
 	exps := make([]gguf.QuantTensor, 3)
 	for i, name := range []string{"ffn_gate_exps.weight", "ffn_up_exps.weight", "ffn_down_exps.weight"} {
