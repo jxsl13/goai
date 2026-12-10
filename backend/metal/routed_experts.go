@@ -27,7 +27,12 @@ type expertPages struct {
 // indexed by the expert index in those tensors. Keep model open until return.
 // When the file pages or geometry cannot be shared, used is false.
 func (Backend) RoutedMappedQ4KSwiGLU(x *tensor.Tensor, model *gguf.RawFileHandle, names [3]string, routes [][]backend.ExpertToken, topK int) (*tensor.Tensor, bool, error) {
-	if model == nil || model.RawFile == nil || x == nil || x.Ndim() != 2 || x.Dtype() != tensor.F32 || x.Shape()[0] < 64 || topK < 1 || topK > len(routes) || len(routes) > math.MaxInt32 {
+	if model == nil || model.RawFile == nil || x == nil || x.Ndim() != 2 || x.Dtype() != tensor.F32 || topK < 1 || topK > len(routes) || len(routes) > math.MaxInt32 {
+		return nil, false, nil
+	}
+	// Mapped weights avoid packing the active expert banks on every call.
+	// On M2 Pro that pays off from 32 input rows, including partial tiles.
+	if n := x.Shape()[0]; n < 32 || (n < 64 && DeviceName() != "Apple M2 Pro") {
 		return nil, false, nil
 	}
 	var views [3]expertPages
@@ -79,7 +84,7 @@ func routedQ4KSwiGLU(x *tensor.Tensor, experts []backend.Q4KExpert, hidden, topK
 		return nil, false, nil
 	}
 	n, dim := x.Shape()[0], x.Shape()[1]
-	if n < 64 || hidden <= 0 || dim <= 0 || hidden%256 != 0 || dim%256 != 0 ||
+	if (views == nil && n < 64) || hidden <= 0 || dim <= 0 || hidden%256 != 0 || dim%256 != 0 ||
 		dim > math.MaxInt32/hidden || n > math.MaxInt32/max(dim, topK) || !Available() {
 		return nil, false, nil
 	}

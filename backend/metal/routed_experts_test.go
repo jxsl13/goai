@@ -211,6 +211,26 @@ func TestMappedRoutedQ4KSwiGLU(t *testing.T) {
 	if !slices.Equal(result.Storage().F32(), want.Storage().F32()) {
 		t.Fatal("mapped and copied outputs differ")
 	}
+	if DeviceName() == "Apple M2 Pro" {
+		for _, size := range []int{32, 33, 63} {
+			prefix, err := x.Slice(0, 0, size)
+			if err != nil {
+				t.Fatal(err)
+			}
+			shortRoutes := make([][]backend.ExpertToken, e)
+			for i := range size {
+				id := 2 * (i % 2)
+				shortRoutes[id] = append(shortRoutes[id], backend.ExpertToken{Row: i, Weight: 1})
+			}
+			short, used, err := (Backend{}).RoutedMappedQ4KSwiGLU(prefix, model, names, shortRoutes, 1)
+			if err != nil || !used {
+				t.Fatalf("%d mapped rows: used=%v err=%v", size, used, err)
+			}
+			if !slices.Equal(short.Storage().F32(), want.Storage().F32()[:size*dim]) {
+				t.Fatalf("%d mapped rows differ from the copied-weight reference", size)
+			}
+		}
+	}
 	if err := model.Close(); err != nil {
 		t.Fatal(err)
 	}
