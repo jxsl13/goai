@@ -1,6 +1,10 @@
 package cpu
 
-import "github.com/jxsl13/goai/tensor"
+import (
+	"runtime"
+
+	"github.com/jxsl13/goai/tensor"
+)
 
 //go:noescape
 func gemmDenseNarrow2F32NEON(a, b, out *float32, rows, features int)
@@ -61,5 +65,48 @@ func matmulDenseNarrow(a, b, out *tensor.Tensor, m, k, n int) bool {
 	default:
 		return false
 	}
+	return true
+}
+
+// checkpointNarrowF32 computes the transposed product W·Xᵀ with the dense
+// narrow kernel. Only the two or four activation rows need packing; the
+// checkpoint rows are already contiguous. dst receives the result as X·Wᵀ.
+func checkpointNarrowF32(x, weights, dst []float32, m, k, n, lda, ldb int) bool {
+	// On the M2 Pro the portable four-row tiles are faster for narrower
+	// projections at high worker counts. Keep those shapes on that path.
+	if runtime.GOOS != "darwin" || (m != 2 && (m != 4 || n < 1024)) ||
+		n < 32 || n%4 != 0 || k < 32 || k%2 != 0 || ldb != k {
+		return false
+	}
+	buf := getF32Raw(m * k)
+	defer putF32(buf)
+	packed := *buf
+	dot := gemmDenseNarrow2F32NEON
+	if m == 2 {
+		for j := range k {
+			packed[2*j], packed[2*j+1] = x[j], x[lda+j]
+		}
+	} else {
+		dot = gemmDenseNarrow4F32NEON
+		for j := range k {
+			v := packed[4*j:][:4]
+			v[0], v[1], v[2], v[3] = x[j], x[lda+j], x[2*lda+j], x[3*lda+j]
+		}
+	}
+	parallelWork(n/4, 4*k*m, func(lo, hi int) {
+		const tileCols = 64
+		var tile [4 * tileCols]float32
+		for col, end := lo*4, hi*4; col < end; {
+			width := min(tileCols, end-col)
+			dot(&weights[col*k], &packed[0], &tile[0], width, k)
+			for i := range m {
+				row := dst[i*n+col:][:width]
+				for j := range row {
+					row[j] = tile[j*m+i]
+				}
+			}
+			col += width
+		}
+	})
 	return true
 }
