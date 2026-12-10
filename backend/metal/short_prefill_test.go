@@ -80,7 +80,7 @@ func TestShortPrefillMatchesExpandedWeights(t *testing.T) {
 			}
 			// A longer batch runs the expanded-weight MPS path on the same input rows.
 			want := project(t, referenceRows, false)
-			for _, m := range []int{8, 9, 15, 16, 17, 23, 24, 25, 31, 32} {
+			for _, m := range []int{2, 3, 4, 5, 6, 7, 8, 9, 15, 16, 17, 23, 24, 25, 31, 32} {
 				t.Run(fmt.Sprint(m), func(t *testing.T) {
 					got := project(t, m, true)
 					for i, v := range got {
@@ -91,5 +91,69 @@ func TestShortPrefillMatchesExpandedWeights(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+func TestShortPrefillColdWeightCost(t *testing.T) {
+	if testing.Short() || !strings.HasPrefix(metal.DeviceName(), "Apple M2 Pro") {
+		t.Skip("requires timing on an M2 Pro")
+	}
+
+	const k, n, count = 4096, 4096, 20
+	// Rotate 180 MiB of resident weights to measure streaming, not reuse of
+	// one matrix in the system cache.
+	raw := syntheticQ4K(n, k)
+	weights := make([]*metal.ResidentQWeight, count)
+	for i := range weights {
+		raw[16] = byte(i)
+		weight, err := (metal.Backend{}).UploadQuant(raw, uint32(gguf.Q4_K), n, k)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = weight.Close() })
+		weights[i] = weight.(*metal.ResidentQWeight)
+	}
+	x := profileBuffer(t, make([]float32, 8*k))
+	y := profileBuffer(t, make([]float32, 8*n))
+	measure := func(rows int) float64 {
+		t.Helper()
+		rec, err := metal.NewRecorder()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rec.Free()
+		for _, weight := range weights {
+			if err := rec.QMatMulResident(x, weight, y, rows); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := rec.Finish(); err != nil {
+			t.Fatal(err)
+		}
+		return metal.LastGPUSeconds()
+	}
+
+	for rows := 2; rows <= 8; rows++ {
+		measure(rows)
+		one, batch := math.Inf(1), math.Inf(1)
+		// Compare the lowest GPU times in alternating order. Queue load and
+		// thermal throttling can delay an otherwise identical dispatch.
+		for repeat := range 7 {
+			if repeat%2 == 0 {
+				one = min(one, measure(1))
+				batch = min(batch, measure(rows))
+			} else {
+				batch = min(batch, measure(rows))
+				one = min(one, measure(1))
+			}
+		}
+		if one <= 0 || batch <= 0 {
+			t.Fatalf("invalid GPU timing for M=%d", rows)
+		}
+		ratio := batch / one
+		t.Logf("M=%d %.1f µs vs M=1 %.1f µs (%.2fx)", rows, batch*1e6/count, one*1e6/count, ratio)
+		if ratio > 2 {
+			t.Errorf("M=%d cold weight projection took %.2fx the single-row time", rows, ratio)
+		}
 	}
 }
