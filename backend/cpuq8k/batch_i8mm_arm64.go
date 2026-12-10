@@ -28,7 +28,7 @@ var i8mmBatchAvailable = C.q8k_has_i8mm() != 0
 func supportsI8MMPrefillRows(rows int) bool {
 	minRows := 16
 	if runtime.GOOS == "darwin" {
-		minRows = 4
+		minRows = 2
 	}
 	return i8mmBatchAvailable && rows >= minRows && rows <= 512
 }

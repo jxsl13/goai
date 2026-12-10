@@ -135,7 +135,7 @@ func TestFallbackAndClose(t *testing.T) {
 		m     int
 		dtype tensor.Dtype
 		v     float64
-	}{{2, tensor.F32, 0.3}, {1, tensor.F64, -0.7}, {1, tensor.F32, math.NaN()}, {1, tensor.F32, math.Inf(1)}, {1, tensor.F32, math.SmallestNonzeroFloat32}, {0, tensor.F32, 0}} {
+	}{{2, tensor.F64, 0.3}, {2, tensor.F32, math.NaN()}, {1, tensor.F64, -0.7}, {1, tensor.F32, math.NaN()}, {1, tensor.F32, math.Inf(1)}, {1, tensor.F32, math.SmallestNonzeroFloat32}, {0, tensor.F32, 0}} {
 		x := tensor.New(tc.dtype, tensor.Shape{tc.m, cols})
 		if tc.m > 0 {
 			x.SetF64(tc.v, 0, 0)
