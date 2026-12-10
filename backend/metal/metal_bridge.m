@@ -12628,6 +12628,7 @@ int mtl_gpt_loss_and_grad_f32(
 @property(nonatomic, strong) NSDictionary* feeds;
 @property(nonatomic, strong) NSDictionary* results;
 @property(nonatomic, strong) id<MTLBuffer> tokenGradientIndex;
+@property(nonatomic, strong) id<MTLBuffer> touchedTokenRows;
 @property(nonatomic) int dim;
 @property(nonatomic) int seq;
 @property(nonatomic) int step;
@@ -12678,9 +12679,15 @@ static int ensure_adamw_pipeline(void) {
              "kernel void adamw_token_f32(device float* p [[buffer(0)]], device const float* sums [[buffer(1)]],\n"
              "                            device float* m [[buffer(2)]], device float* v [[buffer(3)]],\n"
              "                            constant AdamArgs& a [[buffer(4)]], device const int* rows [[buffer(5)]],\n"
-             "                            uint2 pos [[thread_position_in_grid]], uint2 grid [[threads_per_grid]]) {\n"
+             "                            device uchar* seen [[buffer(6)]], uint2 pos [[thread_position_in_grid]], uint2 grid [[threads_per_grid]]) {\n"
              "  uint i = pos.y * grid.x + pos.x;\n"
              "  int row = rows[pos.y];\n"
+             // An absent row keeps zero moments until its first gradient. Apply
+             // decay alone there. Previously touched rows still advance both moments.
+             // Keep the full recurrence for subnormal epsilons.
+             "  if (row == 0) {\n"
+             "    if (seen[pos.y] == 0 && a.eps >= 0x1p-126f) { p[i] *= a.decay; return; }\n"
+             "  } else if (pos.x == 0) { seen[pos.y] = 1; }\n"
              "  float gv = row == 0 ? 0.0f : sums[uint(row - 1) * grid.x + pos.x];\n"
              "  adam_update(p, m, v, a, i, gv);\n"
              "}\n";
@@ -12713,7 +12720,7 @@ static int encode_adamw_updates(
     MPSCommandBuffer* commandBuffer,
     NSArray* paramBuffers, NSArray* gradBuffers,
     NSArray* moment1Buffers, NSArray* moment2Buffers, NSArray* paramLengths,
-    id<MTLBuffer> tokenGradientIndex, NSUInteger dim, int nextStep, float lr, float beta1, float beta2, float epsilon, float weightDecay) {
+    id<MTLBuffer> tokenGradientIndex, id<MTLBuffer> touchedTokenRows, NSUInteger dim, int nextStep, float lr, float beta1, float beta2, float epsilon, float weightDecay) {
     id<MTLComputeCommandEncoder> encoder = [commandBuffer computeCommandEncoder];
     if (!encoder || !gAdamWPipeline) return -3;
     [encoder setComputePipelineState:gAdamWPipeline];
@@ -12744,6 +12751,7 @@ static int encode_adamw_updates(
             // Every vocabulary row still receives its AdamW update, including rows with zero gradient.
             [encoder setComputePipelineState:gIndexedAdamWPipeline];
             [encoder setBuffer:tokenGradientIndex offset:0 atIndex:5];
+            [encoder setBuffer:touchedTokenRows offset:0 atIndex:6];
             NSUInteger group = MIN(dim, MIN(threads, gIndexedAdamWPipeline.maxTotalThreadsPerThreadgroup));
             [encoder dispatchThreads:MTLSizeMake(dim, args.n / dim, 1)
                 threadsPerThreadgroup:MTLSizeMake(group, 1, 1)];
@@ -12966,7 +12974,7 @@ int mtl_vit_adamw_session_step(
         int updateStatus = encode_adamw_updates(
             commandBuffer, session.paramBuffers, session.gradBuffers,
             session.moment1Buffers, session.moment2Buffers, session.paramLengths,
-            nil, 0, nextStep, session.lr, session.beta1, session.beta2,
+            nil, nil, 0, nextStep, session.lr, session.beta1, session.beta2,
             session.epsilon, session.weightDecay);
         if (updateStatus != 0) return updateStatus;
         [commandBuffer commit];
@@ -13044,9 +13052,14 @@ uintptr_t mtl_gpt_adamw_session_new(
         if (compactRows && rowIndex && (uint64_t)vocab * dim <= UINT32_MAX && use_indexed_adamw_pipeline(dim)) {
             id<MTLBuffer> index = [gDevice newBufferWithLength:(size_t)vocab * sizeof(int32_t)
                                                        options:MTLResourceStorageModeShared];
-            if (index) {
+            id<MTLBuffer> seen = [gDevice newBufferWithLength:(size_t)vocab options:MTLResourceStorageModeShared];
+            if (index && seen) {
+                memset(seen.contents, 0, (size_t)vocab);
                 indexData = [[MPSGraphTensorData alloc] initWithMTLBuffer:index shape:@[@(vocab)] dataType:MPSDataTypeInt32];
-                if (indexData) session.tokenGradientIndex = index;
+                if (indexData) {
+                    session.tokenGradientIndex = index;
+                    session.touchedTokenRows = seen;
+                }
             }
         }
         session.lr = lr;
@@ -13185,7 +13198,7 @@ int mtl_gpt_adamw_session_step(
         int updateStatus = encode_adamw_updates(
             commandBuffer, session.paramBuffers, session.gradBuffers,
             session.moment1Buffers, session.moment2Buffers, session.paramLengths,
-            session.tokenGradientIndex, session.dim, nextStep, session.lr, session.beta1, session.beta2,
+            session.tokenGradientIndex, session.touchedTokenRows, session.dim, nextStep, session.lr, session.beta1, session.beta2,
             session.epsilon, session.weightDecay);
         if (updateStatus != 0) return updateStatus;
         [commandBuffer commit];
