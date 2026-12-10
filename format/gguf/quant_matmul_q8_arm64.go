@@ -39,7 +39,48 @@ func dequantQ8IntoNeon(dst []float32, raw []byte) {
 	dequantQ8BlocksNeon(&dst[0], &raw[0], half.F16TableBase(), &qKByteToF32Indexes[0], blocks)
 }
 
+// dotQ8TileExactNeon computes two output columns for two feature-interleaved
+// input rows. Returns the two inputs' results for each weight row in turn.
+//
+//go:noescape
+func dotQ8TileExactNeon(x *float64, raw0, raw1 *byte, f16 *float32, indexes *byte, blocks int) (a, b, c, d float32)
+
+func q8TwoInputsNeon(input []float32, weight []byte, output []float32, n, k, rowBytes int) bool {
+	if !nativeLittleEndian || n < 2 || len(input) > 1<<19 {
+		return false
+	}
+	holder := quantF64Tiler.inputs.Get().(*[]float64)
+	defer quantF64Tiler.inputs.Put(holder)
+	if cap(*holder) < len(input) {
+		*holder = make([]float64, len(input))
+	}
+	packed := (*holder)[:len(input)]
+	first, second := input[:k], input[k:]
+	for i, value := range first {
+		packed[2*i], packed[2*i+1] = float64(value), float64(second[i])
+	}
+
+	blocks := k / blockElems
+	scales, indexes := half.F16TableBase(), &qKByteToF32Indexes[0]
+	qmatmulParallelChunksAligned(n, 2*k, 2, func(lo, hi int) {
+		for column := lo; column < hi; column += 2 {
+			next := min(column+1, hi-1)
+			a, b, c, d := dotQ8TileExactNeon(&packed[0], &weight[column*rowBytes], &weight[next*rowBytes], scales, indexes, blocks)
+			output[column], output[n+column] = a, b
+			output[next], output[n+next] = c, d
+		}
+	})
+	for _, v := range output {
+		if v != v {
+			// The scalar path defines which NaN payload survives.
+			return false
+		}
+	}
+	return true
+}
+
 func init() {
 	q8FusedDecodeM1 = q8FusedDecodeM1Neon
 	dequantQ8Into0 = dequantQ8IntoNeon
+	q8TwoInputsNative = q8TwoInputsNeon
 }

@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/jxsl13/goai/internal/half"
+	"github.com/jxsl13/goai/tensor"
 )
 
 func scalarQ8RowReference(x []float32, raw []byte) float32 {
@@ -80,6 +81,46 @@ func TestDotQ8RowNeonMatchesScalarAndPreservesInputs(t *testing.T) {
 		t.Fatalf("maximum scalar-relative error=%g exceeds 1e-4", maxRelativeError)
 	}
 	t.Logf("maximum scalar-relative error across 100 raw-row trials: %.9g", maxRelativeError)
+}
+
+func TestQMatMulQ8TwoInputsExact(t *testing.T) {
+	random := rand.New(rand.NewSource(20261210))
+	for _, shape := range [][2]int{{2, 32}, {37, 96}, {513, 512}, {32, 2048}} {
+		n, k := shape[0], shape[1]
+		stride := k / blockElems * 34
+		input := make([]float32, 2*k)
+		weight := make([]byte, n*stride)
+		for i := range input {
+			input[i] = float32(math.Ldexp(random.NormFloat64(), random.Intn(80)-40))
+		}
+		_, _ = random.Read(weight)
+		for offset := 0; offset < len(weight); offset += 34 {
+			scale := binary.LittleEndian.Uint16(weight[offset:])
+			if scale&0x7c00 == 0x7c00 {
+				binary.LittleEndian.PutUint16(weight[offset:], scale&^0x4000)
+			}
+		}
+		got, err := QMatMul(tensor.WrapFloat32(tensor.Shape{2, k}, input), weight, Q8_0, n, k)
+		if err != nil {
+			t.Fatal(err)
+		}
+		values := got.Storage().F32()
+		for row := range 2 {
+			for column := range n {
+				want := scalarQ8RowReference(input[row*k:][:k], weight[column*stride:][:stride])
+				if value := values[row*n+column]; math.Float32bits(value) != math.Float32bits(want) {
+					t.Fatalf("%dx%d row %d column %d: got %g, want %g", n, k, row, column, value, want)
+				}
+			}
+		}
+	}
+
+	const k = blockElems
+	input, weight, output := make([]float32, 2*k), make([]byte, 2*34), make([]float32, 2*2)
+	binary.LittleEndian.PutUint16(weight, 0x7e01)
+	if q8TwoInputsNeon(input, weight, output, 2, k, 34) {
+		t.Fatal("Q8 tile returned success for a NaN result")
+	}
 }
 
 func BenchmarkDotQ8RowARM64(b *testing.B) {
