@@ -71,17 +71,6 @@ kernel void route_experts(device const float *logits [[buffer(0)]],
     }
 }
 
-kernel void activate_experts(device const float *gateUp [[buffer(0)]],
-                             device float *active [[buffer(1)]],
-                             constant uint &hidden [[buffer(2)]],
-                             uint i [[thread_position_in_grid]]) {
-    uint slot = i / hidden;
-    uint feature = i % hidden;
-    ulong base = ulong(slot) * 2 * hidden + feature;
-    float gate = gateUp[base];
-    active[i] = (gate / (1.0f + exp(-gate))) * gateUp[base + hidden];
-}
-
 kernel void accumulate_experts(device const float *outputs [[buffer(0)]],
                                device const float *weights [[buffer(1)]],
                                device float *residual [[buffer(2)]],

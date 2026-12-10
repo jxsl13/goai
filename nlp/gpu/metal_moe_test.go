@@ -15,6 +15,7 @@ import (
 	_ "github.com/jxsl13/goai/backend/ref"
 	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/nlp"
+	"github.com/jxsl13/goai/nn"
 )
 
 func TestQuantMixtralMetalReportsIndexedDecode(t *testing.T) {
@@ -42,18 +43,19 @@ func TestQuantMixtralMetalReportsIndexedDecode(t *testing.T) {
 	defer model.Close()
 	// Exact ties in the first router exercise expert-index tie breaking.
 	clear(model.Blocks[0].MoE.Router.Storage().F32())
-	// Use a mixed down bank to cover indexed Q6_K alongside grouped Q4_K.
+	// Cover indexed Q6_K gate/up against a Q4_K down projection alongside the grouped Q4_K layer.
 	for _, expert := range model.Blocks[1].MoE.Experts {
-		w := expert.Down
-		decoded, err := gguf.Dequantize(w.Weight, w.QT, w.In*w.Out)
-		if err != nil {
-			t.Fatal(err)
+		for _, w := range []*nn.QuantLinear{expert.Gate, expert.Up} {
+			decoded, err := gguf.Dequantize(w.Weight, w.QT, w.In*w.Out)
+			if err != nil {
+				t.Fatal(err)
+			}
+			w.Weight, err = gguf.Quantize(decoded, gguf.Q6_K)
+			if err != nil {
+				t.Fatal(err)
+			}
+			w.QT = gguf.Q6_K
 		}
-		w.Weight, err = gguf.Quantize(decoded, gguf.Q6_K)
-		if err != nil {
-			t.Fatal(err)
-		}
-		w.QT = gguf.Q6_K
 	}
 
 	dec, err := NewQuantMixtralMetal(model)
