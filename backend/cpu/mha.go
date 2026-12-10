@@ -11,8 +11,10 @@ import (
 	"github.com/jxsl13/goai/tensor"
 )
 
-// A prepared decoder can provide head-major keys and the stride between heads.
-type packDecodeKeys func([]float32, mhaGeo) ([]float32, int)
+const decodeKeyBlockRows = 256
+
+// Packed blocks contain decodeKeyBlockRows rows in head-major order.
+type packDecodeKeys func([]float32, mhaGeo) [][]float32
 
 func mhaKernelCPU(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs) ([]*tensor.Tensor, error) {
 	return mhaForwardCPU(ctx, in, attrs, nil)
