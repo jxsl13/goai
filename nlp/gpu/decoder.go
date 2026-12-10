@@ -451,6 +451,10 @@ func logitsForRows(ops backendOps, resident buffer, residentRows int, overflow *
 // newDecoderCommon sets the geometry, RoPE frequencies and scratch buffers shared by the f32 and
 // quantized constructors.
 func newDecoderCommon(cfg nlp.LlamaConfig, tokEmb *tensor.Tensor, ops backendOps) (*Decoder, error) {
+	return newDecoderWithHeadDim(cfg, tokEmb, ops, 0)
+}
+
+func newDecoderWithHeadDim(cfg nlp.LlamaConfig, tokEmb *tensor.Tensor, ops backendOps, headDim int) (*Decoder, error) {
 	d := &Decoder{
 		ops: ops,
 		d:   cfg.Dim, h: cfg.Heads, kvH: cfg.KVHeads, hidden: cfg.Hidden, v: cfg.Vocab,
@@ -460,11 +464,14 @@ func newDecoderCommon(cfg nlp.LlamaConfig, tokEmb *tensor.Tensor, ops backendOps
 	if d.kvH <= 0 {
 		d.kvH = d.h
 	}
-	if d.h <= 0 || d.d%d.h != 0 {
+	if d.h <= 0 || (headDim == 0 && d.d%d.h != 0) {
 		return nil, fmt.Errorf("nlp/gpu(%s): dim %d not divisible by heads %d", ops.name, d.d, d.h)
 	}
-	d.dk = d.d / d.h
-	d.qDim = d.h * d.dk // = d.d for standard models; decoupled-head_dim constructors (Gemma) override
+	if headDim == 0 {
+		headDim = d.d / d.h
+	}
+	d.dk = headDim
+	d.qDim = d.h * d.dk
 	d.kvDim = d.kvH * d.dk
 	d.half = d.dk / 2
 	d.rotaryDim = d.dk // full RoPE by default; partial-rotary constructors override before allocScratch
@@ -1245,9 +1252,9 @@ func (d *Decoder) ropeQK(r recorder, partial partialRotaryRecorder, qkv, inv buf
 		return nil
 	}
 	if d.rotaryDim < d.dk {
-		return partial.RoPEPartialPair(qkv, inv, seq, stride, d.h, 0, d.kvH, d.d, d.dk, d.rotaryDim, pos, d.posDiv)
+		return partial.RoPEPartialPair(qkv, inv, seq, stride, d.h, 0, d.kvH, d.qDim, d.dk, d.rotaryDim, pos, d.posDiv)
 	}
-	return r.RoPEPair(qkv, inv, seq, stride, d.h, 0, d.kvH, d.d, d.dk, d.half, pos, d.posDiv)
+	return r.RoPEPair(qkv, inv, seq, stride, d.h, 0, d.kvH, d.qDim, d.dk, d.half, pos, d.posDiv)
 }
 
 // release frees one lazily owned activation generation. Resident scratch is tracked in Decoder.all
@@ -3211,17 +3218,17 @@ func newGPTNeoXDecoder(m *nlp.GPTNeoX, ops backendOps) (*Decoder, error) {
 // projection as a RESIDENT quantized weight consumed by the record-mode QMatMulResident (§T415).
 // The optional compact Metal cache layouts support specialized head widths.
 func newQuantDecoder(m *nlp.QuantLlama, ops backendOps) (*Decoder, error) {
-	return newQuantizedTransformer(m.Config, m.TokEmb, m.Norm, m.Out, len(m.Blocks), ops,
+	return newQuantizedTransformer(m.Config, m.TokEmb, m.Norm, m.Out, len(m.Blocks), 0, ops,
 		func(i int) (nlp.QuantBlock, *nlp.QuantMoE) { return *m.Blocks[i], nil })
 }
 
 func newQuantizedTransformer(cfg nlp.LlamaConfig, embedding *tensor.Tensor, norm *nn.RMSNorm,
-	out *nn.QuantLinear, layers int, ops backendOps, layer func(int) (nlp.QuantBlock, *nlp.QuantMoE),
+	out *nn.QuantLinear, layers, headDim int, ops backendOps, layer func(int) (nlp.QuantBlock, *nlp.QuantMoE),
 ) (*Decoder, error) {
 	if ops.uploadQWeight == nil {
 		return nil, fmt.Errorf("nlp/gpu(%s): backend has no resident quantized upload", ops.name)
 	}
-	d, derr := newDecoderCommon(cfg, embedding, ops)
+	d, derr := newDecoderWithHeadDim(cfg, embedding, ops, headDim)
 	if derr != nil {
 		return nil, derr
 	}

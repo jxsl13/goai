@@ -16,6 +16,7 @@ import (
 	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/nlp"
 	"github.com/jxsl13/goai/nn"
+	"github.com/jxsl13/goai/tensor"
 )
 
 func TestQuantMixtralMetalReportsIndexedDecode(t *testing.T) {
@@ -148,6 +149,15 @@ func TestQuantMixtralMetalReportsIndexedDecode(t *testing.T) {
 }
 
 func TestQuantMixtralMetalMappedGGUF(t *testing.T) {
+	testQuantMoEMetalMappedGGUF(t, false)
+}
+
+func TestQuantQwen3MoEMetalMappedGGUF(t *testing.T) {
+	testQuantMoEMetalMappedGGUF(t, true)
+}
+
+func testQuantMoEMetalMappedGGUF(t *testing.T, qwen3 bool) {
+	t.Helper()
 	if !metal.Available() || !strings.HasPrefix(metal.DeviceName(), "Apple") {
 		t.Skip("requires Apple Metal")
 	}
@@ -157,6 +167,39 @@ func TestQuantMixtralMetalMappedGGUF(t *testing.T) {
 		t.Fatal(err)
 	}
 	meta, tensors := nlp.MixtralToGGUF(m)
+	load, open := nlp.QuantMixtralFromMappedGGUF, NewQuantMixtralMetalFromGGUF
+	if qwen3 {
+		for key, value := range meta {
+			if suffix, ok := strings.CutPrefix(key, "llama."); ok {
+				meta["qwen3moe."+suffix] = value
+				delete(meta, key)
+			}
+		}
+		meta["general.architecture"] = "qwen3moe"
+		meta["qwen3moe.expert_feed_forward_length"] = uint32(m.Config.Hidden)
+		meta["qwen3moe.attention.key_length"] = uint32(128)
+		meta["qwen3moe.attention.value_length"] = uint32(128)
+		meta["qwen3moe.rope.dimension_count"] = uint32(128)
+		matrix := func(rows, cols int, phase float64) *tensor.Tensor {
+			data := make([]float32, rows*cols)
+			for i := range data {
+				data[i] = float32(math.Sin(float64(i)*0.031+phase)) * 0.03
+			}
+			return tensor.WrapFloat32(tensor.Shape{rows, cols}, data)
+		}
+		tensors["blk.0.attn_q.weight"] = matrix(512, 256, 1)
+		tensors["blk.0.attn_k.weight"] = matrix(256, 256, 2)
+		tensors["blk.0.attn_v.weight"] = matrix(256, 256, 3)
+		tensors["blk.0.attn_output.weight"] = matrix(256, 512, 4)
+		for _, name := range []string{"blk.0.attn_q_norm.weight", "blk.0.attn_k_norm.weight"} {
+			gain := make([]float32, 128)
+			for i := range gain {
+				gain[i] = 0.75 + float32(i)/256
+			}
+			tensors[name] = tensor.WrapFloat32(tensor.Shape{128}, gain)
+		}
+		load, open = nlp.QuantQwen3MoEFromMappedGGUF, NewQuantQwen3MoEMetalFromGGUF
+	}
 	types := make(map[string]gguf.QuantType)
 	for name, tensor := range tensors {
 		if tensor.Ndim() >= 2 && name != "token_embd.weight" && !strings.HasSuffix(name, "ffn_gate_inp.weight") {
@@ -180,7 +223,7 @@ func TestQuantMixtralMetalMappedGGUF(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer raw.Close()
-	model, err := nlp.QuantMixtralFromMappedGGUF(raw)
+	model, err := load(raw)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,7 +237,7 @@ func TestQuantMixtralMetalMappedGGUF(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer uploaded.Release()
-	mapped, err := NewQuantMixtralMetalFromGGUF(raw, 48)
+	mapped, err := open(raw, 48)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,5 +256,30 @@ func TestQuantMixtralMetalMappedGGUF(t *testing.T) {
 	}
 	if !slices.Equal(got, want) {
 		t.Fatal("mapped and uploaded experts produced different logits")
+	}
+	if qwen3 {
+		if mapped.qDim != 512 || mapped.dk != 128 || mapped.kvStorage != kvF16 {
+			t.Fatalf("Qwen3-MoE Metal geometry: query width %d, head width %d, cache %d", mapped.qDim, mapped.dk, mapped.kvStorage)
+		}
+		withNext := append(prompt, 32)
+		cpu, _ := backend.Get(backend.CPU)
+		ref, err := model.Forward(backend.NewContext().WithBackend(cpu), withNext)
+		if err != nil {
+			t.Fatal(err)
+		}
+		next, err := mapped.Step(32, len(prompt))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := ref.Storage().F32()
+		var error2, magnitude2 float64
+		for i, value := range append(got, next...) {
+			delta := float64(value - want[i])
+			error2 += delta * delta
+			magnitude2 += float64(want[i] * want[i])
+		}
+		if nrmse := math.Sqrt(error2 / magnitude2); math.IsNaN(nrmse) || nrmse > 0.003 {
+			t.Fatalf("Qwen3-MoE Metal prefill and decode NRMSE: %g", nrmse)
+		}
 	}
 }
