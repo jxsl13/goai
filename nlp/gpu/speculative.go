@@ -82,7 +82,7 @@ func SpeculativeGenerate(target, draft Stepper, prompt []int, maxNew, lookahead 
 				return nil, stats, err
 			}
 			if greedy {
-				window = append(window, argmaxF32(lg))
+				window = append(window, sampling.Argmax(lg))
 				continue
 			}
 			q := speculativeDist(s, lg)
@@ -138,7 +138,7 @@ func verifyWindow(s *nlp.Sampler, logits []float32, vocab int, draft [][]float64
 func verifyGreedyWindow(logits []float32, vocab int, guesses []int) []int {
 	accepted := make([]int, 0, len(guesses)+1)
 	for i := range len(guesses) + 1 {
-		token := argmaxF32(logits[i*vocab : (i+1)*vocab])
+		token := sampling.Argmax(logits[i*vocab : (i+1)*vocab])
 		accepted = append(accepted, token)
 		if i < len(guesses) && token != guesses[i] {
 			break

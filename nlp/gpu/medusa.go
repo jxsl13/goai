@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 
+	"github.com/jxsl13/goai/internal/sampling"
 	"github.com/jxsl13/goai/nlp"
 	"github.com/jxsl13/goai/tensor"
 )
@@ -172,7 +173,7 @@ func MedusaGenerate(dec HiddenStepper, heads *nlp.MedusaHeads, prompt []int, max
 		// greedy bonus after the last verified position, then draft the next round's
 		// proposals from that position's hidden row (head k predicts offset +2+k, i.e.
 		// the tokens FOLLOWING the bonus — the §T419 lead convention keeps this exact).
-		bonus := argmaxF32(vlog[m*v : (m+1)*v])
+		bonus := sampling.Argmax(vlog[m*v : (m+1)*v])
 		emit := append(append([]int(nil), window[1:1+m]...), bonus)
 		if rem := maxNew - gen; len(emit) > rem {
 			emit = emit[:rem]
@@ -214,19 +215,6 @@ func headArgmax(hidden []float32, w *tensor.Tensor) int {
 	for v, s := range acc {
 		if s > bestV {
 			best, bestV = v, s
-		}
-	}
-	return best
-}
-
-func argmaxF32(x []float32) int {
-	if len(x) == 0 {
-		return 0
-	}
-	best, value := 0, x[0]
-	for i, candidate := range x[1:] {
-		if candidate > value {
-			best, value = i+1, candidate
 		}
 	}
 	return best

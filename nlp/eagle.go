@@ -5,6 +5,7 @@ import (
 	"math/rand/v2"
 
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/internal/sampling"
 	"github.com/jxsl13/goai/nn"
 	"github.com/jxsl13/goai/tensor"
 )
@@ -391,7 +392,7 @@ func EagleGenerate(base *GPT, head *EagleHead, prompt []int, maxNew, draftLen in
 		if err != nil {
 			return nil, stats, err
 		}
-		tok := argmax(rowAt(lg, 0))
+		tok := sampling.Argmax(rowAt(lg, 0))
 		cand := []int{tok}
 		// 2. feature-level autoregressive draft chain.
 		for len(cand) < min(1+draftLen, room) {
@@ -405,7 +406,7 @@ func EagleGenerate(base *GPT, head *EagleHead, prompt []int, maxNew, draftLen in
 			if lg, err = exec1(ctx, backend.OpMatMul, nil, f, base.Head); err != nil {
 				return nil, stats, err
 			}
-			tok = argmax(rowAt(lg, 0))
+			tok = sampling.Argmax(rowAt(lg, 0))
 			cand = append(cand, tok)
 		}
 		stats.Proposed += len(cand) - 1
@@ -417,7 +418,7 @@ func EagleGenerate(base *GPT, head *EagleHead, prompt []int, maxNew, draftLen in
 		}
 		a := 0 // accepted candidates: longest prefix matching the base's greedy walk
 		for j := range cand {
-			if cand[j] != argmax(rowAt(vlog, len(out)+j-1)) {
+			if cand[j] != sampling.Argmax(rowAt(vlog, len(out)+j-1)) {
 				break
 			}
 			a++
@@ -429,7 +430,7 @@ func EagleGenerate(base *GPT, head *EagleHead, prompt []int, maxNew, draftLen in
 		if a < room {
 			// bonus/correction: the base's greedy token after the accepted prefix,
 			// read from the verification pass — a round always advances ≥ 1 token.
-			emit = append(emit, argmax(rowAt(vlog, len(out)+a-1)))
+			emit = append(emit, sampling.Argmax(rowAt(vlog, len(out)+a-1)))
 		}
 		out = append(out, emit...)
 	}

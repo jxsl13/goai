@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/internal/sampling"
 	"github.com/jxsl13/goai/internal/simd"
 	"github.com/jxsl13/goai/tensor"
 )
@@ -501,19 +502,6 @@ func NewSampler(seed uint64, opts ...SamplerOption) *Sampler {
 // decoding's residual/bonus draws — never hit a nil rng; the greedy outcome stays
 // deterministic regardless.
 func Greedy() *Sampler { return &Sampler{Temperature: 0, rng: rand.New(rand.NewPCG(0, 0x5a3d))} }
-
-func argmax[T float32 | float64](x []T) int {
-	if len(x) == 0 {
-		return 0
-	}
-	best, value := 0, x[0]
-	for i, candidate := range x[1:] {
-		if candidate > value {
-			best, value = i+1, candidate
-		}
-	}
-	return best
-}
 
 // kthLargest returns the k-th largest value in vals (k in [1, len(vals)]),
 // permuting vals in place — pass a scratch COPY. It is quickselect with a
@@ -1136,7 +1124,7 @@ func (s *Sampler) discardDraws(n int) {
 // RNG seeded lazily here — see the Sampler type doc for what that costs you.
 func (s *Sampler) Sample(logits []float64) int {
 	if s.Temperature <= 0 {
-		return argmax(logits) // greedy: deterministic, no rng draw
+		return sampling.Argmax(logits) // greedy: deterministic, no rng draw
 	}
 	rng := s.source() // materialize BEFORE applyXTC, which draws from it too
 	// Pooled distribution buffer: probs is consumed by the draw below and never
@@ -1168,7 +1156,7 @@ func (s *Sampler) Sample(logits []float64) int {
 			return i
 		}
 	}
-	return argmax(probs) // degenerate input (empty or no positive mass)
+	return sampling.Argmax(probs) // degenerate input (empty or no positive mass)
 }
 
 // source returns the sampler's RNG, seeding it on first use when the Sampler was
@@ -1255,7 +1243,7 @@ func (s *Sampler) Dist(logits []float64) []float64 {
 	if s.Temperature <= 0 {
 		d := make([]float64, len(logits))
 		if len(logits) > 0 {
-			d[argmax(logits)] = 1
+			d[sampling.Argmax(logits)] = 1
 		}
 		return d
 	}
@@ -1383,7 +1371,7 @@ func (s *Sampler) distInto(dst, logits []float64) []float64 {
 	// explicit guard is what keeps the distribution a valid one-hot instead of an
 	// all-zero vector normalized into NaN (§B73).
 	if s.MinP > 0 && len(dst) > 0 { // len guard: dst[top] on an empty vocab
-		top := argmax(dst)
+		top := sampling.Argmax(dst)
 		truncateAboveKeeping(dst, s.MinP*dst[top], top)
 	}
 
@@ -1416,7 +1404,7 @@ func (s *Sampler) distInto(dst, logits []float64) []float64 {
 // truncateAbove zeroes every probability below thresh, always keeping the arg-max so
 // at least one token survives (min_tokens_to_keep=1), then renormalizes.
 func truncateAbove(probs []float64, thresh float64) {
-	truncateAboveKeeping(probs, thresh, argmax(probs))
+	truncateAboveKeeping(probs, thresh, sampling.Argmax(probs))
 }
 
 // truncateAboveKeeping is truncateAbove with the survivor index supplied by the
@@ -1465,9 +1453,9 @@ func sampleToken(s TokenSampler, t *tensor.Tensor, history []int) int {
 		end := start + t.Shape()[1]
 		switch t.Dtype() {
 		case tensor.F32:
-			return argmax(t.Storage().F32()[start:end])
+			return sampling.Argmax(t.Storage().F32()[start:end])
 		case tensor.F64:
-			return argmax(t.Storage().F64()[start:end])
+			return sampling.Argmax(t.Storage().F64()[start:end])
 		}
 	}
 	return s.SampleWithHistory(rowLogits(t), history)

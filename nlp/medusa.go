@@ -6,6 +6,7 @@ import (
 	"math/rand/v2"
 
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/internal/sampling"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -203,13 +204,13 @@ func MedusaGenerate(model *GPT, heads *MedusaHeads, prompt []int, maxNew int, ep
 		if err != nil {
 			return nil, stats, err
 		}
-		cand := []int{argmax(rowAt(mature[0], 0))} // base greedy token, always emitted
+		cand := []int{sampling.Argmax(rowAt(mature[0], 0))} // base greedy token, always emitted
 		hl, err := heads.Logits(ctx, lastRow[0])
 		if err != nil {
 			return nil, stats, err
 		}
 		for _, l := range hl {
-			cand = append(cand, argmax(rowAt(l, 0)))
+			cand = append(cand, sampling.Argmax(rowAt(l, 0)))
 		}
 		room := min(maxNew-(len(out)-len(prompt)), model.Config.Ctx-len(out))
 		if len(cand) > room {

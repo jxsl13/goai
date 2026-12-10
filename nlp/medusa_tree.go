@@ -5,6 +5,7 @@ import (
 	"math"
 
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/internal/sampling"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -121,7 +122,7 @@ func MedusaGenerateTree(model *GPT, heads *MedusaHeads, prompt []int, maxNew int
 		if err != nil {
 			return nil, stats, err
 		}
-		greedy := argmax(rowAt(mature, 0))
+		greedy := sampling.Argmax(rowAt(mature, 0))
 		hl, err := heads.Logits(ctx, lastRow)
 		if err != nil {
 			return nil, stats, err
