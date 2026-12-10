@@ -33,12 +33,6 @@ func TestGPTCrossEntropyGradIntoLogitsMatchesSeparateOps(t *testing.T) {
 				t.Fatal(err)
 			}
 			gotLoss := std.GPTCrossEntropyGradIntoLogits(ctx, logits, targets)
-			if dtype == tensor.F32 && f32NativeKernels {
-				if gotLoss != nil {
-					t.Fatal("expected experimental float32 dispatch to stay on its existing path")
-				}
-				return
-			}
 			if gotLoss == nil || math.Float64bits(gotLoss.AtF64()) != math.Float64bits(wantLoss[0].AtF64()) {
 				t.Fatalf("loss = %v, want %v", gotLoss, wantLoss[0])
 			}

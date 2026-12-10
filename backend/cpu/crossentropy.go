@@ -135,7 +135,12 @@ func crossEntropyBackwardKernelCPU(ctx *backend.Context, in []*tensor.Tensor, at
 		tis[i] = int(tg.AtF64(i))
 	}
 	scale := float32(gv / float64(b))
-	q0 := eps / float32(c)
+	gradient := crossEntropyGradScaleF32{
+		scale:     scale,
+		smoothing: eps,
+		uniform:   eps / float32(c),
+		zLoss:     zl,
+	}
 	parallelWork(b, 8*c, func(lo, hi int) {
 		//perfscan:ignore PS3044,PS4002 rows write disjoint dz rows; no shared-slot reduction, already parallel | math.Log one-per-row (zl branch); ex
 		for i := lo; i < hi; i++ {
@@ -143,24 +148,30 @@ func crossEntropyBackwardKernelCPU(ctx *backend.Context, in []*tensor.Tensor, at
 			dr := dzs[i*c : (i+1)*c : (i+1)*c]
 			m := rowMaxF32(zr)             // AVX2/NEON SIMD, scalar −Inf-start reduction elsewhere
 			sum := vexpRowToF32(dr, zr, m) // dr[j] = exp(z−m), reused as p below
-			inv := 1 / sum
-			var lseTerm float32
-			if zl != 0 {
-				lseTerm = float32(2 * zl * (float64(m) + math.Log(float64(sum))))
-			}
-			ti := tis[i]
-			// dr holds e=exp(z−m). Common gradient scale·(p·(1+lseTerm) − q0), p=e·inv, is the
-			// affine e·k1 − k2 (k1=inv·scale·(1+lseTerm), k2=scale·q0) applied 8-wide; the target
-			// column then subtracts scale·(1−eps) (its q carries the extra 1−eps).
-			k1 := inv * scale * (1 + lseTerm)
-			k2 := scale * q0
-			axpbRowF32(dr, k1, -k2)
-			if ti >= 0 && ti < c {
-				dr[ti] -= scale * (1 - eps)
-			}
+			gradient.apply(dr, tis[i], m, sum)
 		}
 	})
 	return []*tensor.Tensor{dz}, nil
+}
+
+type crossEntropyGradScaleF32 struct {
+	scale, smoothing, uniform float32
+	zLoss                     float64
+}
+
+// apply converts exp(logits - max) into the cross-entropy gradient in place.
+func (g crossEntropyGradScaleF32) apply(row []float32, target int, maximum, sum float32) {
+	inv := 1 / sum
+	var lseTerm float32
+	if g.zLoss != 0 {
+		lseTerm = float32(2 * g.zLoss * (float64(maximum) + math.Log(float64(sum))))
+	}
+	k1 := inv * g.scale * (1 + lseTerm)
+	k2 := g.scale * g.uniform
+	axpbRowF32(row, k1, -k2)
+	if target >= 0 && target < len(row) {
+		row[target] -= g.scale * (1 - g.smoothing)
+	}
 }
 
 func init() {
