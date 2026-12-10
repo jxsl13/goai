@@ -89,3 +89,44 @@ func ExampleDSAAttention() {
 	fmt.Println(out.Shape())
 	// Output: (6, 4)
 }
+
+func TestDSACausalSelectionWithStridedIndexes(t *testing.T) {
+	const seq, dim = 7, 2
+	q := tensor.New(tensor.F32, tensor.Shape{seq, dim})
+	k := tensor.New(tensor.F32, q.Shape())
+	v := tensor.New(tensor.F32, q.Shape())
+	index := func() *tensor.Tensor {
+		backing := tensor.New(tensor.F16, tensor.Shape{dim, seq + 1})
+		trimmed, err := backing.Slice(1, 1, seq+1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows, err := trimmed.Transpose(0, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rows
+	}
+	qi, ki := index(), index()
+	for i := range seq {
+		qi.SetF64(1, i, 0)
+		ki.SetF64(float64(i+1), i, 0)
+		v.SetF64(float64(2*i), i, 0)
+		v.SetF64(float64(-2*i), i, 1)
+	}
+	for _, topK := range []int{1, 3, seq + 1} {
+		got, err := nn.DSAAttention(q, k, v, qi, ki, []float64{1}, 1, topK, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range seq {
+			// Increasing index scores select the most recent visible tokens.
+			// Zero attention logits make their weights equal.
+			first := max(0, i-topK+1)
+			want := float64(first + i)
+			if got.AtF64(i, 0) != want || got.AtF64(i, 1) != -want {
+				t.Fatalf("topK=%d row=%d: got [%g %g], want [%g %g]", topK, i, got.AtF64(i, 0), got.AtF64(i, 1), want, -want)
+			}
+		}
+	}
+}
