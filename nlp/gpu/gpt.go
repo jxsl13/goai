@@ -290,8 +290,12 @@ func (d *GPTDecoder) batchEmbedHost(rows int) []float32 {
 	return d.embedBatchHost[:need]
 }
 
-// stepInto records one token at absolute position pos and leaves its logits resident.
-func (d *GPTDecoder) stepInto(token, pos int) error {
+func (d *GPTDecoder) stepCache(token, pos int) error {
+	return d.stepInto(token, pos, false)
+}
+
+// stepInto records one token at absolute position pos and optionally projects its logits.
+func (d *GPTDecoder) stepInto(token, pos int, logits bool) error {
 	if pos < 0 || pos >= d.maxLen {
 		return fmt.Errorf("nlp/gpu(%s): gpt pos %d out of [0,%d)", d.ops.name, pos, d.maxLen)
 	}
@@ -316,8 +320,9 @@ func (d *GPTDecoder) stepInto(token, pos int) error {
 	if err != nil {
 		return err
 	}
+	defer r.Free()
 	D, H, dk := d.d, d.h, d.dk
-	for _, b := range d.blocks {
+	for i, b := range d.blocks {
 		e := r.LayerNorm(s.dx, b.g1, b.b1, s.xn, 1, D, d.eps)
 		qBuf := s.q
 		if d.ops.fusedF32QKV {
@@ -336,6 +341,12 @@ func (d *GPTDecoder) stepInto(token, pos int) error {
 				r.Blit(s.v_, 0, b.vC, pos*D, D),
 			)
 		}
+		if !logits && i == len(d.blocks)-1 {
+			if e != nil {
+				return e
+			}
+			return r.Finish()
+		}
 		e = firstErr(e,
 			r.MHA(qBuf, b.kC, b.vC, s.attn, 1, pos+1, D, H, H, dk, 1, 0, d.scale),
 			d.recordAttentionResidual(r, b, s, 1),
@@ -345,7 +356,6 @@ func (d *GPTDecoder) stepInto(token, pos int) error {
 			d.recordFFNResidual(r, b, s, 1),
 		)
 		if e != nil {
-			r.Free()
 			return e
 		}
 	}
@@ -354,10 +364,8 @@ func (d *GPTDecoder) stepInto(token, pos int) error {
 		d.head.record(r, s.xn, d.logits.b, 1),
 		r.Finish(),
 	); e != nil {
-		r.Free()
 		return e
 	}
-	r.Free()
 	return nil
 }
 
@@ -367,7 +375,7 @@ func (d *GPTDecoder) StepInto(token, pos int, out []float32) error {
 	if len(out) != d.v {
 		return fmt.Errorf("nlp/gpu(%s): gpt StepInto output length %d != vocab %d", d.ops.name, len(out), d.v)
 	}
-	if err := d.stepInto(token, pos); err != nil {
+	if err := d.stepInto(token, pos, true); err != nil {
 		return err
 	}
 	return d.logits.b.DownloadF32(out)
@@ -375,7 +383,7 @@ func (d *GPTDecoder) StepInto(token, pos int, out []float32) error {
 
 // Step advances the decoder by one token at absolute position pos and returns newly allocated logits.
 func (d *GPTDecoder) Step(token, pos int) ([]float32, error) {
-	if err := d.stepInto(token, pos); err != nil {
+	if err := d.stepInto(token, pos, true); err != nil {
 		return nil, err
 	}
 	out := make([]float32, d.v)

@@ -3508,6 +3508,10 @@ func (d *Decoder) stepInto(token, pos int) error {
 	return d.stepIntoWithLogits(token, pos, true, true)
 }
 
+func (d *Decoder) stepCache(token, pos int) error {
+	return d.stepIntoWithLogits(token, pos, false, false)
+}
+
 func (d *Decoder) stepIntoWithLogits(token, pos int, logits, nextLogits bool) error {
 	if pos < 0 || pos >= d.maxLen {
 		return fmt.Errorf("nlp/gpu(%s): pos %d out of [0,%d)", d.ops.name, pos, d.maxLen)
