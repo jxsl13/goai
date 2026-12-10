@@ -7169,11 +7169,11 @@ static NSString* const kQMatMulQ4KSource =
      "  }\n"
      "  O[mi*N+ni]=acc;\n"
      "}\n"
-     "inline void q4k_dot_rows(device const float* y, device const uchar* W,\n"
-     "                            device float* out, int K, int N, int firstRow, ushort lane) {\n"
+     "inline float2 q4k_dot_rows(device const float* y, device const uchar* W,\n"
+     "                            int K, int N, int firstRow, ushort lane) {\n"
      "  constexpr short rowsPerSimd=2;\n"
      "  constexpr ushort mask1=0x3f3f, mask2=0x0f0f, mask3=0xc0c0;\n"
-     "  if (firstRow>=N) return;\n"
+     "  if (firstRow>=N) return float2(0);\n"
      "  int nb=K/256, rowBytes=nb*144;\n"
      "  short ix=lane/8, it=lane%8, iq=it/4, ir=it%4;\n"
      "  device const block_q4_K* weights=(device const block_q4_K*)(W+firstRow*rowBytes);\n"
@@ -7203,8 +7203,7 @@ static NSString* const kQMatMulQ4KSource =
      "    }\n"
      "    y4+=4*256;\n"
      "  }\n"
-     "  for(short row=0;row<rowsPerSimd&&firstRow+row<N;row++){ float total=simd_sum(sums[row]);\n"
-     "    if(lane==0) out[firstRow+row]=total; }\n"
+     "  return float2(simd_sum(sums[0]),simd_sum(sums[1]));\n"
      "}\n"
      "kernel void qmatmul_q4k_cooperative(device const float* X [[buffer(0)]],\n"
      "    device const uchar* W [[buffer(1)]], device float* O [[buffer(2)]],\n"
@@ -7212,21 +7211,30 @@ static NSString* const kQMatMulQ4KSource =
      "    ushort lane [[thread_index_in_simdgroup]], ushort simd [[simdgroup_index_in_threadgroup]]) {\n"
      "  int M=P[0], K=P[1], N=P[2], row=(int)group.y;\n"
      "  if (row>=M) return;\n"
-     "  q4k_dot_rows(X+row*K,W,O+row*N,K,N,4*(int)group.x+2*simd,lane);\n"
+     "  int col=4*(int)group.x+2*simd;\n"
+     "  float2 sum=q4k_dot_rows(X+row*K,W,K,N,col,lane);\n"
+     "  if(lane==0){ if(col<N) O[row*N+col]=sum.x; if(col+1<N) O[row*N+col+1]=sum.y; }\n"
      "}\n"
      "kernel void qmatmul_q4k_indexed(device const float* X [[buffer(0)]],\n"
      "    device const uchar* W [[buffer(1)]], device const uchar* up [[buffer(2)]],\n"
      "    device float* O [[buffer(3)]], device const uint* expert [[buffer(4)]],\n"
      "    constant uint* P [[buffer(5)]], uint2 group [[threadgroup_position_in_grid]],\n"
      "    ushort lane [[thread_index_in_simdgroup]], ushort simd [[simdgroup_index_in_threadgroup]]) {\n"
-     "  uint K=P[0], N=P[1], topK=P[2], pair=P[3], inputIsRouted=P[4];\n"
-     "  uint slot=group.y, col=4*group.x+2*simd;\n"
-     "  bool second=col>=N;\n"
-     "  device const uchar* bank=second ? up : W;\n"
-     "  uint inputRow=inputIsRouted ? slot : slot/topK;\n"
+     "  threadgroup float2 projectedUp;\n"
+     "  uint K=P[0], N=P[1], topK=P[2], pair=P[3], slot=group.y;\n"
+     "  uint col=pair ? 2*group.x : 4*group.x+2*simd;\n"
+     "  device const uchar* bank=pair && simd==1 ? up : W;\n"
      "  ulong stride=ulong(K/256)*N*144;\n"
-     "  q4k_dot_rows(X+ulong(inputRow)*K,bank+stride*expert[slot],\n"
-     "               O+ulong(slot)*N*(1+pair)+(second?N:0),K,N,int(col-(second?N:0)),lane);\n"
+     "  float2 sum=q4k_dot_rows(X+ulong(pair?slot/topK:slot)*K,bank+stride*expert[slot],K,N,col,lane);\n"
+     "  // One SIMD group computes gate, the other computes up for the same two features.\n"
+     "  if(pair) {\n"
+     "    if(simd==1 && lane==0) projectedUp=sum;\n"
+     "    threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+     "    if(simd==0 && lane==0) {\n"
+     "      sum=(sum/(1.0f+exp(-sum)))*projectedUp;\n"
+     "      O[ulong(slot)*N+col]=sum.x; O[ulong(slot)*N+col+1]=sum.y;\n"
+     "    }\n"
+     "  } else if(lane==0) { O[ulong(slot)*N+col]=sum.x; O[ulong(slot)*N+col+1]=sum.y; }\n"
      "}\n";
 
 static id<MTLComputePipelineState> gQMatMulQ4K = nil;
@@ -7361,11 +7369,11 @@ static NSString* const kQMatMulQ6KSource =
      "  }\n"
      "  O[mi*N+ni]=acc;\n"
      "}\n"
-     "inline void q6k_dot_rows(device const float* yBase, device const uchar* W,\n"
-     "                            device float* out, int K, int N, int firstRow, ushort lane) {\n"
+     "inline float2 q6k_dot_rows(device const float* yBase, device const uchar* W,\n"
+     "                            int K, int N, int firstRow, ushort lane) {\n"
      "  constexpr short rowsPerSimd=2;\n"
      "  constexpr uchar mask1=0x03, mask2=0x0c, mask3=0x30, mask4=0xc0;\n"
-     "  if (firstRow>=N) return;\n"
+     "  if (firstRow>=N) return float2(0);\n"
      "  int nb=K/256, rowBytes=nb*210;\n"
      "  short tid=lane/2, ix=lane%2, ip=tid/8, il=tid%8, l0=4*il;\n"
      "  short scaleOffset=8*ip+l0/16, yOffset=128*ip+l0;\n"
@@ -7390,8 +7398,7 @@ static NSString* const kQMatMulQ6KSource =
      "      q1+=rowBytes; q2+=rowBytes; qh+=rowBytes; sc+=rowBytes; dh+=rowBytes/2;\n"
      "    }\n"
      "  }\n"
-     "  for(short row=0;row<rowsPerSimd&&firstRow+row<N;row++){ float total=simd_sum(sums[row]);\n"
-     "    if(lane==0) out[firstRow+row]=total; }\n"
+     "  return float2(simd_sum(sums[0]),simd_sum(sums[1]));\n"
      "}\n"
      "kernel void qmatmul_q6k_cooperative(device const float* X [[buffer(0)]],\n"
      "    device const uchar* W [[buffer(1)]], device float* O [[buffer(2)]],\n"
@@ -7399,21 +7406,30 @@ static NSString* const kQMatMulQ6KSource =
      "    ushort lane [[thread_index_in_simdgroup]], ushort simd [[simdgroup_index_in_threadgroup]]) {\n"
      "  int M=P[0], K=P[1], N=P[2], row=(int)group.y;\n"
      "  if (row>=M) return;\n"
-     "  q6k_dot_rows(X+row*K,W,O+row*N,K,N,4*(int)group.x+2*simd,lane);\n"
+     "  int col=4*(int)group.x+2*simd;\n"
+     "  float2 sum=q6k_dot_rows(X+row*K,W,K,N,col,lane);\n"
+     "  if(lane==0){ if(col<N) O[row*N+col]=sum.x; if(col+1<N) O[row*N+col+1]=sum.y; }\n"
      "}\n"
      "kernel void qmatmul_q6k_indexed(device const float* X [[buffer(0)]],\n"
      "    device const uchar* W [[buffer(1)]], device const uchar* up [[buffer(2)]],\n"
      "    device float* O [[buffer(3)]], device const uint* expert [[buffer(4)]],\n"
      "    constant uint* P [[buffer(5)]], uint2 group [[threadgroup_position_in_grid]],\n"
      "    ushort lane [[thread_index_in_simdgroup]], ushort simd [[simdgroup_index_in_threadgroup]]) {\n"
-     "  uint K=P[0], N=P[1], topK=P[2], pair=P[3], inputIsRouted=P[4];\n"
-     "  uint slot=group.y, col=4*group.x+2*simd;\n"
-     "  bool second=col>=N;\n"
-     "  device const uchar* bank=second ? up : W;\n"
-     "  uint inputRow=inputIsRouted ? slot : slot/topK;\n"
+     "  threadgroup float2 projectedUp;\n"
+     "  uint K=P[0], N=P[1], topK=P[2], pair=P[3], slot=group.y;\n"
+     "  uint col=pair ? 2*group.x : 4*group.x+2*simd;\n"
+     "  device const uchar* bank=pair && simd==1 ? up : W;\n"
      "  ulong stride=ulong(K/256)*N*210;\n"
-     "  q6k_dot_rows(X+ulong(inputRow)*K,bank+stride*expert[slot],\n"
-     "               O+ulong(slot)*N*(1+pair)+(second?N:0),K,N,int(col-(second?N:0)),lane);\n"
+     "  float2 sum=q6k_dot_rows(X+ulong(pair?slot/topK:slot)*K,bank+stride*expert[slot],K,N,col,lane);\n"
+     "  // One SIMD group computes gate, the other computes up for the same two features.\n"
+     "  if(pair) {\n"
+     "    if(simd==1 && lane==0) projectedUp=sum;\n"
+     "    threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+     "    if(simd==0 && lane==0) {\n"
+     "      sum=(sum/(1.0f+exp(-sum)))*projectedUp;\n"
+     "      O[ulong(slot)*N+col]=sum.x; O[ulong(slot)*N+col+1]=sum.y;\n"
+     "    }\n"
+     "  } else if(lane==0) { O[ulong(slot)*N+col]=sum.x; O[ulong(slot)*N+col+1]=sum.y; }\n"
      "}\n";
 
 static id<MTLComputePipelineState> gQMatMulQ6K = nil;
@@ -7497,7 +7513,7 @@ int mtl_qmatmul_q6k(const float* X, const unsigned char* W, float* O, int M, int
 }
 
 static NSString *residentMoESource;
-static id<MTLComputePipelineState> gMoERoute, gMoEActivate, gMoEAdd, gMoEGroupInit, gMoEGroup;
+static id<MTLComputePipelineState> gMoERoute, gMoEAdd, gMoEGroupInit, gMoEGroup;
 
 void mtl_set_resident_moe_source(const char *source, size_t length) {
     residentMoESource = [[NSString alloc] initWithBytes:source length:length encoding:NSUTF8StringEncoding];
@@ -7510,19 +7526,17 @@ static bool ensure_resident_moe(void) {
         NSError *err = nil;
         id<MTLLibrary> lib = [gDevice newLibraryWithSource:residentMoESource options:nil error:&err];
         id<MTLFunction> route = [lib newFunctionWithName:@"route_experts"];
-        id<MTLFunction> activate = [lib newFunctionWithName:@"activate_experts"];
         id<MTLFunction> add = [lib newFunctionWithName:@"accumulate_experts"];
         if (route) gMoERoute = [gDevice newComputePipelineStateWithFunction:route error:&err];
-        if (activate) gMoEActivate = [gDevice newComputePipelineStateWithFunction:activate error:&err];
         if (add) gMoEAdd = [gDevice newComputePipelineStateWithFunction:add error:&err];
         id<MTLFunction> groupInit = [lib newFunctionWithName:@"init_expert_groups"];
         id<MTLFunction> group = [lib newFunctionWithName:@"group_experts"];
         if (groupInit) gMoEGroupInit = [gDevice newComputePipelineStateWithFunction:groupInit error:NULL];
         if (group) gMoEGroup = [gDevice newComputePipelineStateWithFunction:group error:NULL];
-        if (!gMoERoute || !gMoEActivate || !gMoEAdd)
+        if (!gMoERoute || !gMoEAdd)
             fprintf(stderr, "metal: resident MoE unavailable: %s\n", err.localizedDescription.UTF8String ?: "missing kernel");
     });
-    return gMoERoute.threadExecutionWidth == 32 && gMoEActivate && gMoEAdd;
+    return gMoERoute.threadExecutionWidth == 32 && gMoEAdd;
 }
 
 static id<MTLComputePipelineState> moe_indexed_pipeline(int qt) {
@@ -7558,7 +7572,7 @@ static void encode_indexed_experts(void *rec, id<MTLComputePipelineState> pipe,
                                    id<MTLBuffer> scratch, NSUInteger slots,
                                    uint32_t k, uint32_t n, uint32_t topK) {
     uint32_t pair = up != nil;
-    uint32_t shape[] = {k, n, topK, pair, !pair};
+    uint32_t shape[] = {k, n, topK, pair};
     recorder_memory_barrier(rec);
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, pair ? @"moe.gate_up" : @"moe.down");
     [enc setComputePipelineState:pipe];
@@ -7601,8 +7615,7 @@ int mtl_recorder_moe_add(void *rec, void *xh, void *logitsH, void *dstH,
     bool grouped = rows >= 32 && slots >= (NSUInteger)8 * experts && gateType == 12 && downType == 12 &&
                    gMoEGroupInit && gMoEGroup.threadExecutionWidth == 32 && expert_pipelines();
     NSUInteger factors = moe_align(slots * sizeof(float));
-    NSUInteger gateUp = 2 * factors;
-    NSUInteger active = grouped ? gateUp : gateUp + moe_align(2 * hiddenCount * sizeof(float));
+    NSUInteger active = 2 * factors;
     NSUInteger result = active + moe_align(hiddenCount * sizeof(float));
     NSUInteger tokens = result + moe_align(slots * dim * sizeof(float));
     NSUInteger mapping = grouped ? tokens + factors : 0;
@@ -7654,16 +7667,7 @@ int mtl_recorder_moe_add(void *rec, void *xh, void *logitsH, void *dstH,
     } else {
         encode_indexed_experts(rec, moe_indexed_pipeline(gateType), (__bridge id<MTLBuffer>)xh, 0,
             (__bridge id<MTLBuffer>)gateH, gateOffset, (__bridge id<MTLBuffer>)upH, upOffset,
-            scratch, gateUp, scratch, slots, dim, hidden, topK);
-        recorder_memory_barrier(rec);
-        enc = recorder_compute_encoder(rec, @"moe.swiglu");
-        [enc setComputePipelineState:gMoEActivate];
-        [enc setBuffer:scratch offset:gateUp atIndex:0];
-        [enc setBuffer:scratch offset:active atIndex:1];
-        [enc setBytes:&hidden length:sizeof(hidden) atIndex:2];
-        [enc dispatchThreads:MTLSizeMake(hiddenCount, 1, 1)
-            threadsPerThreadgroup:MTLSizeMake(MIN(hiddenCount, MIN(256u, gMoEActivate.maxTotalThreadsPerThreadgroup)), 1, 1)];
-        recorder_end_compute_encoder(rec, enc);
+            scratch, active, scratch, slots, dim, hidden, topK);
         encode_indexed_experts(rec, moe_indexed_pipeline(downType), scratch, active,
             (__bridge id<MTLBuffer>)downH, downOffset, nil, 0, scratch, result, scratch, slots, hidden, dim, topK);
     }
