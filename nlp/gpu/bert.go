@@ -77,8 +77,7 @@ func newBertEncoder(m *nlp.Bert, ops backendOps) (*BertEncoder, error) {
 		if ops.quantizeF32 == nil {
 			return f32Linear{w: mk(flat2D(w)), k: in, n: out}
 		}
-		t := tensor.New(tensor.F32, tensor.Shape{in, out})
-		copy(t.Storage().F32(), flat2D(w))
+		t := tensor.WrapFloat32(tensor.Shape{in, out}, flat2D(w))
 		qw, qe := ops.quantizeF32(t)
 		if qe != nil {
 			if err == nil {

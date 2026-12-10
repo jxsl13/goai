@@ -2,6 +2,7 @@ package tensor
 
 import (
 	"fmt"
+	"math"
 
 	"github.com/jxsl13/goai/internal/strided"
 )
@@ -111,7 +112,7 @@ func FromFloat64(shape Shape, data []float64) *Tensor {
 	return t
 }
 
-// FromFloat32 builds a contiguous F32 tensor from row-major data.
+// FromFloat32 copies row-major data into a new contiguous F32 tensor.
 func FromFloat32(shape Shape, data []float32) *Tensor {
 	t := New(F32, shape)
 	if len(data) != t.storage.n {
@@ -119,6 +120,32 @@ func FromFloat32(shape Shape, data []float32) *Tensor {
 	}
 	copy(t.storage.F32(), data)
 	return t
+}
+
+// WrapFloat32 creates a contiguous CPU tensor sharing the row-major data slice.
+// Writes through the slice or any tensor view are visible through both.
+// The shape is copied. Its element count must equal len(data).
+func WrapFloat32(shape Shape, data []float32) *Tensor {
+	elements := 1
+	for i := len(shape) - 1; i >= 0; i-- {
+		dim := shape[i]
+		if dim < 0 {
+			panic("tensor: invalid shape " + shape.String())
+		}
+		if dim != 0 && elements > math.MaxInt/dim {
+			panic("tensor: shape is too large")
+		}
+		elements *= dim
+	}
+	if elements != len(data) {
+		panic(fmt.Sprintf("tensor: data len %d != numel %d", len(data), elements))
+	}
+	if data == nil {
+		data = []float32{}
+	}
+	sh, st := cloneShapeStrides(shape)
+	storage := &Storage{dtype: F32, n: elements, f32: data[:elements:elements]}
+	return &Tensor{storage: storage, shape: sh, strides: st, dev: CPU()}
 }
 
 // Storage returns the shared backing buffer.
