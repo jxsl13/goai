@@ -6,6 +6,8 @@ import (
 	"encoding/binary"
 	"simd/archsimd"
 	"unsafe"
+
+	"github.com/jxsl13/goai/internal/half"
 )
 
 // SIMD Q8_0 dequant: y[i] = d·float32(int8(q[i])) 8-wide via the int8→int32→float32
@@ -14,7 +16,7 @@ import (
 func dequantQ8_0IntoSIMD(dst []float32, raw []byte) {
 	for b := 0; b*blockElems < len(dst); b++ {
 		blk := raw[b*34 : b*34+34]
-		d := f16ToF32(binary.LittleEndian.Uint16(blk))
+		d := half.WidenF16(binary.LittleEndian.Uint16(blk))
 		y := dst[b*blockElems : b*blockElems+blockElems]
 		q := blk[2:34]
 		bd := archsimd.BroadcastFloat32x8(d)

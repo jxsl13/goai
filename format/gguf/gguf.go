@@ -26,6 +26,7 @@ import (
 	"sync/atomic"
 	"unsafe"
 
+	"github.com/jxsl13/goai/internal/half"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -833,9 +834,7 @@ func decodeTensor(ti tensorInfo, data []byte) (*tensor.Tensor, error) {
 		decodeF32Into(t.Storage().F32(), raw)
 		return t, nil
 	case tF16:
-		t := tensor.New(tensor.F32, ti.shape)
-		decodeF16Into(t.Storage().F32(), raw)
-		return t, nil
+		return dequantF16(ti.shape, raw), nil
 	case tBF16:
 		return dequantBF16(ti.shape, raw), nil
 	case tQ8_0:
@@ -1030,7 +1029,7 @@ func dequantQ8_0Into(dst []float32, raw []byte) {
 	}
 	for b := 0; b*blockElems < len(dst); b++ {
 		blk := raw[b*34 : b*34+34]
-		d := f16ToF32(binary.LittleEndian.Uint16(blk))
+		d := half.WidenF16(binary.LittleEndian.Uint16(blk))
 		y, q := dst[b*blockElems:b*blockElems+blockElems], blk[2:34]
 		for i := range y {
 			y[i] = d * float32(int8(q[i]))
@@ -1051,54 +1050,11 @@ func dequantQ4_0(shape tensor.Shape, raw []byte) (*tensor.Tensor, error) {
 func dequantQ4_0Into(dst []float32, raw []byte) {
 	for b := 0; b*blockElems < len(dst); b++ {
 		blk := raw[b*18 : b*18+18]
-		d := f16ToF32(binary.LittleEndian.Uint16(blk))
+		d := half.WidenF16(binary.LittleEndian.Uint16(blk))
 		y, qs := dst[b*blockElems:b*blockElems+blockElems], blk[2:18]
 		for i, q := range qs {
 			y[i] = d * float32(int(q&0x0F)-8)
 			y[i+16] = d * float32(int(q>>4)-8)
 		}
-	}
-}
-
-// f16Table caches all 65536 f16→f32 conversions (256 KiB), built at init from
-// the reference converter below so the two cannot drift. The F16 tensor decode
-// loop and every per-block scale load go through the table — a single L1/L2
-// load instead of the branchy bit manipulation (~1.6× on the F16 decode path,
-// docs/perf-notes-lowlevel.md; same approach as ggml's ggml_table_f32_f16).
-var f16Table [1 << 16]float32
-
-func init() {
-	//perfscan:ignore PS3065 one-time package-init f16 lookup table build
-	for i := range f16Table {
-		f16Table[i] = f16ToF32bits(uint16(i))
-	}
-}
-
-// f16ToF32 converts an IEEE-754 binary16 to float32 via the lookup table.
-func f16ToF32(h uint16) float32 { return f16Table[h] }
-
-// f16ToF32bits converts an IEEE-754 binary16 to float32 (handles subnormals,
-// inf, NaN). Reference implementation; runtime conversions use f16Table.
-func f16ToF32bits(h uint16) float32 {
-	sign := uint32(h>>15) << 31
-	exp := uint32(h>>10) & 0x1F
-	frac := uint32(h) & 0x3FF
-	switch exp {
-	case 0:
-		if frac == 0 {
-			return math.Float32frombits(sign) // ±0
-		}
-		// subnormal: normalize
-		e := uint32(127 - 15 + 1)
-		for frac&0x400 == 0 {
-			frac <<= 1
-			e--
-		}
-		frac &= 0x3FF
-		return math.Float32frombits(sign | e<<23 | frac<<13)
-	case 0x1F:
-		return math.Float32frombits(sign | 0xFF<<23 | frac<<13) // inf/NaN
-	default:
-		return math.Float32frombits(sign | (exp+127-15)<<23 | frac<<13)
 	}
 }

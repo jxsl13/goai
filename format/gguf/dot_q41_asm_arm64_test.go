@@ -11,6 +11,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/jxsl13/goai/internal/half"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -25,7 +26,7 @@ func TestDotQ41RowNeonKnownValue(t *testing.T) {
 	for i := 4; i < len(raw); i++ {
 		raw[i] = 0xf0
 	}
-	got := dotQ41RowNeon(&x[0], &raw[0], &f16Table[0], &qKByteToF32Indexes[0], 1)
+	got := dotQ41RowNeon(&x[0], &raw[0], half.F16TableBase(), &qKByteToF32Indexes[0], 1)
 	const want = 176
 	if got != want {
 		t.Fatalf("dotQ41RowNeon = %v (%#016x), want %d", got, math.Float64bits(got), want)

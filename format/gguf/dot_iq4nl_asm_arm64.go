@@ -2,6 +2,8 @@
 
 package gguf
 
+import "github.com/jxsl13/goai/internal/half"
+
 // iq4KValuesI8 is the byte-native form of the shared nonlinear codebook. The
 // assembly leaf table-looks up all sixteen nibbles before exact signed fixed-
 // point conversion to float32.
@@ -21,7 +23,7 @@ func dotIQ4NLRowASM(row []float32, raw []byte, k int) float64 {
 		return 0
 	}
 	return dotIQ4NLRowNeon(
-		&row[0], &raw[0], &f16Table[0], &iq4KValuesI8[0], &qKByteToF32Indexes[0], blocks,
+		&row[0], &raw[0], half.F16TableBase(), &iq4KValuesI8[0], &qKByteToF32Indexes[0], blocks,
 	)
 }
 
@@ -36,5 +38,5 @@ func dequantIQ4_NLInto(dst []float32, raw []byte) {
 	}
 	blocks := len(dst) / blockElems
 	_ = raw[blocks*iq4nlBlockSize-1]
-	dequantIQ4NLBlocksNeon(&dst[0], &raw[0], &f16Table[0], &iq4KValuesI8[0], &qKByteToF32Indexes[0], blocks)
+	dequantIQ4NLBlocksNeon(&dst[0], &raw[0], half.F16TableBase(), &iq4KValuesI8[0], &qKByteToF32Indexes[0], blocks)
 }

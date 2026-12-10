@@ -1,6 +1,10 @@
 package gguf
 
-import "encoding/binary"
+import (
+	"encoding/binary"
+
+	"github.com/jxsl13/goai/internal/half"
+)
 
 // dotIQ1MRow folds split-f16 super-scale reconstruction, 11-bit ternary-grid
 // lookup, paired odd multipliers, signed delta, and activation dot into one
@@ -17,7 +21,7 @@ func dotIQ1MRow(row []float32, raw []byte, k int) float64 {
 			w := binary.LittleEndian.Uint16(scales[i*2:])
 			dbits |= (w & 0xf000) >> (12 - 4*i)
 		}
-		d := f16ToF32(dbits)
+		d := half.WidenF16(dbits)
 		for i := range 32 {
 			//perfscan:ignore PS4001 paired 3-bit scales are interleaved with split f16 nibbles in four words
 			sw := binary.LittleEndian.Uint16(scales[(i/8)*2:])

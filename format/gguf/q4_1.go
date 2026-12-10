@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"math"
 
+	"github.com/jxsl13/goai/internal/half"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -69,8 +70,8 @@ func dequantQ4_1Into(dst []float32, raw []byte) {
 	for b := 0; b*blockElems < len(dst); b++ {
 		blk := raw[b*q41BlockSize : (b+1)*q41BlockSize]
 		//perfscan:ignore PS4001 two strided f16 headers per 20-byte Q4_1 block cannot use a same-layout bulk copy
-		d := f16ToF32(binary.LittleEndian.Uint16(blk[0:2]))
-		m := f16ToF32(binary.LittleEndian.Uint16(blk[2:4]))
+		d := half.WidenF16(binary.LittleEndian.Uint16(blk[0:2]))
+		m := half.WidenF16(binary.LittleEndian.Uint16(blk[2:4]))
 		y, qs := dst[b*blockElems:b*blockElems+blockElems], blk[4:20]
 		for i, q := range qs {
 			y[i] = d*float32(q&0x0f) + m
@@ -87,8 +88,8 @@ func dotQ41Row(row []float32, raw []byte, k int) float64 {
 	for b := 0; b*blockElems < k; b++ {
 		blk := raw[b*q41BlockSize : (b+1)*q41BlockSize]
 		//perfscan:ignore PS4001 fused row dot consumes one strided scale/minimum pair per quant block
-		d := f16ToF32(binary.LittleEndian.Uint16(blk[0:2]))
-		m := f16ToF32(binary.LittleEndian.Uint16(blk[2:4]))
+		d := half.WidenF16(binary.LittleEndian.Uint16(blk[0:2]))
+		m := half.WidenF16(binary.LittleEndian.Uint16(blk[2:4]))
 		qs := blk[4:20]
 		base := b * blockElems
 		for i, q := range qs {

@@ -3,6 +3,8 @@ package gguf
 import (
 	"encoding/binary"
 	"math"
+
+	"github.com/jxsl13/goai/internal/half"
 )
 
 // dotIQ3SRow folds the 9-bit grid lookup, direct sign mapping, and sub-scale
@@ -13,7 +15,7 @@ func dotIQ3SRow(row []float32, raw []byte, k int) float64 {
 	for b := 0; b*qkK < k; b++ {
 		blk := raw[b*iq3sBlockSize : (b+1)*iq3sBlockSize]
 		//perfscan:ignore PS4001 one strided f16 scale per 110-byte quant block cannot use a same-layout bulk copy
-		d := f16ToF32(binary.LittleEndian.Uint16(blk))
+		d := half.WidenF16(binary.LittleEndian.Uint16(blk))
 		qs, qh, signs, scales := blk[2:66], blk[66:74], blk[74:106], blk[106:110]
 		for g := range 8 {
 			sc := scales[g/2] >> (4 * (g % 2)) & 0x0f

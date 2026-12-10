@@ -2,6 +2,8 @@
 
 package gguf
 
+import "github.com/jxsl13/goai/internal/half"
+
 // q1SignBytes expands one packed Q1_0 sign byte into eight high-bit bytes. A
 // clear quant bit selects -d, so the native leaf widens its 0x80 twice into an
 // IEEE-754 sign mask. The 2 KiB table eliminates 128 scalar bit tests per block.
@@ -32,7 +34,7 @@ func dotQ1RowASM(row []float32, raw []byte, k int) float64 {
 	if blocks == 0 {
 		return 0
 	}
-	return dotQ1RowNeon(&row[0], &raw[0], &f16Table[0], &q1SignBytes[0][0], blocks)
+	return dotQ1RowNeon(&row[0], &raw[0], half.F16TableBase(), &q1SignBytes[0][0], blocks)
 }
 
 func init() { dotQ1RowFn = dotQ1RowASM }

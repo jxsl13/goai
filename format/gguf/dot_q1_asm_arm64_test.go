@@ -10,6 +10,8 @@ import (
 	"os"
 	"slices"
 	"testing"
+
+	"github.com/jxsl13/goai/internal/half"
 )
 
 func TestDotQ1RowNeonKnownSigns(t *testing.T) {
@@ -28,7 +30,7 @@ func TestDotQ1RowNeonKnownSigns(t *testing.T) {
 			for i := 2; i < len(raw); i++ {
 				raw[i] = tc.signs
 			}
-			got := dotQ1RowNeon(&x[0], &raw[0], &f16Table[0], &q1SignBytes[0][0], 1)
+			got := dotQ1RowNeon(&x[0], &raw[0], half.F16TableBase(), &q1SignBytes[0][0], 1)
 			if got != tc.want {
 				t.Fatalf("dotQ1RowNeon = %v, want %v", got, tc.want)
 			}

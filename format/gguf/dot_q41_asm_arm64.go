@@ -2,6 +2,8 @@
 
 package gguf
 
+import "github.com/jxsl13/goai/internal/half"
+
 // dotQ41RowNeon fuses a complete Q4_1 row's nibble expansion, affine
 // dequantization, and activation dot. Float64 vector partials keep cancellation
 // error bounded while the row-level call amortizes Go/assembly dispatch.
@@ -14,7 +16,7 @@ func dotQ41RowASM(row []float32, raw []byte, k int) float64 {
 	if blocks == 0 {
 		return 0
 	}
-	return dotQ41RowNeon(&row[0], &raw[0], &f16Table[0], &qKByteToF32Indexes[0], blocks)
+	return dotQ41RowNeon(&row[0], &raw[0], half.F16TableBase(), &qKByteToF32Indexes[0], blocks)
 }
 
 func init() { dotQ41RowFn = dotQ41RowASM }

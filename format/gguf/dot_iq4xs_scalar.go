@@ -1,6 +1,10 @@
 package gguf
 
-import "encoding/binary"
+import (
+	"encoding/binary"
+
+	"github.com/jxsl13/goai/internal/half"
+)
 
 // dotIQ4XSRow folds IQ4_XS super-scale, signed sub-scale, and nonlinear
 // lookup into a single ascending-weight dot. Each float32 operation matches
@@ -10,7 +14,7 @@ func dotIQ4XSRow(row []float32, raw []byte, k int) float64 {
 	for b := 0; b*qkK < k; b++ {
 		blk := raw[b*iq4xsBlockSize : (b+1)*iq4xsBlockSize]
 		//perfscan:ignore PS4001 one strided f16 scale per 136-byte quant block cannot use a same-layout bulk copy
-		d := f16ToF32(binary.LittleEndian.Uint16(blk))
+		d := half.WidenF16(binary.LittleEndian.Uint16(blk))
 		scalesH := binary.LittleEndian.Uint16(blk[2:])
 		scalesL, qs := blk[4:8], blk[8:136]
 		base := b * qkK

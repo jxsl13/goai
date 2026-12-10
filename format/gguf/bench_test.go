@@ -101,7 +101,7 @@ func BenchmarkQuantizeQ1_0(b *testing.B)  { benchQuantize(b, Q1_0) }
 func BenchmarkQuantizeTQ1_0(b *testing.B) { benchQuantize(b, TQ1_0) }
 func BenchmarkQuantizeTQ2_0(b *testing.B) { benchQuantize(b, TQ2_0) }
 
-// decodeTensor F16 path: the per-element f16ToF32 conversion.
+// decodeTensor F16 path: little-endian binary16 widening.
 func BenchmarkDecodeF32(b *testing.B) {
 	raw := make([]byte, 4*benchN)
 	for i := range raw {

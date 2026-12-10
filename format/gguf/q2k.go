@@ -3,6 +3,7 @@ package gguf
 import (
 	"encoding/binary"
 
+	"github.com/jxsl13/goai/internal/half"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -32,8 +33,8 @@ func dequantQ2_KInto(dst []float32, raw []byte) {
 		blk := raw[sb*q2kBlockSize:]
 		scales := blk[0:16]
 		qsAll := blk[16:80]
-		d := f16ToF32(binary.LittleEndian.Uint16(blk[80:82]))
-		dmin := f16ToF32(binary.LittleEndian.Uint16(blk[82:84]))
+		d := half.WidenF16(binary.LittleEndian.Uint16(blk[80:82]))
+		dmin := half.WidenF16(binary.LittleEndian.Uint16(blk[82:84]))
 		yi := sb * qkK
 		is := 0
 		for nb := range 2 { // n = 0, 128
@@ -148,8 +149,8 @@ func dotQ2_KRow(row []float32, raw []byte, k int) float64 {
 		blk := raw[sb*q2kBlockSize:]
 		scales := blk[0:16]
 		qsAll := blk[16:80]
-		d := f16ToF32(binary.LittleEndian.Uint16(blk[80:82]))
-		dmin := f16ToF32(binary.LittleEndian.Uint16(blk[82:84]))
+		d := half.WidenF16(binary.LittleEndian.Uint16(blk[80:82]))
+		dmin := half.WidenF16(binary.LittleEndian.Uint16(blk[82:84]))
 		yi := sb * qkK
 		is := 0
 		for nb := range 2 { // n = 0, 128

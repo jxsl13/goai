@@ -3,6 +3,7 @@ package gguf
 import (
 	"encoding/binary"
 
+	"github.com/jxsl13/goai/internal/half"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -73,8 +74,8 @@ func dequantQ4_KIntoScalar(dst []float32, raw []byte) {
 		// defense in depth, not a new contract.
 		o := sb * q4kBlockSize
 		blk := raw[o : o+q4kBlockSize]
-		d := f16ToF32(binary.LittleEndian.Uint16(blk[0:]))
-		dmin := f16ToF32(binary.LittleEndian.Uint16(blk[2:]))
+		d := half.WidenF16(binary.LittleEndian.Uint16(blk[0:]))
+		dmin := half.WidenF16(binary.LittleEndian.Uint16(blk[2:]))
 		scales := blk[4:16]
 		qs := blk[16:144]
 		yo := sb * qkK
@@ -190,8 +191,8 @@ func dotQ4_KRow(row []float32, raw []byte, k int) float64 {
 	for sb := 0; sb*qkK < k; sb++ {
 		o := sb * q4kBlockSize
 		blk := raw[o : o+q4kBlockSize]
-		d := f16ToF32(binary.LittleEndian.Uint16(blk[0:]))
-		dmin := f16ToF32(binary.LittleEndian.Uint16(blk[2:]))
+		d := half.WidenF16(binary.LittleEndian.Uint16(blk[0:]))
+		dmin := half.WidenF16(binary.LittleEndian.Uint16(blk[2:]))
 		scales, qs := blk[4:16], blk[16:144]
 		yo := sb * qkK
 		for pair := range 4 { // 4 pairs of (32 low, 32 high) = 8 sub-blocks

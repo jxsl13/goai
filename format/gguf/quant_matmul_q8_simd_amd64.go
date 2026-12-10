@@ -6,6 +6,8 @@ import (
 	"encoding/binary"
 	"simd/archsimd"
 	"unsafe"
+
+	"github.com/jxsl13/goai/internal/half"
 )
 
 // SIMD Q8_0 single-token (m==1) decode matmul: for each output row, dot the f32
@@ -22,7 +24,7 @@ func q8FusedDecodeM1SIMD(row []float32, weight []byte, n, k, rowBytes int, outf 
 		bi := 0
 		for off := 0; off < kb; off += 32 {
 			o := bi * 34
-			d := f16ToF32(binary.LittleEndian.Uint16(rb[o : o+2]))
+			d := half.WidenF16(binary.LittleEndian.Uint16(rb[o : o+2]))
 			q := rb[o+2:]
 			qv := archsimd.LoadInt8x32(unsafe.Slice((*int8)(unsafe.Pointer(&q[0])), 32))
 			lo := qv.GetLo().ExtendToInt16()
@@ -48,7 +50,7 @@ func q8FusedDecodeM1SIMD(row []float32, weight []byte, n, k, rowBytes int, outf 
 		//perfscan:ignore PS3010 hand SIMD Q8 matmul at-ceiling; absent in this worktree
 		for i := kb; i < k; i++ {
 			o := (i / 32) * 34
-			d := f16ToF32(binary.LittleEndian.Uint16(rb[o : o+2]))
+			d := half.WidenF16(binary.LittleEndian.Uint16(rb[o : o+2]))
 			accF += float64(row[i]) * float64(d*float32(int8(rb[o+2+(i%32)])))
 		}
 		outf[ni] = float32(accF)

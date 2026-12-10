@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"sync"
 
+	"github.com/jxsl13/goai/internal/half"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -359,10 +360,10 @@ func qMatMul(x *tensor.Tensor, weight []byte, qt QuantType, n, k int, allowF32 b
 				var a0, a1, a2, a3 float64
 				for b := 0; b*blockElems < k; b++ {
 					o := b * 34
-					d0 := f16ToF32(binary.LittleEndian.Uint16(rb0[o : o+2]))
-					d1 := f16ToF32(binary.LittleEndian.Uint16(rb1[o : o+2]))
-					d2 := f16ToF32(binary.LittleEndian.Uint16(rb2[o : o+2]))
-					d3 := f16ToF32(binary.LittleEndian.Uint16(rb3[o : o+2]))
+					d0 := half.WidenF16(binary.LittleEndian.Uint16(rb0[o : o+2]))
+					d1 := half.WidenF16(binary.LittleEndian.Uint16(rb1[o : o+2]))
+					d2 := half.WidenF16(binary.LittleEndian.Uint16(rb2[o : o+2]))
+					d3 := half.WidenF16(binary.LittleEndian.Uint16(rb3[o : o+2]))
 					q0 := rb0[o+2 : o+34]
 					q1 := rb1[o+2 : o+34]
 					q2 := rb2[o+2 : o+34]
@@ -387,7 +388,7 @@ func qMatMul(x *tensor.Tensor, weight []byte, qt QuantType, n, k int, allowF32 b
 				var acc float64
 				for b := 0; b*blockElems < k; b++ {
 					blk := rowBits[b*34 : b*34+34]
-					d := f16ToF32(binary.LittleEndian.Uint16(blk))
+					d := half.WidenF16(binary.LittleEndian.Uint16(blk))
 					q := blk[2:34]
 					base := b * blockElems
 					//perfscan:ignore PS3010 dot func-value assigned once before ni loop; already hoisted, false-positive
@@ -421,7 +422,7 @@ func qMatMul(x *tensor.Tensor, weight []byte, qt QuantType, n, k int, allowF32 b
 				var acc float64
 				for b := 0; b*blockElems < k; b++ {
 					blk := rowBits[b*18 : b*18+18]
-					d := f16ToF32(binary.LittleEndian.Uint16(blk))
+					d := half.WidenF16(binary.LittleEndian.Uint16(blk))
 					qs := blk[2:18]
 					base := b * blockElems
 					lo, hi := row[base:base+16], row[base+16:base+32]

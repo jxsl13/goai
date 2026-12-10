@@ -10,6 +10,8 @@ import (
 	"os"
 	"slices"
 	"testing"
+
+	"github.com/jxsl13/goai/internal/half"
 )
 
 func TestDotIQ4NLRowNeonKnownValue(t *testing.T) {
@@ -23,7 +25,7 @@ func TestDotIQ4NLRowNeonKnownValue(t *testing.T) {
 		raw[i] = 0x10 // low=-127, high=-104
 	}
 	got := dotIQ4NLRowNeon(
-		&x[0], &raw[0], &f16Table[0], &iq4KValuesI8[0], &qKByteToF32Indexes[0], 1,
+		&x[0], &raw[0], half.F16TableBase(), &iq4KValuesI8[0], &qKByteToF32Indexes[0], 1,
 	)
 	const want = -3696
 	if got != want {

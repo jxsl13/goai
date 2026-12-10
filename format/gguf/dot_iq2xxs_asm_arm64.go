@@ -2,7 +2,11 @@
 
 package gguf
 
-import "encoding/binary"
+import (
+	"encoding/binary"
+
+	"github.com/jxsl13/goai/internal/half"
+)
 
 // dotIQ2XXSBlockNeon fuses one 256-weight IQ2_XXS super-block's eight-wide
 // grid gathers, ksigns expansion, sub-scale multiplication, and activation
@@ -21,7 +25,7 @@ func dotIQ2XXSRowASM(row []float32, raw []byte, k int) float64 {
 	for b := 0; b*qkK < k; b++ {
 		blk := raw[b*iq2xxsBlockSize : (b+1)*iq2xxsBlockSize]
 		//perfscan:ignore PS4001 one strided f16 scale per 66-byte quant block cannot use a same-layout bulk copy
-		d := f16ToF32(binary.LittleEndian.Uint16(blk))
+		d := half.WidenF16(binary.LittleEndian.Uint16(blk))
 		for pair := range coeff {
 			scale := blk[9+pair*8] >> 4
 			coeff[pair] = d * (0.5 + float32(scale)) * 0.25

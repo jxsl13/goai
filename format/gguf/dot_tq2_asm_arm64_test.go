@@ -10,6 +10,8 @@ import (
 	"os"
 	"slices"
 	"testing"
+
+	"github.com/jxsl13/goai/internal/half"
 )
 
 func TestDotTQ2RowNeonKnownCodes(t *testing.T) {
@@ -28,7 +30,7 @@ func TestDotTQ2RowNeonKnownCodes(t *testing.T) {
 				raw[i] = tc.packed
 			}
 			binary.LittleEndian.PutUint16(raw[tq2PackedBytes:], f32ToF16(1))
-			got := dotTQ2RowNeon(&x[0], &raw[0], &f16Table[0], &qKByteToF32Indexes[0], 1)
+			got := dotTQ2RowNeon(&x[0], &raw[0], half.F16TableBase(), &qKByteToF32Indexes[0], 1)
 			if got != tc.want {
 				t.Fatalf("dotTQ2RowNeon = %v, want %v", got, tc.want)
 			}

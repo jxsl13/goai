@@ -2,6 +2,8 @@
 
 package gguf
 
+import "github.com/jxsl13/goai/internal/half"
+
 // dotQ8RowNeon fuses an entire Q8_0 row's signed-int8 widening, per-block
 // f16 scale application, and activation dot. Keeping the block loop in
 // assembly amortizes the Go/assembly boundary over the full output row.
@@ -18,7 +20,7 @@ func q8FusedDecodeM1Neon(row []float32, weight []byte, n, k, rowBytes int, outf 
 	}
 	for ni := range n {
 		outf[ni] = dotQ8RowNeon(
-			&row[0], &weight[ni*rowBytes], &f16Table[0], &qKByteToF32Indexes[0], blocks,
+			&row[0], &weight[ni*rowBytes], half.F16TableBase(), &qKByteToF32Indexes[0], blocks,
 		)
 	}
 }
@@ -34,7 +36,7 @@ func dequantQ8IntoNeon(dst []float32, raw []byte) {
 	if len(dst)%blockElems != 0 || blocks > len(raw)/34 {
 		panic("gguf: incomplete Q8_0 block")
 	}
-	dequantQ8BlocksNeon(&dst[0], &raw[0], &f16Table[0], &qKByteToF32Indexes[0], blocks)
+	dequantQ8BlocksNeon(&dst[0], &raw[0], half.F16TableBase(), &qKByteToF32Indexes[0], blocks)
 }
 
 func init() {

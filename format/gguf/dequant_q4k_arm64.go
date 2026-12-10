@@ -2,7 +2,11 @@
 
 package gguf
 
-import "encoding/binary"
+import (
+	"encoding/binary"
+
+	"github.com/jxsl13/goai/internal/half"
+)
 
 // dequantQ4KBlockNeon decodes one 144-byte Q4_K super-block into 256 f32
 // values. coeff holds {stepLow, offsetLow, stepHigh, offsetHigh} for each of
@@ -15,8 +19,8 @@ func dequantQ4_KIntoArch(dst []float32, raw []byte) {
 	var coeff [16]float32
 	for sb := 0; sb*qkK < len(dst); sb++ {
 		blk := raw[sb*q4kBlockSize : (sb+1)*q4kBlockSize]
-		d := f16ToF32(binary.LittleEndian.Uint16(blk[0:]))
-		dmin := f16ToF32(binary.LittleEndian.Uint16(blk[2:]))
+		d := half.WidenF16(binary.LittleEndian.Uint16(blk[0:]))
+		dmin := half.WidenF16(binary.LittleEndian.Uint16(blk[2:]))
 		scales := blk[4:16]
 		for pair := range 4 {
 			is := pair * 2

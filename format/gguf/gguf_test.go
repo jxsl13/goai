@@ -7,6 +7,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/jxsl13/goai/internal/half"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -82,14 +83,14 @@ func TestF16Conversion(t *testing.T) {
 		0x0001: math.Pow(2, -24), // smallest subnormal
 	}
 	for bits, want := range cases {
-		if got := float64(f16ToF32(bits)); math.Abs(got-want) > 1e-12*math.Max(1, math.Abs(want)) {
+		if got := float64(half.WidenF16(bits)); math.Abs(got-want) > 1e-12*math.Max(1, math.Abs(want)) {
 			t.Errorf("f16(%#04x) = %v, want %v", bits, got, want)
 		}
 	}
-	if !math.IsInf(float64(f16ToF32(0x7C00)), 1) {
+	if !math.IsInf(float64(half.WidenF16(0x7C00)), 1) {
 		t.Error("f16 +inf")
 	}
-	if !math.IsNaN(float64(f16ToF32(0x7E00))) {
+	if !math.IsNaN(float64(half.WidenF16(0x7E00))) {
 		t.Error("f16 NaN")
 	}
 }
