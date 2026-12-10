@@ -42,110 +42,84 @@ func DSAAttention(q, k, v, qIdx, kIdx *tensor.Tensor, w []float64, heads, topK i
 		scale = 1 / math.Sqrt(float64(dk))
 	}
 	out := tensor.New(q.Dtype(), q.Shape())
+	if seq == 0 {
+		return out, nil
+	}
+	queries := dsaRows(q)
+	var queryIndex, keyIndex []float64
+	// The mask is known before scoring when it contains only self or the whole prefix.
+	needsRanking := topK > 1 && topK < seq
+	if needsRanking {
+		queryIndex, keyIndex = dsaRows(qIdx), dsaRows(kIdx)
+	}
 	type ranked struct {
 		j int
 		s float64
 	}
-	// F64 fast path: the lightning-indexer ranking scores qIdx·kIdx per (i,j) with a double
-	// AtF64 dispatch over O(seq²·idxHeads·idxDim) — the main attention (attendMask) is already
-	// typed, so this ranking dispatch is now the dominant cost. Walk the index rows contiguously
-	// and pass the query row directly. Bit-identical: same ascending-d dot, ReLU, weighting,
-	// ranking and attention.
-	if qis, kis, qs := flatF64(qIdx), flatF64(kIdx), flatF64(q); qis != nil && kis != nil && qs != nil {
-		idxWidth := qIdx.Shape()[1]
-		// Queries are independent: query i writes only out[i,:] (all heads) and reads the shared
-		// read-only q/k/v/qIdx/kIdx, so the query loop fans out over GOMAXPROCS bit-identically to
-		// the serial loop (each worker runs a query's exact serial code). Per-worker scratch: a
-		// reused rank slice and a []bool membership set (both cleared between the worker's queries)
-		// plus the attendMask scores buffer. Gated on seq·seq·dm.
-		parallelRows(seq, seq*dm, func(lo, hi int) {
-			//perfscan:ignore PS6008 per-worker scratch, dispatch once/call, GOMAXPROCS-bounded sanctioned
-			rank := make([]ranked, 0, seq)
-			//perfscan:ignore PS6008 per-worker scratch, sanctioned bounded
-			sel := make([]bool, seq)
-			var setIdx []int
-			//perfscan:ignore PS6008 per-worker scratch, sanctioned bounded
-			scores := make([]float64, seq)
-			for i := lo; i < hi; i++ {
-				qir := qis[i*idxWidth : i*idxWidth+idxWidth : i*idxWidth+idxWidth]
-				rank = rank[:0]
-				for j := 0; j <= i; j++ {
-					kjr := kis[j*idxWidth : j*idxWidth+idxWidth : j*idxWidth+idxWidth]
-					var s float64
-					for h := range idxHeads {
+	idxWidth := qIdx.Shape()[1]
+	parallelRows(seq, seq*dm, func(lo, hi int) {
+		scores := make([]float64, seq)
+		var rank []ranked
+		var selectedAt []int
+		if needsRanking && hi > topK {
+			rank = make([]ranked, hi)
+			selectedAt = make([]int, hi)
+		}
+		for i := lo; i < hi; i++ {
+			var keep func(int) bool
+			switch {
+			case i < topK:
+				keep = func(int) bool { return true }
+			case topK == 1:
+				keep = func(j int) bool { return j == i }
+			default:
+				qrow := queryIndex[i*idxWidth:][:idxWidth]
+				candidates := rank[:i+1]
+				for j := range candidates {
+					krow := keyIndex[j*idxWidth:][:idxWidth]
+					var score float64
+					for h, weight := range w {
 						base := h * idxDim
 						var dot float64
-						//perfscan:ignore PS4012 f64 exact dot not quantized dequant; PS3010 covers reassoc
 						for d := range idxDim {
-							dot += qir[base+d] * kjr[base+d]
+							dot += qrow[base+d] * krow[base+d]
 						}
 						if dot > 0 {
-							s += w[h] * dot
+							score += weight * dot
 						}
 					}
-					rank = append(rank, ranked{j, s})
+					candidates[j] = ranked{j, score}
 				}
-				//perfscan:ignore PS3002 same per-query sort as PS6009; SortFunc cleaner, radix composite halves payoff
-				sort.Slice(rank, func(a, b int) bool { return rank[a].s > rank[b].s })
-				setIdx = setIdx[:0]
-				sel[i] = true
-				setIdx = append(setIdx, i)
-				cnt := 1
-				for ri := 0; ri < len(rank) && cnt < topK; ri++ {
-					if j := rank[ri].j; !sel[j] {
-						sel[j] = true
-						setIdx = append(setIdx, j)
-						cnt++
+				sort.Slice(candidates, func(a, b int) bool { return candidates[a].s > candidates[b].s })
+				selectedAt[i] = i // the query itself always has a place
+				remaining := topK - 1
+				for _, candidate := range candidates {
+					if candidate.j == i {
+						continue
+					}
+					selectedAt[candidate.j] = i
+					remaining--
+					if remaining == 0 {
+						break
 					}
 				}
-				for h := range heads {
-					off := h * dk
-					qr := qs[i*dm+off : i*dm+off+dk]
-					attendMask(qr, k, v, out, i, off, dk, scale, scores, func(j int) bool { return sel[j] })
-				}
-				for _, j := range setIdx {
-					sel[j] = false
-				}
-			}
-		})
-		return out, nil
-	}
-	// Same per-query independence as the fast path; each worker owns scores/qrow.
-	parallelRows(seq, seq*dm, func(lo, hi int) {
-		//perfscan:ignore PS6008 declined-dtype (non-F64) fallback path, cold; also sanctioned
-		scores := make([]float64, seq)
-		//perfscan:ignore PS6008 declined-dtype fallback path, cold
-		qrow := make([]float64, dk)
-		for i := lo; i < hi; i++ {
-			var rank []ranked
-			for j := 0; j <= i; j++ {
-				var s float64
-				for h := range idxHeads {
-					var dot float64
-					for d := range idxDim {
-						dot += qIdx.AtF64(i, h*idxDim+d) * kIdx.AtF64(j, h*idxDim+d)
-					}
-					if dot > 0 { // ReLU
-						s += w[h] * dot
-					}
-				}
-				rank = append(rank, ranked{j, s})
-			}
-			//perfscan:ignore PS3002,PS6009 declined-dtype fallback path, cold
-			sort.Slice(rank, func(a, b int) bool { return rank[a].s > rank[b].s })
-			//perfscan:ignore PS3083 declined-dtype fallback; fast path already uses []bool sel
-			selected := map[int]bool{i: true} // the query itself is always attended
-			for ri := 0; ri < len(rank) && len(selected) < topK; ri++ {
-				selected[rank[ri].j] = true
+				keep = func(j int) bool { return selectedAt[j] == i }
 			}
 			for h := range heads {
 				off := h * dk
-				for d := range dk {
-					qrow[d] = q.AtF64(i, off+d)
-				}
-				attendMask(qrow, k, v, out, i, off, dk, scale, scores, func(j int) bool { return selected[j] })
+				row := queries[i*dm+off:][:dk]
+				attendMask(row, k, v, out, i, off, dk, scale, scores, keep)
 			}
 		}
 	})
 	return out, nil
+}
+
+// dsaRows provides contiguous rows in the precision used by the indexer.
+// Contiguous F64 views already expose these values at their logical offset.
+func dsaRows(t *tensor.Tensor) []float64 {
+	if row := flatF64(t); row != nil {
+		return row
+	}
+	return t.Cast(tensor.F64).Storage().F64()
 }
