@@ -40,6 +40,7 @@ func PromptLookupGenerate(target Stepper, prompt []int, maxNew, maxNgram, draftL
 		}
 	}
 	lastTok := prompt[pos]
+	verifier := newGreedyVerifier(target)
 
 	gen := 0
 	for gen < maxNew {
@@ -59,14 +60,18 @@ func PromptLookupGenerate(target Stepper, prompt []int, maxNew, maxNgram, draftL
 				return nil, stats, fmt.Errorf("nlp/gpu: n-gram guess %d out of vocab %d", g, v)
 			}
 		}
-		tl, err := target.StepN(window, pos)
-		if err != nil {
-			return nil, stats, err
-		}
 		var acc []int
 		if s.Temperature <= 0 {
-			acc = verifyGreedyWindow(tl, v, window[1:])
+			var err error
+			acc, err = verifier.verify(window, pos)
+			if err != nil {
+				return nil, stats, err
+			}
 		} else {
+			tl, err := target.StepN(window, pos)
+			if err != nil {
+				return nil, stats, err
+			}
 			acc = sampling.VerifyLookup(window[1:], func(i int) []float64 {
 				return speculativeDist(s, tl[i*v:(i+1)*v])
 			}, rng)

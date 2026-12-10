@@ -553,6 +553,9 @@ func (d *GPTDecoder) gptStepNInto(tokens []int, pos int, lastOnly bool, out []fl
 		return e
 	}
 	r.Free()
+	if out == nil {
+		return nil
+	}
 	if err := logits.DownloadF32(out); err != nil {
 		return err
 	}
