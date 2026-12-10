@@ -43,7 +43,7 @@ import (
 // round-trip extension) load into QNorm/KNorm. An absent output.weight ties the LM
 // head to token_embd (which must then be quantized).
 func QuantMixtralFromGGUF(meta map[string]any, tensors map[string]gguf.QuantTensor) (*QuantMixtral, error) {
-	return quantMixtralFromGGUF(meta, tensors, false)
+	return quantMoEModelFromGGUF("llama", meta, tensors, false)
 }
 
 // QuantMixtralFromMappedGGUF borrows the quantized expert banks from a raw
@@ -53,17 +53,28 @@ func QuantMixtralFromMappedGGUF(raw *gguf.RawFileHandle) (*QuantMixtral, error) 
 	if raw == nil || raw.RawFile == nil {
 		return nil, fmt.Errorf("nlp: missing raw Mixtral GGUF")
 	}
-	return quantMixtralFromGGUF(raw.Metadata, raw.Tensors, true)
+	return quantMoEModelFromGGUF("llama", raw.Metadata, raw.Tensors, true)
 }
 
-func quantMixtralFromGGUF(meta map[string]any, tensors map[string]gguf.QuantTensor, borrowed bool) (*QuantMixtral, error) {
-	const arch = "llama"
+// QuantQwen3MoEFromMappedGGUF loads quantized Qwen3-MoE with per-head QK
+// normalization and normalized top-k routing. Keep raw open while using the model.
+func QuantQwen3MoEFromMappedGGUF(raw *gguf.RawFileHandle) (*QuantMixtral, error) {
+	if raw == nil || raw.RawFile == nil {
+		return nil, fmt.Errorf("nlp: missing raw Qwen3-MoE GGUF")
+	}
+	return quantMoEModelFromGGUF("qwen3moe", raw.Metadata, raw.Tensors, true)
+}
+
+func quantMoEModelFromGGUF(arch string, meta map[string]any, tensors map[string]gguf.QuantTensor, borrowed bool) (*QuantMixtral, error) {
 	lcfg, err := llamaCfgFromGGUFMeta(arch, meta)
 	if err != nil {
 		return nil, err
 	}
 	experts, err := metaInt(meta, arch+"."+ggufExpertCnt)
 	if err != nil {
+		if arch == "qwen3moe" {
+			return nil, err
+		}
 		return nil, fmt.Errorf("nlp: not a Mixtral (MoE) GGUF — dense llama files load via QuantLlamaFromGGUF: %w", err)
 	}
 	cfg := MixtralConfig{
@@ -74,8 +85,25 @@ func quantMixtralFromGGUF(meta map[string]any, tensors map[string]gguf.QuantTens
 	if k, e := metaInt(meta, arch+"."+ggufExpertUsed); e == nil {
 		cfg.TopK = k
 	}
-	if cfg.Heads <= 0 || cfg.Dim%cfg.Heads != 0 {
+	if arch == "qwen3moe" {
+		if cfg.Hidden, err = metaPositiveInt(meta, arch+"."+ggufExpFFLen); err != nil {
+			return nil, err
+		}
+		if cfg.TopK, err = metaPositiveInt(meta, arch+"."+ggufExpertUsed); err != nil {
+			return nil, err
+		}
+		if scale := metaFloat(meta, arch+"."+ggufExpWScale, 1); scale != 0 && scale != 1 {
+			return nil, fmt.Errorf("nlp: Qwen3-MoE GGUF expert weights scale %g is unsupported", scale)
+		}
+	}
+	if cfg.Experts < 1 || cfg.TopK < 1 || cfg.TopK > cfg.Experts {
+		return nil, fmt.Errorf("nlp: %s GGUF invalid expert geometry %d/%d", arch, cfg.TopK, cfg.Experts)
+	}
+	if cfg.Heads <= 0 || (arch != "qwen3moe" && cfg.Dim%cfg.Heads != 0) {
 		return nil, fmt.Errorf("nlp: Mixtral GGUF dim %d not divisible by heads %d", cfg.Dim, cfg.Heads)
+	}
+	if cfg.Heads%cfg.kvHeads() != 0 {
+		return nil, fmt.Errorf("nlp: %s GGUF heads %d not divisible by KV heads %d", arch, cfg.Heads, cfg.kvHeads())
 	}
 
 	get := func(name string) (gguf.QuantTensor, error) {
@@ -102,9 +130,12 @@ func quantMixtralFromGGUF(meta map[string]any, tensors map[string]gguf.QuantTens
 		}
 		return wrapQ(name, qt)
 	}
-	// quantized q/k: un-permute the Q-block ROWS back to the HF split-half layout
-	// (the byte-exact inverse of the converter's permute), then wrap.
-	mkQUnpermuted := func(name string, heads int) (*nn.QuantLinear, error) {
+	// Llama GGUF stores Q/K in rotary interleaved order. Qwen3 already
+	// uses the split-half order consumed by the decoder.
+	mkQRotary := func(name string, heads int) (*nn.QuantLinear, error) {
+		if arch == "qwen3moe" {
+			return mkQ(name)
+		}
 		qt, err := get(name)
 		if err != nil {
 			return nil, err
@@ -151,6 +182,9 @@ func quantMixtralFromGGUF(meta map[string]any, tensors map[string]gguf.QuantTens
 	if !ok {
 		return nil, fmt.Errorf("nlp: GGUF missing token_embd.weight")
 	}
+	if len(tok.Shape) != 2 || tok.Shape[1] != cfg.Dim {
+		return nil, fmt.Errorf("nlp: GGUF invalid token_embd.weight shape %v", tok.Shape)
+	}
 	cfg.Vocab = tok.Shape[0]
 	emb, err := tok.Dequantize() // embedding lookup needs a float table
 	if err != nil {
@@ -164,10 +198,10 @@ func quantMixtralFromGGUF(meta map[string]any, tensors map[string]gguf.QuantTens
 		if qb.AttnNorm, err = mkNorm(p + "attn_norm.weight"); err != nil {
 			return nil, err
 		}
-		if qb.Wq, err = mkQUnpermuted(p+"attn_q.weight", cfg.Heads); err != nil {
+		if qb.Wq, err = mkQRotary(p+"attn_q.weight", cfg.Heads); err != nil {
 			return nil, err
 		}
-		if qb.Wk, err = mkQUnpermuted(p+"attn_k.weight", cfg.kvHeads()); err != nil {
+		if qb.Wk, err = mkQRotary(p+"attn_k.weight", cfg.kvHeads()); err != nil {
 			return nil, err
 		}
 		if qb.Wv, err = mkQ(p + "attn_v.weight"); err != nil {
@@ -181,6 +215,27 @@ func quantMixtralFromGGUF(meta map[string]any, tensors map[string]gguf.QuantTens
 		}
 		if qb.KNorm, err = optNorm(p + "attn_k_norm.weight"); err != nil {
 			return nil, err
+		}
+		if arch == "qwen3moe" {
+			headDim := qb.Wq.Out / cfg.Heads
+			if headDim < 2 || headDim%2 != 0 || qb.Wq.Out != cfg.Heads*headDim ||
+				qb.Wq.In != cfg.Dim || qb.Wk.In != cfg.Dim || qb.Wv.In != cfg.Dim ||
+				qb.Wk.Out != cfg.kvHeads()*headDim || qb.Wv.Out != qb.Wk.Out ||
+				qb.Wo.In != qb.Wq.Out || qb.Wo.Out != cfg.Dim ||
+				qb.QNorm == nil || qb.KNorm == nil ||
+				qb.QNorm.Gamma.Ndim() != 1 || qb.KNorm.Gamma.Ndim() != 1 ||
+				qb.QNorm.Gamma.Numel() != headDim || qb.KNorm.Gamma.Numel() != headDim ||
+				(l > 0 && qb.Wq.Out != q.Blocks[0].Wq.Out) {
+				return nil, fmt.Errorf("nlp: Qwen3-MoE GGUF layer %d has inconsistent attention geometry", l)
+			}
+			if l == 0 {
+				for _, key := range []string{ggufKeyLen, ggufValLen, ggufRopeDim} {
+					width, err := metaOptionalPositiveInt(meta, arch+"."+key, headDim)
+					if err != nil || width != headDim {
+						return nil, fmt.Errorf("nlp: Qwen3-MoE GGUF %s disagrees with head width %d", key, headDim)
+					}
+				}
+			}
 		}
 		if qb.FFNNorm, err = mkNorm(p + "ffn_norm.weight"); err != nil {
 			return nil, err
@@ -213,7 +268,7 @@ func quantMoEFromGGUF(cfg MixtralConfig, tensors map[string]gguf.QuantTensor, p 
 		return nil, fmt.Errorf("nlp: GGUF missing %sffn_gate_inp.weight", p)
 	}
 	if len(router.Shape) != 2 || router.Shape[0] != cfg.Experts || router.Shape[1] != cfg.Dim {
-		return nil, fmt.Errorf("nlp: Mixtral GGUF %sffn_gate_inp.weight shape %v, want [%d, %d]",
+		return nil, fmt.Errorf("nlp: MoE GGUF %sffn_gate_inp.weight shape %v, want [%d, %d]",
 			p, router.Shape, cfg.Experts, cfg.Dim)
 	}
 	weights, err := decodeRouterWeights(router)
@@ -232,7 +287,7 @@ func quantMoEFromGGUF(cfg MixtralConfig, tensors map[string]gguf.QuantTensor, p 
 			return nil, fmt.Errorf("nlp: Mixtral GGUF %s%s must be fused 3-D, got %v", p, name, qt.Shape)
 		}
 		if qt.Shape[0] != cfg.Experts {
-			return nil, fmt.Errorf("nlp: Mixtral GGUF %s%s has %d experts, llama.expert_count says %d",
+			return nil, fmt.Errorf("nlp: MoE GGUF %s%s has %d experts, metadata says %d",
 				p, name, qt.Shape[0], cfg.Experts)
 		}
 		if !quantMatMulSupported(qt.GGType) {

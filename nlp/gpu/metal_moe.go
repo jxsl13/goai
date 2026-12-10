@@ -14,7 +14,7 @@ import (
 // expert banks require 256-aligned dimensions and matching gate/up formats
 // within each layer. Head widths 64, 96, 128, and 256 use a binary16 KV cache.
 func NewQuantMixtralMetal(m *nlp.QuantMixtral) (*Decoder, error) {
-	return newQuantMixtralMetal(m, nil)
+	return newQuantMoEMetal(m, nil)
 }
 
 // NewQuantMixtralMetalFromGGUF serves a quantized Mixtral directly from a raw
@@ -26,20 +26,41 @@ func NewQuantMixtralMetalFromGGUF(raw *gguf.RawFileHandle, contextLimit int) (*D
 	if err != nil {
 		return nil, err
 	}
+	return newMappedQuantMoEMetal(model, raw, contextLimit)
+}
+
+// NewQuantQwen3MoEMetalFromGGUF serves Qwen3-MoE with GPU routing, mapped
+// Q4_K or Q6_K expert banks, and a binary16 KV cache for supported head widths.
+// Keep raw open until Decoder.Release. A context limit of zero
+// uses the checkpoint's declared context size.
+func NewQuantQwen3MoEMetalFromGGUF(raw *gguf.RawFileHandle, contextLimit int) (*Decoder, error) {
+	model, err := nlp.QuantQwen3MoEFromMappedGGUF(raw)
+	if err != nil {
+		return nil, err
+	}
+	return newMappedQuantMoEMetal(model, raw, contextLimit)
+}
+
+func newMappedQuantMoEMetal(model *nlp.QuantMixtral, raw *gguf.RawFileHandle, contextLimit int) (*Decoder, error) {
 	defer model.Close()
 	if contextLimit < 0 || contextLimit > model.Config.Ctx {
-		return nil, fmt.Errorf("nlp/gpu: Mixtral cache limit %d outside [0,%d]", contextLimit, model.Config.Ctx)
+		return nil, fmt.Errorf("nlp/gpu: MoE cache limit %d outside [0,%d]", contextLimit, model.Config.Ctx)
 	}
 	if contextLimit > 0 {
 		model.Config.Ctx = contextLimit
 	}
-	return newQuantMixtralMetal(model, raw)
+	return newQuantMoEMetal(model, raw)
 }
 
-func newQuantMixtralMetal(m *nlp.QuantMixtral, raw *gguf.RawFileHandle) (*Decoder, error) {
+func newQuantMoEMetal(m *nlp.QuantMixtral, raw *gguf.RawFileHandle) (*Decoder, error) {
 	if m == nil || len(m.Blocks) == 0 || m.Config.Heads <= 0 {
-		return nil, fmt.Errorf("nlp/gpu: invalid quantized Mixtral")
+		return nil, fmt.Errorf("nlp/gpu: invalid quantized MoE")
 	}
+	first := m.Blocks[0]
+	if first == nil || first.Wq == nil || first.Wq.Out < m.Config.Heads || first.Wq.Out%m.Config.Heads != 0 {
+		return nil, fmt.Errorf("nlp/gpu: invalid quantized MoE query width")
+	}
+	headDim := first.Wq.Out / m.Config.Heads
 	dev, err := metalFactory()
 	if err != nil {
 		return nil, err
@@ -71,15 +92,15 @@ func newQuantMixtralMetal(m *nlp.QuantMixtral, raw *gguf.RawFileHandle) (*Decode
 		}
 	}
 	ops.groupQWeights = dev.GroupDecodeWeights
-	if compactKVHead(cfg.Dim / cfg.Heads) {
+	if compactKVHead(headDim) {
 		ops.kvStorage, ops.newKVBuffer = kvF16, dev.NewDecodeF16KVBuffer
 	}
 	for i, b := range m.Blocks {
 		if b == nil || b.MoE == nil {
-			return nil, fmt.Errorf("nlp/gpu: Mixtral layer %d has no experts", i)
+			return nil, fmt.Errorf("nlp/gpu: MoE layer %d has no experts", i)
 		}
 	}
-	return newQuantizedTransformer(lc, m.TokEmb, m.Norm, m.Out, len(m.Blocks), ops,
+	return newQuantizedTransformer(lc, m.TokEmb, m.Norm, m.Out, len(m.Blocks), headDim, ops,
 		func(i int) (nlp.QuantBlock, *nlp.QuantMoE) {
 			b := m.Blocks[i]
 			return nlp.QuantBlock{AttnNorm: b.AttnNorm, Wq: b.Wq, Wk: b.Wk, Wv: b.Wv, Wo: b.Wo,
