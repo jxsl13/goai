@@ -21,6 +21,9 @@ func (m *QuantMixtral) embedOne(token int) (*tensor.Tensor, error) {
 	if token < 0 || token >= m.Config.Vocab {
 		return nil, fmt.Errorf("nlp: token %d outside vocab %d", token, m.Config.Vocab)
 	}
+	if m.mappedEmbedding != nil {
+		return m.embedMappedRows([]int{token})
+	}
 	return embedRow(m.TokEmb, token, m.Config.Dim), nil
 }
 

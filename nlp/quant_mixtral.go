@@ -29,11 +29,12 @@ import (
 // Load a llama.cpp-quantized checkpoint with [QuantMixtralFromGGUF], or quantize a
 // float model with [QuantizeMixtral].
 type QuantMixtral struct {
-	Config MixtralConfig        // geometry: dims, heads, expert count (see MixtralConfig)
-	TokEmb *tensor.Tensor       // [vocab, dim] f32 token embedding (lookup only)
-	Blocks []*QuantMixtralBlock // the quantized attention + sparse-MoE blocks
-	Norm   *nn.RMSNorm          // final pre-logits RMSNorm (f32 gain)
-	Out    *nn.QuantLinear      // quantized output projection (In=dim, Out=vocab)
+	Config          MixtralConfig        // geometry: dims, heads, expert count (see MixtralConfig)
+	TokEmb          *tensor.Tensor       // [vocab, dim] f32 token embedding; nil when stored in mapped GGUF
+	Blocks          []*QuantMixtralBlock // the quantized attention + sparse-MoE blocks
+	Norm            *nn.RMSNorm          // final pre-logits RMSNorm (f32 gain)
+	Out             *nn.QuantLinear      // quantized output projection (In=dim, Out=vocab)
+	mappedEmbedding *gguf.QuantTensor
 }
 
 // QuantMixtralBlock is one pre-norm QuantMixtral block: f32 RMSNorm gains, quantized
@@ -302,6 +303,37 @@ func QuantizeMixtral(m *Mixtral, qt gguf.QuantType) (*QuantMixtral, error) {
 	return q, nil
 }
 
+// MappedEmbedding returns the raw embedding table and whether it is available.
+// Keep the GGUF handle open while reading these rows.
+func (m *QuantMixtral) MappedEmbedding() (gguf.QuantTensor, bool) {
+	if m.mappedEmbedding == nil {
+		return gguf.QuantTensor{}, false
+	}
+	return *m.mappedEmbedding, true
+}
+
+func (m *QuantMixtral) embedMappedRows(tokens []int) (*tensor.Tensor, error) {
+	x := tensor.New(tensor.F32, tensor.Shape{len(tokens), m.Config.Dim})
+	if err := m.mappedEmbedding.GatherRowsF32(x.Storage().F32(), tokens); err != nil {
+		return nil, err
+	}
+	return x, nil
+}
+
+func (m *QuantMixtral) embedPrompt(ctx *backend.Context, tokens []int) (*tensor.Tensor, error) {
+	if m.mappedEmbedding != nil {
+		return m.embedMappedRows(tokens)
+	}
+	idx := tensor.New(m.TokEmb.Dtype(), tensor.Shape{len(tokens)})
+	for i, token := range tokens {
+		if token < 0 || token >= m.Config.Vocab {
+			return nil, fmt.Errorf("nlp: token %d outside vocab %d", token, m.Config.Vocab)
+		}
+		idx.SetF64(float64(token), i)
+	}
+	return exec1(ctx, backend.OpEmbed, nil, m.TokEmb, idx)
+}
+
 // Forward runs the quantized model on the token ids, returning logits [seq, vocab]. It
 // mirrors Mixtral's forward exactly — RMSNorm, RoPE, GQA, residual adds — but every
 // projection is a quantized in-kernel matmul in f32, and the MoE FFN runs the SAME
@@ -314,14 +346,7 @@ func (m *QuantMixtral) Forward(ctx *backend.Context, tokens []int) (*tensor.Tens
 	if seq == 0 || seq > cfg.Ctx {
 		return nil, fmt.Errorf("nlp: Mixtral prompt length %d outside (0,%d]", seq, cfg.Ctx)
 	}
-	idx := tensor.New(m.TokEmb.Dtype(), tensor.Shape{seq})
-	for i, t := range tokens {
-		if t < 0 || t >= cfg.Vocab {
-			return nil, fmt.Errorf("nlp: token %d outside vocab %d", t, cfg.Vocab)
-		}
-		idx.SetF64(float64(t), i)
-	}
-	x, err := exec1(ctx, backend.OpEmbed, nil, m.TokEmb, idx)
+	x, err := m.embedPrompt(ctx, tokens)
 	if err != nil {
 		return nil, err
 	}

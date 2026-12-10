@@ -46,9 +46,8 @@ func QuantMixtralFromGGUF(meta map[string]any, tensors map[string]gguf.QuantTens
 	return quantMoEModelFromGGUF("llama", meta, tensors, false)
 }
 
-// QuantMixtralFromMappedGGUF borrows the quantized expert banks from a raw
-// GGUF handle. Keep the handle open while the model or any of its weight
-// views are in use.
+// QuantMixtralFromMappedGGUF borrows expert banks and supported embedding
+// tables from a raw GGUF handle. Keep the handle open while using the model.
 func QuantMixtralFromMappedGGUF(raw *gguf.RawFileHandle) (*QuantMixtral, error) {
 	if raw == nil || raw.RawFile == nil {
 		return nil, fmt.Errorf("nlp: missing raw Mixtral GGUF")
@@ -56,8 +55,9 @@ func QuantMixtralFromMappedGGUF(raw *gguf.RawFileHandle) (*QuantMixtral, error) 
 	return quantMoEModelFromGGUF("llama", raw.Metadata, raw.Tensors, true)
 }
 
-// QuantQwen3MoEFromMappedGGUF loads quantized Qwen3-MoE with per-head QK
-// normalization and normalized top-k routing. Keep raw open while using the model.
+// QuantQwen3MoEFromMappedGGUF loads Qwen3-MoE with per-head QK normalization
+// and normalized top-k routing. It borrows the expert banks and supported
+// embedding tables from raw. Keep raw open while using the model.
 func QuantQwen3MoEFromMappedGGUF(raw *gguf.RawFileHandle) (*QuantMixtral, error) {
 	if raw == nil || raw.RawFile == nil {
 		return nil, fmt.Errorf("nlp: missing raw Qwen3-MoE GGUF")
@@ -186,12 +186,15 @@ func quantMoEModelFromGGUF(arch string, meta map[string]any, tensors map[string]
 		return nil, fmt.Errorf("nlp: GGUF invalid token_embd.weight shape %v", tok.Shape)
 	}
 	cfg.Vocab = tok.Shape[0]
-	emb, err := tok.Dequantize() // embedding lookup needs a float table
-	if err != nil {
-		return nil, fmt.Errorf("nlp: GGUF token_embd.weight: %w", err)
+	q := &QuantMixtral{Config: cfg}
+	if borrowed && tok.GatherRowsF32(nil, nil) == nil {
+		q.mappedEmbedding = &tok
+	} else {
+		q.TokEmb, err = tok.Dequantize()
+		if err != nil {
+			return nil, fmt.Errorf("nlp: GGUF token_embd.weight: %w", err)
+		}
 	}
-
-	q := &QuantMixtral{Config: cfg, TokEmb: emb}
 	for l := range cfg.Layers {
 		p := fmt.Sprintf("blk.%d.", l)
 		qb := &QuantMixtralBlock{}

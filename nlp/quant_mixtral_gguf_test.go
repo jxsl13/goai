@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"math"
+	"os"
 	"strings"
 	"testing"
 
@@ -342,6 +343,49 @@ func ExampleQuantMixtralFromGGUF() {
 	logits, _ := q.Forward(backend.NewContext(), []int{1, 2, 3})
 	fmt.Println(logits.Shape(), "experts:", len(q.Blocks[0].MoE.Experts), "top-k:", q.Blocks[0].MoE.TopK)
 	// Output: (3, 12) experts: 4 top-k: 2
+}
+
+func ExampleQuantMixtral_MappedEmbedding() {
+	meta, tensors := nlp.MixtralToGGUF(newQuantTestMixtral())
+	types := make(map[string]gguf.QuantType)
+	for name, tensor := range tensors {
+		if tensor.Ndim() >= 2 && !strings.HasSuffix(name, "ffn_gate_inp.weight") {
+			types[name] = gguf.Q8_0
+		}
+	}
+	file, err := os.CreateTemp("", "mixtral-*.gguf")
+	if err != nil {
+		panic(err)
+	}
+	defer os.Remove(file.Name())
+	err = gguf.WriteQuantized(file, &gguf.File{Version: 3, Metadata: meta, Tensors: tensors}, types)
+	closeErr := file.Close()
+	if err != nil {
+		panic(err)
+	}
+	if closeErr != nil {
+		panic(closeErr)
+	}
+	raw, err := gguf.OpenRaw(file.Name())
+	if err != nil {
+		panic(err)
+	}
+	defer raw.Close()
+	model, err := nlp.QuantMixtralFromMappedGGUF(raw)
+	if err != nil {
+		panic(err)
+	}
+	defer model.Close()
+	table, ok := model.MappedEmbedding()
+	if !ok {
+		panic("missing mapped embedding")
+	}
+	rows := make([]float32, 2*model.Config.Dim)
+	if err := table.GatherRowsF32(rows, []int{1, 3}); err != nil {
+		panic(err)
+	}
+	fmt.Println(len(rows) / model.Config.Dim)
+	// Output: 2
 }
 
 func TestQuantMoERoutedPrefill(t *testing.T) {
