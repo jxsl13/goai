@@ -6470,7 +6470,7 @@ int mtl_prepare_short_mixed_qkv(void) {
     return 1;
 }
 
-static BOOL encode_short_prefill(void *rec, id<MTLBuffer> x, id<MTLBuffer> weight,
+static BOOL encode_short_prefill(void *rec, id<MTLBuffer> x, id<MTLBuffer> weight, NSUInteger offset,
                                  id<MTLBuffer> out, int m, int k, int n, int qt, const struct MixedPrefill *mixed) {
     // The final activation tile is zero-padded when the batch has fewer than eight rows.
     if (!m2PrefillSource || m < 2 || m > 32 || n % 8 != 0) return NO;
@@ -6504,7 +6504,7 @@ static BOOL encode_short_prefill(void *rec, id<MTLBuffer> x, id<MTLBuffer> weigh
     enc = recorder_compute_encoder(rec, grouped ? @"qmatmul.short.qkv" : label);
     [enc setComputePipelineState:pipeline];
     [enc setBuffer:packed offset:0 atIndex:0];
-    [enc setBuffer:weight offset:0 atIndex:1];
+    [enc setBuffer:weight offset:offset atIndex:1];
     [enc setBuffer:out offset:0 atIndex:2];
     [enc setBytes:shape length:sizeof(shape) atIndex:3];
     if (mixed) {
@@ -6575,7 +6575,7 @@ int mtl_recorder_qmatmul_mixed3(void* rec, void* xh,
     if (allowDirect && M <= 32 && N >= 512 && n0 % 8 == 0 && n1 % 8 == 0 && n2 % 8 == 0) {
         uint32_t mask = (qt0 == 14) | ((qt1 == 14) << 1) | ((qt2 == 14) << 2);
         struct MixedPrefill mixed = {w1, w2, {n0, n0 + n1, mask}};
-        if (encode_short_prefill(rec, xb, w0, ob, M, K, N, qt0, &mixed)) return 0;
+        if (encode_short_prefill(rec, xb, w0, 0, ob, M, K, N, qt0, &mixed)) return 0;
     }
 
     if (M < 24) return -7;
@@ -6681,7 +6681,7 @@ int mtl_can_reduce_prefill_rows(int rows, int tile, int k, int n, int qt) {
            q4k_dq_gemm_f16_eligible(tile, k, n, qt);
 }
 
-int mtl_recorder_dequant_qk(void* rec, void* wbuf, void* oh, int K, int N, int qt) {
+int mtl_recorder_dequant_qk(void* rec, void* wbuf, size_t weightOffset, void* oh, int K, int N, int qt) {
     if (rec == NULL || wbuf == NULL || oh == NULL) return -2;
     if (ensure_dequant_q4k() != 0) return -6;
     id<MTLBuffer> wb = (__bridge id<MTLBuffer>)wbuf;
@@ -6690,7 +6690,7 @@ int mtl_recorder_dequant_qk(void* rec, void* wbuf, void* oh, int K, int N, int q
     NSString* profileLabel = (qt == 14) ? @"dequant.q6_k" : @"dequant.q4_k";
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, profileLabel);
     [enc setComputePipelineState:(qt == 14) ? gDequantQ6K : gDequantQ4K];
-    [enc setBuffer:wb offset:0 atIndex:0];
+    [enc setBuffer:wb offset:weightOffset atIndex:0];
     [enc setBuffer:ob offset:0 atIndex:1];
     [enc setBytes:P length:sizeof(P) atIndex:2];
     [enc dispatchThreadgroups:MTLSizeMake((N+31)/32, K/32, 1) threadsPerThreadgroup:MTLSizeMake(32,1,1)];
@@ -6736,7 +6736,7 @@ int mtl_expert_weights_supported(size_t maxBuffer, size_t workingSet) {
         workingSet <= gDevice.recommendedMaxWorkingSetSize && expert_pipelines();
 }
 
-void *mtl_expert_weights_map(void *pages, size_t length) {
+void *mtl_map_weight_pages(void *pages, size_t length) {
     return (__bridge_retained void *)[gDevice newBufferWithBytesNoCopy:pages length:length
         options:MTLResourceStorageModeShared deallocator:nil];
 }
@@ -7015,7 +7015,7 @@ int mtl_recorder_gated_ffn(void *rec, void *xh, void *guh, void *dh, void *rh,
     return 0;
 }
 
-int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, void* oh, int M, int K, int N, int qtype, int barrierBefore) {
+int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, void* oh, int M, int K, int N, int qtype, int barrierBefore) {
     if (rec == NULL || xh == NULL || wbuf == NULL || oh == NULL) return -2;
     if (barrierBefore) recorder_memory_barrier(rec);
     id<MTLComputePipelineState> pipe = nil;
@@ -7058,7 +7058,7 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, void* oh, int M, int K
     // write and the GEMM's weight read. Gated to small M — above gDQGemmF16MaxM the GEMM is
     // compute-bound and f16 is ~3% SLOWER (see TestGEMMF16OnlyWinsWhenBandwidthBound).
     if (q4k_dq_gemm_f16_eligible(M, K, N, qtype)) {
-        if (encode_short_prefill(rec, xb, wb, ob, M, K, N, qtype, NULL)) return 0;
+        if (encode_short_prefill(rec, xb, wb, weightOffset, ob, M, K, N, qtype, NULL)) return 0;
         size_t wBytes = (size_t)K*(size_t)N*sizeof(uint16_t);
         int needsFill = 1;
         id<MTLCommandBuffer> cmd = recorder_command_buffer(rec);
@@ -7073,7 +7073,7 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, void* oh, int M, int K
                 NSString* dequantLabel = (qtype == 14) ? @"dequant.q6_k.f16" : @"dequant.q4_k.f16";
                 id<MTLComputeCommandEncoder> de = recorder_compute_encoder(rec, dequantLabel);
                 [de setComputePipelineState:(qtype == 14) ? gDequantQ6KH : gDequantQ4KH];
-                [de setBuffer:wb offset:0 atIndex:0];
+                [de setBuffer:wb offset:weightOffset atIndex:0];
                 [de setBuffer:wS offset:0 atIndex:1];
                 [de setBytes:Pd length:sizeof(Pd) atIndex:2];
                 [de dispatchThreadgroups:MTLSizeMake((N+31)/32, K/32, 1) threadsPerThreadgroup:MTLSizeMake(32,1,1)];
@@ -7092,7 +7092,7 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, void* oh, int M, int K
         size_t need = (size_t)K * (size_t)N * sizeof(float);
         id<MTLBuffer> scratch = dq_scratch(need);
         if (scratch != nil) {
-            if (mtl_recorder_dequant_qk(rec, wbuf, (__bridge void*)scratch, K, N, qtype) == 0 &&
+            if (mtl_recorder_dequant_qk(rec, wbuf, weightOffset, (__bridge void*)scratch, K, N, qtype) == 0 &&
                 mtl_recorder_matmul(rec, xh, (__bridge void*)scratch, oh, M, K, N, 0) == 0) {
                 return 0;
             }
@@ -7104,7 +7104,7 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, void* oh, int M, int K
         id<MTLComputeCommandEncoder> me = recorder_compute_encoder(rec, @"qmatmul.q4_k.matrix_unit");
         [me setComputePipelineState:gQ4KMM];
         [me setBuffer:xb offset:0 atIndex:0];
-        [me setBuffer:wb offset:0 atIndex:1];
+        [me setBuffer:wb offset:weightOffset atIndex:1];
         [me setBuffer:ob offset:0 atIndex:2];
         [me setBytes:P length:sizeof(P) atIndex:3];
         [me dispatchThreadgroups:MTLSizeMake((N + 31)/32, (M + 31)/32, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
@@ -7114,7 +7114,7 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, void* oh, int M, int K
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, profileLabel);
     [enc setComputePipelineState:pipe];
     [enc setBuffer:xb offset:0 atIndex:0];
-    [enc setBuffer:wb offset:0 atIndex:1];
+    [enc setBuffer:wb offset:weightOffset atIndex:1];
     [enc setBuffer:ob offset:0 atIndex:2];
     [enc setBytes:P length:sizeof(P) atIndex:3];
     if (iqGrid != nil) [enc setBuffer:iqGrid offset:0 atIndex:4];

@@ -91,6 +91,17 @@ func newQuantMoEMetal(m *nlp.QuantMixtral, raw *gguf.RawFileHandle) (*Decoder, e
 			})
 		}
 	}
+	if raw != nil {
+		if factory, ok := dev.(interface {
+			MapDecodeOutputWeight(*gguf.RawFileHandle, string) (gpudecode.Weight, error)
+		}); ok {
+			name := "output.weight"
+			if _, present := raw.Tensors[name]; !present {
+				name = "token_embd.weight"
+			}
+			ops.mapOutputWeight = func() (qweight, error) { return factory.MapDecodeOutputWeight(raw, name) }
+		}
+	}
 	ops.groupQWeights = dev.GroupDecodeWeights
 	if compactKVHead(headDim) {
 		ops.kvStorage, ops.newKVBuffer = kvF16, dev.NewDecodeF16KVBuffer

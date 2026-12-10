@@ -162,7 +162,7 @@ func routedQ4KSwiGLU(x *tensor.Tensor, experts []backend.Q4KExpert, hidden, topK
 			return nil, false, nil
 		}
 		for i, v := range views {
-			handles[i] = C.mtl_expert_weights_map(unsafe.Pointer(&v.data[0]), C.size_t(len(v.data)))
+			handles[i] = C.mtl_map_weight_pages(unsafe.Pointer(&v.data[0]), C.size_t(len(v.data)))
 			if handles[i] == nil {
 				return nil, false, nil
 			}

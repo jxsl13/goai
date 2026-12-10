@@ -4,6 +4,7 @@ package metal
 
 import (
 	"fmt"
+	"runtime"
 
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/backend/gpudecode"
@@ -258,6 +259,13 @@ func (m decodeRecorder) QMatMulResident(x gpudecode.Buffer, w gpudecode.Weight, 
 	switch w := w.(type) {
 	case *ResidentQWeight:
 		return m.r.QMatMulResident(decodeBuffer(x), w, decodeBuffer(o), mm)
+	case *mappedDecodeWeight:
+		if w == nil || w.handle == nil {
+			return fmt.Errorf("metal: mapped quant weight is nil or closed")
+		}
+		err := m.r.recordQuantizedProjection(decodeBuffer(x), w.handle, w.offset, w.k, w.n, w.qt, decodeBuffer(o), mm)
+		runtime.KeepAlive(w)
+		return err
 	case *ResidentQGroup:
 		return m.r.QMatMulResidentGroup(decodeBuffer(x), w, decodeBuffer(o), mm)
 	default:
