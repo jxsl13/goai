@@ -1078,6 +1078,13 @@ packing reduced median step time in all 32 paired runs with six to eight
 blocks, including odd FFN widths. These M2 Pro sessions now use packed QKV
 for FFN widths 256 through 2,048 at the previously tested attention geometry.
 
+For the eight-block model with 128-token sequences and FFN width 1024, the
+packed projections and compact token gradients reduced the complete step
+from **12.737 to 11.671 ms**. Compiled MLX 0.32.5 measured **9.146 ms**.
+The median covers steps 256–319 in six fresh processes per implementation,
+after the rotating batches had visited every one of the 32,768 vocabulary
+rows. All six paired GoAI processes improved.
+
 The original Metal objective captures token/position embedding, six causal
 transformer blocks, final norm, mean cross-entropy, and every parameter gradient
 in one cached MPSGraph. Its public `LossAndGrad` API still materializes all 77

@@ -99,17 +99,17 @@ func TestGPTAdamWSessionPackedProjections(t *testing.T) {
 	if metal.DeviceName() != "Apple M2 Pro" {
 		t.Skip("requires the M2 Pro packed training path")
 	}
-	t.Run("standard FFN", func(t *testing.T) { checkPackedProjections(t, 2, 1024) })
-	t.Run("uneven FFN", func(t *testing.T) { checkPackedProjections(t, 6, 769) })
+	t.Run("standard FFN", func(t *testing.T) { checkPackedProjections(t, 2, 1024, 256) })
+	t.Run("uneven FFN", func(t *testing.T) { checkPackedProjections(t, 6, 769, 256) })
+	t.Run("short repeated tokens", func(t *testing.T) { checkPackedProjections(t, 6, 769, 63) })
 }
 
-func checkPackedProjections(t *testing.T, depth, hidden int) {
+func checkPackedProjections(t *testing.T, depth, hidden, seq int) {
 	t.Helper()
 	be, ok := backend.Get(backend.Metal)
 	if !ok {
 		t.Fatal("Metal backend unavailable")
 	}
-	const seq = 256
 	cfg := nlp.GPTConfig{Vocab: 8192, Ctx: seq + 1, Dim: 256, Heads: 4, Layers: depth, Eps: 1e-5}
 	m := randGPTf32(t, cfg, hidden)
 	ctx := backend.NewContext().WithBackend(be)
@@ -122,12 +122,19 @@ func checkPackedProjections(t *testing.T, depth, hidden int) {
 	params := m.Params()
 	var reference []*tensor.Tensor
 	indices := make(map[*tensor.Tensor]int)
+	addReference := func(w *tensor.Tensor) {
+		copyW := tensor.FromFloat32(w.Shape(), w.Storage().F32())
+		indices[copyW] = slices.Index(params, w)
+		reference = append(reference, copyW)
+	}
 	for _, block := range m.Blocks {
 		for _, w := range []*tensor.Tensor{block.Attn.Wq, block.Attn.Wk, block.Attn.Wv, block.Attn.Wo} {
-			copyW := tensor.FromFloat32(w.Shape(), w.Storage().F32())
-			indices[copyW] = slices.Index(params, w)
-			reference = append(reference, copyW)
+			addReference(w)
 		}
+	}
+	if seq < 256 {
+		addReference(m.TokEmb)
+		addReference(m.PosEmb)
 	}
 	optimizer := nn.NewAdamWF32(reference, options.LR, options.WeightDecay)
 	tokens := make([]int, seq)
@@ -135,6 +142,9 @@ func checkPackedProjections(t *testing.T, depth, hidden int) {
 	for step := range 2 {
 		for i := range tokens {
 			tokens[i] = step*seq + i
+			if seq < 256 {
+				tokens[i] = (i%5 + step*3) % cfg.Vocab
+			}
 			targets.Storage().F32()[i] = float32(tokens[i] + 1)
 		}
 		want, grads, err := m.LossAndGrad(ctx, tokens, targets)
@@ -160,7 +170,7 @@ func checkPackedProjections(t *testing.T, depth, hidden int) {
 			t.Fatal(err)
 		}
 		for _, w := range reference {
-			closeMetalAdamWF32(t, "attention projection", params[indices[w]], w, 2e-6)
+			closeMetalAdamWF32(t, "session parameter", params[indices[w]], w, 2e-6)
 		}
 	}
 }
