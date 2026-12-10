@@ -292,6 +292,76 @@ func checkAdamWTokenRows(t *testing.T, be backend.Backend, cfg nlp.GPTConfig, se
 	}
 }
 
+// Compare a session that keeps rows deferred across a correction-history wrap
+// with one that materializes the complete embedding on short intervals.
+func TestGPTAdamWSessionDeferredTokenHistory(t *testing.T) {
+	if testing.Short() {
+		t.Skip("covers an entire rotation of the Metal correction history")
+	}
+	if metal.DeviceName() != "Apple M2 Pro" {
+		t.Skip("requires the M2 Pro deferred embedding path")
+	}
+	be, ok := backend.Get(backend.Metal)
+	if !ok {
+		t.Skip("Metal unavailable")
+	}
+	cfg := nlp.GPTConfig{Vocab: 8192, Ctx: 128, Dim: 256, Heads: 4, Layers: 1, Eps: 1e-5}
+	const steps = 530
+	ctx := backend.NewContext().WithBackend(be)
+	config := nlp.DefaultGPTAdamWConfig(1e-3, 0.1)
+	frequent := randGPTf32(t, cfg, 512)
+	deferred := randGPTf32(t, cfg, 512)
+	reference, err := frequent.NewAdamWSession(ctx, cfg.Ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reference.Close()
+	candidate, err := deferred.NewAdamWSession(ctx, cfg.Ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer candidate.Close()
+	tokens := make([]int, cfg.Ctx)
+	targets := tensor.New(tensor.F32, tensor.Shape{cfg.Ctx})
+	for step := range steps {
+		for i := range tokens {
+			tokens[i] = 3 + i%5
+			if step == 0 || step == steps-2 {
+				tokens[i] = i % 2 * (cfg.Vocab - 1)
+			}
+			targets.Storage().F32()[i] = float32((tokens[i] + i + 1) % cfg.Vocab)
+		}
+		want, err := reference.Step(tokens, targets)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := candidate.Step(tokens, targets)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want.AtF64() != got.AtF64() {
+			t.Fatalf("step %d: loss %g, want %g", step, got.AtF64(), want.AtF64())
+		}
+		if step%16 == 0 {
+			if err := reference.Sync(); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for i := range 2 {
+		for _, session := range []*nlp.GPTAdamWSession{reference, candidate} {
+			if err := session.Sync(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for j, want := range frequent.Params() {
+			if got := deferred.Params()[j]; !slices.Equal(got.Storage().F32(), want.Storage().F32()) {
+				t.Fatalf("export %d: parameter %d differs after correction history wrap", i, j)
+			}
+		}
+	}
+}
+
 func BenchmarkGPTAdamWSessionPaired(b *testing.B) {
 	be, ok := backend.Get(backend.Metal)
 	if !ok {

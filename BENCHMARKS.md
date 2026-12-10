@@ -1114,6 +1114,15 @@ torch-mps row was therefore not the same model. The corrected objective is
 13,958 tok/s; the materialized-gradient API remains 1.131× behind, while the
 matched full AdamW step now leads.
 
+On M2 Pro with 256-token batches, width 256 and a 32,768-token vocabulary,
+deferring unused token-embedding updates reduced the complete Metal AdamW
+step from **15.25 to 14.02 ms** for the eight-block GPT and from **8.13 to
+7.10 ms** for the two-block GPT. Compiled
+MLX 0.32.5 took 12.20 and 8.61 ms, respectively. These are medians after
+full vocabulary coverage from three fresh processes per implementation.
+The deferred kernel uses precise Metal arithmetic for token embeddings.
+It periodically catches up unused rows and fully materializes them on Sync.
+
 The remaining CPU gap is specific: GoAI's f32 GEMM matches torch's
 Accelerate/AMX (§4), but the portable objective runs separate attention and
 backward kernels while PyTorch fuses scaled-dot-product attention and autograd.
