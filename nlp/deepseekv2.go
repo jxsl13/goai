@@ -388,8 +388,8 @@ func (c DeepSeekV2Config) routedScale() float64 {
 // path routes through OpMoECombine, whose Mixtral-style w/Σw renormalization would divide
 // each weight by the top-k sum and diverge from DeepSeek's un-normalized gating. The layer's
 // weights are still HELD in an nn.DeepSeekMoE (Routed.Router, Routed.Experts, Shared); only
-// the combine differs. Every routed expert is evaluated densely (the ≤k-of-E masking is a
-// compute optimization, numerically identical since unselected weights are zero).
+// the combine differs. Each expert selected by at least one token is evaluated
+// on the whole batch.
 func (m *DeepSeekV2) moeFFN(ctx *backend.Context, moe *nn.DeepSeekMoE, x *tensor.Tensor) (*tensor.Tensor, error) {
 	logits, err := moe.Routed.Router.Forward(ctx, x) // [seq, E] router scores (no bias)
 	if err != nil {
@@ -421,30 +421,9 @@ func (m *DeepSeekV2) moeFFN(ctx *backend.Context, moe *nn.DeepSeekMoE, x *tensor
 	}
 
 	// Routed mixture: Σ_i weight[:,i] ⊙ Expert_i(x), over the experts selected by some token.
-	var y *tensor.Tensor
-	for i := range e {
-		if !selected[i] {
-			continue // weight[:,i] is all-zero for every token → term is 0, contributes nothing
-		}
-		out, err := moe.Routed.Experts[i].Forward(ctx, x) // [seq, dim]
-		if err != nil {
-			return nil, err
-		}
-		wcol, err := weight.Slice(1, i, i+1) // [seq, 1] broadcast column
-		if err != nil {
-			return nil, err
-		}
-		//perfscan:ignore PS6017 MoE dense expert mul dispatch; alloc-only
-		term, err := exec1(ctx, backend.OpMul, nil, out, wcol.Contiguous())
-		if err != nil {
-			return nil, err
-		}
-		if y == nil {
-			y = term
-			//perfscan:ignore PS6017 MoE accumulate add; alloc-only
-		} else if y, err = exec1(ctx, backend.OpAdd, nil, y, term); err != nil {
-			return nil, err
-		}
+	y, err := sumRoutedExperts(ctx, x, weight, moe.Routed.Experts, selected)
+	if err != nil {
+		return nil, err
 	}
 
 	// Shared experts every token traverses unconditionally.

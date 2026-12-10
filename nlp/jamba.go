@@ -218,30 +218,9 @@ func (m *JambaMoE) Forward(ctx *backend.Context, x *tensor.Tensor) (*tensor.Tens
 	// already makes. With TopK experts of E routed per token this is the difference between
 	// streaming E sets of expert weights per step and streaming the ones that matter, and these
 	// are GEMVs, so the step is bound by exactly that.
-	var y *tensor.Tensor
-	for i := range e {
-		if !used[i] {
-			continue
-		}
-		out, err := m.Experts[i].Forward(ctx, x) // [seq, dim]
-		if err != nil {
-			return nil, err
-		}
-		wcol, err := weight.Slice(1, i, i+1) // [seq, 1] broadcast column
-		if err != nil {
-			return nil, err
-		}
-		//perfscan:ignore PS6017 variadic-slice alloc; expert-forward/matmul dominated, resource-only
-		term, err := exec1(ctx, backend.OpMul, nil, out, wcol.Contiguous())
-		if err != nil {
-			return nil, err
-		}
-		if y == nil {
-			y = term
-			//perfscan:ignore PS6017 variadic-slice alloc; matmul-dominated layer loop, resource-only
-		} else if y, err = exec1(ctx, backend.OpAdd, nil, y, term); err != nil {
-			return nil, err
-		}
+	y, err := sumRoutedExperts(ctx, x, weight, m.Experts, used)
+	if err != nil {
+		return nil, err
 	}
 	if y == nil { // no tokens, so nothing was routed: keep the old shape rather than a nil
 		return exec1(ctx, backend.OpMul, nil, x, tensor.New(x.Dtype(), tensor.Shape{1}))
