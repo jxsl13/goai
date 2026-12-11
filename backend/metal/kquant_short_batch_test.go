@@ -29,6 +29,12 @@ func TestKQuantShortBatchWithoutExpandedWeights(t *testing.T) {
 	t.Run("Q4_KFFNDown", func(t *testing.T) {
 		testKQuantShortBatch(t, gguf.Q4_K, 5632, 2049, 3, "qmatmul.q4_k.matrix")
 	})
+	t.Run("Q5_K", func(t *testing.T) {
+		testKQuantShortBatch(t, gguf.Q5_K, 2048, 257, 2, "qmatmul.q5_k.matrix")
+	})
+	t.Run("Q5_KWideOutput", func(t *testing.T) {
+		testKQuantShortBatch(t, gguf.Q5_K, 512, 4097, 2, "qmatmul.q5_k.matrix")
+	})
 	t.Run("Q6_K", func(t *testing.T) {
 		testKQuantShortBatch(t, gguf.Q6_K, 768, 2049, 3, "qmatmul.q6_k.matrix")
 	})
