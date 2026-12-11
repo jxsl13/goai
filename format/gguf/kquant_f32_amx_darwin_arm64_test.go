@@ -20,7 +20,7 @@ func TestKQuantAMXF32Prefill(t *testing.T) {
 		checkKQuantAMXF32Prefill(t, 512, []int{16, 17, 31})
 	})
 	t.Run("standard", func(t *testing.T) {
-		checkKQuantAMXF32Prefill(t, 256, []int{32, 63, 128, 257, 513})
+		checkKQuantAMXF32Prefill(t, 256, []int{32, 63, 128, 257, 513, 33, 31})
 	})
 	t.Run("wide", func(t *testing.T) {
 		checkKQuantAMXF32Prefill(t, 8960, []int{257})

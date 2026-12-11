@@ -50,6 +50,7 @@ func (work *dequantizedF32Scratch) multiplyWide(a, b []float32, out []float32, k
 }
 
 var dequantizedF32Pool = sync.Pool{New: func() any { return new(dequantizedF32Scratch) }}
+var dequantizedF32ActivationPool = sync.Pool{New: func() any { return new([]float32) }}
 
 // DequantizedF32 runs K-quant products with F32 accumulation and bounded
 // scratch. Exceptional values use the caller's existing fallback.
@@ -62,7 +63,20 @@ func DequantizedF32(input, output []float32, m, n, k int,
 	const maxElements = 2 << 20 // 8 MiB packed activation budget
 	blockRows := min(maxBlockRows, maxElements/k/tileF32*tileF32)
 	padded := (min(m, blockRows) + tileF32 - 1) / tileF32 * tileF32
-	a := alignF32(make([]float32, padded*k+63), padded*k)
+	elements := padded * k
+	var local []float32
+	activation := &local
+	// Most expert batches fit in a small reusable panel. Large prompts can
+	// use the full packing budget without leaving that allocation in the pool.
+	const activationPoolLimit = 1 << 19 // 2 MiB before alignment
+	if elements <= activationPoolLimit {
+		activation = dequantizedF32ActivationPool.Get().(*[]float32)
+		defer dequantizedF32ActivationPool.Put(activation)
+	}
+	if cap(*activation) < elements+63 {
+		*activation = make([]float32, elements+63)
+	}
+	a := alignF32((*activation)[:elements+63], elements)
 	for first := 0; first < m; first += blockRows {
 		rows := min(blockRows, m-first)
 		last := rows / tileF32 * tileF32
