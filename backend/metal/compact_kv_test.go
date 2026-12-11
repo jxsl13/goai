@@ -115,7 +115,7 @@ func checkCompactKVAttention(t *testing.T, dim int, byteCache, grouped bool) {
 
 	shapes := [][2]int{{1, keys}, {3, keys}, {32, keys}, {33, keys}, {64, keys}, {65, keys}}
 	if grouped {
-		shapes = [][2]int{{1, 511}, {1, 513}, {1, keys}}
+		shapes = [][2]int{{1, 511}, {1, 513}, {1, keys}, {3, 511}, {3, 513}, {8, keys}, {16, keys}, {17, 513}}
 	} else if !byteCache && dim != 64 {
 		shapes = append(shapes, [2]int{3, 1})
 	}
@@ -169,7 +169,7 @@ func checkCompactKVAttention(t *testing.T, dim int, byteCache, grouped bool) {
 				}
 				if grouped {
 					label = "mha.f16kv.wide"
-					if prefix >= 512 {
+					if prefix >= 512 && rows <= 16 {
 						label = "mha.f16kv.gqa"
 					}
 				}

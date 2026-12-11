@@ -43,6 +43,11 @@ struct KVAttention {
     float scale;
 };
 
+inline uint compact_key_limit(constant KVAttention &p, uint row) {
+    uint remaining = p.queries - 1 - row;
+    return p.causal ? p.keys - min(p.keys, remaining) : p.keys;
+}
+
 template<ushort Dim>
 struct PartialAttention {
     float maximum, mass;
@@ -126,8 +131,7 @@ inline void compact_attention(device const float *q, device const uchar *k,
     device const uchar *v, device float *out, constant KVAttention &p,
     threadgroup PartialAttention<Dim> *partial, uint2 group, ushort lane, ushort chunk) {
     constexpr ushort lanesPerKey = Dim == 64 ? 4 : (Dim <= 128 ? 8 : 16);
-    uint remaining = p.queries - 1 - group.y;
-    uint keyLimit = p.causal ? p.keys - min(p.keys, remaining) : p.keys;
+    uint keyLimit = compact_key_limit(p, group.y);
     uint kvHead = group.x / (p.heads / p.kvHeads);
     uint per = (p.keys + p.chunks - 1) / p.chunks;
     uint start = chunk * per;
@@ -219,19 +223,21 @@ kernel void mha_compact_kv(device const float *q [[buffer(0)]],
 kernel void mha_compact_half_pair128(device const float *q [[buffer(0)]],
     device const half *k [[buffer(1)]], device const half *v [[buffer(2)]],
     device float *out [[buffer(3)]], constant KVAttention &p [[buffer(4)]],
-    threadgroup float *scratch [[threadgroup(0)]], uint group [[threadgroup_position_in_grid]],
+    threadgroup float *scratch [[threadgroup(0)]], uint2 group [[threadgroup_position_in_grid]],
     ushort lane [[thread_index_in_simdgroup]], ushort chunk [[simdgroup_index_in_threadgroup]]) {
     constexpr uint dim = 128;
-    uint firstHead = group * 2;
+    uint firstHead = group.x * 2;
+    uint queryRow = (group.y * p.heads + firstHead) * dim;
     uint kvHead = firstHead / (p.heads / p.kvHeads);
     uint feature = (lane % 8) * 16;
     uint per = (p.keys + p.chunks - 1) / p.chunks;
     uint start = chunk * per;
-    uint end = min(start + per, p.keys);
+    uint keyLimit = compact_key_limit(p, group.y);
+    uint end = min(start + per, keyLimit);
     float4 query[2][4];
     #pragma clang loop unroll(full)
     for (ushort head = 0; head < 2; head++) {
-        device const float *src = q + (firstHead + head) * dim + feature;
+        device const float *src = q + queryRow + head * dim + feature;
         #pragma clang loop unroll(full)
         for (ushort i = 0; i < 4; i++) {
             query[head][i] = float4(src[4*i], src[4*i+1], src[4*i+2], src[4*i+3]);
@@ -269,7 +275,7 @@ kernel void mha_compact_half_pair128(device const float *q [[buffer(0)]],
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     if (chunk == 0) {
-        merge_compact_attention<128, 2>(out, p, partials, firstHead*dim, lane);
-        merge_compact_attention<128, 2>(out, p, partials+1, (firstHead+1)*dim, lane);
+        merge_compact_attention<128, 2>(out, p, partials, queryRow, lane);
+        merge_compact_attention<128, 2>(out, p, partials+1, queryRow + dim, lane);
     }
 }
