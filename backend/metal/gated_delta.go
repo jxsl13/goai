@@ -176,7 +176,9 @@ func (state *DeviceBuffer) StepGatedDelta128Into(next *DeviceBuffer, dst, query,
 	if !state.validGatedDeltaState(heads) || !next.validGatedDeltaState(heads) {
 		return errors.New("metal: gated delta step requires sufficient live float32 state")
 	}
-	C.mtl_host_gated_delta_step(state.handle, next.handle, (*C.float)(&query[0]), (*C.float)(&key[0]), (*C.float)(&value[0]), (*C.float)(&decay[0]), (*C.float)(&beta[0]), (*C.float)(&dst[0]), C.int(keyHeads), C.int(heads))
+	// Spread independent heads over up to four workers with at least four heads per worker.
+	groups := max(1, min(4, runtime.GOMAXPROCS(0), heads/4))
+	C.mtl_host_gated_delta_step(state.handle, next.handle, (*C.float)(&query[0]), (*C.float)(&key[0]), (*C.float)(&value[0]), (*C.float)(&decay[0]), (*C.float)(&beta[0]), (*C.float)(&dst[0]), C.int(keyHeads), C.int(heads), C.int(groups))
 	runtime.KeepAlive(next)
 	runtime.KeepAlive(state)
 	return nil

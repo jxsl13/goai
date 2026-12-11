@@ -4880,16 +4880,14 @@ static inline float delta_reduce(const DeltaVector lanes[4]) {
     return (sums[0] + sums[1]) + (sums[2] + sums[3]);
 }
 
-void mtl_host_gated_delta_step(void *state, void *next, const float *q, const float *k,
-                               const float *v, const float *decay, const float *beta,
-                               float *out, int key_heads, int value_heads) {
-    id<MTLBuffer> buffer = (__bridge id<MTLBuffer>)state;
-    const float *previous = buffer.contents;
-    id<MTLBuffer> nextBuffer = (__bridge id<MTLBuffer>)next;
-    float *memory = nextBuffer.contents;
-    for (int h = 0; h < value_heads; ++h) {
+static inline void delta_step_range(const float *previous, float *memory,
+                                    const float *q, const float *k, const float *v,
+                                    const float *decay, const float *beta, float *out,
+                                    int key_heads, int begin, int end) {
+    for (int h = begin; h < end; ++h) {
         const float *key = k + (h % key_heads) * 128;
         const float *query = q + (h % key_heads) * 128;
+        const float retention = decay[h], beta_h = beta[h];
         for (int feature = 0; feature < 128; ++feature) {
             int row = h * 128 + feature;
             const float *input = previous + row * 128;
@@ -4899,12 +4897,12 @@ void mtl_host_gated_delta_step(void *state, void *next, const float *q, const fl
 #pragma clang loop unroll(full)
                 for (int lane = 0; lane < 4; ++lane) {
                     int i = j + 4*lane;
-                    DeltaVector x = delta_load(input + i) * decay[h];
+                    DeltaVector x = delta_load(input + i) * retention;
                     memcpy(s + i, &x, sizeof x);
                     prediction[lane] = __builtin_elementwise_fma(x, delta_load(key + i), prediction[lane]);
                 }
             }
-            DeltaVector delta = (v[row] - delta_reduce(prediction)) * beta[h];
+            DeltaVector delta = (v[row] - delta_reduce(prediction)) * beta_h;
             for (int j = 0; j < 128; j += 16) {
 #pragma clang loop unroll(full)
                 for (int lane = 0; lane < 4; ++lane) {
@@ -4917,6 +4915,43 @@ void mtl_host_gated_delta_step(void *state, void *next, const float *q, const fl
             out[row] = delta_reduce(projection);
         }
     }
+}
+
+typedef struct {
+    const float *state;
+    float *next;
+    const float *query;
+    const float *key;
+    const float *value;
+    const float *decay;
+    const float *beta;
+    float *out;
+    int key_heads;
+    int value_heads;
+    int groups;
+} DeltaStepJob;
+
+static void delta_step_heads(void *arg, size_t group) {
+    const DeltaStepJob *p = arg;
+    int begin = (int)((size_t)p->value_heads * group / p->groups);
+    int end = (int)((size_t)p->value_heads * (group + 1) / p->groups);
+    delta_step_range(p->state, p->next, p->query, p->key, p->value, p->decay, p->beta,
+                     p->out, p->key_heads, begin, end);
+}
+
+void mtl_host_gated_delta_step(void *state, void *next, const float *q, const float *k,
+                               const float *v, const float *decay, const float *beta,
+                               float *out, int key_heads, int value_heads, int groups) {
+    id<MTLBuffer> first = (__bridge id<MTLBuffer>)state;
+    id<MTLBuffer> second = (__bridge id<MTLBuffer>)next;
+    const float *previous = first.contents;
+    float *memory = second.contents;
+    if (groups == 1) {
+        delta_step_range(previous, memory, q, k, v, decay, beta, out, key_heads, 0, value_heads);
+        return;
+    }
+    DeltaStepJob job = {previous, memory, q, k, v, decay, beta, out, key_heads, value_heads, groups};
+    dispatch_apply_f(groups, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), &job, delta_step_heads);
 }
 
 typedef struct {
