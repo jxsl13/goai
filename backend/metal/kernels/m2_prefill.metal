@@ -45,24 +45,38 @@ kernel void pack_quant_projection(device const float *x [[buffer(0)]],
         token + 1 < s.tokens ? x[(token + 1) * s.inputs + k] : 0);
 }
 
+constant bool legacyQ4 [[function_constant(16)]];
+
 // Wider batches use half operands and accumulate into float matrix fragments.
 template<typename T, typename V, bool packedHalf>
-inline void project_q8(device const V *x, device const uchar *weight, device float *out,
+inline void project_legacy_quant(device const V *x, device const uchar *weight, device float *out,
     constant Shape &s, uint group, ushort simd, ushort lane) {
     ushort2 pos = fragment_position(lane);
     uint row = (2 * group + simd) * 8 + pos.x;
     uint blocks = s.inputs / 32;
-    device const uchar *w = weight + ulong(min(row, s.outputs-1)) * blocks * 34;
+    uint blockBytes = legacyQ4 ? 18 : 34;
+    device const uchar *w = weight + ulong(min(row, s.outputs-1)) * blocks * blockBytes;
     simdgroup_float8x8 sums[8];
     #pragma clang loop unroll(full)
     for (ushort t = 0; t < tokenTiles; ++t)
         sums[t] = make_filled_simdgroup_matrix<float, 8, 8>(0.f);
-    for (uint block = 0; block < blocks; block++, w += 34) {
+    for (uint block = 0; block < blocks; block++, w += blockBytes) {
         float scale = float(*(device const half *)w);
+        ushort2 nibbles;
+        if (legacyQ4) {
+            nibbles = ushort2(*(device const ushort *)(w + 2 + pos.y),
+                              *(device const ushort *)(w + 10 + pos.y));
+        }
         #pragma clang loop unroll(full)
         for (ushort part = 0; part < 4; part++) {
             simdgroup_matrix<T, 8, 8> left, right;
-            auto pair = V(float2(*(device const char2 *)(w + 2 + part * 8 + pos.y)) * scale);
+            V pair;
+            if (legacyQ4) {
+                ushort q = (nibbles[part % 2] >> (4 * (part / 2))) & 0x0f0f;
+                pair = V((float2(q & 255, q >> 8) - 8.f) * scale);
+            } else {
+                pair = V(float2(*(device const char2 *)(w + 2 + part * 8 + pos.y)) * scale);
+            }
             left.thread_elements()[0] = pair.x;
             left.thread_elements()[1] = pair.y;
             uint tile = 4 * block + part;
@@ -87,18 +101,55 @@ inline void project_q8(device const V *x, device const uchar *weight, device flo
     }
 }
 
-kernel void q8_projection_matrix(device const float2 *x [[buffer(0)]],
+kernel void legacy_projection_matrix(device const float2 *x [[buffer(0)]],
     device const uchar *weight [[buffer(1)]], device float *out [[buffer(2)]],
     constant Shape &s [[buffer(3)]], uint group [[threadgroup_position_in_grid]],
     ushort simd [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
-    project_q8<float, float2, false>(x, weight, out, s, group, simd, lane);
+    project_legacy_quant<float, float2, false>(x, weight, out, s, group, simd, lane);
 }
 
-kernel void q8_projection_half_matrix(device const half2 *x [[buffer(0)]],
+kernel void legacy_projection_half_matrix(device const half2 *x [[buffer(0)]],
     device const uchar *weight [[buffer(1)]], device float *out [[buffer(2)]],
     constant Shape &s [[buffer(3)]], uint group [[threadgroup_position_in_grid]],
     ushort simd [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
-    project_q8<half, half2, true>(x, weight, out, s, group, simd, lane);
+    project_legacy_quant<half, half2, true>(x, weight, out, s, group, simd, lane);
+}
+
+// Two or three activation rows can share each unpack directly in the decode layout.
+constant ushort legacyBatchRows [[function_constant(17)]];
+kernel void q4_0_projection_batch(device const float *X [[buffer(0)]],
+    device const uchar *W [[buffer(1)]], device float *O [[buffer(2)]],
+    constant int *P [[buffer(3)]], uint3 group [[threadgroup_position_in_grid]],
+    ushort lane [[thread_index_in_simdgroup]], ushort simd [[simdgroup_index_in_threadgroup]]) {
+    int K=P[1], N=P[2], col=4*group.x+2*simd;
+    if (col>=N) return;
+    int blocks=K/32, offset=4*(lane%4);
+    device const uchar *weights=W+ulong(col)*blocks*18;
+    float2 sums[3]={};
+    for (int block=lane/4; block<blocks; block+=8) {
+        device const float4 *input=(device const float4*)(X+offset+block*32);
+        #pragma clang loop unroll(full)
+        for (int channel=0; channel<2; channel++) {
+            if (col+channel>=N) break;
+            device const uchar *w=weights+(channel*blocks+block)*18;
+            float scale=*(device const half*)w;
+            uchar4 packed=*(device const packed_uchar4*)(w+2+offset);
+            float4 low=float4(packed&15)-8.0f, high=float4(packed>>4)-8.0f;
+            #pragma clang loop unroll(full)
+            for (ushort m=0;m<legacyBatchRows;m++) {
+                device const float4 *x=input+m*(K/4);
+                sums[m][channel]=fma(scale,dot(x[0],low)+dot(x[4],high),sums[m][channel]);
+            }
+        }
+    }
+    #pragma clang loop unroll(full)
+    for (ushort m=0;m<legacyBatchRows;m++) {
+        float2 total=float2(simd_sum(sums[m].x),simd_sum(sums[m].y));
+        if (lane==0) {
+            O[ulong(m)*N+col]=total.x;
+            if (col+1<N) O[ulong(m)*N+col+1]=total.y;
+        }
+    }
 }
 
 // A Q4_K superblock encodes eight pairs of six-bit scales and minima in 12 bytes.
