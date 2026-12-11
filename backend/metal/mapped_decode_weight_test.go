@@ -16,13 +16,18 @@ import (
 	"github.com/jxsl13/goai/tensor"
 )
 
-func TestMappedDecodeOutputProjection(t *testing.T) {
+func TestMappedDecodeProjection(t *testing.T) {
 	if !Available() {
 		t.Skip("requires Metal")
 	}
-	const k, n, maxRows = 768, 521, 40
-	for _, qt := range []gguf.QuantType{gguf.Q4_K, gguf.Q6_K} {
-		t.Run(fmt.Sprint(qt), func(t *testing.T) {
+	const maxRows = 40
+	for _, shape := range []struct {
+		qt   gguf.QuantType
+		k, n int
+	}{{gguf.Q4_K, 768, 521}, {gguf.Q6_K, 768, 521}, {gguf.Q8_0, 768, 521},
+		{gguf.BF16, 515, 521}, {gguf.BF16, 2048, 65}} {
+		qt, k, n := shape.qt, shape.k, shape.n
+		t.Run(fmt.Sprintf("%v/%dx%d", qt, k, n), func(t *testing.T) {
 			matrix := tensor.New(tensor.F32, tensor.Shape{n, k})
 			for i := range matrix.Storage().F32() {
 				matrix.Storage().F32()[i] = float32(math.Sin(float64(i)*0.041)) * 0.125
@@ -49,7 +54,7 @@ func TestMappedDecodeOutputProjection(t *testing.T) {
 			}
 			defer raw.Close()
 			device := Backend{}
-			mapped, err := device.MapDecodeOutputWeight(raw, "output.weight")
+			mapped, err := device.MapDecodeWeight(raw, "output.weight")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -98,7 +103,7 @@ func TestMappedDecodeOutputProjection(t *testing.T) {
 						if accumulate {
 							err = recorder.QMatMulResidentAcc(x, weight, out, rows)
 						} else {
-							err = recorder.QMatMulResident(x, weight, out, rows)
+							err = r.QMatMulResident(x, weight, out, rows)
 						}
 						if err != nil {
 							t.Fatal(err)
@@ -118,7 +123,19 @@ func TestMappedDecodeOutputProjection(t *testing.T) {
 					if !slices.Equal(project(mapped, false), want) {
 						t.Fatal("mapped projection differs from uploaded weights")
 					}
-					if rows == 1 && strings.HasPrefix(DeviceName(), "Apple ") {
+					if qt == gguf.BF16 && rows == 3 {
+						input := tensor.WrapFloat32(tensor.Shape{rows, k}, inputs[:rows*k])
+						host, err := gguf.QMatMul(input, raw.Tensors["output.weight"].Data, qt, n, k)
+						if err != nil {
+							t.Fatal(err)
+						}
+						for i, value := range host.Storage().F32() {
+							if delta := math.Abs(float64(want[i] - value)); !(delta < 2e-5*(1+math.Abs(float64(value)))) {
+								t.Fatalf("BF16 result[%d] = %g, CPU = %g", i, want[i], value)
+							}
+						}
+					}
+					if rows == 1 && (qt == gguf.Q4_K || qt == gguf.Q6_K) && strings.HasPrefix(DeviceName(), "Apple ") {
 						for i := range want {
 							want[i] += residual
 						}

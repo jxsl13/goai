@@ -26,22 +26,23 @@ type mappedDecodeWeight struct {
 
 func (w *mappedDecodeWeight) Close() error {
 	if w.handle != nil {
-		C.mtl_devbuf_free(w.handle)
+		C.mtl_qweight_free(w.handle)
 		w.handle = nil
 		w.model = nil
 	}
 	return nil
 }
 
-// MapDecodeOutputWeight maps a Q4_K or Q6_K output projection from a GGUF.
+// MapDecodeWeight maps a Q4_K, Q6_K, Q8_0 or BF16 projection from GGUF.
 // Keep model open until the weight and its recorded work are released.
-func (Backend) MapDecodeOutputWeight(model *gguf.RawFileHandle, name string) (gpudecode.Weight, error) {
+func (Backend) MapDecodeWeight(model *gguf.RawFileHandle, name string) (gpudecode.Weight, error) {
 	if model == nil || model.RawFile == nil {
 		return nil, backend.ErrQuantUnsupported
 	}
 	w := model.Tensors[name]
-	if len(w.Shape) != 2 || w.Shape[0] <= 0 || w.Shape[0] > math.MaxInt32 || w.Shape[1] > math.MaxInt32 ||
-		(w.GGType != qtQ4_K && w.GGType != qtQ6_K) || w.GatherRowsF32(nil, nil) != nil {
+	if len(w.Shape) != 2 || w.Shape[0] <= 0 || w.Shape[1] <= 0 || w.Shape[0] > math.MaxInt32 || w.Shape[1] > math.MaxInt32 ||
+		(w.GGType != qtQ4_K && w.GGType != qtQ6_K && w.GGType != qtQ8_0 && w.GGType != qtBF16) ||
+		w.GatherRowsF32(nil, nil) != nil {
 		return nil, backend.ErrQuantUnsupported
 	}
 	pages, offset, ok := model.MappedTensorPages(name)

@@ -23,6 +23,7 @@ int mtl_recorder_moe_add(void *rec, void *xh, void *logitsH, void *dstH,
                         int rows, int dim, int hidden, int experts, int topK, int gateType, int downType,
                         int raw, float scale, int barrierBefore);
 void mtl_set_m2_prefill_source(const char *source, size_t length);
+void mtl_set_bf16_projection_source(const char *source, size_t length);
 void mtl_set_compact_kv_source(const char *source, size_t length);
 int mtl_q8_kv_available(void);
 int mtl_recorder_pack_q8_kv(void *rec, void *kSrc, void *vSrc, void *kDst, void *vDst,

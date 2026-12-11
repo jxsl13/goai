@@ -7320,9 +7320,60 @@ int mtl_recorder_gated_ffn(void *rec, void *xh, void *guh, void *dh, void *rh,
     return 0;
 }
 
+static NSString *bf16ProjectionSource;
+
+void mtl_set_bf16_projection_source(const char *source, size_t length) {
+    bf16ProjectionSource = [[NSString alloc] initWithBytes:source length:length encoding:NSUTF8StringEncoding];
+}
+
+static id<MTLComputePipelineState> bf16_projection_pipeline(bool narrow) {
+    static dispatch_once_t libraryOnce, pipelineOnce[2];
+    static id<MTLLibrary> library;
+    static id<MTLComputePipelineState> pipelines[2];
+    dispatch_once(&libraryOnce, ^{
+        library = [gDevice newLibraryWithSource:bf16ProjectionSource options:nil error:NULL];
+    });
+    dispatch_once(&pipelineOnce[narrow], ^{
+        uint16_t parts = narrow ? 4 : 1;
+        MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
+        [values setConstantValue:&parts type:MTLDataTypeUShort atIndex:0];
+        id<MTLFunction> fn = [library newFunctionWithName:@"bf16_projection" constantValues:values error:NULL];
+        id<MTLComputePipelineState> pipeline = fn ? [gDevice newComputePipelineStateWithFunction:fn error:NULL] : nil;
+        if (pipeline.threadExecutionWidth == 32 && pipeline.maxTotalThreadsPerThreadgroup >= (narrow ? 128 : 64))
+            pipelines[narrow] = pipeline;
+    });
+    return pipelines[narrow];
+}
+
+static int recorder_bf16_projection(void *rec, void *x, void *weights, size_t offset,
+                                   void *out, int rows, int inputs, int outputs) {
+    bool narrow = rows <= 4 && inputs >= 1024 && outputs <= 128;
+    id<MTLComputePipelineState> projection = bf16_projection_pipeline(narrow);
+    if (!projection && narrow) {
+        narrow = false;
+        projection = bf16_projection_pipeline(false);
+    }
+    if (!projection) return -6;
+    NSUInteger threads = narrow ? 128 : 64;
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"qmatmul.bf16");
+    if (!enc) return -3;
+    uint32_t shape[] = {rows, inputs, outputs};
+    [enc setComputePipelineState:projection];
+    [enc setBuffer:(__bridge id<MTLBuffer>)x offset:0 atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)weights offset:offset atIndex:1];
+    [enc setBuffer:(__bridge id<MTLBuffer>)out offset:0 atIndex:2];
+    [enc setBytes:shape length:sizeof(shape) atIndex:3];
+    NSUInteger columns = narrow ? (NSUInteger)outputs : ((NSUInteger)outputs + 1) / 2;
+    [enc dispatchThreadgroups:MTLSizeMake(columns, ((NSUInteger)rows + 1) / 2, 1)
+        threadsPerThreadgroup:MTLSizeMake(threads, 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+    return 0;
+}
+
 int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, void* oh, int M, int K, int N, int qtype, int barrierBefore) {
     if (rec == NULL || xh == NULL || wbuf == NULL || oh == NULL) return -2;
     if (barrierBefore) recorder_memory_barrier(rec);
+    if (qtype == 30) return recorder_bf16_projection(rec, xh, wbuf, weightOffset, oh, M, K, N);
     id<MTLComputePipelineState> pipe = nil;
     id<MTLBuffer> iqGrid = nil;
     NSString* profileLabel = nil;
