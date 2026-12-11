@@ -5,6 +5,7 @@ package metal
 import (
 	"fmt"
 	"math"
+	"math/rand/v2"
 	"slices"
 	"testing"
 
@@ -25,15 +26,29 @@ func TestGatedFFNAdd(t *testing.T) {
 		if qt != qtQ4_K && qt != qtQ6_K {
 			batches, downQT = []int{256}, qt
 		}
+		if DeviceName() == "Apple M2 Pro" && (qt == qtQ4_0 || qt == qtQ8_0) {
+			batches = append(batches, 512)
+		}
 		for _, rows := range batches {
 			t.Run(fmt.Sprintf("q%d/rows%d", qt, rows), func(t *testing.T) {
-				const width, hidden = 512, 768
+				width, hidden := 512, 768
+				native := rows == 512
+				if native {
+					width, hidden = 2048, 5632
+				}
 				raw := func(qt uint32, n, k, seed int) []byte {
 					t.Helper()
 					if qt != qtQ4_K && qt != qtQ6_K {
 						input := make([]float32, n*k)
-						for i := range input {
-							input[i] = .125 * float32(math.Sin(float64(i+seed)*.07))
+						if native {
+							rng := rand.New(rand.NewPCG(uint64(seed), 31))
+							for i := range input {
+								input[i] = .125 * (2*rng.Float32() - 1)
+							}
+						} else {
+							for i := range input {
+								input[i] = .125 * float32(math.Sin(float64(i+seed)*.07))
+							}
 						}
 						data, err := gguf.Quantize(tensor.WrapFloat32(tensor.Shape{n, k}, input), gguf.QuantType(qt))
 						if err != nil {
@@ -116,18 +131,51 @@ func TestGatedFFNAdd(t *testing.T) {
 					t.Fatalf("unfinished gate expansion: handled=%v err=%v", handled, err)
 				}
 				check(r.Finish())
-				r = rec()
+				profiled := native && RecorderProfilingAvailable()
+				if profiled {
+					var err error
+					r, err = NewProfilingRecorder(16)
+					check(err)
+					t.Cleanup(r.Free)
+				} else {
+					r = rec()
+				}
 				if handled, err := r.GatedFFNAdd(x, gu, down, got, rows); err != nil || !handled {
 					t.Fatalf("warm weights: handled=%v err=%v", handled, err)
 				}
 				check(r.Finish())
+				if profiled {
+					profile, err := r.Profile()
+					check(err)
+					dispatches := 0
+					for _, event := range profile.Events {
+						if event.Label == "ffn.matmul.f16" {
+							dispatches++
+						}
+					}
+					if dispatches != 2 {
+						t.Fatalf("native FP16 matrix dispatches: %d, want 2", dispatches)
+					}
+				}
 				a, b := make([]float32, len(input)), make([]float32, len(input))
 				check(got.DownloadF32(a))
 				check(want.DownloadF32(b))
+				var error2, reference2, peak, maxError float64
 				for i, v := range a {
-					if v != b[i] || math.IsInf(float64(v), 0) {
+					delta := math.Abs(float64(v) - float64(b[i]))
+					if math.IsNaN(delta) || math.IsInf(delta, 0) || (!native && delta != 0) {
 						t.Fatalf("output[%d]=%g, want %g", i, v, b[i])
 					}
+					error2 += delta * delta
+					reference2 += float64(b[i]) * float64(b[i])
+					peak = max(peak, math.Abs(float64(b[i])))
+					maxError = max(maxError, delta)
+				}
+				// Separate FP16 GEMM implementations round partial sums differently.
+				// Measure relative error across the output and bound isolated errors.
+				if native && (!(math.Sqrt(error2/reference2) <= .002) || maxError > .01*max(1, peak)) {
+					t.Fatalf("native FP16 FFN NRMSE=%g, peak error=%g, peak reference=%g",
+						math.Sqrt(error2/reference2), maxError, peak)
 				}
 				if slices.Equal(a, input) {
 					t.Fatal("feed-forward path did not update the residual")

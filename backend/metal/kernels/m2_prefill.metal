@@ -1108,6 +1108,60 @@ kernel void dense_matmul(device const float *a [[buffer(0)]], device const float
     else dense_tile<4,8>(a, b, out, s, partials, group, simd, lane);
 }
 
+// A SIMD group accumulates a 32-by-64 output tile in float32.
+// Keep the paired half loads contiguous in the matrix fragment layout.
+kernel void prefill_half_matmul(device const half *a [[buffer(0)]],
+    device const half *b [[buffer(1)]], device half *out [[buffer(2)]],
+    constant uint2 &shape [[buffer(3)]], uint2 group [[threadgroup_position_in_grid]],
+    ushort simd [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
+    constexpr ushort rows = 4, columns = 8;
+    uint k = shape.x, n = shape.y;
+    uint row = group.y * (rows * 8), col = (group.x * 2 + simd) * (columns * 8);
+    ushort2 xy = fragment_position(lane);
+    simdgroup_float8x8 sums[rows][columns];
+    #pragma clang loop unroll(full)
+    for (ushort r = 0; r < rows; ++r) {
+        #pragma clang loop unroll(full)
+        for (ushort c = 0; c < columns; ++c)
+            sums[r][c] = make_filled_simdgroup_matrix<float, 8, 8>(0.f);
+    }
+    for (uint base = 0; base < k; base += 16) {
+        #pragma clang loop unroll(full)
+        for (ushort part = 0; part < 2; ++part) {
+            uint j = base + 8 * part;
+            simdgroup_half8x8 left[rows], right[columns];
+            #pragma clang loop unroll(full)
+            for (ushort r = 0; r < rows; ++r) {
+                half2 pair = *(device const half2 *)(a + (row + 8*r + xy.x)*k + j + xy.y);
+                left[r].thread_elements()[0] = pair.x;
+                left[r].thread_elements()[1] = pair.y;
+            }
+            #pragma clang loop unroll(full)
+            for (ushort c = 0; c < columns; ++c) {
+                half2 pair = *(device const half2 *)(b + (j + xy.x)*n + col + 8*c + xy.y);
+                right[c].thread_elements()[0] = pair.x;
+                right[c].thread_elements()[1] = pair.y;
+            }
+            #pragma clang loop unroll(full)
+            for (ushort r = 0; r < rows; ++r) {
+                #pragma clang loop unroll(full)
+                for (ushort c = 0; c < columns; ++c)
+                    simdgroup_multiply_accumulate(sums[r][c], left[r], right[c], sums[r][c]);
+            }
+        }
+    }
+    #pragma clang loop unroll(full)
+    for (ushort r = 0; r < rows; ++r) {
+        #pragma clang loop unroll(full)
+        for (ushort c = 0; c < columns; ++c) {
+            simdgroup_half8x8 tileOut;
+            tileOut.thread_elements()[0] = half(sums[r][c].thread_elements()[0]);
+            tileOut.thread_elements()[1] = half(sums[r][c].thread_elements()[1]);
+            simdgroup_store(tileOut, out + (row + 8*r)*n + col + 8*c, n);
+        }
+    }
+}
+
 struct DensePackShape {
     uint m, k, n, bStride, paddedRows, paddedInner, paddedCols;
 };
