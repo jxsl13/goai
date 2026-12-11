@@ -5302,6 +5302,39 @@ func (r *Recorder) RoPEAt(q, inv, o *DeviceBuffer, off, seq, width, heads, hd, h
 	return nil
 }
 
+func (r *Recorder) prepareMLACache(q, compressed, kv, inv, kCache, vCache *DeviceBuffer,
+	rows, heads, nope, rope, value, rank, pos int, posDiv float32,
+) error {
+	if r == nil || r.handle == nil {
+		return fmt.Errorf("metal: MLA cache preparation requires a live recorder")
+	}
+	buffers := [...]*DeviceBuffer{q, compressed, kv, inv, kCache, vCache}
+	for _, b := range buffers {
+		if b == nil || b.handle == nil || b.bytes != 4 {
+			return fmt.Errorf("metal: MLA cache preparation requires live f32 buffers")
+		}
+	}
+	if rows < 1 || heads < 1 || nope < 1 || rope < 2 || rope%2 != 0 || value < 1 || rank < 1 ||
+		pos < 0 || pos > math.MaxInt32-rows || max(heads, nope, rope, value, rank) > math.MaxInt32 ||
+		!(posDiv > 0) || math.IsInf(float64(posDiv), 0) {
+		return fmt.Errorf("metal: invalid MLA cache geometry")
+	}
+	cacheRows := pos + rows
+	if q.n/rows/heads < nope+rope || compressed.n/rows < rank+rope || kv.n/rows/heads < nope+value ||
+		inv.n < rope/2 || kCache.n/cacheRows/heads < nope+rope || vCache.n/cacheRows/heads < value {
+		return fmt.Errorf("metal: MLA cache buffers are too small")
+	}
+
+	rc := C.mtl_recorder_prepare_mla_cache(r.handle, q.handle, compressed.handle, kv.handle, inv.handle,
+		kCache.handle, vCache.handle, C.int(rows), C.int(heads), C.int(nope), C.int(rope),
+		C.int(value), C.int(rank), C.int(pos), C.float(posDiv), r.takeBarrier())
+	runtime.KeepAlive(buffers)
+	if rc != 0 {
+		return fmt.Errorf("metal: MLA cache preparation failed (%d)", int(rc))
+	}
+	return nil
+}
+
 // RoPEPair records the fused two-band rotation (§T613): ONE dispatch rotates the q band
 // (headsQ heads at element offset offQ) AND the k band (headsK heads at offK) of a fused
 // QKV buffer in place, rows `stride` floats wide — replacing two RoPEAt dispatches.

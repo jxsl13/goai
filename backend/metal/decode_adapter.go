@@ -232,6 +232,12 @@ func (m decodeRecorder) MHA(q, k, v, o gpudecode.Buffer, sq, sk, dm, heads, kvHe
 func (m decodeRecorder) FastCachedAttentionF16KV(q, k, v, out gpudecode.Buffer, queries, keys, heads, kvHeads int, scale float32) error {
 	return m.r.FastCachedAttentionF16KV(decodeBuffer(q), decodeBuffer(k), decodeBuffer(v), decodeBuffer(out), queries, keys, heads, kvHeads, scale)
 }
+func (m decodeRecorder) PrepareMLACache(q, compressed, kv, inv, kCache, vCache gpudecode.Buffer,
+	rows, heads, nope, rope, value, rank, pos int, posDiv float32,
+) error {
+	return m.r.prepareMLACache(decodeBuffer(q), decodeBuffer(compressed), decodeBuffer(kv),
+		decodeBuffer(inv), decodeBuffer(kCache), decodeBuffer(vCache), rows, heads, nope, rope, value, rank, pos, posDiv)
+}
 func (m decodeRecorder) MHARect(q, k, v, out gpudecode.Buffer, sq, sk, heads, kvHeads, dqk, dv, causal, window int, scale float32) error {
 	return m.r.MHARect(decodeBuffer(q), decodeBuffer(k), decodeBuffer(v), decodeBuffer(out), sq, sk, heads, kvHeads, dqk, dv, causal, window, scale)
 }

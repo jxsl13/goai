@@ -852,6 +852,7 @@ func (d *Decoder) recordMLAAttention(r recorder, rect rectangularAttentionRecord
 	kvH := nope + vH // kv_b per-head width (k_nope + value)
 	qDim, vDim := H*qkH, H*vH
 	compW := d.kvLoRA + rope // kv_a output width: [kv_latent | k_pe]
+	cache, fused := r.(mlaCacheRecorder)
 
 	e := d.norm(r, d.dx.b, b.gAttn, b.bAttn, d.xn.b, rows) // input_layernorm → xn
 
@@ -861,15 +862,19 @@ func (d *Decoder) recordMLAAttention(r recorder, rect rectangularAttentionRecord
 		r.RMSNorm(d.mlaCQ.b, b.gQA, d.mlaCQ.b, rows, d.qLoRA, d.eps),
 		b.wqB.record(r, d.mlaCQ.b, d.mlaQ.b, rows), // [rows, H·qkH]
 	)
-	for h := 0; h < H; h++ {
-		e = firstErr(e, r.RoPEAt(d.mlaQ.b, d.mlaInv.b, d.mlaQ.b, h*qkH+nope, rows, qDim, 1, rope, rope/2, pos, d.mlaPosDiv))
+	if !fused {
+		for h := 0; h < H; h++ {
+			e = firstErr(e, r.RoPEAt(d.mlaQ.b, d.mlaInv.b, d.mlaQ.b, h*qkH+nope, rows, qDim, 1, rope, rope/2, pos, d.mlaPosDiv))
+		}
 	}
 
 	// KV: compressed = kv_a_proj(xn) → [kv_latent | k_pe]; RoPE the shared k_pe in place; norm the
 	// latent and expand kv = kv_b_proj(kv_a_layernorm(latent)).
+	e = firstErr(e, b.wkvA.record(r, d.xn.b, d.mlaComp.b, rows))
+	if !fused {
+		e = firstErr(e, r.RoPEAt(d.mlaComp.b, d.mlaInv.b, d.mlaComp.b, d.kvLoRA, rows, compW, 1, rope, rope/2, pos, d.mlaPosDiv))
+	}
 	e = firstErr(e,
-		b.wkvA.record(r, d.xn.b, d.mlaComp.b, rows),
-		r.RoPEAt(d.mlaComp.b, d.mlaInv.b, d.mlaComp.b, d.kvLoRA, rows, compW, 1, rope, rope/2, pos, d.mlaPosDiv),
 		r.Copy2D(d.mlaComp.b, 0, compW, d.mlaLatent.b, 0, d.kvLoRA, rows, d.kvLoRA), // extract kv_latent
 		r.RMSNorm(d.mlaLatent.b, b.gKvA, d.mlaLatent.b, rows, d.kvLoRA, d.eps),
 		b.wkvB.record(r, d.mlaLatent.b, d.mlaKV.b, rows), // [rows, H·kvH]
@@ -877,12 +882,19 @@ func (d *Decoder) recordMLAAttention(r recorder, rect rectangularAttentionRecord
 
 	// Assemble the new tokens' K/V into the cache at row pos: K[h] = [k_nope_h | k_pe(shared)],
 	// V[h] = value_h. Copy2D writes rows-many rows at cache-row offset pos.
-	for h := 0; h < H; h++ {
-		e = firstErr(e,
-			r.Copy2D(d.mlaKV.b, h*kvH, H*kvH, b.kC, pos*qDim+h*qkH, qDim, rows, nope),           // k_nope
-			r.Copy2D(d.mlaComp.b, d.kvLoRA, compW, b.kC, pos*qDim+h*qkH+nope, qDim, rows, rope), // shared k_pe → every head
-			r.Copy2D(d.mlaKV.b, h*kvH+nope, H*kvH, b.vC, pos*vDim+h*vH, vDim, rows, vH),         // value
-		)
+	if fused {
+		e = firstErr(e, recordBarrier(r),
+			cache.PrepareMLACache(d.mlaQ.b, d.mlaComp.b, d.mlaKV.b, d.mlaInv.b, b.kC, b.vC,
+				rows, H, nope, rope, vH, d.kvLoRA, pos, d.mlaPosDiv),
+			recordBarrier(r))
+	} else {
+		for h := 0; h < H; h++ {
+			e = firstErr(e,
+				r.Copy2D(d.mlaKV.b, h*kvH, H*kvH, b.kC, pos*qDim+h*qkH, qDim, rows, nope),           // k_nope
+				r.Copy2D(d.mlaComp.b, d.kvLoRA, compW, b.kC, pos*qDim+h*qkH+nope, qDim, rows, rope), // shared k_pe → every head
+				r.Copy2D(d.mlaKV.b, h*kvH+nope, H*kvH, b.vC, pos*vDim+h*vH, vDim, rows, vH),         // value
+			)
+		}
 	}
 
 	// Rectangular attention over the cache [0 : pos+rows], then the output projection onto dx.

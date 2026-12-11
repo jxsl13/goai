@@ -23,6 +23,10 @@ type rectangularAttentionRecorder interface {
 	MHARect(q, k, v, out buffer, sq, sk, heads, kvHeads, dqk, dv, causal, window int, scale float32) error
 }
 
+type mlaCacheRecorder interface {
+	PrepareMLACache(q, compressed, kv, inv, kCache, vCache buffer, rows, heads, nope, rope, value, rank, pos int, posDiv float32) error
+}
+
 // T5 uses an explicit per-head score bias for self-attention.
 type t5Recorder interface {
 	recorder
