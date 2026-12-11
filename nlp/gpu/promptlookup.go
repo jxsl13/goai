@@ -40,12 +40,20 @@ func PromptLookupGenerate(target Stepper, prompt []int, maxNew, maxNgram, draftL
 	}
 	lastTok := prompt[pos]
 	verifier := newGreedyVerifier(target)
+	greedy := s.Temperature <= 0
 
 	gen := 0
 	for gen < maxNew {
 		// guesses copied from the sequence's own history; the guessed continuation follows lastTok,
 		// so the lookup runs on out (which ends with lastTok).
-		guesses := nlp.NgramLookup(out, maxNgram, draftLen)
+		limit := draftLen
+		if greedy {
+			limit = min(limit, maxNew-gen-1)
+		}
+		var guesses []int
+		if limit > 0 {
+			guesses = nlp.NgramLookup(out, maxNgram, limit)
+		}
 		k := 1 + len(guesses)
 		if pos+k > target.Ctx() {
 			k = target.Ctx() - pos
@@ -60,7 +68,7 @@ func PromptLookupGenerate(target Stepper, prompt []int, maxNew, maxNgram, draftL
 			}
 		}
 		var acc []int
-		if s.Temperature <= 0 {
+		if greedy {
 			var err error
 			acc, err = verifier.verify(window, pos)
 			if err != nil {

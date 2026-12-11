@@ -9,6 +9,73 @@ import (
 	"github.com/jxsl13/goai/nlp"
 )
 
+type speculativeWindowRecorder struct {
+	windows []int
+	steps   int
+}
+
+func (*speculativeWindowRecorder) Vocab() int { return 2 }
+func (*speculativeWindowRecorder) Ctx() int   { return 128 }
+
+func (d *speculativeWindowRecorder) Step(_, _ int) ([]float32, error) {
+	d.steps++
+	return []float32{0, 1}, nil
+}
+
+func (d *speculativeWindowRecorder) StepN(tokens []int, _ int) ([]float32, error) {
+	d.windows = append(d.windows, len(tokens))
+	rows := make([]float32, len(tokens)*d.Vocab())
+	for i := range tokens {
+		rows[i*d.Vocab()+1] = 1
+	}
+	return rows, nil
+}
+
+func (*speculativeWindowRecorder) StepNLast([]int, int) ([]float32, error) {
+	return []float32{0, 1}, nil
+}
+
+func TestGreedySpeculationRespectsTokenBudget(t *testing.T) {
+	prompt := []int{1, 1, 1, 1, 1, 1, 1, 1}
+	for _, tt := range []struct {
+		name string
+		run  func(target, draft Stepper, budget int) ([]int, nlp.SpecStats, error)
+	}{
+		{"draft model", func(target, draft Stepper, budget int) ([]int, nlp.SpecStats, error) {
+			return SpeculativeGenerate(target, draft, prompt, budget, 4, nlp.Greedy(), 1)
+		}},
+		{"prompt lookup", func(target, _ Stepper, budget int) ([]int, nlp.SpecStats, error) {
+			return PromptLookupGenerate(target, prompt, budget, 1, 3, nlp.Greedy(), 1)
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, windows := range [][]int{{1}, {3}, {4, 1}, {4, 2}} {
+				budget := 0
+				for _, size := range windows {
+					budget += size
+				}
+				target, draft := new(speculativeWindowRecorder), new(speculativeWindowRecorder)
+				out, stats, err := tt.run(target, draft, budget)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := append(slices.Clone(prompt), slices.Repeat([]int{1}, budget)...)
+				if !slices.Equal(out, want) || !slices.Equal(target.windows, windows) {
+					t.Fatalf("budget %d: tokens %v, windows %v; want tokens %v, windows %v",
+						budget, out, target.windows, want, windows)
+				}
+				proposals := budget - len(windows)
+				if stats.Proposed != proposals || stats.Accepted != proposals {
+					t.Fatalf("budget %d: got %+v, want %d proposed and accepted", budget, stats, proposals)
+				}
+				if tt.name == "draft model" && draft.steps != budget-1 {
+					t.Fatalf("budget %d: got %d draft steps, want %d", budget, draft.steps, budget-1)
+				}
+			}
+		})
+	}
+}
+
 func TestVerifyWindowMatchesDistributions(t *testing.T) {
 	// Ties select the earliest index. A leading NaN keeps index zero in greedy mode.
 	logits := []float32{0, 3, 3, 5, 0, 1, 0, 1, 5}
