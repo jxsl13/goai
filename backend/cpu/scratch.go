@@ -13,12 +13,23 @@ var f64Scratch = sync.Pool{New: func() any { b := make([]float64, 0); return &b 
 
 // getF64 returns a zeroed []float64 of length n from the pool.
 func getF64(n int) *[]float64 {
+	return pooledF64(n, true)
+}
+
+// getF64Raw is for buffers overwritten before use.
+func getF64Raw(n int) *[]float64 {
+	return pooledF64(n, false)
+}
+
+func pooledF64(n int, zero bool) *[]float64 {
 	bp := f64Scratch.Get().(*[]float64)
 	if cap(*bp) < n {
 		*bp = make([]float64, n)
 	} else {
 		*bp = (*bp)[:n]
-		clear(*bp)
+		if zero {
+			clear(*bp)
+		}
 	}
 	return bp
 }

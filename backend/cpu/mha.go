@@ -15,9 +15,10 @@ const decodeKeyBlockRows = 256
 
 // Packed blocks contain decodeKeyBlockRows rows in head-major order.
 type packDecodeKeys func([]float32, mhaGeo) [][]float32
+type decodeAttentionF32 func(q, k, v, out []float32, geo mhaGeo) bool
 
 func mhaKernelCPU(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs) ([]*tensor.Tensor, error) {
-	return mhaForwardCPU(ctx, in, attrs, nil)
+	return mhaForwardCPU(ctx, in, attrs, nil, nil)
 }
 
 // Optimized fused attention (§T599, profile-driven: the GPT cpu training step
@@ -30,7 +31,7 @@ func mhaKernelCPU(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs
 // no scatter contention and no atomics. All accumulation in f64 (§V10); dK/dV
 // accumulate in f64 scratch and store once — more accurate than ref's
 // through-the-tensor sums, inside the ulps parity budget (§T596's V9 note).
-func mhaForwardCPU(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs, pack packDecodeKeys) ([]*tensor.Tensor, error) {
+func mhaForwardCPU(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs, pack packDecodeKeys, decode decodeAttentionF32) ([]*tensor.Tensor, error) {
 	if len(in) != 3 {
 		return nil, fmt.Errorf("cpu: mha wants (Q,K,V), got %d inputs", len(in))
 	}
@@ -123,6 +124,7 @@ func mhaForwardCPU(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attr
 	default:
 		qf, kf, vf, dst := qc.Storage().F32(), kc.Storage().F32(), vc.Storage().F32(), out.Storage().F32()
 		if !singleKeyDecodeF32(qf, kf, vf, dst, geo) && !groupedDecodeF32(qf, kf, vf, dst, geo, pack) &&
+			(decode == nil || !decode(qf, kf, vf, dst, geo)) &&
 			!mhaForwardF32Native(qf, kf, vf, dst, geo) {
 			mhaFwd(qf, kf, vf, dst, geo)
 		}

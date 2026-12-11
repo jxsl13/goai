@@ -20,7 +20,7 @@ func (b *Backend) NewAppendOnlyAttention(dtype tensor.Dtype) (backend.Kernel, bo
 		if len(in) != 3 || in[1].Ndim() != 2 || in[1].Shape()[0] < cache.rows {
 			cache = groupedKeyCache{}
 		}
-		return mhaForwardCPU(ctx, in, attrs, cache.update)
+		return mhaForwardCPU(ctx, in, attrs, cache.update, nil)
 	}, true
 }
 

@@ -43,6 +43,14 @@ On December 11, 2026, importing GoAI with Go 1.27.5 cgo on an M2 Pro made the tu
 | 512 | 538 | 669 | 83 | 124 |
 | 1,024 | 502 | 627 | 80 | 89 |
 
+Append-only NEON attention in the ordinary arm64 build improved TinyLlama Q4_K_M greedy decode at all three tested prefix depths. The M2 Pro comparison used eight workers, 32 generated tokens, and alternating binary order with eight warm measurements per build and depth. Timing starts at the first prompt logit, and generation uses the plain `nlp.Greedy()` sampler. All 17,408,000 vocabulary logits across 544 trained-model decode steps were bit-identical. Separate tests covered sliding windows, nonfinite rows, and cache reset.
+
+| Prompt tokens | Previous decode tok/s | Append-only NEON decode tok/s |
+|---:|---:|---:|
+| 128 | 99 | 114 |
+| 512 | 85 | 101 |
+| 1,024 | 74 | 89 |
+
 On a 32 GiB M2 Pro, the public CPUQ8K decoder evaluated 64 fixed input tokens on a four-layer Q4_K Mixtral fixture in **20.96 ms (3,053 tokens/s)**. Prior GoAI took 23.77 ms and llama.cpp b13132 took 21.48 ms (2,980 tokens/s) at the same four-worker budget, the fastest tested setting for both updated GoAI and llama.cpp. The comparison used 72 fresh CPU processes across 1, 4, 8 and 12 workers. Rebuilding the fixture and decoders reproduced the ordering at four workers with medians of 21.05 ms for GoAI and 21.22 ms for llama.cpp.
 
 GoAI preserved every vocabulary logit bit across the update. GoAI and llama.cpp each matched the FP64 control’s top token at 57 of the 64 positions. [Per-budget results, output checks and reproducible drivers](internal/benchcompare/leadership/evidence/m2-quant-mixtral-cpuq8k-20261210/README.md)

@@ -19,8 +19,16 @@ func mhaForwardVector[T float32 | float64](q, k, v, out []T, geo mhaGeo, kernels
 		!bounded(q[:geo.sq*geo.dm], k[:geo.sk*geo.kvDM], v[:geo.sk*geo.kvDM]) {
 		return false
 	}
+	mhaApplyVector(q, k, v, out, geo, kernels, expSum)
+	return true
+}
+
+func mhaApplyVector[T float32 | float64](q, k, v, out []T, geo mhaGeo, kernels *mhaVectorKernels[T], expSum func([]float64, []float64, float64) float64) {
+	dk := geo.dk
 	parallelWork(geo.heads*geo.sq, geo.sk*dk, func(lo, hi int) {
-		scratch := make([]float64, geo.sk)
+		work := getF64Raw(geo.sk)
+		defer putF64(work)
+		scratch := *work
 		for t := lo; t < hi; t++ {
 			h, i := t/geo.sq, t%geo.sq
 			jmin, jmax := geo.bounds(i)
@@ -42,5 +50,4 @@ func mhaForwardVector[T float32 | float64](q, k, v, out []T, geo mhaGeo, kernels
 			kernels.weightedValues(&dst[0], &v[jmin*geo.kvDM+kvOff], &weights[0], dk, geo.kvDM, len(weights))
 		}
 	})
-	return true
 }
