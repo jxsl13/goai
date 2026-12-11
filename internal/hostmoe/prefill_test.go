@@ -7,7 +7,7 @@ import (
 )
 
 func TestPrefillCombinesAcrossBufferLimit(t *testing.T) {
-	const tokens, dim = 256, 1024
+	const tokens, dim = 1024, 1024
 	x := tensor.New(tensor.F32, tensor.Shape{tokens, dim})
 	for i := range x.Storage().F32() {
 		x.Storage().F32()[i] = 1

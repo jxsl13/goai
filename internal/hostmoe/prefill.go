@@ -103,7 +103,12 @@ func forward[T float32 | float64](x *tensor.Tensor, routes [][]Route, expert Pro
 	// Long sequences or dense routing can produce many full-size expert
 	// outputs. Reduce consecutive groups as soon as their buffers reach the
 	// budget. A single expert with more rows still runs in one batch.
-	const maxBufferedValues = 1 << 20 // 4 MiB of F32 or 8 MiB of F64
+	maxBufferedValues := 1 << 20 // 8 MiB of F64
+	if x.Dtype() == tensor.F32 {
+		// Larger groups keep expert work available across more workers
+		// between reductions.
+		maxBufferedValues = 4 << 20 // 16 MiB of F32
+	}
 	maxRows := maxBufferedValues / max(1, dim)
 	for first := 0; first < len(routes); {
 		last := first + 1
