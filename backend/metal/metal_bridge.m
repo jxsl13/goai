@@ -6629,10 +6629,10 @@ static bool encode_short_quant_matrix(void *rec, id<MTLCommandBuffer> cmd, id<MT
     if (q4 || q6) {
         if (![gDevice.name isEqualToString:@"Apple M2 Pro"] || m < 2 || m > 8)
             return false;
-        // The small expert down projection benefits even with two inputs.
-        // Wider projections need more input rows to amortize the packing.
+        // The small expert down projection benefits with two inputs.
+        // Three rows amortize packing for wide output and FFN projections.
         if (q4 && !(k == 512 && n >= 2048) &&
-            !(m >= 3 && k >= 4096 && n >= 4096) &&
+            !(m >= 3 && ((k >= 2048 && n >= 4096) || (k >= 5632 && n >= 2048))) &&
             !(m >= 4 && k >= 2048 && n >= 1024))
             return false;
         if (q6) {
