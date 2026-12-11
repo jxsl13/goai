@@ -5869,12 +5869,16 @@ var m2PrefillSource string
 //go:embed kernels/bf16_projection.metal
 var bf16ProjectionSource string
 
+//go:embed kernels/quant_expand.metal
+var quantExpandSource string
+
 func init() {
 	concurrentDecodeRecorder.Store(true)
 	if Available() {
 		C.mtl_set_q4k_mm_source((*C.char)(unsafe.Pointer(unsafe.StringData(q4kMMSource))), C.size_t(len(q4kMMSource)))
 		C.mtl_set_m2_prefill_source((*C.char)(unsafe.Pointer(unsafe.StringData(m2PrefillSource))), C.size_t(len(m2PrefillSource)))
 		C.mtl_set_bf16_projection_source((*C.char)(unsafe.Pointer(unsafe.StringData(bf16ProjectionSource))), C.size_t(len(bf16ProjectionSource)))
+		C.mtl_set_quant_expand_source((*C.char)(unsafe.Pointer(unsafe.StringData(quantExpandSource))), C.size_t(len(quantExpandSource)))
 		backend.Register(Backend{})
 	}
 	// no device → not registered → feature detection via backend.Available() (§I4/§V4)

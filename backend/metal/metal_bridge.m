@@ -6314,9 +6314,7 @@ static int ensure_q4k_f16(void) {
     return (gDequantQ4KH != nil && gDequantQ6KH != nil && gCvtF32ToH != nil && gCvtHToF32 != nil) ? 0 : -12;
 }
 
-// Three separate scratch buffers: the weight, the converted activations and the f16 result. They are
-// live simultaneously, so they cannot share one allocation.
-static id<MTLBuffer> gF16W = nil;  static size_t gF16WLen = 0;
+// Grouped projections use separate scratch for input and output.
 static id<MTLBuffer> gF16X = nil;  static size_t gF16XLen = 0;
 static id<MTLBuffer> gF16O = nil;  static size_t gF16OLen = 0;
 static id<MTLBuffer> f16_scratch(__strong id<MTLBuffer>* slot, size_t* len, size_t bytes) {
@@ -6341,24 +6339,56 @@ static void recorder_encode_cvt(void* rec, id<MTLComputePipelineState> pipe,
     recorder_end_compute_encoder(rec, enc);
 }
 
-static int recorder_dequant_f16_segment(void* rec, id<MTLBuffer> weight,
-                                        id<MTLBuffer> expanded, int K, int N,
-                                        int destinationN, int destinationOffset,
-                                        int qtype, NSString* profileLabel) {
-    if (ensure_q4k_f16() != 0) return -6;
-    id<MTLComputePipelineState> pipe = nil;
-    if (qtype == 12) pipe = gDequantQ4KH;
-    else if (qtype == 14) pipe = gDequantQ6KH;
-    else return -7;
+static NSString *quantExpandSource;
+
+void mtl_set_quant_expand_source(const char *source, size_t length) {
+    quantExpandSource = [[NSString alloc] initWithBytes:source length:length encoding:NSUTF8StringEncoding];
+}
+
+static id<MTLComputePipelineState> quant_expand_f16_pipeline(int qt) {
+    if (qt == 12 || qt == 14) {
+        if (ensure_q4k_f16() != 0) return nil;
+        return qt == 12 ? gDequantQ4KH : gDequantQ6KH;
+    }
+    if (qt != 2 && qt != 8 && qt != 13) return nil;
+    static dispatch_once_t initLibrary, initPipeline[3];
+    static id<MTLLibrary> library;
+    static id<MTLComputePipelineState> pipelines[3];
+    dispatch_once(&initLibrary, ^{
+        library = [gDevice newLibraryWithSource:quantExpandSource options:nil error:NULL];
+    });
+    int index = qt == 2 ? 0 : (qt == 8 ? 1 : 2);
+    dispatch_once(&initPipeline[index], ^{
+        uint16_t format = qt;
+        MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
+        [values setConstantValue:&format type:MTLDataTypeUShort atIndex:0];
+        id<MTLFunction> fn = [library newFunctionWithName:@"quant_expand_f16" constantValues:values error:NULL];
+        if (fn) pipelines[index] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    });
+    return pipelines[index];
+}
+
+static void recorder_dequant_f16_weight(void *rec, id<MTLComputePipelineState> pipe,
+    id<MTLBuffer> weight, NSUInteger offset, id<MTLBuffer> expanded, int K, int N,
+    int destinationN, int destinationOffset, NSString *profileLabel) {
     int P[4] = {K, N, destinationN, destinationOffset};
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, profileLabel);
     [enc setComputePipelineState:pipe];
-    [enc setBuffer:weight offset:0 atIndex:0];
+    [enc setBuffer:weight offset:offset atIndex:0];
     [enc setBuffer:expanded offset:0 atIndex:1];
     [enc setBytes:P length:sizeof(P) atIndex:2];
     [enc dispatchThreadgroups:MTLSizeMake((N+31)/32, K/32, 1)
                  threadsPerThreadgroup:MTLSizeMake(32,1,1)];
-    [enc endEncoding];
+    recorder_end_compute_encoder(rec, enc);
+}
+
+static int recorder_dequant_f16_segment(void* rec, id<MTLBuffer> weight,
+                                        id<MTLBuffer> expanded, int K, int N,
+                                        int destinationN, int destinationOffset,
+                                        int qtype, NSString* profileLabel) {
+    id<MTLComputePipelineState> pipe = quant_expand_f16_pipeline(qtype);
+    if (!pipe) return -6;
+    recorder_dequant_f16_weight(rec, pipe, weight, 0, expanded, K, N, destinationN, destinationOffset, profileLabel);
     return 0;
 }
 
@@ -6381,7 +6411,8 @@ static id<MTLLibrary> m2_prefill_library(void) {
 }
 
 typedef enum {
-    M2PackedProjection, M2CachedScores, M2FlashPartials, M2GateInput, M2GateProduct, M2PadA, M2PadB, M2MoE, M2ScratchCount
+    M2PackedProjection, M2CachedScores, M2FlashPartials, M2GateInput, M2GateProduct, M2PadA, M2PadB, M2MoE,
+    M2ExpandWeight, M2ExpandInput, M2ExpandOutput, M2ScratchCount
 } M2ScratchKind;
 
 // Each command buffer owns its writable scratch until completion. Keep one
@@ -6821,6 +6852,36 @@ static void recorder_matmul_f16_columns(void* rec, id<MTLBuffer> aBuf, id<MTLBuf
 static void recorder_matmul_f16(void *rec, id<MTLBuffer> a, id<MTLBuffer> b, id<MTLBuffer> c,
                                 int m, int k, int n) {
     recorder_matmul_f16_columns(rec, a, b, c, m, k, n, n);
+}
+
+static bool encode_expanded_quant_f16(void *rec, id<MTLBuffer> x, id<MTLBuffer> weights, NSUInteger offset,
+    id<MTLBuffer> out, int m, int k, int n, int qt) {
+    if (m > INT_MAX / MAX(k, n) || ensure_q4k_f16() != 0) return false;
+    id<MTLComputePipelineState> expand = quant_expand_f16_pipeline(qt);
+    if (!expand || expand.maxTotalThreadsPerThreadgroup < 32) return false;
+    id<MTLBuffer> packedX = recorder_prefill_scratch(rec, M2ExpandInput, (size_t)m * k * sizeof(uint16_t));
+    id<MTLBuffer> packedOut = recorder_prefill_scratch(rec, M2ExpandOutput, (size_t)m * n * sizeof(uint16_t));
+    if (!packedX || !packedOut) return false;
+
+    size_t weightBytes = (size_t)k * n * sizeof(uint16_t);
+    int needsFill = 1;
+    id<MTLCommandBuffer> cmd = recorder_command_buffer(rec);
+    GOAIWeightExpansion *entry = wcache_lookup(cmd, weights, weightBytes, &needsFill);
+    id<MTLBuffer> dense = entry.buffer;
+    if (!dense) dense = recorder_prefill_scratch(rec, M2ExpandWeight, weightBytes);
+    if (!dense) return false;
+
+    recorder_memory_barrier(rec);
+    if (needsFill) {
+        NSString *label = qt == 2 ? @"dequant.q4_0.f16" : qt == 8 ? @"dequant.q8_0.f16" :
+            qt == 13 ? @"dequant.q5_k.f16" : qt == 14 ? @"dequant.q6_k.f16" : @"dequant.q4_k.f16";
+        recorder_dequant_f16_weight(rec, expand, weights, offset, dense, k, n, n, 0, label);
+        if (entry) wcache_recorded_fill(cmd, entry);
+    }
+    recorder_encode_cvt(rec, gCvtF32ToH, x, packedX, m * k, @"convert.f32_to_f16");
+    recorder_matmul_f16(rec, packedX, dense, packedOut, m, k, n);
+    recorder_encode_cvt(rec, gCvtHToF32, packedOut, out, m * n, @"convert.f16_to_f32");
+    return true;
 }
 
 static bool encode_mixed_qkv_decode(void *rec, id<MTLBuffer> x, id<MTLBuffer> w0, id<MTLBuffer> w1, id<MTLBuffer> w2,
@@ -7412,39 +7473,15 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
     if (qtype == 8 && cooperative && encode_short_quant_matrix(rec, nil, xb, wb, weightOffset, ob, M, K, N, qtype)) return 0;
     if (qtype == 8 && cooperative) pipe = q8_cooperative_pipeline(M, K, N, &gridRows);
     int P[3] = {M, K, N};
-    // Short-prompt path: same expand-then-GEMM shape but in f16, which halves both the expansion's
-    // write and the GEMM's weight read. Gated to small M — above gDQGemmF16MaxM the GEMM is
-    // compute-bound and f16 is ~3% SLOWER (see TestGEMMF16OnlyWinsWhenBandwidthBound).
     if (q4k_dq_gemm_f16_eligible(M, K, N, qtype)) {
         if (encode_short_prefill(rec, xb, wb, weightOffset, ob, M, K, N, qtype, NULL)) return 0;
-        size_t wBytes = (size_t)K*(size_t)N*sizeof(uint16_t);
-        int needsFill = 1;
-        id<MTLCommandBuffer> cmd = recorder_command_buffer(rec);
-        GOAIWeightExpansion *entry = wcache_lookup(cmd, wb, wBytes, &needsFill);
-        id<MTLBuffer> wS = entry.buffer;
-        if (wS == nil) { wS = f16_scratch(&gF16W, &gF16WLen, wBytes); needsFill = 1; }
-        id<MTLBuffer> xS = f16_scratch(&gF16X, &gF16XLen, (size_t)M*(size_t)K*sizeof(uint16_t));
-        id<MTLBuffer> oS = f16_scratch(&gF16O, &gF16OLen, (size_t)M*(size_t)N*sizeof(uint16_t));
-        if (wS != nil && xS != nil && oS != nil) {
-            if (needsFill) {
-                int Pd[4] = {K, N, N, 0};
-                NSString* dequantLabel = (qtype == 14) ? @"dequant.q6_k.f16" : @"dequant.q4_k.f16";
-                id<MTLComputeCommandEncoder> de = recorder_compute_encoder(rec, dequantLabel);
-                [de setComputePipelineState:(qtype == 14) ? gDequantQ6KH : gDequantQ4KH];
-                [de setBuffer:wb offset:weightOffset atIndex:0];
-                [de setBuffer:wS offset:0 atIndex:1];
-                [de setBytes:Pd length:sizeof(Pd) atIndex:2];
-                [de dispatchThreadgroups:MTLSizeMake((N+31)/32, K/32, 1) threadsPerThreadgroup:MTLSizeMake(32,1,1)];
-                recorder_end_compute_encoder(rec, de);
-                if (entry) wcache_recorded_fill(cmd, entry);
-            }
-            recorder_encode_cvt(rec, gCvtF32ToH, xb, xS, M*K, @"convert.f32_to_f16");
-            recorder_matmul_f16(rec, xS, wS, oS, M, K, N);
-            recorder_encode_cvt(rec, gCvtHToF32, oS, ob, M*N, @"convert.f16_to_f32");
-            return 0;
-        }
-        // fall through to the f32 path if scratch could not be allocated
+        if (encode_expanded_quant_f16(rec, xb, wb, weightOffset, ob, M, K, N, qtype)) return 0;
     }
+    // Keep the batched Q8_0 GEMV for short windows. The scalar Q4_0 and
+    // Q5_K routes already benefit from expanding the weights at eight rows.
+    bool expandPrompt = qtype == 8 ? M >= 16 : (qtype == 2 || qtype == 13) && M >= 8;
+    if (expandPrompt && (size_t)K * N >= (1u << 16) && gDQGemmF16Enabled &&
+        encode_expanded_quant_f16(rec, xb, wb, weightOffset, ob, M, K, N, qtype)) return 0;
     if ((qtype == 12 || qtype == 14) && cooperative && encode_short_quant_matrix(rec, nil, xb, wb, weightOffset, ob, M, K, N, qtype)) return 0;
     // Prompt-processing path: expand the weight once into scratch, then a dense GEMM.
     if (q4k_dq_gemm_eligible(M, K, N, qtype)) {
