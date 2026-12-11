@@ -127,31 +127,68 @@ func roundedQuantProjectionReference(t *testing.T, input *tensor.Tensor, raw []b
 	return result[0]
 }
 
+type quantPrefillCase struct {
+	rows  int
+	label string
+	half  bool
+}
+
 func TestMetalQ5KMediumPrefill(t *testing.T) {
+	const label = "qmatmul.q5_k.matrix"
+	testRecordedQuantPrefill(t, gguf.Q5_K, 512, 257, []quantPrefillCase{
+		{9, label, true}, {16, label, true}, {31, label, true}, {49, label, true}, {64, label, true},
+	})
+}
+
+func TestMetalQ4_0BatchedPrefill(t *testing.T) {
+	const matrix, batch = "qmatmul.q4_0.matrix", "qmatmul.q4_0.batch"
+	t.Run("Ragged", func(t *testing.T) {
+		testRecordedQuantPrefill(t, gguf.Q4_0, 1024, 1025, []quantPrefillCase{
+			{2, batch, false}, {3, matrix, false}, {7, matrix, false}, {8, matrix, true},
+			{9, matrix, true}, {16, matrix, true}, {31, matrix, true}, {64, matrix, true},
+		})
+	})
+	t.Run("Wide", func(t *testing.T) {
+		testRecordedQuantPrefill(t, gguf.Q4_0, 4096, 2049, []quantPrefillCase{{3, batch, false}})
+	})
+}
+
+func testRecordedQuantPrefill(t *testing.T, qt gguf.QuantType, k, n int, cases []quantPrefillCase) {
+	t.Helper()
 	if metal.DeviceName() != "Apple M2 Pro" {
 		t.Skip("requires M2 Pro")
 	}
 	requireMetalProfile(t)
 
-	const k, n = 512, 257
 	weights := tensor.FromFloat64(tensor.Shape{n, k}, qmRand(n*k, 13))
-	raw, err := gguf.Quantize(weights, gguf.Q5_K)
+	raw, err := gguf.Quantize(weights, qt)
 	if err != nil {
 		t.Fatal(err)
 	}
-	weight, err := (metal.Backend{}).UploadQuant(raw, uint32(gguf.Q5_K), n, k)
+	weight, err := (metal.Backend{}).UploadQuant(raw, uint32(qt), n, k)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = weight.Close() })
 
-	for _, m := range []int{9, 16, 31, 49, 64} {
-		t.Run(fmt.Sprint(m), func(t *testing.T) {
+	for _, tc := range cases {
+		t.Run(fmt.Sprint(tc.rows), func(t *testing.T) {
+			m := tc.rows
 			input := tensor.New(tensor.F32, tensor.Shape{m, k})
 			for i, value := range qmRand(m*k, 27) {
 				input.Storage().F32()[i] = float32(value / 16)
 			}
-			want := roundedQuantProjectionReference(t, input, raw, gguf.Q5_K, n, k).Storage().F32()
+			var reference *tensor.Tensor
+			if tc.half {
+				reference = roundedQuantProjectionReference(t, input, raw, qt, n, k)
+			} else {
+				var err error
+				reference, err = gguf.QMatMul(input, raw, qt, n, k)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			want := reference.Storage().F32()
 			const guard = -123456
 			output := make([]float32, m*n+1)
 			output[m*n] = guard
@@ -173,9 +210,9 @@ func TestMetalQ5KMediumPrefill(t *testing.T) {
 				t.Fatal(err)
 			}
 			if !slices.ContainsFunc(profile.Events, func(event backend.RecorderProfileEvent) bool {
-				return event.Label == "qmatmul.q5_k.matrix"
+				return event.Label == tc.label
 			}) {
-				t.Fatalf("missing Q5_K matrix projection: %v", profile.Events)
+				t.Fatalf("missing projection %s: %v", tc.label, profile.Events)
 			}
 			if err := y.DownloadF32(output); err != nil {
 				t.Fatal(err)
