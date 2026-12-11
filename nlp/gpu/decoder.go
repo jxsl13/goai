@@ -286,8 +286,8 @@ type block struct {
 	// is [q | k | v]. Non-nil = Step/StepN run the fused chain (one matmul instead of three);
 	// nil = fall back to wq/wk/wv (quantized blocks whose projections mix quant types).
 	wqkv linear
-	// wqkvPrefill groups mixed quantized projections for StepN. Step uses the
-	// individual wq/wk/wv weights with their single-token projection kernels.
+	// wqkvPrefill groups mixed quantized projections when the batch meets
+	// minMixedQKVRows. Other batches use the individual wq/wk/wv weights.
 	wqkvPrefill     linear
 	minMixedQKVRows int
 	// wGU is the column-fused ffn_gate|ffn_up projection: one [in, 2·hidden] weight whose output row
@@ -512,14 +512,10 @@ func (d *Decoder) recordAttnNorm(r recorder, b block, rows int) error {
 	return e
 }
 
-func (d *Decoder) recordQKVProj(r recorder, b block, rows int) error {
-	return d.recordQKVProjWith(r, b.wqkv, b.qkvBias, rows)
-}
-
 func (d *Decoder) recordQKVProjWith(r recorder, w linear, bias buffer, rows int) error {
 	e := w.record(r, d.xn.b, d.qkv.b, rows)
 	if bias != nil {
-		e = firstErr(e, r.AddBias(d.qkv.b, bias, d.qkv.b, rows, d.qDim+2*d.kvDim))
+		e = firstErr(e, recordBarrier(r), r.AddBias(d.qkv.b, bias, d.qkv.b, rows, d.qDim+2*d.kvDim))
 	}
 	return e
 }
@@ -3377,6 +3373,9 @@ func newQuantizedTransformer(cfg nlp.LlamaConfig, embedding *tensor.Tensor, norm
 			if q, ok := gb.wqkvPrefill.(quantLinear); ok {
 				if group, ok := q.w.(interface{ SupportsShortPrefill() bool }); ok && group.SupportsShortPrefill() {
 					gb.minMixedQKVRows = 2
+					if tokenGroup, ok := q.w.(interface{ SupportsSingleToken() bool }); ok && tokenGroup.SupportsSingleToken() {
+						gb.minMixedQKVRows = 1
+					}
 				}
 			}
 			gb.qBias, gb.kBias, gb.vBias = optionalBias(b.Bq), optionalBias(b.Bk), optionalBias(b.Bv)
@@ -3516,10 +3515,14 @@ func (d *Decoder) encodeStep(pos int, logits bool) (recorder, error) {
 		e := d.recordAttnNorm(r, b, 1)
 		e = firstErr(e, recordBarrier(r))
 		qBuf := d.q.b
-		if e == nil && b.wqkv != nil {
+		projection := b.wqkv
+		if projection == nil && b.minMixedQKVRows == 1 {
+			projection = b.wqkvPrefill
+		}
+		if e == nil && projection != nil {
 			qBuf = d.qkv.b
 			e = firstErr(
-				d.recordQKVProj(r, b, 1),
+				d.recordQKVProjWith(r, projection, b.qkvBias, 1),
 				d.recordQKNorm(r, b, 1, D+2*kvDim), // per-head QK-norm (Qwen3); no-op otherwise
 			)
 			e = firstErr(e, recordBarrier(r))

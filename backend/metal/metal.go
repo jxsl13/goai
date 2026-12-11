@@ -761,6 +761,7 @@ type ResidentQGroup struct {
 	ready        atomic.Uint32
 	cleanup      runtime.Cleanup
 	shortPrefill bool
+	singleToken  bool
 }
 
 // NewResidentQGroup reserves one combined f16 expansion for three Q4_K/Q6_K weights with a common
@@ -800,6 +801,7 @@ func NewResidentQGroup(weights ...*ResidentQWeight) (*ResidentQGroup, error) {
 	copy(g.segments[:], weights)
 	g.shortPrefill = n >= 512 && weights[0].n%8 == 0 && weights[1].n%8 == 0 && weights[2].n%8 == 0 &&
 		C.mtl_prepare_short_mixed_qkv() != 0
+	g.singleToken = g.shortPrefill && C.mtl_prepare_mixed_qkv_decode() != 0
 	g.cleanup = runtime.AddCleanup(g, func(p unsafe.Pointer) { C.mtl_qgroup_free(p) }, h)
 	return g, nil
 }
@@ -5430,6 +5432,11 @@ func (g *ResidentQGroup) SupportsShortPrefill() bool {
 	return g != nil && g.handle != nil && g.shortPrefill
 }
 
+// SupportsSingleToken reports whether the group can project one input row directly.
+func (g *ResidentQGroup) SupportsSingleToken() bool {
+	return g != nil && g.handle != nil && g.singleToken
+}
+
 // QMatMulResidentGroup projects three quantized weight segments into a common output.
 // Eligible short M2 batches read the quantized segments directly. Larger
 // batches use the combined f16 expansion.
@@ -5437,7 +5444,7 @@ func (r *Recorder) QMatMulResidentGroup(x *DeviceBuffer, g *ResidentQGroup, o *D
 	if g == nil || g.handle == nil {
 		return fmt.Errorf("metal: Recorder mixed qgroup is nil/closed")
 	}
-	if m < 2 || (m < 24 && !g.SupportsShortPrefill()) {
+	if m < 1 || (m == 1 && !g.SupportsSingleToken()) || (m > 1 && m < 24 && !g.SupportsShortPrefill()) {
 		return fmt.Errorf("metal: Recorder mixed qgroup does not support prefill size, got %d", m)
 	}
 	if x.n < m*g.k || o.n < m*g.n {
@@ -5471,7 +5478,7 @@ func (r *Recorder) QMatMulResidentGroup(x *DeviceBuffer, g *ResidentQGroup, o *D
 		g.segments[0].handle, C.int(g.segments[0].n), C.int(g.segments[0].qt),
 		g.segments[1].handle, C.int(g.segments[1].n), C.int(g.segments[1].qt),
 		g.segments[2].handle, C.int(g.segments[2].n), C.int(g.segments[2].qt),
-		g.handle, o.handle, C.int(m), C.int(g.k), fill, direct,
+		g.handle, o.handle, C.int(m), C.int(g.k), fill, direct, r.takeBarrier(),
 	)
 	if rc != 0 {
 		return fmt.Errorf("metal: Recorder mixed qgroup failed (%d)", int(rc))
@@ -5496,7 +5503,7 @@ func (r *Recorder) AddBias(x, b, o *DeviceBuffer, rows, n int) error {
 	if x.n < rows*n || o.n < rows*n || b.n < n {
 		return fmt.Errorf("metal: Recorder addbias shape mismatch: x=%d o=%d (want ≥%d) b=%d (want ≥%d)", x.n, o.n, rows*n, b.n, n)
 	}
-	rc := C.mtl_recorder_addbias(r.handle, x.handle, b.handle, o.handle, C.int(rows), C.int(n))
+	rc := C.mtl_recorder_addbias(r.handle, x.handle, b.handle, o.handle, C.int(rows), C.int(n), r.takeBarrier())
 	if rc != 0 {
 		return fmt.Errorf("metal: Recorder addbias failed (%d)", int(rc))
 	}
