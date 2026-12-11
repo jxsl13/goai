@@ -407,7 +407,7 @@ func (m *QuantDeepSeekV2) Forward(ctx *backend.Context, tokens []int) (*tensor.T
 		}
 	}
 	scaleT := tensor.New(x.Dtype(), tensor.Shape{})
-	scaleT.SetF64(cfg.softmaxScale())
+	scaleT.SetF64(cfg.AttentionScale())
 
 	for l, b := range m.Blocks {
 		xb, err := b.InputNorm.Forward(ctx, x)
@@ -522,7 +522,7 @@ func (m *QuantDeepSeekV2) DecodeStep(ctx *backend.Context, cache *QuantDeepSeekV
 	}
 	x := embedRow(m.TokEmb, token, cfg.Dim)
 	scaleT := tensor.New(x.Dtype(), tensor.Shape{})
-	scaleT.SetF64(cfg.softmaxScale())
+	scaleT.SetF64(cfg.AttentionScale())
 	var err error
 	for l, b := range m.Blocks {
 		xb, err := b.InputNorm.Forward(ctx, x)
@@ -688,7 +688,7 @@ func (m *QuantDeepSeekV2) mlaLatents(ctx *backend.Context, b *QuantDeepSeekV2Blo
 	if cKV, err = b.KvANorm.Forward(ctx, kvLatent); err != nil {
 		return nil, nil, nil, err
 	}
-	rope := backend.RoPEAttrs{Base: cfg.RopeBase, Heads: 1, PosOffset: pos}
+	rope := cfg.RoPEAttrs(pos)
 	if kPeRot, err = exec1(ctx, backend.OpRoPE, rope, kPe); err != nil {
 		return nil, nil, nil, err
 	}
@@ -743,7 +743,7 @@ func (m *QuantDeepSeekV2) attnAbsorbed(ctx *backend.Context, l int, b *QuantDeep
 	if err != nil {
 		return nil, err
 	}
-	rope := backend.RoPEAttrs{Base: cfg.RopeBase, Heads: 1, PosOffset: ropePos}
+	rope := cfg.RoPEAttrs(ropePos)
 
 	heads := make([]*tensor.Tensor, cfg.Heads)
 	for h := range cfg.Heads {
@@ -852,7 +852,7 @@ func (m *QuantDeepSeekV2) attnReconstructed(ctx *backend.Context, l int, b *Quan
 			cache.bufs = growSlice(cache.bufs, len(m.Blocks))
 		}
 	}
-	rope := backend.RoPEAttrs{Base: cfg.RopeBase, Heads: 1, PosOffset: ropePos}
+	rope := cfg.RoPEAttrs(ropePos)
 
 	heads := make([]*tensor.Tensor, cfg.Heads)
 	for h := range cfg.Heads {

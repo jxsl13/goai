@@ -62,19 +62,19 @@ func yarnCorrectionDim(rot float64, hd int, base, L float64) float64 {
 
 // yarnCorrectionRange returns the [low,high] pair-index band over which the YaRN
 // ramp transitions from extrapolation to interpolation. betaFast bounds the
-// high-frequency (extrapolated) end, betaSlow the low-frequency (interpolated)
-// end. Clamped to [0, hd/2−1]; a +0.001 guard avoids a zero-width ramp.
+// high-frequency end and betaSlow the low-frequency end. YaRN clamps the
+// upper correction bound to hd−1, which can extend beyond the last pair.
 func yarnCorrectionRange(betaFast, betaSlow float64, hd int, base, L float64) (low, high float64) {
 	low = math.Floor(yarnCorrectionDim(betaFast, hd, base, L))
 	high = math.Ceil(yarnCorrectionDim(betaSlow, hd, base, L))
 	if low < 0 {
 		low = 0
 	}
-	if maxDim := float64(hd/2 - 1); high > maxDim {
+	if maxDim := float64(hd - 1); high > maxDim {
 		high = maxDim
 	}
-	if low == high {
-		high += 0.001
+	if high-low < 0.001 {
+		high = low + 0.001
 	}
 	return low, high
 }

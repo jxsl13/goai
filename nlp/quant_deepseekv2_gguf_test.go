@@ -204,7 +204,18 @@ func quantDeepSeekV2EqLogits(t *testing.T, what string, a, b *tensor.Tensor) {
 }
 
 func TestDeepSeekV2DirectQueryGGUF(t *testing.T) {
+	t.Run("Unscaled", func(t *testing.T) { testDeepSeekV2DirectQueryGGUF(t, nlp.DeepSeekV2YaRN{}) })
+	t.Run("YaRN", func(t *testing.T) {
+		testDeepSeekV2DirectQueryGGUF(t, nlp.DeepSeekV2YaRN{
+			Scale: 40, OriginalContext: 4096, BetaFast: 32, BetaSlow: 1, LogMultiplier: float64(float32(.0707)),
+		})
+	})
+}
+
+func testDeepSeekV2DirectQueryGGUF(t *testing.T, yarn nlp.DeepSeekV2YaRN) {
+	t.Helper()
 	model := newQuantTestDeepSeekV2()
+	model.Config.YaRN = yarn
 	model.Config.QLoraRank = 0
 	for _, block := range model.Blocks {
 		// The fixture has dim == its original query rank, so q_b already has
@@ -222,6 +233,9 @@ func TestDeepSeekV2DirectQueryGGUF(t *testing.T) {
 	loaded, err := nlp.DeepSeekV2FromGGUF(meta, weights)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if loaded.Config.YaRN != yarn {
+		t.Fatalf("float GGUF YaRN = %+v, want %+v", loaded.Config.YaRN, yarn)
 	}
 	for i, block := range loaded.Blocks {
 		if block.Wq == nil || block.WqA != nil || block.WqB != nil || block.QANorm != nil {
@@ -245,6 +259,9 @@ func TestDeepSeekV2DirectQueryGGUF(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer quantized.Close()
+	if quantized.Config.YaRN != yarn {
+		t.Fatalf("quantized GGUF YaRN = %+v, want %+v", quantized.Config.YaRN, yarn)
+	}
 	control, err := nlp.QuantizeDeepSeekV2(model, gguf.Q8_0)
 	if err != nil {
 		t.Fatal(err)

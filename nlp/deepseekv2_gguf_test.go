@@ -413,7 +413,7 @@ func TestDeepSeekV2GGUFRoundTrip(t *testing.T) {
 
 // DeepSeekV2FromGGUF accepts exactly general.architecture "deepseek2" and rejects,
 // rather than misloads, what GoAI's DeepSeekV2 cannot represent: no-q-lora (V2-Lite)
-// files, YaRN-scaled files, renormalized or sigmoid (DeepSeek-V3) gating, the V3
+// files, incomplete YaRN metadata, renormalized or sigmoid (DeepSeek-V3) gating, the V3
 // score-correction bias, inconsistent MLA metadata and files missing/duplicating the
 // kv_b forms.
 func TestDeepSeekV2FromGGUFRejects(t *testing.T) {
@@ -454,11 +454,11 @@ func TestDeepSeekV2FromGGUFRejects(t *testing.T) {
 	}
 	delete(gts, "blk.0.attn_q.weight")
 
-	// YaRN (the release DeepSeek-V2 scaling) in either key form.
+	// A YaRN declaration needs its original context, factor and multiplier.
 	m = cloneMeta()
 	m["deepseek2.rope.scaling.type"] = "yarn"
 	if _, err := nlp.DeepSeekV2FromGGUF(m, gts); err == nil {
-		t.Error("DeepSeekV2FromGGUF must reject rope.scaling.type=yarn")
+		t.Error("DeepSeekV2FromGGUF must reject incomplete YaRN metadata")
 	}
 	m = cloneMeta()
 	m["deepseek2.rope.scaling.yarn_log_multiplier"] = float32(0.0707)
@@ -507,5 +507,37 @@ func TestDeepSeekV2FromGGUFRejects(t *testing.T) {
 			t.Errorf("DeepSeekV2FromGGUF must reject a file missing %s", missing)
 		}
 		gts[missing] = saved
+	}
+}
+
+func TestDeepSeekV2LiteYaRNParameters(t *testing.T) {
+	config := nlp.DeepSeekV2Config{
+		QKNope: 128, QKRope: 64, RopeBase: 10000,
+		YaRN: nlp.DeepSeekV2YaRN{Scale: 40, OriginalContext: 4096, BetaFast: 32, BetaSlow: 1, LogMultiplier: .0707},
+	}
+	if err := config.ValidateRoPE(); err != nil {
+		t.Fatal(err)
+	}
+	inv, divisor := backend.RoPEFreqs(config.QKRope, config.RoPEAttrs(512))
+	if divisor != 1 {
+		t.Fatalf("YaRN frequencies already include position scaling, got divisor %g", divisor)
+	}
+	// The released Lite parameters have a correction range of [10,23].
+	for _, tc := range []struct {
+		index int
+		want  float64
+	}{{0, 1}, {10, .05623413251903491}, {16, .0055}, {24, .000025}, {31, .00000333380358040831}} {
+		if got := inv[tc.index]; math.Abs(got-tc.want) > 1e-14 {
+			t.Fatalf("frequency %d = %.16g, want %.16g", tc.index, got, tc.want)
+		}
+	}
+	if got, want := config.AttentionScale(), .11472138679292612; math.Abs(got-want) > 1e-14 {
+		t.Fatalf("attention scale = %.16g, want %.16g", got, want)
+	}
+	// A correction band may extend past the last sampled pair.
+	config.YaRN.OriginalContext = 163840
+	inv, _ = backend.RoPEFreqs(config.QKRope, config.RoPEAttrs(0))
+	if got, want := inv[31], .000053340857286533; math.Abs(got-want) > 1e-14 {
+		t.Fatalf("last frequency = %.16g, want %.16g", got, want)
 	}
 }

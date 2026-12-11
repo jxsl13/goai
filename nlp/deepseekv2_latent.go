@@ -125,11 +125,11 @@ func (m *DeepSeekV2) DecodeStepLatent(ctx *backend.Context, cache *DeepSeekV2Lat
 	}
 	cfg := m.Config
 	qkHead := cfg.QKNope + cfg.QKRope // per-head query width (nope + rotary)
-	rope := backend.RoPEAttrs{Base: cfg.RopeBase, Heads: 1, PosOffset: pos}
+	rope := cfg.RoPEAttrs(pos)
 
 	// Pre-softmax score scale (rank-0 scalar broadcast over [1,tokens]).
 	scaleT := tensor.New(tensor.F64, tensor.Shape{})
-	scaleT.Storage().F64()[0] = cfg.softmaxScale()
+	scaleT.Storage().F64()[0] = cfg.AttentionScale()
 
 	x, err := m.embedOne(token)
 	if err != nil {
@@ -343,11 +343,11 @@ func (m *DeepSeekV2) PrefillLatent(ctx *backend.Context, cache *DeepSeekV2Latent
 	}
 	cfg := m.Config
 	qkHead := cfg.QKNope + cfg.QKRope // per-head query width (nope + rotary)
-	rope := backend.RoPEAttrs{Base: cfg.RopeBase, Heads: 1}
+	rope := cfg.RoPEAttrs(0)
 
 	// Pre-softmax score scale (rank-0 scalar broadcast over [seq,seq]).
 	scaleT := tensor.New(tensor.F64, tensor.Shape{})
-	scaleT.Storage().F64()[0] = cfg.softmaxScale()
+	scaleT.Storage().F64()[0] = cfg.AttentionScale()
 
 	// Causal additive mask: 0 for j≤i, −∞ for j>i (built once, shared by all blocks).
 	var mask *tensor.Tensor

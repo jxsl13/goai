@@ -70,10 +70,9 @@ type DeepSeekV2Config struct {
 	FFN        int     // SwiGLU inner width
 	Eps        float64 // RMSNorm epsilon
 	RopeBase   float64 // RoPE θ; 0 → 10000
-	// SoftmaxScale overrides the pre-softmax score scale. ≤ 0 → 1/√(QKNope+QKRope), the
-	// DeepseekV2Attention default (self.scaling = qk_head_dim**-0.5). A YaRN mscale factor,
-	// if any, would be folded in here.
+	// SoftmaxScale overrides the score scale, including the default YaRN multiplier.
 	SoftmaxScale float64
+	YaRN         DeepSeekV2YaRN // optional YaRN context extension
 
 	// --- DeepSeekMoE (sparse-FFN) geometry ---------------------------------------
 	// DeepSeek-V2 replaces the FIRST FirstKDense decoder layers' FFN with a dense SwiGLU
@@ -102,6 +101,47 @@ type DeepSeekV2Config struct {
 	RoutedScale float64
 }
 
+// DeepSeekV2YaRN describes the released variants where mscale and
+// mscale_all_dim are equal and the rotary magnitude factors cancel.
+type DeepSeekV2YaRN struct {
+	Scale           float64 // context extension factor; zero disables YaRN
+	OriginalContext int     // training context length before YaRN extension
+	BetaFast        float64 // zero uses the YaRN default 32
+	BetaSlow        float64 // zero uses the YaRN default 1
+	LogMultiplier   float64 // 0.1 × mscale_all_dim, as stored by the DeepSeek GGUF converter
+}
+
+func (y DeepSeekV2YaRN) validate() error {
+	if y.Scale == 0 && y == (DeepSeekV2YaRN{}) {
+		return nil
+	}
+	finite := func(x float64) bool { return !math.IsNaN(x) && !math.IsInf(x, 0) }
+	if !finite(y.Scale) || y.Scale < 1 || y.OriginalContext <= 0 ||
+		!finite(y.BetaFast) || y.BetaFast < 0 || !finite(y.BetaSlow) || y.BetaSlow < 0 ||
+		!finite(y.LogMultiplier) || y.LogMultiplier < 0 {
+		return fmt.Errorf("nlp: invalid DeepSeek-V2 YaRN parameters")
+	}
+	return nil
+}
+
+// ValidateRoPE checks the model's rotary configuration before allocating a decoder.
+func (c DeepSeekV2Config) ValidateRoPE() error {
+	if c.YaRN.Scale > 1 && (math.IsNaN(c.RopeBase) || math.IsInf(c.RopeBase, 0) || (c.RopeBase > 0 && c.RopeBase <= 1)) {
+		return fmt.Errorf("nlp: invalid DeepSeek-V2 YaRN rotary base")
+	}
+	return c.YaRN.validate()
+}
+
+// RoPEAttrs returns the shared rotary configuration for one query or key head.
+func (c DeepSeekV2Config) RoPEAttrs(pos int) backend.RoPEAttrs {
+	y := c.YaRN
+	return backend.RoPEAttrs{
+		Base: c.RopeBase, Heads: 1, PosOffset: pos,
+		YaRNScale: y.Scale, YaRNOrigCtx: float64(y.OriginalContext),
+		YaRNBetaFast: y.BetaFast, YaRNBetaSlow: y.BetaSlow,
+	}
+}
+
 // DeepSeekV2Block is one MLA + FFN block. The two latent RMSNorms (QANorm, KvANorm) are the
 // MLA-specific detail; the two block RMSNorms (InputNorm, PostAttnNorm) are the standard
 // Llama-style pre-norm sublayers. The FFN sublayer is EITHER a dense SwiGLU (Dense, for the
@@ -127,12 +167,17 @@ type DeepSeekV2Block struct {
 	MoE *nn.DeepSeekMoE
 }
 
-// softmaxScale returns the pre-softmax score multiplier, defaulting to 1/√(QKNope+QKRope).
-func (c DeepSeekV2Config) softmaxScale() float64 {
+// AttentionScale returns the score multiplier before softmax.
+func (c DeepSeekV2Config) AttentionScale() float64 {
 	if c.SoftmaxScale > 0 {
 		return c.SoftmaxScale
 	}
-	return 1.0 / math.Sqrt(float64(c.QKNope+c.QKRope))
+	scale := 1.0 / math.Sqrt(float64(c.QKNope+c.QKRope))
+	if c.YaRN.Scale > 1 {
+		magnitude := 1 + c.YaRN.LogMultiplier*math.Log(c.YaRN.Scale)
+		scale *= magnitude * magnitude
+	}
+	return scale
 }
 
 // Forward computes logits [seq, vocab] for the prompt tokens.
@@ -223,7 +268,7 @@ func (m *DeepSeekV2) mlaAttention(ctx *backend.Context, b *DeepSeekV2Block, xb *
 	cfg := m.Config
 	qkHead := cfg.QKNope + cfg.QKRope // per-head query/key width (rectangular vs value)
 	kvHead := cfg.QKNope + cfg.VHead  // per-head kv_b output width (k_nope + value)
-	rope := backend.RoPEAttrs{Base: cfg.RopeBase, Heads: 1}
+	rope := cfg.RoPEAttrs(0)
 
 	q, err := b.projectQuery(ctx, xb)
 	if err != nil {
@@ -258,7 +303,7 @@ func (m *DeepSeekV2) mlaAttention(ctx *backend.Context, b *DeepSeekV2Block, xb *
 
 	// Pre-softmax score scale (rank-0 scalar broadcast over [seq,seq]).
 	scaleT := tensor.New(tensor.F64, tensor.Shape{})
-	scaleT.Storage().F64()[0] = cfg.softmaxScale()
+	scaleT.Storage().F64()[0] = cfg.AttentionScale()
 
 	// Causal additive mask: 0 for j≤i, −∞ for j>i.
 	mask := tensor.New(tensor.F64, tensor.Shape{seq, seq})

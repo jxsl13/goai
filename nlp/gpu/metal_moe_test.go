@@ -467,11 +467,16 @@ func testQuantMoEMetalMappedGGUF(t *testing.T, qwen3 bool, experts, topK int) {
 }
 
 func TestDeepSeekV2MetalResidentExperts(t *testing.T) {
-	t.Run("LowRank", func(t *testing.T) { testDeepSeekV2MetalResidentExperts(t, false) })
-	t.Run("Direct", func(t *testing.T) { testDeepSeekV2MetalResidentExperts(t, true) })
+	t.Run("LowRank", func(t *testing.T) { testDeepSeekV2MetalResidentExperts(t, false, nlp.DeepSeekV2YaRN{}) })
+	t.Run("Direct", func(t *testing.T) { testDeepSeekV2MetalResidentExperts(t, true, nlp.DeepSeekV2YaRN{}) })
+	t.Run("DirectYaRN", func(t *testing.T) {
+		testDeepSeekV2MetalResidentExperts(t, true, nlp.DeepSeekV2YaRN{
+			Scale: 40, OriginalContext: 4096, BetaFast: 32, BetaSlow: 1, LogMultiplier: .0707,
+		})
+	})
 }
 
-func testDeepSeekV2MetalResidentExperts(t *testing.T, direct bool) {
+func testDeepSeekV2MetalResidentExperts(t *testing.T, direct bool, yarn nlp.DeepSeekV2YaRN) {
 	t.Helper()
 	if !metal.Available() || !strings.HasPrefix(metal.DeviceName(), "Apple") {
 		t.Skip("requires Apple Metal")
@@ -485,7 +490,7 @@ func testDeepSeekV2MetalResidentExperts(t *testing.T, direct bool) {
 		QKNope: 16, QKRope: 8, VHead: 16,
 		Eps: 1e-6, RopeBase: 10000, Ctx: 32,
 		FirstKDense: 1, NRoutedExperts: 4, NSharedExperts: 1,
-		TopK: 2, MoEHidden: 32, RoutedScale: 1.0,
+		TopK: 2, MoEHidden: 32, RoutedScale: 1.0, YaRN: yarn,
 	}
 	if direct {
 		config.QLoraRank = 0

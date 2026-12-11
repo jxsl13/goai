@@ -2045,6 +2045,9 @@ func newGemmaDecoder(m *nlp.Gemma, ops backendOps) (*Decoder, error) {
 // ungated shared expert), dispatched by b.moeRouter.
 func newDeepSeekV2Decoder(m *nlp.DeepSeekV2, ops backendOps) (*Decoder, error) {
 	cfg := m.Config
+	if err := cfg.ValidateRoPE(); err != nil {
+		return nil, err
+	}
 	if len(m.Blocks) == 0 {
 		return nil, fmt.Errorf("nlp/gpu(%s): DeepSeek-V2 has no blocks", ops.name)
 	}
@@ -2106,13 +2109,9 @@ func newDeepSeekV2Decoder(m *nlp.DeepSeekV2, ops backendOps) (*Decoder, error) {
 	}
 	d.qkNope, d.qkRope, d.vHead, d.qkHead = cfg.QKNope, cfg.QKRope, cfg.VHead, qkHead
 	d.qLoRA, d.kvLoRA = cfg.QLoraRank, cfg.KVLoraRank
-	scale := cfg.SoftmaxScale
-	if scale <= 0 {
-		scale = 1.0 / math.Sqrt(float64(qkHead))
-	}
-	d.mlaScale = float32(scale)
-	// decoupled RoPE frequencies over QKRope (single-head convention, Heads:1)
-	invF64, posDiv64 := backend.RoPEFreqs(cfg.QKRope, backend.RoPEAttrs{Base: cfg.RopeBase, Heads: 1})
+	d.mlaScale = float32(cfg.AttentionScale())
+	// The rotary projection uses the same frequencies as the CPU paths.
+	invF64, posDiv64 := backend.RoPEFreqs(cfg.QKRope, cfg.RoPEAttrs(0))
 	d.mlaPosDiv = float32(posDiv64)
 
 	var err error
