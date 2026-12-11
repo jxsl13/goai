@@ -9570,7 +9570,7 @@ static int record_compact_kv_attention(void *rec, void *query, void *keys, void 
         encode_m2_flash_mm(rec, query, keys, vals, out, sq, sk, heads, kvHeads, causal, scale,
                            false, !byteCache, dk, (uint32_t)values)) return 0;
     id<MTLComputePipelineState> pipe = nil;
-    if (sq == 1 && dk == 128 && !byteCache && heads >= 32 && (heads / kvHeads)%2 == 0 && sk >= 512) {
+    if (sq <= 16 && dk == 128 && !byteCache && heads >= 32 && (heads / kvHeads)%2 == 0 && sk >= 512) {
         pipe = compact_half_pair_pipeline();
     }
     size_t reuse = pipe ? 2 : 1;
