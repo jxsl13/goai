@@ -18,7 +18,7 @@ import (
 // what stays quantized:
 //
 //   - WHAT IS QUANTIZED mirrors llama-quant.cpp exactly: every ≥2-D *.weight —
-//     attn_q_a/attn_q_b, attn_kv_a_mqa, the split attn_k_b/attn_v_b (3-D,
+//     attn_q or attn_q_a/attn_q_b, attn_kv_a_mqa, the split attn_k_b/attn_v_b (3-D,
 //     quantized like the expert banks) or the legacy fused attn_kv_b,
 //     attn_output, the dense ffn_gate/up/down, the fused 3-D ffn_*_exps bank,
 //     the fused ffn_*_shexp shared expert, token_embd and output — while the
@@ -50,12 +50,9 @@ import (
 //     routing config (top-k, routed scaling, softmax-only gating, no
 //     renormalization, no V3 score-correction bias) is validated by the shared
 //     [deepseekV2CfgFromGGUFMeta] rejects plus the exp_probs_b probe below.
-//   - REJECTED, mirroring the float loader: no-q-lora files (V2-Lite's plain
-//     attn_q, whether flagged by missing deepseek2.attention.q_lora_rank or by
-//     a present blk.N.attn_q.weight), YaRN rope scaling, expert_weights_norm,
-//     non-softmax gating, inconsistent *_mla keys and wrong-shape tensors (a
-//     wrong shape would slice heads at wrong byte offsets and misload
-//     silently).
+//   - The query rank selects attn_q or the low-rank query projections.
+//     YaRN rope scaling, renormalized or non-softmax gating, inconsistent
+//     *_mla keys, and wrong-shape tensors are rejected by the loader.
 //
 // The token embedding is dequantized to f32 (its lookup needs a float table)
 // whatever its storage type; an absent output.weight ties the LM head to
@@ -152,14 +149,11 @@ func QuantDeepSeekV2FromGGUF(meta map[string]any, tensors map[string]gguf.QuantT
 	q := &QuantDeepSeekV2{Config: cfg, TokEmb: emb}
 	for l := range cfg.Layers {
 		p := fmt.Sprintf("blk.%d.", l)
-		if _, ok := tensors[p+"attn_q.weight"]; ok {
-			return nil, fmt.Errorf("nlp: deepseek2 GGUF carries %sattn_q.weight (a no-q-lora file, e.g. DeepSeek-V2-Lite); GoAI's DeepSeekV2 supports only the compressed attn_q_a/attn_q_b query path", p)
+		if err := deepSeekGGUFQueryNames.validate(cfg.QLoraRank, p, func(name string) bool { _, ok := tensors[name]; return ok }); err != nil {
+			return nil, err
 		}
 		qb := &QuantDeepSeekV2Block{}
 		if qb.InputNorm, err = mkNorm(p + "attn_norm.weight"); err != nil {
-			return nil, err
-		}
-		if qb.QANorm, err = mkNorm(p + "attn_q_a_norm.weight"); err != nil {
 			return nil, err
 		}
 		if qb.KvANorm, err = mkNorm(p + "attn_kv_a_norm.weight"); err != nil {
@@ -168,13 +162,20 @@ func QuantDeepSeekV2FromGGUF(meta map[string]any, tensors map[string]gguf.QuantT
 		if qb.PostAttnNorm, err = mkNorm(p + "ffn_norm.weight"); err != nil {
 			return nil, err
 		}
-		if qb.WqA, err = mkQShaped(p+"attn_q_a.weight", cfg.QLoraRank, cfg.Dim); err != nil {
-			return nil, err
-		}
-		// q_b: per-head pe rows de-interleaved on the Q-blocks (heads blocks of
-		// qkHead rows, pe span at offset QKNope).
-		if qb.WqB, err = mkQDeinterleaved(p+"attn_q_b.weight", cfg.Heads*qkHead, cfg.QLoraRank, cfg.Heads, qkHead, cfg.QKNope); err != nil {
-			return nil, err
+		if cfg.QLoraRank == 0 {
+			if qb.Wq, err = mkQDeinterleaved(p+"attn_q.weight", cfg.Heads*qkHead, cfg.Dim, cfg.Heads, qkHead, cfg.QKNope); err != nil {
+				return nil, err
+			}
+		} else {
+			if qb.QANorm, err = mkNorm(p + "attn_q_a_norm.weight"); err != nil {
+				return nil, err
+			}
+			if qb.WqA, err = mkQShaped(p+"attn_q_a.weight", cfg.QLoraRank, cfg.Dim); err != nil {
+				return nil, err
+			}
+			if qb.WqB, err = mkQDeinterleaved(p+"attn_q_b.weight", cfg.Heads*qkHead, cfg.QLoraRank, cfg.Heads, qkHead, cfg.QKNope); err != nil {
+				return nil, err
+			}
 		}
 		// kv_a_mqa: ONE shared k_pe block after the KVLoraRank latent rows.
 		if qb.WkvA, err = mkQDeinterleaved(p+"attn_kv_a_mqa.weight", cfg.KVLoraRank+cfg.QKRope, cfg.Dim, 1, cfg.KVLoraRank+cfg.QKRope, cfg.KVLoraRank); err != nil {

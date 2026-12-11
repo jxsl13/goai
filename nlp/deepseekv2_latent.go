@@ -142,17 +142,7 @@ func (m *DeepSeekV2) DecodeStepLatent(ctx *backend.Context, cache *DeepSeekV2Lat
 			return nil, err
 		}
 
-		// Query path: q = q_b_proj(q_a_layernorm(q_a_proj(h))).
-		//perfscan:ignore PS6017 per-block WqA projection GEMM, single necessary matmul dispatch
-		cQ, err := exec1(ctx, backend.OpMatMul, nil, xb, b.WqA)
-		if err != nil {
-			return nil, err
-		}
-		if cQ, err = b.QANorm.Forward(ctx, cQ); err != nil {
-			return nil, err
-		}
-		//perfscan:ignore PS6017 per-block WqB projection GEMM, single necessary matmul dispatch
-		q, err := exec1(ctx, backend.OpMatMul, nil, cQ, b.WqB) // [1, heads·qkHead]
+		q, err := b.projectQuery(ctx, xb)
 		if err != nil {
 			return nil, err
 		}
@@ -372,15 +362,7 @@ func (m *DeepSeekV2) PrefillLatent(ctx *backend.Context, cache *DeepSeekV2Latent
 				}
 			}
 		}
-		// Query path: q = q_b_proj(q_a_layernorm(q_a_proj(h))).
-		cQ, err := exec1(ctx, backend.OpMatMul, nil, xb, b.WqA)
-		if err != nil {
-			return nil, err
-		}
-		if cQ, err = b.QANorm.Forward(ctx, cQ); err != nil {
-			return nil, err
-		}
-		q, err := exec1(ctx, backend.OpMatMul, nil, cQ, b.WqB) // [seq, heads·qkHead]
+		q, err := b.projectQuery(ctx, xb)
 		if err != nil {
 			return nil, err
 		}

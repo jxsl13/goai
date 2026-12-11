@@ -34,19 +34,19 @@ func DeepSeekV2FromHF(ts map[string]*tensor.Tensor, cfg DeepSeekV2Config) (*Deep
 	if cfg.Heads <= 0 {
 		return nil, fmt.Errorf("nlp: DeepSeekV2FromHF needs cfg.Heads")
 	}
-	if cfg.QLoraRank <= 0 || cfg.KVLoraRank <= 0 || cfg.QKNope <= 0 || cfg.QKRope <= 0 || cfg.VHead <= 0 {
-		return nil, fmt.Errorf("nlp: DeepSeekV2FromHF needs positive QLoraRank/KVLoraRank/QKNope/QKRope/VHead")
+	if cfg.QLoraRank < 0 || cfg.KVLoraRank <= 0 || cfg.QKNope <= 0 || cfg.QKRope <= 0 || cfg.VHead <= 0 {
+		return nil, fmt.Errorf("nlp: invalid DeepSeek-V2 projection dimensions")
 	}
 
 	layers := 0
 	for {
-		if _, ok := ts[fmt.Sprintf("model.layers.%d.self_attn.q_a_proj.weight", layers)]; !ok {
+		if _, ok := ts[fmt.Sprintf("model.layers.%d.input_layernorm.weight", layers)]; !ok {
 			break
 		}
 		layers++
 	}
 	if layers == 0 {
-		return nil, fmt.Errorf("nlp: HF DeepSeekV2 has no model.layers.* (expected MLA q_a_proj)")
+		return nil, fmt.Errorf("nlp: HF DeepSeekV2 has no decoder layers")
 	}
 	cfg.Layers = layers
 	if gate, ok := ts["model.layers.0.mlp.gate_proj.weight"]; ok {
@@ -63,18 +63,6 @@ func DeepSeekV2FromHF(ts map[string]*tensor.Tensor, cfg DeepSeekV2Config) (*Deep
 				return nil, fmt.Errorf("nlp: HF DeepSeekV2 missing %s%s", p, name)
 			}
 			return t, nil
-		}
-		wqA, err := g("self_attn.q_a_proj.weight")
-		if err != nil {
-			return nil, err
-		}
-		qaNorm, err := g("self_attn.q_a_layernorm.weight")
-		if err != nil {
-			return nil, err
-		}
-		wqB, err := g("self_attn.q_b_proj.weight")
-		if err != nil {
-			return nil, err
 		}
 		wkvA, err := g("self_attn.kv_a_proj_with_mqa.weight")
 		if err != nil {
@@ -122,18 +110,10 @@ func DeepSeekV2FromHF(ts map[string]*tensor.Tensor, cfg DeepSeekV2Config) (*Deep
 				return nil, err
 			}
 		}
-		// De-interleave the pe channels so split-half OpRoPE reproduces DeepSeek's
-		// interleaved rotary. q_b_proj: heads blocks of [QKNope | QKRope]; permute the
-		// QKRope rows of each head. kv_a_proj_with_mqa: one block of [KVLoraRank | QKRope];
-		// permute the trailing QKRope (k_pe) rows.
-		qbPerm := deinterleaveRoPE(wqB, cfg.Heads, cfg.QKNope+cfg.QKRope, cfg.QKNope, cfg.QKRope)
 		kvaPerm := deinterleaveRoPE(wkvA, 1, cfg.KVLoraRank+cfg.QKRope, cfg.KVLoraRank, cfg.QKRope)
 
-		m.Blocks = append(m.Blocks, &DeepSeekV2Block{
+		block := &DeepSeekV2Block{
 			InputNorm:    rmsFromGGUF(inNorm, cfg.Eps),
-			WqA:          transpose2D(wqA),
-			QANorm:       rmsFromGGUF(qaNorm, cfg.Eps),
-			WqB:          transpose2D(qbPerm),
 			WkvA:         transpose2D(kvaPerm),
 			KvANorm:      rmsFromGGUF(kvaNorm, cfg.Eps),
 			WkvB:         transpose2D(wkvB),
@@ -141,7 +121,13 @@ func DeepSeekV2FromHF(ts map[string]*tensor.Tensor, cfg DeepSeekV2Config) (*Deep
 			PostAttnNorm: rmsFromGGUF(postAttn, cfg.Eps),
 			Dense:        dense,
 			MoE:          moe,
-		})
+		}
+		if err := block.loadQuery(cfg, ts, p+"self_attn.", deepSeekQueryNames{
+			direct: "q_proj.weight", down: "q_a_proj.weight", norm: "q_a_layernorm.weight", up: "q_b_proj.weight",
+		}); err != nil {
+			return nil, err
+		}
+		m.Blocks = append(m.Blocks, block)
 	}
 	norm, ok := ts["model.norm.weight"]
 	if !ok {
@@ -292,4 +278,58 @@ func deinterleaveRoPE(w *tensor.Tensor, heads, block, peOffset, ropeDim int) *te
 		}
 	}
 	return res
+}
+
+type deepSeekQueryNames struct{ direct, down, norm, up string }
+
+var deepSeekGGUFQueryNames = deepSeekQueryNames{
+	direct: "attn_q.weight", down: "attn_q_a.weight", norm: "attn_q_a_norm.weight", up: "attn_q_b.weight",
+}
+
+func (names deepSeekQueryNames) validate(rank int, prefix string, exists func(string) bool) error {
+	if rank > 0 && exists(prefix+names.direct) {
+		return fmt.Errorf("nlp: DeepSeek-V2 direct query %s conflicts with q_lora_rank %d", prefix+names.direct, rank)
+	}
+	if rank == 0 {
+		for _, name := range []string{names.down, names.norm, names.up} {
+			if exists(prefix + name) {
+				return fmt.Errorf("nlp: DeepSeek-V2 low-rank query tensor %s requires q_lora_rank", prefix+name)
+			}
+		}
+	}
+	return nil
+}
+
+func (b *DeepSeekV2Block) loadQuery(cfg DeepSeekV2Config, tensors map[string]*tensor.Tensor, prefix string, names deepSeekQueryNames) error {
+	if err := names.validate(cfg.QLoraRank, prefix, func(name string) bool { _, ok := tensors[name]; return ok }); err != nil {
+		return err
+	}
+	name, width := names.direct, cfg.Dim
+	if cfg.QLoraRank > 0 {
+		name, width = names.up, cfg.QLoraRank
+		down, norm := tensors[prefix+names.down], tensors[prefix+names.norm]
+		if down == nil || down.Ndim() != 2 || down.Shape()[0] != width || down.Shape()[1] != cfg.Dim {
+			return fmt.Errorf("nlp: DeepSeek-V2 %s must have shape [%d,%d]", prefix+names.down, width, cfg.Dim)
+		}
+		if norm == nil || norm.Ndim() != 1 || norm.Numel() != width {
+			return fmt.Errorf("nlp: DeepSeek-V2 %s must have length %d", prefix+names.norm, width)
+		}
+		b.WqA = transpose2D(down)
+		b.QANorm = rmsFromGGUF(norm, cfg.Eps)
+	}
+	weight := tensors[prefix+name]
+	qkHead := cfg.QKNope + cfg.QKRope
+	if weight == nil || weight.Ndim() != 2 || weight.Shape()[0] != cfg.Heads*qkHead || weight.Shape()[1] != width {
+		return fmt.Errorf("nlp: DeepSeek-V2 %s must have shape [%d,%d]", prefix+name, cfg.Heads*qkHead, width)
+	}
+	permuted, err := deinterleaveRoPEChecked(prefix+name, weight, cfg.Heads, qkHead, cfg.QKNope, cfg.QKRope)
+	if err != nil {
+		return err
+	}
+	if cfg.QLoraRank == 0 {
+		b.Wq = transpose2D(permuted)
+	} else {
+		b.WqB = transpose2D(permuted)
+	}
+	return nil
 }

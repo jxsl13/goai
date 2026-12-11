@@ -41,11 +41,8 @@ const (
 //   - MLA tensor map (llama-arch.cpp / tensor_mapping.py): q_a_proj → blk.N.attn_q_a,
 //     q_a_layernorm → attn_q_a_norm, q_b_proj → attn_q_b, kv_a_proj_with_mqa →
 //     attn_kv_a_mqa, kv_a_layernorm → attn_kv_a_norm. When config.q_lora_rank is null
-//     (DeepSeek-V2-Lite) the converter writes a plain blk.N.attn_q instead of the
-//     q_a/q_b pair and omits deepseek2.attention.q_lora_rank — a form GoAI's
-//     [DeepSeekV2] cannot represent (its query path is fixed to
-//     q_b(q_a_layernorm(q_a(h))), see [DeepSeekV2FromHF]), so such files are REJECTED
-//     with a precise error rather than misloaded.
+//     (DeepSeek-V2-Lite) the converter writes blk.N.attn_q and omits the
+//     query rank. Both query layouts use the same rotary row permutation.
 //   - kv_b is SPLIT ON DISK by the current converter: DeepseekV2Model.modify_tensors
 //     never writes kv_b_proj — it views it per head as [qk_nope | v] row blocks and
 //     yields k_b_proj TRANSPOSED per head (k_b.transpose(1, 2), ready for the
@@ -126,21 +123,6 @@ func DeepSeekV2FromGGUF(meta map[string]any, tensors map[string]*tensor.Tensor) 
 			}
 			return t, nil
 		}
-		if _, ok := tensors[p+"attn_q.weight"]; ok {
-			return nil, fmt.Errorf("nlp: deepseek2 GGUF carries %sattn_q.weight (a no-q-lora file, e.g. DeepSeek-V2-Lite); GoAI's DeepSeekV2 supports only the compressed attn_q_a/attn_q_b query path", p)
-		}
-		wqA, err := g("attn_q_a.weight")
-		if err != nil {
-			return nil, err
-		}
-		qaNorm, err := g("attn_q_a_norm.weight")
-		if err != nil {
-			return nil, err
-		}
-		wqB, err := g("attn_q_b.weight")
-		if err != nil {
-			return nil, err
-		}
 		wkvA, err := g("attn_kv_a_mqa.weight")
 		if err != nil {
 			return nil, err
@@ -195,16 +177,7 @@ func DeepSeekV2FromGGUF(meta map[string]any, tensors map[string]*tensor.Tensor) 
 				return nil, err
 			}
 		}
-		// wqB/wkvA are rank-checked by deinterleaveRoPEChecked below and kvB is built
-		// internally; wqA and wo reach transpose2D unchecked — the float twin of
-		// QuantDeepSeekV2FromGGUF's mkQ `len(qt.Shape) != 2` (§B77).
-		if err := require2DEach(ggufWeight{p + "attn_q_a.weight", wqA}, ggufWeight{p + "attn_output.weight", wo}); err != nil {
-			return nil, err
-		}
-		// De-interleave the pe rows (interleaved on disk, LLAMA_ROPE_TYPE_NORM) into
-		// split-half order for GoAI's OpRoPE — the same permutation as DeepSeekV2FromHF.
-		qbPerm, err := deinterleaveRoPEChecked(p+"attn_q_b.weight", wqB, cfg.Heads, cfg.QKNope+cfg.QKRope, cfg.QKNope, cfg.QKRope)
-		if err != nil {
+		if err := require2DEach(ggufWeight{p + "attn_output.weight", wo}); err != nil {
 			return nil, err
 		}
 		kvaPerm, err := deinterleaveRoPEChecked(p+"attn_kv_a_mqa.weight", wkvA, 1, cfg.KVLoraRank+cfg.QKRope, cfg.KVLoraRank, cfg.QKRope)
@@ -212,11 +185,8 @@ func DeepSeekV2FromGGUF(meta map[string]any, tensors map[string]*tensor.Tensor) 
 			return nil, err
 		}
 
-		m.Blocks = append(m.Blocks, &DeepSeekV2Block{
+		block := &DeepSeekV2Block{
 			InputNorm:    rmsFromGGUF(attnNorm, cfg.Eps),
-			WqA:          transpose2D(wqA),
-			QANorm:       rmsFromGGUF(qaNorm, cfg.Eps),
-			WqB:          transpose2D(qbPerm),
 			WkvA:         transpose2D(kvaPerm),
 			KvANorm:      rmsFromGGUF(kvaNorm, cfg.Eps),
 			WkvB:         transpose2D(kvB),
@@ -224,7 +194,11 @@ func DeepSeekV2FromGGUF(meta map[string]any, tensors map[string]*tensor.Tensor) 
 			PostAttnNorm: rmsFromGGUF(ffnNorm, cfg.Eps),
 			Dense:        dense,
 			MoE:          moe,
-		})
+		}
+		if err := block.loadQuery(cfg, tensors, p, deepSeekGGUFQueryNames); err != nil {
+			return nil, err
+		}
+		m.Blocks = append(m.Blocks, block)
 	}
 	norm, ok := tensors["output_norm.weight"]
 	if !ok {
@@ -248,8 +222,9 @@ func DeepSeekV2FromGGUF(meta map[string]any, tensors map[string]*tensor.Tensor) 
 // attn_k_b/attn_v_b tensors) or the legacy unsplit form (attn_kv_b, with
 // attention.key_length/value_length holding the PER-HEAD dims as older converters
 // wrote them). Vocab is left for [DeepSeekV2FromGGUF] (token_embd-derived). Files GoAI's
-// DeepSeekV2 cannot represent are rejected here: missing q_lora_rank (the V2-Lite plain-q
-// form), YaRN rope scaling, renormalized gate weights and non-softmax gating functions.
+// DeepSeekV2 cannot represent are rejected here: YaRN rope scaling, renormalized
+// gate weights and non-softmax gating functions. An absent query rank selects
+// the direct attn_q query layout.
 func deepseekV2CfgFromGGUFMeta(meta map[string]any) (cfg DeepSeekV2Config, isMLA bool, err error) {
 	const arch = "deepseek2"
 	if a, _ := meta[ggufArch].(string); a != arch {
@@ -281,9 +256,15 @@ func deepseekV2CfgFromGGUFMeta(meta map[string]any) (cfg DeepSeekV2Config, isMLA
 	if err != nil {
 		return cfg, false, err
 	}
-	qLora, err := metaInt(meta, key(ggufQLoraRank))
-	if err != nil {
-		return cfg, false, fmt.Errorf("nlp: deepseek2 GGUF has no %s (a no-q-lora file, e.g. DeepSeek-V2-Lite); GoAI's DeepSeekV2 supports only the q_lora-compressed query path: %w", key(ggufQLoraRank), err)
+	qLora := 0
+	if _, present := meta[key(ggufQLoraRank)]; present {
+		qLora, err = metaInt(meta, key(ggufQLoraRank))
+		if err != nil {
+			return cfg, false, err
+		}
+		if qLora < 0 {
+			return cfg, false, fmt.Errorf("nlp: deepseek2 GGUF q_lora_rank must be nonnegative")
+		}
 	}
 	kvLora, err := metaInt(meta, key(ggufKVLoraRank))
 	if err != nil {
@@ -529,7 +510,6 @@ func DeepSeekV2ToGGUF(m *DeepSeekV2) (map[string]any, map[string]*tensor.Tensor)
 		key(ggufRMSEps):     float32(c.Eps),
 		key(ggufRopeFreq):   float32(ropeBaseOr(c.RopeBase)),
 		key(ggufVocabSize):  uint32(c.Vocab),
-		key(ggufQLoraRank):  uint32(c.QLoraRank),
 		key(ggufKVLoraRank): uint32(c.KVLoraRank),
 		key(ggufKeyLen):     uint32(c.KVLoraRank + c.QKRope), // MQA cache widths, not head dims
 		key(ggufValLen):     uint32(c.KVLoraRank),
@@ -539,6 +519,9 @@ func DeepSeekV2ToGGUF(m *DeepSeekV2) (map[string]any, map[string]*tensor.Tensor)
 		key(ggufLeadDense):  uint32(lead),
 		key(ggufExpFFLen):   uint32(moeFF),
 		key(ggufExpShared):  uint32(c.NSharedExperts),
+	}
+	if c.QLoraRank > 0 {
+		meta[key(ggufQLoraRank)] = uint32(c.QLoraRank)
 	}
 	if c.NRoutedExperts > 0 {
 		meta[key(ggufExpertCnt)] = uint32(c.NRoutedExperts)
@@ -555,11 +538,14 @@ func DeepSeekV2ToGGUF(m *DeepSeekV2) (map[string]any, map[string]*tensor.Tensor)
 	for l, b := range m.Blocks {
 		p := fmt.Sprintf("blk.%d.", l)
 		ts[p+"attn_norm.weight"] = cloneF64(b.InputNorm.Gamma)
-		ts[p+"attn_q_a.weight"] = transpose2D(b.WqA)
-		ts[p+"attn_q_a_norm.weight"] = cloneF64(b.QANorm.Gamma)
-		// GoAI [in,out] → torch [out,in], then re-interleave the pe rows into the
-		// on-disk LLAMA_ROPE_TYPE_NORM (consecutive-pairs) order.
-		ts[p+"attn_q_b.weight"] = interleaveRoPE(transpose2D(b.WqB), c.Heads, c.QKNope+c.QKRope, c.QKNope, c.QKRope)
+		// Re-interleave the rotary rows of the direct or projected query for GGUF.
+		if b.Wq != nil {
+			ts[p+"attn_q.weight"] = interleaveRoPE(transpose2D(b.Wq), c.Heads, c.QKNope+c.QKRope, c.QKNope, c.QKRope)
+		} else {
+			ts[p+"attn_q_a.weight"] = transpose2D(b.WqA)
+			ts[p+"attn_q_a_norm.weight"] = cloneF64(b.QANorm.Gamma)
+			ts[p+"attn_q_b.weight"] = interleaveRoPE(transpose2D(b.WqB), c.Heads, c.QKNope+c.QKRope, c.QKNope, c.QKRope)
+		}
 		ts[p+"attn_kv_a_mqa.weight"] = interleaveRoPE(transpose2D(b.WkvA), 1, c.KVLoraRank+c.QKRope, c.KVLoraRank, c.QKRope)
 		ts[p+"attn_kv_a_norm.weight"] = cloneF64(b.KvANorm.Gamma)
 		// kv_b: split converter-style into the per-head transposed k_b and v_b.

@@ -856,12 +856,15 @@ func (d *Decoder) recordMLAAttention(r recorder, rect rectangularAttentionRecord
 
 	e := d.norm(r, d.dx.b, b.gAttn, b.bAttn, d.xn.b, rows) // input_layernorm → xn
 
-	// Query: q = q_b_proj(q_a_layernorm(q_a_proj(xn))), then decoupled RoPE on each head's q_pe.
-	e = firstErr(e,
-		b.wqA.record(r, d.xn.b, d.mlaCQ.b, rows),
-		r.RMSNorm(d.mlaCQ.b, b.gQA, d.mlaCQ.b, rows, d.qLoRA, d.eps),
-		b.wqB.record(r, d.mlaCQ.b, d.mlaQ.b, rows), // [rows, H·qkH]
-	)
+	if b.wq != nil {
+		e = firstErr(e, b.wq.record(r, d.xn.b, d.mlaQ.b, rows))
+	} else {
+		e = firstErr(e,
+			b.wqA.record(r, d.xn.b, d.mlaCQ.b, rows),
+			r.RMSNorm(d.mlaCQ.b, b.gQA, d.mlaCQ.b, rows, d.qLoRA, d.eps),
+			b.wqB.record(r, d.mlaCQ.b, d.mlaQ.b, rows),
+		)
+	}
 	if !fused {
 		for h := 0; h < H; h++ {
 			e = firstErr(e, r.RoPEAt(d.mlaQ.b, d.mlaInv.b, d.mlaQ.b, h*qkH+nope, rows, qDim, 1, rope, rope/2, pos, d.mlaPosDiv))
@@ -1378,7 +1381,9 @@ func (d *Decoder) makeScratch(mk func(data []float32) *bufSlot, rows int) decode
 		}
 	}
 	if d.mla {
-		s.mlaCQ = mk(make([]float32, rows*d.qLoRA))
+		if d.qLoRA > 0 {
+			s.mlaCQ = mk(make([]float32, rows*d.qLoRA))
+		}
 		s.mlaQ = mk(make([]float32, rows*d.h*d.qkHead))
 		s.mlaComp = mk(make([]float32, rows*(d.kvLoRA+d.qkRope)))
 		s.mlaLatent = mk(make([]float32, rows*d.kvLoRA))
@@ -2058,6 +2063,9 @@ func newDeepSeekV2Decoder(m *nlp.DeepSeekV2, ops backendOps) (*Decoder, error) {
 		if b == nil {
 			return nil, fmt.Errorf("nlp/gpu(%s): DeepSeek-V2 has a missing block", ops.name)
 		}
+		if cfg.QLoraRank == 0 && b.Wq == nil || cfg.QLoraRank > 0 && (b.WqA == nil || b.WqB == nil || b.QANorm == nil || b.Wq != nil) {
+			return nil, fmt.Errorf("nlp/gpu(%s): DeepSeek-V2 query weights do not match q_lora_rank", ops.name)
+		}
 		wider(b.Dense)
 		if b.MoE != nil {
 			if b.MoE.Routed == nil || b.MoE.Routed.Router == nil {
@@ -2122,11 +2130,17 @@ func newDeepSeekV2Decoder(m *nlp.DeepSeekV2, ops backendOps) (*Decoder, error) {
 	//perfscan:ignore PS3032 newDeepSeekV2Decoder block-upload, one-time model build
 	for layer, b := range m.Blocks {
 		gb := block{
-			wqA: lin(b.WqA), wqB: lin(b.WqB), wkvA: lin(b.WkvA), wkvB: lin(b.WkvB), wo: lin(b.Wo),
+			wkvA: lin(b.WkvA), wkvB: lin(b.WkvB), wo: lin(b.Wo),
 			gAttn: mk(flat1D(b.InputNorm.Gamma)).b, gFFN: mk(flat1D(b.PostAttnNorm.Gamma)).b,
-			gQA: mk(flat1D(b.QANorm.Gamma)).b, gKvA: mk(flat1D(b.KvANorm.Gamma)).b,
+			gKvA: mk(flat1D(b.KvANorm.Gamma)).b,
 			// MLA cache: K is heads·qkHead wide, V is heads·VHead wide (rectangular).
 			kC: mk(make([]float32, c*cfg.Heads*qkHead)).b, vC: mk(make([]float32, c*cfg.Heads*cfg.VHead)).b,
+		}
+		if b.Wq != nil {
+			gb.wq = lin(b.Wq)
+		} else {
+			gb.wqA, gb.wqB = lin(b.WqA), lin(b.WqB)
+			gb.gQA = mk(flat1D(b.QANorm.Gamma)).b
 		}
 		if b.Dense != nil { // dense SwiGLU FFN
 			gb.wG, gb.wU, gb.wD = lin(b.Dense.Wgate), lin(b.Dense.Wup), lin(b.Dense.Wdown)
