@@ -53,7 +53,7 @@ func newResidentMoE(dim, hidden, experts int, gateType, downType uint32) (*resid
 	}
 	layout := func(qt uint32, cols int) int {
 		switch gguf.QuantType(qt) {
-		case gguf.Q4_K, gguf.Q6_K, gguf.Q8_0:
+		case gguf.Q4_K, gguf.Q6_K, gguf.Q8_0, gguf.Q5_0:
 			rowBytes, align, _ := residentRowBytes(qt, cols)
 			if cols%align == 0 {
 				return rowBytes

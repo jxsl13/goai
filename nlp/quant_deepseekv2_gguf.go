@@ -58,6 +58,20 @@ import (
 // whatever its storage type; an absent output.weight ties the LM head to
 // token_embd, which must then itself be stored in a quantized-matmul format.
 func QuantDeepSeekV2FromGGUF(meta map[string]any, tensors map[string]gguf.QuantTensor) (*QuantDeepSeekV2, error) {
+	return quantDeepSeekV2FromGGUF(meta, tensors, false)
+}
+
+// QuantDeepSeekV2FromMappedGGUF loads a quantized DeepSeek-V2 model while
+// borrowing its packed expert bytes and gathering token rows from the mapped
+// embedding table. Keep raw open for the model's lifetime.
+func QuantDeepSeekV2FromMappedGGUF(raw *gguf.RawFileHandle) (*QuantDeepSeekV2, error) {
+	if raw == nil || raw.RawFile == nil {
+		return nil, fmt.Errorf("nlp: DeepSeek-V2 requires an open raw GGUF")
+	}
+	return quantDeepSeekV2FromGGUF(raw.Metadata, raw.Tensors, true)
+}
+
+func quantDeepSeekV2FromGGUF(meta map[string]any, tensors map[string]gguf.QuantTensor, borrowed bool) (*QuantDeepSeekV2, error) {
 	cfg, isMLA, err := deepseekV2CfgFromGGUFMeta(meta)
 	if err != nil {
 		return nil, err
@@ -141,12 +155,15 @@ func QuantDeepSeekV2FromGGUF(meta map[string]any, tensors map[string]gguf.QuantT
 		return nil, fmt.Errorf("nlp: deepseek2 GGUF token_embd.weight %v does not match embedding_length %d", tok.Shape, cfg.Dim)
 	}
 	cfg.Vocab = tok.Shape[0]
-	emb, err := tok.Dequantize() // embedding lookup needs a float (f32) table
-	if err != nil {
-		return nil, fmt.Errorf("nlp: GGUF token_embd.weight: %w", err)
+	q := &QuantDeepSeekV2{Config: cfg}
+	if borrowed && tok.GatherRowsF32(nil, nil) == nil {
+		q.mappedEmbedding = &tok
+	} else {
+		q.TokEmb, err = tok.Dequantize()
+		if err != nil {
+			return nil, fmt.Errorf("nlp: GGUF token_embd.weight: %w", err)
+		}
 	}
-
-	q := &QuantDeepSeekV2{Config: cfg, TokEmb: emb}
 	for l := range cfg.Layers {
 		p := fmt.Sprintf("blk.%d.", l)
 		if err := deepSeekGGUFQueryNames.validate(cfg.QLoraRank, p, func(name string) bool { _, ok := tensors[name]; return ok }); err != nil {
@@ -199,7 +216,7 @@ func QuantDeepSeekV2FromGGUF(meta map[string]any, tensors map[string]gguf.QuantT
 				return nil, err
 			}
 			qb.Dense = d
-		} else if qb.MoE, err = quantDeepSeekV2MoEFromGGUF(tensors, p, cfg); err != nil {
+		} else if qb.MoE, err = quantDeepSeekV2MoEFromGGUF(tensors, p, cfg, borrowed); err != nil {
 			return nil, err
 		}
 		q.Blocks = append(q.Blocks, qb)
@@ -290,7 +307,7 @@ func quantDeepSeekV2KvB(tensors map[string]gguf.QuantTensor, p string, cfg DeepS
 // NSharedExperts·MoEHidden). A DeepSeek-V3-style blk.N.exp_probs_b.bias (the
 // sigmoid router's score-correction bias) is rejected — V2's gating has no such
 // term, mirroring the float loader.
-func quantDeepSeekV2MoEFromGGUF(tensors map[string]gguf.QuantTensor, p string, cfg DeepSeekV2Config) (*QuantDeepSeekMoE, error) {
+func quantDeepSeekV2MoEFromGGUF(tensors map[string]gguf.QuantTensor, p string, cfg DeepSeekV2Config, borrowed bool) (*QuantDeepSeekMoE, error) {
 	if _, ok := tensors[p+"exp_probs_b.bias"]; ok {
 		return nil, fmt.Errorf("nlp: deepseek2 GGUF carries %sexp_probs_b.bias (a DeepSeek-V3 score-correction bias); GoAI's DeepSeekV2 implements V2's bias-free softmax gating", p)
 	}
@@ -322,7 +339,7 @@ func quantDeepSeekV2MoEFromGGUF(tensors map[string]gguf.QuantTensor, p string, c
 		}
 		exps[i] = qt
 	}
-	moe.Experts, err = loadFusedExperts(p, exps, cfg.Dim, inter, false)
+	moe.Experts, err = loadFusedExperts(p, exps, cfg.Dim, inter, borrowed)
 	if err != nil {
 		return nil, err
 	}

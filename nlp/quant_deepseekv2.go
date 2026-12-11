@@ -60,10 +60,12 @@ import (
 // [QuantDeepSeekV2FromGGUF], or quantize a float model with [QuantizeDeepSeekV2].
 type QuantDeepSeekV2 struct {
 	Config DeepSeekV2Config        // MLA + DeepSeekMoE geometry, shared with float model (see DeepSeekV2Config)
-	TokEmb *tensor.Tensor          // [vocab, dim] f32 token embedding (lookup only)
+	TokEmb *tensor.Tensor          // [vocab, dim] f32 token embedding; nil when rows are mapped
 	Blocks []*QuantDeepSeekV2Block // the quantized MLA + FFN blocks
 	Norm   *nn.RMSNorm             // final pre-logits RMSNorm (f32 gain)
 	Out    *nn.QuantLinear         // LM head (In=dim, Out=vocab); untied output.weight or tied token_embd bytes
+
+	mappedEmbedding *gguf.QuantTensor
 }
 
 // QuantDeepSeekV2Block is one MLA + FFN block with quantized projections. The
@@ -369,6 +371,28 @@ func QuantizeDeepSeekV2(m *DeepSeekV2, qt gguf.QuantType, opts ...QuantizeDeepSe
 	return q, nil
 }
 
+func (m *QuantDeepSeekV2) embedPrompt(ctx *backend.Context, tokens []int) (*tensor.Tensor, error) {
+	if m.mappedEmbedding != nil {
+		return m.embedMappedRows(tokens)
+	}
+	idx := tensor.New(m.TokEmb.Dtype(), tensor.Shape{len(tokens)})
+	for i, t := range tokens {
+		if t < 0 || t >= m.Config.Vocab {
+			return nil, fmt.Errorf("nlp: token %d outside vocab %d", t, m.Config.Vocab)
+		}
+		idx.SetF64(float64(t), i)
+	}
+	return exec1(ctx, backend.OpEmbed, nil, m.TokEmb, idx)
+}
+
+func (m *QuantDeepSeekV2) embedMappedRows(tokens []int) (*tensor.Tensor, error) {
+	x := tensor.New(tensor.F32, tensor.Shape{len(tokens), m.Config.Dim})
+	if err := m.mappedEmbedding.GatherRowsF32(x.Storage().F32(), tokens); err != nil {
+		return nil, err
+	}
+	return x, nil
+}
+
 // Forward runs the quantized model on the token ids, returning logits
 // [seq, vocab]. It mirrors [DeepSeekV2.Forward]'s block walk — input_layernorm →
 // MLA → residual → post_attention_layernorm → (dense SwiGLU | DeepSeekMoE) →
@@ -385,14 +409,7 @@ func (m *QuantDeepSeekV2) Forward(ctx *backend.Context, tokens []int) (*tensor.T
 	if seq == 0 || seq > cfg.Ctx {
 		return nil, fmt.Errorf("nlp: DeepSeekV2 prompt length %d outside (0,%d]", seq, cfg.Ctx)
 	}
-	idx := tensor.New(m.TokEmb.Dtype(), tensor.Shape{seq})
-	for i, t := range tokens {
-		if t < 0 || t >= cfg.Vocab {
-			return nil, fmt.Errorf("nlp: token %d outside vocab %d", t, cfg.Vocab)
-		}
-		idx.SetF64(float64(t), i)
-	}
-	x, err := exec1(ctx, backend.OpEmbed, nil, m.TokEmb, idx)
+	x, err := m.embedPrompt(ctx, tokens)
 	if err != nil {
 		return nil, err
 	}
@@ -520,10 +537,18 @@ func (m *QuantDeepSeekV2) DecodeStep(ctx *backend.Context, cache *QuantDeepSeekV
 	if token < 0 || token >= cfg.Vocab {
 		return nil, fmt.Errorf("nlp: token %d outside vocab %d", token, cfg.Vocab)
 	}
-	x := embedRow(m.TokEmb, token, cfg.Dim)
+	var x *tensor.Tensor
+	var err error
+	if m.mappedEmbedding != nil {
+		x, err = m.embedMappedRows([]int{token})
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		x = embedRow(m.TokEmb, token, cfg.Dim)
+	}
 	scaleT := tensor.New(x.Dtype(), tensor.Shape{})
 	scaleT.SetF64(cfg.AttentionScale())
-	var err error
 	for l, b := range m.Blocks {
 		xb, err := b.InputNorm.Forward(ctx, x)
 		if err != nil {
