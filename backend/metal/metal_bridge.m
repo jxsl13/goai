@@ -2235,9 +2235,10 @@ static NSString* const kQMatMulQ8Source =
      "  float total=simd_sum(acc);\n"
      "  if (lane==0) O[mi*N+ni]=total;\n"
      "}\n"
-     // Each eight-lane team reads a 32-weight block once for both input rows.
-     // Q8_0 blocks have two-byte alignment, including their signed payload.
-     "kernel void qmatmul_q8_0_pair(device const float4* X [[buffer(0)]],\n"
+     // Each eight-lane team reads a Q8_0 block once for all input rows.
+     // Both the block header and signed payload have two-byte alignment.
+     "constant ushort q8Rows [[function_constant(0)]];\n"
+     "kernel void qmatmul_q8_0_rows(device const float4* X [[buffer(0)]],\n"
      "                              device const uchar* W [[buffer(1)]],\n"
      "                              device float* O [[buffer(2)]],\n"
      "                              constant int* P [[buffer(3)]],\n"
@@ -2249,24 +2250,26 @@ static NSString* const kQMatMulQ8Source =
      "  if (row >= n) return;\n"
      "  device const uchar* weights = W + size_t(row) * blocks * 34;\n"
      "  uint chunk = lane % 8;\n"
-     "  float first = 0, second = 0;\n"
+     "  float sums[8] = {};\n"
      "  for (uint block = lane / 8; block < blocks; block += 4) {\n"
      "    device const uchar* w = weights + block * 34;\n"
      "    float scale = float(*reinterpret_cast<device const half*>(w));\n"
      "    device const char2* q = reinterpret_cast<device const char2*>(w + 2 + 4 * chunk);\n"
      "    float4 values = float4(float2(q[0]), float2(q[1]));\n"
      "    uint col = block * 8 + chunk;\n"
-     "    first += dot(X[col], values) * scale;\n"
-     "    second += dot(X[k / 4 + col], values) * scale;\n"
+     "    #pragma clang loop unroll(full)\n"
+     "    for (ushort m = 0; m < q8Rows; m++) sums[m] += dot(X[m * (k / 4) + col], values) * scale;\n"
      "  }\n"
-     "  first = simd_sum(first);\n"
-     "  second = simd_sum(second);\n"
-     "  if (lane == 0) { O[row] = first; O[n + row] = second; }\n"
+     "  #pragma clang loop unroll(full)\n"
+     "  for (ushort m = 0; m < q8Rows; m++) {\n"
+     "    float sum = simd_sum(sums[m]);\n"
+     "    if (lane == 0) O[m * n + row] = sum;\n"
+     "  }\n"
      "}\n";
 
 static id<MTLComputePipelineState> gQMatMulQ8 = nil;
 static id<MTLComputePipelineState> gQMatMulQ8Cooperative = nil;
-static id<MTLComputePipelineState> gQMatMulQ8Pair = nil;
+static id<MTLLibrary> gQMatMulQ8RowsLibrary;
 static int gQMatMulQ8UseCooperative = 1;
 static int gQMatMulQ8CooperativeSupported = 0;
 
@@ -2285,14 +2288,8 @@ static int ensure_qmatmul_q8(void) {
             gQMatMulQ8Cooperative.threadExecutionWidth == 32 &&
             gQMatMulQ8Cooperative.maxTotalThreadsPerThreadgroup >= 64;
     }
-    if (gQMatMulQ8CooperativeSupported && [gDevice.name isEqualToString:@"Apple M2 Pro"]) {
-        id<MTLFunction> pair = [lib newFunctionWithName:@"qmatmul_q8_0_pair"];
-        if (pair != nil) {
-            id<MTLComputePipelineState> pipe = [gDevice newComputePipelineStateWithFunction:pair error:&err];
-            if (pipe.threadExecutionWidth == 32 && pipe.maxTotalThreadsPerThreadgroup >= 64)
-                gQMatMulQ8Pair = pipe;
-        }
-    }
+    if (gQMatMulQ8CooperativeSupported && [gDevice.name isEqualToString:@"Apple M2 Pro"])
+        gQMatMulQ8RowsLibrary = lib;
     return gQMatMulQ8 != nil ? 0 : -6;
 }
 
@@ -2306,12 +2303,28 @@ static int q8_0_cooperative_enabled(void) {
     return gQMatMulQ8UseCooperative && gQMatMulQ8CooperativeSupported;
 }
 
-// Two-token verification shares the weight loads across both output vectors.
-// Use the measured M2 Pro range and retain the general kernel elsewhere.
+static id<MTLComputePipelineState> q8_rows_pipeline(uint16_t rows) {
+    static dispatch_once_t init[7];
+    static id<MTLComputePipelineState> pipelines[7];
+    unsigned index = rows - 2;
+    dispatch_once(&init[index], ^{
+        MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
+        [values setConstantValue:&rows type:MTLDataTypeUShort atIndex:0];
+        id<MTLFunction> fn = [gQMatMulQ8RowsLibrary newFunctionWithName:@"qmatmul_q8_0_rows"
+                                                       constantValues:values error:NULL];
+        if (fn) pipelines[index] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    });
+    id<MTLComputePipelineState> pipe = pipelines[index];
+    return pipe.threadExecutionWidth == 32 && pipe.maxTotalThreadsPerThreadgroup >= 64 ? pipe : nil;
+}
+
 static id<MTLComputePipelineState> q8_cooperative_pipeline(int M, int K, int N, int* gridRows) {
-    if (M == 2 && K >= 1024 && K <= 4096 && N >= 4096 && gQMatMulQ8Pair != nil) {
-        *gridRows = 1;
-        return gQMatMulQ8Pair;
+    if (gQMatMulQ8RowsLibrary && M >= 2 && M <= 8 && K >= 1024 && K <= 5632 && N >= 256) {
+        id<MTLComputePipelineState> pipe = q8_rows_pipeline(M);
+        if (pipe) {
+            *gridRows = 1;
+            return pipe;
+        }
     }
     return gQMatMulQ8Cooperative;
 }
@@ -7182,6 +7195,7 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
         [me endEncoding];
         return 0;
     }
+    if (qtype == 8 && M > 1 && gridRows == 1) profileLabel = @"qmatmul.q8_0.rows";
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, profileLabel);
     [enc setComputePipelineState:pipe];
     [enc setBuffer:xb offset:0 atIndex:0];
