@@ -132,10 +132,9 @@ inline float2 q6_pair(device const uchar *block, float d, ushort band, ushort pa
 
 constant ushort projectionQuant [[function_constant(15)]];
 
-kernel void qk_projection_matrix(device const float2 *x [[buffer(0)]],
-    device const uchar *weight [[buffer(1)]], device float *out [[buffer(2)]],
-    constant Shape &s [[buffer(3)]], uint group [[threadgroup_position_in_grid]],
-    ushort simd [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
+template<typename T, typename V, bool packedHalf>
+inline void project_qk(device const V *x, device const uchar *weight, device float *out,
+    constant Shape &s, uint group, ushort simd, ushort lane) {
     ushort2 pos = fragment_position(lane);
     uint row = (2 * group + simd) * 8 + pos.x;
     uint blocks = s.inputs / 256;
@@ -143,7 +142,10 @@ kernel void qk_projection_matrix(device const float2 *x [[buffer(0)]],
     bool q5 = projectionQuant == 13;
     uint bytes = q6 ? 210 : q5 ? 176 : 144;
     device const uchar *block = weight + ulong(min(row, s.outputs-1)) * blocks * bytes;
-    auto sum = make_filled_simdgroup_matrix<float, 8, 8>(0.f);
+    simdgroup_float8x8 sums[8];
+    #pragma clang loop unroll(full)
+    for (ushort t = 0; t < tokenTiles; ++t)
+        sums[t] = make_filled_simdgroup_matrix<float, 8, 8>(0.f);
     for (uint b = 0; b < blocks; ++b, block += bytes) {
         float d = *(device const half *)(block + (q6 ? 208 : 0));
         float dmin = q6 ? 0.f : float(*(device const half *)(block + 2));
@@ -173,21 +175,44 @@ kernel void qk_projection_matrix(device const float2 *x [[buffer(0)]],
                 } else {
                     values = q4_pair(block, factors, band, part * 8 + pos.y);
                 }
-                simdgroup_float8x8 w, a;
-                w.thread_elements()[0] = values.x;
-                w.thread_elements()[1] = values.y;
-                float2 activation = x[(32 * b + 4 * band + part) * 32 + lane];
-                a.thread_elements()[0] = activation.x;
-                a.thread_elements()[1] = activation.y;
-                simdgroup_multiply_accumulate(sum, w, a, sum);
+                simdgroup_matrix<T, 8, 8> w, a;
+                w.thread_elements()[0] = T(values.x);
+                w.thread_elements()[1] = T(values.y);
+                uint tile = 32 * b + 4 * band + part;
+                #pragma clang loop unroll(full)
+                for (ushort t = 0; t < tokenTiles; ++t) {
+                    uint offset = packedHalf ? tile * tokenTiles + t : t * (s.inputs / 8) + tile;
+                    V activation = x[offset * 32 + lane];
+                    a.thread_elements()[0] = activation.x;
+                    a.thread_elements()[1] = activation.y;
+                    simdgroup_multiply_accumulate(sums[t], w, a, sums[t]);
+                }
             }
         }
     }
-    if (row < s.outputs && pos.y < s.tokens) {
-        out[ulong(pos.y) * s.outputs + row] = sum.thread_elements()[0];
-        if (pos.y + 1 < s.tokens)
-            out[ulong(pos.y + 1) * s.outputs + row] = sum.thread_elements()[1];
+    if (row >= s.outputs) return;
+    #pragma clang loop unroll(full)
+    for (ushort t = 0; t < tokenTiles; ++t) {
+        uint token = 8 * t + pos.y;
+        if (token < s.tokens)
+            out[ulong(token) * s.outputs + row] = sums[t].thread_elements()[0];
+        if (token + 1 < s.tokens)
+            out[ulong(token + 1) * s.outputs + row] = sums[t].thread_elements()[1];
     }
+}
+
+kernel void qk_projection_matrix(device const float2 *x [[buffer(0)]],
+    device const uchar *weight [[buffer(1)]], device float *out [[buffer(2)]],
+    constant Shape &s [[buffer(3)]], uint group [[threadgroup_position_in_grid]],
+    ushort simd [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
+    project_qk<float, float2, false>(x, weight, out, s, group, simd, lane);
+}
+
+kernel void qk_projection_half_matrix(device const half2 *x [[buffer(0)]],
+    device const uchar *weight [[buffer(1)]], device float *out [[buffer(2)]],
+    constant Shape &s [[buffer(3)]], uint group [[threadgroup_position_in_grid]],
+    ushort simd [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
+    project_qk<half, half2, true>(x, weight, out, s, group, simd, lane);
 }
 
 constant bool raggedPrefill [[function_constant(14)]];

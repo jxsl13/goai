@@ -249,29 +249,7 @@ func checkMetalQ8Matrix(t *testing.T, m, k, n int) {
 		t.Fatal(err)
 	}
 	if m > 16 {
-		// The longer recorded batches round operands to f16 and retain f32 accumulation.
-		dense, err := gguf.Dequantize(raw, gguf.Q8_0, n*k)
-		if err != nil {
-			t.Fatal(err)
-		}
-		matrix, err := dense.Cast(tensor.F16).Cast(tensor.F32).Reshape(tensor.Shape{n, k})
-		if err != nil {
-			t.Fatal(err)
-		}
-		transposed, err := matrix.Transpose(0, 1)
-		if err != nil {
-			t.Fatal(err)
-		}
-		cpu, ok := backend.Get(backend.CPU)
-		if !ok {
-			t.Fatal("CPU backend unavailable")
-		}
-		rounded := input.Cast(tensor.F16).Cast(tensor.F32)
-		result, err := backend.Execute(backend.NewContext().WithBackend(cpu), backend.OpMatMul, []*tensor.Tensor{rounded, transposed}, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		want = result[0]
+		want = roundedQuantProjectionReference(t, input, raw, gguf.Q8_0, n, k)
 	}
 	check("recorder", data[:m*n])
 	for i, v := range data[m*n:] {
