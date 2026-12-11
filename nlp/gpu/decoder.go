@@ -301,16 +301,17 @@ type block struct {
 	moeExperts                                            []moeFFN // the per-expert SwiGLU FFNs (Mixtral); len == d.nExperts
 	moeShared                                             moeFFN   // Qwen2-MoE shared expert (SwiGLU on every token); zero-value when absent
 	moeSharedGate                                         linear   // Qwen2-MoE shared-expert gate: dim → 1 logit, sigmoid-scaled; nil when absent
-	wqA, wqB, wkvA, wkvB                                  linear   // DeepSeek-V2 MLA low-rank projections (q_a/q_b/kv_a/kv_b); nil unless d.mla
-	gQA, gKvA                                             buffer   // MLA latent RMSNorm gains (q_a_layernorm / kv_a_layernorm)
-	mInX, mInZ, mDtLow, mDtProj, mBProj, mCProj, mOutProj linear   // Mamba block projections; nil unless d.mamba
-	mConvW, mConvB, mA, mDskip, mDtBias                   buffer   // Mamba conv filters+bias, A=−exp(A_log) [dInner,N], D skip [dInner], Δ bias [dInner]
-	mConvState, mSsmState                                 buffer   // per-block Mamba decode state: conv window [dInner,dConv-1], ssm state [dInner,N]
-	mDtNorm, mBNorm, mCNorm                               buffer   // Jamba mixer RMSNorm gains on Δ_low [dtRank] / B [N] / C [N]; nil for plain Mamba (recordMambaBlock applies them only when set)
-	jMamba                                                bool     // Jamba: this layer's mixer is Mamba (else NoPE attention); only meaningful when d.jamba
-	m2InProj, m2OutProj                                   linear   // Mamba-2 fused in_proj [d,projSize] / out_proj [inter,d]; nil unless d.mamba2
-	m2ConvW, m2ConvB, m2A, m2DtBias, m2Dskip, m2NormW     buffer   // Mamba-2 conv filters+bias [convDim,·], A/Δbias/D [numHeads], gated-RMSNorm gain [inter]
-	m2ConvState, m2SsdState                               buffer   // Mamba-2 state: conv window [convDim,dConv-1], SSD state [numHeads·N·headDim]
+	moeSharedWidth                                        int
+	wqA, wqB, wkvA, wkvB                                  linear // DeepSeek-V2 MLA low-rank projections (q_a/q_b/kv_a/kv_b); nil unless d.mla
+	gQA, gKvA                                             buffer // MLA latent RMSNorm gains (q_a_layernorm / kv_a_layernorm)
+	mInX, mInZ, mDtLow, mDtProj, mBProj, mCProj, mOutProj linear // Mamba block projections; nil unless d.mamba
+	mConvW, mConvB, mA, mDskip, mDtBias                   buffer // Mamba conv filters+bias, A=−exp(A_log) [dInner,N], D skip [dInner], Δ bias [dInner]
+	mConvState, mSsmState                                 buffer // per-block Mamba decode state: conv window [dInner,dConv-1], ssm state [dInner,N]
+	mDtNorm, mBNorm, mCNorm                               buffer // Jamba mixer RMSNorm gains on Δ_low [dtRank] / B [N] / C [N]; nil for plain Mamba (recordMambaBlock applies them only when set)
+	jMamba                                                bool   // Jamba: this layer's mixer is Mamba (else NoPE attention); only meaningful when d.jamba
+	m2InProj, m2OutProj                                   linear // Mamba-2 fused in_proj [d,projSize] / out_proj [inter,d]; nil unless d.mamba2
+	m2ConvW, m2ConvB, m2A, m2DtBias, m2Dskip, m2NormW     buffer // Mamba-2 conv filters+bias [convDim,·], A/Δbias/D [numHeads], gated-RMSNorm gain [inter]
+	m2ConvState, m2SsdState                               buffer // Mamba-2 state: conv window [convDim,dConv-1], SSD state [numHeads·N·headDim]
 	// RWKV-4 (nil unless d.rwkv): time-mix reuses wq/wk/wv/wo = Wr/Wk/Wv/Wo, channel-mix reuses
 	// wG/wD = CWk/CWv; LN1 = gAttn/bAttn, LN2 = gFFN/bFFN. rwCWr is the channel-mix receptance.
 	rwCWr                                linear // channel-mix receptance CWr [Dim,Dim]
@@ -354,6 +355,7 @@ type Decoder struct {
 	nExperts, topK                                int     // MoE expert count and experts-per-token (when moe)
 	moeRaw                                        bool    // true ⇒ DeepSeek-V2 raw-softmax·routedScale gating (no top-k renormalization); false ⇒ Mixtral renorm
 	residentMoE                                   bool
+	moeSharedWidth                                int
 	routedScale                                   float32 // DeepSeek-V2 routed-expert weight multiplier (routed_scaling_factor); 1 otherwise
 	mla                                           bool    // true ⇒ DeepSeek-V2 Multi-head Latent Attention (rectangular, low-rank latent KV, decoupled RoPE)
 	mamba                                         bool    // true ⇒ Mamba selective-state-space blocks (no attention, no KV cache; linear-time recurrent decode)
@@ -768,6 +770,35 @@ func (d *Decoder) recordFFNSublayer(r recorder, experts expertMixRecorder, b blo
 // weighted expert outputs to the residual. Resident expert banks use indexed
 // routing. Individual expert weights use the recorder's per-expert dispatch.
 func (d *Decoder) recordMoE(r recorder, experts expertMixRecorder, b block, in buffer, rows int) error {
+	if err := d.recordRoutedMoE(r, experts, b, in, rows); err != nil {
+		return err
+	}
+	if b.moeShared.wG == nil {
+		return nil
+	}
+	// Shared experts run on every token and can have their own hidden width.
+	s := b.moeShared
+	e := firstErr(
+		s.wG.record(r, in, d.gate.b, rows),
+		s.wU.record(r, in, d.up.b, rows),
+		recordBarrier(r),
+		d.binElem(r, d.gate.b, d.up.b, d.gate.b, binarySwiGLU, rows, b.moeSharedWidth),
+		recordBarrier(r),
+	)
+	if b.moeSharedGate == nil {
+		return firstErr(e, s.wD.recordAdd(r, d.gate.b, d.mo.b, d.dx.b, rows, d.d))
+	}
+	return firstErr(e,
+		s.wD.record(r, d.gate.b, d.mo.b, rows),
+		b.moeSharedGate.record(r, in, d.moeCol.b, rows),
+		recordBarrier(r),
+		r.Unary(d.moeCol.b, d.moeCol.b, unarySigmoid),
+		recordBarrier(r),
+		r.(rowAxpyRecorder).RowAxpy(d.dx.b, d.mo.b, d.moeCol.b, rows, d.d),
+	)
+}
+
+func (d *Decoder) recordRoutedMoE(r recorder, experts expertMixRecorder, b block, in buffer, rows int) error {
 	if b.moeBank != nil {
 		if err := recordBarrier(r); err != nil {
 			return err
@@ -807,26 +838,6 @@ func (d *Decoder) recordMoE(r recorder, experts expertMixRecorder, b block, in b
 			r.Copy2D(d.moeW.b, ex, d.nExperts, d.moeCol.b, 0, 1, rows, 1),          // extract weight column [rows]
 			experts.RowAxpy(d.dx.b, d.mo.b, d.moeCol.b, rows, d.d),                 // dx += w_ex · expert_ex
 		)
-	}
-	if b.moeShared.wG != nil {
-		// Shared expert run on every token. Qwen2-MoE gates it by sigmoid(in·gate); DeepSeek-V2 runs
-		// it unconditionally (no gate), so its SwiGLU accumulates straight onto the residual.
-		s := b.moeShared
-		e = firstErr(e,
-			s.wG.record(r, in, d.gate.b, rows),
-			s.wU.record(r, in, d.up.b, rows),
-			d.binElem(r, d.gate.b, d.up.b, d.gate.b, binarySwiGLU, rows, d.hidden), // shared SwiGLU → gate
-		)
-		if b.moeSharedGate != nil { // Qwen2-MoE: sigmoid-gated combine
-			e = firstErr(e,
-				s.wD.record(r, d.gate.b, d.mo.b, rows),
-				b.moeSharedGate.record(r, in, d.moeCol.b, rows),
-				r.Unary(d.moeCol.b, d.moeCol.b, unarySigmoid),
-				experts.RowAxpy(d.dx.b, d.mo.b, d.moeCol.b, rows, d.d), // dx += sigmoid(gate)·shared_out
-			)
-		} else { // DeepSeek-V2: ungated — dx += shared·Wdown directly
-			e = firstErr(e, s.wD.recordAdd(r, d.gate.b, d.mo.b, d.dx.b, rows, d.d))
-		}
 	}
 	return e
 }
@@ -1339,8 +1350,9 @@ func (d *Decoder) makeScratch(mk func(data []float32) *bufSlot, rows int) decode
 	s.qkv = mk(make([]float32, rows*(d.qDim+2*d.kvDim)))
 	s.attn = mk(make([]float32, rows*d.qDim))
 	s.ao, s.mo = d.residualScratch(mk, rows)
-	s.gate = mk(make([]float32, rows*d.hidden))
-	s.up = mk(make([]float32, rows*d.hidden))
+	width := max(d.hidden, d.moeSharedWidth)
+	s.gate = mk(make([]float32, rows*width))
+	s.up = mk(make([]float32, rows*width))
 	if d.ops.fusedGateUp {
 		s.gu = mk(make([]float32, rows*2*d.hidden))
 	}
@@ -1348,6 +1360,8 @@ func (d *Decoder) makeScratch(mk func(data []float32) *bufSlot, rows int) decode
 		s.moeGate = mk(make([]float32, rows*d.nExperts))
 		if !d.residentMoE {
 			s.moeW = mk(make([]float32, rows*d.nExperts))
+		}
+		if !d.residentMoE || d.moeSharedWidth > 0 {
 			s.moeCol = mk(make([]float32, rows))
 		}
 	}
@@ -1430,6 +1444,24 @@ func (d *Decoder) mkBuf(err *error) func(data []float32) *bufSlot {
 		}
 		d.all = append(d.all, b)
 		return &bufSlot{b: b}
+	}
+}
+
+func (d *Decoder) mkKVBuf(mk func([]float32) *bufSlot, errp *error) func(int) buffer {
+	return func(n int) buffer {
+		if d.kvStorage == kvF32 {
+			return mk(make([]float32, n)).b
+		}
+		if *errp != nil {
+			return nil
+		}
+		b, err := d.ops.newKVBuffer(n)
+		if err != nil {
+			*errp = err
+			return nil
+		}
+		d.all = append(d.all, b)
+		return b
 	}
 }
 
@@ -2086,6 +2118,8 @@ func newDeepSeekV2Decoder(m *nlp.DeepSeekV2, ops backendOps) (*Decoder, error) {
 			if len(b.MoE.Shared) > 0 {                                                 // realized as a single fused SwiGLU; ungated (moeSharedGate nil)
 				s := b.MoE.Shared[0]
 				gb.moeShared = moeFFN{wG: lin(s.Wgate), wU: lin(s.Wup), wD: lin(s.Wdown)}
+				gb.moeSharedWidth = s.Wgate.Shape()[1]
+				d.moeSharedWidth = max(d.moeSharedWidth, gb.moeSharedWidth)
 			}
 		}
 		d.blocks = append(d.blocks, gb)
@@ -2806,14 +2840,14 @@ func newMixtralDecoder(m *nlp.Mixtral, ops backendOps) (*Decoder, error) {
 // newQwen2MoEDecoder builds a device Decoder for an nlp.Qwen2MoE. Qwen2-MoE is a routed sparse MoE
 // PLUS a shared expert: the FFN output is sparse_moe(x) + sigmoid(x·gate)·shared_expert(x), a single
 // SwiGLU run on every token and scaled by a per-token sigmoid gate (recordMoE's shared-expert tail).
-// Attention is the Llama core with Qwen2's q/k/v projection biases (o_proj bias-free). cuda-only.
+// Attention is the Llama core with Qwen2's q/k/v projection biases.
 func newQwen2MoEDecoder(m *nlp.Qwen2MoE, ops backendOps) (*Decoder, error) {
 	cfg := m.Config
 	kvH := cfg.KVHeads
 	if kvH <= 0 {
 		kvH = cfg.Heads
 	}
-	if len(m.Blocks) == 0 || m.Blocks[0].MoE == nil || len(m.Blocks[0].MoE.Experts) == 0 {
+	if len(m.Blocks) == 0 || m.Blocks[0] == nil || m.Blocks[0].MoE == nil || len(m.Blocks[0].MoE.Experts) == 0 {
 		return nil, fmt.Errorf("nlp/gpu(%s): Qwen2MoE has no MoE experts", ops.name)
 	}
 	b0 := m.Blocks[0]
@@ -2822,7 +2856,11 @@ func newQwen2MoEDecoder(m *nlp.Qwen2MoE, ops backendOps) (*Decoder, error) {
 	if topK <= 0 {
 		topK = 2
 	}
-	hidden := b0.MoE.Experts[0].Wgate.Shape()[1]
+	first := b0.MoE.Experts[0]
+	if first == nil || first.Wgate == nil || first.Wgate.Ndim() != 2 || topK > nExperts {
+		return nil, fmt.Errorf("nlp/gpu(%s): invalid Qwen2-MoE expert geometry", ops.name)
+	}
+	hidden := first.Wgate.Shape()[1]
 	lc := nlp.LlamaConfig{
 		Vocab: cfg.Vocab, Ctx: cfg.Ctx, Dim: cfg.Dim, Heads: cfg.Heads, KVHeads: kvH,
 		Layers: cfg.Layers, Hidden: hidden, Eps: cfg.Eps, RopeBase: cfg.RopeBase,
@@ -2832,11 +2870,15 @@ func newQwen2MoEDecoder(m *nlp.Qwen2MoE, ops backendOps) (*Decoder, error) {
 		return nil, derr
 	}
 	d.moe = true
+	d.residentMoE = ops.uploadMoEExperts != nil
+	d.routedScale = 1
+	d.kvStorage = ops.kvStorage
 	d.nExperts = nExperts
 	d.topK = topK
 
 	var err error
 	mk := d.mkBuf(&err)
+	mkCache := d.mkKVBuf(mk, &err)
 	lin := d.mkLin(mk, ops, &err)
 	gateUp := d.gateUpBuilder(mk, ops, &err)
 	fused := d.mkFused(mk, ops, &err)
@@ -2847,21 +2889,41 @@ func newQwen2MoEDecoder(m *nlp.Qwen2MoE, ops backendOps) (*Decoder, error) {
 		return mk(append(append(append([]float32{}, flat1D(bq)...), flat1D(bk)...), flat1D(bv)...)).b
 	}
 	//perfscan:ignore PS3032 newQwen2MoEDecoder block-upload, one-time model build
-	for _, b := range m.Blocks {
-		experts := make([]moeFFN, len(b.MoE.Experts))
-		for i, ex := range b.MoE.Experts {
-			wgu, wg, wu := gateUp(ex.Wgate, ex.Wup)
-			experts[i] = moeFFN{wGU: wgu, wG: wg, wU: wu, wD: lin(ex.Wdown)}
+	for layer, b := range m.Blocks {
+		if b == nil || b.Shared == nil || b.Shared.Wgate == nil || b.Shared.Wgate.Ndim() != 2 ||
+			b.Shared.Wup == nil || b.Shared.Wdown == nil || b.SharedGate == nil || b.MoE == nil || b.MoE.Router == nil {
+			err = fmt.Errorf("nlp/gpu(%s): Qwen2-MoE layer %d has missing experts", ops.name, layer)
+			break
+		}
+		sharedWidth := b.Shared.Wgate.Shape()[1]
+		d.moeSharedWidth = max(d.moeSharedWidth, sharedWidth)
+		var experts []moeFFN
+		var bank qweight
+		if d.residentMoE {
+			bank, err = d.uploadQ8Experts(layer, b.MoE.Experts)
+			if err != nil {
+				break
+			}
+		} else {
+			experts = make([]moeFFN, len(b.MoE.Experts))
+			for i, ex := range b.MoE.Experts {
+				wgu, wg, wu := gateUp(ex.Wgate, ex.Wup)
+				experts[i] = moeFFN{wGU: wgu, wG: wg, wU: wu, wD: lin(ex.Wdown)}
+			}
 		}
 		gb := block{
 			wqkv: fused(b.Wq, b.Wk, b.Wv), qkvBias: fusedBias(b.Bq, b.Bk, b.Bv), wo: lin(b.Wo),
 			gAttn: mk(flat1D(b.AttnNorm.Gamma)).b, gFFN: mk(flat1D(b.FFNNorm.Gamma)).b,
-			moeRouter: d.f32Lin(mk)(b.MoE.Router.W), moeExperts: experts, // router stays f32 (routing is selection-sensitive)
-			moeShared:     moeFFN{wG: lin(b.Shared.Wgate), wU: lin(b.Shared.Wup), wD: lin(b.Shared.Wdown)},
-			moeSharedGate: lin(b.SharedGate),
-			kC:            mk(make([]float32, d.maxLen*d.kvDim)).b, vC: mk(make([]float32, d.maxLen*d.kvDim)).b,
+			moeRouter: d.f32Lin(mk)(b.MoE.Router.W), moeExperts: experts, moeBank: bank,
+			moeShared:      moeFFN{wG: lin(b.Shared.Wgate), wU: lin(b.Shared.Wup), wD: lin(b.Shared.Wdown)},
+			moeSharedGate:  lin(b.SharedGate),
+			moeSharedWidth: sharedWidth,
+			kC:             mkCache(d.maxLen * d.kvDim), vC: mkCache(d.maxLen * d.kvDim),
 		}
 		d.blocks = append(d.blocks, gb)
+		if err != nil {
+			break
+		}
 	}
 	d.gFinal = mk(flat1D(m.Norm.Gamma))
 	d.out = lin(m.Out)
@@ -3250,21 +3312,7 @@ func newQuantizedTransformer(cfg nlp.LlamaConfig, embedding *tensor.Tensor, norm
 	}
 	var err error
 	mk := d.mkBuf(&err)
-	mkCache := func(n int) buffer {
-		if d.kvStorage == kvF32 {
-			return mk(make([]float32, n)).b
-		}
-		if err != nil {
-			return nil
-		}
-		b, e := ops.newKVBuffer(n)
-		if e != nil {
-			err = e
-			return nil
-		}
-		d.all = append(d.all, b)
-		return b
-	}
+	mkCache := d.mkKVBuf(mk, &err)
 	qlin := func(q *nn.QuantLinear) linear { // resident quantized [Out,In] weight
 		if err != nil {
 			return quantLinear{}
