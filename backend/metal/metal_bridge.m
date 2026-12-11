@@ -6789,17 +6789,19 @@ static bool encode_short_quant_matrix(void *rec, id<MTLCommandBuffer> cmd, id<MT
             if (m < minRows) return false;
         }
     } else {
-        if (!gQMatMulQ8RowsLibrary || m < 3 || m > 16 || k < 1024 || n < 2048)
+        if (!gQMatMulQ8RowsLibrary || m < 3 || m > 64 || k < 1024 || n < 2048)
             return false;
         size_t minElements = m == 3 ? 16u << 20 : (k >= 2048 ? 4u << 20 : 8u << 20);
         if ((m == 3 && k < 2048) || (size_t)k * n < minElements)
             return false;
     }
 
-    uint16_t tiles = m > 8 ? 2 : 1;
-    unsigned kind = q6 ? 2 : q4 ? 1 : tiles == 2 ? 3 : 0;
-    static dispatch_once_t packInit, projectInit[4];
-    static id<MTLComputePipelineState> pack, projects[4];
+    uint16_t tiles = (m + 7) / 8;
+    bool half = tiles > 2;
+    if (half && (!rec || !dense_quant_prefill_eligible(m, k, n, qt))) return false;
+    unsigned kind = q4 ? 8 : q6 ? 9 : tiles - 1;
+    static dispatch_once_t packInit, projectInit[10];
+    static id<MTLComputePipelineState> pack, projects[10];
     dispatch_once(&packInit, ^{
         id<MTLFunction> fn = [m2_prefill_library() newFunctionWithName:@"pack_quant_projection"];
         if (fn) pack = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
@@ -6814,15 +6816,16 @@ static bool encode_short_quant_matrix(void *rec, id<MTLCommandBuffer> cmd, id<MT
         } else {
             MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
             [values setConstantValue:&tiles type:MTLDataTypeUShort atIndex:0];
-            fn = [lib newFunctionWithName:@"q8_projection_matrix" constantValues:values error:NULL];
+            fn = [lib newFunctionWithName:(half ? @"q8_projection_half_matrix" : @"q8_projection_matrix") constantValues:values error:NULL];
         }
         if (fn) projects[kind] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
     id<MTLComputePipelineState> project = projects[kind];
-    if (pack.maxTotalThreadsPerThreadgroup < 128 || project.threadExecutionWidth != 32 ||
+    id<MTLComputePipelineState> packer = half ? short_prefill_pack() : pack;
+    if (packer.maxTotalThreadsPerThreadgroup < 128 || project.threadExecutionWidth != 32 ||
         project.maxTotalThreadsPerThreadgroup < 64) return false;
 
-    size_t bytes = (size_t)tiles * 8 * k * sizeof(float);
+    size_t bytes = (size_t)tiles * 8 * k * (half ? sizeof(uint16_t) : sizeof(float));
     id<MTLBuffer> packed = rec ? recorder_prefill_scratch(rec, M2PackedProjection, bytes) : pool_buf(bytes);
     if (!packed) return false;
 
@@ -6831,11 +6834,11 @@ static bool encode_short_quant_matrix(void *rec, id<MTLCommandBuffer> cmd, id<MT
     id<MTLComputeCommandEncoder> enc = rec ? recorder_compute_encoder(rec, q6 ? @"qmatmul.q6_k.matrix.pack" : q4 ? @"qmatmul.q4_k.matrix.pack" : @"qmatmul.q8_0.matrix.pack")
                                            : [cmd computeCommandEncoder];
     if (!enc) return false;
-    [enc setComputePipelineState:pack];
+    [enc setComputePipelineState:packer];
     [enc setBuffer:x offset:0 atIndex:0];
     [enc setBuffer:packed offset:0 atIndex:1];
     [enc setBytes:shape length:sizeof(shape) atIndex:2];
-    [enc dispatchThreads:MTLSizeMake((size_t)4 * k, tiles, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+    [enc dispatchThreads:MTLSizeMake((size_t)4 * k * (half ? tiles : 1), half ? 1 : tiles, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
     if (rec) {
         recorder_end_compute_encoder(rec, enc);
         recorder_memory_barrier(rec);
