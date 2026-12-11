@@ -35,7 +35,7 @@ kernel void pack_prefill(device const float *x [[buffer(0)]],
 }
 
 // A SIMD fragment consumes a transposed [inner, token] activation tile.
-kernel void pack_q8_projection(device const float *x [[buffer(0)]],
+kernel void pack_quant_projection(device const float *x [[buffer(0)]],
     device float2 *packed [[buffer(1)]], constant Shape &s [[buffer(2)]],
     uint id [[thread_position_in_grid]]) {
     ushort2 pos = fragment_position(id % 32);
@@ -81,6 +81,43 @@ inline float2 q4_scale_min(device const uchar *s, ushort band, float d, float dm
     uint scale = band < 4 ? s[band] & 63 : (s[band + 4] & 15) | ((s[band - 4] >> 6) << 4);
     uint min = band < 4 ? s[band + 4] & 63 : (s[band + 4] >> 4) | ((s[band] >> 6) << 4);
     return float2(d * scale, dmin * min);
+}
+
+kernel void q4_projection_matrix(device const float2 *x [[buffer(0)]],
+    device const uchar *weight [[buffer(1)]], device float *out [[buffer(2)]],
+    constant Shape &s [[buffer(3)]], uint group [[threadgroup_position_in_grid]],
+    ushort simd [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
+    ushort2 pos = fragment_position(lane);
+    uint row = (2 * group + simd) * 8 + pos.x;
+    uint blocks = s.inputs / 256;
+    device const uchar *block = weight + ulong(min(row, s.outputs-1)) * blocks * 144;
+    auto sum = make_filled_simdgroup_matrix<float, 8, 8>(0.f);
+    for (uint b = 0; b < blocks; ++b, block += 144) {
+        float d = *(device const half *)block;
+        float dmin = *(device const half *)(block + 2);
+        #pragma clang loop unroll(full)
+        for (ushort band = 0; band < 8; ++band) {
+            float2 factors = q4_scale_min(block + 4, band, d, dmin);
+            #pragma clang loop unroll(full)
+            for (ushort part = 0; part < 4; ++part) {
+                uchar2 q = *(device const uchar2 *)(block + 16 + 32 * (band / 2) + part * 8 + pos.y);
+                q = (q >> (4 * (band % 2))) & 15;
+                float2 values = factors.x * float2(q) - factors.y;
+                simdgroup_float8x8 w, a;
+                w.thread_elements()[0] = values.x;
+                w.thread_elements()[1] = values.y;
+                float2 activation = x[(32 * b + 4 * band + part) * 32 + lane];
+                a.thread_elements()[0] = activation.x;
+                a.thread_elements()[1] = activation.y;
+                simdgroup_multiply_accumulate(sum, w, a, sum);
+            }
+        }
+    }
+    if (row < s.outputs && pos.y < s.tokens) {
+        out[ulong(pos.y) * s.outputs + row] = sum.thread_elements()[0];
+        if (pos.y + 1 < s.tokens)
+            out[ulong(pos.y + 1) * s.outputs + row] = sum.thread_elements()[1];
+    }
 }
 
 inline half2 q6_pair(device const uchar *block, float d, ushort band, ushort part, ushort offset) {
