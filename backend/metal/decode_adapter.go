@@ -134,6 +134,10 @@ type profileDecodeRecorder struct {
 	profile *backend.RecorderProfile
 }
 
+func (m decodeRecorder) QKHeadNorm(q, k, qGain, kGain gpudecode.Buffer, seq, strideQ, strideK, offsetK, headsQ, headsK, dim int, qEps, kEps float32) error {
+	return m.r.QKHeadNorm(decodeBuffer(q), decodeBuffer(k), decodeBuffer(qGain), decodeBuffer(kGain), seq,
+		strideQ, strideK, offsetK, headsQ, headsK, dim, qEps, kEps)
+}
 func (m decodeRecorder) RMSNorm(x, g, o gpudecode.Buffer, rows, dim int, eps float32) error {
 	return m.r.RMSNorm(decodeBuffer(x), decodeBuffer(g), decodeBuffer(o), rows, dim, eps)
 }

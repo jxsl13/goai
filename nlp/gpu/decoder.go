@@ -539,6 +539,12 @@ func (d *Decoder) recordSeparateQKV(r recorder, b block, rows int) error {
 	if b.vBias != nil {
 		e = firstErr(e, r.AddBias(d.v_.b, b.vBias, d.v_.b, rows, d.kvDim))
 	}
+	if e != nil {
+		return e
+	}
+	if used, err := d.recordQKHeads(r, b, d.q.b, d.k.b, rows, d.qDim, d.kvDim, 0); used {
+		return err
+	}
 	if b.qN != nil {
 		e = firstErr(e, r.RMSNorm(d.q.b, b.qN, d.q.b, rows*d.h, d.dk, b.qNEps))
 	}
@@ -546,6 +552,17 @@ func (d *Decoder) recordSeparateQKV(r recorder, b block, rows int) error {
 		e = firstErr(e, r.RMSNorm(d.k.b, b.kN, d.k.b, rows*d.kvH, d.dk, b.kNEps))
 	}
 	return e
+}
+
+func (d *Decoder) recordQKHeads(r recorder, b block, q, k buffer, seq, strideQ, strideK, offsetK int) (bool, error) {
+	qk, ok := r.(interface {
+		QKHeadNorm(q, k, qGain, kGain buffer, seq, strideQ, strideK, offsetK, headsQ, headsK, dim int, qEps, kEps float32) error
+	})
+	if !ok || d.qkNormFull || b.qN == nil || b.kN == nil {
+		return false, nil
+	}
+	return true, firstErr(recordBarrier(r), qk.QKHeadNorm(q, k, b.qN, b.kN, seq, strideQ, strideK, offsetK,
+		d.h, d.kvH, d.dk, b.qNEps, b.kNEps), recordBarrier(r))
 }
 
 // recordQKNorm records Qwen3's per-head RMSNorm on the Q and K bands of the fused QKV buffer,
@@ -557,6 +574,9 @@ func (d *Decoder) recordSeparateQKV(r recorder, b block, rows int) error {
 func (d *Decoder) recordQKNorm(r recorder, b block, seq, stride int) error {
 	if !d.qkNorm {
 		return nil
+	}
+	if used, err := d.recordQKHeads(r, b, d.qkv.b, d.qkv.b, seq, stride, stride, d.qDim); used {
+		return err
 	}
 	// rows×dim for the RMSNorm: OLMo2 norms the WHOLE q/k projection as one vector (rows=seq,
 	// dim=qDim/kvDim, gain [qDim]/[kvDim]); Qwen3 norms each head (rows=seq·heads, dim=dk, gain [dk]).
