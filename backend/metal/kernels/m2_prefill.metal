@@ -136,19 +136,22 @@ kernel void qk_projection_matrix(device const float2 *x [[buffer(0)]],
     }
 }
 
+constant bool raggedPrefill [[function_constant(14)]];
+
 // Split four token tiles between two workgroups for the wider homogeneous projections.
 // The smaller Q/K/V segments share one dispatch and reuse each decoded weight across the batch.
 template<bool sixBit, bool split>
 inline void project_tile(device const half2 *x, device const uchar *weights,
                          device float *out, constant Shape &s, uint outputRow,
-                         uint weightRow, uint tileGroup, ushort lane) {
+                         uint weightRow, uint tileGroup, ushort lane, bool ragged = false) {
     ushort2 pos = fragment_position(lane);
     uint row = outputRow + pos.x;
     ushort tiles = split && tokenTiles == 4 ? 2 : tokenTiles;
     uint firstTile = tileGroup * tiles;
     uint blocks = s.inputs / 256;
     uint bytes = sixBit ? 210 : 144;
-    device const uchar *block = weights + ulong(weightRow + pos.x) * blocks * bytes;
+    uint sourceRow = ragged ? min(row, s.outputs-1) : weightRow + pos.x;
+    device const uchar *block = weights + ulong(sourceRow) * blocks * bytes;
     float2 sum[4] = {};
 
     for (uint b = 0; b < blocks; b++, block += bytes) {
@@ -188,6 +191,7 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
         }
     }
 
+    if (ragged && row >= s.outputs) return;
     #pragma clang loop unroll(full)
     for (ushort t = 0; t < tiles; t++) {
         uint token = 8 * (firstTile + t) + pos.y;
@@ -206,9 +210,9 @@ kernel void quant_prefill(device const half2 *x [[buffer(0)]],
     uint row = 8 * (2 * group.x + simd);
     if (row >= s.outputs) return;
     if (q6) {
-        project_tile<true, true>(x, weights, out, s, row, row, group.y, lane);
+        project_tile<true, true>(x, weights, out, s, row, row, group.y, lane, raggedPrefill);
     } else {
-        project_tile<false, true>(x, weights, out, s, row, row, group.y, lane);
+        project_tile<false, true>(x, weights, out, s, row, row, group.y, lane, raggedPrefill);
     }
 }
 
