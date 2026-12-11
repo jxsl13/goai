@@ -103,3 +103,95 @@ func testKQuantShortBatch(t *testing.T, quant gguf.QuantType, k, minRows int, la
 		})
 	}
 }
+
+func TestKQuantShortPrefillTrailingColumns(t *testing.T) {
+	if DeviceName() != "Apple M2 Pro" || !RecorderProfilingAvailable() {
+		t.Skip("requires M2 Pro Metal profiling")
+	}
+	SetWeightCacheGB(1)
+	t.Cleanup(func() { SetWeightCacheGB(0); SetWeightCacheGB(4) })
+
+	for _, test := range []struct {
+		name  string
+		quant uint32
+		bytes int
+		label string
+	}{
+		{"Q4_K", qtQ4_K, 144, "qmatmul.short.q4_k"},
+		{"Q6_K", qtQ6_K, 210, "qmatmul.short.q6_k"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			const k, padded, rows = 512, 520, 17
+			input := make([]float32, rows*k)
+			for i := range input {
+				input[i] = float32(math.Sin(float64(i)*0.037)) / 32
+			}
+			x, err := NewDeviceBufferF32(input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer x.Release()
+			raw := mixedQGroupRaw(test.quant, padded, k, 19)
+			project := func(n, m int) []float32 {
+				t.Helper()
+				w, err := (Backend{}).UploadQuant(raw[:n*(k/256)*test.bytes], test.quant, n, k)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer w.Close()
+				const guard = -12345
+				result := make([]float32, m*n+16)
+				for i := range result {
+					result[i] = guard
+				}
+				y, err := NewDeviceBufferF32(result)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer y.Release()
+				rec, err := NewProfilingRecorder(8)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer rec.Free()
+				if err := rec.QMatMulResident(x, w.(*ResidentQWeight), y, m); err != nil {
+					t.Fatal(err)
+				}
+				if err := rec.Finish(); err != nil {
+					t.Fatal(err)
+				}
+				profile, err := rec.Profile()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !slices.ContainsFunc(profile.Events, func(event backend.RecorderProfileEvent) bool {
+					return event.Label == test.label
+				}) {
+					t.Fatalf("%dx%d projection missed %s: %v", m, n, test.label, profile.Events)
+				}
+				if err := y.DownloadF32(result); err != nil {
+					t.Fatal(err)
+				}
+				for _, value := range result[m*n:] {
+					if value != guard {
+						t.Fatalf("%dx%d projection overwrote its output guard", m, n)
+					}
+				}
+				return result[:m*n]
+			}
+			for _, m := range []int{2, 8, 17} {
+				want := project(padded, m)
+				for n := padded - 7; n < padded; n++ {
+					got := project(n, m)
+					for i := 0; i < m; i++ {
+						for column, value := range got[i*n:][:n] {
+							if v := want[i*padded+column]; math.Float32bits(value) != math.Float32bits(v) {
+								t.Fatalf("%dx%d row %d column %d: got %g, aligned %g", m, n, i, column, value, v)
+							}
+						}
+					}
+				}
+			}
+		})
+	}
+}

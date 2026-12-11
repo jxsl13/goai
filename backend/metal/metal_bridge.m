@@ -6546,26 +6546,29 @@ static id<MTLComputePipelineState> short_prefill_pack(void) {
     return pack.maxTotalThreadsPerThreadgroup >= 128 ? pack : nil;
 }
 
-static id<MTLComputePipelineState> short_prefill_project(uint16_t tiles, bool q6, bool grouped) {
-    static dispatch_once_t init[3][4];
-    static id<MTLComputePipelineState> project[3][4];
+static id<MTLComputePipelineState> short_prefill_project(uint16_t tiles, bool q6, bool grouped, bool ragged) {
+    static dispatch_once_t init[3][4][2];
+    static id<MTLComputePipelineState> project[3][4][2];
     int kind = grouped ? 2 : q6;
-    dispatch_once(&init[kind][tiles - 1], ^{
+    dispatch_once(&init[kind][tiles - 1][ragged], ^{
         MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
         [values setConstantValue:&tiles type:MTLDataTypeUShort atIndex:0];
-        if (!grouped) [values setConstantValue:&q6 type:MTLDataTypeBool atIndex:1];
+        if (!grouped) {
+            [values setConstantValue:&q6 type:MTLDataTypeBool atIndex:1];
+            [values setConstantValue:&ragged type:MTLDataTypeBool atIndex:14];
+        }
         id<MTLFunction> fn = [m2_prefill_library() newFunctionWithName:(grouped ? @"mixed_prefill" : @"quant_prefill")
                                            constantValues:values error:NULL];
-        if (fn) project[kind][tiles - 1] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+        if (fn) project[kind][tiles - 1][ragged] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
-    id<MTLComputePipelineState> pipe = project[kind][tiles - 1];
+    id<MTLComputePipelineState> pipe = project[kind][tiles - 1][ragged];
     return pipe.threadExecutionWidth == 32 && pipe.maxTotalThreadsPerThreadgroup >= 64 ? pipe : nil;
 }
 
 int mtl_prepare_short_mixed_qkv(void) {
     if (!m2PrefillSource || ![gDevice.name hasPrefix:@"Apple M2"] || !short_prefill_pack()) return 0;
     for (uint16_t tiles = 1; tiles <= 3; tiles++) {
-        if (!short_prefill_project(tiles, false, true)) return 0;
+        if (!short_prefill_project(tiles, false, true, false)) return 0;
     }
     return 1;
 }
@@ -6573,13 +6576,14 @@ int mtl_prepare_short_mixed_qkv(void) {
 static BOOL encode_short_prefill(void *rec, id<MTLBuffer> x, id<MTLBuffer> weight, NSUInteger offset,
                                  id<MTLBuffer> out, int m, int k, int n, int qt, const struct MixedPrefill *mixed) {
     // The final activation tile is zero-padded when the batch has fewer than eight rows.
-    if (!m2PrefillSource || m < 2 || m > 32 || n % 8 != 0) return NO;
+    bool ragged = n % 8 != 0;
+    if (!m2PrefillSource || m < 2 || m > 32 || (mixed && ragged)) return NO;
     id<MTLComputePipelineState> pack = short_prefill_pack();
     if (!pack) return NO;
     uint16_t tiles = (m + 7) / 8;
     bool q6 = qt == 14;
     bool grouped = mixed != NULL;
-    id<MTLComputePipelineState> pipeline = short_prefill_project(tiles, q6, grouped);
+    id<MTLComputePipelineState> pipeline = short_prefill_project(tiles, q6, grouped, ragged);
     if (!pipeline) return NO;
 
     // Reuse storage within a command buffer. Independent recorders can encode
