@@ -4,9 +4,11 @@ package gguf
 
 import (
 	"encoding/binary"
+	"math"
 
 	"github.com/jxsl13/goai/internal/bf16amx"
 	"github.com/jxsl13/goai/internal/half"
+	"github.com/jxsl13/goai/tensor"
 )
 
 // The four headers occupy one 64-byte lookup table. A scale byte is
@@ -82,12 +84,51 @@ func packQ6KPanelF16(panel []uint16, weight []byte, k, rowBytes, col int) {
 	}
 }
 
-func quantDecodeAMXHalf(input []float32, weight []byte, output []float32, qt QuantType, m, n, k, rowBytes int) bool {
+func kquantF16Packer(qt QuantType, weight []byte, k, rowBytes int) func([]uint16, int) {
 	pack := packQ6KPanelF16
 	if qt == Q4_K {
 		pack = packQ4KPanelF16
 	}
-	return bf16amx.PackedF16(input, output, m, n, k, qmatmulParallelChunks, func(panel []uint16, col int) {
+	return func(panel []uint16, col int) {
 		pack(panel, weight, k, rowBytes, col)
-	})
+	}
+}
+
+func quantDecodeAMXHalf(input []float32, weight []byte, output []float32, qt QuantType, m, n, k, rowBytes int) bool {
+	projection := bf16amx.F16Projection{Output: output, Columns: n, Pack: kquantF16Packer(qt, weight, k, rowBytes)}
+	return bf16amx.PackedF16Group(input, m, k, qmatmulParallelChunks, []bf16amx.F16Projection{projection})
+}
+
+func quantDecodeAMXHalfGroup(x *tensor.Tensor, weights []QuantTensor) ([3]*tensor.Tensor, bool) {
+	var out [3]*tensor.Tensor
+	var rowBytes [3]int
+	var projections [3]bf16amx.F16Projection
+	m, k := x.Shape()[0], x.Shape()[1]
+	for i, w := range weights {
+		qt := QuantType(w.GGType)
+		if len(w.Shape) != 2 || w.Shape[1] != k || (qt != Q4_K && qt != Q6_K) ||
+			!bf16amx.EligibleF16(m, w.Shape[0], k) {
+			return out, false
+		}
+		stride, err := byteSize(w.GGType, k)
+		if err != nil || stride <= 0 || m > math.MaxInt/w.Shape[0] ||
+			len(w.Data)/stride != w.Shape[0] || len(w.Data)%stride != 0 {
+			return out, false
+		}
+		rowBytes[i] = stride
+	}
+	for i, w := range weights {
+		n := w.Shape[0]
+		out[i] = tensor.New(tensor.F32, tensor.Shape{m, n})
+		projections[i] = bf16amx.F16Projection{
+			Output:  out[i].Storage().F32(),
+			Columns: n,
+			Pack:    kquantF16Packer(QuantType(w.GGType), w.Data, k, rowBytes[i]),
+		}
+	}
+	input := x.Storage().F32()[x.Offset():][:m*k]
+	if !bf16amx.PackedF16Group(input, m, k, qmatmulParallelChunks, projections[:len(weights)]) {
+		return [3]*tensor.Tensor{}, false
+	}
+	return out, true
 }

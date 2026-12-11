@@ -33,18 +33,32 @@ func EligibleF16(m, n, k int) bool {
 	return n%32 == 0 && k%4 == 0 && eligible(m, n, k, 16384)
 }
 
-// PackedF16 rounds activations to F16 and accumulates with F32 AMX tiles.
-// The pack callback writes the feature-major F16 weight panel. Each feature
-// alternates columns from the lower and upper halves of its 32-column tile.
-func PackedF16(input, output []float32, m, n, k int,
-	parallel func(int, int, func(int, int)), pack func([]uint16, int)) bool {
+// F16Projection is one output matrix and its weight-panel packer.
+type F16Projection struct {
+	Output  []float32
+	Columns int
+	// Pack writes feature-major weights, alternating columns from
+	// the lower and upper halves of each 32-column tile.
+	Pack func([]uint16, int)
+}
+
+// PackedF16Group shares the packed input and schedules all output panels
+// together. Activations round to F16, and the AMX tiles accumulate in F32.
+func PackedF16Group(input []float32, m, k int, parallel func(int, int, func(int, int)), projections []F16Projection) bool {
+	if len(projections) == 0 {
+		return false
+	}
 	const size, group = 32, 4
 	const maxRows = 512
 	// Keep packed activations within the original eight-mebibyte limit
 	// by taking fewer rows per chunk for wider projections.
 	const maxElements = 4 << 20
-	if !EligibleF16(m, n, k) {
-		return false
+	tiles := 0
+	for _, p := range projections {
+		if !EligibleF16(m, p.Columns, k) {
+			return false
+		}
+		tiles += p.Columns / size
 	}
 	rowsPerChunk := maxElements / k / size * size
 	rows := min(m, maxRows, rowsPerChunk)
@@ -88,27 +102,35 @@ func PackedF16(input, output []float32, m, n, k int,
 			}
 		}
 
-		y := output[first*n:]
-		parallel(n/size, rows*k*size, func(lo, hi int) {
+		parallel(tiles, rows*k*size, func(lo, hi int) {
 			weights := dequantizedF16Pool.Get().(*[]uint16)
 			defer dequantizedF16Pool.Put(weights)
 			if cap(*weights) < k*size+127 {
 				*weights = make([]uint16, k*size+127)
 			}
 			panel := alignF16((*weights)[:k*size+127], k*size)
-			for p := lo; p < hi; p++ {
-				column := p * size
-				pack(panel, column)
-
-				for row := 0; row < rows; row += size {
-					tileF16(&a[row*k], &panel[0], &y[row*n+column], k, n, min(size, rows-row))
+			start := 0
+			for _, p := range projections {
+				end := start + p.Columns/size
+				if lo < end && hi > start {
+					y := p.Output[first*p.Columns:]
+					for tile := max(lo, start); tile < min(hi, end); tile++ {
+						column := (tile - start) * size
+						p.Pack(panel, column)
+						for row := 0; row < rows; row += size {
+							tileF16(&a[row*k], &panel[0], &y[row*p.Columns+column], k, p.Columns, min(size, rows-row))
+						}
+					}
 				}
+				start = end
 			}
 		})
 	}
-	for _, value := range output[:m*n] {
-		if value != value || math.IsInf(float64(value), 0) {
-			return false
+	for _, p := range projections {
+		for _, value := range p.Output[:m*p.Columns] {
+			if value != value || math.IsInf(float64(value), 0) {
+				return false
+			}
 		}
 	}
 	return true

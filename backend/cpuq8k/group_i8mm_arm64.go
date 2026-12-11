@@ -18,16 +18,22 @@ import (
 	"github.com/jxsl13/goai/tensor"
 )
 
-// SupportsResidentQuantGroupRows reports whether I8MM jobs can share prefill activations.
+// SupportsResidentQuantGroupRows reports whether packed projections can share prefill activations.
 func (p groupedProvider) SupportsResidentQuantGroupRows(rows int) bool {
 	limit := groupedI8MMPrefillRows
 	if useAMXHalfPrefill {
+		if rows > shortI8MMPrefillRows {
+			return rows <= groupedAMXPrefillRows
+		}
 		limit = shortI8MMPrefillRows
 	}
 	return runtime.GOOS == "darwin" && rows <= limit && supportsI8MMPrefillRows(rows)
 }
 
 const groupedI8MMPrefillRows = 128
+
+// Longer prompts on M2 Pro favor independent AMX projections.
+const groupedAMXPrefillRows = 512
 
 func (p groupedProvider) tryI8MMGroup(x *tensor.Tensor, weights [3]*weight, count int) ([3]*tensor.Tensor, bool, error) {
 	var out [3]*tensor.Tensor
