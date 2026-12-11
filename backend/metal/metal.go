@@ -3436,7 +3436,7 @@ func SetQ4KCooperative(on bool) bool {
 	return C.mtl_q4k_cooperative_set(C.int(v)) == 1
 }
 
-// SetCoopMaxM sets the largest batch that takes the cooperative quantized kernels. Scratch knob
+// SetCoopMaxM sets the batch limit for cooperative quantized matvecs. Scratch knob
 // for probing the traffic crossover: cooperative re-reads the quantized weight per row (M x 0.626
 // GiB on TinyLlama) while expand-then-GEMM reads the f16 expansion once (2.228 GiB), so the two
 // should cross near M=3.56.

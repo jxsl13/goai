@@ -146,7 +146,12 @@ func TestMetalQ4_0BatchedPrefill(t *testing.T) {
 		testRecordedQuantPrefill(t, gguf.Q4_0, 1024, 1025, []quantPrefillCase{
 			{2, batch, false}, {3, matrix, false}, {7, matrix, false}, {8, matrix, true},
 			{9, matrix, true}, {16, matrix, true}, {31, matrix, true}, {64, matrix, true},
+			{65, matrix, true}, {104, matrix, true}, {120, matrix, true},
 		})
+	})
+	t.Run("Uncached", func(t *testing.T) {
+		metal.DisableWeightCacheForTest(t)
+		testRecordedQuantPrefill(t, gguf.Q4_0, 2048, 257, []quantPrefillCase{{121, matrix, true}, {128, matrix, true}})
 	})
 	t.Run("Wide", func(t *testing.T) {
 		testRecordedQuantPrefill(t, gguf.Q4_0, 4096, 2049, []quantPrefillCase{{3, batch, false}})
