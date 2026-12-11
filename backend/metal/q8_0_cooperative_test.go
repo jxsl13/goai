@@ -3,9 +3,12 @@
 package metal_test
 
 import (
+	"fmt"
 	"math"
+	"slices"
 	"testing"
 
+	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/backend/metal"
 	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/tensor"
@@ -58,5 +61,97 @@ func TestMetalQMatMulQ8_0CooperativeMatchesScalar(t *testing.T) {
 			}
 		}
 		t.Logf("k=%d n=%d: Q8_0 cooperative vs scalar max relative difference %.3e", tc.k, tc.n, maxRel)
+	}
+}
+
+func TestMetalQ8ShortRows(t *testing.T) {
+	if metal.DeviceName() != "Apple M2 Pro" {
+		t.Skip("requires M2 Pro")
+	}
+	requireMetalProfile(t)
+
+	// Cover an odd output width and a final partial group of weight blocks.
+	const k, n = 1056, 257
+	raw, err := gguf.Quantize(tensor.FromFloat64(tensor.Shape{n, k}, qmRand(n*k, 39)), gguf.Q8_0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	weight, err := metal.UploadQWeightQ8_0(raw, n, k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = weight.Close() })
+	previous := metal.SetQ8_0Cooperative(true)
+	t.Cleanup(func() { metal.SetQ8_0Cooperative(previous) })
+	for _, m := range []int{1, 2, 3, 4, 5, 6, 7, 8, 9} {
+		t.Run(fmt.Sprint(m), func(t *testing.T) {
+			input := tensor.New(tensor.F32, tensor.Shape{m, k})
+			for i, v := range qmRand(m*k, 56) {
+				input.Storage().F32()[i] = float32(v / 8)
+			}
+			reference, err := gguf.QMatMul(input, raw, gguf.Q8_0, n, k)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := reference.Storage().F32()
+			check := func(name string, got []float32) {
+				t.Helper()
+				for i, v := range got {
+					scale := max(1, math.Abs(float64(want[i])))
+					if d := math.Abs(float64(v) - float64(want[i])); !(d <= 2e-5*scale) {
+						t.Fatalf("%s logit %d: got %g, want %g", name, i, v, want[i])
+					}
+				}
+			}
+
+			direct, err := metal.QMatMulQ8_0(input, raw, n, k)
+			if err != nil {
+				t.Fatal(err)
+			}
+			check("direct", direct.Storage().F32())
+			resident, err := weight.QMatMul(input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			check("resident", resident.Storage().F32())
+
+			const canary = -123456
+			data := make([]float32, (m+1)*n)
+			for i := m * n; i < len(data); i++ {
+				data[i] = canary
+			}
+			x := profileBuffer(t, input.Storage().F32())
+			y := profileBuffer(t, data)
+			rec, err := metal.NewProfilingRecorder(4)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rec.Free()
+			if err = rec.QMatMulResident(x, weight, y, m); err != nil {
+				t.Fatal(err)
+			}
+			if err = rec.Finish(); err != nil {
+				t.Fatal(err)
+			}
+			profile, err := rec.Profile()
+			if err != nil {
+				t.Fatal(err)
+			}
+			shared := slices.ContainsFunc(profile.Events, func(e backend.RecorderProfileEvent) bool {
+				return e.Label == "qmatmul.q8_0.rows"
+			})
+			if shared != (m >= 2 && m <= 8) {
+				t.Fatalf("shared projection=%t for %d rows", shared, m)
+			}
+			if err = y.DownloadF32(data); err != nil {
+				t.Fatal(err)
+			}
+			check("recorder", data[:m*n])
+			for i, v := range data[m*n:] {
+				if v != canary {
+					t.Fatalf("wrote past the output at %d", i)
+				}
+			}
+		})
 	}
 }
