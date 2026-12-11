@@ -150,3 +150,74 @@ value_row:
 	SUBS $32, R3
 	BNE feature_tile
 	RET
+
+#define MHA_PAIR_VALUE(SRC, A0, A1, B0, B1) \
+    VFCVTL SRC.S2, V24.D2; \
+    VFCVTL2 SRC.S4, V25.D2; \
+    WORD $(0x4fdf1000 | 24<<5 | A0); \
+    WORD $(0x4fdf1000 | 25<<5 | A1); \
+    WORD $(0x4fde1000 | 24<<5 | B0); \
+    WORD $(0x4fde1000 | 25<<5 | B1)
+
+#define MHA_PAIR_STORE(LO, HI, DST) \
+    VFCVTN LO.D2, V24.S2; \
+    VFCVTN2 HI.D2, V24.S4; \
+    VST1.P [V24.S4], 16(DST)
+
+// Share each converted value vector between two heads without changing key order.
+TEXT ·mhaWeightedValuesPairF32NEON(SB), NOSPLIT, $0-64
+    MOVD out0+0(FP), R0
+    MOVD out1+8(FP), R1
+    MOVD values+16(FP), R2
+    MOVD weights0+24(FP), R3
+    MOVD weights1+32(FP), R4
+    MOVD dk+40(FP), R5
+    MOVD stride+48(FP), R6
+    MOVD count+56(FP), R7
+    LSL $2, R6, R6
+
+pair_features:
+    MOVD R2, R8
+    MOVD R3, R9
+    MOVD R4, R10
+    MOVD R7, R11
+    VMOVI $0, V0.B16
+    VMOVI $0, V1.B16
+    VMOVI $0, V2.B16
+    VMOVI $0, V3.B16
+    VMOVI $0, V4.B16
+    VMOVI $0, V5.B16
+    VMOVI $0, V6.B16
+    VMOVI $0, V7.B16
+    VMOVI $0, V8.B16
+    VMOVI $0, V9.B16
+    VMOVI $0, V10.B16
+    VMOVI $0, V11.B16
+    VMOVI $0, V12.B16
+    VMOVI $0, V13.B16
+    VMOVI $0, V14.B16
+    VMOVI $0, V15.B16
+pair_value_row:
+    FMOVD.P 8(R9), F31
+    FMOVD.P 8(R10), F30
+    VLD1 (R8), [V16.S4, V17.S4, V18.S4, V19.S4]
+    MHA_PAIR_VALUE(V16, 0, 1, 8, 9)
+    MHA_PAIR_VALUE(V17, 2, 3, 10, 11)
+    MHA_PAIR_VALUE(V18, 4, 5, 12, 13)
+    MHA_PAIR_VALUE(V19, 6, 7, 14, 15)
+    ADD R6, R8, R8
+    SUBS $1, R11, R11
+    BNE pair_value_row
+
+    MHA_PAIR_STORE(V0, V1, R0)
+    MHA_PAIR_STORE(V2, V3, R0)
+    MHA_PAIR_STORE(V4, V5, R0)
+    MHA_PAIR_STORE(V6, V7, R0)
+    MHA_PAIR_STORE(V8, V9, R1)
+    MHA_PAIR_STORE(V10, V11, R1)
+    MHA_PAIR_STORE(V12, V13, R1)
+    MHA_PAIR_STORE(V14, V15, R1)
+    ADD $64, R2, R2
+    SUBS $16, R5, R5
+    BNE pair_features
+    RET
