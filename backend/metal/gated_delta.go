@@ -108,6 +108,22 @@ func (Backend) GatedDeltaNet128F32(q, k, v, decay, beta *tensor.Tensor) (*tensor
 // other or any input. On a concurrent recorder, use Barrier between dependent
 // dispatches.
 func (r *Recorder) GatedDelta128(q, k, v, decay, beta, state, out *DeviceBuffer, start, tokens, keyHeads, valueHeads int) error {
+	return r.recordGatedDelta128(q, k, v, decay, beta, state, nil, state, out, start, tokens, keyHeads, valueHeads)
+}
+
+// GatedDeltaPair128 evaluates two consecutive tokens in one recorded dispatch.
+// It retains parent and writes the state after one token to first and after
+// both tokens to next. The caller can select either state after verification.
+// The state buffers must be distinct. Token layout, start, normalization and
+// recorder barriers follow [Recorder.GatedDelta128].
+func (r *Recorder) GatedDeltaPair128(q, k, v, decay, beta, parent, first, next, out *DeviceBuffer, start, keyHeads, valueHeads int) error {
+	if first == nil {
+		return errors.New("metal: gated delta pair requires a first state buffer")
+	}
+	return r.recordGatedDelta128(q, k, v, decay, beta, parent, first, next, out, start, 2, keyHeads, valueHeads)
+}
+
+func (r *Recorder) recordGatedDelta128(q, k, v, decay, beta, parent, first, next, out *DeviceBuffer, start, tokens, keyHeads, valueHeads int) error {
 	if r == nil || r.handle == nil || start < 0 || tokens <= 0 || start > math.MaxInt32-tokens ||
 		keyHeads <= 0 || valueHeads < keyHeads || valueHeads%keyHeads != 0 || valueHeads > math.MaxInt32/(128*128) {
 		return errors.New("metal: invalid gated delta recorder or dimensions")
@@ -122,26 +138,36 @@ func (r *Recorder) GatedDelta128(q, k, v, decay, beta, state, out *DeviceBuffer,
 		return b != nil && b.handle != nil && b.bytes == 4 && b.n >= n
 	}
 	if !fits(q, keys) || !fits(k, keys) || !fits(v, gates*128) || !fits(decay, gates) || !fits(beta, gates) ||
-		!fits(state, valueHeads*128*128) || !fits(out, gates*128) {
+		!parent.validGatedDeltaState(valueHeads) || !next.validGatedDeltaState(valueHeads) || !fits(out, gates*128) {
 		return errors.New("metal: gated delta requires live float32 buffers of sufficient size")
 	}
-	if state.handle == out.handle {
+	if parent.handle == out.handle || next.handle == out.handle {
 		return errors.New("metal: aliased gated delta state and output")
 	}
+	var firstHandle unsafe.Pointer
+	if first != nil {
+		if !first.validGatedDeltaState(valueHeads) || first.handle == parent.handle || first.handle == next.handle ||
+			next.handle == parent.handle || first.handle == out.handle {
+			return errors.New("metal: gated delta pair requires distinct live float32 states and output")
+		}
+		firstHandle = first.handle
+	}
 	for _, b := range [...]*DeviceBuffer{q, k, v, decay, beta} {
-		if b.handle == out.handle || b.handle == state.handle {
+		if b.handle == out.handle || b.handle == parent.handle || b.handle == firstHandle || b.handle == next.handle {
 			return errors.New("metal: aliased gated delta output or state")
 		}
 	}
 	rc := C.mtl_recorder_gated_delta(r.handle, (*C.char)(unsafe.Pointer(unsafe.StringData(gatedDeltaSource))), C.size_t(len(gatedDeltaSource)),
-		q.handle, k.handle, v.handle, decay.handle, beta.handle, state.handle, out.handle,
+		q.handle, k.handle, v.handle, decay.handle, beta.handle, parent.handle, firstHandle, next.handle, out.handle,
 		C.int(start), C.int(tokens), C.int(keyHeads), C.int(valueHeads), boolToCInt(r.pendingBarrier))
 	runtime.KeepAlive(q)
 	runtime.KeepAlive(k)
 	runtime.KeepAlive(v)
 	runtime.KeepAlive(decay)
 	runtime.KeepAlive(beta)
-	runtime.KeepAlive(state)
+	runtime.KeepAlive(parent)
+	runtime.KeepAlive(first)
+	runtime.KeepAlive(next)
 	runtime.KeepAlive(out)
 	if rc != 0 {
 		return fmt.Errorf("metal: recording gated delta attention failed (%d)", int(rc))
