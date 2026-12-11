@@ -5194,6 +5194,34 @@ func (r *Recorder) MHAAt(q, k, v, o *DeviceBuffer, qOff, sq, sk, dm, heads, kvHe
 	return nil
 }
 
+// MHARect records attention with separate query/key and value head widths.
+func (r *Recorder) MHARect(q, k, v, out *DeviceBuffer, sq, sk, heads, kvHeads, dqk, dv, causal, window int, scale float32) error {
+	if r == nil || r.handle == nil {
+		return fmt.Errorf("metal: rectangular attention requires a live recorder")
+	}
+	for _, b := range [...]*DeviceBuffer{q, k, v, out} {
+		if b == nil || b.handle == nil || b.bytes != 4 {
+			return fmt.Errorf("metal: rectangular attention requires live f32 buffers")
+		}
+	}
+	if sq < 1 || sk < 1 || heads < 1 || kvHeads < 1 || dqk < 1 || dv < 1 ||
+		heads%kvHeads != 0 || (causal != 0 && sq > sk) || window < 0 ||
+		max(sq, sk, heads, kvHeads, dqk, dv, window) > math.MaxInt32 {
+		return fmt.Errorf("metal: invalid rectangular attention geometry")
+	}
+	if q.n/sq/heads < dqk || k.n/sk/kvHeads < dqk || v.n/sk/kvHeads < dv || out.n/sq/heads < dv {
+		return fmt.Errorf("metal: rectangular attention buffers are too small")
+	}
+	rc := C.mtl_recorder_mha_rect(r.handle, q.handle, k.handle, v.handle, out.handle,
+		C.int(sq), C.int(sk), C.int(heads), C.int(kvHeads), C.int(dqk), C.int(dv),
+		boolToCInt(causal != 0), C.int(window), C.float(scale), r.takeBarrier())
+	runtime.KeepAlive([...]*DeviceBuffer{q, k, v, out})
+	if rc != 0 {
+		return fmt.Errorf("metal: Recorder rectangular attention failed (%d)", int(rc))
+	}
+	return nil
+}
+
 // MHAF16KV records f32 Q × f16 K/V attention with f32 accumulation and output.
 // It supports unwindowed attention with 64, 96, 128, or 256 features per head.
 func (r *Recorder) MHAF16KV(q, k, v, o *DeviceBuffer, sq, sk, dm, heads, kvHeads, dk, causal, window int, scale float32) error {
@@ -5252,8 +5280,19 @@ func (r *Recorder) RoPE(q, inv, o *DeviceBuffer, seq, width, heads, hd, half, po
 // view (§T613): the query/key sub-rows of a combined qkv buffer rotate in place without a
 // copy. Both reads and writes shift by off; everything else matches RoPE.
 func (r *Recorder) RoPEAt(q, inv, o *DeviceBuffer, off, seq, width, heads, hd, half, posOffset int, posDiv float32) error {
-	if off < 0 || q.n < off+seq*width || o.n < off+seq*width || inv.n < half {
-		return fmt.Errorf("metal: Recorder rope shape mismatch: q=%d o=%d (want %d at off %d) inv=%d (want %d)", q.n, o.n, seq*width, off, inv.n, half)
+	if off < 0 || seq < 1 || width < 1 || heads < 1 || hd < 1 ||
+		half < 1 || half > hd/2 ||
+		max(off, width, hd) > math.MaxInt32 || seq > math.MaxInt32/heads/half {
+		return fmt.Errorf("metal: Recorder rope invalid geometry")
+	}
+	span := int64(heads-1)*int64(hd) + 2*int64(half)
+	touched := int64(seq-1)*int64(width) + span
+	if span > int64(width) || touched > math.MaxInt32 {
+		return fmt.Errorf("metal: Recorder rope invalid row span")
+	}
+	end := int64(off) + touched
+	if end > int64(q.n) || end > int64(o.n) || inv.n < half {
+		return fmt.Errorf("metal: Recorder rope shape mismatch: q=%d o=%d (need %d at off %d) inv=%d (want %d)", q.n, o.n, end, off, inv.n, half)
 	}
 	rc := C.mtl_recorder_rope(r.handle, q.handle, inv.handle, o.handle,
 		C.int(seq), C.int(width), C.int(heads), C.int(hd), C.int(half), C.int(posOffset), C.float(posDiv), C.int(off), r.takeBarrier())

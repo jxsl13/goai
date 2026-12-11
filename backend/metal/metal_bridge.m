@@ -9582,11 +9582,94 @@ static NSString* const kMHADecodeSource =
      "    l=c1*l+c2*lo; m=M;\n"
      "  }\n"
      "  if (lane==0) { for (int d=0; d<64; d++) O[i*dm+qOff+d]=acc[d]/l; }\n"
+     "}\n"
+     "// Each SIMD group computes scores for 32 keys, then accumulates its\n"
+     "// value columns. Wide values split across independent column groups.\n"
+     "kernel void mha_rect_f32(device const float *q [[buffer(0)]],\n"
+     "    device const float *k [[buffer(1)]], device const float *v [[buffer(2)]],\n"
+     "    device float *out [[buffer(3)]], constant int *p [[buffer(4)]],\n"
+     "    constant float &scale [[buffer(5)]], uint3 group [[threadgroup_position_in_grid]],\n"
+     "    ushort lane [[thread_index_in_simdgroup]], ushort simd [[simdgroup_index_in_threadgroup]],\n"
+     "    ushort groups [[simdgroups_per_threadgroup]]) {\n"
+     "    int sq=p[0], sk=p[1], heads=p[2], kvHeads=p[3], dqk=p[4], dv=p[5];\n"
+     "    uint head=group.x, query=group.y, kvHead=head/(heads/kvHeads);\n"
+     "    int queryEnd=sk-sq+int(query)+1;\n"
+     "    int end=p[6] ? queryEnd : sk;\n"
+     "    uint start=p[7] > 0 ? uint(max(0,queryEnd-p[7])) : 0;\n"
+     "    uint col=128*group.z+lane;\n"
+     "    device const float *queryRow=q+(ulong(query)*heads+head)*dqk;\n"
+     "    float peak=-INFINITY, mass=0.0f;\n"
+     "    float acc[4]={};\n"
+     "\n"
+     "    for (uint first=start+32*simd; first<uint(end); first+=32*groups) {\n"
+     "        uint key=first+lane;\n"
+     "        float score=-INFINITY;\n"
+     "        if (key<uint(end)) {\n"
+     "            device const float *keyRow=k+(ulong(key)*kvHeads+kvHead)*dqk;\n"
+     "            float dotProduct=0.0f;\n"
+     "            if (dqk % 4 == 0) {\n"
+     "                device const float4 *q4=(device const float4*)queryRow;\n"
+     "                device const float4 *k4=(device const float4*)keyRow;\n"
+     "                for (int d=0; d<dqk/4; ++d) dotProduct+=dot(q4[d],k4[d]);\n"
+     "            } else {\n"
+     "                for (int d=0; d<dqk; ++d) dotProduct+=queryRow[d]*keyRow[d];\n"
+     "            }\n"
+     "            score=dotProduct*scale;\n"
+     "        }\n"
+     "        float nextPeak=max(peak,simd_max(score));\n"
+     "        float retain=exp(peak-nextPeak);\n"
+     "        float probability=exp(score-nextPeak);\n"
+     "        mass=retain*mass+simd_sum(probability);\n"
+     "        peak=nextPeak;\n"
+     "        #pragma clang loop unroll(full)\n"
+     "        for (uint j=0; j<4; ++j) acc[j]*=retain;\n"
+     "        for (uint j=0; j<min(32u,uint(end)-first); ++j) {\n"
+     "            float weight=simd_broadcast(probability,j);\n"
+     "            device const float *valueRow=v+(ulong(first+j)*kvHeads+kvHead)*dv;\n"
+     "            #pragma clang loop unroll(full)\n"
+     "            for (uint t=0; t<4; ++t) {\n"
+     "                uint d=col+32*t;\n"
+     "                if (d<uint(dv)) acc[t]=fma(weight,valueRow[d],acc[t]);\n"
+     "            }\n"
+     "        }\n"
+     "    }\n"
+     "\n"
+     "    device float *dst=out+(ulong(query)*heads+head)*dv;\n"
+     "    if (groups==1) {\n"
+     "        #pragma clang loop unroll(full)\n"
+     "        for (uint t=0; t<4; ++t) {\n"
+     "            uint d=col+32*t;\n"
+     "            if (d<uint(dv)) dst[d]=acc[t]/mass;\n"
+     "        }\n"
+     "        return;\n"
+     "    }\n"
+     "    threadgroup float partials[8][128];\n"
+     "    threadgroup float peaks[8], masses[8];\n"
+     "    if (lane==0) { peaks[simd]=peak; masses[simd]=mass; }\n"
+     "    #pragma clang loop unroll(full)\n"
+     "    for (uint t=0; t<4; ++t) partials[simd][lane+32*t]=acc[t];\n"
+     "    threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+     "    if (simd!=0) return;\n"
+     "    float finalPeak=-INFINITY, finalMass=0.0f;\n"
+     "    for (ushort part=0; part<groups; ++part) finalPeak=max(finalPeak,peaks[part]);\n"
+     "    float values[4]={};\n"
+     "    for (ushort part=0; part<groups; ++part) {\n"
+     "        float weight=exp(peaks[part]-finalPeak);\n"
+     "        finalMass+=weight*masses[part];\n"
+     "        #pragma clang loop unroll(full)\n"
+     "        for (uint t=0; t<4; ++t) values[t]=fma(weight,partials[part][lane+32*t],values[t]);\n"
+     "    }\n"
+     "    #pragma clang loop unroll(full)\n"
+     "    for (uint t=0; t<4; ++t) {\n"
+     "        uint d=col+32*t;\n"
+     "        if (d<uint(dv)) dst[d]=values[t]/finalMass;\n"
+     "    }\n"
      "}\n";
 
 static id<MTLComputePipelineState> gMHADecode = nil;
 // Specialize fixed widths so the compiler can unroll the per-lane arrays
 // and keep narrow attention heads in registers.
+static id<MTLComputePipelineState> gMHARect = nil;
 static id<MTLComputePipelineState> gMHADecode32 = nil;
 static id<MTLComputePipelineState> gMHADecode64 = nil;
 static id<MTLComputePipelineState> gMHADecode128 = nil;
@@ -9619,6 +9702,8 @@ static int ensure_mha_decode(void) {
     if (fn == nil) return -11;
     gMHADecode = [gDevice newComputePipelineStateWithFunction:fn error:&err];
     if (gMHADecode == nil) return -12;
+    id<MTLFunction> rect = [lib newFunctionWithName:@"mha_rect_f32"];
+    if (rect != nil) gMHARect = [gDevice newComputePipelineStateWithFunction:rect error:&err];
     id<MTLFunction> fn32 = [lib newFunctionWithName:@"mha_decode32_f32"];
     if (fn32 != nil) gMHADecode32 = [gDevice newComputePipelineStateWithFunction:fn32 error:&err];
     id<MTLFunction> fn64 = [lib newFunctionWithName:@"mha_decode64_f32"];
@@ -9660,6 +9745,28 @@ int mtl_probe_pipeline_occupancy(int* out) {
     out[3] = gSplitKP1 ? (int)gSplitKP1.maxTotalThreadsPerThreadgroup : -1;
     out[4] = gSplitKP2 ? (int)gSplitKP2.maxTotalThreadsPerThreadgroup : -1;
     out[5] = gSplitKP1H ? (int)gSplitKP1H.maxTotalThreadsPerThreadgroup : -1;
+    return 0;
+}
+
+int mtl_recorder_mha_rect(void *rec, void *q, void *k, void *v, void *out,
+    int sq, int sk, int heads, int kvHeads, int dqk, int dv, int causal, int window, float scale, int barrierBefore) {
+    if (ensure_mha_decode() != 0 || !gMHARect || gMHARect.threadExecutionWidth != 32) return -5;
+    NSUInteger keyTiles = ((NSUInteger)sk + 31) / 32;
+    NSUInteger groups = MIN(keyTiles, MIN(gMHARect.maxTotalThreadsPerThreadgroup / 32, sq < 8 ? 8 : 4));
+    if (groups == 0) return -5;
+    if (barrierBefore) recorder_memory_barrier(rec);
+    int params[] = {sq, sk, heads, kvHeads, dqk, dv, causal, window};
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"mha.rect");
+    [enc setComputePipelineState:gMHARect];
+    [enc setBuffer:(__bridge id<MTLBuffer>)q offset:0 atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)k offset:0 atIndex:1];
+    [enc setBuffer:(__bridge id<MTLBuffer>)v offset:0 atIndex:2];
+    [enc setBuffer:(__bridge id<MTLBuffer>)out offset:0 atIndex:3];
+    [enc setBytes:params length:sizeof(params) atIndex:4];
+    [enc setBytes:&scale length:sizeof(scale) atIndex:5];
+    [enc dispatchThreadgroups:MTLSizeMake(heads, sq, ((NSUInteger)dv + 127) / 128)
+        threadsPerThreadgroup:MTLSizeMake(groups * 32, 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
     return 0;
 }
 
