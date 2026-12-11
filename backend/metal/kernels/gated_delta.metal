@@ -60,6 +60,26 @@ kernel void gated_delta_prepare128(
 
 constant bool saveFirstState [[function_constant(0)]];
 
+struct DeltaOutput {
+    uint heads, gateStride, gateOffset;
+    float epsilon;
+};
+
+// One SIMD group normalizes and gates a complete value head.
+kernel void gated_delta_output128(
+    device const float4 *input [[buffer(0)]], device const float *gate [[buffer(1)]],
+    device const float4 *gain [[buffer(2)]], device float4 *out [[buffer(3)]],
+    constant DeltaOutput &shape [[buffer(4)]],
+    uint2 group [[threadgroup_position_in_grid]], ushort lane [[thread_index_in_simdgroup]]) {
+    const uint offset = (group.y * shape.heads + group.x) * 32 + lane;
+    const uint gateIndex = group.y * shape.gateStride + shape.gateOffset + group.x * 128 + lane * 4;
+    const float4 value = input[offset];
+    const float rms = rsqrt(simd_sum(dot(value, value)) / 128.0f + shape.epsilon);
+    const float4 logits = float4(*(device const packed_float4 *)(gate + gateIndex));
+    const float4 sigmoid = 1.0f / (1.0f + exp(-logits));
+    out[offset] = ((value * rms) * gain[lane]) * sigmoid;
+}
+
 // Four SIMD lanes own one value row. Its 128 state coefficients stay in
 // registers while the entire chunk advances, including for single-token decode.
 kernel void gated_delta128(device const float4 *query [[buffer(0)]],

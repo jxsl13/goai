@@ -641,6 +641,75 @@ func TestPrepareGatedDelta128(t *testing.T) {
 	}
 }
 
+func TestGatedDeltaOutput128(t *testing.T) {
+	if !Available() {
+		t.Skip("no Metal device")
+	}
+	const width, heads, tokens, offset = 128, 3, 4, 5
+	const row, stride = heads * width, heads*width + offset + 2
+	const epsilon = 1e-6
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	upload := func(data []float32) *DeviceBuffer {
+		t.Helper()
+		b, err := NewDeviceBufferF32(data)
+		check(err)
+		t.Cleanup(b.Release)
+		return b
+	}
+	x, logits, gain := make([]float32, tokens*row+1), make([]float32, tokens*stride), make([]float32, width)
+	for i := range x {
+		x[i] = float32(math.Sin(float64(i) * .17))
+	}
+	for i := range logits {
+		logits[i] = 4 * float32(math.Cos(float64(i)*.07))
+	}
+	logits[offset], logits[offset+1] = -30, 30
+	for i := range gain {
+		gain[i] = 0.75 + float32(i)/256
+	}
+	const guard = -12345
+	x[len(x)-1] = guard
+	in, gate, w := upload(x), upload(logits), upload(gain)
+	out := upload(x)
+	r, err := NewRecorder()
+	check(err)
+	defer r.Free()
+	if err := r.GatedDeltaOutput128(in, gate, w, gate, tokens, heads, stride, offset, epsilon); err == nil {
+		t.Fatal("accepted gate and output alias")
+	}
+	check(r.GatedDeltaOutput128(in, gate, w, out, tokens, heads, stride, offset, epsilon))
+	check(r.GatedDeltaOutput128(in, gate, w, in, tokens, heads, stride, offset, epsilon))
+	check(r.Finish())
+	got, inPlace := make([]float32, len(x)), make([]float32, len(x))
+	check(out.DownloadF32(got))
+	check(in.DownloadF32(inPlace))
+	if !slices.Equal(got, inPlace) || got[len(got)-1] != guard {
+		t.Fatal("in-place output differs or a write passed the last active row")
+	}
+	for token := range tokens {
+		for h := range heads {
+			base := token*row + h*width
+			var squares float64
+			for _, value := range x[base:][:width] {
+				squares += float64(value * value)
+			}
+			scale := float32(1 / math.Sqrt(squares/width+epsilon))
+			for i, value := range x[base:][:width] {
+				logit := logits[token*stride+offset+h*width+i]
+				want := value * scale * gain[i] / (1 + float32(math.Exp(-float64(logit))))
+				if delta := math.Abs(float64(got[base+i] - want)); !(delta < 2e-6) {
+					t.Fatalf("token %d head %d value %d: got %g, want %g", token, h, i, got[base+i], want)
+				}
+			}
+		}
+	}
+}
+
 func BenchmarkGatedDeltaPair128(b *testing.B) {
 	if !Available() {
 		b.Skip("no Metal device")
