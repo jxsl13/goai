@@ -461,7 +461,7 @@ void mtl_set_splitk_perchunk(int n);
 void mtl_set_splitk_half(int on);
 void mtl_set_splitk_quad(int on);
 void mtl_set_splitk_fused(int on);
-void mtl_set_weight_cache(double max_gb);
+double mtl_set_weight_cache(double max_gb);
 void mtl_weight_cache_stats(int* hits, int* misses, double* bytes);
 void mtl_set_q4k_mm(int on);
 int mtl_recorder_dequant_qk(void* rec, void* wbuf, size_t weightOffset, void* oh, int K, int N, int qt);
