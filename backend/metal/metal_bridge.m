@@ -6703,13 +6703,15 @@ static BOOL encode_m2_matmul(void *rec, id<MTLBuffer> a, size_t aOff, id<MTLBuff
     if (!m2PrefillSource || m <= 0 || n <= 0 || k < 32 || bStride < n) return NO;
     size_t cells = (size_t)m * n;
     size_t aCells = (size_t)m * k, bCells = (size_t)(k - 1) * bStride + n;
-    if (cells > UINT32_MAX || aCells > UINT32_MAX || bCells > UINT32_MAX || cells * (size_t)k < (1u << 16)) return NO;
+    if (cells > UINT32_MAX || aCells > UINT32_MAX || bCells > UINT32_MAX) return NO;
     if (aOff > a.length || bOff > b.length || outOff > out.length ||
         (a.length - aOff) / sizeof(float) < aCells ||
         (b.length - bOff) / sizeof(float) < bCells ||
         (out.length - outOff) / sizeof(float) < cells) return NO;
 
-    if (m == 1 && !accumulate && k >= 512 && n >= 128 && n <= 256 && n % 4 == 0) {
+    // A few router columns fit a narrow matvec group for each input row.
+    bool smallBatch = m <= 8 && n <= 32;
+    if ((m == 1 || smallBatch) && !accumulate && k >= 512 && n <= 256 && n % 4 == 0) {
         static dispatch_once_t init;
         static id<MTLComputePipelineState> narrow;
         dispatch_once(&init, ^{
@@ -6724,11 +6726,12 @@ static BOOL encode_m2_matmul(void *rec, id<MTLBuffer> a, size_t aOff, id<MTLBuff
             [enc setBuffer:b offset:bOff atIndex:1];
             [enc setBuffer:out offset:outOff atIndex:2];
             [enc setBytes:shape length:sizeof(shape) atIndex:3];
-            [enc dispatchThreadgroups:MTLSizeMake(n / 4, 1, 1) threadsPerThreadgroup:MTLSizeMake(512, 1, 1)];
+            [enc dispatchThreadgroups:MTLSizeMake(n / 4, m, 1) threadsPerThreadgroup:MTLSizeMake(512, 1, 1)];
             recorder_end_compute_encoder(rec, enc);
             return YES;
         }
     }
+    if (cells * (size_t)k < (1u << 16)) return NO;
 
     // Wider fragments reuse each input tile across more products. For a
     // short column dimension, small fragments expose more independent rows.
