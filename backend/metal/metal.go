@@ -5194,7 +5194,8 @@ func (r *Recorder) MHAAt(q, k, v, o *DeviceBuffer, qOff, sq, sk, dm, heads, kvHe
 	return nil
 }
 
-// MHARect records attention with separate query/key and value head widths.
+// MHARect records float32 attention with separate query/key and value head widths.
+// The key and value buffers can use float32 or binary16 storage.
 func (r *Recorder) MHARect(q, k, v, out *DeviceBuffer, sq, sk, heads, kvHeads, dqk, dv, causal, window int, scale float32) error {
 	return r.mhaRect(q, k, v, out, sq, sk, heads, kvHeads, dqk, dv, 0, causal, window, scale)
 }
@@ -5204,9 +5205,12 @@ func (r *Recorder) mhaRect(q, k, v, out *DeviceBuffer, sq, sk, heads, kvHeads, d
 		return fmt.Errorf("metal: rectangular attention requires a live recorder")
 	}
 	for _, b := range [...]*DeviceBuffer{q, k, v, out} {
-		if b == nil || b.handle == nil || b.bytes != 4 {
-			return fmt.Errorf("metal: rectangular attention requires live f32 buffers")
+		if b == nil || b.handle == nil {
+			return fmt.Errorf("metal: rectangular attention requires live buffers")
 		}
+	}
+	if q.bytes != 4 || out.bytes != 4 || k.bytes != v.bytes || (k.bytes != 4 && k.bytes != 2) {
+		return fmt.Errorf("metal: rectangular attention needs f32 queries and output and matching f32 or f16 KV storage")
 	}
 	if sq < 1 || sk < 1 || heads < 1 || kvHeads < 1 || dqk < 1 || dv < 1 ||
 		heads%kvHeads != 0 || (causal != 0 && sq > sk) || window < 0 ||
@@ -5227,7 +5231,7 @@ func (r *Recorder) mhaRect(q, k, v, out *DeviceBuffer, sq, sk, heads, kvHeads, d
 	}
 	rc := C.mtl_recorder_mha_rect(r.handle, q.handle, k.handle, v.handle, out.handle,
 		C.int(sq), C.int(sk), C.int(heads), C.int(kvHeads), C.int(dqk), C.int(dv), C.int(valueStride),
-		boolToCInt(causal != 0), C.int(window), C.float(scale), r.takeBarrier())
+		boolToCInt(causal != 0), C.int(window), C.float(scale), boolToCInt(k.bytes == 2), r.takeBarrier())
 	runtime.KeepAlive([...]*DeviceBuffer{q, k, v, out})
 	if rc != 0 {
 		return fmt.Errorf("metal: Recorder rectangular attention failed (%d)", int(rc))
@@ -5347,8 +5351,11 @@ func (r *Recorder) prepareMLALatents(q, compressed, latent, weights, inv, querie
 	rows, heads, nope, rope, rank, pos int, posDiv float32,
 ) error {
 	buffers := [...]*DeviceBuffer{q, compressed, latent, weights, inv, queries, cache}
-	if err := r.checkMLABuffers(buffers[:]); err != nil {
+	if err := r.checkMLABuffers(buffers[:6]); err != nil {
 		return err
+	}
+	if cache == nil || cache.handle == nil || (cache.bytes != 4 && cache.bytes != 2) {
+		return fmt.Errorf("metal: MLA requires live f32 or f16 cache storage")
 	}
 	if rows < 1 || heads < 1 || nope < 1 || rope < 2 || rope%2 != 0 || rank < 1 || pos < 0 ||
 		pos > math.MaxInt32-rows || max(heads, nope, rope, rank) > math.MaxInt32 ||
@@ -5363,7 +5370,7 @@ func (r *Recorder) prepareMLALatents(q, compressed, latent, weights, inv, querie
 
 	rc := C.mtl_recorder_prepare_mla_latents(r.handle, q.handle, compressed.handle, latent.handle, weights.handle,
 		inv.handle, queries.handle, cache.handle, C.int(rows), C.int(heads), C.int(nope), C.int(rope),
-		C.int(rank), C.int(pos), C.float(posDiv), r.takeBarrier())
+		C.int(rank), C.int(pos), C.float(posDiv), boolToCInt(cache.bytes == 2), r.takeBarrier())
 	runtime.KeepAlive(buffers)
 	if rc != 0 {
 		return fmt.Errorf("metal: MLA latent preparation failed (%d)", int(rc))

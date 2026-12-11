@@ -2123,12 +2123,13 @@ func newDeepSeekV2Decoder(m *nlp.DeepSeekV2, ops backendOps) (*Decoder, error) {
 		return nil, err
 	}
 	mk := d.mkBuf(&err)
+	kv := d.mkKVBuf(mk, &err)
 	lin := d.mkLin(mk, ops, &err)
 	gateUp := d.gateUpBuilder(mk, ops, &err)
 
 	//perfscan:ignore PS3032 newDeepSeekV2Decoder block-upload, one-time model build
 	for layer, b := range m.Blocks {
-		gb := d.newMLABlock(mk, b.InputNorm, b.PostAttnNorm, b.KvANorm)
+		gb := d.newMLABlock(mk, kv, b.InputNorm, b.PostAttnNorm, b.KvANorm)
 		gb.wkvA, gb.wkvB, gb.wo = lin(b.WkvA), lin(b.WkvB), lin(b.Wo)
 		if b.Wq != nil {
 			gb.wq = lin(b.Wq)
@@ -2216,16 +2217,16 @@ func newDeepSeekV2Common(cfg nlp.DeepSeekV2Config, embedding *tensor.Tensor, hid
 	return d, nil
 }
 
-func (d *Decoder) newMLABlock(mk func([]float32) *bufSlot, attention, ffn, latent *nn.RMSNorm) block {
+func (d *Decoder) newMLABlock(mk func([]float32) *bufSlot, kv func(int) buffer, attention, ffn, latent *nn.RMSNorm) block {
 	b := block{
 		gAttn: mk(flat1D(attention.Gamma)).b, gFFN: mk(flat1D(ffn.Gamma)).b,
 		gKvA: mk(flat1D(latent.Gamma)).b,
 	}
 	if d.mlaCompact {
-		b.kC = mk(make([]float32, d.maxLen*(d.kvLoRA+d.qkRope))).b
+		b.kC = kv(d.maxLen * (d.kvLoRA + d.qkRope))
 	} else {
-		b.kC = mk(make([]float32, d.maxLen*d.h*d.qkHead)).b
-		b.vC = mk(make([]float32, d.maxLen*d.h*d.vHead)).b
+		b.kC = kv(d.maxLen * d.h * d.qkHead)
+		b.vC = kv(d.maxLen * d.h * d.vHead)
 	}
 	return b
 }

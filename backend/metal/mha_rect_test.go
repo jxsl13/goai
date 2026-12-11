@@ -104,13 +104,38 @@ func TestMetalSharedCacheAttention(t *testing.T) {
 
 	// Both calls use one command buffer and reuse the score scratch.
 	var checks []func()
-	for _, tc := range []struct{ sq, sk, heads, rank, rope int }{
-		{1, 1024, 16, 512, 64},
-		{3, 137, 3, 256, 24},
+	for _, tc := range []struct {
+		sq, sk, heads, rank, rope int
+		half                      bool
+	}{
+		{1, 1024, 16, 512, 64, false},
+		{3, 137, 3, 256, 24, false},
+		{1, 1024, 16, 512, 64, true},
 	} {
 		width := tc.rank + tc.rope
 		queries := bench.RandF32(tensor.Shape{tc.sq, tc.heads * width}, 13)
 		cache := bench.RandF32(tensor.Shape{tc.sk, width}, 17)
+		cacheBuffer := profileBuffer(t, cache.Storage().F32())
+		if tc.half {
+			half, err := metal.NewDeviceBufferF16Zeros(cache.Numel())
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(half.Release)
+			conversion, err := metal.NewRecorder()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conversion.Free()
+			if err := conversion.CopyF32ToF16(cacheBuffer, 0, half, 0, cache.Numel()); err != nil {
+				t.Fatal(err)
+			}
+			if err := conversion.Finish(); err != nil {
+				t.Fatal(err)
+			}
+			cacheBuffer = half
+			cache = cache.Cast(tensor.F16).Cast(tensor.F32)
+		}
 		values := tensor.New(tensor.F32, tensor.Shape{tc.sk, width})
 		for i := range tc.sk {
 			copy(values.Storage().F32()[i*width:][:tc.rank], cache.Storage().F32()[i*width:][:tc.rank])
@@ -127,7 +152,7 @@ func TestMetalSharedCacheAttention(t *testing.T) {
 		out := profileBuffer(t, output)
 		scale := float32(1 / math.Sqrt(float64(width)))
 		if err := shared.AttendMLALatents(profileBuffer(t, queries.Storage().F32()),
-			profileBuffer(t, cache.Storage().F32()), out, tc.sq, tc.sk, tc.heads, tc.rank, tc.rope, scale); err != nil {
+			cacheBuffer, out, tc.sq, tc.sk, tc.heads, tc.rank, tc.rope, scale); err != nil {
 			t.Fatal(err)
 		}
 		checks = append(checks, func() {
@@ -160,5 +185,53 @@ func TestMetalSharedCacheAttention(t *testing.T) {
 	}
 	for _, check := range checks {
 		check()
+	}
+}
+
+func TestMetalLatentProjection(t *testing.T) {
+	requireMetalProfile(t)
+	const rows, heads, rank, width = 2, 3, 513, 128
+	latent := bench.RandF32(tensor.Shape{rows * heads, rank}, 13).Storage().F32()
+	weights := bench.RandF32(tensor.Shape{heads * rank, width}, 17).Storage().F32()
+	const guard = -1234567
+	output := make([]float32, rows*heads*width+1)
+	output[len(output)-1] = guard
+	out := profileBuffer(t, output)
+	var profile backend.RecorderProfile
+	rec, err := (metal.Backend{}).NewDecodeProfilingRecorder(2, &profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rec.Free()
+	project := rec.(interface {
+		ProjectMLALatents(latent, weights, out gpudecode.Buffer, rows, heads, rank, width int) error
+	})
+	if err := project.ProjectMLALatents(profileBuffer(t, latent), profileBuffer(t, weights), out, rows, heads, rank, width); err != nil {
+		t.Fatal(err)
+	}
+	if err := rec.Finish(); err != nil {
+		t.Fatal(err)
+	}
+	if strings.HasPrefix(metal.DeviceName(), "Apple M2") &&
+		(len(profile.Events) != 1 || profile.Events[0].Label != "mla.latent.project.split") {
+		t.Fatalf("expected the split projection, got %v", profile.Events)
+	}
+	if err := out.DownloadF32(output); err != nil {
+		t.Fatal(err)
+	}
+	for row := range rows * heads {
+		head := row % heads
+		for col := range width {
+			var want float64
+			for i := range rank {
+				want += float64(latent[row*rank+i]) * float64(weights[(head*rank+i)*width+col])
+			}
+			if got := output[row*width+col]; !(math.Abs(float64(got)-want) <= 2e-5*max(1, math.Abs(want))) {
+				t.Fatalf("row %d column %d: Metal %g, CPU %g", row, col, got, want)
+			}
+		}
+	}
+	if output[len(output)-1] != guard {
+		t.Fatal("latent projection wrote past its output")
 	}
 }

@@ -99,10 +99,12 @@ func TestQuantDeepSeekV2MetalFromGGUF(t *testing.T) {
 			for _, tc := range []struct {
 				name    string
 				compact bool
+				storage kvStorage
 				open    func(*gguf.RawFileHandle, int) (*Decoder, error)
 			}{
-				{"Reconstructed", false, NewQuantDeepSeekV2MetalFromGGUF},
-				{"Latent", true, NewQuantDeepSeekV2LatentMetalFromGGUF},
+				{"Reconstructed", false, kvF32, NewQuantDeepSeekV2MetalFromGGUF},
+				{"Latent", true, kvF32, NewQuantDeepSeekV2LatentMetalFromGGUF},
+				{"LatentF16", true, kvF16, NewQuantDeepSeekV2F16LatentMetalFromGGUF},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					decoder, err := tc.open(raw, 16)
@@ -114,7 +116,7 @@ func TestQuantDeepSeekV2MetalFromGGUF(t *testing.T) {
 						decoder.mappedEmbed == nil || decoder.table != nil {
 						t.Fatal("expected context limit, a resident expert bank, and a mapped embedding")
 					}
-					if decoder.mlaCompact != tc.compact {
+					if decoder.mlaCompact != tc.compact || decoder.kvStorage != tc.storage {
 						t.Fatal("unexpected MLA cache mode")
 					}
 					if tc.compact {
@@ -123,10 +125,12 @@ func TestQuantDeepSeekV2MetalFromGGUF(t *testing.T) {
 							t.Fatal("compact attention must retain only the shared latent cache")
 						}
 						elements := 16 * (rank + rope)
-						if err := cache.kC.DownloadF32(make([]float32, elements)); err != nil {
-							t.Fatal(err)
+						cacheBuffer := cache.kC.(*metal.DeviceBuffer)
+						bytes := 4
+						if tc.storage == kvF16 {
+							bytes = 2
 						}
-						if err := cache.kC.DownloadF32(make([]float32, elements+1)); err == nil {
+						if cacheBuffer.ByteLen() != elements*bytes {
 							t.Fatal("latent cache retained more than one packed row per token")
 						}
 					}
