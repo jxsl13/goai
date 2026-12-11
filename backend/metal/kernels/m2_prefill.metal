@@ -85,11 +85,12 @@ inline float2 q4_scale_min(device const uchar *s, ushort band, float d, float dm
 
 inline float2 q6_pair(device const uchar *block, float d, ushort band, ushort part, ushort offset) {
     ushort quarter = band % 4;
-    uchar2 low = *(device const uchar2 *)(block + 64 * (band / 4) + 32 * (quarter % 2) + offset);
-    uchar2 high = *(device const uchar2 *)(block + 128 + 32 * (band / 4) + offset);
-    uchar2 q = ((low >> (4 * (quarter / 2))) & 15) | (((high >> (2 * quarter)) & 3) << 4);
+    ushort low = *(device const ushort *)(block + 64 * (band / 4) + 32 * (quarter % 2) + offset);
+    ushort high = *(device const ushort *)(block + 128 + 32 * (band / 4) + offset);
+    // Decode both values with one word mask while keeping each result in its byte.
+    ushort q = ((low >> (4 * (quarter / 2))) & 0x0f0f) | (((high >> (2 * quarter)) & 0x0303) << 4);
     float scale = d * ((device const char *)(block + 192))[2 * band + part / 2];
-    return scale * float2(short2(q) - 32);
+    return scale * float2(int(q & 255) - 32, int(q >> 8) - 32);
 }
 
 kernel void qk_projection_matrix(device const float2 *x [[buffer(0)]],
