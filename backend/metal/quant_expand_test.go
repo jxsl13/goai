@@ -3,6 +3,7 @@
 package metal_test
 
 import (
+	"fmt"
 	"math"
 	"slices"
 	"testing"
@@ -95,6 +96,97 @@ func TestMetalExpandQuantizedPrefill(t *testing.T) {
 				if !slices.Equal(eager.Storage().F32(), output[:m*n]) {
 					t.Fatal("eager and recorded prefills differ")
 				}
+			}
+		})
+	}
+}
+
+func roundedQuantProjectionReference(t *testing.T, input *tensor.Tensor, raw []byte, qt gguf.QuantType, n, k int) *tensor.Tensor {
+	t.Helper()
+	dense, err := gguf.Dequantize(raw, qt, n*k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	matrix, err := dense.Cast(tensor.F16).Cast(tensor.F32).Reshape(tensor.Shape{n, k})
+	if err != nil {
+		t.Fatal(err)
+	}
+	transposed, err := matrix.Transpose(0, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cpu, ok := backend.Get(backend.CPU)
+	if !ok {
+		t.Fatal("CPU backend unavailable")
+	}
+	rounded := input.Cast(tensor.F16).Cast(tensor.F32)
+	result, err := backend.Execute(backend.NewContext().WithBackend(cpu), backend.OpMatMul, []*tensor.Tensor{rounded, transposed}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return result[0]
+}
+
+func TestMetalQ5KMediumPrefill(t *testing.T) {
+	if metal.DeviceName() != "Apple M2 Pro" {
+		t.Skip("requires M2 Pro")
+	}
+	requireMetalProfile(t)
+
+	const k, n = 512, 257
+	weights := tensor.FromFloat64(tensor.Shape{n, k}, qmRand(n*k, 13))
+	raw, err := gguf.Quantize(weights, gguf.Q5_K)
+	if err != nil {
+		t.Fatal(err)
+	}
+	weight, err := (metal.Backend{}).UploadQuant(raw, uint32(gguf.Q5_K), n, k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = weight.Close() })
+
+	for _, m := range []int{9, 16, 31, 49, 64} {
+		t.Run(fmt.Sprint(m), func(t *testing.T) {
+			input := tensor.New(tensor.F32, tensor.Shape{m, k})
+			for i, value := range qmRand(m*k, 27) {
+				input.Storage().F32()[i] = float32(value / 16)
+			}
+			want := roundedQuantProjectionReference(t, input, raw, gguf.Q5_K, n, k).Storage().F32()
+			const guard = -123456
+			output := make([]float32, m*n+1)
+			output[m*n] = guard
+			x, y := profileBuffer(t, input.Storage().F32()), profileBuffer(t, output)
+
+			rec, err := metal.NewProfilingRecorder(8)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rec.Free()
+			if err := rec.QMatMulResident(x, weight.(*metal.ResidentQWeight), y, m); err != nil {
+				t.Fatal(err)
+			}
+			if err := rec.Finish(); err != nil {
+				t.Fatal(err)
+			}
+			profile, err := rec.Profile()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.ContainsFunc(profile.Events, func(event backend.RecorderProfileEvent) bool {
+				return event.Label == "qmatmul.q5_k.matrix"
+			}) {
+				t.Fatalf("missing Q5_K matrix projection: %v", profile.Events)
+			}
+			if err := y.DownloadF32(output); err != nil {
+				t.Fatal(err)
+			}
+			for i, value := range want {
+				if delta := math.Abs(float64(output[i] - value)); !(delta <= 2e-5*max(1, math.Abs(float64(value)))) {
+					t.Fatalf("value %d: Metal %g, CPU %g", i, output[i], value)
+				}
+			}
+			if output[m*n] != guard {
+				t.Fatal("projection wrote past its output")
 			}
 		})
 	}

@@ -6775,7 +6775,7 @@ static bool encode_short_quant_matrix(void *rec, id<MTLCommandBuffer> cmd, id<MT
     bool q5 = qt == 13;
     bool q6 = qt == 14;
     if (q4 || q5 || q6) {
-        if (![gDevice.name isEqualToString:@"Apple M2 Pro"] || m < 2 || m > 8)
+        if (![gDevice.name isEqualToString:@"Apple M2 Pro"] || m < 2 || m > (q5 ? 64 : 8))
             return false;
         // The small expert down projection benefits with two inputs.
         // Three rows amortize packing for wide output and FFN projections.
@@ -6801,11 +6801,11 @@ static bool encode_short_quant_matrix(void *rec, id<MTLCommandBuffer> cmd, id<MT
     }
 
     uint16_t tiles = (m + 7) / 8;
-    bool half = tiles > 2;
+    bool half = q5 ? tiles > 1 : tiles > 2;
     if (half && (!rec || !dense_quant_prefill_eligible(m, k, n, qt))) return false;
-    unsigned kind = qt == 8 ? tiles - 1 : 8 + qt - 12;
-    static dispatch_once_t packInit, projectInit[11];
-    static id<MTLComputePipelineState> pack, projects[11];
+    unsigned kind = q4 ? 8 : q6 ? 9 : (q5 ? 10 : 0) + tiles - 1;
+    static dispatch_once_t packInit, projectInit[18];
+    static id<MTLComputePipelineState> pack, projects[18];
     dispatch_once(&packInit, ^{
         id<MTLFunction> fn = [m2_prefill_library() newFunctionWithName:@"pack_quant_projection"];
         if (fn) pack = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
@@ -6817,7 +6817,8 @@ static bool encode_short_quant_matrix(void *rec, id<MTLCommandBuffer> cmd, id<MT
             uint16_t quant = qt;
             MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
             [values setConstantValue:&quant type:MTLDataTypeUShort atIndex:15];
-            fn = [lib newFunctionWithName:@"qk_projection_matrix" constantValues:values error:NULL];
+            [values setConstantValue:&tiles type:MTLDataTypeUShort atIndex:0];
+            fn = [lib newFunctionWithName:(half ? @"qk_projection_half_matrix" : @"qk_projection_matrix") constantValues:values error:NULL];
         } else {
             MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
             [values setConstantValue:&tiles type:MTLDataTypeUShort atIndex:0];
