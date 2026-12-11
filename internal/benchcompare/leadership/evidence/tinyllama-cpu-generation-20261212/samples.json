@@ -1,0 +1,70 @@
+{
+  "prefix_tokens": 128,
+  "decode_steps": 32,
+  "workers": 8,
+  "llama_cpp_build": 13171,
+  "go_version": "go version go1.27.5 darwin/arm64",
+  "goai_commit": "e3f72e6a98272fe9a96758b90c595a788cc0dae4",
+  "pairs": [
+    {
+      "goai": {
+        "prefill_tok_s": 617.8473196040784,
+        "decode_tok_s": 108.3071419115939
+      },
+      "llama_cpp": {
+        "prefill_tok_s": 719.247,
+        "decode_tok_s": 141.524
+      }
+    },
+    {
+      "goai": {
+        "prefill_tok_s": 633.9370671668153,
+        "decode_tok_s": 106.39227426050039
+      },
+      "llama_cpp": {
+        "prefill_tok_s": 719.404,
+        "decode_tok_s": 141.914
+      }
+    },
+    {
+      "goai": {
+        "prefill_tok_s": 640.3522383456465,
+        "decode_tok_s": 107.85740926719185
+      },
+      "llama_cpp": {
+        "prefill_tok_s": 718.007,
+        "decode_tok_s": 142.163
+      }
+    },
+    {
+      "goai": {
+        "prefill_tok_s": 629.1364343188925,
+        "decode_tok_s": 108.42758554358619
+      },
+      "llama_cpp": {
+        "prefill_tok_s": 719.217,
+        "decode_tok_s": 141.576
+      }
+    },
+    {
+      "goai": {
+        "prefill_tok_s": 633.0054017296507,
+        "decode_tok_s": 108.93687730997144
+      },
+      "llama_cpp": {
+        "prefill_tok_s": 717.827,
+        "decode_tok_s": 142.549
+      }
+    },
+    {
+      "goai": {
+        "prefill_tok_s": 631.3469647279238,
+        "decode_tok_s": 105.66792302292315
+      },
+      "llama_cpp": {
+        "prefill_tok_s": 720.2,
+        "decode_tok_s": 141.787
+      }
+    }
+  ]
+}
