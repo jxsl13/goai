@@ -106,17 +106,34 @@ func (m *QuantMixtral) DecodeStep(ctx *backend.Context, cache *MixtralCache, tok
 			return nil, err
 		}
 	}
-	if x, err = m.Norm.Forward(ctx, x); err != nil {
-		return nil, err
-	}
-	return m.Out.Forward(ctx, x)
+	return m.logitsFromHidden(ctx, x)
 }
 
-// Generate autoregressively decodes up to maxNew tokens after the prompt on the
-// quantized model, using the KV-cache (each step is one token with sparse top-k expert
-// evaluation, not a full re-forward), and returns prompt+new. The sampler s selects
-// each token (Greedy() for deterministic argmax). Stops at the context limit. The same
-// shape as [QuantLlama.Generate].
+// prefillLastLogits processes the full prompt and projects only its final row.
+func (m *QuantMixtral) prefillLastLogits(ctx *backend.Context, cache *MixtralCache, prompt []int, maxNew int) (*tensor.Tensor, error) {
+	var captureKV func(int, *tensor.Tensor, *tensor.Tensor)
+	if cache != nil {
+		rows := len(prompt)
+		capacity := rows + min(maxNew-1, m.Config.Ctx-rows-1)
+		captureKV = func(layer int, k, v *tensor.Tensor) {
+			cache.K[layer], cache.V[layer] = cache.bufs.appendKVWithCapacity(cache.K, cache.V, layer, k, v, capacity)
+		}
+	}
+	hidden, err := m.forwardHidden(ctx, prompt, captureKV)
+	if err != nil {
+		return nil, err
+	}
+	last, err := hidden.Slice(0, len(prompt)-1, len(prompt))
+	if err != nil {
+		return nil, err
+	}
+	return m.logitsFromHidden(ctx, last)
+}
+
+// Generate fills the KV cache from the prompt, then samples up to maxNew tokens
+// with cached decoding. It returns the prompt and sampled tokens and stops at
+// the context limit or an EOS token. [WithBackend] selects the backend for both
+// phases.
 func (m *QuantMixtral) Generate(prompt []int, maxNew int, s TokenSampler, opts ...GenerateOption) ([]int, error) {
 	var gc genConfig
 	for _, o := range opts {
@@ -126,25 +143,49 @@ func (m *QuantMixtral) Generate(prompt []int, maxNew int, s TokenSampler, opts .
 		return nil, fmt.Errorf("nlp: Generate needs a non-empty prompt")
 	}
 	ctx := backend.NewContext()
-	cache := m.NewCache()
+	if gc.be != nil {
+		ctx = ctx.WithBackend(gc.be)
+	}
+	pos := len(prompt)
+	batched := pos > 1
+	if ctx.Backend.Name() == backend.CPU {
+		// Grouped prefill pays off once enough rows amortize its setup and
+		// each expert is expected to see more than two tokens on average.
+		batched = pos >= 32 && pos*m.Config.TopK > 2*m.Config.Experts
+	}
+	var cache *MixtralCache
+	if !batched || maxNew > 1 && pos+1 < m.Config.Ctx {
+		cache = m.NewCache()
+	}
 	out := append([]int(nil), prompt...)
 	var logits *tensor.Tensor
-	pos := 0
-	for _, tok := range prompt {
-		l, err := m.DecodeStep(ctx, cache, tok, pos)
-		if err != nil {
-			return nil, err
+	var err error
+	if batched {
+		logits, err = m.prefillLastLogits(ctx, cache, prompt, maxNew)
+	} else {
+		for i, token := range prompt {
+			logits, err = m.DecodeStep(ctx, cache, token, i)
+			if err != nil {
+				break
+			}
 		}
-		logits = l
-		pos++
 	}
-	for range maxNew {
+	if err != nil {
+		return nil, err
+	}
+	for generated := range maxNew {
 		if pos >= m.Config.Ctx {
 			break
 		}
 		next := sampleToken(s, logits, out)
 		out = append(out, next)
 		if gc.stopEOS(next, s) {
+			break
+		}
+		if generated+1 == maxNew || pos+1 == m.Config.Ctx {
+			if next < 0 || next >= m.Config.Vocab {
+				return nil, fmt.Errorf("nlp: token %d outside vocab %d", next, m.Config.Vocab)
+			}
 			break
 		}
 		l, err := m.DecodeStep(ctx, cache, next, pos)

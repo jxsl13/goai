@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -217,6 +218,7 @@ func TestQuantMixtralFromGGUF(t *testing.T) {
 // smoke-checks the sparse decode loop end-to-end.
 func TestQuantMixtralDecodeMatchesForward(t *testing.T) {
 	m := newQuantTestMixtral()
+	m.Config.Ctx = 64
 	raw := quantMixtralGGUFBytes(t, m)
 	rf, err := gguf.ReadRaw(bytes.NewReader(raw))
 	if err != nil {
@@ -227,7 +229,10 @@ func TestQuantMixtralDecodeMatchesForward(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer q.Close()
-	prompt := []int{1, 3, 2, 5, 4, 8}
+	prompt := make([]int, 36)
+	for i := range prompt {
+		prompt[i] = 1 + (i*7)%11
+	}
 	full, err := q.Forward(backend.NewContext(), prompt)
 	if err != nil {
 		t.Fatal(err)
@@ -255,12 +260,30 @@ func TestQuantMixtralDecodeMatchesForward(t *testing.T) {
 	}
 	t.Logf("decode-vs-Forward max rel diff: %.3e", maxRel)
 
-	out, err := q.Generate([]int{1, 2}, 3, nlp.Greedy())
-	if err != nil {
-		t.Fatal(err)
+	wantGenerated := slices.Clone(prompt)
+	for range 3 {
+		next := 0
+		for j := 1; j < vocab; j++ {
+			if last.AtF64(0, j) > last.AtF64(0, next) {
+				next = j
+			}
+		}
+		pos := len(wantGenerated)
+		wantGenerated = append(wantGenerated, next)
+		last, err = q.DecodeStep(ctx, cache, next, pos)
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
-	if len(out) != 5 {
-		t.Errorf("Generate returned %d tokens, want 5", len(out))
+	for _, count := range []int{1, 3} {
+		out, err := q.Generate(prompt, count, nlp.Greedy())
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := wantGenerated[:len(prompt)+count]
+		if !slices.Equal(out, want) {
+			t.Errorf("batched prefill generation = %v, token-by-token generation = %v", out, want)
+		}
 	}
 }
 
