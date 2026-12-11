@@ -13,16 +13,26 @@ import (
 	"github.com/jxsl13/goai/tensor"
 )
 
-func TestQ4KShortBatchWithoutExpandedWeights(t *testing.T) {
+func TestKQuantShortBatchWithoutExpandedWeights(t *testing.T) {
 	if DeviceName() != "Apple M2 Pro" || !RecorderProfilingAvailable() {
 		t.Skip("requires M2 Pro Metal profiling")
 	}
 	SetWeightCacheGB(0)
 	t.Cleanup(func() { SetWeightCacheGB(4) })
 
-	const k, n, rows = 512, 2049, 8
-	raw := mixedQGroupRaw(qtQ4_K, n, k, 19)
-	weight, err := (Backend{}).UploadQuant(raw, qtQ4_K, n, k)
+	t.Run("Q4_K", func(t *testing.T) {
+		testKQuantShortBatch(t, gguf.Q4_K, 512, 2, "qmatmul.q4_k.matrix")
+	})
+	t.Run("Q6_K", func(t *testing.T) {
+		testKQuantShortBatch(t, gguf.Q6_K, 768, 3, "qmatmul.q6_k.matrix")
+	})
+}
+
+func testKQuantShortBatch(t *testing.T, quant gguf.QuantType, k, minRows int, label string) {
+	t.Helper()
+	const n, rows = 2049, 8
+	raw := mixedQGroupRaw(uint32(quant), n, k, 19)
+	weight, err := (Backend{}).UploadQuant(raw, uint32(quant), n, k)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,7 +47,7 @@ func TestQ4KShortBatchWithoutExpandedWeights(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer x.Release()
-	ref, err := gguf.QMatMul(tensor.WrapFloat32(tensor.Shape{rows, k}, input), raw, gguf.Q4_K, n, k)
+	ref, err := gguf.QMatMul(tensor.WrapFloat32(tensor.Shape{rows, k}, input), raw, quant, n, k)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,9 +84,9 @@ func TestQ4KShortBatchWithoutExpandedWeights(t *testing.T) {
 				t.Fatal(err)
 			}
 			matrix := slices.ContainsFunc(profile.Events, func(e backend.RecorderProfileEvent) bool {
-				return e.Label == "qmatmul.q4_k.matrix"
+				return e.Label == label
 			})
-			if matrix != (m >= 2) {
+			if matrix != (m >= minRows) {
 				t.Fatalf("M=%d matrix path=%t, events %v", m, matrix, profile.Events)
 			}
 			for i, value := range got[:m*n] {
