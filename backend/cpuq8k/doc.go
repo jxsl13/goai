@@ -1,4 +1,4 @@
-// Package cpuq8k supplies an opt-in CPU backend for Q4_K and Q6_K
+// Package cpuq8k supplies a native CPU backend for Q4_K and Q6_K
 // projections with block-quantized activations. On supported CPUs it packs
 // groups of four output rows and uses NEON or AVX2 to quantize activations
 // and evaluate integer dot products. Supported x86 CPUs additionally use
@@ -20,8 +20,8 @@
 //
 // In plain terms, the model can spend more memory preparing its weights to
 // decode one token at a time more quickly. Rounding activations to eight bits
-// can change logits and generated tokens. On supported Apple CPUs, the q8ki8mm
-// build tag enables packed integer projections starting at two input rows.
+// can change logits and generated tokens. On supported Apple CPUs, I8MM
+// accelerates packed integer projections starting at two input rows.
 //
 // Further reading includes the GGML K-quant layouts and the Arm Architecture
 // Reference Manual's Advanced SIMD dot-product instructions.

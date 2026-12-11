@@ -6,7 +6,6 @@ import (
 	"math"
 	"simd/archsimd"
 	"sync"
-	"unsafe"
 )
 
 const tileF32 = 32
@@ -16,12 +15,6 @@ const tileF32 = 32
 //
 //go:noescape
 func TileF32(apack, bpack, c *float32, k, ldc int)
-
-func alignF32(values []float32, n int) []float32 {
-	address := uintptr(unsafe.Pointer(&values[0]))
-	offset := int(-address&255) / 4
-	return values[offset:][:n]
-}
 
 type dequantizedF32Scratch struct {
 	weights []float32

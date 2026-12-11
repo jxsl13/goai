@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"reflect"
 	"sync"
 
 	"github.com/jxsl13/goai/backend"
@@ -23,34 +24,34 @@ type QuantLinear struct {
 	In     int            // input features (the weight's inner dimension K)
 	Out    int            // output features (the weight's outer dimension N)
 
-	// lazy device-resident weight cache: on the first Forward, if the active backend can hold the
-	// weight resident (backend.ResidentQuantMatMuler), it is uploaded once and reused across every
-	// subsequent call — the decode-loop perf lever (§T154). Never populated when there is no such
-	// backend; freed by Close.
-	resOnce sync.Once
-	res     backend.ResidentWeight
+	// Each backend can prepare its own resident weight once. Close releases all
+	// handles after callers finish using the layer.
+	resMu  sync.RWMutex
+	res    map[backend.Backend]backend.ResidentWeight
+	closed bool
 }
 
 // Forward computes y[M,Out] = x[M,In] · dequant(W)ᵀ. It prefers the active backend's accelerated
 // quantized matmul, falling back to the CPU path when the backend does not implement one or does
 // not accelerate this quant type — so the same call transparently runs on GPU or CPU. A real
 // (non-"unsupported") accelerator error propagates rather than being masked by the fallback.
-func (q *QuantLinear) Forward(_ *backend.Context, x *tensor.Tensor) (*tensor.Tensor, error) {
-	return q.forwardOn(nil, x)
+func (q *QuantLinear) Forward(ctx *backend.Context, x *tensor.Tensor) (*tensor.Tensor, error) {
+	return q.forwardOn(quantProjectionBackend(ctx), x)
 }
 
-// forwardOn uses one backend for the resident attempt and any per-call fallback.
-// A nil backend resolves the application preference after checking the input.
+func quantProjectionBackend(ctx *backend.Context) backend.Backend {
+	if ctx != nil && ctx.Backend != nil {
+		return ctx.Backend
+	}
+	return backend.Default()
+}
+
 func (q *QuantLinear) forwardOn(b backend.Backend, x *tensor.Tensor) (*tensor.Tensor, error) {
 	if x.Ndim() != 2 || x.Shape()[1] != q.In {
 		return nil, fmt.Errorf("nn: QuantLinear x must be [M,%d], got %v", q.In, x.Shape())
 	}
-	if b == nil {
-		b = backend.Default()
-	}
-	q.prepareResident(b)
-	if q.res != nil {
-		return q.res.QMatMul(asF32(x))
+	if w := q.prepareResident(b); w != nil {
+		return w.QMatMul(asF32(x))
 	}
 	if qm, ok := b.(backend.QuantMatMuler); ok {
 		y, err := qm.QMatMul(asF32(x), q.Weight, uint32(q.QT), q.Out, q.In)
@@ -65,15 +66,34 @@ func (q *QuantLinear) forwardOn(b backend.Backend, x *tensor.Tensor) (*tensor.Te
 	return gguf.QMatMul(x, q.Weight, q.QT, q.Out, q.In)
 }
 
-func (q *QuantLinear) prepareResident(b backend.Backend) {
-	// Once: try to make the weight device-resident (uploaded a single time). Reused every call after.
-	q.resOnce.Do(func() {
-		if rb, ok := b.(backend.ResidentQuantMatMuler); ok {
-			if rw, err := rb.UploadQuant(q.Weight, uint32(q.QT), q.Out, q.In); err == nil {
-				q.res = rw
-			}
-		}
-	})
+func (q *QuantLinear) prepareResident(b backend.Backend) backend.ResidentWeight {
+	rb, ok := b.(backend.ResidentQuantMatMuler)
+	if !ok || !reflect.ValueOf(b).Comparable() {
+		return nil
+	}
+	q.resMu.RLock()
+	w, seen := q.res[b]
+	q.resMu.RUnlock()
+	if seen {
+		return w
+	}
+	q.resMu.Lock()
+	defer q.resMu.Unlock()
+	if q.closed {
+		return nil
+	}
+	if w, seen := q.res[b]; seen {
+		return w
+	}
+	w, err := rb.UploadQuant(q.Weight, uint32(q.QT), q.Out, q.In)
+	if err != nil {
+		w = nil
+	}
+	if q.res == nil {
+		q.res = make(map[backend.Backend]backend.ResidentWeight)
+	}
+	q.res[b] = w
+	return w
 }
 
 // TryResidentBF16Group runs two or three independent BF16 projections
@@ -104,7 +124,7 @@ func tryResidentProjectionGroup(ctx *backend.Context, x *tensor.Tensor, name bac
 		return outs, false, nil
 	}
 	if b == nil {
-		b = backend.Default()
+		b = ctx.Backend
 	}
 	grouper, ok := b.(backend.ResidentQuantMatMulGrouper)
 	if !ok || b.Name() != name {
@@ -129,8 +149,7 @@ func tryResidentProjectionGroup(ctx *backend.Context, x *tensor.Tensor, name bac
 	}
 	var resident [3]backend.ResidentWeight
 	for i, weight := range weights {
-		weight.prepareResident(b)
-		resident[i] = weight.res
+		resident[i] = weight.prepareResident(b)
 		if resident[i] == nil {
 			return outs, false, nil
 		}
@@ -159,8 +178,7 @@ func ResidentBF16ProjectionsFinite(x *tensor.Tensor, weights ...*QuantLinear) bo
 		if w == nil || w.QT != gguf.BF16 || w.In != k {
 			return false
 		}
-		w.prepareResident(b)
-		bound, ok := w.res.(interface {
+		bound, ok := w.prepareResident(b).(interface {
 			CanBoundF32Projection(maxInput float64, inputs, outputs int) bool
 		})
 		if !ok || !bound.CanBoundF32Projection(maxInput, w.In, w.Out) {
@@ -170,15 +188,22 @@ func ResidentBF16ProjectionsFinite(x *tensor.Tensor, weights ...*QuantLinear) bo
 	return len(weights) > 0
 }
 
-// Close frees the device-resident weight buffer if one was uploaded. Idempotent; after Close the
-// next Forward runs the per-call path again (no re-upload attempt, the once already fired).
+// Close releases the resident weights. Call it after concurrent forwards have
+// finished. It is idempotent and subsequent calls to Forward use the per-call path.
 func (q *QuantLinear) Close() error {
-	if q.res != nil {
-		err := q.res.Close()
-		q.res = nil
-		return err
+	q.resMu.Lock()
+	defer q.resMu.Unlock()
+	q.closed = true
+	var err error
+	for _, w := range q.res {
+		if w != nil {
+			if closeErr := w.Close(); err == nil {
+				err = closeErr
+			}
+		}
 	}
-	return nil
+	q.res = nil
+	return err
 }
 
 // asF32 returns x as a contiguous F32 tensor (the accelerator quantized-matmul kernels are

@@ -1,4 +1,4 @@
-//go:build q8k && cgo && (arm64 || amd64) && (darwin || linux) && (!linux || !amd64 || !q8kamx)
+//go:build cgo && (arm64 || amd64) && (darwin || linux) && (!linux || !amd64 || !q8kamx)
 
 package cpuq8k
 

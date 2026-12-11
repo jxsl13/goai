@@ -9,8 +9,7 @@ import (
 	"github.com/jxsl13/goai/tensor"
 )
 
-// Two projections loaded on a previous backend may share the same scratch
-// buffer. Its results must be consumed serially on the ordinary path.
+// Simulate a backend handle that owns its output storage.
 type reusedRowHandle struct{ scratch *tensor.Tensor }
 
 func (h *reusedRowHandle) QMatMul(*tensor.Tensor) (*tensor.Tensor, error) { return h.scratch, nil }
@@ -25,7 +24,7 @@ func (b rowResidentBackend) UploadQuant([]byte, uint32, int, int) (backend.Resid
 	return b.handle, nil
 }
 
-func TestQuantMoERowSkipsBoundProjections(t *testing.T) {
+func TestQuantMoERowIgnoresForeignResidentWeights(t *testing.T) {
 	old := backend.Preference()
 	backend.SetPreference(backend.CPU, backend.Ref)
 	t.Cleanup(func() { backend.SetPreference(old...) })
@@ -35,7 +34,9 @@ func TestQuantMoERowSkipsBoundProjections(t *testing.T) {
 	foreign := rowResidentBackend{ctx.Backend, &reusedRowHandle{x}}
 	for _, field := range []string{"gate", "up", "down"} {
 		t.Run(field, func(t *testing.T) {
-			linear := func() *QuantLinear { return &QuantLinear{In: 256, Out: 256, QT: gguf.Q8_0} }
+			linear := func() *QuantLinear {
+				return &QuantLinear{In: 256, Out: 256, QT: gguf.Q8_0, Weight: make([]byte, 256*8*34)}
+			}
 			expert := &QuantSwiGLU{Gate: linear(), Up: linear(), Down: linear()}
 			switch field {
 			case "gate":
@@ -47,9 +48,27 @@ func TestQuantMoERowSkipsBoundProjections(t *testing.T) {
 			}
 			t.Cleanup(func() { expert.Close() })
 			y, used, err := TryQuantMoERow(ctx, x, logits, []*QuantSwiGLU{expert, expert}, 2)
-			if used || err != nil || y != nil {
+			if !used || err != nil || y == nil {
 				t.Fatalf("bound %s: got output %v, used %v, err %v", field, y != nil, used, err)
 			}
 		})
+	}
+}
+
+func TestQuantLinearUsesContextResidentWeight(t *testing.T) {
+	ctx := backend.NewContext()
+	x := tensor.New(tensor.F32, tensor.Shape{1, 256})
+	a := tensor.New(tensor.F32, tensor.Shape{1, 4})
+	b := tensor.New(tensor.F32, tensor.Shape{1, 4})
+	linear := &QuantLinear{In: 256, Out: 4, QT: gguf.Q8_0}
+	t.Cleanup(func() { linear.Close() })
+	first := rowResidentBackend{ctx.Backend, &reusedRowHandle{a}}
+	second := rowResidentBackend{ctx.Backend, &reusedRowHandle{b}}
+	for _, provider := range []rowResidentBackend{first, second, first} {
+		want := provider.handle.scratch
+		got, err := linear.Forward(ctx.WithBackend(provider), x)
+		if got != want || err != nil {
+			t.Fatalf("got %p, want %p, err %v", got, want, err)
+		}
 	}
 }

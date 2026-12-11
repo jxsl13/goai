@@ -19,7 +19,7 @@ type QuantSwiGLU struct {
 // Forward computes SwiGLU(x): SiLU(x·gate) ⊙ (x·up), projected down. x is [seq, dim] (f32 for
 // the accelerator path).
 func (s *QuantSwiGLU) Forward(ctx *backend.Context, x *tensor.Tensor) (*tensor.Tensor, error) {
-	return s.forwardOn(ctx, x, backend.Default())
+	return s.forwardOn(ctx, x, quantProjectionBackend(ctx))
 }
 
 func (s *QuantSwiGLU) pairedQ4K(ctx *backend.Context, x *tensor.Tensor, projectionBackend backend.Backend) bool {
@@ -54,8 +54,7 @@ func (s *QuantSwiGLU) forwardOn(ctx *backend.Context, x *tensor.Tensor, projecti
 	if err != nil {
 		return nil, err
 	}
-	// QuantLinear projections execute on the registered default backend. In
-	// eager mode that backend may consume the private gate projection in place:
+	// In eager mode the projection backend may consume the private gate in place:
 	// no public input aliases it, and the product is used exactly once by Down.
 	// Recording retains the explicit ops so autograd observes the established
 	// graph. A different context backend also retains the explicit route.

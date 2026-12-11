@@ -1,4 +1,4 @@
-//go:build q8k && cgo && q8ki8mm && (darwin || linux)
+//go:build cgo && (darwin || linux)
 
 package cpuq8k
 
@@ -25,43 +25,63 @@ import (
 
 var i8mmBatchAvailable = C.q8k_has_i8mm() != 0
 
+const maxI8MMRows = 512
+
 func supportsI8MMPrefillRows(rows int) bool {
 	minRows := 16
 	if runtime.GOOS == "darwin" {
 		minRows = 2
 	}
-	return i8mmBatchAvailable && rows >= minRows && rows <= 512
+	return i8mmBatchAvailable && rows >= minRows && rows <= maxI8MMRows
 }
 
 var i8mmInputPool = sync.Pool{New: func() any { return new([]int8) }}
 
 func (w *weight) tryI8MMBatch(x *tensor.Tensor) *tensor.Tensor {
 	rows := x.Shape()[0]
-	if !supportsI8MMPrefillRows(rows) {
+	if !supportsI8MMPrefillRows(min(rows, maxI8MMRows)) {
 		return nil
 	}
+	out := tensor.New(tensor.F32, tensor.Shape{rows, w.rows})
+	dst := out.Storage().F32()
+	chunks := 1 + (rows-1)/maxI8MMRows
+	per, extra := rows/chunks, rows%chunks
+	for i := range chunks {
+		start := i*per + min(i, extra)
+		end := (i+1)*per + min(i+1, extra)
+		tile := x
+		if chunks > 1 {
+			tile, _ = x.Slice(0, start, end)
+		}
+		if !w.projectI8MM(tile, dst[start*w.rows:end*w.rows]) {
+			return nil
+		}
+	}
+	return out
+}
+
+func (w *weight) projectI8MM(x *tensor.Tensor, dst []float32) bool {
 	input, ok := prepareI8MMActivation(x)
 	if !ok {
-		return nil
+		return false
 	}
 	defer input.release()
 	act, packed := *input.activation, input.packed
+	rows := x.Shape()[0]
 	blocks := w.cols / 256
-	out := tensor.New(tensor.F32, tensor.Shape{rows, w.rows})
-	dst := out.Storage().F32()
 	tiles := w.rows / 4
 	workers := min(tiles, runtime.GOMAXPROCS(0), parallel.Workers())
-	// The native team amortizes wakeups across short Apple prefill projections.
-	if runtime.GOOS == "darwin" && rows <= shortI8MMPrefillRows && w.pool != nil &&
+	// The native team amortizes wakeups across Apple prefill projections.
+	if runtime.GOOS == "darwin" && rows <= groupedI8MMPrefillRows && w.pool != nil &&
 		w.pool.runI8MM(w, act, packed, dst, tiles, blocks, rows, workers) {
-		return out
+		return true
 	}
 	parallel.Rows(workers, func(lo, hi int) {
 		begin, end := lo*tiles/workers, hi*tiles/workers
 		C.q8k_matmat_i8mm(w.six, (*C.uint8_t)(&w.packed[begin*w.tileBytes]), &act[0],
 			(*C.int8_t)(&packed[0]), (*C.float)(&dst[begin*4]), C.int(end-begin), C.int(blocks), C.int(rows), C.int(w.rows))
 	})
-	return out
+	return true
 }
 
 type i8mmActivation struct {

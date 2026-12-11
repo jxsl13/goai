@@ -234,35 +234,33 @@ On ARM64, Go 1.27.4 with `GOEXPERIMENT=simd` enables the packed resident BF16 pa
 
 ### CPU decoding with Q8_K activations
 
-For single-token Q4_K and Q6_K inference, build with cgo and `-tags q8k` on macOS or Linux. The optional backend uses AVX2, FMA and F16C on amd64 or NEON dot products and FP16 on arm64. Import the root GoAI package and set the process-wide preference before using the model. Quantized layers select their resident weight backend on first use.
+Import the root GoAI package to register the tuned host backend on macOS and Linux cgo builds. `QuantLlama.Generate` and `QuantLlama.NewDecoder(nil)` select it for supported K-quantized models when available on a CPU or Apple Metal host. It uses AVX2, FMA and F16C on amd64 or NEON dot products and FP16 on arm64. To select a backend explicitly, pass `WithBackend` to `Generate` or a context to `NewDecoder`.
 
 ```go
 b, ok := backend.Get(backend.CPUQ8K)
 if !ok {
 	return fmt.Errorf("Q8_K CPU backend unavailable")
 }
-backend.SetPreference(b.Name(), backend.CPU)
-ctx := backend.NewContext().WithBackend(b)
+tokens, err := model.Generate(prompt, maxNew, nlp.Greedy(), nlp.WithBackend(b))
 ```
 
 Packing requires an output row count divisible by four and complete input blocks of 256 weights. Each resident handle owns its packed snapshot and reconstructs the original GGUF layout lazily for fallback calls. The packed layout costs 592 bytes per four Q4_K blocks. Four Q6_K blocks occupy 840 bytes on NEON and AVX-512 VNNI/VL/BW CPUs, or 1,096 bytes on the AVX2 fallback. Each block contains 256 weights. Close the model to release the prepared storage. Activations are rounded to eight bits per block, which can change logits and token choices. Other formats use the existing CPU computation.
 
-On Linux amd64, build with cgo and `-tags 'q8k q8kamx'` to extend the Q8_K
+On Linux amd64, build with cgo and `-tags q8kamx` to extend the Q8_K
 activation path to prefill on CPUs with AMX INT8 and AVX-512 VNNI. The path
 covers batches of 16 to 512 tokens and requires the output
 width to be divisible by 16. The kernel requests permission for AMX tile data
 from Linux. Other batches, unavailable AMX support, and activations that cannot
 be quantized use the existing CPU computation.
 
-On Linux arm64 or Apple Silicon with I8MM, build with cgo and `-tags 'q8k q8ki8mm'` to use
-Q8_K activations for Q4_K and Q6_K prefill. The path covers 16–512 tokens on
-Linux and 4–512 tokens on Apple Silicon.
+On Linux arm64 or Apple Silicon with I8MM, cgo builds use Q8_K activations for
+Q4_K and Q6_K prefill. The path starts at 16 tokens on Linux and two tokens on
+Apple Silicon. Longer prompts use activation tiles of at most 512 rows.
 
-On Apple M2, build with cgo, `GOEXPERIMENT=simd`, and `-tags 'q8k amxhalf'`
-to use half-operand AMX for eligible prompt projections and Q8_K activations
-for single-token decoding with the same CPUQ8K backend.
-With both `q8ki8mm` and `amxhalf` enabled, eligible prompts of up to
-32 tokens use I8MM. Longer prompts use half AMX.
+On physical Apple M2 systems, macOS cgo builds use half-operand AMX with
+float32 accumulation for eligible projections above 32 prompt tokens.
+Single-token decoding uses Q8_K activations, and short prompt batches use
+I8MM when available.
 
 Large CPUQ8K projections reuse native workers across weight handles. The caller computes a range of output rows, and workers poll for up to 400 µs between projections before parking. The pool observes `GOMAXPROCS`, the logical CPU count and, on Apple silicon, the performance-core count reported by macOS. On M2 Pro a single group uses at most the core count per performance L2 cache. Overlapping projections share available helpers. When independent callers fill the CPU limit, the Go row scheduler handles the busy period. An unshared projection restores native dispatch. Closing the last handle retires the workers.
 

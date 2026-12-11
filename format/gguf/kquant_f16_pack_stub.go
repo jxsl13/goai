@@ -1,4 +1,4 @@
-//go:build !darwin || !arm64 || !goexperiment.simd || !amxhalf
+//go:build !darwin || !arm64 || !cgo
 
 package gguf
 

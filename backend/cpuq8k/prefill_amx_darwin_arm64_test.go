@@ -1,4 +1,4 @@
-//go:build q8k && cgo && goexperiment.simd && amxhalf
+//go:build cgo
 
 package cpuq8k_test
 

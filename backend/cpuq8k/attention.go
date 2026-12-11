@@ -1,4 +1,4 @@
-//go:build q8k && cgo && (arm64 || amd64) && (darwin || linux)
+//go:build cgo && (arm64 || amd64) && (darwin || linux)
 
 package cpuq8k
 
@@ -13,6 +13,21 @@ import (
 func (p provider) attention(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs) ([]*tensor.Tensor, error) {
 	p.parkForAttention(in, attrs)
 	return p.mha(ctx.WithBackend(p.cpu), in, attrs)
+}
+
+func (p provider) NewAppendOnlyAttention(dtype tensor.Dtype) (backend.Kernel, bool) {
+	b, ok := p.cpu.(backend.AppendOnlyAttentionBackend)
+	if !ok {
+		return nil, false
+	}
+	kernel, ok := b.NewAppendOnlyAttention(dtype)
+	if !ok {
+		return nil, false
+	}
+	return func(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs) ([]*tensor.Tensor, error) {
+		p.parkForAttention(in, attrs)
+		return kernel(ctx.WithBackend(p.cpu), in, attrs)
+	}, true
 }
 
 // BeforeRoutedKernel yields the projection cores when an explicit CPU

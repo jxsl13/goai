@@ -17,6 +17,36 @@ func (m *QuantLlama) NewCache() *LlamaCache {
 
 type quantDecodeAttention func(q, k, v *tensor.Tensor, attrs backend.AttnAttrs) (*tensor.Tensor, error)
 
+func (m *QuantLlama) newDecodeContext() *backend.Context {
+	ctx := backend.NewContext()
+	switch ctx.Backend.Name() {
+	case backend.CPU, backend.Metal:
+		// The host-resident engine handles the whole eager decode path,
+		// including the single-row projections in K-quantized models.
+		if len(m.Blocks) > 0 && m.Blocks[0].Wq != nil && groupedQKVQuant(m.Blocks[0].Wq.QT) {
+			if b, ok := backend.Get(backend.CPUQ8K); ok {
+				return ctx.WithBackend(b)
+			}
+		}
+	}
+	return ctx
+}
+
+func (m *QuantLlama) appendOnlyAttention(ctx *backend.Context) []quantDecodeAttention {
+	var kernels []quantDecodeAttention
+	for i := range m.Blocks {
+		k := ctx.NewAppendOnlyAttention(tensor.F32)
+		if k == nil {
+			return nil
+		}
+		if kernels == nil {
+			kernels = make([]quantDecodeAttention, len(m.Blocks))
+		}
+		kernels[i] = k
+	}
+	return kernels
+}
+
 // NewDecoder returns an eager token decoder owning one sequence. Positions
 // start at zero and advance after a successful call. The model can be
 // shared across independent decoders; call each decoder sequentially.
@@ -29,26 +59,12 @@ type quantDecodeAttention func(q, k, v *tensor.Tensor, attrs backend.AttnAttrs) 
 // kernel and recording contexts use the ordinary attention path.
 func (m *QuantLlama) NewDecoder(ctx *backend.Context) func(token int) (*tensor.Tensor, error) {
 	if ctx == nil {
-		ctx = backend.NewContext()
+		ctx = m.newDecodeContext()
 	} else {
 		ctx = ctx.WithBackend(ctx.Backend)
 	}
 	cache := m.NewCache()
-	var kernels []quantDecodeAttention
-	prepare := func() {
-		for i := range m.Blocks {
-			k := ctx.NewAppendOnlyAttention(tensor.F32)
-			if k == nil {
-				kernels = nil
-				return
-			}
-			if kernels == nil {
-				kernels = make([]quantDecodeAttention, len(m.Blocks))
-			}
-			kernels[i] = k
-		}
-	}
-	prepare()
+	kernels := m.appendOnlyAttention(ctx)
 	pos := 0
 	return func(token int) (*tensor.Tensor, error) {
 		logits, err := m.decodeStep(ctx, cache, token, pos, kernels)
@@ -57,7 +73,7 @@ func (m *QuantLlama) NewDecoder(ctx *backend.Context) func(token int) (*tensor.T
 				if rollbackErr := cache.truncate(pos); rollbackErr != nil {
 					return nil, fmt.Errorf("nlp: decode failed (%w), rollback: %w", err, rollbackErr)
 				}
-				prepare()
+				kernels = m.appendOnlyAttention(ctx)
 			}
 			return nil, err
 		}
@@ -223,7 +239,8 @@ func (m *QuantLlama) prefillLastLogits(ctx *backend.Context, cache *LlamaCache, 
 // stops at the context limit. Use [Greedy] for deterministic argmax sampling.
 //
 // [WithEOS] also stops after including a stop token. [WithBackend] selects the backend
-// for prompt processing and subsequent decode steps.
+// for prompt processing and subsequent decode steps. The default eager route
+// uses CPUQ8K for K-quantized models when available on a CPU or Apple Metal host.
 func (m *QuantLlama) Generate(prompt []int, maxNew int, s TokenSampler, opts ...GenerateOption) ([]int, error) {
 	var gc genConfig
 	for _, o := range opts {
@@ -232,20 +249,24 @@ func (m *QuantLlama) Generate(prompt []int, maxNew int, s TokenSampler, opts ...
 	if len(prompt) == 0 {
 		return nil, fmt.Errorf("nlp: Generate needs a non-empty prompt")
 	}
-	ctx := backend.NewContext()
+	var ctx *backend.Context
 	if gc.be != nil {
-		ctx = ctx.WithBackend(gc.be)
+		ctx = backend.NewContext().WithBackend(gc.be)
+	} else {
+		ctx = m.newDecodeContext()
 	}
 	pos := len(prompt)
 	var cache *LlamaCache
+	var kernels []quantDecodeAttention
 	if pos == 1 || maxNew > 1 && pos+1 < m.Config.Ctx {
 		cache = m.NewCache()
+		kernels = m.appendOnlyAttention(ctx)
 	}
 	out := append([]int(nil), prompt...)
 	var logits *tensor.Tensor
 	var err error
 	if pos == 1 {
-		logits, err = m.DecodeStep(ctx, cache, prompt[0], 0)
+		logits, err = m.decodeStep(ctx, cache, prompt[0], 0, kernels)
 	} else {
 		logits, err = m.prefillLastLogits(ctx, cache, prompt, maxNew)
 	}
@@ -269,7 +290,7 @@ func (m *QuantLlama) Generate(prompt []int, maxNew int, s TokenSampler, opts ...
 			}
 			break
 		}
-		l, err := m.DecodeStep(ctx, cache, next, pos)
+		l, err := m.decodeStep(ctx, cache, next, pos, kernels)
 		if err != nil {
 			return nil, err
 		}

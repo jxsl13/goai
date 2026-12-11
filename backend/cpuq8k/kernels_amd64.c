@@ -1,4 +1,4 @@
-//go:build q8k && cgo && (darwin || linux)
+//go:build cgo && (darwin || linux)
 
 #include "x86_helpers.h"
 #include <stddef.h>

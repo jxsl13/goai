@@ -68,6 +68,12 @@ func alignBF16AMXF64(values []float64, align int) []float64 {
 	return values[offset:]
 }
 
+func alignF32(values []float32, n int) []float32 {
+	address := uintptr(unsafe.Pointer(&values[0]))
+	offset := int(-address&255) / 4
+	return values[offset:][:n]
+}
+
 // MinKQuantRows is the smallest prompt sent to the AMX K-quant dispatcher.
 const MinKQuantRows = 16
 
