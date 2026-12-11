@@ -16,7 +16,7 @@ func TestGatherRowsF32(t *testing.T) {
 	const rows, width = 3, 256
 	ids := []int{2, 0, 2, 1}
 	for _, ggType := range []uint32{
-		tF32, tF16, tBF16, tQ8_0, tQ4_0, tQ4_1, tQ2_K, tQ3_K, tQ4_K, tQ5_K, tQ6_K,
+		tF32, tF16, tBF16, tQ8_0, tQ4_0, tQ4_1, tQ5_0, tQ5_1, tQ2_K, tQ3_K, tQ4_K, tQ5_K, tQ6_K,
 		tIQ2_XXS, tIQ2_XS, tIQ2_S, tIQ3_XXS, tIQ3_S, tIQ4_NL, tIQ4_XS, tIQ1_S, tIQ1_M,
 		tMXFP4, tQ1_0, tTQ1_0, tTQ2_0,
 	} {

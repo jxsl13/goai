@@ -25,6 +25,7 @@ func TestMappedDecodeProjection(t *testing.T) {
 		qt   gguf.QuantType
 		k, n int
 	}{{gguf.Q4_K, 768, 521}, {gguf.Q6_K, 768, 521}, {gguf.Q8_0, 768, 521},
+		{gguf.Q5_0, 768, 521}, {gguf.Q5_1, 768, 521},
 		{gguf.BF16, 515, 521}, {gguf.BF16, 2048, 65}} {
 		qt, k, n := shape.qt, shape.k, shape.n
 		t.Run(fmt.Sprintf("%v/%dx%d", qt, k, n), func(t *testing.T) {
@@ -123,7 +124,7 @@ func TestMappedDecodeProjection(t *testing.T) {
 					if !slices.Equal(project(mapped, false), want) {
 						t.Fatal("mapped projection differs from uploaded weights")
 					}
-					if qt == gguf.BF16 && rows == 3 {
+					if (qt == gguf.BF16 || qt == gguf.Q5_0 || qt == gguf.Q5_1) && rows == 3 {
 						input := tensor.WrapFloat32(tensor.Shape{rows, k}, inputs[:rows*k])
 						host, err := gguf.QMatMul(input, raw.Tensors["output.weight"].Data, qt, n, k)
 						if err != nil {
@@ -131,7 +132,7 @@ func TestMappedDecodeProjection(t *testing.T) {
 						}
 						for i, value := range host.Storage().F32() {
 							if delta := math.Abs(float64(want[i] - value)); !(delta < 2e-5*(1+math.Abs(float64(value)))) {
-								t.Fatalf("BF16 result[%d] = %g, CPU = %g", i, want[i], value)
+								t.Fatalf("result[%d] = %g, CPU = %g", i, want[i], value)
 							}
 						}
 					}

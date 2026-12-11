@@ -33,7 +33,8 @@ func (w *mappedDecodeWeight) Close() error {
 	return nil
 }
 
-// MapDecodeWeight maps a Q4_K, Q6_K, Q8_0 or BF16 projection from GGUF.
+// MapDecodeWeight maps Metal-supported Q4_K, Q6_K, Q5_0, Q5_1, Q8_0 and
+// BF16 projections from GGUF.
 // Keep model open until the weight and its recorded work are released.
 func (Backend) MapDecodeWeight(model *gguf.RawFileHandle, name string) (gpudecode.Weight, error) {
 	if model == nil || model.RawFile == nil {
@@ -41,7 +42,7 @@ func (Backend) MapDecodeWeight(model *gguf.RawFileHandle, name string) (gpudecod
 	}
 	w := model.Tensors[name]
 	if len(w.Shape) != 2 || w.Shape[0] <= 0 || w.Shape[1] <= 0 || w.Shape[0] > math.MaxInt32 || w.Shape[1] > math.MaxInt32 ||
-		(w.GGType != qtQ4_K && w.GGType != qtQ6_K && w.GGType != qtQ8_0 && w.GGType != qtBF16) ||
+		(w.GGType != qtQ4_K && w.GGType != qtQ6_K && w.GGType != qtQ5_0 && w.GGType != qtQ5_1 && w.GGType != qtQ8_0 && w.GGType != qtBF16) ||
 		w.GatherRowsF32(nil, nil) != nil {
 		return nil, backend.ErrQuantUnsupported
 	}

@@ -90,6 +90,8 @@ func Quantize(t *tensor.Tensor, qt QuantType) ([]byte, error) {
 		return quantizeQ4_0(x), nil
 	case Q4_1:
 		return quantizeQ4_1(x), nil
+	case Q5_0, Q5_1:
+		return quantizeQ5(x, qt == Q5_1), nil
 	case Q2_K:
 		return quantizeQ2_K(x), nil
 	case Q3_K:
@@ -132,6 +134,10 @@ func Dequantize(data []byte, qt QuantType, n int) (*tensor.Tensor, error) {
 		return dequantQ4_0(tensor.Shape{n}, data)
 	case Q4_1:
 		return dequantQ4_1(tensor.Shape{n}, data)
+	case Q5_0, Q5_1:
+		t := tensor.New(tensor.F32, tensor.Shape{n})
+		dequantQ5Into(t.Storage().F32(), data, qt == Q5_1)
+		return t, nil
 	case Q2_K:
 		return dequantQ2_K(tensor.Shape{n}, data)
 	case Q3_K:

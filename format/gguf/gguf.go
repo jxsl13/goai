@@ -85,6 +85,8 @@ const (
 	tF16  = 1
 	tQ4_0 = 2
 	tQ4_1 = 3
+	tQ5_0 = 6
+	tQ5_1 = 7
 	tQ8_0 = 8
 	tQ2_K = 10 // k-quant super-block, asymmetric affine 2-bit (§R104)
 	tQ3_K = 11 // k-quant super-block, symmetric 3-bit + high-bit plane (§R103)
@@ -843,6 +845,10 @@ func decodeTensor(ti tensorInfo, data []byte) (*tensor.Tensor, error) {
 		return dequantQ4_0(ti.shape, raw)
 	case tQ4_1:
 		return dequantQ4_1(ti.shape, raw)
+	case tQ5_0, tQ5_1:
+		t := tensor.New(tensor.F32, ti.shape)
+		dequantQ5Into(t.Storage().F32(), raw, ti.ggType == tQ5_1)
+		return t, nil
 	case tQ2_K:
 		return dequantQ2_K(ti.shape, raw)
 	case tQ3_K:
@@ -912,6 +918,15 @@ func byteSize(ggType uint32, n int) (int, error) {
 			return 0, fmt.Errorf("Q4_1 numel %d not multiple of %d", n, blockElems)
 		}
 		return n / blockElems * q41BlockSize, nil // f16 scale + f16 minimum + 16 nibble-bytes
+	case tQ5_0, tQ5_1:
+		if n%blockElems != 0 {
+			return 0, fmt.Errorf("GGUF type %d numel %d not multiple of %d", ggType, n, blockElems)
+		}
+		size := q50BlockSize
+		if ggType == tQ5_1 {
+			size = q51BlockSize
+		}
+		return n / blockElems * size, nil
 	case tTQ1_0:
 		if n%tq1BlockElems != 0 {
 			return 0, fmt.Errorf("TQ1_0 numel %d not multiple of %d", n, tq1BlockElems)

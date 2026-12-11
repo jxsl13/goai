@@ -3978,6 +3978,10 @@ static int ensure_qmatmul_q3k(void);
 static int ensure_qmatmul_q4k(void);
 static int ensure_qmatmul_q5k(void);
 static int ensure_qmatmul_q6k(void);
+static id<MTLComputePipelineState> quant_legacy_q5_pipeline(int qt);
+static bool dense_quant_prefill_eligible(int m, int k, int n, int qt);
+static bool encode_expanded_quant_f16(void *rec, id<MTLBuffer> x, id<MTLBuffer> weights, NSUInteger offset,
+    id<MTLBuffer> out, int m, int k, int n, int qt);
 static int q4_0_cooperative_enabled(void);
 static int q8_0_cooperative_enabled(void);
 static int q2k_cooperative_enabled(void);
@@ -5581,6 +5585,8 @@ int mtl_qmatmul_resident(const float* X, void* wbuf, float* O, int M, int K, int
     switch (qtype) {
         case 2:  if (ensure_qmatmul_q4_0() != 0) return -6; cooperative = M <= gCoopMaxM && q4_0_cooperative_enabled(); coopRows = 4; pipe = cooperative ? gQMatMulQ4_0Cooperative : gQMatMulQ4_0; break;
         case 3:  if (ensure_qmatmul_q4_1() != 0) return -6; cooperative = M <= gCoopMaxM && q4_1_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulQ4_1Cooperative : gQMatMulQ4_1; break;
+        case 6:
+        case 7:  pipe = quant_legacy_q5_pipeline(qtype); if (!pipe) return -6; cooperative = 1; break;
         case 8:  if (ensure_qmatmul_q8()  != 0) return -6; cooperative = M <= gCoopMaxM && q8_0_cooperative_enabled(); coopRows = 2; pipe = gQMatMulQ8;  break;
         case 10: if (ensure_qmatmul_q2k() != 0) return -6; cooperative = M <= gCoopMaxM && q2k_cooperative_enabled(); coopRows = 2; pipe = cooperative ? q2k_cooperative_pipeline(M, K, N) : gQMatMulQ2K; break;
         case 11: if (ensure_qmatmul_q3k() != 0) return -6; cooperative = M <= gCoopMaxM && q3k_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulQ3KCooperative : gQMatMulQ3K; break;
@@ -5615,7 +5621,9 @@ int mtl_qmatmul_resident(const float* X, void* wbuf, float* O, int M, int K, int
 
         id<MTLCommandBuffer> cmd = [gQueue commandBuffer];
         if (cmd == nil) return -3;
-        if (qtype != 8 || !cooperative || !encode_short_quant_matrix(NULL, cmd, xb, wb, 0, ob, M, K, N, 8)) {
+        bool expanded = (qtype == 6 || qtype == 7) && dense_quant_prefill_eligible(M, K, N, qtype) &&
+            encode_expanded_quant_f16((__bridge void *)cmd, xb, wb, 0, ob, M, K, N, qtype);
+        if (!expanded && (qtype != 8 || !cooperative || !encode_short_quant_matrix(NULL, cmd, xb, wb, 0, ob, M, K, N, 8))) {
             if (qtype == 8 && cooperative) pipe = q8_cooperative_pipeline(M, K, N, &gridRows);
             id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
             [enc setComputePipelineState:pipe];
@@ -6342,24 +6350,51 @@ void mtl_set_quant_expand_source(const char *source, size_t length) {
     quantExpandSource = [[NSString alloc] initWithBytes:source length:length encoding:NSUTF8StringEncoding];
 }
 
+static id<MTLLibrary> quant_expand_library(void) {
+    static dispatch_once_t init;
+    static id<MTLLibrary> library;
+    dispatch_once(&init, ^{
+        library = [gDevice newLibraryWithSource:quantExpandSource options:nil error:NULL];
+    });
+    return library;
+}
+
+static id<MTLComputePipelineState> quant_legacy_q5_pipeline(int qt) {
+    static dispatch_once_t init[2];
+    static id<MTLComputePipelineState> pipelines[2];
+    int index = qt - 6;
+    dispatch_once(&init[index], ^{
+        uint16_t format = qt;
+        MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
+        [values setConstantValue:&format type:MTLDataTypeUShort atIndex:0];
+        id<MTLFunction> fn = [quant_expand_library() newFunctionWithName:@"quant_legacy_q5_matvec" constantValues:values error:NULL];
+        id<MTLComputePipelineState> pipe = fn ? [gDevice newComputePipelineStateWithFunction:fn error:NULL] : nil;
+        if (pipe.threadExecutionWidth == 32 && pipe.maxTotalThreadsPerThreadgroup >= 64) pipelines[index] = pipe;
+    });
+    return pipelines[index];
+}
+
 static id<MTLComputePipelineState> quant_expand_f16_pipeline(int qt) {
     if (qt == 12 || qt == 14) {
         if (ensure_q4k_f16() != 0) return nil;
         return qt == 12 ? gDequantQ4KH : gDequantQ6KH;
     }
-    if (qt != 2 && qt != 8 && qt != 13) return nil;
-    static dispatch_once_t initLibrary, initPipeline[3];
-    static id<MTLLibrary> library;
-    static id<MTLComputePipelineState> pipelines[3];
-    dispatch_once(&initLibrary, ^{
-        library = [gDevice newLibraryWithSource:quantExpandSource options:nil error:NULL];
-    });
-    int index = qt == 2 ? 0 : (qt == 8 ? 1 : 2);
+    int index;
+    switch (qt) {
+        case 2: index = 0; break;
+        case 6: index = 1; break;
+        case 7: index = 2; break;
+        case 8: index = 3; break;
+        case 13: index = 4; break;
+        default: return nil;
+    }
+    static dispatch_once_t initPipeline[5];
+    static id<MTLComputePipelineState> pipelines[5];
     dispatch_once(&initPipeline[index], ^{
         uint16_t format = qt;
         MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
         [values setConstantValue:&format type:MTLDataTypeUShort atIndex:0];
-        id<MTLFunction> fn = [library newFunctionWithName:@"quant_expand_f16" constantValues:values error:NULL];
+        id<MTLFunction> fn = [quant_expand_library() newFunctionWithName:@"quant_expand_f16" constantValues:values error:NULL];
         if (fn) pipelines[index] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
     return pipelines[index];
@@ -6870,7 +6905,8 @@ static bool encode_expanded_quant_f16(void *rec, id<MTLBuffer> x, id<MTLBuffer> 
 
     recorder_memory_barrier(rec);
     if (needsFill) {
-        NSString *label = qt == 2 ? @"dequant.q4_0.f16" : qt == 8 ? @"dequant.q8_0.f16" :
+        NSString *label = qt == 2 ? @"dequant.q4_0.f16" : qt == 6 ? @"dequant.q5_0.f16" :
+            qt == 7 ? @"dequant.q5_1.f16" : qt == 8 ? @"dequant.q8_0.f16" :
             qt == 13 ? @"dequant.q5_k.f16" : qt == 14 ? @"dequant.q6_k.f16" : @"dequant.q4_k.f16";
         recorder_dequant_f16_weight(rec, expand, weights, offset, dense, k, n, n, 0, label);
         if (entry) wcache_recorded_fill(cmd, entry);
@@ -6957,6 +6993,11 @@ static int gDQGemmF16Enabled = 1;
 static int gDQGemmF16MaxM = 64;
 void mtl_set_q4k_dq_gemm_f16(int on) { gDQGemmF16Enabled = on ? 1 : 0; }
 void mtl_set_q4k_dq_gemm_f16_max_m(int m) { gDQGemmF16MaxM = m; }
+
+static bool dense_quant_prefill_eligible(int m, int k, int n, int qt) {
+    bool prompt = qt == 8 ? m >= 16 : (qt == 2 || qt == 6 || qt == 7 || qt == 13) && m >= 8;
+    return prompt && (size_t)k * n >= (1u << 16) && gDQGemmF16Enabled;
+}
 
 // q4k_dq_gemm_f16_eligible: Q4_K only (Q6_K keeps the f32 expansion), and only while the GEMM is
 // bandwidth-bound. Above gDQGemmF16MaxM the f32 path is faster, so this must NOT widen.
@@ -7443,6 +7484,8 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
     switch (qtype) {
         case 2:  if (ensure_qmatmul_q4_0() != 0) return -6; profileLabel = @"qmatmul.q4_0"; cooperative = M <= gCoopMaxM && q4_0_cooperative_enabled(); coopRows = 4; pipe = cooperative ? gQMatMulQ4_0Cooperative : gQMatMulQ4_0; break;
         case 3:  if (ensure_qmatmul_q4_1() != 0) return -6; profileLabel = @"qmatmul.q4_1"; cooperative = M <= gCoopMaxM && q4_1_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulQ4_1Cooperative : gQMatMulQ4_1; break;
+        case 6:
+        case 7:  pipe = quant_legacy_q5_pipeline(qtype); if (!pipe) return -6; cooperative = 1; profileLabel = qtype == 6 ? @"qmatmul.q5_0" : @"qmatmul.q5_1"; break;
         case 8:  if (ensure_qmatmul_q8()  != 0) return -6; profileLabel = @"qmatmul.q8_0"; cooperative = M <= gCoopMaxM && q8_0_cooperative_enabled(); coopRows = 2; pipe = gQMatMulQ8; break;
         case 10: if (ensure_qmatmul_q2k() != 0) return -6; profileLabel = @"qmatmul.q2_k"; cooperative = M <= gCoopMaxM && q2k_cooperative_enabled(); coopRows = 2; pipe = cooperative ? q2k_cooperative_pipeline(M, K, N) : gQMatMulQ2K; break;
         case 11: if (ensure_qmatmul_q3k() != 0) return -6; profileLabel = @"qmatmul.q3_k"; cooperative = M <= gCoopMaxM && q3k_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulQ3KCooperative : gQMatMulQ3K; break;
@@ -7476,8 +7519,7 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
     }
     // Keep the batched Q8_0 GEMV for short windows. The scalar Q4_0 and
     // Q5_K routes already benefit from expanding the weights at eight rows.
-    bool expandPrompt = qtype == 8 ? M >= 16 : (qtype == 2 || qtype == 13) && M >= 8;
-    if (expandPrompt && (size_t)K * N >= (1u << 16) && gDQGemmF16Enabled &&
+    if (dense_quant_prefill_eligible(M, K, N, qtype) &&
         encode_expanded_quant_f16(rec, xb, wb, weightOffset, ob, M, K, N, qtype)) return 0;
     if ((qtype == 12 || qtype == 14) && cooperative && encode_short_quant_matrix(rec, nil, xb, wb, weightOffset, ob, M, K, N, qtype)) return 0;
     // Prompt-processing path: expand the weight once into scratch, then a dense GEMM.

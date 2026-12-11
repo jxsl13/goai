@@ -21,6 +21,8 @@ const (
 	Q8_0    QuantType = tQ8_0    // 8-bit: f16 block scale + 32 int8 quants
 	Q4_0    QuantType = tQ4_0    // 4-bit: f16 block scale + 32 nibbles, offset −8
 	Q4_1    QuantType = tQ4_1    // 4-bit: f16 affine scale + minimum + 32 unsigned nibbles
+	Q5_0    QuantType = tQ5_0    // 5-bit: f16 scale + 32 codes with offset -16
+	Q5_1    QuantType = tQ5_1    // 5-bit: f16 scale and minimum + 32 unsigned codes
 	Q2_K    QuantType = tQ2_K    // 2-bit k-quant: asymmetric affine 256-element super-block (§R104)
 	Q3_K    QuantType = tQ3_K    // 3-bit k-quant: symmetric 256-element super-block (§R103)
 	Q4_K    QuantType = tQ4_K    // 4-bit k-quant: 256-element affine super-block (§R100)
