@@ -7,6 +7,57 @@ struct DeltaShape {
     uint valueHeads;
 };
 
+struct DeltaPreparation {
+    uint keyHeads, valueHeads, taps, qkvStride;
+};
+
+// Each SIMD group prepares one head. All token rows read the same
+// immutable prefix, so speculative pairs can be prepared in parallel.
+kernel void gated_delta_prepare128(
+    device const float4 *qkv [[buffer(0)]], device const float *betaAlpha [[buffer(1)]],
+    device const float4 *filters [[buffer(2)]], device const float4 *history [[buffer(3)]],
+    device const float *timeBias [[buffer(4)]], device const float *rate [[buffer(5)]],
+    device float4 *q [[buffer(6)]], device float4 *k [[buffer(7)]], device float4 *v [[buffer(8)]],
+    device float *decay [[buffer(9)]], device float *beta [[buffer(10)]],
+    constant DeltaPreparation &shape [[buffer(11)]],
+    uint2 group [[threadgroup_position_in_grid]], ushort lane [[thread_index_in_simdgroup]]) {
+    const uint head = group.x, token = group.y;
+    const uint qkHeads = 2 * shape.keyHeads, dataHeads = qkHeads + shape.valueHeads;
+    if (head == dataHeads) {
+        const uint base = 2 * token * shape.valueHeads;
+        for (uint h = lane; h < shape.valueHeads; h += 32) {
+            const float alpha = betaAlpha[base + shape.valueHeads + h] + timeBias[h];
+            const float tail = exp(-abs(alpha));
+            // Retain small tails that would lose precision in log(1 + tail).
+            const float logTail = tail < 0.0009765625f ? tail * (1.0f - 0.5f * tail) : log(1.0f + tail);
+            const float softplus = max(alpha, 0.0f) + logTail;
+            decay[token * shape.valueHeads + h] = exp(rate[h] * softplus);
+            beta[token * shape.valueHeads + h] = 1.0f / (1.0f + exp(-betaAlpha[base + h]));
+        }
+        return;
+    }
+
+    const uint rowWidth = dataHeads * 32, part = head * 32 + lane;
+    float4 value = 0.0f;
+    for (uint tap = 0; tap < shape.taps; tap++) {
+        const int row = int(token) + int(tap) + 1 - int(shape.taps);
+        const float4 x = row >= 0 ? qkv[uint(row) * (shape.qkvStride / 4) + part]
+                                  : history[uint(row + int(shape.taps) - 1) * rowWidth + part];
+        value = fma(x, filters[tap * rowWidth + part], value);
+    }
+    value /= 1.0f + exp(-value);
+    if (head < qkHeads) {
+        value *= rsqrt(simd_sum(dot(value, value)) + 1e-6f);
+        if (head < shape.keyHeads) {
+            q[(token * shape.keyHeads + head) * 32 + lane] = value * rsqrt(128.0f);
+        } else {
+            k[(token * shape.keyHeads + head - shape.keyHeads) * 32 + lane] = value;
+        }
+    } else {
+        v[(token * shape.valueHeads + head - qkHeads) * 32 + lane] = value;
+    }
+}
+
 constant bool saveFirstState [[function_constant(0)]];
 
 // Four SIMD lanes own one value row. Its 128 state coefficients stay in
