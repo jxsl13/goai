@@ -56,7 +56,7 @@ inline void project_legacy_quant(device const V *x, device const uchar *weight, 
     uint blocks = s.inputs / 32;
     uint blockBytes = legacyQ4 ? 18 : 34;
     device const uchar *w = weight + ulong(min(row, s.outputs-1)) * blocks * blockBytes;
-    simdgroup_float8x8 sums[8];
+    simdgroup_float8x8 sums[16];
     #pragma clang loop unroll(full)
     for (ushort t = 0; t < tokenTiles; ++t)
         sums[t] = make_filled_simdgroup_matrix<float, 8, 8>(0.f);

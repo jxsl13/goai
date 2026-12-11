@@ -6963,6 +6963,7 @@ static id<MTLComputePipelineState> q4_short_batch_pipeline(int m, int k, int n) 
 
 static bool encode_short_quant_matrix(void *rec, id<MTLCommandBuffer> cmd, id<MTLBuffer> x, id<MTLBuffer> weights,
     NSUInteger weightOffset, id<MTLBuffer> out, int m, int k, int n, int qt) {
+    enum { legacyQ4MatrixBase = 18, legacyQ4MatrixTiles = 16 };
     bool legacyQ4 = qt == 2;
     bool q4 = qt == 12;
     bool q5 = qt == 13;
@@ -6986,8 +6987,10 @@ static bool encode_short_quant_matrix(void *rec, id<MTLCommandBuffer> cmd, id<MT
             if (m < minRows) return false;
         }
     } else if (legacyQ4) {
-        if (![gDevice.name isEqualToString:@"Apple M2 Pro"] || m < 3 || m > 64 || n < (m < 8 ? 1024 : 256) || (m == 3 && k < 1024))
-            return false;
+        if (![gDevice.name isEqualToString:@"Apple M2 Pro"] || m < 3 || m > 8 * legacyQ4MatrixTiles ||
+            n < (m < 8 ? 1024 : 256) || (m == 3 && k < 1024)) return false;
+        // The expanded-weight cache pays off above 120 rows on M2 Pro.
+        if (m > 120 && wcache_limit() != 0) return false;
     } else {
         if (!gQMatMulQ8RowsLibrary || m < 3 || m > 64 || k < 1024 || n < 2048)
             return false;
@@ -7000,9 +7003,9 @@ static bool encode_short_quant_matrix(void *rec, id<MTLCommandBuffer> cmd, id<MT
     bool half = legacyQ4 ? m >= 8 : q5 ? tiles > 1 : tiles > 2;
     if (half && (!rec || !dense_quant_prefill_eligible(m, k, n, qt))) return false;
     unsigned kind = q4 ? 8 : q6 ? 9 : (q5 ? 10 : 0) + tiles - 1;
-    if (legacyQ4) kind = half ? 18 + tiles : 18;
-    static dispatch_once_t packInit, projectInit[27];
-    static id<MTLComputePipelineState> pack, projects[27];
+    if (legacyQ4) kind = legacyQ4MatrixBase + (half ? tiles : 0);
+    static dispatch_once_t packInit, projectInit[legacyQ4MatrixBase + legacyQ4MatrixTiles + 1];
+    static id<MTLComputePipelineState> pack, projects[legacyQ4MatrixBase + legacyQ4MatrixTiles + 1];
     dispatch_once(&packInit, ^{
         id<MTLFunction> fn = [m2_prefill_library() newFunctionWithName:@"pack_quant_projection"];
         if (fn) pack = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
@@ -7721,11 +7724,14 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
     id<MTLBuffer> wb = (__bridge id<MTLBuffer>)wbuf; // resident, not owned here
     id<MTLBuffer> ob = (__bridge id<MTLBuffer>)oh;
     id<MTLComputePipelineState> q4Batch = qtype == 2 && cooperative ? q4_short_batch_pipeline(M, K, N) : nil;
+    // Q4_0 matrix projections can reuse weights above the cooperative matvec cutoff.
+    bool q4Matrix = qtype == 2 && M > 64 && q4_0_cooperative_enabled();
+    bool shortMatrix = q4Matrix || (cooperative && (qtype == 2 || qtype == 8 || qtype == 13));
     if (q4Batch) {
         pipe = q4Batch;
         gridRows = 1;
         profileLabel = @"qmatmul.q4_0.batch";
-    } else if ((qtype == 2 || qtype == 8 || qtype == 13) && cooperative &&
+    } else if (shortMatrix &&
                encode_short_quant_matrix(rec, nil, xb, wb, weightOffset, ob, M, K, N, qtype)) {
         return 0;
     }
