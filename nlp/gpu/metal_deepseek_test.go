@@ -96,45 +96,88 @@ func TestQuantDeepSeekV2MetalFromGGUF(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer reference.Close()
-			decoder, err := NewQuantDeepSeekV2MetalFromGGUF(raw, 16)
-			if err != nil {
-				t.Fatal(err)
+			for _, tc := range []struct {
+				name    string
+				compact bool
+				open    func(*gguf.RawFileHandle, int) (*Decoder, error)
+			}{
+				{"Reconstructed", false, NewQuantDeepSeekV2MetalFromGGUF},
+				{"Latent", true, NewQuantDeepSeekV2LatentMetalFromGGUF},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					decoder, err := tc.open(raw, 16)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer decoder.Release()
+					if decoder.maxLen != 16 || !decoder.residentMoE || decoder.blocks[0].moeBank == nil ||
+						decoder.mappedEmbed == nil || decoder.table != nil {
+						t.Fatal("expected context limit, a resident expert bank, and a mapped embedding")
+					}
+					if decoder.mlaCompact != tc.compact {
+						t.Fatal("unexpected MLA cache mode")
+					}
+					if tc.compact {
+						cache := decoder.blocks[0]
+						if cache.vC != nil || cache.wkvB != nil || cache.mlaKeyWeights == nil || cache.mlaValueWeights == nil {
+							t.Fatal("compact attention must retain only the shared latent cache")
+						}
+						elements := 16 * (rank + rope)
+						if err := cache.kC.DownloadF32(make([]float32, elements)); err != nil {
+							t.Fatal(err)
+						}
+						if err := cache.kC.DownloadF32(make([]float32, elements+1)); err == nil {
+							t.Fatal("latent cache retained more than one packed row per token")
+						}
+					}
+					prompt := []int{3, 5, 8, 13}
+					const nextToken = 21
+					want, err := reference.Forward(backend.NewContext().WithBackend(backend.Reference()), append(slices.Clone(prompt), nextToken))
+					if err != nil {
+						t.Fatal(err)
+					}
+					got, err := decoder.StepN(prompt, 0)
+					if err != nil {
+						t.Fatal(err)
+					}
+					var next []float32
+					if tc.compact && metal.RecorderProfilingAvailable() {
+						var profile backend.RecorderProfile
+						next, profile, err = decoder.ProfileMetalStep(nextToken, len(prompt), 128)
+						if err != nil {
+							t.Fatal(err)
+						}
+						for _, label := range []string{"mla.latent.prepare", "mha.rect", "mla.latent.project"} {
+							if !slices.ContainsFunc(profile.Events, func(event backend.RecorderProfileEvent) bool {
+								return event.Label == label
+							}) {
+								t.Fatalf("missing compact MLA dispatch %s", label)
+							}
+						}
+					} else {
+						next, err = decoder.Step(nextToken, len(prompt))
+						if err != nil {
+							t.Fatal(err)
+						}
+					}
+					output := append(got, next...)
+					if len(output) != want.Numel() {
+						t.Fatalf("Metal returned %d logits, want %d", len(output), want.Numel())
+					}
+					var errors, energy float64
+					for i, v := range output {
+						expected := want.AtF64(i/vocab, i%vocab)
+						delta := float64(v) - expected
+						errors += delta * delta
+						energy += expected * expected
+					}
+					relative := math.Sqrt(errors / energy)
+					if !(relative < .002) {
+						t.Fatalf("quantized DeepSeek-V2 logit relative L2 = %g", relative)
+					}
+					t.Logf("quantized DeepSeek-V2 logit relative L2 = %.6g", relative)
+				})
 			}
-			defer decoder.Release()
-			if decoder.maxLen != 16 || !decoder.residentMoE || decoder.blocks[0].moeBank == nil ||
-				decoder.mappedEmbed == nil || decoder.table != nil {
-				t.Fatal("expected context limit, a resident expert bank, and a mapped embedding")
-			}
-			prompt := []int{3, 5, 8, 13}
-			const nextToken = 21
-			want, err := reference.Forward(backend.NewContext().WithBackend(backend.Reference()), append(slices.Clone(prompt), nextToken))
-			if err != nil {
-				t.Fatal(err)
-			}
-			got, err := decoder.StepN(prompt, 0)
-			if err != nil {
-				t.Fatal(err)
-			}
-			next, err := decoder.Step(nextToken, len(prompt))
-			if err != nil {
-				t.Fatal(err)
-			}
-			output := append(got, next...)
-			if len(output) != want.Numel() {
-				t.Fatalf("Metal returned %d logits, want %d", len(output), want.Numel())
-			}
-			var errors, energy float64
-			for i, v := range output {
-				expected := want.AtF64(i/vocab, i%vocab)
-				delta := float64(v) - expected
-				errors += delta * delta
-				energy += expected * expected
-			}
-			relative := math.Sqrt(errors / energy)
-			if !(relative < .002) {
-				t.Fatalf("quantized DeepSeek-V2 logit relative L2 = %g", relative)
-			}
-			t.Logf("quantized DeepSeek-V2 logit relative L2 = %.6g", relative)
 		})
 	}
 }

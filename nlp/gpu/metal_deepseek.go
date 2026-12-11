@@ -17,6 +17,18 @@ import (
 // cache uses float32. A context limit of zero uses the model's declared
 // context. Keep raw open until Decoder.Release.
 func NewQuantDeepSeekV2MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit int) (*Decoder, error) {
+	return newQuantDeepSeekV2MetalFromGGUF(raw, contextLimit, false)
+}
+
+// NewQuantDeepSeekV2LatentMetalFromGGUF serves a quantized DeepSeek-V2
+// checkpoint with a shared float32 latent KV cache. It absorbs the key
+// and value weights into the attention projections. A context limit of
+// zero uses the model's declared context. Keep raw open until Decoder.Release.
+func NewQuantDeepSeekV2LatentMetalFromGGUF(raw *gguf.RawFileHandle, contextLimit int) (*Decoder, error) {
+	return newQuantDeepSeekV2MetalFromGGUF(raw, contextLimit, true)
+}
+
+func newQuantDeepSeekV2MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit int, compact bool) (*Decoder, error) {
 	model, err := nlp.QuantDeepSeekV2FromMappedGGUF(raw)
 	if err != nil {
 		return nil, err
@@ -36,8 +48,11 @@ func NewQuantDeepSeekV2MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit int) 
 		if free, known := memory.AvailableMemory(); known {
 			cfg := model.Config
 			rowBytes := int64(cfg.Heads) * (int64(cfg.QKNope) + int64(cfg.QKRope) + int64(cfg.VHead)) * 4
+			if compact {
+				rowBytes = (int64(cfg.KVLoraRank) + int64(cfg.QKRope)) * 4
+			}
 			if rowBytes > 0 && len(model.Blocks) > 0 && int64(cfg.Ctx) > free/int64(len(model.Blocks))/rowBytes {
-				return nil, fmt.Errorf("nlp/gpu: DeepSeek-V2 context %d exceeds the available Metal memory for the reconstructed KV cache", cfg.Ctx)
+				return nil, fmt.Errorf("nlp/gpu: DeepSeek-V2 context %d exceeds the available Metal memory for the KV cache", cfg.Ctx)
 			}
 		}
 	}
@@ -45,7 +60,7 @@ func NewQuantDeepSeekV2MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit int) 
 	if err := configureMappedMetalMoE(&ops, dev, raw); err != nil {
 		return nil, err
 	}
-	d, err := newQuantDeepSeekV2Metal(model, ops)
+	d, err := newQuantDeepSeekV2Metal(model, ops, compact)
 	if err != nil {
 		return nil, err
 	}
@@ -56,7 +71,7 @@ func NewQuantDeepSeekV2MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit int) 
 	return d, nil
 }
 
-func newQuantDeepSeekV2Metal(model *nlp.QuantDeepSeekV2, ops backendOps) (*Decoder, error) {
+func newQuantDeepSeekV2Metal(model *nlp.QuantDeepSeekV2, ops backendOps, compact bool) (*Decoder, error) {
 	cfg := model.Config
 	hidden := max(cfg.FFN, cfg.MoEHidden)
 	nExperts, topK := 0, 0
@@ -81,6 +96,7 @@ func newQuantDeepSeekV2Metal(model *nlp.QuantDeepSeekV2, ops backendOps) (*Decod
 	if err != nil {
 		return nil, err
 	}
+	d.mlaCompact = compact
 	mk := d.mkBuf(&err)
 	upload := func(q *nn.QuantLinear) linear {
 		if err != nil {
@@ -99,7 +115,15 @@ func newQuantDeepSeekV2Metal(model *nlp.QuantDeepSeekV2, ops backendOps) (*Decod
 	for i, b := range model.Blocks {
 		gb := d.newMLABlock(mk, b.InputNorm, b.PostAttnNorm, b.KvANorm)
 		gb.wkvA, gb.wo = upload(b.WkvA), upload(b.Wo)
-		if b.WkvB != nil {
+		if compact {
+			if err == nil {
+				var key, value []float32
+				key, value, err = packedDeepSeekLatentWeights(cfg, b)
+				if err == nil {
+					gb.mlaKeyWeights, gb.mlaValueWeights = mk(key).b, mk(value).b
+				}
+			}
+		} else if b.WkvB != nil {
 			gb.wkvB = upload(b.WkvB)
 		} else if err == nil {
 			var reconstructed *tensor.Tensor
@@ -190,4 +214,62 @@ func reconstructDeepSeekKVProjection(cfg nlp.DeepSeekV2Config, b *nlp.QuantDeepS
 		}
 	}
 	return weight, nil
+}
+
+// Pack the absorbed weights with output columns contiguous so the Metal
+// projection kernels can load adjacent columns across SIMD lanes.
+func packedDeepSeekLatentWeights(cfg nlp.DeepSeekV2Config, b *nlp.QuantDeepSeekV2Block) (key, value []float32, err error) {
+	rank, nope, width := cfg.KVLoraRank, cfg.QKNope, cfg.VHead
+	if rank <= 0 || nope <= 0 || width <= 0 || cfg.Heads <= 0 || nope > math.MaxInt-width ||
+		cfg.Heads > math.MaxInt/rank/(nope+width) {
+		return nil, nil, fmt.Errorf("invalid latent projection geometry")
+	}
+	key = make([]float32, cfg.Heads*nope*rank)
+	value = make([]float32, cfg.Heads*rank*width)
+	if b.WkvB != nil {
+		if b.WkvB.In != rank || b.WkvB.Out != cfg.Heads*(nope+width) {
+			return nil, nil, fmt.Errorf("invalid fused KV projection geometry")
+		}
+		weights, err := gguf.Dequantize(b.WkvB.Weight, b.WkvB.QT, b.WkvB.In*b.WkvB.Out)
+		if err != nil {
+			return nil, nil, err
+		}
+		raw := weights.Storage().F32()
+		for head := range cfg.Heads {
+			src := raw[head*(nope+width)*rank:]
+			copy(key[head*nope*rank:][:nope*rank], src[:nope*rank])
+			for col := range width {
+				for i, weight := range src[(nope+col)*rank:][:rank] {
+					value[(head*rank+i)*width+col] = weight
+				}
+			}
+		}
+		return key, value, nil
+	}
+	if len(b.KB) != cfg.Heads || len(b.VB) != cfg.Heads {
+		return nil, nil, fmt.Errorf("invalid split KV projection geometry")
+	}
+	for head := range cfg.Heads {
+		k, v := b.KB[head], b.VB[head]
+		if k == nil || v == nil || k.In != nope || k.Out != rank || v.In != rank || v.Out != width {
+			return nil, nil, fmt.Errorf("invalid split KV projection at head %d", head)
+		}
+		keys, err := gguf.Dequantize(k.Weight, k.QT, rank*nope)
+		if err != nil {
+			return nil, nil, err
+		}
+		values, err := gguf.Dequantize(v.Weight, v.QT, rank*width)
+		if err != nil {
+			return nil, nil, err
+		}
+		for row := range rank {
+			for col, weight := range keys.Storage().F32()[row*nope:][:nope] {
+				key[(head*nope+col)*rank+row] = weight
+			}
+			for col := range width {
+				value[(head*rank+row)*width+col] = values.Storage().F32()[col*rank+row]
+			}
+		}
+	}
+	return key, value, nil
 }

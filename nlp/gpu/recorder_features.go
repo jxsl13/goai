@@ -27,6 +27,12 @@ type mlaCacheRecorder interface {
 	PrepareMLACache(q, compressed, kv, inv, kCache, vCache buffer, rows, heads, nope, rope, value, rank, pos int, posDiv float32) error
 }
 
+type mlaLatentRecorder interface {
+	PrepareMLALatents(q, compressed, latent, weights, inv, queries, cache buffer, rows, heads, nope, rope, rank, pos int, posDiv float32) error
+	AttendMLALatents(queries, cache, out buffer, sq, sk, heads, rank, rope int, scale float32) error
+	ProjectMLALatents(latent, weights, out buffer, rows, heads, rank, width int) error
+}
+
 // T5 uses an explicit per-head score bias for self-attention.
 type t5Recorder interface {
 	recorder

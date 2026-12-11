@@ -5196,6 +5196,10 @@ func (r *Recorder) MHAAt(q, k, v, o *DeviceBuffer, qOff, sq, sk, dm, heads, kvHe
 
 // MHARect records attention with separate query/key and value head widths.
 func (r *Recorder) MHARect(q, k, v, out *DeviceBuffer, sq, sk, heads, kvHeads, dqk, dv, causal, window int, scale float32) error {
+	return r.mhaRect(q, k, v, out, sq, sk, heads, kvHeads, dqk, dv, 0, causal, window, scale)
+}
+
+func (r *Recorder) mhaRect(q, k, v, out *DeviceBuffer, sq, sk, heads, kvHeads, dqk, dv, valueStride, causal, window int, scale float32) error {
 	if r == nil || r.handle == nil {
 		return fmt.Errorf("metal: rectangular attention requires a live recorder")
 	}
@@ -5209,11 +5213,20 @@ func (r *Recorder) MHARect(q, k, v, out *DeviceBuffer, sq, sk, heads, kvHeads, d
 		max(sq, sk, heads, kvHeads, dqk, dv, window) > math.MaxInt32 {
 		return fmt.Errorf("metal: invalid rectangular attention geometry")
 	}
-	if q.n/sq/heads < dqk || k.n/sk/kvHeads < dqk || v.n/sk/kvHeads < dv || out.n/sq/heads < dv {
+	if kvHeads > math.MaxInt32/dv {
+		return fmt.Errorf("metal: rectangular attention value row is too wide")
+	}
+	if valueStride == 0 {
+		valueStride = kvHeads * dv
+	}
+	if valueStride < kvHeads*dv || valueStride > math.MaxInt32 {
+		return fmt.Errorf("metal: invalid rectangular attention value stride")
+	}
+	if q.n/sq/heads < dqk || k.n/sk/kvHeads < dqk || v.n/sk < valueStride || out.n/sq/heads < dv {
 		return fmt.Errorf("metal: rectangular attention buffers are too small")
 	}
 	rc := C.mtl_recorder_mha_rect(r.handle, q.handle, k.handle, v.handle, out.handle,
-		C.int(sq), C.int(sk), C.int(heads), C.int(kvHeads), C.int(dqk), C.int(dv),
+		C.int(sq), C.int(sk), C.int(heads), C.int(kvHeads), C.int(dqk), C.int(dv), C.int(valueStride),
 		boolToCInt(causal != 0), C.int(window), C.float(scale), r.takeBarrier())
 	runtime.KeepAlive([...]*DeviceBuffer{q, k, v, out})
 	if rc != 0 {
@@ -5305,14 +5318,9 @@ func (r *Recorder) RoPEAt(q, inv, o *DeviceBuffer, off, seq, width, heads, hd, h
 func (r *Recorder) prepareMLACache(q, compressed, kv, inv, kCache, vCache *DeviceBuffer,
 	rows, heads, nope, rope, value, rank, pos int, posDiv float32,
 ) error {
-	if r == nil || r.handle == nil {
-		return fmt.Errorf("metal: MLA cache preparation requires a live recorder")
-	}
 	buffers := [...]*DeviceBuffer{q, compressed, kv, inv, kCache, vCache}
-	for _, b := range buffers {
-		if b == nil || b.handle == nil || b.bytes != 4 {
-			return fmt.Errorf("metal: MLA cache preparation requires live f32 buffers")
-		}
+	if err := r.checkMLABuffers(buffers[:]); err != nil {
+		return err
 	}
 	if rows < 1 || heads < 1 || nope < 1 || rope < 2 || rope%2 != 0 || value < 1 || rank < 1 ||
 		pos < 0 || pos > math.MaxInt32-rows || max(heads, nope, rope, value, rank) > math.MaxInt32 ||
@@ -5331,6 +5339,64 @@ func (r *Recorder) prepareMLACache(q, compressed, kv, inv, kCache, vCache *Devic
 	runtime.KeepAlive(buffers)
 	if rc != 0 {
 		return fmt.Errorf("metal: MLA cache preparation failed (%d)", int(rc))
+	}
+	return nil
+}
+
+func (r *Recorder) prepareMLALatents(q, compressed, latent, weights, inv, queries, cache *DeviceBuffer,
+	rows, heads, nope, rope, rank, pos int, posDiv float32,
+) error {
+	buffers := [...]*DeviceBuffer{q, compressed, latent, weights, inv, queries, cache}
+	if err := r.checkMLABuffers(buffers[:]); err != nil {
+		return err
+	}
+	if rows < 1 || heads < 1 || nope < 1 || rope < 2 || rope%2 != 0 || rank < 1 || pos < 0 ||
+		pos > math.MaxInt32-rows || max(heads, nope, rope, rank) > math.MaxInt32 ||
+		!(posDiv > 0) || math.IsInf(float64(posDiv), 0) {
+		return fmt.Errorf("metal: invalid MLA latent geometry")
+	}
+	stride := rank + rope
+	if q.n/rows/heads < nope+rope || compressed.n/rows < stride || latent.n/rows < rank ||
+		weights.n/heads/nope < rank || inv.n < rope/2 || queries.n/rows/heads < stride || cache.n/(pos+rows) < stride {
+		return fmt.Errorf("metal: MLA latent buffers are too small")
+	}
+
+	rc := C.mtl_recorder_prepare_mla_latents(r.handle, q.handle, compressed.handle, latent.handle, weights.handle,
+		inv.handle, queries.handle, cache.handle, C.int(rows), C.int(heads), C.int(nope), C.int(rope),
+		C.int(rank), C.int(pos), C.float(posDiv), r.takeBarrier())
+	runtime.KeepAlive(buffers)
+	if rc != 0 {
+		return fmt.Errorf("metal: MLA latent preparation failed (%d)", int(rc))
+	}
+	return nil
+}
+
+func (r *Recorder) projectMLALatents(latent, weights, out *DeviceBuffer, rows, heads, rank, width int) error {
+	buffers := [...]*DeviceBuffer{latent, weights, out}
+	if err := r.checkMLABuffers(buffers[:]); err != nil {
+		return err
+	}
+	if rows < 1 || heads < 1 || rank < 1 || width < 1 || max(rows, heads, rank, width) > math.MaxInt32 ||
+		latent.n/rows/heads < rank || weights.n/heads/rank < width || out.n/rows/heads < width {
+		return fmt.Errorf("metal: invalid MLA latent projection geometry or buffer size")
+	}
+	rc := C.mtl_recorder_project_mla_latents(r.handle, latent.handle, weights.handle, out.handle,
+		C.int(rows), C.int(heads), C.int(rank), C.int(width), r.takeBarrier())
+	runtime.KeepAlive(buffers)
+	if rc != 0 {
+		return fmt.Errorf("metal: MLA latent projection failed (%d)", int(rc))
+	}
+	return nil
+}
+
+func (r *Recorder) checkMLABuffers(buffers []*DeviceBuffer) error {
+	if r == nil || r.handle == nil {
+		return fmt.Errorf("metal: MLA requires a live recorder")
+	}
+	for _, b := range buffers {
+		if b == nil || b.handle == nil || b.bytes != 4 {
+			return fmt.Errorf("metal: MLA requires live f32 buffers")
+		}
 	}
 	return nil
 }
