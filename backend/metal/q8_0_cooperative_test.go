@@ -155,3 +155,93 @@ func TestMetalQ8ShortRows(t *testing.T) {
 		})
 	}
 }
+
+func TestMetalQ8MatrixShortRows(t *testing.T) {
+	if metal.DeviceName() != "Apple M2 Pro" {
+		t.Skip("requires M2 Pro")
+	}
+	requireMetalProfile(t)
+
+	// A partial output tile and a partial token tile must stay within bounds.
+	const m, k, n = 5, 1056, 8193
+	raw, err := gguf.Quantize(tensor.FromFloat64(tensor.Shape{n, k}, qmRand(n*k, 13)), gguf.Q8_0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	weight, err := metal.UploadQWeightQ8_0(raw, n, k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = weight.Close() })
+	previous := metal.SetQ8_0Cooperative(true)
+	t.Cleanup(func() { metal.SetQ8_0Cooperative(previous) })
+	input := tensor.New(tensor.F32, tensor.Shape{m, k})
+	for i, v := range qmRand(m*k, 27) {
+		input.Storage().F32()[i] = float32(v / 16)
+	}
+	want, err := gguf.QMatMul(input, raw, gguf.Q8_0, n, k)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	check := func(name string, got []float32) {
+		t.Helper()
+		for i, reference := range want.Storage().F32() {
+			scale := max(1, math.Abs(float64(reference)))
+			if d := math.Abs(float64(got[i]) - float64(reference)); !(d <= 2e-5*scale) {
+				t.Fatalf("%s logit %d: got %g, want %g", name, i, got[i], reference)
+			}
+		}
+	}
+	direct, err := metal.QMatMulQ8_0(input, raw, n, k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("direct", direct.Storage().F32())
+	resident, err := weight.QMatMul(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("resident", resident.Storage().F32())
+
+	const canary = -123456
+	data := make([]float32, (m+1)*n)
+	for i := m * n; i < len(data); i++ {
+		data[i] = canary
+	}
+	x, y := profileBuffer(t, input.Storage().F32()), profileBuffer(t, data)
+	rec, err := metal.NewProfilingRecorder(8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rec.Free()
+	for range 2 {
+		if err := rec.QMatMulResident(x, weight, y, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := rec.Finish(); err != nil {
+		t.Fatal(err)
+	}
+	profile, err := rec.Profile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var labels []string
+	for _, event := range profile.Events {
+		labels = append(labels, event.Label)
+	}
+	const pack, project = "qmatmul.q8_0.matrix.pack", "qmatmul.q8_0.matrix"
+	if !slices.Equal(labels, []string{pack, project, pack, project}) {
+		t.Fatalf("Q8 matrix dispatches: %v", labels)
+	}
+	if err := y.DownloadF32(data); err != nil {
+		t.Fatal(err)
+	}
+	check("recorder", data[:m*n])
+	for i, v := range data[m*n:] {
+		if v != canary {
+			t.Fatalf("wrote past the output at %d", i)
+		}
+	}
+}
