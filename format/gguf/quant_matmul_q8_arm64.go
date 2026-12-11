@@ -13,15 +13,25 @@ import "github.com/jxsl13/goai/internal/half"
 //go:noescape
 func dotQ8RowNeon(x *float32, raw *byte, f16 *float32, indexes *byte, blocks int) float32
 
+//go:noescape
+func dotQ8PairsNeon(x *float32, raw *byte, out *float32, scales *float32, indexes *byte, blocks, rowBytes, pairs int)
+
 func q8FusedDecodeM1Neon(row []float32, weight []byte, n, k, rowBytes int, outf []float32) {
 	blocks := k / blockElems
 	if blocks == 0 {
 		return
 	}
-	for ni := range n {
-		outf[ni] = dotQ8RowNeon(
-			&row[0], &weight[ni*rowBytes], half.F16TableBase(), &qKByteToF32Indexes[0], blocks,
-		)
+	scales, indexes := half.F16TableBase(), &qKByteToF32Indexes[0]
+	column := 0
+	// Pairing amortizes activation loads on short rows. Wider rows stream
+	// better as independent dots when several chunks are active.
+	if k <= 512 && n >= 2 {
+		pairs := n / 2
+		dotQ8PairsNeon(&row[0], &weight[0], &outf[0], scales, indexes, blocks, rowBytes, pairs)
+		column = 2 * pairs
+	}
+	for ; column < n; column++ {
+		outf[column] = dotQ8RowNeon(&row[0], &weight[column*rowBytes], scales, indexes, blocks)
 	}
 }
 

@@ -83,6 +83,34 @@ func TestDotQ8RowNeonMatchesScalarAndPreservesInputs(t *testing.T) {
 	t.Logf("maximum scalar-relative error across 100 raw-row trials: %.9g", maxRelativeError)
 }
 
+func TestQMatMulQ8SingleInputPairBitIdentity(t *testing.T) {
+	random := rand.New(rand.NewSource(337))
+	for _, shape := range [][2]int{{1, 32}, {3, 32}, {37, 96}, {137, 512}, {137, 2048}} {
+		n, k := shape[0], shape[1]
+		stride := k / blockElems * 34
+		input, weight := benchF32(k), make([]byte, n*stride)
+		_, _ = random.Read(weight)
+		for offset := 0; offset < len(weight); offset += 34 {
+			scale := binary.LittleEndian.Uint16(weight[offset:])
+			if scale&0x7c00 == 0x7c00 {
+				binary.LittleEndian.PutUint16(weight[offset:], scale&^0x4000)
+			}
+		}
+
+		out, err := QMatMul(tensor.WrapFloat32(tensor.Shape{1, k}, input), weight, Q8_0, n, k)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for column, got := range out.Storage().F32() {
+			want := dotQ8RowNeon(&input[0], &weight[column*stride], half.F16TableBase(),
+				&qKByteToF32Indexes[0], k/blockElems)
+			if math.Float32bits(got) != math.Float32bits(want) {
+				t.Fatalf("%dx%d column %d: got %08x, want %08x", n, k, column, math.Float32bits(got), math.Float32bits(want))
+			}
+		}
+	}
+}
+
 func TestQMatMulQ8TwoInputsExact(t *testing.T) {
 	random := rand.New(rand.NewSource(20261210))
 	for _, shape := range [][2]int{{2, 32}, {37, 96}, {513, 512}, {32, 2048}} {

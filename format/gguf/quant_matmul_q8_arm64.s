@@ -102,6 +102,83 @@ decode_block:
 	WORD $0x6e3ddcc6 /* FMUL V6.4S, V6.4S, V29.4S */; \
 	WORD $0x6e3ddce7 /* FMUL V7.4S, V7.4S, V29.4S */
 
+// Share the activation vectors while retaining each output's four original
+// accumulation chains and writes each reduced pair to the output slice.
+#define DOT_Q8_PAIR(A,B) \
+	DEQUANT_Q8(A); DEQUANT_Q8_SECOND(B); \
+	VLD1.P 64(R0), [V12.S4, V13.S4, V14.S4, V15.S4]; \
+	VFMLA V8.S4, V12.S4, V16.S4; \
+	VFMLA V9.S4, V13.S4, V17.S4; \
+	VFMLA V10.S4, V14.S4, V18.S4; \
+	VFMLA V11.S4, V15.S4, V19.S4; \
+	VFMLA V4.S4, V12.S4, V20.S4; \
+	VFMLA V5.S4, V13.S4, V21.S4; \
+	VFMLA V6.S4, V14.S4, V22.S4; \
+	VFMLA V7.S4, V15.S4, V23.S4
+
+// func dotQ8PairsNeon(x *float32, raw *byte, out *float32, scales *float32, indexes *byte, blocks, rowBytes, pairs int)
+TEXT ·dotQ8PairsNeon(SB), NOSPLIT, $0-64
+	MOVD x+0(FP), R12
+	MOVD raw+8(FP), R11
+	MOVD out+16(FP), R15
+	MOVD scales+24(FP), R2
+	MOVD indexes+32(FP), R3
+	MOVD blocks+40(FP), R8
+	MOVD rowBytes+48(FP), R13
+	MOVD pairs+56(FP), R14
+
+	VLD1 (R3), [V24.B16, V25.B16, V26.B16, V27.B16]
+row_pair:
+	MOVD R12, R0
+	MOVD R11, R1
+	ADD R13, R11, R9
+	MOVD R8, R7
+	VEOR V16.B16, V16.B16, V16.B16
+	VEOR V17.B16, V17.B16, V17.B16
+	VEOR V18.B16, V18.B16, V18.B16
+	VEOR V19.B16, V19.B16, V19.B16
+	VEOR V20.B16, V20.B16, V20.B16
+	VEOR V21.B16, V21.B16, V21.B16
+	VEOR V22.B16, V22.B16, V22.B16
+	VEOR V23.B16, V23.B16, V23.B16
+
+pair_block:
+	MOVHU (R1), R4
+	ADD R4<<2, R2, R4
+	VLD1R (R4), [V28.S4]
+	MOVHU (R9), R5
+	ADD R5<<2, R2, R5
+	VLD1R (R5), [V29.S4]
+	ADD $2, R1, R6
+	ADD $2, R9, R10
+	VLD1 (R6), [V0.B16, V1.B16]
+	VLD1 (R10), [V2.B16, V3.B16]
+	DOT_Q8_PAIR(V0,V2)
+	DOT_Q8_PAIR(V1,V3)
+
+	ADD $34, R1, R1
+	ADD $34, R9, R9
+	SUBS $1, R7, R7
+	BNE pair_block
+
+	WORD $0x4E31D610 // FADD V16.4S, V16.4S, V17.4S
+	WORD $0x4E33D652 // FADD V18.4S, V18.4S, V19.4S
+	WORD $0x4E32D610 // FADD V16.4S, V16.4S, V18.4S
+	WORD $0x6E30D610 // FADDP V16.4S, V16.4S, V16.4S
+	WORD $0x6E30D610 // FADDP V16.4S, V16.4S, V16.4S
+	WORD $0x4E35D694 // FADD V20.4S, V20.4S, V21.4S
+	WORD $0x4E37D6D6 // FADD V22.4S, V22.4S, V23.4S
+	WORD $0x4E36D694 // FADD V20.4S, V20.4S, V22.4S
+	WORD $0x6E34D694 // FADDP V20.4S, V20.4S, V20.4S
+	WORD $0x6E34D694 // FADDP V20.4S, V20.4S, V20.4S
+	FMOVS F16, (R15)
+	FMOVS F20, 4(R15)
+	ADD $8, R15, R15
+	ADD R13<<1, R11, R11
+	SUBS $1, R14, R14
+	BNE row_pair
+	RET
+
 // V16 and V17 each accumulate one weight row, with one lane per input.
 // The two FP32 operands have an exact FP64 product, so FMLA preserves the
 // scalar rounding while adding in the original feature order.
