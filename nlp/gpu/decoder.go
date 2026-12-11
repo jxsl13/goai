@@ -304,6 +304,7 @@ type block struct {
 	moeSharedWidth                                        int
 	wqA, wqB, wkvA, wkvB                                  linear // DeepSeek-V2 MLA low-rank projections (q_a/q_b/kv_a/kv_b); nil unless d.mla
 	gQA, gKvA                                             buffer // MLA latent RMSNorm gains (q_a_layernorm / kv_a_layernorm)
+	mlaKeyWeights, mlaValueWeights                        buffer // packed per-head weights for the compact MLA cache
 	mInX, mInZ, mDtLow, mDtProj, mBProj, mCProj, mOutProj linear // Mamba block projections; nil unless d.mamba
 	mConvW, mConvB, mA, mDskip, mDtBias                   buffer // Mamba conv filters+bias, A=−exp(A_log) [dInner,N], D skip [dInner], Δ bias [dInner]
 	mConvState, mSsmState                                 buffer // per-block Mamba decode state: conv window [dInner,dConv-1], ssm state [dInner,N]
@@ -329,6 +330,7 @@ type decoderScratch struct {
 	dx, xn, xn2, q, k, v_, qkv, attn, ao, gate, up, mo, gu *bufSlot
 	moeGate, moeW, moeCol                                  *bufSlot
 	mlaCQ, mlaQ, mlaComp, mlaLatent, mlaKV, mlaAttn        *bufSlot
+	mlaLatentQ, mlaLatentOut                               *bufSlot
 }
 
 // Decoder holds a Llama's weights + KV cache as device-resident buffers and runs one batched decode
@@ -358,6 +360,7 @@ type Decoder struct {
 	moeSharedWidth                                int
 	routedScale                                   float32 // DeepSeek-V2 routed-expert weight multiplier (routed_scaling_factor); 1 otherwise
 	mla                                           bool    // true ⇒ DeepSeek-V2 Multi-head Latent Attention (rectangular, low-rank latent KV, decoupled RoPE)
+	mlaCompact                                    bool    // cache one shared normalized latent and rotary key per token
 	mamba                                         bool    // true ⇒ Mamba selective-state-space blocks (no attention, no KV cache; linear-time recurrent decode)
 	dInner, mambaN, dConv, dtRank                 int     // Mamba block dims: inner width (e·d), SSM state size, conv kernel, Δ low-rank
 	mamba2                                        bool    // true ⇒ Mamba-2 SSD blocks (scalar-per-head decay, grouped B/C, fused in_proj, gated RMSNorm)
@@ -381,9 +384,10 @@ type Decoder struct {
 	fullLogits                                                     growBuffer
 	scratchRows                                                    int
 	fullScratch                                                    decoderScratch
-	gu                                                             *bufSlot       // fused gate|up GEMV output [·, 2·hidden] (nil unless ops.fusedGateUp)
-	moeGate, moeW, moeCol                                          *bufSlot       // sparse-MoE scratch: router logits [·,E], routing weights [·,E], one weight column [·]
-	mlaCQ, mlaQ, mlaComp, mlaLatent, mlaKV, mlaAttn, mlaInv        *bufSlot       // MLA scratch: compressed query, fused Q, kv_a out, normed kv latent, kv_b out, attn out, QKRope freqs
+	gu                                                             *bufSlot // fused gate|up GEMV output [·, 2·hidden] (nil unless ops.fusedGateUp)
+	moeGate, moeW, moeCol                                          *bufSlot // sparse-MoE scratch: router logits [·,E], routing weights [·,E], one weight column [·]
+	mlaCQ, mlaQ, mlaComp, mlaLatent, mlaKV, mlaAttn, mlaInv        *bufSlot // MLA scratch: compressed query, fused Q, kv_a out, normed kv latent, kv_b out, attn out, QKRope freqs
+	mlaLatentQ, mlaLatentOut                                       *bufSlot
 	mbXin, mbZ, mbXc, mbDtLow, mbDelta, mbB, mbC, mbY              *bufSlot       // Mamba scratch (rows=1): in_x, gate branch, conv+SiLU out, Δ_low, Δ, B, C, scan out
 	m2Proj, m2Z, m2XBC, m2Dt, m2Xc, m2X, m2B, m2C, m2Y             *bufSlot       // Mamba-2 scratch (rows=1): in_proj out, gate z, conv input xBC, Δ pre-act, conv+SiLU out, value x, B, C, SSD out
 	rwPreLNg, rwPreLNb                                             *bufSlot       // RWKV ln0 (pre-block-0 LayerNorm) γ/β
@@ -865,7 +869,7 @@ func (d *Decoder) recordMLAAttention(r recorder, rect rectangularAttentionRecord
 			b.wqB.record(r, d.mlaCQ.b, d.mlaQ.b, rows),
 		)
 	}
-	if !fused {
+	if !fused && !d.mlaCompact {
 		for h := 0; h < H; h++ {
 			e = firstErr(e, r.RoPEAt(d.mlaQ.b, d.mlaInv.b, d.mlaQ.b, h*qkH+nope, rows, qDim, 1, rope, rope/2, pos, d.mlaPosDiv))
 		}
@@ -874,14 +878,20 @@ func (d *Decoder) recordMLAAttention(r recorder, rect rectangularAttentionRecord
 	// KV: compressed = kv_a_proj(xn) → [kv_latent | k_pe]; RoPE the shared k_pe in place; norm the
 	// latent and expand kv = kv_b_proj(kv_a_layernorm(latent)).
 	e = firstErr(e, b.wkvA.record(r, d.xn.b, d.mlaComp.b, rows))
-	if !fused {
+	if !fused && !d.mlaCompact {
 		e = firstErr(e, r.RoPEAt(d.mlaComp.b, d.mlaInv.b, d.mlaComp.b, d.kvLoRA, rows, compW, 1, rope, rope/2, pos, d.mlaPosDiv))
 	}
 	e = firstErr(e,
 		r.Copy2D(d.mlaComp.b, 0, compW, d.mlaLatent.b, 0, d.kvLoRA, rows, d.kvLoRA), // extract kv_latent
 		r.RMSNorm(d.mlaLatent.b, b.gKvA, d.mlaLatent.b, rows, d.kvLoRA, d.eps),
-		b.wkvB.record(r, d.mlaLatent.b, d.mlaKV.b, rows), // [rows, H·kvH]
 	)
+	if d.mlaCompact {
+		if e != nil {
+			return e
+		}
+		return d.recordCompactMLAAttention(r, b, pos, rows)
+	}
+	e = firstErr(e, b.wkvB.record(r, d.mlaLatent.b, d.mlaKV.b, rows))
 
 	// Assemble the new tokens' K/V into the cache at row pos: K[h] = [k_nope_h | k_pe(shared)],
 	// V[h] = value_h. Copy2D writes rows-many rows at cache-row offset pos.
@@ -905,6 +915,22 @@ func (d *Decoder) recordMLAAttention(r recorder, rect rectangularAttentionRecord
 		rect.MHARect(d.mlaQ.b, b.kC, b.vC, d.mlaAttn.b, rows, pos+rows, H, H, qkH, vH, 1, 0, d.mlaScale),
 		b.wo.recordAdd(r, d.mlaAttn.b, d.mo.b, d.dx.b, rows, d.d), // dx += attn·Wo
 	)
+}
+
+func (d *Decoder) recordCompactMLAAttention(r recorder, b block, pos, rows int) error {
+	cache, ok := r.(mlaLatentRecorder)
+	if !ok {
+		return missingRecorderFeature(d.ops.name, "compact MLA attention")
+	}
+	return firstErr(recordBarrier(r),
+		cache.PrepareMLALatents(d.mlaQ.b, d.mlaComp.b, d.mlaLatent.b, b.mlaKeyWeights, d.mlaInv.b,
+			d.mlaLatentQ.b, b.kC, rows, d.h, d.qkNope, d.qkRope, d.kvLoRA, pos, d.mlaPosDiv),
+		recordBarrier(r),
+		cache.AttendMLALatents(d.mlaLatentQ.b, b.kC, d.mlaLatentOut.b, rows, pos+rows, d.h, d.kvLoRA, d.qkRope, d.mlaScale),
+		recordBarrier(r),
+		cache.ProjectMLALatents(d.mlaLatentOut.b, b.mlaValueWeights, d.mlaAttn.b, rows, d.h, d.kvLoRA, d.vHead),
+		recordBarrier(r),
+		b.wo.recordAdd(r, d.mlaAttn.b, d.mo.b, d.dx.b, rows, d.d))
 }
 
 // recordMambaBlock records ONE Mamba selective-state-space block for a single decode token
@@ -1301,7 +1327,7 @@ func (s *decoderScratch) release() {
 	for _, slot := range []*bufSlot{
 		s.dx, s.xn, s.xn2, s.q, s.k, s.v_, s.qkv, s.attn, s.ao, s.gate, s.up, s.mo, s.gu,
 		s.moeGate, s.moeW, s.moeCol,
-		s.mlaCQ, s.mlaQ, s.mlaComp, s.mlaLatent, s.mlaKV, s.mlaAttn,
+		s.mlaCQ, s.mlaQ, s.mlaComp, s.mlaLatent, s.mlaKV, s.mlaAttn, s.mlaLatentQ, s.mlaLatentOut,
 	} {
 		if slot != nil && slot.b != nil {
 			slot.b.Release()
@@ -1319,6 +1345,7 @@ func (d *Decoder) residentScratch() decoderScratch {
 		moeGate: d.moeGate, moeW: d.moeW, moeCol: d.moeCol,
 		mlaCQ: d.mlaCQ, mlaQ: d.mlaQ, mlaComp: d.mlaComp,
 		mlaLatent: d.mlaLatent, mlaKV: d.mlaKV, mlaAttn: d.mlaAttn,
+		mlaLatentQ: d.mlaLatentQ, mlaLatentOut: d.mlaLatentOut,
 	}
 }
 
@@ -1332,6 +1359,7 @@ func (d *Decoder) selectScratch(s decoderScratch) decoderScratch {
 	d.moeGate, d.moeW, d.moeCol = s.moeGate, s.moeW, s.moeCol
 	d.mlaCQ, d.mlaQ, d.mlaComp = s.mlaCQ, s.mlaQ, s.mlaComp
 	d.mlaLatent, d.mlaKV, d.mlaAttn = s.mlaLatent, s.mlaKV, s.mlaAttn
+	d.mlaLatentQ, d.mlaLatentOut = s.mlaLatentQ, s.mlaLatentOut
 	return old
 }
 
@@ -1387,7 +1415,12 @@ func (d *Decoder) makeScratch(mk func(data []float32) *bufSlot, rows int) decode
 		s.mlaQ = mk(make([]float32, rows*d.h*d.qkHead))
 		s.mlaComp = mk(make([]float32, rows*(d.kvLoRA+d.qkRope)))
 		s.mlaLatent = mk(make([]float32, rows*d.kvLoRA))
-		s.mlaKV = mk(make([]float32, rows*d.h*(d.qkNope+d.vHead)))
+		if d.mlaCompact {
+			s.mlaLatentQ = mk(make([]float32, rows*d.h*(d.kvLoRA+d.qkRope)))
+			s.mlaLatentOut = mk(make([]float32, rows*d.h*d.kvLoRA))
+		} else {
+			s.mlaKV = mk(make([]float32, rows*d.h*(d.qkNope+d.vHead)))
+		}
 		s.mlaAttn = mk(make([]float32, rows*d.h*d.vHead))
 	}
 	return s
@@ -2184,12 +2217,17 @@ func newDeepSeekV2Common(cfg nlp.DeepSeekV2Config, embedding *tensor.Tensor, hid
 }
 
 func (d *Decoder) newMLABlock(mk func([]float32) *bufSlot, attention, ffn, latent *nn.RMSNorm) block {
-	return block{
+	b := block{
 		gAttn: mk(flat1D(attention.Gamma)).b, gFFN: mk(flat1D(ffn.Gamma)).b,
 		gKvA: mk(flat1D(latent.Gamma)).b,
-		kC:   mk(make([]float32, d.maxLen*d.h*d.qkHead)).b,
-		vC:   mk(make([]float32, d.maxLen*d.h*d.vHead)).b,
 	}
+	if d.mlaCompact {
+		b.kC = mk(make([]float32, d.maxLen*(d.kvLoRA+d.qkRope))).b
+	} else {
+		b.kC = mk(make([]float32, d.maxLen*d.h*d.qkHead)).b
+		b.vC = mk(make([]float32, d.maxLen*d.h*d.vHead)).b
+	}
+	return b
 }
 
 // newMambaDecoder builds a device Decoder for an nlp.Mamba — the FIRST non-transformer GPU decoder.

@@ -5294,17 +5294,82 @@ static NSString *const kMLACacheSource =
      "        key[nope+component]=ki*c-kih*s;\n"
      "        key[nope+component+halfRope]=kih*c+ki*s;\n"
      "    }\n"
+     "}\n"
+     "\n"
+     "// Project the non-positional query into the latent space and write one shared\n"
+     "// cache row. The key weights are [heads, nope, rank], contiguous across lanes.\n"
+     "kernel void prepare_mla_latents(device const float *q [[buffer(0)]],\n"
+     "    device const float *compressed [[buffer(1)]], device const float *latent [[buffer(2)]],\n"
+     "    device const float *keyWeights [[buffer(3)]], device const float *inv [[buffer(4)]],\n"
+     "    device float *queries [[buffer(5)]], device float *cache [[buffer(6)]],\n"
+     "    constant uint *p [[buffer(7)]], constant float &posDiv [[buffer(8)]],\n"
+     "    uint3 id [[thread_position_in_grid]]) {\n"
+     "    uint heads=p[0], nope=p[1], rope=p[2], rank=p[3], pos=p[4];\n"
+     "    uint component=id.x, head=id.y, row=id.z;\n"
+     "    uint stride=rank+rope, halfRope=rope/2;\n"
+     "    ulong qHead=ulong(row)*heads+head;\n"
+     "    device const float *source=q+qHead*(nope+rope);\n"
+     "    device float *dest=queries+qHead*stride;\n"
+     "    device float *entry=cache+(ulong(pos)+row)*stride;\n"
+     "    if (component<rank) {\n"
+     "        device const float *weight=keyWeights+ulong(head)*nope*rank+component;\n"
+     "        float sum=0.f;\n"
+     "        for (uint i=0; i<nope; ++i) sum=fma(source[i],weight[ulong(i)*rank],sum);\n"
+     "        dest[component]=sum;\n"
+     "        if (head==0) entry[component]=latent[ulong(row)*rank+component];\n"
+     "    } else if (component-rank<halfRope) {\n"
+     "        uint pair=component-rank;\n"
+     "        float angle=(float(pos+row)/posDiv)*inv[pair];\n"
+     "        float c=cos(angle), s=sin(angle);\n"
+     "        float qi=source[nope+pair], qih=source[nope+pair+halfRope];\n"
+     "        dest[component]=qi*c-qih*s;\n"
+     "        dest[component+halfRope]=qih*c+qi*s;\n"
+     "        if (head==0) {\n"
+     "            device const float *shared=compressed+ulong(row)*stride+component;\n"
+     "            float ki=shared[0], kih=shared[halfRope];\n"
+     "            entry[component]=ki*c-kih*s;\n"
+     "            entry[component+halfRope]=kih*c+ki*s;\n"
+     "        }\n"
+     "    }\n"
+     "}\n"
+     "\n"
+     "kernel void project_mla_latents(device const float *latent [[buffer(0)]],\n"
+     "    device const float *weights [[buffer(1)]], device float *out [[buffer(2)]],\n"
+     "    constant uint *p [[buffer(3)]], uint3 id [[thread_position_in_grid]]) {\n"
+     "    uint heads=p[0], rank=p[1], width=p[2];\n"
+     "    uint component=id.x, head=id.y, row=id.z;\n"
+     "    ulong query=ulong(row)*heads+head;\n"
+     "    device const float *source=latent+query*rank;\n"
+     "    device const float *weight=weights+ulong(head)*rank*width+component;\n"
+     "    float sum=0.f;\n"
+     "    for (uint i=0; i<rank; ++i) sum=fma(source[i],weight[ulong(i)*width],sum);\n"
+     "    out[query*width+component]=sum;\n"
      "}\n";
+
+static id<MTLLibrary> mla_cache_library(void) {
+    static dispatch_once_t init;
+    static id<MTLLibrary> library;
+    dispatch_once(&init, ^{
+        library = [gDevice newLibraryWithSource:kMLACacheSource options:nil error:NULL];
+    });
+    return library;
+}
+
+static id<MTLComputePipelineState> mla_cache_pipeline(int index) {
+    static dispatch_once_t init[3];
+    static id<MTLComputePipelineState> pipelines[3];
+    dispatch_once(&init[index], ^{
+        NSString *name = index == 0 ? @"prepare_mla_cache" :
+                         index == 1 ? @"prepare_mla_latents" : @"project_mla_latents";
+        id<MTLFunction> fn = [mla_cache_library() newFunctionWithName:name];
+        if (fn) pipelines[index] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    });
+    return pipelines[index];
+}
 
 int mtl_recorder_prepare_mla_cache(void *rec, void *q, void *compressed, void *kv, void *inv, void *kCache, void *vCache,
     int rows, int heads, int nope, int rope, int value, int rank, int pos, float posDiv, int barrierBefore) {
-    static dispatch_once_t init;
-    static id<MTLComputePipelineState> pipeline;
-    dispatch_once(&init, ^{
-        id<MTLLibrary> lib = [gDevice newLibraryWithSource:kMLACacheSource options:nil error:NULL];
-        id<MTLFunction> fn = [lib newFunctionWithName:@"prepare_mla_cache"];
-        if (fn) pipeline = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
-    });
+    id<MTLComputePipelineState> pipeline = mla_cache_pipeline(0);
     if (!pipeline) return -5;
     if (barrierBefore) recorder_memory_barrier(rec);
 
@@ -5322,6 +5387,50 @@ int mtl_recorder_prepare_mla_cache(void *rec, void *q, void *compressed, void *k
     NSUInteger width = MAX(MAX(nope, value), rope / 2);
     [enc dispatchThreads:MTLSizeMake(width, heads, rows)
         threadsPerThreadgroup:MTLSizeMake(MIN(width, pipeline.maxTotalThreadsPerThreadgroup), 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+    return 0;
+}
+
+int mtl_recorder_prepare_mla_latents(void *rec, void *q, void *compressed, void *latent, void *weights, void *inv,
+    void *queries, void *cache, int rows, int heads, int nope, int rope, int rank, int pos, float posDiv, int barrierBefore) {
+    id<MTLComputePipelineState> pipeline = mla_cache_pipeline(1);
+    if (!pipeline) return -5;
+    if (barrierBefore) recorder_memory_barrier(rec);
+
+    uint32_t shape[] = {heads, nope, rope, rank, pos};
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"mla.latent.prepare");
+    [enc setComputePipelineState:pipeline];
+    [enc setBuffer:(__bridge id<MTLBuffer>)q offset:0 atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)compressed offset:0 atIndex:1];
+    [enc setBuffer:(__bridge id<MTLBuffer>)latent offset:0 atIndex:2];
+    [enc setBuffer:(__bridge id<MTLBuffer>)weights offset:0 atIndex:3];
+    [enc setBuffer:(__bridge id<MTLBuffer>)inv offset:0 atIndex:4];
+    [enc setBuffer:(__bridge id<MTLBuffer>)queries offset:0 atIndex:5];
+    [enc setBuffer:(__bridge id<MTLBuffer>)cache offset:0 atIndex:6];
+    [enc setBytes:shape length:sizeof(shape) atIndex:7];
+    [enc setBytes:&posDiv length:sizeof(posDiv) atIndex:8];
+    NSUInteger width = (NSUInteger)rank + rope / 2;
+    [enc dispatchThreads:MTLSizeMake(width, heads, rows)
+        threadsPerThreadgroup:MTLSizeMake(MIN(MIN(width, 128), pipeline.maxTotalThreadsPerThreadgroup), 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+    return 0;
+}
+
+int mtl_recorder_project_mla_latents(void *rec, void *latent, void *weights, void *out,
+    int rows, int heads, int rank, int width, int barrierBefore) {
+    id<MTLComputePipelineState> pipeline = mla_cache_pipeline(2);
+    if (!pipeline) return -5;
+    if (barrierBefore) recorder_memory_barrier(rec);
+
+    uint32_t shape[] = {heads, rank, width};
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"mla.latent.project");
+    [enc setComputePipelineState:pipeline];
+    [enc setBuffer:(__bridge id<MTLBuffer>)latent offset:0 atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)weights offset:0 atIndex:1];
+    [enc setBuffer:(__bridge id<MTLBuffer>)out offset:0 atIndex:2];
+    [enc setBytes:shape length:sizeof(shape) atIndex:3];
+    [enc dispatchThreads:MTLSizeMake(width, heads, rows)
+        threadsPerThreadgroup:MTLSizeMake(MIN(MIN((NSUInteger)width, 128), pipeline.maxTotalThreadsPerThreadgroup), 1, 1)];
     recorder_end_compute_encoder(rec, enc);
     return 0;
 }
@@ -9693,7 +9802,7 @@ static NSString* const kMHADecodeSource =
      "        for (uint j=0; j<4; ++j) acc[j]*=retain;\n"
      "        for (uint j=0; j<min(32u,uint(end)-first); ++j) {\n"
      "            float weight=simd_broadcast(probability,j);\n"
-     "            device const float *valueRow=v+(ulong(first+j)*kvHeads+kvHead)*dv;\n"
+     "            device const float *valueRow=v+ulong(first+j)*p[8]+ulong(kvHead)*dv;\n"
      "            #pragma clang loop unroll(full)\n"
      "            for (uint t=0; t<4; ++t) {\n"
      "                uint d=col+32*t;\n"
@@ -9817,13 +9926,13 @@ int mtl_probe_pipeline_occupancy(int* out) {
 }
 
 int mtl_recorder_mha_rect(void *rec, void *q, void *k, void *v, void *out,
-    int sq, int sk, int heads, int kvHeads, int dqk, int dv, int causal, int window, float scale, int barrierBefore) {
+    int sq, int sk, int heads, int kvHeads, int dqk, int dv, int valueStride, int causal, int window, float scale, int barrierBefore) {
     if (ensure_mha_decode() != 0 || !gMHARect || gMHARect.threadExecutionWidth != 32) return -5;
     NSUInteger keyTiles = ((NSUInteger)sk + 31) / 32;
     NSUInteger groups = MIN(keyTiles, MIN(gMHARect.maxTotalThreadsPerThreadgroup / 32, sq < 8 ? 8 : 4));
     if (groups == 0) return -5;
     if (barrierBefore) recorder_memory_barrier(rec);
-    int params[] = {sq, sk, heads, kvHeads, dqk, dv, causal, window};
+    int params[] = {sq, sk, heads, kvHeads, dqk, dv, causal, window, valueStride};
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"mha.rect");
     [enc setComputePipelineState:gMHARect];
     [enc setBuffer:(__bridge id<MTLBuffer>)q offset:0 atIndex:0];

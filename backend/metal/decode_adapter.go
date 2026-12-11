@@ -238,6 +238,23 @@ func (m decodeRecorder) PrepareMLACache(q, compressed, kv, inv, kCache, vCache g
 	return m.r.prepareMLACache(decodeBuffer(q), decodeBuffer(compressed), decodeBuffer(kv),
 		decodeBuffer(inv), decodeBuffer(kCache), decodeBuffer(vCache), rows, heads, nope, rope, value, rank, pos, posDiv)
 }
+func (m decodeRecorder) PrepareMLALatents(q, compressed, latent, weights, inv, queries, cache gpudecode.Buffer,
+	rows, heads, nope, rope, rank, pos int, posDiv float32,
+) error {
+	return m.r.prepareMLALatents(decodeBuffer(q), decodeBuffer(compressed), decodeBuffer(latent), decodeBuffer(weights),
+		decodeBuffer(inv), decodeBuffer(queries), decodeBuffer(cache), rows, heads, nope, rope, rank, pos, posDiv)
+}
+
+func (m decodeRecorder) AttendMLALatents(queries, cache, out gpudecode.Buffer, sq, sk, heads, rank, rope int, scale float32) error {
+	shared := decodeBuffer(cache)
+	return m.r.mhaRect(decodeBuffer(queries), shared, shared, decodeBuffer(out), sq, sk, heads, 1,
+		rank+rope, rank, rank+rope, 1, 0, scale)
+}
+
+func (m decodeRecorder) ProjectMLALatents(latent, weights, out gpudecode.Buffer, rows, heads, rank, width int) error {
+	return m.r.projectMLALatents(decodeBuffer(latent), decodeBuffer(weights), decodeBuffer(out), rows, heads, rank, width)
+}
+
 func (m decodeRecorder) MHARect(q, k, v, out gpudecode.Buffer, sq, sk, heads, kvHeads, dqk, dv, causal, window int, scale float32) error {
 	return m.r.MHARect(decodeBuffer(q), decodeBuffer(k), decodeBuffer(v), decodeBuffer(out), sq, sk, heads, kvHeads, dqk, dv, causal, window, scale)
 }
