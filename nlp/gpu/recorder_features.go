@@ -31,6 +31,10 @@ type t5Recorder interface {
 
 type expertMixRecorder interface {
 	MoEGate(logits, weights buffer, rows, experts, topK, raw int, scale float32) error
+	rowAxpyRecorder
+}
+
+type rowAxpyRecorder interface {
 	RowAxpy(dst, src, weights buffer, rows, cols int) error
 }
 
@@ -108,6 +112,11 @@ func (d *Decoder) modelRecorders(r recorder) (modelRecorders, error) {
 	if d.residentMoE {
 		if _, ok := r.(gpudecode.MoERecorder); !ok {
 			return c, missingRecorderFeature(d.ops.name, "resident MoE")
+		}
+		if d.moeSharedWidth > 0 {
+			if _, ok := r.(rowAxpyRecorder); !ok {
+				return c, missingRecorderFeature(d.ops.name, "shared expert weighted residual")
+			}
 		}
 	} else if d.moe {
 		if c.experts, _ = r.(expertMixRecorder); c.experts == nil {

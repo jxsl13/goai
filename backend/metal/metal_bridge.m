@@ -8021,6 +8021,7 @@ int mtl_qmatmul_q6k(const float* X, const unsigned char* W, float* O, int M, int
 }
 
 static NSString *residentMoESource;
+static id<MTLLibrary> residentMoELibrary;
 static id<MTLComputePipelineState> gMoERoute, gMoEAdd, gMoEGroupInit, gMoEGroup;
 static bool gMoEAppleM2;
 
@@ -8034,6 +8035,7 @@ static bool ensure_resident_moe(void) {
     dispatch_once(&init, ^{
         NSError *err = nil;
         id<MTLLibrary> lib = [gDevice newLibraryWithSource:residentMoESource options:nil error:&err];
+        residentMoELibrary = lib;
         gMoEAppleM2 = [gDevice.name hasPrefix:@"Apple M2"];
         id<MTLFunction> route = [lib newFunctionWithName:@"route_experts"];
         id<MTLFunction> add = [lib newFunctionWithName:@"accumulate_experts"];
@@ -8050,6 +8052,15 @@ static bool ensure_resident_moe(void) {
 }
 
 static id<MTLComputePipelineState> moe_indexed_pipeline(int qt) {
+    if (qt == 8) {
+        static dispatch_once_t q8Init;
+        static id<MTLComputePipelineState> q8;
+        dispatch_once(&q8Init, ^{
+            id<MTLFunction> fn = [residentMoELibrary newFunctionWithName:@"qmatmul_q8_0_indexed"];
+            if (fn) q8 = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+        });
+        return q8;
+    }
     static dispatch_once_t init[2];
     static id<MTLComputePipelineState> pipelines[2];
     int kind = qt == 12 ? 0 : 1;
@@ -8097,6 +8108,24 @@ int mtl_resident_moe_available(int gateType, int downType, int hidden) {
     id<MTLComputePipelineState> down = moe_down_pipeline(downType, hidden, &columns);
     return gate.threadExecutionWidth == 32 && gate.maxTotalThreadsPerThreadgroup >= 64 &&
            down.threadExecutionWidth == 32 && down.maxTotalThreadsPerThreadgroup >= 64;
+}
+
+int mtl_recorder_moe_row_axpy(void *rec, void *dst, void *src, void *weights, int rows, int cols, int barrierBefore) {
+    if (!ensure_resident_moe()) return -5;
+    if (barrierBefore) recorder_memory_barrier(rec);
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"moe.shared.add");
+    [enc setComputePipelineState:gMoEAdd];
+    [enc setBuffer:(__bridge id<MTLBuffer>)src offset:0 atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)weights offset:0 atIndex:1];
+    [enc setBuffer:(__bridge id<MTLBuffer>)dst offset:0 atIndex:2];
+    [enc setBuffer:(__bridge id<MTLBuffer>)weights offset:0 atIndex:3]; // mapping unused
+    uint32_t shape[] = {cols, 1, 0};
+    [enc setBytes:shape length:sizeof(shape) atIndex:4];
+    NSUInteger count = (NSUInteger)rows * cols;
+    [enc dispatchThreads:MTLSizeMake(count, 1, 1)
+        threadsPerThreadgroup:MTLSizeMake(MIN(count, MIN(256u, gMoEAdd.maxTotalThreadsPerThreadgroup)), 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+    return 0;
 }
 
 static NSUInteger moe_align(NSUInteger bytes) { return (bytes + 255) & ~(NSUInteger)255; }

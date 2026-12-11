@@ -7,6 +7,47 @@ struct Routing {
     uint preload;
 };
 
+// Each eight-lane team reads one Q8_0 block. A SIMD group shares its
+// activation loads across two output channels of the selected expert.
+kernel void qmatmul_q8_0_indexed(
+    device const float *input [[buffer(0)]], device const uchar *gate [[buffer(1)]],
+    device const uchar *up [[buffer(2)]], device float *out [[buffer(3)]],
+    device const uint *expert [[buffer(4)]], constant uint *shape [[buffer(5)]],
+    uint2 group [[threadgroup_position_in_grid]], ushort lane [[thread_index_in_simdgroup]],
+    ushort simd [[simdgroup_index_in_threadgroup]]) {
+    threadgroup float2 projectedUp;
+    const uint k = shape[0], n = shape[1], topK = shape[2], slot = group.y;
+    const bool paired = shape[3] != 0;
+    const uint col = paired ? 2 * group.x : 4 * group.x + 2 * simd;
+    const uint blocks = k / 32, rowBytes = blocks * 34;
+    const uint chunk = (lane % 8) * 4;
+    device const uchar *bank = paired && simd == 1 ? up : gate;
+    device const uchar *weights = bank + (ulong(expert[slot]) * n + col) * rowBytes;
+    device const float *x = input + ulong(paired ? slot / topK : slot) * k;
+    float4 a = 0.0f, b = 0.0f;
+    for (uint block = lane / 8; block < blocks; block += 4) {
+        device const uchar *w = weights + block * 34;
+        const float4 value = *(device const float4 *)(x + block * 32 + chunk);
+        const float scale = *(device const half *)w;
+        const float nextScale = *(device const half *)(w + rowBytes);
+        const float4 q = float4(*(device const packed_char4 *)(w + 2 + chunk));
+        const float4 nextQ = float4(*(device const packed_char4 *)(w + rowBytes + 2 + chunk));
+        a = fma(value, q * scale, a);
+        b = fma(value, nextQ * nextScale, b);
+    }
+    float2 sum = float2(simd_sum(dot(a, float4(1.0f))), simd_sum(dot(b, float4(1.0f))));
+    if (paired) {
+        if (simd == 1 && lane == 0) projectedUp = sum;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (simd != 0) return;
+        if (lane == 0) sum = (sum / (1.0f + exp(-sum))) * projectedUp;
+    }
+    if (lane == 0) {
+        out[ulong(slot) * n + col] = sum.x;
+        out[ulong(slot) * n + col + 1] = sum.y;
+    }
+}
+
 inline float routing_score(float value) {
     uint magnitude = as_type<uint>(value) & 0x7fffffffu;
     return magnitude > 0x7f800000u ? -INFINITY : value;

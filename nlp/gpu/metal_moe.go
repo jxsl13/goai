@@ -7,7 +7,68 @@ import (
 	"github.com/jxsl13/goai/backend/gpudecode"
 	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/nlp"
+	"github.com/jxsl13/goai/nn"
+	"github.com/jxsl13/goai/tensor"
 )
+
+// NewQwen2MoEMetal uploads an in-memory Qwen2-MoE model to Metal. It packs the
+// routed experts as Q8_0 and records routing, selected experts and the gated
+// shared expert on the device. Supported head widths use a binary16 KV cache.
+func NewQwen2MoEMetal(m *nlp.Qwen2MoE) (*Decoder, error) {
+	if m == nil || m.Config.Heads <= 0 || m.Config.Dim <= 0 || m.Config.Dim%m.Config.Heads != 0 {
+		return nil, fmt.Errorf("nlp/gpu: invalid Qwen2-MoE head geometry")
+	}
+	dev, err := metalFactory()
+	if err != nil {
+		return nil, err
+	}
+	factory, ok := dev.(gpudecode.MoEFactory)
+	if !ok {
+		return nil, fmt.Errorf("nlp/gpu: Metal driver has no resident MoE upload")
+	}
+	ops := newMetalDecoderOps(dev)
+	ops.uploadMoEExperts = func(_ int, weights []gpudecode.MoEExpert, width, hidden int, gateType, downType uint32) (qweight, error) {
+		return factory.UploadDecodeMoEExperts(weights, width, hidden, gateType, downType)
+	}
+	if compactKVHead(m.Config.Dim / m.Config.Heads) {
+		ops.kvStorage, ops.newKVBuffer = kvF16, dev.NewDecodeF16KVBuffer
+	}
+	return newQwen2MoEDecoder(m, ops)
+}
+
+func (d *Decoder) uploadQ8Experts(layer int, experts []*nn.SwiGLU) (qweight, error) {
+	if len(experts) != d.nExperts {
+		return nil, fmt.Errorf("nlp/gpu(%s): layer %d expert count does not match router geometry", d.ops.name, layer)
+	}
+	weights := make([]gpudecode.MoEExpert, len(experts))
+	for i, expert := range experts {
+		if expert == nil {
+			return nil, fmt.Errorf("nlp/gpu(%s): layer %d missing expert %d", d.ops.name, layer, i)
+		}
+		encoded := [...]*[]byte{&weights[i].Gate, &weights[i].Up, &weights[i].Down}
+		want := [...]tensor.Shape{{d.d, d.hidden}, {d.d, d.hidden}, {d.hidden, d.d}}
+		for part, w := range [...]*tensor.Tensor{expert.Wgate, expert.Wup, expert.Wdown} {
+			if w == nil || !slices.Equal(w.Shape(), want[part]) {
+				return nil, fmt.Errorf("nlp/gpu(%s): layer %d expert %d projection %d has invalid dimensions", d.ops.name, layer, i, part)
+			}
+			matrix, err := w.Transpose(0, 1)
+			if err != nil {
+				return nil, err
+			}
+			data, err := gguf.Quantize(matrix, gguf.Q8_0)
+			if err != nil {
+				return nil, fmt.Errorf("nlp/gpu(%s): layer %d expert %d projection %d: %w", d.ops.name, layer, i, part, err)
+			}
+			*encoded[part] = data
+		}
+	}
+	bank, err := d.ops.uploadMoEExperts(layer, weights, d.d, d.hidden, uint32(gguf.Q8_0), uint32(gguf.Q8_0))
+	if err != nil {
+		return nil, err
+	}
+	d.qweights = append(d.qweights, bank)
+	return bank, nil
+}
 
 // NewQuantMixtralMetal uploads a quantized Mixtral to Metal. The router and
 // selected experts run in the same recorded graph as attention. Q4_K and Q6_K

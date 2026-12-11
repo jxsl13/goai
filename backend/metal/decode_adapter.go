@@ -236,6 +236,9 @@ func (m decodeRecorder) MHAF16KV(q, k, v, o gpudecode.Buffer, sq, sk, dm, heads,
 	return m.r.MHAF16KV(decodeBuffer(q), decodeBuffer(k), decodeBuffer(v), decodeBuffer(o), sq, sk, dm, heads, kvHeads, dk, causal, window, scale)
 }
 func (m decodeRecorder) Unary(x, o gpudecode.Buffer, op int) error {
+	if op == gpudecode.UnarySigmoid {
+		op = unarySigmoid
+	}
 	return m.r.Unary(decodeBuffer(x), decodeBuffer(o), op)
 }
 func (m decodeRecorder) Binary(a, b, o gpudecode.Buffer, op int) error {

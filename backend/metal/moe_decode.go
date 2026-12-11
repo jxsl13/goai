@@ -47,26 +47,25 @@ func (w *residentMoE) Close() error {
 
 func newResidentMoE(dim, hidden, experts int, gateType, downType uint32) (*residentMoE, [3]int, error) {
 	var sizes [3]int
-	if dim <= 0 || hidden <= 0 || dim%256 != 0 || hidden%256 != 0 ||
+	if dim <= 0 || hidden <= 0 ||
 		dim > math.MaxInt32/hidden || experts < 1 || experts > math.MaxInt32 {
 		return nil, sizes, fmt.Errorf("metal: invalid MoE weight geometry")
 	}
-	layout := func(qt uint32) int {
+	layout := func(qt uint32, cols int) int {
 		switch gguf.QuantType(qt) {
-		case gguf.Q4_K:
-			return 144
-		case gguf.Q6_K:
-			return 210
-		default:
-			return 0
+		case gguf.Q4_K, gguf.Q6_K, gguf.Q8_0:
+			rowBytes, align, _ := residentRowBytes(qt, cols)
+			if cols%align == 0 {
+				return rowBytes
+			}
 		}
+		return 0
 	}
-	blocks := dim * hidden / 256
-	gate, down := layout(gateType), layout(downType)
+	gate, down := layout(gateType, dim), layout(downType, hidden)
 	if gate == 0 || down == 0 || C.mtl_resident_moe_available(C.int(gateType), C.int(downType), C.int(hidden)) == 0 {
 		return nil, sizes, fmt.Errorf("metal: indexed MoE unavailable for quant types %d and %d", gateType, downType)
 	}
-	sizes = [3]int{blocks * gate, blocks * gate, blocks * down}
+	sizes = [3]int{hidden * gate, hidden * gate, dim * down}
 	if experts > math.MaxInt/(sizes[0]+sizes[1]+sizes[2]) {
 		return nil, sizes, fmt.Errorf("metal: MoE weight banks exceed addressable memory")
 	}
@@ -175,6 +174,29 @@ func (m decodeRecorder) MoEAdd(x, logits, residual gpudecode.Buffer, weights gpu
 	runtime.KeepAlive(w)
 	if rc != 0 {
 		return fmt.Errorf("metal: resident MoE recording failed (%d)", int(rc))
+	}
+	return nil
+}
+
+func (m decodeRecorder) RowAxpy(dst, src, weights gpudecode.Buffer, rows, cols int) error {
+	if m.r == nil || m.r.handle == nil || rows < 1 || cols < 1 || rows > math.MaxInt32/cols {
+		return fmt.Errorf("metal: invalid shared expert residual shape")
+	}
+	buffers := [...]gpudecode.Buffer{dst, src, weights}
+	sizes := [...]int{rows * cols, rows * cols, rows}
+	var handles [len(buffers)]unsafe.Pointer
+	for i, buffer := range buffers {
+		b, ok := buffer.(*DeviceBuffer)
+		if !ok || b == nil || b.handle == nil || b.bytes != 4 || b.n < sizes[i] {
+			return fmt.Errorf("metal: shared expert residual requires live float32 buffers")
+		}
+		handles[i] = b.handle
+	}
+	rc := C.mtl_recorder_moe_row_axpy(m.r.handle, handles[0], handles[1], handles[2],
+		C.int(rows), C.int(cols), m.r.takeBarrier())
+	runtime.KeepAlive(buffers)
+	if rc != 0 {
+		return fmt.Errorf("metal: shared expert residual failed (%d)", int(rc))
 	}
 	return nil
 }

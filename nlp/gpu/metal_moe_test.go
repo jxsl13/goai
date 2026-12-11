@@ -19,6 +19,87 @@ import (
 	"github.com/jxsl13/goai/tensor"
 )
 
+func TestQwen2MoEMetalResidentSharedExpert(t *testing.T) {
+	if !metal.Available() || !strings.HasPrefix(metal.DeviceName(), "Apple") {
+		t.Skip("requires Apple Metal")
+	}
+	const vocab, dim, heads, kvHeads = 64, 256, 4, 2
+	const hidden, shared, experts, topK = 96, 320, 16, 4
+	base, err := nlp.NewMixtral(nlp.MixtralConfig{
+		Vocab: vocab, Ctx: 64, Dim: dim, Heads: heads, KVHeads: kvHeads, Layers: 1,
+		Hidden: hidden, Experts: experts, TopK: topK, Eps: 1e-5, RopeBase: 10000,
+	}, 19)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := base.Blocks[0]
+	sharedGate := tensor.New(tensor.F64, tensor.Shape{dim, 1})
+	for i := range dim {
+		sharedGate.SetF64(math.Sin(float64(i)*.07)*.125, i, 0)
+	}
+	qkvBias := func(width int, phase float64) *tensor.Tensor {
+		bias := tensor.New(tensor.F64, tensor.Shape{width})
+		for i := range width {
+			bias.SetF64(math.Cos(float64(i)*.09+phase)*.01, i)
+		}
+		return bias
+	}
+	m := &nlp.Qwen2MoE{
+		Config: nlp.Qwen2MoeConfig{Vocab: vocab, Ctx: 64, Dim: dim, Heads: heads, KVHeads: kvHeads, Layers: 1,
+			Hidden: hidden, SharedHidden: shared, Experts: experts, TopK: topK, Eps: 1e-5, RopeBase: 10000},
+		TokEmb: base.TokEmb, Norm: base.Norm, Out: base.Out,
+		Blocks: []*nlp.Qwen2MoeBlock{{
+			AttnNorm: b.AttnNorm, Wq: b.Wq, Wk: b.Wk, Wv: b.Wv, Wo: b.Wo,
+			Bq: qkvBias(dim, 1), Bk: qkvBias(dim/2, 2), Bv: qkvBias(dim/2, 3),
+			FFNNorm: b.FFNNorm, MoE: b.MoE, Shared: nn.NewSwiGLU(tensor.F64, dim, shared, 55),
+			SharedGate: sharedGate,
+		}},
+	}
+	d, err := NewQwen2MoEMetal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Release()
+	if !d.residentMoE || d.kvStorage != kvF16 || d.moeSharedWidth != shared {
+		t.Fatal("Qwen2-MoE did not allocate its resident experts and compact KV cache")
+	}
+	prompt := []int{1, 21, 43, 61}
+	all := append(slices.Clone(prompt), 7)
+	cpu, _ := backend.Get(backend.CPU)
+	want, err := m.Forward(backend.NewContext().WithBackend(cpu), all)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := d.StepN(prompt, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var next []float32
+	if metal.RecorderProfilingAvailable() {
+		var profile backend.RecorderProfile
+		next, profile, err = d.ProfileMetalStep(7, len(prompt), 128)
+		for _, label := range []string{"moe.route", "moe.gate_up", "moe.down", "moe.combine", "moe.shared.add"} {
+			if !slices.ContainsFunc(profile.Events, func(e backend.RecorderProfileEvent) bool { return e.Label == label }) {
+				t.Fatalf("missing Metal dispatch %s: %v", label, profile.Events)
+			}
+		}
+	} else {
+		next, err = d.Step(7, len(prompt))
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	var diff, norm float64
+	for i, value := range append(got, next...) {
+		ref := want.Storage().F64()[i]
+		diff += (float64(value) - ref) * (float64(value) - ref)
+		norm += ref * ref
+	}
+	if drift := math.Sqrt(diff / norm); math.IsNaN(drift) || drift > .015 {
+		t.Fatalf("Qwen2-MoE relative L2 error against the CPU: %g", drift)
+	}
+}
+
 func TestQuantMixtralMetalReportsIndexedDecode(t *testing.T) {
 	if !metal.Available() || !strings.HasPrefix(metal.DeviceName(), "Apple") {
 		t.Skip("requires Apple Metal")
