@@ -162,8 +162,13 @@ func TestMetalQ8MatrixShortRows(t *testing.T) {
 	}
 	requireMetalProfile(t)
 
-	// A partial output tile and a partial token tile must stay within bounds.
-	const m, k, n = 5, 1056, 8193
+	// Cover partial output and token tiles as well as a square projection at the crossover.
+	t.Run("5x1056x8193", func(t *testing.T) { checkMetalQ8Matrix(t, 5, 1056, 8193) })
+	t.Run("4x2048x2048", func(t *testing.T) { checkMetalQ8Matrix(t, 4, 2048, 2048) })
+}
+
+func checkMetalQ8Matrix(t *testing.T, m, k, n int) {
+	t.Helper()
 	raw, err := gguf.Quantize(tensor.FromFloat64(tensor.Shape{n, k}, qmRand(n*k, 13)), gguf.Q8_0)
 	if err != nil {
 		t.Fatal(err)

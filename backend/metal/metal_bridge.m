@@ -6589,7 +6589,8 @@ static bool encode_q8_matrix(void *rec, id<MTLCommandBuffer> cmd, id<MTLBuffer> 
     // reuse the streamed weights across several input rows.
     if (!gQMatMulQ8RowsLibrary || m < 3 || m > 8 || k < 1024 || k > 5632 || n < 2048)
         return false;
-    if ((m == 3 && k < 2048) || (size_t)k * n < (m == 3 ? 16u << 20 : 8u << 20))
+    size_t minElements = m == 3 ? 16u << 20 : (k >= 2048 ? 4u << 20 : 8u << 20);
+    if ((m == 3 && k < 2048) || (size_t)k * n < minElements)
         return false;
 
     static dispatch_once_t init;
