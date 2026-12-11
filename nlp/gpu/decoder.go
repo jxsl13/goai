@@ -3773,6 +3773,24 @@ func (d *Decoder) finalProjectionRows(b *block, rows int) int {
 // methods validate non-nil exact-length destinations before calling here. Full-k mode writes every row
 // for speculative/verify callers (Medusa, prompt-lookup).
 func (d *Decoder) stepNInto(tokens []int, pos int, lastOnly bool, out []float32) error {
+	return d.runPrefill(tokens, pos, lastOnly, false, out)
+}
+
+func (d *Decoder) prefillCache(tokens []int) error {
+	return d.runPrefill(tokens, 0, true, true, nil)
+}
+
+func finishCachePrefill(r recorder, err error) error {
+	defer r.Free()
+	if err != nil {
+		return err
+	}
+	return r.Finish()
+}
+
+// runPrefill can finish at the final cache write when the next step supplies
+// the row used for sampling.
+func (d *Decoder) runPrefill(tokens []int, pos int, lastOnly, cacheOnly bool, out []float32) error {
 	k := len(tokens)
 	if k == 0 {
 		return fmt.Errorf("nlp/gpu(%s): StepN needs ≥1 token", d.ops.name)
@@ -3789,6 +3807,14 @@ func (d *Decoder) stepNInto(tokens []int, pos int, lastOnly bool, out []float32)
 		// Mamba/Mamba-2/RWKV/Jamba's recurrence is inherently sequential (each token's state update reads the
 		// previous token's), so there is no batched prefill — process the prompt token by token through
 		// StepInto, which carries the recurrent state and resets it at pos==0.
+		if cacheOnly {
+			for i, tok := range tokens {
+				if err := d.stepCache(tok, pos+i); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
 		if lastOnly { // only the final token's logits are wanted; still step all tokens for the state
 			if out == nil {
 				for i, tok := range tokens {
@@ -3853,7 +3879,11 @@ func (d *Decoder) stepNInto(tokens []int, pos int, lastOnly bool, out []float32)
 	rows := k
 	for index, b := range d.blocks {
 		if d.mla { // DeepSeek-V2 MLA prefill: k new tokens at position pos
-			if e := firstErr(d.recordMLAAttention(r, features.rectangular, b, pos, k), d.recordFFNSublayer(r, features.experts, b, k)); e != nil {
+			e := d.recordMLAAttention(r, features.rectangular, b, pos, k)
+			if cacheOnly && index == len(d.blocks)-1 {
+				return finishCachePrefill(r, e)
+			}
+			if e := firstErr(e, d.recordFFNSublayer(r, features.experts, b, k)); e != nil {
 				r.Free()
 				return e
 			}
@@ -3924,6 +3954,9 @@ func (d *Decoder) stepNInto(tokens []int, pos int, lastOnly bool, out []float32)
 				attnK, attnV, attentionStorage = d.k.b, d.v_.b, kvF32
 			}
 		}
+		if cacheOnly && index == len(d.blocks)-1 {
+			return finishCachePrefill(r, e)
+		}
 		e = firstErr(
 			e,
 			// sq=k vs sk=pos+k: the kernel's causal offset (sk-sq = pos) makes row i attend
@@ -3949,6 +3982,9 @@ func (d *Decoder) stepNInto(tokens []int, pos int, lastOnly bool, out []float32)
 			r.Free()
 			return e
 		}
+	}
+	if cacheOnly {
+		return finishCachePrefill(r, nil)
 	}
 	if lastOnly {
 		// The final norm and LM head read the last live residual from row zero.
