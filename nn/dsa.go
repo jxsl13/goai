@@ -70,11 +70,14 @@ func DSAAttention(q, k, v, qIdx, kIdx *tensor.Tensor, w []float64, heads, topK i
 	parallelRows(seq, seq*dm, func(lo, hi int) {
 		scores := make([]float64, seq)
 		var rank []dsaRank
-		var selectedAt, positions []int
+		var selectedAt, positions, indices []int
 		var result []float64
 		if needsRanking && hi > topK {
 			rank = make([]dsaRank, hi)
 			selectedAt = make([]int, hi)
+			if topK > dsaSmallSelectLimit && hi >= 64 && topK <= hi/2 {
+				indices = make([]int, hi-1)
+			}
 		}
 		if selected != nil && (topK == 1 || topK <= hi/2) {
 			positions = make([]int, 0, topK)
@@ -98,7 +101,8 @@ func DSAAttention(q, k, v, qIdx, kIdx *tensor.Tensor, w []float64, heads, topK i
 					dsaRankScores(candidates, qrow, keyIndex, w, idxWidth, idxDim)
 				}
 				selectedAt[i] = i
-				if !dsaSelectSmall(candidates, topK, selectedAt, i) {
+				if !dsaSelectSmall(candidates, topK, selectedAt, i) &&
+					!dsaSelectPartition(candidates, topK, selectedAt, indices, i) {
 					sort.Slice(candidates, func(a, b int) bool { return candidates[a].s > candidates[b].s })
 					remaining := topK - 1
 					for _, candidate := range candidates {
@@ -236,15 +240,16 @@ func dsaRankScores(candidates []dsaRank, query, keys, weights []float64, width, 
 	}
 }
 
+const dsaSmallSelectLimit = 16
+
 // dsaSelectSmall marks the best topK-1 non-self positions when membership is
 // unambiguous. Keep one extra score to detect a tied cutoff, and leave the
 // input untouched so the ordinary sort can resolve ties or unordered scores.
 func dsaSelectSmall(candidates []dsaRank, topK int, selectedAt []int, self int) bool {
-	const limit = 16
-	if topK > limit || topK > len(candidates)/4 {
+	if topK > dsaSmallSelectLimit || topK > len(candidates)/4 {
 		return false
 	}
-	var best [limit]dsaRank
+	var best [dsaSmallSelectLimit]dsaRank
 	n := 0
 	for _, c := range candidates {
 		if math.IsNaN(c.s) {
@@ -272,6 +277,55 @@ func dsaSelectSmall(candidates []dsaRank, topK int, selectedAt []int, self int) 
 	return true
 }
 
+// Partition indices instead of ranks so a tie at the cutoff can still use
+// the original full sort. Keep one extra candidate to detect that tie.
+func dsaSelectPartition(candidates []dsaRank, topK int, selectedAt, scratch []int, self int) bool {
+	if scratch == nil || len(candidates) < 64 || topK > len(candidates)/2 {
+		return false
+	}
+	indices := scratch[:0]
+	minimum, maximum := math.Inf(1), math.Inf(-1)
+	for i, candidate := range candidates {
+		if math.IsNaN(candidate.s) {
+			return false
+		}
+		if candidate.j != self {
+			indices = append(indices, i)
+			minimum = min(minimum, candidate.s)
+			maximum = max(maximum, candidate.s)
+		}
+	}
+	if minimum == maximum {
+		return false
+	}
+	selectTopK(indices, topK, func(a, b int) bool {
+		x, y := candidates[a].s, candidates[b].s
+		if x != y {
+			return x > y
+		}
+		return a < b
+	})
+	keep := indices[:topK]
+	worst := 0
+	for i := 1; i < len(keep); i++ {
+		if candidates[keep[i]].s < candidates[keep[worst]].s {
+			worst = i
+		}
+	}
+	cutoff := candidates[keep[worst]].s
+	for i, j := range keep {
+		if i != worst && candidates[j].s == cutoff {
+			return false
+		}
+	}
+	for i, j := range keep {
+		if i != worst {
+			selectedAt[candidates[j].j] = self
+		}
+	}
+	return true
+}
+
 type dsaProjectSelected func(query []float64, positions []int, off int, scores, result []float64) bool
 
 // Masked nonfinite values can affect even a zero-weight product. Keep those
@@ -285,8 +339,30 @@ func dsaSelectedRows[T float32 | float64](keys, values []T, width int, scale flo
 	}
 	return func(query []float64, positions []int, off int, scores, result []float64) bool {
 		maximum := math.Inf(-1)
-		for i, pos := range positions {
-			key := keys[pos*width+off:][:len(query)]
+		i := 0
+		dim := len(query)
+		for ; i+3 < len(positions); i += 4 {
+			k0 := keys[positions[i]*width+off:][:dim]
+			k1 := keys[positions[i+1]*width+off:][:dim]
+			k2 := keys[positions[i+2]*width+off:][:dim]
+			k3 := keys[positions[i+3]*width+off:][:dim]
+			var s0, s1, s2, s3 float64
+			for j, q := range query {
+				s0 += q * float64(k0[j])
+				s1 += q * float64(k1[j])
+				s2 += q * float64(k2[j])
+				s3 += q * float64(k3[j])
+			}
+			for j, dot := range [4]float64{s0, s1, s2, s3} {
+				score := dot * scale
+				scores[i+j] = score
+				if score > maximum {
+					maximum = score
+				}
+			}
+		}
+		for ; i < len(positions); i++ {
+			key := keys[positions[i]*width+off:][:dim]
 			var dot float64
 			for j, q := range query {
 				dot += q * float64(key[j])
@@ -310,9 +386,26 @@ func dsaSelectedRows[T float32 | float64](keys, values []T, width int, scale flo
 		if !(sum > 0) {
 			return true
 		}
-		for i, pos := range positions {
+		i = 0
+		for ; i+3 < len(positions); i += 4 {
+			p0, p1 := scores[i]/sum, scores[i+1]/sum
+			p2, p3 := scores[i+2]/sum, scores[i+3]/sum
+			v0 := values[positions[i]*width+off:][:dim]
+			v1 := values[positions[i+1]*width+off:][:dim]
+			v2 := values[positions[i+2]*width+off:][:dim]
+			v3 := values[positions[i+3]*width+off:][:dim]
+			for j := range result {
+				value := result[j]
+				value += p0 * float64(v0[j])
+				value += p1 * float64(v1[j])
+				value += p2 * float64(v2[j])
+				value += p3 * float64(v3[j])
+				result[j] = value
+			}
+		}
+		for ; i < len(positions); i++ {
 			prob := scores[i] / sum
-			row := values[pos*width+off:][:len(query)]
+			row := values[positions[i]*width+off:][:dim]
 			for j, v := range row {
 				result[j] += prob * float64(v)
 			}
