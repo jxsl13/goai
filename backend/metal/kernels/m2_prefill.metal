@@ -89,6 +89,12 @@ inline float2 q4_pair(device const uchar *block, float2 factors, ushort band, us
     return factors.x * float2(q & 255, q >> 8) - factors.y;
 }
 
+inline float2 unpack_q6_pair(ushort low, ushort high, ushort quarter, float scale) {
+    // Decode both values with one word mask while keeping each result in its byte.
+    ushort q = ((low >> (4 * (quarter / 2))) & 0x0f0f) | (((high >> (2 * quarter)) & 0x0303) << 4);
+    return scale * float2(int(q & 255) - 32, int(q >> 8) - 32);
+}
+
 inline float2 q6_pair(device const uchar *block, float d, ushort band, ushort part, ushort offset) {
     ushort quarter = band % 4;
     ushort low = *(device const ushort *)(block + 64 * (band / 4) + 32 * (quarter % 2) + offset);
@@ -152,6 +158,8 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
     uint row = outputRow + pos.x;
     ushort tiles = split && tokenTiles == 4 ? 2 : tokenTiles;
     uint firstTile = tileGroup * tiles;
+    // Reusing the high words pays off for one tile or split four-tile batches.
+    bool reuseQ6High = sixBit && (tokenTiles == 1 || tokenTiles == 4);
     uint blocks = s.inputs / 256;
     uint bytes = sixBit ? 210 : 144;
     uint sourceRow = ragged ? min(row, s.outputs-1) : weightRow + pos.x;
@@ -161,8 +169,17 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
     for (uint b = 0; b < blocks; b++, block += bytes) {
         float d = *(device const half *)(block + (sixBit ? 208 : 0));
         float dmin = sixBit ? 0 : float(*(device const half *)(block + 2));
+        ushort highBits[4];
         #pragma clang loop unroll(full)
         for (ushort bandPair = 0; bandPair < 4; bandPair++) {
+            // Four neighboring Q6_K bands share the same high-bit words.
+            if (reuseQ6High && bandPair % 2 == 0) {
+                #pragma clang loop unroll(full)
+                for (ushort part = 0; part < 4; part++) {
+                    ushort offset = 8 * part + pos.y;
+                    highBits[part] = *(device const ushort *)(block + 128 + 32 * (bandPair / 2) + offset);
+                }
+            }
             // Consecutive Q4_K bands share the low and high nibbles of these words.
             ushort packed[4];
             if (!sixBit) {
@@ -178,7 +195,11 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
                 #pragma clang loop unroll(full)
                 for (ushort part = 0; part < 4; part++) {
                     half2 pair;
-                    if (sixBit) {
+                    if (reuseQ6High) {
+                        ushort low = *(device const ushort *)(block + 64 * (bandPair / 2) + 32 * nibble + 8 * part + pos.y);
+                        float scale = d * ((device const char *)(block + 192))[2 * band + part / 2];
+                        pair = half2(unpack_q6_pair(low, highBits[part], band % 4, scale));
+                    } else if (sixBit) {
                         pair = half2(q6_pair(block, d, band, part, 8 * part + pos.y));
                     } else {
                         ushort q = (packed[part] >> (4 * nibble)) & 0x0f0f;
