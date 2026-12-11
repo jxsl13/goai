@@ -813,7 +813,8 @@ static NSString* const kRoPE2Source =
      "}\n"
      "// Reuse a rotary factor for two heads. One lane rotates a pair of features,\n"
      "// splitting the float rows and storing the rounded cache values together.\n"
-     "kernel void rope2_split_cache64(device const float* qkv [[buffer(0)]],\n"
+     "constant int ropeCacheHead [[function_constant(0)]];\n"
+     "kernel void rope2_split_cache(device const float* qkv [[buffer(0)]],\n"
      "                                device const float* inv [[buffer(1)]],\n"
      "                                device float* q [[buffer(2)]],\n"
      "                                device float* k [[buffer(3)]],\n"
@@ -823,7 +824,8 @@ static NSString* const kRoPE2Source =
      "                                device half* kCache [[buffer(7)]],\n"
      "                                device half* vCache [[buffer(8)]],\n"
      "                                uint2 gid [[thread_position_in_grid]]) {\n"
-     "    int row = gid.y, pair = gid.x % 32, firstHead = (gid.x / 32) * 2;\n"
+     "    int halfd = ropeCacheHead / 2;\n"
+     "    int row = gid.y, pair = gid.x % halfd, firstHead = (gid.x / halfd) * 2;\n"
      "    int stride = shape[1], headsQ = shape[2], headsK = shape[4];\n"
      "    float pos = float(row + shape[10]) / div[0];\n"
      "    float angle = pos * inv[pair], co = cos(angle), si = sin(angle);\n"
@@ -833,42 +835,49 @@ static NSString* const kRoPE2Source =
      "        if (h >= headsQ + headsK) break;\n"
      "        bool query = h < headsQ;\n"
      "        int local = query ? h : h - headsQ;\n"
-     "        int src = row * stride + (query ? shape[3] : shape[5]) + local * 64 + pair;\n"
-     "        float x = qkv[src], y = qkv[src + 32];\n"
+     "        int src = row * stride + (query ? shape[3] : shape[5]) + local * ropeCacheHead + pair;\n"
+     "        float x = qkv[src], y = qkv[src + halfd];\n"
      "        float lo = x * co - y * si, hi = y * co + x * si;\n"
      "        if (query) {\n"
-     "            int dst = (row * headsQ + local) * 64 + pair;\n"
+     "            int dst = (row * headsQ + local) * ropeCacheHead + pair;\n"
      "            q[dst] = lo;\n"
-     "            q[dst + 32] = hi;\n"
+     "            q[dst + halfd] = hi;\n"
      "        } else {\n"
-     "            int dst = (row * headsK + local) * 64 + pair;\n"
-     "            int value = row * stride + shape[8] + local * 64 + pair;\n"
-     "            float v0 = qkv[value], v1 = qkv[value + 32];\n"
+     "            int dst = (row * headsK + local) * ropeCacheHead + pair;\n"
+     "            int value = row * stride + shape[8] + local * ropeCacheHead + pair;\n"
+     "            float v0 = qkv[value], v1 = qkv[value + halfd];\n"
      "            k[dst] = lo;\n"
-     "            k[dst + 32] = hi;\n"
+     "            k[dst + halfd] = hi;\n"
      "            v[dst] = v0;\n"
-     "            v[dst + 32] = v1;\n"
+     "            v[dst + halfd] = v1;\n"
      "            int offset = shape[11] + dst;\n"
      "            kCache[offset] = half(lo);\n"
-     "            kCache[offset + 32] = half(hi);\n"
+     "            kCache[offset + halfd] = half(hi);\n"
      "            vCache[offset] = half(v0);\n"
-     "            vCache[offset + 32] = half(v1);\n"
+     "            vCache[offset + halfd] = half(v1);\n"
      "        }\n"
      "    }\n"
      "}\n";
 
-typedef enum { RoPE2InPlace, RoPE2Split, RoPE2SplitCache64, RoPE2PipelineCount } RoPE2Pipeline;
+typedef enum { RoPE2InPlace, RoPE2Split, RoPE2SplitCache, RoPE2PipelineCount = RoPE2SplitCache + 4 } RoPE2Pipeline;
 
-static id<MTLComputePipelineState> rope2_pipeline(RoPE2Pipeline index) {
+static id<MTLComputePipelineState> rope2_pipeline(int index, int headDim) {
     static dispatch_once_t libOnce, pipeOnce[RoPE2PipelineCount];
     static id<MTLLibrary> lib;
     static id<MTLComputePipelineState> pipes[RoPE2PipelineCount];
-    static NSString *const names[] = {@"rope2", @"rope2_split", @"rope2_split_cache64"};
+    static NSString *const names[] = {@"rope2", @"rope2_split"};
     dispatch_once(&libOnce, ^{
         lib = [gDevice newLibraryWithSource:kRoPE2Source options:nil error:NULL];
     });
     dispatch_once(&pipeOnce[index], ^{
-        id<MTLFunction> fn = [lib newFunctionWithName:names[index]];
+        id<MTLFunction> fn;
+        if (index >= RoPE2SplitCache) {
+            MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
+            [values setConstantValue:&headDim type:MTLDataTypeInt atIndex:0];
+            fn = [lib newFunctionWithName:@"rope2_split_cache" constantValues:values error:NULL];
+        } else {
+            fn = [lib newFunctionWithName:names[index]];
+        }
         if (fn) pipes[index] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
     return pipes[index];
@@ -880,7 +889,7 @@ int mtl_recorder_rope2(void* rec, void* qh, void* invh,
                        int seq, int stride, int headsQ, int offQ, int headsK, int offK,
                        int hd, int half, int posOffset, float posDiv, int barrierBefore) {
     if (rec == NULL || qh == NULL || invh == NULL) return -2;
-    id<MTLComputePipelineState> pipe = rope2_pipeline(RoPE2InPlace);
+    id<MTLComputePipelineState> pipe = rope2_pipeline(RoPE2InPlace, 0);
     if (!pipe) return -6;
     if (barrierBefore) recorder_memory_barrier(rec);
     id<MTLBuffer> qb = (__bridge id<MTLBuffer>)qh;
@@ -907,11 +916,12 @@ int mtl_recorder_rope2_split(void* rec, void* qkvh, void* invh,
                              int hd, int half, int vOff, int vDim, int posOffset, float posDiv, void *kc, void *vc, int cacheOff, int barrierBefore) {
     if (rec == NULL || qkvh == NULL || invh == NULL || qh == NULL || kh == NULL || vh == NULL) return -2;
     bool cache = kc != NULL && vc != NULL;
-    bool fused = cache && hd == 64 && half == 32 && vDim == headsK * 64;
-    id<MTLComputePipelineState> pipe = rope2_pipeline(fused ? RoPE2SplitCache64 : RoPE2Split);
+    int config = compact_kv_config(hd);
+    bool fused = cache && config >= 0 && half == hd/2 && vDim == headsK * hd;
+    id<MTLComputePipelineState> pipe = rope2_pipeline(fused ? RoPE2SplitCache + config : RoPE2Split, hd);
     if (!pipe && fused) {
         fused = false;
-        pipe = rope2_pipeline(RoPE2Split);
+        pipe = rope2_pipeline(RoPE2Split, 0);
     }
     if (!pipe) return -6;
     if (barrierBefore) recorder_memory_barrier(rec);
@@ -933,7 +943,7 @@ int mtl_recorder_rope2_split(void* rec, void* qkvh, void* invh,
     [enc setBytes:P length:sizeof(P) atIndex:5];
     [enc setBytes:F length:sizeof(F) atIndex:6];
     if (fused) {
-        NSUInteger width = ((NSUInteger)headsQ + headsK + 1) / 2 * 32;
+        NSUInteger width = ((NSUInteger)headsQ + headsK + 1) / 2 * half;
         NSUInteger tg = MIN(width, MIN((NSUInteger)128, pipe.maxTotalThreadsPerThreadgroup));
         [enc dispatchThreads:MTLSizeMake(width, seq, 1) threadsPerThreadgroup:MTLSizeMake(tg, 1, 1)];
     } else {
