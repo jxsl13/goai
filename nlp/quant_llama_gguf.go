@@ -33,6 +33,20 @@ func quantMatMulSupported(gg uint32) bool {
 // way via [ropeUnpermuteVec], since the converter permutes q_proj.bias/k_proj.bias
 // identically to the weights (§B67 follow-up).
 func QuantLlamaFromGGUF(meta map[string]any, tensors map[string]gguf.QuantTensor) (*QuantLlama, error) {
+	return quantLlamaFromGGUF(meta, tensors, false)
+}
+
+// QuantLlamaFromMappedGGUF builds a quantized Llama with a row-decoded token
+// embedding. The model borrows its weights from raw. Keep raw open until all
+// users of the model have finished.
+func QuantLlamaFromMappedGGUF(raw *gguf.RawFileHandle) (*QuantLlama, error) {
+	if raw == nil || raw.RawFile == nil {
+		return nil, fmt.Errorf("nlp: missing raw GGUF for quantized Llama")
+	}
+	return quantLlamaFromGGUF(raw.Metadata, raw.Tensors, true)
+}
+
+func quantLlamaFromGGUF(meta map[string]any, tensors map[string]gguf.QuantTensor, compactEmbedding bool) (*QuantLlama, error) {
 	cfg, err := llamaCfgFromGGUFMeta("llama", meta)
 	if err != nil {
 		return nil, err
@@ -46,6 +60,9 @@ func QuantLlamaFromGGUF(meta map[string]any, tensors map[string]gguf.QuantTensor
 	// implementation across the quantized loaders — the drift §B67 warns against.
 	for l := range cfg.Layers {
 		p := fmt.Sprintf("blk.%d.", l)
+		if compactEmbedding && canRetainGGUFRotaryLayout(ts, p, cfg.Heads, cfg.kvHeads()) {
+			continue
+		}
 		if err := unpermuteQuantRows(ts, p+"attn_q.weight", cfg.Heads); err != nil {
 			return nil, err
 		}
@@ -53,7 +70,7 @@ func QuantLlamaFromGGUF(meta map[string]any, tensors map[string]gguf.QuantTensor
 			return nil, err
 		}
 	}
-	m, err := quantLlamaArchFromGGUF("llama", meta, ts)
+	m, err := quantLlamaArchFromGGUF("llama", meta, ts, compactEmbedding)
 	if err != nil {
 		return nil, err
 	}
@@ -74,6 +91,10 @@ func QuantLlamaFromGGUF(meta map[string]any, tensors map[string]gguf.QuantTensor
 	}
 	for l, b := range m.Blocks {
 		p := fmt.Sprintf("blk.%d.", l)
+		if compactEmbedding && canRetainGGUFRotaryLayout(ts, p, cfg.Heads, cfg.kvHeads()) {
+			b.RotaryInterleaved = true
+			continue
+		}
 		if b.Bq, err = unpermuteBias(p+"attn_q.bias", b.Bq, cfg.Heads); err != nil {
 			return nil, err
 		}
@@ -84,6 +105,18 @@ func QuantLlamaFromGGUF(meta map[string]any, tensors map[string]gguf.QuantTensor
 	return m, nil
 }
 
+func canRetainGGUFRotaryLayout(tensors map[string]gguf.QuantTensor, prefix string, heads, kvHeads int) bool {
+	for _, name := range [...]string{"attn_q.bias", "attn_k.bias", "attn_q_norm.weight", "attn_k_norm.weight"} {
+		if _, ok := tensors[prefix+name]; ok {
+			return false
+		}
+	}
+	q, k := tensors[prefix+"attn_q.weight"], tensors[prefix+"attn_k.weight"]
+	return heads > 0 && kvHeads > 0 && len(q.Shape) == 2 && len(k.Shape) == 2 &&
+		q.Shape[0] > 0 && k.Shape[0] > 0 && q.Shape[0]%heads == 0 && k.Shape[0]%kvHeads == 0 &&
+		q.Shape[0]/heads == k.Shape[0]/kvHeads && q.Shape[0]/heads%2 == 0
+}
+
 // quantLlamaArchFromGGUF is the shared llama-family quantized-GGUF loader behind
 // [QuantLlamaFromGGUF], [QuantQwen2FromGGUF], [QuantQwen3FromGGUF] and (after its row-slice
 // unpacking) [QuantPhi3FromGGUF] — the quantized twin of
@@ -92,7 +125,7 @@ func QuantLlamaFromGGUF(meta map[string]any, tensors map[string]gguf.QuantTensor
 // (Qwen2 family) and attn_{q,k}_norm.weight (Qwen3 per-head QK-norm) — dequantized to f32 when
 // present (real quantized GGUFs store these 1-D tensors as F32; llama.cpp never block-quantizes
 // them), nil (a forward no-op) otherwise.
-func quantLlamaArchFromGGUF(arch string, meta map[string]any, tensors map[string]gguf.QuantTensor) (*QuantLlama, error) {
+func quantLlamaArchFromGGUF(arch string, meta map[string]any, tensors map[string]gguf.QuantTensor, compactEmbedding bool) (*QuantLlama, error) {
 	cfg, err := llamaCfgFromGGUFMeta(arch, meta)
 	if err != nil {
 		return nil, err
@@ -143,13 +176,22 @@ func quantLlamaArchFromGGUF(arch string, meta map[string]any, tensors map[string
 	if !ok {
 		return nil, fmt.Errorf("nlp: GGUF missing token_embd.weight")
 	}
-	cfg.Vocab = tok.Shape[0]
-	emb, err := tok.Dequantize() // embedding lookup needs a float table
-	if err != nil {
-		return nil, fmt.Errorf("nlp: GGUF token_embd.weight: %w", err)
+	if len(tok.Shape) != 2 || tok.Shape[0] <= 0 || tok.Shape[1] != cfg.Dim {
+		return nil, fmt.Errorf("nlp: GGUF token_embd.weight shape %v does not have %d columns", tok.Shape, cfg.Dim)
 	}
-
-	q := &QuantLlama{Config: cfg, TokEmb: emb}
+	cfg.Vocab = tok.Shape[0]
+	q := &QuantLlama{Config: cfg}
+	if compactEmbedding {
+		if err := tok.GatherRowsF32(nil, nil); err != nil {
+			return nil, fmt.Errorf("nlp: GGUF token_embd.weight: %w", err)
+		}
+		q.mappedEmbed = &tok
+	} else {
+		q.TokEmb, err = tok.Dequantize()
+		if err != nil {
+			return nil, fmt.Errorf("nlp: GGUF token_embd.weight: %w", err)
+		}
+	}
 	for l := range layers {
 		p := fmt.Sprintf("blk.%d.", l)
 		qb := &QuantBlock{}

@@ -54,7 +54,7 @@ func TestQuantF16KVDecoderStoragePathAndQuality(t *testing.T) {
 		Hidden: 512, Eps: 1e-5, RopeBase: 10000,
 	}
 	qm := f16KVTestModel(t, cfg)
-	f32, err := NewQuant(qm)
+	f32, err := newQuantMetal(qm, false)
 	if err != nil {
 		t.Fatal(err)
 	}

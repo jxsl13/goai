@@ -3982,7 +3982,7 @@ static int ensure_qmatmul_q6k(void);
 static id<MTLComputePipelineState> quant_legacy_q5_pipeline(int qt);
 static bool dense_quant_prefill_eligible(int m, int k, int n, int qt);
 static bool encode_expanded_quant_f16(void *rec, id<MTLBuffer> x, id<MTLBuffer> weights, NSUInteger offset,
-    id<MTLBuffer> out, int m, int k, int n, int qt);
+    id<MTLBuffer> out, int m, int k, int n, int qt, bool cacheWeights);
 static int q4_0_cooperative_enabled(void);
 static int q8_0_cooperative_enabled(void);
 static int q2k_cooperative_enabled(void);
@@ -5839,7 +5839,7 @@ int mtl_qmatmul_resident(const float* X, void* wbuf, float* O, int M, int K, int
         id<MTLCommandBuffer> cmd = [gQueue commandBuffer];
         if (cmd == nil) return -3;
         bool expanded = (qtype == 6 || qtype == 7) && dense_quant_prefill_eligible(M, K, N, qtype) &&
-            encode_expanded_quant_f16((__bridge void *)cmd, xb, wb, 0, ob, M, K, N, qtype);
+            encode_expanded_quant_f16((__bridge void *)cmd, xb, wb, 0, ob, M, K, N, qtype, true);
         if (!expanded && (qtype != 8 || !cooperative || !encode_short_quant_matrix(NULL, cmd, xb, wb, 0, ob, M, K, N, 8))) {
             if (qtype == 8 && cooperative) pipe = q8_cooperative_pipeline(M, K, N, &gridRows);
             id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
@@ -7145,7 +7145,7 @@ static void recorder_matmul_f16(void *rec, id<MTLBuffer> a, id<MTLBuffer> b, id<
 }
 
 static bool encode_expanded_quant_f16(void *rec, id<MTLBuffer> x, id<MTLBuffer> weights, NSUInteger offset,
-    id<MTLBuffer> out, int m, int k, int n, int qt) {
+    id<MTLBuffer> out, int m, int k, int n, int qt, bool cacheWeights) {
     if (m > INT_MAX / MAX(k, n) || ensure_q4k_f16() != 0) return false;
     id<MTLComputePipelineState> expand = quant_expand_f16_pipeline(qt);
     if (!expand || expand.maxTotalThreadsPerThreadgroup < 32) return false;
@@ -7156,7 +7156,7 @@ static bool encode_expanded_quant_f16(void *rec, id<MTLBuffer> x, id<MTLBuffer> 
     size_t weightBytes = (size_t)k * n * sizeof(uint16_t);
     int needsFill = 1;
     id<MTLCommandBuffer> cmd = recorder_command_buffer(rec);
-    GOAIWeightExpansion *entry = wcache_lookup(cmd, weights, weightBytes, &needsFill);
+    GOAIWeightExpansion *entry = cacheWeights ? wcache_lookup(cmd, weights, weightBytes, &needsFill) : nil;
     id<MTLBuffer> dense = entry.buffer;
     if (!dense) dense = recorder_prefill_scratch(rec, M2ExpandWeight, weightBytes);
     if (!dense) return false;
@@ -7259,12 +7259,11 @@ static bool dense_quant_prefill_eligible(int m, int k, int n, int qt) {
 
 // q4k_dq_gemm_f16_eligible: Q4_K only (Q6_K keeps the f32 expansion), and only while the GEMM is
 // bandwidth-bound. Above gDQGemmF16MaxM the f32 path is faster, so this must NOT widen.
-static int q4k_dq_gemm_f16_eligible(int M, int K, int N, int qt) {
+static int q4k_dq_gemm_f16_eligible(int M, int K, int N, int qt, size_t cacheLimit) {
     if (!gDQGemmF16Enabled) return 0;
     // Q6_K joins only when the cache is on. Q6_K is 16.9% of TinyLlama's weights but 16.5 of the
     // 22.9 ms of remaining fixed cost — its dequant runs ~3.6x slower per element than Q4_K's — so
     // what pays is removing the per-pass expansion, not making it f16.
-    size_t cacheLimit = wcache_limit();
     if (qt != 12 && !(qt == 14 && cacheLimit > 0)) return 0;
     // The M cap exists because f16 only pays for itself while the GEMM is bandwidth-bound. With the
     // expansion cache on, the trade changes completely: the expansion is gone in this path and paid
@@ -7315,7 +7314,7 @@ static int q4k_dq_gemm_f16_eligible(int M, int K, int N, int qt) {
 // budgets and routing controls can change after the resident weights are built.
 int mtl_can_reduce_prefill_rows(int rows, int tile, int k, int n, int qt) {
     if (!m2PrefillSource || n % 8 != 0) return 0;
-    if (q4k_dq_gemm_f16_eligible(rows, k, n, qt) && q4k_dq_gemm_f16_eligible(tile, k, n, qt)) return 1;
+    if (q4k_dq_gemm_f16_eligible(rows, k, n, qt, wcache_limit()) && q4k_dq_gemm_f16_eligible(tile, k, n, qt, wcache_limit())) return 1;
     // At 128 rows, legacy formats use the same expanded-weight GEMM
     // as the full batch. Uncached Q4_0 still uses its direct matrix kernel.
     return tile == 128 && (qt != 2 || wcache_limit() != 0) &&
@@ -7679,9 +7678,9 @@ static bool encode_prefill_half_matmul(void *rec, id<MTLBuffer> a, id<MTLBuffer>
 int mtl_recorder_gated_ffn(void *rec, void *xh, void *guh, void *dh, void *rh,
                            int rows, int width, int hidden, int gateType, int downType, int barrierBefore) {
     if (rows <= 32 || !mtl_supports_packed_swiglu() || !gGateF16 || !gResidualF16) return 1;
-    bool gateEligible = q4k_dq_gemm_f16_eligible(rows, width, hidden, gateType) ||
+    bool gateEligible = q4k_dq_gemm_f16_eligible(rows, width, hidden, gateType, wcache_limit()) ||
         (rows >= 256 && dense_quant_prefill_eligible(rows, width, hidden, gateType));
-    bool downEligible = q4k_dq_gemm_f16_eligible(rows, hidden, width, downType) ||
+    bool downEligible = q4k_dq_gemm_f16_eligible(rows, hidden, width, downType, wcache_limit()) ||
         (rows >= 256 && dense_quant_prefill_eligible(rows, hidden, width, downType));
     if (!gateEligible || !downEligible) return 1;
 
@@ -7769,7 +7768,7 @@ static int recorder_bf16_projection(void *rec, void *x, void *weights, size_t of
     return 0;
 }
 
-int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, void* oh, int M, int K, int N, int qtype, int barrierBefore) {
+int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, void* oh, int M, int K, int N, int qtype, int barrierBefore, int cacheWeights) {
     if (rec == NULL || xh == NULL || wbuf == NULL || oh == NULL) return -2;
     if (barrierBefore) recorder_memory_barrier(rec);
     if (qtype == 30) return recorder_bf16_projection(rec, xh, wbuf, weightOffset, oh, M, K, N);
@@ -7824,13 +7823,17 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
     }
     if (qtype == 8 && cooperative) pipe = q8_cooperative_pipeline(M, K, N, &gridRows);
     int P[3] = {M, K, N};
-    if (q4k_dq_gemm_f16_eligible(M, K, N, qtype)) {
+    if (!cacheWeights && M >= 2 && M <= 8 && N >= 512 && (qtype == 12 || qtype == 14) &&
+        K % 256 == 0 && encode_short_prefill(rec, xb, wb, weightOffset, ob, M, K, N, qtype, NULL)) return 0;
+    bool mappedF16Prefill = !cacheWeights && M >= 128 && N >= 128 && K % 256 == 0 &&
+        gDQGemmF16Enabled && (qtype == 12 || qtype == 14);
+    if (mappedF16Prefill || q4k_dq_gemm_f16_eligible(M, K, N, qtype, cacheWeights ? wcache_limit() : 0)) {
         if (encode_short_prefill(rec, xb, wb, weightOffset, ob, M, K, N, qtype, NULL)) return 0;
-        if (encode_expanded_quant_f16(rec, xb, wb, weightOffset, ob, M, K, N, qtype)) return 0;
+        if (encode_expanded_quant_f16(rec, xb, wb, weightOffset, ob, M, K, N, qtype, cacheWeights)) return 0;
     }
     // Larger windows and shapes that miss the short matrix kernel can use expansion.
     if (dense_quant_prefill_eligible(M, K, N, qtype) &&
-        encode_expanded_quant_f16(rec, xb, wb, weightOffset, ob, M, K, N, qtype)) return 0;
+        encode_expanded_quant_f16(rec, xb, wb, weightOffset, ob, M, K, N, qtype, cacheWeights)) return 0;
     if ((qtype == 12 || qtype == 14) && cooperative && encode_short_quant_matrix(rec, nil, xb, wb, weightOffset, ob, M, K, N, qtype)) return 0;
     // Prompt-processing path: expand the weight once into scratch, then a dense GEMM.
     if (q4k_dq_gemm_eligible(M, K, N, qtype)) {
@@ -10377,7 +10380,7 @@ int mtl_recorder_mha(void* rec, void* qh, void* kh, void* vh, void* oh,
 
 static NSString *compactKVSource;
 static id<MTLLibrary> compactKVLibrary;
-static id<MTLComputePipelineState> q8KVPack;
+static id<MTLComputePipelineState> q8KVPack, batchedHalfAppend, interleavedRoPE;
 
 void mtl_set_compact_kv_source(const char *source, size_t length) {
     compactKVSource = [[NSString alloc] initWithBytes:source length:length encoding:NSUTF8StringEncoding];
@@ -10391,6 +10394,10 @@ static bool ensure_compact_kv_library(void) {
         compactKVLibrary = [gDevice newLibraryWithSource:compactKVSource options:nil error:&err];
         id<MTLFunction> pack = [compactKVLibrary newFunctionWithName:@"pack_q8_kv"];
         if (pack) q8KVPack = [gDevice newComputePipelineStateWithFunction:pack error:&err];
+        id<MTLFunction> append = [compactKVLibrary newFunctionWithName:@"rope_append_half_batch"];
+        if (append) batchedHalfAppend = [gDevice newComputePipelineStateWithFunction:append error:&err];
+        id<MTLFunction> rope = [compactKVLibrary newFunctionWithName:@"rope_interleaved_qk"];
+        if (rope) interleavedRoPE = [gDevice newComputePipelineStateWithFunction:rope error:&err];
         if (!compactKVLibrary)
             fprintf(stderr, "metal: compact KV unavailable: %s\n", err.localizedDescription.UTF8String ?: "missing kernel");
     });
@@ -10422,6 +10429,88 @@ static id<MTLComputePipelineState> compact_kv_pipeline(int dk, bool byteCache) {
 int mtl_q8_kv_available(void) {
     return ensure_compact_kv_library() && q8KVPack.threadExecutionWidth == 32 &&
         q8KVPack.maxTotalThreadsPerThreadgroup >= 128;
+}
+
+static id<MTLComputePipelineState> batched_half_attention_pipeline(int dk) {
+    int config = compact_kv_config(dk);
+    if (config < 0 || !ensure_compact_kv_library()) return nil;
+    static dispatch_once_t init[4];
+    static id<MTLComputePipelineState> pipelines[4];
+    dispatch_once(&init[config], ^{
+        uint16_t width = dk;
+        bool byteCache = false;
+        MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
+        [values setConstantValue:&width type:MTLDataTypeUShort atIndex:0];
+        [values setConstantValue:&byteCache type:MTLDataTypeBool atIndex:1];
+        id<MTLFunction> fn = [compactKVLibrary newFunctionWithName:@"mha_compact_half_batch"
+                                                    constantValues:values error:NULL];
+        if (fn) pipelines[config] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    });
+    id<MTLComputePipelineState> pipe = pipelines[config];
+    return pipe.threadExecutionWidth == 32 ? pipe : nil;
+}
+
+int mtl_recorder_dense_batch_attn(void *rec, void *q, void *k, void *v, void *inv, void *kc, void *vc, void *out,
+    const uint32_t *states, int rows, int maxKeys, int heads, int kvHeads, int dk,
+    int qStride, int kStride, int vStride, int kOffset, int vOffset, float posDiv, float scale, int interleaved, int barrierBefore) {
+    id<MTLComputePipelineState> attention = batched_half_attention_pipeline(dk);
+    if (!attention || !batchedHalfAppend || batchedHalfAppend.maxTotalThreadsPerThreadgroup < 128) return -5;
+    if (barrierBefore) recorder_memory_barrier(rec);
+    const size_t stateBytes = 2 * (size_t)rows * sizeof(uint32_t);
+    struct { uint32_t qStride, kStride, vStride, kOffset, vOffset, heads, kvHeads, dk; float posDiv; uint32_t interleaved; }
+        rotary = {qStride, kStride, vStride, kOffset, vOffset, heads, kvHeads, dk, posDiv, interleaved};
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"mha.batch.f16.rope_append");
+    [enc setComputePipelineState:batchedHalfAppend];
+    [enc setBuffer:(__bridge id<MTLBuffer>)q offset:0 atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)k offset:0 atIndex:1];
+    [enc setBuffer:(__bridge id<MTLBuffer>)v offset:0 atIndex:2];
+    [enc setBuffer:(__bridge id<MTLBuffer>)inv offset:0 atIndex:3];
+    [enc setBuffer:(__bridge id<MTLBuffer>)kc offset:0 atIndex:4];
+    [enc setBuffer:(__bridge id<MTLBuffer>)vc offset:0 atIndex:5];
+    [enc setBytes:&rotary length:sizeof(rotary) atIndex:6];
+    [enc setBytes:states length:stateBytes atIndex:7];
+    [enc dispatchThreads:MTLSizeMake((size_t)(heads + kvHeads)*dk/2, rows, 1)
+        threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+    recorder_memory_barrier(rec);
+
+    size_t chunks = MIN((size_t)(dk == 128 ? 16 : 8), attention.maxTotalThreadsPerThreadgroup/32);
+    chunks = MIN(chunks, 1 + (size_t)(maxKeys-1)/gSplitKPerChunk);
+    struct { uint32_t rows, keys, heads, kvHeads, chunks, values, causal; float scale; }
+        shape = {rows, maxKeys, heads, kvHeads, (uint32_t)chunks, 0, 0, scale};
+    const uint32_t stride = qStride;
+    enc = recorder_compute_encoder(rec, @"mha.batch.f16.attention");
+    [enc setComputePipelineState:attention];
+    [enc setBuffer:(__bridge id<MTLBuffer>)q offset:0 atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)kc offset:0 atIndex:1];
+    [enc setBuffer:(__bridge id<MTLBuffer>)vc offset:0 atIndex:2];
+    [enc setBuffer:(__bridge id<MTLBuffer>)out offset:0 atIndex:3];
+    [enc setBytes:&shape length:sizeof(shape) atIndex:4];
+    [enc setBytes:states length:stateBytes atIndex:5];
+    [enc setBytes:&stride length:sizeof(stride) atIndex:6];
+    [enc setThreadgroupMemoryLength:chunks * (dk + 2) * sizeof(float) atIndex:0];
+    [enc dispatchThreadgroups:MTLSizeMake(heads, rows, 1)
+        threadsPerThreadgroup:MTLSizeMake(32*chunks, 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+    return 0;
+}
+
+int mtl_recorder_rope_interleaved_qk(void *rec, void *q, void *k, void *inv, int rows, int heads,
+    int kvHeads, int dk, int position, float posDiv, int barrierBefore) {
+    if (!ensure_compact_kv_library() || !interleavedRoPE) return -5;
+    if (barrierBefore) recorder_memory_barrier(rec);
+    struct { uint32_t heads, kvHeads, dk, position; float posDiv; }
+        shape = {heads, kvHeads, dk, position, posDiv};
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"rope.interleaved.qk");
+    [enc setComputePipelineState:interleavedRoPE];
+    [enc setBuffer:(__bridge id<MTLBuffer>)q offset:0 atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)k offset:0 atIndex:1];
+    [enc setBuffer:(__bridge id<MTLBuffer>)inv offset:0 atIndex:2];
+    [enc setBytes:&shape length:sizeof(shape) atIndex:3];
+    [enc dispatchThreads:MTLSizeMake((size_t)(heads + kvHeads)*dk/2, rows, 1)
+        threadsPerThreadgroup:MTLSizeMake(MIN((NSUInteger)128,interleavedRoPE.maxTotalThreadsPerThreadgroup), 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+    return 0;
 }
 
 int mtl_recorder_pack_q8_kv(void *rec, void *kSrc, void *vSrc, void *kDst, void *vDst,

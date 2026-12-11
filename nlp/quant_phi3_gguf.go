@@ -87,7 +87,7 @@ func QuantPhi3FromGGUF(meta map[string]any, tensors map[string]gguf.QuantTensor)
 			out[p+"ffn_gate.weight"], out[p+"ffn_up.weight"] = gate, up
 		}
 	}
-	return quantLlamaArchFromGGUF(arch, meta, out)
+	return quantLlamaArchFromGGUF(arch, meta, out, false)
 }
 
 // ggBlockElems returns the element count of one ggml quantization block for the tensor types

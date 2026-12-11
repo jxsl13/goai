@@ -79,7 +79,7 @@ func QuantGraniteFromGGUF(meta map[string]any, tensors map[string]gguf.QuantTens
 		}
 	}
 
-	m, err := quantLlamaArchFromGGUF(arch, meta, ts)
+	m, err := quantLlamaArchFromGGUF(arch, meta, ts, false)
 	if err != nil {
 		return nil, err
 	}

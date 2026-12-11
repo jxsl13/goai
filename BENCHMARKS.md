@@ -634,6 +634,21 @@ both are corrected here.
 
 ## 2. LLM inference on Apple silicon — vs llama.cpp Metal
 
+### Mapped dense Llama and batched decode
+
+On December 11, 2026, GoAI with Go 1.27.5 used **0.70 GB peak physical footprint** for Llama-3.2-3B-Instruct Q4_K_M on a 32 GiB M2 Pro. The previous uploaded decoder used **10.88 GB**, and llama.cpp b13171 used **0.62 GB**. Each run used a 4,096-token capacity, a 512-token prompt, and eight decode steps. Peak physical footprint comes from macOS `time -l`. File-backed weight pages can contribute to RSS, so the two measures differ. GoAI prefill reached 666 tok/s and decode reached 71 tok/s. llama.cpp reached 772 and 72 tok/s on the same phases. [llama.cpp b13171](https://github.com/ggml-org/llama.cpp/releases/tag/b13171)
+
+`gpu.NewQuantMetalFromGGUF` maps the weights, reads embeddings by row, and uses temporary prefill scratch. It stores keys and values in binary16 for supported head widths. `gpu.NewBatchedQuantMetalFromGGUF` shares those weights across sequence slots. Keep the `gguf.OpenRaw` handle open until the decoder is released.
+
+Aggregate decode throughput in tokens/s at a 128-token prefix and 32 decode steps per sequence. Both engines used the same Q4_K_M checkpoint and binary16 KV storage. GoAI's `Decode` includes greedy argmax. The reference uses `llama-batched-bench -ngl 99 -fa on -ctk f16 -ctv f16 -c 2048 -b 2048 -ub 512 -npp 128 -ntg 32 -npl 1,2,4,8`.
+
+| Model | Engine | 1 sequence | 2 sequences | 4 sequences | 8 sequences |
+|---|---|---:|---:|---:|---:|
+| TinyLlama-1.1B | GoAI | 185 | 234 | 461 | 875 |
+| TinyLlama-1.1B | llama.cpp b13171 | 188 | 207 | 383 | 735 |
+| Llama-3.2-3B | GoAI | 73 | 94 | 180 | 357 |
+| Llama-3.2-3B | llama.cpp b13171 | 75 | 92 | 164 | 307 |
+
 For float32 SmolLM2-135M-Instruct on M2 Pro, GoAI led all ten workload
 medians against llama.cpp, PyTorch MPS and MLX. It won 75 of 80 individual
 campaign comparisons. At eight tokens GoAI took 5.218 ms and llama.cpp

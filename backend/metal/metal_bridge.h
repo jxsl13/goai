@@ -28,6 +28,11 @@ void mtl_set_bf16_projection_source(const char *source, size_t length);
 void mtl_set_quant_expand_source(const char *source, size_t length);
 void mtl_set_compact_kv_source(const char *source, size_t length);
 int mtl_q8_kv_available(void);
+int mtl_recorder_dense_batch_attn(void *rec, void *q, void *k, void *v, void *inv, void *kc, void *vc, void *out,
+    const uint32_t *states, int rows, int maxKeys, int heads, int kvHeads, int dk,
+    int qStride, int kStride, int vStride, int kOffset, int vOffset, float posDiv, float scale, int interleaved, int barrierBefore);
+int mtl_recorder_rope_interleaved_qk(void *rec, void *q, void *k, void *inv, int rows, int heads,
+    int kvHeads, int dk, int position, float posDiv, int barrierBefore);
 int mtl_recorder_pack_q8_kv(void *rec, void *kSrc, void *vSrc, void *kDst, void *vDst,
                            int kOffset, int kStride, int vOffset, int vStride,
                            int dst, int dstStride, int rows, int width, int values, int barrierBefore);
@@ -501,7 +506,7 @@ int mtl_recorder_gated_ffn(void *rec, void *x, void *gu, void *down, void *resid
 
 // mtl_recorder_qmatmul (§T413): record-mode quantized matmul over a DeviceBuffer X/O and a resident
 // quantized weight — the quantized batched-decode building block. Same qtype codes as above.
-int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, void* oh, int M, int K, int N, int qtype, int barrierBefore);
+int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, void* oh, int M, int K, int N, int qtype, int barrierBefore, int cacheWeights);
 int mtl_recorder_qmatmul_acc(void* rec, void* xh, void* wbuf, size_t weightOffset, void* oh, int K, int N, int qtype, int barrierBefore);
 
 // Heterogeneous QKV prefill group: q/k/v retain their original resident quantized buffers and
