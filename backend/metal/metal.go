@@ -5686,7 +5686,9 @@ func ProbeSplitKHalfOccupancy() int {
 // GB for TinyLlama's 636 MB). Weights past the budget silently fall back to per-pass expansion, so a
 // too-small budget is slow rather than wrong. Enabling it also lifts the f16 path's M cap, since
 // without a per-pass expansion the f16 GEMM's ~3% at large M is worth taking.
-func SetWeightCacheGB(gb float64) { C.mtl_set_weight_cache(C.double(gb)) }
+func SetWeightCacheGB(gb float64) { swapWeightCacheGB(gb) }
+
+func swapWeightCacheGB(gb float64) float64 { return float64(C.mtl_set_weight_cache(C.double(gb))) }
 
 // WeightCacheStats reports hits and misses since the last SetWeightCacheGB, and
 // the bytes currently reserved by active resident weights and projection groups.

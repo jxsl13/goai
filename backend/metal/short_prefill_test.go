@@ -10,8 +10,10 @@ import (
 	"testing"
 
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/backend/gpudecode"
 	"github.com/jxsl13/goai/backend/metal"
 	"github.com/jxsl13/goai/format/gguf"
+	"github.com/jxsl13/goai/tensor"
 )
 
 func TestShortPrefillMatchesExpandedWeights(t *testing.T) {
@@ -94,26 +96,98 @@ func TestShortPrefillMatchesExpandedWeights(t *testing.T) {
 	}
 }
 
+type coldProjectionFormat struct {
+	name    string
+	qt      gguf.QuantType
+	fixture func(n, k, seed int) []byte
+}
+
 func TestShortPrefillColdWeightCost(t *testing.T) {
 	if testing.Short() || !strings.HasPrefix(metal.DeviceName(), "Apple M2 Pro") {
 		t.Skip("requires timing on an M2 Pro")
 	}
+	// Q4_K and Q6_K use the fused short kernel under the default cache policy.
+	// Keep that routing, and check below that neither case reads cached expansions.
+	t.Run("Q4_K", func(t *testing.T) {
+		testColdProjection(t, coldProjectionFormat{"Q4_K", gguf.Q4_K, nil})
+	})
+	t.Run("Q6_K", func(t *testing.T) {
+		testColdProjection(t, coldProjectionFormat{"Q6_K", gguf.Q6_K, nil})
+	})
 
-	const k, n, count = 4096, 4096, 20
-	// Rotate 180 MiB of resident weights to measure streaming, not reuse of
-	// one matrix in the system cache.
-	raw := syntheticQ4K(n, k)
-	weights := make([]*metal.ResidentQWeight, count)
+	metal.DisableWeightCacheForTest(t)
+	for _, format := range []coldProjectionFormat{
+		{"Q4_0", gguf.Q4_0, nil},
+		{"Q4_1", gguf.Q4_1, nil},
+		{"Q5_0", gguf.Q5_0, nil},
+		{"Q5_1", gguf.Q5_1, nil},
+		{"Q8_0", gguf.Q8_0, nil},
+		{"Q2_K", gguf.Q2_K, nil},
+		{"Q3_K", gguf.Q3_K, nil},
+		{"Q5_K", gguf.Q5_K, nil},
+		{"IQ2_XXS", gguf.IQ2_XXS, syntheticIQ2XXS},
+		{"IQ2_XS", gguf.IQ2_XS, syntheticIQ2XS},
+		{"IQ3_XXS", gguf.IQ3_XXS, syntheticIQ3XXS},
+		{"IQ1_S", gguf.IQ1_S, syntheticIQ1S},
+		{"IQ4_NL", gguf.IQ4_NL, syntheticIQ4NL},
+		{"IQ3_S", gguf.IQ3_S, syntheticIQ3S},
+		{"IQ2_S", gguf.IQ2_S, syntheticIQ2S},
+		{"IQ4_XS", gguf.IQ4_XS, syntheticIQ4XS},
+		{"IQ1_M", gguf.IQ1_M, syntheticIQ1M},
+		{"BF16", gguf.BF16, nil},
+		{"TQ1_0", gguf.TQ1_0, nil},
+		{"TQ2_0", gguf.TQ2_0, nil},
+		{"MXFP4", gguf.MXFP4, nil},
+		{"Q1_0", gguf.Q1_0, nil},
+	} {
+		t.Run(format.name, func(t *testing.T) {
+			testColdProjection(t, format)
+		})
+	}
+}
+
+func coldProjectionFixture(t *testing.T, format coldProjectionFormat, n, k, seed int) []byte {
+	t.Helper()
+	if format.fixture != nil {
+		return format.fixture(n, k, seed)
+	}
+	values := make([]float32, n*k)
+	for i := range values {
+		values[i] = float32((i*73+seed*79)%509-254) / 1024
+	}
+	raw, err := gguf.Quantize(tensor.WrapFloat32(tensor.Shape{n, k}, values), format.qt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+func testColdProjection(t *testing.T, format coldProjectionFormat) {
+	const k, n, count, fixtureRows = 4096, 4096, 20, 32
+	// Rotate distinct resident matrices so repeated measurements stream weights from DRAM.
+	var raw []byte
+	weights := make([]gpudecode.Weight, count)
 	for i := range weights {
-		raw[16] = byte(i)
-		weight, err := (metal.Backend{}).UploadQuant(raw, uint32(gguf.Q4_K), n, k)
+		fixture := coldProjectionFixture(t, format, fixtureRows, k, i)
+		if raw == nil {
+			raw = make([]byte, n/fixtureRows*len(fixture))
+		}
+		copy(raw, fixture)
+		for filled := len(fixture); filled < len(raw); filled *= 2 {
+			copy(raw[filled:], raw[:filled])
+		}
+		weight, err := (metal.Backend{}).UploadDecodeWeight(raw, uint32(format.qt), n, k)
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = weight.Close() })
-		weights[i] = weight.(*metal.ResidentQWeight)
+		weights[i] = weight
 	}
-	x := profileBuffer(t, make([]float32, 8*k))
+	input := make([]float32, 8*k)
+	for i := range input {
+		input[i] = float32((i*37)%509-254) / 1024
+	}
+	x := profileBuffer(t, input)
 	y := profileBuffer(t, make([]float32, 8*n))
 	measure := func(rows int) float64 {
 		t.Helper()
@@ -130,8 +204,21 @@ func TestShortPrefillColdWeightCost(t *testing.T) {
 		if err := rec.Finish(); err != nil {
 			t.Fatal(err)
 		}
-		return metal.LastGPUSeconds()
+		seconds := metal.LastGPUSeconds()
+		if !(seconds > 0) || math.IsInf(seconds, 0) {
+			t.Fatalf("invalid GPU timing for M=%d: %g", rows, seconds)
+		}
+		return seconds
 	}
+
+	hitsBefore, missesBefore, bytesBefore := metal.WeightCacheStats()
+	measure(1)
+	oneRow := math.Inf(1)
+	for range 7 {
+		oneRow = min(oneRow, measure(1))
+	}
+	t.Logf("M=1 %.1f µs, %.1f GB/s (%d resident matrices)", oneRow*1e6/count,
+		float64(count*len(raw))/oneRow/1e9, count)
 
 	for rows := 2; rows <= 8; rows++ {
 		measure(rows)
@@ -147,13 +234,16 @@ func TestShortPrefillColdWeightCost(t *testing.T) {
 				one = min(one, measure(1))
 			}
 		}
-		if one <= 0 || batch <= 0 {
-			t.Fatalf("invalid GPU timing for M=%d", rows)
-		}
 		ratio := batch / one
 		t.Logf("M=%d %.1f µs vs M=1 %.1f µs (%.2fx)", rows, batch*1e6/count, one*1e6/count, ratio)
-		if ratio > 2 {
+		// Keep the regression gate for kernels already within the issue's
+		// 2× limit. Other cases log the cost so their cliffs remain visible.
+		if (format.qt == gguf.Q4_K || format.qt == gguf.Q6_K || format.qt == gguf.Q8_0) && ratio > 2 {
 			t.Errorf("M=%d cold weight projection took %.2fx the single-row time", rows, ratio)
 		}
+	}
+	hits, misses, bytes := metal.WeightCacheStats()
+	if hits != hitsBefore || misses != missesBefore || bytes != bytesBefore {
+		t.Fatal("cold-weight sweep accessed the expanded-weight cache")
 	}
 }

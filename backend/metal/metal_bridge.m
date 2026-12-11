@@ -6090,13 +6090,15 @@ static size_t wcache_limit(void) {
     return limit;
 }
 
-void mtl_set_weight_cache(double max_gb) {
+double mtl_set_weight_cache(double max_gb) {
     os_unfair_lock_lock(&gWCacheLock);
+    size_t previous = wcache_limit();
     size_t limit = max_gb <= 0.0 ? 0 : (size_t)(max_gb * 1e9);
     atomic_store(&gWCacheMax, limit);
     if (!limit) { gWCache = nil; gWCacheBytes = 0; }
     gWCacheHits = 0; gWCacheMisses = 0;
     os_unfair_lock_unlock(&gWCacheLock);
+    return (double)previous / 1e9;
 }
 
 void mtl_weight_cache_stats(int* hits, int* misses, double* bytes) {
