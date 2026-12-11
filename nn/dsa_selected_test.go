@@ -40,7 +40,7 @@ func TestDSASelectedAttentionMatchesDenseMask(t *testing.T) {
 					v.SetF64(-math.SmallestNonzeroFloat64, i, 1)
 				}
 			}
-			for _, top := range []int{1, 2, 4, seq} {
+			for _, top := range []int{1, 2, 4, 8, 9, seq} {
 				got, err := DSAAttention(q, k, v, qi, ki, []float64{1}, heads, top, 0.5)
 				if err != nil {
 					t.Fatal(err)
@@ -121,6 +121,61 @@ func TestDSASmallRankingCutoff(t *testing.T) {
 			for _, c := range candidates {
 				if c.j != self {
 					want[c.j] = self
+					remaining--
+					if remaining == 0 {
+						break
+					}
+				}
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("selected marks %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+func TestDSAPartitionPreservesMembershipAndFallback(t *testing.T) {
+	const rows, topK, self = 83, 24, 82
+	for _, test := range []struct {
+		name   string
+		mutate func([]dsaRank)
+		fast   bool
+	}{
+		{"distinct", func([]dsaRank) {}, true},
+		{"tie above cutoff", func(r []dsaRank) { r[80].s = r[81].s }, true},
+		{"tie across cutoff", func(r []dsaRank) { r[58].s = r[59].s }, false},
+		{"unordered score", func(r []dsaRank) { r[0].s = math.NaN() }, false},
+		{"equal scores", func(r []dsaRank) {
+			for i := range r {
+				r[i].s = 0
+			}
+		}, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ranks := make([]dsaRank, rows)
+			for i := range ranks {
+				ranks[i] = dsaRank{i, float64(i)}
+			}
+			test.mutate(ranks)
+			original := slices.Clone(ranks)
+			got := make([]int, rows)
+			if fast := dsaSelectPartition(ranks, topK, got, make([]int, rows-1), self); fast != test.fast {
+				t.Fatalf("used partition = %t, want %t", fast, test.fast)
+			}
+			for i, rank := range ranks {
+				if rank.j != original[i].j || math.Float64bits(rank.s) != math.Float64bits(original[i].s) {
+					t.Fatalf("modified candidate %d", i)
+				}
+			}
+			want := make([]int, rows)
+			if test.fast {
+				sort.Slice(original, func(i, j int) bool { return original[i].s > original[j].s })
+				remaining := topK - 1
+				for _, rank := range original {
+					if rank.j == self {
+						continue
+					}
+					want[rank.j] = self
 					remaining--
 					if remaining == 0 {
 						break
