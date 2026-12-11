@@ -167,6 +167,9 @@ func TestMetalQ8MatrixShortRows(t *testing.T) {
 	t.Run("4x2048x2048", func(t *testing.T) { checkMetalQ8Matrix(t, 4, 2048, 2048) })
 	t.Run("9x2048x2049", func(t *testing.T) { checkMetalQ8Matrix(t, 9, 2048, 2049) })
 	t.Run("15x2048x2049", func(t *testing.T) { checkMetalQ8Matrix(t, 15, 2048, 2049) })
+	t.Run("17x2048x2049", func(t *testing.T) { checkMetalQ8Matrix(t, 17, 2048, 2049) })
+	t.Run("47x2048x2049", func(t *testing.T) { checkMetalQ8Matrix(t, 47, 2048, 2049) })
+	t.Run("64x2048x2049", func(t *testing.T) { checkMetalQ8Matrix(t, 64, 2048, 2049) })
 }
 
 func checkMetalQ8Matrix(t *testing.T, m, k, n int) {
@@ -244,6 +247,31 @@ func checkMetalQ8Matrix(t *testing.T, m, k, n int) {
 	}
 	if err := y.DownloadF32(data); err != nil {
 		t.Fatal(err)
+	}
+	if m > 16 {
+		// The longer recorded batches round operands to f16 and retain f32 accumulation.
+		dense, err := gguf.Dequantize(raw, gguf.Q8_0, n*k)
+		if err != nil {
+			t.Fatal(err)
+		}
+		matrix, err := dense.Cast(tensor.F16).Cast(tensor.F32).Reshape(tensor.Shape{n, k})
+		if err != nil {
+			t.Fatal(err)
+		}
+		transposed, err := matrix.Transpose(0, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cpu, ok := backend.Get(backend.CPU)
+		if !ok {
+			t.Fatal("CPU backend unavailable")
+		}
+		rounded := input.Cast(tensor.F16).Cast(tensor.F32)
+		result, err := backend.Execute(backend.NewContext().WithBackend(cpu), backend.OpMatMul, []*tensor.Tensor{rounded, transposed}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want = result[0]
 	}
 	check("recorder", data[:m*n])
 	for i, v := range data[m*n:] {

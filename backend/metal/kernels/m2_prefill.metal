@@ -45,15 +45,15 @@ kernel void pack_quant_projection(device const float *x [[buffer(0)]],
         token + 1 < s.tokens ? x[(token + 1) * s.inputs + k] : 0);
 }
 
-kernel void q8_projection_matrix(device const float2 *x [[buffer(0)]],
-    device const uchar *weight [[buffer(1)]], device float *out [[buffer(2)]],
-    constant Shape &s [[buffer(3)]], uint group [[threadgroup_position_in_grid]],
-    ushort simd [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
+// Wider batches use half operands and accumulate into float matrix fragments.
+template<typename T, typename V, bool packedHalf>
+inline void project_q8(device const V *x, device const uchar *weight, device float *out,
+    constant Shape &s, uint group, ushort simd, ushort lane) {
     ushort2 pos = fragment_position(lane);
     uint row = (2 * group + simd) * 8 + pos.x;
     uint blocks = s.inputs / 32;
     device const uchar *w = weight + ulong(min(row, s.outputs-1)) * blocks * 34;
-    simdgroup_float8x8 sums[2];
+    simdgroup_float8x8 sums[8];
     #pragma clang loop unroll(full)
     for (ushort t = 0; t < tokenTiles; ++t)
         sums[t] = make_filled_simdgroup_matrix<float, 8, 8>(0.f);
@@ -61,14 +61,15 @@ kernel void q8_projection_matrix(device const float2 *x [[buffer(0)]],
         float scale = float(*(device const half *)w);
         #pragma clang loop unroll(full)
         for (ushort part = 0; part < 4; part++) {
-            simdgroup_float8x8 left, right;
-            float2 pair = float2(*(device const char2 *)(w + 2 + part * 8 + pos.y)) * scale;
+            simdgroup_matrix<T, 8, 8> left, right;
+            auto pair = V(float2(*(device const char2 *)(w + 2 + part * 8 + pos.y)) * scale);
             left.thread_elements()[0] = pair.x;
             left.thread_elements()[1] = pair.y;
             uint tile = 4 * block + part;
             #pragma clang loop unroll(full)
             for (ushort t = 0; t < tokenTiles; ++t) {
-                pair = x[t * (4 * s.inputs) + tile * 32 + lane];
+                uint activation = packedHalf ? tile * tokenTiles + t : t * (s.inputs / 8) + tile;
+                pair = x[activation * 32 + lane];
                 right.thread_elements()[0] = pair.x;
                 right.thread_elements()[1] = pair.y;
                 simdgroup_multiply_accumulate(sums[t], left, right, sums[t]);
@@ -84,6 +85,20 @@ kernel void q8_projection_matrix(device const float2 *x [[buffer(0)]],
         if (token + 1 < s.tokens)
             out[ulong(token + 1) * s.outputs + row] = sums[t].thread_elements()[1];
     }
+}
+
+kernel void q8_projection_matrix(device const float2 *x [[buffer(0)]],
+    device const uchar *weight [[buffer(1)]], device float *out [[buffer(2)]],
+    constant Shape &s [[buffer(3)]], uint group [[threadgroup_position_in_grid]],
+    ushort simd [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
+    project_q8<float, float2, false>(x, weight, out, s, group, simd, lane);
+}
+
+kernel void q8_projection_half_matrix(device const half2 *x [[buffer(0)]],
+    device const uchar *weight [[buffer(1)]], device float *out [[buffer(2)]],
+    constant Shape &s [[buffer(3)]], uint group [[threadgroup_position_in_grid]],
+    ushort simd [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
+    project_q8<half, half2, true>(x, weight, out, s, group, simd, lane);
 }
 
 // A Q4_K superblock encodes eight pairs of six-bit scales and minima in 12 bytes.
