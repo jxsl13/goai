@@ -260,21 +260,30 @@ func (m decodeRecorder) SwiGLUHalves(gu, out gpudecode.Buffer, rows, hidden int)
 	return m.r.SwiGLUHalves(decodeBuffer(gu), decodeBuffer(out), rows, hidden)
 }
 func (m decodeRecorder) QMatMulResident(x gpudecode.Buffer, w gpudecode.Weight, o gpudecode.Buffer, mm int) error {
+	return m.recordQuantizedProjection(x, w, o, mm, false)
+}
+func (m decodeRecorder) QMatMulResidentAcc(x gpudecode.Buffer, w gpudecode.Weight, o gpudecode.Buffer, mm int) error {
+	return m.recordQuantizedProjection(x, w, o, mm, true)
+}
+func (m decodeRecorder) recordQuantizedProjection(x gpudecode.Buffer, w gpudecode.Weight, o gpudecode.Buffer, mm int, accumulate bool) error {
 	switch w := w.(type) {
 	case *ResidentQWeight:
-		return m.r.QMatMulResident(decodeBuffer(x), w, decodeBuffer(o), mm)
+		return m.r.recordResidentProjection(decodeBuffer(x), w, decodeBuffer(o), mm, accumulate)
 	case *mappedDecodeWeight:
 		if w == nil || w.handle == nil {
 			return fmt.Errorf("metal: mapped quant weight is nil or closed")
 		}
-		err := m.r.recordQuantizedProjection(decodeBuffer(x), w.handle, w.offset, w.k, w.n, w.qt, decodeBuffer(o), mm)
+		err := m.r.recordQuantizedProjection(decodeBuffer(x), w.handle, w.offset, w.k, w.n, w.qt, decodeBuffer(o), mm, accumulate)
 		runtime.KeepAlive(w)
 		return err
 	case *ResidentQGroup:
-		return m.r.QMatMulResidentGroup(decodeBuffer(x), w, decodeBuffer(o), mm)
+		if !accumulate {
+			return m.r.QMatMulResidentGroup(decodeBuffer(x), w, decodeBuffer(o), mm)
+		}
 	default:
 		return fmt.Errorf("metal: unsupported resident quant weight %T", w)
 	}
+	return gpudecode.ErrQuantAccUnsupported
 }
 func (m decodeRecorder) Commit() error { return m.r.Commit() }
 func (m decodeRecorder) Wait() error   { return m.r.Wait() }

@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jxsl13/goai/backend/gpudecode"
@@ -19,7 +20,7 @@ func TestMappedDecodeOutputProjection(t *testing.T) {
 	if !Available() {
 		t.Skip("requires Metal")
 	}
-	const k, n, maxRows = 768, 520, 40
+	const k, n, maxRows = 768, 521, 40
 	for _, qt := range []gguf.QuantType{gguf.Q4_K, gguf.Q6_K} {
 		t.Run(fmt.Sprint(qt), func(t *testing.T) {
 			matrix := tensor.New(tensor.F32, tensor.Shape{n, k})
@@ -72,9 +73,17 @@ func TestMappedDecodeOutputProjection(t *testing.T) {
 			defer x.Release()
 			for _, rows := range []int{1, 3, 33, maxRows} {
 				t.Run(fmt.Sprint(rows), func(t *testing.T) {
-					project := func(weight gpudecode.Weight) []float32 {
+					const guard = -12345
+					residual := float32(0.25)
+					project := func(weight gpudecode.Weight, accumulate bool) []float32 {
 						t.Helper()
-						values := make([]float32, rows*n)
+						values := make([]float32, rows*n+1)
+						if accumulate {
+							for i := range values[:rows*n] {
+								values[i] = residual
+							}
+						}
+						values[rows*n] = guard
 						out, err := NewDeviceBufferF32(values)
 						if err != nil {
 							t.Fatal(err)
@@ -85,7 +94,13 @@ func TestMappedDecodeOutputProjection(t *testing.T) {
 							t.Fatal(err)
 						}
 						defer r.Free()
-						if err := (decodeRecorder{r}).QMatMulResident(x, weight, out, rows); err != nil {
+						recorder := decodeRecorder{r}
+						if accumulate {
+							err = recorder.QMatMulResidentAcc(x, weight, out, rows)
+						} else {
+							err = recorder.QMatMulResident(x, weight, out, rows)
+						}
+						if err != nil {
 							t.Fatal(err)
 						}
 						if err := r.Finish(); err != nil {
@@ -94,10 +109,22 @@ func TestMappedDecodeOutputProjection(t *testing.T) {
 						if err := out.DownloadF32(values); err != nil {
 							t.Fatal(err)
 						}
-						return values
+						if values[rows*n] != guard {
+							t.Fatal("projection wrote past the output rows")
+						}
+						return values[:rows*n]
 					}
-					if !slices.Equal(project(mapped), project(copied)) {
+					want := project(copied, false)
+					if !slices.Equal(project(mapped, false), want) {
 						t.Fatal("mapped projection differs from uploaded weights")
+					}
+					if rows == 1 && strings.HasPrefix(DeviceName(), "Apple ") {
+						for i := range want {
+							want[i] += residual
+						}
+						if !slices.Equal(project(mapped, true), want) || !slices.Equal(project(copied, true), want) {
+							t.Fatal("fused accumulation differs from the split residual add")
+						}
 					}
 				})
 			}
