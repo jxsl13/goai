@@ -35,9 +35,15 @@ func TestDequantQ6KNeonBitExact(t *testing.T) {
 	}
 
 	want := make([]float32, blocks*qkK)
-	got := make([]float32, blocks*qkK)
+	padded := make([]float32, blocks*qkK+2)
+	const guard = -17.25
+	padded[0], padded[len(padded)-1] = guard, guard
+	got := padded[1 : len(padded)-1]
 	dequantQ6_KIntoScalar(want, raw)
 	dequantQ6_KIntoArch(got, raw)
+	if padded[0] != guard || padded[len(padded)-1] != guard {
+		t.Fatal("Q6_K dequantization wrote outside the output slice")
+	}
 	for i := range want {
 		if math.Float32bits(got[i]) != math.Float32bits(want[i]) {
 			t.Fatalf("element %d: got %08x (%g), want %08x (%g)", i,
