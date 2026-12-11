@@ -582,6 +582,16 @@ static int ensure_rope(void) {
     return gRoPE != nil ? 0 : -6;
 }
 
+static int compact_kv_config(int dk) {
+    switch (dk) {
+    case 64: return 0;
+    case 96: return 1;
+    case 128: return 2;
+    case 256: return 3;
+    default: return -1;
+    }
+}
+
 // One decode-only dispatch rotates Q/K and appends K/V into the binary16 cache row. K is also
 // written back as f32 so the complete buffer state remains identical to rope(K) followed by the
 // paired conversion kernel. The control toggle delegates to those exact three established calls.
@@ -677,7 +687,7 @@ int mtl_recorder_rope_f16kv_append(void* rec,
                                    int headsQ, int headsK, int hd, int half,
                                    int pos, int cacheOff, float posDiv, int barrierBefore) {
     if (rec == NULL || qh == NULL || kh == NULL || vh == NULL || invh == NULL ||
-        kCacheH == NULL || vCacheH == NULL || headsQ < 1 || headsK < 1 || hd != 64 ||
+        kCacheH == NULL || vCacheH == NULL || headsQ < 1 || headsK < 1 || compact_kv_config(hd) < 0 ||
         half != hd/2 || pos < 0 || cacheOff < 0 || posDiv == 0.0f) return -2;
     if (barrierBefore) recorder_memory_barrier(rec);
     int qDim = headsQ*hd, kvDim = headsK*hd;
@@ -718,7 +728,7 @@ int mtl_recorder_rope_pair_f16kv_append(void* rec,
                                         int hd, int half, int vOff, int vDim,
                                         int pos, int cacheOff, float posDiv, int barrierBefore) {
     if (rec == NULL || qkvh == NULL || invh == NULL || kCacheH == NULL || vCacheH == NULL ||
-        stride < 1 || headsQ < 1 || headsK < 1 || hd != 64 || half != hd/2 ||
+        stride < 1 || headsQ < 1 || headsK < 1 || compact_kv_config(hd) < 0 || half != hd/2 ||
         vDim != headsK*hd || offQ < 0 || offK < 0 || vOff < 0 ||
         pos < 0 || cacheOff < 0 || posDiv == 0.0f) return -2;
     if (barrierBefore) recorder_memory_barrier(rec);
@@ -5789,15 +5799,6 @@ static int ensure_flash_mm(void) {
 }
 
 
-static int compact_kv_config(int dk) {
-    switch (dk) {
-    case 64: return 0;
-    case 96: return 1;
-    case 128: return 2;
-    case 256: return 3;
-    default: return -1;
-    }
-}
 
 static BOOL encode_m2_flash_mm(void *rec, void *q, void *k, void *v, void *out,
                                int sq, int sk, int heads, int kvHeads, int causal, float scale, bool ordered, bool halfKV, int dk, uint32_t quantizedValues);

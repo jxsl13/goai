@@ -3524,7 +3524,7 @@ func (d *Decoder) encodeStep(pos int, logits bool) (recorder, error) {
 			)
 			e = firstErr(e, recordBarrier(r))
 			if fr, ok := r.(ropePairF16KVAppendRecorder); e == nil && ok && d.kvStorage == kvF16 &&
-				!d.noRope && d.rotaryDim == dk && dk == 64 {
+				!d.noRope && d.rotaryDim == dk && compactKVHead(dk) {
 				e = fr.RoPEPairF16KVAppend(
 					d.qkv.b, d.dinv.b, b.kC, b.vC, D+2*kvDim,
 					H, 0, KVH, D, dk, d.half, D+kvDim, kvDim, pos, pos*kvDim, d.posDiv,
@@ -3539,7 +3539,7 @@ func (d *Decoder) encodeStep(pos int, logits bool) (recorder, error) {
 			e = d.recordSeparateQKV(r, b, 1)
 			e = firstErr(e, recordBarrier(r))
 			if fr, ok := r.(ropeF16KVAppendRecorder); e == nil && ok && d.kvStorage == kvF16 &&
-				!d.noRope && d.rotaryDim == dk && dk == 64 {
+				!d.noRope && d.rotaryDim == dk && compactKVHead(dk) {
 				e = fr.RoPEF16KVAppend(
 					d.q.b, d.k.b, d.v_.b, d.dinv.b, b.kC, b.vC,
 					H, KVH, dk, d.half, pos, pos*kvDim, d.posDiv,
