@@ -71,9 +71,30 @@ func (m *QuantLlama) embedOne(token int) (*tensor.Tensor, error) {
 	if token < 0 || token >= m.Config.Vocab {
 		return nil, fmt.Errorf("nlp: token %d outside vocab %d", token, m.Config.Vocab)
 	}
+	if m.mappedEmbed != nil {
+		return m.embedPrompt(nil, []int{token})
+	}
 	// typed row copy (embedRow) instead of a per-element AtF64/SetF64 loop over dim —
 	// bit-identical bytes, ~20-40x on the embed. Matches the other decode models.
 	return embedRow(m.TokEmb, token, m.Config.Dim), nil
+}
+
+func (m *QuantLlama) embedPrompt(ctx *backend.Context, tokens []int) (*tensor.Tensor, error) {
+	if m.mappedEmbed != nil {
+		x := tensor.New(tensor.F32, tensor.Shape{len(tokens), m.Config.Dim})
+		if err := m.mappedEmbed.GatherRowsF32(x.Storage().F32(), tokens); err != nil {
+			return nil, err
+		}
+		return x, nil
+	}
+	idx := tensor.New(m.TokEmb.Dtype(), tensor.Shape{len(tokens)})
+	for i, token := range tokens {
+		if token < 0 || token >= m.Config.Vocab {
+			return nil, fmt.Errorf("nlp: token %d outside vocab %d", token, m.Config.Vocab)
+		}
+		idx.SetF64(float64(token), i)
+	}
+	return exec1(ctx, backend.OpEmbed, nil, m.TokEmb, idx)
 }
 
 // DecodeStep advances the quantized model by one token at absolute position pos, appending its
@@ -109,7 +130,7 @@ func (m *QuantLlama) decodeStep(ctx *backend.Context, cache *LlamaCache, token, 
 		if err != nil {
 			return nil, err
 		}
-		q, k, v, err := quantAttentionProjections(ctx, b, xb)
+		q, k, v, err := quantAttentionProjections(ctx, b, xb, cfg.Heads, kv)
 		if err != nil {
 			return nil, err
 		}

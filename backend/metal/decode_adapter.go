@@ -29,6 +29,15 @@ func (Backend) NewDecodeF16KVBuffer(n int) (gpudecode.Buffer, error) {
 	return b, nil
 }
 
+// NewDecodeF32Zeros allocates float32 scratch without staging zeros on the Go heap.
+func (Backend) NewDecodeF32Zeros(n int) (gpudecode.Buffer, error) {
+	b, err := newZeroDeviceBuffer(n, 4)
+	if err != nil {
+		return nil, err
+	}
+	return b, nil
+}
+
 // NewDecodeRecorder creates a one-shot recorder with an independently owned command buffer.
 func (Backend) NewDecodeRecorder() (gpudecode.Recorder, error) {
 	r, err := NewRecorder()
@@ -59,6 +68,10 @@ func (Backend) NewDecodeProfilingRecorder(maxEvents int, dst *backend.RecorderPr
 }
 
 type decodeRecorder struct{ r *Recorder }
+
+func (d decodeRecorder) DisableExpandedWeightCache() {
+	d.r.noWeightCache = true
+}
 
 // pooledDecodeRecorder keeps the two Go recorder wrappers used by Decoder's current/next command-buffer
 // overlap resident. Metal command buffers remain one-shot; only their allocation-free Go shells
@@ -174,6 +187,9 @@ func (m decodeRecorder) RoPE(q, inv, o gpudecode.Buffer, seq, width, heads, hd, 
 func (m decodeRecorder) RoPEAt(q, inv, o gpudecode.Buffer, off, seq, width, heads, hd, half, pos int, posDiv float32) error {
 	return m.r.RoPEAt(decodeBuffer(q), decodeBuffer(inv), decodeBuffer(o), off, seq, width, heads, hd, half, pos, posDiv)
 }
+func (m decodeRecorder) RoPEInterleavedQK(q, k, inv gpudecode.Buffer, rows, heads, kvHeads, dk, pos int, posDiv float32) error {
+	return m.r.ropeInterleavedQK(decodeBuffer(q), decodeBuffer(k), decodeBuffer(inv), rows, heads, kvHeads, dk, pos, posDiv)
+}
 func (m decodeRecorder) RoPEPair(qkv, inv gpudecode.Buffer, seq, stride, headsQ, offQ, headsK, offK, hd, half, pos int, posDiv float32) error {
 	return m.r.RoPEPair(decodeBuffer(qkv), decodeBuffer(inv), seq, stride, headsQ, offQ, headsK, offK, hd, half, pos, posDiv)
 }
@@ -260,6 +276,12 @@ func (m decodeRecorder) MHARect(q, k, v, out gpudecode.Buffer, sq, sk, heads, kv
 }
 func (m decodeRecorder) MHAF16KV(q, k, v, o gpudecode.Buffer, sq, sk, dm, heads, kvHeads, dk, causal, window int, scale float32) error {
 	return m.r.MHAF16KV(decodeBuffer(q), decodeBuffer(k), decodeBuffer(v), decodeBuffer(o), sq, sk, dm, heads, kvHeads, dk, causal, window, scale)
+}
+
+func (m decodeRecorder) RecordBatchedAttentionF16KV(q, k, v, inv, kc, vc, out gpudecode.Buffer, states []uint32,
+	heads, kvHeads, dk, qStride, kvStride, kOff, vOff int, posDiv, scale float32, interleaved bool) error {
+	return m.r.recordBatchedAttentionF16KV(decodeBuffer(q), decodeBuffer(k), decodeBuffer(v), decodeBuffer(inv),
+		decodeBuffer(kc), decodeBuffer(vc), decodeBuffer(out), states, heads, kvHeads, dk, qStride, kvStride, kOff, vOff, posDiv, scale, interleaved)
 }
 func (m decodeRecorder) Unary(x, o gpudecode.Buffer, op int) error {
 	if op == gpudecode.UnarySigmoid {

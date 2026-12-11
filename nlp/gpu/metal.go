@@ -9,6 +9,7 @@ import (
 	"github.com/jxsl13/goai/backend/gpudecode"
 	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/nlp"
+	"github.com/jxsl13/goai/nn"
 )
 
 func metalFactory() (gpudecode.MetalFactory, error) {
@@ -30,7 +31,7 @@ func NewMetal(m *nlp.Llama) (*Decoder, error) {
 }
 
 func metalOpsWithPool(dev gpudecode.MetalFactory, acquire func(bool) (recorder, error)) backendOps {
-	return backendOps{
+	ops := backendOps{
 		name:                 string(dev.Name()),
 		asyncEncode:          true,
 		newBuffer:            dev.NewDecodeBuffer,
@@ -38,6 +39,12 @@ func metalOpsWithPool(dev gpudecode.MetalFactory, acquire func(bool) (recorder, 
 		uploadQWeight:        dev.UploadDecodeWeight,
 		newProfilingRecorder: dev.NewDecodeProfilingRecorder,
 	}
+	if allocator, ok := dev.(interface {
+		NewDecodeF32Zeros(int) (gpudecode.Buffer, error)
+	}); ok {
+		ops.newZeroBuffer = allocator.NewDecodeF32Zeros
+	}
+	return ops
 }
 
 func newMetalDecoderOps(dev gpudecode.MetalFactory) backendOps {
@@ -67,9 +74,119 @@ func newMetalGPTOps(dev gpudecode.MetalFactory) backendOps {
 
 // NewQuantMetal uploads a quantized Llama (nlp.QuantizeLlama / nlp.QuantLlamaFromGGUF) with every
 // projection as a device-resident quantized weight — the 4-8× smaller weights of quantization
-// combined with the batched-decode speedup (§T415). Metal.
+// combined with the batched-decode speedup (§T415). Supported head widths use a binary16 KV cache.
 func NewQuantMetal(m *nlp.QuantLlama) (*Decoder, error) {
-	return newQuantMetal(m, false)
+	dev, err := metalFactory()
+	if err != nil {
+		return nil, err
+	}
+	return newQuantWithMetalFactory(m, denseMetalKV(m.Config), true, dev)
+}
+
+func denseMetalKV(cfg nlp.LlamaConfig) kvStorage {
+	if cfg.Heads > 0 && cfg.Dim%cfg.Heads == 0 && compactKVHead(cfg.Dim/cfg.Heads) {
+		return kvF16
+	}
+	return kvF32
+}
+
+// NewQuantMetalFromGGUF serves dense Llama with a row-decoded embedding,
+// mapped Metal weights where supported, and binary16 KV for eligible head
+// widths. Prefill uses temporary expansion scratch. Keep raw open until
+// Decoder.Release. A zero context limit uses the checkpoint's declared
+// context size.
+func NewQuantMetalFromGGUF(raw *gguf.RawFileHandle, contextLimit int) (*Decoder, error) {
+	return newQuantMetalFromGGUF(raw, contextLimit, 1)
+}
+
+func newQuantMetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, sequences int) (*Decoder, error) {
+	dev, err := metalFactory()
+	if err != nil {
+		return nil, err
+	}
+	mapper, ok := dev.(interface {
+		MapDecodeWeight(*gguf.RawFileHandle, string) (gpudecode.Weight, error)
+	})
+	if !ok {
+		return nil, fmt.Errorf("nlp/gpu: Metal driver has no mapped weight support")
+	}
+	model, err := nlp.QuantLlamaFromMappedGGUF(raw)
+	if err != nil {
+		return nil, err
+	}
+	if contextLimit < 0 || contextLimit > model.Config.Ctx {
+		return nil, fmt.Errorf("nlp/gpu: Llama cache limit %d outside [0,%d]", contextLimit, model.Config.Ctx)
+	}
+	if contextLimit > 0 {
+		model.Config.Ctx = contextLimit
+	}
+	// Match weights by storage so a projection reordered by the loader
+	// uses its new bytes instead of the original file rows.
+	type projection struct {
+		data       *byte
+		rows, cols int
+		quant      uint32
+	}
+	byData := make(map[projection]string, len(raw.Tensors))
+	for name, tensor := range raw.Tensors {
+		if len(tensor.Shape) == 2 && len(tensor.Data) > 0 {
+			byData[projection{&tensor.Data[0], tensor.Shape[0], tensor.Shape[1], tensor.GGType}] = name
+		}
+	}
+	pooled := dev.NewDecodeRecorderPool()
+	acquire := func(concurrent bool) (recorder, error) {
+		return uncachedMetalRecorder(pooled(concurrent))
+	}
+	ops := metalOpsWithPool(dev, acquire)
+	ops.newProfilingRecorder = func(maxEvents int, dst *backend.RecorderProfile) (recorder, error) {
+		return uncachedMetalRecorder(dev.NewDecodeProfilingRecorder(maxEvents, dst))
+	}
+	ops.mapQWeight = func(weight *nn.QuantLinear) (qweight, error) {
+		if len(weight.Weight) == 0 {
+			return nil, backend.ErrQuantUnsupported
+		}
+		id := projection{&weight.Weight[0], weight.Out, weight.In, uint32(weight.QT)}
+		if name, ok := byData[id]; ok {
+			return mapper.MapDecodeWeight(raw, name)
+		}
+		return nil, backend.ErrQuantUnsupported
+	}
+	switch denseMetalKV(model.Config) {
+	case kvF16:
+		ops.kvStorage = kvF16
+		ops.newKVBuffer = func(n int) (gpudecode.Buffer, error) {
+			if n < 1 || n > math.MaxInt32/sequences {
+				return nil, fmt.Errorf("nlp/gpu: Metal KV cache for %d sequences exceeds buffer limits", sequences)
+			}
+			return dev.NewDecodeF16KVBuffer(sequences * n)
+		}
+	default:
+		if sequences > 1 {
+			return nil, fmt.Errorf("nlp/gpu: batched Metal needs a binary16 KV head width")
+		}
+	}
+	d, err := newQuantDecoder(model, ops)
+	if err != nil {
+		return nil, err
+	}
+	d.ops.mapQWeight = nil
+	if concurrentMetalDecodeEligible(d) {
+		d.ops.newDecodeRecorder = func() (recorder, error) { return acquire(true) }
+	}
+	return d, nil
+}
+
+func uncachedMetalRecorder(r recorder, err error) (recorder, error) {
+	if err != nil {
+		return nil, err
+	}
+	cache, ok := r.(interface{ DisableExpandedWeightCache() })
+	if !ok {
+		r.Free()
+		return nil, fmt.Errorf("nlp/gpu: Metal recorder cannot disable the expanded weight cache")
+	}
+	cache.DisableExpandedWeightCache()
+	return r, nil
 }
 
 // NewQuantF16KV prepares a Metal decoder with an IEEE-binary16 K/V cache. It halves retained cache

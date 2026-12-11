@@ -38,7 +38,7 @@ type binaryNRecorder interface {
 // f16KVRecorder is the optional narrow capability needed by an f16 KV cache: convert f32 projection
 // rows into retained binary16 cache storage, then read that cache in attention while Q/O and all
 // accumulators remain f32. Keeping it outside recorder preserves every existing backend and default
-// decoder path; only NewQuantF16KV supplies both this capability and an f16 cache allocator.
+// decoder path with a binary16 cache.
 type f16KVRecorder interface {
 	Copy2DF32ToF16Pair(
 		kSrc buffer, kSrcOff, kSrcStride int,
@@ -217,16 +217,18 @@ type recorder = gpudecode.Recorder
 
 // backendOps is the per-backend constructor vtable the adapters fill in.
 type backendOps struct {
-	name        string
-	newBuffer   func([]float32) (buffer, error)
-	newKVBuffer func(int) (buffer, error)
-	kvStorage   kvStorage
-	newRecorder func() (recorder, error)
+	name          string
+	newBuffer     func([]float32) (buffer, error)
+	newZeroBuffer func(int) (buffer, error)
+	newKVBuffer   func(int) (buffer, error)
+	kvStorage     kvStorage
+	newRecorder   func() (recorder, error)
 	// newDecodeRecorder optionally specializes only the single-token Step graph. Prefill and every
 	// other recorder consumer retain newRecorder; nil falls back to newRecorder.
 	newDecodeRecorder    func() (recorder, error)
 	newProfilingRecorder func(int, *backend.RecorderProfile) (recorder, error)
 	uploadQWeight        func(weight []byte, qt uint32, n, k int) (qweight, error) // resident quantized upload
+	mapQWeight           func(weight *nn.QuantLinear) (qweight, error)
 	mapOutputWeight      func() (qweight, error)
 	uploadMoEExperts     func(int, []gpudecode.MoEExpert, int, int, uint32, uint32) (qweight, error)
 	groupQWeights        func(weights []qweight) (qweight, error) // optional heterogeneous prefill group
@@ -274,6 +276,7 @@ type moeFFN struct {
 }
 
 type block struct {
+	ropeInterleaved            bool
 	wq, wk, wv, wo, wG, wU, wD linear
 	// wqkv is the fused QKV projection (§T613): one [in, D+2·kvDim] weight whose output row
 	// is [q | k | v]. Non-nil = Step/StepN run the fused chain (one matmul instead of three);
@@ -400,6 +403,7 @@ type Decoder struct {
 	invHost                                                        []float32      // RoPE inverse freqs (uploaded by allocScratch)
 	embedHost                                                      []float32      // reusable single-token embedding upload row [d]
 	mappedEmbed                                                    *gguf.QuantTensor
+	separateQKVOnly                                                bool
 	embedBatchHost                                                 []float32 // reusable batched embedding upload rows, retained at the high-water row count
 	// eagerGenerateResultControl retains the historical per-token logits allocations for same-binary benchmarks.
 	eagerGenerateResultControl bool
@@ -547,6 +551,22 @@ func (d *Decoder) recordSeparateQKV(r recorder, b block, rows int) error {
 		e = firstErr(e, r.RMSNorm(d.k.b, b.kN, d.k.b, rows*d.kvH, d.dk, b.kNEps))
 	}
 	return e
+}
+
+func (d *Decoder) recordSeparateRotary(r recorder, b block, rows, pos int) error {
+	if b.ropeInterleaved {
+		rope, ok := r.(interface {
+			RoPEInterleavedQK(q, k, inv buffer, rows, heads, kvHeads, dk, pos int, posDiv float32) error
+		})
+		if !ok {
+			return fmt.Errorf("nlp/gpu(%s): recorder lacks interleaved rotary", d.ops.name)
+		}
+		return rope.RoPEInterleavedQK(d.q.b, d.k.b, d.dinv.b, rows, d.h, d.kvH, d.dk, pos, d.posDiv)
+	}
+	return firstErr(
+		r.RoPE(d.q.b, d.dinv.b, d.q.b, rows, d.qDim, d.h, d.dk, d.half, pos, d.posDiv),
+		r.RoPE(d.k.b, d.dinv.b, d.k.b, rows, d.kvDim, d.kvH, d.dk, d.half, pos, d.posDiv),
+	)
 }
 
 func (d *Decoder) recordQKHeads(r recorder, b block, q, k buffer, seq, strideQ, strideK, offsetK int) (bool, error) {
@@ -1366,74 +1386,76 @@ func (d *Decoder) selectScratch(s decoderScratch) decoderScratch {
 // residualScratch allocates projection-output storage only for paths that can read it. F32
 // recordAdd writes directly into dx and ignores its scratch argument, so ordinary pre-norm dense
 // decoders keep non-nil placeholder slots without retaining two device buffers.
-func (d *Decoder) residualScratch(mk func(data []float32) *bufSlot, rows int) (ao, mo *bufSlot) {
+func (d *Decoder) residualScratch(mk func(int) *bufSlot, rows int) (ao, mo *bufSlot) {
 	ao, mo = &bufSlot{}, &bufSlot{}
 	required := d.ops.eagerDecoderResidualScratch || len(d.qweights) > 0 || d.postNorm || d.sandwich
 	if required {
-		return mk(make([]float32, rows*d.d)), mk(make([]float32, rows*d.d))
+		return mk(rows * d.d), mk(rows * d.d)
 	}
 	if d.moe {
-		mo = mk(make([]float32, rows*d.d))
+		mo = mk(rows * d.d)
 	}
 	return ao, mo
 }
 
-func (d *Decoder) allocResidualScratch(mk func(data []float32) *bufSlot, rows int) {
-	d.ao, d.mo = d.residualScratch(mk, rows)
+func (d *Decoder) allocResidualScratch(mk func([]float32) *bufSlot, rows int) {
+	d.ao, d.mo = d.residualScratch(func(n int) *bufSlot { return mk(make([]float32, n)) }, rows)
 }
 
-func (d *Decoder) makeScratch(mk func(data []float32) *bufSlot, rows int) decoderScratch {
+func (d *Decoder) makeScratch(mk func(int) *bufSlot, rows int) decoderScratch {
 	s := decoderScratch{rows: rows}
-	s.dx = mk(make([]float32, rows*d.d))
-	s.xn = mk(make([]float32, rows*d.d))
-	s.xn2 = mk(make([]float32, rows*d.d))
-	s.q = mk(make([]float32, rows*d.qDim))
-	s.k = mk(make([]float32, rows*d.kvDim))
-	s.v_ = mk(make([]float32, rows*d.kvDim))
-	s.qkv = mk(make([]float32, rows*(d.qDim+2*d.kvDim)))
-	s.attn = mk(make([]float32, rows*d.qDim))
+	s.dx = mk(rows * d.d)
+	s.xn = mk(rows * d.d)
+	s.xn2 = mk(rows * d.d)
+	s.q = mk(rows * d.qDim)
+	s.k = mk(rows * d.kvDim)
+	s.v_ = mk(rows * d.kvDim)
+	if !d.separateQKVOnly {
+		s.qkv = mk(rows * (d.qDim + 2*d.kvDim))
+	}
+	s.attn = mk(rows * d.qDim)
 	s.ao, s.mo = d.residualScratch(mk, rows)
 	width := max(d.hidden, d.moeSharedWidth)
-	s.gate = mk(make([]float32, rows*width))
-	s.up = mk(make([]float32, rows*width))
+	s.gate = mk(rows * width)
+	s.up = mk(rows * width)
 	if d.ops.fusedGateUp {
-		s.gu = mk(make([]float32, rows*2*d.hidden))
+		s.gu = mk(rows * 2 * d.hidden)
 	}
 	if d.moe {
-		s.moeGate = mk(make([]float32, rows*d.nExperts))
+		s.moeGate = mk(rows * d.nExperts)
 		if !d.residentMoE {
-			s.moeW = mk(make([]float32, rows*d.nExperts))
+			s.moeW = mk(rows * d.nExperts)
 		}
 		if !d.residentMoE || d.moeSharedWidth > 0 {
-			s.moeCol = mk(make([]float32, rows))
+			s.moeCol = mk(rows)
 		}
 	}
 	if d.mla {
 		if d.qLoRA > 0 {
-			s.mlaCQ = mk(make([]float32, rows*d.qLoRA))
+			s.mlaCQ = mk(rows * d.qLoRA)
 		}
-		s.mlaQ = mk(make([]float32, rows*d.h*d.qkHead))
-		s.mlaComp = mk(make([]float32, rows*(d.kvLoRA+d.qkRope)))
-		s.mlaLatent = mk(make([]float32, rows*d.kvLoRA))
+		s.mlaQ = mk(rows * d.h * d.qkHead)
+		s.mlaComp = mk(rows * (d.kvLoRA + d.qkRope))
+		s.mlaLatent = mk(rows * d.kvLoRA)
 		if d.mlaCompact {
-			s.mlaLatentQ = mk(make([]float32, rows*d.h*(d.kvLoRA+d.qkRope)))
-			s.mlaLatentOut = mk(make([]float32, rows*d.h*d.kvLoRA))
+			s.mlaLatentQ = mk(rows * d.h * (d.kvLoRA + d.qkRope))
+			s.mlaLatentOut = mk(rows * d.h * d.kvLoRA)
 		} else {
-			s.mlaKV = mk(make([]float32, rows*d.h*(d.qkNope+d.vHead)))
+			s.mlaKV = mk(rows * d.h * (d.qkNope + d.vHead))
 		}
-		s.mlaAttn = mk(make([]float32, rows*d.h*d.vHead))
+		s.mlaAttn = mk(rows * d.h * d.vHead)
 	}
 	return s
 }
 
 func (d *Decoder) newScratch(rows int) (decoderScratch, error) {
 	var err error
-	mk := func(data []float32) *bufSlot {
+	mk := func(n int) *bufSlot {
 		if err != nil {
 			return &bufSlot{}
 		}
 		var b buffer
-		b, err = d.ops.newBuffer(data)
+		b, err = d.ops.scratchBuffer(n)
 		if err != nil {
 			return &bufSlot{}
 		}
@@ -1445,6 +1467,13 @@ func (d *Decoder) newScratch(rows int) (decoderScratch, error) {
 		return decoderScratch{}, err
 	}
 	return s, nil
+}
+
+func (ops backendOps) scratchBuffer(n int) (buffer, error) {
+	if ops.newZeroBuffer != nil {
+		return ops.newZeroBuffer(n)
+	}
+	return ops.newBuffer(make([]float32, n))
 }
 
 func (d *Decoder) scratchForRows(rows int) (decoderScratch, error) {
@@ -1473,7 +1502,7 @@ func (d *Decoder) allocScratch(mk func(data []float32) *bufSlot) {
 	if d.ops.eagerFullDecoderScratch {
 		d.scratchRows = c
 	}
-	d.selectScratch(d.makeScratch(mk, d.scratchRows))
+	d.selectScratch(d.makeScratch(func(n int) *bufSlot { return mk(make([]float32, n)) }, d.scratchRows))
 	d.logitsRows = 1
 	if d.ops.eagerFullLogits {
 		d.logitsRows = c
@@ -3389,8 +3418,20 @@ func newGPTNeoXDecoder(m *nlp.GPTNeoX, ops backendOps) (*Decoder, error) {
 // projection as a RESIDENT quantized weight consumed by the record-mode QMatMulResident (§T415).
 // The optional compact Metal cache layouts support specialized head widths.
 func newQuantDecoder(m *nlp.QuantLlama, ops backendOps) (*Decoder, error) {
-	return newQuantizedTransformer(m.Config, m.TokEmb, m.Norm, m.Out, len(m.Blocks), 0, ops,
+	for _, block := range m.Blocks {
+		if block.RotaryInterleaved && ops.name != string(backend.Metal) {
+			return nil, fmt.Errorf("nlp/gpu(%s): interleaved GGUF Q/K needs Metal", ops.name)
+		}
+	}
+	d, err := newQuantizedTransformer(m.Config, m.TokEmb, m.Norm, m.Out, len(m.Blocks), 0, ops,
 		func(i int) (nlp.QuantBlock, *nlp.QuantMoE) { return *m.Blocks[i], nil })
+	if err != nil {
+		return nil, err
+	}
+	if embedding, ok := m.MappedEmbedding(); ok {
+		d.mappedEmbed = &embedding
+	}
+	return d, nil
 }
 
 func newQuantizedTransformer(cfg nlp.LlamaConfig, embedding *tensor.Tensor, norm *nn.RMSNorm,
@@ -3404,6 +3445,7 @@ func newQuantizedTransformer(cfg nlp.LlamaConfig, embedding *tensor.Tensor, norm
 		return nil, derr
 	}
 	d.kvStorage = ops.kvStorage
+	d.separateQKVOnly = ops.mapQWeight != nil
 	if d.kvStorage != kvF32 && !compactKVHead(d.dk) {
 		return nil, fmt.Errorf("nlp/gpu(%s): compact KV cache requires head dimension 64, 96, 128, or 256, got %d", ops.name, d.dk)
 	}
@@ -3414,7 +3456,14 @@ func newQuantizedTransformer(cfg nlp.LlamaConfig, embedding *tensor.Tensor, norm
 		if err != nil {
 			return quantLinear{}
 		}
-		w, e := ops.uploadQWeight(q.Weight, uint32(q.QT), q.Out, q.In)
+		var w qweight
+		var e error
+		if ops.mapQWeight != nil {
+			w, e = ops.mapQWeight(q)
+		}
+		if w == nil && (e == nil || e == backend.ErrQuantUnsupported) {
+			w, e = ops.uploadQWeight(q.Weight, uint32(q.QT), q.Out, q.In)
+		}
 		if e != nil {
 			err = e
 			return quantLinear{}
@@ -3426,7 +3475,7 @@ func newQuantizedTransformer(cfg nlp.LlamaConfig, embedding *tensor.Tensor, norm
 	// fusing = appending the raw quantized bytes (out rows q‖k‖v) — valid only when all three
 	// projections share one quant type; mixed-type blocks keep the unfused three-matmul chain.
 	qfused := func(q1, q2, q3 *nn.QuantLinear) linear {
-		if err != nil || q1.QT != q2.QT || q2.QT != q3.QT {
+		if err != nil || ops.mapQWeight != nil || q1.QT != q2.QT || q2.QT != q3.QT {
 			return nil
 		}
 		wb := make([]byte, 0, len(q1.Weight)+len(q2.Weight)+len(q3.Weight))
@@ -3490,9 +3539,12 @@ func newQuantizedTransformer(cfg nlp.LlamaConfig, embedding *tensor.Tensor, norm
 	for i := range layers {
 		b, moe := layer(i)
 		gb := block{
-			wqkv: qfused(b.Wq, b.Wk, b.Wv), wo: qlin(b.Wo),
+			ropeInterleaved: b.RotaryInterleaved, wo: qlin(b.Wo),
 			gAttn: mk(flat1D(b.AttnNorm.Gamma)).b, gFFN: mk(flat1D(b.FFNNorm.Gamma)).b,
 			kC: mkCache(d.maxLen * d.kvDim), vC: mkCache(d.maxLen * d.kvDim),
+		}
+		if !gb.ropeInterleaved {
+			gb.wqkv = qfused(b.Wq, b.Wk, b.Wv)
 		}
 		if moe != nil {
 			if err == nil {
@@ -3514,7 +3566,9 @@ func newQuantizedTransformer(cfg nlp.LlamaConfig, embedding *tensor.Tensor, norm
 		}
 		if gb.wqkv == nil { // mixed quant types: keep exact raw projections for single-token decode
 			gb.wq, gb.wk, gb.wv = qlin(b.Wq), qlin(b.Wk), qlin(b.Wv)
-			gb.wqkvPrefill = qgroup(gb.wq, gb.wk, gb.wv)
+			if !gb.ropeInterleaved {
+				gb.wqkvPrefill = qgroup(gb.wq, gb.wk, gb.wv)
+			}
 			gb.minMixedQKVRows = 24
 			if q, ok := gb.wqkvPrefill.(quantLinear); ok {
 				if group, ok := q.w.(interface{ SupportsShortPrefill() bool }); ok && group.SupportsShortPrefill() {
@@ -3546,6 +3600,9 @@ func newQuantizedTransformer(cfg nlp.LlamaConfig, embedding *tensor.Tensor, norm
 		if b.KNorm != nil {
 			gb.kN, gb.kNEps = mk(flat1D(b.KNorm.Gamma)).b, float32(b.KNorm.Eps)
 			d.qkNorm = true
+		}
+		if gb.wqkv != nil || gb.wqkvPrefill != nil {
+			d.separateQKVOnly = false
 		}
 		d.blocks = append(d.blocks, gb)
 	}
@@ -3687,7 +3744,7 @@ func (d *Decoder) encodeStep(pos int, logits bool) (recorder, error) {
 		} else if e == nil {
 			e = d.recordSeparateQKV(r, b, 1)
 			e = firstErr(e, recordBarrier(r))
-			if fr, ok := r.(ropeF16KVAppendRecorder); e == nil && ok && d.kvStorage == kvF16 &&
+			if fr, ok := r.(ropeF16KVAppendRecorder); e == nil && ok && !b.ropeInterleaved && d.kvStorage == kvF16 &&
 				!d.noRope && d.rotaryDim == dk && compactKVHead(dk) {
 				e = fr.RoPEF16KVAppend(
 					d.q.b, d.k.b, d.v_.b, d.dinv.b, b.kC, b.vC,
@@ -3695,8 +3752,7 @@ func (d *Decoder) encodeStep(pos int, logits bool) (recorder, error) {
 				)
 			} else if e == nil {
 				e = firstErr(
-					r.RoPE(d.q.b, d.dinv.b, d.q.b, 1, D, H, dk, d.half, pos, d.posDiv),
-					r.RoPE(d.k.b, d.dinv.b, d.k.b, 1, kvDim, KVH, dk, d.half, pos, d.posDiv),
+					d.recordSeparateRotary(r, b, 1, pos),
 					d.recordKVPairBlit(r, d.k.b, 0, d.v_.b, 0, b.kC, b.vC, pos*kvDim, kvDim),
 				)
 			}
@@ -4108,8 +4164,7 @@ func (d *Decoder) runPrefill(tokens []int, pos int, lastOnly, cacheOnly bool, ou
 		} else if e == nil {
 			e = firstErr(
 				d.recordSeparateQKV(r, b, k),
-				r.RoPE(d.q.b, d.dinv.b, d.q.b, k, D, H, dk, d.half, pos, d.posDiv),
-				r.RoPE(d.k.b, d.dinv.b, d.k.b, k, kvDim, KVH, dk, d.half, pos, d.posDiv),
+				d.recordSeparateRotary(r, b, k, pos),
 				d.recordKVPairBlit(r, d.k.b, 0, d.v_.b, 0, b.kC, b.vC, pos*kvDim, k*kvDim),
 			)
 			if d.kvStorage != kvF32 && pos == 0 {

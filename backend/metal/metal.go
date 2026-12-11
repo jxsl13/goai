@@ -4473,6 +4473,7 @@ type Recorder struct {
 	handle         unsafe.Pointer
 	concurrent     bool
 	pendingBarrier bool
+	noWeightCache  bool
 	pendingGroups  []pendingQGroup
 }
 
@@ -5245,6 +5246,69 @@ func (r *Recorder) MHAF16KV(q, k, v, o *DeviceBuffer, sq, sk, dm, heads, kvHeads
 	return r.MHAF16KVAt(q, k, v, o, 0, sq, sk, dm, heads, kvHeads, dk, causal, window, scale)
 }
 
+func (r *Recorder) recordBatchedAttentionF16KV(q, k, v, inv, kc, vc, out *DeviceBuffer, states []uint32,
+	heads, kvHeads, dk, qStride, kvStride, kOff, vOff int, posDiv, scale float32, interleaved bool) error {
+	rows := len(states) / 2
+	if r == nil || r.handle == nil || len(states)%2 != 0 || rows < 1 || rows > 512 ||
+		!compactKVHead(dk) || kvHeads < 1 || heads < 1 || heads > math.MaxInt32/dk || heads%kvHeads != 0 {
+		return errors.New("metal: invalid batched attention geometry")
+	}
+	qDim, kvDim := heads*dk, kvHeads*dk
+	for _, b := range []*DeviceBuffer{q, k, v, inv, out} {
+		if b == nil || b.handle == nil || b.bytes != 4 {
+			return errors.New("metal: batched attention requires live float32 projection buffers")
+		}
+	}
+	for _, b := range []*DeviceBuffer{kc, vc} {
+		if b == nil || b.handle == nil || b.bytes != 2 {
+			return errors.New("metal: batched attention requires live float16 KV buffers")
+		}
+	}
+	if qStride < qDim || qStride > math.MaxInt32 || kvStride < kvDim || kvStride > math.MaxInt32 ||
+		kOff < 0 || kOff > kvStride-kvDim || vOff < 0 || vOff > kvStride-kvDim ||
+		q.n/rows < qStride || k.n/rows < kvStride || v.n/rows < kvStride || out.n/rows < qDim || inv.n < dk/2 {
+		return errors.New("metal: invalid batched attention buffers")
+	}
+	maxKeys := 0
+	for i := range rows {
+		base, keys := int(states[2*i]), int(states[2*i+1])+1
+		if base > min(kc.n, vc.n) || keys > (min(kc.n, vc.n)-base)/kvDim {
+			return errors.New("metal: batched attention sequence exceeds cache")
+		}
+		maxKeys = max(maxKeys, keys)
+	}
+	rc := C.mtl_recorder_dense_batch_attn(r.handle, q.handle, k.handle, v.handle, inv.handle, kc.handle, vc.handle, out.handle,
+		(*C.uint32_t)(unsafe.Pointer(&states[0])), C.int(rows), C.int(maxKeys), C.int(heads), C.int(kvHeads), C.int(dk),
+		C.int(qStride), C.int(kvStride), C.int(kvStride), C.int(kOff), C.int(vOff), C.float(posDiv), C.float(scale), boolToCInt(interleaved), r.takeBarrier())
+	runtime.KeepAlive([...]*DeviceBuffer{q, k, v, inv, kc, vc, out})
+	if rc != 0 {
+		return fmt.Errorf("metal: batched f16 attention failed (%d)", int(rc))
+	}
+	return nil
+}
+
+func (r *Recorder) ropeInterleavedQK(q, k, inv *DeviceBuffer, rows, heads, kvHeads, dk, pos int, posDiv float32) error {
+	if r == nil || r.handle == nil || rows < 1 || pos < 0 || pos > math.MaxInt32-rows ||
+		dk < 2 || dk%2 != 0 || heads < 1 || heads > math.MaxInt32/dk || kvHeads < 1 || heads%kvHeads != 0 {
+		return errors.New("metal: invalid interleaved rotary geometry")
+	}
+	for _, b := range []*DeviceBuffer{q, k, inv} {
+		if b == nil || b.handle == nil || b.bytes != 4 {
+			return errors.New("metal: interleaved rotary requires live float32 buffers")
+		}
+	}
+	if q.n/rows < heads*dk || k.n/rows < kvHeads*dk || inv.n < dk/2 {
+		return errors.New("metal: invalid interleaved rotary buffers")
+	}
+	rc := C.mtl_recorder_rope_interleaved_qk(r.handle, q.handle, k.handle, inv.handle, C.int(rows), C.int(heads),
+		C.int(kvHeads), C.int(dk), C.int(pos), C.float(posDiv), r.takeBarrier())
+	runtime.KeepAlive([3]*DeviceBuffer{q, k, inv})
+	if rc != 0 {
+		return fmt.Errorf("metal: interleaved rotary failed (%d)", int(rc))
+	}
+	return nil
+}
+
 // MHAF16KVAt is MHAF16KV with q starting at logical f32 offset qOff.
 func (r *Recorder) MHAF16KVAt(q, k, v, o *DeviceBuffer, qOff, sq, sk, dm, heads, kvHeads, dk, causal, window int, scale float32) error {
 	return r.mhaF16KV(q, k, v, o, qOff, sq, sk, dm, heads, kvHeads, dk, causal, window, scale, false)
@@ -5579,8 +5643,12 @@ func (r *Recorder) recordQuantizedProjection(x *DeviceBuffer, weight unsafe.Poin
 			return gpudecode.ErrQuantAccUnsupported
 		}
 	} else {
+		cacheWeights := C.int(1)
+		if r.noWeightCache {
+			cacheWeights = 0
+		}
 		rc = C.mtl_recorder_qmatmul(r.handle, x.handle, weight, offset, o.handle,
-			C.int(m), C.int(k), C.int(n), C.int(qt), r.takeBarrier())
+			C.int(m), C.int(k), C.int(n), C.int(qt), r.takeBarrier(), cacheWeights)
 	}
 	if rc != 0 {
 		return fmt.Errorf("metal: Recorder qmatmul failed (%d)", int(rc))

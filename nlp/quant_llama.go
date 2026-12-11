@@ -24,6 +24,16 @@ type QuantLlama struct {
 	Blocks []*QuantBlock   // stacked transformer blocks with quantized projections
 	Norm   *nn.RMSNorm     // final pre-logits RMSNorm (f32 gain)
 	Out    *nn.QuantLinear // quantized output projection (In=dim, Out=vocab)
+
+	mappedEmbed *gguf.QuantTensor
+}
+
+// MappedEmbedding returns the compact token embedding, when present.
+func (m *QuantLlama) MappedEmbedding() (gguf.QuantTensor, bool) {
+	if m.mappedEmbed == nil {
+		return gguf.QuantTensor{}, false
+	}
+	return *m.mappedEmbed, true
 }
 
 // QuantBlock is a QuantLlama transformer block: float RMSNorm gains, quantized attention
@@ -39,6 +49,8 @@ type QuantBlock struct {
 	QNorm, KNorm   *nn.RMSNorm     // optional per-head q/k RMSNorm before RoPE (Qwen3, f32 gains); nil otherwise
 	FFNNorm        *nn.RMSNorm     // RMSNorm before the FFN (f32 gain)
 	FFN            *nn.QuantSwiGLU // quantized SwiGLU feed-forward
+	// RotaryInterleaved indicates Q/K rows in GGUF's adjacent-pair order.
+	RotaryInterleaved bool
 }
 
 // QuantizeLlama builds a QuantLlama from a float Llama by quantizing every linear projection to
@@ -119,14 +131,7 @@ func (m *QuantLlama) forwardHidden(ctx *backend.Context, tokens []int, captureKV
 	if seq == 0 || seq > cfg.Ctx {
 		return nil, fmt.Errorf("nlp: prompt length %d outside (0,%d]", seq, cfg.Ctx)
 	}
-	idx := tensor.New(m.TokEmb.Dtype(), tensor.Shape{seq})
-	for i, t := range tokens {
-		if t < 0 || t >= cfg.Vocab {
-			return nil, fmt.Errorf("nlp: token %d outside vocab %d", t, cfg.Vocab)
-		}
-		idx.SetF64(float64(t), i)
-	}
-	x, err := exec1(ctx, backend.OpEmbed, nil, m.TokEmb, idx)
+	x, err := m.embedPrompt(ctx, tokens)
 	if err != nil {
 		return nil, err
 	}
@@ -157,7 +162,7 @@ func (m *QuantLlama) forwardHidden(ctx *backend.Context, tokens []int, captureKV
 			}
 		}
 		if a == nil {
-			q, k, v, err := quantAttentionProjections(ctx, b, xb)
+			q, k, v, err := quantAttentionProjections(ctx, b, xb, cfg.Heads, kv)
 			if err != nil {
 				return nil, err
 			}
@@ -227,7 +232,34 @@ func (m *QuantLlama) logitsFromHidden(ctx *backend.Context, x *tensor.Tensor) (*
 
 // quantAttentionProjections keeps the accelerator and recorded QuantLinear
 // routes intact, but coalesces eager CPU M1 Q/K/V row work behind one fan-out.
-func quantAttentionProjections(ctx *backend.Context, b *QuantBlock, x *tensor.Tensor) (_, _, _ *tensor.Tensor, err error) {
+func quantAttentionProjections(ctx *backend.Context, b *QuantBlock, x *tensor.Tensor, heads, kvHeads int) (*tensor.Tensor, *tensor.Tensor, *tensor.Tensor, error) {
+	q, k, v, err := quantQKV(ctx, b, x)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if b.RotaryInterleaved {
+		q, k = splitRotaryRows(q, heads), splitRotaryRows(k, kvHeads)
+	}
+	return q, k, v, nil
+}
+
+func splitRotaryRows(x *tensor.Tensor, heads int) *tensor.Tensor {
+	x = x.Cast(tensor.F32).Contiguous()
+	rows, width := x.Shape()[0], x.Shape()[1]
+	headDim := width / heads
+	y := tensor.New(tensor.F32, x.Shape())
+	src, dst := x.Storage().F32()[x.Offset():], y.Storage().F32()
+	for i := range rows * heads {
+		base := i * headDim
+		for pair := range headDim / 2 {
+			dst[base+pair] = src[base+2*pair]
+			dst[base+headDim/2+pair] = src[base+2*pair+1]
+		}
+	}
+	return y
+}
+
+func quantQKV(ctx *backend.Context, b *QuantBlock, x *tensor.Tensor) (_, _, _ *tensor.Tensor, err error) {
 	if outs, handled, err := nn.TryResidentQuantGroup(ctx, x, b.Wq, b.Wk, b.Wv); handled {
 		return outs[0], outs[1], outs[2], err
 	}

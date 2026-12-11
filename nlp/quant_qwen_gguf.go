@@ -16,7 +16,7 @@ import "github.com/jxsl13/goai/format/gguf"
 // them. Rotary layout is NEOX/no-permute, identical to [Qwen2FromGGUF]: q/k rows are wrapped
 // as stored.
 func QuantQwen2FromGGUF(meta map[string]any, tensors map[string]gguf.QuantTensor) (*QuantLlama, error) {
-	return quantLlamaArchFromGGUF("qwen2", meta, tensors)
+	return quantLlamaArchFromGGUF("qwen2", meta, tensors, false)
 }
 
 // QuantQwen3FromGGUF builds a QuantLlama from the STILL-QUANTIZED tensor map of a GGUF file
@@ -29,5 +29,5 @@ func QuantQwen2FromGGUF(meta map[string]any, tensors map[string]gguf.QuantTensor
 // embedding_length) needs no extra metadata: every width derives from the quantized tensor
 // shapes. Rotary layout is NEOX/no-permute (§R93), identical to [Qwen3FromGGUF].
 func QuantQwen3FromGGUF(meta map[string]any, tensors map[string]gguf.QuantTensor) (*QuantLlama, error) {
-	return quantLlamaArchFromGGUF("qwen3", meta, tensors)
+	return quantLlamaArchFromGGUF("qwen3", meta, tensors, false)
 }

@@ -1,6 +1,6 @@
 //go:build darwin && cgo
 
-package gpu_test
+package gpu
 
 import (
 	"fmt"
@@ -14,7 +14,6 @@ import (
 	"github.com/jxsl13/goai/backend/metal"
 	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/nlp"
-	"github.com/jxsl13/goai/nlp/gpu"
 )
 
 // TestMetalF16KVRealModelQualityAndSpeed is the promotion gate for the opt-in M2 cache path.
@@ -59,12 +58,12 @@ func TestMetalF16KVRealModelQualityAndSpeed(t *testing.T) {
 		t.Fatalf("representative prompt encoded to %v", prompt)
 	}
 
-	f32, err := gpu.NewQuant(model)
+	f32, err := newQuantMetal(model, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer f32.Release()
-	f16, err := gpu.NewQuantF16KV(model)
+	f16, err := NewQuantF16KV(model)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +128,7 @@ func TestMetalF16KVRealModelQualityAndSpeed(t *testing.T) {
 		t.Fatalf("trained-model normalized logit RMSE %.6g exceeds 2e-3", nrmse)
 	}
 
-	profileAt := func(name string, d *gpu.Decoder, context int) {
+	profileAt := func(name string, d *Decoder, context int) {
 		p := make([]int, context)
 		for i := range p {
 			p[i] = 1 + (i*131)%min(model.Config.Vocab-1, 30000)
@@ -162,7 +161,7 @@ func TestMetalF16KVRealModelQualityAndSpeed(t *testing.T) {
 		sort.Float64s(v)
 		return v[len(v)/2]
 	}
-	measure := func(d *gpu.Decoder, context int) float64 {
+	measure := func(d *Decoder, context int) float64 {
 		p := make([]int, context)
 		for i := range p {
 			p[i] = 1 + (i*131)%min(model.Config.Vocab-1, 30000)
