@@ -6748,19 +6748,38 @@ static int ensure_q4k_mm(void) {
 }
 
 // The routed variant shares Q4_K scale decoding with the dense kernel.
-static id<MTLComputePipelineState> gExpertMM, gExpertReduce;
+static id<MTLLibrary> gExpertLibrary;
+static id<MTLComputePipelineState> gExpertMM, gExpertMMQ6, gExpertReduce;
+
+static id<MTLComputePipelineState> make_expert_projection(bool sixBit) {
+    MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
+    [values setConstantValue:&sixBit type:MTLDataTypeBool atIndex:0];
+    id<MTLFunction> fn = [gExpertLibrary newFunctionWithName:@"moe_expert_mm" constantValues:values error:NULL];
+    return fn ? [gDevice newComputePipelineStateWithFunction:fn error:NULL] : nil;
+}
+
 static bool expert_pipelines(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         MTLCompileOptions *opts = [MTLCompileOptions new];
         opts.preprocessorMacros = @{@"ROUTED": @1};
-        id<MTLLibrary> lib = [gDevice newLibraryWithSource:kQ4KMMSource options:opts error:NULL];
-        if (!lib) return;
-        gExpertMM = [gDevice newComputePipelineStateWithFunction:[lib newFunctionWithName:@"qmatmul_q4k_mm"] error:NULL];
-        gExpertReduce = [gDevice newComputePipelineStateWithFunction:[lib newFunctionWithName:@"expert_combine"] error:NULL];
+        gExpertLibrary = [gDevice newLibraryWithSource:kQ4KMMSource options:opts error:NULL];
+        if (!gExpertLibrary) return;
+        gExpertMM = make_expert_projection(false);
+        id<MTLFunction> reduce = [gExpertLibrary newFunctionWithName:@"expert_combine"];
+        if (reduce) gExpertReduce = [gDevice newComputePipelineStateWithFunction:reduce error:NULL];
     });
     return gExpertMM.threadExecutionWidth == 32 && gExpertMM.maxTotalThreadsPerThreadgroup >= 128 &&
            gExpertReduce.maxTotalThreadsPerThreadgroup >= 256;
+}
+
+static id<MTLComputePipelineState> expert_down_pipeline(int qt) {
+    if (!expert_pipelines()) return nil;
+    if (qt == 12) return gExpertMM;
+    if (qt != 14) return nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ gExpertMMQ6 = make_expert_projection(true); });
+    return gExpertMMQ6.threadExecutionWidth == 32 && gExpertMMQ6.maxTotalThreadsPerThreadgroup >= 128 ? gExpertMMQ6 : nil;
 }
 
 int mtl_expert_weights_supported(size_t maxBuffer, size_t workingSet) {
@@ -7622,11 +7641,11 @@ static void encode_indexed_experts(void *rec, id<MTLComputePipelineState> pipe,
 static void encode_grouped_experts(void *rec, id<MTLBuffer> input, NSUInteger inputOffset,
                                    id<MTLBuffer> weight, NSUInteger weightOff, id<MTLBuffer> scratch,
                                    NSUInteger dstOffset, NSUInteger tokens, NSUInteger tiles,
-                                   NSUInteger grid, int k, int n, ExpertPass pass) {
+                                   NSUInteger grid, int k, int n, ExpertPass pass, id<MTLComputePipelineState> pipe) {
     recorder_memory_barrier(rec);
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"moe.grouped_mm");
     int shape[] = {k, n, pass};
-    [enc setComputePipelineState:gExpertMM];
+    [enc setComputePipelineState:pipe];
     [enc setBuffer:input offset:inputOffset atIndex:0];
     [enc setBuffer:weight offset:weightOff atIndex:1];
     [enc setBuffer:scratch offset:dstOffset atIndex:2];
@@ -7644,8 +7663,10 @@ int mtl_recorder_moe_add(void *rec, void *xh, void *logitsH, void *dstH,
                         int raw, float scale, int barrierBefore) {
     if (!mtl_resident_moe_available(gateType, downType)) return -5;
     NSUInteger slots = (NSUInteger)rows * topK, hiddenCount = slots * hidden;
-    bool grouped = rows >= 32 && slots >= (NSUInteger)8 * experts && gateType == 12 && downType == 12 &&
-                   gMoEGroupInit && gMoEGroup.threadExecutionWidth == 32 && expert_pipelines();
+    bool canGroup = rows >= 32 && slots >= (NSUInteger)8 * experts && gateType == 12 &&
+                    gMoEGroupInit && gMoEGroup.threadExecutionWidth == 32;
+    id<MTLComputePipelineState> downPipe = canGroup ? expert_down_pipeline(downType) : nil;
+    bool grouped = downPipe != nil;
     NSUInteger factors = moe_align(slots * sizeof(float));
     NSUInteger active = 2 * factors;
     NSUInteger result = active + moe_align(hiddenCount * sizeof(float));
@@ -7691,11 +7712,11 @@ int mtl_recorder_moe_add(void *rec, void *xh, void *logitsH, void *dstH,
         recorder_end_compute_encoder(rec, enc);
         NSUInteger gateGrid = groupState + sizeof(uint32_t), downGrid = groupState + 4*sizeof(uint32_t);
         encode_grouped_experts(rec, (__bridge id<MTLBuffer>)xh, 0, (__bridge id<MTLBuffer>)gateH,
-            gateOffset, scratch, active, tokens, tiles, gateGrid, dim, hidden, ExpertGate);
+            gateOffset, scratch, active, tokens, tiles, gateGrid, dim, hidden, ExpertGate, gExpertMM);
         encode_grouped_experts(rec, (__bridge id<MTLBuffer>)xh, 0, (__bridge id<MTLBuffer>)upH,
-            upOffset, scratch, active, tokens, tiles, gateGrid, dim, hidden, ExpertUp);
+            upOffset, scratch, active, tokens, tiles, gateGrid, dim, hidden, ExpertUp, gExpertMM);
         encode_grouped_experts(rec, scratch, active, (__bridge id<MTLBuffer>)downH,
-            downOffset, scratch, result, tokens, tiles, downGrid, hidden, dim, ExpertDown);
+            downOffset, scratch, result, tokens, tiles, downGrid, hidden, dim, ExpertDown, downPipe);
     } else {
         encode_indexed_experts(rec, moe_indexed_pipeline(gateType), (__bridge id<MTLBuffer>)xh, 0,
             (__bridge id<MTLBuffer>)gateH, gateOffset, (__bridge id<MTLBuffer>)upH, upOffset,
