@@ -174,30 +174,8 @@ func newQuantMoEMetal(m *nlp.QuantMixtral, raw *gguf.RawFileHandle) (*Decoder, e
 		ops.uploadMoEExperts = func(_ int, weights []gpudecode.MoEExpert, width, hidden int, gateType, downType uint32) (qweight, error) {
 			return factory.UploadDecodeMoEExperts(weights, width, hidden, gateType, downType)
 		}
-	} else {
-		factory, ok := dev.(interface {
-			MapDecodeMoEExperts(*gguf.RawFileHandle, [3]string) (gpudecode.Weight, error)
-		})
-		if !ok {
-			return nil, fmt.Errorf("nlp/gpu: Metal driver has no mapped MoE upload")
-		}
-		ops.uploadMoEExperts = func(layer int, _ []gpudecode.MoEExpert, _, _ int, _, _ uint32) (qweight, error) {
-			prefix := fmt.Sprintf("blk.%d.ffn_", layer)
-			return factory.MapDecodeMoEExperts(raw, [3]string{
-				prefix + "gate_exps.weight", prefix + "up_exps.weight", prefix + "down_exps.weight",
-			})
-		}
-	}
-	if raw != nil {
-		if factory, ok := dev.(interface {
-			MapDecodeWeight(*gguf.RawFileHandle, string) (gpudecode.Weight, error)
-		}); ok {
-			name := "output.weight"
-			if _, present := raw.Tensors[name]; !present {
-				name = "token_embd.weight"
-			}
-			ops.mapOutputWeight = func() (qweight, error) { return factory.MapDecodeWeight(raw, name) }
-		}
+	} else if err := configureMappedMetalMoE(&ops, dev, raw); err != nil {
+		return nil, err
 	}
 	ops.groupQWeights = dev.GroupDecodeWeights
 	if compactKVHead(headDim) {
@@ -223,6 +201,31 @@ func newQuantMoEMetal(m *nlp.QuantMixtral, raw *gguf.RawFileHandle) (*Decoder, e
 	return d, nil
 }
 
+func configureMappedMetalMoE(ops *backendOps, dev gpudecode.MetalFactory, raw *gguf.RawFileHandle) error {
+	factory, ok := dev.(interface {
+		MapDecodeMoEExperts(*gguf.RawFileHandle, [3]string) (gpudecode.Weight, error)
+	})
+	if !ok {
+		return fmt.Errorf("nlp/gpu: Metal driver has no mapped MoE upload")
+	}
+	ops.uploadMoEExperts = func(layer int, _ []gpudecode.MoEExpert, _, _ int, _, _ uint32) (qweight, error) {
+		prefix := fmt.Sprintf("blk.%d.ffn_", layer)
+		return factory.MapDecodeMoEExperts(raw, [3]string{
+			prefix + "gate_exps.weight", prefix + "up_exps.weight", prefix + "down_exps.weight",
+		})
+	}
+	if factory, ok := dev.(interface {
+		MapDecodeWeight(*gguf.RawFileHandle, string) (gpudecode.Weight, error)
+	}); ok {
+		name := "output.weight"
+		if _, present := raw.Tensors[name]; !present {
+			name = "token_embd.weight"
+		}
+		ops.mapOutputWeight = func() (qweight, error) { return factory.MapDecodeWeight(raw, name) }
+	}
+	return nil
+}
+
 func (d *Decoder) uploadResidentMoE(mk func([]float32) *bufSlot, layer int, b *block, moe *nlp.QuantMoE) error {
 	count := len(moe.Experts)
 	if d.ops.uploadMoEExperts == nil || count == 0 || moe.TopK < 1 || moe.TopK > count ||
@@ -237,17 +240,7 @@ func (d *Decoder) uploadResidentMoE(mk func([]float32) *bufSlot, layer int, b *b
 	if d.residentMoE && (d.nExperts != count || d.topK != moe.TopK || d.hidden != hidden) {
 		return fmt.Errorf("nlp/gpu (%s): inconsistent MoE layer geometry", d.ops.name)
 	}
-	weights := make([]gpudecode.MoEExpert, count)
-	for i, e := range moe.Experts {
-		if e == nil || e.Gate == nil || e.Up == nil || e.Down == nil ||
-			e.Gate.In != d.d || e.Gate.Out != hidden || e.Up.In != d.d || e.Up.Out != hidden ||
-			e.Down.In != hidden || e.Down.Out != d.d ||
-			e.Gate.QT != gateType || e.Up.QT != gateType || e.Down.QT != downType {
-			return fmt.Errorf("nlp/gpu (%s): incompatible MoE expert %d", d.ops.name, i)
-		}
-		weights[i] = gpudecode.MoEExpert{Gate: e.Gate.Weight, Up: e.Up.Weight, Down: e.Down.Weight}
-	}
-	bank, err := d.ops.uploadMoEExperts(layer, weights, d.d, hidden, uint32(gateType), uint32(downType))
+	bank, err := d.uploadQuantExpertBank(layer, moe.Experts, hidden, gateType, downType)
 	if err != nil {
 		return err
 	}
@@ -258,4 +251,18 @@ func (d *Decoder) uploadResidentMoE(mk func([]float32) *bufSlot, layer int, b *b
 	d.nExperts, d.topK, d.hidden = count, moe.TopK, hidden
 	d.routedScale = 1
 	return nil
+}
+
+func (d *Decoder) uploadQuantExpertBank(layer int, experts []*nn.QuantSwiGLU, hidden int, gateType, downType gguf.QuantType) (qweight, error) {
+	weights := make([]gpudecode.MoEExpert, len(experts))
+	for i, e := range experts {
+		if e == nil || e.Gate == nil || e.Up == nil || e.Down == nil ||
+			e.Gate.In != d.d || e.Gate.Out != hidden || e.Up.In != d.d || e.Up.Out != hidden ||
+			e.Down.In != hidden || e.Down.Out != d.d ||
+			e.Gate.QT != gateType || e.Up.QT != gateType || e.Down.QT != downType {
+			return nil, fmt.Errorf("nlp/gpu (%s): incompatible MoE expert %d", d.ops.name, i)
+		}
+		weights[i] = gpudecode.MoEExpert{Gate: e.Gate.Weight, Up: e.Up.Weight, Down: e.Down.Weight}
+	}
+	return d.ops.uploadMoEExperts(layer, weights, d.d, hidden, uint32(gateType), uint32(downType))
 }

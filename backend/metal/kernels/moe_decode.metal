@@ -7,9 +7,23 @@ struct Routing {
     uint preload;
 };
 
-// Each eight-lane team reads one Q8_0 block. A SIMD group shares its
+constant bool indexedQ5 [[function_constant(0)]];
+
+inline float4 indexed_legacy_values(device const uchar *w, uint chunk) {
+    if (!indexedQ5) return float4(*(device const packed_char4 *)(w + 2 + chunk));
+
+    // The fifth bits follow the scale as two little-endian 16-bit words.
+    uint high = uint(*(device const ushort *)(w + 2)) |
+                (uint(*(device const ushort *)(w + 4)) << 16);
+    uchar4 packed = *(device const packed_uchar4 *)(w + 6 + chunk % 16);
+    uint4 low = uint4(chunk < 16 ? packed & 15 : packed >> 4);
+    uint4 extra = ((uint4(high) >> (chunk + uint4(0, 1, 2, 3))) & 1) << 4;
+    return float4(low | extra) - 16.f;
+}
+
+// Each eight-lane team reads one 32-value block. A SIMD group shares its
 // activation loads across two output channels of the selected expert.
-kernel void qmatmul_q8_0_indexed(
+kernel void qmatmul_legacy_indexed(
     device const float *input [[buffer(0)]], device const uchar *gate [[buffer(1)]],
     device const uchar *up [[buffer(2)]], device float *out [[buffer(3)]],
     device const uint *expert [[buffer(4)]], constant uint *shape [[buffer(5)]],
@@ -19,19 +33,20 @@ kernel void qmatmul_q8_0_indexed(
     const uint k = shape[0], n = shape[1], topK = shape[2], slot = group.y;
     const bool paired = shape[3] != 0;
     const uint col = paired ? 2 * group.x : 4 * group.x + 2 * simd;
-    const uint blocks = k / 32, rowBytes = blocks * 34;
+    const uint bytes = indexedQ5 ? 22 : 34;
+    const uint blocks = k / 32, rowBytes = blocks * bytes;
     const uint chunk = (lane % 8) * 4;
     device const uchar *bank = paired && simd == 1 ? up : gate;
     device const uchar *weights = bank + (ulong(expert[slot]) * n + col) * rowBytes;
     device const float *x = input + ulong(paired ? slot / topK : slot) * k;
     float4 a = 0.0f, b = 0.0f;
     for (uint block = lane / 8; block < blocks; block += 4) {
-        device const uchar *w = weights + block * 34;
+        device const uchar *w = weights + block * bytes;
         const float4 value = *(device const float4 *)(x + block * 32 + chunk);
         const float scale = *(device const half *)w;
         const float nextScale = *(device const half *)(w + rowBytes);
-        const float4 q = float4(*(device const packed_char4 *)(w + 2 + chunk));
-        const float4 nextQ = float4(*(device const packed_char4 *)(w + rowBytes + 2 + chunk));
+        const float4 q = indexed_legacy_values(w, chunk);
+        const float4 nextQ = indexed_legacy_values(w + rowBytes, chunk);
         a = fma(value, q * scale, a);
         b = fma(value, nextQ * nextScale, b);
     }

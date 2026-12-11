@@ -2045,16 +2045,12 @@ func newGemmaDecoder(m *nlp.Gemma, ops backendOps) (*Decoder, error) {
 // ungated shared expert), dispatched by b.moeRouter.
 func newDeepSeekV2Decoder(m *nlp.DeepSeekV2, ops backendOps) (*Decoder, error) {
 	cfg := m.Config
-	if err := cfg.ValidateRoPE(); err != nil {
-		return nil, err
-	}
 	if len(m.Blocks) == 0 {
 		return nil, fmt.Errorf("nlp/gpu(%s): DeepSeek-V2 has no blocks", ops.name)
 	}
-	qkHead := cfg.QKNope + cfg.QKRope
 	// hidden must cover the widest SwiGLU across every block (dense, routed-expert, shared) since the
 	// gate/up scratch is shared; nExperts/topK/routedScale come from the first MoE block if any.
-	hidden, nExperts, topK, hasMoE := 0, 0, 0, false
+	hidden, nExperts, topK := 0, 0, 0
 	wider := func(sw *nn.SwiGLU) {
 		if sw != nil {
 			if h := sw.Wgate.Shape()[1]; h > hidden {
@@ -2074,7 +2070,6 @@ func newDeepSeekV2Decoder(m *nlp.DeepSeekV2, ops backendOps) (*Decoder, error) {
 			if b.MoE.Routed == nil || b.MoE.Routed.Router == nil {
 				return nil, fmt.Errorf("nlp/gpu(%s): DeepSeek-V2 has a missing router", ops.name)
 			}
-			hasMoE = true
 			for _, e := range b.MoE.Routed.Experts {
 				wider(e)
 			}
@@ -2090,51 +2085,18 @@ func newDeepSeekV2Decoder(m *nlp.DeepSeekV2, ops backendOps) (*Decoder, error) {
 			}
 		}
 	}
-	lc := nlp.LlamaConfig{
-		Vocab: cfg.Vocab, Ctx: cfg.Ctx, Dim: cfg.Dim, Heads: cfg.Heads, KVHeads: cfg.Heads,
-		Layers: cfg.Layers, Hidden: hidden, Eps: cfg.Eps, RopeBase: cfg.RopeBase,
+	d, err := newDeepSeekV2Common(cfg, m.TokEmb, hidden, nExperts, topK, ops)
+	if err != nil {
+		return nil, err
 	}
-	d, derr := newDecoderCommon(lc, m.TokEmb, ops)
-	if derr != nil {
-		return nil, derr
-	}
-	d.mla = true
-	if hasMoE {
-		d.moe, d.moeRaw = true, true // DeepSeek-V2 raw-softmax·routedScale gating
-		d.nExperts, d.topK = nExperts, topK
-		d.routedScale = 1
-		if cfg.RoutedScale > 0 {
-			d.routedScale = float32(cfg.RoutedScale)
-		}
-	}
-	d.qkNope, d.qkRope, d.vHead, d.qkHead = cfg.QKNope, cfg.QKRope, cfg.VHead, qkHead
-	d.qLoRA, d.kvLoRA = cfg.QLoraRank, cfg.KVLoraRank
-	d.mlaScale = float32(cfg.AttentionScale())
-	// The rotary projection uses the same frequencies as the CPU paths.
-	invF64, posDiv64 := backend.RoPEFreqs(cfg.QKRope, cfg.RoPEAttrs(0))
-	d.mlaPosDiv = float32(posDiv64)
-
-	var err error
 	mk := d.mkBuf(&err)
 	lin := d.mkLin(mk, ops, &err)
 	gateUp := d.gateUpBuilder(mk, ops, &err)
-	// MLA scratch + the QKRope frequency table.
-	c := d.maxLen
-	mlaInv := make([]float32, cfg.QKRope/2)
-	for i := range mlaInv {
-		mlaInv[i] = float32(invF64[i])
-	}
-	d.mlaInv = mk(mlaInv)
 
 	//perfscan:ignore PS3032 newDeepSeekV2Decoder block-upload, one-time model build
 	for layer, b := range m.Blocks {
-		gb := block{
-			wkvA: lin(b.WkvA), wkvB: lin(b.WkvB), wo: lin(b.Wo),
-			gAttn: mk(flat1D(b.InputNorm.Gamma)).b, gFFN: mk(flat1D(b.PostAttnNorm.Gamma)).b,
-			gKvA: mk(flat1D(b.KvANorm.Gamma)).b,
-			// MLA cache: K is heads·qkHead wide, V is heads·VHead wide (rectangular).
-			kC: mk(make([]float32, c*cfg.Heads*qkHead)).b, vC: mk(make([]float32, c*cfg.Heads*cfg.VHead)).b,
-		}
+		gb := d.newMLABlock(mk, b.InputNorm, b.PostAttnNorm, b.KvANorm)
+		gb.wkvA, gb.wkvB, gb.wo = lin(b.WkvA), lin(b.WkvB), lin(b.Wo)
 		if b.Wq != nil {
 			gb.wq = lin(b.Wq)
 		} else {
@@ -2177,6 +2139,57 @@ func newDeepSeekV2Decoder(m *nlp.DeepSeekV2, ops backendOps) (*Decoder, error) {
 		return nil, err
 	}
 	return d, nil
+}
+
+func newDeepSeekV2Common(cfg nlp.DeepSeekV2Config, embedding *tensor.Tensor, hidden, nExperts, topK int, ops backendOps) (*Decoder, error) {
+	if err := cfg.ValidateRoPE(); err != nil {
+		return nil, err
+	}
+	if cfg.Ctx <= 0 || cfg.QLoraRank < 0 || cfg.KVLoraRank <= 0 || cfg.QKNope <= 0 || cfg.QKRope <= 0 ||
+		cfg.QKRope%2 != 0 || cfg.VHead <= 0 || cfg.Heads <= 0 {
+		return nil, fmt.Errorf("nlp/gpu(%s): invalid DeepSeek-V2 attention geometry", ops.name)
+	}
+	lc := nlp.LlamaConfig{
+		Vocab: cfg.Vocab, Ctx: cfg.Ctx, Dim: cfg.Dim, Heads: cfg.Heads, KVHeads: cfg.Heads,
+		Layers: cfg.Layers, Hidden: hidden, Eps: cfg.Eps, RopeBase: cfg.RopeBase,
+	}
+	d, err := newDecoderCommon(lc, embedding, ops)
+	if err != nil {
+		return nil, err
+	}
+	d.mla = true
+	if nExperts > 0 {
+		d.moe, d.moeRaw = true, true
+		d.nExperts, d.topK = nExperts, topK
+		d.routedScale = 1
+		if cfg.RoutedScale > 0 {
+			d.routedScale = float32(cfg.RoutedScale)
+		}
+	}
+	d.qkNope, d.qkRope, d.vHead, d.qkHead = cfg.QKNope, cfg.QKRope, cfg.VHead, cfg.QKNope+cfg.QKRope
+	d.qLoRA, d.kvLoRA = cfg.QLoraRank, cfg.KVLoraRank
+	d.mlaScale = float32(cfg.AttentionScale())
+	inv, divisor := backend.RoPEFreqs(cfg.QKRope, cfg.RoPEAttrs(0))
+	d.mlaPosDiv = float32(divisor)
+	frequencies := make([]float32, len(inv))
+	for i, value := range inv {
+		frequencies[i] = float32(value)
+	}
+	d.mlaInv = d.mkBuf(&err)(frequencies)
+	if err != nil {
+		d.Release()
+		return nil, err
+	}
+	return d, nil
+}
+
+func (d *Decoder) newMLABlock(mk func([]float32) *bufSlot, attention, ffn, latent *nn.RMSNorm) block {
+	return block{
+		gAttn: mk(flat1D(attention.Gamma)).b, gFFN: mk(flat1D(ffn.Gamma)).b,
+		gKvA: mk(flat1D(latent.Gamma)).b,
+		kC:   mk(make([]float32, d.maxLen*d.h*d.qkHead)).b,
+		vC:   mk(make([]float32, d.maxLen*d.h*d.vHead)).b,
+	}
 }
 
 // newMambaDecoder builds a device Decoder for an nlp.Mamba — the FIRST non-transformer GPU decoder.

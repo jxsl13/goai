@@ -8236,14 +8236,17 @@ static bool ensure_resident_moe(void) {
 }
 
 static id<MTLComputePipelineState> moe_indexed_pipeline(int qt) {
-    if (qt == 8) {
-        static dispatch_once_t q8Init;
-        static id<MTLComputePipelineState> q8;
-        dispatch_once(&q8Init, ^{
-            id<MTLFunction> fn = [residentMoELibrary newFunctionWithName:@"qmatmul_q8_0_indexed"];
-            if (fn) q8 = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    if (qt == 6 || qt == 8) {
+        static dispatch_once_t initLegacy[2];
+        static id<MTLComputePipelineState> legacy[2];
+        bool indexedQ5 = qt == 6;
+        dispatch_once(&initLegacy[indexedQ5], ^{
+            MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
+            [values setConstantValue:&indexedQ5 type:MTLDataTypeBool atIndex:0];
+            id<MTLFunction> fn = [residentMoELibrary newFunctionWithName:@"qmatmul_legacy_indexed" constantValues:values error:NULL];
+            if (fn) legacy[indexedQ5] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
         });
-        return q8;
+        return legacy[indexedQ5];
     }
     static dispatch_once_t init[2];
     static id<MTLComputePipelineState> pipelines[2];
