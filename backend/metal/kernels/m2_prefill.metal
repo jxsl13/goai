@@ -455,6 +455,44 @@ kernel void cached_scores(device const float *q [[buffer(0)]],
     if (key + 1 < s.keys) scores[offset + 1] = sum.thread_elements()[1] * s.scale;
 }
 
+// Shared latent keys let one matrix fragment score eight query heads at once.
+kernel void shared_cache_scores(device const float *queries [[buffer(0)]],
+                                device const float *cache [[buffer(1)]],
+                                device float *scores [[buffer(2)]],
+                                constant int *p [[buffer(3)]],
+                                constant float &scale [[buffer(4)]],
+                                uint2 group [[threadgroup_position_in_grid]],
+                                ushort simd [[simdgroup_index_in_threadgroup]],
+                                ushort lane [[thread_index_in_simdgroup]]) {
+    uint sq = p[0], sk = p[1], heads = p[2], width = p[4];
+    uint rows = sq * heads;
+    uint firstRow = 8 * group.y;
+    uint firstKey = 8 * (4 * group.x + simd);
+    uint prefix = sk - sq;
+    if (firstKey >= prefix + (min(rows, firstRow + 8) - 1) / heads + 1) return;
+
+    ushort2 pos = fragment_position(lane);
+    uint row = firstRow + pos.x;
+    uint key = firstKey + pos.y;
+    ulong qBase = ulong(min(row, rows - 1)) * width;
+    ulong k0 = ulong(min(key, sk - 1)) * width;
+    ulong k1 = ulong(min(key + 1, sk - 1)) * width;
+    auto sum = make_filled_simdgroup_matrix<float, 8, 8>(0);
+    for (uint d = 0; d < width; d += 8) {
+        simdgroup_float8x8 a, b;
+        a.thread_elements()[0] = queries[qBase + d + pos.y];
+        a.thread_elements()[1] = queries[qBase + d + pos.y + 1];
+        b.thread_elements()[0] = cache[k0 + d + pos.x];
+        b.thread_elements()[1] = cache[k1 + d + pos.x];
+        simdgroup_multiply_accumulate(sum, a, b, sum);
+    }
+    uint end = prefix + row / heads + 1;
+    if (row >= rows || key >= end) return;
+    ulong offset = ulong(row) * sk + key;
+    scores[offset] = sum.thread_elements()[0] * scale;
+    if (key + 1 < end) scores[offset + 1] = sum.thread_elements()[1] * scale;
+}
+
 // Split each value vector into alternating strips of four adjacent features.
 inline ushort cached_value_feature(ushort element, ushort strip) {
     return (element / 4) * 8 + strip * 4 + element % 4;

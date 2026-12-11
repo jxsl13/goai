@@ -5,9 +5,11 @@ package metal_test
 import (
 	"fmt"
 	"math"
+	"strings"
 	"testing"
 
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/backend/gpudecode"
 	"github.com/jxsl13/goai/backend/metal"
 	"github.com/jxsl13/goai/internal/bench"
 	"github.com/jxsl13/goai/tensor"
@@ -82,5 +84,81 @@ func TestMetalRectangularAttention(t *testing.T) {
 				t.Fatal("rectangular attention wrote past its output")
 			}
 		})
+	}
+}
+
+func TestMetalSharedCacheAttention(t *testing.T) {
+	requireMetalProfile(t)
+	if !strings.HasPrefix(metal.DeviceName(), "Apple M2") {
+		t.Skip("requires Apple M2 matrix units")
+	}
+	var profile backend.RecorderProfile
+	rec, err := (metal.Backend{}).NewDecodeProfilingRecorder(8, &profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rec.Free()
+	shared := rec.(interface {
+		AttendMLALatents(q, cache, out gpudecode.Buffer, sq, sk, heads, rank, rope int, scale float32) error
+	})
+
+	// Both calls use one command buffer and reuse the score scratch.
+	var checks []func()
+	for _, tc := range []struct{ sq, sk, heads, rank, rope int }{
+		{1, 1024, 16, 512, 64},
+		{3, 137, 3, 256, 24},
+	} {
+		width := tc.rank + tc.rope
+		queries := bench.RandF32(tensor.Shape{tc.sq, tc.heads * width}, 13)
+		cache := bench.RandF32(tensor.Shape{tc.sk, width}, 17)
+		values := tensor.New(tensor.F32, tensor.Shape{tc.sk, width})
+		for i := range tc.sk {
+			copy(values.Storage().F32()[i*width:][:tc.rank], cache.Storage().F32()[i*width:][:tc.rank])
+		}
+		want, err := backend.Execute(backend.NewContext().WithBackend(backend.Reference()), backend.OpMHA,
+			[]*tensor.Tensor{queries, cache, values},
+			backend.AttnAttrs{Heads: tc.heads, KVHeads: 1, Causal: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		const guard = -1234567
+		output := make([]float32, tc.sq*tc.heads*tc.rank+1)
+		output[len(output)-1] = guard
+		out := profileBuffer(t, output)
+		scale := float32(1 / math.Sqrt(float64(width)))
+		if err := shared.AttendMLALatents(profileBuffer(t, queries.Storage().F32()),
+			profileBuffer(t, cache.Storage().F32()), out, tc.sq, tc.sk, tc.heads, tc.rank, tc.rope, scale); err != nil {
+			t.Fatal(err)
+		}
+		checks = append(checks, func() {
+			if err := out.DownloadF32(output); err != nil {
+				t.Fatal(err)
+			}
+			for i := range tc.sq * tc.heads {
+				for j, value := range want[0].Storage().F32()[i*width:][:tc.rank] {
+					if got := output[i*tc.rank+j]; !(math.Abs(float64(got-value)) <= 2e-5) {
+						t.Fatalf("shape %+v, head row %d component %d: Metal %g, CPU %g", tc, i, j, got, value)
+					}
+				}
+			}
+			if output[len(output)-1] != guard {
+				t.Fatal("shared-cache attention wrote past its output")
+			}
+		})
+	}
+	if err := rec.Finish(); err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	for _, event := range profile.Events {
+		if event.Label == "mha.rect.scores" {
+			count++
+		}
+	}
+	if count != len(checks) {
+		t.Fatalf("expected one score dispatch per call, got %v", profile.Events)
+	}
+	for _, check := range checks {
+		check()
 	}
 }
