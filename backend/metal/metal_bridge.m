@@ -6772,8 +6772,9 @@ static BOOL encode_short_prefill(void *rec, id<MTLBuffer> x, id<MTLBuffer> weigh
 static bool encode_short_quant_matrix(void *rec, id<MTLCommandBuffer> cmd, id<MTLBuffer> x, id<MTLBuffer> weights,
     NSUInteger weightOffset, id<MTLBuffer> out, int m, int k, int n, int qt) {
     bool q4 = qt == 12;
+    bool q5 = qt == 13;
     bool q6 = qt == 14;
-    if (q4 || q6) {
+    if (q4 || q5 || q6) {
         if (![gDevice.name isEqualToString:@"Apple M2 Pro"] || m < 2 || m > 8)
             return false;
         // The small expert down projection benefits with two inputs.
@@ -6782,6 +6783,7 @@ static bool encode_short_quant_matrix(void *rec, id<MTLCommandBuffer> cmd, id<MT
             !(m >= 3 && ((k >= 2048 && n >= 4096) || (k >= 5632 && n >= 2048))) &&
             !(m >= 4 && k >= 2048 && n >= 1024))
             return false;
+        if (q5 && n < 256) return false;
         if (q6) {
             // At M=2 only the vocabulary projection amortizes packing.
             int minRows = 4;
@@ -6801,9 +6803,9 @@ static bool encode_short_quant_matrix(void *rec, id<MTLCommandBuffer> cmd, id<MT
     uint16_t tiles = (m + 7) / 8;
     bool half = tiles > 2;
     if (half && (!rec || !dense_quant_prefill_eligible(m, k, n, qt))) return false;
-    unsigned kind = q4 ? 8 : q6 ? 9 : tiles - 1;
-    static dispatch_once_t packInit, projectInit[10];
-    static id<MTLComputePipelineState> pack, projects[10];
+    unsigned kind = qt == 8 ? tiles - 1 : 8 + qt - 12;
+    static dispatch_once_t packInit, projectInit[11];
+    static id<MTLComputePipelineState> pack, projects[11];
     dispatch_once(&packInit, ^{
         id<MTLFunction> fn = [m2_prefill_library() newFunctionWithName:@"pack_quant_projection"];
         if (fn) pack = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
@@ -6811,9 +6813,10 @@ static bool encode_short_quant_matrix(void *rec, id<MTLCommandBuffer> cmd, id<MT
     dispatch_once(&projectInit[kind], ^{
         id<MTLLibrary> lib = m2_prefill_library();
         id<MTLFunction> fn;
-        if (q4 || q6) {
+        if (qt != 8) {
+            uint16_t quant = qt;
             MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
-            [values setConstantValue:&q6 type:MTLDataTypeBool atIndex:1];
+            [values setConstantValue:&quant type:MTLDataTypeUShort atIndex:15];
             fn = [lib newFunctionWithName:@"qk_projection_matrix" constantValues:values error:NULL];
         } else {
             MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
@@ -6833,7 +6836,7 @@ static bool encode_short_quant_matrix(void *rec, id<MTLCommandBuffer> cmd, id<MT
 
     uint32_t shape[3] = {m, k, n};
     if (rec) recorder_memory_barrier(rec);
-    id<MTLComputeCommandEncoder> enc = rec ? recorder_compute_encoder(rec, q6 ? @"qmatmul.q6_k.matrix.pack" : q4 ? @"qmatmul.q4_k.matrix.pack" : @"qmatmul.q8_0.matrix.pack")
+    id<MTLComputeCommandEncoder> enc = rec ? recorder_compute_encoder(rec, q6 ? @"qmatmul.q6_k.matrix.pack" : q4 ? @"qmatmul.q4_k.matrix.pack" : q5 ? @"qmatmul.q5_k.matrix.pack" : @"qmatmul.q8_0.matrix.pack")
                                            : [cmd computeCommandEncoder];
     if (!enc) return false;
     [enc setComputePipelineState:packer];
@@ -6848,7 +6851,7 @@ static bool encode_short_quant_matrix(void *rec, id<MTLCommandBuffer> cmd, id<MT
         [enc endEncoding];
     }
 
-    enc = rec ? recorder_compute_encoder(rec, q6 ? @"qmatmul.q6_k.matrix" : q4 ? @"qmatmul.q4_k.matrix" : @"qmatmul.q8_0.matrix") : [cmd computeCommandEncoder];
+    enc = rec ? recorder_compute_encoder(rec, q6 ? @"qmatmul.q6_k.matrix" : q4 ? @"qmatmul.q4_k.matrix" : q5 ? @"qmatmul.q5_k.matrix" : @"qmatmul.q8_0.matrix") : [cmd computeCommandEncoder];
     if (!enc) return false;
     [enc setComputePipelineState:project];
     [enc setBuffer:packed offset:0 atIndex:0];
@@ -7518,15 +7521,14 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
     id<MTLBuffer> xb = (__bridge id<MTLBuffer>)xh;
     id<MTLBuffer> wb = (__bridge id<MTLBuffer>)wbuf; // resident, not owned here
     id<MTLBuffer> ob = (__bridge id<MTLBuffer>)oh;
-    if (qtype == 8 && cooperative && encode_short_quant_matrix(rec, nil, xb, wb, weightOffset, ob, M, K, N, qtype)) return 0;
+    if ((qtype == 8 || qtype == 13) && cooperative && encode_short_quant_matrix(rec, nil, xb, wb, weightOffset, ob, M, K, N, qtype)) return 0;
     if (qtype == 8 && cooperative) pipe = q8_cooperative_pipeline(M, K, N, &gridRows);
     int P[3] = {M, K, N};
     if (q4k_dq_gemm_f16_eligible(M, K, N, qtype)) {
         if (encode_short_prefill(rec, xb, wb, weightOffset, ob, M, K, N, qtype, NULL)) return 0;
         if (encode_expanded_quant_f16(rec, xb, wb, weightOffset, ob, M, K, N, qtype)) return 0;
     }
-    // Q8_0 shares the packed weights across up to two activation tiles.
-    // Larger windows and shapes that miss the matrix kernel can use expansion.
+    // Larger windows and shapes that miss the short matrix kernel can use expansion.
     if (dense_quant_prefill_eligible(M, K, N, qtype) &&
         encode_expanded_quant_f16(rec, xb, wb, weightOffset, ob, M, K, N, qtype)) return 0;
     if ((qtype == 12 || qtype == 14) && cooperative && encode_short_quant_matrix(rec, nil, xb, wb, weightOffset, ob, M, K, N, qtype)) return 0;

@@ -238,7 +238,7 @@ func testColdProjection(t *testing.T, format coldProjectionFormat) {
 		t.Logf("M=%d %.1f µs vs M=1 %.1f µs (%.2fx)", rows, batch*1e6/count, one*1e6/count, ratio)
 		// Keep the regression gate for kernels already within the issue's
 		// 2× limit. Other cases log the cost so their cliffs remain visible.
-		if (format.qt == gguf.Q4_K || format.qt == gguf.Q6_K || format.qt == gguf.Q8_0) && ratio > 2 {
+		if (format.qt == gguf.Q4_K || format.qt == gguf.Q5_K || format.qt == gguf.Q6_K || format.qt == gguf.Q8_0) && ratio > 2 {
 			t.Errorf("M=%d cold weight projection took %.2fx the single-row time", rows, ratio)
 		}
 	}

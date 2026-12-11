@@ -22,12 +22,15 @@ func mixedQGroupRaw(qtype uint32, n, k, seed int) []byte {
 		raw[i] = byte(i*29 + seed)
 	}
 	blockBytes := 144
-	if qtype == qtQ6_K {
+	switch qtype {
+	case qtQ5_K:
+		blockBytes = 176
+	case qtQ6_K:
 		blockBytes = 210
 	}
 	for off := 0; off < len(raw); off += blockBytes {
 		switch qtype {
-		case qtQ4_K:
+		case qtQ4_K, qtQ5_K:
 			// d=1, dmin=0.5. Keep the packed scale/min bytes finite and non-zero.
 			raw[off], raw[off+1] = 0x00, 0x3c
 			raw[off+2], raw[off+3] = 0x00, 0x38

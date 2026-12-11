@@ -130,6 +130,8 @@ inline float2 q6_pair(device const uchar *block, float d, ushort band, ushort pa
     return scale * float2(int(q & 255) - 32, int(q >> 8) - 32);
 }
 
+constant ushort projectionQuant [[function_constant(15)]];
+
 kernel void qk_projection_matrix(device const float2 *x [[buffer(0)]],
     device const uchar *weight [[buffer(1)]], device float *out [[buffer(2)]],
     constant Shape &s [[buffer(3)]], uint group [[threadgroup_position_in_grid]],
@@ -137,12 +139,21 @@ kernel void qk_projection_matrix(device const float2 *x [[buffer(0)]],
     ushort2 pos = fragment_position(lane);
     uint row = (2 * group + simd) * 8 + pos.x;
     uint blocks = s.inputs / 256;
-    uint bytes = q6 ? 210 : 144;
+    bool q6 = projectionQuant == 14;
+    bool q5 = projectionQuant == 13;
+    uint bytes = q6 ? 210 : q5 ? 176 : 144;
     device const uchar *block = weight + ulong(min(row, s.outputs-1)) * blocks * bytes;
     auto sum = make_filled_simdgroup_matrix<float, 8, 8>(0.f);
     for (uint b = 0; b < blocks; ++b, block += bytes) {
         float d = *(device const half *)(block + (q6 ? 208 : 0));
         float dmin = q6 ? 0.f : float(*(device const half *)(block + 2));
+        ushort highBits[4], lowBits[4];
+        if (q5) {
+            #pragma clang loop unroll(full)
+            for (ushort part = 0; part < 4; ++part) {
+                highBits[part] = *(device const ushort *)(block + 16 + part * 8 + pos.y);
+            }
+        }
         #pragma clang loop unroll(full)
         for (ushort band = 0; band < 8; ++band) {
             float2 factors = q6 ? float2(0) : q4_scale_min(block + 4, band, d, dmin);
@@ -151,6 +162,14 @@ kernel void qk_projection_matrix(device const float2 *x [[buffer(0)]],
                 float2 values;
                 if (q6) {
                     values = q6_pair(block, d, band, part, part * 8 + pos.y);
+                } else if (q5) {
+                    ushort offset = part * 8 + pos.y;
+                    if ((band & 1) == 0) {
+                        lowBits[part] = *(device const ushort *)(block + 48 + 32 * (band / 2) + offset);
+                    }
+                    ushort q = ((lowBits[part] >> (4 * (band % 2))) & 0x0f0f) |
+                               (((highBits[part] >> band) & 0x0101) << 4);
+                    values = factors.x * float2(q & 255, q >> 8) - factors.y;
                 } else {
                     values = q4_pair(block, factors, band, part * 8 + pos.y);
                 }
