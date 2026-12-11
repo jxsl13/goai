@@ -174,7 +174,14 @@ func BenchmarkDotQ4KRowASM_K2048(b *testing.B) {
 }
 
 func TestQ4KTwoInputs(t *testing.T) {
-	const n, k = 19, 2048
+	for _, n := range []int{19, 129} {
+		t.Run(fmt.Sprint(n), func(t *testing.T) { checkQ4KTwoInputs(t, n) })
+	}
+}
+
+func checkQ4KTwoInputs(t *testing.T, n int) {
+	t.Helper()
+	const k = 2048
 	w := tensor.FromFloat32(tensor.Shape{n * k}, benchF32(n*k))
 	raw, err := Quantize(w, Q4_K)
 	if err != nil {
