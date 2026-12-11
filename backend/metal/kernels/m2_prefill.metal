@@ -83,6 +83,12 @@ inline float2 q4_scale_min(device const uchar *s, ushort band, float d, float dm
     return float2(d * scale, dmin * min);
 }
 
+inline float2 q4_pair(device const uchar *block, float2 factors, ushort band, ushort offset) {
+    ushort packed = *(device const ushort *)(block + 16 + 32 * (band / 2) + offset);
+    ushort q = (packed >> (4 * (band % 2))) & 0x0f0f;
+    return factors.x * float2(q & 255, q >> 8) - factors.y;
+}
+
 inline float2 q6_pair(device const uchar *block, float d, ushort band, ushort part, ushort offset) {
     ushort quarter = band % 4;
     ushort low = *(device const ushort *)(block + 64 * (band / 4) + 32 * (quarter % 2) + offset);
@@ -115,9 +121,7 @@ kernel void qk_projection_matrix(device const float2 *x [[buffer(0)]],
                 if (q6) {
                     values = q6_pair(block, d, band, part, part * 8 + pos.y);
                 } else {
-                    uchar2 q = *(device const uchar2 *)(block + 16 + 32 * (band / 2) + part * 8 + pos.y);
-                    q = (q >> (4 * (band % 2))) & 15;
-                    values = factors.x * float2(q) - factors.y;
+                    values = q4_pair(block, factors, band, part * 8 + pos.y);
                 }
                 simdgroup_float8x8 w, a;
                 w.thread_elements()[0] = values.x;
@@ -167,9 +171,7 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
                 if (sixBit) {
                     pair = half2(q6_pair(block, d, band, part, offset));
                 } else {
-                    uchar2 q = *(device const uchar2 *)(block + 16 + 32 * (band / 2) + offset);
-                    q = (q >> (4 * (band % 2))) & 15;
-                    pair = half2(params.x * float2(q) - params.y);
+                    pair = half2(q4_pair(block, params, band, offset));
                 }
                 simdgroup_half8x8 w;
                 w.thread_elements()[0] = pair.x;
