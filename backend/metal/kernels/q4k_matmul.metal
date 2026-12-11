@@ -94,37 +94,34 @@ kernel void qmatmul_q4k_mm(device const float* X [[buffer(0)]],
 
 #else
 constant bool expertQ6 [[function_constant(0)]];
+constant bool compactExpertTiles [[function_constant(1)]];
 
 struct ExpertTile { int expert, first, count; };
 
-// Four SIMD groups share a tile of 32 token rows by 64 output features.
-// Each group accumulates two by four 8x8 fragments. Store both operand tiles
-// in fragment order so every matrix load reads 64 consecutive floats.
-kernel void moe_expert_mm(device const float *x [[buffer(0)]],
-                           device const uchar *w [[buffer(1)]],
-                           device float *out [[buffer(2)]],
-                           constant int *p [[buffer(3)]],
-                           device const int *tokens [[buffer(4)]],
-                           device const ExpertTile *tiles [[buffer(5)]],
-                           uint2 group [[threadgroup_position_in_grid]],
-                           ushort tid [[thread_index_in_threadgroup]],
-                           ushort sg [[simdgroup_index_in_threadgroup]]) {
+// Four SIMD groups stage the same 64 output channels. Short expert lists
+// put all groups on distinct channels of the same token rows.
+template<ushort tokenRows>
+inline void project_expert_tile(device const float *x, device const uchar *w,
+                                device float *out, constant int *p,
+                                device const int *tokens, ExpertTile tile,
+                                uint group, ushort tid, ushort sg,
+                                threadgroup float *weights, threadgroup float *input) {
+    constexpr ushort fragments = tokenRows / 8;
+    constexpr ushort tokenFragments = fragments < 2 ? fragments : 2;
+    constexpr ushort weightFragments = tokenRows < 32 ? 2 : 4;
     int k = p[0], n = p[1], pass = p[2];
-    ExpertTile tile = tiles[group.y];
     int row0 = tile.first, valid = tile.count;
-    int col0 = group.x*64;
+    int col0 = group*64;
     int wr = tid/2, wk = (tid%2)*16;
     int xr = tid/4, xk = (tid%4)*8;
     int token = xr >= valid ? -1 : (pass ? tokens[row0+xr] : row0+xr);
     uint blockBytes = expertQ6 ? 210 : 144;
     w += (size_t(tile.expert)*n + col0+wr) * (k/256*blockBytes);
 
-    threadgroup float weights[4*8*64];
-    threadgroup float input[4*4*64];
-    simdgroup_float8x8 acc[2][4];
+    simdgroup_float8x8 acc[tokenFragments][weightFragments];
     #pragma clang loop unroll(full)
-    for (ushort a = 0; a < 2; a++) {
-        for (ushort b = 0; b < 4; b++) {
+    for (ushort a = 0; a < tokenFragments; a++) {
+        for (ushort b = 0; b < weightFragments; b++) {
             acc[a][b] = make_filled_simdgroup_matrix<float,8,8>(0.f);
         }
     }
@@ -157,32 +154,35 @@ kernel void moe_expert_mm(device const float *x [[buffer(0)]],
                 weights[fragmentIndex*64 + (inner%8)*8 + wr%8] = factors.x*float(q) - factors.y;
             }
         }
-        threadgroup float *dest = input + ((xk/8)*4 + xr/8)*64 + (xr%8)*8;
-        for (ushort i = 0; i < 8; i += 4) {
-            float4 a = token < 0 ? float4(0) : *(device const float4 *)(x+token*k+base+xk+i);
-            *(threadgroup float4 *)(dest+i) = a;
+        if (xr < tokenRows) {
+            threadgroup float *dest = input + ((xk/8)*fragments + xr/8)*64 + (xr%8)*8;
+            for (ushort i = 0; i < 8; i += 4) {
+                float4 a = token < 0 ? float4(0) : *(device const float4 *)(x+token*k+base+xk+i);
+                *(threadgroup float4 *)(dest+i) = a;
+            }
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
         // All threads stage the tile, but a group covering only absent
         // tokens can skip its matrix multiplies.
-        if (sg/2*16 >= valid) continue;
+        if (tokenRows == 32 && sg/2*16 >= valid) continue;
         #pragma clang loop unroll(full)
         for (ushort j = 0; j < 4; j++) {
-            simdgroup_float8x8 a[2], b[4];
-            for (ushort i = 0; i < 2; i++) simdgroup_load(a[i], input+(j*4+(sg/2)*2+i)*64, 8);
-            for (ushort i = 0; i < 4; i++) simdgroup_load(b[i], weights+(j*8+(sg%2)*4+i)*64, 8);
-            for (ushort v = 0; v < 2; v++) {
-                for (ushort u = 0; u < 4; u++) {
+            simdgroup_float8x8 a[tokenFragments], b[weightFragments];
+            for (ushort i = 0; i < tokenFragments; i++) simdgroup_load(a[i], input+(j*fragments+(tokenRows==32 ? (sg/2)*2 : 0)+i)*64, 8);
+            for (ushort i = 0; i < weightFragments; i++) simdgroup_load(b[i], weights+(j*8+(tokenRows==32 ? (sg%2)*4 : sg*2)+i)*64, 8);
+            for (ushort v = 0; v < tokenFragments; v++) {
+                for (ushort u = 0; u < weightFragments; u++) {
                     simdgroup_multiply_accumulate(acc[v][u], a[v], b[u], acc[v][u]);
                 }
             }
         }
     }
-    uint mr = (sg/2)*16, nc = (sg%2)*32;
-    if (pass != 2 && valid == 32) {
-        for (ushort v = 0; v < 2; v++) {
-            for (ushort u = 0; u < 4; u++) {
+    uint mr = tokenRows < 32 ? 0 : (sg/2)*16;
+    uint nc = tokenRows < 32 ? sg*16 : (sg%2)*32;
+    if (pass != 2 && valid == tokenRows) {
+        for (ushort v = 0; v < tokenFragments; v++) {
+            for (ushort u = 0; u < weightFragments; u++) {
                 simdgroup_store(acc[v][u], out+(row0+mr+8*v)*n+col0+nc+8*u, n);
             }
         }
@@ -191,8 +191,8 @@ kernel void moe_expert_mm(device const float *x [[buffer(0)]],
     // The up projection consumes and replaces the gate at the same index.
     // Reuse the weight tile after the last matrix multiply.
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    for (ushort v = 0; v < 2; v++) {
-        for (ushort u = 0; u < 4; u++) {
+    for (ushort v = 0; v < tokenFragments; v++) {
+        for (ushort u = 0; u < weightFragments; u++) {
             simdgroup_store(acc[v][u], weights+(mr+8*v)*64+nc+8*u, 64);
         }
     }
@@ -205,6 +205,27 @@ kernel void moe_expert_mm(device const float *x [[buffer(0)]],
             value *= gate/(1.f+exp(-gate));
         }
         *dst = value;
+    }
+}
+
+kernel void moe_expert_mm(device const float *x [[buffer(0)]],
+                           device const uchar *w [[buffer(1)]],
+                           device float *out [[buffer(2)]],
+                           constant int *p [[buffer(3)]],
+                           device const int *tokens [[buffer(4)]],
+                           device const ExpertTile *tiles [[buffer(5)]],
+                           uint2 group [[threadgroup_position_in_grid]],
+                           ushort tid [[thread_index_in_threadgroup]],
+                           ushort sg [[simdgroup_index_in_threadgroup]]) {
+    threadgroup float weights[4*8*64];
+    threadgroup float input[4*4*64];
+    ExpertTile tile = tiles[group.y];
+    if (compactExpertTiles && tile.count <= 8) {
+        project_expert_tile<8>(x,w,out,p,tokens,tile,group.x,tid,sg,weights,input);
+    } else if (compactExpertTiles && tile.count <= 16) {
+        project_expert_tile<16>(x,w,out,p,tokens,tile,group.x,tid,sg,weights,input);
+    } else {
+        project_expert_tile<32>(x,w,out,p,tokens,tile,group.x,tid,sg,weights,input);
     }
 }
 
