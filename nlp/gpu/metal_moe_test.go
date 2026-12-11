@@ -510,7 +510,7 @@ func TestDeepSeekV2MetalResidentExperts(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, label := range []string{"mha.rect", "moe.route", "moe.gate_up", "moe.down", "moe.combine"} {
+		for _, label := range []string{"mla.cache.prepare", "mha.rect", "moe.route", "moe.gate_up", "moe.down", "moe.combine"} {
 			if !slices.ContainsFunc(profile.Events, func(event backend.RecorderProfileEvent) bool {
 				return event.Label == label
 			}) {
