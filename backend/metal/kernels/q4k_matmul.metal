@@ -93,12 +93,14 @@ kernel void qmatmul_q4k_mm(device const float* X [[buffer(0)]],
 }
 
 #else
+constant bool expertQ6 [[function_constant(0)]];
+
 struct ExpertTile { int expert, first, count; };
 
 // Four SIMD groups share a tile of 32 token rows by 64 output features.
 // Each group accumulates two by four 8x8 fragments. Store both operand tiles
 // in fragment order so every matrix load reads 64 consecutive floats.
-kernel void qmatmul_q4k_mm(device const float *x [[buffer(0)]],
+kernel void moe_expert_mm(device const float *x [[buffer(0)]],
                            device const uchar *w [[buffer(1)]],
                            device float *out [[buffer(2)]],
                            constant int *p [[buffer(3)]],
@@ -114,7 +116,8 @@ kernel void qmatmul_q4k_mm(device const float *x [[buffer(0)]],
     int wr = tid/2, wk = (tid%2)*16;
     int xr = tid/4, xk = (tid%4)*8;
     int token = xr >= valid ? -1 : (pass ? tokens[row0+xr] : row0+xr);
-    w += (size_t(tile.expert)*n + col0+wr) * (k/256*144);
+    uint blockBytes = expertQ6 ? 210 : 144;
+    w += (size_t(tile.expert)*n + col0+wr) * (k/256*blockBytes);
 
     threadgroup float weights[4*8*64];
     threadgroup float input[4*4*64];
@@ -127,17 +130,32 @@ kernel void qmatmul_q4k_mm(device const float *x [[buffer(0)]],
     }
 
     for (int base = 0; base < k; base += 32) {
-        device const uchar *block = w + (base/256)*144;
+        device const uchar *block = w + (base/256)*blockBytes;
         ushort sub = (base/32)%8;
-        float2 factors = q4k_factors(block, sub);
-        device const uchar *packed = block + 16 + 32*(sub/2) + wk;
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        #pragma clang loop unroll(full)
-        for (ushort i = 0; i < 16; i++) {
-            uint inner = wk+i;
-            uchar q = sub%2 ? packed[i] >> 4 : packed[i] & 15;
-            uint fragmentIndex = (inner/8)*8 + wr/8;
-            weights[fragmentIndex*64 + (inner%8)*8 + wr%8] = factors.x*float(q) - factors.y;
+        if (expertQ6) {
+            ushort halfBlock = sub/4, quarter = sub%4;
+            device const uchar *low = block + halfBlock*64 + (quarter%2)*32 + wk;
+            device const uchar *high = block + 128 + halfBlock*32 + wk;
+            float d = *(device const half *)(block+208);
+            float scale = d * float(((device const char *)(block+192))[2*sub+wk/16]);
+            #pragma clang loop unroll(full)
+            for (ushort i = 0; i < 16; i++) {
+                uint inner = wk+i;
+                uint q = ((low[i] >> (4*(quarter/2))) & 15) | (((high[i] >> (2*quarter)) & 3) << 4);
+                uint fragmentIndex = (inner/8)*8 + wr/8;
+                weights[fragmentIndex*64 + (inner%8)*8 + wr%8] = scale*float(int(q)-32);
+            }
+        } else {
+            float2 factors = q4k_factors(block, sub);
+            device const uchar *packed = block + 16 + 32*(sub/2) + wk;
+            #pragma clang loop unroll(full)
+            for (ushort i = 0; i < 16; i++) {
+                uint inner = wk+i;
+                uchar q = sub%2 ? packed[i] >> 4 : packed[i] & 15;
+                uint fragmentIndex = (inner/8)*8 + wr/8;
+                weights[fragmentIndex*64 + (inner%8)*8 + wr%8] = factors.x*float(q) - factors.y;
+            }
         }
         threadgroup float *dest = input + ((xk/8)*4 + xr/8)*64 + (xr%8)*8;
         for (ushort i = 0; i < 8; i += 4) {

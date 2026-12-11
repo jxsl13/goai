@@ -32,7 +32,7 @@ func TestQuantMixtralMetalReportsIndexedDecode(t *testing.T) {
 	defer backend.SetPreference(prev...)
 	const vocab = 128
 	cfg := nlp.MixtralConfig{Vocab: vocab, Ctx: 96, Dim: 256, Heads: 4, KVHeads: 2,
-		Layers: 2, Hidden: 256, Experts: 8, TopK: 2, Eps: 1e-5, RopeBase: 10000}
+		Layers: 3, Hidden: 256, Experts: 8, TopK: 2, Eps: 1e-5, RopeBase: 10000}
 	m, err := nlp.NewMixtral(cfg, 7)
 	if err != nil {
 		t.Fatal(err)
@@ -44,19 +44,25 @@ func TestQuantMixtralMetalReportsIndexedDecode(t *testing.T) {
 	defer model.Close()
 	// Exact ties in the first router exercise expert-index tie breaking.
 	clear(model.Blocks[0].MoE.Router.Storage().F32())
-	// Cover indexed Q6_K gate/up against a Q4_K down projection alongside the grouped Q4_K layer.
-	for _, expert := range model.Blocks[1].MoE.Experts {
-		for _, w := range []*nn.QuantLinear{expert.Gate, expert.Up} {
-			decoded, err := gguf.Dequantize(w.Weight, w.QT, w.In*w.Out)
-			if err != nil {
-				t.Fatal(err)
-			}
-			w.Weight, err = gguf.Quantize(decoded, gguf.Q6_K)
-			if err != nil {
-				t.Fatal(err)
-			}
-			w.QT = gguf.Q6_K
+	toQ6 := func(w *nn.QuantLinear) {
+		t.Helper()
+		decoded, err := gguf.Dequantize(w.Weight, w.QT, w.In*w.Out)
+		if err != nil {
+			t.Fatal(err)
 		}
+		w.Weight, err = gguf.Quantize(decoded, gguf.Q6_K)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.QT = gguf.Q6_K
+	}
+	// Cover Q6_K gate/up on the indexed route and Q6_K down on the grouped route.
+	for _, expert := range model.Blocks[1].MoE.Experts {
+		toQ6(expert.Gate)
+		toQ6(expert.Up)
+	}
+	for _, expert := range model.Blocks[2].MoE.Experts {
+		toQ6(expert.Down)
 	}
 
 	dec, err := NewQuantMixtralMetal(model)
@@ -112,8 +118,8 @@ func TestQuantMixtralMetalReportsIndexedDecode(t *testing.T) {
 				grouped++
 			}
 		}
-		if grouped != 3 {
-			t.Fatalf("got %d grouped matrix dispatches for the Q4_K layer", grouped)
+		if grouped != 6 {
+			t.Fatalf("got %d grouped matrix dispatches for the Q4_K and mixed Q4_K/Q6_K layers", grouped)
 		}
 	}
 	compare(0, logits)
