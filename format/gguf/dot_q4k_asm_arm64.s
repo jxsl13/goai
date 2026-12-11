@@ -304,6 +304,34 @@ pair_dual:
     DOT(V4); \
     DOT(V5)
 
+#define STORE_Q4K_BAND(SRC) \
+    DEQUANT_Q4_0(SRC); \
+    VST1.P [V8.S4, V9.S4, V10.S4, V11.S4], 64(R0)
+
+// Reuse the dot kernel's header and nibble decoding to write whole blocks.
+// func dequantQ4KBlocksNeon(dst *float32, raw *byte, f16 *float32, indexes *byte, blocks int)
+TEXT ·dequantQ4KBlocksNeon(SB), NOSPLIT, $0-40
+	MOVD dst+0(FP), R0
+	MOVD raw+8(FP), R1
+	MOVD f16+16(FP), R2
+	MOVD indexes+24(FP), R3
+	MOVD blocks+32(FP), R5
+
+	VLD1 (R3), [V24.B16, V25.B16, V26.B16, V27.B16]
+
+dequant_block:
+	BUILD_SINGLE_Q4K_HEADER
+	ADD $16, R1, R11
+	DOT_Q4K_BAND_PAIR(V6, STORE_Q4K_BAND)
+	DOT_Q4K_BAND_PAIR(V7, STORE_Q4K_BAND)
+	DOT_Q4K_BAND_PAIR(V22, STORE_Q4K_BAND)
+	DOT_Q4K_BAND_PAIR(V23, STORE_Q4K_BAND)
+
+	ADD $144, R1, R1
+	SUBS $1, R5, R5
+	BNE dequant_block
+	RET
+
 // func dotQ4KRowNeon(x *float32, raw *byte, f16 *float32, indexes *byte, blocks int) float64
 TEXT ·dotQ4KRowNeon(SB), NOSPLIT, $0-48
 	MOVD x+0(FP), R0
