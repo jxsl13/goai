@@ -203,6 +203,82 @@ func quantDeepSeekV2EqLogits(t *testing.T, what string, a, b *tensor.Tensor) {
 	}
 }
 
+func TestDeepSeekV2DirectQueryGGUF(t *testing.T) {
+	model := newQuantTestDeepSeekV2()
+	model.Config.QLoraRank = 0
+	for _, block := range model.Blocks {
+		// The fixture has dim == its original query rank, so q_b already has
+		// the direct projection's shape and split-half rotary order.
+		block.Wq, block.WqA, block.WqB, block.QANorm = block.WqB, nil, nil, nil
+	}
+
+	meta, weights := nlp.DeepSeekV2ToGGUF(model)
+	if _, ok := meta["deepseek2.attention.q_lora_rank"]; ok {
+		t.Fatal("direct query exported a low-rank query declaration")
+	}
+	if weights["blk.0.attn_q.weight"] == nil {
+		t.Fatal("direct query projection missing from the GGUF export")
+	}
+	loaded, err := nlp.DeepSeekV2FromGGUF(meta, weights)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, block := range loaded.Blocks {
+		if block.Wq == nil || block.WqA != nil || block.WqB != nil || block.QANorm != nil {
+			t.Fatalf("unexpected query layout in block %d", i)
+		}
+		for j := range block.Wq.Numel() {
+			if got, want := block.Wq.Storage().F64()[j], model.Blocks[i].Wq.Storage().F64()[j]; got != want {
+				t.Fatalf("direct query block %d element %d = %g, want %g", i, j, got, want)
+			}
+		}
+	}
+	latentMatchesForward(t, loaded, "direct-query")
+
+	quantizedBytes := quantDeepSeekV2GGUFBytes(t, model)
+	file, err := gguf.ReadRaw(bytes.NewReader(quantizedBytes))
+	if err != nil {
+		t.Fatal(err)
+	}
+	quantized, err := nlp.QuantDeepSeekV2FromGGUF(file.Metadata, file.Tensors)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer quantized.Close()
+	control, err := nlp.QuantizeDeepSeekV2(model, gguf.Q8_0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer control.Close()
+	for i, block := range quantized.Blocks {
+		quantDeepSeekV2EqQ(t, i, "direct query", block.Wq, control.Blocks[i].Wq)
+	}
+
+	tokens := []int{3, 7, 1, 9}
+	ctx := backend.NewContext()
+	want, err := control.Forward(ctx, tokens)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := quantized.Forward(ctx, tokens)
+	if err != nil {
+		t.Fatal(err)
+	}
+	quantDeepSeekV2EqLogits(t, "direct query forward", got, want)
+	cache := quantized.NewCache()
+	for pos, token := range tokens {
+		row, err := quantized.DecodeStep(ctx, cache, token, pos)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for j := range model.Config.Vocab {
+			if actual, expected := row.AtF64(0, j), want.AtF64(pos, j); !quantQ8DecodeParity(actual, expected) {
+				t.Fatalf("direct query decode row %d col %d = %g, want %g", pos, j, actual, expected)
+			}
+		}
+	}
+}
+
 // §V15/§T151 for deepseek2 — the MLA CAPSTONE anchor (split/absorbed form): a
 // quantized deepseek2 GGUF loads through QuantDeepSeekV2FromGGUF and matches
 //

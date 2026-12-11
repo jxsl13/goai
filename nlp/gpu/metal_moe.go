@@ -36,12 +36,12 @@ func NewQwen2MoEMetal(m *nlp.Qwen2MoE) (*Decoder, error) {
 	return newQwen2MoEDecoder(m, ops)
 }
 
-// NewDeepSeekV2Metal prepares a low-rank-query DeepSeek-V2 model for Metal.
+// NewDeepSeekV2Metal prepares a DeepSeek-V2 model for Metal.
 // Rectangular attention and the reconstructed KV cache use float32. Routed
 // experts are packed as Q8_0 and only the selected experts are read on the GPU.
 func NewDeepSeekV2Metal(m *nlp.DeepSeekV2) (*Decoder, error) {
-	if m == nil || m.Config.QLoraRank <= 0 || m.Config.KVLoraRank <= 0 {
-		return nil, fmt.Errorf("nlp/gpu: DeepSeek-V2 Metal requires low-rank query and KV projections")
+	if m == nil || m.Config.QLoraRank < 0 || m.Config.KVLoraRank <= 0 {
+		return nil, fmt.Errorf("nlp/gpu: DeepSeek-V2 Metal requires a valid query and KV projection configuration")
 	}
 	dev, err := metalFactory()
 	if err != nil {

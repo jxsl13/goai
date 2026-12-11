@@ -73,6 +73,7 @@ type QuantDeepSeekV2 struct {
 // one of {Dense, MoE} (the FFN flavor, chosen by layer index at load).
 type QuantDeepSeekV2Block struct {
 	InputNorm    *nn.RMSNorm       // input_layernorm (pre-attention, f32 gain)
+	Wq           *nn.QuantLinear   // direct q_proj, with de-interleaved rotary rows
 	WqA          *nn.QuantLinear   // q_a_proj (In=dim, Out=QLoraRank)
 	QANorm       *nn.RMSNorm       // q_a_layernorm on the compressed query (f32 gain)
 	WqB          *nn.QuantLinear   // q_b_proj (In=QLoraRank, Out=heads·(QKNope+QKRope)); pe rows de-interleaved
@@ -253,16 +254,22 @@ func QuantizeDeepSeekV2(m *DeepSeekV2, qt gguf.QuantType, opts ...QuantizeDeepSe
 	for l, b := range m.Blocks {
 		qb := &QuantDeepSeekV2Block{
 			InputNorm:    f32RMSNorm(b.InputNorm),
-			QANorm:       f32RMSNorm(b.QANorm),
 			KvANorm:      f32RMSNorm(b.KvANorm),
 			PostAttnNorm: f32RMSNorm(b.PostAttnNorm),
 		}
 		var err error
-		if qb.WqA, err = mkQ(b.WqA); err != nil {
-			return nil, fmt.Errorf("nlp: QuantizeDeepSeekV2 layer %d q_a: %w", l, err)
-		}
-		if qb.WqB, err = mkQ(b.WqB); err != nil {
-			return nil, fmt.Errorf("nlp: QuantizeDeepSeekV2 layer %d q_b: %w", l, err)
+		if b.Wq != nil {
+			if qb.Wq, err = mkQ(b.Wq); err != nil {
+				return nil, fmt.Errorf("nlp: QuantizeDeepSeekV2 layer %d q: %w", l, err)
+			}
+		} else {
+			qb.QANorm = f32RMSNorm(b.QANorm)
+			if qb.WqA, err = mkQ(b.WqA); err != nil {
+				return nil, fmt.Errorf("nlp: QuantizeDeepSeekV2 layer %d q_a: %w", l, err)
+			}
+			if qb.WqB, err = mkQ(b.WqB); err != nil {
+				return nil, fmt.Errorf("nlp: QuantizeDeepSeekV2 layer %d q_b: %w", l, err)
+			}
 		}
 		if qb.WkvA, err = mkQ(b.WkvA); err != nil {
 			return nil, fmt.Errorf("nlp: QuantizeDeepSeekV2 layer %d kv_a: %w", l, err)
@@ -615,7 +622,7 @@ func (m *QuantDeepSeekV2) Close() error {
 		}
 	}
 	for _, b := range m.Blocks {
-		for _, l := range []*nn.QuantLinear{b.WqA, b.WqB, b.WkvA, b.WkvB, b.Wo} {
+		for _, l := range []*nn.QuantLinear{b.Wq, b.WqA, b.WqB, b.WkvA, b.WkvB, b.Wo} {
 			if l != nil {
 				note(l.Close())
 			}
@@ -640,21 +647,30 @@ func (m *QuantDeepSeekV2) Close() error {
 	return first
 }
 
+func (b *QuantDeepSeekV2Block) projectQuery(ctx *backend.Context, x *tensor.Tensor) (*tensor.Tensor, error) {
+	if b.Wq != nil {
+		return b.Wq.Forward(ctx, x)
+	}
+	compressed, err := b.WqA.Forward(ctx, x)
+	if err != nil {
+		return nil, err
+	}
+	compressed, err = b.QANorm.Forward(ctx, compressed)
+	if err != nil {
+		return nil, err
+	}
+	return b.WqB.Forward(ctx, compressed)
+}
+
 // mlaLatents runs the shared front half of both attention paths on the normed
-// input xb [T, dim]: the quantized query path q = q_b(q_a_layernorm(q_a(xb)))
+// input xb [T, dim]: the quantized query projection
 // [T, heads·(QKNope+QKRope)] and the quantized KV path — kv_a_proj_with_mqa,
 // split into the KvANorm-ed latent c_KV [T, KVLoraRank] and the shared rotary
 // key k_pe rotated at position offset pos [T, QKRope].
 func (m *QuantDeepSeekV2) mlaLatents(ctx *backend.Context, b *QuantDeepSeekV2Block, xb *tensor.Tensor, pos int) (q, cKV, kPeRot *tensor.Tensor, err error) {
 	cfg := m.Config
-	cQ, err := b.WqA.Forward(ctx, xb)
+	q, err = b.projectQuery(ctx, xb)
 	if err != nil {
-		return nil, nil, nil, err
-	}
-	if cQ, err = b.QANorm.Forward(ctx, cQ); err != nil {
-		return nil, nil, nil, err
-	}
-	if q, err = b.WqB.Forward(ctx, cQ); err != nil {
 		return nil, nil, nil, err
 	}
 	compressed, err := b.WkvA.Forward(ctx, xb)

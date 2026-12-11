@@ -441,16 +441,16 @@ func TestDeepSeekV2FromGGUFRejects(t *testing.T) {
 		return m
 	}
 
-	// V2-Lite form: no q_lora_rank key (and no attn_q_a/attn_q_b on disk).
+	// Removing the rank alone leaves compressed query tensors without their metadata.
 	m := cloneMeta()
 	delete(m, "deepseek2.attention.q_lora_rank")
 	if _, err := nlp.DeepSeekV2FromGGUF(m, gts); err == nil {
-		t.Error("DeepSeekV2FromGGUF must reject a no-q-lora (V2-Lite) file")
+		t.Error("DeepSeekV2FromGGUF must reject compressed query weights without a rank")
 	}
-	// A plain attn_q tensor is the same unsupported form, whatever the metadata says.
+	// A direct query tensor conflicts with the declared low-rank query.
 	gts["blk.0.attn_q.weight"] = tensor.New(tensor.F64, tensor.Shape{hf.Config.Heads * (hf.Config.QKNope + hf.Config.QKRope), hf.Config.Dim})
 	if _, err := nlp.DeepSeekV2FromGGUF(meta, gts); err == nil {
-		t.Error("DeepSeekV2FromGGUF must reject a file carrying blk.N.attn_q.weight (the no-q-lora query path)")
+		t.Error("DeepSeekV2FromGGUF must reject mixed direct and low-rank query weights")
 	}
 	delete(gts, "blk.0.attn_q.weight")
 

@@ -20,7 +20,7 @@ import (
 // MLA replaces the usual per-head K/V projections with a LOW-RANK LATENT compression plus
 // a decoupled rotary key, matching transformers' DeepseekV2Attention.forward exactly:
 //
-//   - Query path: cQ = q_a_layernorm(h·Wq_a) — a rank-QLoraRank compression through an
+//   - Low-rank query path: cQ = q_a_layernorm(h·Wq_a) — a rank-QLoraRank compression through an
 //     RMSNorm — then q = cQ·Wq_b reshaped per head to [QKNope+QKRope]; each head splits
 //     into a non-positional q_nope[QKNope] and a rotary q_pe[QKRope].
 //   - KV path: compressed = h·Wkv_a splits into kv_latent[KVLoraRank] and a SHARED
@@ -58,6 +58,7 @@ type DeepSeekV2Config struct {
 	Heads int // attention heads
 	// QLoraRank is the query compression rank (config.q_lora_rank): the width of the
 	// q_a_proj output that q_a_layernorm normalizes before q_b_proj expands it.
+	// Zero selects the direct q_proj path.
 	QLoraRank int
 	// KVLoraRank is the key/value compression rank (config.kv_lora_rank): the width of the
 	// kv latent that kv_a_layernorm normalizes before kv_b_proj expands it.
@@ -108,6 +109,7 @@ type DeepSeekV2Config struct {
 // non-nil, chosen per layer index at load by [DeepSeekV2FromHF].
 type DeepSeekV2Block struct {
 	InputNorm    *nn.RMSNorm    // input_layernorm (pre-attention)
+	Wq           *tensor.Tensor // direct q_proj [dim, heads·(QKNope+QKRope)]
 	WqA          *tensor.Tensor // q_a_proj [dim, QLoraRank]
 	QANorm       *nn.RMSNorm    // q_a_layernorm (on the compressed query)
 	WqB          *tensor.Tensor // q_b_proj [QLoraRank, heads·(QKNope+QKRope)] (pe rows de-interleaved)
@@ -223,15 +225,7 @@ func (m *DeepSeekV2) mlaAttention(ctx *backend.Context, b *DeepSeekV2Block, xb *
 	kvHead := cfg.QKNope + cfg.VHead  // per-head kv_b output width (k_nope + value)
 	rope := backend.RoPEAttrs{Base: cfg.RopeBase, Heads: 1}
 
-	// Query path: q = q_b_proj(q_a_layernorm(q_a_proj(h))).
-	cQ, err := exec1(ctx, backend.OpMatMul, nil, xb, b.WqA)
-	if err != nil {
-		return nil, err
-	}
-	if cQ, err = b.QANorm.Forward(ctx, cQ); err != nil {
-		return nil, err
-	}
-	q, err := exec1(ctx, backend.OpMatMul, nil, cQ, b.WqB) // [seq, heads·qkHead]
+	q, err := b.projectQuery(ctx, xb)
 	if err != nil {
 		return nil, err
 	}
@@ -440,12 +434,32 @@ func (m *DeepSeekV2) moeFFN(ctx *backend.Context, moe *nn.DeepSeekMoE, x *tensor
 	return y, nil
 }
 
+func (b *DeepSeekV2Block) projectQuery(ctx *backend.Context, x *tensor.Tensor) (*tensor.Tensor, error) {
+	if b.Wq != nil {
+		return exec1(ctx, backend.OpMatMul, nil, x, b.Wq)
+	}
+	compressed, err := exec1(ctx, backend.OpMatMul, nil, x, b.WqA)
+	if err != nil {
+		return nil, err
+	}
+	compressed, err = b.QANorm.Forward(ctx, compressed)
+	if err != nil {
+		return nil, err
+	}
+	return exec1(ctx, backend.OpMatMul, nil, compressed, b.WqB)
+}
+
 // Params returns every trainable tensor for optimizers.
 func (m *DeepSeekV2) Params() []*tensor.Tensor {
 	ps := []*tensor.Tensor{m.TokEmb, m.FinalNorm.Gamma, m.LmHead}
 	for _, b := range m.Blocks {
-		ps = append(ps, b.InputNorm.Gamma, b.WqA, b.QANorm.Gamma, b.WqB,
-			b.WkvA, b.KvANorm.Gamma, b.WkvB, b.Wo, b.PostAttnNorm.Gamma)
+		ps = append(ps, b.InputNorm.Gamma)
+		if b.Wq != nil {
+			ps = append(ps, b.Wq)
+		} else {
+			ps = append(ps, b.WqA, b.QANorm.Gamma, b.WqB)
+		}
+		ps = append(ps, b.WkvA, b.KvANorm.Gamma, b.WkvB, b.Wo, b.PostAttnNorm.Gamma)
 		if b.MoE != nil {
 			ps = append(ps, b.MoE.Params()...)
 		} else {

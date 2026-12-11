@@ -84,17 +84,7 @@ func (m *DeepSeekV2) DecodeStep(ctx *backend.Context, cache *DeepSeekV2Cache, to
 			return nil, err
 		}
 
-		// Query path: q = q_b_proj(q_a_layernorm(q_a_proj(h))).
-		//perfscan:ignore PS6017 exec1-pooling: 1 alloc of 8, ~1-2% ceiling, resource-only no wallclock
-		cQ, err := exec1(ctx, backend.OpMatMul, nil, xb, b.WqA)
-		if err != nil {
-			return nil, err
-		}
-		if cQ, err = b.QANorm.Forward(ctx, cQ); err != nil {
-			return nil, err
-		}
-		//perfscan:ignore PS6017 exec1-pooling resource-only: 1 alloc/8, ~1-2% ceiling, no wallclock
-		q, err := exec1(ctx, backend.OpMatMul, nil, cQ, b.WqB) // [1, heads·qkHead]
+		q, err := b.projectQuery(ctx, xb)
 		if err != nil {
 			return nil, err
 		}

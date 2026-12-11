@@ -3,6 +3,7 @@
 package gpu
 
 import (
+	"fmt"
 	"math"
 	"os"
 	"slices"
@@ -466,6 +467,12 @@ func testQuantMoEMetalMappedGGUF(t *testing.T, qwen3 bool, experts, topK int) {
 }
 
 func TestDeepSeekV2MetalResidentExperts(t *testing.T) {
+	t.Run("LowRank", func(t *testing.T) { testDeepSeekV2MetalResidentExperts(t, false) })
+	t.Run("Direct", func(t *testing.T) { testDeepSeekV2MetalResidentExperts(t, true) })
+}
+
+func testDeepSeekV2MetalResidentExperts(t *testing.T, direct bool) {
+	t.Helper()
 	if !metal.Available() || !strings.HasPrefix(metal.DeviceName(), "Apple") {
 		t.Skip("requires Apple Metal")
 	}
@@ -473,13 +480,30 @@ func TestDeepSeekV2MetalResidentExperts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	model, err := nlp.DeepSeekV2FromHF(tensors, nlp.DeepSeekV2Config{
+	config := nlp.DeepSeekV2Config{
 		Heads: 4, QLoraRank: 24, KVLoraRank: 16,
 		QKNope: 16, QKRope: 8, VHead: 16,
 		Eps: 1e-6, RopeBase: 10000, Ctx: 32,
 		FirstKDense: 1, NRoutedExperts: 4, NSharedExperts: 1,
 		TopK: 2, MoEHidden: 32, RoutedScale: 1.0,
-	})
+	}
+	if direct {
+		config.QLoraRank = 0
+		dim := tensors["model.embed_tokens.weight"].Shape()[1]
+		width := config.Heads * (config.QKNope + config.QKRope)
+		for layer := range 2 {
+			prefix := fmt.Sprintf("model.layers.%d.self_attn.", layer)
+			for _, name := range []string{"q_a_proj.weight", "q_a_layernorm.weight", "q_b_proj.weight"} {
+				delete(tensors, prefix+name)
+			}
+			weight := tensor.New(tensor.F64, tensor.Shape{width, dim})
+			for i := range weight.Storage().F64() {
+				weight.Storage().F64()[i] = .08 * math.Sin(float64(i+layer)*.91)
+			}
+			tensors[prefix+"q_proj.weight"] = weight
+		}
+	}
+	model, err := nlp.DeepSeekV2FromHF(tensors, config)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -492,6 +516,10 @@ func TestDeepSeekV2MetalResidentExperts(t *testing.T) {
 		t.Fatal("expected a dense first block and a resident expert bank in the second block")
 	}
 
+	if direct && (!slices.Equal(model.Blocks[0].Wq.Shape(), []int{model.Config.Dim, config.Heads * (config.QKNope + config.QKRope)}) ||
+		decoder.mlaCQ != nil || decoder.blocks[0].wqA != nil || decoder.blocks[0].wqB != nil) {
+		t.Fatal("direct query did not bypass the low-rank projections")
+	}
 	prompt := []int{3, 7, 1, 9, 4}
 	const nextToken = 11
 	all := append(slices.Clone(prompt), nextToken)
