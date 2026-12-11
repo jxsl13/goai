@@ -3498,6 +3498,14 @@ func newQuantizedTransformer(cfg nlp.LlamaConfig, embedding *tensor.Tensor, norm
 			if err == nil {
 				err = d.uploadResidentMoE(mk, i, &gb, moe)
 			}
+			if err == nil && moe.Shared != nil {
+				gb.moeShared = moeFFN{wG: qlin(moe.Shared.Gate), wU: qlin(moe.Shared.Up), wD: qlin(moe.Shared.Down)}
+				gb.moeSharedWidth = moe.Shared.Gate.Out
+				d.moeSharedWidth = max(d.moeSharedWidth, gb.moeSharedWidth)
+				if moe.SharedGate != nil {
+					gb.moeSharedGate = d.f32Lin(mk)(moe.SharedGate)
+				}
+			}
 		} else {
 			gb.wGU, gb.wD = qfused2(b.FFN.Gate, b.FFN.Up), qlin(b.FFN.Down)
 			if gb.wGU == nil {

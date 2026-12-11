@@ -63,11 +63,7 @@ func (m *QuantMixtral) DecodeStep(ctx *backend.Context, cache *MixtralCache, tok
 		if err != nil {
 			return nil, err
 		}
-		// Optional per-head QK-norm before RoPE, matching Forward; nil is a no-op.
-		if q, err = applyQKNorm(ctx, q, b.QNorm, cfg.Heads); err != nil {
-			return nil, err
-		}
-		if k, err = applyQKNorm(ctx, k, b.KNorm, kv); err != nil {
+		if q, k, v, err = b.applyAttentionExtras(ctx, q, k, v, cfg.Heads, kv); err != nil {
 			return nil, err
 		}
 		//perfscan:ignore PS6016,PS6017 RoPE attrs-literal dispatch, kernel-dominated | RoPE op dispatch, kernel dominates, no lever

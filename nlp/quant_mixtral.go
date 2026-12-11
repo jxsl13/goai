@@ -2,6 +2,7 @@ package nlp
 
 import (
 	"fmt"
+	"math"
 
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/format/gguf"
@@ -40,12 +41,12 @@ type QuantMixtral struct {
 
 // QuantMixtralBlock is one pre-norm QuantMixtral block: f32 RMSNorm gains, quantized
 // Llama-style attention projections, and a sparse-MoE FFN with quantized experts. The
-// optional QNorm/KNorm mirror [MixtralBlock]: per-head query/key RMSNorms before RoPE,
-// nil for plain Mixtral (a GoAI extension for Qwen3-MoE-style QK-norm models — real
-// llama-arch quantized files never carry them).
+// optional Qwen attention tensors are projection biases and per-head query/key
+// RMSNorms applied before RoPE.
 type QuantMixtralBlock struct {
 	AttnNorm       *nn.RMSNorm     // RMSNorm before attention (f32 gain)
-	Wq, Wk, Wv, Wo *nn.QuantLinear // quantized attention projections (bias-free)
+	Wq, Wk, Wv, Wo *nn.QuantLinear // quantized attention projections
+	Bq, Bk, Bv     *tensor.Tensor  // optional Qwen2 attention biases
 	QNorm, KNorm   *nn.RMSNorm     // optional per-head QK-norm before RoPE; nil otherwise
 	FFNNorm        *nn.RMSNorm     // RMSNorm before the FFN (f32 gain)
 	MoE            *QuantMoE       // sparse-MoE FFN with quantized experts
@@ -64,13 +65,17 @@ type QuantMixtralBlock struct {
 // block) whose output decides the DISCRETE top-k expert choice, where a quantization
 // wobble near a routing tie would swap experts rather than nudge a logit.
 //
-// Routing uses [nn.TopKGating]: softmax over all raw logits, followed by
-// renormalization over the selected experts. Expert outputs are combined
-// in ascending expert order.
+// Routing uses [nn.TopKGating] by default, with renormalization over the
+// selected experts. RawWeightsScale enables Qwen2-MoE's raw softmax weights.
+// Expert outputs are combined in ascending expert order.
 type QuantMoE struct {
 	Router  *tensor.Tensor    // [dim, E] f32 gate projection — never quantized (see type doc)
 	Experts []*nn.QuantSwiGLU // E quantized SwiGLU experts (dim → hidden → dim)
 	TopK    int               // experts per token (2 for Mixtral)
+	// RawWeightsScale selects unnormalized softmax weights when positive.
+	RawWeightsScale float64
+	Shared          *nn.QuantSwiGLU // optional shared expert
+	SharedGate      *tensor.Tensor  // optional [dim, 1] sigmoid gate for the shared expert
 }
 
 // Forward routes x [T, dim] through the top-k experts per token and returns the mixed
@@ -79,13 +84,54 @@ type QuantMoE struct {
 // their results are combined in expert order. Recording and explicit backend
 // routing use the individual multiply and add operations.
 func (m *QuantMoE) Forward(ctx *backend.Context, x *tensor.Tensor) (*tensor.Tensor, error) {
+	routed, err := m.forwardRouted(ctx, x)
+	if err != nil || m.Shared == nil {
+		return routed, err
+	}
+	shared, err := m.Shared.Forward(ctx, x)
+	if err != nil {
+		return nil, err
+	}
+	if m.SharedGate != nil {
+		gate, err := exec1(ctx, backend.OpMatMul, nil, x, m.SharedGate)
+		if err != nil {
+			return nil, err
+		}
+		gate, err = exec1(ctx, backend.OpSigmoid, nil, gate)
+		if err != nil {
+			return nil, err
+		}
+		shared, err = exec1(ctx, backend.OpMul, nil, shared, gate)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return exec1(ctx, backend.OpAdd, nil, routed, shared)
+}
+
+func (m *QuantMoE) route(logits []float64) ([]int, []float64) {
+	selected, weights := nn.TopKGating(logits, m.TopK)
+	if m.RawWeightsScale > 0 && len(selected) != 0 {
+		peak := logits[selected[0]]
+		var sum float64
+		for _, logit := range logits {
+			sum += math.Exp(logit - peak)
+		}
+		for i, expert := range selected {
+			weights[i] = math.Exp(logits[expert]-peak) / sum * m.RawWeightsScale
+		}
+	}
+	return selected, weights
+}
+
+func (m *QuantMoE) forwardRouted(ctx *backend.Context, x *tensor.Tensor) (*tensor.Tensor, error) {
 	logits, err := exec1(ctx, backend.OpMatMul, nil, x, m.Router) // [T, E] f32 gate logits
 	if err != nil {
 		return nil, err
 	}
 	tks, e := logits.Shape()[0], logits.Shape()[1]
 
-	if tks == 1 {
+	if tks == 1 && m.RawWeightsScale == 0 {
 		if y, used, err := nn.TryQuantMoERow(ctx, x, logits, m.Experts, m.TopK); used || err != nil {
 			return y, err
 		}
@@ -107,7 +153,7 @@ func (m *QuantMoE) Forward(ctx *backend.Context, x *tensor.Tensor) (*tensor.Tens
 		for i := range e {
 			row[i] = logits.AtF64(t, i)
 		}
-		selected, weights := nn.TopKGating(row, m.TopK)
+		selected, weights := m.route(row)
 		//perfscan:ignore PS1001 router weight scatter over TopK selected; tiny vs expert FFNs
 		for j, i := range selected {
 			weight.SetF64(weights[j], t, i)
@@ -157,7 +203,7 @@ func (m *QuantMoE) forwardRoutedRows(ctx *backend.Context, x, logits *tensor.Ten
 		for e, logit := range raw[t*experts : (t+1)*experts] {
 			scores[e] = float64(logit)
 		}
-		selected, weights := nn.TopKGating(scores, m.TopK)
+		selected, weights := m.route(scores)
 		for j, e := range selected {
 			routes[e] = append(routes[e], backend.ExpertToken{Row: t, Weight: float32(weights[j])})
 		}
@@ -260,6 +306,11 @@ func (m *QuantMoE) Close() error {
 			if err := ex.Close(); err != nil && first == nil {
 				first = err
 			}
+		}
+	}
+	if m.Shared != nil {
+		if err := m.Shared.Close(); first == nil {
+			first = err
 		}
 	}
 	return first
@@ -389,7 +440,7 @@ func (m *QuantMixtral) forwardHidden(ctx *backend.Context, tokens []int, capture
 	kv := cfg.kvHeads()
 	attn := backend.AttnAttrs{Heads: cfg.Heads, KVHeads: kv, Causal: true}
 	for layer, b := range m.Blocks {
-		// attention sublayer (identical to QuantLlama; bias-free)
+		// Llama-family attention sublayer.
 		xb, err := b.AttnNorm.Forward(ctx, x)
 		if err != nil {
 			return nil, err
@@ -406,11 +457,7 @@ func (m *QuantMixtral) forwardHidden(ctx *backend.Context, tokens []int, capture
 		if err != nil {
 			return nil, err
 		}
-		// Optional per-head QK-norm before RoPE (nil for plain Mixtral — a no-op).
-		if q, err = applyQKNorm(ctx, q, b.QNorm, cfg.Heads); err != nil {
-			return nil, err
-		}
-		if k, err = applyQKNorm(ctx, k, b.KNorm, kv); err != nil {
+		if q, k, v, err = b.applyAttentionExtras(ctx, q, k, v, cfg.Heads, kv); err != nil {
 			return nil, err
 		}
 		//perfscan:ignore PS6016,PS6017 RoPEAttrs literal per-layer; invariant-only, RoPE-op dominated | OpRoPE dispatch in forward loop; op-dominated
@@ -452,6 +499,11 @@ func (m *QuantMixtral) forwardHidden(ctx *backend.Context, tokens []int, capture
 		}
 	}
 	return x, nil
+}
+
+func (b *QuantMixtralBlock) applyAttentionExtras(ctx *backend.Context, q, k, v *tensor.Tensor, heads, kvHeads int) (*tensor.Tensor, *tensor.Tensor, *tensor.Tensor, error) {
+	extras := QuantBlock{Bq: b.Bq, Bk: b.Bk, Bv: b.Bv, QNorm: b.QNorm, KNorm: b.KNorm}
+	return applyQwenAttnExtras(ctx, &extras, q, k, v, heads, kvHeads)
 }
 
 func (m *QuantMixtral) logitsFromHidden(ctx *backend.Context, x *tensor.Tensor) (*tensor.Tensor, error) {
