@@ -341,6 +341,14 @@ func (m *QuantMixtral) embedPrompt(ctx *backend.Context, tokens []int) (*tensor.
 // batched analog of the float model's Prefill sparseFFN path), so the full-sequence
 // and KV-cached decode paths share one kernel sequence.
 func (m *QuantMixtral) Forward(ctx *backend.Context, tokens []int) (*tensor.Tensor, error) {
+	x, err := m.forwardHidden(ctx, tokens, nil)
+	if err != nil {
+		return nil, err
+	}
+	return m.logitsFromHidden(ctx, x)
+}
+
+func (m *QuantMixtral) forwardHidden(ctx *backend.Context, tokens []int, captureKV func(int, *tensor.Tensor, *tensor.Tensor)) (*tensor.Tensor, error) {
 	cfg := m.Config
 	seq := len(tokens)
 	if seq == 0 || seq > cfg.Ctx {
@@ -352,7 +360,7 @@ func (m *QuantMixtral) Forward(ctx *backend.Context, tokens []int) (*tensor.Tens
 	}
 	kv := cfg.kvHeads()
 	attn := backend.AttnAttrs{Heads: cfg.Heads, KVHeads: kv, Causal: true}
-	for _, b := range m.Blocks {
+	for layer, b := range m.Blocks {
 		// attention sublayer (identical to QuantLlama; bias-free)
 		xb, err := b.AttnNorm.Forward(ctx, x)
 		if err != nil {
@@ -385,6 +393,9 @@ func (m *QuantMixtral) Forward(ctx *backend.Context, tokens []int) (*tensor.Tens
 		if k, err = exec1(ctx, backend.OpRoPE, backend.RoPEAttrs{Base: cfg.RopeBase, Heads: kv}, k); err != nil {
 			return nil, err
 		}
+		if captureKV != nil {
+			captureKV(layer, k, v)
+		}
 		//perfscan:ignore PS6017 OpMHA dispatch in forward loop; attention-dominated
 		a, err := exec1(ctx, backend.OpMHA, attn, q, k, v)
 		if err != nil {
@@ -412,6 +423,11 @@ func (m *QuantMixtral) Forward(ctx *backend.Context, tokens []int) (*tensor.Tens
 			return nil, err
 		}
 	}
+	return x, nil
+}
+
+func (m *QuantMixtral) logitsFromHidden(ctx *backend.Context, x *tensor.Tensor) (*tensor.Tensor, error) {
+	var err error
 	if x, err = m.Norm.Forward(ctx, x); err != nil {
 		return nil, err
 	}
