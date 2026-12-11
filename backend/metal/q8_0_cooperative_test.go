@@ -83,7 +83,7 @@ func TestMetalQ8ShortRows(t *testing.T) {
 	t.Cleanup(func() { _ = weight.Close() })
 	previous := metal.SetQ8_0Cooperative(true)
 	t.Cleanup(func() { metal.SetQ8_0Cooperative(previous) })
-	for _, m := range []int{1, 2, 3, 4, 5, 6, 7, 8, 9} {
+	for _, m := range []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 15} {
 		t.Run(fmt.Sprint(m), func(t *testing.T) {
 			input := tensor.New(tensor.F32, tensor.Shape{m, k})
 			for i, v := range qmRand(m*k, 56) {
@@ -140,7 +140,7 @@ func TestMetalQ8ShortRows(t *testing.T) {
 			shared := slices.ContainsFunc(profile.Events, func(e backend.RecorderProfileEvent) bool {
 				return e.Label == "qmatmul.q8_0.rows"
 			})
-			if shared != (m >= 2 && m <= 8) {
+			if shared != (m >= 2) {
 				t.Fatalf("shared projection=%t for %d rows", shared, m)
 			}
 			if err = y.DownloadF32(data); err != nil {
@@ -165,6 +165,8 @@ func TestMetalQ8MatrixShortRows(t *testing.T) {
 	// Cover partial output and token tiles as well as a square projection at the crossover.
 	t.Run("5x1056x8193", func(t *testing.T) { checkMetalQ8Matrix(t, 5, 1056, 8193) })
 	t.Run("4x2048x2048", func(t *testing.T) { checkMetalQ8Matrix(t, 4, 2048, 2048) })
+	t.Run("9x2048x2049", func(t *testing.T) { checkMetalQ8Matrix(t, 9, 2048, 2049) })
+	t.Run("15x2048x2049", func(t *testing.T) { checkMetalQ8Matrix(t, 15, 2048, 2049) })
 }
 
 func checkMetalQ8Matrix(t *testing.T, m, k, n int) {

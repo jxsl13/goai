@@ -37,11 +37,11 @@ kernel void pack_prefill(device const float *x [[buffer(0)]],
 // A SIMD fragment consumes a transposed [inner, token] activation tile.
 kernel void pack_quant_projection(device const float *x [[buffer(0)]],
     device float2 *packed [[buffer(1)]], constant Shape &s [[buffer(2)]],
-    uint id [[thread_position_in_grid]]) {
-    ushort2 pos = fragment_position(id % 32);
-    uint k = 8 * (id / 32) + pos.x;
-    uint token = pos.y;
-    packed[id] = float2(token < s.tokens ? x[token * s.inputs + k] : 0,
+    uint2 id [[thread_position_in_grid]]) {
+    ushort2 pos = fragment_position(id.x % 32);
+    uint k = 8 * (id.x / 32) + pos.x;
+    uint token = 8 * id.y + pos.y;
+    packed[ulong(id.y) * 4 * s.inputs + id.x] = float2(token < s.tokens ? x[token * s.inputs + k] : 0,
         token + 1 < s.tokens ? x[(token + 1) * s.inputs + k] : 0);
 }
 
@@ -53,7 +53,10 @@ kernel void q8_projection_matrix(device const float2 *x [[buffer(0)]],
     uint row = (2 * group + simd) * 8 + pos.x;
     uint blocks = s.inputs / 32;
     device const uchar *w = weight + ulong(min(row, s.outputs-1)) * blocks * 34;
-    auto sum = make_filled_simdgroup_matrix<float, 8, 8>(0.f);
+    simdgroup_float8x8 sums[2];
+    #pragma clang loop unroll(full)
+    for (ushort t = 0; t < tokenTiles; ++t)
+        sums[t] = make_filled_simdgroup_matrix<float, 8, 8>(0.f);
     for (uint block = 0; block < blocks; block++, w += 34) {
         float scale = float(*(device const half *)w);
         #pragma clang loop unroll(full)
@@ -63,16 +66,23 @@ kernel void q8_projection_matrix(device const float2 *x [[buffer(0)]],
             left.thread_elements()[0] = pair.x;
             left.thread_elements()[1] = pair.y;
             uint tile = 4 * block + part;
-            pair = x[tile * 32 + lane];
-            right.thread_elements()[0] = pair.x;
-            right.thread_elements()[1] = pair.y;
-            simdgroup_multiply_accumulate(sum, left, right, sum);
+            #pragma clang loop unroll(full)
+            for (ushort t = 0; t < tokenTiles; ++t) {
+                pair = x[t * (4 * s.inputs) + tile * 32 + lane];
+                right.thread_elements()[0] = pair.x;
+                right.thread_elements()[1] = pair.y;
+                simdgroup_multiply_accumulate(sums[t], left, right, sums[t]);
+            }
         }
     }
-    if (row < s.outputs && pos.y < s.tokens) {
-        out[ulong(pos.y) * s.outputs + row] = sum.thread_elements()[0];
-        if (pos.y + 1 < s.tokens)
-            out[ulong(pos.y + 1) * s.outputs + row] = sum.thread_elements()[1];
+    if (row >= s.outputs) return;
+    #pragma clang loop unroll(full)
+    for (ushort t = 0; t < tokenTiles; ++t) {
+        uint token = 8 * t + pos.y;
+        if (token < s.tokens)
+            out[ulong(token) * s.outputs + row] = sums[t].thread_elements()[0];
+        if (token + 1 < s.tokens)
+            out[ulong(token + 1) * s.outputs + row] = sums[t].thread_elements()[1];
     }
 }
 
