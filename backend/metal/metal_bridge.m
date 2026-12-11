@@ -8044,7 +8044,7 @@ int mtl_recorder_moe_add(void *rec, void *xh, void *logitsH, void *dstH,
     [enc setBuffer:scratch offset:0 atIndex:1];
     [enc setBuffer:scratch offset:factors atIndex:2];
     struct { uint32_t experts, topK, raw; float scale; uint32_t preload; } routing = {
-        experts, topK, raw, scale, gMoEAppleM2 && experts == 128
+        experts, topK, raw, scale, gMoEAppleM2 && (experts == 128 || experts == 256) ? experts / 32 : 0
     };
     [enc setBytes:&routing length:sizeof(routing) atIndex:3];
     [enc dispatchThreadgroups:MTLSizeMake(rows, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
