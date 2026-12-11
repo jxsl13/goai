@@ -83,26 +83,41 @@ inline float2 q4_scale_min(device const uchar *s, ushort band, float d, float dm
     return float2(d * scale, dmin * min);
 }
 
-kernel void q4_projection_matrix(device const float2 *x [[buffer(0)]],
+inline float2 q6_pair(device const uchar *block, float d, ushort band, ushort part, ushort offset) {
+    ushort quarter = band % 4;
+    uchar2 low = *(device const uchar2 *)(block + 64 * (band / 4) + 32 * (quarter % 2) + offset);
+    uchar2 high = *(device const uchar2 *)(block + 128 + 32 * (band / 4) + offset);
+    uchar2 q = ((low >> (4 * (quarter / 2))) & 15) | (((high >> (2 * quarter)) & 3) << 4);
+    float scale = d * ((device const char *)(block + 192))[2 * band + part / 2];
+    return scale * float2(short2(q) - 32);
+}
+
+kernel void qk_projection_matrix(device const float2 *x [[buffer(0)]],
     device const uchar *weight [[buffer(1)]], device float *out [[buffer(2)]],
     constant Shape &s [[buffer(3)]], uint group [[threadgroup_position_in_grid]],
     ushort simd [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
     ushort2 pos = fragment_position(lane);
     uint row = (2 * group + simd) * 8 + pos.x;
     uint blocks = s.inputs / 256;
-    device const uchar *block = weight + ulong(min(row, s.outputs-1)) * blocks * 144;
+    uint bytes = q6 ? 210 : 144;
+    device const uchar *block = weight + ulong(min(row, s.outputs-1)) * blocks * bytes;
     auto sum = make_filled_simdgroup_matrix<float, 8, 8>(0.f);
-    for (uint b = 0; b < blocks; ++b, block += 144) {
-        float d = *(device const half *)block;
-        float dmin = *(device const half *)(block + 2);
+    for (uint b = 0; b < blocks; ++b, block += bytes) {
+        float d = *(device const half *)(block + (q6 ? 208 : 0));
+        float dmin = q6 ? 0.f : float(*(device const half *)(block + 2));
         #pragma clang loop unroll(full)
         for (ushort band = 0; band < 8; ++band) {
-            float2 factors = q4_scale_min(block + 4, band, d, dmin);
+            float2 factors = q6 ? float2(0) : q4_scale_min(block + 4, band, d, dmin);
             #pragma clang loop unroll(full)
             for (ushort part = 0; part < 4; ++part) {
-                uchar2 q = *(device const uchar2 *)(block + 16 + 32 * (band / 2) + part * 8 + pos.y);
-                q = (q >> (4 * (band % 2))) & 15;
-                float2 values = factors.x * float2(q) - factors.y;
+                float2 values;
+                if (q6) {
+                    values = q6_pair(block, d, band, part, part * 8 + pos.y);
+                } else {
+                    uchar2 q = *(device const uchar2 *)(block + 16 + 32 * (band / 2) + part * 8 + pos.y);
+                    q = (q >> (4 * (band % 2))) & 15;
+                    values = factors.x * float2(q) - factors.y;
+                }
                 simdgroup_float8x8 w, a;
                 w.thread_elements()[0] = values.x;
                 w.thread_elements()[1] = values.y;
@@ -118,15 +133,6 @@ kernel void q4_projection_matrix(device const float2 *x [[buffer(0)]],
         if (pos.y + 1 < s.tokens)
             out[ulong(pos.y + 1) * s.outputs + row] = sum.thread_elements()[1];
     }
-}
-
-inline half2 q6_pair(device const uchar *block, float d, ushort band, ushort part, ushort offset) {
-    ushort quarter = band % 4;
-    uchar2 low = *(device const uchar2 *)(block + 64 * (band / 4) + 32 * (quarter % 2) + offset);
-    uchar2 high = *(device const uchar2 *)(block + 128 + 32 * (band / 4) + offset);
-    uchar2 q = ((low >> (4 * (quarter / 2))) & 15) | (((high >> (2 * quarter)) & 3) << 4);
-    float scale = d * ((device const char *)(block + 192))[2 * band + part / 2];
-    return half2(scale * float2(short2(q) - 32));
 }
 
 // Split four token tiles between two workgroups for the wider homogeneous projections.
@@ -155,7 +161,7 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
                 ushort offset = 8 * part + pos.y;
                 half2 pair;
                 if (sixBit) {
-                    pair = q6_pair(block, d, band, part, offset);
+                    pair = half2(q6_pair(block, d, band, part, offset));
                 } else {
                     uchar2 q = *(device const uchar2 *)(block + 16 + 32 * (band / 2) + offset);
                     q = (q >> (4 * (band % 2))) & 15;

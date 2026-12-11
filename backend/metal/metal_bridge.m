@@ -6621,15 +6621,24 @@ static BOOL encode_short_prefill(void *rec, id<MTLBuffer> x, id<MTLBuffer> weigh
 static bool encode_short_quant_matrix(void *rec, id<MTLCommandBuffer> cmd, id<MTLBuffer> x, id<MTLBuffer> weights,
     NSUInteger weightOffset, id<MTLBuffer> out, int m, int k, int n, int qt) {
     bool q4 = qt == 12;
-    if (q4) {
+    bool q6 = qt == 14;
+    if (q4 || q6) {
         if (![gDevice.name isEqualToString:@"Apple M2 Pro"] || m < 2 || m > 8)
             return false;
         // The small expert down projection benefits even with two inputs.
         // Wider projections need more input rows to amortize the packing.
-        if (!(k == 512 && n >= 2048) &&
+        if (q4 && !(k == 512 && n >= 2048) &&
             !(m >= 3 && k >= 4096 && n >= 4096) &&
             !(m >= 4 && k >= 2048 && n >= 1024))
             return false;
+        if (q6) {
+            // At M=2 only the vocabulary projection amortizes packing.
+            int minRows = 4;
+            if (k == 2048 && n >= 131072) minRows = 2;
+            else if ((k == 768 && n >= 2048) || (k >= 2048 && n >= 4096) || (k >= 5632 && n >= 2048)) minRows = 3;
+            else if (!(k == 512 && n >= 2048) && !(k >= 2048 && n >= 1024)) return false;
+            if (m < minRows) return false;
+        }
     } else {
         if (!gQMatMulQ8RowsLibrary || m < 3 || m > 8 || k < 1024 || k > 5632 || n < 2048)
             return false;
@@ -6638,18 +6647,26 @@ static bool encode_short_quant_matrix(void *rec, id<MTLCommandBuffer> cmd, id<MT
             return false;
     }
 
-    static dispatch_once_t packInit, projectInit[2];
-    static id<MTLComputePipelineState> pack, projects[2];
+    unsigned kind = q6 ? 2 : q4;
+    static dispatch_once_t packInit, projectInit[3];
+    static id<MTLComputePipelineState> pack, projects[3];
     dispatch_once(&packInit, ^{
         id<MTLFunction> fn = [m2_prefill_library() newFunctionWithName:@"pack_quant_projection"];
         if (fn) pack = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
-    dispatch_once(&projectInit[q4], ^{
-        NSString *name = q4 ? @"q4_projection_matrix" : @"q8_projection_matrix";
-        id<MTLFunction> fn = [m2_prefill_library() newFunctionWithName:name];
-        if (fn) projects[q4] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    dispatch_once(&projectInit[kind], ^{
+        id<MTLLibrary> lib = m2_prefill_library();
+        id<MTLFunction> fn;
+        if (kind) {
+            MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
+            [values setConstantValue:&q6 type:MTLDataTypeBool atIndex:1];
+            fn = [lib newFunctionWithName:@"qk_projection_matrix" constantValues:values error:NULL];
+        } else {
+            fn = [lib newFunctionWithName:@"q8_projection_matrix"];
+        }
+        if (fn) projects[kind] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
-    id<MTLComputePipelineState> project = projects[q4];
+    id<MTLComputePipelineState> project = projects[kind];
     if (pack.maxTotalThreadsPerThreadgroup < 128 || project.threadExecutionWidth != 32 ||
         project.maxTotalThreadsPerThreadgroup < 64) return false;
 
@@ -6659,7 +6676,7 @@ static bool encode_short_quant_matrix(void *rec, id<MTLCommandBuffer> cmd, id<MT
 
     uint32_t shape[3] = {m, k, n};
     if (rec) recorder_memory_barrier(rec);
-    id<MTLComputeCommandEncoder> enc = rec ? recorder_compute_encoder(rec, q4 ? @"qmatmul.q4_k.matrix.pack" : @"qmatmul.q8_0.matrix.pack")
+    id<MTLComputeCommandEncoder> enc = rec ? recorder_compute_encoder(rec, q6 ? @"qmatmul.q6_k.matrix.pack" : q4 ? @"qmatmul.q4_k.matrix.pack" : @"qmatmul.q8_0.matrix.pack")
                                            : [cmd computeCommandEncoder];
     if (!enc) return false;
     [enc setComputePipelineState:pack];
@@ -6674,7 +6691,7 @@ static bool encode_short_quant_matrix(void *rec, id<MTLCommandBuffer> cmd, id<MT
         [enc endEncoding];
     }
 
-    enc = rec ? recorder_compute_encoder(rec, q4 ? @"qmatmul.q4_k.matrix" : @"qmatmul.q8_0.matrix") : [cmd computeCommandEncoder];
+    enc = rec ? recorder_compute_encoder(rec, q6 ? @"qmatmul.q6_k.matrix" : q4 ? @"qmatmul.q4_k.matrix" : @"qmatmul.q8_0.matrix") : [cmd computeCommandEncoder];
     if (!enc) return false;
     [enc setComputePipelineState:project];
     [enc setBuffer:packed offset:0 atIndex:0];
@@ -7291,7 +7308,7 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
         }
         // fall through to the f32 path if scratch could not be allocated
     }
-    if (qtype == 12 && cooperative && encode_short_quant_matrix(rec, nil, xb, wb, weightOffset, ob, M, K, N, qtype)) return 0;
+    if ((qtype == 12 || qtype == 14) && cooperative && encode_short_quant_matrix(rec, nil, xb, wb, weightOffset, ob, M, K, N, qtype)) return 0;
     // Prompt-processing path: expand the weight once into scratch, then a dense GEMM.
     if (q4k_dq_gemm_eligible(M, K, N, qtype)) {
         size_t need = (size_t)K * (size_t)N * sizeof(float);
