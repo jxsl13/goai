@@ -2,11 +2,7 @@
 
 package gguf
 
-import (
-	"encoding/binary"
-
-	"github.com/jxsl13/goai/internal/half"
-)
+import "github.com/jxsl13/goai/internal/half"
 
 // qKByteToF32Indexes starts with four byte-to-f32 expansion indexes. The
 // trailing vectors describe the packed Q4_K scale/minimum shuffle: per-lane
@@ -21,17 +17,19 @@ var qKByteToF32Indexes = [112]byte{
 	8, 8, 9, 9, 10, 10, 11, 11, 8, 8, 9, 9, 10, 10, 11, 11,
 }
 
-// dequantQ6KBlockNeon decodes one 210-byte Q6_K super-block into 256 f32
-// values. Go passes the exact table-decoded half scale; assembly vectorizes the
-// sixteen int8 scale products and all 256 q6 values.
+// dequantQ6KBlocksNeon decodes complete Q6_K blocks into float32.
 //
 //go:noescape
-func dequantQ6KBlockNeon(dst *float32, raw *byte, d float32, indexes *byte)
+func dequantQ6KBlocksNeon(dst *float32, raw *byte, f16 *float32, indexes *byte, blocks int)
 
 func dequantQ6_KIntoArch(dst []float32, raw []byte) {
-	for sb := 0; sb*qkK < len(dst); sb++ {
-		blk := raw[sb*q6kBlockSize : (sb+1)*q6kBlockSize]
-		d := half.WidenF16(binary.LittleEndian.Uint16(blk[208:]))
-		dequantQ6KBlockNeon(&dst[sb*qkK], &blk[0], d, &qKByteToF32Indexes[0])
+	if len(dst) == 0 {
+		return
 	}
+	if len(dst)%qkK != 0 {
+		panic("gguf: Q6_K output length must be a multiple of 256")
+	}
+	blocks := len(dst) / qkK
+	_ = raw[blocks*q6kBlockSize-1]
+	dequantQ6KBlocksNeon(&dst[0], &raw[0], half.F16TableBase(), &qKByteToF32Indexes[0], blocks)
 }
