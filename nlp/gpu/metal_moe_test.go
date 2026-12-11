@@ -203,21 +203,21 @@ func TestQuantMixtralMetalQ6Down768(t *testing.T) {
 }
 
 func TestQuantMixtralMetalMappedGGUF(t *testing.T) {
-	testQuantMoEMetalMappedGGUF(t, false)
+	testQuantMoEMetalMappedGGUF(t, false, 4, 2)
 }
 
 func TestQuantQwen3MoEMetalMappedGGUF(t *testing.T) {
-	testQuantMoEMetalMappedGGUF(t, true)
+	testQuantMoEMetalMappedGGUF(t, true, 128, 8)
 }
 
-func testQuantMoEMetalMappedGGUF(t *testing.T, qwen3 bool) {
+func TestQuantQwenMetalRouting256Ties(t *testing.T) {
+	testQuantMoEMetalMappedGGUF(t, true, 256, 8)
+}
+
+func testQuantMoEMetalMappedGGUF(t *testing.T, qwen3 bool, experts, topK int) {
 	t.Helper()
 	if !metal.Available() || !strings.HasPrefix(metal.DeviceName(), "Apple") {
 		t.Skip("requires Apple Metal")
-	}
-	experts, topK := 4, 2
-	if qwen3 {
-		experts, topK = 128, 8
 	}
 	m, err := nlp.NewMixtral(nlp.MixtralConfig{Vocab: 128, Ctx: 64, Dim: 256, Heads: 4, KVHeads: 2,
 		Layers: 1, Hidden: 256, Experts: experts, TopK: topK, Eps: 1e-5, RopeBase: 10000}, 19)
@@ -225,6 +225,15 @@ func testQuantMoEMetalMappedGGUF(t *testing.T, qwen3 bool) {
 		t.Fatal(err)
 	}
 	meta, tensors := nlp.MixtralToGGUF(m)
+	if experts == 256 {
+		// Give experts on both sides of index 128 the same scores,
+		// including ties at the cutoff of the selected set.
+		router := tensor.New(tensor.F32, tensor.Shape{experts, m.Config.Dim})
+		for expert := range experts {
+			router.Storage().F32()[expert*m.Config.Dim] = float32(expert%31-15) / 32
+		}
+		tensors["blk.0.ffn_gate_inp.weight"] = router
+	}
 	load, open := nlp.QuantMixtralFromMappedGGUF, NewQuantMixtralMetalFromGGUF
 	if qwen3 {
 		for key, value := range meta {

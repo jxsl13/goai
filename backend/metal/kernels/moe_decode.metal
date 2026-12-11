@@ -26,15 +26,25 @@ kernel void route_experts(device const float *logits [[buffer(0)]],
     float earlier = INFINITY;
     uint earlierID = 0;
     float peak = -INFINITY, total = 0.0f;
-    // For 128 experts each lane has four scores. Keep those scores in
-    // registers and clear the winning slot after each rank.
+    bool parallelSort = p.topK == 8;
+    uint selectedID = UINT_MAX;
+    float selectedWeight = 0.0f;
+    // Keep four or eight scores per lane in registers and clear the
+    // winning slot after each rank.
     bool useRegisters = p.preload != 0;
+    bool wide = p.preload == 8;
     uint4 candidate = lane + uint4(0,32,64,96);
+    uint4 candidateHigh = candidate + 128;
     float4 values = 0;
-    uint remaining = 15u;
+    float4 valuesHigh = 0;
+    uint remaining = wide ? 255u : 15u;
     if (useRegisters) {
         values = float4(routing_score(logits[candidate[0]]), routing_score(logits[candidate[1]]),
                         routing_score(logits[candidate[2]]), routing_score(logits[candidate[3]]));
+    }
+    if (wide) {
+        valuesHigh = float4(routing_score(logits[candidateHigh[0]]), routing_score(logits[candidateHigh[1]]),
+                            routing_score(logits[candidateHigh[2]]), routing_score(logits[candidateHigh[3]]));
     }
     for (uint rank = 0; rank < p.topK; rank++) {
         float localBest = -INFINITY;
@@ -45,6 +55,16 @@ kernel void route_experts(device const float *logits [[buffer(0)]],
             localBest = max(max(scores[0], scores[1]), max(scores[2], scores[3]));
             uint4 ids = select(uint4(UINT_MAX), candidate, valid && scores == localBest);
             localID = min(min(ids[0], ids[1]), min(ids[2], ids[3]));
+            if (wide) {
+                bool4 highValid = (remaining & uint4(16,32,64,128)) != 0;
+                float4 highScores = select(float4(-INFINITY), valuesHigh, highValid);
+                float highBest = max(max(highScores[0], highScores[1]), max(highScores[2], highScores[3]));
+                if (highBest > localBest || (highBest == localBest && localID == UINT_MAX)) {
+                    uint4 highIDs = select(uint4(UINT_MAX), candidateHigh, highValid && highScores == highBest);
+                    localID = min(min(highIDs[0], highIDs[1]), min(highIDs[2], highIDs[3]));
+                    localBest = highBest;
+                }
+            }
         } else {
             for (uint i = lane; i < p.experts; i += 32) {
                 float score = routing_score(logits[i]);
@@ -60,7 +80,12 @@ kernel void route_experts(device const float *logits [[buffer(0)]],
         if (rank == 0) peak = best;
         float weight = best == peak ? 1.0f : exp(best - peak);
         total += weight;
-        if (lane == 0) {
+        if (parallelSort) {
+            if (lane == rank) {
+                selectedID = id;
+                selectedWeight = weight;
+            }
+        } else if (lane == 0) {
             experts[rank] = id;
             weights[rank] = weight;
         }
@@ -75,6 +100,20 @@ kernel void route_experts(device const float *logits [[buffer(0)]],
             partial += score == peak ? 1.0f : exp(score - peak);
         }
         total = simd_sum(partial);
+    }
+    if (parallelSort) {
+        // The first eight lanes carry one expert each. Count the smaller
+        // IDs to place each expert in the residual reduction's order.
+        uint index = 0;
+        #pragma clang loop unroll(full)
+        for (ushort rank = 0; rank < 8; rank++) {
+            index += simd_shuffle(selectedID, rank) < selectedID;
+        }
+        if (lane < 8) {
+            experts[index] = selectedID;
+            weights[index] = selectedWeight * (p.scale / total);
+        }
+        return;
     }
     if (lane == 0) {
         for (uint i = 0; i < p.topK; i++) weights[i] *= p.scale / total;
