@@ -5,6 +5,7 @@ package metal
 import (
 	"math"
 	"math/rand/v2"
+	"slices"
 	"testing"
 )
 
@@ -437,6 +438,81 @@ func TestGatedDeltaPair128RetainsBothSpeculativeStates(t *testing.T) {
 			first, second = second, first
 			refFirst, refSecond = refSecond, refFirst
 		}
+	}
+}
+
+func TestRecorderGatedDeltaPair128RetainsParentAndCheckpoints(t *testing.T) {
+	if !Available() {
+		t.Skip("no Metal device")
+	}
+	const width, keyHeads, heads, start, tokens = 128, 3, 6, 1, 4
+	rng := rand.New(rand.NewPCG(337, 75))
+	values := func(n int, scale float32) []float32 {
+		x := make([]float32, n)
+		for i := range x {
+			x[i] = scale * (2*rng.Float32() - 1)
+		}
+		return x
+	}
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	upload := func(data []float32) *DeviceBuffer {
+		t.Helper()
+		b, err := NewDeviceBufferF32(data)
+		check(err)
+		t.Cleanup(b.Release)
+		return b
+	}
+	read := func(b *DeviceBuffer, count int) []float32 {
+		t.Helper()
+		data := make([]float32, count)
+		check(b.DownloadF32(data))
+		return data
+	}
+	initial := values(heads*width*width, 0.03)
+	q := upload(values(tokens*keyHeads*width, .1))
+	k := upload(values(tokens*keyHeads*width, .1))
+	v := upload(values(tokens*heads*width, .9))
+	decay, beta := values(tokens*heads, .2), values(tokens*heads, .25)
+	for i := range decay {
+		decay[i] += .75
+		beta[i] += .5
+	}
+	g, b := upload(decay), upload(beta)
+	parent, first, next := upload(initial), upload(initial), upload(initial)
+	splitFirst, splitNext := upload(initial), upload(initial)
+	output := values(tokens*heads*width, 1)
+	out, splitOut := upload(output), upload(output)
+
+	r, err := NewRecorder()
+	check(err)
+	defer r.Free()
+	if err := r.GatedDeltaPair128(q, k, v, g, b, parent, first, first, out, start, keyHeads, heads); err == nil {
+		t.Fatal("accepted aliased checkpoint buffers")
+	}
+	if err := r.GatedDeltaPair128(q, k, v, g, b, parent, first, next, out, tokens-1, keyHeads, heads); err == nil {
+		t.Fatal("accepted pair extending past buffers")
+	}
+	check(r.GatedDeltaPair128(q, k, v, g, b, parent, first, next, out, start, keyHeads, heads))
+	check(r.GatedDelta128(q, k, v, g, b, splitFirst, splitOut, start, 1, keyHeads, heads))
+	check(r.Blit(splitFirst, 0, splitNext, 0, len(initial)))
+	check(r.GatedDelta128(q, k, v, g, b, splitNext, splitOut, start+1, 1, keyHeads, heads))
+	check(r.Finish())
+	if !slices.Equal(read(parent, len(initial)), initial) {
+		t.Fatal("pair modified its parent state")
+	}
+	if !slices.Equal(read(first, len(initial)), read(splitFirst, len(initial))) {
+		t.Fatal("first checkpoint differs from one recorded step")
+	}
+	if !slices.Equal(read(next, len(initial)), read(splitNext, len(initial))) {
+		t.Fatal("second checkpoint differs from two recorded steps")
+	}
+	if !slices.Equal(read(out, len(output)), read(splitOut, len(output))) {
+		t.Fatal("pair output differs from two recorded steps")
 	}
 }
 
