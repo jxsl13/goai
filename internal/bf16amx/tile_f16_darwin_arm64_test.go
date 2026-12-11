@@ -54,11 +54,16 @@ func checkHalfAMX(t *testing.T, m, k int, rows []int, offset int) {
 	const guard = -123.5
 	storage[0], storage[len(storage)-1] = guard, guard
 	output := storage[offset : offset+m*n]
-	if !PackedF16(input, output, m, n, k, func(tiles, _ int, body func(int, int)) { body(0, tiles) }, func(dst []uint16, col int) {
-		for c := 0; c < 32; c += 4 {
-			packF16Four(&dst[c], &packedOrder[(col+c)*k], k)
-		}
-	}) {
+	projection := F16Projection{
+		Output:  output,
+		Columns: n,
+		Pack: func(dst []uint16, col int) {
+			for c := 0; c < 32; c += 4 {
+				packF16Four(&dst[c], &packedOrder[(col+c)*k], k)
+			}
+		},
+	}
+	if !PackedF16Group(input, m, k, func(tiles, _ int, body func(int, int)) { body(0, tiles) }, []F16Projection{projection}) {
 		t.Fatal("declined eligible shape")
 	}
 	if storage[len(storage)-1] != guard || offset != 0 && storage[0] != guard {

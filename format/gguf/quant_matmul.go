@@ -216,6 +216,18 @@ func QMatMulF32(x *tensor.Tensor, weight []byte, qt QuantType, n, k int) (*tenso
 	return qMatMul(x, weight, qt, n, k, true)
 }
 
+// QMatMulF32Group projects one contiguous float32 activation against two or
+// three Q4_K or Q6_K weights using shared half-operand AMX packing.
+// The boolean reports whether the returned projections are usable. The group
+// declines unsupported shapes and backends or nonfinite results.
+func QMatMulF32Group(x *tensor.Tensor, weights []QuantTensor) ([3]*tensor.Tensor, bool) {
+	if x == nil || x.Ndim() != 2 || x.Dtype() != tensor.F32 || !x.IsContiguous() ||
+		len(weights) < 2 || len(weights) > 3 {
+		return [3]*tensor.Tensor{}, false
+	}
+	return quantDecodeAMXHalfGroup(x, weights)
+}
+
 func qMatMul(x *tensor.Tensor, weight []byte, qt QuantType, n, k int, allowF32 bool) (*tensor.Tensor, error) {
 	if x.Ndim() != 2 || x.Shape()[1] != k {
 		return nil, fmt.Errorf("gguf: QMatMul x must be [M,%d], got %v", k, x.Shape())

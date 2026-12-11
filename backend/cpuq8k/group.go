@@ -6,6 +6,7 @@ import (
 	"runtime"
 
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/internal/parallel"
 	"github.com/jxsl13/goai/tensor"
 )
@@ -48,6 +49,10 @@ func (p groupedProvider) QMatMulResidentGroup(x *tensor.Tensor, handles []backen
 		ends[i+1] = ends[i] + w.rows/4
 	}
 	if x.Shape()[0] > 1 {
+		if useAMXHalfPrefill && x.Shape()[0] > shortI8MMPrefillRows {
+			projected, ok := amxHalfGroup(x, weights[:len(handles)])
+			return projected, ok, nil
+		}
 		return p.tryI8MMGroup(x, weights, len(handles))
 	}
 	input := x.Contiguous()
@@ -91,4 +96,19 @@ func (p groupedProvider) QMatMulResidentGroup(x *tensor.Tensor, handles []backen
 		}
 	})
 	return out, true, nil
+}
+
+func amxHalfGroup(x *tensor.Tensor, weights []*weight) ([3]*tensor.Tensor, bool) {
+	for _, w := range weights {
+		if !amxHalfPrefillEligible(x.Shape()[0], w.rows, w.cols) {
+			return [3]*tensor.Tensor{}, false
+		}
+	}
+	var inputs [3]gguf.QuantTensor
+	var shapes [3][2]int
+	for i, w := range weights {
+		shapes[i] = [2]int{w.rows, w.cols}
+		inputs[i] = gguf.QuantTensor{Data: w.original(), GGType: uint32(w.qt), Shape: shapes[i][:]}
+	}
+	return gguf.QMatMulF32Group(x, inputs[:len(weights)])
 }
