@@ -7764,6 +7764,7 @@ int mtl_qmatmul_q6k(const float* X, const unsigned char* W, float* O, int M, int
 
 static NSString *residentMoESource;
 static id<MTLComputePipelineState> gMoERoute, gMoEAdd, gMoEGroupInit, gMoEGroup;
+static bool gMoEPreload128;
 
 void mtl_set_resident_moe_source(const char *source, size_t length) {
     residentMoESource = [[NSString alloc] initWithBytes:source length:length encoding:NSUTF8StringEncoding];
@@ -7775,6 +7776,7 @@ static bool ensure_resident_moe(void) {
     dispatch_once(&init, ^{
         NSError *err = nil;
         id<MTLLibrary> lib = [gDevice newLibraryWithSource:residentMoESource options:nil error:&err];
+        gMoEPreload128 = [gDevice.name hasPrefix:@"Apple M2"];
         id<MTLFunction> route = [lib newFunctionWithName:@"route_experts"];
         id<MTLFunction> add = [lib newFunctionWithName:@"accumulate_experts"];
         if (route) gMoERoute = [gDevice newComputePipelineStateWithFunction:route error:&err];
@@ -7910,7 +7912,9 @@ int mtl_recorder_moe_add(void *rec, void *xh, void *logitsH, void *dstH,
     [enc setBuffer:(__bridge id<MTLBuffer>)logitsH offset:0 atIndex:0];
     [enc setBuffer:scratch offset:0 atIndex:1];
     [enc setBuffer:scratch offset:factors atIndex:2];
-    struct { uint32_t experts, topK, raw; float scale; } routing = {experts, topK, raw, scale};
+    struct { uint32_t experts, topK, raw; float scale; uint32_t preload; } routing = {
+        experts, topK, raw, scale, gMoEPreload128 && experts == 128
+    };
     [enc setBytes:&routing length:sizeof(routing) atIndex:3];
     [enc dispatchThreadgroups:MTLSizeMake(rows, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
     recorder_end_compute_encoder(rec, enc);

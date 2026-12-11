@@ -215,8 +215,12 @@ func testQuantMoEMetalMappedGGUF(t *testing.T, qwen3 bool) {
 	if !metal.Available() || !strings.HasPrefix(metal.DeviceName(), "Apple") {
 		t.Skip("requires Apple Metal")
 	}
+	experts, topK := 4, 2
+	if qwen3 {
+		experts, topK = 128, 8
+	}
 	m, err := nlp.NewMixtral(nlp.MixtralConfig{Vocab: 128, Ctx: 64, Dim: 256, Heads: 4, KVHeads: 2,
-		Layers: 1, Hidden: 256, Experts: 4, TopK: 2, Eps: 1e-5, RopeBase: 10000}, 19)
+		Layers: 1, Hidden: 256, Experts: experts, TopK: topK, Eps: 1e-5, RopeBase: 10000}, 19)
 	if err != nil {
 		t.Fatal(err)
 	}

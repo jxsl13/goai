@@ -4,6 +4,7 @@ using namespace metal;
 struct Routing {
     uint experts, topK, raw;
     float scale;
+    uint preload;
 };
 
 inline float routing_score(float value) {
@@ -25,15 +26,33 @@ kernel void route_experts(device const float *logits [[buffer(0)]],
     float earlier = INFINITY;
     uint earlierID = 0;
     float peak = -INFINITY, total = 0.0f;
+    // For 128 experts each lane has four scores. Keep those scores in
+    // registers and clear the winning slot after each rank.
+    bool useRegisters = p.preload != 0;
+    uint4 candidate = lane + uint4(0,32,64,96);
+    float4 values = 0;
+    uint remaining = 15u;
+    if (useRegisters) {
+        values = float4(routing_score(logits[candidate[0]]), routing_score(logits[candidate[1]]),
+                        routing_score(logits[candidate[2]]), routing_score(logits[candidate[3]]));
+    }
     for (uint rank = 0; rank < p.topK; rank++) {
         float localBest = -INFINITY;
         uint localID = UINT_MAX;
-        for (uint i = lane; i < p.experts; i += 32) {
-            float score = routing_score(logits[i]);
-            if (score > earlier || (score == earlier && i <= earlierID && rank != 0)) continue;
-            if (score > localBest || (score == localBest && i < localID)) {
-                localBest = score;
-                localID = i;
+        if (useRegisters) {
+            bool4 valid = (remaining & uint4(1,2,4,8)) != 0;
+            float4 scores = select(float4(-INFINITY), values, valid);
+            localBest = max(max(scores[0], scores[1]), max(scores[2], scores[3]));
+            uint4 ids = select(uint4(UINT_MAX), candidate, valid && scores == localBest);
+            localID = min(min(ids[0], ids[1]), min(ids[2], ids[3]));
+        } else {
+            for (uint i = lane; i < p.experts; i += 32) {
+                float score = routing_score(logits[i]);
+                if (score > earlier || (score == earlier && i <= earlierID && rank != 0)) continue;
+                if (score > localBest || (score == localBest && i < localID)) {
+                    localBest = score;
+                    localID = i;
+                }
             }
         }
         float best = simd_max(localBest);
@@ -45,6 +64,7 @@ kernel void route_experts(device const float *logits [[buffer(0)]],
             experts[rank] = id;
             weights[rank] = weight;
         }
+        if (useRegisters && (id & 31u) == lane) remaining &= ~(1u << (id / 32));
         earlier = best;
         earlierID = id;
     }
