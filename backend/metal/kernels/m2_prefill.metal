@@ -34,6 +34,48 @@ kernel void pack_prefill(device const float *x [[buffer(0)]],
                        m + 1 < s.tokens ? x[(m + 1) * s.inputs + k] : 0);
 }
 
+// A SIMD fragment consumes a transposed [inner, token] activation tile.
+kernel void pack_q8_projection(device const float *x [[buffer(0)]],
+    device float2 *packed [[buffer(1)]], constant Shape &s [[buffer(2)]],
+    uint id [[thread_position_in_grid]]) {
+    ushort2 pos = fragment_position(id % 32);
+    uint k = 8 * (id / 32) + pos.x;
+    uint token = pos.y;
+    packed[id] = float2(token < s.tokens ? x[token * s.inputs + k] : 0,
+        token + 1 < s.tokens ? x[(token + 1) * s.inputs + k] : 0);
+}
+
+kernel void q8_projection_matrix(device const float2 *x [[buffer(0)]],
+    device const uchar *weight [[buffer(1)]], device float *out [[buffer(2)]],
+    constant Shape &s [[buffer(3)]], uint group [[threadgroup_position_in_grid]],
+    ushort simd [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
+    ushort2 pos = fragment_position(lane);
+    uint row = (2 * group + simd) * 8 + pos.x;
+    uint blocks = s.inputs / 32;
+    device const uchar *w = weight + ulong(min(row, s.outputs-1)) * blocks * 34;
+    auto sum = make_filled_simdgroup_matrix<float, 8, 8>(0.f);
+    for (uint block = 0; block < blocks; block++, w += 34) {
+        float scale = float(*(device const half *)w);
+        #pragma clang loop unroll(full)
+        for (ushort part = 0; part < 4; part++) {
+            simdgroup_float8x8 left, right;
+            float2 pair = float2(*(device const char2 *)(w + 2 + part * 8 + pos.y)) * scale;
+            left.thread_elements()[0] = pair.x;
+            left.thread_elements()[1] = pair.y;
+            uint tile = 4 * block + part;
+            pair = x[tile * 32 + lane];
+            right.thread_elements()[0] = pair.x;
+            right.thread_elements()[1] = pair.y;
+            simdgroup_multiply_accumulate(sum, left, right, sum);
+        }
+    }
+    if (row < s.outputs && pos.y < s.tokens) {
+        out[ulong(pos.y) * s.outputs + row] = sum.thread_elements()[0];
+        if (pos.y + 1 < s.tokens)
+            out[ulong(pos.y + 1) * s.outputs + row] = sum.thread_elements()[1];
+    }
+}
+
 // A Q4_K superblock encodes eight pairs of six-bit scales and minima in 12 bytes.
 inline float2 q4_scale_min(device const uchar *s, ushort band, float d, float dmin) {
     uint scale = band < 4 ? s[band] & 63 : (s[band + 4] & 15) | ((s[band - 4] >> 6) << 4);

@@ -2329,6 +2329,9 @@ static id<MTLComputePipelineState> q8_cooperative_pipeline(int M, int K, int N, 
     return gQMatMulQ8Cooperative;
 }
 
+static bool encode_q8_matrix(void *rec, id<MTLCommandBuffer> cmd, id<MTLBuffer> x, id<MTLBuffer> weights,
+    NSUInteger weightOffset, id<MTLBuffer> out, int m, int k, int n);
+
 int mtl_qmatmul_q8_0(const float* X, const unsigned char* W, float* O, int M, int K, int N) {
     if (ensure_init() != 0) return -1;
     if (ensure_qmatmul_q8() != 0) return -6;
@@ -2348,24 +2351,26 @@ int mtl_qmatmul_q8_0(const float* X, const unsigned char* W, float* O, int M, in
 
         id<MTLCommandBuffer> cmd = [gQueue commandBuffer];
         if (cmd == nil) return -3;
-        id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
         const int cooperative = M <= gCoopMaxM && q8_0_cooperative_enabled();
-        int gridRows = M;
-        id<MTLComputePipelineState> pipe = cooperative ? q8_cooperative_pipeline(M, K, N, &gridRows) : gQMatMulQ8;
-        [enc setComputePipelineState:pipe];
-        [enc setBuffer:xb offset:0 atIndex:0];
-        [enc setBuffer:wb offset:0 atIndex:1];
-        [enc setBuffer:ob offset:0 atIndex:2];
-        [enc setBuffer:pb offset:0 atIndex:3];
-        if (cooperative) {
-            [enc dispatchThreadgroups:MTLSizeMake((N + 1)/2, gridRows, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
-        } else {
-            int total = M * N;
-            NSUInteger tg = pipe.maxTotalThreadsPerThreadgroup;
-            if ((NSUInteger)total < tg) tg = (NSUInteger)total;
-            [enc dispatchThreads:MTLSizeMake(total, 1, 1) threadsPerThreadgroup:MTLSizeMake(tg, 1, 1)];
+        if (!cooperative || !encode_q8_matrix(NULL, cmd, xb, wb, 0, ob, M, K, N)) {
+            id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+            int gridRows = M;
+            id<MTLComputePipelineState> pipe = cooperative ? q8_cooperative_pipeline(M, K, N, &gridRows) : gQMatMulQ8;
+            [enc setComputePipelineState:pipe];
+            [enc setBuffer:xb offset:0 atIndex:0];
+            [enc setBuffer:wb offset:0 atIndex:1];
+            [enc setBuffer:ob offset:0 atIndex:2];
+            [enc setBuffer:pb offset:0 atIndex:3];
+            if (cooperative) {
+                [enc dispatchThreadgroups:MTLSizeMake((N + 1)/2, gridRows, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+            } else {
+                int total = M * N;
+                NSUInteger tg = pipe.maxTotalThreadsPerThreadgroup;
+                if ((NSUInteger)total < tg) tg = (NSUInteger)total;
+                [enc dispatchThreads:MTLSizeMake(total, 1, 1) threadsPerThreadgroup:MTLSizeMake(tg, 1, 1)];
+            }
+            [enc endEncoding];
         }
-        [enc endEncoding];
         [cmd commit];
         [cmd waitUntilCompleted];
         if (cmd.status != MTLCommandBufferStatusCompleted) return -4;
@@ -5483,7 +5488,7 @@ int mtl_qmatmul_resident(const float* X, void* wbuf, float* O, int M, int K, int
     switch (qtype) {
         case 2:  if (ensure_qmatmul_q4_0() != 0) return -6; cooperative = M <= gCoopMaxM && q4_0_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulQ4_0Cooperative : gQMatMulQ4_0; break;
         case 3:  if (ensure_qmatmul_q4_1() != 0) return -6; cooperative = M <= gCoopMaxM && q4_1_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulQ4_1Cooperative : gQMatMulQ4_1; break;
-        case 8:  if (ensure_qmatmul_q8()  != 0) return -6; cooperative = M <= gCoopMaxM && q8_0_cooperative_enabled(); coopRows = 2; pipe = cooperative ? q8_cooperative_pipeline(M, K, N, &gridRows) : gQMatMulQ8;  break;
+        case 8:  if (ensure_qmatmul_q8()  != 0) return -6; cooperative = M <= gCoopMaxM && q8_0_cooperative_enabled(); coopRows = 2; pipe = gQMatMulQ8;  break;
         case 10: if (ensure_qmatmul_q2k() != 0) return -6; cooperative = M <= gCoopMaxM && q2k_cooperative_enabled(); coopRows = 2; pipe = cooperative ? q2k_cooperative_pipeline(M, K, N) : gQMatMulQ2K; break;
         case 11: if (ensure_qmatmul_q3k() != 0) return -6; cooperative = M <= gCoopMaxM && q3k_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulQ3KCooperative : gQMatMulQ3K; break;
         case 12: if (ensure_qmatmul_q4k() != 0) return -6; cooperative = M <= gCoopMaxM && q4k_cooperative_enabled(); pipe = cooperative ? gQMatMulQ4KCooperative : gQMatMulQ4K; break;
@@ -5517,22 +5522,25 @@ int mtl_qmatmul_resident(const float* X, void* wbuf, float* O, int M, int K, int
 
         id<MTLCommandBuffer> cmd = [gQueue commandBuffer];
         if (cmd == nil) return -3;
-        id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
-        [enc setComputePipelineState:pipe];
-        [enc setBuffer:xb offset:0 atIndex:0];
-        [enc setBuffer:wb offset:0 atIndex:1];
-        [enc setBuffer:ob offset:0 atIndex:2];
-        [enc setBuffer:pb offset:0 atIndex:3];
-        if (iqGrid != nil) [enc setBuffer:iqGrid offset:0 atIndex:4];
-        if (cooperative) {
-            [enc dispatchThreadgroups:MTLSizeMake((N + coopRows - 1)/coopRows, gridRows, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
-        } else {
-            int total = M * N;
-            NSUInteger tg = pipe.maxTotalThreadsPerThreadgroup;
-            if ((NSUInteger)total < tg) tg = (NSUInteger)total;
-            [enc dispatchThreads:MTLSizeMake(total, 1, 1) threadsPerThreadgroup:MTLSizeMake(tg, 1, 1)];
+        if (qtype != 8 || !cooperative || !encode_q8_matrix(NULL, cmd, xb, wb, 0, ob, M, K, N)) {
+            if (qtype == 8 && cooperative) pipe = q8_cooperative_pipeline(M, K, N, &gridRows);
+            id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+            [enc setComputePipelineState:pipe];
+            [enc setBuffer:xb offset:0 atIndex:0];
+            [enc setBuffer:wb offset:0 atIndex:1];
+            [enc setBuffer:ob offset:0 atIndex:2];
+            [enc setBuffer:pb offset:0 atIndex:3];
+            if (iqGrid != nil) [enc setBuffer:iqGrid offset:0 atIndex:4];
+            if (cooperative) {
+                [enc dispatchThreadgroups:MTLSizeMake((N + coopRows - 1)/coopRows, gridRows, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+            } else {
+                int total = M * N;
+                NSUInteger tg = pipe.maxTotalThreadsPerThreadgroup;
+                if ((NSUInteger)total < tg) tg = (NSUInteger)total;
+                [enc dispatchThreads:MTLSizeMake(total, 1, 1) threadsPerThreadgroup:MTLSizeMake(tg, 1, 1)];
+            }
+            [enc endEncoding];
         }
-        [enc endEncoding];
         [cmd commit];
         [cmd waitUntilCompleted];
         if (cmd.status != MTLCommandBufferStatusCompleted) return -4;
@@ -6575,6 +6583,62 @@ static BOOL encode_short_prefill(void *rec, id<MTLBuffer> x, id<MTLBuffer> weigh
     return YES;
 }
 
+static bool encode_q8_matrix(void *rec, id<MTLCommandBuffer> cmd, id<MTLBuffer> x, id<MTLBuffer> weights,
+    NSUInteger weightOffset, id<MTLBuffer> out, int m, int k, int n) {
+    // Packing pays off on wide projections where the SIMD matrix units can
+    // reuse the streamed weights across several input rows.
+    if (!gQMatMulQ8RowsLibrary || m < 3 || m > 8 || k < 1024 || k > 5632 || n < 2048)
+        return false;
+    if ((m == 3 && k < 2048) || (size_t)k * n < (m == 3 ? 16u << 20 : 8u << 20))
+        return false;
+
+    static dispatch_once_t init;
+    static id<MTLComputePipelineState> pack, project;
+    dispatch_once(&init, ^{
+        id<MTLLibrary> lib = m2_prefill_library();
+        id<MTLFunction> fn = [lib newFunctionWithName:@"pack_q8_projection"];
+        if (fn) pack = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+        fn = [lib newFunctionWithName:@"q8_projection_matrix"];
+        if (fn) project = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    });
+    if (pack.maxTotalThreadsPerThreadgroup < 128 || project.threadExecutionWidth != 32 ||
+        project.maxTotalThreadsPerThreadgroup < 64) return false;
+
+    size_t bytes = (size_t)8 * k * sizeof(float);
+    id<MTLBuffer> packed = rec ? recorder_prefill_scratch(rec, M2PackedProjection, bytes) : pool_buf(bytes);
+    if (!packed) return false;
+
+    uint32_t shape[3] = {m, k, n};
+    if (rec) recorder_memory_barrier(rec);
+    id<MTLComputeCommandEncoder> enc = rec ? recorder_compute_encoder(rec, @"qmatmul.q8_0.matrix.pack")
+                                           : [cmd computeCommandEncoder];
+    if (!enc) return false;
+    [enc setComputePipelineState:pack];
+    [enc setBuffer:x offset:0 atIndex:0];
+    [enc setBuffer:packed offset:0 atIndex:1];
+    [enc setBytes:shape length:sizeof(shape) atIndex:2];
+    [enc dispatchThreads:MTLSizeMake(4 * k, 1, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+    if (rec) {
+        recorder_end_compute_encoder(rec, enc);
+        recorder_memory_barrier(rec);
+    } else {
+        [enc endEncoding];
+    }
+
+    enc = rec ? recorder_compute_encoder(rec, @"qmatmul.q8_0.matrix") : [cmd computeCommandEncoder];
+    if (!enc) return false;
+    [enc setComputePipelineState:project];
+    [enc setBuffer:packed offset:0 atIndex:0];
+    [enc setBuffer:weights offset:weightOffset atIndex:1];
+    [enc setBuffer:out offset:0 atIndex:2];
+    [enc setBytes:shape length:sizeof(shape) atIndex:3];
+    [enc dispatchThreadgroups:MTLSizeMake(((NSUInteger)n + 15) / 16, 1, 1)
+        threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+    if (rec) recorder_end_compute_encoder(rec, enc);
+    else [enc endEncoding];
+    return true;
+}
+
 // mtl_recorder_matmul_f16 encodes C = A*B with all three matrices f16. MPSMatrixMultiplication
 // requires a single data type across the operands, so the activations are converted in and the
 // result converted out by the caller.
@@ -7113,7 +7177,7 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
     switch (qtype) {
         case 2:  if (ensure_qmatmul_q4_0() != 0) return -6; profileLabel = @"qmatmul.q4_0"; cooperative = M <= gCoopMaxM && q4_0_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulQ4_0Cooperative : gQMatMulQ4_0; break;
         case 3:  if (ensure_qmatmul_q4_1() != 0) return -6; profileLabel = @"qmatmul.q4_1"; cooperative = M <= gCoopMaxM && q4_1_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulQ4_1Cooperative : gQMatMulQ4_1; break;
-        case 8:  if (ensure_qmatmul_q8()  != 0) return -6; profileLabel = @"qmatmul.q8_0"; cooperative = M <= gCoopMaxM && q8_0_cooperative_enabled(); coopRows = 2; pipe = cooperative ? q8_cooperative_pipeline(M, K, N, &gridRows) : gQMatMulQ8; break;
+        case 8:  if (ensure_qmatmul_q8()  != 0) return -6; profileLabel = @"qmatmul.q8_0"; cooperative = M <= gCoopMaxM && q8_0_cooperative_enabled(); coopRows = 2; pipe = gQMatMulQ8; break;
         case 10: if (ensure_qmatmul_q2k() != 0) return -6; profileLabel = @"qmatmul.q2_k"; cooperative = M <= gCoopMaxM && q2k_cooperative_enabled(); coopRows = 2; pipe = cooperative ? q2k_cooperative_pipeline(M, K, N) : gQMatMulQ2K; break;
         case 11: if (ensure_qmatmul_q3k() != 0) return -6; profileLabel = @"qmatmul.q3_k"; cooperative = M <= gCoopMaxM && q3k_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulQ3KCooperative : gQMatMulQ3K; break;
         case 12: if (ensure_qmatmul_q4k() != 0) return -6; profileLabel = @"qmatmul.q4_k"; cooperative = M <= gCoopMaxM && q4k_cooperative_enabled(); pipe = cooperative ? gQMatMulQ4KCooperative : gQMatMulQ4K; break;
@@ -7137,6 +7201,8 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
     id<MTLBuffer> xb = (__bridge id<MTLBuffer>)xh;
     id<MTLBuffer> wb = (__bridge id<MTLBuffer>)wbuf; // resident, not owned here
     id<MTLBuffer> ob = (__bridge id<MTLBuffer>)oh;
+    if (qtype == 8 && cooperative && encode_q8_matrix(rec, nil, xb, wb, weightOffset, ob, M, K, N)) return 0;
+    if (qtype == 8 && cooperative) pipe = q8_cooperative_pipeline(M, K, N, &gridRows);
     int P[3] = {M, K, N};
     // Short-prompt path: same expand-then-GEMM shape but in f16, which halves both the expansion's
     // write and the GEMM's weight read. Gated to small M — above gDQGemmF16MaxM the GEMM is
