@@ -12,10 +12,9 @@ import (
 	"github.com/jxsl13/goai/tensor"
 )
 
-// TestMetalQMatMulQ5KCooperativeMatchesScalar holds both the historical
-// cooperative control and the aligned-vector-load candidate to the scalar
-// kernel's 2e-5 relative bar. Odd N exercises the tail row where a
-// threadgroup's second simdgroup has no work.
+// TestMetalQMatMulQ5KCooperativeMatchesScalar checks both cooperative kernels
+// against the scalar kernel. The last case covers a partial SIMD batch of
+// superblocks and a threadgroup with only one valid output row.
 func TestMetalQMatMulQ5KCooperativeMatchesScalar(t *testing.T) {
 	if !metal.Available() {
 		t.Skip("metal device unavailable")
@@ -26,7 +25,7 @@ func TestMetalQMatMulQ5KCooperativeMatchesScalar(t *testing.T) {
 		metal.SetQ5KWideLoad(previousWideLoad)
 		metal.SetQ5KCooperative(previousCooperative)
 	}()
-	for _, tc := range []struct{ k, n int }{{2048, 7}, {256, 8}, {512, 1}, {4096, 3}, {2048, 64}, {2048, 3072}} {
+	for _, tc := range []struct{ k, n int }{{2048, 7}, {256, 8}, {512, 1}, {4096, 3}, {2048, 64}, {2048, 3072}, {2304, 2731}} {
 		x := tensor.New(tensor.F32, tensor.Shape{1, tc.k})
 		for i, value := range qmRand(tc.k, 31) {
 			x.Storage().F32()[i] = float32(value)

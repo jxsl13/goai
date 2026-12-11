@@ -7716,6 +7716,7 @@ static int gQMatMulQ5KUseCooperative = 1;
 static int gQMatMulQ5KCooperativeSupported = 0;
 static int gQMatMulQ5KUseWideLoad = 1;
 static int gQMatMulQ5KWideLoadSupported = 0;
+static int64_t gQ5KWideMinElements = 2048LL * 3072;
 
 // Add the epilogue only to the per-format libraries. The mixed QKV
 // library combines the two base sources.
@@ -8429,8 +8430,8 @@ static NSString* const kQMatMulQ5KSource =
      "  float total=simd_sum(acc);\n"
      "  if (lane==0) O[mi*N+ni]=total;\n"
      "}\n"
-     // Sixteen lanes decode a superblock. Each lane shares packed weights and
-     // high-bit loads across the low and high nibbles.
+     // Four lanes decode a superblock, loading the high-bit plane once
+     // and sharing it across all four pairs of nibble groups.
      "inline float2 q5k_affine(device const uchar *sc, ushort band, float d, float dmin) {\n"
      "    ushort scale=band<4 ? sc[band]&63 : (sc[band+4]&15)|((sc[band-4]>>6)<<4);\n"
      "    ushort mn=band<4 ? sc[band+4]&63 : (sc[band+4]>>4)|((sc[band]>>6)<<4);\n"
@@ -8443,23 +8444,28 @@ static NSString* const kQMatMulQ5KSource =
      "    int K=P[1], N=P[2], row=group.y, col=2*group.x+simd;\n"
      "    if (row>=P[0] || col>=N) return;\n"
      "    int blocks=K/256;\n"
-     "    ushort pair=(lane%16)/4, offset=(lane%4)*8;\n"
+     "    int offset=8*(lane%4);\n"
      "    device const uchar *weights=W+ulong(col)*blocks*176;\n"
-     "    device const float *input=X+ulong(row)*K+64*pair+offset;\n"
+     "    device const float *input=X+ulong(row)*K+offset;\n"
      "    float sum=0.0f;\n"
-     "    for (int block=lane/16; block<blocks; block+=2) {\n"
+     "    for (int block=lane/4; block<blocks; block+=8) {\n"
      "        device const uchar *w=weights+block*176;\n"
      "        device const half *d=(device const half*)w;\n"
-     "        float2 low=q5k_affine(w+4,2*pair,d[0],d[1]);\n"
-     "        float2 high=q5k_affine(w+4,2*pair+1,d[0],d[1]);\n"
      "        device const float4 *x=(device const float4*)(input+block*256);\n"
+     "        uchar4 h0=*(device const packed_uchar4*)(w+16+offset);\n"
+     "        uchar4 h1=*(device const packed_uchar4*)(w+20+offset);\n"
      "        #pragma clang loop unroll(full)\n"
-     "        for (ushort part=0;part<2;part++) {\n"
-     "            uchar4 q=*(device const packed_uchar4*)(w+48+32*pair+offset+4*part);\n"
-     "            uchar4 h=*(device const packed_uchar4*)(w+16+offset+4*part);\n"
-     "            float4 a=float4((q&15)|(((h>>(2*pair))&1)<<4));\n"
-     "            float4 b=float4((q>>4)|(((h>>(2*pair+1))&1)<<4));\n"
-     "            sum+=dot(x[part],low.x*a-low.y)+dot(x[part+8],high.x*b-high.y);\n"
+     "        for (ushort pair=0;pair<4;pair++) {\n"
+     "            float2 low=q5k_affine(w+4,2*pair,d[0],d[1]);\n"
+     "            float2 high=q5k_affine(w+4,2*pair+1,d[0],d[1]);\n"
+     "            uchar4 packed0=*(device const packed_uchar4*)(w+48+32*pair+offset);\n"
+     "            uchar4 packed1=*(device const packed_uchar4*)(w+52+32*pair+offset);\n"
+     "            float4 lo0=float4((packed0&15)|(((h0>>(2*pair))&1)<<4));\n"
+     "            float4 hi0=float4((packed0>>4)|(((h0>>(2*pair+1))&1)<<4));\n"
+     "            float4 lo1=float4((packed1&15)|(((h1>>(2*pair))&1)<<4));\n"
+     "            float4 hi1=float4((packed1>>4)|(((h1>>(2*pair+1))&1)<<4));\n"
+     "            sum+=dot(x[16*pair],low.x*lo0-low.y)+dot(x[16*pair+1],low.x*lo1-low.y);\n"
+     "            sum+=dot(x[16*pair+8],high.x*hi0-high.y)+dot(x[16*pair+9],high.x*hi1-high.y);\n"
      "        }\n"
      "    }\n"
      "    float total=simd_sum(sum);\n"
@@ -8491,6 +8497,8 @@ static int ensure_qmatmul_q5k(void) {
             gQMatMulQ5KCooperative.threadExecutionWidth == 32 &&
             gQMatMulQ5KCooperative.maxTotalThreadsPerThreadgroup >= 64;
     }
+    if ([gDevice.name isEqualToString:@"Apple M2 Pro"])
+        gQ5KWideMinElements = 2048LL * 2048;
     id<MTLFunction> wide = [lib newFunctionWithName:@"qmatmul_q5k_cooperative_wide"];
     if (wide != nil) {
         gQMatMulQ5KCooperativeWide = [gDevice newComputePipelineStateWithFunction:wide error:&err];
@@ -8522,10 +8530,8 @@ static int q5k_wide_load_enabled(void) {
 }
 
 static int q5k_wide_load_active(int m, int k, int n) {
-    // The fixed command/recorder cost hides the packed-load win below this
-    // 4.125 MiB Q5_K boundary. The first measured passing shape is 2048x3072;
-    // K*N is used so transposed FFN down projections receive the same treatment.
-    return m == 1 && (int64_t)k*(int64_t)n >= 2048LL*3072LL &&
+    // Apply the measured weight-size crossover to both orientations.
+    return m == 1 && (int64_t)k * n >= gQ5KWideMinElements &&
         q5k_cooperative_enabled() && q5k_wide_load_enabled();
 }
 
