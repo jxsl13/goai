@@ -422,7 +422,7 @@ func TestQuantMoERoutedPrefill(t *testing.T) {
 	}
 	defer m.Close()
 	moe := m.Blocks[0].MoE
-	const tokens, dim = 7, 32
+	const tokens, dim = 128, 32
 	// A transposed view exercises the gather's source strides. Expert zero
 	// serves every row, experts one and two serve alternating subsets, and
 	// expert three is never selected.

@@ -5,6 +5,7 @@ import (
 
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/format/gguf"
+	"github.com/jxsl13/goai/internal/hostmoe"
 	"github.com/jxsl13/goai/nn"
 	"github.com/jxsl13/goai/tensor"
 )
@@ -167,6 +168,13 @@ func (m *QuantMoE) forwardRoutedRows(ctx *backend.Context, x, logits *tensor.Ten
 			return out, err
 		}
 	}
+	if kernel := hostmoe.Select(ctx, x, experts); kernel != nil && ctx.Backend == backend.Default() {
+		if hostRoutes := m.hostPrefillRoutes(routes, x.Shape()[1]); hostRoutes != nil {
+			return kernel(x, hostRoutes, func(e int, batch *tensor.Tensor) (*tensor.Tensor, error) {
+				return m.Experts[e].Forward(ctx, batch)
+			})
+		}
+	}
 	src := x.Contiguous()
 	dim := x.Shape()[1]
 	input := src.Storage().F32()
@@ -202,6 +210,26 @@ func (m *QuantMoE) forwardRoutedRows(ctx *backend.Context, x, logits *tensor.Ten
 		}
 	}
 	return result, nil
+}
+
+// The host kernel reduces into input-width rows. Other expert output widths
+// use the general gather and combine path.
+func (m *QuantMoE) hostPrefillRoutes(routes [][]backend.ExpertToken, width int) [][]hostmoe.Route {
+	hostRoutes := make([][]hostmoe.Route, len(routes))
+	for expert, group := range routes {
+		if len(group) == 0 {
+			continue
+		}
+		if m.Experts[expert].Down.Out != width {
+			return nil
+		}
+		batch := make([]hostmoe.Route, len(group))
+		for i, route := range group {
+			batch[i] = hostmoe.Route{Row: route.Row, Weight: float64(route.Weight)}
+		}
+		hostRoutes[expert] = batch
+	}
+	return hostRoutes
 }
 
 func (m *QuantMoE) tryRoutedQ4K(fused backend.RoutedQ4KSwiGLU, x *tensor.Tensor, routes [][]backend.ExpertToken) (*tensor.Tensor, bool, error) {
