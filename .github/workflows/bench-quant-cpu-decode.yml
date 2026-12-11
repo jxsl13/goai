@@ -43,8 +43,8 @@ jobs:
               backend/cpuq8k/team.c backend/cpuq8k/testdata/team_stress.c -o "$RUNNER_TEMP/team-stress"
             "$RUNNER_TEMP/team-stress"
           done
-          CGO_ENABLED=1 GOEXPERIMENT=simd go test -tags q8k -race -cpu=1,4 -count=1 ./backend/cpuq8k
-          CGO_ENABLED=1 GOEXPERIMENT=simd go test -tags 'q8k q8ki8mm amxhalf' -race -cpu=1,4 -count=1 ./backend/cpuq8k
+          CGO_ENABLED=1 GOEXPERIMENT=simd go test -race -cpu=1,4 -count=1 ./backend/cpuq8k
+          CGO_ENABLED=1 go test -race -cpu=1,4 -count=1 ./backend/cpuq8k
 
   compare:
     name: CPU decode / ${{ matrix.os }}
@@ -118,15 +118,15 @@ jobs:
               grep -qw "$feature" <<< "$flags" || expected_tile=1096
             done
             GOAI_TEST_Q6_TILE_BYTES=1096 CGO_CFLAGS="-O2 -g -DQ8K_TEST_AVX2_ONLY" \
-              go -C current test -tags q8k -cpu="1,$(nproc)" -count=1 ./backend/cpuq8k
-            go -C current test -tags 'q8k q8kamx' -race -v -cpu="1,$(nproc)" -count=1 ./backend/cpuq8k
+              go -C current test -cpu="1,$(nproc)" -count=1 ./backend/cpuq8k
+            go -C current test -tags q8kamx -race -v -cpu="1,$(nproc)" -count=1 ./backend/cpuq8k
           else
-            go -C current test -tags 'q8k q8ki8mm' -race -v -cpu="1,$(nproc)" -count=1 ./backend/cpuq8k
+            go -C current test -race -v -cpu="1,$(nproc)" -count=1 ./backend/cpuq8k
           fi
-          GOAI_TEST_Q6_TILE_BYTES="$expected_tile" go -C current test -tags q8k -run TestWeightSnapshot -v -count=1 ./backend/cpuq8k
-          go -C current test -tags q8k -cpu="1,$(nproc)" -count=1 ./backend/cpuq8k
-          go -C current test -tags q8k -race -count=1 ./backend/cpuq8k
-          go -C current build -tags q8k -o "$RUNNER_TEMP/goai-worker" ./testdata/quant_cpu_decode/goai.go
+          GOAI_TEST_Q6_TILE_BYTES="$expected_tile" go -C current test -run TestWeightSnapshot -v -count=1 ./backend/cpuq8k
+          go -C current test -cpu="1,$(nproc)" -count=1 ./backend/cpuq8k
+          go -C current test -race -count=1 ./backend/cpuq8k
+          go -C current build -o "$RUNNER_TEMP/goai-worker" ./testdata/quant_cpu_decode/goai.go
           baseline=(--go "$RUNNER_TEMP/goai-worker")
           if [ -f previous/backend/cpuq8k/backend.go ]; then
             cp current/testdata/quant_cpu_decode/goai.go previous/testdata/quant_cpu_decode/goai.go
@@ -215,7 +215,7 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y --no-install-recommends libopenblas-dev pkg-config
           pkg-config --modversion openblas > results/openblas-version.txt
-          go -C current build -tags 'q8k blas' -o "$RUNNER_TEMP/attention-worker" ./testdata/quant_cpu_decode/goai.go
+          go -C current build -tags blas -o "$RUNNER_TEMP/attention-worker" ./testdata/quant_cpu_decode/goai.go
           libdir=$(dirname "$(find "$RUNNER_TEMP/llama-libs" -type f -name 'libllama.so*' -print -quit)")
           python current/testdata/quant_cpu_decode/attention.py --go "$RUNNER_TEMP/attention-worker" \
             --model "$RUNNER_TEMP/model.gguf" --tokens results/tokens.txt --workers 1 "$(nproc)" \

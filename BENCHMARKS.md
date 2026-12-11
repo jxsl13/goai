@@ -35,6 +35,14 @@ Two machines appear below:
 
 ## CPU decoding with prepared K-quant weights
 
+On December 11, 2026, importing GoAI with Go 1.27.5 cgo on an M2 Pro made the tuned CPU path available to ordinary `QuantLlama.Generate` without build tags or a preference change. TinyLlama Q4_K_M measured about **100 tok/s** for 32 generated tokens after a 128-token prompt, up from **16 tok/s** in the preceding default build. The eight-worker results below use medians of three warm GoAI requests. The latest llama.cpp nightly runs CPU-only with eight threads and four repetitions. GoAI includes greedy sampling, and its prefill figure includes the first output projection. [llama.cpp b13171](https://github.com/ggml-org/llama.cpp/releases/tag/b13171)
+
+| Prompt tokens | GoAI prefill tok/s | llama.cpp prefill tok/s | GoAI decode tok/s | llama.cpp decode tok/s |
+|---:|---:|---:|---:|---:|
+| 128 | 520 | 708 | 100 | 145 |
+| 512 | 538 | 669 | 83 | 124 |
+| 1,024 | 502 | 627 | 80 | 89 |
+
 On a 32 GiB M2 Pro, the public CPUQ8K decoder evaluated 64 fixed input tokens on a four-layer Q4_K Mixtral fixture in **20.96 ms (3,053 tokens/s)**. Prior GoAI took 23.77 ms and llama.cpp b13132 took 21.48 ms (2,980 tokens/s) at the same four-worker budget, the fastest tested setting for both updated GoAI and llama.cpp. The comparison used 72 fresh CPU processes across 1, 4, 8 and 12 workers. Rebuilding the fixture and decoders reproduced the ordering at four workers with medians of 21.05 ms for GoAI and 21.22 ms for llama.cpp.
 
 GoAI preserved every vocabulary logit bit across the update. GoAI and llama.cpp each matched the FP64 control’s top token at 57 of the 64 positions. [Per-budget results, output checks and reproducible drivers](internal/benchcompare/leadership/evidence/m2-quant-mixtral-cpuq8k-20261210/README.md)

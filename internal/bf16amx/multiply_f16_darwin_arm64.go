@@ -1,10 +1,9 @@
-//go:build goexperiment.simd && amxhalf
+//go:build cgo
 
 package bf16amx
 
 import (
 	"math"
-	"simd/archsimd"
 	"sync"
 	"unsafe"
 )
@@ -14,6 +13,9 @@ func tileF16(activation, weights *uint16, output *float32, k int)
 
 //go:noescape
 func packF16Four(dst *uint16, src *float32, k int)
+
+//go:noescape
+func unpackF16Tile(dst, src *float32, stride, rows int)
 
 func alignF16(values []uint16, n int) []uint16 {
 	addr := uintptr(unsafe.Pointer(&values[0]))
@@ -34,16 +36,21 @@ type activationF16Scratch struct {
 
 var activationF16Pool = sync.Pool{New: func() any { return new(activationF16Scratch) }}
 
+// EligibleF16 reports whether a packed half-operand projection fits the AMX kernel.
+func EligibleF16(m, n, k int) bool {
+	return n%32 == 0 && k%4 == 0 && eligible(m, n, k, 16384)
+}
+
 // PackedF16 rounds activations to F16 and accumulates with F32 AMX tiles.
 // The pack callback writes the feature-major F16 weight panel.
 func PackedF16(input, output []float32, m, n, k int,
 	parallel func(int, int, func(int, int)), pack func([]uint16, int)) bool {
 	const size, group = 32, 4
-	const maxRows, maxWidth = 512, 16384
+	const maxRows = 512
 	// Keep packed activations within the original eight-mebibyte limit
 	// by taking fewer rows per chunk for wider projections.
 	const maxElements = 4 << 20
-	if n%size != 0 || k%group != 0 || !eligible(m, n, k, maxWidth) {
+	if !EligibleF16(m, n, k) {
 		return false
 	}
 	rowsPerChunk := maxElements / k / size * size
@@ -103,14 +110,7 @@ func PackedF16(input, output []float32, m, n, k int,
 
 				for row := 0; row < rows; row += size {
 					tileF16(&a[row*k], &panel[0], &tile[0], k)
-					for r := range min(size, rows-row) {
-						dst, src := y[(row+r)*n+column:][:size], tile[r*size:][:size]
-						for j := 0; j < 16; j += 4 {
-							e, o := archsimd.LoadFloat32x4(src[j:]).ToBits(), archsimd.LoadFloat32x4(src[16+j:]).ToBits()
-							e.InterleaveLo(o).BitsToFloat32().Store(dst[2*j:])
-							e.InterleaveHi(o).BitsToFloat32().Store(dst[2*j+4:])
-						}
-					}
+					unpackF16Tile(&y[row*n+column], &tile[0], n, min(size, rows-row))
 				}
 			}
 		})

@@ -209,9 +209,8 @@ func QMatMul(x *tensor.Tensor, weight []byte, qt QuantType, n, k int) (*tensor.T
 
 // QMatMulF32 permits native float32 accumulation for supported quantized
 // products. ARM64 can share Q4_K weight decoding across two input rows,
-// using the single-row block reduction for each. With the opt-in amxhalf
-// build tag, eligible M2 products can
-// round operands to F16 before F32 accumulation. It falls back to QMatMul's
+// using the single-row block reduction for each. Eligible M2 products in
+// macOS cgo builds can round operands to F16 before F32 accumulation. It falls back to QMatMul's
 // arithmetic if native accumulation is unavailable.
 func QMatMulF32(x *tensor.Tensor, weight []byte, qt QuantType, n, k int) (*tensor.Tensor, error) {
 	return qMatMul(x, weight, qt, n, k, true)

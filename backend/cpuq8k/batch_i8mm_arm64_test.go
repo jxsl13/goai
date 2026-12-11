@@ -1,4 +1,4 @@
-//go:build q8k && q8ki8mm && cgo
+//go:build cgo && (darwin || linux)
 
 package cpuq8k
 
@@ -23,7 +23,7 @@ func TestI8MMBatchMatchesIndividual(t *testing.T) {
 		t.Skip("requires the CPUQ8K backend")
 	}
 	p := cpu.(backend.ResidentQuantMatMuler)
-	sizes := []int{17}
+	sizes := []int{17, maxI8MMRows + 1}
 	if runtime.GOOS == "darwin" {
 		sizes = append(sizes, 2, 3, 4, 5, 6, 8, 12, 16, 24, 31, 32)
 	}

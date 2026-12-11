@@ -1,4 +1,4 @@
-//go:build goexperiment.simd && amxhalf
+//go:build cgo
 
 package bf16amx
 

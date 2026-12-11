@@ -263,9 +263,8 @@ func quantQKV(ctx *backend.Context, b *QuantBlock, x *tensor.Tensor) (_, _, _ *t
 	if outs, handled, err := nn.TryResidentQuantGroup(ctx, x, b.Wq, b.Wk, b.Wv); handled {
 		return outs[0], outs[1], outs[2], err
 	}
-	projectionBackend := backend.Default()
 	if ctx != nil && ctx.Recorder == nil && ctx.Backend != nil &&
-		ctx.Backend.Name() == backend.CPU && projectionBackend.Name() == backend.CPU &&
+		ctx.Backend.Name() == backend.CPU &&
 		x.Ndim() == 2 && x.Shape()[0] == 1 && x.Shape()[1] == b.Wq.In &&
 		x.Dtype() == tensor.F32 && x.IsContiguous() &&
 		b.Wq.In > 0 && b.Wq.Out > 0 && b.Wk.Out > 0 && b.Wv.Out > 0 &&

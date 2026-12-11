@@ -24,9 +24,9 @@ func TryQuantMoERow(ctx *backend.Context, x, logits *tensor.Tensor, experts []*Q
 		logits.Dtype() != tensor.F32 || !logits.Shape().Equal(tensor.Shape{1, len(experts)}) {
 		return nil, false, nil
 	}
-	b := backend.Default()
-	packed := b.Name() == backend.CPUQ8K && ctx.Backend.Name() == backend.CPUQ8K
-	if !packed && (hostmoe.Select(ctx, x, len(experts)) == nil || b != ctx.Backend) {
+	b := ctx.Backend
+	packed := b.Name() == backend.CPUQ8K
+	if !packed && hostmoe.Select(ctx, x, len(experts)) == nil {
 		return nil, false, nil
 	}
 	var scratch [256]float64
@@ -52,10 +52,10 @@ func TryQuantMoERow(ctx *backend.Context, x, logits *tensor.Tensor, experts []*Q
 		e := experts[id]
 		// Paired Q4_K reads both raw matrices directly. Leave their lazy handles
 		// alone, as in Forward; the down projection still follows its own binding.
-		if !e.pairedQ4K(ctx, x, b) && (!e.Gate.hostRowOn(b, ctx.Backend, packed) || !e.Up.hostRowOn(b, ctx.Backend, packed)) {
+		if !e.pairedQ4K(ctx, x, b) && (!e.Gate.hostRowOn(b, packed) || !e.Up.hostRowOn(b, packed)) {
 			return nil, false, nil
 		}
-		if !e.Down.hostRowOn(b, ctx.Backend, packed) {
+		if !e.Down.hostRowOn(b, packed) {
 			return nil, false, nil
 		}
 	}
@@ -65,15 +65,14 @@ func TryQuantMoERow(ctx *backend.Context, x, logits *tensor.Tensor, experts []*Q
 	return out, true, err
 }
 
-// A handle can outlive a change of backend preference. Unknown resident
-// handles may reuse scratch or require serial consumption of every result.
-func (q *QuantLinear) hostRowOn(b, active backend.Backend, packed bool) bool {
-	q.prepareResident(b)
+// Unknown resident handles may reuse scratch or require serial consumption.
+func (q *QuantLinear) hostRowOn(b backend.Backend, packed bool) bool {
+	resident := q.prepareResident(b)
 	if !packed {
-		return q.res == nil
+		return resident == nil
 	}
-	w, ok := q.res.(interface {
+	w, ok := resident.(interface {
 		SupportsHostExpertRow(backend.Backend, int, int) bool
 	})
-	return ok && w.SupportsHostExpertRow(b, q.Out, q.In) && w.SupportsHostExpertRow(active, q.Out, q.In)
+	return ok && w.SupportsHostExpertRow(b, q.Out, q.In)
 }

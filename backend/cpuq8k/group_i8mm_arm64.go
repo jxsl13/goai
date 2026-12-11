@@ -1,4 +1,4 @@
-//go:build q8k && cgo && q8ki8mm && (darwin || linux)
+//go:build cgo && (darwin || linux)
 
 package cpuq8k
 
@@ -18,10 +18,16 @@ import (
 	"github.com/jxsl13/goai/tensor"
 )
 
-// SupportsResidentQuantGroupRows reports whether short I8MM jobs can share prefill activations.
+// SupportsResidentQuantGroupRows reports whether I8MM jobs can share prefill activations.
 func (p groupedProvider) SupportsResidentQuantGroupRows(rows int) bool {
-	return runtime.GOOS == "darwin" && rows <= shortI8MMPrefillRows && supportsI8MMPrefillRows(rows)
+	limit := groupedI8MMPrefillRows
+	if useAMXHalfPrefill {
+		limit = shortI8MMPrefillRows
+	}
+	return runtime.GOOS == "darwin" && rows <= limit && supportsI8MMPrefillRows(rows)
 }
+
+const groupedI8MMPrefillRows = 128
 
 func (p groupedProvider) tryI8MMGroup(x *tensor.Tensor, weights [3]*weight, count int) ([3]*tensor.Tensor, bool, error) {
 	var out [3]*tensor.Tensor

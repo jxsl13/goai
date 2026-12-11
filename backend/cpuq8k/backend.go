@@ -1,4 +1,4 @@
-//go:build q8k && cgo && (arm64 || amd64) && (darwin || linux)
+//go:build cgo && (arm64 || amd64) && (darwin || linux)
 
 package cpuq8k
 
@@ -36,10 +36,13 @@ func (provider) Name() backend.Name    { return backend.CPUQ8K }
 func (provider) Device() tensor.Device { return tensor.CPU() }
 func (provider) Synchronize() error    { return nil }
 func (p provider) Kernel(op backend.Op, dt tensor.Dtype) (backend.Kernel, bool) {
-	if op == backend.OpMHA && dt == tensor.F32 && p.mha != nil {
+	if dt != tensor.F32 {
+		return nil, false
+	}
+	if op == backend.OpMHA && p.mha != nil {
 		return p.attention, true
 	}
-	return nil, false
+	return p.cpu.Kernel(op, dt)
 }
 func (p provider) FuseSwiGLUInPlace(gate, up *tensor.Tensor) bool {
 	return p.fuser != nil && p.fuser.FuseSwiGLUInPlace(gate, up)
@@ -192,15 +195,12 @@ func (w *weight) QMatMul(x *tensor.Tensor) (*tensor.Tensor, error) {
 		if batch := w.tryIntelBatch(x); batch != nil {
 			return batch, nil
 		}
-		// On M2, I8MM wins for a single AMX-sized prompt tile. When
-		// both paths are enabled, use half AMX for longer prompts.
-		if !useAMXHalfPrefill || x.Shape()[0] <= shortI8MMPrefillRows {
-			if batch := w.tryI8MMBatch(x); batch != nil {
-				return batch, nil
-			}
-		}
-		if useAMXHalfPrefill {
+		// I8MM wins for a single AMX-sized prompt tile on M2.
+		if amxHalfPrefillEligible(x.Shape()[0], w.rows, w.cols) {
 			return gguf.QMatMulF32(x, w.original(), w.qt, w.rows, w.cols)
+		}
+		if batch := w.tryI8MMBatch(x); batch != nil {
+			return batch, nil
 		}
 	}
 	if x.Shape()[0] != 1 || x.Dtype() != tensor.F32 {
