@@ -61,7 +61,9 @@ func DequantizedF32(input, output []float32, m, n, k int,
 		return false
 	}
 	const maxElements = 2 << 20 // 8 MiB packed activation budget
-	blockRows := min(maxBlockRows, maxElements/k/tileF32*tileF32)
+	// Each row window repacks every weight panel. Use the activation budget
+	// to keep more tiles together for long prompts.
+	blockRows := maxElements / k / tileF32 * tileF32
 	padded := (min(m, blockRows) + tileF32 - 1) / tileF32 * tileF32
 	elements := padded * k
 	var local []float32
