@@ -53,6 +53,72 @@ inline float4 q8_values(uint packed) {
     return float4(as_type<char4>(packed));
 }
 
+template<ushort Dim, ushort HeadStride>
+inline void merge_compact_attention(device float *out, constant KVAttention &p,
+    threadgroup PartialAttention<Dim> *partial, uint qRow, ushort lane) {
+    constexpr ushort columns = (Dim + 63) / 64;
+    float m = -INFINITY;
+    float mass = 0.0f;
+    float2 sumsOut[columns] = {};
+    for (uint c = 0; c < p.chunks; c++) {
+        float a = 0.0f, b = 0.0f;
+        uint valid = 0;
+        if (lane == 0) {
+            float other = partial[c*HeadStride].maximum;
+            float maximum = max(m, other);
+            if (maximum != -INFINITY) {
+                a = exp(m - maximum);
+                b = exp(other - maximum);
+                mass = a * mass + b * partial[c*HeadStride].mass;
+                m = maximum;
+                valid = 1;
+            }
+        }
+        a = simd_broadcast_first(a);
+        b = simd_broadcast_first(b);
+        if (simd_broadcast_first(valid)) {
+            #pragma clang loop unroll(full)
+            for (ushort i = 0; i < columns; i++) {
+                uint index = i * 32 + lane;
+                if (index < Dim / 2) sumsOut[i] = a * sumsOut[i] + b * partial[c*HeadStride].sum[index];
+            }
+        }
+    }
+    float total = max(1.0f, simd_broadcast_first(mass));
+    device float2 *dst = (device float2 *)(out + qRow);
+    #pragma clang loop unroll(full)
+    for (ushort i = 0; i < columns; i++) {
+        uint index = i * 32 + lane;
+        if (index < Dim / 2) dst[index] = sumsOut[i] / total;
+    }
+}
+
+template<ushort Dim, ushort lanesPerKey>
+inline void publish_compact_partial(threadgroup PartialAttention<Dim> &partial,
+    float m, float mass, thread float4 *sums, ushort lane) {
+    #pragma clang loop unroll(full)
+    for (ushort offset = lanesPerKey; offset < 32; offset <<= 1) {
+        float previous = simd_shuffle_xor(m, offset), weight = simd_shuffle_xor(mass, offset);
+        float maximum = max(m, previous);
+        float a = maximum == -INFINITY ? 0.0f : exp(m - maximum);
+        float b = maximum == -INFINITY ? 0.0f : exp(previous - maximum);
+        mass = a * mass + b * weight;
+        #pragma clang loop unroll(full)
+        for (ushort i = 0; i < 4; i++) sums[i] = a * sums[i] + b * simd_shuffle_xor(sums[i], offset);
+        m = maximum;
+    }
+    if (lane < Dim / 16) {
+        if (lane == 0) {
+            partial.maximum = m;
+            partial.mass = mass;
+        }
+        for (ushort i = 0; i < 4; i++) {
+            partial.sum[8 * lane + 2 * i] = sums[i].xy;
+            partial.sum[8 * lane + 2 * i + 1] = sums[i].zw;
+        }
+    }
+}
+
 // Four, eight or sixteen adjacent lanes consume one K/V vector. Each
 // active lane handles sixteen features regardless of the head dimension.
 template<ushort Dim>
@@ -60,7 +126,6 @@ inline void compact_attention(device const float *q, device const uchar *k,
     device const uchar *v, device float *out, constant KVAttention &p,
     threadgroup PartialAttention<Dim> *partial, uint2 group, ushort lane, ushort chunk) {
     constexpr ushort lanesPerKey = Dim == 64 ? 4 : (Dim <= 128 ? 8 : 16);
-    constexpr ushort columns = (Dim + 63) / 64;
     uint remaining = p.queries - 1 - group.y;
     uint keyLimit = p.causal ? p.keys - min(p.keys, remaining) : p.keys;
     uint kvHead = group.x / (p.heads / p.kvHeads);
@@ -126,64 +191,11 @@ inline void compact_attention(device const float *q, device const uchar *k,
         }
         m = maximum;
     }
-    #pragma clang loop unroll(full)
-    for (ushort offset = lanesPerKey; offset < 32; offset <<= 1) {
-        float previous = simd_shuffle_xor(m, offset), weight = simd_shuffle_xor(mass, offset);
-        float maximum = max(m, previous);
-        float a = maximum == -INFINITY ? 0.0f : exp(m - maximum);
-        float b = maximum == -INFINITY ? 0.0f : exp(previous - maximum);
-        mass = a * mass + b * weight;
-        #pragma clang loop unroll(full)
-        for (ushort i = 0; i < 4; i++) sums[i] = a * sums[i] + b * simd_shuffle_xor(sums[i], offset);
-        m = maximum;
-    }
-    if (lane < Dim / 16) {
-        if (lane == 0) {
-            partial[chunk].maximum = m;
-            partial[chunk].mass = mass;
-        }
-        for (ushort i = 0; i < 4; i++) {
-            partial[chunk].sum[8 * lane + 2 * i] = sums[i].xy;
-            partial[chunk].sum[8 * lane + 2 * i + 1] = sums[i].zw;
-        }
-    }
+    publish_compact_partial<Dim, lanesPerKey>(partial[chunk], m, mass, sums, lane);
     threadgroup_barrier(mem_flags::mem_threadgroup);
     if (chunk != 0) return;
 
-    m = -INFINITY;
-    mass = 0.0f;
-    float2 sumsOut[columns] = {};
-    for (uint c = 0; c < p.chunks; c++) {
-        float a = 0.0f, b = 0.0f;
-        uint valid = 0;
-        if (lane == 0) {
-            float other = partial[c].maximum;
-            float maximum = max(m, other);
-            if (maximum != -INFINITY) {
-                a = exp(m - maximum);
-                b = exp(other - maximum);
-                mass = a * mass + b * partial[c].mass;
-                m = maximum;
-                valid = 1;
-            }
-        }
-        a = simd_broadcast_first(a);
-        b = simd_broadcast_first(b);
-        if (simd_broadcast_first(valid)) {
-            #pragma clang loop unroll(full)
-            for (ushort i = 0; i < columns; i++) {
-                uint index = i * 32 + lane;
-                if (index < Dim / 2) sumsOut[i] = a * sumsOut[i] + b * partial[c].sum[index];
-            }
-        }
-    }
-    float total = max(1.0f, simd_broadcast_first(mass));
-    device float2 *dst = (device float2 *)(out + qRow);
-    #pragma clang loop unroll(full)
-    for (ushort i = 0; i < columns; i++) {
-        uint index = i * 32 + lane;
-        if (index < Dim / 2) dst[index] = sumsOut[i] / total;
-    }
+    merge_compact_attention<Dim, 1>(out,p,partial,qRow,lane);
 }
 
 kernel void mha_compact_kv(device const float *q [[buffer(0)]],
@@ -200,5 +212,64 @@ kernel void mha_compact_kv(device const float *q [[buffer(0)]],
         case 96: compact_attention<96>(q, k, v, out, p, (threadgroup PartialAttention<96> *)scratch, group, lane, chunk); break;
         case 128: compact_attention<128>(q, k, v, out, p, (threadgroup PartialAttention<128> *)scratch, group, lane, chunk); break;
         case 256: compact_attention<256>(q, k, v, out, p, (threadgroup PartialAttention<256> *)scratch, group, lane, chunk); break;
+    }
+}
+
+// A lane keeps independent softmax state for two query heads while loading one cache slice.
+kernel void mha_compact_half_pair128(device const float *q [[buffer(0)]],
+    device const half *k [[buffer(1)]], device const half *v [[buffer(2)]],
+    device float *out [[buffer(3)]], constant KVAttention &p [[buffer(4)]],
+    threadgroup float *scratch [[threadgroup(0)]], uint group [[threadgroup_position_in_grid]],
+    ushort lane [[thread_index_in_simdgroup]], ushort chunk [[simdgroup_index_in_threadgroup]]) {
+    constexpr uint dim = 128;
+    uint firstHead = group * 2;
+    uint kvHead = firstHead / (p.heads / p.kvHeads);
+    uint feature = (lane % 8) * 16;
+    uint per = (p.keys + p.chunks - 1) / p.chunks;
+    uint start = chunk * per;
+    uint end = min(start + per, p.keys);
+    float4 query[2][4];
+    #pragma clang loop unroll(full)
+    for (ushort head = 0; head < 2; head++) {
+        device const float *src = q + (firstHead + head) * dim + feature;
+        #pragma clang loop unroll(full)
+        for (ushort i = 0; i < 4; i++) {
+            query[head][i] = float4(src[4*i], src[4*i+1], src[4*i+2], src[4*i+3]);
+        }
+    }
+    float peak[2] = {-INFINITY, -INFINITY}, mass[2] = {};
+    float4 sums[2][4] = {};
+    for (uint key = start + lane / 8; key < end; key += 4) {
+        uint at = (key * p.kvHeads + kvHead) * dim + feature;
+        device const half4 *keys = (device const half4 *)(k + at);
+        device const half4 *vals = (device const half4 *)(v + at);
+        float4 k0 = float4(keys[0]), k1 = float4(keys[1]);
+        float4 k2 = float4(keys[2]), k3 = float4(keys[3]);
+        float4 values[4] = {float4(vals[0]), float4(vals[1]), float4(vals[2]), float4(vals[3])};
+        #pragma clang loop unroll(full)
+        for (ushort head = 0; head < 2; head++) {
+            float score = dot(query[head][0], k0) + dot(query[head][1], k1) +
+                          dot(query[head][2], k2) + dot(query[head][3], k3);
+            #pragma clang loop unroll(full)
+            for (ushort offset = 1; offset < 8; offset <<= 1)
+                score += simd_shuffle_xor(score, offset);
+            score *= p.scale;
+            float maximum = max(peak[head], score);
+            float previous = exp(peak[head] - maximum), weight = exp(score - maximum);
+            mass[head] = previous * mass[head] + weight;
+            #pragma clang loop unroll(full)
+            for (ushort i = 0; i < 4; i++) sums[head][i] = previous * sums[head][i] + weight * values[i];
+            peak[head] = maximum;
+        }
+    }
+    threadgroup PartialAttention<128> *partials = (threadgroup PartialAttention<128> *)scratch;
+    #pragma clang loop unroll(full)
+    for (ushort head = 0; head < 2; head++) {
+        publish_compact_partial<128, 8>(partials[chunk*2+head], peak[head], mass[head], sums[head], lane);
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (chunk == 0) {
+        merge_compact_attention<128, 2>(out, p, partials, firstHead*dim, lane);
+        merge_compact_attention<128, 2>(out, p, partials+1, (firstHead+1)*dim, lane);
     }
 }
