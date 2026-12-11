@@ -516,6 +516,131 @@ func TestRecorderGatedDeltaPair128RetainsParentAndCheckpoints(t *testing.T) {
 	}
 }
 
+func TestPrepareGatedDelta128(t *testing.T) {
+	if !Available() {
+		t.Skip("no Metal device")
+	}
+	const width, keyHeads, heads, tokens = 128, 3, 6, 4
+	const keyWidth, valueWidth = keyHeads * width, heads * width
+	const channels, stride = 2*keyWidth + valueWidth, 2*keyWidth + 2*valueWidth
+	values := func(n, seed int) []float32 {
+		x := make([]float32, n)
+		for i := range x {
+			x[i] = float32(math.Sin(float64(1+seed*i))) / 2
+		}
+		return x
+	}
+	for _, tc := range []struct {
+		name string
+		taps int
+	}{{"single tap", 1}, {"history and stride", 4}} {
+		t.Run(tc.name, func(t *testing.T) {
+			check := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			upload := func(data []float32) *DeviceBuffer {
+				t.Helper()
+				b, err := NewDeviceBufferF32(data)
+				check(err)
+				t.Cleanup(b.Release)
+				return b
+			}
+			qkv, ba := values(tokens*stride, 3), values(2*tokens*heads, 5)
+			filters, history := values(tc.taps*channels, 7), values((tc.taps-1)*channels, 11)
+			bias, rate := values(heads, 13), values(heads, 17)
+			ba[0], ba[1] = -30, 30
+			ba[heads], ba[heads+1] = -12, 12
+			for i := range rate {
+				rate[i] -= .75
+			}
+			p := GatedDeltaPreparation128{
+				QKV: upload(qkv), BetaAlpha: upload(ba), Filters: upload(filters), TimeBias: upload(bias), Rate: upload(rate),
+				Query: upload(make([]float32, tokens*keyWidth)), Key: upload(make([]float32, tokens*keyWidth)),
+				Value: upload(make([]float32, tokens*valueWidth)), Decay: upload(make([]float32, tokens*heads)),
+				Beta: upload(make([]float32, tokens*heads)), Tokens: tokens, KeyHeads: keyHeads,
+				ValueHeads: heads, Taps: tc.taps, QKVStride: stride,
+			}
+			if tc.taps > 1 {
+				p.History = upload(history)
+			}
+			r, err := NewRecorder()
+			check(err)
+			defer r.Free()
+			bad := p
+			bad.Query = p.Key
+			if err := r.PrepareGatedDelta128(bad); err == nil {
+				t.Fatal("accepted aliased query and key")
+			}
+			check(r.PrepareGatedDelta128(p))
+			check(r.Finish())
+			wantQ, wantK, wantV := make([]float32, tokens*keyWidth), make([]float32, tokens*keyWidth), make([]float32, tokens*valueWidth)
+			wantDecay, wantBeta := make([]float32, tokens*heads), make([]float32, tokens*heads)
+			for token := range tokens {
+				row := make([]float64, channels)
+				for i := range row {
+					for tap := range tc.taps {
+						at := token + tap + 1 - tc.taps
+						if at < 0 {
+							row[i] += float64(history[(at+tc.taps-1)*channels+i]) * float64(filters[tap*channels+i])
+						} else {
+							row[i] += float64(qkv[at*stride+i]) * float64(filters[tap*channels+i])
+						}
+					}
+					row[i] /= 1 + math.Exp(-row[i])
+				}
+				for h := range 2 * keyHeads {
+					head := row[h*width:][:width]
+					var sum float64
+					for _, value := range head {
+						sum += value * value
+					}
+					divisor := math.Sqrt(sum + 1e-6)
+					for i, value := range head {
+						if h < keyHeads {
+							wantQ[token*keyWidth+h*width+i] = float32(value / (divisor * math.Sqrt(width)))
+						} else {
+							wantK[token*keyWidth+(h-keyHeads)*width+i] = float32(value / divisor)
+						}
+					}
+				}
+				for i, value := range row[2*keyWidth:] {
+					wantV[token*valueWidth+i] = float32(value)
+				}
+				for h := range heads {
+					alpha := float64(ba[(2*token+1)*heads+h] + bias[h])
+					softplus := max(alpha, 0) + math.Log1p(math.Exp(-math.Abs(alpha)))
+					wantDecay[token*heads+h] = float32(math.Exp(float64(rate[h]) * softplus))
+					wantBeta[token*heads+h] = float32(1 / (1 + math.Exp(-float64(ba[2*token*heads+h]))))
+				}
+			}
+			for _, output := range []struct {
+				name string
+				buf  *DeviceBuffer
+				want []float32
+			}{{"query", p.Query, wantQ}, {"key", p.Key, wantK}, {"value", p.Value, wantV},
+				{"decay", p.Decay, wantDecay}, {"beta", p.Beta, wantBeta}} {
+				got := make([]float32, len(output.want))
+				check(output.buf.DownloadF32(got))
+				for i, value := range got {
+					if delta := math.Abs(float64(value - output.want[i])); !(delta < 2e-6) {
+						t.Fatalf("%s[%d] = %g, want %g", output.name, i, value, output.want[i])
+					}
+				}
+			}
+			if p.History != nil {
+				unchanged := make([]float32, len(history))
+				check(p.History.DownloadF32(unchanged))
+				if !slices.Equal(unchanged, history) {
+					t.Fatal("preparation modified the prefix")
+				}
+			}
+		})
+	}
+}
+
 func BenchmarkGatedDeltaPair128(b *testing.B) {
 	if !Available() {
 		b.Skip("no Metal device")

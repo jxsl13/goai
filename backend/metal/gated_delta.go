@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"math"
 	"runtime"
+	"slices"
 	"unsafe"
 
 	"github.com/jxsl13/goai/tensor"
@@ -96,6 +97,71 @@ func (Backend) GatedDeltaNet128F32(q, k, v, decay, beta *tensor.Tensor) (*tensor
 		return nil, true, err
 	}
 	return out, true, nil
+}
+
+// GatedDeltaPreparation128 describes device buffers for a chunk of 128-wide
+// gated delta attention. QKV holds token-major query, key and value bands.
+// QKVStride is the row width in floats, including any unused trailing bands.
+// It must be a multiple of four.
+// BetaAlpha holds the beta logits followed by alpha logits for each token.
+// Filters are tap-major, ordered from oldest to newest. History holds the
+// preceding Taps-1 QKV rows in chronological order, without trailing bands.
+// Zero-pad any missing prefix rows. History may be nil for a single tap.
+// TimeBias and Rate hold one float per value head. The decay is
+// exp(Rate * softplus(alpha + TimeBias)) and Beta is sigmoid(betaLogit).
+// Query, Key, Value, Decay and Beta use the layouts of [Recorder.GatedDelta128].
+type GatedDeltaPreparation128 struct {
+	QKV, BetaAlpha, Filters, History, TimeBias, Rate *DeviceBuffer
+	Query, Key, Value, Decay, Beta                   *DeviceBuffer
+	Tokens, KeyHeads, ValueHeads, Taps, QKVStride    int
+}
+
+// PrepareGatedDelta128 records causal depthwise convolution with SiLU,
+// query/key normalization with epsilon 1e-6 and gate activation. It folds 1/sqrt(128) into
+// Query. The input buffers, including History, are read-only so the caller
+// can commit a prefix after verification. Outputs must be distinct from
+// all other buffers. On a concurrent recorder, use Barrier before consuming
+// the prepared outputs.
+func (r *Recorder) PrepareGatedDelta128(p GatedDeltaPreparation128) error {
+	const width = 128
+	if r == nil || r.handle == nil || p.Tokens < 1 || p.Taps < 1 || p.KeyHeads < 1 ||
+		p.ValueHeads < p.KeyHeads || p.ValueHeads%p.KeyHeads != 0 || p.ValueHeads > math.MaxInt32/(width*width) {
+		return errors.New("metal: invalid gated delta preparation dimensions")
+	}
+	channels := (2*p.KeyHeads + p.ValueHeads) * width
+	if p.QKVStride < channels || p.QKVStride%4 != 0 || p.Tokens > math.MaxInt32/p.QKVStride ||
+		p.Taps > math.MaxInt32/channels {
+		return errors.New("metal: gated delta preparation exceeds buffer indexing or has an invalid stride")
+	}
+	query := p.Tokens * p.KeyHeads * width
+	gates := p.Tokens * p.ValueHeads
+	const inputCount = 6
+	buffers := [...]*DeviceBuffer{p.QKV, p.BetaAlpha, p.Filters, p.History, p.TimeBias, p.Rate, p.Query, p.Key, p.Value, p.Decay, p.Beta}
+	sizes := [...]int{p.Tokens * p.QKVStride, 2 * gates, p.Taps * channels, (p.Taps - 1) * channels,
+		p.ValueHeads, p.ValueHeads, query, query, gates * width, gates, gates}
+	var handles [len(buffers)]unsafe.Pointer
+	for i, b := range buffers {
+		if sizes[i] == 0 {
+			handles[i] = handles[0] // no history reads when there is one tap
+			continue
+		}
+		if b == nil || b.handle == nil || b.bytes != 4 || b.n < sizes[i] {
+			return errors.New("metal: gated delta preparation requires live float32 buffers of sufficient size")
+		}
+		if i >= inputCount && slices.Contains(handles[:i], b.handle) {
+			return errors.New("metal: aliased gated delta preparation output")
+		}
+		handles[i] = b.handle
+	}
+	rc := C.mtl_recorder_gated_delta_prepare(r.handle,
+		(*C.char)(unsafe.Pointer(unsafe.StringData(gatedDeltaSource))), C.size_t(len(gatedDeltaSource)), &handles[0],
+		C.int(p.Tokens), C.int(p.KeyHeads), C.int(p.ValueHeads), C.int(p.Taps), C.int(p.QKVStride), boolToCInt(r.pendingBarrier))
+	runtime.KeepAlive(p)
+	if rc != 0 {
+		return fmt.Errorf("metal: recording gated delta preparation failed (%d)", int(rc))
+	}
+	r.pendingBarrier = false
+	return nil
 }
 
 // GatedDelta128 records a chunk of gated delta attention over one sequence.

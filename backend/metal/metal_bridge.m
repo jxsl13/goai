@@ -4849,18 +4849,23 @@ double mtl_probe_gemm_dtype(int M, int K, int N, int f16, int reps) {
     }
 }
 
-static id<MTLComputePipelineState> gated_delta_pipeline(const char *source, size_t sourceLen, bool saveFirst) {
-    static dispatch_once_t libraryOnce, pipelineOnce[2];
+static id<MTLLibrary> gated_delta_library(const char *source, size_t sourceLen) {
+    static dispatch_once_t once;
     static id<MTLLibrary> library;
-    static id<MTLComputePipelineState> pipelines[2];
-    dispatch_once(&libraryOnce, ^{
+    dispatch_once(&once, ^{
         NSString *text = [[NSString alloc] initWithBytes:source length:sourceLen encoding:NSUTF8StringEncoding];
         library = [gDevice newLibraryWithSource:text options:nil error:NULL];
     });
+    return library;
+}
+
+static id<MTLComputePipelineState> gated_delta_pipeline(const char *source, size_t sourceLen, bool saveFirst) {
+    static dispatch_once_t pipelineOnce[2];
+    static id<MTLComputePipelineState> pipelines[2];
     dispatch_once(&pipelineOnce[saveFirst], ^{
         MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
         [values setConstantValue:&saveFirst type:MTLDataTypeBool atIndex:0];
-        id<MTLFunction> fn = [library newFunctionWithName:@"gated_delta128" constantValues:values error:NULL];
+        id<MTLFunction> fn = [gated_delta_library(source, sourceLen) newFunctionWithName:@"gated_delta128" constantValues:values error:NULL];
         if (fn) pipelines[saveFirst] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
     return pipelines[saveFirst];
@@ -5051,6 +5056,28 @@ void mtl_host_gated_delta_pair(void *first, void *second, const float *query, co
 int mtl_gated_delta_available(const char *source, size_t sourceLen) {
     id<MTLComputePipelineState> p = gated_delta_pipeline(source, sourceLen, false);
     return p && p.threadExecutionWidth >= 4 && p.maxTotalThreadsPerThreadgroup >= 64;
+}
+
+int mtl_recorder_gated_delta_prepare(void *rec, const char *source, size_t sourceLen, void **buffers,
+                                    int tokens, int keyHeads, int valueHeads, int taps, int qkvStride, int barrierBefore) {
+    static dispatch_once_t once;
+    static id<MTLComputePipelineState> prepare;
+    dispatch_once(&once, ^{
+        id<MTLFunction> fn = [gated_delta_library(source, sourceLen) newFunctionWithName:@"gated_delta_prepare128"];
+        if (fn) prepare = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    });
+    if (prepare.threadExecutionWidth != 32 || prepare.maxTotalThreadsPerThreadgroup < 32) return -6;
+    if (barrierBefore) recorder_memory_barrier(rec);
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"gated_delta128.prepare");
+    if (!enc) return -3;
+    [enc setComputePipelineState:prepare];
+    for (NSUInteger i = 0; i < 11; i++) [enc setBuffer:(__bridge id<MTLBuffer>)buffers[i] offset:0 atIndex:i];
+    uint32_t shape[] = {(uint32_t)keyHeads, (uint32_t)valueHeads, (uint32_t)taps, (uint32_t)qkvStride};
+    [enc setBytes:shape length:sizeof(shape) atIndex:11];
+    [enc dispatchThreadgroups:MTLSizeMake(2 * keyHeads + valueHeads + 1, tokens, 1)
+        threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+    return 0;
 }
 
 int mtl_recorder_gated_delta(void *rec, const char *source, size_t sourceLen,
