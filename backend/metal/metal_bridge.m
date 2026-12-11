@@ -5093,9 +5093,10 @@ int mtl_recorder_layernorm(void* rec, void* xh, void* gh, void* bh, void* oh, in
 // mtl_recorder_addbias encodes O[i,j] = X[i,j] + B[j] over device buffers (X,O [rows,n]; B [n])
 // into the recorder's command buffer — the broadcast bias-add GPT's multi-token StepN needs
 // (§T423; at rows=1 Binary add sufficed). No commit.
-int mtl_recorder_addbias(void* rec, void* xh, void* bh, void* oh, int rows, int n) {
+int mtl_recorder_addbias(void* rec, void* xh, void* bh, void* oh, int rows, int n, int barrierBefore) {
     if (rec == NULL || xh == NULL || bh == NULL || oh == NULL) return -2;
     if (ensure_addbias() != 0) return -6;
+    if (barrierBefore) recorder_memory_barrier(rec);
     id<MTLBuffer> xb = (__bridge id<MTLBuffer>)xh;
     id<MTLBuffer> bb = (__bridge id<MTLBuffer>)bh;
     id<MTLBuffer> ob = (__bridge id<MTLBuffer>)oh;
@@ -6593,14 +6594,17 @@ static void recorder_matmul_f16(void *rec, id<MTLBuffer> a, id<MTLBuffer> b, id<
     recorder_matmul_f16_columns(rec, a, b, c, m, k, n, n);
 }
 
+static bool encode_mixed_qkv_decode(void *rec, id<MTLBuffer> x, id<MTLBuffer> w0, id<MTLBuffer> w1, id<MTLBuffer> w2,
+                                    id<MTLBuffer> out, int k, int n0, int n1, int n2, int qt0, int qt1, int qt2);
+
 int mtl_recorder_qmatmul_mixed3(void* rec, void* xh,
                                 void* w0h, int n0, int qt0,
                                 void* w1h, int n1, int qt1,
                                 void* w2h, int n2, int qt2,
-                                void* expandedh, void* oh, int M, int K, int needsFill, int allowDirect) {
+                                void* expandedh, void* oh, int M, int K, int needsFill, int allowDirect, int barrierBefore) {
     if (rec == NULL || xh == NULL || w0h == NULL || w1h == NULL || w2h == NULL ||
         expandedh == NULL || oh == NULL) return -2;
-    if (M < 2 || K <= 0 || K % 256 != 0 || n0 <= 0 || n1 <= 0 || n2 <= 0) return -3;
+    if (M < 1 || K <= 0 || K % 256 != 0 || n0 <= 0 || n1 <= 0 || n2 <= 0) return -3;
     if ((qt0 != 12 && qt0 != 14) || (qt1 != 12 && qt1 != 14) ||
         (qt2 != 12 && qt2 != 14)) return -7;
 
@@ -6614,6 +6618,11 @@ int mtl_recorder_qmatmul_mixed3(void* rec, void* xh,
     if (xb.length < (size_t)M*(size_t)K*sizeof(float) ||
         expanded.length < (size_t)K*(size_t)N*sizeof(uint16_t) ||
         ob.length < (size_t)M*(size_t)N*sizeof(float)) return -4;
+
+    if (barrierBefore) recorder_memory_barrier(rec);
+    if (M == 1) {
+        return encode_mixed_qkv_decode(rec, xb, w0, w1, w2, ob, K, n0, n1, n2, qt0, qt1, qt2) ? 0 : -7;
+    }
 
     if (allowDirect && M <= 32 && N >= 512 && n0 % 8 == 0 && n1 % 8 == 0 && n2 % 8 == 0) {
         uint32_t mask = (qt0 == 14) | ((qt1 == 14) << 1) | ((qt2 == 14) << 2);
@@ -7505,6 +7514,58 @@ static NSString* const kQMatMulQ6KSource =
      "  float2 sum=q6k_dot_rows<3>(X+ulong(slot)*K,W+stride*expert[slot],K,N,col,lane);\n"
      "  if(lane==0) { O[ulong(slot)*N+col]=sum.x; O[ulong(slot)*N+col+1]=sum.y; }\n"
      "}\n";
+
+static NSString* const kMixedQKVDecodeSource =
+    @"\nkernel void mixed_qkv_decode(device const float *x [[buffer(0)]],\n"
+     "    device const uchar *w0 [[buffer(1)]], device const uchar *w1 [[buffer(2)]],\n"
+     "    device const uchar *w2 [[buffer(3)]], device float *out [[buffer(4)]],\n"
+     "    constant uint *p [[buffer(5)]], uint group [[threadgroup_position_in_grid]],\n"
+     "    ushort lane [[thread_index_in_simdgroup]], ushort simd [[simdgroup_index_in_threadgroup]]) {\n"
+     "  uint col=4*group+2*simd, start=0, end=p[1], kind=0;\n"
+     "  device const uchar *w=w0;\n"
+     "  if(col>=p[2]) { start=p[2]; end=p[3]; kind=2; w=w2; }\n"
+     "  else if(col>=p[1]) { start=p[1]; end=p[2]; kind=1; w=w1; }\n"
+     "  uint local=col-start, n=end-start;\n"
+     "  float2 sum=(p[4]&(1u<<kind)) ? q6k_dot_rows<0>(x,w,p[0],n,local,lane) : q4k_dot_rows(x,w,p[0],n,local,lane);\n"
+     "  if(lane==0) { out[col]=sum.x; out[col+1]=sum.y; }\n"
+     "}\n";
+
+static id<MTLComputePipelineState> mixed_qkv_decode_pipeline(void) {
+    static dispatch_once_t init;
+    static id<MTLComputePipelineState> pipe;
+    dispatch_once(&init, ^{
+        if (![gDevice.name hasPrefix:@"Apple M2"]) return;
+        NSString *source = [NSString stringWithFormat:@"%@\n%@%@", kQMatMulQ4KSource, kQMatMulQ6KSource, kMixedQKVDecodeSource];
+        id<MTLLibrary> lib = [gDevice newLibraryWithSource:source options:nil error:NULL];
+        id<MTLFunction> fn = [lib newFunctionWithName:@"mixed_qkv_decode"];
+        if (fn) pipe = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    });
+    return pipe.threadExecutionWidth == 32 && pipe.maxTotalThreadsPerThreadgroup >= 64 ? pipe : nil;
+}
+
+int mtl_prepare_mixed_qkv_decode(void) {
+    return mixed_qkv_decode_pipeline() != nil;
+}
+
+static bool encode_mixed_qkv_decode(void *rec, id<MTLBuffer> x, id<MTLBuffer> w0, id<MTLBuffer> w1, id<MTLBuffer> w2,
+                                    id<MTLBuffer> out, int k, int n0, int n1, int n2, int qt0, int qt1, int qt2) {
+    if (n0 % 4 || n1 % 4 || n2 % 4) return false;
+    id<MTLComputePipelineState> pipe = mixed_qkv_decode_pipeline();
+    if (!pipe) return false;
+    uint32_t mask = (qt0 == 14) | ((qt1 == 14) << 1) | ((qt2 == 14) << 2);
+    uint32_t shape[] = {k, n0, n0+n1, n0+n1+n2, mask};
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"qmatmul.decode.qkv_mixed");
+    [enc setComputePipelineState:pipe];
+    [enc setBuffer:x offset:0 atIndex:0];
+    [enc setBuffer:w0 offset:0 atIndex:1];
+    [enc setBuffer:w1 offset:0 atIndex:2];
+    [enc setBuffer:w2 offset:0 atIndex:3];
+    [enc setBuffer:out offset:0 atIndex:4];
+    [enc setBytes:shape length:sizeof(shape) atIndex:5];
+    [enc dispatchThreadgroups:MTLSizeMake(shape[3]/4, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+    return true;
+}
 
 static id<MTLComputePipelineState> gQMatMulQ6K = nil;
 static id<MTLComputePipelineState> gQMatMulQ6KCooperative = nil;

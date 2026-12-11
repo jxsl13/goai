@@ -394,7 +394,7 @@ int mtl_recorder_qk_head_norm(void *rec, void *q, void *k, void *qGain, void *kG
                               int barrierBefore);
 int mtl_recorder_rmsnorm(void* rec, void* xh, void* gh, void* oh, int rows, int dim, float eps, int barrierBefore);
 int mtl_recorder_layernorm(void* rec, void* xh, void* gh, void* bh, void* oh, int rows, int dim, float eps);
-int mtl_recorder_addbias(void* rec, void* xh, void* bh, void* oh, int rows, int n);
+int mtl_recorder_addbias(void* rec, void* xh, void* bh, void* oh, int rows, int n, int barrierBefore);
 int mtl_recorder_rope(void* rec, void* qh, void* invh, void* oh,
                       int seq, int width, int heads, int hd, int half, int posOffset, float posDiv,
                       int elemOff, int barrierBefore);
@@ -493,11 +493,12 @@ void* mtl_qgroup_alloc(int nbytes);
 void mtl_qgroup_free(void* handle);
 int mtl_qgroup_download(void* handle, void* dst, int nbytes);
 int mtl_prepare_short_mixed_qkv(void);
+int mtl_prepare_mixed_qkv_decode(void);
 int mtl_recorder_qmatmul_mixed3(void* rec, void* xh,
                                void* w0, int n0, int qt0,
                                void* w1, int n1, int qt1,
                                void* w2, int n2, int qt2,
-                               void* expanded, void* oh, int M, int K, int needsFill, int allowDirect);
+                               void* expanded, void* oh, int M, int K, int needsFill, int allowDirect, int barrierBefore);
 
 // mtl_mha_f32 computes fused multi-head scaled-dot-product attention (forward):
 // Q[sq,dm], K[sk,dkv], V[sk,dkv] → O[sq,dm], dkv = kvHeads*dk, dk = dm/heads.
