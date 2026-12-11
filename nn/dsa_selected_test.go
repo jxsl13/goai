@@ -148,6 +148,15 @@ func TestDSARankScoresMatchesOrderedDots(t *testing.T) {
 			}
 			got := make([]dsaRank, rows)
 			dsaRankScores(got, query, keys, weights, width, dim)
+			if dsaRankTiles != nil && width != 0 {
+				packed := make([]dsaRank, rows)
+				dsaRankPacked(packed, query, keys, dsaPackKeys(keys, width), weights, width, dim)
+				for i, rank := range packed {
+					if rank.j != got[i].j || math.Float64bits(rank.s) != math.Float64bits(got[i].s) {
+						t.Fatalf("packed rows=%d dim=%d key=%d: got %+v, want %+v", rows, dim, i, rank, got[i])
+					}
+				}
+			}
 			for j, c := range got {
 				var want float64
 				for h, weight := range weights {

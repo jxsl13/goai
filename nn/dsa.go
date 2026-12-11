@@ -63,6 +63,10 @@ func DSAAttention(q, k, v, qIdx, kIdx *tensor.Tensor, w []float64, heads, topK i
 		}
 	}
 	idxWidth := qIdx.Shape()[1]
+	var packedKeys []float64
+	if dsaRankTiles != nil && needsRanking && seq >= 256 && seq-topK >= 32 && idxDim >= 8 {
+		packedKeys = dsaPackKeys(keyIndex, idxWidth)
+	}
 	parallelRows(seq, seq*dm, func(lo, hi int) {
 		scores := make([]float64, seq)
 		var rank []dsaRank
@@ -88,7 +92,11 @@ func DSAAttention(q, k, v, qIdx, kIdx *tensor.Tensor, w []float64, heads, topK i
 			default:
 				qrow := queryIndex[i*idxWidth:][:idxWidth]
 				candidates := rank[:i+1]
-				dsaRankScores(candidates, qrow, keyIndex, w, idxWidth, idxDim)
+				if packedKeys != nil {
+					dsaRankPacked(candidates, qrow, keyIndex, packedKeys, w, idxWidth, idxDim)
+				} else {
+					dsaRankScores(candidates, qrow, keyIndex, w, idxWidth, idxDim)
+				}
 				selectedAt[i] = i
 				if !dsaSelectSmall(candidates, topK, selectedAt, i) {
 					sort.Slice(candidates, func(a, b int) bool { return candidates[a].s > candidates[b].s })
@@ -137,6 +145,40 @@ func DSAAttention(q, k, v, qIdx, kIdx *tensor.Tensor, w []float64, heads, topK i
 type dsaRank struct {
 	j int
 	s float64
+}
+
+const dsaPackedRows = 8
+
+var dsaRankTiles func(candidates []dsaRank, query, packed, weights []float64, headWidth int)
+
+// dsaPackKeys stores one feature across a block of keys in consecutive lanes.
+func dsaPackKeys(keys []float64, width int) []float64 {
+	stride := dsaPackedRows * width
+	packed := make([]float64, len(keys)/stride*stride)
+	for start := 0; start < len(packed); start += stride {
+		tile := keys[start:][:stride]
+		panel := packed[start:][:stride]
+		for feature := range width {
+			for lane := range dsaPackedRows {
+				panel[feature*dsaPackedRows+lane] = tile[lane*width+feature]
+			}
+		}
+	}
+	return packed
+}
+
+func dsaRankPacked(candidates []dsaRank, query, keys, packed, weights []float64, width, headWidth int) {
+	full := len(candidates) &^ (dsaPackedRows - 1)
+	if full != 0 {
+		dsaRankTiles(candidates[:full], query, packed, weights, headWidth)
+	}
+	if full < len(candidates) {
+		tail := candidates[full:]
+		dsaRankScores(tail, query, keys[full*width:], weights, width, headWidth)
+		for i := range tail {
+			tail[i].j += full
+		}
+	}
 }
 
 // dsaRankScores reuses each query feature across eight independent key dots.
