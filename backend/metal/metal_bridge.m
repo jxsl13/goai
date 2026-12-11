@@ -9769,12 +9769,14 @@ static NSString* const kMHADecodeSource =
      "}\n"
      "// Each SIMD group computes scores for 32 keys, then accumulates its\n"
      "// value columns. Wide values split across independent column groups.\n"
+     "constant bool reuseRectScores [[function_constant(0)]];\n"
      "kernel void mha_rect_f32(device const float *q [[buffer(0)]],\n"
      "    device const float *k [[buffer(1)]], device const float *v [[buffer(2)]],\n"
      "    device float *out [[buffer(3)]], constant int *p [[buffer(4)]],\n"
      "    constant float &scale [[buffer(5)]], uint3 group [[threadgroup_position_in_grid]],\n"
      "    ushort lane [[thread_index_in_simdgroup]], ushort simd [[simdgroup_index_in_threadgroup]],\n"
-     "    ushort groups [[simdgroups_per_threadgroup]]) {\n"
+     "    ushort groups [[simdgroups_per_threadgroup]],\n"
+     "    device const float *scores [[buffer(6), function_constant(reuseRectScores)]]) {\n"
      "    int sq=p[0], sk=p[1], heads=p[2], kvHeads=p[3], dqk=p[4], dv=p[5];\n"
      "    uint head=group.x, query=group.y, kvHead=head/(heads/kvHeads);\n"
      "    int queryEnd=sk-sq+int(query)+1;\n"
@@ -9788,7 +9790,9 @@ static NSString* const kMHADecodeSource =
      "    for (uint first=start+32*simd; first<uint(end); first+=32*groups) {\n"
      "        uint key=first+lane;\n"
      "        float score=-INFINITY;\n"
-     "        if (key<uint(end)) {\n"
+     "        if (key<uint(end) && reuseRectScores) {\n"
+     "            score=scores[(ulong(query)*heads+head)*sk+key];\n"
+     "        } else if (key<uint(end)) {\n"
      "            device const float *keyRow=k+(ulong(key)*kvHeads+kvHead)*dqk;\n"
      "            float dotProduct=0.0f;\n"
      "            if (dqk % 4 == 0) {\n"
@@ -9854,6 +9858,7 @@ static id<MTLComputePipelineState> gMHADecode = nil;
 // Specialize fixed widths so the compiler can unroll the per-lane arrays
 // and keep narrow attention heads in registers.
 static id<MTLComputePipelineState> gMHARect = nil;
+static id<MTLComputePipelineState> gMHARectValues = nil;
 static id<MTLComputePipelineState> gMHADecode32 = nil;
 static id<MTLComputePipelineState> gMHADecode64 = nil;
 static id<MTLComputePipelineState> gMHADecode128 = nil;
@@ -9886,8 +9891,17 @@ static int ensure_mha_decode(void) {
     if (fn == nil) return -11;
     gMHADecode = [gDevice newComputePipelineStateWithFunction:fn error:&err];
     if (gMHADecode == nil) return -12;
-    id<MTLFunction> rect = [lib newFunctionWithName:@"mha_rect_f32"];
-    if (rect != nil) gMHARect = [gDevice newComputePipelineStateWithFunction:rect error:&err];
+    MTLFunctionConstantValues *rectConstants = [MTLFunctionConstantValues new];
+    bool reuseScores = false;
+    [rectConstants setConstantValue:&reuseScores type:MTLDataTypeBool atIndex:0];
+    id<MTLFunction> rect = [lib newFunctionWithName:@"mha_rect_f32" constantValues:rectConstants error:&err];
+    if (rect) gMHARect = [gDevice newComputePipelineStateWithFunction:rect error:&err];
+    if (m2PrefillSource) {
+        reuseScores = true;
+        [rectConstants setConstantValue:&reuseScores type:MTLDataTypeBool atIndex:0];
+        rect = [lib newFunctionWithName:@"mha_rect_f32" constantValues:rectConstants error:&err];
+        if (rect) gMHARectValues = [gDevice newComputePipelineStateWithFunction:rect error:&err];
+    }
     id<MTLFunction> fn32 = [lib newFunctionWithName:@"mha_decode32_f32"];
     if (fn32 != nil) gMHADecode32 = [gDevice newComputePipelineStateWithFunction:fn32 error:&err];
     id<MTLFunction> fn64 = [lib newFunctionWithName:@"mha_decode64_f32"];
@@ -9932,22 +9946,56 @@ int mtl_probe_pipeline_occupancy(int* out) {
     return 0;
 }
 
+// Compute one score matrix for all value groups of a shared latent cache.
+static id<MTLBuffer> encode_shared_rect_scores(void *rec, void *q, void *k, const int *params, float scale) {
+    size_t rows = (size_t)params[0] * params[2], keys = params[1];
+    if (rows > (16u << 20) / sizeof(float) / keys) return nil;
+    static dispatch_once_t init;
+    static id<MTLComputePipelineState> pipeline;
+    dispatch_once(&init, ^{
+        id<MTLFunction> fn = [m2_prefill_library() newFunctionWithName:@"shared_cache_scores"];
+        if (fn) pipeline = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    });
+    if (pipeline.threadExecutionWidth != 32 || pipeline.maxTotalThreadsPerThreadgroup < 128) return nil;
+
+    id<MTLBuffer> scores = recorder_prefill_scratch(rec, M2CachedScores, rows * keys * sizeof(float));
+    if (!scores) return nil;
+    recorder_memory_barrier(rec);
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"mha.rect.scores");
+    [enc setComputePipelineState:pipeline];
+    [enc setBuffer:(__bridge id<MTLBuffer>)q offset:0 atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)k offset:0 atIndex:1];
+    [enc setBuffer:scores offset:0 atIndex:2];
+    [enc setBytes:params length:5 * sizeof(int) atIndex:3];
+    [enc setBytes:&scale length:sizeof(scale) atIndex:4];
+    [enc dispatchThreadgroups:MTLSizeMake((keys + 31) / 32, (rows + 7) / 8, 1)
+        threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+    return scores;
+}
+
 int mtl_recorder_mha_rect(void *rec, void *q, void *k, void *v, void *out,
     int sq, int sk, int heads, int kvHeads, int dqk, int dv, int valueStride, int causal, int window, float scale, int barrierBefore) {
     if (ensure_mha_decode() != 0 || !gMHARect || gMHARect.threadExecutionWidth != 32) return -5;
-    NSUInteger keyTiles = ((NSUInteger)sk + 31) / 32;
-    NSUInteger groups = MIN(keyTiles, MIN(gMHARect.maxTotalThreadsPerThreadgroup / 32, sq < 8 ? 8 : 4));
-    if (groups == 0) return -5;
-    if (barrierBefore) recorder_memory_barrier(rec);
     int params[] = {sq, sk, heads, kvHeads, dqk, dv, causal, window, valueStride};
+    id<MTLBuffer> scores = nil;
+    if (gMHARectValues.threadExecutionWidth == 32 && k == v && kvHeads == 1 && valueStride == dqk &&
+        dqk % 8 == 0 && dv > 128 && causal && !window && sq <= 8 && sk >= 64)
+        scores = encode_shared_rect_scores(rec, q, k, params, scale);
+    id<MTLComputePipelineState> valuesPipeline = scores ? gMHARectValues : gMHARect;
+    NSUInteger keyTiles = ((NSUInteger)sk + 31) / 32;
+    NSUInteger groups = MIN(keyTiles, MIN(valuesPipeline.maxTotalThreadsPerThreadgroup / 32, sq < 8 ? 8 : 4));
+    if (groups == 0) return -5;
+    if (barrierBefore || scores) recorder_memory_barrier(rec);
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"mha.rect");
-    [enc setComputePipelineState:gMHARect];
+    [enc setComputePipelineState:valuesPipeline];
     [enc setBuffer:(__bridge id<MTLBuffer>)q offset:0 atIndex:0];
     [enc setBuffer:(__bridge id<MTLBuffer>)k offset:0 atIndex:1];
     [enc setBuffer:(__bridge id<MTLBuffer>)v offset:0 atIndex:2];
     [enc setBuffer:(__bridge id<MTLBuffer>)out offset:0 atIndex:3];
     [enc setBytes:params length:sizeof(params) atIndex:4];
     [enc setBytes:&scale length:sizeof(scale) atIndex:5];
+    if (scores) [enc setBuffer:scores offset:0 atIndex:6];
     [enc dispatchThreadgroups:MTLSizeMake(heads, sq, ((NSUInteger)dv + 127) / 128)
         threadsPerThreadgroup:MTLSizeMake(groups * 32, 1, 1)];
     recorder_end_compute_encoder(rec, enc);
