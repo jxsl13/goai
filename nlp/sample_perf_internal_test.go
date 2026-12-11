@@ -400,3 +400,59 @@ func TestSampleTokenGreedyView(t *testing.T) {
 		}
 	}
 }
+
+func TestSmallTopKMatchesDenseDistribution(t *testing.T) {
+	const vocab = 4096
+	for _, test := range []struct {
+		name   string
+		mutate func([]float64, *Sampler)
+		fast   bool
+	}{
+		{"ordinary", func([]float64, *Sampler) {}, true},
+		{"cutoff ties", func(logits []float64, s *Sampler) {
+			s.TopK = 7
+			for i := range logits {
+				logits[i] = -1
+			}
+			for i := range 12 {
+				logits[i*19] = 3
+			}
+			logits[19] = math.Nextafter(3, 4)
+		}, true},
+		{"negative infinity tail", func(logits []float64, _ *Sampler) {
+			for i := 96; i < len(logits); i++ {
+				logits[i] = math.Inf(-1)
+			}
+		}, true},
+		{"large tie", func(logits []float64, _ *Sampler) { clear(logits) }, false},
+		{"ordered", func(logits []float64, _ *Sampler) {
+			for i := range logits {
+				logits[i] = float64(i)
+			}
+		}, false},
+		{"unordered score", func(logits []float64, _ *Sampler) { logits[99] = math.NaN() }, false},
+		{"overflowing scale", func(_ []float64, s *Sampler) { s.Temperature = math.SmallestNonzeroFloat64 }, false},
+		{"sigma filter", func(_ []float64, s *Sampler) { s.TopNSigma = 2 }, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			logits := realisticLogits(vocab, 337)
+			s := NewSampler(7, WithTemperature(1.75), WithTopK(40), WithTopP(.95))
+			test.mutate(logits, s)
+			got := make([]float64, len(logits))
+			if fast := s.fillSmallTopK(got, logits); fast != test.fast {
+				t.Fatalf("used compact distribution = %t, want %t", fast, test.fast)
+			}
+			if !test.fast {
+				return
+			}
+			want := make([]float64, len(logits))
+			s.fillProbabilities(want, logits)
+			nucleusTopP(want, s.TopP)
+			for i, v := range got {
+				if math.Float64bits(v) != math.Float64bits(want[i]) {
+					t.Fatalf("token %d: compact %.17g, dense %.17g", i, v, want[i])
+				}
+			}
+		})
+	}
+}

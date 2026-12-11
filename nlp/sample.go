@@ -717,6 +717,9 @@ var penalizeBufPool = sync.Pool{New: func() any { return []float64(nil) }}
 // Dist's public return which speculative decoding retains to compare distributions.
 var sampleProbsPool = sync.Pool{New: func() any { return []float64(nil) }}
 
+const nucleusCandidateLimit = 512
+const smallTopKLimit = 64
+
 // nucleusTopP applies top-p (nucleus) truncation to probs in place: keep the
 // minimal set of highest-probability tokens whose mass ≥ p, then renormalize. The
 // nucleus is almost always tiny relative to the vocabulary, so instead of sorting
@@ -740,7 +743,7 @@ func nucleusTopP(probs []float64, p float64) {
 		idx[i] = i
 		sumSq += probs[i] * probs[i]
 	}
-	const k = 512
+	const k = nucleusCandidateLimit
 	// Cheap provable test for whether the K-candidate prefix can possibly reach the
 	// nucleus. By Cauchy–Schwarz the k largest probs sum to at most √(k·Σ_topk p²) ≤
 	// √(k·Σp²), so when k·Σp² < p² the top-k prefix provably falls short of p — the
@@ -1252,14 +1255,7 @@ func (s *Sampler) Dist(logits []float64) []float64 {
 	return s.distInto(make([]float64, len(logits)), logits)
 }
 
-// distInto is Dist's temperature>0 core: it writes the sampling distribution into
-// the caller-provided dst (len(dst) must equal len(logits)) and returns it.
-// Splitting it out lets Sample pass a pooled buffer for the per-token probs it
-// draws from and immediately discards (T950), while Dist keeps allocating a fresh
-// dst for callers that retain the result. Precondition: Temperature > 0 — the
-// greedy one-hot stays in Dist, and the ExpSumF64 softmax below overwrites every
-// dst lane, so a dirty pooled buffer is fully defined before any filter reads it.
-func (s *Sampler) distInto(dst, logits []float64) []float64 {
+func (s *Sampler) fillProbabilities(dst, logits []float64) {
 	n := len(logits)
 	z := float64ScratchPool.Get().([]float64)
 	if cap(z) < n {
@@ -1357,11 +1353,137 @@ func (s *Sampler) distInto(dst, logits []float64) []float64 {
 			dst[i] *= inv
 		}
 	}
+}
 
-	// top-p nucleus: keep smallest desc-prob prefix with cumsum ≥ p (crossing
-	// token included), renormalize (§T627: bounded selection, not a full sort).
-	if s.TopP > 0 && s.TopP < 1 {
-		nucleusTopP(dst, s.TopP)
+// fillSmallTopK uses the monotone temperature transform to find the cutoff
+// without a second vocabulary-sized buffer. Retained values are scaled and
+// visited in the same order as in fillProbabilities.
+func (s *Sampler) fillSmallTopK(dst, logits []float64) bool {
+	k, n := s.TopK, len(logits)
+	if k < 1 || k > smallTopKLimit || n < 4096 || k >= n || s.TopNSigma > 0 {
+		return false
+	}
+	invT := 1 / s.Temperature
+	if !(invT > 0) || math.IsInf(invT, 0) {
+		return false
+	}
+	var buffer [smallTopKLimit]float64
+	heap := buffer[:k]
+	copy(heap, logits[:k])
+	maximum := math.Inf(-1)
+	for _, val := range heap {
+		if math.IsNaN(val) {
+			return false
+		}
+		if val > maximum {
+			maximum = val
+		}
+	}
+	for i := k/2 - 1; i >= 0; i-- {
+		siftTopKMin(heap, i)
+	}
+	// Bound heap updates on nearly sorted input before using quickselect.
+	remaining := n/32 + 2*k
+	for _, val := range logits[k:] {
+		if math.IsNaN(val) {
+			return false
+		}
+		if val > maximum {
+			maximum = val
+		}
+		if val > heap[0] {
+			if remaining == 0 {
+				return false
+			}
+			remaining--
+			heap[0] = val
+			siftTopKMin(heap, 0)
+		}
+	}
+	m := maximum * invT
+	if math.IsInf(m, 0) {
+		return false
+	}
+	threshold := heap[0] * invT
+	keep := buffer[:0]
+	var indices [smallTopKLimit]int
+	for i, val := range logits {
+		z := val * invT
+		if z >= threshold {
+			if len(keep) == smallTopKLimit {
+				return false
+			}
+			indices[len(keep)] = i
+			keep = append(keep, z)
+		}
+	}
+	sum := simd.ExpSumF64(keep, keep, m)
+	inv := 1 / sum
+	for i := range keep {
+		keep[i] *= inv
+	}
+	if s.TopP > 0 && s.TopP < 1 && !smallTopKNucleus(keep, s.TopP) {
+		return false
+	}
+	clear(dst)
+	for i, value := range keep {
+		dst[indices[i]] = value
+	}
+	return true
+}
+
+// smallTopKNucleus follows the same descending prefix as nucleusTopP when its
+// candidate pass reaches the cutoff. The compact slice omits masked zeros.
+func smallTopKNucleus(probs []float64, p float64) bool {
+	var sumSq float64
+	for _, v := range probs {
+		sumSq += v * v
+	}
+	if float64(nucleusCandidateLimit)*sumSq < p*p {
+		return false
+	}
+	var order [smallTopKLimit]float64
+	values := order[:copy(order[:], probs)]
+	slices.Sort(values)
+	var cumulative float64
+	for i := len(values) - 1; i >= 0; i-- {
+		cumulative += values[i]
+		if cumulative >= p {
+			truncateNucleus(probs, values[i])
+			return true
+		}
+	}
+	return false
+}
+
+func siftTopKMin(heap []float64, root int) {
+	value := heap[root]
+	for child := 2*root + 1; child < len(heap); child = 2*root + 1 {
+		if child+1 < len(heap) && heap[child+1] < heap[child] {
+			child++
+		}
+		if value <= heap[child] {
+			break
+		}
+		heap[root] = heap[child]
+		root = child
+	}
+	heap[root] = value
+}
+
+// distInto is Dist's temperature>0 core: it writes the sampling distribution into
+// the caller-provided dst (len(dst) must equal len(logits)) and returns it.
+// Splitting it out lets Sample pass a pooled buffer for the per-token probs it
+// draws from and immediately discards (T950), while Dist keeps allocating a fresh
+// dst for callers that retain the result. Precondition: Temperature > 0 — the
+// greedy one-hot stays in Dist. Both probability paths define every output lane
+// before the remaining filters read it.
+func (s *Sampler) distInto(dst, logits []float64) []float64 {
+	if !s.fillSmallTopK(dst, logits) {
+		s.fillProbabilities(dst, logits)
+		if s.TopP > 0 && s.TopP < 1 {
+			nucleusTopP(dst, s.TopP)
+		}
 	}
 
 	// min-p: keep tokens with prob ≥ MinP·max-prob (Nguyen et al. 2024, §R63), an
