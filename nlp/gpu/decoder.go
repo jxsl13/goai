@@ -2025,7 +2025,7 @@ func newGemmaDecoder(m *nlp.Gemma, ops backendOps) (*Decoder, error) {
 // split). MLA is the
 // only new attention machinery (recordMLAAttention + rectangular MHARect); the FFN is a per-block
 // dense SwiGLU or the DeepSeekMoE sparse FFN (raw-softmax·routedScale top-k routed experts + an
-// ungated shared expert), dispatched by b.moeRouter. cuda-only (MHARect is cuda-only).
+// ungated shared expert), dispatched by b.moeRouter.
 func newDeepSeekV2Decoder(m *nlp.DeepSeekV2, ops backendOps) (*Decoder, error) {
 	cfg := m.Config
 	if len(m.Blocks) == 0 {
@@ -2043,8 +2043,14 @@ func newDeepSeekV2Decoder(m *nlp.DeepSeekV2, ops backendOps) (*Decoder, error) {
 		}
 	}
 	for _, b := range m.Blocks {
+		if b == nil {
+			return nil, fmt.Errorf("nlp/gpu(%s): DeepSeek-V2 has a missing block", ops.name)
+		}
 		wider(b.Dense)
 		if b.MoE != nil {
+			if b.MoE.Routed == nil || b.MoE.Routed.Router == nil {
+				return nil, fmt.Errorf("nlp/gpu(%s): DeepSeek-V2 has a missing router", ops.name)
+			}
 			hasMoE = true
 			for _, e := range b.MoE.Routed.Experts {
 				wider(e)
@@ -2054,6 +2060,10 @@ func newDeepSeekV2Decoder(m *nlp.DeepSeekV2, ops backendOps) (*Decoder, error) {
 			}
 			if nExperts == 0 {
 				nExperts, topK = len(b.MoE.Routed.Experts), b.MoE.Routed.TopK
+			}
+			if ops.uploadMoEExperts != nil && (nExperts == 0 || len(b.MoE.Routed.Experts) != nExperts ||
+				b.MoE.Routed.TopK != topK || topK < 1 || topK > nExperts || len(b.MoE.Shared) > 1) {
+				return nil, fmt.Errorf("nlp/gpu(%s): unsupported DeepSeek-V2 resident expert geometry", ops.name)
 			}
 		}
 	}
@@ -2098,7 +2108,7 @@ func newDeepSeekV2Decoder(m *nlp.DeepSeekV2, ops backendOps) (*Decoder, error) {
 	d.mlaInv = mk(mlaInv)
 
 	//perfscan:ignore PS3032 newDeepSeekV2Decoder block-upload, one-time model build
-	for _, b := range m.Blocks {
+	for layer, b := range m.Blocks {
 		gb := block{
 			wqA: lin(b.WqA), wqB: lin(b.WqB), wkvA: lin(b.WkvA), wkvB: lin(b.WkvB), wo: lin(b.Wo),
 			gAttn: mk(flat1D(b.InputNorm.Gamma)).b, gFFN: mk(flat1D(b.PostAttnNorm.Gamma)).b,
@@ -2109,13 +2119,23 @@ func newDeepSeekV2Decoder(m *nlp.DeepSeekV2, ops backendOps) (*Decoder, error) {
 		if b.Dense != nil { // dense SwiGLU FFN
 			gb.wG, gb.wU, gb.wD = lin(b.Dense.Wgate), lin(b.Dense.Wup), lin(b.Dense.Wdown)
 		} else { // DeepSeekMoE: routed top-k experts + ungated shared expert(s)
-			experts := make([]moeFFN, len(b.MoE.Routed.Experts))
-			for i, ex := range b.MoE.Routed.Experts {
-				wgu, wg, wu := gateUp(ex.Wgate, ex.Wup)
-				experts[i] = moeFFN{wGU: wgu, wG: wg, wU: wu, wD: lin(ex.Wdown)}
+			gb.moeRouter = d.f32Lin(mk)(b.MoE.Routed.Router.W)
+			if ops.uploadMoEExperts != nil {
+				bank, uploadErr := d.uploadQ8Experts(layer, b.MoE.Routed.Experts)
+				if uploadErr != nil {
+					d.Release()
+					return nil, uploadErr
+				}
+				gb.moeBank = bank
+				d.residentMoE = true
+			} else {
+				gb.moeExperts = make([]moeFFN, len(b.MoE.Routed.Experts))
+				for i, ex := range b.MoE.Routed.Experts {
+					wgu, wg, wu := gateUp(ex.Wgate, ex.Wup)
+					gb.moeExperts[i] = moeFFN{wGU: wgu, wG: wg, wU: wu, wD: lin(ex.Wdown)}
+				}
 			}
-			gb.moeRouter, gb.moeExperts = d.f32Lin(mk)(b.MoE.Routed.Router.W), experts // router stays f32 (routing is selection-sensitive)
-			if len(b.MoE.Shared) > 0 {                                                 // realized as a single fused SwiGLU; ungated (moeSharedGate nil)
+			if len(b.MoE.Shared) > 0 { // realized as a single fused SwiGLU; ungated (moeSharedGate nil)
 				s := b.MoE.Shared[0]
 				gb.moeShared = moeFFN{wG: lin(s.Wgate), wU: lin(s.Wup), wD: lin(s.Wdown)}
 				gb.moeSharedWidth = s.Wgate.Shape()[1]

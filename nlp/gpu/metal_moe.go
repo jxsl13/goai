@@ -36,17 +36,53 @@ func NewQwen2MoEMetal(m *nlp.Qwen2MoE) (*Decoder, error) {
 	return newQwen2MoEDecoder(m, ops)
 }
 
+// NewDeepSeekV2Metal prepares a low-rank-query DeepSeek-V2 model for Metal.
+// Rectangular attention and the reconstructed KV cache use float32. Routed
+// experts are packed as Q8_0 and only the selected experts are read on the GPU.
+func NewDeepSeekV2Metal(m *nlp.DeepSeekV2) (*Decoder, error) {
+	if m == nil || m.Config.QLoraRank <= 0 || m.Config.KVLoraRank <= 0 {
+		return nil, fmt.Errorf("nlp/gpu: DeepSeek-V2 Metal requires low-rank query and KV projections")
+	}
+	dev, err := metalFactory()
+	if err != nil {
+		return nil, err
+	}
+	ops := newMetalDecoderOps(dev)
+	for _, b := range m.Blocks {
+		if b == nil {
+			return nil, fmt.Errorf("nlp/gpu: DeepSeek-V2 has a missing block")
+		}
+		if b.MoE == nil {
+			continue
+		}
+		factory, ok := dev.(gpudecode.MoEFactory)
+		if !ok {
+			return nil, fmt.Errorf("nlp/gpu: Metal driver has no resident MoE upload")
+		}
+		ops.uploadMoEExperts = func(_ int, weights []gpudecode.MoEExpert, width, hidden int, gateType, downType uint32) (qweight, error) {
+			return factory.UploadDecodeMoEExperts(weights, width, hidden, gateType, downType)
+		}
+		break
+	}
+	return newDeepSeekV2Decoder(m, ops)
+}
+
 func (d *Decoder) uploadQ8Experts(layer int, experts []*nn.SwiGLU) (qweight, error) {
-	if len(experts) != d.nExperts {
+	if len(experts) == 0 || len(experts) != d.nExperts {
 		return nil, fmt.Errorf("nlp/gpu(%s): layer %d expert count does not match router geometry", d.ops.name, layer)
 	}
+	first := experts[0]
+	if first == nil || first.Wgate == nil || len(first.Wgate.Shape()) != 2 {
+		return nil, fmt.Errorf("nlp/gpu(%s): layer %d has no expert gate", d.ops.name, layer)
+	}
+	hidden := first.Wgate.Shape()[1]
 	weights := make([]gpudecode.MoEExpert, len(experts))
 	for i, expert := range experts {
 		if expert == nil {
 			return nil, fmt.Errorf("nlp/gpu(%s): layer %d missing expert %d", d.ops.name, layer, i)
 		}
 		encoded := [...]*[]byte{&weights[i].Gate, &weights[i].Up, &weights[i].Down}
-		want := [...]tensor.Shape{{d.d, d.hidden}, {d.d, d.hidden}, {d.hidden, d.d}}
+		want := [...]tensor.Shape{{d.d, hidden}, {d.d, hidden}, {hidden, d.d}}
 		for part, w := range [...]*tensor.Tensor{expert.Wgate, expert.Wup, expert.Wdown} {
 			if w == nil || !slices.Equal(w.Shape(), want[part]) {
 				return nil, fmt.Errorf("nlp/gpu(%s): layer %d expert %d projection %d has invalid dimensions", d.ops.name, layer, i, part)
@@ -62,7 +98,7 @@ func (d *Decoder) uploadQ8Experts(layer int, experts []*nn.SwiGLU) (qweight, err
 			*encoded[part] = data
 		}
 	}
-	bank, err := d.ops.uploadMoEExperts(layer, weights, d.d, d.hidden, uint32(gguf.Q8_0), uint32(gguf.Q8_0))
+	bank, err := d.ops.uploadMoEExperts(layer, weights, d.d, hidden, uint32(gguf.Q8_0), uint32(gguf.Q8_0))
 	if err != nil {
 		return nil, err
 	}

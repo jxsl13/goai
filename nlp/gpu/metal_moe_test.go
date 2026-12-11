@@ -14,6 +14,7 @@ import (
 	"github.com/jxsl13/goai/backend/metal"
 	_ "github.com/jxsl13/goai/backend/ref"
 	"github.com/jxsl13/goai/format/gguf"
+	"github.com/jxsl13/goai/format/safetensors"
 	"github.com/jxsl13/goai/nlp"
 	"github.com/jxsl13/goai/nn"
 	"github.com/jxsl13/goai/tensor"
@@ -462,4 +463,79 @@ func testQuantMoEMetalMappedGGUF(t *testing.T, qwen3 bool, experts, topK int) {
 			}
 		}
 	}
+}
+
+func TestDeepSeekV2MetalResidentExperts(t *testing.T) {
+	if !metal.Available() || !strings.HasPrefix(metal.DeviceName(), "Apple") {
+		t.Skip("requires Apple Metal")
+	}
+	tensors, _, err := safetensors.LoadFile("../testdata/deepseekv2moe_hf.safetensors")
+	if err != nil {
+		t.Fatal(err)
+	}
+	model, err := nlp.DeepSeekV2FromHF(tensors, nlp.DeepSeekV2Config{
+		Heads: 4, QLoraRank: 24, KVLoraRank: 16,
+		QKNope: 16, QKRope: 8, VHead: 16,
+		Eps: 1e-6, RopeBase: 10000, Ctx: 32,
+		FirstKDense: 1, NRoutedExperts: 4, NSharedExperts: 1,
+		TopK: 2, MoEHidden: 32, RoutedScale: 1.0,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoder, err := NewDeepSeekV2Metal(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer decoder.Release()
+	if !decoder.residentMoE || decoder.blocks[0].moeBank != nil || decoder.blocks[1].moeBank == nil {
+		t.Fatal("expected a dense first block and a resident expert bank in the second block")
+	}
+
+	prompt := []int{3, 7, 1, 9, 4}
+	const nextToken = 11
+	all := append(slices.Clone(prompt), nextToken)
+	ref, err := model.Forward(backend.NewContext().WithBackend(backend.Reference()), all)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefill, err := decoder.StepN(prompt, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var next []float32
+	if metal.RecorderProfilingAvailable() {
+		var profile backend.RecorderProfile
+		next, profile, err = decoder.ProfileMetalStep(nextToken, len(prompt), 128)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, label := range []string{"mha.rect", "moe.route", "moe.gate_up", "moe.down", "moe.combine"} {
+			if !slices.ContainsFunc(profile.Events, func(event backend.RecorderProfileEvent) bool {
+				return event.Label == label
+			}) {
+				t.Fatalf("missing Metal dispatch %s: %v", label, profile.Events)
+			}
+		}
+	} else {
+		next, err = decoder.Step(nextToken, len(prompt))
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(prefill)+len(next) != ref.Numel() {
+		t.Fatalf("Metal returned %d logits, want %d", len(prefill)+len(next), ref.Numel())
+	}
+	var errorSquared, normSquared float64
+	for i, value := range append(prefill, next...) {
+		want := ref.AtF64(i/model.Config.Vocab, i%model.Config.Vocab)
+		delta := float64(value) - want
+		errorSquared += delta * delta
+		normSquared += want * want
+	}
+	relative := math.Sqrt(errorSquared / normSquared)
+	if !(relative < .015) {
+		t.Fatalf("Metal DeepSeek-V2 relative L2 error against the CPU: %g", relative)
+	}
+	t.Logf("DeepSeek-V2 prefill and decode relative L2 error: %.6g", relative)
 }
