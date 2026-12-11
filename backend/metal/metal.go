@@ -4960,8 +4960,7 @@ func SetRoPEF16KVAppend(on bool) bool {
 }
 
 // RoPEF16KVAppend rotates one contiguous Q/K row in place and appends the rotated K plus V row to
-// binary16 caches. It is deliberately limited to the dk=64 full-RoPE decode geometry served by the
-// Metal f16-KV attention path.
+// binary16 caches. It supports full-RoPE heads with 64, 96, 128, or 256 features.
 func (r *Recorder) RoPEF16KVAppend(
 	q, k, v, inv, kCache, vCache *DeviceBuffer,
 	headsQ, headsK, hd, half, pos, cacheOff int, posDiv float32,
@@ -4972,7 +4971,7 @@ func (r *Recorder) RoPEF16KVAppend(
 			q.bytes, k.bytes, v.bytes, inv.bytes, kCache.bytes, vCache.bytes)
 	}
 	qDim, kvDim := headsQ*hd, headsK*hd
-	if headsQ < 1 || headsK < 1 || headsQ%headsK != 0 || hd != 64 || half != hd/2 ||
+	if headsQ < 1 || headsK < 1 || headsQ%headsK != 0 || !compactKVHead(hd) || half != hd/2 ||
 		pos < 0 || cacheOff < 0 || posDiv == 0 || q.n < qDim || k.n < kvDim || v.n < kvDim ||
 		inv.n < half || kCache.n < cacheOff+kvDim || vCache.n < cacheOff+kvDim {
 		return fmt.Errorf("metal: Recorder RoPE/f16-KV append shape mismatch: q/k/v=%d/%d/%d inv=%d caches=%d/%d heads=%d/%d hd=%d half=%d pos=%d off=%d",
@@ -4999,7 +4998,7 @@ func (r *Recorder) RoPEPairF16KVAppend(
 			qkv.bytes, inv.bytes, kCache.bytes, vCache.bytes)
 	}
 	qDim, kvDim := headsQ*hd, headsK*hd
-	if stride < 1 || headsQ < 1 || headsK < 1 || headsQ%headsK != 0 || hd != 64 ||
+	if stride < 1 || headsQ < 1 || headsK < 1 || headsQ%headsK != 0 || !compactKVHead(hd) ||
 		half != hd/2 || vDim != kvDim || offQ < 0 || offK < 0 || vOff < 0 || pos < 0 ||
 		cacheOff < 0 || posDiv == 0 || qkv.n < stride || inv.n < half ||
 		offQ+qDim > stride || offK+kvDim > stride || vOff+vDim > stride ||

@@ -44,15 +44,13 @@ type ropeF16KVAppendResult struct {
 	vCache       []uint16
 }
 
-func runRoPEF16KVAppend(t *testing.T, fused bool, pos int, q, k, v, inv []float32) ropeF16KVAppendResult {
+func runRoPEF16KVAppend(t *testing.T, fused bool, pos, hd int, q, k, v, inv []float32) ropeF16KVAppendResult {
 	t.Helper()
 	const (
 		headsQ = 32
 		headsK = 4
-		hd     = 64
-		half   = hd / 2
-		kvDim  = headsK * hd
 	)
+	half, kvDim := hd/2, headsK*hd
 	if len(q) != headsQ*hd || len(k) != kvDim || len(v) != kvDim || len(inv) != half {
 		t.Fatal("invalid RoPE/f16-KV append fixture")
 	}
@@ -149,9 +147,17 @@ func TestRoPEF16KVAppendExactParityAndCacheBounds(t *testing.T) {
 	if !Available() {
 		t.Skip("Metal unavailable")
 	}
-	q := make([]float32, f16KVDim)
-	k, v := make([]float32, f16KVWidth), make([]float32, f16KVWidth)
-	inv := make([]float32, f16KVDK/2)
+	for _, hd := range []int{64, 96, 128, 256} {
+		t.Run(fmt.Sprint(hd), func(t *testing.T) { checkRoPEF16KVAppend(t, hd) })
+	}
+}
+
+func checkRoPEF16KVAppend(t *testing.T, hd int) {
+	t.Helper()
+	qDim, kvDim := f16KVHeads*hd, f16KVKVHeads*hd
+	q := make([]float32, qDim)
+	k, v := make([]float32, kvDim), make([]float32, kvDim)
+	inv := make([]float32, hd/2)
 	for i := range q {
 		q[i] = float32(math.Sin(float64(i+3) * 0.013))
 	}
@@ -160,15 +166,15 @@ func TestRoPEF16KVAppendExactParityAndCacheBounds(t *testing.T) {
 		v[i] = float32(math.Sin(float64(i+7) * 0.023))
 	}
 	for i := range inv {
-		inv[i] = float32(math.Pow(10000, -2*float64(i)/f16KVDK))
+		inv[i] = float32(math.Pow(10000, -2*float64(i)/float64(hd)))
 	}
 	// Exercise nonfinite propagation without reflect.DeepEqual's NaN semantics hiding bit drift.
 	q[17], k[41], v[73] = float32(math.Inf(1)), float32(math.Inf(-1)), math.Float32frombits(0x7fc12345)
 
 	for _, pos := range []int{0, 1, 127} {
 		t.Run(fmt.Sprintf("pos%d", pos), func(t *testing.T) {
-			control := runRoPEF16KVAppend(t, false, pos, q, k, v, inv)
-			candidate := runRoPEF16KVAppend(t, true, pos, q, k, v, inv)
+			control := runRoPEF16KVAppend(t, false, pos, hd, q, k, v, inv)
+			candidate := runRoPEF16KVAppend(t, true, pos, hd, q, k, v, inv)
 			if !f32BitsEqual(candidate.q, control.q) || !f32BitsEqual(candidate.k, control.k) {
 				t.Fatal("fused Q/K float32 state differs bitwise from the three-dispatch control")
 			}
@@ -178,7 +184,7 @@ func TestRoPEF16KVAppendExactParityAndCacheBounds(t *testing.T) {
 			if !f32BitsEqual(candidate.v, v) || !f32BitsEqual(candidate.inv, inv) {
 				t.Fatal("fused append mutated V or inverse-frequency input")
 			}
-			lo, hi := pos*f16KVWidth, (pos+1)*f16KVWidth
+			lo, hi := pos*kvDim, (pos+1)*kvDim
 			for i := range candidate.kCache {
 				if i >= lo && i < hi {
 					continue
@@ -191,17 +197,15 @@ func TestRoPEF16KVAppendExactParityAndCacheBounds(t *testing.T) {
 	}
 }
 
-func runRoPEPairF16KVAppend(t *testing.T, fused bool, pos int, qkv, inv []float32,
+func runRoPEPairF16KVAppend(t *testing.T, fused bool, pos, hd int, qkv, inv []float32,
 	stride, offQ, offK, vOff int,
 ) ropeF16KVAppendResult {
 	t.Helper()
 	const (
 		headsQ = f16KVHeads
 		headsK = f16KVKVHeads
-		hd     = f16KVDK
-		half   = hd / 2
-		kvDim  = f16KVWidth
 	)
+	half, kvDim := hd/2, headsK*hd
 	mustF32 := func(data []float32) *DeviceBuffer {
 		b, err := NewDeviceBufferF32(data)
 		if err != nil {
@@ -274,24 +278,30 @@ func TestRoPEPairF16KVAppendExactParityAndCacheBounds(t *testing.T) {
 	if !Available() {
 		t.Skip("Metal unavailable")
 	}
-	const (
-		offQ   = 5
-		offK   = offQ + f16KVDim + 3
-		vOff   = offK + f16KVWidth + 5
-		stride = vOff + f16KVWidth + 7
-	)
-	qkv, inv := make([]float32, stride), make([]float32, f16KVDK/2)
+	for _, hd := range []int{64, 96, 128, 256} {
+		t.Run(fmt.Sprint(hd), func(t *testing.T) { checkRoPEPairF16KVAppend(t, hd) })
+	}
+}
+
+func checkRoPEPairF16KVAppend(t *testing.T, hd int) {
+	t.Helper()
+	qDim, kvDim := f16KVHeads*hd, f16KVKVHeads*hd
+	const offQ = 5
+	offK := offQ + qDim + 3
+	vOff := offK + kvDim + 5
+	stride := vOff + kvDim + 7
+	qkv, inv := make([]float32, stride), make([]float32, hd/2)
 	for i := range qkv {
 		qkv[i] = float32(math.Sin(float64(i+11) * 0.017))
 	}
 	for i := range inv {
-		inv[i] = float32(math.Pow(10000, -2*float64(i)/f16KVDK))
+		inv[i] = float32(math.Pow(10000, -2*float64(i)/float64(hd)))
 	}
 	qkv[offQ+17], qkv[offK+41], qkv[vOff+73] = float32(math.Inf(1)), float32(math.Inf(-1)), math.Float32frombits(0x7fc12345)
 	for _, pos := range []int{0, 1, 127} {
 		t.Run(fmt.Sprintf("pos%d", pos), func(t *testing.T) {
-			control := runRoPEPairF16KVAppend(t, false, pos, qkv, inv, stride, offQ, offK, vOff)
-			candidate := runRoPEPairF16KVAppend(t, true, pos, qkv, inv, stride, offQ, offK, vOff)
+			control := runRoPEPairF16KVAppend(t, false, pos, hd, qkv, inv, stride, offQ, offK, vOff)
+			candidate := runRoPEPairF16KVAppend(t, true, pos, hd, qkv, inv, stride, offQ, offK, vOff)
 			if !f32BitsEqual(candidate.q, control.q) {
 				t.Fatal("grouped fused QKV float32 state differs bitwise from control")
 			}
@@ -301,7 +311,7 @@ func TestRoPEPairF16KVAppendExactParityAndCacheBounds(t *testing.T) {
 			if !f32BitsEqual(candidate.inv, inv) {
 				t.Fatal("grouped fusion mutated inverse-frequency input")
 			}
-			lo, hi := pos*f16KVWidth, (pos+1)*f16KVWidth
+			lo, hi := pos*kvDim, (pos+1)*kvDim
 			for i := range candidate.kCache {
 				if i >= lo && i < hi {
 					continue
