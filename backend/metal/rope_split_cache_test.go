@@ -13,7 +13,7 @@ func TestRoPEPairSplitF16KV(t *testing.T) {
 	if !Available() {
 		t.Skip("requires Metal")
 	}
-	for _, hd := range []int{8, 64} {
+	for _, hd := range []int{8, 64, 96, 128, 256} {
 		t.Run(fmt.Sprint(hd), func(t *testing.T) {
 			alloc := func(data []float32) *DeviceBuffer {
 				t.Helper()

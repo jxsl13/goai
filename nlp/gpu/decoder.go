@@ -3875,7 +3875,7 @@ func (d *Decoder) stepNInto(tokens []int, pos int, lastOnly bool, out []float32)
 			// Float32 attention can read its cache directly. Initial f16 prefill
 			// also needs contiguous float32 K/V alongside the rounded cache.
 			needsContiguousKV := d.kvStorage != kvF32 && pos == 0
-			if sr, ok := r.(ropePairSplitRecorder); ok && d.kvStorage != kvQ8 && (d.kvStorage == kvF32 || mixedQKV || needsContiguousKV) && !d.noRope && d.rotaryDim == d.dk && d.dk%2 == 0 {
+			if sr, ok := r.(ropePairSplitRecorder); ok && d.kvStorage != kvQ8 && !d.noRope && d.rotaryDim == d.dk && d.dk%2 == 0 {
 				if d.kvStorage == kvF16 {
 					e = firstErr(e, sr.RoPEPairSplitF16KV(d.qkv.b, d.dinv.b, d.q.b, d.k.b, d.v_.b, b.kC, b.vC,
 						k, stride, H, 0, KVH, D, dk, d.half, D+kvDim, kvDim, pos, pos*kvDim, d.posDiv))
