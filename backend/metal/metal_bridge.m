@@ -9550,16 +9550,23 @@ int mtl_recorder_pack_q8_kv(void *rec, void *kSrc, void *vSrc, void *kDst, void 
     return 0;
 }
 
-static id<MTLComputePipelineState> compact_half_pair_pipeline(void) {
+static id<MTLComputePipelineState> compact_half_pair_pipeline(uint16_t dk) {
     if (!ensure_compact_kv_library()) return nil;
-    static dispatch_once_t init;
-    static id<MTLComputePipelineState> pipe;
-    dispatch_once(&init, ^{
-        if (![gDevice.name hasPrefix:@"Apple M2"]) return;
-        id<MTLFunction> fn = [compactKVLibrary newFunctionWithName:@"mha_compact_half_pair128"];
-        if (fn) pipe = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    static dispatch_once_t init[2];
+    static id<MTLComputePipelineState> pipes[2];
+    int config = dk == 128 ? 0 : 1;
+    dispatch_once(&init[config], ^{
+        NSString *device = gDevice.name;
+        if (dk == 128 ? ![device hasPrefix:@"Apple M2"] : ![device isEqualToString:@"Apple M2 Pro"]) return;
+        MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
+        [values setConstantValue:&dk type:MTLDataTypeUShort atIndex:0];
+        id<MTLFunction> fn = [compactKVLibrary newFunctionWithName:@"mha_compact_half_pair"
+                                                     constantValues:values error:NULL];
+        if (fn) pipes[config] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
-    return pipe.threadExecutionWidth == 32 && pipe.maxTotalThreadsPerThreadgroup >= 512 ? pipe : nil;
+    id<MTLComputePipelineState> pipe = pipes[config];
+    NSUInteger minThreads = dk == 128 ? 512 : 256;
+    return pipe.threadExecutionWidth == 32 && pipe.maxTotalThreadsPerThreadgroup >= minThreads ? pipe : nil;
 }
 
 static int record_compact_kv_attention(void *rec, void *query, void *keys, void *vals, void *out,
@@ -9570,8 +9577,11 @@ static int record_compact_kv_attention(void *rec, void *query, void *keys, void 
         encode_m2_flash_mm(rec, query, keys, vals, out, sq, sk, heads, kvHeads, causal, scale,
                            false, !byteCache, dk, (uint32_t)values)) return 0;
     id<MTLComputePipelineState> pipe = nil;
-    if (sq <= 16 && dk == 128 && !byteCache && heads >= 32 && (heads / kvHeads)%2 == 0 && sk >= 512) {
-        pipe = compact_half_pair_pipeline();
+    bool pair128 = dk == 128 && heads >= 32;
+    // Wide pairs need enough query groups to keep the M2 Pro GPU occupied.
+    bool pair256 = dk == 256 && heads >= 16 && sq >= 2 && (heads >= 32 || sq >= 4);
+    if (sq <= 16 && (pair128 || pair256) && !byteCache && (heads / kvHeads)%2 == 0 && sk >= 512) {
+        pipe = compact_half_pair_pipeline(dk);
     }
     size_t reuse = pipe ? 2 : 1;
     if (!pipe) pipe = compact_kv_pipeline(dk, byteCache);

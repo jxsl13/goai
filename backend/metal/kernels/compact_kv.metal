@@ -220,16 +220,15 @@ kernel void mha_compact_kv(device const float *q [[buffer(0)]],
 }
 
 // A lane keeps independent softmax state for two query heads while loading one cache slice.
-kernel void mha_compact_half_pair128(device const float *q [[buffer(0)]],
-    device const half *k [[buffer(1)]], device const half *v [[buffer(2)]],
-    device float *out [[buffer(3)]], constant KVAttention &p [[buffer(4)]],
-    threadgroup float *scratch [[threadgroup(0)]], uint2 group [[threadgroup_position_in_grid]],
-    ushort lane [[thread_index_in_simdgroup]], ushort chunk [[simdgroup_index_in_threadgroup]]) {
-    constexpr uint dim = 128;
+template<ushort Dim>
+inline void compact_half_pair(device const float *q, device const half *k, device const half *v,
+    device float *out, constant KVAttention &p, threadgroup float *scratch,
+    uint2 group, ushort lane, ushort chunk) {
+    constexpr ushort lanesPerKey = Dim / 16;
     uint firstHead = group.x * 2;
-    uint queryRow = (group.y * p.heads + firstHead) * dim;
+    uint queryRow = (group.y * p.heads + firstHead) * Dim;
     uint kvHead = firstHead / (p.heads / p.kvHeads);
-    uint feature = (lane % 8) * 16;
+    uint feature = (lane % lanesPerKey) * 16;
     uint per = (p.keys + p.chunks - 1) / p.chunks;
     uint start = chunk * per;
     uint keyLimit = compact_key_limit(p, group.y);
@@ -237,7 +236,7 @@ kernel void mha_compact_half_pair128(device const float *q [[buffer(0)]],
     float4 query[2][4];
     #pragma clang loop unroll(full)
     for (ushort head = 0; head < 2; head++) {
-        device const float *src = q + queryRow + head * dim + feature;
+        device const float *src = q + queryRow + head * Dim + feature;
         #pragma clang loop unroll(full)
         for (ushort i = 0; i < 4; i++) {
             query[head][i] = float4(src[4*i], src[4*i+1], src[4*i+2], src[4*i+3]);
@@ -245,8 +244,8 @@ kernel void mha_compact_half_pair128(device const float *q [[buffer(0)]],
     }
     float peak[2] = {-INFINITY, -INFINITY}, mass[2] = {};
     float4 sums[2][4] = {};
-    for (uint key = start + lane / 8; key < end; key += 4) {
-        uint at = (key * p.kvHeads + kvHead) * dim + feature;
+    for (uint key = start + lane / lanesPerKey; key < end; key += 32 / lanesPerKey) {
+        uint at = (key * p.kvHeads + kvHead) * Dim + feature;
         device const half4 *keys = (device const half4 *)(k + at);
         device const half4 *vals = (device const half4 *)(v + at);
         float4 k0 = float4(keys[0]), k1 = float4(keys[1]);
@@ -257,7 +256,7 @@ kernel void mha_compact_half_pair128(device const float *q [[buffer(0)]],
             float score = dot(query[head][0], k0) + dot(query[head][1], k1) +
                           dot(query[head][2], k2) + dot(query[head][3], k3);
             #pragma clang loop unroll(full)
-            for (ushort offset = 1; offset < 8; offset <<= 1)
+            for (ushort offset = 1; offset < lanesPerKey; offset <<= 1)
                 score += simd_shuffle_xor(score, offset);
             score *= p.scale;
             float maximum = max(peak[head], score);
@@ -268,14 +267,23 @@ kernel void mha_compact_half_pair128(device const float *q [[buffer(0)]],
             peak[head] = maximum;
         }
     }
-    threadgroup PartialAttention<128> *partials = (threadgroup PartialAttention<128> *)scratch;
+    threadgroup PartialAttention<Dim> *partials = (threadgroup PartialAttention<Dim> *)scratch;
     #pragma clang loop unroll(full)
     for (ushort head = 0; head < 2; head++) {
-        publish_compact_partial<128, 8>(partials[chunk*2+head], peak[head], mass[head], sums[head], lane);
+        publish_compact_partial<Dim, lanesPerKey>(partials[chunk*2+head], peak[head], mass[head], sums[head], lane);
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     if (chunk == 0) {
-        merge_compact_attention<128, 2>(out, p, partials, queryRow, lane);
-        merge_compact_attention<128, 2>(out, p, partials+1, queryRow + dim, lane);
+        merge_compact_attention<Dim, 2>(out, p, partials, queryRow, lane);
+        merge_compact_attention<Dim, 2>(out, p, partials+1, queryRow + Dim, lane);
     }
+}
+
+kernel void mha_compact_half_pair(device const float *q [[buffer(0)]],
+    device const half *k [[buffer(1)]], device const half *v [[buffer(2)]],
+    device float *out [[buffer(3)]], constant KVAttention &p [[buffer(4)]],
+    threadgroup float *scratch [[threadgroup(0)]], uint2 group [[threadgroup_position_in_grid]],
+    ushort lane [[thread_index_in_simdgroup]], ushort chunk [[simdgroup_index_in_threadgroup]]) {
+    if (cacheHead == 128) compact_half_pair<128>(q, k, v, out, p, scratch, group, lane, chunk);
+    else compact_half_pair<256>(q, k, v, out, p, scratch, group, lane, chunk);
 }
