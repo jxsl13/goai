@@ -2,36 +2,21 @@
 
 package gguf
 
-import (
-	"encoding/binary"
+import "github.com/jxsl13/goai/internal/half"
 
-	"github.com/jxsl13/goai/internal/half"
-)
-
-// dequantQ4KBlockNeon decodes one 144-byte Q4_K super-block into 256 f32
-// values. coeff holds {stepLow, offsetLow, stepHigh, offsetHigh} for each of
-// the four packed 64-value pairs.
+// dequantQ4KBlocksNeon decodes a run of complete Q4_K blocks into float32.
 //
 //go:noescape
-func dequantQ4KBlockNeon(dst *float32, qs *byte, coeff *float32, indexes *byte)
+func dequantQ4KBlocksNeon(dst *float32, raw *byte, f16 *float32, indexes *byte, blocks int)
 
 func dequantQ4_KIntoArch(dst []float32, raw []byte) {
-	var coeff [16]float32
-	for sb := 0; sb*qkK < len(dst); sb++ {
-		blk := raw[sb*q4kBlockSize : (sb+1)*q4kBlockSize]
-		d := half.WidenF16(binary.LittleEndian.Uint16(blk[0:]))
-		dmin := half.WidenF16(binary.LittleEndian.Uint16(blk[2:]))
-		scales := blk[4:16]
-		for pair := range 4 {
-			is := pair * 2
-			sc1, m1 := getScaleMinK4(is, scales)
-			sc2, m2 := getScaleMinK4(is+1, scales)
-			ci := pair * 4
-			coeff[ci+0] = d * float32(sc1)
-			coeff[ci+1] = dmin * float32(m1)
-			coeff[ci+2] = d * float32(sc2)
-			coeff[ci+3] = dmin * float32(m2)
-		}
-		dequantQ4KBlockNeon(&dst[sb*qkK], &blk[16], &coeff[0], &qKByteToF32Indexes[0])
+	if len(dst) == 0 {
+		return
 	}
+	if len(dst)%qkK != 0 {
+		panic("gguf: Q4_K output length must be a multiple of 256")
+	}
+	blocks := len(dst) / qkK
+	_ = raw[blocks*q4kBlockSize-1]
+	dequantQ4KBlocksNeon(&dst[0], &raw[0], half.F16TableBase(), &qKByteToF32Indexes[0], blocks)
 }
