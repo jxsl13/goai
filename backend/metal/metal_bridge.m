@@ -7335,13 +7335,14 @@ static NSString* const kQMatMulQ4KSource =
      "  }\n"
      "  O[mi*N+ni]=acc;\n"
      "}\n"
+     "template<bool packed512=false>\n"
      "inline float2 q4k_dot_rows(device const float* y, device const uchar* W,\n"
      "                            int K, int N, int firstRow, ushort lane) {\n"
      "  constexpr short rowsPerSimd=2;\n"
      "  constexpr ushort mask1=0x3f3f, mask2=0x0f0f, mask3=0xc0c0;\n"
      "  if (firstRow>=N) return float2(0);\n"
-     "  int nb=K/256, rowBytes=nb*144;\n"
-     "  short ix=lane/8, it=lane%8, iq=it/4, ir=it%4;\n"
+     "  int nb=packed512 ? 2 : K/256, rowBytes=nb*144;\n"
+     "  short ix=(packed512 ? lane%16 : lane)/8, it=lane%8, iq=it/4, ir=it%4;\n"
      "  device const block_q4_K* weights=(device const block_q4_K*)(W+firstRow*rowBytes);\n"
      "  device const float* y4=y+ix*256+64*iq+8*ir;\n"
      "  float yl[16], yh[16], sums[rowsPerSimd]={0.0f,0.0f}; ushort sc16[4];\n"
@@ -7369,7 +7370,26 @@ static NSString* const kQMatMulQ4KSource =
      "    }\n"
      "    y4+=4*256;\n"
      "  }\n"
+     // Each half uses the same ascending shuffle tree as simd_sum on M2.
+     "  if(packed512) {\n"
+     "    float2 sum=float2(sums[0],sums[1]);\n"
+     "    for(ushort mask=1;mask<16;mask*=2) sum+=simd_shuffle_xor(sum,mask);\n"
+     "    return sum;\n"
+     "  }\n"
      "  return float2(simd_sum(sums[0]),simd_sum(sums[1]));\n"
+     "}\n"
+     // Two Q4_K superblocks need sixteen lanes. Each half computes two
+     // output channels, so a group of two SIMD groups writes eight channels.
+     "kernel void qmatmul_q4k_down512(device const float* X [[buffer(0)]],\n"
+     "    device const uchar* W [[buffer(1)]], device float* O [[buffer(3)]],\n"
+     "    device const uint* expert [[buffer(4)]], constant uint* P [[buffer(5)]],\n"
+     "    uint2 group [[threadgroup_position_in_grid]], ushort lane [[thread_index_in_simdgroup]],\n"
+     "    ushort simd [[simdgroup_index_in_threadgroup]]) {\n"
+     "  uint N=P[1], slot=group.y, col=8*group.x+4*simd+2*(lane/16);\n"
+     "  constexpr uint K=512;\n"
+     "  ulong stride=ulong(N)*2*144;\n"
+     "  float2 sum=q4k_dot_rows<true>(X+ulong(slot)*K,W+stride*expert[slot],K,N,col,lane);\n"
+     "  if(lane%16==0) { O[ulong(slot)*N+col]=sum.x; O[ulong(slot)*N+col+1]=sum.y; }\n"
      "}\n"
      "kernel void qmatmul_q4k_cooperative(device const float* X [[buffer(0)]],\n"
      "    device const uchar* W [[buffer(1)]], device float* O [[buffer(2)]],\n"
@@ -7784,8 +7804,21 @@ static id<MTLComputePipelineState> moe_indexed_pipeline(int qt) {
     return pipelines[kind];
 }
 
-static id<MTLComputePipelineState> moe_down_pipeline(int qt, int hidden) {
+static id<MTLComputePipelineState> moe_down_pipeline(int qt, int hidden, uint32_t *columns) {
     id<MTLComputePipelineState> indexed = moe_indexed_pipeline(qt);
+    *columns = 4;
+    if (qt == 12 && hidden == 512 && indexed && [gDevice.name hasPrefix:@"Apple M2"]) {
+        static dispatch_once_t init512;
+        static id<MTLComputePipelineState> down512;
+        dispatch_once(&init512, ^{
+            id<MTLFunction> fn = [gQMatMulQ4KLibrary newFunctionWithName:@"qmatmul_q4k_down512"];
+            if (fn) down512 = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+        });
+        if (down512.threadExecutionWidth == 32 && down512.maxTotalThreadsPerThreadgroup >= 64) {
+            *columns = 8;
+            return down512;
+        }
+    }
     if (qt != 14 || hidden != 768) return indexed;
     static dispatch_once_t init;
     static id<MTLComputePipelineState> pipe;
@@ -7800,7 +7833,8 @@ static id<MTLComputePipelineState> moe_down_pipeline(int qt, int hidden) {
 int mtl_resident_moe_available(int gateType, int downType, int hidden) {
     if (!ensure_resident_moe()) return 0;
     id<MTLComputePipelineState> gate = moe_indexed_pipeline(gateType);
-    id<MTLComputePipelineState> down = moe_down_pipeline(downType, hidden);
+    uint32_t columns;
+    id<MTLComputePipelineState> down = moe_down_pipeline(downType, hidden, &columns);
     return gate.threadExecutionWidth == 32 && gate.maxTotalThreadsPerThreadgroup >= 64 &&
            down.threadExecutionWidth == 32 && down.maxTotalThreadsPerThreadgroup >= 64;
 }
@@ -7813,7 +7847,7 @@ static void encode_indexed_experts(void *rec, id<MTLComputePipelineState> pipe,
                                    id<MTLBuffer> up, NSUInteger upOff,
                                    id<MTLBuffer> dst, NSUInteger dstOff,
                                    id<MTLBuffer> scratch, NSUInteger slots,
-                                   uint32_t k, uint32_t n, uint32_t topK) {
+                                   uint32_t k, uint32_t n, uint32_t topK, uint32_t columns) {
     uint32_t pair = up != nil;
     uint32_t shape[] = {k, n, topK, pair};
     recorder_memory_barrier(rec);
@@ -7825,7 +7859,7 @@ static void encode_indexed_experts(void *rec, id<MTLComputePipelineState> pipe,
     [enc setBuffer:dst offset:dstOff atIndex:3];
     [enc setBuffer:scratch offset:0 atIndex:4];
     [enc setBytes:shape length:sizeof(shape) atIndex:5];
-    [enc dispatchThreadgroups:MTLSizeMake(n*(1+pair)/4, slots, 1)
+    [enc dispatchThreadgroups:MTLSizeMake(n/columns, slots, 1)
         threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
     recorder_end_compute_encoder(rec, enc);
 }
@@ -7912,9 +7946,11 @@ int mtl_recorder_moe_add(void *rec, void *xh, void *logitsH, void *dstH,
     } else {
         encode_indexed_experts(rec, moe_indexed_pipeline(gateType), (__bridge id<MTLBuffer>)xh, 0,
             (__bridge id<MTLBuffer>)gateH, gateOffset, (__bridge id<MTLBuffer>)upH, upOffset,
-            scratch, active, scratch, slots, dim, hidden, topK);
-        encode_indexed_experts(rec, moe_down_pipeline(downType, hidden), scratch, active,
-            (__bridge id<MTLBuffer>)downH, downOffset, nil, 0, scratch, result, scratch, slots, hidden, dim, topK);
+            scratch, active, scratch, slots, dim, hidden, topK, 2);
+        uint32_t columns;
+        id<MTLComputePipelineState> indexedDown = moe_down_pipeline(downType, hidden, &columns);
+        encode_indexed_experts(rec, indexedDown, scratch, active,
+            (__bridge id<MTLBuffer>)downH, downOffset, nil, 0, scratch, result, scratch, slots, hidden, dim, topK, columns);
     }
     recorder_memory_barrier(rec);
     enc = recorder_compute_encoder(rec, @"moe.combine");

@@ -32,7 +32,7 @@ func TestQuantMixtralMetalReportsIndexedDecode(t *testing.T) {
 	defer backend.SetPreference(prev...)
 	const vocab = 128
 	cfg := nlp.MixtralConfig{Vocab: vocab, Ctx: 96, Dim: 256, Heads: 4, KVHeads: 2,
-		Layers: 3, Hidden: 256, Experts: 8, TopK: 2, Eps: 1e-5, RopeBase: 10000}
+		Layers: 3, Hidden: 512, Experts: 8, TopK: 2, Eps: 1e-5, RopeBase: 10000}
 	m, err := nlp.NewMixtral(cfg, 7)
 	if err != nil {
 		t.Fatal(err)
