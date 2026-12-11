@@ -2319,7 +2319,7 @@ static id<MTLComputePipelineState> q8_rows_pipeline(uint16_t rows) {
 }
 
 static id<MTLComputePipelineState> q8_cooperative_pipeline(int M, int K, int N, int* gridRows) {
-    if (gQMatMulQ8RowsLibrary && M >= 1 && M <= 15 && K >= (M == 1 ? 4096 : 1024) && N >= 256) {
+    if (gQMatMulQ8RowsLibrary && M >= 1 && M <= 15 && K >= (M == 1 ? 2048 : 1024) && N >= 256) {
         id<MTLComputePipelineState> pipe = q8_rows_pipeline(M);
         if (pipe) {
             *gridRows = 1;

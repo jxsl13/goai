@@ -23,7 +23,7 @@ func TestMetalQMatMulQ8_0CooperativeMatchesScalar(t *testing.T) {
 	if !metal.Available() {
 		t.Skip("metal device unavailable")
 	}
-	for _, tc := range []struct{ k, n int }{{2048, 7}, {256, 8}, {512, 1}, {4096, 3}, {2048, 64}} {
+	for _, tc := range []struct{ k, n int }{{2048, 7}, {256, 8}, {512, 1}, {4096, 3}, {2048, 64}, {2080, 257}} {
 		x := tensor.New(tensor.F32, tensor.Shape{1, tc.k})
 		for i, value := range qmRand(tc.k, 31) {
 			x.Storage().F32()[i] = float32(value)
