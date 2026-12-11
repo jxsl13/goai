@@ -67,11 +67,11 @@ func (m *DeepSeekV2) DecodeStep(ctx *backend.Context, cache *DeepSeekV2Cache, to
 	cfg := m.Config
 	qkHead := cfg.QKNope + cfg.QKRope // per-head query/key width (rectangular vs value)
 	kvHead := cfg.QKNope + cfg.VHead  // per-head kv_b output width (k_nope + value)
-	rope := backend.RoPEAttrs{Base: cfg.RopeBase, Heads: 1, PosOffset: pos}
+	rope := cfg.RoPEAttrs(pos)
 
 	// Pre-softmax score scale (rank-0 scalar broadcast over [1,tokens]).
 	scaleT := tensor.New(tensor.F64, tensor.Shape{})
-	scaleT.Storage().F64()[0] = cfg.softmaxScale()
+	scaleT.Storage().F64()[0] = cfg.AttentionScale()
 
 	x, err := m.embedOne(token)
 	if err != nil {

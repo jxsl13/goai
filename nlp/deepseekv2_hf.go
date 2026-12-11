@@ -12,7 +12,7 @@ import (
 // (mlp.gate_proj/up_proj/down_proj) and every later layer loads a DeepSeekMoE (see
 // [loadDeepSeekMoE]). With FirstKDense ≥ num_layers (or NRoutedExperts = 0) every layer is
 // dense — the MLA-only variant. The MLA geometry that is not derivable from the tensors
-// (Heads, QLoraRank, KVLoraRank, QKNope, QKRope, VHead, Eps, RopeBase, Ctx, SoftmaxScale)
+// (Heads, QLoraRank, KVLoraRank, QKNope, QKRope, VHead, Eps, RopeBase, Ctx, SoftmaxScale, YaRN)
 // and the MoE geometry (FirstKDense, NRoutedExperts, NSharedExperts, TopK, MoEHidden,
 // RoutedScale) come from config.json and are passed in cfg; Vocab, Dim, Layers and the
 // dense FFN width are inferred from the tensors. HF stores each projection as torch
@@ -31,6 +31,9 @@ func DeepSeekV2FromHF(ts map[string]*tensor.Tensor, cfg DeepSeekV2Config) (*Deep
 		return nil, fmt.Errorf("nlp: model.embed_tokens.weight must be 2-D, got %v", tok.Shape())
 	}
 	cfg.Vocab, cfg.Dim = tok.Shape()[0], tok.Shape()[1]
+	if err := cfg.ValidateRoPE(); err != nil {
+		return nil, err
+	}
 	if cfg.Heads <= 0 {
 		return nil, fmt.Errorf("nlp: DeepSeekV2FromHF needs cfg.Heads")
 	}

@@ -51,7 +51,7 @@ import (
 //     renormalization, no V3 score-correction bias) is validated by the shared
 //     [deepseekV2CfgFromGGUFMeta] rejects plus the exp_probs_b probe below.
 //   - The query rank selects attn_q or the low-rank query projections.
-//     YaRN rope scaling, renormalized or non-softmax gating, inconsistent
+//     Unsupported rotary scaling, renormalized or non-softmax gating, inconsistent
 //     *_mla keys, and wrong-shape tensors are rejected by the loader.
 //
 // The token embedding is dequantized to f32 (its lookup needs a float table)

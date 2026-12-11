@@ -2,6 +2,7 @@ package nlp
 
 import (
 	"fmt"
+	"math"
 
 	"github.com/jxsl13/goai/nn"
 	"github.com/jxsl13/goai/tensor"
@@ -11,19 +12,25 @@ import (
 // set (gguf-py constants.py Keys.LLM / Keys.Attention / Keys.Rope). Arch-prefixed like
 // the rest: "deepseek2.attention.q_lora_rank".
 const (
-	ggufVocabSize  = "vocab_size"                       // Keys.LLM.VOCAB_SIZE
-	ggufLeadDense  = "leading_dense_block_count"        // Keys.LLM.LEADING_DENSE_BLOCK_COUNT
-	ggufExpFFLen   = "expert_feed_forward_length"       // Keys.LLM.EXPERT_FEED_FORWARD_LENGTH
-	ggufExpShared  = "expert_shared_count"              // Keys.LLM.EXPERT_SHARED_COUNT
-	ggufExpWScale  = "expert_weights_scale"             // Keys.LLM.EXPERT_WEIGHTS_SCALE
-	ggufExpWNorm   = "expert_weights_norm"              // Keys.LLM.EXPERT_WEIGHTS_NORM
-	ggufExpGating  = "expert_gating_func"               // Keys.LLM.EXPERT_GATING_FUNC (1=softmax, 2=sigmoid)
-	ggufQLoraRank  = "attention.q_lora_rank"            // Keys.Attention.Q_LORA_RANK
-	ggufKVLoraRank = "attention.kv_lora_rank"           // Keys.Attention.KV_LORA_RANK
-	ggufKeyLenMLA  = "attention.key_length_mla"         // Keys.Attention.KEY_LENGTH_MLA
-	ggufValLenMLA  = "attention.value_length_mla"       // Keys.Attention.VALUE_LENGTH_MLA
-	ggufScaleType  = "rope.scaling.type"                // Keys.Rope.SCALING_TYPE
-	ggufYarnLogMul = "rope.scaling.yarn_log_multiplier" // Keys.Rope.SCALING_YARN_LOG_MUL
+	ggufVocabSize      = "vocab_size"                       // Keys.LLM.VOCAB_SIZE
+	ggufLeadDense      = "leading_dense_block_count"        // Keys.LLM.LEADING_DENSE_BLOCK_COUNT
+	ggufExpFFLen       = "expert_feed_forward_length"       // Keys.LLM.EXPERT_FEED_FORWARD_LENGTH
+	ggufExpShared      = "expert_shared_count"              // Keys.LLM.EXPERT_SHARED_COUNT
+	ggufExpWScale      = "expert_weights_scale"             // Keys.LLM.EXPERT_WEIGHTS_SCALE
+	ggufExpWNorm       = "expert_weights_norm"              // Keys.LLM.EXPERT_WEIGHTS_NORM
+	ggufExpGating      = "expert_gating_func"               // Keys.LLM.EXPERT_GATING_FUNC (1=softmax, 2=sigmoid)
+	ggufQLoraRank      = "attention.q_lora_rank"            // Keys.Attention.Q_LORA_RANK
+	ggufKVLoraRank     = "attention.kv_lora_rank"           // Keys.Attention.KV_LORA_RANK
+	ggufKeyLenMLA      = "attention.key_length_mla"         // Keys.Attention.KEY_LENGTH_MLA
+	ggufValLenMLA      = "attention.value_length_mla"       // Keys.Attention.VALUE_LENGTH_MLA
+	ggufScaleType      = "rope.scaling.type"                // Keys.Rope.SCALING_TYPE
+	ggufYarnLogMul     = "rope.scaling.yarn_log_multiplier" // Keys.Rope.SCALING_YARN_LOG_MUL
+	ggufYarnOrigCtx    = "rope.scaling.original_context_length"
+	ggufYarnBetaFast   = "rope.scaling.yarn_beta_fast"
+	ggufYarnBetaSlow   = "rope.scaling.yarn_beta_slow"
+	ggufYarnExtFactor  = "rope.scaling.yarn_ext_factor"
+	ggufYarnAttnFactor = "rope.scaling.yarn_attn_factor"
+	ggufYarnTruncate   = "rope.scaling.yarn_truncate"
 )
 
 // DeepSeekV2FromGGUF builds a [DeepSeekV2] from the metadata and (dequantized) tensor
@@ -89,14 +96,8 @@ const (
 //     expert_weights_norm = true or expert_gating_func ≠ softmax (a DeepSeek-V3-style
 //     sigmoid router, which also carries blk.N.exp_probs_b.bias) are REJECTED: GoAI's
 //     DeepSeekV2 implements only V2's un-normalized softmax gating.
-//   - YaRN rejected: DeepSeek-V2 release checkpoints use YaRN rope scaling, which the
-//     converter writes as deepseek2.rope.scaling.* plus rope.scaling.
-//     yarn_log_multiplier (0.1·mscale_all_dim) and llama.cpp folds into a pre-scaled
-//     kq_scale (src/models/deepseek2.cpp). GoAI's DeepSeekV2Config has no YaRN form,
-//     so a present scaling type other than "none" — or any yarn_log_multiplier — is
-//     rejected rather than silently decoded with the wrong frequencies/scale. Without
-//     YaRN the graph's kq_scale reduces to 1/√(key_length_mla), GoAI's own
-//     softmaxScale default.
+//   - The released YaRN form uses an unscaled rotary amplitude and includes
+//     0.1·mscale_all_dim in yarn_log_multiplier for the attention temperature.
 //   - Untied head optional: output.weight falls back to token_embd
 //     (TENSOR_DUPLICATED in load_arch_tensors), and the RMS epsilon key is
 //     attention.layer_norm_rms_epsilon (the converter defaults rms_norm_eps to 1e-6).
@@ -222,8 +223,8 @@ func DeepSeekV2FromGGUF(meta map[string]any, tensors map[string]*tensor.Tensor) 
 // attn_k_b/attn_v_b tensors) or the legacy unsplit form (attn_kv_b, with
 // attention.key_length/value_length holding the PER-HEAD dims as older converters
 // wrote them). Vocab is left for [DeepSeekV2FromGGUF] (token_embd-derived). Files GoAI's
-// DeepSeekV2 cannot represent are rejected here: YaRN rope scaling, renormalized
-// gate weights and non-softmax gating functions. An absent query rank selects
+// DeepSeekV2 cannot represent are rejected here: unsupported rotary scaling,
+// renormalized gate weights and non-softmax gating functions. An absent query rank selects
 // the direct attn_q query layout.
 func deepseekV2CfgFromGGUFMeta(meta map[string]any) (cfg DeepSeekV2Config, isMLA bool, err error) {
 	const arch = "deepseek2"
@@ -232,12 +233,9 @@ func deepseekV2CfgFromGGUFMeta(meta map[string]any) (cfg DeepSeekV2Config, isMLA
 	}
 	key := func(suffix string) string { return arch + "." + suffix }
 
-	// YaRN (DeepSeek-V2's release scaling) is not representable in DeepSeekV2Config.
-	if st, ok := meta[key(ggufScaleType)].(string); ok && st != "none" {
-		return cfg, false, fmt.Errorf("nlp: deepseek2 GGUF has %s=%q; GoAI's DeepSeekV2 supports only unscaled RoPE", key(ggufScaleType), st)
-	}
-	if _, ok := meta[key(ggufYarnLogMul)]; ok {
-		return cfg, false, fmt.Errorf("nlp: deepseek2 GGUF has %s (YaRN mscale); GoAI's DeepSeekV2 supports only unscaled RoPE", key(ggufYarnLogMul))
+	yarn, err := deepSeekYaRNFromGGUF(meta, arch+".")
+	if err != nil {
+		return cfg, false, err
 	}
 
 	dim, err := metaInt(meta, key(ggufEmbLen))
@@ -303,7 +301,11 @@ func deepseekV2CfgFromGGUFMeta(meta map[string]any) (cfg DeepSeekV2Config, isMLA
 		QKNope: kMLA - ropeDim, QKRope: ropeDim, VHead: vMLA,
 		Eps:      metaFloat(meta, key(ggufRMSEps), 1e-6),
 		RopeBase: metaFloat(meta, key(ggufRopeFreq), 10000),
+		YaRN:     yarn,
 		Ctx:      dim, // provisional; overwritten from context_length below
+	}
+	if err := cfg.ValidateRoPE(); err != nil {
+		return cfg, false, err
 	}
 	if c, e := metaInt(meta, key(ggufCtxLen)); e == nil {
 		cfg.Ctx = c
@@ -336,6 +338,54 @@ func deepseekV2CfgFromGGUFMeta(meta map[string]any) (cfg DeepSeekV2Config, isMLA
 		}
 	}
 	return cfg, isMLA, nil
+}
+
+func deepSeekYaRNFromGGUF(meta map[string]any, prefix string) (DeepSeekV2YaRN, error) {
+	var yarn DeepSeekV2YaRN
+	scaleType := "none"
+	if raw, present := meta[prefix+ggufScaleType]; present {
+		var ok bool
+		if scaleType, ok = raw.(string); !ok {
+			return yarn, fmt.Errorf("nlp: invalid DeepSeek-V2 RoPE scaling type")
+		}
+	}
+	optional := func(name string, fallback float64) float64 {
+		if _, ok := meta[prefix+name]; ok {
+			return metaFloat(meta, prefix+name, math.NaN())
+		}
+		return fallback
+	}
+	switch scaleType {
+	case "none":
+		if _, ok := meta[prefix+ggufYarnLogMul]; ok {
+			return yarn, fmt.Errorf("nlp: DeepSeek-V2 YaRN multiplier without YaRN scaling")
+		}
+		if optional(ggufScaleFactor, 1) != 1 {
+			return yarn, fmt.Errorf("nlp: DeepSeek-V2 RoPE scaling factor without a supported scaling type")
+		}
+		return yarn, nil
+	case "yarn":
+	default:
+		return yarn, fmt.Errorf("nlp: unsupported DeepSeek-V2 RoPE scaling type %q", scaleType)
+	}
+	original, err := metaInt(meta, prefix+ggufYarnOrigCtx)
+	if err != nil {
+		return yarn, err
+	}
+	if optional(ggufYarnExtFactor, 1) != 1 || optional(ggufYarnAttnFactor, 1) != 1 {
+		return yarn, fmt.Errorf("nlp: unsupported DeepSeek-V2 YaRN extrapolation or rotary amplitude")
+	}
+	if truncate, present := meta[prefix+ggufYarnTruncate]; present && truncate != true {
+		return yarn, fmt.Errorf("nlp: unsupported DeepSeek-V2 unrounded YaRN correction bounds")
+	}
+	yarn = DeepSeekV2YaRN{
+		Scale:           metaFloat(meta, prefix+ggufScaleFactor, math.NaN()),
+		OriginalContext: original,
+		BetaFast:        optional(ggufYarnBetaFast, 0),
+		BetaSlow:        optional(ggufYarnBetaSlow, 0),
+		LogMultiplier:   metaFloat(meta, prefix+ggufYarnLogMul, math.NaN()),
+	}
+	return yarn, yarn.validate()
 }
 
 // deepseekV2KvB reads one block's kv_b projection in whichever form the file carries
@@ -522,6 +572,18 @@ func DeepSeekV2ToGGUF(m *DeepSeekV2) (map[string]any, map[string]*tensor.Tensor)
 	}
 	if c.QLoraRank > 0 {
 		meta[key(ggufQLoraRank)] = uint32(c.QLoraRank)
+	}
+	if y := c.YaRN; y.Scale > 0 {
+		meta[key(ggufScaleType)] = "yarn"
+		meta[key(ggufScaleFactor)] = float32(y.Scale)
+		meta[key(ggufYarnOrigCtx)] = uint32(y.OriginalContext)
+		meta[key(ggufYarnLogMul)] = float32(y.LogMultiplier)
+		if y.BetaFast != 0 {
+			meta[key(ggufYarnBetaFast)] = float32(y.BetaFast)
+		}
+		if y.BetaSlow != 0 {
+			meta[key(ggufYarnBetaSlow)] = float32(y.BetaSlow)
+		}
 	}
 	if c.NRoutedExperts > 0 {
 		meta[key(ggufExpertCnt)] = uint32(c.NRoutedExperts)

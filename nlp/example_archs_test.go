@@ -246,3 +246,23 @@ func ExampleGraniteFromHF() {
 	fmt.Println(logits.Shape()) // [seq, vocab]
 	// Output: (7, 32)
 }
+
+func ExampleDeepSeekV2Config_yarn() {
+	cfg := nlp.DeepSeekV2Config{
+		QKNope: 128,
+		QKRope: 64,
+		YaRN: nlp.DeepSeekV2YaRN{
+			Scale: 40, OriginalContext: 4096, LogMultiplier: .0707,
+		},
+	}
+	if err := cfg.ValidateRoPE(); err != nil {
+		fmt.Println(err)
+		return
+	}
+	frequencies, _ := backend.RoPEFreqs(cfg.QKRope, cfg.RoPEAttrs(512))
+	fmt.Printf("Rotary pairs: %d\n", len(frequencies))
+	fmt.Printf("Attention scale: %.6f\n", cfg.AttentionScale())
+	// Output:
+	// Rotary pairs: 32
+	// Attention scale: 0.114721
+}
