@@ -49,11 +49,13 @@ var q4KHalfHeaderIndexes = func() [25][16]byte {
 //go:noescape
 func packQ4KBlocksF16(dst *uint16, q0, q1, q2, q3 *byte, headers, indexes *byte, blocks int)
 
+// Alternate columns from each half so AMX can store its separate even and odd
+// Z registers directly to the lower and upper output columns.
 func packQ4KPanelF16(panel []uint16, weight []byte, k, rowBytes, col int) {
-	for column := 0; column < 32; column += 4 {
+	for column := 0; column < 16; column += 2 {
 		start := (col + column) * rowBytes
-		packQ4KBlocksF16(&panel[column],
-			&weight[start], &weight[start+rowBytes], &weight[start+2*rowBytes], &weight[start+3*rowBytes],
+		packQ4KBlocksF16(&panel[2*column],
+			&weight[start], &weight[start+16*rowBytes], &weight[start+rowBytes], &weight[start+17*rowBytes],
 			&q4KHalfHeaderIndexes[0][0], &qKByteToF32Indexes[0], k/qkK)
 	}
 }
@@ -64,10 +66,10 @@ func packQ6KBlockF16(dst *uint16, q0, q1, q2, q3 *byte, coeff *float32, indexes 
 func packQ6KPanelF16(panel []uint16, weight []byte, k, rowBytes, col int) {
 	var coeff [16][4]float32
 	var from [4]*byte
-	for column := 0; column < 32; column += 4 {
+	for column := 0; column < 16; column += 2 {
 		for feature := 0; feature < k; feature += qkK {
 			for r := range 4 {
-				start := (col+column+r)*rowBytes + (feature/qkK)*q6kBlockSize
+				start := (col+column+r/2+16*(r%2))*rowBytes + (feature/qkK)*q6kBlockSize
 				blk := weight[start:][:q6kBlockSize]
 				from[r] = &blk[0]
 				d := half.WidenF16(binary.LittleEndian.Uint16(blk[208:]))
@@ -75,7 +77,7 @@ func packQ6KPanelF16(panel []uint16, weight []byte, k, rowBytes, col int) {
 					coeff[h][r] = d * float32(int8(blk[192+h]))
 				}
 			}
-			packQ6KBlockF16(&panel[feature*32+column], from[0], from[1], from[2], from[3], &coeff[0][0], &qKByteToF32Indexes[0])
+			packQ6KBlockF16(&panel[feature*32+2*column], from[0], from[1], from[2], from[3], &coeff[0][0], &qKByteToF32Indexes[0])
 		}
 	}
 }
