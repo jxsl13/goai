@@ -15,7 +15,11 @@ func TestDenseMatMulM2(t *testing.T) {
 	if !strings.HasPrefix(metal.DeviceName(), "Apple M2") {
 		t.Skip("requires M2 Metal")
 	}
-	for _, shape := range [][4]int{{1, 513, 131, 0}, {8, 2048, 256, 0}, {32, 769, 517, 3}, {129, 256, 31, 5}, {64, 64, 64, 0}, {129, 511, 133, 7}, {133, 255, 257, 0}} {
+	for _, shape := range [][4]int{
+		{1, 513, 131, 0}, {1, 2048, 128, 0}, {1, 515, 132, 3}, {1, 2048, 256, 0},
+		{8, 2048, 256, 0}, {32, 769, 517, 3}, {129, 256, 31, 5},
+		{64, 64, 64, 0}, {129, 511, 133, 7}, {133, 255, 257, 0},
+	} {
 		m, k, n, offset := shape[0], shape[1], shape[2], shape[3]
 		t.Run(fmt.Sprintf("%dx%dx%d_offset%d", m, k, n, offset), func(t *testing.T) {
 			stride := n

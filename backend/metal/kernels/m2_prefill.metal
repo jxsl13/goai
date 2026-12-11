@@ -797,6 +797,35 @@ struct DenseShape {
     uint m, k, n, bStride;
 };
 
+// Each SIMD group reads four adjacent weight columns across eight input
+// rows. Groups split the inner dimension to keep the narrow grid occupied.
+kernel void dense_matvec_narrow(device const float *x [[buffer(0)]],
+    device const float *w [[buffer(1)]], device float *out [[buffer(2)]],
+    constant DenseShape &s [[buffer(3)]], uint group [[threadgroup_position_in_grid]],
+    ushort tid [[thread_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]],
+    ushort simd [[simdgroup_index_in_threadgroup]]) {
+    constexpr uint columns = 4;
+    constexpr uint groups = 16;
+    uint col = group * columns + lane % columns;
+    float sum = 0.0f;
+    for (uint k = tid / columns; k < s.k; k += groups * 32 / columns) {
+        sum = fma(x[k], w[k * s.bStride + col], sum);
+    }
+    for (ushort distance = columns; distance < 32; distance *= 2) {
+        sum += simd_shuffle_xor(sum, distance);
+    }
+    threadgroup float partials[groups * columns];
+    if (lane < columns) partials[simd * columns + lane] = sum;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (simd == 0) {
+        sum = partials[lane] + partials[lane + 32];
+        for (ushort distance = columns; distance < 32; distance *= 2) {
+            sum += simd_shuffle_xor(sum, distance);
+        }
+        if (lane < columns) out[col] = sum;
+    }
+}
+
 template<ushort Rows, ushort Cols, bool TailK>
 inline void dense_inner(device const float *a, device const float *b, constant DenseShape &s,
                         uint row, uint col, ushort2 xy, uint j,

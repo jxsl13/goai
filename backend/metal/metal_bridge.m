@@ -6366,6 +6366,27 @@ static BOOL encode_m2_matmul(void *rec, id<MTLBuffer> a, size_t aOff, id<MTLBuff
         (b.length - bOff) / sizeof(float) < bCells ||
         (out.length - outOff) / sizeof(float) < cells) return NO;
 
+    if (m == 1 && !accumulate && k >= 512 && n >= 128 && n <= 256 && n % 4 == 0) {
+        static dispatch_once_t init;
+        static id<MTLComputePipelineState> narrow;
+        dispatch_once(&init, ^{
+            id<MTLFunction> fn = [m2_prefill_library() newFunctionWithName:@"dense_matvec_narrow"];
+            if (fn) narrow = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+        });
+        if (narrow.threadExecutionWidth == 32 && narrow.maxTotalThreadsPerThreadgroup >= 512) {
+            uint32_t shape[] = {m, k, n, bStride};
+            id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"matvec.f32.narrow");
+            [enc setComputePipelineState:narrow];
+            [enc setBuffer:a offset:aOff atIndex:0];
+            [enc setBuffer:b offset:bOff atIndex:1];
+            [enc setBuffer:out offset:outOff atIndex:2];
+            [enc setBytes:shape length:sizeof(shape) atIndex:3];
+            [enc dispatchThreadgroups:MTLSizeMake(n / 4, 1, 1) threadsPerThreadgroup:MTLSizeMake(512, 1, 1)];
+            recorder_end_compute_encoder(rec, enc);
+            return YES;
+        }
+    }
+
     // Wider fragments reuse each input tile across more products. For a
     // short column dimension, small fragments expose more independent rows.
     uint16_t tile = 2;
