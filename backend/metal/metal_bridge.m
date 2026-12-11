@@ -9467,6 +9467,18 @@ int mtl_recorder_pack_q8_kv(void *rec, void *kSrc, void *vSrc, void *kDst, void 
     return 0;
 }
 
+static id<MTLComputePipelineState> compact_half_pair_pipeline(void) {
+    if (!ensure_compact_kv_library()) return nil;
+    static dispatch_once_t init;
+    static id<MTLComputePipelineState> pipe;
+    dispatch_once(&init, ^{
+        if (![gDevice.name hasPrefix:@"Apple M2"]) return;
+        id<MTLFunction> fn = [compactKVLibrary newFunctionWithName:@"mha_compact_half_pair128"];
+        if (fn) pipe = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    });
+    return pipe.threadExecutionWidth == 32 && pipe.maxTotalThreadsPerThreadgroup >= 512 ? pipe : nil;
+}
+
 static int record_compact_kv_attention(void *rec, void *query, void *keys, void *vals, void *out,
                             int sq, int sk, int heads, int kvHeads, int dk, int values, int causal,
                             float scale, NSUInteger qOffset) {
@@ -9474,7 +9486,12 @@ static int record_compact_kv_attention(void *rec, void *query, void *keys, void 
     if (sq >= 32 && sk >= sq && qOffset == 0 && gFlashMMEnabled &&
         encode_m2_flash_mm(rec, query, keys, vals, out, sq, sk, heads, kvHeads, causal, scale,
                            false, !byteCache, dk, (uint32_t)values)) return 0;
-    id<MTLComputePipelineState> pipe = compact_kv_pipeline(dk, byteCache);
+    id<MTLComputePipelineState> pipe = nil;
+    if (sq == 1 && dk == 128 && !byteCache && heads >= 32 && (heads / kvHeads)%2 == 0 && sk >= 512) {
+        pipe = compact_half_pair_pipeline();
+    }
+    size_t reuse = pipe ? 2 : 1;
+    if (!pipe) pipe = compact_kv_pipeline(dk, byteCache);
     if (!pipe) return -5;
     size_t maxChunks = pipe.maxTotalThreadsPerThreadgroup / 32;
     // On M2, the 128-wide half cache benefits from more concurrent key ranges.
@@ -9483,15 +9500,16 @@ static int record_compact_kv_attention(void *rec, void *query, void *keys, void 
     chunks = MIN(chunks, 1 + (size_t)(sk-1)/gSplitKPerChunk);
     struct { uint32_t sq, sk, heads, kvHeads, chunks, values, causal; float scale; }
         shape = {sq, sk, heads, kvHeads, (uint32_t)chunks, values, causal, scale};
-    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, byteCache ? @"mha.q8kv" : @"mha.f16kv.wide");
+    NSString *label = byteCache ? @"mha.q8kv" : (reuse == 2 ? @"mha.f16kv.gqa" : @"mha.f16kv.wide");
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, label);
     [enc setComputePipelineState:pipe];
     [enc setBuffer:(__bridge id<MTLBuffer>)query offset:qOffset atIndex:0];
     [enc setBuffer:(__bridge id<MTLBuffer>)keys offset:0 atIndex:1];
     [enc setBuffer:(__bridge id<MTLBuffer>)vals offset:0 atIndex:2];
     [enc setBuffer:(__bridge id<MTLBuffer>)out offset:0 atIndex:3];
     [enc setBytes:&shape length:sizeof(shape) atIndex:4];
-    [enc setThreadgroupMemoryLength:chunks * (dk + 2) * sizeof(float) atIndex:0];
-    [enc dispatchThreadgroups:MTLSizeMake(heads, sq, 1)
+    [enc setThreadgroupMemoryLength:chunks * reuse * (dk + 2) * sizeof(float) atIndex:0];
+    [enc dispatchThreadgroups:MTLSizeMake(heads/reuse, sq, 1)
         threadsPerThreadgroup:MTLSizeMake(32*chunks, 1, 1)];
     recorder_end_compute_encoder(rec, enc);
     return 0;

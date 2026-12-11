@@ -23,17 +23,24 @@ func TestCompactKVAttentionWidths(t *testing.T) {
 			if byteCache {
 				mode = "q8"
 			}
-			t.Run(fmt.Sprintf("%s/dk%d", mode, dim), func(t *testing.T) { checkCompactKVAttention(t, dim, byteCache) })
+			t.Run(fmt.Sprintf("%s/dk%d", mode, dim), func(t *testing.T) { checkCompactKVAttention(t, dim, byteCache, false) })
 		}
 	}
 }
 
-func checkCompactKVAttention(t *testing.T, dim int, byteCache bool) {
-	const (
-		heads   = 4
-		kvHeads = 1
-		keys    = 257
-	)
+func TestCompactKVGroupedHeadReuse(t *testing.T) {
+	if !Available() || !strings.HasPrefix(DeviceName(), "Apple M2") {
+		t.Skip("requires M2 Metal")
+	}
+	checkCompactKVAttention(t, 128, false, true)
+}
+
+func checkCompactKVAttention(t *testing.T, dim int, byteCache, grouped bool) {
+	t.Helper()
+	heads, kvHeads, keys := 4, 1, 257
+	if grouped {
+		heads, kvHeads, keys = 32, 4, 2051
+	}
 	width := dim * kvHeads
 	stride := width + 8
 	cache := func() gpudecode.Buffer {
@@ -107,7 +114,9 @@ func checkCompactKVAttention(t *testing.T, dim int, byteCache bool) {
 	}
 
 	shapes := [][2]int{{1, keys}, {3, keys}, {32, keys}, {33, keys}, {64, keys}, {65, keys}}
-	if !byteCache && dim != 64 {
+	if grouped {
+		shapes = [][2]int{{1, 511}, {1, 513}, {1, keys}}
+	} else if !byteCache && dim != 64 {
 		shapes = append(shapes, [2]int{3, 1})
 	}
 	for _, shape := range shapes {
@@ -124,7 +133,7 @@ func checkCompactKVAttention(t *testing.T, dim int, byteCache bool) {
 				data = append([]float32{19}, query...)
 			}
 			x, out := buffer(data), buffer(make([]float32, len(query)))
-			profiled := strings.HasPrefix(DeviceName(), "Apple M2") && rows >= 32 && RecorderProfilingAvailable()
+			profiled := strings.HasPrefix(DeviceName(), "Apple M2") && (grouped || rows >= 32) && RecorderProfilingAvailable()
 			var rec *Recorder
 			var err error
 			if profiled {
@@ -149,7 +158,7 @@ func checkCompactKVAttention(t *testing.T, dim int, byteCache bool) {
 			if err := rec.Finish(); err != nil {
 				t.Fatal(err)
 			}
-			if profiled && qoff == 0 && (byteCache || dim != 64) {
+			if profiled && (grouped || (qoff == 0 && (byteCache || dim != 64))) {
 				profile, err := rec.Profile()
 				if err != nil {
 					t.Fatal(err)
@@ -158,10 +167,16 @@ func checkCompactKVAttention(t *testing.T, dim int, byteCache bool) {
 				if !byteCache {
 					label = "mha.f16kv.flash_mm"
 				}
+				if grouped {
+					label = "mha.f16kv.wide"
+					if prefix >= 512 {
+						label = "mha.f16kv.gqa"
+					}
+				}
 				if !slices.ContainsFunc(profile.Events, func(e backend.RecorderProfileEvent) bool {
 					return e.Label == label
 				}) {
-					t.Fatalf("FlashMM route %s missing from %v", label, profile.Events)
+					t.Fatalf("attention route %s missing from %v", label, profile.Events)
 				}
 			}
 			got := make([]float32, len(query))
