@@ -62,21 +62,24 @@ func init() {
 
 const q4kDotIsAsm = true
 
+// dotQ4KTwoInputRowsNeon writes one chunk of output values for both inputs.
+// Each weight block is decoded once. Output columns do not share reductions.
+//
 //go:noescape
-func dotQ4KTwoInputsNeon(x0, x1 *float32, raw *byte, f16 *float32, indexes *byte, blocks int) (out0, out1 float64)
+func dotQ4KTwoInputRowsNeon(x0, x1 *float32, raw *byte, f16 *float32, indexes *byte,
+	out0, out1 *float32, blocks, rows int)
 
 func q4kTwoInputs(input []float32, weight []byte, output []float32, n, k, rowBytes int) bool {
 	if k == 0 {
 		return false
 	}
+	x0, x1, f16, indexes := &input[0], &input[k], half.F16TableBase(), &qKByteToF32Indexes[0]
 	qmatmulParallelChunks(n, 2*k, func(lo, hi int) {
-		for col := lo; col < hi; col++ {
-			a, b := dotQ4KTwoInputsNeon(&input[0], &input[k], &weight[col*rowBytes], half.F16TableBase(), &qKByteToF32Indexes[0], k/qkK)
-			output[col], output[n+col] = float32(a), float32(b)
-		}
+		dotQ4KTwoInputRowsNeon(x0, x1, &weight[lo*rowBytes], f16, indexes,
+			&output[lo], &output[n+lo], k/qkK, hi-lo)
 	})
 	for _, v := range output {
-		if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
+		if math.Float32bits(v)&0x7f800000 == 0x7f800000 {
 			return false
 		}
 	}

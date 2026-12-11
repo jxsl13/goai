@@ -154,7 +154,7 @@ pair:
 // Decode all eight Q4_K scale/min pairs for one row. Its multiply macro uses
 // alternating exact f16-table d/dmin lanes, so the vector result is bit-identical
 // to the scalar coefficient builder while amortizing extraction and conversion.
-#define BUILD_Q4K_COEFF_VECTOR(SPTR, MUL, DST) \
+#define DECODE_Q4K_COEFF_VECTOR(SPTR, MUL) \
 	ADD $4, SPTR, R6; \
 	VLD1 (R6), [V0.B16]; \
 	VTBL V18.B16, [V0.B16], V1.B16; \
@@ -174,8 +174,11 @@ pair:
 	WORD $0x6F28E529; \
 	WORD $0x6F28E54A; \
 	WORD $0x6F28E56B; \
-	MUL; \
-	VST1 [V8.S4, V9.S4, V10.S4, V11.S4], (DST)
+	MUL
+
+#define BUILD_Q4K_COEFF_VECTOR(SPTR, MUL, DST) \
+    DECODE_Q4K_COEFF_VECTOR(SPTR, MUL); \
+    VST1 [V8.S4, V9.S4, V10.S4, V11.S4], (DST)
 
 // func dotQ4KPairBlockNeon(x *float32, qs0, qs1 *byte, coeff0, coeff1 *float32, indexes *byte) (out0, out1 float32)
 TEXT ·dotQ4KPairBlockNeon(SB), NOSPLIT, $0-56
@@ -256,8 +259,9 @@ pair_dual:
 	FMOVS F28, out1+52(FP)
 	RET
 
-// RSP holds the link register saved by the Go assembler. Coefficient
-// scratch starts at RSP+8, followed by the float64 accumulators.
+// These four vectors retain the eight scale/minimum pairs for the block.
+// The four unrolled nibble groups broadcast each pair directly into the
+// dequantizer registers. V12 supplies the nibble mask before input loads.
 #define BUILD_SINGLE_Q4K_HEADER \
 	MOVHU (R1), R6; \
 	FMOVS (R2)(R6<<2), F20; \
@@ -270,11 +274,38 @@ pair_dual:
 	VMOVI $0x0f, V21.B16; \
 	ADD $64, R3, R6; \
 	VLD1 (R6), [V17.B16, V18.B16, V19.B16]; \
-	ADD $8, RSP, R13; \
-	BUILD_Q4K_COEFF_VECTOR(R1, MUL_Q4K_COEFF_V20, R13)
+	DECODE_Q4K_COEFF_VECTOR(R1, MUL_Q4K_COEFF_V20); \
+    VORR V8.B16, V8.B16, V6.B16; \
+    VORR V9.B16, V9.B16, V7.B16; \
+    VORR V10.B16, V10.B16, V22.B16; \
+    VORR V11.B16, V11.B16, V23.B16
+
+#define LOAD_Q4K_NIBBLES \
+    VLD1.P 32(R11), [V0.B16, V1.B16]; \
+    VMOVI $0x0f, V12.B16; \
+    VAND V12.B16, V0.B16, V2.B16; \
+    VAND V12.B16, V1.B16, V3.B16; \
+    VUSHR $4, V0.B16, V4.B16; \
+    VUSHR $4, V1.B16, V5.B16
+
+#define DOT_Q4K_ONE_INPUT(SRC) \
+    DEQUANT_Q4_0(SRC); \
+    VLD1.P 64(R0), [V12.S4, V13.S4, V14.S4, V15.S4]; \
+    ACCUM_Q4_0
+
+#define DOT_Q4K_BAND_PAIR(COEFF, DOT) \
+    LOAD_Q4K_NIBBLES; \
+    VDUP COEFF.S[0], V20.S4; \
+    VDUP COEFF.S[1], V21.S4; \
+    DOT(V2); \
+    DOT(V3); \
+    VDUP COEFF.S[2], V20.S4; \
+    VDUP COEFF.S[3], V21.S4; \
+    DOT(V4); \
+    DOT(V5)
 
 // func dotQ4KRowNeon(x *float32, raw *byte, f16 *float32, indexes *byte, blocks int) float64
-TEXT ·dotQ4KRowNeon(SB), NOSPLIT, $80-48
+TEXT ·dotQ4KRowNeon(SB), NOSPLIT, $0-48
 	MOVD x+0(FP), R0
 	MOVD raw+8(FP), R1
 	MOVD f16+16(FP), R2
@@ -282,7 +313,7 @@ TEXT ·dotQ4KRowNeon(SB), NOSPLIT, $80-48
 	MOVD blocks+32(FP), R5
 
 	VLD1 (R3), [V24.B16, V25.B16, V26.B16, V27.B16]
-	MOVD ZR, 72(RSP)
+	MOVD ZR, R16
 
 single_row_block:
 	BUILD_SINGLE_Q4K_HEADER
@@ -292,54 +323,22 @@ single_row_block:
 	VEOR V17.B16, V17.B16, V17.B16
 	VEOR V18.B16, V18.B16, V18.B16
 	VEOR V19.B16, V19.B16, V19.B16
-	MOVD $4, R15
-
-single_row_dual:
-	VLD1 (R11), [V0.B16, V1.B16]
-	ADD $32, R11, R11
-	VMOVI $0x0f, V23.B16
-	VAND V23.B16, V0.B16, V2.B16
-	VAND V23.B16, V1.B16, V3.B16
-	VUSHR $4, V0.B16, V4.B16
-	VUSHR $4, V1.B16, V5.B16
-
-	VLD1R.P 4(R13), [V20.S4]
-	VLD1R.P 4(R13), [V21.S4]
-	MOVD R0, R7
-	DEQUANT_Q4_0(V2)
-	VLD1 (R7), [V12.S4, V13.S4, V14.S4, V15.S4]
-	ACCUM_Q4_0
-	ADD $64, R7, R7
-	DEQUANT_Q4_0(V3)
-	VLD1 (R7), [V12.S4, V13.S4, V14.S4, V15.S4]
-	ACCUM_Q4_0
-
-	VLD1R.P 4(R13), [V20.S4]
-	VLD1R.P 4(R13), [V21.S4]
-	ADD $64, R7, R7
-	DEQUANT_Q4_0(V4)
-	VLD1 (R7), [V12.S4, V13.S4, V14.S4, V15.S4]
-	ACCUM_Q4_0
-	ADD $64, R7, R7
-	DEQUANT_Q4_0(V5)
-	VLD1 (R7), [V12.S4, V13.S4, V14.S4, V15.S4]
-	ACCUM_Q4_0
-
-	ADD $256, R0, R0
-	SUBS $1, R15, R15
-	BNE single_row_dual
+	DOT_Q4K_BAND_PAIR(V6, DOT_Q4K_ONE_INPUT)
+	DOT_Q4K_BAND_PAIR(V7, DOT_Q4K_ONE_INPUT)
+	DOT_Q4K_BAND_PAIR(V22, DOT_Q4K_ONE_INPUT)
+	DOT_Q4K_BAND_PAIR(V23, DOT_Q4K_ONE_INPUT)
 
 	REDUCE_Q4K_FIRST
 	FCVTSD F16, F4
-	FMOVD 72(RSP), F5
+	FMOVD R16, F5
 	FADDD F4, F5
-	FMOVD F5, 72(RSP)
+	FMOVD F5, R16
 
 	ADD $144, R1, R1
 	SUBS $1, R5, R5
 	BNE single_row_block
 
-	FMOVD 72(RSP), F0
+	FMOVD R16, F0
 	FMOVD F0, out+40(FP)
 	RET
 
@@ -468,8 +467,8 @@ pair_row_dual:
 	FMOVD F1, out1+56(FP)
 	RET
 
-// Both inputs use the same dequantized weights. Keep the four independent
-// accumulators per input and the ordered sum of block subtotals as in dotQ4KRowNeon.
+// Both inputs use the same dequantized weights. Each row accumulates
+// block subtotals in order, as in dotQ4KRowNeon.
 #define DOT_Q4K_TWO_INPUTS(SRC) \
 	DEQUANT_Q4_0(SRC); \
 	VLD1.P 64(R0), [V12.S4, V13.S4, V14.S4, V15.S4]; \
@@ -477,17 +476,27 @@ pair_row_dual:
 	VLD1.P 64(R8), [V12.S4, V13.S4, V14.S4, V15.S4]; \
 	ACCUM_Q4_1
 
-TEXT ·dotQ4KTwoInputsNeon(SB), NOSPLIT, $80-64
-	MOVD x0+0(FP), R0
-	MOVD x1+8(FP), R8
+// func dotQ4KTwoInputRowsNeon(x0, x1 *float32, raw *byte, f16 *float32,
+//	 indexes *byte, out0, out1 *float32, blocks, rows int)
+TEXT ·dotQ4KTwoInputRowsNeon(SB), NOSPLIT, $0-72
+	MOVD x0+0(FP), R9
+	MOVD x1+8(FP), R10
 	MOVD raw+16(FP), R1
 	MOVD f16+24(FP), R2
 	MOVD indexes+32(FP), R3
-	MOVD blocks+40(FP), R5
+	MOVD out0+40(FP), R12
+	MOVD out1+48(FP), R14
+	MOVD blocks+56(FP), R7
+	MOVD rows+64(FP), R4
 	VLD1 (R3), [V24.B16, V25.B16, V26.B16, V27.B16]
-	MOVD ZR, 72(RSP)
-	MOVD ZR, 80(RSP)
-two_inputs_block:
+
+two_input_row:
+	MOVD R9, R0
+	MOVD R10, R8
+	MOVD R7, R5
+	MOVD ZR, R16
+	MOVD ZR, R17
+two_input_row_block:
 	BUILD_SINGLE_Q4K_HEADER
 	ADD $16, R1, R11
 	VEOR V16.B16, V16.B16, V16.B16
@@ -499,39 +508,31 @@ two_inputs_block:
 	VEOR V30.B16, V30.B16, V30.B16
 	VEOR V31.B16, V31.B16, V31.B16
 
-	MOVD $4, R15
-two_inputs_dual:
-	VLD1.P 32(R11), [V0.B16, V1.B16]
-	VMOVI $0x0f, V23.B16
-	VAND V23.B16, V0.B16, V2.B16
-	VAND V23.B16, V1.B16, V3.B16
-	VUSHR $4, V0.B16, V4.B16
-	VUSHR $4, V1.B16, V5.B16
-	VLD1R.P 4(R13), [V20.S4]
-	VLD1R.P 4(R13), [V21.S4]
-	DOT_Q4K_TWO_INPUTS(V2)
-	DOT_Q4K_TWO_INPUTS(V3)
-	VLD1R.P 4(R13), [V20.S4]
-	VLD1R.P 4(R13), [V21.S4]
-	DOT_Q4K_TWO_INPUTS(V4)
-	DOT_Q4K_TWO_INPUTS(V5)
-	SUBS $1, R15, R15
-	BNE two_inputs_dual
+	DOT_Q4K_BAND_PAIR(V6, DOT_Q4K_TWO_INPUTS)
+	DOT_Q4K_BAND_PAIR(V7, DOT_Q4K_TWO_INPUTS)
+	DOT_Q4K_BAND_PAIR(V22, DOT_Q4K_TWO_INPUTS)
+	DOT_Q4K_BAND_PAIR(V23, DOT_Q4K_TWO_INPUTS)
 	REDUCE_Q4K_FIRST
 	REDUCE_Q4K_SECOND
 	FCVTSD F16, F4
-	FMOVD 72(RSP), F5
+	FMOVD R16, F5
 	FADDD F4, F5
-	FMOVD F5, 72(RSP)
+	FMOVD F5, R16
 	FCVTSD F28, F4
-	FMOVD 80(RSP), F5
+	FMOVD R17, F5
 	FADDD F4, F5
-	FMOVD F5, 80(RSP)
+	FMOVD F5, R17
 	ADD $144, R1, R1
 	SUBS $1, R5, R5
-	BNE two_inputs_block
-	FMOVD 72(RSP), F0
-	FMOVD 80(RSP), F1
-	FMOVD F0, out0+48(FP)
-	FMOVD F1, out1+56(FP)
+	BNE two_input_row_block
+	FMOVD R16, F0
+	FMOVD R17, F1
+	FCVTDS F0, F0
+	FCVTDS F1, F1
+	FMOVS F0, (R12)
+	FMOVS F1, (R14)
+	ADD $4, R12, R12
+	ADD $4, R14, R14
+	SUBS $1, R4, R4
+	BNE two_input_row
 	RET
