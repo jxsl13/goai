@@ -23,6 +23,7 @@ import (
 	"unsafe"
 
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/backend/gpudecode"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -5375,22 +5376,41 @@ func (r *Recorder) LayerNorm(x, g, b, o *DeviceBuffer, rows, dim int, eps float3
 // This is the quantized batched-decode building block (§T413): a Q4/Q8 model's decode step can
 // chain qmatmuls with the other record-mode ops in one command buffer.
 func (r *Recorder) QMatMulResident(x *DeviceBuffer, w *ResidentQWeight, o *DeviceBuffer, m int) error {
+	return r.recordResidentProjection(x, w, o, m, false)
+}
+
+func (r *Recorder) recordResidentProjection(x *DeviceBuffer, w *ResidentQWeight, o *DeviceBuffer, m int, accumulate bool) error {
 	if w == nil || w.handle == nil {
 		return fmt.Errorf("metal: Recorder qmatmul: resident weight is nil/closed")
 	}
-	err := r.recordQuantizedProjection(x, w.handle, 0, w.k, w.n, w.qt, o, m)
+	err := r.recordQuantizedProjection(x, w.handle, 0, w.k, w.n, w.qt, o, m, accumulate)
 	runtime.KeepAlive(w)
 	return err
 }
 
 func (r *Recorder) recordQuantizedProjection(x *DeviceBuffer, weight unsafe.Pointer, offset C.size_t,
-	k, n int, qt uint32, o *DeviceBuffer, m int,
+	k, n int, qt uint32, o *DeviceBuffer, m int, accumulate bool,
 ) error {
+	if r == nil || r.handle == nil || x == nil || x.handle == nil || o == nil || o.handle == nil {
+		return errors.New("metal: Recorder qmatmul requires a live recorder and buffers")
+	}
+	if accumulate && (m != 1 || (qt != qtQ4_K && qt != qtQ6_K) || x.handle == o.handle) {
+		return gpudecode.ErrQuantAccUnsupported
+	}
 	if m < 1 || x.n/m < k || o.n/m < n {
 		return fmt.Errorf("metal: Recorder qmatmul shape mismatch: x=%d (want %d) o=%d (want %d)", x.n, m*k, o.n, m*n)
 	}
-	rc := C.mtl_recorder_qmatmul(r.handle, x.handle, weight, offset, o.handle,
-		C.int(m), C.int(k), C.int(n), C.int(qt), r.takeBarrier())
+	var rc C.int
+	if accumulate {
+		rc = C.mtl_recorder_qmatmul_acc(r.handle, x.handle, weight, offset, o.handle,
+			C.int(k), C.int(n), C.int(qt), r.takeBarrier())
+		if rc == 1 {
+			return gpudecode.ErrQuantAccUnsupported
+		}
+	} else {
+		rc = C.mtl_recorder_qmatmul(r.handle, x.handle, weight, offset, o.handle,
+			C.int(m), C.int(k), C.int(n), C.int(qt), r.takeBarrier())
+	}
 	if rc != 0 {
 		return fmt.Errorf("metal: Recorder qmatmul failed (%d)", int(rc))
 	}

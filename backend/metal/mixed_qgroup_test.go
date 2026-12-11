@@ -8,6 +8,7 @@ import (
 	"os"
 	"slices"
 	"sort"
+	"strings"
 	"testing"
 )
 
@@ -218,6 +219,21 @@ func TestMixedQGroupExactExpansionAndBoundedParity(t *testing.T) {
 		return r.QMatMulResidentGroup(x, group, o, 1)
 	}(); err == nil {
 		t.Fatal("mixed group unexpectedly selected for single-token decode")
+	}
+}
+
+func TestMixedQGroupSupportsM2Decode(t *testing.T) {
+	if !strings.HasPrefix(DeviceName(), "Apple M2") {
+		t.Skip("requires M2 Metal")
+	}
+	weights := uploadMixedQGroupWeights(t, 256, [3]int{512, 64, 64})
+	group, err := NewResidentQGroup(weights[:]...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer group.Close()
+	if !group.SupportsSingleToken() {
+		t.Fatal("mixed Q4_K/Q6_K weights did not compile the single-token projection")
 	}
 }
 

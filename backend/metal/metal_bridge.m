@@ -7502,10 +7502,29 @@ static int gQMatMulQ5KCooperativeSupported = 0;
 static int gQMatMulQ5KUseWideLoad = 1;
 static int gQMatMulQ5KWideLoadSupported = 0;
 
+// Add the epilogue only to the per-format libraries. The mixed QKV
+// library combines the two base sources.
+static NSString *kquant_residual_source(NSString *base, NSString *dot) {
+    return [NSString stringWithFormat:
+        @"%@\n"
+         "kernel void qmatmul_residual(device const float *x [[buffer(0)]],\n"
+         "    device const uchar *w [[buffer(1)]], device float *residual [[buffer(2)]],\n"
+         "    constant int *shape [[buffer(3)]], uint group [[threadgroup_position_in_grid]],\n"
+         "    ushort lane [[thread_index_in_simdgroup]], ushort simd [[simdgroup_index_in_threadgroup]]) {\n"
+         "  int k=shape[0], n=shape[1], col=4*(int)group+2*simd;\n"
+         "  float2 sum=%@(x,w,k,n,col,lane);\n"
+         "  if(lane==0) {\n"
+         "    if(col<n) residual[col]+=sum.x;\n"
+         "    if(col+1<n) residual[col+1]+=sum.y;\n"
+         "  }\n"
+         "}\n", base, dot];
+}
+
 static int ensure_qmatmul_q4k(void) {
     if (gQMatMulQ4K != nil) return 0;
     NSError* err = nil;
-    id<MTLLibrary> lib = [gDevice newLibraryWithSource:kQMatMulQ4KSource options:nil error:&err];
+    NSString *source = kquant_residual_source(kQMatMulQ4KSource, @"q4k_dot_rows");
+    id<MTLLibrary> lib = [gDevice newLibraryWithSource:source options:nil error:&err];
     if (lib == nil) return -6;
     gQMatMulQ4KLibrary = lib;
     id<MTLFunction> fn = [lib newFunctionWithName:@"qmatmul_q4k"];
@@ -7756,7 +7775,8 @@ static int gQMatMulQ6KCooperativeSupported = 0;
 static int ensure_qmatmul_q6k(void) {
     if (gQMatMulQ6K != nil) return 0;
     NSError* err = nil;
-    id<MTLLibrary> lib = [gDevice newLibraryWithSource:kQMatMulQ6KSource options:nil error:&err];
+    NSString *source = kquant_residual_source(kQMatMulQ6KSource, @"q6k_dot_rows<0>");
+    id<MTLLibrary> lib = [gDevice newLibraryWithSource:source options:nil error:&err];
     if (lib == nil) return -6;
     gQMatMulQ6KLibrary = lib;
     id<MTLFunction> fn = [lib newFunctionWithName:@"qmatmul_q6k"];
@@ -7780,6 +7800,46 @@ int mtl_q6k_cooperative_set(int on) {
 
 static int q6k_cooperative_enabled(void) {
     return gQMatMulQ6KUseCooperative && gQMatMulQ6KCooperativeSupported;
+}
+
+static id<MTLComputePipelineState> kquant_residual_pipeline(bool q6) {
+    static dispatch_once_t init[2];
+    static id<MTLComputePipelineState> pipelines[2];
+    dispatch_once(&init[q6], ^{
+        id<MTLLibrary> lib = q6 ? gQMatMulQ6KLibrary : gQMatMulQ4KLibrary;
+        id<MTLFunction> fn = [lib newFunctionWithName:@"qmatmul_residual"];
+        id<MTLComputePipelineState> pipe = fn ? [gDevice newComputePipelineStateWithFunction:fn error:NULL] : nil;
+        if (pipe.threadExecutionWidth == 32 && pipe.maxTotalThreadsPerThreadgroup >= 64)
+            pipelines[q6] = pipe;
+    });
+    return pipelines[q6];
+}
+
+int mtl_recorder_qmatmul_acc(void* rec, void* xh, void* wbuf, size_t weightOffset, void* oh,
+                           int K, int N, int qtype, int barrierBefore) {
+    if (rec == NULL || xh == NULL || wbuf == NULL || oh == NULL) return -2;
+    if (barrierBefore) recorder_memory_barrier(rec);
+    if (qtype == 12) {
+        if (ensure_qmatmul_q4k() != 0 || !q4k_cooperative_enabled()) return 1;
+    } else if (qtype == 14) {
+        if (ensure_qmatmul_q6k() != 0 || !q6k_cooperative_enabled()) return 1;
+    } else {
+        return 1;
+    }
+    bool q6 = qtype == 14;
+    id<MTLComputePipelineState> pipe = kquant_residual_pipeline(q6);
+    if (!pipe) return 1;
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec,
+        q6 ? @"qmatmul.q6_k.acc" : @"qmatmul.q4_k.acc");
+    int shape[] = {K, N};
+    [enc setComputePipelineState:pipe];
+    [enc setBuffer:(__bridge id<MTLBuffer>)xh offset:0 atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)wbuf offset:weightOffset atIndex:1];
+    [enc setBuffer:(__bridge id<MTLBuffer>)oh offset:0 atIndex:2];
+    [enc setBytes:shape length:sizeof(shape) atIndex:3];
+    [enc dispatchThreadgroups:MTLSizeMake((N + 3)/4, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+    return 0;
 }
 
 int mtl_qmatmul_q6k(const float* X, const unsigned char* W, float* O, int M, int K, int N) {
