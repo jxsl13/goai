@@ -5,6 +5,7 @@ package cpu
 import (
 	"math"
 	"math/rand/v2"
+	"runtime"
 	"testing"
 
 	"github.com/jxsl13/goai/backend"
@@ -12,13 +13,21 @@ import (
 )
 
 func TestAppendOnlyNEONMatchesOrdinary(t *testing.T) {
+	workers := runtime.GOMAXPROCS(4)
+	t.Cleanup(func() { runtime.GOMAXPROCS(workers) })
+	t.Run("paired heads", func(t *testing.T) { checkAppendOnlyNEONMatchesOrdinary(t, 8) })
+	t.Run("odd replication", func(t *testing.T) { checkAppendOnlyNEONMatchesOrdinary(t, 6) })
+}
+
+func checkAppendOnlyNEONMatchesOrdinary(t *testing.T, heads int) {
+	t.Helper()
 	ctx := backend.NewContext().WithBackend(std)
 	attend := ctx.NewAppendOnlyAttention(tensor.F32)
 	if attend == nil {
 		t.Fatal("expected prepared FP32 attention")
 	}
 
-	const rows, width, heads, kvHeads = 517, 128, 8, 2
+	const rows, width, kvHeads = 517, 128, 2
 	rng := rand.New(rand.NewPCG(19, 51))
 	input := func(rows, width int) *tensor.Tensor {
 		x := tensor.New(tensor.F32, tensor.Shape{rows, width})

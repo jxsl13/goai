@@ -310,3 +310,74 @@ score_features:
 	SUBS $4, R5
 	BNE score_group
 	RET
+
+#define MHA_PAIR_SCORE(KEY, A0, A1, B0, B1) \
+    MHA_WIDEN4(KEY, V4, V5); \
+    VFMLA V24.D2, V4.D2, A0.D2; \
+    VFMLA V25.D2, V5.D2, A1.D2; \
+    VFMLA V26.D2, V4.D2, B0.D2; \
+    VFMLA V27.D2, V5.D2, B1.D2
+
+// Reduce each key's dot4 lanes as (a+b)+(c+d).
+#define MHA_PAIR_SCORE_STORE(A,B,C,D,E,F,G,H,DST) \
+    WORD $(0x6e60d400 | B<<16 | A<<5 | 0); \
+    WORD $(0x6e60d400 | D<<16 | C<<5 | 1); \
+    WORD $(0x6e60d400 | F<<16 | E<<5 | 2); \
+    WORD $(0x6e60d400 | H<<16 | G<<5 | 3); \
+    WORD $0x6e61d400; \
+    WORD $0x6e63d442; \
+    VST1.P [V0.D2], 16(DST); \
+    VST1.P [V2.D2], 16(DST)
+
+// Score two query heads over the same four keys per pass.
+TEXT ·mhaScoresPairF32NEON(SB), NOSPLIT, $0-64
+    MOVD q0+0(FP), R0
+    MOVD q1+8(FP), R1
+    MOVD keys+16(FP), R2
+    MOVD scores0+24(FP), R3
+    MOVD scores1+32(FP), R4
+    MOVD dk+40(FP), R5
+    MOVD stride+48(FP), R6
+    MOVD count+56(FP), R7
+    LSL $2, R6, R6
+
+pair_score_group:
+    MOVD R0, R8
+    MOVD R1, R9
+    MOVD R2, R10
+    ADD R6, R10, R11
+    ADD R6, R11, R12
+    ADD R6, R12, R13
+    ADD R6, R13, R2
+    MOVD R5, R14
+    VMOVI $0, V8.B16
+    VMOVI $0, V9.B16
+    VMOVI $0, V10.B16
+    VMOVI $0, V11.B16
+    VMOVI $0, V12.B16
+    VMOVI $0, V13.B16
+    VMOVI $0, V14.B16
+    VMOVI $0, V15.B16
+    VMOVI $0, V16.B16
+    VMOVI $0, V17.B16
+    VMOVI $0, V18.B16
+    VMOVI $0, V19.B16
+    VMOVI $0, V20.B16
+    VMOVI $0, V21.B16
+    VMOVI $0, V22.B16
+    VMOVI $0, V23.B16
+
+pair_score_features:
+    MHA_WIDEN4(R8, V24, V25)
+    MHA_WIDEN4(R9, V26, V27)
+    MHA_PAIR_SCORE(R10, V8, V9, V16, V17)
+    MHA_PAIR_SCORE(R11, V10, V11, V18, V19)
+    MHA_PAIR_SCORE(R12, V12, V13, V20, V21)
+    MHA_PAIR_SCORE(R13, V14, V15, V22, V23)
+    SUBS $4, R14, R14
+    BNE pair_score_features
+    MHA_PAIR_SCORE_STORE(8,9,10,11,12,13,14,15,R3)
+    MHA_PAIR_SCORE_STORE(16,17,18,19,20,21,22,23,R4)
+    SUBS $4, R7, R7
+    BNE pair_score_group
+    RET
