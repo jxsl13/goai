@@ -79,6 +79,9 @@ func SpeculativeGenerate(target, draft Stepper, prompt []int, maxNew, lookahead 
 	gen := 0
 	for gen < maxNew {
 		k := lookahead
+		if greedy {
+			k = min(k, maxNew-gen)
+		}
 		if pos+k > target.Ctx() {
 			k = target.Ctx() - pos
 		}
@@ -88,8 +91,8 @@ func SpeculativeGenerate(target, draft Stepper, prompt []int, maxNew, lookahead 
 		if k < 1 {
 			break
 		}
-		// 1. draft proposes k-1 tokens autoregressively starting from lastTok, capturing each
-		//    proposal distribution q_i. One extra Step keeps the draft cache complete on full accept.
+		// 1. Draft proposes k-1 tokens autoregressively starting from lastTok and
+		//    captures the proposal distributions for stochastic verification.
 		window := make([]int, 1, k)
 		window[0] = lastTok
 		var qs [][]float64
@@ -135,9 +138,9 @@ func SpeculativeGenerate(target, draft Stepper, prompt []int, maxNew, lookahead 
 		if err != nil {
 			return nil, stats, err
 		}
-		// Only a full acceptance advances past the last proposal. On rejection
-		// the next window overwrites the draft cache from the mismatch onward.
-		if len(acc) == k {
+		// Only a full acceptance can need the last proposal in the draft cache.
+		// A greedy call that reaches its token limit has no next window to seed.
+		if len(acc) == k && (!greedy || gen+k < maxNew) {
 			if err := stepDraftCache(window[k-1], pos+k-1); err != nil {
 				return nil, stats, err
 			}
