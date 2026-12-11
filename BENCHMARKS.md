@@ -51,6 +51,8 @@ Append-only NEON attention in the ordinary arm64 build improved TinyLlama Q4_K_M
 | 512 | 85 | 101 |
 | 1,024 | 74 | 89 |
 
+Packing half-precision weight panels in AMX store order removed the intermediate output tile and its NEON rearrangement. On the M2 Pro, the change improved 128-token TinyLlama Q4_K_M prefill by **3.5%** at the median of 20 paired runs, using eight workers, float32 KV, and Go 1.27.5. Median throughput was 633 tok/s before and 637 tok/s after. The paired ratio accounts for variation between rounds. The run measured llama.cpp b13171 at 678 tok/s with eight CPU threads and float32 KV. Across 128-, 512-, and 1,024-token prompts, all 3,168,000 vocabulary logits checked were bit-identical. [llama.cpp b13171](https://github.com/ggml-org/llama.cpp/releases/tag/b13171)
+
 On a 32 GiB M2 Pro, the public CPUQ8K decoder evaluated 64 fixed input tokens on a four-layer Q4_K Mixtral fixture in **20.96 ms (3,053 tokens/s)**. Prior GoAI took 23.77 ms and llama.cpp b13132 took 21.48 ms (2,980 tokens/s) at the same four-worker budget, the fastest tested setting for both updated GoAI and llama.cpp. The comparison used 72 fresh CPU processes across 1, 4, 8 and 12 workers. Rebuilding the fixture and decoders reproduced the ordering at four workers with medians of 21.05 ms for GoAI and 21.22 ms for llama.cpp.
 
 GoAI preserved every vocabulary logit bit across the update. GoAI and llama.cpp each matched the FP64 control’s top token at 57 of the 64 positions. [Per-budget results, output checks and reproducible drivers](internal/benchcompare/leadership/evidence/m2-quant-mixtral-cpuq8k-20261210/README.md)

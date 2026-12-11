@@ -54,8 +54,9 @@ func TestKQuantDirectHalfPanels(t *testing.T) {
 		for column := 0; column < n; column++ {
 			tc.decode(row.Storage().F32(), raw[column*rowBytes:][:rowBytes])
 			expected := row.Cast(tensor.F16).Storage().U16()
+			lane := 2*(column%16) + column/16
 			for feature, want := range expected {
-				if got := panel[feature*n+column]; got != want {
+				if got := panel[feature*n+lane]; got != want {
 					t.Fatalf("format %v feature %d column %d: got %04x want %04x", tc.quant, feature, column, got, want)
 				}
 			}

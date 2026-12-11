@@ -9,25 +9,17 @@ import (
 )
 
 //go:noescape
-func tileF16(activation, weights *uint16, output *float32, k int)
+func tileF16(activation, weights *uint16, output *float32, k, stride, rows int)
 
 //go:noescape
 func packF16Four(dst *uint16, src *float32, k int)
-
-//go:noescape
-func unpackF16Tile(dst, src *float32, stride, rows int)
 
 func alignF16(values []uint16, n int) []uint16 {
 	addr := uintptr(unsafe.Pointer(&values[0]))
 	return values[int(-addr&255)/2:][:n]
 }
 
-type dequantizedF16Scratch struct {
-	weights []uint16
-	result  [32*32 + 63]float32
-}
-
-var dequantizedF16Pool = sync.Pool{New: func() any { return new(dequantizedF16Scratch) }}
+var dequantizedF16Pool = sync.Pool{New: func() any { return new([]uint16) }}
 
 type activationF16Scratch struct {
 	packed []uint16
@@ -42,7 +34,8 @@ func EligibleF16(m, n, k int) bool {
 }
 
 // PackedF16 rounds activations to F16 and accumulates with F32 AMX tiles.
-// The pack callback writes the feature-major F16 weight panel.
+// The pack callback writes the feature-major F16 weight panel. Each feature
+// alternates columns from the lower and upper halves of its 32-column tile.
 func PackedF16(input, output []float32, m, n, k int,
 	parallel func(int, int, func(int, int)), pack func([]uint16, int)) bool {
 	const size, group = 32, 4
@@ -97,20 +90,18 @@ func PackedF16(input, output []float32, m, n, k int,
 
 		y := output[first*n:]
 		parallel(n/size, rows*k*size, func(lo, hi int) {
-			work := dequantizedF16Pool.Get().(*dequantizedF16Scratch)
-			defer dequantizedF16Pool.Put(work)
-			if cap(work.weights) < k*size+127 {
-				work.weights = make([]uint16, k*size+127)
+			weights := dequantizedF16Pool.Get().(*[]uint16)
+			defer dequantizedF16Pool.Put(weights)
+			if cap(*weights) < k*size+127 {
+				*weights = make([]uint16, k*size+127)
 			}
-			panel := alignF16(work.weights[:k*size+127], k*size)
-			tile := alignF32(work.result[:], size*size)
+			panel := alignF16((*weights)[:k*size+127], k*size)
 			for p := lo; p < hi; p++ {
 				column := p * size
 				pack(panel, column)
 
 				for row := 0; row < rows; row += size {
-					tileF16(&a[row*k], &panel[0], &tile[0], k)
-					unpackF16Tile(&y[row*n+column], &tile[0], n, min(size, rows-row))
+					tileF16(&a[row*k], &panel[0], &y[row*n+column], k, n, min(size, rows-row))
 				}
 			}
 		})

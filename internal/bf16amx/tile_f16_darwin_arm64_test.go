@@ -14,22 +14,25 @@ func TestHalfAMXMatchesRoundedOperands(t *testing.T) {
 		t.Skip("requires physical M2 AMX")
 	}
 	t.Run("full", func(t *testing.T) {
-		checkHalfAMX(t, 64, 128, nil)
+		checkHalfAMX(t, 64, 128, nil, 0)
 	})
 	t.Run("partial-first-tile", func(t *testing.T) {
-		checkHalfAMX(t, 17, 512, nil)
+		checkHalfAMX(t, 17, 512, nil, 0)
+	})
+	t.Run("unaligned-partial-tile", func(t *testing.T) {
+		checkHalfAMX(t, 65, 256, nil, 1)
 	})
 	t.Run("partial-final-chunk", func(t *testing.T) {
-		checkHalfAMX(t, 513, 128, []int{0, 511, 512})
+		checkHalfAMX(t, 513, 128, []int{0, 511, 512}, 0)
 	})
 	t.Run("wide", func(t *testing.T) {
 		// 8 MiB of activation scratch holds 448 tiled rows at this width.
 		// Check both sides of that split and the end of the last chunk.
-		checkHalfAMX(t, 480, 8960, []int{0, 447, 448, 479})
+		checkHalfAMX(t, 480, 8960, []int{0, 447, 448, 479}, 0)
 	})
 }
 
-func checkHalfAMX(t *testing.T, m, k int, rows []int) {
+func checkHalfAMX(t *testing.T, m, k int, rows []int, offset int) {
 	t.Helper()
 	const n = 128
 	x := tensor.New(tensor.F32, tensor.Shape{m, k})
@@ -41,13 +44,25 @@ func checkHalfAMX(t *testing.T, m, k int, rows []int) {
 		w.Storage().F32()[i] = float32(math.Cos(float64(i) * .137))
 	}
 	input, weights := x.Storage().F32(), w.Storage().F32()
-	output := make([]float32, m*n)
+	packedOrder := make([]float32, len(weights))
+	for col := range n {
+		tile, within := col&^31, col%32
+		lane := tile + 2*(within%16) + within/16
+		copy(packedOrder[lane*k:][:k], weights[col*k:][:k])
+	}
+	storage := make([]float32, offset+m*n+1)
+	const guard = -123.5
+	storage[0], storage[len(storage)-1] = guard, guard
+	output := storage[offset : offset+m*n]
 	if !PackedF16(input, output, m, n, k, func(tiles, _ int, body func(int, int)) { body(0, tiles) }, func(dst []uint16, col int) {
 		for c := 0; c < 32; c += 4 {
-			packF16Four(&dst[c], &weights[(col+c)*k], k)
+			packF16Four(&dst[c], &packedOrder[(col+c)*k], k)
 		}
 	}) {
 		t.Fatal("declined eligible shape")
+	}
+	if storage[len(storage)-1] != guard || offset != 0 && storage[0] != guard {
+		t.Fatal("tile store wrote outside the output view")
 	}
 	x16 := x.Cast(tensor.F16).Cast(tensor.F32).Storage().F32()
 	w16 := w.Cast(tensor.F16).Cast(tensor.F32).Storage().F32()

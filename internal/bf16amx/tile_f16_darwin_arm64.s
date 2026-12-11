@@ -7,8 +7,10 @@
 #define HALF_AMX_CLR HALF_AMX_NOP3; WORD $0x00201221
 
 // Quad loads bring in four features per 256-byte panel step.
-// The widening instruction stores even and odd columns in separate Z rows.
-TEXT ·tileF16(SB), NOSPLIT, $0-32
+// The weight panel orders columns so storing the two Z registers in
+// succession writes one output row in ordinary column order.
+// The pair store requires 128-byte alignment. https://github.com/corsix/amx/blob/main/ldst.md
+TEXT ·tileF16(SB), NOSPLIT, $0-48
 	MOVD activation+0(FP), R0
 	MOVD weights+8(FP), R1
 	MOVD output+16(FP), R2
@@ -32,16 +34,35 @@ half_loop:
 	ADD $256, R1, R1
 	SUBS $1, R3, R3
 	BNE half_loop
-	MOVD $0x4000000000000000, R4
 	MOVD $0x0200000000000000, R5
-	MOVD $32, R6
+	MOVD stride+32(FP), R6
+	LSL $2, R6, R6
+	MOVD rows+40(FP), R8
+	TST $127, R2
+	BNE half_unaligned_init
+	MOVD $0x4000000000000000, R4
 half_store:
 	ORR R4, R2, R7
 	WORD $0x002010A7 // stz pair
-	ADD $128, R2, R2
+	ADD R6, R2, R2
 	ADD R5, R4, R4
-	SUBS $1, R6, R6
+	SUBS $1, R8, R8
 	BNE half_store
+	B half_finish
+half_unaligned_init:
+	MOVD $0, R4
+	MOVD $0x0100000000000000, R9
+half_unaligned_store:
+	ORR R4, R2, R7
+	WORD $0x002010A7 // stz, first 16 columns
+	ADD $64, R7, R7
+	ORR R9, R7, R7
+	WORD $0x002010A7 // stz, last 16 columns
+	ADD R6, R2, R2
+	ADD R5, R4, R4
+	SUBS $1, R8, R8
+	BNE half_unaligned_store
+half_finish:
 	HALF_AMX_CLR
 	RET
 
@@ -79,31 +100,4 @@ pack_half_loop:
 	VST1.P [V11.H4], (R0)(R7)
 	SUBS $1, R2, R2
 	BNE pack_half_loop
-	RET
-
-// Store the valid tile rows in column order. AMX returns the even and odd
-// columns as two consecutive 16-float halves in each scratch row.
-TEXT ·unpackF16Tile(SB), NOSPLIT, $0-32
-	MOVD dst+0(FP), R0
-	MOVD src+8(FP), R1
-	MOVD stride+16(FP), R2
-	MOVD rows+24(FP), R3
-	LSL $2, R2, R2
-unpackRows:
-	VLD1.P 64(R1), [V0.S4, V1.S4, V2.S4, V3.S4]
-	VLD1.P 64(R1), [V4.S4, V5.S4, V6.S4, V7.S4]
-	VZIP1 V4.S4, V0.S4, V8.S4
-	VZIP2 V4.S4, V0.S4, V9.S4
-	VZIP1 V5.S4, V1.S4, V10.S4
-	VZIP2 V5.S4, V1.S4, V11.S4
-	VZIP1 V6.S4, V2.S4, V12.S4
-	VZIP2 V6.S4, V2.S4, V13.S4
-	VZIP1 V7.S4, V3.S4, V14.S4
-	VZIP2 V7.S4, V3.S4, V15.S4
-	MOVD R0, R4
-	VST1.P [V8.S4, V9.S4, V10.S4, V11.S4], 64(R4)
-	VST1 [V12.S4, V13.S4, V14.S4, V15.S4], (R4)
-	ADD R2, R0, R0
-	SUBS $1, R3, R3
-	BNE unpackRows
 	RET
