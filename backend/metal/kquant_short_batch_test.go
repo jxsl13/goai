@@ -21,16 +21,22 @@ func TestKQuantShortBatchWithoutExpandedWeights(t *testing.T) {
 	t.Cleanup(func() { SetWeightCacheGB(4) })
 
 	t.Run("Q4_K", func(t *testing.T) {
-		testKQuantShortBatch(t, gguf.Q4_K, 512, 2, "qmatmul.q4_k.matrix")
+		testKQuantShortBatch(t, gguf.Q4_K, 512, 2049, 2, "qmatmul.q4_k.matrix")
+	})
+	t.Run("Q4_KWideOutput", func(t *testing.T) {
+		testKQuantShortBatch(t, gguf.Q4_K, 2048, 4097, 3, "qmatmul.q4_k.matrix")
+	})
+	t.Run("Q4_KFFNDown", func(t *testing.T) {
+		testKQuantShortBatch(t, gguf.Q4_K, 5632, 2049, 3, "qmatmul.q4_k.matrix")
 	})
 	t.Run("Q6_K", func(t *testing.T) {
-		testKQuantShortBatch(t, gguf.Q6_K, 768, 3, "qmatmul.q6_k.matrix")
+		testKQuantShortBatch(t, gguf.Q6_K, 768, 2049, 3, "qmatmul.q6_k.matrix")
 	})
 }
 
-func testKQuantShortBatch(t *testing.T, quant gguf.QuantType, k, minRows int, label string) {
+func testKQuantShortBatch(t *testing.T, quant gguf.QuantType, k, n, minRows int, label string) {
 	t.Helper()
-	const n, rows = 2049, 8
+	const rows = 8
 	raw := mixedQGroupRaw(uint32(quant), n, k, 19)
 	weight, err := (Backend{}).UploadQuant(raw, uint32(quant), n, k)
 	if err != nil {
@@ -89,10 +95,19 @@ func testKQuantShortBatch(t *testing.T, quant gguf.QuantType, k, minRows int, la
 			if matrix != (m >= minRows) {
 				t.Fatalf("M=%d matrix path=%t, events %v", m, matrix, profile.Events)
 			}
-			for i, value := range got[:m*n] {
-				delta := math.Abs(float64(value) - float64(want[i]))
-				if !(delta <= 2e-5*math.Max(1, math.Abs(float64(want[i])))) {
-					t.Fatalf("M=%d output[%d]=%g, want %g", m, i, value, want[i])
+			for row := range m {
+				refRow := want[row*n:][:n]
+				// Scale by the row maximum so cancellation in a single dot
+				// does not turn small FP32 accumulation differences into failures.
+				scale := 1.0
+				for _, value := range refRow {
+					scale = max(scale, math.Abs(float64(value)))
+				}
+				for col, value := range got[row*n:][:n] {
+					delta := math.Abs(float64(value) - float64(refRow[col]))
+					if !(delta <= 2e-5*scale) {
+						t.Fatalf("M=%d row %d column %d: got %g, want %g (row scale %g)", m, row, col, value, refRow[col], scale)
+					}
 				}
 			}
 			for _, value := range got[m*n:] {
