@@ -162,32 +162,44 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
         float d = *(device const half *)(block + (sixBit ? 208 : 0));
         float dmin = sixBit ? 0 : float(*(device const half *)(block + 2));
         #pragma clang loop unroll(full)
-        for (ushort band = 0; band < 8; band++) {
-            float2 params = sixBit ? float2(0) : q4_scale_min(block + 4, band, d, dmin);
-            #pragma clang loop unroll(full)
-            for (ushort part = 0; part < 4; part++) {
-                ushort offset = 8 * part + pos.y;
-                half2 pair;
-                if (sixBit) {
-                    pair = half2(q6_pair(block, d, band, part, offset));
-                } else {
-                    pair = half2(q4_pair(block, params, band, offset));
-                }
-                simdgroup_half8x8 w;
-                w.thread_elements()[0] = pair.x;
-                w.thread_elements()[1] = pair.y;
-                uint kTile = b * 32 + band * 4 + part;
+        for (ushort bandPair = 0; bandPair < 4; bandPair++) {
+            // Consecutive Q4_K bands share the low and high nibbles of these words.
+            ushort packed[4];
+            if (!sixBit) {
                 #pragma clang loop unroll(full)
-                for (ushort t = 0; t < tiles; t++) {
-                    half2 activation = x[(kTile * tokenTiles + firstTile + t) * 32 + lane];
-                    simdgroup_half8x8 a;
-                    a.thread_elements()[0] = activation.x;
-                    a.thread_elements()[1] = activation.y;
-                    // Match the f16 MPS projection: half-precision eight-term dot,
-                    // then add each partial in input order at float precision.
-                    auto dot = make_filled_simdgroup_matrix<half, 8, 8>(half(0));
-                    simdgroup_multiply_accumulate(dot, w, a, dot);
-                    sum[t] += float2(dot.thread_elements()[0], dot.thread_elements()[1]);
+                for (ushort part = 0; part < 4; part++) {
+                    packed[part] = *(device const ushort *)(block + 16 + 32 * bandPair + 8 * part + pos.y);
+                }
+            }
+            #pragma clang loop unroll(full)
+            for (ushort nibble = 0; nibble < 2; nibble++) {
+                ushort band = 2 * bandPair + nibble;
+                float2 params = sixBit ? float2(0) : q4_scale_min(block + 4, band, d, dmin);
+                #pragma clang loop unroll(full)
+                for (ushort part = 0; part < 4; part++) {
+                    half2 pair;
+                    if (sixBit) {
+                        pair = half2(q6_pair(block, d, band, part, 8 * part + pos.y));
+                    } else {
+                        ushort q = (packed[part] >> (4 * nibble)) & 0x0f0f;
+                        pair = half2(params.x * float2(q & 255, q >> 8) - params.y);
+                    }
+                    simdgroup_half8x8 w;
+                    w.thread_elements()[0] = pair.x;
+                    w.thread_elements()[1] = pair.y;
+                    uint kTile = b * 32 + band * 4 + part;
+                    #pragma clang loop unroll(full)
+                    for (ushort t = 0; t < tiles; t++) {
+                        half2 activation = x[(kTile * tokenTiles + firstTile + t) * 32 + lane];
+                        simdgroup_half8x8 a;
+                        a.thread_elements()[0] = activation.x;
+                        a.thread_elements()[1] = activation.y;
+                        // Match the f16 MPS projection: half-precision eight-term dot,
+                        // then add each partial in input order at float precision.
+                        auto dot = make_filled_simdgroup_matrix<half, 8, 8>(half(0));
+                        simdgroup_multiply_accumulate(dot, w, a, dot);
+                        sum[t] += float2(dot.thread_elements()[0], dot.thread_elements()[1]);
+                    }
                 }
             }
         }
