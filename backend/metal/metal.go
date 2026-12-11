@@ -5117,6 +5117,27 @@ func (r *Recorder) RMSNorm(x, g, o *DeviceBuffer, rows, dim int, eps float32) er
 	return nil
 }
 
+// QKHeadNorm normalizes query and key heads in place before rotary embedding.
+// Strides and the key offset are measured in float32 elements.
+func (r *Recorder) QKHeadNorm(q, k, qGain, kGain *DeviceBuffer, seq, strideQ, strideK, offsetK, headsQ, headsK, dim int, qEps, kEps float32) error {
+	if r == nil || r.handle == nil || q == nil || k == nil || qGain == nil || kGain == nil ||
+		q.handle == nil || k.handle == nil || qGain.handle == nil || kGain.handle == nil ||
+		q.bytes != 4 || k.bytes != 4 || qGain.bytes != 4 || kGain.bytes != 4 || seq < 1 || dim < 1 || headsQ < 1 || headsK < 1 ||
+		offsetK < 0 || offsetK > strideK || headsQ > strideQ/dim || headsK > (strideK-offsetK)/dim ||
+		max(strideQ, strideK) > math.MaxInt32 || seq > math.MaxInt32/max(strideQ, strideK) ||
+		q.n/seq < strideQ || k.n/seq < strideK || qGain.n < dim || kGain.n < dim ||
+		q.handle == qGain.handle || q.handle == kGain.handle || k.handle == qGain.handle || k.handle == kGain.handle ||
+		(q.handle == k.handle && (strideQ != strideK || offsetK < headsQ*dim)) {
+		return errors.New("metal: invalid QK head norm shape or buffer")
+	}
+	rc := C.mtl_recorder_qk_head_norm(r.handle, q.handle, k.handle, qGain.handle, kGain.handle, C.int(seq),
+		C.int(strideQ), C.int(strideK), C.int(offsetK), C.int(headsQ), C.int(headsK), C.int(dim), C.float(qEps), C.float(kEps), r.takeBarrier())
+	if rc != 0 {
+		return fmt.Errorf("metal: Recorder QK head norm failed (%d)", int(rc))
+	}
+	return nil
+}
+
 // flashattn records O = flash-attention(Q,K,V) into the command buffer over device buffers.
 // q, o are [seq,dm]; k, v are [seq,kvHeads*dk]. causal!=0 masks future positions.
 func (r *Recorder) flashattn(q, k, v, o *DeviceBuffer, seq, dm, heads, dk, causal, kvHeads int, scale float32) error {

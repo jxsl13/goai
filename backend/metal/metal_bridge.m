@@ -451,18 +451,8 @@ static void op_end(char* unused) {
 static NSString* const kRMSNormSource =
     @"#include <metal_stdlib>\n"
      "using namespace metal;\n"
-     "kernel void rmsnorm(device const float* X [[buffer(0)]],\n"
-     "                    device const float* G [[buffer(1)]],\n"
-     "                    device float* O [[buffer(2)]],\n"
-     "                    constant int* P [[buffer(3)]],\n"
-     "                    constant float* E [[buffer(4)]],\n"
-     "                    uint row [[threadgroup_position_in_grid]],\n"
-     "                    uint lane [[thread_position_in_threadgroup]],\n"
-     "                    uint tgsize [[threads_per_threadgroup]]) {\n"
-     "  int rows=P[0], dim=P[1];\n"
-     "  if ((int)row >= rows) return;\n"
-     "  int base=(int)row*dim;\n"
-     "  threadgroup float red[32];\n"
+     "inline void rmsnorm_row(device const float* X, device const float* G, device float* O,\n"
+     "                        int base, int dim, float eps, uint lane, uint tgsize, threadgroup float* red) {\n"
      "  float part=0.0f;\n"
      "  for (int j=(int)lane;j<dim;j+=(int)tgsize){ float v=X[base+j]; part+=v*v; }\n"
      "  // The tree reduction this replaces ran a threadgroup_barrier on EVERY level — eight of them\n"
@@ -476,11 +466,31 @@ static NSString* const kRMSNormSource =
      "  threadgroup_barrier(mem_flags::mem_threadgroup);\n"
      "  float tot = 0.0f;\n"
      "  for (uint i = 0u; i < nsg; i++) tot += red[i];\n"
-     "  float inv=rsqrt(tot/float(dim)+E[0]);\n"
+     "  float inv=rsqrt(tot/float(dim)+eps);\n"
      "  for (int j=(int)lane;j<dim;j+=(int)tgsize){ O[base+j]=X[base+j]*inv*G[j]; }\n"
+     "}\n"
+     "kernel void rmsnorm(device const float* X [[buffer(0)]], device const float* G [[buffer(1)]],\n"
+     "                    device float* O [[buffer(2)]], constant int* P [[buffer(3)]],\n"
+     "                    constant float* E [[buffer(4)]], uint row [[threadgroup_position_in_grid]],\n"
+     "                    uint lane [[thread_position_in_threadgroup]], uint tgsize [[threads_per_threadgroup]]) {\n"
+     "  if ((int)row >= P[0]) return;\n"
+     "  threadgroup float red[32];\n"
+     "  rmsnorm_row(X,G,O,(int)row*P[1],P[1],E[0],lane,tgsize,red);\n"
+     "}\n"
+     "kernel void rmsnorm_qk(device float* query [[buffer(0)]], device float* keys [[buffer(1)]],\n"
+     "                       device const float* qGain [[buffer(2)]], device const float* kGain [[buffer(3)]],\n"
+     "                       constant int* shape [[buffer(4)]], constant float* eps [[buffer(5)]],\n"
+     "                       uint2 group [[threadgroup_position_in_grid]], uint2 lane [[thread_position_in_threadgroup]],\n"
+     "                       uint2 tgsize [[threads_per_threadgroup]]) {\n"
+     "  threadgroup float red[32];\n"
+     "  bool key=group.x >= uint(shape[3]);\n"
+     "  int head=int(group.x)-(key?shape[3]:0);\n"
+     "  int base=int(group.y)*(key?shape[1]:shape[0])+(key?shape[2]:0)+head*shape[4];\n"
+     "  device float* data=key?keys:query;\n"
+     "  rmsnorm_row(data,key?kGain:qGain,data,base,shape[4],eps[key?1:0],lane.x,tgsize.x,red);\n"
      "}\n";
 
-static id<MTLComputePipelineState> gRMSNorm = nil;
+static id<MTLComputePipelineState> gRMSNorm = nil, gRMSNormQK = nil;
 
 static int ensure_rmsnorm(void) {
     if (gRMSNorm != nil) return 0;
@@ -489,6 +499,8 @@ static int ensure_rmsnorm(void) {
     if (lib == nil) return -6;
     id<MTLFunction> fn = [lib newFunctionWithName:@"rmsnorm"];
     if (fn == nil) return -6;
+    id<MTLFunction> qk = [lib newFunctionWithName:@"rmsnorm_qk"];
+    if (qk) gRMSNormQK = [gDevice newComputePipelineStateWithFunction:qk error:NULL];
     gRMSNorm = [gDevice newComputePipelineStateWithFunction:fn error:&err];
     return gRMSNorm != nil ? 0 : -6;
 }
@@ -5009,6 +5021,26 @@ int mtl_recorder_rmsnorm(void* rec, void* xh, void* gh, void* oh, int rows, int 
     [enc setBytes:P length:sizeof(P) atIndex:3];
     [enc setBytes:E length:sizeof(E) atIndex:4];
     [enc dispatchThreadgroups:MTLSizeMake(rows, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+    return 0;
+}
+
+int mtl_recorder_qk_head_norm(void *rec, void *q, void *k, void *qGain, void *kGain, int seq,
+                              int strideQ, int strideK, int offsetK, int headsQ, int headsK, int dim, float qEps, float kEps,
+                              int barrierBefore) {
+    if (ensure_rmsnorm() != 0 || !gRMSNormQK) return -6;
+    if (barrierBefore) recorder_memory_barrier(rec);
+    int shape[] = {strideQ, strideK, offsetK, headsQ, dim};
+    float eps[] = {qEps, kEps};
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"rmsnorm.qk");
+    [enc setComputePipelineState:gRMSNormQK];
+    [enc setBuffer:(__bridge id<MTLBuffer>)q offset:0 atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)k offset:0 atIndex:1];
+    [enc setBuffer:(__bridge id<MTLBuffer>)qGain offset:0 atIndex:2];
+    [enc setBuffer:(__bridge id<MTLBuffer>)kGain offset:0 atIndex:3];
+    [enc setBytes:shape length:sizeof(shape) atIndex:4];
+    [enc setBytes:eps length:sizeof(eps) atIndex:5];
+    [enc dispatchThreadgroups:MTLSizeMake(headsQ + headsK, seq, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
     recorder_end_compute_encoder(rec, enc);
     return 0;
 }
