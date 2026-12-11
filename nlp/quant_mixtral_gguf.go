@@ -2,6 +2,7 @@ package nlp
 
 import (
 	"fmt"
+	"math"
 
 	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/nn"
@@ -65,6 +66,16 @@ func QuantQwen3MoEFromMappedGGUF(raw *gguf.RawFileHandle) (*QuantMixtral, error)
 	return quantMoEModelFromGGUF("qwen3moe", raw.Metadata, raw.Tensors, true)
 }
 
+// QuantQwen2MoEFromMappedGGUF loads Qwen2-MoE attention biases, a gated
+// shared expert, and routed experts with raw softmax weights. Keep raw open
+// while using the model, which borrows the quantized weights.
+func QuantQwen2MoEFromMappedGGUF(raw *gguf.RawFileHandle) (*QuantMixtral, error) {
+	if raw == nil || raw.RawFile == nil {
+		return nil, fmt.Errorf("nlp: missing raw Qwen2-MoE GGUF")
+	}
+	return quantMoEModelFromGGUF("qwen2moe", raw.Metadata, raw.Tensors, true)
+}
+
 func quantMoEModelFromGGUF(arch string, meta map[string]any, tensors map[string]gguf.QuantTensor, borrowed bool) (*QuantMixtral, error) {
 	lcfg, err := llamaCfgFromGGUFMeta(arch, meta)
 	if err != nil {
@@ -72,7 +83,7 @@ func quantMoEModelFromGGUF(arch string, meta map[string]any, tensors map[string]
 	}
 	experts, err := metaInt(meta, arch+"."+ggufExpertCnt)
 	if err != nil {
-		if arch == "qwen3moe" {
+		if arch != "llama" {
 			return nil, err
 		}
 		return nil, fmt.Errorf("nlp: not a Mixtral (MoE) GGUF — dense llama files load via QuantLlamaFromGGUF: %w", err)
@@ -85,6 +96,28 @@ func quantMoEModelFromGGUF(arch string, meta map[string]any, tensors map[string]
 	if k, e := metaInt(meta, arch+"."+ggufExpertUsed); e == nil {
 		cfg.TopK = k
 	}
+	qwen2 := arch == "qwen2moe"
+	var sharedHidden int
+	var rawScale float64
+	if qwen2 {
+		if cfg.TopK, err = metaPositiveInt(meta, arch+"."+ggufExpertUsed); err != nil {
+			return nil, err
+		}
+		// Earlier converters wrote only the dense FFN width.
+		if cfg.Hidden, err = metaOptionalPositiveInt(meta, arch+"."+ggufExpFFLen, lcfg.Hidden/cfg.TopK); err != nil {
+			return nil, err
+		}
+		if sharedHidden, err = metaOptionalPositiveInt(meta, arch+".expert_shared_feed_forward_length", lcfg.Hidden); err != nil {
+			return nil, err
+		}
+		rawScale = metaFloat(meta, arch+"."+ggufExpWScale, 1)
+		if rawScale == 0 {
+			rawScale = 1
+		}
+		if !(rawScale > 0) || rawScale > math.MaxFloat32 {
+			return nil, fmt.Errorf("nlp: Qwen2-MoE GGUF invalid expert weight scale %g", rawScale)
+		}
+	}
 	if arch == "qwen3moe" {
 		if cfg.Hidden, err = metaPositiveInt(meta, arch+"."+ggufExpFFLen); err != nil {
 			return nil, err
@@ -96,7 +129,7 @@ func quantMoEModelFromGGUF(arch string, meta map[string]any, tensors map[string]
 			return nil, fmt.Errorf("nlp: Qwen3-MoE GGUF expert weights scale %g is unsupported", scale)
 		}
 	}
-	if cfg.Experts < 1 || cfg.TopK < 1 || cfg.TopK > cfg.Experts {
+	if cfg.Experts < 1 || cfg.TopK < 1 || cfg.TopK > cfg.Experts || cfg.Hidden < 1 {
 		return nil, fmt.Errorf("nlp: %s GGUF invalid expert geometry %d/%d", arch, cfg.TopK, cfg.Experts)
 	}
 	if cfg.Heads <= 0 || (arch != "qwen3moe" && cfg.Dim%cfg.Heads != 0) {
@@ -130,10 +163,10 @@ func quantMoEModelFromGGUF(arch string, meta map[string]any, tensors map[string]
 		}
 		return wrapQ(name, qt)
 	}
-	// Llama GGUF stores Q/K in rotary interleaved order. Qwen3 already
+	// Llama GGUF stores Q/K in rotary interleaved order. Qwen already
 	// uses the split-half order consumed by the decoder.
 	mkQRotary := func(name string, heads int) (*nn.QuantLinear, error) {
-		if arch == "qwen3moe" {
+		if arch != "llama" {
 			return mkQ(name)
 		}
 		qt, err := get(name)
@@ -246,6 +279,11 @@ func quantMoEModelFromGGUF(arch string, meta map[string]any, tensors map[string]
 		if qb.MoE, err = quantMoEFromGGUF(cfg, tensors, p, borrowed); err != nil {
 			return nil, err
 		}
+		if qwen2 {
+			if err := loadQuantQwen2MoEBlock(qb, cfg, p, sharedHidden, rawScale, tensors, mkQ); err != nil {
+				return nil, err
+			}
+		}
 		q.Blocks = append(q.Blocks, qb)
 	}
 	if q.Norm, err = mkNorm("output_norm.weight"); err != nil {
@@ -259,6 +297,76 @@ func quantMoEModelFromGGUF(arch string, meta map[string]any, tensors map[string]
 		return nil, err
 	}
 	return q, nil
+}
+
+func loadQuantQwen2MoEBlock(block *QuantMixtralBlock, cfg MixtralConfig, prefix string, sharedHidden int,
+	rawScale float64, tensors map[string]gguf.QuantTensor, projection func(string) (*nn.QuantLinear, error),
+) error {
+	headDim := cfg.Dim / cfg.Heads
+	kvWidth := cfg.kvHeads() * headDim
+	if headDim%2 != 0 || block.Wq.In != cfg.Dim || block.Wq.Out != cfg.Dim ||
+		block.Wk.In != cfg.Dim || block.Wk.Out != kvWidth || block.Wv.In != cfg.Dim || block.Wv.Out != kvWidth ||
+		block.Wo.In != cfg.Dim || block.Wo.Out != cfg.Dim {
+		return fmt.Errorf("nlp: Qwen2-MoE GGUF %s has inconsistent attention geometry", prefix)
+	}
+	for _, bias := range [...]struct {
+		name  string
+		dst   **tensor.Tensor
+		width int
+	}{
+		{"attn_q.bias", &block.Bq, cfg.Dim},
+		{"attn_k.bias", &block.Bk, kvWidth},
+		{"attn_v.bias", &block.Bv, kvWidth},
+	} {
+		name := prefix + bias.name
+		if qt, ok := tensors[name]; ok {
+			if len(qt.Shape) != 1 || qt.Shape[0] != bias.width {
+				return fmt.Errorf("nlp: GGUF %s shape %v, want [%d]", name, qt.Shape, bias.width)
+			}
+			value, err := qt.Dequantize()
+			if err != nil {
+				return fmt.Errorf("nlp: GGUF %s: %w", name, err)
+			}
+			*bias.dst = value
+		}
+	}
+	shared := &nn.QuantSwiGLU{}
+	for _, part := range [...]struct {
+		name string
+		dst  **nn.QuantLinear
+	}{
+		{"ffn_gate_shexp.weight", &shared.Gate},
+		{"ffn_up_shexp.weight", &shared.Up},
+		{"ffn_down_shexp.weight", &shared.Down},
+	} {
+		weight, err := projection(prefix + part.name)
+		if err != nil {
+			return err
+		}
+		*part.dst = weight
+	}
+	if shared.Gate.In != cfg.Dim || shared.Gate.Out != sharedHidden ||
+		shared.Up.In != cfg.Dim || shared.Up.Out != sharedHidden ||
+		shared.Down.In != sharedHidden || shared.Down.Out != cfg.Dim {
+		return fmt.Errorf("nlp: Qwen2-MoE GGUF %s has inconsistent shared expert geometry", prefix)
+	}
+	name := prefix + "ffn_gate_inp_shexp.weight"
+	gate, ok := tensors[name]
+	if !ok {
+		return fmt.Errorf("nlp: GGUF missing %s", name)
+	}
+	if len(gate.Shape) != 1 || gate.Shape[0] != cfg.Dim {
+		return fmt.Errorf("nlp: GGUF %s shape %v, want [%d]", name, gate.Shape, cfg.Dim)
+	}
+	g, err := gate.Dequantize()
+	if err != nil {
+		return fmt.Errorf("nlp: GGUF %s: %w", name, err)
+	}
+	if block.MoE.SharedGate, err = g.Reshape(tensor.Shape{cfg.Dim, 1}); err != nil {
+		return err
+	}
+	block.MoE.Shared, block.MoE.RawWeightsScale = shared, rawScale
+	return nil
 }
 
 // quantMoEFromGGUF builds one block's [QuantMoE] from the GGUF router ([E, dim], loaded

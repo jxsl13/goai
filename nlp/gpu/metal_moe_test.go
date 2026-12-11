@@ -286,24 +286,33 @@ func TestQuantMixtralMetalQ6Down768(t *testing.T) {
 }
 
 func TestQuantMixtralMetalMappedGGUF(t *testing.T) {
-	testQuantMoEMetalMappedGGUF(t, false, 4, 2)
+	testQuantMoEMetalMappedGGUF(t, "llama", 4, 2, gguf.Q4_K)
 }
 
 func TestQuantQwen3MoEMetalMappedGGUF(t *testing.T) {
-	testQuantMoEMetalMappedGGUF(t, true, 128, 8)
+	testQuantMoEMetalMappedGGUF(t, "qwen3moe", 128, 8, gguf.Q4_K)
 }
 
 func TestQuantQwenMetalRouting256Ties(t *testing.T) {
-	testQuantMoEMetalMappedGGUF(t, true, 256, 8)
+	testQuantMoEMetalMappedGGUF(t, "qwen3moe", 256, 8, gguf.Q4_K)
 }
 
-func testQuantMoEMetalMappedGGUF(t *testing.T, qwen3 bool, experts, topK int) {
+func TestQuantQwen2MoEMetalMappedGGUF(t *testing.T) {
+	t.Run("Q5_0Down", func(t *testing.T) { testQuantMoEMetalMappedGGUF(t, "qwen2moe", 16, 4, gguf.Q5_0) })
+	t.Run("Q8_0Down", func(t *testing.T) { testQuantMoEMetalMappedGGUF(t, "qwen2moe", 16, 4, gguf.Q8_0) })
+}
+
+func testQuantMoEMetalMappedGGUF(t *testing.T, arch string, experts, topK int, downType gguf.QuantType) {
 	t.Helper()
 	if !metal.Available() || !strings.HasPrefix(metal.DeviceName(), "Apple") {
 		t.Skip("requires Apple Metal")
 	}
+	hidden := 256
+	if arch == "qwen2moe" {
+		hidden = 128
+	}
 	m, err := nlp.NewMixtral(nlp.MixtralConfig{Vocab: 128, Ctx: 64, Dim: 256, Heads: 4, KVHeads: 2,
-		Layers: 1, Hidden: 256, Experts: experts, TopK: topK, Eps: 1e-5, RopeBase: 10000}, 19)
+		Layers: 1, Hidden: hidden, Experts: experts, TopK: topK, Eps: 1e-5, RopeBase: 10000}, 19)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -318,14 +327,16 @@ func testQuantMoEMetalMappedGGUF(t *testing.T, qwen3 bool, experts, topK int) {
 		tensors["blk.0.ffn_gate_inp.weight"] = router
 	}
 	load, open := nlp.QuantMixtralFromMappedGGUF, NewQuantMixtralMetalFromGGUF
-	if qwen3 {
+	if arch != "llama" {
 		for key, value := range meta {
 			if suffix, ok := strings.CutPrefix(key, "llama."); ok {
-				meta["qwen3moe."+suffix] = value
+				meta[arch+"."+suffix] = value
 				delete(meta, key)
 			}
 		}
-		meta["general.architecture"] = "qwen3moe"
+		meta["general.architecture"] = arch
+	}
+	if arch == "qwen3moe" {
 		meta["qwen3moe.expert_feed_forward_length"] = uint32(m.Config.Hidden)
 		meta["qwen3moe.attention.key_length"] = uint32(128)
 		meta["qwen3moe.attention.value_length"] = uint32(128)
@@ -350,11 +361,34 @@ func testQuantMoEMetalMappedGGUF(t *testing.T, qwen3 bool, experts, topK int) {
 		}
 		load, open = nlp.QuantQwen3MoEFromMappedGGUF, NewQuantQwen3MoEMetalFromGGUF
 	}
+	if arch == "qwen2moe" {
+		const shared = 512
+		meta[arch+".feed_forward_length"] = uint32(shared)
+		values := func(shape tensor.Shape, phase float64) *tensor.Tensor {
+			x := tensor.New(tensor.F32, shape)
+			for i := range x.Storage().F32() {
+				x.Storage().F32()[i] = .05 * float32(math.Sin(float64(i)*.031+phase))
+			}
+			return x
+		}
+		tensors["blk.0.attn_q.bias"] = values(tensor.Shape{256}, 1)
+		tensors["blk.0.attn_k.bias"] = values(tensor.Shape{128}, 2)
+		tensors["blk.0.attn_v.bias"] = values(tensor.Shape{128}, 3)
+		tensors["blk.0.ffn_gate_shexp.weight"] = values(tensor.Shape{shared, 256}, 4)
+		tensors["blk.0.ffn_up_shexp.weight"] = values(tensor.Shape{shared, 256}, 5)
+		tensors["blk.0.ffn_down_shexp.weight"] = values(tensor.Shape{256, shared}, 6)
+		tensors["blk.0.ffn_gate_inp_shexp.weight"] = values(tensor.Shape{256}, 7)
+		load, open = nlp.QuantQwen2MoEFromMappedGGUF, NewQuantQwen2MoEMetalFromGGUF
+	}
 	types := make(map[string]gguf.QuantType)
 	for name, tensor := range tensors {
-		if tensor.Ndim() >= 2 && (qwen3 || name != "token_embd.weight") && !strings.HasSuffix(name, "ffn_gate_inp.weight") {
+		if tensor.Ndim() >= 2 && (arch != "llama" || name != "token_embd.weight") && !strings.HasSuffix(name, "ffn_gate_inp.weight") {
 			types[name] = gguf.Q4_K
 		}
+	}
+	if arch == "qwen2moe" {
+		types["blk.0.ffn_down_exps.weight"] = downType
+		types["blk.0.attn_v.weight"] = gguf.Q8_0
 	}
 	file, err := os.CreateTemp(t.TempDir(), "*.gguf")
 	if err != nil {
@@ -401,6 +435,11 @@ func testQuantMoEMetalMappedGGUF(t *testing.T, qwen3 bool, experts, topK int) {
 		t.Fatalf("mapped context is %d, want 48", mapped.Ctx())
 	}
 	prompt := []int{1, 21, 76, 43}
+	if arch == "qwen2moe" {
+		for len(prompt) < 40 {
+			prompt = append(prompt, 1+(len(prompt)*31)%127)
+		}
+	}
 	packedRows := make([]float32, len(prompt)*model.Config.Dim)
 	if err := mapped.gatherEmbeddings(packedRows, prompt); err != nil {
 		t.Fatal(err)
@@ -419,16 +458,34 @@ func testQuantMoEMetalMappedGGUF(t *testing.T, qwen3 bool, experts, topK int) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var profile backend.RecorderProfile
+	profiled := arch == "qwen2moe" && metal.RecorderProfilingAvailable()
+	regular := mapped.ops.newRecorder
+	if profiled {
+		mapped.ops.newRecorder = func() (recorder, error) {
+			return (metal.Backend{}).NewDecodeProfilingRecorder(128, &profile)
+		}
+	}
 	got, err := mapped.StepN(prompt, 0)
+	mapped.ops.newRecorder = regular
 	if err != nil {
 		t.Fatal(err)
+	}
+	if profiled && !slices.ContainsFunc(profile.Events, func(e backend.RecorderProfileEvent) bool {
+		return e.Label == "moe.grouped_mm"
+	}) {
+		t.Fatal("expected grouped Qwen2-MoE projections during prefill")
 	}
 	if !slices.Equal(got, want) {
 		t.Fatal("mapped and uploaded experts produced different logits")
 	}
-	if qwen3 {
-		if mapped.qDim != 512 || mapped.dk != 128 || mapped.kvStorage != kvF16 {
-			t.Fatalf("Qwen3-MoE Metal geometry: query width %d, head width %d, cache %d", mapped.qDim, mapped.dk, mapped.kvStorage)
+	if arch != "llama" {
+		if mapped.kvStorage != kvF16 || (arch == "qwen3moe" && (mapped.qDim != 512 || mapped.dk != 128)) {
+			t.Fatalf("%s Metal geometry: query width %d, head width %d, cache %d", arch, mapped.qDim, mapped.dk, mapped.kvStorage)
+		}
+		if arch == "qwen2moe" && (!mapped.moeRaw || mapped.blocks[0].moeSharedGate == nil ||
+			mapped.blocks[0].qBias == nil || mapped.blocks[0].kBias == nil || mapped.blocks[0].vBias == nil) {
+			t.Fatal("missing raw routing, shared sigmoid expert or QKV biases in the recorded Qwen2-MoE decoder")
 		}
 		withNext := append(prompt, 32)
 		cpu, _ := backend.Get(backend.CPU)
@@ -448,7 +505,7 @@ func testQuantMoEMetalMappedGGUF(t *testing.T, qwen3 bool, experts, topK int) {
 			magnitude2 += float64(want[i] * want[i])
 		}
 		if nrmse := math.Sqrt(error2 / magnitude2); math.IsNaN(nrmse) || nrmse > 0.003 {
-			t.Fatalf("Qwen3-MoE Metal prefill and decode NRMSE: %g", nrmse)
+			t.Fatalf("%s Metal prefill and decode NRMSE: %g", arch, nrmse)
 		}
 		cache := model.NewCache()
 		ctx := backend.NewContext().WithBackend(cpu)

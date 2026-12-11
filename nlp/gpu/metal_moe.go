@@ -2,6 +2,7 @@ package gpu
 
 import (
 	"fmt"
+	"math"
 	"slices"
 
 	"github.com/jxsl13/goai/backend/gpudecode"
@@ -138,6 +139,17 @@ func NewQuantQwen3MoEMetalFromGGUF(raw *gguf.RawFileHandle, contextLimit int) (*
 	return newMappedQuantMoEMetal(model, raw, contextLimit)
 }
 
+// NewQuantQwen2MoEMetalFromGGUF serves Qwen2-MoE with mapped quantized
+// experts, GPU routing, and a binary16 KV cache for eligible head widths.
+// Keep raw open until Decoder.Release. A zero limit uses the model's context.
+func NewQuantQwen2MoEMetalFromGGUF(raw *gguf.RawFileHandle, contextLimit int) (*Decoder, error) {
+	model, err := nlp.QuantQwen2MoEFromMappedGGUF(raw)
+	if err != nil {
+		return nil, err
+	}
+	return newMappedQuantMoEMetal(model, raw, contextLimit)
+}
+
 func newMappedQuantMoEMetal(model *nlp.QuantMixtral, raw *gguf.RawFileHandle, contextLimit int) (*Decoder, error) {
 	defer model.Close()
 	if contextLimit < 0 || contextLimit > model.Config.Ctx {
@@ -190,6 +202,7 @@ func newQuantMoEMetal(m *nlp.QuantMixtral, raw *gguf.RawFileHandle) (*Decoder, e
 		func(i int) (nlp.QuantBlock, *nlp.QuantMoE) {
 			b := m.Blocks[i]
 			return nlp.QuantBlock{AttnNorm: b.AttnNorm, Wq: b.Wq, Wk: b.Wk, Wv: b.Wv, Wo: b.Wo,
+				Bq: b.Bq, Bk: b.Bk, Bv: b.Bv,
 				QNorm: b.QNorm, KNorm: b.KNorm, FFNNorm: b.FFNNorm}, b.MoE
 		})
 	if err != nil {
@@ -237,7 +250,27 @@ func (d *Decoder) uploadResidentMoE(mk func([]float32) *bufSlot, layer int, b *b
 		return fmt.Errorf("nlp/gpu (%s): missing resident MoE weights", d.ops.name)
 	}
 	hidden, gateType, downType := first.Gate.Out, first.Gate.QT, first.Down.QT
-	if d.residentMoE && (d.nExperts != count || d.topK != moe.TopK || d.hidden != hidden) {
+	if shared := moe.Shared; shared != nil {
+		if shared.Gate == nil || shared.Up == nil || shared.Down == nil ||
+			shared.Gate.In != d.d || shared.Gate.Out < 1 ||
+			shared.Up.In != d.d || shared.Up.Out != shared.Gate.Out ||
+			shared.Down.In != shared.Gate.Out || shared.Down.Out != d.d {
+			return fmt.Errorf("nlp/gpu (%s): inconsistent quantized shared expert geometry", d.ops.name)
+		}
+		if moe.SharedGate != nil && !slices.Equal(moe.SharedGate.Shape(), []int{d.d, 1}) {
+			return fmt.Errorf("nlp/gpu (%s): inconsistent shared expert sigmoid gate geometry", d.ops.name)
+		}
+	}
+	if math.IsNaN(moe.RawWeightsScale) || moe.RawWeightsScale < 0 || moe.RawWeightsScale > math.MaxFloat32 {
+		return fmt.Errorf("nlp/gpu (%s): invalid MoE weight scale %g", d.ops.name, moe.RawWeightsScale)
+	}
+	raw := moe.RawWeightsScale > 0
+	scale := float32(1)
+	if raw {
+		scale = float32(moe.RawWeightsScale)
+	}
+	if d.residentMoE && (d.nExperts != count || d.topK != moe.TopK || d.hidden != hidden ||
+		d.moeRaw != raw || d.routedScale != scale) {
 		return fmt.Errorf("nlp/gpu (%s): inconsistent MoE layer geometry", d.ops.name)
 	}
 	bank, err := d.uploadQuantExpertBank(layer, moe.Experts, hidden, gateType, downType)
@@ -249,7 +282,7 @@ func (d *Decoder) uploadResidentMoE(mk func([]float32) *bufSlot, layer int, b *b
 	b.moeRouter = d.f32Lin(mk)(moe.Router)
 	d.residentMoE, d.moe = true, true
 	d.nExperts, d.topK, d.hidden = count, moe.TopK, hidden
-	d.routedScale = 1
+	d.moeRaw, d.routedScale = raw, scale
 	return nil
 }
 

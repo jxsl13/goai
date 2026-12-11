@@ -93,7 +93,7 @@ kernel void qmatmul_q4k_mm(device const float* X [[buffer(0)]],
 }
 
 #else
-constant bool expertQ6 [[function_constant(0)]];
+constant ushort expertQuant [[function_constant(0)]];
 constant bool compactExpertTiles [[function_constant(1)]];
 
 struct ExpertTile { int expert, first, count; };
@@ -115,8 +115,10 @@ inline void project_expert_tile(device const float *x, device const uchar *w,
     int wr = tid/2, wk = (tid%2)*16;
     int xr = tid/4, xk = (tid%4)*8;
     int token = xr >= valid ? -1 : (pass ? tokens[row0+xr] : row0+xr);
-    uint blockBytes = expertQ6 ? 210 : 144;
-    w += (size_t(tile.expert)*n + col0+wr) * (k/256*blockBytes);
+    bool legacy = expertQuant == 6 || expertQuant == 8;
+    uint blockSize = legacy ? 32 : 256;
+    uint blockBytes = expertQuant == 6 ? 22 : expertQuant == 8 ? 34 : expertQuant == 14 ? 210 : 144;
+    w += (size_t(tile.expert)*n + col0+wr) * (k/blockSize*blockBytes);
 
     simdgroup_float8x8 acc[tokenFragments][weightFragments];
     #pragma clang loop unroll(full)
@@ -127,10 +129,29 @@ inline void project_expert_tile(device const float *x, device const uchar *w,
     }
 
     for (int base = 0; base < k; base += 32) {
-        device const uchar *block = w + (base/256)*blockBytes;
+        device const uchar *block = w + (base/blockSize)*blockBytes;
         ushort sub = (base/32)%8;
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        if (expertQ6) {
+        if (legacy) {
+            float scale = *(device const half *)block;
+            uint high = 0;
+            if (expertQuant == 6)
+                high = uint(*(device const ushort *)(block+2)) | (uint(*(device const ushort *)(block+4)) << 16);
+            #pragma clang loop unroll(full)
+            for (ushort i = 0; i < 16; i++) {
+                uint inner = wk+i;
+                int q;
+                if (expertQuant == 6) {
+                    uchar packed = block[6+i];
+                    uint low = (packed >> (wk/4)) & 15;
+                    q = int(low | (((high >> inner) & 1) << 4)) - 16;
+                } else {
+                    q = ((device const char *)(block+2))[inner];
+                }
+                uint fragmentIndex = (inner/8)*8 + wr/8;
+                weights[fragmentIndex*64 + (inner%8)*8 + wr%8] = scale*float(q);
+            }
+        } else if (expertQuant == 14) {
             ushort halfBlock = sub/4, quarter = sub%4;
             device const uchar *low = block + halfBlock*64 + (quarter%2)*32 + wk;
             device const uchar *high = block + 128 + halfBlock*32 + wk;
