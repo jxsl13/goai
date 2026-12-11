@@ -115,6 +115,7 @@ const (
 	qtIQ2_S   = 22
 	qtIQ4_XS  = 23
 	qtIQ1_M   = 29
+	qtBF16    = 30
 	qtTQ1_0   = 34
 	qtTQ2_0   = 35
 	qtMXFP4   = 39
@@ -130,7 +131,7 @@ func (Backend) UploadQuant(weight []byte, quantType uint32, n, k int) (backend.R
 	// for the latency-sensitive small/medium shapes on M2.
 	// Keep generic QuantLinear on those CPU routes; nlp/gpu opts into explicit compressed
 	// device residency, where a whole decode step amortizes submission overhead.
-	if quantType == qtQ4_1 || quantType == qtIQ2_XXS || quantType == qtIQ2_XS || quantType == qtIQ3_XXS || quantType == qtIQ1_S || quantType == qtIQ4_NL || quantType == qtIQ3_S || quantType == qtIQ2_S || quantType == qtIQ4_XS || quantType == qtIQ1_M || quantType == qtTQ1_0 || quantType == qtTQ2_0 || quantType == qtMXFP4 || quantType == qtQ1_0 {
+	if quantType == qtQ4_1 || quantType == qtIQ2_XXS || quantType == qtIQ2_XS || quantType == qtIQ3_XXS || quantType == qtIQ1_S || quantType == qtIQ4_NL || quantType == qtIQ3_S || quantType == qtIQ2_S || quantType == qtIQ4_XS || quantType == qtIQ1_M || quantType == qtBF16 || quantType == qtTQ1_0 || quantType == qtTQ2_0 || quantType == qtMXFP4 || quantType == qtQ1_0 {
 		return nil, backend.ErrQuantUnsupported
 	}
 	rw, err := uploadResident(weight, quantType, n, k)
@@ -882,20 +883,25 @@ func residentRowBytes(qt uint32, k int) (rowBytes, align int, ok bool) {
 		return (k / 32) * 17, 32, true
 	case qtQ1_0:
 		return (k / 128) * 18, 128, true
+	case qtBF16:
+		return k * 2, 1, true
 	}
 	return 0, 0, false
 }
 
 // uploadResident uploads a quantized [N,K] weight of ggml type qt to a resident GPU buffer.
 func uploadResident(weight []byte, qt uint32, n, k int) (*ResidentQWeight, error) {
+	if n <= 0 || k <= 0 || n > math.MaxInt32 || k > math.MaxInt32 || len(weight) > math.MaxInt32 {
+		return nil, fmt.Errorf("metal: invalid resident weight shape %dx%d or byte length", n, k)
+	}
 	rowBytes, align, ok := residentRowBytes(qt, k)
 	if !ok {
 		return nil, backend.ErrQuantUnsupported
 	}
-	if k <= 0 || k%align != 0 {
+	if k%align != 0 {
 		return nil, fmt.Errorf("metal: resident upload K=%d must be a positive multiple of %d", k, align)
 	}
-	if len(weight) != n*rowBytes {
+	if len(weight)/n != rowBytes || len(weight)%n != 0 {
 		return nil, fmt.Errorf("metal: resident upload weight %d bytes != %d", len(weight), n*rowBytes)
 	}
 	if qt == qtIQ2_XXS || qt == qtIQ2_XS || qt == qtIQ2_S {
@@ -5371,20 +5377,34 @@ func (r *Recorder) LayerNorm(x, g, b, o *DeviceBuffer, rows, dim int, eps float3
 	return nil
 }
 
-// QMatMulResident records O = X·dequant(W)ᵀ into the command buffer, where W is a resident
-// quantized [N,K] weight (UploadQWeightQ8_0) and X, O are device buffers ([m,K] → [m,N]).
-// This is the quantized batched-decode building block (§T413): a Q4/Q8 model's decode step can
-// chain qmatmuls with the other record-mode ops in one command buffer.
-func (r *Recorder) QMatMulResident(x *DeviceBuffer, w *ResidentQWeight, o *DeviceBuffer, m int) error {
+// QMatMulResident records O = X·dequant(W)ᵀ for uploaded or mapped Metal
+// weights. X and O stay on the device and have shapes [m,K] and [m,N].
+func (r *Recorder) QMatMulResident(x *DeviceBuffer, w gpudecode.Weight, o *DeviceBuffer, m int) error {
 	return r.recordResidentProjection(x, w, o, m, false)
 }
 
-func (r *Recorder) recordResidentProjection(x *DeviceBuffer, w *ResidentQWeight, o *DeviceBuffer, m int, accumulate bool) error {
-	if w == nil || w.handle == nil {
-		return fmt.Errorf("metal: Recorder qmatmul: resident weight is nil/closed")
+func (r *Recorder) recordResidentProjection(x *DeviceBuffer, weight gpudecode.Weight, o *DeviceBuffer, m int, accumulate bool) error {
+	var err error
+	switch w := weight.(type) {
+	case *ResidentQWeight:
+		if w == nil || w.handle == nil {
+			return errors.New("metal: resident weight is nil or closed")
+		}
+		err = r.recordQuantizedProjection(x, w.handle, 0, w.k, w.n, w.qt, o, m, accumulate)
+	case *mappedDecodeWeight:
+		if w == nil || w.handle == nil {
+			return errors.New("metal: mapped weight is nil or closed")
+		}
+		err = r.recordQuantizedProjection(x, w.handle, w.offset, w.k, w.n, w.qt, o, m, accumulate)
+	case *ResidentQGroup:
+		if accumulate {
+			return gpudecode.ErrQuantAccUnsupported
+		}
+		return r.QMatMulResidentGroup(x, w, o, m)
+	default:
+		return fmt.Errorf("metal: unsupported resident quant weight %T", weight)
 	}
-	err := r.recordQuantizedProjection(x, w.handle, 0, w.k, w.n, w.qt, o, m, accumulate)
-	runtime.KeepAlive(w)
+	runtime.KeepAlive(weight)
 	return err
 }
 
@@ -5846,11 +5866,15 @@ var q4kMMSource string
 //go:embed kernels/m2_prefill.metal
 var m2PrefillSource string
 
+//go:embed kernels/bf16_projection.metal
+var bf16ProjectionSource string
+
 func init() {
 	concurrentDecodeRecorder.Store(true)
 	if Available() {
 		C.mtl_set_q4k_mm_source((*C.char)(unsafe.Pointer(unsafe.StringData(q4kMMSource))), C.size_t(len(q4kMMSource)))
 		C.mtl_set_m2_prefill_source((*C.char)(unsafe.Pointer(unsafe.StringData(m2PrefillSource))), C.size_t(len(m2PrefillSource)))
+		C.mtl_set_bf16_projection_source((*C.char)(unsafe.Pointer(unsafe.StringData(bf16ProjectionSource))), C.size_t(len(bf16ProjectionSource)))
 		backend.Register(Backend{})
 	}
 	// no device → not registered → feature detection via backend.Available() (§I4/§V4)
