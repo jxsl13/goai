@@ -685,12 +685,14 @@ kernel void short_decode(device const float *q [[buffer(0)]], device const uchar
 
 constant bool streamDecodeKeys [[function_constant(12)]];
 
-kernel void decode128_tiled(device const float *q [[buffer(0)]], device const uchar *keys [[buffer(1)]],
+kernel void decode_tiled(device const float *q [[buffer(0)]], device const uchar *keys [[buffer(1)]],
                             device const uchar *values [[buffer(2)]], device float *out [[buffer(3)]],
                             constant ShortDecodeShape &s [[buffer(4)]], threadgroup float *scores [[threadgroup(0)]],
                             uint2 rowHead [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]],
                             ushort lane [[thread_index_in_simdgroup]], ushort group [[simdgroup_index_in_threadgroup]]) {
-    if (streamDecodeKeys) {
+    if (!wideShortDecode) {
+        short_decode_row<64, true, false>(q, keys, values, out, s, scores, rowHead, tid, lane, group);
+    } else if (streamDecodeKeys) {
         short_decode_row<128, true, true>(q, keys, values, out, s, scores, rowHead, tid, lane, group);
     } else {
         short_decode_row<128, true, false>(q, keys, values, out, s, scores, rowHead, tid, lane, group);
