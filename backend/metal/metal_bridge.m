@@ -7311,9 +7311,12 @@ static int q4k_dq_gemm_f16_eligible(int M, int K, int N, int qt) {
 // Keep both batch sizes in the same half-precision projection family. Cache
 // budgets and routing controls can change after the resident weights are built.
 int mtl_can_reduce_prefill_rows(int rows, int tile, int k, int n, int qt) {
-    return m2PrefillSource != nil && n % 8 == 0 &&
-           q4k_dq_gemm_f16_eligible(rows, k, n, qt) &&
-           q4k_dq_gemm_f16_eligible(tile, k, n, qt);
+    if (!m2PrefillSource || n % 8 != 0) return 0;
+    if (q4k_dq_gemm_f16_eligible(rows, k, n, qt) && q4k_dq_gemm_f16_eligible(tile, k, n, qt)) return 1;
+    // At 128 rows, legacy formats use the same expanded-weight GEMM
+    // as the full batch. Uncached Q4_0 still uses its direct matrix kernel.
+    return tile == 128 && (qt != 2 || wcache_limit() != 0) &&
+        dense_quant_prefill_eligible(rows, k, n, qt) && dense_quant_prefill_eligible(tile, k, n, qt);
 }
 
 int mtl_recorder_dequant_qk(void* rec, void* wbuf, size_t weightOffset, void* oh, int K, int N, int qt) {
@@ -7642,6 +7645,32 @@ int mtl_recorder_swiglu_halves(void *rec, void *gu, void *out, int rows, int hid
     return 0;
 }
 
+static bool encode_prefill_half_matmul(void *rec, id<MTLBuffer> a, id<MTLBuffer> b, id<MTLBuffer> out,
+    int m, int k, int n) {
+    if (m != 512 || k < 2048 || n < 2048 || k % 16 || n % 128 ||
+        ![gDevice.name isEqualToString:@"Apple M2 Pro"]) return false;
+    static dispatch_once_t init;
+    static id<MTLComputePipelineState> pipe;
+    dispatch_once(&init, ^{
+        id<MTLFunction> fn = [m2_prefill_library() newFunctionWithName:@"prefill_half_matmul"];
+        if (fn) pipe = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    });
+    if (pipe.threadExecutionWidth != 32 || pipe.maxTotalThreadsPerThreadgroup < 64) return false;
+    recorder_memory_barrier(rec);
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"ffn.matmul.f16");
+    [enc setComputePipelineState:pipe];
+    [enc setBuffer:a offset:0 atIndex:0];
+    [enc setBuffer:b offset:0 atIndex:1];
+    [enc setBuffer:out offset:0 atIndex:2];
+    uint32_t shape[] = {k, n};
+    [enc setBytes:shape length:sizeof(shape) atIndex:3];
+    [enc dispatchThreadgroups:MTLSizeMake(n/128, m/32, 1)
+        threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+    recorder_end_active_compute_encoder(rec);
+    return true;
+}
+
 // Keep gate/up, SwiGLU and down in the same precision as two independent
 // cached projections. A cold or disabled cache uses the ordinary fill path.
 int mtl_recorder_gated_ffn(void *rec, void *xh, void *guh, void *dh, void *rh,
@@ -7669,9 +7698,12 @@ int mtl_recorder_gated_ffn(void *rec, void *xh, void *guh, void *dh, void *rh,
     if (barrierBefore) recorder_memory_barrier(rec);
     recorder_encode_cvt(rec, gCvtF32ToH, (__bridge id<MTLBuffer>)xh, input, rows * width, @"ffn.input.f16");
     int columns = rows == 64 ? hidden : 2 * hidden;
-    recorder_matmul_f16_columns(rec, input, gate.buffer, product, rows, width, 2 * hidden, columns);
+    bool nativeHalf = gateType == 2 || gateType == 8;
+    if (!nativeHalf || !encode_prefill_half_matmul(rec, input, gate.buffer, product, rows, width, 2 * hidden))
+        recorder_matmul_f16_columns(rec, input, gate.buffer, product, rows, width, 2 * hidden, columns);
     record_gate_activation(rec, gGateF16, product, input, rows, hidden);
-    recorder_matmul_f16(rec, input, down.buffer, product, rows, hidden, width);
+    if (!nativeHalf || !encode_prefill_half_matmul(rec, input, down.buffer, product, rows, hidden, width))
+        recorder_matmul_f16(rec, input, down.buffer, product, rows, hidden, width);
 
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"ffn.residual");
     [enc setComputePipelineState:gResidualF16];

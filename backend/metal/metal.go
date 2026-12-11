@@ -1072,7 +1072,7 @@ func (r *ResidentQWeight) Close() error {
 // CanReducePrefillRows reports whether this projection can compute a trailing
 // tile in the same precision as the full batch on the current Metal device.
 func (r *ResidentQWeight) CanReducePrefillRows(rows, tile int) bool {
-	return r != nil && r.handle != nil && rows <= math.MaxInt32 && rows > tile && tile == 8 &&
+	return r != nil && r.handle != nil && rows <= math.MaxInt32 && rows > tile && (tile == 8 || tile == 128) &&
 		C.mtl_can_reduce_prefill_rows(C.int(rows), C.int(tile), C.int(r.k), C.int(r.n), C.int(r.qt)) != 0
 }
 

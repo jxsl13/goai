@@ -3885,30 +3885,38 @@ func (d *Decoder) stepN(tokens []int, pos int, lastOnly bool) ([]float32, error)
 	return out, nil
 }
 
-// finalProjectionRows keeps one matrix tile when the last dense block has
+// finalProjectionRows keeps a trailing matrix tile when the last dense block has
 // already populated K/V for every prompt position. Each projection must retain
 // its arithmetic at the smaller batch size. Parallel residual blocks also read
 // the pre-attention normalization buffers, which cover the original rows.
 func (d *Decoder) finalProjectionRows(b *block, rows int) int {
-	const tile = 8
-	if rows < 2*tile || d.parallelRes || d.parallelTwoNorm || b.moeRouter != nil {
+	if rows < 16 || d.parallelRes || d.parallelTwoNorm || b.moeRouter != nil {
 		return rows
 	}
 	projections := []linear{b.wo, b.wG, b.wU, b.wD}
 	if b.wGU != nil {
 		projections = []linear{b.wo, b.wGU, b.wD}
 	}
+	for _, tile := range [...]int{8, 128} {
+		if rows >= 2*tile && canReduceFinalProjections(projections, rows, tile) {
+			return tile
+		}
+	}
+	return rows
+}
+
+func canReduceFinalProjections(projections []linear, rows, tile int) bool {
 	for _, projection := range projections {
 		l, ok := projection.(quantLinear)
 		if !ok {
-			return rows
+			return false
 		}
 		w, ok := l.w.(interface{ CanReducePrefillRows(int, int) bool })
 		if !ok || !w.CanReducePrefillRows(rows, tile) {
-			return rows
+			return false
 		}
 	}
-	return tile
+	return true
 }
 
 // stepNInto executes StepN with an optional last-row-only mode. When lastOnly, only the FINAL prompt row's

@@ -21,17 +21,29 @@ func TestFinalProjectionRowsPreservePrefillAndCache(t *testing.T) {
 	if !metal.Available() {
 		t.Skip("requires Metal")
 	}
+	t.Run("Q4_K", func(t *testing.T) {
+		testFinalProjectionRowsPreservePrefillAndCache(t, gguf.Q4_K, 8, []int{15, 16, 25, 32, 33, 128})
+	})
+	for _, quant := range []gguf.QuantType{gguf.Q4_0, gguf.Q5_K, gguf.Q8_0} {
+		t.Run(fmt.Sprint(quant), func(t *testing.T) {
+			testFinalProjectionRowsPreservePrefillAndCache(t, quant, 128, []int{255, 256, 319})
+		})
+	}
+}
+
+func testFinalProjectionRowsPreservePrefillAndCache(t *testing.T, quantType gguf.QuantType, tile int, batches []int) {
+	t.Helper()
 	device := metal.DeviceName()
 	m2 := strings.HasPrefix(device, "Apple M2")
 	t.Logf("Metal device %q", device)
 
 	model, err := nlp.NewLlama(nlp.LlamaConfig{
-		Vocab: 96, Ctx: 160, Dim: 512, Heads: 8, KVHeads: 2, Layers: 2, Hidden: 768, Eps: 1e-5,
+		Vocab: 96, Ctx: slices.Max(batches) + 32, Dim: 512, Heads: 8, KVHeads: 2, Layers: 2, Hidden: 768, Eps: 1e-5,
 	}, 19)
 	if err != nil {
 		t.Fatal(err)
 	}
-	quant, err := nlp.QuantizeLlama(model, gguf.Q4_K)
+	quant, err := nlp.QuantizeLlama(model, quantType)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,7 +56,7 @@ func TestFinalProjectionRowsPreservePrefillAndCache(t *testing.T) {
 	last := &d.blocks[len(d.blocks)-1]
 	wo := last.wo
 
-	for _, rows := range []int{15, 16, 25, 32, 33, 128} {
+	for _, rows := range batches {
 		t.Run(fmt.Sprint(rows), func(t *testing.T) {
 			prompt := make([]int, rows)
 			for i := range prompt {
@@ -72,8 +84,8 @@ func TestFinalProjectionRowsPreservePrefillAndCache(t *testing.T) {
 			}
 			after, nextAfter := forward(wo)
 			wantRows := rows
-			if m2 && rows >= 16 {
-				wantRows = 8
+			if m2 && rows >= 2*tile {
+				wantRows = tile
 			}
 			if got := d.finalProjectionRows(last, rows); got != wantRows {
 				t.Fatalf("final projection uses %d rows, want %d", got, wantRows)
