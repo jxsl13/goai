@@ -9,7 +9,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/backend/metal"
+	"github.com/jxsl13/goai/internal/bench"
+	"github.com/jxsl13/goai/tensor"
 )
 
 func TestCachedAttentionMatchesDecodeOrder(t *testing.T) {
@@ -142,5 +145,62 @@ func TestCachedAttentionMatchesDecodeOrder(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestMetalDecode32MatchesReference(t *testing.T) {
+	requireMetalProfile(t)
+
+	const heads, kvHeads, dk = 32, 8, 32
+	const dm, kvDim, offset = heads * dk, kvHeads * dk, 3
+	const guard = -1234567
+	for _, tc := range []struct{ queries, keys int }{{1, 11}, {1, 193}, {3, 193}} {
+		t.Run(fmt.Sprintf("%dx%d", tc.queries, tc.keys), func(t *testing.T) {
+			q := bench.RandF32(tensor.Shape{tc.queries, dm}, 1)
+			k := bench.RandF32(tensor.Shape{tc.keys, kvDim}, 2)
+			v := bench.RandF32(tensor.Shape{tc.keys, kvDim}, 3)
+			attrs := backend.AttnAttrs{Heads: heads, KVHeads: kvHeads, Causal: true}
+			want, err := backend.Execute(backend.NewContext().WithBackend(backend.Reference()), backend.OpMHA, []*tensor.Tensor{q, k, v}, attrs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			qb := profileBuffer(t, append(make([]float32, offset), q.Storage().F32()...))
+			kb, vb := profileBuffer(t, k.Storage().F32()), profileBuffer(t, v.Storage().F32())
+			output := make([]float32, q.Numel()+1)
+			output[q.Numel()] = guard
+			ob := profileBuffer(t, output)
+
+			rec, err := metal.NewProfilingRecorder(4)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rec.Free()
+			if err := rec.MHAAt(qb, kb, vb, ob, offset, tc.queries, tc.keys, dm, heads, kvHeads, dk, 1, 0, float32(1/math.Sqrt(dk))); err != nil {
+				t.Fatal(err)
+			}
+			if err := rec.Finish(); err != nil {
+				t.Fatal(err)
+			}
+			profile, err := rec.Profile()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.ContainsFunc(profile.Events, func(event backend.RecorderProfileEvent) bool {
+				return event.Label == "mha.decode32"
+			}) {
+				t.Fatalf("missing 32-wide attention dispatch: %v", profile.Events)
+			}
+			if err := ob.DownloadF32(output); err != nil {
+				t.Fatal(err)
+			}
+			for i, value := range want[0].Storage().F32() {
+				if delta := math.Abs(float64(output[i] - value)); !(delta <= 2e-5) {
+					t.Fatalf("value %d: Metal %g, CPU %g", i, output[i], value)
+				}
+			}
+			if output[q.Numel()] != guard {
+				t.Fatal("attention wrote past the output")
+			}
+		})
 	}
 }
