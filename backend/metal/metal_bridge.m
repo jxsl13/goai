@@ -5080,6 +5080,32 @@ int mtl_recorder_gated_delta_prepare(void *rec, const char *source, size_t sourc
     return 0;
 }
 
+int mtl_recorder_gated_delta_output(void *rec, const char *source, size_t sourceLen,
+                                   void *input, void *gate, void *gain, void *out,
+                                   int tokens, int heads, int gateStride, int gateOffset, float eps, int barrierBefore) {
+    static dispatch_once_t once;
+    static id<MTLComputePipelineState> output;
+    dispatch_once(&once, ^{
+        id<MTLFunction> fn = [gated_delta_library(source, sourceLen) newFunctionWithName:@"gated_delta_output128"];
+        if (fn) output = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    });
+    if (output.threadExecutionWidth != 32 || output.maxTotalThreadsPerThreadgroup < 32) return -6;
+    if (barrierBefore) recorder_memory_barrier(rec);
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"gated_delta128.output");
+    if (!enc) return -3;
+    [enc setComputePipelineState:output];
+    [enc setBuffer:(__bridge id<MTLBuffer>)input offset:0 atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)gate offset:0 atIndex:1];
+    [enc setBuffer:(__bridge id<MTLBuffer>)gain offset:0 atIndex:2];
+    [enc setBuffer:(__bridge id<MTLBuffer>)out offset:0 atIndex:3];
+    struct { uint32_t heads, gateStride, gateOffset; float epsilon; } shape = {heads, gateStride, gateOffset, eps};
+    [enc setBytes:&shape length:sizeof(shape) atIndex:4];
+    [enc dispatchThreadgroups:MTLSizeMake(heads, tokens, 1)
+        threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+    return 0;
+}
+
 int mtl_recorder_gated_delta(void *rec, const char *source, size_t sourceLen,
                              void *q, void *k, void *v, void *decay, void *beta,
                              void *parent, void *first, void *next, void *out,

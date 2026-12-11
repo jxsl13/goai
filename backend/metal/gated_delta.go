@@ -164,6 +164,44 @@ func (r *Recorder) PrepareGatedDelta128(p GatedDeltaPreparation128) error {
 	return nil
 }
 
+// GatedDeltaOutput128 applies per-head RMS normalization and sigmoid gating
+// to a recorded gated delta output. Input and out have shape [tokens,heads,128].
+// The same 128 gain values are used for each head. Gate logits start at
+// gateOffset floats in each row of gateStride floats. Input and out may be the
+// same buffer. Out must be distinct from gate and gain. On a concurrent
+// recorder, use Barrier between dependent dispatches.
+func (r *Recorder) GatedDeltaOutput128(input, gate, gain, out *DeviceBuffer, tokens, heads, gateStride, gateOffset int, eps float32) error {
+	const width = 128
+	if r == nil || r.handle == nil || tokens < 1 || heads < 1 || heads > math.MaxInt32/width ||
+		!(eps > 0) || math.IsInf(float64(eps), 0) {
+		return errors.New("metal: invalid gated delta output dimensions or epsilon")
+	}
+	row := heads * width
+	if gateStride < row || gateOffset < 0 || gateOffset > gateStride-row || tokens > math.MaxInt32/gateStride {
+		return errors.New("metal: invalid gated delta output gate band")
+	}
+	buffers := [...]*DeviceBuffer{input, gate, gain, out}
+	sizes := [...]int{tokens * row, (tokens-1)*gateStride + gateOffset + row, width, tokens * row}
+	for i, b := range buffers {
+		if b == nil || b.handle == nil || b.bytes != 4 || b.n < sizes[i] {
+			return errors.New("metal: gated delta output requires live float32 buffers of sufficient size")
+		}
+	}
+	if out.handle == gate.handle || out.handle == gain.handle {
+		return errors.New("metal: aliased gated delta output")
+	}
+	rc := C.mtl_recorder_gated_delta_output(r.handle,
+		(*C.char)(unsafe.Pointer(unsafe.StringData(gatedDeltaSource))), C.size_t(len(gatedDeltaSource)),
+		input.handle, gate.handle, gain.handle, out.handle,
+		C.int(tokens), C.int(heads), C.int(gateStride), C.int(gateOffset), C.float(eps), boolToCInt(r.pendingBarrier))
+	runtime.KeepAlive(buffers)
+	if rc != 0 {
+		return fmt.Errorf("metal: recording gated delta output failed (%d)", int(rc))
+	}
+	r.pendingBarrier = false
+	return nil
+}
+
 // GatedDelta128 records a chunk of gated delta attention over one sequence.
 // Query and key are [tokens,keyHeads,128], value and out are [tokens,valueHeads,128],
 // and the activated decay and beta gates are [tokens,valueHeads]. Value head h
