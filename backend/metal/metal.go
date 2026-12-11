@@ -100,6 +100,8 @@ func (Backend) AvailableMemory() (bytes int64, ok bool) {
 const (
 	qtQ4_0    = 2
 	qtQ4_1    = 3
+	qtQ5_0    = 6
+	qtQ5_1    = 7
 	qtQ8_0    = 8
 	qtQ2_K    = 10
 	qtQ3_K    = 11
@@ -845,6 +847,10 @@ func residentRowBytes(qt uint32, k int) (rowBytes, align int, ok bool) {
 		return (k / 32) * 18, 32, true
 	case qtQ4_1:
 		return (k / 32) * 20, 32, true
+	case qtQ5_0:
+		return (k / 32) * 22, 32, true
+	case qtQ5_1:
+		return (k / 32) * 24, 32, true
 	case qtQ8_0:
 		return (k / 32) * 34, 32, true
 	case qtQ2_K:

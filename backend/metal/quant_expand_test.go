@@ -33,6 +33,8 @@ func TestMetalExpandQuantizedPrefill(t *testing.T) {
 		{gguf.Q8_0, "dequant.q8_0.f16", 17},
 		{gguf.Q5_K, "dequant.q5_k.f16", 9},
 		{gguf.Q4_0, "dequant.q4_0.f16", 9},
+		{gguf.Q5_0, "dequant.q5_0.f16", 9},
+		{gguf.Q5_1, "dequant.q5_1.f16", 9},
 	} {
 		t.Run(tc.label, func(t *testing.T) {
 			m := tc.rows
@@ -84,6 +86,15 @@ func TestMetalExpandQuantizedPrefill(t *testing.T) {
 			}
 			if output[m*n] != guard {
 				t.Fatal("projection wrote past its output")
+			}
+			if tc.qt == gguf.Q5_0 || tc.qt == gguf.Q5_1 {
+				eager, err := resident.QMatMul(tensor.WrapFloat32(tensor.Shape{m, k}, input))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !slices.Equal(eager.Storage().F32(), output[:m*n]) {
+					t.Fatal("eager and recorded prefills differ")
+				}
 			}
 		})
 	}

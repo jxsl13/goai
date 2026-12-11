@@ -52,6 +52,10 @@ func readOnlyQuantBytes(shape tensor.Shape, qt gguf.QuantType, seed int) []byte 
 		blockBytes = 17
 	} else if qt == gguf.Q4_1 {
 		blockBytes = 20
+	} else if qt == gguf.Q5_0 {
+		blockBytes = 22
+	} else if qt == gguf.Q5_1 {
+		blockBytes = 24
 	}
 	raw := make([]byte, blocks*blockBytes)
 	for block := range blocks {
@@ -93,7 +97,7 @@ func readOnlyQuantBytes(shape tensor.Shape, qt gguf.QuantType, seed int) []byte 
 				raw[base+i] = 0x11 // every signed 6-bit sub-scale is one
 			}
 			start = 8
-		} else if qt == gguf.Q4_1 {
+		} else if qt == gguf.Q4_1 || qt == gguf.Q5_1 {
 			binary.LittleEndian.PutUint16(raw[base+2:], 0) // f16 m=0
 			start = 4
 		} else if qt == gguf.IQ2_XXS || qt == gguf.IQ2_XS || qt == gguf.IQ2_S || qt == gguf.IQ3_XXS || qt == gguf.IQ3_S || qt == gguf.IQ1_S {
@@ -108,7 +112,7 @@ func readOnlyQuantBytes(shape tensor.Shape, qt gguf.QuantType, seed int) []byte 
 
 // The real raw-GGUF loader admits modern read-only quant formats without eagerly expanding their
 // projection weights, including 256-value IQ2, IQ3, and IQ4 super-blocks.
-func TestQuantLlamaFromGGUFAdmitsModernReadOnlyQuants(t *testing.T) {
+func TestQuantLlamaFromGGUFAdmitsProjectionQuants(t *testing.T) {
 	m, err := nlp.NewLlama(nlp.LlamaConfig{
 		Vocab: 12, Ctx: 16, Dim: 256, Heads: 8, KVHeads: 2, Layers: 1, Hidden: 256, Eps: 1e-5, RopeBase: 10000,
 	}, 17)
@@ -133,7 +137,7 @@ func TestQuantLlamaFromGGUFAdmitsModernReadOnlyQuants(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		qt   gguf.QuantType
-	}{{"Q4_1", gguf.Q4_1}, {"IQ2_XXS", gguf.IQ2_XXS}, {"IQ2_XS", gguf.IQ2_XS}, {"IQ3_XXS", gguf.IQ3_XXS}, {"IQ1_S", gguf.IQ1_S}, {"IQ4_NL", gguf.IQ4_NL}, {"IQ3_S", gguf.IQ3_S}, {"IQ2_S", gguf.IQ2_S}, {"IQ4_XS", gguf.IQ4_XS}, {"IQ1_M", gguf.IQ1_M}, {"TQ1_0", gguf.TQ1_0}, {"TQ2_0", gguf.TQ2_0}, {"MXFP4", gguf.MXFP4}, {"Q1_0", gguf.Q1_0}} {
+	}{{"Q4_1", gguf.Q4_1}, {"Q5_0", gguf.Q5_0}, {"Q5_1", gguf.Q5_1}, {"IQ2_XXS", gguf.IQ2_XXS}, {"IQ2_XS", gguf.IQ2_XS}, {"IQ3_XXS", gguf.IQ3_XXS}, {"IQ1_S", gguf.IQ1_S}, {"IQ4_NL", gguf.IQ4_NL}, {"IQ3_S", gguf.IQ3_S}, {"IQ2_S", gguf.IQ2_S}, {"IQ4_XS", gguf.IQ4_XS}, {"IQ1_M", gguf.IQ1_M}, {"TQ1_0", gguf.TQ1_0}, {"TQ2_0", gguf.TQ2_0}, {"MXFP4", gguf.MXFP4}, {"Q1_0", gguf.Q1_0}} {
 		t.Run(tc.name, func(t *testing.T) {
 			qt := tc.qt
 			tensors := make(map[string]gguf.QuantTensor, len(rf.Tensors))

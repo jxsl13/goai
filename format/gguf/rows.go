@@ -130,6 +130,10 @@ func quantRowDecoder(qt QuantType) func([]float32, []byte) {
 		return dequantQ4_0Into
 	case Q4_1:
 		return dequantQ4_1Into
+	case Q5_0:
+		return dequantQ5_0Into
+	case Q5_1:
+		return dequantQ5_1Into
 	case Q2_K:
 		return dequantQ2_KInto
 	case Q3_K:

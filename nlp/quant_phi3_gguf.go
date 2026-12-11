@@ -99,7 +99,7 @@ func ggBlockElems(gg uint32) (int, error) {
 		return 1, nil
 	}
 	switch gguf.QuantType(gg) {
-	case gguf.Q8_0, gguf.Q4_0, gguf.Q4_1, gguf.IQ4_NL:
+	case gguf.Q8_0, gguf.Q4_0, gguf.Q4_1, gguf.Q5_0, gguf.Q5_1, gguf.IQ4_NL:
 		return 32, nil
 	case gguf.MXFP4:
 		return 32, nil
