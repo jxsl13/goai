@@ -7,6 +7,9 @@ import (
 	"math"
 	"slices"
 	"testing"
+
+	"github.com/jxsl13/goai/format/gguf"
+	"github.com/jxsl13/goai/tensor"
 )
 
 func TestGatedFFNAdd(t *testing.T) {
@@ -17,11 +20,27 @@ func TestGatedFFNAdd(t *testing.T) {
 	SetWeightCacheGB(1)
 	t.Cleanup(func() { SetWeightCacheGB(0); SetWeightCacheGB(4) })
 
-	for _, qt := range []uint32{qtQ4_K, qtQ6_K} {
-		for _, rows := range []int{33, 64, 127} {
+	for _, qt := range []uint32{qtQ4_K, qtQ6_K, qtQ4_0, qtQ5_K, qtQ8_0} {
+		batches, downQT := []int{33, 64, 127}, uint32(qtQ6_K)
+		if qt != qtQ4_K && qt != qtQ6_K {
+			batches, downQT = []int{256}, qt
+		}
+		for _, rows := range batches {
 			t.Run(fmt.Sprintf("q%d/rows%d", qt, rows), func(t *testing.T) {
 				const width, hidden = 512, 768
 				raw := func(qt uint32, n, k, seed int) []byte {
+					t.Helper()
+					if qt != qtQ4_K && qt != qtQ6_K {
+						input := make([]float32, n*k)
+						for i := range input {
+							input[i] = .125 * float32(math.Sin(float64(i+seed)*.07))
+						}
+						data, err := gguf.Quantize(tensor.WrapFloat32(tensor.Shape{n, k}, input), gguf.QuantType(qt))
+						if err != nil {
+							t.Fatal(err)
+						}
+						return data
+					}
 					data := mixedQGroupRaw(qt, n, k, seed)
 					// Keep both projections and their product in the finite half range.
 					block, scale := 144, 0
@@ -72,7 +91,7 @@ func TestGatedFFNAdd(t *testing.T) {
 				g, u := raw(qt, hidden, width, 1), raw(qt, hidden, width, 13)
 				gate, up := weight(g, qt, hidden, width), weight(u, qt, hidden, width)
 				gu := weight(append(slices.Clone(g), u...), qt, 2*hidden, width)
-				down := weight(raw(qtQ6_K, width, hidden, 31), qtQ6_K, width, hidden)
+				down := weight(raw(downQT, width, hidden, 31), downQT, width, hidden)
 				input := make([]float32, rows*width)
 				for i := range input {
 					input[i] = float32(math.Sin(float64(i) * .07))

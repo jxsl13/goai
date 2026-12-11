@@ -7646,9 +7646,12 @@ int mtl_recorder_swiglu_halves(void *rec, void *gu, void *out, int rows, int hid
 // cached projections. A cold or disabled cache uses the ordinary fill path.
 int mtl_recorder_gated_ffn(void *rec, void *xh, void *guh, void *dh, void *rh,
                            int rows, int width, int hidden, int gateType, int downType, int barrierBefore) {
-    if (rows <= 32 || !mtl_supports_packed_swiglu() || !gGateF16 || !gResidualF16 ||
-        !q4k_dq_gemm_f16_eligible(rows, width, hidden, gateType) ||
-        !q4k_dq_gemm_f16_eligible(rows, hidden, width, downType)) return 1;
+    if (rows <= 32 || !mtl_supports_packed_swiglu() || !gGateF16 || !gResidualF16) return 1;
+    bool gateEligible = q4k_dq_gemm_f16_eligible(rows, width, hidden, gateType) ||
+        (rows >= 256 && dense_quant_prefill_eligible(rows, width, hidden, gateType));
+    bool downEligible = q4k_dq_gemm_f16_eligible(rows, hidden, width, downType) ||
+        (rows >= 256 && dense_quant_prefill_eligible(rows, hidden, width, downType));
+    if (!gateEligible || !downEligible) return 1;
 
     os_unfair_lock_lock(&gWCacheLock);
     GOAIWeightExpansion *gate = [gWCache objectForKey:(__bridge id<MTLBuffer>)guh];

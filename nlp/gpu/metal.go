@@ -105,8 +105,14 @@ func packedMetalGateUp(m *nlp.QuantLlama, dev gpudecode.MetalFactory) bool {
 			return false
 		}
 		g, u := b.FFN.Gate, b.FFN.Up
-		if g == nil || u == nil || g.QT != u.QT || (g.QT != gguf.Q4_K && g.QT != gguf.Q6_K) ||
-			g.In != u.In || g.Out != u.Out || g.Out > math.MaxInt32/2 || len(g.Weight) > math.MaxInt32-len(u.Weight) || g.In%256 != 0 || g.Out < 512 || g.Out%8 != 0 {
+		if g == nil || u == nil || g.QT != u.QT ||
+			g.In != u.In || g.Out != u.Out || g.Out > math.MaxInt32/2 ||
+			len(g.Weight) > math.MaxInt32-len(u.Weight) || g.In%256 != 0 || g.Out < 512 || g.Out%8 != 0 {
+			return false
+		}
+		switch g.QT {
+		case gguf.Q4_K, gguf.Q6_K, gguf.Q4_0, gguf.Q5_K, gguf.Q8_0:
+		default:
 			return false
 		}
 	}
