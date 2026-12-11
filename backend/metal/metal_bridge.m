@@ -2411,38 +2411,35 @@ static NSString* const kQMatMulQ4_0Source =
      // five K-quants and Q8_0: one SIMD group owns an output row instead of one
      // thread, so N threads at M=1 becomes N*32.
      //
-     // Q4_0 packs a 32-weight block as 16 bytes where byte i carries x[i] in the low
-     // nibble and x[i+16] in the high one. The natural 32-lane split follows that
-     // layout rather than cutting across it: lanes 0-15 take the LOW nibble of byte
-     // L, lanes 16-31 the HIGH nibble of byte L-16, so every lane owns exactly one
-     // element per block and each byte is read by exactly two lanes. Per-element
-     // arithmetic is byte-for-byte the scalar kernel's, including the -8 offset; only
-     // the summation order differs, so this is held to the 2e-5 relative bar.
-     "kernel void qmatmul_q4_0_cooperative(device const float* X [[buffer(0)]],\n"
-     "                                     device const uchar* W [[buffer(1)]],\n"
-     "                                     device float* O [[buffer(2)]],\n"
-     "                                     constant int* P [[buffer(3)]],\n"
-     "                                     uint3 group [[threadgroup_position_in_grid]],\n"
-     "                                     ushort lane [[thread_index_in_simdgroup]],\n"
-     "                                     ushort simdgroup [[simdgroup_index_in_threadgroup]]) {\n"
-     "  constexpr short simdgroupsPerThreadgroup=2;\n"
-     "  int M=P[0], K=P[1], N=P[2], mi=(int)group.y, nb=K/32;\n"
-     "  int ni=(int)group.x*simdgroupsPerThreadgroup+(int)simdgroup;\n"
-     "  if (mi>=M || ni>=N) return;\n"
-     "  int rowBytes=nb*18; int woffRow=ni*rowBytes;\n"
-     "  short byteIdx=lane%16, hiNib=lane/16;\n"
-     "  float acc=0.0f;\n"
-     "  for (int b=0;b<nb;b++){\n"
-     "    int woff=woffRow+b*18;\n"
-     "    ushort raw=(ushort)W[woff] | ((ushort)W[woff+1]<<8);\n"
-     "    float d=float(as_type<half>(raw));\n"
-     "    int xoff=mi*K+b*32;\n"
-     "    uchar q=W[woff+2+byteIdx];\n"
-     "    float v=(hiNib==0)?float((int)(q & 0x0F) - 8):float((int)(q >> 4) - 8);\n"
-     "    acc += X[xoff+byteIdx+hiNib*16]*d*v;\n"
-     "  }\n"
-     "  float total=simd_sum(acc);\n"
-     "  if (lane==0) O[mi*N+ni]=total;\n"
+     // Four lanes decode a block and reuse its input segment across two channels.
+     "kernel void qmatmul_q4_0_cooperative(device const float *X [[buffer(0)]],\n"
+     "    device const uchar *W [[buffer(1)]], device float *O [[buffer(2)]],\n"
+     "    constant int *P [[buffer(3)]], uint3 group [[threadgroup_position_in_grid]],\n"
+     "    ushort lane [[thread_index_in_simdgroup]], ushort simd [[simdgroup_index_in_threadgroup]]) {\n"
+     "    int K=P[1], N=P[2], row=group.y, col=4*group.x+2*simd;\n"
+     "    if (row>=P[0] || col>=N) return;\n"
+     "    int blocks=K/32, offset=4*(lane%4);\n"
+     "    device const uchar *weights=W+ulong(col)*blocks*18;\n"
+     "    device const float *input=X+ulong(row)*K+offset;\n"
+     "    float2 sum=0.0f;\n"
+     "    for (int block=lane/4; block<blocks; block+=8) {\n"
+     "        device const float4 *x=(device const float4*)(input+block*32);\n"
+     "        float4 lowX=x[0], highX=x[4];\n"
+     "        #pragma clang loop unroll(full)\n"
+     "        for (int channel=0; channel<2; channel++) {\n"
+     "            if (col+channel>=N) break;\n"
+     "            device const uchar *w=weights+(channel*blocks+block)*18;\n"
+     "            float scale=*(device const half*)w;\n"
+     "            uchar4 packed=*(device const packed_uchar4*)(w+2+offset);\n"
+     "            float4 low=float4(packed&15)-8.0f, high=float4(packed>>4)-8.0f;\n"
+     "            sum[channel]=fma(scale,dot(lowX,low)+dot(highX,high),sum[channel]);\n"
+     "        }\n"
+     "    }\n"
+     "    float2 total=float2(simd_sum(sum.x),simd_sum(sum.y));\n"
+     "    if (lane==0) {\n"
+     "        O[ulong(row)*N+col]=total.x;\n"
+     "        if (col+1<N) O[ulong(row)*N+col+1]=total.y;\n"
+     "    }\n"
      "}\n";
 
 static id<MTLComputePipelineState> gQMatMulQ4_0 = nil;
@@ -2506,7 +2503,7 @@ int mtl_qmatmul_q4_0(const float* X, const unsigned char* W, float* O, int M, in
         [enc setBuffer:ob offset:0 atIndex:2];
         [enc setBuffer:pb offset:0 atIndex:3];
         if (cooperative) {
-            [enc dispatchThreadgroups:MTLSizeMake((N + 1)/2, M, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+            [enc dispatchThreadgroups:MTLSizeMake((N + 3)/4, M, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
         } else {
             int total = M * N;
             NSUInteger tg = pipe.maxTotalThreadsPerThreadgroup;
@@ -5582,7 +5579,7 @@ int mtl_qmatmul_resident(const float* X, void* wbuf, float* O, int M, int K, int
     int gridRows = M;
     int coopRows = 4;
     switch (qtype) {
-        case 2:  if (ensure_qmatmul_q4_0() != 0) return -6; cooperative = M <= gCoopMaxM && q4_0_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulQ4_0Cooperative : gQMatMulQ4_0; break;
+        case 2:  if (ensure_qmatmul_q4_0() != 0) return -6; cooperative = M <= gCoopMaxM && q4_0_cooperative_enabled(); coopRows = 4; pipe = cooperative ? gQMatMulQ4_0Cooperative : gQMatMulQ4_0; break;
         case 3:  if (ensure_qmatmul_q4_1() != 0) return -6; cooperative = M <= gCoopMaxM && q4_1_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulQ4_1Cooperative : gQMatMulQ4_1; break;
         case 8:  if (ensure_qmatmul_q8()  != 0) return -6; cooperative = M <= gCoopMaxM && q8_0_cooperative_enabled(); coopRows = 2; pipe = gQMatMulQ8;  break;
         case 10: if (ensure_qmatmul_q2k() != 0) return -6; cooperative = M <= gCoopMaxM && q2k_cooperative_enabled(); coopRows = 2; pipe = cooperative ? q2k_cooperative_pipeline(M, K, N) : gQMatMulQ2K; break;
@@ -7444,7 +7441,7 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
     int gridRows = M;
     int coopRows = 4;
     switch (qtype) {
-        case 2:  if (ensure_qmatmul_q4_0() != 0) return -6; profileLabel = @"qmatmul.q4_0"; cooperative = M <= gCoopMaxM && q4_0_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulQ4_0Cooperative : gQMatMulQ4_0; break;
+        case 2:  if (ensure_qmatmul_q4_0() != 0) return -6; profileLabel = @"qmatmul.q4_0"; cooperative = M <= gCoopMaxM && q4_0_cooperative_enabled(); coopRows = 4; pipe = cooperative ? gQMatMulQ4_0Cooperative : gQMatMulQ4_0; break;
         case 3:  if (ensure_qmatmul_q4_1() != 0) return -6; profileLabel = @"qmatmul.q4_1"; cooperative = M <= gCoopMaxM && q4_1_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulQ4_1Cooperative : gQMatMulQ4_1; break;
         case 8:  if (ensure_qmatmul_q8()  != 0) return -6; profileLabel = @"qmatmul.q8_0"; cooperative = M <= gCoopMaxM && q8_0_cooperative_enabled(); coopRows = 2; pipe = gQMatMulQ8; break;
         case 10: if (ensure_qmatmul_q2k() != 0) return -6; profileLabel = @"qmatmul.q2_k"; cooperative = M <= gCoopMaxM && q2k_cooperative_enabled(); coopRows = 2; pipe = cooperative ? q2k_cooperative_pipeline(M, K, N) : gQMatMulQ2K; break;
@@ -8384,55 +8381,41 @@ static NSString* const kQMatMulQ5KSource =
      "  float total=simd_sum(acc);\n"
      "  if (lane==0) O[mi*N+ni]=total;\n"
      "}\n"
-     // Vector-load candidate for the same cooperative geometry. A Q5_K block is
-     // 16-byte aligned (176 bytes per block), so lane 0 loads d/dmin/scales once
-     // and broadcasts the packed header. For qh/qs, the low- and high-nibble lane
-     // pairs consume the same eight bytes. Each lane issues two aligned uint2
-     // loads; Metal coalesces the paired addresses while avoiding scalar byte
-     // loads and the SIMD shuffles a single-loader design would require.
-     // Arithmetic and the eight-element per-lane accumulation order stay unchanged.
-     "inline uchar q5k_header_byte(uint4 words, short index) {\n"
-     "  return uchar((words[index>>2] >> ((index&3)*8)) & 255);\n"
+     // Sixteen lanes decode a superblock. Each lane shares packed weights and
+     // high-bit loads across the low and high nibbles.
+     "inline float2 q5k_affine(device const uchar *sc, ushort band, float d, float dmin) {\n"
+     "    ushort scale=band<4 ? sc[band]&63 : (sc[band+4]&15)|((sc[band-4]>>6)<<4);\n"
+     "    ushort mn=band<4 ? sc[band+4]&63 : (sc[band+4]>>4)|((sc[band]>>6)<<4);\n"
+     "    return float2(d*scale,dmin*mn);\n"
      "}\n"
-     "kernel void qmatmul_q5k_cooperative_wide(device const float* X [[buffer(0)]],\n"
-     "                                         device const uchar* W [[buffer(1)]],\n"
-     "                                         device float* O [[buffer(2)]],\n"
-     "                                         constant int* P [[buffer(3)]],\n"
-     "                                         uint3 group [[threadgroup_position_in_grid]],\n"
-     "                                         ushort lane [[thread_index_in_simdgroup]],\n"
-     "                                         ushort simdgroup [[simdgroup_index_in_threadgroup]]) {\n"
-     "  constexpr short simdgroupsPerThreadgroup=2;\n"
-     "  int M=P[0], K=P[1], N=P[2], mi=(int)group.y, nsb=K/256;\n"
-     "  int ni=(int)group.x*simdgroupsPerThreadgroup+(int)simdgroup;\n"
-     "  if (mi>=M || ni>=N) return;\n"
-     "  int rowBytes=nsb*176; int rowOff=ni*rowBytes;\n"
-     "  short pr=lane/8, hf=(lane%8)/4, lbase=(lane%4)*8;\n"
-     "  int is=pr*2+hf; int um=(hf==0)?(1<<(2*pr)):(2<<(2*pr));\n"
-     "  float acc=0.0f;\n"
-     "  for (int sb=0; sb<nsb; sb++){\n"
-     "    int base=rowOff+sb*176;\n"
-     "    uint4 header=uint4(0);\n"
-     "    if (lane==0) header=*((device const uint4*)(W+base));\n"
-     "    header.x=simd_broadcast_first(header.x); header.y=simd_broadcast_first(header.y);\n"
-     "    header.z=simd_broadcast_first(header.z); header.w=simd_broadcast_first(header.w);\n"
-     "    ushort dr=(ushort)(header.x&65535);\n"
-     "    ushort dmr=(ushort)(header.x>>16);\n"
-     "    float d=float(as_type<half>(dr)); float dmin=float(as_type<half>(dmr));\n"
-     "    int sc, mn;\n"
-     "    if (is<4){ sc=q5k_header_byte(header,4+is)&63; mn=q5k_header_byte(header,8+is)&63; }\n"
-     "    else { sc=(q5k_header_byte(header,8+is)&0xF)|((q5k_header_byte(header,is)>>6)<<4);\n"
-     "      mn=(q5k_header_byte(header,8+is)>>4)|((q5k_header_byte(header,4+is)>>6)<<4); }\n"
-     "    float dl=d*(float)sc, ml=dmin*(float)mn;\n"
-     "    int qoff=base+48+pr*32+lbase, hoff=base+16+lbase;\n"
-     "    uint2 qpack=*((device const uint2*)(W+qoff));\n"
-     "    uint2 hpack=*((device const uint2*)(W+hoff));\n"
-     "    int xk=mi*K + sb*256 + pr*64 + hf*32 + lbase;\n"
-     "    for (short j=0; j<8; j++){ uchar qbyte=uchar((qpack[j>>2]>>((j&3)*8))&255);\n"
-     "      uchar hbyte=uchar((hpack[j>>2]>>((j&3)*8))&255); int nib=(hf==0)?(qbyte&0xF):(qbyte>>4);\n"
-     "      int hbv=(hbyte&um)?16:0; acc += X[xk+j]*(dl*(float)(nib+hbv) - ml); }\n"
-     "  }\n"
-     "  float total=simd_sum(acc);\n"
-     "  if (lane==0) O[mi*N+ni]=total;\n"
+     "kernel void qmatmul_q5k_cooperative_wide(device const float *X [[buffer(0)]],\n"
+     "    device const uchar *W [[buffer(1)]], device float *O [[buffer(2)]],\n"
+     "    constant int *P [[buffer(3)]], uint3 group [[threadgroup_position_in_grid]],\n"
+     "    ushort lane [[thread_index_in_simdgroup]], ushort simd [[simdgroup_index_in_threadgroup]]) {\n"
+     "    int K=P[1], N=P[2], row=group.y, col=2*group.x+simd;\n"
+     "    if (row>=P[0] || col>=N) return;\n"
+     "    int blocks=K/256;\n"
+     "    ushort pair=(lane%16)/4, offset=(lane%4)*8;\n"
+     "    device const uchar *weights=W+ulong(col)*blocks*176;\n"
+     "    device const float *input=X+ulong(row)*K+64*pair+offset;\n"
+     "    float sum=0.0f;\n"
+     "    for (int block=lane/16; block<blocks; block+=2) {\n"
+     "        device const uchar *w=weights+block*176;\n"
+     "        device const half *d=(device const half*)w;\n"
+     "        float2 low=q5k_affine(w+4,2*pair,d[0],d[1]);\n"
+     "        float2 high=q5k_affine(w+4,2*pair+1,d[0],d[1]);\n"
+     "        device const float4 *x=(device const float4*)(input+block*256);\n"
+     "        #pragma clang loop unroll(full)\n"
+     "        for (ushort part=0;part<2;part++) {\n"
+     "            uchar4 q=*(device const packed_uchar4*)(w+48+32*pair+offset+4*part);\n"
+     "            uchar4 h=*(device const packed_uchar4*)(w+16+offset+4*part);\n"
+     "            float4 a=float4((q&15)|(((h>>(2*pair))&1)<<4));\n"
+     "            float4 b=float4((q>>4)|(((h>>(2*pair+1))&1)<<4));\n"
+     "            sum+=dot(x[part],low.x*a-low.y)+dot(x[part+8],high.x*b-high.y);\n"
+     "        }\n"
+     "    }\n"
+     "    float total=simd_sum(sum);\n"
+     "    if (lane==0) O[ulong(row)*N+col]=total;\n"
      "}\n";
 
 static id<MTLComputePipelineState> gQMatMulQ5K = nil;
