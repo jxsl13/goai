@@ -405,7 +405,7 @@ int mtl_recorder_rmsnorm(void* rec, void* xh, void* gh, void* oh, int rows, int 
 int mtl_recorder_layernorm(void* rec, void* xh, void* gh, void* bh, void* oh, int rows, int dim, float eps);
 int mtl_recorder_addbias(void* rec, void* xh, void* bh, void* oh, int rows, int n, int barrierBefore);
 int mtl_recorder_prepare_mla_latents(void *rec, void *q, void *compressed, void *latent, void *weights, void *inv,
-    void *queries, void *cache, int rows, int heads, int nope, int rope, int rank, int pos, float posDiv, int barrierBefore);
+    void *queries, void *cache, int rows, int heads, int nope, int rope, int rank, int pos, float posDiv, int halfCache, int barrierBefore);
 int mtl_recorder_project_mla_latents(void *rec, void *latent, void *weights, void *out,
     int rows, int heads, int rank, int width, int barrierBefore);
 int mtl_recorder_prepare_mla_cache(void *rec, void *q, void *compressed, void *kv, void *inv, void *kCache, void *vCache,
@@ -424,7 +424,7 @@ int mtl_recorder_rope2_split(void* rec, void* qkvh, void* invh,
 int mtl_recorder_flashattn(void* rec, void* qh, void* kh, void* vh, void* oh,
                            int seq, int dm, int heads, int dk, int causal, int kvHeads, float scale);
 int mtl_recorder_mha_rect(void *rec, void *q, void *k, void *v, void *out,
-    int sq, int sk, int heads, int kvHeads, int dqk, int dv, int valueStride, int causal, int window, float scale, int barrierBefore);
+    int sq, int sk, int heads, int kvHeads, int dqk, int dv, int valueStride, int causal, int window, float scale, int halfKV, int barrierBefore);
 int mtl_recorder_mha(void* rec, void* qh, void* kh, void* vh, void* oh,
                      int sq, int sk, int dm, int heads, int kvHeads, int dk,
                      int causal, int window, float scale, int qElemOff, int barrierBefore);

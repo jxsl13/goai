@@ -17,7 +17,7 @@ import (
 // cache uses float32. A context limit of zero uses the model's declared
 // context. Keep raw open until Decoder.Release.
 func NewQuantDeepSeekV2MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit int) (*Decoder, error) {
-	return newQuantDeepSeekV2MetalFromGGUF(raw, contextLimit, false)
+	return newQuantDeepSeekV2MetalFromGGUF(raw, contextLimit, false, kvF32)
 }
 
 // NewQuantDeepSeekV2LatentMetalFromGGUF serves a quantized DeepSeek-V2
@@ -25,10 +25,17 @@ func NewQuantDeepSeekV2MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit int) 
 // and value weights into the attention projections. A context limit of
 // zero uses the model's declared context. Keep raw open until Decoder.Release.
 func NewQuantDeepSeekV2LatentMetalFromGGUF(raw *gguf.RawFileHandle, contextLimit int) (*Decoder, error) {
-	return newQuantDeepSeekV2MetalFromGGUF(raw, contextLimit, true)
+	return newQuantDeepSeekV2MetalFromGGUF(raw, contextLimit, true, kvF32)
 }
 
-func newQuantDeepSeekV2MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit int, compact bool) (*Decoder, error) {
+// NewQuantDeepSeekV2F16LatentMetalFromGGUF serves DeepSeek-V2 with a shared
+// binary16 latent KV cache and float32 attention accumulation. A context
+// limit of zero uses the model's declared context. Keep raw open until Decoder.Release.
+func NewQuantDeepSeekV2F16LatentMetalFromGGUF(raw *gguf.RawFileHandle, contextLimit int) (*Decoder, error) {
+	return newQuantDeepSeekV2MetalFromGGUF(raw, contextLimit, true, kvF16)
+}
+
+func newQuantDeepSeekV2MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit int, compact bool, storage kvStorage) (*Decoder, error) {
 	model, err := nlp.QuantDeepSeekV2FromMappedGGUF(raw)
 	if err != nil {
 		return nil, err
@@ -50,6 +57,9 @@ func newQuantDeepSeekV2MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit int, 
 			rowBytes := int64(cfg.Heads) * (int64(cfg.QKNope) + int64(cfg.QKRope) + int64(cfg.VHead)) * 4
 			if compact {
 				rowBytes = (int64(cfg.KVLoraRank) + int64(cfg.QKRope)) * 4
+				if storage == kvF16 {
+					rowBytes /= 2
+				}
 			}
 			if rowBytes > 0 && len(model.Blocks) > 0 && int64(cfg.Ctx) > free/int64(len(model.Blocks))/rowBytes {
 				return nil, fmt.Errorf("nlp/gpu: DeepSeek-V2 context %d exceeds the available Metal memory for the KV cache", cfg.Ctx)
@@ -57,6 +67,9 @@ func newQuantDeepSeekV2MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit int, 
 		}
 	}
 	ops := newMetalDecoderOps(dev)
+	if storage == kvF16 {
+		ops.kvStorage, ops.newKVBuffer = kvF16, dev.NewDecodeF16KVBuffer
+	}
 	if err := configureMappedMetalMoE(&ops, dev, raw); err != nil {
 		return nil, err
 	}
@@ -97,7 +110,9 @@ func newQuantDeepSeekV2Metal(model *nlp.QuantDeepSeekV2, ops backendOps, compact
 		return nil, err
 	}
 	d.mlaCompact = compact
+	d.kvStorage = ops.kvStorage
 	mk := d.mkBuf(&err)
+	kv := d.mkKVBuf(mk, &err)
 	upload := func(q *nn.QuantLinear) linear {
 		if err != nil {
 			return quantLinear{}
@@ -113,7 +128,7 @@ func newQuantDeepSeekV2Metal(model *nlp.QuantDeepSeekV2, ops backendOps, compact
 	dense := d.f32Lin(mk)
 	//perfscan:ignore PS3032 one-time model upload
 	for i, b := range model.Blocks {
-		gb := d.newMLABlock(mk, b.InputNorm, b.PostAttnNorm, b.KvANorm)
+		gb := d.newMLABlock(mk, kv, b.InputNorm, b.PostAttnNorm, b.KvANorm)
 		gb.wkvA, gb.wo = upload(b.WkvA), upload(b.Wo)
 		if compact {
 			if err == nil {

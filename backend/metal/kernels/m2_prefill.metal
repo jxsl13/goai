@@ -457,7 +457,7 @@ kernel void cached_scores(device const float *q [[buffer(0)]],
 
 // Shared latent keys let one matrix fragment score eight query heads at once.
 kernel void shared_cache_scores(device const float *queries [[buffer(0)]],
-                                device const float *cache [[buffer(1)]],
+                                device const uchar *cache [[buffer(1)]],
                                 device float *scores [[buffer(2)]],
                                 constant int *p [[buffer(3)]],
                                 constant float &scale [[buffer(4)]],
@@ -482,8 +482,14 @@ kernel void shared_cache_scores(device const float *queries [[buffer(0)]],
         simdgroup_float8x8 a, b;
         a.thread_elements()[0] = queries[qBase + d + pos.y];
         a.thread_elements()[1] = queries[qBase + d + pos.y + 1];
-        b.thread_elements()[0] = cache[k0 + d + pos.x];
-        b.thread_elements()[1] = cache[k1 + d + pos.x];
+        ulong offset0 = k0 + d + pos.x, offset1 = k1 + d + pos.x;
+        if (halfKV) {
+            b.thread_elements()[0] = float(((device const half *)cache)[offset0]);
+            b.thread_elements()[1] = float(((device const half *)cache)[offset1]);
+        } else {
+            b.thread_elements()[0] = ((device const float *)cache)[offset0];
+            b.thread_elements()[1] = ((device const float *)cache)[offset1];
+        }
         simdgroup_multiply_accumulate(sum, a, b, sum);
     }
     uint end = prefix + row / heads + 1;
