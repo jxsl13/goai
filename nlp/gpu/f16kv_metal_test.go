@@ -4,6 +4,7 @@ package gpu
 
 import (
 	"math"
+	"slices"
 	"strings"
 	"testing"
 
@@ -132,6 +133,33 @@ func TestQuantF16KVDecoderStoragePathAndQuality(t *testing.T) {
 			t.Fatal(err)
 		}
 		compare(pos, logits16, logits32)
+	}
+
+	// Replaying a single position must preserve logits for both host and
+	// resident consumers even if a different position has been pre-encoded.
+	const token = 7
+	pos := decodeStart + 8
+	want, err := f16.Step(token, pos)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make([]float32, len(want))
+	for _, step := range []func([]int, int, []float32) error{f16.StepNInto, f16.StepNLastInto} {
+		if err := step([]int{token}, pos, got); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(got, want) {
+			t.Fatal("one-row verification differs from single-token decode")
+		}
+	}
+	if err := f16.stepNInto([]int{token}, pos, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := f16.logits.b.DownloadF32(got); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatal("resident one-row verification differs from single-token decode")
 	}
 
 	if !metal.RecorderProfilingAvailable() {

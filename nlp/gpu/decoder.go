@@ -3831,6 +3831,14 @@ func (d *Decoder) runPrefill(tokens []int, pos int, lastOnly, cacheOnly bool, ou
 		}
 		return nil
 	}
+	// A single append to a retained Metal half cache can use the decode
+	// recorder, including its fused rotary/cache update and encode overlap.
+	if k == 1 && pos > 0 && !cacheOnly && d.kvStorage == kvF16 && d.ops.name == string(backend.Metal) {
+		if out == nil {
+			return d.stepInto(tokens[0], pos)
+		}
+		return d.StepInto(tokens[0], pos, out)
+	}
 	logits := d.logits.b
 	if !lastOnly {
 		var err error
