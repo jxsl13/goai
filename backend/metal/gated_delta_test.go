@@ -362,7 +362,8 @@ func TestGatedDeltaPair128RetainsBothSpeculativeStates(t *testing.T) {
 	if !Available() {
 		t.Skip("no Metal device")
 	}
-	const width, keyHeads, heads = 128, 2, 6
+	// Twenty-one heads exercise uneven partitions in both host paths.
+	const width, keyHeads, heads = 128, 7, 21
 	rng := rand.New(rand.NewPCG(337, 73))
 	values := func(n int, center, radius float32) []float32 {
 		x := make([]float32, n)
