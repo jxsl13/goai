@@ -154,6 +154,54 @@ func TestQuantMixtralMetalReportsIndexedDecode(t *testing.T) {
 	}
 }
 
+func TestQuantMixtralMetalQ6Down768(t *testing.T) {
+	if !metal.Available() || !strings.HasPrefix(metal.DeviceName(), "Apple") {
+		t.Skip("requires Apple Metal")
+	}
+	const vocab = 64
+	m, err := nlp.NewMixtral(nlp.MixtralConfig{Vocab: vocab, Ctx: 16, Dim: 256, Heads: 4, KVHeads: 2,
+		Layers: 1, Hidden: 768, Experts: 2, TopK: 1, Eps: 1e-5, RopeBase: 10000}, 19)
+	if err != nil {
+		t.Fatal(err)
+	}
+	model, err := nlp.QuantizeMixtral(m, gguf.Q6_K)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer model.Close()
+	clear(model.Blocks[0].MoE.Router.Storage().F32())
+	d, err := NewQuantMixtralMetal(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Release()
+	cpu, ok := backend.Get(backend.CPU)
+	if !ok {
+		t.Fatal("CPU reference backend unavailable")
+	}
+	tokens := []int{1, 21, 43, 61}
+	reference, err := model.Forward(backend.NewContext().WithBackend(cpu), tokens)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for pos, token := range tokens {
+		got, err := d.Step(token, pos)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var difference, magnitude float64
+		for i, v := range got {
+			want := float64(reference.Storage().F32()[pos*vocab+i])
+			delta := float64(v) - want
+			difference += delta * delta
+			magnitude += want * want
+		}
+		if nrmse := math.Sqrt(difference / magnitude); math.IsNaN(nrmse) || nrmse > 0.003 {
+			t.Fatalf("indexed Q6_K at row %d differs from CPU reference: %g", pos, nrmse)
+		}
+	}
+}
+
 func TestQuantMixtralMetalMappedGGUF(t *testing.T) {
 	testQuantMoEMetalMappedGGUF(t, false)
 }

@@ -63,7 +63,7 @@ func newResidentMoE(dim, hidden, experts int, gateType, downType uint32) (*resid
 	}
 	blocks := dim * hidden / 256
 	gate, down := layout(gateType), layout(downType)
-	if gate == 0 || down == 0 || C.mtl_resident_moe_available(C.int(gateType), C.int(downType)) == 0 {
+	if gate == 0 || down == 0 || C.mtl_resident_moe_available(C.int(gateType), C.int(downType), C.int(hidden)) == 0 {
 		return nil, sizes, fmt.Errorf("metal: indexed MoE unavailable for quant types %d and %d", gateType, downType)
 	}
 	sizes = [3]int{blocks * gate, blocks * gate, blocks * down}
