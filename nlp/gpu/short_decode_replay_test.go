@@ -103,6 +103,43 @@ func shortDecodeModel(t testing.TB) (*gguf.RawFileHandle, *nlp.QuantLlama) {
 	return raw, model
 }
 
+func TestTinyLlamaCacheOnlyPrefillMatchesAppend(t *testing.T) {
+	_, model := shortDecodeModel(t)
+	dec, err := NewQuantF16KV(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dec.Release()
+
+	prefix := make([]int, 257)
+	for i := range prefix {
+		prefix[i] = 1 + i*137%12000
+	}
+	suffix := []int{40, 82, 124, 166}
+	if _, err := dec.StepNLast(prefix, 0); err != nil {
+		t.Fatal(err)
+	}
+	want, err := dec.StepN(suffix, len(prefix))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cached, err := NewQuantF16KV(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cached.Release()
+	if err := cached.prefillCache(prefix); err != nil {
+		t.Fatal(err)
+	}
+	got, err := cached.StepN(suffix, len(prefix))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatal("append logits differ after cache-only prefill")
+	}
+}
+
 // BenchmarkTinyLlamaShortDecode times 64 synchronized single-token steps
 // starting at position zero, with the selected cache storage precision.
 func BenchmarkTinyLlamaShortDecode(b *testing.B) {

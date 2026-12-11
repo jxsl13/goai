@@ -18,6 +18,14 @@ type Stepper interface {
 	Ctx() int
 }
 
+func prefillSpeculativeCache(d Stepper, tokens []int) error {
+	if cached, ok := d.(interface{ prefillCache([]int) error }); ok {
+		return cached.prefillCache(tokens)
+	}
+	_, err := d.StepNLast(tokens, 0)
+	return err
+}
+
 // SpeculativeGenerate decodes with speculative sampling (Leviathan et al. 2023, §R53) on the
 // batched decoders (§T419/§T424): a small draft proposes lookahead-1 tokens autoregressively
 // (Step each), the target verifies the whole window in ONE batched StepN, and
@@ -44,12 +52,10 @@ func SpeculativeGenerate(target, draft Stepper, prompt []int, maxNew, lookahead 
 	// lead token (its KV lands when the window runs).
 	pos := len(prompt) - 1
 	if pos > 0 {
-		// KV-seeding only — the logits are discarded, so project just the last row (StepNLast), not
-		// the full [pos, vocab] LM head + download.
-		if _, err := target.StepNLast(prompt[:pos], 0); err != nil {
+		if err := prefillSpeculativeCache(target, prompt[:pos]); err != nil {
 			return nil, stats, err
 		}
-		if _, err := draft.StepNLast(prompt[:pos], 0); err != nil {
+		if err := prefillSpeculativeCache(draft, prompt[:pos]); err != nil {
 			return nil, stats, err
 		}
 	}

@@ -458,6 +458,14 @@ func (d *GPTDecoder) validateStepN(tokens []int, pos int) error {
 }
 
 func (d *GPTDecoder) gptStepNInto(tokens []int, pos int, lastOnly bool, out []float32) error {
+	return d.runPrefill(tokens, pos, lastOnly, false, out)
+}
+
+func (d *GPTDecoder) prefillCache(tokens []int) error {
+	return d.runPrefill(tokens, 0, true, true, nil)
+}
+
+func (d *GPTDecoder) runPrefill(tokens []int, pos int, lastOnly, cacheOnly bool, out []float32) error {
 	k := len(tokens)
 	if err := d.validateStepN(tokens, pos); err != nil {
 		return err
@@ -498,7 +506,7 @@ func (d *GPTDecoder) gptStepNInto(tokens []int, pos int, lastOnly bool, out []fl
 		return err
 	}
 	D, H, dk := d.d, d.h, d.dk
-	for _, b := range d.blocks {
+	for index, b := range d.blocks {
 		e := r.LayerNorm(s.dx, b.g1, b.b1, s.xn, k, D, d.eps)
 		if d.ops.fusedF32QKV {
 			if bands, ok := r.(f32QKVBandsRecorder); ok && k >= 64 {
@@ -521,6 +529,11 @@ func (d *GPTDecoder) gptStepNInto(tokens []int, pos int, lastOnly bool, out []fl
 		e = firstErr(e,
 			r.Blit(s.k, 0, b.kC, pos*D, k*D),
 			r.Blit(s.v_, 0, b.vC, pos*D, k*D),
+		)
+		if cacheOnly && index == len(d.blocks)-1 {
+			return finishCachePrefill(r, e)
+		}
+		e = firstErr(e,
 			r.MHA(s.q, b.kC, b.vC, s.attn, k, pos+k, D, H, H, dk, 1, 0, d.scale),
 			d.recordAttentionResidual(r, b, s, k),
 			r.LayerNorm(s.dx, b.g2, b.b2, s.xn2, k, D, d.eps),
@@ -532,6 +545,9 @@ func (d *GPTDecoder) gptStepNInto(tokens []int, pos int, lastOnly bool, out []fl
 			r.Free()
 			return e
 		}
+	}
+	if cacheOnly {
+		return finishCachePrefill(r, nil)
 	}
 	rows := k
 	if lastOnly {
