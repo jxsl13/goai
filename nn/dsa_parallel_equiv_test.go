@@ -19,7 +19,7 @@ func TestDSAAttentionParallelBitExact(t *testing.T) {
 	for _, cfg := range []struct{ seq, dm, heads, idxHeads, idxDim, topK int }{
 		{80, 96, 4, 3, 16, 8},
 		{128, 128, 8, 4, 32, 16},
-		{200, 64, 4, 2, 24, 24},
+		{263, 64, 4, 2, 24, 24},
 	} {
 		mk := func(f func(i int) float64, cols int) *tensor.Tensor {
 			tt := tensor.New(tensor.F64, tensor.Shape{cfg.seq, cols})
