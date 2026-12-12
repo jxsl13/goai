@@ -38,10 +38,20 @@ func TestCompactKVGroupedHeadReuse(t *testing.T) {
 	}
 }
 
+func TestCompactKVQ8LongDecode(t *testing.T) {
+	if !Available() || DeviceName() != "Apple M2 Pro" {
+		t.Skip("requires M2 Pro split Q8 attention")
+	}
+	checkCompactKVAttention(t, 256, true, true)
+}
+
 func checkCompactKVAttention(t *testing.T, dim int, byteCache, grouped bool) {
 	t.Helper()
 	heads, kvHeads, keys := 4, 1, 257
-	if grouped {
+	longQ8 := grouped && byteCache
+	if longQ8 {
+		heads, kvHeads, keys = 16, 4, 16387
+	} else if grouped {
 		heads, kvHeads, keys = 32, 4, 2051
 		if dim == 256 {
 			heads, kvHeads = 16, 2
@@ -120,7 +130,9 @@ func checkCompactKVAttention(t *testing.T, dim int, byteCache, grouped bool) {
 	}
 
 	shapes := [][2]int{{1, keys}, {3, keys}, {32, keys}, {33, keys}, {64, keys}, {65, keys}}
-	if grouped {
+	if longQ8 {
+		shapes = [][2]int{{1, 4095}, {1, 4097}, {1, 8193}, {1, keys}}
+	} else if grouped {
 		shapes = [][2]int{{1, 511}, {1, 513}, {1, keys}, {3, 511}, {3, 513}, {8, keys}, {16, keys}, {17, 513}}
 		if dim == 256 {
 			shapes = [][2]int{{1, keys}, {2, 513}, {2, 1024}, {4, 511}, {4, 512}, {8, keys}, {16, keys}, {17, 513}}
@@ -176,7 +188,12 @@ func checkCompactKVAttention(t *testing.T, dim int, byteCache, grouped bool) {
 				if !byteCache {
 					label = "mha.f16kv.flash_mm"
 				}
-				if grouped {
+				if longQ8 {
+					label = "mha.q8kv"
+					if prefix >= 4096 {
+						label = "mha.q8kv.split"
+					}
+				} else if grouped {
 					label = "mha.f16kv.wide"
 					paired := prefix >= 512 && rows <= 16
 					if dim == 256 {

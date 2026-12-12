@@ -43,6 +43,14 @@ type Qwen35MetalOption func(*qwen35MetalConfig)
 
 type qwen35MetalConfig struct {
 	prefillRows int
+	kvStorage   kvStorage
+}
+
+// WithQwen35Q8KV stores keys and values as signed bytes with one binary16
+// scale per 32 values. It reduces the cache size to 53.125% of the default
+// binary16 cache. Quantization can change logits and generated text.
+func WithQwen35Q8KV() Qwen35MetalOption {
+	return func(c *qwen35MetalConfig) { c.kvStorage = kvQ8 }
 }
 
 // WithQwen35PrefillChunkSize sets the maximum tokens per prefill batch.
@@ -109,9 +117,10 @@ type deltaNetBlock struct {
 // to request a specific capacity. Each context token reserves four bytes per
 // KV head channel per full-attention layer (binary16 keys and values).
 // Use [WithQwen35PrefillChunkSize] to tune the prefill scratch limit.
+// Use [WithQwen35Q8KV] to opt into an eight-bit cache.
 // Keep raw open until Decoder.Release.
 func NewQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit int, opts ...Qwen35MetalOption) (*Decoder, error) {
-	cfg := qwen35MetalConfig{prefillRows: 1024}
+	cfg := qwen35MetalConfig{prefillRows: 1024, kvStorage: kvF16}
 	for _, opt := range opts {
 		opt(&cfg)
 	}
@@ -137,7 +146,7 @@ func NewQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit int, opts
 	if memory, ok := dev.(backend.MemoryProber); ok {
 		budget, known = memory.AvailableMemory()
 	}
-	ctx, err := qwen35ContextLimit(raw, model.Config, contextLimit, budget, known)
+	ctx, err := qwen35ContextLimit(raw, model.Config, contextLimit, cfg.kvStorage, budget, known)
 	if err != nil {
 		return nil, err
 	}
@@ -164,8 +173,9 @@ func NewQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit int, opts
 		}
 		return nil, backend.ErrQuantUnsupported
 	}
-	ops.kvStorage = kvF16
-	ops.newKVBuffer = dev.NewDecodeF16KVBuffer
+	if err := setMetalKVStorage(&ops, dev, cfg.kvStorage); err != nil {
+		return nil, err
+	}
 	d, err := newQwen35Decoder(model, ctx, ops)
 	if err != nil {
 		return nil, err
@@ -178,7 +188,7 @@ func NewQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit int, opts
 
 const qwen35DefaultContext = 8192
 
-func qwen35ContextLimit(raw *gguf.RawFileHandle, cfg nlp.Qwen35Config, limit int, budget int64, known bool) (int, error) {
+func qwen35ContextLimit(raw *gguf.RawFileHandle, cfg nlp.Qwen35Config, limit int, storage kvStorage, budget int64, known bool) (int, error) {
 	declared := 0
 	switch v := raw.Metadata["qwen35.context_length"].(type) {
 	case uint32:
@@ -207,7 +217,7 @@ func qwen35ContextLimit(raw *gguf.RawFileHandle, cfg nlp.Qwen35Config, limit int
 				state, heads, keyHeads := int64(cfg.StateDim), int64(cfg.ValueHeads), int64(cfg.KeyHeads)
 				fixed += 4 * (heads*state*state + 2*int64(cfg.ConvKernel-1)*(2*keyHeads+heads)*state)
 			} else {
-				kvPerToken += 4 * int64(cfg.KVHeads) * int64(cfg.HeadDim)
+				kvPerToken += 2 * storage.bytesFor(int64(cfg.KVHeads)*int64(cfg.HeadDim))
 			}
 		}
 		if budget < fixed {
@@ -474,7 +484,7 @@ func (d *Decoder) recordQwen35Attention(r recorder, features *modelRecorders, s 
 	}
 	// The first prompt chunk attends over its own float32 keys and values
 	// when the head fits the float32 kernels; otherwise, and for later
-	// chunks and decode steps, attention reads the binary16 cache.
+	// chunks and decode steps, attention reads the compact cache.
 	keys, values, storage := b.kC, b.vC, d.kvStorage
 	if pos == 0 && rows > 1 && d.kvStorage != kvF32 && d.dk <= maxF32AttentionHead {
 		keys, values, storage = d.k.b, d.v_.b, kvF32

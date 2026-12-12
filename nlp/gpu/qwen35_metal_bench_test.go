@@ -15,6 +15,14 @@ import (
 )
 
 func BenchmarkQuantQwen35Metal(b *testing.B) {
+	benchmarkQuantQwen35Metal(b)
+}
+
+func BenchmarkQuantQwen35MetalQ8(b *testing.B) {
+	benchmarkQuantQwen35Metal(b, WithQwen35Q8KV())
+}
+
+func benchmarkQuantQwen35Metal(b *testing.B, opts ...Qwen35MetalOption) {
 	path := os.Getenv("GOAI_BENCH_QWEN35_GGUF")
 	if path == "" {
 		b.Skip("set GOAI_BENCH_QWEN35_GGUF to a Qwen3.5 GGUF")
@@ -47,19 +55,11 @@ func BenchmarkQuantQwen35Metal(b *testing.B) {
 	tokens := tokenizer.Encode("Review this Go GPU decoder for correctness and performance. Explain the most important findings.\n\n" + string(source))
 
 	const promptRows, generated = 512, 64
-	d, err := NewQuantQwen35MetalFromGGUF(raw, 8192+promptRows+generated)
+	d, err := NewQuantQwen35MetalFromGGUF(raw, 8192+promptRows+generated, opts...)
 	if err != nil {
 		b.Fatal(err)
 	}
 	defer d.Release()
-	kvBytes := 4
-	switch d.kvStorage {
-	case kvF16:
-		kvBytes = 2
-	case kvF32:
-	default:
-		b.Fatal("benchmark traffic accounting requires FP16 or FP32 KV")
-	}
 	sampler := nlp.Greedy()
 	for _, contextRows := range []int{0, 2048, 8192} {
 		b.Run(fmt.Sprintf("ctx%d", contextRows), func(b *testing.B) {
@@ -67,7 +67,7 @@ func BenchmarkQuantQwen35Metal(b *testing.B) {
 			if rows+generated > d.maxLen || rows > len(tokens) {
 				b.Fatal("checkpoint context or coding fixture is too short")
 			}
-			traffic := qwen35DecodeTraffic(model, rows, generated, kvBytes)
+			traffic := qwen35DecodeTraffic(model, rows, generated, d.kvStorage)
 			var prefill, decode time.Duration
 			b.ResetTimer()
 			for range b.N {
@@ -109,7 +109,7 @@ func BenchmarkQuantQwen35Metal(b *testing.B) {
 // Logical decode traffic counts packed projections, recurrent state reads
 // and writes, and visible KV reads. It excludes the token embedding and
 // temporary buffers, and accounts for the skipped final output projection.
-func qwen35DecodeTraffic(m *nlp.QuantQwen35, position, steps, kvBytes int) float64 {
+func qwen35DecodeTraffic(m *nlp.QuantQwen35, position, steps int, storage kvStorage) float64 {
 	c := m.Config
 	var weights, state, kvPerRow int64
 	for _, layer := range m.Layers {
@@ -117,7 +117,7 @@ func qwen35DecodeTraffic(m *nlp.QuantQwen35, position, steps, kvBytes int) float
 		weights += int64(len(f.Gate.Weight) + len(f.Up.Weight) + len(f.Down.Weight))
 		if a := layer.Attn; a != nil {
 			weights += int64(len(a.Wq.Weight) + len(a.Wk.Weight) + len(a.Wv.Weight) + len(a.Wo.Weight))
-			kvPerRow += int64(2 * c.KVHeads * c.HeadDim * kvBytes)
+			kvPerRow += 2 * storage.bytesFor(int64(c.KVHeads)*int64(c.HeadDim))
 		} else if d := layer.DeltaNet; d != nil {
 			for _, w := range []*nn.QuantLinear{d.QKV, d.Gate, d.QKVGate, d.Beta, d.Alpha, d.BetaAlpha, d.Out} {
 				if w != nil {

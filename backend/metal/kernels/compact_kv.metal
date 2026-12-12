@@ -58,7 +58,7 @@ inline float4 q8_values(uint packed) {
     return float4(as_type<char4>(packed));
 }
 
-template<ushort Dim, ushort HeadStride>
+template<ushort Dim, ushort HeadStride, bool Split = false>
 inline void merge_compact_attention(device float *out, constant KVAttention &p,
     threadgroup PartialAttention<Dim> *partial, uint qRow, ushort lane) {
     constexpr ushort columns = (Dim + 63) / 64;
@@ -94,7 +94,11 @@ inline void merge_compact_attention(device float *out, constant KVAttention &p,
     #pragma clang loop unroll(full)
     for (ushort i = 0; i < columns; i++) {
         uint index = i * 32 + lane;
-        if (index < Dim / 2) dst[index] = sumsOut[i] / total;
+        if (index < Dim / 2) dst[index] = Split ? sumsOut[i] : sumsOut[i] / total;
+    }
+    if (Split && lane == 0) {
+        out[qRow + Dim] = m;
+        out[qRow + Dim + 1] = mass;
     }
 }
 
@@ -126,15 +130,15 @@ inline void publish_compact_partial(threadgroup PartialAttention<Dim> &partial,
 
 // Four, eight or sixteen adjacent lanes consume one K/V vector. Each
 // active lane handles sixteen features regardless of the head dimension.
-template<ushort Dim>
+template<ushort Dim, bool Split = false>
 inline void compact_attention(device const float *q, device const uchar *k,
     device const uchar *v, device float *out, constant KVAttention &p,
     threadgroup PartialAttention<Dim> *partial, uint head, uint qOffset, uint oOffset,
-    uint keysForChunks, uint keyLimit, ushort lane, ushort chunk) {
+    uint firstKey, uint keysForChunks, uint keyLimit, ushort lane, ushort chunk) {
     constexpr ushort lanesPerKey = Dim == 64 ? 4 : (Dim <= 128 ? 8 : 16);
     uint kvHead = head / (p.heads / p.kvHeads);
     uint per = (keysForChunks + p.chunks - 1) / p.chunks;
-    uint start = chunk * per;
+    uint start = firstKey + chunk * per;
     uint end = min(start + per, keyLimit);
     uint part = lane % lanesPerKey;
     uint feature = part * 16;
@@ -198,7 +202,7 @@ inline void compact_attention(device const float *q, device const uchar *k,
     threadgroup_barrier(mem_flags::mem_threadgroup);
     if (chunk != 0) return;
 
-    merge_compact_attention<Dim, 1>(out,p,partial,oOffset,lane);
+    merge_compact_attention<Dim, 1, Split>(out,p,partial,oOffset,lane);
 }
 
 inline void compact_attention_row(device const float *q, device const uchar *k,
@@ -206,10 +210,10 @@ inline void compact_attention_row(device const float *q, device const uchar *k,
     threadgroup float *scratch, uint head, uint qOffset, uint oOffset,
     uint keysForChunks, uint keyLimit, ushort lane, ushort chunk) {
     switch (cacheHead) {
-        case 64: compact_attention<64>(q, k, v, out, p, (threadgroup PartialAttention<64> *)scratch, head, qOffset, oOffset, keysForChunks, keyLimit, lane, chunk); break;
-        case 96: compact_attention<96>(q, k, v, out, p, (threadgroup PartialAttention<96> *)scratch, head, qOffset, oOffset, keysForChunks, keyLimit, lane, chunk); break;
-        case 128: compact_attention<128>(q, k, v, out, p, (threadgroup PartialAttention<128> *)scratch, head, qOffset, oOffset, keysForChunks, keyLimit, lane, chunk); break;
-        case 256: compact_attention<256>(q, k, v, out, p, (threadgroup PartialAttention<256> *)scratch, head, qOffset, oOffset, keysForChunks, keyLimit, lane, chunk); break;
+        case 64: compact_attention<64>(q, k, v, out, p, (threadgroup PartialAttention<64> *)scratch, head, qOffset, oOffset, 0, keysForChunks, keyLimit, lane, chunk); break;
+        case 96: compact_attention<96>(q, k, v, out, p, (threadgroup PartialAttention<96> *)scratch, head, qOffset, oOffset, 0, keysForChunks, keyLimit, lane, chunk); break;
+        case 128: compact_attention<128>(q, k, v, out, p, (threadgroup PartialAttention<128> *)scratch, head, qOffset, oOffset, 0, keysForChunks, keyLimit, lane, chunk); break;
+        case 256: compact_attention<256>(q, k, v, out, p, (threadgroup PartialAttention<256> *)scratch, head, qOffset, oOffset, 0, keysForChunks, keyLimit, lane, chunk); break;
     }
 }
 
@@ -224,6 +228,44 @@ kernel void mha_compact_kv(device const float *q [[buffer(0)]],
                            ushort chunk [[simdgroup_index_in_threadgroup]]) {
     uint offset = (group.y * p.heads + group.x) * cacheHead;
     compact_attention_row(q,k,v,out,p,scratch,group.x,offset,offset,p.keys,compact_key_limit(p,group.y),lane,chunk);
+}
+
+// Decode one query with multiple threadgroups per head. The last two
+// elements of each partition hold its local softmax maximum and mass.
+kernel void mha_q8_decode_partials256(device const float *q [[buffer(0)]],
+    device const uchar *k [[buffer(1)]], device const uchar *v [[buffer(2)]],
+    device float *out [[buffer(3)]], constant KVAttention &p [[buffer(4)]],
+    constant uint &partitions [[buffer(5)]], threadgroup PartialAttention<256> *scratch [[threadgroup(0)]],
+    uint2 group [[threadgroup_position_in_grid]], ushort lane [[thread_index_in_simdgroup]],
+    ushort chunk [[simdgroup_index_in_threadgroup]]) {
+    constexpr uint dim = 256;
+    uint span = (p.keys + partitions - 1) / partitions;
+    uint start = group.y * span;
+    uint offset = (group.x * partitions + group.y) * (dim + 2);
+    compact_attention<dim, true>(q, k, v, out, p, scratch, group.x, group.x * dim, offset,
+                                 start, span, min(start + span, p.keys), lane, chunk);
+}
+
+kernel void mha_q8_decode_merge256(device const float2 *partials [[buffer(0)]],
+    device float2 *out [[buffer(1)]], constant uint &partitions [[buffer(2)]],
+    uint head [[threadgroup_position_in_grid]], ushort lane [[thread_index_in_simdgroup]]) {
+    constexpr uint features = 256 / 2, stride = features + 1;
+    device const float2 *first = partials + head * partitions * stride;
+    float m = -INFINITY, mass = 0.f;
+    float2 sums[4] = {};
+    for (uint part = 0; part < partitions; part++) {
+        device const float2 *current = first + part * stride;
+        float2 stats = current[features];
+        if (stats.y == 0.f) continue;
+        float maximum = max(m, stats.x);
+        float a = exp(m - maximum), b = exp(stats.x - maximum);
+        mass = a * mass + b * stats.y;
+        m = maximum;
+        #pragma clang loop unroll(full)
+        for (ushort i = 0; i < 4; i++) sums[i] = a * sums[i] + b * current[i * 32 + lane];
+    }
+    #pragma clang loop unroll(full)
+    for (ushort i = 0; i < 4; i++) out[head * features + i * 32 + lane] = sums[i] / max(1.f, mass);
 }
 
 // Each metadata row stores a sequence's cache base and current position.
