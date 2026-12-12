@@ -60,7 +60,7 @@ func TryQuantMoERow(ctx *backend.Context, x, logits *tensor.Tensor, experts []*Q
 		}
 	}
 	out, err := hostmoe.DecodeRow(x, selected, weights, !packed, func(id int, in *tensor.Tensor) (*tensor.Tensor, error) {
-		return experts[id].forwardOn(ctx, in, b)
+		return experts[id].forwardOn(ctx, in, b, nil)
 	})
 	return out, true, err
 }

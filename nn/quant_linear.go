@@ -36,7 +36,7 @@ type QuantLinear struct {
 // not accelerate this quant type — so the same call transparently runs on GPU or CPU. A real
 // (non-"unsupported") accelerator error propagates rather than being masked by the fallback.
 func (q *QuantLinear) Forward(ctx *backend.Context, x *tensor.Tensor) (*tensor.Tensor, error) {
-	return q.forwardOn(quantProjectionBackend(ctx), x)
+	return q.forwardOn(quantProjectionBackend(ctx), x, nil)
 }
 
 func quantProjectionBackend(ctx *backend.Context) backend.Backend {
@@ -46,12 +46,23 @@ func quantProjectionBackend(ctx *backend.Context) backend.Backend {
 	return backend.Default()
 }
 
-func (q *QuantLinear) forwardOn(b backend.Backend, x *tensor.Tensor) (*tensor.Tensor, error) {
+func (q *QuantLinear) forwardOn(b backend.Backend, x *tensor.Tensor, work *QuantProjectionWorkspace) (*tensor.Tensor, error) {
 	if x.Ndim() != 2 || x.Shape()[1] != q.In {
 		return nil, fmt.Errorf("nn: QuantLinear x must be [M,%d], got %v", q.In, x.Shape())
 	}
 	if w := q.prepareResident(b); w != nil {
-		return w.QMatMul(asF32(x))
+		input := asF32(x)
+		if work != nil && x.Shape()[0] == 1 {
+			if into, ok := w.(residentProjectionInto); ok {
+				dst := projectionBuffer(&work.single, q.Out)
+				if err := into.QMatMulInto(input, dst); err == nil {
+					return dst, nil
+				} else if !errors.Is(err, backend.ErrQuantUnsupported) {
+					return nil, err
+				}
+			}
+		}
+		return w.QMatMul(input)
 	}
 	if qm, ok := b.(backend.QuantMatMuler); ok {
 		y, err := qm.QMatMul(asF32(x), q.Weight, uint32(q.QT), q.Out, q.In)
@@ -100,23 +111,23 @@ func (q *QuantLinear) prepareResident(b backend.Backend) backend.ResidentWeight 
 // together when the active CPU backend can schedule their resident tiles.
 // The second result reports whether the group ran.
 func TryResidentBF16Group(ctx *backend.Context, x *tensor.Tensor, weights ...*QuantLinear) ([3]*tensor.Tensor, bool, error) {
-	return tryResidentProjectionGroup(ctx, x, backend.CPU, nil, weights)
+	return tryResidentProjectionGroup(ctx, x, backend.CPU, nil, weights, nil)
 }
 
 // TryResidentQuantGroup uses a shared activation for eager CPU projections.
 func TryResidentQuantGroup(ctx *backend.Context, x *tensor.Tensor, weights ...*QuantLinear) ([3]*tensor.Tensor, bool, error) {
-	return tryResidentQuantGroupOn(ctx, x, nil, weights)
+	return tryResidentQuantGroupOn(ctx, x, nil, weights, nil)
 }
 
-func tryResidentQuantGroupOn(ctx *backend.Context, x *tensor.Tensor, b backend.Backend, weights []*QuantLinear) ([3]*tensor.Tensor, bool, error) {
+func tryResidentQuantGroupOn(ctx *backend.Context, x *tensor.Tensor, b backend.Backend, weights []*QuantLinear, work *QuantProjectionWorkspace) ([3]*tensor.Tensor, bool, error) {
 	name := backend.CPU
 	if ctx != nil && ctx.Backend != nil && ctx.Backend.Name() == backend.CPUQ8K {
 		name = backend.CPUQ8K
 	}
-	return tryResidentProjectionGroup(ctx, x, name, b, weights)
+	return tryResidentProjectionGroup(ctx, x, name, b, weights, work)
 }
 
-func tryResidentProjectionGroup(ctx *backend.Context, x *tensor.Tensor, name backend.Name, b backend.Backend, weights []*QuantLinear) ([3]*tensor.Tensor, bool, error) {
+func tryResidentProjectionGroup(ctx *backend.Context, x *tensor.Tensor, name backend.Name, b backend.Backend, weights []*QuantLinear, work *QuantProjectionWorkspace) ([3]*tensor.Tensor, bool, error) {
 	var outs [3]*tensor.Tensor
 	if ctx == nil || ctx.Recorder != nil || ctx.Backend == nil || ctx.Backend.Name() != name ||
 		x == nil || x.Ndim() != 2 || x.Shape()[0] <= 0 || x.Dtype() != tensor.F32 || !x.IsContiguous() ||
@@ -152,6 +163,17 @@ func tryResidentProjectionGroup(ctx *backend.Context, x *tensor.Tensor, name bac
 		resident[i] = weight.prepareResident(b)
 		if resident[i] == nil {
 			return outs, false, nil
+		}
+	}
+	if work != nil && x.Shape()[0] == 1 {
+		if into, ok := grouper.(residentProjectionGroupInto); ok {
+			for i, weight := range weights {
+				outs[i] = projectionBuffer(&work.group[i], weight.Out)
+			}
+			used, err := into.QMatMulResidentGroupInto(x, resident[:len(weights)], outs)
+			if used || err != nil {
+				return outs, used, err
+			}
 		}
 	}
 	return grouper.QMatMulResidentGroup(x, resident[:len(weights)])

@@ -14,7 +14,18 @@ import (
 type groupedProvider struct{ *provider }
 
 func (p groupedProvider) QMatMulResidentGroup(x *tensor.Tensor, handles []backend.ResidentWeight) ([3]*tensor.Tensor, bool, error) {
-	var out [3]*tensor.Tensor
+	return p.qMatMulResidentGroup(x, handles, [3]*tensor.Tensor{})
+}
+
+func (p groupedProvider) QMatMulResidentGroupInto(x *tensor.Tensor, handles []backend.ResidentWeight, out [3]*tensor.Tensor) (bool, error) {
+	if x == nil || x.Ndim() != 2 || x.Shape()[0] != 1 || x.Device().Kind() != tensor.KindCPU || out[0] == nil {
+		return false, nil
+	}
+	_, used, err := p.qMatMulResidentGroup(x, handles, out)
+	return used, err
+}
+
+func (p groupedProvider) qMatMulResidentGroup(x *tensor.Tensor, handles []backend.ResidentWeight, out [3]*tensor.Tensor) ([3]*tensor.Tensor, bool, error) {
 	if x == nil || x.Ndim() != 2 || x.Shape()[0] <= 0 || x.Dtype() != tensor.F32 ||
 		len(handles) < 2 || len(handles) > len(out) {
 		return out, false, nil
@@ -22,6 +33,7 @@ func (p groupedProvider) QMatMulResidentGroup(x *tensor.Tensor, handles []backen
 	if rows := x.Shape()[0]; rows > 1 && !p.SupportsResidentQuantGroupRows(rows) {
 		return out, false, nil
 	}
+	into := out[0] != nil
 	var weights [3]*weight
 	for i, handle := range handles {
 		w, ok := handle.(*weight)
@@ -31,6 +43,16 @@ func (p groupedProvider) QMatMulResidentGroup(x *tensor.Tensor, handles []backen
 		for _, previous := range weights[:i] {
 			if previous == w {
 				return out, false, nil
+			}
+		}
+		if into {
+			if !validProjectionDestination(out[i], x, w.rows) {
+				return out, false, nil
+			}
+			for _, previous := range out[:i] {
+				if previous.Storage() == out[i].Storage() {
+					return out, false, nil
+				}
 			}
 		}
 		weights[i] = w
@@ -63,7 +85,9 @@ func (p groupedProvider) QMatMulResidentGroup(x *tensor.Tensor, handles []backen
 	}
 	var dst [3][]float32
 	for i, w := range weights[:len(handles)] {
-		out[i] = tensor.New(tensor.F32, tensor.Shape{1, w.rows})
+		if !into {
+			out[i] = tensor.New(tensor.F32, tensor.Shape{1, w.rows})
+		}
 		dst[i] = out[i].Storage().F32()
 	}
 	tiles := ends[len(handles)]
