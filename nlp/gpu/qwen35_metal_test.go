@@ -40,13 +40,19 @@ func testQuantQwen35Metal(t *testing.T, fixture func(testing.TB) string) {
 		t.Fatal(err)
 	}
 	defer ref.Close()
-	dec, err := NewQuantQwen35MetalFromGGUF(raw, 32)
+	tokens := []int{3, 17, 42, 5, 63, 0, 29, 11, 8, 50, 21, 34, 2, 60}
+	if ref.Layers[0].MoE != nil {
+		// Long enough to reach the grouped expert path as well as indexed decode.
+		for i := len(tokens); i < 40; i++ {
+			tokens = append(tokens, (i*13+1)%ref.Config.Vocab)
+		}
+	}
+	dec, err := NewQuantQwen35MetalFromGGUF(raw, max(32, len(tokens)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer dec.Release()
 
-	tokens := []int{3, 17, 42, 5, 63, 0, 29, 11, 8, 50, 21, 34, 2, 60}
 	ctx := nlp.NewQuantProjectionContext(ref.Out)
 	st := ref.NewDecodeState()
 	want := make([][]float32, len(tokens))
