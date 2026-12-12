@@ -91,7 +91,7 @@ int q8k_team_run_ffn(q8k_team *team, const q8k_activation *x,
 int q8k_team_run_ffn_batch(q8k_team *team, const q8k_activation *x,
                            const int8_t *packed, q8k_activation *hidden,
                            int8_t *hidden_packed, int blocks, int hidden_blocks,
-                           int limit, int q0, const uint8_t *w0, int n0,
+                           int rows, int limit, int q0, const uint8_t *w0, int n0,
                            int q1, const uint8_t *w1, int n1, int q2,
                            const uint8_t *w2, float *d2, int n2);
 #endif
