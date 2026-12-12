@@ -67,6 +67,12 @@ func (p groupedProvider) QMatMulResidentSwiGLUInto(x *tensor.Tensor, handles [3]
 		weights[i] = w
 	}
 	gate, up, down := weights[0], weights[1], weights[2]
+	// A matrix that exceeds one cluster's L2 benefits from streaming on
+	// both performance clusters. Keep smaller jobs on the original team.
+	if cache := p.pool.groupCacheBytes; cache > 0 &&
+		uint64(max(len(gate.packed), len(up.packed), len(down.packed))) >= cache {
+		width = limit
+	}
 	hiddenBlocks := gate.rows / 256
 	if gate.cols != x.Shape()[1] || up.cols != gate.cols || up.rows != gate.rows ||
 		down.cols != gate.rows || gate.rows%256 != 0 || hiddenBlocks < width {
