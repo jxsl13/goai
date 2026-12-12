@@ -9,14 +9,17 @@ import (
 	"github.com/jxsl13/goai/tensor"
 )
 
-const quantDraftSize = 3
+const (
+	quantDraftSize       = 3
+	minQuantLookupPrompt = 256
+)
 
 func (m *QuantLlama) supportsQuantPromptLookup(ctx *backend.Context, sampler TokenSampler, prompt int) bool {
 	// Short contexts benefit less from sharing the weight reads. Use the
 	// native short-batch path only for the existing eager greedy CPU route.
 	s, ok := sampler.(*Sampler)
 	if !ok || s == nil || !(s.Temperature <= 0) || s.hasTokenPenalties() || !(s.DRYMultiplier <= 0) ||
-		prompt < 512 || !canReuseQuantBuffers(ctx) {
+		prompt < minQuantLookupPrompt || !canReuseQuantBuffers(ctx) {
 		return false
 	}
 	p, ok := ctx.Backend.(interface{ SupportsResidentQuantGroupRows(int) bool })
