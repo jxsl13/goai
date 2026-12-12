@@ -93,6 +93,38 @@ func corroboratedQuantDraft(tokens []int, shortPrompt bool) []int {
 	return nil
 }
 
+// promptContinuationDraft copies from the prompt only when the longest
+// matching suffix has a consistent continuation. Probe with one draft token
+// at the minimum match length before attempting a full three-token draft.
+func promptContinuationDraft(prompt, generated []int) []int {
+	const minMatch = 7
+	if len(generated) < minMatch {
+		return nil
+	}
+	suffix := generated[len(generated)-minMatch:]
+	best := minMatch - 1
+	var draft []int
+	for end := minMatch; end <= len(prompt)-quantDraftSize; end++ {
+		if !slices.Equal(prompt[end-minMatch:end], suffix) {
+			continue
+		}
+		matched := minMatch
+		for matched < min(end, len(generated)) && prompt[end-matched-1] == generated[len(generated)-matched-1] {
+			matched++
+		}
+		following := prompt[end : end+quantDraftSize]
+		if matched > best {
+			best, draft = matched, following
+		} else if matched == best && !slices.Equal(draft, following) {
+			draft = nil
+		}
+	}
+	if draft != nil && best == minMatch {
+		draft = draft[:1]
+	}
+	return draft
+}
+
 func (m *QuantLlama) verifyQuantDraft(ctx *backend.Context, cache *LlamaCache, pos int, kernels []quantDecodeAttention, next int, draft []int) (*tensor.Tensor, int, error) {
 	var tokens [1 + quantDraftSize]int
 	tokens[0] = next
