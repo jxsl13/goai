@@ -8,6 +8,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/jxsl13/goai/backend/metal"
 	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/internal/testutil"
 	"github.com/jxsl13/goai/nlp"
@@ -98,6 +99,51 @@ func TestQuantQwen35Metal(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(t, 6, got)
+}
+
+func TestQuantQwen35ConcurrentDecodeParity(t *testing.T) {
+	if _, err := metalFactory(); err != nil {
+		t.Skip(err)
+	}
+	raw, err := gguf.OpenRawModel(testutil.WriteQwen35GGUF(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	d, err := NewQuantQwen35MetalFromGGUF(raw, 32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Release()
+	if d.ops.newDecodeRecorder == nil {
+		t.Fatal("Qwen3.5 did not select a decode recorder")
+	}
+	previous := metal.SetConcurrentDecodeRecorder(false)
+	defer metal.SetConcurrentDecodeRecorder(previous)
+
+	prompt := []int{3, 17, 42, 5, 63}
+	tokens := []int{29, 11, 8, 50, 21, 34, 2, 60}
+	record := func(concurrent bool) [][]float32 {
+		t.Helper()
+		metal.SetConcurrentDecodeRecorder(concurrent)
+		if _, err := d.StepNLast(prompt, 0); err != nil {
+			t.Fatal(err)
+		}
+		logits := make([][]float32, len(tokens))
+		for i, token := range tokens {
+			logits[i], err = d.Step(token, len(prompt)+i)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		return logits
+	}
+	want, got := record(false), record(true)
+	for i := range want {
+		if !slices.Equal(got[i], want[i]) {
+			t.Fatalf("concurrent decode changed logits at position %d", len(prompt)+i)
+		}
+	}
 }
 
 func TestQuantQwen35RejectsRewind(t *testing.T) {

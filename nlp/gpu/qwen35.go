@@ -116,6 +116,9 @@ func NewQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit int) (*De
 	pooled := dev.NewDecodeRecorderPool()
 	acquire := func(concurrent bool) (recorder, error) { return uncachedMetalRecorder(pooled(concurrent)) }
 	ops := metalOpsWithPool(dev, acquire)
+	// Single-token decode can overlap sibling projections within the existing
+	// barriers. Prefill keeps the serial recorder for its GEMM scratch buffers.
+	ops.newDecodeRecorder = func() (recorder, error) { return acquire(true) }
 	ops.newProfilingRecorder = func(maxEvents int, dst *backend.RecorderProfile) (recorder, error) {
 		return uncachedMetalRecorder(dev.NewDecodeProfilingRecorder(maxEvents, dst))
 	}
