@@ -18,7 +18,11 @@ type packDecodeKeys func([]float32, mhaGeo) [][]float32
 type decodeAttentionF32 func(q, k, v, out []float32, geo mhaGeo) bool
 
 func mhaKernelCPU(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs) ([]*tensor.Tensor, error) {
-	return mhaForwardCPU(ctx, in, attrs, nil, nil)
+	out, err := mhaForwardCPU(ctx, in, attrs, nil, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	return []*tensor.Tensor{out}, nil
 }
 
 // Optimized fused attention (§T599, profile-driven: the GPT cpu training step
@@ -31,7 +35,7 @@ func mhaKernelCPU(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs
 // no scatter contention and no atomics. All accumulation in f64 (§V10); dK/dV
 // accumulate in f64 scratch and store once — more accurate than ref's
 // through-the-tensor sums, inside the ulps parity budget (§T596's V9 note).
-func mhaForwardCPU(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs, pack packDecodeKeys, decode decodeAttentionF32) ([]*tensor.Tensor, error) {
+func mhaForwardCPU(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs, pack packDecodeKeys, decode decodeAttentionF32, out *tensor.Tensor) (*tensor.Tensor, error) {
 	if len(in) != 3 {
 		return nil, fmt.Errorf("cpu: mha wants (Q,K,V), got %d inputs", len(in))
 	}
@@ -68,7 +72,7 @@ func mhaForwardCPU(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attr
 				copy(out.Storage().F64()[b*n:(b+1)*n], part[0].Contiguous().Storage().F64()[:n])
 			}
 		}
-		return []*tensor.Tensor{out}, nil
+		return out, nil
 	}
 	heads := pa.Heads
 	if heads <= 0 || dm%heads != 0 {
@@ -98,7 +102,9 @@ func mhaForwardCPU(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attr
 
 	geo := mhaGeo{sq: sq, sk: sk, dm: dm, dk: dk, kvDM: kvDM, heads: heads, rep: rep,
 		off: off, window: window, causal: causal, scale: scale, slopes: slopes}
-	out := tensor.NewOn(ctx.Device(), q.Dtype(), tensor.Shape{sq, dm})
+	if out == nil {
+		out = tensor.NewOn(ctx.Device(), q.Dtype(), tensor.Shape{sq, dm})
+	}
 	qc, kc, vc := q.Contiguous(), k.Contiguous(), v.Contiguous()
 	// Concrete typed instantiations (§T602): the previous per-element closure
 	// reads were 11% of the training profile; generics devirtualize them.
@@ -129,7 +135,7 @@ func mhaForwardCPU(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attr
 			mhaFwd(qf, kf, vf, dst, geo)
 		}
 	}
-	return []*tensor.Tensor{out}, nil
+	return out, nil
 }
 
 // mhaGemmMinSeq gates the gemm-routed attention path: below this query length

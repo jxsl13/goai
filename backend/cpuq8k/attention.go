@@ -30,6 +30,24 @@ func (p provider) NewAppendOnlyAttention(dtype tensor.Dtype) (backend.Kernel, bo
 	}, true
 }
 
+// NewAppendOnlyAttentionInto binds attention to a caller-owned output row.
+func (p provider) NewAppendOnlyAttentionInto(dtype tensor.Dtype) (backend.IntoKernel, bool) {
+	b, ok := p.cpu.(interface {
+		NewAppendOnlyAttentionInto(tensor.Dtype) (backend.IntoKernel, bool)
+	})
+	if !ok {
+		return nil, false
+	}
+	kernel, ok := b.NewAppendOnlyAttentionInto(dtype)
+	if !ok {
+		return nil, false
+	}
+	return func(ctx *backend.Context, in, out []*tensor.Tensor, attrs backend.Attrs) error {
+		p.parkForAttention(in, attrs)
+		return kernel(ctx.WithBackend(p.cpu), in, out, attrs)
+	}, true
+}
+
 // BeforeRoutedKernel yields the projection cores when an explicit CPU
 // attention override bypasses the provider's ordinary attention kernel.
 func (p provider) BeforeRoutedKernel(destination backend.Backend, op backend.Op, in []*tensor.Tensor, attrs backend.Attrs) {
@@ -45,7 +63,8 @@ func (p provider) parkForAttention(in []*tensor.Tensor, attrs backend.Attrs) {
 }
 
 func shouldParkForAttention(in []*tensor.Tensor, attrs backend.Attrs) bool {
-	if len(in) != 3 || in[0].Ndim() != 2 || in[1].Ndim() != 2 || in[0].Shape()[0] != 1 {
+	if len(in) != 3 || in[0] == nil || in[1] == nil || in[0].Ndim() != 2 ||
+		in[1].Ndim() != 2 || in[0].Shape()[0] != 1 {
 		return false
 	}
 	width, keys := in[0].Shape()[1], in[1].Shape()[0]

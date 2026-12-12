@@ -10,20 +10,15 @@ import (
 	"github.com/jxsl13/goai/tensor"
 )
 
-// NewAppendOnlyAttention prepares one single-sequence FP32 attention kernel.
-// The sequence's existing key and value rows must stay unchanged.
-func (b *Backend) NewAppendOnlyAttention(dtype tensor.Dtype) (backend.Kernel, bool) {
-	if dtype != tensor.F32 {
-		return nil, false
-	}
+func newAppendOnlyForward() appendOnlyForward {
 	var cache finiteAttentionPrefix
-	return func(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs) ([]*tensor.Tensor, error) {
+	return func(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs, out *tensor.Tensor) (*tensor.Tensor, error) {
 		if len(in) != 3 || in[1].Ndim() != 2 || in[1].Shape()[0] < cache.rows ||
 			in[1].Shape()[1] != cache.width {
 			cache = finiteAttentionPrefix{}
 		}
-		return mhaForwardCPU(ctx, in, attrs, nil, cache.decode)
-	}, true
+		return mhaForwardCPU(ctx, in, attrs, nil, cache.decode, out)
+	}
 }
 
 type finiteAttentionPrefix struct {
