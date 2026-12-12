@@ -5,6 +5,7 @@ package gpu
 import (
 	"fmt"
 	"math"
+	"slices"
 	"testing"
 
 	"github.com/jxsl13/goai/format/gguf"
@@ -97,4 +98,88 @@ func TestQuantQwen35Metal(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(t, 6, got)
+}
+
+func TestQuantQwen35RejectsRewind(t *testing.T) {
+	if _, err := metalFactory(); err != nil {
+		t.Skip(err)
+	}
+	raw, err := gguf.OpenRawModel(testutil.WriteQwen35GGUF(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	newDecoder := func() *Decoder {
+		d, err := NewQuantQwen35MetalFromGGUF(raw, 32)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	a, b := newDecoder(), newDecoder()
+	defer a.Release()
+	defer b.Release()
+	prompt := []int{3, 17, 42, 5, 63, 0, 29}
+	for _, d := range []*Decoder{a, b} {
+		if _, err := d.StepNLast(prompt, 0); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.Step(11, len(prompt)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := a.Step(50, len(prompt)); err == nil {
+		t.Fatal("single-token rewind succeeded")
+	}
+	if _, err := a.StepN([]int{50, 21, 34}, len(prompt)); err == nil {
+		t.Fatal("batched rewind succeeded")
+	}
+	if _, err := a.Step(50, len(prompt)+2); err == nil {
+		t.Fatal("step skipped a position")
+	}
+	got, err := a.Step(50, len(prompt)+1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := b.Step(50, len(prompt)+1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatal("rejected steps changed recurrent state")
+	}
+}
+
+func TestQuantQwen35GreedySpeculationFallback(t *testing.T) {
+	if _, err := metalFactory(); err != nil {
+		t.Skip(err)
+	}
+	raw, err := gguf.OpenRawModel(testutil.WriteQwen35GGUF(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	d, err := NewQuantQwen35MetalFromGGUF(raw, 32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Release()
+	draft, err := NewQuantQwen35MetalFromGGUF(raw, 32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer draft.Release()
+	prompt := []int{3, 17, 42, 5, 63, 0, 29, 3, 17, 42, 5, 63, 0, 29}
+	want, err := d.Generate(prompt, 16, nlp.Greedy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	lookup, _, err := PromptLookupGenerate(d, prompt, 16, 1, 4, nlp.Greedy(), 1)
+	if err != nil || !slices.Equal(lookup, want) {
+		t.Fatalf("prompt lookup returned %v, %v; want %v", lookup, err, want)
+	}
+	spec, _, err := SpeculativeGenerate(d, draft, prompt, 16, 4, nlp.Greedy(), 1)
+	if err != nil || !slices.Equal(spec, want) {
+		t.Fatalf("speculation returned %v, %v; want %v", spec, err, want)
+	}
 }

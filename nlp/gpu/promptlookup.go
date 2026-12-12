@@ -16,10 +16,15 @@ import (
 // sampling). The speedup comes from tasks whose output repeats the input — summarization, RAG,
 // code editing. When no n-gram recurs, rounds degrade to plain single-token steps. maxNgram≤0
 // defaults to 3, draftLen≤0 to 10. Returns prompt+generated ids and the accept stats.
+// Qwen3.5 uses ordinary generation until its recurrent state supports rollback.
 func PromptLookupGenerate(target Stepper, prompt []int, maxNew, maxNgram, draftLen int, s *nlp.Sampler, seed uint64) ([]int, nlp.SpecStats, error) {
 	var stats nlp.SpecStats
 	if len(prompt) == 0 {
 		return nil, stats, fmt.Errorf("nlp/gpu: PromptLookupGenerate needs a non-empty prompt")
+	}
+	if d, ok := target.(*Decoder); ok && d.qwen35 != nil {
+		out, err := d.Generate(prompt, maxNew, s)
+		return out, stats, err
 	}
 	if maxNgram <= 0 {
 		maxNgram = 3

@@ -3828,12 +3828,22 @@ func (d *Decoder) stepCache(token, pos int) error {
 	return d.stepIntoWithLogits(token, pos, false, false)
 }
 
-func (d *Decoder) stepIntoWithLogits(token, pos int, logits, nextLogits bool) error {
+func (d *Decoder) stepIntoWithLogits(token, pos int, logits, nextLogits bool) (err error) {
 	if pos < 0 || pos >= d.maxLen {
 		return fmt.Errorf("nlp/gpu(%s): pos %d out of [0,%d)", d.ops.name, pos, d.maxLen)
 	}
 	if token < 0 || token >= d.v {
 		return fmt.Errorf("nlp/gpu(%s): token %d out of vocab %d", d.ops.name, token, d.v)
+	}
+	if d.qwen35 != nil {
+		if err := d.qwen35.beginStep(pos); err != nil {
+			return err
+		}
+		defer func() {
+			if err == nil {
+				d.qwen35.nextPos = pos + 1
+			}
+		}()
 	}
 	// the token's embedding must be resident BEFORE commit — the recorded chain reads d.dx.
 	if err := d.gatherEmbeddings(d.embedHost, []int{token}); err != nil {
@@ -4015,7 +4025,7 @@ func finishCachePrefill(r recorder, err error) error {
 
 // runPrefill can finish at the final cache write when the next step supplies
 // the row used for sampling.
-func (d *Decoder) runPrefill(tokens []int, pos int, lastOnly, cacheOnly bool, out []float32) error {
+func (d *Decoder) runPrefill(tokens []int, pos int, lastOnly, cacheOnly bool, out []float32) (err error) {
 	k := len(tokens)
 	if k == 0 {
 		return fmt.Errorf("nlp/gpu(%s): StepN needs ≥1 token", d.ops.name)
@@ -4073,6 +4083,16 @@ func (d *Decoder) runPrefill(tokens []int, pos int, lastOnly, cacheOnly bool, ou
 			return d.stepInto(tokens[0], pos)
 		}
 		return d.StepInto(tokens[0], pos, out)
+	}
+	if d.qwen35 != nil {
+		if err := d.qwen35.beginStep(pos); err != nil {
+			return err
+		}
+		defer func() {
+			if err == nil {
+				d.qwen35.nextPos = pos + k
+			}
+		}()
 	}
 	logits := d.logits.b
 	if !lastOnly {
