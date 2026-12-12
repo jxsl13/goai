@@ -1,19 +1,17 @@
-//go:build cgo && !goexperiment.simd
+//go:build !goexperiment.simd
 
-package cpuq8k
+package cpu
 
 import (
 	"math"
 	"math/rand/v2"
 	"testing"
 
-	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/tensor"
 )
 
-func TestSwiGLUBatchMatchesCPU(t *testing.T) {
-	cpu, _ := backend.Get(backend.CPU)
-	fuser := cpu.(backend.SwiGLUInPlaceFuser)
+func TestSwiGLUBatchMatchesScalar(t *testing.T) {
+	fuser := &Backend{}
 	shape := tensor.Shape{128, 5636}
 	random := rand.New(rand.NewPCG(8711, 20261212))
 	g, u := make([]float32, shape.Numel()), make([]float32, shape.Numel())
@@ -35,7 +33,8 @@ func TestSwiGLUBatchMatchesCPU(t *testing.T) {
 	copy(g, []float32{601, -601, float32(math.Inf(1)), float32(math.Inf(-1)), math.Float32frombits(0x7fa00041)})
 	up := tensor.FromFloat32(shape, u)
 	want, got := tensor.FromFloat32(shape, g), tensor.FromFloat32(shape, g)
-	if !fuser.FuseSwiGLUInPlace(want, up) || !fuseSwiGLUBatch(got, up) {
+	fuseSwiGLUF32(want.Storage().F32(), up.Storage().F32())
+	if !fuser.FuseSwiGLUInPlace(got, up) {
 		t.Fatal("SwiGLU rejected contiguous batched projections")
 	}
 	for i, v := range got.Storage().F32() {
@@ -46,7 +45,20 @@ func TestSwiGLUBatchMatchesCPU(t *testing.T) {
 			t.Fatalf("up element %d was mutated", i)
 		}
 	}
-	if fuseSwiGLUBatch(got, got) {
+	if fuser.FuseSwiGLUInPlace(got, got) {
 		t.Fatal("SwiGLU accepted aliased projections")
+	}
+}
+
+func TestSwiGLUFourLanesValidatesBeforeWriting(t *testing.T) {
+	gate := [8]float32{0, -600, 600, 2, 1, -3, 5, 601}
+	up := [8]float32{2, 2, 2, 2, 2, 2, 2, 2}
+	original := gate
+	if fuseSwiGLUFourLanes(&gate[0], &up[0], len(gate)) || gate != original {
+		t.Fatal("the native fuser modified a range it rejected")
+	}
+	gate[7] = 600
+	if !fuseSwiGLUFourLanes(&gate[0], &up[0], len(gate)) {
+		t.Fatal("the native fuser rejected an in-range input")
 	}
 }

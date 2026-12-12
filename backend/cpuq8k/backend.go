@@ -45,9 +45,6 @@ func (p provider) Kernel(op backend.Op, dt tensor.Dtype) (backend.Kernel, bool) 
 	return p.cpu.Kernel(op, dt)
 }
 func (p provider) FuseSwiGLUInPlace(gate, up *tensor.Tensor) bool {
-	if fuseSwiGLUBatch(gate, up) {
-		return true
-	}
 	return p.fuser != nil && p.fuser.FuseSwiGLUInPlace(gate, up)
 }
 

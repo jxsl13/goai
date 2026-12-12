@@ -48,6 +48,9 @@ func (b *Backend) FuseSwiGLUInPlace(gate, up *tensor.Tensor) bool {
 		return false
 	}
 	g, u := gate.Storage().F32(), up.Storage().F32()
+	if gate.Ndim() == 2 && gate.Shape()[0] > 1 && fuseSwiGLUBatch(g, u) {
+		return true
+	}
 	fuse := func(lo, hi int) {
 		fuseSwiGLUF32(g[lo:hi], u[lo:hi])
 	}
