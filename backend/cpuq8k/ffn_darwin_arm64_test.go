@@ -25,6 +25,10 @@ func TestResidentSwiGLUIntoMatchesSeparateProjections(t *testing.T) {
 	if !ok {
 		t.Skip("requires a native SwiGLU backend")
 	}
+	if workers := runtime.GOMAXPROCS(0); workers < 2 {
+		runtime.GOMAXPROCS(2)
+		t.Cleanup(func() { runtime.GOMAXPROCS(workers) })
+	}
 	const input, hidden, output = 256, 1024, 512
 	makeWeight := func(rows, cols int, qt gguf.QuantType, large bool) backend.ResidentWeight {
 		t.Helper()

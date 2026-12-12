@@ -313,7 +313,14 @@ static tile_job *next_job(member *m) {
   if (j)
     return j;
   q8k_team *t = m->team;
-  uint64_t deadline = now_ns() + 400000;
+  uint64_t idle_spin_ns = 400000;
+#if defined(__APPLE__) && defined(__aarch64__)
+  // Wide M2 Pro teams share the performance cores with Go attention.
+  // Yield the idle cores sooner between native projection jobs.
+  if (t->dynamic_tiles && t->width >= 8)
+    idle_spin_ns = 125000;
+#endif
+  uint64_t deadline = now_ns() + idle_spin_ns;
   // Callers also compute. Park surplus helpers immediately when independent
   // projections are already occupying the available CPUs.
   while (!atomic_load_explicit(&t->park_idle, memory_order_relaxed) &&
