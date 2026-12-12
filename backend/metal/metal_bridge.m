@@ -6940,8 +6940,18 @@ int mtl_prepare_short_mixed_qkv(void) {
     return 1;
 }
 
+static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffset, id<MTLBuffer> weight, NSUInteger offset,
+                                    id<MTLBuffer> out, NSUInteger outOffset, int m, int k, int n, int qt,
+                                    const struct MixedPrefill *mixed);
+
 static BOOL encode_short_prefill(void *rec, id<MTLBuffer> x, id<MTLBuffer> weight, NSUInteger offset,
                                  id<MTLBuffer> out, int m, int k, int n, int qt, const struct MixedPrefill *mixed) {
+    return encode_short_prefill_at(rec, x, 0, weight, offset, out, 0, m, k, n, qt, mixed);
+}
+
+static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffset, id<MTLBuffer> weight, NSUInteger offset,
+                                    id<MTLBuffer> out, NSUInteger outOffset, int m, int k, int n, int qt,
+                                    const struct MixedPrefill *mixed) {
     // The final activation tile is zero-padded when the batch has fewer than eight rows.
     bool ragged = n % 8 != 0;
     if (!m2PrefillSource || m < 2 || m > 32 || (mixed && ragged)) return NO;
@@ -6963,7 +6973,7 @@ static BOOL encode_short_prefill(void *rec, id<MTLBuffer> x, id<MTLBuffer> weigh
     recorder_memory_barrier(rec); // a previous projection can still be reading packed
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"qmatmul.short.pack");
     [enc setComputePipelineState:pack];
-    [enc setBuffer:x offset:0 atIndex:0];
+    [enc setBuffer:x offset:xOffset atIndex:0];
     [enc setBuffer:packed offset:0 atIndex:1];
     [enc setBytes:shape length:sizeof(shape) atIndex:2];
     [enc dispatchThreads:MTLSizeMake(bytes / (2 * sizeof(uint16_t)), 1, 1)
@@ -6976,7 +6986,7 @@ static BOOL encode_short_prefill(void *rec, id<MTLBuffer> x, id<MTLBuffer> weigh
     [enc setComputePipelineState:pipeline];
     [enc setBuffer:packed offset:0 atIndex:0];
     [enc setBuffer:weight offset:offset atIndex:1];
-    [enc setBuffer:out offset:0 atIndex:2];
+    [enc setBuffer:out offset:outOffset atIndex:2];
     [enc setBytes:shape length:sizeof(shape) atIndex:3];
     if (mixed) {
         [enc setBuffer:mixed->k offset:0 atIndex:4];
@@ -7334,7 +7344,7 @@ int mtl_recorder_dequant_qk(void* rec, void* wbuf, size_t weightOffset, void* oh
     [enc setBuffer:ob offset:0 atIndex:1];
     [enc setBytes:P length:sizeof(P) atIndex:2];
     [enc dispatchThreadgroups:MTLSizeMake((N+31)/32, K/32, 1) threadsPerThreadgroup:MTLSizeMake(32,1,1)];
-    [enc endEncoding];
+    recorder_end_compute_encoder(rec, enc);
     return 0;
 }
 
@@ -7823,8 +7833,21 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
     }
     if (qtype == 8 && cooperative) pipe = q8_cooperative_pipeline(M, K, N, &gridRows);
     int P[3] = {M, K, N};
-    if (!cacheWeights && M >= 2 && M <= 8 && N >= 512 && (qtype == 12 || qtype == 14) &&
-        K % 256 == 0 && encode_short_prefill(rec, xb, wb, weightOffset, ob, M, K, N, qtype, NULL)) return 0;
+    if (!cacheWeights && M >= 2 && M < 256 && N >= 512 && (qtype == 12 || qtype == 14) && K % 256 == 0) {
+        // Mapped weights have no expanded cache. The fused tiles read each
+        // weight once per 32 rows, so split wider batches into balanced
+        // chunks instead of re-reading the weight per row (9-23 rows) or
+        // expanding it every pass (24+ rows). Expansion wins from 256 rows.
+        int chunks = (M + 31) / 32;
+        bool encoded = true;
+        for (int c = 0, row = 0; c < chunks && encoded; c++) {
+            int rows = (M - row) / (chunks - c);
+            encoded = encode_short_prefill_at(rec, xb, (NSUInteger)row * K * sizeof(float), wb, weightOffset,
+                                              ob, (NSUInteger)row * N * sizeof(float), rows, K, N, qtype, NULL);
+            row += rows;
+        }
+        if (encoded) return 0;
+    }
     bool mappedF16Prefill = !cacheWeights && M >= 128 && N >= 128 && K % 256 == 0 &&
         gDQGemmF16Enabled && (qtype == 12 || qtype == 14);
     if (mappedF16Prefill || q4k_dq_gemm_f16_eligible(M, K, N, qtype, cacheWeights ? wcache_limit() : 0)) {
@@ -7856,7 +7879,7 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
         [me setBuffer:ob offset:0 atIndex:2];
         [me setBytes:P length:sizeof(P) atIndex:3];
         [me dispatchThreadgroups:MTLSizeMake((N + 31)/32, (M + 31)/32, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
-        [me endEncoding];
+        recorder_end_compute_encoder(rec, me);
         return 0;
     }
     if (qtype == 8 && M > 1 && gridRows == 1) profileLabel = @"qmatmul.q8_0.rows";
@@ -10317,14 +10340,14 @@ int mtl_recorder_mha(void* rec, void* qh, void* kh, void* vh, void* oh,
             [e1 setBytes:SP length:sizeof(SP) atIndex:4];
             [e1 setBytes:SFP length:sizeof(SFP) atIndex:5];
             [e1 dispatchThreadgroups:MTLSizeMake(heads,nchunk,1) threadsPerThreadgroup:MTLSizeMake(32,1,1)];
-            [e1 endEncoding];
+            recorder_end_compute_encoder(rec, e1);
             id<MTLComputeCommandEncoder> e2 = recorder_compute_encoder(rec, @"mha.decode.splitk.pass2");
             [e2 setComputePipelineState:gSplitKP2];
             [e2 setBuffer:gSplitKPart offset:0 atIndex:0];
             [e2 setBuffer:(__bridge id<MTLBuffer>)oh offset:0 atIndex:1];
             [e2 setBytes:SP length:sizeof(SP) atIndex:2];
             [e2 dispatchThreadgroups:MTLSizeMake(heads,1,1) threadsPerThreadgroup:MTLSizeMake(32,1,1)];
-            [e2 endEncoding];
+            recorder_end_compute_encoder(rec, e2);
             return 0;
         }
     }
@@ -10352,7 +10375,7 @@ int mtl_recorder_mha(void* rec, void* qh, void* kh, void* vh, void* oh,
         [denc setBytes:DP length:sizeof(DP) atIndex:4];
         [denc setBytes:DFP length:sizeof(DFP) atIndex:5];
         [denc dispatchThreadgroups:MTLSizeMake(heads,sq,1) threadsPerThreadgroup:MTLSizeMake(32,1,1)];
-        [denc endEncoding];
+        recorder_end_compute_encoder(rec, denc);
         return 0;
     }
     if (ensure_mha() != 0) return -5;
@@ -10374,7 +10397,7 @@ int mtl_recorder_mha(void* rec, void* qh, void* kh, void* vh, void* oh,
     NSUInteger tg = 64; // §T337: acc[128] register array — large threadgroups collapse occupancy
     if ((NSUInteger)total < tg) tg = (NSUInteger)total;
     [enc dispatchThreads:MTLSizeMake(total,1,1) threadsPerThreadgroup:MTLSizeMake(tg,1,1)];
-    [enc endEncoding];
+    recorder_end_compute_encoder(rec, enc);
     return 0;
 }
 
@@ -10879,7 +10902,7 @@ int mtl_recorder_flashattn(void* rec, void* qh, void* kh, void* vh, void* oh,
     NSUInteger ftg = 64;
     NSUInteger gx = ((NSUInteger)seq + ftg - 1) / ftg;
     [enc dispatchThreadgroups:MTLSizeMake(gx, (NSUInteger)heads, 1) threadsPerThreadgroup:MTLSizeMake(ftg, 1, 1)];
-    [enc endEncoding];
+    recorder_end_compute_encoder(rec, enc);
     return 0;
 }
 

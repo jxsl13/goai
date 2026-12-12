@@ -18,8 +18,15 @@ import (
 
 func mappedLlamaFixture(t *testing.T) *gguf.RawFileHandle {
 	t.Helper()
-	base, err := nlp.NewLlama(nlp.LlamaConfig{Vocab: 128, Ctx: 96, Dim: 256, Heads: 4, KVHeads: 1,
-		Layers: 2, Hidden: 512, Eps: 1e-5, RopeBase: 10000}, 7)
+	return mappedLlamaFixtureWith(t, nlp.LlamaConfig{Vocab: 128, Ctx: 96, Dim: 256, Heads: 4, KVHeads: 1,
+		Layers: 2, Hidden: 512, Eps: 1e-5, RopeBase: 10000}, nil)
+}
+
+// mappedLlamaFixtureWith writes cfg as a Q4_K GGUF. format may override the
+// quantization of individual 2-D tensors.
+func mappedLlamaFixtureWith(t *testing.T, cfg nlp.LlamaConfig, format func(name string) gguf.QuantType) *gguf.RawFileHandle {
+	t.Helper()
+	base, err := nlp.NewLlama(cfg, 7)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -28,6 +35,9 @@ func mappedLlamaFixture(t *testing.T) *gguf.RawFileHandle {
 	for name, value := range tensors {
 		if value.Ndim() == 2 {
 			formats[name] = gguf.Q4_K
+			if format != nil {
+				formats[name] = format(name)
+			}
 		}
 	}
 	path := filepath.Join(t.TempDir(), "llama.gguf")
