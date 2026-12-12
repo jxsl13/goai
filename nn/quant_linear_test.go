@@ -147,3 +147,42 @@ func ExampleQuantLinear() {
 	fmt.Println(y.Shape(), len(wq), "weight bytes (vs", 4*256*4, "f32)")
 	// Output: (2, 4) 576 weight bytes (vs 4096 f32)
 }
+
+func ExampleQuantProjectionWorkspace() {
+	ctx := backend.NewContext()
+	if cpu, ok := backend.Get(backend.CPUQ8K); ok {
+		ctx = ctx.WithBackend(cpu)
+	}
+	w := tensor.FromFloat64(tensor.Shape{4, 256}, qlRand(4*256, 1))
+	raw, err := gguf.Quantize(w, gguf.Q4_K)
+	if err != nil {
+		panic(err)
+	}
+	q := &nn.QuantLinear{Weight: raw, QT: gguf.Q4_K, In: 256, Out: 4}
+	k := &nn.QuantLinear{Weight: raw, QT: gguf.Q4_K, In: 256, Out: 4}
+	defer q.Close()
+	defer k.Close()
+	x := tensor.New(tensor.F32, tensor.Shape{1, 256})
+	var work nn.QuantProjectionWorkspace
+	pair, used, err := work.TryGroup(ctx, x, q, k)
+	if err != nil {
+		panic(err)
+	}
+	first := pair[0]
+	if !used {
+		first, err = work.Project(ctx, q, x)
+		if err != nil {
+			panic(err)
+		}
+	}
+	fmt.Println(first.Shape())
+	// Consume the first result before reusing the workspace.
+	second, err := work.Project(ctx, k, x)
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(second.Shape())
+	// Output:
+	// (1, 4)
+	// (1, 4)
+}

@@ -164,7 +164,7 @@ func (m *QuantLlama) forwardHidden(ctx *backend.Context, tokens []int, captureKV
 			}
 		}
 		if a == nil {
-			q, k, v, err := quantAttentionProjections(ctx, b, xb, cfg.Heads, kv)
+			q, k, v, err := quantAttentionProjections(ctx, b, xb, cfg.Heads, kv, nil)
 			if err != nil {
 				return nil, err
 			}
@@ -281,8 +281,8 @@ func (m *QuantLlama) logitsFromHidden(ctx *backend.Context, x *tensor.Tensor) (*
 
 // quantAttentionProjections keeps the accelerator and recorded QuantLinear
 // routes intact, but coalesces eager CPU M1 Q/K/V row work behind one fan-out.
-func quantAttentionProjections(ctx *backend.Context, b *QuantBlock, x *tensor.Tensor, heads, kvHeads int) (*tensor.Tensor, *tensor.Tensor, *tensor.Tensor, error) {
-	q, k, v, err := quantQKV(ctx, b, x)
+func quantAttentionProjections(ctx *backend.Context, b *QuantBlock, x *tensor.Tensor, heads, kvHeads int, work *nn.QuantProjectionWorkspace) (*tensor.Tensor, *tensor.Tensor, *tensor.Tensor, error) {
+	q, k, v, err := quantQKV(ctx, b, x, work)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -308,8 +308,15 @@ func splitRotaryRows(x *tensor.Tensor, heads int) *tensor.Tensor {
 	return y
 }
 
-func quantQKV(ctx *backend.Context, b *QuantBlock, x *tensor.Tensor) (_, _, _ *tensor.Tensor, err error) {
-	if outs, handled, err := nn.TryResidentQuantGroup(ctx, x, b.Wq, b.Wk, b.Wv); handled {
+func quantQKV(ctx *backend.Context, b *QuantBlock, x *tensor.Tensor, work *nn.QuantProjectionWorkspace) (_, _, _ *tensor.Tensor, err error) {
+	var outs [3]*tensor.Tensor
+	var handled bool
+	if work == nil {
+		outs, handled, err = nn.TryResidentQuantGroup(ctx, x, b.Wq, b.Wk, b.Wv)
+	} else {
+		outs, handled, err = work.TryGroup(ctx, x, b.Wq, b.Wk, b.Wv)
+	}
+	if handled || err != nil {
 		return outs[0], outs[1], outs[2], err
 	}
 	if ctx != nil && ctx.Recorder == nil && ctx.Backend != nil &&

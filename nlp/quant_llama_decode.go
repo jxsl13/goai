@@ -5,6 +5,7 @@ import (
 	"math"
 
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/nn"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -16,6 +17,10 @@ func (m *QuantLlama) NewCache() *LlamaCache {
 }
 
 type quantDecodeAttention func(q, k, v *tensor.Tensor, attrs backend.AttnAttrs) (*tensor.Tensor, error)
+
+type quantDecodeWorkspace struct {
+	attention, feedForward nn.QuantProjectionWorkspace
+}
 
 func (m *QuantLlama) newDecodeContext() *backend.Context {
 	ctx := backend.NewContext()
@@ -117,7 +122,7 @@ func (m *QuantLlama) embedPrompt(ctx *backend.Context, tokens []int) (*tensor.Te
 // post-RoPE K/V to the cache and returning the next-token logits [1, vocab]. It mirrors
 // Llama.DecodeStep (§T121) exactly — quantized projections, RoPE at PosOffset=pos, single-query
 // attention over the whole cache — so a KV-cache decode of a quantized model matches its full
-// Forward up to f32 reassociation, all on the GPU.
+// Forward up to f32 reassociation on the selected backend.
 func (m *QuantLlama) DecodeStep(ctx *backend.Context, cache *LlamaCache, token, pos int) (*tensor.Tensor, error) {
 	return m.decodeStep(ctx, cache, token, pos, nil)
 }
@@ -139,6 +144,13 @@ func (m *QuantLlama) decodeStep(ctx *backend.Context, cache *LlamaCache, token, 
 		return nil, err
 	}
 	normScratch := newQuantNormScratch(x, reuseBuffers)
+	var attentionWork, feedForwardWork *nn.QuantProjectionWorkspace
+	if reuseBuffers {
+		if cache.quantWork == nil {
+			cache.quantWork = new(quantDecodeWorkspace)
+		}
+		attentionWork, feedForwardWork = &cache.quantWork.attention, &cache.quantWork.feedForward
+	}
 	attn := backend.AttnAttrs{Heads: cfg.Heads, KVHeads: kv, Causal: false}
 	if cfg.AttentionMult != 0 {
 		attn.Scale = cfg.AttentionMult * math.Sqrt(float64(cfg.Dim/cfg.Heads))
@@ -148,7 +160,7 @@ func (m *QuantLlama) decodeStep(ctx *backend.Context, cache *LlamaCache, token, 
 		if err != nil {
 			return nil, err
 		}
-		q, k, v, err := quantAttentionProjections(ctx, b, xb, cfg.Heads, kv)
+		q, k, v, err := quantAttentionProjections(ctx, b, xb, cfg.Heads, kv, attentionWork)
 		if err != nil {
 			return nil, err
 		}
@@ -173,7 +185,7 @@ func (m *QuantLlama) decodeStep(ctx *backend.Context, cache *LlamaCache, token, 
 		if err != nil {
 			return nil, err
 		}
-		o, err := b.Wo.Forward(ctx, a)
+		o, err := feedForwardWork.Project(ctx, b.Wo, a)
 		if err != nil {
 			return nil, err
 		}
@@ -187,7 +199,7 @@ func (m *QuantLlama) decodeStep(ctx *backend.Context, cache *LlamaCache, token, 
 		if err != nil {
 			return nil, err
 		}
-		ff, err := b.FFN.Forward(ctx, xf)
+		ff, err := b.FFN.ForwardWithWorkspace(ctx, xf, feedForwardWork)
 		if err != nil {
 			return nil, err
 		}

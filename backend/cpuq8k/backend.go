@@ -190,6 +190,25 @@ func (r *activationRow) quantize(x []float32) bool {
 const shortI8MMPrefillRows = 32
 
 func (w *weight) QMatMul(x *tensor.Tensor) (*tensor.Tensor, error) {
+	return w.qMatMul(x, nil)
+}
+
+func (w *weight) QMatMulInto(x, out *tensor.Tensor) error {
+	if x == nil || x.Ndim() != 2 || x.Shape()[0] != 1 || x.Dtype() != tensor.F32 ||
+		x.Device().Kind() != tensor.KindCPU || !validProjectionDestination(out, x, w.rows) {
+		return backend.ErrQuantUnsupported
+	}
+	_, err := w.qMatMul(x, out)
+	return err
+}
+
+func validProjectionDestination(out, x *tensor.Tensor, width int) bool {
+	return out != nil && out.Dtype() == tensor.F32 && out.Device().Kind() == tensor.KindCPU &&
+		out.Ndim() == 2 && out.Shape()[0] == 1 && out.Shape()[1] == width &&
+		out.IsContiguous() && out.Offset() == 0 && out.Storage() != x.Storage()
+}
+
+func (w *weight) qMatMul(x, out *tensor.Tensor) (*tensor.Tensor, error) {
 	w.mu.RLock()
 	defer w.mu.RUnlock()
 	if w.packed == nil {
@@ -229,10 +248,15 @@ func (w *weight) QMatMul(x *tensor.Tensor) (*tensor.Tensor, error) {
 	row := activations.Get().(*activationRow)
 	defer activations.Put(row)
 	if !row.quantize(x.Storage().F32()[x.Offset():][:w.cols]) {
+		if out != nil {
+			return nil, backend.ErrQuantUnsupported
+		}
 		return gguf.QMatMul(x, w.original(), w.qt, w.rows, w.cols)
 	}
 	q := *row
-	out := tensor.New(tensor.F32, tensor.Shape{1, w.rows})
+	if out == nil {
+		out = tensor.New(tensor.F32, tensor.Shape{1, w.rows})
+	}
 	dst := out.Storage().F32()
 	tiles := w.rows / 4
 	// One four-row tile covers 1,024 products per activation block.

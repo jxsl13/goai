@@ -22,9 +22,10 @@ import (
 // fixed once a row is written, and the contract at the top of kvcache.go explains why
 // every later token has to stay on it.
 type LlamaCache struct {
-	K, V []*tensor.Tensor // per block; nil until the first token
-	bufs kvBufs           // backing row buffers behind the K, V views
-	pos  kvPos            // where the cached rows sit on the stream's position axis
+	K, V      []*tensor.Tensor // per block; nil until the first token
+	bufs      kvBufs           // backing row buffers behind the K, V views
+	pos       kvPos            // where the cached rows sit on the stream's position axis
+	quantWork *quantDecodeWorkspace
 }
 
 // NewCache returns an empty KV-cache sized for this model's blocks.
