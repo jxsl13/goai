@@ -104,6 +104,21 @@ func TestGreedySpeculationRespectsTokenBudget(t *testing.T) {
 	}
 }
 
+func TestPromptLookupStreamsOnlyEmittedTokens(t *testing.T) {
+	prompt := []int{1, 1, 1, 1, 1, 1, 1, 1}
+	target := new(speculativeWindowRecorder)
+	var seen []int
+	got, stats, err := PromptLookupGenerate(target, prompt, 8, 1, 4, nlp.Greedy(), 1,
+		nlp.WithTokenCallback(func(token int) bool {
+			seen = append(seen, token)
+			return len(seen) == 2
+		}))
+	if err != nil || len(got) != len(prompt)+2 || !slices.Equal(got[len(prompt):], []int{1, 1}) || !slices.Equal(seen, []int{1, 1}) ||
+		len(target.windows) != 1 || stats.Proposed < 2 || stats.Accepted != 2 {
+		t.Fatalf("generated %v, streamed %v, stats %+v, windows %v, error %v", got, seen, stats, target.windows, err)
+	}
+}
+
 func TestVerifyWindowMatchesDistributions(t *testing.T) {
 	// Ties select the earliest index. A leading NaN keeps index zero in greedy mode.
 	logits := []float32{0, 3, 3, 5, 0, 1, 0, 1, 5}

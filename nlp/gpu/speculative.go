@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 
+	"github.com/jxsl13/goai/internal/generation"
 	"github.com/jxsl13/goai/internal/sampling"
 	"github.com/jxsl13/goai/nlp"
 )
@@ -36,7 +37,8 @@ func prefillSpeculativeCache(d Stepper, tokens []int) error {
 // the accept/reject RNG. Returns prompt+generated ids and the proposal/acceptance stats.
 // Qwen3.5 restores rejected windows from a checkpoint and replays the accepted prefix.
 // History-dependent penalties on a Qwen3.5 target use ordinary generation.
-func SpeculativeGenerate(target, draft Stepper, prompt []int, maxNew, lookahead int, s *nlp.Sampler, seed uint64) ([]int, nlp.SpecStats, error) {
+// [nlp.WithEOS] and [nlp.WithTokenCallback] observe only emitted tokens.
+func SpeculativeGenerate(target, draft Stepper, prompt []int, maxNew, lookahead int, s *nlp.Sampler, seed uint64, opts ...nlp.GenerateOption) ([]int, nlp.SpecStats, error) {
 	var stats nlp.SpecStats
 	if target.Vocab() != draft.Vocab() {
 		return nil, stats, fmt.Errorf("nlp/gpu: speculative vocab mismatch: target %d vs draft %d", target.Vocab(), draft.Vocab())
@@ -45,7 +47,7 @@ func SpeculativeGenerate(target, draft Stepper, prompt []int, maxNew, lookahead 
 		return nil, stats, fmt.Errorf("nlp/gpu: SpeculativeGenerate needs a non-empty prompt")
 	}
 	if d, ok := target.(*Decoder); ok && d.qwen35 != nil && samplerUsesHistory(s) {
-		out, err := d.Generate(prompt, maxNew, s)
+		out, err := d.Generate(prompt, maxNew, s, opts...)
 		return out, stats, err
 	}
 	targetRollback, err := newSpeculativeRollback(target)
@@ -72,7 +74,8 @@ func SpeculativeGenerate(target, draft Stepper, prompt []int, maxNew, lookahead 
 		return nil, stats, err
 	}
 	gen := len(out) - len(prompt)
-	if gen >= maxNew || (targetRollback.decoder != nil && gen == 0) {
+	control := generation.Resolve(opts)
+	if (gen > 0 && control.Stop(out[len(prompt)], s)) || gen >= maxNew || (targetRollback.decoder != nil && gen == 0) {
 		return out, stats, nil
 	}
 	// Both caches end just before the first window's lead token.
@@ -166,11 +169,24 @@ func SpeculativeGenerate(target, draft Stepper, prompt []int, maxNew, lookahead 
 		if err != nil {
 			return nil, stats, err
 		}
-		if err := targetRollback.accept(window, pos, k, len(acc)); err != nil {
+		var stopped bool
+		before := len(out)
+		out, stopped = control.Emit(out, acc, maxNew-gen, s)
+		emitted := len(out) - before
+		accepted := len(acc)
+		if stopped {
+			accepted = emitted
+		}
+		if err := targetRollback.accept(window, pos, k, accepted); err != nil {
 			return nil, stats, err
 		}
-		if err := draftRollback.accept(window, pos, k-1, len(acc)); err != nil {
+		if err := draftRollback.accept(window, pos, k-1, accepted); err != nil {
 			return nil, stats, err
+		}
+		stats.Proposed += k - 1
+		stats.Accepted += min(len(acc)-1, accepted)
+		if stopped {
+			break
 		}
 		// Only a full acceptance can need the last proposal in the draft cache.
 		// A greedy call that reaches its token limit has no next window to seed.
@@ -179,18 +195,10 @@ func SpeculativeGenerate(target, draft Stepper, prompt []int, maxNew, lookahead 
 				return nil, stats, err
 			}
 		}
-		stats.Proposed += k - 1
-		stats.Accepted += len(acc) - 1
 		// window KVs sit at pos..pos+k-1; verified = lastTok + the accepted drafts.
 		pos += len(acc) // 1 (lastTok) + (len(acc)-1) accepted draft tokens
 		lastTok = acc[len(acc)-1]
-		for _, t := range acc {
-			out = append(out, t)
-			gen++
-			if gen >= maxNew {
-				break
-			}
-		}
+		gen += emitted
 	}
 	return out, stats, nil
 }

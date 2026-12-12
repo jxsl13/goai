@@ -387,6 +387,13 @@ func TestQuantQwen35GreedySpeculation(t *testing.T) {
 	if err != nil || !slices.Equal(spec, want) || specStats.Proposed <= specStats.Accepted {
 		t.Fatalf("speculation with a wrong draft returned %v, %+v, %v; want %v with a rejection", spec, specStats, err, want)
 	}
+	if spec, stats, err := SpeculativeGenerate(d, draft, prompt, 16, 4, nlp.Greedy(), 1,
+		nlp.WithTokenCallback(func(token int) bool { return token == want[len(prompt)+1] })); err != nil ||
+		!slices.Equal(spec, want[:len(prompt)+2]) || stats.Proposed == 0 ||
+		d.qwen35.nextPos != len(prompt)+1 || draft.qwen35.nextPos != len(prompt)+1 {
+		t.Fatalf("early stop from a Qwen window returned %v, %+v, %v; target/draft pos %d/%d",
+			spec, stats, err, d.qwen35.nextPos, draft.qwen35.nextPos)
+	}
 }
 
 type fixedSpeculativeDraft struct {

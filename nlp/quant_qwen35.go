@@ -7,6 +7,7 @@ import (
 
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/format/gguf"
+	"github.com/jxsl13/goai/internal/generation"
 	"github.com/jxsl13/goai/internal/parallel"
 	"github.com/jxsl13/goai/nn"
 	"github.com/jxsl13/goai/tensor"
@@ -501,10 +502,7 @@ func l2NormInPlace(x []float32, eps float32) {
 // Generate decodes up to maxNew tokens after prompt and returns prompt plus
 // the generated tokens.
 func (m *QuantQwen35) Generate(prompt []int, maxNew int, s TokenSampler, opts ...GenerateOption) ([]int, error) {
-	var gc genConfig
-	for _, o := range opts {
-		o(&gc)
-	}
+	gc := generation.Resolve(opts)
 	if len(prompt) == 0 {
 		return nil, fmt.Errorf("nlp: Generate needs a non-empty prompt")
 	}
@@ -527,7 +525,7 @@ func (m *QuantQwen35) Generate(prompt []int, maxNew int, s TokenSampler, opts ..
 	for range maxNew {
 		next := sampleToken(s, tensor.WrapFloat32(tensor.Shape{1, len(logits)}, logits), out)
 		out = append(out, next)
-		if gc.stopEOS(next, s) {
+		if gc.Stop(next, s) {
 			break
 		}
 		l, err := m.DecodeStep(ctx, st, next)

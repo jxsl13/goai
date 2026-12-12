@@ -6,6 +6,7 @@ import (
 
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/internal/fmath"
+	"github.com/jxsl13/goai/internal/generation"
 	"github.com/jxsl13/goai/nn"
 	"github.com/jxsl13/goai/tensor"
 )
@@ -306,13 +307,10 @@ func (m *RWKV) Prefill(ctx *backend.Context, st *RWKVDecodeState, tokens []int) 
 // length. The decode runs on backend.Default() unless WithBackend overrides
 // it (§T361).
 func (m *RWKV) Generate(prompt []int, maxNew int, s TokenSampler, opts ...GenerateOption) ([]int, error) {
-	var gc genConfig
-	for _, o := range opts {
-		o(&gc)
-	}
+	gc := generation.Resolve(opts)
 	ctx := backend.NewContext()
-	if gc.be != nil {
-		ctx = ctx.WithBackend(gc.be)
+	if gc.Backend != nil {
+		ctx = ctx.WithBackend(gc.Backend)
 	}
 	if len(prompt) == 0 {
 		return nil, fmt.Errorf("nlp: Generate needs a non-empty prompt")
@@ -333,7 +331,7 @@ func (m *RWKV) Generate(prompt []int, maxNew int, s TokenSampler, opts ...Genera
 	for range maxNew {
 		next := sampleToken(s, logits, out)
 		out = append(out, next)
-		if gc.stopEOS(next, s) {
+		if gc.Stop(next, s) {
 			break
 		}
 		l, err := m.DecodeStep(ctx, st, next)

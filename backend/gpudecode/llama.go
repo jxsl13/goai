@@ -99,6 +99,8 @@ type BatchLogits interface {
 // Each sequence in a call belongs to this decoder and appears once, paired with its input token.
 // Logits and Decode advance the KV state. Release each sequence before closing the decoder.
 type BatchedLlama interface {
+	// Ctx is the token capacity per sequence.
+	Ctx() int
 	NewSequence() BatchSequence
 	Logits(active []BatchSequence, tokens []int32) (BatchLogits, error)
 	Decode(active []BatchSequence, tokens []int32) ([]int32, error)
