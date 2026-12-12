@@ -15,11 +15,13 @@ import (
 func TestAppendOnlyNEONMatchesOrdinary(t *testing.T) {
 	workers := runtime.GOMAXPROCS(4)
 	t.Cleanup(func() { runtime.GOMAXPROCS(workers) })
-	t.Run("paired heads", func(t *testing.T) { checkAppendOnlyNEONMatchesOrdinary(t, 8) })
-	t.Run("odd replication", func(t *testing.T) { checkAppendOnlyNEONMatchesOrdinary(t, 6) })
+	t.Run("four heads width 64", func(t *testing.T) { checkAppendOnlyNEONMatchesOrdinary(t, 16, 128) })
+	t.Run("four heads width 128", func(t *testing.T) { checkAppendOnlyNEONMatchesOrdinary(t, 16, 256) })
+	t.Run("paired heads", func(t *testing.T) { checkAppendOnlyNEONMatchesOrdinary(t, 8, 128) })
+	t.Run("odd replication", func(t *testing.T) { checkAppendOnlyNEONMatchesOrdinary(t, 6, 128) })
 }
 
-func checkAppendOnlyNEONMatchesOrdinary(t *testing.T, heads int) {
+func checkAppendOnlyNEONMatchesOrdinary(t *testing.T, heads, width int) {
 	t.Helper()
 	ctx := backend.NewContext().WithBackend(std)
 	attend := ctx.NewAppendOnlyAttention(tensor.F32)
@@ -27,7 +29,7 @@ func checkAppendOnlyNEONMatchesOrdinary(t *testing.T, heads int) {
 		t.Fatal("expected prepared FP32 attention")
 	}
 
-	const rows, width, kvHeads = 517, 128, 2
+	const rows, kvHeads = 1053, 2
 	rng := rand.New(rand.NewPCG(19, 51))
 	input := func(rows, width int) *tensor.Tensor {
 		x := tensor.New(tensor.F32, tensor.Shape{rows, width})
@@ -64,5 +66,7 @@ func checkAppendOnlyNEONMatchesOrdinary(t *testing.T, heads int) {
 	check(515, 0)
 	check(12, 0)
 	k.Storage().F32()[513*width] = 0.25
+	check(1024, 27)
 	check(rows, 0)
+	check(rows, 1024)
 }
