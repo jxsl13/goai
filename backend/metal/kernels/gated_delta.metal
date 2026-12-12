@@ -65,19 +65,35 @@ struct DeltaOutput {
     float epsilon;
 };
 
-// One SIMD group normalizes and gates a complete value head.
-kernel void gated_delta_output128(
-    device const float4 *input [[buffer(0)]], device const float *gate [[buffer(1)]],
-    device const float4 *gain [[buffer(2)]], device float4 *out [[buffer(3)]],
-    constant DeltaOutput &shape [[buffer(4)]],
-    uint2 group [[threadgroup_position_in_grid]], ushort lane [[thread_index_in_simdgroup]]) {
+// One SIMD group normalizes and gates a complete value head. Qwen4 gates
+// with sigmoid(gate); Qwen3.5 gates with SiLU(gate) = gate * sigmoid(gate).
+inline void gated_delta_output_head(device const float4 *input, device const float *gate,
+                                    device const float4 *gain, device float4 *out,
+                                    constant DeltaOutput &shape, uint2 group, ushort lane, bool silu) {
     const uint offset = (group.y * shape.heads + group.x) * 32 + lane;
     const uint gateIndex = group.y * shape.gateStride + shape.gateOffset + group.x * 128 + lane * 4;
     const float4 value = input[offset];
     const float rms = rsqrt(simd_sum(dot(value, value)) / 128.0f + shape.epsilon);
     const float4 logits = float4(*(device const packed_float4 *)(gate + gateIndex));
-    const float4 sigmoid = 1.0f / (1.0f + exp(-logits));
-    out[offset] = ((value * rms) * gain[lane]) * sigmoid;
+    float4 g = 1.0f / (1.0f + exp(-logits));
+    if (silu) g *= logits;
+    out[offset] = ((value * rms) * gain[lane]) * g;
+}
+
+kernel void gated_delta_output128(
+    device const float4 *input [[buffer(0)]], device const float *gate [[buffer(1)]],
+    device const float4 *gain [[buffer(2)]], device float4 *out [[buffer(3)]],
+    constant DeltaOutput &shape [[buffer(4)]],
+    uint2 group [[threadgroup_position_in_grid]], ushort lane [[thread_index_in_simdgroup]]) {
+    gated_delta_output_head(input, gate, gain, out, shape, group, lane, false);
+}
+
+kernel void gated_delta_output128_silu(
+    device const float4 *input [[buffer(0)]], device const float *gate [[buffer(1)]],
+    device const float4 *gain [[buffer(2)]], device float4 *out [[buffer(3)]],
+    constant DeltaOutput &shape [[buffer(4)]],
+    uint2 group [[threadgroup_position_in_grid]], ushort lane [[thread_index_in_simdgroup]]) {
+    gated_delta_output_head(input, gate, gain, out, shape, group, lane, true);
 }
 
 // Four SIMD lanes own one value row. Its 128 state coefficients stay in

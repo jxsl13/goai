@@ -171,6 +171,16 @@ func (r *Recorder) PrepareGatedDelta128(p GatedDeltaPreparation128) error {
 // same buffer. Out must be distinct from gate and gain. On a concurrent
 // recorder, use Barrier between dependent dispatches.
 func (r *Recorder) GatedDeltaOutput128(input, gate, gain, out *DeviceBuffer, tokens, heads, gateStride, gateOffset int, eps float32) error {
+	return r.recordGatedDeltaOutput128(input, gate, gain, out, tokens, heads, gateStride, gateOffset, eps, false)
+}
+
+// GatedDeltaOutputSiLU128 is [Recorder.GatedDeltaOutput128] with SiLU gating,
+// gate·sigmoid(gate), the Qwen3.5 output gate.
+func (r *Recorder) GatedDeltaOutputSiLU128(input, gate, gain, out *DeviceBuffer, tokens, heads, gateStride, gateOffset int, eps float32) error {
+	return r.recordGatedDeltaOutput128(input, gate, gain, out, tokens, heads, gateStride, gateOffset, eps, true)
+}
+
+func (r *Recorder) recordGatedDeltaOutput128(input, gate, gain, out *DeviceBuffer, tokens, heads, gateStride, gateOffset int, eps float32, silu bool) error {
 	const width = 128
 	if r == nil || r.handle == nil || tokens < 1 || heads < 1 || heads > math.MaxInt32/width ||
 		!(eps > 0) || math.IsInf(float64(eps), 0) {
@@ -193,7 +203,7 @@ func (r *Recorder) GatedDeltaOutput128(input, gate, gain, out *DeviceBuffer, tok
 	rc := C.mtl_recorder_gated_delta_output(r.handle,
 		(*C.char)(unsafe.Pointer(unsafe.StringData(gatedDeltaSource))), C.size_t(len(gatedDeltaSource)),
 		input.handle, gate.handle, gain.handle, out.handle,
-		C.int(tokens), C.int(heads), C.int(gateStride), C.int(gateOffset), C.float(eps), boolToCInt(r.pendingBarrier))
+		C.int(tokens), C.int(heads), C.int(gateStride), C.int(gateOffset), C.float(eps), boolToCInt(silu), boolToCInt(r.pendingBarrier))
 	runtime.KeepAlive(buffers)
 	if rc != 0 {
 		return fmt.Errorf("metal: recording gated delta output failed (%d)", int(rc))

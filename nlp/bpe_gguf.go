@@ -67,6 +67,7 @@ type BPETokenizer struct {
 	hasUnk   bool
 	specials specialSet // markers parsed only by EncodeSpecial (§B60)
 	qwen4    bool       // GGUF Qwen4 pre-tokenization and whole-piece vocabulary lookup
+	qwen35   bool       // GGUF Qwen3.5 pre-tokenization: the Qwen4 split with ordinary merges
 }
 
 // NewBPE builds a byte-level BPE tokenizer from a vocabulary (byte-mapped token strings
@@ -378,7 +379,7 @@ func (t *BPETokenizer) Encode(text string) []int {
 		ids, parts = t.bpeInto(word, ids, parts)
 		return true
 	}
-	if t.qwen4 {
+	if t.qwen4 || t.qwen35 {
 		qwen4SplitSeq(text)(emit)
 	} else {
 		gpt2SplitSeq(text)(emit)
@@ -485,6 +486,7 @@ func BPEFromGGUF(meta map[string]any) (*BPETokenizer, error) {
 	// Control / user-defined / unknown tokens become the EncodeSpecial marker set (§B60).
 	// Plain Encode is unaffected: it still treats every marker as literal text.
 	t.qwen4 = meta["tokenizer.ggml.pre"] == "qwen4"
+	t.qwen35 = meta["tokenizer.ggml.pre"] == "qwen35"
 	t.AddSpecialTokens(ggufSpecials(meta, vocab))
 	return t, nil
 }

@@ -1,0 +1,387 @@
+package gpu
+
+import (
+	"fmt"
+	"math"
+
+	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/backend/gpudecode"
+	"github.com/jxsl13/goai/format/gguf"
+	"github.com/jxsl13/goai/nlp"
+	"github.com/jxsl13/goai/nn"
+)
+
+// gatedDeltaRecorder records the Gated DeltaNet stages used by Qwen3.5
+// recurrent layers over consecutive tokens. Heads are 128 wide.
+type gatedDeltaRecorder interface {
+	PrepareGatedDelta128(qkv, betaAlpha, filters, history, timeBias, rate, q, k, v, decay, beta buffer, tokens, keyHeads, valueHeads, taps int) error
+	GatedDelta128(q, k, v, decay, beta, state, out buffer, tokens, keyHeads, valueHeads int) error
+	GatedDeltaOutputSiLU128(input, gate, gain, out buffer, tokens, heads int, eps float32) error
+}
+
+// qwen35Scratch holds the Qwen3.5-specific activations of a batch of rows.
+type qwen35Scratch struct {
+	qg, gate                  buffer // attention: query|gate projection [2·qDim], gate [qDim]
+	qkv, z, betaAlpha         buffer // delta net projections [convDim], [valueDim], [2·valueHeads]
+	q, k, v, decay, beta, out buffer // prepared delta net inputs and the gated output
+}
+
+// qwen35Decoder holds the Qwen3.5-specific scratch shared by all layers: a
+// resident single-row set for decode and a set that grows with the largest
+// prompt chunk.
+type qwen35Decoder struct {
+	keyHeads, valueHeads, taps int
+	widths                     [11]int // per-row element counts, in qwen35Scratch field order
+	step                       qwen35Scratch
+	wide                       [11]growBuffer
+}
+
+func (s *qwen35Scratch) fields() [11]*buffer {
+	return [11]*buffer{&s.qg, &s.gate, &s.qkv, &s.z, &s.betaAlpha, &s.q, &s.k, &s.v, &s.decay, &s.beta, &s.out}
+}
+
+// scratch returns activation buffers for rows tokens.
+func (s *qwen35Decoder) scratch(newBuffer func([]float32) (buffer, error), rows int) (qwen35Scratch, error) {
+	if rows == 1 {
+		return s.step, nil
+	}
+	var out qwen35Scratch
+	for i, f := range out.fields() {
+		b, err := s.wide[i].ensure(newBuffer, rows*s.widths[i])
+		if err != nil {
+			return qwen35Scratch{}, err
+		}
+		*f = b
+	}
+	return out, nil
+}
+
+func (s *qwen35Decoder) release() {
+	for i := range s.wide {
+		s.wide[i].release()
+	}
+}
+
+// deltaNetBlock is one Gated DeltaNet layer's weights and recurrent state.
+type deltaNetBlock struct {
+	qkv, z, betaAlpha, out linear
+	filters                buffer    // [taps, convDim], oldest tap first
+	timeBias, rate, norm   buffer    // [valueHeads], [valueHeads] = -exp(A_log), [128]
+	history                [2]buffer // ping-pong conv windows [taps-1, convDim]
+	state                  buffer    // [valueHeads, 128, 128]
+}
+
+// NewQuantQwen35MetalFromGGUF serves a Qwen3.5 dense checkpoint (llama.cpp
+// architecture "qwen35") on Metal. Projections read the mapped GGUF bytes
+// directly. A context limit of zero uses the model's declared context.
+// Keep raw open until Decoder.Release.
+func NewQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit int) (*Decoder, error) {
+	dev, err := metalFactory()
+	if err != nil {
+		return nil, err
+	}
+	mapper, ok := dev.(interface {
+		MapDecodeWeight(*gguf.RawFileHandle, string) (gpudecode.Weight, error)
+	})
+	if !ok {
+		return nil, fmt.Errorf("nlp/gpu: Metal driver has no mapped weight support")
+	}
+	model, err := nlp.QuantQwen35FromGGUF(raw.Metadata, raw.Tensors)
+	if err != nil {
+		return nil, err
+	}
+	ctx, err := metaContext(raw.Metadata, "qwen35", contextLimit)
+	if err != nil {
+		return nil, err
+	}
+	names := make(map[*byte]string, len(raw.Tensors))
+	for name, t := range raw.Tensors {
+		if len(t.Shape) == 2 && len(t.Data) > 0 {
+			names[&t.Data[0]] = name
+		}
+	}
+	pooled := dev.NewDecodeRecorderPool()
+	acquire := func(concurrent bool) (recorder, error) { return uncachedMetalRecorder(pooled(concurrent)) }
+	ops := metalOpsWithPool(dev, acquire)
+	ops.newProfilingRecorder = func(maxEvents int, dst *backend.RecorderProfile) (recorder, error) {
+		return uncachedMetalRecorder(dev.NewDecodeProfilingRecorder(maxEvents, dst))
+	}
+	ops.mapQWeight = func(w *nn.QuantLinear) (qweight, error) {
+		if len(w.Weight) > 0 {
+			if name, ok := names[&w.Weight[0]]; ok {
+				return mapper.MapDecodeWeight(raw, name)
+			}
+		}
+		return nil, backend.ErrQuantUnsupported
+	}
+	ops.kvStorage = kvF16
+	ops.newKVBuffer = dev.NewDecodeF16KVBuffer
+	d, err := newQwen35Decoder(model, ctx, ops)
+	if err != nil {
+		return nil, err
+	}
+	d.ops.mapQWeight = nil
+	d.mappedEmbed = &model.TokEmb
+	return d, nil
+}
+
+// metaContext resolves a context limit against the GGUF's declared context.
+func metaContext(meta map[string]any, arch string, limit int) (int, error) {
+	declared := 0
+	switch v := meta[arch+".context_length"].(type) {
+	case uint32:
+		declared = int(v)
+	case uint64:
+		declared = int(min(v, math.MaxInt32))
+	}
+	if declared <= 0 {
+		return 0, fmt.Errorf("nlp/gpu: %s GGUF has no context_length", arch)
+	}
+	if limit < 0 || limit > declared {
+		return 0, fmt.Errorf("nlp/gpu: %s cache limit %d outside [0,%d]", arch, limit, declared)
+	}
+	if limit == 0 {
+		return declared, nil
+	}
+	return limit, nil
+}
+
+func newQwen35Decoder(m *nlp.QuantQwen35, ctx int, ops backendOps) (*Decoder, error) {
+	c := m.Config
+	if c.StateDim != 128 {
+		return nil, fmt.Errorf("nlp/gpu(%s): qwen35 needs 128-wide delta heads, got %d", ops.name, c.StateDim)
+	}
+	if !compactKVHead(c.HeadDim) {
+		return nil, fmt.Errorf("nlp/gpu(%s): qwen35 head width %d has no binary16 attention", ops.name, c.HeadDim)
+	}
+	if ops.uploadQWeight == nil {
+		return nil, fmt.Errorf("nlp/gpu(%s): backend has no resident quantized upload", ops.name)
+	}
+	lc := nlp.LlamaConfig{
+		Vocab: c.Vocab, Ctx: ctx, Dim: c.Dim, Heads: c.Heads, KVHeads: c.KVHeads,
+		Layers: c.Layers, Hidden: c.Hidden, Eps: float64(c.Eps), RopeBase: c.RopeBase,
+	}
+	d, err := newDecoderWithHeadDim(lc, nil, ops, c.HeadDim)
+	if err != nil {
+		return nil, err
+	}
+	// Partial NeoX rotary: the first RopeDim channels of each head rotate,
+	// channel i paired with i+RopeDim/2.
+	d.rotaryDim, d.half = c.RopeDim, c.RopeDim/2
+	d.invHost = make([]float32, d.half)
+	for i := range d.invHost {
+		d.invHost[i] = float32(math.Pow(c.RopeBase, -2*float64(i)/float64(c.RopeDim)))
+	}
+	d.posDiv = 1
+	d.kvStorage = ops.kvStorage
+	d.separateQKVOnly = true
+
+	mk := d.mkBuf(&err)
+	mkCache := d.mkKVBuf(mk, &err)
+	qlin := func(w *nn.QuantLinear) linear {
+		if err != nil {
+			return quantLinear{}
+		}
+		var q qweight
+		var e error
+		if ops.mapQWeight != nil {
+			q, e = ops.mapQWeight(w)
+		}
+		if q == nil && (e == nil || e == backend.ErrQuantUnsupported) {
+			q, e = ops.uploadQWeight(w.Weight, uint32(w.QT), w.Out, w.In)
+		}
+		if e != nil {
+			err = e
+			return quantLinear{}
+		}
+		d.qweights = append(d.qweights, q)
+		return quantLinear{w: q}
+	}
+	// concat uploads two projections that share an input as one weight whose
+	// output row is [a | b]; GGUF rows are contiguous, so this appends bytes.
+	concat := func(a, b *nn.QuantLinear) linear {
+		if err != nil {
+			return quantLinear{}
+		}
+		if a.QT != b.QT || a.In != b.In {
+			err = fmt.Errorf("nlp/gpu(%s): qwen35 beta/alpha projections differ in format", ops.name)
+			return quantLinear{}
+		}
+		bytes := append(append(make([]byte, 0, len(a.Weight)+len(b.Weight)), a.Weight...), b.Weight...)
+		q, e := ops.uploadQWeight(bytes, uint32(a.QT), a.Out+b.Out, a.In)
+		if e != nil {
+			err = e
+			return quantLinear{}
+		}
+		d.qweights = append(d.qweights, q)
+		return quantLinear{w: q}
+	}
+
+	convDim, valueDim := 2*c.KeyHeads*c.StateDim+c.ValueHeads*c.StateDim, c.ValueHeads*c.StateDim
+	for l, layer := range m.Layers {
+		gb := block{gAttn: mk(layer.AttnNorm).b, gFFN: mk(layer.PostNorm).b}
+		gb.wG, gb.wU, gb.wD = qlin(layer.FFN.Gate), qlin(layer.FFN.Up), qlin(layer.FFN.Down)
+		if a := layer.Attn; a != nil {
+			gb.wq, gb.wk, gb.wv, gb.wo = qlin(a.Wq), qlin(a.Wk), qlin(a.Wv), qlin(a.Wo)
+			gb.qN, gb.kN, gb.qNEps, gb.kNEps = mk(a.QNorm).b, mk(a.KNorm).b, c.Eps, c.Eps
+			gb.kC, gb.vC = mkCache(d.maxLen*d.kvDim), mkCache(d.maxLen*d.kvDim)
+		} else {
+			dn := layer.DeltaNet
+			filters := make([]float32, len(dn.Conv))
+			for ch := range convDim {
+				for t := range c.ConvKernel {
+					filters[t*convDim+ch] = dn.Conv[ch*c.ConvKernel+t]
+				}
+			}
+			gb.dnet = &deltaNetBlock{
+				qkv: qlin(dn.QKV), z: qlin(dn.Gate), betaAlpha: concat(dn.Beta, dn.Alpha), out: qlin(dn.Out),
+				filters: mk(filters).b, timeBias: mk(dn.DtBias).b, rate: mk(dn.A).b, norm: mk(dn.Norm).b,
+				state: mk(make([]float32, c.ValueHeads*c.StateDim*c.StateDim)).b,
+			}
+			for i := range gb.dnet.history {
+				gb.dnet.history[i] = mk(make([]float32, (c.ConvKernel-1)*convDim)).b
+			}
+		}
+		if err != nil {
+			d.Release()
+			return nil, fmt.Errorf("nlp/gpu(%s): qwen35 layer %d: %w", ops.name, l, err)
+		}
+		d.blocks = append(d.blocks, gb)
+	}
+	d.gFinal = mk(m.Norm)
+	d.out = qlin(m.Out)
+	d.allocScratch(mk)
+	keyDim := c.KeyHeads * c.StateDim
+	q35 := &qwen35Decoder{
+		keyHeads: c.KeyHeads, valueHeads: c.ValueHeads, taps: c.ConvKernel,
+		widths: [11]int{2 * d.qDim, d.qDim, convDim, valueDim, 2 * c.ValueHeads, keyDim, keyDim, valueDim, c.ValueHeads, c.ValueHeads, valueDim},
+	}
+	for i, f := range q35.step.fields() {
+		*f = mk(make([]float32, q35.widths[i])).b
+	}
+	d.qwen35 = q35
+	if err != nil {
+		d.Release()
+		return nil, err
+	}
+	return d, nil
+}
+
+// resetQwen35State zeroes every recurrent layer's conv windows and state.
+func (d *Decoder) resetQwen35State() error {
+	s := d.qwen35
+	window := make([]float32, (s.taps-1)*(2*s.keyHeads+s.valueHeads)*128)
+	state := make([]float32, s.valueHeads*128*128)
+	for _, b := range d.blocks {
+		if b.dnet == nil {
+			continue
+		}
+		if err := firstErr(b.dnet.history[0].UploadF32(window), b.dnet.history[1].UploadF32(window), b.dnet.state.UploadF32(state)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// recordQwen35Block records one layer for the rows tokens starting at pos:
+// dx += mixer(norm(dx)); dx += ffn(norm(dx)). When ffnRows < rows, only the
+// last ffnRows residual rows continue: they are moved to the front before
+// the feed-forward network.
+func (d *Decoder) recordQwen35Block(r recorder, features *modelRecorders, s qwen35Scratch, b block, pos, rows, ffnRows int) error {
+	var e error
+	if b.dnet != nil {
+		e = d.recordQwen35DeltaNet(r, features.gatedDelta, s, b, pos, rows)
+	} else {
+		e = d.recordQwen35Attention(r, features, s, b, pos, rows)
+	}
+	e = firstErr(e, recordBarrier(r))
+	if ffnRows < rows {
+		e = firstErr(e, r.Blit(d.dx.b, (rows-ffnRows)*d.d, d.dx.b, 0, ffnRows*d.d), recordBarrier(r))
+	}
+	return firstErr(e, d.recordFFNSublayer(r, nil, b, ffnRows), recordBarrier(r))
+}
+
+func (d *Decoder) recordQwen35DeltaNet(r recorder, gd gatedDeltaRecorder, s qwen35Scratch, b block, pos, rows int) error {
+	q, n := d.qwen35, b.dnet
+	convDim := (2*q.keyHeads + q.valueHeads) * 128
+	keep := q.taps - 1 // conv window rows
+	// Window parity follows the position, so a decode step pre-encoded for
+	// pos+rows reads the window this call leaves.
+	read, write := n.history[pos%2], n.history[(pos+rows)%2]
+	e := firstErr(
+		d.recordAttnNorm(r, b, rows),
+		recordBarrier(r),
+		n.qkv.record(r, d.xn.b, s.qkv, rows),
+		n.z.record(r, d.xn.b, s.z, rows),
+		n.betaAlpha.record(r, d.xn.b, s.betaAlpha, rows),
+		recordBarrier(r),
+		gd.PrepareGatedDelta128(s.qkv, s.betaAlpha, n.filters, read, n.timeBias, n.rate,
+			s.q, s.k, s.v, s.decay, s.beta, rows, q.keyHeads, q.valueHeads, q.taps),
+	)
+	// The next window is the last keep rows of [read, qkv]. An odd row count
+	// writes the other buffer, so the preparation can still read this one.
+	// An even count rewrites read in place after the preparation; the caller
+	// guarantees it covers the whole window.
+	fresh := min(rows, keep)
+	if rows%2 == 0 {
+		if fresh < keep {
+			return fmt.Errorf("nlp/gpu(%s): Qwen3.5 chunk of %d rows is shorter than the %d-row conv window", d.ops.name, rows, keep)
+		}
+		e = firstErr(e, recordBarrier(r))
+	} else if fresh < keep {
+		e = firstErr(e, r.Blit(read, fresh*convDim, write, 0, (keep-fresh)*convDim))
+	}
+	if fresh > 0 {
+		e = firstErr(e, r.Blit(s.qkv, (rows-fresh)*convDim, write, (keep-fresh)*convDim, fresh*convDim))
+	}
+	return firstErr(e,
+		recordBarrier(r),
+		gd.GatedDelta128(s.q, s.k, s.v, s.decay, s.beta, n.state, s.out, rows, q.keyHeads, q.valueHeads),
+		recordBarrier(r),
+		gd.GatedDeltaOutputSiLU128(s.out, s.z, n.norm, s.out, rows, q.valueHeads, d.eps),
+		recordBarrier(r),
+		n.out.recordAdd(r, s.out, d.mo.b, d.dx.b, rows, d.d),
+	)
+}
+
+func (d *Decoder) recordQwen35Attention(r recorder, features *modelRecorders, s qwen35Scratch, b block, pos, rows int) error {
+	hd := d.dk
+	e := firstErr(
+		d.recordAttnNorm(r, b, rows),
+		recordBarrier(r),
+		b.wq.record(r, d.xn.b, s.qg, rows),
+		b.wk.record(r, d.xn.b, d.k.b, rows),
+		b.wv.record(r, d.xn.b, d.v_.b, rows),
+		recordBarrier(r),
+		// Each head's projection row is [query | gate].
+		r.Copy2D(s.qg, 0, 2*hd, d.q.b, 0, hd, rows*d.h, hd),
+		r.Copy2D(s.qg, hd, 2*hd, s.gate, 0, hd, rows*d.h, hd),
+		recordBarrier(r),
+	)
+	if e != nil {
+		return e
+	}
+	if used, err := d.recordQKHeads(r, b, d.q.b, d.k.b, rows, d.qDim, d.kvDim, 0); err != nil {
+		return err
+	} else if !used {
+		return fmt.Errorf("nlp/gpu(%s): recorder lacks per-head query/key normalization", d.ops.name)
+	}
+	// The first prompt chunk attends over its own float32 keys and values
+	// when the head fits the float32 kernels; otherwise, and for later
+	// chunks and decode steps, attention reads the binary16 cache.
+	keys, values, storage := b.kC, b.vC, d.kvStorage
+	if pos == 0 && rows > 1 && d.kvStorage != kvF32 && d.dk <= maxF32AttentionHead {
+		keys, values, storage = d.k.b, d.v_.b, kvF32
+	}
+	return firstErr(
+		d.recordSeparateRotary(r, b, rows, pos),
+		d.recordKVPairBlit(r, d.k.b, 0, d.v_.b, 0, b.kC, b.vC, pos*d.kvDim, rows*d.kvDim),
+		r.Unary(s.gate, s.gate, unarySigmoid),
+		recordBarrier(r),
+		d.recordMHAStorage(r, features, d.q.b, keys, values, d.attn.b, rows, pos+rows, storage),
+		recordBarrier(r),
+		d.binElem(r, d.attn.b, s.gate, d.attn.b, binaryMul, rows, d.qDim),
+		recordBarrier(r),
+		d.recordOProj(r, b, rows),
+	)
+}

@@ -5082,15 +5082,22 @@ int mtl_recorder_gated_delta_prepare(void *rec, const char *source, size_t sourc
     return 0;
 }
 
+static id<MTLComputePipelineState> gated_delta_output_pipeline(const char *source, size_t sourceLen, int silu) {
+    static dispatch_once_t once[2];
+    static id<MTLComputePipelineState> pipelines[2];
+    silu = silu != 0;
+    dispatch_once(&once[silu], ^{
+        NSString *name = silu ? @"gated_delta_output128_silu" : @"gated_delta_output128";
+        id<MTLFunction> fn = [gated_delta_library(source, sourceLen) newFunctionWithName:name];
+        if (fn) pipelines[silu] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    });
+    return pipelines[silu];
+}
+
 int mtl_recorder_gated_delta_output(void *rec, const char *source, size_t sourceLen,
                                    void *input, void *gate, void *gain, void *out,
-                                   int tokens, int heads, int gateStride, int gateOffset, float eps, int barrierBefore) {
-    static dispatch_once_t once;
-    static id<MTLComputePipelineState> output;
-    dispatch_once(&once, ^{
-        id<MTLFunction> fn = [gated_delta_library(source, sourceLen) newFunctionWithName:@"gated_delta_output128"];
-        if (fn) output = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
-    });
+                                   int tokens, int heads, int gateStride, int gateOffset, float eps, int silu, int barrierBefore) {
+    id<MTLComputePipelineState> output = gated_delta_output_pipeline(source, sourceLen, silu);
     if (output.threadExecutionWidth != 32 || output.maxTotalThreadsPerThreadgroup < 32) return -6;
     if (barrierBefore) recorder_memory_barrier(rec);
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"gated_delta128.output");

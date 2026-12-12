@@ -641,7 +641,10 @@ func TestPrepareGatedDelta128(t *testing.T) {
 	}
 }
 
-func TestGatedDeltaOutput128(t *testing.T) {
+func TestGatedDeltaOutput128(t *testing.T)     { testGatedDeltaOutput128(t, false) }
+func TestGatedDeltaOutputSiLU128(t *testing.T) { testGatedDeltaOutput128(t, true) }
+
+func testGatedDeltaOutput128(t *testing.T, silu bool) {
 	if !Available() {
 		t.Skip("no Metal device")
 	}
@@ -679,11 +682,15 @@ func TestGatedDeltaOutput128(t *testing.T) {
 	r, err := NewRecorder()
 	check(err)
 	defer r.Free()
-	if err := r.GatedDeltaOutput128(in, gate, w, gate, tokens, heads, stride, offset, epsilon); err == nil {
+	record := r.GatedDeltaOutput128
+	if silu {
+		record = r.GatedDeltaOutputSiLU128
+	}
+	if err := record(in, gate, w, gate, tokens, heads, stride, offset, epsilon); err == nil {
 		t.Fatal("accepted gate and output alias")
 	}
-	check(r.GatedDeltaOutput128(in, gate, w, out, tokens, heads, stride, offset, epsilon))
-	check(r.GatedDeltaOutput128(in, gate, w, in, tokens, heads, stride, offset, epsilon))
+	check(record(in, gate, w, out, tokens, heads, stride, offset, epsilon))
+	check(record(in, gate, w, in, tokens, heads, stride, offset, epsilon))
 	check(r.Finish())
 	got, inPlace := make([]float32, len(x)), make([]float32, len(x))
 	check(out.DownloadF32(got))
@@ -702,7 +709,10 @@ func TestGatedDeltaOutput128(t *testing.T) {
 			for i, value := range x[base:][:width] {
 				logit := logits[token*stride+offset+h*width+i]
 				want := value * scale * gain[i] / (1 + float32(math.Exp(-float64(logit))))
-				if delta := math.Abs(float64(got[base+i] - want)); !(delta < 2e-6) {
+				if silu {
+					want *= logit
+				}
+				if delta := math.Abs(float64(got[base+i] - want)); !(delta < 2e-6*max(1, math.Abs(float64(want)))) {
 					t.Fatalf("token %d head %d value %d: got %g, want %g", token, h, i, got[base+i], want)
 				}
 			}

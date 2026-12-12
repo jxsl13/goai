@@ -305,17 +305,18 @@ type block struct {
 	moeShared                                             moeFFN   // Qwen2-MoE shared expert (SwiGLU on every token); zero-value when absent
 	moeSharedGate                                         linear   // Qwen2-MoE shared-expert gate: dim → 1 logit, sigmoid-scaled; nil when absent
 	moeSharedWidth                                        int
-	wqA, wqB, wkvA, wkvB                                  linear // DeepSeek-V2 MLA low-rank projections (q_a/q_b/kv_a/kv_b); nil unless d.mla
-	gQA, gKvA                                             buffer // MLA latent RMSNorm gains (q_a_layernorm / kv_a_layernorm)
-	mlaKeyWeights, mlaValueWeights                        buffer // packed per-head weights for the compact MLA cache
-	mInX, mInZ, mDtLow, mDtProj, mBProj, mCProj, mOutProj linear // Mamba block projections; nil unless d.mamba
-	mConvW, mConvB, mA, mDskip, mDtBias                   buffer // Mamba conv filters+bias, A=−exp(A_log) [dInner,N], D skip [dInner], Δ bias [dInner]
-	mConvState, mSsmState                                 buffer // per-block Mamba decode state: conv window [dInner,dConv-1], ssm state [dInner,N]
-	mDtNorm, mBNorm, mCNorm                               buffer // Jamba mixer RMSNorm gains on Δ_low [dtRank] / B [N] / C [N]; nil for plain Mamba (recordMambaBlock applies them only when set)
-	jMamba                                                bool   // Jamba: this layer's mixer is Mamba (else NoPE attention); only meaningful when d.jamba
-	m2InProj, m2OutProj                                   linear // Mamba-2 fused in_proj [d,projSize] / out_proj [inter,d]; nil unless d.mamba2
-	m2ConvW, m2ConvB, m2A, m2DtBias, m2Dskip, m2NormW     buffer // Mamba-2 conv filters+bias [convDim,·], A/Δbias/D [numHeads], gated-RMSNorm gain [inter]
-	m2ConvState, m2SsdState                               buffer // Mamba-2 state: conv window [convDim,dConv-1], SSD state [numHeads·N·headDim]
+	wqA, wqB, wkvA, wkvB                                  linear         // DeepSeek-V2 MLA low-rank projections (q_a/q_b/kv_a/kv_b); nil unless d.mla
+	gQA, gKvA                                             buffer         // MLA latent RMSNorm gains (q_a_layernorm / kv_a_layernorm)
+	mlaKeyWeights, mlaValueWeights                        buffer         // packed per-head weights for the compact MLA cache
+	dnet                                                  *deltaNetBlock // Qwen3.5 Gated DeltaNet mixer; nil for attention layers
+	mInX, mInZ, mDtLow, mDtProj, mBProj, mCProj, mOutProj linear         // Mamba block projections; nil unless d.mamba
+	mConvW, mConvB, mA, mDskip, mDtBias                   buffer         // Mamba conv filters+bias, A=−exp(A_log) [dInner,N], D skip [dInner], Δ bias [dInner]
+	mConvState, mSsmState                                 buffer         // per-block Mamba decode state: conv window [dInner,dConv-1], ssm state [dInner,N]
+	mDtNorm, mBNorm, mCNorm                               buffer         // Jamba mixer RMSNorm gains on Δ_low [dtRank] / B [N] / C [N]; nil for plain Mamba (recordMambaBlock applies them only when set)
+	jMamba                                                bool           // Jamba: this layer's mixer is Mamba (else NoPE attention); only meaningful when d.jamba
+	m2InProj, m2OutProj                                   linear         // Mamba-2 fused in_proj [d,projSize] / out_proj [inter,d]; nil unless d.mamba2
+	m2ConvW, m2ConvB, m2A, m2DtBias, m2Dskip, m2NormW     buffer         // Mamba-2 conv filters+bias [convDim,·], A/Δbias/D [numHeads], gated-RMSNorm gain [inter]
+	m2ConvState, m2SsdState                               buffer         // Mamba-2 state: conv window [convDim,dConv-1], SSD state [numHeads·N·headDim]
 	// RWKV-4 (nil unless d.rwkv): time-mix reuses wq/wk/wv/wo = Wr/Wk/Wv/Wo, channel-mix reuses
 	// wG/wD = CWk/CWv; LN1 = gAttn/bAttn, LN2 = gFFN/bFFN. rwCWr is the channel-mix receptance.
 	rwCWr                                linear // channel-mix receptance CWr [Dim,Dim]
@@ -403,6 +404,7 @@ type Decoder struct {
 	invHost                                                        []float32      // RoPE inverse freqs (uploaded by allocScratch)
 	embedHost                                                      []float32      // reusable single-token embedding upload row [d]
 	mappedEmbed                                                    *gguf.QuantTensor
+	qwen35                                                         *qwen35Decoder // Qwen3.5 hybrid scratch; nil for other models
 	separateQKVOnly                                                bool
 	embedBatchHost                                                 []float32 // reusable batched embedding upload rows, retained at the high-water row count
 	// eagerGenerateResultControl retains the historical per-token logits allocations for same-binary benchmarks.
@@ -418,6 +420,10 @@ type Decoder struct {
 
 // bufSlot wraps a buffer so the struct fields read naturally while sharing the release list.
 type bufSlot struct{ b buffer }
+
+// maxF32AttentionHead is the widest head the float32 recorder attention
+// kernels accept. Wider heads attend over the binary16 cache instead.
+const maxF32AttentionHead = 128
 
 // growBuffer owns one backend buffer whose capacity grows only when a caller requests more
 // elements. It is deliberately kept outside Decoder.all: growth releases the old buffer before
@@ -3656,6 +3662,8 @@ func (d *Decoder) encodeStep(pos int, logits bool) (recorder, error) {
 			err = d.resetMamba2State()
 		case d.rwkv:
 			err = d.resetRWKVState()
+		case d.qwen35 != nil:
+			err = d.resetQwen35State()
 		}
 		if err != nil {
 			r.Free()
@@ -3699,6 +3707,13 @@ func (d *Decoder) encodeStep(pos int, logits bool) (recorder, error) {
 				e = d.recordJambaAttn(r, &features, b, pos) // NoPE GQA attention → dx += attn(inputNorm(dx))
 			}
 			if e = firstErr(e, d.recordFFNSublayer(r, features.experts, b, 1)); e != nil { // MoE (raw softmax) or dense SwiGLU
+				r.Free()
+				return nil, e
+			}
+			continue
+		}
+		if d.qwen35 != nil { // Qwen3.5 hybrid: Gated DeltaNet or gated attention, then a dense SwiGLU FFN
+			if e := d.recordQwen35Block(r, &features, d.qwen35.step, b, pos, 1, 1); e != nil {
 				r.Free()
 				return nil, e
 			}
@@ -4013,7 +4028,10 @@ func (d *Decoder) runPrefill(tokens []int, pos int, lastOnly, cacheOnly bool, ou
 			return fmt.Errorf("nlp/gpu(%s): token %d out of vocab %d", d.ops.name, tok, d.v)
 		}
 	}
-	if d.mamba || d.mamba2 || d.rwkv || d.jamba {
+	// Qwen3.5 prefills in one batch, except for chunks whose even row count
+	// is shorter than the conv window (see recordQwen35DeltaNet).
+	qwen35Sequential := d.qwen35 != nil && k%2 == 0 && k < d.qwen35.taps-1
+	if d.mamba || d.mamba2 || d.rwkv || d.jamba || qwen35Sequential {
 		// Mamba/Mamba-2/RWKV/Jamba's recurrence is inherently sequential (each token's state update reads the
 		// previous token's), so there is no batched prefill — process the prompt token by token through
 		// StepInto, which carries the recurrent state and resets it at pos==0.
@@ -4095,7 +4113,30 @@ func (d *Decoder) runPrefill(tokens []int, pos int, lastOnly, cacheOnly bool, ou
 	D, H, KVH, dk, kvDim := d.qDim, d.h, d.kvH, d.dk, d.kvDim // D = attention Q/O width (h·dk); = d.d unless head_dim decoupled
 	stride := D + 2*kvDim
 	rows := k
+	var q35 qwen35Scratch
+	if d.qwen35 != nil {
+		if pos == 0 {
+			err = d.resetQwen35State()
+		}
+		if err == nil {
+			q35, err = d.qwen35.scratch(d.ops.newBuffer, k)
+		}
+		if err != nil {
+			r.Free()
+			return err
+		}
+	}
 	for index, b := range d.blocks {
+		if d.qwen35 != nil {
+			if lastOnly && index == len(d.blocks)-1 {
+				rows = 1 // only the final row reaches the head
+			}
+			if e := d.recordQwen35Block(r, &features, q35, b, pos, k, rows); e != nil {
+				r.Free()
+				return e
+			}
+			continue
+		}
 		if d.mla { // DeepSeek-V2 MLA prefill: k new tokens at position pos
 			e := d.recordMLAAttention(r, features.rectangular, b, pos, k)
 			if cacheOnly && index == len(d.blocks)-1 {
@@ -4125,7 +4166,7 @@ func (d *Decoder) runPrefill(tokens []int, pos int, lastOnly, cacheOnly bool, ou
 			split := false
 			// Float32 attention can read its cache directly. Initial f16 prefill
 			// also needs contiguous float32 K/V alongside the rounded cache.
-			needsContiguousKV := d.kvStorage != kvF32 && pos == 0
+			needsContiguousKV := d.kvStorage != kvF32 && pos == 0 && d.dk <= maxF32AttentionHead
 			if sr, ok := r.(ropePairSplitRecorder); ok && d.kvStorage != kvQ8 && !d.noRope && d.rotaryDim == d.dk && d.dk%2 == 0 {
 				if d.kvStorage == kvF16 {
 					e = firstErr(e, sr.RoPEPairSplitF16KV(d.qkv.b, d.dinv.b, d.q.b, d.k.b, d.v_.b, b.kC, b.vC,
@@ -4167,7 +4208,7 @@ func (d *Decoder) runPrefill(tokens []int, pos int, lastOnly, cacheOnly bool, ou
 				d.recordSeparateRotary(r, b, k, pos),
 				d.recordKVPairBlit(r, d.k.b, 0, d.v_.b, 0, b.kC, b.vC, pos*kvDim, k*kvDim),
 			)
-			if d.kvStorage != kvF32 && pos == 0 {
+			if d.kvStorage != kvF32 && pos == 0 && d.dk <= maxF32AttentionHead {
 				attnK, attnV, attentionStorage = d.k.b, d.v_.b, kvF32
 			}
 		}
@@ -4386,6 +4427,9 @@ func (d *Decoder) Release() {
 	d.dropPending()
 	d.fullLogits.release()
 	d.fullScratch.release()
+	if d.qwen35 != nil {
+		d.qwen35.release()
+	}
 	d.embedBatchHost = nil
 	for _, b := range d.all {
 		if b != nil {

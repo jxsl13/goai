@@ -77,6 +77,7 @@ type modelRecorders struct {
 	mamba       mambaRecorder
 	mamba2      mamba2Recorder
 	wkv         wkvRecorder
+	gatedDelta  gatedDeltaRecorder
 }
 
 func missingRecorderFeature(name, feature string) error {
@@ -85,7 +86,9 @@ func missingRecorderFeature(name, feature string) error {
 
 func (d *Decoder) modelRecorders(r recorder) (modelRecorders, error) {
 	var c modelRecorders
-	if !d.noRope && d.rotaryDim < d.dk {
+	// Qwen3.5 rotates separate q and k buffers, where the ordinary RoPE
+	// kernel already leaves channels past rotaryDim untouched.
+	if !d.noRope && d.rotaryDim < d.dk && d.qwen35 == nil {
 		if c.partial, _ = r.(partialRotaryRecorder); c.partial == nil {
 			return c, missingRecorderFeature(d.ops.name, "partial-rotary RoPE")
 		}
@@ -112,6 +115,11 @@ func (d *Decoder) modelRecorders(r recorder) (modelRecorders, error) {
 	if d.mamba2 {
 		if c.mamba2, _ = r.(mamba2Recorder); c.mamba2 == nil {
 			return c, missingRecorderFeature(d.ops.name, "Mamba-2 convolution and SSD step")
+		}
+	}
+	if d.qwen35 != nil {
+		if c.gatedDelta, _ = r.(gatedDeltaRecorder); c.gatedDelta == nil {
+			return c, missingRecorderFeature(d.ops.name, "gated delta step")
 		}
 	}
 	if d.rwkv {

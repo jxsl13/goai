@@ -5179,6 +5179,11 @@ func (r *Recorder) MHA(q, k, v, o *DeviceBuffer, sq, sk, dm, heads, kvHeads, dk,
 // fused-QKV view (§T613): after ONE combined QKV matmul the query part is a sub-range of
 // the wider qkv buffer. o still receives its sq×dm rows from offset 0.
 func (r *Recorder) MHAAt(q, k, v, o *DeviceBuffer, qOff, sq, sk, dm, heads, kvHeads, dk, causal, window int, scale float32) error {
+	// The float32 kernels hold one head's accumulators in a 128-entry
+	// per-thread array.
+	if dk < 1 || dk > 128 {
+		return fmt.Errorf("metal: Recorder mha supports head widths 1-128, got %d", dk)
+	}
 	if q.bytes != 4 || k.bytes != 4 || v.bytes != 4 || o.bytes != 4 {
 		return fmt.Errorf("metal: Recorder mha requires f32 q/k/v/o buffers, got %d/%d/%d/%d-byte elements", q.bytes, k.bytes, v.bytes, o.bytes)
 	}
