@@ -52,6 +52,7 @@ func TestQuantGraniteFromGGUF(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	checkQuantGGUFDispatch[*nlp.QuantLlama](t, rf)
 	qgguf, err := nlp.QuantGraniteFromGGUF(rf.Metadata, rf.Tensors)
 	if err != nil {
 		t.Fatalf("QuantGraniteFromGGUF: %v", err)

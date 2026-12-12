@@ -63,7 +63,7 @@ func TestMappedQuantLlamaMetal(t *testing.T) {
 		t.Skip("Metal unavailable")
 	}
 	raw := mappedLlamaFixture(t)
-	mapped, err := NewQuantMetalFromGGUF(raw, 64)
+	mapped, err := NewMetalFromGGUF(raw, 64)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,12 +147,26 @@ func TestMappedQuantLlamaMetal(t *testing.T) {
 	}
 }
 
+func TestDenseGGUFDispatchPreparesPortableModel(t *testing.T) {
+	raw := mappedLlamaFixture(t)
+	want := &Decoder{}
+	got, err := newDenseDecoderFromGGUF(raw, 24, "test", func(m *nlp.QuantLlama) (*Decoder, error) {
+		if m.Config.Ctx != 24 || m.TokEmb == nil || m.Blocks[0].RotaryInterleaved {
+			t.Fatal("dense GPU upload needs the requested capacity, decoded embeddings and split-half rotary weights")
+		}
+		return want, nil
+	})
+	if err != nil || got != want {
+		t.Fatalf("portable dispatch: got %p, %v", got, err)
+	}
+}
+
 func TestBatchedQuantLlamaMetal(t *testing.T) {
 	if !metal.Available() {
 		t.Skip("Metal unavailable")
 	}
 	raw := mappedLlamaFixture(t)
-	batch, err := NewBatchedQuantMetalFromGGUF(raw, 2, 64)
+	batch, err := NewBatchedMetalFromGGUF(raw, 2, 64)
 	if err != nil {
 		t.Fatal(err)
 	}

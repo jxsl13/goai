@@ -113,6 +113,7 @@ func TestQuantGemmaFromGGUF(t *testing.T) {
 		t.Fatalf("blk.0.attn_norm.weight stored as ggml type %d, want 0 (F32)", qt.GGType)
 	}
 
+	checkQuantGGUFDispatch[*nlp.QuantGemma](t, rf)
 	q, err := nlp.QuantGemmaFromGGUF(rf.Metadata, rf.Tensors)
 	if err != nil {
 		t.Fatal(err)

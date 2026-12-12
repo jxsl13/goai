@@ -175,6 +175,7 @@ func TestQuantQwen2FromGGUF(t *testing.T) {
 	if qt := rf.Tensors["blk.0.attn_q.bias"]; qt.GGType != 0 {
 		t.Fatalf("blk.0.attn_q.bias stored as ggml type %d, want 0 (F32)", qt.GGType)
 	}
+	checkQuantGGUFDispatch[*nlp.QuantLlama](t, rf)
 	q, err := nlp.QuantQwen2FromGGUF(rf.Metadata, rf.Tensors)
 	if err != nil {
 		t.Fatal(err)
@@ -200,6 +201,7 @@ func TestQuantQwen3FromGGUF(t *testing.T) {
 	if qt := rf.Tensors["blk.0.attn_q_norm.weight"]; qt.GGType != 0 {
 		t.Fatalf("blk.0.attn_q_norm.weight stored as ggml type %d, want 0 (F32)", qt.GGType)
 	}
+	checkQuantGGUFDispatch[*nlp.QuantLlama](t, rf)
 	q, err := nlp.QuantQwen3FromGGUF(rf.Metadata, rf.Tensors)
 	if err != nil {
 		t.Fatal(err)

@@ -100,14 +100,14 @@ func TestQuantDeepSeekV2MetalFromGGUF(t *testing.T) {
 				name    string
 				compact bool
 				storage kvStorage
-				open    func(*gguf.RawFileHandle, int) (*Decoder, error)
+				options []MetalGGUFOption
 			}{
-				{"Reconstructed", false, kvF32, NewQuantDeepSeekV2MetalFromGGUF},
-				{"Latent", true, kvF32, NewQuantDeepSeekV2LatentMetalFromGGUF},
-				{"LatentF16", true, kvF16, NewQuantDeepSeekV2F16LatentMetalFromGGUF},
+				{"Reconstructed", false, kvF32, []MetalGGUFOption{WithFullMetalGGUFKV()}},
+				{"Latent", true, kvF32, []MetalGGUFOption{WithFloatLatentMetalGGUFKV()}},
+				{"LatentF16", true, kvF16, nil},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
-					decoder, err := tc.open(raw, 16)
+					decoder, err := NewMetalFromGGUF(raw, 16, tc.options...)
 					if err != nil {
 						t.Fatal(err)
 					}

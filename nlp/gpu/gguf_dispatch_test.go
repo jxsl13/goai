@@ -1,0 +1,89 @@
+package gpu
+
+import (
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/format/gguf"
+)
+
+func TestGGUFDispatchUnknownArchitecture(t *testing.T) {
+	raw := &gguf.RawFileHandle{RawFile: &gguf.RawFile{Metadata: map[string]any{"general.architecture": "unrecognized"}}}
+	for _, tc := range []struct {
+		backend  backend.Name
+		load     func(*gguf.RawFileHandle, int) (*Decoder, error)
+		families []string
+	}{
+		{backend.Metal, func(r *gguf.RawFileHandle, n int) (*Decoder, error) { return NewMetalFromGGUF(r, n) },
+			[]string{"deepseek2", "llama", "mixtral", "qwen2moe", "qwen35", "qwen35moe", "qwen3moe"}},
+		{backend.CUDA, NewCUDAFromGGUF, []string{"granite", "llama", "phi3", "qwen2", "qwen3"}},
+		{backend.Vulkan, NewVulkanFromGGUF, []string{"granite", "llama", "phi3", "qwen2", "qwen3"}},
+	} {
+		t.Run(string(tc.backend), func(t *testing.T) {
+			if _, err := tc.load(raw, 0); err == nil || !strings.Contains(err.Error(), `architecture "unrecognized"`) ||
+				!strings.HasSuffix(err.Error(), strings.Join(tc.families, ", ")) {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		})
+	}
+}
+
+func TestGPUFromGGUFConstructorsAreDispatched(t *testing.T) {
+	files, err := os.ReadDir(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	registered := map[string]bool{}
+	declared := map[string]bool{}
+	for _, file := range files {
+		name := file.Name()
+		if file.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(token.NewFileSet(), name, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, decl := range f.Decls {
+			switch d := decl.(type) {
+			case *ast.FuncDecl:
+				name := d.Name.Name
+				if d.Recv == nil && strings.HasPrefix(name, "New") && strings.HasSuffix(name, "FromGGUF") {
+					declared[name] = true
+				}
+			case *ast.GenDecl:
+				if name != "gguf_dispatch.go" || d.Tok != token.VAR {
+					continue
+				}
+				for _, spec := range d.Specs {
+					v := spec.(*ast.ValueSpec)
+					key := v.Names[0].Name
+					if key != "metalGGUFDecoders" && key != "batchedMetalGGUFDecoders" && key != "denseGPUDecoders" {
+						continue
+					}
+					for _, value := range v.Values {
+						ast.Inspect(value, func(node ast.Node) bool {
+							if id, ok := node.(*ast.Ident); ok {
+								registered[id.Name] = true
+							}
+							return true
+						})
+					}
+				}
+			}
+		}
+	}
+	for _, entry := range []string{"NewMetalFromGGUF", "NewBatchedMetalFromGGUF", "NewCUDAFromGGUF", "NewVulkanFromGGUF"} {
+		delete(declared, entry)
+	}
+	for name := range declared {
+		if !registered[name] {
+			t.Errorf("%s is missing from the GGUF dispatch tables", name)
+		}
+	}
+}

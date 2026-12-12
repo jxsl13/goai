@@ -1,0 +1,133 @@
+package gpu
+
+import (
+	"fmt"
+
+	"github.com/jxsl13/goai/backend/gpudecode"
+	"github.com/jxsl13/goai/format/gguf"
+	"github.com/jxsl13/goai/internal/ggufdispatch"
+	"github.com/jxsl13/goai/nlp"
+)
+
+type ggufDecoder func(*gguf.RawFileHandle, int) (*Decoder, error)
+
+type metalGGUFDecoder struct {
+	defaultCache     ggufDecoder
+	fullCache        ggufDecoder
+	floatLatentCache ggufDecoder
+}
+
+// MetalGGUFOption configures a model loaded by [NewMetalFromGGUF].
+type MetalGGUFOption func(*metalGGUFConfig)
+
+type metalGGUFConfig struct {
+	selectCache func(metalGGUFDecoder) ggufDecoder
+}
+
+// WithFullMetalGGUFKV selects DeepSeek-V2's reconstructed float32 KV cache.
+func WithFullMetalGGUFKV() MetalGGUFOption {
+	return func(c *metalGGUFConfig) {
+		c.selectCache = func(d metalGGUFDecoder) ggufDecoder { return d.fullCache }
+	}
+}
+
+// WithFloatLatentMetalGGUFKV selects DeepSeek-V2's shared float32 latent cache.
+func WithFloatLatentMetalGGUFKV() MetalGGUFOption {
+	return func(c *metalGGUFConfig) {
+		c.selectCache = func(d metalGGUFDecoder) ggufDecoder { return d.floatLatentCache }
+	}
+}
+
+// NewMetalFromGGUF selects a quantized Metal decoder by architecture.
+// It uses a binary16 latent cache for DeepSeek-V2 by default.
+// Keep raw open until Decoder.Release.
+func NewMetalFromGGUF(raw *gguf.RawFileHandle, contextLimit int, opts ...MetalGGUFOption) (*Decoder, error) {
+	entry, err := ggufdispatch.Select(raw, "nlp/gpu(metal)", metalGGUFDecoders)
+	if err != nil {
+		return nil, err
+	}
+	var cfg metalGGUFConfig
+	for _, opt := range opts {
+		opt(&cfg)
+	}
+	load := entry.defaultCache
+	if cfg.selectCache != nil {
+		load = cfg.selectCache(entry)
+		if load == nil {
+			return nil, fmt.Errorf("nlp/gpu(metal): KV cache option is only supported for DeepSeek-V2")
+		}
+	}
+	return load(raw, contextLimit)
+}
+
+var metalGGUFDecoders = func() map[string]metalGGUFDecoder {
+	qwen := metalGGUFDecoder{defaultCache: func(raw *gguf.RawFileHandle, limit int) (*Decoder, error) {
+		return NewQuantQwen35MetalFromGGUF(raw, limit)
+	}}
+	return map[string]metalGGUFDecoder{
+		"llama":     {defaultCache: NewQuantMetalFromGGUF},
+		"mixtral":   {defaultCache: NewQuantMixtralMetalFromGGUF},
+		"qwen2moe":  {defaultCache: NewQuantQwen2MoEMetalFromGGUF},
+		"qwen3moe":  {defaultCache: NewQuantQwen3MoEMetalFromGGUF},
+		"qwen35":    qwen,
+		"qwen35moe": qwen,
+		"deepseek2": {
+			defaultCache:     NewQuantDeepSeekV2F16LatentMetalFromGGUF,
+			fullCache:        NewQuantDeepSeekV2MetalFromGGUF,
+			floatLatentCache: NewQuantDeepSeekV2LatentMetalFromGGUF,
+		},
+	}
+}()
+
+// NewBatchedMetalFromGGUF selects a batched Metal decoder by architecture.
+// Keep raw open until the decoder has been closed.
+func NewBatchedMetalFromGGUF(raw *gguf.RawFileHandle, maxSequences, contextLimit int) (gpudecode.BatchedLlama, error) {
+	load, err := ggufdispatch.Select(raw, "nlp/gpu(metal batched)", batchedMetalGGUFDecoders)
+	if err != nil {
+		return nil, err
+	}
+	return load(raw, maxSequences, contextLimit)
+}
+
+var batchedMetalGGUFDecoders = map[string]func(*gguf.RawFileHandle, int, int) (gpudecode.BatchedLlama, error){
+	"llama": NewBatchedQuantMetalFromGGUF,
+}
+
+// NewCUDAFromGGUF selects a quantized CUDA decoder for a Llama-style GGUF.
+// Keep raw open until Decoder.Release.
+func NewCUDAFromGGUF(raw *gguf.RawFileHandle, contextLimit int) (*Decoder, error) {
+	return newDenseDecoderFromGGUF(raw, contextLimit, "nlp/gpu(cuda)", NewQuantCUDA)
+}
+
+// NewVulkanFromGGUF selects a quantized Vulkan decoder for a Llama-style GGUF.
+// Keep raw open until Decoder.Release.
+func NewVulkanFromGGUF(raw *gguf.RawFileHandle, contextLimit int) (*Decoder, error) {
+	return newDenseDecoderFromGGUF(raw, contextLimit, "nlp/gpu(vulkan)", NewQuantVulkan)
+}
+
+var denseGPUDecoders = map[string]func(map[string]any, map[string]gguf.QuantTensor) (*nlp.QuantLlama, error){
+	"granite": nlp.QuantGraniteFromGGUF,
+	"llama":   nlp.QuantLlamaFromGGUF,
+	"phi3":    nlp.QuantPhi3FromGGUF,
+	"qwen2":   nlp.QuantQwen2FromGGUF,
+	"qwen3":   nlp.QuantQwen3FromGGUF,
+}
+
+func newDenseDecoderFromGGUF(raw *gguf.RawFileHandle, contextLimit int, target string, newDecoder func(*nlp.QuantLlama) (*Decoder, error)) (*Decoder, error) {
+	load, err := ggufdispatch.Select(raw, target, denseGPUDecoders)
+	if err != nil {
+		return nil, err
+	}
+	dense, err := load(raw.Metadata, raw.Tensors)
+	if err != nil {
+		return nil, err
+	}
+	defer dense.Close()
+	if contextLimit < 0 || contextLimit > dense.Config.Ctx {
+		return nil, fmt.Errorf("%s: context limit %d outside [0,%d]", target, contextLimit, dense.Config.Ctx)
+	}
+	if contextLimit > 0 {
+		dense.Config.Ctx = contextLimit
+	}
+	return newDecoder(dense)
+}

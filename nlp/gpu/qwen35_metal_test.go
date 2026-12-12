@@ -47,7 +47,7 @@ func testQuantQwen35Metal(t *testing.T, fixture func(testing.TB) string) {
 			tokens = append(tokens, (i*13+1)%ref.Config.Vocab)
 		}
 	}
-	dec, err := NewQuantQwen35MetalFromGGUF(raw, max(32, len(tokens)))
+	dec, err := NewMetalFromGGUF(raw, max(32, len(tokens)))
 	if err != nil {
 		t.Fatal(err)
 	}
