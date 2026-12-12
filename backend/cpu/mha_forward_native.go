@@ -6,6 +6,9 @@ import (
 	"github.com/jxsl13/goai/internal/simd"
 )
 
+const mhaAMXF32MinSeq = 128
+
+var mhaForwardF32AMX func(q, k, v, out []float32, geo mhaGeo) bool
 var mhaForwardF64AMX func(q, k, v, out []float64, geo mhaGeo) bool
 var mhaBackwardF32AMX func(q, k, v, g, dq, dk, dv []float32, geo mhaGeo) bool
 var mhaBackwardF64AMX func(q, k, v, g, dq, dk, dv []float64, geo mhaGeo) bool

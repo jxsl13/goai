@@ -131,6 +131,7 @@ func mhaForwardCPU(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attr
 		qf, kf, vf, dst := qc.Storage().F32(), kc.Storage().F32(), vc.Storage().F32(), out.Storage().F32()
 		if !singleKeyDecodeF32(qf, kf, vf, dst, geo) && !groupedDecodeF32(qf, kf, vf, dst, geo, pack) &&
 			(decode == nil || !decode(qf, kf, vf, dst, geo)) &&
+			(sq < mhaAMXF32MinSeq || mhaForwardF32AMX == nil || !mhaForwardF32AMX(qf, kf, vf, dst, geo)) &&
 			!mhaForwardF32Native(qf, kf, vf, dst, geo) {
 			mhaFwd(qf, kf, vf, dst, geo)
 		}

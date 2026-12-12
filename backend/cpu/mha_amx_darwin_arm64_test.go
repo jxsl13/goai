@@ -8,6 +8,53 @@ import (
 	"testing"
 )
 
+func TestFloat32AMXAttentionMatchesNEONBits(t *testing.T) {
+	if mhaForwardF32AMX == nil {
+		t.Skip("physical M2 AMX is unavailable")
+	}
+	rng := rand.New(rand.NewPCG(1734, 1770))
+	input := func(size int) []float32 {
+		values := make([]float32, size)
+		for i := range values {
+			values[i] = rng.Float32() - 0.5
+		}
+		values[0] = math.Float32frombits(0x80000000)
+		values[1] = math.SmallestNonzeroFloat32
+		return values
+	}
+	for _, shape := range []struct {
+		name   string
+		sq, sk int
+		causal bool
+	}{
+		{"short causal", 128, 128, true},
+		{"causal suffix", 192, 224, true},
+		{"full attention", 256, 256, false},
+		{"long paired reference", 512, 512, true},
+	} {
+		t.Run(shape.name, func(t *testing.T) {
+			const heads, kvHeads, dim = 32, 4, 64
+			geo := mhaGeo{sq: shape.sq, sk: shape.sk, dk: dim, dm: heads * dim,
+				kvDM: kvHeads * dim, heads: heads, rep: heads / kvHeads,
+				off: shape.sk - shape.sq, causal: shape.causal, scale: 0.125}
+			q, k, v := input(geo.sq*geo.dm), input(geo.sk*geo.kvDM), input(geo.sk*geo.kvDM)
+			want, got := make([]float32, len(q)), make([]float32, len(q))
+			if !mhaForwardF32Native(q, k, v, want, geo) || !mhaForwardF32AMX(q, k, v, got, geo) {
+				t.Fatal("expected both native attention paths")
+			}
+			for i, value := range want {
+				if math.Float32bits(got[i]) != math.Float32bits(value) {
+					t.Fatalf("output %d: got %08x, want %08x", i, math.Float32bits(got[i]), math.Float32bits(value))
+				}
+			}
+			v[0] = math.Float32frombits(0x7f800001)
+			if mhaForwardF32AMX(q, k, v, got, geo) {
+				t.Fatal("accepted non-finite value input")
+			}
+		})
+	}
+}
+
 func TestFloat64AMXAttentionMatchesScalar(t *testing.T) {
 	if mhaForwardF64AMX == nil {
 		t.Skip("physical M2 AMX is unavailable")
