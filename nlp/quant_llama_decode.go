@@ -127,6 +127,8 @@ func (m *QuantLlama) decodeStep(ctx *backend.Context, cache *LlamaCache, token, 
 		return nil, fmt.Errorf("nlp: position %d outside context %d", pos, m.Config.Ctx)
 	}
 	cfg := m.Config
+	reuseResidual := ctx != nil && ctx.Backend != nil && ctx.Backend.Name() == backend.CPUQ8K &&
+		ctx.Recorder == nil && !ctx.HasOpBackendOverrides()
 	kv := cfg.kvHeads()
 	x, err := m.embedOne(token)
 	if err != nil {
@@ -182,7 +184,7 @@ func (m *QuantLlama) decodeStep(ctx *backend.Context, cache *LlamaCache, token, 
 		if o, err = scaleScalar(ctx, o, cfg.ResidualMult); err != nil {
 			return nil, err
 		}
-		if x, err = exec2(ctx, backend.OpAdd, nil, x, o); err != nil {
+		if x, err = addQuantDecodeResidual(ctx, x, o, reuseResidual); err != nil {
 			return nil, err
 		}
 		xf, err := b.FFNNorm.Forward(ctx, x)
@@ -196,7 +198,7 @@ func (m *QuantLlama) decodeStep(ctx *backend.Context, cache *LlamaCache, token, 
 		if ff, err = scaleScalar(ctx, ff, cfg.ResidualMult); err != nil {
 			return nil, err
 		}
-		if x, err = exec2(ctx, backend.OpAdd, nil, x, ff); err != nil {
+		if x, err = addQuantDecodeResidual(ctx, x, ff, reuseResidual); err != nil {
 			return nil, err
 		}
 	}
@@ -208,6 +210,17 @@ func (m *QuantLlama) decodeStep(ctx *backend.Context, cache *LlamaCache, token, 
 		return nil, err
 	}
 	return divLogits(ctx, logits, cfg.LogitsScale)
+}
+
+// Eager CPUQ8K decode owns the copied embedding row and can reuse it for
+// both residual updates. Recorded and routed contexts keep separate outputs.
+func addQuantDecodeResidual(ctx *backend.Context, residual, update *tensor.Tensor, reuse bool) (*tensor.Tensor, error) {
+	if reuse && residual.Dtype() == tensor.F32 && residual.Device().Kind() == tensor.KindCPU &&
+		residual.IsContiguous() && residual.Offset() == 0 && residual.Shape().Equal(update.Shape()) {
+		err := backend.ExecuteInto(ctx, backend.OpAdd, []*tensor.Tensor{residual, update}, []*tensor.Tensor{residual}, nil)
+		return residual, err
+	}
+	return exec2(ctx, backend.OpAdd, nil, residual, update)
 }
 
 // prefillLastLogits projects only the last hidden row in one causal pass.
