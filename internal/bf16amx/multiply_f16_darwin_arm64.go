@@ -92,18 +92,28 @@ func PackedF16Group(input []float32, m, k int, parallel func(int, int, func(int,
 	for first := 0; first < m; first += block {
 		rows := min(block, m-first)
 		x := input[first*k:]
-		for row := 0; row < rows; row += size {
-			valid := min(size, rows-row)
-			if valid < size {
-				clear(a[row*k:][:size*k])
-			}
-			for c := 0; c < valid; c += group {
-				source := x[(row+c)*k:]
-				if valid-c < group {
-					source = lastGroup
+		rowTiles := (rows + size - 1) / size
+		packRows := func(lo, hi int) {
+			for tile := lo; tile < hi; tile++ {
+				row := tile * size
+				valid := min(size, rows-row)
+				if valid < size {
+					clear(a[row*k:][:size*k])
 				}
-				packF16Four(&a[row*k+c], &source[0], k)
+				for c := 0; c < valid; c += group {
+					source := x[(row+c)*k:]
+					if valid-c < group {
+						source = lastGroup
+					}
+					packF16Four(&a[row*k+c], &source[0], k)
+				}
 			}
+		}
+		// Each writer owns a complete activation tile, including any padding.
+		if rowTiles >= 4 {
+			parallel(rowTiles, size*k, packRows)
+		} else {
+			packRows(0, rowTiles)
 		}
 
 		parallel(tiles, rows*k*size, func(lo, hi int) {
