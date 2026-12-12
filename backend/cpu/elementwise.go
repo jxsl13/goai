@@ -261,10 +261,18 @@ func binarySameShapeInto(out, a, b *tensor.Tensor, f64 func(dst, a, b []float64)
 	switch a.Dtype() {
 	case tensor.F64:
 		da, db, do := ac.Storage().F64(), bc.Storage().F64(), out.Storage().F64()
-		parallel(n, func(lo, hi int) { f64(do[lo:hi], da[lo:hi], db[lo:hi]) })
+		if n < parThreshold {
+			f64(do[:n], da[:n], db[:n])
+		} else {
+			parallel(n, func(lo, hi int) { f64(do[lo:hi], da[lo:hi], db[lo:hi]) })
+		}
 	case tensor.F32:
 		da, db, do := ac.Storage().F32(), bc.Storage().F32(), out.Storage().F32()
-		parallel(n, func(lo, hi int) { f32(do[lo:hi], da[lo:hi], db[lo:hi]) })
+		if n < parThreshold {
+			f32(do[:n], da[:n], db[:n])
+		} else {
+			parallel(n, func(lo, hi int) { f32(do[lo:hi], da[lo:hi], db[lo:hi]) })
+		}
 	default:
 		return fmt.Errorf("cpu: unsupported dtype %v", a.Dtype())
 	}

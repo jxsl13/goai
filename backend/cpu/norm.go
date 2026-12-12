@@ -208,25 +208,32 @@ func rmsNormFwd[T normFloat](x, gamma, out []T, rows, d int, eps float64) {
 // F32 normalize path cannot enlarge or branch the F64 instantiation.
 func rmsNormFwdF32Fast(x, gamma, out []float32, rows, d int, eps float64) {
 	gamma = gamma[:d:d]
+	if rows == 1 {
+		rmsNormRowF32Fast(x[:d], gamma, out[:d], eps)
+		return
+	}
 	parallelWork(rows, 3*d, func(lo, hi int) {
 		for r := lo; r < hi; r++ {
 			base := r * d
-			row, dst := x[base:][:d], out[base:][:d]
-			ms, ok := normSumSqF32Exact(row)
-			if !ok {
-				ms = sumSqF32(row)
-			}
-			inv := 1 / math.Sqrt(ms/float64(d)+eps)
-			if normF32ForwardFast {
-				rmsNormNormalizeF32(row, gamma, dst, float32(inv))
-				continue
-			}
-			start := rmsNormNormalizeExactPrefix(row, gamma, dst, inv)
-			for j := start; j < d; j++ {
-				dst[j] = float32(float64(row[j]) * inv * float64(gamma[j]))
-			}
+			rmsNormRowF32Fast(x[base:][:d], gamma, out[base:][:d], eps)
 		}
 	})
+}
+
+func rmsNormRowF32Fast(row, gamma, dst []float32, eps float64) {
+	ms, ok := normSumSqF32Exact(row)
+	if !ok {
+		ms = sumSqF32(row)
+	}
+	inv := 1 / math.Sqrt(ms/float64(len(row))+eps)
+	if normF32ForwardFast {
+		rmsNormNormalizeF32(row, gamma, dst, float32(inv))
+		return
+	}
+	start := rmsNormNormalizeExactPrefix(row, gamma, dst, inv)
+	for j := start; j < len(row); j++ {
+		dst[j] = float32(float64(row[j]) * inv * float64(gamma[j]))
+	}
 }
 
 func layerNormKernelCPU(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs) ([]*tensor.Tensor, error) {
