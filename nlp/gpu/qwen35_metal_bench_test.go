@@ -1,0 +1,129 @@
+//go:build darwin && cgo
+
+package gpu
+
+import (
+	"fmt"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/jxsl13/goai/backend/metal"
+	"github.com/jxsl13/goai/format/gguf"
+	"github.com/jxsl13/goai/nlp"
+)
+
+func BenchmarkQuantQwen35Metal(b *testing.B) {
+	path := os.Getenv("GOAI_BENCH_QWEN35_GGUF")
+	if path == "" {
+		b.Skip("set GOAI_BENCH_QWEN35_GGUF to a Qwen3.5 GGUF")
+	}
+	raw, err := gguf.OpenRawModel(path)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer raw.Close()
+	model, err := nlp.QuantQwen35FromGGUF(raw.Metadata, raw.Tensors)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer model.Close()
+
+	const probeBytes = 1e9
+	seconds := metal.ProbeReadBandwidth(probeBytes, 5)
+	if seconds <= 0 {
+		b.Fatal("Metal read-bandwidth probe failed")
+	}
+	probeGB := probeBytes / seconds / 1e9
+	tokenizer, err := nlp.BPEFromGGUF(raw.Metadata)
+	if err != nil {
+		b.Fatal(err)
+	}
+	source, err := os.ReadFile("decoder.go")
+	if err != nil {
+		b.Fatal(err)
+	}
+	tokens := tokenizer.Encode("Review this Go GPU decoder for correctness and performance. Explain the most important findings.\n\n" + string(source))
+
+	const promptRows, generated = 512, 64
+	d, err := NewQuantQwen35MetalFromGGUF(raw, 8192+promptRows+generated)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer d.Release()
+	kvBytes := 4
+	switch d.kvStorage {
+	case kvF16:
+		kvBytes = 2
+	case kvF32:
+	default:
+		b.Fatal("benchmark traffic accounting requires FP16 or FP32 KV")
+	}
+	sampler := nlp.Greedy()
+	for _, contextRows := range []int{0, 2048, 8192} {
+		b.Run(fmt.Sprintf("ctx%d", contextRows), func(b *testing.B) {
+			rows := contextRows + promptRows
+			if rows+generated > d.maxLen || rows > len(tokens) {
+				b.Fatal("checkpoint context or coding fixture is too short")
+			}
+			traffic := qwen35DecodeTraffic(model, rows, generated, kvBytes)
+			var prefill, decode time.Duration
+			b.ResetTimer()
+			for range b.N {
+				b.StopTimer()
+				for start := 0; start < contextRows; start += promptRows {
+					if err := d.runPrefill(tokens[start:start+promptRows], start, true, true, nil); err != nil {
+						b.Fatal(err)
+					}
+				}
+				b.StartTimer()
+				start := time.Now()
+				var first time.Time
+				out, err := d.generate(tokens[:rows], contextRows, generated, sampler, func() {
+					first = time.Now()
+				})
+				finish := time.Now()
+				if err != nil {
+					b.Fatal(err)
+				}
+				if len(out) != rows+generated {
+					b.Fatalf("generated %d tokens, want %d", len(out)-rows, generated)
+				}
+				prefill += first.Sub(start)
+				decode += finish.Sub(first)
+			}
+			n := float64(b.N)
+			b.ReportMetric(0, "ns/op")
+			b.ReportMetric(n*promptRows/prefill.Seconds(), "pp512_tok/s")
+			b.ReportMetric(n*generated/decode.Seconds(), "tg64_tok/s")
+			b.ReportMetric(traffic/generated, "B/token")
+			gb := traffic * n / decode.Seconds() / 1e9
+			b.ReportMetric(gb, "GB/s")
+			b.ReportMetric(probeGB, "probe_GB/s")
+			b.ReportMetric(100*gb/probeGB, "%probe")
+		})
+	}
+}
+
+// Logical decode traffic counts packed projections, recurrent state reads
+// and writes, and visible KV reads. It excludes the token embedding and
+// temporary buffers, and accounts for the skipped final output projection.
+func qwen35DecodeTraffic(m *nlp.QuantQwen35, position, steps, kvBytes int) float64 {
+	c := m.Config
+	var weights, state, kvPerRow int64
+	for _, layer := range m.Layers {
+		f := layer.FFN
+		weights += int64(len(f.Gate.Weight) + len(f.Up.Weight) + len(f.Down.Weight))
+		if a := layer.Attn; a != nil {
+			weights += int64(len(a.Wq.Weight) + len(a.Wk.Weight) + len(a.Wv.Weight) + len(a.Wo.Weight))
+			kvPerRow += int64(2 * c.KVHeads * c.HeadDim * kvBytes)
+		} else if d := layer.DeltaNet; d != nil {
+			weights += int64(len(d.QKV.Weight) + len(d.Gate.Weight) + len(d.Beta.Weight) + len(d.Alpha.Weight) + len(d.Out.Weight))
+			convDim := (2*c.KeyHeads + c.ValueHeads) * c.StateDim
+			state += int64(2 * 4 * (c.ValueHeads*c.StateDim*c.StateDim + (c.ConvKernel-1)*convDim))
+		}
+	}
+	n := int64(steps)
+	visibleRows := n*int64(position+1) + n*(n-1)/2
+	return float64(n*(weights+state) + (n-1)*int64(len(m.Out.Weight)) + visibleRows*kvPerRow)
+}

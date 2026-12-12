@@ -212,6 +212,24 @@ func generate(model *nlp.Llama, prompt []int) ([]int, error) {
 
 To update an application that imported `github.com/jxsl13/goai/llamagpu`, change its import to `github.com/jxsl13/goai/nlp/gpu`. To select Metal explicitly, use `gpu.NewMetal`, `gpu.NewGPTMetal`, or `gpu.NewQuantMetal`. For batched CUDA decoding, `gpu.NewBatchedDecoderF16` returns a `gpudecode.BatchedLlama`. The caller owns the device buffer returned by its `Logits` method and releases it with `Free`.
 
+### Qwen3.5 Metal throughput
+
+On macOS, point the opt-in benchmark at a Qwen3.5 GGUF. Run it on a quiet
+machine and keep the read probe and generation in the same process.
+
+```sh
+export GOAI_BENCH_QWEN35_GGUF=/path/to/Qwen3.5-9B-Q4_K_M.gguf
+go test ./nlp/gpu -run '^$' -bench '^BenchmarkQuantQwen35Metal$' -benchtime=1x
+llama-bench -m "$GOAI_BENCH_QWEN35_GGUF" -fa 1 -p 512 -n 64
+```
+
+The benchmark times a 512-token coding prompt and 64 generated tokens with
+0, 2,048, and 8,192 cached tokens before the prompt. It reports logical
+decode traffic in bytes per token, achieved GB/s, and a percentage of the
+1 GB streaming-read probe. Alternate GoAI and llama.cpp runs in the same
+session for comparisons. The llama.cpp command reports its own prompt
+processing and token generation tests.
+
 ### Native CPU matrix multiplication
 
 Build with `CGO_ENABLED=1` and `-tags blas` to enable float32 and float64 matrix products through Apple Accelerate on macOS or OpenBLAS on Linux. On Linux, install the OpenBLAS development package and make its `openblas.pc` available to `pkg-config`. Importing the root GoAI package registers the provider. Select it when constructing a context.
