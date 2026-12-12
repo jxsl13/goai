@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -28,12 +29,27 @@ var Qwen35Fixture = struct {
 // temporary file and returns its path.
 func WriteQwen35GGUF(t testing.TB) string {
 	t.Helper()
+	return writeQwen35GGUF(t, EncodeQwen35GGUF)
+}
+
+// WriteQwen38GGUF uses the 27B checkpoint's three value heads per key head and
+// the same 128-wide recurrent and 256-wide attention heads. Both layouts encode
+// the same weights so tests can compare split and packed projections.
+func WriteQwen38GGUF(t testing.TB, packed bool) string {
+	t.Helper()
+	return writeQwen35GGUF(t, func(w io.Writer) error {
+		return encodeQwen35GGUF(w, 2, 6, packed)
+	})
+}
+
+func writeQwen35GGUF(t testing.TB, encode func(io.Writer) error) string {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "qwen35.gguf")
 	f, err := os.Create(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeErr := EncodeQwen35GGUF(f)
+	writeErr := encode(f)
 	if err := f.Close(); writeErr != nil || err != nil {
 		t.Fatalf("write qwen35 GGUF: %v, close: %v", writeErr, err)
 	}
@@ -45,7 +61,12 @@ func WriteQwen35GGUF(t testing.TB) string {
 // Every tensor has a distinct non-trivial value pattern, so swapped or
 // misread tensors change the logits.
 func EncodeQwen35GGUF(w io.Writer) error {
+	return encodeQwen35GGUF(w, Qwen35Fixture.KeyHeads, Qwen35Fixture.ValueHeads, false)
+}
+
+func encodeQwen35GGUF(w io.Writer, keyHeads, valueHeads int, packed bool) error {
 	c := Qwen35Fixture
+	c.KeyHeads, c.ValueHeads = keyHeads, valueHeads
 	keyDim, valueDim := c.KeyHeads*c.StateDim, c.ValueHeads*c.StateDim
 	convDim := 2*keyDim + valueDim
 	seed := 0.0
@@ -65,6 +86,13 @@ func EncodeQwen35GGUF(w io.Writer) error {
 		"token_embd.weight":  fill(0.5, 0, c.Vocab, c.Dim),
 		"output_norm.weight": fill(0.2, 1, c.Dim),
 		"output.weight":      fill(0.3, 0, c.Vocab, c.Dim),
+	}
+	pack := func(name, first, second string) {
+		a, b := ts[first], ts[second]
+		data := slices.Concat(a.Storage().F32(), b.Storage().F32())
+		ts[name] = tensor.FromFloat32(tensor.Shape{a.Shape()[0] + b.Shape()[0], c.Dim}, data)
+		delete(ts, first)
+		delete(ts, second)
 	}
 	for l := range c.Layers {
 		p := fmt.Sprintf("blk.%d.", l)
@@ -86,6 +114,10 @@ func EncodeQwen35GGUF(w io.Writer) error {
 		ts[p+"attn_gate.weight"] = fill(0.25, 0, valueDim, c.Dim)
 		ts[p+"ssm_beta.weight"] = fill(0.3, 0, c.ValueHeads, c.Dim)
 		ts[p+"ssm_alpha.weight"] = fill(0.3, 0, c.ValueHeads, c.Dim)
+		if packed {
+			pack(p+"attn_qkv_gate.weight", p+"attn_qkv.weight", p+"attn_gate.weight")
+			pack(p+"ssm_beta_alpha.weight", p+"ssm_beta.weight", p+"ssm_alpha.weight")
+		}
 		ts[p+"ssm_out.weight"] = fill(0.15, 0, c.Dim, valueDim)
 		ts[p+"ssm_conv1d.weight"] = fill(0.4, 0, convDim, c.ConvKernel)
 		ts[p+"ssm_dt.bias"] = fill(0.5, 0.2, c.ValueHeads)

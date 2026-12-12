@@ -14,15 +14,15 @@ import (
 // gatedDeltaRecorder records the Gated DeltaNet stages used by Qwen3.5
 // recurrent layers over consecutive tokens. Heads are 128 wide.
 type gatedDeltaRecorder interface {
-	PrepareGatedDelta128(qkv, betaAlpha, filters, history, timeBias, rate, q, k, v, decay, beta buffer, tokens, keyHeads, valueHeads, taps int) error
+	PrepareGatedDelta128(qkv, betaAlpha, filters, history, timeBias, rate, q, k, v, decay, beta buffer, tokens, keyHeads, valueHeads, taps, qkvStride int) error
 	GatedDelta128(q, k, v, decay, beta, state, out buffer, tokens, keyHeads, valueHeads int) error
-	GatedDeltaOutputSiLU128(input, gate, gain, out buffer, tokens, heads int, eps float32) error
+	GatedDeltaOutputSiLU128(input, gate, gain, out buffer, tokens, heads, gateStride, gateOffset int, eps float32) error
 }
 
 // qwen35Scratch holds the Qwen3.5-specific activations of a batch of rows.
 type qwen35Scratch struct {
 	qg, gate                  buffer // attention: query|gate projection [2·qDim], gate [qDim]
-	qkv, z, betaAlpha         buffer // delta net projections [convDim], [valueDim], [2·valueHeads]
+	qkv, z, betaAlpha         buffer // delta net projections; packed QKV may include z
 	q, k, v, decay, beta, out buffer // prepared delta net inputs and the gated output
 }
 
@@ -75,6 +75,9 @@ func (s *qwen35Decoder) scratch(newBuffer func([]float32) (buffer, error), rows 
 	}
 	var out qwen35Scratch
 	for i, f := range out.fields() {
+		if s.widths[i] == 0 {
+			continue
+		}
 		b, err := s.wide[i].ensure(newBuffer, rows*s.widths[i])
 		if err != nil {
 			return qwen35Scratch{}, err
@@ -92,7 +95,7 @@ func (s *qwen35Decoder) release() {
 
 // deltaNetBlock is one Gated DeltaNet layer's weights and recurrent state.
 type deltaNetBlock struct {
-	qkv, z, betaAlpha, out linear
+	qkv, z, betaAlpha, out linear    // qkv includes the gate when z is nil
 	filters                buffer    // [taps, convDim], oldest tap first
 	timeBias, rate, norm   buffer    // [valueHeads], [valueHeads] = -exp(A_log), [128]
 	history                [2]buffer // ping-pong conv windows [taps-1, convDim]
@@ -294,6 +297,7 @@ func newQwen35Decoder(m *nlp.QuantQwen35, ctx int, ops backendOps) (*Decoder, er
 	}
 
 	convDim, valueDim := 2*c.KeyHeads*c.StateDim+c.ValueHeads*c.StateDim, c.ValueHeads*c.StateDim
+	var qkvWidth, zWidth int
 	for l, layer := range m.Layers {
 		gb := block{gAttn: mk(layer.AttnNorm).b, gFFN: mk(layer.PostNorm).b}
 		gb.wG, gb.wU, gb.wD = qlin(layer.FFN.Gate), qlin(layer.FFN.Up), qlin(layer.FFN.Down)
@@ -310,9 +314,21 @@ func newQwen35Decoder(m *nlp.QuantQwen35, ctx int, ops backendOps) (*Decoder, er
 				}
 			}
 			gb.dnet = &deltaNetBlock{
-				qkv: qlin(dn.QKV), z: qlin(dn.Gate), betaAlpha: concat(dn.Beta, dn.Alpha), out: qlin(dn.Out),
+				out:     qlin(dn.Out),
 				filters: mk(filters).b, timeBias: mk(dn.DtBias).b, rate: mk(dn.A).b, norm: mk(dn.Norm).b,
 				state: mk(make([]float32, c.ValueHeads*c.StateDim*c.StateDim)).b,
+			}
+			if dn.QKVGate != nil {
+				gb.dnet.qkv = qlin(dn.QKVGate)
+				qkvWidth = convDim + valueDim
+			} else {
+				gb.dnet.qkv, gb.dnet.z = qlin(dn.QKV), qlin(dn.Gate)
+				qkvWidth, zWidth = max(qkvWidth, convDim), valueDim
+			}
+			if dn.BetaAlpha != nil {
+				gb.dnet.betaAlpha = qlin(dn.BetaAlpha)
+			} else {
+				gb.dnet.betaAlpha = concat(dn.Beta, dn.Alpha)
 			}
 			for i := range gb.dnet.history {
 				gb.dnet.history[i] = mk(make([]float32, (c.ConvKernel-1)*convDim)).b
@@ -330,10 +346,12 @@ func newQwen35Decoder(m *nlp.QuantQwen35, ctx int, ops backendOps) (*Decoder, er
 	keyDim := c.KeyHeads * c.StateDim
 	q35 := &qwen35Decoder{
 		keyHeads: c.KeyHeads, valueHeads: c.ValueHeads, taps: c.ConvKernel,
-		widths: [11]int{2 * d.qDim, d.qDim, convDim, valueDim, 2 * c.ValueHeads, keyDim, keyDim, valueDim, c.ValueHeads, c.ValueHeads, valueDim},
+		widths: [11]int{2 * d.qDim, d.qDim, qkvWidth, zWidth, 2 * c.ValueHeads, keyDim, keyDim, valueDim, c.ValueHeads, c.ValueHeads, valueDim},
 	}
 	for i, f := range q35.step.fields() {
-		*f = mk(make([]float32, q35.widths[i])).b
+		if width := q35.widths[i]; width > 0 {
+			*f = mk(make([]float32, width)).b
+		}
 	}
 	d.qwen35 = q35
 	if err != nil {
@@ -384,15 +402,24 @@ func (d *Decoder) recordQwen35DeltaNet(r recorder, gd gatedDeltaRecorder, s qwen
 	// Window parity follows the position, so a decode step pre-encoded for
 	// pos+rows reads the window this call leaves.
 	read, write := n.history[pos%2], n.history[(pos+rows)%2]
+	z, qkvStride, gateStride, gateOffset := s.z, convDim, q.valueHeads*128, 0
 	e := firstErr(
 		d.recordAttnNorm(r, b, rows),
 		recordBarrier(r),
 		n.qkv.record(r, d.xn.b, s.qkv, rows),
-		n.z.record(r, d.xn.b, s.z, rows),
+	)
+	if n.z != nil {
+		e = firstErr(e, n.z.record(r, d.xn.b, s.z, rows))
+	} else {
+		// The gate is the trailing band of each packed projection row.
+		qkvStride += gateStride
+		z, gateStride, gateOffset = s.qkv, qkvStride, convDim
+	}
+	e = firstErr(e,
 		n.betaAlpha.record(r, d.xn.b, s.betaAlpha, rows),
 		recordBarrier(r),
 		gd.PrepareGatedDelta128(s.qkv, s.betaAlpha, n.filters, read, n.timeBias, n.rate,
-			s.q, s.k, s.v, s.decay, s.beta, rows, q.keyHeads, q.valueHeads, q.taps),
+			s.q, s.k, s.v, s.decay, s.beta, rows, q.keyHeads, q.valueHeads, q.taps, qkvStride),
 	)
 	// The next window is the last keep rows of [read, qkv]. An odd row count
 	// writes the other buffer, so the preparation can still read this one.
@@ -407,14 +434,17 @@ func (d *Decoder) recordQwen35DeltaNet(r recorder, gd gatedDeltaRecorder, s qwen
 	} else if fresh < keep {
 		e = firstErr(e, r.Blit(read, fresh*convDim, write, 0, (keep-fresh)*convDim))
 	}
-	if fresh > 0 {
-		e = firstErr(e, r.Blit(s.qkv, (rows-fresh)*convDim, write, (keep-fresh)*convDim, fresh*convDim))
+	src, dst := (rows-fresh)*qkvStride, (keep-fresh)*convDim
+	if fresh == 1 || qkvStride == convDim {
+		e = firstErr(e, r.Blit(s.qkv, src, write, dst, fresh*convDim))
+	} else {
+		e = firstErr(e, r.Copy2D(s.qkv, src, qkvStride, write, dst, convDim, fresh, convDim))
 	}
 	return firstErr(e,
 		recordBarrier(r),
 		gd.GatedDelta128(s.q, s.k, s.v, s.decay, s.beta, n.state, s.out, rows, q.keyHeads, q.valueHeads),
 		recordBarrier(r),
-		gd.GatedDeltaOutputSiLU128(s.out, s.z, n.norm, s.out, rows, q.valueHeads, d.eps),
+		gd.GatedDeltaOutputSiLU128(s.out, z, n.norm, s.out, rows, q.valueHeads, gateStride, gateOffset, d.eps),
 		recordBarrier(r),
 		n.out.recordAdd(r, s.out, d.mo.b, d.dx.b, rows, d.d),
 	)

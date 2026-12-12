@@ -1,6 +1,7 @@
 package nlp_test
 
 import (
+	"math"
 	"slices"
 	"testing"
 
@@ -8,6 +9,41 @@ import (
 	"github.com/jxsl13/goai/internal/testutil"
 	"github.com/jxsl13/goai/nlp"
 )
+
+func TestQuantQwen38PackedProjections(t *testing.T) {
+	open := func(packed bool) *nlp.QuantQwen35 {
+		t.Helper()
+		raw, err := gguf.OpenRawModel(testutil.WriteQwen38GGUF(t, packed))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { raw.Close() })
+		m, err := nlp.QuantQwen35FromGGUF(raw.Metadata, raw.Tensors)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { m.Close() })
+		return m
+	}
+	split, packed := open(false), open(true)
+	wantState, gotState := split.NewDecodeState(), packed.NewDecodeState()
+	ctx := nlp.NewQuantProjectionContext(packed.Out)
+	for pos, token := range []int{3, 17, 42, 5, 63, 0, 29, 11} {
+		want, err := split.DecodeStep(ctx, wantState, token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := packed.DecodeStep(ctx, gotState, token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, w := range want {
+			if !(math.Abs(float64(got[i]-w)) <= 1e-5*max(1, math.Abs(float64(w)))) {
+				t.Fatalf("pos %d logit %d: packed %g, split %g", pos, i, got[i], w)
+			}
+		}
+	}
+}
 
 func openQwen35Fixture(t *testing.T) *gguf.RawFileHandle {
 	t.Helper()

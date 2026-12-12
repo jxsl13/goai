@@ -220,17 +220,29 @@ func (t qwen35Tensors) attention(p string, c Qwen35Config) (*QuantQwen35Attentio
 func (t qwen35Tensors) deltaNet(p string, c Qwen35Config) (*QuantQwen35DeltaNet, error) {
 	d := &QuantQwen35DeltaNet{}
 	var err error
-	if d.QKV, err = t.linear(p+"attn_qkv.weight", c.convDim(), c.Dim); err != nil {
-		return nil, err
+	if _, packed := t.tensors[p+"attn_qkv_gate.weight"]; packed {
+		if d.QKVGate, err = t.linear(p+"attn_qkv_gate.weight", c.convDim()+c.valueDim(), c.Dim); err != nil {
+			return nil, err
+		}
+	} else {
+		if d.QKV, err = t.linear(p+"attn_qkv.weight", c.convDim(), c.Dim); err != nil {
+			return nil, err
+		}
+		if d.Gate, err = t.linear(p+"attn_gate.weight", c.valueDim(), c.Dim); err != nil {
+			return nil, err
+		}
 	}
-	if d.Gate, err = t.linear(p+"attn_gate.weight", c.valueDim(), c.Dim); err != nil {
-		return nil, err
-	}
-	if d.Beta, err = t.linear(p+"ssm_beta.weight", c.ValueHeads, c.Dim); err != nil {
-		return nil, err
-	}
-	if d.Alpha, err = t.linear(p+"ssm_alpha.weight", c.ValueHeads, c.Dim); err != nil {
-		return nil, err
+	if _, packed := t.tensors[p+"ssm_beta_alpha.weight"]; packed {
+		if d.BetaAlpha, err = t.linear(p+"ssm_beta_alpha.weight", 2*c.ValueHeads, c.Dim); err != nil {
+			return nil, err
+		}
+	} else {
+		if d.Beta, err = t.linear(p+"ssm_beta.weight", c.ValueHeads, c.Dim); err != nil {
+			return nil, err
+		}
+		if d.Alpha, err = t.linear(p+"ssm_alpha.weight", c.ValueHeads, c.Dim); err != nil {
+			return nil, err
+		}
 	}
 	if d.Out, err = t.linear(p+"ssm_out.weight", c.Dim, c.valueDim()); err != nil {
 		return nil, err

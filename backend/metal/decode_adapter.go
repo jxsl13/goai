@@ -421,12 +421,12 @@ func (Backend) GroupDecodeWeights(weights []gpudecode.Weight) (gpudecode.Weight,
 // PrepareGatedDelta128 records the Gated DeltaNet input stage for tokens rows:
 // causal convolution over history and qkv, SiLU, query/key normalization and
 // the decay and beta gates. See [GatedDeltaPreparation128] for the layouts.
-func (m decodeRecorder) PrepareGatedDelta128(qkv, betaAlpha, filters, history, timeBias, rate, q, k, v, decay, beta gpudecode.Buffer, tokens, keyHeads, valueHeads, taps int) error {
+func (m decodeRecorder) PrepareGatedDelta128(qkv, betaAlpha, filters, history, timeBias, rate, q, k, v, decay, beta gpudecode.Buffer, tokens, keyHeads, valueHeads, taps, qkvStride int) error {
 	return m.r.PrepareGatedDelta128(GatedDeltaPreparation128{
 		QKV: decodeBuffer(qkv), BetaAlpha: decodeBuffer(betaAlpha), Filters: decodeBuffer(filters),
 		History: decodeBuffer(history), TimeBias: decodeBuffer(timeBias), Rate: decodeBuffer(rate),
 		Query: decodeBuffer(q), Key: decodeBuffer(k), Value: decodeBuffer(v), Decay: decodeBuffer(decay), Beta: decodeBuffer(beta),
-		Tokens: tokens, KeyHeads: keyHeads, ValueHeads: valueHeads, Taps: taps, QKVStride: (2*keyHeads + valueHeads) * 128,
+		Tokens: tokens, KeyHeads: keyHeads, ValueHeads: valueHeads, Taps: taps, QKVStride: qkvStride,
 	})
 }
 
@@ -438,7 +438,7 @@ func (m decodeRecorder) GatedDelta128(q, k, v, decay, beta, state, out gpudecode
 
 // GatedDeltaOutputSiLU128 normalizes each 128-wide head of tokens rows and
 // gates it with SiLU(gate).
-func (m decodeRecorder) GatedDeltaOutputSiLU128(input, gate, gain, out gpudecode.Buffer, tokens, heads int, eps float32) error {
+func (m decodeRecorder) GatedDeltaOutputSiLU128(input, gate, gain, out gpudecode.Buffer, tokens, heads, gateStride, gateOffset int, eps float32) error {
 	return m.r.GatedDeltaOutputSiLU128(decodeBuffer(input), decodeBuffer(gate), decodeBuffer(gain), decodeBuffer(out),
-		tokens, heads, heads*128, 0, eps)
+		tokens, heads, gateStride, gateOffset, eps)
 }
