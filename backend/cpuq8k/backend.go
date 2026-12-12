@@ -44,6 +44,16 @@ func (p provider) Kernel(op backend.Op, dt tensor.Dtype) (backend.Kernel, bool) 
 	}
 	return p.cpu.Kernel(op, dt)
 }
+
+func (p provider) IntoKernel(op backend.Op, dt tensor.Dtype) (backend.IntoKernel, bool) {
+	if op == backend.OpAdd && dt == tensor.F32 {
+		if into, ok := p.cpu.(backend.IntoBackend); ok {
+			return into.IntoKernel(op, dt)
+		}
+	}
+	return nil, false
+}
+
 func (p provider) FuseSwiGLUInPlace(gate, up *tensor.Tensor) bool {
 	return p.fuser != nil && p.fuser.FuseSwiGLUInPlace(gate, up)
 }
