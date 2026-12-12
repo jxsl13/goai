@@ -39,6 +39,10 @@ func (s *QuantSwiGLU) pairedQ4K(ctx *backend.Context, x *tensor.Tensor, projecti
 }
 
 func (s *QuantSwiGLU) forwardOn(ctx *backend.Context, x *tensor.Tensor, projectionBackend backend.Backend, work *QuantProjectionWorkspace) (*tensor.Tensor, error) {
+	if out := s.tryResidentSwiGLU(projectionBackend, x, work); out != nil {
+		return out, nil
+	}
+
 	var gate, up *tensor.Tensor
 	group, grouped, err := tryResidentQuantGroupOn(ctx, x, projectionBackend, []*QuantLinear{s.Gate, s.Up}, work)
 	if err != nil {
@@ -96,6 +100,31 @@ func (s *QuantSwiGLU) forwardOn(ctx *backend.Context, x *tensor.Tensor, projecti
 		return nil, err
 	}
 	return s.Down.forwardOn(projectionBackend, h[0], work)
+}
+
+func (s *QuantSwiGLU) tryResidentSwiGLU(b backend.Backend, x *tensor.Tensor, work *QuantProjectionWorkspace) *tensor.Tensor {
+	if work == nil || x.Ndim() != 2 || x.Shape()[0] != 1 {
+		return nil
+	}
+	fused, ok := b.(interface {
+		QMatMulResidentSwiGLUInto(*tensor.Tensor, [3]backend.ResidentWeight, [3]*tensor.Tensor) bool
+	})
+	if !ok {
+		return nil
+	}
+	handles := [3]backend.ResidentWeight{s.Gate.prepareResident(b), s.Up.prepareResident(b), s.Down.prepareResident(b)}
+	if handles[0] == nil || handles[1] == nil || handles[2] == nil {
+		return nil
+	}
+	out := [3]*tensor.Tensor{
+		projectionBuffer(&work.group[0], s.Gate.Out),
+		projectionBuffer(&work.group[1], s.Up.Out),
+		projectionBuffer(&work.single, s.Down.Out),
+	}
+	if fused.QMatMulResidentSwiGLUInto(x, handles, out) {
+		return out[2]
+	}
+	return nil
 }
 
 // Close frees any device-resident weight buffers held by the three projections. Idempotent.

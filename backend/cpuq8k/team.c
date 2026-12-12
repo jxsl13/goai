@@ -17,6 +17,14 @@ typedef struct {
   float *output;
 } projection;
 
+#ifdef GOAI_Q8K_FFN
+typedef struct {
+  q8k_team *team;
+  q8k_activation *hidden;
+  _Atomic int pending, failed, next_hidden, next_output;
+} ffn_work;
+#endif
+
 typedef struct {
   const projection *projections;
   int count, tiles, blocks, width;
@@ -27,6 +35,9 @@ typedef struct {
 #endif
   _Atomic int remaining, next_tile;
   int grain;
+#ifdef GOAI_Q8K_FFN
+  ffn_work *ffn;
+#endif
 } tile_job;
 
 typedef struct {
@@ -117,7 +128,80 @@ static void run_tiles(const tile_job *j, int begin, int end) {
   }
 }
 
+#ifdef GOAI_Q8K_FFN
+enum { ffn_waiting = 1 << 30 };
+
+// Each participant publishes its quantized blocks before entering the barrier.
+// The final arrival lets all workers begin reading the complete activation.
+static void ffn_barrier(ffn_work *work) {
+  int old = atomic_fetch_sub(&work->pending, 1);
+  if (old == 1)
+    return;
+  q8k_team *team = work->team;
+  if (old == (ffn_waiting | 1)) {
+    pthread_mutex_lock(&team->park);
+    pthread_cond_broadcast(&team->finished);
+    pthread_mutex_unlock(&team->park);
+    return;
+  }
+  uint64_t deadline = now_ns() + 100000;
+  do {
+    for (int i = 0; i < 64; ++i) {
+      if ((atomic_load(&work->pending) & ~ffn_waiting) == 0)
+        return;
+      relax_cpu();
+    }
+  } while (now_ns() < deadline);
+  pthread_mutex_lock(&team->park);
+  atomic_fetch_or(&work->pending, ffn_waiting);
+  while (atomic_load(&work->pending) != ffn_waiting)
+    pthread_cond_wait(&team->finished, &team->park);
+  pthread_mutex_unlock(&team->park);
+}
+
+static void run_ffn(tile_job *j) {
+  ffn_work *work = j->ffn;
+  const projection *gate = &j->projections[0], *up = &j->projections[1],
+                   *down = &j->projections[2];
+  enum { rows_per_block = 256, tiles_per_block = rows_per_block / 4 };
+  int hidden_blocks = gate->tiles / tiles_per_block;
+  while (!atomic_load_explicit(&work->failed, memory_order_relaxed)) {
+    int block = atomic_fetch_add_explicit(&work->next_hidden, 1,
+                                          memory_order_relaxed);
+    if (block >= hidden_blocks)
+      break;
+    int tile = block * tiles_per_block, row = block * rows_per_block;
+    q8k_matvec(gate->q6, gate->weights + tile * gate->tile_bytes,
+               j->activation, gate->output + row, tiles_per_block, j->blocks);
+    q8k_matvec(up->q6, up->weights + tile * up->tile_bytes, j->activation,
+               up->output + row, tiles_per_block, j->blocks);
+    if (!q8k_swiglu(gate->output + row, up->output + row, rows_per_block) ||
+        !q8k_quantize(gate->output + row, work->hidden + block, 1))
+      atomic_store_explicit(&work->failed, 1, memory_order_relaxed);
+  }
+  ffn_barrier(work);
+  if (atomic_load_explicit(&work->failed, memory_order_relaxed))
+    return;
+  for (;;) {
+    int lo = atomic_fetch_add_explicit(&work->next_output, tiles_per_block,
+                                       memory_order_relaxed);
+    if (lo >= down->tiles)
+      return;
+    int count = down->tiles - lo < tiles_per_block ? down->tiles - lo
+                                                  : tiles_per_block;
+    q8k_matvec(down->q6, down->weights + lo * down->tile_bytes, work->hidden,
+               down->output + 4 * lo, count, hidden_blocks);
+  }
+}
+#endif
+
 static void run_slice(tile_job *j, int index) {
+#ifdef GOAI_Q8K_FFN
+  if (j->ffn) {
+    run_ffn(j);
+    return;
+  }
+#endif
   if (j->grain > 0) {
     for (;;) {
       int begin = atomic_fetch_add_explicit(&j->next_tile, j->grain,
@@ -320,6 +404,10 @@ static void q8k_dispatch(q8k_team *t, tile_job *j, int limit) {
   j->width = helpers + 1;
   atomic_fetch_add(&t->computing, j->width);
   atomic_init(&j->remaining, helpers);
+#ifdef GOAI_Q8K_FFN
+  if (j->ffn)
+    atomic_init(&j->ffn->pending, helpers + 1);
+#endif
   // Large decode projections have enough tiles for faster participants to
   // take extra work when another participant is descheduled or runs slower.
   enum { grain = 64 };
@@ -352,6 +440,23 @@ static projection q8k_projection(int q6, const uint8_t *weights, float *output,
   return (projection){q6, tiles, (size_t)blocks * q8k_tile_bytes(q6), weights,
                       output};
 }
+
+#ifdef GOAI_Q8K_FFN
+int q8k_team_run_ffn(q8k_team *team, const q8k_activation *x,
+                    q8k_activation *hidden, int blocks, int hidden_blocks,
+                    int limit, int q0, const uint8_t *w0, float *d0, int n0,
+                    int q1, const uint8_t *w1, float *d1, int n1, int q2,
+                    const uint8_t *w2, float *d2, int n2) {
+  projection p[] = {q8k_projection(q0, w0, d0, n0, blocks),
+                    q8k_projection(q1, w1, d1, n1, blocks),
+                    q8k_projection(q2, w2, d2, n2, hidden_blocks)};
+  ffn_work work = {.team = team, .hidden = hidden};
+  tile_job j = {.projections = p, .count = 3, .tiles = n0,
+                .blocks = blocks, .activation = x, .ffn = &work};
+  q8k_dispatch(team, &j, limit);
+  return !atomic_load_explicit(&work.failed, memory_order_relaxed);
+}
+#endif
 
 void q8k_team_run(q8k_team *t, int q6, const uint8_t *weights,
                   const q8k_activation *x, float *dst, int tiles, int blocks,
