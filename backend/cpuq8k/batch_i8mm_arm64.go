@@ -19,6 +19,7 @@ import (
 	"runtime"
 	"sync"
 
+	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/internal/parallel"
 	"github.com/jxsl13/goai/tensor"
 )
@@ -151,4 +152,19 @@ func (p *workerPool) runI8MM(w *weight, act activationRow, packed []int8, dst []
 		(*C.int8_t)(&packed[0]), (*C.float)(&dst[0]), C.int(tiles), C.int(blocks),
 		C.int(rows), C.int(min(workers, limit)))
 	return true
+}
+
+// QMatMulStrictBatch uses only the native K-quant kernel. A batch that
+// cannot be quantized must not change the arithmetic for its other rows.
+func (w *weight) QMatMulStrictBatch(x *tensor.Tensor) (*tensor.Tensor, error) {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	if w.packed == nil || x == nil || x.Ndim() != 2 || x.Shape()[1] != w.cols ||
+		x.Dtype() != tensor.F32 || x.Device().Kind() != tensor.KindCPU || x.Shape()[0] < 2 || x.Shape()[0] > 4 {
+		return nil, backend.ErrQuantUnsupported
+	}
+	if out := w.tryI8MMBatch(x); out != nil {
+		return out, nil
+	}
+	return nil, backend.ErrQuantUnsupported
 }

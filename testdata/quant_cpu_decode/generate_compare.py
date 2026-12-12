@@ -79,7 +79,7 @@ func main() {
 def build_probe(work, env, require_amx):
     source = ROOT / "nlp" / "quant_llama_decode.go"
     text = source.read_text()
-    marker = "\tfor generated := range maxNew {\n"
+    marker = "\tfor generated := 0; generated < maxNew; generated++ {\n"
     if text.count(marker) != 1:
         raise SystemExit("Cannot locate the first-logit boundary in QuantLlama.Generate")
     hook = "\tif BenchmarkLlamaFirstLogits != nil { BenchmarkLlamaFirstLogits() }\n"
