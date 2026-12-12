@@ -25,7 +25,7 @@ func TestQuantLlamaPromptLookup(t *testing.T) {
 	workers := runtime.GOMAXPROCS(4)
 	t.Cleanup(func() { runtime.GOMAXPROCS(workers) })
 	ctx := backend.NewContext().WithBackend(b)
-	const prefix = 512
+	const prefix = minQuantLookupPrompt
 	prompt := make([]int, prefix)
 	for _, format := range []gguf.QuantType{gguf.Q4_K, gguf.Q6_K} {
 		t.Run(strconv.Itoa(int(format)), func(t *testing.T) {
@@ -44,6 +44,9 @@ func TestQuantLlamaPromptLookup(t *testing.T) {
 			t.Cleanup(func() { _ = quant.Close() })
 			if !quant.supportsQuantPromptLookup(ctx, Greedy(), prefix) {
 				t.Skip("requires native exact short-batch verification")
+			}
+			if quant.supportsQuantPromptLookup(ctx, Greedy(), prefix-1) {
+				t.Fatal("prompt lookup enabled below its measured cutoff")
 			}
 			for _, limit := range []int{1, 4, 9, 20} {
 				want, err := quant.Generate(prompt, limit, quantLookupControlSampler{Greedy()}, WithBackend(b))
