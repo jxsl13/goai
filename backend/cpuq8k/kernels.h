@@ -11,7 +11,12 @@
 typedef struct {
   float scale;
   int8_t qs[256];
+#if defined(__aarch64__)
+  // Eight signed low bytes followed by eight rounded signed high bytes.
+  int8_t sums[16];
+#else
   int16_t sums[8];
+#endif
 } q8k_activation;
 // Four consecutive outputs form the four lanes of a dot-product accumulator.
 // Each vector holds four weight bytes from each output row.
