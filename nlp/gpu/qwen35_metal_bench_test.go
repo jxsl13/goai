@@ -11,6 +11,7 @@ import (
 	"github.com/jxsl13/goai/backend/metal"
 	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/nlp"
+	"github.com/jxsl13/goai/nn"
 )
 
 func BenchmarkQuantQwen35Metal(b *testing.B) {
@@ -118,7 +119,11 @@ func qwen35DecodeTraffic(m *nlp.QuantQwen35, position, steps, kvBytes int) float
 			weights += int64(len(a.Wq.Weight) + len(a.Wk.Weight) + len(a.Wv.Weight) + len(a.Wo.Weight))
 			kvPerRow += int64(2 * c.KVHeads * c.HeadDim * kvBytes)
 		} else if d := layer.DeltaNet; d != nil {
-			weights += int64(len(d.QKV.Weight) + len(d.Gate.Weight) + len(d.Beta.Weight) + len(d.Alpha.Weight) + len(d.Out.Weight))
+			for _, w := range []*nn.QuantLinear{d.QKV, d.Gate, d.QKVGate, d.Beta, d.Alpha, d.BetaAlpha, d.Out} {
+				if w != nil {
+					weights += int64(len(w.Weight))
+				}
+			}
 			convDim := (2*c.KeyHeads + c.ValueHeads) * c.StateDim
 			state += int64(2 * 4 * (c.ValueHeads*c.StateDim*c.StateDim + (c.ConvKernel-1)*convDim))
 		}

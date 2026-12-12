@@ -146,6 +146,54 @@ func TestQuantQwen35ConcurrentDecodeParity(t *testing.T) {
 	}
 }
 
+func TestQuantQwen38PackedMetal(t *testing.T) {
+	if _, err := metalFactory(); err != nil {
+		t.Skip(err)
+	}
+	open := func(packed bool) *Decoder {
+		t.Helper()
+		raw, err := gguf.OpenRawModel(testutil.WriteQwen38GGUF(t, packed))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { raw.Close() })
+		d, err := NewQuantQwen35MetalFromGGUF(raw, 32, WithQwen35PrefillChunkSize(4))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(d.Release)
+		return d
+	}
+	split, packed := open(false), open(true)
+	if packed.qwen35.step.z != nil || packed.blocks[0].dnet.z != nil {
+		t.Fatal("packed gate should use the trailing projection band in place")
+	}
+	tokens := []int{3, 17, 42, 5, 63, 0, 29, 11, 8, 50, 21, 34, 2, 60}
+	// Batches of four and three exercise strided history copies, including
+	// an in-place update. The decode steps then consume that history.
+	run := func(d *Decoder) []float32 {
+		t.Helper()
+		logits, err := d.StepN(tokens[:7], 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for pos := 7; pos < len(tokens); pos++ {
+			row, err := d.Step(tokens[pos], pos)
+			if err != nil {
+				t.Fatal(err)
+			}
+			logits = append(logits, row...)
+		}
+		return logits
+	}
+	want, got := run(split), run(packed)
+	for i, w := range want {
+		if !(math.Abs(float64(got[i]-w)) <= 1e-4*max(1, math.Abs(float64(w)))) {
+			t.Fatalf("logit %d: packed %g, split %g", i, got[i], w)
+		}
+	}
+}
+
 func TestQuantQwen35ChunkedPrefill(t *testing.T) {
 	if _, err := metalFactory(); err != nil {
 		t.Skip(err)

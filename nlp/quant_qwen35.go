@@ -72,16 +72,20 @@ type QuantQwen35Attention struct {
 }
 
 // QuantQwen35DeltaNet is a Gated DeltaNet mixer in llama.cpp's layout.
+// When QKVGate is set, QKV and Gate are nil. When BetaAlpha is set, Beta
+// and Alpha are nil. Checkpoints may pack either pair independently.
 type QuantQwen35DeltaNet struct {
-	QKV    *nn.QuantLinear // [dim] -> [q | k | v], the conv input
-	Gate   *nn.QuantLinear // [dim] -> [ValueHeads*StateDim], the output gate z
-	Beta   *nn.QuantLinear // [dim] -> [ValueHeads], write strength logits
-	Alpha  *nn.QuantLinear // [dim] -> [ValueHeads], decay logits
-	Out    *nn.QuantLinear // [ValueHeads*StateDim] -> [dim]
-	Conv   []float32       // [convDim, ConvKernel], oldest tap first
-	DtBias []float32       // [ValueHeads]
-	A      []float32       // [ValueHeads], stored as -exp(A_log)
-	Norm   []float32       // [StateDim] gain of the gated output norm
+	QKV       *nn.QuantLinear // [dim] -> [q | k | v], the conv input
+	Gate      *nn.QuantLinear // [dim] -> [ValueHeads*StateDim], the output gate z
+	QKVGate   *nn.QuantLinear // [dim] -> [q | k | v | z], used when QKV and Gate are packed
+	Beta      *nn.QuantLinear // [dim] -> [ValueHeads], write strength logits
+	Alpha     *nn.QuantLinear // [dim] -> [ValueHeads], decay logits
+	BetaAlpha *nn.QuantLinear // [dim] -> [beta | alpha], used when Beta and Alpha are packed
+	Out       *nn.QuantLinear // [ValueHeads*StateDim] -> [dim]
+	Conv      []float32       // [convDim, ConvKernel], oldest tap first
+	DtBias    []float32       // [ValueHeads]
+	A         []float32       // [ValueHeads], stored as -exp(A_log)
+	Norm      []float32       // [StateDim] gain of the gated output norm
 }
 
 // Qwen35DecodeState holds the per-sequence decode state: a growing K/V cache
@@ -280,19 +284,11 @@ func ropeNeoxPartial(head []float32, dims, pos int, base float64) {
 // following llama.cpp's ggml_gated_delta_net.
 func (m *QuantQwen35) deltaNetStep(ctx *backend.Context, st *Qwen35DecodeState, l int, d *QuantQwen35DeltaNet, h []float32) ([]float32, error) {
 	c := m.Config
-	qkv, err := qwen35Project(ctx, d.QKV, h)
+	qkv, z, err := qwen35ProjectPair(ctx, d.QKV, d.Gate, d.QKVGate, h, c.convDim())
 	if err != nil {
 		return nil, err
 	}
-	z, err := qwen35Project(ctx, d.Gate, h)
-	if err != nil {
-		return nil, err
-	}
-	beta, err := qwen35Project(ctx, d.Beta, h)
-	if err != nil {
-		return nil, err
-	}
-	alpha, err := qwen35Project(ctx, d.Alpha, h)
+	beta, alpha, err := qwen35ProjectPair(ctx, d.Beta, d.Alpha, d.BetaAlpha, h, c.ValueHeads)
 	if err != nil {
 		return nil, err
 	}
@@ -357,6 +353,22 @@ func (m *QuantQwen35) deltaNetStep(ctx *backend.Context, st *Qwen35DecodeState, 
 		}
 	}
 	return qwen35Project(ctx, d.Out, out)
+}
+
+func qwen35ProjectPair(ctx *backend.Context, a, b, packed *nn.QuantLinear, x []float32, width int) ([]float32, []float32, error) {
+	if packed != nil {
+		y, err := qwen35Project(ctx, packed, x)
+		if err != nil {
+			return nil, nil, err
+		}
+		return y[:width], y[width:], nil
+	}
+	left, err := qwen35Project(ctx, a, x)
+	if err != nil {
+		return nil, nil, err
+	}
+	right, err := qwen35Project(ctx, b, x)
+	return left, right, err
 }
 
 // l2NormInPlace scales x to unit L2 norm: x/sqrt(Σx²+eps), as llama.cpp's
@@ -439,8 +451,10 @@ func (m *QuantQwen35) Close() error {
 			}
 		}
 		if d := l.DeltaNet; d != nil {
-			for _, w := range []*nn.QuantLinear{d.QKV, d.Gate, d.Beta, d.Alpha, d.Out} {
-				note(w)
+			for _, w := range []*nn.QuantLinear{d.QKV, d.Gate, d.QKVGate, d.Beta, d.Alpha, d.BetaAlpha, d.Out} {
+				if w != nil {
+					note(w)
+				}
 			}
 		}
 		note(l.FFN)
