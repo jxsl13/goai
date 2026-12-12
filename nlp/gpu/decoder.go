@@ -4025,12 +4025,12 @@ func finishCachePrefill(r recorder, err error) error {
 
 // runPrefill can finish at the final cache write when the next step supplies
 // the row used for sampling.
-func (d *Decoder) runPrefill(tokens []int, pos int, lastOnly, cacheOnly bool, out []float32) (err error) {
+func (d *Decoder) runPrefill(tokens []int, pos int, lastOnly, cacheOnly bool, out []float32) error {
 	k := len(tokens)
 	if k == 0 {
 		return fmt.Errorf("nlp/gpu(%s): StepN needs ≥1 token", d.ops.name)
 	}
-	if pos < 0 || pos+k > d.maxLen {
+	if pos < 0 || k > d.maxLen || pos > d.maxLen-k {
 		return fmt.Errorf("nlp/gpu(%s): StepN [%d,%d) out of [0,%d)", d.ops.name, pos, pos+k, d.maxLen)
 	}
 	for _, tok := range tokens {
@@ -4038,8 +4038,36 @@ func (d *Decoder) runPrefill(tokens []int, pos int, lastOnly, cacheOnly bool, ou
 			return fmt.Errorf("nlp/gpu(%s): token %d out of vocab %d", d.ops.name, tok, d.v)
 		}
 	}
-	// Qwen3.5 prefills in one batch, except for chunks whose even row count
-	// is shorter than the conv window (see recordQwen35DeltaNet).
+	if s := d.qwen35; s != nil && s.prefillRows > 0 && k > s.prefillRows {
+		for start := 0; start < k; {
+			rows := min(s.prefillRows, k-start)
+			// Leave an odd final batch if the usual tail would be even and
+			// too short to replace the convolution window.
+			if tail := k - start - rows; rows > 1 && tail > 0 && tail%2 == 0 && tail < s.taps-1 {
+				rows--
+			}
+			end := start + rows
+			chunkCacheOnly := cacheOnly || (lastOnly && end < k)
+			chunkOut := out
+			if chunkCacheOnly {
+				chunkOut = nil
+			} else if !lastOnly && out != nil {
+				chunkOut = out[start*d.v : end*d.v]
+			}
+			if err := d.runPrefillChunk(tokens[start:end], pos+start, lastOnly, chunkCacheOnly, chunkOut); err != nil {
+				return err
+			}
+			start = end
+		}
+		return nil
+	}
+	return d.runPrefillChunk(tokens, pos, lastOnly, cacheOnly, out)
+}
+
+func (d *Decoder) runPrefillChunk(tokens []int, pos int, lastOnly, cacheOnly bool, out []float32) (err error) {
+	k := len(tokens)
+	// A batch shorter than the convolution window cannot rewrite it in
+	// place when it has an even number of rows.
 	qwen35Sequential := d.qwen35 != nil && k%2 == 0 && k < d.qwen35.taps-1
 	if d.mamba || d.mamba2 || d.rwkv || d.jamba || qwen35Sequential {
 		// Mamba/Mamba-2/RWKV/Jamba's recurrence is inherently sequential (each token's state update reads the
@@ -4313,9 +4341,8 @@ func (d *Decoder) generate(prompt []int, cached, maxNew int, s nlp.TokenSampler,
 	argmax, hasArgmax := d.logits.b.(deviceArgmaxNer)
 	fastGreedy := hasArgmax && !d.eagerGenerateResultControl && fastGreedySampler(s)
 	fast := fastGreedy || (sp != nil && hasDev) || (spP != nil && hasDevP)
-	// prefill the whole prompt in ONE recorded step (§T418) — one dispatch round-trip instead of one
-	// per prompt token. lastOnly: generation samples only the post-prompt row, so the LM head projects
-	// that single row. Device sampling leaves it resident; host sampling downloads exactly that row.
+	// Prefill in batches and project only the final prompt row. Device
+	// sampling leaves it resident; host sampling downloads that row.
 	var logits []float32
 	var err error
 	if fast && !d.eagerGeneratePrefillReadbackControl {

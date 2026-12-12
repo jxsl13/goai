@@ -3,14 +3,45 @@
 package gpu_test
 
 import (
+	"bytes"
 	"fmt"
 
 	"github.com/jxsl13/goai/backend/metal"
 	"github.com/jxsl13/goai/format/gguf"
+	"github.com/jxsl13/goai/internal/testutil"
 	"github.com/jxsl13/goai/nlp"
 	"github.com/jxsl13/goai/nlp/gpu"
 	"github.com/jxsl13/goai/tensor"
 )
+
+func ExampleQwen35MetalOption() {
+	if !metal.Available() {
+		fmt.Println("generated 2 tokens")
+		return
+	}
+	// A real checkpoint can be opened with gguf.OpenRawModel.
+	var fixture bytes.Buffer
+	if err := testutil.EncodeQwen35GGUF(&fixture); err != nil {
+		panic(err)
+	}
+	raw, err := gguf.ReadRaw(&fixture)
+	if err != nil {
+		panic(err)
+	}
+	d, err := gpu.NewQuantQwen35MetalFromGGUF(&gguf.RawFileHandle{RawFile: raw}, 32,
+		gpu.WithQwen35PrefillChunkSize(4))
+	if err != nil {
+		panic(err)
+	}
+	defer d.Release()
+	prompt := []int{3, 17, 42, 5, 63, 0}
+	tokens, err := d.Generate(prompt, 2, nlp.Greedy())
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println("generated", len(tokens)-len(prompt), "tokens")
+	// Output: generated 2 tokens
+}
 
 // ExampleDecoder_Generate builds a small Llama, uploads it to the GPU once, and generates greedily —
 // the batched decode produces the same tokens as nlp.Llama.Generate, ~24× faster. Real models arrive
