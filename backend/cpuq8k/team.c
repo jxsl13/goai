@@ -25,7 +25,8 @@ typedef struct {
   int rows;
   const int8_t *packed_input;
 #endif
-  _Atomic int remaining;
+  _Atomic int remaining, next_tile;
+  int grain;
 } tile_job;
 
 typedef struct {
@@ -41,7 +42,7 @@ struct q8k_team {
   pthread_mutex_t dispatch, park;
   pthread_cond_t finished, capacity;
   _Atomic int callers, joiners, computing, queued, park_idle;
-  int width, created;
+  int width, created, dynamic_tiles;
   member members[];
 };
 
@@ -94,9 +95,7 @@ void q8k_matmat_i8mm(int q6, const uint8_t *weights, const q8k_activation *x,
                      int rows, int stride);
 #endif
 
-static void run_slice(const tile_job *j, int index) {
-  int begin = (int)((int64_t)index * j->tiles / j->width);
-  int end = (int)((int64_t)(index + 1) * j->tiles / j->width);
+static void run_tiles(const tile_job *j, int begin, int end) {
   for (int i = 0; i < j->count && end > 0; i++) {
     const projection *p = &j->projections[i];
     int lo = begin > 0 ? begin : 0;
@@ -116,6 +115,22 @@ static void run_slice(const tile_job *j, int index) {
     begin -= p->tiles;
     end -= p->tiles;
   }
+}
+
+static void run_slice(tile_job *j, int index) {
+  if (j->grain > 0) {
+    for (;;) {
+      int begin = atomic_fetch_add_explicit(&j->next_tile, j->grain,
+                                            memory_order_relaxed);
+      if (begin >= j->tiles)
+        return;
+      int end = begin + j->grain;
+      run_tiles(j, begin, end < j->tiles ? end : j->tiles);
+    }
+  }
+  int begin = (int)((int64_t)index * j->tiles / j->width);
+  int end = (int)((int64_t)(index + 1) * j->tiles / j->width);
+  run_tiles(j, begin, end);
 }
 
 static tile_job *next_job(member *m) {
@@ -210,7 +225,7 @@ void q8k_team_free(q8k_team *t) {
   free(t);
 }
 
-q8k_team *q8k_team_new(int width) {
+q8k_team *q8k_team_new(int width, int dynamic_tiles) {
   if (width < 2)
     return NULL;
   q8k_team *t = calloc(1, sizeof(*t) + (size_t)(width - 1) * sizeof(member));
@@ -232,6 +247,7 @@ q8k_team *q8k_team_new(int width) {
   atomic_init(&t->callers, 0);
   atomic_init(&t->joiners, 0);
   t->width = width;
+  t->dynamic_tiles = dynamic_tiles;
   for (int i = 1; i < width; ++i) {
     member *m = &t->members[i - 1];
     m->team = t;
@@ -304,6 +320,18 @@ static void q8k_dispatch(q8k_team *t, tile_job *j, int limit) {
   j->width = helpers + 1;
   atomic_fetch_add(&t->computing, j->width);
   atomic_init(&j->remaining, helpers);
+  // Large decode projections have enough tiles for faster participants to
+  // take extra work when another participant is descheduled or runs slower.
+  enum { grain = 64 };
+  int single_row = 1;
+#ifdef GOAI_Q8K_I8MM
+  single_row = j->rows == 0;
+#endif
+  if (t->dynamic_tiles && single_row && helpers > 0 && active == 1 &&
+      j->tiles >= 4 * grain) {
+    j->grain = grain;
+    atomic_init(&j->next_tile, 0);
+  }
   int assigned = 0;
   for (int i = 0; assigned < helpers; ++i) {
     member *m = &t->members[i];

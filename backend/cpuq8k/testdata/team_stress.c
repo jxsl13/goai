@@ -26,6 +26,8 @@ static void *exercise(void *arg) {
   caller *c = arg;
   for (int j = 0; j < 180; ++j) {
     int tiles = c->width + ((j * 7) % 29), blocks = 1 + j % 4, q6 = j % 2;
+    if (j % 2)
+      tiles += 256;
     size_t stride = q8k_tile_bytes(q6) * blocks;
     uint8_t *w = malloc((size_t)tiles * stride);
     float *out = malloc((size_t)(4 * tiles + 2) * sizeof(float));
@@ -64,10 +66,10 @@ static void *exercise(void *arg) {
   return NULL;
 }
 int main(void) {
-  assert(q8k_team_new(1) == NULL);
+  assert(q8k_team_new(1, 0) == NULL);
   for (int cycle = 0; cycle < 16; ++cycle) {
     int width = 2 + cycle % 5;
-    q8k_team *team = q8k_team_new(width);
+    q8k_team *team = q8k_team_new(width, cycle % 2);
     assert(team);
     caller args[6];
     pthread_t threads[6];
