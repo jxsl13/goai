@@ -50,6 +50,15 @@ func (q *QuantLinear) forwardOn(b backend.Backend, x *tensor.Tensor, work *Quant
 	if x.Ndim() != 2 || x.Shape()[1] != q.In {
 		return nil, fmt.Errorf("nn: QuantLinear x must be [M,%d], got %v", q.In, x.Shape())
 	}
+	if work != nil && work.strictBatch {
+		strict, ok := q.prepareResident(b).(interface {
+			QMatMulStrictBatch(*tensor.Tensor) (*tensor.Tensor, error)
+		})
+		if !ok {
+			return nil, backend.ErrQuantUnsupported
+		}
+		return strict.QMatMulStrictBatch(asF32(x))
+	}
 	if w := q.prepareResident(b); w != nil {
 		input := asF32(x)
 		if work != nil && x.Shape()[0] == 1 {
@@ -124,7 +133,11 @@ func tryResidentQuantGroupOn(ctx *backend.Context, x *tensor.Tensor, b backend.B
 	if ctx != nil && ctx.Backend != nil && ctx.Backend.Name() == backend.CPUQ8K {
 		name = backend.CPUQ8K
 	}
-	return tryResidentProjectionGroup(ctx, x, name, b, weights, work)
+	out, used, err := tryResidentProjectionGroup(ctx, x, name, b, weights, work)
+	if !used && err == nil && work != nil && work.strictBatch {
+		err = backend.ErrQuantUnsupported
+	}
+	return out, used, err
 }
 
 func tryResidentProjectionGroup(ctx *backend.Context, x *tensor.Tensor, name backend.Name, b backend.Backend, weights []*QuantLinear, work *QuantProjectionWorkspace) ([3]*tensor.Tensor, bool, error) {

@@ -9,11 +9,29 @@ package cpuq8k
 import "C"
 
 import (
+	"math"
 	"runtime"
 
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/tensor"
 )
+
+// FuseSwiGLUStrictBatch uses the same activation as the native one-row FFN.
+// The inputs are private projections, and a rejected block is discarded.
+func (groupedProvider) FuseSwiGLUStrictBatch(gate, up *tensor.Tensor) bool {
+	if gate == nil || up == nil || gate.Dtype() != tensor.F32 || up.Dtype() != tensor.F32 ||
+		!gate.Shape().Equal(up.Shape()) || !gate.IsContiguous() || !up.IsContiguous() ||
+		gate.Storage() == up.Storage() {
+		return false
+	}
+	n := gate.Numel()
+	if n == 0 || n%4 != 0 || n > math.MaxInt32 {
+		return false
+	}
+	g := gate.Storage().F32()[gate.Offset():]
+	u := up.Storage().F32()[up.Offset():]
+	return C.q8k_swiglu((*C.float)(&g[0]), (*C.float)(&u[0]), C.int(n)) != 0
+}
 
 // QMatMulResidentSwiGLUInto runs the three projections for one eager CPU row.
 // The destinations belong to the caller's scratch workspace. A false return

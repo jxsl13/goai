@@ -17,8 +17,16 @@ type residentProjectionGroupInto interface {
 // CPUQ8K sequence. The zero value is ready to use. Calls are sequential and
 // their results may be overwritten by the next projection of the same kind.
 type QuantProjectionWorkspace struct {
-	single *tensor.Tensor
-	group  [3]*tensor.Tensor
+	strictBatch bool
+	single      *tensor.Tensor
+	group       [3]*tensor.Tensor
+}
+
+// NewStrictBatchProjectionWorkspace requires native packed quantized
+// projections. A block that needs a fallback returns ErrQuantUnsupported
+// so a speculative decoder can discard it and retry one token.
+func NewStrictBatchProjectionWorkspace() *QuantProjectionWorkspace {
+	return &QuantProjectionWorkspace{strictBatch: true}
 }
 
 // Project computes a single projection using the workspace's single destination.

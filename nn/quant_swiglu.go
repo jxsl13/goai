@@ -65,6 +65,15 @@ func (s *QuantSwiGLU) forwardOn(ctx *backend.Context, x *tensor.Tensor, projecti
 	if err != nil {
 		return nil, err
 	}
+	if work != nil && work.strictBatch {
+		fuser, ok := projectionBackend.(interface {
+			FuseSwiGLUStrictBatch(gate, up *tensor.Tensor) bool
+		})
+		if !ok || !fuser.FuseSwiGLUStrictBatch(gate, up) {
+			return nil, backend.ErrQuantUnsupported
+		}
+		return s.Down.forwardOn(projectionBackend, gate, work)
+	}
 	// In eager mode the projection backend may consume the private gate in place:
 	// no public input aliases it, and the product is used exactly once by Down.
 	// Recording retains the explicit ops so autograd observes the established

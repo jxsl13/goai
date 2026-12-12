@@ -158,16 +158,21 @@ func (m *QuantLlama) decodeStep(ctx *backend.Context, cache *LlamaCache, token, 
 	if pos < 0 || pos >= m.Config.Ctx {
 		return nil, fmt.Errorf("nlp: position %d outside context %d", pos, m.Config.Ctx)
 	}
-	cfg := m.Config
-	reuseBuffers := canReuseQuantBuffers(ctx)
-	kv := cfg.kvHeads()
 	x, err := m.embedOne(token)
 	if err != nil {
 		return nil, err
 	}
+	return m.decodeRows(ctx, cache, x, pos, kernels, logitsWork, false)
+}
+
+func (m *QuantLlama) decodeRows(ctx *backend.Context, cache *LlamaCache, x *tensor.Tensor, pos int, kernels []quantDecodeAttention, logitsWork *nn.QuantProjectionWorkspace, strictBatch bool) (*tensor.Tensor, error) {
+	cfg := m.Config
+	reuseBuffers := canReuseQuantBuffers(ctx)
+	kv := cfg.kvHeads()
 	// Granite scalars, matching QuantLlama.Forward (and Llama.DecodeStep); no-ops
 	// for non-Granite models, so a KV-cached decode stays byte-identical there.
-	if x, err = scaleScalar(ctx, x, cfg.EmbeddingMult); err != nil {
+	x, err := scaleScalar(ctx, x, cfg.EmbeddingMult)
+	if err != nil {
 		return nil, err
 	}
 	var normScratch *tensor.Tensor
@@ -181,6 +186,10 @@ func (m *QuantLlama) decodeStep(ctx *backend.Context, cache *LlamaCache, token, 
 			cache.quantWork.norm = newQuantNormScratch(x, true)
 		}
 		normScratch = cache.quantWork.norm
+	}
+	if strictBatch {
+		logitsWork = nn.NewStrictBatchProjectionWorkspace()
+		attentionWork, feedForwardWork = logitsWork, logitsWork
 	}
 	attn := backend.AttnAttrs{Heads: cfg.Heads, KVHeads: kv, Causal: false}
 	if cfg.AttentionMult != 0 {
@@ -205,13 +214,11 @@ func (m *QuantLlama) decodeStep(ctx *backend.Context, cache *LlamaCache, token, 
 		if err != nil {
 			return nil, err
 		}
-		kNew, vNew := cache.bufs.appendKV(cache.K, cache.V, l, k, v)
-		cache.K[l], cache.V[l] = kNew, vNew
 		var a *tensor.Tensor
-		if kernels != nil {
-			a, err = kernels[l](q, kNew, vNew, attn)
+		if strictBatch {
+			a, err = quantBatchAttention(ctx, cache, l, kernels, attn, q, k, v)
 		} else {
-			a, err = exec3(ctx, backend.OpMHA, attn, q, kNew, vNew)
+			a, err = quantAppendAttention(ctx, cache, l, kernels, attn, q, k, v)
 		}
 		if err != nil {
 			return nil, err
@@ -282,6 +289,8 @@ func (m *QuantLlama) prefillLastLogits(ctx *backend.Context, cache *LlamaCache, 
 // [WithEOS] also stops after including a stop token. [WithBackend] selects the backend
 // for prompt processing and subsequent decode steps. The default eager route
 // uses CPUQ8K for K-quantized models when available on a CPU or Apple Metal host.
+// On supported CPUs, long prompts with plain greedy sampling can verify
+// repeated continuations with a native batch of quantized projections.
 func (m *QuantLlama) Generate(prompt []int, maxNew int, s TokenSampler, opts ...GenerateOption) ([]int, error) {
 	var gc genConfig
 	for _, o := range opts {
@@ -320,7 +329,9 @@ func (m *QuantLlama) Generate(prompt []int, maxNew int, s TokenSampler, opts ...
 	if err != nil {
 		return nil, err
 	}
-	for generated := range maxNew {
+	lookup := maxNew > quantDraftSize+1 && m.supportsQuantPromptLookup(ctx, s, pos)
+	retryAt := 0
+	for generated := 0; generated < maxNew; generated++ {
 		if pos >= m.Config.Ctx {
 			break
 		}
@@ -337,6 +348,37 @@ func (m *QuantLlama) Generate(prompt []int, maxNew int, s TokenSampler, opts ...
 			}
 			break
 		}
+		if lookup && pos >= retryAt && maxNew-generated > quantDraftSize+1 && m.Config.Ctx-pos > quantDraftSize+1 {
+			if draft := corroboratedQuantDraft(out); draft != nil {
+				batch, accepted, verifyErr := m.verifyQuantDraft(ctx, cache, pos, kernels, next, draft)
+				if verifyErr != nil || accepted < len(draft) {
+					keep := pos + 1 + accepted
+					if verifyErr != nil {
+						keep = pos
+					}
+					if err := cache.truncate(keep); err != nil {
+						return nil, err
+					}
+					kernels = m.appendOnlyAttention(ctx)
+				}
+				if verifyErr != nil || accepted < 2 {
+					retryAt = pos + accepted + 8
+				}
+				if verifyErr == nil {
+					for _, token := range draft[:accepted] {
+						out = append(out, token)
+						if gc.stopEOS(token, s) {
+							return out, nil
+						}
+					}
+					logits = batch
+					pos += 1 + accepted
+					generated += accepted
+					continue
+				}
+			}
+		}
+
 		l, err := m.decodeStep(ctx, cache, next, pos, kernels, logitsWork)
 		if err != nil {
 			return nil, err
