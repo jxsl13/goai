@@ -71,6 +71,8 @@ The default ARM64 FP32 attention path shares key and value loads across query-he
 
 Single-row SwiGLU on macOS arm64 uses the same exact NEON kernel as long prompt batches. An isolated 5,632-element row took **9.9 µs versus 35.6 µs** on M2 Pro. Twelve alternating TinyLlama Q4_K_M pairs at each depth measured median paired decode throughput gains of **2.5% after a 128-token prompt** and **8.4% after a 512-token prompt**. All 3,168,000 checked model logits matched bit for bit.
 
+Packing weights across all columns of an AMX feature band before starting the next one reduced isolated 5,632-feature panel packing time by **40% for Q4_K** and **32% for Q6_K** on M2 Pro. Eight paired TinyLlama Q4_K_M trials at a 512-token prefix measured **3.5% higher median prefill throughput**. The reordered panels and all 3,168,000 checked model logits matched bit for bit.
+
 On a 32 GiB M2 Pro, the public CPUQ8K decoder evaluated 64 fixed input tokens on a four-layer Q4_K Mixtral fixture in **20.96 ms (3,053 tokens/s)**. Prior GoAI took 23.77 ms and llama.cpp b13132 took 21.48 ms (2,980 tokens/s) at the same four-worker budget, the fastest tested setting for both updated GoAI and llama.cpp. The comparison used 72 fresh CPU processes across 1, 4, 8 and 12 workers. Rebuilding the fixture and decoders reproduced the ordering at four workers with medians of 21.05 ms for GoAI and 21.22 ms for llama.cpp.
 
 GoAI preserved every vocabulary logit bit across the update. GoAI and llama.cpp each matched the FP64 control’s top token at 57 of the 64 positions. [Per-budget results, output checks and reproducible drivers](internal/benchcompare/leadership/evidence/m2-quant-mixtral-cpuq8k-20261210/README.md)
