@@ -146,6 +146,57 @@ func TestQuantQwen35ConcurrentDecodeParity(t *testing.T) {
 	}
 }
 
+func TestQuantQwen35ChunkedPrefill(t *testing.T) {
+	if _, err := metalFactory(); err != nil {
+		t.Skip(err)
+	}
+	raw, err := gguf.OpenRawModel(testutil.WriteQwen35GGUF(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	newDecoder := func(rows int) *Decoder {
+		t.Helper()
+		d, err := NewQuantQwen35MetalFromGGUF(raw, 32, WithQwen35PrefillChunkSize(rows))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(d.Release)
+		return d
+	}
+	prompt := []int{3, 17, 42, 5, 63, 0, 29, 11, 8, 50, 21, 34, 2, 60}
+	whole, chunked := newDecoder(len(prompt)), newDecoder(4)
+	check := func(want, got []float32) {
+		t.Helper()
+		if len(want) != len(got) {
+			t.Fatalf("got %d logits, want %d", len(got), len(want))
+		}
+		for i, w := range want {
+			if !(math.Abs(float64(w-got[i])) <= 1e-4*max(1, math.Abs(float64(w)))) {
+				t.Fatalf("logit %d: got %g, want %g", i, got[i], w)
+			}
+		}
+	}
+	read := func(logits []float32, err error) []float32 {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return logits
+	}
+	check(read(whole.StepN(prompt, 0)), read(chunked.StepN(prompt, 0)))
+	if chunked.fullScratch.rows != 4 {
+		t.Fatalf("prefill scratch grew to %d rows, want 4", chunked.fullScratch.rows)
+	}
+	check(read(whole.StepNLast(prompt, 0)), read(chunked.StepNLast(prompt, 0)))
+	check(read(whole.Step(9, len(prompt))), read(chunked.Step(9, len(prompt))))
+	if err := chunked.prefillCache(prompt); err != nil {
+		t.Fatal(err)
+	}
+	read(whole.StepNLast(prompt, 0))
+	check(read(whole.Step(9, len(prompt))), read(chunked.Step(9, len(prompt))))
+}
+
 func TestQuantQwen35RejectsRewind(t *testing.T) {
 	if _, err := metalFactory(); err != nil {
 		t.Skip(err)

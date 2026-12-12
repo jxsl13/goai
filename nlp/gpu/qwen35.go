@@ -31,10 +31,25 @@ type qwen35Scratch struct {
 // prompt chunk.
 type qwen35Decoder struct {
 	nextPos                    int
+	prefillRows                int
 	keyHeads, valueHeads, taps int
 	widths                     [11]int // per-row element counts, in qwen35Scratch field order
 	step                       qwen35Scratch
 	wide                       [11]growBuffer
+}
+
+// Qwen35MetalOption configures a Qwen3.5 Metal decoder at construction.
+type Qwen35MetalOption func(*qwen35MetalConfig)
+
+type qwen35MetalConfig struct {
+	prefillRows int
+}
+
+// WithQwen35PrefillChunkSize sets the maximum tokens per prefill batch.
+// The default is 1024 rows. A larger value trades scratch memory for fewer
+// batches on long prompts.
+func WithQwen35PrefillChunkSize(rows int) Qwen35MetalOption {
+	return func(c *qwen35MetalConfig) { c.prefillRows = rows }
 }
 
 func (s *qwen35Decoder) beginStep(pos int) error {
@@ -90,8 +105,16 @@ type deltaNetBlock struct {
 // checkpoint and the estimated remaining Metal budget. Pass a positive limit
 // to request a specific capacity. Each context token reserves four bytes per
 // KV head channel per full-attention layer (binary16 keys and values).
+// Use [WithQwen35PrefillChunkSize] to tune the prefill scratch limit.
 // Keep raw open until Decoder.Release.
-func NewQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit int) (*Decoder, error) {
+func NewQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit int, opts ...Qwen35MetalOption) (*Decoder, error) {
+	cfg := qwen35MetalConfig{prefillRows: 1024}
+	for _, opt := range opts {
+		opt(&cfg)
+	}
+	if cfg.prefillRows < 1 {
+		return nil, fmt.Errorf("nlp/gpu: Qwen3.5 prefill chunk size must be positive, got %d", cfg.prefillRows)
+	}
 	dev, err := metalFactory()
 	if err != nil {
 		return nil, err
@@ -146,6 +169,7 @@ func NewQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit int) (*De
 	}
 	d.ops.mapQWeight = nil
 	d.mappedEmbed = &model.TokEmb
+	d.qwen35.prefillRows = cfg.prefillRows
 	return d, nil
 }
 
