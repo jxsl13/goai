@@ -14,7 +14,7 @@ import (
 )
 
 func TestKQuantDirectHalfPanels(t *testing.T) {
-	const n, k = 32, 768
+	const columns, n, k = 32, 64, 5632
 	w := tensor.New(tensor.F32, tensor.Shape{n, k})
 	for i := range w.Storage().F32() {
 		w.Storage().F32()[i] = float32(math.Sin(float64(i) * .97))
@@ -50,16 +50,19 @@ func TestKQuantDirectHalfPanels(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		panel := make([]uint16, n*k)
-		tc.pack(panel, raw, k, rowBytes, 0)
+		panel := make([]uint16, columns*k)
 		row := tensor.New(tensor.F32, tensor.Shape{k})
-		for column := 0; column < n; column++ {
-			tc.decode(row.Storage().F32(), raw[column*rowBytes:][:rowBytes])
-			expected := row.Cast(tensor.F16).Storage().U16()
-			lane := 2*(column%16) + column/16
-			for feature, want := range expected {
-				if got := panel[feature*n+lane]; got != want {
-					t.Fatalf("format %v feature %d column %d: got %04x want %04x", tc.quant, feature, column, got, want)
+		for start := 0; start < n; start += columns {
+			tc.pack(panel, raw, k, rowBytes, start)
+			for column := range columns {
+				offset := (start + column) * rowBytes
+				tc.decode(row.Storage().F32(), raw[offset:][:rowBytes])
+				expected := row.Cast(tensor.F16).Storage().U16()
+				lane := 2*(column%16) + column/16
+				for feature, want := range expected {
+					if got := panel[feature*columns+lane]; got != want {
+						t.Fatalf("format %v feature %d column %d: got %04x want %04x", tc.quant, feature, start+column, got, want)
+					}
 				}
 			}
 		}
