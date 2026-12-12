@@ -4274,6 +4274,11 @@ func (d *Decoder) runPrefill(tokens []int, pos int, lastOnly, cacheOnly bool, ou
 // up to maxNew tokens (bounded by the model's Ctx), feeding each back. Returns prompt+generated
 // token ids. With a greedy sampler it produces the same ids as nlp.Llama.Generate.
 func (d *Decoder) Generate(prompt []int, maxNew int, s nlp.TokenSampler) ([]int, error) {
+	return d.generate(prompt, 0, maxNew, s, nil)
+}
+
+// generate can continue an existing prefill and report the prompt boundary.
+func (d *Decoder) generate(prompt []int, cached, maxNew int, s nlp.TokenSampler, prefillDone func()) ([]int, error) {
 	if len(prompt) == 0 {
 		return nil, fmt.Errorf("nlp/gpu(%s): Generate needs a non-empty prompt", d.ops.name)
 	}
@@ -4294,15 +4299,18 @@ func (d *Decoder) Generate(prompt []int, maxNew int, s nlp.TokenSampler) ([]int,
 	var logits []float32
 	var err error
 	if fast && !d.eagerGeneratePrefillReadbackControl {
-		err = d.stepNInto(prompt, 0, true, nil)
+		err = d.stepNInto(prompt[cached:], cached, true, nil)
 	} else if d.eagerGenerateResultControl {
-		logits, err = d.StepNLast(prompt, 0)
+		logits, err = d.StepNLast(prompt[cached:], cached)
 	} else {
 		logits = make([]float32, d.v)
-		err = d.StepNLastInto(prompt, 0, logits)
+		err = d.StepNLastInto(prompt[cached:], cached, logits)
 	}
 	if err != nil {
 		return nil, err
+	}
+	if prefillDone != nil {
+		prefillDone()
 	}
 	pos := len(prompt)
 	hostLogits := logits
