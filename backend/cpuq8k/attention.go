@@ -53,7 +53,7 @@ func (p provider) appendAttentionContext(ctx *backend.Context, in []*tensor.Tens
 	if _, ok := p.cpu.(*cpu.Backend); ok && shouldParkForAttention(in, attrs) {
 		if native, ok := ctx.Backend.(*groupedProvider); ok && native.pool == p.pool {
 			if _, ok := any(native).(interface {
-				RunAppendAttentionRows(int, func(int, int)) bool
+				RunAppendAttentionRows(int, bool, func(int, int)) bool
 			}); ok {
 				return ctx
 			}

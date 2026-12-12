@@ -26,7 +26,7 @@ type finiteAttentionPrefix struct {
 	nonfinite   bool
 }
 
-const mhaFourHeadMinKeys = 1024
+const mhaLongDecodeMinKeys = 1024
 
 func (c *finiteAttentionPrefix) decode(q, k, v, out []float32, geo mhaGeo, work appendAttentionWork) bool {
 	if geo.sq != 1 || geo.sk < 128 || geo.dk < 32 || geo.dk%32 != 0 ||
@@ -40,24 +40,21 @@ func (c *finiteAttentionPrefix) decode(q, k, v, out []float32, geo mhaGeo, work 
 		return false
 	}
 	workers := runtime.GOMAXPROCS(0)
-	if geo.sk >= mhaFourHeadMinKeys && geo.dk <= mhaFourHeadMaxWidth && geo.rep%4 == 0 && geo.heads/4 >= workers {
-		start, end := geo.bounds(0)
-		if end-start >= mhaFourHeadMinKeys {
-			work.park()
-			mhaApplyNEONFourHeads(q, k, v, out, geo, start, end)
-			return true
-		}
+	start, end = geo.bounds(0)
+	long := end-start >= mhaLongDecodeMinKeys
+	paired := geo.rep%2 == 0 && geo.heads/2 >= workers
+	// Native pairs use both performance clusters when the visible window
+	// has enough work to keep the wider team busy.
+	if paired && work.team != nil &&
+		work.team.RunAppendAttentionRows(geo.heads/2, long, mhaNEONPairRows(q, k, v, out, geo)) {
+		return true
 	}
-	// Pair only within a KV head and keep enough pairs to fill the worker budget.
-	if geo.rep%2 == 0 && geo.heads/2 >= workers {
-		if geo.sk < mhaFourHeadMinKeys {
-			mhaApplyNEONPairsWithWork(q, k, v, out, geo, work)
-		} else {
-			work.park()
-			mhaApplyNEONPairs(q, k, v, out, geo)
-		}
+	work.park()
+	if long && geo.dk <= mhaFourHeadMaxWidth && geo.rep%4 == 0 && geo.heads/4 >= workers {
+		mhaApplyNEONFourHeads(q, k, v, out, geo, start, end)
+	} else if paired {
+		mhaApplyNEONPairs(q, k, v, out, geo)
 	} else {
-		work.park()
 		mhaApplyVector(q, k, v, out, geo, &mhaF32NEON, simd.ExpSumF64)
 	}
 	return true

@@ -18,7 +18,7 @@ type packDecodeKeys func([]float32, mhaGeo) [][]float32
 type decodeAttentionF32 func(q, k, v, out []float32, geo mhaGeo, work appendAttentionWork) bool
 
 type appendAttentionTeam interface {
-	RunAppendAttentionRows(n int, body func(lo, hi int)) bool
+	RunAppendAttentionRows(n int, wide bool, body func(lo, hi int)) bool
 	ParkAppendAttention(in []*tensor.Tensor, attrs backend.Attrs)
 }
 

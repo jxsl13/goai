@@ -29,9 +29,12 @@ type appendAttentionRows struct {
 	panicValue any
 }
 
-func (p *groupedProvider) RunAppendAttentionRows(n int, run func(lo, hi int)) bool {
+func (p *groupedProvider) RunAppendAttentionRows(n int, wide bool, run func(lo, hi int)) bool {
 	limit := min(runtime.GOMAXPROCS(0), p.pool.limit)
-	width := min(n, limit, p.pool.groupLimit)
+	width := min(n, limit)
+	if !wide {
+		width = min(width, p.pool.groupLimit)
+	}
 	if width < 2 {
 		return false
 	}
