@@ -110,17 +110,50 @@ func TestQuantQwen35FromGGUFRejects(t *testing.T) {
 	}
 }
 
-// TestQuantQwen35GenerateMatchesDecode checks that Generate's greedy tokens
-// follow the per-step logits and that a fresh state reproduces them.
+type qwen35LogitSampler struct{ rows [][]float64 }
+
+func (s *qwen35LogitSampler) Sample(logits []float64) int {
+	s.rows = append(s.rows, logits)
+	top := 0
+	for i, v := range logits {
+		if v > logits[top] {
+			top = i
+		}
+	}
+	return top
+}
+
+func (s *qwen35LogitSampler) SampleWithHistory(logits []float64, _ []int) int {
+	return s.Sample(logits)
+}
+
+// TestQuantQwen35GenerateMatchesDecode covers two full prefill tiles and a
+// short tail, with both split and packed recurrence projections.
 func TestQuantQwen35GenerateMatchesDecode(t *testing.T) {
-	raw := openQwen35Fixture(t)
+	t.Run("split", func(t *testing.T) { checkQwen35Prefill(t, openQwen35Fixture(t)) })
+	t.Run("packed", func(t *testing.T) {
+		raw, err := gguf.OpenRawModel(testutil.WriteQwen38GGUF(t, true))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer raw.Close()
+		checkQwen35Prefill(t, raw)
+	})
+}
+
+func checkQwen35Prefill(t *testing.T, raw *gguf.RawFileHandle) {
+	t.Helper()
 	m, err := nlp.QuantQwen35FromGGUF(raw.Metadata, raw.Tensors)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer m.Close()
-	prompt := []int{1, 9, 33, 7}
-	got, err := m.Generate(prompt, 6, nlp.Greedy())
+	prompt := make([]int, 67)
+	for i := range prompt {
+		prompt[i] = (i*29 + 7) % m.Config.Vocab
+	}
+	sampler := &qwen35LogitSampler{}
+	got, err := m.Generate(prompt, 6, sampler)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,8 +167,12 @@ func TestQuantQwen35GenerateMatchesDecode(t *testing.T) {
 		}
 	}
 	for len(want) < len(got) {
+		row := sampler.rows[len(want)-len(prompt)]
 		next := 0
 		for i, v := range logits {
+			if !(math.Abs(row[i]-float64(v)) <= 1e-5*max(1, math.Abs(float64(v)))) {
+				t.Fatalf("pos %d logit %d: batched %g, sequential %g", len(want), i, row[i], v)
+			}
 			if v > logits[next] {
 				next = i
 			}

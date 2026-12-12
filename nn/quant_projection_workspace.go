@@ -23,8 +23,8 @@ type QuantProjectionWorkspace struct {
 }
 
 // NewStrictBatchProjectionWorkspace requires native packed quantized
-// projections. A block that needs a fallback returns ErrQuantUnsupported
-// so a speculative decoder can discard it and retry one token.
+// projections. A block that needs a different arithmetic path returns
+// ErrQuantUnsupported so the caller can retry with single rows.
 func NewStrictBatchProjectionWorkspace() *QuantProjectionWorkspace {
 	return &QuantProjectionWorkspace{strictBatch: true}
 }

@@ -1,11 +1,13 @@
 package nlp
 
 import (
+	"errors"
 	"fmt"
 	"math"
 
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/format/gguf"
+	"github.com/jxsl13/goai/internal/parallel"
 	"github.com/jxsl13/goai/nn"
 	"github.com/jxsl13/goai/tensor"
 )
@@ -95,7 +97,23 @@ type Qwen35DecodeState struct {
 	pos  int
 	k, v [][]float32 // per layer, [pos, KVHeads*HeadDim]
 	conv [][]float32 // per layer, [ConvKernel-1, convDim]
-	ssm  [][]float32 // per layer, [ValueHeads, StateDim, StateDim], row j holds column j of S
+	ssm  [][]float32
+	work qwen35Workspace
+}
+
+type qwen35Workspace struct {
+	input, norm, mix, conv, scores []float32
+	projections                    [4]nn.QuantProjectionWorkspace
+	group                          [2]nn.QuantProjectionWorkspace
+	ffn                            nn.QuantProjectionWorkspace
+}
+
+func qwen35Scratch(data *[]float32, n int) []float32 {
+	if cap(*data) < n {
+		*data = make([]float32, n)
+	}
+	*data = (*data)[:n]
+	return *data
 }
 
 // Len reports how many tokens the state has consumed.
@@ -117,13 +135,49 @@ func (m *QuantQwen35) NewDecodeState() *Qwen35DecodeState {
 	return st
 }
 
-// qwen35Project applies a quantized projection to one row.
-func qwen35Project(ctx *backend.Context, w *nn.QuantLinear, x []float32) ([]float32, error) {
-	y, err := w.Forward(ctx, tensor.WrapFloat32(tensor.Shape{1, len(x)}, x))
-	if err != nil {
-		return nil, err
+func qwen35Project(ctx *backend.Context, work *nn.QuantProjectionWorkspace, w *nn.QuantLinear, x *tensor.Tensor) ([]float32, error) {
+	return qwen35ProjectRows(ctx, work, x, w.Out, func(row *tensor.Tensor, scratch *nn.QuantProjectionWorkspace) (*tensor.Tensor, error) {
+		return scratch.Project(ctx, w, row)
+	})
+}
+
+// Batch only projections whose native kernel preserves the one-row
+// arithmetic. A small rounding change before Q8_K activation quantization
+// can alter later recurrent updates over an entire prompt.
+func qwen35ProjectRows(ctx *backend.Context, work *nn.QuantProjectionWorkspace, x *tensor.Tensor, width int,
+	project func(*tensor.Tensor, *nn.QuantProjectionWorkspace) (*tensor.Tensor, error)) ([]float32, error) {
+	rows := x.Shape()[0]
+	if rows == 1 || canReuseQuantBuffers(ctx) {
+		scratch := work
+		if rows > 1 {
+			scratch = nn.NewStrictBatchProjectionWorkspace()
+		}
+		y, err := project(x, scratch)
+		if err == nil {
+			return qwen35ProjectionData(y), nil
+		}
+		if rows == 1 || !errors.Is(err, backend.ErrQuantUnsupported) {
+			return nil, err
+		}
 	}
-	return y.Contiguous().Storage().F32(), nil
+	out := make([]float32, rows*width)
+	for i := range rows {
+		row, err := x.Slice(0, i, i+1)
+		if err != nil {
+			return nil, err
+		}
+		y, err := project(row, work)
+		if err != nil {
+			return nil, err
+		}
+		copy(out[i*width:(i+1)*width], qwen35ProjectionData(y))
+	}
+	return out, nil
+}
+
+func qwen35ProjectionData(t *tensor.Tensor) []float32 {
+	t = t.Contiguous()
+	return t.Storage().F32()[t.Offset():][:t.Numel()]
 }
 
 // rmsNormInto writes x/rms(x)·g to dst; dst may alias x.
@@ -150,120 +204,149 @@ func softplus32(x float32) float32 {
 
 // DecodeStep consumes token and returns the next-token logits.
 func (m *QuantQwen35) DecodeStep(ctx *backend.Context, st *Qwen35DecodeState, token int) ([]float32, error) {
+	return m.decodeRows(ctx, st, []int{token}, true)
+}
+
+func (m *QuantQwen35) decodeRows(ctx *backend.Context, st *Qwen35DecodeState, tokens []int, wantLogits bool) ([]float32, error) {
 	c := m.Config
 	if len(st.ssm) != c.Layers {
 		return nil, fmt.Errorf("nlp: qwen35 decode state has %d layers, model has %d", len(st.ssm), c.Layers)
 	}
-	if token < 0 || token >= c.Vocab {
-		return nil, fmt.Errorf("nlp: token %d outside vocab %d", token, c.Vocab)
+	for _, token := range tokens {
+		if token < 0 || token >= c.Vocab {
+			return nil, fmt.Errorf("nlp: token %d outside vocab %d", token, c.Vocab)
+		}
 	}
-	x := make([]float32, c.Dim)
-	if err := m.TokEmb.GatherRowsF32(x, []int{token}); err != nil {
+	rows := len(tokens)
+	work := &st.work
+	x := qwen35Scratch(&work.input, rows*c.Dim)
+	if err := m.TokEmb.GatherRowsF32(x, tokens); err != nil {
 		return nil, err
 	}
-	h := make([]float32, c.Dim)
+	h := qwen35Scratch(&work.norm, rows*c.Dim)
+	input := tensor.WrapFloat32(tensor.Shape{rows, c.Dim}, h)
 	for l, layer := range m.Layers {
-		rmsNormInto(h, x, layer.AttnNorm, c.Eps)
+		for i := 0; i < len(x); i += c.Dim {
+			rmsNormInto(h[i:i+c.Dim], x[i:i+c.Dim], layer.AttnNorm, c.Eps)
+		}
 		var (
 			mix []float32
 			err error
 		)
 		if layer.Attn != nil {
-			mix, err = m.attentionStep(ctx, st, l, layer.Attn, h)
+			mix, err = m.attentionRows(ctx, st, l, layer.Attn, input)
 		} else {
-			mix, err = m.deltaNetStep(ctx, st, l, layer.DeltaNet, h)
+			mix, err = m.deltaNetRows(ctx, st, l, layer.DeltaNet, input)
 		}
 		if err != nil {
 			return nil, fmt.Errorf("nlp: qwen35 layer %d: %w", l, err)
 		}
-		for i := range x {
-			x[i] += mix[i]
+		if l == len(m.Layers)-1 && !wantLogits {
+			// Its mixer has already committed every token to the cache.
+			break
 		}
-		rmsNormInto(h, x, layer.PostNorm, c.Eps)
-		ff, err := layer.FFN.Forward(ctx, tensor.WrapFloat32(tensor.Shape{1, c.Dim}, h))
+		for i, v := range mix {
+			x[i] += v
+		}
+		for i := 0; i < len(x); i += c.Dim {
+			rmsNormInto(h[i:i+c.Dim], x[i:i+c.Dim], layer.PostNorm, c.Eps)
+		}
+		ff, err := qwen35ProjectRows(ctx, &work.ffn, input, c.Dim, func(row *tensor.Tensor, scratch *nn.QuantProjectionWorkspace) (*tensor.Tensor, error) {
+			return layer.FFN.ForwardWithWorkspace(ctx, row, scratch)
+		})
 		if err != nil {
 			return nil, fmt.Errorf("nlp: qwen35 layer %d ffn: %w", l, err)
 		}
-		for i, v := range ff.Contiguous().Storage().F32() {
+		for i, v := range ff {
 			x[i] += v
 		}
 	}
-	st.pos++
-	rmsNormInto(x, x, m.Norm, c.Eps)
-	return qwen35Project(ctx, m.Out, x)
+	st.pos += rows
+	if !wantLogits {
+		return nil, nil
+	}
+	last := x[(rows-1)*c.Dim:]
+	rmsNormInto(last, last, m.Norm, c.Eps)
+	return qwen35Project(ctx, nil, m.Out, tensor.WrapFloat32(tensor.Shape{1, c.Dim}, last))
 }
 
-// attentionStep runs one gated-attention layer for the next position.
-func (m *QuantQwen35) attentionStep(ctx *backend.Context, st *Qwen35DecodeState, l int, a *QuantQwen35Attention, h []float32) ([]float32, error) {
-	c := m.Config
-	hd := c.HeadDim
-	qg, err := qwen35Project(ctx, a.Wq, h)
-	if err != nil {
-		return nil, err
+func (m *QuantQwen35) attentionRows(ctx *backend.Context, st *Qwen35DecodeState, l int, a *QuantQwen35Attention, h *tensor.Tensor) ([]float32, error) {
+	c, work := m.Config, &st.work
+	rows, hd := h.Shape()[0], c.HeadDim
+	qw, kvw := c.Heads*hd, c.KVHeads*hd
+	var qg, k, v []float32
+	var err error
+	if rows == 1 {
+		grouped, used, err := work.group[0].TryGroup(ctx, h, a.Wq, a.Wk, a.Wv)
+		if err != nil {
+			return nil, err
+		}
+		if used {
+			qg, k, v = qwen35ProjectionData(grouped[0]), qwen35ProjectionData(grouped[1]), qwen35ProjectionData(grouped[2])
+		}
 	}
-	k, err := qwen35Project(ctx, a.Wk, h)
-	if err != nil {
-		return nil, err
+	if qg == nil {
+		if qg, err = qwen35Project(ctx, &work.projections[0], a.Wq, h); err != nil {
+			return nil, err
+		}
+		if k, err = qwen35Project(ctx, &work.projections[1], a.Wk, h); err != nil {
+			return nil, err
+		}
+		if v, err = qwen35Project(ctx, &work.projections[2], a.Wv, h); err != nil {
+			return nil, err
+		}
 	}
-	v, err := qwen35Project(ctx, a.Wv, h)
-	if err != nil {
-		return nil, err
-	}
-	q := make([]float32, c.Heads*hd)
-	gate := make([]float32, c.Heads*hd)
-	for i := range c.Heads {
-		copy(q[i*hd:(i+1)*hd], qg[2*i*hd:])
-		copy(gate[i*hd:(i+1)*hd], qg[(2*i+1)*hd:])
-		head := q[i*hd : (i+1)*hd]
-		rmsNormInto(head, head, a.QNorm, c.Eps)
-		ropeNeoxPartial(head, c.RopeDim, st.pos, c.RopeBase)
-	}
-	for i := range c.KVHeads {
-		head := k[i*hd : (i+1)*hd]
-		rmsNormInto(head, head, a.KNorm, c.Eps)
-		ropeNeoxPartial(head, c.RopeDim, st.pos, c.RopeBase)
-	}
-	st.k[l] = append(st.k[l], k...)
-	st.v[l] = append(st.v[l], v...)
-
-	n := st.pos + 1
-	kvw := c.KVHeads * hd
+	out := qwen35Scratch(&work.mix, rows*qw)
+	clear(out)
+	scores := qwen35Scratch(&work.scores, st.pos+rows)
 	group := c.Heads / c.KVHeads
 	scale := float32(1 / math.Sqrt(float64(hd)))
-	out := make([]float32, c.Heads*hd)
-	scores := make([]float32, n)
-	for i := range c.Heads {
-		kh := i / group
-		qi := q[i*hd : (i+1)*hd]
-		peak := float32(math.Inf(-1))
-		for t := range n {
-			kt := st.k[l][t*kvw+kh*hd:][:hd]
-			var s float32
-			for j, qv := range qi {
-				s += qv * kt[j]
+	for row := range rows {
+		pos := st.pos + row
+		key := k[row*kvw : (row+1)*kvw]
+		for i := range c.KVHeads {
+			head := key[i*hd : (i+1)*hd]
+			rmsNormInto(head, head, a.KNorm, c.Eps)
+			ropeNeoxPartial(head, c.RopeDim, pos, c.RopeBase)
+		}
+		st.k[l] = append(st.k[l], key...)
+		st.v[l] = append(st.v[l], v[row*kvw:(row+1)*kvw]...)
+		for i := range c.Heads {
+			kh := i / group
+			band := qg[row*2*qw+2*i*hd:][:2*hd]
+			qi, gate := band[:hd], band[hd:]
+			rmsNormInto(qi, qi, a.QNorm, c.Eps)
+			ropeNeoxPartial(qi, c.RopeDim, pos, c.RopeBase)
+			peak := float32(math.Inf(-1))
+			for t := range pos + 1 {
+				kt := st.k[l][t*kvw+kh*hd:][:hd]
+				var s float32
+				for j, qv := range qi {
+					s += qv * kt[j]
+				}
+				s *= scale
+				scores[t] = s
+				peak = max(peak, s)
 			}
-			s *= scale
-			scores[t] = s
-			peak = max(peak, s)
-		}
-		var sum float32
-		for t := range n {
-			scores[t] = float32(math.Exp(float64(scores[t] - peak)))
-			sum += scores[t]
-		}
-		oi := out[i*hd : (i+1)*hd]
-		for t := range n {
-			w := scores[t] / sum
-			vt := st.v[l][t*kvw+kh*hd:][:hd]
+			var sum float32
+			for t := range pos + 1 {
+				scores[t] = float32(math.Exp(float64(scores[t] - peak)))
+				sum += scores[t]
+			}
+			oi := out[row*qw+i*hd:][:hd]
+			for t := range pos + 1 {
+				weight := scores[t] / sum
+				vt := st.v[l][t*kvw+kh*hd:][:hd]
+				for j := range oi {
+					oi[j] += weight * vt[j]
+				}
+			}
 			for j := range oi {
-				oi[j] += w * vt[j]
+				oi[j] *= sigmoid32(gate[j])
 			}
-		}
-		for j := range oi {
-			oi[j] *= sigmoid32(gate[i*hd+j])
 		}
 	}
-	return qwen35Project(ctx, a.Wo, out)
+	return qwen35Project(ctx, &work.projections[0], a.Wo, tensor.WrapFloat32(tensor.Shape{rows, qw}, out))
 }
 
 // ropeNeoxPartial rotates the first dims channels of head in NeoX order:
@@ -280,95 +363,131 @@ func ropeNeoxPartial(head []float32, dims, pos int, base float64) {
 	}
 }
 
-// deltaNetStep runs one Gated DeltaNet layer for the next position,
-// following llama.cpp's ggml_gated_delta_net.
-func (m *QuantQwen35) deltaNetStep(ctx *backend.Context, st *Qwen35DecodeState, l int, d *QuantQwen35DeltaNet, h []float32) ([]float32, error) {
-	c := m.Config
-	qkv, z, err := qwen35ProjectPair(ctx, d.QKV, d.Gate, d.QKVGate, h, c.convDim())
+func (m *QuantQwen35) deltaNetRows(ctx *backend.Context, st *Qwen35DecodeState, l int, d *QuantQwen35DeltaNet, h *tensor.Tensor) ([]float32, error) {
+	c, work := m.Config, &st.work
+	rows, kw, cd, vd := h.Shape()[0], c.ConvKernel, c.convDim(), c.valueDim()
+	input, err := qwen35ProjectPair(ctx, &work.group[0], work.projections[:2], d.QKV, d.Gate, d.QKVGate, h, cd, vd)
 	if err != nil {
 		return nil, err
 	}
-	beta, alpha, err := qwen35ProjectPair(ctx, d.Beta, d.Alpha, d.BetaAlpha, h, c.ValueHeads)
+	gates, err := qwen35ProjectPair(ctx, &work.group[1], work.projections[2:], d.Beta, d.Alpha, d.BetaAlpha, h, c.ValueHeads, c.ValueHeads)
 	if err != nil {
 		return nil, err
 	}
 
-	// Causal depthwise conv over [window..., qkv], then SiLU; slide the window.
-	kw, cd := c.ConvKernel, c.convDim()
+	// Convolution and state updates consume the projected rows in token order.
 	win := st.conv[l]
-	mixed := make([]float32, cd)
-	for ch := range cd {
-		taps := d.Conv[ch*kw:][:kw]
-		s := taps[kw-1] * qkv[ch]
-		for t := range kw - 1 {
-			s += taps[t] * win[t*cd+ch]
-		}
-		mixed[ch] = silu32(s)
-	}
-	copy(win, win[cd:])
-	copy(win[(kw-2)*cd:], qkv)
-
-	sd := c.StateDim
-	kd := c.keyDim()
-	q, k, v := mixed[:kd], mixed[kd:2*kd], mixed[2*kd:]
-	for i := range c.KeyHeads {
-		l2NormInPlace(q[i*sd:(i+1)*sd], c.Eps)
-		l2NormInPlace(k[i*sd:(i+1)*sd], c.Eps)
-	}
-
+	out := qwen35Scratch(&work.mix, rows*vd)
+	convolved := qwen35Scratch(&work.conv, rows*cd)
+	sd, kd := c.StateDim, c.keyDim()
 	scale := float32(1 / math.Sqrt(float64(sd)))
-	out := make([]float32, c.valueDim())
-	delta := make([]float32, sd)
-	for hv := range c.ValueHeads {
-		hk := hv % c.KeyHeads // llama.cpp's head broadcast for this layout
-		qh, kh, vh := q[hk*sd:][:sd], k[hk*sd:][:sd], v[hv*sd:][:sd]
-		b := sigmoid32(beta[hv])
-		decay := float32(math.Exp(float64(softplus32(alpha[hv]+d.DtBias[hv]) * d.A[hv])))
-		s := st.ssm[l][hv*sd*sd:][:sd*sd]
-		for i := range s {
-			s[i] *= decay
-		}
-		for j := range sd {
-			row := s[j*sd:][:sd]
-			var dot float32
-			for i, kv := range kh {
-				dot += row[i] * kv
+	for row := range rows {
+		qkv, _ := input.row(row)
+		mixed := convolved[row*cd : (row+1)*cd]
+		for ch := range cd {
+			taps := d.Conv[ch*kw:][:kw]
+			s := taps[kw-1] * qkv[ch]
+			for t := range kw - 1 {
+				s += taps[t] * win[t*cd+ch]
 			}
-			delta[j] = (vh[j] - dot) * b
+			mixed[ch] = silu32(s)
 		}
-		oh := out[hv*sd:][:sd]
-		for j := range sd {
-			row := s[j*sd:][:sd]
-			dj := delta[j]
-			var dot float32
-			for i, kv := range kh {
-				row[i] += kv * dj
-				dot += row[i] * qh[i]
-			}
-			oh[j] = dot * scale
-		}
-		rmsNormInto(oh, oh, d.Norm, c.Eps)
-		for j := range oh {
-			oh[j] *= silu32(z[hv*sd+j])
+		copy(win, win[cd:])
+		copy(win[(kw-2)*cd:], qkv)
+
+		q, k := mixed[:kd], mixed[kd:2*kd]
+		for i := range c.KeyHeads {
+			l2NormInPlace(q[i*sd:(i+1)*sd], c.Eps)
+			l2NormInPlace(k[i*sd:(i+1)*sd], c.Eps)
 		}
 	}
-	return qwen35Project(ctx, d.Out, out)
+	// Heads have disjoint states. Each head keeps the reference's token
+	// order and float32 reduction order even when computing in parallel.
+	update := func(lo, hi int) {
+		for hv := lo; hv < hi; hv++ {
+			hk := hv % c.KeyHeads // llama.cpp's head broadcast for this layout
+			state := st.ssm[l][hv*sd*sd:][:sd*sd]
+			for token := range rows {
+				mixed := convolved[token*cd : (token+1)*cd]
+				qh, kh, vh := mixed[hk*sd:][:sd], mixed[kd+hk*sd:][:sd], mixed[2*kd+hv*sd:][:sd]
+				beta, alpha := gates.row(token)
+				_, z := input.row(token)
+				b := sigmoid32(beta[hv])
+				decay := float32(math.Exp(float64(softplus32(alpha[hv]+d.DtBias[hv]) * d.A[hv])))
+				oh := out[token*vd+hv*sd:][:sd]
+				for i := range state {
+					state[i] *= decay
+				}
+				for j, value := range vh {
+					row := state[j*sd:][:sd]
+					var prediction float32
+					for i, kv := range kh {
+						prediction += row[i] * kv
+					}
+					delta := (value - prediction) * b
+					var dot float32
+					for i, kv := range kh {
+						row[i] += kv * delta
+						dot += row[i] * qh[i]
+					}
+					oh[j] = dot * scale
+				}
+				rmsNormInto(oh, oh, d.Norm, c.Eps)
+				for j := range oh {
+					oh[j] *= silu32(z[hv*sd+j])
+				}
+			}
+		}
+	}
+	if rows*vd*sd >= 256*1024 {
+		parallel.Rows(c.ValueHeads, update)
+	} else {
+		update(0, c.ValueHeads)
+	}
+	return qwen35Project(ctx, &work.projections[0], d.Out, tensor.WrapFloat32(tensor.Shape{rows, vd}, out))
 }
 
-func qwen35ProjectPair(ctx *backend.Context, a, b, packed *nn.QuantLinear, x []float32, width int) ([]float32, []float32, error) {
+// A packed projection puts both bands in each row. Split projections
+// instead write the bands into two independent matrices.
+type qwen35Pair struct {
+	left, right             []float32
+	leftWidth, rightWidth   int
+	leftStride, rightStride int
+}
+
+func (p qwen35Pair) row(i int) ([]float32, []float32) {
+	return p.left[i*p.leftStride:][:p.leftWidth], p.right[i*p.rightStride:][:p.rightWidth]
+}
+
+func qwen35ProjectPair(ctx *backend.Context, group *nn.QuantProjectionWorkspace, work []nn.QuantProjectionWorkspace,
+	a, b, packed *nn.QuantLinear, x *tensor.Tensor, leftWidth, rightWidth int) (qwen35Pair, error) {
+	pair := qwen35Pair{leftWidth: leftWidth, rightWidth: rightWidth, leftStride: leftWidth, rightStride: rightWidth}
 	if packed != nil {
-		y, err := qwen35Project(ctx, packed, x)
+		y, err := qwen35Project(ctx, &work[0], packed, x)
 		if err != nil {
-			return nil, nil, err
+			return pair, err
 		}
-		return y[:width], y[width:], nil
+		pair.left, pair.right = y, y[leftWidth:]
+		pair.leftStride, pair.rightStride = leftWidth+rightWidth, leftWidth+rightWidth
+		return pair, nil
 	}
-	left, err := qwen35Project(ctx, a, x)
+	if x.Shape()[0] == 1 {
+		y, used, err := group.TryGroup(ctx, x, a, b)
+		if err != nil {
+			return pair, err
+		}
+		if used {
+			pair.left, pair.right = qwen35ProjectionData(y[0]), qwen35ProjectionData(y[1])
+			return pair, nil
+		}
+	}
+	var err error
+	pair.left, err = qwen35Project(ctx, &work[0], a, x)
 	if err != nil {
-		return nil, nil, err
+		return pair, err
 	}
-	right, err := qwen35Project(ctx, b, x)
-	return left, right, err
+	pair.right, err = qwen35Project(ctx, &work[1], b, x)
+	return pair, err
 }
 
 // l2NormInPlace scales x to unit L2 norm: x/sqrt(Σx²+eps), as llama.cpp's
@@ -397,13 +516,18 @@ func (m *QuantQwen35) Generate(prompt []int, maxNew int, s TokenSampler, opts ..
 	ctx := NewQuantProjectionContext(m.Out)
 	st := m.NewDecodeState()
 	out := append([]int(nil), prompt...)
+	// Size the batch for the CPU's quantized projection tiles. Only the
+	// last prompt row needs the vocabulary projection.
+	const prefillRows = 32
 	var logits []float32
-	for _, tok := range prompt {
-		l, err := m.DecodeStep(ctx, st, tok)
+	for start := 0; start < len(prompt); {
+		end := min(start+prefillRows, len(prompt))
+		var err error
+		logits, err = m.decodeRows(ctx, st, prompt[start:end], end == len(prompt))
 		if err != nil {
 			return nil, err
 		}
-		logits = l
+		start = end
 	}
 	for range maxNew {
 		next := sampleToken(s, tensor.WrapFloat32(tensor.Shape{1, len(logits)}, logits), out)

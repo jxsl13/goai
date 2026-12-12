@@ -160,7 +160,8 @@ func (w *weight) QMatMulStrictBatch(x *tensor.Tensor) (*tensor.Tensor, error) {
 	w.mu.RLock()
 	defer w.mu.RUnlock()
 	if w.packed == nil || x == nil || x.Ndim() != 2 || x.Shape()[1] != w.cols ||
-		x.Dtype() != tensor.F32 || x.Device().Kind() != tensor.KindCPU || x.Shape()[0] < 2 || x.Shape()[0] > 4 {
+		x.Dtype() != tensor.F32 || x.Device().Kind() != tensor.KindCPU ||
+		x.Shape()[0] < 2 || x.Shape()[0] > shortI8MMPrefillRows {
 		return nil, backend.ErrQuantUnsupported
 	}
 	if out := w.tryI8MMBatch(x); out != nil {
