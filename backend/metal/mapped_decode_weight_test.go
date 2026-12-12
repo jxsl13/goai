@@ -22,11 +22,13 @@ func TestMappedDecodeProjection(t *testing.T) {
 	}
 	const maxRows = 300
 	for _, shape := range []struct {
-		qt   gguf.QuantType
-		k, n int
-	}{{gguf.Q4_K, 768, 521}, {gguf.Q5_K, 768, 521}, {gguf.Q6_K, 768, 521}, {gguf.Q8_0, 768, 521},
-		{gguf.Q5_0, 768, 521}, {gguf.Q5_1, 768, 521},
-		{gguf.BF16, 515, 521}, {gguf.BF16, 2048, 65}} {
+		qt         gguf.QuantType
+		k, n       int
+		decodeOnly bool
+	}{{gguf.Q4_K, 768, 521, false}, {gguf.Q5_K, 768, 521, false}, {gguf.Q6_K, 768, 521, false}, {gguf.Q8_0, 768, 521, false},
+		{gguf.Q5_K, 2048, 3072, true}, // large enough to select the wide Q5_K decode kernel
+		{gguf.Q5_0, 768, 521, false}, {gguf.Q5_1, 768, 521, false},
+		{gguf.BF16, 515, 521, false}, {gguf.BF16, 2048, 65, false}} {
 		qt, k, n := shape.qt, shape.k, shape.n
 		t.Run(fmt.Sprintf("%v/%dx%d", qt, k, n), func(t *testing.T) {
 			matrix := tensor.New(tensor.F32, tensor.Shape{n, k})
@@ -68,7 +70,11 @@ func TestMappedDecodeProjection(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer copied.Close()
-			inputs := make([]float32, maxRows*k)
+			rowCounts := []int{1, 3, 33, 40, maxRows}
+			if shape.decodeOnly {
+				rowCounts = rowCounts[:1]
+			}
+			inputs := make([]float32, rowCounts[len(rowCounts)-1]*k)
 			for i := range inputs {
 				inputs[i] = float32(math.Cos(float64(i)*0.037)) * 0.125
 			}
@@ -77,7 +83,7 @@ func TestMappedDecodeProjection(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer x.Release()
-			for _, rows := range []int{1, 3, 33, 40, maxRows} {
+			for _, rows := range rowCounts {
 				t.Run(fmt.Sprint(rows), func(t *testing.T) {
 					const guard = -12345
 					residual := float32(0.25)
