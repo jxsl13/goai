@@ -37,12 +37,9 @@ static inline int32x4_t signed_scales(const int8_t *p) {
   memcpy(&v, p, 4);
   return vmovl_s16(vget_low_s16(vmovl_s8(vreinterpret_s8_s32(vdup_n_s32(v)))));
 }
-// Split signed 16-bit activation sums into signed low and high bytes.
-// The rounded high byte compensates for interpreting the low byte as signed.
 static inline int32x4_t q4_minimum_sum(const q8k_activation *x,
                                        const q4_tile *w) {
-  int16x8_t sums = vld1q_s16(x->sums);
-  int8x8_t lo = vmovn_s16(sums), hi = vrshrn_n_s16(sums, 8);
+  int8x8_t lo = vld1_s8(x->sums), hi = vld1_s8(x->sums + 8);
   int8x16_t m0 = vld1q_s8(&w->minimum.dot[0][0][0]),
             m1 = vld1q_s8(&w->minimum.dot[1][0][0]);
   int32x4_t low = vdotq_lane_s32(vdupq_n_s32(0), m0, lo, 0);
@@ -75,8 +72,12 @@ static inline float32x4_t dot_q4_tile(const q8k_activation *x,
       QDOT4(3);
 #undef QDOT4
     }
-    sum = vmlaq_s32(sum, a, unsigned_scales(w->scale[2 * h]));
-    sum = vmlaq_s32(sum, b, unsigned_scales(w->scale[2 * h + 1]));
+    const uint8_t *scale = (const uint8_t *)&w->scale;
+    uint16x8_t scales = vmovl_u8(vld1_u8(scale + 8 * h));
+    int32x4_t scale_lo = vreinterpretq_s32_u32(vmovl_u16(vget_low_u16(scales)));
+    sum = vmlaq_s32(sum, a, scale_lo);
+    int32x4_t scale_hi = vreinterpretq_s32_u32(vmovl_high_u16(scales));
+    sum = vmlaq_s32(sum, b, scale_hi);
   }
   return vmulq_n_f32(vfmsq_f32(vmulq_f32(half_scales(w->d), vcvtq_f32_s32(sum)),
                                half_scales(w->dm),
@@ -156,14 +157,18 @@ int q8k_quantize(const float *x, q8k_activation *dst, int blocks) {
       continue;
     }
     dst[b].scale = 1.0f / multiplier;
+    int16_t subgroup_sums[8];
     for (int group = 0; group < 8; ++group) {
       int first = 32 * group;
       int8x16_t loq = quantize16(x + first, multiplier);
       int8x16_t hiq = quantize16(x + first + 16, multiplier);
       vst1q_s8(dst[b].qs + first, loq);
       vst1q_s8(dst[b].qs + first + 16, hiq);
-      dst[b].sums[group] = vaddlvq_s8(loq) + vaddlvq_s8(hiq);
+      subgroup_sums[group] = vaddlvq_s8(loq) + vaddlvq_s8(hiq);
     }
+    // The rounded high byte compensates for treating the low byte as signed.
+    int16x8_t sums = vld1q_s16(subgroup_sums);
+    vst1q_s8(dst[b].sums, vcombine_s8(vmovn_s16(sums), vrshrn_n_s16(sums, 8)));
   }
   return 1;
 }

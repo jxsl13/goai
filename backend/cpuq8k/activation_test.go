@@ -6,6 +6,7 @@ import (
 	"math"
 	"math/rand/v2"
 	"os"
+	"runtime"
 	"slices"
 	"strconv"
 	"testing"
@@ -19,6 +20,14 @@ func quantize(x []float32) (activationRow, bool) {
 	var r activationRow
 	ok := r.quantize(x)
 	return r, ok
+}
+
+func activationSum(q activationRow, block, group int) int16 {
+	sum := int16(q[block].sums[group])
+	if runtime.GOARCH == "arm64" {
+		sum += int16(q[block].sums[group+8]) << 8
+	}
+	return sum
 }
 
 func TestActivationRounding(t *testing.T) {
@@ -42,7 +51,7 @@ func TestActivationRounding(t *testing.T) {
 				t.Fatalf("peak %g, element %d = %d, want %d", peak, i, got[0].qs[i], v)
 			}
 		}
-		if float32(got[0].scale) != float32(sign) || got[0].sums[0] != -127 || got[1].scale != 0 {
+		if float32(got[0].scale) != float32(sign) || activationSum(got, 0, 0) != -127 || got[1].scale != 0 {
 			t.Fatal("wrong signed scale, group sum or zero block")
 		}
 	}
@@ -155,7 +164,7 @@ func TestVectorActivationMatchesReference(t *testing.T) {
 				sums[i/32] += int16(want)
 			}
 			for i, v := range sums {
-				if int16(q[b].sums[i]) != v {
+				if activationSum(q, b, i) != v {
 					t.Fatalf("trial %d block %d sum %d", trial, b, i)
 				}
 			}
