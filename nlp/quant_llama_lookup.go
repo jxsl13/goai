@@ -10,16 +10,15 @@ import (
 )
 
 const (
-	quantDraftSize       = 3
-	minQuantLookupPrompt = 256
+	quantDraftSize          = 3
+	shortQuantLookupPrompt  = 256
+	shortQuantLookupHistory = 128
 )
 
-func (m *QuantLlama) supportsQuantPromptLookup(ctx *backend.Context, sampler TokenSampler, prompt int) bool {
-	// Short contexts benefit less from sharing the weight reads. Use the
-	// native short-batch path only for the existing eager greedy CPU route.
+func (m *QuantLlama) supportsQuantPromptLookup(ctx *backend.Context, sampler TokenSampler) bool {
 	s, ok := sampler.(*Sampler)
 	if !ok || s == nil || !(s.Temperature <= 0) || s.hasTokenPenalties() || !(s.DRYMultiplier <= 0) ||
-		prompt < minQuantLookupPrompt || !canReuseQuantBuffers(ctx) {
+		!canReuseQuantBuffers(ctx) {
 		return false
 	}
 	p, ok := ctx.Backend.(interface{ SupportsResidentQuantGroupRows(int) bool })
@@ -50,15 +49,23 @@ func packedQuantDraftProjection(layer *nn.QuantLinear) bool {
 }
 
 // corroboratedQuantDraft finds two earlier occurrences whose three following
-// tokens agree. A lone suffix match is a poor predictor of a continuation.
-func corroboratedQuantDraft(tokens []int) []int {
-	for size := 4; size >= 2; size-- {
+// tokens agree. Short prompts have less room to amortize a rejected batch.
+// For them the search uses only generated tokens and requires every match
+// of the chosen suffix to have the same continuation.
+func corroboratedQuantDraft(tokens []int, shortPrompt bool) []int {
+	minSuffix := 2
+	if shortPrompt {
+		minSuffix = 1
+		tokens = tokens[max(0, len(tokens)-shortQuantLookupHistory):]
+	}
+	for size := 4; size >= minSuffix; size-- {
 		if len(tokens) <= size+quantDraftSize {
 			continue
 		}
 		latest := len(tokens) - size
 		suffix := tokens[latest:]
 		var draft []int
+		matches := 0
 		for start := latest - quantDraftSize; start >= 0; start-- {
 			end := start + size
 			if !slices.Equal(tokens[start:end], suffix) {
@@ -67,9 +74,20 @@ func corroboratedQuantDraft(tokens []int) []int {
 			following := tokens[end : end+quantDraftSize]
 			if draft == nil {
 				draft = following
-			} else if slices.Equal(draft, following) {
+			} else if !slices.Equal(draft, following) {
+				if shortPrompt {
+					matches = 0
+					break
+				}
+				continue
+			}
+			matches++
+			if matches == 2 && !shortPrompt {
 				return draft
 			}
+		}
+		if matches >= 2 {
+			return draft
 		}
 	}
 	return nil
