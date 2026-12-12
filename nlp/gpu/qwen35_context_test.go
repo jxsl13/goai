@@ -39,7 +39,7 @@ func TestQwen35ContextLimit(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := qwen35ContextLimit(raw, cfg, tc.requested, tc.budget, tc.known)
+			got, err := qwen35ContextLimit(raw, cfg, tc.requested, kvF16, tc.budget, tc.known)
 			if tc.wantError != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantError) {
 					t.Fatalf("want error containing %q, got %v", tc.wantError, err)
@@ -50,7 +50,11 @@ func TestQwen35ContextLimit(t *testing.T) {
 		})
 	}
 	raw.Metadata["qwen35.context_length"] = uint64(4096)
-	if got, err := qwen35ContextLimit(raw, cfg, 0, 0, false); err != nil || got != 4096 {
+	if got, err := qwen35ContextLimit(raw, cfg, 0, kvF16, 0, false); err != nil || got != 4096 {
 		t.Fatalf("want checkpoint cap 4096, got %d, %v", got, err)
+	}
+	const q8BytesPerToken = 4352
+	if got, err := qwen35ContextLimit(raw, cfg, 0, kvQ8, fixed+q8BytesPerToken*2048, true); err != nil || got != 2048 {
+		t.Fatalf("want Q8 budget capacity 2048, got %d, %v", got, err)
 	}
 }

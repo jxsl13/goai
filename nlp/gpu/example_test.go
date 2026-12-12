@@ -29,7 +29,7 @@ func ExampleQwen35MetalOption() {
 		panic(err)
 	}
 	d, err := gpu.NewQuantQwen35MetalFromGGUF(&gguf.RawFileHandle{RawFile: raw}, 32,
-		gpu.WithQwen35PrefillChunkSize(4))
+		gpu.WithQwen35PrefillChunkSize(4), gpu.WithQwen35Q8KV())
 	if err != nil {
 		panic(err)
 	}

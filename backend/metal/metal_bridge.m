@@ -6672,7 +6672,7 @@ static id<MTLLibrary> m2_prefill_library(void) {
 
 typedef enum {
     M2PackedProjection, M2CachedScores, M2FlashPartials, M2GateInput, M2GateProduct, M2PadA, M2PadB, M2MoE,
-    M2ExpandWeight, M2ExpandInput, M2ExpandOutput, M2ScratchCount
+    M2ExpandWeight, M2ExpandInput, M2ExpandOutput, M2CompactKVPartials, M2ScratchCount
 } M2ScratchKind;
 
 // Each command buffer owns its writable scratch until completion. Keep one
@@ -10471,6 +10471,11 @@ static NSString *compactKVSource;
 static id<MTLLibrary> compactKVLibrary;
 static id<MTLComputePipelineState> q8KVPack, batchedHalfAppend, interleavedRoPE;
 
+struct CompactKVShape {
+    uint32_t sq, sk, heads, kvHeads, chunks, values, causal;
+    float scale;
+};
+
 void mtl_set_compact_kv_source(const char *source, size_t length) {
     compactKVSource = [[NSString alloc] initWithBytes:source length:length encoding:NSUTF8StringEncoding];
 }
@@ -10662,8 +10667,7 @@ static int record_compact_kv_attention(void *rec, void *query, void *keys, void 
     size_t chunkLimit = dk == 128 && !byteCache ? 16 : 8;
     size_t chunks = MIN(chunkLimit, maxChunks);
     chunks = MIN(chunks, 1 + (size_t)(sk-1)/gSplitKPerChunk);
-    struct { uint32_t sq, sk, heads, kvHeads, chunks, values, causal; float scale; }
-        shape = {sq, sk, heads, kvHeads, (uint32_t)chunks, values, causal, scale};
+    struct CompactKVShape shape = {sq, sk, heads, kvHeads, (uint32_t)chunks, values, causal, scale};
     NSString *label = @"mha.f16kv.wide";
     if (byteCache) label = @"mha.q8kv";
     else if (dk == 64) label = @"mha.f16kv.batch.compact";
@@ -10682,8 +10686,56 @@ static int record_compact_kv_attention(void *rec, void *query, void *keys, void 
     return 0;
 }
 
+static bool encode_q8_decode256(void *rec, void *query, void *keys, void *vals, void *out,
+                               int sk, int heads, int kvHeads, int values, float scale) {
+    if (sk < 4096 || ![gDevice.name isEqualToString:@"Apple M2 Pro"] || !ensure_compact_kv_library()) return false;
+    // Keep enough key ranges in flight for small GQA head counts.
+    uint32_t partitions = sk >= 16384 ? 32 : sk >= 8192 ? 16 : 8;
+    const uint32_t chunks = 4;
+    static dispatch_once_t init;
+    static id<MTLComputePipelineState> partials, merge;
+    dispatch_once(&init, ^{
+        bool q8 = true;
+        MTLFunctionConstantValues *constants = [MTLFunctionConstantValues new];
+        [constants setConstantValue:&q8 type:MTLDataTypeBool atIndex:1];
+        id<MTLFunction> first = [compactKVLibrary newFunctionWithName:@"mha_q8_decode_partials256"
+                                                     constantValues:constants error:NULL];
+        id<MTLFunction> last = [compactKVLibrary newFunctionWithName:@"mha_q8_decode_merge256"];
+        if (first) partials = [gDevice newComputePipelineStateWithFunction:first error:NULL];
+        if (last) merge = [gDevice newComputePipelineStateWithFunction:last error:NULL];
+    });
+    if (partials.threadExecutionWidth != 32 || partials.maxTotalThreadsPerThreadgroup < 32*chunks ||
+        merge.threadExecutionWidth != 32) return false;
+    const size_t partialBytes = (256 + 2) * sizeof(float);
+    id<MTLBuffer> scratch = recorder_prefill_scratch(rec, M2CompactKVPartials,
+        (size_t)heads * partitions * partialBytes);
+    if (!scratch) return false;
+
+    struct CompactKVShape shape = {1, sk, heads, kvHeads, chunks, values, 1, scale};
+    recorder_memory_barrier(rec);
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"mha.q8kv.split");
+    [enc setComputePipelineState:partials];
+    [enc setBuffer:(__bridge id<MTLBuffer>)query offset:0 atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)keys offset:0 atIndex:1];
+    [enc setBuffer:(__bridge id<MTLBuffer>)vals offset:0 atIndex:2];
+    [enc setBuffer:scratch offset:0 atIndex:3];
+    [enc setBytes:&shape length:sizeof(shape) atIndex:4];
+    [enc setBytes:&partitions length:sizeof(partitions) atIndex:5];
+    [enc setThreadgroupMemoryLength:chunks * partialBytes atIndex:0];
+    [enc dispatchThreadgroups:MTLSizeMake(heads, partitions, 1) threadsPerThreadgroup:MTLSizeMake(32*chunks, 1, 1)];
+    [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
+    [enc setComputePipelineState:merge];
+    [enc setBuffer:scratch offset:0 atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)out offset:0 atIndex:1];
+    [enc setBytes:&partitions length:sizeof(partitions) atIndex:2];
+    [enc dispatchThreadgroups:MTLSizeMake(heads, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+    return true;
+}
+
 int mtl_recorder_mha_q8_kv(void *rec, void *query, void *keys, void *vals, void *out,
                            int sq, int sk, int heads, int kvHeads, int dk, int values, float scale, int barrierBefore) {
+    if (sq == 1 && dk == 256 && encode_q8_decode256(rec, query, keys, vals, out, sk, heads, kvHeads, values, scale)) return 0;
     if (barrierBefore) recorder_memory_barrier(rec);
     return record_compact_kv_attention(rec, query, keys, vals, out, sq, sk, heads, kvHeads, dk, values, 1, scale, 0);
 }

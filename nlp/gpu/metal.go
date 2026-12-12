@@ -258,18 +258,8 @@ func newQuantWithMetalFactory(m *nlp.QuantLlama, storage kvStorage, mixedQKV boo
 	if mixedQKV {
 		ops.groupQWeights = dev.GroupDecodeWeights
 	}
-	ops.kvStorage = storage
-	switch storage {
-	case kvF16:
-		ops.newKVBuffer = dev.NewDecodeF16KVBuffer
-	case kvQ8:
-		factory, ok := dev.(interface {
-			NewDecodeQ8KVBuffer(int) (gpudecode.Buffer, error)
-		})
-		if !ok {
-			return nil, fmt.Errorf("nlp/gpu: Metal driver has no Q8 KV buffer allocator")
-		}
-		ops.newKVBuffer = factory.NewDecodeQ8KVBuffer
+	if err := setMetalKVStorage(&ops, dev, storage); err != nil {
+		return nil, err
 	}
 	d, err := newQuantDecoder(m, ops)
 	if err != nil {
@@ -279,6 +269,23 @@ func newQuantWithMetalFactory(m *nlp.QuantLlama, storage kvStorage, mixedQKV boo
 		d.ops.newDecodeRecorder = func() (recorder, error) { return acquire(true) }
 	}
 	return d, nil
+}
+
+func setMetalKVStorage(ops *backendOps, dev gpudecode.MetalFactory, storage kvStorage) error {
+	ops.kvStorage = storage
+	switch storage {
+	case kvF16:
+		ops.newKVBuffer = dev.NewDecodeF16KVBuffer
+	case kvQ8:
+		factory, ok := dev.(interface {
+			NewDecodeQ8KVBuffer(int) (gpudecode.Buffer, error)
+		})
+		if !ok {
+			return fmt.Errorf("nlp/gpu: Metal driver has no Q8 KV buffer allocator")
+		}
+		ops.newKVBuffer = factory.NewDecodeQ8KVBuffer
+	}
+	return nil
 }
 
 // concurrentMetalDecodeEligible deliberately starts with the dense pre-norm Llama graph whose

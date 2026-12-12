@@ -146,6 +146,40 @@ func TestQuantQwen35ConcurrentDecodeParity(t *testing.T) {
 	}
 }
 
+func TestQuantQwen35Q8KV(t *testing.T) {
+	if _, err := metalFactory(); err != nil {
+		t.Skip(err)
+	}
+	raw, err := gguf.OpenRawModel(testutil.WriteQwen35GGUF(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	d, err := NewQuantQwen35MetalFromGGUF(raw, 32, WithQwen35Q8KV())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Release()
+	kv := d.blocks[3].kC.(interface{ ByteLen() int })
+	wantBytes := 32 * d.kvDim * 17 / 16
+	if d.kvStorage != kvQ8 || kv.ByteLen() != wantBytes {
+		t.Fatalf("cache storage %v, %d bytes; want Q8 with %d bytes", d.kvStorage, kv.ByteLen(), wantBytes)
+	}
+	prompt := []int{3, 17, 42, 5, 63, 0, 29}
+	if _, err := d.StepNLast(prompt, 0); err != nil {
+		t.Fatal(err)
+	}
+	out, err := d.Step(11, len(prompt))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range out {
+		if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
+			t.Fatal("Q8 KV produced non-finite logits")
+		}
+	}
+}
+
 func TestQuantQwen38PackedMetal(t *testing.T) {
 	if _, err := metalFactory(); err != nil {
 		t.Skip(err)

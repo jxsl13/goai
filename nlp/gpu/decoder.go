@@ -58,6 +58,17 @@ const (
 	kvQ8
 )
 
+func (s kvStorage) bytesFor(values int64) int64 {
+	switch s {
+	case kvQ8:
+		return values + values/16 // signed bytes and one f16 scale per 32 values
+	case kvF16:
+		return 2 * values
+	default:
+		return 4 * values
+	}
+}
+
 type q8KVRecorder interface {
 	PackQ8KVPair(kSrc buffer, kOff, kStride int, vSrc buffer, vOff, vStride int,
 		kDst, vDst buffer, dst, dstStride, rows, width int) error
