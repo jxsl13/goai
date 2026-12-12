@@ -53,10 +53,13 @@ func packQ4KBlocksF16(dst *uint16, q0, q1, q2, q3 *byte, headers, indexes *byte,
 
 // Alternate columns from each half so AMX can store its separate even and odd
 // Z registers directly to the lower and upper output columns.
-func packQ4KPanelF16(panel []uint16, weight []byte, k, rowBytes, col int) {
+func packQ4KPanelF16(panel []uint16, weight []byte, k, rowBytes, col int, banded bool) {
 	// Complete all columns of a 64 KiB feature band before starting the next.
 	// The stores from each column group then share a cache-sized destination.
-	const blocksPerBand = 4
+	blocksPerBand := k / qkK
+	if banded {
+		blocksPerBand = 4
+	}
 	for block := 0; block < k/qkK; block += blocksPerBand {
 		count := min(blocksPerBand, k/qkK-block)
 		for column := 0; column < 16; column += 2 {
@@ -71,38 +74,48 @@ func packQ4KPanelF16(panel []uint16, weight []byte, k, rowBytes, col int) {
 //go:noescape
 func packQ6KBlockF16(dst *uint16, q0, q1, q2, q3 *byte, coeff *float32, indexes *byte)
 
-func packQ6KPanelF16(panel []uint16, weight []byte, k, rowBytes, col int) {
+func packQ6KPanelF16(panel []uint16, weight []byte, k, rowBytes, col int, banded bool) {
 	var coeff [16][4]float32
 	var from [4]*byte
 	// Keep the current feature block hot across all column groups.
-	for feature := 0; feature < k; feature += qkK {
+	featuresPerBand := k
+	if banded {
+		featuresPerBand = qkK
+	}
+	for first := 0; first < k; first += featuresPerBand {
+		end := min(first+featuresPerBand, k)
 		for column := 0; column < 16; column += 2 {
-			for r := range 4 {
-				start := (col+column+r/2+16*(r%2))*rowBytes + (feature/qkK)*q6kBlockSize
-				blk := weight[start:][:q6kBlockSize]
-				from[r] = &blk[0]
-				d := half.WidenF16(binary.LittleEndian.Uint16(blk[208:]))
-				for h := range 16 {
-					coeff[h][r] = d * float32(int8(blk[192+h]))
+			for feature := first; feature < end; feature += qkK {
+				for r := range 4 {
+					start := (col+column+r/2+16*(r%2))*rowBytes + (feature/qkK)*q6kBlockSize
+					blk := weight[start:][:q6kBlockSize]
+					from[r] = &blk[0]
+					d := half.WidenF16(binary.LittleEndian.Uint16(blk[208:]))
+					for h := range 16 {
+						coeff[h][r] = d * float32(int8(blk[192+h]))
+					}
 				}
+				packQ6KBlockF16(&panel[feature*32+2*column], from[0], from[1], from[2], from[3], &coeff[0][0], &qKByteToF32Indexes[0])
 			}
-			packQ6KBlockF16(&panel[feature*32+2*column], from[0], from[1], from[2], from[3], &coeff[0][0], &qKByteToF32Indexes[0])
 		}
 	}
 }
 
-func kquantF16Packer(qt QuantType, weight []byte, k, rowBytes int) func([]uint16, int) {
+func kquantF16Packer(qt QuantType, weight []byte, rows, k, rowBytes int) func([]uint16, int) {
 	pack := packQ6KPanelF16
 	if qt == Q4_K {
 		pack = packQ4KPanelF16
 	}
+	// Physical M2 measurements favor feature bands for long prompts.
+	const minBandedRows = 512
+	banded := rows >= minBandedRows
 	return func(panel []uint16, col int) {
-		pack(panel, weight, k, rowBytes, col)
+		pack(panel, weight, k, rowBytes, col, banded)
 	}
 }
 
 func quantDecodeAMXHalf(input []float32, weight []byte, output []float32, qt QuantType, m, n, k, rowBytes int) bool {
-	projection := bf16amx.F16Projection{Output: output, Columns: n, Pack: kquantF16Packer(qt, weight, k, rowBytes)}
+	projection := bf16amx.F16Projection{Output: output, Columns: n, Pack: kquantF16Packer(qt, weight, m, k, rowBytes)}
 	return bf16amx.PackedF16Group(input, m, k, qmatmulParallelChunks, []bf16amx.F16Projection{projection})
 }
 
@@ -130,7 +143,7 @@ func quantDecodeAMXHalfGroup(x *tensor.Tensor, weights []QuantTensor) ([3]*tenso
 		projections[i] = bf16amx.F16Projection{
 			Output:  out[i].Storage().F32(),
 			Columns: n,
-			Pack:    kquantF16Packer(QuantType(w.GGType), w.Data, k, rowBytes[i]),
+			Pack:    kquantF16Packer(QuantType(w.GGType), w.Data, m, k, rowBytes[i]),
 		}
 	}
 	input := x.Storage().F32()[x.Offset():][:m*k]

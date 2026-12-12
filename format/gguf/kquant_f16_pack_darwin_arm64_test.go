@@ -21,7 +21,7 @@ func TestKQuantDirectHalfPanels(t *testing.T) {
 	}
 	tests := []struct {
 		quant  QuantType
-		pack   func([]uint16, []byte, int, int, int)
+		pack   func([]uint16, []byte, int, int, int, bool)
 		decode func([]float32, []byte)
 	}{
 		{Q4_K, packQ4KPanelF16, dequantQ4_KIntoScalar},
@@ -51,9 +51,14 @@ func TestKQuantDirectHalfPanels(t *testing.T) {
 			t.Fatal(err)
 		}
 		panel := make([]uint16, columns*k)
+		unbanded := make([]uint16, columns*k)
 		row := tensor.New(tensor.F32, tensor.Shape{k})
 		for start := 0; start < n; start += columns {
-			tc.pack(panel, raw, k, rowBytes, start)
+			tc.pack(panel, raw, k, rowBytes, start, true)
+			tc.pack(unbanded, raw, k, rowBytes, start, false)
+			if !slices.Equal(panel, unbanded) {
+				t.Fatalf("format %v column %d: feature bands changed the panel", tc.quant, start)
+			}
 			for column := range columns {
 				offset := (start + column) * rowBytes
 				tc.decode(row.Storage().F32(), raw[offset:][:rowBytes])
