@@ -43,6 +43,18 @@ func (s *QuantSwiGLU) forwardOn(ctx *backend.Context, x *tensor.Tensor, projecti
 		return out, nil
 	}
 
+	if work != nil && work.strictBatch && x.Ndim() == 2 && x.Shape()[0] == 4 {
+		if batch, ok := projectionBackend.(interface {
+			QMatMulSwiGLUStrictBatch(*tensor.Tensor, [3]backend.ResidentWeight) (*tensor.Tensor, bool, error)
+		}); ok {
+			weights := [3]backend.ResidentWeight{s.Gate.prepareResident(projectionBackend),
+				s.Up.prepareResident(projectionBackend), s.Down.prepareResident(projectionBackend)}
+			if out, used, err := batch.QMatMulSwiGLUStrictBatch(x, weights); used || err != nil {
+				return out, err
+			}
+		}
+	}
+
 	var gate, up *tensor.Tensor
 	group, grouped, err := tryResidentQuantGroupOn(ctx, x, projectionBackend, []*QuantLinear{s.Gate, s.Up}, work)
 	if err != nil {

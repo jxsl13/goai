@@ -23,6 +23,12 @@ typedef struct {
   q8k_activation *hidden;
   _Atomic int pending, failed, next_hidden, next_output;
 } ffn_work;
+#ifdef GOAI_Q8K_I8MM
+typedef struct {
+  ffn_work base;
+  int8_t *hidden_packed;
+} ffn_batch_work;
+#endif
 #endif
 
 typedef struct {
@@ -193,11 +199,84 @@ static void run_ffn(tile_job *j) {
                down->output + 4 * lo, count, hidden_blocks);
   }
 }
+#ifdef GOAI_Q8K_I8MM
+
+// Pack the two activation pairs for one hidden block. The published block
+// occupies its own slot in each pair's packed activation panel.
+static void pack_hidden_block(int8_t *packed, const q8k_activation *hidden,
+                              int blocks, int block, int rows) {
+  for (int pair = 0; pair < rows / 2; ++pair) {
+    const int8_t *a = hidden[(2 * pair) * blocks + block].qs;
+    const int8_t *b = hidden[(2 * pair + 1) * blocks + block].qs;
+    int8_t *dst = packed + (pair * blocks + block) * 512;
+    for (int i = 0; i < 256; i += 8, dst += 16) {
+      memcpy(dst, a + i, 8);
+      memcpy(dst + 8, b + i, 8);
+    }
+  }
+}
+
+static __attribute__((noinline)) void run_ffn_batch(tile_job *j) {
+  ffn_work *work = j->ffn;
+  int8_t *hidden_packed = ((ffn_batch_work *)work)->hidden_packed;
+  const projection *gate = &j->projections[0], *up = &j->projections[1],
+                   *down = &j->projections[2];
+  enum { rows = 4, rows_per_block = 256, tiles_per_block = rows_per_block / 4 };
+  const int hidden_blocks = gate->tiles / tiles_per_block;
+  // Producers keep their gate and up block private. Only the exact Q8_K
+  // hidden activations cross the barrier into the down projection.
+  float gate_block[rows * rows_per_block], up_block[rows * rows_per_block];
+  while (!atomic_load_explicit(&work->failed, memory_order_relaxed)) {
+    int b = atomic_fetch_add_explicit(&work->next_hidden, 1, memory_order_relaxed);
+    if (b >= hidden_blocks)
+      break;
+    int tile = b * tiles_per_block;
+    q8k_matmat_i8mm(gate->q6, gate->weights + tile * gate->tile_bytes,
+                   j->activation, j->packed_input, gate_block, tiles_per_block,
+                   j->blocks, rows, rows_per_block);
+    q8k_matmat_i8mm(up->q6, up->weights + tile * up->tile_bytes,
+                   j->activation, j->packed_input, up_block, tiles_per_block,
+                   j->blocks, rows, rows_per_block);
+    for (int r = 0; r < rows; ++r) {
+      int at = r * rows_per_block;
+      if (!q8k_swiglu(gate_block + at, up_block + at, rows_per_block) ||
+          !q8k_quantize(gate_block + at, work->hidden + r * hidden_blocks + b, 1)) {
+        atomic_store_explicit(&work->failed, 1, memory_order_relaxed);
+        break;
+      }
+    }
+    if (!atomic_load_explicit(&work->failed, memory_order_relaxed))
+      pack_hidden_block(hidden_packed, work->hidden, hidden_blocks, b, rows);
+  }
+  ffn_barrier(work);
+  if (atomic_load_explicit(&work->failed, memory_order_relaxed))
+    return;
+  for (;;) {
+    int lo = atomic_fetch_add_explicit(&work->next_output, tiles_per_block,
+                                       memory_order_relaxed);
+    if (lo >= down->tiles)
+      return;
+    int count = down->tiles - lo < tiles_per_block ? down->tiles - lo
+                                                  : tiles_per_block;
+    q8k_matmat_i8mm(down->q6, down->weights + lo * down->tile_bytes,
+                   work->hidden, hidden_packed, down->output + 4 * lo,
+                   count, hidden_blocks, rows, down->tiles * 4);
+  }
+}
+
+#endif
+
 #endif
 
 static void run_slice(tile_job *j, int index) {
 #ifdef GOAI_Q8K_FFN
   if (j->ffn) {
+#ifdef GOAI_Q8K_I8MM
+    if (__builtin_expect(j->rows > 1, 0)) {
+      run_ffn_batch(j);
+      return;
+    }
+#endif
     run_ffn(j);
     return;
   }
@@ -456,6 +535,25 @@ int q8k_team_run_ffn(q8k_team *team, const q8k_activation *x,
   q8k_dispatch(team, &j, limit);
   return !atomic_load_explicit(&work.failed, memory_order_relaxed);
 }
+#ifdef GOAI_Q8K_I8MM
+int q8k_team_run_ffn_batch(q8k_team *team, const q8k_activation *x,
+                           const int8_t *packed, q8k_activation *hidden,
+                           int8_t *hidden_packed, int blocks, int hidden_blocks,
+                           int limit, int q0, const uint8_t *w0, int n0,
+                           int q1, const uint8_t *w1, int n1, int q2,
+                           const uint8_t *w2, float *d2, int n2) {
+  projection p[] = {q8k_projection(q0, w0, NULL, n0, blocks),
+                    q8k_projection(q1, w1, NULL, n1, blocks),
+                    q8k_projection(q2, w2, d2, n2, hidden_blocks)};
+  ffn_batch_work work = {.base = {.team = team, .hidden = hidden},
+                         .hidden_packed = hidden_packed};
+  tile_job j = {.projections = p, .count = 3, .tiles = n0, .blocks = blocks,
+                .activation = x, .ffn = &work.base, .rows = 4, .packed_input = packed};
+  q8k_dispatch(team, &j, limit);
+  return !atomic_load_explicit(&work.base.failed, memory_order_relaxed);
+}
+#endif
+
 #endif
 
 void q8k_team_run(q8k_team *t, int q6, const uint8_t *weights,
