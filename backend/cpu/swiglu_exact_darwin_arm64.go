@@ -2,6 +2,11 @@
 
 package cpu
 
+func fuseSwiGLUSingleRow(gate, up []float32) bool {
+	n := len(gate)
+	return n >= 128 && n%4 == 0 && len(up) == n && fuseSwiGLUFourLanes(&gate[0], &up[0], n)
+}
+
 func fuseSwiGLUBatch(gate, up []float32) bool {
 	const chunk = 4096
 	n := len(gate)

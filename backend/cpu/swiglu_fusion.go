@@ -48,11 +48,15 @@ func (b *Backend) FuseSwiGLUInPlace(gate, up *tensor.Tensor) bool {
 		return false
 	}
 	g, u := gate.Storage().F32(), up.Storage().F32()
-	// Long prompts showed a repeatable gain with the batched kernel. Short
-	// prompts and single-token decode use the ordinary elementwise dispatch.
-	const minBatchRows = 512
-	if gate.Ndim() == 2 && gate.Shape()[0] >= minBatchRows && fuseSwiGLUBatch(g, u) {
-		return true
+	if gate.Ndim() == 2 {
+		rows := gate.Shape()[0]
+		if rows == 1 && fuseSwiGLUSingleRow(g, u) {
+			return true
+		}
+		const minBatchRows = 512
+		if rows >= minBatchRows && fuseSwiGLUBatch(g, u) {
+			return true
+		}
 	}
 	fuse := func(lo, hi int) {
 		fuseSwiGLUF32(g[lo:hi], u[lo:hi])
