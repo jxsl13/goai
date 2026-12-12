@@ -85,15 +85,12 @@ func RecorderProfilingAvailable() bool { return C.mtl_recorder_profile_support()
 // AvailableMemory implements backend.MemoryProber using Metal's remaining
 // recommended working-set budget, which is safer for placement than total UMA.
 func (Backend) AvailableMemory() (bytes int64, ok bool) {
-	free := uint64(C.mtl_available_memory())
-	if free == 0 {
+	var free C.ulonglong
+	if C.mtl_available_memory(&free) == 0 {
 		return 0, false
 	}
 	const maxInt64Bytes = uint64(1<<63 - 1)
-	if free > maxInt64Bytes {
-		free = maxInt64Bytes
-	}
-	return int64(free), true
+	return int64(min(uint64(free), maxInt64Bytes)), true
 }
 
 // ggml quant type codes accelerated by the in-kernel quantized matmuls (§R94/§R100/§R99).

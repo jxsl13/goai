@@ -86,7 +86,10 @@ type deltaNetBlock struct {
 
 // NewQuantQwen35MetalFromGGUF serves a Qwen3.5 dense checkpoint (llama.cpp
 // architecture "qwen35") on Metal. Projections read the mapped GGUF bytes
-// directly. A context limit of zero uses the model's declared context.
+// directly. A context limit of zero selects up to 8192 tokens, capped by the
+// checkpoint and the estimated remaining Metal budget. Pass a positive limit
+// to request a specific capacity. Each context token reserves four bytes per
+// KV head channel per full-attention layer (binary16 keys and values).
 // Keep raw open until Decoder.Release.
 func NewQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit int) (*Decoder, error) {
 	dev, err := metalFactory()
@@ -103,7 +106,12 @@ func NewQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit int) (*De
 	if err != nil {
 		return nil, err
 	}
-	ctx, err := metaContext(raw.Metadata, "qwen35", contextLimit)
+	var budget int64
+	var known bool
+	if memory, ok := dev.(backend.MemoryProber); ok {
+		budget, known = memory.AvailableMemory()
+	}
+	ctx, err := qwen35ContextLimit(raw, model.Config, contextLimit, budget, known)
 	if err != nil {
 		return nil, err
 	}
@@ -141,23 +149,51 @@ func NewQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit int) (*De
 	return d, nil
 }
 
-// metaContext resolves a context limit against the GGUF's declared context.
-func metaContext(meta map[string]any, arch string, limit int) (int, error) {
+const qwen35DefaultContext = 8192
+
+func qwen35ContextLimit(raw *gguf.RawFileHandle, cfg nlp.Qwen35Config, limit int, budget int64, known bool) (int, error) {
 	declared := 0
-	switch v := meta[arch+".context_length"].(type) {
+	switch v := raw.Metadata["qwen35.context_length"].(type) {
 	case uint32:
 		declared = int(v)
 	case uint64:
 		declared = int(min(v, math.MaxInt32))
 	}
 	if declared <= 0 {
-		return 0, fmt.Errorf("nlp/gpu: %s GGUF has no context_length", arch)
+		return 0, fmt.Errorf("nlp/gpu: qwen35 GGUF has no context_length")
 	}
 	if limit < 0 || limit > declared {
-		return 0, fmt.Errorf("nlp/gpu: %s cache limit %d outside [0,%d]", arch, limit, declared)
+		return 0, fmt.Errorf("nlp/gpu: qwen35 cache limit %d outside [0,%d]", limit, declared)
+	}
+	maxContext := declared
+	if known {
+		// Reserve room for mapped checkpoint pages, the recurrent state, and
+		// page alignment and one-row decoder scratch. Prompt-batch scratch is
+		// allocated separately when the decoder receives a prompt.
+		fixed := int64(128 << 20)
+		for _, t := range raw.Tensors {
+			fixed += int64(len(t.Data))
+		}
+		var kvPerToken int64
+		for _, recurrent := range cfg.Recurrent {
+			if recurrent {
+				state, heads, keyHeads := int64(cfg.StateDim), int64(cfg.ValueHeads), int64(cfg.KeyHeads)
+				fixed += 4 * (heads*state*state + 2*int64(cfg.ConvKernel-1)*(2*keyHeads+heads)*state)
+			} else {
+				kvPerToken += 4 * int64(cfg.KVHeads) * int64(cfg.HeadDim)
+			}
+		}
+		if budget < fixed {
+			maxContext = 0
+		} else if kvPerToken > 0 {
+			maxContext = int(min(int64(maxContext), (budget-fixed)/kvPerToken))
+		}
+		if maxContext == 0 || limit > maxContext {
+			return 0, fmt.Errorf("nlp/gpu: qwen35 context limit %d exceeds the estimated Metal working-set budget: %d bytes available, %d bytes reserved, KV costs %d bytes/token; largest context that fits is %d tokens", limit, budget, fixed, kvPerToken, maxContext)
+		}
 	}
 	if limit == 0 {
-		return declared, nil
+		return min(qwen35DefaultContext, maxContext), nil
 	}
 	return limit, nil
 }

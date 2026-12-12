@@ -47,10 +47,9 @@ int mtl_available(void);
 // Returns an owned copy of the active MTLDevice name, or NULL if unavailable.
 char* mtl_copy_device_name(void);
 
-// mtl_available_memory returns the device's remaining recommended working-set
-// budget in bytes (recommendedMaxWorkingSetSize-currentAllocatedSize), or 0
-// when Metal cannot report one.
-unsigned long long mtl_available_memory(void);
+// mtl_available_memory writes the remaining recommended working-set budget in
+// bytes and returns 1 when the device reports a limit.
+int mtl_available_memory(unsigned long long* bytes);
 
 // mtl_matmul_f32 computes C[M,N] = A[M,K]·B[K,N], all row-major float32.
 // Returns 0 on success, nonzero on failure.
