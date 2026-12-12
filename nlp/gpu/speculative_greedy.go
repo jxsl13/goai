@@ -41,7 +41,7 @@ func stepGreedyIndex(token, pos, vocab int, logits buffer, step func(int, int) e
 }
 
 func (d *Decoder) stepGreedyWindow(tokens []int, pos int, indices []int32) (bool, error) {
-	if d.mamba || d.mamba2 || d.rwkv || d.jamba {
+	if d.sequentialPrefill(len(tokens)) {
 		return false, nil
 	}
 	return stepGreedyRows(tokens, pos, indices, d.v, d.logits.b, d.logitsRows, &d.fullLogits, d.stepNInto)

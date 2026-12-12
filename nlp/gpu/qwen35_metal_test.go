@@ -329,7 +329,7 @@ func TestQuantQwen35RejectsRewind(t *testing.T) {
 	}
 }
 
-func TestQuantQwen35GreedySpeculationFallback(t *testing.T) {
+func TestQuantQwen35GreedySpeculation(t *testing.T) {
 	if _, err := metalFactory(); err != nil {
 		t.Skip(err)
 	}
@@ -353,12 +353,34 @@ func TestQuantQwen35GreedySpeculationFallback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	lookup, _, err := PromptLookupGenerate(d, prompt, 16, 1, 4, nlp.Greedy(), 1)
+	lookup, lookupStats, err := PromptLookupGenerate(d, prompt, 16, 1, 4, nlp.Greedy(), 1)
 	if err != nil || !slices.Equal(lookup, want) {
 		t.Fatalf("prompt lookup returned %v, %v; want %v", lookup, err, want)
 	}
-	spec, _, err := SpeculativeGenerate(d, draft, prompt, 16, 4, nlp.Greedy(), 1)
+	if lookupStats.Proposed <= lookupStats.Accepted {
+		t.Fatalf("prompt lookup did not reject a proposal: %+v", lookupStats)
+	}
+	spec, specStats, err := SpeculativeGenerate(d, draft, prompt, 16, 4, nlp.Greedy(), 1)
 	if err != nil || !slices.Equal(spec, want) {
 		t.Fatalf("speculation returned %v, %v; want %v", spec, err, want)
 	}
+	if specStats.Accepted == 0 {
+		t.Fatalf("speculative decoding did not accept a proposal: %+v", specStats)
+	}
+	wrong := fixedSpeculativeDraft{Stepper: draft, token: (want[len(prompt)+1] + 1) % d.Vocab()}
+	spec, specStats, err = SpeculativeGenerate(d, wrong, prompt, 16, 4, nlp.Greedy(), 1)
+	if err != nil || !slices.Equal(spec, want) || specStats.Proposed <= specStats.Accepted {
+		t.Fatalf("speculation with a wrong draft returned %v, %+v, %v; want %v with a rejection", spec, specStats, err, want)
+	}
+}
+
+type fixedSpeculativeDraft struct {
+	Stepper
+	token int
+}
+
+func (d fixedSpeculativeDraft) Step(_, _ int) ([]float32, error) {
+	logits := make([]float32, d.Vocab())
+	logits[d.token] = 1
+	return logits, nil
 }

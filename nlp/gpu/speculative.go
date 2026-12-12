@@ -31,10 +31,11 @@ func prefillSpeculativeCache(d Stepper, tokens []int) error {
 // (Step each), the target verifies the whole window in ONE batched StepN, and
 // nlp.SpeculativeRun's accept/reject keeps the output distributed EXACTLY as the target — with a
 // greedy sampler the token sequence equals the target's plain Generate token-for-token, at fewer
-// target steps. KV rollback is free: rejected positions are simply overwritten by the next window
-// (the caches are position-addressed). Both steppers must share the tokenizer/vocab; seed drives
+// target steps. The next window overwrites rejected KV rows. Both steppers
+// must share the tokenizer/vocab; seed drives
 // the accept/reject RNG. Returns prompt+generated ids and the proposal/acceptance stats.
-// A Qwen3.5 target uses ordinary generation until its recurrent state supports rollback.
+// Qwen3.5 restores rejected windows from a checkpoint and replays the accepted prefix.
+// History-dependent penalties on a Qwen3.5 target use ordinary generation.
 func SpeculativeGenerate(target, draft Stepper, prompt []int, maxNew, lookahead int, s *nlp.Sampler, seed uint64) ([]int, nlp.SpecStats, error) {
 	var stats nlp.SpecStats
 	if target.Vocab() != draft.Vocab() {
@@ -43,31 +44,45 @@ func SpeculativeGenerate(target, draft Stepper, prompt []int, maxNew, lookahead 
 	if len(prompt) == 0 {
 		return nil, stats, fmt.Errorf("nlp/gpu: SpeculativeGenerate needs a non-empty prompt")
 	}
-	if d, ok := target.(*Decoder); ok && d.qwen35 != nil {
+	if d, ok := target.(*Decoder); ok && d.qwen35 != nil && samplerUsesHistory(s) {
 		out, err := d.Generate(prompt, maxNew, s)
 		return out, stats, err
 	}
-	if d, ok := draft.(*Decoder); ok && d.qwen35 != nil {
-		return nil, stats, fmt.Errorf("nlp/gpu: qwen35 draft decoding requires recurrent state rollback")
+	targetRollback, err := newSpeculativeRollback(target)
+	if err != nil {
+		return nil, stats, err
+	}
+	defer targetRollback.release()
+	draftRollback, err := newSpeculativeRollback(draft)
+	if err != nil {
+		return nil, stats, err
+	}
+	defer draftRollback.release()
+	if targetDecoder, ok := target.(*Decoder); ok {
+		if draftDecoder, ok := draft.(*Decoder); ok && draftDecoder == targetDecoder {
+			return nil, stats, fmt.Errorf("nlp/gpu: speculative target and draft require separate decoders")
+		}
 	}
 	if lookahead < 2 {
 		lookahead = 4
 	}
 	rng := rand.New(rand.NewPCG(seed, 0x9e3779b9))
-	out := append([]int(nil), prompt...)
-
-	// prefill all but the last prompt token on BOTH decoders; the last one is the first window's
-	// lead token (its KV lands when the window runs).
-	pos := len(prompt) - 1
+	out, err := beginSpeculativeTarget(target, prompt, maxNew, s, rng)
+	if err != nil {
+		return nil, stats, err
+	}
+	gen := len(out) - len(prompt)
+	if gen >= maxNew || (targetRollback.decoder != nil && gen == 0) {
+		return out, stats, nil
+	}
+	// Both caches end just before the first window's lead token.
+	pos := len(out) - 1
 	if pos > 0 {
-		if err := prefillSpeculativeCache(target, prompt[:pos]); err != nil {
-			return nil, stats, err
-		}
 		if err := prefillSpeculativeCache(draft, prompt[:pos]); err != nil {
 			return nil, stats, err
 		}
 	}
-	lastTok := prompt[pos]
+	lastTok := out[pos]
 	// The last proposal only needs a cache entry. Built-in decoders can
 	// write it without projecting or downloading logits.
 	stepDraftCache := func(token, pos int) error {
@@ -84,7 +99,6 @@ func SpeculativeGenerate(target, draft Stepper, prompt []int, maxNew, lookahead 
 		greedyDraft, _ = draft.(greedyTokenStepper)
 	}
 
-	gen := 0
 	for gen < maxNew {
 		k := lookahead
 		if greedy {
@@ -98,6 +112,9 @@ func SpeculativeGenerate(target, draft Stepper, prompt []int, maxNew, lookahead 
 		}
 		if k < 1 {
 			break
+		}
+		if err := draftRollback.save(pos, k-1); err != nil {
+			return nil, stats, err
 		}
 		// 1. Draft proposes k-1 tokens autoregressively starting from lastTok and
 		//    captures the proposal distributions for stochastic verification.
@@ -132,6 +149,9 @@ func SpeculativeGenerate(target, draft Stepper, prompt []int, maxNew, lookahead 
 		}
 		// 2. target verifies the whole window in ONE batched step: row i = target logits after
 		//    window[..i], i.e. the k conditional distributions p_0..p_{k-1} SpeculativeRun needs.
+		if err := targetRollback.save(pos, k); err != nil {
+			return nil, stats, err
+		}
 		var acc []int
 		var err error
 		if greedy {
@@ -144,6 +164,12 @@ func SpeculativeGenerate(target, draft Stepper, prompt []int, maxNew, lookahead 
 			}
 		}
 		if err != nil {
+			return nil, stats, err
+		}
+		if err := targetRollback.accept(window, pos, k, len(acc)); err != nil {
+			return nil, stats, err
+		}
+		if err := draftRollback.accept(window, pos, k-1, len(acc)); err != nil {
 			return nil, stats, err
 		}
 		// Only a full acceptance can need the last proposal in the draft cache.

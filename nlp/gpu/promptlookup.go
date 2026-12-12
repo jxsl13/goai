@@ -16,16 +16,22 @@ import (
 // sampling). The speedup comes from tasks whose output repeats the input — summarization, RAG,
 // code editing. When no n-gram recurs, rounds degrade to plain single-token steps. maxNgram≤0
 // defaults to 3, draftLen≤0 to 10. Returns prompt+generated ids and the accept stats.
-// Qwen3.5 uses ordinary generation until its recurrent state supports rollback.
+// Qwen3.5 checkpoints its recurrent state for each speculative window.
+// History-dependent penalties on Qwen3.5 use ordinary generation.
 func PromptLookupGenerate(target Stepper, prompt []int, maxNew, maxNgram, draftLen int, s *nlp.Sampler, seed uint64) ([]int, nlp.SpecStats, error) {
 	var stats nlp.SpecStats
 	if len(prompt) == 0 {
 		return nil, stats, fmt.Errorf("nlp/gpu: PromptLookupGenerate needs a non-empty prompt")
 	}
-	if d, ok := target.(*Decoder); ok && d.qwen35 != nil {
+	if d, ok := target.(*Decoder); ok && d.qwen35 != nil && samplerUsesHistory(s) {
 		out, err := d.Generate(prompt, maxNew, s)
 		return out, stats, err
 	}
+	rollback, err := newSpeculativeRollback(target)
+	if err != nil {
+		return nil, stats, err
+	}
+	defer rollback.release()
 	if maxNgram <= 0 {
 		maxNgram = 3
 	}
@@ -33,21 +39,21 @@ func PromptLookupGenerate(target Stepper, prompt []int, maxNew, maxNgram, draftL
 		draftLen = 10
 	}
 	rng := rand.New(rand.NewPCG(seed, 0x9e3779b9))
-	out := append([]int(nil), prompt...)
+	out, err := beginSpeculativeTarget(target, prompt, maxNew, s, rng)
+	if err != nil {
+		return nil, stats, err
+	}
+	gen := len(out) - len(prompt)
+	if gen >= maxNew || (rollback.decoder != nil && gen == 0) {
+		return out, stats, nil
+	}
 	v := target.Vocab()
 
-	// prefill all but the last prompt token; the last one leads the first window (§T419 convention).
-	pos := len(prompt) - 1
-	if pos > 0 {
-		if err := prefillSpeculativeCache(target, prompt[:pos]); err != nil {
-			return nil, stats, err
-		}
-	}
-	lastTok := prompt[pos]
+	pos := len(out) - 1
+	lastTok := out[pos]
 	verifier := newGreedyVerifier(target)
 	greedy := s.Temperature <= 0
 
-	gen := 0
 	for gen < maxNew {
 		// guesses copied from the sequence's own history; the guessed continuation follows lastTok,
 		// so the lookup runs on out (which ends with lastTok).
@@ -72,6 +78,9 @@ func PromptLookupGenerate(target Stepper, prompt []int, maxNew, maxNgram, draftL
 				return nil, stats, fmt.Errorf("nlp/gpu: n-gram guess %d out of vocab %d", g, v)
 			}
 		}
+		if err := rollback.save(pos, k); err != nil {
+			return nil, stats, err
+		}
 		var acc []int
 		if greedy {
 			var err error
@@ -87,6 +96,9 @@ func PromptLookupGenerate(target Stepper, prompt []int, maxNew, maxNgram, draftL
 			acc = sampling.VerifyLookup(window[1:], func(i int) []float64 {
 				return speculativeDist(s, tl[i*v:(i+1)*v])
 			}, rng)
+		}
+		if err := rollback.accept(window, pos, k, len(acc)); err != nil {
+			return nil, stats, err
 		}
 		stats.Proposed += k - 1
 		stats.Accepted += len(acc) - 1
