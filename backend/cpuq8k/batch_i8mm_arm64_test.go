@@ -3,6 +3,7 @@
 package cpuq8k
 
 import (
+	"errors"
 	"math"
 	"runtime"
 	"slices"
@@ -61,6 +62,15 @@ func testI8MMBatchRows(t *testing.T, p backend.ResidentQuantMatMuler, rows int) 
 		if err != nil {
 			t.Fatal(err)
 		}
+		if rows <= shortI8MMPrefillRows {
+			strict, err := resident.(*weight).QMatMulStrictBatch(x)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.EqualFunc(strict.Storage().F32(), got.Storage().F32(), equal) {
+				t.Fatalf("format %v: strict batch changed the projection", qt)
+			}
+		}
 		for row := range rows {
 			view, err := x.Slice(0, row, row+1)
 			if err != nil {
@@ -76,6 +86,11 @@ func testI8MMBatchRows(t *testing.T, p backend.ResidentQuantMatMuler, rows int) 
 		}
 
 		data[len(data)-1] = math.Float32frombits(0x7fc01234)
+		if rows <= shortI8MMPrefillRows {
+			if _, err := resident.(*weight).QMatMulStrictBatch(x); !errors.Is(err, backend.ErrQuantUnsupported) {
+				t.Fatalf("format %v: strict batch accepted nonfinite input: %v", qt, err)
+			}
+		}
 		got, err = resident.QMatMul(x)
 		if err != nil {
 			t.Fatal(err)
