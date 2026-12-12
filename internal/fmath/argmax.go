@@ -6,19 +6,24 @@ import (
 	"slices"
 )
 
+const argmaxBlockSize = 128
+
 // Argmax returns the first index of the largest non-NaN value. It returns
 // zero if no value exceeds negative infinity, including for an empty slice.
 func Argmax[T float32 | float64](values []T) int {
-	const blockSize = 128
-	if len(values) < blockSize {
+	if len(values) < argmaxBlockSize {
 		return scalarArgmax(values)
+	}
+
+	if i := vectorArgmax(values); i >= 0 {
+		return i
 	}
 
 	// Track only the winning block during the reduction. Four independent
 	// maxima let the CPU compare several values before any result is needed.
 	peak, winner := T(math.Inf(-1)), -1
 	for start := 0; start < len(values); {
-		end := start + min(blockSize, len(values)-start)
+		end := start + min(argmaxBlockSize, len(values)-start)
 		block := values[start:end]
 		a, b, c, d := peak, peak, peak, peak
 		for len(block) >= 4 {
@@ -48,7 +53,7 @@ func Argmax[T float32 | float64](values []T) int {
 	if winner < 0 {
 		return 0
 	}
-	end := winner + min(blockSize, len(values)-winner)
+	end := winner + min(argmaxBlockSize, len(values)-winner)
 	return winner + slices.Index(values[winner:end], peak)
 }
 
