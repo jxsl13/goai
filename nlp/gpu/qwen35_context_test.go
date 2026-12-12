@@ -1,0 +1,56 @@
+package gpu
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/jxsl13/goai/format/gguf"
+	"github.com/jxsl13/goai/nlp"
+)
+
+func TestQwen35ContextLimit(t *testing.T) {
+	raw := &gguf.RawFileHandle{RawFile: &gguf.RawFile{
+		Metadata: map[string]any{"qwen35.context_length": uint32(262144)},
+		Tensors:  map[string]gguf.QuantTensor{"weight": {Data: make([]byte, 4096)}},
+	}}
+	cfg := nlp.Qwen35Config{
+		KVHeads: 4, HeadDim: 256, KeyHeads: 2, ValueHeads: 4, StateDim: 128,
+		ConvKernel: 4, Recurrent: []bool{false, true, false},
+	}
+	// Two attention layers cost 8192 bytes per token. The other layer holds
+	// four 128x128 f32 states and two 3x1024 f32 convolution histories.
+	const fixed = (128 << 20) + 4096 + 4*(4*128*128+2*3*1024)
+	const kv = 8192
+	cases := []struct {
+		name      string
+		requested int
+		known     bool
+		budget    int64
+		want      int
+		wantError string
+	}{
+		{name: "unknown budget defaults to cap", want: 8192},
+		{name: "default uses budget when tighter", known: true, budget: fixed + kv*2048, want: 2048},
+		{name: "explicit can exceed default", requested: 16384, known: true, budget: fixed + kv*16384, want: 16384},
+		{name: "explicit budget short by one byte", requested: 4096, known: true, budget: fixed + kv*4096 - 1, wantError: "KV costs 8192 bytes/token; largest context that fits is 4095 tokens"},
+		{name: "budget exhausted", known: true, wantError: "largest context that fits is 0 tokens"},
+		{name: "one token cannot fit", known: true, budget: fixed + kv - 1, wantError: "largest context that fits is 0 tokens"},
+		{name: "exceeds checkpoint", requested: 262145, wantError: "outside [0,262144]"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := qwen35ContextLimit(raw, cfg, tc.requested, tc.budget, tc.known)
+			if tc.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantError) {
+					t.Fatalf("want error containing %q, got %v", tc.wantError, err)
+				}
+			} else if err != nil || got != tc.want {
+				t.Fatalf("got %d, %v; want %d", got, err, tc.want)
+			}
+		})
+	}
+	raw.Metadata["qwen35.context_length"] = uint64(4096)
+	if got, err := qwen35ContextLimit(raw, cfg, 0, 0, false); err != nil || got != 4096 {
+		t.Fatalf("want checkpoint cap 4096, got %d, %v", got, err)
+	}
+}
