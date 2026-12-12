@@ -329,7 +329,8 @@ func (m *QuantLlama) Generate(prompt []int, maxNew int, s TokenSampler, opts ...
 	if err != nil {
 		return nil, err
 	}
-	lookup := maxNew > quantDraftSize+1 && m.supportsQuantPromptLookup(ctx, s, pos)
+	lookup := maxNew > quantDraftSize+1 && m.supportsQuantPromptLookup(ctx, s)
+	shortPrompt := len(prompt) < shortQuantLookupPrompt
 	retryAt := 0
 	for generated := 0; generated < maxNew; generated++ {
 		if pos >= m.Config.Ctx {
@@ -349,7 +350,11 @@ func (m *QuantLlama) Generate(prompt []int, maxNew int, s TokenSampler, opts ...
 			break
 		}
 		if lookup && pos >= retryAt && maxNew-generated > quantDraftSize+1 && m.Config.Ctx-pos > quantDraftSize+1 {
-			if draft := corroboratedQuantDraft(out); draft != nil {
+			history := out
+			if shortPrompt {
+				history = out[len(prompt):]
+			}
+			if draft := corroboratedQuantDraft(history, shortPrompt); draft != nil {
 				batch, accepted, verifyErr := m.verifyQuantDraft(ctx, cache, pos, kernels, next, draft)
 				if verifyErr != nil || accepted < len(draft) {
 					keep := pos + 1 + accepted

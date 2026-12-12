@@ -17,6 +17,17 @@ import (
 
 type quantLookupControlSampler struct{ TokenSampler }
 
+func TestShortQuantDraftRequiresConsistentContinuations(t *testing.T) {
+	history := []int{7, 1, 2, 3, 8, 7, 1, 2, 3, 9, 7}
+	if got := corroboratedQuantDraft(history, true); !slices.Equal(got, []int{1, 2, 3}) {
+		t.Fatalf("draft = %v, want [1 2 3]", got)
+	}
+	history = append(history, 1, 2, 4, 10, 7)
+	if got := corroboratedQuantDraft(history, true); got != nil {
+		t.Fatalf("draft = %v with conflicting continuations", got)
+	}
+}
+
 func TestQuantLlamaPromptLookup(t *testing.T) {
 	b, ok := backend.Get(backend.CPUQ8K)
 	if !ok {
@@ -25,7 +36,7 @@ func TestQuantLlamaPromptLookup(t *testing.T) {
 	workers := runtime.GOMAXPROCS(4)
 	t.Cleanup(func() { runtime.GOMAXPROCS(workers) })
 	ctx := backend.NewContext().WithBackend(b)
-	const prefix = minQuantLookupPrompt
+	const prefix = shortQuantLookupPrompt
 	prompt := make([]int, prefix)
 	for _, format := range []gguf.QuantType{gguf.Q4_K, gguf.Q6_K} {
 		t.Run(strconv.Itoa(int(format)), func(t *testing.T) {
@@ -42,20 +53,19 @@ func TestQuantLlamaPromptLookup(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = quant.Close() })
-			if !quant.supportsQuantPromptLookup(ctx, Greedy(), prefix) {
+			if !quant.supportsQuantPromptLookup(ctx, Greedy()) {
 				t.Skip("requires native exact short-batch verification")
 			}
-			if quant.supportsQuantPromptLookup(ctx, Greedy(), prefix-1) {
-				t.Fatal("prompt lookup enabled below its measured cutoff")
-			}
-			for _, limit := range []int{1, 4, 9, 20} {
-				want, err := quant.Generate(prompt, limit, quantLookupControlSampler{Greedy()}, WithBackend(b))
-				if err != nil {
-					t.Fatal(err)
-				}
-				got, err := quant.Generate(prompt, limit, Greedy(), WithBackend(b))
-				if err != nil || !slices.Equal(got, want) {
-					t.Fatalf("limit %d: greedy lookup mismatch: %v", limit, err)
+			for _, input := range [][]int{prompt[:32], prompt} {
+				for _, limit := range []int{1, 4, 9, 20} {
+					want, err := quant.Generate(input, limit, quantLookupControlSampler{Greedy()}, WithBackend(b))
+					if err != nil {
+						t.Fatal(err)
+					}
+					got, err := quant.Generate(input, limit, Greedy(), WithBackend(b))
+					if err != nil || !slices.Equal(got, want) {
+						t.Fatalf("prefix %d, limit %d: greedy lookup mismatch: %v", len(input), limit, err)
+					}
 				}
 			}
 
