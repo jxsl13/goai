@@ -12,7 +12,7 @@ import (
 
 func TestSwiGLUBatchMatchesScalar(t *testing.T) {
 	fuser := &Backend{}
-	shape := tensor.Shape{128, 5636}
+	shape := tensor.Shape{512, 1412}
 	random := rand.New(rand.NewPCG(8711, 20261212))
 	g, u := make([]float32, shape.Numel()), make([]float32, shape.Numel())
 	for i := range g {
