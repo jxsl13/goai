@@ -30,10 +30,23 @@ type qwen35Scratch struct {
 // resident single-row set for decode and a set that grows with the largest
 // prompt chunk.
 type qwen35Decoder struct {
+	nextPos                    int
 	keyHeads, valueHeads, taps int
 	widths                     [11]int // per-row element counts, in qwen35Scratch field order
 	step                       qwen35Scratch
 	wide                       [11]growBuffer
+}
+
+func (s *qwen35Decoder) beginStep(pos int) error {
+	if pos != 0 && pos != s.nextPos {
+		if s.nextPos < 0 {
+			return fmt.Errorf("nlp/gpu: qwen35 recurrent state requires a restart at position 0")
+		}
+		return fmt.Errorf("nlp/gpu: qwen35 recurrent step at position %d needs position %d or a restart at 0", pos, s.nextPos)
+	}
+	// A failed GPU operation may have applied only part of the update.
+	s.nextPos = -1
+	return nil
 }
 
 func (s *qwen35Scratch) fields() [11]*buffer {

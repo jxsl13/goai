@@ -34,6 +34,7 @@ func prefillSpeculativeCache(d Stepper, tokens []int) error {
 // target steps. KV rollback is free: rejected positions are simply overwritten by the next window
 // (the caches are position-addressed). Both steppers must share the tokenizer/vocab; seed drives
 // the accept/reject RNG. Returns prompt+generated ids and the proposal/acceptance stats.
+// A Qwen3.5 target uses ordinary generation until its recurrent state supports rollback.
 func SpeculativeGenerate(target, draft Stepper, prompt []int, maxNew, lookahead int, s *nlp.Sampler, seed uint64) ([]int, nlp.SpecStats, error) {
 	var stats nlp.SpecStats
 	if target.Vocab() != draft.Vocab() {
@@ -41,6 +42,13 @@ func SpeculativeGenerate(target, draft Stepper, prompt []int, maxNew, lookahead 
 	}
 	if len(prompt) == 0 {
 		return nil, stats, fmt.Errorf("nlp/gpu: SpeculativeGenerate needs a non-empty prompt")
+	}
+	if d, ok := target.(*Decoder); ok && d.qwen35 != nil {
+		out, err := d.Generate(prompt, maxNew, s)
+		return out, stats, err
+	}
+	if d, ok := draft.(*Decoder); ok && d.qwen35 != nil {
+		return nil, stats, fmt.Errorf("nlp/gpu: qwen35 draft decoding requires recurrent state rollback")
 	}
 	if lookahead < 2 {
 		lookahead = 4
