@@ -52,7 +52,7 @@ func TestQuantQwen35FromGGUFRejects(t *testing.T) {
 		}},
 		{"inner size", func(meta map[string]any, _ map[string]gguf.QuantTensor) { meta["qwen35.ssm.inner_size"] = uint32(128) }},
 		{"rope wider than head", func(meta map[string]any, _ map[string]gguf.QuantTensor) {
-			meta["qwen35.rope.dimension_count"] = uint32(128)
+			meta["qwen35.rope.dimension_count"] = uint32(512)
 		}},
 		{"missing delta tensor", func(_ map[string]any, tensors map[string]gguf.QuantTensor) { delete(tensors, "blk.1.ssm_a") }},
 		{"missing attention tensor", func(_ map[string]any, tensors map[string]gguf.QuantTensor) {

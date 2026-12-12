@@ -20,7 +20,7 @@ var Qwen35Fixture = struct {
 	Vocab, Dim, Layers, Hidden, Heads, KVHeads, HeadDim, RopeDim int
 	ConvKernel, KeyHeads, ValueHeads, StateDim, Context          int
 }{
-	Vocab: 64, Dim: 64, Layers: 4, Hidden: 96, Heads: 2, KVHeads: 1, HeadDim: 64, RopeDim: 16,
+	Vocab: 64, Dim: 64, Layers: 4, Hidden: 96, Heads: 2, KVHeads: 1, HeadDim: 256, RopeDim: 64,
 	ConvKernel: 4, KeyHeads: 1, ValueHeads: 2, StateDim: 128, Context: 64,
 }
 
