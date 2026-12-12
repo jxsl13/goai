@@ -97,8 +97,8 @@ int q8k_team_run_ffn_batch(q8k_team *team, const q8k_activation *x,
 #endif
 #endif
 int q8k_core_limit(void);
-int q8k_group_limit(void);
-q8k_team *q8k_team_new(int width, int dynamic_tiles);
+int q8k_group_limit(uint32_t *cache_bytes);
+q8k_team *q8k_team_new(int width, int group_limit);
 void q8k_team_free(q8k_team *team);
 void q8k_team_park_idle(q8k_team *team);
 void q8k_team_run(q8k_team *team, int q6, const uint8_t *weights,

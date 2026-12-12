@@ -69,7 +69,7 @@ int main(void) {
   assert(q8k_team_new(1, 0) == NULL);
   for (int cycle = 0; cycle < 16; ++cycle) {
     int width = 2 + cycle % 5;
-    q8k_team *team = q8k_team_new(width, cycle % 2);
+    q8k_team *team = q8k_team_new(width, cycle % 2 ? (width + 1) / 2 : 0);
     assert(team);
     caller args[6];
     pthread_t threads[6];
@@ -82,4 +82,9 @@ int main(void) {
       assert(pthread_join(threads[i], NULL) == 0);
     q8k_team_free(team);
   }
+  q8k_team *wide = q8k_team_new(8, 4);
+  assert(wide);
+  caller single = {wide, 0, 8};
+  exercise(&single);
+  q8k_team_free(wide);
 }
