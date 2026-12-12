@@ -77,7 +77,7 @@ void q8k_matvec(int six, const uint8_t *weights, const q8k_activation *x,
 typedef struct q8k_team q8k_team;
 int q8k_core_limit(void);
 int q8k_group_limit(void);
-q8k_team *q8k_team_new(int width);
+q8k_team *q8k_team_new(int width, int dynamic_tiles);
 void q8k_team_free(q8k_team *team);
 void q8k_team_park_idle(q8k_team *team);
 void q8k_team_run(q8k_team *team, int q6, const uint8_t *weights,

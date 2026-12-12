@@ -93,7 +93,11 @@ func (p *workerPool) resize(width int) {
 	defer p.mu.Unlock()
 	if p.width != width {
 		C.q8k_team_free(p.team)
-		p.team = C.q8k_team_new(C.int(width))
+		var dynamicTiles C.int
+		if p.groupLimit > 0 {
+			dynamicTiles = 1
+		}
+		p.team = C.q8k_team_new(C.int(width), dynamicTiles)
 		p.width = width
 	}
 }
