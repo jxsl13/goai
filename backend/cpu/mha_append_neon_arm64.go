@@ -26,6 +26,8 @@ type finiteAttentionPrefix struct {
 	nonfinite   bool
 }
 
+const mhaFourHeadMinKeys = 1024
+
 func (c *finiteAttentionPrefix) decode(q, k, v, out []float32, geo mhaGeo) bool {
 	if geo.sq != 1 || geo.sk < 128 || geo.dk < 32 || geo.dk%32 != 0 ||
 		geo.slopes != nil || !(geo.scale > 0 && geo.scale <= 1) {
@@ -37,11 +39,60 @@ func (c *finiteAttentionPrefix) decode(q, k, v, out []float32, geo mhaGeo) bool 
 	if c.nonfinite || !mhaFiniteInputs(q[:geo.dm]) {
 		return false
 	}
+	workers := runtime.GOMAXPROCS(0)
+	if geo.sk >= mhaFourHeadMinKeys && geo.dk <= mhaFourHeadMaxWidth && geo.rep%4 == 0 && geo.heads/4 >= workers {
+		start, end := geo.bounds(0)
+		if end-start >= mhaFourHeadMinKeys {
+			mhaApplyNEONFourHeads(q, k, v, out, geo, start, end)
+			return true
+		}
+	}
 	// Pair only within a KV head and keep enough pairs to fill the worker budget.
-	if geo.rep%2 == 0 && geo.heads/2 >= runtime.GOMAXPROCS(0) {
+	if geo.rep%2 == 0 && geo.heads/2 >= workers {
 		mhaApplyNEONPairs(q, k, v, out, geo)
 	} else {
 		mhaApplyVector(q, k, v, out, geo, &mhaF32NEON, simd.ExpSumF64)
 	}
 	return true
+}
+
+const mhaFourHeadMaxWidth = 128
+
+//go:noescape
+func mhaScoresFourQueriesNEON(queries *float64, keys *float32, scores *float64, dk, keyStride, scoreStride, count int)
+
+//go:noescape
+func mhaWeightedValuesFourHeadsNEON(out, values *float32, weights *float64, dk, keyStride, scoreStride, count int)
+
+// mhaApplyNEONFourHeads handles one query row and four heads sharing a KV head.
+func mhaApplyNEONFourHeads(q, k, v, out []float32, g mhaGeo, start, end int) {
+	bulk := (end - start) &^ 1
+	parallelWork(g.heads/4, 4*(end-start)*g.dk, func(lo, hi int) {
+		work := getF64Raw(4 * g.sk)
+		defer putF64(work)
+		scores := *work
+		var widened [4][mhaFourHeadMaxWidth]float64
+		for group := lo; group < hi; group++ {
+			head := group * 4
+			base := head * g.dk
+			kvOff := (head / g.rep) * g.dk
+			qh := q[base:][:4*g.dk]
+			for h := range 4 {
+				for i, x := range qh[h*g.dk:][:g.dk] {
+					widened[h][i] = float64(x)
+				}
+			}
+			mhaScoresFourQueriesNEON(&widened[0][0], &k[start*g.kvDM+kvOff], &scores[start], g.dk, g.kvDM, g.sk, bulk)
+			for h := range 4 {
+				row := scores[h*g.sk:][:g.sk]
+				if start+bulk != end {
+					row[end-1] = dot4T(qh[h*g.dk:][:g.dk], k[(end-1)*g.kvDM+kvOff:][:g.dk])
+				}
+				weights := row[start:end]
+				peak := scaleAttentionScores(weights, g.scale)
+				divideAttentionRow(weights, simd.ExpSumF64(weights, weights, peak))
+			}
+			mhaWeightedValuesFourHeadsNEON(&out[base], &v[start*g.kvDM+kvOff], &scores[start], g.dk, g.kvDM, g.sk, end-start)
+		}
+	})
 }
