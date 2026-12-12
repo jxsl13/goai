@@ -41,6 +41,8 @@ typedef struct {
 #endif
   _Atomic int remaining, next_tile;
   int grain;
+  q8k_row_runner run_rows;
+  uintptr_t row_handle;
 #ifdef GOAI_Q8K_FFN
   ffn_work *ffn;
 #endif
@@ -312,6 +314,10 @@ static void run_slice(tile_job *j, int index) {
   }
   int begin = (int)((int64_t)index * j->tiles / j->width);
   int end = (int)((int64_t)(index + 1) * j->tiles / j->width);
+  if (j->run_rows) {
+    j->run_rows(j->row_handle, begin, end);
+    return;
+  }
   run_tiles(j, begin, end);
 }
 
@@ -525,7 +531,7 @@ static void q8k_dispatch(q8k_team *t, tile_job *j, int limit) {
 #ifdef GOAI_Q8K_I8MM
   single_row = j->rows == 0;
 #endif
-  if (t->group_limit && single_row && helpers > 0 && active == 1 &&
+  if (t->group_limit && single_row && !j->run_rows && helpers > 0 && active == 1 &&
       j->tiles >= 4 * grain) {
     j->grain = grain;
     atomic_init(&j->next_tile, 0);
@@ -543,6 +549,13 @@ static void q8k_dispatch(q8k_team *t, tile_job *j, int limit) {
   release_cpu(t);
   join_job(t, j);
   atomic_fetch_sub_explicit(&t->callers, 1, memory_order_relaxed);
+}
+
+int q8k_team_run_rows(q8k_team *team, q8k_row_runner run, uintptr_t handle,
+                      int rows, int limit) {
+  tile_job job = {.tiles = rows, .run_rows = run, .row_handle = handle};
+  q8k_dispatch(team, &job, limit);
+  return job.width;
 }
 
 static projection q8k_projection(int q6, const uint8_t *weights, float *output,

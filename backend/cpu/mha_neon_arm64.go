@@ -45,6 +45,10 @@ func mhaWeightedValuesPairF32NEON(out0, out1, values *float32, weights0, weights
 // Process query heads in pairs so conversion and memory loads of each shared
 // key or value can feed both heads' independent float64 reductions.
 func mhaApplyNEONPairs(q, k, v, out []float32, geo mhaGeo) {
+	mhaApplyNEONPairsWithWork(q, k, v, out, geo, appendAttentionWork{})
+}
+
+func mhaApplyNEONPairsWithWork(q, k, v, out []float32, geo mhaGeo, attentionWork appendAttentionWork) {
 	scoreSize := 2 * geo.sk
 	scratchSize := scoreSize
 	if geo.sq == 1 {
@@ -53,7 +57,7 @@ func mhaApplyNEONPairs(q, k, v, out []float32, geo mhaGeo) {
 		const scoresPerBlock = 2 * 64
 		scratchSize = (scoreSize + scoresPerBlock - 1) &^ (scoresPerBlock - 1)
 	}
-	parallelWork(geo.heads/2*geo.sq, 2*geo.sk*geo.dk, func(lo, hi int) {
+	run := func(lo, hi int) {
 		work := getF64Raw(scratchSize)
 		defer putF64(work)
 		scores := (*work)[:scoreSize]
@@ -86,7 +90,13 @@ func mhaApplyNEONPairs(q, k, v, out []float32, geo mhaGeo) {
 			mhaWeightedValuesPairF32NEON(&out[base], &out[base+geo.dk], &v[start*geo.kvDM+kvOff],
 				&scores[start], &scores[geo.sk+start], geo.dk, geo.kvDM, end-start)
 		}
-	})
+	}
+	pairs := geo.heads / 2 * geo.sq
+	if attentionWork.team != nil && attentionWork.team.RunAppendAttentionRows(pairs, run) {
+		return
+	}
+	attentionWork.park()
+	parallelWork(pairs, 2*geo.sk*geo.dk, run)
 }
 
 var mhaF32NEON = mhaVectorKernels[float32]{

@@ -15,7 +15,24 @@ const decodeKeyBlockRows = 256
 
 // Packed blocks contain decodeKeyBlockRows rows in head-major order.
 type packDecodeKeys func([]float32, mhaGeo) [][]float32
-type decodeAttentionF32 func(q, k, v, out []float32, geo mhaGeo) bool
+type decodeAttentionF32 func(q, k, v, out []float32, geo mhaGeo, work appendAttentionWork) bool
+
+type appendAttentionTeam interface {
+	RunAppendAttentionRows(n int, body func(lo, hi int)) bool
+	ParkAppendAttention(in []*tensor.Tensor, attrs backend.Attrs)
+}
+
+type appendAttentionWork struct {
+	team  appendAttentionTeam
+	in    []*tensor.Tensor
+	attrs backend.Attrs
+}
+
+func (w appendAttentionWork) park() {
+	if w.team != nil {
+		w.team.ParkAppendAttention(w.in, w.attrs)
+	}
+}
 
 func mhaKernelCPU(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs) ([]*tensor.Tensor, error) {
 	out, err := mhaForwardCPU(ctx, in, attrs, nil, nil, nil)
@@ -129,9 +146,18 @@ func mhaForwardCPU(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attr
 		mhaFwdGemmF32Saved(qc.Storage().F32(), kc.Storage().F32(), vc.Storage().F32(), out.Storage().F32(), geo, saved)
 	default:
 		qf, kf, vf, dst := qc.Storage().F32(), kc.Storage().F32(), vc.Storage().F32(), out.Storage().F32()
-		if !singleKeyDecodeF32(qf, kf, vf, dst, geo) && !groupedDecodeF32(qf, kf, vf, dst, geo, pack) &&
-			(decode == nil || !decode(qf, kf, vf, dst, geo)) &&
-			(sq < mhaAMXF32MinSeq || mhaForwardF32AMX == nil || !mhaForwardF32AMX(qf, kf, vf, dst, geo)) &&
+		if singleKeyDecodeF32(qf, kf, vf, dst, geo) || groupedDecodeF32(qf, kf, vf, dst, geo, pack) {
+			break
+		}
+		if decode != nil {
+			team, _ := ctx.Backend.(appendAttentionTeam)
+			work := appendAttentionWork{team: team, in: in, attrs: attrs}
+			if decode(qf, kf, vf, dst, geo, work) {
+				break
+			}
+			work.park()
+		}
+		if (sq < mhaAMXF32MinSeq || mhaForwardF32AMX == nil || !mhaForwardF32AMX(qf, kf, vf, dst, geo)) &&
 			!mhaForwardF32Native(qf, kf, vf, dst, geo) {
 			mhaFwd(qf, kf, vf, dst, geo)
 		}
