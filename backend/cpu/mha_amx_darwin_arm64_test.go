@@ -8,6 +8,37 @@ import (
 	"testing"
 )
 
+func TestScaleAMXAttentionScoresBits(t *testing.T) {
+	for _, n := range []int{0, 1, 7, 8, 9, 129} {
+		for _, zeros := range []bool{false, true} {
+			got, a, b, c := make([]float64, n), make([]float64, n), make([]float64, n), make([]float64, n)
+			want := make([]float64, n)
+			for i := range got {
+				if zeros {
+					if i == 0 {
+						got[i] = math.Copysign(0, -1)
+						a[i], b[i], c[i] = got[i], got[i], got[i]
+					}
+				} else {
+					got[i], a[i] = float64(i%13)-8, float64(i%5)/9
+					b[i], c[i] = float64(i%11)/3, float64(i%7)-6
+				}
+				want[i] = (got[i] + a[i]) + (b[i] + c[i])
+			}
+			const scale = 0.137
+			wantPeak := scaleAttentionScores(want, scale)
+			if peak := scaleAMXAttentionScores(got, a, b, c, scale); math.Float64bits(peak) != math.Float64bits(wantPeak) {
+				t.Fatalf("length %d zeros %t: peak %x, want %x", n, zeros, math.Float64bits(peak), math.Float64bits(wantPeak))
+			}
+			for i, value := range want {
+				if math.Float64bits(got[i]) != math.Float64bits(value) {
+					t.Fatalf("length %d zeros %t index %d: score %x, want %x", n, zeros, i, math.Float64bits(got[i]), math.Float64bits(value))
+				}
+			}
+		}
+	}
+}
+
 func TestFloat32AMXAttentionMatchesNEONBits(t *testing.T) {
 	if mhaForwardF32AMX == nil {
 		t.Skip("physical M2 AMX is unavailable")
