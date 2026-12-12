@@ -1,11 +1,13 @@
 #include "llama.h"
 #include "ggml-backend.h"
+#include "ggml-cpu.h"
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -58,6 +60,17 @@ int main(int argc, char **argv) {
   const std::filesystem::path dir(argv[3]);
   std::filesystem::create_directories(dir);
   ggml_backend_load_all_from_path(argv[1]);
+  const auto cpu = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
+  if (!cpu)
+    throw std::runtime_error("CPU backend unavailable");
+  const auto reg = ggml_backend_dev_backend_reg(cpu);
+  const auto new_pool = reinterpret_cast<decltype(&ggml_threadpool_new)>(
+      ggml_backend_reg_get_proc_address(reg, "ggml_threadpool_new"));
+  const auto free_pool = reinterpret_cast<decltype(&ggml_threadpool_free)>(
+      ggml_backend_reg_get_proc_address(reg, "ggml_threadpool_free"));
+  if (!new_pool || !free_pool)
+    throw std::runtime_error("CPU thread pool unavailable");
+
   llama_backend_init();
   auto mp = llama_model_default_params();
   mp.n_gpu_layers = 0;
@@ -77,6 +90,13 @@ int main(int argc, char **argv) {
   auto ctx = llama_init_from_model(model, cp);
   if (!ctx)
     return 4;
+  auto pool_params = ggml_threadpool_params_default(workers);
+  std::unique_ptr<ggml_threadpool, decltype(free_pool)> pool(
+      new_pool(&pool_params), free_pool);
+  if (!pool)
+    throw std::runtime_error("CPU thread pool initialization failed");
+  // Match llama-bench and keep workers alive between graph evaluations.
+  llama_attach_threadpool(ctx, pool.get(), nullptr);
   auto batch = llama_batch_ext_init(ctx);
   if (!batch)
     return 5;
@@ -165,5 +185,6 @@ int main(int argc, char **argv) {
   llama_batch_ext_free(batch);
   llama_free(ctx);
   llama_model_free(model);
+  pool.reset();
   llama_backend_free();
 }
