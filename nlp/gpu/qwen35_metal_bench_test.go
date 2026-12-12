@@ -5,6 +5,7 @@ package gpu
 import (
 	"fmt"
 	"os"
+	"slices"
 	"testing"
 	"time"
 
@@ -22,7 +23,8 @@ func BenchmarkQuantQwen35MetalQ8(b *testing.B) {
 	benchmarkQuantQwen35Metal(b, WithQwen35Q8KV())
 }
 
-func benchmarkQuantQwen35Metal(b *testing.B, opts ...Qwen35MetalOption) {
+func openQwen35MetalBenchmark(b *testing.B) (*gguf.RawFileHandle, []int) {
+	b.Helper()
 	path := os.Getenv("GOAI_BENCH_QWEN35_GGUF")
 	if path == "" {
 		b.Skip("set GOAI_BENCH_QWEN35_GGUF to a Qwen3.5 GGUF")
@@ -31,7 +33,21 @@ func benchmarkQuantQwen35Metal(b *testing.B, opts ...Qwen35MetalOption) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	defer raw.Close()
+	b.Cleanup(func() { raw.Close() })
+	tokenizer, err := nlp.BPEFromGGUF(raw.Metadata)
+	if err != nil {
+		b.Fatal(err)
+	}
+	source, err := os.ReadFile("decoder.go")
+	if err != nil {
+		b.Fatal(err)
+	}
+	tokens := tokenizer.Encode("Review this Go GPU decoder for correctness and performance. Explain the most important findings.\n\n" + string(source))
+	return raw, tokens
+}
+
+func benchmarkQuantQwen35Metal(b *testing.B, opts ...Qwen35MetalOption) {
+	raw, tokens := openQwen35MetalBenchmark(b)
 	model, err := nlp.QuantQwen35FromGGUF(raw.Metadata, raw.Tensors)
 	if err != nil {
 		b.Fatal(err)
@@ -44,15 +60,6 @@ func benchmarkQuantQwen35Metal(b *testing.B, opts ...Qwen35MetalOption) {
 		b.Fatal("Metal read-bandwidth probe failed")
 	}
 	probeGB := probeBytes / seconds / 1e9
-	tokenizer, err := nlp.BPEFromGGUF(raw.Metadata)
-	if err != nil {
-		b.Fatal(err)
-	}
-	source, err := os.ReadFile("decoder.go")
-	if err != nil {
-		b.Fatal(err)
-	}
-	tokens := tokenizer.Encode("Review this Go GPU decoder for correctness and performance. Explain the most important findings.\n\n" + string(source))
 
 	const promptRows, generated = 512, 64
 	d, err := NewQuantQwen35MetalFromGGUF(raw, 8192+promptRows+generated, opts...)
@@ -102,6 +109,46 @@ func benchmarkQuantQwen35Metal(b *testing.B, opts ...Qwen35MetalOption) {
 			b.ReportMetric(gb, "GB/s")
 			b.ReportMetric(probeGB, "probe_GB/s")
 			b.ReportMetric(100*gb/probeGB, "%probe")
+		})
+	}
+}
+
+// BenchmarkQuantQwen35MetalPrefixCache times one-token generation
+// after an 8192-token common prefix and a 512-token suffix.
+func BenchmarkQuantQwen35MetalPrefixCache(b *testing.B) {
+	raw, tokens := openQwen35MetalBenchmark(b)
+	const shared, suffix = 8192, 512
+	const promptRows = shared + suffix
+	if len(tokens) < promptRows {
+		b.Fatal("coding fixture is too short")
+	}
+	prompt := tokens[:promptRows]
+	for _, mode := range []struct {
+		name  string
+		slots int
+	}{{"cold", 0}, {"warm", 10}} {
+		b.Run(mode.name, func(b *testing.B) {
+			d, err := NewQuantQwen35MetalFromGGUF(raw, promptRows+1, WithQwen35PrefixCache(mode.slots))
+			if err != nil {
+				b.Fatal(err)
+			}
+			defer d.Release()
+			prior := slices.Clone(prompt)
+			prior[shared] = (prior[shared] + 1) % d.Vocab()
+			sampler := nlp.Greedy()
+			b.ResetTimer()
+			for range b.N {
+				if mode.slots > 0 {
+					b.StopTimer()
+					if _, err := d.Generate(prior, 1, sampler); err != nil {
+						b.Fatal(err)
+					}
+					b.StartTimer()
+				}
+				if _, err := d.Generate(prompt, 1, sampler); err != nil {
+					b.Fatal(err)
+				}
+			}
 		})
 	}
 }

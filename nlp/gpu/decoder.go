@@ -4046,9 +4046,7 @@ func finishCachePrefill(r recorder, err error) error {
 	return r.Finish()
 }
 
-// runPrefill can finish at the final cache write when the next step supplies
-// the row used for sampling.
-func (d *Decoder) runPrefill(tokens []int, pos int, lastOnly, cacheOnly bool, out []float32) error {
+func (d *Decoder) validatePrefill(tokens []int, pos int) error {
 	k := len(tokens)
 	if k == 0 {
 		return fmt.Errorf("nlp/gpu(%s): StepN needs ≥1 token", d.ops.name)
@@ -4061,15 +4059,19 @@ func (d *Decoder) runPrefill(tokens []int, pos int, lastOnly, cacheOnly bool, ou
 			return fmt.Errorf("nlp/gpu(%s): token %d out of vocab %d", d.ops.name, tok, d.v)
 		}
 	}
+	return nil
+}
+
+// runPrefill can finish at the final cache write when the next step supplies
+// the row used for sampling.
+func (d *Decoder) runPrefill(tokens []int, pos int, lastOnly, cacheOnly bool, out []float32) error {
+	if err := d.validatePrefill(tokens, pos); err != nil {
+		return err
+	}
+	k := len(tokens)
 	if s := d.qwen35; s != nil && s.prefillRows > 0 && k > s.prefillRows {
 		for start := 0; start < k; {
-			rows := min(s.prefillRows, k-start)
-			// Leave an odd final batch if the usual tail would be even and
-			// too short to replace the convolution window.
-			if tail := k - start - rows; rows > 1 && tail > 0 && tail%2 == 0 && tail < s.taps-1 {
-				rows--
-			}
-			end := start + rows
+			end := start + s.prefillChunkRows(k-start)
 			chunkCacheOnly := cacheOnly || (lastOnly && end < k)
 			chunkOut := out
 			if chunkCacheOnly {
@@ -4345,11 +4347,29 @@ func (d *Decoder) runPrefillChunk(tokens []int, pos int, lastOnly, cacheOnly boo
 // up to maxNew tokens (bounded by the model's Ctx), feeding each back. Returns prompt+generated
 // token ids. With a greedy sampler it produces the same ids as nlp.Llama.Generate.
 func (d *Decoder) Generate(prompt []int, maxNew int, s nlp.TokenSampler) ([]int, error) {
+	if d.qwen35 != nil && d.qwen35.prefix != nil {
+		return d.generateWithPrefill(prompt, maxNew, s, func(logits []float32) error {
+			_, err := d.prefillQwen35(prompt, logits)
+			return err
+		})
+	}
 	return d.generate(prompt, 0, maxNew, s, nil)
 }
 
 // generate can continue an existing prefill and report the prompt boundary.
 func (d *Decoder) generate(prompt []int, cached, maxNew int, s nlp.TokenSampler, prefillDone func()) ([]int, error) {
+	return d.generateWithPrefill(prompt, maxNew, s, func(logits []float32) error {
+		if err := d.stepNInto(prompt[cached:], cached, true, logits); err != nil {
+			return err
+		}
+		if prefillDone != nil {
+			prefillDone()
+		}
+		return nil
+	})
+}
+
+func (d *Decoder) generateWithPrefill(prompt []int, maxNew int, s nlp.TokenSampler, prefill func([]float32) error) ([]int, error) {
 	if len(prompt) == 0 {
 		return nil, fmt.Errorf("nlp/gpu(%s): Generate needs a non-empty prompt", d.ops.name)
 	}
@@ -4368,19 +4388,11 @@ func (d *Decoder) generate(prompt []int, cached, maxNew int, s nlp.TokenSampler,
 	// sampling leaves it resident; host sampling downloads that row.
 	var logits []float32
 	var err error
-	if fast && !d.eagerGeneratePrefillReadbackControl {
-		err = d.stepNInto(prompt[cached:], cached, true, nil)
-	} else if d.eagerGenerateResultControl {
-		logits, err = d.StepNLast(prompt[cached:], cached)
-	} else {
+	if !fast || d.eagerGeneratePrefillReadbackControl {
 		logits = make([]float32, d.v)
-		err = d.StepNLastInto(prompt[cached:], cached, logits)
 	}
-	if err != nil {
+	if err := prefill(logits); err != nil {
 		return nil, err
-	}
-	if prefillDone != nil {
-		prefillDone()
 	}
 	pos := len(prompt)
 	hostLogits := logits
