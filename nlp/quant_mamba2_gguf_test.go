@@ -155,6 +155,7 @@ func TestQuantMamba2FromGGUF(t *testing.T) {
 		t.Fatal("tied fixture must not carry output.weight (Mamba2ToGGUF omits the tied head)")
 	}
 
+	checkQuantGGUFDispatch[*nlp.QuantMamba2](t, rf)
 	q, err := nlp.QuantMamba2FromGGUF(rf.Metadata, rf.Tensors)
 	if err != nil {
 		t.Fatalf("QuantMamba2FromGGUF: %v", err)

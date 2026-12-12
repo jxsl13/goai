@@ -203,6 +203,7 @@ func TestQuantLlamaFromGGUF(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	checkQuantGGUFDispatch[*nlp.QuantLlama](t, rf)
 	fromGGUF, err := nlp.QuantLlamaFromGGUF(rf.Metadata, rf.Tensors)
 	if err != nil {
 		t.Fatal(err)

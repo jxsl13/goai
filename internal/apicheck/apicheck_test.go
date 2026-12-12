@@ -78,6 +78,7 @@ var typeExampleExempt = map[string]bool{
 	"nlp.JacobiStep":                  true, // callback function type (shown in ExampleJacobiDecode)
 	"nlp.SamplerOption":               true, // functional-option type (shown via WithTemperature etc.)
 	"nlp.GenerateOption":              true, // functional-option type (shown via WithBackend, §T361)
+	"nlp/gpu.MetalGGUFOption":         true, // cache option exercised on the DeepSeek GGUF fixture
 	"nlp.MirostatOption":              true, // functional-option type (shown via WithMirostatTau etc.)
 	"nlp.UnigramOption":               true, // functional-option type (shown via WithUnigram* setters)
 	"nlp.BPEOption":                   true, // functional-option type (shown via WithBPEUnkID)

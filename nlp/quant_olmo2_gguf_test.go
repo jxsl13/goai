@@ -138,6 +138,7 @@ func TestQuantOLMo2FromGGUF(t *testing.T) {
 		t.Fatalf("blk.0.post_ffw_norm.weight stored as ggml type %d, want 0 (F32)", qt.GGType)
 	}
 
+	checkQuantGGUFDispatch[*nlp.QuantOLMo2](t, rf)
 	q, err := nlp.QuantOLMo2FromGGUF(rf.Metadata, rf.Tensors)
 	if err != nil {
 		t.Fatalf("QuantOLMo2FromGGUF: %v", err)

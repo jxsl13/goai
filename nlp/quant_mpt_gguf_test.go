@@ -125,6 +125,7 @@ func TestQuantMPTFromGGUF(t *testing.T) {
 		t.Fatalf("mpt.attention.max_alibi_bias = %v, want float32 8", rf.Metadata["mpt.attention.max_alibi_bias"])
 	}
 
+	checkQuantGGUFDispatch[*nlp.QuantMPT](t, rf)
 	q, err := nlp.QuantMPTFromGGUF(rf.Metadata, rf.Tensors)
 	if err != nil {
 		t.Fatalf("QuantMPTFromGGUF: %v", err)

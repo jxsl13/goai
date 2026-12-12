@@ -80,6 +80,7 @@ func TestQuantPhi3FromGGUF(t *testing.T) {
 		}
 	}
 
+	checkQuantGGUFDispatch[*nlp.QuantLlama](t, rf)
 	q, err := nlp.QuantPhi3FromGGUF(rf.Metadata, rf.Tensors)
 	if err != nil {
 		t.Fatal(err)

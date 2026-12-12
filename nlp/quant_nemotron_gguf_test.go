@@ -130,6 +130,7 @@ func TestQuantNemotronFromGGUF(t *testing.T) {
 		t.Fatalf("nemotron.rope.dimension_count = %v, want uint32 4", rf.Metadata["nemotron.rope.dimension_count"])
 	}
 
+	checkQuantGGUFDispatch[*nlp.QuantNemotron](t, rf)
 	q, err := nlp.QuantNemotronFromGGUF(rf.Metadata, rf.Tensors)
 	if err != nil {
 		t.Fatalf("QuantNemotronFromGGUF: %v", err)
