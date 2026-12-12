@@ -6,6 +6,7 @@ import (
 
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/format/gguf"
+	"github.com/jxsl13/goai/internal/generation"
 	"github.com/jxsl13/goai/nn"
 	"github.com/jxsl13/goai/tensor"
 )
@@ -695,10 +696,7 @@ func (m *QuantJamba) DecodeStep(ctx *backend.Context, st *JambaDecodeState, toke
 // the Mamba recurrences, so there is no context-length ceiling; memory grows only
 // through the attention layers' KV rows.
 func (m *QuantJamba) Generate(prompt []int, maxNew int, s TokenSampler, opts ...GenerateOption) ([]int, error) {
-	var gc genConfig
-	for _, o := range opts {
-		o(&gc)
-	}
+	gc := generation.Resolve(opts)
 	if len(prompt) == 0 {
 		return nil, fmt.Errorf("nlp: Generate needs a non-empty prompt")
 	}
@@ -716,7 +714,7 @@ func (m *QuantJamba) Generate(prompt []int, maxNew int, s TokenSampler, opts ...
 	for range maxNew {
 		next := sampleToken(s, logits, out)
 		out = append(out, next)
-		if gc.stopEOS(next, s) {
+		if gc.Stop(next, s) {
 			break
 		}
 		l, err := m.DecodeStep(ctx, st, next)

@@ -1,0 +1,142 @@
+package gpu
+
+import (
+	"fmt"
+	"math"
+	"slices"
+
+	"github.com/jxsl13/goai/backend/gpudecode"
+	"github.com/jxsl13/goai/internal/generation"
+	"github.com/jxsl13/goai/internal/sampling"
+	"github.com/jxsl13/goai/nlp"
+)
+
+// BatchRequest configures one sequence in [GenerateBatch]. A nil Sampler
+// selects the decoder's greedy sampling.
+type BatchRequest struct {
+	// Prompt seeds the sequence.
+	Prompt []int
+	// MaxNew limits the number of generated tokens.
+	MaxNew int
+	// Sampler selects a token from the next-token logits.
+	Sampler nlp.TokenSampler
+	// Options specify per-sequence stopping and streaming.
+	Options []nlp.GenerateOption
+}
+
+// GenerateBatch generates from independent prompts in one decoder. It returns
+// prompt plus generated tokens in request order. Per-request EOS and callbacks
+// remove finished sequences from the batch. The decoder must have enough
+// available sequence slots for the requests that need generation.
+func GenerateBatch(dec gpudecode.BatchedLlama, requests []BatchRequest) ([][]int, error) {
+	type state struct {
+		pos, end int
+		seq      gpudecode.BatchSequence
+		control  generation.Config
+	}
+	out := make([][]int, len(requests))
+	states := make([]state, len(requests))
+	active := make([]int, 0, len(requests))
+	defer func() {
+		for _, st := range states {
+			if st.seq != nil {
+				st.seq.Release()
+			}
+		}
+	}()
+	ctx := dec.Ctx()
+	for i, req := range requests {
+		size := len(req.Prompt)
+		if size == 0 || size > ctx {
+			return nil, fmt.Errorf("nlp/gpu: batch request %d prompt length %d outside [1,%d]", i, size, ctx)
+		}
+		for _, token := range req.Prompt {
+			if token < 0 || token > math.MaxInt32 {
+				return nil, fmt.Errorf("nlp/gpu: batch request %d invalid prompt token %d", i, token)
+			}
+		}
+		out[i] = slices.Clone(req.Prompt)
+		count := min(req.MaxNew, ctx-size)
+		if count <= 0 {
+			continue
+		}
+		seq := dec.NewSequence()
+		if seq == nil {
+			return nil, fmt.Errorf("nlp/gpu: no free slot for batch request %d", i)
+		}
+		states[i] = state{end: size + count, seq: seq, control: generation.Resolve(req.Options)}
+		active = append(active, i)
+	}
+	seqs := make([]gpudecode.BatchSequence, len(active))
+	inputs := make([]int32, len(active))
+	var host []float32
+	var sampleLogits []float64
+	for len(active) > 0 {
+		greedy := true
+		for row, i := range active {
+			st := &states[i]
+			sampler := requests[i].Sampler
+			seqs[row] = st.seq
+			inputs[row] = int32(out[i][st.pos])
+			if st.pos+1 >= len(requests[i].Prompt) && sampler != nil && !fastGreedySampler(sampler) {
+				greedy = false
+			}
+		}
+		var next []int32
+		var width int
+		if greedy {
+			var err error
+			next, err = dec.Decode(seqs[:len(active)], inputs[:len(active)])
+			if err != nil {
+				return nil, err
+			}
+		} else {
+			result, err := dec.Logits(seqs[:len(active)], inputs[:len(active)])
+			if err != nil {
+				return nil, err
+			}
+			width = result.Cols()
+			size := result.Rows() * width
+			host = slices.Grow(host[:0], size)[:size]
+			err = result.DownloadF32(host)
+			result.Free()
+			if err != nil {
+				return nil, err
+			}
+			sampleLogits = slices.Grow(sampleLogits[:0], width)[:width]
+		}
+		pending := active[:0]
+		for row, i := range active {
+			st := &states[i]
+			st.pos++
+			if st.pos < len(requests[i].Prompt) {
+				pending = append(pending, i)
+				continue
+			}
+			sampler := requests[i].Sampler
+			var token int
+			switch {
+			case greedy:
+				token = int(next[row])
+			case sampler == nil:
+				token = sampling.Argmax(host[row*width : (row+1)*width])
+			default:
+				for j, value := range host[row*width : (row+1)*width] {
+					sampleLogits[j] = float64(value)
+				}
+				token = sampler.SampleWithHistory(sampleLogits, out[i])
+			}
+			out[i] = append(out[i], token)
+			if st.control.Stop(token, sampler) || len(out[i]) == st.end {
+				st.seq.Release()
+				st.seq = nil
+			} else if token < 0 || token > math.MaxInt32 {
+				return nil, fmt.Errorf("nlp/gpu: batch request %d sampled invalid token %d", i, token)
+			} else {
+				pending = append(pending, i)
+			}
+		}
+		active = pending
+	}
+	return out, nil
+}

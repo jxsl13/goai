@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/internal/generation"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -182,13 +183,10 @@ func (m *GraniteMoE) Prefill(ctx *backend.Context, cache *GraniteMoeCache, token
 // sampler the output matches argmax-ing a full Forward at each step. The decode runs on
 // backend.Default() unless WithBackend overrides it.
 func (m *GraniteMoE) Generate(prompt []int, maxNew int, s TokenSampler, opts ...GenerateOption) ([]int, error) {
-	var gc genConfig
-	for _, o := range opts {
-		o(&gc)
-	}
+	gc := generation.Resolve(opts)
 	ctx := backend.NewContext()
-	if gc.be != nil {
-		ctx = ctx.WithBackend(gc.be)
+	if gc.Backend != nil {
+		ctx = ctx.WithBackend(gc.Backend)
 	}
 	if len(prompt) == 0 {
 		return nil, fmt.Errorf("nlp: Generate needs a non-empty prompt")
@@ -213,7 +211,7 @@ func (m *GraniteMoE) Generate(prompt []int, maxNew int, s TokenSampler, opts ...
 		}
 		next := sampleToken(s, logits, out)
 		out = append(out, next)
-		if gc.stopEOS(next, s) {
+		if gc.Stop(next, s) {
 			break
 		}
 		l, err := m.DecodeStep(ctx, cache, next, pos)

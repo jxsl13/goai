@@ -11,7 +11,7 @@ import (
 // §B76 — EOS stopping in the Generate loops.
 //
 // These tests drive the decode loops with a SCRIPTED sampler rather than the model's
-// own logits. The stop decision (genConfig.stopEOS) acts on the token the sampler
+// own logits. The stop decision acts on the token the sampler
 // returned, so scripting that sequence exercises the stop contract exactly while
 // keeping the assertions independent of what a randomly-initialized tiny model
 // happens to predict — the loop control flow is what is under test, not the weights.

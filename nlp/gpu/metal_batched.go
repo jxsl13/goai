@@ -88,6 +88,15 @@ func (b *batchedMetalDecoder) NewSequence() gpudecode.BatchSequence {
 	return nil
 }
 
+func (b *batchedMetalDecoder) Ctx() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.model == nil {
+		return 0
+	}
+	return b.model.Ctx()
+}
+
 func (b *batchedMetalDecoder) Close() {
 	b.mu.Lock()
 	defer b.mu.Unlock()

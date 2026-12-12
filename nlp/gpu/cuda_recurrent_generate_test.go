@@ -14,7 +14,7 @@ import (
 // gpuStepper is the subset of *gpu.Decoder the recurrent-Generate check needs.
 type gpuStepper interface {
 	Step(token, pos int) ([]float32, error)
-	Generate(prompt []int, maxNew int, s nlp.TokenSampler) ([]int, error)
+	Generate(prompt []int, maxNew int, s nlp.TokenSampler, opts ...nlp.GenerateOption) ([]int, error)
 	Release()
 }
 

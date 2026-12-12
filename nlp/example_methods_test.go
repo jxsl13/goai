@@ -37,6 +37,21 @@ func ExampleLlama_Generate() {
 	// Output: 7 [1 2 3]
 }
 
+func ExampleWithTokenCallback() {
+	m := exampleTinyLlama()
+	var seen []int
+	prompt := []int{1, 2, 3}
+	out, err := m.Generate(prompt, 8, nlp.Greedy(), nlp.WithTokenCallback(func(token int) bool {
+		seen = append(seen, token)
+		return len(seen) == 2
+	}))
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(len(seen), len(out)-len(prompt))
+	// Output: 2 2
+}
+
 // DecodeStep is the engine under Generate: it feeds ONE token through the model,
 // appends that token's key/value to the cache from NewCache, and returns next-token
 // logits [1, vocab]. Decoding a prompt token-by-token this way gives exactly the same

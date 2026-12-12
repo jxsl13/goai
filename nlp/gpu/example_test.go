@@ -102,6 +102,16 @@ func ExampleDecoder_Generate() {
 	// Output: generated 8 new tokens
 }
 
+func ExampleBatchRequest() {
+	request := gpu.BatchRequest{
+		Prompt:  []int{3, 17, 9},
+		MaxNew:  64,
+		Options: []nlp.GenerateOption{nlp.WithEOS(2)},
+	}
+	fmt.Printf("generate at most %d tokens from %d prompt tokens\n", request.MaxNew, len(request.Prompt))
+	// Output: generate at most 64 tokens from 3 prompt tokens
+}
+
 // ExampleDecoder_StepN prefills a whole prompt in one recorded step — the 41× prefill fast path
 // Generate uses internally — and reads the next-token logits from the last row.
 //
