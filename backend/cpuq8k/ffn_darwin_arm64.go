@@ -102,3 +102,90 @@ func (p groupedProvider) QMatMulResidentSwiGLUInto(x *tensor.Tensor, handles [3]
 		up.six, (*C.uint8_t)(&up.packed[0]), (*C.float)(&out[1].Storage().F32()[0]), C.int(up.rows/4),
 		down.six, (*C.uint8_t)(&down.packed[0]), (*C.float)(&out[2].Storage().F32()[0]), C.int(down.rows/4)) != 0
 }
+
+// QMatMulSwiGLUStrictBatch executes the native four-row verifier FFN in one
+// team job. Rejected quantization aborts verification before any logits are used.
+func (p groupedProvider) QMatMulSwiGLUStrictBatch(x *tensor.Tensor, handles [3]backend.ResidentWeight) (*tensor.Tensor, bool, error) {
+	const rows = 4
+	if !i8mmBatchAvailable || x == nil || x.Ndim() != 2 || x.Shape()[0] != rows ||
+		x.Dtype() != tensor.F32 || x.Device().Kind() != tensor.KindCPU || p.pool == nil {
+		return nil, false, nil
+	}
+	limit := min(runtime.GOMAXPROCS(0), p.pool.limit)
+	// With one M2 Pro performance cluster the separate batch projections
+	// already fill the worker budget. Fuse when both clusters are available.
+	if limit < 8 {
+		return nil, false, nil
+	}
+	var weights [3]*weight
+	for i, handle := range handles {
+		w, ok := handle.(*weight)
+		if !ok || w == nil {
+			return nil, false, nil
+		}
+		for j := range i {
+			if weights[j] == w {
+				return nil, false, nil
+			}
+		}
+		if !w.mu.TryRLock() {
+			return nil, false, nil
+		}
+		defer w.mu.RUnlock()
+		if w.packed == nil || w.pool != p.pool {
+			return nil, false, nil
+		}
+		weights[i] = w
+	}
+	gate, up, down := weights[0], weights[1], weights[2]
+	hiddenBlocks := gate.rows / 256
+	if gate.cols != x.Shape()[1] || up.cols != gate.cols || up.rows != gate.rows ||
+		down.cols != gate.rows || gate.rows%256 != 0 || hiddenBlocks < limit {
+		return nil, false, nil
+	}
+	eligible := p.pool.enter(limit)
+	defer p.pool.leave()
+	if !eligible {
+		return nil, false, nil
+	}
+	team := p.pool.readLockTeam(limit)
+	defer p.pool.mu.RUnlock()
+	if team == nil {
+		return nil, false, nil
+	}
+
+	input, ok := prepareI8MMActivation(x)
+	if !ok {
+		return nil, true, backend.ErrQuantUnsupported
+	}
+	defer input.release()
+	hidden := activations.Get().(*activationRow)
+	defer activations.Put(hidden)
+	if cap(*hidden) < rows*hiddenBlocks {
+		*hidden = make(activationRow, rows*hiddenBlocks)
+	} else {
+		*hidden = (*hidden)[:rows*hiddenBlocks]
+	}
+	size := rows * gate.rows
+	var packed []int8
+	if size <= 1<<20 {
+		buf := i8mmInputPool.Get().(*[]int8)
+		defer i8mmInputPool.Put(buf)
+		if cap(*buf) < size {
+			*buf = make([]int8, size)
+		}
+		packed = (*buf)[:size]
+	} else {
+		packed = make([]int8, size)
+	}
+	out := tensor.New(tensor.F32, tensor.Shape{rows, down.rows})
+	ok = C.q8k_team_run_ffn_batch(team, &(*input.activation)[0], (*C.int8_t)(&input.packed[0]),
+		&(*hidden)[0], (*C.int8_t)(&packed[0]), C.int(gate.cols/256), C.int(hiddenBlocks), C.int(limit),
+		gate.six, (*C.uint8_t)(&gate.packed[0]), C.int(gate.rows/4),
+		up.six, (*C.uint8_t)(&up.packed[0]), C.int(up.rows/4),
+		down.six, (*C.uint8_t)(&down.packed[0]), (*C.float)(&out.Storage().F32()[0]), C.int(down.rows/4)) != 0
+	if !ok {
+		return nil, true, backend.ErrQuantUnsupported
+	}
+	return out, true, nil
+}
