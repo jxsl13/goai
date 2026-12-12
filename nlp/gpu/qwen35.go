@@ -137,8 +137,8 @@ type deltaNetBlock struct {
 	state                  buffer    // [valueHeads, 128, 128]
 }
 
-// NewQuantQwen35MetalFromGGUF serves a Qwen3.5 dense checkpoint (llama.cpp
-// architecture "qwen35") on Metal. Projections read the mapped GGUF bytes
+// NewQuantQwen35MetalFromGGUF serves dense and routed Qwen3.5-family
+// checkpoints ("qwen35" and "qwen35moe") on Metal. Projections read the mapped GGUF bytes
 // directly. A context limit of zero selects up to 8192 tokens, capped by the
 // checkpoint and the estimated remaining Metal budget. Pass a positive limit
 // to request a specific capacity. Each context token reserves four bytes per
@@ -204,6 +204,11 @@ func NewQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit int, opts
 		}
 		return nil, backend.ErrQuantUnsupported
 	}
+	if model.Layers[0].MoE != nil {
+		if err := configureMappedMetalMoE(&ops, dev, raw); err != nil {
+			return nil, err
+		}
+	}
 	if err := setMetalKVStorage(&ops, dev, cfg.kvStorage); err != nil {
 		return nil, err
 	}
@@ -224,7 +229,8 @@ const qwen35DefaultContext = 8192
 
 func qwen35ContextLimit(raw *gguf.RawFileHandle, cfg nlp.Qwen35Config, limit int, storage kvStorage, budget int64, known bool) (int, error) {
 	declared := 0
-	switch v := raw.Metadata["qwen35.context_length"].(type) {
+	arch, _ := raw.Metadata["general.architecture"].(string)
+	switch v := raw.Metadata[arch+".context_length"].(type) {
 	case uint32:
 		declared = int(v)
 	case uint64:
@@ -344,7 +350,16 @@ func newQwen35Decoder(m *nlp.QuantQwen35, ctx int, ops backendOps) (*Decoder, er
 	var qkvWidth, zWidth int
 	for l, layer := range m.Layers {
 		gb := block{gAttn: mk(layer.AttnNorm).b, gFFN: mk(layer.PostNorm).b}
-		gb.wG, gb.wU, gb.wD = qlin(layer.FFN.Gate), qlin(layer.FFN.Up), qlin(layer.FFN.Down)
+		if layer.MoE != nil {
+			if err == nil {
+				err = d.uploadResidentMoE(mk, l, &gb, layer.MoE)
+			}
+			if err == nil {
+				d.uploadSharedExpert(mk, qlin, &gb, layer.MoE)
+			}
+		} else {
+			gb.wG, gb.wU, gb.wD = qlin(layer.FFN.Gate), qlin(layer.FFN.Up), qlin(layer.FFN.Down)
+		}
 		if a := layer.Attn; a != nil {
 			gb.wq, gb.wk, gb.wv, gb.wo = qlin(a.Wq), qlin(a.Wk), qlin(a.Wv), qlin(a.Wo)
 			gb.qN, gb.kN, gb.qNEps, gb.kNEps = mk(a.QNorm).b, mk(a.KNorm).b, c.Eps, c.Eps
@@ -436,7 +451,7 @@ func (d *Decoder) recordQwen35Block(r recorder, features *modelRecorders, s qwen
 	if ffnRows < rows {
 		e = firstErr(e, r.Blit(d.dx.b, (rows-ffnRows)*d.d, d.dx.b, 0, ffnRows*d.d), recordBarrier(r))
 	}
-	return firstErr(e, d.recordFFNSublayer(r, nil, b, ffnRows), recordBarrier(r))
+	return firstErr(e, d.recordFFNSublayer(r, features.experts, b, ffnRows), recordBarrier(r))
 }
 
 func (d *Decoder) recordQwen35DeltaNet(r recorder, gd gatedDeltaRecorder, s qwen35Scratch, b block, pos, rows int) error {

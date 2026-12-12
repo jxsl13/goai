@@ -110,6 +110,32 @@ func TestQuantQwen35FromGGUFRejects(t *testing.T) {
 	}
 }
 
+func TestQuantQwen35MoESkipsDraftBlock(t *testing.T) {
+	raw, err := gguf.OpenRawModel(testutil.WriteQwen35MoEGGUF(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	m, err := nlp.QuantQwen35FromGGUF(raw.Metadata, raw.Tensors)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	if m.Config.Layers != 4 || len(m.Layers) != 4 || m.Layers[3].Attn == nil {
+		t.Fatalf("unexpected trunk: %+v", m.Config)
+	}
+	for i, layer := range m.Layers {
+		if layer.FFN != nil || layer.MoE == nil || layer.MoE.TopK != 8 || len(layer.MoE.Experts) != 16 || layer.MoE.SharedGate == nil {
+			t.Fatalf("layer %d has invalid routed geometry", i)
+		}
+	}
+	ctx := nlp.NewQuantProjectionContext(m.Out)
+	logits, err := m.DecodeStep(ctx, m.NewDecodeState(), 17)
+	if err != nil || len(logits) != m.Config.Vocab {
+		t.Fatalf("CPU decode returned %d logits, %v", len(logits), err)
+	}
+}
+
 type qwen35LogitSampler struct{ rows [][]float64 }
 
 func (s *qwen35LogitSampler) Sample(logits []float64) int {

@@ -14,24 +14,30 @@ const (
 
 // QuantQwen35FromGGUF builds a [QuantQwen35] from the metadata and
 // still-quantized tensors of a GGUF file whose general.architecture is
-// "qwen35" (Qwen3.5 dense models, e.g. Qwen3.5-9B and Qwen3.8-27B).
+// "qwen35" or "qwen35moe" (dense and routed Qwen3.5-family models).
 //
 // It follows llama.cpp's reading of the format: layer l is recurrent unless
 // (l+1) is a multiple of full_attention_interval (default 4); norm gains are
 // stored with Qwen's +1 offset already applied; ssm_a holds -exp(A_log).
-// Multi-token-prediction blocks beyond block_count are ignored.
+// Next-token prediction layers are excluded from the decoder stack.
+// Keep the tensors' storage alive while using the model.
 func QuantQwen35FromGGUF(meta map[string]any, tensors map[string]gguf.QuantTensor) (*QuantQwen35, error) {
-	const arch = "qwen35"
-	if a, _ := meta[ggufArch].(string); a != arch {
-		return nil, fmt.Errorf("nlp: GGUF general.architecture=%q, want %q", a, arch)
+	arch, _ := meta[ggufArch].(string)
+	if arch != "qwen35" && arch != "qwen35moe" {
+		return nil, fmt.Errorf("nlp: GGUF general.architecture=%q, want qwen35 or qwen35moe", arch)
 	}
 	key := func(suffix string) string { return arch + "." + suffix }
+	routed := arch == "qwen35moe"
+	ffnLength := ggufFFLen
+	if routed {
+		ffnLength = "expert_feed_forward_length"
+	}
 	var c Qwen35Config
 	for _, f := range []struct {
 		dst *int
 		key string
 	}{
-		{&c.Dim, ggufEmbLen}, {&c.Layers, ggufBlockCnt}, {&c.Hidden, ggufFFLen},
+		{&c.Dim, ggufEmbLen}, {&c.Layers, ggufBlockCnt}, {&c.Hidden, ffnLength},
 		{&c.Heads, ggufHeadCnt}, {&c.KVHeads, ggufHeadKV}, {&c.HeadDim, ggufKeyLen},
 		{&c.RopeDim, ggufRopeDim}, {&c.ConvKernel, ggufSSMConvKernel},
 		{&c.KeyHeads, ggufSSMGroupCount}, {&c.ValueHeads, ggufSSMDtRank}, {&c.StateDim, ggufSSMStateSize},
@@ -44,6 +50,36 @@ func QuantQwen35FromGGUF(meta map[string]any, tensors map[string]gguf.QuantTenso
 			return nil, fmt.Errorf("nlp: qwen35 GGUF %s must be positive, got %d", key(f.key), v)
 		}
 		*f.dst = v
+	}
+	if name := key("nextn_predict_layers"); meta[name] != nil {
+		count, err := metaInt(meta, name)
+		if err != nil {
+			return nil, err
+		}
+		if count < 0 || count >= c.Layers {
+			return nil, fmt.Errorf("nlp: GGUF %s %d exceeds decoder geometry (%d blocks)", name, count, c.Layers)
+		}
+		c.Layers -= count
+	}
+	moeCfg := MixtralConfig{Dim: c.Dim, Hidden: c.Hidden}
+	var sharedHidden int
+	if routed {
+		var err error
+		if moeCfg.Experts, err = metaPositiveInt(meta, key(ggufExpertCnt)); err != nil {
+			return nil, err
+		}
+		if moeCfg.TopK, err = metaPositiveInt(meta, key(ggufExpertUsed)); err != nil {
+			return nil, err
+		}
+		if moeCfg.TopK > moeCfg.Experts {
+			return nil, fmt.Errorf("nlp: GGUF %s %d exceeds expert count %d", key(ggufExpertUsed), moeCfg.TopK, moeCfg.Experts)
+		}
+		if meta[key("expert_shared_feed_forward_length")] != nil {
+			sharedHidden, err = metaPositiveInt(meta, key("expert_shared_feed_forward_length"))
+			if err != nil {
+				return nil, err
+			}
+		}
 	}
 	c.RopeBase = metaFloat(meta, key(ggufRopeFreq), 10000)
 	c.Eps = float32(metaFloat(meta, key(ggufRMSEps), 1e-6))
@@ -90,21 +126,44 @@ func QuantQwen35FromGGUF(meta map[string]any, tensors map[string]gguf.QuantTenso
 
 	for l := range c.Layers {
 		p := fmt.Sprintf("blk.%d.", l)
-		layer := &QuantQwen35Layer{FFN: &nn.QuantSwiGLU{}}
+		layer := &QuantQwen35Layer{}
 		if layer.AttnNorm, err = t.vec(p+"attn_norm.weight", c.Dim); err != nil {
 			return nil, err
 		}
 		if layer.PostNorm, err = t.vec(p+"post_attention_norm.weight", c.Dim); err != nil {
 			return nil, err
 		}
-		if layer.FFN.Gate, err = t.linear(p+"ffn_gate.weight", c.Hidden, c.Dim); err != nil {
-			return nil, err
-		}
-		if layer.FFN.Up, err = t.linear(p+"ffn_up.weight", c.Hidden, c.Dim); err != nil {
-			return nil, err
-		}
-		if layer.FFN.Down, err = t.linear(p+"ffn_down.weight", c.Dim, c.Hidden); err != nil {
-			return nil, err
+		if routed {
+			if layer.MoE, err = quantMoEFromGGUF(moeCfg, tensors, p, true); err != nil {
+				return nil, err
+			}
+			if _, present := tensors[p+"ffn_up_shexp.weight"]; present || sharedHidden > 0 {
+				width := sharedHidden
+				if width == 0 {
+					gate, err := t.get(p+"ffn_gate_shexp.weight", 0, c.Dim)
+					if err != nil {
+						return nil, err
+					}
+					width = gate.Shape[0]
+				}
+				project := func(name string) (*nn.QuantLinear, error) {
+					return t.linear(name, 0, 0)
+				}
+				if err := loadQuantSharedExpert(layer.MoE, p, c.Dim, width, tensors, project); err != nil {
+					return nil, err
+				}
+			}
+		} else {
+			layer.FFN = &nn.QuantSwiGLU{}
+			if layer.FFN.Gate, err = t.linear(p+"ffn_gate.weight", c.Hidden, c.Dim); err != nil {
+				return nil, err
+			}
+			if layer.FFN.Up, err = t.linear(p+"ffn_up.weight", c.Hidden, c.Dim); err != nil {
+				return nil, err
+			}
+			if layer.FFN.Down, err = t.linear(p+"ffn_down.weight", c.Dim, c.Hidden); err != nil {
+				return nil, err
+			}
 		}
 		if c.Recurrent[l] {
 			layer.DeltaNet, err = t.deltaNet(p, c)
@@ -174,7 +233,7 @@ func (t qwen35Tensors) linear(name string, out, in int) (*nn.QuantLinear, error)
 	if !quantMatMulSupported(qt.GGType) {
 		return nil, fmt.Errorf("nlp: GGUF %s ggml type %d is not a quantized-matmul format", name, qt.GGType)
 	}
-	return &nn.QuantLinear{Weight: qt.Data, QT: gguf.QuantType(qt.GGType), In: in, Out: out}, nil
+	return &nn.QuantLinear{Weight: qt.Data, QT: gguf.QuantType(qt.GGType), In: qt.Shape[1], Out: qt.Shape[0]}, nil
 }
 
 // vec decodes a small tensor with n elements to f32.

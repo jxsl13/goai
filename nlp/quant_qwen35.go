@@ -13,13 +13,13 @@ import (
 )
 
 // Qwen35Config is the geometry of a Qwen3.5 hybrid decoder (llama.cpp
-// architecture "qwen35"). Three of every four layers are Gated DeltaNet
+// architectures "qwen35" and "qwen35moe"). Three of every four layers are Gated DeltaNet
 // recurrences; every fourth is gated grouped-query attention.
 type Qwen35Config struct {
 	Vocab  int // token vocabulary size
 	Dim    int // residual stream width
 	Layers int // block count
-	Hidden int // SwiGLU inner width
+	Hidden int // dense or routed expert SwiGLU inner width
 
 	// Full-attention layers.
 	Heads, KVHeads, HeadDim int
@@ -52,13 +52,15 @@ type QuantQwen35 struct {
 	Out    *nn.QuantLinear     // output head, [dim] -> [vocab]
 }
 
-// QuantQwen35Layer is one pre-norm block. Exactly one of Attn and DeltaNet is set.
+// QuantQwen35Layer is one pre-norm block. Attn or DeltaNet is the mixer.
+// FFN or MoE is the feed-forward network.
 type QuantQwen35Layer struct {
 	AttnNorm []float32             // RMSNorm gain before the mixer
 	PostNorm []float32             // RMSNorm gain before the feed-forward network
 	Attn     *QuantQwen35Attention // gated attention mixer, or nil
 	DeltaNet *QuantQwen35DeltaNet  // Gated DeltaNet mixer, or nil
 	FFN      *nn.QuantSwiGLU       // feed-forward network
+	MoE      *QuantMoE             // routed and shared experts
 }
 
 // QuantQwen35Attention is gated attention: Wq emits each head's query
@@ -251,9 +253,18 @@ func (m *QuantQwen35) decodeRows(ctx *backend.Context, st *Qwen35DecodeState, to
 		for i := 0; i < len(x); i += c.Dim {
 			rmsNormInto(h[i:i+c.Dim], x[i:i+c.Dim], layer.PostNorm, c.Eps)
 		}
-		ff, err := qwen35ProjectRows(ctx, &work.ffn, input, c.Dim, func(row *tensor.Tensor, scratch *nn.QuantProjectionWorkspace) (*tensor.Tensor, error) {
-			return layer.FFN.ForwardWithWorkspace(ctx, row, scratch)
-		})
+		var ff []float32
+		if layer.MoE != nil {
+			var routed *tensor.Tensor
+			routed, err = layer.MoE.Forward(ctx, input)
+			if err == nil {
+				ff = routed.Contiguous().Storage().F32()
+			}
+		} else {
+			ff, err = qwen35ProjectRows(ctx, &work.ffn, input, c.Dim, func(row *tensor.Tensor, scratch *nn.QuantProjectionWorkspace) (*tensor.Tensor, error) {
+				return layer.FFN.ForwardWithWorkspace(ctx, row, scratch)
+			})
+		}
 		if err != nil {
 			return nil, fmt.Errorf("nlp: qwen35 layer %d ffn: %w", l, err)
 		}
@@ -565,7 +576,11 @@ func (m *QuantQwen35) Close() error {
 				}
 			}
 		}
-		note(l.FFN)
+		if l.MoE != nil {
+			note(l.MoE)
+		} else {
+			note(l.FFN)
+		}
 	}
 	note(m.Out)
 	return first

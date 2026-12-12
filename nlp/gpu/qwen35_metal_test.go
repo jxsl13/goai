@@ -18,10 +18,19 @@ import (
 // the host reference over enough tokens to cycle the conv window, grow the
 // recurrent state and attend over several cached keys.
 func TestQuantQwen35Metal(t *testing.T) {
+	testQuantQwen35Metal(t, testutil.WriteQwen35GGUF)
+}
+
+func TestQuantQwen35MoEMetal(t *testing.T) {
+	testQuantQwen35Metal(t, testutil.WriteQwen35MoEGGUF)
+}
+
+func testQuantQwen35Metal(t *testing.T, fixture func(testing.TB) string) {
+	t.Helper()
 	if _, err := metalFactory(); err != nil {
 		t.Skip(err)
 	}
-	raw, err := gguf.OpenRawModel(testutil.WriteQwen35GGUF(t))
+	raw, err := gguf.OpenRawModel(fixture(t))
 	if err != nil {
 		t.Fatal(err)
 	}

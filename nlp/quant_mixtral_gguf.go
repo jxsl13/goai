@@ -330,6 +330,16 @@ func loadQuantQwen2MoEBlock(block *QuantMixtralBlock, cfg MixtralConfig, prefix 
 			*bias.dst = value
 		}
 	}
+	if err := loadQuantSharedExpert(block.MoE, prefix, cfg.Dim, sharedHidden, tensors, projection); err != nil {
+		return err
+	}
+	block.MoE.RawWeightsScale = rawScale
+	return nil
+}
+
+func loadQuantSharedExpert(moe *QuantMoE, prefix string, dim, hidden int,
+	tensors map[string]gguf.QuantTensor, projection func(string) (*nn.QuantLinear, error),
+) error {
 	shared := &nn.QuantSwiGLU{}
 	for _, part := range [...]struct {
 		name string
@@ -345,27 +355,27 @@ func loadQuantQwen2MoEBlock(block *QuantMixtralBlock, cfg MixtralConfig, prefix 
 		}
 		*part.dst = weight
 	}
-	if shared.Gate.In != cfg.Dim || shared.Gate.Out != sharedHidden ||
-		shared.Up.In != cfg.Dim || shared.Up.Out != sharedHidden ||
-		shared.Down.In != sharedHidden || shared.Down.Out != cfg.Dim {
-		return fmt.Errorf("nlp: Qwen2-MoE GGUF %s has inconsistent shared expert geometry", prefix)
+	if shared.Gate.In != dim || shared.Gate.Out != hidden ||
+		shared.Up.In != dim || shared.Up.Out != hidden ||
+		shared.Down.In != hidden || shared.Down.Out != dim {
+		return fmt.Errorf("nlp: GGUF %s has inconsistent shared expert geometry", prefix)
 	}
 	name := prefix + "ffn_gate_inp_shexp.weight"
 	gate, ok := tensors[name]
 	if !ok {
 		return fmt.Errorf("nlp: GGUF missing %s", name)
 	}
-	if len(gate.Shape) != 1 || gate.Shape[0] != cfg.Dim {
-		return fmt.Errorf("nlp: GGUF %s shape %v, want [%d]", name, gate.Shape, cfg.Dim)
+	if len(gate.Shape) != 1 || gate.Shape[0] != dim {
+		return fmt.Errorf("nlp: GGUF %s shape %v, want [%d]", name, gate.Shape, dim)
 	}
 	g, err := gate.Dequantize()
 	if err != nil {
 		return fmt.Errorf("nlp: GGUF %s: %w", name, err)
 	}
-	if block.MoE.SharedGate, err = g.Reshape(tensor.Shape{cfg.Dim, 1}); err != nil {
+	if moe.SharedGate, err = g.Reshape(tensor.Shape{dim, 1}); err != nil {
 		return err
 	}
-	block.MoE.Shared, block.MoE.RawWeightsScale = shared, rawScale
+	moe.Shared = shared
 	return nil
 }
 

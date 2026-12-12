@@ -299,3 +299,16 @@ func (d *Decoder) uploadQuantExpertBank(layer int, experts []*nn.QuantSwiGLU, hi
 	}
 	return d.ops.uploadMoEExperts(layer, weights, d.d, hidden, uint32(gateType), uint32(downType))
 }
+
+func (d *Decoder) uploadSharedExpert(mk func([]float32) *bufSlot, qlin func(*nn.QuantLinear) linear, b *block, moe *nlp.QuantMoE) {
+	shared := moe.Shared
+	if shared == nil {
+		return
+	}
+	b.moeShared = moeFFN{wG: qlin(shared.Gate), wU: qlin(shared.Up), wD: qlin(shared.Down)}
+	b.moeSharedWidth = shared.Gate.Out
+	d.moeSharedWidth = max(d.moeSharedWidth, b.moeSharedWidth)
+	if moe.SharedGate != nil {
+		b.moeSharedGate = d.f32Lin(mk)(moe.SharedGate)
+	}
+}
