@@ -143,6 +143,8 @@ func (m *QuantLlama) forwardHidden(ctx *backend.Context, tokens []int, captureKV
 	if x, err = scaleScalar(ctx, x, cfg.EmbeddingMult); err != nil {
 		return nil, err
 	}
+	reuseBuffers := canReuseQuantBuffers(ctx)
+	normScratch := newQuantNormScratch(x, reuseBuffers)
 	kv := cfg.kvHeads()
 	attn := backend.AttnAttrs{Heads: cfg.Heads, KVHeads: kv, Causal: true}
 	if cfg.AttentionMult != 0 {
@@ -150,7 +152,7 @@ func (m *QuantLlama) forwardHidden(ctx *backend.Context, tokens []int, captureKV
 	}
 	valueOnly := seq == 1 && captureKV == nil && canUseStatelessBF16Value(ctx, cfg, kv)
 	for layer, b := range m.Blocks {
-		xb, err := b.AttnNorm.Forward(ctx, x)
+		xb, err := quantRMSNorm(ctx, b.AttnNorm, x, normScratch)
 		if err != nil {
 			return nil, err
 		}
@@ -195,11 +197,10 @@ func (m *QuantLlama) forwardHidden(ctx *backend.Context, tokens []int, captureKV
 		if o, err = scaleScalar(ctx, o, cfg.ResidualMult); err != nil {
 			return nil, err
 		}
-		//perfscan:ignore PS6017 OpAdd exec in forward loop, op-dominated resource-micro
-		if x, err = exec1(ctx, backend.OpAdd, nil, x, o); err != nil {
+		if x, err = addQuantResidual(ctx, x, o, reuseBuffers); err != nil {
 			return nil, err
 		}
-		xf, err := b.FFNNorm.Forward(ctx, x)
+		xf, err := quantRMSNorm(ctx, b.FFNNorm, x, normScratch)
 		if err != nil {
 			return nil, err
 		}
@@ -210,12 +211,44 @@ func (m *QuantLlama) forwardHidden(ctx *backend.Context, tokens []int, captureKV
 		if ff, err = scaleScalar(ctx, ff, cfg.ResidualMult); err != nil {
 			return nil, err
 		}
-		//perfscan:ignore PS6017 OpAdd exec in forward loop, op-dominated resource-micro
-		if x, err = exec1(ctx, backend.OpAdd, nil, x, ff); err != nil {
+		if x, err = addQuantResidual(ctx, x, ff, reuseBuffers); err != nil {
 			return nil, err
 		}
 	}
 	return x, nil
+}
+
+func canReuseQuantBuffers(ctx *backend.Context) bool {
+	return ctx != nil && ctx.Backend != nil && ctx.Backend.Name() == backend.CPUQ8K &&
+		ctx.Recorder == nil && !ctx.HasOpBackendOverrides()
+}
+
+func newQuantNormScratch(x *tensor.Tensor, reuse bool) *tensor.Tensor {
+	if reuse && x.Dtype() == tensor.F32 && x.Device().Kind() == tensor.KindCPU {
+		return tensor.New(tensor.F32, x.Shape())
+	}
+	return nil
+}
+
+// Eager CPUQ8K consumes each normalized input synchronously, so private
+// scratch can be reused after the projection finishes.
+func quantRMSNorm(ctx *backend.Context, norm *nn.RMSNorm, x, scratch *tensor.Tensor) (*tensor.Tensor, error) {
+	if scratch != nil && x.Dtype() == scratch.Dtype() && x.Shape().Equal(scratch.Shape()) {
+		err := backend.ExecuteInto(ctx, backend.OpRMSNorm, []*tensor.Tensor{x, norm.Gamma}, []*tensor.Tensor{scratch}, backend.NormAttrs{Eps: norm.Eps})
+		return scratch, err
+	}
+	return norm.Forward(ctx, x)
+}
+
+// Eager CPUQ8K owns the copied embeddings and can reuse them for residual
+// updates. Recorded and routed contexts keep separate outputs.
+func addQuantResidual(ctx *backend.Context, residual, update *tensor.Tensor, reuse bool) (*tensor.Tensor, error) {
+	if reuse && residual.Dtype() == tensor.F32 && residual.Device().Kind() == tensor.KindCPU &&
+		residual.IsContiguous() && residual.Offset() == 0 && residual.Shape().Equal(update.Shape()) {
+		err := backend.ExecuteInto(ctx, backend.OpAdd, []*tensor.Tensor{residual, update}, []*tensor.Tensor{residual}, nil)
+		return residual, err
+	}
+	return exec2(ctx, backend.OpAdd, nil, residual, update)
 }
 
 func (m *QuantLlama) logitsFromHidden(ctx *backend.Context, x *tensor.Tensor) (*tensor.Tensor, error) {

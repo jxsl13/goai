@@ -104,9 +104,45 @@ func rmsNormKernelCPU(ctx *backend.Context, in []*tensor.Tensor, attrs backend.A
 	if err != nil {
 		return nil, err
 	}
-	gc := in[1].Contiguous()
-	eps := normEps(attrs)
 	out := tensor.NewOn(ctx.Device(), xc.Dtype(), xc.Shape())
+	rmsNormTo(xc, in[1].Contiguous(), out, rows, d, normEps(attrs))
+	return []*tensor.Tensor{out}, nil
+}
+
+func rmsNormIntoKernel(ctx *backend.Context, in, outputs []*tensor.Tensor, attrs backend.Attrs) error {
+	if len(in) != 2 {
+		return fmt.Errorf("cpu: rmsnorm wants (x, gamma), got %d", len(in))
+	}
+	xc, rows, d, err := normData(in[0], in[1])
+	if err != nil {
+		return err
+	}
+	if len(outputs) != 1 || outputs[0] == nil {
+		return fmt.Errorf("cpu: rmsnorm into requires one output")
+	}
+	out := outputs[0]
+	if out.Dtype() != xc.Dtype() || !out.Shape().Equal(xc.Shape()) ||
+		!out.IsContiguous() || out.Offset() != 0 || out.Device().Kind() != ctx.Device().Kind() {
+		return fmt.Errorf("cpu: rmsnorm into needs a dense output matching the input shape and dtype")
+	}
+	gc := in[1].Contiguous()
+	if out.Storage() == gc.Storage() {
+		// Gamma is read by every row, so preserve it before writing an
+		// overlapping destination.
+		saved := tensor.NewOn(gc.Device(), gc.Dtype(), gc.Shape())
+		switch gc.Dtype() {
+		case tensor.F32:
+			copy(saved.Storage().F32(), gc.Storage().F32()[:d])
+		case tensor.F64:
+			copy(saved.Storage().F64(), gc.Storage().F64()[:d])
+		}
+		gc = saved
+	}
+	rmsNormTo(xc, gc, out, rows, d, normEps(attrs))
+	return nil
+}
+
+func rmsNormTo(xc, gc, out *tensor.Tensor, rows, d int, eps float64) {
 	if xc.Dtype() == gc.Dtype() {
 		switch xc.Dtype() {
 		case tensor.F32:
@@ -115,10 +151,10 @@ func rmsNormKernelCPU(ctx *backend.Context, in []*tensor.Tensor, attrs backend.A
 			} else {
 				rmsNormFwd(xc.Storage().F32(), gc.Storage().F32(), out.Storage().F32(), rows, d, eps)
 			}
-			return []*tensor.Tensor{out}, nil
+			return
 		case tensor.F64:
 			rmsNormFwd(xc.Storage().F64(), gc.Storage().F64(), out.Storage().F64(), rows, d, eps)
-			return []*tensor.Tensor{out}, nil
+			return
 		}
 	}
 	xr, gr, ow := f64at(xc), f64at(gc), f64set(out)
@@ -136,7 +172,6 @@ func rmsNormKernelCPU(ctx *backend.Context, in []*tensor.Tensor, attrs backend.A
 			}
 		}
 	})
-	return []*tensor.Tensor{out}, nil
 }
 
 // rmsNormFwd: out[r,j] = x[r,j]·(1/rms_r)·γ_j, rms_r=√(mean_j x²+eps). f64
