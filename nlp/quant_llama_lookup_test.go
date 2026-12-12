@@ -28,6 +28,28 @@ func TestShortQuantDraftRequiresConsistentContinuations(t *testing.T) {
 	}
 }
 
+func TestPromptContinuationDraft(t *testing.T) {
+	prompt := []int{
+		10, 1, 2, 3, 4, 5, 6, 7, 8, 41, 42, 43,
+		20, 1, 2, 3, 4, 5, 6, 7, 8, 51, 52, 53,
+	}
+	for _, tt := range []struct {
+		name            string
+		generated, want []int
+	}{
+		{"insufficient match", []int{1, 2, 3, 4, 5, 6}, nil},
+		{"unambiguous probe", []int{10, 1, 2, 3, 4, 5, 6}, []int{7}},
+		{"conflicting continuations", []int{1, 2, 3, 4, 5, 6, 7, 8}, nil},
+		{"longer match resolves conflict", []int{10, 1, 2, 3, 4, 5, 6, 7, 8}, []int{41, 42, 43}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := promptContinuationDraft(prompt, tt.generated); !slices.Equal(got, tt.want) {
+				t.Fatalf("draft = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestQuantLlamaPromptLookup(t *testing.T) {
 	b, ok := backend.Get(backend.CPUQ8K)
 	if !ok {

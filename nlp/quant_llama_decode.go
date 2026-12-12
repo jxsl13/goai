@@ -354,7 +354,11 @@ func (m *QuantLlama) Generate(prompt []int, maxNew int, s TokenSampler, opts ...
 			if shortPrompt {
 				history = out[len(prompt):]
 			}
-			if draft := corroboratedQuantDraft(history, shortPrompt); draft != nil {
+			draft := corroboratedQuantDraft(history, shortPrompt)
+			if draft == nil && shortPrompt {
+				draft = promptContinuationDraft(prompt, history)
+			}
+			if draft != nil {
 				batch, accepted, verifyErr := m.verifyQuantDraft(ctx, cache, pos, kernels, next, draft)
 				if verifyErr != nil || accepted < len(draft) {
 					keep := pos + 1 + accepted
@@ -366,7 +370,7 @@ func (m *QuantLlama) Generate(prompt []int, maxNew int, s TokenSampler, opts ...
 					}
 					kernels = m.appendOnlyAttention(ctx)
 				}
-				if verifyErr != nil || accepted < 2 {
+				if verifyErr != nil || accepted < min(2, len(draft)) {
 					retryAt = pos + accepted + 8
 				}
 				if verifyErr == nil {
