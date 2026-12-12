@@ -6,6 +6,7 @@ import (
 
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/backend/gpudecode"
+	"github.com/jxsl13/goai/internal/generation"
 	"github.com/jxsl13/goai/nlp"
 )
 
@@ -85,22 +86,18 @@ func (gd *GraphLlamaDecoder) startGeneration(prompt []int, maxNew int) ([]float3
 	if err != nil {
 		return nil, 0, err
 	}
-	if steps > 1 {
-		if err := gd.engine.Capture(); err != nil {
-			return nil, 0, err
-		}
-	}
 	return logits, steps, nil
 }
 
 // Generate appends up to maxNew sampled tokens to prompt. After prefill,
 // generation replays the captured graph and reads only the logits the sampler needs.
-func (gd *GraphLlamaDecoder) Generate(prompt []int, maxNew int, s nlp.TokenSampler) ([]int, error) {
+func (gd *GraphLlamaDecoder) Generate(prompt []int, maxNew int, s nlp.TokenSampler, opts ...nlp.GenerateOption) ([]int, error) {
 	logits, steps, err := gd.startGeneration(prompt, maxNew)
 	if err != nil {
 		return nil, err
 	}
 	out := append([]int(nil), prompt...)
+	control := generation.Resolve(opts)
 	if steps == 0 {
 		return out, nil
 	}
@@ -169,8 +166,13 @@ func (gd *GraphLlamaDecoder) Generate(prompt []int, maxNew int, s nlp.TokenSampl
 			next = s.SampleWithHistory(buf, out)
 		}
 		out = append(out, next)
-		if i+1 == steps {
+		if control.Stop(next, s) || i+1 == steps {
 			break
+		}
+		if i == 0 {
+			if err := gd.engine.Capture(); err != nil {
+				return nil, err
+			}
 		}
 		if fast {
 			if e := gd.engine.Launch(next, pos); e != nil { // no host copy — next iter reads gd.logits
@@ -190,12 +192,13 @@ func (gd *GraphLlamaDecoder) Generate(prompt []int, maxNew int, s nlp.TokenSampl
 
 // GenerateGreedy extends prompt by up to maxNew tokens using graph replay and
 // device-side argmax. Each decode step transfers only the chosen token.
-func (gd *GraphLlamaDecoder) GenerateGreedy(prompt []int, maxNew int) ([]int, error) {
+func (gd *GraphLlamaDecoder) GenerateGreedy(prompt []int, maxNew int, opts ...nlp.GenerateOption) ([]int, error) {
 	logits, steps, err := gd.startGeneration(prompt, maxNew)
 	if err != nil {
 		return nil, err
 	}
 	out := append([]int(nil), prompt...)
+	control := generation.Resolve(opts)
 	next, best := 0, float32(math.Inf(-1))
 	for i, x := range logits {
 		if x > best {
@@ -205,8 +208,13 @@ func (gd *GraphLlamaDecoder) GenerateGreedy(prompt []int, maxNew int) ([]int, er
 	for i := range steps {
 		pos := len(prompt) + i
 		out = append(out, next)
-		if i+1 == steps {
+		if control.Stop(next, nil) || i+1 == steps {
 			break
+		}
+		if i == 0 {
+			if err := gd.engine.Capture(); err != nil {
+				return nil, err
+			}
 		}
 		if err := gd.engine.Launch(next, pos); err != nil {
 			return nil, err

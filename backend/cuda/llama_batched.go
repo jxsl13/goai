@@ -22,6 +22,7 @@ import (
 // (ragged, mid-stream admit) and TestA1RealGenerateBatched (synchronous, seq-0 == batch-1 reference).
 type batchedLlamaF16 struct {
 	dim, heads, kv, hd, vocab int
+	maxLen                    int
 	eps                       float32
 	posDiv                    float64
 	emb                       *ResidentB
@@ -77,7 +78,7 @@ func newBatchedLlamaF16(m gpudecode.LlamaWeights, maxSeqs, maxLen int) (*batched
 	cast := func(tt *tensor.Tensor) *tensor.Tensor { return tt.Cast(tensor.F32) }
 	d := &batchedLlamaF16{
 		dim: dim, heads: heads, kv: kv, hd: hd, vocab: m.Vocab,
-		eps: float32(m.Eps),
+		eps: float32(m.Eps), maxLen: maxLen,
 	}
 	var err error
 	fail := func(e error) (*batchedLlamaF16, error) { d.Close(); return nil, e }
@@ -137,6 +138,8 @@ func newBatchedLlamaF16(m gpudecode.LlamaWeights, maxSeqs, maxLen int) (*batched
 	}
 	return d, nil
 }
+
+func (d *batchedLlamaF16) Ctx() int { return d.maxLen }
 
 // NewSequence allocates a fresh in-flight sequence (one paged-KV handle per layer).
 func (d *batchedLlamaF16) NewSequence() gpudecode.BatchSequence {

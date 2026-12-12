@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 
+	"github.com/jxsl13/goai/internal/generation"
 	"github.com/jxsl13/goai/internal/sampling"
 	"github.com/jxsl13/goai/nlp"
 	"github.com/jxsl13/goai/tensor"
@@ -105,8 +106,8 @@ var (
 // ~1 step for up to K+1 tokens. ε/δ ≤ 0 select the reference defaults. Greedy-anchored,
 // not distribution-exact (typical acceptance). Heads must be trained for THIS base
 // model (nlp.MedusaHeads on its rollouts/corpus, against its ForwardHidden) and match
-// its dim/vocab.
-func MedusaGenerate(dec HiddenStepper, heads *nlp.MedusaHeads, prompt []int, maxNew int, epsilon, delta float64) ([]int, nlp.SpecStats, error) {
+// its dim/vocab. [nlp.WithEOS] and [nlp.WithTokenCallback] observe emitted tokens.
+func MedusaGenerate(dec HiddenStepper, heads *nlp.MedusaHeads, prompt []int, maxNew int, epsilon, delta float64, opts ...nlp.GenerateOption) ([]int, nlp.SpecStats, error) {
 	var stats nlp.SpecStats
 	if len(prompt) == 0 {
 		return nil, stats, fmt.Errorf("nlp/gpu: MedusaGenerate needs a non-empty prompt")
@@ -129,6 +130,7 @@ func MedusaGenerate(dec HiddenStepper, heads *nlp.MedusaHeads, prompt []int, max
 		delta = nlp.MedusaDelta
 	}
 	out := append([]int(nil), prompt...)
+	control := generation.Resolve(opts)
 	pos := 0
 	if len(prompt) > 1 { // prefill all but the last token in one batched step (KV-seeding, logits discarded)
 		if _, err := dec.StepNLast(prompt[:len(prompt)-1], 0); err != nil {
@@ -168,18 +170,21 @@ func MedusaGenerate(dec HiddenStepper, heads *nlp.MedusaHeads, prompt []int, max
 				break
 			}
 			m++
-			stats.Accepted++
 		}
 		// greedy bonus after the last verified position, then draft the next round's
 		// proposals from that position's hidden row (head k predicts offset +2+k, i.e.
 		// the tokens FOLLOWING the bonus — the §T419 lead convention keeps this exact).
 		bonus := sampling.Argmax(vlog[m*v : (m+1)*v])
 		emit := append(append([]int(nil), window[1:1+m]...), bonus)
-		if rem := maxNew - gen; len(emit) > rem {
-			emit = emit[:rem]
+		var stopped bool
+		before := len(out)
+		out, stopped = control.Emit(out, emit, maxNew-gen, nil)
+		emitted := len(out) - before
+		stats.Accepted += min(m, emitted)
+		if stopped {
+			break
 		}
-		out = append(out, emit...)
-		gen += len(emit)
+		gen += emitted
 		h := vhid[m*dim : (m+1)*dim]
 		proposals = proposals[:0]
 		for _, w := range heads.W {

@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/internal/generation"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -136,10 +137,7 @@ func (m *Llama) StreamGenerate(prompt []int, maxNew, sinks, window int, s TokenS
 	if len(prompt) == 0 {
 		return nil, fmt.Errorf("nlp: StreamGenerate needs a non-empty prompt")
 	}
-	var gc genConfig
-	for _, o := range opts {
-		o(&gc)
-	}
+	gc := generation.Resolve(opts)
 	ctx := backend.NewContext()
 	cache := m.NewStreamCache()
 	out := append([]int(nil), prompt...)
@@ -154,7 +152,7 @@ func (m *Llama) StreamGenerate(prompt []int, maxNew, sinks, window int, s TokenS
 	for range maxNew {
 		next := sampleToken(s, logits, out)
 		out = append(out, next)
-		if gc.stopEOS(next, s) {
+		if gc.Stop(next, s) {
 			break
 		}
 		if logits, err = m.StreamStep(ctx, cache, next, sinks, window); err != nil {

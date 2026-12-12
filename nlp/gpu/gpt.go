@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 
+	"github.com/jxsl13/goai/internal/generation"
 	"github.com/jxsl13/goai/nlp"
 	"github.com/jxsl13/goai/tensor"
 )
@@ -579,12 +580,14 @@ func (d *GPTDecoder) runPrefill(tokens []int, pos int, lastOnly, cacheOnly bool,
 }
 
 // Generate prefills the whole prompt in ONE recorded StepN (§T423), then samples up to maxNew
-// tokens (bounded by Ctx), returning prompt+generated ids.
-func (d *GPTDecoder) Generate(prompt []int, maxNew int, s nlp.TokenSampler) ([]int, error) {
+// tokens (bounded by Ctx), returning prompt+generated ids. Supports [nlp.WithEOS]
+// and [nlp.WithTokenCallback].
+func (d *GPTDecoder) Generate(prompt []int, maxNew int, s nlp.TokenSampler, opts ...nlp.GenerateOption) ([]int, error) {
 	if len(prompt) == 0 {
 		return nil, fmt.Errorf("nlp/gpu(%s): gpt Generate needs a non-empty prompt", d.ops.name)
 	}
 	out := append([]int(nil), prompt...)
+	control := generation.Resolve(opts)
 	// generation samples only the post-prompt row, so project just the last prompt row's logits
 	// (StepNLast) instead of the full [len(prompt), vocab] LM head + download.
 	var logits []float32
@@ -609,6 +612,9 @@ func (d *GPTDecoder) Generate(prompt []int, maxNew int, s nlp.TokenSampler) ([]i
 		}
 		next := s.SampleWithHistory(buf, out)
 		out = append(out, next)
+		if control.Stop(next, s) {
+			break
+		}
 		if d.eagerGenerateResultControl {
 			logits, err = d.Step(next, pos)
 		} else {

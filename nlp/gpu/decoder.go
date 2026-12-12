@@ -7,6 +7,7 @@ import (
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/backend/gpudecode"
 	"github.com/jxsl13/goai/format/gguf"
+	"github.com/jxsl13/goai/internal/generation"
 	"github.com/jxsl13/goai/nlp"
 	"github.com/jxsl13/goai/nn"
 	"github.com/jxsl13/goai/tensor"
@@ -4365,19 +4366,19 @@ func (d *Decoder) runPrefillChunk(tokens []int, pos int, lastOnly, cacheOnly boo
 
 // Generate runs the batched decode as a text-generation loop: it prefills the prompt, then samples
 // up to maxNew tokens (bounded by the model's Ctx), feeding each back. Returns prompt+generated
-// token ids. With a greedy sampler it produces the same ids as nlp.Llama.Generate.
-func (d *Decoder) Generate(prompt []int, maxNew int, s nlp.TokenSampler) ([]int, error) {
+// token ids. [nlp.WithEOS] and [nlp.WithTokenCallback] can stop generation early.
+func (d *Decoder) Generate(prompt []int, maxNew int, s nlp.TokenSampler, opts ...nlp.GenerateOption) ([]int, error) {
 	if d.qwen35 != nil && d.qwen35.prefix != nil {
 		return d.generateWithPrefill(prompt, maxNew, s, func(logits []float32) error {
 			_, err := d.prefillQwen35(prompt, logits)
 			return err
-		})
+		}, opts...)
 	}
-	return d.generate(prompt, 0, maxNew, s, nil)
+	return d.generate(prompt, 0, maxNew, s, nil, opts...)
 }
 
 // generate can continue an existing prefill and report the prompt boundary.
-func (d *Decoder) generate(prompt []int, cached, maxNew int, s nlp.TokenSampler, prefillDone func()) ([]int, error) {
+func (d *Decoder) generate(prompt []int, cached, maxNew int, s nlp.TokenSampler, prefillDone func(), opts ...nlp.GenerateOption) ([]int, error) {
 	return d.generateWithPrefill(prompt, maxNew, s, func(logits []float32) error {
 		if err := d.stepNInto(prompt[cached:], cached, true, logits); err != nil {
 			return err
@@ -4386,14 +4387,15 @@ func (d *Decoder) generate(prompt []int, cached, maxNew int, s nlp.TokenSampler,
 			prefillDone()
 		}
 		return nil
-	})
+	}, opts...)
 }
 
-func (d *Decoder) generateWithPrefill(prompt []int, maxNew int, s nlp.TokenSampler, prefill func([]float32) error) ([]int, error) {
+func (d *Decoder) generateWithPrefill(prompt []int, maxNew int, s nlp.TokenSampler, prefill func([]float32) error, opts ...nlp.GenerateOption) ([]int, error) {
 	if len(prompt) == 0 {
 		return nil, fmt.Errorf("nlp/gpu(%s): Generate needs a non-empty prompt", d.ops.name)
 	}
 	out := append([]int(nil), prompt...)
+	control := generation.Resolve(opts)
 	// Resolve device-sampler capability before prefill. Eligible paths can consume the final prompt
 	// row directly from d.logits, avoiding the historical first-token full-Vocab host boundary.
 	sp, fastK := fastTopKSampler(s, d.v)
@@ -4506,6 +4508,10 @@ func (d *Decoder) generateWithPrefill(prompt []int, maxNew int, s nlp.TokenSampl
 			next = s.SampleWithHistory(buf, out)
 		}
 		out = append(out, next)
+		if control.Stop(next, s) {
+			d.dropPending()
+			break
+		}
 		remaining := min(maxNew-generated, d.maxLen-pos)
 		needLogits := fullOutput || remaining > 1
 		if err := d.stepIntoWithLogits(next, pos, needLogits, fullOutput || remaining > 2); err != nil {

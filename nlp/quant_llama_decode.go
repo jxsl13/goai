@@ -5,6 +5,7 @@ import (
 	"math"
 
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/internal/generation"
 	"github.com/jxsl13/goai/nn"
 	"github.com/jxsl13/goai/tensor"
 )
@@ -292,16 +293,13 @@ func (m *QuantLlama) prefillLastLogits(ctx *backend.Context, cache *LlamaCache, 
 // On supported CPUs, long prompts with plain greedy sampling can verify
 // repeated continuations with a native batch of quantized projections.
 func (m *QuantLlama) Generate(prompt []int, maxNew int, s TokenSampler, opts ...GenerateOption) ([]int, error) {
-	var gc genConfig
-	for _, o := range opts {
-		o(&gc)
-	}
+	gc := generation.Resolve(opts)
 	if len(prompt) == 0 {
 		return nil, fmt.Errorf("nlp: Generate needs a non-empty prompt")
 	}
 	var ctx *backend.Context
-	if gc.be != nil {
-		ctx = backend.NewContext().WithBackend(gc.be)
+	if gc.Backend != nil {
+		ctx = backend.NewContext().WithBackend(gc.Backend)
 	} else {
 		ctx = m.newDecodeContext()
 	}
@@ -338,7 +336,7 @@ func (m *QuantLlama) Generate(prompt []int, maxNew int, s TokenSampler, opts ...
 		}
 		next := sampleToken(s, logits, out)
 		out = append(out, next)
-		if gc.stopEOS(next, s) {
+		if gc.Stop(next, s) {
 			break
 		}
 		if generated+1 == maxNew || pos+1 == m.Config.Ctx {
@@ -376,7 +374,7 @@ func (m *QuantLlama) Generate(prompt []int, maxNew int, s TokenSampler, opts ...
 				if verifyErr == nil {
 					for _, token := range draft[:accepted] {
 						out = append(out, token)
-						if gc.stopEOS(token, s) {
+						if gc.Stop(token, s) {
 							return out, nil
 						}
 					}

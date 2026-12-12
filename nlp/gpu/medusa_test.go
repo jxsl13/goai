@@ -3,6 +3,7 @@
 package gpu_test
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -59,6 +60,15 @@ func TestMedusaGenerateGPTAllRejectIsGreedy(t *testing.T) {
 	}
 	if stats.Accepted != 0 || stats.Proposed == 0 {
 		t.Fatalf("ε=1: accepted %d / proposed %d, want 0 / >0", stats.Accepted, stats.Proposed)
+	}
+	var streamed []int
+	got, _, err = gpu.MedusaGenerate(dec, heads, prompt, maxNew, 1.0, 1e9,
+		nlp.WithTokenCallback(func(token int) bool {
+			streamed = append(streamed, token)
+			return len(streamed) == 3
+		}))
+	if err != nil || !slices.Equal(got, want[:len(prompt)+3]) || !slices.Equal(streamed, want[len(prompt):len(prompt)+3]) {
+		t.Fatalf("Medusa returned %v, streamed %v, error %v", got, streamed, err)
 	}
 }
 

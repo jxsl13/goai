@@ -6,6 +6,7 @@ import (
 
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/format/gguf"
+	"github.com/jxsl13/goai/internal/generation"
 	"github.com/jxsl13/goai/nn"
 	"github.com/jxsl13/goai/tensor"
 )
@@ -552,10 +553,7 @@ func (m *QuantGemma2) cappedDecodeAttention(ctx *backend.Context, b *QuantGemma2
 // and returns prompt+new. The sampler s selects each token (Greedy() for deterministic
 // argmax). Stops at the context limit. The same shape as [QuantGemma.Generate].
 func (m *QuantGemma2) Generate(prompt []int, maxNew int, s TokenSampler, opts ...GenerateOption) ([]int, error) {
-	var gc genConfig
-	for _, o := range opts {
-		o(&gc)
-	}
+	gc := generation.Resolve(opts)
 	if len(prompt) == 0 {
 		return nil, fmt.Errorf("nlp: Generate needs a non-empty prompt")
 	}
@@ -578,7 +576,7 @@ func (m *QuantGemma2) Generate(prompt []int, maxNew int, s TokenSampler, opts ..
 		}
 		next := sampleToken(s, logits, out)
 		out = append(out, next)
-		if gc.stopEOS(next, s) {
+		if gc.Stop(next, s) {
 			break
 		}
 		l, err := m.DecodeStep(ctx, cache, next, pos)

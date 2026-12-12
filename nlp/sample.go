@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/internal/generation"
 	"github.com/jxsl13/goai/internal/sampling"
 	"github.com/jxsl13/goai/internal/simd"
 	"github.com/jxsl13/goai/tensor"
@@ -1609,19 +1610,7 @@ func rowLogits(t *tensor.Tensor) []float64 {
 }
 
 // GenerateOption configures a Generate call (functional options, §C12).
-type GenerateOption func(*genConfig)
-
-type genConfig struct {
-	be backend.Backend
-
-	// eos holds the stop ids passed to WithEOS. eosOn records that WithEOS was
-	// called AT ALL, and that — not a non-empty eos — is what arms stopping: the
-	// zero-argument form WithEOS() arms sampler-declared stops (StopTokener) with
-	// no explicit ids of its own. eosOn false is the default and means the loop
-	// runs the full maxNew steps, whatever it draws (§B76).
-	eos   []int
-	eosOn bool
-}
+type GenerateOption func(*generation.Config)
 
 // WithBackend runs the decode loop on the given backend instead of the default.
 // Single-token decode is dispatch-latency-bound, so for SMALL models the CPU is
@@ -1632,7 +1621,9 @@ type genConfig struct {
 // so [WithEOS] reaches them, but they IGNORE this one and always decode on
 // backend.Default() — their kernels are not exercised on non-default backends, so
 // routing them there is not claimed rather than silently half-supported (§B76).
-func WithBackend(be backend.Backend) GenerateOption { return func(c *genConfig) { c.be = be } }
+func WithBackend(be backend.Backend) GenerateOption {
+	return func(c *generation.Config) { c.Backend = be }
+}
 
 // WithEOS stops a Generate loop early when it draws one of the given stop-token
 // ids. Pass every id the model may end on — many checkpoints ship two or more
@@ -1665,9 +1656,9 @@ func WithBackend(be backend.Backend) GenerateOption { return func(c *genConfig) 
 // half-implementation. Callers needing that must detokenize the returned tokens
 // and trim the text themselves.
 func WithEOS(ids ...int) GenerateOption {
-	return func(c *genConfig) {
-		c.eosOn = true
-		c.eos = append(c.eos, ids...)
+	return func(c *generation.Config) {
+		c.StopOnEOS = true
+		c.EOS = append(c.EOS, ids...)
 	}
 }
 
@@ -1688,30 +1679,12 @@ type EOSReporter interface {
 	EOSEmitted() bool
 }
 
-// stopEOS reports whether tok ends the decode loop. It is the single stop decision
-// every Generate loop in the package calls, so the contract cannot drift between
-// ~40 architectures (§B75 is what copy-pasted per-loop logic costs). Disarmed —
-// the default — it is a predictable-branch no-op on the per-token path.
-//
-// The scan is linear because the id sets are tiny (models ship 1-3 eos ids); a map
-// would cost more to build per call than it saves per step.
-func (c *genConfig) stopEOS(tok int, s TokenSampler) bool {
-	if !c.eosOn {
-		return false
-	}
-	for _, id := range c.eos {
-		if tok == id {
-			return true
-		}
-	}
-	if st, ok := s.(StopTokener); ok {
-		for _, id := range st.StopTokens() {
-			if tok == id {
-				return true
-			}
-		}
-	}
-	return false
+// WithTokenCallback calls callback synchronously for each generated token,
+// including an EOS token. Returning true stops generation after that token.
+// GPU generation uses the sampled token already available on the host.
+// Keep callback work short to avoid delaying subsequent decode steps.
+func WithTokenCallback(callback func(token int) (stop bool)) GenerateOption {
+	return func(c *generation.Config) { c.TokenCallback = callback }
 }
 
 // Generate autoregressively produces up to maxNew tokens after the prompt,
@@ -1723,13 +1696,10 @@ func (c *genConfig) stopEOS(tok int, s TokenSampler) bool {
 // slice. Without it the loop runs the full maxNew steps whatever it draws — the
 // long-standing behaviour, deliberately preserved.
 func (g *GPT) Generate(prompt []int, maxNew int, s TokenSampler, opts ...GenerateOption) ([]int, error) {
-	var gc genConfig
-	for _, o := range opts {
-		o(&gc)
-	}
+	gc := generation.Resolve(opts)
 	ctx := backend.NewContext()
-	if gc.be != nil {
-		ctx = ctx.WithBackend(gc.be)
+	if gc.Backend != nil {
+		ctx = ctx.WithBackend(gc.Backend)
 	}
 	cache := g.NewCache()
 	out := append([]int(nil), prompt...)
@@ -1750,7 +1720,7 @@ func (g *GPT) Generate(prompt []int, maxNew int, s TokenSampler, opts ...Generat
 		}
 		next := sampleToken(s, logits, out)
 		out = append(out, next)
-		if gc.stopEOS(next, s) {
+		if gc.Stop(next, s) {
 			break
 		}
 		l, err := g.DecodeStep(ctx, cache, next, pos)

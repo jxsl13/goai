@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 
+	"github.com/jxsl13/goai/internal/generation"
 	"github.com/jxsl13/goai/internal/sampling"
 	"github.com/jxsl13/goai/nlp"
 )
@@ -18,13 +19,14 @@ import (
 // defaults to 3, draftLen≤0 to 10. Returns prompt+generated ids and the accept stats.
 // Qwen3.5 checkpoints its recurrent state for each speculative window.
 // History-dependent penalties on Qwen3.5 use ordinary generation.
-func PromptLookupGenerate(target Stepper, prompt []int, maxNew, maxNgram, draftLen int, s *nlp.Sampler, seed uint64) ([]int, nlp.SpecStats, error) {
+// [nlp.WithEOS] and [nlp.WithTokenCallback] observe only emitted tokens.
+func PromptLookupGenerate(target Stepper, prompt []int, maxNew, maxNgram, draftLen int, s *nlp.Sampler, seed uint64, opts ...nlp.GenerateOption) ([]int, nlp.SpecStats, error) {
 	var stats nlp.SpecStats
 	if len(prompt) == 0 {
 		return nil, stats, fmt.Errorf("nlp/gpu: PromptLookupGenerate needs a non-empty prompt")
 	}
 	if d, ok := target.(*Decoder); ok && d.qwen35 != nil && samplerUsesHistory(s) {
-		out, err := d.Generate(prompt, maxNew, s)
+		out, err := d.Generate(prompt, maxNew, s, opts...)
 		return out, stats, err
 	}
 	rollback, err := newSpeculativeRollback(target)
@@ -44,7 +46,8 @@ func PromptLookupGenerate(target Stepper, prompt []int, maxNew, maxNgram, draftL
 		return nil, stats, err
 	}
 	gen := len(out) - len(prompt)
-	if gen >= maxNew || (rollback.decoder != nil && gen == 0) {
+	control := generation.Resolve(opts)
+	if (gen > 0 && control.Stop(out[len(prompt)], s)) || gen >= maxNew || (rollback.decoder != nil && gen == 0) {
 		return out, stats, nil
 	}
 	v := target.Vocab()
@@ -97,20 +100,25 @@ func PromptLookupGenerate(target Stepper, prompt []int, maxNew, maxNgram, draftL
 				return speculativeDist(s, tl[i*v:(i+1)*v])
 			}, rng)
 		}
-		if err := rollback.accept(window, pos, k, len(acc)); err != nil {
+		var stopped bool
+		before := len(out)
+		out, stopped = control.Emit(out, acc, maxNew-gen, s)
+		emitted := len(out) - before
+		accepted := len(acc)
+		if stopped {
+			accepted = emitted
+		}
+		if err := rollback.accept(window, pos, k, accepted); err != nil {
 			return nil, stats, err
 		}
 		stats.Proposed += k - 1
-		stats.Accepted += len(acc) - 1
+		stats.Accepted += min(len(acc)-1, accepted)
+		if stopped {
+			break
+		}
 		pos += len(acc)
 		lastTok = acc[len(acc)-1]
-		for _, t := range acc {
-			out = append(out, t)
-			gen++
-			if gen >= maxNew {
-				break
-			}
-		}
+		gen += emitted
 	}
 	return out, stats, nil
 }

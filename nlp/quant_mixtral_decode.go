@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/internal/generation"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -131,16 +132,13 @@ func (m *QuantMixtral) prefillLastLogits(ctx *backend.Context, cache *MixtralCac
 // the context limit or an EOS token. [WithBackend] selects the backend for both
 // phases.
 func (m *QuantMixtral) Generate(prompt []int, maxNew int, s TokenSampler, opts ...GenerateOption) ([]int, error) {
-	var gc genConfig
-	for _, o := range opts {
-		o(&gc)
-	}
+	gc := generation.Resolve(opts)
 	if len(prompt) == 0 {
 		return nil, fmt.Errorf("nlp: Generate needs a non-empty prompt")
 	}
 	ctx := backend.NewContext()
-	if gc.be != nil {
-		ctx = ctx.WithBackend(gc.be)
+	if gc.Backend != nil {
+		ctx = ctx.WithBackend(gc.Backend)
 	}
 	pos := len(prompt)
 	batched := pos > 1
@@ -175,7 +173,7 @@ func (m *QuantMixtral) Generate(prompt []int, maxNew int, s TokenSampler, opts .
 		}
 		next := sampleToken(s, logits, out)
 		out = append(out, next)
-		if gc.stopEOS(next, s) {
+		if gc.Stop(next, s) {
 			break
 		}
 		if generated+1 == maxNew || pos+1 == m.Config.Ctx {

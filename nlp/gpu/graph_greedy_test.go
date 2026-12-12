@@ -113,6 +113,29 @@ func TestGraphLlamaGenerateSamplingBounds(t *testing.T) {
 	}
 }
 
+func TestGraphLlamaGenerationStopsBeforeCapture(t *testing.T) {
+	for _, greedy := range []bool{false, true} {
+		g := &greedyTestGraph{}
+		d := &GraphLlamaDecoder{engine: g, vocab: 4, maxLen: 8}
+		var observed []int
+		opts := []nlp.GenerateOption{nlp.WithEOS(1), nlp.WithTokenCallback(func(token int) bool {
+			observed = append(observed, token)
+			return false
+		})}
+		var got []int
+		var err error
+		if greedy {
+			got, err = d.GenerateGreedy([]int{2, 0}, 6, opts...)
+		} else {
+			got, err = d.Generate([]int{2, 0}, 6, nlp.Greedy(), opts...)
+		}
+		if err != nil || !slices.Equal(got, []int{2, 0, 1}) || !slices.Equal(observed, []int{1}) ||
+			!slices.Equal(g.calls, []string{"prefill"}) {
+			t.Fatalf("greedy=%t: got %v, streamed %v, calls %v, error %v", greedy, got, observed, g.calls, err)
+		}
+	}
+}
+
 func TestGraphLlamaGenerateGreedyErrors(t *testing.T) {
 	for _, prompt := range [][]int{nil, {0, 1, 2}, {0, 1, 2, 3}} {
 		d := &GraphLlamaDecoder{maxLen: 3}
