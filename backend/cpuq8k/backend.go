@@ -46,7 +46,7 @@ func (p provider) Kernel(op backend.Op, dt tensor.Dtype) (backend.Kernel, bool) 
 }
 
 func (p provider) IntoKernel(op backend.Op, dt tensor.Dtype) (backend.IntoKernel, bool) {
-	if dt == tensor.F32 && (op == backend.OpAdd || op == backend.OpRMSNorm) {
+	if dt == tensor.F32 && (op == backend.OpAdd || op == backend.OpRMSNorm || op == backend.OpRoPE) {
 		if into, ok := p.cpu.(backend.IntoBackend); ok {
 			return into.IntoKernel(op, dt)
 		}

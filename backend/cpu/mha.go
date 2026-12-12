@@ -1497,6 +1497,7 @@ type mhaVectorKernels[T float32 | float64] struct {
 	values         func(v, grad *T, dv, dA *float64, dk, stride int, a0, a1, a2, a3 float64)
 	scores         func(q, k *T, scores *float64, dk, stride, count int)
 	weightedValues func(out, values *T, weights *float64, dk, stride, count int)
+	pairedForward  func(q, k, v, out []T, geo mhaGeo)
 	grouped        bool
 }
 

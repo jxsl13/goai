@@ -19,6 +19,12 @@ func mhaForwardVector[T float32 | float64](q, k, v, out []T, geo mhaGeo, kernels
 		!bounded(q[:geo.sq*geo.dm], k[:geo.sk*geo.kvDM], v[:geo.sk*geo.kvDM]) {
 		return false
 	}
+	// Pairing has a measurable end-to-end benefit on long prompt batches.
+	const pairedMinQueries = 512
+	if kernels.pairedForward != nil && geo.sq >= pairedMinQueries && geo.rep%2 == 0 {
+		kernels.pairedForward(q, k, v, out, geo)
+		return true
+	}
 	mhaApplyVector(q, k, v, out, geo, kernels, expSum)
 	return true
 }

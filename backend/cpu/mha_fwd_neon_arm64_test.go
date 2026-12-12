@@ -6,6 +6,8 @@ import (
 	"math"
 	"math/rand/v2"
 	"testing"
+
+	"github.com/jxsl13/goai/internal/simd"
 )
 
 func TestPortableARM64AttentionForwardMatchesScalar(t *testing.T) {
@@ -52,5 +54,33 @@ func TestPortableARM64AttentionForwardMatchesScalar(t *testing.T) {
 				t.Fatal("accepted a nonfinite value input")
 			}
 		})
+	}
+}
+
+func TestPairedPrefillNEONMatchesSingleHeadKernel(t *testing.T) {
+	const queries, keys, dim, heads, kvHeads = 512, 549, 64, 8, 2
+	rng := rand.New(rand.NewPCG(21, 65))
+	input := func(n int) []float32 {
+		values := make([]float32, n)
+		for i := range values {
+			values[i] = rng.Float32() - 0.5
+		}
+		return values
+	}
+	q, k, v := input(queries*heads*dim), input(keys*kvHeads*dim), input(keys*kvHeads*dim)
+	for _, window := range []int{0, 1, 21} {
+		geo := mhaGeo{sq: queries, sk: keys, dk: dim, dm: heads * dim, kvDM: kvHeads * dim,
+			heads: heads, rep: heads / kvHeads, off: keys - queries,
+			causal: true, window: window, scale: 1 / math.Sqrt(dim)}
+		want, got := make([]float32, len(q)), make([]float32, len(q))
+		mhaApplyVector(q, k, v, want, geo, &mhaF32NEON, simd.ExpSumF64)
+		if !mhaForwardF32Native(q, k, v, got, geo) {
+			t.Fatal("expected the native prompt attention path")
+		}
+		for i, value := range want {
+			if math.Float32bits(got[i]) != math.Float32bits(value) {
+				t.Fatalf("window %d: different output at %d", window, i)
+			}
+		}
 	}
 }

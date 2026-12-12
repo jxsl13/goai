@@ -59,6 +59,8 @@ func (b *Backend) IntoKernel(op backend.Op, dtype tensor.Dtype) (backend.IntoKer
 			return addIntoKernel, true
 		case backend.OpRMSNorm:
 			return rmsNormIntoKernel, true
+		case backend.OpRoPE:
+			return ropeIntoKernel, true
 		}
 	}
 	return nil, false

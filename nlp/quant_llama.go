@@ -173,12 +173,8 @@ func (m *QuantLlama) forwardHidden(ctx *backend.Context, tokens []int, captureKV
 			if q, k, v, err = applyQwenAttnExtras(ctx, b, q, k, v, cfg.Heads, kv); err != nil {
 				return nil, err
 			}
-			//perfscan:ignore PS6016,PS6017 OpRoPE exec attrs, attn-dominated resource-micro
-			if q, err = exec1(ctx, backend.OpRoPE, backend.RoPEAttrs{Base: cfg.RopeBase, Heads: cfg.Heads}, q); err != nil {
-				return nil, err
-			}
-			//perfscan:ignore PS6016,PS6017 OpRoPE exec attrs, attn-dominated resource-micro
-			if k, err = exec1(ctx, backend.OpRoPE, backend.RoPEAttrs{Base: cfg.RopeBase, Heads: kv}, k); err != nil {
+			q, k, err = rotateQuantQK(ctx, q, k, cfg, 0, reuseBuffers)
+			if err != nil {
 				return nil, err
 			}
 			if captureKV != nil {
@@ -228,6 +224,26 @@ func newQuantNormScratch(x *tensor.Tensor, reuse bool) *tensor.Tensor {
 		return tensor.New(tensor.F32, x.Shape())
 	}
 	return nil
+}
+
+func rotateQuantQK(ctx *backend.Context, q, k *tensor.Tensor, cfg LlamaConfig, pos int, reuse bool) (*tensor.Tensor, *tensor.Tensor, error) {
+	q, err := rotateQuantProjection(ctx, q, backend.RoPEAttrs{Base: cfg.RopeBase, Heads: cfg.Heads, PosOffset: pos}, reuse)
+	if err != nil {
+		return nil, nil, err
+	}
+	k, err = rotateQuantProjection(ctx, k, backend.RoPEAttrs{Base: cfg.RopeBase, Heads: cfg.kvHeads(), PosOffset: pos}, reuse)
+	return q, k, err
+}
+
+// CPUQ8K owns the projected row storage. The rotation reads each pair
+// before writing it, so the query and key can be updated in place.
+func rotateQuantProjection(ctx *backend.Context, projection *tensor.Tensor, attrs backend.RoPEAttrs, reuse bool) (*tensor.Tensor, error) {
+	if reuse && projection.Dtype() == tensor.F32 && projection.Device().Kind() == tensor.KindCPU &&
+		projection.IsContiguous() && projection.Offset() == 0 {
+		err := backend.ExecuteInto(ctx, backend.OpRoPE, []*tensor.Tensor{projection}, []*tensor.Tensor{projection}, attrs)
+		return projection, err
+	}
+	return exec1(ctx, backend.OpRoPE, attrs, projection)
 }
 
 // Eager CPUQ8K consumes each normalized input synchronously, so private
