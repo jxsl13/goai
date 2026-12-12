@@ -3,7 +3,6 @@
 package bf16amx
 
 import (
-	"math"
 	"sync"
 	"unsafe"
 )
@@ -13,6 +12,11 @@ func tileF16(activation, weights *uint16, output *float32, k, stride, rows int)
 
 //go:noescape
 func packF16Four(dst *uint16, src *float32, k int)
+
+// finiteF32Blocks checks a contiguous output whose size is a multiple of 16.
+//
+//go:noescape
+func finiteF32Blocks(output *float32, count int) bool
 
 func alignF16(values []uint16, n int) []uint16 {
 	addr := uintptr(unsafe.Pointer(&values[0]))
@@ -127,10 +131,9 @@ func PackedF16Group(input []float32, m, k int, parallel func(int, int, func(int,
 		})
 	}
 	for _, p := range projections {
-		for _, value := range p.Output[:m*p.Columns] {
-			if value != value || math.IsInf(float64(value), 0) {
-				return false
-			}
+		output := p.Output[:m*p.Columns]
+		if !finiteF32Blocks(&output[0], len(output)) {
+			return false
 		}
 	}
 	return true
