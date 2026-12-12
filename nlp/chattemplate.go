@@ -1,16 +1,34 @@
 package nlp
 
 import (
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
 )
 
 // ChatMessage is one turn of a conversation for ChatTemplate rendering: a Role
-// ("system", "user" or "assistant") and its Content text.
+// ("system", "user", "assistant", or "tool") and its Content text.
+// Qwen3 renderers also use reasoning content and tool calls.
 type ChatMessage struct {
-	Role    string // "system", "user" or "assistant"
-	Content string // the turn's text
+	// Role identifies the message author: system, user, assistant, or tool.
+	Role string
+	// Content is the text of the message.
+	Content string
+	// A nil ReasoningContent lets templates that support inline reasoning
+	// extract it from Content. A pointer to an empty string disables extraction.
+	ReasoningContent *string
+	// ToolCalls are the function calls produced by an assistant.
+	ToolCalls []ChatToolCall
+}
+
+// ChatToolCall holds a function name and its JSON argument object.
+// Object member order is preserved for templates that render ordered parameters.
+type ChatToolCall struct {
+	// Name is the function to call.
+	Name string
+	// Arguments is a JSON object with the function's parameter values.
+	Arguments json.RawMessage
 }
 
 // ChatTemplate renders a conversation into the exact prompt string an instruction-tuned
@@ -23,6 +41,7 @@ type ChatMessage struct {
 // (golden-tested against jinja2 renders of the real repo templates).
 //
 // Supported families (the names NewChatTemplate accepts): "chatml" (Qwen2/2.5 class),
+// "qwen3", "qwen35", "qwen38",
 // "llama3" (Meta-Llama-3-Instruct), "gemma" (gemma-it), "mistral"
 // (Mistral-7B-Instruct-v0.3 class), "phi3" (Phi-3-instruct), "granite"
 // (IBM Granite 3.x instruct), "olmo2" (allenai OLMo-2 Instruct), "deepseek" (DeepSeek-V2/V3 chat), "zephyr" (Zephyr / StableLM-2-Zephyr class).
@@ -43,6 +62,8 @@ type ChatTemplate struct {
 type chatRenderCfg struct {
 	generationPrompt bool
 	withoutBOS       bool
+	thinking         *bool
+	tools            []json.RawMessage
 }
 
 // ChatRenderOption configures one ChatTemplate.Render call.
@@ -62,17 +83,29 @@ func WithoutBOS() ChatRenderOption {
 	return func(c *chatRenderCfg) { c.withoutBOS = true }
 }
 
+// WithThinking controls the Qwen3 family's thinking mode. Without this option,
+// the renderer uses the checkpoint family's default.
+func WithThinking(enabled bool) ChatRenderOption {
+	return func(c *chatRenderCfg) { c.thinking = &enabled }
+}
+
+// WithChatTools sets the JSON function declarations for a Qwen3 template.
+func WithChatTools(tools ...json.RawMessage) ChatRenderOption {
+	return func(c *chatRenderCfg) { c.tools = tools }
+}
+
 // NewChatTemplate returns the native renderer for a known family name: "chatml",
-// "llama3", "gemma", "mistral", "phi3", "granite", "olmo2", "deepseek" or "zephyr".
+// "qwen3", "qwen35", "qwen38", "llama3", "gemma", "mistral", "phi3",
+// "granite", "olmo2", "deepseek" or "zephyr".
 // olmo2/deepseek/zephyr are explicit-only (no [DetectChatTemplate] entry): their
 // distinguishing tokens are shared with other families or live in jinja variables,
 // so auto-detection could silently mis-prompt — name the family instead.
 func NewChatTemplate(family string) (*ChatTemplate, error) {
 	switch family {
-	case "chatml", "llama3", "gemma", "mistral", "phi3", "granite", "olmo2", "deepseek", "zephyr":
+	case "chatml", "qwen3", "qwen35", "qwen38", "llama3", "gemma", "mistral", "phi3", "granite", "olmo2", "deepseek", "zephyr":
 		return &ChatTemplate{family: family}, nil
 	}
-	return nil, fmt.Errorf("nlp: NewChatTemplate: unknown family %q (want chatml, llama3, gemma, mistral, phi3, granite, olmo2, deepseek or zephyr)", family)
+	return nil, fmt.Errorf("nlp: NewChatTemplate: unknown family %q", family)
 }
 
 // DetectChatTemplate maps Jinja template source (the GGUF "tokenizer.chat_template"
@@ -96,6 +129,21 @@ func NewChatTemplate(family string) (*ChatTemplate, error) {
 // template's own output — do not assume a successful detection means an exact match.
 func DetectChatTemplate(jinja string) (*ChatTemplate, error) {
 	switch {
+	case strings.Contains(jinja, "<|turn>") && strings.Contains(jinja, "<|channel>"):
+		return nil, fmt.Errorf("nlp: DetectChatTemplate: Gemma 4 chat template unsupported; raw jinja: %s", jinja)
+	case strings.Contains(jinja, "<|im_start|>") && strings.Contains(jinja, "Conflicting thinking settings"):
+		return nil, fmt.Errorf("nlp: DetectChatTemplate: Qwen4 chat template unsupported; raw jinja: %s", jinja)
+	case strings.Contains(jinja, "<|im_start|>") && strings.Contains(jinja, "enable_thinking"):
+		switch {
+		case strings.Contains(jinja, "resolved_reasoning_effort") && strings.Contains(jinja, "last_query_index"):
+			return &ChatTemplate{family: "qwen38"}, nil
+		case strings.Contains(jinja, "last_query_index") && strings.Contains(jinja, "render_content") && strings.Contains(jinja, "<function="):
+			return &ChatTemplate{family: "qwen35"}, nil
+		case strings.Contains(jinja, "last_query_index") && strings.Contains(jinja, "reasoning_content"):
+			return &ChatTemplate{family: "qwen3"}, nil
+		default:
+			return nil, fmt.Errorf("nlp: DetectChatTemplate: unrecognized thinking ChatML template; raw jinja: %s", jinja)
+		}
 	case strings.Contains(jinja, "<|im_start|>"):
 		return &ChatTemplate{family: "chatml"}, nil
 	case strings.Contains(jinja, "<|start_header_id|>"):
@@ -152,6 +200,8 @@ func (t *ChatTemplate) SpecialTokens() []string {
 	switch t.family {
 	case "chatml":
 		markers = []string{"<|im_start|>", "<|im_end|>"}
+	case "qwen3", "qwen35", "qwen38":
+		markers = []string{"<|im_start|>", "<|im_end|>", "<think>", "</think>", "<tool_call>", "</tool_call>", "<tool_response>", "</tool_response>"}
 	case "llama3":
 		markers = []string{"<|begin_of_text|>", "<|start_header_id|>", "<|end_header_id|>", "<|eot_id|>"}
 	case "gemma":
@@ -175,14 +225,18 @@ func (t *ChatTemplate) SpecialTokens() []string {
 }
 
 // Render formats the conversation exactly as the family's reference template would.
-// Roles must be "system", "user" or "assistant"; families without a system role
-// (gemma, mistral) fold a LEADING system message into the first user turn. Options:
-// WithGenerationPrompt to end with the assistant opener, WithoutBOS to drop a
-// template-rendered BOS string.
+// Roles must be "system", "user" or "assistant"; Qwen3 templates also accept
+// "tool". Families without a system role (gemma, mistral) fold a leading
+// system message into the first user turn. Use [WithGenerationPrompt] to
+// append the assistant opener and [WithoutBOS] to omit a template-rendered BOS.
 func (t *ChatTemplate) Render(messages []ChatMessage, opts ...ChatRenderOption) (string, error) {
 	var cfg chatRenderCfg
 	for _, o := range opts {
 		o(&cfg)
+	}
+	switch t.family {
+	case "qwen3", "qwen35", "qwen38":
+		return renderQwenChat(messages, cfg, t.family)
 	}
 	for i, m := range messages {
 		switch m.Role {

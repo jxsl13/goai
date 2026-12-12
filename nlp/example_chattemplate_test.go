@@ -1,7 +1,9 @@
 package nlp_test
 
 import (
+	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/jxsl13/goai/nlp"
 )
@@ -69,7 +71,7 @@ func ExampleChatTemplateFromGGUF() {
 	// Output: gemma
 }
 
-// NewChatTemplate accepts the five family names and rejects everything else.
+// NewChatTemplate accepts known family names and rejects unknown names.
 func ExampleNewChatTemplate() {
 	tpl, err := nlp.NewChatTemplate("llama3")
 	if err != nil {
@@ -80,5 +82,27 @@ func ExampleNewChatTemplate() {
 	fmt.Println(err != nil)
 	// Output:
 	// llama3
+	// true
+}
+
+func ExampleChatToolCall() {
+	tpl, err := nlp.NewChatTemplate("qwen35")
+	if err != nil {
+		panic(err)
+	}
+	prompt, err := tpl.Render([]nlp.ChatMessage{
+		{Role: "user", Content: "What's the forecast for Köln?"},
+		{Role: "assistant", ToolCalls: []nlp.ChatToolCall{
+			{Name: "weather", Arguments: json.RawMessage(`{"city":"Köln"}`)},
+		}},
+		{Role: "tool", Content: "Sunny."},
+	}, nlp.WithGenerationPrompt(), nlp.WithThinking(false))
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(strings.Contains(prompt, "<parameter=city>\nKöln\n</parameter>"))
+	fmt.Println(strings.HasSuffix(prompt, "<|im_start|>assistant\n<think>\n\n</think>\n\n"))
+	// Output:
+	// true
 	// true
 }
