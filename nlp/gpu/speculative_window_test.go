@@ -4,10 +4,38 @@ import (
 	"math"
 	"math/rand/v2"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jxsl13/goai/nlp"
 )
+
+func TestRecurrentDecoderRejectsOutOfOrderSteps(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		d    *Decoder
+	}{
+		{"Mamba", &Decoder{mamba: true}},
+		{"Mamba-2", &Decoder{mamba2: true}},
+		{"Jamba", &Decoder{jamba: true}},
+		{"RWKV", &Decoder{rwkv: true}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.d.maxLen, tt.d.v, tt.d.recurrentPos = 32, 64, 8
+			for _, pos := range []int{7, 9} {
+				if _, err := tt.d.Step(3, pos); err == nil || !strings.Contains(err.Error(), "needs position 8") {
+					t.Fatalf("Step at position %d: %v", pos, err)
+				}
+			}
+			if _, err := tt.d.StepN([]int{3, 5}, 7); err == nil || !strings.Contains(err.Error(), "needs position 8") {
+				t.Fatalf("StepN at position 7: %v", err)
+			}
+			if _, err := newSpeculativeRollback(tt.d); err == nil {
+				t.Fatal("speculation accepted a recurrent decoder without checkpoint support")
+			}
+		})
+	}
+}
 
 type speculativeWindowRecorder struct {
 	windows []int

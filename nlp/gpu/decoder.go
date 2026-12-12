@@ -353,6 +353,7 @@ type decoderScratch struct {
 // step per token. Not safe for concurrent use — one Decoder per goroutine. Release when done.
 type Decoder struct {
 	ops                                           backendOps
+	recurrentPos                                  int // committed position for Mamba, Mamba-2, Jamba and RWKV
 	d, h, kvH, dk, kvDim, half, hidden, v, maxLen int
 	qDim                                          int     // attention Q/O width = h·dk; == d (model dim) unless head_dim is decoupled (Gemma)
 	rotaryDim                                     int     // rotated channels/head; == dk for full RoPE (Llama), < dk for partial rotary (GPT-NeoX/Phi/StableLM)
@@ -3851,6 +3852,17 @@ func (d *Decoder) stepCache(token, pos int) error {
 	return d.stepIntoWithLogits(token, pos, false, false)
 }
 
+func (d *Decoder) hasUncheckpointedRecurrentState() bool {
+	return d.mamba || d.mamba2 || d.rwkv || d.jamba
+}
+
+func (d *Decoder) sequentialPrefill(rows int) bool {
+	// A batch shorter than the convolution window cannot rewrite it in
+	// place when it has an even number of rows.
+	return d.hasUncheckpointedRecurrentState() ||
+		(d.qwen35 != nil && rows%2 == 0 && rows < d.qwen35.taps-1)
+}
+
 func (d *Decoder) stepIntoWithLogits(token, pos int, logits, nextLogits bool) (err error) {
 	if pos < 0 || pos >= d.maxLen {
 		return fmt.Errorf("nlp/gpu(%s): pos %d out of [0,%d)", d.ops.name, pos, d.maxLen)
@@ -3865,6 +3877,19 @@ func (d *Decoder) stepIntoWithLogits(token, pos int, logits, nextLogits bool) (e
 		defer func() {
 			if err == nil {
 				d.qwen35.nextPos = pos + 1
+			}
+		}()
+	} else if d.hasUncheckpointedRecurrentState() {
+		if pos != 0 && pos != d.recurrentPos {
+			if d.recurrentPos < 0 {
+				return fmt.Errorf("nlp/gpu: recurrent state requires a restart at position 0")
+			}
+			return fmt.Errorf("nlp/gpu: recurrent step at position %d needs position %d or a restart at 0", pos, d.recurrentPos)
+		}
+		d.recurrentPos = -1
+		defer func() {
+			if err == nil {
+				d.recurrentPos = pos + 1
 			}
 		}()
 	}
@@ -3892,7 +3917,7 @@ func (d *Decoder) stepIntoWithLogits(token, pos int, logits, nextLogits bool) (e
 	// encode-overlap (§T614): pre-encode pos+1 while the GPU executes pos. Failure is not fatal — the
 	// next Step simply encodes fresh. Disabled for Mamba: its blocks mutate resident conv/SSM state, so
 	// a pre-encoded pos+1 must not be recorded until pos's state writes are committed.
-	if logits && d.ops.asyncEncode && !d.mamba && !d.mamba2 && !d.rwkv && pos+1 < d.maxLen {
+	if logits && d.ops.asyncEncode && !d.hasUncheckpointedRecurrentState() && pos+1 < d.maxLen {
 		if nr, err := d.encodeStep(pos+1, nextLogits); err == nil {
 			d.pending, d.pendingPos, d.pendingLogits = nr, pos+1, nextLogits
 		}
@@ -4091,13 +4116,8 @@ func (d *Decoder) runPrefill(tokens []int, pos int, lastOnly, cacheOnly bool, ou
 
 func (d *Decoder) runPrefillChunk(tokens []int, pos int, lastOnly, cacheOnly bool, out []float32) (err error) {
 	k := len(tokens)
-	// A batch shorter than the convolution window cannot rewrite it in
-	// place when it has an even number of rows.
-	qwen35Sequential := d.qwen35 != nil && k%2 == 0 && k < d.qwen35.taps-1
-	if d.mamba || d.mamba2 || d.rwkv || d.jamba || qwen35Sequential {
-		// Mamba/Mamba-2/RWKV/Jamba's recurrence is inherently sequential (each token's state update reads the
-		// previous token's), so there is no batched prefill — process the prompt token by token through
-		// StepInto, which carries the recurrent state and resets it at pos==0.
+	if d.sequentialPrefill(k) {
+		// Carry recurrent state through each token and reset it at position zero.
 		if cacheOnly {
 			for i, tok := range tokens {
 				if err := d.stepCache(tok, pos+i); err != nil {
