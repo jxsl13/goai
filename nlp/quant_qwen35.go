@@ -97,7 +97,7 @@ type Qwen35DecodeState struct {
 	pos  int
 	k, v [][]float32 // per layer, [pos, KVHeads*HeadDim]
 	conv [][]float32 // per layer, [ConvKernel-1, convDim]
-	ssm  [][]float32
+	ssm  [][]float32 // per layer, separate storage for each recurrent head
 	work qwen35Workspace
 }
 
@@ -415,23 +415,7 @@ func (m *QuantQwen35) deltaNetRows(ctx *backend.Context, st *Qwen35DecodeState, 
 				b := sigmoid32(beta[hv])
 				decay := float32(math.Exp(float64(softplus32(alpha[hv]+d.DtBias[hv]) * d.A[hv])))
 				oh := out[token*vd+hv*sd:][:sd]
-				for i := range state {
-					state[i] *= decay
-				}
-				for j, value := range vh {
-					row := state[j*sd:][:sd]
-					var prediction float32
-					for i, kv := range kh {
-						prediction += row[i] * kv
-					}
-					delta := (value - prediction) * b
-					var dot float32
-					for i, kv := range kh {
-						row[i] += kv * delta
-						dot += row[i] * qh[i]
-					}
-					oh[j] = dot * scale
-				}
+				qwen35DeltaHead(state, oh, qh, kh, vh, decay, b, scale)
 				rmsNormInto(oh, oh, d.Norm, c.Eps)
 				for j := range oh {
 					oh[j] *= silu32(z[hv*sd+j])

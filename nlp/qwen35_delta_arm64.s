@@ -1,0 +1,64 @@
+#include "textflag.h"
+
+// Each lane is a separate value channel. Using FMLA in increasing key
+// order preserves the arm64 scalar recurrence's rounding.
+TEXT ·qwen35DeltaHeadNeon(SB), NOSPLIT, $0-60
+	MOVD state+0(FP), R0
+	MOVD out+8(FP), R1
+	MOVD query+16(FP), R2
+	MOVD key+24(FP), R3
+	MOVD value+32(FP), R4
+	MOVD width+40(FP), R5
+	LSR $3, R5, R6
+	FMOVS decay+48(FP), F20
+	FMOVS beta+52(FP), F21
+	FMOVS scale+56(FP), F22
+	VDUP V20.S[0], V20.S4
+	VDUP V21.S[0], V21.S4
+	VDUP V22.S[0], V22.S4
+
+tile:
+	MOVD R0, R7
+	MOVD R3, R8
+	MOVD R5, R9
+	VEOR V16.B16, V16.B16, V16.B16
+	VEOR V17.B16, V17.B16, V17.B16
+predict:
+	VLD1 (R7), [V0.S4, V1.S4]
+	VLD1R.P 4(R8), [V8.S4]
+	VFMUL V20.S4, V0.S4, V0.S4
+	VFMUL V20.S4, V1.S4, V1.S4
+	VFMLA V8.S4, V0.S4, V16.S4
+	VFMLA V8.S4, V1.S4, V17.S4
+	VST1.P [V0.S4, V1.S4], 32(R7)
+	SUBS $1, R9, R9
+	BNE predict
+
+	VLD1.P 32(R4), [V4.S4, V5.S4]
+	VFSUB V16.S4, V4.S4, V4.S4
+	VFSUB V17.S4, V5.S4, V5.S4
+	VFMUL V21.S4, V4.S4, V4.S4
+	VFMUL V21.S4, V5.S4, V5.S4
+	MOVD R3, R8
+	MOVD R5, R9
+	MOVD R2, R10
+	VEOR V18.B16, V18.B16, V18.B16
+	VEOR V19.B16, V19.B16, V19.B16
+update:
+	VLD1 (R0), [V0.S4, V1.S4]
+	VLD1R.P 4(R8), [V8.S4]
+	VLD1R.P 4(R10), [V9.S4]
+	VFMLA V8.S4, V4.S4, V0.S4
+	VFMLA V8.S4, V5.S4, V1.S4
+	VFMLA V9.S4, V0.S4, V18.S4
+	VFMLA V9.S4, V1.S4, V19.S4
+	VST1.P [V0.S4, V1.S4], 32(R0)
+	SUBS $1, R9, R9
+	BNE update
+
+	VFMUL V22.S4, V18.S4, V18.S4
+	VFMUL V22.S4, V19.S4, V19.S4
+	VST1.P [V18.S4, V19.S4], 32(R1)
+	SUBS $1, R6, R6
+	BNE tile
+	RET
