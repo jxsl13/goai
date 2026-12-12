@@ -79,6 +79,8 @@ ARM64 attention scales finite scores and selects the softmax peak in one NEON pa
 
 Per-sequence CPUQ8K projection destinations reduced decode allocations from **2.08 MB to 0.38 MB per token** for TinyLlama Q4_K_M on the physical M2 Pro. Eight fresh-process pairs at each depth measured **4.8% higher median paired decode throughput after 512 prompt tokens** and a change within 1% after 128. All 3,168,000 checked model logits matched bit for bit.
 
+Reusing the private `Generate` logits destination and the decoder's normalization row reduced allocation further to **0.24 MB per token**. TinyLlama Q4_K_M on the physical M2 Pro showed median paired decode gains of **1.9% in repeated requests** and **5.5% in fresh-process pairs** after a 128-token prompt. At 512 tokens, the repeated requests were within 1% and the fresh-process pairs measured a 2.6% decline. The model logits matched bit for bit.
+
 On a 32 GiB M2 Pro, the public CPUQ8K decoder evaluated 64 fixed input tokens on a four-layer Q4_K Mixtral fixture in **20.96 ms (3,053 tokens/s)**. Prior GoAI took 23.77 ms and llama.cpp b13132 took 21.48 ms (2,980 tokens/s) at the same four-worker budget, the fastest tested setting for both updated GoAI and llama.cpp. The comparison used 72 fresh CPU processes across 1, 4, 8 and 12 workers. Rebuilding the fixture and decoders reproduced the ordering at four workers with medians of 21.05 ms for GoAI and 21.22 ms for llama.cpp.
 
 GoAI preserved every vocabulary logit bit across the update. GoAI and llama.cpp each matched the FP64 control’s top token at 57 of the 64 positions. [Per-budget results, output checks and reproducible drivers](internal/benchcompare/leadership/evidence/m2-quant-mixtral-cpuq8k-20261210/README.md)

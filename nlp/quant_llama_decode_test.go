@@ -73,6 +73,60 @@ func TestQuantLlamaGenerateUsesBackend(t *testing.T) {
 	}
 }
 
+type retainingQuantSampler struct {
+	nlp.TokenSampler
+	first, saved []float64
+}
+
+func (s *retainingQuantSampler) SampleWithHistory(logits []float64, history []int) int {
+	if s.first == nil {
+		s.first, s.saved = logits, slices.Clone(logits)
+	}
+	return s.TokenSampler.SampleWithHistory(logits, history)
+}
+
+func TestQuantLlamaCPUQ8KLogitsOwnership(t *testing.T) {
+	be, ok := backend.Get(backend.CPUQ8K)
+	if !ok {
+		t.Skip("CPUQ8K unavailable")
+	}
+	model, err := nlp.NewLlama(nlp.LlamaConfig{
+		Vocab: 256, Ctx: 16, Dim: 256, Heads: 4, KVHeads: 2, Layers: 1, Hidden: 256, Eps: 1e-5, RopeBase: 10000,
+	}, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, err := nlp.QuantizeLlama(model, gguf.Q4_K)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer q.Close()
+
+	sampler := &retainingQuantSampler{TokenSampler: nlp.Greedy()}
+	if _, err := q.Generate([]int{1, 2}, 4, sampler, nlp.WithBackend(be)); err != nil {
+		t.Fatal(err)
+	}
+	if sampler.first == nil || !slices.Equal(sampler.first, sampler.saved) {
+		t.Fatal("later generation steps changed the sampler's first logits")
+	}
+
+	step := q.NewDecoder(backend.NewContext().WithBackend(be))
+	first, err := step(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := slices.Clone(first.Storage().F32())
+	for _, token := range []int{2, 5, 6} {
+		next, err := step(token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if next.Storage() == first.Storage() || !slices.Equal(first.Storage().F32(), saved) {
+			t.Fatal("later decoder steps changed the caller-owned logits")
+		}
+	}
+}
+
 // §V3 (§T152): greedy Generate on the quantized model is deterministic and consistent — the first
 // generated token equals the argmax of Forward(prompt)'s last row, the output is prompt+maxNew and
 // stays within the context window and vocab.

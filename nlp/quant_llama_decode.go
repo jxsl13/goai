@@ -20,6 +20,7 @@ type quantDecodeAttention func(q, k, v *tensor.Tensor, attrs backend.AttnAttrs) 
 
 type quantDecodeWorkspace struct {
 	attention, feedForward nn.QuantProjectionWorkspace
+	norm                   *tensor.Tensor
 }
 
 func (m *QuantLlama) newDecodeContext() *backend.Context {
@@ -72,7 +73,7 @@ func (m *QuantLlama) NewDecoder(ctx *backend.Context) func(token int) (*tensor.T
 	kernels := m.appendOnlyAttention(ctx)
 	pos := 0
 	return func(token int) (*tensor.Tensor, error) {
-		logits, err := m.decodeStep(ctx, cache, token, pos, kernels)
+		logits, err := m.decodeStep(ctx, cache, token, pos, kernels, nil)
 		if err != nil {
 			if cache.Len() > pos {
 				if rollbackErr := cache.truncate(pos); rollbackErr != nil {
@@ -124,10 +125,10 @@ func (m *QuantLlama) embedPrompt(ctx *backend.Context, tokens []int) (*tensor.Te
 // attention over the whole cache — so a KV-cache decode of a quantized model matches its full
 // Forward up to f32 reassociation on the selected backend.
 func (m *QuantLlama) DecodeStep(ctx *backend.Context, cache *LlamaCache, token, pos int) (*tensor.Tensor, error) {
-	return m.decodeStep(ctx, cache, token, pos, nil)
+	return m.decodeStep(ctx, cache, token, pos, nil, nil)
 }
 
-func (m *QuantLlama) decodeStep(ctx *backend.Context, cache *LlamaCache, token, pos int, kernels []quantDecodeAttention) (*tensor.Tensor, error) {
+func (m *QuantLlama) decodeStep(ctx *backend.Context, cache *LlamaCache, token, pos int, kernels []quantDecodeAttention, logitsWork *nn.QuantProjectionWorkspace) (*tensor.Tensor, error) {
 	if pos < 0 || pos >= m.Config.Ctx {
 		return nil, fmt.Errorf("nlp: position %d outside context %d", pos, m.Config.Ctx)
 	}
@@ -143,13 +144,17 @@ func (m *QuantLlama) decodeStep(ctx *backend.Context, cache *LlamaCache, token, 
 	if x, err = scaleScalar(ctx, x, cfg.EmbeddingMult); err != nil {
 		return nil, err
 	}
-	normScratch := newQuantNormScratch(x, reuseBuffers)
+	var normScratch *tensor.Tensor
 	var attentionWork, feedForwardWork *nn.QuantProjectionWorkspace
 	if reuseBuffers {
 		if cache.quantWork == nil {
 			cache.quantWork = new(quantDecodeWorkspace)
 		}
 		attentionWork, feedForwardWork = &cache.quantWork.attention, &cache.quantWork.feedForward
+		if cached := cache.quantWork.norm; cached == nil || cached.Dtype() != x.Dtype() || !cached.Shape().Equal(x.Shape()) {
+			cache.quantWork.norm = newQuantNormScratch(x, true)
+		}
+		normScratch = cache.quantWork.norm
 	}
 	attn := backend.AttnAttrs{Heads: cfg.Heads, KVHeads: kv, Causal: false}
 	if cfg.AttentionMult != 0 {
@@ -213,7 +218,7 @@ func (m *QuantLlama) decodeStep(ctx *backend.Context, cache *LlamaCache, token, 
 	if x, err = quantRMSNorm(ctx, m.Norm, x, normScratch); err != nil {
 		return nil, err
 	}
-	logits, err := m.Out.Forward(ctx, x)
+	logits, err := logitsWork.Project(ctx, m.Out, x)
 	if err != nil {
 		return nil, err
 	}
@@ -275,8 +280,14 @@ func (m *QuantLlama) Generate(prompt []int, maxNew int, s TokenSampler, opts ...
 	out := append([]int(nil), prompt...)
 	var logits *tensor.Tensor
 	var err error
+	// Generate consumes the tensor before the next projection. Samplers
+	// that need a slice receive a copy from sampleToken.
+	var logitsWork *nn.QuantProjectionWorkspace
+	if maxNew > 1 && canReuseQuantBuffers(ctx) {
+		logitsWork = new(nn.QuantProjectionWorkspace)
+	}
 	if pos == 1 {
-		logits, err = m.decodeStep(ctx, cache, prompt[0], 0, kernels)
+		logits, err = m.decodeStep(ctx, cache, prompt[0], 0, kernels, logitsWork)
 	} else {
 		logits, err = m.prefillLastLogits(ctx, cache, prompt, maxNew)
 	}
@@ -300,7 +311,7 @@ func (m *QuantLlama) Generate(prompt []int, maxNew int, s TokenSampler, opts ...
 			}
 			break
 		}
-		l, err := m.decodeStep(ctx, cache, next, pos, kernels)
+		l, err := m.decodeStep(ctx, cache, next, pos, kernels, logitsWork)
 		if err != nil {
 			return nil, err
 		}
