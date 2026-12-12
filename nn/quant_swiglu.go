@@ -43,7 +43,7 @@ func (s *QuantSwiGLU) forwardOn(ctx *backend.Context, x *tensor.Tensor, projecti
 		return out, nil
 	}
 
-	if work != nil && work.strictBatch && x.Ndim() == 2 && x.Shape()[0] == 4 {
+	if work != nil && work.strictBatch && x.Ndim() == 2 && (x.Shape()[0] == 2 || x.Shape()[0] == 4) {
 		if batch, ok := projectionBackend.(interface {
 			QMatMulSwiGLUStrictBatch(*tensor.Tensor, [3]backend.ResidentWeight) (*tensor.Tensor, bool, error)
 		}); ok {

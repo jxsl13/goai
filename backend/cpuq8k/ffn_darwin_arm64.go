@@ -103,12 +103,15 @@ func (p groupedProvider) QMatMulResidentSwiGLUInto(x *tensor.Tensor, handles [3]
 		down.six, (*C.uint8_t)(&down.packed[0]), (*C.float)(&out[2].Storage().F32()[0]), C.int(down.rows/4)) != 0
 }
 
-// QMatMulSwiGLUStrictBatch executes the native four-row verifier FFN in one
+// QMatMulSwiGLUStrictBatch executes the native two- or four-row verifier FFN in one
 // team job. Rejected quantization aborts verification before any logits are used.
 func (p groupedProvider) QMatMulSwiGLUStrictBatch(x *tensor.Tensor, handles [3]backend.ResidentWeight) (*tensor.Tensor, bool, error) {
-	const rows = 4
-	if !i8mmBatchAvailable || x == nil || x.Ndim() != 2 || x.Shape()[0] != rows ||
+	if !i8mmBatchAvailable || x == nil || x.Ndim() != 2 ||
 		x.Dtype() != tensor.F32 || x.Device().Kind() != tensor.KindCPU || p.pool == nil {
+		return nil, false, nil
+	}
+	rows := x.Shape()[0]
+	if rows != 2 && rows != 4 {
 		return nil, false, nil
 	}
 	limit := min(runtime.GOMAXPROCS(0), p.pool.limit)
@@ -180,7 +183,7 @@ func (p groupedProvider) QMatMulSwiGLUStrictBatch(x *tensor.Tensor, handles [3]b
 	}
 	out := tensor.New(tensor.F32, tensor.Shape{rows, down.rows})
 	ok = C.q8k_team_run_ffn_batch(team, &(*input.activation)[0], (*C.int8_t)(&input.packed[0]),
-		&(*hidden)[0], (*C.int8_t)(&packed[0]), C.int(gate.cols/256), C.int(hiddenBlocks), C.int(limit),
+		&(*hidden)[0], (*C.int8_t)(&packed[0]), C.int(gate.cols/256), C.int(hiddenBlocks), C.int(rows), C.int(limit),
 		gate.six, (*C.uint8_t)(&gate.packed[0]), C.int(gate.rows/4),
 		up.six, (*C.uint8_t)(&up.packed[0]), C.int(up.rows/4),
 		down.six, (*C.uint8_t)(&down.packed[0]), (*C.float)(&out.Storage().F32()[0]), C.int(down.rows/4)) != 0
