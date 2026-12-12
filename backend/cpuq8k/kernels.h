@@ -32,11 +32,28 @@ typedef struct {
 // Each subgroup contains four logical vectors of sixteen signed six-bit
 // weights. Three vectors occupy the high six bits of these bytes. The
 // fourth is distributed across their low two bits.
+#if defined(__aarch64__)
+typedef struct {
+  // Four signed scale rows share one load beside their weight vectors.
+  uint8_t q[4][3][16];
+  int8_t scale[16];
+} q6_subgroups;
+typedef struct {
+  q6_subgroups groups[4];
+  uint16_t d[4];
+} q6_tile;
+#define Q6_CODES(tile, h) ((tile)->groups[(h) / 4].q[(h) % 4])
+#define Q6_SCALES(tile, h) ((tile)->groups[(h) / 4].scale + 4 * ((h) % 4))
+#else
 typedef struct {
   uint8_t q[16][3][16];
   int8_t scale[16][4];
   uint16_t d[4];
 } q6_tile;
+#define Q6_CODES(tile, h) ((tile)->q[h])
+#define Q6_SCALES(tile, h) ((tile)->scale[h])
+#endif
+_Static_assert(sizeof(q6_tile) == 840, "compact Q6_K tile size");
 typedef struct {
   uint16_t d[4];
   int8_t scale[16][4];

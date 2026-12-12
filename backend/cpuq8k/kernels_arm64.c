@@ -84,25 +84,41 @@ static inline float32x4_t dot_q4_tile(const q8k_activation *x,
                                vcvtq_f32_s32(q4_minimum_sum(x, w))),
                      x->scale);
 }
+static inline int32x4_t dot_q6_group(const int8_t *x,
+                                    const uint8_t q[3][16]) {
+  int8x16_t xx = vld1q_s8(x);
+  uint8x16_t a = vld1q_u8(q[0]), b = vld1q_u8(q[1]),
+             c = vld1q_u8(q[2]);
+  // Shift-insert retains the low two bits of each preceding vector.
+  // Sign-extend the reconstructed six-bit value for the fourth dot.
+  int8x16_t tail = vreinterpretq_s8_u8(vsliq_n_u8(a, vsliq_n_u8(b, c, 2), 2));
+  int32x4_t v = vdotq_laneq_s32(vdupq_n_s32(0),
+                                vshrq_n_s8(vreinterpretq_s8_u8(a), 2), xx, 0);
+  v = vdotq_laneq_s32(v, vshrq_n_s8(vreinterpretq_s8_u8(b), 2), xx, 1);
+  v = vdotq_laneq_s32(v, vshrq_n_s8(vreinterpretq_s8_u8(c), 2), xx, 2);
+  v = vdotq_laneq_s32(v, vshrq_n_s8(vshlq_n_s8(tail, 2), 2), xx, 3);
+  return v;
+}
+
 static inline float32x4_t dot_q6_tile(const q8k_activation *x,
-                                      const q6_tile *w) {
+                                     const q6_tile *w) {
   int32x4_t sum = vdupq_n_s32(0);
-  for (int h = 0; h < 16; ++h) {
-    int8x16_t xx = vld1q_s8(x->qs + 16 * h);
-    uint8x16_t a = vld1q_u8(w->q[h][0]), b = vld1q_u8(w->q[h][1]),
-               c = vld1q_u8(w->q[h][2]);
-    // Shift-insert retains the low two bits of each preceding vector.
-    // Sign-extend the reconstructed six-bit value for the fourth dot.
-    int8x16_t tail = vreinterpretq_s8_u8(vsliq_n_u8(a, vsliq_n_u8(b, c, 2), 2));
-    int32x4_t v = vdotq_laneq_s32(vdupq_n_s32(0),
-                                  vshrq_n_s8(vreinterpretq_s8_u8(a), 2), xx, 0);
-    v = vdotq_laneq_s32(v, vshrq_n_s8(vreinterpretq_s8_u8(b), 2), xx, 1);
-    v = vdotq_laneq_s32(v, vshrq_n_s8(vreinterpretq_s8_u8(c), 2), xx, 2);
-    v = vdotq_laneq_s32(v, vshrq_n_s8(vshlq_n_s8(tail, 2), 2), xx, 3);
-    sum = vmlaq_s32(sum, v, signed_scales(w->scale[h]));
+  for (int h = 0; h < 4; ++h) {
+    const q6_subgroups *groups = &w->groups[h];
+    const int8_t *src = x->qs + 64 * h;
+    int8x16_t scales = vld1q_s8(groups->scale);
+    int16x8_t lo = vmovl_s8(vget_low_s8(scales));
+    int16x8_t hi = vmovl_high_s8(scales);
+    sum = vmlaq_s32(sum, dot_q6_group(src, groups->q[0]),
+                     vmovl_s16(vget_low_s16(lo)));
+    sum = vmlaq_s32(sum, dot_q6_group(src + 16, groups->q[1]),
+                     vmovl_high_s16(lo));
+    sum = vmlaq_s32(sum, dot_q6_group(src + 32, groups->q[2]),
+                     vmovl_s16(vget_low_s16(hi)));
+    sum = vmlaq_s32(sum, dot_q6_group(src + 48, groups->q[3]),
+                     vmovl_high_s16(hi));
   }
-  return vmulq_f32(vmulq_n_f32(half_scales(w->d), x->scale),
-                   vcvtq_f32_s32(sum));
+  return vmulq_f32(vmulq_n_f32(half_scales(w->d), x->scale), vcvtq_f32_s32(sum));
 }
 void q8k_matvec(int q6, const uint8_t *weights, const q8k_activation *x,
                 float *dst, int tiles, int blocks) {
@@ -237,9 +253,9 @@ static inline void unpack_q4_i8mm_group(int8x16_t t[4], const q4_tile *w, int h,
 }
 
 static inline void unpack_q6_i8mm_group(int8x16_t t[4], const q6_tile *w, int h) {
-  uint8x16_t a = vld1q_u8(w->q[h][0]);
-  uint8x16_t b = vld1q_u8(w->q[h][1]);
-  uint8x16_t c = vld1q_u8(w->q[h][2]);
+  uint8x16_t a = vld1q_u8(Q6_CODES(w, h)[0]);
+  uint8x16_t b = vld1q_u8(Q6_CODES(w, h)[1]);
+  uint8x16_t c = vld1q_u8(Q6_CODES(w, h)[2]);
   int8x16_t tail = vreinterpretq_s8_u8(vsliq_n_u8(a, vsliq_n_u8(b, c, 2), 2));
   uint8x16_t q0 = vreinterpretq_u8_s8(vshrq_n_s8(vreinterpretq_s8_u8(a), 2));
   uint8x16_t q1 = vreinterpretq_u8_s8(vshrq_n_s8(vreinterpretq_s8_u8(b), 2));
@@ -335,7 +351,7 @@ I8MM_INLINE void dot_q6_pairs(const q8k_activation *x, const q6_tile *w,
       t = panel[h];
     else
       unpack_q6_i8mm_group(unpacked, w, h);
-    int32x4_t scale = signed_scales(w->scale[h]);
+    int32x4_t scale = signed_scales(Q6_SCALES(w, h));
     for (int p = 0; p < pairs; ++p) {
       const int8_t *src = input + (size_t)p*blocks*512 + 32*h;
       int8x16_t lo = vld1q_s8(src), hi = vld1q_s8(src+16);
