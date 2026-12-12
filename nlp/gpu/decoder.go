@@ -152,6 +152,7 @@ type swiGLUHalvesRecorder interface {
 // device in their native precision through the residual addition.
 type gatedFFNRecorder interface {
 	GatedFFNAdd(x buffer, gu, down qweight, residual buffer, rows int) (bool, error)
+	MappedGatedFFNAdd(x buffer, gate, up, down qweight, residual buffer, rows int) (bool, error)
 }
 
 // geGLUHalvesRecorder is the GeGLU (Gemma) twin: out[r,i] = GELU(gu[r,i])·gu[r,hidden+i] over a
@@ -1300,6 +1301,17 @@ func (d *Decoder) recordFFN(r recorder, b block, in buffer, rows int) error {
 			)
 		}
 		return firstErr(e, recordBarrier(r), d.recordDownProj(r, b, rows)) // dx += swiglu·Wdown
+	}
+	// The native mapped SwiGLU path is tuned for a 512-token prefill batch.
+	if f, ok := r.(gatedFFNRecorder); ok && rows == 512 && !d.postNorm && !d.sandwich {
+		gate, gateQuant := b.wG.(quantLinear)
+		up, upQuant := b.wU.(quantLinear)
+		down, downQuant := b.wD.(quantLinear)
+		if gateQuant && upQuant && downQuant {
+			if used, err := f.MappedGatedFFNAdd(in, gate.w, up.w, down.w, d.dx.b, rows); used || err != nil {
+				return err
+			}
+		}
 	}
 	e := b.wG.record(r, in, d.gate.b, rows)
 	e = firstErr(e, b.wU.record(r, in, d.up.b, rows))

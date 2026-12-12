@@ -6,12 +6,114 @@ import (
 	"fmt"
 	"math"
 	"math/rand/v2"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 
 	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/tensor"
 )
+
+func TestMappedGatedFFNAdd(t *testing.T) {
+	if !Available() || DeviceName() != "Apple M2 Pro" || !SupportsPackedSwiGLU() {
+		t.Skip("requires the M2 Pro half-precision prefill kernels")
+	}
+	const rows, width, hidden = 512, 2048, 2048
+	rng := rand.New(rand.NewPCG(13, 31))
+	values := func(n int) []float32 {
+		v := make([]float32, n)
+		for i := range v {
+			v[i] = (2*rng.Float32() - 1) * .125
+		}
+		return v
+	}
+	g := tensor.WrapFloat32(tensor.Shape{hidden, width}, values(hidden*width))
+	u := tensor.WrapFloat32(tensor.Shape{hidden, width}, values(hidden*width))
+	d := tensor.WrapFloat32(tensor.Shape{width, hidden}, values(width*hidden))
+	activations := values(rows * width)
+	for _, qt := range []gguf.QuantType{gguf.Q4_K, gguf.Q5_K, gguf.Q6_K, gguf.Q8_0} {
+		t.Run(fmt.Sprint(qt), func(t *testing.T) {
+			check := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			path := filepath.Join(t.TempDir(), "ffn.gguf")
+			f, err := os.Create(path)
+			check(err)
+			writeErr := gguf.WriteQuantized(f, &gguf.File{Version: 3, Tensors: map[string]*tensor.Tensor{
+				"gate": g, "up": u, "down": d,
+			}}, map[string]gguf.QuantType{"gate": qt, "up": qt, "down": qt})
+			check(writeErr)
+			info, err := f.Stat()
+			check(err)
+			page := int64(os.Getpagesize())
+			check(f.Truncate((info.Size() + page - 1) / page * page))
+			check(f.Close())
+			model, err := gguf.OpenRawModel(path)
+			check(err)
+			t.Cleanup(func() { model.Close() })
+			weight := func(name string) *mappedDecodeWeight {
+				t.Helper()
+				w, err := Backend{}.MapDecodeWeight(model, name)
+				check(err)
+				t.Cleanup(func() { w.Close() })
+				return w.(*mappedDecodeWeight)
+			}
+			buf := func(data []float32) *DeviceBuffer {
+				t.Helper()
+				b, err := NewDeviceBufferF32(data)
+				check(err)
+				t.Cleanup(b.Release)
+				return b
+			}
+			gate, up, down := weight("gate"), weight("up"), weight("down")
+			x, want, got := buf(activations), buf(activations), buf(activations)
+			gateOut, upOut := buf(make([]float32, rows*hidden)), buf(make([]float32, rows*hidden))
+			product := buf(make([]float32, rows*width))
+			ref, err := NewRecorder()
+			check(err)
+			defer ref.Free()
+			ref.noWeightCache = true
+			check(ref.QMatMulResident(x, gate, gateOut, rows))
+			check(ref.QMatMulResident(x, up, upOut, rows))
+			check(ref.BinaryN(gateOut, upOut, gateOut, 6, rows*hidden))
+			check(ref.QMatMulResident(gateOut, down, product, rows))
+			check(ref.BinaryN(product, want, want, 0, rows*width))
+			check(ref.Finish())
+
+			fast, err := NewRecorder()
+			check(err)
+			defer fast.Free()
+			check(fast.Barrier())
+			if used, err := fast.mappedGatedFFNAdd(x, gate, up, down, got, rows-1); err != nil || used || !fast.pendingBarrier {
+				t.Fatalf("unsupported batch: used=%v barrier=%v error=%v", used, fast.pendingBarrier, err)
+			}
+			if used, err := fast.mappedGatedFFNAdd(x, gate, up, down, got, rows); err != nil || !used {
+				t.Fatalf("mapped FFN: used=%v error=%v", used, err)
+			}
+			check(fast.Finish())
+			a, b := make([]float32, len(activations)), make([]float32, len(activations))
+			check(got.DownloadF32(a))
+			check(want.DownloadF32(b))
+			var squaredError, squaredReference, peakError, peak float64
+			for i, v := range a {
+				delta := math.Abs(float64(v - b[i]))
+				ref := float64(b[i] - activations[i])
+				squaredError += delta * delta
+				squaredReference += ref * ref
+				peakError = max(peakError, delta)
+				peak = max(peak, math.Abs(ref))
+			}
+			if !(math.Sqrt(squaredError/squaredReference) <= .002 && peakError <= .01*peak) {
+				t.Fatalf("FFN relative RMS error %g, peak error %g, peak reference %g",
+					math.Sqrt(squaredError/squaredReference), peakError, peak)
+			}
+		})
+	}
+}
 
 func TestGatedFFNAdd(t *testing.T) {
 	if !Available() || !SupportsPackedSwiGLU() {

@@ -5688,6 +5688,33 @@ func (r *Recorder) GatedFFNAdd(x *DeviceBuffer, gu, down *ResidentQWeight, resid
 	return true, nil
 }
 
+func (r *Recorder) mappedGatedFFNAdd(x *DeviceBuffer, gate, up, down *mappedDecodeWeight, residual *DeviceBuffer, rows int) (bool, error) {
+	if r == nil || r.handle == nil || gate == nil || gate.handle == nil || up == nil || up.handle == nil ||
+		down == nil || down.handle == nil || x == nil || x.handle == nil || residual == nil || residual.handle == nil {
+		return false, errors.New("metal: mapped gated FFN requires a live recorder, weights and buffers")
+	}
+	if rows < 1 || gate.n > math.MaxInt32/2 || rows > math.MaxInt32/max(gate.k, 2*gate.n) ||
+		gate.k != up.k || gate.n != up.n || gate.k != down.n || gate.n != down.k ||
+		x.bytes != 4 || residual.bytes != 4 || x.n/rows < gate.k || residual.n/rows < down.n {
+		return false, errors.New("metal: invalid mapped gated FFN shape or element type")
+	}
+	barrier := r.takeBarrier()
+	rc := C.mtl_recorder_mapped_gated_ffn(r.handle, x.handle, gate.handle, gate.offset, up.handle, up.offset,
+		down.handle, down.offset, residual.handle, C.int(rows), C.int(gate.k), C.int(gate.n),
+		C.int(gate.qt), C.int(up.qt), C.int(down.qt))
+	runtime.KeepAlive(gate)
+	runtime.KeepAlive(up)
+	runtime.KeepAlive(down)
+	if rc == 1 {
+		r.pendingBarrier = barrier != 0
+		return false, nil
+	}
+	if rc != 0 {
+		return false, fmt.Errorf("metal: mapped gated FFN failed (%d)", int(rc))
+	}
+	return true, nil
+}
+
 // SupportsShortPrefill reports whether the group can project batches of 2–23 rows directly.
 func (g *ResidentQGroup) SupportsShortPrefill() bool {
 	return g != nil && g.handle != nil && g.shortPrefill

@@ -7659,6 +7659,16 @@ static void record_gate_activation(void *rec, id<MTLComputePipelineState> pipe,
     recorder_end_compute_encoder(rec, enc);
 }
 
+static void record_half_residual(void *rec, id<MTLBuffer> product, id<MTLBuffer> residual, NSUInteger count) {
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"ffn.residual");
+    [enc setComputePipelineState:gResidualF16];
+    [enc setBuffer:product offset:0 atIndex:0];
+    [enc setBuffer:residual offset:0 atIndex:1];
+    NSUInteger threads = MIN(count, MIN((NSUInteger)256, gResidualF16.maxTotalThreadsPerThreadgroup));
+    [enc dispatchThreads:MTLSizeMake(count, 1, 1) threadsPerThreadgroup:MTLSizeMake(threads, 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+}
+
 int mtl_recorder_swiglu_halves(void *rec, void *gu, void *out, int rows, int hidden, int barrierBefore) {
     if (!mtl_supports_packed_swiglu()) return -6;
     if (barrierBefore) recorder_memory_barrier(rec);
@@ -7666,17 +7676,20 @@ int mtl_recorder_swiglu_halves(void *rec, void *gu, void *out, int rows, int hid
     return 0;
 }
 
-static bool encode_prefill_half_matmul(void *rec, id<MTLBuffer> a, id<MTLBuffer> b, id<MTLBuffer> out,
-    int m, int k, int n) {
+static id<MTLComputePipelineState> prefill_half_matmul_pipeline(int m, int k, int n) {
     if (m != 512 || k < 2048 || n < 2048 || k % 16 || n % 128 ||
-        ![gDevice.name isEqualToString:@"Apple M2 Pro"]) return false;
+        ![gDevice.name isEqualToString:@"Apple M2 Pro"]) return nil;
     static dispatch_once_t init;
     static id<MTLComputePipelineState> pipe;
     dispatch_once(&init, ^{
         id<MTLFunction> fn = [m2_prefill_library() newFunctionWithName:@"prefill_half_matmul"];
         if (fn) pipe = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
-    if (pipe.threadExecutionWidth != 32 || pipe.maxTotalThreadsPerThreadgroup < 64) return false;
+    return pipe.threadExecutionWidth == 32 && pipe.maxTotalThreadsPerThreadgroup >= 64 ? pipe : nil;
+}
+
+static void record_prefill_half_matmul(void *rec, id<MTLComputePipelineState> pipe,
+    id<MTLBuffer> a, id<MTLBuffer> b, id<MTLBuffer> out, int m, int k, int n) {
     recorder_memory_barrier(rec);
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"ffn.matmul.f16");
     [enc setComputePipelineState:pipe];
@@ -7689,7 +7702,6 @@ static bool encode_prefill_half_matmul(void *rec, id<MTLBuffer> a, id<MTLBuffer>
         threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
     recorder_end_compute_encoder(rec, enc);
     recorder_end_active_compute_encoder(rec);
-    return true;
 }
 
 // Keep gate/up, SwiGLU and down in the same precision as two independent
@@ -7720,20 +7732,65 @@ int mtl_recorder_gated_ffn(void *rec, void *xh, void *guh, void *dh, void *rh,
     recorder_encode_cvt(rec, gCvtF32ToH, (__bridge id<MTLBuffer>)xh, input, rows * width, @"ffn.input.f16");
     int columns = rows == 64 ? hidden : 2 * hidden;
     bool nativeHalf = gateType == 2 || gateType == 8;
-    if (!nativeHalf || !encode_prefill_half_matmul(rec, input, gate.buffer, product, rows, width, 2 * hidden))
+    id<MTLComputePipelineState> gateMatmul = nativeHalf ? prefill_half_matmul_pipeline(rows, width, 2 * hidden) : nil;
+    id<MTLComputePipelineState> downMatmul = nativeHalf ? prefill_half_matmul_pipeline(rows, hidden, width) : nil;
+    if (gateMatmul)
+        record_prefill_half_matmul(rec, gateMatmul, input, gate.buffer, product, rows, width, 2 * hidden);
+    else
         recorder_matmul_f16_columns(rec, input, gate.buffer, product, rows, width, 2 * hidden, columns);
     record_gate_activation(rec, gGateF16, product, input, rows, hidden);
-    if (!nativeHalf || !encode_prefill_half_matmul(rec, input, down.buffer, product, rows, hidden, width))
+    if (downMatmul)
+        record_prefill_half_matmul(rec, downMatmul, input, down.buffer, product, rows, hidden, width);
+    else
         recorder_matmul_f16(rec, input, down.buffer, product, rows, hidden, width);
 
-    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"ffn.residual");
-    [enc setComputePipelineState:gResidualF16];
-    [enc setBuffer:product offset:0 atIndex:0];
-    [enc setBuffer:(__bridge id<MTLBuffer>)rh offset:0 atIndex:1];
-    NSUInteger count = (NSUInteger)rows * width;
-    NSUInteger threads = MIN(count, MIN((NSUInteger)256, gResidualF16.maxTotalThreadsPerThreadgroup));
-    [enc dispatchThreads:MTLSizeMake(count, 1, 1) threadsPerThreadgroup:MTLSizeMake(threads, 1, 1)];
-    recorder_end_compute_encoder(rec, enc);
+    record_half_residual(rec, product, (__bridge id<MTLBuffer>)rh, (NSUInteger)rows * width);
+    return 0;
+}
+
+static id<MTLComputePipelineState> mapped_gated_ffn_expansion(int qt) {
+    switch (qt) {
+        case 8: case 12: case 13: case 14: return quant_expand_f16_pipeline(qt);
+        default: return nil;
+    }
+}
+
+int mtl_recorder_mapped_gated_ffn(void *rec, void *xh, void *gh, size_t gateOffset, void *uh, size_t upOffset,
+                                 void *dh, size_t downOffset, void *rh, int rows, int width, int hidden,
+                                 int gateType, int upType, int downType) {
+    if (rows != 512 || width < 2048 || hidden < 2048 || width % 256 || hidden % 256 ||
+        ![gDevice.name isEqualToString:@"Apple M2 Pro"] ||
+        !gDQGemmF16Enabled || !mtl_supports_packed_swiglu() || !gGateF16 || !gResidualF16 ||
+        ensure_q4k_f16() != 0) return 1;
+    id<MTLComputePipelineState> matmul = prefill_half_matmul_pipeline(rows, width, 2 * hidden);
+    if (!matmul) return 1;
+    id<MTLComputePipelineState> gate = mapped_gated_ffn_expansion(gateType);
+    id<MTLComputePipelineState> up = mapped_gated_ffn_expansion(upType);
+    id<MTLComputePipelineState> down = mapped_gated_ffn_expansion(downType);
+    if (gate.maxTotalThreadsPerThreadgroup < 32 || up.maxTotalThreadsPerThreadgroup < 32 ||
+        down.maxTotalThreadsPerThreadgroup < 32) return 1;
+
+    size_t rowBytes = (size_t)rows * sizeof(uint16_t);
+    id<MTLBuffer> input = recorder_prefill_scratch(rec, M2ExpandInput, rowBytes * MAX(width, hidden));
+    id<MTLBuffer> product = recorder_prefill_scratch(rec, M2ExpandOutput, rowBytes * MAX(width, 2 * hidden));
+    id<MTLBuffer> expanded = recorder_prefill_scratch(rec, M2ExpandWeight, (size_t)width * 2 * hidden * sizeof(uint16_t));
+    if (!input || !product || !expanded) return 1;
+
+    // Fence both the caller's activation writes and previous uses of scratch.
+    recorder_memory_barrier(rec);
+    recorder_encode_cvt(rec, gCvtF32ToH, (__bridge id<MTLBuffer>)xh, input, rows * width, @"ffn.input.f16");
+    // Expand gate and up into adjacent column bands of one GEMM operand.
+    // The down projection reuses the same scratch after the first GEMM.
+    recorder_dequant_f16_weight(rec, gate, (__bridge id<MTLBuffer>)gh, gateOffset, expanded,
+                                width, hidden, 2 * hidden, 0, @"ffn.expand.gate.f16");
+    recorder_dequant_f16_weight(rec, up, (__bridge id<MTLBuffer>)uh, upOffset, expanded,
+                                width, hidden, 2 * hidden, hidden, @"ffn.expand.up.f16");
+    record_prefill_half_matmul(rec, matmul, input, expanded, product, rows, width, 2 * hidden);
+    record_gate_activation(rec, gGateF16, product, input, rows, hidden);
+    recorder_dequant_f16_weight(rec, down, (__bridge id<MTLBuffer>)dh, downOffset, expanded,
+                                hidden, width, width, 0, @"ffn.expand.down.f16");
+    record_prefill_half_matmul(rec, matmul, input, expanded, product, rows, hidden, width);
+    record_half_residual(rec, product, (__bridge id<MTLBuffer>)rh, (NSUInteger)rows * width);
     return 0;
 }
 
