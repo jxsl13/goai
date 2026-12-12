@@ -1546,10 +1546,8 @@ func mhaBoundedF64Inputs(inputs ...[]float64) bool {
 
 func mhaFiniteInputs(inputs ...[]float32) bool {
 	for _, input := range inputs {
-		for _, x := range input {
-			if math.Float32bits(x)&0x7f800000 == 0x7f800000 {
-				return false
-			}
+		if !simd.AllFiniteF32(input) {
+			return false
 		}
 	}
 	return true

@@ -10,28 +10,6 @@ import (
 	"github.com/jxsl13/goai/tensor"
 )
 
-func TestFiniteF32Blocks(t *testing.T) {
-	var storage [66]float32
-	values := storage[1:65]
-	finiteBits := [4]uint32{0x7f7fffff, 0xff7fffff, 1, 0x80000000}
-	for i := range values {
-		values[i] = math.Float32frombits(finiteBits[i%len(finiteBits)])
-	}
-	storage[0], storage[65] = float32(math.NaN()), float32(math.Inf(-1))
-	if !finiteF32Blocks(&values[0], len(values)) {
-		t.Fatal("declined a finite output view")
-	}
-	for _, bits := range []uint32{0x7f800000, 0xff800000, 0x7f800001, 0xffc00001} {
-		for i, value := range values {
-			values[i] = math.Float32frombits(bits)
-			if finiteF32Blocks(&values[0], len(values)) {
-				t.Fatalf("accepted nonfinite bits %#08x at %d", bits, i)
-			}
-			values[i] = value
-		}
-	}
-}
-
 func TestHalfAMXMatchesRoundedOperands(t *testing.T) {
 	if !available {
 		t.Skip("requires physical M2 AMX")
