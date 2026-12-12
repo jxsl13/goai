@@ -1,10 +1,38 @@
 package cpu
 
-import "github.com/jxsl13/goai/internal/simd"
+import (
+	"math"
+
+	"github.com/jxsl13/goai/internal/simd"
+)
 
 var mhaForwardF64AMX func(q, k, v, out []float64, geo mhaGeo) bool
 var mhaBackwardF32AMX func(q, k, v, g, dq, dk, dv []float32, geo mhaGeo) bool
 var mhaBackwardF64AMX func(q, k, v, g, dq, dk, dv []float64, geo mhaGeo) bool
+
+// scaleAttentionScores updates finite scores in place and returns the first
+// maximum. Equal values are interchangeable except for the sign of zero.
+func scaleAttentionScores(scores []float64, scale float64) float64 {
+	peak, prefix := scaleAttentionPrefix(scores, scale)
+	if prefix == 0 {
+		peak = math.Inf(-1)
+	}
+	for i := prefix; i < len(scores); i++ {
+		weighted := scores[i] * scale
+		scores[i] = weighted
+		if weighted > peak {
+			peak = weighted
+		}
+	}
+	if prefix != 0 && peak == 0 {
+		for _, score := range scores {
+			if score == 0 {
+				return score
+			}
+		}
+	}
+	return peak
+}
 
 // mhaForwardF32Native reuses the four-lane scores and keeps the value
 // accumulators in float64 until the output store.

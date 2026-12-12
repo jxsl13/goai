@@ -1567,13 +1567,5 @@ func (kernels *mhaVectorKernels[T]) scoreRow(scores []float64, q, k []T, geo mha
 			scores[j] = sum
 		}
 	}
-	maximum := math.Inf(-1)
-	for j := jmin; j < jmax; j++ {
-		value := scores[j] * geo.scale
-		scores[j] = value
-		if value > maximum {
-			maximum = value
-		}
-	}
-	return maximum
+	return scaleAttentionScores(scores[jmin:jmax], geo.scale)
 }

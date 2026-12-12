@@ -18,3 +18,28 @@ normalize8:
 	SUBS $8, R1, R1
 	BNE normalize8
 	RET
+
+// Scale eight finite scores at a time and keep the peak in vector lanes.
+TEXT ·scaleAttentionScoresNEON(SB), NOSPLIT, $0-32
+	MOVD scores+0(FP), R0
+	MOVD count+8(FP), R1
+	FMOVD scale+16(FP), F5
+	VDUP V5.D[0], V5.D2
+	MOVD $0xfff0000000000000, R2
+	VDUP R2, V4.D2
+scale_loop:
+	VLD1 (R0), [V0.D2, V1.D2, V2.D2, V3.D2]
+	VFMUL V5.D2, V0.D2, V0.D2
+	VFMUL V5.D2, V1.D2, V1.D2
+	VFMUL V5.D2, V2.D2, V2.D2
+	VFMUL V5.D2, V3.D2, V3.D2
+	VFMAX V1.D2, V0.D2, V6.D2
+	VFMAX V3.D2, V2.D2, V7.D2
+	VFMAX V7.D2, V6.D2, V6.D2
+	VFMAX V6.D2, V4.D2, V4.D2
+	VST1.P [V0.D2, V1.D2, V2.D2, V3.D2], 64(R0)
+	SUBS $8, R1, R1
+	BNE scale_loop
+	VFMAXP V4.D2, V4.D2, V4.D2
+	FMOVD F4, ret+24(FP)
+	RET
