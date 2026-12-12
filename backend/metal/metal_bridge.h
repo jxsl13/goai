@@ -502,6 +502,9 @@ int mtl_qmatmul_resident(const float* X, void* wbuf, float* O, int M, int K, int
 int mtl_supports_packed_swiglu(void);
 int mtl_recorder_gated_ffn(void *rec, void *x, void *gu, void *down, void *residual,
                            int rows, int width, int hidden, int gateType, int downType, int barrierBefore);
+int mtl_recorder_mapped_gated_ffn(void *rec, void *x, void *gate, size_t gateOffset, void *up, size_t upOffset,
+                                  void *down, size_t downOffset, void *residual, int rows, int width, int hidden,
+                                  int gateType, int upType, int downType);
 
 // mtl_recorder_qmatmul (§T413): record-mode quantized matmul over a DeviceBuffer X/O and a resident
 // quantized weight — the quantized batched-decode building block. Same qtype codes as above.

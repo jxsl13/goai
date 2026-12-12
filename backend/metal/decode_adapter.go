@@ -306,6 +306,18 @@ func (m decodeRecorder) GatedFFNAdd(x gpudecode.Buffer, gu, down gpudecode.Weigh
 	}
 	return m.r.GatedFFNAdd(decodeBuffer(x), g, d, decodeBuffer(residual), rows)
 }
+
+// MappedGatedFFNAdd combines three mapped SwiGLU projections while retaining
+// their intermediates in half precision.
+func (m decodeRecorder) MappedGatedFFNAdd(x gpudecode.Buffer, gate, up, down gpudecode.Weight, residual gpudecode.Buffer, rows int) (bool, error) {
+	g, gateMapped := gate.(*mappedDecodeWeight)
+	u, upMapped := up.(*mappedDecodeWeight)
+	d, downMapped := down.(*mappedDecodeWeight)
+	if !gateMapped || !upMapped || !downMapped {
+		return false, nil
+	}
+	return m.r.mappedGatedFFNAdd(decodeBuffer(x), g, u, d, decodeBuffer(residual), rows)
+}
 func (m decodeRecorder) SwiGLUHalves(gu, out gpudecode.Buffer, rows, hidden int) error {
 	return m.r.SwiGLUHalves(decodeBuffer(gu), decodeBuffer(out), rows, hidden)
 }
