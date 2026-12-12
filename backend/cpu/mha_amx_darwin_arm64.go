@@ -3,6 +3,8 @@
 package cpu
 
 import (
+	"math"
+
 	"github.com/jxsl13/goai/internal/bf16amx"
 	"github.com/jxsl13/goai/internal/simd"
 )
@@ -49,15 +51,16 @@ func mhaForwardAMX[T float32 | float64](q, k, v, out []T, geo mhaGeo, minSeq, la
 			if panel < keyTiles {
 				col := panel * colTile
 				dst := packedKeys[(kv*sk+col)*dk:][:colTile*dk]
-				packAMXAttentionPanel(dst, k[kv*dk:], col, colTile, dk, geo.kvDM, lanes, false)
+				packAMXAttentionPanel(dst, k[kv*dk:], col, colTile, dk, geo.kvDM, false)
 			} else {
 				col := (panel - keyTiles) * colTile
 				dst := packedValues[(kv*dk+col)*sk:][:colTile*sk]
-				packAMXAttentionPanel(dst, v[kv*dk:], col, colTile, sk, geo.kvDM, 1, true)
+				packAMXAttentionPanel(dst, v[kv*dk:], col, colTile, sk, geo.kvDM, true)
 			}
 		}
 	})
 	out64, _ := any(out).([]float64)
+	out32, _ := any(out).([]float32)
 	parallelWork(geo.heads*queryTiles, rowTile*sk*dk, func(lo, hi int) {
 		queryCells, scoreCells := rowTile*dk, rowTile*sk
 		size := queryCells + (lanes+1)*scoreCells
@@ -73,7 +76,7 @@ func mhaForwardAMX[T float32 | float64](q, k, v, out []T, geo mhaGeo, minSeq, la
 		for tile := lo; tile < hi; tile++ {
 			h, first := tile/queryTiles, (tile%queryTiles)*rowTile
 			kv := h / geo.rep
-			packAMXAttentionPanel(packedQueries, q[h*dk:], first, rowTile, dk, geo.dm, lanes, false)
+			packAMXAttentionPanel(packedQueries, q[h*dk:], first, rowTile, dk, geo.dm, false)
 			_, common := geo.bounds(first)
 			_, maxKey := geo.bounds(first + rowTile - 1)
 			for lane := 0; lane < lanes; lane++ {
@@ -86,15 +89,15 @@ func mhaForwardAMX[T float32 | float64](q, k, v, out []T, geo mhaGeo, minSeq, la
 			for r := range rowTile {
 				_, jmax := geo.bounds(first + r)
 				weights := scores[r*sk:][:jmax]
+				var peak float64
 				if lanes == 4 {
 					s1 := scores[scoreCells+r*sk:][:jmax]
 					s2 := scores[2*scoreCells+r*sk:][:jmax]
 					s3 := scores[3*scoreCells+r*sk:][:jmax]
-					for j := range weights {
-						weights[j] = (weights[j] + s1[j]) + (s2[j] + s3[j])
-					}
+					peak = scaleAMXAttentionScores(weights, s1, s2, s3, geo.scale)
+				} else {
+					peak = scaleAttentionScores(weights, geo.scale)
 				}
-				peak := scaleAttentionScores(weights, geo.scale)
 				divideAttentionRow(weights, expSum(weights, weights, peak))
 				if saved := geo.savedF64.row(h, first+r); saved != nil {
 					copy(saved, weights)
@@ -118,13 +121,8 @@ func mhaForwardAMX[T float32 | float64](q, k, v, out []T, geo mhaGeo, minSeq, la
 					}
 				}
 			}
-			if out64 == nil {
-				for r := range rowTile {
-					row := out[(first+r)*geo.dm+h*dk:][:dk]
-					for d, value := range dst[r*dk:][:dk] {
-						row[d] = T(value)
-					}
-				}
+			if out32 != nil {
+				unpackF32AMXAttention(&out32[first*geo.dm+h*dk], &dst[0], rowTile, dk, geo.dm)
 			}
 		}
 	})
@@ -133,28 +131,53 @@ func mhaForwardAMX[T float32 | float64](q, k, v, out []T, geo mhaGeo, minSeq, la
 
 // Pack float32 operands directly into AMX panels. Queries and keys
 // separate the dot-product lanes, whereas value panels are key-major.
-func packAMXAttentionPanel[T float32 | float64](dst []float64, src []T, start, width, features, stride, lanes int, featureMajor bool) {
+func packAMXAttentionPanel[T float32 | float64](dst []float64, src []T, start, width, features, stride int, featureMajor bool) {
 	if src64, ok := any(src).([]float64); ok {
 		packF64AMXPanel(dst, src64, start, width, features, stride, featureMajor)
 		return
 	}
+	src32 := any(src).([]float32)
 	if featureMajor {
-		for p := range features {
-			row := dst[p*width:][:width]
-			for i, value := range src[p*stride+start:][:width] {
-				row[i] = float64(value)
-			}
-		}
+		packF32AMXAttentionValues(&dst[0], &src32[start], features, stride)
 		return
 	}
-	laneDim := features / lanes
-	for lane := 0; lane < lanes; lane++ {
-		for p := range laneDim {
-			base := start*stride + p*lanes + lane
-			row := dst[(lane*laneDim+p)*width:][:width]
-			for i := range row {
-				row[i] = float64(src[base+i*stride])
+	packF32AMXAttentionLanes(&dst[0], &src32[start*stride], width, features, stride)
+}
+
+//go:noescape
+func packF32AMXAttentionLanes(dst *float64, src *float32, width, features, stride int)
+
+// Pack the 32 columns of a value panel from each source row.
+//
+//go:noescape
+func packF32AMXAttentionValues(dst *float64, src *float32, rows, stride int)
+
+//go:noescape
+func unpackF32AMXAttention(dst *float32, src *float64, rows, width, stride int)
+
+//go:noescape
+func scaleAMXAttentionScoresNEON(score0, score1, score2, score3 *float64, count int, scale float64) (peak float64)
+
+// Keep the dot4 reduction order and the sign of the first maximum zero.
+func scaleAMXAttentionScores(dst, a, b, c []float64, scale float64) float64 {
+	count := len(dst) &^ 7
+	peak := math.Inf(-1)
+	if count > 0 {
+		peak = scaleAMXAttentionScoresNEON(&dst[0], &a[0], &b[0], &c[0], count, scale)
+	}
+	for j := count; j < len(dst); j++ {
+		value := ((dst[j] + a[j]) + (b[j] + c[j])) * scale
+		dst[j] = value
+		if value > peak {
+			peak = value
+		}
+	}
+	if peak == 0 {
+		for _, value := range dst {
+			if value == 0 {
+				return value
 			}
 		}
 	}
+	return peak
 }
