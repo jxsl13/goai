@@ -7,21 +7,16 @@ import (
 	"github.com/jxsl13/goai/tensor"
 )
 
-// NewAppendOnlyAttention retains head-major keys for long FP32 grouped-query
-// decode streams. The kernel belongs to one layer of one sequence.
-func (b *Backend) NewAppendOnlyAttention(dtype tensor.Dtype) (backend.Kernel, bool) {
-	if dtype != tensor.F32 {
-		return nil, false
-	}
+func newAppendOnlyForward() appendOnlyForward {
 	var cache groupedKeyCache
-	return func(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs) ([]*tensor.Tensor, error) {
+	return func(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs, out *tensor.Tensor) (*tensor.Tensor, error) {
 		// A shorter prefix can be followed by different rows even if the
 		// intervening call takes an ordinary path (for example short attention).
 		if len(in) != 3 || in[1].Ndim() != 2 || in[1].Shape()[0] < cache.rows {
 			cache = groupedKeyCache{}
 		}
-		return mhaForwardCPU(ctx, in, attrs, cache.update, nil)
-	}, true
+		return mhaForwardCPU(ctx, in, attrs, cache.update, nil, out)
+	}
 }
 
 type groupedKeyCache struct {

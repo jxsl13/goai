@@ -40,8 +40,34 @@ func (m *QuantLlama) newDecodeContext() *backend.Context {
 
 func (m *QuantLlama) appendOnlyAttention(ctx *backend.Context) []quantDecodeAttention {
 	var kernels []quantDecodeAttention
+	var prepareInto func(tensor.Dtype) (backend.IntoKernel, bool)
+	if canReuseQuantBuffers(ctx) {
+		if p, ok := ctx.Backend.(interface {
+			NewAppendOnlyAttentionInto(tensor.Dtype) (backend.IntoKernel, bool)
+		}); ok {
+			prepareInto = p.NewAppendOnlyAttentionInto
+		}
+	}
+	var output *tensor.Tensor
 	for i := range m.Blocks {
-		k := ctx.NewAppendOnlyAttention(tensor.F32)
+		var k quantDecodeAttention
+		if prepareInto != nil {
+			if into, ok := prepareInto(tensor.F32); ok {
+				k = func(q, k, v *tensor.Tensor, attrs backend.AttnAttrs) (*tensor.Tensor, error) {
+					if output == nil || !output.Shape().Equal(q.Shape()) {
+						output = tensor.New(tensor.F32, q.Shape())
+					}
+					in, out := [3]*tensor.Tensor{q, k, v}, [1]*tensor.Tensor{output}
+					if err := into(ctx, in[:], out[:], attrs); err != nil {
+						return nil, err
+					}
+					return output, nil
+				}
+			}
+		}
+		if k == nil {
+			k = ctx.NewAppendOnlyAttention(tensor.F32)
+		}
 		if k == nil {
 			return nil
 		}
