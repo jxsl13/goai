@@ -2,11 +2,39 @@ package cpu_test
 
 import (
 	"fmt"
+	"math"
 	"testing"
 
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/tensor"
 )
+
+func TestRoPEIntoMatchesAllocatingKernel(t *testing.T) {
+	ctx := backend.NewContext().WithBackend(cpuBackend(t))
+	for _, dtype := range []tensor.Dtype{tensor.F32, tensor.F64} {
+		for _, attrs := range []backend.RoPEAttrs{
+			{Heads: 4, PosOffset: 13},
+			{Heads: 4, PosOffset: 7, XPos: true, XPosDownscale: true},
+		} {
+			q := tensor.Randn(dtype, 17, tensor.Shape{128, 128})
+			input := []*tensor.Tensor{q}
+			want, err := backend.Execute(ctx, backend.OpRoPE, input, attrs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := backend.ExecuteInto(ctx, backend.OpRoPE, input, input, attrs); err != nil {
+				t.Fatal(err)
+			}
+			for i := range 128 {
+				for j := range 128 {
+					if math.Float64bits(q.AtF64(i, j)) != math.Float64bits(want[0].AtF64(i, j)) {
+						t.Fatalf("%v at (%d,%d): aliased rotation differs", dtype, i, j)
+					}
+				}
+			}
+		}
+	}
+}
 
 // The cpu RoPE forward/backward match ref within ulps across the full
 // attribute surface: plain, multi-head, PosOffset (KV-cache decode), linear PI,

@@ -383,12 +383,40 @@ func ropeApplyKernel(ctx *backend.Context, q *tensor.Tensor, attrs backend.Attrs
 	if err != nil {
 		return nil, err
 	}
+	out := tensor.NewOn(ctx.Device(), q.Dtype(), q.Shape())
+	if err := ropeTo(q, out, pr, seq, width, heads, half, backward); err != nil {
+		return nil, err
+	}
+	return []*tensor.Tensor{out}, nil
+}
+
+func ropeIntoKernel(ctx *backend.Context, in, outputs []*tensor.Tensor, attrs backend.Attrs) error {
+	if len(in) != 1 {
+		return fmt.Errorf("cpu: rope wants 1 input, got %d", len(in))
+	}
+	q := in[0]
+	pr, _ := attrs.(backend.RoPEAttrs)
+	seq, width, heads, half, err := ropeGeom(q, pr)
+	if err != nil {
+		return err
+	}
+	if len(outputs) != 1 || outputs[0] == nil {
+		return fmt.Errorf("cpu: rope into requires one output")
+	}
+	out := outputs[0]
+	if out.Dtype() != q.Dtype() || !out.Shape().Equal(q.Shape()) ||
+		!out.IsContiguous() || out.Offset() != 0 || out.Device().Kind() != ctx.Device().Kind() {
+		return fmt.Errorf("cpu: rope into needs a dense output matching the input shape and dtype")
+	}
+	return ropeTo(q, out, pr, seq, width, heads, half, false)
+}
+
+func ropeTo(q, out *tensor.Tensor, pr backend.RoPEAttrs, seq, width, heads, half int, backward bool) error {
 	inv, posDiv, fk := cachedRoPEFreqs(2*half, pr)
 	var zeta []float64
 	if pr.XPos {
 		zeta = backend.XPosScales(2*half, pr)
 	}
-	out := tensor.NewOn(ctx.Device(), q.Dtype(), q.Shape())
 	qc := q.Contiguous()
 	switch q.Dtype() {
 	case tensor.F32:
@@ -398,9 +426,9 @@ func ropeApplyKernel(ctx *backend.Context, q *tensor.Tensor, attrs backend.Attrs
 		ropeApply(qc.Storage().F64(), out.Storage().F64(), seq, width, heads, half,
 			pr.PosOffset, posDiv, inv, zeta, fk, pr.XPosDownscale, backward)
 	default:
-		return nil, fmt.Errorf("cpu: rope unsupported dtype %v", q.Dtype())
+		return fmt.Errorf("cpu: rope unsupported dtype %v", q.Dtype())
 	}
-	return []*tensor.Tensor{out}, nil
+	return nil
 }
 
 // ropeApply rotates every head's (i, i+half) pair of row p by angle
