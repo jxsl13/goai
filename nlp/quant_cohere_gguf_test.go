@@ -147,6 +147,7 @@ func TestQuantCohereFromGGUF(t *testing.T) {
 		t.Fatal("fixture must not carry output.weight (the command-r head is tied)")
 	}
 
+	checkQuantGGUFDispatch[*nlp.QuantCohere](t, rf)
 	q, err := nlp.QuantCohereFromGGUF(rf.Metadata, rf.Tensors)
 	if err != nil {
 		t.Fatalf("QuantCohereFromGGUF: %v", err)

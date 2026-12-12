@@ -1,0 +1,66 @@
+package nlp
+
+import (
+	"github.com/jxsl13/goai/format/gguf"
+	"github.com/jxsl13/goai/internal/ggufdispatch"
+)
+
+// QuantModel is a quantized model that generates tokens from a prompt.
+type QuantModel interface {
+	Generate(prompt []int, maxNew int, sampler TokenSampler, opts ...GenerateOption) ([]int, error)
+	Close() error
+}
+
+// QuantModelFromGGUF loads a quantized decoder by its general.architecture.
+// Keep raw open until the model has been closed.
+func QuantModelFromGGUF(raw *gguf.RawFileHandle) (QuantModel, error) {
+	loader, err := ggufdispatch.Select(raw, "nlp", quantGGUFDecoders)
+	if err != nil {
+		return nil, err
+	}
+	return loader(raw)
+}
+
+type quantGGUFDecoder func(*gguf.RawFileHandle) (QuantModel, error)
+
+func quantGGUFLoader[M QuantModel](load func(map[string]any, map[string]gguf.QuantTensor) (M, error)) quantGGUFDecoder {
+	return quantMappedGGUFLoader(func(raw *gguf.RawFileHandle) (M, error) {
+		return load(raw.Metadata, raw.Tensors)
+	})
+}
+
+func quantMappedGGUFLoader[M QuantModel](load func(*gguf.RawFileHandle) (M, error)) quantGGUFDecoder {
+	return func(raw *gguf.RawFileHandle) (QuantModel, error) {
+		model, err := load(raw)
+		if err != nil {
+			return nil, err
+		}
+		return model, nil
+	}
+}
+
+var quantGGUFDecoders = map[string]quantGGUFDecoder{
+	"command-r":  quantGGUFLoader(QuantCohereFromGGUF),
+	"deepseek2":  quantMappedGGUFLoader(QuantDeepSeekV2FromMappedGGUF),
+	"falcon":     quantGGUFLoader(QuantFalconFromGGUF),
+	"gemma":      quantGGUFLoader(QuantGemmaFromGGUF),
+	"gemma2":     quantGGUFLoader(QuantGemma2FromGGUF),
+	"gptneox":    quantGGUFLoader(QuantGPTNeoXFromGGUF),
+	"granite":    quantGGUFLoader(QuantGraniteFromGGUF),
+	"jamba":      quantGGUFLoader(QuantJambaFromGGUF),
+	"llama":      quantMappedGGUFLoader(QuantLlamaFromMappedGGUF),
+	"mamba":      quantGGUFLoader(QuantMambaFromGGUF),
+	"mamba2":     quantGGUFLoader(QuantMamba2FromGGUF),
+	"mixtral":    quantMappedGGUFLoader(QuantMixtralFromMappedGGUF),
+	"mpt":        quantGGUFLoader(QuantMPTFromGGUF),
+	"nemotron":   quantGGUFLoader(QuantNemotronFromGGUF),
+	"olmo2":      quantGGUFLoader(QuantOLMo2FromGGUF),
+	"phi3":       quantGGUFLoader(QuantPhi3FromGGUF),
+	"qwen2":      quantGGUFLoader(QuantQwen2FromGGUF),
+	"qwen2moe":   quantMappedGGUFLoader(QuantQwen2MoEFromMappedGGUF),
+	"qwen3":      quantGGUFLoader(QuantQwen3FromGGUF),
+	"qwen35":     quantGGUFLoader(QuantQwen35FromGGUF),
+	"qwen3moe":   quantMappedGGUFLoader(QuantQwen3MoEFromMappedGGUF),
+	"stablelm":   quantGGUFLoader(QuantStableLMFromGGUF),
+	"starcoder2": quantGGUFLoader(QuantStarCoder2FromGGUF),
+}

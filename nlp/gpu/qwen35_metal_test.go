@@ -31,7 +31,7 @@ func TestQuantQwen35Metal(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ref.Close()
-	dec, err := NewQuantQwen35MetalFromGGUF(raw, 32)
+	dec, err := NewMetalFromGGUF(raw, 32)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -133,6 +133,7 @@ func TestQuantStarCoder2FromGGUF(t *testing.T) {
 		t.Fatalf("blk.0.attn_norm.bias stored as ggml type %d, want 0 (F32)", qt.GGType)
 	}
 
+	checkQuantGGUFDispatch[*nlp.QuantStarCoder2](t, rf)
 	q, err := nlp.QuantStarCoder2FromGGUF(rf.Metadata, rf.Tensors)
 	if err != nil {
 		t.Fatalf("QuantStarCoder2FromGGUF: %v", err)

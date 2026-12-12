@@ -254,6 +254,7 @@ func testDeepSeekV2DirectQueryGGUF(t *testing.T, yarn nlp.DeepSeekV2YaRN) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	checkQuantGGUFDispatch[*nlp.QuantDeepSeekV2](t, file)
 	quantized, err := nlp.QuantDeepSeekV2FromGGUF(file.Metadata, file.Tensors)
 	if err != nil {
 		t.Fatal(err)

@@ -125,6 +125,7 @@ func TestQuantMixtralFromGGUF(t *testing.T) {
 		t.Fatalf("ffn_gate_inp.weight stored as ggml type %d, want 0 (F32 — llama.cpp never quantizes the router)", qt.GGType)
 	}
 
+	checkQuantGGUFDispatch[*nlp.QuantMixtral](t, rf)
 	q, err := nlp.QuantMixtralFromGGUF(rf.Metadata, rf.Tensors)
 	if err != nil {
 		t.Fatal(err)

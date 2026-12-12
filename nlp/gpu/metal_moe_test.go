@@ -326,7 +326,6 @@ func testQuantMoEMetalMappedGGUF(t *testing.T, arch string, experts, topK int, d
 		}
 		tensors["blk.0.ffn_gate_inp.weight"] = router
 	}
-	load, open := nlp.QuantMixtralFromMappedGGUF, NewQuantMixtralMetalFromGGUF
 	if arch != "llama" {
 		for key, value := range meta {
 			if suffix, ok := strings.CutPrefix(key, "llama."); ok {
@@ -359,7 +358,6 @@ func testQuantMoEMetalMappedGGUF(t *testing.T, arch string, experts, topK int, d
 			}
 			tensors[name] = tensor.WrapFloat32(tensor.Shape{128}, gain)
 		}
-		load, open = nlp.QuantQwen3MoEFromMappedGGUF, NewQuantQwen3MoEMetalFromGGUF
 	}
 	if arch == "qwen2moe" {
 		const shared = 512
@@ -378,7 +376,6 @@ func testQuantMoEMetalMappedGGUF(t *testing.T, arch string, experts, topK int, d
 		tensors["blk.0.ffn_up_shexp.weight"] = values(tensor.Shape{shared, 256}, 5)
 		tensors["blk.0.ffn_down_shexp.weight"] = values(tensor.Shape{256, shared}, 6)
 		tensors["blk.0.ffn_gate_inp_shexp.weight"] = values(tensor.Shape{256}, 7)
-		load, open = nlp.QuantQwen2MoEFromMappedGGUF, NewQuantQwen2MoEMetalFromGGUF
 	}
 	types := make(map[string]gguf.QuantType)
 	for name, tensor := range tensors {
@@ -407,11 +404,15 @@ func testQuantMoEMetalMappedGGUF(t *testing.T, arch string, experts, topK int, d
 		t.Fatal(err)
 	}
 	defer raw.Close()
-	model, err := load(raw)
+	loaded, err := nlp.QuantModelFromGGUF(raw)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer model.Close()
+	defer loaded.Close()
+	model, ok := loaded.(*nlp.QuantMixtral)
+	if !ok {
+		t.Fatalf("expected a routed model, got %T", loaded)
+	}
 	tokenTable, ok := model.MappedEmbedding()
 	rawEmbedding := raw.Tensors["token_embd.weight"]
 	if !ok || model.TokEmb != nil || &tokenTable.Data[0] != &rawEmbedding.Data[0] {
@@ -426,7 +427,7 @@ func testQuantMoEMetalMappedGGUF(t *testing.T, arch string, experts, topK int, d
 		t.Fatal(err)
 	}
 	defer uploaded.Release()
-	mapped, err := open(raw, 48)
+	mapped, err := NewMetalFromGGUF(raw, 48)
 	if err != nil {
 		t.Fatal(err)
 	}

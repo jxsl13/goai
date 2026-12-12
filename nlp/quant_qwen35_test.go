@@ -57,6 +57,7 @@ func openQwen35Fixture(t *testing.T) *gguf.RawFileHandle {
 
 func TestQuantQwen35FromGGUF(t *testing.T) {
 	raw := openQwen35Fixture(t)
+	checkQuantGGUFDispatch[*nlp.QuantQwen35](t, raw.RawFile)
 	m, err := nlp.QuantQwen35FromGGUF(raw.Metadata, raw.Tensors)
 	if err != nil {
 		t.Fatal(err)

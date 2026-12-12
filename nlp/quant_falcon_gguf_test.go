@@ -128,6 +128,7 @@ func TestQuantFalconFromGGUF(t *testing.T) {
 		t.Fatalf("blk.0.attn_norm.bias stored as ggml type %d, want 0 (F32)", qt.GGType)
 	}
 
+	checkQuantGGUFDispatch[*nlp.QuantFalcon](t, rf)
 	q, err := nlp.QuantFalconFromGGUF(rf.Metadata, rf.Tensors)
 	if err != nil {
 		t.Fatalf("QuantFalconFromGGUF: %v", err)
