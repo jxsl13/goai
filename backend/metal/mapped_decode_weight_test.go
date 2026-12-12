@@ -20,11 +20,11 @@ func TestMappedDecodeProjection(t *testing.T) {
 	if !Available() {
 		t.Skip("requires Metal")
 	}
-	const maxRows = 40
+	const maxRows = 300
 	for _, shape := range []struct {
 		qt   gguf.QuantType
 		k, n int
-	}{{gguf.Q4_K, 768, 521}, {gguf.Q6_K, 768, 521}, {gguf.Q8_0, 768, 521},
+	}{{gguf.Q4_K, 768, 521}, {gguf.Q5_K, 768, 521}, {gguf.Q6_K, 768, 521}, {gguf.Q8_0, 768, 521},
 		{gguf.Q5_0, 768, 521}, {gguf.Q5_1, 768, 521},
 		{gguf.BF16, 515, 521}, {gguf.BF16, 2048, 65}} {
 		qt, k, n := shape.qt, shape.k, shape.n
@@ -77,7 +77,7 @@ func TestMappedDecodeProjection(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer x.Release()
-			for _, rows := range []int{1, 3, 33, maxRows} {
+			for _, rows := range []int{1, 3, 33, 40, maxRows} {
 				t.Run(fmt.Sprint(rows), func(t *testing.T) {
 					const guard = -12345
 					residual := float32(0.25)
