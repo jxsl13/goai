@@ -1,0 +1,124 @@
+package testutil
+
+import (
+	"fmt"
+	"io"
+	"math"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/jxsl13/goai/format/gguf"
+	"github.com/jxsl13/goai/tensor"
+)
+
+// Qwen35Fixture is the geometry of the synthetic checkpoint written by
+// [WriteQwen35GGUF]: three Gated DeltaNet layers followed by one gated
+// attention layer, with 128-wide delta heads as in real Qwen3.5 models.
+var Qwen35Fixture = struct {
+	Vocab, Dim, Layers, Hidden, Heads, KVHeads, HeadDim, RopeDim int
+	ConvKernel, KeyHeads, ValueHeads, StateDim, Context          int
+}{
+	Vocab: 64, Dim: 64, Layers: 4, Hidden: 96, Heads: 2, KVHeads: 1, HeadDim: 64, RopeDim: 16,
+	ConvKernel: 4, KeyHeads: 1, ValueHeads: 2, StateDim: 128, Context: 64,
+}
+
+// WriteQwen35GGUF writes the checkpoint of [EncodeQwen35GGUF] to a
+// temporary file and returns its path.
+func WriteQwen35GGUF(t testing.TB) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "qwen35.gguf")
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeErr := EncodeQwen35GGUF(f)
+	if err := f.Close(); writeErr != nil || err != nil {
+		t.Fatalf("write qwen35 GGUF: %v, close: %v", writeErr, err)
+	}
+	return path
+}
+
+// EncodeQwen35GGUF writes a deterministic Q8_0 checkpoint with
+// general.architecture "qwen35" and the [Qwen35Fixture] geometry to w.
+// Every tensor has a distinct non-trivial value pattern, so swapped or
+// misread tensors change the logits.
+func EncodeQwen35GGUF(w io.Writer) error {
+	c := Qwen35Fixture
+	keyDim, valueDim := c.KeyHeads*c.StateDim, c.ValueHeads*c.StateDim
+	convDim := 2*keyDim + valueDim
+	seed := 0.0
+	fill := func(scale, offset float64, shape ...int) *tensor.Tensor {
+		seed += 1.37
+		n := 1
+		for _, s := range shape {
+			n *= s
+		}
+		data := make([]float32, n)
+		for i := range data {
+			data[i] = float32(offset + scale*math.Sin(seed+0.91*float64(i)+0.013*float64(i*i%97)))
+		}
+		return tensor.FromFloat32(tensor.Shape(shape), data)
+	}
+	ts := map[string]*tensor.Tensor{
+		"token_embd.weight":  fill(0.5, 0, c.Vocab, c.Dim),
+		"output_norm.weight": fill(0.2, 1, c.Dim),
+		"output.weight":      fill(0.3, 0, c.Vocab, c.Dim),
+	}
+	for l := range c.Layers {
+		p := fmt.Sprintf("blk.%d.", l)
+		ts[p+"attn_norm.weight"] = fill(0.2, 1, c.Dim)
+		ts[p+"post_attention_norm.weight"] = fill(0.2, 1, c.Dim)
+		ts[p+"ffn_gate.weight"] = fill(0.2, 0, c.Hidden, c.Dim)
+		ts[p+"ffn_up.weight"] = fill(0.2, 0, c.Hidden, c.Dim)
+		ts[p+"ffn_down.weight"] = fill(0.2, 0, c.Dim, c.Hidden)
+		if (l+1)%4 == 0 {
+			ts[p+"attn_q.weight"] = fill(0.25, 0, 2*c.Heads*c.HeadDim, c.Dim)
+			ts[p+"attn_k.weight"] = fill(0.25, 0, c.KVHeads*c.HeadDim, c.Dim)
+			ts[p+"attn_v.weight"] = fill(0.25, 0, c.KVHeads*c.HeadDim, c.Dim)
+			ts[p+"attn_output.weight"] = fill(0.2, 0, c.Dim, c.Heads*c.HeadDim)
+			ts[p+"attn_q_norm.weight"] = fill(0.2, 1, c.HeadDim)
+			ts[p+"attn_k_norm.weight"] = fill(0.2, 1, c.HeadDim)
+			continue
+		}
+		ts[p+"attn_qkv.weight"] = fill(0.25, 0, convDim, c.Dim)
+		ts[p+"attn_gate.weight"] = fill(0.25, 0, valueDim, c.Dim)
+		ts[p+"ssm_beta.weight"] = fill(0.3, 0, c.ValueHeads, c.Dim)
+		ts[p+"ssm_alpha.weight"] = fill(0.3, 0, c.ValueHeads, c.Dim)
+		ts[p+"ssm_out.weight"] = fill(0.15, 0, c.Dim, valueDim)
+		ts[p+"ssm_conv1d.weight"] = fill(0.4, 0, convDim, c.ConvKernel)
+		ts[p+"ssm_dt.bias"] = fill(0.5, 0.2, c.ValueHeads)
+		ts[p+"ssm_a"] = fill(0.4, -0.8, c.ValueHeads)
+		ts[p+"ssm_norm.weight"] = fill(0.2, 1, c.StateDim)
+	}
+	formats := make(map[string]gguf.QuantType)
+	for name, v := range ts {
+		// llama.cpp keeps the conv kernel in f32.
+		if v.Ndim() == 2 && !strings.HasSuffix(name, "ssm_conv1d.weight") {
+			formats[name] = gguf.Q8_0
+		}
+	}
+	u := func(v int) uint32 { return uint32(v) }
+	meta := map[string]any{
+		"general.architecture":                    "qwen35",
+		"qwen35.block_count":                      u(c.Layers),
+		"qwen35.context_length":                   u(c.Context),
+		"qwen35.embedding_length":                 u(c.Dim),
+		"qwen35.feed_forward_length":              u(c.Hidden),
+		"qwen35.attention.head_count":             u(c.Heads),
+		"qwen35.attention.head_count_kv":          u(c.KVHeads),
+		"qwen35.attention.key_length":             u(c.HeadDim),
+		"qwen35.attention.value_length":           u(c.HeadDim),
+		"qwen35.attention.layer_norm_rms_epsilon": float32(1e-6),
+		"qwen35.rope.dimension_count":             u(c.RopeDim),
+		"qwen35.rope.freq_base":                   float32(10000),
+		"qwen35.ssm.conv_kernel":                  u(c.ConvKernel),
+		"qwen35.ssm.state_size":                   u(c.StateDim),
+		"qwen35.ssm.group_count":                  u(c.KeyHeads),
+		"qwen35.ssm.time_step_rank":               u(c.ValueHeads),
+		"qwen35.ssm.inner_size":                   u(valueDim),
+		"qwen35.full_attention_interval":          u(4),
+	}
+	return gguf.WriteQuantized(w, &gguf.File{Version: 3, Metadata: meta, Tensors: ts}, formats)
+}
