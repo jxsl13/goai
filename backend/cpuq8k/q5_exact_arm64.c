@@ -1,0 +1,109 @@
+//go:build cgo && (darwin || linux)
+
+#include <arm_neon.h>
+#include <stdint.h>
+#include <string.h>
+
+// The multiply and subtract in GGUF's affine dequantization round separately.
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#elif defined(__GNUC__)
+#pragma GCC optimize ("fp-contract=off")
+#endif
+
+static inline void q5_mac(float32x4_t sum[4], float32x4_t paired[4], uint8x16_t q,
+                          const float *x, const float *y, float gain, float offset,
+                          int pair) {
+  const uint16x8_t lo = vmovl_u8(vget_low_u8(q));
+  const uint16x8_t hi = vmovl_high_u8(q);
+  const uint32x4_t data[] = {vmovl_u16(vget_low_u16(lo)), vmovl_high_u16(lo),
+                            vmovl_u16(vget_low_u16(hi)), vmovl_high_u16(hi)};
+#pragma clang loop unroll(full)
+  for (int i = 0; i < 4; ++i) {
+    float32x4_t w = vsubq_f32(vmulq_n_f32(vcvtq_f32_u32(data[i]), gain),
+                              vdupq_n_f32(offset));
+    sum[i] = vfmaq_f32(sum[i], vld1q_f32(x + 4*i), w);
+    if (pair)
+      paired[i] = vfmaq_f32(paired[i], vld1q_f32(y + 4*i), w);
+  }
+}
+
+static inline void q5_scale(const uint8_t *s, int band, float d, float dm,
+                            float *gain, float *offset) {
+  if (band < 4) {
+    *gain = d * (s[band] & 63);
+    *offset = dm * (s[band + 4] & 63);
+  } else {
+    *gain = d * ((s[band + 4] & 15) | ((s[band - 4] >> 6) << 4));
+    *offset = dm * ((s[band + 4] >> 4) | ((s[band] >> 6) << 4));
+  }
+}
+
+static inline uint8x16_t q5_with_high_bit(uint8x16_t nibble, uint8x16_t high) {
+  return vorrq_u8(nibble, vshlq_n_u8(vandq_u8(high, vdupq_n_u8(1)), 4));
+}
+
+// Match the single-row GGUF kernel: reduce four float32 vector
+// accumulators per superblock, then combine the block sums in float64.
+static inline __attribute__((always_inline)) void q5_exact_row(const float *x, const float *other,
+    const uint8_t *weights, float *out, float *paired_out, int blocks, int pair) {
+  const uint8x16_t low_mask = vdupq_n_u8(15);
+  double total = 0.0, paired_total = 0.0;
+  for (int block = 0; block < blocks; ++block, weights += 176) {
+    uint32_t packed;
+    memcpy(&packed, weights, sizeof(packed));
+    const float32x4_t scales = vcvt_f32_f16(vreinterpret_f16_u32(vcreate_u32(packed)));
+    const float d = vgetq_lane_f32(scales, 0), dm = vgetq_lane_f32(scales, 1);
+    uint8x16_t high0 = vld1q_u8(weights + 16), high1 = vld1q_u8(weights + 32);
+    float32x4_t a[4] = {vdupq_n_f32(0), vdupq_n_f32(0), vdupq_n_f32(0), vdupq_n_f32(0)};
+    float32x4_t b[4] = {vdupq_n_f32(0), vdupq_n_f32(0), vdupq_n_f32(0), vdupq_n_f32(0)};
+#pragma clang loop unroll(full)
+    for (int p = 0; p < 4; ++p) {
+      const uint8x16_t q0 = vld1q_u8(weights + 48 + 32*p);
+      const uint8x16_t q1 = vld1q_u8(weights + 64 + 32*p);
+      const size_t start = (size_t)block * 256 + 64*p;
+      const float *in = x + start, *y = pair ? other + start : NULL;
+      float gain, offset;
+      q5_scale(weights + 4, 2*p, d, dm, &gain, &offset);
+      q5_mac(a, b, q5_with_high_bit(vandq_u8(low_mask, q0), high0),
+             in, y, gain, offset, pair);
+      q5_mac(a, b, q5_with_high_bit(vandq_u8(low_mask, q1), high1),
+             in + 16, pair ? y + 16 : NULL, gain, offset, pair);
+      q5_scale(weights + 4, 2*p+1, d, dm, &gain, &offset);
+      high0 = vshrq_n_u8(high0, 1);
+      high1 = vshrq_n_u8(high1, 1);
+      q5_mac(a, b, q5_with_high_bit(vshrq_n_u8(q0, 4), high0),
+             in + 32, pair ? y + 32 : NULL, gain, offset, pair);
+      q5_mac(a, b, q5_with_high_bit(vshrq_n_u8(q1, 4), high1),
+             in + 48, pair ? y + 48 : NULL, gain, offset, pair);
+      high0 = vshrq_n_u8(high0, 1);
+      high1 = vshrq_n_u8(high1, 1);
+    }
+    total += vaddvq_f32(vaddq_f32(vaddq_f32(a[0], a[1]), vaddq_f32(a[2], a[3])));
+    if (pair)
+      paired_total += vaddvq_f32(vaddq_f32(vaddq_f32(b[0], b[1]), vaddq_f32(b[2], b[3])));
+  }
+  *out = (float)total;
+  if (pair)
+    *paired_out = (float)paired_total;
+}
+
+void q5_exact_matvec(const float *x, const uint8_t *weights, float *out,
+                     int rows, int blocks) {
+  for (int row = 0; row < rows; ++row, weights += (size_t)blocks * 176)
+    q5_exact_row(x, NULL, weights, out + row, NULL, blocks, 0);
+}
+
+void q5_exact_matmat(const float *x, const uint8_t *weights, float *out,
+                     int rows, int cols, int blocks, int stride) {
+  const size_t k = (size_t)blocks * 256;
+  for (int col = 0; col < cols; ++col, weights += (size_t)blocks * 176) {
+    int row = 0;
+    for (; row + 1 < rows; row += 2)
+      q5_exact_row(x + row*k, x + (row+1)*k, weights,
+                   out + (size_t)row*stride + col,
+                   out + (size_t)(row+1)*stride + col, blocks, 1);
+    if (row < rows)
+      q5_exact_row(x + row*k, NULL, weights, out + (size_t)row*stride + col, NULL, blocks, 0);
+  }
+}

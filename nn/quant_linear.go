@@ -54,10 +54,15 @@ func (q *QuantLinear) forwardOn(b backend.Backend, x *tensor.Tensor, work *Quant
 		strict, ok := q.prepareResident(b).(interface {
 			QMatMulStrictBatch(*tensor.Tensor) (*tensor.Tensor, error)
 		})
-		if !ok {
-			return nil, backend.ErrQuantUnsupported
+		if ok {
+			return strict.QMatMulStrictBatch(asF32(x))
 		}
-		return strict.QMatMulStrictBatch(asF32(x))
+		if direct, ok := b.(interface {
+			QMatMulStrictBatch(*tensor.Tensor, []byte, uint32, int, int) (*tensor.Tensor, error)
+		}); ok {
+			return direct.QMatMulStrictBatch(asF32(x), q.Weight, uint32(q.QT), q.Out, q.In)
+		}
+		return nil, backend.ErrQuantUnsupported
 	}
 	if w := q.prepareResident(b); w != nil {
 		input := asF32(x)
