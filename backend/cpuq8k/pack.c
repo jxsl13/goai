@@ -10,10 +10,10 @@ static inline void put_q6(q6_tile *tile, int subgroup, int r, int i,
   unsigned vector = (unsigned)i / 4, lane = 4 * (unsigned)r + ((unsigned)i & 3);
   unsigned bits = code ^ 32;
   if (vector < 3) {
-    tile->q[subgroup][vector][lane] = (uint8_t)(bits << 2);
+    Q6_CODES(tile, subgroup)[vector][lane] = (uint8_t)(bits << 2);
   } else {
     for (unsigned part = 0; part < 3; ++part)
-      tile->q[subgroup][part][lane] |= (bits >> (2 * part)) & 3;
+      Q6_CODES(tile, subgroup)[part][lane] |= (bits >> (2 * part)) & 3;
   }
 }
 
@@ -21,11 +21,11 @@ static inline unsigned get_q6(const q6_tile *tile, int subgroup, int r, int i) {
   unsigned vector = (unsigned)i / 4, lane = 4 * (unsigned)r + ((unsigned)i & 3);
   unsigned bits;
   if (vector < 3) {
-    bits = tile->q[subgroup][vector][lane] >> 2;
+    bits = Q6_CODES(tile, subgroup)[vector][lane] >> 2;
   } else {
-    bits = (tile->q[subgroup][0][lane] & 3) |
-           ((tile->q[subgroup][1][lane] & 3) << 2) |
-           ((tile->q[subgroup][2][lane] & 3) << 4);
+    bits = (Q6_CODES(tile, subgroup)[0][lane] & 3) |
+           ((Q6_CODES(tile, subgroup)[1][lane] & 3) << 2) |
+           ((Q6_CODES(tile, subgroup)[2][lane] & 3) << 4);
   }
   return bits ^ 32;
 }
@@ -68,7 +68,7 @@ void q8k_pack(int q6, const uint8_t *raw, uint8_t *dst, int n, int blocks) {
           }
           for (int j = 0; j < 16; ++j) {
             if (compact)
-              v->scale[j][r] = (int8_t)w[192 + j];
+              Q6_SCALES(v, j)[r] = (int8_t)w[192 + j];
             else
               wide->scale[j][r] = (int8_t)w[192 + j];
             for (int i = 0; i < 16; ++i) {
@@ -125,7 +125,7 @@ void q8k_unpack(int q6, const uint8_t *packed, uint8_t *raw, int n,
           memset(w, 0, 192);
           for (int j = 0; j < 16; ++j) {
             w[192 + j] =
-                (uint8_t)(compact ? v->scale[j][r] : wide->scale[j][r]);
+                (uint8_t)(compact ? Q6_SCALES(v, j)[r] : wide->scale[j][r]);
             for (int i = 0; i < 16; ++i) {
               int idx = 16 * j + i, h = idx / 128, sub = (idx / 32) % 4,
                   pos = idx % 32;
