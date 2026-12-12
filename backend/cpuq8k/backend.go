@@ -69,8 +69,10 @@ func init() {
 	if cores := int(C.q8k_core_limit()); cores > 0 {
 		limit = min(limit, cores)
 	}
+	var groupCacheBytes C.uint32_t
+	groupLimit := int(C.q8k_group_limit(&groupCacheBytes))
 	p := &provider{cpu: cpu, mha: mha, fuser: fuser, pool: &workerPool{
-		limit: limit, groupLimit: int(C.q8k_group_limit()),
+		limit: limit, groupLimit: groupLimit, groupCacheBytes: uint64(groupCacheBytes),
 	}}
 	// The shared submission improves the M2 Pro cluster-sized worker
 	// group. Other hosts retain the established per-projection scheduling.
@@ -262,7 +264,10 @@ func (w *weight) qMatMul(x, out *tensor.Tensor) (*tensor.Tensor, error) {
 	// One four-row tile covers 1,024 products per activation block.
 	workBlocks := tiles * len(q)
 	width := limit
-	if useGroup && w.pool.groupLimit > 0 {
+	// A projection at least as large as the cluster's L2 can use the
+	// memory bandwidth of both performance clusters.
+	if useGroup && w.pool.groupLimit > 0 &&
+		(w.pool.groupCacheBytes == 0 || uint64(len(w.packed)) < w.pool.groupCacheBytes) {
 		width = min(width, w.pool.groupLimit)
 	}
 	workers := min(tiles, width, max(1, workBlocks/32))

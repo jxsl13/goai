@@ -17,6 +17,7 @@ type workerPool struct {
 	parkDelay                      int // uncontended projections remaining before parking is eligible
 	mu                             sync.RWMutex
 	limit, groupLimit, refs, width int
+	groupCacheBytes                uint64
 	team                           *C.q8k_team
 }
 
@@ -93,11 +94,7 @@ func (p *workerPool) resize(width int) {
 	defer p.mu.Unlock()
 	if p.width != width {
 		C.q8k_team_free(p.team)
-		var dynamicTiles C.int
-		if p.groupLimit > 0 {
-			dynamicTiles = 1
-		}
-		p.team = C.q8k_team_new(C.int(width), dynamicTiles)
+		p.team = C.q8k_team_new(C.int(width), C.int(p.groupLimit))
 		p.width = width
 	}
 }

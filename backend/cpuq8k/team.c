@@ -59,7 +59,7 @@ struct q8k_team {
   pthread_mutex_t dispatch, park;
   pthread_cond_t finished, capacity;
   _Atomic int callers, joiners, computing, queued, park_idle;
-  int width, created, dynamic_tiles;
+  int width, created, group_limit;
   member members[];
 };
 
@@ -75,9 +75,10 @@ int q8k_core_limit(void) {
   return 0;
 }
 
-// A single M2 Pro stream saturates weight reads with one performance
-// cluster's worth of workers. Independent streams can use other helpers.
-int q8k_group_limit(void) {
+// A single M2 Pro stream can keep smaller projections on one performance
+// cluster. Report that cluster's L2 capacity alongside the worker limit.
+int q8k_group_limit(uint32_t *cache_bytes) {
+  *cache_bytes = 0;
 #if defined(__APPLE__) && defined(__aarch64__)
   char model[80];
   size_t bytes = sizeof(model);
@@ -85,8 +86,14 @@ int q8k_group_limit(void) {
       strcmp(model, "Apple M2 Pro") == 0) {
     int n = 0;
     bytes = sizeof(n);
-    if (sysctlbyname("hw.perflevel0.cpusperl2", &n, &bytes, NULL, 0) == 0)
+    if (sysctlbyname("hw.perflevel0.cpusperl2", &n, &bytes, NULL, 0) == 0) {
+      bytes = sizeof(*cache_bytes);
+      if (sysctlbyname("hw.perflevel0.l2cachesize", cache_bytes, &bytes, NULL, 0) !=
+              0 ||
+          bytes != sizeof(*cache_bytes))
+        *cache_bytes = 0;
       return n;
+    }
   }
 #endif
   return 0;
@@ -308,7 +315,7 @@ static void run_slice(tile_job *j, int index) {
   run_tiles(j, begin, end);
 }
 
-static tile_job *next_job(member *m) {
+static tile_job *next_job(member *m, int park_now) {
   tile_job *j = atomic_load_explicit(&m->job, memory_order_acquire);
   if (j)
     return j;
@@ -317,13 +324,13 @@ static tile_job *next_job(member *m) {
 #if defined(__APPLE__) && defined(__aarch64__)
   // Wide M2 Pro teams share the performance cores with Go attention.
   // Yield the idle cores sooner between native projection jobs.
-  if (t->dynamic_tiles && t->width >= 8)
+  if (t->group_limit && t->width >= 8)
     idle_spin_ns = 125000;
 #endif
   uint64_t deadline = now_ns() + idle_spin_ns;
   // Callers also compute. Park surplus helpers immediately when independent
   // projections are already occupying the available CPUs.
-  while (!atomic_load_explicit(&t->park_idle, memory_order_relaxed) &&
+  while (!park_now && !atomic_load_explicit(&t->park_idle, memory_order_relaxed) &&
          m->slot < t->width - atomic_load_explicit(&t->callers,
                                                    memory_order_relaxed) &&
          now_ns() < deadline) {
@@ -357,11 +364,16 @@ static void release_cpu(q8k_team *t) {
 static void *serve(void *arg) {
   member *m = arg;
   q8k_team *t = m->team;
+  int park_now = 0;
   for (;;) {
-    tile_job *j = next_job(m);
+    tile_job *j = next_job(m, park_now);
     if (j == &shutdown_job)
       return NULL;
     run_slice(j, m->index);
+    // A wide standalone projection can borrow the other performance
+    // cluster. Park those extra helpers before the next narrow job.
+    park_now = j->count == 1 && j->grain > 0 && j->width > t->group_limit &&
+        m->slot >= t->group_limit - 1;
     atomic_store(&m->job, NULL);
     release_cpu(t);
     // The last decrement lets the caller return. Access only the team
@@ -407,7 +419,7 @@ void q8k_team_free(q8k_team *t) {
   free(t);
 }
 
-q8k_team *q8k_team_new(int width, int dynamic_tiles) {
+q8k_team *q8k_team_new(int width, int group_limit) {
   if (width < 2)
     return NULL;
   q8k_team *t = calloc(1, sizeof(*t) + (size_t)(width - 1) * sizeof(member));
@@ -429,7 +441,7 @@ q8k_team *q8k_team_new(int width, int dynamic_tiles) {
   atomic_init(&t->callers, 0);
   atomic_init(&t->joiners, 0);
   t->width = width;
-  t->dynamic_tiles = dynamic_tiles;
+  t->group_limit = group_limit;
   for (int i = 1; i < width; ++i) {
     member *m = &t->members[i - 1];
     m->team = t;
@@ -513,7 +525,7 @@ static void q8k_dispatch(q8k_team *t, tile_job *j, int limit) {
 #ifdef GOAI_Q8K_I8MM
   single_row = j->rows == 0;
 #endif
-  if (t->dynamic_tiles && single_row && helpers > 0 && active == 1 &&
+  if (t->group_limit && single_row && helpers > 0 && active == 1 &&
       j->tiles >= 4 * grain) {
     j->grain = grain;
     atomic_init(&j->next_tile, 0);
