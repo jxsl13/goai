@@ -1,0 +1,253 @@
+package gpu
+
+import (
+	"fmt"
+	"slices"
+)
+
+// Qwen35Checkpoint is the recurrent state at a position in one Decoder's
+// live KV cache. It retains the state matrices and active convolution
+// windows on the device. Restarting at position zero or restoring an
+// earlier checkpoint invalidates checkpoints beyond that position.
+// Release the checkpoint when it is no longer needed. Do not copy it
+// or use it concurrently with its decoder.
+type Qwen35Checkpoint struct {
+	owner     *Decoder
+	position  int
+	data      buffer
+	hasLogits bool
+}
+
+// Position returns the number of tokens consumed when the checkpoint was taken.
+func (c *Qwen35Checkpoint) Position() int { return c.position }
+
+// Release frees the checkpoint. Releasing it more than once is safe.
+func (c *Qwen35Checkpoint) Release() {
+	if c == nil || c.owner == nil {
+		return
+	}
+	checkpoints := c.owner.qwen35.checkpoints
+	if _, ok := checkpoints[c]; !ok {
+		return
+	}
+	delete(checkpoints, c)
+	if c.data != nil {
+		c.data.Release()
+	}
+	c.owner, c.data = nil, nil
+}
+
+func (s *qwen35Decoder) discardCheckpointsAfter(pos int) {
+	for checkpoint := range s.checkpoints {
+		if checkpoint.position > pos {
+			checkpoint.Release()
+		}
+	}
+}
+
+// CheckpointQwen35 saves a Qwen3.5 decoder's current recurrent state.
+// Keep the decoder and its mapped GGUF open for the checkpoint's lifetime.
+func (d *Decoder) CheckpointQwen35() (*Qwen35Checkpoint, error) {
+	return d.checkpointQwen35(false)
+}
+
+func (d *Decoder) checkpointQwen35(withLogits bool) (*Qwen35Checkpoint, error) {
+	s := d.qwen35
+	if s == nil || s.nextPos <= 0 {
+		return nil, fmt.Errorf("nlp/gpu: Qwen3.5 checkpoint requires committed recurrent state")
+	}
+	state, history := s.checkpointSizes()
+	floats := 0
+	for _, b := range d.blocks {
+		if b.dnet != nil {
+			floats += state + history
+		}
+	}
+	if withLogits {
+		floats += d.v
+	}
+	c := &Qwen35Checkpoint{owner: d, position: s.nextPos, hasLogits: withLogits}
+	if floats > 0 {
+		data, err := d.ops.scratchBuffer(floats)
+		if err != nil {
+			return nil, err
+		}
+		c.data = data
+		if err := d.copyQwen35Checkpoint(c, false); err != nil {
+			data.Release()
+			return nil, err
+		}
+	}
+	if s.checkpoints == nil {
+		s.checkpoints = make(map[*Qwen35Checkpoint]struct{})
+	}
+	s.checkpoints[c] = struct{}{}
+	return c, nil
+}
+
+// RestoreQwen35 restores a live checkpoint from this decoder. The next
+// Step or StepN must begin at its Position. Newer checkpoints are released
+// because subsequent appends can overwrite their cached keys and values.
+func (d *Decoder) RestoreQwen35(c *Qwen35Checkpoint) error {
+	if d.qwen35 == nil || c == nil || c.owner != d {
+		return fmt.Errorf("nlp/gpu: Qwen3.5 checkpoint is invalid for this decoder")
+	}
+	if _, ok := d.qwen35.checkpoints[c]; !ok {
+		return fmt.Errorf("nlp/gpu: Qwen3.5 checkpoint is no longer live")
+	}
+	d.dropPending()
+	// A failed copy can leave the decoder state partly restored.
+	d.qwen35.nextPos = -1
+	if err := d.copyQwen35Checkpoint(c, true); err != nil {
+		return err
+	}
+	d.qwen35.nextPos = c.position
+	d.qwen35.discardCheckpointsAfter(c.position)
+	return nil
+}
+
+func (s *qwen35Decoder) checkpointSizes() (state, history int) {
+	return s.valueHeads * 128 * 128, (s.taps - 1) * (2*s.keyHeads + s.valueHeads) * 128
+}
+
+func (d *Decoder) copyQwen35Checkpoint(c *Qwen35Checkpoint, restore bool) error {
+	if c.data == nil {
+		return nil
+	}
+	r, err := d.ops.newRecorder()
+	if err != nil {
+		return err
+	}
+	defer r.Free()
+	offset := 0
+	move := func(b buffer, n int) error {
+		start := offset
+		offset += n
+		if restore {
+			return r.Blit(c.data, start, b, 0, n)
+		}
+		return r.Blit(b, 0, c.data, start, n)
+	}
+	state, history := d.qwen35.checkpointSizes()
+	for _, b := range d.blocks {
+		if b.dnet == nil {
+			continue
+		}
+		if err := move(b.dnet.state, state); err != nil {
+			return err
+		}
+		if err := move(b.dnet.history[c.position%2], history); err != nil {
+			return err
+		}
+	}
+	if c.hasLogits {
+		if err := move(d.logits.b, d.v); err != nil {
+			return err
+		}
+	}
+	return r.Finish()
+}
+
+type qwen35PrefixCache struct {
+	capacity   int
+	tokens     []int
+	boundaries []int
+	entries    []*Qwen35Checkpoint // least recently used first
+}
+
+func (p *qwen35PrefixCache) clear() {
+	for _, c := range p.entries {
+		c.Release()
+	}
+	p.tokens, p.boundaries, p.entries = nil, nil, nil
+}
+
+func (p *qwen35PrefixCache) match(prompt, boundaries []int) *Qwen35Checkpoint {
+	shared := 0
+	for shared < min(len(prompt), len(p.tokens)) && prompt[shared] == p.tokens[shared] {
+		shared++
+	}
+	// The cold path must use the same chunk shapes up to the checkpoint.
+	// A different shape can choose different prefill or decode kernels.
+	limit := 0
+	for i, end := range boundaries {
+		if end > shared || i >= len(p.boundaries) || end != p.boundaries[i] {
+			break
+		}
+		limit = end
+	}
+	var best *Qwen35Checkpoint
+	for _, c := range p.entries {
+		if c.owner != nil && c.position <= limit && (c.position != len(prompt) || c.hasLogits) &&
+			(best == nil || c.position > best.position) {
+			best = c
+		}
+	}
+	return best
+}
+
+func (d *Decoder) prefillQwen35(prompt []int, logits []float32) (reused int, err error) {
+	if err := d.validatePrefill(prompt, 0); err != nil {
+		return 0, err
+	}
+	s := d.qwen35
+	p := s.prefix
+	defer func() {
+		if err != nil {
+			p.clear()
+		}
+	}()
+	var boundaries []int
+	for pos := 0; pos < len(prompt); {
+		pos += s.prefillChunkRows(len(prompt) - pos)
+		boundaries = append(boundaries, pos)
+	}
+	if hit := p.match(prompt, boundaries); hit != nil {
+		if err := d.RestoreQwen35(hit); err != nil {
+			return 0, err
+		}
+		reused = hit.position
+		p.entries = slices.DeleteFunc(p.entries, func(c *Qwen35Checkpoint) bool { return c.owner == nil || c == hit })
+		p.entries = append(p.entries, hit)
+		if reused == len(prompt) {
+			p.tokens = p.tokens[:reused]
+			p.boundaries = boundaries
+			if logits != nil {
+				return reused, d.logits.b.DownloadF32(logits)
+			}
+			return reused, nil
+		}
+	} else {
+		p.clear()
+	}
+	pos := reused
+	for i, end := range boundaries {
+		if end <= pos {
+			continue
+		}
+		last := end == len(prompt)
+		var out []float32
+		if last {
+			out = logits
+		}
+		if err := d.runPrefillChunk(prompt[pos:end], pos, true, !last, out); err != nil {
+			return reused, err
+		}
+		pos = end
+		if len(boundaries)-i > p.capacity {
+			continue // these checkpoints would be evicted during this call
+		}
+		if len(p.entries) == p.capacity {
+			p.entries[0].Release()
+			p.entries = slices.Delete(p.entries, 0, 1)
+		}
+		c, err := d.checkpointQwen35(last)
+		if err != nil {
+			return reused, err
+		}
+		p.entries = append(p.entries, c)
+	}
+	p.tokens = append(p.tokens[:0], prompt...)
+	p.boundaries = boundaries
+	return reused, nil
+}

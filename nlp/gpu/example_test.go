@@ -19,6 +19,43 @@ func ExampleQwen35MetalOption() {
 		fmt.Println("generated 2 tokens")
 		return
 	}
+	d := newExampleQwen35Decoder(gpu.WithQwen35PrefillChunkSize(4), gpu.WithQwen35Q8KV(), gpu.WithQwen35PrefixCache(2))
+	defer d.Release()
+	prompt := []int{3, 17, 42, 5, 63, 0}
+	tokens, err := d.Generate(prompt, 2, nlp.Greedy())
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println("generated", len(tokens)-len(prompt), "tokens")
+	// Output: generated 2 tokens
+}
+
+func ExampleQwen35Checkpoint() {
+	if !metal.Available() {
+		fmt.Println("restored position 3")
+		return
+	}
+	d := newExampleQwen35Decoder()
+	defer d.Release()
+	if _, err := d.StepNLast([]int{3, 17, 42}, 0); err != nil {
+		panic(err)
+	}
+	checkpoint, err := d.CheckpointQwen35()
+	if err != nil {
+		panic(err)
+	}
+	defer checkpoint.Release()
+	if _, err := d.Step(7, checkpoint.Position()); err != nil {
+		panic(err)
+	}
+	if err := d.RestoreQwen35(checkpoint); err != nil {
+		panic(err)
+	}
+	fmt.Println("restored position", checkpoint.Position())
+	// Output: restored position 3
+}
+
+func newExampleQwen35Decoder(opts ...gpu.Qwen35MetalOption) *gpu.Decoder {
 	// A real checkpoint can be opened with gguf.OpenRawModel.
 	var fixture bytes.Buffer
 	if err := testutil.EncodeQwen35GGUF(&fixture); err != nil {
@@ -28,19 +65,11 @@ func ExampleQwen35MetalOption() {
 	if err != nil {
 		panic(err)
 	}
-	d, err := gpu.NewQuantQwen35MetalFromGGUF(&gguf.RawFileHandle{RawFile: raw}, 32,
-		gpu.WithQwen35PrefillChunkSize(4), gpu.WithQwen35Q8KV())
+	d, err := gpu.NewQuantQwen35MetalFromGGUF(&gguf.RawFileHandle{RawFile: raw}, 32, opts...)
 	if err != nil {
 		panic(err)
 	}
-	defer d.Release()
-	prompt := []int{3, 17, 42, 5, 63, 0}
-	tokens, err := d.Generate(prompt, 2, nlp.Greedy())
-	if err != nil {
-		panic(err)
-	}
-	fmt.Println("generated", len(tokens)-len(prompt), "tokens")
-	// Output: generated 2 tokens
+	return d
 }
 
 // ExampleDecoder_Generate builds a small Llama, uploads it to the GPU once, and generates greedily —

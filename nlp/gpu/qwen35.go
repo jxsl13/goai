@@ -36,6 +36,8 @@ type qwen35Decoder struct {
 	widths                     [11]int // per-row element counts, in qwen35Scratch field order
 	step                       qwen35Scratch
 	wide                       [11]growBuffer
+	checkpoints                map[*Qwen35Checkpoint]struct{}
+	prefix                     *qwen35PrefixCache
 }
 
 // Qwen35MetalOption configures a Qwen3.5 Metal decoder at construction.
@@ -44,6 +46,15 @@ type Qwen35MetalOption func(*qwen35MetalConfig)
 type qwen35MetalConfig struct {
 	prefillRows int
 	kvStorage   kvStorage
+	prefixSlots int
+}
+
+// WithQwen35PrefixCache enables reuse of matching prompt chunks already
+// in this decoder's KV cache. Slots limits the number of device checkpoints;
+// each holds recurrent matrices and active convolution windows, and a
+// completed prompt also retains its last logits. Zero disables the cache.
+func WithQwen35PrefixCache(slots int) Qwen35MetalOption {
+	return func(c *qwen35MetalConfig) { c.prefixSlots = slots }
 }
 
 // WithQwen35Q8KV stores keys and values as signed bytes with one binary16
@@ -60,12 +71,25 @@ func WithQwen35PrefillChunkSize(rows int) Qwen35MetalOption {
 	return func(c *qwen35MetalConfig) { c.prefillRows = rows }
 }
 
+func (s *qwen35Decoder) prefillChunkRows(remaining int) int {
+	rows := min(s.prefillRows, remaining)
+	// Leave an odd final batch if the usual tail would be even and
+	// too short to replace the convolution window.
+	if tail := remaining - rows; rows > 1 && tail > 0 && tail%2 == 0 && tail < s.taps-1 {
+		rows--
+	}
+	return rows
+}
+
 func (s *qwen35Decoder) beginStep(pos int) error {
 	if pos != 0 && pos != s.nextPos {
 		if s.nextPos < 0 {
 			return fmt.Errorf("nlp/gpu: qwen35 recurrent state requires a restart at position 0")
 		}
 		return fmt.Errorf("nlp/gpu: qwen35 recurrent step at position %d needs position %d or a restart at 0", pos, s.nextPos)
+	}
+	if pos == 0 {
+		s.discardCheckpointsAfter(0)
 	}
 	// A failed GPU operation may have applied only part of the update.
 	s.nextPos = -1
@@ -96,6 +120,9 @@ func (s *qwen35Decoder) scratch(newBuffer func([]float32) (buffer, error), rows 
 }
 
 func (s *qwen35Decoder) release() {
+	s.discardCheckpointsAfter(0)
+	s.prefix = nil
+	s.nextPos = -1
 	for i := range s.wide {
 		s.wide[i].release()
 	}
@@ -118,6 +145,7 @@ type deltaNetBlock struct {
 // KV head channel per full-attention layer (binary16 keys and values).
 // Use [WithQwen35PrefillChunkSize] to tune the prefill scratch limit.
 // Use [WithQwen35Q8KV] to opt into an eight-bit cache.
+// Use [WithQwen35PrefixCache] to enable prompt prefix reuse.
 // Keep raw open until Decoder.Release.
 func NewQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit int, opts ...Qwen35MetalOption) (*Decoder, error) {
 	cfg := qwen35MetalConfig{prefillRows: 1024, kvStorage: kvF16}
@@ -126,6 +154,9 @@ func NewQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit int, opts
 	}
 	if cfg.prefillRows < 1 {
 		return nil, fmt.Errorf("nlp/gpu: Qwen3.5 prefill chunk size must be positive, got %d", cfg.prefillRows)
+	}
+	if cfg.prefixSlots < 0 {
+		return nil, fmt.Errorf("nlp/gpu: Qwen3.5 prefix cache size must be nonnegative, got %d", cfg.prefixSlots)
 	}
 	dev, err := metalFactory()
 	if err != nil {
@@ -183,6 +214,9 @@ func NewQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit int, opts
 	d.ops.mapQWeight = nil
 	d.mappedEmbed = &model.TokEmb
 	d.qwen35.prefillRows = cfg.prefillRows
+	if cfg.prefixSlots > 0 {
+		d.qwen35.prefix = &qwen35PrefixCache{capacity: cfg.prefixSlots}
+	}
 	return d, nil
 }
 
