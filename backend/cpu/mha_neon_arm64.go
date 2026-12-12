@@ -2,11 +2,7 @@
 
 package cpu
 
-import (
-	"math"
-
-	"github.com/jxsl13/goai/internal/simd"
-)
+import "github.com/jxsl13/goai/internal/simd"
 
 //go:noescape
 func mhaKeys4F32NEON(k, q *float32, dq, dkAcc *float64, dk, stride int, d0, d1, d2, d3 float64)
@@ -75,14 +71,7 @@ func mhaApplyNEONPairs(q, k, v, out []float32, geo mhaGeo) {
 			}
 			for _, score := range [2][]float64{score0, score1} {
 				weights := score[start:end]
-				peak := math.Inf(-1)
-				for i, v := range weights {
-					weighted := v * geo.scale
-					weights[i] = weighted
-					if weighted > peak {
-						peak = weighted
-					}
-				}
+				peak := scaleAttentionScores(weights, geo.scale)
 				sum := simd.ExpSumF64(weights, weights, peak)
 				divideAttentionRow(weights, sum)
 			}

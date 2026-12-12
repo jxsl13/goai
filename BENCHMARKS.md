@@ -75,6 +75,8 @@ Packing weights across all columns of an AMX feature band before starting the ne
 
 Use `--require-amx` with the CPU comparison runner to verify at least one successful FP16 AMX product in every GoAI request. The benchmark process needs access to `machdep.cpu.brand_string` and `kern.hv_vmm_present` on a physical M2. Use `--prefix 512 --decode-steps 64` for the longer prompt campaign.
 
+ARM64 attention scales finite scores and selects the softmax peak in one NEON pass. An isolated 512-score row took **0.11 µs versus 0.62 µs** on the physical M2 Pro. Twelve alternating TinyLlama Q4_K_M pairs using the paired-head path measured median decode throughput gains of **3.6% after 128 prompt tokens** and **3.5% after 512**. Eight pairs at each depth sharing fresh processes measured decode changes within 1% with the shared pass. All 3,168,000 checked model logits matched bit for bit.
+
 On a 32 GiB M2 Pro, the public CPUQ8K decoder evaluated 64 fixed input tokens on a four-layer Q4_K Mixtral fixture in **20.96 ms (3,053 tokens/s)**. Prior GoAI took 23.77 ms and llama.cpp b13132 took 21.48 ms (2,980 tokens/s) at the same four-worker budget, the fastest tested setting for both updated GoAI and llama.cpp. The comparison used 72 fresh CPU processes across 1, 4, 8 and 12 workers. Rebuilding the fixture and decoders reproduced the ordering at four workers with medians of 21.05 ms for GoAI and 21.22 ms for llama.cpp.
 
 GoAI preserved every vocabulary logit bit across the update. GoAI and llama.cpp each matched the FP64 control’s top token at 57 of the 64 positions. [Per-budget results, output checks and reproducible drivers](internal/benchcompare/leadership/evidence/m2-quant-mixtral-cpuq8k-20261210/README.md)
