@@ -28,7 +28,7 @@ type finiteAttentionPrefix struct {
 
 const mhaFourHeadMinKeys = 1024
 
-func (c *finiteAttentionPrefix) decode(q, k, v, out []float32, geo mhaGeo) bool {
+func (c *finiteAttentionPrefix) decode(q, k, v, out []float32, geo mhaGeo, work appendAttentionWork) bool {
 	if geo.sq != 1 || geo.sk < 128 || geo.dk < 32 || geo.dk%32 != 0 ||
 		geo.slopes != nil || !(geo.scale > 0 && geo.scale <= 1) {
 		return false
@@ -43,14 +43,21 @@ func (c *finiteAttentionPrefix) decode(q, k, v, out []float32, geo mhaGeo) bool 
 	if geo.sk >= mhaFourHeadMinKeys && geo.dk <= mhaFourHeadMaxWidth && geo.rep%4 == 0 && geo.heads/4 >= workers {
 		start, end := geo.bounds(0)
 		if end-start >= mhaFourHeadMinKeys {
+			work.park()
 			mhaApplyNEONFourHeads(q, k, v, out, geo, start, end)
 			return true
 		}
 	}
 	// Pair only within a KV head and keep enough pairs to fill the worker budget.
 	if geo.rep%2 == 0 && geo.heads/2 >= workers {
-		mhaApplyNEONPairs(q, k, v, out, geo)
+		if geo.sk < mhaFourHeadMinKeys {
+			mhaApplyNEONPairsWithWork(q, k, v, out, geo, work)
+		} else {
+			work.park()
+			mhaApplyNEONPairs(q, k, v, out, geo)
+		}
 	} else {
+		work.park()
 		mhaApplyVector(q, k, v, out, geo, &mhaF32NEON, simd.ExpSumF64)
 	}
 	return true

@@ -97,6 +97,9 @@ void q8k_unpack(int q6, const uint8_t *packed, uint8_t *raw, int n, int blocks);
 void q8k_matvec(int six, const uint8_t *weights, const q8k_activation *x,
                 float *dst, int tiles, int blocks);
 typedef struct q8k_team q8k_team;
+typedef void (*q8k_row_runner)(uintptr_t, int, int);
+int q8k_team_run_rows(q8k_team *team, q8k_row_runner run, uintptr_t handle,
+                      int rows, int limit);
 #ifdef GOAI_Q8K_FFN
 int q8k_swiglu(float *gate, const float *up, int n);
 int q8k_team_run_ffn(q8k_team *team, const q8k_activation *x,

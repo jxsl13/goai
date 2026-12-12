@@ -4,6 +4,7 @@ package cpuq8k
 
 import (
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/backend/cpu"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -25,8 +26,7 @@ func (p provider) NewAppendOnlyAttention(dtype tensor.Dtype) (backend.Kernel, bo
 		return nil, false
 	}
 	return func(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs) ([]*tensor.Tensor, error) {
-		p.parkForAttention(in, attrs)
-		return kernel(ctx.WithBackend(p.cpu), in, attrs)
+		return kernel(p.appendAttentionContext(ctx, in, attrs), in, attrs)
 	}, true
 }
 
@@ -43,9 +43,24 @@ func (p provider) NewAppendOnlyAttentionInto(dtype tensor.Dtype) (backend.IntoKe
 		return nil, false
 	}
 	return func(ctx *backend.Context, in, out []*tensor.Tensor, attrs backend.Attrs) error {
-		p.parkForAttention(in, attrs)
-		return kernel(ctx.WithBackend(p.cpu), in, out, attrs)
+		return kernel(p.appendAttentionContext(ctx, in, attrs), in, out, attrs)
 	}, true
+}
+
+func (p provider) appendAttentionContext(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs) *backend.Context {
+	// The native team can serve the CPU attention kernel directly. That
+	// kernel parks the team if the current row needs the ordinary Go path.
+	if _, ok := p.cpu.(*cpu.Backend); ok && shouldParkForAttention(in, attrs) {
+		if native, ok := ctx.Backend.(*groupedProvider); ok && native.pool == p.pool {
+			if _, ok := any(native).(interface {
+				RunAppendAttentionRows(int, func(int, int)) bool
+			}); ok {
+				return ctx
+			}
+		}
+	}
+	p.parkForAttention(in, attrs)
+	return ctx.WithBackend(p.cpu)
 }
 
 // BeforeRoutedKernel yields the projection cores when an explicit CPU
