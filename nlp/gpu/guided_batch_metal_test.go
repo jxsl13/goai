@@ -183,15 +183,27 @@ func (d *gatedGuideProbe) Logits(seqs []gpudecode.BatchSequence, tokens []int32)
 	return out, nil
 }
 
+type testedSamplingPolicy int
+
+const (
+	testTopP testedSamplingPolicy = iota
+	testCombinedFilters
+	testUnsupportedPenalty
+)
+
 func TestMetalSchedulerMixedTopPStaysResident(t *testing.T) {
-	testMetalSchedulerMixedSampling(t, false)
+	testMetalSchedulerMixedSampling(t, testTopP)
 }
 
-func TestMetalSchedulerMixedTopKDownloadsOnlyUnsupportedRows(t *testing.T) {
-	testMetalSchedulerMixedSampling(t, true)
+func TestMetalSchedulerMixedFiltersStayResident(t *testing.T) {
+	testMetalSchedulerMixedSampling(t, testCombinedFilters)
 }
 
-func testMetalSchedulerMixedSampling(t *testing.T, topK bool) {
+func TestMetalSchedulerMixedPenaltyDownloadsOnlyUnsupportedRows(t *testing.T) {
+	testMetalSchedulerMixedSampling(t, testUnsupportedPenalty)
+}
+
+func testMetalSchedulerMixedSampling(t *testing.T, policy testedSamplingPolicy) {
 	t.Helper()
 	if !metal.Available() {
 		t.Skip("requires Metal")
@@ -231,10 +243,14 @@ func testMetalSchedulerMixedSampling(t *testing.T, topK bool) {
 		t.Fatal(err)
 	}
 	newSampler := func(i int) *nlp.Sampler {
-		if topK {
-			return nlp.NewSampler(uint64(i), nlp.WithTemperature(0.8), nlp.WithTopK(12))
+		switch policy {
+		case testCombinedFilters:
+			return nlp.NewSampler(uint64(i), nlp.WithTemperature(0.8), nlp.WithTopK(12), nlp.WithTopP(0.9), nlp.WithMinP(0.13))
+		case testUnsupportedPenalty:
+			return nlp.NewSampler(uint64(i), nlp.WithTemperature(0.8), nlp.WithTopP(0.9), nlp.WithFrequencyPenalty(0.2))
+		default:
+			return nlp.NewSampler(uint64(i), nlp.WithTemperature(0.8), nlp.WithTopP(0.9))
 		}
-		return nlp.NewSampler(uint64(i), nlp.WithTemperature(0.8), nlp.WithTopP(0.9))
 	}
 	top := 3
 	var wg sync.WaitGroup
@@ -290,7 +306,7 @@ func testMetalSchedulerMixedSampling(t *testing.T, topK bool) {
 					for j, v := range row {
 						logits[j] = float64(v)
 					}
-					wantToken = ref.Sample(logits)
+					wantToken = ref.SampleWithHistory(logits, append([]int{1}, out...))
 				}
 				if token.ID != wantToken {
 					fail <- fmt.Errorf("row %d step %d sampled %d, want seeded reference %d", i, len(out), token.ID, wantToken)
@@ -325,8 +341,8 @@ func testMetalSchedulerMixedSampling(t *testing.T, topK bool) {
 		t.Fatalf("batch reached %d slots, want %d", probe.peak, slots)
 	}
 	full, partial := probe.downloads.Load(), probe.rowDownloads.Load()
-	if full != 0 || !topK && partial != 0 || topK && (partial < slots/3 || partial > 4*(slots/3)) {
-		t.Fatalf("downloaded %d full logits batches and %d rows (top-k fallback %t)", full, partial, topK)
+	if full != 0 || policy != testUnsupportedPenalty && partial != 0 || policy == testUnsupportedPenalty && (partial < slots/3 || partial > 4*(slots/3)) {
+		t.Fatalf("sampling policy %d downloaded %d full logits batches and %d rows", policy, full, partial)
 	}
 }
 

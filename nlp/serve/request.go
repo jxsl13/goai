@@ -210,6 +210,12 @@ func parseStops(raw json.RawMessage) ([]string, error) {
 
 func makeSampler(req completionRequest) (nlp.TokenSampler, error) {
 	var opts []nlp.SamplerOption
+	if req.TopK != nil {
+		if *req.TopK < 0 {
+			return nil, fmt.Errorf("top_k must be nonnegative")
+		}
+		opts = append(opts, nlp.WithTopK(*req.TopK))
+	}
 	for _, f := range []struct {
 		name      string
 		value     *float64
@@ -218,6 +224,7 @@ func makeSampler(req completionRequest) (nlp.TokenSampler, error) {
 	}{
 		{"temperature", req.Temperature, 0, 2, nlp.WithTemperature},
 		{"top_p", req.TopP, 0, 1, nlp.WithTopP},
+		{"min_p", req.MinP, 0, 1, nlp.WithMinP},
 		{"frequency_penalty", req.FrequencyPenalty, -2, 2, nlp.WithFrequencyPenalty},
 		{"presence_penalty", req.PresencePenalty, -2, 2, nlp.WithPresencePenalty},
 	} {

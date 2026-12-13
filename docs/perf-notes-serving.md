@@ -166,3 +166,23 @@ The 64-slot native fixture compares generated token IDs and logprobs with the fl
 On the M2 Pro, replaying 64 captured Qwen3.5-9B Q4_K_M rows with 248,320 logits per row at temperature 0.8 and top-p 0.9 took about 245 ms with the full download and host sampler. The Metal path took about 17.5 ms, including one ambiguous row sampled on the host. All 64 seeded token IDs matched. These are medians of two alternating runs per path after warmup for the sampling step.
 
 With the same Qwen checkpoint and 64 active slots, guided decoding measured 5.04 ms/token against 4.98 ms/token unguided, a 1.2% difference. Both paths produced identical token IDs across 24 timed decode steps per slot. The accepting regex holds vocabulary eligibility constant so the comparison isolates the guide and mask-processing cost. Reproduce with `GOAI_TEST_QWEN35_GUIDED_SPEED=/path/to/model.gguf go test -tags metal ./nlp/gpu -run '^TestMetalGuidedDecodeSpeed$' -count=1 -v`.
+
+### Combined sampling filters on Metal
+
+The Metal sampler applies top-k, top-p and min-p in the same order as the float64 sampler. Top-k counts logits and retains ties. Top-p uses the probability mass of the logits that remain after top-k. Min-p checks the remaining weights relative to the peak. The HTTP server accepts these controls as `top_k`, `top_p`, and `min_p`.
+
+An alternating replay on the same M2 Pro used the captured 64-row Qwen3.5-9B tensor with 248,320 logits per row. The rows rotated between pure top-p, pure top-k, pure min-p, and combined top-k, top-p and min-p. Median sampling time fell from 100.7 ms with the full download and host sampler to 17.9 ms with Metal. All 64 seeded token IDs matched. One ambiguous row used the float64 reference. The mixed native scheduler fixture also matched token IDs and logprobs with zero full-batch or row downloads. A frequency-penalty fixture downloaded only the rows using that policy.
+
+### Mixed sampling served over HTTP
+
+On the M2 Pro, the benchmark sent 64 requests using the `mixed-samplers` workload. Each request carried a 128-token prompt and a 96-token output budget. Requests alternated JSON guidance, greedy sampling, and seeded top-p at temperature 0.8. Each server used a 1,024-token context per sequence and the same Poisson trace with 32 arrivals per second. GoAI used Go 1.27.5 with baseline `9c5674eea` and device top-p commit `f28580d67`. Both ran the same Qwen3.5-9B-Q4_K_M GGUF as llama.cpp b13171. vLLM-Metal 0.35.0.dev20261213145211 used the corresponding MLX 4-bit checkpoint.
+
+| Engine | Output tok/s | p99 ITL ms | p99 E2E s | Peak RSS MiB |
+| --- | ---: | ---: | ---: | ---: |
+| GoAI before device top-p | 57.3 | 616 | 59.7 | 9166 |
+| GoAI with device top-p | 63.3 | 533 | 53.9 | 9655 |
+| llama.cpp | 59.5 | 6752 | 58.1 | 14603 |
+| vLLM-Metal with 2 GiB KV | 43.3 | 2384 | 76.1 | 10122 |
+| vLLM-Metal with 6 GiB KV | 45.2 | 7264 | 73.6 | 13673 |
+
+Each row reports one run with 64 successful requests. The first vLLM-Metal run reached its 2 GiB KV cache limit. A separate rerun with 6 GiB reached 64 active requests with KV capacity to spare. Reproduce using the matching serving manifest, with speculation disabled for GoAI, and `serve_compare.py --workloads mixed-samplers --concurrency 64 --requests 64 --rate 32 --context 1024 --repeats 1 --seed 1867`.

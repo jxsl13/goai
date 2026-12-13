@@ -47,30 +47,30 @@ func (s *BatchScheduler) reserve(r *scheduledBatchRequest) gpudecode.BatchSequen
 }
 
 type batchIteration struct {
-	ready, prefill  []*scheduledBatchRequest
-	seqs            []gpudecode.BatchSequence
-	groups          [][]int32
-	tokens          []int32
-	host            []float32
-	samplerLogits   []float64
-	guides          []deviceGuidedSampler
-	masks           [][]uint32
-	maskWords       []uint32
-	maskedIDs       []int32
-	scoreCounts     []int32
-	scoreIDs        []int32
-	scoreValues     []float32
-	scoreStride     int
-	nucleusDraws    []gpudecode.NucleusDraw
-	nucleusResults  []gpudecode.NucleusResult
-	nucleusSamplers []*nlp.Sampler
-	hostRows        []int
-	samplingRows    []batchSamplingRow
-	metrics         BatchMetrics
-	nextPrefill     int
-	tokenBudget     int
-	lookupWindows   [][]int
-	nextLookup      int
+	ready, prefill []*scheduledBatchRequest
+	seqs           []gpudecode.BatchSequence
+	groups         [][]int32
+	tokens         []int32
+	host           []float32
+	samplerLogits  []float64
+	guides         []deviceGuidedSampler
+	masks          [][]uint32
+	maskWords      []uint32
+	maskedIDs      []int32
+	scoreCounts    []int32
+	scoreIDs       []int32
+	scoreValues    []float32
+	scoreStride    int
+	sampleDraws    []gpudecode.MaskedSampleDraw
+	sampleResults  []gpudecode.MaskedSampleResult
+	sampleSamplers []*nlp.Sampler
+	hostRows       []int
+	samplingRows   []batchSamplingRow
+	metrics        BatchMetrics
+	nextPrefill    int
+	tokenBudget    int
+	lookupWindows  [][]int
+	nextLookup     int
 }
 
 func (s *BatchScheduler) run() {

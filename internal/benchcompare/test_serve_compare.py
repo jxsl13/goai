@@ -6,7 +6,8 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
-from serve_compare import Sample, arrivals, chat, events, load_manifest, markdown, percentile, run_trace, summarize
+from serve_compare import Sample, arrivals, chat, events, load_manifest, markdown, percentile, run_job, run_trace, summarize
+from serve_workload import Workloads
 
 
 def event(data):
@@ -45,6 +46,27 @@ class ServeCompareTest(unittest.TestCase):
         self.assertEqual(len(samples), 4)
         self.assertGreater(elapsed, 0)
         self.assertEqual(peak, 2)
+
+    def test_mixed_samplers_send_per_job_options(self):
+        workload = Workloads.__new__(Workloads)
+        workload.sized = lambda _, question: [{"role": "user", "content": question}]
+        jobs = workload.jobs("mixed-samplers", 6)
+        self.assertEqual([job.structured for job in jobs], [True, False, False, True, False, False])
+        self.assertEqual([job.options.get("seed") for job in jobs], [None, None, 1866, None, None, 1869])
+
+        payloads = []
+        def capture(req, timeout):
+            payloads.append(json.loads(req.data))
+            return io.BytesIO(b"data: [DONE]\n\n")
+
+        with patch("serve_compare.urlopen", side_effect=capture):
+            engine = {"model": "qwen35", "request_options": {"top_p": 1, "speculative": False}}
+            for job in jobs[:3]:
+                run_job("http://mock/v1", engine, job, 5, 0)
+        self.assertEqual([x["temperature"] for x in payloads], [0, 0, 0.8])
+        self.assertEqual([x["top_p"] for x in payloads], [1, 1, 0.9])
+        self.assertEqual(payloads[2]["seed"], 1866)
+        self.assertEqual(payloads[0]["response_format"], {"type": "json_object"})
 
     def test_sse_multiple_data_lines_and_comments(self):
         body = io.BytesIO(b": ping\r\n\r\ndata: {\r\ndata: }\r\n\r\ndata: [DONE]\n")

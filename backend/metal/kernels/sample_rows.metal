@@ -8,7 +8,8 @@ struct Row {
     float inv_temperature;
     float top_p;
     float uniform;
-    uint row;
+    uint row, top_k;
+    float min_p;
 };
 
 struct Result {
@@ -16,7 +17,8 @@ struct Result {
     float logit;
     float peak;
     uint padding;
-    ulong weight_total, cutoff_before, cutoff_through, draw_before, draw_through;
+    ulong weight_total, cutoff_before, cutoff_through, draw_before, draw_through, kept;
+    float min_p_discarded, min_p_kept;
 };
 
 struct Split {
@@ -114,7 +116,40 @@ static Split split_reduce(Split local, uint lane, uint group, threadgroup Split 
     return out;
 }
 
-kernel void sample_nucleus_rows(
+static uint find_cutoff(device const float *values, device const ulong *weights, uint width,
+                        uint lower, uint upper, ulong remaining, bool by_count,
+                        uint tid, uint lane, uint group, threadgroup Split *splits) {
+    while (lower < upper) {
+        uint middle = lower + ((upper - lower) >> 1) + 1;
+        Split local = {UINT_MAX, 0, UINT_MAX, 0, 0};
+        for (uint i = tid; i < width; i += lanes) {
+            uint k = key(values[i]);
+            if (k < lower || k > upper || weights[i] == 0) continue;
+            if (k >= middle) {
+                local.upper_min = min(local.upper_min, k);
+                local.upper_max = max(local.upper_max, k);
+                local.upper_mass += by_count ? 1 : weights[i];
+            } else {
+                local.lower_min = min(local.lower_min, k);
+                local.lower_max = max(local.lower_max, k);
+            }
+        }
+        Split split = split_reduce(local, lane, group, splits);
+        if (split.lower_min == UINT_MAX ||
+                (split.upper_min != UINT_MAX && remaining <= split.upper_mass)) {
+            lower = split.upper_min;
+            upper = split.upper_max;
+        } else {
+            remaining -= split.upper_mass;
+            lower = split.lower_min;
+            upper = split.lower_max;
+        }
+    }
+
+    return lower;
+}
+
+kernel void sample_masked_rows(
     device const float *logits [[buffer(0)]],
     device const uint *masks [[buffer(1)]],
     device const Row *rows [[buffer(2)]],
@@ -144,7 +179,7 @@ kernel void sample_nucleus_rows(
     }
     float peak = row_max(local_peak, lane, group, peaks);
     if (!isfinite(peak)) {
-        if (tid == 0) results[draw] = Result{-1, 0, peak, 0, 0, 0, 0, 0, 0};
+        if (tid == 0) results[draw] = Result{-1, 0, peak, 0, 0, 0, 0, 0, 0, 0, 0, 0};
         return;
     }
 
@@ -162,45 +197,52 @@ kernel void sample_nucleus_rows(
     threadgroup_barrier(mem_flags::mem_device);
     Split domain = split_reduce(limits, lane, group, splits);
     uint lower = domain.lower_min, upper = domain.lower_max;
-    ulong remaining = probability_mass(domain.upper_mass, params.top_p);
-    while (lower < upper) {
-        uint middle = lower + ((upper - lower) >> 1) + 1;
-        Split local = {UINT_MAX, 0, UINT_MAX, 0, 0};
+    ulong domain_mass = domain.upper_mass;
+    if (params.top_k != 0 && params.top_k < width) {
+        lower = find_cutoff(values, weights, width, lower, upper, params.top_k, true, tid, lane, group, splits);
+        ulong row_mass = 0;
         for (uint i = tid; i < width; i += lanes) {
-            uint k = key(values[i]);
-            if (k < lower || k > upper || weights[i] == 0) continue;
-            if (k >= middle) {
-                local.upper_min = min(local.upper_min, k);
-                local.upper_max = max(local.upper_max, k);
-                local.upper_mass += weights[i];
-            } else {
-                local.lower_min = min(local.lower_min, k);
-                local.lower_max = max(local.lower_max, k);
-            }
+            if (key(values[i]) >= lower) row_mass += weights[i];
         }
-        Split split = split_reduce(local, lane, group, splits);
-        if (split.lower_min == UINT_MAX ||
-                (split.upper_min != UINT_MAX && remaining <= split.upper_mass)) {
-            lower = split.upper_min;
-            upper = split.upper_max;
-        } else {
-            remaining -= split.upper_mass;
-            lower = split.lower_min;
-            upper = split.lower_max;
-        }
+        domain_mass = row_sum(row_mass, lane, group, reductions);
     }
+    bool has_top_p = params.top_p > 0.0f && params.top_p < 1.0f;
+    if (has_top_p) {
+        lower = find_cutoff(values, weights, width, lower, upper, probability_mass(domain_mass, params.top_p),
+                            false, tid, lane, group, splits);
+    }
+    ulong min_weight = probability_mass(1ul << 40, params.min_p);
 
     // Contiguous chunks preserve token-ID order in the categorical draw.
     uint span = (width + lanes - 1) / lanes;
     uint start = min(tid * span, width), end = min(start + span, width);
-    ulong chunk = 0, above_cutoff = 0;
+    ulong chunk = 0, above_cutoff = 0, at_cutoff = 0;
+    float discarded = 0, least_kept = INFINITY;
     for (uint i = start; i < end; i++) {
         uint k = key(values[i]);
-        if (k >= lower) chunk += weights[i];
-        if (k > lower) above_cutoff += weights[i];
+        if (k < lower) continue;
+        ulong weight = weights[i];
+        if (has_top_p) {
+            at_cutoff += weight;
+            if (k > lower) above_cutoff += weight;
+        }
+        if (weight >= min_weight) {
+            chunk += weight;
+            if (min_weight > 0 && weight > 0) least_kept = min(least_kept, float(weight));
+        } else {
+            discarded = max(discarded, float(weight));
+        }
     }
-    ulong before_cutoff = row_sum(above_cutoff, lane, group, reductions);
+    ulong before_cutoff = 0, through_cutoff = 0;
+    if (has_top_p) {
+        before_cutoff = row_sum(above_cutoff, lane, group, reductions);
+        through_cutoff = row_sum(at_cutoff, lane, group, reductions);
+    }
     ulong total = row_sum(chunk, lane, group, reductions);
+    if (params.min_p > 0.0f) {
+        discarded = row_max(discarded, lane, group, peaks);
+        least_kept = -row_max(-least_kept, lane, group, peaks);
+    }
     reductions[tid] = chunk;
     threadgroup_barrier(mem_flags::mem_threadgroup);
     threadgroup uint selected;
@@ -227,12 +269,13 @@ kernel void sample_nucleus_rows(
     int which = -1;
     ulong prefix = 0, before = 0;
     for (uint i = start; i < end; i++) {
-        if (key(values[i]) < lower || weights[i] == 0) continue;
+        if (key(values[i]) < lower || weights[i] == 0 || weights[i] < min_weight) continue;
         which = int(i);
         before = prefix;
         prefix += weights[i];
         if (prefix >= within) break;
     }
     results[draw] = Result{which, which < 0 ? -INFINITY : values[which], peak, 0,
-                          domain.upper_mass, before_cutoff, total, before_lane + before, before_lane + prefix};
+                          domain_mass, before_cutoff, through_cutoff, before_lane + before, before_lane + prefix, total,
+                          discarded, least_kept};
 }

@@ -78,8 +78,8 @@ def response_error(exc):
 
 def chat(url, model, messages, output, structured, options, timeout, due, clock=time.monotonic):
     payload = {
-        **options, "model": model, "messages": messages, "max_tokens": output,
-        "temperature": 0, "stream": True, "stream_options": {"include_usage": True},
+        "temperature": 0, **options, "model": model, "messages": messages,
+        "max_tokens": output, "stream": True, "stream_options": {"include_usage": True},
     }
     if structured:
         payload["response_format"] = {"type": "json_object"}
@@ -143,7 +143,7 @@ def run_job(url, engine, job: Job, timeout, due):
         if turn:
             due = time.monotonic()
         sample, content = chat(url, engine["model"], messages, output, job.structured,
-                               engine.get("request_options", {}), timeout, due)
+                               engine.get("request_options", {}) | job.options, timeout, due)
         samples.append(sample)
         if sample.error or turn + 1 == len(job.outputs):
             break

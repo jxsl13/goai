@@ -45,6 +45,13 @@ to measure a longer shared prefix. Input lengths are calibrated using the
 local chat template. Actual input and output token counts come from each
 engine's streamed usage events.
 
+The `mixed-samplers` workload uses 128-token prompts and a 96-token output
+budget. It alternates JSON-guided requests, greedy requests, and seeded requests
+at temperature 0.8 and top-p 0.9. Choose this workload with `--concurrency 64
+--requests 64 --rate 32 --context 1024` to reproduce the 64-slot sampling burst.
+Set `speculative` to `false` in the GoAI manifest's request options to measure
+the sampler without speculative decoding.
+
 The run writes JSON samples, a Markdown table, and per-server logs. ITL measures
 the time between SSE content events. One event can contain multiple tokens.
 TPOT uses the reported completion token count. Peak RSS is sampled for the
