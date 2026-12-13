@@ -4931,16 +4931,18 @@ static id<MTLLibrary> gated_delta_library(const char *source, size_t sourceLen) 
     return library;
 }
 
-static id<MTLComputePipelineState> gated_delta_pipeline(const char *source, size_t sourceLen, bool saveFirst) {
-    static dispatch_once_t pipelineOnce[2];
-    static id<MTLComputePipelineState> pipelines[2];
-    dispatch_once(&pipelineOnce[saveFirst], ^{
+static id<MTLComputePipelineState> gated_delta_pipeline(const char *source, size_t sourceLen, bool saveFirst, bool independent) {
+    static dispatch_once_t pipelineOnce[3];
+    static id<MTLComputePipelineState> pipelines[3];
+    unsigned slot = independent ? 2 : saveFirst;
+    dispatch_once(&pipelineOnce[slot], ^{
         MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
         [values setConstantValue:&saveFirst type:MTLDataTypeBool atIndex:0];
+        [values setConstantValue:&independent type:MTLDataTypeBool atIndex:1];
         id<MTLFunction> fn = [gated_delta_library(source, sourceLen) newFunctionWithName:@"gated_delta128" constantValues:values error:NULL];
-        if (fn) pipelines[saveFirst] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+        if (fn) pipelines[slot] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
-    return pipelines[saveFirst];
+    return pipelines[slot];
 }
 
 // A host step uses the same four lanes and eight float4 accumulations per
@@ -5126,18 +5128,23 @@ void mtl_host_gated_delta_pair(void *first, void *second, const float *query, co
 }
 
 int mtl_gated_delta_available(const char *source, size_t sourceLen) {
-    id<MTLComputePipelineState> p = gated_delta_pipeline(source, sourceLen, false);
+    id<MTLComputePipelineState> p = gated_delta_pipeline(source, sourceLen, false, false);
     return p && p.threadExecutionWidth >= 4 && p.maxTotalThreadsPerThreadgroup >= 64;
 }
 
 int mtl_recorder_gated_delta_prepare(void *rec, const char *source, size_t sourceLen, void **buffers,
-                                    int tokens, int keyHeads, int valueHeads, int taps, int qkvStride, int barrierBefore) {
-    static dispatch_once_t once;
-    static id<MTLComputePipelineState> prepare;
-    dispatch_once(&once, ^{
-        id<MTLFunction> fn = [gated_delta_library(source, sourceLen) newFunctionWithName:@"gated_delta_prepare128"];
-        if (fn) prepare = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+                                    int tokens, int keyHeads, int valueHeads, int taps, int qkvStride, const uint32_t *states, int barrierBefore) {
+    bool independent = states != NULL;
+    static dispatch_once_t once[2];
+    static id<MTLComputePipelineState> pipelines[2];
+    dispatch_once(&once[independent], ^{
+        MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
+        [values setConstantValue:&independent type:MTLDataTypeBool atIndex:1];
+        id<MTLFunction> fn = [gated_delta_library(source, sourceLen) newFunctionWithName:@"gated_delta_prepare128"
+                                                                     constantValues:values error:NULL];
+        if (fn) pipelines[independent] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
+    id<MTLComputePipelineState> prepare = pipelines[independent];
     if (prepare.threadExecutionWidth != 32 || prepare.maxTotalThreadsPerThreadgroup < 32) return -6;
     if (barrierBefore) recorder_memory_barrier(rec);
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"gated_delta128.prepare");
@@ -5146,6 +5153,7 @@ int mtl_recorder_gated_delta_prepare(void *rec, const char *source, size_t sourc
     for (NSUInteger i = 0; i < 11; i++) [enc setBuffer:(__bridge id<MTLBuffer>)buffers[i] offset:0 atIndex:i];
     uint32_t shape[] = {(uint32_t)keyHeads, (uint32_t)valueHeads, (uint32_t)taps, (uint32_t)qkvStride};
     [enc setBytes:shape length:sizeof(shape) atIndex:11];
+    if (states) [enc setBytes:states length:2 * (size_t)tokens * sizeof(uint32_t) atIndex:12];
     [enc dispatchThreadgroups:MTLSizeMake(2 * keyHeads + valueHeads + 1, tokens, 1)
         threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
     recorder_end_compute_encoder(rec, enc);
@@ -5188,8 +5196,8 @@ int mtl_recorder_gated_delta_output(void *rec, const char *source, size_t source
 int mtl_recorder_gated_delta(void *rec, const char *source, size_t sourceLen,
                              void *q, void *k, void *v, void *decay, void *beta,
                              void *parent, void *first, void *next, void *out,
-                             int start, int tokens, int keyHeads, int valueHeads, int barrierBefore) {
-    id<MTLComputePipelineState> pipeline = gated_delta_pipeline(source, sourceLen, first != NULL);
+                             int start, int tokens, int keyHeads, int valueHeads, const uint32_t *states, int barrierBefore) {
+    id<MTLComputePipelineState> pipeline = gated_delta_pipeline(source, sourceLen, first != NULL, states != NULL);
     if (!pipeline || pipeline.threadExecutionWidth < 4 || pipeline.maxTotalThreadsPerThreadgroup < 64) return -6;
     if (barrierBefore) recorder_memory_barrier(rec);
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, first ? @"gated_delta128.pair" : @"gated_delta128");
@@ -5208,7 +5216,8 @@ int mtl_recorder_gated_delta(void *rec, const char *source, size_t sourceLen,
     [enc setBytes:shape length:sizeof(shape) atIndex:7];
     [enc setBuffer:(__bridge id<MTLBuffer>)next offset:0 atIndex:8];
     [enc setBuffer:(__bridge id<MTLBuffer>)(first ?: next) offset:0 atIndex:9];
-    [enc dispatchThreads:MTLSizeMake((NSUInteger)valueHeads * 128 * 4, 1, 1)
+    if (states) [enc setBytes:states length:2 * (size_t)tokens * sizeof(uint32_t) atIndex:10];
+    [enc dispatchThreads:MTLSizeMake((NSUInteger)valueHeads * 128 * 4, states ? tokens : 1, 1)
         threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
     recorder_end_compute_encoder(rec, enc);
     return 0;
@@ -11381,14 +11390,14 @@ static id<MTLComputePipelineState> batched_half_attention_pipeline(int dk) {
 }
 
 int mtl_recorder_dense_batch_attn(void *rec, void *q, void *k, void *v, void *inv, void *kc, void *vc, void *out,
-    const uint32_t *states, int rows, int maxKeys, int heads, int kvHeads, int dk,
+    const uint32_t *states, int rows, int maxKeys, int heads, int kvHeads, int dk, int rotaryDim,
     int qStride, int kStride, int vStride, int kOffset, int vOffset, float posDiv, float scale, int interleaved, int barrierBefore) {
     id<MTLComputePipelineState> attention = batched_half_attention_pipeline(dk);
     if (!attention || !batchedHalfAppend || batchedHalfAppend.maxTotalThreadsPerThreadgroup < 128) return -5;
     if (barrierBefore) recorder_memory_barrier(rec);
     const size_t stateBytes = 2 * (size_t)rows * sizeof(uint32_t);
-    struct { uint32_t qStride, kStride, vStride, kOffset, vOffset, heads, kvHeads, dk; float posDiv; uint32_t interleaved; }
-        rotary = {qStride, kStride, vStride, kOffset, vOffset, heads, kvHeads, dk, posDiv, interleaved};
+    struct { uint32_t qStride, kStride, vStride, kOffset, vOffset, heads, kvHeads, dk, rotaryDim; float posDiv; uint32_t interleaved; }
+        rotary = {qStride, kStride, vStride, kOffset, vOffset, heads, kvHeads, dk, rotaryDim, posDiv, interleaved};
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"mha.batch.f16.rope_append");
     [enc setComputePipelineState:batchedHalfAppend];
     [enc setBuffer:(__bridge id<MTLBuffer>)q offset:0 atIndex:0];

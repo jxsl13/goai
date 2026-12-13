@@ -158,6 +158,13 @@ func NewQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit int, opts
 	if cfg.prefixSlots < 0 {
 		return nil, fmt.Errorf("nlp/gpu: Qwen3.5 prefix cache size must be nonnegative, got %d", cfg.prefixSlots)
 	}
+	return newQuantQwen35MetalFromGGUF(raw, contextLimit, 1, cfg)
+}
+
+func newQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, slots int, cfg qwen35MetalConfig) (*Decoder, error) {
+	if raw == nil || raw.RawFile == nil {
+		return nil, fmt.Errorf("nlp/gpu: nil Qwen3.5 GGUF")
+	}
 	dev, err := metalFactory()
 	if err != nil {
 		return nil, err
@@ -177,7 +184,7 @@ func NewQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit int, opts
 	if memory, ok := dev.(backend.MemoryProber); ok {
 		budget, known = memory.AvailableMemory()
 	}
-	ctx, err := qwen35ContextLimit(raw, model.Config, contextLimit, cfg.kvStorage, budget, known)
+	ctx, err := qwen35ContextLimit(raw, model.Config, contextLimit, slots, cfg.kvStorage, budget, known)
 	if err != nil {
 		return nil, err
 	}
@@ -188,11 +195,21 @@ func NewQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit int, opts
 		}
 	}
 	pooled := dev.NewDecodeRecorderPool()
-	acquire := func(concurrent bool) (recorder, error) { return uncachedMetalRecorder(pooled(concurrent)) }
+	acquire := func(concurrent bool) (recorder, error) {
+		r, err := uncachedMetalRecorder(pooled(concurrent))
+		if err == nil && slots >= 64 {
+			if cache, ok := r.(interface{ EnableBatchWeightCache() }); ok {
+				cache.EnableBatchWeightCache()
+			}
+		}
+		return r, err
+	}
 	ops := metalOpsWithPool(dev, acquire)
 	// Single-token decode can overlap sibling projections within the existing
 	// barriers. Prefill keeps the serial recorder for its GEMM scratch buffers.
-	ops.newDecodeRecorder = func() (recorder, error) { return acquire(true) }
+	if slots == 1 {
+		ops.newDecodeRecorder = func() (recorder, error) { return acquire(true) }
+	}
 	ops.newProfilingRecorder = func(maxEvents int, dst *backend.RecorderProfile) (recorder, error) {
 		return uncachedMetalRecorder(dev.NewDecodeProfilingRecorder(maxEvents, dst))
 	}
@@ -212,7 +229,7 @@ func NewQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit int, opts
 	if err := setMetalKVStorage(&ops, dev, cfg.kvStorage); err != nil {
 		return nil, err
 	}
-	d, err := newQwen35Decoder(model, ctx, ops)
+	d, err := newQwen35Decoder(model, ctx, slots, ops)
 	if err != nil {
 		return nil, err
 	}
@@ -227,7 +244,7 @@ func NewQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit int, opts
 
 const qwen35DefaultContext = 8192
 
-func qwen35ContextLimit(raw *gguf.RawFileHandle, cfg nlp.Qwen35Config, limit int, storage kvStorage, budget int64, known bool) (int, error) {
+func qwen35ContextLimit(raw *gguf.RawFileHandle, cfg nlp.Qwen35Config, limit, slots int, storage kvStorage, budget int64, known bool) (int, error) {
 	declared := 0
 	arch, _ := raw.Metadata["general.architecture"].(string)
 	switch v := raw.Metadata[arch+".context_length"].(type) {
@@ -252,12 +269,16 @@ func qwen35ContextLimit(raw *gguf.RawFileHandle, cfg nlp.Qwen35Config, limit int
 			fixed += int64(len(t.Data))
 		}
 		var kvPerToken int64
+		windows := int64(1)
+		if slots == 1 {
+			windows = 2
+		}
 		for _, recurrent := range cfg.Recurrent {
 			if recurrent {
 				state, heads, keyHeads := int64(cfg.StateDim), int64(cfg.ValueHeads), int64(cfg.KeyHeads)
-				fixed += 4 * (heads*state*state + 2*int64(cfg.ConvKernel-1)*(2*keyHeads+heads)*state)
+				fixed += 4 * int64(slots) * (heads*state*state + windows*int64(cfg.ConvKernel-1)*(2*keyHeads+heads)*state)
 			} else {
-				kvPerToken += 2 * storage.bytesFor(int64(cfg.KVHeads)*int64(cfg.HeadDim))
+				kvPerToken += 2 * int64(slots) * storage.bytesFor(int64(cfg.KVHeads)*int64(cfg.HeadDim))
 			}
 		}
 		if budget < fixed {
@@ -275,7 +296,7 @@ func qwen35ContextLimit(raw *gguf.RawFileHandle, cfg nlp.Qwen35Config, limit int
 	return limit, nil
 }
 
-func newQwen35Decoder(m *nlp.QuantQwen35, ctx int, ops backendOps) (*Decoder, error) {
+func newQwen35Decoder(m *nlp.QuantQwen35, ctx, slots int, ops backendOps) (*Decoder, error) {
 	c := m.Config
 	if c.StateDim != 128 {
 		return nil, fmt.Errorf("nlp/gpu(%s): qwen35 needs 128-wide delta heads, got %d", ops.name, c.StateDim)
@@ -285,6 +306,9 @@ func newQwen35Decoder(m *nlp.QuantQwen35, ctx int, ops backendOps) (*Decoder, er
 	}
 	if ops.uploadQWeight == nil {
 		return nil, fmt.Errorf("nlp/gpu(%s): backend has no resident quantized upload", ops.name)
+	}
+	if ctx > math.MaxInt32/slots/c.KVHeads/c.HeadDim || c.ValueHeads > math.MaxInt32/slots/c.StateDim/c.StateDim {
+		return nil, fmt.Errorf("nlp/gpu(%s): Qwen3.5 batch state exceeds buffer indexing", ops.name)
 	}
 	lc := nlp.LlamaConfig{
 		Vocab: c.Vocab, Ctx: ctx, Dim: c.Dim, Heads: c.Heads, KVHeads: c.KVHeads,
@@ -307,6 +331,21 @@ func newQwen35Decoder(m *nlp.QuantQwen35, ctx int, ops backendOps) (*Decoder, er
 
 	mk := d.mkBuf(&err)
 	mkCache := d.mkKVBuf(mk, &err)
+	zero := func(n int) buffer {
+		if ops.newZeroBuffer == nil {
+			return mk(make([]float32, n)).b
+		}
+		if err != nil {
+			return nil
+		}
+		out, e := ops.newZeroBuffer(n)
+		if e != nil {
+			err = e
+			return nil
+		}
+		d.all = append(d.all, out)
+		return out
+	}
 	qlin := func(w *nn.QuantLinear) linear {
 		if err != nil {
 			return quantLinear{}
@@ -363,7 +402,7 @@ func newQwen35Decoder(m *nlp.QuantQwen35, ctx int, ops backendOps) (*Decoder, er
 		if a := layer.Attn; a != nil {
 			gb.wq, gb.wk, gb.wv, gb.wo = qlin(a.Wq), qlin(a.Wk), qlin(a.Wv), qlin(a.Wo)
 			gb.qN, gb.kN, gb.qNEps, gb.kNEps = mk(a.QNorm).b, mk(a.KNorm).b, c.Eps, c.Eps
-			gb.kC, gb.vC = mkCache(d.maxLen*d.kvDim), mkCache(d.maxLen*d.kvDim)
+			gb.kC, gb.vC = mkCache(d.maxLen*d.kvDim*slots), mkCache(d.maxLen*d.kvDim*slots)
 		} else {
 			dn := layer.DeltaNet
 			filters := make([]float32, len(dn.Conv))
@@ -375,7 +414,7 @@ func newQwen35Decoder(m *nlp.QuantQwen35, ctx int, ops backendOps) (*Decoder, er
 			gb.dnet = &deltaNetBlock{
 				out:     qlin(dn.Out),
 				filters: mk(filters).b, timeBias: mk(dn.DtBias).b, rate: mk(dn.A).b, norm: mk(dn.Norm).b,
-				state: mk(make([]float32, c.ValueHeads*c.StateDim*c.StateDim)).b,
+				state: zero(slots * c.ValueHeads * c.StateDim * c.StateDim),
 			}
 			if dn.QKVGate != nil {
 				gb.dnet.qkv = qlin(dn.QKVGate)
@@ -391,8 +430,9 @@ func newQwen35Decoder(m *nlp.QuantQwen35, ctx int, ops backendOps) (*Decoder, er
 			} else {
 				gb.dnet.betaAlpha = concat(dn.Beta, dn.Alpha)
 			}
-			for i := range gb.dnet.history {
-				gb.dnet.history[i] = mk(make([]float32, (c.ConvKernel-1)*convDim)).b
+			gb.dnet.history[0] = zero(slots * (c.ConvKernel - 1) * convDim)
+			if slots == 1 {
+				gb.dnet.history[1] = zero((c.ConvKernel - 1) * convDim)
 			}
 		}
 		if err != nil {
@@ -456,13 +496,9 @@ func (d *Decoder) recordQwen35Block(r recorder, features *modelRecorders, s qwen
 	return firstErr(e, d.recordFFNSublayer(r, features.experts, b, ffnRows), recordBarrier(r))
 }
 
-func (d *Decoder) recordQwen35DeltaNet(r recorder, gd gatedDeltaRecorder, s qwen35Scratch, b block, pos, rows int) error {
+func (d *Decoder) recordQwen35DeltaInputs(r recorder, s qwen35Scratch, b block, rows int) (buffer, int, int, int, error) {
 	q, n := d.qwen35, b.dnet
 	convDim := (2*q.keyHeads + q.valueHeads) * 128
-	keep := q.taps - 1 // conv window rows
-	// Window parity follows the position, so a decode step pre-encoded for
-	// pos+rows reads the window this call leaves.
-	read, write := n.history[pos%2], n.history[(pos+rows)%2]
 	z, qkvStride, gateStride, gateOffset := s.z, convDim, q.valueHeads*128, 0
 	var e error
 	var fusedBetaAlpha bool
@@ -471,7 +507,7 @@ func (d *Decoder) recordQwen35DeltaNet(r recorder, gd gatedDeltaRecorder, s qwen
 	if canFuse && quantized && rows == 1 && !d.lnBias && !d.postNorm && !d.parallelTwoNorm {
 		fusedBetaAlpha, e = fused.RMSNormProjection(d.dx.b, b.gAttn, projection.w, d.xn.b, s.betaAlpha, d.eps)
 		if e != nil {
-			return e
+			return nil, 0, 0, 0, e
 		}
 	}
 	if !fusedBetaAlpha {
@@ -488,6 +524,17 @@ func (d *Decoder) recordQwen35DeltaNet(r recorder, gd gatedDeltaRecorder, s qwen
 	if !fusedBetaAlpha {
 		e = firstErr(e, n.betaAlpha.record(r, d.xn.b, s.betaAlpha, rows))
 	}
+	return z, qkvStride, gateStride, gateOffset, e
+}
+
+func (d *Decoder) recordQwen35DeltaNet(r recorder, gd gatedDeltaRecorder, s qwen35Scratch, b block, pos, rows int) error {
+	q, n := d.qwen35, b.dnet
+	convDim := (2*q.keyHeads + q.valueHeads) * 128
+	keep := q.taps - 1 // conv window rows
+	// Window parity follows the position, so a decode step pre-encoded for
+	// pos+rows reads the window this call leaves.
+	read, write := n.history[pos%2], n.history[(pos+rows)%2]
+	z, qkvStride, gateStride, gateOffset, e := d.recordQwen35DeltaInputs(r, s, b, rows)
 	e = firstErr(e,
 		recordBarrier(r),
 		gd.PrepareGatedDelta128(s.qkv, s.betaAlpha, n.filters, read, n.timeBias, n.rate,
@@ -522,7 +569,7 @@ func (d *Decoder) recordQwen35DeltaNet(r recorder, gd gatedDeltaRecorder, s qwen
 	)
 }
 
-func (d *Decoder) recordQwen35Attention(r recorder, features *modelRecorders, s qwen35Scratch, b block, pos, rows int) error {
+func (d *Decoder) recordQwen35AttentionInputs(r recorder, s qwen35Scratch, b block, rows int) error {
 	hd := d.dk
 	e := firstErr(
 		d.recordAttnNorm(r, b, rows),
@@ -544,6 +591,14 @@ func (d *Decoder) recordQwen35Attention(r recorder, features *modelRecorders, s 
 	} else if !used {
 		return fmt.Errorf("nlp/gpu(%s): recorder lacks per-head query/key normalization", d.ops.name)
 	}
+	return nil
+}
+
+func (d *Decoder) recordQwen35Attention(r recorder, features *modelRecorders, s qwen35Scratch, b block, pos, rows int) error {
+	if err := d.recordQwen35AttentionInputs(r, s, b, rows); err != nil {
+		return err
+	}
+
 	// The first prompt chunk attends over its own float32 keys and values
 	// when the head fits the float32 kernels; otherwise, and for later
 	// chunks and decode steps, attention reads the compact cache.

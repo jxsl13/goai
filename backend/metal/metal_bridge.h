@@ -31,7 +31,7 @@ void mtl_set_quant_expand_source(const char *source, size_t length);
 void mtl_set_compact_kv_source(const char *source, size_t length);
 int mtl_q8_kv_available(void);
 int mtl_recorder_dense_batch_attn(void *rec, void *q, void *k, void *v, void *inv, void *kc, void *vc, void *out,
-    const uint32_t *states, int rows, int maxKeys, int heads, int kvHeads, int dk,
+    const uint32_t *states, int rows, int maxKeys, int heads, int kvHeads, int dk, int rotaryDim,
     int qStride, int kStride, int vStride, int kOffset, int vOffset, float posDiv, float scale, int interleaved, int barrierBefore);
 int mtl_recorder_rope_interleaved_qk(void *rec, void *q, void *k, void *inv, int rows, int heads,
     int kvHeads, int dk, int position, float posDiv, int barrierBefore);
@@ -396,14 +396,14 @@ void mtl_host_gated_delta_pair(void *first, void *second, const float *query, co
                                float *out, int key_heads, int value_heads, int groups);
 int mtl_gated_delta_available(const char *source, size_t sourceLen);
 int mtl_recorder_gated_delta_prepare(void *rec, const char *source, size_t sourceLen, void **buffers,
-                                    int tokens, int keyHeads, int valueHeads, int taps, int qkvStride, int barrierBefore);
+                                    int tokens, int keyHeads, int valueHeads, int taps, int qkvStride, const uint32_t *states, int barrierBefore);
 int mtl_recorder_gated_delta_output(void *rec, const char *source, size_t sourceLen,
                                    void *input, void *gate, void *gain, void *out,
                                    int tokens, int heads, int gateStride, int gateOffset, float eps, int silu, int barrierBefore);
 int mtl_recorder_gated_delta(void *rec, const char *source, size_t sourceLen,
                              void *q, void *k, void *v, void *decay, void *beta,
                              void *parent, void *first, void *next, void *out,
-                             int start, int tokens, int keyHeads, int valueHeads, int barrierBefore);
+                             int start, int tokens, int keyHeads, int valueHeads, const uint32_t *states, int barrierBefore);
 int mtl_recorder_qk_head_norm(void *rec, void *q, void *k, void *qGain, void *kGain, int seq,
                               int strideQ, int strideK, int offsetK, int headsQ, int headsK, int dim, float qEps, float kEps,
                               int barrierBefore);

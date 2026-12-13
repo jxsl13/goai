@@ -90,7 +90,9 @@ func NewBatchedMetalFromGGUF(raw *gguf.RawFileHandle, maxSequences, contextLimit
 }
 
 var batchedMetalGGUFDecoders = map[string]func(*gguf.RawFileHandle, int, int) (gpudecode.BatchedLlama, error){
-	"llama": NewBatchedQuantMetalFromGGUF,
+	"llama":     NewBatchedQuantMetalFromGGUF,
+	"qwen35":    NewBatchedQuantMetalFromGGUF,
+	"qwen35moe": NewBatchedQuantMetalFromGGUF,
 }
 
 // NewCUDAFromGGUF selects a quantized CUDA decoder for a Llama-style GGUF.

@@ -13,44 +13,62 @@ import (
 
 type metalBatchAttention interface {
 	RecordBatchedAttentionF16KV(q, k, v, inv, kc, vc, out buffer, states []uint32,
-		heads, kvHeads, dk, qStride, kvStride, kOff, vOff int, posDiv, scale float32, interleaved bool) error
+		heads, kvHeads, dk, rotaryDim, qStride, kvStride, kOff, vOff int, posDiv, scale float32, interleaved bool) error
 }
 
 // batchedMetalDecoder serves independent binary16 KV slots with shared
 // resident weights. It serializes decode and prefill calls.
 type batchedMetalDecoder struct {
-	mu     sync.Mutex
-	model  *Decoder
-	slots  []*metalBatchSequence
-	active []*metalBatchSequence
-	seen   []bool
-	tokens []int
-	states []uint32
+	mu          sync.Mutex
+	model       *Decoder
+	slots       []*metalBatchSequence
+	active      []*metalBatchSequence
+	seen        []bool
+	tokens      []int
+	states      []uint32
+	deltaStates []uint32
 }
 
 var _ gpudecode.BatchedLlamaPrefiller = (*batchedMetalDecoder)(nil)
 
-// NewBatchedQuantMetalFromGGUF serves dense Llama sequences from a single set
-// of mapped Metal weights. Keep raw open until Close. Reserve one KV slot per
-// maxSequences in [1,512], with capacity contextLimit per slot; zero uses the
-// checkpoint's context size. NewSequence returns nil when every slot is live.
+// NewBatchedQuantMetalFromGGUF serves Llama and Qwen3.5 sequences from a
+// single set of mapped Metal weights. Keep raw open until Close. Reserve one
+// slot per sequence in [1,512]. A zero context limit uses the model's default.
+// NewSequence returns nil when every slot is live. A failed Qwen3.5 GPU call
+// invalidates the affected recurrent slots so they can be reserved again.
 // With at least 64 reserved slots, wide projections may retain F16 expansions
 // within the shared Metal weight-cache budget.
 func NewBatchedQuantMetalFromGGUF(raw *gguf.RawFileHandle, maxSequences, contextLimit int) (gpudecode.BatchedLlama, error) {
 	if maxSequences < 1 || maxSequences > 512 {
 		return nil, fmt.Errorf("nlp/gpu: Metal sequence capacity %d outside [1,512]", maxSequences)
 	}
-	d, err := newQuantMetalFromGGUF(raw, contextLimit, maxSequences)
+	if raw == nil || raw.RawFile == nil {
+		return nil, fmt.Errorf("nlp/gpu: nil Metal batch GGUF")
+	}
+	var d *Decoder
+	var err error
+	switch raw.Metadata["general.architecture"] {
+	case "qwen35", "qwen35moe":
+		d, err = newQuantQwen35MetalFromGGUF(raw, contextLimit, maxSequences, qwen35MetalConfig{
+			prefillRows: 1024, kvStorage: kvF16,
+		})
+	default:
+		d, err = newQuantMetalFromGGUF(raw, contextLimit, maxSequences)
+	}
 	if err != nil {
 		return nil, err
 	}
-	if d.kvStorage != kvF16 || !concurrentMetalDecodeEligible(d) || d.v > math.MaxInt32/maxSequences {
+	if d.kvStorage != kvF16 || (d.qwen35 == nil && !concurrentMetalDecodeEligible(d)) || d.v > math.MaxInt32/maxSequences {
 		d.Release()
-		return nil, fmt.Errorf("nlp/gpu: incompatible Llama geometry for batched Metal")
+		return nil, fmt.Errorf("nlp/gpu: incompatible geometry for batched Metal")
 	}
-	return &batchedMetalDecoder{model: d, slots: make([]*metalBatchSequence, maxSequences),
+	batch := &batchedMetalDecoder{model: d, slots: make([]*metalBatchSequence, maxSequences),
 		active: make([]*metalBatchSequence, maxSequences), seen: make([]bool, maxSequences),
-		tokens: make([]int, maxSequences), states: make([]uint32, 2*maxSequences)}, nil
+		tokens: make([]int, maxSequences), states: make([]uint32, 2*maxSequences)}
+	if d.qwen35 != nil {
+		batch.deltaStates = make([]uint32, 2*maxSequences)
+	}
+	return batch, nil
 }
 
 type metalBatchSequence struct {
@@ -124,6 +142,7 @@ func (b *batchedMetalDecoder) Logits(active []gpudecode.BatchSequence, tokens []
 	}
 	if err := b.forward(b.tokens[:len(active)], b.states[:2*len(active)], logits, nil); err != nil {
 		logits.Release()
+		b.invalidateRecurrent(len(active))
 		return nil, err
 	}
 	b.advance(len(active))
@@ -143,10 +162,12 @@ func (b *batchedMetalDecoder) Decode(active []gpudecode.BatchSequence, tokens []
 		return nil, err
 	}
 	if err := b.forward(b.tokens[:rows], b.states[:2*rows], logits, nil); err != nil {
+		b.invalidateRecurrent(rows)
 		return nil, err
 	}
 	result := make([]int32, rows)
 	if err := batchArgmax(logits, d.v, result); err != nil {
+		b.invalidateRecurrent(rows)
 		return nil, err
 	}
 	b.advance(rows)
@@ -186,6 +207,10 @@ func (b *batchedMetalDecoder) Prefill(active []gpudecode.BatchSequence, prompts 
 				return nil, fmt.Errorf("nlp/gpu: Metal prefill token outside vocabulary at row %d", i)
 			}
 		}
+	}
+
+	if d.qwen35 != nil {
+		return b.prefillQwen35(prompts)
 	}
 
 	// The driver records up to 512 token rows. Adjacent rows can share a
@@ -279,6 +304,17 @@ func (b *batchedMetalDecoder) advance(rows int) {
 	}
 }
 
+// A failed recurrent batch may have advanced GPU state without producing
+// logits. Releasing its slots prevents a retry from consuming that state.
+func (b *batchedMetalDecoder) invalidateRecurrent(rows int) {
+	if b.model.qwen35 == nil {
+		return
+	}
+	for _, seq := range b.active[:rows] {
+		b.slots[seq.slot] = nil
+	}
+}
+
 func (b *batchedMetalDecoder) forward(tokens []int, states []uint32, logits buffer, selected []int) error {
 	d, rows := b.model, len(tokens)
 	scratch, err := d.scratchForRows(rows)
@@ -307,9 +343,15 @@ func (b *batchedMetalDecoder) forward(tokens []int, states []uint32, logits buff
 	if !ok {
 		return fmt.Errorf("nlp/gpu: Metal recorder lacks batched binary16 attention")
 	}
-	for _, layer := range d.blocks {
-		if err := b.recordLayer(r, attention, layer, rows, states); err != nil {
+	if d.qwen35 != nil {
+		if err := b.recordQwen35Layers(r, attention, rows, states); err != nil {
 			return err
+		}
+	} else {
+		for _, layer := range d.blocks {
+			if err := b.recordLayer(r, attention, layer, rows, states); err != nil {
+				return err
+			}
 		}
 	}
 	if logits == nil {
@@ -364,7 +406,7 @@ func (b *batchedMetalDecoder) recordLayer(r recorder, attention metalBatchAttent
 		return err
 	}
 	if err := attention.RecordBatchedAttentionF16KV(q, k, v, d.dinv.b, layer.kC, layer.vC, d.attn.b, states,
-		d.h, d.kvH, d.dk, qStride, kvStride, kOff, vOff, d.posDiv, d.scale, layer.ropeInterleaved); err != nil {
+		d.h, d.kvH, d.dk, d.rotaryDim, qStride, kvStride, kOff, vOff, d.posDiv, d.scale, layer.ropeInterleaved); err != nil {
 		return err
 	}
 	if err := recordBarrier(r); err != nil {

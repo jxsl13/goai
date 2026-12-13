@@ -283,7 +283,7 @@ kernel void mha_compact_half_batch(device const float *q [[buffer(0)]],
 }
 
 struct BatchedKVAppend {
-    uint qStride, kStride, vStride, kOffset, vOffset, qHeads, kvHeads, dim;
+    uint qStride, kStride, vStride, kOffset, vOffset, qHeads, kvHeads, dim, rotaryDim;
     float positionDiv;
     uint interleaved;
 };
@@ -296,10 +296,13 @@ kernel void rope_append_half_batch(device float *q [[buffer(0)]],
     uint halfDim = p.dim/2, qPairs = p.qHeads*halfDim;
     uint row = gid.y, pair = gid.x, feature = pair%halfDim;
     uint2 state = sequences[row];
-    float angle = (float(state.y)/p.positionDiv)*inv[feature];
+    uint rotaryHalf = p.rotaryDim / 2;
+    bool rotate = feature < rotaryHalf;
+    if (pair < qPairs && !rotate) return;
+    float angle = rotate ? (float(state.y)/p.positionDiv)*inv[feature] : 0.f;
     float cosine = cos(angle), sine = sin(angle);
-    uint real = p.interleaved ? 2*feature : feature;
-    uint imag = p.interleaved ? 1 : halfDim;
+    uint real = !rotate || p.interleaved ? 2*feature : feature;
+    uint imag = !rotate || p.interleaved ? 1 : rotaryHalf;
     if (pair < qPairs) {
         uint at = row*p.qStride + (pair/halfDim)*p.dim + real;
         float a = q[at], b = q[at+imag];
@@ -310,8 +313,8 @@ kernel void rope_append_half_batch(device float *q [[buffer(0)]],
         uint from = row*p.kStride + p.kOffset + col;
         uint dest = state.x + state.y*p.kvHeads*p.dim + col;
         float a = k[from], b = k[from+imag];
-        keys[dest] = half(fma(-b,sine,a*cosine));
-        keys[dest+imag] = half(fma(a,sine,b*cosine));
+        keys[dest] = half(rotate ? fma(-b,sine,a*cosine) : a);
+        keys[dest+imag] = half(rotate ? fma(a,sine,b*cosine) : b);
         uint value = row*p.vStride + p.vOffset + col;
         values[dest] = half(v[value]);
         values[dest+imag] = half(v[value+imag]);

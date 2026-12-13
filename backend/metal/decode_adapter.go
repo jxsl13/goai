@@ -352,9 +352,9 @@ func (m decodeRecorder) MHAF16KV(q, k, v, o gpudecode.Buffer, sq, sk, dm, heads,
 }
 
 func (m decodeRecorder) RecordBatchedAttentionF16KV(q, k, v, inv, kc, vc, out gpudecode.Buffer, states []uint32,
-	heads, kvHeads, dk, qStride, kvStride, kOff, vOff int, posDiv, scale float32, interleaved bool) error {
+	heads, kvHeads, dk, rotaryDim, qStride, kvStride, kOff, vOff int, posDiv, scale float32, interleaved bool) error {
 	return m.r.recordBatchedAttentionF16KV(decodeBuffer(q), decodeBuffer(k), decodeBuffer(v), decodeBuffer(inv),
-		decodeBuffer(kc), decodeBuffer(vc), decodeBuffer(out), states, heads, kvHeads, dk, qStride, kvStride, kOff, vOff, posDiv, scale, interleaved)
+		decodeBuffer(kc), decodeBuffer(vc), decodeBuffer(out), states, heads, kvHeads, dk, rotaryDim, qStride, kvStride, kOff, vOff, posDiv, scale, interleaved)
 }
 func (m decodeRecorder) Unary(x, o gpudecode.Buffer, op int) error {
 	if op == gpudecode.UnarySigmoid {
@@ -508,18 +508,31 @@ func (Backend) GroupDecodeWeights(weights []gpudecode.Weight) (gpudecode.Weight,
 // causal convolution over history and qkv, SiLU, query/key normalization and
 // the decay and beta gates. See [GatedDeltaPreparation128] for the layouts.
 func (m decodeRecorder) PrepareGatedDelta128(qkv, betaAlpha, filters, history, timeBias, rate, q, k, v, decay, beta gpudecode.Buffer, tokens, keyHeads, valueHeads, taps, qkvStride int) error {
-	return m.r.PrepareGatedDelta128(GatedDeltaPreparation128{
+	return m.PrepareBatchedGatedDelta128(qkv, betaAlpha, filters, history, timeBias, rate, q, k, v, decay, beta,
+		tokens, keyHeads, valueHeads, taps, qkvStride, nil)
+}
+
+func (m decodeRecorder) PrepareBatchedGatedDelta128(qkv, betaAlpha, filters, history, timeBias, rate, q, k, v, decay, beta gpudecode.Buffer,
+	tokens, keyHeads, valueHeads, taps, qkvStride int, states []uint32) error {
+	return m.r.prepareGatedDelta128(GatedDeltaPreparation128{
 		QKV: decodeBuffer(qkv), BetaAlpha: decodeBuffer(betaAlpha), Filters: decodeBuffer(filters),
 		History: decodeBuffer(history), TimeBias: decodeBuffer(timeBias), Rate: decodeBuffer(rate),
 		Query: decodeBuffer(q), Key: decodeBuffer(k), Value: decodeBuffer(v), Decay: decodeBuffer(decay), Beta: decodeBuffer(beta),
 		Tokens: tokens, KeyHeads: keyHeads, ValueHeads: valueHeads, Taps: taps, QKVStride: qkvStride,
-	})
+	}, states)
 }
 
 // GatedDelta128 advances the [valueHeads,128,128] state through tokens rows.
 func (m decodeRecorder) GatedDelta128(q, k, v, decay, beta, state, out gpudecode.Buffer, tokens, keyHeads, valueHeads int) error {
 	return m.r.GatedDelta128(decodeBuffer(q), decodeBuffer(k), decodeBuffer(v), decodeBuffer(decay), decodeBuffer(beta),
 		decodeBuffer(state), decodeBuffer(out), 0, tokens, keyHeads, valueHeads)
+}
+
+func (m decodeRecorder) BatchedGatedDelta128(q, k, v, decay, beta, state, out gpudecode.Buffer,
+	tokens, keyHeads, valueHeads int, states []uint32) error {
+	mem := decodeBuffer(state)
+	return m.r.recordGatedDelta128(decodeBuffer(q), decodeBuffer(k), decodeBuffer(v), decodeBuffer(decay),
+		decodeBuffer(beta), mem, nil, mem, decodeBuffer(out), 0, tokens, keyHeads, valueHeads, states)
 }
 
 // GatedDeltaOutputSiLU128 normalizes each 128-wide head of tokens rows and
