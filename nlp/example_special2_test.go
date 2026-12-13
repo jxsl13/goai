@@ -95,3 +95,16 @@ func ExampleDeepSeekV2_PrefillLatent() {
 	fmt.Println(last.Shape(), "cache len:", cache.Len())
 	// Output: (1, 32) cache len: 4
 }
+
+func ExampleBPETokenizer_ContainsSpecialToken() {
+	tokenizer, err := nlp.NewBPE([]string{"h", "i"}, nil)
+	if err != nil {
+		panic(err)
+	}
+	tokenizer.AddSpecialTokens(map[string]int{"[reserved]": 2})
+	fmt.Println(tokenizer.ContainsSpecialToken("hi"))
+	fmt.Println(tokenizer.ContainsSpecialToken("[reserved]"))
+	// Output:
+	// false
+	// true
+}
