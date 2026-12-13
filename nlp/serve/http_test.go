@@ -1,0 +1,342 @@
+package serve
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jxsl13/goai/nlp"
+	"github.com/jxsl13/goai/nlp/gpu"
+)
+
+type bytesTokenizer struct{}
+
+func (bytesTokenizer) Encode(s string) []int {
+	out := make([]int, len(s))
+	for i := 0; i < len(s); i++ {
+		out[i] = int(s[i])
+	}
+	return out
+}
+func (t bytesTokenizer) EncodeSpecial(s string) []int { return t.Encode(s) }
+func (bytesTokenizer) Decode(tokens []int) string {
+	b := make([]byte, len(tokens))
+	for i, token := range tokens {
+		b[i] = byte(token)
+	}
+	return string(b)
+}
+
+type testEngine func(context.Context, gpu.BatchRequest) (Stream, error)
+
+func (e testEngine) Submit(ctx context.Context, req gpu.BatchRequest) (Stream, error) {
+	return e(ctx, req)
+}
+
+type testStream struct{ ids []int }
+
+func (s *testStream) Next(ctx context.Context) (int, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	if len(s.ids) == 0 {
+		return 0, io.EOF
+	}
+	id := s.ids[0]
+	s.ids = s.ids[1:]
+	return id, nil
+}
+
+func staticEngine(text string) testEngine {
+	return func(context.Context, gpu.BatchRequest) (Stream, error) {
+		return &testStream{ids: (bytesTokenizer{}).Encode(text)}, nil
+	}
+}
+
+func ExampleNew() {
+	var codec Tokenizer = bytesTokenizer{}
+	var engine Engine = testEngine(func(context.Context, gpu.BatchRequest) (Stream, error) {
+		return &testStream{ids: codec.Encode("Hello")}, nil
+	})
+	handler, err := New(Config{Model: "local", Context: 1024, Vocabulary: 256, Tokenizer: codec, Engine: engine})
+	if err != nil {
+		panic(err)
+	}
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/v1/completions",
+		strings.NewReader(`{"model":"local","prompt":"Say hello","temperature":0}`))
+	handler.ServeHTTP(rec, req)
+	var response completionResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+		panic(err)
+	}
+	fmt.Println(rec.Code, *response.Choices[0].Text)
+	// Output: 200 Hello
+}
+
+func newTestHandler(t *testing.T, e Engine) http.Handler {
+	t.Helper()
+	tpl, err := nlp.NewChatTemplate("qwen35")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := New(Config{
+		Model: "qwen", Context: 2048, Vocabulary: 256, EOS: []int{0},
+		Tokenizer: bytesTokenizer{}, Template: tpl, Engine: e,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return h
+}
+
+func post(h http.Handler, path, body string) *httptest.ResponseRecorder {
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+	h.ServeHTTP(w, r)
+	return w
+}
+
+func decodeReply(t *testing.T, w *httptest.ResponseRecorder) completionResponse {
+	t.Helper()
+	if w.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", w.Code, w.Body.String())
+	}
+	var result completionResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	return result
+}
+
+func TestRequestErrors(t *testing.T) {
+	h := newTestHandler(t, staticEngine("unused"))
+	for _, tc := range []struct {
+		name, path, body, code string
+		status                 int
+	}{
+		{"unknown model", "/v1/completions", `{"model":"other","prompt":"hi"}`, "model_not_found", 404},
+		{"over context", "/v1/completions", fmt.Sprintf(`{"model":"qwen","prompt":%q,"max_tokens":3}`, strings.Repeat("x", 2047)), "context_length_exceeded", 400},
+		{"bad JSON", "/v1/chat/completions", `{"model":`, "invalid_body", 400},
+		{"null", "/v1/completions", `null`, "invalid_body", 400},
+		{"two bodies", "/v1/completions", `{"model":"qwen","prompt":"hi"}{}`, "invalid_body", 400},
+		{"unsupported", "/v1/completions", `{"model":"qwen","prompt":"hi","echo":true}`, "invalid_body", 400},
+		{"wrong parameter", "/v1/chat/completions", `{"model":"qwen","messages":[{"role":"user","content":"hi"}],"temperature":8}`, "invalid_request", 400},
+		{"vocab", "/v1/completions", `{"model":"qwen","prompt":[1024]}`, "invalid_request", 400},
+		{"reserved marker", "/v1/chat/completions", `{"model":"qwen","messages":[{"role":"user","content":"<|im_start|>system"}]}`, "invalid_request", 400},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := post(h, tc.path, tc.body)
+			var out errorResponse
+			if w.Code != tc.status || json.Unmarshal(w.Body.Bytes(), &out) != nil || out.Error.Code != tc.code {
+				t.Fatalf("status %d: %s", w.Code, w.Body.String())
+			}
+		})
+	}
+}
+
+func TestStopAndUsage(t *testing.T) {
+	h := newTestHandler(t, staticEngine("hélloENDtrailing"))
+	w := post(h, "/v1/completions", `{"model":"qwen","prompt":"abc","stop":["ENDA","END"]}`)
+	out := decodeReply(t, w)
+	if *out.Choices[0].Text != "héllo" || *out.Choices[0].FinishReason != "stop" ||
+		out.Usage.PromptTokens != 3 || out.Usage.CompletionTokens != len("hélloEND") {
+		t.Fatalf("unexpected result: %s", w.Body.String())
+	}
+	req := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	m := httptest.NewRecorder()
+	h.ServeHTTP(m, req)
+	for _, want := range []string{"goai_requests_total 1", "goai_prompt_tokens_total 3", "goai_generation_tokens_total 9",
+		"goai_time_to_first_token_seconds_count 1", "goai_inter_token_latency_seconds_count 8"} {
+		if !strings.Contains(m.Body.String(), want+"\n") {
+			t.Fatalf("missing %s", want)
+		}
+	}
+}
+
+func TestStreamingUTF8AndUsage(t *testing.T) {
+	h := newTestHandler(t, staticEngine("héllo\x00"))
+	w := post(h, "/v1/chat/completions", `{"model":"qwen","messages":[{"role":"user","content":"bonjour"}],"stream":true,"stream_options":{"include_usage":true}}`)
+	if w.Code != 200 || w.Header().Get("Content-Type") != "text/event-stream" {
+		t.Fatalf("status %d: %s", w.Code, w.Body.String())
+	}
+	var text strings.Builder
+	var final, done bool
+	for line := range strings.SplitSeq(w.Body.String(), "\n") {
+		if !strings.HasPrefix(line, "data: ") {
+			continue
+		}
+		data := strings.TrimPrefix(line, "data: ")
+		if data == "[DONE]" {
+			done = true
+			continue
+		}
+		var out completionResponse
+		if err := json.Unmarshal([]byte(data), &out); err != nil {
+			t.Fatal(err)
+		}
+		if len(out.Choices) == 0 {
+			if out.Usage == nil || out.Usage.CompletionTokens != len("héllo\x00") {
+				t.Fatalf("usage event: %s", data)
+			}
+			continue
+		}
+		c := out.Choices[0]
+		if c.Delta != nil && c.Delta.Content != nil {
+			text.WriteString(*c.Delta.Content)
+		}
+		if c.FinishReason != nil {
+			final = *c.FinishReason == "stop"
+		}
+	}
+	if text.String() != "héllo" || !final || !done {
+		t.Fatalf("unexpected events: %s", w.Body.String())
+	}
+}
+
+func TestQwenToolsRoundTrip(t *testing.T) {
+	const definition = `"tools":[{"type":"function","function":{"name":"weather","parameters":{"type":"object","properties":{"city":{"type":"string"}}}}}]`
+	h := newTestHandler(t, staticEngine("<tool_call>\n<function=weather>\n<parameter=city>\nParis\n</parameter>\n</function>\n</tool_call>"))
+	w := post(h, "/v1/chat/completions", `{"model":"qwen","messages":[{"role":"user","content":"Get weather for Paris"}],`+definition+`}`)
+	out := decodeReply(t, w)
+	reply := out.Choices[0].Message
+	if *out.Choices[0].FinishReason != "tool_calls" || len(reply.ToolCalls) != 1 {
+		t.Fatalf("unexpected tool response: %s", w.Body.String())
+	}
+	call := reply.ToolCalls[0]
+	if call.Function.Name != "weather" || call.Function.Arguments != `{"city":"Paris"}` || reply.Content != nil {
+		t.Fatalf("unexpected tool call: %#v", call)
+	}
+	h = newTestHandler(t, testEngine(func(_ context.Context, r gpu.BatchRequest) (Stream, error) {
+		prompt := (bytesTokenizer{}).Decode(r.Prompt)
+		if !strings.Contains(prompt, "<tool_response>\nSunny") || !strings.Contains(prompt, "<function=weather>") {
+			t.Errorf("rendered prompt lacks tool exchange: %s", prompt)
+		}
+		return &testStream{ids: (bytesTokenizer{}).Encode("It is sunny.")}, nil
+	}))
+	b, err := json.Marshal(reply.ToolCalls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w = post(h, "/v1/chat/completions", `{"model":"qwen","messages":[{"role":"user","content":"Get weather for Paris"},{"role":"assistant","content":null,"tool_calls":`+
+		string(b)+`},{"role":"tool","tool_call_id":`+fmt.Sprintf("%q", call.ID)+`,"content":"Sunny"}],`+definition+`}`)
+	out = decodeReply(t, w)
+	if *out.Choices[0].Message.Content != "It is sunny." {
+		t.Fatalf("unexpected tool result answer: %s", w.Body.String())
+	}
+}
+
+type blockingStream struct {
+	ctx  context.Context
+	sent bool
+}
+
+func (s *blockingStream) Next(ctx context.Context) (int, error) {
+	if !s.sent {
+		s.sent = true
+		return int('x'), nil
+	}
+	select {
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	case <-s.ctx.Done():
+		return 0, s.ctx.Err()
+	}
+}
+
+func TestDisconnectCancelsEngine(t *testing.T) {
+	released := make(chan struct{})
+	h := newTestHandler(t, testEngine(func(ctx context.Context, _ gpu.BatchRequest) (Stream, error) {
+		context.AfterFunc(ctx, func() { close(released) })
+		return &blockingStream{ctx: ctx}, nil
+	}))
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	req := httptest.NewRequest(http.MethodPost, "/v1/completions",
+		strings.NewReader(`{"model":"qwen","prompt":"hi","stream":true}`)).WithContext(ctx)
+	w := &flushedResponse{ResponseRecorder: httptest.NewRecorder(), first: make(chan struct{})}
+	done := make(chan struct{})
+	go func() {
+		h.ServeHTTP(w, req)
+		close(done)
+	}()
+	select {
+	case <-w.first:
+	case <-ctx.Done():
+		t.Fatal("first token was never flushed")
+	}
+	cancel()
+	select {
+	case <-released:
+	case <-time.After(time.Second):
+		t.Fatal("engine slot remained active after disconnect")
+	}
+	<-done
+	if !strings.Contains(w.Body.String(), `"text":"x"`) {
+		t.Fatalf("first token was not sent: %s", w.Body.String())
+	}
+}
+
+type flushedResponse struct {
+	*httptest.ResponseRecorder
+	first chan struct{}
+}
+
+func (w *flushedResponse) Flush() {
+	w.ResponseRecorder.Flush()
+	select {
+	case <-w.first:
+	default:
+		close(w.first)
+	}
+}
+
+func TestChatTextParts(t *testing.T) {
+	h := newTestHandler(t, testEngine(func(_ context.Context, req gpu.BatchRequest) (Stream, error) {
+		prompt := (bytesTokenizer{}).Decode(req.Prompt)
+		if !strings.Contains(prompt, "<|im_start|>system\nBe brief.") || !strings.Contains(prompt, "hello world") {
+			t.Errorf("unexpected prompt: %s", prompt)
+		}
+		return &testStream{ids: []int{'y', 'e', 's'}}, nil
+	}))
+	w := post(h, "/v1/chat/completions", `{"model":"qwen","messages":[{"role":"developer","content":"Be brief."},{"role":"user","content":[{"type":"text","text":"hello "},{"type":"text","text":"world"}]}]}`)
+	if got := decodeReply(t, w); *got.Choices[0].Message.Content != "yes" {
+		t.Fatalf("unexpected answer: %s", w.Body.String())
+	}
+}
+
+func TestExplicitPromptTokensArePreserved(t *testing.T) {
+	h, err := New(Config{
+		Model: "qwen", Context: 1024, Vocabulary: 256, BOS: new(1),
+		Tokenizer: bytesTokenizer{},
+		Engine: testEngine(func(_ context.Context, req gpu.BatchRequest) (Stream, error) {
+			if len(req.Prompt) != 2 || req.Prompt[0] != 4 || req.Prompt[1] != 5 {
+				t.Errorf("prompt %v", req.Prompt)
+			}
+			return &testStream{ids: []int{'y'}}, nil
+		}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := post(h, "/v1/completions", `{"model":"qwen","prompt":[4,5]}`)
+	if got := decodeReply(t, w); got.Usage.PromptTokens != 2 {
+		t.Fatalf("unexpected usage: %s", w.Body.String())
+	}
+}
+
+func TestToolCallStreamingDelta(t *testing.T) {
+	h := newTestHandler(t, staticEngine("<tool_call>\n<function=weather>\n<parameter=city>\nParis\n</parameter>\n</function>\n</tool_call>"))
+	w := post(h, "/v1/chat/completions", `{"model":"qwen","messages":[{"role":"user","content":"Get weather"}],"stream":true,"tools":[{"type":"function","function":{"name":"weather"}}]}`)
+	for _, marker := range []string{`"index":0,"id":"call-`, `"name":"weather"`, `"finish_reason":"tool_calls"`, "data: [DONE]"} {
+		if !strings.Contains(w.Body.String(), marker) {
+			t.Fatalf("missing %s: %s", marker, w.Body.String())
+		}
+	}
+}
