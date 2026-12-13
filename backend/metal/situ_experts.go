@@ -40,7 +40,7 @@ func (bank *residentSiTUExperts) Close() error {
 	return nil
 }
 
-// MapDecodeSiTUExperts maps NVFP4 gate-up and down banks and uploads their
+// MapDecodeSiTUExperts maps compressed gate-up and down banks and uploads their
 // optional float32 selection bias, gate-up scale and down scale in that order.
 // Keep model open until the banks and all work referencing them are released.
 func (dev Backend) MapDecodeSiTUExperts(model *gguf.RawFileHandle, names [5]string) (gpudecode.Weight, error) {
@@ -48,12 +48,15 @@ func (dev Backend) MapDecodeSiTUExperts(model *gguf.RawFileHandle, names [5]stri
 		return nil, fmt.Errorf("metal: missing SiTU expert model")
 	}
 	gateUp, down := model.Tensors[names[0]], model.Tensors[names[1]]
-	if len(gateUp.Shape) != 3 || gateUp.GGType != qtNVFP4 || down.GGType != qtNVFP4 {
-		return nil, fmt.Errorf("metal: SiTU expert banks require rank-three NVFP4 weights")
+	if len(gateUp.Shape) != 3 || len(down.Shape) != 3 {
+		return nil, fmt.Errorf("metal: SiTU expert banks require rank-three weights")
+	}
+	if (gateUp.GGType != qtNVFP4 && gateUp.GGType != qtQ5_K) || (down.GGType != qtNVFP4 && down.GGType != qtQ8_0) {
+		return nil, fmt.Errorf("metal: unsupported SiTU expert formats %d and %d", gateUp.GGType, down.GGType)
 	}
 	experts, fused, width := gateUp.Shape[0], gateUp.Shape[1], gateUp.Shape[2]
 	hidden := fused / 2
-	if experts < 1 || experts > 256 || fused < 1 || fused%128 != 0 || width < 1 || width%64 != 0 ||
+	if experts < 1 || experts > 256 || fused < 2 || fused%2 != 0 || width < 1 ||
 		fused > math.MaxInt32/experts || width > math.MaxInt32/experts || !slices.Equal(down.Shape, tensor.Shape{experts, width, hidden}) {
 		return nil, fmt.Errorf("metal: invalid SiTU expert banks %v and %v", gateUp.Shape, down.Shape)
 	}
@@ -66,15 +69,15 @@ func (dev Backend) MapDecodeSiTUExperts(model *gguf.RawFileHandle, names [5]stri
 	}{
 		{names[0], gateUp, experts * fused, width, &bank.gateUp}, {names[1], down, experts * width, hidden, &bank.down},
 	} {
-		rowBytes, _, _ := residentRowBytes(qtNVFP4, field.cols)
-		if len(field.q.Data)%field.rows != 0 || len(field.q.Data)/field.rows != rowBytes {
+		rowBytes, _, ok := residentRowBytes(field.q.GGType, field.cols)
+		if !ok || len(field.q.Data)%field.rows != 0 || len(field.q.Data)/field.rows != rowBytes {
 			bank.Close()
 			return nil, fmt.Errorf("metal: invalid SiTU expert bytes for %s", field.name)
 		}
 		pages, offset, _ := model.MappedTensorPages(field.name)
-		mapped, err := dev.MapQuant(pages, offset, qtNVFP4, field.rows, field.cols)
+		mapped, err := dev.MapQuant(pages, offset, field.q.GGType, field.rows, field.cols)
 		if errors.Is(err, backend.ErrQuantUnsupported) {
-			mapped, err = uploadResident(field.q.Data, qtNVFP4, field.rows, field.cols)
+			mapped, err = uploadResident(field.q.Data, field.q.GGType, field.rows, field.cols)
 		}
 		if err != nil {
 			bank.Close()
@@ -134,9 +137,10 @@ func (m decodeRecorder) SiTUExperts(x, logits, dst gpudecode.Buffer, weights gpu
 		!finiteSiTU(scale) || !finiteSiTU(beta) || beta <= 0 || !finiteSiTU(linearBeta) || linearBeta <= 0 {
 		return fmt.Errorf("metal: invalid SiTU expert geometry or buffers")
 	}
-	rc := C.mtl_recorder_nvfp4_situ(m.r.handle, xb.handle, lb.handle, ob.handle,
+	rc := C.mtl_recorder_situ_experts(m.r.handle, xb.handle, lb.handle, ob.handle,
 		w.gateUp.handle, w.gateUp.offset, w.down.handle, w.down.offset, w.parameters.handle,
-		C.int(rows), C.int(w.width), C.int(w.hidden), C.int(w.expertCount), C.int(topK), C.float(scale), C.float(beta), C.float(linearBeta), m.r.takeBarrier())
+		C.int(rows), C.int(w.width), C.int(w.hidden), C.int(w.expertCount), C.int(topK),
+		C.int(w.gateUp.qt), C.int(w.down.qt), C.float(scale), C.float(beta), C.float(linearBeta), m.r.takeBarrier())
 	runtime.KeepAlive(w)
 	runtime.KeepAlive([...]gpudecode.Buffer{x, logits, dst})
 	if rc != 0 {

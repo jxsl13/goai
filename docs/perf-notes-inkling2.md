@@ -30,10 +30,27 @@ On the M2 Pro, the native Metal and MoltenVK projections matched all 4,608 CPU o
 
 The Metal recorder runs three dispatches for a routed layer. It selects experts using the biased sigmoid scores, projects the selected fused gate-up rows and applies SiTU, then projects and reduces the selected down rows. The packed banks can remain mapped to the GGUF file. Routing and the hidden activation stay on the GPU between dispatches.
 
-On the M2 Pro, the indexed layer produced a maximum normalized error of `9.24e-7` against the CPU path for one input and eight selected experts using the checksum-verified checkpoint's layer-zero weights and router logits. The native fixture also verifies tied logits, a 67-expert bank, and a three-row batch. Reproduce the checkpoint test with `GOAI_TEST_INKLING2_GGUF=/path/to/model.gguf go test -tags metal ./backend/metal -run '^TestMetalInkling2CheckpointSiTU$' -count=1 -v`.
+The pinned UD-Q4_K_M file uses NVFP4 gate-up and down banks in layers 0–19. Layers 20–23 use Q5_K gate-up and Q8_0 down banks. The recorder keeps both layouts mapped and uses the same routing and SiTU epilogue for both.
+
+On the M2 Pro, the indexed layer produced a maximum normalized error of `9.24e-7` for layer zero and `1.24e-6` for layer 20 against CPU, using one input and eight selected experts from the verified checkpoint. The native fixtures cover tied logits, a 67-expert bank, a three-row batch, and mixed formats. Reproduce the checkpoint test with `GOAI_TEST_INKLING2_GGUF=/path/to/model.gguf go test -tags metal ./backend/metal -run '^TestMetalInkling2CheckpointSiTU$' -count=1 -v`.
 
 ## Metal decoder integration
 
 `gpu.NewMetalFromGGUF` maps each physical weight layer once and allocates independent KV and convolution history for every visit. The decoder records the loop, learned sink and relative-bias attention, indexed SiTU, and final logit cap on Metal. It defaults to an 8,192-token context when none is specified. Sliding layers use bounded rings.
 
-The end-to-end fixture uses packed NVFP4 experts and the model's real attention widths. It compares all 144 logits over six prefixes against GoAI CPU, checks the same greedy decisions, rejects an out-of-order append, and verifies a fresh generation after resetting to position zero. Full-checkpoint generation parity and throughput are tracked separately in [#1791](https://github.com/jxsl13/goai/issues/1791).
+The end-to-end fixture uses packed NVFP4 experts and the model's real attention widths. It compares all 144 logits over six prefixes against GoAI CPU, checks the same greedy decisions, rejects an out-of-order append, and verifies a fresh generation after resetting to position zero.
+
+On the checksum-verified full checkpoint, GoAI CPU and Metal both chose all eight of llama.cpp b13171's greedy tokens for the prompt “Write a Go function that returns the larger of two integers.” Maximum top-one log-probability deltas were 0.00726 on CPU and 0.000505 on Metal. GoAI Metal completed seven actual decode steps in 0.457 seconds. The executed projection-byte estimate is 3.93 GB per token, counting shared physical weights once per loop visit. This gives 60.3 GB/s, or 32.8% of the 183.9 GB/s Metal read probe. The numerator represents the projection workload. DRAM transfer can differ because of cache reuse. [#1791](https://github.com/jxsl13/goai/issues/1791)
+
+Three alternating real-checkpoint runs on the M2 Pro used Go 1.27.5 and
+llama.cpp b13171. The two timing drivers used synthetic inputs with the
+same lengths and Metal in both engines.
+
+| Engine | Prefill 128 tok/s | Decode 64 tok/s |
+| --- | ---: | ---: |
+| GoAI | 16.16 | 15.57 |
+| llama.cpp | 141.69 | 14.47 |
+
+The median GoAI decode rate was 7.6% higher. GoAI still advances the
+Inkling recurrence one prompt token at a time, and prefill is the larger
+performance gap.

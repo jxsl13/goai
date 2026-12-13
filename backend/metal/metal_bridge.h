@@ -209,9 +209,9 @@ int mtl_qmatmul_tq2_0(const float* X, const unsigned char* W, float* O, int M, i
 int mtl_qmatmul_mxfp4(const float* X, const unsigned char* W, float* O, int M, int K, int N);
 void mtl_set_nvfp4_source(const char *source, size_t length);
 int mtl_qmatmul_nvfp4(const float* X, const unsigned char* W, float* O, int M, int K, int N);
-int mtl_recorder_nvfp4_situ(void *rec, void *xh, void *logitsH, void *dstH,
+int mtl_recorder_situ_experts(void *rec, void *xh, void *logitsH, void *dstH,
     void *gateUpH, size_t gateUpOffset, void *downH, size_t downOffset, void *expertsH,
-    int rows, int width, int hidden, int experts, int topK, float scale, float beta, float linearBeta,
+    int rows, int width, int hidden, int experts, int topK, int gateType, int downType, float scale, float beta, float linearBeta,
     int barrierBefore);
 int mtl_qmatmul_q1_0(const float* X, const unsigned char* W, float* O, int M, int K, int N);
 

@@ -9813,21 +9813,27 @@ int mtl_recorder_moe_row_axpy(void *rec, void *dst, void *src, void *weights, in
 
 static NSUInteger moe_align(NSUInteger bytes) { return (bytes + 255) & ~(NSUInteger)255; }
 
-int mtl_recorder_nvfp4_situ(void *rec, void *xh, void *logitsH, void *dstH,
+static id<MTLComputePipelineState> situ_pipeline(id<MTLLibrary> lib, NSString *name) {
+    id<MTLFunction> fn = [lib newFunctionWithName:name];
+    return fn ? [gDevice newComputePipelineStateWithFunction:fn error:NULL] : nil;
+}
+
+int mtl_recorder_situ_experts(void *rec, void *xh, void *logitsH, void *dstH,
     void *gateUpH, size_t gateUpOffset, void *downH, size_t downOffset, void *expertsH,
-    int rows, int width, int hidden, int experts, int topK, float scale, float beta, float linearBeta,
+    int rows, int width, int hidden, int experts, int topK, int gateType, int downType, float scale, float beta, float linearBeta,
     int barrierBefore) {
     static dispatch_once_t init;
-    static id<MTLComputePipelineState> route, gateUp, down;
+    static id<MTLComputePipelineState> route, gateNVFP4, gateQ5K, downNVFP4, downQ8;
     dispatch_once(&init, ^{
         id<MTLLibrary> lib = nvfp4_library();
-        id<MTLFunction> r = [lib newFunctionWithName:@"nvfp4_situ_route"];
-        id<MTLFunction> g = [lib newFunctionWithName:@"nvfp4_situ_gate_up"];
-        id<MTLFunction> d = [lib newFunctionWithName:@"nvfp4_situ_down"];
-        if (r) route = [gDevice newComputePipelineStateWithFunction:r error:NULL];
-        if (g) gateUp = [gDevice newComputePipelineStateWithFunction:g error:NULL];
-        if (d) down = [gDevice newComputePipelineStateWithFunction:d error:NULL];
+        route = situ_pipeline(lib, @"situ_route");
+        gateNVFP4 = situ_pipeline(lib, @"nvfp4_situ_gate_up");
+        gateQ5K = situ_pipeline(lib, @"q5k_situ_gate_up");
+        downNVFP4 = situ_pipeline(lib, @"nvfp4_situ_down");
+        downQ8 = situ_pipeline(lib, @"q8_situ_down");
     });
+    id<MTLComputePipelineState> gateUp = gateType == 40 ? gateNVFP4 : gateQ5K;
+    id<MTLComputePipelineState> down = downType == 40 ? downNVFP4 : downQ8;
     if (route.threadExecutionWidth != 32 || gateUp.threadExecutionWidth != 32 || down.threadExecutionWidth != 32 ||
         route.maxTotalThreadsPerThreadgroup < 32 || gateUp.maxTotalThreadsPerThreadgroup < 64 || down.maxTotalThreadsPerThreadgroup < 64) return -5;
 
@@ -9840,7 +9846,7 @@ int mtl_recorder_nvfp4_situ(void *rec, void *xh, void *logitsH, void *dstH,
     };
     id<MTLBuffer> parameters = (__bridge id<MTLBuffer>)expertsH;
     if (barrierBefore) recorder_memory_barrier(rec);
-    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"moe.nvfp4.situ.route");
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"moe.situ.route");
     [enc setComputePipelineState:route];
     [enc setBuffer:(__bridge id<MTLBuffer>)logitsH offset:0 atIndex:0];
     [enc setBuffer:parameters offset:0 atIndex:1];
@@ -9850,7 +9856,7 @@ int mtl_recorder_nvfp4_situ(void *rec, void *xh, void *logitsH, void *dstH,
     recorder_end_compute_encoder(rec, enc);
 
     recorder_memory_barrier(rec);
-    enc = recorder_compute_encoder(rec, @"moe.nvfp4.situ.gate_up");
+    enc = recorder_compute_encoder(rec, @"moe.situ.gate_up");
     [enc setComputePipelineState:gateUp];
     [enc setBuffer:(__bridge id<MTLBuffer>)xh offset:0 atIndex:0];
     [enc setBuffer:(__bridge id<MTLBuffer>)gateUpH offset:gateUpOffset atIndex:1];
@@ -9862,7 +9868,7 @@ int mtl_recorder_nvfp4_situ(void *rec, void *xh, void *logitsH, void *dstH,
     recorder_end_compute_encoder(rec, enc);
 
     recorder_memory_barrier(rec);
-    enc = recorder_compute_encoder(rec, @"moe.nvfp4.situ.down");
+    enc = recorder_compute_encoder(rec, @"moe.situ.down");
     [enc setComputePipelineState:down];
     [enc setBuffer:scratch offset:routeBytes atIndex:0];
     [enc setBuffer:(__bridge id<MTLBuffer>)downH offset:downOffset atIndex:1];
