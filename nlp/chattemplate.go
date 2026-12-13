@@ -1,9 +1,9 @@
 package nlp
 
 import (
-	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -95,15 +95,21 @@ func WithChatTools(tools ...json.RawMessage) ChatRenderOption {
 	return func(c *chatRenderCfg) { c.tools = tools }
 }
 
+var chatTemplateFamilies = [...]string{
+	"chatml", "qwen3", "qwen35", "qwen38", "llama3", "gemma", "gemma4",
+	"mistral", "phi3", "granite", "olmo2", "deepseek", "zephyr",
+}
+
 // NewChatTemplate returns the native renderer for a known family name: "chatml",
 // "qwen3", "qwen35", "qwen38", "llama3", "gemma", "gemma4", "mistral", "phi3",
 // "granite", "olmo2", "deepseek" or "zephyr".
+// Select "olmo2", "deepseek" and "zephyr" explicitly because their markers
+// overlap with other families.
 func NewChatTemplate(family string) (*ChatTemplate, error) {
-	switch family {
-	case "chatml", "qwen3", "qwen35", "qwen38", "llama3", "gemma", "gemma4", "mistral", "phi3", "granite", "olmo2", "deepseek", "zephyr":
+	if slices.Contains(chatTemplateFamilies[:], family) {
 		return &ChatTemplate{family: family}, nil
 	}
-	return nil, fmt.Errorf("nlp: NewChatTemplate: unknown family %q", family)
+	return nil, fmt.Errorf("nlp: NewChatTemplate: unknown family %q (valid families: %s)", family, strings.Join(chatTemplateFamilies[:], ", "))
 }
 
 // DetectChatTemplate maps Jinja template source (the GGUF "tokenizer.chat_template"
@@ -158,16 +164,6 @@ func DetectChatTemplate(jinja string) (*ChatTemplate, error) {
 	case strings.Contains(jinja, "<|start_of_role|>"):
 		return &ChatTemplate{family: "granite"}, nil
 	}
-	// Match these sources exactly. Their role markers and token variables also
-	// occur in other templates whose whitespace and separators differ.
-	switch fmt.Sprintf("%x", sha256.Sum256([]byte(strings.TrimSuffix(jinja, "\n")))) {
-	case "66291cf0045c2425a3a667cf3cbb7af2b11f09e025c02f97245323ab79119362":
-		return &ChatTemplate{family: "zephyr"}, nil // Zephyr and TinyLlama
-	case "8aeba567270fa9a8d5372caf4b04affea947c4421d96adc01e3ff94021b0ae8e":
-		return &ChatTemplate{family: "deepseek"}, nil // DeepSeek LLM and DeepSeek-V2-Lite
-	case "fe689ffbd6a4e2d0532d7480696b065b10e0e1eff3f9b9fc4bea415761e4bf4a":
-		return &ChatTemplate{family: "olmo2"}, nil
-	}
 	return nil, fmt.Errorf("nlp: DetectChatTemplate: unrecognized chat template; raw jinja: %s", jinja)
 }
 
@@ -182,7 +178,11 @@ func ChatTemplateFromGGUF(metadata map[string]any) (*ChatTemplate, error) {
 	if !ok {
 		return nil, fmt.Errorf("nlp: ChatTemplateFromGGUF: tokenizer.chat_template is %T, want string", v)
 	}
-	return DetectChatTemplate(jinja)
+	template, err := DetectChatTemplate(jinja)
+	if err != nil {
+		return nil, fmt.Errorf("nlp: ChatTemplateFromGGUF: valid families: %s: %w", strings.Join(chatTemplateFamilies[:], ", "), err)
+	}
+	return template, nil
 }
 
 // Family returns the template family name ("chatml", "llama3", ...).

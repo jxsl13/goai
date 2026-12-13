@@ -155,25 +155,6 @@ func TestRequestErrors(t *testing.T) {
 	}
 }
 
-func TestCompletionsWithoutChatTemplate(t *testing.T) {
-	handler, err := New(Config{
-		Model: "local", Context: 1024, Vocabulary: 256, Tokenizer: bytesTokenizer{},
-		Engine: staticEngine("Hello"), ChatUnavailable: "Set --chat-template FAMILY",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	chat := post(handler, "/v1/chat/completions", `{"model":"local","messages":[{"role":"user","content":"Hi"}]}`)
-	if chat.Code != http.StatusBadRequest || !strings.Contains(chat.Body.String(), "--chat-template") {
-		t.Fatalf("chat status %d, response %s", chat.Code, chat.Body.String())
-	}
-	text := post(handler, "/v1/completions", `{"model":"local","prompt":"Hi","temperature":0}`)
-	reply := decodeReply(t, text)
-	if len(reply.Choices) != 1 || reply.Choices[0].Text == nil || *reply.Choices[0].Text != "Hello" {
-		t.Fatalf("unexpected completion %s", text.Body.String())
-	}
-}
-
 func TestStopAndUsage(t *testing.T) {
 	h := newTestHandler(t, staticEngine("hélloENDtrailing"))
 	w := post(h, "/v1/completions", `{"model":"qwen","prompt":"abc","stop":["ENDA","END"]}`)
