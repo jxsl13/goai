@@ -19,7 +19,7 @@ import (
 	"github.com/jxsl13/goai/tensor"
 )
 
-func TestMappedIQGridDecode(t *testing.T) {
+func TestMappedGridAndFourBitDecode(t *testing.T) {
 	if !metal.Available() {
 		t.Skip("requires Metal")
 	}
@@ -28,14 +28,29 @@ func TestMappedIQGridDecode(t *testing.T) {
 	for _, format := range []struct {
 		qt        gguf.QuantType
 		synthetic func(n, k, seed int) []byte
+		label     string
 	}{
-		{gguf.IQ1_S, syntheticIQ1S}, {gguf.IQ1_M, syntheticIQ1M},
-		{gguf.IQ2_XXS, syntheticIQ2XXS}, {gguf.IQ2_XS, syntheticIQ2XS}, {gguf.IQ2_S, syntheticIQ2S},
-		{gguf.IQ3_XXS, syntheticIQ3XXS}, {gguf.IQ3_S, syntheticIQ3S},
+		{gguf.IQ1_S, syntheticIQ1S, "qmatmul.iq.grid"}, {gguf.IQ1_M, syntheticIQ1M, "qmatmul.iq.grid"},
+		{gguf.IQ2_XXS, syntheticIQ2XXS, "qmatmul.iq.grid"}, {gguf.IQ2_XS, syntheticIQ2XS, "qmatmul.iq.grid"},
+		{gguf.IQ2_S, syntheticIQ2S, "qmatmul.iq.grid"}, {gguf.IQ3_XXS, syntheticIQ3XXS, "qmatmul.iq.grid"},
+		{gguf.IQ3_S, syntheticIQ3S, "qmatmul.iq.grid"},
+		{gguf.Q4_1, nil, "qmatmul.q4_1.packed"},
+		{gguf.IQ4_NL, syntheticIQ4NL, "qmatmul.iq4_nl.packed"},
+		{gguf.IQ4_XS, syntheticIQ4XS, "qmatmul.iq4_xs.packed"},
 	} {
 		t.Run(fmt.Sprint(format.qt), func(t *testing.T) {
 			const name = "output.weight"
-			raw := format.synthetic(n, k, 73)
+			var raw []byte
+			if format.synthetic != nil {
+				raw = format.synthetic(n, k, 73)
+			} else {
+				weights := tensor.FromFloat64(tensor.Shape{n, k}, qmRand(n*k, 17))
+				var err error
+				raw, err = gguf.Quantize(weights, format.qt)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
 			model := mappedProjectionFixture(t, name, raw, format.qt, n, k)
 			defer model.Close()
 			w, err := device.MapDecodeWeight(model, name)
@@ -78,9 +93,9 @@ func TestMappedIQGridDecode(t *testing.T) {
 				t.Fatal(err)
 			}
 			if strings.HasPrefix(metal.DeviceName(), "Apple M2") && !slices.ContainsFunc(profile.Events, func(event backend.RecorderProfileEvent) bool {
-				return event.Label == "qmatmul.iq.grid"
+				return event.Label == format.label
 			}) {
-				t.Fatalf("packed grid decode was not recorded: %+v", profile.Events)
+				t.Fatalf("expected %s, got %+v", format.label, profile.Events)
 			}
 			if err := out.DownloadF32(got); err != nil {
 				t.Fatal(err)

@@ -41,7 +41,7 @@ func (Backend) MapDecodeWeight(model *gguf.RawFileHandle, name string) (gpudecod
 	}
 	w := model.Tensors[name]
 	switch w.GGType {
-	case qtF32, qtF16, qtBF16, qtQ4_1, qtIQ4_XS, qtQ2_K, qtQ3_K, qtQ4_K, qtQ5_K, qtQ6_K, qtQ5_0, qtQ5_1, qtQ8_0,
+	case qtF32, qtF16, qtBF16, qtQ4_1, qtIQ4_NL, qtIQ4_XS, qtQ2_K, qtQ3_K, qtQ4_K, qtQ5_K, qtQ6_K, qtQ5_0, qtQ5_1, qtQ8_0,
 		qtIQ1_S, qtIQ1_M, qtIQ2_XXS, qtIQ2_XS, qtIQ2_S, qtIQ3_XXS, qtIQ3_S:
 	default:
 		return nil, backend.ErrQuantUnsupported

@@ -55,6 +55,82 @@ kernel void quant_legacy_q5_matvec(device const float *x [[buffer(0)]],
 constant char iq4Codebook[16] = {-127, -104, -83, -65, -49, -35, -22, -10,
                                    1, 13, 25, 38, 53, 69, 89, 113};
 
+inline float packed_four_dot(uchar4 packed, float4 low, float4 high, float scale, float minimum,
+                             threadgroup const half2 *pairs) {
+    if (quantFormat == 3)
+        return dot(low, scale * float4(packed & 15) + minimum) +
+               dot(high, scale * float4(packed >> 4) + minimum);
+
+    float2 p0 = float2(pairs[packed.x]);
+    float2 p1 = float2(pairs[packed.y]);
+    float2 p2 = float2(pairs[packed.z]);
+    float2 p3 = float2(pairs[packed.w]);
+    return dot(low, scale * float4(p0.x, p1.x, p2.x, p3.x)) +
+           dot(high, scale * float4(p0.y, p1.y, p2.y, p3.y));
+}
+
+// Each lane reads eight packed bytes and applies them to 16 activations.
+kernel void quant_packed_four_decode(device const float4 *input [[buffer(0)]], device const uchar *weights [[buffer(1)]],
+    device float *out [[buffer(2)]], constant uint2 &shape [[buffer(3)]],
+    threadgroup half2 *pairs [[threadgroup(0)]], uint group [[threadgroup_position_in_grid]],
+    ushort tid [[thread_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]],
+    ushort sg [[simdgroup_index_in_threadgroup]], ushort groups [[simdgroups_per_threadgroup]]) {
+    const bool nonlinear = quantFormat != 3;
+    if (nonlinear) {
+        // Every pair is exactly representable in half precision.
+        for (uint i = tid; i < 256; i += 32 * groups)
+            pairs[i] = half2(iq4Codebook[i & 15], iq4Codebook[i >> 4]);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    const ushort rows = quantFormat == 23 ? 2 : 1;
+    const ushort lanes = quantFormat == 23 ? 16 : 8;
+    const unsigned blockBytes = quantFormat == 3 ? 20 : quantFormat == 20 ? 18 : 136;
+    const unsigned blocks = shape.x / (quantFormat == 23 ? 256 : 32);
+    const unsigned nBands = shape.x / 32;
+    const unsigned bandsPerTeam = lanes / 2;
+    const unsigned localLane = lane % lanes, offset = (localLane % 2) * 8;
+    const unsigned firstRow = rows * ((group * groups + sg) * (32 / lanes) + lane / lanes);
+    if (firstRow >= shape.y) return;
+
+    float acc[2] = {};
+    for (uint band = localLane / 2; band < nBands; band += bandsPerTeam) {
+        float4 low[2], high[2];
+        #pragma clang loop unroll(full)
+        for (ushort part = 0; part < 2; ++part) {
+            uint xi = band * 8 + offset / 4 + part;
+            low[part] = input[xi];
+            high[part] = input[xi + 4];
+        }
+        #pragma clang loop unroll(full)
+        for (ushort row = 0; row < rows; ++row) {
+            if (firstRow + row >= shape.y) break;
+            uint block = quantFormat == 23 ? band / 8 : band;
+            uint sub = band % 8;
+            device const uchar *w = weights + (ulong(firstRow + row) * blocks + block) * blockBytes;
+            const uint header = quantFormat == 3 ? 4 : quantFormat == 20 ? 2 : 8 + 16 * sub;
+            float d = *(device const half *)w;
+            const float minimum = quantFormat == 3 ? float(*(device const half *)(w + 2)) : 0.0f;
+            if (quantFormat == 23) {
+                uint lo = (w[4 + sub / 2] >> (4 * (sub % 2))) & 15;
+                uint hi = (*(device const ushort *)(w + 2) >> (2 * sub)) & 3;
+                d *= float(int(lo | (hi << 4)) - 32);
+            }
+            #pragma clang loop unroll(full)
+            for (ushort part = 0; part < 2; ++part) {
+                uchar4 packed = *(device const packed_uchar4 *)(w + header + offset + 4 * part);
+                acc[row] += packed_four_dot(packed, low[part], high[part], d, minimum, pairs);
+            }
+        }
+    }
+    #pragma clang loop unroll(full)
+    for (ushort row = 0; row < rows; ++row) {
+        float total = acc[row];
+        for (ushort step = lanes / 2; step > 0; step /= 2)
+            total += simd_shuffle_xor(total, step);
+        if (localLane == 0 && firstRow + row < shape.y) out[firstRow + row] = total;
+    }
+}
+
 inline void expand_low_k(device const uchar *w, device half *out, uint stride, uint band) {
     const uint halfBlock = band / 4, plane = band % 4;
     const uint firstScale = 2 * band;
@@ -88,7 +164,8 @@ inline void expand_low_k(device const uchar *w, device half *out, uint stride, u
 kernel void quant_expand_f16(device const uchar *weights [[buffer(0)]],
     device half *expanded [[buffer(1)]], constant QuantExpansion &s [[buffer(2)]],
     uint2 group [[threadgroup_position_in_grid]], ushort lane [[thread_index_in_threadgroup]]) {
-    const bool rowMajor = quantFormat == 10 || quantFormat == 11 || quantFormat == 3 || quantFormat == 23;
+    const bool rowMajor = quantFormat == 10 || quantFormat == 11 || quantFormat == 3 ||
+                          quantFormat == 20 || quantFormat == 23;
     const uint column = rowMajor ? group.y : 32 * group.x + lane;
     const uint band = rowMajor ? 32 * group.x + lane : group.y;
     if (column < s.outputs && band < s.inputs / 32) {
@@ -99,13 +176,19 @@ kernel void quant_expand_f16(device const uchar *weights [[buffer(0)]],
             const uint bytes = quantFormat == 10 ? 84 : 110;
             device const uchar *w = weights + (ulong(column) * (s.inputs / 256) + band / 8) * bytes;
             expand_low_k(w, expanded + dest, stride, band % 8);
-        } else if (quantFormat == 23) {
+        } else if (quantFormat == 20 || quantFormat == 23) {
             const uint sub = band % 8;
-            device const uchar *w = weights + (ulong(column) * (s.inputs / 256) + band / 8) * 136;
-            const uint high = (*(device const ushort *)(w + 2) >> (2 * sub)) & 3;
-            const uint low = (w[4 + sub / 2] >> (4 * (sub % 2))) & 15;
-            const float scale = float(*(device const half *)w) * (int(low | (high << 4)) - 32);
-            device const uchar *quants = w + 8 + 16 * sub;
+            device const uchar *w = quantFormat == 20 ?
+                weights + (ulong(column) * (s.inputs / 32) + band) * 18 :
+                weights + (ulong(column) * (s.inputs / 256) + band / 8) * 136;
+            float scale = *(device const half *)w;
+            device const uchar *quants = w + 2;
+            if (quantFormat == 23) {
+                const uint high = (*(device const ushort *)(w + 2) >> (2 * sub)) & 3;
+                const uint low = (w[4 + sub / 2] >> (4 * (sub % 2))) & 15;
+                scale *= float(int(low | (high << 4)) - 32);
+                quants = w + 8 + 16 * sub;
+            }
             for (uint j = 0; j < 16; ++j) {
                 uchar packed = quants[j];
                 expanded[dest + ulong(j) * stride] = half(scale * iq4Codebook[packed & 15]);
