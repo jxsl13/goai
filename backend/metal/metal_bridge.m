@@ -3859,15 +3859,23 @@ void mtl_set_nvfp4_source(const char *source, size_t length) {
     nvfp4Source = [[NSString alloc] initWithBytes:source length:length encoding:NSUTF8StringEncoding];
 }
 
+static id<MTLLibrary> nvfp4_library(void) {
+    static dispatch_once_t init;
+    static id<MTLLibrary> lib;
+    dispatch_once(&init, ^{
+        NSError *err = nil;
+        lib = [gDevice newLibraryWithSource:nvfp4Source options:nil error:&err];
+        if (!lib) fprintf(stderr, "metal: NVFP4 shaders unavailable: %s\n", err.localizedDescription.UTF8String ?: "missing kernel library");
+    });
+    return lib;
+}
+
 static id<MTLComputePipelineState> nvfp4_pipeline(void) {
     static dispatch_once_t init;
     static id<MTLComputePipelineState> pipe;
     dispatch_once(&init, ^{
-        NSError *err = nil;
-        id<MTLLibrary> lib = [gDevice newLibraryWithSource:nvfp4Source options:nil error:&err];
-        id<MTLFunction> fn = [lib newFunctionWithName:@"qmatmul_nvfp4"];
-        if (fn) pipe = [gDevice newComputePipelineStateWithFunction:fn error:&err];
-        if (!pipe) fprintf(stderr, "metal: NVFP4 shader unavailable: %s\n", err.localizedDescription.UTF8String ?: "missing kernel");
+        id<MTLFunction> fn = [nvfp4_library() newFunctionWithName:@"qmatmul_nvfp4"];
+        if (fn) pipe = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
     return pipe.threadExecutionWidth == 32 && pipe.maxTotalThreadsPerThreadgroup >= 64 ? pipe : nil;
 }
@@ -9800,6 +9808,67 @@ int mtl_recorder_moe_row_axpy(void *rec, void *dst, void *src, void *weights, in
 }
 
 static NSUInteger moe_align(NSUInteger bytes) { return (bytes + 255) & ~(NSUInteger)255; }
+
+int mtl_recorder_nvfp4_situ(void *rec, void *xh, void *logitsH, void *dstH,
+    void *gateUpH, size_t gateUpOffset, void *downH, size_t downOffset, void *expertsH,
+    int rows, int width, int hidden, int experts, int topK, float scale, float beta, float linearBeta,
+    int barrierBefore) {
+    static dispatch_once_t init;
+    static id<MTLComputePipelineState> route, gateUp, down;
+    dispatch_once(&init, ^{
+        id<MTLLibrary> lib = nvfp4_library();
+        id<MTLFunction> r = [lib newFunctionWithName:@"nvfp4_situ_route"];
+        id<MTLFunction> g = [lib newFunctionWithName:@"nvfp4_situ_gate_up"];
+        id<MTLFunction> d = [lib newFunctionWithName:@"nvfp4_situ_down"];
+        if (r) route = [gDevice newComputePipelineStateWithFunction:r error:NULL];
+        if (g) gateUp = [gDevice newComputePipelineStateWithFunction:g error:NULL];
+        if (d) down = [gDevice newComputePipelineStateWithFunction:d error:NULL];
+    });
+    if (route.threadExecutionWidth != 32 || gateUp.threadExecutionWidth != 32 || down.threadExecutionWidth != 32 ||
+        route.maxTotalThreadsPerThreadgroup < 32 || gateUp.maxTotalThreadsPerThreadgroup < 64 || down.maxTotalThreadsPerThreadgroup < 64) return -5;
+
+    NSUInteger slots = (NSUInteger)rows * topK;
+    NSUInteger routeBytes = moe_align(slots * 2 * sizeof(uint32_t));
+    id<MTLBuffer> scratch = recorder_prefill_scratch(rec, M2MoE, routeBytes + slots * hidden * sizeof(float));
+    if (!scratch) return -6;
+    struct { uint32_t width, hidden, experts, topK; float scale, beta, linearBeta; } params = {
+        width, hidden, experts, topK, scale, beta, linearBeta
+    };
+    id<MTLBuffer> parameters = (__bridge id<MTLBuffer>)expertsH;
+    if (barrierBefore) recorder_memory_barrier(rec);
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"moe.nvfp4.situ.route");
+    [enc setComputePipelineState:route];
+    [enc setBuffer:(__bridge id<MTLBuffer>)logitsH offset:0 atIndex:0];
+    [enc setBuffer:parameters offset:0 atIndex:1];
+    [enc setBuffer:scratch offset:0 atIndex:2];
+    [enc setBytes:&params length:sizeof(params) atIndex:3];
+    [enc dispatchThreadgroups:MTLSizeMake(rows, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+
+    recorder_memory_barrier(rec);
+    enc = recorder_compute_encoder(rec, @"moe.nvfp4.situ.gate_up");
+    [enc setComputePipelineState:gateUp];
+    [enc setBuffer:(__bridge id<MTLBuffer>)xh offset:0 atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)gateUpH offset:gateUpOffset atIndex:1];
+    [enc setBuffer:parameters offset:0 atIndex:2];
+    [enc setBuffer:scratch offset:0 atIndex:3];
+    [enc setBuffer:scratch offset:routeBytes atIndex:4];
+    [enc setBytes:&params length:sizeof(params) atIndex:5];
+    [enc dispatchThreadgroups:MTLSizeMake((hidden+1)/2, slots, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+
+    recorder_memory_barrier(rec);
+    enc = recorder_compute_encoder(rec, @"moe.nvfp4.situ.down");
+    [enc setComputePipelineState:down];
+    [enc setBuffer:scratch offset:routeBytes atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)downH offset:downOffset atIndex:1];
+    [enc setBuffer:scratch offset:0 atIndex:2];
+    [enc setBuffer:(__bridge id<MTLBuffer>)dstH offset:0 atIndex:3];
+    [enc setBytes:&params length:sizeof(params) atIndex:4];
+    [enc dispatchThreadgroups:MTLSizeMake((width+1)/2, rows, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+    return 0;
+}
 
 static void encode_indexed_experts(void *rec, id<MTLComputePipelineState> pipe,
                                    id<MTLBuffer> src, NSUInteger srcOff,
