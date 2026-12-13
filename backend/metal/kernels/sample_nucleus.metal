@@ -1,0 +1,238 @@
+#include <metal_stdlib>
+using namespace metal;
+
+constant uint lanes = 256;
+constant uint groups = 8;
+
+struct Row {
+    float inv_temperature;
+    float top_p;
+    float uniform;
+    uint row;
+};
+
+struct Result {
+    int token;
+    float logit;
+    float peak;
+    uint padding;
+    ulong weight_total, cutoff_before, cutoff_through, draw_before, draw_through;
+};
+
+struct Split {
+    uint lower_min, lower_max, upper_min, upper_max;
+    ulong upper_mass;
+};
+
+static uint key(float v) {
+    uint bits = as_type<uint>(v == 0.0f ? 0.0f : v);
+    return (bits & 0x80000000u) ? ~bits : (bits ^ 0x80000000u);
+}
+
+static bool eligible(device const uint *mask, uint i) {
+    return (mask[i >> 5] & (1u << (i & 31))) != 0;
+}
+
+static float row_max(float lane_value, uint lane, uint group, threadgroup float *scratch) {
+    float v = simd_max(lane_value);
+    if (lane == 0) scratch[group] = v;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    float out = simd_max(lane < groups ? scratch[lane] : -INFINITY);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    return out;
+}
+
+// Accumulate fixed-point weights using 24-bit limbs so simd_sum stays
+// within its native uint range, including the carry between limbs.
+static ulong simd_mass(ulong x) {
+    ulong a = simd_sum(uint(x & 0xffffffu));
+    ulong b = simd_sum(uint((x >> 24) & 0xffffffu));
+    ulong c = simd_sum(uint(x >> 48));
+    return a + (b << 24) + (c << 48);
+}
+
+static ulong row_sum(ulong lane_value, uint lane, uint group, threadgroup ulong *scratch) {
+    ulong v = simd_mass(lane_value);
+    if (lane == 0) scratch[group] = v;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    ulong out = simd_mass(lane < groups ? scratch[lane] : 0);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    return out;
+}
+
+// Ceil an integer mass times a Float32 probability without losing its low
+// bits to a Float32 conversion. The significand is at most 24 bits.
+static ulong probability_mass(ulong mass, float probability) {
+    if (probability <= 0.0f) return 0;
+    uint bits = as_type<uint>(probability);
+    uint exponent = (bits >> 23) & 255;
+    uint significand = bits & 0x7fffffu;
+    if (exponent != 0) significand |= 0x800000u;
+    uint shift = exponent == 0 ? 149 : 150 - exponent;
+    ulong lo_product = ulong(uint(mass)) * significand;
+    ulong high = (mass >> 32) * significand + (lo_product >> 32);
+    uint low = uint(lo_product);
+    if (shift < 32) {
+        ulong quotient = (high << (32 - shift)) | (low >> shift);
+        return quotient + ((low & ((1u << shift) - 1)) != 0);
+    }
+    uint upper_shift = shift - 32;
+    if (upper_shift >= 64) return (high != 0 || low != 0) ? 1 : 0;
+    ulong quotient = high >> upper_shift;
+    return quotient + ((high & ((1ul << upper_shift) - 1)) != 0 || low != 0);
+}
+
+// Error-free subtraction and fused multiply-add recover the exponent's
+// low bits before approximating exp in binary32.
+static ulong fixed_weight(float value, float maximum, float temperature_inv) {
+    float diff = value - maximum;
+    float recovered = diff - value;
+    float residual = (value - (diff - recovered)) + (-maximum - recovered);
+    float exponent = diff * temperature_inv;
+    // Below this depth the true weight is smaller than one fixed-point unit.
+    if (exponent < -42.0f) return 0;
+    float correction = fma(diff, temperature_inv, -exponent) + residual * temperature_inv;
+    float w = exp(exponent) * exp(correction);
+    return ulong(w * 0x1p40f + 0.5f);
+}
+
+static Split split_reduce(Split local, uint lane, uint group, threadgroup Split *scratch) {
+    Split merged = {
+        simd_min(local.lower_min), simd_max(local.lower_max),
+        simd_min(local.upper_min), simd_max(local.upper_max),
+        simd_mass(local.upper_mass),
+    };
+    if (lane == 0) scratch[group] = merged;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    Split v = lane < groups ? scratch[lane] : Split{UINT_MAX, 0, UINT_MAX, 0, 0};
+    Split out = {
+        simd_min(v.lower_min), simd_max(v.lower_max),
+        simd_min(v.upper_min), simd_max(v.upper_max),
+        simd_mass(v.upper_mass),
+    };
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    return out;
+}
+
+kernel void sample_nucleus_rows(
+    device const float *logits [[buffer(0)]],
+    device const uint *masks [[buffer(1)]],
+    device const Row *rows [[buffer(2)]],
+    device ulong *mass_buffer [[buffer(3)]],
+    device Result *results [[buffer(4)]],
+    constant uint &width [[buffer(5)]],
+    uint draw [[threadgroup_position_in_grid]],
+    uint tid [[thread_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]],
+    uint group [[simdgroup_index_in_threadgroup]]) {
+    Row params = rows[draw];
+    uint row = params.row;
+    device const float *values = logits + row * width;
+    device ulong *weights = mass_buffer + draw * width;
+    device const uint *mask = masks + row * ((width + 31) / 32);
+    threadgroup float peaks[groups];
+    threadgroup ulong reductions[lanes];
+    threadgroup Split splits[groups];
+
+    float local_peak = -INFINITY;
+    for (uint i = tid; i < width; i += lanes) {
+        float v = values[i];
+        if (eligible(mask, i)) {
+            if (isnan(v) || (isfinite(v) && abs(v) > 0x1p120f)) v = INFINITY;
+            local_peak = max(local_peak, v);
+        }
+    }
+    float peak = row_max(local_peak, lane, group, peaks);
+    if (!isfinite(peak)) {
+        if (tid == 0) results[draw] = Result{-1, 0, peak, 0, 0, 0, 0, 0, 0};
+        return;
+    }
+
+    Split limits = {UINT_MAX, 0, UINT_MAX, 0, 0};
+    for (uint i = tid; i < width; i += lanes) {
+        float v = values[i];
+        ulong w = eligible(mask, i) && isfinite(v) ? fixed_weight(v, peak, params.inv_temperature) : 0;
+        weights[i] = w;
+        if (w == 0) continue;
+        uint k = key(v);
+        limits.lower_min = min(limits.lower_min, k);
+        limits.lower_max = max(limits.lower_max, k);
+        limits.upper_mass += w;
+    }
+    threadgroup_barrier(mem_flags::mem_device);
+    Split domain = split_reduce(limits, lane, group, splits);
+    uint lower = domain.lower_min, upper = domain.lower_max;
+    ulong remaining = probability_mass(domain.upper_mass, params.top_p);
+    while (lower < upper) {
+        uint middle = lower + ((upper - lower) >> 1) + 1;
+        Split local = {UINT_MAX, 0, UINT_MAX, 0, 0};
+        for (uint i = tid; i < width; i += lanes) {
+            uint k = key(values[i]);
+            if (k < lower || k > upper || weights[i] == 0) continue;
+            if (k >= middle) {
+                local.upper_min = min(local.upper_min, k);
+                local.upper_max = max(local.upper_max, k);
+                local.upper_mass += weights[i];
+            } else {
+                local.lower_min = min(local.lower_min, k);
+                local.lower_max = max(local.lower_max, k);
+            }
+        }
+        Split split = split_reduce(local, lane, group, splits);
+        if (split.lower_min == UINT_MAX ||
+                (split.upper_min != UINT_MAX && remaining <= split.upper_mass)) {
+            lower = split.upper_min;
+            upper = split.upper_max;
+        } else {
+            remaining -= split.upper_mass;
+            lower = split.lower_min;
+            upper = split.lower_max;
+        }
+    }
+
+    // Contiguous chunks preserve token-ID order in the categorical draw.
+    uint span = (width + lanes - 1) / lanes;
+    uint start = min(tid * span, width), end = min(start + span, width);
+    ulong chunk = 0, above_cutoff = 0;
+    for (uint i = start; i < end; i++) {
+        uint k = key(values[i]);
+        if (k >= lower) chunk += weights[i];
+        if (k > lower) above_cutoff += weights[i];
+    }
+    ulong before_cutoff = row_sum(above_cutoff, lane, group, reductions);
+    ulong total = row_sum(chunk, lane, group, reductions);
+    reductions[tid] = chunk;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    threadgroup uint selected;
+    threadgroup ulong within, before_lane;
+    if (tid == 0) {
+        ulong target = probability_mass(total, params.uniform);
+        selected = 0;
+        within = 0;
+        before_lane = 0;
+        ulong prefix = 0;
+        for (uint t = 0; t < lanes; t++) {
+            ulong count = reductions[t];
+            if (count > 0) {
+                selected = t;
+                before_lane = prefix;
+                within = target - prefix;
+                if (within <= count) break;
+            }
+            prefix += count;
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (tid != selected) return;
+    int which = -1;
+    ulong prefix = 0, before = 0;
+    for (uint i = start; i < end; i++) {
+        if (key(values[i]) < lower || weights[i] == 0) continue;
+        which = int(i);
+        before = prefix;
+        prefix += weights[i];
+        if (prefix >= within) break;
+    }
+    results[draw] = Result{which, which < 0 ? -INFINITY : values[which], peak, 0,
+                          domain.upper_mass, before_cutoff, total, before_lane + before, before_lane + prefix};
+}

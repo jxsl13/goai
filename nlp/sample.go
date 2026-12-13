@@ -1142,26 +1142,11 @@ func (s *Sampler) Sample(logits []float64) int {
 	probs := s.distInto(dst, logits)
 	defer sampleProbsPool.Put(probs) // Put on every draw-loop return path
 	u := s.prepareDraw(probs, rng)
-	var cum float64
-	for i, p := range probs {
-		cum += p
-		if u <= cum {
-			return i
-		}
-	}
-	// Fall-through. For a well-formed distribution this is reachable only by
-	// floating-point rounding — the accumulated cum can land a few ulps below a u
-	// very close to 1 — so the answer is the last token whose cumulative interval
-	// really does contain 1: the last one with NON-ZERO probability. Returning a bare
-	// len(probs)−1 instead would emit the last vocabulary id, which after any
-	// truncation filter is almost always a masked, zero-probability token (§B73).
-	for i := len(probs) - 1; i >= 0; i-- {
-		if probs[i] > 0 {
-			return i
-		}
-	}
-	return sampling.Argmax(probs) // degenerate input (empty or no positive mass)
+	return sampling.Categorical(probs, u)
 }
+
+// DrawUniform consumes one variate for a device draw that has no XTC stage.
+func (s *Sampler) DrawUniform() float64 { return s.source().Float64() }
 
 // source returns the sampler's RNG, seeding it on first use when the Sampler was
 // built as a struct literal instead of by NewSampler/Greedy (rng is unexported, so a

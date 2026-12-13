@@ -48,3 +48,11 @@ func ExampleSampler_SampleTopPFromCandidates() {
 	fmt.Printf("token %d, resolved %v, matches full-vocab Sample %v\n", tok, ok, tok == ref.Sample(logits))
 	// Output: token 7, resolved true, matches full-vocab Sample true
 }
+
+func ExampleSampler_DrawUniform() {
+	first := nlp.NewSampler(7, nlp.WithTemperature(0.8), nlp.WithTopP(0.9))
+	second := nlp.NewSampler(7, nlp.WithTemperature(0.8), nlp.WithTopP(0.9))
+	u := first.DrawUniform()
+	fmt.Println(u >= 0 && u < 1, u == second.DrawUniform())
+	// Output: true true
+}

@@ -6149,6 +6149,70 @@ int mtl_devbuf_masked_logprobs(void* handle, const uint32_t* masks, const int32_
     }
 }
 
+int mtl_devbuf_sample_nucleus(void *handle, const char *source, size_t source_length,
+                              const uint32_t *masks, int width, int rows,
+                              const mtl_nucleus_draw *params, int draws, mtl_nucleus_result *output) {
+    if (ensure_init() != 0) return -1;
+    if (!handle || !source || !masks || !params || !output || width <= 0 ||
+        rows <= 0 || draws <= 0 || draws > rows) return -2;
+
+    static dispatch_once_t init;
+    static id<MTLComputePipelineState> pipeline;
+    dispatch_once(&init, ^{
+        NSString *text = [[NSString alloc] initWithBytes:source length:source_length encoding:NSUTF8StringEncoding];
+        MTLCompileOptions *options = [MTLCompileOptions new];
+        if (@available(macOS 15.0, *)) {
+            options.mathMode = MTLMathModeSafe; // keep the compensated exponent correction
+        } else {
+            return;
+        }
+        id<MTLLibrary> lib = [gDevice newLibraryWithSource:text options:options error:NULL];
+        id<MTLFunction> fn = [lib newFunctionWithName:@"sample_nucleus_rows"];
+        if (fn) pipeline = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    });
+    if (pipeline.threadExecutionWidth != 32 || pipeline.maxTotalThreadsPerThreadgroup < 256) return -6;
+
+    OP_BEGIN;
+    @autoreleasepool {
+        id<MTLBuffer> logits = (__bridge id<MTLBuffer>)handle;
+        if ((size_t)rows > logits.length / sizeof(float) / (size_t)width) return -2;
+        uint32_t cols = (uint32_t)width;
+        size_t mask_bytes = (size_t)rows * ((cols + 31) / 32) * sizeof(uint32_t);
+        size_t result_bytes = (size_t)draws * sizeof(mtl_nucleus_result);
+        id<MTLBuffer> mask = pool_in(masks, mask_bytes);
+        id<MTLBuffer> inputs = pool_in(params, (size_t)draws * sizeof(mtl_nucleus_draw));
+        id<MTLBuffer> scratch = pool_buf((size_t)draws * cols * sizeof(uint64_t));
+        id<MTLBuffer> results = pool_buf(result_bytes);
+        id<MTLCommandBuffer> cmd = [gQueue commandBuffer];
+        if (!mask || !inputs || !scratch || !results || !cmd) return -3;
+        id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+        [enc setComputePipelineState:pipeline];
+        [enc setBuffer:logits offset:0 atIndex:0];
+        [enc setBuffer:mask offset:0 atIndex:1];
+        [enc setBuffer:inputs offset:0 atIndex:2];
+        [enc setBuffer:scratch offset:0 atIndex:3];
+        [enc setBuffer:results offset:0 atIndex:4];
+        [enc setBytes:&cols length:sizeof(cols) atIndex:5];
+        [enc dispatchThreadgroups:MTLSizeMake(draws, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+        [enc endEncoding];
+        [cmd commit];
+        [cmd waitUntilCompleted];
+        if (cmd.status != MTLCommandBufferStatusCompleted) return -4;
+        memcpy(output, results.contents, result_bytes);
+        return 0;
+    }
+}
+
+int mtl_devbuf_download_range(void *handle, void *dst, size_t offset, size_t length) {
+    if (!handle || !dst) return -2;
+    id<MTLBuffer> buf = (__bridge id<MTLBuffer>)handle;
+    if (offset > buf.length || length > buf.length - offset) return -3;
+    const char *data = (const char *)buf.contents;
+    if (!data) return -4;
+    memcpy(dst, data + offset, length);
+    return 0;
+}
+
 static inline int topk_worse(double av, int ai, double bv, int bi) {
     return topk_better(bv, bi, av, ai);
 }

@@ -20,9 +20,10 @@ import (
 
 type monitoredGuideDecoder struct {
 	gpudecode.BatchedLlama
-	downloads atomic.Int32
-	masks     atomic.Int32
-	scored    atomic.Int32
+	downloads    atomic.Int32
+	rowDownloads atomic.Int32
+	masks        atomic.Int32
+	scored       atomic.Int32
 }
 
 type monitoredGuideLogits struct {
@@ -35,12 +36,17 @@ func (l monitoredGuideLogits) DownloadF32(dst []float32) error {
 	return l.metalBatchLogits.DownloadF32(dst)
 }
 
-func (l monitoredGuideLogits) maskedArgmax(masks [][]uint32, out []int32) error {
+func (l monitoredGuideLogits) downloadLogitsRow(row int, dst []float32) error {
+	l.dec.rowDownloads.Add(1)
+	return l.metalBatchLogits.downloadLogitsRow(row, dst)
+}
+
+func (l monitoredGuideLogits) maskedArgmax(masks []uint32, out []int32) error {
 	l.dec.masks.Add(1)
 	return l.metalBatchLogits.maskedArgmax(masks, out)
 }
 
-func (l monitoredGuideLogits) maskedLogprobs(masks [][]uint32, counts []int32, capacity int, ids []int32, scores []float32) error {
+func (l monitoredGuideLogits) maskedLogprobs(masks []uint32, counts []int32, capacity int, ids []int32, scores []float32) error {
 	l.dec.scored.Add(1)
 	return l.metalBatchLogits.maskedLogprobs(masks, counts, capacity, ids, scores)
 }
@@ -133,5 +139,238 @@ func TestMetalSchedulerGuidedGreedyStaysResident(t *testing.T) {
 	}
 	if probe.scored.Load() == 0 {
 		t.Fatal("no scored device draws ran")
+	}
+}
+
+type gatedGuideProbe struct {
+	*monitoredGuideDecoder
+	admit     <-chan struct{}
+	peak      int
+	slots     map[gpudecode.BatchSequence]int
+	reference []chan []float32
+}
+
+func (d *gatedGuideProbe) NewSequence() gpudecode.BatchSequence {
+	<-d.admit
+	return d.BatchedLlama.NewSequence()
+}
+
+func (d *gatedGuideProbe) Logits(seqs []gpudecode.BatchSequence, tokens []int32) (gpudecode.BatchLogits, error) {
+	out, err := d.monitoredGuideDecoder.Logits(seqs, tokens)
+	if err != nil {
+		return nil, err
+	}
+	d.peak = max(d.peak, len(seqs))
+	if d.slots == nil {
+		if len(seqs) != len(d.reference) {
+			out.Free()
+			return nil, fmt.Errorf("first step has %d slots, want %d", len(seqs), len(d.reference))
+		}
+		d.slots = make(map[gpudecode.BatchSequence]int, len(seqs))
+		for row, seq := range seqs {
+			d.slots[seq] = row
+		}
+	}
+	raw := make([]float32, out.Rows()*out.Cols())
+	// Read the oracle directly so only scheduler downloads count.
+	if err := out.(monitoredGuideLogits).metalBatchLogits.DownloadF32(raw); err != nil {
+		out.Free()
+		return nil, err
+	}
+	for row, seq := range seqs {
+		d.reference[d.slots[seq]] <- raw[row*out.Cols():][:out.Cols()]
+	}
+	return out, nil
+}
+
+func TestMetalSchedulerMixedTopPStaysResident(t *testing.T) {
+	testMetalSchedulerMixedSampling(t, false)
+}
+
+func TestMetalSchedulerMixedTopKDownloadsOnlyUnsupportedRows(t *testing.T) {
+	testMetalSchedulerMixedSampling(t, true)
+}
+
+func testMetalSchedulerMixedSampling(t *testing.T, topK bool) {
+	t.Helper()
+	if !metal.Available() {
+		t.Skip("requires Metal")
+	}
+	const slots, eos = 64, 77
+	decoder, err := NewBatchedMetalFromGGUF(mappedLlamaFixture(t), slots, 16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gate := make(chan struct{})
+	var release sync.Once
+	probe := &gatedGuideProbe{
+		monitoredGuideDecoder: &monitoredGuideDecoder{BatchedLlama: decoder},
+		admit:                 gate,
+		reference:             make([]chan []float32, slots),
+	}
+	for i := range probe.reference {
+		probe.reference[i] = make(chan []float32, 4)
+	}
+	scheduler, err := NewBatchScheduler(probe, BatchSchedulerConfig{})
+	if err != nil {
+		decoder.Close()
+		t.Fatal(err)
+	}
+	defer scheduler.Close()
+	defer release.Do(func() { close(gate) })
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	vocab := make([]string, 128)
+	for i := range vocab {
+		vocab[i] = "?"
+	}
+	vocab[12], vocab[19] = "a", "b"
+	regex, err := nlp.NewRegexGuide("aba", vocab)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newSampler := func(i int) *nlp.Sampler {
+		if topK {
+			return nlp.NewSampler(uint64(i), nlp.WithTemperature(0.8), nlp.WithTopK(12))
+		}
+		return nlp.NewSampler(uint64(i), nlp.WithTemperature(0.8), nlp.WithTopP(0.9))
+	}
+	top := 3
+	var wg sync.WaitGroup
+	fail := make(chan error, slots)
+	for i := range slots {
+		req := BatchRequest{
+			Prompt: []int{1}, MaxNew: 4, Logprobs: &top,
+			Options: []nlp.GenerateOption{nlp.WithEOS(eos)},
+		}
+		switch i % 3 {
+		case 0:
+			req.Sampler = regex.Sampler(nlp.Greedy(), eos)
+		case 1:
+			req.Sampler = nlp.Greedy()
+		case 2:
+			req.Sampler = newSampler(i)
+		}
+		stream, err := scheduler.Submit(ctx, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wg.Go(func() {
+			var out []int
+			ref := nlp.Greedy()
+			if i%3 == 2 {
+				ref = newSampler(i)
+			}
+			guided := []int{12, 19, 12, eos}
+			for {
+				token, err := stream.NextToken(ctx)
+				if err == io.EOF {
+					break
+				}
+				if err != nil {
+					fail <- err
+					return
+				}
+				var row []float32
+				select {
+				case row = <-probe.reference[i]:
+				default:
+					fail <- fmt.Errorf("missing reference for row %d step %d", i, len(out))
+					return
+				}
+				var mask []uint32
+				var wantToken int
+				if i%3 == 0 {
+					wantToken = guided[len(out)]
+					mask = make([]uint32, (len(row)+31)/32)
+					mask[wantToken/32] = 1 << (wantToken % 32)
+				} else {
+					logits := make([]float64, len(row))
+					for j, v := range row {
+						logits[j] = float64(v)
+					}
+					wantToken = ref.Sample(logits)
+				}
+				if token.ID != wantToken {
+					fail <- fmt.Errorf("row %d step %d sampled %d, want seeded reference %d", i, len(out), token.ID, wantToken)
+					return
+				}
+				want := batchHostLogprobs(row, mask, token.ID, top)
+				if len(token.Logprobs) != len(want) {
+					fail <- fmt.Errorf("row %d has %d scores, want %d", i, len(token.Logprobs), len(want))
+					return
+				}
+				for n, score := range token.Logprobs {
+					if score.ID != want[n].ID || math.Abs(float64(score.Logprob-want[n].Logprob)) > 1e-5 {
+						fail <- fmt.Errorf("row %d step %d score %d = %v, want %v", i, len(out), n, score, want[n])
+						return
+					}
+				}
+				out = append(out, token.ID)
+			}
+			if i%3 == 0 && !slices.Equal(out, guided) {
+				fail <- fmt.Errorf("guided row %d produced %v", i, out)
+			}
+		})
+	}
+	release.Do(func() { close(gate) })
+	wg.Wait()
+	close(fail)
+	for err := range fail {
+		t.Error(err)
+	}
+	scheduler.Close()
+	if probe.peak != slots {
+		t.Fatalf("batch reached %d slots, want %d", probe.peak, slots)
+	}
+	full, partial := probe.downloads.Load(), probe.rowDownloads.Load()
+	if full != 0 || !topK && partial != 0 || topK && (partial < slots/3 || partial > 4*(slots/3)) {
+		t.Fatalf("downloaded %d full logits batches and %d rows (top-k fallback %t)", full, partial, topK)
+	}
+}
+
+func TestGenerateBatchMixedTopPStaysResident(t *testing.T) {
+	if !metal.Available() {
+		t.Skip("requires Metal")
+	}
+	const slots, eos = 64, 77
+	decoder, err := NewBatchedMetalFromGGUF(mappedLlamaFixture(t), slots, 16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer decoder.Close()
+	probe := &monitoredGuideDecoder{BatchedLlama: decoder}
+	vocab := make([]string, 128)
+	for i := range vocab {
+		vocab[i] = "?"
+	}
+	vocab[12], vocab[19] = "a", "b"
+	regex, err := nlp.NewRegexGuide("aba", vocab)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requests := make([]BatchRequest, slots)
+	for i := range requests {
+		request := BatchRequest{Prompt: []int{1}, MaxNew: 4, Options: []nlp.GenerateOption{nlp.WithEOS(eos)}}
+		switch i % 3 {
+		case 0:
+			request.Sampler = regex.Sampler(nlp.Greedy(), eos)
+		case 2:
+			request.Sampler = nlp.NewSampler(uint64(i), nlp.WithTemperature(0.8), nlp.WithTopP(0.9))
+		}
+		requests[i] = request
+	}
+	out, err := GenerateBatch(probe, requests)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < slots; i += 3 {
+		if want := []int{1, 12, 19, 12, eos}; !slices.Equal(out[i], want) {
+			t.Fatalf("guided row %d produced %v, want %v", i, out[i], want)
+		}
+	}
+	if full, partial := probe.downloads.Load(), probe.rowDownloads.Load(); full != 0 || partial != 0 {
+		t.Fatalf("downloaded %d full logits batches and %d rows", full, partial)
 	}
 }

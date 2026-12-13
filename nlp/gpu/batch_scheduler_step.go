@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jxsl13/goai/backend/gpudecode"
+	"github.com/jxsl13/goai/nlp"
 )
 
 type mixedBatchDecoder interface {
@@ -46,24 +47,30 @@ func (s *BatchScheduler) reserve(r *scheduledBatchRequest) gpudecode.BatchSequen
 }
 
 type batchIteration struct {
-	ready, prefill []*scheduledBatchRequest
-	seqs           []gpudecode.BatchSequence
-	groups         [][]int32
-	tokens         []int32
-	host           []float32
-	samplerLogits  []float64
-	guides         []deviceGuidedSampler
-	masks          [][]uint32
-	maskedIDs      []int32
-	scoreCounts    []int32
-	scoreIDs       []int32
-	scoreValues    []float32
-	scoreStride    int
-	metrics        BatchMetrics
-	nextPrefill    int
-	tokenBudget    int
-	lookupWindows  [][]int
-	nextLookup     int
+	ready, prefill  []*scheduledBatchRequest
+	seqs            []gpudecode.BatchSequence
+	groups          [][]int32
+	tokens          []int32
+	host            []float32
+	samplerLogits   []float64
+	guides          []deviceGuidedSampler
+	masks           [][]uint32
+	maskWords       []uint32
+	maskedIDs       []int32
+	scoreCounts     []int32
+	scoreIDs        []int32
+	scoreValues     []float32
+	scoreStride     int
+	nucleusDraws    []gpudecode.NucleusDraw
+	nucleusResults  []gpudecode.NucleusResult
+	nucleusSamplers []*nlp.Sampler
+	hostRows        []int
+	samplingRows    []batchSamplingRow
+	metrics         BatchMetrics
+	nextPrefill     int
+	tokenBudget     int
+	lookupWindows   [][]int
+	nextLookup      int
 }
 
 func (s *BatchScheduler) run() {
@@ -370,7 +377,15 @@ func (b *batchIteration) advancePrefill(rows int) {
 func (b *batchIteration) emit(next []int32, logits gpudecode.BatchLogits, greedy bool) error {
 	b.scoreStride = 0
 	if !greedy {
+		b.samplingRows = slices.Grow(b.samplingRows[:0], len(b.ready))[:len(b.ready)]
+		for i, r := range b.ready {
+			b.samplingRows[i] = batchSamplingRow{
+				ctx: r.ctx, history: r.history, sampler: r.sampler, logprobs: r.logprobs,
+				enabled: r.pos+1 >= len(r.history),
+			}
+		}
 		picks, used, err := b.maskedDraw(logits)
+		clear(b.samplingRows)
 		if used {
 			logits.Free()
 			if err != nil {
