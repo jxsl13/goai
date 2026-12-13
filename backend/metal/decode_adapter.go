@@ -213,8 +213,8 @@ func (m decodeRecorder) RoPE(q, inv, o gpudecode.Buffer, seq, width, heads, hd, 
 func (m decodeRecorder) RoPEAt(q, inv, o gpudecode.Buffer, off, seq, width, heads, hd, half, pos int, posDiv float32) error {
 	return m.r.RoPEAt(decodeBuffer(q), decodeBuffer(inv), decodeBuffer(o), off, seq, width, heads, hd, half, pos, posDiv)
 }
-func (m decodeRecorder) RoPEInterleavedQK(q, k, inv gpudecode.Buffer, rows, heads, kvHeads, dk, pos int, posDiv float32) error {
-	return m.r.ropeInterleavedQK(decodeBuffer(q), decodeBuffer(k), decodeBuffer(inv), rows, heads, kvHeads, dk, pos, posDiv)
+func (m decodeRecorder) RoPEInterleavedQK(q, k, inv gpudecode.Buffer, start, rows, heads, kvHeads, dk, pos int, posDiv float32) error {
+	return m.r.ropeInterleavedQK(decodeBuffer(q), decodeBuffer(k), decodeBuffer(inv), start, rows, heads, kvHeads, dk, pos, posDiv)
 }
 func (m decodeRecorder) RoPEPair(qkv, inv gpudecode.Buffer, seq, stride, headsQ, offQ, headsK, offK, hd, half, pos int, posDiv float32) error {
 	return m.r.RoPEPair(decodeBuffer(qkv), decodeBuffer(inv), seq, stride, headsQ, offQ, headsK, offK, hd, half, pos, posDiv)
@@ -355,9 +355,10 @@ func (m decodeRecorder) MHAF16KV(q, k, v, o gpudecode.Buffer, sq, sk, dm, heads,
 	return m.r.MHAF16KV(decodeBuffer(q), decodeBuffer(k), decodeBuffer(v), decodeBuffer(o), sq, sk, dm, heads, kvHeads, dk, causal, window, scale)
 }
 
-func (m decodeRecorder) MHAF16KVSlot(q, k, v, out gpudecode.Buffer, kvOff, sq, sk, heads, kvHeads, dk int, scale float32) error {
+func (m decodeRecorder) MHAF16KVSlot(q, k, v, out gpudecode.Buffer, row, kvOff, sq, sk, heads, kvHeads, dk int, scale float32) error {
+	off := row * heads * dk
 	return m.r.mhaF16KV(decodeBuffer(q), decodeBuffer(k), decodeBuffer(v), decodeBuffer(out),
-		0, kvOff, sq, sk, heads*dk, heads, kvHeads, dk, 1, 0, scale, false)
+		off, kvOff, off, sq, sk, heads*dk, heads, kvHeads, dk, 1, 0, scale, false)
 }
 
 func (m decodeRecorder) RecordBatchedAttentionF16KV(q, k, v, inv, kc, vc, out gpudecode.Buffer, states []uint32,

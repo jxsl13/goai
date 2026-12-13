@@ -40,6 +40,10 @@ const metalBatchTile = 512
 
 var _ gpudecode.BatchedLlamaPrefiller = (*batchedMetalDecoder)(nil)
 
+func (b *batchedMetalDecoder) spreadsPrefill() bool {
+	return b.model != nil && b.model.qwen35 != nil && b.mtp == nil
+}
+
 // NewBatchedQuantMetalFromGGUF serves Llama and Qwen3.5 sequences from a
 // single set of mapped Metal weights. Keep raw open until Close. Reserve one
 // slot per sequence in [1,512]. A zero context limit uses the model's default.
@@ -379,8 +383,11 @@ func (b *batchedMetalDecoder) forward(tokens []int, states []uint32, logits buff
 		return fmt.Errorf("nlp/gpu: Metal recorder lacks batched binary16 attention")
 	}
 	if d.qwen35 != nil {
-		if err := b.recordQwen35Layers(r, attention, rows, states, spans, logits == nil && capture == nil); err != nil {
+		if err := b.recordQwen35Layers(r, attention, rows, states, spans, selected, logits == nil && capture == nil); err != nil {
 			return err
+		}
+		if selected != nil {
+			rows, selected = len(selected), nil
 		}
 	} else {
 		for _, layer := range d.blocks {

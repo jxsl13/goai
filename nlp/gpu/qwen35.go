@@ -664,7 +664,7 @@ func (d *Decoder) recordQwen35Attention(r recorder, features *modelRecorders, s 
 		keys, values, storage = d.k.b, d.v_.b, kvF32
 	}
 	if err := firstErr(
-		d.recordSeparateRotary(r, b, rows, pos),
+		d.recordSeparateRotary(r, b, 0, rows, pos),
 		d.recordKVPairBlit(r, d.k.b, 0, d.v_.b, 0, b.kC, b.vC, kvOff+pos*d.kvDim, rows*d.kvDim),
 		r.Unary(s.gate, s.gate, unarySigmoid),
 		recordBarrier(r),
@@ -676,7 +676,7 @@ func (d *Decoder) recordQwen35Attention(r recorder, features *modelRecorders, s 
 		if !ok {
 			return fmt.Errorf("nlp/gpu: Metal recorder lacks slot attention")
 		}
-		if err := slot.MHAF16KVSlot(d.q.b, keys, values, d.attn.b, kvOff, rows, pos+rows, d.h, d.kvH, d.dk, d.scale); err != nil {
+		if err := slot.MHAF16KVSlot(d.q.b, keys, values, d.attn.b, 0, kvOff, rows, pos+rows, d.h, d.kvH, d.dk, d.scale); err != nil {
 			return err
 		}
 	} else if err := d.recordMHAStorage(r, features, d.q.b, keys, values, d.attn.b, rows, pos+rows, storage); err != nil {

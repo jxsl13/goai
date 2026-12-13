@@ -223,3 +223,29 @@ func TestBatchSchedulerRecomputePreemption(t *testing.T) {
 		t.Fatalf("resumed stream terminal error = %v", err)
 	}
 }
+
+func TestGroupedPrefillSharesRowsAcrossPrompts(t *testing.T) {
+	running := make([]*scheduledBatchRequest, 4)
+	for i, length := range []int{9, 512, 512, 512} {
+		running[i] = &scheduledBatchRequest{
+			history: make([]int, length),
+			stream:  &BatchStream{tokens: make(chan BatchToken, 1)},
+		}
+	}
+	var step batchIteration
+	step.build(running, 512, 128, true, true, 512)
+	want := []int{8, 168, 168, 168}
+	if len(step.prefill) != len(want) {
+		t.Fatalf("got %d prompt groups, want %d", len(step.prefill), len(want))
+	}
+	for i, group := range step.groups[:len(step.prefill)] {
+		if len(group) != want[i] {
+			t.Fatalf("prompt %d got %d rows, want %d", i, len(group), want[i])
+		}
+	}
+	running[0].pos = len(running[0].history) - 1
+	step.build(running, 512, 32, true, true, 512)
+	if len(step.ready) != 1 || len(step.prefill) != 1 || len(step.groups[1]) != 32 {
+		t.Fatalf("with active decode got %d decode rows and %d prompt groups, want one decode row and one 32-row prompt group", len(step.ready), len(step.prefill))
+	}
+}

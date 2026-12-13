@@ -14,12 +14,15 @@ type qwen35SlotRecorder interface {
 	PrepareGatedDeltaSlot128(qkv, betaAlpha, filters, history, timeBias, rate, q, k, v, decay, beta buffer,
 		rows, keyHeads, valueHeads, taps, qkvStride, slot, start int) error
 	GatedDeltaSlot128(q, k, v, decay, beta, state, out buffer, rows, keyHeads, valueHeads, slot, start int) error
-	MHAF16KVSlot(q, k, v, out buffer, kvOff, sq, sk, heads, kvHeads, dk int, scale float32) error
+	MHAF16KVSlot(q, k, v, out buffer, row, kvOff, sq, sk, heads, kvHeads, dk int, scale float32) error
 }
 
 // Each slot gets a contiguous prompt chunk so projections reuse their weights
 // and the gated delta scan can advance all rows in a single dispatch per layer.
 func (b *batchedMetalDecoder) prefillQwen35(prompts [][]int32) ([]int32, error) {
+	if len(prompts) > 1 && b.mtp == nil {
+		return b.prefillQwen35Batch(prompts)
+	}
 	d := b.model
 	q := d.qwen35
 	result := make([]int32, len(prompts))
@@ -56,6 +59,67 @@ func (b *batchedMetalDecoder) prefillQwen35(prompts [][]int32) ([]int32, error) 
 				return nil, err
 			}
 			start = end
+		}
+	}
+	for i, prompt := range prompts {
+		b.active[i].length += len(prompt)
+	}
+	return result, nil
+}
+
+const qwen35BatchPrefillRows = 2048
+
+func (b *batchedMetalDecoder) prefillQwen35Batch(prompts [][]int32) ([]int32, error) {
+	d := b.model
+	tokens := make([]int, 0, qwen35BatchPrefillRows)
+	states := make([]uint32, 0, 2*qwen35BatchPrefillRows)
+	spans := make([]metalTokenSpan, 0, len(prompts))
+	selected := make([]int, 0, len(prompts))
+	finished := make([]int, 0, len(prompts))
+	picks := make([]int32, len(prompts))
+	result := make([]int32, len(prompts))
+	offsets := make([]int, len(prompts))
+	remaining := len(prompts)
+	for remaining > 0 {
+		tokens, states, spans = tokens[:0], states[:0], spans[:0]
+		selected, finished = selected[:0], finished[:0]
+		for i, prompt := range prompts {
+			n := min(len(prompt)-offsets[i], d.qwen35.prefillRows, qwen35BatchPrefillRows-len(tokens))
+			if n == 0 {
+				continue
+			}
+			seq := b.active[i]
+			span := metalTokenSpan{start: len(tokens), rows: n, slot: seq.slot, pos: seq.length + offsets[i]}
+			spans = append(spans, span)
+			base := uint32(seq.slot * d.maxLen * d.kvDim)
+			for j, token := range prompt[offsets[i] : offsets[i]+n] {
+				tokens = append(tokens, int(token))
+				states = append(states, base, uint32(span.pos+j))
+			}
+			offsets[i] += n
+			if offsets[i] == len(prompt) {
+				selected = append(selected, len(tokens)-1)
+				finished = append(finished, i)
+				remaining--
+			}
+		}
+		var logits buffer
+		var err error
+		if len(selected) != 0 {
+			logits, err = logitsForRows(d.ops, d.logits.b, d.logitsRows, &d.fullLogits, len(selected), d.v)
+		}
+		if err == nil {
+			err = b.forward(tokens, states, logits, selected, spans, nil)
+		}
+		if err == nil && logits != nil {
+			err = batchArgmax(logits, d.v, picks[:len(selected)])
+		}
+		if err != nil {
+			b.invalidateRecurrent(len(prompts))
+			return nil, err
+		}
+		for row, dst := range finished {
+			result[dst] = picks[row]
 		}
 	}
 	for i, prompt := range prompts {
@@ -232,7 +296,7 @@ func (d *Decoder) recordQwen35DeltaSpan(r recorder, gd qwen35SlotRecorder, s qwe
 	)
 }
 
-func (b *batchedMetalDecoder) recordQwen35Layers(r recorder, attention metalBatchAttention, rows int, states []uint32, spans []metalTokenSpan, cacheOnly bool) error {
+func (b *batchedMetalDecoder) recordQwen35Layers(r recorder, attention metalBatchAttention, rows int, states []uint32, spans []metalTokenSpan, selected []int, cacheOnly bool) error {
 	d := b.model
 	features, err := d.modelRecorders(r)
 	if err != nil {
@@ -276,20 +340,75 @@ func (b *batchedMetalDecoder) recordQwen35Layers(r recorder, attention metalBatc
 			err = d.recordQwen35SlotDelta(r, grouped, s, layer, spans, zero, temp)
 		} else if layer.dnet != nil {
 			err = d.recordBatchedQwen35Delta(r, delta, s, layer, rows, deltaStates)
+		} else if grouped != nil && rows > batchedLookupRows {
+			err = d.recordQwen35SpanAttention(r, grouped, s, layer, rows, spans)
 		} else {
 			err = d.recordBatchedQwen35Attention(r, attention, s, layer, rows, states)
 		}
 		if err != nil {
 			return err
 		}
-		if cacheOnly && i == len(d.blocks)-1 {
-			break
+		ffnRows := rows
+		if i == len(d.blocks)-1 {
+			if cacheOnly {
+				break
+			}
+			if selected != nil {
+				ffnRows = len(selected)
+				if err := d.packQwen35OutputRows(r, selected); err != nil {
+					return err
+				}
+			}
 		}
-		if err := firstErr(recordBarrier(r), d.recordFFNSublayer(r, features.experts, layer, rows), recordBarrier(r)); err != nil {
+		if err := firstErr(recordBarrier(r), d.recordFFNSublayer(r, features.experts, layer, ffnRows), recordBarrier(r)); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func (d *Decoder) packQwen35OutputRows(r recorder, selected []int) error {
+	needCopy := false
+	for i, row := range selected {
+		if i != row {
+			needCopy = true
+			break
+		}
+	}
+	if !needCopy {
+		return nil
+	}
+	for i, row := range selected {
+		if err := r.Blit(d.dx.b, row*d.d, d.mo.b, i*d.d, d.d); err != nil {
+			return err
+		}
+	}
+	return r.Blit(d.mo.b, 0, d.dx.b, 0, len(selected)*d.d)
+}
+
+func (d *Decoder) recordQwen35SpanAttention(r recorder, native qwen35SlotRecorder, s qwen35Scratch, b block, rows int, spans []metalTokenSpan) error {
+	if err := d.recordQwen35AttentionInputs(r, s, b, rows); err != nil {
+		return err
+	}
+	for _, span := range spans {
+		base := span.slot * d.maxLen * d.kvDim
+		src := span.start * d.kvDim
+		if err := firstErr(
+			d.recordSeparateRotary(r, b, span.start, span.rows, span.pos),
+			d.recordKVPairBlit(r, d.k.b, src, d.v_.b, src, b.kC, b.vC, base+span.pos*d.kvDim, span.rows*d.kvDim),
+			recordBarrier(r),
+			native.MHAF16KVSlot(d.q.b, b.kC, b.vC, d.attn.b, span.start, base, span.rows, span.pos+span.rows, d.h, d.kvH, d.dk, d.scale),
+		); err != nil {
+			return err
+		}
+	}
+	return firstErr(
+		r.Unary(s.gate, s.gate, unarySigmoid),
+		recordBarrier(r),
+		d.binElem(r, d.attn.b, s.gate, d.attn.b, binaryMul, rows, d.qDim),
+		recordBarrier(r),
+		d.recordOProj(r, b, rows),
+	)
 }
 
 func (d *Decoder) recordBatchedQwen35Delta(r recorder, gd batchedGatedDeltaRecorder, s qwen35Scratch, b block, rows int, states []uint32) error {
