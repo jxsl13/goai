@@ -50,4 +50,4 @@ The GoAI standalone decoder measured 324.2 tok/s on its 512-token prefill benchm
 
 Set `GOAI_TEST_QWEN35_PREFILL_SPEED` to the GGUF path and run `go test -tags metal -run '^TestBatchedQwen35MetalPrefillSpeed$' -v ./nlp/gpu`. For llama.cpp, use `llama-batched-bench -m MODEL -c 2304 -b 2048 -ub 512 -npp 512 -ntg 16 -npl 1,4 -ngl all -fa on`.
 
-With the default sequence and context settings, three 1,856-token chat requests with a one-token output took 6.14, 6.03 and 6.02 seconds. The one-active-slot test on Qwen3.6-35B-A3B-UD-Q4_K_M measured 474.2 prefill tok/s and 32.3 decode tok/s after warmup.
+With the default sequence and context settings, three 1,856-token chat requests with a one-token output took 8.63, 8.47 and 8.44 seconds. All three returned the same greedy token as the standalone decoder. These timings include the transposed projection used for the ragged prompt tile. The one-active-slot test on Qwen3.6-35B-A3B-UD-Q4_K_M measured 474.2 prefill tok/s and 32.3 decode tok/s after warmup.
