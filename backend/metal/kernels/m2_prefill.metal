@@ -499,6 +499,29 @@ kernel void shared_cache_scores(device const float *queries [[buffer(0)]],
     if (key + 1 < end) scores[offset + 1] = sum.thread_elements()[1] * scale;
 }
 
+// The score kernel writes only visible keys. Normalize each head row and
+// fill its masked suffix with zeros before the dense value projection.
+kernel void shared_cache_softmax(device float *scores [[buffer(0)]],
+    constant uint *p [[buffer(1)]], uint group [[threadgroup_position_in_grid]],
+    ushort simd [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
+    uint sq = p[0], sk = p[1], heads = p[2];
+    uint row = group * 4 + simd;
+    if (row >= sq * heads) return;
+    uint end = sk - sq + row / heads + 1;
+    device float *data = scores + ulong(row) * sk;
+    float peak = -INFINITY;
+    for (uint j = lane; j < end; j += 32) peak = max(peak, data[j]);
+    peak = simd_max(peak);
+    float mass = 0.f;
+    for (uint j = lane; j < end; j += 32) {
+        float e = exp(data[j] - peak);
+        mass += e;
+        data[j] = e;
+    }
+    float inv = 1.f / simd_sum(mass);
+    for (uint j = lane; j < sk; j += 32) data[j] = j < end ? data[j] * inv : 0.f;
+}
+
 // Split each value vector into alternating strips of four adjacent features.
 inline ushort cached_value_feature(ushort element, ushort strip) {
     return (element / 4) * 8 + strip * 4 + element % 4;

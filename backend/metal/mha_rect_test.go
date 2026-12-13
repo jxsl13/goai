@@ -93,7 +93,7 @@ func TestMetalSharedCacheAttention(t *testing.T) {
 		t.Skip("requires Apple M2 matrix units")
 	}
 	var profile backend.RecorderProfile
-	rec, err := (metal.Backend{}).NewDecodeProfilingRecorder(8, &profile)
+	rec, err := (metal.Backend{}).NewDecodeProfilingRecorder(16, &profile)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +102,7 @@ func TestMetalSharedCacheAttention(t *testing.T) {
 		AttendMLALatents(q, cache, out gpudecode.Buffer, sq, sk, heads, rank, rope int, scale float32) error
 	})
 
-	// Both calls use one command buffer and reuse the score scratch.
+	// Decode and prefill use the same command buffer and reuse the score scratch.
 	var checks []func()
 	for _, tc := range []struct {
 		sq, sk, heads, rank, rope int
@@ -111,6 +111,8 @@ func TestMetalSharedCacheAttention(t *testing.T) {
 		{1, 1024, 16, 512, 64, false},
 		{3, 137, 3, 256, 24, false},
 		{1, 1024, 16, 512, 64, true},
+		{33, 79, 3, 144, 32, false},
+		{53, 5001, 16, 136, 8, true},
 	} {
 		width := tc.rank + tc.rope
 		queries := bench.RandF32(tensor.Shape{tc.sq, tc.heads * width}, 13)
@@ -174,14 +176,18 @@ func TestMetalSharedCacheAttention(t *testing.T) {
 	if err := rec.Finish(); err != nil {
 		t.Fatal(err)
 	}
-	count := 0
+	var scores, softmax int
 	for _, event := range profile.Events {
-		if event.Label == "mha.rect.scores" {
-			count++
+		switch event.Label {
+		case "mha.rect.scores":
+			scores++
+		case "mha.rect.softmax":
+			softmax++
 		}
 	}
-	if count != len(checks) {
-		t.Fatalf("expected one score dispatch per call, got %v", profile.Events)
+	// Three decode calls, one prefill dispatch, and a two-tile append.
+	if scores != 6 || softmax != 3 || profile.OmittedMPS != 3 {
+		t.Fatalf("unexpected shared-cache dispatches: %d scores, %d softmax, %d MPS", scores, softmax, profile.OmittedMPS)
 	}
 	for _, check := range checks {
 		check()
