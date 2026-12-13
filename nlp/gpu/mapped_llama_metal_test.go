@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jxsl13/goai/backend"
@@ -316,5 +317,56 @@ func TestMappedLlamaDenseGGUFMetal(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestMappedDecodeQKVAppendParity(t *testing.T) {
+	if !strings.HasPrefix(metal.DeviceName(), "Apple M2") || !metal.RecorderProfilingAvailable() {
+		t.Skip("requires M2 Metal profiling")
+	}
+	raw := mappedLlamaFixtureWith(t, nlp.LlamaConfig{Vocab: 128, Ctx: 64, Dim: 256, Heads: 4, KVHeads: 1,
+		Layers: 2, Hidden: 512, Eps: 1e-5, RopeBase: 10000}, func(name string) gguf.QuantType {
+		if strings.HasSuffix(name, "attn_v.weight") {
+			return gguf.Q6_K
+		}
+		return gguf.Q4_K
+	})
+	d, err := NewQuantMetalFromGGUF(raw, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Release()
+	previous := metal.SetRoPEF16KVAppend(false)
+	t.Cleanup(func() { metal.SetRoPEF16KVAppend(previous) })
+	prompt := make([]int, 32)
+	for i := range prompt {
+		prompt[i] = 1 + (i*23)%127
+	}
+	run := func(fused bool) ([]float32, backend.RecorderProfile) {
+		t.Helper()
+		metal.SetRoPEF16KVAppend(fused)
+		if _, err := d.StepNLast(prompt, 0); err != nil {
+			t.Fatal(err)
+		}
+		logits, profile, err := d.ProfileMetalStep(9, len(prompt), 128)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return logits, profile
+	}
+	want, split := run(false)
+	got, fused := run(true)
+	if !slices.Equal(got, want) {
+		t.Fatal("fused mapped QKV and cache append changed logits")
+	}
+	combined := 0
+	for _, event := range fused.Events {
+		if event.Label == "qmatmul.decode.qkv_append" {
+			combined++
+		}
+	}
+	if combined != len(d.blocks) || len(split.Events)-len(fused.Events) != 4*len(d.blocks) ||
+		fused.OmittedUnsupported != 0 || fused.OmittedOverflow != 0 {
+		t.Fatalf("unexpected dispatch counts: split=%d fused=%d combined=%d", len(split.Events), len(fused.Events), combined)
 	}
 }

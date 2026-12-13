@@ -376,7 +376,7 @@ int mtl_recorder_rope_f16kv_append(void* rec,
                                    void* qh, void* kh, void* vh, void* invh,
                                    void* kCacheH, void* vCacheH,
                                    int headsQ, int headsK, int hd, int half,
-                                   int pos, int cacheOff, float posDiv, int barrierBefore);
+                                   int pos, int cacheOff, float posDiv, int interleaved, int barrierBefore);
 int mtl_recorder_rope_pair_f16kv_append(void* rec,
                                         void* qkvh, void* invh, void* kCacheH, void* vCacheH,
                                         int stride, int headsQ, int offQ, int headsK, int offK,
@@ -405,6 +405,8 @@ int mtl_recorder_gated_delta(void *rec, const char *source, size_t sourceLen,
 int mtl_recorder_qk_head_norm(void *rec, void *q, void *k, void *qGain, void *kGain, int seq,
                               int strideQ, int strideK, int offsetK, int headsQ, int headsK, int dim, float qEps, float kEps,
                               int barrierBefore);
+int mtl_recorder_residual_rmsnorm(void *rec, void *residual, void *update, void *gain, void *out,
+                                   int dim, float eps, int barrierBefore);
 int mtl_recorder_rmsnorm(void* rec, void* xh, void* gh, void* oh, int rows, int dim, float eps, int barrierBefore);
 int mtl_recorder_layernorm(void* rec, void* xh, void* gh, void* bh, void* oh, int rows, int dim, float eps);
 int mtl_recorder_addbias(void* rec, void* xh, void* bh, void* oh, int rows, int n, int barrierBefore);
@@ -531,6 +533,10 @@ void* mtl_qgroup_alloc(int nbytes);
 void mtl_qgroup_free(void* handle);
 int mtl_qgroup_download(void* handle, void* dst, int nbytes);
 int mtl_prepare_short_mixed_qkv(void);
+int mtl_recorder_mapped_qkv_append(void *rec, void *x,
+    void *wq, size_t offQ, void *wk, size_t offK, void *wv, size_t offV,
+    void *query, void *inv, void *keys, void *values, int k, int qw, int kvw, int dk,
+    int qt, int kt, int vt, int pos, int cacheOff, float posDiv, int barrierBefore);
 int mtl_prepare_mixed_qkv_decode(void);
 int mtl_recorder_qmatmul_mixed3(void* rec, void* xh,
                                void* w0, int n0, int qt0,

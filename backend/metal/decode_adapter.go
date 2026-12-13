@@ -2,8 +2,15 @@
 
 package metal
 
+/*
+#include "metal_bridge.h"
+*/
+import "C"
+
 import (
 	"fmt"
+	"math"
+	"runtime"
 
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/backend/gpudecode"
@@ -158,6 +165,12 @@ func (m decodeRecorder) QKHeadNorm(q, k, qGain, kGain gpudecode.Buffer, seq, str
 func (m decodeRecorder) RMSNorm(x, g, o gpudecode.Buffer, rows, dim int, eps float32) error {
 	return m.r.RMSNorm(decodeBuffer(x), decodeBuffer(g), decodeBuffer(o), rows, dim, eps)
 }
+
+// ResidualRMSNorm updates one residual row and writes its normalized value.
+func (m decodeRecorder) ResidualRMSNorm(residual, update, gain, out gpudecode.Buffer, dim int, eps float32) (bool, error) {
+	return m.r.ResidualRMSNorm(decodeBuffer(residual), decodeBuffer(update), decodeBuffer(gain), decodeBuffer(out), dim, eps)
+}
+
 func (m decodeRecorder) LayerNorm(x, g, bb, o gpudecode.Buffer, rows, dim int, eps float32) error {
 	return m.r.LayerNorm(decodeBuffer(x), decodeBuffer(g), decodeBuffer(bb), decodeBuffer(o), rows, dim, eps)
 }
@@ -231,12 +244,63 @@ func (m decodeRecorder) Copy2DF32ToF16Pair(
 		rows, rowFloats,
 	)
 }
+
+// MappedQKVAppend records interleaved K-quant QKV projection and the F16 cache append.
+func (m decodeRecorder) MappedQKVAppend(x gpudecode.Buffer, q, k, v gpudecode.Weight,
+	query, inv, kc, vc gpudecode.Buffer, dk, pos, cacheOffset int, posDiv float32,
+) (bool, error) {
+	weights := [3]*mappedDecodeWeight{}
+	for i, w := range [3]gpudecode.Weight{q, k, v} {
+		mapped, ok := w.(*mappedDecodeWeight)
+		if !ok || mapped == nil || (mapped.qt != qtQ4_K && mapped.qt != qtQ6_K) {
+			return false, nil
+		}
+		weights[i] = mapped
+	}
+	wq, wk, wv := weights[0], weights[1], weights[2]
+	if wq.k != wk.k || wq.k != wv.k || wk.n != wv.n || wq.n > math.MaxInt32-2*wk.n {
+		return false, nil
+	}
+	r := m.r
+	qb, ib, kb, vb := decodeBuffer(query), decodeBuffer(inv), decodeBuffer(kc), decodeBuffer(vc)
+	xb := decodeBuffer(x)
+	if r == nil || r.handle == nil || wq.handle == nil || wk.handle == nil || wv.handle == nil ||
+		!compactKVHead(dk) || wq.n%dk != 0 || wk.n%dk != 0 || pos < 0 || pos > math.MaxInt32 ||
+		cacheOffset < 0 || cacheOffset > math.MaxInt32-wk.n || posDiv == 0 {
+		return false, fmt.Errorf("metal: invalid mapped QKV cache geometry")
+	}
+	for i, b := range [...]*DeviceBuffer{xb, qb, ib, kb, vb} {
+		bytes, elements := 4, [...]int{wq.k, wq.n, dk / 2, cacheOffset + wk.n, cacheOffset + wk.n}[i]
+		if i >= 3 {
+			bytes = 2
+		}
+		if b == nil || b.handle == nil || int(b.bytes) != bytes || b.n < elements {
+			return false, fmt.Errorf("metal: invalid mapped QKV cache buffer %d", i)
+		}
+	}
+
+	barrier := r.takeBarrier()
+	rc := C.mtl_recorder_mapped_qkv_append(r.handle, xb.handle,
+		wq.handle, wq.offset, wk.handle, wk.offset, wv.handle, wv.offset, qb.handle, ib.handle, kb.handle, vb.handle,
+		C.int(wq.k), C.int(wq.n), C.int(wk.n), C.int(dk), C.int(wq.qt), C.int(wk.qt), C.int(wv.qt),
+		C.int(pos), C.int(cacheOffset), C.float(posDiv), barrier)
+	runtime.KeepAlive(weights)
+	if rc == 1 {
+		r.pendingBarrier = barrier != 0
+		return false, nil
+	}
+	if rc != 0 {
+		return false, fmt.Errorf("metal: mapped QKV append failed (%d)", int(rc))
+	}
+	return true, nil
+}
+
 func (m decodeRecorder) RoPEF16KVAppend(q, k, v, inv, kCache, vCache gpudecode.Buffer,
-	headsQ, headsK, hd, half, pos, cacheOff int, posDiv float32,
+	headsQ, headsK, hd, half, pos, cacheOff int, posDiv float32, interleaved bool,
 ) error {
 	return m.r.RoPEF16KVAppend(
 		decodeBuffer(q), decodeBuffer(k), decodeBuffer(v), decodeBuffer(inv), decodeBuffer(kCache), decodeBuffer(vCache),
-		headsQ, headsK, hd, half, pos, cacheOff, posDiv,
+		headsQ, headsK, hd, half, pos, cacheOff, posDiv, interleaved,
 	)
 }
 func (m decodeRecorder) RoPEPairF16KVAppend(qkv, inv, kCache, vCache gpudecode.Buffer,
@@ -323,6 +387,7 @@ func (m decodeRecorder) MappedGatedFFNAdd(x gpudecode.Buffer, gate, up, down gpu
 	}
 	return m.r.mappedGatedFFNAdd(decodeBuffer(x), g, u, d, decodeBuffer(residual), rows)
 }
+
 func (m decodeRecorder) SwiGLUHalves(gu, out gpudecode.Buffer, rows, hidden int) error {
 	return m.r.SwiGLUHalves(decodeBuffer(gu), decodeBuffer(out), rows, hidden)
 }

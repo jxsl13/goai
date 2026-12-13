@@ -218,3 +218,47 @@ func BenchmarkTinyLlamaDenseMetal(b *testing.B) {
 	b.ReportMetric(float64(b.N)*pp/prefill.Seconds(), "pp512_tok/s")
 	b.ReportMetric(float64(b.N)*tg/decode.Seconds(), "tg128_tok/s")
 }
+
+// BenchmarkMappedTinyLlamaMetalDecode measures 128 decode steps through the
+// mapped Metal decoder and reports the GPU dispatch count separately.
+func BenchmarkMappedTinyLlamaMetalDecode(b *testing.B) {
+	path := os.Getenv("GOAI_TINYLLAMA_GGUF")
+	if !metal.Available() || path == "" {
+		b.Skip("requires Metal and GOAI_TINYLLAMA_GGUF")
+	}
+	raw, err := gguf.OpenRawModel(path)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer raw.Close()
+	d, err := NewQuantMetalFromGGUF(raw, 512)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer d.Release()
+	const steps = 128
+	prompt := []int{1}
+	sampler := nlp.Greedy()
+	if _, err := d.Generate(prompt, 16, sampler); err != nil {
+		b.Fatal(err)
+	}
+	b.ResetTimer()
+	for range b.N {
+		if _, err := d.Generate(prompt, steps+1, sampler); err != nil {
+			b.Fatal(err)
+		}
+	}
+	b.StopTimer()
+	b.ReportMetric(0, "ns/op")
+	b.ReportMetric(float64(b.N)*steps/b.Elapsed().Seconds(), "tg128_tok/s")
+	if metal.RecorderProfilingAvailable() {
+		if _, err := d.Step(1, 0); err != nil {
+			b.Fatal(err)
+		}
+		_, profile, err := d.ProfileMetalStep(2, 1, 1024)
+		if err != nil {
+			b.Fatal(err)
+		}
+		b.ReportMetric(float64(len(profile.Events)), "dispatches/token")
+	}
+}

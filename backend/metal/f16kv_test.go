@@ -44,7 +44,7 @@ type ropeF16KVAppendResult struct {
 	vCache       []uint16
 }
 
-func runRoPEF16KVAppend(t *testing.T, fused bool, pos, hd int, q, k, v, inv []float32) ropeF16KVAppendResult {
+func runRoPEF16KVAppend(t *testing.T, fused bool, pos, hd int, q, k, v, inv []float32, interleaved bool) ropeF16KVAppendResult {
 	t.Helper()
 	const (
 		headsQ = 32
@@ -103,7 +103,7 @@ func runRoPEF16KVAppend(t *testing.T, fused bool, pos, hd int, q, k, v, inv []fl
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = r.RoPEF16KVAppend(qb, kb, vb, ib, kc, vc, headsQ, headsK, hd, half, pos, pos*kvDim, 1); err == nil {
+	if err = r.RoPEF16KVAppend(qb, kb, vb, ib, kc, vc, headsQ, headsK, hd, half, pos, pos*kvDim, 1, interleaved); err == nil {
 		err = r.Finish()
 	}
 	r.Free()
@@ -171,29 +171,31 @@ func checkRoPEF16KVAppend(t *testing.T, hd int) {
 	// Exercise nonfinite propagation without reflect.DeepEqual's NaN semantics hiding bit drift.
 	q[17], k[41], v[73] = float32(math.Inf(1)), float32(math.Inf(-1)), math.Float32frombits(0x7fc12345)
 
-	for _, pos := range []int{0, 1, 127} {
-		t.Run(fmt.Sprintf("pos%d", pos), func(t *testing.T) {
-			control := runRoPEF16KVAppend(t, false, pos, hd, q, k, v, inv)
-			candidate := runRoPEF16KVAppend(t, true, pos, hd, q, k, v, inv)
-			if !f32BitsEqual(candidate.q, control.q) || !f32BitsEqual(candidate.k, control.k) {
-				t.Fatal("fused Q/K float32 state differs bitwise from the three-dispatch control")
-			}
-			if !reflect.DeepEqual(candidate.kCache, control.kCache) || !reflect.DeepEqual(candidate.vCache, control.vCache) {
-				t.Fatal("fused K/V binary16 cache differs bitwise from the three-dispatch control")
-			}
-			if !f32BitsEqual(candidate.v, v) || !f32BitsEqual(candidate.inv, inv) {
-				t.Fatal("fused append mutated V or inverse-frequency input")
-			}
-			lo, hi := pos*kvDim, (pos+1)*kvDim
-			for i := range candidate.kCache {
-				if i >= lo && i < hi {
-					continue
+	for _, interleaved := range []bool{false, true} {
+		for _, pos := range []int{0, 1, 127} {
+			t.Run(fmt.Sprintf("interleaved%t/pos%d", interleaved, pos), func(t *testing.T) {
+				control := runRoPEF16KVAppend(t, false, pos, hd, q, k, v, inv, interleaved)
+				candidate := runRoPEF16KVAppend(t, true, pos, hd, q, k, v, inv, interleaved)
+				if !f32BitsEqual(candidate.q, control.q) || !f32BitsEqual(candidate.k, control.k) {
+					t.Fatal("fused Q/K float32 state differs bitwise from the three-dispatch control")
 				}
-				if candidate.kCache[i] != 0x3600 || candidate.vCache[i] != 0xb900 {
-					t.Fatalf("cache sentinel changed outside target row at %d: K=%#04x V=%#04x", i, candidate.kCache[i], candidate.vCache[i])
+				if !reflect.DeepEqual(candidate.kCache, control.kCache) || !reflect.DeepEqual(candidate.vCache, control.vCache) {
+					t.Fatal("fused K/V binary16 cache differs bitwise from the three-dispatch control")
 				}
-			}
-		})
+				if !f32BitsEqual(candidate.v, v) || !f32BitsEqual(candidate.inv, inv) {
+					t.Fatal("fused append mutated V or inverse-frequency input")
+				}
+				lo, hi := pos*kvDim, (pos+1)*kvDim
+				for i := range candidate.kCache {
+					if i >= lo && i < hi {
+						continue
+					}
+					if candidate.kCache[i] != 0x3600 || candidate.vCache[i] != 0xb900 {
+						t.Fatalf("cache sentinel changed outside target row at %d: K=%#04x V=%#04x", i, candidate.kCache[i], candidate.vCache[i])
+					}
+				}
+			})
+		}
 	}
 }
 
@@ -413,7 +415,7 @@ func TestRoPEF16KVAppendProfileProvesDistinctToggleArms(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer r.Free()
-			if err := r.RoPEF16KVAppend(qb, kb, vb, ib, kc, vc, f16KVHeads, f16KVKVHeads, f16KVDK, f16KVDK/2, 0, 0, 1); err != nil {
+			if err := r.RoPEF16KVAppend(qb, kb, vb, ib, kc, vc, f16KVHeads, f16KVKVHeads, f16KVDK, f16KVDK/2, 0, 0, 1, false); err != nil {
 				t.Fatal(err)
 			}
 			if err := r.Finish(); err != nil {
@@ -466,7 +468,7 @@ func BenchmarkRoPEF16KVAppend(b *testing.B) {
 					b.Fatal(err)
 				}
 				for range 22 {
-					err = r.RoPEF16KVAppend(qb, kb, vb, ib, kc, vc, f16KVHeads, f16KVKVHeads, f16KVDK, f16KVDK/2, 511, 511*f16KVWidth, 1)
+					err = r.RoPEF16KVAppend(qb, kb, vb, ib, kc, vc, f16KVHeads, f16KVKVHeads, f16KVDK, f16KVDK/2, 511, 511*f16KVWidth, 1, false)
 					if err != nil {
 						break
 					}
@@ -524,7 +526,7 @@ func TestRoPEF16KVAppendInterleavedCampaigns(t *testing.T) {
 			t.Fatal(err)
 		}
 		for range reps {
-			err = r.RoPEF16KVAppend(qb, kb, vb, ib, kc, vc, f16KVHeads, f16KVKVHeads, f16KVDK, f16KVDK/2, 511, 511*f16KVWidth, 1)
+			err = r.RoPEF16KVAppend(qb, kb, vb, ib, kc, vc, f16KVHeads, f16KVKVHeads, f16KVDK, f16KVDK/2, 511, 511*f16KVWidth, 1, false)
 			if err != nil {
 				break
 			}
