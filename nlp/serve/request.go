@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"math/rand/v2"
 	"net/http"
 	"slices"
@@ -53,8 +54,8 @@ func (s *server) prepare(req completionRequest, chat bool) (generationRequest, e
 	if req.StreamOptions != nil && !req.Stream {
 		return out, fmt.Errorf("stream_options requires stream=true")
 	}
-	if len(req.Logprobs) != 0 && string(req.Logprobs) != "null" && (string(req.Logprobs) != "false" || !chat) {
-		return out, fmt.Errorf("logprobs is unsupported")
+	if hasJSONValue(req.Logprobs) && string(req.Logprobs) != "false" {
+		return out, fmt.Errorf("logprobs is unsupported; omit it or set it to false")
 	}
 	if f := req.ResponseFormat; f != nil {
 		if !chat || (f.Type != "text" && f.Type != "json_object" && f.Type != "json_schema") {
@@ -83,7 +84,9 @@ func (s *server) prepare(req completionRequest, chat bool) (generationRequest, e
 		}
 		prompt, out.tools, err = s.chatPrompt(req)
 	} else {
-		if len(req.Messages) != 0 || len(req.Tools) != 0 || req.ToolChoice != nil || req.MaxCompletionTokens != nil {
+		if len(req.Messages) != 0 || len(req.Tools) != 0 || hasJSONValue(req.ToolChoice) ||
+			req.MaxCompletionTokens != nil || req.ParallelToolCalls != nil || req.ReasoningEffort != nil ||
+			req.ChatTemplateKwargs != nil || len(req.Modalities) != 0 {
 			return out, fmt.Errorf("chat parameters are unsupported on /v1/completions")
 		}
 		prompt, err = s.textPrompt(req.Prompt)
@@ -216,6 +219,13 @@ func parseStops(raw json.RawMessage) ([]string, error) {
 
 func makeSampler(req completionRequest) (nlp.TokenSampler, error) {
 	var opts []nlp.SamplerOption
+	if req.RepeatPenalty != nil {
+		p := *req.RepeatPenalty
+		if p < 0 || math.IsInf(p, 0) || math.IsNaN(p) {
+			return nil, fmt.Errorf("repeat_penalty must be finite and nonnegative")
+		}
+		opts = append(opts, nlp.WithRepeatPenalty(p))
+	}
 	if req.TopK != nil {
 		if *req.TopK < 0 {
 			return nil, fmt.Errorf("top_k must be nonnegative")
@@ -248,6 +258,58 @@ func makeSampler(req completionRequest) (nlp.TokenSampler, error) {
 	return nlp.NewSampler(seed, opts...), nil
 }
 
+func hasJSONValue(value json.RawMessage) bool {
+	return len(value) != 0 && string(value) != "null"
+}
+
+func disableToolChoice(raw json.RawMessage) (bool, error) {
+	if !hasJSONValue(raw) {
+		return false, nil
+	}
+	if raw[0] == '{' {
+		return false, fmt.Errorf("named function tool_choice is unsupported")
+	}
+	var choice string
+	if err := json.Unmarshal(raw, &choice); err != nil {
+		return false, fmt.Errorf("tool_choice must be a string or a named function object")
+	}
+	switch choice {
+	case "none":
+		return true, nil
+	case "auto":
+		return false, nil
+	case "required":
+		return false, fmt.Errorf("tool_choice required is unsupported")
+	default:
+		return false, fmt.Errorf("unknown tool_choice %q", choice)
+	}
+}
+
+func requestThinking(req completionRequest, family string) (*bool, error) {
+	var enabled *bool
+	if req.ReasoningEffort != nil {
+		switch *req.ReasoningEffort {
+		case "none", "minimal":
+			enabled = new(false)
+		case "low", "medium", "high", "xhigh", "max":
+			enabled = new(true)
+		default:
+			return nil, fmt.Errorf("unsupported reasoning_effort %q", *req.ReasoningEffort)
+		}
+	}
+	if req.ChatTemplateKwargs != nil && req.ChatTemplateKwargs.EnableThinking != nil {
+		enabled = req.ChatTemplateKwargs.EnableThinking
+	}
+	if enabled != nil && *enabled {
+		switch family {
+		case "qwen3", "qwen35", "qwen38", "gemma4", "granite4", "lfm2", "lfm3":
+		default:
+			return nil, fmt.Errorf("thinking is unsupported by the %s template", family)
+		}
+	}
+	return enabled, nil
+}
+
 func (s *server) chatPrompt(req completionRequest) ([]int, []json.RawMessage, error) {
 	tpl := s.cfg.Template
 	if tpl == nil {
@@ -256,8 +318,12 @@ func (s *server) chatPrompt(req completionRequest) ([]int, []json.RawMessage, er
 	if len(req.Messages) == 0 {
 		return nil, nil, fmt.Errorf("chat requires nonempty messages")
 	}
-	if req.ToolChoice != nil && *req.ToolChoice != "auto" && *req.ToolChoice != "none" {
-		return nil, nil, fmt.Errorf("tool_choice supports only auto and none")
+	if len(req.Modalities) != 0 && !slices.Equal(req.Modalities, []string{"text"}) {
+		return nil, nil, fmt.Errorf(`modalities only supports ["text"]`)
+	}
+	noTools, err := disableToolChoice(req.ToolChoice)
+	if err != nil {
+		return nil, nil, err
 	}
 	family := tpl.Family()
 	qwenTools := family == "qwen3" || family == "qwen35" || family == "qwen38"
@@ -329,10 +395,18 @@ func (s *server) chatPrompt(req completionRequest) ([]int, []json.RawMessage, er
 	if len(pending) != 0 {
 		return nil, nil, fmt.Errorf("missing tool results")
 	}
-	if req.ToolChoice != nil && *req.ToolChoice == "none" {
+	if noTools {
 		tools = nil
 	}
-	text, err := tpl.Render(messages, nlp.WithGenerationPrompt(), nlp.WithThinking(false), nlp.WithChatTools(tools...))
+	options := []nlp.ChatRenderOption{nlp.WithGenerationPrompt(), nlp.WithChatTools(tools...)}
+	thinking, err := requestThinking(req, family)
+	if err != nil {
+		return nil, nil, err
+	}
+	if thinking != nil {
+		options = append(options, nlp.WithThinking(*thinking))
+	}
+	text, err := tpl.Render(messages, options...)
 	if err != nil {
 		return nil, nil, err
 	}

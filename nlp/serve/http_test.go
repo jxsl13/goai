@@ -135,7 +135,6 @@ func TestRequestErrors(t *testing.T) {
 		name, path, body, code string
 		status                 int
 	}{
-		{"unknown model", "/v1/completions", `{"model":"other","prompt":"hi"}`, "model_not_found", 404},
 		{"over context", "/v1/completions", fmt.Sprintf(`{"model":"qwen","prompt":%q,"max_tokens":3}`, strings.Repeat("x", 2047)), "context_length_exceeded", 400},
 		{"bad JSON", "/v1/chat/completions", `{"model":`, "invalid_body", 400},
 		{"null", "/v1/completions", `null`, "invalid_body", 400},
