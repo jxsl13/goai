@@ -96,10 +96,10 @@ func denseMetalKV(model *nlp.QuantLlama) kvStorage {
 // Decoder.Release. A zero context limit uses the checkpoint's declared
 // context size.
 func NewQuantMetalFromGGUF(raw *gguf.RawFileHandle, contextLimit int) (*Decoder, error) {
-	return newQuantMetalFromGGUF(raw, contextLimit, 1, 0)
+	return newQuantMetalFromGGUF(raw, contextLimit, 1, metalBatchConfig{})
 }
 
-func newQuantMetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, sequences int, pagedBytes int64) (*Decoder, error) {
+func newQuantMetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, sequences int, pool metalBatchConfig) (*Decoder, error) {
 	dev, err := metalFactory()
 	if err != nil {
 		return nil, err
@@ -135,8 +135,8 @@ func newQuantMetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, sequences int,
 	if err != nil {
 		return nil, err
 	}
-	var slabTokens int
-	if pagedBytes > 0 {
+	var pages, slabTokens int
+	if pool.usesPagedKV() {
 		paged, ok := dev.(interface{ PagedF16KVAvailable() bool })
 		if !ok || !paged.PagedF16KVAvailable() {
 			return nil, fmt.Errorf("nlp/gpu: paged KV requires Metal tier-2 argument buffers")
@@ -146,16 +146,11 @@ func newQuantMetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, sequences int,
 		if heads == 0 {
 			heads = c.Heads
 		}
-		headDim := quantHeadDim(model)
-		if heads < 1 || headDim < 1 || len(model.Blocks) == 0 {
-			return nil, fmt.Errorf("nlp/gpu: invalid dense head geometry for paged KV")
+		pages, _, err = pool.poolPages(heads, quantHeadDim(model), len(model.Blocks))
+		if err != nil {
+			return nil, err
 		}
-		pageBytes := int64(metalKVPageTokens) * int64(heads) * int64(headDim) * 4 * int64(len(model.Blocks))
-		pages := pagedBytes / pageBytes
-		if pages == 0 || pages > math.MaxUint32 {
-			return nil, fmt.Errorf("nlp/gpu: invalid Metal KV pool budget %d bytes", pagedBytes)
-		}
-		slabTokens = int(min(pages, metalKVSlabPages)) * metalKVPageTokens
+		slabTokens = min(pages, metalKVSlabPages) * metalKVPageTokens
 	}
 	switch denseMetalKV(model) {
 	case kvF16:
@@ -170,7 +165,7 @@ func newQuantMetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, sequences int,
 			return dev.NewDecodeF16KVBuffer(sequences * n)
 		}
 	default:
-		if sequences > 1 {
+		if sequences > 1 || pages > 0 {
 			return nil, fmt.Errorf("nlp/gpu: batched Metal needs a binary16 KV head width")
 		}
 	}
@@ -178,6 +173,7 @@ func newQuantMetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, sequences int,
 	if err != nil {
 		return nil, err
 	}
+	d.metalPoolPages = pages
 	d.ops.mapQWeight = nil
 	if concurrentMetalDecodeEligible(d) {
 		d.ops.newDecodeRecorder = func() (recorder, error) { return acquire(true) }

@@ -63,8 +63,8 @@ func NewBatchedQuantMetalFromGGUF(raw *gguf.RawFileHandle, maxSequences, context
 	for _, option := range options {
 		option(&config)
 	}
-	if config.pagedBytes < 0 {
-		return nil, fmt.Errorf("nlp/gpu: Metal KV pool budget must be nonnegative")
+	if config.pagedBytes < 0 || config.pagedTokens < 0 || (config.pagedBytes > 0 && config.pagedTokens > 0) {
+		return nil, fmt.Errorf("nlp/gpu: Metal KV pool requires a nonnegative byte or token budget")
 	}
 
 	var d *Decoder
@@ -72,10 +72,10 @@ func NewBatchedQuantMetalFromGGUF(raw *gguf.RawFileHandle, maxSequences, context
 	switch raw.Metadata["general.architecture"] {
 	case "qwen35", "qwen35moe":
 		d, err = newQuantQwen35MetalFromGGUF(raw, contextLimit, maxSequences, qwen35MetalConfig{
-			prefillRows: 1024, kvStorage: kvF16, pagedBytes: config.pagedBytes,
+			prefillRows: 1024, kvStorage: kvF16, pool: config,
 		})
 	default:
-		d, err = newQuantMetalFromGGUF(raw, contextLimit, maxSequences, config.pagedBytes)
+		d, err = newQuantMetalFromGGUF(raw, contextLimit, maxSequences, config)
 	}
 	if err != nil {
 		return nil, err
@@ -90,8 +90,8 @@ func NewBatchedQuantMetalFromGGUF(raw *gguf.RawFileHandle, maxSequences, context
 	if d.qwen35 != nil {
 		batch.deltaStates = make([]uint32, 2*maxSequences)
 	}
-	if config.pagedBytes > 0 {
-		batch.paged, err = newMetalPagedKV(d, maxSequences, config.pagedBytes)
+	if d.metalPoolPages > 0 {
+		batch.paged, err = newMetalPagedKV(d, maxSequences, d.metalPoolPages)
 		if err != nil {
 			batch.Close()
 			return nil, err

@@ -218,7 +218,7 @@ On the 32 GiB M2 Pro, the Qwen3.5-9B-Q4_K_M GGUF with Go 1.27.5 reached the firs
 
 ## Paged Metal KV capacity
 
-Enable the paged layout with `goai-serve --kv-pool-bytes 2147483648` or `gpu.WithMetalKVPoolBytes(2 << 30)`. The pool grows in slabs of 32-token pages. A per-slot device table directs attention reads and writes to those pages. Qwen's recurrent state remains in fixed slots. Active requests can share complete pages, and the scheduler requeues a request if live pages fill the pool.
+Enable the paged layout with `llama.go --kv-pool-bytes 2147483648` or `gpu.WithMetalKVPoolBytes(2 << 30)`. The pool grows in slabs of 32-token pages. A per-slot device table directs attention reads and writes to those pages. Qwen's recurrent state remains in fixed slots. Active requests can share complete pages, and the scheduler requeues a request if live pages fill the pool.
 
 Llama and Qwen prefill send runs of at least 32 adjacent query rows through tiled FlashAttention. It reads each tile directly from the page table and KV slabs. Short runs in a mixed batch use compact attention. The M2 Pro kernel test covers a 513-row extension with a 257-token retained prefix, permuted pages across two slabs, compact rows before and after the tile, and a wrong-page mutation. Llama's paged and contiguous fixtures produce identical logits at lengths 1, 31, 32, 33, 4,095, 4,096, and 4,097. Qwen's fixtures also cover a ragged prefill that exceeds the 512-row inline Metal state limit.
 

@@ -53,7 +53,7 @@ type qwen35MetalConfig struct {
 	prefillRows int
 	kvStorage   kvStorage
 	prefixSlots int
-	pagedBytes  int64
+	pool        metalBatchConfig
 }
 
 // WithQwen35PrefixCache enables reuse of matching prompt chunks already
@@ -191,12 +191,30 @@ func newQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, slots in
 	if err != nil {
 		return nil, err
 	}
+	var pages int
+	var poolBytes int64
+	if cfg.pool.usesPagedKV() {
+		paged, ok := dev.(interface{ PagedF16KVAvailable() bool })
+		if !ok || !paged.PagedF16KVAvailable() || cfg.kvStorage != kvF16 {
+			return nil, fmt.Errorf("nlp/gpu: paged Qwen KV requires Metal tier-2 binary16 buffers")
+		}
+		attention := 0
+		for _, layer := range model.Layers {
+			if layer.Attn != nil {
+				attention++
+			}
+		}
+		pages, poolBytes, err = cfg.pool.poolPages(model.Config.KVHeads, model.Config.HeadDim, attention)
+		if err != nil {
+			return nil, err
+		}
+	}
 	var budget int64
 	var known bool
 	if memory, ok := dev.(backend.MemoryProber); ok {
 		budget, known = memory.AvailableMemory()
 	}
-	ctx, err := qwen35ContextLimit(raw, model.Config, contextLimit, slots, cfg.kvStorage, budget, known, cfg.pagedBytes)
+	ctx, err := qwen35ContextLimit(raw, model.Config, contextLimit, slots, cfg.kvStorage, budget, known, poolBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -241,22 +259,8 @@ func newQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, slots in
 	if err := setMetalKVStorage(&ops, dev, cfg.kvStorage); err != nil {
 		return nil, err
 	}
-	if cfg.pagedBytes > 0 {
-		paged, ok := dev.(interface{ PagedF16KVAvailable() bool })
-		if !ok || !paged.PagedF16KVAvailable() || cfg.kvStorage != kvF16 {
-			return nil, fmt.Errorf("nlp/gpu: paged Qwen KV requires Metal tier-2 binary16 buffers")
-		}
-		attention := 0
-		for _, layer := range model.Layers {
-			if layer.Attn != nil {
-				attention++
-			}
-		}
-		pageBytes := int64(metalKVPageTokens * model.Config.KVHeads * model.Config.HeadDim * 4 * attention)
-		if pageBytes == 0 || cfg.pagedBytes < pageBytes || cfg.pagedBytes/pageBytes > math.MaxUint32 {
-			return nil, fmt.Errorf("nlp/gpu: invalid Qwen3.5 KV pool budget %d bytes", cfg.pagedBytes)
-		}
-		ops.kvSlabTokens = int(min(cfg.pagedBytes/pageBytes, metalKVSlabPages)) * metalKVPageTokens
+	if pages > 0 {
+		ops.kvSlabTokens = min(pages, metalKVSlabPages) * metalKVPageTokens
 	}
 	d, err := newQwen35Decoder(model, ctx, slots, ops)
 	if err != nil {
@@ -278,6 +282,7 @@ func newQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, slots in
 		}
 	}
 
+	d.metalPoolPages = pages
 	d.ops.mapQWeight = nil
 	d.mappedEmbed = &model.TokEmb
 	d.qwen35.prefillRows = cfg.prefillRows

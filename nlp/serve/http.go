@@ -48,6 +48,8 @@ type Tokenizer interface {
 type Config struct {
 	// Model is the name accepted by requests and advertised by /v1/models.
 	Model string
+	// Aliases are additional names that route to Model.
+	Aliases []string
 	// Context is the total prompt and generation capacity in tokens.
 	Context int
 	// Vocabulary is the number of token IDs understood by the model.
@@ -84,6 +86,12 @@ type server struct {
 func New(cfg Config) (http.Handler, error) {
 	if cfg.Model == "" || cfg.Context < 2 || cfg.Vocabulary < 1 || cfg.Tokenizer == nil || (cfg.Engine == nil && cfg.Embedder == nil) {
 		return nil, fmt.Errorf("serve: model, context, vocabulary, tokenizer and an inference engine are required")
+	}
+	cfg.Aliases = slices.Clone(cfg.Aliases)
+	for i, alias := range cfg.Aliases {
+		if alias == "" || alias == cfg.Model || slices.Contains(cfg.Aliases[:i], alias) {
+			return nil, fmt.Errorf("serve: invalid or repeated model alias %q", alias)
+		}
 	}
 	cfg.EOS = slices.Clone(cfg.EOS)
 	for _, id := range cfg.EOS {
@@ -134,10 +142,18 @@ func (s *server) models(w http.ResponseWriter, _ *http.Request) {
 		Created int64  `json:"created"`
 		OwnedBy string `json:"owned_by"`
 	}
+	data := []model{{s.cfg.Model, "model", s.created, "goai"}}
+	for _, alias := range s.cfg.Aliases {
+		data = append(data, model{alias, "model", s.created, "goai"})
+	}
 	writeJSON(w, http.StatusOK, struct {
 		Object string  `json:"object"`
 		Data   []model `json:"data"`
-	}{"list", []model{{s.cfg.Model, "model", s.created, "goai"}}})
+	}{"list", data})
+}
+
+func (s *server) acceptsModel(name string) bool {
+	return name == s.cfg.Model || slices.Contains(s.cfg.Aliases, name)
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

@@ -16,7 +16,8 @@ const (
 )
 
 type metalBatchConfig struct {
-	pagedBytes int64
+	pagedBytes  int64
+	pagedTokens int
 }
 
 // MetalBatchOption configures a batched Metal decoder.
@@ -26,6 +27,38 @@ type MetalBatchOption func(*metalBatchConfig)
 // budget uses contiguous KV. Paged KV allocates slabs as sequences append.
 func WithMetalKVPoolBytes(bytes int64) MetalBatchOption {
 	return func(cfg *metalBatchConfig) { cfg.pagedBytes = bytes }
+}
+
+// WithMetalKVPoolTokens sets the total shared KV capacity in tokens. Metal
+// rounds the capacity up to an attention page. Zero uses contiguous KV.
+func WithMetalKVPoolTokens(tokens int) MetalBatchOption {
+	return func(cfg *metalBatchConfig) { cfg.pagedTokens = tokens }
+}
+
+func (cfg metalBatchConfig) usesPagedKV() bool {
+	return cfg.pagedBytes > 0 || cfg.pagedTokens > 0
+}
+
+func (cfg metalBatchConfig) poolPages(kvHeads, headDim, attentionLayers int) (pages int, bytes int64, err error) {
+	if !cfg.usesPagedKV() {
+		return 0, 0, nil
+	}
+	pageBytes := int64(metalKVPageTokens) * int64(kvHeads) * int64(headDim) * 4 * int64(attentionLayers)
+	if pageBytes <= 0 {
+		return 0, 0, fmt.Errorf("nlp/gpu: invalid geometry for a shared Metal KV pool")
+	}
+	count := cfg.pagedBytes / pageBytes
+	if cfg.pagedTokens > 0 {
+		count = (int64(cfg.pagedTokens)-1)/metalKVPageTokens + 1
+	}
+	if count < 1 || count > math.MaxUint32 || count > math.MaxInt64/pageBytes {
+		return 0, 0, fmt.Errorf("nlp/gpu: invalid Metal KV pool budget")
+	}
+	bytes = cfg.pagedBytes
+	if cfg.pagedTokens > 0 {
+		bytes = count * pageBytes
+	}
+	return int(count), bytes, nil
 }
 
 type metalPagedAttention interface {
@@ -55,20 +88,13 @@ type metalPagedKV struct {
 	alloc     func(int) (buffer, error)
 }
 
-func newMetalPagedKV(d *Decoder, slots int, budget int64) (*metalPagedKV, error) {
-	attention := 0
-	for _, layer := range d.blocks {
-		if layer.dnet == nil {
-			attention++
-		}
-	}
-	pageBytes := int64(metalKVPageTokens * d.kvDim * 4 * attention)
+func newMetalPagedKV(d *Decoder, slots, pages int) (*metalPagedKV, error) {
 	dev, err := metalFactory()
 	if err != nil {
 		return nil, err
 	}
 	p := &metalPagedKV{
-		maxPages: int(budget / pageBytes), stride: metalKVPages(d.maxLen),
+		maxPages: pages, stride: metalKVPages(d.maxLen),
 		pages: make([][]uint32, slots), slabs: make([][]buffer, len(d.blocks)),
 		ends: make([]int, slots), alloc: dev.NewDecodeF16KVBuffer,
 		byHash: make(map[metalKVHash]*metalCachedPage),

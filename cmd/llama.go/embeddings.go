@@ -19,16 +19,18 @@ const (
 )
 
 type embeddingEngine struct {
-	encoder   gpu.Encoder
-	width     int
-	pooling   embeddingPooling
-	normalize bool
-	slot      chan struct{}
-	lastOnly  func([][]int) ([][]float32, error)
-	closed    bool // guarded by slot
+	encoder     gpu.Encoder
+	width       int
+	pooling     embeddingPooling
+	normalize   int
+	batchTokens int
+	batchSlots  int
+	slot        chan struct{}
+	lastOnly    func([][]int) ([][]float32, error)
+	closed      bool // guarded by slot
 }
 
-func openEmbeddingModel(raw *gguf.RawFileHandle, limit int) (serve.Config, func(), error) {
+func openEmbeddingModel(raw *gguf.RawFileHandle, options settings) (serve.Config, func(), error) {
 	var cfg serve.Config
 	meta := raw.Metadata
 	arch, _ := meta["general.architecture"].(string)
@@ -36,8 +38,16 @@ func openEmbeddingModel(raw *gguf.RawFileHandle, limit int) (serve.Config, func(
 	width, _ := metadataInt(meta[arch+".embedding_length"])
 	values, _ := meta["tokenizer.ggml.tokens"].([]any)
 	cfg.Vocabulary = len(values)
-	if size < 2 || width < 1 || cfg.Vocabulary == 0 || limit > size {
-		return cfg, nil, fmt.Errorf("goai-serve: invalid embedding model geometry or context limit")
+	limit := options.totalContext
+	if limit > 0 {
+		limit /= max(options.parallel, 1)
+		if limit < 2 {
+			return cfg, nil, fmt.Errorf("llama.go: --ctx-size leaves fewer than two embedding tokens per slot")
+		}
+		limit = min(limit, size)
+	}
+	if size < 2 || width < 1 || cfg.Vocabulary == 0 {
+		return cfg, nil, fmt.Errorf("llama.go: invalid embedding model geometry or context limit")
 	}
 	cfg.Context = size
 	if arch == "qwen3" {
@@ -50,12 +60,23 @@ func openEmbeddingModel(raw *gguf.RawFileHandle, limit int) (serve.Config, func(
 	if arch == "qwen3" {
 		pooling = lastPool
 	}
-	if value, ok := meta[arch+".pooling_type"]; ok {
+	if value, ok := meta[arch+".pooling_type"]; ok && options.pooling == "" {
 		v, valid := metadataInt(value)
 		if !valid || v < int(meanPool) || v > int(lastPool) {
-			return cfg, nil, fmt.Errorf("goai-serve: unsupported embedding pooling type %v", value)
+			return cfg, nil, fmt.Errorf("llama.go: unsupported embedding pooling type %v", value)
 		}
 		pooling = embeddingPooling(v)
+	}
+	switch options.pooling {
+	case "":
+	case "mean":
+		pooling = meanPool
+	case "cls":
+		pooling = clsPool
+	case "last":
+		pooling = lastPool
+	default:
+		return cfg, nil, fmt.Errorf("llama.go: --pooling must be mean, cls, or last")
 	}
 	tokenizer, err := ggufTokenizer(meta)
 	if err != nil {
@@ -65,11 +86,11 @@ func openEmbeddingModel(raw *gguf.RawFileHandle, limit int) (serve.Config, func(
 	if arch == "bert" {
 		start, ok := embeddingToken(meta, values, []string{"cls", "bos"}, "[CLS]")
 		if !ok {
-			return cfg, nil, fmt.Errorf("goai-serve: BERT tokenizer is missing its classification token")
+			return cfg, nil, fmt.Errorf("llama.go: BERT tokenizer is missing its classification token")
 		}
 		end, ok := embeddingToken(meta, values, []string{"seperator", "separator", "eos"}, "[SEP]")
 		if !ok {
-			return cfg, nil, fmt.Errorf("goai-serve: BERT tokenizer is missing its separator token")
+			return cfg, nil, fmt.Errorf("llama.go: BERT tokenizer is missing its separator token")
 		}
 		cfg.BOS = &start
 		cfg.EmbeddingSuffix = []int{end}
@@ -77,14 +98,14 @@ func openEmbeddingModel(raw *gguf.RawFileHandle, limit int) (serve.Config, func(
 		if meta["tokenizer.ggml.add_bos_token"] == true {
 			start, ok := embeddingToken(meta, values, []string{"bos"}, "<|endoftext|>")
 			if !ok {
-				return cfg, nil, fmt.Errorf("goai-serve: embedding tokenizer is missing its BOS token")
+				return cfg, nil, fmt.Errorf("llama.go: embedding tokenizer is missing its BOS token")
 			}
 			cfg.BOS = &start
 		}
 		if meta["tokenizer.ggml.add_eos_token"] == true {
 			end, ok := embeddingToken(meta, values, []string{"eos"}, "<|endoftext|>")
 			if !ok {
-				return cfg, nil, fmt.Errorf("goai-serve: embedding tokenizer is missing its EOS token")
+				return cfg, nil, fmt.Errorf("llama.go: embedding tokenizer is missing its EOS token")
 			}
 			cfg.EmbeddingSuffix = []int{end}
 		}
@@ -93,11 +114,18 @@ func openEmbeddingModel(raw *gguf.RawFileHandle, limit int) (serve.Config, func(
 	if err != nil {
 		return cfg, nil, err
 	}
-	normalize := true
-	if value, ok := meta[arch+".embedding_normalize"].(bool); ok {
-		normalize = value
+	normalize := options.normalize
+	if value, ok := meta[arch+".embedding_normalize"].(bool); !options.explicitNormalize && ok && !value {
+		normalize = -1
 	}
-	engine := &embeddingEngine{encoder: encoder, width: width, pooling: pooling, normalize: normalize, slot: make(chan struct{}, 1)}
+	batchTokens := 1024
+	if options.explicitBatch {
+		batchTokens = options.tokenBudget()
+	}
+	engine := &embeddingEngine{
+		encoder: encoder, width: width, pooling: pooling, normalize: normalize,
+		batchTokens: batchTokens, batchSlots: options.parallel, slot: make(chan struct{}, 1),
+	}
 	if last, ok := encoder.(interface {
 		ForwardLastBatch([][]int) ([][]float32, error)
 	}); ok && pooling == lastPool {
@@ -124,9 +152,8 @@ func embeddingToken(meta map[string]any, vocab []any, names []string, marker str
 func (e *embeddingEngine) Embed(ctx context.Context, inputs [][]int) ([][]float32, error) {
 	out := make([][]float32, 0, len(inputs))
 	for len(inputs) > 0 {
-		const batchTokens = 1024
 		n, rows := 1, len(inputs[0])
-		for n < len(inputs) && rows+len(inputs[n]) <= batchTokens {
+		for n < len(inputs) && rows+len(inputs[n]) <= e.batchTokens && (e.batchSlots < 1 || n < e.batchSlots) {
 			rows += len(inputs[n])
 			n++
 		}
@@ -135,7 +162,7 @@ func (e *embeddingEngine) Embed(ctx context.Context, inputs [][]int) ([][]float3
 			return nil, err
 		}
 		if len(hidden) != n {
-			return nil, fmt.Errorf("goai-serve: invalid embedding batch shape")
+			return nil, fmt.Errorf("llama.go: invalid embedding batch shape")
 		}
 		for i, states := range hidden {
 			rows := len(inputs[i])
@@ -143,7 +170,7 @@ func (e *embeddingEngine) Embed(ctx context.Context, inputs [][]int) ([][]float3
 				rows = 1
 			}
 			if len(states) != rows*e.width {
-				return nil, fmt.Errorf("goai-serve: invalid embedding output shape")
+				return nil, fmt.Errorf("llama.go: invalid embedding output shape")
 			}
 			out = append(out, e.pool(states))
 		}
@@ -172,7 +199,7 @@ func (e *embeddingEngine) forward(ctx context.Context, inputs [][]int) ([][]floa
 		return nil, err
 	}
 	if e.closed {
-		return nil, fmt.Errorf("goai-serve: embedding encoder is closed")
+		return nil, fmt.Errorf("llama.go: embedding encoder is closed")
 	}
 	if e.lastOnly != nil {
 		return e.lastOnly(inputs)
@@ -193,24 +220,55 @@ func (e *embeddingEngine) pool(states []float32) []float32 {
 				out[i] += x
 			}
 		}
-		if !e.normalize {
+		if e.normalize == -1 {
 			scale := float32(e.width) / float32(len(states))
 			for i := range out {
 				out[i] *= scale
 			}
 		}
 	}
-	if e.normalize {
+	normalizeEmbedding(out, e.normalize)
+	return out
+}
+
+func normalizeEmbedding(values []float32, order int) {
+	var scale float64
+	switch order {
+	case -1:
+		return
+	case 1:
+		for _, x := range values {
+			scale += math.Abs(float64(x))
+		}
+	case 2:
 		var sum float64
-		for _, x := range out {
+		for _, x := range values {
 			sum += float64(x) * float64(x)
 		}
-		if sum > 0 {
-			factor := float32(1 / math.Sqrt(sum))
-			for i := range out {
-				out[i] *= factor
-			}
+		scale = math.Sqrt(sum)
+	default:
+		var peak float64
+		for _, x := range values {
+			peak = max(peak, math.Abs(float64(x)))
+		}
+		if peak == 0 {
+			return
+		}
+		if order == 0 {
+			scale = peak / 32760
+			break
+		}
+		// Dividing by the peak avoids overflow for large p-norm orders.
+		var sum float64
+		for _, x := range values {
+			sum += math.Pow(math.Abs(float64(x))/peak, float64(order))
+		}
+		scale = peak * math.Pow(sum, 1/float64(order))
+	}
+	if scale > 0 {
+		factor := 1 / scale
+		for i, value := range values {
+			values[i] = float32(float64(value) * factor)
 		}
 	}
-	return out
 }

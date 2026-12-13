@@ -60,7 +60,7 @@ func ExampleMetalBatchOption() {
 		fmt.Println("declared context 32 tokens")
 		return
 	}
-	options := []gpu.MetalBatchOption{gpu.WithMetalKVPoolBytes(1 << 20)}
+	options := []gpu.MetalBatchOption{gpu.WithMetalKVPoolTokens(128)}
 	d, err := gpu.NewBatchedQuantMetalFromGGUF(exampleQwen35GGUF(), 4, 32, options...)
 	if err != nil {
 		panic(err)

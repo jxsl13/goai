@@ -199,7 +199,7 @@ func (s singleLogits) Cols() int { return len(s.row) }
 func (s singleLogits) Free()     {}
 func (s singleLogits) DownloadF32(dst []float32) error {
 	if len(dst) != len(s.row) {
-		return fmt.Errorf("goai-serve: invalid logits destination")
+		return fmt.Errorf("nlp/gpu: invalid logits destination")
 	}
 	copy(dst, s.row)
 	return nil

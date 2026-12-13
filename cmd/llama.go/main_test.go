@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"flag"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -49,10 +49,8 @@ func TestChatTemplateOverrideRejectsMarkers(t *testing.T) {
 		"olmo2":    {"<|system|>", "<|user|>", "<|assistant|>", "<|endoftext|>"},
 	} {
 		t.Run(family, func(t *testing.T) {
-			var options settings
-			fs := flag.NewFlagSet("goai-serve", flag.ContinueOnError)
-			options.flags(fs)
-			if err := fs.Parse([]string{"--chat-template", family}); err != nil {
+			options, err := parseSettings([]string{"--model", "fixture.gguf", "--chat-template", family}, io.Discard, noEnvironment)
+			if err != nil {
 				t.Fatal(err)
 			}
 			cfg, _, err := modelConfig(chatTemplateModel(), options.chatTemplate)

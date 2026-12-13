@@ -1,8 +1,8 @@
-// Command goai-serve opens a mapped GGUF checkpoint on Metal and serves the
+// Command llama.go opens a mapped GGUF checkpoint on Metal and serves the
 // OpenAI text completion API using the GoAI batch scheduler.
 //
-// In plain terms, run goai-serve with --model path.gguf, then point an OpenAI
-// client at http://127.0.0.1:8080/v1 and use the checkpoint filename as its model ID.
+// In plain terms, run llama.go with --model path.gguf, then point an OpenAI
+// client at http://127.0.0.1:9931/v1 and use the checkpoint filename as its model ID.
 //
 // Further reading: https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create
 package main
@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"syscall"
@@ -27,45 +28,52 @@ import (
 	_ "github.com/jxsl13/goai/backend/ref"
 	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/nlp"
-	"github.com/jxsl13/goai/nlp/gpu"
 	"github.com/jxsl13/goai/nlp/serve"
 )
 
-type settings struct {
-	path, id, addr, speculative, chatTemplate string
-	ctx, sequences                            int
-	kvPoolBytes                               int64
-	embedding                                 bool
-}
-
-func (cfg *settings) flags(fs *flag.FlagSet) {
-	fs.BoolVar(&cfg.embedding, "embedding", false, "serve sentence embeddings for this GGUF")
-	fs.StringVar(&cfg.path, "model", "", "GGUF model to serve")
-	fs.StringVar(&cfg.id, "model-id", "", "API model name (default: GGUF filename without extension)")
-	fs.StringVar(&cfg.addr, "listen", "127.0.0.1:8080", "HTTP listen address")
-	fs.IntVar(&cfg.ctx, "ctx", 0, "context tokens (default: up to 8192 within the model and Metal cache limits)")
-	fs.Int64Var(&cfg.kvPoolBytes, "kv-pool-bytes", 0, "paged Metal KV byte budget (default: contiguous KV)")
-	fs.IntVar(&cfg.sequences, "max-seqs", 0, "maximum concurrent sequences (default: 4 on batched architectures, 1 otherwise)")
-	fs.StringVar(&cfg.speculative, "speculative", "auto", "speculative decoding mode: auto, off, prompt-lookup, mtp")
-	fs.StringVar(&cfg.chatTemplate, "chat-template", "", "chat template family (default: detect from GGUF)")
-}
-
 func main() {
-	var cfg settings
-	cfg.flags(flag.CommandLine)
-	flag.Parse()
+	options, err := parseSettings(os.Args[1:], os.Stderr, os.LookupEnv)
+	if errors.Is(err, flag.ErrHelp) {
+		return
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	if options.version {
+		fmt.Fprintln(os.Stdout, buildVersion())
+		return
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx, cfg); err != nil {
+	if err := run(ctx, options); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func run(ctx context.Context, cfg settings) error {
-	if cfg.path == "" || cfg.ctx < 0 || cfg.sequences < 0 || cfg.kvPoolBytes < 0 {
-		return fmt.Errorf("goai-serve: --model is required and capacities must be nonnegative")
+func buildVersion() string {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return "llama.go"
 	}
+	version := info.Main.Version
+	dirty := false
+	for _, setting := range info.Settings {
+		switch setting.Key {
+		case "vcs.revision":
+			version = setting.Value
+		case "vcs.modified":
+			dirty = setting.Value == "true"
+		}
+	}
+	if dirty {
+		version += "+dirty"
+	}
+	return fmt.Sprintf("llama.go %s (%s)", version, info.GoVersion)
+}
+
+func run(ctx context.Context, cfg settings) error {
 	raw, err := gguf.OpenRaw(cfg.path)
 	if err != nil {
 		return err
@@ -80,13 +88,18 @@ func run(ctx context.Context, cfg settings) error {
 	if err != nil {
 		return err
 	}
-	listener, err := net.Listen("tcp", cfg.addr)
+	network, address := cfg.listenAddress()
+	listener, err := net.Listen(network, address)
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(os.Stderr, "Serving %s at http://%s (context %d)\n", model.Model, listener.Addr(), model.Context)
+	if network == "unix" {
+		fmt.Fprintf(os.Stderr, "Serving %s on %s (context %d)\n", model.Model, listener.Addr(), model.Context)
+	} else {
+		fmt.Fprintf(os.Stderr, "Serving %s at http://%s (context %d)\n", model.Model, listener.Addr(), model.Context)
+	}
 	srv := &http.Server{
-		Handler: handler, ReadHeaderTimeout: 5 * time.Second,
+		Handler: cfg.wrapHandler(handler), ReadHeaderTimeout: 5 * time.Second,
 		BaseContext: func(net.Listener) context.Context { return ctx },
 	}
 	done := make(chan error, 1)
@@ -110,14 +123,14 @@ func run(ctx context.Context, cfg settings) error {
 
 func loadServeModel(raw *gguf.RawFileHandle, cfg settings) (model serve.Config, release func(), err error) {
 	if cfg.embedding {
-		model, release, err = openEmbeddingModel(raw, cfg.ctx)
+		model, release, err = openEmbeddingModel(raw, cfg)
 	} else {
 		var n int
 		model, n, err = modelConfig(raw, cfg.chatTemplate)
 		if err != nil {
 			return model, nil, err
 		}
-		engine, openErr := openEngine(raw, cfg.ctx, cfg.sequences, n, cfg.kvPoolBytes, gpu.SpeculativeMode(cfg.speculative))
+		engine, openErr := openEngine(raw, cfg, n)
 		if openErr != nil {
 			return model, nil, openErr
 		}
@@ -127,9 +140,10 @@ func loadServeModel(raw *gguf.RawFileHandle, cfg settings) (model serve.Config, 
 	if err != nil {
 		return model, nil, err
 	}
-	model.Model = cfg.id
-	if model.Model == "" {
-		model.Model = strings.TrimSuffix(filepath.Base(cfg.path), filepath.Ext(cfg.path))
+	model.Model = strings.TrimSuffix(filepath.Base(cfg.path), filepath.Ext(cfg.path))
+	if len(cfg.aliases) > 0 {
+		model.Model = cfg.aliases[0]
+		model.Aliases = cfg.aliases[1:]
 	}
 	return model, release, nil
 }
@@ -145,12 +159,12 @@ func modelConfig(raw *gguf.RawFileHandle, templateOverride string) (serve.Config
 	if templateOverride != "" {
 		cfg.Template, err = nlp.NewChatTemplate(templateOverride)
 		if err != nil {
-			return cfg, 0, fmt.Errorf("goai-serve: --chat-template: %w", err)
+			return cfg, 0, fmt.Errorf("llama.go: --chat-template: %w", err)
 		}
 	} else {
 		cfg.Template, err = nlp.ChatTemplateFromGGUF(meta)
 		if err != nil {
-			return cfg, 0, fmt.Errorf("goai-serve: set --chat-template FAMILY to override detection: %w", err)
+			return cfg, 0, fmt.Errorf("llama.go: set --chat-template FAMILY to override detection: %w", err)
 		}
 	}
 	tokens, _ := meta["tokenizer.ggml.tokens"].([]any)
