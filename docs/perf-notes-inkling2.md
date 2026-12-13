@@ -1,0 +1,15 @@
+# Inkling 2 Mini inference
+
+Inkling 2 Mini's mainline GGUF uses `inkling2_loop`, 24 physical layers, a 2,304-wide residual stream, 24 query heads and 8 KV heads of width 128, and 128 experts with 8 active per token. The checkpoint pads the output to 201,024 logits and exposes 200,058 vocabulary entries. The target checkpoint is the 16,610,544,608-byte `Mainline_Support/Inkling-2-Mini-UD-Q4_K_M.gguf_file` from revision `8078d149286eec7193795413b9e0643da6d11fa1`, SHA-256 `78fcedcf93c5d1bfe83e225513b71392bb52259be0eaa5f8899c856a2e5834ae`. [Checkpoint metadata](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/tree/8078d149286eec7193795413b9e0643da6d11fa1/Mainline_Support)
+
+## Execution layout
+
+Layers 0–5 run once, layers 6–17 run three times, and layers 18–23 run once. Each core pass starts at the same prelude output. Later passes mix normalized block outputs from the preceding pass and use low-rank gates to update the Q, K, V, and FFN inputs. Every visit has independent KV and convolution history. Each physical layer's projections and expert weights can share the same mapped bytes across visits. [Loop graph](https://github.com/ggml-org/llama.cpp/blob/b13171/src/models/inkling2-loop.cpp)
+
+The 48 visits comprise 40 sliding-window visits at 1,024 tokens and eight full-attention visits. Attention combines query-dependent relative bias, a learned sink logit, and an output gate. Full-attention visits also apply logarithmic position scaling and input-dependent convolution taps to K and V. Both variants record the K, V, attention-output, and FFN-output inputs for their four-tap causal convolutions. Expert selection uses sigmoid scores, optional selection bias, normalized weights, and SiTU. [Layer graph](https://github.com/ggml-org/llama.cpp/blob/b13171/src/models/inkling2.cpp)
+
+At 8,192 active tokens, half-precision KV would occupy 416 MiB if sliding visits use circular buffers. Float32 convolution history adds about 3.66 MiB per sequence. These figures are derived from the tensor geometry. Decode bandwidth also depends on which experts the repeated core visits select, so it needs an actual trace.
+
+## NVFP4 expert weights
+
+The model's fused gate and up projections and its expert down projections use GGUF wire type 40, with separate float32 per-expert multiplier tensors. Each 36-byte NVFP4 block stores 64 values in four groups. GoAI can map these bytes, gather individual rows, and run CPU matrix multiplication. A direct comparison with llama.cpp b13171 matched 8,192 synthetic outputs bit for bit, covering all 128 unsigned scale codes. A second comparison matched all 442,368 values from the first 128 rows of each layer-zero expert tensor. The Go fixture separately exercises GGUF loading, row gathering, and one- and three-token matmul.

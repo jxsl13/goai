@@ -1,7 +1,7 @@
 // Package gguf reads and writes the GGUF model format (ggml/llama.cpp, §T22, §T107,
 // §R7): header (magic "GGUF", version 3), metadata KVs, tensor infos, aligned data
 // section. Quantized tensors are dequantized to F32 on load, including Q8_0,
-// symmetric Q4_0, affine Q4_1, K-quants, i-quants, and MXFP4, plus F16→F32 and
+// symmetric Q4_0, affine Q4_1, K-quants, i-quants, MXFP4 and NVFP4, plus F16→F32 and
 // raw F32/F64. GGUF stores dims innermost-first; shapes are
 // reversed into our row-major convention on read. Write serializes a File back
 // (tensors as F32), so Read→Write→Read round-trips exactly (§V15). Quantize/Dequantize
@@ -885,6 +885,8 @@ func decodeTensor(ti tensorInfo, data []byte) (*tensor.Tensor, error) {
 		return dequantIQ1_M(ti.shape, raw)
 	case tMXFP4:
 		return dequantMXFP4(ti.shape, raw)
+	case tNVFP4:
+		return dequantNVFP4(ti.shape, raw)
 	default:
 		return nil, fmt.Errorf("gguf: tensor %q: unsupported ggml type %d", ti.name, ti.ggType)
 	}
@@ -997,6 +999,11 @@ func byteSize(ggType uint32, n int) (int, error) {
 			return 0, fmt.Errorf("MXFP4 numel %d not multiple of %d", n, blockElems)
 		}
 		return n / blockElems * mxfp4BlockSize, nil // §T555 microscaling block
+	case tNVFP4:
+		if n%nvfp4Block != 0 {
+			return 0, fmt.Errorf("NVFP4 numel %d not multiple of %d", n, nvfp4Block)
+		}
+		return n / nvfp4Block * nvfp4BlockSize, nil
 	case tQ3_K:
 		if n%qkK != 0 {
 			return 0, fmt.Errorf("Q3_K numel %d not multiple of %d", n, qkK)
