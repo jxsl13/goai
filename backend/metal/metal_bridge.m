@@ -17991,3 +17991,53 @@ int mtl_recorder_mha_relative128(void *rec, void *q, void *r, void *k, void *v, 
     recorder_end_compute_encoder(rec, enc);
     return 0;
 }
+
+static NSString *inklingStagesSource;
+static NSString * const inklingStageNames[] = { @"inkling_depth_mix", @"inkling_head_transform", @"inkling_convolution", @"inkling_control", @"inkling_logit_cap" };
+
+void mtl_set_inkling_stages_source(const char *source, size_t length) {
+    inklingStagesSource = [[NSString alloc] initWithBytes:source length:length encoding:NSUTF8StringEncoding];
+}
+
+int mtl_recorder_inkling_stage(void *rec, int kind, void *a, void *b, void *c, void *d, void *e,
+    int width, int count, int rows, int position, int heads,
+    float clip, float epsilon, float scale, int barrierBefore) {
+    static dispatch_once_t init;
+    enum { stageCount = sizeof(inklingStageNames) / sizeof(inklingStageNames[0]) };
+    static id<MTLComputePipelineState> pipelines[stageCount];
+    dispatch_once(&init, ^{
+        NSError *err = nil;
+        id<MTLLibrary> lib = [gDevice newLibraryWithSource:inklingStagesSource options:nil error:&err];
+        if (!lib) {
+            fprintf(stderr, "metal: Inkling stages unavailable: %s\n", err.localizedDescription.UTF8String ?: "missing kernel library");
+            return;
+        }
+        for (int i = 0; i < stageCount; i++) {
+            id<MTLFunction> fn = [lib newFunctionWithName:inklingStageNames[i]];
+            if (fn) pipelines[i] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+        }
+    });
+    if (kind < 0 || kind >= stageCount || !pipelines[kind]) return -5;
+    id<MTLComputePipelineState> pipe = pipelines[kind];
+    uint32_t groupBound = kind < 2;
+    if (groupBound && pipe.threadExecutionWidth != 32) return -5;
+    struct { uint32_t width, count, rows, position, heads; float clip, epsilon, scale; } p = {
+        width, count, rows, position, heads, clip, epsilon, scale
+    };
+    if (barrierBefore) recorder_memory_barrier(rec);
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, inklingStageNames[kind]);
+    [enc setComputePipelineState:pipe];
+    if (kind == 0 && !b) b = a;
+    if (kind == 1 && !b) b = a;
+    if (kind == 2 && !c) c = a;
+    void *args[] = {a,b,c,d,e};
+    for (NSUInteger i = 0; i < sizeof(args)/sizeof(args[0]); i++) {
+        if (args[i]) [enc setBuffer:(__bridge id<MTLBuffer>)args[i] offset:0 atIndex:i];
+    }
+    [enc setBytes:&p length:sizeof(p) atIndex:5];
+    if (kind == 0) [enc setThreadgroupMemoryLength:(count+1)*sizeof(float) atIndex:0];
+    if (groupBound) [enc dispatchThreadgroups:MTLSizeMake(rows, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+    else [enc dispatchThreads:MTLSizeMake(width, 1, 1) threadsPerThreadgroup:MTLSizeMake(MIN((NSUInteger)128,pipe.maxTotalThreadsPerThreadgroup), 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+    return 0;
+}

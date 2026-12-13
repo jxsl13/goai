@@ -65,13 +65,14 @@ var metalGGUFDecoders = func() map[string]metalGGUFDecoder {
 		return NewQuantQwen35MetalFromGGUF(raw, limit)
 	}}
 	return map[string]metalGGUFDecoder{
-		"gemma4":    {defaultCache: newGemma4Metal},
-		"llama":     {defaultCache: NewQuantMetalFromGGUF},
-		"mixtral":   {defaultCache: NewQuantMixtralMetalFromGGUF},
-		"qwen2moe":  {defaultCache: NewQuantQwen2MoEMetalFromGGUF},
-		"qwen3moe":  {defaultCache: NewQuantQwen3MoEMetalFromGGUF},
-		"qwen35":    qwen,
-		"qwen35moe": qwen,
+		"gemma4":        {defaultCache: newGemma4Metal},
+		"llama":         {defaultCache: NewQuantMetalFromGGUF},
+		"mixtral":       {defaultCache: NewQuantMixtralMetalFromGGUF},
+		"qwen2moe":      {defaultCache: NewQuantQwen2MoEMetalFromGGUF},
+		"qwen3moe":      {defaultCache: NewQuantQwen3MoEMetalFromGGUF},
+		"qwen35":        qwen,
+		"qwen35moe":     qwen,
+		"inkling2_loop": {defaultCache: newInkling2Metal},
 		"deepseek2": {
 			defaultCache:     NewQuantDeepSeekV2F16LatentMetalFromGGUF,
 			fullCache:        NewQuantDeepSeekV2MetalFromGGUF,
