@@ -68,6 +68,7 @@ type BPETokenizer struct {
 	specials specialSet // markers parsed only by EncodeSpecial (§B60)
 	qwen4    bool       // GGUF Qwen4 pre-tokenization and whole-piece vocabulary lookup
 	qwen35   bool       // GGUF Qwen3.5 pre-tokenization: the Qwen4 split with ordinary merges
+	inkling2 bool       // GPT-4o pre-tokenization and whole-piece vocabulary lookup
 	gemma4   bool       // raw UTF-8 with metaspace and explicit byte fallback
 }
 
@@ -377,7 +378,7 @@ func (t *BPETokenizer) Encode(text string) []int {
 			// The merge and vocabulary lookups consume this buffer within the iteration.
 			word = unsafe.String(unsafe.SliceData(mapped), len(mapped))
 		}
-		if t.qwen4 {
+		if t.qwen4 || t.inkling2 {
 			if id, ok := t.vocab[word]; ok {
 				if _, special := t.specials.byID[id]; !special {
 					ids = append(ids, id)
@@ -388,7 +389,9 @@ func (t *BPETokenizer) Encode(text string) []int {
 		ids, parts = t.bpeInto(word, ids, parts)
 		return true
 	}
-	if t.qwen4 || t.qwen35 {
+	if t.inkling2 {
+		inkling2SplitSeq(text)(emit)
+	} else if t.qwen4 || t.qwen35 {
 		qwen4SplitSeq(text)(emit)
 	} else {
 		gpt2SplitSeq(text)(emit)
@@ -499,6 +502,7 @@ func BPEFromGGUF(meta map[string]any) (*BPETokenizer, error) {
 	// Plain Encode is unaffected: it still treats every marker as literal text.
 	t.qwen4 = meta["tokenizer.ggml.pre"] == "qwen4"
 	t.qwen35 = meta["tokenizer.ggml.pre"] == "qwen35"
+	t.inkling2 = meta["tokenizer.ggml.pre"] == "inkling2"
 	t.gemma4 = model == "gemma4"
 	t.AddSpecialTokens(ggufSpecials(meta, vocab))
 	return t, nil

@@ -103,18 +103,6 @@ func (r gemma4Rotary) apply(x, gain []float32, width int, epsilon float32) {
 	}
 }
 
-// gemma4UnitNorm normalizes without a learned per-feature gain.
-func gemma4UnitNorm(dst, src []float32, epsilon float32) {
-	var sum float32
-	for _, v := range src {
-		sum += v * v
-	}
-	scale := float32(1 / math.Sqrt(float64(sum/float32(len(src))+epsilon)))
-	for i, v := range src {
-		dst[i] = v * scale
-	}
-}
-
 type gemma4Decode struct {
 	cache         []gemma4Cache
 	rotary        [2]gemma4Rotary
@@ -214,7 +202,7 @@ func (m *quantGemma4) decodeLayer(ctx *backend.Context, st *gemma4Decode, l *gem
 	values := gemma4StoreKV(&cache.value, st.position, cfg.window, kvWidth, v)
 	for i := 0; i < len(values); i += cfg.width {
 		head := values[i : i+cfg.width]
-		gemma4UnitNorm(head, head, m.epsilon)
+		rmsNormUnitInto(head, head, m.epsilon)
 	}
 	for i := range rows {
 		rope[i].apply(k[i*kvWidth:][:kvWidth], l.kNorm, cfg.width, m.epsilon)

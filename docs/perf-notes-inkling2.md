@@ -13,3 +13,9 @@ At 8,192 active tokens, half-precision KV would occupy 416 MiB if sliding visits
 ## NVFP4 expert weights
 
 The model's fused gate and up projections and its expert down projections use GGUF wire type 40, with separate float32 per-expert multiplier tensors. Each 36-byte NVFP4 block stores 64 values in four groups. GoAI can map these bytes, gather individual rows, and run CPU matrix multiplication. A direct comparison with llama.cpp b13171 matched 8,192 synthetic outputs bit for bit, covering all 128 unsigned scale codes. A second comparison matched all 442,368 values from the first 128 rows of each layer-zero expert tensor. The Go fixture separately exercises GGUF loading, row gathering, and one- and three-token matmul.
+
+## CPU decoder verification
+
+The CPU decoder loads `inkling2_loop` through `nlp.QuantModelFromGGUF`. A small GGUF fixture exercises the full three-pass graph with the checkpoint's 24 query heads, eight KV heads and 128-wide heads. Against llama.cpp b13171 on the M2 Pro, both decoders selected the same greedy token for each of six prefixes. The largest absolute difference across all 144 logprobs was 0.000134. The largest top-one difference was 0.000032. This comparison used two CPU threads with flash attention disabled in llama.cpp. GoAI's test also checks that changing one visit's convolution history changes logits and that sliding caches retain their configured window.
+
+The GGUF tokenizer uses GPT-4o pre-tokenization and whole-piece vocabulary lookup. GoAI and llama.cpp b13171 returned identical token IDs for eight probes using the pinned checkpoint vocabulary, including Go code, contractions, digit runs, emoji and multilingual text. `GOAI_TEST_INKLING2_GGUF=/path/to/model.gguf go test ./nlp -run '^TestInkling2'` checks fixed reference cases against that vocabulary.
