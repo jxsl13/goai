@@ -11,6 +11,7 @@ import (
 
 	"github.com/jxsl13/goai/backend/metal"
 	"github.com/jxsl13/goai/format/gguf"
+	"github.com/jxsl13/goai/internal/generation"
 	"github.com/jxsl13/goai/nlp"
 	"github.com/jxsl13/goai/nn"
 )
@@ -89,7 +90,7 @@ func benchmarkQuantQwen35Metal(b *testing.B, opts ...Qwen35MetalOption) {
 				var first time.Time
 				out, err := d.generate(tokens[:rows], contextRows, generated, sampler, func() {
 					first = time.Now()
-				})
+				}, generation.Config{})
 				finish := time.Now()
 				if err != nil {
 					b.Fatal(err)

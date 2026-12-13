@@ -102,6 +102,22 @@ func ExampleDecoder_Generate() {
 	// Output: generated 8 new tokens
 }
 
+func ExampleWithPromptLookup() {
+	if !metal.Available() {
+		fmt.Println("generated 8 tokens")
+		return
+	}
+	d := newExampleQwen35Decoder()
+	defer d.Release()
+	prompt := []int{3, 17, 42, 5, 63, 0, 29}
+	out, err := d.Generate(prompt, 8, nlp.Greedy(), gpu.WithPromptLookup())
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println("generated", len(out)-len(prompt), "tokens")
+	// Output: generated 8 tokens
+}
+
 func ExampleBatchRequest() {
 	request := gpu.BatchRequest{
 		Prompt:  []int{3, 17, 9},
