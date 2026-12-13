@@ -18,7 +18,7 @@ func TestQwen4Split(t *testing.T) {
 		{"\u202fß..Foo", []string{"\u202fß", "..", "Foo"}},
 		{"", nil},
 	} {
-		if got := slices.Collect(qwen4SplitSeq(tc.text)); !slices.Equal(got, tc.want) {
+		if got := slices.Collect(qwenSplitSeq(tc.text, true)); !slices.Equal(got, tc.want) {
 			t.Errorf("%q split into %q, want %q", tc.text, got, tc.want)
 		}
 	}
@@ -152,5 +152,13 @@ func TestBPEDecodeAcrossVocabularyEntries(t *testing.T) {
 		if got := tok.Decode(tc.ids); got != tc.want {
 			t.Errorf("Decode(%v) = %q, want %q", tc.ids, got, tc.want)
 		}
+	}
+}
+
+func TestQwen2Split(t *testing.T) {
+	text := "foo_bar 123 e\u0301!\r\nGo"
+	want := []string{"foo", "_bar", " ", "1", "2", "3", " e", "\u0301!\r\n", "Go"}
+	if got := slices.Collect(qwenSplitSeq(text, false)); !slices.Equal(got, want) {
+		t.Errorf("%q split into %q, want %q", text, got, want)
 	}
 }

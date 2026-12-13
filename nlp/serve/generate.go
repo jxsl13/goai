@@ -16,7 +16,7 @@ import (
 )
 
 func (s *server) complete(w http.ResponseWriter, r *http.Request, chat bool) {
-	req, err := readRequest(w, r)
+	req, err := readJSONRequest[completionRequest](w, r)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_body", err.Error())
 		return

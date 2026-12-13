@@ -119,15 +119,15 @@ func TestQuantBertProjectionStorageIsActuallyQ8(t *testing.T) {
 	} else {
 		t.Logf("projection storage %d -> %d bytes (%.3fx smaller)", floatBytes, wantBytes, ratio)
 	}
-	for i, l := range q.layers {
+	for i, l := range q.Layers {
 		for _, item := range []struct {
 			name   string
 			weight []byte
 		}{
 			// A structural tripwire: every large slot is backed by byte storage. The
 			// concrete QuantLinear fields themselves make a retained Tensor impossible.
-			{"q", l.wq.Weight}, {"k", l.wk.Weight}, {"v", l.wv.Weight},
-			{"o", l.wo.Weight}, {"1", l.w1.Weight}, {"2", l.w2.Weight},
+			{"q", l.Wq.Weight}, {"k", l.Wk.Weight}, {"v", l.Wv.Weight},
+			{"o", l.Wo.Weight}, {"1", l.W1.Weight}, {"2", l.W2.Weight},
 		} {
 			if len(item.weight) == 0 {
 				t.Fatalf("layer %d projection %s has no quantized bytes", i, item.name)

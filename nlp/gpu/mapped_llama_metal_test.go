@@ -489,6 +489,27 @@ func TestMappedDenseMetalGGUF(t *testing.T) {
 			}
 			check("serial decode", next, cpuLogits(append(slices.Clone(prompt), 54)))
 
+			if arch == "qwen3" {
+				encoder, err := NewMetalEncoderFromGGUF(raw, cfg.Ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer encoder.Release()
+				hidden, err := encoder.ForwardBatch([][]int{prompt})
+				if err != nil {
+					t.Fatal(err)
+				}
+				last, err := encoder.(*causalMetalEncoder).ForwardLastBatch([][]int{prompt})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(hidden) != 1 || len(hidden[0]) != len(prompt)*cfg.Dim ||
+					len(last) != 1 || len(last[0]) != cfg.Dim {
+					t.Fatal("invalid embedding output shape")
+				}
+				check("encoder final row", last[0], hidden[0][(rows-1)*cfg.Dim:])
+			}
+
 			for _, pagedBytes := range []int64{0, 32 << 20} {
 				t.Run(fmt.Sprintf("pagedBytes=%d", pagedBytes), func(t *testing.T) {
 					batch, err := NewBatchedMetalFromGGUF(raw, 4, cfg.Ctx, WithMetalKVPoolBytes(pagedBytes))

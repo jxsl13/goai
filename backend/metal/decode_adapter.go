@@ -319,6 +319,13 @@ func (m decodeRecorder) RoPEPairF16KVAppend(qkv, inv, kCache, vCache gpudecode.B
 		stride, headsQ, offQ, headsK, offK, hd, half, vOff, vDim, pos, cacheOff, posDiv,
 	)
 }
+
+// MHASequence records bidirectional attention on one sequence in a packed batch.
+func (m decodeRecorder) MHASequence(q, k, v, o gpudecode.Buffer, offset, rows, heads, dim int, scale float32) error {
+	return m.r.mhaWithOffsets(decodeBuffer(q), decodeBuffer(k), decodeBuffer(v), decodeBuffer(o),
+		offset, offset, offset, rows, rows, heads*dim, heads, heads, dim, 0, 0, scale)
+}
+
 func (m decodeRecorder) MHA(q, k, v, o gpudecode.Buffer, sq, sk, dm, heads, kvHeads, dk, causal, window int, scale float32) error {
 	return m.r.MHA(decodeBuffer(q), decodeBuffer(k), decodeBuffer(v), decodeBuffer(o), sq, sk, dm, heads, kvHeads, dk, causal, window, scale)
 }

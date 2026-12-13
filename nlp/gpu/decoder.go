@@ -4262,17 +4262,23 @@ func (d *Decoder) runPrefill(tokens []int, pos int, lastOnly, cacheOnly bool, ou
 			} else if !lastOnly && out != nil {
 				chunkOut = out[start*d.v : end*d.v]
 			}
-			if err := d.runPrefillChunk(tokens[start:end], pos+start, lastOnly, chunkCacheOnly, chunkOut, nil); err != nil {
+			if err := d.runPrefillChunk(tokens[start:end], pos+start, lastOnly, chunkCacheOnly, prefillResult{logits: chunkOut}); err != nil {
 				return err
 			}
 			start = end
 		}
 		return nil
 	}
-	return d.runPrefillChunk(tokens, pos, lastOnly, cacheOnly, out, nil)
+	return d.runPrefillChunk(tokens, pos, lastOnly, cacheOnly, prefillResult{logits: out})
 }
 
-func (d *Decoder) runPrefillChunk(tokens []int, pos int, lastOnly, cacheOnly bool, out []float32, capture *qwen35Capture) (err error) {
+type prefillResult struct {
+	logits, hidden []float32
+	capture        *qwen35Capture
+}
+
+func (d *Decoder) runPrefillChunk(tokens []int, pos int, lastOnly, cacheOnly bool, result prefillResult) (err error) {
+	out, capture := result.logits, result.capture
 	k := len(tokens)
 	verifyPair := capture != nil && capture.verifyPair
 	if d.hasUncheckpointedRecurrentState() {
@@ -4310,7 +4316,7 @@ func (d *Decoder) runPrefillChunk(tokens []int, pos int, lastOnly, cacheOnly boo
 	}
 	// A single append to a retained Metal half cache can use the decode
 	// recorder, including its fused rotary/cache update and encode overlap.
-	if k == 1 && pos > 0 && !cacheOnly && capture == nil && d.kvStorage == kvF16 && d.ops.name == string(backend.Metal) {
+	if k == 1 && pos > 0 && !cacheOnly && capture == nil && result.hidden == nil && d.kvStorage == kvF16 && d.ops.name == string(backend.Metal) {
 		if out == nil {
 			return d.stepInto(tokens[0], pos)
 		}
@@ -4327,7 +4333,7 @@ func (d *Decoder) runPrefillChunk(tokens []int, pos int, lastOnly, cacheOnly boo
 		}()
 	}
 	logits := d.logits.b
-	if !lastOnly {
+	if !lastOnly && result.hidden == nil {
 		var err error
 		logits, err = logitsForRows(d.ops, d.logits.b, d.logitsRows, &d.fullLogits, k, d.v)
 		if err != nil {
@@ -4518,6 +4524,13 @@ func (d *Decoder) runPrefillChunk(tokens []int, pos int, lastOnly, cacheOnly boo
 			return e
 		}
 		rows = 1
+	}
+	if result.hidden != nil {
+		e := d.norm(r, d.dx.b, d.gFinal.b, d.bFinalBeta(), d.xn.b, rows)
+		if e := finishCachePrefill(r, e); e != nil {
+			return e
+		}
+		return d.xn.b.DownloadF32(result.hidden)
 	}
 	if e := firstErr(
 		d.norm(r, d.dx.b, d.gFinal.b, d.bFinalBeta(), d.xn.b, rows),

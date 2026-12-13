@@ -160,6 +160,7 @@ func TestBertSegmentIDOutOfRangeErrors(t *testing.T) {
 	}
 	ctx := backend.NewContext().WithBackend(backend.Reference())
 	tokens := []int{1, 2, 3}
+	dst := make([]float32, len(tokens)*gpu.dim)
 
 	for _, seg := range []int{typeVocab, typeVocab + 7, -1} {
 		segments := []int{0, seg, 0}
@@ -175,7 +176,7 @@ func TestBertSegmentIDOutOfRangeErrors(t *testing.T) {
 						t.Fatalf("summedEmbedding panicked on segment id %d (%v); want a clean error like the CPU path's %q", seg, r, cpuErr)
 					}
 				}()
-				_, err = gpu.summedEmbedding(tokens, segments)
+				err = gpu.summedEmbedding(dst, tokens, segments)
 				return err
 			}()
 			if gotErr == nil {
@@ -186,17 +187,17 @@ func TestBertSegmentIDOutOfRangeErrors(t *testing.T) {
 	}
 
 	// Control: in-range ids (and the nil-segments single-sentence path) still work.
-	if _, err := gpu.summedEmbedding(tokens, []int{0, 1, 1}); err != nil {
+	if err := gpu.summedEmbedding(dst, tokens, []int{0, 1, 1}); err != nil {
 		t.Fatalf("summedEmbedding rejected valid segment ids: %v", err)
 	}
-	if _, err := gpu.summedEmbedding(tokens, nil); err != nil {
+	if err := gpu.summedEmbedding(dst, tokens, nil); err != nil {
 		t.Fatalf("summedEmbedding rejected nil segments: %v", err)
 	}
 	// DistilBERT carries no segment table (SegEmb nil, TypeVocab 0) — segments are unused there,
 	// so the bound must not fire.
 	noSeg := *gpu
 	noSeg.segEmb, noSeg.typeVocab = nil, 0
-	if _, err := noSeg.summedEmbedding(tokens, []int{0, 5, 0}); err != nil {
+	if err := noSeg.summedEmbedding(dst, tokens, []int{0, 5, 0}); err != nil {
 		t.Fatalf("summedEmbedding rejected segments on a model without a segment table: %v", err)
 	}
 }

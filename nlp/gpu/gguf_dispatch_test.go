@@ -78,7 +78,7 @@ func TestGPUFromGGUFConstructorsAreDispatched(t *testing.T) {
 			}
 		}
 	}
-	for _, entry := range []string{"NewMetalFromGGUF", "NewBatchedMetalFromGGUF", "NewCUDAFromGGUF", "NewVulkanFromGGUF"} {
+	for _, entry := range []string{"NewMetalFromGGUF", "NewBatchedMetalFromGGUF", "NewMetalEncoderFromGGUF", "NewCUDAFromGGUF", "NewVulkanFromGGUF"} {
 		delete(declared, entry)
 	}
 	for name := range declared {

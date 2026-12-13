@@ -35,9 +35,11 @@ type settings struct {
 	path, id, addr, speculative, chatTemplate string
 	ctx, sequences                            int
 	kvPoolBytes                               int64
+	embedding                                 bool
 }
 
 func (cfg *settings) flags(fs *flag.FlagSet) {
+	fs.BoolVar(&cfg.embedding, "embedding", false, "serve sentence embeddings for this GGUF")
 	fs.StringVar(&cfg.path, "model", "", "GGUF model to serve")
 	fs.StringVar(&cfg.id, "model-id", "", "API model name (default: GGUF filename without extension)")
 	fs.StringVar(&cfg.addr, "listen", "127.0.0.1:8080", "HTTP listen address")
@@ -69,20 +71,11 @@ func run(ctx context.Context, cfg settings) error {
 		return err
 	}
 	defer raw.Close()
-	model, n, err := modelConfig(raw, cfg.chatTemplate)
+	model, release, err := loadServeModel(raw, cfg)
 	if err != nil {
 		return err
 	}
-	model.Model = cfg.id
-	if model.Model == "" {
-		model.Model = strings.TrimSuffix(filepath.Base(cfg.path), filepath.Ext(cfg.path))
-	}
-	engine, err := openEngine(raw, cfg.ctx, cfg.sequences, n, cfg.kvPoolBytes, gpu.SpeculativeMode(cfg.speculative))
-	if err != nil {
-		return err
-	}
-	defer engine.scheduler.Close()
-	model.Context, model.Engine, model.Metrics = engine.context, engine, engine.scheduler.Metrics
+	defer release()
 	handler, err := serve.New(model)
 	if err != nil {
 		return err
@@ -115,21 +108,40 @@ func run(ctx context.Context, cfg settings) error {
 	}
 }
 
+func loadServeModel(raw *gguf.RawFileHandle, cfg settings) (model serve.Config, release func(), err error) {
+	if cfg.embedding {
+		model, release, err = openEmbeddingModel(raw, cfg.ctx)
+	} else {
+		var n int
+		model, n, err = modelConfig(raw, cfg.chatTemplate)
+		if err != nil {
+			return model, nil, err
+		}
+		engine, openErr := openEngine(raw, cfg.ctx, cfg.sequences, n, cfg.kvPoolBytes, gpu.SpeculativeMode(cfg.speculative))
+		if openErr != nil {
+			return model, nil, openErr
+		}
+		model.Context, model.Engine, model.Metrics = engine.context, engine, engine.scheduler.Metrics
+		release = engine.scheduler.Close
+	}
+	if err != nil {
+		return model, nil, err
+	}
+	model.Model = cfg.id
+	if model.Model == "" {
+		model.Model = strings.TrimSuffix(filepath.Base(cfg.path), filepath.Ext(cfg.path))
+	}
+	return model, release, nil
+}
+
 func modelConfig(raw *gguf.RawFileHandle, templateOverride string) (serve.Config, int, error) {
 	var cfg serve.Config
 	meta := raw.Metadata
-	var err error
-	switch meta["tokenizer.ggml.model"] {
-	case "llama":
-		cfg.Tokenizer, err = nlp.SPMFromGGUF(meta)
-	case "t5":
-		cfg.Tokenizer, err = nlp.UnigramFromGGUF(meta)
-	default:
-		cfg.Tokenizer, err = nlp.BPEFromGGUF(meta)
-	}
+	tokenizer, err := ggufTokenizer(meta)
 	if err != nil {
 		return cfg, 0, err
 	}
+	cfg.Tokenizer = tokenizer
 	if templateOverride != "" {
 		cfg.Template, err = nlp.NewChatTemplate(templateOverride)
 		if err != nil {
@@ -164,6 +176,19 @@ func modelConfig(raw *gguf.RawFileHandle, templateOverride string) (serve.Config
 	arch, _ := meta["general.architecture"].(string)
 	context, _ := metadataInt(meta[arch+".context_length"])
 	return cfg, context, nil
+}
+
+func ggufTokenizer(meta map[string]any) (serve.Tokenizer, error) {
+	switch meta["tokenizer.ggml.model"] {
+	case "bert":
+		return nlp.WordPieceFromGGUF(meta)
+	case "llama":
+		return nlp.SPMFromGGUF(meta)
+	case "t5":
+		return nlp.UnigramFromGGUF(meta)
+	default:
+		return nlp.BPEFromGGUF(meta)
+	}
 }
 
 func metadataInt(v any) (int, bool) {

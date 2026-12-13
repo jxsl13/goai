@@ -185,7 +185,7 @@ func (d *Decoder) generateQwen35MTP(prompt []int, maxNew int, sampler nlp.TokenS
 		if pos == 0 {
 			capture.zero = m.zero
 		}
-		if err := d.runPrefillChunk(prompt[pos:end], pos, true, !last, nil, &capture); err != nil {
+		if err := d.runPrefillChunk(prompt[pos:end], pos, true, !last, prefillResult{capture: &capture}); err != nil {
 			return nil, err
 		}
 		if _, err := m.advance(prompt[pos:end], pos, 0, true, false); err != nil {
@@ -222,7 +222,7 @@ func (d *Decoder) generateQwen35MTP(prompt []int, maxNew int, sampler nlp.TokenS
 			return nil, err
 		}
 		window := []int{next, guess}
-		if err := d.runPrefillChunk(window, pos, false, false, nil, &qwen35Capture{hidden: hidden, verifyPair: true}); err != nil {
+		if err := d.runPrefillChunk(window, pos, false, false, prefillResult{capture: &qwen35Capture{hidden: hidden, verifyPair: true}}); err != nil {
 			return nil, err
 		}
 		logits, err := logitsForRows(d.ops, d.logits.b, d.logitsRows, &d.fullLogits, 2, d.v)

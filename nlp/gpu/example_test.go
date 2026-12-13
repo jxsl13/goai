@@ -630,3 +630,36 @@ func ExampleDecoder_SetFastCachedAttention() {
 	}
 	// Output:
 }
+
+func ExampleEncoder() {
+	if !metal.Available() {
+		fmt.Println("2 sequences, hidden width 64")
+		return
+	}
+	model, err := nlp.NewLlama(nlp.LlamaConfig{Vocab: 64, Ctx: 16, Dim: 64, Heads: 1, KVHeads: 1, Layers: 1, Hidden: 128, Eps: 1e-5}, 42)
+	if err != nil {
+		panic(err)
+	}
+	meta, tensors := nlp.Qwen3ToGGUF(model)
+	var data bytes.Buffer
+	if err := gguf.WriteQuantized(&data, &gguf.File{Version: 3, Metadata: meta, Tensors: tensors}, nil); err != nil {
+		panic(err)
+	}
+	raw, err := gguf.ReadRaw(&data)
+	if err != nil {
+		panic(err)
+	}
+	var encoder gpu.Encoder
+	encoder, err = gpu.NewMetalEncoderFromGGUF(&gguf.RawFileHandle{RawFile: raw}, 16)
+	if err != nil {
+		panic(err)
+	}
+	defer encoder.Release()
+	batch := [][]int{{12, 24}, {13, 54, 7}}
+	hidden, err := encoder.ForwardBatch(batch)
+	if err != nil {
+		panic(err)
+	}
+	fmt.Printf("%d sequences, hidden width %d\n", len(hidden), len(hidden[0])/len(batch[0]))
+	// Output: 2 sequences, hidden width 64
+}

@@ -5353,6 +5353,10 @@ func (r *Recorder) MHA(q, k, v, o *DeviceBuffer, sq, sk, dm, heads, kvHeads, dk,
 // fused-QKV view (§T613): after ONE combined QKV matmul the query part is a sub-range of
 // the wider qkv buffer. o still receives its sq×dm rows from offset 0.
 func (r *Recorder) MHAAt(q, k, v, o *DeviceBuffer, qOff, sq, sk, dm, heads, kvHeads, dk, causal, window int, scale float32) error {
+	return r.mhaWithOffsets(q, k, v, o, qOff, 0, 0, sq, sk, dm, heads, kvHeads, dk, causal, window, scale)
+}
+
+func (r *Recorder) mhaWithOffsets(q, k, v, o *DeviceBuffer, qOff, kvOff, outOff, sq, sk, dm, heads, kvHeads, dk, causal, window int, scale float32) error {
 	// The float32 kernels hold one head's accumulators in a 128-entry
 	// per-thread array.
 	if dk < 1 || dk > 128 {
@@ -5363,11 +5367,11 @@ func (r *Recorder) MHAAt(q, k, v, o *DeviceBuffer, qOff, sq, sk, dm, heads, kvHe
 	}
 	// k,v may be an over-allocated KV cache; the kernel reads only the first sk rows, so
 	// require they are AT LEAST sk*kvHeads*dk (not exactly).
-	if qOff < 0 || q.n < qOff+sq*dm || o.n < sq*dm || k.n < sk*kvHeads*dk || v.n < sk*kvHeads*dk {
+	if qOff < 0 || kvOff < 0 || outOff < 0 || q.n < qOff+sq*dm || o.n < outOff+sq*dm || k.n < kvOff+sk*kvHeads*dk || v.n < kvOff+sk*kvHeads*dk {
 		return fmt.Errorf("metal: Recorder mha shape mismatch: q=%d(off %d) o=%d (want %d) k=%d v=%d (need >=%d)", q.n, qOff, o.n, sq*dm, k.n, v.n, sk*kvHeads*dk)
 	}
 	rc := C.mtl_recorder_mha(r.handle, q.handle, k.handle, v.handle, o.handle,
-		C.int(sq), C.int(sk), C.int(dm), C.int(heads), C.int(kvHeads), C.int(dk), C.int(causal), C.int(window), C.float(scale), C.int(qOff), r.takeBarrier())
+		C.int(sq), C.int(sk), C.int(dm), C.int(heads), C.int(kvHeads), C.int(dk), C.int(causal), C.int(window), C.float(scale), C.int(qOff), C.int(kvOff), C.int(outOff), r.takeBarrier())
 	if rc != 0 {
 		return fmt.Errorf("metal: Recorder mha failed (%d)", int(rc))
 	}

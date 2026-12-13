@@ -41,7 +41,7 @@ func inkling2PieceLen(text string) int {
 	if n := inkling2WordLen(text); n > 0 {
 		return n + bpeFoldedContraction(text[n:])
 	}
-	return bpeSymbolSpacePiece(text, first, size, true)
+	return bpeSymbolSpacePiece(text, first, size, false, true)
 }
 
 // The first word alternative consumes non-lowercase letters and marks, then
@@ -52,7 +52,7 @@ func inkling2WordLen(text string) int {
 	upper, neutralEnd := 0, 0
 	for upper < len(text) {
 		r, size := utf8.DecodeRuneInString(text[upper:])
-		if !qwen4WordRune(r) || 'a' <= r && r <= 'z' {
+		if !bpeWordRune(r, true) || 'a' <= r && r <= 'z' {
 			break
 		}
 		upper += size
@@ -63,7 +63,7 @@ func inkling2WordLen(text string) int {
 	lower := upper
 	for lower < len(text) {
 		r, size := utf8.DecodeRuneInString(text[lower:])
-		if !qwen4WordRune(r) || 'A' <= r && r <= 'Z' {
+		if !bpeWordRune(r, true) || 'A' <= r && r <= 'Z' {
 			break
 		}
 		lower += size

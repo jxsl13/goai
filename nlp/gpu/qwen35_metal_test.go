@@ -416,7 +416,7 @@ func TestQuantQwen35MetalMTPPairCommit(t *testing.T) {
 		if _, err := d.StepNLast(prompt, 0); err != nil {
 			t.Fatal(err)
 		}
-		if err := d.runPrefillChunk(pair, len(prompt), false, false, nil, &qwen35Capture{hidden: hidden, verifyPair: true}); err != nil {
+		if err := d.runPrefillChunk(pair, len(prompt), false, false, prefillResult{capture: &qwen35Capture{hidden: hidden, verifyPair: true}}); err != nil {
 			t.Fatal(err)
 		}
 		d.commitQwen35Pair(len(prompt)+count, count-1)

@@ -24,24 +24,31 @@ import (
 // the source [Bert] after conversion. Inference-only: quantized weights bypass
 // autograd.
 type QuantBert struct {
-	Config BertConfig // encoder geometry copied from the source BERT
-
-	tokEmb *tensor.Tensor // [vocab,dim], f32 lookup table
-	posEmb *tensor.Tensor // [maxPos,dim], f32 lookup table
-	segEmb *tensor.Tensor // [typeVocab,dim], f32; nil for DistilBERT
-	embLN  *nn.LayerNorm  // embedding LayerNorm, f32 gamma and beta
-	layers []*quantBertLayer
+	Config BertConfig        // encoder geometry copied from the source BERT
+	TokEmb *tensor.Tensor    // token lookup table [vocab,dim]
+	PosEmb *tensor.Tensor    // position lookup table [maxPos,dim]
+	SegEmb *tensor.Tensor    // optional segment lookup table [typeVocab,dim]
+	EmbLN  *nn.LayerNorm     // normalization after adding the embeddings
+	Layers []*QuantBertLayer // encoder layers in forward order
 }
 
-// quantBertLayer mirrors BertLayer without retaining any full-precision 2-D
-// projection. Biases and LayerNorm parameters remain f32.
-type quantBertLayer struct {
-	wq, wk, wv, wo *nn.QuantLinear
-	bq, bk, bv, bo *tensor.Tensor
-	attnLN         *nn.LayerNorm
-	w1, w2         *nn.QuantLinear
-	b1, b2         *tensor.Tensor
-	ffnLN          *nn.LayerNorm
+// QuantBertLayer holds the encoded projections and float32 statistics for
+// one bidirectional, post-normalized BERT layer.
+type QuantBertLayer struct {
+	Wq     *nn.QuantLinear // query projection
+	Wk     *nn.QuantLinear // key projection
+	Wv     *nn.QuantLinear // value projection
+	Wo     *nn.QuantLinear // attention output projection
+	Bq     *tensor.Tensor  // optional query bias
+	Bk     *tensor.Tensor  // optional key bias
+	Bv     *tensor.Tensor  // optional value bias
+	Bo     *tensor.Tensor  // optional attention output bias
+	AttnLN *nn.LayerNorm   // normalization after the attention residual
+	W1     *nn.QuantLinear // feed-forward expansion
+	W2     *nn.QuantLinear // feed-forward contraction
+	B1     *tensor.Tensor  // optional feed-forward expansion bias
+	B2     *tensor.Tensor  // optional feed-forward contraction bias
+	FFNLN  *nn.LayerNorm   // normalization after the feed-forward residual
 }
 
 // QuantizeBert converts a float [Bert] into persistent block-quantized inference
@@ -73,24 +80,24 @@ func QuantizeBert(m *Bert, qt gguf.QuantType) (*QuantBert, error) {
 
 	q := &QuantBert{
 		Config: m.Config,
-		tokEmb: f32Clone(m.TokEmb),
-		posEmb: f32Clone(m.PosEmb),
-		segEmb: f32CloneIf(m.SegEmb),
-		embLN:  f32LayerNorm(m.EmbLN),
+		TokEmb: f32Clone(m.TokEmb),
+		PosEmb: f32Clone(m.PosEmb),
+		SegEmb: f32CloneIf(m.SegEmb),
+		EmbLN:  f32LayerNorm(m.EmbLN),
 	}
 	for i, l := range m.Layers {
 		if l == nil || l.Attn == nil {
 			return nil, fmt.Errorf("nlp: QuantizeBert layer %d missing attention", i)
 		}
-		qb := &quantBertLayer{
-			bq:     f32CloneIf(l.Attn.Bias["q"]),
-			bk:     f32CloneIf(l.Attn.Bias["k"]),
-			bv:     f32CloneIf(l.Attn.Bias["v"]),
-			bo:     f32CloneIf(l.Attn.Bias["o"]),
-			attnLN: f32LayerNorm(l.AttnLN),
-			b1:     f32CloneIf(l.B1),
-			b2:     f32CloneIf(l.B2),
-			ffnLN:  f32LayerNorm(l.FFNLN),
+		qb := &QuantBertLayer{
+			Bq:     f32CloneIf(l.Attn.Bias["q"]),
+			Bk:     f32CloneIf(l.Attn.Bias["k"]),
+			Bv:     f32CloneIf(l.Attn.Bias["v"]),
+			Bo:     f32CloneIf(l.Attn.Bias["o"]),
+			AttnLN: f32LayerNorm(l.AttnLN),
+			B1:     f32CloneIf(l.B1),
+			B2:     f32CloneIf(l.B2),
+			FFNLN:  f32LayerNorm(l.FFNLN),
 		}
 		var err error
 		for _, item := range []struct {
@@ -98,15 +105,15 @@ func QuantizeBert(m *Bert, qt gguf.QuantType) (*QuantBert, error) {
 			src  *tensor.Tensor
 			dst  **nn.QuantLinear
 		}{
-			{"Wq", l.Attn.Wq, &qb.wq}, {"Wk", l.Attn.Wk, &qb.wk},
-			{"Wv", l.Attn.Wv, &qb.wv}, {"Wo", l.Attn.Wo, &qb.wo},
-			{"W1", l.W1, &qb.w1}, {"W2", l.W2, &qb.w2},
+			{"Wq", l.Attn.Wq, &qb.Wq}, {"Wk", l.Attn.Wk, &qb.Wk},
+			{"Wv", l.Attn.Wv, &qb.Wv}, {"Wo", l.Attn.Wo, &qb.Wo},
+			{"W1", l.W1, &qb.W1}, {"W2", l.W2, &qb.W2},
 		} {
 			if *item.dst, err = mkQ(item.src); err != nil {
 				return nil, fmt.Errorf("nlp: QuantizeBert layer %d %s: %w", i, item.name, err)
 			}
 		}
-		q.layers = append(q.layers, qb)
+		q.Layers = append(q.Layers, qb)
 	}
 	return q, nil
 }
@@ -120,16 +127,16 @@ func (b *QuantBert) Forward(ctx *backend.Context, tokens, segments []int) (*tens
 		return nil, err
 	}
 	attn := backend.AttnAttrs{Heads: b.Config.Heads, Causal: false}
-	for _, l := range b.layers {
-		q, err := quantProjBias(ctx, x, l.wq, l.bq)
+	for _, l := range b.Layers {
+		q, err := quantProjBias(ctx, x, l.Wq, l.Bq)
 		if err != nil {
 			return nil, err
 		}
-		k, err := quantProjBias(ctx, x, l.wk, l.bk)
+		k, err := quantProjBias(ctx, x, l.Wk, l.Bk)
 		if err != nil {
 			return nil, err
 		}
-		v, err := quantProjBias(ctx, x, l.wv, l.bv)
+		v, err := quantProjBias(ctx, x, l.Wv, l.Bv)
 		if err != nil {
 			return nil, err
 		}
@@ -138,32 +145,32 @@ func (b *QuantBert) Forward(ctx *backend.Context, tokens, segments []int) (*tens
 		if err != nil {
 			return nil, err
 		}
-		if h, err = quantProjBias(ctx, h, l.wo, l.bo); err != nil {
+		if h, err = quantProjBias(ctx, h, l.Wo, l.Bo); err != nil {
 			return nil, err
 		}
 		//perfscan:ignore PS6017 variadic exec1, resource-only 1-alloc no wallclock
 		if x, err = exec1(ctx, backend.OpAdd, nil, x, h); err != nil {
 			return nil, err
 		}
-		if x, err = l.attnLN.Forward(ctx, x); err != nil {
+		if x, err = l.AttnLN.Forward(ctx, x); err != nil {
 			return nil, err
 		}
 
-		if h, err = quantProjBias(ctx, x, l.w1, l.b1); err != nil {
+		if h, err = quantProjBias(ctx, x, l.W1, l.B1); err != nil {
 			return nil, err
 		}
 		//perfscan:ignore PS6017 variadic exec1, resource-only 1-alloc no wallclock
 		if h, err = exec1(ctx, backend.OpGELU, nil, h); err != nil {
 			return nil, err
 		}
-		if h, err = quantProjBias(ctx, h, l.w2, l.b2); err != nil {
+		if h, err = quantProjBias(ctx, h, l.W2, l.B2); err != nil {
 			return nil, err
 		}
 		//perfscan:ignore PS6017 variadic exec1, resource-only 1-alloc no wallclock
 		if x, err = exec1(ctx, backend.OpAdd, nil, x, h); err != nil {
 			return nil, err
 		}
-		if x, err = l.ffnLN.Forward(ctx, x); err != nil {
+		if x, err = l.FFNLN.Forward(ctx, x); err != nil {
 			return nil, err
 		}
 	}
@@ -174,8 +181,8 @@ func (b *QuantBert) Forward(ctx *backend.Context, tokens, segments []int) (*tens
 // It is idempotent; the host-side byte blocks remain available for CPU fallback.
 func (b *QuantBert) Close() error {
 	var first error
-	for _, l := range b.layers {
-		for _, w := range []*nn.QuantLinear{l.wq, l.wk, l.wv, l.wo, l.w1, l.w2} {
+	for _, l := range b.Layers {
+		for _, w := range []*nn.QuantLinear{l.Wq, l.Wk, l.Wv, l.Wo, l.W1, l.W2} {
 			if w != nil {
 				if err := w.Close(); err != nil && first == nil {
 					first = err
@@ -194,8 +201,8 @@ func (b *QuantBert) embed(ctx *backend.Context, tokens, segments []int) (*tensor
 	if segments != nil && len(segments) != seq {
 		return nil, fmt.Errorf("nlp: bert segments length %d != tokens %d", len(segments), seq)
 	}
-	tokIdx := tensor.New(b.tokEmb.Dtype(), tensor.Shape{seq})
-	posIdx := tensor.New(b.posEmb.Dtype(), tensor.Shape{seq})
+	tokIdx := tensor.New(b.TokEmb.Dtype(), tensor.Shape{seq})
+	posIdx := tensor.New(b.PosEmb.Dtype(), tensor.Shape{seq})
 	for i, token := range tokens {
 		if token < 0 || token >= b.Config.Vocab {
 			return nil, fmt.Errorf("nlp: token %d outside vocab %d", token, b.Config.Vocab)
@@ -203,11 +210,11 @@ func (b *QuantBert) embed(ctx *backend.Context, tokens, segments []int) (*tensor
 		tokIdx.SetF64(float64(token), i)
 		posIdx.SetF64(float64(b.Config.PosOffset+i), i)
 	}
-	et, err := exec1(ctx, backend.OpEmbed, nil, b.tokEmb, tokIdx)
+	et, err := exec1(ctx, backend.OpEmbed, nil, b.TokEmb, tokIdx)
 	if err != nil {
 		return nil, err
 	}
-	ep, err := exec1(ctx, backend.OpEmbed, nil, b.posEmb, posIdx)
+	ep, err := exec1(ctx, backend.OpEmbed, nil, b.PosEmb, posIdx)
 	if err != nil {
 		return nil, err
 	}
@@ -215,14 +222,14 @@ func (b *QuantBert) embed(ctx *backend.Context, tokens, segments []int) (*tensor
 	if err != nil {
 		return nil, err
 	}
-	if b.segEmb != nil {
-		segIdx := tensor.New(b.segEmb.Dtype(), tensor.Shape{seq})
+	if b.SegEmb != nil {
+		segIdx := tensor.New(b.SegEmb.Dtype(), tensor.Shape{seq})
 		if segments != nil {
 			for i, segment := range segments {
 				segIdx.SetF64(float64(segment), i)
 			}
 		}
-		es, err := exec1(ctx, backend.OpEmbed, nil, b.segEmb, segIdx)
+		es, err := exec1(ctx, backend.OpEmbed, nil, b.SegEmb, segIdx)
 		if err != nil {
 			return nil, err
 		}
@@ -230,13 +237,13 @@ func (b *QuantBert) embed(ctx *backend.Context, tokens, segments []int) (*tensor
 			return nil, err
 		}
 	}
-	return b.embLN.Forward(ctx, x)
+	return b.EmbLN.Forward(ctx, x)
 }
 
 func (b *QuantBert) projectionBytes() int {
 	var n int
-	for _, l := range b.layers {
-		for _, w := range []*nn.QuantLinear{l.wq, l.wk, l.wv, l.wo, l.w1, l.w2} {
+	for _, l := range b.Layers {
+		for _, w := range []*nn.QuantLinear{l.Wq, l.Wk, l.Wv, l.Wo, l.W1, l.W2} {
 			n += len(w.Weight)
 		}
 	}

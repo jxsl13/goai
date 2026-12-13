@@ -244,7 +244,7 @@ func (d *Decoder) prefillQwen35(prompt []int, logits []float32) (reused int, err
 		if last {
 			out = logits
 		}
-		if err := d.runPrefillChunk(prompt[pos:end], pos, true, !last, out, nil); err != nil {
+		if err := d.runPrefillChunk(prompt[pos:end], pos, true, !last, prefillResult{logits: out}); err != nil {
 			return reused, err
 		}
 		pos = end
