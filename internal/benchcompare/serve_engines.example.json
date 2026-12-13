@@ -72,6 +72,10 @@
       "chat_template_kwargs": {
         "enable_thinking": false
       }
+    },
+    "env": {
+      "GLOO_SOCKET_IFNAME": "lo0",
+      "VLLM_HOST_IP": "127.0.0.1"
     }
   }
 ]

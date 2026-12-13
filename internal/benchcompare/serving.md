@@ -17,7 +17,9 @@ example matches Qwen3.5-9B on Apple Silicon. Each command is an argument array
 with placeholders for `{host}`, `{port}`, `{concurrency}`, and `{context}`. A
 server that uses one context pool for all sequences can use `{context_total}`.
 Workload-independent request options can be set per engine, for example to
-disable reasoning in the chat template.
+disable reasoning in the chat template. The example binds vllm-metal’s local
+Gloo process group to `lo0` so startup does not depend on resolving the Mac’s
+hostname.
 
 Build the current GoAI server with `go build -o goai-serve ./cmd/goai-serve`.
 Use the current llama-server release and a vllm-metal environment with its
