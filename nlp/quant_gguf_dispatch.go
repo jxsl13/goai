@@ -78,6 +78,7 @@ var quantGGUFDecoders = map[string]quantGGUFDecoder{
 	"granite":    quantGGUFLoader(QuantGraniteFromGGUF),
 	"jamba":      quantGGUFLoader(QuantJambaFromGGUF),
 	"lfm2":       quantMappedGGUFLoader(loadQuantLFM),
+	"lfm2moe":    quantMappedGGUFLoader(loadQuantLFM),
 	"lfm3":       quantMappedGGUFLoader(loadQuantLFM),
 	"llama":      quantMappedGGUFLoader(QuantDenseFromMappedGGUF),
 	"mamba":      quantGGUFLoader(QuantMambaFromGGUF),

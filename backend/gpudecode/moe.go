@@ -16,8 +16,10 @@ type MoEFactory interface {
 }
 
 // MoERecorder selects the live experts from resident router logits and adds
-// their weighted SwiGLU outputs to the residual. Raw selection normalizes
-// against the full router distribution before applying scale.
+// their weighted SwiGLU outputs to the residual. Raw routing normalizes
+// against the full router distribution. With a selection bias, the bias
+// applies after gating for ranking, and only the unbiased probabilities
+// enter the selected weights. Sigmoid gating requires a selection bias.
 type MoERecorder interface {
-	MoEAdd(x, logits, residual Buffer, experts Weight, rows, topK int, raw bool, scale float32) error
+	MoEAdd(x, logits, residual, selectionBias Buffer, experts Weight, rows, topK int, raw, sigmoid bool, scale float32) error
 }

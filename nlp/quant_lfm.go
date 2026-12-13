@@ -1,6 +1,7 @@
 package nlp
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -13,14 +14,39 @@ import (
 	"github.com/jxsl13/goai/tensor"
 )
 
-type quantLFM struct{ model *lfm.Model }
+type quantLFM struct {
+	model   *lfm.Model
+	experts []*QuantMoE
+}
 
 func loadQuantLFM(raw *gguf.RawFileHandle) (*quantLFM, error) {
 	model, err := lfm.Load(raw)
 	if err != nil {
 		return nil, err
 	}
-	return &quantLFM{model}, nil
+	m := &quantLFM{model: model}
+	c := model.Config
+	if c.Experts != 0 {
+		m.experts = make([]*QuantMoE, len(model.Layers))
+		for i := c.DenseLayers; i < len(model.Layers); i++ {
+			layer := model.Layers[i]
+			prefix := fmt.Sprintf("blk.%d.", i)
+			var banks [3]gguf.QuantTensor
+			for j, name := range expertWeightNames {
+				banks[j] = raw.Tensors[prefix+name]
+			}
+			experts, err := loadFusedExperts(prefix, banks, c.Dim, c.ExpertHidden, true)
+			if err != nil {
+				_ = m.Close()
+				return nil, err
+			}
+			m.experts[i] = &QuantMoE{
+				Router: layer.ExpertRouter, Experts: experts, TopK: c.TopK,
+				selectionBias: layer.ExpertBias, sigmoidGate: c.ExpertGating == 2, selectionWeightScale: c.ExpertScale,
+			}
+		}
+	}
+	return m, nil
 }
 
 type lfmCache struct {
@@ -89,7 +115,11 @@ func (m *quantLFM) forward(ctx *backend.Context, cache *lfmCache, tokens []int, 
 		if err != nil {
 			return nil, err
 		}
-		update, err = layer.FFN.ForwardWithWorkspace(ctx, in, projection)
+		if layer.FFN != nil {
+			update, err = layer.FFN.ForwardWithWorkspace(ctx, in, projection)
+		} else {
+			update, err = m.experts[i].Forward(ctx, in)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -253,4 +283,12 @@ func (m *quantLFM) Generate(prompt []int, maxNew int, sampler TokenSampler, opts
 	return out, nil
 }
 
-func (m *quantLFM) Close() error { return m.model.Close() }
+func (m *quantLFM) Close() error {
+	err := m.model.Close()
+	for _, experts := range m.experts {
+		if experts != nil {
+			err = errors.Join(err, experts.Close())
+		}
+	}
+	return err
+}

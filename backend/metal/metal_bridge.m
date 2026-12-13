@@ -9916,10 +9916,10 @@ static void encode_grouped_experts(void *rec, id<MTLBuffer> input, NSUInteger in
     recorder_end_compute_encoder(rec, enc);
 }
 
-int mtl_recorder_moe_add(void *rec, void *xh, void *logitsH, void *dstH,
+int mtl_recorder_moe_add(void *rec, void *xh, void *logitsH, void *dstH, void *biasH,
                         void *gateH, size_t gateOffset, void *upH, size_t upOffset, void *downH, size_t downOffset,
                         int rows, int dim, int hidden, int experts, int topK, int gateType, int downType,
-                        int raw, float scale, int barrierBefore) {
+                        int raw, int sigmoid, float scale, int barrierBefore) {
     if (!mtl_resident_moe_available(gateType, downType, hidden)) return -5;
     NSUInteger slots = (NSUInteger)rows * topK, hiddenCount = slots * hidden;
     // These expert geometries benefit from grouping even
@@ -9951,10 +9951,12 @@ int mtl_recorder_moe_add(void *rec, void *xh, void *logitsH, void *dstH,
     [enc setBuffer:(__bridge id<MTLBuffer>)logitsH offset:0 atIndex:0];
     [enc setBuffer:scratch offset:0 atIndex:1];
     [enc setBuffer:scratch offset:factors atIndex:2];
-    struct { uint32_t experts, topK, raw; float scale; uint32_t preload; } routing = {
-        experts, topK, raw, scale, gMoEAppleM2 && (experts == 128 || experts == 256) ? experts / 32 : 0
+    struct { uint32_t experts, topK, raw; float scale; uint32_t preload, biasMode; } routing = {
+        experts, topK, raw, scale, !biasH && gMoEAppleM2 && (experts == 128 || experts == 256) ? experts / 32 : 0,
+        biasH ? (sigmoid ? 2 : 1) : 0
     };
     [enc setBytes:&routing length:sizeof(routing) atIndex:3];
+    [enc setBuffer:(__bridge id<MTLBuffer>)(biasH ?: logitsH) offset:0 atIndex:4];
     [enc dispatchThreadgroups:MTLSizeMake(rows, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
     recorder_end_compute_encoder(rec, enc);
 

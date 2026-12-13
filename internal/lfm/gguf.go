@@ -16,6 +16,9 @@ type Config struct {
 	Dim, Context, Vocab, Heads, KVHeads, HeadDim, Hidden, Taps int
 	Eps, RopeBase, LocalRopeBase                               float64
 	RopeFactors                                                []float32
+	Experts, ExpertHidden, TopK, DenseLayers                   int
+	ExpertGating                                               int
+	ExpertScale                                                float64
 }
 
 type Model struct {
@@ -32,6 +35,8 @@ type Layer struct {
 	Attention                     *Attention
 	Conv                          *ShortConv
 	FFN                           *nn.QuantSwiGLU
+	ExpertBias                    []float32
+	ExpertRouter                  *tensor.Tensor
 }
 
 type Attention struct {
@@ -46,14 +51,14 @@ type ShortConv struct {
 	Filter  []float32 // [channel, tap], oldest tap first
 }
 
-// Load reads causal, dense LFM2 and LFM3 text checkpoints. Keep the GGUF open while
+// Load reads causal LFM2, LFM2 MoE and LFM3 text checkpoints. Keep the GGUF open while
 // any of the weights or embedding rows are still in use.
 func Load(raw *gguf.RawFileHandle) (*Model, error) {
 	if raw == nil || raw.RawFile == nil {
 		return nil, fmt.Errorf("lfm: missing GGUF checkpoint")
 	}
 	arch, _ := raw.Metadata["general.architecture"].(string)
-	if arch != "lfm2" && arch != "lfm3" {
+	if arch != "lfm2" && arch != "lfm2moe" && arch != "lfm3" {
 		return nil, fmt.Errorf("lfm: checkpoint architecture is %q", arch)
 	}
 	meta := raw.Metadata
@@ -79,6 +84,23 @@ func Load(raw *gguf.RawFileHandle) (*Model, error) {
 		c.Context < 1 || window < 0 || count < 1 || count > len(raw.Tensors) ||
 		c.Eps <= 0 || !finite(c.Eps) || c.RopeBase <= 0 || !finite(c.RopeBase) {
 		return nil, fmt.Errorf("lfm: invalid model geometry or normalization and RoPE parameters")
+	}
+	c.DenseLayers = count
+	if arch == "lfm2moe" {
+		c.Experts = number(meta[key("expert_count")])
+		c.ExpertHidden = number(meta[key("expert_feed_forward_length")])
+		c.TopK = number(meta[key("expert_used_count")])
+		c.ExpertGating = number(meta[key("expert_gating_func")])
+		c.DenseLayers = number(meta[key("leading_dense_block_count")])
+		c.ExpertScale = decimal(meta[key("expert_weights_scale")])
+		if c.ExpertScale == 0 {
+			c.ExpertScale = 1
+		}
+		if c.Experts <= 0 || c.TopK <= 0 || c.TopK > c.Experts || c.ExpertHidden <= 0 ||
+			c.DenseLayers < 0 || c.DenseLayers >= count || c.ExpertScale <= 0 || c.ExpertScale > math.MaxFloat32 ||
+			!finite(c.ExpertScale) || (c.ExpertGating != 1 && c.ExpertGating != 2) {
+			return nil, fmt.Errorf("lfm: invalid Mixture-of-Experts geometry or routing")
+		}
 	}
 	if value, present := meta[key("attention.key_length")]; present {
 		c.HeadDim = number(value)
@@ -153,10 +175,34 @@ func Load(raw *gguf.RawFileHandle) (*Model, error) {
 				return nil, fmt.Errorf("lfm: LFM3 layer %d requires both post norms or neither", i)
 			}
 		}
-		layer.FFN = &nn.QuantSwiGLU{
-			Gate: w.matrix(prefix+"ffn_gate.weight", c.Hidden, c.Dim),
-			Up:   w.matrix(prefix+"ffn_up.weight", c.Hidden, c.Dim),
-			Down: w.matrix(prefix+"ffn_down.weight", c.Dim, c.Hidden),
+		if i < c.DenseLayers {
+			layer.FFN = &nn.QuantSwiGLU{
+				Gate: w.matrix(prefix+"ffn_gate.weight", c.Hidden, c.Dim),
+				Up:   w.matrix(prefix+"ffn_up.weight", c.Hidden, c.Dim),
+				Down: w.matrix(prefix+"ffn_down.weight", c.Dim, c.Hidden),
+			}
+		} else {
+			layer.ExpertBias = w.floats(prefix+"exp_probs_b.bias", c.Experts)
+			router := w.floats(prefix+"ffn_gate_inp.weight", c.Experts, c.Dim)
+			w.get(prefix+"ffn_gate_exps.weight", c.Experts, c.ExpertHidden, c.Dim)
+			w.get(prefix+"ffn_up_exps.weight", c.Experts, c.ExpertHidden, c.Dim)
+			w.get(prefix+"ffn_down_exps.weight", c.Experts, c.Dim, c.ExpertHidden)
+			if w.err != nil {
+				return nil, w.err
+			}
+			layer.ExpertRouter = tensor.New(tensor.F32, tensor.Shape{c.Dim, c.Experts})
+			values := layer.ExpertRouter.Storage().F32()
+			for expert := range c.Experts {
+				for col := range c.Dim {
+					values[col*c.Experts+expert] = router[expert*c.Dim+col]
+				}
+			}
+
+			for _, bias := range layer.ExpertBias {
+				if !finite(float64(bias)) {
+					return nil, fmt.Errorf("lfm: %s has a nonfinite expert selection bias", prefix)
+				}
+			}
 		}
 		if heads == 0 {
 			layer.Conv = &ShortConv{
@@ -201,7 +247,9 @@ func (m *Model) Close() error {
 		} else {
 			err = errors.Join(err, layer.Conv.In.Close(), layer.Conv.Out.Close())
 		}
-		err = errors.Join(err, layer.FFN.Close())
+		if layer.FFN != nil {
+			err = errors.Join(err, layer.FFN.Close())
+		}
 	}
 	return errors.Join(err, m.Output.Close())
 }

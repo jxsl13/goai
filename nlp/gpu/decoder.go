@@ -327,6 +327,7 @@ type block struct {
 	qNEps, kNEps                                          float32
 	gAttn2, gFFN2                                         buffer // sandwich-norm OUTPUT gains (Gemma2 post_attention/post_feedforward); nil otherwise
 	moeRouter                                             linear // sparse-MoE gate: dim → nExperts logits (Mixtral); nil unless d.moe
+	moeSelectionBias                                      buffer
 	moeBank                                               qweight
 	moeExperts                                            []moeFFN // the per-expert SwiGLU FFNs (Mixtral); len == d.nExperts
 	moeShared                                             moeFFN   // Qwen2-MoE shared expert (SwiGLU on every token); zero-value when absent
@@ -393,6 +394,7 @@ type Decoder struct {
 	moe                                           bool    // true ⇒ the FFN sublayer is a sparse Mixture-of-Experts (Mixtral): route → experts → combine
 	nExperts, topK                                int     // MoE expert count and experts-per-token (when moe)
 	moeRaw                                        bool    // true ⇒ DeepSeek-V2 raw-softmax·routedScale gating (no top-k renormalization); false ⇒ Mixtral renorm
+	moeSigmoid                                    bool
 	residentMoE                                   bool
 	moeSharedWidth                                int
 	routedScale                                   float32 // DeepSeek-V2 routed-expert weight multiplier (routed_scaling_factor); 1 otherwise
@@ -982,8 +984,12 @@ func (d *Decoder) recordRoutedMoE(r recorder, experts expertMixRecorder, b block
 		if err := recordBarrier(r); err != nil {
 			return err
 		}
-		return r.(gpudecode.MoERecorder).MoEAdd(in, d.moeGate.b, d.dx.b, b.moeBank, rows,
-			d.topK, d.moeRaw, d.routedScale)
+		native, ok := r.(gpudecode.MoERecorder)
+		if !ok {
+			return missingRecorderFeature(d.ops.name, "resident MoE")
+		}
+		return native.MoEAdd(in, d.moeGate.b, d.dx.b, b.moeSelectionBias, b.moeBank, rows,
+			d.topK, d.moeRaw, d.moeSigmoid, d.routedScale)
 	}
 	e := b.moeRouter.record(r, in, d.moeGate.b, rows) // [rows, nExperts] router logits
 	e = firstErr(e, experts.MoEGate(d.moeGate.b, d.moeW.b, rows, d.nExperts, d.topK, boolToInt(d.moeRaw), d.routedScale))

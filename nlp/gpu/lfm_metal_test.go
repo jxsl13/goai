@@ -20,6 +20,10 @@ func TestLFM2MetalCausalChunksAndReset(t *testing.T) {
 	testLiquidMetalCausalChunksAndReset(t, "lfm2")
 }
 
+func TestLFM2MoEMetalCausalChunksAndReset(t *testing.T) {
+	testLiquidMetalCausalChunksAndReset(t, "lfm2moe")
+}
+
 func TestLFM3MetalCausalChunksAndReset(t *testing.T) {
 	testLiquidMetalCausalChunksAndReset(t, "lfm3")
 }
@@ -124,6 +128,16 @@ func metalLiquidFixture(t *testing.T, arch string) *gguf.RawFileHandle {
 		meta["lfm3.attention.sliding_window_pattern"] = []any{false, false, true, false}
 		meta["lfm3.rope.freq_base_swa"] = float32(10000)
 	}
+	const experts = 4
+	if arch == "lfm2moe" {
+		meta["lfm2moe.expert_count"] = uint32(experts)
+		meta["lfm2moe.expert_used_count"] = uint32(2)
+		meta["lfm2moe.expert_feed_forward_length"] = uint32(hidden)
+		meta["lfm2moe.leading_dense_block_count"] = uint32(1)
+		meta["lfm2moe.expert_gating_func"] = uint32(2)
+		meta["lfm2moe.expert_weights_scale"] = float32(1.25)
+	}
+	quant := make(map[string]gguf.QuantType)
 	weights := make(map[string]*tensor.Tensor)
 	add := func(name string, shape tensor.Shape, mean, scale float64) {
 		w := tensor.New(tensor.F32, shape)
@@ -144,9 +158,20 @@ func metalLiquidFixture(t *testing.T, arch string) *gguf.RawFileHandle {
 		p := fmt.Sprintf("blk.%d.", i)
 		add(p+"attn_norm.weight", tensor.Shape{dim}, 1, 0.1)
 		add(p+"ffn_norm.weight", tensor.Shape{dim}, 1, 0.1)
-		add(p+"ffn_gate.weight", tensor.Shape{hidden, dim}, 0, 0.08)
-		add(p+"ffn_up.weight", tensor.Shape{hidden, dim}, 0, 0.08)
-		add(p+"ffn_down.weight", tensor.Shape{dim, hidden}, 0, 0.08)
+		if arch == "lfm2moe" && i > 0 {
+			add(p+"ffn_gate_inp.weight", tensor.Shape{experts, dim}, 0, 0.07)
+			add(p+"exp_probs_b.bias", tensor.Shape{experts}, 0, 0.35)
+			add(p+"ffn_gate_exps.weight", tensor.Shape{experts, hidden, dim}, 0, 0.08)
+			add(p+"ffn_up_exps.weight", tensor.Shape{experts, hidden, dim}, 0, 0.08)
+			add(p+"ffn_down_exps.weight", tensor.Shape{experts, dim, hidden}, 0, 0.08)
+			for _, suffix := range []string{"ffn_gate_exps.weight", "ffn_up_exps.weight", "ffn_down_exps.weight"} {
+				quant[p+suffix] = gguf.Q8_0
+			}
+		} else {
+			add(p+"ffn_gate.weight", tensor.Shape{hidden, dim}, 0, 0.08)
+			add(p+"ffn_up.weight", tensor.Shape{hidden, dim}, 0, 0.08)
+			add(p+"ffn_down.weight", tensor.Shape{dim, hidden}, 0, 0.08)
+		}
 		if arch == "lfm3" {
 			add(p+"post_attention_norm.weight", tensor.Shape{dim}, 1, 0.15)
 			add(p+"post_ffw_norm.weight", tensor.Shape{dim}, 1, 0.2)
@@ -171,7 +196,7 @@ func metalLiquidFixture(t *testing.T, arch string) *gguf.RawFileHandle {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = gguf.WriteQuantized(file, &gguf.File{Version: 3, Metadata: meta, Tensors: weights}, nil)
+	err = gguf.WriteQuantized(file, &gguf.File{Version: 3, Metadata: meta, Tensors: weights}, quant)
 	if closeErr := file.Close(); err == nil {
 		err = closeErr
 	}

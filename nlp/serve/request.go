@@ -302,7 +302,7 @@ func requestThinking(req completionRequest, family string) (*bool, error) {
 	}
 	if enabled != nil && *enabled {
 		switch family {
-		case "qwen3", "qwen35", "qwen38", "gemma4", "granite4", "lfm2", "lfm3":
+		case "qwen3", "qwen35", "qwen38", "gemma4", "granite4", "lfm2moe", "lfm3":
 		default:
 			return nil, fmt.Errorf("thinking is unsupported by the %s template", family)
 		}
