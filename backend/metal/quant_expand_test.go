@@ -233,3 +233,85 @@ func testRecordedQuantPrefill(t *testing.T, qt gguf.QuantType, k, n int, cases [
 		})
 	}
 }
+
+func TestMappedLowBitMetalPrefill(t *testing.T) {
+	if !metal.RecorderProfilingAvailable() {
+		t.Skip("requires Metal timestamp profiling")
+	}
+	const m, n, k = 33, 136, 768
+	const name = "output.weight"
+	for _, tc := range []struct {
+		qt    gguf.QuantType
+		label string
+	}{
+		{gguf.Q2_K, "dequant.q2_k.f16"},
+		{gguf.Q3_K, "dequant.q3_k.f16"},
+		{gguf.Q4_1, "dequant.q4_1.f16"},
+		{gguf.IQ4_XS, "dequant.iq4_xs.f16"},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			var raw []byte
+			if tc.qt == gguf.IQ4_XS {
+				raw = syntheticIQ4XS(n, k, 91)
+			} else {
+				weights := tensor.FromFloat64(tensor.Shape{n, k}, qmRand(n*k, 17))
+				var err error
+				raw, err = gguf.Quantize(weights, tc.qt)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			model := mappedProjectionFixture(t, name, raw, tc.qt, n, k)
+			defer model.Close()
+			resident, err := (metal.Backend{}).MapDecodeWeight(model, name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resident.Close()
+
+			input := tensor.FromFloat64(tensor.Shape{m, k}, qmRand(m*k, 31)).Cast(tensor.F32)
+			x := profileBuffer(t, input.Storage().F32())
+			got := make([]float32, m*n+1)
+			const guard = -12345
+			got[m*n] = guard
+			out := profileBuffer(t, got)
+			r, err := metal.NewProfilingRecorder(8)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.Free()
+			if err := r.QMatMulResident(x, resident, out, m); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.Finish(); err != nil {
+				t.Fatal(err)
+			}
+			profile, err := r.Profile()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.ContainsFunc(profile.Events, func(e backend.RecorderProfileEvent) bool { return e.Label == tc.label }) {
+				t.Fatalf("missing row-major expansion: %v", profile.Events)
+			}
+			if err := out.DownloadF32(got); err != nil {
+				t.Fatal(err)
+			}
+			if got[m*n] != guard {
+				t.Fatal("projection wrote past its output")
+			}
+			want, err := gguf.QMatMul(input, raw, tc.qt, n, k)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var squaredError, squaredReference float64
+			for i, value := range want.Storage().F32() {
+				delta := float64(got[i] - value)
+				squaredError += delta * delta
+				squaredReference += float64(value) * float64(value)
+			}
+			if relative := math.Sqrt(squaredError / squaredReference); !(relative < 5e-4) {
+				t.Fatalf("relative L2 error against the F32 CPU projection = %g", relative)
+			}
+		})
+	}
+}

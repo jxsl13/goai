@@ -36,26 +36,7 @@ func TestMappedIQGridDecode(t *testing.T) {
 		t.Run(fmt.Sprint(format.qt), func(t *testing.T) {
 			const name = "output.weight"
 			raw := format.synthetic(n, k, 73)
-			var file bytes.Buffer
-			for _, value := range []any{
-				uint32(0x46554747), uint32(3), uint64(1), uint64(0),
-				uint64(len(name)), []byte(name), uint32(2), [2]uint64{k, n}, uint32(format.qt), uint64(0),
-			} {
-				if err := binary.Write(&file, binary.LittleEndian, value); err != nil {
-					t.Fatal(err)
-				}
-			}
-			file.Write(make([]byte, -file.Len()&31))
-			file.Write(raw)
-			file.Write(make([]byte, -file.Len()&(os.Getpagesize()-1)))
-			path := filepath.Join(t.TempDir(), "projection.gguf")
-			if err := os.WriteFile(path, file.Bytes(), 0600); err != nil {
-				t.Fatal(err)
-			}
-			model, err := gguf.OpenRaw(path)
-			if err != nil {
-				t.Fatal(err)
-			}
+			model := mappedProjectionFixture(t, name, raw, format.qt, n, k)
 			defer model.Close()
 			w, err := device.MapDecodeWeight(model, name)
 			if err != nil {
@@ -115,4 +96,30 @@ func TestMappedIQGridDecode(t *testing.T) {
 			}
 		})
 	}
+}
+
+// mappedProjectionFixture writes one packed tensor at a nonzero file offset.
+func mappedProjectionFixture(t *testing.T, name string, raw []byte, qt gguf.QuantType, n, k int) *gguf.RawFileHandle {
+	t.Helper()
+	var file bytes.Buffer
+	for _, value := range []any{
+		uint32(0x46554747), uint32(3), uint64(1), uint64(0),
+		uint64(len(name)), []byte(name), uint32(2), [2]uint64{uint64(k), uint64(n)}, uint32(qt), uint64(0),
+	} {
+		if err := binary.Write(&file, binary.LittleEndian, value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	file.Write(make([]byte, -file.Len()&31))
+	file.Write(raw)
+	file.Write(make([]byte, -file.Len()&(os.Getpagesize()-1)))
+	path := filepath.Join(t.TempDir(), "projection.gguf")
+	if err := os.WriteFile(path, file.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	model, err := gguf.OpenRaw(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return model
 }

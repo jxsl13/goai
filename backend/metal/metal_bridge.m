@@ -4036,6 +4036,10 @@ static int ensure_qmatmul_q5k(void);
 static int ensure_qmatmul_q6k(void);
 static id<MTLComputePipelineState> quant_legacy_q5_pipeline(int qt);
 static bool dense_quant_prefill_eligible(int m, int k, int n, int qt);
+static bool recorder_dense_prefill(void *rec, void *x, void *weights, size_t offset,
+                                   void *out, int m, int k, int n, int type);
+
+static bool dense_prefill_eligible(int rows, int k, int n, int type);
 static bool encode_expanded_quant_f16(void *rec, id<MTLBuffer> x, id<MTLBuffer> weights, NSUInteger offset,
     id<MTLBuffer> out, int m, int k, int n, int qt, bool cacheWeights);
 static int q4_0_cooperative_enabled(void);
@@ -6807,6 +6811,10 @@ static id<MTLComputePipelineState> quant_legacy_q5_pipeline(int qt) {
     return pipelines[index];
 }
 
+static bool quant_expand_row_major(int qt) {
+    return qt == 3 || qt == 10 || qt == 11 || qt == 23;
+}
+
 static id<MTLComputePipelineState> quant_expand_f16_pipeline(int qt) {
     if (qt == 12 || qt == 14) {
         if (ensure_q4k_f16() != 0) return nil;
@@ -6819,10 +6827,14 @@ static id<MTLComputePipelineState> quant_expand_f16_pipeline(int qt) {
         case 7: index = 2; break;
         case 8: index = 3; break;
         case 13: index = 4; break;
+        case 3: index = 5; break;
+        case 10: index = 6; break;
+        case 11: index = 7; break;
+        case 23: index = 8; break;
         default: return nil;
     }
-    static dispatch_once_t initPipeline[5];
-    static id<MTLComputePipelineState> pipelines[5];
+    static dispatch_once_t initPipeline[9];
+    static id<MTLComputePipelineState> pipelines[9];
     dispatch_once(&initPipeline[index], ^{
         uint16_t format = qt;
         MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
@@ -6835,15 +6847,15 @@ static id<MTLComputePipelineState> quant_expand_f16_pipeline(int qt) {
 
 static void recorder_dequant_f16_weight(void *rec, id<MTLComputePipelineState> pipe,
     id<MTLBuffer> weight, NSUInteger offset, id<MTLBuffer> expanded, int K, int N,
-    int destinationN, int destinationOffset, NSString *profileLabel) {
+    int destinationN, int destinationOffset, bool rowMajor, NSString *profileLabel) {
     int P[4] = {K, N, destinationN, destinationOffset};
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, profileLabel);
     [enc setComputePipelineState:pipe];
     [enc setBuffer:weight offset:offset atIndex:0];
     [enc setBuffer:expanded offset:0 atIndex:1];
     [enc setBytes:P length:sizeof(P) atIndex:2];
-    [enc dispatchThreadgroups:MTLSizeMake((N+31)/32, K/32, 1)
-                 threadsPerThreadgroup:MTLSizeMake(32,1,1)];
+    MTLSize grid = rowMajor ? MTLSizeMake((K / 32 + 31) / 32, N, 1) : MTLSizeMake((N + 31) / 32, K / 32, 1);
+    [enc dispatchThreadgroups:grid threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
     recorder_end_compute_encoder(rec, enc);
 }
 
@@ -6853,7 +6865,7 @@ static int recorder_dequant_f16_segment(void* rec, id<MTLBuffer> weight,
                                         int qtype, NSString* profileLabel) {
     id<MTLComputePipelineState> pipe = quant_expand_f16_pipeline(qtype);
     if (!pipe) return -6;
-    recorder_dequant_f16_weight(rec, pipe, weight, 0, expanded, K, N, destinationN, destinationOffset, profileLabel);
+    recorder_dequant_f16_weight(rec, pipe, weight, 0, expanded, K, N, destinationN, destinationOffset, false, profileLabel);
     return 0;
 }
 
@@ -7404,29 +7416,37 @@ static void recorder_matmul_f16(void *rec, id<MTLBuffer> a, id<MTLBuffer> b, id<
 
 static bool encode_expanded_quant_f16(void *rec, id<MTLBuffer> x, id<MTLBuffer> weights, NSUInteger offset,
     id<MTLBuffer> out, int m, int k, int n, int qt, bool cacheWeights) {
-    if (m > INT_MAX / MAX(k, n) || ensure_q4k_f16() != 0) return false;
+    bool rowMajor = quant_expand_row_major(qt);
+    if (m > INT_MAX / MAX(k, n) || (rowMajor ? !dense_prefill_eligible(m, k, n, 1) : ensure_q4k_f16() != 0)) return false;
     id<MTLComputePipelineState> expand = quant_expand_f16_pipeline(qt);
     if (!expand || expand.maxTotalThreadsPerThreadgroup < 32) return false;
-    id<MTLBuffer> packedX = recorder_prefill_scratch(rec, M2ExpandInput, (size_t)m * k * sizeof(uint16_t));
-    id<MTLBuffer> packedOut = recorder_prefill_scratch(rec, M2ExpandOutput, (size_t)m * n * sizeof(uint16_t));
-    if (!packedX || !packedOut) return false;
+    id<MTLBuffer> packedX, packedOut;
+    if (!rowMajor) {
+        packedX = recorder_prefill_scratch(rec, M2ExpandInput, (size_t)m * k * sizeof(uint16_t));
+        packedOut = recorder_prefill_scratch(rec, M2ExpandOutput, (size_t)m * n * sizeof(uint16_t));
+        if (!packedX || !packedOut) return false;
+    }
 
     size_t weightBytes = (size_t)k * n * sizeof(uint16_t);
     int needsFill = 1;
     id<MTLCommandBuffer> cmd = recorder_command_buffer(rec);
-    GOAIWeightExpansion *entry = cacheWeights ? wcache_lookup(cmd, weights, weightBytes, offset, false, &needsFill) : nil;
+    GOAIWeightExpansion *entry = cacheWeights ? wcache_lookup(cmd, weights, weightBytes, offset, rowMajor, &needsFill) : nil;
     id<MTLBuffer> dense = entry.buffer;
     if (!dense) dense = recorder_prefill_scratch(rec, M2ExpandWeight, weightBytes);
     if (!dense) return false;
 
     recorder_memory_barrier(rec);
     if (needsFill) {
-        NSString *label = qt == 2 ? @"dequant.q4_0.f16" : qt == 6 ? @"dequant.q5_0.f16" :
-            qt == 7 ? @"dequant.q5_1.f16" : qt == 8 ? @"dequant.q8_0.f16" :
-            qt == 13 ? @"dequant.q5_k.f16" : qt == 14 ? @"dequant.q6_k.f16" : @"dequant.q4_k.f16";
-        recorder_dequant_f16_weight(rec, expand, weights, offset, dense, k, n, n, 0, label);
+        NSString *label = qt == 2 ? @"dequant.q4_0.f16" : qt == 3 ? @"dequant.q4_1.f16" :
+            qt == 6 ? @"dequant.q5_0.f16" : qt == 7 ? @"dequant.q5_1.f16" : qt == 8 ? @"dequant.q8_0.f16" :
+            qt == 10 ? @"dequant.q2_k.f16" : qt == 11 ? @"dequant.q3_k.f16" : qt == 13 ? @"dequant.q5_k.f16" :
+            qt == 14 ? @"dequant.q6_k.f16" : qt == 23 ? @"dequant.iq4_xs.f16" : @"dequant.q4_k.f16";
+        recorder_dequant_f16_weight(rec, expand, weights, offset, dense, k, n, n, 0, rowMajor, label);
         if (entry) wcache_recorded_fill(cmd, entry);
     }
+    if (rowMajor)
+        return recorder_dense_prefill(rec, (__bridge void*)x, (__bridge void*)dense, 0,
+            (__bridge void*)out, m, k, n, 1);
     recorder_encode_cvt(rec, gCvtF32ToH, x, packedX, m * k, @"convert.f32_to_f16");
     recorder_matmul_f16(rec, packedX, dense, packedOut, m, k, n);
     recorder_encode_cvt(rec, gCvtHToF32, packedOut, out, m * n, @"convert.f16_to_f32");
@@ -7511,6 +7531,8 @@ void mtl_set_q4k_dq_gemm_f16(int on) { gDQGemmF16Enabled = on ? 1 : 0; }
 void mtl_set_q4k_dq_gemm_f16_max_m(int m) { gDQGemmF16MaxM = m; }
 
 static bool dense_quant_prefill_eligible(int m, int k, int n, int qt) {
+    if (quant_expand_row_major(qt))
+        return gDQGemmF16Enabled && (size_t)k * n >= (1u << 16) && dense_prefill_eligible(m, k, n, 1);
     bool prompt = qt == 8 ? m >= 16 : (qt == 2 || qt == 6 || qt == 7 || qt == 13) && m >= 8;
     return prompt && (size_t)k * n >= (1u << 16) && gDQGemmF16Enabled;
 }
@@ -8031,13 +8053,13 @@ int mtl_recorder_mapped_gated_ffn(void *rec, void *xh, void *gh, size_t gateOffs
     // Expand gate and up into adjacent column bands of one GEMM operand.
     // The down projection reuses the same scratch after the first GEMM.
     recorder_dequant_f16_weight(rec, gate, (__bridge id<MTLBuffer>)gh, gateOffset, expanded,
-                                width, hidden, 2 * hidden, 0, @"ffn.expand.gate.f16");
+                                width, hidden, 2 * hidden, 0, false, @"ffn.expand.gate.f16");
     recorder_dequant_f16_weight(rec, up, (__bridge id<MTLBuffer>)uh, upOffset, expanded,
-                                width, hidden, 2 * hidden, hidden, @"ffn.expand.up.f16");
+                                width, hidden, 2 * hidden, hidden, false, @"ffn.expand.up.f16");
     record_prefill_half_matmul(rec, matmul, input, expanded, product, rows, width, 2 * hidden);
     record_gate_activation(rec, gGateF16, product, input, rows, hidden);
     recorder_dequant_f16_weight(rec, down, (__bridge id<MTLBuffer>)dh, downOffset, expanded,
-                                hidden, width, width, 0, @"ffn.expand.down.f16");
+                                hidden, width, width, 0, false, @"ffn.expand.down.f16");
     record_prefill_half_matmul(rec, matmul, input, expanded, product, rows, hidden, width);
     record_half_residual(rec, product, (__bridge id<MTLBuffer>)rh, (NSUInteger)rows * width);
     return 0;

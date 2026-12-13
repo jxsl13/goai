@@ -52,16 +52,66 @@ kernel void quant_legacy_q5_matvec(device const float *x [[buffer(0)]],
     }
 }
 
-// Decode one 32-value band per thread. Simultaneous stores write adjacent
-// columns of the transposed dense [K,N] matrix.
+constant char iq4Codebook[16] = {-127, -104, -83, -65, -49, -35, -22, -10,
+                                   1, 13, 25, 38, 53, 69, 89, 113};
+
+inline void expand_low_k(device const uchar *w, device half *out, uint stride, uint band) {
+    const uint halfBlock = band / 4, plane = band % 4;
+    const uint firstScale = 2 * band;
+    const float d = *(device const half *)(w + (quantFormat == 10 ? 80 : 108));
+    const float dmin = quantFormat == 10 ? float(*(device const half *)(w + 82)) : 0.0f;
+    device const uchar *quants = w + (quantFormat == 10 ? 16 : 32) + 32 * halfBlock;
+
+    for (uint group = 0; group < 2; ++group) {
+        const uint si = firstScale + group;
+        float scale, minimum = 0.0f;
+        if (quantFormat == 10) {
+            uchar packed = w[si];
+            scale = d * (packed & 15);
+            minimum = dmin * (packed >> 4);
+        } else {
+            uint low = (w[96 + si % 8] >> (4 * (si / 8))) & 15;
+            uint high = (w[104 + si % 4] >> (2 * (si / 4))) & 3;
+            scale = d * (int(low | (high << 4)) - 32);
+        }
+        for (uint j = 0; j < 16; ++j) {
+            const uint i = 16 * group + j;
+            int value = (quants[i] >> (2 * plane)) & 3;
+            if (quantFormat == 11) value -= (w[i] & (1u << band)) ? 0 : 4;
+            out[ulong(i) * stride] = half(scale * value - minimum);
+        }
+    }
+}
+
+// Decode one 32-value band per thread. The mixed-precision GEMM reads
+// contiguous bands of [N,K]. The half-only GEMM reads transposed [K,N] weights.
 kernel void quant_expand_f16(device const uchar *weights [[buffer(0)]],
     device half *expanded [[buffer(1)]], constant QuantExpansion &s [[buffer(2)]],
     uint2 group [[threadgroup_position_in_grid]], ushort lane [[thread_index_in_threadgroup]]) {
-    const uint column = 32 * group.x + lane;
-    if (column < s.outputs) {
-        const uint band = group.y;
-        const ulong dest = ulong(32 * band) * s.stride + s.columnOffset + column;
-        if (quantFormat == 13) {
+    const bool rowMajor = quantFormat == 10 || quantFormat == 11 || quantFormat == 3 || quantFormat == 23;
+    const uint column = rowMajor ? group.y : 32 * group.x + lane;
+    const uint band = rowMajor ? 32 * group.x + lane : group.y;
+    if (column < s.outputs && band < s.inputs / 32) {
+        const uint stride = rowMajor ? 1 : s.stride;
+        const ulong dest = rowMajor ? ulong(column) * s.inputs + 32 * band :
+                           ulong(32 * band) * s.stride + s.columnOffset + column;
+        if (quantFormat == 10 || quantFormat == 11) {
+            const uint bytes = quantFormat == 10 ? 84 : 110;
+            device const uchar *w = weights + (ulong(column) * (s.inputs / 256) + band / 8) * bytes;
+            expand_low_k(w, expanded + dest, stride, band % 8);
+        } else if (quantFormat == 23) {
+            const uint sub = band % 8;
+            device const uchar *w = weights + (ulong(column) * (s.inputs / 256) + band / 8) * 136;
+            const uint high = (*(device const ushort *)(w + 2) >> (2 * sub)) & 3;
+            const uint low = (w[4 + sub / 2] >> (4 * (sub % 2))) & 15;
+            const float scale = float(*(device const half *)w) * (int(low | (high << 4)) - 32);
+            device const uchar *quants = w + 8 + 16 * sub;
+            for (uint j = 0; j < 16; ++j) {
+                uchar packed = quants[j];
+                expanded[dest + ulong(j) * stride] = half(scale * iq4Codebook[packed & 15]);
+                expanded[dest + ulong(j + 16) * stride] = half(scale * iq4Codebook[packed >> 4]);
+            }
+        } else if (quantFormat == 13) {
             const uint block = band / 8, sub = band % 8;
             device const uchar *w = weights + (ulong(column) * (s.inputs / 256) + block) * 176;
             const float d = *(device const half *)w;
@@ -75,7 +125,7 @@ kernel void quant_expand_f16(device const uchar *weights [[buffer(0)]],
             for (uint j = 0; j < 32; j++) {
                 uchar low = (w[48 + 32 * (sub / 2) + j] >> (4 * (sub % 2))) & 15;
                 uchar high = ((w[16 + j] >> sub) & 1) << 4;
-                expanded[dest + ulong(j) * s.stride] = half(factor * (low | high) - offset);
+                expanded[dest + ulong(j) * stride] = half(factor * (low | high) - offset);
             }
         } else if (quantFormat == 6 || quantFormat == 7) {
             const bool affine = quantFormat == 7;
@@ -88,16 +138,18 @@ kernel void quant_expand_f16(device const uchar *weights [[buffer(0)]],
                 const uchar packed = w[header + 4 + j % 16];
                 const int code = int(((packed >> (4 * (j / 16))) & 15) | (((high >> j) & 1) << 4));
                 const float value = affine ? d * code + minimum : d * (code - 16);
-                expanded[dest + ulong(j) * s.stride] = half(value);
+                expanded[dest + ulong(j) * stride] = half(value);
             }
         } else {
-            const uint bytes = quantFormat == 8 ? 34 : 18;
+            const uint bytes = quantFormat == 8 ? 34 : quantFormat == 3 ? 20 : 18;
             device const uchar *w = weights + (ulong(column) * (s.inputs / 32) + band) * bytes;
             const float d = *(device const half *)w;
             for (uint j = 0; j < 32; j++) {
-                const int value = quantFormat == 8 ? int(as_type<char>(w[2 + j])) :
-                    int((w[2 + j % 16] >> (4 * (j / 16))) & 15) - 8;
-                expanded[dest + ulong(j) * s.stride] = half(d * value);
+                const uint header = quantFormat == 3 ? 4 : 2;
+                const int value = quantFormat == 8 ? int(as_type<char>(w[header + j])) :
+                    int((w[header + j % 16] >> (4 * (j / 16))) & 15) - (quantFormat == 3 ? 0 : 8);
+                const float minimum = quantFormat == 3 ? float(*(device const half *)(w + 2)) : 0.0f;
+                expanded[dest + ulong(j) * stride] = half(d * value + minimum);
             }
         }
     }
