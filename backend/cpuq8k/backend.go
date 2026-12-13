@@ -120,6 +120,9 @@ func (w *weight) SupportsHostExpertRow(b backend.Backend, rows, cols int) bool {
 
 func (p provider) UploadQuant(raw []byte, code uint32, rows, cols int) (backend.ResidentWeight, error) {
 	qt := gguf.QuantType(code)
+	if qt == gguf.Q5_K {
+		return p.uploadExactQ5(raw, rows, cols)
+	}
 	if qt != gguf.Q4_K && qt != gguf.Q6_K {
 		return nil, backend.ErrQuantUnsupported
 	}

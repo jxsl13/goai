@@ -73,3 +73,68 @@ func TestQ5ExactProjectionMatchesDecode(t *testing.T) {
 		t.Fatalf("strict Q5_K batch accepted nonfinite activation: %v", err)
 	}
 }
+
+func TestResidentQ5MatchesExactProjection(t *testing.T) {
+	active, ok := backend.Get(backend.CPUQ8K)
+	if !ok {
+		t.Skip("requires ARM64 CPUQ8K")
+	}
+	const n, k, qt = 4096, 2048, uint32(gguf.Q5_K)
+	raw := make([]byte, n*(k/256)*q5RawBlockBytes)
+	for i := range raw {
+		raw[i] = byte((i*37 + i/113) % 256)
+	}
+	for i := 0; i < len(raw); i += q5RawBlockBytes {
+		raw[i], raw[i+1], raw[i+2], raw[i+3] = byte(i/q5RawBlockBytes), 0x20, byte(i/143), 0x1c
+	}
+	factory := active.(backend.ResidentQuantMatMuler)
+	resident, err := factory.UploadQuant(raw, qt, n, k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = resident.Close() })
+	w := resident.(*exactQ5Weight)
+	if !slices.Equal(raw, w.original()) {
+		t.Fatal("Q5_K packing did not retain the exact GGUF bytes")
+	}
+
+	x := tensor.New(tensor.F32, tensor.Shape{3, k})
+	for i := range x.Storage().F32() {
+		x.Storage().F32()[i] = float32(math.Sin(float64(i)*.041)) * .05
+	}
+	got, err := w.QMatMulStrictBatch(x)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reusable := tensor.New(tensor.F32, tensor.Shape{1, n})
+	sameBits := func(a, b float32) bool { return math.Float32bits(a) == math.Float32bits(b) }
+	for i := range 3 {
+		row, err := x.Slice(0, i, i+1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := active.(backend.QuantMatMuler).QMatMul(row, raw, qt, n, k)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := w.QMatMulInto(row, reusable); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.EqualFunc(want.Storage().F32(), reusable.Storage().F32(), sameBits) ||
+			!slices.EqualFunc(want.Storage().F32(), got.Storage().F32()[i*n:][:n], sameBits) {
+			t.Fatalf("resident Q5_K changed exact results for row %d", i)
+		}
+	}
+
+	generic, err := w.QMatMul(x)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := gguf.QMatMul(x, raw, gguf.Q5_K, n, k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.EqualFunc(want.Storage().F32(), generic.Storage().F32(), sameBits) {
+		t.Fatal("generic Q5_K prefill changed the GGUF projection")
+	}
+}
