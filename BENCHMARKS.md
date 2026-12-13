@@ -680,6 +680,24 @@ both are corrected here.
 
 ## 2. LLM inference on Apple silicon — vs llama.cpp Metal
 
+### Routed MoE and shared-latent attention on Metal
+
+On December 13, 2026, we ran three alternating GoAI and llama.cpp b13171 process pairs on the 32 GiB M2 Pro. Each pair used the same checkpoint, KV precision, token IDs, and sequence length. Values below are median tokens/s shown as **GoAI / llama.cpp**. GoAI used Go 1.27.5. llama.cpp used all-GPU offload, Flash Attention, eight host threads and 512-token batches. The fixed token at position `i` was `1 + (i*997)%2000`. [llama.cpp b13171](https://github.com/ggml-org/llama.cpp/releases/tag/b13171)
+
+| Model | KV precision | pp32 | pp64 | pp128 | pp512 |
+|---|---|---:|---:|---:|---:|
+| DeepSeek-V2-Lite-Chat Q4_K_M | F16 | 222.4 / 287.0 | 304.3 / 439.8 | 401.9 / 586.6 | 514.5 / 832.9 |
+| Qwen3-30B-A3B Q4_K_M | F16 | 175.4 / 215.2 | 250.8 / 320.7 | 353.4 / 436.4 | 512.6 / 624.1 |
+| Two-layer Mixtral Q4_K_M fixture | F32 | 7,590 / 11,963 | 13,360 / 26,197 | 18,586 / 35,204 | 25,742 / 47,037 |
+
+DeepSeek-V2-Lite at depth 1,536 decoded at **52.8 / 64.5 tok/s** over 32 tokens, or **18.9 / 15.5 ms/token**. From 1.61 GB of logical active GGUF weights per token and a 185 GB/s device read probe, the implied bandwidth was **46% / 56% of the probe**. The compact GoAI F16 cache takes 60.75 MiB at 2,048 tokens. The measured llama.cpp allocation scales to 540 MiB at the same capacity.
+
+GoAI DeepSeek prefill rose from 176.8 to 514.5 tok/s at 512 tokens and from 171.5 to 304.3 tok/s at 64. Batched attention cut the isolated F16-cache 512-token kernel from 73.4 to 3.75 ms. The output's relative L2 difference was below 2e-6. Across five full-model logit samples, all argmax tokens matched, and the maximum relative L2 difference was 0.008.
+
+The new DeepSeek 512-token trace spent 561 ms in grouped expert projection and 200 ms preparing and projecting latents. At decode depth 1,536, rectangular attention and its latent projections took 6.6 ms per profiled token. Disabling F16 score reuse reduced decode to 23.3 tok/s. Switching to the compact F32 cache measured 52.6 tok/s.
+
+At 64 tokens, grouped expert projections took 203 ms in Qwen3 and 3.48 ms in the Mixtral fixture. Routing took 0.41 ms and 0.019 ms. llama.cpp finished the corresponding whole passes in about 200 ms and 2.44 ms. On Qwen3.6-35B-A3B, the indexed expert projections used 286 ms at 64 tokens and 37 of 40 layers switched to grouping at 128. The local Qwen4 checkpoint declares the `qwen4exp` architecture, which the Metal loader rejected.
+
 ### Cached Qwen3.5 prefill on M2 Pro
 
 On December 13, 2026, Qwen3.5-9B Q4_K_M processed a 512-token chunk after 8,192 cached tokens at **286.3 tok/s** with GoAI and **279.8 tok/s** with llama.cpp b13171. The medians come from three alternating pairs on a 32 GiB M2 Pro, using Go 1.27.5, Metal, and binary16 KV caches. The preceding GoAI build measured 246.4 tok/s in a separate run. [llama.cpp b13171](https://github.com/ggml-org/llama.cpp/releases/tag/b13171)
