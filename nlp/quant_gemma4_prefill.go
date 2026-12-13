@@ -10,7 +10,7 @@ import (
 
 type gemma4Prefill struct {
 	state, normed []float32
-	rotary        [2][]gemma4Rotary
+	rotary        [2][]rotaryPhase
 }
 
 func (m *quantGemma4) prefill(ctx *backend.Context, st *gemma4Decode, work *gemma4Prefill, tokens []int) error {

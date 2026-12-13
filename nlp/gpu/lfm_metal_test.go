@@ -17,10 +17,19 @@ import (
 )
 
 func TestLFM2MetalCausalChunksAndReset(t *testing.T) {
+	testLiquidMetalCausalChunksAndReset(t, "lfm2")
+}
+
+func TestLFM3MetalCausalChunksAndReset(t *testing.T) {
+	testLiquidMetalCausalChunksAndReset(t, "lfm3")
+}
+
+func testLiquidMetalCausalChunksAndReset(t *testing.T, arch string) {
+	t.Helper()
 	if !metal.Available() {
 		t.Skip("Metal unavailable")
 	}
-	raw := metalLFM2Fixture(t)
+	raw := metalLiquidFixture(t, arch)
 	model, err := nlp.QuantModelFromGGUF(raw)
 	if err != nil {
 		t.Fatal(err)
@@ -51,23 +60,23 @@ func TestLFM2MetalCausalChunksAndReset(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			checkLFM2Logits(t, got, want.Storage().F32()[pos*vocab:end*vocab], pos)
+			checkLiquidLogits(t, got, want.Storage().F32()[pos*vocab:end*vocab], pos)
 			pos = end
 		}
 		got, err := dec.StepNLast(tokens, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
-		checkLFM2Logits(t, got, want.Storage().F32()[(len(tokens)-1)*vocab:], len(tokens)-1)
+		checkLiquidLogits(t, got, want.Storage().F32()[(len(tokens)-1)*vocab:], len(tokens)-1)
 	}
 	// Cross the production prompt chunk size with both attention and
 	// convolution histories already populated.
-	long, err := NewMetalFromGGUF(raw, lfm2PrefillRows+16)
+	long, err := NewMetalFromGGUF(raw, lfmPrefillRows+16)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer long.Release()
-	tokens := make([]int, lfm2PrefillRows+7)
+	tokens := make([]int, lfmPrefillRows+7)
 	for i := range tokens {
 		tokens[i] = (i*13 + 19) % 64
 	}
@@ -79,11 +88,11 @@ func TestLFM2MetalCausalChunksAndReset(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkLFM2Logits(t, got, want.Storage().F32()[(len(tokens)-1)*64:], len(tokens)-1)
+	checkLiquidLogits(t, got, want.Storage().F32()[(len(tokens)-1)*64:], len(tokens)-1)
 
 }
 
-func checkLFM2Logits(t *testing.T, got, want []float32, pos int) {
+func checkLiquidLogits(t *testing.T, got, want []float32, pos int) {
 	t.Helper()
 	if len(got) != len(want) {
 		t.Fatalf("position %d: Metal gave %d logits, want %d", pos, len(got), len(want))
@@ -95,14 +104,25 @@ func checkLFM2Logits(t *testing.T, got, want []float32, pos int) {
 	}
 }
 
-func metalLFM2Fixture(t *testing.T) *gguf.RawFileHandle {
+func metalLiquidFixture(t *testing.T, arch string) *gguf.RawFileHandle {
 	t.Helper()
-	const dim, vocab, heads, hidden, taps, layers = 64, 64, 1, 96, 3, 3
+	const dim, vocab, heads, hidden = 64, 64, 1, 96
+	taps := 3
+	kv := []any{uint32(0), uint32(1), uint32(0)}
+	if arch == "lfm3" {
+		taps = 7
+		kv = []any{uint32(0), uint32(1), uint32(1), uint32(0)}
+	}
 	meta := map[string]any{
-		"general.architecture": "lfm2", "lfm2.embedding_length": uint32(dim), "lfm2.context_length": uint32(lfm2PrefillRows + 16),
-		"lfm2.attention.head_count": uint32(heads), "lfm2.attention.head_count_kv": []any{uint32(0), uint32(1), uint32(0)},
-		"lfm2.feed_forward_length": uint32(hidden), "lfm2.shortconv.l_cache": uint32(taps), "lfm2.block_count": uint32(layers),
-		"lfm2.attention.layer_norm_rms_epsilon": float32(1e-5), "lfm2.rope.freq_base": float32(1e6),
+		"general.architecture": arch, arch + ".embedding_length": uint32(dim), arch + ".context_length": uint32(lfmPrefillRows + 16),
+		arch + ".attention.head_count": uint32(heads), arch + ".attention.head_count_kv": kv,
+		arch + ".feed_forward_length": uint32(hidden), arch + ".shortconv.l_cache": uint32(taps), arch + ".block_count": uint32(len(kv)),
+		arch + ".attention.layer_norm_rms_epsilon": float32(1e-5), arch + ".rope.freq_base": float32(1e6),
+	}
+	if arch == "lfm3" {
+		meta["lfm3.attention.sliding_window"] = uint32(9)
+		meta["lfm3.attention.sliding_window_pattern"] = []any{false, false, true, false}
+		meta["lfm3.rope.freq_base_swa"] = float32(10000)
 	}
 	weights := make(map[string]*tensor.Tensor)
 	add := func(name string, shape tensor.Shape, mean, scale float64) {
@@ -114,20 +134,32 @@ func metalLFM2Fixture(t *testing.T) *gguf.RawFileHandle {
 		weights[name] = w
 	}
 	add("token_embd.weight", tensor.Shape{vocab, dim}, 0, 0.12)
-	add("token_embd_norm.weight", tensor.Shape{dim}, 1, 0.1)
-	for i := range layers {
+	if arch == "lfm3" {
+		add("output_norm.weight", tensor.Shape{dim}, 1, 0.1)
+		add("rope_freqs.weight", tensor.Shape{dim / 2}, 1.5, 0.3)
+	} else {
+		add("token_embd_norm.weight", tensor.Shape{dim}, 1, 0.1)
+	}
+	for i, kvHeads := range kv {
 		p := fmt.Sprintf("blk.%d.", i)
 		add(p+"attn_norm.weight", tensor.Shape{dim}, 1, 0.1)
 		add(p+"ffn_norm.weight", tensor.Shape{dim}, 1, 0.1)
 		add(p+"ffn_gate.weight", tensor.Shape{hidden, dim}, 0, 0.08)
 		add(p+"ffn_up.weight", tensor.Shape{hidden, dim}, 0, 0.08)
 		add(p+"ffn_down.weight", tensor.Shape{dim, hidden}, 0, 0.08)
-		if i == 1 {
+		if arch == "lfm3" {
+			add(p+"post_attention_norm.weight", tensor.Shape{dim}, 1, 0.15)
+			add(p+"post_ffw_norm.weight", tensor.Shape{dim}, 1, 0.2)
+		}
+		if kvHeads == uint32(1) {
 			for _, name := range []string{"attn_q", "attn_k", "attn_v", "attn_output"} {
 				add(p+name+".weight", tensor.Shape{dim, dim}, 0, 0.07)
 			}
 			add(p+"attn_q_norm.weight", tensor.Shape{dim}, 1, 0.2)
 			add(p+"attn_k_norm.weight", tensor.Shape{dim}, 1, 0.2)
+			if arch == "lfm3" {
+				add(p+"attn_gate.weight", tensor.Shape{heads, dim}, 0, 0.12)
+			}
 		} else {
 			add(p+"shortconv.conv.weight", tensor.Shape{dim, taps}, 0, 0.3)
 			add(p+"shortconv.in_proj.weight", tensor.Shape{3 * dim, dim}, 0, 0.07)

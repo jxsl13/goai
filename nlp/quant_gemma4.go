@@ -75,37 +75,9 @@ func gemma4StoreKV(rows *[]float32, position, window, width int, data []float32)
 	return (*rows)[start:]
 }
 
-type gemma4Rotary struct {
-	sin, cos []float32
-}
-
-func (r *gemma4Rotary) set(frequencies []float64, position int) {
-	if cap(r.sin) < len(frequencies) {
-		r.sin, r.cos = make([]float32, len(frequencies)), make([]float32, len(frequencies))
-	}
-	r.sin, r.cos = r.sin[:len(frequencies)], r.cos[:len(frequencies)]
-	for i, f := range frequencies {
-		s, c := math.Sincos(float64(position) * f)
-		r.sin[i], r.cos[i] = float32(s), float32(c)
-	}
-}
-
-func (r gemma4Rotary) apply(x, gain []float32, width int, epsilon float32) {
-	for start := 0; start < len(x); start += width {
-		head := x[start : start+width]
-		rmsNormInto(head, head, gain, epsilon)
-		for i, s := range r.sin {
-			j := i + len(r.sin)
-			a, b := head[i], head[j]
-			c := r.cos[i]
-			head[i], head[j] = a*c-b*s, a*s+b*c
-		}
-	}
-}
-
 type gemma4Decode struct {
 	cache         []gemma4Cache
-	rotary        [2]gemma4Rotary
+	rotary        [2]rotaryPhase
 	state, normed []float32
 	expertSum     []float32
 	routerLogits  []float64
@@ -156,7 +128,7 @@ func (m *quantGemma4) decode(ctx *backend.Context, st *gemma4Decode, token int, 
 			st.rotary[mode].set(l.attention.frequencies, st.position)
 			rotaryReady[mode] = true
 		}
-		rotary := [1]gemma4Rotary{st.rotary[mode]}
+		rotary := [1]rotaryPhase{st.rotary[mode]}
 		if err := m.decodeLayer(ctx, st, l, &st.cache[i], rotary[:], st.state, st.normed, i == len(m.layers)-1 && !wantLogits); err != nil {
 			return nil, fmt.Errorf("nlp: Gemma 4 layer %d: %w", i, err)
 		}
@@ -173,7 +145,7 @@ func (m *quantGemma4) decode(ctx *backend.Context, st *gemma4Decode, token int, 
 	return exec1(ctx, backend.OpSoftCap, backend.SoftCapAttrs{Cap: m.logitCap}, out)
 }
 
-func (m *quantGemma4) decodeLayer(ctx *backend.Context, st *gemma4Decode, l *gemma4Layer, cache *gemma4Cache, rope []gemma4Rotary, state, normed []float32, cacheOnly bool) error {
+func (m *quantGemma4) decodeLayer(ctx *backend.Context, st *gemma4Decode, l *gemma4Layer, cache *gemma4Cache, rope []rotaryPhase, state, normed []float32, cacheOnly bool) error {
 	cfg := l.attention
 	rows := len(rope)
 	m.normRows(normed, state, l.attnNorm)
@@ -205,7 +177,7 @@ func (m *quantGemma4) decodeLayer(ctx *backend.Context, st *gemma4Decode, l *gem
 		rmsNormUnitInto(head, head, m.epsilon)
 	}
 	for i := range rows {
-		rope[i].apply(k[i*kvWidth:][:kvWidth], l.kNorm, cfg.width, m.epsilon)
+		rope[i].normalizeAndRotate(k[i*kvWidth:][:kvWidth], l.kNorm, cfg.width, m.epsilon)
 	}
 	gemma4StoreKV(&cache.key, st.position, cfg.window, kvWidth, k)
 	if cacheOnly {
@@ -216,7 +188,7 @@ func (m *quantGemma4) decodeLayer(ctx *backend.Context, st *gemma4Decode, l *gem
 	q := gemma4Data(qt)
 	qWidth := cfg.width * cfg.heads
 	for i := range rows {
-		rope[i].apply(q[i*qWidth:][:qWidth], l.qNorm, cfg.width, m.epsilon)
+		rope[i].normalizeAndRotate(q[i*qWidth:][:qWidth], l.qNorm, cfg.width, m.epsilon)
 	}
 	kvShape := tensor.Shape{len(cache.key) / kvWidth, kvWidth}
 	attn, err := exec1(ctx, backend.OpMHA, backend.AttnAttrs{
