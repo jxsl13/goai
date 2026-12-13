@@ -44,6 +44,9 @@ var softmaxCausalSpirv []byte
 //go:embed shaders/mha_decode.spv
 var mhaDecodeSpirv []byte
 
+//go:embed shaders/mha_decode_256.spv
+var mhaDecode256Spirv []byte
+
 // rmsnormSpirv is the compiled RMSNorm shader (shaders/rmsnorm.comp → rmsnorm.spv via
 // `make vulkan-spv`), embedded like the others.
 //
@@ -1652,15 +1655,22 @@ func (r *Recorder) MHA(q, k, v, o *DeviceBuffer, sq, sk, dm, heads, kvHeads, dk,
 // fused-QKV view (§T613): after ONE combined QKV matmul the query part is a sub-range of
 // the wider qkv buffer. o still receives its sq×dm rows from offset 0.
 func (r *Recorder) MHAAt(q, k, v, o *DeviceBuffer, qOff, sq, sk, dm, heads, kvHeads, dk, causal, window int, scale float32) error {
-	if qOff < 0 || q.n < qOff+sq*dm || o.n < sq*dm || k.n < sk*kvHeads*dk || v.n < sk*kvHeads*dk {
+	if sq < 1 || sk < 1 || dk < 1 || dk > 256 || heads < 1 || kvHeads < 1 || heads%kvHeads != 0 ||
+		heads > dm/dk || causal != 0 && sq > sk || qOff < 0 || q.n < qOff+sq*dm || o.n < sq*dm || k.n < sk*kvHeads*dk || v.n < sk*kvHeads*dk {
 		return fmt.Errorf("vulkan: Recorder mha shape mismatch: q=%d(off %d) o=%d (want %d) k=%d v=%d (need >=%d)", q.n, qOff, o.n, sq*dm, k.n, v.n, sk*kvHeads*dk)
 	}
 	// Cooperative fast path (§T429 decode, §T431 generalized to sq>1 for prefill windows): one
 	// 32-lane subgroup per (query row, head); per-row causal bound jmax = sk-sq+i+1. Window stays
 	// on the two-pass kernel. At sq==1 causal is irrelevant, so non-causal decode routes here too.
-	if useCooperativeMHA(sq, dk, causal, window) {
+	var cooperative []byte
+	if dk == 256 && window == 0 && computeShuffle32Supported {
+		cooperative = mhaDecode256Spirv
+	} else if useCooperativeMHA(sq, dk, causal, window) {
+		cooperative = mhaDecodeSpirv
+	}
+	if len(cooperative) > 0 {
 		rc := C.vk_recorder_mha_decode(r.handle,
-			(*C.uint32_t)(unsafe.Pointer(&mhaDecodeSpirv[0])), C.int(len(mhaDecodeSpirv)),
+			(*C.uint32_t)(unsafe.Pointer(&cooperative[0])), C.int(len(cooperative)),
 			q.handle, k.handle, v.handle, o.handle,
 			C.int(sq), C.int(sk), C.int(dm), C.int(heads), C.int(kvHeads), C.int(dk), C.int(causal), C.float(scale), C.int(qOff))
 		if rc != 0 {
@@ -3007,6 +3017,7 @@ func boolToCInt(b bool) C.int {
 func init() {
 	if Available() {
 		computeShuffle32Supported = C.vk_compute_shuffle32_supported() != 0
+		gatedDeltaSupported = computeShuffle32Supported && C.vk_gated_delta_bindings_supported() != 0
 		backend.Register(Backend{})
 	}
 	// no Vulkan device → not registered → feature detection via backend.Available() (§I4/§V4)

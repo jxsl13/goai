@@ -266,7 +266,7 @@ func qwen35ContextLimit(raw *gguf.RawFileHandle, cfg nlp.Qwen35Config, limit int
 			maxContext = int(min(int64(maxContext), (budget-fixed)/kvPerToken))
 		}
 		if maxContext == 0 || limit > maxContext {
-			return 0, fmt.Errorf("nlp/gpu: qwen35 context limit %d exceeds the estimated Metal working-set budget: %d bytes available, %d bytes reserved, KV costs %d bytes/token; largest context that fits is %d tokens", limit, budget, fixed, kvPerToken, maxContext)
+			return 0, fmt.Errorf("nlp/gpu: qwen35 context limit %d exceeds the estimated GPU working-set budget: %d bytes available, %d bytes reserved, KV costs %d bytes/token; largest context that fits is %d tokens", limit, budget, fixed, kvPerToken, maxContext)
 		}
 	}
 	if limit == 0 {

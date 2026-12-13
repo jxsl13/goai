@@ -274,6 +274,13 @@ int vk_compute_shuffle32_supported(void) {
         && (subgroup.supportedOperations & required) == required;
 }
 
+int vk_gated_delta_bindings_supported(void) {
+    if (!gPhys) return 0;
+    VkPhysicalDeviceProperties props;
+    vkGetPhysicalDeviceProperties(gPhys, &props);
+    return props.limits.maxPerStageDescriptorStorageBuffers >= 7 && props.limits.maxDescriptorSetStorageBuffers >= 7;
+}
+
 unsigned long long vk_available_memory(void) {
 #ifdef VK_EXT_memory_budget
     if (ensure_init() != 0 || !gMemoryBudget) return 0;
@@ -1581,7 +1588,8 @@ void vk_devbuf_free(void* handle) {
 // dedicated descriptor pool gives each recorded op its OWN set — a reused set would, at submit
 // time, bind only its LAST write, corrupting all earlier dispatches. Single active recorder
 // (decode is single-threaded here); each C call is gLock-guarded for queue/pool safety.
-#define VK_REC_MAX_SETS 512
+// Recurrent decoders record more than 512 operations for a full token.
+#define VK_REC_MAX_SETS 1024
 static VkCommandBuffer gRecCmd = VK_NULL_HANDLE;
 static VkDescriptorPool gRecDescPool = VK_NULL_HANDLE;
 static int gRecOpCount = 0;
@@ -1757,6 +1765,88 @@ int vk_recorder_rmsnorm_q8_project(void* rec, const uint32_t* spv, int spvLen, v
     if (pipeline_for(spv, spvLen, 5, sizeof(eps), &pc) == 0) {
         rc = rec_dispatch(pc, 5, buf, lens, &eps, sizeof(eps), outputs, 1, 1);
     }
+    pthread_mutex_unlock(&gLock);
+    return rc;
+}
+
+int vk_recorder_gated_delta_prepare(void* rec, const uint32_t* conv, int convLen,
+    const uint32_t* gates, int gatesLen, void* const* buffers, int tokens, int keys, int values, int taps, int stride) {
+    if (!rec || !buffers) return -2;
+    DevBuf* qkv = buffers[0]; DevBuf* ba = buffers[1]; DevBuf* filters = buffers[2]; DevBuf* history = buffers[3];
+    DevBuf* bias = buffers[4]; DevBuf* rate = buffers[5]; DevBuf* q = buffers[6]; DevBuf* k = buffers[7];
+    DevBuf* v = buffers[8]; DevBuf* decay = buffers[9]; DevBuf* beta = buffers[10];
+    uint32_t channelHeads = 2*keys + values;
+    VkDeviceSize channels = (VkDeviceSize)channelHeads*128;
+    VkDeviceSize queryBytes = (VkDeviceSize)tokens*keys*128*4;
+    VkDeviceSize gateBytes = (VkDeviceSize)tokens*values*4;
+    uint32_t convShape[] = { keys, values, taps, stride }, gateShape[] = { tokens, values };
+    PipeCache* convolution = NULL;
+    PipeCache* activation = NULL;
+    pthread_mutex_lock(&gLock);
+    int rc = -4;
+    if (pipeline_for(conv, convLen, 6, sizeof(convShape), &convolution) == 0 &&
+        pipeline_for(gates, gatesLen, 5, sizeof(gateShape), &activation) == 0) {
+        VkBuffer convBuf[] = { qkv->buf, filters->buf, history->buf, q->buf, k->buf, v->buf };
+        VkDeviceSize convLengths[] = { (VkDeviceSize)tokens*stride*4, taps*channels*4,
+            (taps > 1 ? taps-1 : 1)*channels*4, queryBytes, queryBytes, gateBytes*128 };
+        rc = rec_dispatch(convolution, 6, convBuf, convLengths, convShape, sizeof(convShape), channelHeads, tokens, 1);
+        if (rc == 0) {
+            VkBuffer gateBuf[] = { ba->buf, bias->buf, rate->buf, decay->buf, beta->buf };
+            VkDeviceSize gateLen[] = { 2*gateBytes, (VkDeviceSize)values*4, (VkDeviceSize)values*4, gateBytes, gateBytes };
+            rc = rec_dispatch(activation, 5, gateBuf, gateLen, gateShape, sizeof(gateShape),
+                              ((uint32_t)(tokens*values)+63u)/64u, 1, 1);
+        }
+    }
+    pthread_mutex_unlock(&gLock);
+    return rc;
+}
+
+int vk_recorder_gated_delta(void* rec, const uint32_t* spv, int spvLen, void* const* buffers,
+    int tokens, int keys, int values) {
+    if (!rec || !buffers) return -2;
+    VkBuffer buf[7];
+    for (int i = 0; i < 7; ++i) buf[i] = ((DevBuf*)buffers[i])->buf;
+    VkDeviceSize query = (VkDeviceSize)tokens*keys*128*4;
+    VkDeviceSize gate = (VkDeviceSize)tokens*values*4;
+    VkDeviceSize lengths[] = { query, query, gate*128, gate, gate, (VkDeviceSize)values*128*128*4, gate*128 };
+    uint32_t shape[] = { tokens, keys, values };
+    PipeCache* pc = NULL;
+    pthread_mutex_lock(&gLock);
+    int rc = -4;
+    if (pipeline_for(spv, spvLen, 7, sizeof(shape), &pc) == 0)
+        rc = rec_dispatch(pc, 7, buf, lengths, shape, sizeof(shape), values*8, 1, 1);
+    pthread_mutex_unlock(&gLock);
+    return rc;
+}
+
+int vk_recorder_gated_delta_output(void* rec, const uint32_t* spv, int spvLen,
+    void* in, void* gate, void* gain, void* out, int tokens, int heads, int stride, int offset, float eps, int silu) {
+    if (!rec || !in || !gate || !gain || !out) return -2;
+    VkBuffer buf[] = { ((DevBuf*)in)->buf, ((DevBuf*)gate)->buf, ((DevBuf*)gain)->buf, ((DevBuf*)out)->buf };
+    VkDeviceSize bytes = (VkDeviceSize)tokens*heads*128*4;
+    VkDeviceSize lengths[] = { bytes, ((VkDeviceSize)(tokens-1)*stride+offset+heads*128)*4, 128*4, bytes };
+    struct { uint32_t heads, stride, offset; float eps; uint32_t silu; } shape = { heads, stride, offset, eps, silu };
+    PipeCache* pc = NULL;
+    pthread_mutex_lock(&gLock);
+    int rc = -4;
+    if (pipeline_for(spv, spvLen, 4, sizeof(shape), &pc) == 0)
+        rc = rec_dispatch(pc, 4, buf, lengths, &shape, sizeof(shape), heads, tokens, 1);
+    pthread_mutex_unlock(&gLock);
+    return rc;
+}
+
+int vk_recorder_qk_head_norm(void* rec, const uint32_t* spv, int spvLen, void* q, void* k, void* qGain, void* kGain,
+    int rows, int qStride, int kStride, int kOffset, int qHeads, int kHeads, int width, float qEps, float kEps) {
+    if (!rec || !q || !k || !qGain || !kGain) return -2;
+    VkBuffer buf[] = { ((DevBuf*)q)->buf, ((DevBuf*)k)->buf, ((DevBuf*)qGain)->buf, ((DevBuf*)kGain)->buf };
+    VkDeviceSize lengths[] = { (VkDeviceSize)rows*qStride*4, (VkDeviceSize)rows*kStride*4, width*4, width*4 };
+    struct { uint32_t qStride, kStride, offset, qHeads, width; float qEps, kEps; } shape = {
+        qStride, kStride, kOffset, qHeads, width, qEps, kEps };
+    PipeCache* pc = NULL;
+    pthread_mutex_lock(&gLock);
+    int rc = -4;
+    if (pipeline_for(spv, spvLen, 4, sizeof(shape), &pc) == 0)
+        rc = rec_dispatch(pc, 4, buf, lengths, &shape, sizeof(shape), qHeads+kHeads, rows, 1);
     pthread_mutex_unlock(&gLock);
     return rc;
 }
