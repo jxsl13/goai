@@ -729,6 +729,16 @@ The batched decoder reuses row-major F16 expansions under the existing Metal wei
 
 The serial-parity test includes 64 and 128 sequences. On trained checkpoints, 12 of 12 sampled continuation rows matched serial argmax, with maximum relative L2 logit difference 0.000665. Changing the Q6_K zero point made the CPU projection parity test fail.
 
+### Single-sequence TinyLlama decode on Metal
+
+On December 13, 2026, TinyLlama Q4_K_M measured **202.4 tok/s** for tg128 on the M2 Pro, up from **195.8 tok/s** on the preceding GoAI build. llama.cpp b13171 measured **193.0 tok/s** on the same checkpoint and binary16 KV. The medians come from three alternating sessions with Go 1.27.5. GoAI includes greedy sampling and a one-token prefill. [llama.cpp b13171](https://github.com/ggml-org/llama.cpp/releases/tag/b13171)
+
+GPU timestamps counted **203 dispatches per token**, down from **288**. The mapped kernel writes rotated queries and binary16 cache entries directly from QKV projection in 21 of 22 layers. The remaining layer uses the interleaved rotary/cache append kernel. The one-row RMSNorm trace fell from 0.41 to 0.18 ms across 45 calls. The residual-plus-norm path also combines two operations for projections without a fused residual epilogue.
+
+All seven frozen-token samples kept the same argmax as the preceding GoAI build. Across 224,000 logits, the largest sample relative L2 difference was 0.00032 and the largest absolute difference was 0.00437. Mutation tests caught incorrect rotary signs in both append kernels and an incorrect residual update. The tested SwiGLU projection fusions reduced dispatch count but slowed full-model decode.
+
+Run `BenchmarkMappedTinyLlamaMetalDecode` with `GOAI_TINYLLAMA_GGUF` set to the checkpoint. Compare with `llama-bench -ngl 99 -b 512 -ub 512 -ctk f16 -ctv f16 -fa on -t 8 -r 4 -p 0 -n 128 -d 0` on the same file.
+
 ### Mapped dense Llama and batched decode
 
 On December 11, 2026, GoAI with Go 1.27.5 used **0.70 GB peak physical footprint** for Llama-3.2-3B-Instruct Q4_K_M on a 32 GiB M2 Pro. The previous uploaded decoder used **10.88 GB**, and llama.cpp b13171 used **0.62 GB**. Each run used a 4,096-token capacity, a 512-token prompt, and eight decode steps. Peak physical footprint comes from macOS `time -l`. File-backed weight pages can contribute to RSS, so the two measures differ. GoAI prefill reached 666 tok/s and decode reached 71 tok/s. llama.cpp reached 772 and 72 tok/s on the same phases. [llama.cpp b13171](https://github.com/ggml-org/llama.cpp/releases/tag/b13171)
