@@ -18048,8 +18048,10 @@ int mtl_recorder_inkling_stage(void *rec, int kind, void *a, void *b, void *c, v
 }
 
 static id<MTLComputePipelineState> short_convolution_pipeline;
+static id<MTLComputePipelineState> sigmoid_head_gate_pipeline;
+static id<MTLComputePipelineState> liquid_window_pipeline;
 
-int mtl_init_short_convolution(const char *source, size_t length) {
+int mtl_init_gated_lfm(const char *source, size_t length) {
     @autoreleasepool {
         NSString *text = [[NSString alloc] initWithBytes:source length:length encoding:NSUTF8StringEncoding];
         NSError *error = nil;
@@ -18061,7 +18063,13 @@ int mtl_init_short_convolution(const char *source, size_t length) {
         id<MTLFunction> function = [library newFunctionWithName:@"gated_short_convolution"];
         if (function == nil) return -5;
         short_convolution_pipeline = [gDevice newComputePipelineStateWithFunction:function error:&error];
-        return short_convolution_pipeline == nil ? -5 : 0;
+        function = [library newFunctionWithName:@"sigmoid_head_gate"];
+        if (function == nil) return -5;
+        sigmoid_head_gate_pipeline = [gDevice newComputePipelineStateWithFunction:function error:&error];
+        function = [library newFunctionWithName:@"update_liquid_window"];
+        if (function == nil) return -5;
+        liquid_window_pipeline = [gDevice newComputePipelineStateWithFunction:function error:&error];
+        return short_convolution_pipeline == nil || sigmoid_head_gate_pipeline == nil || liquid_window_pipeline == nil ? -5 : 0;
     }
 }
 
@@ -18082,6 +18090,46 @@ int mtl_record_gated_short_convolution(void *rec, void *projected, void *filter,
     [enc setBytes:args length:sizeof(args) atIndex:5];
     NSUInteger lanes = ((NSUInteger)rows + taps - 1) * width;
     NSUInteger threads = MIN(lanes, MIN((NSUInteger)256, short_convolution_pipeline.maxTotalThreadsPerThreadgroup));
+    [enc dispatchThreads:MTLSizeMake(lanes, 1, 1) threadsPerThreadgroup:MTLSizeMake(threads, 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+    return 0;
+}
+
+
+int mtl_record_sigmoid_head_gate(void *rec, void *attention, void *gates, int head_width, int count, int barrier_before) {
+    if (!rec || !attention || !gates || head_width < 1 || count < 1) return -2;
+    if (barrier_before) recorder_memory_barrier(rec);
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"attention.head_gate");
+    [enc setComputePipelineState:sigmoid_head_gate_pipeline];
+    [enc setBuffer:(__bridge id<MTLBuffer>)attention offset:0 atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)gates offset:0 atIndex:1];
+    uint32_t width = head_width;
+    [enc setBytes:&width length:sizeof(width) atIndex:2];
+    NSUInteger lanes = (NSUInteger)head_width * count;
+    NSUInteger threads = MIN(lanes, MIN((NSUInteger)256, sigmoid_head_gate_pipeline.maxTotalThreadsPerThreadgroup));
+    [enc dispatchThreads:MTLSizeMake(lanes, 1, 1) threadsPerThreadgroup:MTLSizeMake(threads, 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+    return 0;
+}
+
+
+int mtl_record_liquid_window(void *rec, void *old_k, void *old_v, void *current_k, void *current_v,
+    void *new_k, void *new_v, int old_offset, int retained, int appended, int barrier_before) {
+    if (!rec || !old_k || !old_v || !current_k || !current_v || !new_k || !new_v ||
+        old_offset < 0 || retained < 0 || appended < 1) return -2;
+    if (barrier_before) recorder_memory_barrier(rec);
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"attention.liquid_window");
+    [enc setComputePipelineState:liquid_window_pipeline];
+    [enc setBuffer:(__bridge id<MTLBuffer>)old_k offset:0 atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)old_v offset:0 atIndex:1];
+    [enc setBuffer:(__bridge id<MTLBuffer>)current_k offset:0 atIndex:2];
+    [enc setBuffer:(__bridge id<MTLBuffer>)current_v offset:0 atIndex:3];
+    [enc setBuffer:(__bridge id<MTLBuffer>)new_k offset:0 atIndex:4];
+    [enc setBuffer:(__bridge id<MTLBuffer>)new_v offset:0 atIndex:5];
+    uint32_t args[2] = {old_offset, retained};
+    [enc setBytes:args length:sizeof(args) atIndex:6];
+    NSUInteger lanes = (NSUInteger)retained + appended;
+    NSUInteger threads = MIN(lanes, MIN((NSUInteger)256, liquid_window_pipeline.maxTotalThreadsPerThreadgroup));
     [enc dispatchThreads:MTLSizeMake(lanes, 1, 1) threadsPerThreadgroup:MTLSizeMake(threads, 1, 1)];
     recorder_end_compute_encoder(rec, enc);
     return 0;

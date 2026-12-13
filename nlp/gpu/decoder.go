@@ -771,24 +771,30 @@ func (d *Decoder) recordKVPairCopy2D(r recorder,
 // recordOProj records the attention output projection and the residual update,
 // including any output bias.
 func (d *Decoder) recordOProj(r recorder, b block, rows int) error {
-	if d.postNorm || d.sandwich {
+	return d.recordOutputProjection(r, b, d.attn.b, rows)
+}
+
+func (d *Decoder) recordOutputProjection(r recorder, b block, input buffer, rows int) error {
+	if d.postNorm || d.sandwich || b.gAttn2 != nil {
 		// Output-normed residual: ao = attn·Wo → norm(ao) → dx += ao. OLMo2 post-norm reuses gAttn;
 		// Gemma2 sandwich has a SEPARATE post_attention_layernorm gain (gAttn2), the input already
 		// having been pre-normed with gAttn.
 		g, bta := b.gAttn, b.bAttn
-		if d.sandwich {
+		if d.sandwich || b.gAttn2 != nil {
 			g, bta = b.gAttn2, nil
 		}
 		return firstErr(
-			b.wo.record(r, d.attn.b, d.ao.b, rows),
+			b.wo.record(r, input, d.ao.b, rows),
+			recordBarrier(r),
 			d.norm(r, d.ao.b, g, bta, d.ao.b, rows),
+			recordBarrier(r),
 			d.binElem(r, d.dx.b, d.ao.b, d.dx.b, binaryAdd, rows, d.d),
 		)
 	}
 	if d.residualWeights != nil {
-		return d.recordScaledResidual(r, b.wo, d.attn.b, d.ao.b, rows)
+		return d.recordScaledResidual(r, b.wo, input, d.ao.b, rows)
 	}
-	e := b.wo.recordAdd(r, d.attn.b, d.ao.b, d.dx.b, rows, d.d)
+	e := b.wo.recordAdd(r, input, d.ao.b, d.dx.b, rows, d.d)
 	if b.oBias != nil {
 		e = firstErr(e, r.AddBias(d.dx.b, b.oBias, d.dx.b, rows, d.d))
 	}
@@ -832,14 +838,16 @@ func (d *Decoder) recordDecodeAttentionFFN(r recorder, experts expertMixRecorder
 // recordDownProj records the FFN down-projection's residual epilogue: dx += act·Wdown, either fused
 // (pre-norm) or, for OLMo2 post-norm, as mo = act·Wdown → post_feedforward_layernorm(mo) → dx += mo.
 func (d *Decoder) recordDownProj(r recorder, b block, rows int) error {
-	if d.postNorm || d.sandwich {
+	if d.postNorm || d.sandwich || b.gFFN2 != nil {
 		g, bta := b.gFFN, b.bFFN
-		if d.sandwich {
+		if d.sandwich || b.gFFN2 != nil {
 			g, bta = b.gFFN2, nil // Gemma2 post_feedforward_layernorm (input pre-normed with gFFN)
 		}
 		return firstErr(
 			b.wD.record(r, d.gate.b, d.mo.b, rows),
+			recordBarrier(r),
 			d.norm(r, d.mo.b, g, bta, d.mo.b, rows),
+			recordBarrier(r),
 			d.binElem(r, d.dx.b, d.mo.b, d.dx.b, binaryAdd, rows, d.d),
 		)
 	}
@@ -1379,7 +1387,7 @@ func (d *Decoder) recordFFN(r recorder, b block, in buffer, rows int) error {
 		)
 	}
 	if b.wGU != nil {
-		if f, ok := r.(gatedFFNRecorder); ok && rows > 32 && !d.postNorm && !d.sandwich && d.residualWeights == nil {
+		if f, ok := r.(gatedFFNRecorder); ok && rows > 32 && !d.postNorm && !d.sandwich && b.gFFN2 == nil && d.residualWeights == nil {
 			gu, gateQuant := b.wGU.(quantLinear)
 			down, downQuant := b.wD.(quantLinear)
 			if gateQuant && downQuant {
@@ -1406,7 +1414,7 @@ func (d *Decoder) recordFFN(r recorder, b block, in buffer, rows int) error {
 		return firstErr(e, recordBarrier(r), d.recordDownProj(r, b, rows)) // dx += swiglu·Wdown
 	}
 	// Complete prefill tiles can keep all three projections in half precision.
-	if f, ok := r.(gatedFFNRecorder); ok && rows >= 512 && rows%32 == 0 && !d.postNorm && !d.sandwich && d.residualWeights == nil {
+	if f, ok := r.(gatedFFNRecorder); ok && rows >= 512 && rows%32 == 0 && !d.postNorm && !d.sandwich && b.gFFN2 == nil && d.residualWeights == nil {
 		gate, gateQuant := b.wG.(quantLinear)
 		up, upQuant := b.wU.(quantLinear)
 		down, downQuant := b.wD.(quantLinear)

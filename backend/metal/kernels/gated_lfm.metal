@@ -43,3 +43,36 @@ kernel void gated_short_convolution(
         next_history[index - args.rows * args.width] = gated_sample(projected, history, src, channel, args);
     }
 }
+
+kernel void sigmoid_head_gate(
+    device float *attention [[buffer(0)]],
+    device const float *gates [[buffer(1)]],
+    constant uint &head_width [[buffer(2)]],
+    uint index [[thread_position_in_grid]]) {
+    const float logit = gates[index / head_width];
+    attention[index] *= 1.0f / (1.0f + exp(-logit));
+}
+
+struct LiquidWindowArgs {
+    uint old_offset;
+    uint retained;
+};
+
+kernel void update_liquid_window(
+    device const float *old_k [[buffer(0)]],
+    device const float *old_v [[buffer(1)]],
+    device const float *current_k [[buffer(2)]],
+    device const float *current_v [[buffer(3)]],
+    device float *new_k [[buffer(4)]],
+    device float *new_v [[buffer(5)]],
+    constant LiquidWindowArgs &args [[buffer(6)]],
+    uint i [[thread_position_in_grid]]) {
+    if (i < args.retained) {
+        new_k[i] = old_k[args.old_offset + i];
+        new_v[i] = old_v[args.old_offset + i];
+    } else {
+        const uint source = i - args.retained;
+        new_k[i] = current_k[source];
+        new_v[i] = current_v[source];
+    }
+}

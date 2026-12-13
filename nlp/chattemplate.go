@@ -42,7 +42,7 @@ type ChatToolCall struct {
 // (golden-tested against jinja2 renders of the real repo templates).
 //
 // Supported families (the names NewChatTemplate accepts): "chatml" (Qwen2/2.5 class),
-// "qwen3", "qwen35", "qwen38", and "lfm2" (Liquid text chat).
+// "qwen3", "qwen35", "qwen38", "lfm2", and "lfm3" (Liquid text chat).
 // System and turn formatting also supports "llama3" (Meta-Llama-3-Instruct), "gemma" (gemma-it), "gemma4" (text chat), "mistral"
 // (Mistral-7B-Instruct-v0.3 class), "phi3" (Phi-3-instruct), "granite"
 // (IBM Granite 3.x instruct), "olmo2" (allenai OLMo-2 Instruct), "deepseek" (DeepSeek-V2/V3 chat), "zephyr" (Zephyr / StableLM-2-Zephyr class).
@@ -97,12 +97,12 @@ func WithChatTools(tools ...json.RawMessage) ChatRenderOption {
 
 var chatTemplateFamilies = [...]string{
 	"chatml", "qwen3", "qwen35", "qwen38", "llama3", "gemma", "gemma4",
-	"mistral", "phi3", "granite", "olmo2", "deepseek", "zephyr", "lfm2",
+	"mistral", "phi3", "granite", "olmo2", "deepseek", "zephyr", "lfm2", "lfm3",
 }
 
 // NewChatTemplate returns the native renderer for a known family name: "chatml",
 // "qwen3", "qwen35", "qwen38", "llama3", "gemma", "gemma4", "mistral", "phi3",
-// "granite", "olmo2", "deepseek", "zephyr", or "lfm2".
+// "granite", "olmo2", "deepseek", "zephyr", "lfm2", or "lfm3".
 // Select "olmo2", "deepseek" and "zephyr" explicitly because their markers
 // overlap with other families.
 func NewChatTemplate(family string) (*ChatTemplate, error) {
@@ -140,6 +140,8 @@ func DetectChatTemplate(jinja string) (*ChatTemplate, error) {
 		return nil, fmt.Errorf("nlp: DetectChatTemplate: unrecognized Gemma 4 chat template; raw jinja: %s", jinja)
 	case strings.Contains(jinja, "<|im_start|>") && strings.Contains(jinja, "Conflicting thinking settings"):
 		return nil, fmt.Errorf("nlp: DetectChatTemplate: Qwen4 chat template unsupported; raw jinja: %s", jinja)
+	case strings.Contains(jinja, "<|im_start|>") && strings.Contains(jinja, "preserve_thinking") && strings.Contains(jinja, "last_user_index"):
+		return &ChatTemplate{family: "lfm3"}, nil
 	case strings.Contains(jinja, "<|im_start|>") && strings.Contains(jinja, "enable_thinking"):
 		switch {
 		case strings.Contains(jinja, "resolved_reasoning_effort") && strings.Contains(jinja, "last_query_index"):
@@ -211,10 +213,13 @@ func (t *ChatTemplate) Family() string { return t.family }
 func (t *ChatTemplate) SpecialTokens() []string {
 	var markers []string
 	switch t.family {
-	case "lfm2":
+	case "lfm2", "lfm3":
 		markers = []string{"<|startoftext|>", "<|endoftext|>", "<|im_start|>", "<|im_end|>",
 			"<|tool_list_start|>", "<|tool_list_end|>", "<|tool_call_start|>", "<|tool_call_end|>",
 			"<|tool_response_start|>", "<|tool_response_end|>"}
+		if t.family == "lfm3" {
+			markers = append(markers, "<think>", "</think>", "<tool_call>", "</tool_call>", "<tool_response>", "</tool_response>")
+		}
 	case "chatml":
 		markers = []string{"<|im_start|>", "<|im_end|>"}
 	case "qwen3", "qwen35", "qwen38":
@@ -271,9 +276,12 @@ func (t *ChatTemplate) Render(messages []ChatMessage, opts ...ChatRenderOption) 
 		}
 	}
 	switch t.family {
-	case "lfm2":
+	case "lfm2", "lfm3":
 		if len(cfg.tools) > 0 {
-			return "", fmt.Errorf("nlp: LFM2 text renderer does not accept tool declarations")
+			return "", fmt.Errorf("nlp: %s text renderer does not accept tool declarations", t.family)
+		}
+		if t.family == "lfm3" {
+			return renderLFM3Chat(messages, cfg), nil
 		}
 		return renderLFM2Chat(messages, cfg), nil
 	case "chatml":
@@ -342,6 +350,45 @@ func renderLFM2Chat(messages []ChatMessage, cfg chatRenderCfg) string {
 		}
 	}
 	return renderTurnStyle(clean, cfg, "<|startoftext|>", "<|im_start|>", "\n", "<|im_end|>\n", nil, false)
+}
+
+func renderLFM3Chat(messages []ChatMessage, cfg chatRenderCfg) string {
+	if len(messages) > 0 && messages[0].Role == "system" && messages[0].Content == "" {
+		messages = messages[1:]
+	}
+	lastUser := -1
+	for i, message := range slices.Backward(messages) {
+		if message.Role == "user" {
+			lastUser = i
+			break
+		}
+	}
+	clean := slices.Clone(messages)
+	for i, message := range clean {
+		if message.Role != "assistant" {
+			continue
+		}
+		content := message.Content
+		if i <= lastUser {
+			if end := strings.LastIndex(content, "</think>"); end >= 0 {
+				content = strings.TrimSpace(content[end+len("</think>"):])
+			}
+			content = "<think></think>" + content
+		} else if message.ReasoningContent != nil {
+			content = "<think>" + *message.ReasoningContent + "</think>" + content
+		} else if !strings.Contains(content, "</think>") {
+			content = "<think></think>" + content
+		}
+		clean[i].Content = content
+	}
+	out := renderTurnStyle(clean, cfg, "<|startoftext|>", "<|im_start|>", "\n", "<|im_end|>\n", nil, false)
+	if cfg.generationPrompt {
+		if cfg.thinking == nil || *cfg.thinking {
+			return out + "<think>"
+		}
+		return out + "<think></think>"
+	}
+	return out
 }
 
 // renderTurnStyle covers the turn-wrapped families: bos + per message

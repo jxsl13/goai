@@ -66,7 +66,8 @@ var metalGGUFDecoders = func() map[string]metalGGUFDecoder {
 	}}
 	loaders := map[string]metalGGUFDecoder{
 		"gemma4":        {defaultCache: newGemma4Metal},
-		"lfm2":          {defaultCache: newLFM2Metal},
+		"lfm2":          {defaultCache: newLFMMetal},
+		"lfm3":          {defaultCache: newLFMMetal},
 		"mixtral":       {defaultCache: NewQuantMixtralMetalFromGGUF},
 		"qwen2moe":      {defaultCache: NewQuantQwen2MoEMetalFromGGUF},
 		"qwen3moe":      {defaultCache: NewQuantQwen3MoEMetalFromGGUF},

@@ -15,6 +15,7 @@ table. Individual checkpoints still need loader and runtime verification.
 | `387d23ff6` | 36.28% | 36.28% | 43.53% | 79.87% |
 | `c92415f36` | 43.53% | 44.60% | 44.60% | 79.87% |
 | LFM2 text decoder | 44.07% | 45.14% | 45.14% | 79.87% |
+| LFM2 and LFM3 text decoders | 44.55% | 45.62% | 45.62% | 79.87% |
 
 The text decoder gain includes Inkling 2, dense Qwen2 and Qwen3, Granite,
 and Phi-3. The next measurement includes dense LFM2. BERT accounts for the additional 1.07 percentage points of
@@ -78,3 +79,13 @@ on all three backends. CPU–Metal logit cosine was at least 0.999990 across
 prefill and incremental decode. Both HTTP servers also answered the same
 chat request with the same input and output token counts. The isolated
 Q4_K_M throughput run remains queued.
+
+
+On the same machine, the official LFM3-1.7B Q4_K_M checkpoint produced the
+same 28 greedy tokens on CPU, Metal, and llama.cpp b13171. The three
+prompts included a 337-token input that crossed the 256-token window.
+The comparison used a repetition penalty of 1 in all engines. CPU–Metal
+logit cosine ranged from 0.99999087 to 0.99999989. With reasoning disabled,
+both HTTP servers returned identical text and token counts on the chat
+smoke test. The Metal window cache holds at most 767 rows per windowed
+layer, independent of the model's declared context.

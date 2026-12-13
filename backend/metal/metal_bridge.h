@@ -854,8 +854,11 @@ int mtl_recorder_inkling_stage(void *rec, int kind, void *a, void *b, void *c, v
     int width, int count, int rows, int position, int heads,
     float clip, float epsilon, float scale, int barrierBefore);
 
-int mtl_init_short_convolution(const char *source, size_t length);
+int mtl_init_gated_lfm(const char *source, size_t length);
 int mtl_record_gated_short_convolution(void *rec, void *projected, void *filter, void *history, void *next_history,
     void *out, int width, int rows, int taps, int reset, int barrier_before);
+int mtl_record_sigmoid_head_gate(void *rec, void *attention, void *gates, int head_width, int count, int barrier_before);
+int mtl_record_liquid_window(void *rec, void *old_k, void *old_v, void *current_k, void *current_v,
+    void *new_k, void *new_v, int old_offset, int retained, int appended, int barrier_before);
 
 #endif
