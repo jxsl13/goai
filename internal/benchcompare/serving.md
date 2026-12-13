@@ -43,6 +43,14 @@ python internal/benchcompare/serve_compare.py \
   --output /tmp/llama.go-results.json
 ```
 
+The JSON report is updated as each engine finishes a run. After an interruption,
+repeat the same command with `--resume` and the same output path to continue in
+the original engine order. Resume checks the host configuration, engine
+manifest, run settings, and workload trace. A completed run that recorded an
+engine error stays in the report. Record updated engines or changed workload
+settings in a new comparison. The JSON identifies the session for each run,
+and the table identifies comparisons resumed across sessions.
+
 The workloads include a 128-token chat with a 256-token output budget, a
 three-turn agent conversation with a 4,096-token shared prefix and 200 output
 tokens per turn, long prompts with short responses, a mix with two long

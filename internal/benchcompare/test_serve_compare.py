@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from serve_compare import Sample, arrivals, chat, compare, engine_args, events, load_manifest, markdown, percentile, run_job, run_trace, summarize
-from serve_workload import Workloads
+from serve_workload import Job, Workloads
 
 
 def event(data):
@@ -73,18 +73,68 @@ class ServeCompareTest(unittest.TestCase):
     def test_launch_failure_keeps_the_planned_pool_in_report(self):
         engine = {"name": "llama.cpp", "model": "qwen35", "command": ["server", "{context_total}"],
                   "version": "b13171", "checkpoint": "q4", "context_pool_limit": 196608}
-        workloads = SimpleNamespace(jobs=lambda *_: [None])
+        workloads = SimpleNamespace(jobs=lambda *_: [Job([], [1])])
         with tempfile.TemporaryDirectory() as root, patch("serve_compare.launch", side_effect=RuntimeError("not ready")):
             args = SimpleNamespace(output=Path(root) / "report.json", tokenizer=Path(root),
                                    transformers_version="fixture", seed=1867, rate=1, requests=1,
                                    context=9216, agent_prefix=4096, workloads=["short"], concurrency=[64],
-                                   repeats=1, timeout=1)
+                                   repeats=1, timeout=1, resume=False)
             report = compare(args, [engine], workloads)
             self.assertEqual(report["runs"][0]["context_total"], 196608)
             self.assertEqual(report["runs"][0]["error"], "not ready")
             self.assertIn("196,608 tokens", markdown(report))
             with self.assertRaisesRegex(ValueError, "must fit one request"):
                 compare(args, [engine | {"context_pool_limit": 8192}], workloads)
+
+    def test_resume_restarts_only_the_interrupted_arm_and_checks_configuration(self):
+        engines = [{"name": name, "model": "qwen35", "command": ["server"],
+                    "version": "fixture", "checkpoint": "q4"} for name in ("one", "two")]
+        workloads = SimpleNamespace(jobs=lambda *_: [Job([{"role": "user", "content": "hello"}], [1])])
+        with tempfile.TemporaryDirectory() as root:
+            args = SimpleNamespace(output=Path(root) / "report.json", tokenizer=Path(root),
+                                   transformers_version="fixture", seed=1867, rate=1, requests=1,
+                                   context=1024, agent_prefix=4096, workloads=["short"], concurrency=[1],
+                                   repeats=2, timeout=1, resume=False)
+            with patch("serve_compare.launch", side_effect=[RuntimeError("recorded failure"), KeyboardInterrupt]):
+                with self.assertRaises(KeyboardInterrupt):
+                    compare(args, engines, workloads)
+
+            before = json.loads(args.output.read_text())
+            self.assertEqual(len(before["runs"]), 1)
+            args.resume = True
+            with patch("serve_compare.launch", side_effect=RuntimeError("next failure")) as launch:
+                after = compare(args, engines, workloads)
+            self.assertEqual([call.args[0]["name"] for call in launch.call_args_list], ["two", "two", "one"])
+            self.assertEqual(after["runs"][0], before["runs"][0])
+            self.assertIn("multiple sessions", markdown(after))
+            with patch("serve_compare.launch") as launch:
+                self.assertEqual(compare(args, engines, workloads), after)
+                launch.assert_not_called()
+            args.timeout = 5
+            with self.assertRaisesRegex(ValueError, "resume requires"):
+                compare(args, engines, workloads)
+            args.timeout = 1
+            changed = SimpleNamespace(jobs=lambda *_: [Job([{"role": "user", "content": "changed"}], [1])])
+            with self.assertRaisesRegex(ValueError, "resume requires"):
+                compare(args, engines, changed)
+
+    def test_initial_interruption_leaves_a_resumable_report(self):
+        engine = {"name": "local", "model": "qwen35", "command": ["server"],
+                  "version": "fixture", "checkpoint": "q4"}
+        workloads = SimpleNamespace(jobs=lambda *_: [Job([], [1])])
+        with tempfile.TemporaryDirectory() as root:
+            args = SimpleNamespace(output=Path(root) / "report.json", tokenizer=Path(root),
+                                   transformers_version="fixture", seed=1867, rate=1, requests=1,
+                                   context=1024, agent_prefix=4096, workloads=["short"], concurrency=[1],
+                                   repeats=1, timeout=1, resume=False)
+            with patch("serve_compare.launch", side_effect=KeyboardInterrupt):
+                with self.assertRaises(KeyboardInterrupt):
+                    compare(args, [engine], workloads)
+            self.assertEqual(json.loads(args.output.read_text())["runs"], [])
+            args.resume = True
+            with patch("serve_compare.launch", side_effect=RuntimeError("recorded failure")) as launch:
+                compare(args, [engine], workloads)
+            launch.assert_called_once()
 
     def test_mixed_samplers_send_per_job_options(self):
         workload = Workloads.__new__(Workloads)
