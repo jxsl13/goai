@@ -10,6 +10,7 @@ import (
 	"github.com/jxsl13/goai/tensor"
 )
 
+// Model holds the physical weights shared by all visits to the same layer.
 type Model struct {
 	Layout                                 Layout
 	Embedding, Output                      Projection
@@ -17,6 +18,7 @@ type Model struct {
 	Layers                                 []Layer
 }
 
+// Layer contains the tensors and optional loop controls of a physical layer.
 type Layer struct {
 	Q, K, V, Out, Gate, Relative, Sink Projection
 	KTaps, VTaps                       Projection
@@ -32,6 +34,7 @@ type Layer struct {
 	ExpertNames                        [5]string
 }
 
+// Control contains the low-rank projection and two output gates for a message.
 type Control struct{ Down, Gain, Forget Projection }
 
 // Projection retains the validated GGUF tensor name for zero-copy weight mapping.
@@ -74,6 +77,7 @@ func (weights inkling2GGUF) floats(name string, shape ...int) ([]float32, error)
 	return value.Storage().F32(), nil
 }
 
+// Load validates the weight layout. The returned projections borrow raw's data.
 func Load(raw *gguf.RawFileHandle) (*Model, error) {
 	layout, err := ParseLayout(raw.Metadata)
 	if err != nil {

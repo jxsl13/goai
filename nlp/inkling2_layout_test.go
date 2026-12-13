@@ -1,8 +1,8 @@
 package nlp
 
 import (
-	"github.com/jxsl13/goai/nlp/internal/inkling2"
-	"github.com/jxsl13/goai/nlp/internal/inkling2test"
+	"github.com/jxsl13/goai/internal/inkling2"
+	"github.com/jxsl13/goai/internal/inkling2test"
 	"testing"
 )
 

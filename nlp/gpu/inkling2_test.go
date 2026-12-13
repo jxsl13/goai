@@ -7,8 +7,8 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/jxsl13/goai/internal/inkling2test"
 	"github.com/jxsl13/goai/nlp"
-	"github.com/jxsl13/goai/nlp/internal/inkling2test"
 )
 
 type inklingLogitProbe struct{ last []float64 }

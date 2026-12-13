@@ -8,7 +8,7 @@ import (
 	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/internal/generation"
 	"github.com/jxsl13/goai/internal/half"
-	"github.com/jxsl13/goai/nlp/internal/inkling2"
+	"github.com/jxsl13/goai/internal/inkling2"
 	"github.com/jxsl13/goai/tensor"
 )
 

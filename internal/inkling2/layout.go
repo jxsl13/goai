@@ -1,3 +1,5 @@
+// Package inkling2 reads the shared GGUF layout and physical weights for
+// the CPU and device-resident decoders.
 package inkling2
 
 import (
@@ -5,8 +7,10 @@ import (
 	"math"
 )
 
+// Architecture is the GGUF identifier for the fixed-pass Inkling model.
 const Architecture = "inkling2_loop"
 
+// Layout contains the model geometry and its per-token layer visit order.
 type Layout struct {
 	Context, Dim, Layers, ResidualBlock, ConvTaps int
 	Vocab, PaddedVocab, Experts                   int
@@ -18,16 +22,19 @@ type Layout struct {
 	Visits                                        []Visit
 }
 
+// LayerLayout holds dimensions for one physical weight layer.
 type LayerLayout struct {
 	Heads, KVHeads, HeadDim, Hidden, TopK int
 	Window, RelativeRows                  int
 }
 
+// Visit pairs a physical layer with one independent KV and convolution slot.
 type Visit struct {
 	Layer, CacheSlot int
 	Pass             int // -1 outside the recurrent core
 }
 
+// ParseLayout validates GGUF metadata and enumerates the fixed loop passes.
 func ParseLayout(meta map[string]any) (Layout, error) {
 	var c Layout
 	if meta["general.architecture"] != Architecture {
