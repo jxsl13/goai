@@ -86,6 +86,8 @@ vulkan-spv:
 	glslc --target-env=vulkan1.1 backend/vulkan/shaders/mha_decode.comp -o backend/vulkan/shaders/mha_decode.spv
 	glslc backend/vulkan/shaders/qmatmul_q8.comp -o backend/vulkan/shaders/qmatmul_q8.spv
 	glslc backend/vulkan/shaders/qmatmul_q4_0.comp -o backend/vulkan/shaders/qmatmul_q4_0.spv
+	glslc backend/vulkan/shaders/qmatmul_nvfp4.comp -o backend/vulkan/shaders/qmatmul_nvfp4.spv
+	glslc -DNVFP4_COOPERATIVE backend/vulkan/shaders/qmatmul_nvfp4.comp -o backend/vulkan/shaders/qmatmul_nvfp4_coop.spv
 	glslc backend/vulkan/shaders/qmatmul_q4k.comp -o backend/vulkan/shaders/qmatmul_q4k.spv
 	glslc backend/vulkan/shaders/qmatmul_q6k.comp -o backend/vulkan/shaders/qmatmul_q6k.spv
 	glslc backend/vulkan/shaders/qmatmul_q5k.comp -o backend/vulkan/shaders/qmatmul_q5k.spv

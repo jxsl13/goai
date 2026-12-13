@@ -207,6 +207,8 @@ int mtl_qmatmul_tq2_0(const float* X, const unsigned char* W, float* O, int M, i
 // Native compact-quant matmuls over GGUF type-39 MXFP4 (17 bytes/32 values)
 // and type-41 Q1_0 (18 bytes/128 values).
 int mtl_qmatmul_mxfp4(const float* X, const unsigned char* W, float* O, int M, int K, int N);
+void mtl_set_nvfp4_source(const char *source, size_t length);
+int mtl_qmatmul_nvfp4(const float* X, const unsigned char* W, float* O, int M, int K, int N);
 int mtl_qmatmul_q1_0(const float* X, const unsigned char* W, float* O, int M, int K, int N);
 
 // mtl_iq1_grid_upload copies the shared exact 2048x8 ternary codebook into one

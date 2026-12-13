@@ -461,13 +461,14 @@ func (Backend) AvailableMemory() (bytes int64, ok bool) {
 
 // ggml quant type codes accelerated by the in-kernel quantized matmuls (§R94/§R100/§R99).
 const (
-	qtQ4_0 = 2
-	qtQ8_0 = 8
-	qtQ2_K = 10
-	qtQ3_K = 11
-	qtQ5_K = 13
-	qtQ4_K = 12
-	qtQ6_K = 14
+	qtQ4_0  = 2
+	qtQ8_0  = 8
+	qtQ2_K  = 10
+	qtQ3_K  = 11
+	qtQ5_K  = 13
+	qtQ4_K  = 12
+	qtQ6_K  = 14
+	qtNVFP4 = 40
 )
 
 // QMatMul implements backend.QuantMatMuler (§T142): it dispatches a quantized linear layer to
@@ -489,6 +490,8 @@ func (Backend) QMatMul(x *tensor.Tensor, weight []byte, quantType uint32, n, k i
 		return QMatMulQ5_K(x, weight, n, k)
 	case qtQ6_K:
 		return QMatMulQ6_K(x, weight, n, k)
+	case qtNVFP4:
+		return qMatMulNVFP4(x, weight, n, k)
 	default:
 		return nil, backend.ErrQuantUnsupported
 	}
@@ -505,6 +508,8 @@ func (Backend) QMatMul(x *tensor.Tensor, weight []byte, quantType uint32, n, k i
 // had not caught it, because they all drive the standalone entry point.
 func residentCoopSpirv(qt uint32) []byte {
 	switch qt {
+	case qtNVFP4:
+		return qmatmulNVFP4CoopSpirv
 	case qtQ4_0:
 		if q4_0CoopEnabled {
 			return qmatmulQ4_0CoopSpirv
@@ -539,6 +544,8 @@ func residentCoopSpirv(qt uint32) []byte {
 
 func residentSpirv(qt uint32) []byte {
 	switch qt {
+	case qtNVFP4:
+		return qmatmulNVFP4Spirv
 	case qtQ4_0:
 		return qmatmulQ4_0Spirv
 	case qtQ8_0:
@@ -575,6 +582,8 @@ func residentRowBytes(qt uint32, k int) (rowBytes, align int, ok bool) {
 		return (k / 256) * 176, 256, true
 	case qtQ6_K:
 		return (k / 256) * 210, 256, true
+	case qtNVFP4:
+		return (k / 64) * 36, 64, true
 	}
 	return 0, 0, false
 }
@@ -593,6 +602,9 @@ type ResidentQWeight struct {
 // UploadQuant implements backend.ResidentQuantMatMuler (§T156): uploads a quantized weight of any
 // resident-supported k-quant/Q8_0 type to a device buffer for reuse, else ErrQuantUnsupported.
 func (Backend) UploadQuant(weight []byte, quantType uint32, n, k int) (backend.ResidentWeight, error) {
+	if n < 1 || k < 1 || n > math.MaxInt32 || k > math.MaxInt32 || len(weight) > math.MaxInt32 {
+		return nil, fmt.Errorf("vulkan: invalid resident weight shape %dx%d or byte length", n, k)
+	}
 	spv := residentSpirv(quantType)
 	rowBytes, align, ok := residentRowBytes(quantType, k)
 	if spv == nil || !ok {
@@ -604,7 +616,7 @@ func (Backend) UploadQuant(weight []byte, quantType uint32, n, k int) (backend.R
 	if k <= 0 || k%align != 0 {
 		return nil, fmt.Errorf("vulkan: resident upload K=%d must be a positive multiple of %d", k, align)
 	}
-	if len(weight) != n*rowBytes {
+	if len(weight)%n != 0 || len(weight)/n != rowBytes {
 		return nil, fmt.Errorf("vulkan: resident upload weight %d bytes != %d", len(weight), n*rowBytes)
 	}
 	padded := weight // the shader reads W as a uint word array → pad to a 4-byte boundary
@@ -640,13 +652,17 @@ func (r *ResidentQWeight) QMatMul(x *tensor.Tensor) (*tensor.Tensor, error) {
 		return out, nil
 	}
 	spv := residentSpirv(r.qt)
+	var coop C.int
+	if r.qt == qtNVFP4 && m == 1 && r.n <= 65535 {
+		spv, coop = qmatmulNVFP4CoopSpirv, 1
+	}
 	xc := x.Contiguous()
 	rc := C.vk_qmatmul_resident(
 		(*C.uint32_t)(unsafe.Pointer(&spv[0])), C.int(len(spv)),
-		(*C.float)(&xc.Storage().F32()[0]),
+		(*C.float)(&xc.Storage().F32()[xc.Offset()]),
 		r.handle,
 		(*C.float)(&out.Storage().F32()[0]),
-		C.int(m), C.int(r.k), C.int(r.n), C.int(r.wBytes),
+		C.int(m), C.int(r.k), C.int(r.n), C.int(r.wBytes), coop,
 	)
 	if rc != 0 {
 		return nil, fmt.Errorf("vulkan: resident QMatMul failed (code %d)", int(rc))
@@ -1901,7 +1917,7 @@ func (r *Recorder) QMatMulResident(x *DeviceBuffer, w *ResidentQWeight, o *Devic
 	}
 	spv := residentSpirv(w.qt)
 	coop := false
-	if m == 1 {
+	if m == 1 && w.n <= 65535 {
 		if c := residentCoopSpirv(w.qt); len(c) > 0 {
 			spv, coop = c, true
 		}

@@ -19,3 +19,9 @@ The model's fused gate and up projections and its expert down projections use GG
 The CPU decoder loads `inkling2_loop` through `nlp.QuantModelFromGGUF`. A small GGUF fixture exercises the full three-pass graph with the checkpoint's 24 query heads, eight KV heads and 128-wide heads. Against llama.cpp b13171 on the M2 Pro, both decoders selected the same greedy token for each of six prefixes. The largest absolute difference across all 144 logprobs was 0.000134. The largest top-one difference was 0.000032. This comparison used two CPU threads with flash attention disabled in llama.cpp. GoAI's test also checks that changing one visit's convolution history changes logits and that sliding caches retain their configured window.
 
 The GGUF tokenizer uses GPT-4o pre-tokenization and whole-piece vocabulary lookup. GoAI and llama.cpp b13171 returned identical token IDs for eight probes using the pinned checkpoint vocabulary, including Go code, contractions, digit runs, emoji and multilingual text. `GOAI_TEST_INKLING2_GGUF=/path/to/model.gguf go test ./nlp -run '^TestInkling2'` checks fixed reference cases against that vocabulary.
+
+## GPU NVFP4 projections
+
+Metal and Vulkan read the original packed NVFP4 blocks in their projection kernels. Metal uses two SIMD groups per workgroup, with each lane unpacking the two E2M1 values stored in one byte. Vulkan uses a cooperative reduction for single-token decode and the portable compute path for wider batches. Tests cover direct dispatch, resident weights and decoder recording, plus a mapped projection on Metal.
+
+On the M2 Pro, the native Metal and MoltenVK projections matched all 4,608 CPU outputs from the first gate-up and down experts in layer zero of the pinned checkpoint. This check compares the raw matrix products before the model applies the per-expert multipliers and activation.

@@ -3853,6 +3853,32 @@ int mtl_qmatmul_mxfp4(const float* X, const unsigned char* W, float* O, int M, i
     return mtl_qmatmul_compact(X, W, O, M, K, N, 32, 17, cooperative, pipe);
 }
 
+static NSString *nvfp4Source;
+
+void mtl_set_nvfp4_source(const char *source, size_t length) {
+    nvfp4Source = [[NSString alloc] initWithBytes:source length:length encoding:NSUTF8StringEncoding];
+}
+
+static id<MTLComputePipelineState> nvfp4_pipeline(void) {
+    static dispatch_once_t init;
+    static id<MTLComputePipelineState> pipe;
+    dispatch_once(&init, ^{
+        NSError *err = nil;
+        id<MTLLibrary> lib = [gDevice newLibraryWithSource:nvfp4Source options:nil error:&err];
+        id<MTLFunction> fn = [lib newFunctionWithName:@"qmatmul_nvfp4"];
+        if (fn) pipe = [gDevice newComputePipelineStateWithFunction:fn error:&err];
+        if (!pipe) fprintf(stderr, "metal: NVFP4 shader unavailable: %s\n", err.localizedDescription.UTF8String ?: "missing kernel");
+    });
+    return pipe.threadExecutionWidth == 32 && pipe.maxTotalThreadsPerThreadgroup >= 64 ? pipe : nil;
+}
+
+int mtl_qmatmul_nvfp4(const float* X, const unsigned char* W, float* O, int M, int K, int N) {
+    if (ensure_init() != 0) return -1;
+    id<MTLComputePipelineState> pipe = nvfp4_pipeline();
+    if (!pipe) return -6;
+    return mtl_qmatmul_compact(X, W, O, M, K, N, 64, 36, 1, pipe);
+}
+
 // Shared exact-grid IQ3 family. The 256x4 IQ3_XXS and 512x4 IQ3_S codebooks are
 // reconstructed once through format/gguf and retained in immutable Metal buffers.
 // Both scalar controls and cooperative production kernels bind the matching grid
@@ -6492,6 +6518,7 @@ int mtl_qmatmul_resident(const float* X, void* wbuf, size_t weightOffset, float*
         case 34: if (ensure_qmatmul_tq() != 0) return -6; cooperative = M <= gCoopMaxM && tq1_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulTQ1Cooperative : gQMatMulTQ1; break;
         case 35: if (ensure_qmatmul_tq() != 0) return -6; cooperative = M <= gCoopMaxM && tq2_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulTQ2Cooperative : gQMatMulTQ2; break;
         case 39: if (ensure_qmatmul_mxfp4() != 0) return -6; cooperative = M <= gCoopMaxM && mxfp4_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulMXFP4Cooperative : gQMatMulMXFP4; break;
+        case 40: pipe = nvfp4_pipeline(); if (!pipe) return -6; cooperative = 1; coopRows = 2; break;
         case 41: if (ensure_qmatmul_q1() != 0) return -6; cooperative = M <= gCoopMaxM && q1_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulQ1Cooperative : gQMatMulQ1; break;
         default: return -7;
     }
@@ -8977,6 +9004,7 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
         case 34: if (ensure_qmatmul_tq() != 0) return -6; profileLabel = @"qmatmul.tq1_0"; cooperative = M <= gCoopMaxM && tq1_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulTQ1Cooperative : gQMatMulTQ1; break;
         case 35: if (ensure_qmatmul_tq() != 0) return -6; profileLabel = @"qmatmul.tq2_0"; cooperative = M <= gCoopMaxM && tq2_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulTQ2Cooperative : gQMatMulTQ2; break;
         case 39: if (ensure_qmatmul_mxfp4() != 0) return -6; profileLabel = @"qmatmul.mxfp4"; cooperative = M <= gCoopMaxM && mxfp4_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulMXFP4Cooperative : gQMatMulMXFP4; break;
+        case 40: pipe = nvfp4_pipeline(); if (!pipe) return -6; profileLabel = @"qmatmul.nvfp4"; cooperative = 1; coopRows = 2; break;
         case 41: if (ensure_qmatmul_q1() != 0) return -6; profileLabel = @"qmatmul.q1_0"; cooperative = M <= gCoopMaxM && q1_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulQ1Cooperative : gQMatMulQ1; break;
         default: return -7;
     }

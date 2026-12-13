@@ -268,7 +268,10 @@ void vk_recorder_free(void* rec);
 // (from vk_qweight_upload); `spv` selects the per-quant-type shader. Only X is uploaded per call.
 int vk_qmatmul_resident(const uint32_t* spv, int spvLen,
                         const float* X, void* wHandle, float* O,
-                        int M, int K, int N, int wBytes);
+                        int M, int K, int N, int wBytes, int cooperative);
+int vk_qmatmul_bytes(const uint32_t* spv, int spvLen,
+                    const float* X, const unsigned char* W, float* O,
+                    int M, int K, int N, int wBytes);
 
 // vk_mha_f32 runs fused multi-head attention (forward) with the SPIR-V module in
 // `spv`: Q[sq,dm], K[sk,dkv], V[sk,dkv] → O[sq,dm], dkv = kvHeads*dk, dk = dm/heads.

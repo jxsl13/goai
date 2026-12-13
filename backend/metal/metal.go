@@ -121,6 +121,7 @@ const (
 	qtTQ1_0   = 34
 	qtTQ2_0   = 35
 	qtMXFP4   = 39
+	qtNVFP4   = 40
 	qtQ1_0    = 41
 )
 
@@ -163,6 +164,8 @@ func (Backend) QMatMul(x *tensor.Tensor, weight []byte, quantType uint32, n, k i
 		return QMatMulQ5_K(x, weight, n, k)
 	case qtQ6_K:
 		return QMatMulQ6_K(x, weight, n, k)
+	case qtNVFP4:
+		return qMatMulCompact(x, weight, n, k, 64, 36, qtNVFP4, "NVFP4")
 	default:
 		return nil, backend.ErrQuantUnsupported
 	}
@@ -548,6 +551,9 @@ func qMatMulCompact(x *tensor.Tensor, weight []byte, n, k, blockElems, blockByte
 	if k <= 0 || k%blockElems != 0 {
 		return nil, fmt.Errorf("metal: QMatMul%s K=%d must be a positive multiple of %d", name, k, blockElems)
 	}
+	if n < 0 || n > math.MaxInt32 || k > math.MaxInt32 || x.Shape()[0] > math.MaxInt32 {
+		return nil, fmt.Errorf("metal: QMatMul%s invalid shape %dx%dx%d", name, x.Shape()[0], n, k)
+	}
 	blocks := k / blockElems
 	if len(weight) != n*blocks*blockBytes {
 		return nil, fmt.Errorf("metal: QMatMul%s weight %d bytes != %d (N·K/%d·%d)", name, len(weight), n*blocks*blockBytes, blockElems, blockBytes)
@@ -558,21 +564,17 @@ func qMatMulCompact(x *tensor.Tensor, weight []byte, n, k, blockElems, blockByte
 		return out, nil
 	}
 	xc := x.Contiguous()
+	xp, wp, op := (*C.float)(&xc.Storage().F32()[xc.Offset()]), (*C.uchar)(unsafe.Pointer(&weight[0])), (*C.float)(&out.Storage().F32()[0])
 	var rc C.int
-	if qt == qtQ1_0 {
-		rc = C.mtl_qmatmul_q1_0(
-			(*C.float)(&xc.Storage().F32()[0]),
-			(*C.uchar)(unsafe.Pointer(&weight[0])),
-			(*C.float)(&out.Storage().F32()[0]),
-			C.int(m), C.int(k), C.int(n),
-		)
-	} else {
-		rc = C.mtl_qmatmul_mxfp4(
-			(*C.float)(&xc.Storage().F32()[0]),
-			(*C.uchar)(unsafe.Pointer(&weight[0])),
-			(*C.float)(&out.Storage().F32()[0]),
-			C.int(m), C.int(k), C.int(n),
-		)
+	switch qt {
+	case qtQ1_0:
+		rc = C.mtl_qmatmul_q1_0(xp, wp, op, C.int(m), C.int(k), C.int(n))
+	case qtMXFP4:
+		rc = C.mtl_qmatmul_mxfp4(xp, wp, op, C.int(m), C.int(k), C.int(n))
+	case qtNVFP4:
+		rc = C.mtl_qmatmul_nvfp4(xp, wp, op, C.int(m), C.int(k), C.int(n))
+	default:
+		return nil, backend.ErrQuantUnsupported
 	}
 	if rc != 0 {
 		return nil, fmt.Errorf("metal: QMatMul%s failed (code %d)", name, int(rc))
@@ -889,6 +891,8 @@ func residentRowBytes(qt uint32, k int) (rowBytes, align int, ok bool) {
 		return (k / 256) * 66, 256, true
 	case qtMXFP4:
 		return (k / 32) * 17, 32, true
+	case qtNVFP4:
+		return (k / 64) * 36, 64, true
 	case qtQ1_0:
 		return (k / 128) * 18, 128, true
 	case qtF32:
@@ -928,7 +932,7 @@ func uploadResident(weight []byte, qt uint32, n, k int) (*ResidentQWeight, error
 // keeps the file mapping open through the last use and release of the weight.
 func (Backend) MapQuant(pages []byte, offset int, qt uint32, n, k int) (backend.ResidentWeight, error) {
 	switch qt {
-	case qtQ4_0, qtQ5_0, qtQ5_1, qtQ8_0, qtQ2_K, qtQ3_K, qtQ4_K, qtQ5_K, qtQ6_K:
+	case qtQ4_0, qtQ5_0, qtQ5_1, qtQ8_0, qtQ2_K, qtQ3_K, qtQ4_K, qtQ5_K, qtQ6_K, qtNVFP4:
 	default:
 		return nil, backend.ErrQuantUnsupported
 	}
