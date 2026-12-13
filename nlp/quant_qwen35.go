@@ -51,7 +51,7 @@ type QuantQwen35 struct {
 	Layers []*QuantQwen35Layer // decoder blocks
 	Norm   []float32           // final RMSNorm gain
 	Out    *nn.QuantLinear     // output head, [dim] -> [vocab]
-	mtp    *qwen35MTP
+	mtp    *Qwen35MTP
 	mtpErr error
 }
 
@@ -646,8 +646,8 @@ func (m *QuantQwen35) closeWeights(closeHead bool) error {
 		}
 	}
 	if draft := m.mtp; draft != nil {
-		note(draft.merge)
-		if err := draft.decoder.closeWeights(draft.decoder.Out != m.Out); err != nil && first == nil {
+		note(draft.Merge)
+		if err := draft.Decoder.closeWeights(draft.Decoder.Out != m.Out); err != nil && first == nil {
 			first = err
 		}
 	}

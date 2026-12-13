@@ -201,3 +201,29 @@ func encodeQwen35GGUF(w io.Writer, keyHeads, valueHeads int, packed, moe bool) e
 	}
 	return gguf.WriteQuantized(w, &gguf.File{Version: 3, Metadata: meta, Tensors: ts}, formats)
 }
+
+// AppendQwen35Draft attaches a single full-attention MTP fixture to a raw model.
+func AppendQwen35Draft(raw *gguf.RawFile, blocks, dim int) error {
+	arch := raw.Metadata["general.architecture"].(string)
+	raw.Metadata[arch+".block_count"] = uint32(blocks + 1)
+	raw.Metadata[arch+".nextn_predict_layers"] = uint32(1)
+	last := fmt.Sprintf("blk.%d.", blocks-1)
+	draft := fmt.Sprintf("blk.%d.", blocks)
+	for name, qt := range raw.Tensors {
+		if suffix, ok := strings.CutPrefix(name, last); ok {
+			raw.Tensors[draft+suffix] = qt
+		}
+	}
+	// The trailing block uses full attention even where the trunk pattern
+	// would put a recurrent mixer. Give its merge weight the on-disk rank and
+	// shape. Zero weights make the greedy draft select token zero.
+	shape := tensor.Shape{dim, 2 * dim}
+	merge, err := gguf.Quantize(tensor.Zeros(tensor.F32, shape), gguf.Q8_0)
+	if err != nil {
+		return err
+	}
+	raw.Tensors[draft+"nextn.eh_proj.weight"] = gguf.QuantTensor{Data: merge, Shape: shape, GGType: uint32(gguf.Q8_0)}
+	raw.Tensors[draft+"nextn.enorm.weight"] = raw.Tensors[last+"attn_norm.weight"]
+	raw.Tensors[draft+"nextn.hnorm.weight"] = raw.Tensors[last+"post_attention_norm.weight"]
+	return nil
+}

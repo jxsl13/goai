@@ -9,16 +9,23 @@ import (
 )
 
 // WithMTP enables one-token multi-token prediction in [QuantQwen35.Generate]
-// when the checkpoint contains a single embedded draft block. The ordinary
-// decoder verifies each prediction before the configured sampler can emit it.
-// Checkpoints without embedded draft weights use ordinary decoding.
+// and in the Qwen3.5 Metal decoder's greedy generation path when a checkpoint
+// contains a single embedded draft block. The target verifies each prediction
+// before emitting it. Checkpoints without embedded draft weights use ordinary decoding.
 func WithMTP() GenerateOption { return func(c *generation.Config) { c.MTP = true } }
 
-type qwen35MTP struct {
-	decoder                   QuantQwen35
-	merge                     *nn.QuantLinear
-	embeddingNorm, hiddenNorm []float32
+// Qwen35MTP holds the embedded prediction block and its input merge weights.
+// Decoder contains the full-attention block, embedding and output head.
+type Qwen35MTP struct {
+	Decoder       QuantQwen35     // one attention block with its embedding and output head
+	Merge         *nn.QuantLinear // projects concatenated embedding and residual to model width
+	EmbeddingNorm []float32       // gain for the next token's embedding
+	HiddenNorm    []float32       // gain for the previous token's target residual
 }
+
+// MTP returns the checkpoint's draft weights for use by a device decoder.
+// The weights share the checkpoint lifetime of m.
+func (m *QuantQwen35) MTP() (*Qwen35MTP, error) { return m.mtp, m.mtpErr }
 
 type qwen35DraftState struct {
 	decode *Qwen35DecodeState
@@ -28,9 +35,9 @@ type qwen35DraftState struct {
 }
 
 // advance pairs each token embedding with the preceding target residual.
-func (m *qwen35MTP) advance(ctx *backend.Context, st *qwen35DraftState, tokens []int, targetRows []float32, wantLogits bool) ([]float32, error) {
-	c := m.decoder.Config
-	embeddings, err := m.decoder.embedRows(st.decode, tokens)
+func (m *Qwen35MTP) advance(ctx *backend.Context, st *qwen35DraftState, tokens []int, targetRows []float32, wantLogits bool) ([]float32, error) {
+	c := m.Decoder.Config
+	embeddings, err := m.Decoder.embedRows(st.decode, tokens)
 	if err != nil {
 		return nil, err
 	}
@@ -38,28 +45,28 @@ func (m *qwen35MTP) advance(ctx *backend.Context, st *qwen35DraftState, tokens [
 	for i := range tokens {
 		j := i * c.Dim
 		e, h := pairs[2*j:2*j+c.Dim], pairs[2*j+c.Dim:2*(j+c.Dim)]
-		rmsNormInto(e, embeddings[j:j+c.Dim], m.embeddingNorm, c.Eps)
-		rmsNormInto(h, st.prev, m.hiddenNorm, c.Eps)
+		rmsNormInto(e, embeddings[j:j+c.Dim], m.EmbeddingNorm, c.Eps)
+		rmsNormInto(h, st.prev, m.HiddenNorm, c.Eps)
 		if len(targetRows) != 0 {
 			copy(st.prev, targetRows[j:j+c.Dim])
 		}
 	}
-	x, err := qwen35Project(ctx, &st.merge, m.merge, tensor.WrapFloat32(tensor.Shape{len(tokens), 2 * c.Dim}, pairs))
+	x, err := qwen35Project(ctx, &st.merge, m.Merge, tensor.WrapFloat32(tensor.Shape{len(tokens), 2 * c.Dim}, pairs))
 	if err != nil {
 		return nil, err
 	}
-	if err := m.decoder.forwardRows(ctx, st.decode, x, !wantLogits, nil); err != nil {
+	if err := m.Decoder.forwardRows(ctx, st.decode, x, !wantLogits, nil); err != nil {
 		return nil, err
 	}
 	if !wantLogits {
 		return nil, nil
 	}
-	return m.decoder.projectLogits(ctx, st.decode, x[len(x)-c.Dim:])
+	return m.Decoder.projectLogits(ctx, st.decode, x[len(x)-c.Dim:])
 }
 
 func (m *QuantQwen35) generateMTP(ctx *backend.Context, prompt []int, maxNew int, sampler TokenSampler, cfg generation.Config) ([]int, error) {
 	st, checkpoint := m.NewDecodeState(), m.NewDecodeState()
-	draft := qwen35DraftState{decode: m.mtp.decoder.NewDecodeState(), prev: make([]float32, m.Config.Dim)}
+	draft := qwen35DraftState{decode: m.mtp.Decoder.NewDecodeState(), prev: make([]float32, m.Config.Dim)}
 	dim, vocab := m.Config.Dim, m.Config.Vocab
 	out := append([]int(nil), prompt...)
 	var last []float32

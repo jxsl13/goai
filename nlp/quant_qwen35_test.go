@@ -1,16 +1,13 @@
 package nlp_test
 
 import (
-	"fmt"
 	"math"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/internal/testutil"
 	"github.com/jxsl13/goai/nlp"
-	"github.com/jxsl13/goai/tensor"
 )
 
 func TestQuantQwen38PackedProjections(t *testing.T) {
@@ -125,7 +122,9 @@ func TestQuantQwen35TrunkWithDraftBlock(t *testing.T) {
 	}
 	defer trunk.Close()
 	blocks := trunk.Config.Layers
-	appendQwen35Draft(t, raw, blocks, trunk.Config.Dim)
+	if err := testutil.AppendQwen35Draft(raw.RawFile, blocks, trunk.Config.Dim); err != nil {
+		t.Fatal(err)
+	}
 
 	withDraft, err := nlp.QuantQwen35FromGGUF(raw.Metadata, raw.Tensors)
 	if err != nil {
@@ -150,31 +149,6 @@ func TestQuantQwen35TrunkWithDraftBlock(t *testing.T) {
 			t.Fatalf("draft changed the trunk logits at token %d", token)
 		}
 	}
-}
-
-func appendQwen35Draft(t *testing.T, raw *gguf.RawFileHandle, blocks, dim int) {
-	t.Helper()
-	arch := raw.Metadata["general.architecture"].(string)
-	raw.Metadata[arch+".block_count"] = uint32(blocks + 1)
-	raw.Metadata[arch+".nextn_predict_layers"] = uint32(1)
-	last := fmt.Sprintf("blk.%d.", blocks-1)
-	draft := fmt.Sprintf("blk.%d.", blocks)
-	for name, qt := range raw.Tensors {
-		if suffix, ok := strings.CutPrefix(name, last); ok {
-			raw.Tensors[draft+suffix] = qt
-		}
-	}
-	// The trailing block uses full attention even where the trunk pattern
-	// would put a recurrent mixer. Give its merge weight the on-disk rank and
-	// shape. Zero weights make the greedy draft select token zero.
-	shape := tensor.Shape{dim, 2 * dim}
-	merge, err := gguf.Quantize(tensor.Zeros(tensor.F32, shape), gguf.Q8_0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw.Tensors[draft+"nextn.eh_proj.weight"] = gguf.QuantTensor{Data: merge, Shape: shape, GGType: uint32(gguf.Q8_0)}
-	raw.Tensors[draft+"nextn.enorm.weight"] = raw.Tensors[last+"attn_norm.weight"]
-	raw.Tensors[draft+"nextn.hnorm.weight"] = raw.Tensors[last+"post_attention_norm.weight"]
 }
 
 type qwen35ScriptedSampler struct {
@@ -204,7 +178,9 @@ func TestQuantQwen35MTPVerification(t *testing.T) {
 func checkQwen35MTPVerification(t *testing.T, raw *gguf.RawFileHandle, dim int) {
 	t.Helper()
 	f := testutil.Qwen35Fixture
-	appendQwen35Draft(t, raw, f.Layers, dim)
+	if err := testutil.AppendQwen35Draft(raw.RawFile, f.Layers, dim); err != nil {
+		t.Fatal(err)
+	}
 	m, err := nlp.QuantQwen35FromGGUF(raw.Metadata, raw.Tensors)
 	if err != nil {
 		t.Fatal(err)

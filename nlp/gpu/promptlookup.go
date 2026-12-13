@@ -104,11 +104,6 @@ func promptLookupGenerate(target Stepper, prompt []int, maxNew, maxNgram, draftL
 		if k < 1 {
 			break
 		}
-		// A short even Qwen window is evaluated sequentially to preserve
-		// its convolution history. It cannot amortize a speculative pass.
-		if gate != nil && k > 1 && rollback.decoder.sequentialPrefill(k) {
-			k = 1
-		}
 		window := append([]int{lastTok}, guesses[:k-1]...)
 		for _, g := range window[1:] {
 			if g < 0 || g >= v {
