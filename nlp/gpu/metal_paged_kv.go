@@ -1,6 +1,8 @@
 package gpu
 
 import (
+	"container/list"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"math"
@@ -39,6 +41,12 @@ type metalPagedKV struct {
 	pages     [][]uint32
 	refs      []int32
 	free      []uint32
+	pageCache []*metalCachedPage
+	byHash    map[metalKVHash]*metalCachedPage
+	idle      list.List
+	states    list.List
+	rootHash  metalKVHash
+	matched   []uint32
 	slabs     [][]buffer
 	table     buffer
 	tableHost []float32
@@ -63,7 +71,10 @@ func newMetalPagedKV(d *Decoder, slots int, budget int64) (*metalPagedKV, error)
 		maxPages: int(budget / pageBytes), stride: metalKVPages(d.maxLen),
 		pages: make([][]uint32, slots), slabs: make([][]buffer, len(d.blocks)),
 		ends: make([]int, slots), alloc: dev.NewDecodeF16KVBuffer,
+		byHash: make(map[metalKVHash]*metalCachedPage),
 	}
+	// Each decoder owns one immutable model, adapter and modality namespace.
+	rand.Read(p.rootHash[:])
 	p.tableHost = make([]float32, slots*p.stride)
 	p.table, err = d.ops.scratchBuffer(len(p.tableHost))
 	if err != nil {
@@ -84,6 +95,7 @@ func metalKVPages(tokens int) int { return (tokens + metalKVPageTokens - 1) / me
 func (p *metalPagedKV) addPages(n int) {
 	start := len(p.refs)
 	p.refs = append(p.refs, make([]int32, n)...)
+	p.pageCache = append(p.pageCache, make([]*metalCachedPage, n)...)
 	for i := n - 1; i >= 0; i-- {
 		p.free = append(p.free, uint32(start+i))
 	}
@@ -124,13 +136,21 @@ func (p *metalPagedKV) trim(slot, keep int) {
 	for _, id := range p.pages[slot][keep:] {
 		p.refs[id]--
 		if p.refs[id] == 0 {
-			p.free = append(p.free, id)
+			if entry := p.pageCache[id]; entry != nil {
+				entry.idle = p.idle.PushBack(entry)
+			} else {
+				p.free = append(p.free, id)
+			}
 		}
 	}
 	p.pages[slot] = p.pages[slot][:keep]
 }
 
 func (p *metalPagedKV) appendPage(slot int, id uint32) {
+	if entry := p.pageCache[id]; entry != nil && entry.idle != nil {
+		p.idle.Remove(entry.idle)
+		entry.idle = nil
+	}
 	p.tableHost[slot*p.stride+len(p.pages[slot])] = math.Float32frombits(id)
 	p.pages[slot] = append(p.pages[slot], id)
 	p.refs[id]++
@@ -169,7 +189,7 @@ func (b *batchedMetalDecoder) reservePaged(rows int) error {
 	for i, seq := range b.active[:rows] {
 		need += max(0, metalKVPages(p.ends[i])-len(p.pages[seq.slot]))
 	}
-	for need > len(p.free)+p.maxPages-len(p.refs) {
+	for need > len(p.free)+p.idle.Len()+p.maxPages-len(p.refs) {
 		oldest := -1
 		for i, seq := range b.slots {
 			if seq == nil && len(p.pages[i]) > 0 && (oldest < 0 || b.prefixes[i].used < b.prefixes[oldest].used) {
@@ -182,17 +202,14 @@ func (b *batchedMetalDecoder) reservePaged(rows int) error {
 		p.trim(oldest, 0)
 		b.dropSlotPrefix(oldest)
 	}
-	for len(p.free) < need {
+	for len(p.free) < need && len(p.refs) < p.maxPages {
 		if err := p.grow(b.model); err != nil {
 			return err
 		}
 	}
 	for i, seq := range b.active[:rows] {
 		for end := metalKVPages(p.ends[i]); len(p.pages[seq.slot]) < end; {
-			last := len(p.free) - 1
-			id := p.free[last]
-			p.free = p.free[:last]
-			p.appendPage(seq.slot, id)
+			p.appendPage(seq.slot, b.takePagedPage())
 		}
 	}
 	return nil

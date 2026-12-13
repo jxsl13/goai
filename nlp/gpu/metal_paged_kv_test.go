@@ -308,3 +308,112 @@ func TestMetalPagedSchedulerRecoversFromPoolPressure(t *testing.T) {
 			len(pool.refs), scheduler.Metrics().PrefillTokens)
 	}
 }
+
+func TestMetalPagedPrefixRestoresAcrossLiveSlots(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires Metal tier-2 argument buffers")
+	}
+	for _, arch := range []string{"llama", "qwen35"} {
+		t.Run(arch, func(t *testing.T) {
+			prefixLen := 64
+			if arch == "qwen35" {
+				prefixLen = qwenPromptCheckpointTokens
+			}
+			ctxSize := prefixLen + 64
+			raw := batchPrefixFixture(t, arch, ctxSize)
+			decoder, err := NewBatchedQuantMetalFromGGUF(raw, 3, ctxSize, WithMetalKVPoolBytes(32<<20))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer decoder.Close()
+			b := decoder.(*batchedMetalDecoder)
+			input := make([]int, prefixLen+1)
+			prefix := make([]int32, prefixLen)
+			for i := range prefix {
+				input[i] = 5 + i*11%31
+				prefix[i] = int32(input[i])
+			}
+			input[prefixLen] = 23
+			source := b.NewSequenceForPrompt(input).(*metalBatchSequence)
+			cold := b.NewSequence()
+			for _, seq := range []gpudecode.BatchSequence{source, cold} {
+				if _, err := b.Prefill([]gpudecode.BatchSequence{seq}, [][]int32{prefix}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if arch == "qwen35" {
+				source.rememberBlockPrefix(input[:prefixLen])
+			} else {
+				source.RememberPrompt(input[:prefixLen])
+			}
+			pages := slices.Clone(b.paged.pages[source.slot])
+			read := func(seq gpudecode.BatchSequence) []float32 {
+				t.Helper()
+				logits, err := b.Logits([]gpudecode.BatchSequence{seq}, []int32{23})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer logits.Free()
+				data := make([]float32, logits.Cols())
+				if err := logits.DownloadF32(data); err != nil {
+					t.Fatal(err)
+				}
+				return data
+			}
+			restore := func() *metalBatchSequence {
+				t.Helper()
+				seq := b.NewSequenceForPrompt(input).(*metalBatchSequence)
+				if seq.slot == source.slot || seq.Len() != prefixLen || !slices.Equal(b.paged.pages[seq.slot], pages) {
+					t.Fatal("new request did not attach the cached physical pages")
+				}
+				return seq
+			}
+			want := read(cold)
+			warm := restore()
+			if !slices.Equal(read(warm), want) {
+				t.Fatal("hash-restored logits differ from the cold run with matching chunk geometry")
+			}
+			warm.Release()
+			source.Release()
+			cold.Release()
+			for _, page := range pages {
+				if b.paged.refs[page] != 0 {
+					t.Fatalf("cached page %d still has a live reference", page)
+				}
+			}
+			b.NewSequence()
+			b.NewSequence()
+			warm = restore()
+			if !slices.Equal(read(warm), want) {
+				t.Fatal("restoring unreferenced pages changed logits")
+			}
+			warm.Release()
+			if arch == "qwen35" {
+				entry := b.paged.byHash[source.cachedHash]
+				if entry == nil || entry.state.b == nil {
+					t.Fatal("the recurrent state was not indexed at the prompt boundary")
+				}
+				data := make([]float32, entry.state.n)
+				if err := entry.state.b.DownloadF32(data); err != nil {
+					t.Fatal(err)
+				}
+				state, window := b.model.qwen35.checkpointSizes()
+				for i := state; i < state+window; i++ {
+					data[i] = 0.5
+				}
+				if err := entry.state.b.UploadF32(data); err != nil {
+					t.Fatal(err)
+				}
+				warm = restore()
+			} else {
+				warm = restore()
+				start := warm.slot * b.paged.stride
+				b.paged.tableHost[start] = b.paged.tableHost[start+1]
+				b.paged.dirty = true
+			}
+			if slices.Equal(read(warm), want) {
+				t.Fatal("an incorrect prefix component did not change logits")
+			}
+		})
+	}
+}

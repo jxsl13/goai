@@ -445,8 +445,8 @@ func (b *batchIteration) advancePrefill(rows int) {
 		b.metrics.PrefillTokens += uint64(n)
 		r.pos += n
 		if b.prefixCheckpoints && !r.mtp && r.pos%qwenPromptCheckpointTokens == 0 && r.pos+1 < len(r.history) {
-			if seq, ok := r.seq.(interface{ rememberBlockPrefix() }); ok {
-				seq.rememberBlockPrefix()
+			if seq, ok := r.seq.(interface{ rememberBlockPrefix([]int) }); ok {
+				seq.rememberBlockPrefix(r.history[:r.pos])
 			}
 		}
 	}
