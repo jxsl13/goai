@@ -141,6 +141,7 @@ func loadServeModel(raw *gguf.RawFileHandle, modelPath string, cfg settings) (mo
 		if openErr != nil {
 			return model, nil, openErr
 		}
+		model.Generation = cfg.generation
 		model.Context, model.Engine, model.Metrics = engine.context, engine, engine.scheduler.Metrics
 		release = engine.scheduler.Close
 	}
