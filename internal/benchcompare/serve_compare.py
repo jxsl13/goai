@@ -273,6 +273,18 @@ def stop_process(proc):
         proc.wait()
 
 
+def total_context(engine, concurrency, context_size):
+    requested = context_size * concurrency
+    return min(requested, engine.get("context_pool_limit", requested))
+
+
+def engine_args(engine, host, port, concurrency, context_size):
+    url = f"http://{host}:{port}"
+    capacity = total_context(engine, concurrency, context_size)
+    return [arg.format(host=host, port=port, url=url, concurrency=concurrency,
+                       context=context_size, context_total=capacity) for arg in engine["command"]]
+
+
 @contextmanager
 def launch(engine, concurrency, context_size, log, timeout):
     host = "127.0.0.1"
@@ -280,9 +292,7 @@ def launch(engine, concurrency, context_size, log, timeout):
         sock.bind((host, 0))
         port = sock.getsockname()[1]
     url = f"http://{host}:{port}"
-    args = [arg.format(host=host, port=port, url=url, concurrency=concurrency,
-                       context=context_size, context_total=context_size * concurrency)
-            for arg in engine["command"]]
+    args = engine_args(engine, host, port, concurrency, context_size)
     with log.open("w") as out:
         proc = subprocess.Popen(args, stdout=out, stderr=subprocess.STDOUT, start_new_session=True,
                                 env=os.environ | engine.get("env", {}))
@@ -309,6 +319,9 @@ def host_info():
             "memory_bytes": int(memory) if memory.isdecimal() else None}
 
 def compare(args, engines, workloads):
+    for engine in engines:
+        if total_context(engine, 1, args.context) < args.context:
+            raise ValueError(f"{engine['name']} context_pool_limit must fit one request of {args.context} tokens")
     report = {
         "machine": platform.platform(), "host": host_info(),
         "engines": engines, "python": platform.python_version(),
@@ -336,8 +349,11 @@ def compare(args, engines, workloads):
                     log = args.output.parent / f"{args.output.stem}-{name}.log"
                     run = {"engine": engine["name"], "workload": workload,
                            "concurrency": concurrency, "repeat": repeat + 1, "log": log.name}
+                    if any("{context_total}" in arg for arg in engine["command"]):
+                        run["context_total"] = total_context(engine, concurrency, args.context)
                     try:
                         with launch(engine, concurrency, args.context, log, args.timeout) as (url, rss, argv):
+                            run["command"] = argv
                             warm = [{"role": "user", "content": "Say hello."}]
                             sample, _ = chat(url, engine["model"], warm, 8, False,
                                              engine.get("request_options", {}), args.timeout, time.monotonic())
@@ -346,7 +362,7 @@ def compare(args, engines, workloads):
                             samples, elapsed, peak = run_trace(url, engine, jobs, traces[workload],
                                                          concurrency, args.timeout)
                             run.update(summary=summarize(samples, elapsed), samples=[asdict(s) for s in samples],
-                                       elapsed=elapsed, peak_workers=peak, peak_rss_mib=rss.peak / 1024, command=argv)
+                                       elapsed=elapsed, peak_workers=peak, peak_rss_mib=rss.peak / 1024)
                     except (OSError, RuntimeError) as exc:
                         run["error"] = str(exc)
                     report["runs"].append(run)
@@ -376,7 +392,9 @@ def markdown(report):
     if host.get("cpu"):
         lines.insert(4, f"CPU: {host['cpu']}; memory: {host.get('memory_bytes') or 'unknown'} bytes.")
     for engine in report["engines"]:
-        lines.append(f"- {engine['name']} {engine['version']} with `{engine['checkpoint']}`.")
+        ceiling = engine.get("context_pool_limit")
+        pool = f" Shared context pool ceiling {ceiling:,} tokens." if ceiling is not None else ""
+        lines.append(f"- {engine['name']} {engine['version']} with `{engine['checkpoint']}`.{pool}")
     lines.extend(["", "| Workload | Concurrency cap | Peak workers | Engine | Success | Requests/s | Output tok/s | Input tok | TTFT p50/p99 ms | ITL p50/p99 ms | TPOT p50/p99 ms | E2E p99 ms | Peak RSS MiB |",
                   "| --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"])
     groups = {}
@@ -417,6 +435,12 @@ def load_manifest(path):
             raise ValueError("engine names must be safe filename components")
         if not isinstance(e["command"], list) or not all(isinstance(arg, str) for arg in e["command"]):
             raise ValueError("engine commands must contain argv strings")
+        if "context_pool_limit" in e:
+            ceiling = e["context_pool_limit"]
+            if type(ceiling) is not int or ceiling <= 0:
+                raise ValueError("context_pool_limit must be a positive integer token count")
+            if not any("{context_total}" in arg for arg in e["command"]):
+                raise ValueError("context_pool_limit requires {context_total} in the engine command")
     if len({e["name"] for e in engines}) != len(engines):
         raise ValueError("engine names must be unique")
     return engines

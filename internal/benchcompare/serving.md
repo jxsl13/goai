@@ -12,10 +12,16 @@ and keep their exact revisions or hashes in the manifest. GoAI and llama.cpp can
 share one GGUF. vllm-metal uses the corresponding MLX-format checkpoint. The two
 formats can use different quantization layouts and produce different text.
 
-Copy `serve_engines.example.json` and update the executable and model paths. The
+Copy `serve_engines.example.json` and update the build versions, executable paths and model paths. The
 example matches Qwen3.5-9B on Apple Silicon. Each command is an argument array
 with placeholders for `{host}`, `{port}`, `{concurrency}`, and `{context}`. A
 server that uses one context pool for all sequences can use `{context_total}`.
+By default it expands to context multiplied by concurrency. Set the engine's
+`context_pool_limit` to cap that value without changing `{context}`. Report JSON
+records the resulting shared pool for each case, including a failed startup.
+The Qwen3.5-9B example gives GoAI and vllm-metal 6 GiB KV budgets and caps
+llama.cpp's unified pool at 196,608 tokens (about 6 GiB of F16 attention KV).
+The llama.cpp command still caps each slot with `--kv-unified-per-slot {context}`.
 Workload-independent request options can be set per engine, for example to
 disable reasoning in the chat template. The example binds vllm-metal’s local
 Gloo process group to `lo0` so startup does not depend on resolving the Mac’s
