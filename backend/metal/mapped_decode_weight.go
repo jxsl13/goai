@@ -41,7 +41,8 @@ func (Backend) MapDecodeWeight(model *gguf.RawFileHandle, name string) (gpudecod
 	}
 	w := model.Tensors[name]
 	switch w.GGType {
-	case qtF32, qtF16, qtBF16, qtQ4_K, qtQ5_K, qtQ6_K, qtQ5_0, qtQ5_1, qtQ8_0:
+	case qtF32, qtF16, qtBF16, qtQ4_K, qtQ5_K, qtQ6_K, qtQ5_0, qtQ5_1, qtQ8_0,
+		qtIQ1_S, qtIQ1_M, qtIQ2_XXS, qtIQ2_XS, qtIQ2_S, qtIQ3_XXS, qtIQ3_S:
 	default:
 		return nil, backend.ErrQuantUnsupported
 	}
@@ -52,6 +53,9 @@ func (Backend) MapDecodeWeight(model *gguf.RawFileHandle, name string) (gpudecod
 	pages, offset, ok := model.MappedTensorPages(name)
 	if !ok || offset%16 != 0 {
 		return nil, backend.ErrQuantUnsupported
+	}
+	if err := ensureIQGrid(w.GGType); err != nil {
+		return nil, err
 	}
 	handle := C.mtl_map_weight_pages(unsafe.Pointer(&pages[0]), C.size_t(len(pages)))
 	if handle == nil {
