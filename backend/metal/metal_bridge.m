@@ -8545,6 +8545,9 @@ static bool recorder_dense_prefill(void *rec, void *x, void *weights, size_t off
 
 static bool encode_quant_row_major(void *rec, void *x, void *weights, size_t offset,
                                           void *out, int m, int k, int n, uint16_t type, bool retain) {
+    // The mixed-type MPS product can return non-finite values on an incomplete
+    // 64-row tile on M2. Use the transposed expansion for ragged prompt rows.
+    if (m % 64 != 0) return false;
     if (!m2PrefillSource || m < (retain && wcache_limit() ? 64 : 96) || n < 512 || !dense_prefill_eligible(m, k, n, 1) || k % 256 || !expert_pipelines()) return false;
     unsigned q6 = type == 14;
     static dispatch_once_t init[2];
