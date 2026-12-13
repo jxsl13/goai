@@ -18,6 +18,19 @@ The table separates failure counts from timing summaries. Rates and latency perc
 | llama.cpp | 4 | 8/8 | 50.7 | 1030.2 / 1451.3 | 97.9 | 76.1 | 19952.3 | 7198.5 |
 | vllm-metal | 4 | 8/8 | 59.9 | 1350.0 / 1855.7 | 70.6 | 62.0 | 17093.2 | 22776.2 |
 
-Both llama.cpp and vllm-metal reported Metal command-buffer out-of-memory errors in the second concurrency-one round. Each completed all requests in the first round and in both concurrency-four rounds. A separate run with a smaller vllm-metal cache budget is pending.
+Both llama.cpp and vllm-metal reported Metal command-buffer out-of-memory errors in the second concurrency-one round. Each completed all requests in the first round and in both concurrency-four rounds.
 
 See the [harness instructions](../internal/benchcompare/serving.md) and [engine manifest](../internal/benchcompare/serve_engines.example.json). To reproduce this pilot, use `--workloads short --concurrency 1 4 --requests 4 --repeats 2 --context 9216`. The higher-concurrency and multi-workload sweep remains tracked in [#1867](https://github.com/jxsl13/goai/issues/1867).
+
+## Capped-cache follow-up
+
+In a follow-up session, vllm-metal used `--language-model-only --kv-cache-memory-bytes 2147483648`. GoAI used commit 18be7c036. The other binary versions and both model files stayed the same. Each round used three jobs per engine and concurrency cap, so the cap-four rounds reached three active workers. Use `--workloads short --concurrency 1 4 --requests 3 --repeats 2 --context 9216` with the adjusted vllm-metal command. Throughput reflects this session and its three-request load.
+
+| Engine | Concurrency cap | Success | Output tok/s | TTFT p50 / p99 ms | ITL p99 ms | TPOT p99 ms | E2E p99 ms | Peak RSS MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| goai | 1 | 6/6 | 15.0 | 17937.6 / 34283.8 | 82.3 | 65.0 | 50801.4 | 660.1 |
+| llama.cpp | 1 | 6/6 | 13.4 | 19558.0 / 38284.6 | 100.6 | 72.8 | 56242.8 | 6317.1 |
+| vllm-metal | 1 | 6/6 | 13.7 | 20436.6 / 41034.5 | 175.8 | 81.3 | 55314.2 | 9740.3 |
+| llama.cpp | 4 | 6/6 | 29.9 | 783.2 / 1038.7 | 215.1 | 98.6 | 25679.9 | 7225.2 |
+| vllm-metal | 4 | 6/6 | 41.1 | 1402.0 / 1737.7 | 89.8 | 72.9 | 20003.9 | 9719.3 |
+| goai | 4 | 6/6 | 21.9 | 15430.2 / 15940.9 | 177.8 | 117.2 | 36538.6 | 1547.5 |
