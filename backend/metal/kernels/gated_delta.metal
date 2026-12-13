@@ -11,15 +11,18 @@ struct DeltaPreparation {
     uint keyHeads, valueHeads, taps, qkvStride;
 };
 
+constant bool independentRows [[function_constant(1)]];
+
 // Each SIMD group prepares one head. All token rows read the same
 // immutable prefix, so speculative pairs can be prepared in parallel.
 kernel void gated_delta_prepare128(
     device const float4 *qkv [[buffer(0)]], device const float *betaAlpha [[buffer(1)]],
-    device const float4 *filters [[buffer(2)]], device const float4 *history [[buffer(3)]],
+    device const float4 *filters [[buffer(2)]], device float4 *history [[buffer(3)]],
     device const float *timeBias [[buffer(4)]], device const float *rate [[buffer(5)]],
     device float4 *q [[buffer(6)]], device float4 *k [[buffer(7)]], device float4 *v [[buffer(8)]],
     device float *decay [[buffer(9)]], device float *beta [[buffer(10)]],
     constant DeltaPreparation &shape [[buffer(11)]],
+    constant uint2 *states [[buffer(12), function_constant(independentRows)]],
     uint2 group [[threadgroup_position_in_grid]], ushort lane [[thread_index_in_simdgroup]]) {
     const uint head = group.x, token = group.y;
     const uint qkHeads = 2 * shape.keyHeads, dataHeads = qkHeads + shape.valueHeads;
@@ -39,11 +42,28 @@ kernel void gated_delta_prepare128(
 
     const uint rowWidth = dataHeads * 32, part = head * 32 + lane;
     float4 value = 0.0f;
-    for (uint tap = 0; tap < shape.taps; tap++) {
-        const int row = int(token) + int(tap) + 1 - int(shape.taps);
-        const float4 x = row >= 0 ? qkv[uint(row) * (shape.qkvStride / 4) + part]
-                                  : history[uint(row + int(shape.taps) - 1) * rowWidth + part];
-        value = fma(x, filters[tap * rowWidth + part], value);
+    if (independentRows) {
+        uint2 state = states[token];
+        uint historyBase = state.x * (shape.taps - 1) * rowWidth + part;
+        float4 current = qkv[token * (shape.qkvStride / 4) + part];
+        for (uint tap = 0; tap + 1 < shape.taps; ++tap) {
+            float4 prior = state.y == 0 ? float4(0.f) : history[historyBase + tap * rowWidth];
+            value = fma(prior, filters[tap * rowWidth + part], value);
+        }
+        value = fma(current, filters[(shape.taps - 1) * rowWidth + part], value);
+        // All reads and writes for this channel belong to the same lane.
+        for (uint tap = 0; tap + 2 < shape.taps; ++tap)
+            history[historyBase + tap * rowWidth] =
+                state.y == 0 ? float4(0.f) : history[historyBase + (tap + 1) * rowWidth];
+        if (shape.taps > 1)
+            history[historyBase + (shape.taps - 2) * rowWidth] = current;
+    } else {
+        for (uint tap = 0; tap < shape.taps; tap++) {
+            const int row = int(token) + int(tap) + 1 - int(shape.taps);
+            const float4 x = row >= 0 ? qkv[uint(row) * (shape.qkvStride / 4) + part]
+                                      : history[uint(row + int(shape.taps) - 1) * rowWidth + part];
+            value = fma(x, filters[tap * rowWidth + part], value);
+        }
     }
     value /= 1.0f + exp(-value);
     if (head < qkHeads) {
@@ -108,15 +128,20 @@ kernel void gated_delta128(device const float4 *query [[buffer(0)]],
                            constant DeltaShape &shape [[buffer(7)]],
                            device float4 *next [[buffer(8)]],
                            device float4 *first [[buffer(9)]],
-                           uint tid [[thread_position_in_grid]]) {
-    const uint row = tid / 4, lane = tid % 4;
+                           constant uint2 *states [[buffer(10), function_constant(independentRows)]],
+                           uint2 gid [[thread_position_in_grid]]) {
+    const uint row = gid.x / 4, lane = gid.x % 4;
     const uint head = row / 128, feature = row % 128;
     const uint keyHead = head % shape.keyHeads;
+    const uint2 slot = independentRows ? states[gid.y] : uint2(0, 1);
+    const uint firstToken = independentRows ? gid.y : 0;
+    const uint endToken = independentRows ? gid.y + 1 : shape.tokens;
+    const uint baseRow = slot.x * (shape.valueHeads * 128) + row;
     float4 state[8];
     for (uint i = 0; i < 8; i++) {
-        state[i] = parent[row * 32 + lane + 4*i];
+        state[i] = slot.y == 0 ? float4(0.f) : parent[baseRow * 32 + lane + 4*i];
     }
-    for (uint t = 0; t < shape.tokens; t++) {
+    for (uint t = firstToken; t < endToken; t++) {
         const uint pos = t * shape.valueHeads + head;
         const uint base = (t * shape.keyHeads + keyHead) * 32 + lane;
         float4 prediction = 0, keys[8], queries[8];
@@ -146,6 +171,6 @@ kernel void gated_delta128(device const float4 *query [[buffer(0)]],
         }
     }
     for (uint i = 0; i < 8; i++) {
-        next[row * 32 + lane + 4*i] = state[i];
+        next[baseRow * 32 + lane + 4*i] = state[i];
     }
 }

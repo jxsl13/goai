@@ -123,21 +123,46 @@ type GatedDeltaPreparation128 struct {
 // all other buffers. On a concurrent recorder, use Barrier before consuming
 // the prepared outputs.
 func (r *Recorder) PrepareGatedDelta128(p GatedDeltaPreparation128) error {
+	return r.prepareGatedDelta128(p, nil)
+}
+
+func gatedDeltaSlots(states []uint32, rows int) int {
+	if len(states) == 0 {
+		return 1
+	}
+	var seen [512]bool
+	if rows < 1 || rows > len(seen) || len(states) != 2*rows {
+		return 0
+	}
+	slots := 0
+	for i := range rows {
+		slot := states[2*i]
+		if slot >= uint32(len(seen)) || seen[slot] {
+			return 0
+		}
+		seen[slot] = true
+		slots = max(slots, int(slot)+1)
+	}
+	return slots
+}
+
+func (r *Recorder) prepareGatedDelta128(p GatedDeltaPreparation128, states []uint32) error {
 	const width = 128
-	if r == nil || r.handle == nil || p.Tokens < 1 || p.Taps < 1 || p.KeyHeads < 1 ||
+	slots := gatedDeltaSlots(states, p.Tokens)
+	if r == nil || r.handle == nil || slots == 0 || p.Tokens < 1 || p.Taps < 1 || p.KeyHeads < 1 ||
 		p.ValueHeads < p.KeyHeads || p.ValueHeads%p.KeyHeads != 0 || p.ValueHeads > math.MaxInt32/(width*width) {
 		return errors.New("metal: invalid gated delta preparation dimensions")
 	}
 	channels := (2*p.KeyHeads + p.ValueHeads) * width
 	if p.QKVStride < channels || p.QKVStride%4 != 0 || p.Tokens > math.MaxInt32/p.QKVStride ||
-		p.Taps > math.MaxInt32/channels {
+		p.Taps > math.MaxInt32/channels || (p.Taps-1) > math.MaxInt32/channels/slots {
 		return errors.New("metal: gated delta preparation exceeds buffer indexing or has an invalid stride")
 	}
 	query := p.Tokens * p.KeyHeads * width
 	gates := p.Tokens * p.ValueHeads
 	const inputCount = 6
 	buffers := [...]*DeviceBuffer{p.QKV, p.BetaAlpha, p.Filters, p.History, p.TimeBias, p.Rate, p.Query, p.Key, p.Value, p.Decay, p.Beta}
-	sizes := [...]int{p.Tokens * p.QKVStride, 2 * gates, p.Taps * channels, (p.Taps - 1) * channels,
+	sizes := [...]int{p.Tokens * p.QKVStride, 2 * gates, p.Taps * channels, (p.Taps - 1) * channels * slots,
 		p.ValueHeads, p.ValueHeads, query, query, gates * width, gates, gates}
 	var handles [len(buffers)]unsafe.Pointer
 	for i, b := range buffers {
@@ -155,7 +180,7 @@ func (r *Recorder) PrepareGatedDelta128(p GatedDeltaPreparation128) error {
 	}
 	rc := C.mtl_recorder_gated_delta_prepare(r.handle,
 		(*C.char)(unsafe.Pointer(unsafe.StringData(gatedDeltaSource))), C.size_t(len(gatedDeltaSource)), &handles[0],
-		C.int(p.Tokens), C.int(p.KeyHeads), C.int(p.ValueHeads), C.int(p.Taps), C.int(p.QKVStride), boolToCInt(r.pendingBarrier))
+		C.int(p.Tokens), C.int(p.KeyHeads), C.int(p.ValueHeads), C.int(p.Taps), C.int(p.QKVStride), (*C.uint32_t)(unsafe.Pointer(unsafe.SliceData(states))), boolToCInt(r.pendingBarrier))
 	runtime.KeepAlive(p)
 	if rc != 0 {
 		return fmt.Errorf("metal: recording gated delta preparation failed (%d)", int(rc))
@@ -222,7 +247,7 @@ func (r *Recorder) recordGatedDeltaOutput128(input, gate, gain, out *DeviceBuffe
 // other or any input. On a concurrent recorder, use Barrier between dependent
 // dispatches.
 func (r *Recorder) GatedDelta128(q, k, v, decay, beta, state, out *DeviceBuffer, start, tokens, keyHeads, valueHeads int) error {
-	return r.recordGatedDelta128(q, k, v, decay, beta, state, nil, state, out, start, tokens, keyHeads, valueHeads)
+	return r.recordGatedDelta128(q, k, v, decay, beta, state, nil, state, out, start, tokens, keyHeads, valueHeads, nil)
 }
 
 // GatedDeltaPair128 evaluates two consecutive tokens in one recorded dispatch.
@@ -234,12 +259,13 @@ func (r *Recorder) GatedDeltaPair128(q, k, v, decay, beta, parent, first, next, 
 	if first == nil {
 		return errors.New("metal: gated delta pair requires a first state buffer")
 	}
-	return r.recordGatedDelta128(q, k, v, decay, beta, parent, first, next, out, start, 2, keyHeads, valueHeads)
+	return r.recordGatedDelta128(q, k, v, decay, beta, parent, first, next, out, start, 2, keyHeads, valueHeads, nil)
 }
 
-func (r *Recorder) recordGatedDelta128(q, k, v, decay, beta, parent, first, next, out *DeviceBuffer, start, tokens, keyHeads, valueHeads int) error {
-	if r == nil || r.handle == nil || start < 0 || tokens <= 0 || start > math.MaxInt32-tokens ||
-		keyHeads <= 0 || valueHeads < keyHeads || valueHeads%keyHeads != 0 || valueHeads > math.MaxInt32/(128*128) {
+func (r *Recorder) recordGatedDelta128(q, k, v, decay, beta, parent, first, next, out *DeviceBuffer, start, tokens, keyHeads, valueHeads int, states []uint32) error {
+	slots := gatedDeltaSlots(states, tokens)
+	if r == nil || r.handle == nil || slots == 0 || start < 0 || tokens <= 0 || start > math.MaxInt32-tokens ||
+		keyHeads <= 0 || valueHeads < keyHeads || valueHeads%keyHeads != 0 || valueHeads > math.MaxInt32/(128*128)/slots {
 		return errors.New("metal: invalid gated delta recorder or dimensions")
 	}
 	end := start + tokens
@@ -252,7 +278,7 @@ func (r *Recorder) recordGatedDelta128(q, k, v, decay, beta, parent, first, next
 		return b != nil && b.handle != nil && b.bytes == 4 && b.n >= n
 	}
 	if !fits(q, keys) || !fits(k, keys) || !fits(v, gates*128) || !fits(decay, gates) || !fits(beta, gates) ||
-		!parent.validGatedDeltaState(valueHeads) || !next.validGatedDeltaState(valueHeads) || !fits(out, gates*128) {
+		!parent.validGatedDeltaState(valueHeads*slots) || !next.validGatedDeltaState(valueHeads*slots) || !fits(out, gates*128) {
 		return errors.New("metal: gated delta requires live float32 buffers of sufficient size")
 	}
 	if parent.handle == out.handle || next.handle == out.handle {
@@ -273,7 +299,7 @@ func (r *Recorder) recordGatedDelta128(q, k, v, decay, beta, parent, first, next
 	}
 	rc := C.mtl_recorder_gated_delta(r.handle, (*C.char)(unsafe.Pointer(unsafe.StringData(gatedDeltaSource))), C.size_t(len(gatedDeltaSource)),
 		q.handle, k.handle, v.handle, decay.handle, beta.handle, parent.handle, firstHandle, next.handle, out.handle,
-		C.int(start), C.int(tokens), C.int(keyHeads), C.int(valueHeads), boolToCInt(r.pendingBarrier))
+		C.int(start), C.int(tokens), C.int(keyHeads), C.int(valueHeads), (*C.uint32_t)(unsafe.Pointer(unsafe.SliceData(states))), boolToCInt(r.pendingBarrier))
 	runtime.KeepAlive(q)
 	runtime.KeepAlive(k)
 	runtime.KeepAlive(v)

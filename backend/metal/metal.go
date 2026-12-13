@@ -5334,10 +5334,10 @@ func (r *Recorder) MHAF16KV(q, k, v, o *DeviceBuffer, sq, sk, dm, heads, kvHeads
 }
 
 func (r *Recorder) recordBatchedAttentionF16KV(q, k, v, inv, kc, vc, out *DeviceBuffer, states []uint32,
-	heads, kvHeads, dk, qStride, kvStride, kOff, vOff int, posDiv, scale float32, interleaved bool) error {
+	heads, kvHeads, dk, rotaryDim, qStride, kvStride, kOff, vOff int, posDiv, scale float32, interleaved bool) error {
 	rows := len(states) / 2
 	if r == nil || r.handle == nil || len(states)%2 != 0 || rows < 1 || rows > 512 ||
-		!compactKVHead(dk) || kvHeads < 1 || heads < 1 || heads > math.MaxInt32/dk || heads%kvHeads != 0 {
+		!compactKVHead(dk) || rotaryDim < 2 || rotaryDim > dk || rotaryDim%2 != 0 || kvHeads < 1 || heads < 1 || heads > math.MaxInt32/dk || heads%kvHeads != 0 {
 		return errors.New("metal: invalid batched attention geometry")
 	}
 	qDim, kvDim := heads*dk, kvHeads*dk
@@ -5353,7 +5353,7 @@ func (r *Recorder) recordBatchedAttentionF16KV(q, k, v, inv, kc, vc, out *Device
 	}
 	if qStride < qDim || qStride > math.MaxInt32 || kvStride < kvDim || kvStride > math.MaxInt32 ||
 		kOff < 0 || kOff > kvStride-kvDim || vOff < 0 || vOff > kvStride-kvDim ||
-		q.n/rows < qStride || k.n/rows < kvStride || v.n/rows < kvStride || out.n/rows < qDim || inv.n < dk/2 {
+		q.n/rows < qStride || k.n/rows < kvStride || v.n/rows < kvStride || out.n/rows < qDim || inv.n < rotaryDim/2 {
 		return errors.New("metal: invalid batched attention buffers")
 	}
 	maxKeys := 0
@@ -5365,7 +5365,7 @@ func (r *Recorder) recordBatchedAttentionF16KV(q, k, v, inv, kc, vc, out *Device
 		maxKeys = max(maxKeys, keys)
 	}
 	rc := C.mtl_recorder_dense_batch_attn(r.handle, q.handle, k.handle, v.handle, inv.handle, kc.handle, vc.handle, out.handle,
-		(*C.uint32_t)(unsafe.Pointer(&states[0])), C.int(rows), C.int(maxKeys), C.int(heads), C.int(kvHeads), C.int(dk),
+		(*C.uint32_t)(unsafe.Pointer(&states[0])), C.int(rows), C.int(maxKeys), C.int(heads), C.int(kvHeads), C.int(dk), C.int(rotaryDim),
 		C.int(qStride), C.int(kvStride), C.int(kvStride), C.int(kOff), C.int(vOff), C.float(posDiv), C.float(scale), boolToCInt(interleaved), r.takeBarrier())
 	runtime.KeepAlive([...]*DeviceBuffer{q, k, v, inv, kc, vc, out})
 	if rc != 0 {
