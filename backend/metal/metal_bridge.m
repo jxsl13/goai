@@ -5163,7 +5163,7 @@ int mtl_gated_delta_available(const char *source, size_t sourceLen) {
 }
 
 int mtl_recorder_gated_delta_prepare(void *rec, const char *source, size_t sourceLen, void **buffers,
-                                    int tokens, int keyHeads, int valueHeads, int taps, int qkvStride, const uint32_t *states, int barrierBefore) {
+                                    int tokens, int keyHeads, int valueHeads, int taps, int qkvStride, size_t historyOffset, const uint32_t *states, int barrierBefore) {
     bool independent = states != NULL;
     static dispatch_once_t once[2];
     static id<MTLComputePipelineState> pipelines[2];
@@ -5180,7 +5180,7 @@ int mtl_recorder_gated_delta_prepare(void *rec, const char *source, size_t sourc
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"gated_delta128.prepare");
     if (!enc) return -3;
     [enc setComputePipelineState:prepare];
-    for (NSUInteger i = 0; i < 11; i++) [enc setBuffer:(__bridge id<MTLBuffer>)buffers[i] offset:0 atIndex:i];
+    for (NSUInteger i = 0; i < 11; i++) [enc setBuffer:(__bridge id<MTLBuffer>)buffers[i] offset:(i == 3 ? historyOffset : 0) atIndex:i];
     uint32_t shape[] = {(uint32_t)keyHeads, (uint32_t)valueHeads, (uint32_t)taps, (uint32_t)qkvStride};
     [enc setBytes:shape length:sizeof(shape) atIndex:11];
     if (states) [enc setBytes:states length:2 * (size_t)tokens * sizeof(uint32_t) atIndex:12];
@@ -5226,7 +5226,7 @@ int mtl_recorder_gated_delta_output(void *rec, const char *source, size_t source
 int mtl_recorder_gated_delta(void *rec, const char *source, size_t sourceLen,
                              void *q, void *k, void *v, void *decay, void *beta,
                              void *parent, void *first, void *next, void *out,
-                             int start, int tokens, int keyHeads, int valueHeads, const uint32_t *states, int barrierBefore) {
+                             int start, int tokens, int keyHeads, int valueHeads, size_t stateOffset, const uint32_t *states, int barrierBefore) {
     id<MTLComputePipelineState> pipeline = gated_delta_pipeline(source, sourceLen, first != NULL, states != NULL);
     if (!pipeline || pipeline.threadExecutionWidth < 4 || pipeline.maxTotalThreadsPerThreadgroup < 64) return -6;
     if (barrierBefore) recorder_memory_barrier(rec);
@@ -5240,12 +5240,12 @@ int mtl_recorder_gated_delta(void *rec, const char *source, size_t sourceLen,
     [enc setBuffer:(__bridge id<MTLBuffer>)v offset:gateOff * 128 atIndex:2];
     [enc setBuffer:(__bridge id<MTLBuffer>)decay offset:gateOff atIndex:3];
     [enc setBuffer:(__bridge id<MTLBuffer>)beta offset:gateOff atIndex:4];
-    [enc setBuffer:(__bridge id<MTLBuffer>)parent offset:0 atIndex:5];
+    [enc setBuffer:(__bridge id<MTLBuffer>)parent offset:stateOffset atIndex:5];
     [enc setBuffer:(__bridge id<MTLBuffer>)out offset:gateOff * 128 atIndex:6];
     uint32_t shape[] = {(uint32_t)tokens, (uint32_t)keyHeads, (uint32_t)valueHeads};
     [enc setBytes:shape length:sizeof(shape) atIndex:7];
-    [enc setBuffer:(__bridge id<MTLBuffer>)next offset:0 atIndex:8];
-    [enc setBuffer:(__bridge id<MTLBuffer>)(first ?: next) offset:0 atIndex:9];
+    [enc setBuffer:(__bridge id<MTLBuffer>)next offset:stateOffset atIndex:8];
+    [enc setBuffer:(__bridge id<MTLBuffer>)(first ?: next) offset:stateOffset atIndex:9];
     if (states) [enc setBytes:states length:2 * (size_t)tokens * sizeof(uint32_t) atIndex:10];
     [enc dispatchThreads:MTLSizeMake((NSUInteger)valueHeads * 128 * 4, states ? tokens : 1, 1)
         threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
@@ -6714,7 +6714,7 @@ static int ensure_flash_mm(void) {
 
 
 static BOOL encode_m2_flash_mm(void *rec, void *q, void *k, void *v, void *out,
-                               int sq, int sk, int heads, int kvHeads, int causal, float scale, bool ordered, bool halfKV, int dk, uint32_t quantizedValues);
+                               int sq, int sk, int heads, int kvHeads, int causal, float scale, bool ordered, bool halfKV, int dk, uint32_t quantizedValues, NSUInteger kvOffset);
 
 // Record matrix-unit attention for 64 features per head. The default square
 // MHA route preserves the order of its established softmax reduction.
@@ -6722,7 +6722,7 @@ static int record_flash_mm(void* rec, void* qh, void* kh, void* vh, void* oh,
                            int sq, int sk, int dm, int heads, int kvHeads, int causal, float scale, bool ordered) {
     if (rec == NULL || qh == NULL || kh == NULL || vh == NULL || oh == NULL) return -2;
     if (dm > 0 && dm % 64 == 0 && heads == dm / 64 && kvHeads > 0 && heads % kvHeads == 0 &&
-        encode_m2_flash_mm(rec, qh, kh, vh, oh, sq, sk, heads, kvHeads, causal, scale, ordered, false, 64, 0)) return 0;
+        encode_m2_flash_mm(rec, qh, kh, vh, oh, sq, sk, heads, kvHeads, causal, scale, ordered, false, 64, 0, 0)) return 0;
     if (ensure_flash_mm() != 0) return -6;
     int P[7] = {sq, sk, dm, heads, kvHeads, 64, causal};
     float FP[1] = {scale};
@@ -7448,7 +7448,7 @@ static BOOL encode_m2_matmul(void *rec, id<MTLBuffer> a, size_t aOff, id<MTLBuff
 
 static BOOL encode_m2_flash_mm_variant(void *rec, void *qh, void *kh, void *vh, void *oh,
                                        int sq, int sk, int heads, int kvHeads, int causal, float scale,
-                                       bool ordered, bool halfKV, int dk, uint32_t quantizedValues, uint16_t cachedGroup) {
+                                       bool ordered, bool halfKV, int dk, uint32_t quantizedValues, uint16_t cachedGroup, NSUInteger kvOffset) {
     int config = compact_kv_config(dk);
     if (!m2PrefillSource || sq < 32 || sk < sq || config < 0 || (ordered && dk != 64)) return NO;
     bool large = sq >= 64;
@@ -7524,8 +7524,8 @@ static BOOL encode_m2_flash_mm_variant(void *rec, void *qh, void *kh, void *vh, 
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, label);
     [enc setComputePipelineState:pipe];
     [enc setBuffer:(__bridge id<MTLBuffer>)qh offset:0 atIndex:0];
-    [enc setBuffer:(__bridge id<MTLBuffer>)kh offset:0 atIndex:1];
-    [enc setBuffer:(__bridge id<MTLBuffer>)vh offset:0 atIndex:2];
+    [enc setBuffer:(__bridge id<MTLBuffer>)kh offset:kvOffset atIndex:1];
+    [enc setBuffer:(__bridge id<MTLBuffer>)vh offset:kvOffset atIndex:2];
     [enc setBuffer:tmp offset:0 atIndex:3];
     [enc setBytes:&shape length:sizeof(shape) atIndex:4];
     [enc setThreadgroupMemoryLength:scratch atIndex:0];
@@ -7545,15 +7545,15 @@ static BOOL encode_m2_flash_mm_variant(void *rec, void *qh, void *kh, void *vh, 
 
 static BOOL encode_m2_flash_mm(void *rec, void *qh, void *kh, void *vh, void *oh,
                                int sq, int sk, int heads, int kvHeads, int causal, float scale,
-                               bool ordered, bool halfKV, int dk, uint32_t quantizedValues) {
+                               bool ordered, bool halfKV, int dk, uint32_t quantizedValues, NSUInteger kvOffset) {
     if (halfKV && causal && (dk == 128 || dk == 256) && sq >= 64 && sk - sq >= 256) {
         int group = heads / kvHeads;
         uint16_t reuse = group % 4 == 0 ? 4 : group % 2 == 0 ? 2 : 1;
         if (encode_m2_flash_mm_variant(rec, qh, kh, vh, oh, sq, sk, heads, kvHeads, causal,
-                                       scale, ordered, halfKV, dk, quantizedValues, reuse)) return YES;
+                                       scale, ordered, halfKV, dk, quantizedValues, reuse, kvOffset)) return YES;
     }
     return encode_m2_flash_mm_variant(rec, qh, kh, vh, oh, sq, sk, heads, kvHeads, causal,
-                                      scale, ordered, halfKV, dk, quantizedValues, 0);
+                                      scale, ordered, halfKV, dk, quantizedValues, 0, kvOffset);
 }
 
 // Segment boundaries are eight-row aligned so every SIMD group reads one weight format.
@@ -8545,6 +8545,9 @@ static bool recorder_dense_prefill(void *rec, void *x, void *weights, size_t off
 
 static bool encode_quant_row_major(void *rec, void *x, void *weights, size_t offset,
                                           void *out, int m, int k, int n, uint16_t type, bool retain) {
+    // The mixed-type MPS product can return non-finite values on an incomplete
+    // 64-row tile on M2. Use the transposed expansion for ragged prompt rows.
+    if (m % 64 != 0) return false;
     if (!m2PrefillSource || m < (retain && wcache_limit() ? 64 : 96) || n < 512 || !dense_prefill_eligible(m, k, n, 1) || k % 256 || !expert_pipelines()) return false;
     unsigned q6 = type == 14;
     static dispatch_once_t init[2];
@@ -11523,7 +11526,7 @@ int mtl_recorder_mha(void* rec, void* qh, void* kh, void* vh, void* oh,
     // matrix-unit tiles, accumulating in float with the tiled reduction order.
     if (gFlashMMEnabled && window == 0 && dk == 128 && sq >= 128 && qElemOff == 0 &&
         causal && heads > 0 && kvHeads > 0 && heads % kvHeads == 0 && dm / 128 == heads && dm % 128 == 0 &&
-        encode_m2_flash_mm(rec, qh, kh, vh, oh, sq, sk, heads, kvHeads, causal, scale, false, false, 128, 0)) return 0;
+        encode_m2_flash_mm(rec, qh, kh, vh, oh, sq, sk, heads, kvHeads, causal, scale, false, false, 128, 0, 0)) return 0;
     bool decode = window == 0 && dk <= 128 && (causal != 0 || sq == 1);
     if (decode && ensure_mha_decode() != 0) return -5;
     // Split-K decode attention: the single-pass kernel launches only `heads` threadgroups of 32
@@ -11792,11 +11795,11 @@ static id<MTLComputePipelineState> compact_half_pair_pipeline(uint16_t dk) {
 
 static int record_compact_kv_attention(void *rec, void *query, void *keys, void *vals, void *out,
                             int sq, int sk, int heads, int kvHeads, int dk, int values, int causal,
-                            float scale, NSUInteger qOffset) {
+                            float scale, NSUInteger qOffset, NSUInteger kvOffset) {
     bool byteCache = values != 0;
     if (sq >= 32 && sk >= sq && qOffset == 0 && gFlashMMEnabled &&
         encode_m2_flash_mm(rec, query, keys, vals, out, sq, sk, heads, kvHeads, causal, scale,
-                           false, !byteCache, dk, (uint32_t)values)) return 0;
+                           false, !byteCache, dk, (uint32_t)values, kvOffset)) return 0;
     id<MTLComputePipelineState> pipe = nil;
     bool pair128 = dk == 128 && heads >= 32;
     // Wide pairs need enough query groups to keep the M2 Pro GPU occupied.
@@ -11820,8 +11823,8 @@ static int record_compact_kv_attention(void *rec, void *query, void *keys, void 
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, label);
     [enc setComputePipelineState:pipe];
     [enc setBuffer:(__bridge id<MTLBuffer>)query offset:qOffset atIndex:0];
-    [enc setBuffer:(__bridge id<MTLBuffer>)keys offset:0 atIndex:1];
-    [enc setBuffer:(__bridge id<MTLBuffer>)vals offset:0 atIndex:2];
+    [enc setBuffer:(__bridge id<MTLBuffer>)keys offset:kvOffset atIndex:1];
+    [enc setBuffer:(__bridge id<MTLBuffer>)vals offset:kvOffset atIndex:2];
     [enc setBuffer:(__bridge id<MTLBuffer>)out offset:0 atIndex:3];
     [enc setBytes:&shape length:sizeof(shape) atIndex:4];
     [enc setThreadgroupMemoryLength:chunks * reuse * (dk + 2) * sizeof(float) atIndex:0];
@@ -11882,15 +11885,15 @@ int mtl_recorder_mha_q8_kv(void *rec, void *query, void *keys, void *vals, void 
                            int sq, int sk, int heads, int kvHeads, int dk, int values, float scale, int barrierBefore) {
     if (sq == 1 && dk == 256 && encode_q8_decode256(rec, query, keys, vals, out, sk, heads, kvHeads, values, scale)) return 0;
     if (barrierBefore) recorder_memory_barrier(rec);
-    return record_compact_kv_attention(rec, query, keys, vals, out, sq, sk, heads, kvHeads, dk, values, 1, scale, 0);
+    return record_compact_kv_attention(rec, query, keys, vals, out, sq, sk, heads, kvHeads, dk, values, 1, scale, 0, 0);
 }
 
 // f16-KV attention retains keys and values in binary16 and accumulates in float32.
 int mtl_recorder_mha_f16kv(void* rec, void* qh, void* kh, void* vh, void* oh,
                            int sq, int sk, int dm, int heads, int kvHeads, int dk,
-                           int causal, int window, float scale, int qElemOff, int barrierBefore, int fastCached) {
+                           int causal, int window, float scale, int qElemOff, int kvElemOff, int barrierBefore, int fastCached) {
     if (rec == NULL || qh == NULL || kh == NULL || vh == NULL || oh == NULL ||
-        qElemOff < 0 || sq < 1 || sk < 1 || dm < 1 || heads < 1 || kvHeads < 1 ||
+        qElemOff < 0 || kvElemOff < 0 || sq < 1 || sk < 1 || dm < 1 || heads < 1 || kvHeads < 1 ||
         heads % kvHeads != 0 || compact_kv_config(dk) < 0 || dm != heads*dk || window != 0) return -2;
     if (barrierBefore) recorder_memory_barrier(rec);
 
@@ -11899,23 +11902,24 @@ int mtl_recorder_mha_f16kv(void* rec, void* qh, void* kh, void* vh, void* oh,
     id<MTLBuffer> vb = (__bridge id<MTLBuffer>)vh;
     id<MTLBuffer> ob = (__bridge id<MTLBuffer>)oh;
     NSUInteger qNeed = ((NSUInteger)qElemOff + (NSUInteger)sq*dm) * sizeof(float);
-    NSUInteger kvNeed = (NSUInteger)sk * kvHeads * dk * sizeof(uint16_t);
+    NSUInteger kvOffset = (NSUInteger)kvElemOff * sizeof(uint16_t);
+    NSUInteger kvNeed = kvOffset + (NSUInteger)sk * kvHeads * dk * sizeof(uint16_t);
     NSUInteger oNeed = (NSUInteger)sq * dm * sizeof(float);
     if (qNeed > qb.length || kvNeed > kb.length || kvNeed > vb.length || oNeed > ob.length) return -3;
-    if (dk != 64) {
+    if (dk != 64 || kvElemOff != 0) {
         return record_compact_kv_attention(rec, qh, kh, vh, oh, sq, sk, heads, kvHeads, dk, 0,
-                                            causal, scale, (NSUInteger)qElemOff * sizeof(float));
+                                            causal, scale, (NSUInteger)qElemOff * sizeof(float), kvOffset);
     }
     if (sq >= 2 && sq <= 16 && sk >= 128 && sk <= 4096 && causal &&
         [gDevice.name isEqualToString:@"Apple M2 Pro"]) {
         if (fastCached && record_compact_kv_attention(rec, qh, kh, vh, oh, sq, sk, heads, kvHeads, 64, 0,
-            causal, scale, (NSUInteger)qElemOff * sizeof(float)) == 0) return 0;
+            causal, scale, (NSUInteger)qElemOff * sizeof(float), 0) == 0) return 0;
         if (encode_m2_attention(rec, qh, kh, vh, oh, qElemOff, sq, sk, heads, kvHeads, 64, scale, true)) return 0;
     }
     if (ensure_mha_decode() != 0 || gMHADecode64F16KV == nil) return -5;
     if (fastCached && gFlashMMEnabled && sq % 32 == 0 && sk % 32 == 0 && sk - sq >= 128 &&
         qElemOff == 0 && causal &&
-        encode_m2_flash_mm(rec, qh, kh, vh, oh, sq, sk, heads, kvHeads, causal, scale, false, true, 64, 0)) return 0;
+        encode_m2_flash_mm(rec, qh, kh, vh, oh, sq, sk, heads, kvHeads, causal, scale, false, true, 64, 0, 0)) return 0;
     if (sq >= 32 && qElemOff == 0 && causal &&
         encode_cached_attention(rec, qb, kb, vb, ob, sq, sk, heads, kvHeads, scale, true)) return 0;
 

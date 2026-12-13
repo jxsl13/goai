@@ -34,3 +34,20 @@ In a follow-up session, vllm-metal used `--language-model-only --kv-cache-memory
 | llama.cpp | 4 | 6/6 | 29.9 | 783.2 / 1038.7 | 215.1 | 98.6 | 25679.9 | 7225.2 |
 | vllm-metal | 4 | 6/6 | 41.1 | 1402.0 / 1737.7 | 89.8 | 72.9 | 20003.9 | 9719.3 |
 | goai | 4 | 6/6 | 21.9 | 15430.2 / 15940.9 | 177.8 | 117.2 | 36538.6 | 1547.5 |
+
+## Slot-aware Qwen3.5 prefill
+
+The Metal batch decoder now runs each prompt slot in chunks of up to 1,024 rows. Attention and the gated delta scan address that slot's resident cache directly. The server still defaults to four slots for Qwen3.5.
+
+These results use the same M2 Pro, Go 1.27.5, Qwen3.5-9B-Q4_K_M GGUF and [llama.cpp b13171](https://github.com/ggml-org/llama.cpp/releases/tag/b13171). The timed decoder runs use 512 prompt tokens per sequence, independent prompts and 16 output steps. GoAI uses the median of three measured runs after warmup. llama.cpp uses its batched benchmark with Metal and Flash Attention enabled.
+
+| Active sequences | GoAI prefill tok/s | llama.cpp prefill tok/s | GoAI decode tok/s | llama.cpp decode tok/s |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 325.5 | 310.6 | 30.3 | 29.2 |
+| 4 | 323.7 | 310.6 | 73.0 | 63.8 |
+
+The GoAI standalone decoder measured 324.2 tok/s on its 512-token prefill benchmark. The batched path reached 100% of that rate with one active sequence. The opt-in speed test guards the original one-slot slowdown by requiring prefill throughput of at least five times decode throughput. At four active slots the measured prefill-to-decode ratio was 4.43.
+
+Set `GOAI_TEST_QWEN35_PREFILL_SPEED` to the GGUF path and run `go test -tags metal -run '^TestBatchedQwen35MetalPrefillSpeed$' -v ./nlp/gpu`. For llama.cpp, use `llama-batched-bench -m MODEL -c 2304 -b 2048 -ub 512 -npp 512 -ntg 16 -npl 1,4 -ngl all -fa on`.
+
+With the default sequence and context settings, three 1,856-token chat requests with a one-token output took 8.63, 8.47 and 8.44 seconds. All three returned the same greedy token as the standalone decoder. These timings include the transposed projection used for the ragged prompt tile. The one-active-slot test on Qwen3.6-35B-A3B-UD-Q4_K_M measured 474.2 prefill tok/s and 32.3 decode tok/s after warmup.

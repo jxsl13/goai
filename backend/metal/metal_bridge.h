@@ -396,14 +396,14 @@ void mtl_host_gated_delta_pair(void *first, void *second, const float *query, co
                                float *out, int key_heads, int value_heads, int groups);
 int mtl_gated_delta_available(const char *source, size_t sourceLen);
 int mtl_recorder_gated_delta_prepare(void *rec, const char *source, size_t sourceLen, void **buffers,
-                                    int tokens, int keyHeads, int valueHeads, int taps, int qkvStride, const uint32_t *states, int barrierBefore);
+                                    int tokens, int keyHeads, int valueHeads, int taps, int qkvStride, size_t historyOffset, const uint32_t *states, int barrierBefore);
 int mtl_recorder_gated_delta_output(void *rec, const char *source, size_t sourceLen,
                                    void *input, void *gate, void *gain, void *out,
                                    int tokens, int heads, int gateStride, int gateOffset, float eps, int silu, int barrierBefore);
 int mtl_recorder_gated_delta(void *rec, const char *source, size_t sourceLen,
                              void *q, void *k, void *v, void *decay, void *beta,
                              void *parent, void *first, void *next, void *out,
-                             int start, int tokens, int keyHeads, int valueHeads, const uint32_t *states, int barrierBefore);
+                             int start, int tokens, int keyHeads, int valueHeads, size_t stateOffset, const uint32_t *states, int barrierBefore);
 int mtl_recorder_qk_head_norm(void *rec, void *q, void *k, void *qGain, void *kGain, int seq,
                               int strideQ, int strideK, int offsetK, int headsQ, int headsK, int dim, float qEps, float kEps,
                               int barrierBefore);
@@ -443,7 +443,7 @@ int mtl_recorder_mha(void* rec, void* qh, void* kh, void* vh, void* oh,
                      int causal, int window, float scale, int qElemOff, int barrierBefore);
 int mtl_recorder_mha_f16kv(void* rec, void* qh, void* kh, void* vh, void* oh,
                            int sq, int sk, int dm, int heads, int kvHeads, int dk,
-                           int causal, int window, float scale, int qElemOff, int barrierBefore, int fastCached);
+                           int causal, int window, float scale, int qElemOff, int kvElemOff, int barrierBefore, int fastCached);
 int mtl_recorder_finish(void* rec);
 int mtl_recorder_commit(void* rec);
 int mtl_recorder_wait(void* rec);

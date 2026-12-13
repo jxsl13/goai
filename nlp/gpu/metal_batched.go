@@ -19,14 +19,15 @@ type metalBatchAttention interface {
 // batchedMetalDecoder serves independent binary16 KV slots with shared
 // resident weights. It serializes decode and prefill calls.
 type batchedMetalDecoder struct {
-	mu          sync.Mutex
-	model       *Decoder
-	slots       []*metalBatchSequence
-	active      []*metalBatchSequence
-	seen        []bool
-	tokens      []int
-	states      []uint32
-	deltaStates []uint32
+	mu                          sync.Mutex
+	model                       *Decoder
+	slots                       []*metalBatchSequence
+	active                      []*metalBatchSequence
+	seen                        []bool
+	tokens                      []int
+	states                      []uint32
+	deltaStates                 []uint32
+	prefillZero, prefillHistory growBuffer
 }
 
 const metalBatchTile = 512
@@ -122,6 +123,8 @@ func (b *batchedMetalDecoder) Close() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.model != nil {
+		b.prefillZero.release()
+		b.prefillHistory.release()
 		b.model.Release()
 		b.model = nil
 		clear(b.slots)
@@ -158,7 +161,11 @@ func (b *batchedMetalDecoder) Decode(active []gpudecode.BatchSequence, tokens []
 	if err := b.prepare(active, tokens); err != nil {
 		return nil, err
 	}
-	d, rows := b.model, len(active)
+	return b.decodePrepared(len(active))
+}
+
+func (b *batchedMetalDecoder) decodePrepared(rows int) ([]int32, error) {
+	d := b.model
 	logits, err := logitsForRows(d.ops, d.logits.b, d.logitsRows, &d.fullLogits, rows, d.v)
 	if err != nil {
 		return nil, err
@@ -200,6 +207,7 @@ func (b *batchedMetalDecoder) Prefill(active []gpudecode.BatchSequence, prompts 
 		return nil, err
 	}
 	d := b.model
+	oneRowPerSlot := true
 	for i, prompt := range prompts {
 		if len(prompt) == 0 || len(prompt) > d.maxLen-b.active[i].length {
 			return nil, fmt.Errorf("nlp/gpu: invalid Metal prefill length at row %d", i)
@@ -209,6 +217,14 @@ func (b *batchedMetalDecoder) Prefill(active []gpudecode.BatchSequence, prompts 
 				return nil, fmt.Errorf("nlp/gpu: Metal prefill token outside vocabulary at row %d", i)
 			}
 		}
+		oneRowPerSlot = oneRowPerSlot && len(prompt) == 1
+	}
+	if oneRowPerSlot {
+		for i, seq := range b.active[:len(prompts)] {
+			b.tokens[i] = int(prompts[i][0])
+			b.states[2*i], b.states[2*i+1] = uint32(seq.slot*d.maxLen*d.kvDim), uint32(seq.length)
+		}
+		return b.decodePrepared(len(prompts))
 	}
 
 	if d.qwen35 != nil {

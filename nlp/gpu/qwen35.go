@@ -514,7 +514,7 @@ func (d *Decoder) recordQwen35Block(r recorder, features *modelRecorders, s qwen
 	if b.dnet != nil {
 		e = d.recordQwen35DeltaNet(r, features.gatedDelta, s, b, pos, rows, verifyPair)
 	} else {
-		e = d.recordQwen35Attention(r, features, s, b, pos, rows)
+		e = d.recordQwen35Attention(r, features, s, b, pos, rows, 0)
 	}
 	e = firstErr(e, recordBarrier(r))
 	if ffnRows < rows {
@@ -582,9 +582,9 @@ func (d *Decoder) recordQwen35DeltaNet(r recorder, gd gatedDeltaRecorder, s qwen
 		first := n.history[1-pos%2]
 		e = firstErr(e,
 			recordBarrier(r),
-			recordQwen35History(r, s.qkv, read, first, 1, keep, convDim, qkvStride, 0),
+			recordQwen35History(r, s.qkv, read, first, 1, keep, convDim, qkvStride, 0, 0, 0),
 			recordBarrier(r),
-			recordQwen35History(r, s.qkv, first, read, 1, keep, convDim, qkvStride, 1),
+			recordQwen35History(r, s.qkv, first, read, 1, keep, convDim, qkvStride, 1, 0, 0),
 			pair.GatedDeltaPair128(s.q, s.k, s.v, s.decay, s.beta, n.state, n.pair[0], n.pair[1], s.out, q.keyHeads, q.valueHeads),
 		)
 	} else {
@@ -597,7 +597,7 @@ func (d *Decoder) recordQwen35DeltaNet(r recorder, gd gatedDeltaRecorder, s qwen
 				write = n.history[1-pos%2]
 			}
 		}
-		e = firstErr(e, recordQwen35History(r, s.qkv, read, write, rows, keep, convDim, qkvStride, 0))
+		e = firstErr(e, recordQwen35History(r, s.qkv, read, write, rows, keep, convDim, qkvStride, 0, 0, 0))
 		if shortEven {
 			e = firstErr(e, recordBarrier(r), r.Blit(write, 0, read, 0, keep*convDim))
 		}
@@ -612,14 +612,14 @@ func (d *Decoder) recordQwen35DeltaNet(r recorder, gd gatedDeltaRecorder, s qwen
 	)
 }
 
-func recordQwen35History(r recorder, qkv, read, write buffer, rows, keep, width, stride, offset int) error {
+func recordQwen35History(r recorder, qkv, read, write buffer, rows, keep, width, stride, offset, readOff, writeOff int) error {
 	fresh := min(rows, keep)
 	if fresh < keep {
-		if err := r.Blit(read, fresh*width, write, 0, (keep-fresh)*width); err != nil {
+		if err := r.Blit(read, readOff+fresh*width, write, writeOff, (keep-fresh)*width); err != nil {
 			return err
 		}
 	}
-	src, dst := (offset+rows-fresh)*stride, (keep-fresh)*width
+	src, dst := (offset+rows-fresh)*stride, writeOff+(keep-fresh)*width
 	if fresh == 1 || stride == width {
 		return r.Blit(qkv, src, write, dst, fresh*width)
 	}
@@ -651,7 +651,7 @@ func (d *Decoder) recordQwen35AttentionInputs(r recorder, s qwen35Scratch, b blo
 	return nil
 }
 
-func (d *Decoder) recordQwen35Attention(r recorder, features *modelRecorders, s qwen35Scratch, b block, pos, rows int) error {
+func (d *Decoder) recordQwen35Attention(r recorder, features *modelRecorders, s qwen35Scratch, b block, pos, rows, kvOff int) error {
 	if err := d.recordQwen35AttentionInputs(r, s, b, rows); err != nil {
 		return err
 	}
@@ -663,12 +663,26 @@ func (d *Decoder) recordQwen35Attention(r recorder, features *modelRecorders, s 
 	if pos == 0 && rows > 1 && d.kvStorage != kvF32 && d.dk <= maxF32AttentionHead {
 		keys, values, storage = d.k.b, d.v_.b, kvF32
 	}
-	return firstErr(
+	if err := firstErr(
 		d.recordSeparateRotary(r, b, rows, pos),
-		d.recordKVPairBlit(r, d.k.b, 0, d.v_.b, 0, b.kC, b.vC, pos*d.kvDim, rows*d.kvDim),
+		d.recordKVPairBlit(r, d.k.b, 0, d.v_.b, 0, b.kC, b.vC, kvOff+pos*d.kvDim, rows*d.kvDim),
 		r.Unary(s.gate, s.gate, unarySigmoid),
 		recordBarrier(r),
-		d.recordMHAStorage(r, features, d.q.b, keys, values, d.attn.b, rows, pos+rows, storage),
+	); err != nil {
+		return err
+	}
+	if kvOff != 0 && storage == kvF16 {
+		slot, ok := r.(qwen35SlotRecorder)
+		if !ok {
+			return fmt.Errorf("nlp/gpu: Metal recorder lacks slot attention")
+		}
+		if err := slot.MHAF16KVSlot(d.q.b, keys, values, d.attn.b, kvOff, rows, pos+rows, d.h, d.kvH, d.dk, d.scale); err != nil {
+			return err
+		}
+	} else if err := d.recordMHAStorage(r, features, d.q.b, keys, values, d.attn.b, rows, pos+rows, storage); err != nil {
+		return err
+	}
+	return firstErr(
 		recordBarrier(r),
 		d.binElem(r, d.attn.b, s.gate, d.attn.b, binaryMul, rows, d.qDim),
 		recordBarrier(r),
