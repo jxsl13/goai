@@ -12,7 +12,7 @@ type ambiguousNucleus struct {
 	rows   int
 }
 
-func (d *ambiguousNucleus) sampleNucleus(_ []uint32, _ []gpudecode.NucleusDraw, out []gpudecode.NucleusResult) error {
+func (d *ambiguousNucleus) sampleMaskedRows(_ []uint32, _ []gpudecode.MaskedSampleDraw, out []gpudecode.MaskedSampleResult) error {
 	for i := range out {
 		out[i].Token = -1
 	}
@@ -31,11 +31,11 @@ func TestNucleusFallbackKeepsSeededVariate(t *testing.T) {
 	probe := &ambiguousNucleus{logits: values}
 	options := []nlp.SamplerOption{nlp.WithTemperature(0.8), nlp.WithTopP(0.9)}
 	step := batchIteration{
-		maskedIDs:       make([]int32, 1),
-		masks:           make([][]uint32, 1),
-		scoreCounts:     []int32{-1},
-		nucleusDraws:    []gpudecode.NucleusDraw{{Row: 0, Temperature: 0.8, TopP: 0.9}},
-		nucleusSamplers: []*nlp.Sampler{nlp.NewSampler(seed, options...)},
+		maskedIDs:      make([]int32, 1),
+		masks:          make([][]uint32, 1),
+		scoreCounts:    []int32{-1},
+		sampleDraws:    []gpudecode.MaskedSampleDraw{{Row: 0, Temperature: 0.8, TopP: 0.9}},
+		sampleSamplers: []*nlp.Sampler{nlp.NewSampler(seed, options...)},
 	}
 	ref := nlp.NewSampler(seed, options...)
 	logits := make([]float64, len(values))
@@ -43,7 +43,7 @@ func TestNucleusFallbackKeepsSeededVariate(t *testing.T) {
 		logits[i] = float64(value)
 	}
 	for i := range 32 {
-		if err := step.drawNuclei(probe, len(values)); err != nil {
+		if err := step.drawMaskedRows(probe, len(values)); err != nil {
 			t.Fatal(err)
 		}
 		if token, want := int(step.maskedIDs[0]), ref.Sample(logits); token != want {

@@ -155,6 +155,34 @@ func TestRequestErrors(t *testing.T) {
 	}
 }
 
+func TestCompletionSamplingFilters(t *testing.T) {
+	called := false
+	engine := testEngine(func(_ context.Context, req gpu.BatchRequest) (Stream, error) {
+		called = true
+		sampler, ok := req.Sampler.(*nlp.Sampler)
+		if !ok || sampler.Temperature != 0.8 || sampler.TopK != 12 ||
+			sampler.TopP != 0.9 || sampler.MinP != 0.13 {
+			t.Fatalf("unexpected sampler: %+v", req.Sampler)
+		}
+		return &testStream{ids: []int{97}}, nil
+	})
+	handler := newTestHandler(t, engine)
+	reply := post(handler, "/v1/completions", `{"model":"qwen","prompt":"abc","temperature":0.8,"top_k":12,"top_p":0.9,"min_p":0.13}`)
+	if reply.Code != http.StatusOK || !called {
+		t.Fatalf("sample request status %d: %s", reply.Code, reply.Body.String())
+	}
+	for _, invalid := range []string{
+		`{"model":"qwen","prompt":"abc","top_k":-1}`,
+		`{"model":"qwen","prompt":"abc","min_p":1.1}`,
+	} {
+		called = false
+		reply := post(handler, "/v1/completions", invalid)
+		if reply.Code != http.StatusBadRequest || called {
+			t.Fatalf("invalid sampling options status %d: %s", reply.Code, reply.Body.String())
+		}
+	}
+}
+
 func TestStopAndUsage(t *testing.T) {
 	h := newTestHandler(t, staticEngine("hélloENDtrailing"))
 	w := post(h, "/v1/completions", `{"model":"qwen","prompt":"abc","stop":["ENDA","END"]}`)

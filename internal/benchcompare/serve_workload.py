@@ -1,8 +1,8 @@
 """Deterministic chat payloads for the OpenAI-compatible serving comparison."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
-WORKLOADS = ("short", "agent", "long", "mixed", "structured")
+WORKLOADS = ("short", "agent", "long", "mixed", "structured", "mixed-samplers")
 CONTEXT_TEXT = (
     "A regional library network exchanges books, magazines, and teaching kits. "
     "Analysts record circulation, delivery time, travel distance, and the number "
@@ -21,6 +21,7 @@ class Job:
     messages: list[dict]
     outputs: list[int]
     structured: bool = False
+    options: dict = field(default_factory=dict)
 
 
 class Workloads:
@@ -65,6 +66,15 @@ class Workloads:
         if workload == "mixed" and count < 3:
             raise ValueError("the mixed workload needs at least three jobs")
         for i in range(count):
+            if workload == "mixed-samplers":
+                structured = i % 3 == 0
+                options = {"temperature": 0.8, "top_p": 0.9, "seed": 1864+i} if i % 3 == 2 else {}
+                if structured:
+                    question = f'Case {i}. Return a brief JSON object with keys "finding" and "measurement".'
+                else:
+                    question = f"Case {i}. Explain one measurable change in three concise sentences."
+                jobs.append(Job(self.sized(128, question), [96], structured, options))
+                continue
             if workload == "agent":
                 jobs.append(Job([
                     {"role": "system", "content": INSTRUCTIONS + self.shared},

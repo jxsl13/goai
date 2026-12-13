@@ -25,8 +25,8 @@ type maskedBatchLogprobs interface {
 	maskedLogprobs(masks []uint32, counts []int32, capacity int, ids []int32, scores []float32) error
 }
 
-type maskedBatchNucleus interface {
-	sampleNucleus(masks []uint32, draws []gpudecode.NucleusDraw, out []gpudecode.NucleusResult) error
+type maskedBatchSampler interface {
+	sampleMaskedRows(masks []uint32, draws []gpudecode.MaskedSampleDraw, out []gpudecode.MaskedSampleResult) error
 	downloadLogitsRow(row int, dst []float32) error
 }
 
@@ -42,6 +42,23 @@ func (r batchSamplingRow) active() bool {
 	return r.enabled && (r.ctx == nil || r.ctx.Err() == nil)
 }
 
+// deviceRowSampler accepts the filters the Metal draw can reproduce. Policies
+// that also rewrite logits or use a different truncation rule take the host path.
+func deviceRowSampler(s nlp.TokenSampler) *nlp.Sampler {
+	sp, ok := s.(*nlp.Sampler)
+	if !ok || deviceTopKSamplingDisabled() || !(sp.Temperature > 0) ||
+		!(0 <= sp.TopP && sp.TopP <= 1) || !(0 <= sp.MinP && sp.MinP <= 1) || sp.TopK < 0 {
+		return nil
+	}
+	if sp.Epsilon != 0 || sp.Eta != 0 || sp.TopNSigma != 0 ||
+		(sp.Typical != 0 && sp.Typical != 1) || sp.XTCProbability != 0 ||
+		(sp.RepeatPenalty != 0 && sp.RepeatPenalty != 1) ||
+		sp.FreqPenalty != 0 || sp.PresencePenalty != 0 || sp.DRYMultiplier != 0 {
+		return nil
+	}
+	return sp
+}
+
 func (b *batchIteration) maskedDraw(logits gpudecode.BatchLogits) ([]int32, bool, error) {
 	device, ok := logits.(maskedBatchArgmax)
 	if !ok {
@@ -51,11 +68,11 @@ func (b *batchIteration) maskedDraw(logits gpudecode.BatchLogits) ([]int32, bool
 	b.guides = slices.Grow(b.guides[:0], rows)[:rows]
 	b.scoreCounts = slices.Grow(b.scoreCounts[:0], rows)[:rows]
 	defer clear(b.guides)
-	nucleus, _ := logits.(maskedBatchNucleus)
-	b.nucleusDraws = b.nucleusDraws[:0]
-	b.nucleusSamplers = b.nucleusSamplers[:0]
+	nucleus, _ := logits.(maskedBatchSampler)
+	b.sampleDraws = b.sampleDraws[:0]
+	b.sampleSamplers = b.sampleSamplers[:0]
 	b.hostRows = b.hostRows[:0]
-	defer func() { clear(b.nucleusSamplers) }()
+	defer func() { clear(b.sampleSamplers) }()
 	scored := -1
 	guided := false
 	deviceRows := 0
@@ -76,8 +93,8 @@ func (b *batchIteration) maskedDraw(logits gpudecode.BatchLogits) ([]int32, bool
 			deviceRows++
 			continue
 		}
-		sp, _ := fastTopPSampler(base, logits.Cols())
-		if sp == nil || !(sp.Temperature > 0) || !(0 < sp.TopP && sp.TopP < 1) {
+		sp := deviceRowSampler(base)
+		if sp == nil {
 			if nucleus == nil {
 				return nil, false, nil
 			}
@@ -88,10 +105,10 @@ func (b *batchIteration) maskedDraw(logits gpudecode.BatchLogits) ([]int32, bool
 			return nil, false, nil
 		}
 		deviceRows++
-		b.nucleusDraws = append(b.nucleusDraws, gpudecode.NucleusDraw{Row: i, Temperature: sp.Temperature, TopP: sp.TopP})
-		b.nucleusSamplers = append(b.nucleusSamplers, sp)
+		b.sampleDraws = append(b.sampleDraws, gpudecode.MaskedSampleDraw{Row: i, Temperature: sp.Temperature, TopP: sp.TopP, TopK: sp.TopK, MinP: sp.MinP})
+		b.sampleSamplers = append(b.sampleSamplers, sp)
 	}
-	if deviceRows == 0 || !guided && scored < 0 && len(b.nucleusDraws) == 0 && len(b.hostRows) == 0 {
+	if deviceRows == 0 || !guided && scored < 0 && len(b.sampleDraws) == 0 && len(b.hostRows) == 0 {
 		return nil, false, nil
 	}
 	b.masks = slices.Grow(b.masks[:0], rows)[:rows]
@@ -123,11 +140,13 @@ func (b *batchIteration) maskedDraw(logits gpudecode.BatchLogits) ([]int32, bool
 		for i := range b.maskedIDs {
 			b.maskedIDs[i] = b.scoreIDs[i*stride]
 		}
-	} else if err := device.maskedArgmax(b.maskWords, b.maskedIDs); err != nil {
-		return nil, true, err
+	} else if deviceRows > len(b.sampleDraws) {
+		if err := device.maskedArgmax(b.maskWords, b.maskedIDs); err != nil {
+			return nil, true, err
+		}
 	}
-	if len(b.nucleusDraws) != 0 {
-		if err := b.drawNuclei(nucleus, logits.Cols()); err != nil {
+	if len(b.sampleDraws) != 0 {
+		if err := b.drawMaskedRows(nucleus, logits.Cols()); err != nil {
 			return nil, true, err
 		}
 	}
@@ -158,16 +177,16 @@ func (b *batchIteration) maskedDraw(logits gpudecode.BatchLogits) ([]int32, bool
 	return b.maskedIDs, true, nil
 }
 
-func (b *batchIteration) drawNuclei(device maskedBatchNucleus, width int) error {
-	draws := b.nucleusDraws
-	b.nucleusResults = slices.Grow(b.nucleusResults[:0], len(draws))[:len(draws)]
-	for i, sp := range b.nucleusSamplers {
+func (b *batchIteration) drawMaskedRows(device maskedBatchSampler, width int) error {
+	draws := b.sampleDraws
+	b.sampleResults = slices.Grow(b.sampleResults[:0], len(draws))[:len(draws)]
+	for i, sp := range b.sampleSamplers {
 		draws[i].Uniform = sp.DrawUniform()
 	}
-	if err := device.sampleNucleus(b.maskWords, draws, b.nucleusResults); err != nil {
+	if err := device.sampleMaskedRows(b.maskWords, draws, b.sampleResults); err != nil {
 		return err
 	}
-	for i, result := range b.nucleusResults {
+	for i, result := range b.sampleResults {
 		draw := draws[i]
 		row := draw.Row
 		offset := row * b.scoreStride
@@ -185,7 +204,7 @@ func (b *batchIteration) drawNuclei(device maskedBatchNucleus, width int) error 
 					b.samplerLogits[j] = math.Inf(-1)
 				}
 			}
-			token = int32(sampling.Categorical(b.nucleusSamplers[i].Dist(b.samplerLogits), draw.Uniform))
+			token = int32(sampling.Categorical(b.sampleSamplers[i].Dist(b.samplerLogits), draw.Uniform))
 		}
 		b.maskedIDs[row] = token
 		if b.scoreCounts[row] >= 0 && b.scoreStride > 0 && uint32(token) < uint32(width) {
@@ -201,20 +220,20 @@ func (b *batchIteration) drawNuclei(device maskedBatchNucleus, width int) error 
 	return nil
 }
 
-func (b *batchIteration) downloadSamplerRow(device maskedBatchNucleus, row, width int) error {
+func (b *batchIteration) downloadSamplerRow(device maskedBatchSampler, row, width int) error {
 	b.host = slices.Grow(b.host[:0], width)[:width]
 	b.samplerLogits = slices.Grow(b.samplerLogits[:0], width)[:width]
 	return device.downloadLogitsRow(row, b.host)
 }
 
-func (l *metalBatchLogits) sampleNucleus(masks []uint32, draws []gpudecode.NucleusDraw, out []gpudecode.NucleusResult) error {
+func (l *metalBatchLogits) sampleMaskedRows(masks []uint32, draws []gpudecode.MaskedSampleDraw, out []gpudecode.MaskedSampleResult) error {
 	device, ok := l.buf.(interface {
-		SampleNucleusRowsInto(int, []uint32, []gpudecode.NucleusDraw, []gpudecode.NucleusResult) error
+		SampleMaskedRowsInto(int, []uint32, []gpudecode.MaskedSampleDraw, []gpudecode.MaskedSampleResult) error
 	})
 	if !ok {
-		return fmt.Errorf("nlp/gpu: Metal logits buffer lacks nucleus sampling")
+		return fmt.Errorf("nlp/gpu: Metal logits buffer lacks masked sampling")
 	}
-	return device.SampleNucleusRowsInto(l.cols, masks, draws, out)
+	return device.SampleMaskedRowsInto(l.cols, masks, draws, out)
 }
 
 func (l *metalBatchLogits) downloadLogitsRow(row int, dst []float32) error {
@@ -222,7 +241,7 @@ func (l *metalBatchLogits) downloadLogitsRow(row int, dst []float32) error {
 		DownloadF32Range(int, []float32) error
 	})
 	if !ok || row < 0 || row >= l.rows || len(dst) != l.cols {
-		return fmt.Errorf("nlp/gpu: invalid Metal nucleus row download")
+		return fmt.Errorf("nlp/gpu: invalid Metal logits row download")
 	}
 	return device.DownloadF32Range(row*l.cols, dst)
 }
