@@ -44,6 +44,9 @@ func metalOpsWithPool(dev gpudecode.MetalFactory, acquire func(bool) (recorder, 
 	}); ok {
 		ops.newZeroBuffer = allocator.NewDecodeF32Zeros
 	}
+	if scoped, ok := dev.(interface{ WithDecodeResources(func() error) error }); ok {
+		ops.withDecodeResources = scoped.WithDecodeResources
+	}
 	return ops
 }
 

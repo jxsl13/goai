@@ -243,13 +243,14 @@ type recorder = gpudecode.Recorder
 
 // backendOps is the per-backend constructor vtable the adapters fill in.
 type backendOps struct {
-	name          string
-	newBuffer     func([]float32) (buffer, error)
-	newZeroBuffer func(int) (buffer, error)
-	newKVBuffer   func(int) (buffer, error)
-	kvStorage     kvStorage
-	kvSlabTokens  int
-	newRecorder   func() (recorder, error)
+	name                string
+	newBuffer           func([]float32) (buffer, error)
+	newZeroBuffer       func(int) (buffer, error)
+	newKVBuffer         func(int) (buffer, error)
+	kvStorage           kvStorage
+	kvSlabTokens        int
+	newRecorder         func() (recorder, error)
+	withDecodeResources func(func() error) error
 	// newDecodeRecorder optionally specializes only the single-token Step graph. Prefill and every
 	// other recorder consumer retain newRecorder; nil falls back to newRecorder.
 	newDecodeRecorder    func() (recorder, error)
