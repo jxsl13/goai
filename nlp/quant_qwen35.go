@@ -51,6 +51,8 @@ type QuantQwen35 struct {
 	Layers []*QuantQwen35Layer // decoder blocks
 	Norm   []float32           // final RMSNorm gain
 	Out    *nn.QuantLinear     // output head, [dim] -> [vocab]
+	mtp    *qwen35MTP
+	mtpErr error
 }
 
 // QuantQwen35Layer is one pre-norm block. Attn or DeltaNet is the mixer.
@@ -106,10 +108,10 @@ type Qwen35DecodeState struct {
 }
 
 type qwen35Workspace struct {
-	input, norm, mix, conv, scores []float32
-	projections                    [4]nn.QuantProjectionWorkspace
-	group                          [2]nn.QuantProjectionWorkspace
-	ffn                            nn.QuantProjectionWorkspace
+	input, norm, mix, conv, scores, expertRows []float32
+	projections                                [4]nn.QuantProjectionWorkspace
+	group                                      [2]nn.QuantProjectionWorkspace
+	ffn                                        nn.QuantProjectionWorkspace
 }
 
 func qwen35Scratch(data *[]float32, n int) []float32 {
@@ -212,6 +214,20 @@ func (m *QuantQwen35) DecodeStep(ctx *backend.Context, st *Qwen35DecodeState, to
 }
 
 func (m *QuantQwen35) decodeRows(ctx *backend.Context, st *Qwen35DecodeState, tokens []int, wantLogits bool) ([]float32, error) {
+	x, err := m.embedRows(st, tokens)
+	if err != nil {
+		return nil, err
+	}
+	if err := m.forwardRows(ctx, st, x, !wantLogits, nil); err != nil {
+		return nil, err
+	}
+	if !wantLogits {
+		return nil, nil
+	}
+	return m.projectLogits(ctx, st, x[len(x)-m.Config.Dim:])
+}
+
+func (m *QuantQwen35) embedRows(st *Qwen35DecodeState, tokens []int) ([]float32, error) {
 	c := m.Config
 	if len(st.ssm) != c.Layers {
 		return nil, fmt.Errorf("nlp: qwen35 decode state has %d layers, model has %d", len(st.ssm), c.Layers)
@@ -221,12 +237,13 @@ func (m *QuantQwen35) decodeRows(ctx *backend.Context, st *Qwen35DecodeState, to
 			return nil, fmt.Errorf("nlp: token %d outside vocab %d", token, c.Vocab)
 		}
 	}
-	rows := len(tokens)
-	work := &st.work
-	x := qwen35Scratch(&work.input, rows*c.Dim)
-	if err := m.TokEmb.GatherRowsF32(x, tokens); err != nil {
-		return nil, err
-	}
+	x := qwen35Scratch(&st.work.input, len(tokens)*c.Dim)
+	return x, m.TokEmb.GatherRowsF32(x, tokens)
+}
+
+func (m *QuantQwen35) forwardRows(ctx *backend.Context, st *Qwen35DecodeState, x []float32, skipLastFFN bool, checkpoint *Qwen35DecodeState) error {
+	c, work := m.Config, &st.work
+	rows := len(x) / c.Dim
 	h := qwen35Scratch(&work.norm, rows*c.Dim)
 	input := tensor.WrapFloat32(tensor.Shape{rows, c.Dim}, h)
 	for l, layer := range m.Layers {
@@ -240,12 +257,12 @@ func (m *QuantQwen35) decodeRows(ctx *backend.Context, st *Qwen35DecodeState, to
 		if layer.Attn != nil {
 			mix, err = m.attentionRows(ctx, st, l, layer.Attn, input)
 		} else {
-			mix, err = m.deltaNetRows(ctx, st, l, layer.DeltaNet, input)
+			mix, err = m.deltaNetRows(ctx, st, l, layer.DeltaNet, input, checkpoint)
 		}
 		if err != nil {
-			return nil, fmt.Errorf("nlp: qwen35 layer %d: %w", l, err)
+			return fmt.Errorf("nlp: qwen35 layer %d: %w", l, err)
 		}
-		if l == len(m.Layers)-1 && !wantLogits {
+		if l == len(m.Layers)-1 && skipLastFFN {
 			// Its mixer has already committed every token to the cache.
 			break
 		}
@@ -256,31 +273,49 @@ func (m *QuantQwen35) decodeRows(ctx *backend.Context, st *Qwen35DecodeState, to
 			rmsNormInto(h[i:i+c.Dim], x[i:i+c.Dim], layer.PostNorm, c.Eps)
 		}
 		var ff []float32
-		if layer.MoE != nil {
-			var routed *tensor.Tensor
-			routed, err = layer.MoE.Forward(ctx, input)
-			if err == nil {
-				ff = routed.Contiguous().Storage().F32()
-			}
-		} else {
+		switch {
+		case layer.MoE == nil:
 			ff, err = qwen35ProjectRows(ctx, &work.ffn, input, c.Dim, func(row *tensor.Tensor, scratch *nn.QuantProjectionWorkspace) (*tensor.Tensor, error) {
 				return layer.FFN.ForwardWithWorkspace(ctx, row, scratch)
 			})
+		case checkpoint != nil:
+			// Batched expert routing may group arithmetic across tokens.
+			// Verify with the same per-token expert arithmetic as DecodeStep.
+			ff = qwen35Scratch(&work.expertRows, len(x))
+			for row := range rows {
+				span := row * c.Dim
+				routed, e := layer.MoE.Forward(ctx, tensor.WrapFloat32(tensor.Shape{1, c.Dim}, h[span:span+c.Dim]))
+				if e != nil {
+					err = e
+					break
+				}
+				copy(ff[span:], qwen35ProjectionData(routed))
+			}
+		default:
+			var routed *tensor.Tensor
+			routed, err = layer.MoE.Forward(ctx, input)
+			if err == nil {
+				ff = qwen35ProjectionData(routed)
+			}
 		}
 		if err != nil {
-			return nil, fmt.Errorf("nlp: qwen35 layer %d ffn: %w", l, err)
+			return fmt.Errorf("nlp: qwen35 layer %d ffn: %w", l, err)
 		}
 		for i, v := range ff {
 			x[i] += v
 		}
 	}
 	st.pos += rows
-	if !wantLogits {
-		return nil, nil
+	return nil
+}
+
+func (m *QuantQwen35) projectLogits(ctx *backend.Context, st *Qwen35DecodeState, x []float32) ([]float32, error) {
+	c := m.Config
+	h := qwen35Scratch(&st.work.norm, len(x))
+	for i := 0; i < len(x); i += c.Dim {
+		rmsNormInto(h[i:i+c.Dim], x[i:i+c.Dim], m.Norm, c.Eps)
 	}
-	last := x[(rows-1)*c.Dim:]
-	rmsNormInto(last, last, m.Norm, c.Eps)
-	return qwen35Project(ctx, nil, m.Out, tensor.WrapFloat32(tensor.Shape{1, c.Dim}, last))
+	return qwen35Project(ctx, nil, m.Out, tensor.WrapFloat32(tensor.Shape{len(x) / c.Dim, c.Dim}, h))
 }
 
 func (m *QuantQwen35) attentionRows(ctx *backend.Context, st *Qwen35DecodeState, l int, a *QuantQwen35Attention, h *tensor.Tensor) ([]float32, error) {
@@ -376,7 +411,7 @@ func ropeNeoxPartial(head []float32, dims, pos int, base float64) {
 	}
 }
 
-func (m *QuantQwen35) deltaNetRows(ctx *backend.Context, st *Qwen35DecodeState, l int, d *QuantQwen35DeltaNet, h *tensor.Tensor) ([]float32, error) {
+func (m *QuantQwen35) deltaNetRows(ctx *backend.Context, st *Qwen35DecodeState, l int, d *QuantQwen35DeltaNet, h *tensor.Tensor, checkpoint *Qwen35DecodeState) ([]float32, error) {
 	c, work := m.Config, &st.work
 	rows, kw, cd, vd := h.Shape()[0], c.ConvKernel, c.convDim(), c.valueDim()
 	input, err := qwen35ProjectPair(ctx, &work.group[0], work.projections[:2], d.QKV, d.Gate, d.QKVGate, h, cd, vd)
@@ -416,6 +451,9 @@ func (m *QuantQwen35) deltaNetRows(ctx *backend.Context, st *Qwen35DecodeState, 
 		}
 		copy(win, win[cd:])
 		copy(win[(kw-2)*cd:], qkv)
+		if checkpoint != nil && row == 0 {
+			copy(checkpoint.conv[l], win)
+		}
 
 		q, k := mixed[:kd], mixed[kd:2*kd]
 		for i := range c.KeyHeads {
@@ -438,6 +476,9 @@ func (m *QuantQwen35) deltaNetRows(ctx *backend.Context, st *Qwen35DecodeState, 
 				decay := float32(math.Exp(float64(softplus32(alpha[hv]+d.DtBias[hv]) * d.A[hv])))
 				oh := out[token*vd+hv*sd:][:sd]
 				qwen35DeltaHead(state, oh, qh, kh, vh, decay, b, scale)
+				if checkpoint != nil && token == 0 {
+					copy(checkpoint.ssm[l][hv*sd*sd:][:sd*sd], state)
+				}
 				rmsNormInto(oh, oh, d.Norm, c.Eps)
 				for j := range oh {
 					oh[j] *= silu32(z[hv*sd+j])
@@ -512,6 +553,8 @@ func l2NormInPlace(x []float32, eps float32) {
 	}
 }
 
+const qwen35PrefillRows = 32
+
 // Generate decodes up to maxNew tokens after prompt and returns prompt plus
 // the generated tokens.
 func (m *QuantQwen35) Generate(prompt []int, maxNew int, s TokenSampler, opts ...GenerateOption) ([]int, error) {
@@ -520,14 +563,21 @@ func (m *QuantQwen35) Generate(prompt []int, maxNew int, s TokenSampler, opts ..
 		return nil, fmt.Errorf("nlp: Generate needs a non-empty prompt")
 	}
 	ctx := NewQuantProjectionContext(m.Out)
+	if gc.MTP && maxNew > 1 {
+		if m.mtpErr != nil {
+			return nil, m.mtpErr
+		}
+		if m.mtp != nil {
+			return m.generateMTP(ctx, prompt, maxNew, s, gc)
+		}
+	}
 	st := m.NewDecodeState()
 	out := append([]int(nil), prompt...)
 	// Size the batch for the CPU's quantized projection tiles. Only the
 	// last prompt row needs the vocabulary projection.
-	const prefillRows = 32
 	var logits []float32
 	for start := 0; start < len(prompt); {
-		end := min(start+prefillRows, len(prompt))
+		end := min(start+qwen35PrefillRows, len(prompt))
 		var err error
 		logits, err = m.decodeRows(ctx, st, prompt[start:end], end == len(prompt))
 		if err != nil {
@@ -567,7 +617,9 @@ func NewQuantProjectionContext(w *nn.QuantLinear) *backend.Context {
 }
 
 // Close releases backend-resident weight copies.
-func (m *QuantQwen35) Close() error {
+func (m *QuantQwen35) Close() error { return m.closeWeights(true) }
+
+func (m *QuantQwen35) closeWeights(closeHead bool) error {
 	var first error
 	note := func(w interface{ Close() error }) {
 		if err := w.Close(); err != nil && first == nil {
@@ -593,6 +645,14 @@ func (m *QuantQwen35) Close() error {
 			note(l.FFN)
 		}
 	}
-	note(m.Out)
+	if draft := m.mtp; draft != nil {
+		note(draft.merge)
+		if err := draft.decoder.closeWeights(draft.decoder.Out != m.Out); err != nil && first == nil {
+			first = err
+		}
+	}
+	if closeHead {
+		note(m.Out)
+	}
 	return first
 }

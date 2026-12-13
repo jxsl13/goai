@@ -54,6 +54,7 @@ func QuantQwen35FromGGUF(meta map[string]any, tensors map[string]gguf.QuantTenso
 		}
 		*f.dst = v
 	}
+	var draftLayers int
 	if name := key("nextn_predict_layers"); meta[name] != nil {
 		count, err := metaInt(meta, name)
 		if err != nil {
@@ -62,6 +63,7 @@ func QuantQwen35FromGGUF(meta map[string]any, tensors map[string]gguf.QuantTenso
 		if count < 0 || count >= c.Layers {
 			return nil, fmt.Errorf("nlp: GGUF %s %d exceeds decoder geometry (%d blocks)", name, count, c.Layers)
 		}
+		draftLayers = count
 		c.Layers -= count
 	}
 	moeCfg := MixtralConfig{Dim: c.Dim, Hidden: c.Hidden}
@@ -129,56 +131,114 @@ func QuantQwen35FromGGUF(meta map[string]any, tensors map[string]gguf.QuantTenso
 
 	for l := range c.Layers {
 		p := fmt.Sprintf("blk.%d.", l)
-		layer := &QuantQwen35Layer{}
-		if layer.AttnNorm, err = t.vec(p+"attn_norm.weight", c.Dim); err != nil {
-			return nil, err
-		}
-		if layer.PostNorm, err = t.vec(p+"post_attention_norm.weight", c.Dim); err != nil {
-			return nil, err
-		}
-		if routed {
-			if layer.MoE, err = quantMoEFromGGUF(moeCfg, tensors, p, true); err != nil {
-				return nil, err
-			}
-			if _, present := tensors[p+"ffn_up_shexp.weight"]; present || sharedHidden > 0 {
-				width := sharedHidden
-				if width == 0 {
-					gate, err := t.get(p+"ffn_gate_shexp.weight", 0, c.Dim)
-					if err != nil {
-						return nil, err
-					}
-					width = gate.Shape[0]
-				}
-				project := func(name string) (*nn.QuantLinear, error) {
-					return t.linear(name, 0, 0)
-				}
-				if err := loadQuantSharedExpert(layer.MoE, p, c.Dim, width, tensors, project); err != nil {
-					return nil, err
-				}
-			}
-		} else {
-			layer.FFN = &nn.QuantSwiGLU{}
-			if layer.FFN.Gate, err = t.linear(p+"ffn_gate.weight", c.Hidden, c.Dim); err != nil {
-				return nil, err
-			}
-			if layer.FFN.Up, err = t.linear(p+"ffn_up.weight", c.Hidden, c.Dim); err != nil {
-				return nil, err
-			}
-			if layer.FFN.Down, err = t.linear(p+"ffn_down.weight", c.Dim, c.Hidden); err != nil {
-				return nil, err
-			}
-		}
-		if c.Recurrent[l] {
-			layer.DeltaNet, err = t.deltaNet(p, c)
-		} else {
-			layer.Attn, err = t.attention(p, c)
-		}
+		layer, err := t.layer(p, c, moeCfg, sharedHidden, c.Recurrent[l])
 		if err != nil {
 			return nil, err
 		}
 		m.Layers = append(m.Layers, layer)
 	}
+	if draftLayers == 1 {
+		p := fmt.Sprintf("blk.%d.", c.Layers)
+		if _, present := tensors[p+"nextn.eh_proj.weight"]; present {
+			m.mtp, m.mtpErr = t.mtp(p, m, moeCfg, sharedHidden)
+		}
+	}
 	return m, nil
+}
+
+func (t qwen35Tensors) layer(p string, c Qwen35Config, moeCfg MixtralConfig, sharedHidden int, recurrent bool) (*QuantQwen35Layer, error) {
+	var err error
+	layer := &QuantQwen35Layer{}
+	if layer.AttnNorm, err = t.vec(p+"attn_norm.weight", c.Dim); err != nil {
+		return nil, err
+	}
+	if layer.PostNorm, err = t.vec(p+"post_attention_norm.weight", c.Dim); err != nil {
+		return nil, err
+	}
+	if moeCfg.Experts > 0 {
+		if layer.MoE, err = quantMoEFromGGUF(moeCfg, t.tensors, p, true); err != nil {
+			return nil, err
+		}
+		if _, present := t.tensors[p+"ffn_up_shexp.weight"]; present || sharedHidden > 0 {
+			width := sharedHidden
+			if width == 0 {
+				gate, err := t.get(p+"ffn_gate_shexp.weight", 0, c.Dim)
+				if err != nil {
+					return nil, err
+				}
+				width = gate.Shape[0]
+			}
+			project := func(name string) (*nn.QuantLinear, error) {
+				return t.linear(name, 0, 0)
+			}
+			if err := loadQuantSharedExpert(layer.MoE, p, c.Dim, width, t.tensors, project); err != nil {
+				return nil, err
+			}
+		}
+	} else {
+		layer.FFN = &nn.QuantSwiGLU{}
+		if layer.FFN.Gate, err = t.linear(p+"ffn_gate.weight", c.Hidden, c.Dim); err != nil {
+			return nil, err
+		}
+		if layer.FFN.Up, err = t.linear(p+"ffn_up.weight", c.Hidden, c.Dim); err != nil {
+			return nil, err
+		}
+		if layer.FFN.Down, err = t.linear(p+"ffn_down.weight", c.Dim, c.Hidden); err != nil {
+			return nil, err
+		}
+	}
+	if recurrent {
+		layer.DeltaNet, err = t.deltaNet(p, c)
+	} else {
+		layer.Attn, err = t.attention(p, c)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return layer, nil
+}
+
+func (t qwen35Tensors) mtp(p string, trunk *QuantQwen35, moeCfg MixtralConfig, sharedHidden int) (*qwen35MTP, error) {
+	c := trunk.Config
+	c.Layers, c.Recurrent = 1, []bool{false}
+	layer, err := t.layer(p, c, moeCfg, sharedHidden, false)
+	if err != nil {
+		return nil, err
+	}
+	draft := &qwen35MTP{decoder: QuantQwen35{
+		Config: c, TokEmb: trunk.TokEmb, Layers: []*QuantQwen35Layer{layer}, Norm: trunk.Norm, Out: trunk.Out,
+	}}
+	if draft.merge, err = t.linear(p+"nextn.eh_proj.weight", c.Dim, 2*c.Dim); err != nil {
+		return nil, err
+	}
+	if draft.embeddingNorm, err = t.vec(p+"nextn.enorm.weight", c.Dim); err != nil {
+		return nil, err
+	}
+	if draft.hiddenNorm, err = t.vec(p+"nextn.hnorm.weight", c.Dim); err != nil {
+		return nil, err
+	}
+	name := p + "nextn.embed_tokens.weight"
+	if _, ok := t.tensors[name]; ok {
+		if draft.decoder.TokEmb, err = t.get(name, c.Vocab, c.Dim); err != nil {
+			return nil, err
+		}
+		if err := draft.decoder.TokEmb.GatherRowsF32(nil, nil); err != nil {
+			return nil, fmt.Errorf("nlp: qwen35 GGUF %s rows cannot be gathered: %w", name, err)
+		}
+	}
+	name = p + "nextn.shared_head_norm.weight"
+	if _, ok := t.tensors[name]; ok {
+		if draft.decoder.Norm, err = t.vec(name, c.Dim); err != nil {
+			return nil, err
+		}
+	}
+	name = p + "nextn.shared_head_head.weight"
+	if _, ok := t.tensors[name]; ok {
+		if draft.decoder.Out, err = t.linear(name, c.Vocab, c.Dim); err != nil {
+			return nil, err
+		}
+	}
+	return draft, nil
 }
 
 // qwen35RecurrentLayers reads attention.recurrent_layers when present and

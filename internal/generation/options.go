@@ -9,6 +9,7 @@ type Config struct {
 	EOS           []int           // caller-provided stop ids
 	StopOnEOS     bool            // explicit and sampler-provided stop ids are active
 	TokenCallback func(int) bool  // observes an emitted token and can end generation
+	MTP           bool            // enables checkpoint-trained speculative decoding
 	PromptLookup  bool            // enables adaptive Qwen3.5 Metal speculation
 }
 

@@ -125,26 +125,7 @@ func TestQuantQwen35TrunkWithDraftBlock(t *testing.T) {
 	}
 	defer trunk.Close()
 	blocks := trunk.Config.Layers
-	raw.Metadata["qwen35.block_count"] = uint32(blocks + 1)
-	raw.Metadata["qwen35.nextn_predict_layers"] = uint32(1)
-	last := fmt.Sprintf("blk.%d.", blocks-1)
-	draft := fmt.Sprintf("blk.%d.", blocks)
-	for name, qt := range raw.Tensors {
-		if suffix, ok := strings.CutPrefix(name, last); ok {
-			raw.Tensors[draft+suffix] = qt
-		}
-	}
-	// The trailing block uses full attention even where the trunk pattern
-	// would put a recurrent mixer. Give its merge weight the on-disk rank and
-	// shape; the normal decoder must not use it to calculate logits.
-	shape := tensor.Shape{trunk.Config.Dim, 2 * trunk.Config.Dim}
-	merge, err := gguf.Quantize(tensor.Zeros(tensor.F32, shape), gguf.Q8_0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw.Tensors[draft+"nextn.eh_proj.weight"] = gguf.QuantTensor{Data: merge, Shape: shape, GGType: uint32(gguf.Q8_0)}
-	raw.Tensors[draft+"nextn.enorm.weight"] = raw.Tensors[last+"attn_norm.weight"]
-	raw.Tensors[draft+"nextn.hnorm.weight"] = raw.Tensors[last+"post_attention_norm.weight"]
+	appendQwen35Draft(t, raw, blocks, trunk.Config.Dim)
 
 	withDraft, err := nlp.QuantQwen35FromGGUF(raw.Metadata, raw.Tensors)
 	if err != nil {
@@ -167,6 +148,95 @@ func TestQuantQwen35TrunkWithDraftBlock(t *testing.T) {
 		}
 		if !slices.Equal(got, want) {
 			t.Fatalf("draft changed the trunk logits at token %d", token)
+		}
+	}
+}
+
+func appendQwen35Draft(t *testing.T, raw *gguf.RawFileHandle, blocks, dim int) {
+	t.Helper()
+	arch := raw.Metadata["general.architecture"].(string)
+	raw.Metadata[arch+".block_count"] = uint32(blocks + 1)
+	raw.Metadata[arch+".nextn_predict_layers"] = uint32(1)
+	last := fmt.Sprintf("blk.%d.", blocks-1)
+	draft := fmt.Sprintf("blk.%d.", blocks)
+	for name, qt := range raw.Tensors {
+		if suffix, ok := strings.CutPrefix(name, last); ok {
+			raw.Tensors[draft+suffix] = qt
+		}
+	}
+	// The trailing block uses full attention even where the trunk pattern
+	// would put a recurrent mixer. Give its merge weight the on-disk rank and
+	// shape. Zero weights make the greedy draft select token zero.
+	shape := tensor.Shape{dim, 2 * dim}
+	merge, err := gguf.Quantize(tensor.Zeros(tensor.F32, shape), gguf.Q8_0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw.Tensors[draft+"nextn.eh_proj.weight"] = gguf.QuantTensor{Data: merge, Shape: shape, GGType: uint32(gguf.Q8_0)}
+	raw.Tensors[draft+"nextn.enorm.weight"] = raw.Tensors[last+"attn_norm.weight"]
+	raw.Tensors[draft+"nextn.hnorm.weight"] = raw.Tensors[last+"post_attention_norm.weight"]
+}
+
+type qwen35ScriptedSampler struct {
+	scriptSampler
+	rows [][]float64
+}
+
+func (s *qwen35ScriptedSampler) SampleWithHistory(logits []float64, history []int) int {
+	s.rows = append(s.rows, logits)
+	return s.scriptSampler.SampleWithHistory(logits, history)
+}
+
+func TestQuantQwen35MTPVerification(t *testing.T) {
+	t.Run("dense", func(t *testing.T) {
+		checkQwen35MTPVerification(t, openQwen35Fixture(t), testutil.Qwen35Fixture.Dim)
+	})
+	t.Run("routed", func(t *testing.T) {
+		raw, err := gguf.OpenRawModel(testutil.WriteQwen35MoEGGUF(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer raw.Close()
+		checkQwen35MTPVerification(t, raw, 256)
+	})
+}
+
+func checkQwen35MTPVerification(t *testing.T, raw *gguf.RawFileHandle, dim int) {
+	t.Helper()
+	f := testutil.Qwen35Fixture
+	appendQwen35Draft(t, raw, f.Layers, dim)
+	m, err := nlp.QuantQwen35FromGGUF(raw.Metadata, raw.Tensors)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	prompt := make([]int, 67)
+	for i := range prompt {
+		prompt[i] = (i*29 + 7) % f.Vocab
+	}
+	// The draft always proposes 0. Exercise accept, reject, accept again,
+	// then EOS from a verified guess. Capture every row seen by the sampler.
+	tokens := []int{3, 0, 4, 17, 0, 8, 0, 29}
+	for _, stop := range []int{0, 29} {
+		opts := []nlp.GenerateOption{nlp.WithEOS(stop)}
+		wantSampler := &qwen35ScriptedSampler{scriptSampler: scriptSampler{toks: tokens}}
+		want, err := m.Generate(prompt, len(tokens), wantSampler, opts...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gotSampler := &qwen35ScriptedSampler{scriptSampler: scriptSampler{toks: tokens}}
+		got, err := m.Generate(prompt, len(tokens), gotSampler, append(opts, nlp.WithMTP())...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(got, want) || len(gotSampler.rows) != len(wantSampler.rows) {
+			t.Fatalf("stop %d: generated %v across %d sampler calls, want %v across %d", stop,
+				got[len(prompt):], len(gotSampler.rows), want[len(prompt):], len(wantSampler.rows))
+		}
+		for row, logits := range gotSampler.rows {
+			if !slices.Equal(logits, wantSampler.rows[row]) {
+				t.Fatalf("stop %d: target logits differ at generated row %d", stop, row)
+			}
 		}
 	}
 }
