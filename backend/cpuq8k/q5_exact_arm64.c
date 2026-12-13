@@ -12,16 +12,26 @@
 #pragma GCC optimize ("fp-contract=off")
 #endif
 
+// Q5 codes fit in five positive bits. Put them in the high byte of
+// each lane and convert from fixed point without widening through u16.
+static inline float32x4_t q5_expand_codes(uint8x16_t codes, uint8x16_t lanes) {
+  return vcvtq_n_f32_s32(vreinterpretq_s32_u8(vqtbl1q_u8(codes, lanes)), 24);
+}
+
+#define Q5_LANES(i) ((uint8x16_t){255,255,255,(i), 255,255,255,(i)+1, \
+                                   255,255,255,(i)+2, 255,255,255,(i)+3})
+#define Q5_EXPANSION(q) {q5_expand_codes(q, Q5_LANES(0)), \
+                         q5_expand_codes(q, Q5_LANES(4)), \
+                         q5_expand_codes(q, Q5_LANES(8)), \
+                         q5_expand_codes(q, Q5_LANES(12))}
+
 static inline void q5_mac(float32x4_t sum[4], float32x4_t paired[4], uint8x16_t q,
                           const float *x, const float *y, float gain, float offset,
                           int pair) {
-  const uint16x8_t lo = vmovl_u8(vget_low_u8(q));
-  const uint16x8_t hi = vmovl_high_u8(q);
-  const uint32x4_t data[] = {vmovl_u16(vget_low_u16(lo)), vmovl_high_u16(lo),
-                            vmovl_u16(vget_low_u16(hi)), vmovl_high_u16(hi)};
+  const float32x4_t data[] = Q5_EXPANSION(q);
 #pragma clang loop unroll(full)
   for (int i = 0; i < 4; ++i) {
-    float32x4_t w = vsubq_f32(vmulq_n_f32(vcvtq_f32_u32(data[i]), gain),
+    float32x4_t w = vsubq_f32(vmulq_n_f32(data[i], gain),
                               vdupq_n_f32(offset));
     sum[i] = vfmaq_f32(sum[i], vld1q_f32(x + 4*i), w);
     if (pair)
@@ -193,19 +203,19 @@ void q5_packed_matvec(const float *x, const uint8_t *packed, float *out, int row
 static inline __attribute__((always_inline)) void q5_mac4(
     float32x4_t sum[4][4], uint8x16_t q, const float *x, size_t stride,
     float gain, float offset) {
-  const uint16x8_t lo = vmovl_u8(vget_low_u8(q));
-  const uint16x8_t hi = vmovl_high_u8(q);
-  const uint32x4_t data[] = {vmovl_u16(vget_low_u16(lo)), vmovl_high_u16(lo),
-                            vmovl_u16(vget_low_u16(hi)), vmovl_high_u16(hi)};
+  const float32x4_t data[] = Q5_EXPANSION(q);
 #pragma clang loop unroll(full)
   for (int i = 0; i < 4; ++i) {
-    const float32x4_t w = vsubq_f32(vmulq_n_f32(vcvtq_f32_u32(data[i]), gain),
+    const float32x4_t w = vsubq_f32(vmulq_n_f32(data[i], gain),
                                     vdupq_n_f32(offset));
 #pragma clang loop unroll(full)
     for (int row = 0; row < 4; ++row)
       sum[row][i] = vfmaq_f32(sum[row][i], vld1q_f32(x + row*stride + 4*i), w);
   }
 }
+
+#undef Q5_EXPANSION
+#undef Q5_LANES
 
 static inline __attribute__((always_inline)) void q5_packed_four(
     const float *x, const q5_exact_block *weights, float *out,
