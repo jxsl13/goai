@@ -44,8 +44,10 @@ func (s *Sampler) SampleTopPFromCandidates(candLogits []float64, candIdx []int32
 	sort.Slice(order, func(a, b int) bool { return candIdx[order[a]] < candIdx[order[b]] })
 	probs := make([]float64, c)
 	var mass float64
+	invZ := 1 / Zexp
+	peak := maxLogit * invT
 	for j, o := range order {
-		p := math.Exp((candLogits[o]-maxLogit)*invT) / Zexp
+		p := math.Exp(candLogits[o]*invT-peak) * invZ
 		probs[j] = p
 		mass += p
 	}

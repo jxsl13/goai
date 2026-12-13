@@ -33,3 +33,23 @@ func TestExpSumF32Exact(t *testing.T) {
 		}
 	}
 }
+
+func TestExpSumScaledF32Exact(t *testing.T) {
+	row := make([]float32, 513)
+	for i := range row {
+		row[i] = -float32(i*29%1583) / 17
+	}
+	edge := []float32{-1, -2, -700, -745, 0, float32(math.Inf(-1)), 4, float32(math.Inf(1))}
+	for _, values := range [][]float32{nil, row[:1], row, edge} {
+		for _, scale := range []float64{0.7, 1.25, 2.5} {
+			const bias = 0.125
+			var want float64
+			for _, value := range values {
+				want += math.Exp(float64(value)*scale - bias)
+			}
+			if got := ExpSumScaledF32Exact(values, scale, bias); math.Float64bits(got) != math.Float64bits(want) {
+				t.Fatalf("length %d and scale %g: sum = %x, want %x", len(values), scale, got, want)
+			}
+		}
+	}
+}

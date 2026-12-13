@@ -4405,7 +4405,8 @@ func (d *Decoder) generateWithPrefill(prompt []int, maxNew int, s nlp.TokenSampl
 	dtP, hasDevP := d.logits.b.(deviceTopPer)
 	argmax, hasArgmax := d.logits.b.(deviceArgmaxNer)
 	fastGreedy := hasArgmax && !d.eagerGenerateResultControl && fastGreedySampler(s)
-	fast := fastGreedy || (sp != nil && hasDev) || (spP != nil && hasDevP)
+	resident := newResidentSampler(s, d.logits.b, d.v, prompt)
+	fast := fastGreedy || resident != nil || (sp != nil && hasDev) || (spP != nil && hasDevP)
 	// Prefill in batches and project only the final prompt row. Device
 	// sampling leaves it resident; host sampling downloads that row.
 	var logits []float32
@@ -4437,7 +4438,12 @@ func (d *Decoder) generateWithPrefill(prompt []int, maxNew int, s nlp.TokenSampl
 			}
 		} else if fast && logits == nil { // decode step, logits resident on device (first d.v of the buffer)
 			var resolved bool
-			if sp != nil { // top-k (± post-shrink top-p/min-p): draw over the K-candidate superset
+			if resident != nil {
+				next, resolved, err = resident.sample()
+				if err != nil {
+					return nil, err
+				}
+			} else if sp != nil { // top-k (± post-shrink top-p/min-p): draw over the K-candidate superset
 				var gi []int32
 				var gv []float32
 				if hasDevInto {
@@ -4508,6 +4514,9 @@ func (d *Decoder) generateWithPrefill(prompt []int, maxNew int, s nlp.TokenSampl
 			next = s.SampleWithHistory(buf, out)
 		}
 		out = append(out, next)
+		if resident != nil {
+			resident.advance(out)
+		}
 		if control.Stop(next, s) {
 			d.dropPending()
 			break
