@@ -21,6 +21,9 @@ type batchIteration struct {
 	tokens         []int32
 	host           []float32
 	samplerLogits  []float64
+	guides         []deviceGuidedSampler
+	masks          [][]uint32
+	maskedIDs      []int32
 	metrics        BatchMetrics
 	nextPrefill    int
 }
@@ -267,6 +270,16 @@ func (b *batchIteration) execute(dec gpudecode.BatchedLlama, prefiller gpudecode
 }
 
 func (b *batchIteration) emit(next []int32, logits gpudecode.BatchLogits, greedy bool) error {
+	if !greedy {
+		picks, used, err := b.maskedDraw(logits)
+		if used {
+			logits.Free()
+			if err != nil {
+				return err
+			}
+			next, greedy = picks, true
+		}
+	}
 	width := 0
 	if !greedy {
 		width = logits.Cols()

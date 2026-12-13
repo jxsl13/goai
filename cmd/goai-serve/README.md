@@ -27,6 +27,6 @@ curl -N http://127.0.0.1:8080/v1/chat/completions \
 
 The handler serves `/v1/models`, `/v1/chat/completions`, and `/v1/completions`, plus `/health` and Prometheus text at `/metrics`. An OpenAI client can use the base URL `http://127.0.0.1:8080/v1` and any nonempty placeholder API key.
 
-Requests support one output, text prompts, token arrays for text completions, temperature, top-p, frequency and presence penalties, seed, token budgets, and up to four stop strings. Qwen3.5 and Qwen3.8 chat templates also accept function declarations and tool results. The server buffers responses to tool-enabled requests through parsing, then sends any function call deltas. Unsupported options, including logprobs and structured response formats, return HTTP 400.
+Requests support one output, text prompts, token arrays for text completions, temperature, top-p, frequency and presence penalties, seed, token budgets, and up to four stop strings. Qwen3.5 and Qwen3.8 chat templates also accept function declarations and tool results. The server buffers responses to tool-enabled requests through parsing, then sends any function call deltas. Chat completions support `json_object` and the GoAI JSON Schema grammar subset through `response_format`. Unsupported options, including logprobs, return HTTP 400.
 
 The CLI binds to loopback by default. It leaves access control to the caller when deployed behind an HTTP proxy.

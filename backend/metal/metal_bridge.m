@@ -5956,6 +5956,73 @@ int mtl_devbuf_greedy_rows(void* handle, int width, int rows, int* indices) {
     return 0;
 }
 
+static NSString* const kMaskedGreedySource =
+    @"#include <metal_stdlib>\n"
+     "using namespace metal;\n"
+     "kernel void masked_greedy(device const float *logits [[buffer(0)]],\n"
+     "    device const uint *mask [[buffer(1)]], device int *out [[buffer(2)]],\n"
+     "    constant uint &width [[buffer(3)]], uint row [[threadgroup_position_in_grid]],\n"
+     "    uint lane [[thread_index_in_threadgroup]]) {\n"
+     "    uint stride = (width + 31) / 32;\n"
+     "    float best = -INFINITY; uint id = width;\n"
+     "    for (uint i = lane; i < width; i += 256) {\n"
+     "        if (!(mask[row * stride + i / 32] & (1u << (i % 32)))) continue;\n"
+     "        float v = logits[row * width + i];\n"
+     "        if (v > best || (v == best && i < id)) { best = v; id = i; }\n"
+     "    }\n"
+     "    threadgroup float values[256]; threadgroup uint ids[256];\n"
+     "    values[lane] = best; ids[lane] = id;\n"
+     "    for (uint step = 128; step > 0; step /= 2) {\n"
+     "        threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+     "        if (lane < step) {\n"
+     "            float other = values[lane + step]; uint j = ids[lane + step];\n"
+     "            if (other > values[lane] || (other == values[lane] && j < ids[lane])) {\n"
+     "                values[lane] = other; ids[lane] = j;\n"
+     "            }\n"
+     "        }\n"
+     "    }\n"
+     "    if (lane == 0) out[row] = ids[0] == width ? -1 : int(ids[0]);\n"
+     "}\n";
+
+int mtl_devbuf_masked_greedy_rows(void* handle, const uint32_t* masks, int width, int rows, int* indices) {
+    if (ensure_init() != 0) return -1;
+    if (!handle || !masks || !indices || width <= 0 || rows <= 0) return -2;
+
+    static dispatch_once_t init;
+    static id<MTLComputePipelineState> pipeline;
+    dispatch_once(&init, ^{
+        id<MTLLibrary> lib = [gDevice newLibraryWithSource:kMaskedGreedySource options:nil error:NULL];
+        id<MTLFunction> fn = [lib newFunctionWithName:@"masked_greedy"];
+        if (fn) pipeline = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    });
+    if (pipeline.maxTotalThreadsPerThreadgroup < 256) return -6;
+
+    OP_BEGIN;
+    @autoreleasepool {
+        id<MTLBuffer> logits = (__bridge id<MTLBuffer>)handle;
+        if ((size_t)rows > logits.length / sizeof(float) / (size_t)width) return -2;
+        uint32_t n = (uint32_t)width;
+        size_t maskBytes = (size_t)rows * ((n + 31) / 32) * sizeof(uint32_t);
+        id<MTLBuffer> mask = pool_in(masks, maskBytes);
+        id<MTLBuffer> out = pool_buf((size_t)rows * sizeof(int));
+        id<MTLCommandBuffer> cmd = [gQueue commandBuffer];
+        if (!mask || !out || !cmd) return -3;
+        id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+        [enc setComputePipelineState:pipeline];
+        [enc setBuffer:logits offset:0 atIndex:0];
+        [enc setBuffer:mask offset:0 atIndex:1];
+        [enc setBuffer:out offset:0 atIndex:2];
+        [enc setBytes:&n length:sizeof(n) atIndex:3];
+        [enc dispatchThreadgroups:MTLSizeMake(rows, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+        [enc endEncoding];
+        [cmd commit];
+        [cmd waitUntilCompleted];
+        if (cmd.status != MTLCommandBufferStatusCompleted) return -4;
+        memcpy(indices, out.contents, (size_t)rows * sizeof(int));
+        return 0;
+    }
+}
+
 static inline int topk_worse(double av, int ai, double bv, int bi) {
     return topk_better(bv, bi, av, ai);
 }

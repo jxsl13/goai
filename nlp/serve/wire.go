@@ -19,7 +19,20 @@ type completionRequest struct {
 	StreamOptions       *streamOptions  `json:"stream_options"`
 	Tools               []functionTool  `json:"tools"`
 	ToolChoice          *string         `json:"tool_choice"`
+	ResponseFormat      *responseFormat `json:"response_format"`
 	Logprobs            json.RawMessage `json:"logprobs"`
+}
+
+type responseFormat struct {
+	Type       string      `json:"type"`
+	JSONSchema *schemaSpec `json:"json_schema"`
+}
+
+type schemaSpec struct {
+	Name        string          `json:"name"`
+	Description string          `json:"description"`
+	Strict      *bool           `json:"strict"`
+	Schema      json.RawMessage `json:"schema"`
 }
 
 type streamOptions struct {

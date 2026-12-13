@@ -55,6 +55,21 @@ func (s *server) prepare(req completionRequest, chat bool) (generationRequest, e
 	if len(req.Logprobs) != 0 && string(req.Logprobs) != "null" && (string(req.Logprobs) != "false" || !chat) {
 		return out, fmt.Errorf("logprobs is unsupported")
 	}
+	if f := req.ResponseFormat; f != nil {
+		if !chat || (f.Type != "text" && f.Type != "json_object" && f.Type != "json_schema") {
+			return out, fmt.Errorf("response_format supports text, json_object and json_schema on chat completions")
+		}
+		if f.Type == "json_schema" {
+			if f.JSONSchema == nil || !validToolName(f.JSONSchema.Name) || !jsonObject(f.JSONSchema.Schema) {
+				return out, fmt.Errorf("json_schema requires a valid name and schema object")
+			}
+			if err := schemaGrammarInput(f.JSONSchema.Schema); err != nil {
+				return out, err
+			}
+		} else if f.JSONSchema != nil {
+			return out, fmt.Errorf("json_schema requires response_format type json_schema")
+		}
+	}
 	var err error
 	out.stops, err = parseStops(req.Stop)
 	if err != nil {
@@ -111,8 +126,50 @@ func (s *server) prepare(req completionRequest, chat bool) (generationRequest, e
 	if err != nil {
 		return out, err
 	}
+	if req.ResponseFormat != nil && req.ResponseFormat.Type != "text" {
+		if len(out.tools) != 0 {
+			return out, fmt.Errorf("structured output is unsupported with active tools")
+		}
+		sampler, err = s.jsonSampler(sampler, req.ResponseFormat.JSONSchema)
+		if err != nil {
+			return out, err
+		}
+	}
 	out.batch = gpu.BatchRequest{Prompt: prompt, MaxNew: maxNew, Sampler: sampler, Options: []nlp.GenerateOption{nlp.WithEOS(s.cfg.EOS...)}}
 	return out, nil
+}
+
+func (s *server) jsonSampler(inner nlp.TokenSampler, schema *schemaSpec) (nlp.TokenSampler, error) {
+	if len(s.cfg.EOS) == 0 {
+		return nil, fmt.Errorf("structured output requires a model EOS token")
+	}
+	s.vocabOnce.Do(func() {
+		s.jsonVocabulary = make([]string, s.cfg.Vocabulary)
+		for id := range s.jsonVocabulary {
+			text := s.cfg.Tokenizer.Decode([]int{id})
+			if text == "" || slices.Contains(s.cfg.EOS, id) {
+				// JSON never admits a raw NUL. The guide handles one EOS
+				// explicitly and excludes empty pieces and other EOS tokens.
+				text = "\x00"
+			}
+			s.jsonVocabulary[id] = text
+		}
+	})
+	var guide *nlp.GrammarGuide
+	var err error
+	if schema == nil {
+		guide, err = nlp.NewJSONObjectGuide(s.jsonVocabulary)
+	} else {
+		grammar, compileErr := nlp.JSONSchemaToGrammar(schema.Schema)
+		if compileErr != nil {
+			return nil, compileErr
+		}
+		guide, err = nlp.NewGrammarGuide(grammar, s.jsonVocabulary)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return guide.Sampler(inner, s.cfg.EOS[0]), nil
 }
 
 func (s *server) textPrompt(raw json.RawMessage) ([]int, error) {

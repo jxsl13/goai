@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/jxsl13/goai/nlp"
@@ -61,9 +62,11 @@ type Config struct {
 }
 
 type server struct {
-	cfg     Config
-	created int64
-	stats   serverMetrics
+	cfg            Config
+	created        int64
+	stats          serverMetrics
+	vocabOnce      sync.Once
+	jsonVocabulary []string
 }
 
 // New returns a handler for models, chat, completions, health and metrics.

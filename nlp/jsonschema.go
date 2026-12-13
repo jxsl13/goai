@@ -72,7 +72,7 @@ func JSONSchemaToGrammar(schema []byte) (string, error) {
 
 // jsonPrimitives are the shared terminal rules every compiled schema builds on: the
 // standard JSON string/number/integer/boolean/null grammars plus a compact space rule.
-const jsonPrimitives = `json-value ::= json-object | json-array | json-string | json-number | ("true" | "false" | "null")
+const jsonValueRules = `json-value ::= json-object | json-array | json-string | json-number | ("true" | "false" | "null")
 json-object ::= "{" sp (json-string sp ":" sp json-value (sp "," sp json-string sp ":" sp json-value)*)? sp "}"
 json-array ::= "[" sp (json-value (sp "," sp json-value)*)? sp "]"
 json-string ::= "\"" ([^"\\\x00-\x1f] | "\\" (["\\/bfnrt] | "u" [0-9a-fA-F] [0-9a-fA-F] [0-9a-fA-F] [0-9a-fA-F]))* "\""
@@ -80,7 +80,9 @@ json-number ::= "-"? ("0" | [1-9] [0-9]*) ("." [0-9]+)? (("e" | "E") ("-" | "+")
 json-integer ::= "-"? ("0" | [1-9] [0-9]*)
 json-boolean ::= "true" | "false"
 json-null ::= "null"
-sp ::= (" " | "\n")?
+`
+
+const jsonPrimitives = jsonValueRules + `sp ::= (" " | "\n")?
 `
 
 type schemaCompiler struct {

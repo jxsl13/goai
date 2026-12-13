@@ -125,6 +125,7 @@ func TestRequestErrors(t *testing.T) {
 		{"over context", "/v1/completions", fmt.Sprintf(`{"model":"qwen","prompt":%q,"max_tokens":3}`, strings.Repeat("x", 2047)), "context_length_exceeded", 400},
 		{"bad JSON", "/v1/chat/completions", `{"model":`, "invalid_body", 400},
 		{"null", "/v1/completions", `null`, "invalid_body", 400},
+		{"schema keyword", "/v1/chat/completions", `{"model":"qwen","messages":[{"role":"user","content":"JSON"}],"response_format":{"type":"json_schema","json_schema":{"name":"result","schema":{"type":"object","properties":{"a":{"type":"array","minItems":1}}}}}}`, "invalid_request", 400},
 		{"two bodies", "/v1/completions", `{"model":"qwen","prompt":"hi"}{}`, "invalid_body", 400},
 		{"unsupported", "/v1/completions", `{"model":"qwen","prompt":"hi","echo":true}`, "invalid_body", 400},
 		{"wrong parameter", "/v1/chat/completions", `{"model":"qwen","messages":[{"role":"user","content":"hi"}],"temperature":8}`, "invalid_request", 400},
@@ -338,5 +339,61 @@ func TestToolCallStreamingDelta(t *testing.T) {
 		if !strings.Contains(w.Body.String(), marker) {
 			t.Fatalf("missing %s: %s", marker, w.Body.String())
 		}
+	}
+}
+
+func TestJSONObjectRequestUsesGrammar(t *testing.T) {
+	h := newTestHandler(t, testEngine(func(_ context.Context, req gpu.BatchRequest) (Stream, error) {
+		const answer = `{"finding":"café","measurement":7}`
+		var ids []int
+		for i := 0; i <= len(answer); i++ {
+			want := 0
+			if i < len(answer) {
+				want = int(answer[i])
+			}
+			logits := make([]float64, 256)
+			logits[want] = 50
+			logits[1] = 100 // A raw control character is never valid JSON.
+			got := req.Sampler.Sample(logits)
+			if got != want {
+				return nil, fmt.Errorf("guided token %d = %d, want %d", i, got, want)
+			}
+			ids = append(ids, got)
+		}
+		return &testStream{ids: ids}, nil
+	}))
+	w := post(h, "/v1/chat/completions", `{"model":"qwen","messages":[{"role":"user","content":"Return a JSON object"}],"temperature":0,"response_format":{"type":"json_object"}}`)
+	reply := decodeReply(t, w)
+	if *reply.Choices[0].Message.Content != `{"finding":"café","measurement":7}` ||
+		*reply.Choices[0].FinishReason != "stop" {
+		t.Fatalf("unexpected guided response %s", w.Body.String())
+	}
+}
+
+func TestJSONSchemaPreservesRequiredFields(t *testing.T) {
+	h := newTestHandler(t, testEngine(func(_ context.Context, req gpu.BatchRequest) (Stream, error) {
+		const answer = `{"finding":"example","measurement":7}`
+		var ids []int
+		for i := 0; i <= len(answer); i++ {
+			want := 0
+			if i < len(answer) {
+				want = int(answer[i])
+			}
+			logits := make([]float64, 256)
+			logits[want] = 50
+			if i == 1 {
+				logits['}'] = 100
+			}
+			if got := req.Sampler.Sample(logits); got != want {
+				return nil, fmt.Errorf("guided token %d = %d, want %d", i, got, want)
+			}
+			ids = append(ids, want)
+		}
+		return &testStream{ids: ids}, nil
+	}))
+	w := post(h, "/v1/chat/completions", `{"model":"qwen","messages":[{"role":"user","content":"Return a JSON object"}],"temperature":0,"response_format":{"type":"json_schema","json_schema":{"name":"result","strict":true,"schema":{"type":"object","properties":{"finding":{"type":"string"},"measurement":{"type":"integer"}},"required":["finding","measurement"]}}}}`)
+	reply := decodeReply(t, w)
+	if *reply.Choices[0].Message.Content != `{"finding":"example","measurement":7}` {
+		t.Fatalf("unexpected guided response %s", w.Body.String())
 	}
 }

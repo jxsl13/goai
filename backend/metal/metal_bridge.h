@@ -497,6 +497,7 @@ int mtl_devbuf_download(void* handle, void* dst, int nbytes);
 int mtl_devbuf_upload_into(void* handle, const void* src, int nbytes);
 int mtl_devbuf_greedy_index(void* handle, int n);
 int mtl_devbuf_greedy_rows(void* handle, int width, int rows, int* indices);
+int mtl_devbuf_masked_greedy_rows(void* handle, const uint32_t* masks, int width, int rows, int* indices);
 // Select the k highest values from the first n resident f32 elements. Results are ordered by
 // descending value and ascending index for ties. The coherent-UMA scan materializes only k pairs.
 int mtl_devbuf_topk(void* handle, int n, int k, int* out_idx, float* out_val);

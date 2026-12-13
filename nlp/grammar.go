@@ -79,6 +79,14 @@ type gramState struct {
 	tokNext []int // token id → next state id, or -1; nil until first use
 }
 
+// NewJSONObjectGuide builds a grammar for one JSON object. The object can
+// contain nested objects, arrays, numbers, strings and JSON literals.
+func NewJSONObjectGuide(vocab []string) (*GrammarGuide, error) {
+	const space = `sp ::= [ \t\n\r]*
+`
+	return NewGrammarGuide("root ::= sp json-object sp\n"+jsonValueRules+space, vocab)
+}
+
 // NewGrammarGuide compiles a GBNF grammar into a guide over vocab (token id → the token's
 // character string). The grammar must define a rule named "root"; the guide enforces that
 // the ENTIRE generated string derives from it. Returns an error for syntax errors,
@@ -167,6 +175,8 @@ func (g *GrammarGuide) Advance(state, token int) int {
 	s.tokNext[token] = next
 	return next
 }
+
+func (g *GrammarGuide) tokenCount() int { return len(g.vocab) }
 
 // MaskLogits sets the logit of every token disallowed from state to −Inf, in place, and
 // returns whether EOS (ending generation) is allowed — i.e. whether state is accepting.

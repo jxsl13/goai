@@ -142,6 +142,9 @@ func (g *RegexGuide) Sampler(inner TokenSampler, eosID int) TokenSampler {
 // GrammarGuide (PDA): both drive the same guidedSampler wrapper.
 type tokenGuide interface {
 	Start() int
+	Allowed(state, token int) bool
+	Accepting(state int) bool
+	tokenCount() int
 	Advance(state, token int) int
 	MaskLogits(state int, logits []float64, eosID int) bool
 }
@@ -151,6 +154,7 @@ type guidedSampler struct {
 	inner      TokenSampler
 	eos, state int
 	drewEOS    bool // sticky: set the first time eos is drawn
+	masks      map[int][]uint32
 }
 
 // StopTokens reports the guide's eos id (none when it was built with eos < 0),
@@ -170,6 +174,40 @@ func (s *guidedSampler) StopTokens() []int {
 // and so still receives the full maxNew tokens — can check it after Generate to
 // detect that the tail is post-EOS filler rather than guided output.
 func (s *guidedSampler) EOSEmitted() bool { return s.drewEOS }
+
+func (g *RegexGuide) tokenCount() int { return len(g.vocab) }
+
+// GuidedBase exposes the sampler used after masking. Device callers must
+// establish that the base's sampling policy can run on their backend.
+func (s *guidedSampler) GuidedBase() TokenSampler { return s.inner }
+
+// GuidedMask returns a read-only allowed-token bitset for the current state.
+func (s *guidedSampler) GuidedMask() []uint32 {
+	if mask, ok := s.masks[s.state]; ok {
+		return mask
+	}
+	n := s.g.tokenCount()
+	mask := make([]uint32, (n+31)/32)
+	for id := range n {
+		allowed := false
+		if id == s.eos {
+			allowed = s.g.Accepting(s.state)
+		} else {
+			allowed = s.g.Allowed(s.state, id)
+		}
+		if allowed {
+			mask[id/32] |= 1 << (id % 32)
+		}
+	}
+	if s.masks == nil {
+		s.masks = make(map[int][]uint32)
+	}
+	s.masks[s.state] = mask
+	return mask
+}
+
+// AcceptGuidedToken advances the guide after a device-side masked draw.
+func (s *guidedSampler) AcceptGuidedToken(id int) { s.advance(id) }
 
 func (s *guidedSampler) masked(logits []float64) []float64 {
 	out := append([]float64(nil), logits...)
