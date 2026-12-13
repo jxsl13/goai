@@ -1,0 +1,296 @@
+//go:build darwin && cgo
+
+package gpu
+
+import (
+	"context"
+	"io"
+	"math"
+	"os"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jxsl13/goai/backend/gpudecode"
+	"github.com/jxsl13/goai/format/gguf"
+	"github.com/jxsl13/goai/nlp"
+)
+
+func TestMetalMixedStep(t *testing.T) {
+	if _, err := metalFactory(); err != nil {
+		t.Skip(err)
+	}
+	d, err := NewBatchedMetalFromGGUF(mappedLlamaFixture(t), 4, 32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	m := d.(*batchedMetalDecoder)
+	decode, appendPrompt, serial, serialPrompt := d.NewSequence(), d.NewSequence(), d.NewSequence(), d.NewSequence()
+	defer decode.Release()
+	defer appendPrompt.Release()
+	defer serial.Release()
+	defer serialPrompt.Release()
+	inputs := [][]int32{{4}, {12, 8, 29}}
+	_, mixed, err := m.mixedStep([]gpudecode.BatchSequence{decode, appendPrompt}, inputs, 1, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mixed.Free()
+	reference, err := d.Logits([]gpudecode.BatchSequence{serial}, inputs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reference.Free()
+	checkMixedLogits(t, mixed, reference)
+	if _, err := m.Prefill([]gpudecode.BatchSequence{serialPrompt}, inputs[1:]); err != nil {
+		t.Fatal(err)
+	}
+	if decode.Len() != 1 || appendPrompt.Len() != len(inputs[1]) {
+		t.Fatal("mixed step advanced incorrect sequence lengths")
+	}
+	next, err := d.Logits([]gpudecode.BatchSequence{appendPrompt}, []int32{21})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.Free()
+	want, err := d.Logits([]gpudecode.BatchSequence{serialPrompt}, []int32{21})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer want.Free()
+	checkMixedLogits(t, next, want)
+}
+
+func checkMixedLogits(t *testing.T, got, want gpudecode.BatchLogits) {
+	t.Helper()
+	if got.Rows() != want.Rows() || got.Cols() != want.Cols() {
+		t.Fatal("mixed logits have the wrong shape")
+	}
+	a, b := make([]float32, got.Rows()*got.Cols()), make([]float32, want.Rows()*want.Cols())
+	if err := got.DownloadF32(a); err != nil {
+		t.Fatal(err)
+	}
+	if err := want.DownloadF32(b); err != nil {
+		t.Fatal(err)
+	}
+	for i, v := range a {
+		delta := math.Abs(float64(v - b[i]))
+		if math.IsNaN(delta) || delta > .01 {
+			t.Fatalf("logit %d differs by %g", i, delta)
+		}
+	}
+}
+
+type scheduledSample struct {
+	tokens    []int
+	submitted time.Time
+	emitted   []time.Time
+	finished  time.Time
+	err       error
+}
+
+func schedulerPrompts(t testing.TB, raw *gguf.RawFileHandle) []BatchRequest {
+	t.Helper()
+	tokenizer, err := nlp.SPMFromGGUF(raw.Metadata)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const contextText = "A research team is studying how local libraries share resources. It tracks circulation, travel time, and reader demand across several towns. Each branch has a different collection, so a transfer can help one reader while reducing availability in another town. The study compares transfer policies and records their effect on participation and operating costs. "
+	const user = "<|user|>\n"
+	const assistant = "</s>\n<|assistant|>\n"
+	requests := []BatchRequest{
+		{Prompt: tokenizer.Encode(user + "Describe how a small library can organize a summer reading program." + assistant), MaxNew: 120},
+		{MaxNew: 8},
+		{MaxNew: 8},
+		{Prompt: tokenizer.Encode(user + "What are three benefits of reading fiction?" + assistant), MaxNew: 8},
+		{Prompt: tokenizer.Encode(user + "Explain the difference between borrowing a book and buying it." + assistant), MaxNew: 8},
+		{Prompt: tokenizer.Encode(user + "Name the capital of France." + assistant), MaxNew: 8},
+		{Prompt: tokenizer.Encode(user + "Give a simple example of a renewable energy source and explain how it works." + assistant), MaxNew: 8},
+		{Prompt: tokenizer.Encode(user + "How many minutes are in two hours?" + assistant), MaxNew: 8},
+	}
+	contextTokens := tokenizer.Encode(user + strings.Repeat(contextText, 80))
+	for i, question := range []string{"What is the main purpose of this study?", "Name two measurements that the team records."} {
+		suffix := tokenizer.Encode("\n" + question + assistant)
+		requests[i+1].Prompt = append(slices.Clone(contextTokens[:2000-len(suffix)]), suffix...)
+	}
+	for i, r := range requests {
+		requests[i].Prompt = append([]int{1}, r.Prompt...)
+	}
+	return requests
+}
+
+func schedulerFixture(t testing.TB) *gguf.RawFileHandle {
+	t.Helper()
+	if _, err := metalFactory(); err != nil {
+		t.Skip(err)
+	}
+	path := os.Getenv("GOAI_TINYLLAMA_GGUF")
+	if path == "" {
+		t.Skip("set GOAI_TINYLLAMA_GGUF to TinyLlama Q4_K_M")
+	}
+	raw, err := gguf.OpenRaw(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = raw.Close() })
+	return raw
+}
+
+func scheduledLoad(t testing.TB, s *BatchScheduler, requests []BatchRequest) ([]scheduledSample, time.Duration) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	results := make([]scheduledSample, len(requests))
+	progress := make(chan struct{}, requests[0].MaxNew)
+	start := time.Now()
+
+	for i, r := range requests {
+		if i != 0 {
+			wait := 1
+			if i == 1 {
+				wait = 9
+			}
+			for range wait {
+				select {
+				case <-progress:
+				case <-ctx.Done():
+					cancel()
+					t.Fatal(ctx.Err())
+				}
+			}
+		}
+		results[i].submitted = time.Now()
+		stream, err := s.Submit(ctx, r)
+		if err != nil {
+			cancel()
+			t.Fatal(err)
+		}
+		wg.Go(func() {
+			result := &results[i]
+			for {
+				token, err := stream.Next(ctx)
+				if err != nil {
+					result.err, result.finished = err, time.Now()
+					return
+				}
+				result.tokens = append(result.tokens, token)
+				result.emitted = append(result.emitted, time.Now())
+				if i == 0 {
+					progress <- struct{}{}
+				}
+			}
+		})
+	}
+	wg.Wait()
+	for i, r := range results {
+		if r.err != io.EOF || len(r.tokens) != requests[i].MaxNew {
+			t.Fatalf("request %d emitted %d tokens, terminal error %v", i, len(r.tokens), r.err)
+		}
+	}
+	return results, time.Since(start)
+}
+
+func TestMetalBatchSchedulerStaggered(t *testing.T) {
+	raw := schedulerFixture(t)
+	requests := schedulerPrompts(t, raw)
+	want, err := NewBatchedMetalFromGGUF(raw, 4, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer want.Close()
+	reference := make([][]int, len(requests))
+	for i, r := range requests {
+		out, err := GenerateBatch(want, []BatchRequest{r})
+		if err != nil {
+			t.Fatal(err)
+		}
+		reference[i] = out[0][len(r.Prompt):]
+	}
+	dec, err := NewBatchedMetalFromGGUF(raw, 4, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := NewBatchScheduler(dec, BatchSchedulerConfig{})
+	if err != nil {
+		dec.Close()
+		t.Fatal(err)
+	}
+	defer s.Close()
+	results, _ := scheduledLoad(t, s, requests)
+	for i, r := range results {
+		if !slices.Equal(r.tokens, reference[i]) {
+			t.Errorf("request %d generated %v, want %v", i, r.tokens, reference[i])
+		}
+	}
+	if !results[3].emitted[0].Before(results[0].finished) {
+		t.Fatal("late request waited until first stream finished")
+	}
+	var steady, mixed []time.Duration
+	for i, at := range results[0].emitted[1:] {
+		delta := at.Sub(results[0].emitted[i])
+		if i < 7 {
+			steady = append(steady, delta)
+		} else if !at.After(maxTime(results[1].emitted[0], results[2].emitted[0])) {
+			mixed = append(mixed, delta)
+		}
+	}
+	slices.Sort(steady)
+	if len(mixed) == 0 {
+		t.Fatal("no decode intervals overlapped either long prefill")
+	}
+	ratio := float64(slices.Max(mixed)) / float64(steady[len(steady)/2])
+	t.Logf("steady median ITL %v, maximum during long prefill %v (%.2fx)", steady[len(steady)/2], slices.Max(mixed), ratio)
+	if ratio >= 16 {
+		t.Fatalf("maximum mixed ITL %.2fx steady median exceeds budget", ratio)
+	}
+}
+
+func maxTime(a, b time.Time) time.Time {
+	if a.After(b) {
+		return a
+	}
+	return b
+}
+
+func BenchmarkMetalBatchSchedulerStaggered(b *testing.B) {
+	raw := schedulerFixture(b)
+	requests := schedulerPrompts(b, raw)
+	dec, err := NewBatchedMetalFromGGUF(raw, 4, 2048)
+	if err != nil {
+		b.Fatal(err)
+	}
+	s, err := NewBatchScheduler(dec, BatchSchedulerConfig{})
+	if err != nil {
+		dec.Close()
+		b.Fatal(err)
+	}
+	defer s.Close()
+	var ttft, itl []time.Duration
+	var tokens int
+	var elapsed time.Duration
+	for b.Loop() {
+		results, total := scheduledLoad(b, s, requests)
+		elapsed += total
+		for _, r := range results {
+			tokens += len(r.tokens)
+			ttft = append(ttft, r.emitted[0].Sub(r.submitted))
+			for i, at := range r.emitted[1:] {
+				itl = append(itl, at.Sub(r.emitted[i]))
+			}
+		}
+	}
+	slices.Sort(ttft)
+	slices.Sort(itl)
+	p := func(data []time.Duration, q int) float64 {
+		return float64(data[(len(data)*q+99)/100-1]) / float64(time.Millisecond)
+	}
+	b.ReportMetric(float64(tokens)/elapsed.Seconds(), "tok/s")
+	b.ReportMetric(p(ttft, 50), "ttft_p50_ms")
+	b.ReportMetric(p(ttft, 99), "ttft_p99_ms")
+	b.ReportMetric(p(itl, 99), "itl_p99_ms")
+}
