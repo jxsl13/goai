@@ -66,7 +66,7 @@ GoAI selects the idle slot with the longest reusable prefix. Qwen3.5 saves the r
 
 ## Prompt lookup for code edits
 
-The GoAI server verifies prompt-lookup drafts when one greedy request is active. The selected policy uses up to 24 draft tokens and matches suffixes of up to eight tokens. On a rejected Qwen3.5 window it restores recurrent state and replays the accepted prefix as a cache-only chunk.
+This comparison used one active greedy request. The selected policy uses up to 24 draft tokens and matches suffixes of up to eight tokens. On a rejected Qwen3.5 window it restores recurrent state and replays the accepted prefix as a cache-only chunk.
 
 The M2 Pro ran Qwen3.5-9B-Q4_K_M under Go 1.27.5. The code-edit request supplied identical 1,440 input token IDs to both servers, framing the first 4,500 characters of `nlp/gpu/promptlookup.go` as a rename of `draft` to `proposal`. The prose control requested an original explanation of how urban parks affect neighborhood temperatures. Decode rates use the time from the first to the last SSE content event and exclude prompt ingestion. The engines alternated, with the run order reversed in the second round. The peer was [llama.cpp b13171](https://github.com/ggml-org/llama.cpp/releases/tag/b13171) with `--spec-type ngram-simple`, Metal and Flash Attention.
 
@@ -79,3 +79,22 @@ The M2 Pro ran Qwen3.5-9B-Q4_K_M under Go 1.27.5. The code-edit request supplied
 | GoAI with adaptive lookup | Prose | 31.52 | 31.48 |
 
 The code-edit output was byte-identical across all runs. The prose output was also byte-identical, and adaptive lookup reduced decode throughput by 1.0–1.4%. With the default four-slot server and one active request, decode rose from 29.90 to 110.40 tok/s. That adaptive request accepted 548 drafts and rejected 73.
+
+## Prompt lookup across active Metal slots
+
+On the same M2 Pro, the Qwen3.5-9B checkpoint served the original 41-token coding request and 42-token projectile-motion request from [#1826](https://github.com/jxsl13/goai/issues/1826). The requests used the original text tokenization of the rendered chat prompts and were submitted as fixed token arrays. Each request generated 96 greedy tokens. For each concurrency, the runs alternated ordinary and adaptive decoding and reversed the order for the second pair. Decode throughput counts tokens from the first to the last output event across the requests.
+
+| Active requests | Workload | Ordinary tok/s, rounds 1 / 2 | Adaptive tok/s, rounds 1 / 2 |
+| ---: | --- | ---: | ---: |
+| 1 | Code | 30.37 / 30.27 | 60.74 / 61.50 |
+| 1 | Maths | 30.29 / 30.25 | 80.01 / 79.36 |
+| 4 | Code | 74.34 / 74.37 | 87.31 / 88.58 |
+| 4 | Maths | 74.40 / 74.58 | 92.96 / 95.92 |
+| 16 | Code | 128.64 / 128.50 | 128.56 / 128.41 |
+| 16 | Maths | 125.30 / 125.26 | 125.22 / 125.28 |
+
+The maths request sped up 2.62–2.64× at concurrency one and 25–29% at four. At sixteen active requests, adaptive mode paused drafting, and both workloads stayed within 0.1% of ordinary decoding. In the initial runs without the load cutoff, expanding verification at sixteen active requests reduced aggregate throughput by 16–23%.
+
+A grouped Metal pass shares projections and attention across the rows of ordinary and speculative requests. Qwen3.5 checkpoints the slots with drafts and replays only the accepted prefixes in slots that rejected a draft.
+
+Direct scheduler runs also matched all 96 generated token IDs for every request at concurrency one, four, and sixteen.

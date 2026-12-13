@@ -54,6 +54,8 @@ type batchIteration struct {
 	metrics        BatchMetrics
 	nextPrefill    int
 	tokenBudget    int
+	lookupWindows  [][]int
+	nextLookup     int
 }
 
 func (s *BatchScheduler) run() {
@@ -93,6 +95,10 @@ func (s *BatchScheduler) run() {
 		})
 		running = s.admit(running)
 		s.publish(step, running)
+		mode := s.cfg.Speculative
+		if s.lookup && mode == SpeculativeAuto && len(running) >= batchedLookupSaturation {
+			mode = pauseLookupUnderLoad(running)
+		}
 		budget := s.cfg.TokenBudget
 		step.build(running, budget, s.cfg.PrefillChunk, prefiller != nil, s.ctxSize)
 		if len(step.ready)+len(step.prefill) == 0 {
@@ -103,7 +109,7 @@ func (s *BatchScheduler) run() {
 			}
 			continue
 		}
-		if err := step.execute(s.dec, prefiller, mixed, s.cfg.ReusePrompt, len(running) == 1, s.cfg.Speculative); err != nil {
+		if err := step.execute(s.dec, prefiller, mixed, s.cfg.ReusePrompt, len(running) == 1, mode); err != nil {
 			for _, r := range running {
 				r.finish(err)
 			}
@@ -270,8 +276,15 @@ func (b *batchIteration) execute(dec gpudecode.BatchedLlama, prefiller gpudecode
 			greedy = false
 		}
 	}
-	if solo && greedy && rows == 1 && len(b.prefill) == 0 && b.ready[0].lookup != nil {
+	if solo && greedy && rows == 1 && len(b.prefill) == 0 && b.ready[0].lookup != nil && mode != SpeculativeOff {
 		return b.lookupStep(dec, mode)
+	}
+	if greedy && rows > 1 && len(b.prefill) == 0 {
+		if lookup, ok := dec.(groupedLookupDecoder); ok {
+			if used, err := b.groupedLookupStep(dec, lookup, mode); used {
+				return err
+			}
+		}
 	}
 	var next []int32
 	var logits gpudecode.BatchLogits

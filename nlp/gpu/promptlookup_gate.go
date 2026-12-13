@@ -8,6 +8,7 @@ import "time"
 type promptLookupGate struct {
 	shadow    []int
 	confirmed int
+	minimum   int
 	armed     bool
 	probeAt   int
 	failures  int
@@ -22,7 +23,7 @@ func (g *promptLookupGate) needsLookup(generated int) bool {
 		(len(g.shadow) == 0 || g.confirmed >= g.required() && len(g.shadow) < 2)
 }
 
-func (g *promptLookupGate) required() int { return 2 + min(g.failures, 2) }
+func (g *promptLookupGate) required() int { return max(2, g.minimum) + min(g.failures, 2) }
 
 func (g *promptLookupGate) draft(guesses []int, generated int) []int {
 	if g.armed {
@@ -52,6 +53,10 @@ func (g *promptLookupGate) observePlain(token int, elapsed time.Duration) {
 	} else {
 		g.ordinary = (3*g.ordinary + elapsed) / 4
 	}
+	g.confirmPlain(token)
+}
+
+func (g *promptLookupGate) confirmPlain(token int) {
 	if len(g.shadow) > 0 && g.shadow[0] == token {
 		g.shadow = g.shadow[1:]
 		g.confirmed++
