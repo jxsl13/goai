@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/jxsl13/goai/backend/metal"
+	"github.com/jxsl13/goai/internal/testutil"
 )
 
 func TestResidualRMSNormMatchesSplit(t *testing.T) {
@@ -84,4 +85,11 @@ func TestResidualRMSNormMatchesSplit(t *testing.T) {
 			t.Fatalf("fused norm differs at %d: got %g, want %g", i, right[i], v)
 		}
 	}
+}
+
+func TestRMSNormQ8Projection(t *testing.T) {
+	if !metal.Available() || metal.DeviceName() != "Apple M2 Pro" {
+		t.Skip("requires Apple M2 Pro")
+	}
+	testutil.CheckRMSNormProjection(t, metal.Backend{})
 }

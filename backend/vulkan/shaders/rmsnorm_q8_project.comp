@@ -1,0 +1,58 @@
+#version 450
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_shuffle_relative : require
+
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer Input { vec4 x[]; };
+layout(std430, binding = 1) readonly buffer Gain { vec4 gain[]; };
+layout(std430, binding = 2) readonly buffer Weight { uint weight[]; };
+layout(std430, binding = 3) writeonly buffer Normalized { vec4 normalized[]; };
+layout(std430, binding = 4) writeonly buffer Projection { float outRow[]; };
+layout(push_constant) uniform Params { float epsilon; } p;
+
+const uint inputs = 4096u;
+const uint blocks = inputs / 32u;
+const uint threads = 256u;
+shared vec2 partials[8];
+
+void main() {
+    uint tid = gl_LocalInvocationID.x;
+    uint row = gl_WorkGroupID.x;
+    uint chunk = tid % 8u;
+    vec4 squares = vec4(0.0);
+    float sum = 0.0;
+    for (uint block = tid / 8u; block < blocks; block += threads / 8u) {
+        uint i = block * 8u + chunk;
+        vec4 raw = x[i];
+        vec4 weighted = raw * gain[i];
+        squares = fma(raw, raw, squares);
+
+        uint base = (row * blocks + block) * 34u;
+        uint bytes = base + 2u + 4u * chunk;
+        float scale = unpackHalf2x16(weight[base / 4u])[(base / 2u) & 1u];
+        uint word = weight[bytes / 4u];
+        if ((bytes & 2u) != 0u)
+            word = (word >> 16u) | (weight[bytes / 4u + 1u] << 16u);
+        int q = int(word);
+        vec4 values = vec4(bitfieldExtract(q, 0, 8), bitfieldExtract(q, 8, 8),
+                           bitfieldExtract(q, 16, 8), bitfieldExtract(q, 24, 8));
+        sum += dot(weighted, values) * scale;
+    }
+    vec2 pair = vec2(dot(squares, vec4(1.0)), sum);
+    for (uint step = 16u; step != 0u; step >>= 1u)
+        pair += subgroupShuffleDown(pair, step);
+    if (gl_SubgroupInvocationID == 0u)
+        partials[gl_SubgroupID] = pair;
+    barrier();
+
+    if (row != 0u && tid != 0u) return;
+    vec2 total = vec2(0.0);
+    for (uint i = 0u; i < 8u; ++i) total += partials[i];
+    float norm = inversesqrt(total.x / float(inputs) + p.epsilon);
+    // The first group also writes the normalized input for later dispatches.
+    if (row == 0u) {
+        for (uint i = tid; i < inputs / 4u; i += threads)
+            normalized[i] = x[i] * norm * gain[i];
+    }
+    if (tid == 0u) outRow[row] = total.y * norm;
+}

@@ -35,6 +35,13 @@ type decodeRecorder struct{ r *Recorder }
 func (v decodeRecorder) RMSNorm(x, g, o gpudecode.Buffer, rows, dim int, eps float32) error {
 	return v.r.RMSNorm(decodeBuffer(x), decodeBuffer(g), decodeBuffer(o), rows, dim, eps)
 }
+func (v decodeRecorder) RMSNormProjection(x, gain gpudecode.Buffer, w gpudecode.Weight, norm, out gpudecode.Buffer, eps float32) (bool, error) {
+	weight, ok := w.(*ResidentQWeight)
+	if !ok {
+		return false, nil
+	}
+	return v.r.RMSNormProjection(decodeBuffer(x), decodeBuffer(gain), weight, decodeBuffer(norm), decodeBuffer(out), eps)
+}
 func (v decodeRecorder) LayerNorm(x, g, b, o gpudecode.Buffer, rows, dim int, eps float32) error {
 	return v.r.LayerNorm(decodeBuffer(x), decodeBuffer(g), decodeBuffer(b), decodeBuffer(o), rows, dim, eps)
 }

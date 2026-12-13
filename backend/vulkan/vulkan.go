@@ -50,6 +50,9 @@ var mhaDecodeSpirv []byte
 //go:embed shaders/rmsnorm.spv
 var rmsnormSpirv []byte
 
+//go:embed shaders/rmsnorm_q8_project.spv
+var rmsnormQ8ProjectSpirv []byte
+
 // rmsnormBwdSpirv is the compiled RMSNorm BACKWARD shader (shaders/rmsnorm_bwd.comp →
 // rmsnorm_bwd.spv via `make vulkan-spv`), embedded like the others. Needs float atomics.
 //
@@ -1553,6 +1556,40 @@ func (r *Recorder) RMSNorm(x, g, o *DeviceBuffer, rows, dim int, eps float32) er
 	return nil
 }
 
+// RMSNormProjection normalizes one row and projects it with a resident weight.
+// The normalized output can also feed sibling projections. Unsupported shapes
+// and devices return false before recording any work.
+func (r *Recorder) RMSNormProjection(x, gain *DeviceBuffer, weight *ResidentQWeight, normalized, out *DeviceBuffer, eps float32) (bool, error) {
+	const inputs, outputs = 4096, 64
+	if weight == nil || weight.k != inputs || weight.n != outputs || weight.qt != qtQ8_0 || !computeShuffle32Supported {
+		return false, nil
+	}
+	if r == nil || r.handle == nil || weight.handle == nil {
+		return false, fmt.Errorf("vulkan: RMSNorm projection requires a live recorder and weight")
+	}
+	buffers := [...]struct {
+		b *DeviceBuffer
+		n int
+	}{{x, inputs}, {gain, inputs}, {normalized, inputs}, {out, outputs}}
+	for _, b := range buffers {
+		if b.b == nil || b.b.handle == nil || b.b.n < b.n {
+			return false, fmt.Errorf("vulkan: RMSNorm projection requires live float32 row buffers")
+		}
+	}
+	if normalized.handle == x.handle || normalized.handle == gain.handle ||
+		out.handle == x.handle || out.handle == gain.handle || out.handle == normalized.handle {
+		return false, fmt.Errorf("vulkan: RMSNorm projection input and output buffers overlap")
+	}
+	rc := C.vk_recorder_rmsnorm_q8_project(r.handle,
+		(*C.uint32_t)(unsafe.Pointer(&rmsnormQ8ProjectSpirv[0])), C.int(len(rmsnormQ8ProjectSpirv)),
+		x.handle, gain.handle, weight.handle, normalized.handle, out.handle, C.float(eps))
+	runtime.KeepAlive(weight)
+	if rc != 0 {
+		return false, fmt.Errorf("vulkan: RMSNorm projection failed (%d)", int(rc))
+	}
+	return true, nil
+}
+
 // RoPE records O = RoPE(Q) into the command buffer over device buffers. q, o are [seq,width];
 // inv holds `half` inverse frequencies. posOffset is the query's absolute start position.
 func (r *Recorder) RoPE(q, inv, o *DeviceBuffer, seq, width, heads, hd, half, posOffset int, posDiv float32) error {
@@ -1598,10 +1635,10 @@ func (r *Recorder) RoPEPair(qkv, inv *DeviceBuffer, seq, stride, headsQ, offQ, h
 }
 
 // Both the recorder and eager path use the selected device's capabilities.
-var mhaDecodeSupported bool
+var computeShuffle32Supported bool
 
 func useCooperativeMHA(sq, dk, causal, window int) bool {
-	return mhaDecodeSupported && len(mhaDecodeSpirv) > 0 && window == 0 && dk <= 128 && (causal != 0 || sq == 1)
+	return computeShuffle32Supported && len(mhaDecodeSpirv) > 0 && window == 0 && dk <= 128 && (causal != 0 || sq == 1)
 }
 
 // MHA records O = attention(Q,K,V) into the command buffer with separate query/key lengths —
@@ -2969,7 +3006,7 @@ func boolToCInt(b bool) C.int {
 
 func init() {
 	if Available() {
-		mhaDecodeSupported = C.vk_mha_decode_supported() != 0
+		computeShuffle32Supported = C.vk_compute_shuffle32_supported() != 0
 		backend.Register(Backend{})
 	}
 	// no Vulkan device → not registered → feature detection via backend.Available() (§I4/§V4)

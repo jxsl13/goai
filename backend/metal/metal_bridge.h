@@ -407,6 +407,8 @@ int mtl_recorder_gated_delta(void *rec, const char *source, size_t sourceLen,
 int mtl_recorder_qk_head_norm(void *rec, void *q, void *k, void *qGain, void *kGain, int seq,
                               int strideQ, int strideK, int offsetK, int headsQ, int headsK, int dim, float qEps, float kEps,
                               int barrierBefore);
+int mtl_recorder_rmsnorm_q8_project(void *rec, void *x, void *gain, void *weights, size_t offset,
+                                    void *normalized, void *out, float eps, int barrierBefore);
 int mtl_recorder_residual_rmsnorm(void *rec, void *residual, void *update, void *gain, void *out,
                                    int dim, float eps, int barrierBefore);
 int mtl_recorder_rmsnorm(void* rec, void* xh, void* gh, void* oh, int rows, int dim, float eps, int barrierBefore);

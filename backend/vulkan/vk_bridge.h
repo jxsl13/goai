@@ -14,7 +14,7 @@ int vk_available(void);
 
 // Reports whether the selected device supports the decode shader's 32-lane
 // compute subgroups and relative shuffles.
-int vk_mha_decode_supported(void);
+int vk_compute_shuffle32_supported(void);
 
 // vk_available_memory returns the unused device-local heap budget reported by
 // VK_EXT_memory_budget, or 0 when the extension/device cannot report one.
@@ -222,6 +222,8 @@ int vk_recorder_binary(void* rec, const uint32_t* spv, int spvLen, void* ah, voi
 int vk_recorder_matmul(void* rec, const uint32_t* spv, int spvLen, void* ah, void* bh, void* ch, int M, int K, int N,
                        int accumulate);
 int vk_recorder_rmsnorm(void* rec, const uint32_t* spv, int spvLen, void* xh, void* gh, void* oh, int rows, int dim, float eps);
+int vk_recorder_rmsnorm_q8_project(void* rec, const uint32_t* spv, int spvLen, void* x, void* gain,
+                                   void* weights, void* normalized, void* out, float eps);
 int vk_recorder_layernorm(void* rec, const uint32_t* spv, int spvLen, void* xh, void* gh, void* bh, void* oh, int rows, int dim, float eps);
 int vk_recorder_addbias(void* rec, const uint32_t* spv, int spvLen, void* xh, void* bh, void* oh, int rows, int n);
 int vk_recorder_rope(void* rec, const uint32_t* spv, int spvLen, void* qh, void* invh, void* oh,

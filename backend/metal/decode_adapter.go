@@ -166,6 +166,10 @@ func (m decodeRecorder) RMSNorm(x, g, o gpudecode.Buffer, rows, dim int, eps flo
 	return m.r.RMSNorm(decodeBuffer(x), decodeBuffer(g), decodeBuffer(o), rows, dim, eps)
 }
 
+func (m decodeRecorder) RMSNormProjection(x, gain gpudecode.Buffer, w gpudecode.Weight, norm, out gpudecode.Buffer, eps float32) (bool, error) {
+	return m.r.RMSNormProjection(decodeBuffer(x), decodeBuffer(gain), w, decodeBuffer(norm), decodeBuffer(out), eps)
+}
+
 // ResidualRMSNorm updates one residual row and writes its normalized value.
 func (m decodeRecorder) ResidualRMSNorm(residual, update, gain, out gpudecode.Buffer, dim int, eps float32) (bool, error) {
 	return m.r.ResidualRMSNorm(decodeBuffer(residual), decodeBuffer(update), decodeBuffer(gain), decodeBuffer(out), dim, eps)
