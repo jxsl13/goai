@@ -21,7 +21,8 @@ const (
 // It follows llama.cpp's reading of the format: layer l is recurrent unless
 // (l+1) is a multiple of full_attention_interval (default 4); norm gains are
 // stored with Qwen's +1 offset already applied; ssm_a holds -exp(A_log).
-// Next-token prediction layers are excluded from the decoder stack.
+// GGUF block_count includes the trailing nextn_predict_layers blocks. They
+// are excluded from the decoder stack and its recurrent layer pattern.
 // Keep the tensors' storage alive while using the model.
 func QuantQwen35FromGGUF(meta map[string]any, tensors map[string]gguf.QuantTensor) (*QuantQwen35, error) {
 	arch, _ := meta[ggufArch].(string)
