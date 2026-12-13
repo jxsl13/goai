@@ -3,10 +3,11 @@ import json
 import threading
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from serve_compare import Sample, arrivals, chat, events, load_manifest, markdown, percentile, run_job, run_trace, summarize
+from serve_compare import Sample, arrivals, chat, compare, engine_args, events, load_manifest, markdown, percentile, run_job, run_trace, summarize
 from serve_workload import Workloads
 
 
@@ -46,6 +47,44 @@ class ServeCompareTest(unittest.TestCase):
         self.assertEqual(len(samples), 4)
         self.assertGreater(elapsed, 0)
         self.assertEqual(peak, 2)
+
+    def test_shared_pool_ceiling_preserves_slot_context(self):
+        engine = {"command": ["server", "--ctx-size", "{context_total}",
+                              "--kv-unified-per-slot", "{context}", "--parallel", "{concurrency}"]}
+        self.assertEqual(engine_args(engine, "127.0.0.1", 8000, 64, 9216)[2], "589824")
+        engine["context_pool_limit"] = 196608
+        self.assertEqual(engine_args(engine, "127.0.0.1", 8000, 64, 9216)[2:],
+                         ["196608", "--kv-unified-per-slot", "9216", "--parallel", "64"])
+        self.assertEqual(engine_args(engine, "127.0.0.1", 8000, 16, 9216)[2], "147456")
+
+    def test_manifest_rejects_malformed_or_unused_pool_ceiling(self):
+        engine = {"name": "llama.cpp", "model": "qwen35", "command": ["server", "{context_total}"],
+                  "version": "b13171", "checkpoint": "q4"}
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "engines.json"
+            for value in (True, 0, -1, 196608.0, "196608"):
+                path.write_text(json.dumps([engine | {"context_pool_limit": value}]))
+                with self.assertRaisesRegex(ValueError, "positive integer"):
+                    load_manifest(path)
+            path.write_text(json.dumps([engine | {"context_pool_limit": 196608, "command": ["server"]}]))
+            with self.assertRaisesRegex(ValueError, "requires.*context_total"):
+                load_manifest(path)
+
+    def test_launch_failure_keeps_the_planned_pool_in_report(self):
+        engine = {"name": "llama.cpp", "model": "qwen35", "command": ["server", "{context_total}"],
+                  "version": "b13171", "checkpoint": "q4", "context_pool_limit": 196608}
+        workloads = SimpleNamespace(jobs=lambda *_: [None])
+        with tempfile.TemporaryDirectory() as root, patch("serve_compare.launch", side_effect=RuntimeError("not ready")):
+            args = SimpleNamespace(output=Path(root) / "report.json", tokenizer=Path(root),
+                                   transformers_version="fixture", seed=1867, rate=1, requests=1,
+                                   context=9216, agent_prefix=4096, workloads=["short"], concurrency=[64],
+                                   repeats=1, timeout=1)
+            report = compare(args, [engine], workloads)
+            self.assertEqual(report["runs"][0]["context_total"], 196608)
+            self.assertEqual(report["runs"][0]["error"], "not ready")
+            self.assertIn("196,608 tokens", markdown(report))
+            with self.assertRaisesRegex(ValueError, "must fit one request"):
+                compare(args, [engine | {"context_pool_limit": 8192}], workloads)
 
     def test_mixed_samplers_send_per_job_options(self):
         workload = Workloads.__new__(Workloads)

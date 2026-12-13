@@ -1,7 +1,7 @@
 [
   {
     "name": "goai",
-    "version": "29e497cd6 / Go 1.27.5",
+    "version": "36c81c3a0 / Go 1.27.5",
     "model": "qwen35",
     "checkpoint": "Qwen3.5-9B-Q4_K_M.gguf sha256:03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
     "command": [
@@ -15,12 +15,15 @@
       "--ctx",
       "{context}",
       "--max-seqs",
-      "{concurrency}"
+      "{concurrency}",
+      "--kv-pool-bytes",
+      "6442450944"
     ]
   },
   {
     "name": "llama.cpp",
     "version": "b13171 (88405c1af)",
+    "context_pool_limit": 196608,
     "model": "qwen35",
     "checkpoint": "Qwen3.5-9B-Q4_K_M.gguf sha256:03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
     "command": [
@@ -50,7 +53,7 @@
   },
   {
     "name": "vllm-metal",
-    "version": "0.35.0 / vLLM 0.35.0",
+    "version": "0.35.0.dev20261213145211 / vLLM 0.35.0",
     "model": "qwen35",
     "checkpoint": "mlx-community/Qwen3.5-9B-4bit@8b2b98c00a6b4d291155e4890773ca8f769aee53",
     "command": [
@@ -66,7 +69,9 @@
       "--max-model-len",
       "{context}",
       "--max-num-seqs",
-      "{concurrency}"
+      "{concurrency}",
+      "--kv-cache-memory-bytes",
+      "6442450944"
     ],
     "request_options": {
       "chat_template_kwargs": {
