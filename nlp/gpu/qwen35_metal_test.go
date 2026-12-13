@@ -372,8 +372,12 @@ func TestQuantQwen35GreedySpeculation(t *testing.T) {
 	if err != nil || !slices.Equal(lookup, want) {
 		t.Fatalf("prompt lookup returned %v, %v; want %v", lookup, err, want)
 	}
-	if lookupStats.Proposed <= lookupStats.Accepted {
-		t.Fatalf("prompt lookup did not reject a proposal: %+v", lookupStats)
+	if lookupStats.Proposed != 0 {
+		t.Fatalf("prompt lookup verified a draft on the low-acceptance fixture: %+v", lookupStats)
+	}
+	generated, err := d.Generate(prompt, 16, nlp.Greedy(), WithPromptLookup())
+	if err != nil || !slices.Equal(generated, want) || d.qwen35.nextPos != len(want) {
+		t.Fatalf("opt-in generation returned %v at position %d, error %v; want %v", generated, d.qwen35.nextPos, err, want)
 	}
 	spec, specStats, err := SpeculativeGenerate(d, draft, prompt, 16, 4, nlp.Greedy(), 1)
 	if err != nil || !slices.Equal(spec, want) {

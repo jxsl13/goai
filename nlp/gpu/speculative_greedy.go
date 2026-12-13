@@ -78,6 +78,7 @@ func stepGreedyRows(tokens []int, pos int, indices []int32, vocab int, logits bu
 type greedyVerifier struct {
 	target   Stepper
 	device   greedyWindowStepper
+	single   greedyTokenStepper
 	indices  []int32
 	accepted []int
 }
@@ -86,11 +87,22 @@ func newGreedyVerifier(target Stepper) greedyVerifier {
 	v := greedyVerifier{target: target}
 	if !deviceTopKSamplingDisabled() {
 		v.device, _ = target.(greedyWindowStepper)
+		v.single, _ = target.(greedyTokenStepper)
 	}
 	return v
 }
 
 func (v *greedyVerifier) verify(tokens []int, pos int) ([]int, error) {
+	if len(tokens) == 1 && v.single != nil {
+		token, used, err := v.single.stepGreedyToken(tokens[0], pos)
+		if err != nil {
+			return nil, err
+		}
+		if used {
+			v.accepted = append(v.accepted[:0], token)
+			return v.accepted, nil
+		}
+	}
 	if v.device != nil {
 		v.indices = slices.Grow(v.indices[:0], len(tokens))[:len(tokens)]
 		used, err := v.device.stepGreedyWindow(tokens, pos, v.indices)
