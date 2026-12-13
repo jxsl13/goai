@@ -32,12 +32,12 @@ void mtl_set_compact_kv_source(const char *source, size_t length);
 int mtl_q8_kv_available(void);
 int mtl_recorder_dense_batch_attn(void *rec, void *q, void *k, void *v, void *inv, void *kc, void *vc, void *out,
     const uint32_t *states, int rows, int maxKeys, int heads, int kvHeads, int dk, int rotaryDim,
-    int qStride, int kStride, int vStride, int kOffset, int vOffset, float posDiv, float scale, int interleaved, int barrierBefore);
+    int qStride, int kStride, int vStride, int kOffset, int vOffset, float posDiv, float scale, int interleaved, int tiledPrefill, int barrierBefore);
 int mtl_paged_f16kv_available(void);
 int mtl_recorder_paged_batch_attn(void *rec, void *q, void *k, void *v, void *inv, void *out, void *table,
     const uintptr_t *slabs, int slabCount, const uint32_t *states, int rows, int maxKeys, int heads, int kvHeads,
     int dk, int rotaryDim, int qStride, int kvStride, int kOffset, int vOffset, int tableStride,
-    float posDiv, float scale, int interleaved, int barrierBefore);
+    float posDiv, float scale, int interleaved, int tiledPrefill, int barrierBefore);
 
 int mtl_recorder_rope_interleaved_qk(void *rec, void *q, void *k, void *inv, int rows, int heads,
     int kvHeads, int dk, int position, int qElemOff, int kElemOff, float posDiv, int barrierBefore);

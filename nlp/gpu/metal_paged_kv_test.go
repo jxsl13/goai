@@ -24,7 +24,7 @@ func TestMetalPagedKVMatchesContiguous(t *testing.T) {
 		t.Skip("requires Metal tier-2 argument buffers")
 	}
 	const ctxSize = 4160
-	lengths := []int{1, 31, 32, 33, 4096}
+	lengths := []int{1, 31, 32, 33, 4095, 4096, 4097}
 	raw := mappedLlamaFixtureWith(t, nlp.LlamaConfig{Vocab: 128, Ctx: ctxSize, Dim: 256, Heads: 4, KVHeads: 1,
 		Layers: 2, Hidden: 512, Eps: 1e-5, RopeBase: 10000}, nil)
 	open := func(options ...MetalBatchOption) *batchedMetalDecoder {
@@ -37,7 +37,7 @@ func TestMetalPagedKVMatchesContiguous(t *testing.T) {
 		return dec.(*batchedMetalDecoder)
 	}
 	contiguous := open()
-	const budget = 173 * 32 * 64 * 4 * 2
+	const budget = 397 * 32 * 64 * 4 * 2
 	paged := open(WithMetalKVPoolBytes(budget))
 	a, b := make([]gpudecode.BatchSequence, len(lengths)), make([]gpudecode.BatchSequence, len(lengths))
 	prompts := make([][]int32, len(lengths))
@@ -184,6 +184,11 @@ func TestMetalPagedQwenMatchesContiguous(t *testing.T) {
 	if !(metal.Backend{}).PagedF16KVAvailable() {
 		t.Skip("requires Metal tier-2 argument buffers")
 	}
+	t.Run("compact", func(t *testing.T) { testMetalPagedQwenMatchesContiguous(t, 16) })
+	t.Run("tiled", func(t *testing.T) { testMetalPagedQwenMatchesContiguous(t, 515) })
+}
+
+func testMetalPagedQwenMatchesContiguous(t *testing.T, chunk int) {
 	const ctxSize = 1152
 	raw := batchPrefixFixture(t, "qwen35", ctxSize)
 	open := func(options ...MetalBatchOption) *batchedMetalDecoder {
@@ -197,7 +202,7 @@ func TestMetalPagedQwenMatchesContiguous(t *testing.T) {
 	}
 	dense, paged := open(), open(WithMetalKVPoolBytes(32<<20))
 	a, b := make([]gpudecode.BatchSequence, 2), make([]gpudecode.BatchSequence, 2)
-	prompts := [][]int32{make([]int32, 513), make([]int32, 65)}
+	prompts := [][]int32{make([]int32, 515), make([]int32, 65)}
 	for i, prompt := range prompts {
 		a[i], b[i] = dense.NewSequence(), paged.NewSequence()
 		for j := range prompt {
@@ -206,14 +211,13 @@ func TestMetalPagedQwenMatchesContiguous(t *testing.T) {
 	}
 	prefill := func(d *batchedMetalDecoder, active []gpudecode.BatchSequence) {
 		t.Helper()
-		// Keep row tiles in the compact attention path on both decoders.
-		for pos := 0; pos < len(prompts[0]); pos += 16 {
+		for pos := 0; pos < len(prompts[0]); pos += chunk {
 			var live []gpudecode.BatchSequence
 			var chunks [][]int32
 			for i, prompt := range prompts {
 				if pos < len(prompt) {
 					live = append(live, active[i])
-					chunks = append(chunks, prompt[pos:min(pos+16, len(prompt))])
+					chunks = append(chunks, prompt[pos:min(pos+chunk, len(prompt))])
 				}
 			}
 			if _, err := d.Prefill(live, chunks); err != nil {

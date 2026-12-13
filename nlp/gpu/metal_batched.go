@@ -13,7 +13,7 @@ import (
 
 type metalBatchAttention interface {
 	RecordBatchedAttentionF16KV(q, k, v, inv, kc, vc, out buffer, states []uint32,
-		heads, kvHeads, dk, rotaryDim, qStride, kvStride, kOff, vOff int, posDiv, scale float32, interleaved bool) error
+		heads, kvHeads, dk, rotaryDim, qStride, kvStride, kOff, vOff int, posDiv, scale float32, interleaved, tiledPrefill bool) error
 }
 
 // batchedMetalDecoder serves independent binary16 KV slots with shared
@@ -436,8 +436,16 @@ func (b *batchedMetalDecoder) forward(tokens []int, states []uint32, logits buff
 			rows, selected = len(selected), nil
 		}
 	} else {
+		tiledPrefill := false
+		const tileTail = 2 * (32 - 1)
+		for i := tileTail; i < len(states); i += 2 {
+			if states[i] == states[i-tileTail] && states[i+1] == states[i-tileTail+1]+31 {
+				tiledPrefill = true
+				break
+			}
+		}
 		for i, layer := range d.blocks {
-			if err := b.recordLayer(r, attention, i, layer, rows, states); err != nil {
+			if err := b.recordLayer(r, attention, i, layer, rows, states, tiledPrefill); err != nil {
 				return err
 			}
 		}
@@ -471,7 +479,7 @@ func (b *batchedMetalDecoder) forward(tokens []int, states []uint32, logits buff
 	return r.Finish()
 }
 
-func (b *batchedMetalDecoder) recordLayer(r recorder, attention metalBatchAttention, index int, layer block, rows int, states []uint32) error {
+func (b *batchedMetalDecoder) recordLayer(r recorder, attention metalBatchAttention, index int, layer block, rows int, states []uint32, tiledPrefill bool) error {
 	d := b.model
 	if err := d.recordAttnNorm(r, layer, rows); err != nil {
 		return err
@@ -504,11 +512,11 @@ func (b *batchedMetalDecoder) recordLayer(r recorder, attention metalBatchAttent
 			return fmt.Errorf("nlp/gpu: Metal recorder lacks paged binary16 attention")
 		}
 		if err := paged.RecordPagedAttentionF16KV(q, k, v, d.dinv.b, d.attn.b, b.paged.table, b.paged.slabs[index], states,
-			d.h, d.kvH, d.dk, d.rotaryDim, qStride, kvStride, kOff, vOff, b.paged.stride, d.posDiv, d.scale, layer.ropeInterleaved); err != nil {
+			d.h, d.kvH, d.dk, d.rotaryDim, qStride, kvStride, kOff, vOff, b.paged.stride, d.posDiv, d.scale, layer.ropeInterleaved, tiledPrefill); err != nil {
 			return err
 		}
 	} else if err := attention.RecordBatchedAttentionF16KV(q, k, v, d.dinv.b, layer.kC, layer.vC, d.attn.b, states,
-		d.h, d.kvH, d.dk, d.rotaryDim, qStride, kvStride, kOff, vOff, d.posDiv, d.scale, layer.ropeInterleaved); err != nil {
+		d.h, d.kvH, d.dk, d.rotaryDim, qStride, kvStride, kOff, vOff, d.posDiv, d.scale, layer.ropeInterleaved, tiledPrefill); err != nil {
 		return err
 	}
 

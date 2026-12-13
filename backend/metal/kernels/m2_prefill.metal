@@ -619,7 +619,12 @@ struct FlashShape {
     uint queries, keys, heads, kvHeads, parts;
     int causal;
     float scale;
-    uint quantizedValues;
+    uint quantizedValues, queryStride;
+};
+
+struct FlashKVSlab {
+    device const half *keys;
+    device const half *values;
 };
 
 // Square MHA prefill sums consecutive keys in groups of eight, then
@@ -664,6 +669,19 @@ inline half4 flash_stage_kv(device const uchar *data, ulong index, uint, threadg
     return *(device const half4 *)((device const half *)data + index);
 }
 
+template<bool Paged, bool Value, typename Cache>
+inline vec<Cache, 4> flash_load_kv(device const uchar *data, uint token, uint width, uint feature,
+    uint quantizedValues, threadgroup Cache *shared, device const FlashKVSlab *slabs, device const uint *table) {
+    if (Paged) {
+        uint page = table[token >> 5];
+        const device FlashKVSlab &slab = slabs[page >> 6];
+        device const half *plane = Value ? slab.values : slab.keys;
+        uint row = ((page & 63) << 5) | (token & 31);
+        return vec<Cache, 4>(*(device const half4 *)(plane + row * width + feature));
+    }
+    return flash_stage_kv(data, ulong(token) * width + feature, quantizedValues, shared);
+}
+
 inline simdgroup_float8x8 flash_value_tile(threadgroup float *values, ushort stride, ushort2) {
     simdgroup_float8x8 tile;
     simdgroup_load(tile, values, stride);
@@ -682,11 +700,12 @@ inline simdgroup_float8x8 flash_value_tile(threadgroup half *values, ushort stri
 // head can share its staged tile. K is transposed for Q*K^T; V subsequently
 // reuses the storage. Wide F16 caches use contiguous 8x8 fragments so each
 // lane reads a half2 without padding. Products and softmax remain float32.
-template <typename Cache, ushort dim, ushort Rows, ushort Keys, bool Ordered>
+template <typename Cache, ushort dim, ushort Rows, ushort Keys, bool Ordered, bool Paged>
 inline void flash_tile(device const float *q, device const uchar *k,
                        device const uchar *v, device float *out,
                        constant FlashShape &s, threadgroup Cache *shared,
-                       uint3 group, ushort tid, ushort sg, ushort lane) {
+                       uint3 group, ushort tid, ushort sg, ushort lane,
+                       device const FlashKVSlab *slabs, device const uint *table) {
     constexpr ushort strideK = Keys + 4, strideV = dim + 4;
     constexpr ushort threads = Rows * 4;
     ushort2 xy = fragment_position(lane);
@@ -695,14 +714,14 @@ inline void flash_tile(device const float *q, device const uchar *k,
     uint head = group.x * reuse + sg / groupsPerHead;
     uint first = group.y * rowsPerHead;
     uint row = first + (sg % groupsPerHead) * 8 + xy.x;
-    uint width = s.heads * dim, kvWidth = s.kvHeads * dim;
+    uint kvWidth = s.kvHeads * dim;
     uint kvOffset = (head / (s.heads / s.kvHeads)) * dim;
     simdgroup_float8x8 query[dim / 8], accum[dim / 8];
     #pragma clang loop unroll(full)
     for (ushort d = 0; d < dim / 8; d++) {
         float2 pair = 0;
         if (alignedFlashTile || row < s.queries) {
-            pair = *(device const float2 *)(q + ulong(row) * width + head * dim + d * 8 + xy.y);
+            pair = *(device const float2 *)(q + ulong(row) * s.queryStride + head * dim + d * 8 + xy.y);
         }
         query[d].thread_elements()[0] = pair.x;
         query[d].thread_elements()[1] = pair.y;
@@ -723,7 +742,7 @@ inline void flash_tile(device const float *q, device const uchar *k,
             ushort d = cachedFlashGroup ? e / 4 % (dim / 4) * 4 : e % (dim / 4) * 4;
             vec<Cache, 4> keys = 0;
             if (alignedFlashTile || j0 + t < s.keys)
-                keys = flash_stage_kv(k, ulong(j0 + t) * kvWidth + kvOffset + d, s.quantizedValues, shared);
+                keys = flash_load_kv<Paged, false>(k, j0 + t, kvWidth, kvOffset + d, s.quantizedValues, shared, slabs, table);
             ushort step = cachedFlashGroup ? 8 : strideK;
             uint index = cachedFlashGroup ? (d / 8 * (Keys / 8) + t / 8) * 64 + (d % 8) * 8 + t % 8 : d * strideK + t;
             shared[index] = keys.x;
@@ -754,7 +773,7 @@ inline void flash_tile(device const float *q, device const uchar *k,
             ushort t = e / (dim / 4), d = (e % (dim / 4)) * 4;
             vec<Cache, 4> vals = 0;
             if (alignedFlashTile || j0 + t < s.keys)
-                vals = flash_stage_kv(v, ulong(j0 + t) * kvWidth + kvOffset + d, s.quantizedValues, shared);
+                vals = flash_load_kv<Paged, true>(v, j0 + t, kvWidth, kvOffset + d, s.quantizedValues, shared, slabs, table);
             uint index = cachedFlashGroup ? (t / 8 * (dim / 8) + d / 8) * 64 + (t % 8) * 8 + d % 8
                                           : t * strideV + d;
             *(threadgroup vec<Cache, 4> *)(shared + index) = vals;
@@ -829,31 +848,45 @@ inline void flash_tile(device const float *q, device const uchar *k,
     }
 }
 
+template<bool Paged>
+inline void flash_attention(device const float *q, device const uchar *k, device const uchar *v, device float *out,
+    constant FlashShape &s, threadgroup float *shared, uint3 group, ushort tid, ushort sg, ushort lane,
+    device const FlashKVSlab *slabs, device const uint *table) {
+    if (cachedFlashGroup != 0) {
+        threadgroup half *halfShared = (threadgroup half *)shared;
+        if (flashHead == 256) flash_tile<half, 256, 64, 64, false, Paged>(q, k, v, out, s, halfShared, group, tid, sg, lane, slabs, table);
+        else flash_tile<half, 128, 64, 64, false, Paged>(q, k, v, out, s, halfShared, group, tid, sg, lane, slabs, table);
+    } else if (flashHead == 96) {
+        if (largeFlashTile) flash_tile<float, 96, 64, 32, false, Paged>(q, k, v, out, s, shared, group, tid, sg, lane, slabs, table);
+        else flash_tile<float, 96, 32, 32, false, Paged>(q, k, v, out, s, shared, group, tid, sg, lane, slabs, table);
+    } else if (flashHead == 128) {
+        if (largeFlashTile) flash_tile<float, 128, 64, 32, false, Paged>(q, k, v, out, s, shared, group, tid, sg, lane, slabs, table);
+        else flash_tile<float, 128, 32, 32, false, Paged>(q, k, v, out, s, shared, group, tid, sg, lane, slabs, table);
+    } else if (flashHead == 256) {
+        if (largeFlashTile) flash_tile<float, 256, 64, 16, false, Paged>(q, k, v, out, s, shared, group, tid, sg, lane, slabs, table);
+        else flash_tile<float, 256, 32, 16, false, Paged>(q, k, v, out, s, shared, group, tid, sg, lane, slabs, table);
+    } else if (orderedFlashTile) {
+        if (largeFlashTile) flash_tile<float, 64, 64, 32, true, Paged>(q, k, v, out, s, shared, group, tid, sg, lane, slabs, table);
+        else flash_tile<float, 64, 32, 32, true, Paged>(q, k, v, out, s, shared, group, tid, sg, lane, slabs, table);
+    } else {
+        if (largeFlashTile) flash_tile<float, 64, 64, 64, false, Paged>(q, k, v, out, s, shared, group, tid, sg, lane, slabs, table);
+        else flash_tile<float, 64, 32, 32, false, Paged>(q, k, v, out, s, shared, group, tid, sg, lane, slabs, table);
+    }
+}
+
 kernel void m2_flash_attention(device const float *q [[buffer(0)]], device const uchar *k [[buffer(1)]],
                                device const uchar *v [[buffer(2)]], device float *out [[buffer(3)]],
                                constant FlashShape &s [[buffer(4)]], threadgroup float *shared [[threadgroup(0)]],
                                uint3 group [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]],
                                ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
-    if (cachedFlashGroup != 0) {
-        threadgroup half *halfShared = (threadgroup half *)shared;
-        if (flashHead == 256) flash_tile<half, 256, 64, 64, false>(q, k, v, out, s, halfShared, group, tid, sg, lane);
-        else flash_tile<half, 128, 64, 64, false>(q, k, v, out, s, halfShared, group, tid, sg, lane);
-    } else if (flashHead == 96) {
-        if (largeFlashTile) flash_tile<float, 96, 64, 32, false>(q, k, v, out, s, shared, group, tid, sg, lane);
-        else flash_tile<float, 96, 32, 32, false>(q, k, v, out, s, shared, group, tid, sg, lane);
-    } else if (flashHead == 128) {
-        if (largeFlashTile) flash_tile<float, 128, 64, 32, false>(q, k, v, out, s, shared, group, tid, sg, lane);
-        else flash_tile<float, 128, 32, 32, false>(q, k, v, out, s, shared, group, tid, sg, lane);
-    } else if (flashHead == 256) {
-        if (largeFlashTile) flash_tile<float, 256, 64, 16, false>(q, k, v, out, s, shared, group, tid, sg, lane);
-        else flash_tile<float, 256, 32, 16, false>(q, k, v, out, s, shared, group, tid, sg, lane);
-    } else if (orderedFlashTile) {
-        if (largeFlashTile) flash_tile<float, 64, 64, 32, true>(q, k, v, out, s, shared, group, tid, sg, lane);
-        else flash_tile<float, 64, 32, 32, true>(q, k, v, out, s, shared, group, tid, sg, lane);
-    } else {
-        if (largeFlashTile) flash_tile<float, 64, 64, 64, false>(q, k, v, out, s, shared, group, tid, sg, lane);
-        else flash_tile<float, 64, 32, 32, false>(q, k, v, out, s, shared, group, tid, sg, lane);
-    }
+    flash_attention<false>(q,k,v,out,s,shared,group,tid,sg,lane,nullptr,nullptr);
+}
+
+kernel void m2_flash_paged_attention(device const float *q [[buffer(0)]], device const FlashKVSlab *slabs [[buffer(1)]],
+    device const uint *table [[buffer(2)]], device float *out [[buffer(3)]], constant FlashShape &s [[buffer(4)]],
+    threadgroup float *shared [[threadgroup(0)]], uint3 group [[threadgroup_position_in_grid]],
+    ushort tid [[thread_index_in_threadgroup]], ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
+    flash_attention<true>(q,nullptr,nullptr,out,s,shared,group,tid,sg,lane,slabs,table);
 }
 
 // Each key partition used its own softmax maximum. Bring the partial sums

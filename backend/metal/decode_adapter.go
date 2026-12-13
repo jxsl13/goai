@@ -362,9 +362,9 @@ func (m decodeRecorder) MHAF16KVSlot(q, k, v, out gpudecode.Buffer, row, kvOff, 
 }
 
 func (m decodeRecorder) RecordBatchedAttentionF16KV(q, k, v, inv, kc, vc, out gpudecode.Buffer, states []uint32,
-	heads, kvHeads, dk, rotaryDim, qStride, kvStride, kOff, vOff int, posDiv, scale float32, interleaved bool) error {
+	heads, kvHeads, dk, rotaryDim, qStride, kvStride, kOff, vOff int, posDiv, scale float32, interleaved, tiledPrefill bool) error {
 	return m.r.recordBatchedAttentionF16KV(decodeBuffer(q), decodeBuffer(k), decodeBuffer(v), decodeBuffer(inv),
-		decodeBuffer(kc), decodeBuffer(vc), decodeBuffer(out), states, heads, kvHeads, dk, rotaryDim, qStride, kvStride, kOff, vOff, posDiv, scale, interleaved)
+		decodeBuffer(kc), decodeBuffer(vc), decodeBuffer(out), states, heads, kvHeads, dk, rotaryDim, qStride, kvStride, kOff, vOff, posDiv, scale, interleaved, tiledPrefill)
 }
 func (m decodeRecorder) Unary(x, o gpudecode.Buffer, op int) error {
 	if op == gpudecode.UnarySigmoid {
