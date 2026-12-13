@@ -101,10 +101,12 @@ func NewBatchedQuantMetalFromGGUF(raw *gguf.RawFileHandle, maxSequences, context
 }
 
 type metalBatchSequence struct {
-	decoder *batchedMetalDecoder
-	slot    int
-	length  int
-	mtp     *metalMTPSlot
+	decoder      *batchedMetalDecoder
+	slot         int
+	length       int
+	mtp          *metalMTPSlot
+	cachedBlocks int
+	cachedHash   metalKVHash
 }
 
 func (s *metalBatchSequence) Len() int {
@@ -159,6 +161,11 @@ func (b *batchedMetalDecoder) Close() {
 	if b.model != nil {
 		for i := range b.prefixes {
 			b.dropSlotPrefix(i)
+		}
+		if b.paged != nil {
+			for b.paged.states.Len() != 0 {
+				b.releasePagedCheckpoint(b.paged.states.Front().Value.(*metalCachedPage))
+			}
 		}
 		b.prefillZero.release()
 		b.prefillHistory.release()

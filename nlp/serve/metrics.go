@@ -78,6 +78,11 @@ func (s *server) metrics(w http.ResponseWriter, _ *http.Request) {
 	} {
 		fmt.Fprintf(w, "# TYPE %s counter\n%s %d\n", counter.name, counter.name, counter.value)
 	}
+	var prefixHitRatio float64
+	if work := float64(m.PrefillTokens) + float64(m.PrefillTokensReused); work > 0 {
+		prefixHitRatio = float64(m.PrefillTokensReused) / work
+	}
+	fmt.Fprintf(w, "# TYPE goai_prefix_cache_token_hit_ratio gauge\ngoai_prefix_cache_token_hit_ratio %g\n", prefixHitRatio)
 	s.stats.ttft.write(w, "goai_time_to_first_token_seconds")
 	s.stats.itl.write(w, "goai_inter_token_latency_seconds")
 }

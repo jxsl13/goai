@@ -48,13 +48,25 @@ func (b *batchedMetalDecoder) newSequenceForPrompt(prompt []int, mtp bool) gpude
 	}
 	// The final prompt token always runs again to produce fresh logits.
 	prefix := prompt[:max(0, len(prompt)-1)]
-	slot, length := -1, 0
+	var shared []uint32
+	var boundary *metalCachedPage
+	if b.paged != nil && !mtp {
+		shared, boundary = b.paged.matchPrefix(prefix, b.model.qwen35 != nil)
+	}
+	sharedLength := len(shared) * metalKVPageTokens
+	oldest, slot, length := -1, -1, 0
 	var restore buffer
 	for i, seq := range b.slots {
 		if seq != nil {
 			continue
 		}
 		p := &b.prefixes[i]
+		if oldest < 0 || p.used < b.prefixes[oldest].used {
+			oldest = i
+		}
+		if sharedLength != 0 && min(len(prefix), max(len(p.live), len(p.prompt))) <= sharedLength {
+			continue
+		}
 		common := generation.SharedPrefix(prefix, p.live)
 		n := common
 		var checkpoint buffer
@@ -76,24 +88,50 @@ func (b *batchedMetalDecoder) newSequenceForPrompt(prompt []int, mtp bool) gpude
 				n, checkpoint = len(p.prompt), p.state.b
 			}
 		}
+		if b.paged != nil && n%metalKVPageTokens != 0 {
+			// Appending to the last page must preserve any cached or shared copy.
+			id := b.paged.pages[i][n/metalKVPageTokens]
+			if b.paged.refs[id] > 1 || b.paged.pageCache[id] != nil {
+				if b.model.qwen35 != nil {
+					n, checkpoint = 0, nil
+				} else {
+					n -= n % metalKVPageTokens
+				}
+			}
+		}
 		if slot < 0 || n > length || n == length && p.used < b.prefixes[slot].used {
 			slot, length, restore = i, n, checkpoint
 		}
 	}
-	if slot < 0 {
+	if oldest < 0 {
 		return nil
+	}
+	useShared := sharedLength > length
+	if useShared {
+		slot, length, restore = oldest, sharedLength, boundary.state.b
 	}
 	p := &b.prefixes[slot]
 	if b.paged != nil {
 		pool := b.paged
-		if length%metalKVPageTokens != 0 && pool.refs[pool.pages[slot][length/metalKVPageTokens]] > 1 {
-			// A partial page must be private before it can be appended.
-			length -= length % metalKVPageTokens
+		if useShared {
+			pool.trim(slot, 0)
+			for _, id := range shared {
+				pool.appendPage(slot, id)
+			}
+			if boundary.checkpoint != nil {
+				pool.states.MoveToBack(boundary.checkpoint)
+			}
+			b.dropSlotPrefix(slot)
+		} else {
+			pool.trim(slot, metalKVPages(length))
 		}
-		pool.trim(slot, metalKVPages(length))
 	}
 	if restore != nil && b.model.copyQwen35State(restore, slot, 0, false, true) != nil {
 		length = 0
+		if b.paged != nil {
+			b.paged.trim(slot, 0)
+			b.dropSlotPrefix(slot)
+		}
 	}
 	var draft *metalMTPSlot
 	if mtp {
@@ -122,6 +160,9 @@ func (b *batchedMetalDecoder) newSequenceForPrompt(prompt []int, mtp bool) gpude
 	b.prefixEpoch++
 	p.used = b.prefixEpoch
 	seq := &metalBatchSequence{decoder: b, slot: slot, length: length, mtp: draft}
+	if useShared && length != 0 {
+		seq.cachedBlocks, seq.cachedHash = len(shared), boundary.key
+	}
 	b.slots[slot] = seq
 	return seq
 }
@@ -130,7 +171,17 @@ func (s *metalBatchSequence) RememberPrompt(tokens []int) {
 	b := s.decoder
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.slots[s.slot] != s || b.model.qwen35 == nil || b.prefixes == nil || len(tokens) == 0 || len(tokens) != s.length {
+	if b.slots[s.slot] != s || b.prefixes == nil || len(tokens) == 0 || len(tokens) != s.length {
+		return
+	}
+	if b.paged != nil {
+		if b.model.qwen35 != nil && len(tokens)%metalKVPageTokens == 0 {
+			b.rememberPagedCheckpoint(s, tokens)
+			return
+		}
+		b.paged.publishPrefix(s, tokens)
+	}
+	if b.model.qwen35 == nil {
 		return
 	}
 	p := &b.prefixes[s.slot]
@@ -155,12 +206,16 @@ func (s *metalBatchSequence) RememberPrompt(tokens []int) {
 // rememberBlockPrefix retains the recurrent state at a committed alignment
 // point. The slot's live token history identifies the matching attention KV
 // when the sequence becomes idle.
-func (s *metalBatchSequence) rememberBlockPrefix() {
+func (s *metalBatchSequence) rememberBlockPrefix(tokens []int) {
 	b := s.decoder
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.prefixes == nil || b.model == nil || b.model.qwen35 == nil ||
-		b.slots[s.slot] != s || s.mtp != nil || s.length%qwenPromptCheckpointTokens != 0 {
+		b.slots[s.slot] != s || s.mtp != nil || len(tokens) != s.length || s.length%qwenPromptCheckpointTokens != 0 {
+		return
+	}
+	if b.paged != nil {
+		b.rememberPagedCheckpoint(s, tokens)
 		return
 	}
 	p := &b.prefixes[s.slot]
@@ -186,6 +241,10 @@ func (b *batchedMetalDecoder) allocatePrefixState() growBuffer {
 		return growBuffer{}
 	}
 	for b.checkpointBytes+floats*4 > metalPrefixCheckpointBytes {
+		if b.paged != nil && b.paged.states.Len() != 0 {
+			b.releasePagedCheckpoint(b.paged.states.Front().Value.(*metalCachedPage))
+			continue
+		}
 		oldest := -1
 		for i := range b.prefixes {
 			p := &b.prefixes[i]
@@ -222,6 +281,9 @@ func (s *metalBatchSequence) RememberConsumed(tokens []int) {
 	if b.prefixes != nil && b.slots[s.slot] == s && len(tokens) == s.length {
 		slot := &b.prefixes[s.slot]
 		slot.live, slot.liveMTP = slices.Clone(tokens), s.mtp
+		if b.paged != nil {
+			b.paged.publishPrefix(s, tokens)
+		}
 	}
 }
 

@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/jxsl13/goai/backend/gpudecode"
+	"github.com/jxsl13/goai/backend/metal"
 	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/internal/testutil"
 	"github.com/jxsl13/goai/nlp"
@@ -241,10 +242,19 @@ func TestMetalSchedulerPrefillsConcurrentPrefixOnce(t *testing.T) {
 	if _, err := metalFactory(); err != nil {
 		t.Skip(err)
 	}
-	for _, arch := range []string{"llama", "qwen35"} {
-		t.Run(arch, func(t *testing.T) {
+	for _, tc := range []struct {
+		name, arch string
+		poolBytes  int64
+	}{
+		{"llama", "llama", 0}, {"qwen35", "qwen35", 0},
+		{"llama-paged", "llama", 32 << 20}, {"qwen35-paged", "qwen35", 32 << 20},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.poolBytes != 0 && !(metal.Backend{}).PagedF16KVAvailable() {
+				t.Skip("requires Metal tier-2 argument buffers")
+			}
 			const ctxSize = 160
-			raw := batchPrefixFixture(t, arch, ctxSize)
+			raw := batchPrefixFixture(t, tc.arch, ctxSize)
 
 			type result struct {
 				token, cached int
@@ -275,7 +285,7 @@ func TestMetalSchedulerPrefillsConcurrentPrefixOnce(t *testing.T) {
 			extended := append(slices.Clone(prompts[0]), 11, 18, 19, 20)
 			run := func(reuse bool) ([]result, BatchMetrics) {
 				t.Helper()
-				dec, err := NewBatchedQuantMetalFromGGUF(raw, len(prompts), ctxSize)
+				dec, err := NewBatchedQuantMetalFromGGUF(raw, len(prompts), ctxSize, WithMetalKVPoolBytes(tc.poolBytes))
 				if err != nil {
 					t.Fatal(err)
 				}

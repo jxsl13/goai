@@ -204,6 +204,20 @@ func TestStopAndUsage(t *testing.T) {
 	}
 }
 
+func TestPrefixCacheMetrics(t *testing.T) {
+	s := server{cfg: Config{Metrics: func() gpu.BatchMetrics {
+		return gpu.BatchMetrics{PrefillTokens: 32, PrefillTokensReused: 96, PrefixCacheHits: 2}
+	}}}
+	w := httptest.NewRecorder()
+	s.metrics(w, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	for _, want := range []string{"goai_prefill_tokens_reused_total 96", "goai_prefix_cache_hits_total 2",
+		"goai_prefix_cache_token_hit_ratio 0.75"} {
+		if !strings.Contains(w.Body.String(), want+"\n") {
+			t.Fatalf("missing %s", want)
+		}
+	}
+}
+
 func TestStreamingUTF8AndUsage(t *testing.T) {
 	h := newTestHandler(t, staticEngine("héllo\x00"))
 	w := post(h, "/v1/chat/completions", `{"model":"qwen","messages":[{"role":"user","content":"bonjour"}],"stream":true,"stream_options":{"include_usage":true}}`)
