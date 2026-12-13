@@ -152,8 +152,8 @@ func (Backend) MapDecodeMoEExperts(model *gguf.RawFileHandle, names [3]string) (
 	return weights, nil
 }
 
-func (m decodeRecorder) MoEAdd(x, logits, residual gpudecode.Buffer, weights gpudecode.Weight,
-	rows, topK int, raw bool, scale float32,
+func (m decodeRecorder) MoEAdd(x, logits, residual, selectionBias gpudecode.Buffer, weights gpudecode.Weight,
+	rows, topK int, raw, sigmoid bool, scale float32,
 ) error {
 	w, ok := weights.(*residentMoE)
 	src, srcOK := x.(*DeviceBuffer)
@@ -167,10 +167,21 @@ func (m decodeRecorder) MoEAdd(x, logits, residual gpudecode.Buffer, weights gpu
 		rows > math.MaxInt32/topK/max(w.dim, 2*w.hidden) {
 		return fmt.Errorf("metal: invalid resident MoE shape or buffers")
 	}
-	rc := C.mtl_recorder_moe_add(m.r.handle, src.handle, gate.handle, dst.handle,
+	var biasHandle unsafe.Pointer
+	if selectionBias != nil {
+		bias, ok := selectionBias.(*DeviceBuffer)
+		if !ok || bias == nil || bias.handle == nil || bias.bytes != 4 || bias.n < w.experts || raw {
+			return fmt.Errorf("metal: invalid expert selection bias")
+		}
+		biasHandle = bias.handle
+	} else if sigmoid {
+		return fmt.Errorf("metal: sigmoid expert routing requires a selection bias")
+	}
+	rc := C.mtl_recorder_moe_add(m.r.handle, src.handle, gate.handle, dst.handle, biasHandle,
 		w.handles[0], w.offsets[0], w.handles[1], w.offsets[1], w.handles[2], w.offsets[2],
 		C.int(rows), C.int(w.dim), C.int(w.hidden), C.int(w.experts), C.int(topK), C.int(w.gateType), C.int(w.downType),
-		boolToCInt(raw), C.float(scale), m.r.takeBarrier())
+		boolToCInt(raw), boolToCInt(sigmoid), C.float(scale), m.r.takeBarrier())
+	runtime.KeepAlive(selectionBias)
 	runtime.KeepAlive(w)
 	if rc != 0 {
 		return fmt.Errorf("metal: resident MoE recording failed (%d)", int(rc))

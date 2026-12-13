@@ -16,6 +16,7 @@ table. Individual checkpoints still need loader and runtime verification.
 | `c92415f36` | 43.53% | 44.60% | 44.60% | 79.87% |
 | LFM2 text decoder | 44.07% | 45.14% | 45.14% | 79.87% |
 | LFM2 and LFM3 text decoders | 44.55% | 45.62% | 45.62% | 79.87% |
+| LFM2, LFM2 MoE, and LFM3 text decoders | 45.37% | 46.44% | 46.44% | 79.87% |
 
 The text decoder gain includes Inkling 2, dense Qwen2 and Qwen3, Granite,
 and Phi-3. The next measurement includes dense LFM2. BERT accounts for the additional 1.07 percentage points of
@@ -77,8 +78,7 @@ greedy tokens on three prompts from the official checkpoint. The two
 ended at its first sampled token under the normal end-of-generation rule
 on all three backends. CPU–Metal logit cosine was at least 0.999990 across
 prefill and incremental decode. Both HTTP servers also answered the same
-chat request with the same input and output token counts. The isolated
-Q4_K_M throughput run remains queued.
+chat request with the same input and output token counts.
 
 
 On the same machine, the official LFM3-1.7B Q4_K_M checkpoint produced the
@@ -89,3 +89,31 @@ logit cosine ranged from 0.99999087 to 0.99999989. With reasoning disabled,
 both HTTP servers returned identical text and token counts on the chat
 smoke test. The Metal window cache holds at most 767 rows per windowed
 layer, independent of the model's declared context.
+
+
+### Liquid Metal throughput on M2 Pro
+
+Three isolated runs per engine used Go 1.27.5, llama.cpp b13171, and the same
+official Q4_K_M checkpoint in both engines. Each result is the median for a
+512-token prefill or 128-token single-sequence decode, in tokens per second.
+
+| Checkpoint | GoAI prefill | llama.cpp prefill | GoAI decode | llama.cpp decode |
+| --- | ---: | ---: | ---: | ---: |
+| LFM2.5-1.2B Instruct | 2,248.25 | 2,182.28 | 167.52 | 185.05 |
+| LFM3-1.7B | 792.29 | 1,502.23 | 102.25 | 119.80 |
+| LFM2.5-24B-A2B | 654.61 | 812.62 | 83.44 | 80.73 |
+
+The LFM2.5-24B-A2B checkpoint occupies 14,526,258,464 bytes. It has two
+dense FFNs and 38 routed FFNs, each selecting four of 64 experts. The
+selection bias ranks experts after gating. The residual uses unbiased
+probabilities normalized over the selected experts. Metal uses its existing
+memory-mapped expert banks for both prefill and decode.
+[Official Liquid checkpoint](https://huggingface.co/LiquidAI/LFM2.5-24B-A2B-GGUF)
+
+GoAI CPU and Metal selected the same 28 greedy tokens over three raw-prompt
+probes with 11, 13, and 98 input tokens. CPU–Metal logit cosine ranged from
+0.99870 to 0.999998 for prefill and incremental decode. The 98-token prompt
+exposed near-tied expert scores. The fourth and fifth CPU scores at layer three were about 0.000012 apart.
+Metal picked the other expert, which changed later activations. llama.cpp CPU and Metal also disagreed on greedy
+continuations, and GoAI did not reproduce all llama.cpp token IDs on these
+probes. Prefill remains a separate performance gap.

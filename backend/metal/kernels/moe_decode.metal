@@ -4,7 +4,7 @@ using namespace metal;
 struct Routing {
     uint experts, topK, raw;
     float scale;
-    uint preload;
+    uint preload, biasMode;
 };
 
 constant bool indexedQ5 [[function_constant(0)]];
@@ -68,12 +68,18 @@ inline float routing_score(float value) {
     return magnitude > 0x7f800000u ? -INFINITY : value;
 }
 
+inline float expert_affinity(float logit, uint mode, float peak, float invSum) {
+    if (mode == 2) return 1.0f / (1.0f + exp(-logit));
+    return (logit == peak ? 1.0f : exp(logit - peak)) * invSum;
+}
+
 // One SIMD group handles a token. Select by logit, breaking ties by expert
 // index. Emit selected weights in expert order for the residual reduction.
 kernel void route_experts(device const float *logits [[buffer(0)]],
                           device uint *experts [[buffer(1)]],
                           device float *weights [[buffer(2)]],
                           constant Routing &p [[buffer(3)]],
+                          device const float *selectionBias [[buffer(4)]],
                           uint row [[threadgroup_position_in_grid]],
                           ushort lane [[thread_index_in_simdgroup]]) {
     logits += ulong(row) * p.experts;
@@ -82,6 +88,18 @@ kernel void route_experts(device const float *logits [[buffer(0)]],
     float earlier = INFINITY;
     uint earlierID = 0;
     float peak = -INFINITY, total = 0.0f;
+    float affinityPeak = -INFINITY, invSum = 1.0f;
+    if (p.biasMode == 1) {
+        float localMax = -INFINITY;
+        for (uint i = lane; i < p.experts; i += 32) localMax = max(localMax, routing_score(logits[i]));
+        affinityPeak = simd_max(localMax);
+        float partial = 0.0f;
+        for (uint i = lane; i < p.experts; i += 32) {
+            partial += expert_affinity(routing_score(logits[i]), 1, affinityPeak, 1.0f);
+        }
+        invSum = 1.0f / simd_sum(partial);
+    }
+
     bool parallelSort = p.topK == 8;
     uint selectedID = UINT_MAX;
     float selectedWeight = 0.0f;
@@ -124,6 +142,7 @@ kernel void route_experts(device const float *logits [[buffer(0)]],
         } else {
             for (uint i = lane; i < p.experts; i += 32) {
                 float score = routing_score(logits[i]);
+                if (p.biasMode) score = expert_affinity(score, p.biasMode, affinityPeak, invSum) + selectionBias[i];
                 if (score > earlier || (score == earlier && i <= earlierID && rank != 0)) continue;
                 if (score > localBest || (score == localBest && i < localID)) {
                     localBest = score;
@@ -134,7 +153,8 @@ kernel void route_experts(device const float *logits [[buffer(0)]],
         float best = simd_max(localBest);
         uint id = simd_min(localBest == best ? localID : UINT_MAX);
         if (rank == 0) peak = best;
-        float weight = best == peak ? 1.0f : exp(best - peak);
+        float weight = p.biasMode ? expert_affinity(routing_score(logits[id]), p.biasMode, affinityPeak, invSum)
+                                 : (best == peak ? 1.0f : exp(best - peak));
         total += weight;
         if (parallelSort) {
             if (lane == rank) {
@@ -157,6 +177,7 @@ kernel void route_experts(device const float *logits [[buffer(0)]],
         }
         total = simd_sum(partial);
     }
+    if (p.biasMode) total = max(total, 0x1p-14f);
     if (parallelSort) {
         // The first eight lanes carry one expert each. Count the smaller
         // IDs to place each expert in the residual reduction's order.

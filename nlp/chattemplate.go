@@ -42,7 +42,7 @@ type ChatToolCall struct {
 // (golden-tested against jinja2 renders of the real repo templates).
 //
 // Supported families (the names NewChatTemplate accepts): "chatml" (Qwen2/2.5 class),
-// "qwen3", "qwen35", "qwen38", "lfm2", and "lfm3" (Liquid text chat).
+// "qwen3", "qwen35", "qwen38", "lfm2", "lfm2moe", and "lfm3" (Liquid text chat).
 // System and turn formatting also supports "llama3" (Meta-Llama-3-Instruct), "gemma" (gemma-it), "gemma4" (text chat), "mistral"
 // (Mistral-7B-Instruct-v0.3 class), "phi3" (Phi-3-instruct), "phi4" (Phi-4-mini-instruct), "granite"
 // (IBM Granite 3.x instruct), "granite4" (Granite 4.2 text chat), "olmo2" (allenai OLMo-2 Instruct), "deepseek" (DeepSeek-V2/V3 chat), "zephyr" (Zephyr / StableLM-2-Zephyr class).
@@ -85,7 +85,7 @@ func WithoutBOS() ChatRenderOption {
 	return func(c *chatRenderCfg) { c.withoutBOS = true }
 }
 
-// WithThinking controls thinking for Qwen3, Gemma 4, and Granite 4. Without this option,
+// WithThinking controls thinking for Qwen3, Gemma 4, Granite 4, and Liquid thinking templates. Without this option,
 // the renderer uses the checkpoint family's default.
 func WithThinking(enabled bool) ChatRenderOption {
 	return func(c *chatRenderCfg) { c.thinking = &enabled }
@@ -98,12 +98,12 @@ func WithChatTools(tools ...json.RawMessage) ChatRenderOption {
 
 var chatTemplateFamilies = [...]string{
 	"chatml", "qwen3", "qwen35", "qwen38", "llama3", "gemma", "gemma4",
-	"mistral", "phi3", "phi4", "granite", "granite4", "olmo2", "deepseek", "zephyr", "lfm2", "lfm3",
+	"mistral", "phi3", "phi4", "granite", "granite4", "olmo2", "deepseek", "zephyr", "lfm2", "lfm2moe", "lfm3",
 }
 
 // NewChatTemplate returns the native renderer for a known family name: "chatml",
 // "qwen3", "qwen35", "qwen38", "llama3", "gemma", "gemma4", "mistral", "phi3", "phi4",
-// "granite", "granite4", "olmo2", "deepseek", "zephyr", "lfm2", or "lfm3".
+// "granite", "granite4", "olmo2", "deepseek", "zephyr", "lfm2", "lfm2moe", or "lfm3".
 // Select "olmo2", "deepseek" and "zephyr" explicitly because their markers
 // overlap with other families.
 func NewChatTemplate(family string) (*ChatTemplate, error) {
@@ -142,7 +142,13 @@ func DetectChatTemplate(jinja string) (*ChatTemplate, error) {
 	case strings.Contains(jinja, "<|im_start|>") && strings.Contains(jinja, "Conflicting thinking settings"):
 		return nil, fmt.Errorf("nlp: DetectChatTemplate: Qwen4 chat template unsupported; raw jinja: %s", jinja)
 	case strings.Contains(jinja, "<|im_start|>") && strings.Contains(jinja, "preserve_thinking") && strings.Contains(jinja, "last_user_index"):
-		return &ChatTemplate{family: "lfm3"}, nil
+		if strings.Contains(jinja, "enable_thinking") {
+			return &ChatTemplate{family: "lfm3"}, nil
+		}
+		if strings.Contains(jinja, "CONTINUE_FINAL_MESSAGE_TAG") {
+			return &ChatTemplate{family: "lfm2moe"}, nil
+		}
+		return nil, fmt.Errorf("nlp: DetectChatTemplate: unrecognized Liquid chat template; raw jinja: %s", jinja)
 	case strings.Contains(jinja, "<|im_start|>") && strings.Contains(jinja, "enable_thinking"):
 		switch {
 		case strings.Contains(jinja, "truncate_history_thinking") && strings.Contains(jinja, "last_user_idx") && strings.Contains(jinja, "tool_to_json"):
@@ -219,11 +225,11 @@ func (t *ChatTemplate) Family() string { return t.family }
 func (t *ChatTemplate) SpecialTokens() []string {
 	var markers []string
 	switch t.family {
-	case "lfm2", "lfm3":
+	case "lfm2", "lfm2moe", "lfm3":
 		markers = []string{"<|startoftext|>", "<|endoftext|>", "<|im_start|>", "<|im_end|>",
 			"<|tool_list_start|>", "<|tool_list_end|>", "<|tool_call_start|>", "<|tool_call_end|>",
 			"<|tool_response_start|>", "<|tool_response_end|>"}
-		if t.family == "lfm3" {
+		if t.family != "lfm2" {
 			markers = append(markers, "<think>", "</think>", "<tool_call>", "</tool_call>", "<tool_response>", "</tool_response>")
 		}
 	case "chatml":
@@ -286,14 +292,14 @@ func (t *ChatTemplate) Render(messages []ChatMessage, opts ...ChatRenderOption) 
 		}
 	}
 	switch t.family {
-	case "lfm2", "lfm3":
+	case "lfm2", "lfm2moe", "lfm3":
 		if len(cfg.tools) > 0 {
 			return "", fmt.Errorf("nlp: %s text renderer does not accept tool declarations", t.family)
 		}
-		if t.family == "lfm3" {
-			return renderLFM3Chat(messages, cfg), nil
+		if t.family == "lfm2" {
+			return renderLFM2Chat(messages, cfg), nil
 		}
-		return renderLFM2Chat(messages, cfg), nil
+		return renderLiquidThinkingChat(messages, cfg, t.family), nil
 	case "chatml":
 		return renderTurnStyle(messages, cfg, "", "<|im_start|>", "\n", "<|im_end|>\n", nil, false), nil
 	case "llama3":
@@ -373,7 +379,8 @@ func renderLFM2Chat(messages []ChatMessage, cfg chatRenderCfg) string {
 	return renderTurnStyle(clean, cfg, "<|startoftext|>", "<|im_start|>", "\n", "<|im_end|>\n", nil, false)
 }
 
-func renderLFM3Chat(messages []ChatMessage, cfg chatRenderCfg) string {
+func renderLiquidThinkingChat(messages []ChatMessage, cfg chatRenderCfg, family string) string {
+	emptyHistory := family == "lfm3"
 	if len(messages) > 0 && messages[0].Role == "system" && messages[0].Content == "" {
 		messages = messages[1:]
 	}
@@ -394,10 +401,12 @@ func renderLFM3Chat(messages []ChatMessage, cfg chatRenderCfg) string {
 			if end := strings.LastIndex(content, "</think>"); end >= 0 {
 				content = strings.TrimSpace(content[end+len("</think>"):])
 			}
-			content = "<think></think>" + content
-		} else if message.ReasoningContent != nil {
+			if emptyHistory {
+				content = "<think></think>" + content
+			}
+		} else if message.ReasoningContent != nil && (emptyHistory || *message.ReasoningContent != "") {
 			content = "<think>" + *message.ReasoningContent + "</think>" + content
-		} else if !strings.Contains(content, "</think>") {
+		} else if emptyHistory && !strings.Contains(content, "</think>") {
 			content = "<think></think>" + content
 		}
 		clean[i].Content = content

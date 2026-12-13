@@ -44,7 +44,7 @@ func ExampleMoERecorder() {
 	rec := checked(recorders.NewDecodeRecorder())
 	defer rec.Free()
 
-	if err := rec.(gpudecode.MoERecorder).MoEAdd(input, logits, out, weights, 1, 1, false, 1); err != nil {
+	if err := rec.(gpudecode.MoERecorder).MoEAdd(input, logits, out, nil, weights, 1, 1, false, false, 1); err != nil {
 		panic(err)
 	}
 	if err := rec.Finish(); err != nil {

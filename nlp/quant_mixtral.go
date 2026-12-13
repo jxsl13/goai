@@ -3,6 +3,7 @@ package nlp
 import (
 	"fmt"
 	"math"
+	"slices"
 
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/format/gguf"
@@ -73,9 +74,12 @@ type QuantMoE struct {
 	Experts []*nn.QuantSwiGLU // E quantized SwiGLU experts (dim → hidden → dim)
 	TopK    int               // experts per token (2 for Mixtral)
 	// RawWeightsScale selects unnormalized softmax weights when positive.
-	RawWeightsScale float64
-	Shared          *nn.QuantSwiGLU // optional shared expert
-	SharedGate      *tensor.Tensor  // optional [dim, 1] sigmoid gate for the shared expert
+	RawWeightsScale      float64
+	Shared               *nn.QuantSwiGLU // optional shared expert
+	SharedGate           *tensor.Tensor  // optional [dim, 1] sigmoid gate for the shared expert
+	selectionBias        []float32
+	sigmoidGate          bool
+	selectionWeightScale float64
 }
 
 // Forward routes x [T, dim] through the top-k experts per token and returns the mixed
@@ -110,6 +114,9 @@ func (m *QuantMoE) Forward(ctx *backend.Context, x *tensor.Tensor) (*tensor.Tens
 }
 
 func (m *QuantMoE) route(logits []float64) ([]int, []float64) {
+	if m.selectionBias != nil {
+		return m.biasedRoute(logits)
+	}
 	selected, weights := nn.TopKGating(logits, m.TopK)
 	if m.RawWeightsScale > 0 && len(selected) != 0 {
 		peak := logits[selected[0]]
@@ -124,6 +131,41 @@ func (m *QuantMoE) route(logits []float64) ([]int, []float64) {
 	return selected, weights
 }
 
+// biasedRoute ranks activated scores with the selection bias. The weights
+// preserve the original probabilities, normalized over the selected experts.
+func (m *QuantMoE) biasedRoute(logits []float64) ([]int, []float64) {
+	probs := make([]float32, len(logits))
+	scores := make([]float64, len(logits))
+	if m.sigmoidGate {
+		for i, logit := range logits {
+			probs[i] = float32(1 / (1 + math.Exp(-logit)))
+		}
+	} else {
+		peak := slices.Max(logits)
+		var total float32
+		for i, logit := range logits {
+			probs[i] = float32(math.Exp(logit - peak))
+			total += probs[i]
+		}
+		for i := range probs {
+			probs[i] /= total
+		}
+	}
+	for i, prob := range probs {
+		scores[i] = float64(prob + m.selectionBias[i])
+	}
+	selected, weights := nn.TopKGating(scores, m.TopK)
+	var total float32
+	for _, expert := range selected {
+		total += probs[expert]
+	}
+	total = max(total, 0x1p-14)
+	for i, expert := range selected {
+		weights[i] = float64(probs[expert]/total) * m.selectionWeightScale
+	}
+	return selected, weights
+}
+
 func (m *QuantMoE) forwardRouted(ctx *backend.Context, x *tensor.Tensor) (*tensor.Tensor, error) {
 	logits, err := exec1(ctx, backend.OpMatMul, nil, x, m.Router) // [T, E] f32 gate logits
 	if err != nil {
@@ -131,13 +173,13 @@ func (m *QuantMoE) forwardRouted(ctx *backend.Context, x *tensor.Tensor) (*tenso
 	}
 	tks, e := logits.Shape()[0], logits.Shape()[1]
 
-	if tks == 1 && m.RawWeightsScale == 0 {
+	if tks == 1 && m.RawWeightsScale == 0 && m.selectionBias == nil {
 		if y, used, err := nn.TryQuantMoERow(ctx, x, logits, m.Experts, m.TopK); used || err != nil {
 			return y, err
 		}
 	}
 
-	if tks > 1 && m.TopK > 0 && m.TopK < e && x.Dtype() == tensor.F32 && logits.Dtype() == tensor.F32 &&
+	if (tks > 1 || m.selectionBias != nil) && m.TopK > 0 && m.TopK < e && x.Dtype() == tensor.F32 && logits.Dtype() == tensor.F32 &&
 		ctx != nil && ctx.Recorder == nil && !ctx.HasOpBackendOverrides() {
 		return m.forwardRoutedRows(ctx, x, logits)
 	}

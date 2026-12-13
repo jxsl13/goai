@@ -19,10 +19,10 @@ int mtl_experts_q4k(void *gateW, size_t gateOffset, void *upW, size_t upOffset, 
 void mtl_set_resident_moe_source(const char *source, size_t length);
 int mtl_resident_moe_available(int gateType, int downType, int hidden);
 int mtl_recorder_moe_row_axpy(void *rec, void *dst, void *src, void *weights, int rows, int cols, int barrierBefore);
-int mtl_recorder_moe_add(void *rec, void *xh, void *logitsH, void *dstH,
+int mtl_recorder_moe_add(void *rec, void *xh, void *logitsH, void *dstH, void *biasH,
                         void *gateH, size_t gateOffset, void *upH, size_t upOffset, void *downH, size_t downOffset,
                         int rows, int dim, int hidden, int experts, int topK, int gateType, int downType,
-                        int raw, float scale, int barrierBefore);
+                        int raw, int sigmoid, float scale, int barrierBefore);
 void mtl_set_m2_prefill_source(const char *source, size_t length);
 void mtl_set_low_k_decode_source(const char* source, size_t length);
 void mtl_set_iq_grid_source(const char *source, size_t length);

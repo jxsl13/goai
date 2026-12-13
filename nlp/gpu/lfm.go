@@ -91,6 +91,14 @@ func newLFMMetal(raw *gguf.RawFileHandle, limit int) (*Decoder, error) {
 		return nil, err
 	}
 	d.kvStorage, d.mappedEmbed, d.separateQKVOnly = storage, &model.Embedding, true
+	if c.Experts > 0 {
+		if err := configureMappedMetalMoE(&d.ops, dev, raw); err != nil {
+			return nil, err
+		}
+		d.moe, d.residentMoE = true, true
+		d.nExperts, d.topK = c.Experts, c.TopK
+		d.moeSigmoid, d.routedScale = c.ExpertGating == 2, float32(c.ExpertScale)
+	}
 	m := &metalLFM{decoder: d, conv: make([]metalLFMConv, len(model.Layers)), attn: make([]metalLFMAttention, len(model.Layers)), taps: c.Taps}
 	mk := d.mkBuf(&err)
 	makeKV := d.mkKVBuf(mk, &err)
@@ -122,7 +130,18 @@ func newLFMMetal(raw *gguf.RawFileHandle, limit int) (*Decoder, error) {
 		if layer.PostOperatorNorm != nil {
 			b.gAttn2, b.gFFN2 = mk(flat1D(layer.PostOperatorNorm.Gamma)).b, mk(flat1D(layer.PostFFNNorm.Gamma)).b
 		}
-		b.wG, b.wU, b.wD = upload(layer.FFN.Gate), upload(layer.FFN.Up), upload(layer.FFN.Down)
+		if layer.FFN != nil {
+			b.wG, b.wU, b.wD = upload(layer.FFN.Gate), upload(layer.FFN.Up), upload(layer.FFN.Down)
+		} else if err == nil {
+			bank, uploadErr := d.ops.uploadMoEExperts(i, nil, c.Dim, c.ExpertHidden, 0, 0)
+			if uploadErr != nil {
+				d.Release()
+				return nil, uploadErr
+			}
+			d.qweights = append(d.qweights, bank)
+			b.moeBank, b.moeRouter = bank, d.f32Lin(mk)(layer.ExpertRouter)
+			b.moeSelectionBias = mk(layer.ExpertBias).b
+		}
 		if a := layer.Attention; a != nil {
 			b.wq, b.wk, b.wv, b.wo = upload(a.Q), upload(a.K), upload(a.V), upload(a.Out)
 			b.qN, b.kN = mk(flat1D(a.QNorm.Gamma)).b, mk(flat1D(a.KNorm.Gamma)).b
