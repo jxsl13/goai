@@ -6747,8 +6747,11 @@ typedef enum {
     M2ExpandWeight, M2ExpandInput, M2ExpandOutput, M2CompactKVPartials, M2ScratchCount
 } M2ScratchKind;
 
+// A five-way split of 512 queries, 16 heads and 256 features takes about 40 MiB.
+static const NSUInteger m2FlashPartialsLimit = 44u << 20;
+
 // Each command buffer owns its writable scratch until completion. Keep one
-// completed private buffer of up to 16 MiB per purpose for later recorders.
+// completed private buffer per purpose for later recorders.
 static id<MTLBuffer> recorder_prefill_scratch(void *rec, M2ScratchKind kind, NSUInteger bytes) {
     static char keys[M2ScratchCount];
     static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
@@ -6756,7 +6759,7 @@ static id<MTLBuffer> recorder_prefill_scratch(void *rec, M2ScratchKind kind, NSU
     id<MTLCommandBuffer> cmd = recorder_command_buffer(rec);
     id<MTLBuffer> buffer = objc_getAssociatedObject(cmd, &keys[kind]);
     if (buffer.length >= bytes) return buffer;
-    bool cacheable = bytes <= (16u << 20);
+    bool cacheable = bytes <= (kind == M2FlashPartials ? m2FlashPartialsLimit : 16u << 20);
     if (cacheable) {
         os_unfair_lock_lock(&lock);
         if (spare[kind].length >= bytes) {
@@ -6899,17 +6902,20 @@ static BOOL encode_m2_matmul(void *rec, id<MTLBuffer> a, size_t aOff, id<MTLBuff
     return YES;
 }
 
-static BOOL encode_m2_flash_mm(void *rec, void *qh, void *kh, void *vh, void *oh,
-                               int sq, int sk, int heads, int kvHeads, int causal, float scale, bool ordered, bool halfKV, int dk, uint32_t quantizedValues) {
+static BOOL encode_m2_flash_mm_variant(void *rec, void *qh, void *kh, void *vh, void *oh,
+                                       int sq, int sk, int heads, int kvHeads, int causal, float scale,
+                                       bool ordered, bool halfKV, int dk, uint32_t quantizedValues, uint16_t cachedGroup) {
     int config = compact_kv_config(dk);
     if (!m2PrefillSource || sq < 32 || sk < sq || config < 0 || (ordered && dk != 64)) return NO;
     bool large = sq >= 64;
     unsigned tile = large ? 64 : 32;
     unsigned keyTile = dk == 64 && !ordered ? tile : 32;
     if (dk == 256) keyTile = 16;
-    bool aligned = sq % tile == 0 && sk % keyTile == 0;
-    unsigned blocks = ((unsigned)sq + tile - 1) / tile;
-    size_t groups = (size_t)heads * blocks, rows = (size_t)heads * sq;
+    if (cachedGroup) keyTile = 64;
+    unsigned reuse = MAX(1, cachedGroup), rowsPerHead = tile / reuse;
+    bool aligned = sq % rowsPerHead == 0 && sk % keyTile == 0;
+    unsigned blocks = ((unsigned)sq + rowsPerHead - 1) / rowsPerHead;
+    size_t groups = (size_t)(heads / reuse) * blocks, rows = (size_t)heads * sq;
     unsigned parts = 1;
     // A long prefix with few query/head tiles leaves key blocks on the
     // critical path. Split those blocks when a second dispatch pays off.
@@ -6918,11 +6924,18 @@ static BOOL encode_m2_flash_mm(void *rec, void *qh, void *kh, void *vh, void *oh
         if (rows > (16u << 20) / (parts * 66 * sizeof(float))) parts = 1;
     }
 
+    if (cachedGroup && sk - sq >= 4096 && groups < 640) {
+        size_t limit = m2FlashPartialsLimit / ((dk + 2) * sizeof(float)) / rows;
+        size_t target = MAX((size_t)2, MIN((size_t)5, (640 + groups - 1) / groups));
+        parts = (unsigned)MAX((size_t)1, MIN(limit, target));
+    }
+
     bool q8KV = quantizedValues != 0;
     unsigned cacheKind = q8KV ? 2 : (unsigned)halfKV;
-    static dispatch_once_t init[2][2][2][3][4], mergeInit;
-    static id<MTLComputePipelineState> pipelines[2][2][2][3][4], merge;
-    dispatch_once(&init[large][aligned][ordered][cacheKind][config], ^{
+    unsigned groupConfig = cachedGroup ? 1 + __builtin_ctz(cachedGroup) : 0;
+    static dispatch_once_t init[2][2][2][3][4][4], mergeInit[4];
+    static id<MTLComputePipelineState> pipelines[2][2][2][3][4][4], merges[4];
+    dispatch_once(&init[large][aligned][ordered][cacheKind][config][groupConfig], ^{
         MTLFunctionConstantValues *constants = [MTLFunctionConstantValues new];
         [constants setConstantValue:&halfKV type:MTLDataTypeBool atIndex:2];
         [constants setConstantValue:&large type:MTLDataTypeBool atIndex:3];
@@ -6931,20 +6944,28 @@ static BOOL encode_m2_flash_mm(void *rec, void *qh, void *kh, void *vh, void *oh
         uint16_t width = dk;
         [constants setConstantValue:&width type:MTLDataTypeUShort atIndex:11];
         [constants setConstantValue:&q8KV type:MTLDataTypeBool atIndex:13];
+        [constants setConstantValue:&cachedGroup type:MTLDataTypeUShort atIndex:18];
         id<MTLFunction> fn = [m2_prefill_library() newFunctionWithName:@"m2_flash_attention"
                                                        constantValues:constants error:NULL];
-        if (fn) pipelines[large][aligned][ordered][cacheKind][config] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+        if (fn) pipelines[large][aligned][ordered][cacheKind][config][groupConfig] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
-    id<MTLComputePipelineState> pipe = pipelines[large][aligned][ordered][cacheKind][config];
-    if (pipe.threadExecutionWidth != 32 || pipe.maxTotalThreadsPerThreadgroup < tile * 4) return NO;
+    id<MTLComputePipelineState> pipe = pipelines[large][aligned][ordered][cacheKind][config][groupConfig];
+    NSUInteger scratch = dk * (cachedGroup ? keyTile * sizeof(uint16_t) : (keyTile + 4) * sizeof(float));
+    if (pipe.threadExecutionWidth != 32 || pipe.maxTotalThreadsPerThreadgroup < tile * 4 ||
+        scratch > gDevice.maxThreadgroupMemoryLength) return NO;
     id<MTLBuffer> dst = (__bridge id<MTLBuffer>)oh, tmp = dst;
+    id<MTLComputePipelineState> merge = nil;
     if (parts > 1) {
-        dispatch_once(&mergeInit, ^{
-            id<MTLFunction> fn = [m2_prefill_library() newFunctionWithName:@"m2_flash_merge"];
-            if (fn) merge = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+        dispatch_once(&mergeInit[config], ^{
+            uint16_t width = dk;
+            MTLFunctionConstantValues *constants = [MTLFunctionConstantValues new];
+            [constants setConstantValue:&width type:MTLDataTypeUShort atIndex:11];
+            id<MTLFunction> fn = [m2_prefill_library() newFunctionWithName:@"m2_flash_merge" constantValues:constants error:NULL];
+            if (fn) merges[config] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
         });
+        merge = merges[config];
         if (merge.threadExecutionWidth == 32)
-            tmp = recorder_prefill_scratch(rec, M2FlashPartials, rows * parts * 66 * sizeof(float));
+            tmp = recorder_prefill_scratch(rec, M2FlashPartials, rows * parts * (dk + 2) * sizeof(float));
         if (merge.threadExecutionWidth != 32 || !tmp) {
             parts = 1;
             tmp = dst;
@@ -6954,7 +6975,7 @@ static BOOL encode_m2_flash_mm(void *rec, void *qh, void *kh, void *vh, void *oh
     struct { uint32_t queries, keys, heads, kvHeads, parts; int32_t causal; float scale; uint32_t quantizedValues; }
         shape = {sq, sk, heads, kvHeads, parts, causal, scale, quantizedValues};
     if (parts > 1) recorder_memory_barrier(rec);
-    NSString *label = q8KV ? @"mha.q8kv.flash_mm" : (halfKV ? @"mha.f16kv.flash_mm" :
+    NSString *label = cachedGroup ? @"mha.f16kv.cached_wide" : q8KV ? @"mha.q8kv.flash_mm" : (halfKV ? @"mha.f16kv.flash_mm" :
         (dk == 128 ? @"mha.flash_mm128" : @"mha.flash_mm"));
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, label);
     [enc setComputePipelineState:pipe];
@@ -6963,8 +6984,8 @@ static BOOL encode_m2_flash_mm(void *rec, void *qh, void *kh, void *vh, void *oh
     [enc setBuffer:(__bridge id<MTLBuffer>)vh offset:0 atIndex:2];
     [enc setBuffer:tmp offset:0 atIndex:3];
     [enc setBytes:&shape length:sizeof(shape) atIndex:4];
-    [enc setThreadgroupMemoryLength:dk * (keyTile + 4) * sizeof(float) atIndex:0];
-    [enc dispatchThreadgroups:MTLSizeMake(heads, blocks, parts)
+    [enc setThreadgroupMemoryLength:scratch atIndex:0];
+    [enc dispatchThreadgroups:MTLSizeMake(heads / reuse, blocks, parts)
         threadsPerThreadgroup:MTLSizeMake(tile * 4, 1, 1)];
     if (parts > 1) {
         [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
@@ -6972,10 +6993,23 @@ static BOOL encode_m2_flash_mm(void *rec, void *qh, void *kh, void *vh, void *oh
         [enc setBuffer:tmp offset:0 atIndex:0];
         [enc setBuffer:dst offset:0 atIndex:1];
         [enc setBytes:&shape length:sizeof(shape) atIndex:2];
-        [enc dispatchThreadgroups:MTLSizeMake(heads, sq, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+        [enc dispatchThreadgroups:MTLSizeMake(heads, sq, 1) threadsPerThreadgroup:MTLSizeMake(dk / 4, 1, 1)];
     }
     recorder_end_compute_encoder(rec, enc);
     return YES;
+}
+
+static BOOL encode_m2_flash_mm(void *rec, void *qh, void *kh, void *vh, void *oh,
+                               int sq, int sk, int heads, int kvHeads, int causal, float scale,
+                               bool ordered, bool halfKV, int dk, uint32_t quantizedValues) {
+    if (halfKV && causal && (dk == 128 || dk == 256) && sq >= 64 && sk - sq >= 256) {
+        int group = heads / kvHeads;
+        uint16_t reuse = group % 4 == 0 ? 4 : group % 2 == 0 ? 2 : 1;
+        if (encode_m2_flash_mm_variant(rec, qh, kh, vh, oh, sq, sk, heads, kvHeads, causal,
+                                       scale, ordered, halfKV, dk, quantizedValues, reuse)) return YES;
+    }
+    return encode_m2_flash_mm_variant(rec, qh, kh, vh, oh, sq, sk, heads, kvHeads, causal,
+                                      scale, ordered, halfKV, dk, quantizedValues, 0);
 }
 
 // Segment boundaries are eight-row aligned so every SIMD group reads one weight format.

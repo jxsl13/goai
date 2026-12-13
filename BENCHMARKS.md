@@ -680,6 +680,14 @@ both are corrected here.
 
 ## 2. LLM inference on Apple silicon — vs llama.cpp Metal
 
+### Cached Qwen3.5 prefill on M2 Pro
+
+On December 13, 2026, Qwen3.5-9B Q4_K_M processed a 512-token chunk after 8,192 cached tokens at **286.3 tok/s** with GoAI and **279.8 tok/s** with llama.cpp b13171. The medians come from three alternating pairs on a 32 GiB M2 Pro, using Go 1.27.5, Metal, and binary16 KV caches. The preceding GoAI build measured 246.4 tok/s in a separate run. [llama.cpp b13171](https://github.com/ggml-org/llama.cpp/releases/tag/b13171)
+
+GPU timestamps for the model's eight attention layers averaged 26.7 ms at depth 8,192 and 2.9 ms with an empty cache. The cached prefix added 23.7 ms per layer. The optimized path stages one K/V tile per group of up to four query heads and retains float32 matrix products and softmax.
+
+Reproduce the GoAI measurement with `BenchmarkQuantQwen35Metal/ctx8192`, `-benchtime=1x`, and `GOAI_BENCH_QWEN35_GGUF` set to the checkpoint. Run `llama-bench` on the same checkpoint with `-ngl 99 -b 512 -ub 512 -ctk f16 -ctv f16 -fa on -t 8 -r 1 -p 512 -n 0 -d 8192`.
+
 ### Mapped dense Llama and batched decode
 
 On December 11, 2026, GoAI with Go 1.27.5 used **0.70 GB peak physical footprint** for Llama-3.2-3B-Instruct Q4_K_M on a 32 GiB M2 Pro. The previous uploaded decoder used **10.88 GB**, and llama.cpp b13171 used **0.62 GB**. Each run used a 4,096-token capacity, a 512-token prompt, and eight decode steps. Peak physical footprint comes from macOS `time -l`. File-backed weight pages can contribute to RSS, so the two measures differ. GoAI prefill reached 666 tok/s and decode reached 71 tok/s. llama.cpp reached 772 and 72 tok/s on the same phases. [llama.cpp b13171](https://github.com/ggml-org/llama.cpp/releases/tag/b13171)

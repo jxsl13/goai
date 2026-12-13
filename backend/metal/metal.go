@@ -5317,14 +5317,14 @@ func (r *Recorder) MHAF16KVAt(q, k, v, o *DeviceBuffer, qOff, sq, sk, dm, heads,
 }
 
 // FastCachedAttentionF16KV records causal attention against a binary16 KV
-// cache with 64 features per head. On eligible M2 prompt appends it uses a
-// tiled float32 softmax whose reduction order can change the output logits.
+// cache. On eligible M2 prompt appends it uses a tiled float32 softmax
+// whose reduction order can change the output logits.
 // Other shapes and devices use the ordinary MHAF16KV path.
-func (r *Recorder) FastCachedAttentionF16KV(q, k, v, o *DeviceBuffer, sq, sk, heads, kvHeads int, scale float32) error {
-	if heads <= 0 || heads > math.MaxInt32/64 {
-		return errors.New("metal: invalid f16 KV head count")
+func (r *Recorder) FastCachedAttentionF16KV(q, k, v, o *DeviceBuffer, sq, sk, heads, kvHeads, dk int, scale float32) error {
+	if !compactKVHead(dk) || heads <= 0 || heads > math.MaxInt32/dk {
+		return errors.New("metal: invalid f16 KV head shape")
 	}
-	return r.mhaF16KV(q, k, v, o, 0, sq, sk, 64*heads, heads, kvHeads, 64, 1, 0, scale, true)
+	return r.mhaF16KV(q, k, v, o, 0, sq, sk, dk*heads, heads, kvHeads, dk, 1, 0, scale, true)
 }
 
 func (r *Recorder) mhaF16KV(q, k, v, o *DeviceBuffer, qOff, sq, sk, dm, heads, kvHeads, dk, causal, window int, scale float32, fastCached bool) error {
