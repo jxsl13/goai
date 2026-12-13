@@ -73,6 +73,31 @@ func TestGrammarGuideBalancedParens(t *testing.T) {
 	}
 }
 
+func TestGrammarGuideSharedRunePrefixes(t *testing.T) {
+	const whole, first, last, other, dead = 0, 1, 2, 3, 4
+	guide, err := nlp.NewGrammarGuide(`root ::= "東" [京阪] | "α東" "京"`,
+		[]string{"東京", "東", "京", "α東", "東α"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := guide.Start()
+	if guide.Allowed(start, last) || guide.Allowed(start, dead) {
+		t.Fatal("invalid Unicode tokens were allowed from the root")
+	}
+	firstPrefix := guide.Advance(start, first)
+	otherPrefix := guide.Advance(start, other)
+	if guide.Accepting(firstPrefix) || guide.Accepting(otherPrefix) {
+		t.Fatal("partial phrases must not accept")
+	}
+	want := guide.Advance(start, whole)
+	if got := guide.Advance(firstPrefix, last); got != want || !guide.Accepting(got) {
+		t.Fatalf("whole and split tokens reached different states %d and %d", want, got)
+	}
+	if !guide.Accepting(guide.Advance(otherPrefix, last)) {
+		t.Fatal("the shared final rune must accept from the other branch")
+	}
+}
+
 // §V16 tier-1: masking semantics — from the start of a keyword-only grammar exactly the
 // keyword's first characters are allowed, EOS only at accepting states, dead state masks all.
 func TestGrammarGuideMaskLogitsAndTermination(t *testing.T) {

@@ -26,8 +26,9 @@ import (
 // The automaton state is a SET of parse stacks (the standard nondeterministic PDA
 // construction, as in llama.cpp's llama_grammar): each stack records where in which rule
 // alternates parsing stands. States are interned to small integer ids and per-token
-// transitions are memoized, mirroring RegexGuide's lazy Willard-&-Louf-style indexing, so
-// per-step masking after warm-up is an O(1) lookup rather than an O(vocab) parse.
+// transitions are memoized. During a cold vocabulary scan, tokens also reuse each
+// automaton state's rune transitions, so shared prefixes expand the parse stacks
+// once. Later visits to that state can reuse the resulting token mask.
 //
 // Supported GBNF subset: `name ::= ...` rules with alternation `|`, sequencing, grouping
 // `( ... )`, repetition `* + ?`, string literals `"..."` (escapes \" \\ \n \r \t \xHH
@@ -74,9 +75,10 @@ type gStack []gPos
 // or with a character class on top), whether any stack is empty (accepting), and the
 // lazily-filled per-token transition memo.
 type gramState struct {
-	stacks  []gStack
-	accept  bool
-	tokNext []int // token id → next state id, or -1; nil until first use
+	stacks   []gStack
+	accept   bool
+	tokNext  []int        // token id → next state id, or -1; nil until first use
+	runeNext map[rune]int // also memoizes rejected runes
 }
 
 // NewJSONObjectGuide builds a grammar for one JSON object. The object can
@@ -163,16 +165,28 @@ func (g *GrammarGuide) Advance(state, token int) int {
 	if s.tokNext[token] != -2 {
 		return s.tokNext[token]
 	}
-	stacks := s.stacks
+	next := state
 	for _, r := range g.vocab[token] {
-		stacks = g.consume(stacks, r)
-		if len(stacks) == 0 {
-			s.tokNext[token] = -1
-			return -1
+		next = g.advanceRune(next, r)
+		if next < 0 {
+			break
 		}
 	}
-	next := g.internStacks(stacks)
 	s.tokNext[token] = next
+	return next
+}
+
+func (g *GrammarGuide) advanceRune(state int, r rune) int {
+	s := g.states[state]
+	next, ok := s.runeNext[r]
+	if ok {
+		return next
+	}
+	next = g.internStacks(g.consume(s.stacks, r))
+	if s.runeNext == nil {
+		s.runeNext = make(map[rune]int)
+	}
+	s.runeNext[r] = next
 	return next
 }
 

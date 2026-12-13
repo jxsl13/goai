@@ -130,3 +130,14 @@ The M2 Pro served the Qwen3.5-4B-MTP-Q4_K_M checkpoint under Go 1.27.5. Both eng
 | 16 | Maths | 199.42 | 205.22 | — |
 
 GoAI accepted 124 of 132 coding drafts in each four-request run. At sixteen active requests, the scheduler paused MTP and used the ordinary target prefix and decoder. Without that cutoff, expanding verification at sixteen active requests reduced throughput by 21–31%. Direct scheduler runs matched all 64 generated token IDs for every request at concurrency one, four, and sixteen.
+
+## Structured JSON grammar masks
+
+The grammar guide reuses rune transitions when building full-vocabulary masks for a new automaton state. Tokens that share a prefix reuse the parse-stack expansion, including dead transitions. A probe used the Qwen3.5-9B tokenizer and 34 known-valid JSON tokens per stream. At four streams, mask preparation fell from 26.93 to 0.74 seconds and cumulative heap allocations fell from 38.15 GB to 0.47 GB. At sixteen streams it fell from 107.64 to 2.98 seconds.
+
+The M2 Pro HTTP comparison used Go 1.27.5, Qwen3.5-9B at 4-bit, GoAI baseline `8c4044d57`, llama.cpp b13171 and vLLM-Metal 0.35.0.dev20261213132822. GoAI and llama.cpp used the same Q4_K_M GGUF. vLLM-Metal used the MLX 4-bit conversion of the same model. Each run sent four structured requests with the same Poisson schedule and validated that every response parsed as a JSON object with both requested keys. The table gives the median of two runs.
+
+| Concurrency cap | GoAI before tok/s | GoAI with rune cache tok/s | llama.cpp tok/s | vLLM-Metal tok/s | GoAI before p99 ITL ms | GoAI with rune cache p99 ITL ms |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 8.5 | 22.4 | 23.5 | 21.1 | 930.7 | 55.4 |
+| 4 | 9.5 | 31.9 | 34.0 | 32.5 | 1750.6 | 220.8 |
