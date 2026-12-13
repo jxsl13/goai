@@ -4065,6 +4065,7 @@ static int q5k_wide_load_enabled(void);
 static int q5k_wide_load_active(int m, int k, int n);
 static id<MTLComputePipelineState> q5k_cooperative_pipeline(int m, int k, int n);
 static int q6k_cooperative_enabled(void);
+static id<MTLComputePipelineState> gQMatMulQ5KCooperativeWideAcc;
 static id<MTLComputePipelineState> gQMatMulQ2K, gQMatMulQ2KCooperative, gQMatMulQ2KCooperativeWord,
     gQMatMulQ3K, gQMatMulQ3KCooperative,
     gQMatMulQ4K, gQMatMulQ4KCooperative,
@@ -8320,6 +8321,27 @@ static bool encode_packed_four_decode(void *rec, void *x, void *weights, size_t 
     return true;
 }
 
+static bool encode_narrow_q5k_decode(void *rec, void *x, void *weights, size_t offset,
+                                   void *out, int k, int n) {
+    // State and QKV projection sizes measured on the M2 Pro.
+    if (k != 4096 || (n != 4096 && n != 8192) || ![gDevice.name isEqualToString:@"Apple M2 Pro"]) return false;
+    static dispatch_once_t init;
+    static id<MTLComputePipelineState> pipe;
+    dispatch_once(&init, ^{
+        id<MTLFunction> fn = [quant_expand_library() newFunctionWithName:@"quant_narrow_q5k_decode"];
+        if (fn) pipe = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    });
+    if (pipe.threadExecutionWidth != 32 || pipe.maxTotalThreadsPerThreadgroup < 64) return false;
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"qmatmul.q5_k.narrow");
+    [enc setComputePipelineState:pipe];
+    [enc setBuffer:(__bridge id<MTLBuffer>)x offset:0 atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)weights offset:offset atIndex:1];
+    [enc setBuffer:(__bridge id<MTLBuffer>)out offset:0 atIndex:2];
+    [enc dispatchThreadgroups:MTLSizeMake(n / 8, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+    return true;
+}
+
 int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, void* oh, int M, int K, int N, int qtype, int barrierBefore, int cacheWeights) {
     if (rec == NULL || xh == NULL || wbuf == NULL || oh == NULL) return -2;
     if (barrierBefore) recorder_memory_barrier(rec);
@@ -8373,7 +8395,15 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
             pipe = cooperative ? gQMatMulQ3KCooperative : gQMatMulQ3K;
             break;
         case 12: if (ensure_qmatmul_q4k() != 0) return -6; profileLabel = @"qmatmul.q4_k"; cooperative = M <= gCoopMaxM && q4k_cooperative_enabled(); pipe = cooperative ? gQMatMulQ4KCooperative : gQMatMulQ4K; break;
-        case 13: if (ensure_qmatmul_q5k() != 0) return -6; profileLabel = @"qmatmul.q5_k"; cooperative = M <= gCoopMaxM && q5k_cooperative_enabled(); coopRows = 2; pipe = cooperative ? q5k_cooperative_pipeline(M, K, N) : gQMatMulQ5K; break;
+        case 13:
+            if (ensure_qmatmul_q5k() != 0) return -6;
+            profileLabel = @"qmatmul.q5_k";
+            cooperative = M <= gCoopMaxM && q5k_cooperative_enabled();
+            if (M == 1 && cooperative && q5k_wide_load_enabled() &&
+                encode_narrow_q5k_decode(rec, xh, wbuf, weightOffset, oh, K, N)) return 0;
+            coopRows = 2;
+            pipe = cooperative ? q5k_cooperative_pipeline(M, K, N) : gQMatMulQ5K;
+            break;
         case 14: if (ensure_qmatmul_q6k() != 0) return -6; profileLabel = @"qmatmul.q6_k"; cooperative = M <= gCoopMaxM && q6k_cooperative_enabled(); pipe = cooperative ? gQMatMulQ6KCooperative : gQMatMulQ6K; break;
         case 16: if (ensure_qmatmul_iq2() != 0 || gIQ2XXSGrid == nil) return -6; profileLabel = @"qmatmul.iq2_xxs"; cooperative = M <= gCoopMaxM && iq2_xxs_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulIQ2XXSCooperative : gQMatMulIQ2XXS; iqGrid = gIQ2XXSGrid; break;
         case 17: if (ensure_qmatmul_iq2() != 0 || gIQ2XSGrid == nil) return -6; profileLabel = @"qmatmul.iq2_xs"; cooperative = M <= gCoopMaxM && iq2_xs_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulIQ2XSCooperative : gQMatMulIQ2XS; iqGrid = gIQ2XSGrid; break;
@@ -9011,25 +9041,28 @@ int mtl_recorder_qmatmul_acc(void* rec, void* xh, void* wbuf, size_t weightOffse
                            int K, int N, int qtype, int barrierBefore) {
     if (rec == NULL || xh == NULL || wbuf == NULL || oh == NULL) return -2;
     if (barrierBefore) recorder_memory_barrier(rec);
-    if (qtype == 12) {
+    bool q5 = qtype == 13, q6 = qtype == 14;
+    if (q5) {
+        if (K != 4096 || N != 4096 || ensure_qmatmul_q5k() != 0 ||
+            !q5k_wide_load_active(1, K, N)) return 1;
+    } else if (qtype == 12) {
         if (ensure_qmatmul_q4k() != 0 || !q4k_cooperative_enabled()) return 1;
     } else if (qtype == 14) {
         if (ensure_qmatmul_q6k() != 0 || !q6k_cooperative_enabled()) return 1;
     } else {
         return 1;
     }
-    bool q6 = qtype == 14;
-    id<MTLComputePipelineState> pipe = kquant_residual_pipeline(q6);
+    id<MTLComputePipelineState> pipe = q5 ? gQMatMulQ5KCooperativeWideAcc : kquant_residual_pipeline(q6);
     if (!pipe) return 1;
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec,
-        q6 ? @"qmatmul.q6_k.acc" : @"qmatmul.q4_k.acc");
-    int shape[] = {K, N};
+        q5 ? @"qmatmul.q5_k.acc" : q6 ? @"qmatmul.q6_k.acc" : @"qmatmul.q4_k.acc");
+    int shape[] = {K, N}, q5Shape[] = {1, K, N};
     [enc setComputePipelineState:pipe];
     [enc setBuffer:(__bridge id<MTLBuffer>)xh offset:0 atIndex:0];
     [enc setBuffer:(__bridge id<MTLBuffer>)wbuf offset:weightOffset atIndex:1];
     [enc setBuffer:(__bridge id<MTLBuffer>)oh offset:0 atIndex:2];
-    [enc setBytes:shape length:sizeof(shape) atIndex:3];
-    [enc dispatchThreadgroups:MTLSizeMake((N + 3)/4, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+    [enc setBytes:q5 ? q5Shape : shape length:q5 ? sizeof(q5Shape) : sizeof(shape) atIndex:3];
+    [enc dispatchThreadgroups:MTLSizeMake(q5 ? (N + 1) / 2 : (N + 3) / 4, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
     recorder_end_compute_encoder(rec, enc);
     return 0;
 }
@@ -9417,6 +9450,7 @@ static NSString* const kQMatMulQ5KSource =
      "}\n"
      // Eight lanes decode each superblock. The header occupies one aligned
      // 16-byte load, and each lane reuses its high-bit word across all pairs.
+     "constant bool q5Accumulate [[function_constant(0)]];\n"
      "kernel void qmatmul_q5k_cooperative_wide(device const float *X [[buffer(0)]],\n"
      "    device const uchar *W [[buffer(1)]], device float *O [[buffer(2)]],\n"
      "    constant int *P [[buffer(3)]], uint3 group [[threadgroup_position_in_grid]],\n"
@@ -9458,7 +9492,11 @@ static NSString* const kQMatMulQ5KSource =
      "        }\n"
      "    }\n"
      "    float total=simd_sum(dot(lowSum+highSum,float4(1.0f)));\n"
-     "    if (lane==0) O[ulong(row)*N+col]=total;\n"
+     "    if (lane==0) {\n"
+     "        ulong index=ulong(row)*N+col;\n"
+     "        if (q5Accumulate) total += O[index];\n"
+     "        O[index]=total;\n"
+     "    }\n"
      "}\n"
      // Indexed experts reuse short input rows across each selected weight bank.
      "inline float2 q5k_affine(device const uchar *sc, ushort band, float d, float dmin) {\n"
@@ -9545,12 +9583,25 @@ static int ensure_qmatmul_q5k(void) {
         }
         if ([gDevice.name isEqualToString:@"Apple M2 Pro"])
             gQ5KWideMinElements = 2048LL * 2048;
-        id<MTLFunction> wide = [lib newFunctionWithName:@"qmatmul_q5k_cooperative_wide"];
+        MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
+        bool accumulate = false;
+        [values setConstantValue:&accumulate type:MTLDataTypeBool atIndex:0];
+        id<MTLFunction> wide = [lib newFunctionWithName:@"qmatmul_q5k_cooperative_wide" constantValues:values error:&err];
         if (wide != nil) {
             gQMatMulQ5KCooperativeWide = [gDevice newComputePipelineStateWithFunction:wide error:&err];
             gQMatMulQ5KWideLoadSupported = gQMatMulQ5KCooperativeWide != nil &&
                 gQMatMulQ5KCooperativeWide.threadExecutionWidth == 32 &&
                 gQMatMulQ5KCooperativeWide.maxTotalThreadsPerThreadgroup >= 64;
+        }
+        if (gQMatMulQ5KWideLoadSupported && [gDevice.name isEqualToString:@"Apple M2 Pro"]) {
+            accumulate = true;
+            [values setConstantValue:&accumulate type:MTLDataTypeBool atIndex:0];
+            id<MTLFunction> fused = [lib newFunctionWithName:@"qmatmul_q5k_cooperative_wide" constantValues:values error:&err];
+            if (fused) {
+                id<MTLComputePipelineState> pipe = [gDevice newComputePipelineStateWithFunction:fused error:&err];
+                if (pipe.threadExecutionWidth == 32 && pipe.maxTotalThreadsPerThreadgroup >= 64)
+                    gQMatMulQ5KCooperativeWideAcc = pipe;
+            }
         }
         id<MTLFunction> indexed = [lib newFunctionWithName:@"qmatmul_q5k_indexed"];
         if (indexed) gQMatMulQ5KIndexed = [gDevice newComputePipelineStateWithFunction:indexed error:&err];

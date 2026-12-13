@@ -27,17 +27,26 @@ func TestMappedDecodeProjection(t *testing.T) {
 		decodeOnly bool
 	}{{gguf.Q4_K, 768, 521, false}, {gguf.Q5_K, 768, 521, false}, {gguf.Q6_K, 768, 521, false}, {gguf.Q8_0, 768, 521, false},
 		{gguf.Q2_K, 768, 521, true}, {gguf.Q3_K, 768, 521, true},
-		{gguf.Q5_K, 2048, 3072, true}, // large enough to select the wide Q5_K decode kernel
+		{gguf.Q5_K, 2048, 3072, true}, // wide Q5_K decode
+		{gguf.Q5_K, 4096, 4096, true}, // Qwen state projection
+		{gguf.Q5_K, 4096, 8192, true}, // Qwen QKV projection
 		{gguf.Q5_0, 768, 521, false}, {gguf.Q5_1, 768, 521, false},
 		{gguf.BF16, 515, 521, false}, {gguf.BF16, 2048, 65, false}} {
 		qt, k, n := shape.qt, shape.k, shape.n
+		narrowQ5 := qt == gguf.Q5_K && k == 4096 && (n == 4096 || n == 8192)
 		packedLabel := ""
 		switch qt {
 		case gguf.Q2_K:
 			packedLabel = "qmatmul.q2_k.packed"
 		case gguf.Q3_K:
 			packedLabel = "qmatmul.q3_k.packed"
+		case gguf.Q5_K:
+			if narrowQ5 {
+				packedLabel = "qmatmul.q5_k.narrow"
+			}
 		}
+		deviceName := DeviceName()
+		packedDevice := strings.HasPrefix(deviceName, "Apple M2") && (!narrowQ5 || deviceName == "Apple M2 Pro")
 		t.Run(fmt.Sprintf("%v/%dx%d", qt, k, n), func(t *testing.T) {
 			matrix := tensor.New(tensor.F32, tensor.Shape{n, k})
 			for i := range matrix.Storage().F32() {
@@ -79,7 +88,7 @@ func TestMappedDecodeProjection(t *testing.T) {
 			}
 			defer copied.Close()
 			rowCounts := []int{1, 3, 33, 40, maxRows}
-			if packedLabel != "" {
+			if packedLabel != "" && !narrowQ5 {
 				rowCounts = rowCounts[:2]
 			} else if shape.decodeOnly {
 				rowCounts = rowCounts[:1]
@@ -111,7 +120,7 @@ func TestMappedDecodeProjection(t *testing.T) {
 							t.Fatal(err)
 						}
 						defer out.Release()
-						packed := rows == 1 && packedLabel != "" && strings.HasPrefix(DeviceName(), "Apple M2")
+						packed := rows == 1 && packedLabel != "" && packedDevice
 						var r *Recorder
 						if packed {
 							r, err = NewProfilingRecorder(8)
@@ -139,8 +148,12 @@ func TestMappedDecodeProjection(t *testing.T) {
 							if err != nil {
 								t.Fatal(err)
 							}
-							if len(profile.Events) != 1 || profile.Events[0].Label != packedLabel {
-								t.Fatalf("expected %s, got %+v", packedLabel, profile.Events)
+							wantLabel := packedLabel
+							if accumulate {
+								wantLabel = "qmatmul.q5_k.acc"
+							}
+							if len(profile.Events) != 1 || profile.Events[0].Label != wantLabel {
+								t.Fatalf("expected %s, got %+v", wantLabel, profile.Events)
 							}
 						}
 						if err := out.DownloadF32(values); err != nil {
@@ -167,12 +180,24 @@ func TestMappedDecodeProjection(t *testing.T) {
 							}
 						}
 					}
-					if rows == 1 && (qt == gguf.Q4_K || qt == gguf.Q6_K) && strings.HasPrefix(DeviceName(), "Apple ") {
+					canAccumulate := (qt == gguf.Q4_K || qt == gguf.Q6_K) && strings.HasPrefix(deviceName, "Apple ") ||
+						narrowQ5 && n == 4096 && packedDevice
+					if rows == 1 && canAccumulate {
 						for i := range want {
 							want[i] += residual
 						}
-						if !slices.Equal(project(mapped, true), want) || !slices.Equal(project(copied, true), want) {
-							t.Fatal("fused accumulation differs from the split residual add")
+						for _, weight := range []gpudecode.Weight{mapped, copied} {
+							got := project(weight, true)
+							if !narrowQ5 && !slices.Equal(got, want) {
+								t.Fatal("fused accumulation differs from the split residual add")
+							}
+							if narrowQ5 {
+								for i, value := range want {
+									if delta := math.Abs(float64(got[i] - value)); !(delta < 2e-5*(1+math.Abs(float64(value)))) {
+										t.Fatalf("fused result[%d] = %g, split = %g", i, got[i], value)
+									}
+								}
+							}
 						}
 					}
 				})

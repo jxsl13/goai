@@ -237,3 +237,49 @@ kernel void quant_expand_f16(device const uchar *weights [[buffer(0)]],
         }
     }
 }
+
+inline float2 narrow_q5k_affine(uint4 header, ushort band) {
+    uchar4 low = as_type<uchar4>(header.y), minLow = as_type<uchar4>(header.z);
+    uchar4 upper = as_type<uchar4>(header.w);
+    uchar4 scale = band < 4 ? low & 63 : (upper & 15) | ((low >> 6) << 4);
+    uchar4 minimum = band < 4 ? minLow & 63 : (upper >> 4) | ((minLow >> 6) << 4);
+    return float2(as_type<half2>(header.x)) * float2(scale[band % 4], minimum[band % 4]);
+}
+
+// Four independent row teams occupy each SIMD group. Four lanes cover one
+// 256-element block and each row team works on two blocks in parallel.
+kernel void quant_narrow_q5k_decode(device const float4 *input [[buffer(0)]], device const uchar *weights [[buffer(1)]],
+    device float *out [[buffer(2)]], uint group [[threadgroup_position_in_grid]],
+    ushort lane [[thread_index_in_simdgroup]], ushort sg [[simdgroup_index_in_threadgroup]]) {
+    constexpr uint blocks = 16, lanesPerTeam = 8, lanesPerBlock = 4;
+    constexpr uint blockBytes = 176;
+    uint row = group * 8 + sg * 4 + lane / lanesPerTeam;
+    ushort localLane = lane % lanesPerTeam;
+    ushort chunk = (localLane % lanesPerBlock) * 2;
+    device const uchar *rowWeights = weights + ulong(row) * blocks * blockBytes;
+    float sum = 0;
+    for (uint block = localLane / lanesPerBlock; block < blocks; block += 2) {
+        device const uint *w = (device const uint *)(rowWeights + block * blockBytes);
+        uint4 header = *(device const uint4 *)w;
+        uint2 high = *(device const uint2 *)(w + 4 + chunk);
+        #pragma clang loop unroll(full)
+        for (ushort pair = 0; pair < 4; ++pair) {
+            uint inputOffset = block * 64 + 16 * pair + chunk;
+            float2 low = narrow_q5k_affine(header, 2 * pair);
+            float2 hi = narrow_q5k_affine(header, 2 * pair + 1);
+            #pragma clang loop unroll(full)
+            for (ushort word = 0; word < 2; ++word) {
+                uint packed = w[12 + 8 * pair + chunk + word];
+                uint ql = (packed & 0x0f0f0f0fu) | (((high[word] >> (2 * pair)) & 0x01010101u) << 4);
+                uint qh = ((packed >> 4) & 0x0f0f0f0fu) | (((high[word] >> (2 * pair + 1)) & 0x01010101u) << 4);
+                float4 lowWeights = low.x * float4(as_type<uchar4>(ql)) - low.y;
+                float4 highWeights = hi.x * float4(as_type<uchar4>(qh)) - hi.y;
+                sum += dot(input[inputOffset + word], lowWeights) +
+                       dot(input[inputOffset + word + 8], highWeights);
+            }
+        }
+    }
+    for (ushort step = lanesPerTeam / 2; step > 0; step /= 2)
+        sum += simd_shuffle_xor(sum, step);
+    if (localLane == 0) out[row] = sum;
+}
