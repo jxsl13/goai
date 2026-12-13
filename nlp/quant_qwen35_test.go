@@ -78,6 +78,32 @@ func TestQuantQwen35FromGGUF(t *testing.T) {
 	}
 }
 
+func TestQuantQwen35DecodeStepOwnsLogits(t *testing.T) {
+	raw := openQwen35Fixture(t)
+	m, err := nlp.QuantQwen35FromGGUF(raw.Metadata, raw.Tensors)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	ctx := nlp.NewQuantProjectionContext(m.Out)
+	state := m.NewDecodeState()
+	first, err := m.DecodeStep(ctx, state, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := slices.Clone(first)
+	second, err := m.DecodeStep(ctx, state, 17)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Equal(first, second) {
+		t.Fatal("the fixture produced equal logits for different input tokens")
+	}
+	if !slices.Equal(first, want) {
+		t.Fatal("DecodeStep modified a previously returned logit slice")
+	}
+}
+
 func TestQuantQwen35FromGGUFRejects(t *testing.T) {
 	tests := []struct {
 		name   string
