@@ -784,3 +784,9 @@ activation tiles. It requires a multiple of 32 output columns and at least
 chunk for wide projections to keep packed activation scratch within 8 MiB.
 Inputs that do not fit those tiles, or results containing NaN or infinity, use the existing F32 or exact path. The default build and direct
 `gguf.QMatMul` calls retain their existing arithmetic.
+
+## Qwen3.5 decode working storage
+
+CPUQ8K reuses separate projection storage for attention, DeltaNet, and mixer output. Generation also reuses its vocabulary projection buffer. `DecodeStep` still returns independent logits for callers that retain a row. Each prompt chunk computes rotary angles once per position and reuses them across attention heads and layers. Generation exits after emitting its final requested token.
+
+On an M2 Pro with Go 1.27.5, `BenchmarkQwen35CPUWorkingStorage` used four synthetic Q4_K layers with a 32,000-token vocabulary and generated 32 tokens from a six-token prompt. Allocated bytes per generation fell from 6,076,968 to 1,769,592. Both builds generated identical token IDs, and the rotary reference test verifies exact float32 results. The serving sweep was active during this allocation check. Full-checkpoint throughput and the latest llama.cpp CPU comparison remain tracked in [#1797](https://github.com/jxsl13/goai/issues/1797).

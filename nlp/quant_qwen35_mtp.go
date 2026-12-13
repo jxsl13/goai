@@ -61,7 +61,7 @@ func (m *Qwen35MTP) advance(ctx *backend.Context, st *qwen35DraftState, tokens [
 	if !wantLogits {
 		return nil, nil
 	}
-	return m.Decoder.projectLogits(ctx, st.decode, x[len(x)-c.Dim:])
+	return m.Decoder.projectLogits(ctx, st.decode, x[len(x)-c.Dim:], &st.decode.work.logits)
 }
 
 func (m *QuantQwen35) generateMTP(ctx *backend.Context, prompt []int, maxNew int, sampler TokenSampler, cfg generation.Config) ([]int, error) {
@@ -86,7 +86,7 @@ func (m *QuantQwen35) generateMTP(ctx *backend.Context, prompt []int, maxNew int
 		last = x[len(x)-dim:]
 		start = end
 	}
-	logits, err := m.projectLogits(ctx, st, last)
+	logits, err := m.projectLogits(ctx, st, last, &st.work.logits)
 	if err != nil {
 		return nil, err
 	}
@@ -110,7 +110,7 @@ func (m *QuantQwen35) generateMTP(ctx *backend.Context, prompt []int, maxNew int
 		if err := m.forwardRows(ctx, st, x, false, checkpoint); err != nil {
 			return nil, err
 		}
-		logits, err := m.projectLogits(ctx, st, x)
+		logits, err := m.projectLogits(ctx, st, x, &st.work.logits)
 		if err != nil {
 			return nil, err
 		}
