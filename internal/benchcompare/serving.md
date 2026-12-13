@@ -27,7 +27,7 @@ disable reasoning in the chat template. The example binds vllm-metal’s local
 Gloo process group to `lo0` so startup does not depend on resolving the Mac’s
 hostname.
 
-Build the current GoAI server with `go build -o goai-serve ./cmd/goai-serve`.
+Build the current GoAI server with `go build -o llama.go ./cmd/llama.go`.
 Use the current llama-server release and a vllm-metal environment with its
 compatible vLLM release. Install `transformers` and `jinja2` in the benchmark Python
 environment and give the harness the local tokenizer directory from the MLX
@@ -40,7 +40,7 @@ python internal/benchcompare/serve_compare.py \
   --workloads short agent long mixed structured \
   --concurrency 1 2 4 8 16 64 \
   --rate 2 --requests 64 --repeats 3 --seed 1867 \
-  --output /tmp/goai-serve-results.json
+  --output /tmp/llama.go-results.json
 ```
 
 The workloads include a 128-token chat with a 256-token output budget, a
