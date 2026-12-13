@@ -67,6 +67,8 @@ type server struct {
 	stats          serverMetrics
 	vocabOnce      sync.Once
 	jsonVocabulary []string
+	jsonGuide      *nlp.GrammarGuide
+	jsonGuideErr   error
 }
 
 // New returns a handler for models, chat, completions, health and metrics.

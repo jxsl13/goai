@@ -155,11 +155,12 @@ func (s *server) jsonSampler(inner nlp.TokenSampler, schema *schemaSpec) (nlp.To
 			}
 			s.jsonVocabulary[id] = text
 		}
+		s.jsonGuide, s.jsonGuideErr = nlp.NewJSONObjectGuide(s.jsonVocabulary)
 	})
 	var guide *nlp.GrammarGuide
 	var err error
 	if schema == nil {
-		guide, err = nlp.NewJSONObjectGuide(s.jsonVocabulary)
+		guide, err = s.jsonGuide, s.jsonGuideErr
 	} else {
 		grammar, compileErr := nlp.JSONSchemaToGrammar(schema.Schema)
 		if compileErr != nil {

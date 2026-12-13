@@ -2,10 +2,10 @@ package nlp
 
 import (
 	"fmt"
-	"math"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 // GrammarGuide implements grammar-constrained decoding at CONTEXT-FREE level (§T575, the
@@ -25,10 +25,9 @@ import (
 //
 // The automaton state is a SET of parse stacks (the standard nondeterministic PDA
 // construction, as in llama.cpp's llama_grammar): each stack records where in which rule
-// alternates parsing stands. States are interned to small integer ids and per-token
-// transitions are memoized. During a cold vocabulary scan, tokens also reuse each
-// automaton state's rune transitions, so shared prefixes expand the parse stacks
-// once. Later visits to that state can reuse the resulting token mask.
+// alternates parsing stands. States are interned to small integer ids. Tokens
+// reuse rune transitions while building the state's vocabulary mask, so shared
+// prefixes expand parse stacks once. Later visits reuse the compact mask.
 //
 // Supported GBNF subset: `name ::= ...` rules with alternation `|`, sequencing, grouping
 // `( ... )`, repetition `* + ?`, string literals `"..."` (escapes \" \\ \n \r \t \xHH
@@ -42,6 +41,7 @@ type GrammarGuide struct {
 	vocab    []string  // token id → its character string
 	states   []*gramState
 	intern   map[string]int
+	masks    *grammarMasks
 }
 
 // gElem is one grammar element in an alternate's sequence: a character class
@@ -73,12 +73,13 @@ type gStack []gPos
 
 // gramState is one interned automaton state: the set of resting parse stacks (each empty
 // or with a character class on top), whether any stack is empty (accepting), and the
-// lazily-filled per-token transition memo.
+// lazily-built vocabulary mask and rune transitions.
 type gramState struct {
 	stacks   []gStack
 	accept   bool
-	tokNext  []int        // token id → next state id, or -1; nil until first use
+	mask     []uint32
 	runeNext map[rune]int // also memoizes rejected runes
+	key      string
 }
 
 // NewJSONObjectGuide builds a grammar for one JSON object. The object can
@@ -93,8 +94,9 @@ func NewJSONObjectGuide(vocab []string) (*GrammarGuide, error) {
 // character string). The grammar must define a rule named "root"; the guide enforces that
 // the ENTIRE generated string derives from it. Returns an error for syntax errors,
 // references to undefined rules, and left-recursive grammars.
+// Keep vocab unchanged for the life of the guide.
 func NewGrammarGuide(grammar string, vocab []string) (*GrammarGuide, error) {
-	g := &GrammarGuide{vocab: vocab, intern: map[string]int{}}
+	g := &GrammarGuide{vocab: vocab, intern: map[string]int{}, masks: &grammarMasks{}}
 	root, err := g.parseGBNF(grammar)
 	if err != nil {
 		return nil, fmt.Errorf("nlp: GrammarGuide: %w", err)
@@ -149,31 +151,64 @@ func (g *GrammarGuide) Allowed(state, token int) bool {
 }
 
 // Advance consumes the token's characters from state and returns the resulting state id,
-// or -1 if the token is invalid (kills every parse stack). Results are memoized per
-// (state, token).
+// or -1 if the token is invalid (kills every parse stack).
 func (g *GrammarGuide) Advance(state, token int) int {
 	if state < 0 || state >= len(g.states) || token < 0 || token >= len(g.vocab) {
 		return -1
 	}
-	s := g.states[state]
-	if s.tokNext == nil {
-		s.tokNext = make([]int, len(g.vocab))
-		for i := range s.tokNext {
-			s.tokNext[i] = -2 // not yet computed
-		}
-	}
-	if s.tokNext[token] != -2 {
-		return s.tokNext[token]
-	}
-	next := state
-	for _, r := range g.vocab[token] {
-		next = g.advanceRune(next, r)
-		if next < 0 {
+	return g.advanceToken(state, g.vocab[token])
+}
+
+func (g *GrammarGuide) advanceToken(state int, token string) int {
+	for _, r := range token {
+		state = g.advanceRune(state, r)
+		if state < 0 {
 			break
 		}
 	}
-	s.tokNext[token] = next
-	return next
+	return state
+}
+
+func (g *GrammarGuide) allowedMask(state int) []uint32 {
+	if state < 0 || state >= len(g.states) {
+		return nil
+	}
+	s := g.states[state]
+	if s.mask == nil {
+		s.mask = g.masks.get(s.key)
+		if s.mask == nil {
+			s.mask = buildGuideMask(state, g.vocab, g.advanceToken)
+			g.masks.put(s.key, s.mask)
+		}
+	}
+	return s.mask
+}
+
+// Each sampler owns its state graph. The cache shares immutable token masks
+// for equivalent parse stacks and bounds the retained key and mask bytes.
+type grammarMasks struct {
+	mu      sync.Mutex
+	entries map[string][]uint32
+	bytes   int
+}
+
+func (m *grammarMasks) get(key string) []uint32 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.entries[key]
+}
+
+func (m *grammarMasks) put(key string, mask []uint32) {
+	const capacity = 4 << 20
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if size := len(mask)*4 + len(key); size <= capacity-m.bytes && m.entries[key] == nil {
+		if m.entries == nil {
+			m.entries = make(map[string][]uint32)
+		}
+		m.entries[key] = mask
+		m.bytes += size
+	}
 }
 
 func (g *GrammarGuide) advanceRune(state int, r rune) int {
@@ -197,19 +232,7 @@ func (g *GrammarGuide) tokenCount() int { return len(g.vocab) }
 // eosID, if in range, is force-allowed exactly when the state is accepting (and masked out
 // otherwise). A dead state masks everything. logits must be vocab-sized.
 func (g *GrammarGuide) MaskLogits(state int, logits []float64, eosID int) (eosAllowed bool) {
-	acc := g.Accepting(state)
-	for t := range logits {
-		if t == eosID {
-			continue
-		}
-		if !g.Allowed(state, t) {
-			logits[t] = math.Inf(-1)
-		}
-	}
-	if eosID >= 0 && eosID < len(logits) && !acc {
-		logits[eosID] = math.Inf(-1)
-	}
-	return acc
+	return maskGuideLogits(g.allowedMask(state), logits, len(g.vocab), eosID, g.Accepting(state))
 }
 
 // Sampler wraps inner into a TokenSampler that enforces the grammar during generation,
@@ -217,12 +240,18 @@ func (g *GrammarGuide) MaskLogits(state int, logits []float64, eosID int) (eosAl
 // the current automaton state, lets inner pick, and advances by the picked token. eosID
 // (−1 for none) is only ever allowed in accepting states. The wrapper is stateful: use a
 // fresh Sampler per generated sequence.
+// Samplers created from the same guide have independent parser state and share
+// read-only token masks. They can run concurrently with separate inner samplers.
 //
 // As with RegexGuide.Sampler, pass [WithEOS] to Generate to have eosID end the loop
 // (the sampler implements [StopTokener]); without it the loop runs the full maxNew
 // and EOSEmitted ([EOSReporter]) reports the post-EOS filler tail (§B76).
 func (g *GrammarGuide) Sampler(inner TokenSampler, eosID int) TokenSampler {
-	return &guidedSampler{g: g, inner: inner, eos: eosID, state: g.Start()}
+	session := &GrammarGuide{
+		alts: g.alts, ruleAlts: g.ruleAlts, vocab: g.vocab,
+		intern: make(map[string]int), masks: g.masks,
+	}
+	return &guidedSampler{g: session, inner: inner, eos: eosID, state: session.Start()}
 }
 
 // consume advances every resting stack by one rune and returns the new resting stack set
@@ -317,7 +346,7 @@ func (g *GrammarGuide) internStacks(stacks []gStack) int {
 		return id
 	}
 	id := len(g.states)
-	g.states = append(g.states, &gramState{stacks: sorted, accept: accept})
+	g.states = append(g.states, &gramState{stacks: sorted, accept: accept, key: key})
 	g.intern[key] = id
 	return id
 }

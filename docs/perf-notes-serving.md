@@ -141,3 +141,18 @@ The M2 Pro HTTP comparison used Go 1.27.5, Qwen3.5-9B at 4-bit, GoAI baseline `8
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | 1 | 8.5 | 22.4 | 23.5 | 21.1 | 930.7 | 55.4 |
 | 4 | 9.5 | 31.9 | 34.0 | 32.5 | 1750.6 | 220.8 |
+
+### Shared grammar masks under concurrent load
+
+Grammar samplers retain their own parser state and share immutable vocabulary masks for equivalent parse stacks. The server compiles the JSON object grammar once per model. The cache retains up to 4 MiB of mask and key data per grammar. Regex guides also use compact vocabulary masks with memoized rune transitions.
+
+A 64-sampler mask probe replayed the same 34 JSON tokens with the Qwen3.5-9B vocabulary. The full masks matched the baseline. Total mask preparation fell from 11.96 seconds and 7.53 GB of cumulative allocations to 0.18 seconds and 0.10 GB. In a separate four-sampler regex probe, preparing the same token masks fell from 1.48 to 0.15 seconds.
+
+The M2 Pro HTTP comparison used Go 1.27.5, GoAI baseline `dfb0f2341`, llama.cpp b13171 and vLLM-Metal 0.35.0.dev20261213132822. GoAI and llama.cpp used the same Qwen3.5-9B Q4_K_M GGUF. vLLM-Metal used the MLX 4-bit checkpoint of that model. Every engine and cap received the same 64-request Poisson burst at 32 arrivals per second, seed 1867, with a 1,024-token context per sequence. All 512 responses parsed as JSON objects with both requested keys. Each cell reports one run.
+
+| Cap | GoAI before tok/s | GoAI with shared masks tok/s | llama.cpp tok/s | vLLM-Metal tok/s | GoAI before p99 ITL ms | GoAI with shared masks p99 ITL ms | llama.cpp p99 ITL ms | vLLM-Metal p99 ITL ms |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 16 | 43.3 | 49.5 | 53.2 | 53.2 | 317.7 | 240.7 | 686.0 | 2166.5 |
+| 64 | 50.4 | 59.2 | 59.5 | 52.6 | 1583.4 | 509.5 | 6941.6 | 2719.6 |
+
+Reproduce with the Qwen3.5-9B serving manifest and `serve_compare.py --workloads structured --concurrency 16 64 --requests 64 --rate 32 --context 1024 --repeats 1 --seed 1867`.
