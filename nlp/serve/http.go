@@ -41,6 +41,8 @@ type EmbeddingEngine interface {
 type Tokenizer interface {
 	Encode(string) []int
 	EncodeSpecial(string) []int
+	// ContainsSpecialToken reports marker text recognized by EncodeSpecial.
+	ContainsSpecialToken(string) bool
 	Decode([]int) string
 }
 
@@ -73,13 +75,14 @@ type Config struct {
 }
 
 type server struct {
-	cfg            Config
-	created        int64
-	stats          serverMetrics
-	vocabOnce      sync.Once
-	jsonVocabulary []string
-	jsonGuide      *nlp.GrammarGuide
-	jsonGuideErr   error
+	cfg             Config
+	created         int64
+	templateMarkers []string
+	stats           serverMetrics
+	vocabOnce       sync.Once
+	jsonVocabulary  []string
+	jsonGuide       *nlp.GrammarGuide
+	jsonGuideErr    error
 }
 
 // New returns a handler for models, chat, completions, health and metrics.
@@ -113,6 +116,9 @@ func New(cfg Config) (http.Handler, error) {
 		}
 	}
 	s := &server{cfg: cfg, created: time.Now().Unix()}
+	if cfg.Template != nil {
+		s.templateMarkers = cfg.Template.SpecialTokens()
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", s.health)
 	mux.HandleFunc("GET /metrics", s.metrics)

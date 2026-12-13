@@ -257,7 +257,7 @@ func (s *server) chatPrompt(req completionRequest) ([]int, []json.RawMessage, er
 		return nil, nil, fmt.Errorf("tool_choice supports only auto and none")
 	}
 	family := tpl.Family()
-	qwenTools := family == "qwen35" || family == "qwen38"
+	qwenTools := family == "qwen3" || family == "qwen35" || family == "qwen38"
 	if len(req.Tools) != 0 && !qwenTools {
 		return nil, nil, fmt.Errorf("tools are unsupported by the %s template", family)
 	}
@@ -270,12 +270,13 @@ func (s *server) chatPrompt(req completionRequest) ([]int, []json.RawMessage, er
 			return nil, nil, fmt.Errorf("invalid or unsupported function declaration %q", f.Name)
 		}
 		declared[f.Name] = true
+		if s.containsReservedMarker(f.Name) || s.containsReservedMarker(f.Description) ||
+			jsonContainsMarker(f.Parameters, s.containsReservedMarker) {
+			return nil, nil, fmt.Errorf("tool declaration contains a reserved template marker")
+		}
 		raw, err := json.Marshal(tool)
 		if err != nil {
 			return nil, nil, err
-		}
-		if containsMarker(string(raw), tpl.SpecialTokens()) {
-			return nil, nil, fmt.Errorf("tool declaration contains a reserved template marker")
 		}
 		tools = append(tools, raw)
 	}
@@ -287,7 +288,7 @@ func (s *server) chatPrompt(req completionRequest) ([]int, []json.RawMessage, er
 		if err != nil {
 			return nil, nil, fmt.Errorf("message %d content: %w", i, err)
 		}
-		if containsMarker(content, tpl.SpecialTokens()) {
+		if s.containsReservedMarker(content) {
 			return nil, nil, fmt.Errorf("message %d contains a reserved template marker", i)
 		}
 		if len(pending) > 0 && m.Role != "tool" {
@@ -311,8 +312,11 @@ func (s *server) chatPrompt(req completionRequest) ([]int, []json.RawMessage, er
 		for _, call := range m.ToolCalls {
 			a := json.RawMessage(call.Function.Arguments)
 			if !qwenTools || call.Type != "function" || call.ID == "" || pending[call.ID] ||
-				!validToolName(call.Function.Name) || !jsonObject(a) || containsMarker(string(a), tpl.SpecialTokens()) {
+				!validToolName(call.Function.Name) || !jsonObject(a) {
 				return nil, nil, fmt.Errorf("message %d contains an invalid tool call", i)
+			}
+			if s.containsReservedMarker(call.Function.Name) || jsonContainsMarker(a, s.containsReservedMarker) {
+				return nil, nil, fmt.Errorf("message %d tool call contains a reserved template marker", i)
 			}
 			pending[call.ID] = true
 			order = append(order, call.ID)
@@ -379,11 +383,28 @@ func validToolName(name string) bool {
 	return true
 }
 
-func containsMarker(text string, markers []string) bool {
-	for _, marker := range markers {
+func (s *server) containsReservedMarker(text string) bool {
+	if s.cfg.Tokenizer.ContainsSpecialToken(text) {
+		return true
+	}
+	for _, marker := range s.templateMarkers {
 		if strings.Contains(text, marker) {
 			return true
 		}
 	}
 	return false
+}
+
+func jsonContainsMarker(raw []byte, contains func(string) bool) bool {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	for {
+		value, err := decoder.Token()
+		if err != nil {
+			return err != io.EOF
+		}
+		if text, ok := value.(string); ok && contains(text) {
+			return true
+		}
+	}
 }

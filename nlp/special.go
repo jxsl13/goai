@@ -2,6 +2,7 @@ package nlp
 
 import (
 	"sort"
+	"strings"
 )
 
 // Special / added-token parsing for every tokenizer in this package (§B60).
@@ -150,6 +151,27 @@ func (s *specialSet) textForID(id int) (string, bool) {
 	return t, ok
 }
 
+func (s *specialSet) matchPrefix(text string) string {
+	for _, marker := range s.byFirst[text[0]] {
+		if strings.HasPrefix(text, marker) {
+			return marker
+		}
+	}
+	return ""
+}
+
+func (s *specialSet) contains(text string) bool {
+	if len(s.byFirst) == 0 {
+		return false
+	}
+	for i := 0; i < len(text); i++ {
+		if s.matchPrefix(text[i:]) != "" {
+			return true
+		}
+	}
+	return false
+}
+
 // split cuts text into alternating literal and special fragments by leftmost-longest
 // match. Scanning byte-wise is safe: a marker's first byte is either ASCII (< 0x80) or a
 // UTF-8 lead byte (>= 0xC0), so no match can begin on a continuation byte.
@@ -157,14 +179,7 @@ func (s *specialSet) split(text string) []specialFrag {
 	var out []specialFrag
 	last := 0
 	for i := 0; i < len(text); {
-		matched := ""
-		//perfscan:ignore PS3003 encode-time map[byte] read; tokenizer, not model compute
-		for _, c := range s.byFirst[text[i]] {
-			if len(c) <= len(text)-i && text[i:i+len(c)] == c {
-				matched = c
-				break // buckets are longest-first
-			}
-		}
+		matched := s.matchPrefix(text[i:])
 		if matched == "" {
 			i++
 			continue
@@ -305,6 +320,12 @@ func (t *Tokenizer) EncodeSpecial(text string) []int {
 	return encodeSpecial(&t.specials, text, t.Encode)
 }
 
+// ContainsSpecialToken reports whether text contains a marker that this
+// tokenizer recognizes during EncodeSpecial.
+func (t *Tokenizer) ContainsSpecialToken(text string) bool {
+	return t.specials.contains(text)
+}
+
 // AddSpecialTokens registers marker text → id pairs that [BPETokenizer.EncodeSpecial]
 // will match as single tokens. [BPEFromGGUF] and [BPEFromJSON] populate this from file
 // metadata already; use it for vocabularies built by hand with [NewBPE].
@@ -349,6 +370,12 @@ func (t *BPETokenizer) EncodeSpecial(text string) []int {
 	return encodeSpecial(&t.specials, text, t.Encode)
 }
 
+// ContainsSpecialToken reports whether text contains a marker that this
+// tokenizer recognizes during EncodeSpecial.
+func (t *BPETokenizer) ContainsSpecialToken(text string) bool {
+	return t.specials.contains(text)
+}
+
 // AddSpecialTokens registers marker text → id pairs that [SPM.EncodeSpecial] will match
 // as single tokens. [SPMFromGGUF] populates this from tokenizer.ggml.token_type already;
 // use it for vocabularies built by hand with [NewSPM].
@@ -378,6 +405,12 @@ func (s *SPM) lookupSpecialID(text string) (int, bool) {
 // encode message bodies with Encode.
 func (s *SPM) EncodeSpecial(text string) []int {
 	return encodeSpecial(&s.specials, text, s.Encode)
+}
+
+// ContainsSpecialToken reports whether text contains a marker that this
+// tokenizer recognizes during EncodeSpecial.
+func (s *SPM) ContainsSpecialToken(text string) bool {
+	return s.specials.contains(text)
 }
 
 // AddSpecialTokens registers marker text → id pairs that [Unigram.EncodeSpecial] will
@@ -411,6 +444,12 @@ func (u *Unigram) EncodeSpecial(text string) []int {
 	return encodeSpecial(&u.specials, text, u.Encode)
 }
 
+// ContainsSpecialToken reports whether text contains a marker that this
+// tokenizer recognizes during EncodeSpecial.
+func (u *Unigram) ContainsSpecialToken(text string) bool {
+	return u.specials.contains(text)
+}
+
 // AddSpecialTokens registers marker text → id pairs that [WordPiece.EncodeSpecial] will
 // match as single tokens — for BERT-family vocabularies these are [CLS], [SEP], [MASK]
 // and friends. [WordPieceFromJSON] populates this from added_tokens already; use it for
@@ -440,4 +479,10 @@ func (w *WordPiece) lookupSpecialID(text string) (int, bool) {
 // encode message bodies with Encode.
 func (w *WordPiece) EncodeSpecial(text string) []int {
 	return encodeSpecial(&w.specials, text, w.Encode)
+}
+
+// ContainsSpecialToken reports whether text contains a marker that this
+// tokenizer recognizes during EncodeSpecial.
+func (w *WordPiece) ContainsSpecialToken(text string) bool {
+	return w.specials.contains(text)
 }
