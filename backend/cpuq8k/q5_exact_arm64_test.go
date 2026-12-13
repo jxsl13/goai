@@ -98,7 +98,7 @@ func TestResidentQ5MatchesExactProjection(t *testing.T) {
 		t.Fatal("Q5_K packing did not retain the exact GGUF bytes")
 	}
 
-	x := tensor.New(tensor.F32, tensor.Shape{3, k})
+	x := tensor.New(tensor.F32, tensor.Shape{7, k})
 	for i := range x.Storage().F32() {
 		x.Storage().F32()[i] = float32(math.Sin(float64(i)*.041)) * .05
 	}
@@ -108,7 +108,7 @@ func TestResidentQ5MatchesExactProjection(t *testing.T) {
 	}
 	reusable := tensor.New(tensor.F32, tensor.Shape{1, n})
 	sameBits := func(a, b float32) bool { return math.Float32bits(a) == math.Float32bits(b) }
-	for i := range 3 {
+	for i := range x.Shape()[0] {
 		row, err := x.Slice(0, i, i+1)
 		if err != nil {
 			t.Fatal(err)
