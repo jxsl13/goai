@@ -187,6 +187,8 @@ func Dequantize(data []byte, qt QuantType, n int) (*tensor.Tensor, error) {
 		return dequantIQ1_M(tensor.Shape{n}, data)
 	case MXFP4:
 		return dequantMXFP4(tensor.Shape{n}, data)
+	case NVFP4:
+		return dequantNVFP4(tensor.Shape{n}, data)
 	default:
 		return nil, fmt.Errorf("gguf: Dequantize unsupported quant type %d", qt)
 	}

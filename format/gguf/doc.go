@@ -11,7 +11,7 @@
 // metadata map, and every tensor.
 //
 // Weights are usually quantized. On read, F16 is widened and supported block-quantized
-// types including Q8_0, Q4_0, affine Q4_1, K-quants, i-quants, and MXFP4 are dequantized to F32, so [File.Tensors] always hands back
+// types including Q8_0, Q4_0, affine Q4_1, K-quants, i-quants, MXFP4 and NVFP4 are dequantized to F32, so [File.Tensors] always hands back
 // ready-to-compute F32 tensors — verified block-for-block against the ggml
 // reference (§V1, §R19/§R21). For inference that must stay compressed, [QMatMul]
 // multiplies by a quantized weight while dequantizing ONE ROW at a time, so a

@@ -168,6 +168,8 @@ func quantRowDecoder(qt QuantType) func([]float32, []byte) {
 		return dequantIQ1_MInto
 	case MXFP4:
 		return dequantMXFP4Into
+	case NVFP4:
+		return dequantNVFP4Into
 	default:
 		return nil
 	}
