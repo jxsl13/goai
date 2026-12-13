@@ -1,0 +1,64 @@
+#version 450
+
+layout(local_size_x = 64) in;
+layout(std430, binding = 0) readonly buffer BufX { float x[]; };
+layout(std430, binding = 1) readonly buffer BufW { uint w[]; };
+layout(std430, binding = 2) writeonly buffer BufO { float o[]; };
+layout(push_constant) uniform PC { int M; int K; int N; } p;
+
+const float codes[16] = float[16](0, 1, 2, 3, 4, 6, 8, 12, 0, -1, -2, -3, -4, -6, -8, -12);
+
+float halfScale(uint code) {
+    uint exponent = (code >> 3) & 15u;
+    uint mantissa = code & 7u;
+    uint significand = exponent == 0 ? 2u * mantissa : 8u + mantissa;
+    return code == 127u ? 0.0 : float(significand) * uintBitsToFloat((116u + exponent) << 23);
+}
+
+vec2 groupPair(uint row, uint inputOffset, uint lane, uint scales) {
+    uint packed = (w[row + 1 + (lane >> 2)] >> (8u * (lane & 3u))) & 255u;
+    uint group = lane >> 3;
+    float scale = halfScale((scales >> (8u * group)) & 255u);
+    uint first = inputOffset + 16 * group + (lane & 7u);
+    return vec2(x[first], x[first + 8]) * (vec2(codes[packed & 15u], codes[packed >> 4]) * scale);
+}
+
+#ifdef NVFP4_COOPERATIVE
+shared float partial[64];
+#endif
+
+void main() {
+#ifdef NVFP4_COOPERATIVE
+    uint id = gl_WorkGroupID.x;
+    uint lane = gl_LocalInvocationID.x;
+#else
+    uint id = gl_GlobalInvocationID.x;
+    if (id >= uint(p.M) * uint(p.N)) return;
+#endif
+    uint n = uint(p.N), k = uint(p.K), blocks = k / 64;
+    uint start = (id % n) * blocks * 9;
+    uint inputOffset = (id / n) * k;
+    vec2 acc = vec2(0);
+#ifdef NVFP4_COOPERATIVE
+    // Two 32-lane slices process alternating packed blocks.
+    for (uint b = lane >> 5; b < blocks; b += 2) {
+        uint row = start + b * 9;
+        acc += groupPair(row, inputOffset + b * 64, lane & 31u, w[row]);
+    }
+    partial[lane] = acc.x + acc.y;
+    barrier();
+    for (uint stride = 32; stride != 0; stride >>= 1) {
+        if (lane < stride) partial[lane] += partial[lane + stride];
+        barrier();
+    }
+    if (lane == 0) o[id] = partial[0];
+#else
+    for (uint b = 0; b < blocks; b++) {
+        uint row = start + b * 9;
+        uint scales = w[row];
+        for (uint lane = 0; lane < 32; lane++)
+            acc += groupPair(row, inputOffset + b * 64, lane, scales);
+    }
+    o[id] = acc.x + acc.y;
+#endif
+}

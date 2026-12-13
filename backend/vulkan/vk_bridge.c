@@ -1422,7 +1422,7 @@ typedef struct { int32_t M, K, N; } QMatPC;
 
 // vk_qmatmul_bytes is the shared byte-buffer quantized-matmul dispatch: X (f32) · dequant(W
 // bytes)ᵀ → O (f32), with the in-kernel dequant living entirely in the SPIR-V module `spv`.
-static int vk_qmatmul_bytes(const uint32_t* spv, int spvLen,
+int vk_qmatmul_bytes(const uint32_t* spv, int spvLen,
                             const float* X, const unsigned char* W, float* O,
                             int M, int K, int N, int wBytes) {
     VkDeviceSize lens[3] = {
@@ -2168,7 +2168,7 @@ void vk_recorder_free(void* rec) { (void)rec; /* global recorder state; reset on
 // (from vk_qweight_upload); only X is uploaded. `spv` selects the per-quant-type shader.
 int vk_qmatmul_resident(const uint32_t* spv, int spvLen,
                         const float* X, void* wHandle, float* O,
-                        int M, int K, int N, int wBytes) {
+                        int M, int K, int N, int wBytes, int cooperative) {
     if (!wHandle) return -2;
     ResidentBuf* r = (ResidentBuf*)wHandle;
     VkDeviceSize lens[3] = {
@@ -2180,8 +2180,9 @@ int vk_qmatmul_resident(const uint32_t* spv, int spvLen,
     int up[3] = {1, 0, 0}, down[3] = {0, 0, 1};
     VkBuffer preBuf[3] = { VK_NULL_HANDLE, r->buf, VK_NULL_HANDLE };
     QMatPC pc = { M, K, N };
+    uint32_t outputs = (uint32_t)M * N;
     return vk_dispatch_pre(spv, spvLen, 3, lens, data, up, down, &pc, sizeof(pc),
-                           ((uint32_t)(M * N) + 63u) / 64u, 1u, 1u, preBuf);
+                           cooperative ? outputs : (outputs + 63u) / 64u, 1u, 1u, preBuf);
 }
 
 // push-constant block shared by the conv2d im2col/colout kernels (must match
