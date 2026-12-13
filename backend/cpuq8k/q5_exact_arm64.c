@@ -1,5 +1,6 @@
 //go:build cgo && (darwin || linux)
 
+#include "kernels.h"
 #include <arm_neon.h>
 #include <stdint.h>
 #include <string.h>
@@ -106,4 +107,114 @@ void q5_exact_matmat(const float *x, const uint8_t *weights, float *out,
     if (row < rows)
       q5_exact_row(x + row*k, NULL, weights, out + (size_t)row*stride + col, NULL, blocks, 0);
   }
+}
+
+// Retain the wire header so callers can reconstruct the exact GGUF bytes
+// for inputs outside the native row paths.
+typedef struct {
+  uint8_t header[16];
+  float affine[16];
+  uint8_t codes[256];
+} q5_exact_block;
+
+_Static_assert(sizeof(q5_exact_block) == 336, "unexpected Q5_K packed block stride");
+
+void q5_exact_pack(const uint8_t *raw, uint8_t *packed, size_t blocks) {
+  q5_exact_block *out = (q5_exact_block *)packed;
+  for (size_t block = 0; block < blocks; ++block, raw += 176) {
+    q5_exact_block *b = out + block;
+    memcpy(b->header, raw, sizeof b->header);
+    uint32_t scales;
+    memcpy(&scales, raw, sizeof scales);
+    float32x4_t d = vcvt_f32_f16(vreinterpret_f16_u32(vcreate_u32(scales)));
+    for (int band = 0; band < 8; ++band) {
+      q5_scale(raw + 4, band, vgetq_lane_f32(d, 0), vgetq_lane_f32(d, 1),
+               &b->affine[2*band], &b->affine[2*band+1]);
+      for (int i = 0; i < 32; ++i) {
+        uint8_t low = (raw[48+band/2*32+i] >> (4*(band%2))) & 15;
+        uint8_t high = (raw[16+i] >> band) & 1;
+        b->codes[band*32+i] = low | (high << 4);
+      }
+    }
+  }
+}
+
+void q5_exact_unpack(const uint8_t *packed, uint8_t *raw, size_t blocks) {
+  const q5_exact_block *src = (const q5_exact_block *)packed;
+  for (size_t block = 0; block < blocks; ++block, raw += 176) {
+    const q5_exact_block *b = src + block;
+    memcpy(raw, b->header, sizeof b->header);
+    for (int i = 0; i < 32; ++i) {
+      uint8_t high = 0;
+      for (int pair = 0; pair < 4; ++pair) {
+        uint8_t lowCode = b->codes[64*pair+i], highCode = b->codes[64*pair+32+i];
+        raw[48+32*pair+i] = (lowCode & 15) | ((highCode & 15) << 4);
+        high |= ((lowCode >> 4) & 1) << (2*pair);
+        high |= ((highCode >> 4) & 1) << (2*pair+1);
+      }
+      raw[16+i] = high;
+    }
+  }
+}
+
+static inline __attribute__((always_inline)) void q5_packed_row(const float *x, const float *other,
+    const q5_exact_block *w, float *out, float *paired_out, int blocks, int pair) {
+  double total = 0.0, paired_total = 0.0;
+  for (int block = 0; block < blocks; ++block) {
+    const q5_exact_block *b = w + block;
+    float32x4_t a[4] = {vdupq_n_f32(0), vdupq_n_f32(0), vdupq_n_f32(0), vdupq_n_f32(0)};
+    float32x4_t p[4] = {vdupq_n_f32(0), vdupq_n_f32(0), vdupq_n_f32(0), vdupq_n_f32(0)};
+#pragma clang loop unroll(full)
+    for (int band = 0; band < 8; ++band) {
+      const size_t start = (size_t)block*256 + 32*band;
+      const uint8_t *codes = b->codes + 32*band;
+      const float *left = x + start, *right = pair ? other + start : NULL;
+      float gain = b->affine[2*band], offset = b->affine[2*band+1];
+      q5_mac(a, p, vld1q_u8(codes), left, right, gain, offset, pair);
+      q5_mac(a, p, vld1q_u8(codes+16), left+16, pair ? right+16 : NULL, gain, offset, pair);
+    }
+    total += vaddvq_f32(vaddq_f32(vaddq_f32(a[0], a[1]), vaddq_f32(a[2], a[3])));
+    if (pair)
+      paired_total += vaddvq_f32(vaddq_f32(vaddq_f32(p[0], p[1]), vaddq_f32(p[2], p[3])));
+  }
+  *out = (float)total;
+  if (pair)
+    *paired_out = (float)paired_total;
+}
+
+void q5_packed_matvec(const float *x, const uint8_t *packed, float *out, int rows, int blocks) {
+  const q5_exact_block *w = (const q5_exact_block *)packed;
+  for (int row = 0; row < rows; ++row, w += blocks)
+    q5_packed_row(x, NULL, w, out+row, NULL, blocks, 0);
+}
+
+void q5_packed_matmat(const float *x, const uint8_t *packed, float *out, int rows, int cols, int blocks, int stride) {
+  const q5_exact_block *w = (const q5_exact_block *)packed;
+  const size_t k = (size_t)blocks*256;
+  for (int col = 0; col < cols; ++col, w += blocks) {
+    int row = 0;
+    for (; row+1 < rows; row += 2)
+      q5_packed_row(x+row*k, x+(row+1)*k, w,
+                   out+(size_t)row*stride+col, out+(size_t)(row+1)*stride+col, blocks, 1);
+    if (row < rows)
+      q5_packed_row(x+row*k, NULL, w, out+(size_t)row*stride+col, NULL, blocks, 0);
+  }
+}
+
+typedef struct {
+  const float *x;
+  const uint8_t *weights;
+  float *out;
+  int blocks;
+} exact_q5_job;
+
+static void q5_packed_rows(uintptr_t handle, int lo, int hi) {
+  const exact_q5_job *job = (const exact_q5_job *)handle;
+  q5_packed_matvec(job->x, job->weights + (size_t)lo*job->blocks*sizeof(q5_exact_block),
+                   job->out + lo, hi - lo, job->blocks);
+}
+
+int q5_packed_team(q8k_team *team, const float *x, const uint8_t *weights, float *out, int rows, int blocks, int width) {
+  exact_q5_job job = { x, weights, out, blocks };
+  return q8k_team_run_rows(team, q5_packed_rows, (uintptr_t)&job, rows, width);
 }
