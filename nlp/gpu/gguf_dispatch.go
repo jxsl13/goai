@@ -82,15 +82,15 @@ var metalGGUFDecoders = func() map[string]metalGGUFDecoder {
 
 // NewBatchedMetalFromGGUF selects a batched Metal decoder by architecture.
 // Keep raw open until the decoder has been closed.
-func NewBatchedMetalFromGGUF(raw *gguf.RawFileHandle, maxSequences, contextLimit int) (gpudecode.BatchedLlama, error) {
+func NewBatchedMetalFromGGUF(raw *gguf.RawFileHandle, maxSequences, contextLimit int, options ...MetalBatchOption) (gpudecode.BatchedLlama, error) {
 	load, err := ggufdispatch.Select(raw, "nlp/gpu(metal batched)", batchedMetalGGUFDecoders)
 	if err != nil {
 		return nil, err
 	}
-	return load(raw, maxSequences, contextLimit)
+	return load(raw, maxSequences, contextLimit, options...)
 }
 
-var batchedMetalGGUFDecoders = map[string]func(*gguf.RawFileHandle, int, int) (gpudecode.BatchedLlama, error){
+var batchedMetalGGUFDecoders = map[string]func(*gguf.RawFileHandle, int, int, ...MetalBatchOption) (gpudecode.BatchedLlama, error){
 	"llama":     NewBatchedQuantMetalFromGGUF,
 	"qwen35":    NewBatchedQuantMetalFromGGUF,
 	"qwen35moe": NewBatchedQuantMetalFromGGUF,

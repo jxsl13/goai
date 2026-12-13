@@ -34,6 +34,7 @@ type batchedMetalDecoder struct {
 	lookupCheckpoint            growBuffer
 	lookupAccepted              []int
 	mtp                         *metalBatchMTP
+	paged                       *metalPagedKV
 }
 
 const metalBatchTile = 512
@@ -51,22 +52,30 @@ func (b *batchedMetalDecoder) spreadsPrefill() bool {
 // invalidates the affected recurrent slots so they can be reserved again.
 // With at least 64 reserved slots, wide projections may retain F16 expansions
 // within the shared Metal weight-cache budget.
-func NewBatchedQuantMetalFromGGUF(raw *gguf.RawFileHandle, maxSequences, contextLimit int) (gpudecode.BatchedLlama, error) {
+func NewBatchedQuantMetalFromGGUF(raw *gguf.RawFileHandle, maxSequences, contextLimit int, options ...MetalBatchOption) (gpudecode.BatchedLlama, error) {
 	if maxSequences < 1 || maxSequences > 512 {
 		return nil, fmt.Errorf("nlp/gpu: Metal sequence capacity %d outside [1,512]", maxSequences)
 	}
 	if raw == nil || raw.RawFile == nil {
 		return nil, fmt.Errorf("nlp/gpu: nil Metal batch GGUF")
 	}
+	var config metalBatchConfig
+	for _, option := range options {
+		option(&config)
+	}
+	if config.pagedBytes < 0 {
+		return nil, fmt.Errorf("nlp/gpu: Metal KV pool budget must be nonnegative")
+	}
+
 	var d *Decoder
 	var err error
 	switch raw.Metadata["general.architecture"] {
 	case "qwen35", "qwen35moe":
 		d, err = newQuantQwen35MetalFromGGUF(raw, contextLimit, maxSequences, qwen35MetalConfig{
-			prefillRows: 1024, kvStorage: kvF16,
+			prefillRows: 1024, kvStorage: kvF16, pagedBytes: config.pagedBytes,
 		})
 	default:
-		d, err = newQuantMetalFromGGUF(raw, contextLimit, maxSequences)
+		d, err = newQuantMetalFromGGUF(raw, contextLimit, maxSequences, config.pagedBytes)
 	}
 	if err != nil {
 		return nil, err
@@ -80,6 +89,13 @@ func NewBatchedQuantMetalFromGGUF(raw *gguf.RawFileHandle, maxSequences, context
 		tokens: make([]int, maxSequences), states: make([]uint32, 2*maxSequences)}
 	if d.qwen35 != nil {
 		batch.deltaStates = make([]uint32, 2*maxSequences)
+	}
+	if config.pagedBytes > 0 {
+		batch.paged, err = newMetalPagedKV(d, maxSequences, config.pagedBytes)
+		if err != nil {
+			batch.Close()
+			return nil, err
+		}
 	}
 	return batch, nil
 }
@@ -102,6 +118,9 @@ func (s *metalBatchSequence) Release() {
 	defer d.mu.Unlock()
 	if d.slots[s.slot] == s {
 		d.slots[s.slot] = nil
+		if d.paged != nil && (d.prefixes == nil || len(d.prefixes[s.slot].live) != s.length) {
+			d.paged.trim(s.slot, 0)
+		}
 	}
 }
 
@@ -113,6 +132,9 @@ func (b *batchedMetalDecoder) NewSequence() gpudecode.BatchSequence {
 	}
 	for i, current := range b.slots {
 		if current == nil {
+			if b.paged != nil {
+				b.paged.trim(i, 0)
+			}
 			b.dropSlotPrefix(i)
 			seq := &metalBatchSequence{decoder: b, slot: i}
 			b.slots[i] = seq
@@ -146,6 +168,7 @@ func (b *batchedMetalDecoder) Close() {
 		}
 		b.model.Release()
 		b.model = nil
+		b.paged = nil
 		clear(b.slots)
 		clear(b.active)
 	}
@@ -238,10 +261,18 @@ func (b *batchedMetalDecoder) Prefill(active []gpudecode.BatchSequence, prompts 
 		}
 		oneRowPerSlot = oneRowPerSlot && len(prompt) == 1 && b.active[i].mtp == nil
 	}
+	if b.paged != nil {
+		for i, prompt := range prompts {
+			b.paged.ends[i] = b.active[i].length + len(prompt)
+		}
+		if err := b.reservePaged(len(prompts)); err != nil {
+			return nil, err
+		}
+	}
 	if oneRowPerSlot {
 		for i, seq := range b.active[:len(prompts)] {
 			b.tokens[i] = int(prompts[i][0])
-			b.states[2*i], b.states[2*i+1] = uint32(seq.slot*d.maxLen*d.kvDim), uint32(seq.length)
+			b.states[2*i], b.states[2*i+1] = b.cacheBase(seq), uint32(seq.length)
 		}
 		return b.decodePrepared(len(prompts))
 	}
@@ -264,7 +295,7 @@ func (b *batchedMetalDecoder) Prefill(active []gpudecode.BatchSequence, prompts 
 		tokens, states, selected = tokens[:0], states[:0], selected[:0]
 		for seq < len(prompts) && len(tokens) < tile {
 			s := b.active[seq]
-			base := uint32(s.slot * d.maxLen * d.kvDim)
+			base := b.cacheBase(s)
 			count := min(tile-len(tokens), len(prompts[seq])-offset)
 			for i, token := range prompts[seq][offset : offset+count] {
 				tokens = append(tokens, int(token))
@@ -330,7 +361,13 @@ func (b *batchedMetalDecoder) prepare(active []gpudecode.BatchSequence, tokens [
 			return fmt.Errorf("nlp/gpu: Metal batch row %d outside token or position limits", row)
 		}
 		b.tokens[row] = int(token)
-		b.states[2*row], b.states[2*row+1] = uint32(s.slot*d.maxLen*d.kvDim), uint32(s.length)
+		b.states[2*row], b.states[2*row+1] = b.cacheBase(s), uint32(s.length)
+	}
+	if b.paged != nil {
+		for i, seq := range b.active[:len(active)] {
+			b.paged.ends[i] = seq.length + 1
+		}
+		return b.reservePaged(len(active))
 	}
 	return nil
 }
@@ -350,6 +387,9 @@ func (b *batchedMetalDecoder) invalidateRecurrent(rows int) {
 	}
 	for _, seq := range b.active[:rows] {
 		b.dropSlotPrefix(seq.slot)
+		if b.paged != nil {
+			b.paged.trim(seq.slot, 0)
+		}
 		b.slots[seq.slot] = nil
 	}
 }
@@ -382,6 +422,12 @@ func (b *batchedMetalDecoder) forward(tokens []int, states []uint32, logits buff
 	if !ok {
 		return fmt.Errorf("nlp/gpu: Metal recorder lacks batched binary16 attention")
 	}
+	if b.paged != nil && b.paged.dirty {
+		if err := b.paged.table.UploadF32(b.paged.tableHost); err != nil {
+			return err
+		}
+		b.paged.dirty = false
+	}
 	if d.qwen35 != nil {
 		if err := b.recordQwen35Layers(r, attention, rows, states, spans, selected, logits == nil && capture == nil); err != nil {
 			return err
@@ -390,8 +436,8 @@ func (b *batchedMetalDecoder) forward(tokens []int, states []uint32, logits buff
 			rows, selected = len(selected), nil
 		}
 	} else {
-		for _, layer := range d.blocks {
-			if err := b.recordLayer(r, attention, layer, rows, states); err != nil {
+		for i, layer := range d.blocks {
+			if err := b.recordLayer(r, attention, i, layer, rows, states); err != nil {
 				return err
 			}
 		}
@@ -425,7 +471,7 @@ func (b *batchedMetalDecoder) forward(tokens []int, states []uint32, logits buff
 	return r.Finish()
 }
 
-func (b *batchedMetalDecoder) recordLayer(r recorder, attention metalBatchAttention, layer block, rows int, states []uint32) error {
+func (b *batchedMetalDecoder) recordLayer(r recorder, attention metalBatchAttention, index int, layer block, rows int, states []uint32) error {
 	d := b.model
 	if err := d.recordAttnNorm(r, layer, rows); err != nil {
 		return err
@@ -452,10 +498,20 @@ func (b *batchedMetalDecoder) recordLayer(r recorder, attention metalBatchAttent
 	if err := recordBarrier(r); err != nil {
 		return err
 	}
-	if err := attention.RecordBatchedAttentionF16KV(q, k, v, d.dinv.b, layer.kC, layer.vC, d.attn.b, states,
+	if b.paged != nil {
+		paged, ok := r.(metalPagedAttention)
+		if !ok {
+			return fmt.Errorf("nlp/gpu: Metal recorder lacks paged binary16 attention")
+		}
+		if err := paged.RecordPagedAttentionF16KV(q, k, v, d.dinv.b, d.attn.b, b.paged.table, b.paged.slabs[index], states,
+			d.h, d.kvH, d.dk, d.rotaryDim, qStride, kvStride, kOff, vOff, b.paged.stride, d.posDiv, d.scale, layer.ropeInterleaved); err != nil {
+			return err
+		}
+	} else if err := attention.RecordBatchedAttentionF16KV(q, k, v, d.dinv.b, layer.kC, layer.vC, d.attn.b, states,
 		d.h, d.kvH, d.dk, d.rotaryDim, qStride, kvStride, kOff, vOff, d.posDiv, d.scale, layer.ropeInterleaved); err != nil {
 		return err
 	}
+
 	if err := recordBarrier(r); err != nil {
 		return err
 	}

@@ -11887,6 +11887,97 @@ int mtl_recorder_dense_batch_attn(void *rec, void *q, void *k, void *v, void *in
     return 0;
 }
 
+int mtl_paged_f16kv_available(void) {
+    if (@available(macOS 13.0, *)) {
+        return ensure_init() == 0 && gDevice.argumentBuffersSupport == MTLArgumentBuffersTier2;
+    }
+    return 0;
+}
+
+static id<MTLComputePipelineState> paged_half_attention_pipeline(int dk) {
+    int config = compact_kv_config(dk);
+    if (config < 0 || !ensure_compact_kv_library()) return nil;
+    static dispatch_once_t init[4];
+    static id<MTLComputePipelineState> pipelines[4];
+    dispatch_once(&init[config], ^{
+        uint16_t width = dk;
+        bool byteCache = false;
+        MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
+        [values setConstantValue:&width type:MTLDataTypeUShort atIndex:0];
+        [values setConstantValue:&byteCache type:MTLDataTypeBool atIndex:1];
+        id<MTLFunction> fn = [compactKVLibrary newFunctionWithName:@"mha_paged_half_batch"
+                                                    constantValues:values error:NULL];
+        if (fn) pipelines[config] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    });
+    id<MTLComputePipelineState> pipe = pipelines[config];
+    return pipe.threadExecutionWidth == 32 ? pipe : nil;
+}
+
+int mtl_recorder_paged_batch_attn(void *rec, void *q, void *k, void *v, void *inv, void *out, void *table,
+    const uintptr_t *slabs, int slabCount, const uint32_t *states, int rows, int maxKeys, int heads, int kvHeads,
+    int dk, int rotaryDim, int qStride, int kvStride, int kOffset, int vOffset, int tableStride,
+    float posDiv, float scale, int interleaved, int barrierBefore) {
+    if (!mtl_paged_f16kv_available() || !ensure_compact_kv_library()) return -5;
+    id<MTLComputePipelineState> attention = paged_half_attention_pipeline(dk);
+    static dispatch_once_t init;
+    static id<MTLComputePipelineState> append;
+    dispatch_once(&init, ^{
+        id<MTLFunction> fn = [compactKVLibrary newFunctionWithName:@"rope_append_paged_half_batch"];
+        if (fn) append = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    });
+    if (!attention || append.maxTotalThreadsPerThreadgroup < 128) return -5;
+    id<MTLBuffer> addresses = [gDevice newBufferWithLength:2*(size_t)slabCount*sizeof(uint64_t) options:MTLResourceStorageModeShared];
+    if (!addresses) return -3;
+    uint64_t *address = addresses.contents;
+    if (@available(macOS 13.0, *)) {
+        for (int i = 0; i < slabCount*2; i++) address[i] = ((__bridge id<MTLBuffer>)((void *)slabs[i])).gpuAddress;
+    } else {
+        return -5;
+    }
+
+    if (barrierBefore) recorder_memory_barrier(rec);
+    const size_t stateBytes = 2 * (size_t)rows * sizeof(uint32_t);
+    struct { uint32_t qStride, kStride, vStride, kOffset, vOffset, heads, kvHeads, dk, rotaryDim; float posDiv; uint32_t interleaved; }
+        rotary = {qStride, kvStride, kvStride, kOffset, vOffset, heads, kvHeads, dk, rotaryDim, posDiv, interleaved};
+    uint32_t stride = tableStride;
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"mha.paged.f16.rope_append");
+    [enc setComputePipelineState:append];
+    for (int i = 0; i < slabCount*2; i++) [enc useResource:(__bridge id<MTLBuffer>)((void *)slabs[i]) usage:MTLResourceUsageWrite];
+    [enc setBuffer:(__bridge id<MTLBuffer>)q offset:0 atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)k offset:0 atIndex:1];
+    [enc setBuffer:(__bridge id<MTLBuffer>)v offset:0 atIndex:2];
+    [enc setBuffer:(__bridge id<MTLBuffer>)inv offset:0 atIndex:3];
+    [enc setBuffer:addresses offset:0 atIndex:4];
+    [enc setBuffer:(__bridge id<MTLBuffer>)table offset:0 atIndex:5];
+    [enc setBytes:&rotary length:sizeof(rotary) atIndex:6];
+    [enc setBytes:states length:stateBytes atIndex:7];
+    [enc setBytes:&stride length:sizeof(stride) atIndex:8];
+    [enc dispatchThreads:MTLSizeMake((size_t)(heads + kvHeads)*dk/2, rows, 1)
+        threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+    recorder_memory_barrier(rec);
+
+    size_t chunks = MIN((size_t)(dk == 128 ? 16 : 8), attention.maxTotalThreadsPerThreadgroup/32);
+    chunks = MIN(chunks, 1 + (size_t)(maxKeys-1)/gSplitKPerChunk);
+    struct CompactKVShape shape = {rows, maxKeys, heads, kvHeads, (uint32_t)chunks, 0, 0, scale};
+    uint32_t strides[2] = {qStride, tableStride};
+    enc = recorder_compute_encoder(rec, @"mha.paged.f16.attention");
+    [enc setComputePipelineState:attention];
+    for (int i = 0; i < slabCount*2; i++) [enc useResource:(__bridge id<MTLBuffer>)((void *)slabs[i]) usage:MTLResourceUsageRead];
+    [enc setBuffer:(__bridge id<MTLBuffer>)q offset:0 atIndex:0];
+    [enc setBuffer:addresses offset:0 atIndex:1];
+    [enc setBuffer:(__bridge id<MTLBuffer>)table offset:0 atIndex:2];
+    [enc setBuffer:(__bridge id<MTLBuffer>)out offset:0 atIndex:3];
+    [enc setBytes:&shape length:sizeof(shape) atIndex:4];
+    [enc setBytes:states length:stateBytes atIndex:5];
+    [enc setBytes:strides length:sizeof(strides) atIndex:6];
+    [enc setThreadgroupMemoryLength:chunks * (dk + 2) * sizeof(float) atIndex:0];
+    [enc dispatchThreadgroups:MTLSizeMake(heads, rows, 1)
+        threadsPerThreadgroup:MTLSizeMake(32*chunks, 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+    return 0;
+}
+
 int mtl_recorder_rope_interleaved_qk(void *rec, void *q, void *k, void *inv, int rows, int heads,
     int kvHeads, int dk, int position, int qElemOff, int kElemOff, float posDiv, int barrierBefore) {
     if (!ensure_compact_kv_library() || !interleavedRoPE) return -5;

@@ -248,6 +248,7 @@ type backendOps struct {
 	newZeroBuffer func(int) (buffer, error)
 	newKVBuffer   func(int) (buffer, error)
 	kvStorage     kvStorage
+	kvSlabTokens  int
 	newRecorder   func() (recorder, error)
 	// newDecodeRecorder optionally specializes only the single-token Step graph. Prefill and every
 	// other recorder consumer retain newRecorder; nil falls back to newRecorder.

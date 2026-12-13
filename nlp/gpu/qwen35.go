@@ -53,6 +53,7 @@ type qwen35MetalConfig struct {
 	prefillRows int
 	kvStorage   kvStorage
 	prefixSlots int
+	pagedBytes  int64
 }
 
 // WithQwen35PrefixCache enables reuse of matching prompt chunks already
@@ -195,7 +196,7 @@ func newQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, slots in
 	if memory, ok := dev.(backend.MemoryProber); ok {
 		budget, known = memory.AvailableMemory()
 	}
-	ctx, err := qwen35ContextLimit(raw, model.Config, contextLimit, slots, cfg.kvStorage, budget, known)
+	ctx, err := qwen35ContextLimit(raw, model.Config, contextLimit, slots, cfg.kvStorage, budget, known, cfg.pagedBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -240,6 +241,23 @@ func newQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, slots in
 	if err := setMetalKVStorage(&ops, dev, cfg.kvStorage); err != nil {
 		return nil, err
 	}
+	if cfg.pagedBytes > 0 {
+		paged, ok := dev.(interface{ PagedF16KVAvailable() bool })
+		if !ok || !paged.PagedF16KVAvailable() || cfg.kvStorage != kvF16 {
+			return nil, fmt.Errorf("nlp/gpu: paged Qwen KV requires Metal tier-2 binary16 buffers")
+		}
+		attention := 0
+		for _, layer := range model.Layers {
+			if layer.Attn != nil {
+				attention++
+			}
+		}
+		pageBytes := int64(metalKVPageTokens * model.Config.KVHeads * model.Config.HeadDim * 4 * attention)
+		if pageBytes == 0 || cfg.pagedBytes < pageBytes || cfg.pagedBytes/pageBytes > math.MaxUint32 {
+			return nil, fmt.Errorf("nlp/gpu: invalid Qwen3.5 KV pool budget %d bytes", cfg.pagedBytes)
+		}
+		ops.kvSlabTokens = int(min(cfg.pagedBytes/pageBytes, metalKVSlabPages)) * metalKVPageTokens
+	}
 	d, err := newQwen35Decoder(model, ctx, slots, ops)
 	if err != nil {
 		return nil, err
@@ -271,7 +289,7 @@ func newQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, slots in
 
 const qwen35DefaultContext = 8192
 
-func qwen35ContextLimit(raw *gguf.RawFileHandle, cfg nlp.Qwen35Config, limit, slots int, storage kvStorage, budget int64, known bool) (int, error) {
+func qwen35ContextLimit(raw *gguf.RawFileHandle, cfg nlp.Qwen35Config, limit, slots int, storage kvStorage, budget int64, known bool, pagedBytes int64) (int, error) {
 	declared := 0
 	arch, _ := raw.Metadata["general.architecture"].(string)
 	switch v := raw.Metadata[arch+".context_length"].(type) {
@@ -308,6 +326,13 @@ func qwen35ContextLimit(raw *gguf.RawFileHandle, cfg nlp.Qwen35Config, limit, sl
 				kvPerToken += 2 * int64(slots) * storage.bytesFor(int64(cfg.KVHeads)*int64(cfg.HeadDim))
 			}
 		}
+		if pagedBytes > 0 {
+			kvPerToken = 0
+			if pagedBytes > budget-fixed {
+				return 0, fmt.Errorf("nlp/gpu: Qwen3.5 KV pool %d exceeds remaining working-set budget %d", pagedBytes, budget-fixed)
+			}
+			fixed += pagedBytes
+		}
 		if budget < fixed {
 			maxContext = 0
 		} else if kvPerToken > 0 {
@@ -334,7 +359,7 @@ func newQwen35Decoder(m *nlp.QuantQwen35, ctx, slots int, ops backendOps) (*Deco
 	if ops.uploadQWeight == nil {
 		return nil, fmt.Errorf("nlp/gpu(%s): backend has no resident quantized upload", ops.name)
 	}
-	if ctx > math.MaxInt32/slots/c.KVHeads/c.HeadDim || c.ValueHeads > math.MaxInt32/slots/c.StateDim/c.StateDim {
+	if ctx > math.MaxInt32 || ops.kvSlabTokens == 0 && ctx > math.MaxInt32/slots/c.KVHeads/c.HeadDim || c.ValueHeads > math.MaxInt32/slots/c.StateDim/c.StateDim {
 		return nil, fmt.Errorf("nlp/gpu(%s): Qwen3.5 batch state exceeds buffer indexing", ops.name)
 	}
 	lc := nlp.LlamaConfig{
@@ -358,6 +383,10 @@ func newQwen35Decoder(m *nlp.QuantQwen35, ctx, slots int, ops backendOps) (*Deco
 
 	mk := d.mkBuf(&err)
 	mkCache := d.mkKVBuf(mk, &err)
+	kvTokens := ops.kvSlabTokens
+	if kvTokens == 0 {
+		kvTokens = d.maxLen * slots
+	}
 	zero := func(n int) buffer {
 		if ops.newZeroBuffer == nil {
 			return mk(make([]float32, n)).b
@@ -429,7 +458,7 @@ func newQwen35Decoder(m *nlp.QuantQwen35, ctx, slots int, ops backendOps) (*Deco
 		if a := layer.Attn; a != nil {
 			gb.wq, gb.wk, gb.wv, gb.wo = qlin(a.Wq), qlin(a.Wk), qlin(a.Wv), qlin(a.Wo)
 			gb.qN, gb.kN, gb.qNEps, gb.kNEps = mk(a.QNorm).b, mk(a.KNorm).b, c.Eps, c.Eps
-			gb.kC, gb.vC = mkCache(d.maxLen*d.kvDim*slots), mkCache(d.maxLen*d.kvDim*slots)
+			gb.kC, gb.vC = mkCache(kvTokens*d.kvDim), mkCache(kvTokens*d.kvDim)
 		} else {
 			dn := layer.DeltaNet
 			filters := make([]float32, len(dn.Conv))

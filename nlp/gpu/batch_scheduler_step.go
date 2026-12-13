@@ -1,6 +1,7 @@
 package gpu
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -89,6 +90,7 @@ type batchIteration struct {
 
 func (s *BatchScheduler) run() {
 	var running []*scheduledBatchRequest
+	pressureAt := 0
 	defer func() {
 		for _, r := range running {
 			r.finish(ErrBatchSchedulerClosed)
@@ -129,7 +131,10 @@ func (s *BatchScheduler) run() {
 			}
 			return false
 		})
-		running = s.admit(step, running)
+		if pressureAt == 0 || len(running) < pressureAt {
+			running = s.admit(step, running)
+			pressureAt = 0
+		}
 		if err := step.sharePromptPrefixes(concurrentPrefix, running); err != nil {
 			for _, r := range running {
 				r.finish(err)
@@ -157,6 +162,11 @@ func (s *BatchScheduler) run() {
 			continue
 		}
 		if err := step.execute(s.dec, prefiller, mixed, s.cfg.ReusePrompt, len(running) == 1, mode); err != nil {
+			if errors.Is(err, errMetalKVPoolExhausted) && len(running) > 1 {
+				running = s.yieldKVSlot(running)
+				pressureAt = len(running)
+				continue
+			}
 			for _, r := range running {
 				r.finish(err)
 			}
@@ -259,6 +269,17 @@ func (s *BatchScheduler) preempt(step *batchIteration, running []*scheduledBatch
 	return running
 }
 
+func (s *BatchScheduler) yieldKVSlot(running []*scheduledBatchRequest) []*scheduledBatchRequest {
+	last := len(running) - 1
+	r := running[last]
+	r.seq.Release()
+	r.seq, r.pos, r.preempted, r.promptRemembered = nil, 0, true, false
+	s.mu.Lock()
+	s.waiting = append(s.waiting, r)
+	s.mu.Unlock()
+	return slices.Delete(running, last, last+1)
+}
+
 func (b *batchIteration) build(running []*scheduledBatchRequest, budget, chunk int, canPrefill, spreadPrefill bool, ctxSize int) {
 	b.tokenBudget = budget
 	clear(b.ready)
@@ -349,6 +370,13 @@ func (b *batchIteration) build(running []*scheduledBatchRequest, budget, chunk i
 }
 
 func (b *batchIteration) execute(dec gpudecode.BatchedLlama, prefiller gpudecode.BatchedLlamaPrefiller, mixed mixedBatchDecoder, reusePrompt, solo bool, mode SpeculativeMode) error {
+	if paged, ok := dec.(interface {
+		reserveBatchKV([]gpudecode.BatchSequence, [][]int32) error
+	}); ok {
+		if err := paged.reserveBatchKV(b.seqs, b.groups[:len(b.seqs)]); err != nil {
+			return err
+		}
+	}
 	rows := len(b.ready)
 	greedy := true
 	for _, r := range b.ready {

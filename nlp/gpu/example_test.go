@@ -55,7 +55,22 @@ func ExampleQwen35Checkpoint() {
 	// Output: restored position 3
 }
 
-func newExampleQwen35Decoder(opts ...gpu.Qwen35MetalOption) *gpu.Decoder {
+func ExampleMetalBatchOption() {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		fmt.Println("declared context 32 tokens")
+		return
+	}
+	options := []gpu.MetalBatchOption{gpu.WithMetalKVPoolBytes(1 << 20)}
+	d, err := gpu.NewBatchedQuantMetalFromGGUF(exampleQwen35GGUF(), 4, 32, options...)
+	if err != nil {
+		panic(err)
+	}
+	defer d.Close()
+	fmt.Printf("declared context %d tokens\n", d.Ctx())
+	// Output: declared context 32 tokens
+}
+
+func exampleQwen35GGUF() *gguf.RawFileHandle {
 	// A real checkpoint can be opened with gguf.OpenRawModel.
 	var fixture bytes.Buffer
 	if err := testutil.EncodeQwen35GGUF(&fixture); err != nil {
@@ -65,7 +80,11 @@ func newExampleQwen35Decoder(opts ...gpu.Qwen35MetalOption) *gpu.Decoder {
 	if err != nil {
 		panic(err)
 	}
-	d, err := gpu.NewQuantQwen35MetalFromGGUF(&gguf.RawFileHandle{RawFile: raw}, 32, opts...)
+	return &gguf.RawFileHandle{RawFile: raw}
+}
+
+func newExampleQwen35Decoder(opts ...gpu.Qwen35MetalOption) *gpu.Decoder {
+	d, err := gpu.NewQuantQwen35MetalFromGGUF(exampleQwen35GGUF(), 32, opts...)
 	if err != nil {
 		panic(err)
 	}

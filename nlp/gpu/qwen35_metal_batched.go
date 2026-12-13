@@ -20,7 +20,7 @@ type qwen35SlotRecorder interface {
 // Each slot gets a contiguous prompt chunk so projections reuse their weights
 // and the gated delta scan can advance all rows in a single dispatch per layer.
 func (b *batchedMetalDecoder) prefillQwen35(prompts [][]int32) ([]int32, error) {
-	if len(prompts) > 1 && b.mtp == nil {
+	if b.paged != nil || len(prompts) > 1 && b.mtp == nil {
 		return b.prefillQwen35Batch(prompts)
 	}
 	d := b.model
@@ -91,7 +91,7 @@ func (b *batchedMetalDecoder) prefillQwen35Batch(prompts [][]int32) ([]int32, er
 			seq := b.active[i]
 			span := metalTokenSpan{start: len(tokens), rows: n, slot: seq.slot, pos: seq.length + offsets[i]}
 			spans = append(spans, span)
-			base := uint32(seq.slot * d.maxLen * d.kvDim)
+			base := b.cacheBase(seq)
 			for j, token := range prompt[offsets[i] : offsets[i]+n] {
 				tokens = append(tokens, int(token))
 				states = append(states, base, uint32(span.pos+j))
@@ -320,6 +320,9 @@ func (b *batchedMetalDecoder) recordQwen35Layers(r recorder, attention metalBatc
 		}
 		deltaStates = b.deltaStates[:len(states)]
 		cacheWidth := uint32(d.maxLen * d.kvDim)
+		if b.paged != nil {
+			cacheWidth = 1
+		}
 		for i := range rows {
 			deltaStates[2*i], deltaStates[2*i+1] = states[2*i]/cacheWidth, states[2*i+1]
 		}
@@ -340,6 +343,8 @@ func (b *batchedMetalDecoder) recordQwen35Layers(r recorder, attention metalBatc
 			err = d.recordQwen35SlotDelta(r, grouped, s, layer, spans, zero, temp)
 		} else if layer.dnet != nil {
 			err = d.recordBatchedQwen35Delta(r, delta, s, layer, rows, deltaStates)
+		} else if b.paged != nil {
+			err = b.recordPagedQwen35Attention(r, s, layer, i, rows, states)
 		} else if grouped != nil && rows > batchedLookupRows {
 			err = d.recordQwen35SpanAttention(r, grouped, s, layer, rows, spans)
 		} else {
@@ -402,13 +407,7 @@ func (d *Decoder) recordQwen35SpanAttention(r recorder, native qwen35SlotRecorde
 			return err
 		}
 	}
-	return firstErr(
-		r.Unary(s.gate, s.gate, unarySigmoid),
-		recordBarrier(r),
-		d.binElem(r, d.attn.b, s.gate, d.attn.b, binaryMul, rows, d.qDim),
-		recordBarrier(r),
-		d.recordOProj(r, b, rows),
-	)
+	return d.recordQwen35AttentionOutput(r, s, b, rows)
 }
 
 func (d *Decoder) recordBatchedQwen35Delta(r recorder, gd batchedGatedDeltaRecorder, s qwen35Scratch, b block, rows int, states []uint32) error {
@@ -430,14 +429,41 @@ func (d *Decoder) recordBatchedQwen35Delta(r recorder, gd batchedGatedDeltaRecor
 	)
 }
 
+func (b *batchedMetalDecoder) recordPagedQwen35Attention(r recorder, s qwen35Scratch, layer block, index, rows int, states []uint32) error {
+	d := b.model
+	paged, ok := r.(metalPagedAttention)
+	if !ok {
+		return fmt.Errorf("nlp/gpu: Metal recorder lacks paged binary16 attention")
+	}
+	if err := d.recordQwen35AttentionInputs(r, s, layer, rows); err != nil {
+		return err
+	}
+	if err := firstErr(
+		recordBarrier(r),
+		paged.RecordPagedAttentionF16KV(d.q.b, d.k.b, d.v_.b, d.dinv.b, d.attn.b, b.paged.table, b.paged.slabs[index], states,
+			d.h, d.kvH, d.dk, d.rotaryDim, d.qDim, d.kvDim, 0, 0, b.paged.stride, d.posDiv, d.scale, layer.ropeInterleaved),
+	); err != nil {
+		return err
+	}
+	return d.recordQwen35AttentionOutput(r, s, layer, rows)
+}
+
 func (d *Decoder) recordBatchedQwen35Attention(r recorder, attention metalBatchAttention, s qwen35Scratch, b block, rows int, states []uint32) error {
 	if err := d.recordQwen35AttentionInputs(r, s, b, rows); err != nil {
 		return err
 	}
-	return firstErr(
+	if err := firstErr(
 		recordBarrier(r),
 		attention.RecordBatchedAttentionF16KV(d.q.b, d.k.b, d.v_.b, d.dinv.b, b.kC, b.vC, d.attn.b, states,
 			d.h, d.kvH, d.dk, d.rotaryDim, d.qDim, d.kvDim, 0, 0, d.posDiv, d.scale, b.ropeInterleaved),
+	); err != nil {
+		return err
+	}
+	return d.recordQwen35AttentionOutput(r, s, b, rows)
+}
+
+func (d *Decoder) recordQwen35AttentionOutput(r recorder, s qwen35Scratch, b block, rows int) error {
+	return firstErr(
 		r.Unary(s.gate, s.gate, unarySigmoid),
 		recordBarrier(r),
 		d.binElem(r, d.attn.b, s.gate, d.attn.b, binaryMul, rows, d.qDim),

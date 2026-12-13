@@ -34,6 +34,7 @@ import (
 type settings struct {
 	path, id, addr, speculative, chatTemplate string
 	ctx, sequences                            int
+	kvPoolBytes                               int64
 }
 
 func (cfg *settings) flags(fs *flag.FlagSet) {
@@ -41,6 +42,7 @@ func (cfg *settings) flags(fs *flag.FlagSet) {
 	fs.StringVar(&cfg.id, "model-id", "", "API model name (default: GGUF filename without extension)")
 	fs.StringVar(&cfg.addr, "listen", "127.0.0.1:8080", "HTTP listen address")
 	fs.IntVar(&cfg.ctx, "ctx", 0, "context tokens (default: up to 8192 within the model and Metal cache limits)")
+	fs.Int64Var(&cfg.kvPoolBytes, "kv-pool-bytes", 0, "paged Metal KV byte budget (default: contiguous KV)")
 	fs.IntVar(&cfg.sequences, "max-seqs", 0, "maximum concurrent sequences (default: 4 on batched architectures, 1 otherwise)")
 	fs.StringVar(&cfg.speculative, "speculative", "auto", "speculative decoding mode: auto, off, prompt-lookup, mtp")
 	fs.StringVar(&cfg.chatTemplate, "chat-template", "", "chat template family (default: detect from GGUF)")
@@ -59,7 +61,7 @@ func main() {
 }
 
 func run(ctx context.Context, cfg settings) error {
-	if cfg.path == "" || cfg.ctx < 0 || cfg.sequences < 0 {
+	if cfg.path == "" || cfg.ctx < 0 || cfg.sequences < 0 || cfg.kvPoolBytes < 0 {
 		return fmt.Errorf("goai-serve: --model is required and capacities must be nonnegative")
 	}
 	raw, err := gguf.OpenRaw(cfg.path)
@@ -75,7 +77,7 @@ func run(ctx context.Context, cfg settings) error {
 	if model.Model == "" {
 		model.Model = strings.TrimSuffix(filepath.Base(cfg.path), filepath.Ext(cfg.path))
 	}
-	engine, err := openEngine(raw, cfg.ctx, cfg.sequences, n, gpu.SpeculativeMode(cfg.speculative))
+	engine, err := openEngine(raw, cfg.ctx, cfg.sequences, n, cfg.kvPoolBytes, gpu.SpeculativeMode(cfg.speculative))
 	if err != nil {
 		return err
 	}

@@ -96,10 +96,10 @@ func denseMetalKV(cfg nlp.LlamaConfig) kvStorage {
 // Decoder.Release. A zero context limit uses the checkpoint's declared
 // context size.
 func NewQuantMetalFromGGUF(raw *gguf.RawFileHandle, contextLimit int) (*Decoder, error) {
-	return newQuantMetalFromGGUF(raw, contextLimit, 1)
+	return newQuantMetalFromGGUF(raw, contextLimit, 1, 0)
 }
 
-func newQuantMetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, sequences int) (*Decoder, error) {
+func newQuantMetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, sequences int, pagedBytes int64) (*Decoder, error) {
 	dev, err := metalFactory()
 	if err != nil {
 		return nil, err
@@ -160,10 +160,31 @@ func newQuantMetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, sequences int)
 		}
 		return nil, backend.ErrQuantUnsupported
 	}
+	var slabTokens int
+	if pagedBytes > 0 {
+		paged, ok := dev.(interface{ PagedF16KVAvailable() bool })
+		if !ok || !paged.PagedF16KVAvailable() {
+			return nil, fmt.Errorf("nlp/gpu: paged KV requires Metal tier-2 argument buffers")
+		}
+		c := model.Config
+		heads := c.KVHeads
+		if heads == 0 {
+			heads = c.Heads
+		}
+		pageBytes := int64(metalKVPageTokens * heads * (c.Dim / c.Heads) * 4 * len(model.Blocks))
+		pages := pagedBytes / pageBytes
+		if pages == 0 || pages > math.MaxUint32 {
+			return nil, fmt.Errorf("nlp/gpu: invalid Metal KV pool budget %d bytes", pagedBytes)
+		}
+		slabTokens = int(min(pages, metalKVSlabPages)) * metalKVPageTokens
+	}
 	switch denseMetalKV(model.Config) {
 	case kvF16:
 		ops.kvStorage = kvF16
 		ops.newKVBuffer = func(n int) (gpudecode.Buffer, error) {
+			if slabTokens > 0 {
+				return dev.NewDecodeF16KVBuffer(slabTokens * (n / model.Config.Ctx))
+			}
 			if n < 1 || n > math.MaxInt32/sequences {
 				return nil, fmt.Errorf("nlp/gpu: Metal KV cache for %d sequences exceeds buffer limits", sequences)
 			}

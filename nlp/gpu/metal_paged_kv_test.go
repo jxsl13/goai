@@ -1,0 +1,306 @@
+//go:build darwin && cgo
+
+package gpu
+
+import (
+	"context"
+	"io"
+	"math"
+	"os"
+	"slices"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/jxsl13/goai/backend/gpudecode"
+	"github.com/jxsl13/goai/backend/metal"
+	"github.com/jxsl13/goai/format/gguf"
+	"github.com/jxsl13/goai/nlp"
+)
+
+func TestMetalPagedKVMatchesContiguous(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires Metal tier-2 argument buffers")
+	}
+	const ctxSize = 4160
+	lengths := []int{1, 31, 32, 33, 4096}
+	raw := mappedLlamaFixtureWith(t, nlp.LlamaConfig{Vocab: 128, Ctx: ctxSize, Dim: 256, Heads: 4, KVHeads: 1,
+		Layers: 2, Hidden: 512, Eps: 1e-5, RopeBase: 10000}, nil)
+	open := func(options ...MetalBatchOption) *batchedMetalDecoder {
+		t.Helper()
+		dec, err := NewBatchedQuantMetalFromGGUF(raw, len(lengths), ctxSize, options...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(dec.Close)
+		return dec.(*batchedMetalDecoder)
+	}
+	contiguous := open()
+	const budget = 173 * 32 * 64 * 4 * 2
+	paged := open(WithMetalKVPoolBytes(budget))
+	a, b := make([]gpudecode.BatchSequence, len(lengths)), make([]gpudecode.BatchSequence, len(lengths))
+	prompts := make([][]int32, len(lengths))
+	for i, length := range lengths {
+		a[i], b[i] = contiguous.NewSequence(), paged.NewSequence()
+		prompts[i] = make([]int32, length)
+		for j := range prompts[i] {
+			prompts[i][j] = int32(7 + (j*13+i*19)%39)
+		}
+	}
+	logits := func(dec *batchedMetalDecoder, seqs []gpudecode.BatchSequence, ids []int32) []float32 {
+		t.Helper()
+		value, err := dec.Logits(seqs, ids)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer value.Free()
+		out := make([]float32, value.Rows()*value.Cols())
+		if err := value.DownloadF32(out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	wantIDs, err := contiguous.Prefill(a, prompts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotIDs, err := paged.Prefill(b, prompts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(gotIDs, wantIDs) {
+		t.Fatalf("paged prefill predicted %v, want %v", gotIDs, wantIDs)
+	}
+	got, want := logits(paged, b, gotIDs), logits(contiguous, a, wantIDs)
+	if !slices.Equal(got, want) {
+		for i := range got {
+			if got[i] != want[i] {
+				t.Fatalf("logit row %d index %d: paged %g, contiguous %g", i/128, i%128, got[i], want[i])
+			}
+		}
+	}
+
+	// Fork sealed pages without allocating or copying their key/value data.
+	b[0].Release()
+	fork := paged.NewSequence()
+	source := b[len(b)-1]
+	if err := paged.forkPromptPrefixes([]promptPrefixFork{{source: source, target: fork, length: 64}}); err != nil {
+		t.Fatal(err)
+	}
+	sourcePages := paged.paged.pages[source.(*metalBatchSequence).slot][:2]
+	forkSlot := fork.(*metalBatchSequence).slot
+	if !slices.Equal(sourcePages, paged.paged.pages[forkSlot]) ||
+		paged.paged.refs[sourcePages[0]] != 2 || paged.paged.refs[sourcePages[1]] != 2 {
+		t.Fatal("fork did not retain the same physical pages")
+	}
+	a[0].Release()
+	ref := contiguous.NewSequence()
+	if err := contiguous.forkPromptPrefixes([]promptPrefixFork{{source: a[len(a)-1], target: ref, length: 64}}); err != nil {
+		t.Fatal(err)
+	}
+	forkLogits := logits(paged, []gpudecode.BatchSequence{fork}, []int32{29})
+	refLogits := logits(contiguous, []gpudecode.BatchSequence{ref}, []int32{29})
+	if !slices.Equal(forkLogits, refLogits) {
+		t.Fatal("forked attention diverged from cold prefill")
+	}
+
+	// Replace one logical page with a known different, valid physical page.
+	p := paged.paged
+	old := p.tableHost[forkSlot*p.stride]
+	otherSlot := b[2].(*metalBatchSequence).slot
+	p.tableHost[forkSlot*p.stride] = math.Float32frombits(p.pages[otherSlot][0])
+	p.dirty = true
+	mutated := logits(paged, []gpudecode.BatchSequence{fork}, []int32{19})
+	p.tableHost[forkSlot*p.stride] = old
+	p.dirty = true
+	unmutated := logits(contiguous, []gpudecode.BatchSequence{ref}, []int32{19})
+	if slices.Equal(mutated, unmutated) {
+		t.Fatal("wrong physical page did not change logits")
+	}
+}
+
+func TestMetalPagedLlama3BDeclaredContext(t *testing.T) {
+	path := os.Getenv("GOAI_TEST_PAGED_LLAMA_GGUF")
+	if path == "" || !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("set GOAI_TEST_PAGED_LLAMA_GGUF to Llama 3.2 3B and use Metal tier 2")
+	}
+	raw, err := gguf.OpenRaw(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	const slots, contextSize = 64, 8192
+	dec, err := NewBatchedMetalFromGGUF(raw, slots, contextSize, WithMetalKVPoolBytes(2<<30))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dec.Close()
+	b := dec.(*batchedMetalDecoder)
+	if b.Ctx() != contextSize {
+		t.Fatalf("context = %d, want %d", b.Ctx(), contextSize)
+	}
+	// A short request needs only its active pages, independent of declared context.
+	active := make([]gpudecode.BatchSequence, slots)
+	prompts := make([][]int32, slots)
+	for i := range active {
+		active[i] = b.NewSequence()
+		if active[i] == nil {
+			t.Fatalf("could not reserve slot %d", i)
+		}
+		prompts[i] = make([]int32, 31+i%3)
+		for j := range prompts[i] {
+			prompts[i][j] = int32(17 + (i*19+j*11)%83)
+		}
+	}
+	next, err := b.Prefill(active, prompts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Decode(active, next); err != nil {
+		t.Fatal(err)
+	}
+	p := b.paged
+	var live int
+	for _, slot := range p.pages {
+		live += len(slot)
+	}
+	if live > 2*slots || len(p.refs) > 2*slots {
+		t.Fatalf("allocated %d pages with %d live for %d short slots", len(p.refs), live, slots)
+	}
+	var usage syscall.Rusage
+	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &usage); err != nil {
+		t.Fatal(err)
+	}
+	bytes := int64(len(p.refs) * metalKVPageTokens * b.model.kvDim * 4 * len(b.model.blocks))
+	t.Logf("%d slots x %d declared context, live=%d allocated=%d KV bytes=%d peak RSS bytes=%d",
+		slots, contextSize, live, len(p.refs), bytes, usage.Maxrss)
+	if usage.Maxrss >= 32<<30 {
+		t.Fatalf("peak RSS exceeded 32 GiB: %d bytes", usage.Maxrss)
+	}
+}
+
+func TestMetalPagedQwenMatchesContiguous(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires Metal tier-2 argument buffers")
+	}
+	const ctxSize = 1152
+	raw := batchPrefixFixture(t, "qwen35", ctxSize)
+	open := func(options ...MetalBatchOption) *batchedMetalDecoder {
+		t.Helper()
+		dec, err := NewBatchedQuantMetalFromGGUF(raw, 3, ctxSize, options...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(dec.Close)
+		return dec.(*batchedMetalDecoder)
+	}
+	dense, paged := open(), open(WithMetalKVPoolBytes(32<<20))
+	a, b := make([]gpudecode.BatchSequence, 2), make([]gpudecode.BatchSequence, 2)
+	prompts := [][]int32{make([]int32, 513), make([]int32, 65)}
+	for i, prompt := range prompts {
+		a[i], b[i] = dense.NewSequence(), paged.NewSequence()
+		for j := range prompt {
+			prompt[j] = int32(7 + (j*5+i*11)%29)
+		}
+	}
+	prefill := func(d *batchedMetalDecoder, active []gpudecode.BatchSequence) {
+		t.Helper()
+		// Keep row tiles in the compact attention path on both decoders.
+		for pos := 0; pos < len(prompts[0]); pos += 16 {
+			var live []gpudecode.BatchSequence
+			var chunks [][]int32
+			for i, prompt := range prompts {
+				if pos < len(prompt) {
+					live = append(live, active[i])
+					chunks = append(chunks, prompt[pos:min(pos+16, len(prompt))])
+				}
+			}
+			if _, err := d.Prefill(live, chunks); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	prefill(dense, a)
+	prefill(paged, b)
+	check := func(a, b []gpudecode.BatchSequence, ids []int32) {
+		t.Helper()
+		denseLogits, err := dense.Logits(a, ids)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer denseLogits.Free()
+		pagedLogits, err := paged.Logits(b, ids)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer pagedLogits.Free()
+		want, got := make([]float32, denseLogits.Rows()*denseLogits.Cols()), make([]float32, pagedLogits.Rows()*pagedLogits.Cols())
+		if err := denseLogits.DownloadF32(want); err != nil {
+			t.Fatal(err)
+		}
+		if err := pagedLogits.DownloadF32(got); err != nil {
+			t.Fatal(err)
+		}
+		for i, v := range want {
+			if !(math.Abs(float64(got[i]-v)) <= 0.008*max(1, math.Abs(float64(v)))) {
+				t.Fatalf("Qwen paged logit %d = %g, dense %g", i, got[i], v)
+			}
+		}
+	}
+	check(a, b, []int32{18, 19})
+}
+
+func TestMetalPagedSchedulerRecoversFromPoolPressure(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires Metal tier-2 argument buffers")
+	}
+	const ctxSize = 128
+	raw := mappedLlamaFixtureWith(t, nlp.LlamaConfig{Vocab: 128, Ctx: ctxSize, Dim: 256, Heads: 4, KVHeads: 1,
+		Layers: 2, Hidden: 512, Eps: 1e-5, RopeBase: 10000}, nil)
+	const budget = 3 * metalKVPageTokens * 64 * 2 * 4
+	dec, err := NewBatchedQuantMetalFromGGUF(raw, 2, ctxSize, WithMetalKVPoolBytes(budget))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gate := make(chan struct{})
+	var release sync.Once
+	probe := &prefixProbeDecoder{batchedMetalDecoder: dec.(*batchedMetalDecoder), admit: gate}
+	pool := probe.paged
+	scheduler, err := NewBatchScheduler(probe, BatchSchedulerConfig{})
+	if err != nil {
+		dec.Close()
+		t.Fatal(err)
+	}
+	defer scheduler.Close()
+	defer release.Do(func() { close(gate) })
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var streams [2]*BatchStream
+	for i := range streams {
+		prompt := make([]int, 33)
+		for j := range prompt {
+			prompt[j] = 9 + (i*19+j*7)%29
+		}
+		streams[i], err = scheduler.Submit(ctx, BatchRequest{Prompt: prompt, MaxNew: 3})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	release.Do(func() { close(gate) })
+	for i, stream := range streams {
+		for range 3 {
+			if _, err := stream.Next(ctx); err != nil {
+				t.Fatalf("slot %d did not finish under pressure: %v", i, err)
+			}
+		}
+		if _, err := stream.Next(ctx); err != io.EOF {
+			t.Fatalf("slot %d closed with %v", i, err)
+		}
+	}
+	scheduler.Close()
+	if len(pool.refs) != 3 || scheduler.Metrics().PrefillTokens != 96 {
+		t.Fatalf("allocated %d pages and evaluated %d prefix tokens, want three pages and one replay",
+			len(pool.refs), scheduler.Metrics().PrefillTokens)
+	}
+}

@@ -128,13 +128,24 @@ inline void publish_compact_partial(threadgroup PartialAttention<Dim> &partial,
     }
 }
 
+// A physical page ID contains a slab number and a page within that slab.
+struct KVSlab {
+    device half *keys;
+    device half *values;
+};
+
+inline uint slab_token(uint page, uint position) {
+    return ((page & 63) << 5) | (position & 31);
+}
+
 // Four, eight or sixteen adjacent lanes consume one K/V vector. Each
 // active lane handles sixteen features regardless of the head dimension.
-template<ushort Dim, bool Split = false>
+template<ushort Dim, bool Split = false, bool Paged = false>
 inline void compact_attention(device const float *q, device const uchar *k,
     device const uchar *v, device float *out, constant KVAttention &p,
     threadgroup PartialAttention<Dim> *partial, uint head, uint qOffset, uint oOffset,
-    uint firstKey, uint keysForChunks, uint keyLimit, ushort lane, ushort chunk) {
+    uint firstKey, uint keysForChunks, uint keyLimit, ushort lane, ushort chunk,
+    device const KVSlab *slabs = nullptr, device const uint *table = nullptr) {
     constexpr ushort lanesPerKey = Dim == 64 ? 4 : (Dim <= 128 ? 8 : 16);
     uint kvHead = head / (p.heads / p.kvHeads);
     uint per = (keysForChunks + p.chunks - 1) / p.chunks;
@@ -157,6 +168,15 @@ inline void compact_attention(device const float *q, device const uchar *k,
     float4 sums[4] = {};
     for (uint key = start + lane / lanesPerKey; key < end; key += 32 / lanesPerKey) {
         uint at = (key * p.kvHeads + kvHead) * Dim + feature;
+        device const uchar *keySlab = k;
+        device const uchar *valueSlab = v;
+        if (Paged) {
+            uint page = table[key >> 5];
+            const device KVSlab &slab = slabs[page >> 6];
+            keySlab = (device const uchar *)slab.keys;
+            valueSlab = (device const uchar *)slab.values;
+            at = (slab_token(page, key) * p.kvHeads + kvHead) * Dim + feature;
+        }
         float score = 0.0f;
         uint4 vw = {};
         float valueScale = 1.0f;
@@ -169,7 +189,7 @@ inline void compact_attention(device const float *q, device const uchar *k,
                 score *= float(ks[at / 32]);
                 valueScale = float(vs[at / 32]);
             } else {
-                device const half4 *keys = (device const half4 *)((device const half *)k + at);
+                device const half4 *keys = (device const half4 *)((device const half *)keySlab + at);
                 score = dot(query[0], float4(keys[0])) + dot(query[1], float4(keys[1])) +
                         dot(query[2], float4(keys[2])) + dot(query[3], float4(keys[3]));
             }
@@ -190,7 +210,7 @@ inline void compact_attention(device const float *q, device const uchar *k,
                 sums[2] = previousWeight * sums[2] + scaledWeight * q8_values(vw.z);
                 sums[3] = previousWeight * sums[3] + scaledWeight * q8_values(vw.w);
             } else {
-                device const half4 *values = (device const half4 *)((device const half *)v + at);
+                device const half4 *values = (device const half4 *)((device const half *)valueSlab + at);
                 #pragma clang loop unroll(full)
                 for (ushort i = 0; i < 4; i++)
                     sums[i] = previousWeight * sums[i] + weight * float4(values[i]);
@@ -205,15 +225,17 @@ inline void compact_attention(device const float *q, device const uchar *k,
     merge_compact_attention<Dim, 1, Split>(out,p,partial,oOffset,lane);
 }
 
+template<bool Paged = false>
 inline void compact_attention_row(device const float *q, device const uchar *k,
     device const uchar *v, device float *out, constant KVAttention &p,
     threadgroup float *scratch, uint head, uint qOffset, uint oOffset,
-    uint keysForChunks, uint keyLimit, ushort lane, ushort chunk) {
+    uint keysForChunks, uint keyLimit, ushort lane, ushort chunk,
+    device const KVSlab *slabs = nullptr, device const uint *table = nullptr) {
     switch (cacheHead) {
-        case 64: compact_attention<64>(q, k, v, out, p, (threadgroup PartialAttention<64> *)scratch, head, qOffset, oOffset, 0, keysForChunks, keyLimit, lane, chunk); break;
-        case 96: compact_attention<96>(q, k, v, out, p, (threadgroup PartialAttention<96> *)scratch, head, qOffset, oOffset, 0, keysForChunks, keyLimit, lane, chunk); break;
-        case 128: compact_attention<128>(q, k, v, out, p, (threadgroup PartialAttention<128> *)scratch, head, qOffset, oOffset, 0, keysForChunks, keyLimit, lane, chunk); break;
-        case 256: compact_attention<256>(q, k, v, out, p, (threadgroup PartialAttention<256> *)scratch, head, qOffset, oOffset, 0, keysForChunks, keyLimit, lane, chunk); break;
+        case 64: compact_attention<64, false, Paged>(q, k, v, out, p, (threadgroup PartialAttention<64> *)scratch, head, qOffset, oOffset, 0, keysForChunks, keyLimit, lane, chunk, slabs, table); break;
+        case 96: compact_attention<96, false, Paged>(q, k, v, out, p, (threadgroup PartialAttention<96> *)scratch, head, qOffset, oOffset, 0, keysForChunks, keyLimit, lane, chunk, slabs, table); break;
+        case 128: compact_attention<128, false, Paged>(q, k, v, out, p, (threadgroup PartialAttention<128> *)scratch, head, qOffset, oOffset, 0, keysForChunks, keyLimit, lane, chunk, slabs, table); break;
+        case 256: compact_attention<256, false, Paged>(q, k, v, out, p, (threadgroup PartialAttention<256> *)scratch, head, qOffset, oOffset, 0, keysForChunks, keyLimit, lane, chunk, slabs, table); break;
     }
 }
 
@@ -282,17 +304,30 @@ kernel void mha_compact_half_batch(device const float *q [[buffer(0)]],
         out,p,scratch,group.x,qOffset,oOffset,state.y+1,state.y+1,lane,chunk);
 }
 
+kernel void mha_paged_half_batch(device const float *q [[buffer(0)]],
+    device const KVSlab *slabs [[buffer(1)]], device const uint *tables [[buffer(2)]],
+    device float *out [[buffer(3)]], constant KVAttention &p [[buffer(4)]],
+    constant uint2 *sequences [[buffer(5)]], constant uint2 &strides [[buffer(6)]],
+    threadgroup float *scratch [[threadgroup(0)]], uint2 group [[threadgroup_position_in_grid]],
+    ushort lane [[thread_index_in_simdgroup]], ushort chunk [[simdgroup_index_in_threadgroup]]) {
+    uint2 state = sequences[group.y];
+    uint qOffset = group.y*strides.x + group.x*cacheHead;
+    uint oOffset = (group.y*p.heads + group.x)*cacheHead;
+    compact_attention_row<true>(q,nullptr,nullptr,out,p,scratch,group.x,qOffset,oOffset,
+        state.y+1,state.y+1,lane,chunk,slabs,tables + state.x*strides.y);
+}
+
 struct BatchedKVAppend {
     uint qStride, kStride, vStride, kOffset, vOffset, qHeads, kvHeads, dim, rotaryDim;
     float positionDiv;
     uint interleaved;
 };
 
-kernel void rope_append_half_batch(device float *q [[buffer(0)]],
-    device const float *k [[buffer(1)]], device const float *v [[buffer(2)]],
-    device const float *inv [[buffer(3)]], device half *keys [[buffer(4)]],
-    device half *values [[buffer(5)]], constant BatchedKVAppend &p [[buffer(6)]],
-    constant uint2 *sequences [[buffer(7)]], uint2 gid [[thread_position_in_grid]]) {
+template<bool Paged>
+inline void append_half_batch(device float *q, device const float *k,
+    device const float *v, device const float *inv, device half *keys, device half *values,
+    constant BatchedKVAppend &p, constant uint2 *sequences, uint2 gid,
+    device const KVSlab *slabs = nullptr, device const uint *tables = nullptr, uint tableStride = 0) {
     uint halfDim = p.dim/2, qPairs = p.qHeads*halfDim;
     uint row = gid.y, pair = gid.x, feature = pair%halfDim;
     uint2 state = sequences[row];
@@ -312,6 +347,13 @@ kernel void rope_append_half_batch(device float *q [[buffer(0)]],
         uint col = ((pair-qPairs)/halfDim)*p.dim + real;
         uint from = row*p.kStride + p.kOffset + col;
         uint dest = state.x + state.y*p.kvHeads*p.dim + col;
+        if (Paged) {
+            uint page = tables[state.x*tableStride + (state.y >> 5)];
+            const device KVSlab &slab = slabs[page >> 6];
+            keys = slab.keys;
+            values = slab.values;
+            dest = slab_token(page, state.y)*p.kvHeads*p.dim + col;
+        }
         float a = k[from], b = k[from+imag];
         keys[dest] = half(rotate ? fma(-b,sine,a*cosine) : a);
         keys[dest+imag] = half(rotate ? fma(a,sine,b*cosine) : b);
@@ -319,6 +361,23 @@ kernel void rope_append_half_batch(device float *q [[buffer(0)]],
         values[dest] = half(v[value]);
         values[dest+imag] = half(v[value+imag]);
     }
+}
+
+kernel void rope_append_half_batch(device float *q [[buffer(0)]],
+    device const float *k [[buffer(1)]], device const float *v [[buffer(2)]],
+    device const float *inv [[buffer(3)]], device half *keys [[buffer(4)]],
+    device half *values [[buffer(5)]], constant BatchedKVAppend &p [[buffer(6)]],
+    constant uint2 *sequences [[buffer(7)]], uint2 gid [[thread_position_in_grid]]) {
+    append_half_batch<false>(q,k,v,inv,keys,values,p,sequences,gid);
+}
+
+kernel void rope_append_paged_half_batch(device float *q [[buffer(0)]],
+    device const float *k [[buffer(1)]], device const float *v [[buffer(2)]],
+    device const float *inv [[buffer(3)]], device const KVSlab *slabs [[buffer(4)]],
+    device const uint *tables [[buffer(5)]], constant BatchedKVAppend &p [[buffer(6)]],
+    constant uint2 *sequences [[buffer(7)]], constant uint &tableStride [[buffer(8)]],
+    uint2 gid [[thread_position_in_grid]]) {
+    append_half_batch<true>(q,k,v,inv,nullptr,nullptr,p,sequences,gid,slabs,tables,tableStride);
 }
 
 struct InterleavedRoPE {
