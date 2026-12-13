@@ -157,3 +157,12 @@ func TestRMSNormQ8Projection(t *testing.T) {
 	}
 	testutil.CheckRMSNormProjection(t, Backend{})
 }
+
+func TestRMSNormF32MatVec(t *testing.T) {
+	if !rmsNormMatVecSupported {
+		t.Skip("requires 512 compute invocations with 32-lane subgroups")
+	}
+	for _, k := range []int{2048, 2560} {
+		testutil.CheckRMSNormMatVec(t, Backend{}, k)
+	}
+}

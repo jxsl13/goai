@@ -529,10 +529,17 @@ func (d *Decoder) recordQwen35DeltaInputs(r recorder, s qwen35Scratch, b block, 
 	z, qkvStride, gateStride, gateOffset := s.z, convDim, q.valueHeads*128, 0
 	var e error
 	var fusedBetaAlpha bool
-	fused, canFuse := r.(rmsNormProjectionRecorder)
-	projection, quantized := n.betaAlpha.(quantLinear)
-	if canFuse && quantized && rows == 1 && !d.lnBias && !d.postNorm && !d.parallelTwoNorm {
-		fusedBetaAlpha, e = fused.RMSNormProjection(d.dx.b, b.gAttn, projection.w, d.xn.b, s.betaAlpha, d.eps)
+	if rows == 1 && !d.lnBias && !d.postNorm && !d.parallelTwoNorm {
+		switch projection := n.betaAlpha.(type) {
+		case quantLinear:
+			if fused, ok := r.(rmsNormProjectionRecorder); ok {
+				fusedBetaAlpha, e = fused.RMSNormProjection(d.dx.b, b.gAttn, projection.w, d.xn.b, s.betaAlpha, d.eps)
+			}
+		case f32Linear:
+			if fused, ok := r.(rmsNormMatVecRecorder); ok {
+				fusedBetaAlpha, e = fused.RMSNormMatVec(d.dx.b, b.gAttn, projection.w, d.xn.b, s.betaAlpha, projection.k, projection.n, d.eps)
+			}
+		}
 		if e != nil {
 			return nil, 0, 0, 0, e
 		}

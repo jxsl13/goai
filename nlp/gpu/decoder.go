@@ -144,6 +144,10 @@ type rmsNormProjectionRecorder interface {
 	RMSNormProjection(x, gain buffer, w qweight, normalized, out buffer, eps float32) (bool, error)
 }
 
+type rmsNormMatVecRecorder interface {
+	RMSNormMatVec(x, gain, weights, normalized, out buffer, k, n int, eps float32) (bool, error)
+}
+
 // dependencyBarrierRecorder is implemented by the Metal adapter. Ordinary/profiling Metal
 // recorders make Barrier a no-op; the decode-only concurrent recorder emits a buffer-scope fence.
 // Other backends preserve their established command ordering without implementing this extension.

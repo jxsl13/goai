@@ -42,6 +42,10 @@ func (v decodeRecorder) RMSNormProjection(x, gain gpudecode.Buffer, w gpudecode.
 	}
 	return v.r.RMSNormProjection(decodeBuffer(x), decodeBuffer(gain), weight, decodeBuffer(norm), decodeBuffer(out), eps)
 }
+func (v decodeRecorder) RMSNormMatVec(x, gain, weights, norm, out gpudecode.Buffer, k, n int, eps float32) (bool, error) {
+	return v.r.RMSNormMatVec(decodeBuffer(x), decodeBuffer(gain), decodeBuffer(weights), decodeBuffer(norm), decodeBuffer(out), k, n, eps)
+}
+
 func (v decodeRecorder) LayerNorm(x, g, b, o gpudecode.Buffer, rows, dim int, eps float32) error {
 	return v.r.LayerNorm(decodeBuffer(x), decodeBuffer(g), decodeBuffer(b), decodeBuffer(o), rows, dim, eps)
 }

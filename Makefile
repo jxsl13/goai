@@ -102,6 +102,7 @@ vulkan-spv:
 	glslc backend/vulkan/shaders/conv_igemm.comp -o backend/vulkan/shaders/conv_igemm.spv
 	glslc backend/vulkan/shaders/rmsnorm.comp -o backend/vulkan/shaders/rmsnorm.spv
 	glslc --target-env=vulkan1.1 backend/vulkan/shaders/rmsnorm_q8_project.comp -o backend/vulkan/shaders/rmsnorm_q8_project.spv
+	glslc --target-env=vulkan1.1 backend/vulkan/shaders/rmsnorm_f32_matvec.comp -o backend/vulkan/shaders/rmsnorm_f32_matvec.spv
 	glslc --target-env=vulkan1.1 backend/vulkan/shaders/gated_delta_prepare.comp -o backend/vulkan/shaders/gated_delta_prepare.spv
 	glslc --target-env=vulkan1.1 backend/vulkan/shaders/gated_delta_gates.comp -o backend/vulkan/shaders/gated_delta_gates.spv
 	glslc --target-env=vulkan1.1 backend/vulkan/shaders/gated_delta_state.comp -o backend/vulkan/shaders/gated_delta_state.spv

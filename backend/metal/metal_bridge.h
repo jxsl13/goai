@@ -409,6 +409,9 @@ int mtl_recorder_qk_head_norm(void *rec, void *q, void *k, void *qGain, void *kG
                               int barrierBefore);
 int mtl_recorder_rmsnorm_q8_project(void *rec, void *x, void *gain, void *weights, size_t offset,
                                     void *normalized, void *out, float eps, int barrierBefore);
+int mtl_recorder_rmsnorm_f32_matvec(void *rec, void *x, void *gain, void *weights,
+                                    void *normalized, void *out, int k, int n, float eps, int barrierBefore);
+
 int mtl_recorder_residual_rmsnorm(void *rec, void *residual, void *update, void *gain, void *out,
                                    int dim, float eps, int barrierBefore);
 int mtl_recorder_rmsnorm(void* rec, void* xh, void* gh, void* oh, int rows, int dim, float eps, int barrierBefore);

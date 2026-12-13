@@ -1052,6 +1052,49 @@ kernel void dense_matvec_narrow(device const float *x [[buffer(0)]],
     }
 }
 
+struct RMSNormMatVecShape {
+    uint width, outputs;
+    float eps;
+};
+
+// The narrow projection and the squared inputs cover the same K positions.
+// The first group also writes the normalized row for sibling projections.
+kernel void rmsnorm_f32_matvec(device const float *x [[buffer(0)]], device const float *gain [[buffer(1)]],
+    device const float *w [[buffer(2)]], device float *normalized [[buffer(3)]],
+    device float *out [[buffer(4)]], constant RMSNormMatVecShape &s [[buffer(5)]],
+    uint group [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]],
+    ushort lane [[thread_index_in_simdgroup]], ushort sg [[simdgroup_index_in_threadgroup]]) {
+    constexpr ushort threads = 512, columns = 4;
+    uint col = group * columns + lane % columns;
+    float2 totals = 0;
+    for (uint i = tid / columns; i < s.width; i += threads / columns) {
+        float v = x[i];
+        totals.x = fma(v, v, totals.x);
+        totals.y = fma(v * gain[i], w[i * s.outputs + col], totals.y);
+    }
+    for (ushort step = columns; step < 32; step *= 2)
+        totals += simd_shuffle_xor(totals, step);
+
+    threadgroup float squaresBySubgroup[threads / 32];
+    threadgroup float dotBySubgroup[threads / 32 * columns];
+    if (lane == 0) squaresBySubgroup[sg] = totals.x;
+    if (lane < columns) dotBySubgroup[sg * columns + lane] = totals.y;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (group != 0 && tid >= columns) return;
+    float totalSquares = 0;
+    #pragma clang loop unroll(full)
+    for (ushort i = 0; i < threads / 32; ++i) totalSquares += squaresBySubgroup[i];
+    float scale = rsqrt(totalSquares / float(s.width) + s.eps);
+    if (group == 0)
+        for (uint i = tid; i < s.width; i += threads) normalized[i] = x[i] * scale * gain[i];
+    if (tid < columns) {
+        float sum = 0;
+        #pragma clang loop unroll(full)
+        for (ushort i = 0; i < threads / 32; ++i) sum += dotBySubgroup[i * columns + tid];
+        out[col] = sum * scale;
+    }
+}
+
 template<ushort Rows, ushort Cols, bool TailK>
 inline void dense_inner(device const float *a, device const float *b, constant DenseShape &s,
                         uint row, uint col, ushort2 xy, uint j,

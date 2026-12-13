@@ -56,6 +56,9 @@ var rmsnormSpirv []byte
 //go:embed shaders/rmsnorm_q8_project.spv
 var rmsnormQ8ProjectSpirv []byte
 
+//go:embed shaders/rmsnorm_f32_matvec.spv
+var rmsnormF32MatVecSpirv []byte
+
 // rmsnormBwdSpirv is the compiled RMSNorm BACKWARD shader (shaders/rmsnorm_bwd.comp →
 // rmsnorm_bwd.spv via `make vulkan-spv`), embedded like the others. Needs float atomics.
 //
@@ -1593,6 +1596,39 @@ func (r *Recorder) RMSNormProjection(x, gain *DeviceBuffer, weight *ResidentQWei
 	return true, nil
 }
 
+// RMSNormMatVec normalizes and projects one row against a narrow [k,n] float32 matrix.
+func (r *Recorder) RMSNormMatVec(x, gain, weights, normalized, out *DeviceBuffer, k, n int, eps float32) (bool, error) {
+	if !rmsNormMatVecSupported || k < 2048 || k > 4096 || k%256 != 0 || n != 64 {
+		return false, nil
+	}
+	if r == nil || r.handle == nil {
+		return false, fmt.Errorf("vulkan: RMSNorm matvec requires a live recorder")
+	}
+	buffers := [...]struct {
+		b *DeviceBuffer
+		n int
+	}{{x, k}, {gain, k}, {weights, k * n}, {normalized, k}, {out, n}}
+	for _, b := range buffers {
+		if b.b == nil || b.b.handle == nil || b.b.n < b.n {
+			return false, fmt.Errorf("vulkan: RMSNorm matvec requires live float32 buffers")
+		}
+	}
+	for i, b := range buffers[3:] {
+		for _, other := range buffers[:3+i] {
+			if b.b.handle == other.b.handle {
+				return false, fmt.Errorf("vulkan: RMSNorm matvec input and output buffers overlap")
+			}
+		}
+	}
+	rc := C.vk_recorder_rmsnorm_f32_matvec(r.handle,
+		(*C.uint32_t)(unsafe.Pointer(&rmsnormF32MatVecSpirv[0])), C.int(len(rmsnormF32MatVecSpirv)),
+		x.handle, gain.handle, weights.handle, normalized.handle, out.handle, C.int(k), C.int(n), C.float(eps))
+	if rc != 0 {
+		return false, fmt.Errorf("vulkan: RMSNorm matvec failed (%d)", int(rc))
+	}
+	return true, nil
+}
+
 // RoPE records O = RoPE(Q) into the command buffer over device buffers. q, o are [seq,width];
 // inv holds `half` inverse frequencies. posOffset is the query's absolute start position.
 func (r *Recorder) RoPE(q, inv, o *DeviceBuffer, seq, width, heads, hd, half, posOffset int, posDiv float32) error {
@@ -1639,6 +1675,7 @@ func (r *Recorder) RoPEPair(qkv, inv *DeviceBuffer, seq, stride, headsQ, offQ, h
 
 // Both the recorder and eager path use the selected device's capabilities.
 var computeShuffle32Supported bool
+var rmsNormMatVecSupported bool
 
 func useCooperativeMHA(sq, dk, causal, window int) bool {
 	return computeShuffle32Supported && len(mhaDecodeSpirv) > 0 && window == 0 && dk <= 128 && (causal != 0 || sq == 1)
@@ -3017,6 +3054,7 @@ func boolToCInt(b bool) C.int {
 func init() {
 	if Available() {
 		computeShuffle32Supported = C.vk_compute_shuffle32_supported() != 0
+		rmsNormMatVecSupported = computeShuffle32Supported && C.vk_rmsnorm_matvec_supported() != 0
 		gatedDeltaSupported = computeShuffle32Supported && C.vk_gated_delta_bindings_supported() != 0
 		backend.Register(Backend{})
 	}
