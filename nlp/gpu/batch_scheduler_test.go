@@ -65,15 +65,25 @@ func ExampleBatchScheduler() {
 	if err != nil {
 		panic(err)
 	}
+	first, err := stream.Next(ctx)
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(first)
 	for {
-		token, err := stream.Next(ctx)
+		var token BatchToken
+		token, err := stream.NextToken(ctx)
 		if err == io.EOF {
 			break
 		}
 		if err != nil {
 			panic(err)
 		}
-		fmt.Println(token)
+		fmt.Println(token.ID)
+		var scores []TokenLogprob = token.Logprobs
+		for _, score := range scores {
+			fmt.Printf("%d: %.3f\n", score.ID, score.Logprob)
+		}
 	}
 	scheduler.Close()
 	var metrics BatchMetrics = scheduler.Metrics()
