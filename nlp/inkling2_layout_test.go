@@ -31,9 +31,10 @@ func TestInkling2MiniLayout(t *testing.T) {
 			full++
 		}
 	}
-	if sliding != 40 || full != 8 || c.Visits[6] != (inkling2.Visit{6, 6, 0}) ||
-		c.Visits[18] != (inkling2.Visit{6, 24, 1}) || c.Visits[30] != (inkling2.Visit{6, 36, 2}) ||
-		c.Visits[42] != (inkling2.Visit{18, 18, -1}) {
+	if sliding != 40 || full != 8 || c.Visits[6] != (inkling2.Visit{Layer: 6, CacheSlot: 6, Pass: 0}) ||
+		c.Visits[18] != (inkling2.Visit{Layer: 6, CacheSlot: 24, Pass: 1}) ||
+		c.Visits[30] != (inkling2.Visit{Layer: 6, CacheSlot: 36, Pass: 2}) ||
+		c.Visits[42] != (inkling2.Visit{Layer: 18, CacheSlot: 18, Pass: -1}) {
 		t.Fatalf("unexpected execution order, %d sliding and %d full: %+v", sliding, full, c.Visits)
 	}
 }
