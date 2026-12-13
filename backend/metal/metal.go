@@ -5665,8 +5665,11 @@ func (r *Recorder) recordQuantizedProjection(x *DeviceBuffer, weight unsafe.Poin
 	if r == nil || r.handle == nil || x == nil || x.handle == nil || o == nil || o.handle == nil {
 		return errors.New("metal: Recorder qmatmul requires a live recorder and buffers")
 	}
-	if accumulate && (m != 1 || (qt != qtQ4_K && qt != qtQ6_K) || x.handle == o.handle) {
-		return gpudecode.ErrQuantAccUnsupported
+	if accumulate {
+		narrowQ5 := qt == qtQ5_K && k == 4096 && n == 4096
+		if m != 1 || (qt != qtQ4_K && qt != qtQ6_K && !narrowQ5) || x.handle == o.handle {
+			return gpudecode.ErrQuantAccUnsupported
+		}
 	}
 	if m < 1 || x.n/m < k || o.n/m < n {
 		return fmt.Errorf("metal: Recorder qmatmul shape mismatch: x=%d (want %d) o=%d (want %d)", x.n, m*k, o.n, m*n)
