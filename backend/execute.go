@@ -211,6 +211,14 @@ func Execute(ctx *Context, op Op, inputs []*tensor.Tensor, attrs Attrs) ([]*tens
 		dtype = inputs[0].Dtype()
 	}
 
+	if hasRoPEProfile(attrs) {
+		var err error
+		ctx, err = profileRoPEContext(ctx, op, dtype)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	// Per-op backend routing (§C23/§T630): if an override names a backend for this
 	// op, re-point ctx to it BEFORE kernel resolution, mirroring the fallback
 	// path's ctx = ctx.WithBackend(fb) re-point below. OFF by default: opBackends
@@ -222,7 +230,7 @@ func Execute(ctx *Context, op Op, inputs []*tensor.Tensor, attrs Attrs) ([]*tens
 	// still produces a correct result and never crashes. The boundary transfer is
 	// implicit — GPU backends upload/download host-resident inputs per Execute
 	// (ADR-0021).
-	if name, routed := ctx.opBackends[op]; routed {
+	if name, routed := ctx.opBackends[op]; routed && !hasRoPEProfile(attrs) {
 		if rb := ctx.routeDestination(name, op, dtype); rb != nil {
 			if observer, ok := ctx.Backend.(RoutedKernelObserver); ok {
 				observer.BeforeRoutedKernel(rb, op, inputs, attrs)

@@ -81,15 +81,11 @@ func (m *Llama) cachedBlockRange(
 		// exec1a/exec3 rather than the variadic exec1: Go builds a fresh slice for the variadic
 		// pack at every call site, and these three run per layer per token. The pooled siblings
 		// defer to exec1 under a recorder, so the tape still gets its own slice.
-		q, err = exec1a(layerCtx, backend.OpRoPE, backend.RoPEAttrs{
-			Base: cfg.RopeBase, Heads: cfg.Heads, PosOffset: pos,
-		}, q)
+		q, err = exec1a(layerCtx, backend.OpRoPE, cfg.RoPE(cfg.Heads, pos), q)
 		if err != nil {
 			return nil, err
 		}
-		k, err = exec1a(layerCtx, backend.OpRoPE, backend.RoPEAttrs{
-			Base: cfg.RopeBase, Heads: kv, PosOffset: pos,
-		}, k)
+		k, err = exec1a(layerCtx, backend.OpRoPE, cfg.RoPE(kv, pos), k)
 		if err != nil {
 			return nil, err
 		}

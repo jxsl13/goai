@@ -351,12 +351,13 @@ type AdamWSession interface {
 // position interpolation (PosScale) and YaRN NTK-by-parts scaling (the YaRN*
 // fields). Leaving the YaRN fields zero disables YaRN.
 type RoPEAttrs struct {
-	Base         float64 // frequency base θ; 0 → 10000
-	PosScale     float64 // linear position-interpolation divisor (PI); 0 → 1 (no interpolation)
-	YaRNScale    float64 // YaRN context-extension factor s; 0 → YaRN off
-	YaRNOrigCtx  float64 // original training context length YaRN extends from; 0 → YaRN off
-	YaRNBetaFast float64 // YaRN high-frequency correction boundary; 0 → 32
-	YaRNBetaSlow float64 // YaRN low-frequency correction boundary; 0 → 1
+	Profile      *RoPEProfile // optional split-half rotary prefix and LongRoPE coefficients
+	Base         float64      // frequency base θ; 0 → 10000
+	PosScale     float64      // linear position-interpolation divisor (PI); 0 → 1 (no interpolation)
+	YaRNScale    float64      // YaRN context-extension factor s; 0 → YaRN off
+	YaRNOrigCtx  float64      // original training context length YaRN extends from; 0 → YaRN off
+	YaRNBetaFast float64      // YaRN high-frequency correction boundary; 0 → 32
+	YaRNBetaSlow float64      // YaRN low-frequency correction boundary; 0 → 1
 	// Heads > 1 treats the input as [seq, Heads·headDim] and rotates each head's
 	// headDim slice independently (multi-head attention); 0 or 1 → a single head over
 	// the whole width. The rotary frequencies use the per-head dim, not the full width.

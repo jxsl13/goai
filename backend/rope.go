@@ -1,6 +1,45 @@
 package backend
 
-import "math"
+import (
+	"fmt"
+	"math"
+
+	"github.com/jxsl13/goai/tensor"
+)
+
+// RoPEProfile describes split-half rotation within a prefix of each head.
+// Factors divide individual inverse frequencies. Gain scales the rotated pairs.
+// A nil Factors slice and zero Gain use unit coefficients.
+type RoPEProfile struct {
+	Channels int       // even number of leading channels to rotate per head
+	Factors  []float64 // positive inverse-frequency divisors, one per pair
+	Gain     float64   // positive multiplier for the rotated channels
+}
+
+// Frequencies validates the profile and returns its effective inverse frequencies and gain.
+func (p RoPEProfile) Frequencies(headDim int, base float64) ([]float64, float64, error) {
+	if p.Channels < 2 || p.Channels > headDim || p.Channels%2 != 0 {
+		return nil, 0, fmt.Errorf("backend: invalid rotary dimension %d for head dimension %d", p.Channels, headDim)
+	}
+	if len(p.Factors) != 0 && len(p.Factors) != p.Channels/2 {
+		return nil, 0, fmt.Errorf("backend: rotary factor count %d, want %d", len(p.Factors), p.Channels/2)
+	}
+	inv, _ := RoPEFreqs(p.Channels, RoPEAttrs{Base: base})
+	for i, factor := range p.Factors {
+		if !(factor > 0) || math.IsInf(factor, 0) {
+			return nil, 0, fmt.Errorf("backend: invalid rotary frequency factor %g", factor)
+		}
+		inv[i] /= factor
+	}
+	gain := p.Gain
+	if gain == 0 {
+		gain = 1
+	}
+	if !(gain > 0) || math.IsInf(gain, 0) {
+		return nil, 0, fmt.Errorf("backend: invalid rotary gain %g", gain)
+	}
+	return inv, gain, nil
+}
 
 // RoPEFreqs returns the per-pair effective inverse frequencies for the RoPE op
 // and its VJP, together with the position divisor posDiv. For each pair index
@@ -108,4 +147,26 @@ func YaRNAttnScale(scale float64) float64 {
 		return 1
 	}
 	return 0.1*math.Log(scale) + 1
+}
+
+func hasRoPEProfile(attrs Attrs) bool {
+	a, ok := attrs.(RoPEAttrs)
+	return ok && a.Profile != nil
+}
+
+// The profiled CPU and reference kernels share split-half semantics. GPU-resident
+// decoders handle the same profile when recording their rotary kernels.
+func profileRoPEContext(ctx *Context, op Op, dtype tensor.Dtype) (*Context, error) {
+	switch ctx.Backend.Name() {
+	case CPU, CPUQ8K, Ref:
+		if _, ok := ctx.Backend.Kernel(op, dtype); ok {
+			return ctx, nil
+		}
+	}
+	for _, name := range [...]Name{CPU, Ref} {
+		if b := ctx.routeDestination(name, op, dtype); b != nil {
+			return ctx.WithBackend(b), nil
+		}
+	}
+	return nil, fmt.Errorf("backend: no profiled rotary kernel for %v", dtype)
 }

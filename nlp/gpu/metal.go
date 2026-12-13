@@ -329,7 +329,7 @@ func setMetalKVStorage(ops *backendOps, dev gpudecode.MetalFactory, storage kvSt
 // dependencies are explicit in encodeStep. Architectures with biased, parallel, post-norm, MoE,
 // state-space, partial-RoPE, or fused FFN projection graphs retain the established recorder.
 func concurrentMetalDecodeEligible(d *Decoder) bool {
-	if !denseMetalBatchEligible(d) || d.qkNorm {
+	if !denseMetalBatchEligible(d) || d.qkNorm || d.profiledRotary {
 		return false
 	}
 	for i := range d.blocks {
@@ -344,7 +344,7 @@ func concurrentMetalDecodeEligible(d *Decoder) bool {
 func denseMetalBatchEligible(d *Decoder) bool {
 	if d == nil || d.kvStorage == kvF32 || d.rwkv || d.mamba || d.mamba2 || d.jamba || d.mla ||
 		d.postNorm || d.sandwich || d.parallelRes || d.parallelTwoNorm || d.noRope ||
-		d.lnBias || d.ffnGELU || d.ffnReLU2 || d.ffnGEGLU || d.rotaryDim != d.dk ||
+		d.lnBias || d.ffnGELU || d.ffnReLU2 || d.ffnGEGLU || (d.rotaryDim != d.dk && !d.profiledRotary) ||
 		d.attnCap != 0 || d.aliBiSlopes != nil || d.outBias != nil {
 		return false
 	}

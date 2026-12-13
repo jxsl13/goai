@@ -219,6 +219,10 @@ func (m decodeRecorder) RoPEInterleavedQK(q, k, inv gpudecode.Buffer, start, row
 func (m decodeRecorder) RoPEPair(qkv, inv gpudecode.Buffer, seq, stride, headsQ, offQ, headsK, offK, hd, half, pos int, posDiv float32) error {
 	return m.r.RoPEPair(decodeBuffer(qkv), decodeBuffer(inv), seq, stride, headsQ, offQ, headsK, offK, hd, half, pos, posDiv)
 }
+func (m decodeRecorder) RotaryPair(q, k, inv gpudecode.Buffer, seq, qStride, kStride, headsQ, offQ, headsK, offK, headDim, rotaryDim, pos int, posDiv, gain float32) error {
+	return m.r.recordRotaryPair(decodeBuffer(q), decodeBuffer(k), decodeBuffer(inv), seq, qStride, kStride,
+		headsQ, offQ, headsK, offK, headDim, rotaryDim/2, pos, posDiv, gain)
+}
 func (m decodeRecorder) RoPEPairSplitF32KV(qkv, inv, q, k, v gpudecode.Buffer,
 	seq, stride, headsQ, offQ, headsK, offK, hd, half, vOff, vDim, pos, cacheOff int, posDiv float32,
 ) error {
@@ -369,9 +373,9 @@ func (m decodeRecorder) MHAF16KVSlot(q, k, v, out gpudecode.Buffer, row, kvOff, 
 }
 
 func (m decodeRecorder) RecordBatchedAttentionF16KV(q, k, v, inv, kc, vc, out gpudecode.Buffer, states []uint32,
-	heads, kvHeads, dk, rotaryDim, qStride, kvStride, kOff, vOff int, posDiv, scale float32, interleaved, tiledPrefill bool) error {
+	heads, kvHeads, dk, rotaryDim, qStride, kvStride, kOff, vOff int, posDiv, scale, rotaryGain float32, interleaved, tiledPrefill bool) error {
 	return m.r.recordBatchedAttentionF16KV(decodeBuffer(q), decodeBuffer(k), decodeBuffer(v), decodeBuffer(inv),
-		decodeBuffer(kc), decodeBuffer(vc), decodeBuffer(out), states, heads, kvHeads, dk, rotaryDim, qStride, kvStride, kOff, vOff, posDiv, scale, interleaved, tiledPrefill)
+		decodeBuffer(kc), decodeBuffer(vc), decodeBuffer(out), states, heads, kvHeads, dk, rotaryDim, qStride, kvStride, kOff, vOff, posDiv, scale, rotaryGain, interleaved, tiledPrefill)
 }
 func (m decodeRecorder) Unary(x, o gpudecode.Buffer, op int) error {
 	if op == gpudecode.UnarySigmoid {

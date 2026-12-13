@@ -42,6 +42,15 @@ func quantPhi3FromGGUF(meta map[string]any, tensors map[string]gguf.QuantTensor,
 		return nil, fmt.Errorf("nlp: Phi-3 GGUF dim %d not divisible by heads %d", cfg.Dim, cfg.Heads)
 	}
 	headDim := cfg.Dim / cfg.Heads // phi3 convention: no decoupled head_dim key
+	rotary, err := phi3Rotary(meta, headDim, func(name string) (*tensor.Tensor, error) {
+		if q, ok := tensors[name]; ok {
+			return q.Dequantize()
+		}
+		return nil, nil
+	})
+	if err != nil {
+		return nil, err
+	}
 	qSize, kvSize := cfg.Heads*headDim, cfg.KVHeads*headDim
 
 	// Unpack the packed attn_qkv / ffn_up tensors (llama.cpp's on-disk phi3 form) into the
@@ -91,7 +100,11 @@ func quantPhi3FromGGUF(meta map[string]any, tensors map[string]gguf.QuantTensor,
 			out[p+"ffn_gate.weight"], out[p+"ffn_up.weight"] = gate, up
 		}
 	}
-	return quantLlamaArchFromGGUF(arch, meta, out, compactEmbedding)
+	model, err := quantLlamaArchFromGGUF(arch, meta, out, compactEmbedding)
+	if err == nil {
+		model.Config.rotary = rotary
+	}
+	return model, err
 }
 
 // ggBlockElems returns the element count of one ggml quantization block for the tensor types

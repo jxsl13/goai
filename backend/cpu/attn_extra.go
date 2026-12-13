@@ -412,6 +412,22 @@ func ropeIntoKernel(ctx *backend.Context, in, outputs []*tensor.Tensor, attrs ba
 }
 
 func ropeTo(q, out *tensor.Tensor, pr backend.RoPEAttrs, seq, width, heads, half int, backward bool) error {
+	if pr.Profile != nil {
+		inv, gain, err := pr.Profile.Frequencies(2*half, pr.Base)
+		if err != nil {
+			return err
+		}
+		qc := q.Contiguous()
+		switch q.Dtype() {
+		case tensor.F32:
+			ropeApplyProfile(qc.Storage().F32(), out.Storage().F32(), seq, width, heads, pr.PosOffset, inv, gain, backward)
+		case tensor.F64:
+			ropeApplyProfile(qc.Storage().F64(), out.Storage().F64(), seq, width, heads, pr.PosOffset, inv, gain, backward)
+		default:
+			return fmt.Errorf("cpu: rope unsupported dtype %v", q.Dtype())
+		}
+		return nil
+	}
 	inv, posDiv, fk := cachedRoPEFreqs(2*half, pr)
 	var zeta []float64
 	if pr.XPos {
@@ -429,6 +445,35 @@ func ropeTo(q, out *tensor.Tensor, pr backend.RoPEAttrs, seq, width, heads, half
 		return fmt.Errorf("cpu: rope unsupported dtype %v", q.Dtype())
 	}
 	return nil
+}
+
+// ropeApplyProfile rotates only the prefix selected by the profile. It also
+// supports aliased input and output, used by quantized decode.
+func ropeApplyProfile[T normFloat](x, out []T, seq, width, heads, posOff int, inv []float64, gain float64, backward bool) {
+	hd, half := width/heads, len(inv)
+	parallelWork(seq, width*8, func(lo, hi int) {
+		cs, sn := make([]float64, half), make([]float64, half)
+		for p := lo; p < hi; p++ {
+			pos := float64(posOff + p)
+			if backward {
+				pos = -pos
+			}
+			for i, freq := range inv {
+				s, c := math.Sincos(pos * freq)
+				cs[i], sn[i] = gain*c, gain*s
+			}
+			for h := range heads {
+				off := p*width + h*hd
+				in, dst := x[off:off+hd], out[off:off+hd]
+				for i, c := range cs {
+					re, im := float64(in[i]), float64(in[i+half])
+					s := sn[i]
+					dst[i], dst[i+half] = T(re*c-im*s), T(im*c+re*s)
+				}
+				copy(dst[2*half:], in[2*half:])
+			}
+		}
+	})
 }
 
 // ropeApply rotates every head's (i, i+half) pair of row p by angle

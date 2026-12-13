@@ -238,8 +238,8 @@ func (m *Llama) DecodeStep(ctx *backend.Context, cache *LlamaCache, token, pos i
 	// all layer-independent), so box each into the Attrs interface ONCE per token here
 	// rather than re-boxing it inside the per-layer closure — as concrete structs passed to
 	// exec1's Attrs parameter they were heap-boxed ~N_layers times per decoded token (T955).
-	qRoPE := backend.Attrs(backend.RoPEAttrs{Base: cfg.RopeBase, Heads: cfg.Heads, PosOffset: pos})
-	kRoPE := backend.Attrs(backend.RoPEAttrs{Base: cfg.RopeBase, Heads: kv, PosOffset: pos})
+	qRoPE := backend.Attrs(cfg.RoPE(cfg.Heads, pos))
+	kRoPE := backend.Attrs(cfg.RoPE(kv, pos))
 	attn := backend.Attrs(backend.AttnAttrs{Heads: cfg.Heads, KVHeads: kv, Causal: false, Scale: cfg.attnScale()})
 	h, err := m.blockStack(ctx, x, func(layerCtx *backend.Context, l int, q, k, v *tensor.Tensor) (*tensor.Tensor, error) {
 		// RoPE the single token at its absolute position, then append k,v to the cache.

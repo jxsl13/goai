@@ -19,7 +19,7 @@ import (
 func (Backend) PagedF16KVAvailable() bool { return C.mtl_paged_f16kv_available() != 0 }
 
 func (m decodeRecorder) RecordPagedAttentionF16KV(q, k, v, inv, out, table gpudecode.Buffer, slabs []gpudecode.Buffer, states []uint32,
-	heads, kvHeads, dk, rotaryDim, qStride, kvStride, kOff, vOff, tableStride int, posDiv, scale float32, interleaved, tiledPrefill bool) error {
+	heads, kvHeads, dk, rotaryDim, qStride, kvStride, kOff, vOff, tableStride int, posDiv, scale, rotaryGain float32, interleaved, tiledPrefill bool) error {
 	rows := len(states) / 2
 	r := m.r
 	if r == nil || r.handle == nil || len(states)%2 != 0 || rows < 1 || rows > 2048 || tableStride < 1 || tableStride > math.MaxInt32 ||
@@ -59,7 +59,7 @@ func (m decodeRecorder) RecordPagedAttentionF16KV(q, k, v, inv, out, table gpude
 	rc := C.mtl_recorder_paged_batch_attn(r.handle, qb.handle, kb.handle, vb.handle, ib.handle, ob.handle, tb.handle,
 		&addresses[0], C.int(len(addresses)/2), (*C.uint32_t)(unsafe.Pointer(&states[0])), C.int(rows), C.int(maxKeys),
 		C.int(heads), C.int(kvHeads), C.int(dk), C.int(rotaryDim), C.int(qStride), C.int(kvStride), C.int(kOff), C.int(vOff),
-		C.int(tableStride), C.float(posDiv), C.float(scale), boolToCInt(interleaved), boolToCInt(tiledPrefill), r.takeBarrier())
+		C.int(tableStride), C.float(posDiv), C.float(scale), C.float(rotaryGain), boolToCInt(interleaved), boolToCInt(tiledPrefill), r.takeBarrier())
 	runtime.KeepAlive(slabs)
 	runtime.KeepAlive([...]gpudecode.Buffer{q, k, v, inv, out, table})
 	if rc != 0 {

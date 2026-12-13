@@ -98,3 +98,48 @@ func TestRoPEBackwardInvertsForward(t *testing.T) {
 	}
 	assertCloseUlps(t, back[0], q, "rope-roundtrip")
 }
+
+func TestRoPEProfileForwardAndTranspose(t *testing.T) {
+	ctx := backend.NewContext().WithBackend(cpuBackend(t))
+	q := tensor.New(tensor.F64, tensor.Shape{2, 12})
+	for row := range 2 {
+		for col := range 12 {
+			q.SetF64(float64(1+12*row+col), row, col)
+		}
+	}
+	a := backend.RoPEAttrs{
+		Base: 16, Heads: 2, PosOffset: 3,
+		Profile: &backend.RoPEProfile{Channels: 4, Factors: []float64{1, 2}, Gain: 1.25},
+	}
+
+	for _, tc := range []struct {
+		op   backend.Op
+		sign float64
+	}{{backend.OpRoPE, 1}, {backend.OpRoPEBackward, -1}} {
+		out, err := backend.Execute(ctx, tc.op, []*tensor.Tensor{q}, a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for row := range 2 {
+			for head := range 2 {
+				base := head * 6
+				for pair, frequency := range []float64{1, 0.125} {
+					lo, hi := base+pair, base+pair+2
+					s, c := math.Sincos(tc.sign * float64(row+3) * frequency)
+					x, y := q.AtF64(row, lo), q.AtF64(row, hi)
+					if got, want := out[0].AtF64(row, lo), 1.25*(x*c-y*s); math.Abs(got-want) > 1e-12 {
+						t.Fatalf("%v row %d column %d: got %g, want %g", tc.op, row, lo, got, want)
+					}
+					if got, want := out[0].AtF64(row, hi), 1.25*(y*c+x*s); math.Abs(got-want) > 1e-12 {
+						t.Fatalf("%v row %d column %d: got %g, want %g", tc.op, row, hi, got, want)
+					}
+				}
+				for col := base + 4; col < base+6; col++ {
+					if out[0].AtF64(row, col) != q.AtF64(row, col) {
+						t.Fatalf("%v changed unrotated tail at row %d column %d", tc.op, row, col)
+					}
+				}
+			}
+		}
+	}
+}

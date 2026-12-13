@@ -747,7 +747,7 @@ int mtl_recorder_rope_pair_f16kv_append(void* rec,
     if (barrierBefore) recorder_memory_barrier(rec);
     if (!gRoPEF16KVAppendEnabled) {
         int rc = mtl_recorder_rope2(
-            rec, qkvh, invh, 1, stride, headsQ, offQ, headsK, offK, hd, half, pos, posDiv, 0);
+            rec, qkvh, qkvh, invh, 1, stride, stride, headsQ, offQ, headsK, offK, hd, half, pos, posDiv, 1.0f, 0);
         if (rc != 0) return rc;
         recorder_memory_barrier(rec);
         return mtl_recorder_f32_to_f16_kv_2d(
@@ -785,6 +785,7 @@ static NSString* const kRoPE2Source =
      "                  device const float* INV [[buffer(1)]],\n"
      "                  constant int* P [[buffer(2)]],\n"
      "                  constant float* F [[buffer(3)]],\n"
+     "                  device float* K [[buffer(4)]],\n"
      "                  uint gid [[thread_position_in_grid]]) {\n"
      "  int seq=P[0], stride=P[1], headsQ=P[2], offQ=P[3], headsK=P[4], offK=P[5];\n"
      "  int hd=P[6], halfd=P[7], posOffset=P[8];\n"
@@ -792,13 +793,14 @@ static NSString* const kRoPE2Source =
      "  if ((int)gid >= total) return;\n"
      "  int p=(int)gid/hh; int rem=(int)gid%hh; int h=rem/halfd; int i=rem%halfd;\n"
      "  int base = (h < headsQ) ? (offQ + p*stride + h*hd + i)\n"
-     "                          : (offK + p*stride + (h-headsQ)*hd + i);\n"
+     "                          : (offK + p*P[9] + (h-headsQ)*hd + i);\n"
      "  float pos=float(p+posOffset)/F[0];\n"
      "  float theta=INV[i];\n"
-     "  float c=cos(pos*theta), s=sin(pos*theta);\n"
-     "  float qi=Q[base], qih=Q[base+halfd];\n"
-     "  Q[base]=qi*c-qih*s;\n"
-     "  Q[base+halfd]=qih*c+qi*s;\n"
+     "  float c=cos(pos*theta)*F[1], s=sin(pos*theta)*F[1];\n"
+     "  device float* band = h < headsQ ? Q : K;\n"
+     "  float qi=band[base], qih=band[base+halfd];\n"
+     "  band[base]=qi*c-qih*s;\n"
+     "  band[base+halfd]=qih*c+qi*s;\n"
      "}\n"
      "kernel void rope2_split(device const float* QKV [[buffer(0)]],\n"
      "                        device const float* INV [[buffer(1)]],\n"
@@ -898,17 +900,17 @@ static id<MTLComputePipelineState> rope2_pipeline(int index, int headDim) {
 
 // mtl_recorder_rope2 encodes the fused two-band in-place rotation (see kRoPE2Source) into the
 // recorder's command buffer. No commit.
-int mtl_recorder_rope2(void* rec, void* qh, void* invh,
-                       int seq, int stride, int headsQ, int offQ, int headsK, int offK,
-                       int hd, int half, int posOffset, float posDiv, int barrierBefore) {
-    if (rec == NULL || qh == NULL || invh == NULL) return -2;
+int mtl_recorder_rope2(void* rec, void* qh, void* kh, void* invh,
+                       int seq, int qStride, int kStride, int headsQ, int offQ, int headsK, int offK,
+                       int hd, int half, int posOffset, float posDiv, float gain, int barrierBefore) {
+    if (rec == NULL || qh == NULL || kh == NULL || invh == NULL) return -2;
     id<MTLComputePipelineState> pipe = rope2_pipeline(RoPE2InPlace, 0);
     if (!pipe) return -6;
     if (barrierBefore) recorder_memory_barrier(rec);
     id<MTLBuffer> qb = (__bridge id<MTLBuffer>)qh;
     id<MTLBuffer> ib = (__bridge id<MTLBuffer>)invh;
-    int P[9] = {seq, stride, headsQ, offQ, headsK, offK, hd, half, posOffset};
-    float F[1] = {posDiv};
+    int P[10] = {seq, qStride, headsQ, offQ, headsK, offK, hd, half, posOffset, kStride};
+    float F[2] = {posDiv, gain};
     int total = seq * (headsQ + headsK) * half;
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"rope_pair");
     [enc setComputePipelineState:pipe];
@@ -916,6 +918,7 @@ int mtl_recorder_rope2(void* rec, void* qh, void* invh,
     [enc setBuffer:ib offset:0 atIndex:1];
     [enc setBytes:P length:sizeof(P) atIndex:2];
     [enc setBytes:F length:sizeof(F) atIndex:3];
+    [enc setBuffer:(__bridge id<MTLBuffer>)kh offset:0 atIndex:4];
     NSUInteger tg = pipe.maxTotalThreadsPerThreadgroup;
     if ((NSUInteger)total < tg) tg = (NSUInteger)total;
     [enc dispatchThreads:MTLSizeMake(total,1,1) threadsPerThreadgroup:MTLSizeMake(tg,1,1)];
@@ -12033,13 +12036,13 @@ static void encode_half_batch_attention(void *rec, id<MTLComputePipelineState> c
 
 int mtl_recorder_dense_batch_attn(void *rec, void *q, void *k, void *v, void *inv, void *kc, void *vc, void *out,
     const uint32_t *states, int rows, int maxKeys, int heads, int kvHeads, int dk, int rotaryDim,
-    int qStride, int kStride, int vStride, int kOffset, int vOffset, float posDiv, float scale, int interleaved, int tiledPrefill, int barrierBefore) {
+    int qStride, int kStride, int vStride, int kOffset, int vOffset, float posDiv, float scale, float rotaryGain, int interleaved, int tiledPrefill, int barrierBefore) {
     id<MTLComputePipelineState> attention = batched_half_attention_pipeline(dk);
     if (!attention || !batchedHalfAppend || batchedHalfAppend.maxTotalThreadsPerThreadgroup < 128) return -5;
     if (barrierBefore) recorder_memory_barrier(rec);
     const size_t stateBytes = 2 * (size_t)rows * sizeof(uint32_t);
-    struct { uint32_t qStride, kStride, vStride, kOffset, vOffset, heads, kvHeads, dk, rotaryDim; float posDiv; uint32_t interleaved; }
-        rotary = {qStride, kStride, vStride, kOffset, vOffset, heads, kvHeads, dk, rotaryDim, posDiv, interleaved};
+    struct { uint32_t qStride, kStride, vStride, kOffset, vOffset, heads, kvHeads, dk, rotaryDim; float posDiv, gain; uint32_t interleaved; }
+        rotary = {qStride, kStride, vStride, kOffset, vOffset, heads, kvHeads, dk, rotaryDim, posDiv, rotaryGain, interleaved};
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"mha.batch.f16.rope_append");
     [enc setComputePipelineState:batchedHalfAppend];
     [enc setBuffer:(__bridge id<MTLBuffer>)q offset:0 atIndex:0];
@@ -12089,7 +12092,7 @@ static id<MTLComputePipelineState> paged_half_attention_pipeline(int dk) {
 int mtl_recorder_paged_batch_attn(void *rec, void *q, void *k, void *v, void *inv, void *out, void *table,
     const uintptr_t *slabs, int slabCount, const uint32_t *states, int rows, int maxKeys, int heads, int kvHeads,
     int dk, int rotaryDim, int qStride, int kvStride, int kOffset, int vOffset, int tableStride,
-    float posDiv, float scale, int interleaved, int tiledPrefill, int barrierBefore) {
+    float posDiv, float scale, float rotaryGain, int interleaved, int tiledPrefill, int barrierBefore) {
     if (!mtl_paged_f16kv_available() || !ensure_compact_kv_library()) return -5;
     id<MTLComputePipelineState> attention = paged_half_attention_pipeline(dk);
     static dispatch_once_t init;
@@ -12115,8 +12118,8 @@ int mtl_recorder_paged_batch_attn(void *rec, void *q, void *k, void *v, void *in
         if (!stateBuffer) return -3;
     }
     if (barrierBefore) recorder_memory_barrier(rec);
-    struct { uint32_t qStride, kStride, vStride, kOffset, vOffset, heads, kvHeads, dk, rotaryDim; float posDiv; uint32_t interleaved; }
-        rotary = {qStride, kvStride, kvStride, kOffset, vOffset, heads, kvHeads, dk, rotaryDim, posDiv, interleaved};
+    struct { uint32_t qStride, kStride, vStride, kOffset, vOffset, heads, kvHeads, dk, rotaryDim; float posDiv, gain; uint32_t interleaved; }
+        rotary = {qStride, kvStride, kvStride, kOffset, vOffset, heads, kvHeads, dk, rotaryDim, posDiv, rotaryGain, interleaved};
     uint32_t stride = tableStride;
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"mha.paged.f16.rope_append");
     [enc setComputePipelineState:append];
