@@ -47,7 +47,7 @@ func (b *batchedMetalDecoder) verifyLookup(seq gpudecode.BatchSequence, window [
 				return nil, err
 			}
 		}
-		if err := b.prefillQwen35Chunk(window, s.slot, pos, rows, logits); err != nil {
+		if err := b.prefillQwen35Chunk(window, s.slot, pos, rows, logits, nil); err != nil {
 			return nil, err
 		}
 	} else {
@@ -56,7 +56,7 @@ func (b *batchedMetalDecoder) verifyLookup(seq gpudecode.BatchSequence, window [
 		for i := range window {
 			states[2*i], states[2*i+1] = base, uint32(pos+i)
 		}
-		if err := b.forward(window, states[:2*rows], logits, nil, nil); err != nil {
+		if err := b.forward(window, states[:2*rows], logits, nil, nil, nil); err != nil {
 			return nil, err
 		}
 	}
@@ -73,7 +73,7 @@ func (b *batchedMetalDecoder) verifyLookup(seq gpudecode.BatchSequence, window [
 				return nil, err
 			}
 		}
-		if err := b.prefillQwen35Chunk(window[:len(verified)], s.slot, pos, 0, nil); err != nil {
+		if err := b.prefillQwen35Chunk(window[:len(verified)], s.slot, pos, 0, nil, nil); err != nil {
 			return nil, err
 		}
 	}
@@ -137,6 +137,10 @@ func (b *batchedMetalDecoder) reserveLookupCheckpoint(floats int) (buffer, error
 func (b *batchedMetalDecoder) verifyLookupBatch(active []gpudecode.BatchSequence, windows [][]int) (_ [][]int, err error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	return b.verifyWindows(active, windows, nil)
+}
+
+func (b *batchedMetalDecoder) verifyWindows(active []gpudecode.BatchSequence, windows [][]int, capture buffer) (_ [][]int, err error) {
 	if err := b.selectSequences(active, len(windows)); err != nil {
 		return nil, err
 	}
@@ -183,7 +187,7 @@ func (b *batchedMetalDecoder) verifyLookupBatch(active []gpudecode.BatchSequence
 			return nil, err
 		}
 	}
-	if err := b.forwardLookupBatch(&batch, logits); err != nil {
+	if err := b.forwardLookupBatch(&batch, logits, capture); err != nil {
 		return nil, err
 	}
 	var indices [batchedLookupRows]int32
@@ -212,7 +216,7 @@ func (b *batchedMetalDecoder) verifyLookupBatch(active []gpudecode.BatchSequence
 		}
 	}
 	if replay.rows > 0 {
-		if err := b.forwardLookupBatch(&replay, nil); err != nil {
+		if err := b.forwardLookupBatch(&replay, nil, nil); err != nil {
 			return nil, err
 		}
 	}
@@ -222,16 +226,16 @@ func (b *batchedMetalDecoder) verifyLookupBatch(active []gpudecode.BatchSequence
 	return verified[:len(active)], nil
 }
 
-func (b *batchedMetalDecoder) forwardLookupBatch(batch *metalLookupBatch, logits buffer) error {
+func (b *batchedMetalDecoder) forwardLookupBatch(batch *metalLookupBatch, logits, capture buffer) error {
 	if batch.groups == 1 && b.model.qwen35 != nil {
 		span := batch.spans[0]
 		logitRows := batch.rows
 		if logits == nil {
 			logitRows = 0
 		}
-		return b.prefillQwen35Chunk(batch.tokens[:batch.rows], span.slot, span.pos, logitRows, logits)
+		return b.prefillQwen35Chunk(batch.tokens[:batch.rows], span.slot, span.pos, logitRows, logits, capture)
 	}
-	return b.forward(batch.tokens[:batch.rows], batch.states[:2*batch.rows], logits, nil, batch.spans[:batch.groups])
+	return b.forward(batch.tokens[:batch.rows], batch.states[:2*batch.rows], logits, nil, batch.spans[:batch.groups], capture)
 }
 
 func (b *batchedMetalDecoder) copyLookupCheckpoints(data buffer, snapshots []int, restore bool) error {

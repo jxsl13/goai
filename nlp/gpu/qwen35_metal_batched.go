@@ -36,7 +36,18 @@ func (b *batchedMetalDecoder) prefillQwen35(prompts [][]int32) ([]int32, error) 
 			if end == len(prompt) {
 				logitRows = 1
 			}
-			err := b.prefillQwen35Chunk(tokens, seq.slot, seq.length+start, logitRows, d.logits.b)
+			var capture buffer
+			var err error
+			if seq.mtp != nil {
+				capture, err = b.mtp.capture.ensure(d.ops.newBuffer, len(tokens)*d.d)
+			}
+			pos := seq.length + start
+			if err == nil {
+				err = b.prefillQwen35Chunk(tokens, seq.slot, pos, logitRows, d.logits.b, capture)
+			}
+			if err == nil && capture != nil {
+				err = b.mtp.prefill(seq, tokens, pos, capture)
+			}
 			if err == nil && logitRows != 0 {
 				err = batchArgmax(d.logits.b, d.v, result[i:i+1])
 			}
@@ -53,7 +64,7 @@ func (b *batchedMetalDecoder) prefillQwen35(prompts [][]int32) ([]int32, error) 
 	return result, nil
 }
 
-func (b *batchedMetalDecoder) prefillQwen35Chunk(tokens []int, slot, pos, logitRows int, logits buffer) error {
+func (b *batchedMetalDecoder) prefillQwen35Chunk(tokens []int, slot, pos, logitRows int, logits, capture buffer) error {
 	d, rows := b.model, len(tokens)
 	scratch, err := d.scratchForRows(rows)
 	if err != nil {
@@ -102,7 +113,7 @@ func (b *batchedMetalDecoder) prefillQwen35Chunk(tokens []int, slot, pos, logitR
 			return err
 		}
 		ffnRows := rows
-		if i == len(d.blocks)-1 {
+		if i == len(d.blocks)-1 && capture == nil {
 			if logitRows == 0 {
 				return r.Finish()
 			}
@@ -115,6 +126,19 @@ func (b *batchedMetalDecoder) prefillQwen35Chunk(tokens []int, slot, pos, logitR
 		}
 		if err := firstErr(d.recordFFNSublayer(r, features.experts, layer, ffnRows), recordBarrier(r)); err != nil {
 			return err
+		}
+	}
+	if capture != nil {
+		if err := r.Blit(d.dx.b, 0, capture, 0, rows*d.d); err != nil {
+			return err
+		}
+		if logitRows == 0 {
+			return r.Finish()
+		}
+		if rows > logitRows {
+			if err := firstErr(r.Blit(d.dx.b, (rows-logitRows)*d.d, d.dx.b, 0, logitRows*d.d), recordBarrier(r)); err != nil {
+				return err
+			}
 		}
 	}
 	if err := firstErr(d.norm(r, d.dx.b, d.gFinal.b, d.bFinalBeta(), d.xn.b, logitRows),

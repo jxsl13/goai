@@ -33,6 +33,7 @@ type batchedMetalDecoder struct {
 	prefixEpoch                 uint64
 	lookupCheckpoint            growBuffer
 	lookupAccepted              []int
+	mtp                         *metalBatchMTP
 }
 
 const metalBatchTile = 512
@@ -83,6 +84,7 @@ type metalBatchSequence struct {
 	decoder *batchedMetalDecoder
 	slot    int
 	length  int
+	mtp     *metalMTPSlot
 }
 
 func (s *metalBatchSequence) Len() int {
@@ -135,6 +137,9 @@ func (b *batchedMetalDecoder) Close() {
 		b.prefillZero.release()
 		b.prefillHistory.release()
 		b.lookupCheckpoint.release()
+		if b.mtp != nil {
+			b.mtp.release()
+		}
 		b.model.Release()
 		b.model = nil
 		clear(b.slots)
@@ -155,7 +160,7 @@ func (b *batchedMetalDecoder) Logits(active []gpudecode.BatchSequence, tokens []
 	if err != nil {
 		return nil, err
 	}
-	if err := b.forward(b.tokens[:len(active)], b.states[:2*len(active)], logits, nil, nil); err != nil {
+	if err := b.forward(b.tokens[:len(active)], b.states[:2*len(active)], logits, nil, nil, nil); err != nil {
 		logits.Release()
 		b.invalidateRecurrent(len(active))
 		return nil, err
@@ -180,7 +185,7 @@ func (b *batchedMetalDecoder) decodePrepared(rows int) ([]int32, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := b.forward(b.tokens[:rows], b.states[:2*rows], logits, nil, nil); err != nil {
+	if err := b.forward(b.tokens[:rows], b.states[:2*rows], logits, nil, nil, nil); err != nil {
 		b.invalidateRecurrent(rows)
 		return nil, err
 	}
@@ -227,7 +232,7 @@ func (b *batchedMetalDecoder) Prefill(active []gpudecode.BatchSequence, prompts 
 				return nil, fmt.Errorf("nlp/gpu: Metal prefill token outside vocabulary at row %d", i)
 			}
 		}
-		oneRowPerSlot = oneRowPerSlot && len(prompt) == 1
+		oneRowPerSlot = oneRowPerSlot && len(prompt) == 1 && b.active[i].mtp == nil
 	}
 	if oneRowPerSlot {
 		for i, seq := range b.active[:len(prompts)] {
@@ -276,7 +281,7 @@ func (b *batchedMetalDecoder) Prefill(active []gpudecode.BatchSequence, prompts 
 				return nil, err
 			}
 		}
-		if err := b.forward(tokens, states, logits, selected, nil); err != nil {
+		if err := b.forward(tokens, states, logits, selected, nil, nil); err != nil {
 			return nil, err
 		}
 		if len(selected) != 0 {
@@ -329,6 +334,7 @@ func (b *batchedMetalDecoder) prepare(active []gpudecode.BatchSequence, tokens [
 func (b *batchedMetalDecoder) advance(rows int) {
 	for _, seq := range b.active[:rows] {
 		seq.length++
+		seq.mtp = nil
 	}
 }
 
@@ -344,7 +350,7 @@ func (b *batchedMetalDecoder) invalidateRecurrent(rows int) {
 	}
 }
 
-func (b *batchedMetalDecoder) forward(tokens []int, states []uint32, logits buffer, selected []int, spans []metalTokenSpan) error {
+func (b *batchedMetalDecoder) forward(tokens []int, states []uint32, logits buffer, selected []int, spans []metalTokenSpan, capture buffer) error {
 	d, rows := b.model, len(tokens)
 	scratch, err := d.scratchForRows(rows)
 	if err != nil {
@@ -373,7 +379,7 @@ func (b *batchedMetalDecoder) forward(tokens []int, states []uint32, logits buff
 		return fmt.Errorf("nlp/gpu: Metal recorder lacks batched binary16 attention")
 	}
 	if d.qwen35 != nil {
-		if err := b.recordQwen35Layers(r, attention, rows, states, spans, logits == nil); err != nil {
+		if err := b.recordQwen35Layers(r, attention, rows, states, spans, logits == nil && capture == nil); err != nil {
 			return err
 		}
 	} else {
@@ -381,6 +387,11 @@ func (b *batchedMetalDecoder) forward(tokens []int, states []uint32, logits buff
 			if err := b.recordLayer(r, attention, layer, rows, states); err != nil {
 				return err
 			}
+		}
+	}
+	if capture != nil {
+		if err := r.Blit(d.dx.b, 0, capture, 0, rows*d.d); err != nil {
+			return err
 		}
 	}
 	if logits == nil {

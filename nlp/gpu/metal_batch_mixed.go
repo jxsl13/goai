@@ -56,7 +56,7 @@ func (b *batchedMetalDecoder) mixedStep(active []gpudecode.BatchSequence, groups
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := b.forward(tokens, states, logits, selected, nil); err != nil {
+	if err := b.forward(tokens, states, logits, selected, nil, nil); err != nil {
 		if !greedy {
 			logits.Release()
 		}

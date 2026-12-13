@@ -14,19 +14,32 @@ type metalSlotPrefix struct {
 	live, prompt []int
 	state        growBuffer
 	used         uint64
+	liveMTP      *metalMTPSlot
+	promptMTP    bool
 }
 
 func (b *batchedMetalDecoder) NewSequenceForPrompt(prompt []int) gpudecode.BatchSequence {
+	if len(prompt) == 0 {
+		return nil
+	}
+	return b.newSequenceForPrompt(prompt, false)
+}
+
+func (b *batchedMetalDecoder) newSequenceForMTP(prompt []int) gpudecode.BatchSequence {
+	return b.newSequenceForPrompt(prompt, true)
+}
+
+func (b *batchedMetalDecoder) newSequenceForPrompt(prompt []int, mtp bool) gpudecode.BatchSequence {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.model == nil || len(prompt) == 0 {
+	if b.model == nil {
 		return nil
 	}
 	if b.prefixes == nil {
 		b.prefixes = make([]metalSlotPrefix, len(b.slots))
 	}
 	// The final prompt token always runs again to produce fresh logits.
-	prefix := prompt[:len(prompt)-1]
+	prefix := prompt[:max(0, len(prompt)-1)]
 	slot, length, restore := -1, 0, false
 	for i, seq := range b.slots {
 		if seq != nil {
@@ -36,10 +49,10 @@ func (b *batchedMetalDecoder) NewSequenceForPrompt(prompt []int) gpudecode.Batch
 		n := generation.SharedPrefix(prefix, p.live)
 		fromCheckpoint := false
 		if b.model.qwen35 != nil {
-			if n < len(p.live) {
+			if n < len(p.live) || mtp && p.liveMTP == nil {
 				n = 0 // The live recurrent state cannot be rewound.
 			}
-			if len(p.prompt) > n && generation.SharedPrefix(prefix, p.prompt) == len(p.prompt) {
+			if len(p.prompt) > n && (!mtp || p.promptMTP) && generation.SharedPrefix(prefix, p.prompt) == len(p.prompt) {
 				n, fromCheckpoint = len(p.prompt), true
 			}
 		}
@@ -54,13 +67,30 @@ func (b *batchedMetalDecoder) NewSequenceForPrompt(prompt []int) gpudecode.Batch
 	if restore && b.model.copyQwen35State(p.state.b, slot, 0, false, true) != nil {
 		length = 0
 	}
-	p.live = nil
+	var draft *metalMTPSlot
+	if mtp {
+		switch {
+		case length == 0:
+			draft = new(metalMTPSlot)
+		case restore:
+			if b.mtp.copyTail(slot, true) == nil {
+				draft = &metalMTPSlot{position: length}
+			} else {
+				length = 0
+				draft = new(metalMTPSlot)
+			}
+		default:
+			draft = p.liveMTP
+		}
+	}
+	p.live, p.liveMTP = nil, nil
 	if length < len(p.prompt) {
 		p.prompt = nil
+		p.promptMTP = false
 	}
 	b.prefixEpoch++
 	p.used = b.prefixEpoch
-	seq := &metalBatchSequence{decoder: b, slot: slot, length: length}
+	seq := &metalBatchSequence{decoder: b, slot: slot, length: length, mtp: draft}
 	b.slots[slot] = seq
 	return seq
 }
@@ -77,6 +107,7 @@ func (s *metalBatchSequence) RememberPrompt(tokens []int) {
 		return
 	}
 	p.prompt = nil
+	p.promptMTP = false
 	d := b.model
 	floats := d.qwen35StateFloats()
 	if floats > metalPrefixCheckpointBytes/4 {
@@ -100,6 +131,7 @@ func (s *metalBatchSequence) RememberPrompt(tokens []int) {
 	}
 	if d.copyQwen35State(p.state.b, s.slot, 0, false, false) == nil {
 		p.prompt = slices.Clone(tokens)
+		p.promptMTP = s.mtp != nil && s.mtp.position == len(tokens) && b.mtp.copyTail(s.slot, false) == nil
 	}
 }
 
@@ -108,7 +140,8 @@ func (s *metalBatchSequence) RememberConsumed(tokens []int) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.prefixes != nil && b.slots[s.slot] == s && len(tokens) == s.length {
-		b.prefixes[s.slot].live = slices.Clone(tokens)
+		slot := &b.prefixes[s.slot]
+		slot.live, slot.liveMTP = slices.Clone(tokens), s.mtp
 	}
 }
 
@@ -125,4 +158,5 @@ func (b *batchedMetalDecoder) releaseSlotCheckpoint(slot int) {
 	b.checkpointBytes -= p.state.n * 4
 	p.state.release()
 	p.prompt = nil
+	p.promptMTP = false
 }

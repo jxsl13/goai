@@ -114,13 +114,14 @@ func (s *BatchStream) NextToken(ctx context.Context) (BatchToken, error) {
 // BatchScheduler owns a batched decoder and admits requests between iterations.
 // Close releases the decoder. Clients may call Submit and Metrics concurrently.
 type BatchScheduler struct {
-	dec     gpudecode.BatchedLlama
-	ctxSize int
-	cfg     BatchSchedulerConfig
-	lookup  bool
-	wake    chan struct{}
-	stop    chan struct{}
-	done    chan struct{}
+	dec      gpudecode.BatchedLlama
+	ctxSize  int
+	cfg      BatchSchedulerConfig
+	lookup   bool
+	mtpSlots int
+	wake     chan struct{}
+	stop     chan struct{}
+	done     chan struct{}
 
 	mu      sync.Mutex
 	closed  bool
@@ -143,6 +144,7 @@ type scheduledBatchRequest struct {
 	preempted           bool
 	promptRemembered    bool
 	lookup              *promptLookupGate
+	mtp                 bool
 	logprobs            int
 }
 
@@ -169,7 +171,7 @@ func NewBatchScheduler(dec gpudecode.BatchedLlama, cfg BatchSchedulerConfig) (*B
 		cfg.MaxWaiting = 64
 	}
 	switch cfg.Speculative {
-	case "", SpeculativeOff, SpeculativeAuto, SpeculativePromptLookup:
+	case "", SpeculativeOff, SpeculativeAuto, SpeculativePromptLookup, SpeculativeMTP:
 	default:
 		return nil, fmt.Errorf("nlp/gpu: unknown speculative mode %q", cfg.Speculative)
 	}
@@ -178,10 +180,22 @@ func NewBatchScheduler(dec gpudecode.BatchedLlama, cfg BatchSchedulerConfig) (*B
 	if n <= 0 {
 		return nil, fmt.Errorf("nlp/gpu: batch scheduler decoder has no context capacity")
 	}
+	mtpSlots := 0
+	if cfg.Speculative == SpeculativeMTP {
+		draft, ok := dec.(mtpBatchDecoder)
+		if !ok {
+			return nil, fmt.Errorf("nlp/gpu: MTP requires a batched Qwen3.5 Metal decoder")
+		}
+		if err := draft.enableMTP(); err != nil {
+			return nil, err
+		}
+		mtpSlots = draft.mtpSlots()
+	}
 	s := &BatchScheduler{
 		dec: dec, ctxSize: n, cfg: cfg, wake: make(chan struct{}, 1),
-		lookup: supported && cfg.Speculative != "" && cfg.Speculative != SpeculativeOff && spec.supportsLookup(),
-		stop:   make(chan struct{}), done: make(chan struct{}),
+		lookup:   supported && (cfg.Speculative == SpeculativeAuto || cfg.Speculative == SpeculativePromptLookup) && spec.supportsLookup(),
+		mtpSlots: mtpSlots,
+		stop:     make(chan struct{}), done: make(chan struct{}),
 	}
 	go s.run()
 	return s, nil
@@ -212,9 +226,13 @@ func (s *BatchScheduler) Submit(ctx context.Context, req BatchRequest) (*BatchSt
 	}
 	control := generation.Resolve(req.Options)
 	capacity := 1
-	lookup := s.lookup && !req.DisableSpeculation && req.Logprobs == nil && (req.Sampler == nil || fastGreedySampler(req.Sampler))
+	eligible := !req.DisableSpeculation && req.Logprobs == nil && (req.Sampler == nil || fastGreedySampler(req.Sampler))
+	lookup := s.lookup && eligible
+	mtp := s.mtpSlots > 0 && eligible && min(req.MaxNew, s.ctxSize-n) > 1
 	if lookup {
 		capacity = servingDraftTokens + 1
+	} else if mtp {
+		capacity = 4
 	}
 	t := &BatchStream{tokens: make(chan BatchToken, capacity), wake: s.signal}
 	s.mu.Lock()
@@ -235,6 +253,7 @@ func (s *BatchScheduler) Submit(ctx context.Context, req BatchRequest) (*BatchSt
 		ctx: ctx, stopWake: context.AfterFunc(ctx, s.signal), stream: t,
 		sampler: req.Sampler, control: control, history: history,
 		end: n + count, promptLen: n, submitted: time.Now(), logprobs: logprobs,
+		mtp: mtp,
 	}
 	if lookup {
 		st.lookup = new(promptLookupGate)

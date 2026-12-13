@@ -24,17 +24,25 @@ type promptBatchSequence interface {
 }
 
 func (s *BatchScheduler) reserve(r *scheduledBatchRequest) gpudecode.BatchSequence {
-	if cached, ok := s.dec.(promptBatchDecoder); ok && s.cfg.ReusePrompt {
-		seq := cached.NewSequenceForPrompt(r.history)
-		if seq != nil {
-			r.pos = seq.Len()
-			if !r.preempted {
-				r.stream.cached.Store(int64(r.pos))
-			}
+	var seq gpudecode.BatchSequence
+	if r.mtp {
+		var prompt []int
+		if s.cfg.ReusePrompt {
+			prompt = r.history
 		}
-		return seq
+		seq = s.dec.(mtpBatchDecoder).newSequenceForMTP(prompt)
+	} else if cached, ok := s.dec.(promptBatchDecoder); ok && s.cfg.ReusePrompt {
+		seq = cached.NewSequenceForPrompt(r.history)
+	} else {
+		return s.dec.NewSequence()
 	}
-	return s.dec.NewSequence()
+	if seq != nil {
+		r.pos = seq.Len()
+		if !r.preempted {
+			r.stream.cached.Store(int64(r.pos))
+		}
+	}
+	return seq
 }
 
 type batchIteration struct {
@@ -96,8 +104,12 @@ func (s *BatchScheduler) run() {
 		running = s.admit(running)
 		s.publish(step, running)
 		mode := s.cfg.Speculative
-		if s.lookup && mode == SpeculativeAuto && len(running) >= batchedLookupSaturation {
-			mode = pauseLookupUnderLoad(running)
+		if len(running) >= batchedLookupSaturation {
+			if mode == SpeculativeAuto && s.lookup {
+				mode = pauseLookupUnderLoad(running)
+			} else if mode == SpeculativeMTP {
+				mode = pauseMTPUnderLoad(running)
+			}
 		}
 		budget := s.cfg.TokenBudget
 		step.build(running, budget, s.cfg.PrefillChunk, prefiller != nil, s.ctxSize)
@@ -149,6 +161,11 @@ func (s *BatchScheduler) admit(running []*scheduledBatchRequest) []*scheduledBat
 			break
 		}
 		next := s.waiting[0]
+		if min(s.mtpSlots, s.cfg.TokenBudget) >= batchedLookupSaturation && len(running)+len(s.waiting) >= batchedLookupSaturation {
+			// A saturated batch uses an ordinary slot and its target
+			// prefix without building a draft cache it cannot use.
+			next.mtp = false
+		}
 		s.mu.Unlock()
 		seq := s.reserve(next)
 		if seq == nil {
@@ -229,7 +246,10 @@ func (b *batchIteration) build(running []*scheduledBatchRequest, budget, chunk i
 	for _, r := range running {
 		final := r.pos+1 == len(r.history)
 		decoding = decoding || final
-		if len(r.stream.tokens) == cap(r.stream.tokens) {
+		space := cap(r.stream.tokens) - len(r.stream.tokens)
+		if space == 0 || space == 1 && r.mtp && r.end-len(r.history) > 1 {
+			// A draft can commit two tokens. Wait for room instead of
+			// advancing the target alone and abandoning its draft cache.
 			continue
 		}
 		if !canPrefill || final {
@@ -302,6 +322,12 @@ func (b *batchIteration) execute(dec gpudecode.BatchedLlama, prefiller gpudecode
 			}
 		}
 		if rows > 0 {
+			if mode == SpeculativeMTP && greedy {
+				if used, err := b.mtpStep(dec.(mtpBatchDecoder)); used {
+					b.advancePrefill(rows)
+					return err
+				}
+			}
 			if greedy {
 				next, err = dec.Decode(b.seqs[:rows], b.tokens[:rows])
 			} else {
@@ -312,13 +338,17 @@ func (b *batchIteration) execute(dec gpudecode.BatchedLlama, prefiller gpudecode
 	if err != nil {
 		return err
 	}
-	for i, r := range b.prefill {
-		r.pos += len(b.groups[rows+i])
-	}
+	b.advancePrefill(rows)
 	if rows == 0 {
 		return nil
 	}
 	return b.emit(next, logits, greedy)
+}
+
+func (b *batchIteration) advancePrefill(rows int) {
+	for i, r := range b.prefill {
+		r.pos += len(b.groups[rows+i])
+	}
 }
 
 func (b *batchIteration) emit(next []int32, logits gpudecode.BatchLogits, greedy bool) error {
