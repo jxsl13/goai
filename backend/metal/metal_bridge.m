@@ -4441,11 +4441,11 @@ int mtl_recorder_bias_gelu(void* rec, void* xh, void* bh, void* oh,
 // into the recorder's command buffer (a blit-encoder). This is the KV-cache APPEND primitive:
 // copy the freshly-computed k/v row [1,dkv] into cache[cacheLen] each decode step. Metal's
 // default hazard tracking orders a preceding compute write before this copy. No commit.
-int mtl_recorder_blit(void* rec, void* srcH, int srcOff, void* dstH, int dstOff, int nbytes) {
+int mtl_recorder_blit(void* rec, void* srcH, size_t srcOff, void* dstH, size_t dstOff, size_t nbytes) {
     if (rec == NULL || srcH == NULL || dstH == NULL || nbytes <= 0) return -2;
     id<MTLBuffer> sb = (__bridge id<MTLBuffer>)srcH;
     id<MTLBuffer> db = (__bridge id<MTLBuffer>)dstH;
-    if ((NSUInteger)(srcOff + nbytes) > sb.length || (NSUInteger)(dstOff + nbytes) > db.length) return -2;
+    if (srcOff > sb.length || dstOff > db.length || nbytes > sb.length - srcOff || nbytes > db.length - dstOff) return -2;
     id<MTLBlitCommandEncoder> enc = recorder_blit_encoder(rec, @"blit");
     [enc copyFromBuffer:sb sourceOffset:(NSUInteger)srcOff toBuffer:db destinationOffset:(NSUInteger)dstOff size:(NSUInteger)nbytes];
     [enc endEncoding];

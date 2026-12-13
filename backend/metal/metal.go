@@ -4949,18 +4949,20 @@ func (r *Recorder) BiasGELU(x, b, o *DeviceBuffer, rows, n int) error {
 	return nil
 }
 
-// Blit records a copy of n f32 elements from src[srcOff:] to dst[dstOff:] into the command
-// buffer (offsets and count in f32 elements). This is the KV-cache append: copy the new
-// token's k/v row into cache[cacheLen] each decode step, staying device-resident.
+// Blit records a copy between buffers with matching f32 or f16 elements.
+// Source and destination offsets and the copy size must be four-byte aligned.
 func (r *Recorder) Blit(src *DeviceBuffer, srcOff int, dst *DeviceBuffer, dstOff, n int) error {
-	if src.bytes != 4 || dst.bytes != 4 {
-		return fmt.Errorf("metal: Recorder blit requires f32 buffers, got %d/%d-byte elements", src.bytes, dst.bytes)
+	if src == nil || dst == nil || src.bytes != dst.bytes || (src.bytes != 4 && src.bytes != 2) {
+		return fmt.Errorf("metal: Recorder blit requires matching f32 or f16 buffers")
 	}
-	if srcOff < 0 || dstOff < 0 || n <= 0 || srcOff+n > src.n || dstOff+n > dst.n {
-		return fmt.Errorf("metal: Recorder blit out of range: src[%d:%d]/%d dst[%d:%d]/%d", srcOff, srcOff+n, src.n, dstOff, dstOff+n, dst.n)
+	if srcOff < 0 || dstOff < 0 || n <= 0 || srcOff > src.n || dstOff > dst.n || n > src.n-srcOff || n > dst.n-dstOff {
+		return fmt.Errorf("metal: Recorder blit out of range: source offset %d/%d, destination offset %d/%d, count %d", srcOff, src.n, dstOff, dst.n, n)
 	}
-	const f32 = 4
-	rc := C.mtl_recorder_blit(r.handle, src.handle, C.int(srcOff*f32), dst.handle, C.int(dstOff*f32), C.int(n*f32))
+	srcByte, dstByte, size := srcOff*src.bytes, dstOff*src.bytes, n*src.bytes
+	if (srcByte|dstByte|size)&3 != 0 {
+		return fmt.Errorf("metal: Recorder blit requires four-byte alignment")
+	}
+	rc := C.mtl_recorder_blit(r.handle, src.handle, C.size_t(srcByte), dst.handle, C.size_t(dstByte), C.size_t(size))
 	if rc != 0 {
 		return fmt.Errorf("metal: Recorder blit failed (%d)", int(rc))
 	}

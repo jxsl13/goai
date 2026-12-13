@@ -47,37 +47,44 @@ func (s *BatchScheduler) reserve(r *scheduledBatchRequest) gpudecode.BatchSequen
 }
 
 type batchIteration struct {
-	ready, prefill []*scheduledBatchRequest
-	seqs           []gpudecode.BatchSequence
-	groups         [][]int32
-	tokens         []int32
-	host           []float32
-	samplerLogits  []float64
-	guides         []deviceGuidedSampler
-	masks          [][]uint32
-	maskWords      []uint32
-	maskedIDs      []int32
-	scoreCounts    []int32
-	scoreIDs       []int32
-	scoreValues    []float32
-	scoreStride    int
-	sampleDraws    []gpudecode.MaskedSampleDraw
-	sampleResults  []gpudecode.MaskedSampleResult
-	sampleSamplers []*nlp.Sampler
-	hostRows       []int
-	samplingRows   []batchSamplingRow
-	patches        []gpudecode.LogitPatch
-	patchOffsets   []uint32
-	patchValues    []float32
-	patchCounts    []int32
-	patchEnds      []int
-	historyCounts  map[int]int32
-	patchIDs       []int
-	metrics        BatchMetrics
-	nextPrefill    int
-	tokenBudget    int
-	lookupWindows  [][]int
-	nextLookup     int
+	ready, prefill    []*scheduledBatchRequest
+	seqs              []gpudecode.BatchSequence
+	groups            [][]int32
+	tokens            []int32
+	host              []float32
+	samplerLogits     []float64
+	guides            []deviceGuidedSampler
+	masks             [][]uint32
+	maskWords         []uint32
+	maskedIDs         []int32
+	scoreCounts       []int32
+	scoreIDs          []int32
+	scoreValues       []float32
+	scoreStride       int
+	sampleDraws       []gpudecode.MaskedSampleDraw
+	sampleResults     []gpudecode.MaskedSampleResult
+	sampleSamplers    []*nlp.Sampler
+	hostRows          []int
+	samplingRows      []batchSamplingRow
+	patches           []gpudecode.LogitPatch
+	patchOffsets      []uint32
+	patchValues       []float32
+	patchCounts       []int32
+	patchEnds         []int
+	historyCounts     map[int]int32
+	patchIDs          []int
+	metrics           BatchMetrics
+	nextPrefill       int
+	tokenBudget       int
+	lookupWindows     [][]int
+	nextLookup        int
+	prefillEnd        []int
+	prefillWait       []bool
+	prefixCandidates  []scheduledPrefixFork
+	prefixOrder       []int
+	prefixShared      []int
+	prefixCheckpoints bool
+	prefixForks       []promptPrefixFork
 }
 
 func (s *BatchScheduler) run() {
@@ -100,6 +107,11 @@ func (s *BatchScheduler) run() {
 	prefiller, _ := s.dec.(gpudecode.BatchedLlamaPrefiller)
 	packing, _ := s.dec.(interface{ spreadsPrefill() bool })
 	spreadPrefill := packing != nil && packing.spreadsPrefill()
+	var concurrentPrefix concurrentPromptDecoder
+	if s.cfg.ReusePrompt && prefiller != nil {
+		concurrentPrefix, _ = s.dec.(concurrentPromptDecoder)
+		step.prefixCheckpoints = concurrentPrefix != nil && concurrentPrefix.promptForkNeedsLiveState()
+	}
 	mixed, _ := s.dec.(mixedBatchDecoder)
 	if mixed != nil && mixed.mixedBatchLimit() == 0 {
 		mixed = nil
@@ -117,7 +129,14 @@ func (s *BatchScheduler) run() {
 			}
 			return false
 		})
-		running = s.admit(running)
+		running = s.admit(step, running)
+		if err := step.sharePromptPrefixes(concurrentPrefix, running); err != nil {
+			for _, r := range running {
+				r.finish(err)
+			}
+			running = running[:0]
+			continue
+		}
 		s.publish(step, running)
 		mode := s.cfg.Speculative
 		if len(running) >= batchedLookupSaturation {
@@ -160,7 +179,7 @@ func (s *BatchScheduler) publish(step *batchIteration, running []*scheduledBatch
 	s.mu.Unlock()
 }
 
-func (s *BatchScheduler) admit(running []*scheduledBatchRequest) []*scheduledBatchRequest {
+func (s *BatchScheduler) admit(step *batchIteration, running []*scheduledBatchRequest) []*scheduledBatchRequest {
 	s.mu.Lock()
 	s.waiting = slices.DeleteFunc(s.waiting, func(r *scheduledBatchRequest) bool {
 		if err := r.ctx.Err(); err != nil {
@@ -186,7 +205,7 @@ func (s *BatchScheduler) admit(running []*scheduledBatchRequest) []*scheduledBat
 		seq := s.reserve(next)
 		if seq == nil {
 			if len(running) != 0 {
-				return s.preempt(running)
+				return s.preempt(step, running)
 			}
 			s.mu.Lock()
 			s.waiting = slices.Delete(s.waiting, 0, 1)
@@ -198,12 +217,13 @@ func (s *BatchScheduler) admit(running []*scheduledBatchRequest) []*scheduledBat
 		s.waiting = slices.Delete(s.waiting, 0, 1)
 		s.mu.Unlock()
 		next.seq = seq
+		step.recordPrefixHit(next.pos)
 		running = append(running, next)
 	}
 	return running
 }
 
-func (s *BatchScheduler) preempt(running []*scheduledBatchRequest) []*scheduledBatchRequest {
+func (s *BatchScheduler) preempt(step *batchIteration, running []*scheduledBatchRequest) []*scheduledBatchRequest {
 	if s.cfg.Preempt == nil {
 		return running
 	}
@@ -232,6 +252,7 @@ func (s *BatchScheduler) preempt(running []*scheduledBatchRequest) []*scheduledB
 		s.waiting = append(slices.Delete(s.waiting, 0, 1), r)
 		s.mu.Unlock()
 		admit.seq = next
+		step.recordPrefixHit(admit.pos)
 		running[i] = admit
 		return running
 	}
@@ -284,7 +305,13 @@ func (b *batchIteration) build(running []*scheduledBatchRequest, budget, chunk i
 	pending := 0
 	spreadPrefill = spreadPrefill && !decoding
 	if spreadPrefill {
-		for _, r := range running {
+		for i, r := range running {
+			if len(b.prefillWait) != 0 && b.prefillWait[i] {
+				continue
+			}
+			if len(b.prefillEnd) != 0 && b.prefillEnd[i] > 0 && r.pos >= b.prefillEnd[i] {
+				continue
+			}
 			if r.pos < len(r.history)-1 && r.pos < ctxSize {
 				pending++
 			}
@@ -294,11 +321,20 @@ func (b *batchIteration) build(running []*scheduledBatchRequest, budget, chunk i
 	for i := 0; i < len(running) && remaining > 0; i++ {
 		j := (start + i) % len(running)
 		r := running[j]
+		if len(b.prefillWait) != 0 && b.prefillWait[j] {
+			continue
+		}
 		// Reserve the last history token for sampling rather than discarding
 		// its prediction in a prompt-only step.
 		n := min(remaining, len(r.history)-r.pos-1, ctxSize-r.pos)
+		if len(b.prefillEnd) != 0 && b.prefillEnd[j] > 0 {
+			n = min(n, b.prefillEnd[j]-r.pos)
+		}
 		if n <= 0 {
 			continue
+		}
+		if b.prefixCheckpoints && !r.mtp {
+			n = min(n, qwenPromptCheckpointTokens-r.pos%qwenPromptCheckpointTokens)
 		}
 		if spreadPrefill {
 			// Give each pending prompt a share of the rows in this pass.
@@ -377,7 +413,14 @@ func (b *batchIteration) execute(dec gpudecode.BatchedLlama, prefiller gpudecode
 
 func (b *batchIteration) advancePrefill(rows int) {
 	for i, r := range b.prefill {
-		r.pos += len(b.groups[rows+i])
+		n := len(b.groups[rows+i])
+		b.metrics.PrefillTokens += uint64(n)
+		r.pos += n
+		if b.prefixCheckpoints && !r.mtp && r.pos%qwenPromptCheckpointTokens == 0 && r.pos+1 < len(r.history) {
+			if seq, ok := r.seq.(interface{ rememberBlockPrefix() }); ok {
+				seq.rememberBlockPrefix()
+			}
+		}
 	}
 }
 

@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"slices"
+	"sync"
 	"testing"
 
 	"github.com/jxsl13/goai/backend/gpudecode"
@@ -19,6 +20,21 @@ import (
 type prefixProbeDecoder struct {
 	*batchedMetalDecoder
 	prefilled int
+	admit     <-chan struct{}
+}
+
+func (d *prefixProbeDecoder) NewSequenceForPrompt(prompt []int) gpudecode.BatchSequence {
+	if d.admit != nil {
+		<-d.admit
+	}
+	return d.batchedMetalDecoder.NewSequenceForPrompt(prompt)
+}
+
+func (d *prefixProbeDecoder) NewSequence() gpudecode.BatchSequence {
+	if d.admit != nil {
+		<-d.admit
+	}
+	return d.batchedMetalDecoder.NewSequence()
 }
 
 func (d *prefixProbeDecoder) Prefill(active []gpudecode.BatchSequence, prompts [][]int32) ([]int32, error) {
@@ -26,6 +42,13 @@ func (d *prefixProbeDecoder) Prefill(active []gpudecode.BatchSequence, prompts [
 		d.prefilled += len(prompt)
 	}
 	return d.batchedMetalDecoder.Prefill(active, prompts)
+}
+
+func (d *prefixProbeDecoder) mixedStep(active []gpudecode.BatchSequence, groups [][]int32, decodeRows int, greedy bool) ([]int32, gpudecode.BatchLogits, error) {
+	for _, prompt := range groups[decodeRows:] {
+		d.prefilled += len(prompt)
+	}
+	return d.batchedMetalDecoder.mixedStep(active, groups, decodeRows, greedy)
 }
 
 type prefixProbeSampler struct {
@@ -38,26 +61,29 @@ func (s *prefixProbeSampler) SampleWithHistory(logits []float64, history []int) 
 	return s.Sampler.SampleWithHistory(logits, history)
 }
 
+func batchPrefixFixture(t *testing.T, arch string, ctxSize int) *gguf.RawFileHandle {
+	t.Helper()
+	if arch == "llama" {
+		return mappedLlamaFixtureWith(t, nlp.LlamaConfig{Vocab: 128, Ctx: ctxSize, Dim: 256, Heads: 4, KVHeads: 1,
+			Layers: 2, Hidden: 512, Eps: 1e-5, RopeBase: 10000}, nil)
+	}
+	raw, err := gguf.OpenRawModel(testutil.WriteQwen35GGUF(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { raw.Close() })
+	raw.Metadata["qwen35.context_length"] = uint32(ctxSize)
+	return raw
+}
+
 func TestMetalSchedulerReusesIdleSlotPrefixes(t *testing.T) {
 	if _, err := metalFactory(); err != nil {
 		t.Skip(err)
 	}
 	for _, arch := range []string{"llama", "qwen35"} {
 		t.Run(arch, func(t *testing.T) {
-			var raw *gguf.RawFileHandle
 			const ctxSize = 160
-			if arch == "llama" {
-				raw = mappedLlamaFixtureWith(t, nlp.LlamaConfig{Vocab: 128, Ctx: ctxSize, Dim: 256, Heads: 4, KVHeads: 1,
-					Layers: 2, Hidden: 512, Eps: 1e-5, RopeBase: 10000}, nil)
-			} else {
-				var err error
-				raw, err = gguf.OpenRawModel(testutil.WriteQwen35GGUF(t))
-				if err != nil {
-					t.Fatal(err)
-				}
-				t.Cleanup(func() { raw.Close() })
-				raw.Metadata["qwen35.context_length"] = uint32(ctxSize)
-			}
+			raw := batchPrefixFixture(t, arch, ctxSize)
 			open := func(reuse bool) (*BatchScheduler, *prefixProbeDecoder) {
 				t.Helper()
 				dec, err := NewBatchedQuantMetalFromGGUF(raw, 1, ctxSize)
@@ -208,5 +234,265 @@ func TestQwenSlotRestoreUsesSavedConvolutionWindow(t *testing.T) {
 	}
 	if compare(restore()) == nil {
 		t.Fatal("corrupting the saved convolution window did not change the logits")
+	}
+}
+
+func TestMetalSchedulerPrefillsConcurrentPrefixOnce(t *testing.T) {
+	if _, err := metalFactory(); err != nil {
+		t.Skip(err)
+	}
+	for _, arch := range []string{"llama", "qwen35"} {
+		t.Run(arch, func(t *testing.T) {
+			const ctxSize = 160
+			raw := batchPrefixFixture(t, arch, ctxSize)
+
+			type result struct {
+				token, cached int
+				logits        []float64
+			}
+			read := func(stream *BatchStream, sampler *prefixProbeSampler) result {
+				t.Helper()
+				ctx := context.Background()
+				token, err := stream.Next(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := stream.Next(ctx); err != io.EOF {
+					t.Fatalf("stream finished with %v", err)
+				}
+				return result{token, stream.CachedPromptTokens(), sampler.logits}
+			}
+			const shared = 64
+			prefix := make([]int, shared)
+			for i := range prefix {
+				prefix[i] = 5 + i*7%37
+			}
+			prompts := [][]int{
+				append(slices.Clone(prefix), 11, 37, 4, 6),
+				append(slices.Clone(prefix), 24, 13, 30, 7, 11),
+				append(slices.Clone(prefix[:shared/2]), 42, 27, 21),
+			}
+			extended := append(slices.Clone(prompts[0]), 11, 18, 19, 20)
+			run := func(reuse bool) ([]result, BatchMetrics) {
+				t.Helper()
+				dec, err := NewBatchedQuantMetalFromGGUF(raw, len(prompts), ctxSize)
+				if err != nil {
+					t.Fatal(err)
+				}
+				gate := make(chan struct{})
+				var release sync.Once
+				probe := &prefixProbeDecoder{batchedMetalDecoder: dec.(*batchedMetalDecoder), admit: gate}
+				s, err := NewBatchScheduler(probe, BatchSchedulerConfig{ReusePrompt: reuse, TokenBudget: 48})
+				if err != nil {
+					dec.Close()
+					t.Fatal(err)
+				}
+				defer s.Close()
+				defer release.Do(func() { close(gate) })
+				ctx := context.Background()
+				streams := make([]*BatchStream, len(prompts))
+				samplers := make([]prefixProbeSampler, len(prompts))
+				for i, prompt := range prompts {
+					streams[i], err = s.Submit(ctx, BatchRequest{Prompt: prompt, MaxNew: 1, Sampler: &samplers[i]})
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				release.Do(func() { close(gate) })
+				var out []result
+				for i, stream := range streams {
+					out = append(out, read(stream, &samplers[i]))
+				}
+				before := probe.prefilled
+				sampler := &prefixProbeSampler{}
+				stream, err := s.Submit(ctx, BatchRequest{Prompt: extended, MaxNew: 1, Sampler: sampler})
+				if err != nil {
+					t.Fatal(err)
+				}
+				out = append(out, read(stream, sampler))
+				want := len(extended) - 1
+				if reuse {
+					want -= out[len(out)-1].cached
+				}
+				if probe.prefilled-before != want {
+					t.Fatalf("extension prefilled %d, want %d", probe.prefilled-before, want)
+				}
+				s.Close()
+				if s.Metrics().PrefillTokens != uint64(probe.prefilled) {
+					t.Fatalf("metrics reported %d prefilled tokens, recorder received %d", s.Metrics().PrefillTokens, probe.prefilled)
+				}
+				return out, s.Metrics()
+			}
+			warm, warmMetrics := run(true)
+			cold, coldMetrics := run(false)
+			if warm[0].cached != 0 || warm[1].cached != shared || warm[2].cached != shared/2 || warm[3].cached != len(prompts[0]) {
+				t.Fatalf("cached prefix lengths are %d, %d, %d, %d", warm[0].cached, warm[1].cached, warm[2].cached, warm[3].cached)
+			}
+			wantSaved := uint64(shared + shared/2 + len(prompts[0]))
+			if warmMetrics.PrefixCacheHits != 3 || warmMetrics.PrefillTokensReused != wantSaved ||
+				coldMetrics.PrefillTokens-warmMetrics.PrefillTokens != wantSaved {
+				t.Fatalf("warm metrics %v, cold metrics %v, want %d tokens saved", warmMetrics, coldMetrics, wantSaved)
+			}
+			for i, a := range warm {
+				b := cold[i]
+				if a.token != b.token || len(a.logits) == 0 || len(a.logits) != len(b.logits) {
+					t.Fatalf("request %d tokens %d and %d, logits lengths %d and %d", i, a.token, b.token, len(a.logits), len(b.logits))
+				}
+				for j, v := range a.logits {
+					if !(math.Abs(v-b.logits[j]) <= 0.008*max(1, math.Abs(b.logits[j]))) {
+						t.Fatalf("request %d logit %d: warm %g, cold %g", i, j, v, b.logits[j])
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestMetalPromptForkCopiesExactState(t *testing.T) {
+	if _, err := metalFactory(); err != nil {
+		t.Skip(err)
+	}
+	for _, arch := range []string{"llama", "qwen35"} {
+		t.Run(arch, func(t *testing.T) {
+			const contextSize, length = 128, 64
+			raw := batchPrefixFixture(t, arch, contextSize)
+			dec, err := NewBatchedQuantMetalFromGGUF(raw, 5, contextSize)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer dec.Close()
+			b := dec.(*batchedMetalDecoder)
+			source := b.NewSequence().(*metalBatchSequence)
+			copied := b.NewSequence().(*metalBatchSequence)
+			corrupt := b.NewSequence().(*metalBatchSequence)
+			cold := b.NewSequence().(*metalBatchSequence)
+			other := b.NewSequence().(*metalBatchSequence)
+			prompt, different := make([]int32, length), make([]int32, length)
+			for i := range prompt {
+				prompt[i], different[i] = int32(7+i*3%37), int32(13+i*11%31)
+			}
+			for _, seq := range []*metalBatchSequence{source, cold, other} {
+				input := prompt
+				if seq == other {
+					input = different
+				}
+				if _, err := b.Prefill([]gpudecode.BatchSequence{seq}, [][]int32{input}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := b.forkPromptPrefixes([]promptPrefixFork{{source, copied, length}, {source, corrupt, length}}); err != nil {
+				t.Fatal(err)
+			}
+			d := b.model
+			r, err := d.ops.newRecorder()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.Free()
+			for _, layer := range d.blocks {
+				if d.qwen35 != nil {
+					if layer.dnet == nil {
+						continue
+					}
+					_, n := d.qwen35.checkpointSizes()
+					history := layer.dnet.history[0]
+					if err := r.Blit(history, other.slot*n, history, corrupt.slot*n, n); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					// Substitute a different 32-token KV block.
+					from, to := other.slot*d.maxLen*d.kvDim, corrupt.slot*d.maxLen*d.kvDim
+					for _, kv := range []buffer{layer.kC, layer.vC} {
+						if err := r.Blit(kv, from, kv, to, sharedPromptBlock*d.kvDim); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+			}
+			if err := r.Finish(); err != nil {
+				t.Fatal(err)
+			}
+			logits, err := b.Logits([]gpudecode.BatchSequence{copied, cold, corrupt}, []int32{15, 15, 15})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer logits.Free()
+			n := logits.Cols()
+			values := make([]float32, 3*n)
+			if err := logits.DownloadF32(values); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(values[:n], values[n:2*n]) {
+				t.Fatal("copied prefix differs from cold prefill with identical chunk geometry")
+			}
+			for i, v := range values[n : 2*n] {
+				if math.Abs(float64(v-values[2*n+i])) > 1e-5 {
+					return
+				}
+			}
+			t.Fatal("corrupting copied prefix state did not change logits")
+		})
+	}
+}
+
+func TestMetalQwenReusesEarlierIdleCheckpoint(t *testing.T) {
+	if _, err := metalFactory(); err != nil {
+		t.Skip(err)
+	}
+	const ctxSize = 640
+	raw := batchPrefixFixture(t, "qwen35", ctxSize)
+	open := func(reuse bool) (*BatchScheduler, *prefixProbeDecoder) {
+		t.Helper()
+		dec, err := NewBatchedQuantMetalFromGGUF(raw, 1, ctxSize)
+		if err != nil {
+			t.Fatal(err)
+		}
+		probe := &prefixProbeDecoder{batchedMetalDecoder: dec.(*batchedMetalDecoder)}
+		scheduler, err := NewBatchScheduler(probe, BatchSchedulerConfig{ReusePrompt: reuse})
+		if err != nil {
+			dec.Close()
+			t.Fatal(err)
+		}
+		t.Cleanup(scheduler.Close)
+		return scheduler, probe
+	}
+	run := func(s *BatchScheduler, prompt []int) (int, int, []float64) {
+		t.Helper()
+		ctx := context.Background()
+		sampler := &prefixProbeSampler{}
+		stream, err := s.Submit(ctx, BatchRequest{Prompt: prompt, MaxNew: 1, Sampler: sampler})
+		if err != nil {
+			t.Fatal(err)
+		}
+		token, err := stream.Next(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := stream.Next(ctx); err != io.EOF {
+			t.Fatalf("stream finished with %v", err)
+		}
+		return token, stream.CachedPromptTokens(), sampler.logits
+	}
+	prefix := make([]int, qwenPromptCheckpointTokens+5)
+	for i := range prefix {
+		prefix[i] = 4 + i*13%37
+	}
+	warm, probe := open(true)
+	cold, _ := open(false)
+	first := append(slices.Clone(prefix), 11, 12, 21, 17)
+	run(warm, first)
+	for _, tail := range [][]int{{24, 15, 32, 41}, {28, 17, 7}} {
+		prompt := append(slices.Clone(prefix), tail...)
+		before := probe.prefilled
+		got, reused, a := run(warm, prompt)
+		want, _, b := run(cold, prompt)
+		prefilled := probe.prefilled - before
+		if reused != qwenPromptCheckpointTokens || prefilled != len(prompt)-1-reused {
+			t.Fatalf("reused %d and prefilled %d, want checkpoint %d and suffix %d",
+				reused, prefilled, qwenPromptCheckpointTokens, len(prompt)-1-qwenPromptCheckpointTokens)
+		}
+		if got != want || len(a) == 0 || !slices.Equal(a, b) {
+			t.Fatalf("checkpoint and cold prefill diverged: tokens %d and %d", got, want)
+		}
 	}
 }
