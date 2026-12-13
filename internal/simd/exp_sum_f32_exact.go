@@ -22,3 +22,12 @@ func ExpSumF32Exact(dst []float64, src []float32, bias float64) float64 {
 	}
 	return sum
 }
+
+// ExpSumScaledF32Exact sums exp(float64(src[i])*scale-bias) in input order.
+func ExpSumScaledF32Exact(src []float32, scale, bias float64) float64 {
+	sum, done := expSumScaledF32ExactPrefix(src, scale, bias)
+	for _, v := range src[done:] {
+		sum += math.Exp(float64(v)*scale - bias)
+	}
+	return sum
+}

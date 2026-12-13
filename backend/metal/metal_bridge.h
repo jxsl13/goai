@@ -491,6 +491,18 @@ int mtl_devbuf_greedy_rows(void* handle, int width, int rows, int* indices);
 // Select the k highest values from the first n resident f32 elements. Results are ordered by
 // descending value and ascending index for ties. The coherent-UMA scan materializes only k pairs.
 int mtl_devbuf_topk(void* handle, int n, int k, int* out_idx, float* out_val);
+const float *mtl_devbuf_sampling_data(void* handle, int n);
+int mtl_devbuf_adjusted_topk(void* handle, int n, int k, const int* counts, double repetition, double frequency, double presence, int* out_idx, double* out_val);
+int mtl_devbuf_minp(void* handle, int n, int capacity, double inv_temperature, double min_p, int* indices, float* values);
+enum {
+    MTL_NUCLEUS_HEAD_DEPTH = 8,
+    MTL_NUCLEUS_TAIL_DEPTH = 32,
+    MTL_NUCLEUS_BINS_PER_LOGIT = 16,
+    MTL_NUCLEUS_TAIL_BINS = (MTL_NUCLEUS_TAIL_DEPTH - MTL_NUCLEUS_HEAD_DEPTH) * MTL_NUCLEUS_BINS_PER_LOGIT + 1
+};
+int mtl_devbuf_nucleus_prefix(void* handle, int n, int capacity, double inv_temperature, double peak,
+                             int* indices, float* values, int* tail, int tail_bins);
+
 void mtl_devbuf_free(void* handle);
 
 // mtl_qmatmul_resident is a quantized matmul whose weight is the already-resident buffer `wbuf`

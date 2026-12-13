@@ -5631,7 +5631,7 @@ int mtl_devbuf_download(void* handle, void* dst, int nbytes) {
 // topk_better defines the total ordering used by resident TopK: larger values win, then smaller
 // vocab indices. NaNs sort below every number (and by index among themselves), making the bridge
 // deterministic even though model logits are required to be finite at the generation boundary.
-static inline int topk_better(float av, int ai, float bv, int bi) {
+static inline int topk_better(double av, int ai, double bv, int bi) {
     int an = av != av;
     int bn = bv != bv;
     if (an != bn) return !an;
@@ -5704,12 +5704,12 @@ int mtl_devbuf_greedy_rows(void* handle, int width, int rows, int* indices) {
     return 0;
 }
 
-static inline int topk_worse(float av, int ai, float bv, int bi) {
+static inline int topk_worse(double av, int ai, double bv, int bi) {
     return topk_better(bv, bi, av, ai);
 }
 
-static inline void topk_swap(float* values, int* indices, int a, int b) {
-    float v = values[a];
+static inline void topk_swap(double* values, int* indices, int a, int b) {
+    double v = values[a];
     values[a] = values[b];
     values[b] = v;
     int i = indices[a];
@@ -5717,7 +5717,7 @@ static inline void topk_swap(float* values, int* indices, int a, int b) {
     indices[b] = i;
 }
 
-static inline void topk_sift_down(float* values, int* indices, int size, int pos) {
+static inline void topk_sift_down(double* values, int* indices, int size, int pos) {
     for (;;) {
         int left = 2 * pos + 1;
         if (left >= size) return;
@@ -5732,24 +5732,35 @@ static inline void topk_sift_down(float* values, int* indices, int size, int pos
     }
 }
 
-// mtl_devbuf_topk scans the coherent Shared MTLBuffer directly from the CPU after the decoder's
-// command-buffer wait. A bounded min-heap makes this O(n log k), uses no heap allocation, and sends
-// only k pairs across cgo. On Apple Silicon this avoids both a second GPU dispatch/wait and the
-// full-vocabulary Go copy+widen+selection path; the end-to-end gate decides whether that UMA choice
-// remains the winner.
-int mtl_devbuf_topk(void* handle, int n, int k, int* out_idx, float* out_val) {
-    if (handle == NULL || out_idx == NULL || out_val == NULL) return -2;
-    if (n < 1 || k < 1 || k > 256 || k > n) return -3;
-    id<MTLBuffer> buf = (__bridge id<MTLBuffer>)handle;
-    if ((int)(buf.length / sizeof(float)) < n) return -4;
-    const float* input = (const float*)buf.contents;
-    if (input == NULL) return -5;
+enum { residentTopKMax = 1024 };
 
-    float heap_values[256];
-    int heap_indices[256];
+const float *mtl_devbuf_sampling_data(void *handle, int n) {
+    if (!handle || n <= 0) return NULL;
+    id<MTLBuffer> buf = (__bridge id<MTLBuffer>)handle;
+    if ((NSUInteger)n > buf.length / sizeof(float)) return NULL;
+    return (const float *)buf.contents;
+}
+
+// The coherent Metal buffer can be read after the decoder's command-buffer
+// wait. Selection returns only the shortlisted tokens across the bridge.
+static int resident_topk(const float *input, int n, int k, int *out_idx, double *out_val,
+                         const int *counts, double repetition, double frequency, double presence) {
+#pragma clang fp contract(off)
+    if (!input || !out_idx || !out_val || k < 1 || k > residentTopKMax || k > n) return -2;
+
+    double heap_values[residentTopKMax];
+    int heap_indices[residentTopKMax];
     int size = 0;
     for (int i = 0; i < n; ++i) {
-        float v = input[i];
+        double v = input[i];
+        if (counts) {
+            if (isnan(v)) return 1; // preserve the reference behavior via the host sampler
+            if (counts[i] > 0) {
+                if (repetition > 0 && repetition != 1) v = v > 0 ? v / repetition : v * repetition;
+                v -= frequency * (double)counts[i] + presence;
+                if (isnan(v)) return 1;
+            }
+        }
         if (size < k) {
             int pos = size++;
             heap_values[pos] = v;
@@ -5779,6 +5790,67 @@ int mtl_devbuf_topk(void* handle, int n, int k, int* out_idx, float* out_val) {
         }
     }
     return 0;
+}
+
+int mtl_devbuf_topk(void *handle, int n, int k, int *out_idx, float *out_val) {
+    if (!out_val) return -2;
+    double values[residentTopKMax];
+    int rc = resident_topk(mtl_devbuf_sampling_data(handle, n), n, k, out_idx, values, NULL, 0, 0, 0);
+    if (rc) return rc;
+    for (int i = 0; i < k; ++i) out_val[i] = (float)values[i];
+    return 0;
+}
+
+int mtl_devbuf_adjusted_topk(void *handle, int n, int k, const int *counts, double repetition,
+                            double frequency, double presence, int *out_idx, double *out_val) {
+    if (!counts) return -2;
+    return resident_topk(mtl_devbuf_sampling_data(handle, n), n, k, out_idx, out_val, counts,
+                         repetition, frequency, presence);
+}
+
+int mtl_devbuf_minp(void *handle, int n, int capacity, double inv_temperature, double min_p,
+                    int *indices, float *values) {
+    const float *input = mtl_devbuf_sampling_data(handle, n);
+    if (!input || capacity < 1 || !indices || !values) return -2;
+    double peak = (double)input[greedy_index(input, n)] * inv_temperature;
+    if (!isfinite(peak)) return 0;
+    double floor = log(min_p);
+    double tolerance = 1e-12 * (1.0 + fabs(peak) + fabs(floor));
+    int count = 0;
+    for (int i = 0; i < n; ++i) {
+        double shifted = (double)input[i] * inv_temperature - peak;
+        if (isnan(shifted) || fabs(shifted - floor) <= tolerance) return 0;
+        if (shifted < floor) continue;
+        if (count == capacity) return 0;
+        indices[count] = i;
+        values[count++] = input[i];
+    }
+    return count;
+}
+
+// Compact the hot logits and count the colder scores in 1/16-logit bins.
+// The caller bounds the normalization mass from those bin endpoints before
+// deciding if the exact exponentiation pass can be skipped.
+int mtl_devbuf_nucleus_prefix(void *handle, int n, int capacity, double inv_temperature, double peak,
+                             int *indices, float *values, int *tail, int tail_bins) {
+#pragma clang fp contract(off)
+    const float *input = mtl_devbuf_sampling_data(handle, n);
+    if (!input || capacity < 1 || !indices || !values || !tail || tail_bins != MTL_NUCLEUS_TAIL_BINS) return -2;
+    int count = 0;
+    for (int i = 0; i < n; ++i) {
+        double delta = peak - (double)input[i] * inv_temperature;
+        if (isnan(delta)) return 0;
+        if (delta <= MTL_NUCLEUS_HEAD_DEPTH) {
+            if (count == capacity) return 0;
+            indices[count] = i;
+            values[count++] = input[i];
+        } else {
+            int bin = delta < MTL_NUCLEUS_TAIL_DEPTH ?
+                (int)((delta - MTL_NUCLEUS_HEAD_DEPTH) * MTL_NUCLEUS_BINS_PER_LOGIT) : tail_bins - 1;
+            tail[bin]++;
+        }
+    }
+    return count;
 }
 
 // mtl_devbuf_upload_into overwrites an existing device buffer's contents (host→buffer memcpy).

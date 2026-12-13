@@ -84,3 +84,13 @@ func expSumF32ExactPrefix(dst []float64, src []float32, bias float64) (sum float
 	}
 	return expSumF32ExactNEON(out, &src[0], len(src)&^1, bias)
 }
+
+//go:noescape
+func expSumF32ScaledExactNEON(src *float32, length int, scale, bias float64) (sum float64, done int)
+
+func expSumScaledF32ExactPrefix(src []float32, scale, bias float64) (sum float64, done int) {
+	if len(src) < 2 {
+		return 0, 0
+	}
+	return expSumF32ScaledExactNEON(&src[0], len(src)&^1, scale, bias)
+}

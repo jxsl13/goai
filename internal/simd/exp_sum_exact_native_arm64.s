@@ -71,10 +71,11 @@ GLOBL expSumExactConsts<>(SB), RODATA|NOPTR, $208
 
 #define LOAD_EXP_SUM_F64 VLD1.P 16(R1), [V0.D2]
 #define LOAD_EXP_SUM_F32 VLD1.P 8(R1), [V0.S2]; VFCVTL V0.S2, V0.D2
+#define LOAD_EXP_SUM_SCALED_F32 LOAD_EXP_SUM_F32; WORD $0x6e6fdc00 /* FMUL V0.2D, V0.2D, V15.2D */
 
 // k = trunc(x*log2(e)-0.5). Keep the scalar math.Exp's fused
 // range reduction and rational polynomial in each lane.
-#define EXP_SUM_EXACT_LOOP(LOAD) \
+#define EXP_SUM_EXACT_LOOP(LOAD, SUMOFF, DONEOFF) \
 	pair: \
 	LOAD; \
 	WORD $0x4efcd400; /* FSUB V0.2D, V0.2D, V28.2D */ \
@@ -100,8 +101,8 @@ GLOBL expSumExactConsts<>(SB), RODATA|NOPTR, $208
 	CMP R2, R4; \
 	BLT pair; \
 	done: \
-	FMOVD F31, sum+32(FP); \
-	MOVD R4, done+40(FP); \
+	FMOVD F31, sum+SUMOFF(FP); \
+	MOVD R4, done+DONEOFF(FP); \
 	RET
 
 // The caller passes an even length. Stop at the first pair outside the
@@ -115,7 +116,7 @@ TEXT ·expSumF64ExactNEON(SB), NOSPLIT, $0-48
 	LOAD_EXP_F64_EXACT_CONSTS
 	MOVD ZR, R4
 	FMOVD ZR, F31
-	EXP_SUM_EXACT_LOOP(LOAD_EXP_SUM_F64)
+	EXP_SUM_EXACT_LOOP(LOAD_EXP_SUM_F64, 32, 40)
 
 TEXT ·expSumF32ExactNEON(SB), NOSPLIT, $0-48
 	MOVD dst+0(FP), R0
@@ -126,7 +127,20 @@ TEXT ·expSumF32ExactNEON(SB), NOSPLIT, $0-48
 	LOAD_EXP_F64_EXACT_CONSTS
 	MOVD ZR, R4
 	FMOVD ZR, F31
-	EXP_SUM_EXACT_LOOP(LOAD_EXP_SUM_F32)
+	EXP_SUM_EXACT_LOOP(LOAD_EXP_SUM_F32, 32, 40)
+
+TEXT ·expSumF32ScaledExactNEON(SB), NOSPLIT, $0-48
+	MOVD ZR, R0
+	MOVD src+0(FP), R1
+	MOVD length+8(FP), R2
+	FMOVD scale+16(FP), F15
+	VDUP V15.D[0], V15.D2
+	FMOVD bias+24(FP), F28
+	VDUP V28.D[0], V28.D2
+	LOAD_EXP_F64_EXACT_CONSTS
+	MOVD ZR, R4
+	FMOVD ZR, F31
+	EXP_SUM_EXACT_LOOP(LOAD_EXP_SUM_SCALED_F32, 32, 40)
 
 // Evaluate exp(scale*src[i]) for an even-length prefix of normal exponents.
 // Return the start of the first pair left to the scalar implementation.

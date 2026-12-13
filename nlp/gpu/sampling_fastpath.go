@@ -69,7 +69,9 @@ func fastTopKSampler(s nlp.TokenSampler, vocab int) (*nlp.Sampler, int) {
 // completeTopK checks the cutoff before sampling consumes any random numbers.
 // The host keeps every tie after temperature scaling. A tie with the extra
 // value can therefore extend to tokens outside the device result.
-func completeTopK(sp *nlp.Sampler, ranked []float32, vocab int) bool {
+type samplingScore interface{ ~float32 | ~float64 }
+
+func completeTopK[T samplingScore](sp *nlp.Sampler, ranked []T, vocab int) bool {
 	if len(ranked) == vocab {
 		return true
 	}
@@ -161,7 +163,7 @@ func sampleTopKCandidatesInto(sp *nlp.Sampler, gi []int32, gv []float32, vals []
 	return int(gi[local])
 }
 
-func sortTopKCandidatesByIndex(indices []int32, values []float32) {
+func sortTopKCandidatesByIndex[T samplingScore](indices []int32, values []T) {
 	n := len(indices)
 	for root := n/2 - 1; root >= 0; root-- {
 		siftDownTopKCandidates(indices, values, root, n)
@@ -173,7 +175,7 @@ func sortTopKCandidatesByIndex(indices []int32, values []float32) {
 	}
 }
 
-func siftDownTopKCandidates(indices []int32, values []float32, root, end int) {
+func siftDownTopKCandidates[T samplingScore](indices []int32, values []T, root, end int) {
 	for {
 		child := root*2 + 1
 		if child >= end {
