@@ -58,8 +58,8 @@ func testQuantQwen35Decoder(t *testing.T, fixture func(testing.TB) string, load 
 
 	// Each schedule splits the sequence into prompt chunks and then decodes
 	// one token at a time. Running them back to back also checks that
-	// position zero resets the recurrent state. Chunks of 2 are shorter
-	// than the conv window and even, which takes the sequential fallback.
+	// position zero resets the recurrent state. Chunks of two must retain
+	// the oldest live row in the convolution history while appending both tokens.
 	for _, chunks := range [][]int{
 		{1},
 		{len(tokens)},

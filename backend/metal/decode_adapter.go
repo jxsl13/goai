@@ -528,6 +528,11 @@ func (m decodeRecorder) GatedDelta128(q, k, v, decay, beta, state, out gpudecode
 		decodeBuffer(state), decodeBuffer(out), 0, tokens, keyHeads, valueHeads)
 }
 
+func (m decodeRecorder) GatedDeltaPair128(q, k, v, decay, beta, parent, first, next, out gpudecode.Buffer, keyHeads, valueHeads int) error {
+	return m.r.GatedDeltaPair128(decodeBuffer(q), decodeBuffer(k), decodeBuffer(v), decodeBuffer(decay), decodeBuffer(beta),
+		decodeBuffer(parent), decodeBuffer(first), decodeBuffer(next), decodeBuffer(out), 0, keyHeads, valueHeads)
+}
+
 func (m decodeRecorder) BatchedGatedDelta128(q, k, v, decay, beta, state, out gpudecode.Buffer,
 	tokens, keyHeads, valueHeads int, states []uint32) error {
 	mem := decodeBuffer(state)

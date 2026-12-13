@@ -328,3 +328,106 @@ func (d fixedSpeculativeDraft) Step(_, _ int) ([]float32, error) {
 	logits[d.token] = 1
 	return logits, nil
 }
+
+func TestQuantQwen35MetalMTP(t *testing.T) {
+	if _, err := metalFactory(); err != nil {
+		t.Skip(err)
+	}
+	for _, tc := range []struct {
+		name  string
+		write func(testing.TB) string
+		dim   int
+	}{
+		{"dense", testutil.WriteQwen35GGUF, testutil.Qwen35Fixture.Dim},
+		{"routed", testutil.WriteQwen35MoEGGUF, 256},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := gguf.OpenRawModel(tc.write(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer raw.Close()
+			if err := testutil.AppendQwen35Draft(raw.RawFile, testutil.Qwen35Fixture.Layers, tc.dim); err != nil {
+				t.Fatal(err)
+			}
+			d, err := NewQuantQwen35MetalFromGGUF(raw, 32, WithQwen35PrefillChunkSize(2))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer d.Release()
+			prompt := []int{3, 17, 42, 5, 63, 0, 29}
+			want, err := d.Generate(prompt, 8, nlp.Greedy())
+			if err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				var seen []int
+				got, err := d.Generate(prompt, 8, nlp.Greedy(), nlp.WithMTP(), nlp.WithTokenCallback(func(token int) bool {
+					seen = append(seen, token)
+					return len(seen) == 5
+				}))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !slices.Equal(got, want[:len(prompt)+5]) || !slices.Equal(seen, got[len(prompt):]) || d.qwen35.mtp == nil {
+					t.Fatalf("generated %v and observed %v, want %v", got, seen, want[:len(prompt)+5])
+				}
+			}
+		})
+	}
+}
+
+func TestQuantQwen35MetalMTPPairCommit(t *testing.T) {
+	if _, err := metalFactory(); err != nil {
+		t.Skip(err)
+	}
+	raw, err := gguf.OpenRawModel(testutil.WriteQwen35GGUF(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	d, err := NewQuantQwen35MetalFromGGUF(raw, 32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Release()
+	if err := d.allocQwen35Pair(); err != nil {
+		t.Fatal(err)
+	}
+	hidden, err := d.ops.scratchBuffer(3 * d.d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hidden.Release()
+	prompt, pair := []int{3, 17, 42, 5, 63}, []int{29, 11}
+	for _, count := range []int{1, 2} {
+		if _, err := d.StepNLast(prompt, 0); err != nil {
+			t.Fatal(err)
+		}
+		for i, token := range pair[:count] {
+			if _, err := d.Step(token, len(prompt)+i); err != nil {
+				t.Fatal(err)
+			}
+		}
+		want, err := d.Step(9, len(prompt)+count)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.StepNLast(prompt, 0); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.runPrefillChunk(pair, len(prompt), false, false, nil, &qwen35Capture{hidden: hidden, verifyPair: true}); err != nil {
+			t.Fatal(err)
+		}
+		d.commitQwen35Pair(len(prompt)+count, count-1)
+		got, err := d.Step(9, len(prompt)+count)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, w := range want {
+			if math.Abs(float64(got[i]-w)) > 1e-4*max(1, math.Abs(float64(w))) {
+				t.Fatalf("commit %d logit %d: got %g, want %g", count, i, got[i], w)
+			}
+		}
+	}
+}

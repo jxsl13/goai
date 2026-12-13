@@ -19,6 +19,10 @@ type gatedDeltaRecorder interface {
 	GatedDeltaOutputSiLU128(input, gate, gain, out buffer, tokens, heads, gateStride, gateOffset int, eps float32) error
 }
 
+type gatedDeltaPairRecorder interface {
+	GatedDeltaPair128(q, k, v, decay, beta, parent, first, next, out buffer, keyHeads, valueHeads int) error
+}
+
 // qwen35Scratch holds the Qwen3.5-specific activations of a batch of rows.
 type qwen35Scratch struct {
 	qg, gate                  buffer // attention: query|gate projection [2·qDim], gate [qDim]
@@ -38,6 +42,8 @@ type qwen35Decoder struct {
 	wide                       [11]growBuffer
 	checkpoints                map[*Qwen35Checkpoint]struct{}
 	prefix                     *qwen35PrefixCache
+	loadMTP                    func() (*qwen35MetalMTP, error)
+	mtp                        *qwen35MetalMTP
 }
 
 // Qwen35MetalOption configures a Qwen3.5 Metal decoder at construction.
@@ -73,8 +79,7 @@ func WithQwen35PrefillChunkSize(rows int) Qwen35MetalOption {
 
 func (s *qwen35Decoder) prefillChunkRows(remaining int) int {
 	rows := min(s.prefillRows, remaining)
-	// Leave an odd final batch if the usual tail would be even and
-	// too short to replace the convolution window.
+	// Preserve the established prompt chunk boundaries used by the prefix cache.
 	if tail := remaining - rows; rows > 1 && tail > 0 && tail%2 == 0 && tail < s.taps-1 {
 		rows--
 	}
@@ -122,6 +127,11 @@ func (s *qwen35Decoder) scratch(newBuffer func([]float32) (buffer, error), rows 
 func (s *qwen35Decoder) release() {
 	s.discardCheckpointsAfter(0)
 	s.prefix = nil
+	if s.mtp != nil {
+		s.mtp.release()
+		s.mtp = nil
+	}
+	s.loadMTP = nil
 	s.nextPos = -1
 	for i := range s.wide {
 		s.wide[i].release()
@@ -135,6 +145,7 @@ type deltaNetBlock struct {
 	timeBias, rate, norm   buffer    // [valueHeads], [valueHeads] = -exp(A_log), [128]
 	history                [2]buffer // ping-pong conv windows [taps-1, convDim]
 	state                  buffer    // [valueHeads, 128, 128]
+	pair                   [2]buffer // state after each of two verifier rows
 }
 
 // NewQuantQwen35MetalFromGGUF serves dense and routed Qwen3.5-family
@@ -233,6 +244,22 @@ func newQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, slots in
 	if err != nil {
 		return nil, err
 	}
+	if draft, draftErr := model.MTP(); slots == 1 && (draft != nil || draftErr != nil) {
+		draftOps := ops
+		if upload := ops.uploadMoEExperts; upload != nil {
+			first := model.Config.Layers
+			draftOps.uploadMoEExperts = func(layer int, experts []gpudecode.MoEExpert, width, hidden int, gate, down uint32) (qweight, error) {
+				return upload(first+layer, experts, width, hidden, gate, down)
+			}
+		}
+		d.qwen35.loadMTP = func() (*qwen35MetalMTP, error) {
+			if draftErr != nil {
+				return nil, draftErr
+			}
+			return newQwen35MetalMTP(draft, ctx, draftOps)
+		}
+	}
+
 	d.ops.mapQWeight = nil
 	d.mappedEmbed = &model.TokEmb
 	d.qwen35.prefillRows = cfg.prefillRows
@@ -482,10 +509,10 @@ func (d *Decoder) resetQwen35State() error {
 // dx += mixer(norm(dx)); dx += ffn(norm(dx)). When ffnRows < rows, only the
 // last ffnRows residual rows continue: they are moved to the front before
 // the feed-forward network.
-func (d *Decoder) recordQwen35Block(r recorder, features *modelRecorders, s qwen35Scratch, b block, pos, rows, ffnRows int) error {
+func (d *Decoder) recordQwen35Block(r recorder, features *modelRecorders, s qwen35Scratch, b block, pos, rows, ffnRows int, verifyPair bool) error {
 	var e error
 	if b.dnet != nil {
-		e = d.recordQwen35DeltaNet(r, features.gatedDelta, s, b, pos, rows)
+		e = d.recordQwen35DeltaNet(r, features.gatedDelta, s, b, pos, rows, verifyPair)
 	} else {
 		e = d.recordQwen35Attention(r, features, s, b, pos, rows)
 	}
@@ -527,7 +554,7 @@ func (d *Decoder) recordQwen35DeltaInputs(r recorder, s qwen35Scratch, b block, 
 	return z, qkvStride, gateStride, gateOffset, e
 }
 
-func (d *Decoder) recordQwen35DeltaNet(r recorder, gd gatedDeltaRecorder, s qwen35Scratch, b block, pos, rows int) error {
+func (d *Decoder) recordQwen35DeltaNet(r recorder, gd gatedDeltaRecorder, s qwen35Scratch, b block, pos, rows int, verifyPair bool) error {
 	q, n := d.qwen35, b.dnet
 	convDim := (2*q.keyHeads + q.valueHeads) * 128
 	keep := q.taps - 1 // conv window rows
@@ -540,33 +567,56 @@ func (d *Decoder) recordQwen35DeltaNet(r recorder, gd gatedDeltaRecorder, s qwen
 		gd.PrepareGatedDelta128(s.qkv, s.betaAlpha, n.filters, read, n.timeBias, n.rate,
 			s.q, s.k, s.v, s.decay, s.beta, rows, q.keyHeads, q.valueHeads, q.taps, qkvStride),
 	)
-	// The next window is the last keep rows of [read, qkv]. An odd row count
-	// writes the other buffer, so the preparation can still read this one.
-	// An even count rewrites read in place after the preparation; the caller
-	// guarantees it covers the whole window.
-	fresh := min(rows, keep)
-	if rows%2 == 0 {
-		if fresh < keep {
-			return fmt.Errorf("nlp/gpu(%s): Qwen3.5 chunk of %d rows is shorter than the %d-row conv window", d.ops.name, rows, keep)
+	if verifyPair {
+		pair, ok := r.(gatedDeltaPairRecorder)
+		if !ok {
+			return fmt.Errorf("nlp/gpu(%s): missing two-row Qwen3.5 verifier", d.ops.name)
 		}
-		e = firstErr(e, recordBarrier(r))
-	} else if fresh < keep {
-		e = firstErr(e, r.Blit(read, fresh*convDim, write, 0, (keep-fresh)*convDim))
-	}
-	src, dst := (rows-fresh)*qkvStride, (keep-fresh)*convDim
-	if fresh == 1 || qkvStride == convDim {
-		e = firstErr(e, r.Blit(s.qkv, src, write, dst, fresh*convDim))
+		first := n.history[1-pos%2]
+		e = firstErr(e,
+			recordBarrier(r),
+			recordQwen35History(r, s.qkv, read, first, 1, keep, convDim, qkvStride, 0),
+			recordBarrier(r),
+			recordQwen35History(r, s.qkv, first, read, 1, keep, convDim, qkvStride, 1),
+			pair.GatedDeltaPair128(s.q, s.k, s.v, s.decay, s.beta, n.state, n.pair[0], n.pair[1], s.out, q.keyHeads, q.valueHeads),
+		)
 	} else {
-		e = firstErr(e, r.Copy2D(s.qkv, src, qkvStride, write, dst, convDim, fresh, convDim))
+		// An even batch may retain rows from the active history. Assemble
+		// that window in the inactive buffer before replacing it.
+		shortEven := rows%2 == 0 && rows < keep
+		if rows%2 == 0 {
+			e = firstErr(e, recordBarrier(r))
+			if shortEven {
+				write = n.history[1-pos%2]
+			}
+		}
+		e = firstErr(e, recordQwen35History(r, s.qkv, read, write, rows, keep, convDim, qkvStride, 0))
+		if shortEven {
+			e = firstErr(e, recordBarrier(r), r.Blit(write, 0, read, 0, keep*convDim))
+		}
+		e = firstErr(e, recordBarrier(r),
+			gd.GatedDelta128(s.q, s.k, s.v, s.decay, s.beta, n.state, s.out, rows, q.keyHeads, q.valueHeads))
 	}
 	return firstErr(e,
-		recordBarrier(r),
-		gd.GatedDelta128(s.q, s.k, s.v, s.decay, s.beta, n.state, s.out, rows, q.keyHeads, q.valueHeads),
 		recordBarrier(r),
 		gd.GatedDeltaOutputSiLU128(s.out, z, n.norm, s.out, rows, q.valueHeads, gateStride, gateOffset, d.eps),
 		recordBarrier(r),
 		n.out.recordAdd(r, s.out, d.mo.b, d.dx.b, rows, d.d),
 	)
+}
+
+func recordQwen35History(r recorder, qkv, read, write buffer, rows, keep, width, stride, offset int) error {
+	fresh := min(rows, keep)
+	if fresh < keep {
+		if err := r.Blit(read, fresh*width, write, 0, (keep-fresh)*width); err != nil {
+			return err
+		}
+	}
+	src, dst := (offset+rows-fresh)*stride, (keep-fresh)*width
+	if fresh == 1 || stride == width {
+		return r.Blit(qkv, src, write, dst, fresh*width)
+	}
+	return r.Copy2D(qkv, src, stride, write, dst, width, fresh, width)
 }
 
 func (d *Decoder) recordQwen35AttentionInputs(r recorder, s qwen35Scratch, b block, rows int) error {

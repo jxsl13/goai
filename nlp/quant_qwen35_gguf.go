@@ -198,43 +198,43 @@ func (t qwen35Tensors) layer(p string, c Qwen35Config, moeCfg MixtralConfig, sha
 	return layer, nil
 }
 
-func (t qwen35Tensors) mtp(p string, trunk *QuantQwen35, moeCfg MixtralConfig, sharedHidden int) (*qwen35MTP, error) {
+func (t qwen35Tensors) mtp(p string, trunk *QuantQwen35, moeCfg MixtralConfig, sharedHidden int) (*Qwen35MTP, error) {
 	c := trunk.Config
 	c.Layers, c.Recurrent = 1, []bool{false}
 	layer, err := t.layer(p, c, moeCfg, sharedHidden, false)
 	if err != nil {
 		return nil, err
 	}
-	draft := &qwen35MTP{decoder: QuantQwen35{
+	draft := &Qwen35MTP{Decoder: QuantQwen35{
 		Config: c, TokEmb: trunk.TokEmb, Layers: []*QuantQwen35Layer{layer}, Norm: trunk.Norm, Out: trunk.Out,
 	}}
-	if draft.merge, err = t.linear(p+"nextn.eh_proj.weight", c.Dim, 2*c.Dim); err != nil {
+	if draft.Merge, err = t.linear(p+"nextn.eh_proj.weight", c.Dim, 2*c.Dim); err != nil {
 		return nil, err
 	}
-	if draft.embeddingNorm, err = t.vec(p+"nextn.enorm.weight", c.Dim); err != nil {
+	if draft.EmbeddingNorm, err = t.vec(p+"nextn.enorm.weight", c.Dim); err != nil {
 		return nil, err
 	}
-	if draft.hiddenNorm, err = t.vec(p+"nextn.hnorm.weight", c.Dim); err != nil {
+	if draft.HiddenNorm, err = t.vec(p+"nextn.hnorm.weight", c.Dim); err != nil {
 		return nil, err
 	}
 	name := p + "nextn.embed_tokens.weight"
 	if _, ok := t.tensors[name]; ok {
-		if draft.decoder.TokEmb, err = t.get(name, c.Vocab, c.Dim); err != nil {
+		if draft.Decoder.TokEmb, err = t.get(name, c.Vocab, c.Dim); err != nil {
 			return nil, err
 		}
-		if err := draft.decoder.TokEmb.GatherRowsF32(nil, nil); err != nil {
+		if err := draft.Decoder.TokEmb.GatherRowsF32(nil, nil); err != nil {
 			return nil, fmt.Errorf("nlp: qwen35 GGUF %s rows cannot be gathered: %w", name, err)
 		}
 	}
 	name = p + "nextn.shared_head_norm.weight"
 	if _, ok := t.tensors[name]; ok {
-		if draft.decoder.Norm, err = t.vec(name, c.Dim); err != nil {
+		if draft.Decoder.Norm, err = t.vec(name, c.Dim); err != nil {
 			return nil, err
 		}
 	}
 	name = p + "nextn.shared_head_head.weight"
 	if _, ok := t.tensors[name]; ok {
-		if draft.decoder.Out, err = t.linear(name, c.Vocab, c.Dim); err != nil {
+		if draft.Decoder.Out, err = t.linear(name, c.Vocab, c.Dim); err != nil {
 			return nil, err
 		}
 	}

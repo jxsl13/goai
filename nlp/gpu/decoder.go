@@ -3797,7 +3797,7 @@ func (d *Decoder) encodeStep(pos int, logits bool) (recorder, error) {
 			continue
 		}
 		if d.qwen35 != nil { // Qwen3.5 hybrid: Gated DeltaNet or gated attention, then SwiGLU or MoE
-			if e := d.recordQwen35Block(r, &features, d.qwen35.step, b, pos, 1, 1); e != nil {
+			if e := d.recordQwen35Block(r, &features, d.qwen35.step, b, pos, 1, 1, false); e != nil {
 				r.Free()
 				return nil, e
 			}
@@ -3916,13 +3916,6 @@ func (d *Decoder) stepCache(token, pos int) error {
 
 func (d *Decoder) hasUncheckpointedRecurrentState() bool {
 	return d.mamba || d.mamba2 || d.rwkv || d.jamba
-}
-
-func (d *Decoder) sequentialPrefill(rows int) bool {
-	// A batch shorter than the convolution window cannot rewrite it in
-	// place when it has an even number of rows.
-	return d.hasUncheckpointedRecurrentState() ||
-		(d.qwen35 != nil && rows%2 == 0 && rows < d.qwen35.taps-1)
 }
 
 func (d *Decoder) stepIntoWithLogits(token, pos int, logits, nextLogits bool) (err error) {
@@ -4166,19 +4159,20 @@ func (d *Decoder) runPrefill(tokens []int, pos int, lastOnly, cacheOnly bool, ou
 			} else if !lastOnly && out != nil {
 				chunkOut = out[start*d.v : end*d.v]
 			}
-			if err := d.runPrefillChunk(tokens[start:end], pos+start, lastOnly, chunkCacheOnly, chunkOut); err != nil {
+			if err := d.runPrefillChunk(tokens[start:end], pos+start, lastOnly, chunkCacheOnly, chunkOut, nil); err != nil {
 				return err
 			}
 			start = end
 		}
 		return nil
 	}
-	return d.runPrefillChunk(tokens, pos, lastOnly, cacheOnly, out)
+	return d.runPrefillChunk(tokens, pos, lastOnly, cacheOnly, out, nil)
 }
 
-func (d *Decoder) runPrefillChunk(tokens []int, pos int, lastOnly, cacheOnly bool, out []float32) (err error) {
+func (d *Decoder) runPrefillChunk(tokens []int, pos int, lastOnly, cacheOnly bool, out []float32, capture *qwen35Capture) (err error) {
 	k := len(tokens)
-	if d.sequentialPrefill(k) {
+	verifyPair := capture != nil && capture.verifyPair
+	if d.hasUncheckpointedRecurrentState() {
 		// Carry recurrent state through each token and reset it at position zero.
 		if cacheOnly {
 			for i, tok := range tokens {
@@ -4213,7 +4207,7 @@ func (d *Decoder) runPrefillChunk(tokens []int, pos int, lastOnly, cacheOnly boo
 	}
 	// A single append to a retained Metal half cache can use the decode
 	// recorder, including its fused rotary/cache update and encode overlap.
-	if k == 1 && pos > 0 && !cacheOnly && d.kvStorage == kvF16 && d.ops.name == string(backend.Metal) {
+	if k == 1 && pos > 0 && !cacheOnly && capture == nil && d.kvStorage == kvF16 && d.ops.name == string(backend.Metal) {
 		if out == nil {
 			return d.stepInto(tokens[0], pos)
 		}
@@ -4224,7 +4218,7 @@ func (d *Decoder) runPrefillChunk(tokens []int, pos int, lastOnly, cacheOnly boo
 			return err
 		}
 		defer func() {
-			if err == nil {
+			if err == nil && !verifyPair {
 				d.qwen35.nextPos = pos + k
 			}
 		}()
@@ -4283,10 +4277,10 @@ func (d *Decoder) runPrefillChunk(tokens []int, pos int, lastOnly, cacheOnly boo
 	}
 	for index, b := range d.blocks {
 		if d.qwen35 != nil {
-			if lastOnly && index == len(d.blocks)-1 {
+			if lastOnly && capture == nil && index == len(d.blocks)-1 {
 				rows = 1 // only the final row reaches the head
 			}
-			if e := d.recordQwen35Block(r, &features, q35, b, pos, k, rows); e != nil {
+			if e := d.recordQwen35Block(r, &features, q35, b, pos, k, rows, verifyPair); e != nil {
 				r.Free()
 				return e
 			}
@@ -4396,6 +4390,21 @@ func (d *Decoder) runPrefillChunk(tokens []int, pos int, lastOnly, cacheOnly boo
 			return e
 		}
 	}
+	if capture != nil {
+		// The draft pairs the first token with a zero residual. Later
+		// chunks retain the preceding token's residual in row zero.
+		if capture.zero != nil {
+			if e := r.Blit(capture.zero, 0, capture.hidden, 0, d.d); e != nil {
+				r.Free()
+				return e
+			}
+		}
+		if e := firstErr(recordBarrier(r), r.Blit(d.dx.b, 0, capture.hidden, d.d, k*d.d), recordBarrier(r)); e != nil {
+			r.Free()
+			return e
+		}
+	}
+
 	if cacheOnly {
 		return finishCachePrefill(r, nil)
 	}
@@ -4428,9 +4437,14 @@ func (d *Decoder) runPrefillChunk(tokens []int, pos int, lastOnly, cacheOnly boo
 // Generate runs the batched decode as a text-generation loop: it prefills the prompt, then samples
 // up to maxNew tokens (bounded by the model's Ctx), feeding each back. Returns prompt+generated
 // token ids. [nlp.WithEOS] and [nlp.WithTokenCallback] can stop generation early.
-// [WithPromptLookup] enables adaptive speculation for Qwen3.5-family greedy decoding.
+// [WithPromptLookup] enables n-gram speculation. [nlp.WithMTP] uses embedded
+// Qwen3.5 draft weights for greedy generation on Metal.
 func (d *Decoder) Generate(prompt []int, maxNew int, s nlp.TokenSampler, opts ...nlp.GenerateOption) ([]int, error) {
 	control := generation.Resolve(opts)
+	if control.MTP && d.qwen35 != nil && d.qwen35.loadMTP != nil && maxNew > 1 && fastGreedySampler(s) {
+		return d.generateQwen35MTP(prompt, maxNew, s, control)
+	}
+
 	if control.PromptLookup && d.qwen35 != nil {
 		if sampler, ok := s.(*nlp.Sampler); ok && sampler != nil && sampler.Temperature <= 0 && !samplerUsesHistory(sampler) {
 			out, _, err := promptLookupGenerate(d, prompt, maxNew, 3, 4, sampler, 0, true, control)
