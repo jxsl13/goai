@@ -6812,7 +6812,7 @@ static id<MTLComputePipelineState> quant_legacy_q5_pipeline(int qt) {
 }
 
 static bool quant_expand_row_major(int qt) {
-    return qt == 3 || qt == 10 || qt == 11 || qt == 23;
+    return qt == 3 || qt == 10 || qt == 11 || qt == 20 || qt == 23;
 }
 
 static id<MTLComputePipelineState> quant_expand_f16_pipeline(int qt) {
@@ -6831,10 +6831,11 @@ static id<MTLComputePipelineState> quant_expand_f16_pipeline(int qt) {
         case 10: index = 6; break;
         case 11: index = 7; break;
         case 23: index = 8; break;
+        case 20: index = 9; break;
         default: return nil;
     }
-    static dispatch_once_t initPipeline[9];
-    static id<MTLComputePipelineState> pipelines[9];
+    static dispatch_once_t initPipeline[10];
+    static id<MTLComputePipelineState> pipelines[10];
     dispatch_once(&initPipeline[index], ^{
         uint16_t format = qt;
         MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
@@ -7440,7 +7441,7 @@ static bool encode_expanded_quant_f16(void *rec, id<MTLBuffer> x, id<MTLBuffer> 
         NSString *label = qt == 2 ? @"dequant.q4_0.f16" : qt == 3 ? @"dequant.q4_1.f16" :
             qt == 6 ? @"dequant.q5_0.f16" : qt == 7 ? @"dequant.q5_1.f16" : qt == 8 ? @"dequant.q8_0.f16" :
             qt == 10 ? @"dequant.q2_k.f16" : qt == 11 ? @"dequant.q3_k.f16" : qt == 13 ? @"dequant.q5_k.f16" :
-            qt == 14 ? @"dequant.q6_k.f16" : qt == 23 ? @"dequant.iq4_xs.f16" : @"dequant.q4_k.f16";
+            qt == 14 ? @"dequant.q6_k.f16" : qt == 20 ? @"dequant.iq4_nl.f16" : qt == 23 ? @"dequant.iq4_xs.f16" : @"dequant.q4_k.f16";
         recorder_dequant_f16_weight(rec, expand, weights, offset, dense, k, n, n, 0, rowMajor, label);
         if (entry) wcache_recorded_fill(cmd, entry);
     }
@@ -8260,6 +8261,38 @@ static bool encode_packed_low_k_decode(void *rec, void *x, void *weights, size_t
     return true;
 }
 
+static bool encode_packed_four_decode(void *rec, void *x, void *weights, size_t offset,
+                                      void *out, int k, int n, uint16_t type) {
+    const bool scaledBlocks = type == 23;
+    if (!m2PrefillSource || k <= 0 || k % (scaledBlocks ? 256 : 32) || n < 128) return false;
+    const unsigned slot = type == 3 ? 0 : scaledBlocks ? 2 : 1;
+    static dispatch_once_t init[3];
+    static id<MTLComputePipelineState> pipelines[3];
+    dispatch_once(&init[slot], ^{
+        MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
+        [values setConstantValue:&type type:MTLDataTypeUShort atIndex:0];
+        id<MTLFunction> fn = [quant_expand_library() newFunctionWithName:@"quant_packed_four_decode"
+                                                         constantValues:values error:NULL];
+        if (fn) pipelines[slot] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    });
+    const NSUInteger threads = 64, rowsPerGroup = 8;
+    id<MTLComputePipelineState> pipe = pipelines[slot];
+    if (pipe.threadExecutionWidth != 32 || pipe.maxTotalThreadsPerThreadgroup < threads) return false;
+    NSString *label = type == 3 ? @"qmatmul.q4_1.packed" : scaledBlocks ? @"qmatmul.iq4_xs.packed" : @"qmatmul.iq4_nl.packed";
+    uint32_t shape[] = {k, n};
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, label);
+    [enc setComputePipelineState:pipe];
+    [enc setBuffer:(__bridge id<MTLBuffer>)x offset:0 atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)weights offset:offset atIndex:1];
+    [enc setBuffer:(__bridge id<MTLBuffer>)out offset:0 atIndex:2];
+    [enc setBytes:shape length:sizeof(shape) atIndex:3];
+    [enc setThreadgroupMemoryLength:type == 3 ? 16 : 256 * 2 * sizeof(uint16_t) atIndex:0];
+    [enc dispatchThreadgroups:MTLSizeMake(((NSUInteger)n + rowsPerGroup - 1) / rowsPerGroup, 1, 1)
+        threadsPerThreadgroup:MTLSizeMake(threads, 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+    return true;
+}
+
 int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, void* oh, int M, int K, int N, int qtype, int barrierBefore, int cacheWeights) {
     if (rec == NULL || xh == NULL || wbuf == NULL || oh == NULL) return -2;
     if (barrierBefore) recorder_memory_barrier(rec);
@@ -8282,7 +8315,15 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
     int coopRows = 4;
     switch (qtype) {
         case 2:  if (ensure_qmatmul_q4_0() != 0) return -6; profileLabel = @"qmatmul.q4_0"; cooperative = M <= gCoopMaxM && q4_0_cooperative_enabled(); coopRows = 4; pipe = cooperative ? gQMatMulQ4_0Cooperative : gQMatMulQ4_0; break;
-        case 3:  if (ensure_qmatmul_q4_1() != 0) return -6; profileLabel = @"qmatmul.q4_1"; cooperative = M <= gCoopMaxM && q4_1_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulQ4_1Cooperative : gQMatMulQ4_1; break;
+        case 3:
+            if (ensure_qmatmul_q4_1() != 0) return -6;
+            profileLabel = @"qmatmul.q4_1";
+            cooperative = M <= gCoopMaxM && q4_1_cooperative_enabled();
+            if (M == 1 && cooperative &&
+                encode_packed_four_decode(rec, xh, wbuf, weightOffset, oh, K, N, 3)) return 0;
+            coopRows = 2;
+            pipe = cooperative ? gQMatMulQ4_1Cooperative : gQMatMulQ4_1;
+            break;
         case 6:
         case 7:  pipe = quant_legacy_q5_pipeline(qtype); if (!pipe) return -6; cooperative = 1; profileLabel = qtype == 6 ? @"qmatmul.q5_0" : @"qmatmul.q5_1"; break;
         case 8:  if (ensure_qmatmul_q8()  != 0) return -6; profileLabel = @"qmatmul.q8_0"; cooperative = M <= gCoopMaxM && q8_0_cooperative_enabled(); coopRows = 2; pipe = gQMatMulQ8; break;
@@ -8311,10 +8352,26 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
         case 17: if (ensure_qmatmul_iq2() != 0 || gIQ2XSGrid == nil) return -6; profileLabel = @"qmatmul.iq2_xs"; cooperative = M <= gCoopMaxM && iq2_xs_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulIQ2XSCooperative : gQMatMulIQ2XS; iqGrid = gIQ2XSGrid; break;
         case 18: if (ensure_qmatmul_iq3() != 0 || gIQ3XXSGrid == nil) return -6; profileLabel = @"qmatmul.iq3_xxs"; cooperative = M <= gCoopMaxM && iq3_xxs_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulIQ3XXSCooperative : gQMatMulIQ3XXS; iqGrid = gIQ3XXSGrid; break;
         case 19: if (ensure_qmatmul_iq1() != 0 || gIQ1Grid == nil) return -6; profileLabel = @"qmatmul.iq1_s"; cooperative = M <= gCoopMaxM && iq1_s_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulIQ1SCooperative : gQMatMulIQ1S; iqGrid = gIQ1Grid; break;
-        case 20: if (ensure_qmatmul_iq4_nl() != 0) return -6; profileLabel = @"qmatmul.iq4_nl"; cooperative = M <= gCoopMaxM && iq4_nl_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulIQ4NLCooperative : gQMatMulIQ4NL; break;
+        case 20:
+            if (ensure_qmatmul_iq4_nl() != 0) return -6;
+            profileLabel = @"qmatmul.iq4_nl";
+            cooperative = M <= gCoopMaxM && iq4_nl_cooperative_enabled();
+            if (M == 1 && cooperative &&
+                encode_packed_four_decode(rec, xh, wbuf, weightOffset, oh, K, N, 20)) return 0;
+            coopRows = 2;
+            pipe = cooperative ? gQMatMulIQ4NLCooperative : gQMatMulIQ4NL;
+            break;
         case 21: if (ensure_qmatmul_iq3() != 0 || gIQ3SGrid == nil) return -6; profileLabel = @"qmatmul.iq3_s"; cooperative = M <= gCoopMaxM && iq3_s_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulIQ3SCooperative : gQMatMulIQ3S; iqGrid = gIQ3SGrid; break;
         case 22: if (ensure_qmatmul_iq2() != 0 || gIQ2SGrid == nil) return -6; profileLabel = @"qmatmul.iq2_s"; cooperative = M <= gCoopMaxM && iq2_s_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulIQ2SCooperative : gQMatMulIQ2S; iqGrid = gIQ2SGrid; break;
-        case 23: if (ensure_qmatmul_iq4_xs() != 0) return -6; profileLabel = @"qmatmul.iq4_xs"; cooperative = M <= gCoopMaxM && iq4_xs_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulIQ4XSCooperative : gQMatMulIQ4XS; break;
+        case 23:
+            if (ensure_qmatmul_iq4_xs() != 0) return -6;
+            profileLabel = @"qmatmul.iq4_xs";
+            cooperative = M <= gCoopMaxM && iq4_xs_cooperative_enabled();
+            if (M == 1 && cooperative &&
+                encode_packed_four_decode(rec, xh, wbuf, weightOffset, oh, K, N, 23)) return 0;
+            coopRows = 2;
+            pipe = cooperative ? gQMatMulIQ4XSCooperative : gQMatMulIQ4XS;
+            break;
         case 29: if (ensure_qmatmul_iq1() != 0 || gIQ1Grid == nil) return -6; profileLabel = @"qmatmul.iq1_m"; cooperative = M <= gCoopMaxM && iq1_m_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulIQ1MCooperative : gQMatMulIQ1M; iqGrid = gIQ1Grid; break;
         case 34: if (ensure_qmatmul_tq() != 0) return -6; profileLabel = @"qmatmul.tq1_0"; cooperative = M <= gCoopMaxM && tq1_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulTQ1Cooperative : gQMatMulTQ1; break;
         case 35: if (ensure_qmatmul_tq() != 0) return -6; profileLabel = @"qmatmul.tq2_0"; cooperative = M <= gCoopMaxM && tq2_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulTQ2Cooperative : gQMatMulTQ2; break;

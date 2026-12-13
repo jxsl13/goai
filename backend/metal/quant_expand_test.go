@@ -247,13 +247,17 @@ func TestMappedLowBitMetalPrefill(t *testing.T) {
 		{gguf.Q2_K, "dequant.q2_k.f16"},
 		{gguf.Q3_K, "dequant.q3_k.f16"},
 		{gguf.Q4_1, "dequant.q4_1.f16"},
+		{gguf.IQ4_NL, "dequant.iq4_nl.f16"},
 		{gguf.IQ4_XS, "dequant.iq4_xs.f16"},
 	} {
 		t.Run(tc.label, func(t *testing.T) {
 			var raw []byte
-			if tc.qt == gguf.IQ4_XS {
+			switch tc.qt {
+			case gguf.IQ4_NL:
+				raw = syntheticIQ4NL(n, k, 91)
+			case gguf.IQ4_XS:
 				raw = syntheticIQ4XS(n, k, 91)
-			} else {
+			default:
 				weights := tensor.FromFloat64(tensor.Shape{n, k}, qmRand(n*k, 17))
 				var err error
 				raw, err = gguf.Quantize(weights, tc.qt)
