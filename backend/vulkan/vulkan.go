@@ -3017,6 +3017,7 @@ func boolToCInt(b bool) C.int {
 func init() {
 	if Available() {
 		computeShuffle32Supported = C.vk_compute_shuffle32_supported() != 0
+		gatedDeltaSupported = computeShuffle32Supported && C.vk_gated_delta_bindings_supported() != 0
 		backend.Register(Backend{})
 	}
 	// no Vulkan device → not registered → feature detection via backend.Available() (§I4/§V4)

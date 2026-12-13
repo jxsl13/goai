@@ -33,8 +33,10 @@ var qkHeadNormSpirv []byte
 
 const gatedDeltaWidth = 128
 
+var gatedDeltaSupported bool
+
 // SupportsGatedDelta128 reports whether the device can execute gated delta recurrence.
-func (Backend) SupportsGatedDelta128() bool { return computeShuffle32Supported }
+func (Backend) SupportsGatedDelta128() bool { return gatedDeltaSupported }
 
 func gatedDeltaDims(tokens, keys, values int) bool {
 	return tokens > 0 && tokens <= math.MaxUint16 && keys > 0 && values >= keys && values%keys == 0 &&
@@ -82,7 +84,7 @@ func (v decodeRecorder) PrepareGatedDelta128(qkv, betaAlpha, filters, history, t
 }
 
 func (v decodeRecorder) GatedDelta128(q, k, value, decay, beta, state, out gpudecode.Buffer, tokens, keyHeads, valueHeads int) error {
-	if !computeShuffle32Supported || !gatedDeltaDims(tokens, keyHeads, valueHeads) {
+	if !gatedDeltaSupported || !gatedDeltaDims(tokens, keyHeads, valueHeads) {
 		return errors.New("vulkan: unsupported gated delta recurrence dimensions or subgroup")
 	}
 	query := tokens * keyHeads * gatedDeltaWidth

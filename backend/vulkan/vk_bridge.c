@@ -274,6 +274,13 @@ int vk_compute_shuffle32_supported(void) {
         && (subgroup.supportedOperations & required) == required;
 }
 
+int vk_gated_delta_bindings_supported(void) {
+    if (!gPhys) return 0;
+    VkPhysicalDeviceProperties props;
+    vkGetPhysicalDeviceProperties(gPhys, &props);
+    return props.limits.maxPerStageDescriptorStorageBuffers >= 7 && props.limits.maxDescriptorSetStorageBuffers >= 7;
+}
+
 unsigned long long vk_available_memory(void) {
 #ifdef VK_EXT_memory_budget
     if (ensure_init() != 0 || !gMemoryBudget) return 0;

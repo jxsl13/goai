@@ -120,7 +120,7 @@ func TestVulkanPrepareGatedDelta128(t *testing.T) {
 }
 
 func TestVulkanGatedDelta128(t *testing.T) {
-	if !computeShuffle32Supported {
+	if !gatedDeltaSupported {
 		t.Skip("requires Vulkan compute subgroups with 32-lane shuffle")
 	}
 	const tokens, keys, heads, width = 3, 2, 4, gatedDeltaWidth
