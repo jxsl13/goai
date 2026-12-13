@@ -152,6 +152,8 @@ func encodeQwen35GGUF(w io.Writer, keyHeads, valueHeads int, packed, moe bool) e
 	for name, v := range ts {
 		// llama.cpp keeps the conv kernel in f32.
 		switch {
+		case moe && (strings.HasSuffix(name, "ssm_beta.weight") || strings.HasSuffix(name, "ssm_alpha.weight")):
+			// The routed checkpoint stores these small projections in float32.
 		case strings.HasSuffix(name, "ffn_down_exps.weight"):
 			formats[name] = gguf.Q5_K
 		case strings.HasSuffix(name, "_exps.weight"):

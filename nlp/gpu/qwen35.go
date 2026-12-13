@@ -384,7 +384,9 @@ func newQwen35Decoder(m *nlp.QuantQwen35, ctx int, ops backendOps) (*Decoder, er
 				gb.dnet.qkv, gb.dnet.z = qlin(dn.QKV), qlin(dn.Gate)
 				qkvWidth, zWidth = max(qkvWidth, convDim), valueDim
 			}
-			if dn.BetaAlpha != nil {
+			if dn.BetaAlphaF32 != nil {
+				gb.dnet.betaAlpha = d.f32Lin(mk)(dn.BetaAlphaF32)
+			} else if dn.BetaAlpha != nil {
 				gb.dnet.betaAlpha = qlin(dn.BetaAlpha)
 			} else {
 				gb.dnet.betaAlpha = concat(dn.Beta, dn.Alpha)

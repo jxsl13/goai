@@ -5,11 +5,13 @@ import (
 
 	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/nn"
+	"github.com/jxsl13/goai/tensor"
 )
 
 const (
 	ggufFullAttnInterval    = "full_attention_interval"
 	ggufAttnRecurrentLayers = "attention.recurrent_layers"
+	ggmlFloat32             = 0
 )
 
 // QuantQwen35FromGGUF builds a [QuantQwen35] from the metadata and
@@ -291,15 +293,25 @@ func (t qwen35Tensors) deltaNet(p string, c Qwen35Config) (*QuantQwen35DeltaNet,
 			return nil, err
 		}
 	}
-	if _, packed := t.tensors[p+"ssm_beta_alpha.weight"]; packed {
-		if d.BetaAlpha, err = t.linear(p+"ssm_beta_alpha.weight", 2*c.ValueHeads, c.Dim); err != nil {
+	beta, alpha, packed := p+"ssm_beta.weight", p+"ssm_alpha.weight", p+"ssm_beta_alpha.weight"
+	if w, present := t.tensors[packed]; present {
+		if w.GGType == ggmlFloat32 {
+			d.BetaAlphaF32, err = t.floatGatePair(c.Dim, 2*c.ValueHeads, packed)
+		} else {
+			d.BetaAlpha, err = t.linear(packed, 2*c.ValueHeads, c.Dim)
+		}
+		if err != nil {
+			return nil, err
+		}
+	} else if t.isFloat32(beta) || t.isFloat32(alpha) {
+		if d.BetaAlphaF32, err = t.floatGatePair(c.Dim, c.ValueHeads, beta, alpha); err != nil {
 			return nil, err
 		}
 	} else {
-		if d.Beta, err = t.linear(p+"ssm_beta.weight", c.ValueHeads, c.Dim); err != nil {
+		if d.Beta, err = t.linear(beta, c.ValueHeads, c.Dim); err != nil {
 			return nil, err
 		}
-		if d.Alpha, err = t.linear(p+"ssm_alpha.weight", c.ValueHeads, c.Dim); err != nil {
+		if d.Alpha, err = t.linear(alpha, c.ValueHeads, c.Dim); err != nil {
 			return nil, err
 		}
 	}
@@ -319,4 +331,31 @@ func (t qwen35Tensors) deltaNet(p string, c Qwen35Config) (*QuantQwen35DeltaNet,
 		return nil, err
 	}
 	return d, nil
+}
+
+func (t qwen35Tensors) isFloat32(name string) bool {
+	w, ok := t.tensors[name]
+	return ok && w.GGType == ggmlFloat32
+}
+
+func (t qwen35Tensors) floatGatePair(in, width int, names ...string) (*tensor.Tensor, error) {
+	out := width * len(names)
+	data := make([]float32, in*out)
+	for slot, name := range names {
+		w, err := t.get(name, width, in)
+		if err != nil {
+			return nil, err
+		}
+		m, err := w.Dequantize()
+		if err != nil {
+			return nil, fmt.Errorf("nlp: GGUF %s: %w", name, err)
+		}
+		rows := m.Cast(tensor.F32).Contiguous().Storage().F32()
+		for row := range width {
+			for col, value := range rows[row*in : (row+1)*in] {
+				data[col*out+slot*width+row] = value
+			}
+		}
+	}
+	return tensor.WrapFloat32(tensor.Shape{in, out}, data), nil
 }

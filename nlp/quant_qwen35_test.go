@@ -130,6 +130,10 @@ func TestQuantQwen35MoESkipsDraftBlock(t *testing.T) {
 		if layer.FFN != nil || layer.MoE == nil || layer.MoE.TopK != 8 || len(layer.MoE.Experts) != 16 || layer.MoE.SharedGate == nil {
 			t.Fatalf("layer %d has invalid routed geometry", i)
 		}
+		if d := layer.DeltaNet; d != nil &&
+			(d.BetaAlphaF32 == nil || !slices.Equal(d.BetaAlphaF32.Shape(), []int{m.Config.Dim, 2 * m.Config.ValueHeads})) {
+			t.Fatalf("layer %d did not preserve the float32 gate projections", i)
+		}
 	}
 	ctx := nlp.NewQuantProjectionContext(m.Out)
 	logits, err := m.DecodeStep(ctx, m.NewDecodeState(), 17)
