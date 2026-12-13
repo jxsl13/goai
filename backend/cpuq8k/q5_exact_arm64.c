@@ -188,11 +188,57 @@ void q5_packed_matvec(const float *x, const uint8_t *packed, float *out, int row
     q5_packed_row(x, NULL, w, out+row, NULL, blocks, 0);
 }
 
+// Four input rows share each decoded weight vector. Accumulation order
+// within a row is unchanged from the one- and two-row kernels.
+static inline __attribute__((always_inline)) void q5_mac4(
+    float32x4_t sum[4][4], uint8x16_t q, const float *x, size_t stride,
+    float gain, float offset) {
+  const uint16x8_t lo = vmovl_u8(vget_low_u8(q));
+  const uint16x8_t hi = vmovl_high_u8(q);
+  const uint32x4_t data[] = {vmovl_u16(vget_low_u16(lo)), vmovl_high_u16(lo),
+                            vmovl_u16(vget_low_u16(hi)), vmovl_high_u16(hi)};
+#pragma clang loop unroll(full)
+  for (int i = 0; i < 4; ++i) {
+    const float32x4_t w = vsubq_f32(vmulq_n_f32(vcvtq_f32_u32(data[i]), gain),
+                                    vdupq_n_f32(offset));
+#pragma clang loop unroll(full)
+    for (int row = 0; row < 4; ++row)
+      sum[row][i] = vfmaq_f32(sum[row][i], vld1q_f32(x + row*stride + 4*i), w);
+  }
+}
+
+static inline __attribute__((always_inline)) void q5_packed_four(
+    const float *x, const q5_exact_block *weights, float *out,
+    int blocks, int stride) {
+  double total[4] = {0, 0, 0, 0};
+  const size_t width = (size_t)blocks * 256;
+  for (int block = 0; block < blocks; ++block) {
+    const q5_exact_block *b = weights + block;
+    float32x4_t a[4][4] = {{0}};
+    for (int band = 0; band < 8; ++band) {
+      const float *input = x + (size_t)block*256 + 32*band;
+      const uint8_t *codes = b->codes + 32*band;
+      float gain = b->affine[2*band], offset = b->affine[2*band+1];
+      q5_mac4(a, vld1q_u8(codes), input, width, gain, offset);
+      q5_mac4(a, vld1q_u8(codes+16), input+16, width, gain, offset);
+    }
+#pragma clang loop unroll(full)
+    for (int row = 0; row < 4; ++row)
+      total[row] += vaddvq_f32(vaddq_f32(vaddq_f32(a[row][0], a[row][1]),
+                                         vaddq_f32(a[row][2], a[row][3])));
+  }
+#pragma clang loop unroll(full)
+  for (int row = 0; row < 4; ++row)
+    out[(size_t)row*stride] = (float)total[row];
+}
+
 void q5_packed_matmat(const float *x, const uint8_t *packed, float *out, int rows, int cols, int blocks, int stride) {
   const q5_exact_block *w = (const q5_exact_block *)packed;
   const size_t k = (size_t)blocks*256;
   for (int col = 0; col < cols; ++col, w += blocks) {
     int row = 0;
+    for (; row+3 < rows; row += 4)
+      q5_packed_four(x+row*k, w, out+(size_t)row*stride+col, blocks, stride);
     for (; row+1 < rows; row += 2)
       q5_packed_row(x+row*k, x+(row+1)*k, w,
                    out+(size_t)row*stride+col, out+(size_t)(row+1)*stride+col, blocks, 1);
