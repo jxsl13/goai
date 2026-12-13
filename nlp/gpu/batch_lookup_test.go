@@ -69,3 +69,70 @@ func TestBatchSchedulerLookupStreamsVerifiedPrefix(t *testing.T) {
 		}
 	}
 }
+
+type groupedLookupTestDecoder struct {
+	lookupTestDecoder
+	calls int
+	rows  int
+}
+
+func (d *groupedLookupTestDecoder) lookupBatchCapacity() int { return 2 }
+
+func (d *groupedLookupTestDecoder) verifyLookupBatch(active []gpudecode.BatchSequence, windows [][]int) ([][]int, error) {
+	d.calls++
+	out := make([][]int, len(windows))
+	for i, window := range windows {
+		d.rows += len(window)
+		verified, err := d.verifyLookup(active[i], window)
+		if err != nil {
+			return nil, err
+		}
+		out[i] = verified
+	}
+	return out, nil
+}
+
+func TestGroupedLookupSharesOneForward(t *testing.T) {
+	dec := &groupedLookupTestDecoder{lookupTestDecoder: lookupTestDecoder{schedulerTestDecoder{slots: 2}}}
+	b := batchIteration{tokenBudget: 6}
+	for i := range 2 {
+		history := []int{1 + i, 2 + i, 3 + i, 4 + i, 5 + i, 6 + i, 7 + i, 1 + i, 2 + i, 3 + i}
+		seq := dec.NewSequence().(*schedulerTestSequence)
+		seq.pos = len(history) - 1
+		b.seqs = append(b.seqs, seq)
+		b.tokens = append(b.tokens, int32(history[seq.pos]))
+		b.ready = append(b.ready, &scheduledBatchRequest{
+			ctx: context.Background(), seq: seq, history: history, pos: seq.pos, promptLen: 7,
+			end: 24, lookup: new(promptLookupGate), stream: &BatchStream{tokens: make(chan BatchToken, servingDraftTokens+1)},
+		})
+	}
+	used, err := b.groupedLookupStep(dec, dec, SpeculativePromptLookup)
+	if err != nil || !used {
+		t.Fatalf("grouped verification used=%t, err=%v", used, err)
+	}
+	if dec.calls != 1 || dec.rows != b.tokenBudget {
+		t.Fatalf("got %d forwards of %d total rows with budget %d", dec.calls, dec.rows, b.tokenBudget)
+	}
+	for i, r := range b.ready {
+		if got := (<-r.stream.tokens).ID; got != 4+i || r.seq.Len() != r.pos {
+			t.Fatalf("request %d emitted %d and advanced to %d, sequence at %d", i, got, r.pos, r.seq.Len())
+		}
+	}
+}
+
+func TestLookupLoadPauseClearsDraftConfidence(t *testing.T) {
+	r := &scheduledBatchRequest{
+		history: make([]int, 20), promptLen: 16,
+		lookup: &promptLookupGate{armed: true, shadow: []int{1, 2}, confirmed: 5},
+	}
+	if mode := pauseLookupUnderLoad([]*scheduledBatchRequest{r}); mode != SpeculativeOff {
+		t.Fatalf("mode under load = %q", mode)
+	}
+	gate := r.lookup
+	if gate.armed || len(gate.shadow) != 0 || gate.confirmed != 0 || gate.needsLookup(4+batchedLookupRecovery-1) {
+		t.Fatalf("retained speculative confidence after load pause: %+v", gate)
+	}
+	if !gate.needsLookup(4 + batchedLookupRecovery) {
+		t.Fatal("lookup did not resume probing after the recovery tokens")
+	}
+}

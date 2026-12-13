@@ -124,7 +124,13 @@ func (d *Decoder) copyQwen35State(data buffer, slot, historyIndex int, withLogit
 		return err
 	}
 	defer r.Free()
-	offset := 0
+	if err := d.recordQwen35StateCopy(r, data, 0, slot, historyIndex, withLogits, restore); err != nil {
+		return err
+	}
+	return r.Finish()
+}
+
+func (d *Decoder) recordQwen35StateCopy(r recorder, data buffer, offset, slot, historyIndex int, withLogits, restore bool) error {
 	move := func(b buffer, n int) error {
 		if n == 0 {
 			return nil
@@ -153,7 +159,7 @@ func (d *Decoder) copyQwen35State(data buffer, slot, historyIndex int, withLogit
 			return err
 		}
 	}
-	return r.Finish()
+	return nil
 }
 
 type qwen35PrefixCache struct {

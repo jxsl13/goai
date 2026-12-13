@@ -26,7 +26,7 @@ type BatchSchedulerConfig struct {
 	MaxWaiting int
 	// ReusePrompt lets supporting decoders reuse a matching prefix in an idle slot.
 	ReusePrompt bool
-	// Speculative controls prompt lookup when one sequence is active.
+	// Speculative controls prompt lookup for greedy requests on supporting decoders.
 	Speculative SpeculativeMode
 	// Preempt asks the scheduler to return one running sequence to the queue when
 	// no decoder slot is available. The next admission recomputes its cached

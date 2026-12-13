@@ -43,7 +43,7 @@ func main() {
 	flag.StringVar(&cfg.addr, "listen", "127.0.0.1:8080", "HTTP listen address")
 	flag.IntVar(&cfg.ctx, "ctx", 0, "context tokens (default: up to 8192 within the model and Metal cache limits)")
 	flag.IntVar(&cfg.sequences, "max-seqs", 0, "maximum concurrent sequences (default: 4 on batched architectures, 1 otherwise)")
-	flag.StringVar(&cfg.speculative, "speculative", "auto", "speculative decoding with one active sequence: auto, off, prompt-lookup")
+	flag.StringVar(&cfg.speculative, "speculative", "auto", "speculative decoding mode: auto, off, prompt-lookup")
 	flag.Parse()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

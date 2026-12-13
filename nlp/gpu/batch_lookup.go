@@ -1,6 +1,7 @@
 package gpu
 
 import (
+	"slices"
 	"time"
 
 	"github.com/jxsl13/goai/backend/gpudecode"
@@ -22,11 +23,54 @@ const (
 const (
 	servingDraftTokens = 24
 	servingNgramTokens = 8
+	batchedLookupRows  = 48
+	// At this many active Metal sequences, verification competes for
+	// compute with ordinary decode and can prolong the whole batch.
+	batchedLookupSaturation = 16
+	batchedLookupRecovery   = 32
 )
+
+func pauseLookupUnderLoad(running []*scheduledBatchRequest) SpeculativeMode {
+	for _, r := range running {
+		if gate := r.lookup; gate != nil {
+			// Give smaller batches time to measure ordinary decode again
+			// before spending GPU work on another speculative probe.
+			gate.armed = false
+			gate.shadow = nil
+			gate.confirmed = 0
+			gate.ordinary = 0
+			gate.recent = [4]time.Duration{}
+			gate.windows = 0
+			gate.savings = 0
+			gate.probeAt = max(gate.probeAt, len(r.history)-r.promptLen+batchedLookupRecovery)
+		}
+	}
+	return SpeculativeOff
+}
 
 type lookupBatchDecoder interface {
 	supportsLookup() bool
 	verifyLookup(gpudecode.BatchSequence, []int) ([]int, error)
+}
+
+type groupedLookupDecoder interface {
+	lookupBatchCapacity() int
+	verifyLookupBatch([]gpudecode.BatchSequence, [][]int) ([][]int, error)
+}
+
+func (r *scheduledBatchRequest) lookupDraft(limit int, adaptive bool) []int {
+	generated := len(r.history) - r.promptLen
+	if generated == 0 || limit <= 0 {
+		return nil
+	}
+	var guesses []int
+	if !adaptive || r.lookup.needsLookup(generated) {
+		guesses = nlp.NgramLookup(r.history, servingNgramTokens, limit)
+	}
+	if adaptive {
+		guesses = r.lookup.draft(guesses, generated)
+	}
+	return guesses[:min(limit, len(guesses))]
 }
 
 func (b *batchIteration) lookupStep(dec gpudecode.BatchedLlama, mode SpeculativeMode) error {
@@ -35,20 +79,16 @@ func (b *batchIteration) lookupStep(dec gpudecode.BatchedLlama, mode Speculative
 		r.finish(err)
 		return nil
 	}
-	generated := len(r.history) - r.promptLen
 	limit := min(servingDraftTokens, b.tokenBudget-1, r.end-len(r.history)-1, cap(r.stream.tokens)-len(r.stream.tokens)-1)
 	gate := r.lookup
+	gate.minimum = 2
 	adaptive := mode == SpeculativeAuto
+	if adaptive && !gate.armed {
+		limit = min(limit, 8)
+	}
 	start := time.Now()
 
-	var guesses []int
-	if generated > 0 && limit > 0 && (!adaptive || gate.needsLookup(generated)) {
-		guesses = nlp.NgramLookup(r.history, servingNgramTokens, limit)
-	}
-	if adaptive && limit > 0 {
-		guesses = gate.draft(guesses, generated)
-		guesses = guesses[:min(limit, len(guesses))]
-	}
+	guesses := r.lookupDraft(limit, adaptive)
 	if len(guesses) == 0 {
 		next, err := dec.Decode(b.seqs[:1], b.tokens[:1])
 		if err != nil {
@@ -74,10 +114,16 @@ func (b *batchIteration) lookupStep(dec gpudecode.BatchedLlama, mode Speculative
 	if err != nil {
 		return err
 	}
-	now := time.Now()
-	r.stream.proposed.Add(int64(len(guesses)))
+	b.emitVerified(r, verified, len(guesses), start, time.Now(), adaptive)
+	return nil
+}
+
+func (b *batchIteration) emitVerified(r *scheduledBatchRequest, verified []int, proposed int, start, now time.Time, adaptive bool) {
+	if proposed > 0 {
+		r.stream.proposed.Add(int64(proposed))
+	}
 	if adaptive {
-		gate.observeDraft(generated+len(verified), len(verified), now.Sub(start))
+		r.lookup.observeDraft(len(r.history)-r.promptLen+len(verified), len(verified), now.Sub(start))
 	}
 	for i, token := range verified {
 		if err := r.ctx.Err(); err != nil {
@@ -92,6 +138,95 @@ func (b *batchIteration) lookupStep(dec gpudecode.BatchedLlama, mode Speculative
 		if r.seq == nil {
 			break
 		}
+	}
+}
+
+func (b *batchIteration) groupedLookupStep(dec gpudecode.BatchedLlama, lookup groupedLookupDecoder, mode SpeculativeMode) (bool, error) {
+	rows := len(b.ready)
+	remaining := min(batchedLookupRows, b.tokenBudget) - rows
+	if mode == "" || mode == SpeculativeOff || remaining <= 0 {
+		return false, nil
+	}
+	for _, r := range b.ready {
+		if r.lookup != nil {
+			return true, b.verifyLookupGroup(dec, lookup, mode, remaining)
+		}
+	}
+	return false, nil
+}
+
+func (b *batchIteration) verifyLookupGroup(dec gpudecode.BatchedLlama, lookup groupedLookupDecoder, mode SpeculativeMode, remaining int) error {
+	rows := len(b.ready)
+	b.lookupWindows = slices.Grow(b.lookupWindows[:0], rows)[:rows]
+	for i, r := range b.ready {
+		b.lookupWindows[i] = append(b.lookupWindows[i][:0], r.history[r.pos])
+	}
+	checkpoints := lookup.lookupBatchCapacity()
+	adaptive := mode == SpeculativeAuto
+	start := time.Now()
+	drafts := 0
+	probed := false
+	for i := range rows {
+		row := (b.nextLookup + i) % rows
+		r := b.ready[row]
+		if r.lookup == nil || r.ctx.Err() != nil {
+			continue
+		}
+		limit := min(servingDraftTokens, remaining, r.end-len(r.history)-1, cap(r.stream.tokens)-len(r.stream.tokens)-1)
+		probing := adaptive && !r.lookup.armed
+		r.lookup.minimum = 4
+		if rows >= 8 {
+			r.lookup.minimum = 6
+		}
+		if probing {
+			if probed {
+				continue
+			}
+		}
+		if checkpoints <= 0 {
+			continue
+		}
+		guesses := r.lookupDraft(limit, adaptive)
+		if probing {
+			// Keep enough shadow predictions to measure confidence while
+			// limiting the extra GPU work of an exploratory window.
+			guesses = guesses[:min(4, len(guesses))]
+		}
+		if len(guesses) > 0 {
+			b.lookupWindows[row] = append(b.lookupWindows[row], guesses...)
+			checkpoints--
+			remaining -= len(guesses)
+			drafts += len(guesses)
+			probed = probed || probing
+		}
+	}
+	b.nextLookup = (b.nextLookup + 1) % rows
+	if drafts == 0 {
+		next, err := dec.Decode(b.seqs[:rows], b.tokens[:rows])
+		if err != nil {
+			return err
+		}
+		now := time.Now()
+		if adaptive {
+			for i, r := range b.ready {
+				if r.lookup != nil {
+					r.lookup.observePlain(int(next[i]), now.Sub(start))
+				}
+			}
+		}
+		return b.emit(next, nil, true)
+	}
+	verified, err := lookup.verifyLookupBatch(b.seqs[:rows], b.lookupWindows)
+	if err != nil {
+		return err
+	}
+	now := time.Now()
+	for i, r := range b.ready {
+		proposed := len(b.lookupWindows[i]) - 1
+		if proposed == 0 && adaptive && r.lookup != nil {
+			r.lookup.confirmPlain(verified[i][0])
+		}
+		b.emitVerified(r, verified[i], proposed, start, now, adaptive && proposed != 0)
 	}
 	return nil
 }

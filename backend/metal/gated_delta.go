@@ -123,7 +123,7 @@ type GatedDeltaPreparation128 struct {
 // all other buffers. On a concurrent recorder, use Barrier before consuming
 // the prepared outputs.
 func (r *Recorder) PrepareGatedDelta128(p GatedDeltaPreparation128) error {
-	return r.prepareGatedDelta128(p, nil, 0)
+	return r.prepareGatedDelta128(p, nil, 0, 0)
 }
 
 func gatedDeltaSlots(states []uint32, rows int) int {
@@ -146,23 +146,24 @@ func gatedDeltaSlots(states []uint32, rows int) int {
 	return slots
 }
 
-func (r *Recorder) prepareGatedDelta128(p GatedDeltaPreparation128, states []uint32, slot int) error {
+func (r *Recorder) prepareGatedDelta128(p GatedDeltaPreparation128, states []uint32, slot, start int) error {
 	const width = 128
 	slots := gatedDeltaSlots(states, p.Tokens)
-	if r == nil || r.handle == nil || slots == 0 || slot < 0 || slot >= 512 || p.Tokens < 1 || p.Taps < 1 || p.KeyHeads < 1 ||
+	if r == nil || r.handle == nil || slots == 0 || slot < 0 || slot >= 512 || p.Tokens < 1 || start < 0 || start > math.MaxInt32-p.Tokens || p.Taps < 1 || p.KeyHeads < 1 ||
 		p.ValueHeads < p.KeyHeads || p.ValueHeads%p.KeyHeads != 0 || p.ValueHeads > math.MaxInt32/(width*width) {
 		return errors.New("metal: invalid gated delta preparation dimensions")
 	}
 	channels := (2*p.KeyHeads + p.ValueHeads) * width
-	if p.QKVStride < channels || p.QKVStride%4 != 0 || p.Tokens > math.MaxInt32/p.QKVStride ||
+	if p.QKVStride < channels || p.QKVStride%4 != 0 || start+p.Tokens > math.MaxInt32/p.QKVStride ||
 		p.Taps > math.MaxInt32/channels || (p.Taps-1) > math.MaxInt32/channels/(slots+slot) {
 		return errors.New("metal: gated delta preparation exceeds buffer indexing or has an invalid stride")
 	}
-	query := p.Tokens * p.KeyHeads * width
-	gates := p.Tokens * p.ValueHeads
+	end := start + p.Tokens
+	query := end * p.KeyHeads * width
+	gates := end * p.ValueHeads
 	const inputCount = 6
 	buffers := [...]*DeviceBuffer{p.QKV, p.BetaAlpha, p.Filters, p.History, p.TimeBias, p.Rate, p.Query, p.Key, p.Value, p.Decay, p.Beta}
-	sizes := [...]int{p.Tokens * p.QKVStride, 2 * gates, p.Taps * channels, (p.Taps - 1) * channels * (slots + slot),
+	sizes := [...]int{end * p.QKVStride, 2 * gates, p.Taps * channels, (p.Taps - 1) * channels * (slots + slot),
 		p.ValueHeads, p.ValueHeads, query, query, gates * width, gates, gates}
 	var handles [len(buffers)]unsafe.Pointer
 	for i, b := range buffers {
@@ -180,7 +181,7 @@ func (r *Recorder) prepareGatedDelta128(p GatedDeltaPreparation128, states []uin
 	}
 	rc := C.mtl_recorder_gated_delta_prepare(r.handle,
 		(*C.char)(unsafe.Pointer(unsafe.StringData(gatedDeltaSource))), C.size_t(len(gatedDeltaSource)), &handles[0],
-		C.int(p.Tokens), C.int(p.KeyHeads), C.int(p.ValueHeads), C.int(p.Taps), C.int(p.QKVStride), C.size_t(slot*(p.Taps-1)*channels*4), (*C.uint32_t)(unsafe.Pointer(unsafe.SliceData(states))), boolToCInt(r.pendingBarrier))
+		C.int(start), C.int(p.Tokens), C.int(p.KeyHeads), C.int(p.ValueHeads), C.int(p.Taps), C.int(p.QKVStride), C.size_t(slot*(p.Taps-1)*channels*4), (*C.uint32_t)(unsafe.Pointer(unsafe.SliceData(states))), boolToCInt(r.pendingBarrier))
 	runtime.KeepAlive(p)
 	if rc != 0 {
 		return fmt.Errorf("metal: recording gated delta preparation failed (%d)", int(rc))

@@ -5163,7 +5163,7 @@ int mtl_gated_delta_available(const char *source, size_t sourceLen) {
 }
 
 int mtl_recorder_gated_delta_prepare(void *rec, const char *source, size_t sourceLen, void **buffers,
-                                    int tokens, int keyHeads, int valueHeads, int taps, int qkvStride, size_t historyOffset, const uint32_t *states, int barrierBefore) {
+                                    int start, int tokens, int keyHeads, int valueHeads, int taps, int qkvStride, size_t historyOffset, const uint32_t *states, int barrierBefore) {
     bool independent = states != NULL;
     static dispatch_once_t once[2];
     static id<MTLComputePipelineState> pipelines[2];
@@ -5180,7 +5180,13 @@ int mtl_recorder_gated_delta_prepare(void *rec, const char *source, size_t sourc
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"gated_delta128.prepare");
     if (!enc) return -3;
     [enc setComputePipelineState:prepare];
-    for (NSUInteger i = 0; i < 11; i++) [enc setBuffer:(__bridge id<MTLBuffer>)buffers[i] offset:(i == 3 ? historyOffset : 0) atIndex:i];
+    size_t keyOffset = (size_t)start * keyHeads * 128 * sizeof(float);
+    size_t gateOffset = (size_t)start * valueHeads * sizeof(float);
+    size_t offsets[11] = {(size_t)start * qkvStride * sizeof(float), 2 * gateOffset, 0,
+        historyOffset, 0, 0, keyOffset, keyOffset, 128 * gateOffset, gateOffset, gateOffset};
+    for (NSUInteger i = 0; i < 11; i++) {
+        [enc setBuffer:(__bridge id<MTLBuffer>)buffers[i] offset:offsets[i] atIndex:i];
+    }
     uint32_t shape[] = {(uint32_t)keyHeads, (uint32_t)valueHeads, (uint32_t)taps, (uint32_t)qkvStride};
     [enc setBytes:shape length:sizeof(shape) atIndex:11];
     if (states) [enc setBytes:states length:2 * (size_t)tokens * sizeof(uint32_t) atIndex:12];
