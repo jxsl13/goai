@@ -89,3 +89,63 @@ func TestVulkanRecorderQMatMulResident(t *testing.T) {
 		}
 	}
 }
+
+func TestVulkanDecoderDenseProjection(t *testing.T) {
+	if !Available() {
+		t.Skip("Vulkan unavailable")
+	}
+	const m, k, n = 2, 7, 3
+	dev := Backend{}
+	values := []float32{0.25, -0.5, 0.125, 1, -2, 4, -0.25, 2, 0.1, -0.3, 0.5, 0.3, -0.7, 0.6}
+	input := tensor.New(tensor.F32, tensor.Shape{m, k})
+	copy(input.Storage().F32(), values)
+	x, err := dev.NewDecodeBuffer(values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer x.Release()
+	weights := tensor.New(tensor.F32, tensor.Shape{n, k})
+	for i := range weights.Storage().F32() {
+		weights.Storage().F32()[i] = float32(i-7) * 0.237
+	}
+	for _, qt := range []gguf.QuantType{gguf.F16, gguf.F32} {
+		data, err := gguf.Quantize(weights, qt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := gguf.QMatMul(input, data, qt, n, k)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w, err := dev.UploadDecodeWeight(data, uint32(qt), n, k)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer w.Close()
+		got := make([]float32, m*n)
+		out, err := dev.NewDecodeBuffer(got)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer out.Release()
+		rec, err := dev.NewDecodeRecorder()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rec.Free()
+		if err := rec.QMatMulResident(x, w, out, m); err != nil {
+			t.Fatal(err)
+		}
+		if err := rec.Finish(); err != nil {
+			t.Fatal(err)
+		}
+		if err := out.DownloadF32(got); err != nil {
+			t.Fatal(err)
+		}
+		for i, ref := range want.Storage().F32() {
+			if !(math.Abs(float64(got[i])-float64(ref)) <= 2e-5) {
+				t.Fatalf("format %d output %d: Vulkan=%g CPU=%g", qt, i, got[i], ref)
+			}
+		}
+	}
+}

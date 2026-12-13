@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"math"
+	"strings"
 	"testing"
 
 	"github.com/jxsl13/goai/backend"
@@ -242,9 +243,7 @@ func TestQuantLlamaFromGGUF(t *testing.T) {
 	}
 }
 
-// §T151: a "projection" that is F32 in the GGUF (not a quantized-matmul format) is rejected with
-// a clear error rather than failing opaquely at forward.
-func TestQuantLlamaFromGGUFRejectsFloatProjection(t *testing.T) {
+func TestQuantLlamaFromGGUFReportsUnsupportedProjections(t *testing.T) {
 	m, err := nlp.NewLlama(nlp.LlamaConfig{
 		Vocab: 12, Ctx: 16, Dim: 32, Heads: 4, KVHeads: 2, Layers: 1, Hidden: 32, Eps: 1e-5, RopeBase: 10000,
 	}, 3)
@@ -252,20 +251,28 @@ func TestQuantLlamaFromGGUFRejectsFloatProjection(t *testing.T) {
 		t.Fatal(err)
 	}
 	meta, ts := nlp.LlamaToGGUF(m)
-	// quantize everything EXCEPT blk.0.attn_q → it stays F32, which QuantLinear cannot run.
-	qm := map[string]gguf.QuantType{}
-	for name, tt := range ts {
-		if tt.Ndim() == 2 && name != "token_embd.weight" && name != "blk.0.attn_q.weight" {
-			qm[name] = gguf.Q8_0
-		}
-	}
 	var buf bytes.Buffer
-	if err := gguf.WriteQuantized(&buf, &gguf.File{Version: 3, Metadata: meta, Tensors: ts}, qm); err != nil {
+	if err := gguf.WriteQuantized(&buf, &gguf.File{Version: 3, Metadata: meta, Tensors: ts}, nil); err != nil {
 		t.Fatal(err)
 	}
-	rf, _ := gguf.ReadRaw(&buf)
-	if _, err := nlp.QuantLlamaFromGGUF(rf.Metadata, rf.Tensors); err == nil {
-		t.Error("QuantLlamaFromGGUF should reject an F32 attn_q projection")
+	raw, err := gguf.ReadRaw(&buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := []string{"blk.0.attn_q.weight", "blk.0.ffn_gate.weight"}
+	for _, name := range names {
+		w := raw.Tensors[name]
+		w.GGType = 24 // GGML I8 is not a projection format.
+		raw.Tensors[name] = w
+	}
+	_, err = nlp.QuantLlamaFromGGUF(raw.Metadata, raw.Tensors)
+	if err == nil {
+		t.Fatal("expected an unsupported projection error")
+	}
+	for _, part := range append(names, "ggml type 24", "Supported ggml types") {
+		if !strings.Contains(err.Error(), part) {
+			t.Errorf("error %q is missing %q", err, part)
+		}
 	}
 }
 

@@ -169,3 +169,52 @@ func llamaBenchSamples(t *testing.T, bin, model string, prompt, gen, depth, repe
 	}
 	return rates
 }
+
+// BenchmarkTinyLlamaDenseMetal times resident prefill and greedy decode using
+// the dense checkpoint supplied in GOAI_TINYLLAMA_GGUF.
+func BenchmarkTinyLlamaDenseMetal(b *testing.B) {
+	path := os.Getenv("GOAI_TINYLLAMA_GGUF")
+	if !metal.Available() || path == "" {
+		b.Skip("requires Metal and GOAI_TINYLLAMA_GGUF")
+	}
+	raw, err := gguf.OpenRawModel(path)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer raw.Close()
+	d, err := NewQuantMetalFromGGUF(raw, 1024)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer d.Release()
+	const pp, tg = 512, 128
+	prompt := make([]int, pp)
+	for i := range prompt {
+		prompt[i] = 1 + i%2000
+	}
+	if _, err := d.StepNLast(prompt, 0); err != nil {
+		b.Fatal(err)
+	}
+	sampler := nlp.Greedy()
+	if _, err := d.Generate(prompt[:1], 16, sampler); err != nil {
+		b.Fatal(err)
+	}
+	var prefill, decode time.Duration
+	b.ResetTimer()
+	for range b.N {
+		start := time.Now()
+		if _, err := d.StepNLast(prompt, 0); err != nil {
+			b.Fatal(err)
+		}
+		prefill += time.Since(start)
+		start = time.Now()
+		tokens, err := d.Generate(prompt[:1], tg+1, sampler)
+		decode += time.Since(start)
+		if err != nil || len(tokens) != tg+2 {
+			b.Fatalf("decode returned %d tokens: %v", len(tokens), err)
+		}
+	}
+	b.ReportMetric(0, "ns/op")
+	b.ReportMetric(float64(b.N)*pp/prefill.Seconds(), "pp512_tok/s")
+	b.ReportMetric(float64(b.N)*tg/decode.Seconds(), "tg128_tok/s")
+}

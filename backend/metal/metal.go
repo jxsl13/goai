@@ -95,6 +95,8 @@ func (Backend) AvailableMemory() (bytes int64, ok bool) {
 
 // ggml quant type codes accelerated by the in-kernel quantized matmuls (§R94/§R100/§R99).
 const (
+	qtF32     = 0
+	qtF16     = 1
 	qtQ4_0    = 2
 	qtQ4_1    = 3
 	qtQ5_0    = 6
@@ -130,7 +132,7 @@ func (Backend) UploadQuant(weight []byte, quantType uint32, n, k int) (backend.R
 	// for the latency-sensitive small/medium shapes on M2.
 	// Keep generic QuantLinear on those CPU routes; nlp/gpu opts into explicit compressed
 	// device residency, where a whole decode step amortizes submission overhead.
-	if quantType == qtQ4_1 || quantType == qtIQ2_XXS || quantType == qtIQ2_XS || quantType == qtIQ3_XXS || quantType == qtIQ1_S || quantType == qtIQ4_NL || quantType == qtIQ3_S || quantType == qtIQ2_S || quantType == qtIQ4_XS || quantType == qtIQ1_M || quantType == qtBF16 || quantType == qtTQ1_0 || quantType == qtTQ2_0 || quantType == qtMXFP4 || quantType == qtQ1_0 {
+	if quantType == qtF32 || quantType == qtF16 || quantType == qtQ4_1 || quantType == qtIQ2_XXS || quantType == qtIQ2_XS || quantType == qtIQ3_XXS || quantType == qtIQ1_S || quantType == qtIQ4_NL || quantType == qtIQ3_S || quantType == qtIQ2_S || quantType == qtIQ4_XS || quantType == qtIQ1_M || quantType == qtBF16 || quantType == qtTQ1_0 || quantType == qtTQ2_0 || quantType == qtMXFP4 || quantType == qtQ1_0 {
 		return nil, backend.ErrQuantUnsupported
 	}
 	rw, err := uploadResident(weight, quantType, n, k)
@@ -886,7 +888,9 @@ func residentRowBytes(qt uint32, k int) (rowBytes, align int, ok bool) {
 		return (k / 32) * 17, 32, true
 	case qtQ1_0:
 		return (k / 128) * 18, 128, true
-	case qtBF16:
+	case qtF32:
+		return k * 4, 1, true
+	case qtF16, qtBF16:
 		return k * 2, 1, true
 	}
 	return 0, 0, false
@@ -6116,8 +6120,8 @@ var q4kMMSource string
 //go:embed kernels/m2_prefill.metal
 var m2PrefillSource string
 
-//go:embed kernels/bf16_projection.metal
-var bf16ProjectionSource string
+//go:embed kernels/dense_projection.metal
+var denseProjectionSource string
 
 //go:embed kernels/quant_expand.metal
 var quantExpandSource string
@@ -6127,7 +6131,7 @@ func init() {
 	if Available() {
 		C.mtl_set_q4k_mm_source((*C.char)(unsafe.Pointer(unsafe.StringData(q4kMMSource))), C.size_t(len(q4kMMSource)))
 		C.mtl_set_m2_prefill_source((*C.char)(unsafe.Pointer(unsafe.StringData(m2PrefillSource))), C.size_t(len(m2PrefillSource)))
-		C.mtl_set_bf16_projection_source((*C.char)(unsafe.Pointer(unsafe.StringData(bf16ProjectionSource))), C.size_t(len(bf16ProjectionSource)))
+		C.mtl_set_dense_projection_source((*C.char)(unsafe.Pointer(unsafe.StringData(denseProjectionSource))), C.size_t(len(denseProjectionSource)))
 		C.mtl_set_quant_expand_source((*C.char)(unsafe.Pointer(unsafe.StringData(quantExpandSource))), C.size_t(len(quantExpandSource)))
 		backend.Register(Backend{})
 	}

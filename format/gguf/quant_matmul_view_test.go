@@ -90,7 +90,13 @@ func TestQMatMulEmptyOffsetView(t *testing.T) {
 			t.Fatal("empty contraction has a nonzero output")
 		}
 	}
-	if _, err := QMatMul(emptyCols, nil, QuantType(tF32), 3, 0); err == nil {
+	for _, qt := range []QuantType{F16, F32} {
+		out, err := QMatMul(emptyCols, nil, qt, 3, 0)
+		if err != nil || !out.Shape().Equal(tensor.Shape{1, 3}) {
+			t.Fatalf("format %d empty contraction: got %v, error %v", qt, out, err)
+		}
+	}
+	if _, err := QMatMul(emptyCols, nil, QuantType(24), 3, 0); err == nil {
 		t.Fatal("empty contraction accepted an unsupported weight type")
 	}
 }

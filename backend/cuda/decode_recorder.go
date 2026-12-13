@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/jxsl13/goai/backend/gpudecode"
+	"github.com/jxsl13/goai/internal/denseprojection"
 )
 
 // decodeRecorder adapts device operations to the shared model recorder. Its
@@ -116,6 +117,8 @@ func (c decodeRecorder) QMatMulResidentMoE(x gpudecode.Buffer, w gpudecode.Weigh
 
 func (c decodeRecorder) QMatMulResident(x gpudecode.Buffer, w gpudecode.Weight, o gpudecode.Buffer, m int) error {
 	switch rw := w.(type) {
+	case *denseprojection.Projection:
+		return rw.Record(c, x, o, m)
 	case *ResidentBQ8:
 		return c.r.QMatMulResident(decodeBuffer(x), rw, decodeBuffer(o), m) // Q8: GEMV decode + int8-tensor-core MMQ prefill
 	case *ResidentBQ4K:

@@ -9,7 +9,7 @@ type Buffer interface {
 	Release()
 }
 
-// Weight is a device-resident quantized projection.
+// Weight is a device-resident projection.
 type Weight interface{ Close() error }
 
 // ErrQuantAccUnsupported requests the separate multiply and residual-add operations.
