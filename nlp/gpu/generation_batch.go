@@ -22,6 +22,9 @@ type BatchRequest struct {
 	Sampler nlp.TokenSampler
 	// Options specify per-sequence stopping and streaming.
 	Options []nlp.GenerateOption
+	// Logprobs requests the chosen token's log probability and this many
+	// top candidates (0 through 20). Only BatchScheduler reports scores.
+	Logprobs *int
 }
 
 // GenerateBatch generates from independent prompts in one decoder. It returns
@@ -47,6 +50,9 @@ func GenerateBatch(dec gpudecode.BatchedLlama, requests []BatchRequest) ([][]int
 	}()
 	ctx := dec.Ctx()
 	for i, req := range requests {
+		if req.Logprobs != nil {
+			return nil, fmt.Errorf("nlp/gpu: batch request %d uses logprobs without a scheduler", i)
+		}
 		size := len(req.Prompt)
 		if size == 0 || size > ctx {
 			return nil, fmt.Errorf("nlp/gpu: batch request %d prompt length %d outside [1,%d]", i, size, ctx)

@@ -6023,6 +6023,126 @@ int mtl_devbuf_masked_greedy_rows(void* handle, const uint32_t* masks, int width
     }
 }
 
+// The per-thread lists reduce to one ranked list in lane zero. The normalizer
+// sees every permitted logit, including the ones outside those lists.
+static NSString* const kMaskedLogprobsSource =
+    @"#include <metal_stdlib>\n"
+     "using namespace metal;\n"
+     "kernel void masked_logprobs(device const float *logits [[buffer(0)]],\n"
+     "    device const uint *mask [[buffer(1)]], device const int *counts [[buffer(2)]],\n"
+     "    device int *indices [[buffer(3)]], device float *scores [[buffer(4)]],\n"
+     "    constant uint2 &shape [[buffer(5)]], uint row [[threadgroup_position_in_grid]],\n"
+     "    uint lane [[thread_index_in_threadgroup]]) {\n"
+     "    const uint lanes = 128, maxTop = 20;\n"
+     "    uint width = shape.x, capacity = shape.y, words = (width + 31) / 32;\n"
+     "    int want = counts[row];\n"
+     "    uint keep = uint(max(1, want));\n"
+     "    float valuesLocal[20]; uint idsLocal[20];\n"
+     "    for (uint k = 0; k < keep; k++) { valuesLocal[k] = -INFINITY; idsLocal[k] = width; }\n"
+     "    for (uint i = lane; i < width; i += lanes) {\n"
+     "        if (!(mask[row * words + i / 32] & (1u << (i % 32)))) continue;\n"
+     "        float value = logits[row * width + i];\n"
+     "        uint j = keep - 1;\n"
+     "        if (!(value > valuesLocal[j] || (value == valuesLocal[j] && i < idsLocal[j]))) continue;\n"
+     "        for (; j > 0 && (value > valuesLocal[j-1] || (value == valuesLocal[j-1] && i < idsLocal[j-1])); j--) {\n"
+     "            valuesLocal[j] = valuesLocal[j-1]; idsLocal[j] = idsLocal[j-1];\n"
+     "        }\n"
+     "        valuesLocal[j] = value; idsLocal[j] = i;\n"
+     "    }\n"
+     "    threadgroup float values[128 * 20]; threadgroup uint ids[128 * 20];\n"
+     "    threadgroup float reduce[128];\n"
+     "    for (uint k = 0; k < keep; k++) {\n"
+     "        values[lane * maxTop + k] = valuesLocal[k]; ids[lane * maxTop + k] = idsLocal[k];\n"
+     "    }\n"
+     "    reduce[lane] = valuesLocal[0];\n"
+     "    for (uint step = lanes / 2; step; step /= 2) {\n"
+     "        threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+     "        if (lane < step) reduce[lane] = max(reduce[lane], reduce[lane + step]);\n"
+     "    }\n"
+     "    threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+     "    float highest = reduce[0];\n"
+     "    threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+     "    if (want >= 0 && isfinite(highest)) {\n"
+     "        float mass = 0.0f;\n"
+     "        for (uint i = lane; i < width; i += lanes) {\n"
+     "            if (mask[row * words + i / 32] & (1u << (i % 32))) {\n"
+     "                float v = logits[row * width + i];\n"
+     "                if (!isnan(v)) mass += exp(v - highest);\n"
+     "            }\n"
+     "        }\n"
+     "        reduce[lane] = mass;\n"
+     "        for (uint step = lanes / 2; step; step /= 2) {\n"
+     "            threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+     "            if (lane < step) reduce[lane] += reduce[lane + step];\n"
+     "        }\n"
+     "        threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+     "    }\n"
+     "    if (lane != 0) return;\n"
+     "    uint heads[128] = {};\n"
+     "    float logMass = want >= 0 && isfinite(highest) ? log(reduce[0]) : 0.0f;\n"
+     "    for (uint k = 0; k < keep; k++) {\n"
+     "        uint id = width, source = 0; float best = -INFINITY;\n"
+     "        for (uint t = 0; t < lanes; t++) {\n"
+     "            if (heads[t] >= keep) continue;\n"
+     "            uint cell = t * maxTop + heads[t];\n"
+     "            float v = values[cell]; uint candidate = ids[cell];\n"
+     "            if (v > best || (v == best && candidate < id)) { best = v; id = candidate; source = t; }\n"
+     "        }\n"
+     "        if (id < width) heads[source]++;\n"
+     "        float lp = isfinite(highest) ? (best - highest) - logMass : -INFINITY;\n"
+     "        uint dst = row * (capacity + 1);\n"
+     "        if (k == 0) { indices[dst] = id == width ? -1 : int(id); scores[dst] = lp; }\n"
+     "        if (want > 0) { indices[dst+k+1] = id == width ? -1 : int(id); scores[dst+k+1] = lp; }\n"
+     "    }\n"
+     "}\n";
+
+int mtl_devbuf_masked_logprobs(void* handle, const uint32_t* masks, const int32_t* counts,
+                              int width, int rows, int capacity, int32_t* indices, float* scores) {
+    if (ensure_init() != 0) return -1;
+    if (!handle || !masks || !counts || !indices || !scores || width <= 0 ||
+        rows <= 0 || capacity < 0 || capacity > 20) return -2;
+
+    static dispatch_once_t init;
+    static id<MTLComputePipelineState> pipeline;
+    dispatch_once(&init, ^{
+        id<MTLLibrary> lib = [gDevice newLibraryWithSource:kMaskedLogprobsSource options:nil error:NULL];
+        id<MTLFunction> fn = [lib newFunctionWithName:@"masked_logprobs"];
+        if (fn) pipeline = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    });
+    if (pipeline.maxTotalThreadsPerThreadgroup < 128) return -6;
+
+    OP_BEGIN;
+    @autoreleasepool {
+        id<MTLBuffer> logits = (__bridge id<MTLBuffer>)handle;
+        if ((size_t)rows > logits.length / sizeof(float) / (size_t)width) return -2;
+        uint32_t shape[2] = {(uint32_t)width, (uint32_t)capacity};
+        size_t maskBytes = (size_t)rows * ((shape[0] + 31) / 32) * sizeof(uint32_t);
+        size_t n = (size_t)rows * (capacity + 1);
+        id<MTLBuffer> mask = pool_in(masks, maskBytes);
+        id<MTLBuffer> wanted = pool_in(counts, (size_t)rows * sizeof(int32_t));
+        id<MTLBuffer> ids = pool_buf(n * sizeof(int32_t));
+        id<MTLBuffer> values = pool_buf(n * sizeof(float));
+        id<MTLCommandBuffer> cmd = [gQueue commandBuffer];
+        if (!mask || !wanted || !ids || !values || !cmd) return -3;
+        id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+        [enc setComputePipelineState:pipeline];
+        [enc setBuffer:logits offset:0 atIndex:0];
+        [enc setBuffer:mask offset:0 atIndex:1];
+        [enc setBuffer:wanted offset:0 atIndex:2];
+        [enc setBuffer:ids offset:0 atIndex:3];
+        [enc setBuffer:values offset:0 atIndex:4];
+        [enc setBytes:shape length:sizeof(shape) atIndex:5];
+        [enc dispatchThreadgroups:MTLSizeMake(rows, 1, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+        [enc endEncoding];
+        [cmd commit];
+        [cmd waitUntilCompleted];
+        if (cmd.status != MTLCommandBufferStatusCompleted) return -4;
+        memcpy(indices, ids.contents, n * sizeof(int32_t));
+        memcpy(scores, values.contents, n * sizeof(float));
+        return 0;
+    }
+}
+
 static inline int topk_worse(double av, int ai, double bv, int bi) {
     return topk_better(bv, bi, av, ai);
 }

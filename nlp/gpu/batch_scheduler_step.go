@@ -24,6 +24,10 @@ type batchIteration struct {
 	guides         []deviceGuidedSampler
 	masks          [][]uint32
 	maskedIDs      []int32
+	scoreCounts    []int32
+	scoreIDs       []int32
+	scoreValues    []float32
+	scoreStride    int
 	metrics        BatchMetrics
 	nextPrefill    int
 }
@@ -229,7 +233,7 @@ func (b *batchIteration) execute(dec gpudecode.BatchedLlama, prefiller gpudecode
 	rows := len(b.ready)
 	greedy := true
 	for _, r := range b.ready {
-		if r.pos+1 == len(r.history) && r.sampler != nil && !fastGreedySampler(r.sampler) {
+		if r.pos+1 == len(r.history) && (r.logprobs >= 0 || r.sampler != nil && !fastGreedySampler(r.sampler)) {
 			greedy = false
 			break
 		}
@@ -270,6 +274,7 @@ func (b *batchIteration) execute(dec gpudecode.BatchedLlama, prefiller gpudecode
 }
 
 func (b *batchIteration) emit(next []int32, logits gpudecode.BatchLogits, greedy bool) error {
+	b.scoreStride = 0
 	if !greedy {
 		picks, used, err := b.maskedDraw(logits)
 		if used {
@@ -304,10 +309,30 @@ func (b *batchIteration) emit(next []int32, logits gpudecode.BatchLogits, greedy
 		}
 		sampler := r.sampler
 		var token int
+		var scores []TokenLogprob
 		if greedy {
 			token = int(next[i])
+			if r.logprobs >= 0 && b.scoreStride > 0 && token >= 0 {
+				scores = make([]TokenLogprob, 0, r.logprobs+1)
+				start := i * b.scoreStride
+				for j := start; j <= start+r.logprobs && b.scoreIDs[j] >= 0; j++ {
+					scores = append(scores, TokenLogprob{ID: int(b.scoreIDs[j]), Logprob: b.scoreValues[j]})
+				}
+			}
 		} else {
-			token = sampleBatchRow(sampler, b.host[i*width:][:width], b.samplerLogits, r.history)
+			row := b.host[i*width:][:width]
+			var mask []uint32
+			if guide, ok := sampler.(deviceGuidedSampler); ok && r.logprobs >= 0 {
+				mask = guide.GuidedMask()
+				if len(mask) != (width+31)/32 {
+					r.finish(fmt.Errorf("nlp/gpu: batch guide mask does not match vocabulary size %d", width))
+					continue
+				}
+			}
+			token = sampleBatchRow(sampler, row, b.samplerLogits, r.history)
+			if r.logprobs >= 0 && uint(token) < uint(width) {
+				scores = batchHostLogprobs(row, mask, token, r.logprobs)
+			}
 		}
 		if token < 0 || token > math.MaxInt32 {
 			r.finish(fmt.Errorf("nlp/gpu: batch sampler returned invalid token %d", token))
@@ -321,7 +346,7 @@ func (b *batchIteration) emit(next []int32, logits gpudecode.BatchLogits, greedy
 		}
 		r.lastToken = now
 		b.metrics.Generated++
-		r.stream.tokens <- token
+		r.stream.tokens <- BatchToken{ID: token, Logprobs: scores}
 		if r.control.Stop(token, sampler) || len(r.history) == r.end {
 			r.finish(nil)
 		}

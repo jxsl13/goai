@@ -45,9 +45,27 @@ type BatchMetrics struct {
 	LastITL time.Duration
 }
 
+// BatchToken is one generated token and its optional scores.
+type BatchToken struct {
+	// ID is the sampled token.
+	ID int
+	// Logprobs starts with the sampled token followed by the requested
+	// top candidates in descending probability order. A candidate may
+	// repeat ID. Probabilities normalize the logits over allowed tokens.
+	Logprobs []TokenLogprob
+}
+
+// TokenLogprob holds one token ID and its natural log probability.
+type TokenLogprob struct {
+	// ID identifies the token in the model vocabulary.
+	ID int
+	// Logprob is the natural logarithm of its normalized probability.
+	Logprob float32
+}
+
 // BatchStream is a single-consumer stream of generated tokens.
 type BatchStream struct {
-	tokens chan int
+	tokens chan BatchToken
 	wake   func()
 	err    error // published by closing tokens
 }
@@ -55,6 +73,13 @@ type BatchStream struct {
 // Next waits for a token, the request's terminal error, or io.EOF after success.
 // Its context cancels the read. The Submit context controls the request.
 func (s *BatchStream) Next(ctx context.Context) (int, error) {
+	token, err := s.NextToken(ctx)
+	return token.ID, err
+}
+
+// NextToken waits for the next token and its requested scores.
+// Its context cancels the read. The Submit context controls the request.
+func (s *BatchStream) NextToken(ctx context.Context) (BatchToken, error) {
 	select {
 	case token, ok := <-s.tokens:
 		if ok {
@@ -62,11 +87,11 @@ func (s *BatchStream) Next(ctx context.Context) (int, error) {
 			return token, nil
 		}
 		if s.err != nil {
-			return 0, s.err
+			return BatchToken{}, s.err
 		}
-		return 0, io.EOF
+		return BatchToken{}, io.EOF
 	case <-ctx.Done():
-		return 0, ctx.Err()
+		return BatchToken{}, ctx.Err()
 	}
 }
 
@@ -99,6 +124,7 @@ type scheduledBatchRequest struct {
 	submitted time.Time
 	lastToken time.Time
 	preempted bool
+	logprobs  int
 }
 
 var (
@@ -151,8 +177,15 @@ func (s *BatchScheduler) Submit(ctx context.Context, req BatchRequest) (*BatchSt
 			return nil, fmt.Errorf("nlp/gpu: invalid batch prompt token %d", token)
 		}
 	}
+	logprobs := -1
+	if req.Logprobs != nil {
+		logprobs = *req.Logprobs
+		if logprobs < 0 || logprobs > 20 {
+			return nil, fmt.Errorf("nlp/gpu: invalid top-logprobs count %d", logprobs)
+		}
+	}
 	control := generation.Resolve(req.Options)
-	t := &BatchStream{tokens: make(chan int, 1), wake: s.signal}
+	t := &BatchStream{tokens: make(chan BatchToken, 1), wake: s.signal}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
@@ -170,7 +203,7 @@ func (s *BatchScheduler) Submit(ctx context.Context, req BatchRequest) (*BatchSt
 	st := &scheduledBatchRequest{
 		ctx: ctx, stopWake: context.AfterFunc(ctx, s.signal), stream: t,
 		sampler: req.Sampler, control: control, history: history,
-		end: n + count, submitted: time.Now(),
+		end: n + count, submitted: time.Now(), logprobs: logprobs,
 	}
 	s.waiting = append(s.waiting, st)
 	s.signal()
