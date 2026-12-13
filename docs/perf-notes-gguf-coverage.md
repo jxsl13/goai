@@ -1,0 +1,69 @@
+# GGUF architecture coverage on Metal
+
+The Hugging Face snapshot from December 13, 2026 contains 500 GGUF
+repositories and 446,854,925 downloads. The audit weights each repository
+by downloads and uses the architecture field exposed by the Hub. Rows
+without an architecture stay in the denominator. The GoAI scores count
+registered Metal decoders, Metal encoders, and quantized CPU or GPU routes.
+The llama.cpp column counts recognition in the pinned architecture name
+table. Individual checkpoints still need loader and runtime verification.
+[Hugging Face API](https://huggingface.co/docs/hub/api)
+[llama.cpp b13171 architecture table](https://github.com/ggml-org/llama.cpp/blob/b13171/src/llama-arch.cpp)
+
+| GoAI revision | Metal text decoder | Metal, including encoders | Any GoAI backend | llama.cpp b13171 names |
+| --- | ---: | ---: | ---: | ---: |
+| `387d23ff6` | 36.28% | 36.28% | 43.53% | 79.87% |
+| `c92415f36` | 43.53% | 44.60% | 44.60% | 79.87% |
+
+The text decoder gain includes Inkling 2, dense Qwen2 and Qwen3, Granite,
+and Phi-3. BERT accounts for the additional 1.07 percentage points of
+Metal encoder coverage. [#1906](https://github.com/jxsl13/goai/issues/1906)
+
+Use the same snapshot to compare revisions without moving the download
+denominator:
+
+```sh
+snapshot=internal/benchcompare/ggufcoverage/top500-2026-12-13.json
+curl -fsSLo /tmp/llama-b13171-arch.cpp \
+  https://raw.githubusercontent.com/ggml-org/llama.cpp/b13171/src/llama-arch.cpp
+go run ./internal/benchcompare/ggufcoverage \
+  -snapshot "$snapshot" -revision 387d23ff6 -llama-arch /tmp/llama-b13171-arch.cpp
+go run ./internal/benchcompare/ggufcoverage \
+  -snapshot "$snapshot" -revision c92415f36 -llama-arch /tmp/llama-b13171-arch.cpp
+```
+
+Omit `-snapshot` to fetch the current ranking. `-save-snapshot` records it for
+reuse. The report includes download totals per architecture, counts for
+each dispatch route, and the SHA-256 of the llama.cpp table used.
+
+## Liquid text decoder graph
+
+The official LFM2.5-1.2B Instruct Q4_K_M checkpoint has 16 layers, 2,048
+hidden channels, 32 query heads, and 8 KV heads on its six attention
+layers. The remaining ten layers have zero KV heads and use three-tap
+depthwise convolution. The checkpoint stores its final RMSNorm as
+`token_embd_norm.weight` and ties the vocabulary projection to the token
+embeddings. [LiquidAI checkpoint](https://huggingface.co/LiquidAI/LFM2.5-1.2B-Instruct-GGUF)
+
+- **LFM2 attention** uses per-head query and key RMSNorm, RoPE, and GQA.
+  The operator and SwiGLU FFN each have a separate input RMSNorm and
+  residual addition. Upstream also defines a sliding-window mode and a
+  decision-model graph with distinct attention and classifier behavior.
+  [llama.cpp LFM2 graph](https://github.com/ggml-org/llama.cpp/blob/b13171/src/models/lfm2.cpp)
+- **Short convolution** projects three channel bands B, C, and X. It
+  multiplies B by X, applies a depthwise filter over those products,
+  multiplies the output by C, then projects back to hidden width.
+  Causal state retains the previous taps minus one B×X rows separately
+  for each layer and sequence.
+  [llama.cpp shared Liquid graph](https://github.com/ggml-org/llama.cpp/blob/b13171/src/models/lfm-base.cpp)
+- **LFM2 MoE** shares the attention and convolution blocks. The FFN
+  switches from SwiGLU to routed experts after the leading dense layers.
+  The GGUF specifies the router gating function, expert scale, and
+  per-expert selection bias.
+  [llama.cpp LFM2 MoE graph](https://github.com/ggml-org/llama.cpp/blob/b13171/src/models/lfm2moe.cpp)
+- **LFM3** adds a sigmoid attention gate per query head, mixes full and
+  sliding-window layers with separate RoPE parameters, and can normalize
+  both sublayer outputs before their residual adds. Its decision variant
+  reads full-attention layers bidirectionally and keeps local layers
+  causal.
+  [llama.cpp LFM3 graph](https://github.com/ggml-org/llama.cpp/blob/b13171/src/models/lfm3.cpp)
