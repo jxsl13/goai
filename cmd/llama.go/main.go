@@ -134,6 +134,9 @@ func loadServeModel(raw *gguf.RawFileHandle, modelPath string, cfg settings) (mo
 		if err != nil {
 			return model, nil, err
 		}
+		if model.Template == nil {
+			fmt.Fprintln(os.Stderr, "llama.go: warning: no recognized chat template; pass --chat-template FAMILY to enable chat completions")
+		}
 		engine, openErr := openEngine(raw, cfg, n)
 		if openErr != nil {
 			return model, nil, openErr
@@ -166,10 +169,7 @@ func modelConfig(raw *gguf.RawFileHandle, templateOverride string) (serve.Config
 			return cfg, 0, fmt.Errorf("llama.go: --chat-template: %w", err)
 		}
 	} else {
-		cfg.Template, err = nlp.ChatTemplateFromGGUF(meta)
-		if err != nil {
-			return cfg, 0, fmt.Errorf("llama.go: set --chat-template FAMILY to override detection: %w", err)
-		}
+		cfg.Template, _ = nlp.ChatTemplateFromGGUF(meta)
 	}
 	tokens, _ := meta["tokenizer.ggml.tokens"].([]any)
 	cfg.Vocabulary = len(tokens)

@@ -44,8 +44,8 @@ type ChatToolCall struct {
 // Supported families (the names NewChatTemplate accepts): "chatml" (Qwen2/2.5 class),
 // "qwen3", "qwen35", "qwen38", "lfm2", and "lfm3" (Liquid text chat).
 // System and turn formatting also supports "llama3" (Meta-Llama-3-Instruct), "gemma" (gemma-it), "gemma4" (text chat), "mistral"
-// (Mistral-7B-Instruct-v0.3 class), "phi3" (Phi-3-instruct), "granite"
-// (IBM Granite 3.x instruct), "olmo2" (allenai OLMo-2 Instruct), "deepseek" (DeepSeek-V2/V3 chat), "zephyr" (Zephyr / StableLM-2-Zephyr class).
+// (Mistral-7B-Instruct-v0.3 class), "phi3" (Phi-3-instruct), "phi4" (Phi-4-mini-instruct), "granite"
+// (IBM Granite 3.x instruct), "granite4" (Granite 4.2 text chat), "olmo2" (allenai OLMo-2 Instruct), "deepseek" (DeepSeek-V2/V3 chat), "zephyr" (Zephyr / StableLM-2-Zephyr class).
 //
 // Family quirks are preserved faithfully: llama3/gemma trim message content; gemma and
 // mistral reject non-alternating user/assistant turns and have no system role — a
@@ -56,7 +56,8 @@ type ChatToolCall struct {
 // (llama3 "<|begin_of_text|>", gemma "<bos>", mistral "<s>") do so by default — pass
 // WithoutBOS when the tokenizer inserts the BOS token itself.
 type ChatTemplate struct {
-	family string
+	family      string
+	omitPhi4EOS bool // the Phi-4-mini GGUF template omits the training EOS
 }
 
 // chatRenderCfg collects the ChatRenderOption flags for one Render call.
@@ -84,7 +85,7 @@ func WithoutBOS() ChatRenderOption {
 	return func(c *chatRenderCfg) { c.withoutBOS = true }
 }
 
-// WithThinking controls thinking for Qwen3 and Gemma 4. Without this option,
+// WithThinking controls thinking for Qwen3, Gemma 4, and Granite 4. Without this option,
 // the renderer uses the checkpoint family's default.
 func WithThinking(enabled bool) ChatRenderOption {
 	return func(c *chatRenderCfg) { c.thinking = &enabled }
@@ -97,12 +98,12 @@ func WithChatTools(tools ...json.RawMessage) ChatRenderOption {
 
 var chatTemplateFamilies = [...]string{
 	"chatml", "qwen3", "qwen35", "qwen38", "llama3", "gemma", "gemma4",
-	"mistral", "phi3", "granite", "olmo2", "deepseek", "zephyr", "lfm2", "lfm3",
+	"mistral", "phi3", "phi4", "granite", "granite4", "olmo2", "deepseek", "zephyr", "lfm2", "lfm3",
 }
 
 // NewChatTemplate returns the native renderer for a known family name: "chatml",
-// "qwen3", "qwen35", "qwen38", "llama3", "gemma", "gemma4", "mistral", "phi3",
-// "granite", "olmo2", "deepseek", "zephyr", "lfm2", or "lfm3".
+// "qwen3", "qwen35", "qwen38", "llama3", "gemma", "gemma4", "mistral", "phi3", "phi4",
+// "granite", "granite4", "olmo2", "deepseek", "zephyr", "lfm2", or "lfm3".
 // Select "olmo2", "deepseek" and "zephyr" explicitly because their markers
 // overlap with other families.
 func NewChatTemplate(family string) (*ChatTemplate, error) {
@@ -144,6 +145,8 @@ func DetectChatTemplate(jinja string) (*ChatTemplate, error) {
 		return &ChatTemplate{family: "lfm3"}, nil
 	case strings.Contains(jinja, "<|im_start|>") && strings.Contains(jinja, "enable_thinking"):
 		switch {
+		case strings.Contains(jinja, "truncate_history_thinking") && strings.Contains(jinja, "last_user_idx") && strings.Contains(jinja, "tool_to_json"):
+			return &ChatTemplate{family: "granite4"}, nil
 		case strings.Contains(jinja, "resolved_reasoning_effort") && strings.Contains(jinja, "last_query_index"):
 			return &ChatTemplate{family: "qwen38"}, nil
 		case strings.Contains(jinja, "last_query_index") && strings.Contains(jinja, "render_content") && strings.Contains(jinja, "<function="):
@@ -161,6 +164,9 @@ func DetectChatTemplate(jinja string) (*ChatTemplate, error) {
 		return &ChatTemplate{family: "llama3"}, nil
 	case strings.Contains(jinja, "<start_of_turn>"):
 		return &ChatTemplate{family: "gemma"}, nil
+	case strings.Contains(jinja, "<|assistant|>") && strings.Contains(jinja, "<|/tool|>") &&
+		strings.Contains(jinja, "+ '|>' + message['content'] + '<|end|>'"):
+		return &ChatTemplate{family: "phi4", omitPhi4EOS: !strings.Contains(jinja, "{{ eos_token }}")}, nil
 	case strings.Contains(jinja, "<|user|>") && strings.Contains(jinja, "<|end|>"):
 		return &ChatTemplate{family: "phi3"}, nil
 	case strings.Contains(jinja, "[INST]"):
@@ -224,6 +230,8 @@ func (t *ChatTemplate) SpecialTokens() []string {
 		markers = []string{"<|im_start|>", "<|im_end|>"}
 	case "qwen3", "qwen35", "qwen38":
 		markers = []string{"<|im_start|>", "<|im_end|>", "<think>", "</think>", "<tool_call>", "</tool_call>", "<tool_response>", "</tool_response>"}
+	case "granite4":
+		markers = []string{"<|im_start|>", "<|im_end|>", "<think>", "</think>"}
 	case "llama3":
 		markers = []string{"<|begin_of_text|>", "<|start_header_id|>", "<|end_header_id|>", "<|eot_id|>"}
 	case "gemma4":
@@ -234,6 +242,8 @@ func (t *ChatTemplate) SpecialTokens() []string {
 		markers = []string{"<s>", "</s>", "[INST]", "[/INST]"}
 	case "phi3":
 		markers = []string{"<|system|>", "<|user|>", "<|assistant|>", "<|end|>", "<|endoftext|>"}
+	case "phi4":
+		markers = []string{"<|system|>", "<|user|>", "<|assistant|>", "<|end|>", "<|endoftext|>", "<|tool|>", "<|/tool|>"}
 	case "granite":
 		markers = []string{"<|start_of_role|>", "<|end_of_role|>", "<|end_of_text|>"}
 	case "olmo2":
@@ -294,6 +304,17 @@ func (t *ChatTemplate) Render(messages []ChatMessage, opts ...ChatRenderOption) 
 			out += "<|endoftext|>" // the reference template emits EOS instead of the opener
 		}
 		return out, nil
+	case "phi4":
+		if len(cfg.tools) > 0 {
+			return "", fmt.Errorf("nlp: phi4 text renderer does not accept tool declarations")
+		}
+		out := renderTurnStyle(messages, cfg, "", "<|", "|>", "<|end|>", nil, false)
+		if !cfg.generationPrompt && !t.omitPhi4EOS {
+			out += "<|endoftext|>"
+		}
+		return out, nil
+	case "granite4":
+		return renderGranite4Text(messages, cfg)
 	case "gemma":
 		msgs, err := foldSystem(messages, t.family)
 		if err != nil {
@@ -389,6 +410,16 @@ func renderLFM3Chat(messages []ChatMessage, cfg chatRenderCfg) string {
 		return out + "<think></think>"
 	}
 	return out
+}
+
+const chatMLTurnEnd = "<|im_end|>\n"
+
+func writeChatMLTurn(b *strings.Builder, role, content string) {
+	b.WriteString("<|im_start|>")
+	b.WriteString(role)
+	b.WriteByte('\n')
+	b.WriteString(content)
+	b.WriteString(chatMLTurnEnd)
 }
 
 // renderTurnStyle covers the turn-wrapped families: bos + per message
