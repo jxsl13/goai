@@ -161,19 +161,21 @@ func TestCompletionSamplingFilters(t *testing.T) {
 		called = true
 		sampler, ok := req.Sampler.(*nlp.Sampler)
 		if !ok || sampler.Temperature != 0.8 || sampler.TopK != 12 ||
-			sampler.TopP != 0.9 || sampler.MinP != 0.13 {
+			sampler.TopP != 0.9 || sampler.MinP != 0.13 || len(req.LogitBias) != 1 || req.LogitBias[12] != 0.5 {
 			t.Fatalf("unexpected sampler: %+v", req.Sampler)
 		}
 		return &testStream{ids: []int{97}}, nil
 	})
 	handler := newTestHandler(t, engine)
-	reply := post(handler, "/v1/completions", `{"model":"qwen","prompt":"abc","temperature":0.8,"top_k":12,"top_p":0.9,"min_p":0.13}`)
+	reply := post(handler, "/v1/completions", `{"model":"qwen","prompt":"abc","temperature":0.8,"top_k":12,"top_p":0.9,"min_p":0.13,"logit_bias":{"12":0.5}}`)
 	if reply.Code != http.StatusOK || !called {
 		t.Fatalf("sample request status %d: %s", reply.Code, reply.Body.String())
 	}
 	for _, invalid := range []string{
 		`{"model":"qwen","prompt":"abc","top_k":-1}`,
 		`{"model":"qwen","prompt":"abc","min_p":1.1}`,
+		`{"model":"qwen","prompt":"abc","logit_bias":{"256":0.5}}`,
+		`{"model":"qwen","prompt":"abc","logit_bias":{"12":101}}`,
 	} {
 		called = false
 		reply := post(handler, "/v1/completions", invalid)

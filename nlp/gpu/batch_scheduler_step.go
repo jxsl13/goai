@@ -66,6 +66,13 @@ type batchIteration struct {
 	sampleSamplers []*nlp.Sampler
 	hostRows       []int
 	samplingRows   []batchSamplingRow
+	patches        []gpudecode.LogitPatch
+	patchOffsets   []uint32
+	patchValues    []float32
+	patchCounts    []int32
+	patchEnds      []int
+	historyCounts  map[int]int32
+	patchIDs       []int
 	metrics        BatchMetrics
 	nextPrefill    int
 	tokenBudget    int
@@ -315,7 +322,7 @@ func (b *batchIteration) execute(dec gpudecode.BatchedLlama, prefiller gpudecode
 				r.promptRemembered = true
 			}
 		}
-		if r.pos+1 == len(r.history) && (r.logprobs >= 0 || r.sampler != nil && !fastGreedySampler(r.sampler)) {
+		if r.pos+1 == len(r.history) && (r.logprobs >= 0 || len(r.logitBias) != 0 || r.sampler != nil && !fastGreedySampler(r.sampler)) {
 			greedy = false
 		}
 	}
@@ -380,7 +387,7 @@ func (b *batchIteration) emit(next []int32, logits gpudecode.BatchLogits, greedy
 		b.samplingRows = slices.Grow(b.samplingRows[:0], len(b.ready))[:len(b.ready)]
 		for i, r := range b.ready {
 			b.samplingRows[i] = batchSamplingRow{
-				ctx: r.ctx, history: r.history, sampler: r.sampler, logprobs: r.logprobs,
+				ctx: r.ctx, history: r.history, sampler: r.sampler, logprobs: r.logprobs, bias: r.logitBias,
 				enabled: r.pos+1 >= len(r.history),
 			}
 		}
@@ -438,7 +445,7 @@ func (b *batchIteration) emit(next []int32, logits gpudecode.BatchLogits, greedy
 					continue
 				}
 			}
-			token = sampleBatchRow(sampler, row, b.samplerLogits, r.history)
+			token = sampleBatchRow(sampler, row, b.samplerLogits, r.history, r.logitBias)
 			if r.logprobs >= 0 && uint(token) < uint(width) {
 				scores = batchHostLogprobs(row, mask, token, r.logprobs)
 			}

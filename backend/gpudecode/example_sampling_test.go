@@ -18,3 +18,10 @@ func ExampleMaskedSampleResult() {
 	fmt.Println(result.Token, result.Logit-result.Peak)
 	// Output: 42 -1
 }
+
+func ExampleLogitPatch() {
+	draw := gpudecode.MaskedSampleDraw{Row: 0, Temperature: 0.8, TopP: 0.9}
+	draw.Patches = []gpudecode.LogitPatch{{ID: 42, Score: 3.25}}
+	fmt.Println(draw.Patches[0].ID, draw.Patches[0].Score)
+	// Output: 42 3.25
+}

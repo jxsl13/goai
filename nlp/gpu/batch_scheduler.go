@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"slices"
 	"sync"
@@ -146,6 +147,7 @@ type scheduledBatchRequest struct {
 	lookup              *promptLookupGate
 	mtp                 bool
 	logprobs            int
+	logitBias           map[int]float32
 }
 
 var (
@@ -217,6 +219,9 @@ func (s *BatchScheduler) Submit(ctx context.Context, req BatchRequest) (*BatchSt
 			return nil, fmt.Errorf("nlp/gpu: invalid batch prompt token %d", token)
 		}
 	}
+	if err := validateBatchLogitBias(req.LogitBias); err != nil {
+		return nil, err
+	}
 	logprobs := -1
 	if req.Logprobs != nil {
 		logprobs = *req.Logprobs
@@ -226,7 +231,7 @@ func (s *BatchScheduler) Submit(ctx context.Context, req BatchRequest) (*BatchSt
 	}
 	control := generation.Resolve(req.Options)
 	capacity := 1
-	eligible := !req.DisableSpeculation && req.Logprobs == nil && (req.Sampler == nil || fastGreedySampler(req.Sampler))
+	eligible := !req.DisableSpeculation && req.Logprobs == nil && len(req.LogitBias) == 0 && (req.Sampler == nil || fastGreedySampler(req.Sampler))
 	lookup := s.lookup && eligible
 	mtp := s.mtpSlots > 0 && eligible && min(req.MaxNew, s.ctxSize-n) > 1
 	if lookup {
@@ -253,7 +258,7 @@ func (s *BatchScheduler) Submit(ctx context.Context, req BatchRequest) (*BatchSt
 		ctx: ctx, stopWake: context.AfterFunc(ctx, s.signal), stream: t,
 		sampler: req.Sampler, control: control, history: history,
 		end: n + count, promptLen: n, submitted: time.Now(), logprobs: logprobs,
-		mtp: mtp,
+		mtp: mtp, logitBias: maps.Clone(req.LogitBias),
 	}
 	if lookup {
 		st.lookup = new(promptLookupGate)

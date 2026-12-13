@@ -135,7 +135,12 @@ func (s *server) prepare(req completionRequest, chat bool) (generationRequest, e
 			return out, err
 		}
 	}
-	out.batch = gpu.BatchRequest{Prompt: prompt, MaxNew: maxNew, Sampler: sampler, Options: []nlp.GenerateOption{nlp.WithEOS(s.cfg.EOS...)}}
+	for id, bias := range req.LogitBias {
+		if id < 0 || id >= s.cfg.Vocabulary || !(bias >= -100 && bias <= 100) {
+			return out, fmt.Errorf("invalid logit_bias for token %d", id)
+		}
+	}
+	out.batch = gpu.BatchRequest{Prompt: prompt, MaxNew: maxNew, Sampler: sampler, LogitBias: req.LogitBias, Options: []nlp.GenerateOption{nlp.WithEOS(s.cfg.EOS...)}}
 	out.batch.DisableSpeculation = req.Speculative != nil && !*req.Speculative
 	return out, nil
 }

@@ -20,6 +20,9 @@ type BatchRequest struct {
 	MaxNew int
 	// Sampler selects a token from the next-token logits.
 	Sampler nlp.TokenSampler
+	// LogitBias adds per-token scores before history penalties and sampling.
+	// IDs outside the model vocabulary are ignored.
+	LogitBias map[int]float32
 	// Options specify per-sequence stopping and streaming.
 	Options []nlp.GenerateOption
 	// Logprobs requests the chosen token's log probability and this many
@@ -54,6 +57,9 @@ func GenerateBatch(dec gpudecode.BatchedLlama, requests []BatchRequest) ([][]int
 	for i, req := range requests {
 		if req.Logprobs != nil {
 			return nil, fmt.Errorf("nlp/gpu: batch request %d uses logprobs without a scheduler", i)
+		}
+		if err := validateBatchLogitBias(req.LogitBias); err != nil {
+			return nil, err
 		}
 		size := len(req.Prompt)
 		if size == 0 || size > ctx {
@@ -111,7 +117,7 @@ func GenerateBatch(dec gpudecode.BatchedLlama, requests []BatchRequest) ([][]int
 			sampler := requests[i].Sampler
 			seqs[row] = st.seq
 			inputs[row] = int32(out[i][st.pos])
-			if st.pos+1 >= len(requests[i].Prompt) && sampler != nil && !fastGreedySampler(sampler) {
+			if st.pos+1 >= len(requests[i].Prompt) && (len(requests[i].LogitBias) != 0 || sampler != nil && !fastGreedySampler(sampler)) {
 				greedy = false
 			}
 		}
@@ -136,7 +142,7 @@ func GenerateBatch(dec gpudecode.BatchedLlama, requests []BatchRequest) ([][]int
 				draw.samplingRows = slices.Grow(draw.samplingRows[:0], len(active))[:len(active)]
 				for row, i := range active {
 					draw.samplingRows[row] = batchSamplingRow{
-						history: out[i], sampler: requests[i].Sampler, logprobs: -1,
+						history: out[i], sampler: requests[i].Sampler, logprobs: -1, bias: requests[i].LogitBias,
 						enabled: states[i].pos+1 >= len(requests[i].Prompt),
 					}
 				}
@@ -176,7 +182,7 @@ func GenerateBatch(dec gpudecode.BatchedLlama, requests []BatchRequest) ([][]int
 			case greedy:
 				token = int(next[row])
 			default:
-				token = sampleBatchRow(sampler, draw.host[row*width:][:width], draw.samplerLogits, out[i])
+				token = sampleBatchRow(sampler, draw.host[row*width:][:width], draw.samplerLogits, out[i], requests[i].LogitBias)
 			}
 			out[i] = append(out[i], token)
 			if st.control.Stop(token, sampler) || len(out[i]) == st.end {
@@ -193,12 +199,29 @@ func GenerateBatch(dec gpudecode.BatchedLlama, requests []BatchRequest) ([][]int
 	return out, nil
 }
 
-func sampleBatchRow(sampler nlp.TokenSampler, row []float32, logits []float64, history []int) int {
-	if sampler == nil {
+func validateBatchLogitBias(bias map[int]float32) error {
+	for id, value := range bias {
+		if id < 0 || !(value >= -100 && value <= 100) {
+			return fmt.Errorf("nlp/gpu: invalid logit bias for token %d", id)
+		}
+	}
+	return nil
+}
+
+func sampleBatchRow(sampler nlp.TokenSampler, row []float32, logits []float64, history []int, bias map[int]float32) int {
+	if sampler == nil && len(bias) == 0 {
 		return sampling.Argmax(row)
 	}
 	for i, v := range row {
 		logits[i] = float64(v)
+	}
+	for id, value := range bias {
+		if uint(id) < uint(len(logits)) {
+			logits[id] += float64(value)
+		}
+	}
+	if sampler == nil {
+		return sampling.Argmax(logits)
 	}
 	return sampler.SampleWithHistory(logits, history)
 }

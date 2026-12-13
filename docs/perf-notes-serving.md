@@ -186,3 +186,24 @@ On the M2 Pro, the benchmark sent 64 requests using the `mixed-samplers` workloa
 | vLLM-Metal with 6 GiB KV | 45.2 | 7264 | 73.6 | 13673 |
 
 Each row reports one run with 64 successful requests. The first vLLM-Metal run reached its 2 GiB KV cache limit. A separate rerun with 6 GiB reached 64 active requests with KV capacity to spare. Reproduce using the matching serving manifest, with speculation disabled for GoAI, and `serve_compare.py --workloads mixed-samplers --concurrency 64 --requests 64 --rate 32 --context 1024 --repeats 1 --seed 1867`.
+
+### Combined filters served over HTTP
+
+The same 64-request trace also ran with top-k 40 and min-p 0.06 on the seeded top-p requests. GoAI used commit `8aa5f069d`. The host-filter baseline used the device-sampling switch `GOAI_DEVICE_TOPK_SAMPLE=0`. The peers used llama.cpp b13171 and vLLM-Metal 0.35.0.dev20261213145211 with 6 GiB of KV cache. All four runs completed all 64 requests.
+
+| Engine | Output tok/s | p99 ITL ms | p99 E2E s |
+| --- | ---: | ---: | ---: |
+| GoAI with host filters | 60.9 | 547 | 55.6 |
+| GoAI with Metal filters | 62.8 | 533 | 54.0 |
+| llama.cpp | 59.4 | 6752 | 57.6 |
+| vLLM-Metal | 45.7 | 7921 | 72.5 |
+
+### Sparse penalties and logit bias
+
+Metal gathers only the logits affected by logit bias or by repetition, frequency, and presence penalties. Go applies bias and history penalties in float64. Metal samples from the patched rows and retains the original logits for logprob reporting. If rounding could change the cutoff or selected token, the scheduler resolves that row using the original seeded draw.
+
+The 64-slot greedy, top-p and regex-guided fixture completed with no full-batch or row logits downloads and matched float64 tokens and logprobs. The penalty-and-bias fixture verified the same reference results, sparse gathers and bounded row fallback. `BatchRequest.LogitBias` and the serving API's `logit_bias` map select the adjustments. The existing sampler still supplies the seed and regex guide.
+
+At 64 rows and 248,320 logits per row, the captured Qwen3.5-9B replay applied repetition, frequency and presence penalties over 128 history tokens, plus two logit biases per row. On the M2 Pro, the median fell from 186.3 ms to 17.8 ms across two alternating runs per path. The device path gathered 7,552 scores, matched all 64 seeded token IDs, and needed no full-batch or row fallback.
+
+With the sparse adjustment code present, the paired 64-slot guided decode check measured 5.06 ms/token guided and 5.00 ms/token unguided. All generated token IDs matched.

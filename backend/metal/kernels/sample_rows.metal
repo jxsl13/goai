@@ -9,7 +9,8 @@ struct Row {
     float top_p;
     float uniform;
     uint row, top_k;
-    float min_p;
+    float min_p, radius;
+    uint adjusted;
 };
 
 struct Result {
@@ -19,6 +20,8 @@ struct Result {
     uint padding;
     ulong weight_total, cutoff_before, cutoff_through, draw_before, draw_through, kept;
     float min_p_discarded, min_p_kept;
+    float k_boundary, p_boundary;
+    uint near_k, near_p;
 };
 
 struct Split {
@@ -29,6 +32,10 @@ struct Split {
 static uint key(float v) {
     uint bits = as_type<uint>(v == 0.0f ? 0.0f : v);
     return (bits & 0x80000000u) ? ~bits : (bits ^ 0x80000000u);
+}
+
+static float unkey(uint ordered) {
+    return as_type<float>((ordered & 0x80000000u) ? ordered ^ 0x80000000u : ~ordered);
 }
 
 static bool eligible(device const uint *mask, uint i) {
@@ -156,30 +163,51 @@ kernel void sample_masked_rows(
     device ulong *mass_buffer [[buffer(3)]],
     device Result *results [[buffer(4)]],
     constant uint &width [[buffer(5)]],
+    device const float *adjusted [[buffer(6)]],
     uint draw [[threadgroup_position_in_grid]],
     uint tid [[thread_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]],
     uint group [[simdgroup_index_in_threadgroup]]) {
     Row params = rows[draw];
     uint row = params.row;
-    device const float *values = logits + row * width;
+    device const float *raw = logits + row * width;
+    device const float *values = params.adjusted != 0 ? adjusted + (params.adjusted - 1) * width : raw;
     device ulong *weights = mass_buffer + draw * width;
     device const uint *mask = masks + row * ((width + 31) / 32);
     threadgroup float peaks[groups];
     threadgroup ulong reductions[lanes];
     threadgroup Split splits[groups];
 
-    float local_peak = -INFINITY;
+    float local_peak = -INFINITY, raw_peak = -INFINITY;
     for (uint i = tid; i < width; i += lanes) {
         float v = values[i];
         if (eligible(mask, i)) {
             if (isnan(v) || (isfinite(v) && abs(v) > 0x1p120f)) v = INFINITY;
             local_peak = max(local_peak, v);
+            if (params.adjusted != 0) raw_peak = max(raw_peak, raw[i]);
         }
     }
     float peak = row_max(local_peak, lane, group, peaks);
+    raw_peak = params.adjusted != 0 ? row_max(raw_peak, lane, group, peaks) : peak;
     if (!isfinite(peak)) {
         if (tid == 0) results[draw] = Result{-1, 0, peak, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+        return;
+    }
+
+    if (params.inv_temperature == 0.0f) {
+        Split candidates = {UINT_MAX, 0, UINT_MAX, 0, 0};
+        for (uint i = tid; i < width; i += lanes) {
+            if (!eligible(mask, i)) continue;
+            float v = values[i];
+            if (v == peak) candidates.lower_min = min(candidates.lower_min, i);
+            if (abs(v - peak) <= params.radius) candidates.upper_mass++;
+        }
+        Split best = split_reduce(candidates, lane, group, splits);
+        if (tid == 0) {
+            int id = best.lower_min < width ? int(best.lower_min) : -1;
+            results[draw] = Result{id, id < 0 ? -INFINITY : raw[id], raw_peak, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                                   peak, 0, uint(best.upper_mass), 0};
+        }
         return;
     }
 
@@ -206,6 +234,7 @@ kernel void sample_masked_rows(
         }
         domain_mass = row_sum(row_mass, lane, group, reductions);
     }
+    uint k_cutoff = lower;
     bool has_top_p = params.top_p > 0.0f && params.top_p < 1.0f;
     if (has_top_p) {
         lower = find_cutoff(values, weights, width, lower, upper, probability_mass(domain_mass, params.top_p),
@@ -217,11 +246,18 @@ kernel void sample_masked_rows(
     uint span = (width + lanes - 1) / lanes;
     uint start = min(tid * span, width), end = min(start + span, width);
     ulong chunk = 0, above_cutoff = 0, at_cutoff = 0;
+    uint near_k = 0, near_p = 0;
     float discarded = 0, least_kept = INFINITY;
     for (uint i = start; i < end; i++) {
         uint k = key(values[i]);
-        if (k < lower) continue;
         ulong weight = weights[i];
+        if (params.radius > 0.0f && weight > 0) {
+            if (params.top_k != 0 && params.top_k < width &&
+                    abs(values[i] - unkey(k_cutoff)) <= params.radius) near_k++;
+            if (has_top_p && k >= k_cutoff &&
+                    abs(values[i] - unkey(lower)) <= params.radius) near_p++;
+        }
+        if (k < lower) continue;
         if (has_top_p) {
             at_cutoff += weight;
             if (k > lower) above_cutoff += weight;
@@ -232,6 +268,10 @@ kernel void sample_masked_rows(
         } else {
             discarded = max(discarded, float(weight));
         }
+    }
+    if (params.radius > 0.0f) {
+        near_k = uint(row_sum(near_k, lane, group, reductions));
+        near_p = uint(row_sum(near_p, lane, group, reductions));
     }
     ulong before_cutoff = 0, through_cutoff = 0;
     if (has_top_p) {
@@ -275,7 +315,21 @@ kernel void sample_masked_rows(
         prefix += weights[i];
         if (prefix >= within) break;
     }
-    results[draw] = Result{which, which < 0 ? -INFINITY : values[which], peak, 0,
+    results[draw] = Result{which, which < 0 ? -INFINITY : raw[which], raw_peak, 0,
                           domain_mass, before_cutoff, through_cutoff, before_lane + before, before_lane + prefix, total,
-                          discarded, least_kept};
+                          discarded, least_kept, unkey(k_cutoff), unkey(lower), near_k, near_p};
+}
+
+kernel void gather_sample_logits(device const float *logits [[buffer(0)]],
+                                 device const uint *positions [[buffer(1)]],
+                                 device float *scores [[buffer(2)]],
+                                 uint i [[thread_position_in_grid]]) {
+    scores[i] = logits[positions[i]];
+}
+
+kernel void patch_sample_logits(device float *logits [[buffer(0)]],
+                                device const uint *positions [[buffer(1)]],
+                                device const float *scores [[buffer(2)]],
+                                uint i [[thread_position_in_grid]]) {
+    logits[positions[i]] = scores[i];
 }

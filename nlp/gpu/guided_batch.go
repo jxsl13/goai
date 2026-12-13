@@ -28,12 +28,14 @@ type maskedBatchLogprobs interface {
 type maskedBatchSampler interface {
 	sampleMaskedRows(masks []uint32, draws []gpudecode.MaskedSampleDraw, out []gpudecode.MaskedSampleResult) error
 	downloadLogitsRow(row int, dst []float32) error
+	gatherLogits(positions []uint32, dst []float32) error
 }
 
 type batchSamplingRow struct {
 	ctx      context.Context
 	history  []int
 	sampler  nlp.TokenSampler
+	bias     map[int]float32
 	logprobs int
 	enabled  bool
 }
@@ -42,18 +44,17 @@ func (r batchSamplingRow) active() bool {
 	return r.enabled && (r.ctx == nil || r.ctx.Err() == nil)
 }
 
-// deviceRowSampler accepts the filters the Metal draw can reproduce. Policies
-// that also rewrite logits or use a different truncation rule take the host path.
+// deviceRowSampler accepts the filters and sparse history adjustments Metal
+// can reproduce. Other policies use the host reference.
 func deviceRowSampler(s nlp.TokenSampler) *nlp.Sampler {
 	sp, ok := s.(*nlp.Sampler)
-	if !ok || deviceTopKSamplingDisabled() || !(sp.Temperature > 0) ||
+	if !ok || sp == nil || deviceTopKSamplingDisabled() || math.IsNaN(sp.Temperature) ||
 		!(0 <= sp.TopP && sp.TopP <= 1) || !(0 <= sp.MinP && sp.MinP <= 1) || sp.TopK < 0 {
 		return nil
 	}
 	if sp.Epsilon != 0 || sp.Eta != 0 || sp.TopNSigma != 0 ||
 		(sp.Typical != 0 && sp.Typical != 1) || sp.XTCProbability != 0 ||
-		(sp.RepeatPenalty != 0 && sp.RepeatPenalty != 1) ||
-		sp.FreqPenalty != 0 || sp.PresencePenalty != 0 || sp.DRYMultiplier != 0 {
+		!finiteSamplingPenalty(sp) || sp.DRYMultiplier != 0 {
 		return nil
 	}
 	return sp
@@ -89,12 +90,12 @@ func (b *batchIteration) maskedDraw(logits gpudecode.BatchLogits) ([]int32, bool
 			guided = true
 			base = guide.GuidedBase()
 		}
-		if base == nil || fastGreedySampler(base) {
+		if len(r.bias) == 0 && (base == nil || fastGreedySampler(base)) {
 			deviceRows++
 			continue
 		}
 		sp := deviceRowSampler(base)
-		if sp == nil {
+		if base != nil && sp == nil || deviceTopKSamplingDisabled() {
 			if nucleus == nil {
 				return nil, false, nil
 			}
@@ -105,7 +106,11 @@ func (b *batchIteration) maskedDraw(logits gpudecode.BatchLogits) ([]int32, bool
 			return nil, false, nil
 		}
 		deviceRows++
-		b.sampleDraws = append(b.sampleDraws, gpudecode.MaskedSampleDraw{Row: i, Temperature: sp.Temperature, TopP: sp.TopP, TopK: sp.TopK, MinP: sp.MinP})
+		draw := gpudecode.MaskedSampleDraw{Row: i}
+		if sp != nil {
+			draw.Temperature, draw.TopP, draw.TopK, draw.MinP = max(0, sp.Temperature), sp.TopP, sp.TopK, sp.MinP
+		}
+		b.sampleDraws = append(b.sampleDraws, draw)
 		b.sampleSamplers = append(b.sampleSamplers, sp)
 	}
 	if deviceRows == 0 || !guided && scored < 0 && len(b.sampleDraws) == 0 && len(b.hostRows) == 0 {
@@ -155,7 +160,7 @@ func (b *batchIteration) maskedDraw(logits gpudecode.BatchLogits) ([]int32, bool
 			return nil, true, err
 		}
 		r := b.samplingRows[row]
-		token := sampleBatchRow(r.sampler, b.host, b.samplerLogits, r.history)
+		token := sampleBatchRow(r.sampler, b.host, b.samplerLogits, r.history, r.bias)
 		b.maskedIDs[row] = int32(token)
 		b.guides[row] = nil // the host sampler already advanced
 		if r.logprobs >= 0 && b.scoreStride > 0 && uint(token) < uint(logits.Cols()) {
@@ -180,8 +185,13 @@ func (b *batchIteration) maskedDraw(logits gpudecode.BatchLogits) ([]int32, bool
 func (b *batchIteration) drawMaskedRows(device maskedBatchSampler, width int) error {
 	draws := b.sampleDraws
 	b.sampleResults = slices.Grow(b.sampleResults[:0], len(draws))[:len(draws)]
+	if err := b.prepareSamplePatches(device, width); err != nil {
+		return err
+	}
 	for i, sp := range b.sampleSamplers {
-		draws[i].Uniform = sp.DrawUniform()
+		if draws[i].Temperature > 0 {
+			draws[i].Uniform = sp.DrawUniform()
+		}
 	}
 	if err := device.sampleMaskedRows(b.maskWords, draws, b.sampleResults); err != nil {
 		return err
@@ -204,7 +214,21 @@ func (b *batchIteration) drawMaskedRows(device maskedBatchSampler, width int) er
 					b.samplerLogits[j] = math.Inf(-1)
 				}
 			}
-			token = int32(sampling.Categorical(b.sampleSamplers[i].Dist(b.samplerLogits), draw.Uniform))
+			r := b.samplingRows[row]
+			for id, bias := range r.bias {
+				if uint(id) < uint(width) {
+					b.samplerLogits[id] += float64(bias)
+				}
+			}
+			sp := b.sampleSamplers[i]
+			if sp != nil && samplerUsesHistory(sp) {
+				nlp.ApplyPenalties(b.samplerLogits, samplingHistory(r.history, sp), sp.RepeatPenalty, sp.FreqPenalty, sp.PresencePenalty)
+			}
+			if draw.Temperature > 0 {
+				token = int32(sampling.Categorical(sp.Dist(b.samplerLogits), draw.Uniform))
+			} else {
+				token = int32(sampling.Argmax(b.samplerLogits))
+			}
 		}
 		b.maskedIDs[row] = token
 		if b.scoreCounts[row] >= 0 && b.scoreStride > 0 && uint32(token) < uint32(width) {
@@ -218,6 +242,91 @@ func (b *batchIteration) drawMaskedRows(device maskedBatchSampler, width int) er
 		}
 	}
 	return nil
+}
+
+func samplingHistory(history []int, sp *nlp.Sampler) []int {
+	if n := sp.PenaltyLastN; n > 0 && len(history) > n {
+		return history[len(history)-n:]
+	}
+	return history
+}
+
+func (b *batchIteration) prepareSamplePatches(device maskedBatchSampler, width int) error {
+	b.patchOffsets, b.patchCounts = b.patchOffsets[:0], b.patchCounts[:0]
+	b.patchEnds = slices.Grow(b.patchEnds[:0], len(b.sampleDraws))[:len(b.sampleDraws)]
+	for i, draw := range b.sampleDraws {
+		r := b.samplingRows[draw.Row]
+		sp := b.sampleSamplers[i]
+		var history []int
+		if sp != nil && samplerUsesHistory(sp) {
+			history = samplingHistory(r.history, sp)
+		}
+		if len(history)+len(r.bias) > 0 {
+			if b.historyCounts == nil {
+				b.historyCounts = make(map[int]int32)
+			}
+			clear(b.historyCounts)
+			for _, id := range history {
+				if uint(id) < uint(width) {
+					b.historyCounts[id]++
+				}
+			}
+			for id, bias := range r.bias {
+				if bias != 0 && uint(id) < uint(width) {
+					b.historyCounts[id] += 0
+				}
+			}
+			b.patchIDs = b.patchIDs[:0]
+			for id := range b.historyCounts {
+				mask := b.masks[draw.Row]
+				if mask == nil || mask[id/32]&(1<<(id%32)) != 0 {
+					b.patchIDs = append(b.patchIDs, id)
+				}
+			}
+			slices.Sort(b.patchIDs)
+			for _, id := range b.patchIDs {
+				b.patchOffsets = append(b.patchOffsets, uint32(draw.Row*width+id))
+				b.patchCounts = append(b.patchCounts, b.historyCounts[id])
+			}
+		}
+		b.patchEnds[i] = len(b.patchOffsets)
+	}
+	size := len(b.patchOffsets)
+	if size == 0 {
+		return nil
+	}
+	b.patchValues = slices.Grow(b.patchValues[:0], size)[:size]
+	b.patches = slices.Grow(b.patches[:0], size)[:size]
+	if err := device.gatherLogits(b.patchOffsets, b.patchValues); err != nil {
+		return err
+	}
+	start := 0
+	for i, end := range b.patchEnds {
+		draw := &b.sampleDraws[i]
+		r := b.samplingRows[draw.Row]
+		sp := b.sampleSamplers[i]
+		for j := start; j < end; j++ {
+			id := int(b.patchOffsets[j]) % width
+			value := float64(b.patchValues[j]) + float64(r.bias[id])
+			if b.patchCounts[j] != 0 && sp != nil {
+				value = sampling.PenalizeLogit(value, b.patchCounts[j], sp.RepeatPenalty, sp.FreqPenalty, sp.PresencePenalty)
+			}
+			b.patches[j] = gpudecode.LogitPatch{ID: id, Score: value}
+		}
+		draw.Patches = b.patches[start:end]
+		start = end
+	}
+	return nil
+}
+
+func (l *metalBatchLogits) gatherLogits(positions []uint32, dst []float32) error {
+	device, ok := l.buf.(interface {
+		GatherF32Into([]uint32, []float32) error
+	})
+	if !ok {
+		return fmt.Errorf("nlp/gpu: Metal logits buffer lacks sparse gather")
+	}
+	return device.GatherF32Into(positions, dst)
 }
 
 func (b *batchIteration) downloadSamplerRow(device maskedBatchSampler, row, width int) error {

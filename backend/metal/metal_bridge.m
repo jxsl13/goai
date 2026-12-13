@@ -6149,28 +6149,80 @@ int mtl_devbuf_masked_logprobs(void* handle, const uint32_t* masks, const int32_
     }
 }
 
-int mtl_devbuf_sample_masked_rows(void *handle, const char *source, size_t source_length,
-                              const uint32_t *masks, int width, int rows,
-                              const mtl_sample_draw *params, int draws, mtl_sample_result *output) {
-    if (ensure_init() != 0) return -1;
-    if (!handle || !source || !masks || !params || !output || width <= 0 ||
-        rows <= 0 || draws <= 0 || draws > rows) return -2;
+static id<MTLLibrary> masked_sampling_library(const char *source, size_t length) {
+    static dispatch_once_t init;
+    static id<MTLLibrary> library;
+    dispatch_once(&init, ^{
+        if (@available(macOS 15.0, *)) {
+            NSString *text = [[NSString alloc] initWithBytes:source length:length encoding:NSUTF8StringEncoding];
+            MTLCompileOptions *options = [MTLCompileOptions new];
+            options.mathMode = MTLMathModeSafe;
+            library = [gDevice newLibraryWithSource:text options:options error:NULL];
+        }
+    });
+    return library;
+}
 
+int mtl_devbuf_gather_f32(void *handle, const char *source, size_t source_length,
+                          const uint32_t *positions, int count, float *scores) {
+    if (ensure_init() != 0) return -1;
+    if (!handle || !source || !positions || !scores || count < 1) return -2;
     static dispatch_once_t init;
     static id<MTLComputePipelineState> pipeline;
     dispatch_once(&init, ^{
-        NSString *text = [[NSString alloc] initWithBytes:source length:source_length encoding:NSUTF8StringEncoding];
-        MTLCompileOptions *options = [MTLCompileOptions new];
-        if (@available(macOS 15.0, *)) {
-            options.mathMode = MTLMathModeSafe; // keep the compensated exponent correction
-        } else {
-            return;
-        }
-        id<MTLLibrary> lib = [gDevice newLibraryWithSource:text options:options error:NULL];
-        id<MTLFunction> fn = [lib newFunctionWithName:@"sample_masked_rows"];
+        id<MTLLibrary> lib = masked_sampling_library(source, source_length);
+        id<MTLFunction> fn = [lib newFunctionWithName:@"gather_sample_logits"];
         if (fn) pipeline = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
-    if (pipeline.threadExecutionWidth != 32 || pipeline.maxTotalThreadsPerThreadgroup < 256) return -6;
+    OP_BEGIN;
+    @autoreleasepool {
+        id<MTLBuffer> logits = (__bridge id<MTLBuffer>)handle;
+        // The host can read the same sparse positions on older Metal releases.
+        if (pipeline.maxTotalThreadsPerThreadgroup < 128) {
+            const float *source_scores = (const float *)logits.contents;
+            if (!source_scores) return -3;
+            for (int i = 0; i < count; i++) scores[i] = source_scores[positions[i]];
+            return 0;
+        }
+        id<MTLBuffer> indices = pool_in(positions, (size_t)count * sizeof(uint32_t));
+        id<MTLBuffer> dst = pool_buf((size_t)count * sizeof(float));
+        id<MTLCommandBuffer> cmd = [gQueue commandBuffer];
+        if (!indices || !dst || !cmd) return -3;
+        id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+        [enc setComputePipelineState:pipeline];
+        [enc setBuffer:logits offset:0 atIndex:0];
+        [enc setBuffer:indices offset:0 atIndex:1];
+        [enc setBuffer:dst offset:0 atIndex:2];
+        [enc dispatchThreads:MTLSizeMake(count, 1, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+        [enc endEncoding];
+        [cmd commit];
+        [cmd waitUntilCompleted];
+        if (cmd.status != MTLCommandBufferStatusCompleted) return -4;
+        memcpy(scores, dst.contents, (size_t)count * sizeof(float));
+        return 0;
+    }
+}
+
+int mtl_devbuf_sample_masked_rows(void *handle, const char *source, size_t source_length,
+                              const uint32_t *masks, int width, int rows,
+                              const mtl_sample_draw *params, int draws, mtl_sample_result *output,
+                                 const uint32_t *positions, const float *patches, int patch_count) {
+    if (ensure_init() != 0) return -1;
+    if (!handle || !source || !masks || !params || !output || width <= 0 ||
+        rows <= 0 || draws <= 0 || draws > rows || patch_count < 0 ||
+        (patch_count && (!positions || !patches))) return -2;
+
+    static dispatch_once_t init;
+    static id<MTLComputePipelineState> pipeline, patch_pipe;
+    dispatch_once(&init, ^{
+        id<MTLLibrary> lib = masked_sampling_library(source, source_length);
+        id<MTLFunction> fn = [lib newFunctionWithName:@"sample_masked_rows"];
+        if (fn) pipeline = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+        id<MTLFunction> patch = [lib newFunctionWithName:@"patch_sample_logits"];
+        if (patch) patch_pipe = [gDevice newComputePipelineStateWithFunction:patch error:NULL];
+    });
+    if (pipeline.threadExecutionWidth != 32 || pipeline.maxTotalThreadsPerThreadgroup < 256 ||
+        (patch_count && patch_pipe.maxTotalThreadsPerThreadgroup < 128)) return -6;
 
     OP_BEGIN;
     @autoreleasepool {
@@ -6185,6 +6237,33 @@ int mtl_devbuf_sample_masked_rows(void *handle, const char *source, size_t sourc
         id<MTLBuffer> results = pool_buf(result_bytes);
         id<MTLCommandBuffer> cmd = [gQueue commandBuffer];
         if (!mask || !inputs || !scratch || !results || !cmd) return -3;
+        id<MTLBuffer> adjusted = logits;
+        if (patch_count) {
+            size_t row_bytes = (size_t)cols * sizeof(float);
+            size_t adjusted_rows = 0;
+            for (int i = 0; i < draws; i++) {
+                if (params[i].adjusted > adjusted_rows) adjusted_rows = params[i].adjusted;
+            }
+            adjusted = pool_buf(adjusted_rows * row_bytes);
+            id<MTLBuffer> offsets = pool_in(positions, (size_t)patch_count * sizeof(uint32_t));
+            id<MTLBuffer> replacements = pool_in(patches, (size_t)patch_count * sizeof(float));
+            if (!adjusted || !offsets || !replacements) return -3;
+            id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
+            for (int i = 0; i < draws; i++) {
+                if (params[i].adjusted) {
+                    [blit copyFromBuffer:logits sourceOffset:params[i].row * row_bytes
+                                toBuffer:adjusted destinationOffset:(params[i].adjusted - 1) * row_bytes size:row_bytes];
+                }
+            }
+            [blit endEncoding];
+            id<MTLComputeCommandEncoder> patch = [cmd computeCommandEncoder];
+            [patch setComputePipelineState:patch_pipe];
+            [patch setBuffer:adjusted offset:0 atIndex:0];
+            [patch setBuffer:offsets offset:0 atIndex:1];
+            [patch setBuffer:replacements offset:0 atIndex:2];
+            [patch dispatchThreads:MTLSizeMake(patch_count, 1, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+            [patch endEncoding];
+        }
         id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
         [enc setComputePipelineState:pipeline];
         [enc setBuffer:logits offset:0 atIndex:0];
@@ -6193,6 +6272,7 @@ int mtl_devbuf_sample_masked_rows(void *handle, const char *source, size_t sourc
         [enc setBuffer:scratch offset:0 atIndex:3];
         [enc setBuffer:results offset:0 atIndex:4];
         [enc setBytes:&cols length:sizeof(cols) atIndex:5];
+        [enc setBuffer:adjusted offset:0 atIndex:6];
         [enc dispatchThreadgroups:MTLSizeMake(draws, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
         [enc endEncoding];
         [cmd commit];

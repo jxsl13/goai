@@ -14,6 +14,7 @@ type completionRequest struct {
 	MinP                *float64        `json:"min_p"`
 	FrequencyPenalty    *float64        `json:"frequency_penalty"`
 	PresencePenalty     *float64        `json:"presence_penalty"`
+	LogitBias           map[int]float32 `json:"logit_bias"`
 	Seed                *int64          `json:"seed"`
 	N                   *int            `json:"n"`
 	Stop                json.RawMessage `json:"stop"`
