@@ -1,0 +1,77 @@
+[
+  {
+    "name": "goai",
+    "version": "29e497cd6 / Go 1.27.5",
+    "model": "qwen35",
+    "checkpoint": "Qwen3.5-9B-Q4_K_M.gguf sha256:03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
+    "command": [
+      "./goai-serve",
+      "--model",
+      "models/qwen35/Qwen3.5-9B-Q4_K_M.gguf",
+      "--model-id",
+      "qwen35",
+      "--listen",
+      "{host}:{port}",
+      "--ctx",
+      "{context}",
+      "--max-seqs",
+      "{concurrency}"
+    ]
+  },
+  {
+    "name": "llama.cpp",
+    "version": "b13171 (88405c1af)",
+    "model": "qwen35",
+    "checkpoint": "Qwen3.5-9B-Q4_K_M.gguf sha256:03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
+    "command": [
+      "./llama-server",
+      "--model",
+      "models/qwen35/Qwen3.5-9B-Q4_K_M.gguf",
+      "--alias",
+      "qwen35",
+      "--host",
+      "{host}",
+      "--port",
+      "{port}",
+      "-ngl",
+      "all",
+      "--parallel",
+      "{concurrency}",
+      "--ctx-size",
+      "{context_total}",
+      "--kv-unified",
+      "--kv-unified-per-slot",
+      "{context}",
+      "--flash-attn",
+      "on",
+      "--reasoning",
+      "off"
+    ]
+  },
+  {
+    "name": "vllm-metal",
+    "version": "0.35.0 / vLLM 0.35.0",
+    "model": "qwen35",
+    "checkpoint": "mlx-community/Qwen3.5-9B-4bit@8b2b98c00a6b4d291155e4890773ca8f769aee53",
+    "command": [
+      "./vllm-metal-venv/bin/vllm",
+      "serve",
+      "./Qwen3.5-9B-4bit",
+      "--served-model-name",
+      "qwen35",
+      "--host",
+      "{host}",
+      "--port",
+      "{port}",
+      "--max-model-len",
+      "{context}",
+      "--max-num-seqs",
+      "{concurrency}"
+    ],
+    "request_options": {
+      "chat_template_kwargs": {
+        "enable_thinking": false
+      }
+    }
+  }
+]
