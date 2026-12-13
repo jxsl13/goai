@@ -844,4 +844,9 @@ int mtl_cnn_graph_f32(const uintptr_t* in, const uintptr_t* out, const size_t* o
 
 uint32_t mtl_cnn_abs_bits(const float* data, size_t count);
 
+void mtl_set_relative_attention_source(const char *source, size_t length);
+int mtl_recorder_mha_relative128(void *rec, void *q, void *r, void *k, void *v, void *bias, void *sink, void *out,
+    int heads, int kvHeads, int relativeDim, int relativeRows, int firstPos, int rows, int capacity, int window,
+    float scale, int barrierBefore);
+
 #endif

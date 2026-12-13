@@ -17953,3 +17953,41 @@ uint32_t mtl_cnn_abs_bits(const float* data, size_t count) {
     }
     return highest;
 }
+
+static NSString *relativeAttentionSource;
+
+void mtl_set_relative_attention_source(const char *source, size_t length) {
+    relativeAttentionSource = [[NSString alloc] initWithBytes:source length:length encoding:NSUTF8StringEncoding];
+}
+
+int mtl_recorder_mha_relative128(void *rec, void *q, void *r, void *k, void *v, void *bias, void *sink, void *out,
+    int heads, int kvHeads, int relativeDim, int relativeRows, int firstPos, int rows, int capacity, int window,
+    float scale, int barrierBefore) {
+    static dispatch_once_t init;
+    static id<MTLComputePipelineState> pipe;
+    dispatch_once(&init, ^{
+        NSError *err = nil;
+        id<MTLLibrary> lib = [gDevice newLibraryWithSource:relativeAttentionSource options:nil error:&err];
+        id<MTLFunction> fn = [lib newFunctionWithName:@"mha_relative128"];
+        if (fn) pipe = [gDevice newComputePipelineStateWithFunction:fn error:&err];
+        if (!pipe) fprintf(stderr, "metal: relative attention unavailable: %s\n", err.localizedDescription.UTF8String ?: "missing kernel");
+    });
+    if (pipe.threadExecutionWidth != 32 || pipe.maxTotalThreadsPerThreadgroup < 32) return -5;
+    int visible = window == 0 ? firstPos + rows : MIN(window, firstPos + rows);
+    NSUInteger chunks = MIN(MIN((NSUInteger)16, pipe.maxTotalThreadsPerThreadgroup / 32), (NSUInteger)(1+(visible-1)/64));
+    struct { uint32_t heads, kvHeads, relativeDim, relativeRows, firstPos, capacity, window, chunks; float scale; } p = {
+        heads, kvHeads, relativeDim, relativeRows, firstPos, capacity, window, (uint32_t)chunks, scale
+    };
+    void *args[] = {q, r, k, v, bias, sink, out};
+    if (barrierBefore) recorder_memory_barrier(rec);
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"mha.relative128");
+    [enc setComputePipelineState:pipe];
+    for (NSUInteger i = 0; i < sizeof(args)/sizeof(args[0]); i++) {
+        [enc setBuffer:(__bridge id<MTLBuffer>)args[i] offset:0 atIndex:i];
+    }
+    [enc setBytes:&p length:sizeof(p) atIndex:7];
+    [enc setThreadgroupMemoryLength:chunks * 132 * sizeof(float) atIndex:0];
+    [enc dispatchThreadgroups:MTLSizeMake(heads, rows, 1) threadsPerThreadgroup:MTLSizeMake(32*chunks, 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+    return 0;
+}
