@@ -18047,31 +18047,28 @@ int mtl_recorder_inkling_stage(void *rec, int kind, void *a, void *b, void *c, v
     return 0;
 }
 
-static NSString *short_convolution_source;
 static id<MTLComputePipelineState> short_convolution_pipeline;
 
-void mtl_set_short_convolution_source(const char *source, size_t length) {
-    short_convolution_source = [[NSString alloc] initWithBytes:source length:length encoding:NSUTF8StringEncoding];
+int mtl_init_short_convolution(const char *source, size_t length) {
+    @autoreleasepool {
+        NSString *text = [[NSString alloc] initWithBytes:source length:length encoding:NSUTF8StringEncoding];
+        NSError *error = nil;
+        id<MTLLibrary> library = [gDevice newLibraryWithSource:text options:nil error:&error];
+        if (library == nil) {
+            fprintf(stderr, "metal: gated short convolution: %s\n", error.localizedDescription.UTF8String);
+            return -5;
+        }
+        id<MTLFunction> function = [library newFunctionWithName:@"gated_short_convolution"];
+        if (function == nil) return -5;
+        short_convolution_pipeline = [gDevice newComputePipelineStateWithFunction:function error:&error];
+        return short_convolution_pipeline == nil ? -5 : 0;
+    }
 }
 
 int mtl_record_gated_short_convolution(void *rec, void *projected, void *filter, void *history, void *next_history,
     void *out, int width, int rows, int taps, int reset, int barrier_before) {
     if (!rec || !projected || !filter || !history || !next_history || !out || width < 1 || rows < 1 || taps < 2) {
         return -2;
-    }
-    @synchronized(gDevice) {
-        if (short_convolution_pipeline == nil) {
-            NSError *error = nil;
-            id<MTLLibrary> library = [gDevice newLibraryWithSource:short_convolution_source options:nil error:&error];
-            if (library == nil) {
-                fprintf(stderr, "metal: gated short convolution: %s\n", error.localizedDescription.UTF8String);
-                return -5;
-            }
-            id<MTLFunction> function = [library newFunctionWithName:@"gated_short_convolution"];
-            if (function == nil) return -5;
-            short_convolution_pipeline = [gDevice newComputePipelineStateWithFunction:function error:&error];
-            if (short_convolution_pipeline == nil) return -5;
-        }
     }
     if (barrier_before) recorder_memory_barrier(rec);
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"short_convolution.gated");

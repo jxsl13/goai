@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"math"
 	"runtime"
+	"sync"
 	"unsafe"
 
 	"github.com/jxsl13/goai/backend/gpudecode"
@@ -20,9 +21,13 @@ import (
 //go:embed kernels/short_convolution.metal
 var shortConvolutionSource string
 
-func init() {
-	C.mtl_set_short_convolution_source((*C.char)(unsafe.Pointer(unsafe.StringData(shortConvolutionSource))), C.size_t(len(shortConvolutionSource)))
-}
+var initShortConvolution = sync.OnceValue(func() error {
+	rc := C.mtl_init_short_convolution((*C.char)(unsafe.Pointer(unsafe.StringData(shortConvolutionSource))), C.size_t(len(shortConvolutionSource)))
+	if rc != 0 {
+		return fmt.Errorf("metal: initialize gated short convolution (%d)", int(rc))
+	}
+	return nil
+})
 
 // GatedShortConvolution filters B×X from packed [B,C,X] rows, applies C,
 // and writes the new history without overwriting the old one.
@@ -44,6 +49,9 @@ func (m decodeRecorder) GatedShortConvolution(projected, filter, history, next, 
 	}
 	if handles[2] == handles[3] {
 		return fmt.Errorf("metal: gated short convolution requires disjoint history buffers")
+	}
+	if err := initShortConvolution(); err != nil {
+		return err
 	}
 	var resetFlag C.int
 	if reset {

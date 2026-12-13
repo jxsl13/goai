@@ -854,7 +854,7 @@ int mtl_recorder_inkling_stage(void *rec, int kind, void *a, void *b, void *c, v
     int width, int count, int rows, int position, int heads,
     float clip, float epsilon, float scale, int barrierBefore);
 
-void mtl_set_short_convolution_source(const char *source, size_t length);
+int mtl_init_short_convolution(const char *source, size_t length);
 int mtl_record_gated_short_convolution(void *rec, void *projected, void *filter, void *history, void *next_history,
     void *out, int width, int rows, int taps, int reset, int barrier_before);
 
