@@ -51,3 +51,15 @@ The GoAI standalone decoder measured 324.2 tok/s on its 512-token prefill benchm
 Set `GOAI_TEST_QWEN35_PREFILL_SPEED` to the GGUF path and run `go test -tags metal -run '^TestBatchedQwen35MetalPrefillSpeed$' -v ./nlp/gpu`. For llama.cpp, use `llama-batched-bench -m MODEL -c 2304 -b 2048 -ub 512 -npp 512 -ntg 16 -npl 1,4 -ngl all -fa on`.
 
 With the default sequence and context settings, three 1,856-token chat requests with a one-token output took 8.63, 8.47 and 8.44 seconds. All three returned the same greedy token as the standalone decoder. These timings include the transposed projection used for the ragged prompt tile. The one-active-slot test on Qwen3.6-35B-A3B-UD-Q4_K_M measured 474.2 prefill tok/s and 32.3 decode tok/s after warmup.
+
+## Repeated Qwen3.5 requests
+
+On the same M2 Pro, each server received the same 1,856-token Qwen3.5-9B request three times, at temperature zero with a one-token output. The servers ran one at a time with an 8,192-token context. llama.cpp b13171 used one slot, Metal, Flash Attention, and prompt caching. Every request returned the same greedy token.
+
+| Server | Cold s | Repeat 1 ms | Repeat 2 ms | Cached tokens per repeat |
+| --- | ---: | ---: | ---: | ---: |
+| GoAI, default four slots | 6.16 | 35.7 | 35.4 | 1,855 |
+| GoAI, one slot | 6.11 | 36.0 | 35.8 | 1,855 |
+| llama.cpp b13171, one slot | 6.07 | 68.2 | 69.3 | 1,852 |
+
+GoAI selects the idle slot with the longest reusable prefix. Qwen3.5 saves the recurrent matrices and convolution windows at the prompt boundary and can continue directly from the live state when the next prompt extends it. When a request diverges before that checkpoint, it rebuilds its recurrent state from the start. The Llama and Qwen3.5 parity tests also verify a 100-token extension and a diverging prompt.

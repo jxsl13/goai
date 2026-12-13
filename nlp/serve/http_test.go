@@ -41,6 +41,13 @@ func (e testEngine) Submit(ctx context.Context, req gpu.BatchRequest) (Stream, e
 
 type testStream struct{ ids []int }
 
+type testCachedStream struct {
+	testStream
+	cached int
+}
+
+func (s *testCachedStream) CachedPromptTokens() int { return s.cached }
+
 func (s *testStream) Next(ctx context.Context) (int, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
@@ -198,6 +205,21 @@ func TestStreamingUTF8AndUsage(t *testing.T) {
 	}
 	if text.String() != "héllo" || !final || !done {
 		t.Fatalf("unexpected events: %s", w.Body.String())
+	}
+}
+
+func TestCachedPromptUsage(t *testing.T) {
+	h := newTestHandler(t, testEngine(func(_ context.Context, req gpu.BatchRequest) (Stream, error) {
+		return &testCachedStream{testStream: testStream{ids: []int{'a'}}, cached: len(req.Prompt) - 1}, nil
+	}))
+	const fields = `"model":"qwen","prompt":"abcd","max_tokens":1`
+	out := decodeReply(t, post(h, "/v1/completions", "{"+fields+"}"))
+	if out.Usage == nil || out.Usage.PromptTokens != 4 || out.Usage.PromptDetails == nil || out.Usage.PromptDetails.CachedTokens != 3 {
+		t.Fatalf("cached usage: %#v", out.Usage)
+	}
+	w := post(h, "/v1/completions", "{"+fields+`,"stream":true,"stream_options":{"include_usage":true}}`)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"prompt_tokens_details":{"cached_tokens":3}`) {
+		t.Fatalf("cached streaming usage: %s", w.Body.String())
 	}
 }
 

@@ -8,6 +8,7 @@ import (
 	"math"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jxsl13/goai/backend/gpudecode"
@@ -23,6 +24,8 @@ type BatchSchedulerConfig struct {
 	PrefillChunk int
 	// MaxWaiting bounds the admission queue. Zero uses 64.
 	MaxWaiting int
+	// ReusePrompt lets supporting decoders reuse a matching prefix in an idle slot.
+	ReusePrompt bool
 	// Preempt asks the scheduler to return one running sequence to the queue when
 	// no decoder slot is available. The next admission recomputes its cached
 	// prefix. A nil policy preserves the running sequences.
@@ -68,7 +71,12 @@ type BatchStream struct {
 	tokens chan BatchToken
 	wake   func()
 	err    error // published by closing tokens
+	cached atomic.Int64
 }
+
+// CachedPromptTokens returns the number of input tokens reused at admission.
+// The count is available once the stream has delivered its first token.
+func (s *BatchStream) CachedPromptTokens() int { return int(s.cached.Load()) }
 
 // Next waits for a token, the request's terminal error, or io.EOF after success.
 // Its context cancels the read. The Submit context controls the request.
@@ -113,18 +121,19 @@ type BatchScheduler struct {
 }
 
 type scheduledBatchRequest struct {
-	ctx       context.Context
-	stopWake  func() bool
-	stream    *BatchStream
-	control   generation.Config
-	sampler   nlp.TokenSampler
-	history   []int
-	end, pos  int
-	seq       gpudecode.BatchSequence
-	submitted time.Time
-	lastToken time.Time
-	preempted bool
-	logprobs  int
+	ctx              context.Context
+	stopWake         func() bool
+	stream           *BatchStream
+	control          generation.Config
+	sampler          nlp.TokenSampler
+	history          []int
+	end, pos         int
+	seq              gpudecode.BatchSequence
+	submitted        time.Time
+	lastToken        time.Time
+	preempted        bool
+	promptRemembered bool
+	logprobs         int
 }
 
 var (
@@ -240,6 +249,9 @@ func (s *BatchScheduler) signal() {
 
 func (r *scheduledBatchRequest) finish(err error) {
 	if r.seq != nil {
+		if seq, ok := r.seq.(promptBatchSequence); ok && err == nil && r.promptRemembered {
+			seq.RememberConsumed(r.history[:r.pos])
+		}
 		r.seq.Release()
 		r.seq = nil
 	}

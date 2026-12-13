@@ -28,6 +28,9 @@ type batchedMetalDecoder struct {
 	states                      []uint32
 	deltaStates                 []uint32
 	prefillZero, prefillHistory growBuffer
+	prefixes                    []metalSlotPrefix
+	checkpointBytes             int
+	prefixEpoch                 uint64
 }
 
 const metalBatchTile = 512
@@ -102,6 +105,7 @@ func (b *batchedMetalDecoder) NewSequence() gpudecode.BatchSequence {
 	}
 	for i, current := range b.slots {
 		if current == nil {
+			b.dropSlotPrefix(i)
 			seq := &metalBatchSequence{decoder: b, slot: i}
 			b.slots[i] = seq
 			return seq
@@ -123,6 +127,9 @@ func (b *batchedMetalDecoder) Close() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.model != nil {
+		for i := range b.prefixes {
+			b.dropSlotPrefix(i)
+		}
 		b.prefillZero.release()
 		b.prefillHistory.release()
 		b.model.Release()
@@ -329,6 +336,7 @@ func (b *batchedMetalDecoder) invalidateRecurrent(rows int) {
 		return
 	}
 	for _, seq := range b.active[:rows] {
+		b.dropSlotPrefix(seq.slot)
 		b.slots[seq.slot] = nil
 	}
 }

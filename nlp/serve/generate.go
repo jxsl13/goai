@@ -109,6 +109,9 @@ func (s *server) complete(w http.ResponseWriter, r *http.Request, chat bool) {
 		}
 	}
 	counts := &usage{PromptTokens: promptTokens, CompletionTokens: tokens, TotalTokens: promptTokens + tokens}
+	if cache, ok := stream.(interface{ CachedPromptTokens() int }); ok {
+		counts.PromptDetails = &promptTokenDetails{CachedTokens: cache.CachedPromptTokens()}
+	}
 	if !req.Stream {
 		response.Choices = []choice{{FinishReason: &finish}}
 		if chat {

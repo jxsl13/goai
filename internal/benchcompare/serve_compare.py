@@ -27,6 +27,7 @@ from serve_workload import FOLLOW_UPS, WORKLOADS, Job, Workloads
 @dataclass
 class Sample:
     prompt_tokens: int = 0
+    cached_prompt_tokens: int | None = None
     completion_tokens: int = 0
     ttft: float | None = None
     tpot: float | None = None
@@ -98,6 +99,8 @@ def chat(url, model, messages, output, structured, options, timeout, due, clock=
                 usage = data.get("usage")
                 if usage:
                     sample.prompt_tokens = usage["prompt_tokens"]
+                    details = usage.get("prompt_tokens_details") or {}
+                    sample.cached_prompt_tokens = details.get("cached_tokens")
                     sample.completion_tokens = usage["completion_tokens"]
                 for choice in data.get("choices", []):
                     delta = choice.get("delta") or {}
@@ -185,6 +188,7 @@ def percentile(values, p):
 
 def summarize(samples, elapsed):
     successful = [s for s in samples if not s.error]
+    cached = [s.cached_prompt_tokens for s in successful if s.cached_prompt_tokens is not None]
     metrics = {
         "requests": len(samples),
         "succeeded": len(successful),
@@ -192,6 +196,7 @@ def summarize(samples, elapsed):
         "request_s": len(successful) / elapsed,
         "output_tok_s": sum(s.completion_tokens for s in successful) / elapsed,
         "median_input_tokens": statistics.median(s.prompt_tokens for s in successful) if successful else None,
+        "median_cached_prompt_tokens": statistics.median(cached) if cached else None,
         "errors": sorted({s.error for s in samples if s.error}),
     }
     for name, data in (

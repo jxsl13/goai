@@ -45,7 +45,7 @@ func (r *speculativeRollback) save(pos, rows int) error {
 		return err
 	}
 	r.checkpoint.position = pos
-	if err := d.copyQwen35Checkpoint(r.checkpoint, false); err != nil {
+	if err := d.copyQwen35State(r.checkpoint.data, 0, pos%2, false, false); err != nil {
 		r.release()
 		return err
 	}
