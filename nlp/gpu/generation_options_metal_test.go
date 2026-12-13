@@ -35,7 +35,7 @@ func TestMetalGenerationEOSMatchesCPU(t *testing.T) {
 			switch name {
 			case "Llama":
 				raw := mappedLlamaFixture(t)
-				m, e := nlp.QuantLlamaFromMappedGGUF(raw)
+				m, e := nlp.QuantDenseFromMappedGGUF(raw)
 				if e != nil {
 					t.Fatal(e)
 				}

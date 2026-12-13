@@ -360,6 +360,7 @@ type decoderScratch struct {
 	rows                                                   int
 	dx, xn, xn2, q, k, v_, qkv, attn, ao, gate, up, mo, gu *bufSlot
 	moeGate, moeW, moeCol                                  *bufSlot
+	residualWeights                                        *bufSlot
 	mlaCQ, mlaQ, mlaComp, mlaLatent, mlaKV, mlaAttn        *bufSlot
 	mlaLatentQ, mlaLatentOut                               *bufSlot
 }
@@ -407,6 +408,8 @@ type Decoder struct {
 	mlaScale, mlaPosDiv                           float32 // MLA pre-softmax scale (1/√qkHead default) and the QKRope rope posDiv
 	eps, posDiv, scale                            float32
 	embMult                                       float32 // gathered embeddings ×= embMult (IBM Granite EmbeddingMult); 1 for everything else
+	residualMult                                  float32
+	residualWeights                               *bufSlot
 	fastCachedAttention                           bool
 	kvStorage                                     kvStorage
 
@@ -781,6 +784,9 @@ func (d *Decoder) recordOProj(r recorder, b block, rows int) error {
 			d.binElem(r, d.dx.b, d.ao.b, d.dx.b, binaryAdd, rows, d.d),
 		)
 	}
+	if d.residualWeights != nil {
+		return d.recordScaledResidual(r, b.wo, d.attn.b, d.ao.b, rows)
+	}
 	e := b.wo.recordAdd(r, d.attn.b, d.ao.b, d.dx.b, rows, d.d)
 	if b.oBias != nil {
 		e = firstErr(e, r.AddBias(d.dx.b, b.oBias, d.dx.b, rows, d.d))
@@ -795,7 +801,7 @@ func (d *Decoder) recordDecodeAttentionFFN(r recorder, experts expertMixRecorder
 		ResidualRMSNorm(residual, update, gain, out buffer, dim int, eps float32) (bool, error)
 	})
 	if !ok || d.lnBias || d.postNorm || d.sandwich || d.parallelRes || d.parallelTwoNorm ||
-		b.oBias != nil || b.moeRouter != nil {
+		b.oBias != nil || b.moeRouter != nil || d.residualWeights != nil {
 		return firstErr(d.recordOProj(r, b, 1), recordBarrier(r), d.recordFFNSublayer(r, experts, b, 1))
 	}
 	if q, ok := b.wo.(quantLinear); ok {
@@ -836,7 +842,19 @@ func (d *Decoder) recordDownProj(r recorder, b block, rows int) error {
 			d.binElem(r, d.dx.b, d.mo.b, d.dx.b, binaryAdd, rows, d.d),
 		)
 	}
+	if d.residualWeights != nil {
+		return d.recordScaledResidual(r, b.wD, d.gate.b, d.mo.b, rows)
+	}
 	return b.wD.recordAdd(r, d.gate.b, d.mo.b, d.dx.b, rows, d.d)
+}
+
+func (d *Decoder) recordScaledResidual(r recorder, proj linear, in, update buffer, rows int) error {
+	axpy, ok := r.(rowAxpyRecorder)
+	if !ok {
+		return fmt.Errorf("nlp/gpu(%s): recorder cannot apply the residual multiplier", d.ops.name)
+	}
+	return firstErr(proj.record(r, in, update, rows), recordBarrier(r),
+		axpy.RowAxpy(d.dx.b, update, d.residualWeights.b, rows, d.d))
 }
 
 // recordLogits records the final projection to logits (xn·Out) plus the optional output bias
@@ -1360,7 +1378,7 @@ func (d *Decoder) recordFFN(r recorder, b block, in buffer, rows int) error {
 		)
 	}
 	if b.wGU != nil {
-		if f, ok := r.(gatedFFNRecorder); ok && rows > 32 && !d.postNorm && !d.sandwich {
+		if f, ok := r.(gatedFFNRecorder); ok && rows > 32 && !d.postNorm && !d.sandwich && d.residualWeights == nil {
 			gu, gateQuant := b.wGU.(quantLinear)
 			down, downQuant := b.wD.(quantLinear)
 			if gateQuant && downQuant {
@@ -1387,7 +1405,7 @@ func (d *Decoder) recordFFN(r recorder, b block, in buffer, rows int) error {
 		return firstErr(e, recordBarrier(r), d.recordDownProj(r, b, rows)) // dx += swiglu·Wdown
 	}
 	// Complete prefill tiles can keep all three projections in half precision.
-	if f, ok := r.(gatedFFNRecorder); ok && rows >= 512 && rows%32 == 0 && !d.postNorm && !d.sandwich {
+	if f, ok := r.(gatedFFNRecorder); ok && rows >= 512 && rows%32 == 0 && !d.postNorm && !d.sandwich && d.residualWeights == nil {
 		gate, gateQuant := b.wG.(quantLinear)
 		up, upQuant := b.wU.(quantLinear)
 		down, downQuant := b.wD.(quantLinear)
@@ -1448,7 +1466,7 @@ func (d *Decoder) ropeQK(r recorder, partial partialRotaryRecorder, qkv, inv buf
 func (s *decoderScratch) release() {
 	for _, slot := range []*bufSlot{
 		s.dx, s.xn, s.xn2, s.q, s.k, s.v_, s.qkv, s.attn, s.ao, s.gate, s.up, s.mo, s.gu,
-		s.moeGate, s.moeW, s.moeCol,
+		s.moeGate, s.moeW, s.moeCol, s.residualWeights,
 		s.mlaCQ, s.mlaQ, s.mlaComp, s.mlaLatent, s.mlaKV, s.mlaAttn, s.mlaLatentQ, s.mlaLatentOut,
 	} {
 		if slot != nil && slot.b != nil {
@@ -1464,7 +1482,7 @@ func (d *Decoder) residentScratch() decoderScratch {
 		dx:   d.dx, xn: d.xn, xn2: d.xn2,
 		q: d.q, k: d.k, v_: d.v_, qkv: d.qkv, attn: d.attn,
 		ao: d.ao, gate: d.gate, up: d.up, mo: d.mo, gu: d.gu,
-		moeGate: d.moeGate, moeW: d.moeW, moeCol: d.moeCol,
+		moeGate: d.moeGate, moeW: d.moeW, moeCol: d.moeCol, residualWeights: d.residualWeights,
 		mlaCQ: d.mlaCQ, mlaQ: d.mlaQ, mlaComp: d.mlaComp,
 		mlaLatent: d.mlaLatent, mlaKV: d.mlaKV, mlaAttn: d.mlaAttn,
 		mlaLatentQ: d.mlaLatentQ, mlaLatentOut: d.mlaLatentOut,
@@ -1479,6 +1497,7 @@ func (d *Decoder) selectScratch(s decoderScratch) decoderScratch {
 	d.q, d.k, d.v_, d.qkv, d.attn = s.q, s.k, s.v_, s.qkv, s.attn
 	d.ao, d.gate, d.up, d.mo, d.gu = s.ao, s.gate, s.up, s.mo, s.gu
 	d.moeGate, d.moeW, d.moeCol = s.moeGate, s.moeW, s.moeCol
+	d.residualWeights = s.residualWeights
 	d.mlaCQ, d.mlaQ, d.mlaComp = s.mlaCQ, s.mlaQ, s.mlaComp
 	d.mlaLatent, d.mlaKV, d.mlaAttn = s.mlaLatent, s.mlaKV, s.mlaAttn
 	d.mlaLatentQ, d.mlaLatentOut = s.mlaLatentQ, s.mlaLatentOut
@@ -1550,6 +1569,14 @@ func (d *Decoder) makeScratch(mk func(int) *bufSlot, rows int) decoderScratch {
 	return s
 }
 
+func (d *Decoder) residualRowWeights(rows int) []float32 {
+	weights := make([]float32, rows)
+	for i := range weights {
+		weights[i] = d.residualMult
+	}
+	return weights
+}
+
 func (d *Decoder) newScratch(rows int) (decoderScratch, error) {
 	var err error
 	mk := func(n int) *bufSlot {
@@ -1564,6 +1591,13 @@ func (d *Decoder) newScratch(rows int) (decoderScratch, error) {
 		return &bufSlot{b: b}
 	}
 	s := d.makeScratch(mk, rows)
+	if err == nil && d.residualMult != 0 {
+		var weights buffer
+		weights, err = d.ops.newBuffer(d.residualRowWeights(rows))
+		if err == nil {
+			s.residualWeights = &bufSlot{b: weights}
+		}
+	}
 	if err != nil {
 		s.release()
 		return decoderScratch{}, err
@@ -1604,7 +1638,11 @@ func (d *Decoder) allocScratch(mk func(data []float32) *bufSlot) {
 	if d.ops.eagerFullDecoderScratch {
 		d.scratchRows = c
 	}
-	d.selectScratch(d.makeScratch(func(n int) *bufSlot { return mk(make([]float32, n)) }, d.scratchRows))
+	s := d.makeScratch(func(n int) *bufSlot { return mk(make([]float32, n)) }, d.scratchRows)
+	if d.residualMult != 0 {
+		s.residualWeights = mk(d.residualRowWeights(d.scratchRows))
+	}
+	d.selectScratch(s)
 	d.logitsRows = 1
 	if d.ops.eagerFullLogits {
 		d.logitsRows = c
@@ -3516,16 +3554,40 @@ func newGPTNeoXDecoder(m *nlp.GPTNeoX, ops backendOps) (*Decoder, error) {
 	return d, nil
 }
 
+func quantHeadDim(m *nlp.QuantLlama) int {
+	if len(m.Blocks) == 0 || m.Blocks[0] == nil || m.Blocks[0].Wq == nil || m.Config.Heads <= 0 {
+		return 0
+	}
+	width := m.Blocks[0].Wq.Out
+	if width <= 0 || width%m.Config.Heads != 0 {
+		return 0
+	}
+	return width / m.Config.Heads
+}
+
 // newQuantDecoder uploads a quantized Llama: RMSNorm gains + device-resident KV caches, every
 // projection as a RESIDENT quantized weight consumed by the record-mode QMatMulResident (§T415).
 // The optional compact Metal cache layouts support specialized head widths.
 func newQuantDecoder(m *nlp.QuantLlama, ops backendOps) (*Decoder, error) {
-	for _, block := range m.Blocks {
+	headDim := quantHeadDim(m)
+	if headDim == 0 {
+		return nil, fmt.Errorf("nlp/gpu(%s): invalid dense attention head geometry", ops.name)
+	}
+	heads, kvHeads := m.Config.Heads, m.Config.KVHeads
+	if kvHeads <= 0 {
+		kvHeads = heads
+	}
+	q, kv := heads*headDim, kvHeads*headDim
+	for i, block := range m.Blocks {
+		if block == nil || block.Wq == nil || block.Wk == nil || block.Wv == nil || block.Wo == nil ||
+			block.Wq.Out != q || block.Wk.Out != kv || block.Wv.Out != kv || block.Wo.In != q {
+			return nil, fmt.Errorf("nlp/gpu(%s): invalid dense attention projections in layer %d for head dimension %d", ops.name, i, headDim)
+		}
 		if block.RotaryInterleaved && ops.name != string(backend.Metal) {
 			return nil, fmt.Errorf("nlp/gpu(%s): interleaved GGUF Q/K needs Metal", ops.name)
 		}
 	}
-	d, err := newQuantizedTransformer(m.Config, m.TokEmb, m.Norm, m.Out, len(m.Blocks), 0, ops,
+	d, err := newQuantizedTransformer(m.Config, m.TokEmb, m.Norm, m.Out, len(m.Blocks), headDim, ops,
 		func(i int) (nlp.QuantBlock, *nlp.QuantMoE) { return *m.Blocks[i], nil })
 	if err != nil {
 		return nil, err
@@ -3545,6 +3607,17 @@ func newQuantizedTransformer(cfg nlp.LlamaConfig, embedding *tensor.Tensor, norm
 	d, derr := newDecoderWithHeadDim(cfg, embedding, ops, headDim)
 	if derr != nil {
 		return nil, derr
+	}
+	if ops.name == string(backend.Metal) {
+		if cfg.EmbeddingMult != 0 {
+			d.embMult = float32(cfg.EmbeddingMult)
+		}
+		if cfg.AttentionMult != 0 {
+			d.scale = float32(cfg.AttentionMult)
+		}
+		if cfg.ResidualMult != 0 && cfg.ResidualMult != 1 {
+			d.residualMult = float32(cfg.ResidualMult)
+		}
 	}
 	d.kvStorage = ops.kvStorage
 	d.separateQKVOnly = ops.mapQWeight != nil
@@ -3703,7 +3776,14 @@ func newQuantizedTransformer(cfg nlp.LlamaConfig, embedding *tensor.Tensor, norm
 		}
 		d.blocks = append(d.blocks, gb)
 	}
-	d.gFinal = mk(flat1D(norm.Gamma))
+	finalGain := flat1D(norm.Gamma)
+	if ops.name == string(backend.Metal) && cfg.LogitsScale != 0 && cfg.LogitsScale != 1 {
+		scale := float32(1 / cfg.LogitsScale)
+		for i := range finalGain {
+			finalGain[i] *= scale
+		}
+	}
+	d.gFinal = mk(finalGain)
 	if err == nil && ops.mapOutputWeight != nil {
 		weight, mapErr := ops.mapOutputWeight()
 		if mapErr == nil {

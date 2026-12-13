@@ -80,17 +80,17 @@ func NewQuantMetal(m *nlp.QuantLlama) (*Decoder, error) {
 	if err != nil {
 		return nil, err
 	}
-	return newQuantWithMetalFactory(m, denseMetalKV(m.Config), true, dev)
+	return newQuantWithMetalFactory(m, denseMetalKV(m), true, dev)
 }
 
-func denseMetalKV(cfg nlp.LlamaConfig) kvStorage {
-	if cfg.Heads > 0 && cfg.Dim%cfg.Heads == 0 && compactKVHead(cfg.Dim/cfg.Heads) {
+func denseMetalKV(model *nlp.QuantLlama) kvStorage {
+	if compactKVHead(quantHeadDim(model)) {
 		return kvF16
 	}
 	return kvF32
 }
 
-// NewQuantMetalFromGGUF serves dense Llama with a row-decoded embedding,
+// NewQuantMetalFromGGUF serves a dense Llama-style model with a row-decoded embedding,
 // mapped Metal weights where supported, and binary16 KV for eligible head
 // widths. Prefill uses temporary expansion scratch. Keep raw open until
 // Decoder.Release. A zero context limit uses the checkpoint's declared
@@ -110,12 +110,12 @@ func newQuantMetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, sequences int,
 	if !ok {
 		return nil, fmt.Errorf("nlp/gpu: Metal driver has no mapped weight support")
 	}
-	model, err := nlp.QuantLlamaFromMappedGGUF(raw)
+	model, err := nlp.QuantDenseFromMappedGGUF(raw)
 	if err != nil {
 		return nil, err
 	}
 	if contextLimit < 0 || contextLimit > model.Config.Ctx {
-		return nil, fmt.Errorf("nlp/gpu: Llama cache limit %d outside [0,%d]", contextLimit, model.Config.Ctx)
+		return nil, fmt.Errorf("nlp/gpu: dense cache limit %d outside [0,%d]", contextLimit, model.Config.Ctx)
 	}
 	if contextLimit > 0 {
 		model.Config.Ctx = contextLimit
@@ -171,14 +171,18 @@ func newQuantMetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, sequences int,
 		if heads == 0 {
 			heads = c.Heads
 		}
-		pageBytes := int64(metalKVPageTokens * heads * (c.Dim / c.Heads) * 4 * len(model.Blocks))
+		headDim := quantHeadDim(model)
+		if heads < 1 || headDim < 1 || len(model.Blocks) == 0 {
+			return nil, fmt.Errorf("nlp/gpu: invalid dense head geometry for paged KV")
+		}
+		pageBytes := int64(metalKVPageTokens) * int64(heads) * int64(headDim) * 4 * int64(len(model.Blocks))
 		pages := pagedBytes / pageBytes
 		if pages == 0 || pages > math.MaxUint32 {
 			return nil, fmt.Errorf("nlp/gpu: invalid Metal KV pool budget %d bytes", pagedBytes)
 		}
 		slabTokens = int(min(pages, metalKVSlabPages)) * metalKVPageTokens
 	}
-	switch denseMetalKV(model.Config) {
+	switch denseMetalKV(model) {
 	case kvF16:
 		ops.kvStorage = kvF16
 		ops.newKVBuffer = func(n int) (gpudecode.Buffer, error) {
@@ -322,16 +326,28 @@ func setMetalKVStorage(ops *backendOps, dev gpudecode.MetalFactory, storage kvSt
 // dependencies are explicit in encodeStep. Architectures with biased, parallel, post-norm, MoE,
 // state-space, partial-RoPE, or fused FFN projection graphs retain the established recorder.
 func concurrentMetalDecodeEligible(d *Decoder) bool {
+	if !denseMetalBatchEligible(d) || d.qkNorm {
+		return false
+	}
+	for i := range d.blocks {
+		b := &d.blocks[i]
+		if b.qkvBias != nil || b.qBias != nil || b.kBias != nil || b.vBias != nil {
+			return false
+		}
+	}
+	return true
+}
+
+func denseMetalBatchEligible(d *Decoder) bool {
 	if d == nil || d.kvStorage == kvF32 || d.rwkv || d.mamba || d.mamba2 || d.jamba || d.mla ||
-		d.postNorm || d.sandwich || d.parallelRes || d.parallelTwoNorm || d.qkNorm || d.noRope ||
+		d.postNorm || d.sandwich || d.parallelRes || d.parallelTwoNorm || d.noRope ||
 		d.lnBias || d.ffnGELU || d.ffnReLU2 || d.ffnGEGLU || d.rotaryDim != d.dk ||
 		d.attnCap != 0 || d.aliBiSlopes != nil || d.outBias != nil {
 		return false
 	}
 	for i := range d.blocks {
 		b := &d.blocks[i]
-		if b.moeRouter != nil || b.qkvBias != nil || b.qBias != nil || b.kBias != nil || b.vBias != nil ||
-			b.oBias != nil || b.fcBias != nil || b.projBias != nil {
+		if b.moeRouter != nil || b.oBias != nil || b.fcBias != nil || b.projBias != nil {
 			return false
 		}
 	}

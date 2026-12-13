@@ -64,9 +64,8 @@ var metalGGUFDecoders = func() map[string]metalGGUFDecoder {
 	qwen := metalGGUFDecoder{defaultCache: func(raw *gguf.RawFileHandle, limit int) (*Decoder, error) {
 		return NewQuantQwen35MetalFromGGUF(raw, limit)
 	}}
-	return map[string]metalGGUFDecoder{
+	loaders := map[string]metalGGUFDecoder{
 		"gemma4":        {defaultCache: newGemma4Metal},
-		"llama":         {defaultCache: NewQuantMetalFromGGUF},
 		"mixtral":       {defaultCache: NewQuantMixtralMetalFromGGUF},
 		"qwen2moe":      {defaultCache: NewQuantQwen2MoEMetalFromGGUF},
 		"qwen3moe":      {defaultCache: NewQuantQwen3MoEMetalFromGGUF},
@@ -79,6 +78,10 @@ var metalGGUFDecoders = func() map[string]metalGGUFDecoder {
 			floatLatentCache: NewQuantDeepSeekV2LatentMetalFromGGUF,
 		},
 	}
+	for arch := range denseGPUDecoders {
+		loaders[arch] = metalGGUFDecoder{defaultCache: NewQuantMetalFromGGUF}
+	}
+	return loaders
 }()
 
 // NewBatchedMetalFromGGUF selects a batched Metal decoder by architecture.
@@ -91,11 +94,21 @@ func NewBatchedMetalFromGGUF(raw *gguf.RawFileHandle, maxSequences, contextLimit
 	return load(raw, maxSequences, contextLimit, options...)
 }
 
-var batchedMetalGGUFDecoders = map[string]func(*gguf.RawFileHandle, int, int, ...MetalBatchOption) (gpudecode.BatchedLlama, error){
-	"llama":     NewBatchedQuantMetalFromGGUF,
-	"qwen35":    NewBatchedQuantMetalFromGGUF,
-	"qwen35moe": NewBatchedQuantMetalFromGGUF,
+// MetalSupportsBatching reports whether the architecture has a batched Metal decoder.
+func MetalSupportsBatching(architecture string) bool {
+	return batchedMetalGGUFDecoders[architecture] != nil
 }
+
+var batchedMetalGGUFDecoders = func() map[string]func(*gguf.RawFileHandle, int, int, ...MetalBatchOption) (gpudecode.BatchedLlama, error) {
+	loaders := map[string]func(*gguf.RawFileHandle, int, int, ...MetalBatchOption) (gpudecode.BatchedLlama, error){
+		"qwen35":    NewBatchedQuantMetalFromGGUF,
+		"qwen35moe": NewBatchedQuantMetalFromGGUF,
+	}
+	for arch := range denseGPUDecoders {
+		loaders[arch] = NewBatchedQuantMetalFromGGUF
+	}
+	return loaders
+}()
 
 // NewCUDAFromGGUF selects a quantized CUDA decoder for a Llama-style GGUF.
 // Keep raw open until Decoder.Release.

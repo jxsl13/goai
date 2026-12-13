@@ -29,6 +29,10 @@ import (
 // Dim/Heads (phi3 writes no attention.key_length); everything else — Q-block wrapping, F32
 // 1-D norm gains, the tied LM head — follows the shared llama-family quantized loader.
 func QuantPhi3FromGGUF(meta map[string]any, tensors map[string]gguf.QuantTensor) (*QuantLlama, error) {
+	return quantPhi3FromGGUF(meta, tensors, false)
+}
+
+func quantPhi3FromGGUF(meta map[string]any, tensors map[string]gguf.QuantTensor, compactEmbedding bool) (*QuantLlama, error) {
 	const arch = "phi3"
 	cfg, err := llamaCfgFromGGUFMeta(arch, meta)
 	if err != nil {
@@ -87,7 +91,7 @@ func QuantPhi3FromGGUF(meta map[string]any, tensors map[string]gguf.QuantTensor)
 			out[p+"ffn_gate.weight"], out[p+"ffn_up.weight"] = gate, up
 		}
 	}
-	return quantLlamaArchFromGGUF(arch, meta, out, false)
+	return quantLlamaArchFromGGUF(arch, meta, out, compactEmbedding)
 }
 
 // ggBlockElems returns the element count of one ggml quantization block for the tensor types

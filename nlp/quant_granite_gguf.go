@@ -30,6 +30,10 @@ import (
 //     refused (a hand-crafted file with such tensors would need extra un-permuting and is
 //     not a real granite checkpoint).
 func QuantGraniteFromGGUF(meta map[string]any, tensors map[string]gguf.QuantTensor) (*QuantLlama, error) {
+	return quantGraniteFromGGUF(meta, tensors, false)
+}
+
+func quantGraniteFromGGUF(meta map[string]any, tensors map[string]gguf.QuantTensor, compactEmbedding bool) (*QuantLlama, error) {
 	const arch = "granite"
 	cfg, err := llamaCfgFromGGUFMeta(arch, meta)
 	if err != nil {
@@ -62,6 +66,7 @@ func QuantGraniteFromGGUF(meta map[string]any, tensors map[string]gguf.QuantTens
 	for k, v := range tensors {
 		ts[k] = v
 	}
+	interleaved := make([]bool, cfg.Layers)
 	for l := range cfg.Layers {
 		p := fmt.Sprintf("blk.%d.", l)
 		for _, unsupported := range []string{"attn_q.bias", "attn_k.bias", "attn_v.bias", "attn_output.bias",
@@ -71,6 +76,10 @@ func QuantGraniteFromGGUF(meta map[string]any, tensors map[string]gguf.QuantTens
 				return nil, fmt.Errorf("nlp: Granite GGUF carries %s%s; the granite architecture is a bias-free split-projection llama without QK-norm", p, unsupported)
 			}
 		}
+		if compactEmbedding && canRetainGGUFRotaryLayout(ts, p, cfg.Heads, cfg.kvHeads()) {
+			interleaved[l] = true
+			continue
+		}
 		if err := unpermuteQuantRows(ts, p+"attn_q.weight", cfg.Heads); err != nil {
 			return nil, err
 		}
@@ -79,9 +88,12 @@ func QuantGraniteFromGGUF(meta map[string]any, tensors map[string]gguf.QuantTens
 		}
 	}
 
-	m, err := quantLlamaArchFromGGUF(arch, meta, ts, false)
+	m, err := quantLlamaArchFromGGUF(arch, meta, ts, compactEmbedding)
 	if err != nil {
 		return nil, err
+	}
+	for i, block := range m.Blocks {
+		block.RotaryInterleaved = interleaved[i]
 	}
 	m.Config.EmbeddingMult = embMult
 	m.Config.AttentionMult = attnMult

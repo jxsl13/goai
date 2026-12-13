@@ -19,7 +19,7 @@ func NewSingleMetalBatchDecoder(raw *gguf.RawFileHandle, contextLimit int) (gpud
 		return nil, err
 	}
 	arch, _ := raw.Metadata["general.architecture"].(string)
-	return &singleDecoder{dec: dec, reusable: dec.qwen35 != nil || arch == "llama", hybrid: dec.qwen35 != nil}, nil
+	return &singleDecoder{dec: dec, reusable: MetalSupportsBatching(arch), hybrid: dec.qwen35 != nil}, nil
 }
 
 // Adapt a single-sequence decoder to the scheduler's admission queue.
