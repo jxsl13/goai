@@ -37,13 +37,21 @@ func (b *batchedMetalDecoder) mixedStep(active []gpudecode.BatchSequence, groups
 		if i < decodeRows {
 			selected[i] = len(tokens)
 		}
-		base := uint32(seq.slot * d.maxLen * d.kvDim)
+		base := b.cacheBase(seq)
+		if b.paged != nil {
+			b.paged.ends[i] = seq.length + len(group)
+		}
 		for j, token := range group {
 			if token < 0 || int(token) >= d.v {
 				return nil, nil, fmt.Errorf("nlp/gpu: mixed Metal batch token outside vocabulary at row %d", i)
 			}
 			tokens = append(tokens, int(token))
 			states = append(states, base, uint32(seq.length+j))
+		}
+	}
+	if b.paged != nil {
+		if err := b.reservePaged(len(groups)); err != nil {
+			return nil, nil, err
 		}
 	}
 	var logits buffer

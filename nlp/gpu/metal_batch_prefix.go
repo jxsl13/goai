@@ -84,6 +84,14 @@ func (b *batchedMetalDecoder) newSequenceForPrompt(prompt []int, mtp bool) gpude
 		return nil
 	}
 	p := &b.prefixes[slot]
+	if b.paged != nil {
+		pool := b.paged
+		if length%metalKVPageTokens != 0 && pool.refs[pool.pages[slot][length/metalKVPageTokens]] > 1 {
+			// A partial page must be private before it can be appended.
+			length -= length % metalKVPageTokens
+		}
+		pool.trim(slot, metalKVPages(length))
+	}
 	if restore != nil && b.model.copyQwen35State(restore, slot, 0, false, true) != nil {
 		length = 0
 	}
@@ -253,6 +261,9 @@ func (b *batchedMetalDecoder) forkPromptPrefixes(forks []promptPrefixFork) error
 	if d == nil {
 		return fmt.Errorf("nlp/gpu: Metal decoder is closed")
 	}
+	if b.paged != nil && d.qwen35 == nil {
+		return b.sharePagedPrefixes(forks)
+	}
 
 	r, err := d.ops.newRecorder()
 	if err != nil {
@@ -265,6 +276,7 @@ func (b *batchedMetalDecoder) forkPromptPrefixes(forks []promptPrefixFork) error
 		if !ok || !targetOK || source == target || source.decoder != b || target.decoder != b ||
 			b.slots[source.slot] != source || b.slots[target.slot] != target ||
 			source.mtp != nil || target.mtp != nil || fork.length <= target.length || fork.length > source.length ||
+			(b.paged != nil && fork.length%metalKVPageTokens != 0) ||
 			(d.qwen35 != nil && fork.length != source.length) {
 			return fmt.Errorf("nlp/gpu: invalid Metal prompt prefix copy")
 		}
@@ -281,7 +293,7 @@ func (b *batchedMetalDecoder) forkPromptPrefixes(forks []promptPrefixFork) error
 						return err
 					}
 				}
-			} else {
+			} else if b.paged == nil {
 				if err := r.Blit(layer.kC, src, layer.kC, dst, n); err != nil {
 					return err
 				}
@@ -297,6 +309,9 @@ func (b *batchedMetalDecoder) forkPromptPrefixes(forks []promptPrefixFork) error
 			b.dropSlotPrefix(fork.target.(*metalBatchSequence).slot)
 		}
 		return err
+	}
+	if b.paged != nil {
+		return b.sharePagedPrefixes(forks)
 	}
 	for _, fork := range forks {
 		target := fork.target.(*metalBatchSequence)

@@ -33,6 +33,9 @@ func (b *batchedMetalDecoder) enableMTP() error {
 	if b.mtp != nil {
 		return nil
 	}
+	if b.paged != nil {
+		return fmt.Errorf("nlp/gpu: paged Metal KV does not support MTP")
+	}
 	d := b.model
 	if d == nil || d.qwen35 == nil || d.qwen35.loadMTP == nil {
 		return fmt.Errorf("nlp/gpu: MTP requires a Qwen3.5 checkpoint with an MTP head")

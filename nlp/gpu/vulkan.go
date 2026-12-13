@@ -87,7 +87,7 @@ func NewQuantQwen35VulkanFromGGUF(raw *gguf.RawFileHandle, contextLimit int) (*D
 	if memory, ok := dev.(backend.MemoryProber); ok {
 		budget, known = memory.AvailableMemory()
 	}
-	ctx, err := qwen35ContextLimit(raw, model.Config, contextLimit, 1, kvF32, budget, known)
+	ctx, err := qwen35ContextLimit(raw, model.Config, contextLimit, 1, kvF32, budget, known, 0)
 	if err != nil {
 		return nil, err
 	}

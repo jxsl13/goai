@@ -7,7 +7,7 @@ import (
 	"github.com/jxsl13/goai/backend/gpudecode"
 )
 
-func (b *batchedMetalDecoder) supportsLookup() bool { return true }
+func (b *batchedMetalDecoder) supportsLookup() bool { return b.paged == nil }
 
 func (b *batchedMetalDecoder) verifyLookup(seq gpudecode.BatchSequence, window []int) (verified []int, err error) {
 	b.mu.Lock()

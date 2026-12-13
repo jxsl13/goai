@@ -18,7 +18,7 @@ func (e metalEngine) Submit(ctx context.Context, req gpu.BatchRequest) (serve.St
 	return e.scheduler.Submit(ctx, req)
 }
 
-func openEngine(raw *gguf.RawFileHandle, ctx, sequences, checkpointContext int, speculative gpu.SpeculativeMode) (metalEngine, error) {
+func openEngine(raw *gguf.RawFileHandle, ctx, sequences, checkpointContext int, kvPoolBytes int64, speculative gpu.SpeculativeMode) (metalEngine, error) {
 	arch, _ := raw.Metadata["general.architecture"].(string)
 	batched := arch == "llama" || arch == "qwen35" || arch == "qwen35moe"
 	if sequences == 0 {
@@ -34,9 +34,9 @@ func openEngine(raw *gguf.RawFileHandle, ctx, sequences, checkpointContext int, 
 		}
 	}
 	var dec gpudecode.BatchedLlama
-	if sequences > 1 || speculative == gpu.SpeculativeMTP {
+	if sequences > 1 || speculative == gpu.SpeculativeMTP || kvPoolBytes > 0 {
 		var err error
-		dec, err = gpu.NewBatchedMetalFromGGUF(raw, sequences, ctx)
+		dec, err = gpu.NewBatchedMetalFromGGUF(raw, sequences, ctx, gpu.WithMetalKVPoolBytes(kvPoolBytes))
 		if err != nil {
 			return metalEngine{}, err
 		}
