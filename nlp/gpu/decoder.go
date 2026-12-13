@@ -85,7 +85,7 @@ type fastCachedAttentionRecorder interface {
 // a separate dispatch because Metal provides no grid-wide barrier between the append and MHA work.
 type ropeF16KVAppendRecorder interface {
 	RoPEF16KVAppend(q, k, v, inv, kCache, vCache buffer,
-		headsQ, headsK, hd, half, pos, cacheOff int, posDiv float32,
+		headsQ, headsK, hd, half, pos, cacheOff int, posDiv float32, interleaved bool,
 	) error
 }
 
@@ -192,16 +192,19 @@ func (l quantLinear) record(r recorder, x, o buffer, m int) error {
 	return r.QMatMulResident(x, l.w, o, m)
 }
 
-func (l quantLinear) recordAdd(r recorder, x, scratch, dst buffer, m, width int) error {
-	// Small batches can fuse the residual add without a scratch projection.
-	// Each backend selects the supported formats and row counts. At six or
-	// more rows the separate matmul can use faster batched kernels.
+func (l quantLinear) accumulate(r recorder, x, dst buffer, m int) error {
+	// At six or more rows the separate matmul can use faster batched kernels.
 	if m < 6 {
 		if acc, ok := r.(quantAccRecorder); ok {
-			if err := acc.QMatMulResidentAcc(x, l.w, dst, m); err != gpudecode.ErrQuantAccUnsupported {
-				return err
-			}
+			return acc.QMatMulResidentAcc(x, l.w, dst, m)
 		}
+	}
+	return gpudecode.ErrQuantAccUnsupported
+}
+
+func (l quantLinear) recordAdd(r recorder, x, scratch, dst buffer, m, width int) error {
+	if err := l.accumulate(r, x, dst, m); err != gpudecode.ErrQuantAccUnsupported {
+		return err
 	}
 	// Bound the add to the m rows actually written. Without this it runs over the whole
 	// context-sized buffer — 1024x the traffic at ctx=1024, and it dominated decode.
@@ -573,6 +576,27 @@ func (d *Decoder) recordSeparateQKV(r recorder, b block, rows int) error {
 	return e
 }
 
+func (d *Decoder) recordMappedQKVAppend(r recorder, b block, pos int) (bool, error) {
+	if !b.ropeInterleaved || d.kvStorage != kvF16 || d.noRope || d.rotaryDim != d.dk ||
+		b.qBias != nil || b.kBias != nil || b.vBias != nil || b.qN != nil || b.kN != nil {
+		return false, nil
+	}
+	fused, ok := r.(interface {
+		MappedQKVAppend(x buffer, q, k, v qweight, query, inv, kc, vc buffer, dk, pos, cacheOffset int, posDiv float32) (bool, error)
+	})
+	if !ok {
+		return false, nil
+	}
+	q, qok := b.wq.(quantLinear)
+	k, kok := b.wk.(quantLinear)
+	v, vok := b.wv.(quantLinear)
+	if !qok || !kok || !vok {
+		return false, nil
+	}
+	return fused.MappedQKVAppend(d.xn.b, q.w, k.w, v.w, d.q.b, d.dinv.b, b.kC, b.vC,
+		d.dk, pos, pos*d.kvDim, d.posDiv)
+}
+
 func (d *Decoder) recordSeparateRotary(r recorder, b block, rows, pos int) error {
 	if b.ropeInterleaved {
 		rope, ok := r.(interface {
@@ -749,6 +773,40 @@ func (d *Decoder) recordOProj(r recorder, b block, rows int) error {
 		e = firstErr(e, r.AddBias(d.dx.b, b.oBias, d.dx.b, rows, d.d))
 	}
 	return e
+}
+
+// recordDecodeAttentionFFN keeps a fused projection epilogue when available.
+// Otherwise the residual add and the FFN input norm can share one dispatch.
+func (d *Decoder) recordDecodeAttentionFFN(r recorder, experts expertMixRecorder, b block) error {
+	fused, ok := r.(interface {
+		ResidualRMSNorm(residual, update, gain, out buffer, dim int, eps float32) (bool, error)
+	})
+	if !ok || d.lnBias || d.postNorm || d.sandwich || d.parallelRes || d.parallelTwoNorm ||
+		b.oBias != nil || b.moeRouter != nil {
+		return firstErr(d.recordOProj(r, b, 1), recordBarrier(r), d.recordFFNSublayer(r, experts, b, 1))
+	}
+	if q, ok := b.wo.(quantLinear); ok {
+		if err := q.accumulate(r, d.attn.b, d.dx.b, 1); err != gpudecode.ErrQuantAccUnsupported {
+			if err != nil {
+				return err
+			}
+			return firstErr(recordBarrier(r), d.recordFFNSublayer(r, experts, b, 1))
+		}
+	} else {
+		return firstErr(d.recordOProj(r, b, 1), recordBarrier(r), d.recordFFNSublayer(r, experts, b, 1))
+	}
+	if err := firstErr(b.wo.record(r, d.attn.b, d.ao.b, 1), recordBarrier(r)); err != nil {
+		return err
+	}
+	used, err := fused.ResidualRMSNorm(d.dx.b, d.ao.b, b.gFFN, d.xn2.b, d.d, d.eps)
+	if err != nil {
+		return err
+	}
+	if used {
+		return firstErr(recordBarrier(r), d.recordFFN(r, b, d.xn2.b, 1))
+	}
+	return firstErr(d.binElem(r, d.dx.b, d.ao.b, d.dx.b, binaryAdd, 1, d.d),
+		recordBarrier(r), d.recordFFNSublayer(r, experts, b, 1))
 }
 
 // recordDownProj records the FFN down-projection's residual epilogue: dx += act·Wdown, either fused
@@ -3757,6 +3815,10 @@ func (d *Decoder) encodeStep(pos int, logits bool) (recorder, error) {
 		if projection == nil && b.minMixedQKVRows == 1 {
 			projection = b.wqkvPrefill
 		}
+		mappedAppend := false
+		if e == nil && projection == nil {
+			mappedAppend, e = d.recordMappedQKVAppend(r, b, pos)
+		}
 		if e == nil && projection != nil {
 			qBuf = d.qkv.b
 			e = firstErr(
@@ -3776,14 +3838,14 @@ func (d *Decoder) encodeStep(pos int, logits bool) (recorder, error) {
 					d.recordKVPairBlit(r, d.qkv.b, D, d.qkv.b, D+kvDim, b.kC, b.vC, pos*kvDim, kvDim),
 				)
 			}
-		} else if e == nil {
+		} else if e == nil && !mappedAppend {
 			e = d.recordSeparateQKV(r, b, 1)
 			e = firstErr(e, recordBarrier(r))
-			if fr, ok := r.(ropeF16KVAppendRecorder); e == nil && ok && !b.ropeInterleaved && d.kvStorage == kvF16 &&
+			if fr, ok := r.(ropeF16KVAppendRecorder); e == nil && ok && d.kvStorage == kvF16 &&
 				!d.noRope && d.rotaryDim == dk && compactKVHead(dk) {
 				e = fr.RoPEF16KVAppend(
 					d.q.b, d.k.b, d.v_.b, d.dinv.b, b.kC, b.vC,
-					H, KVH, dk, d.half, pos, pos*kvDim, d.posDiv,
+					H, KVH, dk, d.half, pos, pos*kvDim, d.posDiv, b.ropeInterleaved,
 				)
 			} else if e == nil {
 				e = firstErr(
@@ -3803,9 +3865,7 @@ func (d *Decoder) encodeStep(pos int, logits bool) (recorder, error) {
 		}
 		e = firstErr(e, d.recordMHA(r, &features, qBuf, b.kC, b.vC, d.attn.b, 1, pos+1))
 		e = firstErr(e, recordBarrier(r))
-		e = firstErr(e, d.recordOProj(r, b, 1)) // dx += attn·Wo (+ optional o-bias)
-		e = firstErr(e, recordBarrier(r))
-		e = firstErr(e, d.recordFFNSublayer(r, features.experts, b, 1))
+		e = firstErr(e, d.recordDecodeAttentionFFN(r, features.experts, b))
 		e = firstErr(e, recordBarrier(r))
 		if e != nil {
 			r.Free()

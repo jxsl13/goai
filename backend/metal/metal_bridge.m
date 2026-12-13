@@ -600,6 +600,7 @@ static int compact_kv_config(int dk) {
 static NSString* const kRoPEF16KVAppendSource =
     @"#include <metal_stdlib>\n"
      "using namespace metal;\n"
+     "constant bool interleaved [[function_constant(0)]];\n"
      "kernel void rope_f16kv_append(device float* Q [[buffer(0)]],\n"
      "                                device float* K [[buffer(1)]],\n"
      "                                device const float* V [[buffer(2)]],\n"
@@ -614,14 +615,14 @@ static NSString* const kRoPEF16KVAppendSource =
      "  int vPairs=(kvDim+1)/2, total=pairWork+vPairs; if ((int)gid>=total) return;\n"
      "  if ((int)gid<pairWork) {\n"
      "    int h=(int)gid/halfd, i=(int)gid-h*halfd; bool isQ=h<headsQ;\n"
-     "    int localH=isQ?h:(h-headsQ), base=localH*hd+i;\n"
+     "    int localH=isQ?h:(h-headsQ), base=localH*hd+(interleaved?2*i:i), tail=interleaved?1:halfd;\n"
      "    float pos=float(posOffset)/F[0];\n"
      "    float theta=INV[i];\n"
      "    float c=cos(pos*theta), s=sin(pos*theta);\n"
-     "    float x=isQ?Q[base]:K[base], xh=isQ?Q[base+halfd]:K[base+halfd];\n"
-     "    float y=x*c-xh*s, yh=xh*c+x*s;\n"
-     "    if (isQ) { Q[base]=y; Q[base+halfd]=yh; }\n"
-     "    else { K[base]=y; K[base+halfd]=yh; KCache[cacheOff+base]=half(y); KCache[cacheOff+base+halfd]=half(yh); }\n"
+     "    float x=isQ?Q[base]:K[base], xh=isQ?Q[base+tail]:K[base+tail];\n"
+     "    float y=interleaved?fma(-xh,s,x*c):x*c-xh*s, yh=interleaved?fma(x,s,xh*c):xh*c+x*s;\n"
+     "    if (isQ) { Q[base]=y; Q[base+tail]=yh; }\n"
+     "    else { K[base]=y; K[base+tail]=yh; KCache[cacheOff+base]=half(y); KCache[cacheOff+base+tail]=half(yh); }\n"
      "    return;\n"
      "  }\n"
      "  int col=((int)gid-pairWork)*2, dst=cacheOff+col;\n"
@@ -660,7 +661,7 @@ static NSString* const kRoPEF16KVAppendSource =
      "  (void)stride;\n"
      "}\n";
 
-static id<MTLComputePipelineState> gRoPEF16KVAppend = nil;
+static id<MTLComputePipelineState> gRoPEF16KVAppend[2];
 static id<MTLComputePipelineState> gRoPEPairF16KVAppend = nil;
 static int gRoPEF16KVAppendEnabled = 1;
 
@@ -671,32 +672,41 @@ int mtl_rope_f16kv_append_set(int on) {
 }
 
 static int ensure_rope_f16kv_append(void) {
-    if (gRoPEF16KVAppend != nil && gRoPEPairF16KVAppend != nil) return 0;
-    NSError* err = nil;
-    id<MTLLibrary> lib = [gDevice newLibraryWithSource:kRoPEF16KVAppendSource options:nil error:&err];
-    if (lib == nil) return -6;
-    id<MTLFunction> fn = [lib newFunctionWithName:@"rope_f16kv_append"];
-    id<MTLFunction> pair = [lib newFunctionWithName:@"rope_pair_f16kv_append"];
-    if (fn == nil || pair == nil) return -6;
-    gRoPEF16KVAppend = [gDevice newComputePipelineStateWithFunction:fn error:&err];
-    gRoPEPairF16KVAppend = [gDevice newComputePipelineStateWithFunction:pair error:&err];
-    return (gRoPEF16KVAppend != nil && gRoPEPairF16KVAppend != nil) ? 0 : -6;
+    static dispatch_once_t init;
+    dispatch_once(&init, ^{
+        id<MTLLibrary> lib = [gDevice newLibraryWithSource:kRoPEF16KVAppendSource options:nil error:NULL];
+        if (!lib) return;
+        for (int layout = 0; layout < 2; ++layout) {
+            bool interleaved = layout != 0;
+            MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
+            [values setConstantValue:&interleaved type:MTLDataTypeBool atIndex:0];
+            id<MTLFunction> fn = [lib newFunctionWithName:@"rope_f16kv_append" constantValues:values error:NULL];
+            if (fn) gRoPEF16KVAppend[layout] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+        }
+        id<MTLFunction> pair = [lib newFunctionWithName:@"rope_pair_f16kv_append"];
+        if (pair) gRoPEPairF16KVAppend = [gDevice newComputePipelineStateWithFunction:pair error:NULL];
+    });
+    return gRoPEF16KVAppend[0] && gRoPEF16KVAppend[1] && gRoPEPairF16KVAppend ? 0 : -6;
 }
 
 int mtl_recorder_rope_f16kv_append(void* rec,
                                    void* qh, void* kh, void* vh, void* invh,
                                    void* kCacheH, void* vCacheH,
                                    int headsQ, int headsK, int hd, int half,
-                                   int pos, int cacheOff, float posDiv, int barrierBefore) {
+                                   int pos, int cacheOff, float posDiv, int interleaved, int barrierBefore) {
     if (rec == NULL || qh == NULL || kh == NULL || vh == NULL || invh == NULL ||
         kCacheH == NULL || vCacheH == NULL || headsQ < 1 || headsK < 1 || compact_kv_config(hd) < 0 ||
         half != hd/2 || pos < 0 || cacheOff < 0 || posDiv == 0.0f) return -2;
     if (barrierBefore) recorder_memory_barrier(rec);
     int qDim = headsQ*hd, kvDim = headsK*hd;
     if (!gRoPEF16KVAppendEnabled) {
-        int rc = mtl_recorder_rope(rec, qh, invh, qh, 1, qDim, headsQ, hd, half, pos, posDiv, 0, 0);
-        if (rc != 0) return rc;
-        rc = mtl_recorder_rope(rec, kh, invh, kh, 1, kvDim, headsK, hd, half, pos, posDiv, 0, 0);
+        int rc = 0;
+        if (interleaved) {
+            rc = mtl_recorder_rope_interleaved_qk(rec, qh, kh, invh, 1, headsQ, headsK, hd, pos, posDiv, 0);
+        } else {
+            rc = mtl_recorder_rope(rec, qh, invh, qh, 1, qDim, headsQ, hd, half, pos, posDiv, 0, 0);
+            if (rc == 0) rc = mtl_recorder_rope(rec, kh, invh, kh, 1, kvDim, headsK, hd, half, pos, posDiv, 0, 0);
+        }
         if (rc != 0) return rc;
         recorder_memory_barrier(rec);
         return mtl_recorder_f32_to_f16_kv_2d(
@@ -705,10 +715,11 @@ int mtl_recorder_rope_f16kv_append(void* rec,
     }
     if (ensure_rope_f16kv_append() != 0) return -6;
     int P[6] = {headsQ, headsK, hd, half, pos, cacheOff};
+    id<MTLComputePipelineState> pipe = gRoPEF16KVAppend[interleaved != 0];
     float F[1] = {posDiv};
     NSUInteger total = (NSUInteger)(headsQ+headsK)*half + ((NSUInteger)kvDim+1)/2;
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"rope.f16kv.append");
-    [enc setComputePipelineState:gRoPEF16KVAppend];
+    [enc setComputePipelineState:pipe];
     [enc setBuffer:(__bridge id<MTLBuffer>)qh offset:0 atIndex:0];
     [enc setBuffer:(__bridge id<MTLBuffer>)kh offset:0 atIndex:1];
     [enc setBuffer:(__bridge id<MTLBuffer>)vh offset:0 atIndex:2];
@@ -717,7 +728,7 @@ int mtl_recorder_rope_f16kv_append(void* rec,
     [enc setBuffer:(__bridge id<MTLBuffer>)vCacheH offset:0 atIndex:5];
     [enc setBytes:P length:sizeof(P) atIndex:6];
     [enc setBytes:F length:sizeof(F) atIndex:7];
-    NSUInteger tg = gRoPEF16KVAppend.maxTotalThreadsPerThreadgroup;
+    NSUInteger tg = MIN((NSUInteger)128, pipe.maxTotalThreadsPerThreadgroup);
     if (total < tg) tg = total;
     [enc dispatchThreads:MTLSizeMake(total,1,1) threadsPerThreadgroup:MTLSizeMake(tg,1,1)];
     recorder_end_compute_encoder(rec, enc);
@@ -5146,11 +5157,82 @@ int mtl_recorder_gated_delta(void *rec, const char *source, size_t sourceLen,
     return 0;
 }
 
+static NSString* const kDecodeRMSNormSource =
+    @"#include <metal_stdlib>\n"
+     "using namespace metal;\n"
+     "constant ushort width [[function_constant(0)]];\n"
+     "constant bool addResidual [[function_constant(1)]];\n"
+     "kernel void decode_rmsnorm(device float4 *x [[buffer(0)]], device const float4 *gamma [[buffer(1)]],\n"
+     "    device float4 *out [[buffer(2)]], constant float &eps [[buffer(3)]],\n"
+     "    device const float4 *update [[buffer(4),function_constant(addResidual)]],\n"
+     "    ushort tid [[thread_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]],\n"
+     "    ushort sg [[simdgroup_index_in_threadgroup]]) {\n"
+     "  constexpr ushort threads=256;\n"
+     "  ushort items=width/(threads*4);\n"
+     "  float4 data[4], sum=0.f;\n"
+     "  for (ushort i=0;i<items;++i) {\n"
+     "    ushort j=i*threads+tid;\n"
+     "    float4 v=x[j];\n"
+     "    if(addResidual) { v+=update[j]; x[j]=v; }\n"
+     "    data[i]=v;sum=fma(v,v,sum);\n"
+     "  }\n"
+     "  float total=simd_sum(dot(sum,float4(1.f)));\n"
+     "  if(threads>32) {\n"
+     "    threadgroup float partials[threads/32];\n"
+     "    if(lane==0) partials[sg]=total;\n"
+     "    threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+     "    total=0.f;\n"
+     "    for(ushort i=0;i<threads/32;++i) total+=partials[i];\n"
+     "  }\n"
+     "  float norm=rsqrt(total/float(width)+eps);\n"
+     "  for (ushort i=0;i<items;++i) { ushort j=i*threads+tid;out[j]=data[i]*norm*gamma[j]; }\n"
+     "}\n";
+
+static bool encode_decode_rmsnorm(void *rec, void *x, void *g, void *out, void *update, int dim, float eps, int barrierBefore) {
+    if (dim < 2048 || dim > 4096 || dim % 1024) return false;
+    bool add = update != NULL;
+    unsigned config = dim / 1024 - 2;
+    static dispatch_once_t libInit, init[3][2];
+    static id<MTLLibrary> lib;
+    static id<MTLComputePipelineState> pipelines[3][2];
+    dispatch_once(&libInit, ^{
+        if (![gDevice.name hasPrefix:@"Apple M2"]) return;
+        lib = [gDevice newLibraryWithSource:kDecodeRMSNormSource options:nil error:NULL];
+    });
+    dispatch_once(&init[config][add], ^{
+        uint16_t width = dim;
+        MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
+        [values setConstantValue:&width type:MTLDataTypeUShort atIndex:0];
+        [values setConstantValue:&add type:MTLDataTypeBool atIndex:1];
+        id<MTLFunction> fn = [lib newFunctionWithName:@"decode_rmsnorm" constantValues:values error:NULL];
+        if (fn) pipelines[config][add] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    });
+    id<MTLComputePipelineState> pipe = pipelines[config][add];
+    if (pipe.threadExecutionWidth != 32 || pipe.maxTotalThreadsPerThreadgroup < 256) return false;
+    if (barrierBefore) recorder_memory_barrier(rec);
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, add ? @"rmsnorm.residual" : @"rmsnorm.decode");
+    [enc setComputePipelineState:pipe];
+    [enc setBuffer:(__bridge id<MTLBuffer>)x offset:0 atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)g offset:0 atIndex:1];
+    [enc setBuffer:(__bridge id<MTLBuffer>)out offset:0 atIndex:2];
+    [enc setBytes:&eps length:sizeof(eps) atIndex:3];
+    if (add) [enc setBuffer:(__bridge id<MTLBuffer>)update offset:0 atIndex:4];
+    [enc dispatchThreadgroups:MTLSizeMake(1,1,1) threadsPerThreadgroup:MTLSizeMake(256,1,1)];
+    recorder_end_compute_encoder(rec, enc);
+    return true;
+}
+
+int mtl_recorder_residual_rmsnorm(void *rec, void *residual, void *update, void *gain, void *out,
+                                   int dim, float eps, int barrierBefore) {
+    return encode_decode_rmsnorm(rec, residual, gain, out, update, dim, eps, barrierBefore) ? 0 : 1;
+}
+
 // mtl_recorder_rmsnorm encodes O = rmsnorm(X)·gamma over device buffers xh (rows×dim),
 // gh (dim gamma weights), oh (rows×dim) into the recorder's command buffer. Cooperative
 // kernel: one 256-thread threadgroup per row (§T345). No commit.
 int mtl_recorder_rmsnorm(void* rec, void* xh, void* gh, void* oh, int rows, int dim, float eps, int barrierBefore) {
     if (rec == NULL || xh == NULL || gh == NULL || oh == NULL) return -2;
+    if (rows == 1 && encode_decode_rmsnorm(rec, xh, gh, oh, NULL, dim, eps, barrierBefore)) return 0;
     if (ensure_rmsnorm() != 0) return -6;
     if (barrierBefore) recorder_memory_barrier(rec);
     id<MTLBuffer> xb = (__bridge id<MTLBuffer>)xh;
@@ -8536,27 +8618,56 @@ static NSString* const kMixedQKVDecodeSource =
      "  if(lane==0) { out[col]=sum.x; out[col+1]=sum.y; }\n"
      "}\n";
 
-static id<MTLComputePipelineState> mixed_qkv_decode_pipeline(void) {
-    static dispatch_once_t init;
-    static id<MTLComputePipelineState> pipe;
-    dispatch_once(&init, ^{
+static NSString *const kMappedQKVAppendSource =
+    @"\nkernel void mapped_qkv_append(device const float *x [[buffer(0)]],\n"
+     "    device const uchar *w0 [[buffer(1)]], device const uchar *w1 [[buffer(2)]],\n"
+     "    device const uchar *w2 [[buffer(3)]], device float *query [[buffer(4)]],\n"
+     "    device const float *inv [[buffer(5)]], device half *keys [[buffer(6)]],\n"
+     "    device half *values [[buffer(7)]], constant uint *p [[buffer(8)]],\n"
+     "    constant float &posDiv [[buffer(9)]], uint group [[threadgroup_position_in_grid]],\n"
+     "    ushort lane [[thread_index_in_simdgroup]], ushort simd [[simdgroup_index_in_threadgroup]]) {\n"
+     "  uint col=4*group+2*simd, start=0, end=p[1], kind=0;\n"
+     "  device const uchar *w=w0;\n"
+     "  if(col>=p[2]) { start=p[2]; end=p[3]; kind=2; w=w2; }\n"
+     "  else if(col>=p[1]) { start=p[1]; end=p[2]; kind=1; w=w1; }\n"
+     "  uint local=col-start, n=end-start;\n"
+     "  float2 sum=(p[4]&(1u<<kind)) ? q6k_dot_rows<0>(x,w,p[0],n,local,lane) : q4k_dot_rows(x,w,p[0],n,local,lane);\n"
+     "  if(lane!=0) return;\n"
+     "  if(kind==2) { *((device half2 *)(values+p[7]+local))=half2(sum); return; }\n"
+     "  float angle=(float(p[6])/posDiv)*inv[(local%p[5])/2];\n"
+     "  float c=cos(angle), s=sin(angle);\n"
+     "  float2 rotated(fma(-sum.y,s,sum.x*c),fma(sum.x,s,sum.y*c));\n"
+     "  if(kind==0) *((device float2 *)(query+local))=rotated;\n"
+     "  else *((device half2 *)(keys+p[7]+local))=half2(rotated);\n"
+     "}\n";
+
+static id<MTLComputePipelineState> mixed_qkv_decode_pipeline(bool append) {
+    static dispatch_once_t libInit, init[2];
+    static id<MTLLibrary> lib;
+    static id<MTLComputePipelineState> pipes[2];
+    dispatch_once(&libInit, ^{
         if (![gDevice.name hasPrefix:@"Apple M2"]) return;
-        NSString *source = [NSString stringWithFormat:@"%@\n%@%@", kQMatMulQ4KSource, kQMatMulQ6KSource, kMixedQKVDecodeSource];
-        id<MTLLibrary> lib = [gDevice newLibraryWithSource:source options:nil error:NULL];
-        id<MTLFunction> fn = [lib newFunctionWithName:@"mixed_qkv_decode"];
-        if (fn) pipe = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+        NSString *source = [NSString stringWithFormat:@"%@\n%@%@%@", kQMatMulQ4KSource,
+                            kQMatMulQ6KSource, kMixedQKVDecodeSource, kMappedQKVAppendSource];
+        lib = [gDevice newLibraryWithSource:source options:nil error:NULL];
     });
+    dispatch_once(&init[append], ^{
+        NSString *name = append ? @"mapped_qkv_append" : @"mixed_qkv_decode";
+        id<MTLFunction> fn = [lib newFunctionWithName:name];
+        if (fn) pipes[append] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    });
+    id<MTLComputePipelineState> pipe = pipes[append];
     return pipe.threadExecutionWidth == 32 && pipe.maxTotalThreadsPerThreadgroup >= 64 ? pipe : nil;
 }
 
 int mtl_prepare_mixed_qkv_decode(void) {
-    return mixed_qkv_decode_pipeline() != nil;
+    return mixed_qkv_decode_pipeline(false) != nil;
 }
 
 static bool encode_mixed_qkv_decode(void *rec, id<MTLBuffer> x, id<MTLBuffer> w0, id<MTLBuffer> w1, id<MTLBuffer> w2,
                                     id<MTLBuffer> out, int k, int n0, int n1, int n2, int qt0, int qt1, int qt2) {
     if (n0 % 4 || n1 % 4 || n2 % 4) return false;
-    id<MTLComputePipelineState> pipe = mixed_qkv_decode_pipeline();
+    id<MTLComputePipelineState> pipe = mixed_qkv_decode_pipeline(false);
     if (!pipe) return false;
     uint32_t mask = (qt0 == 14) | ((qt1 == 14) << 1) | ((qt2 == 14) << 2);
     uint32_t shape[] = {k, n0, n0+n1, n0+n1+n2, mask};
@@ -8571,6 +8682,33 @@ static bool encode_mixed_qkv_decode(void *rec, id<MTLBuffer> x, id<MTLBuffer> w0
     [enc dispatchThreadgroups:MTLSizeMake(shape[3]/4, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
     recorder_end_compute_encoder(rec, enc);
     return true;
+}
+
+int mtl_recorder_mapped_qkv_append(void *rec, void *x,
+    void *wq, size_t offQ, void *wk, size_t offK, void *wv, size_t offV,
+    void *query, void *inv, void *keys, void *values, int k, int qw, int kvw, int dk,
+    int qt, int kt, int vt, int pos, int cacheOff, float posDiv, int barrierBefore) {
+    if (!gRoPEF16KVAppendEnabled || k % 256 || qw % 4 || kvw % 4 || (cacheOff & 1)) return 1;
+    id<MTLComputePipelineState> pipe = mixed_qkv_decode_pipeline(true);
+    if (!pipe) return 1;
+    if (barrierBefore) recorder_memory_barrier(rec);
+    uint32_t mask = (qt == 14) | ((kt == 14) << 1) | ((vt == 14) << 2);
+    uint32_t shape[] = {k, qw, qw+kvw, qw+2*kvw, mask, dk, pos, cacheOff};
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"qmatmul.decode.qkv_append");
+    [enc setComputePipelineState:pipe];
+    [enc setBuffer:(__bridge id<MTLBuffer>)x offset:0 atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)wq offset:offQ atIndex:1];
+    [enc setBuffer:(__bridge id<MTLBuffer>)wk offset:offK atIndex:2];
+    [enc setBuffer:(__bridge id<MTLBuffer>)wv offset:offV atIndex:3];
+    [enc setBuffer:(__bridge id<MTLBuffer>)query offset:0 atIndex:4];
+    [enc setBuffer:(__bridge id<MTLBuffer>)inv offset:0 atIndex:5];
+    [enc setBuffer:(__bridge id<MTLBuffer>)keys offset:0 atIndex:6];
+    [enc setBuffer:(__bridge id<MTLBuffer>)values offset:0 atIndex:7];
+    [enc setBytes:shape length:sizeof(shape) atIndex:8];
+    [enc setBytes:&posDiv length:sizeof(posDiv) atIndex:9];
+    [enc dispatchThreadgroups:MTLSizeMake(shape[3]/4, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+    return 0;
 }
 
 static id<MTLComputePipelineState> gQMatMulQ6K = nil;

@@ -4981,7 +4981,7 @@ func SetRoPEF16KVAppend(on bool) bool {
 // binary16 caches. It supports full-RoPE heads with 64, 96, 128, or 256 features.
 func (r *Recorder) RoPEF16KVAppend(
 	q, k, v, inv, kCache, vCache *DeviceBuffer,
-	headsQ, headsK, hd, half, pos, cacheOff int, posDiv float32,
+	headsQ, headsK, hd, half, pos, cacheOff int, posDiv float32, interleaved bool,
 ) error {
 	if q.bytes != 4 || k.bytes != 4 || v.bytes != 4 || inv.bytes != 4 ||
 		kCache.bytes != 2 || vCache.bytes != 2 {
@@ -4997,7 +4997,7 @@ func (r *Recorder) RoPEF16KVAppend(
 	}
 	rc := C.mtl_recorder_rope_f16kv_append(
 		r.handle, q.handle, k.handle, v.handle, inv.handle, kCache.handle, vCache.handle,
-		C.int(headsQ), C.int(headsK), C.int(hd), C.int(half), C.int(pos), C.int(cacheOff), C.float(posDiv), r.takeBarrier(),
+		C.int(headsQ), C.int(headsK), C.int(hd), C.int(half), C.int(pos), C.int(cacheOff), C.float(posDiv), boolToCInt(interleaved), r.takeBarrier(),
 	)
 	if rc != 0 {
 		return fmt.Errorf("metal: Recorder RoPE/f16-KV append failed (%d)", int(rc))
@@ -5132,6 +5132,34 @@ func (r *Recorder) RMSNorm(x, g, o *DeviceBuffer, rows, dim int, eps float32) er
 		return fmt.Errorf("metal: Recorder rmsnorm failed (%d)", int(rc))
 	}
 	return nil
+}
+
+// ResidualRMSNorm adds update into residual and normalizes it into out.
+// It returns false for shapes without a fused Metal kernel.
+func (r *Recorder) ResidualRMSNorm(residual, update, gain, out *DeviceBuffer, dim int, eps float32) (bool, error) {
+	if r == nil || r.handle == nil || dim < 1 || dim > math.MaxInt32 {
+		return false, errors.New("metal: invalid residual RMSNorm shape")
+	}
+	for _, b := range [...]*DeviceBuffer{residual, update, gain, out} {
+		if b == nil || b.handle == nil || b.bytes != 4 || b.n < dim {
+			return false, errors.New("metal: residual RMSNorm requires live float32 row buffers")
+		}
+	}
+	if residual.handle == out.handle || residual.handle == update.handle || residual.handle == gain.handle ||
+		out.handle == gain.handle || out.handle == update.handle {
+		return false, errors.New("metal: residual RMSNorm buffers overlap")
+	}
+	barrier := r.takeBarrier()
+	rc := C.mtl_recorder_residual_rmsnorm(r.handle, residual.handle, update.handle, gain.handle, out.handle,
+		C.int(dim), C.float(eps), barrier)
+	if rc == 1 {
+		r.pendingBarrier = barrier != 0
+		return false, nil
+	}
+	if rc != 0 {
+		return false, fmt.Errorf("metal: residual RMSNorm failed (%d)", int(rc))
+	}
+	return true, nil
 }
 
 // QKHeadNorm normalizes query and key heads in place before rotary embedding.
