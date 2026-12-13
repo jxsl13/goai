@@ -22,6 +22,7 @@ type monitoredGuideDecoder struct {
 	gpudecode.BatchedLlama
 	downloads    atomic.Int32
 	rowDownloads atomic.Int32
+	gathered     atomic.Int32
 	masks        atomic.Int32
 	scored       atomic.Int32
 }
@@ -34,6 +35,11 @@ type monitoredGuideLogits struct {
 func (l monitoredGuideLogits) DownloadF32(dst []float32) error {
 	l.dec.downloads.Add(1)
 	return l.metalBatchLogits.DownloadF32(dst)
+}
+
+func (l monitoredGuideLogits) gatherLogits(positions []uint32, dst []float32) error {
+	l.dec.gathered.Add(int32(len(positions)))
+	return l.metalBatchLogits.gatherLogits(positions, dst)
 }
 
 func (l monitoredGuideLogits) downloadLogitsRow(row int, dst []float32) error {
@@ -188,6 +194,7 @@ type testedSamplingPolicy int
 const (
 	testTopP testedSamplingPolicy = iota
 	testCombinedFilters
+	testAdjusted
 	testUnsupportedPenalty
 )
 
@@ -197,6 +204,10 @@ func TestMetalSchedulerMixedTopPStaysResident(t *testing.T) {
 
 func TestMetalSchedulerMixedFiltersStayResident(t *testing.T) {
 	testMetalSchedulerMixedSampling(t, testCombinedFilters)
+}
+
+func TestMetalSchedulerMixedPenaltiesAndBiasUseSparseAdjustments(t *testing.T) {
+	testMetalSchedulerMixedSampling(t, testAdjusted)
 }
 
 func TestMetalSchedulerMixedPenaltyDownloadsOnlyUnsupportedRows(t *testing.T) {
@@ -246,8 +257,11 @@ func testMetalSchedulerMixedSampling(t *testing.T, policy testedSamplingPolicy) 
 		switch policy {
 		case testCombinedFilters:
 			return nlp.NewSampler(uint64(i), nlp.WithTemperature(0.8), nlp.WithTopK(12), nlp.WithTopP(0.9), nlp.WithMinP(0.13))
+		case testAdjusted:
+			return nlp.NewSampler(uint64(i), nlp.WithTemperature(0.8), nlp.WithTopP(0.9),
+				nlp.WithRepeatPenalty(1.12), nlp.WithFrequencyPenalty(0.17), nlp.WithPresencePenalty(0.13), nlp.WithPenaltyWindow(3))
 		case testUnsupportedPenalty:
-			return nlp.NewSampler(uint64(i), nlp.WithTemperature(0.8), nlp.WithTopP(0.9), nlp.WithFrequencyPenalty(0.2))
+			return nlp.NewSampler(uint64(i), nlp.WithTemperature(0.8), nlp.WithTopP(0.9), nlp.WithDRY(0.8))
 		default:
 			return nlp.NewSampler(uint64(i), nlp.WithTemperature(0.8), nlp.WithTopP(0.9))
 		}
@@ -267,6 +281,9 @@ func testMetalSchedulerMixedSampling(t *testing.T, policy testedSamplingPolicy) 
 			req.Sampler = nlp.Greedy()
 		case 2:
 			req.Sampler = newSampler(i)
+		}
+		if policy == testAdjusted {
+			req.LogitBias = map[int]float32{23: 0.3, 92: -0.07}
 		}
 		stream, err := scheduler.Submit(ctx, req)
 		if err != nil {
@@ -306,6 +323,9 @@ func testMetalSchedulerMixedSampling(t *testing.T, policy testedSamplingPolicy) 
 					for j, v := range row {
 						logits[j] = float64(v)
 					}
+					for id, bias := range req.LogitBias {
+						logits[id] += float64(bias)
+					}
 					wantToken = ref.SampleWithHistory(logits, append([]int{1}, out...))
 				}
 				if token.ID != wantToken {
@@ -341,8 +361,24 @@ func testMetalSchedulerMixedSampling(t *testing.T, policy testedSamplingPolicy) 
 		t.Fatalf("batch reached %d slots, want %d", probe.peak, slots)
 	}
 	full, partial := probe.downloads.Load(), probe.rowDownloads.Load()
-	if full != 0 || policy != testUnsupportedPenalty && partial != 0 || policy == testUnsupportedPenalty && (partial < slots/3 || partial > 4*(slots/3)) {
-		t.Fatalf("sampling policy %d downloaded %d full logits batches and %d rows", policy, full, partial)
+	if full != 0 {
+		t.Fatalf("sampling policy %d downloaded %d full logits batches", policy, full)
+	}
+	switch policy {
+	case testUnsupportedPenalty:
+		if partial < slots/3 || partial > 4*(slots/3) {
+			t.Fatalf("unsupported sampler downloaded %d rows, expected only unsupported rows", partial)
+		}
+	case testAdjusted:
+		// Near a rounding-sensitive cutoff only its own row needs the
+		// reference. The other adjusted rows must retain sparse gathers.
+		if probe.gathered.Load() == 0 || partial > slots/8 {
+			t.Fatalf("adjusted sampler gathered %d scores and downloaded %d rows", probe.gathered.Load(), partial)
+		}
+	default:
+		if partial != 0 {
+			t.Fatalf("sampling policy %d downloaded %d rows", policy, partial)
+		}
 	}
 }
 

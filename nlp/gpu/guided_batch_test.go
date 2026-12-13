@@ -25,28 +25,38 @@ func (d *ambiguousNucleus) downloadLogitsRow(_ int, dst []float32) error {
 	return nil
 }
 
+func (d *ambiguousNucleus) gatherLogits(positions []uint32, dst []float32) error {
+	for i, pos := range positions {
+		dst[i] = d.logits[pos]
+	}
+	return nil
+}
+
 func TestNucleusFallbackKeepsSeededVariate(t *testing.T) {
 	const seed = 538
 	values := []float32{2, 1, 0, -1, 1.8}
 	probe := &ambiguousNucleus{logits: values}
-	options := []nlp.SamplerOption{nlp.WithTemperature(0.8), nlp.WithTopP(0.9)}
+	options := []nlp.SamplerOption{nlp.WithTemperature(0.8), nlp.WithTopP(0.9), nlp.WithFrequencyPenalty(0.2)}
 	step := batchIteration{
 		maskedIDs:      make([]int32, 1),
 		masks:          make([][]uint32, 1),
 		scoreCounts:    []int32{-1},
 		sampleDraws:    []gpudecode.MaskedSampleDraw{{Row: 0, Temperature: 0.8, TopP: 0.9}},
 		sampleSamplers: []*nlp.Sampler{nlp.NewSampler(seed, options...)},
+		samplingRows:   make([]batchSamplingRow, 1),
 	}
+	step.samplingRows[0] = batchSamplingRow{history: []int{2, 2, 1}, bias: map[int]float32{1: 0.5}}
 	ref := nlp.NewSampler(seed, options...)
 	logits := make([]float64, len(values))
 	for i, value := range values {
 		logits[i] = float64(value)
 	}
+	logits[1] += 0.5
 	for i := range 32 {
 		if err := step.drawMaskedRows(probe, len(values)); err != nil {
 			t.Fatal(err)
 		}
-		if token, want := int(step.maskedIDs[0]), ref.Sample(logits); token != want {
+		if token, want := int(step.maskedIDs[0]), ref.SampleWithHistory(logits, step.samplingRows[0].history); token != want {
 			t.Fatalf("draw %d chose %d, want seeded reference %d", i, token, want)
 		}
 	}

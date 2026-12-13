@@ -6,6 +6,8 @@ import (
 	"math"
 	"slices"
 	"testing"
+
+	"github.com/jxsl13/goai/backend/gpudecode"
 )
 
 func TestMaskedLogprobsRows(t *testing.T) {
@@ -63,5 +65,42 @@ func TestMaskedArgmaxRows(t *testing.T) {
 	}
 	if !slices.Equal(got, []int32{34, 72, -1}) {
 		t.Fatalf("masked argmax %v", got)
+	}
+}
+
+func TestMaskedSamplingDistinguishesRoundedAndUnchangedTies(t *testing.T) {
+	if !Available() {
+		t.Skip("requires Metal")
+	}
+	values := []float32{1, 1, 0, 1, 1, 0}
+	buf, err := NewDeviceBufferF32(values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer buf.Release()
+	gather := make([]float32, 3)
+	if err := buf.GatherF32Into([]uint32{4, 2, 0}, gather); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(gather, []float32{1, 0, 1}) {
+		t.Fatalf("gathered %v, want [1 0 1]", gather)
+	}
+	draws := []gpudecode.MaskedSampleDraw{
+		{Row: 0, Patches: []gpudecode.LogitPatch{{ID: 1, Score: 1 + 1e-9}}},
+		{Row: 1, Patches: []gpudecode.LogitPatch{{ID: 2, Score: 0.25 + 1e-9}}},
+	}
+	results := make([]gpudecode.MaskedSampleResult, len(draws))
+	if err := buf.SampleMaskedRowsInto(3, []uint32{7, 7}, draws, results); err != nil {
+		t.Fatal(err)
+	}
+	if results[0].Token != -1 || results[1].Token != 0 {
+		t.Fatalf("draw results %v, want a fallback for the rounded tie and token 0 for the exact tie", results)
+	}
+	raw := make([]float32, len(values))
+	if err := buf.DownloadF32(raw); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(raw, values) {
+		t.Fatalf("patching changed raw logits: %v", raw)
 	}
 }

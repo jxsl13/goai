@@ -4,7 +4,7 @@ package gpudecode
 type MaskedSampleDraw struct {
 	// Row is the zero-based index in the logits batch.
 	Row int
-	// Temperature is the positive softmax temperature.
+	// Temperature is the softmax temperature. Zero selects greedy decoding.
 	Temperature float64
 	// TopP is the minimum normalized mass retained by nucleus sampling.
 	// Zero or one leaves the distribution unchanged.
@@ -17,6 +17,16 @@ type MaskedSampleDraw struct {
 	MinP float64
 	// Uniform is the sampler's variate in [0, 1).
 	Uniform float64
+	// Patches replaces selected logits for this draw, sorted by unique ID.
+	Patches []LogitPatch
+}
+
+// LogitPatch is one adjusted score used during sampling.
+type LogitPatch struct {
+	// ID is the vocabulary index in the draw's row.
+	ID int
+	// Score is the replacement logit before temperature scaling.
+	Score float64
 }
 
 // MaskedSampleResult carries a certified token and its original logit. Token is -1

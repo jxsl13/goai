@@ -502,7 +502,8 @@ int mtl_devbuf_masked_logprobs(void* handle, const uint32_t* masks, const int32_
 typedef struct {
     float inv_temperature, top_p, uniform;
     uint32_t row, top_k;
-    float min_p;
+    float min_p, radius;
+    uint32_t adjusted;
 } mtl_sample_draw;
 
 typedef struct {
@@ -511,11 +512,16 @@ typedef struct {
     uint32_t padding;
     uint64_t weight_total, cutoff_before, cutoff_through, draw_before, draw_through, kept;
     float min_p_discarded, min_p_kept;
+    float k_boundary, p_boundary;
+    uint32_t near_k, near_p;
 } mtl_sample_result;
 
 int mtl_devbuf_sample_masked_rows(void *handle, const char *source, size_t source_length,
                               const uint32_t *masks, int width, int rows,
-                              const mtl_sample_draw *params, int draws, mtl_sample_result *output);
+                              const mtl_sample_draw *params, int draws, mtl_sample_result *output,
+                                 const uint32_t *positions, const float *patches, int patch_count);
+int mtl_devbuf_gather_f32(void *handle, const char *source, size_t source_length,
+                          const uint32_t *positions, int count, float *scores);
 int mtl_devbuf_download_range(void *handle, void *dst, size_t offset, size_t length);
 // Select the k highest values from the first n resident f32 elements. Results are ordered by
 // descending value and ascending index for ties. The coherent-UMA scan materializes only k pairs.

@@ -37,6 +37,10 @@ func (b *DeviceBuffer) SampleMaskedRowsInto(width int, masks []uint32, draws []g
 	}
 	params := make([]C.mtl_sample_draw, 0, len(draws))
 	index := make([]int, 0, len(draws))
+	rounding := make([]float64, 0, len(draws))
+	var offsets []uint32
+	var patches []float32
+	adjustedRows := 0
 	for i, draw := range draws {
 		out[i] = gpudecode.MaskedSampleResult{Token: -1}
 		inv := 1 / draw.Temperature
@@ -45,15 +49,50 @@ func (b *DeviceBuffer) SampleMaskedRowsInto(width int, masks []uint32, draws []g
 			return fmt.Errorf("metal: invalid sampling draw at index %d", i)
 		}
 		// Q40 weights fit in uint64 only below 2^24 vocabulary entries.
-		if width >= 1<<24 || !(inv >= 0x1p-126 && inv <= math.MaxFloat32) {
+		if draw.Temperature <= 0 {
+			inv = 0
+		}
+		if width >= 1<<24 || inv != 0 && !(inv >= 0x1p-126 && inv <= math.MaxFloat32) {
 			continue
+		}
+		var errBound float64
+		patchStart := len(patches)
+		last := -1
+		for _, patch := range draw.Patches {
+			if patch.ID <= last || patch.ID >= width {
+				return fmt.Errorf("metal: invalid sampling patch ID %d at draw %d", patch.ID, i)
+			}
+			last = patch.ID
+			if math.IsNaN(patch.Score) || math.IsInf(patch.Score, 0) || math.Abs(patch.Score) > 0x1p120 {
+				errBound = math.Inf(1)
+				break
+			}
+			rounded := float32(patch.Score)
+			errBound = max(errBound, math.Abs(float64(rounded)-patch.Score))
+			offsets = append(offsets, uint32(adjustedRows*width+patch.ID))
+			patches = append(patches, rounded)
+		}
+		if math.IsInf(errBound, 1) || errBound*inv > 0.01 {
+			offsets, patches = offsets[:patchStart], patches[:patchStart]
+			continue
+		}
+		var adjusted C.uint32_t
+		var radius float32
+		if len(draw.Patches) > 0 {
+			adjustedRows++
+			adjusted = C.uint32_t(adjustedRows)
+			if errBound > 0 {
+				radius = math.Nextafter32(float32(2*errBound), float32(math.Inf(1)))
+			}
 		}
 		params = append(params, C.mtl_sample_draw{
 			inv_temperature: C.float(inv), top_p: C.float(draw.TopP),
 			uniform: C.float(draw.Uniform), row: C.uint32_t(draw.Row),
 			top_k: C.uint32_t(min(draw.TopK, width)), min_p: C.float(draw.MinP),
+			radius: C.float(radius), adjusted: adjusted,
 		})
 		index = append(index, i)
+		rounding = append(rounding, math.Expm1(2*errBound*inv))
 	}
 	if len(params) == 0 {
 		return nil
@@ -61,7 +100,9 @@ func (b *DeviceBuffer) SampleMaskedRowsInto(width int, masks []uint32, draws []g
 	results := make([]C.mtl_sample_result, len(params))
 	rc := C.mtl_devbuf_sample_masked_rows(b.handle, (*C.char)(unsafe.Pointer(unsafe.StringData(maskedSampleSource))),
 		C.size_t(len(maskedSampleSource)), (*C.uint32_t)(&masks[0]), C.int(width), C.int(rows),
-		&params[0], C.int(len(params)), &results[0])
+		&params[0], C.int(len(params)), &results[0],
+		(*C.uint32_t)(unsafe.Pointer(unsafe.SliceData(offsets))),
+		(*C.float)(unsafe.Pointer(unsafe.SliceData(patches))), C.int(len(patches)))
 	runtime.KeepAlive(b)
 	if rc == -6 {
 		return nil
@@ -71,18 +112,37 @@ func (b *DeviceBuffer) SampleMaskedRowsInto(width int, masks []uint32, draws []g
 	}
 	for i, r := range results {
 		j := index[i]
-		if uint32(r.token) < uint32(width) && certifiedSample(width, draws[j], r) {
+		if uint32(r.token) < uint32(width) && stableSampleOrdering(draws[j].Patches, float64(params[i].radius), r) &&
+			(draws[j].Temperature <= 0 || certifiedSample(width, draws[j], r, rounding[i])) {
 			out[j] = gpudecode.MaskedSampleResult{Token: int32(r.token), Logit: float32(r.logit), Peak: float32(r.peak)}
 		}
 	}
 	return nil
 }
 
-func certifiedSample(width int, draw gpudecode.MaskedSampleDraw, r C.mtl_sample_result) bool {
+func stableSampleOrdering(patches []gpudecode.LogitPatch, radius float64, r C.mtl_sample_result) bool {
+	if radius == 0 || r.near_k <= 1 && r.near_p <= 1 {
+		return true
+	}
+	// Unchanged logits retain their exact float32 order. A cutoff can only
+	// change order if a rounded patch is close enough to an adjacent score.
+	for _, patch := range patches {
+		rounded := float64(float32(patch.Score))
+		if rounded != patch.Score &&
+			(r.near_k > 1 && math.Abs(rounded-float64(r.k_boundary)) <= radius ||
+				r.near_p > 1 && math.Abs(rounded-float64(r.p_boundary)) <= radius) {
+			return false
+		}
+	}
+	return true
+}
+
+func certifiedSample(width int, draw gpudecode.MaskedSampleDraw, r C.mtl_sample_result, rounding float64) bool {
 	// Weights use Q40. Allow a fixed-point unit per vocabulary entry and
 	// room for inverse-temperature rounding and binary32 exponential error.
 	// An interval that crosses either boundary needs the float64 oracle.
-	margin := func(mass float64) float64 { return mass*1e-5 + float64(width+1) }
+	relative := 1e-5 + rounding
+	margin := func(mass float64) float64 { return mass*relative + float64(width+1) }
 	if 0 < draw.TopP && draw.TopP < 1 {
 		all := float64(r.weight_total)
 		before := float64(r.cutoff_before)
@@ -97,7 +157,7 @@ func certifiedSample(width int, draw gpudecode.MaskedSampleDraw, r C.mtl_sample_
 		below, above := float64(r.min_p_discarded), float64(r.min_p_kept)
 		// Compare the closest weight on each side. Each is a single
 		// exponential, so its fixed-point rounding error is one unit.
-		if !(threshold > below*(1+1e-5)+1 && threshold <= above*(1-1e-5)-1) {
+		if !(threshold > below*(1+relative)+1 && threshold <= above*(1-relative)-1) {
 			return false
 		}
 	}
@@ -106,6 +166,28 @@ func certifiedSample(width int, draw gpudecode.MaskedSampleDraw, r C.mtl_sample_
 	through := float64(r.draw_through)
 	return draw.Uniform*(kept-margin(kept)) > prefix+margin(prefix) &&
 		draw.Uniform*(kept+margin(kept)) <= through-margin(through)
+}
+
+// GatherF32Into reads only the requested float32 positions.
+func (b *DeviceBuffer) GatherF32Into(positions []uint32, dst []float32) error {
+	if b.handle == nil || b.bytes != 4 || len(dst) != len(positions) || len(dst) > math.MaxInt32 {
+		return fmt.Errorf("metal: invalid float32 gather")
+	}
+	if len(dst) == 0 {
+		return nil
+	}
+	for i, offset := range positions {
+		if uint64(offset) >= uint64(b.n) {
+			return fmt.Errorf("metal: invalid gather position %d at index %d", offset, i)
+		}
+	}
+	rc := C.mtl_devbuf_gather_f32(b.handle, (*C.char)(unsafe.Pointer(unsafe.StringData(maskedSampleSource))),
+		C.size_t(len(maskedSampleSource)), (*C.uint32_t)(&positions[0]), C.int(len(dst)), (*C.float)(unsafe.Pointer(&dst[0])))
+	runtime.KeepAlive(b)
+	if rc != 0 {
+		return fmt.Errorf("metal: float32 gather failed (%d)", int(rc))
+	}
+	return nil
 }
 
 // DownloadF32Range copies a contiguous part of this buffer.

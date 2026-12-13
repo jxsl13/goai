@@ -1,6 +1,9 @@
 package nlp
 
-import "sync"
+import (
+	"github.com/jxsl13/goai/internal/sampling"
+	"sync"
+)
 
 // Logit penalties that reduce repetition during generation, applied to the raw
 // logits BEFORE temperature/top-k/top-p sampling (§R57).
@@ -56,16 +59,7 @@ func ApplyPenalties(logits []float64, generated []int, repetition, frequency, pr
 		}
 		c := counts[t]
 		counts[t] = 0
-		l := logits[t]
-		if repetition > 0 && repetition != 1 { // CTRL, sign-aware
-			if l > 0 {
-				l /= repetition
-			} else {
-				l *= repetition
-			}
-		}
-		l -= frequency*float64(c) + presence // OpenAI additive penalties
-		logits[t] = l
+		logits[t] = sampling.PenalizeLogit(logits[t], c, repetition, frequency, presence)
 	}
 	*cp = counts
 	penaltyCountPool.Put(cp)
