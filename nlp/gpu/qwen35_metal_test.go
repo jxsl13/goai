@@ -18,10 +18,19 @@ import (
 // the host reference over enough tokens to cycle the conv window, grow the
 // recurrent state and attend over several cached keys.
 func TestQuantQwen35Metal(t *testing.T) {
+	testQuantQwen35Metal(t, testutil.WriteQwen35GGUF)
+}
+
+func TestQuantQwen35MoEMetal(t *testing.T) {
+	testQuantQwen35Metal(t, testutil.WriteQwen35MoEGGUF)
+}
+
+func testQuantQwen35Metal(t *testing.T, fixture func(testing.TB) string) {
+	t.Helper()
 	if _, err := metalFactory(); err != nil {
 		t.Skip(err)
 	}
-	raw, err := gguf.OpenRawModel(testutil.WriteQwen35GGUF(t))
+	raw, err := gguf.OpenRawModel(fixture(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,13 +40,19 @@ func TestQuantQwen35Metal(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ref.Close()
-	dec, err := NewMetalFromGGUF(raw, 32)
+	tokens := []int{3, 17, 42, 5, 63, 0, 29, 11, 8, 50, 21, 34, 2, 60}
+	if ref.Layers[0].MoE != nil {
+		// Long enough to reach the grouped expert path as well as indexed decode.
+		for i := len(tokens); i < 40; i++ {
+			tokens = append(tokens, (i*13+1)%ref.Config.Vocab)
+		}
+	}
+	dec, err := NewMetalFromGGUF(raw, max(32, len(tokens)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer dec.Release()
 
-	tokens := []int{3, 17, 42, 5, 63, 0, 29, 11, 8, 50, 21, 34, 2, 60}
 	ctx := nlp.NewQuantProjectionContext(ref.Out)
 	st := ref.NewDecodeState()
 	want := make([][]float32, len(tokens))

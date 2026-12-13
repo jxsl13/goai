@@ -28,7 +28,7 @@ func TestQuantGGUFDispatchUnknownArchitecture(t *testing.T) {
 	raw := &gguf.RawFileHandle{RawFile: &gguf.RawFile{Metadata: map[string]any{"general.architecture": "unrecognized"}}}
 	_, err := nlp.QuantModelFromGGUF(raw)
 	if err == nil || !strings.Contains(err.Error(), `architecture "unrecognized"`) ||
-		!strings.Contains(err.Error(), "deepseek2, falcon, gemma") || !strings.HasSuffix(err.Error(), "qwen35, qwen3moe, stablelm, starcoder2") {
+		!strings.Contains(err.Error(), "deepseek2, falcon, gemma") || !strings.HasSuffix(err.Error(), "qwen35, qwen35moe, qwen3moe, stablelm, starcoder2") {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }

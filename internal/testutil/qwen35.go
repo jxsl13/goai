@@ -38,7 +38,16 @@ func WriteQwen35GGUF(t testing.TB) string {
 func WriteQwen38GGUF(t testing.TB, packed bool) string {
 	t.Helper()
 	return writeQwen35GGUF(t, func(w io.Writer) error {
-		return encodeQwen35GGUF(w, 2, 6, packed)
+		return encodeQwen35GGUF(w, 2, 6, packed, false)
+	})
+}
+
+// WriteQwen35MoEGGUF writes a routed fixture with Q4_K gate/up banks, Q5_K
+// down banks, a shared expert, and a declared trailing MTP block.
+func WriteQwen35MoEGGUF(t testing.TB) string {
+	t.Helper()
+	return writeQwen35GGUF(t, func(w io.Writer) error {
+		return encodeQwen35GGUF(w, 2, 4, false, true)
 	})
 }
 
@@ -61,12 +70,16 @@ func writeQwen35GGUF(t testing.TB, encode func(io.Writer) error) string {
 // Every tensor has a distinct non-trivial value pattern, so swapped or
 // misread tensors change the logits.
 func EncodeQwen35GGUF(w io.Writer) error {
-	return encodeQwen35GGUF(w, Qwen35Fixture.KeyHeads, Qwen35Fixture.ValueHeads, false)
+	return encodeQwen35GGUF(w, Qwen35Fixture.KeyHeads, Qwen35Fixture.ValueHeads, false, false)
 }
 
-func encodeQwen35GGUF(w io.Writer, keyHeads, valueHeads int, packed bool) error {
+func encodeQwen35GGUF(w io.Writer, keyHeads, valueHeads int, packed, moe bool) error {
 	c := Qwen35Fixture
 	c.KeyHeads, c.ValueHeads = keyHeads, valueHeads
+	const experts, topK = 16, 8
+	if moe {
+		c.Dim, c.Hidden = 256, 512
+	}
 	keyDim, valueDim := c.KeyHeads*c.StateDim, c.ValueHeads*c.StateDim
 	convDim := 2*keyDim + valueDim
 	seed := 0.0
@@ -98,9 +111,20 @@ func encodeQwen35GGUF(w io.Writer, keyHeads, valueHeads int, packed bool) error 
 		p := fmt.Sprintf("blk.%d.", l)
 		ts[p+"attn_norm.weight"] = fill(0.2, 1, c.Dim)
 		ts[p+"post_attention_norm.weight"] = fill(0.2, 1, c.Dim)
-		ts[p+"ffn_gate.weight"] = fill(0.2, 0, c.Hidden, c.Dim)
-		ts[p+"ffn_up.weight"] = fill(0.2, 0, c.Hidden, c.Dim)
-		ts[p+"ffn_down.weight"] = fill(0.2, 0, c.Dim, c.Hidden)
+		if moe {
+			ts[p+"ffn_gate_exps.weight"] = fill(0.025, 0, experts, c.Hidden, c.Dim)
+			ts[p+"ffn_up_exps.weight"] = fill(0.025, 0, experts, c.Hidden, c.Dim)
+			ts[p+"ffn_down_exps.weight"] = fill(0.025, 0, experts, c.Dim, c.Hidden)
+			ts[p+"ffn_gate_inp.weight"] = fill(0.17, 0, experts, c.Dim)
+			ts[p+"ffn_gate_shexp.weight"] = fill(0.03, 0, c.Hidden, c.Dim)
+			ts[p+"ffn_up_shexp.weight"] = fill(0.03, 0, c.Hidden, c.Dim)
+			ts[p+"ffn_down_shexp.weight"] = fill(0.03, 0, c.Dim, c.Hidden)
+			ts[p+"ffn_gate_inp_shexp.weight"] = fill(0.12, 0, c.Dim)
+		} else {
+			ts[p+"ffn_gate.weight"] = fill(0.2, 0, c.Hidden, c.Dim)
+			ts[p+"ffn_up.weight"] = fill(0.2, 0, c.Hidden, c.Dim)
+			ts[p+"ffn_down.weight"] = fill(0.2, 0, c.Dim, c.Hidden)
+		}
 		if (l+1)%4 == 0 {
 			ts[p+"attn_q.weight"] = fill(0.25, 0, 2*c.Heads*c.HeadDim, c.Dim)
 			ts[p+"attn_k.weight"] = fill(0.25, 0, c.KVHeads*c.HeadDim, c.Dim)
@@ -127,7 +151,14 @@ func encodeQwen35GGUF(w io.Writer, keyHeads, valueHeads int, packed bool) error 
 	formats := make(map[string]gguf.QuantType)
 	for name, v := range ts {
 		// llama.cpp keeps the conv kernel in f32.
-		if v.Ndim() == 2 && !strings.HasSuffix(name, "ssm_conv1d.weight") {
+		switch {
+		case moe && (strings.HasSuffix(name, "ssm_beta.weight") || strings.HasSuffix(name, "ssm_alpha.weight")):
+			// The routed checkpoint stores these small projections in float32.
+		case strings.HasSuffix(name, "ffn_down_exps.weight"):
+			formats[name] = gguf.Q5_K
+		case strings.HasSuffix(name, "_exps.weight"):
+			formats[name] = gguf.Q4_K
+		case v.Ndim() == 2 && !strings.HasSuffix(name, "ssm_conv1d.weight") && !strings.HasSuffix(name, "ffn_gate_inp.weight"):
 			formats[name] = gguf.Q8_0
 		}
 	}
@@ -151,6 +182,22 @@ func encodeQwen35GGUF(w io.Writer, keyHeads, valueHeads int, packed bool) error 
 		"qwen35.ssm.time_step_rank":               u(c.ValueHeads),
 		"qwen35.ssm.inner_size":                   u(valueDim),
 		"qwen35.full_attention_interval":          u(4),
+	}
+	if moe {
+		routed := map[string]any{"general.architecture": "qwen35moe"}
+		for name, value := range meta {
+			if suffix, ok := strings.CutPrefix(name, "qwen35."); ok {
+				routed["qwen35moe."+suffix] = value
+			}
+		}
+		delete(routed, "qwen35moe.feed_forward_length")
+		routed["qwen35moe.expert_feed_forward_length"] = u(c.Hidden)
+		routed["qwen35moe.expert_shared_feed_forward_length"] = u(c.Hidden)
+		routed["qwen35moe.expert_count"] = u(experts)
+		routed["qwen35moe.expert_used_count"] = u(topK)
+		routed["qwen35moe.block_count"] = u(c.Layers + 1)
+		routed["qwen35moe.nextn_predict_layers"] = u(1)
+		meta = routed
 	}
 	return gguf.WriteQuantized(w, &gguf.File{Version: 3, Metadata: meta, Tensors: ts}, formats)
 }

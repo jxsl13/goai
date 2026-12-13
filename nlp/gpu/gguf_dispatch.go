@@ -60,20 +60,24 @@ func NewMetalFromGGUF(raw *gguf.RawFileHandle, contextLimit int, opts ...MetalGG
 	return load(raw, contextLimit)
 }
 
-var metalGGUFDecoders = map[string]metalGGUFDecoder{
-	"llama":    {defaultCache: NewQuantMetalFromGGUF},
-	"mixtral":  {defaultCache: NewQuantMixtralMetalFromGGUF},
-	"qwen2moe": {defaultCache: NewQuantQwen2MoEMetalFromGGUF},
-	"qwen3moe": {defaultCache: NewQuantQwen3MoEMetalFromGGUF},
-	"qwen35": {defaultCache: func(raw *gguf.RawFileHandle, limit int) (*Decoder, error) {
+var metalGGUFDecoders = func() map[string]metalGGUFDecoder {
+	qwen := metalGGUFDecoder{defaultCache: func(raw *gguf.RawFileHandle, limit int) (*Decoder, error) {
 		return NewQuantQwen35MetalFromGGUF(raw, limit)
-	}},
-	"deepseek2": {
-		defaultCache:     NewQuantDeepSeekV2F16LatentMetalFromGGUF,
-		fullCache:        NewQuantDeepSeekV2MetalFromGGUF,
-		floatLatentCache: NewQuantDeepSeekV2LatentMetalFromGGUF,
-	},
-}
+	}}
+	return map[string]metalGGUFDecoder{
+		"llama":     {defaultCache: NewQuantMetalFromGGUF},
+		"mixtral":   {defaultCache: NewQuantMixtralMetalFromGGUF},
+		"qwen2moe":  {defaultCache: NewQuantQwen2MoEMetalFromGGUF},
+		"qwen3moe":  {defaultCache: NewQuantQwen3MoEMetalFromGGUF},
+		"qwen35":    qwen,
+		"qwen35moe": qwen,
+		"deepseek2": {
+			defaultCache:     NewQuantDeepSeekV2F16LatentMetalFromGGUF,
+			fullCache:        NewQuantDeepSeekV2MetalFromGGUF,
+			floatLatentCache: NewQuantDeepSeekV2LatentMetalFromGGUF,
+		},
+	}
+}()
 
 // NewBatchedMetalFromGGUF selects a batched Metal decoder by architecture.
 // Keep raw open until the decoder has been closed.

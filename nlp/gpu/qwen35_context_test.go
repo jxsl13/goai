@@ -10,7 +10,7 @@ import (
 
 func TestQwen35ContextLimit(t *testing.T) {
 	raw := &gguf.RawFileHandle{RawFile: &gguf.RawFile{
-		Metadata: map[string]any{"qwen35.context_length": uint32(262144)},
+		Metadata: map[string]any{"general.architecture": "qwen35", "qwen35.context_length": uint32(262144)},
 		Tensors:  map[string]gguf.QuantTensor{"weight": {Data: make([]byte, 4096)}},
 	}}
 	cfg := nlp.Qwen35Config{

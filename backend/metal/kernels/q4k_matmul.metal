@@ -2,7 +2,7 @@
 #include <metal_simdgroup_matrix>
 using namespace metal;
 
-// Decode the scale and minimum shared by 32 Q4_K values.
+// Decode the scale and minimum shared by 32 Q4_K or Q5_K values.
 inline float2 q4k_factors(device const uchar *block, uint sub) {
     ushort d = ushort(block[0]) | (ushort(block[1]) << 8);
     ushort dmin = ushort(block[2]) | (ushort(block[3]) << 8);
@@ -117,7 +117,8 @@ inline void project_expert_tile(device const float *x, device const uchar *w,
     int token = xr >= valid ? -1 : (pass ? tokens[row0+xr] : row0+xr);
     bool legacy = expertQuant == 6 || expertQuant == 8;
     uint blockSize = legacy ? 32 : 256;
-    uint blockBytes = expertQuant == 6 ? 22 : expertQuant == 8 ? 34 : expertQuant == 14 ? 210 : 144;
+    uint blockBytes = expertQuant == 6 ? 22 : expertQuant == 8 ? 34 :
+                      expertQuant == 13 ? 176 : expertQuant == 14 ? 210 : 144;
     w += (size_t(tile.expert)*n + col0+wr) * (k/blockSize*blockBytes);
 
     simdgroup_float8x8 acc[tokenFragments][weightFragments];
@@ -166,11 +167,13 @@ inline void project_expert_tile(device const float *x, device const uchar *w,
             }
         } else {
             float2 factors = q4k_factors(block, sub);
-            device const uchar *packed = block + 16 + 32*(sub/2) + wk;
+            device const uchar *packed = block + (expertQuant == 13 ? 48 : 16) + 32*(sub/2) + wk;
+            device const uchar *high = block + 16 + wk;
             #pragma clang loop unroll(full)
             for (ushort i = 0; i < 16; i++) {
                 uint inner = wk+i;
                 uchar q = sub%2 ? packed[i] >> 4 : packed[i] & 15;
+                if (expertQuant == 13) q |= ((high[i] >> sub) & 1) << 4;
                 uint fragmentIndex = (inner/8)*8 + wr/8;
                 weights[fragmentIndex*64 + (inner%8)*8 + wr%8] = factors.x*float(q) - factors.y;
             }

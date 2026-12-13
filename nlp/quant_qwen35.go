@@ -14,13 +14,13 @@ import (
 )
 
 // Qwen35Config is the geometry of a Qwen3.5 hybrid decoder (llama.cpp
-// architecture "qwen35"). Three of every four layers are Gated DeltaNet
+// architectures "qwen35" and "qwen35moe"). Three of every four layers are Gated DeltaNet
 // recurrences; every fourth is gated grouped-query attention.
 type Qwen35Config struct {
 	Vocab  int // token vocabulary size
 	Dim    int // residual stream width
 	Layers int // block count
-	Hidden int // SwiGLU inner width
+	Hidden int // dense or routed expert SwiGLU inner width
 
 	// Full-attention layers.
 	Heads, KVHeads, HeadDim int
@@ -53,13 +53,15 @@ type QuantQwen35 struct {
 	Out    *nn.QuantLinear     // output head, [dim] -> [vocab]
 }
 
-// QuantQwen35Layer is one pre-norm block. Exactly one of Attn and DeltaNet is set.
+// QuantQwen35Layer is one pre-norm block. Attn or DeltaNet is the mixer.
+// FFN or MoE is the feed-forward network.
 type QuantQwen35Layer struct {
 	AttnNorm []float32             // RMSNorm gain before the mixer
 	PostNorm []float32             // RMSNorm gain before the feed-forward network
 	Attn     *QuantQwen35Attention // gated attention mixer, or nil
 	DeltaNet *QuantQwen35DeltaNet  // Gated DeltaNet mixer, or nil
 	FFN      *nn.QuantSwiGLU       // feed-forward network
+	MoE      *QuantMoE             // routed and shared experts
 }
 
 // QuantQwen35Attention is gated attention: Wq emits each head's query
@@ -75,20 +77,21 @@ type QuantQwen35Attention struct {
 }
 
 // QuantQwen35DeltaNet is a Gated DeltaNet mixer in llama.cpp's layout.
-// When QKVGate is set, QKV and Gate are nil. When BetaAlpha is set, Beta
-// and Alpha are nil. Checkpoints may pack either pair independently.
+// Checkpoints may pack either projection pair independently. Small beta and
+// alpha projections can also be stored in float32.
 type QuantQwen35DeltaNet struct {
-	QKV       *nn.QuantLinear // [dim] -> [q | k | v], the conv input
-	Gate      *nn.QuantLinear // [dim] -> [ValueHeads*StateDim], the output gate z
-	QKVGate   *nn.QuantLinear // [dim] -> [q | k | v | z], used when QKV and Gate are packed
-	Beta      *nn.QuantLinear // [dim] -> [ValueHeads], write strength logits
-	Alpha     *nn.QuantLinear // [dim] -> [ValueHeads], decay logits
-	BetaAlpha *nn.QuantLinear // [dim] -> [beta | alpha], used when Beta and Alpha are packed
-	Out       *nn.QuantLinear // [ValueHeads*StateDim] -> [dim]
-	Conv      []float32       // [convDim, ConvKernel], oldest tap first
-	DtBias    []float32       // [ValueHeads]
-	A         []float32       // [ValueHeads], stored as -exp(A_log)
-	Norm      []float32       // [StateDim] gain of the gated output norm
+	QKV          *nn.QuantLinear // [dim] -> [q | k | v], the conv input
+	Gate         *nn.QuantLinear // [dim] -> [ValueHeads*StateDim], the output gate z
+	QKVGate      *nn.QuantLinear // [dim] -> [q | k | v | z], used when QKV and Gate are packed
+	Beta         *nn.QuantLinear // [dim] -> [ValueHeads], write strength logits
+	Alpha        *nn.QuantLinear // [dim] -> [ValueHeads], decay logits
+	BetaAlpha    *nn.QuantLinear // [dim] -> [beta | alpha], used when Beta and Alpha are packed
+	BetaAlphaF32 *tensor.Tensor  // [dim, 2*ValueHeads], float32 beta and alpha in column order
+	Out          *nn.QuantLinear // [ValueHeads*StateDim] -> [dim]
+	Conv         []float32       // [convDim, ConvKernel], oldest tap first
+	DtBias       []float32       // [ValueHeads]
+	A            []float32       // [ValueHeads], stored as -exp(A_log)
+	Norm         []float32       // [StateDim] gain of the gated output norm
 }
 
 // Qwen35DecodeState holds the per-sequence decode state: a growing K/V cache
@@ -252,9 +255,18 @@ func (m *QuantQwen35) decodeRows(ctx *backend.Context, st *Qwen35DecodeState, to
 		for i := 0; i < len(x); i += c.Dim {
 			rmsNormInto(h[i:i+c.Dim], x[i:i+c.Dim], layer.PostNorm, c.Eps)
 		}
-		ff, err := qwen35ProjectRows(ctx, &work.ffn, input, c.Dim, func(row *tensor.Tensor, scratch *nn.QuantProjectionWorkspace) (*tensor.Tensor, error) {
-			return layer.FFN.ForwardWithWorkspace(ctx, row, scratch)
-		})
+		var ff []float32
+		if layer.MoE != nil {
+			var routed *tensor.Tensor
+			routed, err = layer.MoE.Forward(ctx, input)
+			if err == nil {
+				ff = routed.Contiguous().Storage().F32()
+			}
+		} else {
+			ff, err = qwen35ProjectRows(ctx, &work.ffn, input, c.Dim, func(row *tensor.Tensor, scratch *nn.QuantProjectionWorkspace) (*tensor.Tensor, error) {
+				return layer.FFN.ForwardWithWorkspace(ctx, row, scratch)
+			})
+		}
 		if err != nil {
 			return nil, fmt.Errorf("nlp: qwen35 layer %d ffn: %w", l, err)
 		}
@@ -371,9 +383,18 @@ func (m *QuantQwen35) deltaNetRows(ctx *backend.Context, st *Qwen35DecodeState, 
 	if err != nil {
 		return nil, err
 	}
-	gates, err := qwen35ProjectPair(ctx, &work.group[1], work.projections[2:], d.Beta, d.Alpha, d.BetaAlpha, h, c.ValueHeads, c.ValueHeads)
-	if err != nil {
-		return nil, err
+	var gates qwen35Pair
+	if d.BetaAlphaF32 != nil {
+		y, err := exec1(ctx, backend.OpMatMul, nil, h, d.BetaAlphaF32)
+		if err != nil {
+			return nil, err
+		}
+		gates = qwen35PackedPair(qwen35ProjectionData(y), c.ValueHeads, c.ValueHeads)
+	} else {
+		gates, err = qwen35ProjectPair(ctx, &work.group[1], work.projections[2:], d.Beta, d.Alpha, d.BetaAlpha, h, c.ValueHeads, c.ValueHeads)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	// Convolution and state updates consume the projected rows in token order.
@@ -444,6 +465,11 @@ func (p qwen35Pair) row(i int) ([]float32, []float32) {
 	return p.left[i*p.leftStride:][:p.leftWidth], p.right[i*p.rightStride:][:p.rightWidth]
 }
 
+func qwen35PackedPair(y []float32, left, right int) qwen35Pair {
+	stride := left + right
+	return qwen35Pair{left: y, right: y[left:], leftWidth: left, rightWidth: right, leftStride: stride, rightStride: stride}
+}
+
 func qwen35ProjectPair(ctx *backend.Context, group *nn.QuantProjectionWorkspace, work []nn.QuantProjectionWorkspace,
 	a, b, packed *nn.QuantLinear, x *tensor.Tensor, leftWidth, rightWidth int) (qwen35Pair, error) {
 	pair := qwen35Pair{leftWidth: leftWidth, rightWidth: rightWidth, leftStride: leftWidth, rightStride: rightWidth}
@@ -452,9 +478,7 @@ func qwen35ProjectPair(ctx *backend.Context, group *nn.QuantProjectionWorkspace,
 		if err != nil {
 			return pair, err
 		}
-		pair.left, pair.right = y, y[leftWidth:]
-		pair.leftStride, pair.rightStride = leftWidth+rightWidth, leftWidth+rightWidth
-		return pair, nil
+		return qwen35PackedPair(y, leftWidth, rightWidth), nil
 	}
 	if x.Shape()[0] == 1 {
 		y, used, err := group.TryGroup(ctx, x, a, b)
@@ -563,7 +587,11 @@ func (m *QuantQwen35) Close() error {
 				}
 			}
 		}
-		note(l.FFN)
+		if l.MoE != nil {
+			note(l.MoE)
+		} else {
+			note(l.FFN)
+		}
 	}
 	note(m.Out)
 	return first

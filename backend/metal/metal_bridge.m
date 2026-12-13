@@ -7408,12 +7408,13 @@ static id<MTLComputePipelineState> expert_projection_pipeline(int qt, bool compa
         case 8: kind = 1; break;
         case 12: kind = 2; break;
         case 14: kind = 3; break;
+        case 13: kind = 4; break;
         default: return nil;
     }
     if (!expert_pipelines()) return nil;
     if (qt == 12 && !compact) return gExpertMM;
-    static dispatch_once_t init[4][2];
-    static id<MTLComputePipelineState> pipelines[4][2];
+    static dispatch_once_t init[5][2];
+    static id<MTLComputePipelineState> pipelines[5][2];
     dispatch_once(&init[kind][compact], ^{
         pipelines[kind][compact] = make_expert_projection((uint16_t)qt, compact);
     });
@@ -8502,6 +8503,7 @@ int mtl_qmatmul_q6k(const float* X, const unsigned char* W, float* O, int M, int
 static NSString *residentMoESource;
 static id<MTLLibrary> residentMoELibrary;
 static id<MTLComputePipelineState> gMoERoute, gMoEAdd, gMoEGroupInit, gMoEGroup;
+static id<MTLComputePipelineState> gQMatMulQ5KIndexed;
 static bool gMoEAppleM2;
 
 void mtl_set_resident_moe_source(const char *source, size_t length) {
@@ -8531,6 +8533,9 @@ static bool ensure_resident_moe(void) {
 }
 
 static id<MTLComputePipelineState> moe_indexed_pipeline(int qt) {
+    if (qt == 13) {
+        return ensure_qmatmul_q5k() == 0 ? gQMatMulQ5KIndexed : nil;
+    }
     if (qt == 6 || qt == 8) {
         static dispatch_once_t initLegacy[2];
         static id<MTLComputePipelineState> legacy[2];
@@ -8660,13 +8665,14 @@ int mtl_recorder_moe_add(void *rec, void *xh, void *logitsH, void *dstH,
                         int raw, float scale, int barrierBefore) {
     if (!mtl_resident_moe_available(gateType, downType, hidden)) return -5;
     NSUInteger slots = (NSUInteger)rows * topK, hiddenCount = slots * hidden;
-    // Qwen3-30B-A3B's short prompts benefit from grouping even when
-    // only a few rows select each expert.
-    bool shortQwen = gMoEAppleM2 && experts == 128 && topK == 8 && dim == 2048 && hidden == 768;
-    NSUInteger minimum = shortQwen ? 2 : 8;
+    // Qwen 30B and 35B short prompts can benefit from grouping even
+    // when only a few rows select each expert.
+    bool qwen30 = gMoEAppleM2 && topK == 8 && dim == 2048 && experts == 128 && hidden == 768;
+    bool qwen35 = gMoEAppleM2 && topK == 8 && dim == 2048 && experts == 256 && hidden == 512 && downType == 13;
+    NSUInteger minimum = qwen30 ? 2 : qwen35 ? 4 : 8;
     bool canGroup = rows >= 32 && slots >= minimum * experts && gateType == 12 && dim % 64 == 0 && hidden % 64 == 0 &&
                     gMoEGroupInit && gMoEGroup.threadExecutionWidth == 32;
-    bool compact = shortQwen && rows < 256;
+    bool compact = (qwen30 || qwen35) && rows < 256;
     id<MTLComputePipelineState> downPipe = canGroup ? expert_projection_pipeline(downType, compact) : nil;
     id<MTLComputePipelineState> gatePipe = downPipe ? expert_projection_pipeline(gateType, compact) : nil;
     bool grouped = gatePipe != nil;
@@ -8873,42 +8879,102 @@ static NSString* const kQMatMulQ5KSource =
      "    }\n"
      "    float total=simd_sum(dot(lowSum+highSum,float4(1.0f)));\n"
      "    if (lane==0) O[ulong(row)*N+col]=total;\n"
+     "}\n"
+     // Indexed experts reuse short input rows across each selected weight bank.
+     "inline float2 q5k_affine(device const uchar *sc, ushort band, float d, float dmin) {\n"
+     "    ushort scale=band<4 ? sc[band]&63 : (sc[band+4]&15)|((sc[band-4]>>6)<<4);\n"
+     "    ushort mn=band<4 ? sc[band+4]&63 : (sc[band+4]>>4)|((sc[band]>>6)<<4);\n"
+     "    return float2(d*scale,dmin*mn);\n"
+     "}\n"
+     "inline float q5k_indexed_dot(device const float *xrow, device const uchar *weights, int blocks, ushort lane) {\n"
+     "    int offset=4*(lane%8);\n"
+     "    device const float *input=xrow+offset;\n"
+     "    float sum=0.0f;\n"
+     "    for (int block=lane/8; block<blocks; block+=4) {\n"
+     "        device const uchar *w=weights+block*176;\n"
+     "        device const half *d=(device const half*)w;\n"
+     "        device const float4 *x=(device const float4*)(input+block*256);\n"
+     "        uint highBits=*(device const uint*)(w+16+offset);\n"
+     "        #pragma clang loop unroll(full)\n"
+     "        for (ushort pair=0;pair<4;pair++) {\n"
+     "            float2 low=q5k_affine(w+4,2*pair,d[0],d[1]);\n"
+     "            float2 high=q5k_affine(w+4,2*pair+1,d[0],d[1]);\n"
+     "            uint packed=*(device const uint*)(w+48+32*pair+offset);\n"
+     "            uint lowNibbles=packed&0x0f0f0f0fu;\n"
+     "            uint highNibbles=(packed>>4)&0x0f0f0f0fu;\n"
+     "            uint lowPlane=((highBits>>(2*pair))&0x01010101u)<<4;\n"
+     "            uint highPlane=((highBits>>(2*pair+1))&0x01010101u)<<4;\n"
+     "            float4 lowQuants=float4(as_type<uchar4>(lowNibbles|lowPlane));\n"
+     "            float4 highQuants=float4(as_type<uchar4>(highNibbles|highPlane));\n"
+     "            sum+=dot(x[16*pair],low.x*lowQuants-low.y);\n"
+     "            sum+=dot(x[16*pair+8],high.x*highQuants-high.y);\n"
+     "        }\n"
+     "    }\n"
+     "    return simd_sum(sum);\n"
+     "}\n"
+     "kernel void qmatmul_q5k_indexed(device const float *X [[buffer(0)]],\n"
+     "    device const uchar *W [[buffer(1)]], device const uchar *up [[buffer(2)]],\n"
+     "    device float *O [[buffer(3)]], device const uint *expert [[buffer(4)]],\n"
+     "    constant uint *P [[buffer(5)]], uint2 group [[threadgroup_position_in_grid]],\n"
+     "    ushort lane [[thread_index_in_simdgroup]], ushort simd [[simdgroup_index_in_threadgroup]]) {\n"
+     "    threadgroup float2 projectedUp;\n"
+     "    uint K=P[0], N=P[1], topK=P[2], slot=group.y;\n"
+     "    bool pair=P[3]!=0;\n"
+     "    uint col=pair ? 2*group.x : 4*group.x+2*simd;\n"
+     "    int blocks=K/256, rowBytes=blocks*176;\n"
+     "    device const float *x=X+ulong(pair ? slot/topK : slot)*K;\n"
+     "    device const uchar *bank=pair && simd==1 ? up : W;\n"
+     "    device const uchar *row=bank+(ulong(expert[slot])*N+col)*rowBytes;\n"
+     "    float2 totals;\n"
+     "    totals.x=q5k_indexed_dot(x,row,blocks,lane);\n"
+     "    totals.y=q5k_indexed_dot(x,row+rowBytes,blocks,lane);\n"
+     "    if (pair) {\n"
+     "        if (simd==1 && lane==0) projectedUp=totals;\n"
+     "        threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+     "        if (simd!=0) return;\n"
+     "        totals=(totals/(1.0f+exp(-totals)))*projectedUp;\n"
+     "    }\n"
+     "    if (lane==0) { O[ulong(slot)*N+col]=totals.x; O[ulong(slot)*N+col+1]=totals.y; }\n"
      "}\n";
 
 static id<MTLComputePipelineState> gQMatMulQ5K = nil;
 static id<MTLComputePipelineState> gQMatMulQ5KCooperativeWide = nil;
 
 static int ensure_qmatmul_q5k(void) {
-    if (gQMatMulQ5K != nil) return 0;
-    NSError* err = nil;
-    id<MTLLibrary> lib = [gDevice newLibraryWithSource:kQMatMulQ5KSource options:nil error:&err];
-    if (lib == nil) {
-        fprintf(stderr, "metal: qmatmul_q5k library build failed: %s\n",
-                err ? [[err localizedDescription] UTF8String] : "?");
-        return -6;
-    }
-    id<MTLFunction> fn = [lib newFunctionWithName:@"qmatmul_q5k"];
-    if (fn == nil) return -6;
-    gQMatMulQ5K = [gDevice newComputePipelineStateWithFunction:fn error:&err];
-    id<MTLFunction> coop = [lib newFunctionWithName:@"qmatmul_q5k_cooperative"];
-    if (coop != nil) {
-        gQMatMulQ5KCooperative = [gDevice newComputePipelineStateWithFunction:coop error:&err];
-        // Same capability gate as Q4_K/Q6_K: the kernel assumes a 32-lane SIMD group
-        // (the lane split maps 32 lanes onto one 256-element superblock) and needs the
-        // two simdgroups the dispatch requests.
-        gQMatMulQ5KCooperativeSupported = gQMatMulQ5KCooperative != nil &&
-            gQMatMulQ5KCooperative.threadExecutionWidth == 32 &&
-            gQMatMulQ5KCooperative.maxTotalThreadsPerThreadgroup >= 64;
-    }
-    if ([gDevice.name isEqualToString:@"Apple M2 Pro"])
-        gQ5KWideMinElements = 2048LL * 2048;
-    id<MTLFunction> wide = [lib newFunctionWithName:@"qmatmul_q5k_cooperative_wide"];
-    if (wide != nil) {
-        gQMatMulQ5KCooperativeWide = [gDevice newComputePipelineStateWithFunction:wide error:&err];
-        gQMatMulQ5KWideLoadSupported = gQMatMulQ5KCooperativeWide != nil &&
-            gQMatMulQ5KCooperativeWide.threadExecutionWidth == 32 &&
-            gQMatMulQ5KCooperativeWide.maxTotalThreadsPerThreadgroup >= 64;
-    }
+    static dispatch_once_t init;
+    dispatch_once(&init, ^{
+        NSError* err = nil;
+        id<MTLLibrary> lib = [gDevice newLibraryWithSource:kQMatMulQ5KSource options:nil error:&err];
+        if (lib == nil) {
+            fprintf(stderr, "metal: qmatmul_q5k library build failed: %s\n",
+                    err ? [[err localizedDescription] UTF8String] : "?");
+            return;
+        }
+        id<MTLFunction> fn = [lib newFunctionWithName:@"qmatmul_q5k"];
+        if (fn == nil) return;
+        gQMatMulQ5K = [gDevice newComputePipelineStateWithFunction:fn error:&err];
+        id<MTLFunction> coop = [lib newFunctionWithName:@"qmatmul_q5k_cooperative"];
+        if (coop != nil) {
+            gQMatMulQ5KCooperative = [gDevice newComputePipelineStateWithFunction:coop error:&err];
+            // Same capability gate as Q4_K/Q6_K: the kernel assumes a 32-lane SIMD group
+            // (the lane split maps 32 lanes onto one 256-element superblock) and needs the
+            // two simdgroups the dispatch requests.
+            gQMatMulQ5KCooperativeSupported = gQMatMulQ5KCooperative != nil &&
+                gQMatMulQ5KCooperative.threadExecutionWidth == 32 &&
+                gQMatMulQ5KCooperative.maxTotalThreadsPerThreadgroup >= 64;
+        }
+        if ([gDevice.name isEqualToString:@"Apple M2 Pro"])
+            gQ5KWideMinElements = 2048LL * 2048;
+        id<MTLFunction> wide = [lib newFunctionWithName:@"qmatmul_q5k_cooperative_wide"];
+        if (wide != nil) {
+            gQMatMulQ5KCooperativeWide = [gDevice newComputePipelineStateWithFunction:wide error:&err];
+            gQMatMulQ5KWideLoadSupported = gQMatMulQ5KCooperativeWide != nil &&
+                gQMatMulQ5KCooperativeWide.threadExecutionWidth == 32 &&
+                gQMatMulQ5KCooperativeWide.maxTotalThreadsPerThreadgroup >= 64;
+        }
+        id<MTLFunction> indexed = [lib newFunctionWithName:@"qmatmul_q5k_indexed"];
+        if (indexed) gQMatMulQ5KIndexed = [gDevice newComputePipelineStateWithFunction:indexed error:&err];
+    });
     return gQMatMulQ5K != nil ? 0 : -6;
 }
 

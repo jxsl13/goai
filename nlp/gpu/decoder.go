@@ -3581,13 +3581,8 @@ func newQuantizedTransformer(cfg nlp.LlamaConfig, embedding *tensor.Tensor, norm
 			if err == nil {
 				err = d.uploadResidentMoE(mk, i, &gb, moe)
 			}
-			if err == nil && moe.Shared != nil {
-				gb.moeShared = moeFFN{wG: qlin(moe.Shared.Gate), wU: qlin(moe.Shared.Up), wD: qlin(moe.Shared.Down)}
-				gb.moeSharedWidth = moe.Shared.Gate.Out
-				d.moeSharedWidth = max(d.moeSharedWidth, gb.moeSharedWidth)
-				if moe.SharedGate != nil {
-					gb.moeSharedGate = d.f32Lin(mk)(moe.SharedGate)
-				}
+			if err == nil {
+				d.uploadSharedExpert(mk, qlin, &gb, moe)
 			}
 		} else {
 			gb.wGU, gb.wD = qfused2(b.FFN.Gate, b.FFN.Up), qlin(b.FFN.Down)
@@ -3737,7 +3732,7 @@ func (d *Decoder) encodeStep(pos int, logits bool) (recorder, error) {
 			}
 			continue
 		}
-		if d.qwen35 != nil { // Qwen3.5 hybrid: Gated DeltaNet or gated attention, then a dense SwiGLU FFN
+		if d.qwen35 != nil { // Qwen3.5 hybrid: Gated DeltaNet or gated attention, then SwiGLU or MoE
 			if e := d.recordQwen35Block(r, &features, d.qwen35.step, b, pos, 1, 1); e != nil {
 				r.Free()
 				return nil, e
