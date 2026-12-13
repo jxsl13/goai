@@ -7062,6 +7062,32 @@ static id<MTLBuffer> recorder_prefill_scratch(void *rec, M2ScratchKind kind, NSU
     return buffer;
 }
 
+int mtl_recorder_rmsnorm_f32_matvec(void *rec, void *x, void *gain, void *weights,
+                                    void *normalized, void *out, int k, int n, float eps, int barrierBefore) {
+    if (!m2PrefillSource) return 1;
+    static dispatch_once_t init;
+    static id<MTLComputePipelineState> pipe;
+    dispatch_once(&init, ^{
+        id<MTLFunction> fn = [m2_prefill_library() newFunctionWithName:@"rmsnorm_f32_matvec"];
+        if (fn) pipe = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    });
+    if (pipe.threadExecutionWidth != 32 || pipe.maxTotalThreadsPerThreadgroup < 512) return 1;
+    if (barrierBefore) recorder_memory_barrier(rec);
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"rmsnorm.f32.matvec");
+    if (!enc) return -3;
+    struct { uint32_t width, outputs; float eps; } shape = {k, n, eps};
+    [enc setComputePipelineState:pipe];
+    [enc setBuffer:(__bridge id<MTLBuffer>)x offset:0 atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)gain offset:0 atIndex:1];
+    [enc setBuffer:(__bridge id<MTLBuffer>)weights offset:0 atIndex:2];
+    [enc setBuffer:(__bridge id<MTLBuffer>)normalized offset:0 atIndex:3];
+    [enc setBuffer:(__bridge id<MTLBuffer>)out offset:0 atIndex:4];
+    [enc setBytes:&shape length:sizeof shape atIndex:5];
+    [enc dispatchThreadgroups:MTLSizeMake(n/4, 1, 1) threadsPerThreadgroup:MTLSizeMake(512, 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+    return 0;
+}
+
 static BOOL encode_m2_matmul(void *rec, id<MTLBuffer> a, size_t aOff, id<MTLBuffer> b, size_t bOff,
                              id<MTLBuffer> out, size_t outOff, int m, int k, int n, int bStride, bool accumulate) {
     if (!m2PrefillSource || m <= 0 || n <= 0 || k < 32 || bStride < n) return NO;

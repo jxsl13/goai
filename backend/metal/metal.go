@@ -6231,3 +6231,40 @@ func init() {
 	}
 	// no device → not registered → feature detection via backend.Available() (§I4/§V4)
 }
+
+// RMSNormMatVec normalizes and projects one row against a narrow [k,n] float32 matrix.
+func (r *Recorder) RMSNormMatVec(x, gain, weights, normalized, out *DeviceBuffer, k, n int, eps float32) (bool, error) {
+	if k < 2048 || k > 4096 || k%256 != 0 || n != 64 {
+		return false, nil
+	}
+	if r == nil || r.handle == nil {
+		return false, errors.New("metal: RMSNorm matvec requires a live recorder")
+	}
+	buffers := [...]struct {
+		b *DeviceBuffer
+		n int
+	}{{x, k}, {gain, k}, {weights, k * n}, {normalized, k}, {out, n}}
+	for _, b := range buffers {
+		if b.b == nil || b.b.handle == nil || b.b.bytes != 4 || b.b.n < b.n {
+			return false, errors.New("metal: RMSNorm matvec requires live float32 buffers")
+		}
+	}
+	for i, b := range buffers[3:] {
+		for _, other := range buffers[:3+i] {
+			if b.b.handle == other.b.handle {
+				return false, errors.New("metal: RMSNorm matvec input and output buffers overlap")
+			}
+		}
+	}
+	barrier := r.takeBarrier()
+	rc := C.mtl_recorder_rmsnorm_f32_matvec(r.handle, x.handle, gain.handle, weights.handle,
+		normalized.handle, out.handle, C.int(k), C.int(n), C.float(eps), barrier)
+	if rc == 1 {
+		r.pendingBarrier = barrier != 0
+		return false, nil
+	}
+	if rc != 0 {
+		return false, fmt.Errorf("metal: RMSNorm matvec failed (%d)", int(rc))
+	}
+	return true, nil
+}

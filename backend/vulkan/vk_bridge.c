@@ -274,6 +274,16 @@ int vk_compute_shuffle32_supported(void) {
         && (subgroup.supportedOperations & required) == required;
 }
 
+int vk_rmsnorm_matvec_supported(void) {
+    if (!gPhys) return 0;
+    VkPhysicalDeviceProperties props;
+    vkGetPhysicalDeviceProperties(gPhys, &props);
+    return props.limits.maxComputeWorkGroupInvocations >= 512 &&
+           props.limits.maxComputeWorkGroupSize[0] >= 512 &&
+           props.limits.maxPerStageDescriptorStorageBuffers >= 5 &&
+           props.limits.maxDescriptorSetStorageBuffers >= 5;
+}
+
 int vk_gated_delta_bindings_supported(void) {
     if (!gPhys) return 0;
     VkPhysicalDeviceProperties props;
@@ -1764,6 +1774,25 @@ int vk_recorder_rmsnorm_q8_project(void* rec, const uint32_t* spv, int spvLen, v
     int rc = -4;
     if (pipeline_for(spv, spvLen, 5, sizeof(eps), &pc) == 0) {
         rc = rec_dispatch(pc, 5, buf, lens, &eps, sizeof(eps), outputs, 1, 1);
+    }
+    pthread_mutex_unlock(&gLock);
+    return rc;
+}
+
+int vk_recorder_rmsnorm_f32_matvec(void* rec, const uint32_t* spv, int spvLen, void* xh, void* gh,
+                                   void* wh, void* nh, void* oh, int k, int n, float eps) {
+    if (!rec || !xh || !gh || !wh || !nh || !oh || k < 1 || n < 4 || n % 4) return -2;
+    DevBuf* x = (DevBuf*)xh; DevBuf* gain = (DevBuf*)gh; DevBuf* weight = (DevBuf*)wh;
+    DevBuf* normal = (DevBuf*)nh; DevBuf* out = (DevBuf*)oh;
+    const VkDeviceSize inputs = (VkDeviceSize)k * sizeof(float), outputs = (VkDeviceSize)n * sizeof(float);
+    VkBuffer buf[5] = { x->buf, gain->buf, weight->buf, normal->buf, out->buf };
+    VkDeviceSize lens[5] = { inputs, inputs, inputs * n, inputs, outputs };
+    struct { uint32_t width, outputs; float eps; } shape = { k, n, eps };
+    PipeCache* pc = NULL;
+    pthread_mutex_lock(&gLock);
+    int rc = -4;
+    if (pipeline_for(spv, spvLen, 5, sizeof(shape), &pc) == 0) {
+        rc = rec_dispatch(pc, 5, buf, lens, &shape, sizeof(shape), n/4, 1, 1);
     }
     pthread_mutex_unlock(&gLock);
     return rc;

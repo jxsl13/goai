@@ -15,6 +15,7 @@ int vk_available(void);
 // Reports whether the selected device supports the decode shader's 32-lane
 // compute subgroups and relative shuffles.
 int vk_compute_shuffle32_supported(void);
+int vk_rmsnorm_matvec_supported(void);
 int vk_gated_delta_bindings_supported(void);
 
 // vk_available_memory returns the unused device-local heap budget reported by
@@ -222,6 +223,9 @@ int vk_recorder_unary(void* rec, const uint32_t* spv, int spvLen, void* xh, void
 int vk_recorder_binary(void* rec, const uint32_t* spv, int spvLen, void* ah, void* bh, void* oh, int n, int op);
 int vk_recorder_matmul(void* rec, const uint32_t* spv, int spvLen, void* ah, void* bh, void* ch, int M, int K, int N,
                        int accumulate);
+int vk_recorder_rmsnorm_f32_matvec(void* rec, const uint32_t* spv, int spvLen, void* x, void* gain,
+                                   void* weights, void* normalized, void* out, int k, int n, float eps);
+
 int vk_recorder_gated_delta_prepare(void* rec, const uint32_t* conv, int convLen,
     const uint32_t* gates, int gatesLen, void* const* buffers, int tokens, int keys, int values, int taps, int stride);
 int vk_recorder_gated_delta(void* rec, const uint32_t* spv, int spvLen, void* const* buffers,

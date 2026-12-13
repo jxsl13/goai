@@ -1,0 +1,51 @@
+#version 450
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_shuffle_relative : require
+
+layout(local_size_x = 512) in;
+layout(std430, binding = 0) readonly buffer Input { float x[]; };
+layout(std430, binding = 1) readonly buffer Gain { float gain[]; };
+layout(std430, binding = 2) readonly buffer Weight { float weight[]; };
+layout(std430, binding = 3) writeonly buffer Normalized { float normalized[]; };
+layout(std430, binding = 4) writeonly buffer Projection { float outRow[]; };
+layout(push_constant) uniform Params { uint width, outputs; float epsilon; } p;
+
+const uint columns = 4u;
+const uint threads = 512u;
+const uint subgroups = threads / 32u;
+shared float squaresBySubgroup[subgroups];
+shared float dotBySubgroup[subgroups * columns];
+
+void main() {
+    uint lane = gl_SubgroupInvocationID;
+    uint tid = gl_SubgroupID * gl_SubgroupSize + lane;
+    uint group = gl_WorkGroupID.x;
+    uint col = group * columns + lane % columns;
+    float sum = 0.0, squares = 0.0;
+    for (uint i = tid / columns; i < p.width; i += threads / columns) {
+        float v = x[i];
+        squares = fma(v, v, squares);
+        sum = fma(v * gain[i], weight[i * p.outputs + col], sum);
+    }
+    vec2 totals = vec2(squares, sum);
+    for (uint step = 16u; step >= columns; step >>= 1u)
+        totals += subgroupShuffleDown(totals, step);
+    if (lane == 0u)
+        squaresBySubgroup[gl_SubgroupID] = totals.x;
+    if (lane < columns)
+        dotBySubgroup[gl_SubgroupID * columns + lane] = totals.y;
+    barrier();
+
+    if (group != 0u && tid >= columns) return;
+    float totalSquares = 0.0;
+    for (uint i = 0u; i < subgroups; ++i) totalSquares += squaresBySubgroup[i];
+    float scale = inversesqrt(totalSquares / float(p.width) + p.epsilon);
+    if (group == 0u)
+        for (uint i = tid; i < p.width; i += threads)
+            normalized[i] = x[i] * scale * gain[i];
+    if (tid < columns) {
+        float total = 0.0;
+        for (uint i = 0u; i < subgroups; ++i) total += dotBySubgroup[i * columns + tid];
+        outRow[col] = total * scale;
+    }
+}

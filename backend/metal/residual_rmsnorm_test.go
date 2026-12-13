@@ -93,3 +93,13 @@ func TestRMSNormQ8Projection(t *testing.T) {
 	}
 	testutil.CheckRMSNormProjection(t, metal.Backend{})
 }
+
+func TestRMSNormF32MatVec(t *testing.T) {
+	requireMetalProfile(t)
+	if !strings.HasPrefix(metal.DeviceName(), "Apple M2") {
+		t.Skip("requires the Apple M2 narrow matvec")
+	}
+	for _, k := range []int{2048, 2560} {
+		testutil.CheckRMSNormMatVec(t, metal.Backend{}, k)
+	}
+}
