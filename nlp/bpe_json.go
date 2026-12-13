@@ -99,7 +99,8 @@ func BPEFromJSON(data []byte, opts ...BPEOption) (*BPETokenizer, error) {
 	if err != nil {
 		return nil, err
 	}
-	t.qwen4 = tj.Model.IgnoreMerges && hasQwen4Split(tj.PreTokenizer)
+	t.qwen2 = !tj.Model.IgnoreMerges && hasQwenSplit(tj.PreTokenizer, false)
+	t.qwen4 = tj.Model.IgnoreMerges && hasQwenSplit(tj.PreTokenizer, true)
 	t.AddSpecialTokens(addedTokenSpecials(tj.AddedTokens))
 	return t, nil
 }
@@ -153,13 +154,13 @@ func (t *BPETokenizer) ToJSON() ([]byte, error) {
 	var out hfTokJSON
 	out.Model.Type = "BPE"
 	out.Model.Vocab = t.vocab
-	if t.qwen4 {
+	if t.qwen2 || t.qwen4 {
 		out.AddedTokens = make([]addedToken, 0, len(t.specials.byText))
-		out.Model.IgnoreMerges = true
+		out.Model.IgnoreMerges = t.qwen4
 		pre, err := json.Marshal(struct {
 			Type   string `json:"type"`
 			Stages []any  `json:"pretokenizers"`
-		}{"Sequence", []any{qwen4SplitStage(), hfByteLevel{Type: "ByteLevel"}}})
+		}{"Sequence", []any{qwenSplitStage(t.qwen4), hfByteLevel{Type: "ByteLevel"}}})
 		if err != nil {
 			return nil, err
 		}
@@ -203,13 +204,16 @@ type hfSplit struct {
 	Invert   bool   `json:"invert"`
 }
 
-func qwen4SplitStage() hfSplit {
+func qwenSplitStage(marksAsLetters bool) hfSplit {
 	s := hfSplit{Type: "Split", Behavior: "Isolated"}
 	s.Pattern.Regex = `(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|\p{N}| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+`
+	if !marksAsLetters {
+		s.Pattern.Regex = `(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+`
+	}
 	return s
 }
 
-func hasQwen4Split(raw json.RawMessage) bool {
+func hasQwenSplit(raw json.RawMessage, marksAsLetters bool) bool {
 	var sequence struct {
 		Type   string            `json:"type"`
 		Stages []json.RawMessage `json:"pretokenizers"`
@@ -218,7 +222,7 @@ func hasQwen4Split(raw json.RawMessage) bool {
 		return false
 	}
 	var split hfSplit
-	if json.Unmarshal(sequence.Stages[0], &split) != nil || split != qwen4SplitStage() {
+	if json.Unmarshal(sequence.Stages[0], &split) != nil || split != qwenSplitStage(marksAsLetters) {
 		return false
 	}
 	// The Hugging Face ByteLevel defaults enable both preprocessing options.

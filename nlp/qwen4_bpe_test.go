@@ -162,3 +162,31 @@ func TestQwen2Split(t *testing.T) {
 		t.Errorf("%q split into %q, want %q", text, got, want)
 	}
 }
+
+func TestQwen2BPEJSONRoundTrip(t *testing.T) {
+	alphabet, _ := bytesToUnicode()
+	vocab := make([]any, 0, len(alphabet)+2)
+	for _, token := range alphabet {
+		vocab = append(vocab, string(token))
+	}
+	vocab = append(vocab, "12", "123")
+	original, err := BPEFromGGUF(map[string]any{
+		ggufTokModel: "gpt2", ggufTokTokens: vocab,
+		"tokenizer.ggml.pre": "qwen2", "tokenizer.ggml.merges": []any{"1 2", "12 3"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := original.ToJSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := BPEFromJSON(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []int{'1', '2', '3'}
+	if before, after := original.Encode("123"), reloaded.Encode("123"); !slices.Equal(before, want) || !slices.Equal(after, want) {
+		t.Fatalf("Qwen2 segmentation changed across JSON round trip: %v → %v, want %v", before, after, want)
+	}
+}
