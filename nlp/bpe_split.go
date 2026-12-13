@@ -6,12 +6,12 @@ import (
 	"unicode/utf8"
 )
 
-// Qwen splits numbers one code point at a time and absorbs following CR/LF
-// into punctuation runs. Qwen3.5 and Qwen4 also group marks with letters.
-func qwenSplitSeq(text string, marksAsLetters bool) iter.Seq[string] {
+// splitBPEWords streams the Llama 3 and Qwen byte-level pre-tokenizers.
+// The presets differ in the size of number groups and handling of marks.
+func splitBPEWords(text string, marksAsLetters bool, numbers int) iter.Seq[string] {
 	return func(yield func(string) bool) {
 		for len(text) > 0 {
-			n := qwenPieceLen(text, marksAsLetters)
+			n := bpePieceLen(text, marksAsLetters, numbers)
 			if !yield(text[:n]) {
 				return
 			}
@@ -24,14 +24,22 @@ func bpeWordRune(r rune, marksAsLetters bool) bool {
 	return isLetterR(r) || (marksAsLetters && r >= utf8.RuneSelf && unicode.IsMark(r))
 }
 
-func qwenPieceLen(s string, marksAsLetters bool) int {
+func bpePieceLen(s string, marksAsLetters bool, numbers int) int {
 	if n := bpeFoldedContraction(s); n != 0 {
 		return n
 	}
 
 	first, size := utf8.DecodeRuneInString(s)
 	if isNumberR(first) {
-		return size
+		end := size
+		for i := 1; i < numbers && end < len(s); i++ {
+			chr, n := utf8.DecodeRuneInString(s[end:])
+			if !isNumberR(chr) {
+				break
+			}
+			end += n
+		}
+		return end
 	}
 	if first != '\r' && first != '\n' {
 		next, _ := utf8.DecodeRuneInString(s[size:])

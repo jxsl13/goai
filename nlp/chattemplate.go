@@ -42,8 +42,8 @@ type ChatToolCall struct {
 // (golden-tested against jinja2 renders of the real repo templates).
 //
 // Supported families (the names NewChatTemplate accepts): "chatml" (Qwen2/2.5 class),
-// "qwen3", "qwen35", "qwen38",
-// "llama3" (Meta-Llama-3-Instruct), "gemma" (gemma-it), "gemma4" (text chat), "mistral"
+// "qwen3", "qwen35", "qwen38", and "lfm2" (Liquid text chat).
+// System and turn formatting also supports "llama3" (Meta-Llama-3-Instruct), "gemma" (gemma-it), "gemma4" (text chat), "mistral"
 // (Mistral-7B-Instruct-v0.3 class), "phi3" (Phi-3-instruct), "granite"
 // (IBM Granite 3.x instruct), "olmo2" (allenai OLMo-2 Instruct), "deepseek" (DeepSeek-V2/V3 chat), "zephyr" (Zephyr / StableLM-2-Zephyr class).
 //
@@ -97,12 +97,12 @@ func WithChatTools(tools ...json.RawMessage) ChatRenderOption {
 
 var chatTemplateFamilies = [...]string{
 	"chatml", "qwen3", "qwen35", "qwen38", "llama3", "gemma", "gemma4",
-	"mistral", "phi3", "granite", "olmo2", "deepseek", "zephyr",
+	"mistral", "phi3", "granite", "olmo2", "deepseek", "zephyr", "lfm2",
 }
 
 // NewChatTemplate returns the native renderer for a known family name: "chatml",
 // "qwen3", "qwen35", "qwen38", "llama3", "gemma", "gemma4", "mistral", "phi3",
-// "granite", "olmo2", "deepseek" or "zephyr".
+// "granite", "olmo2", "deepseek", "zephyr", or "lfm2".
 // Select "olmo2", "deepseek" and "zephyr" explicitly because their markers
 // overlap with other families.
 func NewChatTemplate(family string) (*ChatTemplate, error) {
@@ -151,6 +151,8 @@ func DetectChatTemplate(jinja string) (*ChatTemplate, error) {
 		default:
 			return nil, fmt.Errorf("nlp: DetectChatTemplate: unrecognized thinking ChatML template; raw jinja: %s", jinja)
 		}
+	case strings.Contains(jinja, "<|im_start|>") && strings.Contains(jinja, "keep_past_thinking") && strings.Contains(jinja, "last_assistant_index"):
+		return &ChatTemplate{family: "lfm2"}, nil
 	case strings.Contains(jinja, "<|im_start|>"):
 		return &ChatTemplate{family: "chatml"}, nil
 	case strings.Contains(jinja, "<|start_header_id|>"):
@@ -209,6 +211,10 @@ func (t *ChatTemplate) Family() string { return t.family }
 func (t *ChatTemplate) SpecialTokens() []string {
 	var markers []string
 	switch t.family {
+	case "lfm2":
+		markers = []string{"<|startoftext|>", "<|endoftext|>", "<|im_start|>", "<|im_end|>",
+			"<|tool_list_start|>", "<|tool_list_end|>", "<|tool_call_start|>", "<|tool_call_end|>",
+			"<|tool_response_start|>", "<|tool_response_end|>"}
 	case "chatml":
 		markers = []string{"<|im_start|>", "<|im_end|>"}
 	case "qwen3", "qwen35", "qwen38":
@@ -265,6 +271,11 @@ func (t *ChatTemplate) Render(messages []ChatMessage, opts ...ChatRenderOption) 
 		}
 	}
 	switch t.family {
+	case "lfm2":
+		if len(cfg.tools) > 0 {
+			return "", fmt.Errorf("nlp: LFM2 text renderer does not accept tool declarations")
+		}
+		return renderLFM2Chat(messages, cfg), nil
 	case "chatml":
 		return renderTurnStyle(messages, cfg, "", "<|im_start|>", "\n", "<|im_end|>\n", nil, false), nil
 	case "llama3":
@@ -310,6 +321,27 @@ func (t *ChatTemplate) Render(messages []ChatMessage, opts ...ChatRenderOption) 
 		return renderTurnStyle(messages, cfg, "", "<|", "|>\n", "</s>\n", nil, false), nil
 	}
 	return "", fmt.Errorf("nlp: ChatTemplate.Render: unknown family %q", t.family)
+}
+
+func renderLFM2Chat(messages []ChatMessage, cfg chatRenderCfg) string {
+	if len(messages) > 0 && messages[0].Role == "system" && messages[0].Content == "" {
+		messages = messages[1:]
+	}
+	clean := slices.Clone(messages)
+	lastAssistant := true
+	for i, message := range slices.Backward(clean) {
+		if message.Role != "assistant" {
+			continue
+		}
+		if lastAssistant {
+			lastAssistant = false
+			continue
+		}
+		if end := strings.LastIndex(message.Content, "</think>"); end >= 0 {
+			clean[i].Content = strings.TrimSpace(message.Content[end+len("</think>"):])
+		}
+	}
+	return renderTurnStyle(clean, cfg, "<|startoftext|>", "<|im_start|>", "\n", "<|im_end|>\n", nil, false)
 }
 
 // renderTurnStyle covers the turn-wrapped families: bos + per message

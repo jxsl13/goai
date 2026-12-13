@@ -18046,3 +18046,43 @@ int mtl_recorder_inkling_stage(void *rec, int kind, void *a, void *b, void *c, v
     recorder_end_compute_encoder(rec, enc);
     return 0;
 }
+
+static id<MTLComputePipelineState> short_convolution_pipeline;
+
+int mtl_init_short_convolution(const char *source, size_t length) {
+    @autoreleasepool {
+        NSString *text = [[NSString alloc] initWithBytes:source length:length encoding:NSUTF8StringEncoding];
+        NSError *error = nil;
+        id<MTLLibrary> library = [gDevice newLibraryWithSource:text options:nil error:&error];
+        if (library == nil) {
+            fprintf(stderr, "metal: gated short convolution: %s\n", error.localizedDescription.UTF8String);
+            return -5;
+        }
+        id<MTLFunction> function = [library newFunctionWithName:@"gated_short_convolution"];
+        if (function == nil) return -5;
+        short_convolution_pipeline = [gDevice newComputePipelineStateWithFunction:function error:&error];
+        return short_convolution_pipeline == nil ? -5 : 0;
+    }
+}
+
+int mtl_record_gated_short_convolution(void *rec, void *projected, void *filter, void *history, void *next_history,
+    void *out, int width, int rows, int taps, int reset, int barrier_before) {
+    if (!rec || !projected || !filter || !history || !next_history || !out || width < 1 || rows < 1 || taps < 2) {
+        return -2;
+    }
+    if (barrier_before) recorder_memory_barrier(rec);
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"short_convolution.gated");
+    [enc setComputePipelineState:short_convolution_pipeline];
+    [enc setBuffer:(__bridge id<MTLBuffer>)projected offset:0 atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)filter offset:0 atIndex:1];
+    [enc setBuffer:(__bridge id<MTLBuffer>)history offset:0 atIndex:2];
+    [enc setBuffer:(__bridge id<MTLBuffer>)next_history offset:0 atIndex:3];
+    [enc setBuffer:(__bridge id<MTLBuffer>)out offset:0 atIndex:4];
+    uint32_t args[4] = {width, rows, taps, reset};
+    [enc setBytes:args length:sizeof(args) atIndex:5];
+    NSUInteger lanes = ((NSUInteger)rows + taps - 1) * width;
+    NSUInteger threads = MIN(lanes, MIN((NSUInteger)256, short_convolution_pipeline.maxTotalThreadsPerThreadgroup));
+    [enc dispatchThreads:MTLSizeMake(lanes, 1, 1) threadsPerThreadgroup:MTLSizeMake(threads, 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+    return 0;
+}

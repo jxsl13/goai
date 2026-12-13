@@ -66,6 +66,7 @@ type BPETokenizer struct {
 	unkID    int
 	hasUnk   bool
 	specials specialSet // markers parsed only by EncodeSpecial (§B60)
+	lfm2     bool       // Liquid uses the Llama 3 split and whole-piece lookup
 	qwen2    bool       // GGUF Qwen2/Qwen3 pre-tokenization
 	qwen4    bool       // GGUF Qwen4 pre-tokenization and whole-piece vocabulary lookup
 	qwen35   bool       // GGUF Qwen3.5 pre-tokenization: the Qwen4 split with ordinary merges
@@ -379,7 +380,7 @@ func (t *BPETokenizer) Encode(text string) []int {
 			// The merge and vocabulary lookups consume this buffer within the iteration.
 			word = unsafe.String(unsafe.SliceData(mapped), len(mapped))
 		}
-		if t.qwen4 || t.inkling2 {
+		if t.lfm2 || t.qwen4 || t.inkling2 {
 			if id, ok := t.vocab[word]; ok {
 				if _, special := t.specials.byID[id]; !special {
 					ids = append(ids, id)
@@ -392,8 +393,10 @@ func (t *BPETokenizer) Encode(text string) []int {
 	}
 	if t.inkling2 {
 		inkling2SplitSeq(text)(emit)
+	} else if t.lfm2 {
+		splitBPEWords(text, false, 3)(emit)
 	} else if t.qwen2 || t.qwen4 || t.qwen35 {
-		qwenSplitSeq(text, !t.qwen2)(emit)
+		splitBPEWords(text, !t.qwen2, 1)(emit)
 	} else {
 		gpt2SplitSeq(text)(emit)
 	}
@@ -501,6 +504,7 @@ func BPEFromGGUF(meta map[string]any) (*BPETokenizer, error) {
 	}
 	// Control / user-defined / unknown tokens become the EncodeSpecial marker set (§B60).
 	// Plain Encode is unaffected: it still treats every marker as literal text.
+	t.lfm2 = meta["tokenizer.ggml.pre"] == "lfm2"
 	t.qwen2 = meta["tokenizer.ggml.pre"] == "qwen2"
 	t.qwen4 = meta["tokenizer.ggml.pre"] == "qwen4"
 	t.qwen35 = meta["tokenizer.ggml.pre"] == "qwen35"

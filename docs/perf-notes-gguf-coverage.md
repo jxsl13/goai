@@ -14,9 +14,10 @@ table. Individual checkpoints still need loader and runtime verification.
 | --- | ---: | ---: | ---: | ---: |
 | `387d23ff6` | 36.28% | 36.28% | 43.53% | 79.87% |
 | `c92415f36` | 43.53% | 44.60% | 44.60% | 79.87% |
+| LFM2 text decoder | 44.07% | 45.14% | 45.14% | 79.87% |
 
 The text decoder gain includes Inkling 2, dense Qwen2 and Qwen3, Granite,
-and Phi-3. BERT accounts for the additional 1.07 percentage points of
+and Phi-3. The next measurement includes dense LFM2. BERT accounts for the additional 1.07 percentage points of
 Metal encoder coverage. [#1906](https://github.com/jxsl13/goai/issues/1906)
 
 Use the same snapshot to compare revisions without moving the download
@@ -67,3 +68,13 @@ embeddings. [LiquidAI checkpoint](https://huggingface.co/LiquidAI/LFM2.5-1.2B-In
   reads full-attention layers bidirectionally and keeps local layers
   causal.
   [llama.cpp LFM3 graph](https://github.com/ggml-org/llama.cpp/blob/b13171/src/models/lfm3.cpp)
+
+
+On the M2 Pro, the native LFM2 CPU and Metal decoders chose identical
+greedy tokens on three prompts from the official checkpoint. The two
+12-token continuations matched llama.cpp token-for-token. The third prompt
+ended at its first sampled token under the normal end-of-generation rule
+on all three backends. CPU–Metal logit cosine was at least 0.999990 across
+prefill and incremental decode. Both HTTP servers also answered the same
+chat request with the same input and output token counts. The isolated
+Q4_K_M throughput run remains queued.

@@ -18,7 +18,7 @@ func TestQwen4Split(t *testing.T) {
 		{"\u202fß..Foo", []string{"\u202fß", "..", "Foo"}},
 		{"", nil},
 	} {
-		if got := slices.Collect(qwenSplitSeq(tc.text, true)); !slices.Equal(got, tc.want) {
+		if got := slices.Collect(splitBPEWords(tc.text, true, 1)); !slices.Equal(got, tc.want) {
 			t.Errorf("%q split into %q, want %q", tc.text, got, tc.want)
 		}
 	}
@@ -158,7 +158,7 @@ func TestBPEDecodeAcrossVocabularyEntries(t *testing.T) {
 func TestQwen2Split(t *testing.T) {
 	text := "foo_bar 123 e\u0301!\r\nGo"
 	want := []string{"foo", "_bar", " ", "1", "2", "3", " e", "\u0301!\r\n", "Go"}
-	if got := slices.Collect(qwenSplitSeq(text, false)); !slices.Equal(got, want) {
+	if got := slices.Collect(splitBPEWords(text, false, 1)); !slices.Equal(got, want) {
 		t.Errorf("%q split into %q, want %q", text, got, want)
 	}
 }
@@ -188,5 +188,36 @@ func TestQwen2BPEJSONRoundTrip(t *testing.T) {
 	want := []int{'1', '2', '3'}
 	if before, after := original.Encode("123"), reloaded.Encode("123"); !slices.Equal(before, want) || !slices.Equal(after, want) {
 		t.Fatalf("Qwen2 segmentation changed across JSON round trip: %v → %v, want %v", before, after, want)
+	}
+}
+
+func TestLFM2BPEGroupsDigitsAndPreservesSplitInJSON(t *testing.T) {
+	alphabet, _ := bytesToUnicode()
+	var vocab []any
+	for _, piece := range alphabet {
+		vocab = append(vocab, string(piece))
+	}
+	const threeDigits = 256
+	vocab = append(vocab, "123")
+	meta := map[string]any{
+		ggufTokModel: "gpt2", ggufTokTokens: vocab, "tokenizer.ggml.pre": "lfm2",
+		"tokenizer.ggml.merges": []any{"1 2"},
+	}
+	model, err := BPEFromGGUF(meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := model.ToJSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	copy, err := BPEFromJSON(saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tokenizer := range []*BPETokenizer{model, copy} {
+		if got := tokenizer.Encode("12345"); !slices.Equal(got, []int{threeDigits, '4', '5'}) {
+			t.Fatalf("LFM2 digit groups: %v", got)
+		}
 	}
 }
