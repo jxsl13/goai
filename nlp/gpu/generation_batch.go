@@ -25,6 +25,8 @@ type BatchRequest struct {
 	// Logprobs requests the chosen token's log probability and this many
 	// top candidates (0 through 20). Only BatchScheduler reports scores.
 	Logprobs *int
+	// DisableSpeculation opts out of prompt lookup in a speculative scheduler.
+	DisableSpeculation bool
 }
 
 // GenerateBatch generates from independent prompts in one decoder. It returns

@@ -46,6 +46,12 @@ type testCachedStream struct {
 	cached int
 }
 
+type testSpeculativeStream struct{ testStream }
+
+func (*testSpeculativeStream) SpeculationStats() nlp.SpecStats {
+	return nlp.SpecStats{Proposed: 4, Accepted: 3}
+}
+
 func (s *testCachedStream) CachedPromptTokens() int { return s.cached }
 
 func (s *testStream) Next(ctx context.Context) (int, error) {
@@ -220,6 +226,25 @@ func TestCachedPromptUsage(t *testing.T) {
 	w := post(h, "/v1/completions", "{"+fields+`,"stream":true,"stream_options":{"include_usage":true}}`)
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"prompt_tokens_details":{"cached_tokens":3}`) {
 		t.Fatalf("cached streaming usage: %s", w.Body.String())
+	}
+}
+
+func TestSpeculativeUsageAndOptOut(t *testing.T) {
+	h := newTestHandler(t, testEngine(func(_ context.Context, req gpu.BatchRequest) (Stream, error) {
+		if req.DisableSpeculation {
+			return &testStream{ids: []int{'a'}}, nil
+		}
+		return &testSpeculativeStream{testStream{ids: []int{'a'}}}, nil
+	}))
+	const fields = `"model":"qwen","prompt":"abcd","max_tokens":1`
+	normal := decodeReply(t, post(h, "/v1/completions", "{"+fields+"}"))
+	if details := normal.Usage.CompletionDetails; details == nil ||
+		details.AcceptedPredictionTokens != 3 || details.RejectedPredictionTokens != 1 {
+		t.Fatalf("unexpected prediction usage: %#v", details)
+	}
+	disabled := decodeReply(t, post(h, "/v1/completions", "{"+fields+`,"speculative":false}`))
+	if disabled.Usage.CompletionDetails != nil {
+		t.Fatal("returned predictions with speculation disabled")
 	}
 }
 

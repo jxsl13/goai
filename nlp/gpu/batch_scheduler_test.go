@@ -51,8 +51,10 @@ func (d *schedulerTestDecoder) Logits([]gpudecode.BatchSequence, []int32) (gpude
 func (d *schedulerTestDecoder) Close() { d.closed = true }
 
 func ExampleBatchScheduler() {
+	var mode SpeculativeMode = SpeculativeOff
 	scheduler, err := NewBatchScheduler(&schedulerTestDecoder{slots: 2}, BatchSchedulerConfig{
 		TokenBudget: 8,
+		Speculative: mode,
 	})
 	if err != nil {
 		panic(err)
@@ -71,6 +73,7 @@ func ExampleBatchScheduler() {
 	}
 	fmt.Println(first)
 	fmt.Println(stream.CachedPromptTokens())
+	fmt.Println(stream.SpeculationStats().Proposed)
 	for {
 		var token BatchToken
 		token, err := stream.NextToken(ctx)
@@ -91,6 +94,7 @@ func ExampleBatchScheduler() {
 	fmt.Println(metrics.Generated)
 	// Output:
 	// 5
+	// 0
 	// 0
 	// 6
 	// 2

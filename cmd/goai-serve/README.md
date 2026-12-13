@@ -29,6 +29,8 @@ The handler serves `/v1/models`, `/v1/chat/completions`, and `/v1/completions`, 
 
 Llama and Qwen3.5 reuse matching prefixes in idle decoder slots. Responses report reused tokens in `usage.prompt_tokens_details.cached_tokens`.
 
+The default `--speculative auto` uses adaptive prompt lookup when one greedy request is active. Set `--speculative prompt-lookup` to verify every available draft or `--speculative off` to disable speculation. A request can opt out with `"speculative": false`. Responses with drafts include accepted and rejected prediction token counts in `usage.completion_tokens_details`.
+
 Requests support one output, text prompts, token arrays for text completions, temperature, top-p, frequency and presence penalties, seed, token budgets, and up to four stop strings. Qwen3.5 and Qwen3.8 chat templates also accept function declarations and tool results. The server buffers responses to tool-enabled requests through parsing, then sends any function call deltas. Chat completions support `json_object` and the GoAI JSON Schema grammar subset through `response_format`. Unsupported options, including logprobs, return HTTP 400.
 
 The CLI binds to loopback by default. It leaves access control to the caller when deployed behind an HTTP proxy.

@@ -56,13 +56,7 @@ func (d *Decoder) checkpointQwen35(withLogits bool) (*Qwen35Checkpoint, error) {
 	if s == nil || s.nextPos <= 0 {
 		return nil, fmt.Errorf("nlp/gpu: Qwen3.5 checkpoint requires committed recurrent state")
 	}
-	state, history := s.checkpointSizes()
-	floats := 0
-	for _, b := range d.blocks {
-		if b.dnet != nil {
-			floats += state + history
-		}
-	}
+	floats := d.qwen35StateFloats()
 	if withLogits {
 		floats += d.v
 	}
@@ -108,6 +102,17 @@ func (d *Decoder) RestoreQwen35(c *Qwen35Checkpoint) error {
 
 func (s *qwen35Decoder) checkpointSizes() (state, history int) {
 	return s.valueHeads * 128 * 128, (s.taps - 1) * (2*s.keyHeads + s.valueHeads) * 128
+}
+
+func (d *Decoder) qwen35StateFloats() int {
+	state, history := d.qwen35.checkpointSizes()
+	floats := 0
+	for _, layer := range d.blocks {
+		if layer.dnet != nil {
+			floats += state + history
+		}
+	}
+	return floats
 }
 
 func (d *Decoder) copyQwen35State(data buffer, slot, historyIndex int, withLogits, restore bool) error {

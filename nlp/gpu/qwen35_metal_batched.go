@@ -32,8 +32,15 @@ func (b *batchedMetalDecoder) prefillQwen35(prompts [][]int32) ([]int32, error) 
 			for _, token := range prompt[start:end] {
 				tokens = append(tokens, int(token))
 			}
-			last := end == len(prompt)
-			if err := b.prefillQwen35Chunk(tokens, seq.slot, seq.length+start, last, result[i:i+1]); err != nil {
+			logitRows := 0
+			if end == len(prompt) {
+				logitRows = 1
+			}
+			err := b.prefillQwen35Chunk(tokens, seq.slot, seq.length+start, logitRows, d.logits.b)
+			if err == nil && logitRows != 0 {
+				err = batchArgmax(d.logits.b, d.v, result[i:i+1])
+			}
+			if err != nil {
 				b.invalidateRecurrent(i + 1)
 				return nil, err
 			}
@@ -46,7 +53,7 @@ func (b *batchedMetalDecoder) prefillQwen35(prompts [][]int32) ([]int32, error) 
 	return result, nil
 }
 
-func (b *batchedMetalDecoder) prefillQwen35Chunk(tokens []int, slot, pos int, last bool, pick []int32) error {
+func (b *batchedMetalDecoder) prefillQwen35Chunk(tokens []int, slot, pos, logitRows int, logits buffer) error {
 	d, rows := b.model, len(tokens)
 	scratch, err := d.scratchForRows(rows)
 	if err != nil {
@@ -104,12 +111,12 @@ func (b *batchedMetalDecoder) prefillQwen35Chunk(tokens []int, slot, pos int, la
 		}
 		ffnRows := rows
 		if i == len(d.blocks)-1 {
-			if !last {
+			if logitRows == 0 {
 				return r.Finish()
 			}
-			ffnRows = 1
-			if rows > 1 {
-				if err := firstErr(r.Blit(d.dx.b, (rows-1)*d.d, d.dx.b, 0, d.d), recordBarrier(r)); err != nil {
+			ffnRows = logitRows
+			if rows > logitRows {
+				if err := firstErr(r.Blit(d.dx.b, (rows-logitRows)*d.d, d.dx.b, 0, logitRows*d.d), recordBarrier(r)); err != nil {
 					return err
 				}
 			}
@@ -118,14 +125,11 @@ func (b *batchedMetalDecoder) prefillQwen35Chunk(tokens []int, slot, pos int, la
 			return err
 		}
 	}
-	if err := firstErr(d.norm(r, d.dx.b, d.gFinal.b, d.bFinalBeta(), d.xn.b, 1),
-		recordBarrier(r), d.recordLogits(r, d.logits.b, 1)); err != nil {
+	if err := firstErr(d.norm(r, d.dx.b, d.gFinal.b, d.bFinalBeta(), d.xn.b, logitRows),
+		recordBarrier(r), d.recordLogits(r, logits, logitRows)); err != nil {
 		return err
 	}
-	if err := r.Finish(); err != nil {
-		return err
-	}
-	return batchArgmax(d.logits.b, d.v, pick)
+	return r.Finish()
 }
 
 func (d *Decoder) recordQwen35SlotDelta(r recorder, gd qwen35SlotRecorder, s qwen35Scratch, b block, slot, rows int, zero, temp buffer) error {

@@ -62,10 +62,11 @@ func (r *speculativeRollback) accept(window []int, pos, written, accepted int) e
 			return err
 		}
 	}
-	for i, token := range window[:accepted] {
-		if err := d.stepCache(token, pos+i); err != nil {
-			return err
-		}
+	if accepted > 1 {
+		return d.runPrefill(window[:accepted], pos, true, true, nil)
+	}
+	if accepted == 1 {
+		return d.stepCache(window[0], pos)
 	}
 	return nil
 }

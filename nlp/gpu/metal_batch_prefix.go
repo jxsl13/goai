@@ -78,13 +78,7 @@ func (s *metalBatchSequence) RememberPrompt(tokens []int) {
 	}
 	p.prompt = nil
 	d := b.model
-	state, history := d.qwen35.checkpointSizes()
-	floats := 0
-	for _, layer := range d.blocks {
-		if layer.dnet != nil {
-			floats += state + history
-		}
-	}
+	floats := d.qwen35StateFloats()
 	if floats > metalPrefixCheckpointBytes/4 {
 		return
 	}

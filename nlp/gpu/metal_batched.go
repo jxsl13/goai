@@ -31,6 +31,8 @@ type batchedMetalDecoder struct {
 	prefixes                    []metalSlotPrefix
 	checkpointBytes             int
 	prefixEpoch                 uint64
+	lookupCheckpoint            growBuffer
+	lookupAccepted              []int
 }
 
 const metalBatchTile = 512
@@ -132,6 +134,7 @@ func (b *batchedMetalDecoder) Close() {
 		}
 		b.prefillZero.release()
 		b.prefillHistory.release()
+		b.lookupCheckpoint.release()
 		b.model.Release()
 		b.model = nil
 		clear(b.slots)

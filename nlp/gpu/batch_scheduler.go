@@ -26,6 +26,8 @@ type BatchSchedulerConfig struct {
 	MaxWaiting int
 	// ReusePrompt lets supporting decoders reuse a matching prefix in an idle slot.
 	ReusePrompt bool
+	// Speculative controls prompt lookup when one sequence is active.
+	Speculative SpeculativeMode
 	// Preempt asks the scheduler to return one running sequence to the queue when
 	// no decoder slot is available. The next admission recomputes its cached
 	// prefix. A nil policy preserves the running sequences.
@@ -68,15 +70,21 @@ type TokenLogprob struct {
 
 // BatchStream is a single-consumer stream of generated tokens.
 type BatchStream struct {
-	tokens chan BatchToken
-	wake   func()
-	err    error // published by closing tokens
-	cached atomic.Int64
+	tokens             chan BatchToken
+	wake               func()
+	err                error // published by closing tokens
+	cached             atomic.Int64
+	proposed, accepted atomic.Int64
 }
 
 // CachedPromptTokens returns the number of input tokens reused at admission.
 // The count is available once the stream has delivered its first token.
 func (s *BatchStream) CachedPromptTokens() int { return int(s.cached.Load()) }
+
+// SpeculationStats returns the proposed and accepted draft token counts.
+func (s *BatchStream) SpeculationStats() nlp.SpecStats {
+	return nlp.SpecStats{Proposed: int(s.proposed.Load()), Accepted: int(s.accepted.Load())}
+}
 
 // Next waits for a token, the request's terminal error, or io.EOF after success.
 // Its context cancels the read. The Submit context controls the request.
@@ -109,6 +117,7 @@ type BatchScheduler struct {
 	dec     gpudecode.BatchedLlama
 	ctxSize int
 	cfg     BatchSchedulerConfig
+	lookup  bool
 	wake    chan struct{}
 	stop    chan struct{}
 	done    chan struct{}
@@ -121,19 +130,20 @@ type BatchScheduler struct {
 }
 
 type scheduledBatchRequest struct {
-	ctx              context.Context
-	stopWake         func() bool
-	stream           *BatchStream
-	control          generation.Config
-	sampler          nlp.TokenSampler
-	history          []int
-	end, pos         int
-	seq              gpudecode.BatchSequence
-	submitted        time.Time
-	lastToken        time.Time
-	preempted        bool
-	promptRemembered bool
-	logprobs         int
+	ctx                 context.Context
+	stopWake            func() bool
+	stream              *BatchStream
+	control             generation.Config
+	sampler             nlp.TokenSampler
+	history             []int
+	end, pos, promptLen int
+	seq                 gpudecode.BatchSequence
+	submitted           time.Time
+	lastToken           time.Time
+	preempted           bool
+	promptRemembered    bool
+	lookup              *promptLookupGate
+	logprobs            int
 }
 
 var (
@@ -158,13 +168,20 @@ func NewBatchScheduler(dec gpudecode.BatchedLlama, cfg BatchSchedulerConfig) (*B
 	if cfg.MaxWaiting == 0 {
 		cfg.MaxWaiting = 64
 	}
+	switch cfg.Speculative {
+	case "", SpeculativeOff, SpeculativeAuto, SpeculativePromptLookup:
+	default:
+		return nil, fmt.Errorf("nlp/gpu: unknown speculative mode %q", cfg.Speculative)
+	}
+	spec, supported := dec.(lookupBatchDecoder)
 	n := dec.Ctx()
 	if n <= 0 {
 		return nil, fmt.Errorf("nlp/gpu: batch scheduler decoder has no context capacity")
 	}
 	s := &BatchScheduler{
 		dec: dec, ctxSize: n, cfg: cfg, wake: make(chan struct{}, 1),
-		stop: make(chan struct{}), done: make(chan struct{}),
+		lookup: supported && cfg.Speculative != "" && cfg.Speculative != SpeculativeOff && spec.supportsLookup(),
+		stop:   make(chan struct{}), done: make(chan struct{}),
 	}
 	go s.run()
 	return s, nil
@@ -194,7 +211,12 @@ func (s *BatchScheduler) Submit(ctx context.Context, req BatchRequest) (*BatchSt
 		}
 	}
 	control := generation.Resolve(req.Options)
-	t := &BatchStream{tokens: make(chan BatchToken, 1), wake: s.signal}
+	capacity := 1
+	lookup := s.lookup && !req.DisableSpeculation && req.Logprobs == nil && (req.Sampler == nil || fastGreedySampler(req.Sampler))
+	if lookup {
+		capacity = servingDraftTokens + 1
+	}
+	t := &BatchStream{tokens: make(chan BatchToken, capacity), wake: s.signal}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
@@ -212,7 +234,10 @@ func (s *BatchScheduler) Submit(ctx context.Context, req BatchRequest) (*BatchSt
 	st := &scheduledBatchRequest{
 		ctx: ctx, stopWake: context.AfterFunc(ctx, s.signal), stream: t,
 		sampler: req.Sampler, control: control, history: history,
-		end: n + count, submitted: time.Now(), logprobs: logprobs,
+		end: n + count, promptLen: n, submitted: time.Now(), logprobs: logprobs,
+	}
+	if lookup {
+		st.lookup = new(promptLookupGate)
 	}
 	s.waiting = append(s.waiting, st)
 	s.signal()
