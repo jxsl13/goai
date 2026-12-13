@@ -207,3 +207,9 @@ The 64-slot greedy, top-p and regex-guided fixture completed with no full-batch 
 At 64 rows and 248,320 logits per row, the captured Qwen3.5-9B replay applied repetition, frequency and presence penalties over 128 history tokens, plus two logit biases per row. On the M2 Pro, the median fell from 186.3 ms to 17.8 ms across two alternating runs per path. The device path gathered 7,552 scores, matched all 64 seeded token IDs, and needed no full-batch or row fallback.
 
 With the sparse adjustment code present, the paired 64-slot guided decode check measured 5.06 ms/token guided and 5.00 ms/token unguided. All generated token IDs matched.
+
+## Concurrent prompt prefixes on Metal
+
+The scheduler groups active prompts by shared 32-token blocks. One request evaluates each shared prefix, and waiting requests resume from its committed state. Metal copies attention KV and, for Qwen, the recurrent matrix and current convolution window to the other slots. With idle slots, Qwen also saves recurrent checkpoints at 512-token boundaries so a new conversation can reuse a shared system prompt even when its user message differs.
+
+Native Llama and Qwen fixtures evaluate nested 32- and 64-token prefixes once, then evaluate only the new suffix for an extension. Copying committed state yields bit-identical logits when the cold prefill uses the same chunk geometry. Substituting a wrong KV block or a stale convolution window changes the result. Scheduler metrics expose evaluated prefill tokens, reused prefill tokens, and successful prefix-cache hits.

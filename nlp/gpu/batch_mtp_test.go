@@ -42,7 +42,7 @@ func TestMTPAdmissionDistinguishesQueueFromActiveCapacity(t *testing.T) {
 				ctx: context.Background(), mtp: true, stream: new(BatchStream),
 			})
 		}
-		if active := s.admit(nil); len(active) != tc.slots || dec.draftAdmissions != tc.wantDraftAdmissions {
+		if active := s.admit(new(batchIteration), nil); len(active) != tc.slots || dec.draftAdmissions != tc.wantDraftAdmissions {
 			t.Fatalf("%d slots with 16 queued: %d active and %d drafted, want %d active and %d drafted",
 				tc.slots, len(active), dec.draftAdmissions, tc.slots, tc.wantDraftAdmissions)
 		}

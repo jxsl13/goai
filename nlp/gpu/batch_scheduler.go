@@ -43,6 +43,12 @@ type BatchMetrics struct {
 	Running int
 	// KVTokens counts cached positions across the active sequences.
 	KVTokens int
+	// PrefillTokens counts tokens evaluated in prompt prefill calls.
+	PrefillTokens uint64
+	// PrefillTokensReused counts prompt work skipped through cached prefixes.
+	PrefillTokensReused uint64
+	// PrefixCacheHits counts successful idle-slot and concurrent prefix reuse.
+	PrefixCacheHits uint64
 	// Generated is the total number of tokens emitted by the scheduler.
 	Generated uint64
 	// LastTTFT is the latest elapsed time from admission request to first token.

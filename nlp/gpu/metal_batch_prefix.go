@@ -1,6 +1,7 @@
 package gpu
 
 import (
+	"fmt"
 	"slices"
 
 	"github.com/jxsl13/goai/backend/gpudecode"
@@ -9,10 +10,17 @@ import (
 
 // Keep hybrid checkpoints bounded independently of the already reserved KV.
 const metalPrefixCheckpointBytes = 256 << 20
+const qwenPromptCheckpointTokens = 512
+
+type metalBlockCheckpoint struct {
+	length int
+	state  growBuffer
+}
 
 type metalSlotPrefix struct {
 	live, prompt []int
 	state        growBuffer
+	blocks       []metalBlockCheckpoint
 	used         uint64
 	liveMTP      *metalMTPSlot
 	promptMTP    bool
@@ -40,31 +48,43 @@ func (b *batchedMetalDecoder) newSequenceForPrompt(prompt []int, mtp bool) gpude
 	}
 	// The final prompt token always runs again to produce fresh logits.
 	prefix := prompt[:max(0, len(prompt)-1)]
-	slot, length, restore := -1, 0, false
+	slot, length := -1, 0
+	var restore buffer
 	for i, seq := range b.slots {
 		if seq != nil {
 			continue
 		}
 		p := &b.prefixes[i]
-		n := generation.SharedPrefix(prefix, p.live)
-		fromCheckpoint := false
+		common := generation.SharedPrefix(prefix, p.live)
+		n := common
+		var checkpoint buffer
 		if b.model.qwen35 != nil {
 			if n < len(p.live) || mtp && p.liveMTP == nil {
 				n = 0 // The live recurrent state cannot be rewound.
 			}
+			if !mtp {
+				for _, entry := range p.blocks {
+					if entry.length > common {
+						break
+					}
+					if entry.length > n {
+						n, checkpoint = entry.length, entry.state.b
+					}
+				}
+			}
 			if len(p.prompt) > n && (!mtp || p.promptMTP) && generation.SharedPrefix(prefix, p.prompt) == len(p.prompt) {
-				n, fromCheckpoint = len(p.prompt), true
+				n, checkpoint = len(p.prompt), p.state.b
 			}
 		}
 		if slot < 0 || n > length || n == length && p.used < b.prefixes[slot].used {
-			slot, length, restore = i, n, fromCheckpoint
+			slot, length, restore = i, n, checkpoint
 		}
 	}
 	if slot < 0 {
 		return nil
 	}
 	p := &b.prefixes[slot]
-	if restore && b.model.copyQwen35State(p.state.b, slot, 0, false, true) != nil {
+	if restore != nil && b.model.copyQwen35State(restore, slot, 0, false, true) != nil {
 		length = 0
 	}
 	var draft *metalMTPSlot
@@ -72,7 +92,7 @@ func (b *batchedMetalDecoder) newSequenceForPrompt(prompt []int, mtp bool) gpude
 		switch {
 		case length == 0:
 			draft = new(metalMTPSlot)
-		case restore:
+		case restore != nil:
 			if b.mtp.copyTail(slot, true) == nil {
 				draft = &metalMTPSlot{position: length}
 			} else {
@@ -84,6 +104,9 @@ func (b *batchedMetalDecoder) newSequenceForPrompt(prompt []int, mtp bool) gpude
 		}
 	}
 	p.live, p.liveMTP = nil, nil
+	for len(p.blocks) > 0 && p.blocks[len(p.blocks)-1].length > length {
+		b.releaseBlockCheckpoint(p, len(p.blocks)-1)
+	}
 	if length < len(p.prompt) {
 		p.prompt = nil
 		p.promptMTP = false
@@ -109,30 +132,79 @@ func (s *metalBatchSequence) RememberPrompt(tokens []int) {
 	p.prompt = nil
 	p.promptMTP = false
 	d := b.model
-	floats := d.qwen35StateFloats()
-	if floats > metalPrefixCheckpointBytes/4 {
-		return
-	}
 	if p.state.b == nil {
-		for b.checkpointBytes+floats*4 > metalPrefixCheckpointBytes {
-			oldest := -1
-			for i := range b.prefixes {
-				entry := &b.prefixes[i]
-				if entry.state.b != nil && (oldest < 0 || entry.used < b.prefixes[oldest].used) {
-					oldest = i
-				}
-			}
-			b.releaseSlotCheckpoint(oldest)
+		p.state = b.allocatePrefixState()
+		if p.state.b == nil {
+			return
 		}
-		if _, err := p.state.ensure(d.ops.newBuffer, floats); err != nil {
-			return // Prompt reuse is optional for the request.
-		}
-		b.checkpointBytes += p.state.n * 4
 	}
 	if d.copyQwen35State(p.state.b, s.slot, 0, false, false) == nil {
 		p.prompt = slices.Clone(tokens)
 		p.promptMTP = s.mtp != nil && s.mtp.position == len(tokens) && b.mtp.copyTail(s.slot, false) == nil
 	}
+}
+
+// rememberBlockPrefix retains the recurrent state at a committed alignment
+// point. The slot's live token history identifies the matching attention KV
+// when the sequence becomes idle.
+func (s *metalBatchSequence) rememberBlockPrefix() {
+	b := s.decoder
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.prefixes == nil || b.model == nil || b.model.qwen35 == nil ||
+		b.slots[s.slot] != s || s.mtp != nil || s.length%qwenPromptCheckpointTokens != 0 {
+		return
+	}
+	p := &b.prefixes[s.slot]
+	if len(p.blocks) > 0 && p.blocks[len(p.blocks)-1].length >= s.length {
+		return
+	}
+	state := b.allocatePrefixState()
+	if state.b == nil {
+		return
+	}
+	if err := b.model.copyQwen35State(state.b, s.slot, 0, false, false); err != nil {
+		b.checkpointBytes -= state.n * 4
+		state.release()
+		return
+	}
+	p.blocks = append(p.blocks, metalBlockCheckpoint{length: s.length, state: state})
+}
+
+func (b *batchedMetalDecoder) allocatePrefixState() growBuffer {
+	d := b.model
+	floats := d.qwen35StateFloats()
+	if floats == 0 || floats > metalPrefixCheckpointBytes/4 {
+		return growBuffer{}
+	}
+	for b.checkpointBytes+floats*4 > metalPrefixCheckpointBytes {
+		oldest := -1
+		for i := range b.prefixes {
+			p := &b.prefixes[i]
+			if (p.state.b != nil || len(p.blocks) > 0) && (oldest < 0 || p.used < b.prefixes[oldest].used) {
+				oldest = i
+			}
+		}
+		p := &b.prefixes[oldest]
+		if len(p.blocks) > 0 {
+			b.releaseBlockCheckpoint(p, 0)
+		} else {
+			b.releaseSlotCheckpoint(oldest)
+		}
+	}
+	var state growBuffer
+	if _, err := state.ensure(d.ops.newBuffer, floats); err != nil {
+		return growBuffer{}
+	}
+	b.checkpointBytes += state.n * 4
+	return state
+}
+
+func (b *batchedMetalDecoder) releaseBlockCheckpoint(p *metalSlotPrefix, i int) {
+	state := &p.blocks[i].state
+	b.checkpointBytes -= state.n * 4
+	state.release()
+	p.blocks = slices.Delete(p.blocks, i, i+1)
 }
 
 func (s *metalBatchSequence) RememberConsumed(tokens []int) {
@@ -150,6 +222,12 @@ func (b *batchedMetalDecoder) dropSlotPrefix(slot int) {
 		return
 	}
 	b.releaseSlotCheckpoint(slot)
+	p := &b.prefixes[slot]
+	for i := range p.blocks {
+		state := &p.blocks[i].state
+		b.checkpointBytes -= state.n * 4
+		state.release()
+	}
 	b.prefixes[slot] = metalSlotPrefix{}
 }
 
@@ -159,4 +237,71 @@ func (b *batchedMetalDecoder) releaseSlotCheckpoint(slot int) {
 	p.state.release()
 	p.prompt = nil
 	p.promptMTP = false
+}
+
+func (b *batchedMetalDecoder) promptForkNeedsLiveState() bool {
+	return b.model.qwen35 != nil
+}
+
+// forkPromptPrefixes copies committed attention and recurrent state between
+// active slots. Forks are ordered so a source is read before a later fork can
+// overwrite it. Sequence lengths change only after the whole copy commits.
+func (b *batchedMetalDecoder) forkPromptPrefixes(forks []promptPrefixFork) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	d := b.model
+	if d == nil {
+		return fmt.Errorf("nlp/gpu: Metal decoder is closed")
+	}
+
+	r, err := d.ops.newRecorder()
+	if err != nil {
+		return err
+	}
+	defer r.Free()
+	for _, fork := range forks {
+		source, ok := fork.source.(*metalBatchSequence)
+		target, targetOK := fork.target.(*metalBatchSequence)
+		if !ok || !targetOK || source == target || source.decoder != b || target.decoder != b ||
+			b.slots[source.slot] != source || b.slots[target.slot] != target ||
+			source.mtp != nil || target.mtp != nil || fork.length <= target.length || fork.length > source.length ||
+			(d.qwen35 != nil && fork.length != source.length) {
+			return fmt.Errorf("nlp/gpu: invalid Metal prompt prefix copy")
+		}
+		src, dst, n := source.slot*d.maxLen*d.kvDim, target.slot*d.maxLen*d.kvDim, fork.length*d.kvDim
+		for _, layer := range d.blocks {
+			if layer.dnet != nil {
+				state, history := d.qwen35.checkpointSizes()
+				if err := r.Blit(layer.dnet.state, source.slot*state, layer.dnet.state, target.slot*state, state); err != nil {
+					return err
+				}
+				if history > 0 {
+					windows := layer.dnet.history[0]
+					if err := r.Blit(windows, source.slot*history, windows, target.slot*history, history); err != nil {
+						return err
+					}
+				}
+			} else {
+				if err := r.Blit(layer.kC, src, layer.kC, dst, n); err != nil {
+					return err
+				}
+				if err := r.Blit(layer.vC, src, layer.vC, dst, n); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	if err := r.Finish(); err != nil {
+		// Copy completion may be partial, so no overwritten slot stays cached.
+		for _, fork := range forks {
+			b.dropSlotPrefix(fork.target.(*metalBatchSequence).slot)
+		}
+		return err
+	}
+	for _, fork := range forks {
+		target := fork.target.(*metalBatchSequence)
+		b.dropSlotPrefix(target.slot)
+		target.length = fork.length
+	}
+	return nil
 }
