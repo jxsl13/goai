@@ -253,6 +253,38 @@ kernel void moe_expert_mm(device const float *x [[buffer(0)]],
     }
 }
 
+inline void stage_dense_weight(device const uchar *block, device half *dest, ushort sub, ushort wk) {
+    if (expertQuant == 14) {
+        ushort halfBlock = sub / 4, quarter = sub % 4;
+        device const uchar *low = block + halfBlock * 64 + (quarter % 2) * 32 + wk;
+        device const uchar *high = block + 128 + halfBlock * 32 + wk;
+        float scale = float(*(device const half *)(block + 208)) * float(((device const char *)(block + 192))[2 * sub + wk / 16]);
+        #pragma clang loop unroll(full)
+        for (ushort i = 0; i < 16; ++i) {
+            uint q = ((low[i] >> (4 * (quarter / 2))) & 15) | (((high[i] >> (2 * quarter)) & 3) << 4);
+            dest[i] = half(scale * float(int(q) - 32));
+        }
+    } else {
+        float2 factors = q4k_factors(block, sub);
+        device const uchar *packed = block + 16 + 32 * (sub / 2) + wk;
+        #pragma clang loop unroll(full)
+        for (ushort i = 0; i < 16; ++i) {
+            uint q = sub % 2 ? packed[i] >> 4 : packed[i] & 15;
+            dest[i] = half(factors.x * float(q) - factors.y);
+        }
+    }
+}
+
+
+kernel void expand_quant_rows_f16(device const uchar *w [[buffer(0)]], device half *out [[buffer(1)]],
+    constant uint2 &shape [[buffer(2)]], uint id [[thread_position_in_grid]]) {
+    uint k = shape.x, n = shape.y;
+    uint row = id / (k / 16), col = (id % (k / 16)) * 16;
+    if (row >= n) return;
+    uint blockBytes = expertQuant == 14 ? 210 : 144;
+    device const uchar *block = w + (ulong(row) * (k / 256) + col / 256) * blockBytes;
+    stage_dense_weight(block, out + ulong(row) * k + col, (col / 32) % 8, col % 32);
+}
 kernel void expert_combine(device const float *rows, device const int *assignments,
                            device const float *weights, device float *out,
                            constant uint2 &shape, uint i [[thread_position_in_grid]]) {

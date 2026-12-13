@@ -134,12 +134,21 @@ func newQuantMetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, sequences int)
 		}
 	}
 	pooled := dev.NewDecodeRecorderPool()
+	configure := func(r recorder, err error) (recorder, error) {
+		r, err = uncachedMetalRecorder(r, err)
+		if err == nil && sequences >= 64 {
+			if cache, ok := r.(interface{ EnableBatchWeightCache() }); ok {
+				cache.EnableBatchWeightCache()
+			}
+		}
+		return r, err
+	}
 	acquire := func(concurrent bool) (recorder, error) {
-		return uncachedMetalRecorder(pooled(concurrent))
+		return configure(pooled(concurrent))
 	}
 	ops := metalOpsWithPool(dev, acquire)
 	ops.newProfilingRecorder = func(maxEvents int, dst *backend.RecorderProfile) (recorder, error) {
-		return uncachedMetalRecorder(dev.NewDecodeProfilingRecorder(maxEvents, dst))
+		return configure(dev.NewDecodeProfilingRecorder(maxEvents, dst))
 	}
 	ops.mapQWeight = func(weight *nn.QuantLinear) (qweight, error) {
 		if len(weight.Weight) == 0 {

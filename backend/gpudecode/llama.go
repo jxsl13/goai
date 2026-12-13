@@ -107,6 +107,13 @@ type BatchedLlama interface {
 	Close()
 }
 
+// BatchedLlamaPrefiller can append a prompt to each active sequence in one
+// batch and return the next-token argmax after each prompt.
+type BatchedLlamaPrefiller interface {
+	BatchedLlama
+	Prefill(active []BatchSequence, prompts [][]int32) ([]int32, error)
+}
+
 // BatchedLlamaProvider constructs an F16 decoder with paged KV state.
 type BatchedLlamaProvider interface {
 	NewBatchedLlamaF16(weights LlamaWeights, maxSeqs, maxLen int) (BatchedLlama, error)

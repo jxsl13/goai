@@ -16,9 +16,8 @@ type metalBatchAttention interface {
 		heads, kvHeads, dk, qStride, kvStride, kOff, vOff int, posDiv, scale float32, interleaved bool) error
 }
 
-// batchedMetalDecoder consumes one token per active sequence using shared
-// resident weights and independent binary16 KV state. It serializes calls;
-// supply several active sequences in the same call to share projections.
+// batchedMetalDecoder serves independent binary16 KV slots with shared
+// resident weights. It serializes decode and prefill calls.
 type batchedMetalDecoder struct {
 	mu     sync.Mutex
 	model  *Decoder
@@ -29,12 +28,14 @@ type batchedMetalDecoder struct {
 	states []uint32
 }
 
-var _ gpudecode.BatchedLlama = (*batchedMetalDecoder)(nil)
+var _ gpudecode.BatchedLlamaPrefiller = (*batchedMetalDecoder)(nil)
 
 // NewBatchedQuantMetalFromGGUF serves dense Llama sequences from a single set
 // of mapped Metal weights. Keep raw open until Close. Reserve one KV slot per
 // maxSequences in [1,512], with capacity contextLimit per slot; zero uses the
 // checkpoint's context size. NewSequence returns nil when every slot is live.
+// With at least 64 reserved slots, wide projections may retain F16 expansions
+// within the shared Metal weight-cache budget.
 func NewBatchedQuantMetalFromGGUF(raw *gguf.RawFileHandle, maxSequences, contextLimit int) (gpudecode.BatchedLlama, error) {
 	if maxSequences < 1 || maxSequences > 512 {
 		return nil, fmt.Errorf("nlp/gpu: Metal sequence capacity %d outside [1,512]", maxSequences)
@@ -121,7 +122,7 @@ func (b *batchedMetalDecoder) Logits(active []gpudecode.BatchSequence, tokens []
 	if err != nil {
 		return nil, err
 	}
-	if err := b.forward(len(active), logits); err != nil {
+	if err := b.forward(b.tokens[:len(active)], b.states[:2*len(active)], logits, nil); err != nil {
 		logits.Release()
 		return nil, err
 	}
@@ -141,34 +142,109 @@ func (b *batchedMetalDecoder) Decode(active []gpudecode.BatchSequence, tokens []
 	if err != nil {
 		return nil, err
 	}
-	if err := b.forward(rows, logits); err != nil {
+	if err := b.forward(b.tokens[:rows], b.states[:2*rows], logits, nil); err != nil {
 		return nil, err
 	}
 	result := make([]int32, rows)
-	if argmax, ok := logits.(deviceArgmaxRows); ok {
-		if err := argmax.ArgmaxRowsInto(d.v, result); err != nil {
-			return nil, err
-		}
-	} else {
-		host := make([]float32, rows*d.v)
-		if err := logits.DownloadF32(host); err != nil {
-			return nil, err
-		}
-		for row := range result {
-			result[row] = int32(sampling.Argmax(host[row*d.v : (row+1)*d.v]))
-		}
+	if err := batchArgmax(logits, d.v, result); err != nil {
+		return nil, err
 	}
 	b.advance(rows)
 	return result, nil
 }
 
-func (b *batchedMetalDecoder) prepare(active []gpudecode.BatchSequence, tokens []int32) error {
+func batchArgmax(logits buffer, vocab int, result []int32) error {
+	if argmax, ok := logits.(deviceArgmaxRows); ok {
+		return argmax.ArgmaxRowsInto(vocab, result)
+	}
+	host := make([]float32, len(result)*vocab)
+	if err := logits.DownloadF32(host); err != nil {
+		return err
+	}
+	for row := range result {
+		result[row] = int32(sampling.Argmax(host[row*vocab : (row+1)*vocab]))
+	}
+	return nil
+}
+
+// Prefill appends independent prompts to the given sequences. It returns
+// one argmax per prompt, in order. All inputs are validated before encoding,
+// and sequence lengths advance only after the whole batch succeeds.
+func (b *batchedMetalDecoder) Prefill(active []gpudecode.BatchSequence, prompts [][]int32) ([]int32, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if err := b.selectSequences(active, len(prompts)); err != nil {
+		return nil, err
+	}
 	d := b.model
-	if d == nil {
+	for i, prompt := range prompts {
+		if len(prompt) == 0 || len(prompt) > d.maxLen-b.active[i].length {
+			return nil, fmt.Errorf("nlp/gpu: invalid Metal prefill length at row %d", i)
+		}
+		for _, token := range prompt {
+			if token < 0 || int(token) >= d.v {
+				return nil, fmt.Errorf("nlp/gpu: Metal prefill token outside vocabulary at row %d", i)
+			}
+		}
+	}
+
+	// The driver records up to 512 token rows. Adjacent rows can share a
+	// sequence slot but write distinct positions. Attention sees only the
+	// prefix through the row's position after all new keys have been written.
+	const tile = 512
+	tokens := make([]int, 0, tile)
+	states := make([]uint32, 0, 2*tile)
+	selected := make([]int, 0, len(active))
+	result := make([]int32, len(active))
+	seq, offset := 0, 0
+	for seq < len(prompts) {
+		first := seq
+		tokens, states, selected = tokens[:0], states[:0], selected[:0]
+		for seq < len(prompts) && len(tokens) < tile {
+			s := b.active[seq]
+			base := uint32(s.slot * d.maxLen * d.kvDim)
+			count := min(tile-len(tokens), len(prompts[seq])-offset)
+			for i, token := range prompts[seq][offset : offset+count] {
+				tokens = append(tokens, int(token))
+				states = append(states, base, uint32(s.length+offset+i))
+			}
+			offset += count
+			if offset == len(prompts[seq]) {
+				selected = append(selected, len(tokens)-1)
+				seq++
+				offset = 0
+			}
+		}
+		var logits buffer
+		if len(selected) != 0 {
+			var err error
+			logits, err = logitsForRows(d.ops, d.logits.b, d.logitsRows, &d.fullLogits, len(selected), d.v)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if err := b.forward(tokens, states, logits, selected); err != nil {
+			return nil, err
+		}
+		if len(selected) != 0 {
+			if err := batchArgmax(logits, d.v, result[first:seq]); err != nil {
+				return nil, err
+			}
+		}
+	}
+
+	for i, prompt := range prompts {
+		b.active[i].length += len(prompt)
+	}
+	return result, nil
+}
+
+func (b *batchedMetalDecoder) selectSequences(active []gpudecode.BatchSequence, inputs int) error {
+	if b.model == nil {
 		return fmt.Errorf("nlp/gpu: Metal batch decoder is closed")
 	}
-	if len(active) != len(tokens) || len(active) == 0 || len(active) > len(b.slots) {
-		return fmt.Errorf("nlp/gpu: invalid Metal batch of %d sequences and %d tokens", len(active), len(tokens))
+	if len(active) != inputs || len(active) == 0 || len(active) > len(b.slots) {
+		return fmt.Errorf("nlp/gpu: invalid Metal batch of %d sequences and %d inputs", len(active), inputs)
 	}
 	clear(b.seen)
 	for row, handle := range active {
@@ -176,11 +252,22 @@ func (b *batchedMetalDecoder) prepare(active []gpudecode.BatchSequence, tokens [
 		if !ok || s == nil || s.decoder != b || b.slots[s.slot] != s || b.seen[s.slot] {
 			return fmt.Errorf("nlp/gpu: invalid or repeated Metal sequence at row %d", row)
 		}
-		if tokens[row] < 0 || int(tokens[row]) >= d.v || s.length >= d.maxLen {
+		b.seen[s.slot], b.active[row] = true, s
+	}
+	return nil
+}
+
+func (b *batchedMetalDecoder) prepare(active []gpudecode.BatchSequence, tokens []int32) error {
+	if err := b.selectSequences(active, len(tokens)); err != nil {
+		return err
+	}
+	d := b.model
+	for row, token := range tokens {
+		s := b.active[row]
+		if token < 0 || int(token) >= d.v || s.length >= d.maxLen {
 			return fmt.Errorf("nlp/gpu: Metal batch row %d outside token or position limits", row)
 		}
-		b.seen[s.slot] = true
-		b.active[row], b.tokens[row] = s, int(tokens[row])
+		b.tokens[row] = int(token)
 		b.states[2*row], b.states[2*row+1] = uint32(s.slot*d.maxLen*d.kvDim), uint32(s.length)
 	}
 	return nil
@@ -192,8 +279,8 @@ func (b *batchedMetalDecoder) advance(rows int) {
 	}
 }
 
-func (b *batchedMetalDecoder) forward(rows int, logits buffer) error {
-	d := b.model
+func (b *batchedMetalDecoder) forward(tokens []int, states []uint32, logits buffer, selected []int) error {
+	d, rows := b.model, len(tokens)
 	scratch, err := d.scratchForRows(rows)
 	if err != nil {
 		return err
@@ -201,7 +288,7 @@ func (b *batchedMetalDecoder) forward(rows int, logits buffer) error {
 	old := d.selectScratch(scratch)
 	defer d.selectScratch(old)
 	host := d.batchEmbedHost(rows)
-	if err := d.gatherEmbeddings(host, b.tokens[:rows]); err != nil {
+	if err := d.gatherEmbeddings(host, tokens); err != nil {
 		return err
 	}
 	if err := d.dx.b.UploadF32(host); err != nil {
@@ -221,11 +308,23 @@ func (b *batchedMetalDecoder) forward(rows int, logits buffer) error {
 		return fmt.Errorf("nlp/gpu: Metal recorder lacks batched binary16 attention")
 	}
 	for _, layer := range d.blocks {
-		if err := b.recordLayer(r, attention, layer, rows); err != nil {
+		if err := b.recordLayer(r, attention, layer, rows, states); err != nil {
 			return err
 		}
 	}
-	if err := d.norm(r, d.dx.b, d.gFinal.b, d.bFinalBeta(), d.xn.b, rows); err != nil {
+	if logits == nil {
+		return r.Finish()
+	}
+	input := d.dx.b
+	if selected != nil {
+		input, rows = d.mo.b, len(selected)
+		for dst, src := range selected {
+			if err := r.Blit(d.dx.b, src*d.d, input, dst*d.d, d.d); err != nil {
+				return err
+			}
+		}
+	}
+	if err := d.norm(r, input, d.gFinal.b, d.bFinalBeta(), d.xn.b, rows); err != nil {
 		return err
 	}
 	if err := recordBarrier(r); err != nil {
@@ -237,7 +336,7 @@ func (b *batchedMetalDecoder) forward(rows int, logits buffer) error {
 	return r.Finish()
 }
 
-func (b *batchedMetalDecoder) recordLayer(r recorder, attention metalBatchAttention, layer block, rows int) error {
+func (b *batchedMetalDecoder) recordLayer(r recorder, attention metalBatchAttention, layer block, rows int, states []uint32) error {
 	d := b.model
 	if err := d.recordAttnNorm(r, layer, rows); err != nil {
 		return err
@@ -264,7 +363,7 @@ func (b *batchedMetalDecoder) recordLayer(r recorder, attention metalBatchAttent
 	if err := recordBarrier(r); err != nil {
 		return err
 	}
-	if err := attention.RecordBatchedAttentionF16KV(q, k, v, d.dinv.b, layer.kC, layer.vC, d.attn.b, b.states[:2*rows],
+	if err := attention.RecordBatchedAttentionF16KV(q, k, v, d.dinv.b, layer.kC, layer.vC, d.attn.b, states,
 		d.h, d.kvH, d.dk, qStride, kvStride, kOff, vOff, d.posDiv, d.scale, layer.ropeInterleaved); err != nil {
 		return err
 	}

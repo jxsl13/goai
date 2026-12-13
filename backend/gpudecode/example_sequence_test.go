@@ -27,3 +27,17 @@ func ExampleBatchSequence() {
 	// 17
 	// 0
 }
+
+func ExampleBatchedLlamaPrefiller() {
+	// A service can use packed prefill when its decoder exposes the capability.
+	var decoder gpudecode.BatchedLlama
+	if prefill, ok := decoder.(gpudecode.BatchedLlamaPrefiller); ok {
+		seq := prefill.NewSequence()
+		defer seq.Release()
+		next, err := prefill.Prefill([]gpudecode.BatchSequence{seq}, [][]int32{{1, 12, 42}})
+		fmt.Println(next, err)
+		return
+	}
+	fmt.Println("Packed prefill is unavailable")
+	// Output: Packed prefill is unavailable
+}
