@@ -49,7 +49,7 @@ var bpeByteRunes, bpeRuneBytes = func() ([256]rune, []int16) {
 
 // BPETokenizer is a GPT-2 / HuggingFace byte-level BPE tokenizer (Sennrich et al. 2016
 // BPE §R33; GPT-2 byte-level variant, Radford 2019, §R90) — the tokenizer of the
-// Llama-3, Qwen and Mistral GGUF model families ("gpt2"/"bpe"). The splitter defaults to
+// Llama-3, Qwen, Mistral and Gemma 4 GGUF model families. The splitter defaults to
 // GPT-2. Qwen4 GGUF metadata selects Qwen4's Unicode boundaries and gives a vocabulary
 // entry for a complete pre-token priority over merges. Raw bytes use bytesToUnicode, and
 // BPE merges are applied by RANK: the vocabulary's merge list is an ordered set of
@@ -68,6 +68,7 @@ type BPETokenizer struct {
 	specials specialSet // markers parsed only by EncodeSpecial (§B60)
 	qwen4    bool       // GGUF Qwen4 pre-tokenization and whole-piece vocabulary lookup
 	qwen35   bool       // GGUF Qwen3.5 pre-tokenization: the Qwen4 split with ordinary merges
+	gemma4   bool       // raw UTF-8 with metaspace and explicit byte fallback
 }
 
 // NewBPE builds a byte-level BPE tokenizer from a vocabulary (byte-mapped token strings
@@ -229,11 +230,7 @@ func (t *BPETokenizer) bpeIntoQuad(mapped string, out []int, parts []ggufPart) [
 	}
 
 	for k := 0; k < len(parts)-1; k++ {
-		if id, ok := t.vocab[mapped[parts[k].start:parts[k+1].start]]; ok {
-			out = append(out, id)
-		} else if t.hasUnk {
-			out = append(out, t.unkID)
-		}
+		out = t.appendPiece(out, mapped[parts[k].start:parts[k+1].start])
 	}
 	return out
 }
@@ -324,11 +321,20 @@ func (t *BPETokenizer) bpeIntoHeap(mapped string, out []int, parts []ggufPart) [
 		}
 	}
 	for i := 0; i != m; i = next[i] {
-		if id, ok := t.vocab[mapped[parts[i].start:parts[next[i]].start]]; ok {
-			out = append(out, id)
-		} else if t.hasUnk {
-			out = append(out, t.unkID)
-		}
+		out = t.appendPiece(out, mapped[parts[i].start:parts[next[i]].start])
+	}
+	return out
+}
+
+func (t *BPETokenizer) appendPiece(out []int, piece string) []int {
+	if id, ok := t.vocab[piece]; ok && (!t.gemma4 || !t.specials.blocked(piece)) {
+		return append(out, id)
+	}
+	if t.gemma4 {
+		return t.appendGemma4Bytes(out, piece)
+	}
+	if t.hasUnk {
+		return append(out, t.unkID)
 	}
 	return out
 }
@@ -337,6 +343,9 @@ func (t *BPETokenizer) bpeIntoHeap(mapped string, out []int, parts []ggufPart) [
 // rules, byte vocabulary and merge ranks. It reuses merge and mapping scratch
 // across pieces. EncodeSpecial also recognizes registered marker text.
 func (t *BPETokenizer) Encode(text string) []int {
+	if t.gemma4 {
+		return t.encodeGemma4(text)
+	}
 	var ids []int
 	var parts []ggufPart // merge scratch, reused across pieces
 	var mapped []byte    // byte→Unicode buffer, reused (truncated) across pieces
@@ -388,8 +397,11 @@ func (t *BPETokenizer) Encode(text string) []int {
 }
 
 // Decode reconstructs the original text: token ids → byte-mapped symbols → invert the
-// byte→Unicode map back to raw bytes. Byte-exact for any input the vocabulary covers.
+// byte→Unicode map back to raw bytes. Gemma 4 unescapes metaspace and byte pieces.
 func (t *BPETokenizer) Decode(ids []int) string {
+	if t.gemma4 {
+		return t.decodeGemma4(ids)
+	}
 	if len(ids) == 1 {
 		id := ids[0]
 		if uint(id) >= uint(len(t.decoder)) {
@@ -441,16 +453,16 @@ func writeBPEBytes(out *strings.Builder, symbol string) string {
 	return ""
 }
 
-// BPEFromGGUF builds a byte-level BPE tokenizer from the metadata map of a parsed GGUF
-// model file (§R88): tokenizer.ggml.model must be "gpt2" or "bpe", with
-// tokenizer.ggml.tokens (the byte-mapped vocabulary) and tokenizer.ggml.merges (the
+// BPEFromGGUF builds a BPE tokenizer from the metadata map of a parsed GGUF
+// model file (§R88): tokenizer.ggml.model must be "gpt2", "bpe", or "gemma4", with
+// tokenizer.ggml.tokens (the vocabulary) and tokenizer.ggml.merges (the
 // ordered "left right" merge rules). This wires a real .gguf model's embedded BPE
 // tokenizer — the Llama-3 / Qwen / Mistral family — to NewBPE, so weights and tokenizer
 // load from one file. SentencePiece/Unigram models ("t5"/"llama") use UnigramFromGGUF.
 func BPEFromGGUF(meta map[string]any) (*BPETokenizer, error) {
 	model, _ := meta[ggufTokModel].(string)
 	switch model {
-	case "gpt2", "bpe":
+	case "gpt2", "bpe", "gemma4":
 	case "t5", "llama":
 		return nil, fmt.Errorf("nlp: GGUF tokenizer.ggml.model=%q is SentencePiece/Unigram, use UnigramFromGGUF", model)
 	default:
@@ -487,6 +499,7 @@ func BPEFromGGUF(meta map[string]any) (*BPETokenizer, error) {
 	// Plain Encode is unaffected: it still treats every marker as literal text.
 	t.qwen4 = meta["tokenizer.ggml.pre"] == "qwen4"
 	t.qwen35 = meta["tokenizer.ggml.pre"] == "qwen35"
+	t.gemma4 = model == "gemma4"
 	t.AddSpecialTokens(ggufSpecials(meta, vocab))
 	return t, nil
 }

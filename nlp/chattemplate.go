@@ -42,7 +42,7 @@ type ChatToolCall struct {
 //
 // Supported families (the names NewChatTemplate accepts): "chatml" (Qwen2/2.5 class),
 // "qwen3", "qwen35", "qwen38",
-// "llama3" (Meta-Llama-3-Instruct), "gemma" (gemma-it), "mistral"
+// "llama3" (Meta-Llama-3-Instruct), "gemma" (gemma-it), "gemma4" (text chat), "mistral"
 // (Mistral-7B-Instruct-v0.3 class), "phi3" (Phi-3-instruct), "granite"
 // (IBM Granite 3.x instruct), "olmo2" (allenai OLMo-2 Instruct), "deepseek" (DeepSeek-V2/V3 chat), "zephyr" (Zephyr / StableLM-2-Zephyr class).
 //
@@ -83,7 +83,7 @@ func WithoutBOS() ChatRenderOption {
 	return func(c *chatRenderCfg) { c.withoutBOS = true }
 }
 
-// WithThinking controls the Qwen3 family's thinking mode. Without this option,
+// WithThinking controls thinking for Qwen3 and Gemma 4. Without this option,
 // the renderer uses the checkpoint family's default.
 func WithThinking(enabled bool) ChatRenderOption {
 	return func(c *chatRenderCfg) { c.thinking = &enabled }
@@ -95,14 +95,14 @@ func WithChatTools(tools ...json.RawMessage) ChatRenderOption {
 }
 
 // NewChatTemplate returns the native renderer for a known family name: "chatml",
-// "qwen3", "qwen35", "qwen38", "llama3", "gemma", "mistral", "phi3",
+// "qwen3", "qwen35", "qwen38", "llama3", "gemma", "gemma4", "mistral", "phi3",
 // "granite", "olmo2", "deepseek" or "zephyr".
 // olmo2/deepseek/zephyr are explicit-only (no [DetectChatTemplate] entry): their
 // distinguishing tokens are shared with other families or live in jinja variables,
 // so auto-detection could silently mis-prompt — name the family instead.
 func NewChatTemplate(family string) (*ChatTemplate, error) {
 	switch family {
-	case "chatml", "qwen3", "qwen35", "qwen38", "llama3", "gemma", "mistral", "phi3", "granite", "olmo2", "deepseek", "zephyr":
+	case "chatml", "qwen3", "qwen35", "qwen38", "llama3", "gemma", "gemma4", "mistral", "phi3", "granite", "olmo2", "deepseek", "zephyr":
 		return &ChatTemplate{family: family}, nil
 	}
 	return nil, fmt.Errorf("nlp: NewChatTemplate: unknown family %q", family)
@@ -130,7 +130,10 @@ func NewChatTemplate(family string) (*ChatTemplate, error) {
 func DetectChatTemplate(jinja string) (*ChatTemplate, error) {
 	switch {
 	case strings.Contains(jinja, "<|turn>") && strings.Contains(jinja, "<|channel>"):
-		return nil, fmt.Errorf("nlp: DetectChatTemplate: Gemma 4 chat template unsupported; raw jinja: %s", jinja)
+		if strings.Contains(jinja, "continue_same_model_turn") && strings.Contains(jinja, "<|think|>") {
+			return &ChatTemplate{family: "gemma4"}, nil
+		}
+		return nil, fmt.Errorf("nlp: DetectChatTemplate: unrecognized Gemma 4 chat template; raw jinja: %s", jinja)
 	case strings.Contains(jinja, "<|im_start|>") && strings.Contains(jinja, "Conflicting thinking settings"):
 		return nil, fmt.Errorf("nlp: DetectChatTemplate: Qwen4 chat template unsupported; raw jinja: %s", jinja)
 	case strings.Contains(jinja, "<|im_start|>") && strings.Contains(jinja, "enable_thinking"):
@@ -204,6 +207,8 @@ func (t *ChatTemplate) SpecialTokens() []string {
 		markers = []string{"<|im_start|>", "<|im_end|>", "<think>", "</think>", "<tool_call>", "</tool_call>", "<tool_response>", "</tool_response>"}
 	case "llama3":
 		markers = []string{"<|begin_of_text|>", "<|start_header_id|>", "<|end_header_id|>", "<|eot_id|>"}
+	case "gemma4":
+		markers = []string{"<bos>", "<|turn>", "<turn|>", "<|channel>", "<channel|>", "<|think|>"}
 	case "gemma":
 		markers = []string{"<bos>", "<start_of_turn>", "<end_of_turn>"}
 	case "mistral":
@@ -237,6 +242,8 @@ func (t *ChatTemplate) Render(messages []ChatMessage, opts ...ChatRenderOption) 
 	switch t.family {
 	case "qwen3", "qwen35", "qwen38":
 		return renderQwenChat(messages, cfg, t.family)
+	case "gemma4":
+		return renderGemma4Chat(messages, cfg)
 	}
 	for i, m := range messages {
 		switch m.Role {

@@ -208,3 +208,82 @@ func TestMappedDecodeProjection(t *testing.T) {
 		})
 	}
 }
+
+func TestMappedQuantExpertProjection(t *testing.T) {
+	if !Available() {
+		t.Skip("requires Metal")
+	}
+	const width, outputs = 256, 512
+	for _, qt := range []gguf.QuantType{gguf.Q8_0, gguf.Q4_K, gguf.Q6_K, gguf.Q5_1} {
+		t.Run(fmt.Sprint(qt), func(t *testing.T) {
+			matrix := tensor.New(tensor.F32, tensor.Shape{2, outputs, width})
+			for i := range matrix.Numel() {
+				matrix.Storage().F32()[i] = float32(math.Sin(float64(i) * .029))
+			}
+			file, err := os.CreateTemp(t.TempDir(), "*.gguf")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer file.Close()
+			const name = "expert.weight"
+			if err := gguf.WriteQuantized(file, &gguf.File{Tensors: map[string]*tensor.Tensor{name: matrix}}, map[string]gguf.QuantType{name: qt}); err != nil {
+				t.Fatal(err)
+			}
+			size, err := file.Seek(0, io.SeekCurrent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			page := int64(os.Getpagesize())
+			if err := file.Truncate((size + page - 1) / page * page); err != nil {
+				t.Fatal(err)
+			}
+			raw, err := gguf.OpenRaw(file.Name())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer raw.Close()
+			pages, offset, ok := raw.MappedTensorPages(name)
+			if !ok {
+				t.Fatal("expected mapped file pages")
+			}
+			bank := raw.Tensors[name].Data
+			start := len(bank) / 2
+			mapped, err := (Backend{}).MapQuant(pages, offset+start, uint32(qt), outputs, width)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer mapped.Close()
+			copied, err := (Backend{}).UploadQuant(bank[start:], uint32(qt), outputs, width)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer copied.Close()
+			for _, rows := range []int{1, 24} {
+				x := tensor.New(tensor.F32, tensor.Shape{rows, width})
+				for i := range x.Numel() {
+					x.Storage().F32()[i] = 0.125 * float32(math.Cos(float64(i)*.037))
+				}
+				got, err := mapped.QMatMul(x)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want, err := copied.QMatMul(x)
+				if err != nil {
+					t.Fatal(err)
+				}
+				g, w := got.Storage().F32(), want.Storage().F32()
+				if rows > 1 && (qt == gguf.Q4_K || qt == gguf.Q6_K) {
+					// The tiled path rounds the operands and result through half precision.
+					for i, v := range w {
+						delta := math.Abs(float64(v - g[i]))
+						if math.IsNaN(delta) || delta > 0.015 {
+							t.Fatalf("%d rows: logit %d differs by %g", rows, i, delta)
+						}
+					}
+				} else if !slices.Equal(g, w) {
+					t.Fatalf("%d rows: mapped and copied projections differ", rows)
+				}
+			}
+		})
+	}
+}

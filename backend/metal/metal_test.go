@@ -131,6 +131,9 @@ func TestMetalMHACrossReference(t *testing.T) {
 		{"gqa", 5, 5, 4, 2, 8, true, 1},  // grouped-query
 		{"mqa", 8, 8, 8, 1, 4, false, 1}, // multi-query
 		{"decode32", 1, 193, 32, 8, 32, true, 1},
+		{"decode256", 1, 97, 16, 8, 256, false, 16},
+		{"decode512", 1, 129, 16, 2, 512, true, math.Sqrt(512)},
+		{"prefill512", 9, 97, 16, 2, 512, true, math.Sqrt(512)},
 		{"kvcache", 3, 7, 2, 2, 8, true, 1},     // sq<sk incremental decode
 		{"attnscale", 6, 6, 4, 4, 8, true, 1.2}, // YaRN attn temperature
 		// NOTE (§T624/§B56): kept at small seq. The sq==sk prefill route now goes

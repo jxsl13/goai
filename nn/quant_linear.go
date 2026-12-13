@@ -26,9 +26,28 @@ type QuantLinear struct {
 
 	// Each backend can prepare its own resident weight once. Close releases all
 	// handles after callers finish using the layer.
-	resMu  sync.RWMutex
-	res    map[backend.Backend]backend.ResidentWeight
-	closed bool
+	mappedPages  []byte
+	mappedOffset int
+	resMu        sync.RWMutex
+	res          map[backend.Backend]backend.ResidentWeight
+	closed       bool
+}
+
+// NewMappedQuantLinear borrows an encoded matrix and the file pages covering it.
+// Pages and offset must identify the same bytes as q.Data, as returned by
+// [gguf.RawFileHandle.MappedTensorPages]. Keep the mapping open until Close.
+func NewMappedQuantLinear(q gguf.QuantTensor, pages []byte, offset int) (*QuantLinear, error) {
+	if err := q.GatherRowsF32(nil, nil); err != nil {
+		return nil, err
+	}
+	if len(q.Data) == 0 || offset < 0 || offset > len(pages)-len(q.Data) ||
+		&pages[offset] != &q.Data[0] {
+		return nil, fmt.Errorf("nn: mapped quantized matrix does not match its file pages")
+	}
+	return &QuantLinear{
+		Weight: q.Data, QT: gguf.QuantType(q.GGType), In: q.Shape[1], Out: q.Shape[0],
+		mappedPages: pages, mappedOffset: offset,
+	}, nil
 }
 
 // Forward computes y[M,Out] = x[M,In] · dequant(W)ᵀ. It prefers the active backend's accelerated
@@ -110,7 +129,15 @@ func (q *QuantLinear) prepareResident(b backend.Backend) backend.ResidentWeight 
 	if w, seen := q.res[b]; seen {
 		return w
 	}
-	w, err := rb.UploadQuant(q.Weight, uint32(q.QT), q.Out, q.In)
+	var err error
+	if mapper, ok := b.(interface {
+		MapQuant(pages []byte, offset int, quantType uint32, n, k int) (backend.ResidentWeight, error)
+	}); ok && len(q.mappedPages) > 0 {
+		w, err = mapper.MapQuant(q.mappedPages, q.mappedOffset, uint32(q.QT), q.Out, q.In)
+	}
+	if w == nil {
+		w, err = rb.UploadQuant(q.Weight, uint32(q.QT), q.Out, q.In)
+	}
 	if err != nil {
 		w = nil
 	}
@@ -128,15 +155,18 @@ func TryResidentBF16Group(ctx *backend.Context, x *tensor.Tensor, weights ...*Qu
 	return tryResidentProjectionGroup(ctx, x, backend.CPU, nil, weights, nil)
 }
 
-// TryResidentQuantGroup uses a shared activation for eager CPU projections.
+// TryResidentQuantGroup uses a shared activation for eager resident projections.
 func TryResidentQuantGroup(ctx *backend.Context, x *tensor.Tensor, weights ...*QuantLinear) ([3]*tensor.Tensor, bool, error) {
 	return tryResidentQuantGroupOn(ctx, x, nil, weights, nil)
 }
 
 func tryResidentQuantGroupOn(ctx *backend.Context, x *tensor.Tensor, b backend.Backend, weights []*QuantLinear, work *QuantProjectionWorkspace) ([3]*tensor.Tensor, bool, error) {
 	name := backend.CPU
-	if ctx != nil && ctx.Backend != nil && ctx.Backend.Name() == backend.CPUQ8K {
-		name = backend.CPUQ8K
+	if ctx != nil && ctx.Backend != nil {
+		switch ctx.Backend.Name() {
+		case backend.CPUQ8K, backend.Metal:
+			name = ctx.Backend.Name()
+		}
 	}
 	out, used, err := tryResidentProjectionGroup(ctx, x, name, b, weights, work)
 	if !used && err == nil && work != nil && work.strictBatch {

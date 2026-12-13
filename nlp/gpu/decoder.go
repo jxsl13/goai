@@ -366,6 +366,8 @@ type decoderScratch struct {
 // Decoder holds a Llama's weights + KV cache as device-resident buffers and runs one batched decode
 // step per token. Not safe for concurrent use — one Decoder per goroutine. Release when done.
 type Decoder struct {
+	eager                                         *generation.EagerDecode
+	hostLogits                                    []float32
 	ops                                           backendOps
 	recurrentPos                                  int // committed position for Mamba, Mamba-2, Jamba and RWKV
 	d, h, kvH, dk, kvDim, half, hidden, v, maxLen int
@@ -3919,7 +3921,7 @@ func (d *Decoder) stepCache(token, pos int) error {
 }
 
 func (d *Decoder) hasUncheckpointedRecurrentState() bool {
-	return d.mamba || d.mamba2 || d.rwkv || d.jamba
+	return d.eager != nil || d.mamba || d.mamba2 || d.rwkv || d.jamba
 }
 
 func (d *Decoder) stepIntoWithLogits(token, pos int, logits, nextLogits bool) (err error) {
@@ -3928,6 +3930,16 @@ func (d *Decoder) stepIntoWithLogits(token, pos int, logits, nextLogits bool) (e
 	}
 	if token < 0 || token >= d.v {
 		return fmt.Errorf("nlp/gpu(%s): token %d out of vocab %d", d.ops.name, token, d.v)
+	}
+	if d.eager != nil {
+		var out []float32
+		if logits {
+			if len(d.hostLogits) != d.v {
+				d.hostLogits = make([]float32, d.v)
+			}
+			out = d.hostLogits
+		}
+		return d.eager.Step([]int{token}, pos, true, !logits, out)
 	}
 	if d.qwen35 != nil {
 		if err := d.qwen35.beginStep(pos); err != nil {
@@ -3995,6 +4007,9 @@ func (d *Decoder) stepIntoWithLogits(token, pos int, logits, nextLogits bool) (e
 func (d *Decoder) StepInto(token, pos int, out []float32) error {
 	if len(out) != d.v {
 		return fmt.Errorf("nlp/gpu(%s): StepInto output length %d != vocab %d", d.ops.name, len(out), d.v)
+	}
+	if d.eager != nil {
+		return d.runPrefill([]int{token}, pos, true, false, out)
 	}
 	if err := d.stepInto(token, pos); err != nil {
 		return err
@@ -4151,6 +4166,9 @@ func (d *Decoder) validatePrefill(tokens []int, pos int) error {
 func (d *Decoder) runPrefill(tokens []int, pos int, lastOnly, cacheOnly bool, out []float32) error {
 	if err := d.validatePrefill(tokens, pos); err != nil {
 		return err
+	}
+	if d.eager != nil {
+		return d.eager.Step(tokens, pos, lastOnly, cacheOnly, out)
 	}
 	k := len(tokens)
 	if s := d.qwen35; s != nil && s.prefillRows > 0 && k > s.prefillRows {
@@ -4613,11 +4631,15 @@ func (d *Decoder) generateWithPrefill(prompt []int, maxNew int, s nlp.TokenSampl
 		if fast || !needLogits {
 			logits = nil
 		} else {
-			if d.eagerGenerateResultControl {
-				logits = make([]float32, d.v)
-			}
-			if err := d.logits.b.DownloadF32(logits); err != nil {
-				return nil, err
+			if d.eager != nil {
+				logits = d.hostLogits
+			} else {
+				if d.eagerGenerateResultControl {
+					logits = make([]float32, d.v)
+				}
+				if err := d.logits.b.DownloadF32(logits); err != nil {
+					return nil, err
+				}
 			}
 		}
 		pos++
@@ -4633,6 +4655,10 @@ func (d *Decoder) Ctx() int { return d.maxLen }
 
 // Release frees all device buffers and resident quantized weights.
 func (d *Decoder) Release() {
+	if d.eager != nil {
+		_ = d.eager.Close()
+		d.hostLogits = nil
+	}
 	d.dropPending()
 	d.fullLogits.release()
 	d.fullScratch.release()

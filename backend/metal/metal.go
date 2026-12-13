@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
 	"runtime"
 	"strings"
 	"sync"
@@ -739,6 +740,8 @@ func QMatMulIQ3_S(x *tensor.Tensor, weight []byte, n, k int) (*tensor.Tensor, er
 // Call Close to free the GPU buffer (it is not reclaimed automatically).
 type ResidentQWeight struct {
 	handle  unsafe.Pointer // retained MTLBuffer (nil after Close)
+	offset  C.size_t
+	mapped  bool
 	n, k    int
 	qt      uint32          // ggml quant type code
 	cleanup runtime.Cleanup // frees the buffer if the value is GC'd without an explicit Close
@@ -918,11 +921,45 @@ func uploadResident(weight []byte, qt uint32, n, k int) (*ResidentQWeight, error
 	if h == nil {
 		return nil, fmt.Errorf("metal: qweight upload failed")
 	}
-	r := &ResidentQWeight{handle: unsafe.Pointer(h), n: n, k: k, qt: qt}
+	return newResidentQWeight(unsafe.Pointer(h), 0, qt, n, k, false), nil
+}
+
+// MapQuant wraps file-backed weight pages as a shared Metal buffer. The caller
+// keeps the file mapping open through the last use and release of the weight.
+func (Backend) MapQuant(pages []byte, offset int, qt uint32, n, k int) (backend.ResidentWeight, error) {
+	switch qt {
+	case qtQ4_0, qtQ5_0, qtQ5_1, qtQ8_0, qtQ2_K, qtQ3_K, qtQ4_K, qtQ5_K, qtQ6_K:
+	default:
+		return nil, backend.ErrQuantUnsupported
+	}
+	page := os.Getpagesize()
+	if len(pages) == 0 || len(pages)%page != 0 || offset < 0 || offset%16 != 0 ||
+		offset >= len(pages) || uintptr(unsafe.Pointer(&pages[0]))%uintptr(page) != 0 ||
+		n <= 0 || k <= 0 || n > math.MaxInt32 || k > math.MaxInt32 {
+		return nil, backend.ErrQuantUnsupported
+	}
+	rowBytes, align, _ := residentRowBytes(qt, k)
+	if k%align != 0 || n > (len(pages)-offset)/rowBytes {
+		return nil, backend.ErrQuantUnsupported
+	}
+	start := offset / page * page
+	end := offset + n*rowBytes
+	if tail := end % page; tail != 0 {
+		end += page - tail
+	}
+	h := C.mtl_map_weight_pages(unsafe.Pointer(&pages[start]), C.size_t(end-start))
+	if h == nil {
+		return nil, backend.ErrQuantUnsupported
+	}
+	return newResidentQWeight(h, C.size_t(offset-start), qt, n, k, true), nil
+}
+
+func newResidentQWeight(h unsafe.Pointer, offset C.size_t, qt uint32, n, k int, mapped bool) *ResidentQWeight {
+	r := &ResidentQWeight{handle: h, offset: offset, mapped: mapped, n: n, k: k, qt: qt}
 	// free the GPU buffer if r is collected without an explicit Close (the cleanup captures only
 	// the handle, never r, so r stays collectible); Close stops it to avoid a double free.
-	r.cleanup = runtime.AddCleanup(r, func(p unsafe.Pointer) { C.mtl_qweight_free(p) }, unsafe.Pointer(h))
-	return r, nil
+	r.cleanup = runtime.AddCleanup(r, func(p unsafe.Pointer) { C.mtl_qweight_free(p) }, h)
+	return r
 }
 
 func ensureIQGrid(qt uint32) error {
@@ -1049,10 +1086,11 @@ func (r *ResidentQWeight) QMatMul(x *tensor.Tensor) (*tensor.Tensor, error) {
 	xc := x.Contiguous()
 	rc := C.mtl_qmatmul_resident(
 		(*C.float)(&xc.Storage().F32()[0]),
-		r.handle,
+		r.handle, r.offset,
 		(*C.float)(&out.Storage().F32()[0]),
-		C.int(m), C.int(r.k), C.int(r.n), C.int(r.qt),
+		C.int(m), C.int(r.k), C.int(r.n), C.int(r.qt), boolToCInt(r.mapped),
 	)
+	runtime.KeepAlive(r)
 	if rc != 0 {
 		return nil, fmt.Errorf("metal: resident QMatMul failed (code %d)", int(rc))
 	}
@@ -3895,6 +3933,11 @@ func mhaF32(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs) ([]*
 	if qSeq > kvSeq {
 		return nil, fmt.Errorf("metal: mha per-batch query len %d exceeds key len %d", qSeq, kvSeq)
 	}
+	// Wide attention uses the rectangular kernel, which tiles
+	// the output channels instead of keeping a full head in registers.
+	if !p.ALiBi && batch == 1 && sq > 0 && (dk == 256 || dk == 512) {
+		return mhaWideF32(q, k, v, p, dk)
+	}
 	// Unsupported feature or shape → reference backend, same result (§I4).
 	if p.ALiBi || dk > 128 || sq == 0 || sk == 0 {
 		return backend.Execute(ctx.WithBackend(backend.Reference()).WithRecorder(nil), backend.OpMHA, in, attrs)
@@ -3974,6 +4017,44 @@ func mhaF32(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs) ([]*
 		return nil, fmt.Errorf("metal: mha failed (code %d)", int(rc))
 	}
 	return []*tensor.Tensor{out}, nil
+}
+
+func mhaWideF32(q, k, v *tensor.Tensor, a backend.AttnAttrs, width int) ([]*tensor.Tensor, error) {
+	var buffers [3]*DeviceBuffer
+	for i, t := range [...]*tensor.Tensor{q, k, v} {
+		c := t.Contiguous()
+		b, err := NewDeviceBufferF32(c.Storage().F32()[c.Offset():][:c.Numel()])
+		if err != nil {
+			return nil, err
+		}
+		defer b.Release()
+		buffers[i] = b
+	}
+	out, err := newZeroDeviceBuffer(q.Numel(), 4)
+	if err != nil {
+		return nil, err
+	}
+	defer out.Release()
+	rec, err := NewRecorder()
+	if err != nil {
+		return nil, err
+	}
+	defer rec.Free()
+
+	scale := float32(a.Scale / math.Sqrt(float64(width)))
+	causal := int(boolToCInt(a.Causal))
+	if err := rec.MHARect(buffers[0], buffers[1], buffers[2], out, q.Shape()[0], k.Shape()[0],
+		a.Heads, a.KVHeads, width, width, causal, a.Window, scale); err != nil {
+		return nil, err
+	}
+	if err := rec.Finish(); err != nil {
+		return nil, err
+	}
+	result := tensor.New(tensor.F32, q.Shape())
+	if err := out.DownloadF32(result.Storage().F32()); err != nil {
+		return nil, err
+	}
+	return []*tensor.Tensor{result}, nil
 }
 
 // flashAttnF32 is FlashAttention-2 forward on the GPU (§T109, the GPU backend of the
@@ -5697,7 +5778,7 @@ func (r *Recorder) recordResidentProjection(x *DeviceBuffer, weight gpudecode.We
 		if w == nil || w.handle == nil {
 			return errors.New("metal: resident weight is nil or closed")
 		}
-		err = r.recordQuantizedProjection(x, w.handle, 0, w.k, w.n, w.qt, o, m, accumulate)
+		err = r.recordQuantizedProjection(x, w.handle, w.offset, w.k, w.n, w.qt, o, m, accumulate)
 	case *mappedDecodeWeight:
 		if w == nil || w.handle == nil {
 			return errors.New("metal: mapped weight is nil or closed")
