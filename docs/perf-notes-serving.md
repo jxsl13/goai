@@ -20,7 +20,7 @@ The table separates failure counts from timing summaries. Rates and latency perc
 
 Both llama.cpp and vllm-metal reported Metal command-buffer out-of-memory errors in the second concurrency-one round. Each completed all requests in the first round and in both concurrency-four rounds.
 
-See the [harness instructions](../internal/benchcompare/serving.md) and [engine manifest](../internal/benchcompare/serve_engines.example.json). To reproduce this pilot, use `--workloads short --concurrency 1 4 --requests 4 --repeats 2 --context 9216`. The higher-concurrency and multi-workload sweep remains tracked in [#1867](https://github.com/jxsl13/goai/issues/1867).
+See the [harness instructions](../internal/benchcompare/serving.md) and [engine manifest](../internal/benchcompare/serve_engines.example.json). To reproduce this pilot, use `--workloads short --concurrency 1 4 --requests 4 --repeats 2 --context 9216`. See the [higher-concurrency sweep](perf-notes-serving-sweep.md) for the four completed workloads and the capped retry.
 
 ## Capped-cache follow-up
 
