@@ -1,0 +1,106 @@
+//go:build darwin && cgo
+
+package gpu
+
+import (
+	"fmt"
+	"os"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/jxsl13/goai/backend/gpudecode"
+	"github.com/jxsl13/goai/format/gguf"
+)
+
+type decodeOnlyBatch struct{ gpudecode.BatchedLlama }
+
+// BenchmarkMetalBatchGenerateTTFT alternates the same prompt and decoder
+// between the per-token fallback, GenerateBatch prefill, and bare Prefill.
+func BenchmarkMetalBatchGenerateTTFT(b *testing.B) {
+	if _, err := metalFactory(); err != nil {
+		b.Skip(err)
+	}
+	path := os.Getenv("GOAI_TINYLLAMA_GGUF")
+	if path == "" {
+		b.Skip("set GOAI_TINYLLAMA_GGUF to TinyLlama Q4_K_M")
+	}
+	raw, err := gguf.OpenRaw(path)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer raw.Close()
+	dec, err := NewBatchedMetalFromGGUF(raw, 4, 2048)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer dec.Close()
+	prefiller := dec.(gpudecode.BatchedLlamaPrefiller)
+	const rows = 512
+	prompt := make([]int, rows)
+	bareTokens := make([]int32, rows)
+	for i := range prompt {
+		prompt[i] = i%128 + 3
+		bareTokens[i] = int32(prompt[i])
+	}
+	prompt[0], bareTokens[0] = 1, 1
+	req := []BatchRequest{{Prompt: prompt, MaxNew: 1}}
+	generate := func(dec gpudecode.BatchedLlama) (int, error) {
+		out, err := GenerateBatch(dec, req)
+		if err != nil {
+			return 0, err
+		}
+		return out[0][rows], nil
+	}
+	arms := [...]func() (int, error){
+		func() (int, error) { return generate(decodeOnlyBatch{dec}) },
+		func() (int, error) { return generate(dec) },
+		func() (int, error) {
+			seq := dec.NewSequence()
+			if seq == nil {
+				return 0, fmt.Errorf("no free slot for benchmark prefill")
+			}
+			defer seq.Release()
+			out, err := prefiller.Prefill([]gpudecode.BatchSequence{seq}, [][]int32{bareTokens})
+			if err != nil {
+				return 0, err
+			}
+			return int(out[0]), nil
+		},
+	}
+	want, err := arms[0]()
+	if err != nil {
+		b.Fatal(err)
+	}
+	for i, arm := range arms[1:] {
+		if got, err := arm(); err != nil || got != want {
+			b.Fatalf("warmup arm %d: token %d, want %d, error %v", i+1, got, want, err)
+		}
+	}
+	var times [len(arms)][]time.Duration
+	for i := 0; b.Loop(); i++ {
+		for j := range arms {
+			k := (i + j) % len(arms)
+			start := time.Now()
+			got, err := arms[k]()
+			times[k] = append(times[k], time.Since(start))
+			if err != nil || got != want {
+				b.Fatalf("arm %d: token %d, want %d, error %v", k, got, want, err)
+			}
+		}
+	}
+	var medians [len(arms)]float64
+	for i, t := range times {
+		slices.Sort(t)
+		medians[i] = float64(t[len(t)/2])
+	}
+	speedup, overhead := medians[0]/medians[1], medians[1]/medians[2]
+	b.ReportMetric(medians[0]/1e6, "decode-only_ms")
+	b.ReportMetric(medians[1]/1e6, "generate_ms")
+	b.ReportMetric(medians[2]/1e6, "prefill_ms")
+	b.ReportMetric(speedup, "speedup")
+	b.ReportMetric(overhead, "prefill_multiple")
+	if b.N >= 3 && (speedup <= 3 || overhead > 1.3) {
+		b.Fatalf("512-token TTFT: speedup %.2fx, bare prefill multiple %.2fx", speedup, overhead)
+	}
+}

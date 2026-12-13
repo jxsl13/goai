@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/backend/gpudecode"
 	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/internal/testutil"
 	"github.com/jxsl13/goai/nlp"
@@ -114,7 +115,7 @@ func TestMetalBatchGenerationStopsOneSequence(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer serial.Release()
-	prompts := [][]int{{7, 8, 19}, {3, 21, 5, 66, 23}}
+	prompts := [][]int{{7}, {3, 21, 5, 66, 23}}
 	wants := make([][]int, 2)
 	for i, prompt := range prompts {
 		count := []int{1, 5}[i]
@@ -133,14 +134,25 @@ func TestMetalBatchGenerationStopsOneSequence(t *testing.T) {
 			nlp.WithTokenCallback(func(token int) bool { streamed[1] = append(streamed[1], token); return len(streamed[1]) == 5 }),
 		}},
 	}
-	got, err := GenerateBatch(batch, requests)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for i, want := range wants {
-		if !slices.Equal(got[i], want) || !slices.Equal(streamed[i], want[len(prompts[i]):]) {
-			t.Fatalf("row %d: generated %v and streamed %v, want %v", i, got[i], streamed[i], want)
-		}
+	for _, arm := range []struct {
+		name string
+		dec  gpudecode.BatchedLlama
+	}{
+		{"decode only", decodeOnlyBatch{batch}},
+		{"prefill", batch},
+	} {
+		t.Run(arm.name, func(t *testing.T) {
+			clear(streamed)
+			got, err := GenerateBatch(arm.dec, requests)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i, want := range wants {
+				if !slices.Equal(got[i], want) || !slices.Equal(streamed[i], want[len(prompts[i]):]) {
+					t.Fatalf("row %d: generated %v and streamed %v, want %v", i, got[i], streamed[i], want)
+				}
+			}
+		})
 	}
 	for range requests {
 		s := batch.NewSequence()

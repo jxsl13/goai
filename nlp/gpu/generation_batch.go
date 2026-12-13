@@ -26,8 +26,9 @@ type BatchRequest struct {
 
 // GenerateBatch generates from independent prompts in one decoder. It returns
 // prompt plus generated tokens in request order. Per-request EOS and callbacks
-// remove finished sequences from the batch. The decoder must have enough
-// available sequence slots for the requests that need generation.
+// remove finished sequences from the batch. Decoders with batched prefill
+// ingest prompt prefixes before stepping their final tokens. The decoder
+// needs one available sequence slot per request that generates tokens.
 func GenerateBatch(dec gpudecode.BatchedLlama, requests []BatchRequest) ([][]int, error) {
 	type state struct {
 		pos, end int
@@ -68,6 +69,31 @@ func GenerateBatch(dec gpudecode.BatchedLlama, requests []BatchRequest) ([][]int
 		active = append(active, i)
 	}
 	seqs := make([]gpudecode.BatchSequence, len(active))
+	if prefiller, ok := dec.(gpudecode.BatchedLlamaPrefiller); ok {
+		prompts := make([][]int32, 0, len(active))
+		for _, i := range active {
+			prefix := requests[i].Prompt[:len(requests[i].Prompt)-1]
+			if len(prefix) == 0 {
+				continue
+			}
+			seqs[len(prompts)] = states[i].seq
+			tokens := make([]int32, len(prefix))
+			for j, token := range prefix {
+				tokens[j] = int32(token)
+			}
+			prompts = append(prompts, tokens)
+		}
+		if len(prompts) > 0 {
+			// Leave each final prompt token for Decode or Logits so the
+			// first generated token uses the request's own sampler.
+			if _, err := prefiller.Prefill(seqs[:len(prompts)], prompts); err != nil {
+				return nil, fmt.Errorf("nlp/gpu: batch prompt prefill: %w", err)
+			}
+			for _, i := range active {
+				states[i].pos = len(requests[i].Prompt) - 1
+			}
+		}
+	}
 	inputs := make([]int32, len(active))
 	var host []float32
 	var sampleLogits []float64
