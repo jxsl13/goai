@@ -73,7 +73,7 @@ func (d *Decoder) checkpointQwen35(withLogits bool) (*Qwen35Checkpoint, error) {
 			return nil, err
 		}
 		c.data = data
-		if err := d.copyQwen35Checkpoint(c, false); err != nil {
+		if err := d.copyQwen35State(c.data, 0, c.position%2, c.hasLogits, false); err != nil {
 			data.Release()
 			return nil, err
 		}
@@ -98,7 +98,7 @@ func (d *Decoder) RestoreQwen35(c *Qwen35Checkpoint) error {
 	d.dropPending()
 	// A failed copy can leave the decoder state partly restored.
 	d.qwen35.nextPos = -1
-	if err := d.copyQwen35Checkpoint(c, true); err != nil {
+	if err := d.copyQwen35State(c.data, 0, c.position%2, c.hasLogits, true); err != nil {
 		return err
 	}
 	d.qwen35.nextPos = c.position
@@ -110,8 +110,8 @@ func (s *qwen35Decoder) checkpointSizes() (state, history int) {
 	return s.valueHeads * 128 * 128, (s.taps - 1) * (2*s.keyHeads + s.valueHeads) * 128
 }
 
-func (d *Decoder) copyQwen35Checkpoint(c *Qwen35Checkpoint, restore bool) error {
-	if c.data == nil {
+func (d *Decoder) copyQwen35State(data buffer, slot, historyIndex int, withLogits, restore bool) error {
+	if data == nil {
 		return nil
 	}
 	r, err := d.ops.newRecorder()
@@ -121,12 +121,15 @@ func (d *Decoder) copyQwen35Checkpoint(c *Qwen35Checkpoint, restore bool) error 
 	defer r.Free()
 	offset := 0
 	move := func(b buffer, n int) error {
+		if n == 0 {
+			return nil
+		}
 		start := offset
 		offset += n
 		if restore {
-			return r.Blit(c.data, start, b, 0, n)
+			return r.Blit(data, start, b, slot*n, n)
 		}
-		return r.Blit(b, 0, c.data, start, n)
+		return r.Blit(b, slot*n, data, start, n)
 	}
 	state, history := d.qwen35.checkpointSizes()
 	for _, b := range d.blocks {
@@ -136,11 +139,11 @@ func (d *Decoder) copyQwen35Checkpoint(c *Qwen35Checkpoint, restore bool) error 
 		if err := move(b.dnet.state, state); err != nil {
 			return err
 		}
-		if err := move(b.dnet.history[c.position%2], history); err != nil {
+		if err := move(b.dnet.history[historyIndex], history); err != nil {
 			return err
 		}
 	}
-	if c.hasLogits {
+	if withLogits {
 		if err := move(d.logits.b, d.v); err != nil {
 			return err
 		}

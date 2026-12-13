@@ -14,6 +14,29 @@ type mixedBatchDecoder interface {
 	mixedStep(active []gpudecode.BatchSequence, tokens [][]int32, decodeRows int, greedy bool) ([]int32, gpudecode.BatchLogits, error)
 }
 
+type promptBatchDecoder interface {
+	NewSequenceForPrompt([]int) gpudecode.BatchSequence
+}
+
+type promptBatchSequence interface {
+	RememberPrompt([]int)
+	RememberConsumed([]int)
+}
+
+func (s *BatchScheduler) reserve(r *scheduledBatchRequest) gpudecode.BatchSequence {
+	if cached, ok := s.dec.(promptBatchDecoder); ok && s.cfg.ReusePrompt {
+		seq := cached.NewSequenceForPrompt(r.history)
+		if seq != nil {
+			r.pos = seq.Len()
+			if !r.preempted {
+				r.stream.cached.Store(int64(r.pos))
+			}
+		}
+		return seq
+	}
+	return s.dec.NewSequence()
+}
+
 type batchIteration struct {
 	ready, prefill []*scheduledBatchRequest
 	seqs           []gpudecode.BatchSequence
@@ -79,7 +102,7 @@ func (s *BatchScheduler) run() {
 			}
 			continue
 		}
-		if err := step.execute(s.dec, prefiller, mixed); err != nil {
+		if err := step.execute(s.dec, prefiller, mixed, s.cfg.ReusePrompt); err != nil {
 			for _, r := range running {
 				r.finish(err)
 			}
@@ -120,7 +143,7 @@ func (s *BatchScheduler) admit(running []*scheduledBatchRequest) []*scheduledBat
 		}
 		next := s.waiting[0]
 		s.mu.Unlock()
-		seq := s.dec.NewSequence()
+		seq := s.reserve(next)
 		if seq == nil {
 			if len(running) != 0 {
 				return s.preempt(running)
@@ -156,14 +179,16 @@ func (s *BatchScheduler) preempt(running []*scheduledBatchRequest) []*scheduledB
 		}
 		// Prefer a one-time recompute over evicting the same request repeatedly.
 		r.seq.Release()
-		r.seq, r.pos, r.preempted = nil, 0, true
-		next := s.dec.NewSequence()
+		s.mu.Lock()
+		admit := s.waiting[0]
+		s.mu.Unlock()
+		next := s.reserve(admit)
 		if next == nil {
 			r.finish(fmt.Errorf("nlp/gpu: batch scheduler could not reserve the released slot"))
 			return slices.Delete(running, i, i+1)
 		}
+		r.seq, r.pos, r.preempted, r.promptRemembered = nil, 0, true, false
 		s.mu.Lock()
-		admit := s.waiting[0]
 		s.waiting = append(slices.Delete(s.waiting, 0, 1), r)
 		s.mu.Unlock()
 		admit.seq = next
@@ -229,13 +254,18 @@ func (b *batchIteration) build(running []*scheduledBatchRequest, budget, chunk i
 	}
 }
 
-func (b *batchIteration) execute(dec gpudecode.BatchedLlama, prefiller gpudecode.BatchedLlamaPrefiller, mixed mixedBatchDecoder) error {
+func (b *batchIteration) execute(dec gpudecode.BatchedLlama, prefiller gpudecode.BatchedLlamaPrefiller, mixed mixedBatchDecoder, reusePrompt bool) error {
 	rows := len(b.ready)
 	greedy := true
 	for _, r := range b.ready {
+		if reusePrompt && !r.promptRemembered && r.pos+1 == len(r.history) {
+			if seq, ok := r.seq.(promptBatchSequence); ok {
+				seq.RememberPrompt(r.history[:r.pos])
+				r.promptRemembered = true
+			}
+		}
 		if r.pos+1 == len(r.history) && (r.logprobs >= 0 || r.sampler != nil && !fastGreedySampler(r.sampler)) {
 			greedy = false
-			break
 		}
 	}
 	var next []int32

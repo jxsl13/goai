@@ -70,6 +70,7 @@ func ExampleBatchScheduler() {
 		panic(err)
 	}
 	fmt.Println(first)
+	fmt.Println(stream.CachedPromptTokens())
 	for {
 		var token BatchToken
 		token, err := stream.NextToken(ctx)
@@ -90,6 +91,7 @@ func ExampleBatchScheduler() {
 	fmt.Println(metrics.Generated)
 	// Output:
 	// 5
+	// 0
 	// 6
 	// 2
 }
