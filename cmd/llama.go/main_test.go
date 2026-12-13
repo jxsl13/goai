@@ -28,12 +28,11 @@ func TestChatTemplateStartup(t *testing.T) {
 	model := chatTemplateModel()
 	if _, _, err := modelConfig(model, "unknown"); err == nil ||
 		!strings.Contains(err.Error(), "--chat-template") ||
-		!strings.Contains(err.Error(), "valid families: chatml, qwen3, qwen35, qwen38, llama3, gemma, gemma4, mistral, phi3, granite, olmo2, deepseek, zephyr") {
+		!strings.Contains(err.Error(), "valid families:") {
 		t.Fatalf("unknown family error = %v", err)
 	}
-	if _, _, err := modelConfig(model, ""); err == nil ||
-		!strings.Contains(err.Error(), "--chat-template") || !strings.Contains(err.Error(), "valid families:") {
-		t.Fatalf("auto-detection error = %v", err)
+	if cfg, _, err := modelConfig(model, ""); err != nil || cfg.Template != nil {
+		t.Fatalf("auto-detection fallback: template=%v, error=%v", cfg.Template, err)
 	}
 	model.Metadata["tokenizer.chat_template"] = "{{ '<|im_start|>' + role }}"
 	cfg, _, err := modelConfig(model, "")

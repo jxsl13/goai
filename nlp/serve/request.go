@@ -250,8 +250,11 @@ func makeSampler(req completionRequest) (nlp.TokenSampler, error) {
 
 func (s *server) chatPrompt(req completionRequest) ([]int, []json.RawMessage, error) {
 	tpl := s.cfg.Template
-	if tpl == nil || len(req.Messages) == 0 {
-		return nil, nil, fmt.Errorf("chat requires a model template and nonempty messages")
+	if tpl == nil {
+		return nil, nil, fmt.Errorf("chat requires a model template; set --chat-template FAMILY")
+	}
+	if len(req.Messages) == 0 {
+		return nil, nil, fmt.Errorf("chat requires nonempty messages")
 	}
 	if req.ToolChoice != nil && *req.ToolChoice != "auto" && *req.ToolChoice != "none" {
 		return nil, nil, fmt.Errorf("tool_choice supports only auto and none")

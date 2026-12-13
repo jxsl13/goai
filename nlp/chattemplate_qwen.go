@@ -10,7 +10,6 @@ import (
 	"unicode"
 )
 
-const qwenTurnEnd = "<|im_end|>\n"
 const qwenThinkOpen = "<think>\n"
 const qwenThinkClose = "\n</think>\n\n"
 const qwen38Reasoning = "Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer."
@@ -60,9 +59,9 @@ func renderQwenChat(messages []ChatMessage, cfg chatRenderCfg, family string) (s
 			if !classic {
 				return "", fmt.Errorf("nlp: %s: system message must be first", family)
 			}
-			writeQwenTurn(&b, m.Role, content)
+			writeChatMLTurn(&b, m.Role, content)
 		case "user":
-			writeQwenTurn(&b, m.Role, content)
+			writeChatMLTurn(&b, m.Role, content)
 		case "assistant":
 			reasoning := ""
 			if m.ReasoningContent != nil {
@@ -97,7 +96,7 @@ func renderQwenChat(messages []ChatMessage, cfg chatRenderCfg, family string) (s
 			if err := writeQwenToolCalls(&b, m.ToolCalls, content, classic, qwen38); err != nil {
 				return "", err
 			}
-			b.WriteString(qwenTurnEnd)
+			b.WriteString(chatMLTurnEnd)
 		case "tool":
 			if (i == 0 && classic) || (i > 0 && messages[i-1].Role != "tool") {
 				b.WriteString("<|im_start|>user")
@@ -106,7 +105,7 @@ func renderQwenChat(messages []ChatMessage, cfg chatRenderCfg, family string) (s
 			b.WriteString(content)
 			b.WriteString("\n</tool_response>")
 			if i+1 == len(messages) || messages[i+1].Role != "tool" {
-				b.WriteString(qwenTurnEnd)
+				b.WriteString(chatMLTurnEnd)
 			}
 		default:
 			return "", fmt.Errorf("nlp: %s: unexpected message role %q", family, m.Role)
@@ -129,14 +128,6 @@ func qwenTrimSpace(s string) string {
 	})
 }
 
-func writeQwenTurn(b *strings.Builder, role, content string) {
-	b.WriteString("<|im_start|>")
-	b.WriteString(role)
-	b.WriteByte('\n')
-	b.WriteString(content)
-	b.WriteString(qwenTurnEnd)
-}
-
 func writeQwenSystem(b *strings.Builder, first ChatMessage, tools []json.RawMessage, classic, qwen38, thinking bool) error {
 	system := ""
 	if first.Role == "system" {
@@ -156,7 +147,7 @@ func writeQwenSystem(b *strings.Builder, first ChatMessage, tools []json.RawMess
 			system = instructions
 		}
 		if system != "" || (first.Role == "system" && !qwen38) {
-			writeQwenTurn(b, "system", system)
+			writeChatMLTurn(b, "system", system)
 		}
 		return nil
 	}
@@ -189,7 +180,7 @@ func writeQwenSystem(b *strings.Builder, first ChatMessage, tools []json.RawMess
 			b.WriteString(system)
 		}
 	}
-	b.WriteString(qwenTurnEnd)
+	b.WriteString(chatMLTurnEnd)
 	return nil
 }
 
