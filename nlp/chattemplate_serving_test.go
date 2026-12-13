@@ -27,12 +27,17 @@ func TestServingChatTemplatesMatchJinja2(t *testing.T) {
 	}
 	for _, model := range golden.Models {
 		t.Run(model.Repo, func(t *testing.T) {
-			template, err := nlp.ChatTemplateFromGGUF(map[string]any{"tokenizer.chat_template": model.Source})
+			detected, err := nlp.DetectChatTemplate(model.Source)
+			if model.Family == "granite" {
+				if err != nil || detected.Family() != model.Family {
+					t.Fatalf("auto-detection = %v, %v at %s", detected, err, model.Revision)
+				}
+			} else if err == nil {
+				t.Fatalf("auto-detection selected %s for the explicit-only %s family", detected.Family(), model.Family)
+			}
+			template, err := nlp.NewChatTemplate(model.Family)
 			if err != nil {
 				t.Fatal(err)
-			}
-			if template.Family() != model.Family {
-				t.Fatalf("family = %q, want %q at %s", template.Family(), model.Family, model.Revision)
 			}
 			for i, messages := range golden.Messages {
 				plain, err := template.Render(messages)

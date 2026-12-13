@@ -36,15 +36,19 @@ type settings struct {
 	ctx, sequences                            int
 }
 
+func (cfg *settings) flags(fs *flag.FlagSet) {
+	fs.StringVar(&cfg.path, "model", "", "GGUF model to serve")
+	fs.StringVar(&cfg.id, "model-id", "", "API model name (default: GGUF filename without extension)")
+	fs.StringVar(&cfg.addr, "listen", "127.0.0.1:8080", "HTTP listen address")
+	fs.IntVar(&cfg.ctx, "ctx", 0, "context tokens (default: up to 8192 within the model and Metal cache limits)")
+	fs.IntVar(&cfg.sequences, "max-seqs", 0, "maximum concurrent sequences (default: 4 on batched architectures, 1 otherwise)")
+	fs.StringVar(&cfg.speculative, "speculative", "auto", "speculative decoding mode: auto, off, prompt-lookup, mtp")
+	fs.StringVar(&cfg.chatTemplate, "chat-template", "", "chat template family (default: detect from GGUF)")
+}
+
 func main() {
 	var cfg settings
-	flag.StringVar(&cfg.path, "model", "", "GGUF model to serve")
-	flag.StringVar(&cfg.id, "model-id", "", "API model name (default: GGUF filename without extension)")
-	flag.StringVar(&cfg.addr, "listen", "127.0.0.1:8080", "HTTP listen address")
-	flag.IntVar(&cfg.ctx, "ctx", 0, "context tokens (default: up to 8192 within the model and Metal cache limits)")
-	flag.IntVar(&cfg.sequences, "max-seqs", 0, "maximum concurrent sequences (default: 4 on batched architectures, 1 otherwise)")
-	flag.StringVar(&cfg.speculative, "speculative", "auto", "speculative decoding mode: auto, off, prompt-lookup, mtp")
-	flag.StringVar(&cfg.chatTemplate, "chat-template", "", "chat template family or recognized .jinja file (default: checkpoint template)")
+	cfg.flags(flag.CommandLine)
 	flag.Parse()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -124,12 +128,16 @@ func modelConfig(raw *gguf.RawFileHandle, templateOverride string) (serve.Config
 	if err != nil {
 		return cfg, 0, err
 	}
-	cfg.Template, err = loadChatTemplate(meta, templateOverride)
-	if err != nil {
-		return cfg, 0, err
-	}
-	if cfg.Template == nil {
-		cfg.ChatUnavailable = "the checkpoint has no recognized chat template. Set --chat-template FAMILY or use /v1/completions"
+	if templateOverride != "" {
+		cfg.Template, err = nlp.NewChatTemplate(templateOverride)
+		if err != nil {
+			return cfg, 0, fmt.Errorf("goai-serve: --chat-template: %w", err)
+		}
+	} else {
+		cfg.Template, err = nlp.ChatTemplateFromGGUF(meta)
+		if err != nil {
+			return cfg, 0, fmt.Errorf("goai-serve: set --chat-template FAMILY to override detection: %w", err)
+		}
 	}
 	tokens, _ := meta["tokenizer.ggml.tokens"].([]any)
 	cfg.Vocabulary = len(tokens)
@@ -154,25 +162,6 @@ func modelConfig(raw *gguf.RawFileHandle, templateOverride string) (serve.Config
 	arch, _ := meta["general.architecture"].(string)
 	context, _ := metadataInt(meta[arch+".context_length"])
 	return cfg, context, nil
-}
-
-func loadChatTemplate(meta map[string]any, override string) (*nlp.ChatTemplate, error) {
-	if override == "" {
-		template, _ := nlp.ChatTemplateFromGGUF(meta)
-		return template, nil
-	}
-	if filepath.Ext(override) != ".jinja" {
-		return nlp.NewChatTemplate(override)
-	}
-	source, err := os.ReadFile(override)
-	if err != nil {
-		return nil, fmt.Errorf("goai-serve: read chat template: %w", err)
-	}
-	template, err := nlp.DetectChatTemplate(string(source))
-	if err != nil {
-		return nil, fmt.Errorf("goai-serve: no native renderer for chat template file %q", override)
-	}
-	return template, nil
 }
 
 func metadataInt(v any) (int, bool) {
