@@ -34,7 +34,7 @@ func openEngine(raw *gguf.RawFileHandle, ctx, sequences, checkpointContext int, 
 		}
 	}
 	var dec gpudecode.BatchedLlama
-	if sequences > 1 {
+	if sequences > 1 || speculative == gpu.SpeculativeMTP {
 		var err error
 		dec, err = gpu.NewBatchedMetalFromGGUF(raw, sequences, ctx)
 		if err != nil {

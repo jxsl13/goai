@@ -18,6 +18,8 @@ const (
 	SpeculativeAuto SpeculativeMode = "auto"
 	// SpeculativePromptLookup verifies recurring prompt text without adaptive gating.
 	SpeculativePromptLookup SpeculativeMode = "prompt-lookup"
+	// SpeculativeMTP verifies drafts from the checkpoint's Qwen MTP head.
+	SpeculativeMTP SpeculativeMode = "mtp"
 )
 
 const (

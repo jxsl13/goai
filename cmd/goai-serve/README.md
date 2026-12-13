@@ -31,6 +31,8 @@ Llama and Qwen3.5 reuse matching prefixes in idle decoder slots. Responses repor
 
 The default `--speculative auto` uses adaptive prompt lookup for greedy requests. Metal can verify drafts from several active slots in one batch, within the row and checkpoint budgets. Adaptive drafting pauses at sixteen active requests. Set `--speculative prompt-lookup` to skip adaptive gating or `--speculative off` to disable speculation. A request can opt out with `"speculative": false`. Responses with drafts include accepted and rejected prediction token counts in `usage.completion_tokens_details`.
 
+Use `--speculative mtp` with a Qwen3.5-family GGUF that embeds a next-token-prediction head. Metal drafts one token per eligible slot and verifies the drafts together. Matching idle slots retain both the target and draft prefix state. Saturated batches with sixteen active requests use ordinary decoding.
+
 Requests support one output, text prompts, token arrays for text completions, temperature, top-p, frequency and presence penalties, seed, token budgets, and up to four stop strings. Qwen3.5 and Qwen3.8 chat templates also accept function declarations and tool results. The server buffers responses to tool-enabled requests through parsing, then sends any function call deltas. Chat completions support `json_object` and the GoAI JSON Schema grammar subset through `response_format`. Unsupported options, including logprobs, return HTTP 400.
 
 The CLI binds to loopback by default. It leaves access control to the caller when deployed behind an HTTP proxy.

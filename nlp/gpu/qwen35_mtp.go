@@ -22,8 +22,8 @@ type qwen35MetalMTP struct {
 	hidden, pairs      growBuffer
 }
 
-func newQwen35MetalMTP(model *nlp.Qwen35MTP, ctx int, ops backendOps) (*qwen35MetalMTP, error) {
-	d, err := newQwen35Decoder(&model.Decoder, ctx, 1, ops)
+func newQwen35MetalMTP(model *nlp.Qwen35MTP, ctx, slots int, ops backendOps) (*qwen35MetalMTP, error) {
+	d, err := newQwen35Decoder(&model.Decoder, ctx, slots, ops)
 	if err != nil {
 		return nil, err
 	}
@@ -57,6 +57,36 @@ func (m *qwen35MetalMTP) release() {
 	m.draft.Release()
 }
 
+func (m *qwen35MetalMTP) uploadEmbeddings(tokens []int) error {
+	d := m.draft
+	host := d.batchEmbedHost(len(tokens))
+	if err := d.gatherEmbeddings(host, tokens); err != nil {
+		return err
+	}
+	return d.dx.b.UploadF32(host)
+}
+
+func (m *qwen35MetalMTP) recordMerge(r recorder, hidden buffer, hiddenRow, rows int) error {
+	d := m.draft
+	width := d.d
+	pairs, err := m.pairs.ensure(d.ops.newBuffer, rows*2*width)
+	if err != nil {
+		return err
+	}
+	return firstErr(
+		r.Blit(hidden, hiddenRow*width, d.xn2.b, 0, rows*width),
+		d.norm(r, d.dx.b, m.enorm, nil, d.xn.b, rows),
+		recordBarrier(r),
+		d.norm(r, d.xn2.b, m.hnorm, nil, d.mo.b, rows),
+		recordBarrier(r),
+		r.Copy2D(d.xn.b, 0, width, pairs, 0, 2*width, rows, width),
+		r.Copy2D(d.mo.b, 0, width, pairs, width, 2*width, rows, width),
+		recordBarrier(r),
+		m.merge.record(r, pairs, d.dx.b, rows),
+		recordBarrier(r),
+	)
+}
+
 // advance consumes embeddings paired with earlier target residuals. The
 // residuals stay resident across target and draft command buffers.
 func (m *qwen35MetalMTP) advance(tokens []int, pos, hiddenRow int, prefill, predict bool) (int, error) {
@@ -68,15 +98,7 @@ func (m *qwen35MetalMTP) advance(tokens []int, pos, hiddenRow int, prefill, pred
 	}
 	resident := d.selectScratch(scratch)
 	defer d.selectScratch(resident)
-	pairs, err := m.pairs.ensure(d.ops.newBuffer, rows*2*width)
-	if err != nil {
-		return 0, err
-	}
-	host := d.batchEmbedHost(rows)
-	if err := d.gatherEmbeddings(host, tokens); err != nil {
-		return 0, err
-	}
-	if err := d.dx.b.UploadF32(host); err != nil {
+	if err := m.uploadEmbeddings(tokens); err != nil {
 		return 0, err
 	}
 	r, err := d.ops.newRecorder()
@@ -84,36 +106,11 @@ func (m *qwen35MetalMTP) advance(tokens []int, pos, hiddenRow int, prefill, pred
 		return 0, err
 	}
 	defer r.Free()
-
-	err = firstErr(
-		r.Blit(m.hidden.b, hiddenRow*width, d.xn2.b, 0, rows*width),
-		d.norm(r, d.dx.b, m.enorm, nil, d.xn.b, rows),
-		recordBarrier(r),
-		d.norm(r, d.xn2.b, m.hnorm, nil, d.mo.b, rows),
-		recordBarrier(r),
-		r.Copy2D(d.xn.b, 0, width, pairs, 0, 2*width, rows, width),
-		r.Copy2D(d.mo.b, 0, width, pairs, width, 2*width, rows, width),
-		recordBarrier(r),
-		m.merge.record(r, pairs, d.dx.b, rows),
-		recordBarrier(r),
-	)
-	if err != nil {
+	if err := m.recordMerge(r, m.hidden.b, hiddenRow, rows); err != nil {
 		return 0, err
 	}
 	if !predict {
-		b := d.blocks[0]
-		err = firstErr(
-			d.recordAttnNorm(r, b, rows),
-			recordBarrier(r),
-			b.wk.record(r, d.xn.b, d.k.b, rows),
-			b.wv.record(r, d.xn.b, d.v_.b, rows),
-			recordBarrier(r),
-			r.RMSNorm(d.k.b, b.kN, d.k.b, rows*d.kvH, d.dk, b.kNEps),
-			recordBarrier(r),
-			r.RoPE(d.k.b, d.dinv.b, d.k.b, rows, d.kvDim, d.kvH, d.dk, d.half, pos, d.posDiv),
-			recordBarrier(r),
-			d.recordKVPairBlit(r, d.k.b, 0, d.v_.b, 0, b.kC, b.vC, pos*d.kvDim, rows*d.kvDim),
-		)
+		err = m.recordCache(r, pos, 0, rows)
 		if prefill {
 			err = firstErr(err, recordBarrier(r), r.Blit(m.hidden.b, rows*width, m.hidden.b, 0, width))
 		}
@@ -141,6 +138,23 @@ func (m *qwen35MetalMTP) advance(tokens []int, pos, hiddenRow int, prefill, pred
 		return 0, fmt.Errorf("nlp/gpu: Qwen3.5 draft requires device argmax")
 	}
 	return argmax.ArgmaxN(d.v)
+}
+
+func (m *qwen35MetalMTP) recordCache(r recorder, pos, slot, rows int) error {
+	d := m.draft
+	b := d.blocks[0]
+	return firstErr(
+		d.recordAttnNorm(r, b, rows),
+		recordBarrier(r),
+		b.wk.record(r, d.xn.b, d.k.b, rows),
+		b.wv.record(r, d.xn.b, d.v_.b, rows),
+		recordBarrier(r),
+		r.RMSNorm(d.k.b, b.kN, d.k.b, rows*d.kvH, d.dk, b.kNEps),
+		recordBarrier(r),
+		r.RoPE(d.k.b, d.dinv.b, d.k.b, rows, d.kvDim, d.kvH, d.dk, d.half, pos, d.posDiv),
+		recordBarrier(r),
+		d.recordKVPairBlit(r, d.k.b, 0, d.v_.b, 0, b.kC, b.vC, (slot*d.maxLen+pos)*d.kvDim, rows*d.kvDim),
+	)
 }
 
 func (d *Decoder) generateQwen35MTP(prompt []int, maxNew int, sampler nlp.TokenSampler, cfg generation.Config) ([]int, error) {

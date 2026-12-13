@@ -244,7 +244,7 @@ func newQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, slots in
 	if err != nil {
 		return nil, err
 	}
-	if draft, draftErr := model.MTP(); slots == 1 && (draft != nil || draftErr != nil) {
+	if draft, draftErr := model.MTP(); draft != nil || draftErr != nil {
 		draftOps := ops
 		if upload := ops.uploadMoEExperts; upload != nil {
 			first := model.Config.Layers
@@ -256,7 +256,7 @@ func newQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, slots in
 			if draftErr != nil {
 				return nil, draftErr
 			}
-			return newQwen35MetalMTP(draft, ctx, draftOps)
+			return newQwen35MetalMTP(draft, ctx, slots, draftOps)
 		}
 	}
 

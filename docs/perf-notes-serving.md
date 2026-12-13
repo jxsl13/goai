@@ -98,3 +98,18 @@ The maths request sped up 2.62–2.64× at concurrency one and 25–29% at four.
 A grouped Metal pass shares projections and attention across the rows of ordinary and speculative requests. Qwen3.5 checkpoints the slots with drafts and replays only the accepted prefixes in slots that rejected a draft.
 
 Direct scheduler runs also matched all 96 generated token IDs for every request at concurrency one, four, and sixteen.
+
+## Multi-token prediction across Metal slots
+
+The M2 Pro served the Qwen3.5-4B-MTP-Q4_K_M checkpoint under Go 1.27.5. Both engines received the same 32-token coding and maths prompts from [#1793](https://github.com/jxsl13/goai/issues/1793), with 64 generated tokens per request. The GoAI pairs alternated ordinary and MTP decoding after warming the prefix cache. The peer ran [llama.cpp b13171](https://github.com/ggml-org/llama.cpp/releases/tag/b13171) with `draft-mtp` and one draft token per verification. Rates are the mean of two first-to-last-token measurements in tokens per second.
+
+| Active requests | Workload | GoAI ordinary | GoAI MTP mode | llama.cpp MTP |
+| ---: | --- | ---: | ---: | ---: |
+| 1 | Code | 49.53 | 53.71 | 49.48 |
+| 1 | Maths | 49.66 | 52.24 | 52.05 |
+| 4 | Code | 122.28 | 171.13 | 149.06 |
+| 4 | Maths | 121.83 | 162.60 | 154.41 |
+| 16 | Code | 199.63 | 211.57 | — |
+| 16 | Maths | 199.42 | 205.22 | — |
+
+GoAI accepted 124 of 132 coding drafts in each four-request run. At sixteen active requests, the scheduler paused MTP and used the ordinary target prefix and decoder. Without that cutoff, expanding verification at sixteen active requests reduced throughput by 21–31%. Direct scheduler runs matched all 64 generated token IDs for every request at concurrency one, four, and sixteen.
