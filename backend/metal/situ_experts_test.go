@@ -3,6 +3,7 @@
 package metal
 
 import (
+	"fmt"
 	"math"
 	"os"
 	"slices"
@@ -49,8 +50,35 @@ func TestMetalNVFP4SiTU(t *testing.T) {
 	}
 	raw := &gguf.RawFileHandle{RawFile: &gguf.RawFile{Tensors: weights}}
 	for _, shape := range [][2]int{{1, 1}, {1, 8}, {3, 8}} {
-		checkNVFP4SiTU(t, raw, situNames, "", shape[0], shape[1])
+		checkSiTUExperts(t, raw, situNames, "", shape[0], shape[1])
 	}
+}
+
+func TestMetalMixedQuantSiTUExperts(t *testing.T) {
+	if !Available() {
+		t.Skip("Metal unavailable")
+	}
+	const experts, width, hidden = 9, 256, 96
+	weights := make(map[string]gguf.QuantTensor)
+	for i, spec := range []struct {
+		shape tensor.Shape
+		kind  gguf.QuantType
+	}{
+		{tensor.Shape{experts, 2 * hidden, width}, gguf.Q5_K},
+		{tensor.Shape{experts, width, hidden}, gguf.Q8_0},
+	} {
+		values := tensor.New(tensor.F32, spec.shape)
+		for j := range values.Storage().F32() {
+			values.Storage().F32()[j] = float32(math.Sin(float64(j)*1.23+float64(i))) * 0.1
+		}
+		data, err := gguf.Quantize(values, spec.kind)
+		if err != nil {
+			t.Fatal(err)
+		}
+		weights[situNames[i]] = gguf.QuantTensor{Data: data, GGType: uint32(spec.kind), Shape: spec.shape}
+	}
+	model := &gguf.RawFileHandle{RawFile: &gguf.RawFile{Tensors: weights}}
+	checkSiTUExperts(t, model, situNames, "", 3, 8)
 }
 
 func TestMetalInkling2CheckpointSiTU(t *testing.T) {
@@ -66,11 +94,19 @@ func TestMetalInkling2CheckpointSiTU(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer raw.Close()
-	names := [5]string{"blk.0.ffn_gate_up_exps.weight", "blk.0.ffn_down_exps.weight", "blk.0.exp_probs_b.bias", "blk.0.ffn_gate_up_exps.scale", "blk.0.ffn_down_exps.scale"}
-	checkNVFP4SiTU(t, raw, names, "blk.0.ffn_gate_inp.weight", 1, 8)
+	for _, layer := range []int{0, 20} {
+		p := fmt.Sprintf("blk.%d.", layer)
+		if _, present := raw.Tensors[p+"ffn_gate_up_exps.weight"]; !present && layer != 0 {
+			continue
+		}
+		names := [5]string{p + "ffn_gate_up_exps.weight", p + "ffn_down_exps.weight", p + "exp_probs_b.bias", p + "ffn_gate_up_exps.scale", p + "ffn_down_exps.scale"}
+		t.Run(p, func(t *testing.T) {
+			checkSiTUExperts(t, raw, names, p+"ffn_gate_inp.weight", 1, 8)
+		})
+	}
 }
 
-func checkNVFP4SiTU(t *testing.T, model *gguf.RawFileHandle, names [5]string, routerName string, rows, topK int) {
+func checkSiTUExperts(t *testing.T, model *gguf.RawFileHandle, names [5]string, routerName string, rows, topK int) {
 	t.Helper()
 	const scale, beta, linearBeta = 8, 4, 25
 	dev := Backend{}
@@ -138,7 +174,7 @@ func checkNVFP4SiTU(t *testing.T, model *gguf.RawFileHandle, names [5]string, ro
 		for _, event := range profile.Events {
 			names = append(names, event.Label)
 		}
-		if !slices.Equal(names, []string{"moe.nvfp4.situ.route", "moe.nvfp4.situ.gate_up", "moe.nvfp4.situ.down"}) {
+		if !slices.Equal(names, []string{"moe.situ.route", "moe.situ.gate_up", "moe.situ.down"}) {
 			t.Fatalf("unexpected expert dispatches %v", names)
 		}
 	}
@@ -162,11 +198,11 @@ func checkNVFP4SiTU(t *testing.T, model *gguf.RawFileHandle, names [5]string, ro
 		}
 		copy(target, v.Storage().F32())
 	}
-	gate, down := model.Tensors[names[0]].Data, model.Tensors[names[1]].Data
-	proj := func(input []float32, bank []byte, n, k, id int) []float32 {
+	gate, down := model.Tensors[names[0]], model.Tensors[names[1]]
+	proj := func(input []float32, bank gguf.QuantTensor, n, k, id int) []float32 {
 		t.Helper()
-		stride := n * (k / 64) * 36
-		out, err := gguf.QMatMul(tensor.WrapFloat32(tensor.Shape{1, k}, input), bank[id*stride:][:stride], gguf.NVFP4, n, k)
+		stride := len(bank.Data) / experts
+		out, err := gguf.QMatMul(tensor.WrapFloat32(tensor.Shape{1, k}, input), bank.Data[id*stride:][:stride], gguf.QuantType(bank.GGType), n, k)
 		if err != nil {
 			t.Fatal(err)
 		}
