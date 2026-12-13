@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jxsl13/goai/backend/gpudecode"
 	"github.com/jxsl13/goai/backend/metal"
 	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/internal/generation"
@@ -179,4 +180,74 @@ func qwen35DecodeTraffic(m *nlp.QuantQwen35, position, steps int, storage kvStor
 	n := int64(steps)
 	visibleRows := n*int64(position+1) + n*(n-1)/2
 	return float64(n*(weights+state) + (n-1)*int64(len(m.Out.Weight)) + visibleRows*kvPerRow)
+}
+
+// TestBatchedQwen35MetalPrefillSpeed is an opt-in real-model regression gate.
+// Run it using the 9B Q4_K_M checkpoint on an idle Apple GPU.
+func TestBatchedQwen35MetalPrefillSpeed(t *testing.T) {
+	path := os.Getenv("GOAI_TEST_QWEN35_PREFILL_SPEED")
+	if path == "" {
+		t.Skip("set GOAI_TEST_QWEN35_PREFILL_SPEED to the Qwen3.5-9B-Q4_K_M GGUF")
+	}
+	raw, err := gguf.OpenRawModel(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	const promptRows, decodeRows, repetitions = 512, 16, 3
+	batch, err := NewBatchedQuantMetalFromGGUF(raw, 4, promptRows+decodeRows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer batch.Close()
+	prefiller := batch.(gpudecode.BatchedLlamaPrefiller)
+	for _, slots := range []int{1, 4} {
+		t.Run(fmt.Sprint(slots), func(t *testing.T) {
+			prompts := make([][]int32, slots)
+			for i := range prompts {
+				prompts[i] = make([]int32, promptRows)
+				for j := range prompts[i] {
+					prompts[i][j] = int32(32 + (i*19+j*7)%1024)
+				}
+			}
+			var pp, tg []float64
+			for repeat := -1; repeat < repetitions; repeat++ {
+				seqs := make([]gpudecode.BatchSequence, slots)
+				for i := range seqs {
+					seqs[i] = batch.NewSequence()
+					if seqs[i] == nil {
+						t.Fatal("could not reserve batch slot")
+					}
+				}
+				start := time.Now()
+				next, err := prefiller.Prefill(seqs, prompts)
+				prefill := time.Since(start)
+				if err != nil {
+					t.Fatal(err)
+				}
+				start = time.Now()
+				for range decodeRows {
+					next, err = batch.Decode(seqs, next)
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				decode := time.Since(start)
+				for _, seq := range seqs {
+					seq.Release()
+				}
+				if repeat >= 0 {
+					pp = append(pp, float64(slots*promptRows)/prefill.Seconds())
+					tg = append(tg, float64(slots*decodeRows)/decode.Seconds())
+				}
+			}
+			slices.Sort(pp)
+			slices.Sort(tg)
+			prefill, decode := pp[repetitions/2], tg[repetitions/2]
+			t.Logf("pp512 %.1f tok/s, tg16 %.1f tok/s, ratio %.2f", prefill, decode, prefill/decode)
+			if slots == 1 && prefill < 5*decode {
+				t.Fatalf("pp512 needs at least 5x decode throughput, got %.2fx", prefill/decode)
+			}
+		})
+	}
 }

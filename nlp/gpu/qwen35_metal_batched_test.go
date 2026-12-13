@@ -141,3 +141,146 @@ func testBatchedQwen35Metal(t *testing.T, fixture func(testing.TB) string, sizes
 		})
 	}
 }
+
+func TestBatchedQwen35ChunkedPrefillParity(t *testing.T) {
+	if _, err := metalFactory(); err != nil {
+		t.Skip(err)
+	}
+	for name, fixture := range map[string]func(testing.TB) string{
+		"dense": testutil.WriteQwen35GGUF,
+		"moe":   testutil.WriteQwen35MoEGGUF,
+	} {
+		t.Run(name, func(t *testing.T) {
+			testQwen35ChunkedPrefillParity(t, fixture)
+		})
+	}
+}
+
+func testQwen35ChunkedPrefillParity(t *testing.T, fixture func(testing.TB) string) {
+	t.Helper()
+	raw, err := gguf.OpenRawModel(fixture(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { raw.Close() })
+	const context, slots = 1536, 5
+	arch := raw.Metadata["general.architecture"].(string)
+	raw.Metadata[arch+".context_length"] = uint32(context)
+	open := func() *batchedMetalDecoder {
+		out, err := NewBatchedQuantMetalFromGGUF(raw, slots, context)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(out.Close)
+		return out.(*batchedMetalDecoder)
+	}
+	batch, tokenwise := open(), open()
+	lengths := []int{1, 7, 512, 513, 1500}
+	seqs := make([]gpudecode.BatchSequence, slots)
+	refs := make([]gpudecode.BatchSequence, slots)
+	prompts := make([][]int32, slots)
+	for i, length := range lengths {
+		seqs[i], refs[i] = batch.NewSequence(), tokenwise.NewSequence()
+		prompts[i] = make([]int32, length)
+		for j := range length {
+			prompts[i][j] = int32((13*i + 3*j + j/5) % testutil.Qwen35Fixture.Vocab)
+		}
+	}
+	got, err := batch.Prefill(seqs, prompts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var active []gpudecode.BatchSequence
+	var inputs []int32
+	var lanes []int
+	for pos := range lengths[len(lengths)-1] {
+		active, inputs, lanes = active[:0], inputs[:0], lanes[:0]
+		for i, prompt := range prompts {
+			if pos < len(prompt) {
+				active = append(active, refs[i])
+				inputs = append(inputs, prompt[pos])
+				lanes = append(lanes, i)
+			}
+		}
+		next, err := tokenwise.Decode(active, inputs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for row, i := range lanes {
+			if pos+1 == lengths[i] && (got[i] != next[row] || seqs[i].Len() != lengths[i]) {
+				t.Fatalf("slot %d at length %d produced token %d and length %d, want token %d",
+					i, lengths[i], got[i], seqs[i].Len(), next[row])
+			}
+		}
+	}
+	// A two-row append takes the overlapping convolution-window path.
+	tails := [][]int32{{5, 6}, {2, 1}, {3, 5}, {6, 1}, {4, 7}}
+	if _, err := batch.Prefill(seqs, tails); err != nil {
+		t.Fatal(err)
+	}
+	inputs = inputs[:slots]
+	for j := range 2 {
+		for i := range tails {
+			inputs[i] = tails[i][j]
+		}
+		if _, err := tokenwise.Decode(refs, inputs); err != nil {
+			t.Fatal(err)
+		}
+	}
+	q := batch.model.qwen35
+	stateSize := q.valueHeads * 128 * 128
+	windowSize := (q.taps - 1) * (2*q.keyHeads + q.valueHeads) * 128
+	compare := func(label string, a, b buffer, stride int, tolerance float64) {
+		t.Helper()
+		x, y := make([]float32, stride*slots), make([]float32, stride*slots)
+		if err := firstErr(a.DownloadF32(x), b.DownloadF32(y)); err != nil {
+			t.Fatal(err)
+		}
+		var worst float64
+		var at int
+		for j := range x {
+			// A long scan accumulates differences from the FP16 projection tiles.
+			d := math.Abs(float64(x[j]-y[j])) / max(1, math.Abs(float64(y[j])))
+			if math.IsNaN(d) {
+				t.Fatalf("%s slot %d element %d has a non-finite difference", label, j/stride, j%stride)
+			}
+			if d > worst {
+				worst, at = d, j
+			}
+		}
+		if !(worst <= tolerance) {
+			t.Errorf("%s slot %d element %d: chunked %g, tokenwise %g (normalized delta %g)", label, at/stride, at%stride, x[at], y[at], worst)
+		}
+	}
+	for i, b := range batch.model.blocks {
+		if b.dnet != nil {
+			ref := tokenwise.model.blocks[i].dnet
+			compare(fmt.Sprintf("layer %d recurrent state", i), b.dnet.state, ref.state, stateSize, 0.01)
+			// A later MoE layer's raw convolution inputs include rounding
+			// from both the preceding projections and the routed expert sum.
+			compare(fmt.Sprintf("layer %d conv history", i), b.dnet.history[0], ref.history[0], windowSize, 0.012)
+		}
+	}
+	for i := range inputs {
+		inputs[i] = int32(i + 8)
+	}
+	after := func(dec gpudecode.BatchedLlama, seqs []gpudecode.BatchSequence) []float32 {
+		t.Helper()
+		logits, err := dec.Logits(seqs, inputs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer logits.Free()
+		data := make([]float32, logits.Rows()*logits.Cols())
+		if err := logits.DownloadF32(data); err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	x, y := after(batch, seqs), after(tokenwise, refs)
+	for i := range x {
+		if d := math.Abs(float64(x[i] - y[i])); !(d <= 0.01*max(1, math.Abs(float64(y[i])))) {
+			t.Fatalf("post-prefill logit %d: chunked %g, tokenwise %g", i, x[i], y[i])
+		}
+	}
+}
