@@ -2,6 +2,7 @@ package nlp
 
 import (
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 
@@ -130,6 +131,25 @@ func quantLlamaArchFromGGUF(arch string, meta map[string]any, tensors map[string
 	if err != nil {
 		return nil, err
 	}
+	if arch == "hunyuan-dense" {
+		if mode, present := meta["hunyuan-dense.rope.scaling.type"]; present && mode != "none" {
+			return nil, fmt.Errorf("nlp: unsupported Hunyuan Dense GGUF rotary scaling %v", mode)
+		}
+		if alpha := metaFloat(meta, "hunyuan-dense.rope.scaling.alpha", 0); alpha != 0 {
+			heads := cfg.Heads
+			headDim, err := metaOptionalPositiveInt(meta, "hunyuan-dense.attention.key_length", cfg.Dim/heads)
+			if err != nil {
+				return nil, err
+			}
+			if !(alpha > 0) || math.IsInf(alpha, 0) || headDim <= 2 {
+				return nil, fmt.Errorf("nlp: invalid Hunyuan Dense rotary alpha %g or head width %d", alpha, headDim)
+			}
+			cfg.RopeBase *= math.Pow(alpha, float64(headDim)/float64(headDim-2))
+			if math.IsInf(cfg.RopeBase, 0) {
+				return nil, fmt.Errorf("nlp: Hunyuan Dense rotary base overflow")
+			}
+		}
+	}
 	layers := cfg.Layers
 	head := "output.weight"
 	if _, ok := tensors[head]; !ok {
@@ -242,7 +262,7 @@ func quantLlamaArchFromGGUF(arch string, meta map[string]any, tensors map[string
 		if qb.Bv, err = optF32(p + "attn_v.bias"); err != nil {
 			return nil, err
 		}
-		// Optional Qwen3 per-head QK-norm gains ([headDim] each, f32).
+		// Per-head Q/K norm gains ([headDim] each, f32).
 		for name, dst := range map[string]**nn.RMSNorm{"attn_q_norm.weight": &qb.QNorm, "attn_k_norm.weight": &qb.KNorm} {
 			g, err := optF32(p + name)
 			if err != nil {
@@ -251,6 +271,12 @@ func quantLlamaArchFromGGUF(arch string, meta map[string]any, tensors map[string
 			if g != nil {
 				*dst = &nn.RMSNorm{Gamma: g, Eps: cfg.Eps}
 			}
+		}
+		if arch == "hunyuan-dense" {
+			if qb.QNorm == nil || qb.KNorm == nil {
+				return nil, fmt.Errorf("nlp: Hunyuan Dense GGUF layer %s requires query and key head normalization", p)
+			}
+			qb.QKNormAfterRoPE = true
 		}
 		if qb.FFNNorm, err = mkNorm(p + "ffn_norm.weight"); err != nil {
 			return nil, err

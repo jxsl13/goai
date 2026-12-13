@@ -51,6 +51,8 @@ type QuantBlock struct {
 	FFN            *nn.QuantSwiGLU // quantized SwiGLU feed-forward
 	// RotaryInterleaved indicates Q/K rows in GGUF's adjacent-pair order.
 	RotaryInterleaved bool
+	// QKNormAfterRoPE applies QNorm and KNorm to the rotated heads.
+	QKNormAfterRoPE bool
 }
 
 // QuantizeLlama builds a QuantLlama from a float Llama by quantizing every linear projection to
@@ -170,10 +172,10 @@ func (m *QuantLlama) forwardHidden(ctx *backend.Context, tokens []int, captureKV
 			}
 			// Qwen2-family q/k/v biases then Qwen3 per-head QK-norm, both BEFORE RoPE — the same
 			// order and position as Llama.hiddenFromEmbedCapture; nil fields are byte-identical no-ops.
-			if q, k, v, err = applyQwenAttnExtras(ctx, b, q, k, v, cfg.Heads, kv); err != nil {
+			if q, k, v, err = prepareQuantQKV(ctx, b, q, k, v, cfg.Heads, kv); err != nil {
 				return nil, err
 			}
-			q, k, err = rotateQuantQK(ctx, q, k, cfg, 0, reuseBuffers)
+			q, k, err = finishQuantQK(ctx, b, q, k, cfg, 0, reuseBuffers)
 			if err != nil {
 				return nil, err
 			}
@@ -224,6 +226,14 @@ func newQuantNormScratch(x *tensor.Tensor, reuse bool) *tensor.Tensor {
 		return tensor.New(tensor.F32, x.Shape())
 	}
 	return nil
+}
+
+func finishQuantQK(ctx *backend.Context, b *QuantBlock, q, k *tensor.Tensor, cfg LlamaConfig, pos int, reuse bool) (*tensor.Tensor, *tensor.Tensor, error) {
+	q, k, err := rotateQuantQK(ctx, q, k, cfg, pos, reuse)
+	if err != nil || !b.QKNormAfterRoPE {
+		return q, k, err
+	}
+	return normalizeQuantQK(ctx, b, q, k, cfg.Heads, cfg.kvHeads())
 }
 
 func rotateQuantQK(ctx *backend.Context, q, k *tensor.Tensor, cfg LlamaConfig, pos int, reuse bool) (*tensor.Tensor, *tensor.Tensor, error) {
@@ -383,13 +393,8 @@ func (m *QuantLlama) Close() error {
 	return first
 }
 
-// applyQwenAttnExtras applies a QuantBlock's optional Qwen attention pieces to the projected
-// q/k/v: the Qwen2-family biases (addBiasIf) then the Qwen3 per-head QK-norm (applyQKNorm),
-// both before RoPE — exactly where and in the order Llama.hiddenFromEmbedCapture applies them,
-// so the quantized forward/decode of a Qwen model matches the float pipeline's math. Every nil
-// field short-circuits to the input tensor (no ops recorded), keeping a plain quantized Llama
-// byte-identical to the pre-Qwen path.
-func applyQwenAttnExtras(ctx *backend.Context, b *QuantBlock, q, k, v *tensor.Tensor, heads, kvHeads int) (_, _, _ *tensor.Tensor, err error) {
+// prepareQuantQKV applies projection biases and any pre-rotary head norms.
+func prepareQuantQKV(ctx *backend.Context, b *QuantBlock, q, k, v *tensor.Tensor, heads, kvHeads int) (_, _, _ *tensor.Tensor, err error) {
 	if q, err = addBiasIf(ctx, q, b.Bq); err != nil {
 		return nil, nil, nil, err
 	}
@@ -399,13 +404,20 @@ func applyQwenAttnExtras(ctx *backend.Context, b *QuantBlock, q, k, v *tensor.Te
 	if v, err = addBiasIf(ctx, v, b.Bv); err != nil {
 		return nil, nil, nil, err
 	}
-	if q, err = applyQKNorm(ctx, q, b.QNorm, heads); err != nil {
-		return nil, nil, nil, err
+	if b.QKNormAfterRoPE {
+		return q, k, v, nil
 	}
-	if k, err = applyQKNorm(ctx, k, b.KNorm, kvHeads); err != nil {
-		return nil, nil, nil, err
+	q, k, err = normalizeQuantQK(ctx, b, q, k, heads, kvHeads)
+	return q, k, v, err
+}
+
+func normalizeQuantQK(ctx *backend.Context, b *QuantBlock, q, k *tensor.Tensor, heads, kvHeads int) (*tensor.Tensor, *tensor.Tensor, error) {
+	q, err := applyQKNorm(ctx, q, b.QNorm, heads)
+	if err != nil {
+		return nil, nil, err
 	}
-	return q, k, v, nil
+	k, err = applyQKNorm(ctx, k, b.KNorm, kvHeads)
+	return q, k, err
 }
 
 // f32CloneIf is f32Clone tolerating nil (absent optional tensors stay nil).

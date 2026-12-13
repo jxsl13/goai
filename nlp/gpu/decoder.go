@@ -304,6 +304,7 @@ type moeFFN struct {
 
 type block struct {
 	ropeInterleaved            bool
+	qkNormAfterRoPE            bool
 	wq, wk, wv, wo, wG, wU, wD linear
 	// wqkv is the fused QKV projection (§T613): one [in, D+2·kvDim] weight whose output row
 	// is [q | k | v]. Non-nil = Step/StepN run the fused chain (one matmul instead of three);
@@ -595,14 +596,19 @@ func (d *Decoder) recordSeparateQKV(r recorder, b block, rows int) error {
 	if b.vBias != nil {
 		e = firstErr(e, r.AddBias(d.v_.b, b.vBias, d.v_.b, rows, d.kvDim))
 	}
-	if e != nil {
+	if e != nil || b.qkNormAfterRoPE {
 		return e
 	}
+	return d.recordSeparateQKNorm(r, b, rows)
+}
+
+func (d *Decoder) recordSeparateQKNorm(r recorder, b block, rows int) error {
 	if used, err := d.recordQKHeads(r, b, d.q.b, d.k.b, rows, d.qDim, d.kvDim, 0); used {
 		return err
 	}
+	var e error
 	if b.qN != nil {
-		e = firstErr(e, r.RMSNorm(d.q.b, b.qN, d.q.b, rows*d.h, d.dk, b.qNEps))
+		e = r.RMSNorm(d.q.b, b.qN, d.q.b, rows*d.h, d.dk, b.qNEps)
 	}
 	if b.kN != nil {
 		e = firstErr(e, r.RMSNorm(d.k.b, b.kN, d.k.b, rows*d.kvH, d.dk, b.kNEps))
@@ -657,10 +663,14 @@ func (d *Decoder) recordSeparateRotary(r recorder, b block, start, rows, pos int
 		}
 		return rope.RoPEInterleavedQK(d.q.b, d.k.b, d.dinv.b, start, rows, d.h, d.kvH, d.dk, pos, d.posDiv)
 	}
-	return firstErr(
+	err := firstErr(
 		r.RoPEAt(d.q.b, d.dinv.b, d.q.b, start*d.qDim, rows, d.qDim, d.h, d.dk, d.half, pos, d.posDiv),
 		r.RoPEAt(d.k.b, d.dinv.b, d.k.b, start*d.kvDim, rows, d.kvDim, d.kvH, d.dk, d.half, pos, d.posDiv),
 	)
+	if err != nil || !b.qkNormAfterRoPE {
+		return err
+	}
+	return firstErr(recordBarrier(r), d.recordSeparateQKNorm(r, b, rows), recordBarrier(r))
 }
 
 func (d *Decoder) recordQKHeads(r recorder, b block, q, k buffer, seq, strideQ, strideK, offsetK int) (bool, error) {
@@ -3763,11 +3773,11 @@ func newQuantizedTransformer(cfg nlp.LlamaConfig, embedding *tensor.Tensor, norm
 	for i := range layers {
 		b, moe := layer(i)
 		gb := block{
-			ropeInterleaved: b.RotaryInterleaved, wo: qlin(b.Wo),
+			ropeInterleaved: b.RotaryInterleaved, qkNormAfterRoPE: b.QKNormAfterRoPE, wo: qlin(b.Wo),
 			gAttn: mk(flat1D(b.AttnNorm.Gamma)).b, gFFN: mk(flat1D(b.FFNNorm.Gamma)).b,
 			kC: mkCache(d.maxLen * d.kvDim), vC: mkCache(d.maxLen * d.kvDim),
 		}
-		if !gb.ropeInterleaved {
+		if !gb.ropeInterleaved && !gb.qkNormAfterRoPE {
 			gb.wqkv = qfused(b.Wq, b.Wk, b.Wv)
 		}
 		if moe != nil {
@@ -3785,7 +3795,7 @@ func newQuantizedTransformer(cfg nlp.LlamaConfig, embedding *tensor.Tensor, norm
 		}
 		if gb.wqkv == nil { // mixed quant types: keep exact raw projections for single-token decode
 			gb.wq, gb.wk, gb.wv = qlin(b.Wq), qlin(b.Wk), qlin(b.Wv)
-			if !gb.ropeInterleaved {
+			if !gb.ropeInterleaved && !gb.qkNormAfterRoPE {
 				gb.wqkvPrefill = qgroup(gb.wq, gb.wk, gb.wv)
 			}
 			gb.minMixedQKVRows = 24
@@ -3984,7 +3994,7 @@ func (d *Decoder) encodeStep(pos int, logits bool) (recorder, error) {
 			e = d.recordSeparateQKV(r, b, 1)
 			e = firstErr(e, recordBarrier(r))
 			if fr, ok := r.(ropeF16KVAppendRecorder); e == nil && ok && d.kvStorage == kvF16 &&
-				!d.noRope && !d.profiledRotary && d.rotaryDim == dk && compactKVHead(dk) {
+				!b.qkNormAfterRoPE && !d.noRope && !d.profiledRotary && d.rotaryDim == dk && compactKVHead(dk) {
 				e = fr.RoPEF16KVAppend(
 					d.q.b, d.k.b, d.v_.b, d.dinv.b, b.kC, b.vC,
 					H, KVH, dk, d.half, pos, pos*kvDim, d.posDiv, b.ropeInterleaved,
