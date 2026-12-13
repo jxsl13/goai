@@ -29,6 +29,8 @@ class Sample:
     prompt_tokens: int = 0
     cached_prompt_tokens: int | None = None
     completion_tokens: int = 0
+    accepted_prediction_tokens: int = 0
+    rejected_prediction_tokens: int = 0
     ttft: float | None = None
     tpot: float | None = None
     e2e: float = 0
@@ -102,6 +104,9 @@ def chat(url, model, messages, output, structured, options, timeout, due, clock=
                     details = usage.get("prompt_tokens_details") or {}
                     sample.cached_prompt_tokens = details.get("cached_tokens")
                     sample.completion_tokens = usage["completion_tokens"]
+                    predictions = usage.get("completion_tokens_details") or {}
+                    sample.accepted_prediction_tokens = predictions.get("accepted_prediction_tokens", 0)
+                    sample.rejected_prediction_tokens = predictions.get("rejected_prediction_tokens", 0)
                 for choice in data.get("choices", []):
                     delta = choice.get("delta") or {}
                     content = delta.get("content") or ""
@@ -197,6 +202,8 @@ def summarize(samples, elapsed):
         "output_tok_s": sum(s.completion_tokens for s in successful) / elapsed,
         "median_input_tokens": statistics.median(s.prompt_tokens for s in successful) if successful else None,
         "median_cached_prompt_tokens": statistics.median(cached) if cached else None,
+        "accepted_prediction_tokens": sum(s.accepted_prediction_tokens for s in successful),
+        "rejected_prediction_tokens": sum(s.rejected_prediction_tokens for s in successful),
         "errors": sorted({s.error for s in samples if s.error}),
     }
     for name, data in (

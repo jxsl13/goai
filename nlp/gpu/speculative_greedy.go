@@ -110,14 +110,7 @@ func (v *greedyVerifier) verify(tokens []int, pos int) ([]int, error) {
 			return nil, err
 		}
 		if used {
-			v.accepted = v.accepted[:0]
-			for row, index := range v.indices {
-				token := int(index)
-				v.accepted = append(v.accepted, token)
-				if row+1 < len(tokens) && token != tokens[row+1] {
-					break
-				}
-			}
+			v.accepted = acceptLookupRows(v.accepted[:0], tokens, v.indices)
 			return v.accepted, nil
 		}
 	}
@@ -126,4 +119,15 @@ func (v *greedyVerifier) verify(tokens []int, pos int) ([]int, error) {
 		return nil, err
 	}
 	return verifyGreedyWindow(logits, v.target.Vocab(), tokens[1:]), nil
+}
+
+func acceptLookupRows(out, window []int, indices []int32) []int {
+	for row, index := range indices {
+		token := int(index)
+		out = append(out, token)
+		if row+1 < len(window) && token != window[row+1] {
+			break
+		}
+	}
+	return out
 }

@@ -63,3 +63,19 @@ On the same M2 Pro, each server received the same 1,856-token Qwen3.5-9B request
 | llama.cpp b13171, one slot | 6.07 | 68.2 | 69.3 | 1,852 |
 
 GoAI selects the idle slot with the longest reusable prefix. Qwen3.5 saves the recurrent matrices and convolution windows at the prompt boundary and can continue directly from the live state when the next prompt extends it. When a request diverges before that checkpoint, it rebuilds its recurrent state from the start. The Llama and Qwen3.5 parity tests also verify a 100-token extension and a diverging prompt.
+
+## Prompt lookup for code edits
+
+The GoAI server verifies prompt-lookup drafts when one greedy request is active. The selected policy uses up to 24 draft tokens and matches suffixes of up to eight tokens. On a rejected Qwen3.5 window it restores recurrent state and replays the accepted prefix as a cache-only chunk.
+
+The M2 Pro ran Qwen3.5-9B-Q4_K_M under Go 1.27.5. The code-edit request supplied identical 1,440 input token IDs to both servers, framing the first 4,500 characters of `nlp/gpu/promptlookup.go` as a rename of `draft` to `proposal`. The prose control requested an original explanation of how urban parks affect neighborhood temperatures. Decode rates use the time from the first to the last SSE content event and exclude prompt ingestion. The engines alternated, with the run order reversed in the second round. The peer was [llama.cpp b13171](https://github.com/ggml-org/llama.cpp/releases/tag/b13171) with `--spec-type ngram-simple`, Metal and Flash Attention.
+
+| Server configuration | Workload | Round 1 tok/s | Round 2 tok/s |
+| --- | --- | ---: | ---: |
+| GoAI with speculation off | Code edit | 31.50 | 31.58 |
+| GoAI with adaptive lookup | Code edit | 110.03 | 111.25 |
+| llama.cpp with n-gram lookup | Code edit | 91.54 | 91.60 |
+| GoAI with speculation off | Prose | 31.84 | 31.93 |
+| GoAI with adaptive lookup | Prose | 31.52 | 31.48 |
+
+The code-edit output was byte-identical across all runs. The prose output was also byte-identical, and adaptive lookup reduced decode throughput by 1.0–1.4%. With the default four-slot server and one active request, decode rose from 29.90 to 110.40 tok/s. That adaptive request accepted 548 drafts and rejected 73.

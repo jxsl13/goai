@@ -112,6 +112,14 @@ func (s *server) complete(w http.ResponseWriter, r *http.Request, chat bool) {
 	if cache, ok := stream.(interface{ CachedPromptTokens() int }); ok {
 		counts.PromptDetails = &promptTokenDetails{CachedTokens: cache.CachedPromptTokens()}
 	}
+	if speculative, ok := stream.(interface{ SpeculationStats() nlp.SpecStats }); ok {
+		if stats := speculative.SpeculationStats(); stats.Proposed > 0 {
+			counts.CompletionDetails = &completionTokenDetails{
+				AcceptedPredictionTokens: stats.Accepted,
+				RejectedPredictionTokens: stats.Proposed - stats.Accepted,
+			}
+		}
+	}
 	if !req.Stream {
 		response.Choices = []choice{{FinishReason: &finish}}
 		if chat {

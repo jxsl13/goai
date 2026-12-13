@@ -21,6 +21,7 @@ type completionRequest struct {
 	ToolChoice          *string         `json:"tool_choice"`
 	ResponseFormat      *responseFormat `json:"response_format"`
 	Logprobs            json.RawMessage `json:"logprobs"`
+	Speculative         *bool           `json:"speculative"`
 }
 
 type responseFormat struct {
@@ -86,10 +87,16 @@ type choice struct {
 }
 
 type usage struct {
-	PromptTokens     int                 `json:"prompt_tokens"`
-	CompletionTokens int                 `json:"completion_tokens"`
-	TotalTokens      int                 `json:"total_tokens"`
-	PromptDetails    *promptTokenDetails `json:"prompt_tokens_details,omitempty"`
+	PromptTokens      int                     `json:"prompt_tokens"`
+	CompletionTokens  int                     `json:"completion_tokens"`
+	TotalTokens       int                     `json:"total_tokens"`
+	PromptDetails     *promptTokenDetails     `json:"prompt_tokens_details,omitempty"`
+	CompletionDetails *completionTokenDetails `json:"completion_tokens_details,omitempty"`
+}
+
+type completionTokenDetails struct {
+	AcceptedPredictionTokens int `json:"accepted_prediction_tokens"`
+	RejectedPredictionTokens int `json:"rejected_prediction_tokens"`
 }
 
 type promptTokenDetails struct {

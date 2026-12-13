@@ -136,6 +136,7 @@ func (s *server) prepare(req completionRequest, chat bool) (generationRequest, e
 		}
 	}
 	out.batch = gpu.BatchRequest{Prompt: prompt, MaxNew: maxNew, Sampler: sampler, Options: []nlp.GenerateOption{nlp.WithEOS(s.cfg.EOS...)}}
+	out.batch.DisableSpeculation = req.Speculative != nil && !*req.Speculative
 	return out, nil
 }
 

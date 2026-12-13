@@ -53,6 +53,7 @@ type batchIteration struct {
 	scoreStride    int
 	metrics        BatchMetrics
 	nextPrefill    int
+	tokenBudget    int
 }
 
 func (s *BatchScheduler) run() {
@@ -102,7 +103,7 @@ func (s *BatchScheduler) run() {
 			}
 			continue
 		}
-		if err := step.execute(s.dec, prefiller, mixed, s.cfg.ReusePrompt); err != nil {
+		if err := step.execute(s.dec, prefiller, mixed, s.cfg.ReusePrompt, len(running) == 1, s.cfg.Speculative); err != nil {
 			for _, r := range running {
 				r.finish(err)
 			}
@@ -199,6 +200,7 @@ func (s *BatchScheduler) preempt(running []*scheduledBatchRequest) []*scheduledB
 }
 
 func (b *batchIteration) build(running []*scheduledBatchRequest, budget, chunk int, canPrefill bool, ctxSize int) {
+	b.tokenBudget = budget
 	clear(b.ready)
 	clear(b.prefill)
 	clear(b.seqs)
@@ -254,7 +256,7 @@ func (b *batchIteration) build(running []*scheduledBatchRequest, budget, chunk i
 	}
 }
 
-func (b *batchIteration) execute(dec gpudecode.BatchedLlama, prefiller gpudecode.BatchedLlamaPrefiller, mixed mixedBatchDecoder, reusePrompt bool) error {
+func (b *batchIteration) execute(dec gpudecode.BatchedLlama, prefiller gpudecode.BatchedLlamaPrefiller, mixed mixedBatchDecoder, reusePrompt, solo bool, mode SpeculativeMode) error {
 	rows := len(b.ready)
 	greedy := true
 	for _, r := range b.ready {
@@ -267,6 +269,9 @@ func (b *batchIteration) execute(dec gpudecode.BatchedLlama, prefiller gpudecode
 		if r.pos+1 == len(r.history) && (r.logprobs >= 0 || r.sampler != nil && !fastGreedySampler(r.sampler)) {
 			greedy = false
 		}
+	}
+	if solo && greedy && rows == 1 && len(b.prefill) == 0 && b.ready[0].lookup != nil {
+		return b.lookupStep(dec, mode)
 	}
 	var next []int32
 	var logits gpudecode.BatchLogits
@@ -364,22 +369,26 @@ func (b *batchIteration) emit(next []int32, logits gpudecode.BatchLogits, greedy
 				scores = batchHostLogprobs(row, mask, token, r.logprobs)
 			}
 		}
-		if token < 0 || token > math.MaxInt32 {
-			r.finish(fmt.Errorf("nlp/gpu: batch sampler returned invalid token %d", token))
-			continue
-		}
-		r.history = append(r.history, token)
-		if r.lastToken.IsZero() {
-			b.metrics.LastTTFT = now.Sub(r.submitted)
-		} else {
-			b.metrics.LastITL = now.Sub(r.lastToken)
-		}
-		r.lastToken = now
-		b.metrics.Generated++
-		r.stream.tokens <- BatchToken{ID: token, Logprobs: scores}
-		if r.control.Stop(token, sampler) || len(r.history) == r.end {
-			r.finish(nil)
-		}
+		b.emitToken(r, token, scores, now)
 	}
 	return nil
+}
+
+func (b *batchIteration) emitToken(r *scheduledBatchRequest, token int, scores []TokenLogprob, now time.Time) {
+	if token < 0 || token > math.MaxInt32 {
+		r.finish(fmt.Errorf("nlp/gpu: batch sampler returned invalid token %d", token))
+		return
+	}
+	r.history = append(r.history, token)
+	if r.lastToken.IsZero() {
+		b.metrics.LastTTFT = now.Sub(r.submitted)
+	} else {
+		b.metrics.LastITL = now.Sub(r.lastToken)
+	}
+	r.lastToken = now
+	b.metrics.Generated++
+	r.stream.tokens <- BatchToken{ID: token, Logprobs: scores}
+	if r.control.Stop(token, r.sampler) || len(r.history) == r.end {
+		r.finish(nil)
+	}
 }

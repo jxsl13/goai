@@ -27,12 +27,13 @@ import (
 	_ "github.com/jxsl13/goai/backend/ref"
 	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/nlp"
+	"github.com/jxsl13/goai/nlp/gpu"
 	"github.com/jxsl13/goai/nlp/serve"
 )
 
 type settings struct {
-	path, id, addr string
-	ctx, sequences int
+	path, id, addr, speculative string
+	ctx, sequences              int
 }
 
 func main() {
@@ -42,6 +43,7 @@ func main() {
 	flag.StringVar(&cfg.addr, "listen", "127.0.0.1:8080", "HTTP listen address")
 	flag.IntVar(&cfg.ctx, "ctx", 0, "context tokens (default: up to 8192 within the model and Metal cache limits)")
 	flag.IntVar(&cfg.sequences, "max-seqs", 0, "maximum concurrent sequences (default: 4 on batched architectures, 1 otherwise)")
+	flag.StringVar(&cfg.speculative, "speculative", "auto", "speculative decoding with one active sequence: auto, off, prompt-lookup")
 	flag.Parse()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -68,7 +70,7 @@ func run(ctx context.Context, cfg settings) error {
 	if model.Model == "" {
 		model.Model = strings.TrimSuffix(filepath.Base(cfg.path), filepath.Ext(cfg.path))
 	}
-	engine, err := openEngine(raw, cfg.ctx, cfg.sequences, n)
+	engine, err := openEngine(raw, cfg.ctx, cfg.sequences, n, gpu.SpeculativeMode(cfg.speculative))
 	if err != nil {
 		return err
 	}
