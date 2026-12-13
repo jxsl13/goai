@@ -1,0 +1,32 @@
+# GoAI Metal server
+
+Run a local GGUF checkpoint through the GoAI scheduler.
+
+```sh
+go run ./cmd/goai-serve \
+  --model models/qwen35/Qwen3.5-9B-Q4_K_M.gguf \
+  --model-id qwen35 \
+  --ctx 2048 \
+  --max-seqs 4
+```
+
+The default address is `127.0.0.1:8080`. Set `--max-seqs 1` to use the single-sequence Metal decoder. Omit `--ctx` to use the decoder’s capped default, up to 8,192 tokens.
+
+```sh
+curl -N http://127.0.0.1:8080/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "model": "qwen35",
+    "messages": [{"role": "user", "content": "Say hello."}],
+    "temperature": 0,
+    "max_tokens": 16,
+    "stream": true,
+    "stream_options": {"include_usage": true}
+  }'
+```
+
+The handler serves `/v1/models`, `/v1/chat/completions`, and `/v1/completions`, plus `/health` and Prometheus text at `/metrics`. An OpenAI client can use the base URL `http://127.0.0.1:8080/v1` and any nonempty placeholder API key.
+
+Requests support one output, text prompts, token arrays for text completions, temperature, top-p, frequency and presence penalties, seed, token budgets, and up to four stop strings. Qwen3.5 and Qwen3.8 chat templates also accept function declarations and tool results. The server buffers responses to tool-enabled requests through parsing, then sends any function call deltas. Unsupported options, including logprobs and structured response formats, return HTTP 400.
+
+The CLI binds to loopback by default. It leaves access control to the caller when deployed behind an HTTP proxy.

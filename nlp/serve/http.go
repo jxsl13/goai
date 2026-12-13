@@ -1,0 +1,145 @@
+// Package serve exposes a local OpenAI-compatible text inference API.
+// It renders GGUF chat prompts, admits requests to an inference engine, and
+// translates generated token IDs into JSON replies or server-sent events.
+//
+// In plain terms, point an OpenAI client at this handler's local URL and
+// select the configured model ID to run requests against your own checkpoint.
+//
+// Further reading: https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create
+package serve
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+	"time"
+
+	"github.com/jxsl13/goai/nlp"
+	"github.com/jxsl13/goai/nlp/gpu"
+)
+
+// Stream supplies generated token IDs and returns io.EOF after successful completion.
+type Stream interface {
+	Next(context.Context) (int, error)
+}
+
+// Engine admits requests and releases their resources when the request context ends.
+type Engine interface {
+	Submit(context.Context, gpu.BatchRequest) (Stream, error)
+}
+
+// Tokenizer encodes plain and template-rendered text and decodes token IDs.
+type Tokenizer interface {
+	Encode(string) []int
+	EncodeSpecial(string) []int
+	Decode([]int) string
+}
+
+// Config configures a single-model HTTP handler.
+type Config struct {
+	// Model is the name accepted by requests and advertised by /v1/models.
+	Model string
+	// Context is the total prompt and generation capacity in tokens.
+	Context int
+	// Vocabulary is the number of token IDs understood by the model.
+	Vocabulary int
+	// BOS, when present, is inserted once before text or chat prompts.
+	BOS *int
+	// EOS lists terminal tokens that end generation and are omitted from text.
+	EOS []int
+	// Tokenizer encodes requests and decodes replies.
+	Tokenizer Tokenizer
+	// Template renders chat messages. A nil template permits text completions.
+	Template *nlp.ChatTemplate
+	// Engine owns the inference request lifecycle.
+	Engine Engine
+	// Metrics, when present, reports scheduler state for /metrics.
+	Metrics func() gpu.BatchMetrics
+}
+
+type server struct {
+	cfg     Config
+	created int64
+	stats   serverMetrics
+}
+
+// New returns a handler for models, chat, completions, health and metrics.
+func New(cfg Config) (http.Handler, error) {
+	if cfg.Model == "" || cfg.Context < 2 || cfg.Vocabulary < 1 || cfg.Tokenizer == nil || cfg.Engine == nil {
+		return nil, fmt.Errorf("serve: model, context, vocabulary, tokenizer and engine are required")
+	}
+	cfg.EOS = slices.Clone(cfg.EOS)
+	for _, id := range cfg.EOS {
+		if id < 0 || id >= cfg.Vocabulary {
+			return nil, fmt.Errorf("serve: invalid EOS token %d", id)
+		}
+	}
+	if cfg.BOS != nil {
+		id := *cfg.BOS
+		if id < 0 || id >= cfg.Vocabulary {
+			return nil, fmt.Errorf("serve: invalid BOS token %d", id)
+		}
+		cfg.BOS = &id
+	}
+	s := &server{cfg: cfg, created: time.Now().Unix()}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /health", s.health)
+	mux.HandleFunc("GET /metrics", s.metrics)
+	mux.HandleFunc("GET /v1/models", s.models)
+	mux.HandleFunc("POST /v1/chat/completions", func(w http.ResponseWriter, r *http.Request) {
+		s.complete(w, r, true)
+	})
+	mux.HandleFunc("POST /v1/completions", func(w http.ResponseWriter, r *http.Request) {
+		s.complete(w, r, false)
+	})
+	return mux, nil
+}
+
+func (s *server) health(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func (s *server) models(w http.ResponseWriter, _ *http.Request) {
+	type model struct {
+		ID      string `json:"id"`
+		Object  string `json:"object"`
+		Created int64  `json:"created"`
+		OwnedBy string `json:"owned_by"`
+	}
+	writeJSON(w, http.StatusOK, struct {
+		Object string  `json:"object"`
+		Data   []model `json:"data"`
+	}{"list", []model{{s.cfg.Model, "model", s.created, "goai"}}})
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeError(w http.ResponseWriter, status int, code, message string) {
+	kind := "invalid_request_error"
+	if status >= 500 {
+		kind = "server_error"
+	} else if status == http.StatusTooManyRequests {
+		kind = "rate_limit_error"
+	}
+	writeJSON(w, status, errorResponse{Error: apiError{Message: message, Type: kind, Code: code}})
+}
+
+func writeEngineError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, gpu.ErrBatchQueueFull):
+		writeError(w, http.StatusTooManyRequests, "queue_full", err.Error())
+	case errors.Is(err, gpu.ErrBatchSchedulerClosed):
+		writeError(w, http.StatusServiceUnavailable, "engine_unavailable", err.Error())
+	case errors.Is(err, context.Canceled):
+		return
+	default:
+		writeError(w, http.StatusInternalServerError, "generation_failed", err.Error())
+	}
+}
