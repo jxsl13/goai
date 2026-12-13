@@ -210,8 +210,8 @@ static void run_ffn(tile_job *j) {
 }
 #ifdef GOAI_Q8K_I8MM
 
-// Pack the two activation pairs for one hidden block. The published block
-// occupies its own slot in each pair's packed activation panel.
+// Pack the activation pairs for one hidden block. An odd tail row remains
+// in the ordinary quantized activation buffer.
 static void pack_hidden_block(int8_t *packed, const q8k_activation *hidden,
                               int blocks, int block, int rows) {
   for (int pair = 0; pair < rows / 2; ++pair) {
@@ -282,6 +282,10 @@ static __attribute__((noinline)) void run_ffn_four_rows(tile_job *j) {
   run_ffn_batch(j, 4);
 }
 
+static __attribute__((noinline)) void run_ffn_prefill_rows(tile_job *j) {
+  run_ffn_batch(j, j->rows);
+}
+
 #endif
 
 #endif
@@ -293,8 +297,10 @@ static void run_slice(tile_job *j, int index) {
     if (__builtin_expect(j->rows > 1, 0)) {
       if (j->rows == 2)
         run_ffn_two_rows(j);
-      else
+      else if (j->rows == 4)
         run_ffn_four_rows(j);
+      else
+        run_ffn_prefill_rows(j);
       return;
     }
 #endif
