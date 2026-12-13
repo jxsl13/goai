@@ -65,6 +65,7 @@ var metalGGUFDecoders = func() map[string]metalGGUFDecoder {
 		return NewQuantQwen35MetalFromGGUF(raw, limit)
 	}}
 	return map[string]metalGGUFDecoder{
+		"gemma4":    {defaultCache: newGemma4Metal},
 		"llama":     {defaultCache: NewQuantMetalFromGGUF},
 		"mixtral":   {defaultCache: NewQuantMixtralMetalFromGGUF},
 		"qwen2moe":  {defaultCache: NewQuantQwen2MoEMetalFromGGUF},

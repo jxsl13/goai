@@ -51,6 +51,9 @@ func (d *GPTDecoder) StepNHidden(tokens []int, pos int) (logits, hidden []float3
 // StepHidden is the Llama decoder's sibling (§T447): Step plus the final RMSNorm'd
 // hidden row still resident in the decoder's scratch.
 func (d *Decoder) StepHidden(token, pos int) (logits, hidden []float32, err error) {
+	if d.eager != nil {
+		return nil, nil, fmt.Errorf("nlp/gpu: hidden rows are unavailable for the eager decoder")
+	}
 	logits, err = d.Step(token, pos)
 	if err != nil {
 		return nil, nil, err
@@ -64,6 +67,9 @@ func (d *Decoder) StepHidden(token, pos int) (logits, hidden []float32, err erro
 
 // StepNHidden is the Llama decoder's sibling of GPTDecoder.StepNHidden (§T455).
 func (d *Decoder) StepNHidden(tokens []int, pos int) (logits, hidden []float32, err error) {
+	if d.eager != nil {
+		return nil, nil, fmt.Errorf("nlp/gpu: hidden rows are unavailable for the eager decoder")
+	}
 	logits, err = d.StepN(tokens, pos)
 	if err != nil {
 		return nil, nil, err

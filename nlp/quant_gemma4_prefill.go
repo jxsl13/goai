@@ -48,3 +48,33 @@ func (m *quantGemma4) prefill(ctx *backend.Context, st *gemma4Decode, work *gemm
 	st.position += rows
 	return nil
 }
+
+// prefillPrefix updates the cache without evaluating the vocabulary head.
+// The portion beyond the first local ring wrap advances a row at a time.
+func (m *quantGemma4) prefillPrefix(ctx *backend.Context, st *gemma4Decode, tokens []int) error {
+	batchEnd := len(tokens)
+	for _, l := range m.layers {
+		if l.attention.window > 0 {
+			batchEnd = min(batchEnd, max(0, l.attention.window-st.position))
+		}
+	}
+	var prefill gemma4Prefill
+	offset := 0
+	for offset < batchEnd {
+		count := min(batchEnd-offset, 64)
+		if count < 2 {
+			break
+		}
+		if err := m.prefill(ctx, st, &prefill, tokens[offset:offset+count]); err != nil {
+			return err
+		}
+		offset += count
+	}
+	st.routedRows = gemma4RoutedRows{}
+	for _, token := range tokens[offset:] {
+		if _, err := m.decode(ctx, st, token, false); err != nil {
+			return err
+		}
+	}
+	return nil
+}

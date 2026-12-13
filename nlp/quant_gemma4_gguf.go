@@ -10,9 +10,13 @@ import (
 	"github.com/jxsl13/goai/tensor"
 )
 
-type gemma4Weights map[string]gguf.QuantTensor
+type gemma4Weights struct {
+	raw     *gguf.RawFileHandle
+	tensors map[string]gguf.QuantTensor
+}
 
-func loadQuantGemma4(meta map[string]any, tensors map[string]gguf.QuantTensor) (*quantGemma4, error) {
+func loadQuantGemma4(raw *gguf.RawFileHandle) (*quantGemma4, error) {
+	meta := raw.Metadata
 	m := &quantGemma4{}
 	var layers, heads, hidden, window, experts, expertHidden int
 	var global, local gemma4AttentionConfig
@@ -91,8 +95,8 @@ func loadQuantGemma4(meta map[string]any, tensors map[string]gguf.QuantTensor) (
 			return nil, fmt.Errorf("nlp: invalid Gemma 4 expert dimensions")
 		}
 	}
-	weights := gemma4Weights(tensors)
-	m.embedding = weights["token_embd.weight"]
+	weights := gemma4Weights{raw: raw, tensors: raw.Tensors}
+	m.embedding = weights.tensors["token_embd.weight"]
 	if len(m.embedding.Shape) != 2 || m.embedding.Shape[0] <= 0 || m.embedding.Shape[1] != m.dim {
 		return nil, fmt.Errorf("nlp: invalid Gemma 4 token embedding shape %v", m.embedding.Shape)
 	}
@@ -100,7 +104,7 @@ func loadQuantGemma4(meta map[string]any, tensors map[string]gguf.QuantTensor) (
 		return nil, fmt.Errorf("nlp: Gemma 4 token embedding: %w", err)
 	}
 	headName := "output.weight"
-	if _, ok := weights[headName]; !ok {
+	if _, ok := weights.tensors[headName]; !ok {
 		headName = "token_embd.weight"
 	}
 	m.output, err = weights.projection(headName, m.embedding.Shape[0], m.dim)
@@ -111,7 +115,7 @@ func loadQuantGemma4(meta map[string]any, tensors map[string]gguf.QuantTensor) (
 	if err != nil {
 		return nil, err
 	}
-	if _, ok := weights["rope_freqs.weight"]; ok {
+	if _, ok := weights.tensors["rope_freqs.weight"]; ok {
 		global.factors, err = weights.vector("rope_freqs.weight", global.rotary/2)
 		if err != nil {
 			return nil, err
@@ -143,18 +147,30 @@ func loadQuantGemma4(meta map[string]any, tensors map[string]gguf.QuantTensor) (
 }
 
 func (w gemma4Weights) projection(name string, out, in int) (*nn.QuantLinear, error) {
-	q := w[name]
+	q := w.tensors[name]
 	if !slices.Equal(q.Shape, tensor.Shape{out, in}) || !quantMatMulSupported(q.GGType) {
 		return nil, fmt.Errorf("nlp: Gemma 4 %s has shape %v and type %d, want supported quantized [%d %d]", name, q.Shape, q.GGType, out, in)
 	}
-	if err := q.GatherRowsF32(nil, nil); err != nil {
+	pages, offset, _ := w.raw.MappedTensorPages(name)
+	linear, err := gemma4Linear(q, pages, offset)
+	if err != nil {
 		return nil, fmt.Errorf("nlp: Gemma 4 %s: %w", name, err)
 	}
-	return &nn.QuantLinear{Weight: q.Data, QT: gguf.QuantType(q.GGType), In: in, Out: out}, nil
+	return linear, nil
+}
+
+func gemma4Linear(q gguf.QuantTensor, pages []byte, offset int) (*nn.QuantLinear, error) {
+	if len(pages) > 0 {
+		return nn.NewMappedQuantLinear(q, pages, offset)
+	}
+	if err := q.GatherRowsF32(nil, nil); err != nil {
+		return nil, err
+	}
+	return &nn.QuantLinear{Weight: q.Data, QT: gguf.QuantType(q.GGType), In: q.Shape[1], Out: q.Shape[0]}, nil
 }
 
 func (w gemma4Weights) vector(name string, n int) ([]float32, error) {
-	q := w[name]
+	q := w.tensors[name]
 	if !slices.Equal(q.Shape, tensor.Shape{n}) {
 		return nil, fmt.Errorf("nlp: Gemma 4 %s has shape %v, want [%d]", name, q.Shape, n)
 	}
@@ -187,7 +203,7 @@ func (w gemma4Weights) loadLayer(l *gemma4Layer, p string, cfg gemma4AttentionCo
 		}
 		*field.dst = q
 	}
-	if _, ok := w[p+"attn_v.weight"]; ok || cfg.window != 0 {
+	if _, ok := w.tensors[p+"attn_v.weight"]; ok || cfg.window != 0 {
 		v, err := w.projection(p+"attn_v.weight", kvWidth, dim)
 		if err != nil {
 			return err
@@ -210,14 +226,14 @@ func (w gemma4Weights) loadLayer(l *gemma4Layer, p string, cfg gemma4AttentionCo
 		*field.dst = v
 	}
 	l.scale = 1
-	if _, ok := w[p+"layer_output_scale.weight"]; ok {
+	if _, ok := w.tensors[p+"layer_output_scale.weight"]; ok {
 		v, err := w.vector(p+"layer_output_scale.weight", 1)
 		if err != nil {
 			return err
 		}
 		l.scale = v[0]
 	}
-	if router, ok := w[p+"ffn_gate_inp.weight"]; ok {
+	if router, ok := w.tensors[p+"ffn_gate_inp.weight"]; ok {
 		return w.loadExperts(l, p, router, dim, experts, expertHidden)
 	}
 	return nil
@@ -259,26 +275,50 @@ func (w gemma4Weights) loadExperts(l *gemma4Layer, p string, router gguf.QuantTe
 	}
 	r.experts = make([]QuantGeGLU, count)
 	for i := range r.experts {
-		fused := gateUp.linear(i, true)
-		half := len(fused.Weight) / 2
-		r.experts[i] = QuantGeGLU{
-			Gate: &nn.QuantLinear{Weight: fused.Weight[:half:half], QT: fused.QT, In: dim, Out: hidden},
-			Up:   &nn.QuantLinear{Weight: fused.Weight[half:], QT: fused.QT, In: dim, Out: hidden},
-			Down: down.linear(i, true),
+		expert := &r.experts[i]
+		expert.Gate, err = gateUp.projection(i, 0, hidden)
+		if err != nil {
+			return fmt.Errorf("nlp: Gemma 4 %s expert %d gate: %w", p, i, err)
+		}
+		expert.Up, err = gateUp.projection(i, hidden, hidden)
+		if err != nil {
+			return fmt.Errorf("nlp: Gemma 4 %s expert %d up: %w", p, i, err)
+		}
+		expert.Down, err = down.projection(i, 0, dim)
+		if err != nil {
+			return fmt.Errorf("nlp: Gemma 4 %s expert %d down: %w", p, i, err)
 		}
 	}
 	l.routed = r
 	return nil
 }
 
-func (w gemma4Weights) expertBank(name string, count, out, in int) (quantizedMatrices, error) {
-	q := w[name]
+type gemma4ExpertBank struct {
+	quantizedMatrices
+	pages  []byte
+	offset int
+}
+
+func (b gemma4ExpertBank) projection(expert, firstRow, rows int) (*nn.QuantLinear, error) {
+	stride := b.matrixBytes / b.out
+	start := expert*b.matrixBytes + firstRow*stride
+	end := start + rows*stride
+	q := gguf.QuantTensor{
+		Data: b.data[start:end:end], GGType: uint32(b.qt),
+		Shape: tensor.Shape{rows, b.in},
+	}
+	return gemma4Linear(q, b.pages, b.offset+start)
+}
+
+func (w gemma4Weights) expertBank(name string, count, out, in int) (gemma4ExpertBank, error) {
+	q := w.tensors[name]
 	if !slices.Equal(q.Shape, tensor.Shape{count, out, in}) || !quantMatMulSupported(q.GGType) {
-		return quantizedMatrices{}, fmt.Errorf("nlp: Gemma 4 %s has shape %v and type %d, want supported quantized [%d %d %d]", name, q.Shape, q.GGType, count, out, in)
+		return gemma4ExpertBank{}, fmt.Errorf("nlp: Gemma 4 %s has shape %v and type %d, want supported quantized [%d %d %d]", name, q.Shape, q.GGType, count, out, in)
 	}
 	bank, err := splitQuantizedMatrices(q)
 	if err != nil {
-		return quantizedMatrices{}, fmt.Errorf("nlp: Gemma 4 %s: %w", name, err)
+		return gemma4ExpertBank{}, fmt.Errorf("nlp: Gemma 4 %s: %w", name, err)
 	}
-	return bank, nil
+	pages, offset, _ := w.raw.MappedTensorPages(name)
+	return gemma4ExpertBank{quantizedMatrices: bank, pages: pages, offset: offset}, nil
 }

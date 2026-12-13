@@ -6122,7 +6122,7 @@ void mtl_devbuf_free(void* handle) {
     (void)buf;
 }
 
-int mtl_qmatmul_resident(const float* X, void* wbuf, float* O, int M, int K, int N, int qtype) {
+int mtl_qmatmul_resident(const float* X, void* wbuf, size_t weightOffset, float* O, int M, int K, int N, int qtype) {
     if (ensure_init() != 0) return -1;
     if (wbuf == NULL) return -2;
     id<MTLComputePipelineState> pipe = nil;
@@ -6172,13 +6172,13 @@ int mtl_qmatmul_resident(const float* X, void* wbuf, float* O, int M, int K, int
         id<MTLCommandBuffer> cmd = [gQueue commandBuffer];
         if (cmd == nil) return -3;
         bool expanded = (qtype == 6 || qtype == 7) && dense_quant_prefill_eligible(M, K, N, qtype) &&
-            encode_expanded_quant_f16((__bridge void *)cmd, xb, wb, 0, ob, M, K, N, qtype, true);
-        if (!expanded && (qtype != 8 || !cooperative || !encode_short_quant_matrix(NULL, cmd, xb, wb, 0, ob, M, K, N, 8))) {
+            encode_expanded_quant_f16((__bridge void *)cmd, xb, wb, weightOffset, ob, M, K, N, qtype, true);
+        if (!expanded && (qtype != 8 || !cooperative || !encode_short_quant_matrix(NULL, cmd, xb, wb, weightOffset, ob, M, K, N, 8))) {
             if (qtype == 8 && cooperative) pipe = q8_cooperative_pipeline(M, K, N, &gridRows);
             id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
             [enc setComputePipelineState:pipe];
             [enc setBuffer:xb offset:0 atIndex:0];
-            [enc setBuffer:wb offset:0 atIndex:1];
+            [enc setBuffer:wb offset:weightOffset atIndex:1];
             [enc setBuffer:ob offset:0 atIndex:2];
             [enc setBuffer:pb offset:0 atIndex:3];
             if (iqGrid != nil) [enc setBuffer:iqGrid offset:0 atIndex:4];

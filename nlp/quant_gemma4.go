@@ -313,44 +313,25 @@ func (m *quantGemma4) Generate(prompt []int, maxNew int, sampler TokenSampler, o
 	if maxNew <= 0 {
 		return out, nil
 	}
+	gc := generation.Resolve(opts)
 	ctx := backend.NewContext()
-	if ctx.Backend.Name() == backend.CPU {
+	if gc.Backend != nil {
+		ctx = ctx.WithBackend(gc.Backend)
+	} else if ctx.Backend.Name() == backend.CPU {
 		ctx = NewQuantProjectionContext(m.output)
 	}
 	st := m.newDecode()
-	var logits *tensor.Tensor
-	// Produce only the last prompt row's logits. Once a local KV ring has
-	// wrapped, incremental attention can consume its physical row order.
-	batchEnd := len(prompt) - 1
-	for _, l := range m.layers {
-		if l.attention.window > 0 {
-			batchEnd = min(batchEnd, l.attention.window)
-		}
+	if err := m.prefillPrefix(ctx, st, prompt[:len(prompt)-1]); err != nil {
+		return nil, err
 	}
-	var prefill gemma4Prefill
-	for offset := 0; offset < batchEnd; {
-		count := min(batchEnd-offset, 64)
-		if count < 2 {
-			break
-		}
-		if err := m.prefill(ctx, st, &prefill, prompt[offset:offset+count]); err != nil {
-			return nil, err
-		}
-		offset += count
+	logits, err := m.decode(ctx, st, prompt[len(prompt)-1], true)
+	if err != nil {
+		return nil, err
 	}
-	st.routedRows = gemma4RoutedRows{}
-	for i := st.position; i < len(prompt); i++ {
-		var err error
-		logits, err = m.decode(ctx, st, prompt[i], i == len(prompt)-1)
-		if err != nil {
-			return nil, err
-		}
-	}
-	gc := generation.Resolve(opts)
 	for i := range maxNew {
 		next := sampleToken(sampler, logits, out)
 		out = append(out, next)
-		if i == maxNew-1 || gc.Stop(next, sampler) {
+		if gc.Stop(next, sampler) || i == maxNew-1 {
 			break
 		}
 		var err error

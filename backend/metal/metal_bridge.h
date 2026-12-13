@@ -518,7 +518,7 @@ void mtl_devbuf_free(void* handle);
 // (from mtl_qweight_upload) instead of per-call bytes — only X is uploaded each call. qtype is the
 // ggml code, including 39=MXFP4 and 41=Q1_0; it selects the matching cached pipeline (§T155).
 // Returns 0 on success, -7 for an unknown qtype, nonzero otherwise.
-int mtl_qmatmul_resident(const float* X, void* wbuf, float* O, int M, int K, int N, int qtype);
+int mtl_qmatmul_resident(const float* X, void* wbuf, size_t weightOffset, float* O, int M, int K, int N, int qtype);
 
 int mtl_supports_packed_swiglu(void);
 int mtl_recorder_gated_ffn(void *rec, void *x, void *gu, void *down, void *residual,

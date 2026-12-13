@@ -186,3 +186,26 @@ func ExampleQuantProjectionWorkspace() {
 	// (1, 4)
 	// (1, 4)
 }
+
+func ExampleNewMappedQuantLinear() {
+	w := tensor.New(tensor.F32, tensor.Shape{2, 32})
+	data, err := gguf.Quantize(w, gguf.Q8_0)
+	if err != nil {
+		panic(err)
+	}
+	// In a mapped GGUF, the file pages can also cover neighboring tensors.
+	pages := append(make([]byte, 16, 16+len(data)), data...)
+	q := gguf.QuantTensor{Data: pages[16:], GGType: uint32(gguf.Q8_0), Shape: w.Shape()}
+	projection, err := nn.NewMappedQuantLinear(q, pages, 16)
+	if err != nil {
+		panic(err)
+	}
+	defer projection.Close()
+	x := tensor.New(tensor.F32, tensor.Shape{1, 32})
+	y, err := projection.Forward(backend.NewContext(), x)
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(y.Shape())
+	// Output: (1, 2)
+}
