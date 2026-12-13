@@ -109,15 +109,15 @@ func (p groupedProvider) QMatMulResidentSwiGLUInto(x *tensor.Tensor, handles [3]
 		down.six, (*C.uint8_t)(&down.packed[0]), (*C.float)(&out[2].Storage().F32()[0]), C.int(down.rows/4)) != 0
 }
 
-// QMatMulSwiGLUStrictBatch executes the native two- or four-row verifier FFN in one
-// team job. Rejected quantization aborts verification before any logits are used.
+// QMatMulSwiGLUStrictBatch executes an exact verifier or short prefill FFN in
+// one team job. Rejected quantization returns no usable output.
 func (p groupedProvider) QMatMulSwiGLUStrictBatch(x *tensor.Tensor, handles [3]backend.ResidentWeight) (*tensor.Tensor, bool, error) {
 	if !i8mmBatchAvailable || x == nil || x.Ndim() != 2 ||
 		x.Dtype() != tensor.F32 || x.Device().Kind() != tensor.KindCPU || p.pool == nil {
 		return nil, false, nil
 	}
 	rows := x.Shape()[0]
-	if rows != 2 && rows != 4 {
+	if rows < 2 || rows > shortI8MMPrefillRows {
 		return nil, false, nil
 	}
 	limit := min(runtime.GOMAXPROCS(0), p.pool.limit)
@@ -175,7 +175,8 @@ func (p groupedProvider) QMatMulSwiGLUStrictBatch(x *tensor.Tensor, handles [3]b
 	} else {
 		*hidden = (*hidden)[:rows*hiddenBlocks]
 	}
-	size := rows * gate.rows
+	// i8mm consumes packed pairs and reads a remaining odd row directly.
+	size := (rows &^ 1) * gate.rows
 	var packed []int8
 	if size <= 1<<20 {
 		buf := i8mmInputPool.Get().(*[]int8)
