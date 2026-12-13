@@ -4,7 +4,10 @@ import (
 	"fmt"
 	"math"
 
+	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/nlp"
+	"github.com/jxsl13/goai/nn"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -37,85 +40,181 @@ type bertBlock struct {
 	ffnLNg, ffnLNb   buffer
 }
 
-// newBertEncoder uploads an nlp.Bert's weights via ops into device buffers. Backend-agnostic; the
-// cuda constructor is NewBertCUDA.
+func newBertMetalFromGGUF(raw *gguf.RawFileHandle, contextLimit int) (*BertEncoder, error) {
+	model, err := nlp.QuantBertFromGGUF(raw)
+	if err != nil {
+		return nil, err
+	}
+	defer model.Close()
+	if contextLimit < 0 || contextLimit > model.Config.MaxPos {
+		return nil, fmt.Errorf("nlp/gpu: BERT context limit %d outside [0,%d]", contextLimit, model.Config.MaxPos)
+	}
+	if contextLimit > 0 {
+		model.Config.MaxPos = contextLimit
+	}
+	dev, err := metalFactory()
+	if err != nil {
+		return nil, err
+	}
+	ops := newMetalDecoderOps(dev)
+	mapWeight, err := mappedMetalWeights(dev, raw)
+	if err != nil {
+		return nil, err
+	}
+	upload, err := newBertUpload(model.Config, model.TokEmb, model.PosEmb, model.SegEmb, model.EmbLN, model.Layers[0].W1.Out, ops)
+	if err != nil {
+		return nil, err
+	}
+	for _, layer := range model.Layers {
+		if upload.err != nil {
+			break
+		}
+		weights := [6]linear{
+			upload.encodedWeight(mapWeight, layer.Wq), upload.encodedWeight(mapWeight, layer.Wk),
+			upload.encodedWeight(mapWeight, layer.Wv), upload.encodedWeight(mapWeight, layer.Wo),
+			upload.encodedWeight(mapWeight, layer.W1), upload.encodedWeight(mapWeight, layer.W2),
+		}
+		upload.addLayer(layer.AttnLN, layer.FFNLN, weights, [6]*tensor.Tensor{layer.Bq, layer.Bk, layer.Bv, layer.Bo, layer.B1, layer.B2})
+	}
+	return upload.finish()
+}
+
 func newBertEncoder(m *nlp.Bert, ops backendOps) (*BertEncoder, error) {
 	cfg := m.Config
-	if len(m.Layers) == 0 {
+	cfg.Layers = len(m.Layers)
+	if cfg.Layers == 0 {
 		return nil, fmt.Errorf("nlp/gpu(%s): BERT has no layers", ops.name)
 	}
-	if cfg.Heads <= 0 || cfg.Dim%cfg.Heads != 0 {
+	upload, err := newBertUpload(cfg, m.TokEmb, m.PosEmb, m.SegEmb, m.EmbLN, m.Layers[0].W1.Shape()[1], ops)
+	if err != nil {
+		return nil, err
+	}
+	for _, layer := range m.Layers {
+		if upload.err != nil {
+			break
+		}
+		a := layer.Attn
+		weights := [6]linear{
+			upload.hostWeight(a.Wq), upload.hostWeight(a.Wk), upload.hostWeight(a.Wv), upload.hostWeight(a.Wo),
+			upload.hostWeight(layer.W1), upload.hostWeight(layer.W2),
+		}
+		upload.addLayer(layer.AttnLN, layer.FFNLN, weights, [6]*tensor.Tensor{a.Bias["q"], a.Bias["k"], a.Bias["v"], a.Bias["o"], layer.B1, layer.B2})
+	}
+	return upload.finish()
+}
+
+type bertUpload struct {
+	encoder *BertEncoder
+	err     error
+}
+
+func newBertUpload(cfg nlp.BertConfig, token, position, segment *tensor.Tensor, norm *nn.LayerNorm, inter int, ops backendOps) (*bertUpload, error) {
+	if cfg.Dim <= 0 || cfg.Heads <= 0 || cfg.Dim%cfg.Heads != 0 {
 		return nil, fmt.Errorf("nlp/gpu(%s): dim %d not divisible by heads %d", ops.name, cfg.Dim, cfg.Heads)
 	}
 	e := &BertEncoder{
-		ops: ops, dim: cfg.Dim, heads: cfg.Heads, dk: cfg.Dim / cfg.Heads,
+		ops: ops, dim: cfg.Dim, heads: cfg.Heads, dk: cfg.Dim / cfg.Heads, inter: inter,
 		maxPos: cfg.MaxPos, posOffset: cfg.PosOffset, vocab: cfg.Vocab, typeVocab: cfg.TypeVocab,
-		eps:    float32(cfg.Eps),
-		tokEmb: m.TokEmb, posEmb: m.PosEmb, segEmb: m.SegEmb,
+		eps: float32(cfg.Eps), tokEmb: token, posEmb: position, segEmb: segment,
+		blocks: make([]bertBlock, 0, cfg.Layers),
 	}
-	e.scale = float32(1.0 / math.Sqrt(float64(e.dk)))
-	e.inter = m.Layers[0].W1.Shape()[1] // FFN intermediate width
+	e.scale = float32(1 / math.Sqrt(float64(e.dk)))
+	u := &bertUpload{encoder: e}
+	e.embLNg = u.buffer(flat1D(norm.Gamma))
+	e.embLNb = u.buffer(flat1D(norm.Beta))
+	return u, nil
+}
 
-	var err error
-	mk := func(data []float32) buffer {
-		if err != nil {
-			return nil
-		}
-		b, e2 := ops.newBuffer(data)
-		if e2 != nil {
-			err = e2
-			return nil
-		}
-		e.all = append(e.all, b)
-		return b
+func (u *bertUpload) buffer(data []float32) buffer {
+	if u.err != nil {
+		return nil
 	}
-	// lin builds a projection: resident Q8_0 when ops.quantizeF32 is set (NewBertQ8CUDA), else f32.
-	// BERT encodes the whole sequence at once (M=seq>1), so a Q8 projection runs on the int8 tensor-core
-	// MMQ GEMM (QMatMulResident's m>1 path) — a compute+memory win. Biases/LayerNorm stay f32.
-	lin := func(w *tensor.Tensor) linear {
-		in, out := w.Shape()[0], w.Shape()[1]
-		if ops.quantizeF32 == nil {
-			return f32Linear{w: mk(flat2D(w)), k: in, n: out}
-		}
-		t := tensor.WrapFloat32(tensor.Shape{in, out}, flat2D(w))
-		qw, qe := ops.quantizeF32(t)
-		if qe != nil {
-			if err == nil {
-				err = qe
-			}
-			return f32Linear{k: in, n: out}
-		}
-		e.qweights = append(e.qweights, qw)
-		return quantLinear{w: qw}
-	}
-	e.embLNg = mk(flat1D(m.EmbLN.Gamma))
-	e.embLNb = mk(flat1D(m.EmbLN.Beta))
-	for _, l := range m.Layers {
-		gb := bertBlock{
-			wq: lin(l.Attn.Wq), wk: lin(l.Attn.Wk), wv: lin(l.Attn.Wv), wo: lin(l.Attn.Wo),
-			bq: mk(flat1D(l.Attn.Bias["q"])), bk: mk(flat1D(l.Attn.Bias["k"])),
-			bv: mk(flat1D(l.Attn.Bias["v"])), bo: mk(flat1D(l.Attn.Bias["o"])),
-			attnLNg: mk(flat1D(l.AttnLN.Gamma)), attnLNb: mk(flat1D(l.AttnLN.Beta)),
-			w1: lin(l.W1), b1: mk(flat1D(l.B1)), w2: lin(l.W2), b2: mk(flat1D(l.B2)),
-			ffnLNg: mk(flat1D(l.FFNLN.Gamma)), ffnLNb: mk(flat1D(l.FFNLN.Beta)),
-		}
-		e.blocks = append(e.blocks, gb)
-	}
+	buf, err := u.encoder.ops.newBuffer(data)
 	if err != nil {
-		e.Release()
-		return nil, err
+		u.err = err
+		return nil
 	}
-	return e, nil
+	u.encoder.all = append(u.encoder.all, buf)
+	return buf
+}
+
+func (u *bertUpload) hostWeight(w *tensor.Tensor) linear {
+	if u.err != nil {
+		return nil
+	}
+	in, out := w.Shape()[0], w.Shape()[1]
+	quantize := u.encoder.ops.quantizeF32
+	if quantize == nil {
+		return f32Linear{w: u.buffer(flat2D(w)), k: in, n: out}
+	}
+	// CUDA can run the Q8 encoder projections as batched tensor-core GEMMs.
+	data := tensor.WrapFloat32(tensor.Shape{in, out}, flat2D(w))
+	resident, err := quantize(data)
+	return u.quantWeight(resident, err)
+}
+
+func (u *bertUpload) encodedWeight(mapWeight func(*nn.QuantLinear) (qweight, error), w *nn.QuantLinear) linear {
+	if u.err != nil {
+		return nil
+	}
+	resident, err := mapWeight(w)
+	if err == backend.ErrQuantUnsupported {
+		resident, err = u.encoder.ops.uploadQWeight(w.Weight, uint32(w.QT), w.Out, w.In)
+	}
+	return u.quantWeight(resident, err)
+}
+
+func (u *bertUpload) quantWeight(resident qweight, err error) linear {
+	if err != nil {
+		u.err = err
+		return nil
+	}
+	u.encoder.qweights = append(u.encoder.qweights, resident)
+	return quantLinear{w: resident}
+}
+
+func (u *bertUpload) addLayer(attention, ffn *nn.LayerNorm, weights [6]linear, biases [6]*tensor.Tensor) {
+	if u.err != nil {
+		return
+	}
+	var b [6]buffer
+	for i, bias := range biases {
+		if bias != nil {
+			b[i] = u.buffer(flat1D(bias))
+		}
+	}
+	layer := bertBlock{
+		wq: weights[0], wk: weights[1], wv: weights[2], wo: weights[3], w1: weights[4], w2: weights[5],
+		bq: b[0], bk: b[1], bv: b[2], bo: b[3], b1: b[4], b2: b[5],
+		attnLNg: u.buffer(flat1D(attention.Gamma)), attnLNb: u.buffer(flat1D(attention.Beta)),
+		ffnLNg: u.buffer(flat1D(ffn.Gamma)), ffnLNb: u.buffer(flat1D(ffn.Beta)),
+	}
+	u.encoder.blocks = append(u.encoder.blocks, layer)
+}
+
+func (u *bertUpload) finish() (*BertEncoder, error) {
+	if u.err != nil {
+		u.encoder.Release()
+		return nil, u.err
+	}
+	return u.encoder, nil
 }
 
 // summedEmbedding gathers word + position (+ optional segment) embeddings and sums them on the host —
 // the encoder's input before EmbLN. Matches nlp.Bert.Embed. segments may be nil (all-zero).
-func (e *BertEncoder) summedEmbedding(tokens, segments []int) ([]float32, error) {
-	seq := len(tokens)
-	out := make([]float32, seq*e.dim)
+func (e *BertEncoder) summedEmbedding(out []float32, tokens, segments []int) error {
+	var wordRows, posRows, segRows []float32
+	if f32EmbeddingTable(e.tokEmb) && f32EmbeddingTable(e.posEmb) &&
+		(e.segEmb == nil || f32EmbeddingTable(e.segEmb)) {
+		wordRows = e.tokEmb.Storage().F32()[e.tokEmb.Offset():]
+		posRows = e.posEmb.Storage().F32()[e.posEmb.Offset():]
+		if e.segEmb != nil {
+			segRows = e.segEmb.Storage().F32()[e.segEmb.Offset():]
+		}
+	}
 	for i, tok := range tokens {
 		if tok < 0 || tok >= e.vocab {
-			return nil, fmt.Errorf("nlp/gpu(%s): token %d outside vocab %d", e.ops.name, tok, e.vocab)
+			return fmt.Errorf("nlp/gpu(%s): token %d outside vocab %d", e.ops.name, tok, e.vocab)
 		}
 		pos := e.posOffset + i
 		seg := 0
@@ -128,9 +227,24 @@ func (e *BertEncoder) summedEmbedding(tokens, segments []int) ([]float32, error)
 		// (§V29 — a malformed input is an error, not a panic). Only models that carry a segment
 		// table have a bound: DistilBERT has segEmb nil and typeVocab 0, and never reads seg.
 		if e.segEmb != nil && (seg < 0 || seg >= e.typeVocab) {
-			return nil, fmt.Errorf("nlp/gpu(%s): segment id %d outside token-type vocab %d", e.ops.name, seg, e.typeVocab)
+			return fmt.Errorf("nlp/gpu(%s): segment id %d outside token-type vocab %d", e.ops.name, seg, e.typeVocab)
 		}
 		row := out[i*e.dim : (i+1)*e.dim]
+		if wordRows != nil {
+			word := wordRows[tok*e.dim:][:e.dim]
+			position := posRows[pos*e.dim:][:e.dim]
+			if segRows == nil {
+				for j, x := range word {
+					row[j] = x + position[j]
+				}
+			} else {
+				segment := segRows[seg*e.dim:][:e.dim]
+				for j, x := range word {
+					row[j] = (x + segment[j]) + position[j]
+				}
+			}
+			continue
+		}
 		//perfscan:ignore PS1005 embed gather O(s·d) « transformer forward, sub-1pct
 		for j := 0; j < e.dim; j++ {
 			v := e.tokEmb.AtF64(tok, j) + e.posEmb.AtF64(pos, j)
@@ -140,7 +254,19 @@ func (e *BertEncoder) summedEmbedding(tokens, segments []int) ([]float32, error)
 			row[j] = float32(v)
 		}
 	}
-	return out, nil
+	return nil
+}
+
+func f32EmbeddingTable(t *tensor.Tensor) bool {
+	return t.Dtype() == tensor.F32 && t.IsContiguous()
+}
+
+func recordBertProjection(r recorder, w linear, x, bias, out buffer, rows, width int) error {
+	err := w.record(r, x, out, rows)
+	if err == nil && bias != nil {
+		err = firstErr(recordBarrier(r), r.AddBias(out, bias, out, rows, width))
+	}
+	return err
 }
 
 // Forward runs the encoder over tokens (with optional segment ids) and returns the last hidden state
@@ -148,16 +274,43 @@ func (e *BertEncoder) summedEmbedding(tokens, segments []int) ([]float32, error)
 // summed-embedding LayerNorm, then per layer a post-LN bidirectional-attention sublayer and a post-LN
 // GELU-MLP sublayer.
 func (e *BertEncoder) Forward(tokens, segments []int) ([]float32, error) {
-	seq := len(tokens)
-	if seq == 0 || e.posOffset+seq > e.maxPos {
-		return nil, fmt.Errorf("nlp/gpu(%s): seq %d (+offset %d) outside (0,%d]", e.ops.name, seq, e.posOffset, e.maxPos)
-	}
-	if segments != nil && len(segments) != seq {
-		return nil, fmt.Errorf("nlp/gpu(%s): segments %d != tokens %d", e.ops.name, len(segments), seq)
-	}
-	emb, err := e.summedEmbedding(tokens, segments)
+	out, err := e.forwardBatch([][]int{tokens}, segments)
 	if err != nil {
 		return nil, err
+	}
+	return out[0], nil
+}
+
+// ForwardBatch encodes sequences together with packed projection rows and
+// bidirectional attention isolated to each sequence.
+func (e *BertEncoder) ForwardBatch(sequences [][]int) ([][]float32, error) {
+	return e.forwardBatch(sequences, nil)
+}
+
+func (e *BertEncoder) forwardBatch(sequences [][]int, segments []int) ([][]float32, error) {
+	if len(sequences) == 0 {
+		return nil, fmt.Errorf("nlp/gpu(%s): empty BERT batch", e.ops.name)
+	}
+	maxLength, rows := 0, 0
+	for _, tokens := range sequences {
+		seq := len(tokens)
+		if seq == 0 || seq > e.maxPos-e.posOffset || seq > math.MaxInt32/max(e.dim, e.inter)-rows {
+			return nil, fmt.Errorf("nlp/gpu(%s): invalid BERT sequence length %d", e.ops.name, seq)
+		}
+		rows += seq
+		maxLength = max(maxLength, seq)
+	}
+	if segments != nil && len(segments) != rows {
+		return nil, fmt.Errorf("nlp/gpu(%s): segments %d != tokens %d", e.ops.name, len(segments), rows)
+	}
+	emb := make([]float32, rows*e.dim)
+	start := 0
+	for _, tokens := range sequences {
+		end := start + len(tokens)*e.dim
+		if err := e.summedEmbedding(emb[start:end], tokens, segments); err != nil {
+			return nil, err
+		}
+		start = end
 	}
 
 	r, err := e.ops.newRecorder()
@@ -173,7 +326,7 @@ func (e *BertEncoder) Forward(tokens, segments []int) ([]float32, error) {
 		if scratchErr != nil {
 			return nil
 		}
-		b, e2 := e.ops.newBuffer(make([]float32, n))
+		b, e2 := e.ops.scratchBuffer(n)
 		if e2 != nil {
 			scratchErr = e2
 			return nil
@@ -181,15 +334,25 @@ func (e *BertEncoder) Forward(tokens, segments []int) ([]float32, error) {
 		scratch = append(scratch, b)
 		return b
 	}
-	x := sb(seq * e.dim)
-	q := sb(seq * e.dim)
-	k := sb(seq * e.dim)
-	v := sb(seq * e.dim)
-	attn := sb(seq * e.dim)
-	ao := sb(seq * e.dim)
-	h := sb(seq * e.inter)
-	mo := sb(seq * e.dim)
-	t := sb(seq * e.dim)
+	x := sb(rows * e.dim)
+	q := sb(rows * e.dim)
+	k := sb(rows * e.dim)
+	v := sb(rows * e.dim)
+	attn := sb(rows * e.dim)
+	ao := sb(rows * e.dim)
+	h := sb(rows * e.inter)
+	mo := sb(rows * e.dim)
+	t := sb(rows * e.dim)
+	packed, hasPackedAttention := r.(interface {
+		MHASequence(q, k, v, o buffer, offset, rows, heads, dim int, scale float32) error
+	})
+	var localQ, localK, localV, localOut buffer
+	if len(sequences) > 1 && !hasPackedAttention {
+		localQ = sb(maxLength * e.dim)
+		localK = sb(maxLength * e.dim)
+		localV = sb(maxLength * e.dim)
+		localOut = sb(maxLength * e.dim)
+	}
 	freeScratch := func() {
 		for _, b := range scratch {
 			if b != nil {
@@ -206,37 +369,66 @@ func (e *BertEncoder) Forward(tokens, segments []int) ([]float32, error) {
 	if err := x.UploadF32(emb); err != nil {
 		return nil, err
 	}
-	// EmbLN over the summed embedding, then the encoder layers.
-	err = r.LayerNorm(x, e.embLNg, e.embLNb, x, seq, e.dim, e.eps)
+	// Run each projection once for the packed rows, then attend within each sequence.
+	err = r.LayerNorm(x, e.embLNg, e.embLNb, x, rows, e.dim, e.eps)
 	for _, b := range e.blocks {
-		err = firstErr(err,
-			// bidirectional self-attention: q/k/v = x·W + bias, MHA (causal=0), o = attn·Wo + bo.
-			b.wq.record(r, x, q, seq), r.AddBias(q, b.bq, q, seq, e.dim),
-			b.wk.record(r, x, k, seq), r.AddBias(k, b.bk, k, seq, e.dim),
-			b.wv.record(r, x, v, seq), r.AddBias(v, b.bv, v, seq, e.dim),
-			r.MHA(q, k, v, attn, seq, seq, e.dim, e.heads, e.heads, e.dk, 0, 0, e.scale),
-			b.wo.record(r, attn, ao, seq), r.AddBias(ao, b.bo, ao, seq, e.dim),
-			// post-LN attention residual: x = LN(x + ao).
-			r.Binary(x, ao, t, binaryAdd),
-			r.LayerNorm(t, b.attnLNg, b.attnLNb, x, seq, e.dim, e.eps),
-			// GELU MLP: h = gelu(x·W1 + b1); mo = h·W2 + b2.
-			b.w1.record(r, x, h, seq), r.AddBias(h, b.b1, h, seq, e.inter),
-			r.Unary(h, h, unaryGELU),
-			b.w2.record(r, h, mo, seq), r.AddBias(mo, b.b2, mo, seq, e.dim),
-			// post-LN FFN residual: x = LN(x + mo).
-			r.Binary(x, mo, t, binaryAdd),
-			r.LayerNorm(t, b.ffnLNg, b.ffnLNb, x, seq, e.dim, e.eps),
+		if err = firstErr(err, recordBarrier(r),
+			recordBertProjection(r, b.wq, x, b.bq, q, rows, e.dim),
+			recordBertProjection(r, b.wk, x, b.bk, k, rows, e.dim),
+			recordBertProjection(r, b.wv, x, b.bv, v, rows, e.dim),
+			recordBarrier(r)); err != nil {
+			return nil, err
+		}
+		if len(sequences) == 1 {
+			err = r.MHA(q, k, v, attn, rows, rows, e.dim, e.heads, e.heads, e.dk, 0, 0, e.scale)
+		} else {
+			offset := 0
+			for _, tokens := range sequences {
+				length := len(tokens)
+				n := length * e.dim
+				if hasPackedAttention {
+					err = packed.MHASequence(q, k, v, attn, offset, length, e.heads, e.dk, e.scale)
+				} else {
+					err = firstErr(
+						r.Blit(q, offset, localQ, 0, n), r.Blit(k, offset, localK, 0, n), r.Blit(v, offset, localV, 0, n),
+						recordBarrier(r),
+						r.MHA(localQ, localK, localV, localOut, length, length, e.dim, e.heads, e.heads, e.dk, 0, 0, e.scale),
+						recordBarrier(r), r.Blit(localOut, 0, attn, offset, n),
+					)
+				}
+				if err != nil {
+					return nil, err
+				}
+				offset += n
+			}
+		}
+		err = firstErr(err, recordBarrier(r),
+			recordBertProjection(r, b.wo, attn, b.bo, ao, rows, e.dim), recordBarrier(r),
+			r.Binary(x, ao, t, binaryAdd), recordBarrier(r),
+			r.LayerNorm(t, b.attnLNg, b.attnLNb, x, rows, e.dim, e.eps), recordBarrier(r),
+			recordBertProjection(r, b.w1, x, b.b1, h, rows, e.inter), recordBarrier(r),
+			r.Unary(h, h, unaryGELU), recordBarrier(r),
+			recordBertProjection(r, b.w2, h, b.b2, mo, rows, e.dim), recordBarrier(r),
+			r.Binary(x, mo, t, binaryAdd), recordBarrier(r),
+			r.LayerNorm(t, b.ffnLNg, b.ffnLNb, x, rows, e.dim, e.eps),
 		)
 		if err != nil {
 			return nil, err
 		}
 	}
-	if err := firstErr(err, r.Commit(), r.Wait()); err != nil {
+	if err := r.Finish(); err != nil {
 		return nil, err
 	}
-	out := make([]float32, seq*e.dim)
-	if err := x.DownloadF32(out); err != nil {
+	data := make([]float32, rows*e.dim)
+	if err := x.DownloadF32(data); err != nil {
 		return nil, err
+	}
+	out := make([][]float32, len(sequences))
+	start = 0
+	for i, tokens := range sequences {
+		end := start + len(tokens)*e.dim
+		out[i] = data[start:end:end]
+		start = end
 	}
 	return out, nil
 }

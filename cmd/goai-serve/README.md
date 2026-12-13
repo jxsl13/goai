@@ -36,3 +36,20 @@ Use `--speculative mtp` with a Qwen3.5-family GGUF that embeds a next-token-pred
 Requests support one output, text prompts, token arrays for text completions, temperature, top-p, frequency and presence penalties, seed, token budgets, and up to four stop strings. Qwen3.5 and Qwen3.8 chat templates also accept function declarations and tool results. The server buffers responses to tool-enabled requests through parsing, then sends any function call deltas. Chat completions support `json_object` and the GoAI JSON Schema grammar subset through `response_format`. Unsupported options, including logprobs, return HTTP 400.
 
 The CLI binds to loopback by default. It leaves access control to the caller when deployed behind an HTTP proxy.
+
+## Embeddings
+
+Start the server with `--embedding --model path.gguf` for a BERT or Qwen3
+embedding checkpoint. Send a string, a list of strings, or token IDs to
+`POST /v1/embeddings`.
+
+```sh
+go run ./cmd/goai-serve --embedding --model models/bge-small-en-v1.5-f16.gguf
+curl http://127.0.0.1:8080/v1/embeddings \
+  -H 'Content-Type: application/json' \
+  -d '{"input":["Index this passage.","Find a related passage."],"encoding_format":"float"}'
+```
+
+The server uses the GGUF pooling mode and defaults to L2 normalization.
+Use `"encoding_format":"base64"` for
+base64-encoded little-endian float32 vectors.

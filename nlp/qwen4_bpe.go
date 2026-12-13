@@ -6,12 +6,12 @@ import (
 	"unicode/utf8"
 )
 
-// Qwen4 groups combining marks with letters and gives each number code point
-// its own piece. Punctuation runs can absorb following CR/LF characters.
-func qwen4SplitSeq(text string) iter.Seq[string] {
+// Qwen splits numbers one code point at a time and absorbs following CR/LF
+// into punctuation runs. Qwen3.5 and Qwen4 also group marks with letters.
+func qwenSplitSeq(text string, marksAsLetters bool) iter.Seq[string] {
 	return func(yield func(string) bool) {
 		for len(text) > 0 {
-			n := qwen4PieceLen(text)
+			n := qwenPieceLen(text, marksAsLetters)
 			if !yield(text[:n]) {
 				return
 			}
@@ -20,11 +20,11 @@ func qwen4SplitSeq(text string) iter.Seq[string] {
 	}
 }
 
-func qwen4WordRune(r rune) bool {
-	return isLetterR(r) || (r >= utf8.RuneSelf && unicode.IsMark(r))
+func bpeWordRune(r rune, marksAsLetters bool) bool {
+	return isLetterR(r) || (marksAsLetters && r >= utf8.RuneSelf && unicode.IsMark(r))
 }
 
-func qwen4PieceLen(s string) int {
+func qwenPieceLen(s string, marksAsLetters bool) int {
 	if n := bpeFoldedContraction(s); n != 0 {
 		return n
 	}
@@ -35,7 +35,7 @@ func qwen4PieceLen(s string) int {
 	}
 	if first != '\r' && first != '\n' {
 		next, _ := utf8.DecodeRuneInString(s[size:])
-		if qwen4WordRune(first) || qwen4WordRune(next) {
+		if bpeWordRune(first, marksAsLetters) || bpeWordRune(next, marksAsLetters) {
 			end := size
 			for end < len(s) {
 				if b := s[end]; b < utf8.RuneSelf {
@@ -46,7 +46,7 @@ func qwen4PieceLen(s string) int {
 					continue
 				}
 				r, n := utf8.DecodeRuneInString(s[end:])
-				if !qwen4WordRune(r) {
+				if !bpeWordRune(r, marksAsLetters) {
 					break
 				}
 				end += n
@@ -55,7 +55,7 @@ func qwen4PieceLen(s string) int {
 		}
 	}
 
-	return bpeSymbolSpacePiece(s, first, size, false)
+	return bpeSymbolSpacePiece(s, first, size, marksAsLetters, false)
 }
 
 func bpeFoldedContraction(s string) int {
@@ -74,7 +74,7 @@ func bpeFoldedContraction(s string) int {
 	return 0
 }
 
-func bpeSymbolSpacePiece(s string, first rune, size int, inkling bool) int {
+func bpeSymbolSpacePiece(s string, first rune, size int, marksAsLetters, slashInSuffix bool) int {
 	// A single ASCII space can prefix a run of symbols.
 	end := 0
 	if first == ' ' {
@@ -83,13 +83,13 @@ func bpeSymbolSpacePiece(s string, first rune, size int, inkling bool) int {
 	start := end
 	for end < len(s) {
 		r, n := utf8.DecodeRuneInString(s[end:])
-		if isSpaceR(r) || isLetterR(r) || isNumberR(r) || !inkling && qwen4WordRune(r) {
+		if isSpaceR(r) || isNumberR(r) || bpeWordRune(r, marksAsLetters) {
 			break
 		}
 		end += n
 	}
 	if end > start {
-		for end < len(s) && (s[end] == '\n' || s[end] == '\r' || inkling && s[end] == '/') {
+		for end < len(s) && (s[end] == '\n' || s[end] == '\r' || slashInSuffix && s[end] == '/') {
 			end++
 		}
 		return end

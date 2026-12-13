@@ -17,21 +17,22 @@ import (
 
 const maxRequestBytes = 1 << 20
 
-func readRequest(w http.ResponseWriter, r *http.Request) (completionRequest, error) {
-	var req *completionRequest
+func readJSONRequest[T any](w http.ResponseWriter, r *http.Request) (T, error) {
+	var zero T
+	var req *T
 	if r.Body == nil {
-		return completionRequest{}, fmt.Errorf("missing request body")
+		return zero, fmt.Errorf("missing request body")
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRequestBytes))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil {
-		return completionRequest{}, err
+		return zero, err
 	}
 	if req == nil {
-		return completionRequest{}, fmt.Errorf("request body must be a JSON object")
+		return zero, fmt.Errorf("request body must be a JSON object")
 	}
 	if err := dec.Decode(new(any)); err != io.EOF {
-		return completionRequest{}, fmt.Errorf("request body must contain one JSON object")
+		return zero, fmt.Errorf("request body must contain one JSON object")
 	}
 	return *req, nil
 }

@@ -18,7 +18,7 @@ func TestQwen4Split(t *testing.T) {
 		{"\u202fß..Foo", []string{"\u202fß", "..", "Foo"}},
 		{"", nil},
 	} {
-		if got := slices.Collect(qwen4SplitSeq(tc.text)); !slices.Equal(got, tc.want) {
+		if got := slices.Collect(qwenSplitSeq(tc.text, true)); !slices.Equal(got, tc.want) {
 			t.Errorf("%q split into %q, want %q", tc.text, got, tc.want)
 		}
 	}
@@ -152,5 +152,41 @@ func TestBPEDecodeAcrossVocabularyEntries(t *testing.T) {
 		if got := tok.Decode(tc.ids); got != tc.want {
 			t.Errorf("Decode(%v) = %q, want %q", tc.ids, got, tc.want)
 		}
+	}
+}
+
+func TestQwen2Split(t *testing.T) {
+	text := "foo_bar 123 e\u0301!\r\nGo"
+	want := []string{"foo", "_bar", " ", "1", "2", "3", " e", "\u0301!\r\n", "Go"}
+	if got := slices.Collect(qwenSplitSeq(text, false)); !slices.Equal(got, want) {
+		t.Errorf("%q split into %q, want %q", text, got, want)
+	}
+}
+
+func TestQwen2BPEJSONRoundTrip(t *testing.T) {
+	alphabet, _ := bytesToUnicode()
+	vocab := make([]any, 0, len(alphabet)+2)
+	for _, token := range alphabet {
+		vocab = append(vocab, string(token))
+	}
+	vocab = append(vocab, "12", "123")
+	original, err := BPEFromGGUF(map[string]any{
+		ggufTokModel: "gpt2", ggufTokTokens: vocab,
+		"tokenizer.ggml.pre": "qwen2", "tokenizer.ggml.merges": []any{"1 2", "12 3"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := original.ToJSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := BPEFromJSON(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []int{'1', '2', '3'}
+	if before, after := original.Encode("123"), reloaded.Encode("123"); !slices.Equal(before, want) || !slices.Equal(after, want) {
+		t.Fatalf("Qwen2 segmentation changed across JSON round trip: %v → %v, want %v", before, after, want)
 	}
 }

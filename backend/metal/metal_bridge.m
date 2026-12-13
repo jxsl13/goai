@@ -6904,19 +6904,20 @@ static BOOL encode_m2_flash_mm(void *rec, void *q, void *k, void *v, void *out,
 // Record matrix-unit attention for 64 features per head. The default square
 // MHA route preserves the order of its established softmax reduction.
 static int record_flash_mm(void* rec, void* qh, void* kh, void* vh, void* oh,
-                           int sq, int sk, int dm, int heads, int kvHeads, int causal, float scale, bool ordered) {
+                           int sq, int sk, int dm, int heads, int kvHeads, int causal, float scale, bool ordered,
+                           NSUInteger qOffset, NSUInteger kvOffset, NSUInteger outOffset) {
     if (rec == NULL || qh == NULL || kh == NULL || vh == NULL || oh == NULL) return -2;
     if (dm > 0 && dm % 64 == 0 && heads == dm / 64 && kvHeads > 0 && heads % kvHeads == 0 &&
-        encode_m2_flash_mm(rec, qh, kh, vh, oh, sq, sk, heads, kvHeads, causal, scale, ordered, false, 64, 0, 0, 0, 0)) return 0;
+        encode_m2_flash_mm(rec, qh, kh, vh, oh, sq, sk, heads, kvHeads, causal, scale, ordered, false, 64, 0, qOffset, kvOffset, outOffset)) return 0;
     if (ensure_flash_mm() != 0) return -6;
     int P[7] = {sq, sk, dm, heads, kvHeads, 64, causal};
     float FP[1] = {scale};
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"mha.flash_mm");
     [enc setComputePipelineState:gFlashMM];
-    [enc setBuffer:(__bridge id<MTLBuffer>)qh offset:0 atIndex:0];
-    [enc setBuffer:(__bridge id<MTLBuffer>)kh offset:0 atIndex:1];
-    [enc setBuffer:(__bridge id<MTLBuffer>)vh offset:0 atIndex:2];
-    [enc setBuffer:(__bridge id<MTLBuffer>)oh offset:0 atIndex:3];
+    [enc setBuffer:(__bridge id<MTLBuffer>)qh offset:qOffset atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)kh offset:kvOffset atIndex:1];
+    [enc setBuffer:(__bridge id<MTLBuffer>)vh offset:kvOffset atIndex:2];
+    [enc setBuffer:(__bridge id<MTLBuffer>)oh offset:outOffset atIndex:3];
     [enc setBytes:P length:sizeof(P) atIndex:4];
     [enc setBytes:FP length:sizeof(FP) atIndex:5];
     [enc dispatchThreadgroups:MTLSizeMake(heads, (sq+63)/64, 1) threadsPerThreadgroup:MTLSizeMake(256,1,1)];
@@ -6927,7 +6928,7 @@ static int record_flash_mm(void* rec, void* qh, void* kh, void* vh, void* oh,
 
 int mtl_recorder_flash_mm(void *rec, void *q, void *k, void *v, void *out,
                           int sq, int sk, int dm, int heads, int kvHeads, int causal, float scale) {
-    return record_flash_mm(rec, q, k, v, out, sq, sk, dm, heads, kvHeads, causal, scale, false);
+    return record_flash_mm(rec, q, k, v, out, sq, sk, dm, heads, kvHeads, causal, scale, false, 0, 0, 0);
 }
 
 // Feasibility probe: does this device's MSL accept half-input MMA into a float accumulator?
@@ -11765,10 +11766,13 @@ static BOOL encode_m2_attention(void *rec, void *qh, void *kh, void *vh, void *o
 
 int mtl_recorder_mha(void* rec, void* qh, void* kh, void* vh, void* oh,
                      int sq, int sk, int dm, int heads, int kvHeads, int dk,
-                     int causal, int window, float scale, int qElemOff, int barrierBefore) {
-    if (rec == NULL || qh == NULL || kh == NULL || vh == NULL || oh == NULL || qElemOff < 0) return -2;
+                     int causal, int window, float scale, int qElemOff, int kvElemOff, int outElemOff, int barrierBefore) {
+    if (rec == NULL || qh == NULL || kh == NULL || vh == NULL || oh == NULL || qElemOff < 0 || kvElemOff < 0 || outElemOff < 0) return -2;
+    NSUInteger qOffset = (NSUInteger)qElemOff * sizeof(float);
+    NSUInteger kvOffset = (NSUInteger)kvElemOff * sizeof(float);
+    NSUInteger outOffset = (NSUInteger)outElemOff * sizeof(float);
     if (barrierBefore) recorder_memory_barrier(rec);
-    if (sq >= 32 && window == 0 && dk == 64 && qElemOff == 0 && causal && heads > 0 && kvHeads > 0 &&
+    if (sq >= 32 && window == 0 && dk == 64 && qOffset == 0 && kvOffset == 0 && outOffset == 0 && causal && heads > 0 && kvHeads > 0 &&
         heads % kvHeads == 0 && dm / 64 == heads && dm % 64 == 0 &&
         encode_cached_attention(rec, (__bridge id<MTLBuffer>)qh, (__bridge id<MTLBuffer>)kh,
                                 (__bridge id<MTLBuffer>)vh, (__bridge id<MTLBuffer>)oh,
@@ -11781,22 +11785,23 @@ int mtl_recorder_mha(void* rec, void* qh, void* kh, void* vh, void* oh,
     // Square prefill also uses matrix units for the value product. The cached-prompt
     // route above accumulates values in the decode kernel's order.
     // Measured against the decode kernel: seq=64 2.35x, 128 2.35x, 256 3.36x, 512 3.97x.
-    if (gFlashMMEnabled && window == 0 && dk == 64 && sq >= 32 && sq == sk && qElemOff == 0 &&
-        record_flash_mm(rec, qh, kh, vh, oh, sq, sk, dm, heads, kvHeads, causal, scale, true) == 0) {
+    if (gFlashMMEnabled && window == 0 && dk == 64 && sq >= 32 && sq == sk &&
+        (qOffset == 0 || (!causal && qOffset == kvOffset && kvOffset == outOffset)) &&
+        record_flash_mm(rec, qh, kh, vh, oh, sq, sk, dm, heads, kvHeads, causal, scale, true, qOffset, kvOffset, outOffset) == 0) {
         return 0;
     }
     // Long 128-wide causal batches on M2 keep scores and values in
     // matrix-unit tiles, accumulating in float with the tiled reduction order.
-    if (gFlashMMEnabled && window == 0 && dk == 128 && sq >= 128 && qElemOff == 0 &&
+    if (gFlashMMEnabled && window == 0 && dk == 128 && sq >= 128 && qOffset == 0 && kvOffset == 0 && outOffset == 0 &&
         causal && heads > 0 && kvHeads > 0 && heads % kvHeads == 0 && dm / 128 == heads && dm % 128 == 0 &&
-        encode_m2_flash_mm(rec, qh, kh, vh, oh, sq, sk, heads, kvHeads, causal, scale, false, false, 128, 0, 0, 0, 0)) return 0;
+        encode_m2_flash_mm(rec, qh, kh, vh, oh, sq, sk, heads, kvHeads, causal, scale, false, false, 128, 0, qOffset, kvOffset, outOffset)) return 0;
     bool decode = window == 0 && dk <= 128 && (causal != 0 || sq == 1);
     if (decode && ensure_mha_decode() != 0) return -5;
     // Split-K decode attention: the single-pass kernel launches only `heads` threadgroups of 32
     // threads, so a decode step runs attention at a few percent occupancy. Splitting the key range
     // multiplies parallelism by the chunk count; pass 2 merges the per-chunk (m,l,acc) partials.
     if (decode && gSplitKEnabled && gSplitKP1 != nil && gSplitKP2 != nil && sq == 1 &&
-        dk == 64 && causal != 0 && kvHeads > 0 && heads % kvHeads == 0 && sk >= 128) {
+        dk == 64 && causal != 0 && kvOffset == 0 && outOffset == 0 && kvHeads > 0 && heads % kvHeads == 0 && sk >= 128) {
         int nchunk = (sk + gSplitKPerChunk - 1) / gSplitKPerChunk;
         if (nchunk > gSplitKMaxChunks) nchunk = gSplitKMaxChunks;
         if (nchunk < 2) nchunk = 2;
@@ -11810,7 +11815,7 @@ int mtl_recorder_mha(void* rec, void* qh, void* kh, void* vh, void* oh,
             float SFP[1] = {scale};
             id<MTLComputeCommandEncoder> e1 = recorder_compute_encoder(rec, @"mha.decode.splitk.pass1");
             [e1 setComputePipelineState:(gSplitKQuad && gSplitKP1Q != nil) ? gSplitKP1Q : ((gSplitKHalf && gSplitKP1H != nil) ? gSplitKP1H : gSplitKP1)];
-            [e1 setBuffer:(__bridge id<MTLBuffer>)qh offset:(NSUInteger)qElemOff*4 atIndex:0];
+            [e1 setBuffer:(__bridge id<MTLBuffer>)qh offset:qOffset atIndex:0];
             [e1 setBuffer:(__bridge id<MTLBuffer>)kh offset:0 atIndex:1];
             [e1 setBuffer:(__bridge id<MTLBuffer>)vh offset:0 atIndex:2];
             [e1 setBuffer:gSplitKPart offset:0 atIndex:3];
@@ -11829,7 +11834,7 @@ int mtl_recorder_mha(void* rec, void* qh, void* kh, void* vh, void* oh,
         }
     }
     if (decode) {
-        if (((sk < 128 && sq == 1 && dk == 64) || dk == 128) && dm % dk == 0 && heads == dm / dk && causal &&
+        if (((sk < 128 && sq == 1 && dk == 64) || dk == 128) && dm % dk == 0 && heads == dm / dk && causal && kvOffset == 0 && outOffset == 0 &&
             encode_m2_attention(rec, qh, kh, vh, oh, qElemOff, sq, sk, heads, kvHeads, dk, scale, false)) return 0;
         id<MTLBuffer> dqb = (__bridge id<MTLBuffer>)qh;
         id<MTLBuffer> dkb = (__bridge id<MTLBuffer>)kh;
@@ -11845,10 +11850,10 @@ int mtl_recorder_mha(void* rec, void* qh, void* kh, void* vh, void* oh,
         id<MTLComputeCommandEncoder> denc = recorder_compute_encoder(rec, label);
         [denc setComputePipelineState:dpipe];
         // qElemOff: float-element offset into Q (the fused-QKV sub-row view, §T613).
-        [denc setBuffer:dqb offset:(NSUInteger)qElemOff*4 atIndex:0];
-        [denc setBuffer:dkb offset:0 atIndex:1];
-        [denc setBuffer:dvb offset:0 atIndex:2];
-        [denc setBuffer:dob offset:0 atIndex:3];
+        [denc setBuffer:dqb offset:qOffset atIndex:0];
+        [denc setBuffer:dkb offset:kvOffset atIndex:1];
+        [denc setBuffer:dvb offset:kvOffset atIndex:2];
+        [denc setBuffer:dob offset:outOffset atIndex:3];
         [denc setBytes:DP length:sizeof(DP) atIndex:4];
         [denc setBytes:DFP length:sizeof(DFP) atIndex:5];
         [denc dispatchThreadgroups:MTLSizeMake(heads,sq,1) threadsPerThreadgroup:MTLSizeMake(32,1,1)];
@@ -11864,10 +11869,10 @@ int mtl_recorder_mha(void* rec, void* qh, void* kh, void* vh, void* oh,
     float FP[1] = {scale};
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"mha");
     [enc setComputePipelineState:(dk == 64 && gMHA64 != nil) ? gMHA64 : gMHA];
-    [enc setBuffer:qb offset:(NSUInteger)qElemOff*4 atIndex:0];
-    [enc setBuffer:kb offset:0 atIndex:1];
-    [enc setBuffer:vb offset:0 atIndex:2];
-    [enc setBuffer:ob offset:0 atIndex:3];
+    [enc setBuffer:qb offset:qOffset atIndex:0];
+    [enc setBuffer:kb offset:kvOffset atIndex:1];
+    [enc setBuffer:vb offset:kvOffset atIndex:2];
+    [enc setBuffer:ob offset:outOffset atIndex:3];
     [enc setBytes:P length:sizeof(P) atIndex:4];
     [enc setBytes:FP length:sizeof(FP) atIndex:5];
     int total = heads * sq;

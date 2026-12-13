@@ -32,6 +32,11 @@ type Engine interface {
 	Submit(context.Context, gpu.BatchRequest) (Stream, error)
 }
 
+// EmbeddingEngine returns one vector for each sequence in input order.
+type EmbeddingEngine interface {
+	Embed(context.Context, [][]int) ([][]float32, error)
+}
+
 // Tokenizer encodes plain and template-rendered text and decodes token IDs.
 type Tokenizer interface {
 	Encode(string) []int
@@ -57,6 +62,10 @@ type Config struct {
 	Template *nlp.ChatTemplate
 	// Engine owns the inference request lifecycle.
 	Engine Engine
+	// Embedder enables /v1/embeddings for this model.
+	Embedder EmbeddingEngine
+	// EmbeddingSuffix is appended to tokenized text inputs.
+	EmbeddingSuffix []int
 	// Metrics, when present, reports scheduler state for /metrics.
 	Metrics func() gpu.BatchMetrics
 }
@@ -73,8 +82,8 @@ type server struct {
 
 // New returns a handler for models, chat, completions, health and metrics.
 func New(cfg Config) (http.Handler, error) {
-	if cfg.Model == "" || cfg.Context < 2 || cfg.Vocabulary < 1 || cfg.Tokenizer == nil || cfg.Engine == nil {
-		return nil, fmt.Errorf("serve: model, context, vocabulary, tokenizer and engine are required")
+	if cfg.Model == "" || cfg.Context < 2 || cfg.Vocabulary < 1 || cfg.Tokenizer == nil || (cfg.Engine == nil && cfg.Embedder == nil) {
+		return nil, fmt.Errorf("serve: model, context, vocabulary, tokenizer and an inference engine are required")
 	}
 	cfg.EOS = slices.Clone(cfg.EOS)
 	for _, id := range cfg.EOS {
@@ -89,17 +98,28 @@ func New(cfg Config) (http.Handler, error) {
 		}
 		cfg.BOS = &id
 	}
+	cfg.EmbeddingSuffix = slices.Clone(cfg.EmbeddingSuffix)
+	for _, id := range cfg.EmbeddingSuffix {
+		if id < 0 || id >= cfg.Vocabulary {
+			return nil, fmt.Errorf("serve: invalid embedding suffix token %d", id)
+		}
+	}
 	s := &server{cfg: cfg, created: time.Now().Unix()}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", s.health)
 	mux.HandleFunc("GET /metrics", s.metrics)
 	mux.HandleFunc("GET /v1/models", s.models)
-	mux.HandleFunc("POST /v1/chat/completions", func(w http.ResponseWriter, r *http.Request) {
-		s.complete(w, r, true)
-	})
-	mux.HandleFunc("POST /v1/completions", func(w http.ResponseWriter, r *http.Request) {
-		s.complete(w, r, false)
-	})
+	if cfg.Engine != nil {
+		mux.HandleFunc("POST /v1/chat/completions", func(w http.ResponseWriter, r *http.Request) {
+			s.complete(w, r, true)
+		})
+		mux.HandleFunc("POST /v1/completions", func(w http.ResponseWriter, r *http.Request) {
+			s.complete(w, r, false)
+		})
+	}
+	if cfg.Embedder != nil {
+		mux.HandleFunc("POST /v1/embeddings", s.embed)
+	}
 	return mux, nil
 }
 

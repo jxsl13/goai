@@ -104,12 +104,6 @@ func newQuantMetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, sequences int,
 	if err != nil {
 		return nil, err
 	}
-	mapper, ok := dev.(interface {
-		MapDecodeWeight(*gguf.RawFileHandle, string) (gpudecode.Weight, error)
-	})
-	if !ok {
-		return nil, fmt.Errorf("nlp/gpu: Metal driver has no mapped weight support")
-	}
 	model, err := nlp.QuantDenseFromMappedGGUF(raw)
 	if err != nil {
 		return nil, err
@@ -119,19 +113,6 @@ func newQuantMetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, sequences int,
 	}
 	if contextLimit > 0 {
 		model.Config.Ctx = contextLimit
-	}
-	// Match weights by storage so a projection reordered by the loader
-	// uses its new bytes instead of the original file rows.
-	type projection struct {
-		data       *byte
-		rows, cols int
-		quant      uint32
-	}
-	byData := make(map[projection]string, len(raw.Tensors))
-	for name, tensor := range raw.Tensors {
-		if len(tensor.Shape) == 2 && len(tensor.Data) > 0 {
-			byData[projection{&tensor.Data[0], tensor.Shape[0], tensor.Shape[1], tensor.GGType}] = name
-		}
 	}
 	pooled := dev.NewDecodeRecorderPool()
 	configure := func(r recorder, err error) (recorder, error) {
@@ -150,15 +131,9 @@ func newQuantMetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, sequences int,
 	ops.newProfilingRecorder = func(maxEvents int, dst *backend.RecorderProfile) (recorder, error) {
 		return configure(dev.NewDecodeProfilingRecorder(maxEvents, dst))
 	}
-	ops.mapQWeight = func(weight *nn.QuantLinear) (qweight, error) {
-		if len(weight.Weight) == 0 {
-			return nil, backend.ErrQuantUnsupported
-		}
-		id := projection{&weight.Weight[0], weight.Out, weight.In, uint32(weight.QT)}
-		if name, ok := byData[id]; ok {
-			return mapper.MapDecodeWeight(raw, name)
-		}
-		return nil, backend.ErrQuantUnsupported
+	ops.mapQWeight, err = mappedMetalWeights(dev, raw)
+	if err != nil {
+		return nil, err
 	}
 	var slabTokens int
 	if pagedBytes > 0 {
@@ -208,6 +183,38 @@ func newQuantMetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, sequences int,
 		d.ops.newDecodeRecorder = func() (recorder, error) { return acquire(true) }
 	}
 	return d, nil
+}
+
+func mappedMetalWeights(dev gpudecode.MetalFactory, raw *gguf.RawFileHandle) (func(*nn.QuantLinear) (qweight, error), error) {
+	mapper, ok := dev.(interface {
+		MapDecodeWeight(*gguf.RawFileHandle, string) (gpudecode.Weight, error)
+	})
+	if !ok {
+		return nil, fmt.Errorf("nlp/gpu: Metal driver has no mapped weight support")
+	}
+	// Match weights by storage so a projection reordered by the loader
+	// uses its new bytes instead of the original file rows.
+	type projection struct {
+		data       *byte
+		rows, cols int
+		quant      uint32
+	}
+	byData := make(map[projection]string, len(raw.Tensors))
+	for name, tensor := range raw.Tensors {
+		if len(tensor.Shape) == 2 && len(tensor.Data) > 0 {
+			byData[projection{&tensor.Data[0], tensor.Shape[0], tensor.Shape[1], tensor.GGType}] = name
+		}
+	}
+	return func(weight *nn.QuantLinear) (qweight, error) {
+		if len(weight.Weight) == 0 {
+			return nil, backend.ErrQuantUnsupported
+		}
+		id := projection{&weight.Weight[0], weight.Out, weight.In, uint32(weight.QT)}
+		if name, ok := byData[id]; ok {
+			return mapper.MapDecodeWeight(raw, name)
+		}
+		return nil, backend.ErrQuantUnsupported
+	}, nil
 }
 
 func uncachedMetalRecorder(r recorder, err error) (recorder, error) {

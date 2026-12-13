@@ -30,6 +30,11 @@ type WordPiece struct {
 	contNode     int32          // trie node reached by descending the continuation prefix
 	hasCont      bool           // whether the continuation prefix exists in the trie
 
+	wordStart string // GGUF vocabularies prefix word starts with ▁
+	startNode int32
+	hasStart  bool
+	basic     *wordPieceNormalizer
+
 	specials specialSet // markers parsed only by EncodeSpecial (§B60)
 }
 
@@ -150,12 +155,16 @@ func NewWordPiece(vocab []string, opts ...WordPieceOption) (*WordPiece, error) {
 	}
 	w.trie = buildWordPieceTrie(w.pieces)
 	w.contNode, w.hasCont = w.trie.descend(0, w.continuation)
+	w.hasStart = true
 	return w, nil
 }
 
 // Encode tokenizes text into ids: it splits on whitespace and applies greedy longest-match-first
 // WordPiece to each word.
 func (w *WordPiece) Encode(text string) []int {
+	if w.basic != nil {
+		text = w.basic.normalize(text)
+	}
 	var out []int
 	for word := range strings.FieldsSeq(text) { // FieldsSeq avoids allocating the full []string of words
 		out = w.encodeWordInto(out, word)
@@ -171,7 +180,7 @@ func (w *WordPiece) Encode(text string) []int {
 // (out[:wordStart]), exactly as the old encodeWord discarded its partial result before
 // returning []int{unkID}.
 func (w *WordPiece) encodeWordInto(out []int, word string) []int {
-	if utf8.RuneCountInString(word) > w.maxChars {
+	if w.basic == nil && utf8.RuneCountInString(word) > w.maxChars {
 		return append(out, w.unkID)
 	}
 	// Byte-trie greedy longest-match. From each byte start bs, descend the trie one byte
@@ -183,7 +192,7 @@ func (w *WordPiece) encodeWordInto(out []int, word string) []int {
 	wordStart := len(out) // rollback point if this word proves unmatchable
 	bs := 0
 	for bs < len(word) {
-		node, have := int32(0), true
+		node, have := w.startNode, w.hasStart
 		if bs > 0 {
 			node, have = w.contNode, w.hasCont
 		}
@@ -210,6 +219,8 @@ func (w *WordPiece) encodeWordInto(out []int, word string) []int {
 					sub := word[bs : be+1]
 					if bs > 0 {
 						sub = w.continuation + sub
+					} else if w.wordStart != "" {
+						sub = w.wordStart + sub
 					}
 					if w.specials.blocked(sub) {
 						continue
@@ -243,6 +254,16 @@ func (w *WordPiece) Decode(ids []int) string {
 			continue
 		}
 		p := w.pieces[id]
+		if w.wordStart != "" {
+			if piece, ok := strings.CutPrefix(p, w.wordStart); ok {
+				if b.Len() > 0 {
+					b.WriteByte(' ')
+				}
+				p = piece
+			}
+			b.WriteString(p)
+			continue
+		}
 		if strings.HasPrefix(p, w.continuation) && b.Len() > 0 {
 			b.WriteString(strings.TrimPrefix(p, w.continuation))
 			continue

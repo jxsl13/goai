@@ -6,6 +6,7 @@ import (
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/format/safetensors"
 	"github.com/jxsl13/goai/nlp"
+	"github.com/jxsl13/goai/nn"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -413,4 +414,14 @@ func ExampleT5Decoder() {
 	}
 	fmt.Println(hidden.Shape()) // [tgtSeq, dim]
 	// Output: (5, 16)
+}
+
+func ExampleQuantBertLayer() {
+	// Inspect the FFN geometry of an encoder layer without decoding the weights.
+	layer := nlp.QuantBertLayer{
+		W1: &nn.QuantLinear{In: 384, Out: 1536},
+		W2: &nn.QuantLinear{In: 1536, Out: 384},
+	}
+	fmt.Printf("%d → %d → %d\n", layer.W1.In, layer.W1.Out, layer.W2.Out)
+	// Output: 384 → 1536 → 384
 }

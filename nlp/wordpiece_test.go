@@ -143,3 +143,21 @@ func ExampleWordPiece() {
 	// [1 2]
 	// playing
 }
+
+func TestWordPieceGGUF(t *testing.T) {
+	tok, err := nlp.WordPieceFromGGUF(map[string]any{
+		"tokenizer.ggml.model":            "bert",
+		"tokenizer.ggml.tokens":           []any{"[UNK]", "[CLS]", "[SEP]", "▁cafe", "▁!", "▁play", "ing", "▁中", "▁[", "▁cls", "▁]"},
+		"tokenizer.ggml.token_type":       []any{int32(2), int32(3), int32(3), int32(1), int32(1), int32(1), int32(1), int32(1), int32(1), int32(1), int32(1)},
+		"tokenizer.ggml.unknown_token_id": uint32(0),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := tok.Encode("[CLS] CAFÉ! Playing中"); !slices.Equal(got, []int{8, 9, 10, 3, 4, 5, 6, 7}) {
+		t.Fatalf("plain WordPiece IDs %v", got)
+	}
+	if got := tok.EncodeSpecial("[CLS] café [SEP]"); !slices.Equal(got, []int{1, 3, 2}) {
+		t.Fatalf("trusted WordPiece IDs %v", got)
+	}
+}

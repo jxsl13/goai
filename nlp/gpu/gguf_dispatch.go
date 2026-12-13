@@ -110,6 +110,43 @@ var batchedMetalGGUFDecoders = func() map[string]func(*gguf.RawFileHandle, int, 
 	return loaders
 }()
 
+// Encoder returns contextual states for independent input sequences.
+// Do not call ForwardBatch or Release concurrently.
+type Encoder interface {
+	ForwardBatch([][]int) ([][]float32, error)
+	Release()
+}
+
+// NewMetalEncoderFromGGUF selects a Metal encoder by architecture.
+// Keep raw open until the encoder has been released.
+func NewMetalEncoderFromGGUF(raw *gguf.RawFileHandle, contextLimit int) (Encoder, error) {
+	load, err := ggufdispatch.Select(raw, "nlp/gpu(metal encoder)", metalGGUFEncoders)
+	if err != nil {
+		return nil, err
+	}
+	return load(raw, contextLimit)
+}
+
+var metalGGUFEncoders = map[string]func(*gguf.RawFileHandle, int) (Encoder, error){
+	"bert": func(raw *gguf.RawFileHandle, limit int) (Encoder, error) {
+		encoder, err := newBertMetalFromGGUF(raw, limit)
+		if err != nil {
+			return nil, err
+		}
+		return encoder, nil
+	},
+	"qwen3": func(raw *gguf.RawFileHandle, limit int) (Encoder, error) {
+		if raw.Metadata["qwen3.attention.causal"] == false {
+			return nil, fmt.Errorf("nlp/gpu: Qwen3 embedding requires causal attention")
+		}
+		decoder, err := NewQuantMetalFromGGUF(raw, limit)
+		if err != nil {
+			return nil, err
+		}
+		return &causalMetalEncoder{decoder}, nil
+	},
+}
+
 // NewCUDAFromGGUF selects a quantized CUDA decoder for a Llama-style GGUF.
 // Keep raw open until Decoder.Release.
 func NewCUDAFromGGUF(raw *gguf.RawFileHandle, contextLimit int) (*Decoder, error) {
