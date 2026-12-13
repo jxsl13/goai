@@ -91,7 +91,8 @@ func TestRMSNormQ8Projection(t *testing.T) {
 	if !metal.Available() || metal.DeviceName() != "Apple M2 Pro" {
 		t.Skip("requires Apple M2 Pro")
 	}
-	testutil.CheckRMSNormProjection(t, metal.Backend{})
+	t.Run("4096x64", func(t *testing.T) { testutil.CheckRMSNormProjection(t, metal.Backend{}, 4096, 64) })
+	t.Run("5120x96", func(t *testing.T) { testutil.CheckRMSNormProjection(t, metal.Backend{}, 5120, 96) })
 }
 
 func TestRMSNormF32MatVec(t *testing.T) {

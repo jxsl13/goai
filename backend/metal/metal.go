@@ -5167,21 +5167,26 @@ func (r *Recorder) ResidualRMSNorm(residual, update, gain, out *DeviceBuffer, di
 // The normalized output can also feed sibling projections. Unsupported shapes
 // return false before recording any work.
 func (r *Recorder) RMSNormProjection(x, gain *DeviceBuffer, weight gpudecode.Weight, normalized, out *DeviceBuffer, eps float32) (bool, error) {
-	const inputs, outputs = 4096, 64
+	var inputs, outputs int
 	var handle unsafe.Pointer
 	var offset C.size_t
 	switch w := weight.(type) {
 	case *ResidentQWeight:
-		if w == nil || w.k != inputs || w.n != outputs || w.qt != qtQ8_0 {
+		if w == nil || w.qt != qtQ8_0 {
 			return false, nil
 		}
 		handle = w.handle
+		inputs, outputs = w.k, w.n
 	case *mappedDecodeWeight:
-		if w == nil || w.k != inputs || w.n != outputs || w.qt != qtQ8_0 {
+		if w == nil || w.qt != qtQ8_0 {
 			return false, nil
 		}
 		handle, offset = w.handle, w.offset
+		inputs, outputs = w.k, w.n
 	default:
+		return false, nil
+	}
+	if (inputs != 4096 || outputs != 64) && (inputs != 5120 || outputs != 96) {
 		return false, nil
 	}
 	if r == nil || r.handle == nil || handle == nil {
@@ -5202,7 +5207,7 @@ func (r *Recorder) RMSNormProjection(x, gain *DeviceBuffer, weight gpudecode.Wei
 	}
 	barrier := r.takeBarrier()
 	rc := C.mtl_recorder_rmsnorm_q8_project(r.handle, x.handle, gain.handle, handle, offset,
-		normalized.handle, out.handle, C.float(eps), barrier)
+		normalized.handle, out.handle, C.int(inputs), C.int(outputs), C.float(eps), barrier)
 	runtime.KeepAlive(weight)
 	if rc == 1 {
 		r.pendingBarrier = barrier != 0

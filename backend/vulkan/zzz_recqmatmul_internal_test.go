@@ -155,7 +155,8 @@ func TestRMSNormQ8Projection(t *testing.T) {
 	if !computeShuffle32Supported {
 		t.Skip("requires 32-lane compute subgroups with shuffle")
 	}
-	testutil.CheckRMSNormProjection(t, Backend{})
+	t.Run("4096x64", func(t *testing.T) { testutil.CheckRMSNormProjection(t, Backend{}, 4096, 64) })
+	t.Run("5120x96", func(t *testing.T) { testutil.CheckRMSNormProjection(t, Backend{}, 5120, 96) })
 }
 
 func TestRMSNormF32MatVec(t *testing.T) {

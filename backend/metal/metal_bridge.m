@@ -5283,12 +5283,14 @@ static NSString* const kDecodeRMSNormSource =
      "  float norm=rsqrt(total/float(width)+eps);\n"
      "  for (ushort i=0;i<items;++i) { ushort j=i*threads+tid;out[j]=data[i]*norm*gamma[j]; }\n"
      "}\n"
+     "constant ushort q8InputWidth [[function_constant(2)]];\n"
      "kernel void rmsnorm_q8_project(device const float4 *input [[buffer(0)]], device const float4 *gain [[buffer(1)]],\n"
      "    device const uchar *weight [[buffer(2)]], device float4 *normalized [[buffer(3)]], device float *out [[buffer(4)]],\n"
      "    constant float &eps [[buffer(5)]], uint row [[threadgroup_position_in_grid]],\n"
      "    ushort tid [[thread_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]],\n"
      "    ushort sg [[simdgroup_index_in_threadgroup]]) {\n"
-     "    constexpr ushort inputs=4096, threads=256, blocks=inputs/32;\n"
+     "    constexpr ushort threads=256;\n"
+     "    const ushort inputs=q8InputWidth, blocks=inputs/32;\n"
      "    const ushort chunk=tid%8;\n"
      "    device const uchar *rowWeights=weight+row*blocks*34;\n"
      "    float sum=0;\n"
@@ -5331,14 +5333,20 @@ static id<MTLLibrary> decode_rmsnorm_library(void) {
 }
 
 int mtl_recorder_rmsnorm_q8_project(void *rec, void *x, void *gain, void *weights, size_t offset,
-                                    void *normalized, void *out, float eps, int barrierBefore) {
+                                    void *normalized, void *out, int inputs, int outputs, float eps, int barrierBefore) {
     if (![gDevice.name isEqualToString:@"Apple M2 Pro"]) return 1;
-    static dispatch_once_t init;
-    static id<MTLComputePipelineState> pipe;
-    dispatch_once(&init, ^{
-        id<MTLFunction> fn = [decode_rmsnorm_library() newFunctionWithName:@"rmsnorm_q8_project"];
-        if (fn) pipe = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    const unsigned slot = inputs == 5120 ? 1 : 0;
+    static dispatch_once_t init[2];
+    static id<MTLComputePipelineState> pipelines[2];
+    dispatch_once(&init[slot], ^{
+        uint16_t width = inputs;
+        MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
+        [values setConstantValue:&width type:MTLDataTypeUShort atIndex:2];
+        id<MTLFunction> fn = [decode_rmsnorm_library() newFunctionWithName:@"rmsnorm_q8_project"
+                                                             constantValues:values error:NULL];
+        if (fn) pipelines[slot] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
+    id<MTLComputePipelineState> pipe = pipelines[slot];
     if (pipe.threadExecutionWidth != 32 || pipe.maxTotalThreadsPerThreadgroup < 256) return 1;
     if (barrierBefore) recorder_memory_barrier(rec);
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"rmsnorm.q8_0");
@@ -5350,7 +5358,7 @@ int mtl_recorder_rmsnorm_q8_project(void *rec, void *x, void *gain, void *weight
     [enc setBuffer:(__bridge id<MTLBuffer>)normalized offset:0 atIndex:3];
     [enc setBuffer:(__bridge id<MTLBuffer>)out offset:0 atIndex:4];
     [enc setBytes:&eps length:sizeof eps atIndex:5];
-    [enc dispatchThreadgroups:MTLSizeMake(64, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+    [enc dispatchThreadgroups:MTLSizeMake(outputs, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
     recorder_end_compute_encoder(rec, enc);
     return 0;
 }

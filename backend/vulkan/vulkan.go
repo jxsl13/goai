@@ -1566,8 +1566,11 @@ func (r *Recorder) RMSNorm(x, g, o *DeviceBuffer, rows, dim int, eps float32) er
 // The normalized output can also feed sibling projections. Unsupported shapes
 // and devices return false before recording any work.
 func (r *Recorder) RMSNormProjection(x, gain *DeviceBuffer, weight *ResidentQWeight, normalized, out *DeviceBuffer, eps float32) (bool, error) {
-	const inputs, outputs = 4096, 64
-	if weight == nil || weight.k != inputs || weight.n != outputs || weight.qt != qtQ8_0 || !computeShuffle32Supported {
+	if weight == nil || weight.qt != qtQ8_0 || !computeShuffle32Supported {
+		return false, nil
+	}
+	inputs, outputs := weight.k, weight.n
+	if (inputs != 4096 || outputs != 64) && (inputs != 5120 || outputs != 96) {
 		return false, nil
 	}
 	if r == nil || r.handle == nil || weight.handle == nil {
@@ -1588,7 +1591,7 @@ func (r *Recorder) RMSNormProjection(x, gain *DeviceBuffer, weight *ResidentQWei
 	}
 	rc := C.vk_recorder_rmsnorm_q8_project(r.handle,
 		(*C.uint32_t)(unsafe.Pointer(&rmsnormQ8ProjectSpirv[0])), C.int(len(rmsnormQ8ProjectSpirv)),
-		x.handle, gain.handle, weight.handle, normalized.handle, out.handle, C.float(eps))
+		x.handle, gain.handle, weight.handle, normalized.handle, out.handle, C.int(inputs), C.int(outputs), C.float(eps))
 	runtime.KeepAlive(weight)
 	if rc != 0 {
 		return false, fmt.Errorf("vulkan: RMSNorm projection failed (%d)", int(rc))

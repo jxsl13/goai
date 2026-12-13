@@ -8,16 +8,15 @@ layout(std430, binding = 1) readonly buffer Gain { vec4 gain[]; };
 layout(std430, binding = 2) readonly buffer Weight { uint weight[]; };
 layout(std430, binding = 3) writeonly buffer Normalized { vec4 normalized[]; };
 layout(std430, binding = 4) writeonly buffer Projection { float outRow[]; };
-layout(push_constant) uniform Params { float epsilon; } p;
+layout(push_constant) uniform Params { uint inputs; float epsilon; } p;
 
-const uint inputs = 4096u;
-const uint blocks = inputs / 32u;
 const uint threads = 256u;
 shared vec2 partials[8];
 
 void main() {
     uint tid = gl_LocalInvocationID.x;
     uint row = gl_WorkGroupID.x;
+    uint blocks = p.inputs / 32u;
     uint chunk = tid % 8u;
     vec4 squares = vec4(0.0);
     float sum = 0.0;
@@ -48,10 +47,10 @@ void main() {
     if (row != 0u && tid != 0u) return;
     vec2 total = vec2(0.0);
     for (uint i = 0u; i < 8u; ++i) total += partials[i];
-    float norm = inversesqrt(total.x / float(inputs) + p.epsilon);
+    float norm = inversesqrt(total.x / float(p.inputs) + p.epsilon);
     // The first group also writes the normalized input for later dispatches.
     if (row == 0u) {
-        for (uint i = tid; i < inputs / 4u; i += threads)
+        for (uint i = tid; i < p.inputs / 4u; i += threads)
             normalized[i] = x[i] * norm * gain[i];
     }
     if (tid == 0u) outRow[row] = total.y * norm;

@@ -11,9 +11,9 @@ import (
 
 // CheckRMSNormProjection validates a fused Q8_0 projection and its normalized
 // sibling input against the CPU computation.
-func CheckRMSNormProjection(t testing.TB, device gpudecode.RecorderFactory) {
+func CheckRMSNormProjection(t testing.TB, device gpudecode.RecorderFactory, k, n int) {
 	t.Helper()
-	const k, n, eps = 4096, 64, 0.003
+	const eps = 0.003
 	input, gain, normalized := make([]float32, k), make([]float32, k), make([]float32, k)
 	var squared float64
 	for i := range input {
@@ -21,7 +21,7 @@ func CheckRMSNormProjection(t testing.TB, device gpudecode.RecorderFactory) {
 		gain[i] = 0.7 + 0.25*float32(math.Cos(float64(i)*0.31))
 		squared += float64(input[i]) * float64(input[i])
 	}
-	scale := float32(1 / math.Sqrt(squared/k+eps))
+	scale := float32(1 / math.Sqrt(squared/float64(k)+eps))
 	for i := range normalized {
 		normalized[i] = input[i] * scale * gain[i]
 	}
