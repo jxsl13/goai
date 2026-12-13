@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strings"
 )
 
 // HuggingFace tokenizer.json interop for byte-level BPE (the "model":{"type":"BPE"} form
@@ -99,8 +100,9 @@ func BPEFromJSON(data []byte, opts ...BPEOption) (*BPETokenizer, error) {
 	if err != nil {
 		return nil, err
 	}
-	t.qwen2 = !tj.Model.IgnoreMerges && hasQwenSplit(tj.PreTokenizer, false)
-	t.qwen4 = tj.Model.IgnoreMerges && hasQwenSplit(tj.PreTokenizer, true)
+	t.lfm2 = tj.Model.IgnoreMerges && matchesBPESplit(tj.PreTokenizer, bpeSplitStage(false, 3))
+	t.qwen2 = !tj.Model.IgnoreMerges && matchesBPESplit(tj.PreTokenizer, bpeSplitStage(false, 1))
+	t.qwen4 = tj.Model.IgnoreMerges && matchesBPESplit(tj.PreTokenizer, bpeSplitStage(true, 1))
 	t.AddSpecialTokens(addedTokenSpecials(tj.AddedTokens))
 	return t, nil
 }
@@ -154,13 +156,17 @@ func (t *BPETokenizer) ToJSON() ([]byte, error) {
 	var out hfTokJSON
 	out.Model.Type = "BPE"
 	out.Model.Vocab = t.vocab
-	if t.qwen2 || t.qwen4 {
+	if t.lfm2 || t.qwen2 || t.qwen4 {
 		out.AddedTokens = make([]addedToken, 0, len(t.specials.byText))
-		out.Model.IgnoreMerges = t.qwen4
+		out.Model.IgnoreMerges = t.lfm2 || t.qwen4
+		numbers := 1
+		if t.lfm2 {
+			numbers = 3
+		}
 		pre, err := json.Marshal(struct {
 			Type   string `json:"type"`
 			Stages []any  `json:"pretokenizers"`
-		}{"Sequence", []any{qwenSplitStage(t.qwen4), hfByteLevel{Type: "ByteLevel"}}})
+		}{"Sequence", []any{bpeSplitStage(t.qwen4, numbers), hfByteLevel{Type: "ByteLevel"}}})
 		if err != nil {
 			return nil, err
 		}
@@ -204,16 +210,19 @@ type hfSplit struct {
 	Invert   bool   `json:"invert"`
 }
 
-func qwenSplitStage(marksAsLetters bool) hfSplit {
+func bpeSplitStage(marksAsLetters bool, numbers int) hfSplit {
 	s := hfSplit{Type: "Split", Behavior: "Isolated"}
 	s.Pattern.Regex = `(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|\p{N}| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+`
 	if !marksAsLetters {
 		s.Pattern.Regex = `(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+`
 	}
+	if numbers == 3 {
+		s.Pattern.Regex = strings.Replace(s.Pattern.Regex, `|\p{N}|`, `|\p{N}{1,3}|`, 1)
+	}
 	return s
 }
 
-func hasQwenSplit(raw json.RawMessage, marksAsLetters bool) bool {
+func matchesBPESplit(raw json.RawMessage, want hfSplit) bool {
 	var sequence struct {
 		Type   string            `json:"type"`
 		Stages []json.RawMessage `json:"pretokenizers"`
@@ -222,7 +231,7 @@ func hasQwenSplit(raw json.RawMessage, marksAsLetters bool) bool {
 		return false
 	}
 	var split hfSplit
-	if json.Unmarshal(sequence.Stages[0], &split) != nil || split != qwenSplitStage(marksAsLetters) {
+	if json.Unmarshal(sequence.Stages[0], &split) != nil || split != want {
 		return false
 	}
 	// The Hugging Face ByteLevel defaults enable both preprocessing options.

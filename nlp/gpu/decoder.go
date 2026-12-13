@@ -4015,7 +4015,7 @@ func (d *Decoder) stepIntoWithLogits(token, pos int, logits, nextLogits bool) (e
 	}
 	if d.eager != nil {
 		var out []float32
-		if logits {
+		if logits && d.logits.b == nil {
 			if len(d.hostLogits) != d.v {
 				d.hostLogits = make([]float32, d.v)
 			}
@@ -4726,7 +4726,7 @@ func (d *Decoder) generateWithPrefill(prompt []int, maxNew int, s nlp.TokenSampl
 		if fast || !needLogits {
 			logits = nil
 		} else {
-			if d.eager != nil {
+			if d.eager != nil && d.logits.b == nil {
 				logits = d.hostLogits
 			} else {
 				if d.eagerGenerateResultControl {

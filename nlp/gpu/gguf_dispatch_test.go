@@ -20,7 +20,7 @@ func TestGGUFDispatchUnknownArchitecture(t *testing.T) {
 		families []string
 	}{
 		{backend.Metal, func(r *gguf.RawFileHandle, n int) (*Decoder, error) { return NewMetalFromGGUF(r, n) },
-			[]string{"deepseek2", "gemma4", "granite", "inkling2_loop", "llama", "mixtral", "phi3", "qwen2", "qwen2moe", "qwen3", "qwen35", "qwen35moe", "qwen3moe"}},
+			[]string{"deepseek2", "gemma4", "granite", "inkling2_loop", "lfm2", "llama", "mixtral", "phi3", "qwen2", "qwen2moe", "qwen3", "qwen35", "qwen35moe", "qwen3moe"}},
 		{backend.CUDA, NewCUDAFromGGUF, []string{"granite", "llama", "phi3", "qwen2", "qwen3"}},
 		{backend.Vulkan, NewVulkanFromGGUF, []string{"granite", "llama", "phi3", "qwen2", "qwen3", "qwen35"}},
 	} {
