@@ -245,8 +245,8 @@ func (m decodeRecorder) RoPEPairF16KVAppend(qkv, inv, kCache, vCache gpudecode.B
 func (m decodeRecorder) MHA(q, k, v, o gpudecode.Buffer, sq, sk, dm, heads, kvHeads, dk, causal, window int, scale float32) error {
 	return m.r.MHA(decodeBuffer(q), decodeBuffer(k), decodeBuffer(v), decodeBuffer(o), sq, sk, dm, heads, kvHeads, dk, causal, window, scale)
 }
-func (m decodeRecorder) FastCachedAttentionF16KV(q, k, v, out gpudecode.Buffer, queries, keys, heads, kvHeads int, scale float32) error {
-	return m.r.FastCachedAttentionF16KV(decodeBuffer(q), decodeBuffer(k), decodeBuffer(v), decodeBuffer(out), queries, keys, heads, kvHeads, scale)
+func (m decodeRecorder) FastCachedAttentionF16KV(q, k, v, out gpudecode.Buffer, queries, keys, heads, kvHeads, dk int, scale float32) error {
+	return m.r.FastCachedAttentionF16KV(decodeBuffer(q), decodeBuffer(k), decodeBuffer(v), decodeBuffer(out), queries, keys, heads, kvHeads, dk, scale)
 }
 func (m decodeRecorder) PrepareMLACache(q, compressed, kv, inv, kCache, vCache gpudecode.Buffer,
 	rows, heads, nope, rope, value, rank, pos int, posDiv float32,

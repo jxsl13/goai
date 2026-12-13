@@ -77,7 +77,7 @@ type q8KVRecorder interface {
 }
 
 type fastCachedAttentionRecorder interface {
-	FastCachedAttentionF16KV(q, k, v, out buffer, queries, keys, heads, kvHeads int, scale float32) error
+	FastCachedAttentionF16KV(q, k, v, out buffer, queries, keys, heads, kvHeads, dk int, scale float32) error
 }
 
 // ropeF16KVAppendRecorder is the optional Metal single-token capability that rotates contiguous
@@ -662,9 +662,9 @@ func (d *Decoder) recordMHAStorage(r recorder, features *modelRecorders, q, kC, 
 		return qr.MHAQ8KV(q, kC, vC, o, sq, sk, d.h, d.kvH, d.dk, d.scale)
 	}
 	if storage == kvF16 {
-		if d.fastCachedAttention && d.dk == 64 && sq > 1 && sk > sq {
+		if d.fastCachedAttention && sq > 1 && sk > sq {
 			if fast, ok := r.(fastCachedAttentionRecorder); ok {
-				return fast.FastCachedAttentionF16KV(q, kC, vC, o, sq, sk, d.h, d.kvH, d.scale)
+				return fast.FastCachedAttentionF16KV(q, kC, vC, o, sq, sk, d.h, d.kvH, d.dk, d.scale)
 			}
 		}
 		fr, ok := r.(f16KVRecorder)

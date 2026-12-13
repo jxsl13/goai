@@ -78,7 +78,7 @@ func TestF16KVCachedVerification64(t *testing.T) {
 				rec, err := metal.NewProfilingRecorder(8)
 				check(err)
 				if fast {
-					check(rec.FastCachedAttentionF16KV(contiguous, key, value, out, rows, keys, heads, kvHeads, .125))
+					check(rec.FastCachedAttentionF16KV(contiguous, key, value, out, rows, keys, heads, kvHeads, 64, .125))
 				} else {
 					check(rec.MHAF16KVAt(offset, key, value, out, 1, rows, keys, dim, heads, kvHeads, width, 1, 0, .125))
 				}

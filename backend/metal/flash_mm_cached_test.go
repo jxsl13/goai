@@ -60,7 +60,7 @@ func TestFlashMMCachedCausalMask(t *testing.T) {
 						if err := rec.CopyF32ToF16(vb, 0, hv, 0, len(v)); err != nil {
 							t.Fatal(err)
 						}
-						if err := rec.FastCachedAttentionF16KV(qb, hk, hv, ob, sq, sk, heads, kvHeads, 1); err != nil {
+						if err := rec.FastCachedAttentionF16KV(qb, hk, hv, ob, sq, sk, heads, kvHeads, dk, 1); err != nil {
 							t.Fatal(err)
 						}
 					} else if err := rec.FlashMM(qb, kb, vb, ob, sq, sk, dm, heads, kvHeads, 1, 1); err != nil {
