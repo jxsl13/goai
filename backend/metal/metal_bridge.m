@@ -4211,6 +4211,15 @@ int mtl_batch_dispatch_bench(int iters, int oneBuffer) {
 // orders dependent buffer accesses, §T369). This is the reusable primitive the batched
 // decode path (Phase 2) is built from; this fire wires the elementwise ops, later fires
 // add matmul/norm/attention record-mode variants.
+extern void goMetalRunDecodeResourceScope(uintptr_t handle);
+
+void mtl_with_decode_resource_scope(uintptr_t handle) {
+    // The exported Go callback runs on this thread until it returns.
+    @autoreleasepool {
+        goMetalRunDecodeResourceScope(handle);
+    }
+}
+
 void* mtl_recorder_begin(void) {
     if (ensure_init() != 0) return NULL;
     id<MTLCommandBuffer> cmd = [gQueue commandBuffer];

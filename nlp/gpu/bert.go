@@ -287,7 +287,18 @@ func (e *BertEncoder) ForwardBatch(sequences [][]int) ([][]float32, error) {
 	return e.forwardBatch(sequences, nil)
 }
 
-func (e *BertEncoder) forwardBatch(sequences [][]int, segments []int) ([][]float32, error) {
+func (e *BertEncoder) forwardBatch(sequences [][]int, segments []int) (out [][]float32, err error) {
+	if scope := e.ops.withDecodeResources; scope != nil {
+		err = scope(func() error {
+			out, err = e.encodeBatch(sequences, segments)
+			return err
+		})
+		return out, err
+	}
+	return e.encodeBatch(sequences, segments)
+}
+
+func (e *BertEncoder) encodeBatch(sequences [][]int, segments []int) ([][]float32, error) {
 	if len(sequences) == 0 {
 		return nil, fmt.Errorf("nlp/gpu(%s): empty BERT batch", e.ops.name)
 	}
