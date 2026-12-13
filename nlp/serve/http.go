@@ -55,6 +55,8 @@ type Config struct {
 	Tokenizer Tokenizer
 	// Template renders chat messages. A nil template permits text completions.
 	Template *nlp.ChatTemplate
+	// ChatUnavailable provides instructions to callers when Template is nil.
+	ChatUnavailable string
 	// Engine owns the inference request lifecycle.
 	Engine Engine
 	// Metrics, when present, reports scheduler state for /metrics.

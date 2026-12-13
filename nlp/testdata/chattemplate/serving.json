@@ -1,0 +1,154 @@
+{
+  "jinja2": "3.1.6",
+  "messages": [
+    [],
+    [
+      {
+        "role": "user",
+        "content": "Hello, 世界!"
+      }
+    ],
+    [
+      {
+        "role": "system",
+        "content": "Be brief."
+      },
+      {
+        "role": "user",
+        "content": " first \n"
+      },
+      {
+        "role": "assistant",
+        "content": "second"
+      },
+      {
+        "role": "user",
+        "content": "third?"
+      }
+    ],
+    [
+      {
+        "role": "user",
+        "content": "Question?"
+      },
+      {
+        "role": "assistant",
+        "content": "An answer."
+      }
+    ]
+  ],
+  "models": [
+    {
+      "repo": "deepseek-ai/deepseek-llm-7b-chat",
+      "revision": "afbda8b347ec881666061fa67447046fc5164ec8",
+      "source": "{% if not add_generation_prompt is defined %}{% set add_generation_prompt = false %}{% endif %}{{ bos_token }}{% for message in messages %}{% if message['role'] == 'user' %}{{ 'User: ' + message['content'] + '\n\n' }}{% elif message['role'] == 'assistant' %}{{ 'Assistant: ' + message['content'] + eos_token }}{% elif message['role'] == 'system' %}{{ message['content'] + '\n\n' }}{% endif %}{% endfor %}{% if add_generation_prompt %}{{ 'Assistant:' }}{% endif %}",
+      "family": "deepseek",
+      "renders": [
+        "<｜begin▁of▁sentence｜>",
+        "<｜begin▁of▁sentence｜>Assistant:",
+        "<｜begin▁of▁sentence｜>User: Hello, 世界!\n\n",
+        "<｜begin▁of▁sentence｜>User: Hello, 世界!\n\nAssistant:",
+        "<｜begin▁of▁sentence｜>Be brief.\n\nUser:  first \n\n\nAssistant: second<｜end▁of▁sentence｜>User: third?\n\n",
+        "<｜begin▁of▁sentence｜>Be brief.\n\nUser:  first \n\n\nAssistant: second<｜end▁of▁sentence｜>User: third?\n\nAssistant:",
+        "<｜begin▁of▁sentence｜>User: Question?\n\nAssistant: An answer.<｜end▁of▁sentence｜>",
+        "<｜begin▁of▁sentence｜>User: Question?\n\nAssistant: An answer.<｜end▁of▁sentence｜>Assistant:"
+      ]
+    },
+    {
+      "repo": "deepseek-ai/DeepSeek-V2-Lite-Chat",
+      "revision": "85864749cd611b4353ce1decdb286193298f64c7",
+      "source": "{% if not add_generation_prompt is defined %}{% set add_generation_prompt = false %}{% endif %}{{ bos_token }}{% for message in messages %}{% if message['role'] == 'user' %}{{ 'User: ' + message['content'] + '\n\n' }}{% elif message['role'] == 'assistant' %}{{ 'Assistant: ' + message['content'] + eos_token }}{% elif message['role'] == 'system' %}{{ message['content'] + '\n\n' }}{% endif %}{% endfor %}{% if add_generation_prompt %}{{ 'Assistant:' }}{% endif %}",
+      "family": "deepseek",
+      "renders": [
+        "<｜begin▁of▁sentence｜>",
+        "<｜begin▁of▁sentence｜>Assistant:",
+        "<｜begin▁of▁sentence｜>User: Hello, 世界!\n\n",
+        "<｜begin▁of▁sentence｜>User: Hello, 世界!\n\nAssistant:",
+        "<｜begin▁of▁sentence｜>Be brief.\n\nUser:  first \n\n\nAssistant: second<｜end▁of▁sentence｜>User: third?\n\n",
+        "<｜begin▁of▁sentence｜>Be brief.\n\nUser:  first \n\n\nAssistant: second<｜end▁of▁sentence｜>User: third?\n\nAssistant:",
+        "<｜begin▁of▁sentence｜>User: Question?\n\nAssistant: An answer.<｜end▁of▁sentence｜>",
+        "<｜begin▁of▁sentence｜>User: Question?\n\nAssistant: An answer.<｜end▁of▁sentence｜>Assistant:"
+      ]
+    },
+    {
+      "repo": "ibm-granite/granite-3.0-2b-instruct",
+      "revision": "5ad66c190631382717bd92d7b052adb1a7b669e7",
+      "source": "{%- if tools %}\n    {{- '<|start_of_role|>available_tools<|end_of_role|>\n' }}\n    {%- for tool in tools %}\n    {{- tool | tojson(indent=4) }}\n    {%- if not loop.last %}\n        {{- '\n\n' }}\n    {%- endif %}\n    {%- endfor %}\n    {{- '<|end_of_text|>\n' }}\n{%- endif %}\n{%- for message in messages %}\n    {%- if message['role'] == 'system' %}\n    {{- '<|start_of_role|>system<|end_of_role|>' + message['content'] + '<|end_of_text|>\n' }}\n    {%- elif message['role'] == 'user' %}\n    {{- '<|start_of_role|>user<|end_of_role|>' + message['content'] + '<|end_of_text|>\n' }}\n    {%- elif message['role'] == 'assistant' %}\n    {{- '<|start_of_role|>assistant<|end_of_role|>'  + message['content'] + '<|end_of_text|>\n' }}\n    {%- elif message['role'] == 'assistant_tool_call' %}\n    {{- '<|start_of_role|>assistant<|end_of_role|><|tool_call|>' + message['content'] + '<|end_of_text|>\n' }}\n    {%- elif message['role'] == 'tool_response' %}\n    {{- '<|start_of_role|>tool_response<|end_of_role|>' + message['content'] + '<|end_of_text|>\n' }}\n    {%- endif %}\n    {%- if loop.last and add_generation_prompt %}\n    {{- '<|start_of_role|>assistant<|end_of_role|>' }}\n    {%- endif %}\n{%- endfor %}",
+      "family": "granite",
+      "renders": [
+        "",
+        "",
+        "<|start_of_role|>user<|end_of_role|>Hello, 世界!<|end_of_text|>\n",
+        "<|start_of_role|>user<|end_of_role|>Hello, 世界!<|end_of_text|>\n<|start_of_role|>assistant<|end_of_role|>",
+        "<|start_of_role|>system<|end_of_role|>Be brief.<|end_of_text|>\n<|start_of_role|>user<|end_of_role|> first \n<|end_of_text|>\n<|start_of_role|>assistant<|end_of_role|>second<|end_of_text|>\n<|start_of_role|>user<|end_of_role|>third?<|end_of_text|>\n",
+        "<|start_of_role|>system<|end_of_role|>Be brief.<|end_of_text|>\n<|start_of_role|>user<|end_of_role|> first \n<|end_of_text|>\n<|start_of_role|>assistant<|end_of_role|>second<|end_of_text|>\n<|start_of_role|>user<|end_of_role|>third?<|end_of_text|>\n<|start_of_role|>assistant<|end_of_role|>",
+        "<|start_of_role|>user<|end_of_role|>Question?<|end_of_text|>\n<|start_of_role|>assistant<|end_of_role|>An answer.<|end_of_text|>\n",
+        "<|start_of_role|>user<|end_of_role|>Question?<|end_of_text|>\n<|start_of_role|>assistant<|end_of_role|>An answer.<|end_of_text|>\n<|start_of_role|>assistant<|end_of_role|>"
+      ]
+    },
+    {
+      "repo": "allenai/OLMo-2-1124-7B-Instruct",
+      "revision": "470b1fba1ae01581f270116362ee4aa1b97f4c84",
+      "source": "{{ bos_token }}{% for message in messages %}{% if message['role'] == 'system' %}{{ '<|system|>\n' + message['content'] + '\n' }}{% elif message['role'] == 'user' %}{{ '<|user|>\n' + message['content'] + '\n' }}{% elif message['role'] == 'assistant' %}{% if not loop.last %}{{ '<|assistant|>\n'  + message['content'] + eos_token + '\n' }}{% else %}{{ '<|assistant|>\n'  + message['content'] + eos_token }}{% endif %}{% endif %}{% if loop.last and add_generation_prompt %}{{ '<|assistant|>\n' }}{% endif %}{% endfor %}",
+      "family": "olmo2",
+      "renders": [
+        "<|endoftext|>",
+        "<|endoftext|>",
+        "<|endoftext|><|user|>\nHello, 世界!\n",
+        "<|endoftext|><|user|>\nHello, 世界!\n<|assistant|>\n",
+        "<|endoftext|><|system|>\nBe brief.\n<|user|>\n first \n\n<|assistant|>\nsecond<|endoftext|>\n<|user|>\nthird?\n",
+        "<|endoftext|><|system|>\nBe brief.\n<|user|>\n first \n\n<|assistant|>\nsecond<|endoftext|>\n<|user|>\nthird?\n<|assistant|>\n",
+        "<|endoftext|><|user|>\nQuestion?\n<|assistant|>\nAn answer.<|endoftext|>",
+        "<|endoftext|><|user|>\nQuestion?\n<|assistant|>\nAn answer.<|endoftext|><|assistant|>\n"
+      ]
+    },
+    {
+      "repo": "mlx-community/TinyLlama-1.1B-Chat-v1.0-4bit",
+      "revision": "01a708812690b4685ab18e3b0a27848f92c50746",
+      "source": "{% for message in messages %}\n{% if message['role'] == 'user' %}\n{{ '<|user|>\n' + message['content'] + eos_token }}\n{% elif message['role'] == 'system' %}\n{{ '<|system|>\n' + message['content'] + eos_token }}\n{% elif message['role'] == 'assistant' %}\n{{ '<|assistant|>\n'  + message['content'] + eos_token }}\n{% endif %}\n{% if loop.last and add_generation_prompt %}\n{{ '<|assistant|>' }}\n{% endif %}\n{% endfor %}",
+      "family": "zephyr",
+      "renders": [
+        "",
+        "",
+        "<|user|>\nHello, 世界!</s>\n",
+        "<|user|>\nHello, 世界!</s>\n<|assistant|>\n",
+        "<|system|>\nBe brief.</s>\n<|user|>\n first \n</s>\n<|assistant|>\nsecond</s>\n<|user|>\nthird?</s>\n",
+        "<|system|>\nBe brief.</s>\n<|user|>\n first \n</s>\n<|assistant|>\nsecond</s>\n<|user|>\nthird?</s>\n<|assistant|>\n",
+        "<|user|>\nQuestion?</s>\n<|assistant|>\nAn answer.</s>\n",
+        "<|user|>\nQuestion?</s>\n<|assistant|>\nAn answer.</s>\n<|assistant|>\n"
+      ]
+    },
+    {
+      "repo": "TinyLlama/TinyLlama-1.1B-Chat-v1.0",
+      "revision": "fe8a4ea1ffedaf415f4da2f062534de366a451e6",
+      "source": "{% for message in messages %}\n{% if message['role'] == 'user' %}\n{{ '<|user|>\n' + message['content'] + eos_token }}\n{% elif message['role'] == 'system' %}\n{{ '<|system|>\n' + message['content'] + eos_token }}\n{% elif message['role'] == 'assistant' %}\n{{ '<|assistant|>\n'  + message['content'] + eos_token }}\n{% endif %}\n{% if loop.last and add_generation_prompt %}\n{{ '<|assistant|>' }}\n{% endif %}\n{% endfor %}",
+      "family": "zephyr",
+      "renders": [
+        "",
+        "",
+        "<|user|>\nHello, 世界!</s>\n",
+        "<|user|>\nHello, 世界!</s>\n<|assistant|>\n",
+        "<|system|>\nBe brief.</s>\n<|user|>\n first \n</s>\n<|assistant|>\nsecond</s>\n<|user|>\nthird?</s>\n",
+        "<|system|>\nBe brief.</s>\n<|user|>\n first \n</s>\n<|assistant|>\nsecond</s>\n<|user|>\nthird?</s>\n<|assistant|>\n",
+        "<|user|>\nQuestion?</s>\n<|assistant|>\nAn answer.</s>\n",
+        "<|user|>\nQuestion?</s>\n<|assistant|>\nAn answer.</s>\n<|assistant|>\n"
+      ]
+    },
+    {
+      "repo": "HuggingFaceH4/zephyr-7b-beta",
+      "revision": "892b3d7a7b1cf10c7a701c60881cd93df615734c",
+      "source": "{% for message in messages %}\n{% if message['role'] == 'user' %}\n{{ '<|user|>\n' + message['content'] + eos_token }}\n{% elif message['role'] == 'system' %}\n{{ '<|system|>\n' + message['content'] + eos_token }}\n{% elif message['role'] == 'assistant' %}\n{{ '<|assistant|>\n'  + message['content'] + eos_token }}\n{% endif %}\n{% if loop.last and add_generation_prompt %}\n{{ '<|assistant|>' }}\n{% endif %}\n{% endfor %}",
+      "family": "zephyr",
+      "renders": [
+        "",
+        "",
+        "<|user|>\nHello, 世界!</s>\n",
+        "<|user|>\nHello, 世界!</s>\n<|assistant|>\n",
+        "<|system|>\nBe brief.</s>\n<|user|>\n first \n</s>\n<|assistant|>\nsecond</s>\n<|user|>\nthird?</s>\n",
+        "<|system|>\nBe brief.</s>\n<|user|>\n first \n</s>\n<|assistant|>\nsecond</s>\n<|user|>\nthird?</s>\n<|assistant|>\n",
+        "<|user|>\nQuestion?</s>\n<|assistant|>\nAn answer.</s>\n",
+        "<|user|>\nQuestion?</s>\n<|assistant|>\nAn answer.</s>\n<|assistant|>\n"
+      ]
+    }
+  ]
+}
