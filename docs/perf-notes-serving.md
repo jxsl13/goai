@@ -46,11 +46,28 @@ These results use the same M2 Pro, Go 1.27.5, Qwen3.5-9B-Q4_K_M GGUF and [llama.
 | 1 | 325.5 | 310.6 | 30.3 | 29.2 |
 | 4 | 323.7 | 310.6 | 73.0 | 63.8 |
 
-The GoAI standalone decoder measured 324.2 tok/s on its 512-token prefill benchmark. The batched path reached 100% of that rate with one active sequence. The opt-in speed test guards the original one-slot slowdown by requiring prefill throughput of at least five times decode throughput. At four active slots the measured prefill-to-decode ratio was 4.43.
+The GoAI standalone decoder measured 324.2 tok/s on its 512-token prefill benchmark. The batched path reached 100% of that rate with one active sequence. The initial four-slot prefill-to-decode ratio was 4.43.
 
 Set `GOAI_TEST_QWEN35_PREFILL_SPEED` to the GGUF path and run `go test -tags metal -run '^TestBatchedQwen35MetalPrefillSpeed$' -v ./nlp/gpu`. For llama.cpp, use `llama-batched-bench -m MODEL -c 2304 -b 2048 -ub 512 -npp 512 -ntg 16 -npl 1,4 -ngl all -fa on`.
 
 With the default sequence and context settings, three 1,856-token chat requests with a one-token output took 8.63, 8.47 and 8.44 seconds. All three returned the same greedy token as the standalone decoder. These timings include the transposed projection used for the ragged prompt tile. The one-active-slot test on Qwen3.6-35B-A3B-UD-Q4_K_M measured 474.2 prefill tok/s and 32.3 decode tok/s after warmup.
+
+### Packed prompt batches
+
+The Qwen Metal decoder now shares projection and feed-forward dispatches across up to 2,048 prompt rows. Each sequence keeps its own tiled attention, KV cache, convolution window and recurrent matrix. The last layer computes the feed-forward output and logits only for the final row of each completed prompt. The scheduler shares its prompt budget across waiting prompts during prompt-only steps.
+
+The same M2 Pro, Go 1.27.5, Qwen3.5-9B-Q4_K_M and latest llama.cpp build b13171 produced the following results for independent 512-token prompts and 16 output steps.
+
+| Active sequences | GoAI prefill tok/s | llama.cpp prefill tok/s | GoAI decode tok/s | llama.cpp decode tok/s | GoAI prefill / decode |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 325.3 | 310.3 | 30.4 | 28.9 | 10.71× |
+| 4 | 369.2 | 310.5 | 69.7 | 63.5 | 5.30× |
+
+The opt-in regression test requires at least 5× decode throughput at both sequence counts. Dense and MoE fixture tests check greedy tokens, recurrent matrices, convolution windows and continuation logits against token-by-token execution on mixed prompts of 1, 7, 512, 513 and 1,500 tokens. A separate 9B run compared full continuation logits for four packed and separately prefetched slots and passed a normalized tolerance of 0.01.
+
+The default four-slot server returned the first token of a fresh 1,856-token request in 6.10 and 6.13 seconds. With one 128-token prompt and three 1,856-token prompts arriving together, each generating 32 tokens, wall time fell from about 25.2 to 22.5 seconds and p99 inter-token latency fell from about 201 to 178 ms compared with commit `33d09f454`.
+
+The Qwen3.6-35B-A3B-UD-Q4_K_M spot check used four independent 512-token prompts and 16 output steps on the same M2 Pro. After warmup, packed prefill reached 585–588 tok/s across two runs, compared with 476–478 tok/s for four individual prefills on the same decoder. The subsequent decode measured 45–47 tok/s after packed prefill and 51–52 tok/s after individual prefill.
 
 ## Repeated Qwen3.5 requests
 

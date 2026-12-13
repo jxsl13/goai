@@ -246,7 +246,7 @@ func TestBatchedQwen35MetalPrefillSpeed(t *testing.T) {
 			slices.Sort(tg)
 			prefill, decode := pp[repetitions/2], tg[repetitions/2]
 			t.Logf("pp512 %.1f tok/s, tg16 %.1f tok/s, ratio %.2f", prefill, decode, prefill/decode)
-			if slots == 1 && prefill < 5*decode {
+			if prefill < 5*decode {
 				t.Fatalf("pp512 needs at least 5x decode throughput, got %.2fx", prefill/decode)
 			}
 		})

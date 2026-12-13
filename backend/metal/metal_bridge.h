@@ -34,7 +34,7 @@ int mtl_recorder_dense_batch_attn(void *rec, void *q, void *k, void *v, void *in
     const uint32_t *states, int rows, int maxKeys, int heads, int kvHeads, int dk, int rotaryDim,
     int qStride, int kStride, int vStride, int kOffset, int vOffset, float posDiv, float scale, int interleaved, int barrierBefore);
 int mtl_recorder_rope_interleaved_qk(void *rec, void *q, void *k, void *inv, int rows, int heads,
-    int kvHeads, int dk, int position, float posDiv, int barrierBefore);
+    int kvHeads, int dk, int position, int qElemOff, int kElemOff, float posDiv, int barrierBefore);
 int mtl_recorder_pack_q8_kv(void *rec, void *kSrc, void *vSrc, void *kDst, void *vDst,
                            int kOffset, int kStride, int vOffset, int vStride,
                            int dst, int dstStride, int rows, int width, int values, int barrierBefore);
@@ -443,7 +443,7 @@ int mtl_recorder_mha(void* rec, void* qh, void* kh, void* vh, void* oh,
                      int causal, int window, float scale, int qElemOff, int barrierBefore);
 int mtl_recorder_mha_f16kv(void* rec, void* qh, void* kh, void* vh, void* oh,
                            int sq, int sk, int dm, int heads, int kvHeads, int dk,
-                           int causal, int window, float scale, int qElemOff, int kvElemOff, int barrierBefore, int fastCached);
+                           int causal, int window, float scale, int qElemOff, int kvElemOff, int oElemOff, int barrierBefore, int fastCached);
 int mtl_recorder_finish(void* rec);
 int mtl_recorder_commit(void* rec);
 int mtl_recorder_wait(void* rec);

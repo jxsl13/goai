@@ -84,6 +84,8 @@ func (s *BatchScheduler) run() {
 	}()
 	step := new(batchIteration)
 	prefiller, _ := s.dec.(gpudecode.BatchedLlamaPrefiller)
+	packing, _ := s.dec.(interface{ spreadsPrefill() bool })
+	spreadPrefill := packing != nil && packing.spreadsPrefill()
 	mixed, _ := s.dec.(mixedBatchDecoder)
 	if mixed != nil && mixed.mixedBatchLimit() == 0 {
 		mixed = nil
@@ -112,7 +114,7 @@ func (s *BatchScheduler) run() {
 			}
 		}
 		budget := s.cfg.TokenBudget
-		step.build(running, budget, s.cfg.PrefillChunk, prefiller != nil, s.ctxSize)
+		step.build(running, budget, s.cfg.PrefillChunk, prefiller != nil, spreadPrefill, s.ctxSize)
 		if len(step.ready)+len(step.prefill) == 0 {
 			select {
 			case <-s.stop:
@@ -222,7 +224,7 @@ func (s *BatchScheduler) preempt(running []*scheduledBatchRequest) []*scheduledB
 	return running
 }
 
-func (b *batchIteration) build(running []*scheduledBatchRequest, budget, chunk int, canPrefill bool, ctxSize int) {
+func (b *batchIteration) build(running []*scheduledBatchRequest, budget, chunk int, canPrefill, spreadPrefill bool, ctxSize int) {
 	b.tokenBudget = budget
 	clear(b.ready)
 	clear(b.prefill)
@@ -265,6 +267,15 @@ func (b *batchIteration) build(running []*scheduledBatchRequest, budget, chunk i
 	if !canPrefill || len(running) == 0 {
 		return
 	}
+	pending := 0
+	spreadPrefill = spreadPrefill && !decoding
+	if spreadPrefill {
+		for _, r := range running {
+			if r.pos < len(r.history)-1 && r.pos < ctxSize {
+				pending++
+			}
+		}
+	}
 	start := b.nextPrefill % len(running)
 	for i := 0; i < len(running) && remaining > 0; i++ {
 		j := (start + i) % len(running)
@@ -274,6 +285,11 @@ func (b *batchIteration) build(running []*scheduledBatchRequest, budget, chunk i
 		n := min(remaining, len(r.history)-r.pos-1, ctxSize-r.pos)
 		if n <= 0 {
 			continue
+		}
+		if spreadPrefill {
+			// Give each pending prompt a share of the rows in this pass.
+			n = min(n, 1+(remaining-1)/pending)
+			pending--
 		}
 		b.prefill = append(b.prefill, r)
 		add(r, n)

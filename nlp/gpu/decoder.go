@@ -609,19 +609,19 @@ func (d *Decoder) recordMappedQKVAppend(r recorder, b block, pos int) (bool, err
 		d.dk, pos, pos*d.kvDim, d.posDiv)
 }
 
-func (d *Decoder) recordSeparateRotary(r recorder, b block, rows, pos int) error {
+func (d *Decoder) recordSeparateRotary(r recorder, b block, start, rows, pos int) error {
 	if b.ropeInterleaved {
 		rope, ok := r.(interface {
-			RoPEInterleavedQK(q, k, inv buffer, rows, heads, kvHeads, dk, pos int, posDiv float32) error
+			RoPEInterleavedQK(q, k, inv buffer, start, rows, heads, kvHeads, dk, pos int, posDiv float32) error
 		})
 		if !ok {
 			return fmt.Errorf("nlp/gpu(%s): recorder lacks interleaved rotary", d.ops.name)
 		}
-		return rope.RoPEInterleavedQK(d.q.b, d.k.b, d.dinv.b, rows, d.h, d.kvH, d.dk, pos, d.posDiv)
+		return rope.RoPEInterleavedQK(d.q.b, d.k.b, d.dinv.b, start, rows, d.h, d.kvH, d.dk, pos, d.posDiv)
 	}
 	return firstErr(
-		r.RoPE(d.q.b, d.dinv.b, d.q.b, rows, d.qDim, d.h, d.dk, d.half, pos, d.posDiv),
-		r.RoPE(d.k.b, d.dinv.b, d.k.b, rows, d.kvDim, d.kvH, d.dk, d.half, pos, d.posDiv),
+		r.RoPEAt(d.q.b, d.dinv.b, d.q.b, start*d.qDim, rows, d.qDim, d.h, d.dk, d.half, pos, d.posDiv),
+		r.RoPEAt(d.k.b, d.dinv.b, d.k.b, start*d.kvDim, rows, d.kvDim, d.kvH, d.dk, d.half, pos, d.posDiv),
 	)
 }
 
@@ -1385,8 +1385,8 @@ func (d *Decoder) recordFFN(r recorder, b block, in buffer, rows int) error {
 		}
 		return firstErr(e, recordBarrier(r), d.recordDownProj(r, b, rows)) // dx += swiglu·Wdown
 	}
-	// The native mapped SwiGLU path is tuned for a 512-token prefill batch.
-	if f, ok := r.(gatedFFNRecorder); ok && rows == 512 && !d.postNorm && !d.sandwich {
+	// Complete prefill tiles can keep all three projections in half precision.
+	if f, ok := r.(gatedFFNRecorder); ok && rows >= 512 && rows%32 == 0 && !d.postNorm && !d.sandwich {
 		gate, gateQuant := b.wG.(quantLinear)
 		up, upQuant := b.wU.(quantLinear)
 		down, downQuant := b.wD.(quantLinear)
@@ -3861,7 +3861,7 @@ func (d *Decoder) encodeStep(pos int, logits bool) (recorder, error) {
 				)
 			} else if e == nil {
 				e = firstErr(
-					d.recordSeparateRotary(r, b, 1, pos),
+					d.recordSeparateRotary(r, b, 0, 1, pos),
 					d.recordKVPairBlit(r, d.k.b, 0, d.v_.b, 0, b.kC, b.vC, pos*kvDim, kvDim),
 				)
 			}
@@ -4376,7 +4376,7 @@ func (d *Decoder) runPrefillChunk(tokens []int, pos int, lastOnly, cacheOnly boo
 		} else if e == nil {
 			e = firstErr(
 				d.recordSeparateQKV(r, b, k),
-				d.recordSeparateRotary(r, b, k, pos),
+				d.recordSeparateRotary(r, b, 0, k, pos),
 				d.recordKVPairBlit(r, d.k.b, 0, d.v_.b, 0, b.kC, b.vC, pos*kvDim, k*kvDim),
 			)
 			if d.kvStorage != kvF32 && pos == 0 && d.dk <= maxF32AttentionHead {
