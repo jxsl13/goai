@@ -22,7 +22,7 @@ func TestGGUFDispatchUnknownArchitecture(t *testing.T) {
 		{backend.Metal, func(r *gguf.RawFileHandle, n int) (*Decoder, error) { return NewMetalFromGGUF(r, n) },
 			[]string{"deepseek2", "llama", "mixtral", "qwen2moe", "qwen35", "qwen35moe", "qwen3moe"}},
 		{backend.CUDA, NewCUDAFromGGUF, []string{"granite", "llama", "phi3", "qwen2", "qwen3"}},
-		{backend.Vulkan, NewVulkanFromGGUF, []string{"granite", "llama", "phi3", "qwen2", "qwen3"}},
+		{backend.Vulkan, NewVulkanFromGGUF, []string{"granite", "llama", "phi3", "qwen2", "qwen3", "qwen35"}},
 	} {
 		t.Run(string(tc.backend), func(t *testing.T) {
 			if _, err := tc.load(raw, 0); err == nil || !strings.Contains(err.Error(), `architecture "unrecognized"`) ||
@@ -63,7 +63,7 @@ func TestGPUFromGGUFConstructorsAreDispatched(t *testing.T) {
 				for _, spec := range d.Specs {
 					v := spec.(*ast.ValueSpec)
 					key := v.Names[0].Name
-					if key != "metalGGUFDecoders" && key != "batchedMetalGGUFDecoders" && key != "denseGPUDecoders" {
+					if key != "metalGGUFDecoders" && key != "batchedMetalGGUFDecoders" && key != "denseGPUDecoders" && key != "vulkanGGUFDecoders" {
 						continue
 					}
 					for _, value := range v.Values {

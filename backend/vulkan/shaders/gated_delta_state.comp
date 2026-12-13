@@ -1,0 +1,63 @@
+#version 450
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_shuffle_relative : require
+
+// Four invocations hold one state's 128 coefficients across the entire chunk.
+layout(local_size_x = 64) in;
+layout(std430, binding = 0) readonly buffer Query { vec4 q[]; };
+layout(std430, binding = 1) readonly buffer Key { vec4 k[]; };
+layout(std430, binding = 2) readonly buffer Value { float v[]; };
+layout(std430, binding = 3) readonly buffer Decay { float decay[]; };
+layout(std430, binding = 4) readonly buffer Beta { float beta[]; };
+layout(std430, binding = 5) buffer State { vec4 state[]; };
+layout(std430, binding = 6) writeonly buffer Output { float outputValue[]; };
+layout(push_constant) uniform Params { uint tokens; uint keyHeads; uint valueHeads; } p;
+shared float partial[64];
+
+float sumFour(float value, uint tid, uint lane, bool full) {
+    if (full) {
+        for (uint step = 1u; step <= 2u; step <<= 1u) {
+            float down = subgroupShuffleDown(value, step);
+            float up = subgroupShuffleUp(value, step);
+            value += (lane & step) == 0u ? down : up;
+        }
+        return value;
+    }
+    partial[tid] = value;
+    barrier();
+    uint base = tid - lane;
+    float total = (partial[base] + partial[base+1u]) + (partial[base+2u] + partial[base+3u]);
+    barrier();
+    return total;
+}
+
+void main() {
+    bool full = gl_NumSubgroups == 2u && gl_SubgroupSize == 32u;
+    uint tid = full ? gl_SubgroupID * 32u + gl_SubgroupInvocationID : gl_LocalInvocationID.x;
+    uint row = (gl_WorkGroupID.x * 64u + tid) / 4u, lane = tid % 4u;
+    uint head = row / 128u, feature = row % 128u, keyHead = head % p.keyHeads;
+    uint start = row * 32u + lane;
+    vec4 coefficients[8];
+    for (uint i = 0u; i < 8u; ++i) coefficients[i] = state[start + 4u*i];
+    for (uint t = 0u; t < p.tokens; ++t) {
+        uint pos = t * p.valueHeads + head;
+        uint base = (t * p.keyHeads + keyHead) * 32u + lane;
+        vec4 pred = vec4(0.0), keys[8];
+        float decayValue = decay[pos];
+        for (uint i = 0u; i < 8u; ++i) {
+            keys[i] = k[base + 4u*i];
+            coefficients[i] *= decayValue;
+            pred = fma(coefficients[i], keys[i], pred);
+        }
+        float prediction = sumFour(dot(pred, vec4(1.0)), tid, lane, full);
+        float delta = (v[pos*128u + feature] - prediction) * beta[pos];
+        vec4 projection = vec4(0.0);
+        for (uint i = 0u; i < 8u; ++i) {
+            coefficients[i] = fma(keys[i], vec4(delta), coefficients[i]);
+            projection = fma(coefficients[i], q[base + 4u*i], projection);
+        }
+        float y = sumFour(dot(projection, vec4(1.0)), tid, lane, full);
+        if (lane == 0u) outputValue[pos*128u + feature] = y;
+    }
+    for (uint i = 0u; i < 8u; ++i) state[start + 4u*i] = coefficients[i];
+}

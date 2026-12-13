@@ -102,6 +102,12 @@ vulkan-spv:
 	glslc backend/vulkan/shaders/conv_igemm.comp -o backend/vulkan/shaders/conv_igemm.spv
 	glslc backend/vulkan/shaders/rmsnorm.comp -o backend/vulkan/shaders/rmsnorm.spv
 	glslc --target-env=vulkan1.1 backend/vulkan/shaders/rmsnorm_q8_project.comp -o backend/vulkan/shaders/rmsnorm_q8_project.spv
+	glslc --target-env=vulkan1.1 backend/vulkan/shaders/gated_delta_prepare.comp -o backend/vulkan/shaders/gated_delta_prepare.spv
+	glslc --target-env=vulkan1.1 backend/vulkan/shaders/gated_delta_gates.comp -o backend/vulkan/shaders/gated_delta_gates.spv
+	glslc --target-env=vulkan1.1 backend/vulkan/shaders/gated_delta_state.comp -o backend/vulkan/shaders/gated_delta_state.spv
+	glslc --target-env=vulkan1.1 backend/vulkan/shaders/gated_delta_output.comp -o backend/vulkan/shaders/gated_delta_output.spv
+	glslc --target-env=vulkan1.1 backend/vulkan/shaders/qk_head_norm.comp -o backend/vulkan/shaders/qk_head_norm.spv
+	glslc --target-env=vulkan1.1 backend/vulkan/shaders/mha_decode_256.comp -o backend/vulkan/shaders/mha_decode_256.spv
 	glslc backend/vulkan/shaders/rmsnorm_bwd.comp -o backend/vulkan/shaders/rmsnorm_bwd.spv
 	glslc backend/vulkan/shaders/crossentropy_bwd.comp -o backend/vulkan/shaders/crossentropy_bwd.spv
 	glslc backend/vulkan/shaders/embed_bwd.comp -o backend/vulkan/shaders/embed_bwd.spv

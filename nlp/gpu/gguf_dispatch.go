@@ -99,10 +99,14 @@ func NewCUDAFromGGUF(raw *gguf.RawFileHandle, contextLimit int) (*Decoder, error
 	return newDenseDecoderFromGGUF(raw, contextLimit, "nlp/gpu(cuda)", NewQuantCUDA)
 }
 
-// NewVulkanFromGGUF selects a quantized Vulkan decoder for a Llama-style GGUF.
+// NewVulkanFromGGUF selects a quantized Vulkan decoder by architecture.
 // Keep raw open until Decoder.Release.
 func NewVulkanFromGGUF(raw *gguf.RawFileHandle, contextLimit int) (*Decoder, error) {
-	return newDenseDecoderFromGGUF(raw, contextLimit, "nlp/gpu(vulkan)", NewQuantVulkan)
+	load, err := ggufdispatch.Select(raw, "nlp/gpu(vulkan)", vulkanGGUFDecoders)
+	if err != nil {
+		return nil, err
+	}
+	return load(raw, contextLimit)
 }
 
 var denseGPUDecoders = map[string]func(map[string]any, map[string]gguf.QuantTensor) (*nlp.QuantLlama, error){
@@ -113,11 +117,25 @@ var denseGPUDecoders = map[string]func(map[string]any, map[string]gguf.QuantTens
 	"qwen3":   nlp.QuantQwen3FromGGUF,
 }
 
+var vulkanGGUFDecoders = func() map[string]ggufDecoder {
+	loaders := map[string]ggufDecoder{"qwen35": NewQuantQwen35VulkanFromGGUF}
+	for arch, load := range denseGPUDecoders {
+		loaders[arch] = func(raw *gguf.RawFileHandle, limit int) (*Decoder, error) {
+			return loadDenseGPUDecoder(raw, limit, "nlp/gpu(vulkan)", load, NewQuantVulkan)
+		}
+	}
+	return loaders
+}()
+
 func newDenseDecoderFromGGUF(raw *gguf.RawFileHandle, contextLimit int, target string, newDecoder func(*nlp.QuantLlama) (*Decoder, error)) (*Decoder, error) {
 	load, err := ggufdispatch.Select(raw, target, denseGPUDecoders)
 	if err != nil {
 		return nil, err
 	}
+	return loadDenseGPUDecoder(raw, contextLimit, target, load, newDecoder)
+}
+
+func loadDenseGPUDecoder(raw *gguf.RawFileHandle, contextLimit int, target string, load func(map[string]any, map[string]gguf.QuantTensor) (*nlp.QuantLlama, error), newDecoder func(*nlp.QuantLlama) (*Decoder, error)) (*Decoder, error) {
 	dense, err := load(raw.Metadata, raw.Tensors)
 	if err != nil {
 		return nil, err

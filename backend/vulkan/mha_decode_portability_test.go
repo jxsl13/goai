@@ -84,3 +84,47 @@ func TestDecodeAttentionKeyCoverage(t *testing.T) {
 		})
 	}
 }
+
+func TestRecorderAttentionWidth256(t *testing.T) {
+	if !Available() {
+		t.Skip("no Vulkan compute device")
+	}
+	const heads, kvHeads, width, sq, sk = 4, 2, 256, 3, 37
+	const dim, kvDim, offset = heads * width, kvHeads * width, 7
+	q := deltaBuffer(t, make([]float32, offset+sq*dim)).(*DeviceBuffer)
+	k := deltaBuffer(t, make([]float32, sk*kvDim)).(*DeviceBuffer)
+	values := make([]float32, sk*kvDim)
+	for pos := range sk {
+		for feature := range kvDim {
+			values[pos*kvDim+feature] = float32(pos) + float32(feature)/8
+		}
+	}
+	v := deltaBuffer(t, values).(*DeviceBuffer)
+	for _, window := range []int{0, 5} {
+		t.Run(fmt.Sprint(window), func(t *testing.T) {
+			out := deltaBuffer(t, make([]float32, sq*dim)).(*DeviceBuffer)
+			r := deltaRecorder(t).r
+			if err := r.MHAAt(q, k, v, out, offset, sq, sk, dim, heads, kvHeads, width, 1, window, 1); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.Finish(); err != nil {
+				t.Fatal(err)
+			}
+			want := make([]float32, sq*dim)
+			for row := range sq {
+				end := sk - sq + row
+				first := 0
+				if window > 0 {
+					first = max(0, end-window+1)
+				}
+				for head := range heads {
+					for feature := range width {
+						i := row*dim + head*width + feature
+						want[i] = float32(first+end)/2 + float32((head/(heads/kvHeads))*width+feature)/8
+					}
+				}
+			}
+			checkDeltaValues(t, "attention", out, want)
+		})
+	}
+}

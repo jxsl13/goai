@@ -5,14 +5,23 @@ import (
 
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/backend/gpudecode"
+	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/nlp"
 )
 
-func newVulkanOps() (backendOps, error) {
+func vulkanFactory() (gpudecode.RecorderFactory, error) {
 	be, _ := backend.Get(backend.Vulkan)
 	dev, ok := be.(gpudecode.RecorderFactory)
 	if !ok {
-		return backendOps{}, fmt.Errorf("nlp/gpu: no vulkan GPU")
+		return nil, fmt.Errorf("nlp/gpu: no vulkan GPU")
+	}
+	return dev, nil
+}
+
+func newVulkanOps() (backendOps, error) {
+	dev, err := vulkanFactory()
+	if err != nil {
+		return backendOps{}, err
 	}
 	return recorderOps(dev), nil
 }
@@ -46,4 +55,47 @@ func NewQuantVulkan(m *nlp.QuantLlama) (*Decoder, error) {
 		return nil, err
 	}
 	return newQuantDecoder(m, ops)
+}
+
+// NewQuantQwen35VulkanFromGGUF serves dense Qwen3.5-family GGUFs using
+// resident Vulkan weights, a float32 KV cache and 512-row prefill chunks.
+// A zero context limit selects up to 8192 tokens, capped by the checkpoint
+// and available device memory. Keep raw open until Decoder.Release.
+func NewQuantQwen35VulkanFromGGUF(raw *gguf.RawFileHandle, contextLimit int) (*Decoder, error) {
+	if raw == nil || raw.RawFile == nil {
+		return nil, fmt.Errorf("nlp/gpu(vulkan): nil Qwen3.5 GGUF")
+	}
+	dev, err := vulkanFactory()
+	if err != nil {
+		return nil, err
+	}
+	if caps, ok := dev.(interface{ SupportsGatedDelta128() bool }); !ok || !caps.SupportsGatedDelta128() {
+		return nil, missingRecorderFeature(string(dev.Name()), "gated delta step")
+	}
+	model, err := nlp.QuantQwen35FromGGUF(raw.Metadata, raw.Tensors)
+	if err != nil {
+		return nil, err
+	}
+	defer model.Close()
+	for _, layer := range model.Layers {
+		if layer.MoE != nil {
+			return nil, missingRecorderFeature(string(dev.Name()), "Qwen3.5 routed experts")
+		}
+	}
+	var budget int64
+	var known bool
+	if memory, ok := dev.(backend.MemoryProber); ok {
+		budget, known = memory.AvailableMemory()
+	}
+	ctx, err := qwen35ContextLimit(raw, model.Config, contextLimit, kvF32, budget, known)
+	if err != nil {
+		return nil, err
+	}
+	d, err := newQwen35Decoder(model, ctx, recorderOps(dev))
+	if err != nil {
+		return nil, err
+	}
+	d.mappedEmbed = &model.TokEmb
+	d.qwen35.prefillRows = 512
+	return d, nil
 }

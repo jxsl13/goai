@@ -1,0 +1,62 @@
+#version 450
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_shuffle_relative : require
+
+// At width 256 a workgroup shares each key score across the output channels.
+// This avoids the large per-invocation vectors used by the short-head shader.
+layout(local_size_x = 32) in;
+layout(std430, binding=0) readonly buffer Query { float q[]; };
+layout(std430, binding=1) readonly buffer Key { float k[]; };
+layout(std430, binding=2) readonly buffer Value { float v[]; };
+layout(std430, binding=3) writeonly buffer Output { float o[]; };
+layout(push_constant) uniform Params {
+    int sq; int sk; int dm; int heads; int kvHeads; int dk; int causal; int qBase; float scale;
+} p;
+shared float partial[32];
+
+void main() {
+    bool full = gl_NumSubgroups == 1u && gl_SubgroupSize == 32u;
+    int head = int(gl_WorkGroupID.x), row = int(gl_WorkGroupID.y);
+    int lane = int(full ? gl_SubgroupInvocationID : gl_LocalInvocationID.x);
+    int qBase = p.qBase + row*p.dm + 256*head;
+    int kvBase = (head/(p.heads/p.kvHeads))*256;
+    int kvStride = p.kvHeads*256;
+    int keys = p.causal != 0 ? p.sk-p.sq+row+1 : p.sk;
+    float query[8], outValues[8];
+    for (int j = 0; j < 8; ++j) {
+        query[j] = q[qBase+32*j+lane];
+        outValues[j] = 0.0;
+    }
+    float maxScore = -1.0/0.0, sum = 0.0;
+    for (int key = 0; key < keys; ++key) {
+        int base = key*kvStride+kvBase;
+        float score = 0.0;
+        for (int j = 0; j < 8; ++j)
+            score = fma(query[j], k[base+32*j+lane], score);
+        if (full) {
+            for (uint step = 16u; step != 0u; step >>= 1u) {
+                float down = subgroupShuffleDown(score, step);
+                float up = subgroupShuffleUp(score, step);
+                score += (uint(lane) & step) == 0u ? down : up;
+            }
+        } else {
+            partial[lane] = score;
+            barrier();
+            for (int step = 16; step != 0; step >>= 1) {
+                if (lane < step) partial[lane] += partial[lane+step];
+                barrier();
+            }
+            score = partial[0];
+            barrier();
+        }
+        score *= p.scale;
+        float updated = max(maxScore, score);
+        float carry = exp(maxScore-updated), weight = exp(score-updated);
+        sum = fma(carry, sum, weight);
+        for (int j = 0; j < 8; ++j)
+            outValues[j] = fma(carry, outValues[j], weight*v[base+32*j+lane]);
+        maxScore = updated;
+    }
+    for (int j = 0; j < 8; ++j)
+        o[row*p.dm+256*head+32*j+lane] = sum == 0.0 ? 0.0 : outValues[j]/sum;
+}

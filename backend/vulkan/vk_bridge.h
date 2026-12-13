@@ -221,6 +221,14 @@ int vk_recorder_unary(void* rec, const uint32_t* spv, int spvLen, void* xh, void
 int vk_recorder_binary(void* rec, const uint32_t* spv, int spvLen, void* ah, void* bh, void* oh, int n, int op);
 int vk_recorder_matmul(void* rec, const uint32_t* spv, int spvLen, void* ah, void* bh, void* ch, int M, int K, int N,
                        int accumulate);
+int vk_recorder_gated_delta_prepare(void* rec, const uint32_t* conv, int convLen,
+    const uint32_t* gates, int gatesLen, void* const* buffers, int tokens, int keys, int values, int taps, int stride);
+int vk_recorder_gated_delta(void* rec, const uint32_t* spv, int spvLen, void* const* buffers,
+    int tokens, int keys, int values);
+int vk_recorder_gated_delta_output(void* rec, const uint32_t* spv, int spvLen,
+    void* in, void* gate, void* gain, void* out, int tokens, int heads, int stride, int offset, float eps, int silu);
+int vk_recorder_qk_head_norm(void* rec, const uint32_t* spv, int spvLen, void* q, void* k, void* qGain, void* kGain,
+    int rows, int qStride, int kStride, int kOffset, int qHeads, int kHeads, int width, float qEps, float kEps);
 int vk_recorder_rmsnorm(void* rec, const uint32_t* spv, int spvLen, void* xh, void* gh, void* oh, int rows, int dim, float eps);
 int vk_recorder_rmsnorm_q8_project(void* rec, const uint32_t* spv, int spvLen, void* x, void* gain,
                                    void* weights, void* normalized, void* out, float eps);

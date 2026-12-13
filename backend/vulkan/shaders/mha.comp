@@ -5,7 +5,7 @@
 // numerically-stable softmax mirrors the reference. Buffers are flat row-major
 // std430 f32 arrays: Q[sq,dm], K[sk,dkv], V[sk,dkv], O[sq,dm], dkv = kvHeads*dk,
 // dk = dm/heads. Compiled to mha.spv by `make vulkan-spv` (glslc), embedded by
-// vulkan.go. dk is bounded at 128 (fixed private accumulator).
+// vulkan.go. dk is bounded at 256 (fixed private accumulator).
 
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
@@ -47,7 +47,7 @@ void main() {
     }
     // pass 2: sum + weighted accumulate.
     float sum = 0.0;
-    float acc[128];
+    float acc[256];
     for (int d = 0; d < p.dk; ++d) { acc[d] = 0.0; }
     for (int j = jmin; j < jmax; ++j) {
         float s = 0.0;

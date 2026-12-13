@@ -73,6 +73,9 @@ func (v decodeRecorder) MHA(q, k, va, o gpudecode.Buffer, sq, sk, dm, heads, kvH
 	return v.r.MHA(decodeBuffer(q), decodeBuffer(k), decodeBuffer(va), decodeBuffer(o), sq, sk, dm, heads, kvHeads, dk, causal, window, scale)
 }
 func (v decodeRecorder) Unary(x, o gpudecode.Buffer, op int) error {
+	if op == gpudecode.UnarySigmoid {
+		op = unarySigmoid
+	}
 	return v.r.Unary(decodeBuffer(x), decodeBuffer(o), op)
 }
 func (v decodeRecorder) Binary(a, b, o gpudecode.Buffer, op int) error {

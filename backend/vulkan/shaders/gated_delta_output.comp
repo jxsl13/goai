@@ -1,0 +1,27 @@
+#version 450
+
+layout(local_size_x = 32) in;
+layout(std430, binding = 0) readonly buffer Input { vec4 x[]; };
+layout(std430, binding = 1) readonly buffer Gate { float gate[]; };
+layout(std430, binding = 2) readonly buffer Gain { vec4 gain[]; };
+layout(std430, binding = 3) writeonly buffer Output { vec4 result[]; };
+layout(push_constant) uniform Params { uint heads; uint stride; uint offset; float eps; uint silu; } p;
+shared float partial[32];
+
+void main() {
+    uint head = gl_WorkGroupID.x, token = gl_WorkGroupID.y, lane = gl_LocalInvocationID.x;
+    uint i = (token * p.heads + head) * 32u + lane;
+    uint j = token * p.stride + p.offset + head * 128u + 4u * lane;
+    vec4 value = x[i];
+    partial[lane] = dot(value, value);
+    barrier();
+    for (uint step = 16u; step != 0u; step >>= 1u) {
+        if (lane < step) partial[lane] += partial[lane + step];
+        barrier();
+    }
+    float norm = inversesqrt(partial[0] / 128.0 + p.eps);
+    vec4 logits = vec4(gate[j], gate[j+1u], gate[j+2u], gate[j+3u]);
+    vec4 g = 1.0 / (1.0 + exp(-logits));
+    if (p.silu != 0u) g *= logits;
+    result[i] = ((value * norm) * gain[lane]) * g;
+}

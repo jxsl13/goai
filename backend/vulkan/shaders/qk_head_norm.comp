@@ -1,0 +1,34 @@
+#version 450
+
+layout(local_size_x = 32) in;
+layout(std430, binding = 0) buffer Query { float q[]; };
+layout(std430, binding = 1) buffer Key { float k[]; };
+layout(std430, binding = 2) readonly buffer QueryGain { float qGain[]; };
+layout(std430, binding = 3) readonly buffer KeyGain { float kGain[]; };
+layout(push_constant) uniform Params {
+    uint qStride; uint kStride; uint kOffset; uint queryHeads; uint width; float qEps; float kEps;
+} p;
+shared float partial[32];
+
+void main() {
+    uint head = gl_WorkGroupID.x, row = gl_WorkGroupID.y, lane = gl_LocalInvocationID.x;
+    bool query = head < p.queryHeads;
+    uint base = query ? row * p.qStride + head * p.width
+                      : row * p.kStride + p.kOffset + (head-p.queryHeads) * p.width;
+    float sum = 0.0;
+    for (uint i = lane; i < p.width; i += 32u) {
+        float value = query ? q[base+i] : k[base+i];
+        sum = fma(value, value, sum);
+    }
+    partial[lane] = sum;
+    barrier();
+    for (uint step = 16u; step != 0u; step >>= 1u) {
+        if (lane < step) partial[lane] += partial[lane+step];
+        barrier();
+    }
+    float scale = inversesqrt(partial[0] / float(p.width) + (query ? p.qEps : p.kEps));
+    for (uint i = lane; i < p.width; i += 32u) {
+        if (query) q[base+i] = (q[base+i] * scale) * qGain[i];
+        else k[base+i] = (k[base+i] * scale) * kGain[i];
+    }
+}
