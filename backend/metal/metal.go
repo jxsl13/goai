@@ -911,20 +911,8 @@ func uploadResident(weight []byte, qt uint32, n, k int) (*ResidentQWeight, error
 	if len(weight)/n != rowBytes || len(weight)%n != 0 {
 		return nil, fmt.Errorf("metal: resident upload weight %d bytes != %d", len(weight), n*rowBytes)
 	}
-	if qt == qtIQ2_XXS || qt == qtIQ2_XS || qt == qtIQ2_S {
-		if err := ensureIQ2Grid(qt); err != nil {
-			return nil, err
-		}
-	}
-	if qt == qtIQ3_XXS || qt == qtIQ3_S {
-		if err := ensureIQ3Grid(qt); err != nil {
-			return nil, err
-		}
-	}
-	if qt == qtIQ1_S || qt == qtIQ1_M {
-		if err := ensureIQ1Grid(); err != nil {
-			return nil, err
-		}
+	if err := ensureIQGrid(qt); err != nil {
+		return nil, err
 	}
 	h := C.mtl_qweight_upload((*C.uchar)(unsafe.Pointer(&weight[0])), C.int(len(weight)))
 	if h == nil {
@@ -935,6 +923,19 @@ func uploadResident(weight []byte, qt uint32, n, k int) (*ResidentQWeight, error
 	// the handle, never r, so r stays collectible); Close stops it to avoid a double free.
 	r.cleanup = runtime.AddCleanup(r, func(p unsafe.Pointer) { C.mtl_qweight_free(p) }, unsafe.Pointer(h))
 	return r, nil
+}
+
+func ensureIQGrid(qt uint32) error {
+	switch qt {
+	case qtIQ1_S, qtIQ1_M:
+		return ensureIQ1Grid()
+	case qtIQ2_XXS, qtIQ2_XS, qtIQ2_S:
+		return ensureIQ2Grid(qt)
+	case qtIQ3_XXS, qtIQ3_S:
+		return ensureIQ3Grid(qt)
+	default:
+		return nil
+	}
 }
 
 // UploadQWeightQ8_0 uploads a Q8_0-quantized [N,K] weight (N·(K/32)·34 bytes) to a resident GPU
@@ -6151,6 +6152,9 @@ var q4kMMSource string
 //go:embed kernels/m2_prefill.metal
 var m2PrefillSource string
 
+//go:embed kernels/iq_grid_decode.metal
+var iqGridDecodeSource string
+
 //go:embed kernels/dense_projection.metal
 var denseProjectionSource string
 
@@ -6162,6 +6166,7 @@ func init() {
 	if Available() {
 		C.mtl_set_q4k_mm_source((*C.char)(unsafe.Pointer(unsafe.StringData(q4kMMSource))), C.size_t(len(q4kMMSource)))
 		C.mtl_set_m2_prefill_source((*C.char)(unsafe.Pointer(unsafe.StringData(m2PrefillSource))), C.size_t(len(m2PrefillSource)))
+		C.mtl_set_iq_grid_decode_source((*C.char)(unsafe.Pointer(unsafe.StringData(iqGridDecodeSource))), C.size_t(len(iqGridDecodeSource)))
 		C.mtl_set_dense_projection_source((*C.char)(unsafe.Pointer(unsafe.StringData(denseProjectionSource))), C.size_t(len(denseProjectionSource)))
 		C.mtl_set_quant_expand_source((*C.char)(unsafe.Pointer(unsafe.StringData(quantExpandSource))), C.size_t(len(quantExpandSource)))
 		backend.Register(Backend{})

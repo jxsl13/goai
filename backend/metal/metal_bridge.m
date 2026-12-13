@@ -2933,6 +2933,38 @@ int mtl_qmatmul_iq4_xs(const float* X, const unsigned char* W, float* O, int M, 
     }
 }
 
+static id<MTLBuffer> gPackedIQGrids[7];
+static NSString *iqGridDecodeSource;
+
+void mtl_set_iq_grid_decode_source(const char *source, size_t length) {
+    if ([gDevice.name hasPrefix:@"Apple M2"])
+        iqGridDecodeSource = [[NSString alloc] initWithBytes:source length:length encoding:NSUTF8StringEncoding];
+}
+
+static int iq_grid_format(int type) {
+    switch (type) {
+        case 16: return 0;
+        case 17: return 1;
+        case 18: return 2;
+        case 19: return 3;
+        case 21: return 4;
+        case 22: return 5;
+        case 29: return 6;
+        default: return -1;
+    }
+}
+
+static void upload_iq_grid_bytes(int type, const float *grid, int count) {
+    if (!iqGridDecodeSource) return;
+    uint8_t bytes[4096];
+    for (int i = 0; i < count; ++i) {
+        int value = (int)roundf(grid[i]);
+        if (value < 0 || value > 255 || fabsf(grid[i] - value) > 1e-4f) return;
+        bytes[i] = (uint8_t)value;
+    }
+    gPackedIQGrids[iq_grid_format(type)] = [gDevice newBufferWithBytes:bytes length:count options:MTLResourceStorageModeShared];
+}
+
 // Shared exact-grid IQ1 family. IQ1_S and IQ1_M use the same 2048x8 ternary
 // codebook, retained as one packed ushort per row in a 4 KiB immutable buffer.
 // Their wire parsers and cooperative selectors stay independent.
@@ -3284,6 +3316,7 @@ int mtl_iq2_grid_upload(int qtype, const float* grid, int count) {
         if (qtype == 16) gIQ2XXSGrid = buf;
         else gIQ2XSGrid = buf;
     }
+    upload_iq_grid_bytes(qtype, grid, count);
     return 0;
 }
 
@@ -3296,6 +3329,14 @@ int mtl_iq2_s_grid_upload(const unsigned short* grid, int count) {
                                            options:MTLResourceStorageModeShared];
         if (gIQ2SGrid == nil) return -3;
     }
+    if (!iqGridDecodeSource) return 0;
+    uint8_t expanded[8192];
+    for (int i = 0; i < count; ++i)
+        for (int j = 0; j < 8; ++j) {
+            uint16_t code = (grid[i] >> (2 * j)) & 3;
+            expanded[8 * i + j] = 8 + 17 * code + (code >> 1);
+        }
+    gPackedIQGrids[iq_grid_format(22)] = [gDevice newBufferWithBytes:expanded length:sizeof(expanded) options:MTLResourceStorageModeShared];
     return 0;
 }
 
@@ -3892,6 +3933,7 @@ int mtl_iq3_grid_upload(int qtype, const float* grid, int count) {
         if (qtype == 18) gIQ3XXSGrid = buf;
         else gIQ3SGrid = buf;
     }
+    upload_iq_grid_bytes(qtype, grid, count);
     return 0;
 }
 
@@ -8114,10 +8156,55 @@ static bool encode_quant_row_major(void *rec, void *x, void *weights, size_t off
     }
     return recorder_dense_prefill(rec, x, (__bridge void*)expanded, 0, out, m, k, n, 1);
 }
+
+static bool encode_packed_iq_decode(void *rec, void *x, void *weights, size_t offset,
+                                   void *out, int k, int n, uint16_t type) {
+    int format = iq_grid_format(type);
+    if (format < 0 || !iqGridDecodeSource || k <= 0 || k % 256 || n < 128) return false;
+    id<MTLBuffer> grid = (type == 19 || type == 29) ? gIQ1Grid : gPackedIQGrids[format];
+    if (!grid) return false;
+    const uint16_t rows = type == 19 ? 4 : 2;
+    const uint16_t lanes = type == 18 ? 16 : 8;
+    const bool cached = type == 16 || type == 19 || type == 21 || type == 22;
+    const NSUInteger groups = 4;
+    const NSUInteger rowsPerGroup = rows * groups * (32 / lanes);
+    static dispatch_once_t libInit, init[7];
+    static id<MTLLibrary> lib;
+    static id<MTLComputePipelineState> pipelines[7];
+    dispatch_once(&libInit, ^{
+        lib = [gDevice newLibraryWithSource:iqGridDecodeSource options:nil error:NULL];
+    });
+    dispatch_once(&init[format], ^{
+        MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
+        [values setConstantValue:&type type:MTLDataTypeUShort atIndex:0];
+        [values setConstantValue:&rows type:MTLDataTypeUShort atIndex:1];
+        [values setConstantValue:&cached type:MTLDataTypeBool atIndex:2];
+        [values setConstantValue:&lanes type:MTLDataTypeUShort atIndex:3];
+        id<MTLFunction> fn = [lib newFunctionWithName:@"iq_grid_decode" constantValues:values error:NULL];
+        if (fn) pipelines[format] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    });
+    id<MTLComputePipelineState> pipe = pipelines[format];
+    if (pipe.threadExecutionWidth != 32 || pipe.maxTotalThreadsPerThreadgroup < groups * 32) return false;
+    uint32_t shape[] = {k, n};
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"qmatmul.iq.grid");
+    [enc setComputePipelineState:pipe];
+    [enc setBuffer:(__bridge id<MTLBuffer>)x offset:0 atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)weights offset:offset atIndex:1];
+    [enc setBuffer:(__bridge id<MTLBuffer>)out offset:0 atIndex:2];
+    [enc setBytes:shape length:sizeof(shape) atIndex:3];
+    [enc setBuffer:grid offset:0 atIndex:4];
+    [enc setThreadgroupMemoryLength:cached ? grid.length : 16 atIndex:0];
+    [enc dispatchThreadgroups:MTLSizeMake(((NSUInteger)n + rowsPerGroup - 1) / rowsPerGroup, 1, 1)
+        threadsPerThreadgroup:MTLSizeMake(32 * groups, 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+    return true;
+}
+
 int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, void* oh, int M, int K, int N, int qtype, int barrierBefore, int cacheWeights) {
     if (rec == NULL || xh == NULL || wbuf == NULL || oh == NULL) return -2;
     if (barrierBefore) recorder_memory_barrier(rec);
     bool ordinaryCache = cacheWeights == MTLProjectionCache;
+    if (M == 1 && encode_packed_iq_decode(rec, xh, wbuf, weightOffset, oh, K, N, (uint16_t)qtype)) return 0;
     if (!ordinaryCache && (qtype == 12 || qtype == 14) &&
         encode_quant_row_major(rec, xh, wbuf, weightOffset, oh, M, K, N, (uint16_t)qtype,
             cacheWeights == MTLProjectionBatchCache)) return 0;
