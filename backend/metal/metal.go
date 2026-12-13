@@ -4471,11 +4471,12 @@ func flashAttnHost(q, k, v []float32, seq, dm, heads, dk, causal, kvHeads int, s
 // so intermediates stay device-resident across a whole decode step (§T370, ADR-0019 Phase 2 — the
 // batched-decode engine that is ~3× faster than per-op dispatch at realistic decode sizes, §T379).
 type Recorder struct {
-	handle         unsafe.Pointer
-	concurrent     bool
-	pendingBarrier bool
-	noWeightCache  bool
-	pendingGroups  []pendingQGroup
+	handle           unsafe.Pointer
+	concurrent       bool
+	pendingBarrier   bool
+	noWeightCache    bool
+	batchWeightCache bool
+	pendingGroups    []pendingQGroup
 }
 
 const recorderProfileInlineLabels = 16
@@ -5649,9 +5650,11 @@ func (r *Recorder) recordQuantizedProjection(x *DeviceBuffer, weight unsafe.Poin
 			return gpudecode.ErrQuantAccUnsupported
 		}
 	} else {
-		cacheWeights := C.int(1)
-		if r.noWeightCache {
-			cacheWeights = 0
+		cacheWeights := C.int(C.MTLProjectionCache)
+		if r.batchWeightCache {
+			cacheWeights = C.MTLProjectionBatchCache
+		} else if r.noWeightCache {
+			cacheWeights = C.MTLProjectionScratch
 		}
 		rc = C.mtl_recorder_qmatmul(r.handle, x.handle, weight, offset, o.handle,
 			C.int(m), C.int(k), C.int(n), C.int(qt), r.takeBarrier(), cacheWeights)
@@ -5705,7 +5708,7 @@ func (r *Recorder) mappedGatedFFNAdd(x *DeviceBuffer, gate, up, down *mappedDeco
 	barrier := r.takeBarrier()
 	rc := C.mtl_recorder_mapped_gated_ffn(r.handle, x.handle, gate.handle, gate.offset, up.handle, up.offset,
 		down.handle, down.offset, residual.handle, C.int(rows), C.int(gate.k), C.int(gate.n),
-		C.int(gate.qt), C.int(up.qt), C.int(down.qt))
+		C.int(gate.qt), C.int(up.qt), C.int(down.qt), boolToCInt(r.batchWeightCache))
 	runtime.KeepAlive(gate)
 	runtime.KeepAlive(up)
 	runtime.KeepAlive(down)

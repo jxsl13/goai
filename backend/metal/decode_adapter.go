@@ -73,6 +73,11 @@ func (d decodeRecorder) DisableExpandedWeightCache() {
 	d.r.noWeightCache = true
 }
 
+// EnableBatchWeightCache allows mapped wide projections to use the Metal weight-cache budget.
+func (d decodeRecorder) EnableBatchWeightCache() {
+	d.r.batchWeightCache = true
+}
+
 // pooledDecodeRecorder keeps the two Go recorder wrappers used by Decoder's current/next command-buffer
 // overlap resident. Metal command buffers remain one-shot; only their allocation-free Go shells
 // alternate. Decoder is not safe for concurrent use, so this deliberately tiny pool needs no lock.

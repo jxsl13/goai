@@ -6354,6 +6354,8 @@ static int q4k_dq_gemm_eligible(int M, int K, int N, int qt) {
 @interface GOAIWeightExpansion : NSObject
 @property(nonatomic, strong) id<MTLBuffer> buffer;
 @property(atomic) BOOL ready;
+@property(nonatomic) BOOL rowMajor;
+@property(nonatomic) NSUInteger sourceOffset;
 @end
 @implementation GOAIWeightExpansion
 @end
@@ -6417,11 +6419,16 @@ static void wcache_forget(id<MTLBuffer> src) {
     os_unfair_lock_unlock(&gWCacheLock);
 }
 
-static GOAIWeightExpansion *wcache_lookup(id<MTLCommandBuffer> cmd, id<MTLBuffer> src, size_t bytes, int *needsFill) {
+static GOAIWeightExpansion *wcache_lookup(id<MTLCommandBuffer> cmd, id<MTLBuffer> src, size_t bytes,
+                                          NSUInteger offset, bool rowMajor, int *needsFill) {
     *needsFill = 1;
     os_unfair_lock_lock(&gWCacheLock);
     size_t limit = wcache_limit();
     GOAIWeightExpansion *entry = [gWCache objectForKey:src];
+    if (entry && (entry.rowMajor != rowMajor || entry.sourceOffset != offset || entry.buffer.length != bytes)) {
+        os_unfair_lock_unlock(&gWCacheLock);
+        return nil;
+    }
     if (entry) {
         bool ready = entry.ready;
         if (!ready) {
@@ -6437,6 +6444,8 @@ static GOAIWeightExpansion *wcache_lookup(id<MTLCommandBuffer> cmd, id<MTLBuffer
                                                           valueOptions:NSPointerFunctionsStrongMemory];
             entry = [GOAIWeightExpansion new];
             entry.buffer = buffer;
+            entry.rowMajor = rowMajor;
+            entry.sourceOffset = offset;
             [gWCache setObject:entry forKey:src];
             gWCacheBytes += buffer.length;
             gWCacheMisses++;
@@ -7281,7 +7290,7 @@ static bool encode_expanded_quant_f16(void *rec, id<MTLBuffer> x, id<MTLBuffer> 
     size_t weightBytes = (size_t)k * n * sizeof(uint16_t);
     int needsFill = 1;
     id<MTLCommandBuffer> cmd = recorder_command_buffer(rec);
-    GOAIWeightExpansion *entry = cacheWeights ? wcache_lookup(cmd, weights, weightBytes, &needsFill) : nil;
+    GOAIWeightExpansion *entry = cacheWeights ? wcache_lookup(cmd, weights, weightBytes, offset, false, &needsFill) : nil;
     id<MTLBuffer> dense = entry.buffer;
     if (!dense) dense = recorder_prefill_scratch(rec, M2ExpandWeight, weightBytes);
     if (!dense) return false;
@@ -7832,7 +7841,7 @@ int mtl_recorder_gated_ffn(void *rec, void *xh, void *guh, void *dh, void *rh,
     os_unfair_lock_lock(&gWCacheLock);
     GOAIWeightExpansion *gate = [gWCache objectForKey:(__bridge id<MTLBuffer>)guh];
     GOAIWeightExpansion *down = [gWCache objectForKey:(__bridge id<MTLBuffer>)dh];
-    bool ready = gate.ready && down.ready;
+    bool ready = gate.ready && down.ready && !gate.rowMajor && !down.rowMajor;
     if (ready) gWCacheHits += 2;
     os_unfair_lock_unlock(&gWCacheLock);
     if (!ready) return 1;
@@ -7871,7 +7880,9 @@ static id<MTLComputePipelineState> mapped_gated_ffn_expansion(int qt) {
 
 int mtl_recorder_mapped_gated_ffn(void *rec, void *xh, void *gh, size_t gateOffset, void *uh, size_t upOffset,
                                  void *dh, size_t downOffset, void *rh, int rows, int width, int hidden,
-                                 int gateType, int upType, int downType) {
+                                 int gateType, int upType, int downType, int batchCache) {
+    // Wide batched requests reuse their regular projection expansions.
+    if (batchCache && wcache_limit()) return 1;
     if (rows != 512 || width < 2048 || hidden < 2048 || width % 256 || hidden % 256 ||
         ![gDevice.name isEqualToString:@"Apple M2 Pro"] ||
         !gDQGemmF16Enabled || !mtl_supports_packed_swiglu() || !gGateF16 || !gResidualF16 ||
@@ -7983,9 +7994,51 @@ static bool recorder_dense_prefill(void *rec, void *x, void *weights, size_t off
     return true;
 }
 
+
+static bool encode_quant_row_major(void *rec, void *x, void *weights, size_t offset,
+                                          void *out, int m, int k, int n, uint16_t type, bool retain) {
+    if (!m2PrefillSource || m < (retain && wcache_limit() ? 64 : 96) || n < 512 || !dense_prefill_eligible(m, k, n, 1) || k % 256 || !expert_pipelines()) return false;
+    unsigned q6 = type == 14;
+    static dispatch_once_t init[2];
+    static id<MTLComputePipelineState> pipelines[2];
+    dispatch_once(&init[q6], ^{
+        MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
+        [values setConstantValue:&type type:MTLDataTypeUShort atIndex:0];
+        id<MTLFunction> fn = [gExpertLibrary newFunctionWithName:@"expand_quant_rows_f16" constantValues:values error:NULL];
+        if (fn) pipelines[q6] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    });
+    id<MTLComputePipelineState> pipe = pipelines[q6];
+    if (pipe.threadExecutionWidth != 32 || pipe.maxTotalThreadsPerThreadgroup < 128) return false;
+    id<MTLBuffer> source = (__bridge id<MTLBuffer>)weights;
+    NSUInteger bytes = (NSUInteger)n * k * sizeof(uint16_t);
+    id<MTLCommandBuffer> cmd = recorder_command_buffer(rec);
+    int needsFill = 1;
+    GOAIWeightExpansion *entry = retain ? wcache_lookup(cmd, source, bytes, offset, true, &needsFill) : nil;
+    if (!entry && (m < 96 || bytes > (64u << 20))) return false;
+    id<MTLBuffer> expanded = entry.buffer ?: recorder_prefill_scratch(rec, M2ExpandWeight, bytes);
+    if (!expanded) return false;
+    if (needsFill) {
+        recorder_memory_barrier(rec);
+        id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"qmatmul.wide.expand");
+        uint32_t shape[] = {k, n};
+        [enc setComputePipelineState:pipe];
+        [enc setBuffer:source offset:offset atIndex:0];
+        [enc setBuffer:expanded offset:0 atIndex:1];
+        [enc setBytes:shape length:sizeof(shape) atIndex:2];
+        [enc dispatchThreads:MTLSizeMake((NSUInteger)n * k / 16, 1, 1)
+            threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+        recorder_end_compute_encoder(rec, enc);
+        if (entry) wcache_recorded_fill(cmd, entry);
+    }
+    return recorder_dense_prefill(rec, x, (__bridge void*)expanded, 0, out, m, k, n, 1);
+}
 int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, void* oh, int M, int K, int N, int qtype, int barrierBefore, int cacheWeights) {
     if (rec == NULL || xh == NULL || wbuf == NULL || oh == NULL) return -2;
     if (barrierBefore) recorder_memory_barrier(rec);
+    bool ordinaryCache = cacheWeights == MTLProjectionCache;
+    if (!ordinaryCache && (qtype == 12 || qtype == 14) &&
+        encode_quant_row_major(rec, xh, wbuf, weightOffset, oh, M, K, N, (uint16_t)qtype,
+            cacheWeights == MTLProjectionBatchCache)) return 0;
     if (qtype == 0 || qtype == 1 || qtype == 30) {
         if (qtype != 30 && recorder_dense_prefill(rec, xh, wbuf, weightOffset, oh, M, K, N, qtype)) return 0;
         return recorder_dense_projection(rec, xh, wbuf, weightOffset, oh, M, K, N, qtype);
@@ -8041,7 +8094,7 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
     }
     if (qtype == 8 && cooperative) pipe = q8_cooperative_pipeline(M, K, N, &gridRows);
     int P[3] = {M, K, N};
-    if (!cacheWeights && M >= 2 && M < 256 && N >= 512 && (qtype == 12 || qtype == 14) && K % 256 == 0) {
+    if (!ordinaryCache && M >= 2 && M < 256 && N >= 512 && (qtype == 12 || qtype == 14) && K % 256 == 0) {
         // Mapped weights have no expanded cache. The fused tiles read each
         // weight once per 32 rows, so split wider batches into balanced
         // chunks instead of re-reading the weight per row (9-23 rows) or
@@ -8056,15 +8109,15 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
         }
         if (encoded) return 0;
     }
-    bool mappedF16Prefill = !cacheWeights && M >= 128 && N >= 128 && K % 256 == 0 &&
+    bool mappedF16Prefill = !ordinaryCache && M >= 128 && N >= 128 && K % 256 == 0 &&
         gDQGemmF16Enabled && (qtype == 12 || qtype == 14);
-    if (mappedF16Prefill || q4k_dq_gemm_f16_eligible(M, K, N, qtype, cacheWeights ? wcache_limit() : 0)) {
+    if (mappedF16Prefill || q4k_dq_gemm_f16_eligible(M, K, N, qtype, ordinaryCache ? wcache_limit() : 0)) {
         if (encode_short_prefill(rec, xb, wb, weightOffset, ob, M, K, N, qtype, NULL)) return 0;
-        if (encode_expanded_quant_f16(rec, xb, wb, weightOffset, ob, M, K, N, qtype, cacheWeights)) return 0;
+        if (encode_expanded_quant_f16(rec, xb, wb, weightOffset, ob, M, K, N, qtype, ordinaryCache)) return 0;
     }
     // Larger windows and shapes that miss the short matrix kernel can use expansion.
     if (dense_quant_prefill_eligible(M, K, N, qtype) &&
-        encode_expanded_quant_f16(rec, xb, wb, weightOffset, ob, M, K, N, qtype, cacheWeights)) return 0;
+        encode_expanded_quant_f16(rec, xb, wb, weightOffset, ob, M, K, N, qtype, ordinaryCache)) return 0;
     if ((qtype == 12 || qtype == 14) && cooperative && encode_short_quant_matrix(rec, nil, xb, wb, weightOffset, ob, M, K, N, qtype)) return 0;
     // Prompt-processing path: expand the weight once into scratch, then a dense GEMM.
     if (q4k_dq_gemm_eligible(M, K, N, qtype)) {
