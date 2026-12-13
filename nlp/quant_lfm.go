@@ -187,7 +187,7 @@ func lfmAttention(ctx *backend.Context, c lfm.Config, a *lfm.Attention, input *t
 	if err != nil {
 		return nil, err
 	}
-	if q, k, v, err = applyQwenAttnExtras(ctx, &block, q, k, v, c.Heads, c.KVHeads); err != nil {
+	if q, k, v, err = prepareQuantQKV(ctx, &block, q, k, v, c.Heads, c.KVHeads); err != nil {
 		return nil, err
 	}
 	local := a.Window > 0 && c.LocalRopeBase > 0

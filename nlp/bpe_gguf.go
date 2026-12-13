@@ -63,15 +63,16 @@ type BPETokenizer struct {
 	mergeRank map[[2]string]int // {left, right} → merge priority (list index). A struct key, not
 	//                            "left right", so the O(L²) merge scan looks up a pair with ZERO
 	//                            string allocation (no per-pair concat, no string() — T625 class).
-	unkID    int
-	hasUnk   bool
-	specials specialSet // markers parsed only by EncodeSpecial (§B60)
-	lfm2     bool       // Liquid uses the Llama 3 split and whole-piece lookup
-	qwen2    bool       // GGUF Qwen2/Qwen3 pre-tokenization
-	qwen4    bool       // GGUF Qwen4 pre-tokenization and whole-piece vocabulary lookup
-	qwen35   bool       // GGUF Qwen3.5 pre-tokenization: the Qwen4 split with ordinary merges
-	inkling2 bool       // GPT-4o pre-tokenization and whole-piece vocabulary lookup
-	gemma4   bool       // raw UTF-8 with metaspace and explicit byte fallback
+	unkID        int
+	hasUnk       bool
+	specials     specialSet // markers parsed only by EncodeSpecial (§B60)
+	lfm2         bool       // Liquid uses the Llama 3 split and whole-piece lookup
+	qwen2        bool       // GGUF Qwen2/Qwen3 pre-tokenization
+	qwen4        bool       // GGUF Qwen4 pre-tokenization and whole-piece vocabulary lookup
+	qwen35       bool       // GGUF Qwen3.5 pre-tokenization: the Qwen4 split with ordinary merges
+	inkling2     bool       // GPT-4o pre-tokenization and whole-piece vocabulary lookup
+	hunyuanDense bool       // Hunyuan Dense pre-tokenization
+	gemma4       bool       // raw UTF-8 with metaspace and explicit byte fallback
 }
 
 // NewBPE builds a byte-level BPE tokenizer from a vocabulary (byte-mapped token strings
@@ -393,6 +394,8 @@ func (t *BPETokenizer) Encode(text string) []int {
 	}
 	if t.inkling2 {
 		inkling2SplitSeq(text)(emit)
+	} else if t.hunyuanDense {
+		hunyuanDenseSplitSeq(text)(emit)
 	} else if t.lfm2 {
 		splitBPEWords(text, false, 3)(emit)
 	} else if t.qwen2 || t.qwen4 || t.qwen35 {
@@ -509,6 +512,7 @@ func BPEFromGGUF(meta map[string]any) (*BPETokenizer, error) {
 	t.qwen4 = meta["tokenizer.ggml.pre"] == "qwen4"
 	t.qwen35 = meta["tokenizer.ggml.pre"] == "qwen35"
 	t.inkling2 = meta["tokenizer.ggml.pre"] == "inkling2"
+	t.hunyuanDense = meta["tokenizer.ggml.pre"] == "hunyuan-dense"
 	t.gemma4 = model == "gemma4"
 	t.AddSpecialTokens(ggufSpecials(meta, vocab))
 	return t, nil

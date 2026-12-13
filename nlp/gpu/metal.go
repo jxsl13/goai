@@ -350,7 +350,7 @@ func denseMetalBatchEligible(d *Decoder) bool {
 	}
 	for i := range d.blocks {
 		b := &d.blocks[i]
-		if b.moeRouter != nil || b.oBias != nil || b.fcBias != nil || b.projBias != nil {
+		if b.qkNormAfterRoPE || b.moeRouter != nil || b.oBias != nil || b.fcBias != nil || b.projBias != nil {
 			return false
 		}
 	}

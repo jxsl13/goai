@@ -384,11 +384,24 @@ func TestMappedDenseMetalGGUF(t *testing.T) {
 	if !metal.Available() {
 		t.Skip("Metal unavailable")
 	}
+	hunyuanFixture := func(m *nlp.Llama) (map[string]any, map[string]*tensor.Tensor) {
+		qwen, tensors := nlp.Qwen3ToGGUF(m)
+		meta := make(map[string]any, len(qwen))
+		for key, value := range qwen {
+			if suffix, ok := strings.CutPrefix(key, "qwen3."); ok {
+				key = "hunyuan-dense." + suffix
+			}
+			meta[key] = value
+		}
+		meta["general.architecture"] = "hunyuan-dense"
+		return meta, tensors
+	}
 	for arch, exporter := range map[string]func(*nlp.Llama) (map[string]any, map[string]*tensor.Tensor){
-		"granite": nlp.GraniteToGGUF,
-		"phi3":    nlp.Phi3ToGGUF,
-		"qwen2":   nlp.Qwen2ToGGUF,
-		"qwen3":   nlp.Qwen3ToGGUF,
+		"granite":       nlp.GraniteToGGUF,
+		"hunyuan-dense": hunyuanFixture,
+		"phi3":          nlp.Phi3ToGGUF,
+		"qwen2":         nlp.Qwen2ToGGUF,
+		"qwen3":         nlp.Qwen3ToGGUF,
 	} {
 		t.Run(arch, func(t *testing.T) {
 			const headDim = 128
@@ -409,9 +422,11 @@ func TestMappedDenseMetalGGUF(t *testing.T) {
 				}
 				return w
 			}
-			if arch == "qwen3" {
+			if arch == "qwen3" || arch == "hunyuan-dense" {
 				// Qwen3-8B head count and width, with smaller embedding and FFN tables.
-				m.Config.Heads, m.Config.KVHeads = 32, 8
+				if arch == "qwen3" {
+					m.Config.Heads, m.Config.KVHeads = 32, 8
+				}
 				q, kv := m.Config.Heads*headDim, m.Config.KVHeads*headDim
 				for _, layer := range m.Blocks {
 					layer.Wq, layer.Wk, layer.Wv = matrix(cfg.Dim, q), matrix(cfg.Dim, kv), matrix(cfg.Dim, kv)
@@ -443,7 +458,12 @@ func TestMappedDenseMetalGGUF(t *testing.T) {
 				}
 				return gguf.Q4_K
 			})
-			cpu, err := denseGPUDecoders[arch](raw.Metadata, raw.Tensors)
+			var cpu *nlp.QuantLlama
+			if arch == "hunyuan-dense" {
+				cpu, err = nlp.QuantDenseFromMappedGGUF(raw)
+			} else {
+				cpu, err = denseGPUDecoders[arch](raw.Metadata, raw.Tensors)
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -488,6 +508,24 @@ func TestMappedDenseMetalGGUF(t *testing.T) {
 				t.Fatal(err)
 			}
 			check("serial decode", next, cpuLogits(append(slices.Clone(prompt), 54)))
+
+			if arch == "hunyuan-dense" {
+				for _, layer := range cpu.Blocks {
+					if !layer.QKNormAfterRoPE {
+						t.Fatal("missing Hunyuan post-rotary head normalization")
+					}
+					layer.QKNormAfterRoPE = false
+				}
+				before := cpuLogits(prompt)
+				var difference float64
+				for i, v := range before {
+					difference = max(difference, math.Abs(float64(prefilled[i]-v))/math.Max(1, math.Abs(float64(v))))
+				}
+				if difference < 0.01 {
+					t.Fatal("fixture does not distinguish pre- and post-rotary head normalization")
+				}
+				return
+			}
 
 			if arch == "qwen3" {
 				encoder, err := NewMetalEncoderFromGGUF(raw, cfg.Ctx)

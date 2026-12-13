@@ -208,10 +208,10 @@ func (m *QuantLlama) decodeRows(ctx *backend.Context, cache *LlamaCache, x *tens
 		// Qwen2 biases + Qwen3 QK-norm before RoPE, matching Forward (and Llama.DecodeStep);
 		// nil fields are no-ops. Without this a KV-cached quantized decode of a Qwen model
 		// would silently drop the extras and diverge from Forward.
-		if q, k, v, err = applyQwenAttnExtras(ctx, b, q, k, v, cfg.Heads, kv); err != nil {
+		if q, k, v, err = prepareQuantQKV(ctx, b, q, k, v, cfg.Heads, kv); err != nil {
 			return nil, err
 		}
-		q, k, err = rotateQuantQK(ctx, q, k, cfg, pos, reuseBuffers)
+		q, k, err = finishQuantQK(ctx, b, q, k, cfg, pos, reuseBuffers)
 		if err != nil {
 			return nil, err
 		}

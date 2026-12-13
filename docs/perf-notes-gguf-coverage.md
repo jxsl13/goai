@@ -17,6 +17,8 @@ table. Individual checkpoints still need loader and runtime verification.
 | LFM2 text decoder | 44.07% | 45.14% | 45.14% | 79.87% |
 | LFM2 and LFM3 text decoders | 44.55% | 45.62% | 45.62% | 79.87% |
 | LFM2, LFM2 MoE, and LFM3 text decoders | 45.37% | 46.44% | 46.44% | 79.87% |
+| Add Hunyuan Dense text decoding | 45.91% | 46.98% | 46.98% | 79.87% |
+| Add Hunyuan Dense text decoding | 45.91% | 46.98% | 46.98% | 79.87% |
 
 The text decoder gain includes Inkling 2, dense Qwen2 and Qwen3, Granite,
 and Phi-3. The next measurement includes dense LFM2. BERT accounts for the additional 1.07 percentage points of
@@ -117,3 +119,23 @@ exposed near-tied expert scores. The fourth and fifth CPU scores at layer three 
 Metal picked the other expert, which changed later activations. llama.cpp CPU and Metal also disagreed on greedy
 continuations, and GoAI did not reproduce all llama.cpp token IDs on these
 probes. Prefill remains a separate performance gap.
+
+## Hunyuan Dense translation
+
+The official Hy-MT2-1.8B Q4_K_M checkpoint uses 16 query heads, four KV
+heads and 128 channels per head. The graph applies per-head Q/K
+normalization after RoPE. The checkpoint stores its adjusted frequency
+base as 11,158,840. The tokenizer uses number groups of up to three
+digits and separates CJK runs before its word rules.
+[Tencent checkpoint](https://huggingface.co/tencent/Hy-MT2-1.8B-GGUF)
+
+GoAI's tokenizer reproduced llama.cpp b13171's input IDs for three
+translation prompts. GoAI CPU, GoAI Metal, and llama.cpp all selected the
+same 48 greedy tokens. CPU–Metal logit cosine ranged from 0.99999645 to
+0.99999907.
+
+Three alternating runs on the M2 Pro used Go 1.27.5, llama.cpp b13171,
+and the same Q4_K_M checkpoint. The drivers use synthetic inputs with
+matched lengths. Median Metal prefill was 1,425.50 tok/s in GoAI and
+1,394.46 tok/s in llama.cpp at 512 tokens. Single-sequence decode was
+101.20 versus 118.16 tok/s at 128 tokens.

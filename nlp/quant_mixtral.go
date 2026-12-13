@@ -545,7 +545,7 @@ func (m *QuantMixtral) forwardHidden(ctx *backend.Context, tokens []int, capture
 
 func (b *QuantMixtralBlock) applyAttentionExtras(ctx *backend.Context, q, k, v *tensor.Tensor, heads, kvHeads int) (*tensor.Tensor, *tensor.Tensor, *tensor.Tensor, error) {
 	extras := QuantBlock{Bq: b.Bq, Bk: b.Bk, Bv: b.Bv, QNorm: b.QNorm, KNorm: b.KNorm}
-	return applyQwenAttnExtras(ctx, &extras, q, k, v, heads, kvHeads)
+	return prepareQuantQKV(ctx, &extras, q, k, v, heads, kvHeads)
 }
 
 func (m *QuantMixtral) logitsFromHidden(ctx *backend.Context, x *tensor.Tensor) (*tensor.Tensor, error) {

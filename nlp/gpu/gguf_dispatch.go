@@ -66,6 +66,7 @@ var metalGGUFDecoders = func() map[string]metalGGUFDecoder {
 	}}
 	loaders := map[string]metalGGUFDecoder{
 		"gemma4":        {defaultCache: newGemma4Metal},
+		"hunyuan-dense": {defaultCache: NewQuantMetalFromGGUF},
 		"lfm2":          {defaultCache: newLFMMetal},
 		"lfm2moe":       {defaultCache: newLFMMetal},
 		"lfm3":          {defaultCache: newLFMMetal},
