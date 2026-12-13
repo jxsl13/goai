@@ -26,10 +26,18 @@ func TestMappedDecodeProjection(t *testing.T) {
 		k, n       int
 		decodeOnly bool
 	}{{gguf.Q4_K, 768, 521, false}, {gguf.Q5_K, 768, 521, false}, {gguf.Q6_K, 768, 521, false}, {gguf.Q8_0, 768, 521, false},
+		{gguf.Q2_K, 768, 521, true}, {gguf.Q3_K, 768, 521, true},
 		{gguf.Q5_K, 2048, 3072, true}, // large enough to select the wide Q5_K decode kernel
 		{gguf.Q5_0, 768, 521, false}, {gguf.Q5_1, 768, 521, false},
 		{gguf.BF16, 515, 521, false}, {gguf.BF16, 2048, 65, false}} {
 		qt, k, n := shape.qt, shape.k, shape.n
+		packedLabel := ""
+		switch qt {
+		case gguf.Q2_K:
+			packedLabel = "qmatmul.q2_k.packed"
+		case gguf.Q3_K:
+			packedLabel = "qmatmul.q3_k.packed"
+		}
 		t.Run(fmt.Sprintf("%v/%dx%d", qt, k, n), func(t *testing.T) {
 			matrix := tensor.New(tensor.F32, tensor.Shape{n, k})
 			for i := range matrix.Storage().F32() {
@@ -71,7 +79,9 @@ func TestMappedDecodeProjection(t *testing.T) {
 			}
 			defer copied.Close()
 			rowCounts := []int{1, 3, 33, 40, maxRows}
-			if shape.decodeOnly {
+			if packedLabel != "" {
+				rowCounts = rowCounts[:2]
+			} else if shape.decodeOnly {
 				rowCounts = rowCounts[:1]
 			}
 			inputs := make([]float32, rowCounts[len(rowCounts)-1]*k)
@@ -101,7 +111,13 @@ func TestMappedDecodeProjection(t *testing.T) {
 							t.Fatal(err)
 						}
 						defer out.Release()
-						r, err := NewRecorder()
+						packed := rows == 1 && packedLabel != "" && strings.HasPrefix(DeviceName(), "Apple M2")
+						var r *Recorder
+						if packed {
+							r, err = NewProfilingRecorder(8)
+						} else {
+							r, err = NewRecorder()
+						}
 						if err != nil {
 							t.Fatal(err)
 						}
@@ -118,6 +134,15 @@ func TestMappedDecodeProjection(t *testing.T) {
 						if err := r.Finish(); err != nil {
 							t.Fatal(err)
 						}
+						if packed {
+							profile, err := r.Profile()
+							if err != nil {
+								t.Fatal(err)
+							}
+							if len(profile.Events) != 1 || profile.Events[0].Label != packedLabel {
+								t.Fatalf("expected %s, got %+v", packedLabel, profile.Events)
+							}
+						}
 						if err := out.DownloadF32(values); err != nil {
 							t.Fatal(err)
 						}
@@ -130,7 +155,7 @@ func TestMappedDecodeProjection(t *testing.T) {
 					if !slices.Equal(project(mapped, false), want) {
 						t.Fatal("mapped projection differs from uploaded weights")
 					}
-					if (qt == gguf.BF16 || qt == gguf.Q5_0 || qt == gguf.Q5_1) && rows == 3 {
+					if packedLabel != "" || (qt == gguf.BF16 || qt == gguf.Q5_0 || qt == gguf.Q5_1) && rows == 3 {
 						input := tensor.WrapFloat32(tensor.Shape{rows, k}, inputs[:rows*k])
 						host, err := gguf.QMatMul(input, raw.Tensors["output.weight"].Data, qt, n, k)
 						if err != nil {
