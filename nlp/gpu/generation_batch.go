@@ -144,13 +144,8 @@ func GenerateBatch(dec gpudecode.BatchedLlama, requests []BatchRequest) ([][]int
 			switch {
 			case greedy:
 				token = int(next[row])
-			case sampler == nil:
-				token = sampling.Argmax(host[row*width : (row+1)*width])
 			default:
-				for j, value := range host[row*width : (row+1)*width] {
-					sampleLogits[j] = float64(value)
-				}
-				token = sampler.SampleWithHistory(sampleLogits, out[i])
+				token = sampleBatchRow(sampler, host[row*width:][:width], sampleLogits, out[i])
 			}
 			out[i] = append(out[i], token)
 			if st.control.Stop(token, sampler) || len(out[i]) == st.end {
@@ -165,4 +160,14 @@ func GenerateBatch(dec gpudecode.BatchedLlama, requests []BatchRequest) ([][]int
 		active = pending
 	}
 	return out, nil
+}
+
+func sampleBatchRow(sampler nlp.TokenSampler, row []float32, logits []float64, history []int) int {
+	if sampler == nil {
+		return sampling.Argmax(row)
+	}
+	for i, v := range row {
+		logits[i] = float64(v)
+	}
+	return sampler.SampleWithHistory(logits, history)
 }

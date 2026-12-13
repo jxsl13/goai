@@ -29,6 +29,8 @@ type batchedMetalDecoder struct {
 	deltaStates []uint32
 }
 
+const metalBatchTile = 512
+
 var _ gpudecode.BatchedLlamaPrefiller = (*batchedMetalDecoder)(nil)
 
 // NewBatchedQuantMetalFromGGUF serves Llama and Qwen3.5 sequences from a
@@ -216,7 +218,7 @@ func (b *batchedMetalDecoder) Prefill(active []gpudecode.BatchSequence, prompts 
 	// The driver records up to 512 token rows. Adjacent rows can share a
 	// sequence slot but write distinct positions. Attention sees only the
 	// prefix through the row's position after all new keys have been written.
-	const tile = 512
+	const tile = metalBatchTile
 	tokens := make([]int, 0, tile)
 	states := make([]uint32, 0, 2*tile)
 	selected := make([]int, 0, len(active))

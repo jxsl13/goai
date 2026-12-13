@@ -1,0 +1,209 @@
+package gpu
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/jxsl13/goai/backend/gpudecode"
+)
+
+type schedulerTestSequence struct {
+	owner *schedulerTestDecoder
+	pos   int
+}
+
+func (s *schedulerTestSequence) Len() int { return s.pos }
+func (s *schedulerTestSequence) Release() { s.owner.active-- }
+
+type schedulerTestDecoder struct {
+	slots, active int
+	closed        bool
+}
+
+func (d *schedulerTestDecoder) Ctx() int { return 64 }
+func (d *schedulerTestDecoder) NewSequence() gpudecode.BatchSequence {
+	if d.active == d.slots {
+		return nil
+	}
+	d.active++
+	return &schedulerTestSequence{owner: d}
+}
+
+func (d *schedulerTestDecoder) Decode(active []gpudecode.BatchSequence, tokens []int32) ([]int32, error) {
+	out := make([]int32, len(tokens))
+	for i, token := range tokens {
+		seq := active[i].(*schedulerTestSequence)
+		seq.pos++
+		out[i] = token + 1
+	}
+	return out, nil
+}
+
+func (d *schedulerTestDecoder) Logits([]gpudecode.BatchSequence, []int32) (gpudecode.BatchLogits, error) {
+	return nil, errors.New("test decoder only supports greedy sampling")
+}
+
+func (d *schedulerTestDecoder) Close() { d.closed = true }
+
+func ExampleBatchScheduler() {
+	scheduler, err := NewBatchScheduler(&schedulerTestDecoder{slots: 2}, BatchSchedulerConfig{
+		TokenBudget: 8,
+	})
+	if err != nil {
+		panic(err)
+	}
+	defer scheduler.Close()
+
+	ctx := context.Background()
+	var stream *BatchStream
+	stream, err = scheduler.Submit(ctx, BatchRequest{Prompt: []int{4}, MaxNew: 2})
+	if err != nil {
+		panic(err)
+	}
+	for {
+		token, err := stream.Next(ctx)
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			panic(err)
+		}
+		fmt.Println(token)
+	}
+	scheduler.Close()
+	var metrics BatchMetrics = scheduler.Metrics()
+	fmt.Println(metrics.Generated)
+	// Output:
+	// 5
+	// 6
+	// 2
+}
+
+func TestBatchSchedulerBackpressureAndLateAdmission(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	dec := &schedulerTestDecoder{slots: 2}
+	s, err := NewBatchScheduler(dec, BatchSchedulerConfig{MaxWaiting: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	first, err := s.Submit(ctx, BatchRequest{Prompt: []int{9, 10}, MaxNew: 7})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if token, err := first.Next(ctx); err != nil || token != 11 {
+		t.Fatalf("first token = %d, %v", token, err)
+	}
+	// Leave the first stream unread while the later request runs.
+	late, err := s.Submit(ctx, BatchRequest{Prompt: []int{4}, MaxNew: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []int{5, 6} {
+		if got, err := late.Next(ctx); err != nil || got != want {
+			t.Fatalf("late token = %d, %v, want %d", got, err, want)
+		}
+	}
+	if _, err := late.Next(ctx); err != io.EOF {
+		t.Fatalf("late terminal error = %v", err)
+	}
+	var rest []int
+	for {
+		token, err := first.Next(ctx)
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		rest = append(rest, token)
+	}
+	if !slices.Equal(rest, []int{12, 13, 14, 15, 16, 17}) {
+		t.Fatalf("remaining tokens = %v", rest)
+	}
+	s.Close()
+	if !dec.closed || dec.active != 0 {
+		t.Fatal("scheduler did not release its decoder and slots")
+	}
+}
+
+func TestBatchSchedulerCancellationAndQueueLimit(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	s, err := NewBatchScheduler(&schedulerTestDecoder{slots: 1}, BatchSchedulerConfig{MaxWaiting: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	runCtx, stopRun := context.WithCancel(ctx)
+	defer stopRun()
+	first, err := s.Submit(runCtx, BatchRequest{Prompt: []int{1}, MaxNew: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := first.Next(ctx); err != nil {
+		t.Fatal(err)
+	}
+	queued, err := s.Submit(ctx, BatchRequest{Prompt: []int{40}, MaxNew: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Submit(ctx, BatchRequest{Prompt: []int{2}, MaxNew: 1}); !errors.Is(err, ErrBatchQueueFull) {
+		t.Fatalf("full queue = %v", err)
+	}
+	stopRun()
+	if got, err := queued.Next(ctx); err != nil || got != 41 {
+		t.Fatalf("queued token = %d, %v", got, err)
+	}
+	for {
+		if _, err := first.Next(ctx); err != nil {
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("cancelled stream = %v", err)
+			}
+			break
+		}
+	}
+}
+
+func TestBatchSchedulerRecomputePreemption(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	s, err := NewBatchScheduler(&schedulerTestDecoder{slots: 1}, BatchSchedulerConfig{
+		Preempt: func(m BatchMetrics) bool { return m.Waiting > 0 },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	first, err := s.Submit(ctx, BatchRequest{Prompt: []int{1, 2}, MaxNew: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if token, err := first.Next(ctx); err != nil || token != 3 {
+		t.Fatalf("first token = %d, %v", token, err)
+	}
+	late, err := s.Submit(ctx, BatchRequest{Prompt: []int{20}, MaxNew: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if token, err := late.Next(ctx); err != nil || token != 21 {
+		t.Fatalf("preempting request token = %d, %v", token, err)
+	}
+	if _, err := late.Next(ctx); err != io.EOF {
+		t.Fatalf("preempting request terminal error = %v", err)
+	}
+	for _, want := range []int{4, 5, 6, 7} {
+		if got, err := first.Next(ctx); err != nil || got != want {
+			t.Fatalf("resumed token = %d, %v, want %d", got, err, want)
+		}
+	}
+	if _, err := first.Next(ctx); err != io.EOF {
+		t.Fatalf("resumed stream terminal error = %v", err)
+	}
+}

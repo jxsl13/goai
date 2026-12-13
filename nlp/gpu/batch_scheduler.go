@@ -1,0 +1,216 @@
+package gpu
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/jxsl13/goai/backend/gpudecode"
+	"github.com/jxsl13/goai/internal/generation"
+	"github.com/jxsl13/goai/nlp"
+)
+
+// BatchSchedulerConfig sets the token budget and admission limits of a scheduler.
+type BatchSchedulerConfig struct {
+	// TokenBudget limits total decode and prefill rows per iteration. Zero uses 512.
+	TokenBudget int
+	// PrefillChunk limits prompt rows while decode is active. Zero uses 32.
+	PrefillChunk int
+	// MaxWaiting bounds the admission queue. Zero uses 64.
+	MaxWaiting int
+	// Preempt asks the scheduler to return one running sequence to the queue when
+	// no decoder slot is available. The next admission recomputes its cached
+	// prefix. A nil policy preserves the running sequences.
+	Preempt func(BatchMetrics) bool
+}
+
+// BatchMetrics is a snapshot of admission, generated tokens and logical KV use.
+type BatchMetrics struct {
+	// Waiting is the number of requests queued for admission.
+	Waiting int
+	// Running is the number of requests with active decoder sequences.
+	Running int
+	// KVTokens counts cached positions across the active sequences.
+	KVTokens int
+	// Generated is the total number of tokens emitted by the scheduler.
+	Generated uint64
+	// LastTTFT is the latest elapsed time from admission request to first token.
+	LastTTFT time.Duration
+	// LastITL is the latest elapsed time between tokens of a single request.
+	LastITL time.Duration
+}
+
+// BatchStream is a single-consumer stream of generated tokens.
+type BatchStream struct {
+	tokens chan int
+	wake   func()
+	err    error // published by closing tokens
+}
+
+// Next waits for a token, the request's terminal error, or io.EOF after success.
+// Its context cancels the read. The Submit context controls the request.
+func (s *BatchStream) Next(ctx context.Context) (int, error) {
+	select {
+	case token, ok := <-s.tokens:
+		if ok {
+			s.wake()
+			return token, nil
+		}
+		if s.err != nil {
+			return 0, s.err
+		}
+		return 0, io.EOF
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	}
+}
+
+// BatchScheduler owns a batched decoder and admits requests between iterations.
+// Close releases the decoder. Clients may call Submit and Metrics concurrently.
+type BatchScheduler struct {
+	dec     gpudecode.BatchedLlama
+	ctxSize int
+	cfg     BatchSchedulerConfig
+	wake    chan struct{}
+	stop    chan struct{}
+	done    chan struct{}
+
+	mu      sync.Mutex
+	closed  bool
+	waiting []*scheduledBatchRequest
+
+	metrics BatchMetrics
+}
+
+type scheduledBatchRequest struct {
+	ctx       context.Context
+	stopWake  func() bool
+	stream    *BatchStream
+	control   generation.Config
+	sampler   nlp.TokenSampler
+	history   []int
+	end, pos  int
+	seq       gpudecode.BatchSequence
+	submitted time.Time
+	lastToken time.Time
+	preempted bool
+}
+
+var (
+	// ErrBatchSchedulerClosed reports a submission to a stopped scheduler.
+	ErrBatchSchedulerClosed = errors.New("nlp/gpu: batch scheduler is closed")
+	// ErrBatchQueueFull reports a request rejected by the waiting queue limit.
+	ErrBatchQueueFull = errors.New("nlp/gpu: batch scheduler queue is full")
+)
+
+// NewBatchScheduler starts a continuous batch scheduler with exclusive ownership
+// of dec. An error leaves dec with the caller.
+func NewBatchScheduler(dec gpudecode.BatchedLlama, cfg BatchSchedulerConfig) (*BatchScheduler, error) {
+	if dec == nil || cfg.TokenBudget < 0 || cfg.PrefillChunk < 0 || cfg.MaxWaiting < 0 {
+		return nil, fmt.Errorf("nlp/gpu: invalid batch scheduler configuration")
+	}
+	if cfg.TokenBudget == 0 {
+		cfg.TokenBudget = 512
+	}
+	if cfg.PrefillChunk == 0 {
+		cfg.PrefillChunk = 32
+	}
+	if cfg.MaxWaiting == 0 {
+		cfg.MaxWaiting = 64
+	}
+	n := dec.Ctx()
+	if n <= 0 {
+		return nil, fmt.Errorf("nlp/gpu: batch scheduler decoder has no context capacity")
+	}
+	s := &BatchScheduler{
+		dec: dec, ctxSize: n, cfg: cfg, wake: make(chan struct{}, 1),
+		stop: make(chan struct{}), done: make(chan struct{}),
+	}
+	go s.run()
+	return s, nil
+}
+
+// Submit queues a request in arrival order. A full queue returns an error.
+// The caller owns sampler state and must use one sampler per concurrent request.
+// The token callback, if provided, runs on the scheduler goroutine.
+func (s *BatchScheduler) Submit(ctx context.Context, req BatchRequest) (*BatchStream, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	n := len(req.Prompt)
+	if n == 0 || n > s.ctxSize {
+		return nil, fmt.Errorf("nlp/gpu: batch prompt length %d outside [1,%d]", n, s.ctxSize)
+	}
+	for _, token := range req.Prompt {
+		if token < 0 || token > math.MaxInt32 {
+			return nil, fmt.Errorf("nlp/gpu: invalid batch prompt token %d", token)
+		}
+	}
+	control := generation.Resolve(req.Options)
+	t := &BatchStream{tokens: make(chan int, 1), wake: s.signal}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil, ErrBatchSchedulerClosed
+	}
+	count := min(req.MaxNew, s.ctxSize-n)
+	if count <= 0 {
+		close(t.tokens)
+		return t, nil
+	}
+	if len(s.waiting) == s.cfg.MaxWaiting {
+		return nil, ErrBatchQueueFull
+	}
+	history := slices.Clone(req.Prompt)
+	st := &scheduledBatchRequest{
+		ctx: ctx, stopWake: context.AfterFunc(ctx, s.signal), stream: t,
+		sampler: req.Sampler, control: control, history: history,
+		end: n + count, submitted: time.Now(),
+	}
+	s.waiting = append(s.waiting, st)
+	s.signal()
+	return t, nil
+}
+
+// Metrics returns the latest iteration metrics and the current queue length.
+func (s *BatchScheduler) Metrics() BatchMetrics {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m := s.metrics
+	m.Waiting = len(s.waiting)
+	return m
+}
+
+// Close cancels pending requests, waits for the current decoder call, and
+// releases the decoder. Call it outside token callbacks.
+func (s *BatchScheduler) Close() {
+	s.mu.Lock()
+	if !s.closed {
+		s.closed = true
+		close(s.stop)
+	}
+	s.mu.Unlock()
+	<-s.done
+}
+
+func (s *BatchScheduler) signal() {
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (r *scheduledBatchRequest) finish(err error) {
+	if r.seq != nil {
+		r.seq.Release()
+		r.seq = nil
+	}
+	r.stopWake()
+	r.stream.err = err
+	close(r.stream.tokens)
+}

@@ -1,0 +1,317 @@
+package gpu
+
+import (
+	"fmt"
+	"math"
+	"slices"
+	"time"
+
+	"github.com/jxsl13/goai/backend/gpudecode"
+)
+
+type mixedBatchDecoder interface {
+	mixedBatchLimit() int
+	mixedStep(active []gpudecode.BatchSequence, tokens [][]int32, decodeRows int, greedy bool) ([]int32, gpudecode.BatchLogits, error)
+}
+
+type batchIteration struct {
+	ready, prefill []*scheduledBatchRequest
+	seqs           []gpudecode.BatchSequence
+	groups         [][]int32
+	tokens         []int32
+	host           []float32
+	samplerLogits  []float64
+	metrics        BatchMetrics
+	nextPrefill    int
+}
+
+func (s *BatchScheduler) run() {
+	var running []*scheduledBatchRequest
+	defer func() {
+		for _, r := range running {
+			r.finish(ErrBatchSchedulerClosed)
+		}
+		s.mu.Lock()
+		for _, r := range s.waiting {
+			r.finish(ErrBatchSchedulerClosed)
+		}
+		s.waiting = nil
+		s.metrics.Running, s.metrics.KVTokens = 0, 0
+		s.mu.Unlock()
+		s.dec.Close()
+		close(s.done)
+	}()
+	step := new(batchIteration)
+	prefiller, _ := s.dec.(gpudecode.BatchedLlamaPrefiller)
+	mixed, _ := s.dec.(mixedBatchDecoder)
+	if mixed != nil && mixed.mixedBatchLimit() == 0 {
+		mixed = nil
+	}
+	for {
+		select {
+		case <-s.stop:
+			return
+		default:
+		}
+		running = slices.DeleteFunc(running, func(r *scheduledBatchRequest) bool {
+			if err := r.ctx.Err(); err != nil {
+				r.finish(err)
+				return true
+			}
+			return false
+		})
+		running = s.admit(running)
+		s.publish(step, running)
+		budget := s.cfg.TokenBudget
+		step.build(running, budget, s.cfg.PrefillChunk, prefiller != nil, s.ctxSize)
+		if len(step.ready)+len(step.prefill) == 0 {
+			select {
+			case <-s.stop:
+				return
+			case <-s.wake:
+			}
+			continue
+		}
+		if err := step.execute(s.dec, prefiller, mixed); err != nil {
+			for _, r := range running {
+				r.finish(err)
+			}
+			running = running[:0]
+			continue
+		}
+		running = slices.DeleteFunc(running, func(r *scheduledBatchRequest) bool { return r.seq == nil })
+		s.publish(step, running)
+	}
+}
+
+func (s *BatchScheduler) publish(step *batchIteration, running []*scheduledBatchRequest) {
+	step.metrics.Running = len(running)
+	step.metrics.KVTokens = 0
+	for _, r := range running {
+		step.metrics.KVTokens += r.pos
+	}
+	s.mu.Lock()
+	s.metrics = step.metrics
+	s.mu.Unlock()
+}
+
+func (s *BatchScheduler) admit(running []*scheduledBatchRequest) []*scheduledBatchRequest {
+	s.mu.Lock()
+	s.waiting = slices.DeleteFunc(s.waiting, func(r *scheduledBatchRequest) bool {
+		if err := r.ctx.Err(); err != nil {
+			r.finish(err)
+			return true
+		}
+		return false
+	})
+	s.mu.Unlock()
+	for len(running) < s.cfg.TokenBudget {
+		s.mu.Lock()
+		if s.closed || len(s.waiting) == 0 {
+			s.mu.Unlock()
+			break
+		}
+		next := s.waiting[0]
+		s.mu.Unlock()
+		seq := s.dec.NewSequence()
+		if seq == nil {
+			if len(running) != 0 {
+				return s.preempt(running)
+			}
+			s.mu.Lock()
+			s.waiting = slices.Delete(s.waiting, 0, 1)
+			s.mu.Unlock()
+			next.finish(fmt.Errorf("nlp/gpu: batch scheduler has no available decoder slots"))
+			continue
+		}
+		s.mu.Lock()
+		s.waiting = slices.Delete(s.waiting, 0, 1)
+		s.mu.Unlock()
+		next.seq = seq
+		running = append(running, next)
+	}
+	return running
+}
+
+func (s *BatchScheduler) preempt(running []*scheduledBatchRequest) []*scheduledBatchRequest {
+	if s.cfg.Preempt == nil {
+		return running
+	}
+	metrics := s.Metrics()
+	metrics.Running = len(running)
+	if !s.cfg.Preempt(metrics) {
+		return running
+	}
+	for i := len(running) - 1; i >= 0; i-- {
+		r := running[i]
+		if r.preempted {
+			continue
+		}
+		// Prefer a one-time recompute over evicting the same request repeatedly.
+		r.seq.Release()
+		r.seq, r.pos, r.preempted = nil, 0, true
+		next := s.dec.NewSequence()
+		if next == nil {
+			r.finish(fmt.Errorf("nlp/gpu: batch scheduler could not reserve the released slot"))
+			return slices.Delete(running, i, i+1)
+		}
+		s.mu.Lock()
+		admit := s.waiting[0]
+		s.waiting = append(slices.Delete(s.waiting, 0, 1), r)
+		s.mu.Unlock()
+		admit.seq = next
+		running[i] = admit
+		return running
+	}
+	return running
+}
+
+func (b *batchIteration) build(running []*scheduledBatchRequest, budget, chunk int, canPrefill bool, ctxSize int) {
+	clear(b.ready)
+	clear(b.prefill)
+	clear(b.seqs)
+	b.ready, b.prefill = b.ready[:0], b.prefill[:0]
+	b.seqs, b.tokens = b.seqs[:0], b.tokens[:0]
+	groupCount := 0
+	add := func(r *scheduledBatchRequest, n int) {
+		b.seqs = append(b.seqs, r.seq)
+		if groupCount == len(b.groups) {
+			b.groups = append(b.groups, nil)
+		}
+		group := slices.Grow(b.groups[groupCount][:0], n)[:n]
+		for i, token := range r.history[r.pos : r.pos+n] {
+			group[i] = int32(token)
+		}
+		b.groups[groupCount] = group
+		groupCount++
+	}
+	decoding := false
+	for _, r := range running {
+		final := r.pos+1 == len(r.history)
+		decoding = decoding || final
+		if len(r.stream.tokens) == cap(r.stream.tokens) {
+			continue
+		}
+		if !canPrefill || final {
+			b.ready = append(b.ready, r)
+			b.tokens = append(b.tokens, int32(r.history[r.pos]))
+			add(r, 1)
+		}
+	}
+	remaining := budget - len(b.ready)
+	if decoding {
+		remaining = min(remaining, chunk)
+	}
+	if !canPrefill || len(running) == 0 {
+		return
+	}
+	start := b.nextPrefill % len(running)
+	for i := 0; i < len(running) && remaining > 0; i++ {
+		j := (start + i) % len(running)
+		r := running[j]
+		// Reserve the last history token for sampling rather than discarding
+		// its prediction in a prompt-only step.
+		n := min(remaining, len(r.history)-r.pos-1, ctxSize-r.pos)
+		if n <= 0 {
+			continue
+		}
+		b.prefill = append(b.prefill, r)
+		add(r, n)
+		remaining -= n
+		b.nextPrefill = j + 1
+	}
+}
+
+func (b *batchIteration) execute(dec gpudecode.BatchedLlama, prefiller gpudecode.BatchedLlamaPrefiller, mixed mixedBatchDecoder) error {
+	rows := len(b.ready)
+	greedy := true
+	for _, r := range b.ready {
+		if r.pos+1 == len(r.history) && r.sampler != nil && !fastGreedySampler(r.sampler) {
+			greedy = false
+			break
+		}
+	}
+	var next []int32
+	var logits gpudecode.BatchLogits
+	var err error
+	total := rows
+	for i := range b.prefill {
+		total += len(b.groups[rows+i])
+	}
+	if len(b.prefill) > 0 && rows > 0 && mixed != nil && total <= mixed.mixedBatchLimit() {
+		next, logits, err = mixed.mixedStep(b.seqs, b.groups[:len(b.seqs)], rows, greedy)
+	} else {
+		if len(b.prefill) > 0 {
+			if _, err := prefiller.Prefill(b.seqs[rows:], b.groups[rows:len(b.seqs)]); err != nil {
+				return err
+			}
+		}
+		if rows > 0 {
+			if greedy {
+				next, err = dec.Decode(b.seqs[:rows], b.tokens[:rows])
+			} else {
+				logits, err = dec.Logits(b.seqs[:rows], b.tokens[:rows])
+			}
+		}
+	}
+	if err != nil {
+		return err
+	}
+	for i, r := range b.prefill {
+		r.pos += len(b.groups[rows+i])
+	}
+	if rows == 0 {
+		return nil
+	}
+	return b.emit(next, logits, greedy)
+}
+
+func (b *batchIteration) emit(next []int32, logits gpudecode.BatchLogits, greedy bool) error {
+	width := 0
+	if !greedy {
+		width = logits.Cols()
+		size := logits.Rows() * width
+		b.host = slices.Grow(b.host[:0], size)[:size]
+		err := logits.DownloadF32(b.host)
+		logits.Free()
+		if err != nil {
+			return err
+		}
+		b.samplerLogits = slices.Grow(b.samplerLogits[:0], width)[:width]
+	}
+	now := time.Now()
+	for i, r := range b.ready {
+		r.pos++
+		if err := r.ctx.Err(); err != nil {
+			r.finish(err)
+			continue
+		}
+		if r.pos < len(r.history) {
+			continue
+		}
+		sampler := r.sampler
+		var token int
+		if greedy {
+			token = int(next[i])
+		} else {
+			token = sampleBatchRow(sampler, b.host[i*width:][:width], b.samplerLogits, r.history)
+		}
+		if token < 0 || token > math.MaxInt32 {
+			r.finish(fmt.Errorf("nlp/gpu: batch sampler returned invalid token %d", token))
+			continue
+		}
+		r.history = append(r.history, token)
+		if r.lastToken.IsZero() {
+			b.metrics.LastTTFT = now.Sub(r.submitted)
+		} else {
+			b.metrics.LastITL = now.Sub(r.lastToken)
+		}
+		r.lastToken = now
+		b.metrics.Generated++
+		r.stream.tokens <- token
+		if r.control.Stop(token, sampler) || len(r.history) == r.end {
+			r.finish(nil)
+		}
+	}
+	return nil
+}
