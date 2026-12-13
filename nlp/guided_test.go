@@ -6,6 +6,7 @@ import (
 	"math/rand"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/jxsl13/goai/nlp"
@@ -163,4 +164,80 @@ func indexOf(v []string, s string) int {
 		}
 	}
 	return -1
+}
+
+type maskFactory interface {
+	Sampler(nlp.TokenSampler, int) nlp.TokenSampler
+}
+
+type guideMaskSampler interface {
+	GuidedMask() []uint32
+	AcceptGuidedToken(int)
+}
+
+func TestGuidedMaskSharedStateKeepsPerSamplerEOS(t *testing.T) {
+	vocab := []string{"x", "a"}
+	grammar, err := nlp.NewGrammarGuide(`root ::= "a"`, vocab)
+	if err != nil {
+		t.Fatal(err)
+	}
+	regex, err := nlp.NewRegexGuide("a", vocab)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, guide := range map[string]maskFactory{"grammar": grammar, "regex": regex} {
+		t.Run(name, func(t *testing.T) {
+			first := guide.Sampler(nlp.NewSampler(1), 0).(guideMaskSampler)
+			second := guide.Sampler(nlp.NewSampler(1), 1).(guideMaskSampler)
+			if got := first.GuidedMask()[0]; got != 2 {
+				t.Fatalf("first mask = %02b, want 10", got)
+			}
+			if got := second.GuidedMask()[0]; got != 0 {
+				t.Fatalf("second mask = %02b, want 00", got)
+			}
+			if got := first.GuidedMask()[0]; got != 2 {
+				t.Fatalf("first mask changed to %02b", got)
+			}
+			first.AcceptGuidedToken(1)
+			if got := first.GuidedMask()[0]; got != 1 {
+				t.Fatalf("completed mask = %02b, want 01", got)
+			}
+		})
+	}
+}
+
+func TestGrammarGuideConcurrentSamplerMasks(t *testing.T) {
+	shared, err := nlp.NewGrammarGuide(`root ::= "aa" | "b"`, []string{"a", "b", "ab", ""})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	fail := make(chan error, 64)
+	for i := range 64 {
+		wg.Go(func() {
+			s := shared.Sampler(nlp.NewSampler(uint64(i)), 3).(guideMaskSampler)
+			if got := s.GuidedMask()[0]; got != 3 {
+				fail <- fmt.Errorf("start mask = %04b, want 0011", got)
+				return
+			}
+			if i%2 == 0 {
+				s.AcceptGuidedToken(0)
+				if got := s.GuidedMask()[0]; got != 1 {
+					fail <- fmt.Errorf("partial mask = %04b, want 0001", got)
+					return
+				}
+				s.AcceptGuidedToken(0)
+			} else {
+				s.AcceptGuidedToken(1)
+			}
+			if got := s.GuidedMask()[0]; got != 8 {
+				fail <- fmt.Errorf("final mask = %04b, want 1000", got)
+			}
+		})
+	}
+	wg.Wait()
+	close(fail)
+	for err := range fail {
+		t.Error(err)
+	}
 }

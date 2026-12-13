@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"regexp/syntax"
+	"slices"
 	"sort"
 	"strconv"
 )
@@ -16,10 +17,9 @@ import (
 // stop (EOS) only when the FSM is in an ACCEPTING state. By construction every produced string is in
 // the regular language — the output is guaranteed to match the regex.
 //
-// The FSM is the standard-library regexp NFA (regexp/syntax): a state is the ε-closed set of NFA
-// program counters. Per the paper's efficiency contribution (§4), the state→token transitions are
-// precomputed lazily and memoized, so per-step masking is an O(1) lookup rather than O(vocab) regex
-// tests. States are interned to small integer ids.
+// The FSM is the standard-library regexp NFA (regexp/syntax): each state is the ε-closed set of
+// program counters. A new vocabulary mask reuses rune transitions across tokens with the same
+// prefix. Later sampler visits reuse that mask.
 //
 // Empty-width assertions (^, $, \b) are treated permissively (as ε) — guided generation over the
 // whole output rarely needs them, and the common structured-output patterns (character classes,
@@ -32,15 +32,16 @@ type RegexGuide struct {
 }
 
 // guideState is one interned FSM state: the ε-closed resting program counters, whether it is
-// accepting, and a lazily-filled memo of per-token transitions.
+// accepting, and its lazily-built vocabulary mask and rune transitions.
 type guideState struct {
-	pcs     []uint32
-	accept  bool
-	tokNext []int // token id → next state id, or -1 if the token is invalid; nil until computed
+	pcs      []uint32
+	accept   bool
+	mask     []uint32
+	runeNext map[rune]int
 }
 
 // NewRegexGuide compiles pattern into a guide over vocab (token id → the token's character string).
-// The pattern must match the ENTIRE generated string.
+// The pattern must match the entire generated string. Keep vocab unchanged for the life of the guide.
 func NewRegexGuide(pattern string, vocab []string) (*RegexGuide, error) {
 	re, err := syntax.Parse(pattern, syntax.Perl)
 	if err != nil {
@@ -77,24 +78,65 @@ func (g *RegexGuide) Allowed(state, token int) bool {
 }
 
 // Advance consumes the token's characters from state and returns the resulting state id, or -1 if the
-// token is invalid (hits a dead state). Results are memoized per (state, token).
+// token is invalid (hits a dead state).
 func (g *RegexGuide) Advance(state, token int) int {
 	if state < 0 || state >= len(g.states) || token < 0 || token >= len(g.vocab) {
 		return -1
 	}
-	s := g.states[state]
-	if s.tokNext == nil {
-		s.tokNext = make([]int, len(g.vocab))
-		for i := range s.tokNext {
-			s.tokNext[i] = -2 // -2 = not yet computed
+	return g.advanceToken(state, g.vocab[token])
+}
+
+func (g *RegexGuide) advanceToken(state int, token string) int {
+	for _, r := range token {
+		s := g.states[state]
+		next, ok := s.runeNext[r]
+		if !ok {
+			next = g.internClosure(g.consume(s.pcs, r))
+			if s.runeNext == nil {
+				s.runeNext = make(map[rune]int)
+			}
+			s.runeNext[r] = next
+		}
+		state = next
+		if state < 0 {
+			break
 		}
 	}
-	if s.tokNext[token] != -2 {
-		return s.tokNext[token]
+	return state
+}
+
+func (g *RegexGuide) allowedMask(state int) []uint32 {
+	if state < 0 || state >= len(g.states) {
+		return nil
 	}
-	next := g.walk(s.pcs, g.vocab[token])
-	s.tokNext[token] = next
-	return next
+	s := g.states[state]
+	if s.mask == nil {
+		s.mask = buildGuideMask(state, g.vocab, g.advanceToken)
+	}
+	return s.mask
+}
+
+func buildGuideMask(state int, vocab []string, advance func(int, string) int) []uint32 {
+	mask := make([]uint32, (len(vocab)+31)/32)
+	for id, token := range vocab {
+		if advance(state, token) >= 0 {
+			mask[id/32] |= 1 << (id % 32)
+		}
+	}
+	return mask
+}
+
+func maskGuideLogits(mask []uint32, logits []float64, vocab, eos int, accept bool) bool {
+	for id := range logits {
+		if id == eos {
+			if !accept {
+				logits[id] = math.Inf(-1)
+			}
+		} else if id >= vocab || len(mask) == 0 || mask[id/32]&(1<<(id%32)) == 0 {
+			logits[id] = math.Inf(-1)
+		}
+	}
+	return accept
 }
 
 // MaskLogits sets the logit of every token disallowed from state to −Inf, in place, and returns
@@ -102,23 +144,7 @@ func (g *RegexGuide) Advance(state, token int) int {
 // force-allowed exactly when the state is accepting (and masked out otherwise). A dead state masks
 // everything. logits must be vocab-sized.
 func (g *RegexGuide) MaskLogits(state int, logits []float64, eosID int) (eosAllowed bool) {
-	acc := g.Accepting(state)
-	for t := range logits {
-		if t == eosID {
-			continue // handled below
-		}
-		if !g.Allowed(state, t) {
-			logits[t] = math.Inf(-1)
-		}
-	}
-	if eosID >= 0 && eosID < len(logits) {
-		if acc {
-			// leave the EOS logit as-is (allowed to end)
-		} else {
-			logits[eosID] = math.Inf(-1)
-		}
-	}
-	return acc
+	return maskGuideLogits(g.allowedMask(state), logits, len(g.vocab), eosID, g.Accepting(state))
 }
 
 // Sampler wraps inner into a TokenSampler that enforces the guide during generation
@@ -141,8 +167,7 @@ func (g *RegexGuide) Sampler(inner TokenSampler, eosID int) TokenSampler {
 // tokenGuide is the mask-and-advance contract shared by RegexGuide (FSM) and
 // GrammarGuide (PDA): both drive the same guidedSampler wrapper.
 type tokenGuide interface {
-	Start() int
-	Allowed(state, token int) bool
+	allowedMask(state int) []uint32
 	Accepting(state int) bool
 	tokenCount() int
 	Advance(state, token int) int
@@ -187,16 +212,15 @@ func (s *guidedSampler) GuidedMask() []uint32 {
 		return mask
 	}
 	n := s.g.tokenCount()
-	mask := make([]uint32, (n+31)/32)
-	for id := range n {
-		allowed := false
-		if id == s.eos {
-			allowed = s.g.Accepting(s.state)
-		} else {
-			allowed = s.g.Allowed(s.state, id)
-		}
-		if allowed {
-			mask[id/32] |= 1 << (id % 32)
+	mask := s.g.allowedMask(s.state)
+	if len(mask) == 0 {
+		mask = make([]uint32, (n+31)/32)
+	}
+	if s.eos >= 0 && s.eos < n {
+		word, bit := s.eos/32, uint32(1<<(s.eos%32))
+		if s.g.Accepting(s.state) != (mask[word]&bit != 0) {
+			mask = slices.Clone(mask)
+			mask[word] ^= bit
 		}
 	}
 	if s.masks == nil {
@@ -238,22 +262,7 @@ func (s *guidedSampler) SampleWithHistory(logits []float64, history []int) int {
 	return tok
 }
 
-// walk feeds s's characters through the FSM from the resting PC set and returns the interned resulting
-// state id, or -1 if any character has no live transition.
-func (g *RegexGuide) walk(pcs []uint32, s string) int {
-	cur := append([]uint32(nil), pcs...)
-	for _, r := range s { // range over runes
-		next := g.consume(cur, r)
-		if len(next) == 0 {
-			return -1 // dead
-		}
-		cur = next
-	}
-	return g.internClosure(cur)
-}
-
-// consume advances a resting PC set by one rune, returning the ε-closed next resting set (raw PCs; the
-// caller interns). Empty result means a dead state.
+// consume returns the raw PCs reached by one rune. The caller follows epsilon transitions when interning.
 func (g *RegexGuide) consume(resting []uint32, r rune) []uint32 {
 	var raw []uint32
 	for _, pc := range resting {
@@ -271,7 +280,7 @@ func (g *RegexGuide) consume(resting []uint32, r rune) []uint32 {
 			}
 		}
 	}
-	return g.closure(raw)
+	return raw
 }
 
 // closure ε-closes a raw PC set into its resting set (InstRune*/InstMatch), following Alt/Nop/Capture/
