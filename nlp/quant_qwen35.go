@@ -198,6 +198,18 @@ func rmsNormInto(dst, x, g []float32, eps float32) {
 	}
 }
 
+// rmsNormUnitInto normalizes without a learned per-feature gain.
+func rmsNormUnitInto(dst, src []float32, epsilon float32) {
+	var sum float32
+	for _, v := range src {
+		sum += v * v
+	}
+	scale := float32(1 / math.Sqrt(float64(sum/float32(len(src))+epsilon)))
+	for i, v := range src {
+		dst[i] = v * scale
+	}
+}
+
 func sigmoid32(x float32) float32 { return float32(1 / (1 + math.Exp(-float64(x)))) }
 func silu32(x float32) float32    { return x * sigmoid32(x) }
 

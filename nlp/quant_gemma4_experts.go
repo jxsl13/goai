@@ -14,7 +14,7 @@ func (m *quantGemma4) decodeExperts(ctx *backend.Context, st *gemma4Decode, r *g
 	scale := float32(1 / math.Sqrt(float64(m.dim)))
 	for start := 0; start < len(residual); start += m.dim {
 		end := start + m.dim
-		gemma4UnitNorm(normed[start:end], residual[start:end], m.epsilon)
+		rmsNormUnitInto(normed[start:end], residual[start:end], m.epsilon)
 		for j, x := range normed[start:end] {
 			normed[start+j] = x * scale * r.routerScale[j]
 		}
