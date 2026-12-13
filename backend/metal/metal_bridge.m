@@ -6211,6 +6211,39 @@ int mtl_qmatmul_resident(const float* X, void* wbuf, size_t weightOffset, float*
     }
 }
 
+// Host-bound groups upload the shared activation once and finish one submission.
+int mtl_qmatmul_resident_group(const float *x, float *out, int m, int k, const mtl_projection *projections, int count) {
+    if (ensure_init() != 0) return -1;
+    if (count < 2 || count > 3) return -2;
+    OP_BEGIN;
+    @autoreleasepool {
+        id<MTLBuffer> xb = pool_in(x, (size_t)m * k * sizeof(float));
+        id<MTLCommandBuffer> cmd = [gQueue commandBuffer];
+        if (!xb || !cmd) return -3;
+        void *rec = (__bridge void *)cmd;
+        id<MTLBuffer> buffers[3] = {nil, nil, nil};
+        for (int i = 0; i < count; ++i) {
+            const mtl_projection *p = &projections[i];
+            buffers[i] = pool_buf((size_t)m * p->rows * sizeof(float));
+            if (!buffers[i]) return -2;
+            int rc = mtl_recorder_qmatmul(rec, (__bridge void *)xb, p->weight, p->offset,
+                (__bridge void *)buffers[i], m, k, p->rows, p->qtype, 0, MTLProjectionScratch);
+            if (rc) return rc;
+        }
+        recorder_end_active_compute_encoder(rec);
+        [cmd commit];
+        [cmd waitUntilCompleted];
+        if (cmd.status != MTLCommandBufferStatusCompleted) return -4;
+
+        for (int i = 0; i < count; ++i) {
+            size_t n = (size_t)m * projections[i].rows;
+            memcpy(out, buffers[i].contents, n * sizeof(float));
+            out += n;
+        }
+        return 0;
+    }
+}
+
 // mtl_recorder_qmatmul (§T413): the record-mode QUANTIZED matmul — O = X·dequant(W)ᵀ encoded into
 // the recorder's open command buffer over a DeviceBuffer X/O and a RESIDENT quantized weight
 // (mtl_qweight_upload). Marries the §T156 resident qweights with the ADR-0019 batched decode so a

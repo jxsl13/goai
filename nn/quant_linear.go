@@ -155,15 +155,18 @@ func TryResidentBF16Group(ctx *backend.Context, x *tensor.Tensor, weights ...*Qu
 	return tryResidentProjectionGroup(ctx, x, backend.CPU, nil, weights, nil)
 }
 
-// TryResidentQuantGroup uses a shared activation for eager CPU projections.
+// TryResidentQuantGroup uses a shared activation for eager resident projections.
 func TryResidentQuantGroup(ctx *backend.Context, x *tensor.Tensor, weights ...*QuantLinear) ([3]*tensor.Tensor, bool, error) {
 	return tryResidentQuantGroupOn(ctx, x, nil, weights, nil)
 }
 
 func tryResidentQuantGroupOn(ctx *backend.Context, x *tensor.Tensor, b backend.Backend, weights []*QuantLinear, work *QuantProjectionWorkspace) ([3]*tensor.Tensor, bool, error) {
 	name := backend.CPU
-	if ctx != nil && ctx.Backend != nil && ctx.Backend.Name() == backend.CPUQ8K {
-		name = backend.CPUQ8K
+	if ctx != nil && ctx.Backend != nil {
+		switch ctx.Backend.Name() {
+		case backend.CPUQ8K, backend.Metal:
+			name = ctx.Backend.Name()
+		}
 	}
 	out, used, err := tryResidentProjectionGroup(ctx, x, name, b, weights, work)
 	if !used && err == nil && work != nil && work.strictBatch {

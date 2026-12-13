@@ -190,18 +190,23 @@ func (m *quantGemma4) decodeLayer(ctx *backend.Context, st *gemma4Decode, l *gem
 	rows := len(rope)
 	m.normRows(normed, state, l.attnNorm)
 	x := tensor.WrapFloat32(tensor.Shape{rows, m.dim}, normed)
-	kt, err := l.k.Forward(ctx, x)
+	weights := [3]*nn.QuantLinear{l.k, l.v}
+	count := 1
+	if l.v != nil {
+		count++
+	}
+	if !cacheOnly {
+		weights[count] = l.q
+		count++
+	}
+	projections, err := gemma4Project(ctx, x, weights[:count])
 	if err != nil {
 		return err
 	}
-	k := gemma4Data(kt)
+	k := gemma4Data(projections[0])
 	v := k
 	if l.v != nil {
-		vt, err := l.v.Forward(ctx, x)
-		if err != nil {
-			return err
-		}
-		v = gemma4Data(vt)
+		v = gemma4Data(projections[1])
 	}
 	kvWidth := cfg.width * cfg.kvHeads
 	// Copy the raw V projection before rotating K, including when both
@@ -219,10 +224,7 @@ func (m *quantGemma4) decodeLayer(ctx *backend.Context, st *gemma4Decode, l *gem
 		return nil
 	}
 
-	qt, err := l.q.Forward(ctx, x)
-	if err != nil {
-		return err
-	}
+	qt := projections[count-1]
 	q := gemma4Data(qt)
 	qWidth := cfg.width * cfg.heads
 	for i := range rows {
@@ -276,16 +278,31 @@ func (m *quantGemma4) normRows(dst, src, gain []float32) {
 	}
 }
 
+func gemma4Project(ctx *backend.Context, x *tensor.Tensor, weights []*nn.QuantLinear) ([3]*tensor.Tensor, error) {
+	var out [3]*tensor.Tensor
+	if ctx.Backend.Name() == backend.Metal && len(weights) > 1 {
+		group, used, err := nn.TryResidentQuantGroup(ctx, x, weights...)
+		if err != nil || used {
+			return group, err
+		}
+	}
+	for i, w := range weights {
+		y, err := w.Forward(ctx, x)
+		if err != nil {
+			return out, err
+		}
+		out[i] = y
+	}
+	return out, nil
+}
+
 // Gemma 4 uses the tanh approximation in both the dense and routed GeGLUs.
 func gemma4GeGLU(ctx *backend.Context, f *QuantGeGLU, x *tensor.Tensor) ([]float32, error) {
-	gate, err := f.Gate.Forward(ctx, x)
+	projections, err := gemma4Project(ctx, x, []*nn.QuantLinear{f.Gate, f.Up})
 	if err != nil {
 		return nil, err
 	}
-	up, err := f.Up.Forward(ctx, x)
-	if err != nil {
-		return nil, err
-	}
+	gate, up := projections[0], projections[1]
 	h := gemma4Data(gate)
 	u := gemma4Data(up)
 	for i, g := range h {
