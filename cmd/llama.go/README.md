@@ -41,6 +41,21 @@ Requests support one output, text prompts, token arrays for text completions, te
 
 Use `--host` and `--port` to change the address, `--api-prefix` to mount the routes under a prefix, and `--api-key` to require bearer authentication.
 
+## Model sources
+
+Use `--model` for a local GGUF. For a split checkpoint, pass its first
+`-00001-of-*.gguf` file and keep the remaining shards in the same directory.
+
+```sh
+llama.go -hf CompendiumLabs/bge-small-en-v1.5-gguf:F16 --embedding
+```
+
+Hugging Face downloads resolve to a commit and verify each GGUF's published
+SHA-256 before caching. Choose a specific repository file with `--hf-file`
+or supply a direct download URL with `--model-url`. Add `--offline` to use
+the files already cached. Set `LLAMA_CACHE` to select the cache directory
+or `HF_TOKEN` to access a gated Hugging Face repository.
+
 ## Embeddings
 
 Start the server with `--embedding --model path.gguf` for a BERT or Qwen3

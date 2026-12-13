@@ -23,8 +23,8 @@ func TestLlamaServerFlags(t *testing.T) {
 	if network, address := cfg.listenAddress(); network != "tcp" || address != "[::1]:9931" {
 		t.Fatalf("listen: %q %q", network, address)
 	}
-	if cfg.path != "cli.gguf" || !slices.Equal(cfg.aliases, []string{"one", "two"}) {
-		t.Fatalf("model %q, aliases %v", cfg.path, cfg.aliases)
+	if cfg.modelSource.Path != "cli.gguf" || !slices.Equal(cfg.aliases, []string{"one", "two"}) {
+		t.Fatalf("model %q, aliases %v", cfg.modelSource.Path, cfg.aliases)
 	}
 	if capacity, err := cfg.generationCapacity("qwen3", 32768); err != nil || capacity != (generationCapacity{slots: 4, context: 2048}) {
 		t.Fatalf("contiguous context: %+v, %v", capacity, err)

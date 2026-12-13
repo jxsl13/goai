@@ -11,22 +11,24 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/jxsl13/goai/internal/checkpoint"
 	"github.com/jxsl13/goai/nlp/gpu"
 )
 
 type settings struct {
-	path, host, apiPrefix, apiKey, chatTemplate string
-	aliases                                     []string
-	port, totalContext, parallel, slotContext   int
-	batchSize, microBatch                       int
-	kvPoolBytes                                 int64
-	embedding                                   bool
-	pooling                                     string
-	normalize                                   int
-	explicitNormalize, explicitBatch            bool
-	unifiedKV                                   bool
-	speculative                                 gpu.SpeculativeMode
-	version                                     bool
+	modelSource                               checkpoint.Source
+	host, apiPrefix, apiKey, chatTemplate     string
+	aliases                                   []string
+	port, totalContext, parallel, slotContext int
+	batchSize, microBatch                     int
+	kvPoolBytes                               int64
+	embedding                                 bool
+	pooling                                   string
+	normalize                                 int
+	explicitNormalize, explicitBatch          bool
+	unifiedKV                                 bool
+	speculative                               gpu.SpeculativeMode
+	version                                   bool
 }
 
 func parseSettings(args []string, output io.Writer, lookupEnv func(string) (string, bool)) (settings, error) {
@@ -37,7 +39,12 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	var speculative string
 	var offload string
 	fs.BoolVar(&cfg.version, "version", false, "show the build revision and Go version")
-	fs.StringVar(&cfg.path, "model", "", "GGUF model to serve")
+	fs.StringVar(&cfg.modelSource.Path, "model", "", "local GGUF file or first shard")
+	fs.StringVar(&cfg.modelSource.URL, "model-url", "", "HTTP(S) URL to a GGUF model")
+	fs.StringVar(&cfg.modelSource.Repo, "hf-repo", "", "Hugging Face GGUF repo as owner/repository[:quant]")
+	fs.StringVar(&cfg.modelSource.File, "hf-file", "", "explicit GGUF file inside the Hugging Face repo")
+	fs.StringVar(&cfg.modelSource.Token, "hf-token", "", "Hugging Face bearer token")
+	fs.BoolVar(&cfg.modelSource.Offline, "offline", false, "load local or cached models without network access")
 	fs.StringVar(&alias, "alias", "", "comma-separated model names for the API")
 	fs.StringVar(&cfg.host, "host", "127.0.0.1", "listen IP, hostname, or Unix .sock path")
 	fs.IntVar(&cfg.port, "port", 9931, "TCP listen port")
@@ -62,6 +69,11 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		aliases   []string
 	}{
 		{"model", "LLAMA_ARG_MODEL", []string{"m"}},
+		{"model-url", "LLAMA_ARG_MODEL_URL", []string{"mu"}},
+		{"hf-repo", "LLAMA_ARG_HF_REPO", []string{"hf", "hfr"}},
+		{"hf-file", "LLAMA_ARG_HF_FILE", []string{"hff"}},
+		{"hf-token", "HF_TOKEN", []string{"hft"}},
+		{"offline", "LLAMA_ARG_OFFLINE", nil},
 		{"alias", "LLAMA_ARG_ALIAS", []string{"a"}},
 		{"host", "LLAMA_ARG_HOST", nil},
 		{"port", "LLAMA_ARG_PORT", nil},
@@ -116,8 +128,12 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	if offload != "auto" && offload != "all" {
 		return cfg, fmt.Errorf("llama.go: --n-gpu-layers %q is unsupported on the full-offload Metal server", offload)
 	}
-	if cfg.path == "" || cfg.host == "" {
-		return cfg, fmt.Errorf("llama.go: --model and a nonempty --host are required")
+	cfg.modelSource.Cache, _ = lookupEnv("LLAMA_CACHE")
+	if err := cfg.modelSource.Validate(); err != nil {
+		return cfg, fmt.Errorf("llama.go: %w", err)
+	}
+	if cfg.host == "" {
+		return cfg, fmt.Errorf("llama.go: --host must be nonempty")
 	}
 	if cfg.port < 0 || cfg.port > 65535 || cfg.totalContext < 0 || cfg.parallel == 0 || cfg.parallel < -1 ||
 		cfg.slotContext < 0 || cfg.kvPoolBytes < 0 || cfg.batchSize < 1 || cfg.microBatch < 0 {
