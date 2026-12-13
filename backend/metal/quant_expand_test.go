@@ -241,23 +241,28 @@ func TestMappedLowBitMetalPrefill(t *testing.T) {
 	const m, n, k = 33, 136, 768
 	const name = "output.weight"
 	for _, tc := range []struct {
-		qt    gguf.QuantType
-		label string
+		qt        gguf.QuantType
+		label     string
+		synthetic func(n, k, seed int) []byte
 	}{
-		{gguf.Q2_K, "dequant.q2_k.f16"},
-		{gguf.Q3_K, "dequant.q3_k.f16"},
-		{gguf.Q4_1, "dequant.q4_1.f16"},
-		{gguf.IQ4_NL, "dequant.iq4_nl.f16"},
-		{gguf.IQ4_XS, "dequant.iq4_xs.f16"},
+		{gguf.Q2_K, "dequant.q2_k.f16", nil},
+		{gguf.Q3_K, "dequant.q3_k.f16", nil},
+		{gguf.Q4_1, "dequant.q4_1.f16", nil},
+		{gguf.IQ4_NL, "dequant.iq4_nl.f16", syntheticIQ4NL},
+		{gguf.IQ4_XS, "dequant.iq4_xs.f16", syntheticIQ4XS},
+		{gguf.IQ1_S, "dequant.iq.grid.f16", syntheticIQ1S},
+		{gguf.IQ1_M, "dequant.iq.grid.f16", syntheticIQ1M},
+		{gguf.IQ2_XXS, "dequant.iq.grid.f16", syntheticIQ2XXS},
+		{gguf.IQ2_XS, "dequant.iq.grid.f16", syntheticIQ2XS},
+		{gguf.IQ2_S, "dequant.iq.grid.f16", syntheticIQ2S},
+		{gguf.IQ3_XXS, "dequant.iq.grid.f16", syntheticIQ3XXS},
+		{gguf.IQ3_S, "dequant.iq.grid.f16", syntheticIQ3S},
 	} {
-		t.Run(tc.label, func(t *testing.T) {
+		t.Run(fmt.Sprintf("%s/%d", tc.label, tc.qt), func(t *testing.T) {
 			var raw []byte
-			switch tc.qt {
-			case gguf.IQ4_NL:
-				raw = syntheticIQ4NL(n, k, 91)
-			case gguf.IQ4_XS:
-				raw = syntheticIQ4XS(n, k, 91)
-			default:
+			if tc.synthetic != nil {
+				raw = tc.synthetic(n, k, 91)
+			} else {
 				weights := tensor.FromFloat64(tensor.Shape{n, k}, qmRand(n*k, 17))
 				var err error
 				raw, err = gguf.Quantize(weights, tc.qt)

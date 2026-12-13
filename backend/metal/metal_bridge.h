@@ -25,7 +25,7 @@ int mtl_recorder_moe_add(void *rec, void *xh, void *logitsH, void *dstH,
                         int raw, float scale, int barrierBefore);
 void mtl_set_m2_prefill_source(const char *source, size_t length);
 void mtl_set_low_k_decode_source(const char* source, size_t length);
-void mtl_set_iq_grid_decode_source(const char *source, size_t length);
+void mtl_set_iq_grid_source(const char *source, size_t length);
 void mtl_set_dense_projection_source(const char *source, size_t length);
 void mtl_set_quant_expand_source(const char *source, size_t length);
 void mtl_set_compact_kv_source(const char *source, size_t length);
