@@ -32,8 +32,8 @@ import (
 )
 
 type settings struct {
-	path, id, addr, speculative string
-	ctx, sequences              int
+	path, id, addr, speculative, chatTemplate string
+	ctx, sequences                            int
 }
 
 func main() {
@@ -44,6 +44,7 @@ func main() {
 	flag.IntVar(&cfg.ctx, "ctx", 0, "context tokens (default: up to 8192 within the model and Metal cache limits)")
 	flag.IntVar(&cfg.sequences, "max-seqs", 0, "maximum concurrent sequences (default: 4 on batched architectures, 1 otherwise)")
 	flag.StringVar(&cfg.speculative, "speculative", "auto", "speculative decoding mode: auto, off, prompt-lookup, mtp")
+	flag.StringVar(&cfg.chatTemplate, "chat-template", "", "chat template family or recognized .jinja file (default: checkpoint template)")
 	flag.Parse()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -62,7 +63,7 @@ func run(ctx context.Context, cfg settings) error {
 		return err
 	}
 	defer raw.Close()
-	model, n, err := modelConfig(raw)
+	model, n, err := modelConfig(raw, cfg.chatTemplate)
 	if err != nil {
 		return err
 	}
@@ -108,7 +109,7 @@ func run(ctx context.Context, cfg settings) error {
 	}
 }
 
-func modelConfig(raw *gguf.RawFileHandle) (serve.Config, int, error) {
+func modelConfig(raw *gguf.RawFileHandle, templateOverride string) (serve.Config, int, error) {
 	var cfg serve.Config
 	meta := raw.Metadata
 	var err error
@@ -123,11 +124,12 @@ func modelConfig(raw *gguf.RawFileHandle) (serve.Config, int, error) {
 	if err != nil {
 		return cfg, 0, err
 	}
-	if _, ok := meta["tokenizer.chat_template"]; ok {
-		cfg.Template, err = nlp.ChatTemplateFromGGUF(meta)
-		if err != nil {
-			return cfg, 0, err
-		}
+	cfg.Template, err = loadChatTemplate(meta, templateOverride)
+	if err != nil {
+		return cfg, 0, err
+	}
+	if cfg.Template == nil {
+		cfg.ChatUnavailable = "the checkpoint has no recognized chat template. Set --chat-template FAMILY or use /v1/completions"
 	}
 	tokens, _ := meta["tokenizer.ggml.tokens"].([]any)
 	cfg.Vocabulary = len(tokens)
@@ -152,6 +154,25 @@ func modelConfig(raw *gguf.RawFileHandle) (serve.Config, int, error) {
 	arch, _ := meta["general.architecture"].(string)
 	context, _ := metadataInt(meta[arch+".context_length"])
 	return cfg, context, nil
+}
+
+func loadChatTemplate(meta map[string]any, override string) (*nlp.ChatTemplate, error) {
+	if override == "" {
+		template, _ := nlp.ChatTemplateFromGGUF(meta)
+		return template, nil
+	}
+	if filepath.Ext(override) != ".jinja" {
+		return nlp.NewChatTemplate(override)
+	}
+	source, err := os.ReadFile(override)
+	if err != nil {
+		return nil, fmt.Errorf("goai-serve: read chat template: %w", err)
+	}
+	template, err := nlp.DetectChatTemplate(string(source))
+	if err != nil {
+		return nil, fmt.Errorf("goai-serve: no native renderer for chat template file %q", override)
+	}
+	return template, nil
 }
 
 func metadataInt(v any) (int, bool) {

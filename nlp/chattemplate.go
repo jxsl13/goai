@@ -1,6 +1,7 @@
 package nlp
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -97,9 +98,6 @@ func WithChatTools(tools ...json.RawMessage) ChatRenderOption {
 // NewChatTemplate returns the native renderer for a known family name: "chatml",
 // "qwen3", "qwen35", "qwen38", "llama3", "gemma", "gemma4", "mistral", "phi3",
 // "granite", "olmo2", "deepseek" or "zephyr".
-// olmo2/deepseek/zephyr are explicit-only (no [DetectChatTemplate] entry): their
-// distinguishing tokens are shared with other families or live in jinja variables,
-// so auto-detection could silently mis-prompt — name the family instead.
 func NewChatTemplate(family string) (*ChatTemplate, error) {
 	switch family {
 	case "chatml", "qwen3", "qwen35", "qwen38", "llama3", "gemma", "gemma4", "mistral", "phi3", "granite", "olmo2", "deepseek", "zephyr":
@@ -159,6 +157,16 @@ func DetectChatTemplate(jinja string) (*ChatTemplate, error) {
 		return &ChatTemplate{family: "mistral"}, nil
 	case strings.Contains(jinja, "<|start_of_role|>"):
 		return &ChatTemplate{family: "granite"}, nil
+	}
+	// Match these sources exactly. Their role markers and token variables also
+	// occur in other templates whose whitespace and separators differ.
+	switch fmt.Sprintf("%x", sha256.Sum256([]byte(strings.TrimSuffix(jinja, "\n")))) {
+	case "66291cf0045c2425a3a667cf3cbb7af2b11f09e025c02f97245323ab79119362":
+		return &ChatTemplate{family: "zephyr"}, nil // Zephyr and TinyLlama
+	case "8aeba567270fa9a8d5372caf4b04affea947c4421d96adc01e3ff94021b0ae8e":
+		return &ChatTemplate{family: "deepseek"}, nil // DeepSeek LLM and DeepSeek-V2-Lite
+	case "fe689ffbd6a4e2d0532d7480696b065b10e0e1eff3f9b9fc4bea415761e4bf4a":
+		return &ChatTemplate{family: "olmo2"}, nil
 	}
 	return nil, fmt.Errorf("nlp: DetectChatTemplate: unrecognized chat template; raw jinja: %s", jinja)
 }
@@ -286,6 +294,7 @@ func (t *ChatTemplate) Render(messages []ChatMessage, opts ...ChatRenderOption) 
 		// per message (system role kept, no folding, no BOS in the template render), and the
 		// generation prompt is the assistant role opener. Verified byte-exact against
 		// ibm-granite/granite-3.0-2b-instruct's tokenizer.apply_chat_template.
+		cfg.generationPrompt = cfg.generationPrompt && len(messages) != 0
 		return renderTurnStyle(messages, cfg, "", "<|start_of_role|>", "<|end_of_role|>", "<|end_of_text|>\n", nil, false), nil
 	case "olmo2":
 		return renderOLMo2(messages, cfg), nil
@@ -297,6 +306,7 @@ func (t *ChatTemplate) Render(messages []ChatMessage, opts ...ChatRenderOption) 
 		// phi3's shape with the </s> eos close and none of phi3's no-gen EOS quirk.
 		// Verified byte-exact against HuggingFaceH4/zephyr-7b-beta's
 		// tokenizer.apply_chat_template.
+		cfg.generationPrompt = cfg.generationPrompt && len(messages) != 0
 		return renderTurnStyle(messages, cfg, "", "<|", "|>\n", "</s>\n", nil, false), nil
 	}
 	return "", fmt.Errorf("nlp: ChatTemplate.Render: unknown family %q", t.family)
@@ -406,7 +416,7 @@ func renderOLMo2(messages []ChatMessage, cfg chatRenderCfg) string {
 			}
 		}
 	}
-	if cfg.generationPrompt {
+	if cfg.generationPrompt && len(messages) != 0 {
 		sb.WriteString("<|assistant|>\n")
 	}
 	return sb.String()
