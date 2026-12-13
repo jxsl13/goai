@@ -8336,23 +8336,28 @@ void mtl_set_low_k_decode_source(const char *source, size_t length) {
 static bool encode_packed_low_k_decode(void *rec, void *x, void *weights, size_t offset,
                                        void *out, int k, int n, bool q3) {
     if (!lowKDecodeSource || k <= 0 || k % 256 || n < 128) return false;
-    static dispatch_once_t libInit, init[2];
+    const NSUInteger groups = 2;
+    const NSUInteger rowsPerGroup = q3 ? 16 : 32;
+    const bool fullGroups = !q3 && (NSUInteger)n % rowsPerGroup == 0;
+    const unsigned slot = q3 ? 2 : fullGroups ? 1 : 0;
+    static dispatch_once_t libInit, init[3];
     static id<MTLLibrary> lib;
-    static id<MTLComputePipelineState> pipelines[2];
+    static id<MTLComputePipelineState> pipelines[3];
     dispatch_once(&libInit, ^{
         lib = [gDevice newLibraryWithSource:lowKDecodeSource options:nil error:NULL];
     });
-    dispatch_once(&init[q3], ^{
+    dispatch_once(&init[slot], ^{
         MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
         [values setConstantValue:&q3 type:MTLDataTypeBool atIndex:0];
+        [values setConstantValue:&fullGroups type:MTLDataTypeBool atIndex:1];
         id<MTLFunction> fn = [lib newFunctionWithName:@"low_k_decode" constantValues:values error:NULL];
-        if (fn) pipelines[q3] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+        if (fn) pipelines[slot] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
-    const NSUInteger groups = 2, rowsPerGroup = 32;
-    id<MTLComputePipelineState> pipe = pipelines[q3];
+    id<MTLComputePipelineState> pipe = pipelines[slot];
     if (pipe.threadExecutionWidth != 32 || pipe.maxTotalThreadsPerThreadgroup < groups * 32) return false;
     uint32_t shape[] = {k, n};
-    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, q3 ? @"qmatmul.q3_k.packed" : @"qmatmul.q2_k.packed");
+    NSString *label = q3 ? @"qmatmul.q3_k.packed" : fullGroups ? @"qmatmul.q2_k.packed.aligned" : @"qmatmul.q2_k.packed";
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, label);
     [enc setComputePipelineState:pipe];
     [enc setBuffer:(__bridge id<MTLBuffer>)x offset:0 atIndex:0];
     [enc setBuffer:(__bridge id<MTLBuffer>)weights offset:offset atIndex:1];
