@@ -3,7 +3,9 @@
 package gpu
 
 import (
+	"fmt"
 	"math"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,6 +17,8 @@ import (
 	"github.com/jxsl13/goai/backend/metal"
 	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/nlp"
+	"github.com/jxsl13/goai/nn"
+	"github.com/jxsl13/goai/tensor"
 )
 
 func mappedLlamaFixture(t *testing.T) *gguf.RawFileHandle {
@@ -32,6 +36,11 @@ func mappedLlamaFixtureWith(t *testing.T, cfg nlp.LlamaConfig, format func(name 
 		t.Fatal(err)
 	}
 	meta, tensors := nlp.LlamaToGGUF(base)
+	return mappedQuantFixture(t, meta, tensors, format)
+}
+
+func mappedQuantFixture(t *testing.T, meta map[string]any, tensors map[string]*tensor.Tensor, format func(name string) gguf.QuantType) *gguf.RawFileHandle {
+	t.Helper()
 	formats := make(map[string]gguf.QuantType)
 	for name, value := range tensors {
 		if value.Ndim() == 2 {
@@ -95,7 +104,7 @@ func TestMappedQuantLlamaMetal(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer model.Close()
-	mappedModel, err := nlp.QuantLlamaFromMappedGGUF(raw)
+	mappedModel, err := nlp.QuantDenseFromMappedGGUF(raw)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -368,5 +377,152 @@ func TestMappedDecodeQKVAppendParity(t *testing.T) {
 	if combined != len(d.blocks) || len(split.Events)-len(fused.Events) != 4*len(d.blocks) ||
 		fused.OmittedUnsupported != 0 || fused.OmittedOverflow != 0 {
 		t.Fatalf("unexpected dispatch counts: split=%d fused=%d combined=%d", len(split.Events), len(fused.Events), combined)
+	}
+}
+
+func TestMappedDenseMetalGGUF(t *testing.T) {
+	if !metal.Available() {
+		t.Skip("Metal unavailable")
+	}
+	for arch, exporter := range map[string]func(*nlp.Llama) (map[string]any, map[string]*tensor.Tensor){
+		"granite": nlp.GraniteToGGUF,
+		"phi3":    nlp.Phi3ToGGUF,
+		"qwen2":   nlp.Qwen2ToGGUF,
+		"qwen3":   nlp.Qwen3ToGGUF,
+	} {
+		t.Run(arch, func(t *testing.T) {
+			const headDim = 128
+			cfg := nlp.LlamaConfig{Vocab: 128, Ctx: 64, Dim: 256, Heads: 2, KVHeads: 1,
+				Layers: 2, Hidden: 512, Eps: 1e-5, RopeBase: 10000}
+			if arch == "granite" {
+				cfg.EmbeddingMult, cfg.AttentionMult, cfg.ResidualMult, cfg.LogitsScale = 1.5, 0.3, 0.65, 2.5
+			}
+			m, err := nlp.NewLlama(cfg, 7)
+			if err != nil {
+				t.Fatal(err)
+			}
+			random := rand.New(rand.NewPCG(19, 53))
+			matrix := func(rows, cols int) *tensor.Tensor {
+				w := tensor.New(tensor.F64, tensor.Shape{rows, cols})
+				for i := range w.Storage().F64() {
+					w.Storage().F64()[i] = (random.Float64() - 0.5) * 0.07
+				}
+				return w
+			}
+			if arch == "qwen3" {
+				// Qwen3-8B head count and width, with smaller embedding and FFN tables.
+				m.Config.Heads, m.Config.KVHeads = 32, 8
+				q, kv := m.Config.Heads*headDim, m.Config.KVHeads*headDim
+				for _, layer := range m.Blocks {
+					layer.Wq, layer.Wk, layer.Wv = matrix(cfg.Dim, q), matrix(cfg.Dim, kv), matrix(cfg.Dim, kv)
+					layer.Wo = matrix(q, cfg.Dim)
+					layer.QNorm = nn.NewRMSNorm(tensor.F64, headDim)
+					layer.KNorm = nn.NewRMSNorm(tensor.F64, headDim)
+					for i := range headDim {
+						layer.QNorm.Gamma.Storage().F64()[i] = 0.5 + float64(i%13)/13
+						layer.KNorm.Gamma.Storage().F64()[i] = 0.7 + float64(i%7)/7
+					}
+				}
+			}
+			if arch == "qwen2" {
+				bias := func(n int) *tensor.Tensor {
+					b := tensor.New(tensor.F64, tensor.Shape{n})
+					for i := range n {
+						b.Storage().F64()[i] = (random.Float64() - 0.5) * 0.2
+					}
+					return b
+				}
+				for _, layer := range m.Blocks {
+					layer.Bq, layer.Bk, layer.Bv = bias(cfg.Dim), bias(headDim), bias(headDim)
+				}
+			}
+			meta, tensors := exporter(m)
+			raw := mappedQuantFixture(t, meta, tensors, func(name string) gguf.QuantType {
+				if strings.HasSuffix(name, "attn_v.weight") {
+					return gguf.Q6_K
+				}
+				return gguf.Q4_K
+			})
+			cpu, err := denseGPUDecoders[arch](raw.Metadata, raw.Tensors)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer cpu.Close()
+			serial, err := NewMetalFromGGUF(raw, cfg.Ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer serial.Release()
+			if serial.dk != headDim || serial.mappedEmbed == nil {
+				t.Fatalf("Metal head dimension %d or missing compact embedding", serial.dk)
+			}
+			const rows = 33
+			prompt := make([]int, rows)
+			for i := range prompt {
+				prompt[i] = (i*13 + 19) % cfg.Vocab
+			}
+			cpuLogits := func(tokens []int) []float32 {
+				t.Helper()
+				out, err := cpu.Forward(backend.NewContext(), tokens)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return out.Storage().F32()[(len(tokens)-1)*cfg.Vocab:]
+			}
+			check := func(stage string, got, want []float32) {
+				t.Helper()
+				for i, v := range want {
+					diff := math.Abs(float64(got[i]) - float64(v))
+					if math.IsNaN(diff) || diff > 0.008*math.Max(1, math.Abs(float64(v))) {
+						t.Fatalf("%s logit %d: Metal %g, CPU %g", stage, i, got[i], v)
+					}
+				}
+			}
+			prefilled, err := serial.StepNLast(prompt, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			check("serial prefill", prefilled, cpuLogits(prompt))
+			next, err := serial.Step(54, rows)
+			if err != nil {
+				t.Fatal(err)
+			}
+			check("serial decode", next, cpuLogits(append(slices.Clone(prompt), 54)))
+
+			for _, pagedBytes := range []int64{0, 32 << 20} {
+				t.Run(fmt.Sprintf("pagedBytes=%d", pagedBytes), func(t *testing.T) {
+					batch, err := NewBatchedMetalFromGGUF(raw, 4, cfg.Ctx, WithMetalKVPoolBytes(pagedBytes))
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer batch.Close()
+					sequences := make([]gpudecode.BatchSequence, 4)
+					prompts := make([][]int32, len(sequences))
+					tokens := []int32{63, 54, 91, 47}
+					for row := range sequences {
+						sequences[row] = batch.NewSequence()
+						for _, token := range prompt[row:] {
+							prompts[row] = append(prompts[row], int32(token))
+						}
+					}
+					if _, err := batch.(gpudecode.BatchedLlamaPrefiller).Prefill(sequences, prompts); err != nil {
+						t.Fatal(err)
+					}
+					logits, err := batch.Logits(sequences, tokens)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer logits.Free()
+					got := make([]float32, len(sequences)*cfg.Vocab)
+					if err := logits.DownloadF32(got); err != nil {
+						t.Fatal(err)
+					}
+					for row, token := range tokens {
+						want := cpuLogits(append(slices.Clone(prompt[row:]), int(token)))
+						check(fmt.Sprintf("batched row %d", row), got[row*cfg.Vocab:][:cfg.Vocab], want)
+					}
+				})
+			}
+		})
 	}
 }

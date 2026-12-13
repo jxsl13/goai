@@ -20,10 +20,9 @@ func (e metalEngine) Submit(ctx context.Context, req gpu.BatchRequest) (serve.St
 
 func openEngine(raw *gguf.RawFileHandle, ctx, sequences, checkpointContext int, kvPoolBytes int64, speculative gpu.SpeculativeMode) (metalEngine, error) {
 	arch, _ := raw.Metadata["general.architecture"].(string)
-	batched := arch == "llama" || arch == "qwen35" || arch == "qwen35moe"
 	if sequences == 0 {
 		sequences = 1
-		if batched {
+		if gpu.MetalSupportsBatching(arch) {
 			sequences = 4
 		}
 	}

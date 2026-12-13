@@ -41,16 +41,6 @@ func QuantLlamaFromGGUF(meta map[string]any, tensors map[string]gguf.QuantTensor
 	return quantLlamaFromGGUF(meta, tensors, false)
 }
 
-// QuantLlamaFromMappedGGUF builds a quantized Llama with a row-decoded token
-// embedding. The model borrows its weights from raw. Keep raw open until all
-// users of the model have finished.
-func QuantLlamaFromMappedGGUF(raw *gguf.RawFileHandle) (*QuantLlama, error) {
-	if raw == nil || raw.RawFile == nil {
-		return nil, fmt.Errorf("nlp: missing raw GGUF for quantized Llama")
-	}
-	return quantLlamaFromGGUF(raw.Metadata, raw.Tensors, true)
-}
-
 func quantLlamaFromGGUF(meta map[string]any, tensors map[string]gguf.QuantTensor, compactEmbedding bool) (*QuantLlama, error) {
 	cfg, err := llamaCfgFromGGUFMeta("llama", meta)
 	if err != nil {

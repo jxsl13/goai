@@ -45,7 +45,7 @@ func (b *batchedMetalDecoder) spreadsPrefill() bool {
 	return b.model != nil && b.model.qwen35 != nil && b.mtp == nil
 }
 
-// NewBatchedQuantMetalFromGGUF serves Llama and Qwen3.5 sequences from a
+// NewBatchedQuantMetalFromGGUF serves dense Llama-style and Qwen3.5 sequences from a
 // single set of mapped Metal weights. Keep raw open until Close. Reserve one
 // slot per sequence in [1,512]. A zero context limit uses the model's default.
 // NewSequence returns nil when every slot is live. A failed Qwen3.5 GPU call
@@ -80,7 +80,7 @@ func NewBatchedQuantMetalFromGGUF(raw *gguf.RawFileHandle, maxSequences, context
 	if err != nil {
 		return nil, err
 	}
-	if d.kvStorage != kvF16 || (d.qwen35 == nil && !concurrentMetalDecodeEligible(d)) || d.v > math.MaxInt32/maxSequences {
+	if d.kvStorage != kvF16 || (d.qwen35 == nil && !denseMetalBatchEligible(d)) || d.v > math.MaxInt32/maxSequences {
 		d.Release()
 		return nil, fmt.Errorf("nlp/gpu: incompatible geometry for batched Metal")
 	}
@@ -507,6 +507,9 @@ func (b *batchedMetalDecoder) recordLayer(r recorder, attention metalBatchAttent
 		q, k, v = d.qkv.b, d.qkv.b, d.qkv.b
 		qStride = d.qDim + 2*d.kvDim
 		kvStride, kOff, vOff = qStride, d.qDim, d.qDim+d.kvDim
+		if err := d.recordQKNorm(r, layer, rows, qStride); err != nil {
+			return err
+		}
 	} else if err := d.recordSeparateQKV(r, layer, rows); err != nil {
 		return err
 	}

@@ -21,6 +21,34 @@ func QuantModelFromGGUF(raw *gguf.RawFileHandle) (QuantModel, error) {
 	return loader(raw)
 }
 
+// QuantDenseFromMappedGGUF loads a Llama-style decoder with a row-decoded
+// token embedding. Keep raw open until all users of the model have finished.
+func QuantDenseFromMappedGGUF(raw *gguf.RawFileHandle) (*QuantLlama, error) {
+	load, err := ggufdispatch.Select(raw, "nlp dense", quantDenseMappedGGUFDecoders)
+	if err != nil {
+		return nil, err
+	}
+	return load(raw.Metadata, raw.Tensors)
+}
+
+var quantDenseMappedGGUFDecoders = map[string]func(map[string]any, map[string]gguf.QuantTensor) (*QuantLlama, error){
+	"granite": func(meta map[string]any, tensors map[string]gguf.QuantTensor) (*QuantLlama, error) {
+		return quantGraniteFromGGUF(meta, tensors, true)
+	},
+	"llama": func(meta map[string]any, tensors map[string]gguf.QuantTensor) (*QuantLlama, error) {
+		return quantLlamaFromGGUF(meta, tensors, true)
+	},
+	"phi3": func(meta map[string]any, tensors map[string]gguf.QuantTensor) (*QuantLlama, error) {
+		return quantPhi3FromGGUF(meta, tensors, true)
+	},
+	"qwen2": func(meta map[string]any, tensors map[string]gguf.QuantTensor) (*QuantLlama, error) {
+		return quantLlamaArchFromGGUF("qwen2", meta, tensors, true)
+	},
+	"qwen3": func(meta map[string]any, tensors map[string]gguf.QuantTensor) (*QuantLlama, error) {
+		return quantLlamaArchFromGGUF("qwen3", meta, tensors, true)
+	},
+}
+
 type quantGGUFDecoder func(*gguf.RawFileHandle) (QuantModel, error)
 
 func quantGGUFLoader[M QuantModel](load func(map[string]any, map[string]gguf.QuantTensor) (M, error)) quantGGUFDecoder {
@@ -49,7 +77,7 @@ var quantGGUFDecoders = map[string]quantGGUFDecoder{
 	"gptneox":    quantGGUFLoader(QuantGPTNeoXFromGGUF),
 	"granite":    quantGGUFLoader(QuantGraniteFromGGUF),
 	"jamba":      quantGGUFLoader(QuantJambaFromGGUF),
-	"llama":      quantMappedGGUFLoader(QuantLlamaFromMappedGGUF),
+	"llama":      quantMappedGGUFLoader(QuantDenseFromMappedGGUF),
 	"mamba":      quantGGUFLoader(QuantMambaFromGGUF),
 	"mamba2":     quantGGUFLoader(QuantMamba2FromGGUF),
 	"mixtral":    quantMappedGGUFLoader(QuantMixtralFromMappedGGUF),

@@ -27,7 +27,7 @@ curl -N http://127.0.0.1:8080/v1/chat/completions \
 
 The handler serves `/v1/models`, `/v1/chat/completions`, and `/v1/completions`, plus `/health` and Prometheus text at `/metrics`. An OpenAI client can use the base URL `http://127.0.0.1:8080/v1` and any nonempty placeholder API key.
 
-Llama and Qwen3.5 reuse matching prefixes in idle decoder slots. Responses report reused tokens in `usage.prompt_tokens_details.cached_tokens`.
+Llama, dense Qwen2 and Qwen3, Granite, Phi-3, and Qwen3.5 reuse matching prefixes in idle decoder slots. Responses report reused tokens in `usage.prompt_tokens_details.cached_tokens`.
 
 The default `--speculative auto` uses adaptive prompt lookup for greedy requests. Metal can verify drafts from several active slots in one batch, within the row and checkpoint budgets. Adaptive drafting pauses at sixteen active requests. Set `--speculative prompt-lookup` to skip adaptive gating or `--speculative off` to disable speculation. A request can opt out with `"speculative": false`. Responses with drafts include accepted and rejected prediction token counts in `usage.completion_tokens_details`.
 
