@@ -20,17 +20,30 @@ import (
 //perfscan:ignore PS6004 Quantize is one-time model-write path; resource-only
 func Quantize(t *tensor.Tensor, qt QuantType) ([]byte, error) {
 	n := t.Numel()
-	if qt == BF16 {
-		size, err := byteSize(tBF16, n)
+	switch qt {
+	case F32:
+		size, err := byteSize(tF32, n)
 		if err != nil {
 			return nil, err
 		}
-		if t.Dtype() != tensor.BF16 {
-			t = t.Cast(tensor.BF16)
-		}
-		bits := t.Contiguous().Storage().U16()[:n]
+		t = t.Cast(tensor.F32).Contiguous()
 		out := make([]byte, size)
-		for i, word := range bits {
+		for i, value := range t.Storage().F32()[t.Offset():][:n] {
+			binary.LittleEndian.PutUint32(out[4*i:], math.Float32bits(value))
+		}
+		return out, nil
+	case F16, BF16:
+		size, err := byteSize(uint32(qt), n)
+		if err != nil {
+			return nil, err
+		}
+		dtype := tensor.F16
+		if qt == BF16 {
+			dtype = tensor.BF16
+		}
+		t = t.Cast(dtype).Contiguous()
+		out := make([]byte, size)
+		for i, word := range t.Storage().U16()[t.Offset():][:n] {
 			binary.LittleEndian.PutUint16(out[2*i:], word)
 		}
 		return out, nil
@@ -120,6 +133,12 @@ func Dequantize(data []byte, qt QuantType, n int) (*tensor.Tensor, error) {
 		return nil, fmt.Errorf("gguf: Dequantize %d bytes != %d for %d values", len(data), need, n)
 	}
 	switch qt {
+	case F32:
+		t := tensor.New(tensor.F32, tensor.Shape{n})
+		decodeF32Into(t.Storage().F32(), data)
+		return t, nil
+	case F16:
+		return dequantF16(tensor.Shape{n}, data), nil
 	case BF16:
 		return dequantBF16(tensor.Shape{n}, data), nil
 	case TQ2_0:

@@ -7435,9 +7435,16 @@ static int q4k_dq_gemm_f16_eligible(int M, int K, int N, int qt, size_t cacheLim
     return ensure_q4k_f16() == 0;
 }
 
+static bool dense_prefill_eligible(int rows, int k, int n, int type) {
+    return rows >= 32 && k > 0 && n > 0 && k % 8 == 0 && n % 8 == 0 && rows <= INT_MAX / MAX(k, n) &&
+        (type == 0 || (type == 1 && [gDevice supportsFamily:MTLGPUFamilyApple7]));
+}
+
 // Keep both batch sizes in the same half-precision projection family. Cache
 // budgets and routing controls can change after the resident weights are built.
 int mtl_can_reduce_prefill_rows(int rows, int tile, int k, int n, int qt) {
+    if (qt == 0 || qt == 1)
+        return dense_prefill_eligible(rows, k, n, qt) && dense_prefill_eligible(tile, k, n, qt);
     if (!m2PrefillSource || n % 8 != 0) return 0;
     if (q4k_dq_gemm_f16_eligible(rows, k, n, qt, wcache_limit()) && q4k_dq_gemm_f16_eligible(tile, k, n, qt, wcache_limit())) return 1;
     // At 128 rows, legacy formats use the same expanded-weight GEMM
@@ -7901,42 +7908,44 @@ int mtl_recorder_mapped_gated_ffn(void *rec, void *xh, void *gh, size_t gateOffs
     return 0;
 }
 
-static NSString *bf16ProjectionSource;
+static NSString *denseProjectionSource;
 
-void mtl_set_bf16_projection_source(const char *source, size_t length) {
-    bf16ProjectionSource = [[NSString alloc] initWithBytes:source length:length encoding:NSUTF8StringEncoding];
+void mtl_set_dense_projection_source(const char *source, size_t length) {
+    denseProjectionSource = [[NSString alloc] initWithBytes:source length:length encoding:NSUTF8StringEncoding];
 }
 
-static id<MTLComputePipelineState> bf16_projection_pipeline(bool narrow) {
-    static dispatch_once_t libraryOnce, pipelineOnce[2];
+static id<MTLComputePipelineState> dense_projection_pipeline(uint16_t type, bool narrow) {
+    static dispatch_once_t libraryOnce, pipelineOnce[3][2];
     static id<MTLLibrary> library;
-    static id<MTLComputePipelineState> pipelines[2];
+    static id<MTLComputePipelineState> pipelines[3][2];
     dispatch_once(&libraryOnce, ^{
-        library = [gDevice newLibraryWithSource:bf16ProjectionSource options:nil error:NULL];
+        library = [gDevice newLibraryWithSource:denseProjectionSource options:nil error:NULL];
     });
-    dispatch_once(&pipelineOnce[narrow], ^{
+    unsigned format = type == 30 ? 2 : type;
+    dispatch_once(&pipelineOnce[format][narrow], ^{
         uint16_t parts = narrow ? 4 : 1;
         MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
         [values setConstantValue:&parts type:MTLDataTypeUShort atIndex:0];
-        id<MTLFunction> fn = [library newFunctionWithName:@"bf16_projection" constantValues:values error:NULL];
+        [values setConstantValue:&type type:MTLDataTypeUShort atIndex:1];
+        id<MTLFunction> fn = [library newFunctionWithName:@"dense_projection" constantValues:values error:NULL];
         id<MTLComputePipelineState> pipeline = fn ? [gDevice newComputePipelineStateWithFunction:fn error:NULL] : nil;
         if (pipeline.threadExecutionWidth == 32 && pipeline.maxTotalThreadsPerThreadgroup >= (narrow ? 128 : 64))
-            pipelines[narrow] = pipeline;
+            pipelines[format][narrow] = pipeline;
     });
-    return pipelines[narrow];
+    return pipelines[format][narrow];
 }
 
-static int recorder_bf16_projection(void *rec, void *x, void *weights, size_t offset,
-                                   void *out, int rows, int inputs, int outputs) {
+static int recorder_dense_projection(void *rec, void *x, void *weights, size_t offset,
+                                   void *out, int rows, int inputs, int outputs, uint16_t type) {
     bool narrow = rows <= 4 && inputs >= 1024 && outputs <= 128;
-    id<MTLComputePipelineState> projection = bf16_projection_pipeline(narrow);
+    id<MTLComputePipelineState> projection = dense_projection_pipeline(type, narrow);
     if (!projection && narrow) {
         narrow = false;
-        projection = bf16_projection_pipeline(false);
+        projection = dense_projection_pipeline(type, false);
     }
     if (!projection) return -6;
     NSUInteger threads = narrow ? 128 : 64;
-    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"qmatmul.bf16");
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, type == 0 ? @"qmatmul.f32" : type == 1 ? @"qmatmul.f16" : @"qmatmul.bf16");
     if (!enc) return -3;
     uint32_t shape[] = {rows, inputs, outputs};
     [enc setComputePipelineState:projection];
@@ -7951,10 +7960,36 @@ static int recorder_bf16_projection(void *rec, void *x, void *weights, size_t of
     return 0;
 }
 
+static bool recorder_dense_prefill(void *rec, void *x, void *weights, size_t offset,
+                                   void *out, int m, int k, int n, int type) {
+    if (!dense_prefill_eligible(m, k, n, type)) return false;
+    size_t weightElement = type == 1 ? sizeof(uint16_t) : sizeof(float);
+    MPSDataType weightType = type == 1 ? MPSDataTypeFloat16 : MPSDataTypeFloat32;
+    recorder_end_active_compute_encoder(rec);
+    MPSMatrixDescriptor *a = [MPSMatrixDescriptor matrixDescriptorWithRows:m columns:k
+        rowBytes:(size_t)k * sizeof(float) dataType:MPSDataTypeFloat32];
+    MPSMatrixDescriptor *b = [MPSMatrixDescriptor matrixDescriptorWithRows:n columns:k
+        rowBytes:(size_t)k * weightElement dataType:weightType];
+    MPSMatrixDescriptor *c = [MPSMatrixDescriptor matrixDescriptorWithRows:m columns:n
+        rowBytes:(size_t)n * sizeof(float) dataType:MPSDataTypeFloat32];
+    MPSMatrix *left = [[MPSMatrix alloc] initWithBuffer:(__bridge id<MTLBuffer>)x descriptor:a];
+    MPSMatrix *right = [[MPSMatrix alloc] initWithBuffer:(__bridge id<MTLBuffer>)weights offset:offset descriptor:b];
+    MPSMatrix *dst = [[MPSMatrix alloc] initWithBuffer:(__bridge id<MTLBuffer>)out descriptor:c];
+    MPSMatrixMultiplication *product = [[MPSMatrixMultiplication alloc]
+        initWithDevice:gDevice transposeLeft:NO transposeRight:YES
+        resultRows:m resultColumns:n interiorColumns:k alpha:1.0 beta:0.0];
+    [product encodeToCommandBuffer:recorder_command_buffer(rec) leftMatrix:left rightMatrix:right resultMatrix:dst];
+    recorder_note_mps_omission(rec);
+    return true;
+}
+
 int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, void* oh, int M, int K, int N, int qtype, int barrierBefore, int cacheWeights) {
     if (rec == NULL || xh == NULL || wbuf == NULL || oh == NULL) return -2;
     if (barrierBefore) recorder_memory_barrier(rec);
-    if (qtype == 30) return recorder_bf16_projection(rec, xh, wbuf, weightOffset, oh, M, K, N);
+    if (qtype == 0 || qtype == 1 || qtype == 30) {
+        if (qtype != 30 && recorder_dense_prefill(rec, xh, wbuf, weightOffset, oh, M, K, N, qtype)) return 0;
+        return recorder_dense_projection(rec, xh, wbuf, weightOffset, oh, M, K, N, qtype);
+    }
     id<MTLComputePipelineState> pipe = nil;
     id<MTLBuffer> iqGrid = nil;
     NSString* profileLabel = nil;

@@ -7,6 +7,7 @@ import (
 
 	"github.com/jxsl13/goai/backend/gpudecode"
 	"github.com/jxsl13/goai/format/gguf"
+	"github.com/jxsl13/goai/internal/denseprojection"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -76,6 +77,15 @@ func newModelQ4KWeight(w *tensor.Tensor) (*ResidentBQ4K, error) {
 // UploadDecodeWeight keeps supported GGUF blocks in their native resident
 // format. If the native upload fails, the decoder falls back to Q8_0.
 func (Backend) UploadDecodeWeight(data []byte, qt uint32, n, k int) (gpudecode.Weight, error) {
+	switch format := gguf.QuantType(qt); format {
+	case gguf.F16, gguf.F32:
+		dense, err := denseprojection.Upload(data, format, n, k, Backend{}.NewDecodeBuffer)
+		if err != nil {
+			return nil, err
+		}
+		return dense, nil
+	}
+
 	var native gpudecode.Weight
 	var err error
 	if k%256 == 0 {

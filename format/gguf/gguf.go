@@ -894,15 +894,15 @@ const blockElems = 32
 
 func byteSize(ggType uint32, n int) (int, error) {
 	switch ggType {
-	case tF32:
-		return n * 4, nil
-	case tF16:
-		return n * 2, nil
-	case tBF16:
-		if n < 0 || n > math.MaxInt/2 {
-			return 0, fmt.Errorf("gguf: BF16 element count %d overflows the byte size", n)
+	case tF32, tF16, tBF16:
+		size := 2
+		if ggType == tF32 {
+			size = 4
 		}
-		return n * 2, nil
+		if n < 0 || n > math.MaxInt/size {
+			return 0, fmt.Errorf("gguf: type %d element count %d overflows the byte size", ggType, n)
+		}
+		return n * size, nil
 	case tQ8_0:
 		if n%blockElems != 0 {
 			return 0, fmt.Errorf("Q8_0 numel %d not multiple of %d", n, blockElems)

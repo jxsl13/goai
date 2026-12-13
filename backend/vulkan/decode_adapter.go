@@ -2,7 +2,13 @@
 
 package vulkan
 
-import "github.com/jxsl13/goai/backend/gpudecode"
+import (
+	"fmt"
+
+	"github.com/jxsl13/goai/backend/gpudecode"
+	"github.com/jxsl13/goai/format/gguf"
+	"github.com/jxsl13/goai/internal/denseprojection"
+)
 
 var _ gpudecode.RecorderFactory = Backend{}
 
@@ -66,7 +72,14 @@ func (v decodeRecorder) Binary(a, b, o gpudecode.Buffer, op int) error {
 	return v.r.Binary(decodeBuffer(a), decodeBuffer(b), decodeBuffer(o), op)
 }
 func (v decodeRecorder) QMatMulResident(x gpudecode.Buffer, w gpudecode.Weight, o gpudecode.Buffer, m int) error {
-	return v.r.QMatMulResident(decodeBuffer(x), w.(*ResidentQWeight), decodeBuffer(o), m)
+	switch weight := w.(type) {
+	case *denseprojection.Projection:
+		return weight.Record(v, x, o, m)
+	case *ResidentQWeight:
+		return v.r.QMatMulResident(decodeBuffer(x), weight, decodeBuffer(o), m)
+	default:
+		return fmt.Errorf("vulkan: unsupported resident weight %T", w)
+	}
 }
 func (v decodeRecorder) Commit() error { return v.r.Commit() }
 func (v decodeRecorder) Wait() error   { return v.r.Wait() }
@@ -77,6 +90,15 @@ func decodeBuffer(b gpudecode.Buffer) *DeviceBuffer { return b.(*DeviceBuffer) }
 
 // UploadDecodeWeight uploads a quantized projection for the decode recorder.
 func (Backend) UploadDecodeWeight(weight []byte, qt uint32, n, k int) (gpudecode.Weight, error) {
+	switch format := gguf.QuantType(qt); format {
+	case gguf.F16, gguf.F32:
+		dense, err := denseprojection.Upload(weight, format, n, k, Backend{}.NewDecodeBuffer)
+		if err != nil {
+			return nil, err
+		}
+		return dense, nil
+	}
+
 	rw, err := Backend{}.UploadQuant(weight, qt, n, k)
 	if err != nil {
 		return nil, err

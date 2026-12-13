@@ -249,3 +249,72 @@ func TestBatchedQuantLlamaMetal(t *testing.T) {
 		t.Fatalf("caller-owned logits changed across later calls: %v", err)
 	}
 }
+
+func TestMappedLlamaDenseGGUFMetal(t *testing.T) {
+	if !metal.Available() {
+		t.Skip("Metal unavailable")
+	}
+	cpu, ok := backend.Get(backend.CPU)
+	if !ok {
+		t.Fatal("CPU backend unavailable")
+	}
+	ctx := backend.NewContext().WithBackend(cpu)
+	for _, format := range []struct {
+		name string
+		typ  gguf.QuantType
+	}{{"F16", gguf.F16}, {"F32", gguf.F32}} {
+		t.Run(format.name, func(t *testing.T) {
+			cfg := nlp.LlamaConfig{Vocab: 128, Ctx: 288, Dim: 256, Heads: 4, KVHeads: 1,
+				Layers: 2, Hidden: 256, Eps: 1e-5, RopeBase: 10000}
+			raw := mappedLlamaFixtureWith(t, cfg, func(name string) gguf.QuantType {
+				// Exercise mixed storage with a full-width F32 head.
+				if name == "output.weight" {
+					return gguf.F32
+				}
+				return format.typ
+			})
+			weight, err := (metal.Backend{}).MapDecodeWeight(raw, "blk.0.attn_q.weight")
+			if err != nil {
+				t.Fatal(err)
+			}
+			weight.Close()
+
+			const prompt = 256
+			input := make([]int, prompt+1)
+			for i := range input {
+				input[i] = 1 + (i*31)%127
+			}
+			ref, err := nlp.QuantLlamaFromGGUF(raw.Metadata, raw.Tensors)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ref.Close()
+			logits, err := ref.Forward(ctx, input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := logits.Storage().F32()
+			gpu, err := NewQuantMetalFromGGUF(raw, cfg.Ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer gpu.Release()
+			prefill, err := gpu.StepNLast(input[:prompt], 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			decode, err := gpu.Step(input[prompt], prompt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for row, got := range [][]float32{prefill, decode} {
+				for i, x := range got {
+					ref := want[(prompt-1+row)*cfg.Vocab+i]
+					if !(math.Abs(float64(x)-float64(ref)) <= 0.003*math.Max(1, math.Abs(float64(ref)))) {
+						t.Fatalf("row %d logit %d: Metal=%g CPU=%g", prompt-1+row, i, x, ref)
+					}
+				}
+			}
+		})
+	}
+}

@@ -688,6 +688,12 @@ GPU timestamps for the model's eight attention layers averaged 26.7 ms at depth 
 
 Reproduce the GoAI measurement with `BenchmarkQuantQwen35Metal/ctx8192`, `-benchtime=1x`, and `GOAI_BENCH_QWEN35_GGUF` set to the checkpoint. Run `llama-bench` on the same checkpoint with `-ngl 99 -b 512 -ub 512 -ctk f16 -ctv f16 -fa on -t 8 -r 1 -p 512 -n 0 -d 8192`.
 
+### F16 TinyLlama on Metal
+
+On December 13, 2026, the M2 Pro ran F16 TinyLlama at **2454.6 tok/s for pp512** and **78.2 tok/s for tg128**. On the same checkpoint, llama.cpp b13171 reached **2700.5** and **81.9 tok/s**. These are medians from three alternating sessions with binary16 KV storage. GoAI used Go 1.27.5 and included greedy sampling in its decode timing. The isolated 5,632 × 2,048 F16 projection streamed about 179 GB/s, or 97% of the read probe. [llama.cpp b13171](https://github.com/ggml-org/llama.cpp/releases/tag/b13171)
+
+Run `BenchmarkTinyLlamaDenseMetal` with `GOAI_TINYLLAMA_GGUF` set to the F16 checkpoint and `-benchtime=3x`. Compare with `llama-bench -ngl 99 -b 512 -ub 512 -ctk f16 -ctv f16 -fa on -t 8 -r 3 -p 512 -n 128 -d 0` on the same file. Metal reads the original F16 weights and uses float32 activations and results. Logits from the F32 KV path matched the CPU reference across 64,000 values with a maximum absolute difference of 0.000044.
+
 ### Mapped dense Llama and batched decode
 
 On December 11, 2026, GoAI with Go 1.27.5 used **0.70 GB peak physical footprint** for Llama-3.2-3B-Instruct Q4_K_M on a 32 GiB M2 Pro. The previous uploaded decoder used **10.88 GB**, and llama.cpp b13171 used **0.62 GB**. Each run used a 4,096-token capacity, a 512-token prompt, and eight decode steps. Peak physical footprint comes from macOS `time -l`. File-backed weight pages can contribute to RSS, so the two measures differ. GoAI prefill reached 666 tok/s and decode reached 71 tok/s. llama.cpp reached 772 and 72 tok/s on the same phases. [llama.cpp b13171](https://github.com/ggml-org/llama.cpp/releases/tag/b13171)

@@ -2,29 +2,34 @@ package nlp
 
 import (
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/nn"
 	"github.com/jxsl13/goai/tensor"
 )
 
-// quantMatMulSupported reports whether QuantLinear can multiply a weight format
-// directly from its compact GGUF bytes.
-func quantMatMulSupported(gg uint32) bool {
-	switch gguf.QuantType(gg) {
-	case gguf.Q8_0, gguf.Q4_0, gguf.Q4_1, gguf.Q5_0, gguf.Q5_1, gguf.Q2_K, gguf.Q3_K, gguf.Q4_K, gguf.Q5_K, gguf.Q6_K, gguf.IQ2_XXS, gguf.IQ2_XS, gguf.IQ3_XXS, gguf.IQ1_S, gguf.IQ4_NL, gguf.IQ3_S, gguf.IQ2_S, gguf.IQ4_XS, gguf.IQ1_M, gguf.TQ1_0, gguf.TQ2_0, gguf.MXFP4, gguf.Q1_0, gguf.BF16:
-		return true
-	}
-	return false
+var quantProjectionFormats = [...]gguf.QuantType{
+	gguf.Q8_0, gguf.Q4_0, gguf.Q4_1, gguf.Q5_0, gguf.Q5_1, gguf.Q2_K, gguf.Q3_K, gguf.Q4_K, gguf.Q5_K, gguf.Q6_K, gguf.IQ2_XXS, gguf.IQ2_XS, gguf.IQ3_XXS, gguf.IQ1_S, gguf.IQ4_NL, gguf.IQ3_S, gguf.IQ2_S, gguf.IQ4_XS, gguf.IQ1_M, gguf.TQ1_0, gguf.TQ2_0, gguf.MXFP4, gguf.Q1_0, gguf.BF16,
 }
 
-// QuantLlamaFromGGUF builds a QuantLlama from the metadata and STILL-QUANTIZED tensor map of a
-// GGUF file (gguf.ReadRaw, §T151) — loading a real quantized model straight onto the GPU without
-// ever materializing full-precision weights. GGUF stores linear weights in the same [out, in]
+// quantMatMulSupported reports whether QuantLinear can multiply directly from GGUF bytes.
+func quantMatMulSupported(gg uint32) bool {
+	return slices.Contains(quantProjectionFormats[:], gguf.QuantType(gg))
+}
+
+func llamaProjectionSupported(gg uint32) bool {
+	return gg == uint32(gguf.F32) || gg == uint32(gguf.F16) || quantMatMulSupported(gg)
+}
+
+// QuantLlamaFromGGUF builds a QuantLlama from the metadata and encoded tensors
+// returned by gguf.ReadRaw. It keeps both dense and quantized projections in
+// their checkpoint format. GGUF stores linear weights in the same [out, in]
 // block layout QuantLinear expects, so each projection's bytes are wrapped directly — NO
 // transpose, NO re-quantization. Only the small, precision-sensitive pieces are dequantized to
 // f32: the RMSNorm gains and the token embedding (its lookup needs a float table). An absent
-// output.weight ties the LM head to token_embd (which must itself be quantized). The quantized
+// output.weight ties the LM head to token_embd. The quantized
 // twin of [LlamaFromGGUF] — including the §B67 un-permute: the llama arch stores attn_q/attn_k
 // in ggml's interleaved rotary row layout (the converter's permute), so the Q-block rows are
 // reordered back into GoAI's split-half layout via [quantPermuteRows]/[ropeUnpermutePerm] —
@@ -63,11 +68,16 @@ func quantLlamaFromGGUF(meta map[string]any, tensors map[string]gguf.QuantTensor
 		if compactEmbedding && canRetainGGUFRotaryLayout(ts, p, cfg.Heads, cfg.kvHeads()) {
 			continue
 		}
-		if err := unpermuteQuantRows(ts, p+"attn_q.weight", cfg.Heads); err != nil {
-			return nil, err
-		}
-		if err := unpermuteQuantRows(ts, p+"attn_k.weight", cfg.kvHeads()); err != nil {
-			return nil, err
+		for _, proj := range [...]struct {
+			name  string
+			heads int
+		}{{"attn_q.weight", cfg.Heads}, {"attn_k.weight", cfg.kvHeads()}} {
+			name := p + proj.name
+			if w, ok := ts[name]; ok && llamaProjectionSupported(w.GGType) {
+				if err := unpermuteQuantRows(ts, name, proj.heads); err != nil {
+					return nil, err
+				}
+			}
 		}
 	}
 	m, err := quantLlamaArchFromGGUF("llama", meta, ts, compactEmbedding)
@@ -131,6 +141,29 @@ func quantLlamaArchFromGGUF(arch string, meta map[string]any, tensors map[string
 		return nil, err
 	}
 	layers := cfg.Layers
+	head := "output.weight"
+	if _, ok := tensors[head]; !ok {
+		head = "token_embd.weight" // tied LM head
+	}
+	var unsupported []string
+	checkProjection := func(name string) {
+		if w, ok := tensors[name]; ok && !llamaProjectionSupported(w.GGType) {
+			unsupported = append(unsupported, fmt.Sprintf("%s (ggml type %d)", name, w.GGType))
+		}
+	}
+	for l := range layers {
+		prefix := fmt.Sprintf("blk.%d.", l)
+		for _, name := range [...]string{"attn_q.weight", "attn_k.weight", "attn_v.weight", "attn_output.weight",
+			"ffn_gate.weight", "ffn_up.weight", "ffn_down.weight"} {
+			checkProjection(prefix + name)
+		}
+	}
+	checkProjection(head)
+	if len(unsupported) > 0 {
+		formats := append([]gguf.QuantType{gguf.F32, gguf.F16}, quantProjectionFormats[:]...)
+		return nil, fmt.Errorf("nlp: GGUF unsupported projections %s. Supported ggml types %v",
+			strings.Join(unsupported, ", "), formats)
+	}
 
 	// wrap a GGUF projection (quantized [out, in]) as a QuantLinear — no transpose, no requant.
 	mkQ := func(name string) (*nn.QuantLinear, error) {
@@ -140,9 +173,6 @@ func quantLlamaArchFromGGUF(arch string, meta map[string]any, tensors map[string
 		}
 		if len(qt.Shape) != 2 {
 			return nil, fmt.Errorf("nlp: GGUF %s must be 2-D, got %v", name, qt.Shape)
-		}
-		if !quantMatMulSupported(qt.GGType) {
-			return nil, fmt.Errorf("nlp: GGUF %s ggml type %d is not a quantized-matmul format", name, qt.GGType)
 		}
 		return &nn.QuantLinear{Weight: qt.Data, QT: gguf.QuantType(qt.GGType), In: qt.Shape[1], Out: qt.Shape[0]}, nil
 	}
@@ -252,10 +282,6 @@ func quantLlamaArchFromGGUF(arch string, meta map[string]any, tensors map[string
 	}
 	if q.Norm, err = mkNorm("output_norm.weight"); err != nil {
 		return nil, err
-	}
-	head := "output.weight"
-	if _, ok := tensors[head]; !ok {
-		head = "token_embd.weight" // tied LM head
 	}
 	if q.Out, err = mkQ(head); err != nil {
 		return nil, err

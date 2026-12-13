@@ -15,6 +15,8 @@ import (
 type QuantType uint32
 
 const (
+	F32     QuantType = tF32     // IEEE float32 weights
+	F16     QuantType = tF16     // IEEE binary16 weights widened exactly for multiplication
 	TQ1_0   QuantType = tTQ1_0   // 1.6875-bit: base-243 ternary 256-weight blocks
 	TQ2_0   QuantType = tTQ2_0   // 2.0625-bit: four packed 2-bit codes per byte
 	Q1_0    QuantType = tQ1_0    // 1.125-bit: f16 block scale + 128 sign bits

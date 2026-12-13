@@ -116,6 +116,10 @@ func decodeOverlappingF16(dst []float32, raw []byte) {
 
 func quantRowDecoder(qt QuantType) func([]float32, []byte) {
 	switch qt {
+	case F32:
+		return decodeF32Into
+	case F16:
+		return half.WidenF16LE
 	case BF16:
 		return dequantBF16Into
 	case TQ1_0:

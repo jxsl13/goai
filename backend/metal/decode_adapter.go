@@ -358,7 +358,7 @@ func decodeBuffer(b gpudecode.Buffer) *DeviceBuffer { return b.(*DeviceBuffer) }
 
 // UploadDecodeWeight uploads the recorder-compatible representation of a quantized matrix.
 func (Backend) UploadDecodeWeight(weight []byte, qt uint32, n, k int) (gpudecode.Weight, error) {
-	if qt == qtBF16 {
+	if qt == qtF32 || qt == qtF16 || qt == qtBF16 {
 		resident, err := uploadResident(weight, qt, n, k)
 		if err != nil {
 			return nil, err
