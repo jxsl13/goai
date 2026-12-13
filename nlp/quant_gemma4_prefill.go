@@ -1,0 +1,50 @@
+package nlp
+
+import (
+	"fmt"
+	"math"
+	"slices"
+
+	"github.com/jxsl13/goai/backend"
+)
+
+type gemma4Prefill struct {
+	state, normed []float32
+	rotary        [2][]gemma4Rotary
+}
+
+func (m *quantGemma4) prefill(ctx *backend.Context, st *gemma4Decode, work *gemma4Prefill, tokens []int) error {
+	rows := len(tokens)
+	size := rows * m.dim
+	work.state = slices.Grow(work.state[:0], size)[:size]
+	work.normed = slices.Grow(work.normed[:0], size)[:size]
+	state, normed := work.state, work.normed
+	if err := m.embedding.GatherRowsF32(state, tokens); err != nil {
+		return err
+	}
+	scale := float32(math.Sqrt(float64(m.dim)))
+	for i := range state {
+		state[i] *= scale
+	}
+	var rotaryReady [2]bool
+	for i := range m.layers {
+		l := &m.layers[i]
+		mode := 0
+		if l.attention.window > 0 {
+			mode = 1
+		}
+		if !rotaryReady[mode] {
+			rope := slices.Grow(work.rotary[mode][:0], rows)[:rows]
+			for j := range rows {
+				rope[j].set(l.attention.frequencies, st.position+j)
+			}
+			work.rotary[mode] = rope
+			rotaryReady[mode] = true
+		}
+		if err := m.decodeLayer(ctx, st, l, &st.cache[i], work.rotary[mode], state, normed, i == len(m.layers)-1); err != nil {
+			return fmt.Errorf("nlp: Gemma 4 prefill layer %d: %w", i, err)
+		}
+	}
+	st.position += rows
+	return nil
+}

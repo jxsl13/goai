@@ -3895,6 +3895,11 @@ func mhaF32(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs) ([]*
 	if qSeq > kvSeq {
 		return nil, fmt.Errorf("metal: mha per-batch query len %d exceeds key len %d", qSeq, kvSeq)
 	}
+	// Wide attention uses the rectangular kernel, which tiles
+	// the output channels instead of keeping a full head in registers.
+	if !p.ALiBi && batch == 1 && sq > 0 && (dk == 256 || dk == 512) {
+		return mhaWideF32(q, k, v, p, dk)
+	}
 	// Unsupported feature or shape → reference backend, same result (§I4).
 	if p.ALiBi || dk > 128 || sq == 0 || sk == 0 {
 		return backend.Execute(ctx.WithBackend(backend.Reference()).WithRecorder(nil), backend.OpMHA, in, attrs)
@@ -3974,6 +3979,44 @@ func mhaF32(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs) ([]*
 		return nil, fmt.Errorf("metal: mha failed (code %d)", int(rc))
 	}
 	return []*tensor.Tensor{out}, nil
+}
+
+func mhaWideF32(q, k, v *tensor.Tensor, a backend.AttnAttrs, width int) ([]*tensor.Tensor, error) {
+	var buffers [3]*DeviceBuffer
+	for i, t := range [...]*tensor.Tensor{q, k, v} {
+		c := t.Contiguous()
+		b, err := NewDeviceBufferF32(c.Storage().F32()[c.Offset():][:c.Numel()])
+		if err != nil {
+			return nil, err
+		}
+		defer b.Release()
+		buffers[i] = b
+	}
+	out, err := newZeroDeviceBuffer(q.Numel(), 4)
+	if err != nil {
+		return nil, err
+	}
+	defer out.Release()
+	rec, err := NewRecorder()
+	if err != nil {
+		return nil, err
+	}
+	defer rec.Free()
+
+	scale := float32(a.Scale / math.Sqrt(float64(width)))
+	causal := int(boolToCInt(a.Causal))
+	if err := rec.MHARect(buffers[0], buffers[1], buffers[2], out, q.Shape()[0], k.Shape()[0],
+		a.Heads, a.KVHeads, width, width, causal, a.Window, scale); err != nil {
+		return nil, err
+	}
+	if err := rec.Finish(); err != nil {
+		return nil, err
+	}
+	result := tensor.New(tensor.F32, q.Shape())
+	if err := out.DownloadF32(result.Storage().F32()); err != nil {
+		return nil, err
+	}
+	return []*tensor.Tensor{result}, nil
 }
 
 // flashAttnF32 is FlashAttention-2 forward on the GPU (§T109, the GPU backend of the

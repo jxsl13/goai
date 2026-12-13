@@ -45,6 +45,7 @@ var quantGGUFDecoders = map[string]quantGGUFDecoder{
 	"falcon":     quantGGUFLoader(QuantFalconFromGGUF),
 	"gemma":      quantGGUFLoader(QuantGemmaFromGGUF),
 	"gemma2":     quantGGUFLoader(QuantGemma2FromGGUF),
+	"gemma4":     quantGGUFLoader(loadQuantGemma4),
 	"gptneox":    quantGGUFLoader(QuantGPTNeoXFromGGUF),
 	"granite":    quantGGUFLoader(QuantGraniteFromGGUF),
 	"jamba":      quantGGUFLoader(QuantJambaFromGGUF),
