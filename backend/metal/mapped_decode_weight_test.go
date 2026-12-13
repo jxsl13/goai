@@ -213,8 +213,8 @@ func TestMappedQuantExpertProjection(t *testing.T) {
 	if !Available() {
 		t.Skip("requires Metal")
 	}
-	const width, outputs = 256, 64
-	for _, qt := range []gguf.QuantType{gguf.Q8_0, gguf.Q4_K, gguf.Q5_1} {
+	const width, outputs = 256, 512
+	for _, qt := range []gguf.QuantType{gguf.Q8_0, gguf.Q4_K, gguf.Q6_K, gguf.Q5_1} {
 		t.Run(fmt.Sprint(qt), func(t *testing.T) {
 			matrix := tensor.New(tensor.F32, tensor.Shape{2, outputs, width})
 			for i := range matrix.Numel() {
@@ -261,7 +261,7 @@ func TestMappedQuantExpertProjection(t *testing.T) {
 			for _, rows := range []int{1, 24} {
 				x := tensor.New(tensor.F32, tensor.Shape{rows, width})
 				for i := range x.Numel() {
-					x.Storage().F32()[i] = float32(math.Cos(float64(i) * .037))
+					x.Storage().F32()[i] = 0.125 * float32(math.Cos(float64(i)*.037))
 				}
 				got, err := mapped.QMatMul(x)
 				if err != nil {
@@ -271,7 +271,16 @@ func TestMappedQuantExpertProjection(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if !slices.Equal(got.Storage().F32(), want.Storage().F32()) {
+				g, w := got.Storage().F32(), want.Storage().F32()
+				if rows > 1 && (qt == gguf.Q4_K || qt == gguf.Q6_K) {
+					// The tiled path rounds the operands and result through half precision.
+					for i, v := range w {
+						delta := math.Abs(float64(v - g[i]))
+						if math.IsNaN(delta) || delta > 0.015 {
+							t.Fatalf("%d rows: logit %d differs by %g", rows, i, delta)
+						}
+					}
+				} else if !slices.Equal(g, w) {
 					t.Fatalf("%d rows: mapped and copied projections differ", rows)
 				}
 			}

@@ -741,6 +741,7 @@ func QMatMulIQ3_S(x *tensor.Tensor, weight []byte, n, k int) (*tensor.Tensor, er
 type ResidentQWeight struct {
 	handle  unsafe.Pointer // retained MTLBuffer (nil after Close)
 	offset  C.size_t
+	mapped  bool
 	n, k    int
 	qt      uint32          // ggml quant type code
 	cleanup runtime.Cleanup // frees the buffer if the value is GC'd without an explicit Close
@@ -920,7 +921,7 @@ func uploadResident(weight []byte, qt uint32, n, k int) (*ResidentQWeight, error
 	if h == nil {
 		return nil, fmt.Errorf("metal: qweight upload failed")
 	}
-	return newResidentQWeight(unsafe.Pointer(h), 0, qt, n, k), nil
+	return newResidentQWeight(unsafe.Pointer(h), 0, qt, n, k, false), nil
 }
 
 // MapQuant wraps file-backed weight pages as a shared Metal buffer. The caller
@@ -950,11 +951,11 @@ func (Backend) MapQuant(pages []byte, offset int, qt uint32, n, k int) (backend.
 	if h == nil {
 		return nil, backend.ErrQuantUnsupported
 	}
-	return newResidentQWeight(h, C.size_t(offset-start), qt, n, k), nil
+	return newResidentQWeight(h, C.size_t(offset-start), qt, n, k, true), nil
 }
 
-func newResidentQWeight(h unsafe.Pointer, offset C.size_t, qt uint32, n, k int) *ResidentQWeight {
-	r := &ResidentQWeight{handle: h, offset: offset, n: n, k: k, qt: qt}
+func newResidentQWeight(h unsafe.Pointer, offset C.size_t, qt uint32, n, k int, mapped bool) *ResidentQWeight {
+	r := &ResidentQWeight{handle: h, offset: offset, mapped: mapped, n: n, k: k, qt: qt}
 	// free the GPU buffer if r is collected without an explicit Close (the cleanup captures only
 	// the handle, never r, so r stays collectible); Close stops it to avoid a double free.
 	r.cleanup = runtime.AddCleanup(r, func(p unsafe.Pointer) { C.mtl_qweight_free(p) }, h)
@@ -1087,7 +1088,7 @@ func (r *ResidentQWeight) QMatMul(x *tensor.Tensor) (*tensor.Tensor, error) {
 		(*C.float)(&xc.Storage().F32()[0]),
 		r.handle, r.offset,
 		(*C.float)(&out.Storage().F32()[0]),
-		C.int(m), C.int(r.k), C.int(r.n), C.int(r.qt),
+		C.int(m), C.int(r.k), C.int(r.n), C.int(r.qt), boolToCInt(r.mapped),
 	)
 	runtime.KeepAlive(r)
 	if rc != 0 {

@@ -6122,7 +6122,7 @@ void mtl_devbuf_free(void* handle) {
     (void)buf;
 }
 
-int mtl_qmatmul_resident(const float* X, void* wbuf, size_t weightOffset, float* O, int M, int K, int N, int qtype) {
+int mtl_qmatmul_resident(const float* X, void* wbuf, size_t weightOffset, float* O, int M, int K, int N, int qtype, int mapped) {
     if (ensure_init() != 0) return -1;
     if (wbuf == NULL) return -2;
     id<MTLComputePipelineState> pipe = nil;
@@ -6171,9 +6171,19 @@ int mtl_qmatmul_resident(const float* X, void* wbuf, size_t weightOffset, float*
 
         id<MTLCommandBuffer> cmd = [gQueue commandBuffer];
         if (cmd == nil) return -3;
-        bool expanded = (qtype == 6 || qtype == 7) && dense_quant_prefill_eligible(M, K, N, qtype) &&
-            encode_expanded_quant_f16((__bridge void *)cmd, xb, wb, weightOffset, ob, M, K, N, qtype, true);
-        if (!expanded && (qtype != 8 || !cooperative || !encode_short_quant_matrix(NULL, cmd, xb, wb, weightOffset, ob, M, K, N, 8))) {
+        bool encoded = false;
+        if (mapped && M >= 2 && (qtype == 12 || qtype == 14)) {
+            void* rec = (__bridge void*)cmd;
+            int rc = mtl_recorder_qmatmul(rec, (__bridge void*)xb, wbuf, weightOffset,
+                (__bridge void*)ob, M, K, N, qtype, 0, MTLProjectionScratch);
+            if (rc != 0) return rc;
+            recorder_end_active_compute_encoder(rec);
+            encoded = true;
+        }
+        if (!encoded && (qtype == 6 || qtype == 7) && dense_quant_prefill_eligible(M, K, N, qtype)) {
+            encoded = encode_expanded_quant_f16((__bridge void *)cmd, xb, wb, weightOffset, ob, M, K, N, qtype, true);
+        }
+        if (!encoded && (qtype != 8 || !cooperative || !encode_short_quant_matrix(NULL, cmd, xb, wb, weightOffset, ob, M, K, N, 8))) {
             if (qtype == 8 && cooperative) pipe = q8_cooperative_pipeline(M, K, N, &gridRows);
             id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
             [enc setComputePipelineState:pipe];
