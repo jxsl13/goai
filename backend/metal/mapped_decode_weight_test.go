@@ -26,7 +26,7 @@ func TestMappedDecodeProjection(t *testing.T) {
 		k, n       int
 		decodeOnly bool
 	}{{gguf.Q4_K, 768, 521, false}, {gguf.Q5_K, 768, 521, false}, {gguf.Q6_K, 768, 521, false}, {gguf.Q8_0, 768, 521, false},
-		{gguf.Q2_K, 768, 521, true}, {gguf.Q3_K, 768, 521, true},
+		{gguf.Q2_K, 768, 521, true}, {gguf.Q2_K, 768, 512, true}, {gguf.Q3_K, 768, 521, true},
 		{gguf.Q5_K, 2048, 3072, true}, // wide Q5_K decode
 		{gguf.Q5_K, 4096, 4096, true}, // Qwen state projection
 		{gguf.Q5_K, 4096, 8192, true}, // Qwen QKV projection
@@ -38,6 +38,9 @@ func TestMappedDecodeProjection(t *testing.T) {
 		switch qt {
 		case gguf.Q2_K:
 			packedLabel = "qmatmul.q2_k.packed"
+			if n%32 == 0 {
+				packedLabel += ".aligned"
+			}
 		case gguf.Q3_K:
 			packedLabel = "qmatmul.q3_k.packed"
 		case gguf.Q5_K:
