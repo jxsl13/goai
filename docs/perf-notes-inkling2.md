@@ -25,3 +25,9 @@ The GGUF tokenizer uses GPT-4o pre-tokenization and whole-piece vocabulary looku
 Metal and Vulkan read the original packed NVFP4 blocks in their projection kernels. Metal uses two SIMD groups per workgroup, with each lane unpacking the two E2M1 values stored in one byte. Vulkan uses a cooperative reduction for single-token decode and the portable compute path for wider batches. Tests cover direct dispatch, resident weights and decoder recording, plus a mapped projection on Metal.
 
 On the M2 Pro, the native Metal and MoltenVK projections matched all 4,608 CPU outputs from the first gate-up and down experts in layer zero of the pinned checkpoint. This check compares the raw matrix products before the model applies the per-expert multipliers and activation.
+
+## Metal indexed SiTU experts
+
+The Metal recorder runs three dispatches for a routed layer. It selects experts using the biased sigmoid scores, projects the selected fused gate-up rows and applies SiTU, then projects and reduces the selected down rows. The packed banks can remain mapped to the GGUF file. Routing and the hidden activation stay on the GPU between dispatches.
+
+On the M2 Pro, the indexed layer produced a maximum normalized error of `9.24e-7` against the CPU path for one input and eight selected experts using the checksum-verified checkpoint's layer-zero weights and router logits. The native fixture also verifies tied logits, a 67-expert bank, and a three-row batch. Reproduce the checkpoint test with `GOAI_TEST_INKLING2_GGUF=/path/to/model.gguf go test -tags metal ./backend/metal -run '^TestMetalInkling2CheckpointSiTU$' -count=1 -v`.
