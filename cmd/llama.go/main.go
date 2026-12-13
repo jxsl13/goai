@@ -74,12 +74,16 @@ func buildVersion() string {
 }
 
 func run(ctx context.Context, cfg settings) error {
-	raw, err := gguf.OpenRaw(cfg.path)
+	modelPath, err := cfg.modelSource.Resolve(ctx)
+	if err != nil {
+		return fmt.Errorf("llama.go: resolve checkpoint: %w", err)
+	}
+	raw, err := gguf.OpenRawModel(modelPath)
 	if err != nil {
 		return err
 	}
 	defer raw.Close()
-	model, release, err := loadServeModel(raw, cfg)
+	model, release, err := loadServeModel(raw, modelPath, cfg)
 	if err != nil {
 		return err
 	}
@@ -121,7 +125,7 @@ func run(ctx context.Context, cfg settings) error {
 	}
 }
 
-func loadServeModel(raw *gguf.RawFileHandle, cfg settings) (model serve.Config, release func(), err error) {
+func loadServeModel(raw *gguf.RawFileHandle, modelPath string, cfg settings) (model serve.Config, release func(), err error) {
 	if cfg.embedding {
 		model, release, err = openEmbeddingModel(raw, cfg)
 	} else {
@@ -140,7 +144,7 @@ func loadServeModel(raw *gguf.RawFileHandle, cfg settings) (model serve.Config, 
 	if err != nil {
 		return model, nil, err
 	}
-	model.Model = strings.TrimSuffix(filepath.Base(cfg.path), filepath.Ext(cfg.path))
+	model.Model = strings.TrimSuffix(filepath.Base(modelPath), filepath.Ext(modelPath))
 	if len(cfg.aliases) > 0 {
 		model.Model = cfg.aliases[0]
 		model.Aliases = cfg.aliases[1:]
