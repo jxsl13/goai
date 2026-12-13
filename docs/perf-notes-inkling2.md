@@ -31,3 +31,9 @@ On the M2 Pro, the native Metal and MoltenVK projections matched all 4,608 CPU o
 The Metal recorder runs three dispatches for a routed layer. It selects experts using the biased sigmoid scores, projects the selected fused gate-up rows and applies SiTU, then projects and reduces the selected down rows. The packed banks can remain mapped to the GGUF file. Routing and the hidden activation stay on the GPU between dispatches.
 
 On the M2 Pro, the indexed layer produced a maximum normalized error of `9.24e-7` against the CPU path for one input and eight selected experts using the checksum-verified checkpoint's layer-zero weights and router logits. The native fixture also verifies tied logits, a 67-expert bank, and a three-row batch. Reproduce the checkpoint test with `GOAI_TEST_INKLING2_GGUF=/path/to/model.gguf go test -tags metal ./backend/metal -run '^TestMetalInkling2CheckpointSiTU$' -count=1 -v`.
+
+## Metal decoder integration
+
+`gpu.NewMetalFromGGUF` maps each physical weight layer once and allocates independent KV and convolution history for every visit. The decoder records the loop, learned sink and relative-bias attention, indexed SiTU, and final logit cap on Metal. It defaults to an 8,192-token context when none is specified. Sliding layers use bounded rings.
+
+The end-to-end fixture uses packed NVFP4 experts and the model's real attention widths. It compares all 144 logits over six prefixes against GoAI CPU, checks the same greedy decisions, rejects an out-of-order append, and verifies a fresh generation after resetting to position zero. Full-checkpoint generation parity and throughput are tracked separately in [#1791](https://github.com/jxsl13/goai/issues/1791).

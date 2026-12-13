@@ -844,4 +844,14 @@ int mtl_cnn_graph_f32(const uintptr_t* in, const uintptr_t* out, const size_t* o
 
 uint32_t mtl_cnn_abs_bits(const float* data, size_t count);
 
+void mtl_set_relative_attention_source(const char *source, size_t length);
+int mtl_recorder_mha_relative128(void *rec, void *q, void *r, void *k, void *v, void *bias, void *sink, void *out,
+    int heads, int kvHeads, int relativeDim, int relativeRows, int firstPos, int rows, int capacity, int window,
+    float scale, int barrierBefore);
+
+void mtl_set_inkling_stages_source(const char *source, size_t length);
+int mtl_recorder_inkling_stage(void *rec, int kind, void *a, void *b, void *c, void *d, void *e,
+    int width, int count, int rows, int position, int heads,
+    float clip, float epsilon, float scale, int barrierBefore);
+
 #endif

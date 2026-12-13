@@ -8,8 +8,19 @@ import (
 	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/internal/generation"
 	"github.com/jxsl13/goai/internal/half"
+	"github.com/jxsl13/goai/internal/inkling2"
 	"github.com/jxsl13/goai/tensor"
 )
+
+type quantInkling2 struct{ *inkling2.Model }
+
+func loadQuantInkling2(raw *gguf.RawFileHandle) (*quantInkling2, error) {
+	model, err := inkling2.Load(raw)
+	if err != nil {
+		return nil, err
+	}
+	return &quantInkling2{model}, nil
+}
 
 type inkling2Decode struct {
 	position    int
@@ -23,7 +34,7 @@ type inkling2State struct {
 	conv       [4][]float32
 }
 
-func inkling2Project(weight gguf.QuantTensor, x []float32) ([]float32, error) {
+func inkling2Project(weight inkling2.Projection, x []float32) ([]float32, error) {
 	out, err := gguf.QMatMul(tensor.WrapFloat32(tensor.Shape{1, len(x)}, x), weight.Data, gguf.QuantType(weight.GGType), weight.Shape[0], weight.Shape[1])
 	if err != nil {
 		return nil, err
@@ -84,20 +95,20 @@ func inkling2Mix(blocks [][]float32, current, queries []float32) [][]float32 {
 	return out
 }
 
-func (c inkling2Control) apply(current, message []float32) error {
+func inkling2Apply(c inkling2.Control, current, message []float32) error {
 	width := len(current)
 	inputs := make([]float32, 2*width)
 	rmsNormUnitInto(inputs[:width], current, 1e-6)
 	rmsNormUnitInto(inputs[width:], message, 1e-6)
-	rank, err := inkling2Project(c.down, inputs)
+	rank, err := inkling2Project(c.Down, inputs)
 	if err != nil {
 		return err
 	}
-	gain, err := inkling2Project(c.gain, rank)
+	gain, err := inkling2Project(c.Gain, rank)
 	if err != nil {
 		return err
 	}
-	forget, err := inkling2Project(c.forget, rank)
+	forget, err := inkling2Project(c.Forget, rank)
 	if err != nil {
 		return err
 	}
@@ -176,30 +187,30 @@ func inkling2StoreKV(cache *[]uint16, pos, window int, row []float32) {
 	copy((*cache)[index:], packed.Storage().U16())
 }
 
-func inkling2Attention(s *inkling2State, c inkling2Layout, l inkling2LayerLayout, q, k, v, r, bias, sink []float32, pos int) []float32 {
-	window := c.context
-	if l.window > 0 {
-		window = min(l.window, window)
+func inkling2Attention(s *inkling2State, c inkling2.Layout, l inkling2.LayerLayout, q, k, v, r, bias, sink []float32, pos int) []float32 {
+	window := c.Context
+	if l.Window > 0 {
+		window = min(l.Window, window)
 	}
 	inkling2StoreKV(&s.key, pos, window, k)
 	inkling2StoreKV(&s.value, pos, window, v)
 	first := max(0, pos-window+1)
 	out := make([]float32, len(q))
 	scores := make([]float32, pos-first+1)
-	kvWidth := l.kvHeads * l.headDim
-	scale := float32(1 / math.Sqrt(float64(l.headDim)))
-	biasScores := make([]float32, min(l.relativeRows, len(scores)))
-	for h := range l.heads {
-		qHead := q[h*l.headDim:][:l.headDim]
-		rHead := r[h*c.relativeDim:][:c.relativeDim]
-		kvStart := h / (l.heads / l.kvHeads) * l.headDim
+	kvWidth := l.KVHeads * l.HeadDim
+	scale := float32(1 / math.Sqrt(float64(l.HeadDim)))
+	biasScores := make([]float32, min(l.RelativeRows, len(scores)))
+	for h := range l.Heads {
+		qHead := q[h*l.HeadDim:][:l.HeadDim]
+		rHead := r[h*c.RelativeDim:][:c.RelativeDim]
+		kvStart := h / (l.Heads / l.KVHeads) * l.HeadDim
 		for d := range biasScores {
-			biasScores[d] = inkling2Dot(rHead, bias[d*c.relativeDim:][:c.relativeDim])
+			biasScores[d] = inkling2Dot(rHead, bias[d*c.RelativeDim:][:c.RelativeDim])
 		}
 		peak := sink[h]
 		for i := range scores {
 			at := ((first+i)%window)*kvWidth + kvStart
-			keys := s.key[at:][:l.headDim]
+			keys := s.key[at:][:l.HeadDim]
 			var dot float32
 			for j, k := range keys {
 				dot += qHead[j] * half.WidenF16(k)
@@ -211,13 +222,13 @@ func inkling2Attention(s *inkling2State, c inkling2Layout, l inkling2LayerLayout
 			scores[i] = score
 			peak = max(peak, score)
 		}
-		head := out[h*l.headDim:][:l.headDim]
+		head := out[h*l.HeadDim:][:l.HeadDim]
 		mass := float32(math.Exp(float64(sink[h] - peak)))
 		for i, score := range scores {
 			weight := float32(math.Exp(float64(score - peak)))
 			mass += weight
 			at := ((first+i)%window)*kvWidth + kvStart
-			for j, v := range s.value[at:][:l.headDim] {
+			for j, v := range s.value[at:][:l.HeadDim] {
 				head[j] += weight * half.WidenF16(v)
 			}
 		}
@@ -228,45 +239,45 @@ func inkling2Attention(s *inkling2State, c inkling2Layout, l inkling2LayerLayout
 	return out
 }
 
-func (l *inkling2Layer) attention(s *inkling2State, c inkling2Layout, a inkling2LayerLayout, inputs [3][]float32, pos int) ([]float32, error) {
-	q, err := inkling2Project(l.q, inputs[0])
+func inkling2LayerAttention(l *inkling2.Layer, s *inkling2State, c inkling2.Layout, a inkling2.LayerLayout, inputs [3][]float32, pos int) ([]float32, error) {
+	q, err := inkling2Project(l.Q, inputs[0])
 	if err != nil {
 		return nil, err
 	}
-	k, err := inkling2Project(l.k, inputs[1])
+	k, err := inkling2Project(l.K, inputs[1])
 	if err != nil {
 		return nil, err
 	}
-	v, err := inkling2Project(l.v, inputs[2])
+	v, err := inkling2Project(l.V, inputs[2])
 	if err != nil {
 		return nil, err
 	}
 	var kTaps, vTaps []float32
-	if a.window == 0 {
-		kTaps, err = inkling2Project(l.kTaps, inputs[1])
+	if a.Window == 0 {
+		kTaps, err = inkling2Project(l.KTaps, inputs[1])
 		if err != nil {
 			return nil, err
 		}
-		vTaps, err = inkling2Project(l.vTaps, inputs[2])
+		vTaps, err = inkling2Project(l.VTaps, inputs[2])
 		if err != nil {
 			return nil, err
 		}
 	}
-	k = inkling2Conv(&s.conv[0], k, l.kConv, kTaps, pos, c.convTaps, a.kvHeads)
-	v = inkling2Conv(&s.conv[1], v, l.vConv, vTaps, pos, c.convTaps, a.kvHeads)
-	r, err := inkling2Project(l.relative, inputs[0])
+	k = inkling2Conv(&s.conv[0], k, l.KConv, kTaps, pos, c.ConvTaps, a.KVHeads)
+	v = inkling2Conv(&s.conv[1], v, l.VConv, vTaps, pos, c.ConvTaps, a.KVHeads)
+	r, err := inkling2Project(l.Relative, inputs[0])
 	if err != nil {
 		return nil, err
 	}
-	inkling2Clip(q, l.qGain, a.headDim, c.qkClip)
-	inkling2Clip(k, nil, a.headDim, c.qkClip)
-	inkling2Clip(r, l.relativeGain, c.relativeDim, c.relativeClip)
-	for start := 0; start < len(v); start += a.headDim {
-		head := v[start:][:a.headDim]
-		rmsNormUnitInto(head, head, c.eps)
+	inkling2Clip(q, l.QGain, a.HeadDim, c.QKClip)
+	inkling2Clip(k, nil, a.HeadDim, c.QKClip)
+	inkling2Clip(r, l.RelativeGain, c.RelativeDim, c.RelativeClip)
+	for start := 0; start < len(v); start += a.HeadDim {
+		head := v[start:][:a.HeadDim]
+		rmsNormUnitInto(head, head, c.Eps)
 	}
-	if a.window == 0 && pos+1 > c.logFloor {
-		tau := 1 + c.logAlpha*float32(math.Log(float64(pos+1)/float64(c.logFloor)))
+	if a.Window == 0 && pos+1 > c.LogFloor {
+		tau := 1 + c.LogAlpha*float32(math.Log(float64(pos+1)/float64(c.LogFloor)))
 		for i := range q {
 			q[i] *= tau
 		}
@@ -274,27 +285,27 @@ func (l *inkling2Layer) attention(s *inkling2State, c inkling2Layout, a inkling2
 			r[i] *= tau
 		}
 	}
-	sink, err := inkling2Project(l.sink, inputs[0])
+	sink, err := inkling2Project(l.Sink, inputs[0])
 	if err != nil {
 		return nil, err
 	}
-	attn := inkling2Attention(s, c, a, q, k, v, r, l.relativeBias, sink, pos)
-	gate, err := inkling2Project(l.gate, inputs[0])
+	attn := inkling2Attention(s, c, a, q, k, v, r, l.RelativeBias, sink, pos)
+	gate, err := inkling2Project(l.Gate, inputs[0])
 	if err != nil {
 		return nil, err
 	}
 	for i, g := range gate {
 		attn[i] *= sigmoid32(g)
 	}
-	out, err := inkling2Project(l.out, attn)
+	out, err := inkling2Project(l.Out, attn)
 	if err != nil {
 		return nil, err
 	}
-	return inkling2Conv(&s.conv[2], out, l.outConv, nil, pos, c.convTaps, 0), nil
+	return inkling2Conv(&s.conv[2], out, l.OutConv, nil, pos, c.ConvTaps, 0), nil
 }
 
-func (l *inkling2Layer) experts(st *inkling2Decode, c inkling2Layout, a inkling2LayerLayout, input []float32) ([]float32, error) {
-	prob, err := inkling2Project(l.router, input)
+func inkling2LayerExperts(l *inkling2.Layer, st *inkling2Decode, c inkling2.Layout, a inkling2.LayerLayout, input []float32) ([]float32, error) {
+	prob, err := inkling2Project(l.Router, input)
 	if err != nil {
 		return nil, err
 	}
@@ -306,9 +317,9 @@ func (l *inkling2Layer) experts(st *inkling2Decode, c inkling2Layout, a inkling2
 	// the original sigmoid probabilities, normalized across the selected set.
 	slices.SortFunc(st.routerOrder, func(i, j int) int {
 		x, y := prob[i], prob[j]
-		if l.selectBias != nil {
-			x += l.selectBias[i]
-			y += l.selectBias[j]
+		if l.SelectBias != nil {
+			x += l.SelectBias[i]
+			y += l.SelectBias[j]
 		}
 		if x > y {
 			return -1
@@ -318,35 +329,35 @@ func (l *inkling2Layer) experts(st *inkling2Decode, c inkling2Layout, a inkling2
 		}
 		return i - j
 	})
-	selected := st.routerOrder[:a.topK]
+	selected := st.routerOrder[:a.TopK]
 	mass := float32(1e-20)
 	for _, id := range selected {
 		mass += prob[id]
 	}
-	out := make([]float32, c.dim)
+	out := make([]float32, c.Dim)
 	for _, id := range selected {
-		fused, err := inkling2Project(l.gateUp[id], input)
+		fused, err := inkling2Project(l.GateUp[id], input)
 		if err != nil {
 			return nil, err
 		}
-		if l.gateUpScale != nil {
+		if l.GateUpScale != nil {
 			for i := range fused {
-				fused[i] *= l.gateUpScale[id]
+				fused[i] *= l.GateUpScale[id]
 			}
 		}
-		gate, up := fused[:a.hidden], fused[a.hidden:]
+		gate, up := fused[:a.Hidden], fused[a.Hidden:]
 		for i, g := range gate {
-			x := c.situBeta * float32(math.Tanh(float64(g/c.situBeta))) * sigmoid32(g)
-			y := c.situLinearBeta * float32(math.Tanh(float64(up[i]/c.situLinearBeta)))
+			x := c.SituBeta * float32(math.Tanh(float64(g/c.SituBeta))) * sigmoid32(g)
+			y := c.SituLinearBeta * float32(math.Tanh(float64(up[i]/c.SituLinearBeta)))
 			gate[i] = x * y
 		}
-		proj, err := inkling2Project(l.down[id], gate)
+		proj, err := inkling2Project(l.Down[id], gate)
 		if err != nil {
 			return nil, err
 		}
-		weight := prob[id] / mass * c.expertScale
-		if l.downScale != nil {
-			weight *= l.downScale[id]
+		weight := prob[id] / mass * c.ExpertScale
+		if l.DownScale != nil {
+			weight *= l.DownScale[id]
 		}
 		for i, v := range proj {
 			out[i] += v * weight
@@ -355,14 +366,14 @@ func (l *inkling2Layer) experts(st *inkling2Decode, c inkling2Layout, a inkling2
 	return out, nil
 }
 
-func (m *quantInkling2) visit(st *inkling2Decode, visit inkling2Visit, cur []float32, blocks *[][]float32, messages [][]float32) ([]float32, error) {
-	c := m.layout
-	l, a := &m.layers[visit.layer], c.physical[visit.layer]
-	s := &st.states[visit.cacheSlot]
+func (m *quantInkling2) visit(st *inkling2Decode, visit inkling2.Visit, cur []float32, blocks *[][]float32, messages [][]float32) ([]float32, error) {
+	c := m.Layout
+	l, a := &m.Layers[visit.Layer], c.Physical[visit.Layer]
+	s := &st.states[visit.CacheSlot]
 	var inputs [3][]float32
-	if l.attentionQuery != nil {
-		mixed := inkling2Mix(*blocks, cur, l.attentionQuery)
-		if a.window != 0 {
+	if l.AttentionQuery != nil {
+		mixed := inkling2Mix(*blocks, cur, l.AttentionQuery)
+		if a.Window != 0 {
 			inputs = [3][]float32{mixed[0], mixed[0], mixed[0]}
 		} else {
 			copy(inputs[:], mixed)
@@ -371,26 +382,26 @@ func (m *quantInkling2) visit(st *inkling2Decode, visit inkling2Visit, cur []flo
 		inputs = [3][]float32{cur, cur, cur}
 	}
 	for i, input := range inputs {
-		if a.window != 0 && messages == nil && i != 0 {
+		if a.Window != 0 && messages == nil && i != 0 {
 			inputs[i] = inputs[0]
 			continue
 		}
-		inputs[i] = make([]float32, c.dim)
+		inputs[i] = make([]float32, c.Dim)
 		if messages != nil {
 			copy(inputs[i], input)
-			if err := l.controls[i].apply(inputs[i], messages[i]); err != nil {
+			if err := inkling2Apply(l.Controls[i], inputs[i], messages[i]); err != nil {
 				return nil, err
 			}
 			input = inputs[i]
 		}
-		rmsNormInto(inputs[i], input, l.norm[i], c.eps)
+		rmsNormInto(inputs[i], input, l.Norm[i], c.Eps)
 	}
-	attn, err := l.attention(s, c, a, inputs, st.position)
+	attn, err := inkling2LayerAttention(l, s, c, a, inputs, st.position)
 	if err != nil {
 		return nil, err
 	}
-	if visit.layer%c.residualBlock == 0 {
-		norm := make([]float32, c.dim)
+	if visit.Layer%c.ResidualBlock == 0 {
+		norm := make([]float32, c.Dim)
 		rmsNormUnitInto(norm, cur, 1e-6)
 		*blocks = append(*blocks, norm)
 	} else {
@@ -398,18 +409,18 @@ func (m *quantInkling2) visit(st *inkling2Decode, visit inkling2Visit, cur []flo
 			attn[i] += v
 		}
 	}
-	ffnInput := inkling2Mix(*blocks, attn, l.ffnQuery)[0]
+	ffnInput := inkling2Mix(*blocks, attn, l.FFNQuery)[0]
 	if messages != nil {
-		if err := l.controls[3].apply(ffnInput, messages[3]); err != nil {
+		if err := inkling2Apply(l.Controls[3], ffnInput, messages[3]); err != nil {
 			return nil, err
 		}
 	}
-	rmsNormInto(ffnInput, ffnInput, l.ffnNorm, c.eps)
-	ffn, err := l.experts(st, c, a, ffnInput)
+	rmsNormInto(ffnInput, ffnInput, l.FFNNorm, c.Eps)
+	ffn, err := inkling2LayerExperts(l, st, c, a, ffnInput)
 	if err != nil {
 		return nil, err
 	}
-	ffn = inkling2Conv(&s.conv[3], ffn, l.ffnConv, nil, st.position, c.convTaps, 0)
+	ffn = inkling2Conv(&s.conv[3], ffn, l.FFNConv, nil, st.position, c.ConvTaps, 0)
 	for i, v := range attn {
 		ffn[i] += v
 	}
@@ -417,25 +428,25 @@ func (m *quantInkling2) visit(st *inkling2Decode, visit inkling2Visit, cur []flo
 }
 
 func (m *quantInkling2) newDecode() *inkling2Decode {
-	return &inkling2Decode{states: make([]inkling2State, len(m.layout.visits)), logits: make([]float64, m.layout.vocab), routerOrder: make([]int, m.layout.experts)}
+	return &inkling2Decode{states: make([]inkling2State, len(m.Layout.Visits)), logits: make([]float64, m.Layout.Vocab), routerOrder: make([]int, m.Layout.Experts)}
 }
 
 func (m *quantInkling2) decode(st *inkling2Decode, token int, output bool) ([]float64, error) {
-	c := m.layout
-	if uint(token) >= uint(c.vocab) || st.position >= c.context {
+	c := m.Layout
+	if uint(token) >= uint(c.Vocab) || st.position >= c.Context {
 		return nil, fmt.Errorf("nlp: Inkling 2 token %d or position %d exceeds model dimensions", token, st.position)
 	}
-	cur := make([]float32, c.dim)
-	if err := m.embedding.GatherRowsF32(cur, []int{token}); err != nil {
+	cur := make([]float32, c.Dim)
+	if err := m.Embedding.GatherRowsF32(cur, []int{token}); err != nil {
 		return nil, err
 	}
-	rmsNormInto(cur, cur, m.embeddingNorm, c.eps)
+	rmsNormInto(cur, cur, m.EmbeddingNorm, c.Eps)
 	var blocks, bank [][]float32
 	var prelude, bankOut []float32
 	var preludeBlocks int
-	for _, visit := range c.visits {
-		if visit.layer == c.coreStart {
-			if visit.pass == 0 {
+	for _, visit := range c.Visits {
+		if visit.Layer == c.CoreStart {
+			if visit.Pass == 0 {
 				prelude, preludeBlocks = cur, len(blocks)
 			} else {
 				bank = slices.Clone(blocks[preludeBlocks+1:])
@@ -443,28 +454,28 @@ func (m *quantInkling2) decode(st *inkling2Decode, token int, output bool) ([]fl
 			}
 		}
 		var messages [][]float32
-		if visit.pass > 0 {
-			messages = inkling2Mix(bank, bankOut, m.layers[visit.layer].messageQuery)
+		if visit.Pass > 0 {
+			messages = inkling2Mix(bank, bankOut, m.Layers[visit.Layer].MessageQuery)
 		}
 		var err error
 		cur, err = m.visit(st, visit, cur, &blocks, messages)
 		if err != nil {
-			return nil, fmt.Errorf("nlp: Inkling 2 layer %d cache slot %d: %w", visit.layer, visit.cacheSlot, err)
+			return nil, fmt.Errorf("nlp: Inkling 2 layer %d cache slot %d: %w", visit.Layer, visit.CacheSlot, err)
 		}
 	}
 	st.position++
 	if !output {
 		return nil, nil
 	}
-	cur = inkling2Mix(blocks, cur, m.outputQuery)[0]
-	rmsNormInto(cur, cur, m.outputNorm, c.eps)
-	logits, err := inkling2Project(m.output, cur)
+	cur = inkling2Mix(blocks, cur, m.OutputQuery)[0]
+	rmsNormInto(cur, cur, m.OutputNorm, c.Eps)
+	logits, err := inkling2Project(m.Output, cur)
 	if err != nil {
 		return nil, err
 	}
 	for i, v := range logits {
-		if c.cap > 0 {
-			v = c.cap * float32(math.Tanh(float64(v/c.cap)))
+		if c.Cap > 0 {
+			v = c.Cap * float32(math.Tanh(float64(v/c.Cap)))
 		}
 		st.logits[i] = float64(v)
 	}
@@ -472,16 +483,16 @@ func (m *quantInkling2) decode(st *inkling2Decode, token int, output bool) ([]fl
 }
 
 func (m *quantInkling2) Generate(prompt []int, maxNew int, sampler TokenSampler, opts ...GenerateOption) ([]int, error) {
-	if len(prompt) == 0 || len(prompt) > m.layout.context {
-		return nil, fmt.Errorf("nlp: Inkling 2 prompt length must be in [1,%d]", m.layout.context)
+	if len(prompt) == 0 || len(prompt) > m.Layout.Context {
+		return nil, fmt.Errorf("nlp: Inkling 2 prompt length must be in [1,%d]", m.Layout.Context)
 	}
 	for _, token := range prompt {
-		if uint(token) >= uint(m.layout.vocab) {
+		if uint(token) >= uint(m.Layout.Vocab) {
 			return nil, fmt.Errorf("nlp: Inkling 2 prompt token %d is outside the vocabulary", token)
 		}
 	}
 	out := slices.Clone(prompt)
-	maxNew = min(maxNew, m.layout.context-len(prompt))
+	maxNew = min(maxNew, m.Layout.Context-len(prompt))
 	if maxNew <= 0 {
 		return out, nil
 	}
