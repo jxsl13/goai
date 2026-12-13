@@ -1,0 +1,57 @@
+# Reproduce the serving comparison
+
+`serve_compare.py` starts one OpenAI-compatible server at a time on loopback. It
+warms the model, sends the same seeded Poisson arrival trace to each engine, and
+rotates and reverses the order across cases and repetitions. The client queues
+jobs when the concurrency cap is reached. The report includes peak active
+workers alongside the configured cap. TTFT and end-to-end latency include
+client queue time.
+
+Use current engine releases. Download matching checkpoints in the 4-bit class
+and keep their exact revisions or hashes in the manifest. GoAI and llama.cpp can
+share one GGUF. vllm-metal uses the corresponding MLX-format checkpoint. The two
+formats can use different quantization layouts and produce different text.
+
+Copy `serve_engines.example.json` and update the executable and model paths. The
+example matches Qwen3.5-9B on Apple Silicon. Each command is an argument array
+with placeholders for `{host}`, `{port}`, `{concurrency}`, and `{context}`. A
+server that uses one context pool for all sequences can use `{context_total}`.
+Workload-independent request options can be set per engine, for example to
+disable reasoning in the chat template.
+
+Build the current GoAI server with `go build -o goai-serve ./cmd/goai-serve`.
+Use the current llama-server release and a vllm-metal environment with its
+compatible vLLM release. Install `transformers` and `jinja2` in the benchmark Python
+environment and give the harness the local tokenizer directory from the MLX
+checkpoint.
+
+```sh
+python internal/benchcompare/serve_compare.py \
+  --engines /path/to/engines.json \
+  --tokenizer /path/to/Qwen3.5-9B-4bit \
+  --workloads short agent long mixed structured \
+  --concurrency 1 2 4 8 16 64 \
+  --rate 2 --requests 64 --repeats 3 --seed 1867 \
+  --output /tmp/goai-serve-results.json
+```
+
+The workloads include a 128-token chat with a 256-token output budget, a
+three-turn agent conversation with a 4,096-token shared prefix and 200 output
+tokens per turn, long prompts with short responses, a mix with two long
+outliers, and a JSON object request. Set `--agent-prefix` to a value up to 8,192
+to measure a longer shared prefix. Input lengths are calibrated using the
+local chat template. Actual input and output token counts come from each
+engine's streamed usage events.
+
+The run writes JSON samples, a Markdown table, and per-server logs. ITL measures
+the time between SSE content events. One event can contain multiple tokens.
+TPOT uses the reported completion token count. Peak RSS is sampled for the
+server and its descendants and may count shared pages more than once. Start
+failures, rejected structured requests, and incomplete streams appear in the
+report and do not count as successful throughput.
+
+References
+
+- [vllm-metal releases](https://github.com/vllm-project/vllm-metal/releases)
+- [llama.cpp releases](https://github.com/ggml-org/llama.cpp/releases)
+- [MLX Qwen3.5-9B 4-bit model](https://huggingface.co/mlx-community/Qwen3.5-9B-4bit)

@@ -1,0 +1,445 @@
+#!/usr/bin/env python3
+"""Alternate local OpenAI-compatible inference servers under the same arrival trace."""
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from http.client import HTTPException
+from dataclasses import asdict, dataclass, field
+import json
+import math
+import os
+from pathlib import Path
+import platform
+import random
+import signal
+import socket
+import statistics
+import subprocess
+import threading
+import time
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+
+from serve_workload import FOLLOW_UPS, WORKLOADS, Job, Workloads
+
+
+@dataclass
+class Sample:
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    ttft: float | None = None
+    tpot: float | None = None
+    e2e: float = 0
+    queue: float = 0
+    event_gaps: list[float] = field(default_factory=list)
+    chunks: int = 0
+    finish: str = ""
+    error: str = ""
+
+
+def arrivals(rate, count, seed):
+    rng = random.Random(seed)
+    trace = [0.0]
+    for _ in range(count - 1):
+        trace.append(trace[-1] + rng.expovariate(rate))
+    return trace
+
+
+def events(response):
+    payload = []
+    for line in response:
+        line = line.rstrip(b"\r\n")
+        if not line:
+            if payload:
+                yield b"\n".join(payload)
+                payload.clear()
+        elif line.startswith(b"data:"):
+            payload.append(line[5:].lstrip(b" "))
+    if payload:
+        yield b"\n".join(payload)
+
+
+def response_error(exc):
+    if isinstance(exc, HTTPError):
+        with exc:
+            body = exc.read(2048).decode(errors="replace")
+        try:
+            error = json.loads(body)["error"]
+            body = ": ".join(str(error[k]) for k in ("code", "message") if error.get(k)) or body
+        except (ValueError, KeyError, TypeError, AttributeError):
+            pass
+        return f"HTTP {exc.code}: {str(body)[:240]}"
+    return f"{type(exc).__name__}: {exc}"
+
+
+def chat(url, model, messages, output, structured, options, timeout, due, clock=time.monotonic):
+    payload = {
+        **options, "model": model, "messages": messages, "max_tokens": output,
+        "temperature": 0, "stream": True, "stream_options": {"include_usage": True},
+    }
+    if structured:
+        payload["response_format"] = {"type": "json_object"}
+    sample = Sample(queue=max(0.0, clock() - due))
+    request = Request(url + "/chat/completions", json.dumps(payload).encode(),
+                      {"Content-Type": "application/json", "Accept": "text/event-stream"})
+    pieces = []
+    seen_done = False
+    first = last = None
+    try:
+        with urlopen(request, timeout=timeout) as response:
+            for event in events(response):
+                if event == b"[DONE]":
+                    seen_done = True
+                    break
+                data = json.loads(event)
+                if data.get("error"):
+                    raise ValueError(str(data["error"]))
+                usage = data.get("usage")
+                if usage:
+                    sample.prompt_tokens = usage["prompt_tokens"]
+                    sample.completion_tokens = usage["completion_tokens"]
+                for choice in data.get("choices", []):
+                    delta = choice.get("delta") or {}
+                    content = delta.get("content") or ""
+                    reasoning = delta.get("reasoning_content") or delta.get("reasoning") or ""
+                    if content or reasoning:
+                        now = clock()
+                        sample.chunks += 1
+                        if first is None:
+                            first = now
+                            sample.ttft = first - due
+                        else:
+                            sample.event_gaps.append(now - last)
+                        last = now
+                        pieces.append(content)
+                    sample.finish = choice.get("finish_reason") or sample.finish
+        if not seen_done or not sample.finish or sample.prompt_tokens <= 0 or first is None:
+            raise ValueError("incomplete stream or missing usage")
+        if sample.completion_tokens > 1 and sample.chunks > 1:
+            sample.tpot = (last - first) / (sample.completion_tokens - 1)
+        if structured:
+            parsed = json.loads("".join(pieces))
+            if not isinstance(parsed, dict) or not {"finding", "measurement"} <= parsed.keys():
+                raise ValueError("structured output omitted requested object keys")
+    except (OSError, HTTPException, ValueError, KeyError, TypeError) as exc:
+        sample.error = response_error(exc)
+    sample.e2e = clock() - due
+    return sample, "".join(pieces)
+
+
+def run_job(url, engine, job: Job, timeout, due):
+    messages = [m.copy() for m in job.messages]
+    samples = []
+    for turn, output in enumerate(job.outputs):
+        if turn:
+            due = time.monotonic()
+        sample, content = chat(url, engine["model"], messages, output, job.structured,
+                               engine.get("request_options", {}), timeout, due)
+        samples.append(sample)
+        if sample.error or turn + 1 == len(job.outputs):
+            break
+        messages += [
+            {"role": "assistant", "content": content},
+            {"role": "user", "content": FOLLOW_UPS[turn]},
+        ]
+    return samples
+
+
+def run_trace(url, engine, jobs, trace, concurrency, timeout):
+    batches = []
+    active = peak = 0
+    lock = threading.Lock()
+
+    def run(job, due):
+        nonlocal active, peak
+        with lock:
+            active += 1
+            peak = max(peak, active)
+        try:
+            return run_job(url, engine, job, timeout, due)
+        finally:
+            with lock:
+                active -= 1
+
+    with ThreadPoolExecutor(max_workers=concurrency) as pool:
+        start = time.monotonic()
+        for job, offset in zip(jobs, trace, strict=True):
+            due = start + offset
+            delay = due - time.monotonic()
+            if delay > 0:
+                time.sleep(delay)
+            batches.append(pool.submit(run, job, due))
+        samples = [s for batch in batches for s in batch.result()]
+        elapsed = time.monotonic() - start
+    return samples, elapsed, peak
+
+
+def percentile(values, p):
+    if not values:
+        return None
+    values = sorted(values)
+    rank = max(0, math.ceil(len(values) * p / 100) - 1)
+    return values[rank] * 1000
+
+
+def summarize(samples, elapsed):
+    successful = [s for s in samples if not s.error]
+    metrics = {
+        "requests": len(samples),
+        "succeeded": len(successful),
+        "failed": len(samples) - len(successful),
+        "request_s": len(successful) / elapsed,
+        "output_tok_s": sum(s.completion_tokens for s in successful) / elapsed,
+        "median_input_tokens": statistics.median(s.prompt_tokens for s in successful) if successful else None,
+        "errors": sorted({s.error for s in samples if s.error}),
+    }
+    for name, data in (
+        ("ttft", [s.ttft for s in successful if s.ttft is not None]),
+        ("e2e", [s.e2e for s in successful]),
+        ("tpot", [s.tpot for s in successful if s.tpot is not None]),
+        ("itl", [gap for s in successful for gap in s.event_gaps]),
+    ):
+        for p in (50, 99):
+            metrics[f"{name}_p{p}_ms"] = percentile(data, p)
+    return metrics
+
+
+class PeakRSS:
+    """Track sampled RSS of the server and its descendants in KiB."""
+
+    def __init__(self, pid):
+        self.pid = pid
+        self.peak = 0
+        self.stop = threading.Event()
+        self.thread = threading.Thread(target=self.sample, daemon=True)
+
+    def sample(self):
+        while not self.stop.is_set():
+            try:
+                rows = subprocess.check_output(["ps", "-axo", "pid=,ppid=,rss="], text=True)
+                processes = {pid: (parent, rss) for pid, parent, rss in
+                             (map(int, row.split()) for row in rows.splitlines())}
+                included = {self.pid}
+                while True:
+                    children = {pid for pid, (parent, _) in processes.items() if parent in included}
+                    if children <= included:
+                        break
+                    included |= children
+                self.peak = max(self.peak, sum(processes[p][1] for p in included if p in processes))
+            except (OSError, ValueError, subprocess.SubprocessError):
+                return
+            self.stop.wait(0.25)
+
+    def close(self):
+        self.stop.set()
+        self.thread.join()
+
+
+def wait_ready(proc, url, timeout):
+    until = time.monotonic() + timeout
+    while time.monotonic() < until:
+        if proc.poll() is not None:
+            raise RuntimeError(f"server exited with status {proc.returncode}")
+        try:
+            with urlopen(url + "/health", timeout=2):
+                return
+        except (URLError, OSError):
+            time.sleep(0.25)
+    raise RuntimeError("server did not become ready")
+
+
+def stop_process(proc):
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    try:
+        proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait()
+
+
+@contextmanager
+def launch(engine, concurrency, context_size, log, timeout):
+    host = "127.0.0.1"
+    with socket.socket() as sock:
+        sock.bind((host, 0))
+        port = sock.getsockname()[1]
+    url = f"http://{host}:{port}"
+    args = [arg.format(host=host, port=port, url=url, concurrency=concurrency,
+                       context=context_size, context_total=context_size * concurrency)
+            for arg in engine["command"]]
+    with log.open("w") as out:
+        proc = subprocess.Popen(args, stdout=out, stderr=subprocess.STDOUT, start_new_session=True,
+                                env=os.environ | engine.get("env", {}))
+        rss = PeakRSS(proc.pid)
+        rss.thread.start()
+        try:
+            wait_ready(proc, url, timeout)
+            yield url + "/v1", rss, args
+        finally:
+            rss.close()
+            stop_process(proc)
+
+
+def host_info():
+    def sysctl(name):
+        try:
+            return subprocess.check_output(["sysctl", "-n", name], text=True,
+                                           stderr=subprocess.DEVNULL).strip()
+        except (OSError, subprocess.SubprocessError):
+            return ""
+    memory = sysctl("hw.memsize")
+    return {"os": platform.platform(), "arch": platform.machine(),
+            "cpu": sysctl("machdep.cpu.brand_string") or platform.processor(),
+            "memory_bytes": int(memory) if memory.isdecimal() else None}
+
+def compare(args, engines, workloads):
+    report = {
+        "machine": platform.platform(), "host": host_info(),
+        "engines": engines, "python": platform.python_version(),
+        "transformers": args.transformers_version,
+        "seed": args.seed, "arrival_rate_jobs_s": args.rate, "jobs": args.requests,
+        "context": args.context, "agent_prefix": args.agent_prefix,
+        "tokenizer": str(args.tokenizer.resolve()),
+        "timing": "TTFT and E2E include client queueing; ITL measures inter-event gaps.",
+        "memory": "Peak sampled RSS of server and descendants; shared pages may be counted twice.",
+        "runs": [],
+    }
+    traces = {w: arrivals(args.rate, args.requests, args.seed) for w in args.workloads}
+    for repeat in range(args.repeats):
+        for wi, workload in enumerate(args.workloads):
+            jobs = workloads.jobs(workload, args.requests)
+            for ci, concurrency in enumerate(args.concurrency):
+                # Rotate the first engine across cases and reverse on repetitions.
+                offset = (wi + ci) % len(engines)
+                order = engines[offset:] + engines[:offset]
+                if repeat % 2:
+                    order.reverse()
+                for engine in order:
+                    name = f"{repeat + 1}-{workload}-{concurrency}-{engine['name']}"
+                    print(name, flush=True)
+                    log = args.output.parent / f"{args.output.stem}-{name}.log"
+                    run = {"engine": engine["name"], "workload": workload,
+                           "concurrency": concurrency, "repeat": repeat + 1, "log": log.name}
+                    try:
+                        with launch(engine, concurrency, args.context, log, args.timeout) as (url, rss, argv):
+                            warm = [{"role": "user", "content": "Say hello."}]
+                            sample, _ = chat(url, engine["model"], warm, 8, False,
+                                             engine.get("request_options", {}), args.timeout, time.monotonic())
+                            if sample.error:
+                                raise RuntimeError("warmup: " + sample.error)
+                            samples, elapsed, peak = run_trace(url, engine, jobs, traces[workload],
+                                                         concurrency, args.timeout)
+                            run.update(summary=summarize(samples, elapsed), samples=[asdict(s) for s in samples],
+                                       elapsed=elapsed, peak_workers=peak, peak_rss_mib=rss.peak / 1024, command=argv)
+                    except (OSError, RuntimeError) as exc:
+                        run["error"] = str(exc)
+                    report["runs"].append(run)
+                    write_report(args.output, report)
+    return report
+
+
+def write_report(path, report):
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(report, indent=2) + "\n")
+    tmp.replace(path)
+    table = path.with_suffix(".md")
+    if table == path:
+        table = path.with_suffix(".report.md")
+    table.write_text(markdown(report), encoding="utf-8")
+
+
+def markdown(report):
+    lines = [
+        "# OpenAI-compatible serving comparison", "",
+        f"Machine: `{report['machine']}`.",
+        f"Poisson arrivals at {report['arrival_rate_jobs_s']} jobs/s, seed {report['seed']}, "
+        f"{report['jobs']} jobs per run, context limit {report['context']}.", "",
+        report["timing"], report["memory"], "",
+    ]
+    host = report.get("host", {})
+    if host.get("cpu"):
+        lines.insert(4, f"CPU: {host['cpu']}; memory: {host.get('memory_bytes') or 'unknown'} bytes.")
+    for engine in report["engines"]:
+        lines.append(f"- {engine['name']} {engine['version']} with `{engine['checkpoint']}`.")
+    lines.extend(["", "| Workload | Concurrency cap | Peak workers | Engine | Success | Requests/s | Output tok/s | Input tok | TTFT p50/p99 ms | ITL p50/p99 ms | TPOT p50/p99 ms | E2E p99 ms | Peak RSS MiB |",
+                  "| --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"])
+    groups = {}
+    for run in report["runs"]:
+        groups.setdefault((run["workload"], run["concurrency"], run["engine"]), []).append(run)
+    failures = []
+    for (workload, concurrency, engine), runs in groups.items():
+        stats = [r["summary"] for r in runs if "summary" in r]
+        def median(name):
+            values = [s[name] for s in stats if s[name] is not None]
+            return f"{statistics.median(values):.1f}" if values else "—"
+        def pair(name):
+            return f"{median(name+'_p50_ms')} / {median(name+'_p99_ms')}"
+        for r in runs:
+            if "error" in r:
+                failures.append(f"- {engine} / {workload} / {concurrency}: {r['error']}. See `{r['log']}`.")
+        for error in sorted({e for s in stats for e in s["errors"]}):
+            failures.append(f"- {engine} / {workload} / {concurrency}: {error}.")
+        good, total = (sum(s[k] for s in stats) for k in ("succeeded", "requests"))
+        rss = [r["peak_rss_mib"] for r in runs if "peak_rss_mib" in r]
+        rss_cell = f"{max(rss):.1f}" if rss else "—"
+        peak = max((r.get("peak_workers", 0) for r in runs), default=0)
+        lines.append(f"| {workload} | {concurrency} | {peak} | {engine} | {good}/{total} | {median('request_s')} | {median('output_tok_s')} | {median('median_input_tokens')} | {pair('ttft')} | {pair('itl')} | {pair('tpot')} | {median('e2e_p99_ms')} | {rss_cell} |")
+    lines.extend(["", "Rate and latency cells are medians across runs. Peak RSS is the largest sample across runs."])
+    if failures:
+        lines.extend(["", "## Failures", "", *failures])
+    return "\n".join(lines) + "\n"
+
+def load_manifest(path):
+    engines = json.loads(path.read_text())
+    if not isinstance(engines, list) or not engines:
+        raise ValueError("manifest must contain a nonempty array of engines")
+    for e in engines:
+        for field in ("name", "command", "version", "model", "checkpoint"):
+            if not e.get(field):
+                raise ValueError(f"engine requires {field}")
+        if not e["name"].replace("-", "").replace("_", "").replace(".", "").isalnum():
+            raise ValueError("engine names must be safe filename components")
+        if not isinstance(e["command"], list) or not all(isinstance(arg, str) for arg in e["command"]):
+            raise ValueError("engine commands must contain argv strings")
+    if len({e["name"] for e in engines}) != len(engines):
+        raise ValueError("engine names must be unique")
+    return engines
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--engines", type=Path, required=True)
+    parser.add_argument("--tokenizer", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--workloads", nargs="+", choices=WORKLOADS, default=WORKLOADS)
+    parser.add_argument("--concurrency", nargs="+", type=int, default=[1, 2, 4, 8, 16, 64])
+    parser.add_argument("--requests", type=int, default=64)
+    parser.add_argument("--rate", type=float, default=2)
+    parser.add_argument("--repeats", type=int, default=3)
+    parser.add_argument("--seed", type=int, default=1867)
+    parser.add_argument("--context", type=int, default=9216)
+    parser.add_argument("--agent-prefix", type=int, choices=range(4096, 8193), default=4096,
+                        metavar="4096..8192")
+    parser.add_argument("--timeout", type=float, default=300)
+    args = parser.parse_args()
+    if min(*args.concurrency, args.requests, args.repeats, args.context) <= 0 or not (
+        math.isfinite(args.rate) and math.isfinite(args.timeout) and min(args.rate, args.timeout) > 0
+    ):
+        parser.error("capacities, arrival rate and timeout must be positive")
+    if "mixed" in args.workloads and args.requests < 3:
+        parser.error("mixed needs at least three requests")
+    from importlib.metadata import version
+    from transformers import AutoTokenizer
+
+    args.transformers_version = version("transformers")
+    tokenizer = AutoTokenizer.from_pretrained(args.tokenizer, local_files_only=True)
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    compare(args, load_manifest(args.engines), Workloads(tokenizer, args.agent_prefix))
+
+
+if __name__ == "__main__":
+    main()
