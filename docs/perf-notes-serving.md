@@ -156,3 +156,13 @@ The M2 Pro HTTP comparison used Go 1.27.5, GoAI baseline `dfb0f2341`, llama.cpp 
 | 64 | 50.4 | 59.2 | 59.5 | 52.6 | 1583.4 | 509.5 | 6941.6 | 2719.6 |
 
 Reproduce with the Qwen3.5-9B serving manifest and `serve_compare.py --workloads structured --concurrency 16 64 --requests 64 --rate 32 --context 1024 --repeats 1 --seed 1867`.
+
+### Mixed sampling on Metal
+
+The batch scheduler and `GenerateBatch` can mix greedy, regex-guided and pure top-p rows in one device logits batch. The top-p kernel finds the weighted cutoff, keeps boundary ties and draws in token order. Ambiguous draws use the same seeded variate on a single downloaded row. Requests with sampling controls outside this device path can fall back one row at a time when the batch also has device draws.
+
+The 64-slot native fixture compares generated token IDs and logprobs with the float64 host sampler. It completed the greedy, top-p and regex-guided mix without full-batch or per-row downloads. A separate mixed top-k case checks that host work downloads only the rows using that policy.
+
+On the M2 Pro, replaying 64 captured Qwen3.5-9B Q4_K_M rows with 248,320 logits per row at temperature 0.8 and top-p 0.9 took about 245 ms with the full download and host sampler. The Metal path took about 17.5 ms, including one ambiguous row sampled on the host. All 64 seeded token IDs matched. These are medians of two alternating runs per path after warmup for the sampling step.
+
+With the same Qwen checkpoint and 64 active slots, guided decoding measured 5.04 ms/token against 4.98 ms/token unguided, a 1.2% difference. Both paths produced identical token IDs across 24 timed decode steps per slot. The accepting regex holds vocabulary eligibility constant so the comparison isolates the guide and mask-processing cost. Reproduce with `GOAI_TEST_QWEN35_GUIDED_SPEED=/path/to/model.gguf go test -tags metal ./nlp/gpu -run '^TestMetalGuidedDecodeSpeed$' -count=1 -v`.

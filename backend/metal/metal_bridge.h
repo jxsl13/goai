@@ -499,6 +499,22 @@ int mtl_devbuf_greedy_index(void* handle, int n);
 int mtl_devbuf_greedy_rows(void* handle, int width, int rows, int* indices);
 int mtl_devbuf_masked_greedy_rows(void* handle, const uint32_t* masks, int width, int rows, int* indices);
 int mtl_devbuf_masked_logprobs(void* handle, const uint32_t* masks, const int32_t* counts, int width, int rows, int capacity, int32_t* indices, float* scores);
+typedef struct {
+    float inv_temperature, top_p, uniform;
+    uint32_t row;
+} mtl_nucleus_draw;
+
+typedef struct {
+    int32_t token;
+    float logit, peak;
+    uint32_t padding;
+    uint64_t weight_total, cutoff_before, cutoff_through, draw_before, draw_through;
+} mtl_nucleus_result;
+
+int mtl_devbuf_sample_nucleus(void *handle, const char *source, size_t source_length,
+                              const uint32_t *masks, int width, int rows,
+                              const mtl_nucleus_draw *params, int draws, mtl_nucleus_result *output);
+int mtl_devbuf_download_range(void *handle, void *dst, size_t offset, size_t length);
 // Select the k highest values from the first n resident f32 elements. Results are ordered by
 // descending value and ascending index for ties. The coherent-UMA scan materializes only k pairs.
 int mtl_devbuf_topk(void* handle, int n, int k, int* out_idx, float* out_val);

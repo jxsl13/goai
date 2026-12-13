@@ -103,8 +103,7 @@ func GenerateBatch(dec gpudecode.BatchedLlama, requests []BatchRequest) ([][]int
 		}
 	}
 	inputs := make([]int32, len(active))
-	var host []float32
-	var sampleLogits []float64
+	var draw batchIteration
 	for len(active) > 0 {
 		greedy := true
 		for row, i := range active {
@@ -129,15 +128,39 @@ func GenerateBatch(dec gpudecode.BatchedLlama, requests []BatchRequest) ([][]int
 			if err != nil {
 				return nil, err
 			}
-			width = result.Cols()
-			size := result.Rows() * width
-			host = slices.Grow(host[:0], size)[:size]
-			err = result.DownloadF32(host)
+			var picks []int32
+			used := false
+			// Callbacks can affect later samples in this same iteration.
+			// Preserve the host loop's draw/callback order in that case.
+			if !slices.ContainsFunc(active, func(i int) bool { return states[i].control.TokenCallback != nil }) {
+				draw.samplingRows = slices.Grow(draw.samplingRows[:0], len(active))[:len(active)]
+				for row, i := range active {
+					draw.samplingRows[row] = batchSamplingRow{
+						history: out[i], sampler: requests[i].Sampler, logprobs: -1,
+						enabled: states[i].pos+1 >= len(requests[i].Prompt),
+					}
+				}
+				draw.scoreStride = 0
+				picks, used, err = draw.maskedDraw(result)
+				clear(draw.samplingRows)
+				if err != nil {
+					result.Free()
+					return nil, err
+				}
+			}
+			if used {
+				next, greedy = picks, true
+			} else {
+				width = result.Cols()
+				size := result.Rows() * width
+				draw.host = slices.Grow(draw.host[:0], size)[:size]
+				err = result.DownloadF32(draw.host)
+				draw.samplerLogits = slices.Grow(draw.samplerLogits[:0], width)[:width]
+			}
 			result.Free()
 			if err != nil {
 				return nil, err
 			}
-			sampleLogits = slices.Grow(sampleLogits[:0], width)[:width]
 		}
 		pending := active[:0]
 		for row, i := range active {
@@ -153,7 +176,7 @@ func GenerateBatch(dec gpudecode.BatchedLlama, requests []BatchRequest) ([][]int
 			case greedy:
 				token = int(next[row])
 			default:
-				token = sampleBatchRow(sampler, host[row*width:][:width], sampleLogits, out[i])
+				token = sampleBatchRow(sampler, draw.host[row*width:][:width], draw.samplerLogits, out[i])
 			}
 			out[i] = append(out[i], token)
 			if st.control.Stop(token, sampler) || len(out[i]) == st.end {
