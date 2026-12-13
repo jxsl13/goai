@@ -236,7 +236,7 @@ int vk_recorder_qk_head_norm(void* rec, const uint32_t* spv, int spvLen, void* q
     int rows, int qStride, int kStride, int kOffset, int qHeads, int kHeads, int width, float qEps, float kEps);
 int vk_recorder_rmsnorm(void* rec, const uint32_t* spv, int spvLen, void* xh, void* gh, void* oh, int rows, int dim, float eps);
 int vk_recorder_rmsnorm_q8_project(void* rec, const uint32_t* spv, int spvLen, void* x, void* gain,
-                                   void* weights, void* normalized, void* out, float eps);
+                                   void* weights, void* normalized, void* out, int inputs, int outputs, float eps);
 int vk_recorder_layernorm(void* rec, const uint32_t* spv, int spvLen, void* xh, void* gh, void* bh, void* oh, int rows, int dim, float eps);
 int vk_recorder_addbias(void* rec, const uint32_t* spv, int spvLen, void* xh, void* bh, void* oh, int rows, int n);
 int vk_recorder_rope(void* rec, const uint32_t* spv, int spvLen, void* qh, void* invh, void* oh,
