@@ -3,8 +3,7 @@ using namespace metal;
 
 constant ushort format [[function_constant(0)]];
 constant ushort outputRows [[function_constant(1)]];
-constant bool cachedGrid [[function_constant(2)]];
-constant ushort lanesPerRow [[function_constant(3)]];
+constant bool fullGroups [[function_constant(2)]];
 
 inline uint parity_signs(uint bits) {
     return bits | ((popcount(bits) & 1u) << 7);
@@ -18,17 +17,19 @@ inline uint read_u32(device const uchar *p) {
     return read_u16(p) | (read_u16(p + 2) << 16);
 }
 
-inline uchar4 load_grid(device const uchar4 *grid, threadgroup const uchar4 *local, uint index) {
-    return cachedGrid ? local[index] : grid[index];
+// The four low bytes become half mantissas in lane order [0, 2, 1, 3].
+// IQ1 stores each ternary code multiplied by eight to match the spacing
+// of one eighth at 128. Subtracting the bias yields the signed grid.
+inline half4 ternary_values(uint word, half bias) {
+    const uint2 lanes = (uint2(word, word >> 8) & 0x00ff00ffu) | 0x58005800u;
+    half4 decoded = as_type<half4>(lanes) - bias;
+    // IQ1_M reads the input in wire order and permutes the weight lanes.
+    return format == 29 ? decoded.xzyw : decoded;
 }
 
-inline float4 apply_signs(float4 values, uint signs) {
-    uint4 mask = (uint4(signs) << uint4(31, 30, 29, 28)) & 0x80000000u;
-    return as_type<float4>(as_type<uint4>(values) ^ mask);
-}
-
-inline float signed_dot(float4 x, uchar4 grid, uint signs) {
-    return dot(apply_signs(x, signs), float4(grid));
+inline half4 signed_values(half4 values, uint signs) {
+    const ushort4 mask = (ushort4(ushort(signs)) << ushort4(15, 13, 14, 12)) & 0x8000;
+    return as_type<half4>(as_type<ushort4>(values) ^ mask);
 }
 
 inline bool ternary_grid() {
@@ -88,10 +89,6 @@ inline TernaryGroup ternary_group(device const uchar *w, IQBand b, uint band, us
     return {index, 1 + 2 * factor, negative ? 1.125f : 0.875f};
 }
 
-inline float4 ternary_values(uint word) {
-    return float4((uint4(word) >> uint4(0, 2, 4, 6)) & 3);
-}
-
 inline uint3 signed_group(device const uchar *w, IQBand b, uint band, ushort j) {
     if (format == 18 || format == 21) {
         uint code = read_u16(w + 2 + 8 * band + 2 * j);
@@ -125,18 +122,18 @@ inline float2 signed_scales(uint scale) {
 }
 
 inline float band_dot(device const uchar *w, uint band, thread const float4 *x,
-                      float4 sums, device const uchar4 *grid, threadgroup const uchar4 *local) {
+                      threadgroup const uint2 *grid) {
     IQBand b = read_band(w, band);
     if (ternary_grid()) {
         float sum = 0;
         #pragma clang loop unroll(full)
         for (ushort j = 0; j < 4; ++j) {
             TernaryGroup g = ternary_group(w, b, band, j);
-            uint packed = cachedGrid ? ((threadgroup const ushort *)local)[g.index]
-                                     : ((device const ushort *)grid)[g.index];
-            float dot8 = dot(x[2 * j], ternary_values(packed)) +
-                         dot(x[2 * j + 1], ternary_values(packed >> 8));
-            sum += g.factor * (dot8 - g.bias * sums[j]);
+            uint2 words = grid[g.index];
+            half bias = half(128.f + g.bias);
+            float dot8 = dot(x[2 * j], float4(ternary_values(words.x, bias))) +
+                         dot(x[2 * j + 1], float4(ternary_values(words.y, bias)));
+            sum += g.factor * dot8;
         }
         return sum * b.d;
     }
@@ -145,13 +142,22 @@ inline float band_dot(device const uchar *w, uint band, thread const float4 *x,
     #pragma clang loop unroll(full)
     for (ushort j = 0; j < 4; ++j) {
         uint3 g = signed_group(w, b, band, j);
-        float dot8 = signed_dot(x[2 * j], load_grid(grid, local, g.x), g.z) +
-                     signed_dot(x[2 * j + 1], load_grid(grid, local, g.y), g.z >> 4);
-        sum[j / 2] += dot8;
+        half4 low = signed_values(as_type<half4>(grid[g.x]), g.z);
+        half4 high = signed_values(as_type<half4>(grid[g.y]), g.z >> 4);
+        sum[j / 2] += dot(x[2 * j], float4(low)) + dot(x[2 * j + 1], float4(high));
     }
     if (format == 16 || format == 18 || format == 21)
         return b.d * signed_scales(b.scale).x * (sum.x + sum.y);
     return b.d * dot(sum, signed_scales(b.scale));
+}
+
+inline float4 apply_signs(float4 values, uint signs) {
+    uint4 mask = (uint4(signs) << uint4(31, 30, 29, 28)) & 0x80000000u;
+    return as_type<float4>(as_type<uint4>(values) ^ mask);
+}
+
+inline float4 packed_ternary_values(uint word) {
+    return float4((uint4(word) >> uint4(0, 2, 4, 6)) & 3);
 }
 
 // Expand a contiguous band in the [N,K] operand consumed by the prefill GEMM.
@@ -172,8 +178,8 @@ kernel void iq_grid_expand_f16(device const uchar *weights [[buffer(0)]],
             TernaryGroup g = ternary_group(w, b, withinBlock, j);
             uint packed = ((device const ushort *)grid)[g.index];
             float scale = b.d * g.factor;
-            out[2 * j] = half4(scale * (ternary_values(packed) - g.bias));
-            out[2 * j + 1] = half4(scale * (ternary_values(packed >> 8) - g.bias));
+            out[2 * j] = half4(scale * (packed_ternary_values(packed) - g.bias));
+            out[2 * j + 1] = half4(scale * (packed_ternary_values(packed >> 8) - g.bias));
         }
     } else {
         float2 scales = b.d * signed_scales(b.scale);
@@ -188,43 +194,34 @@ kernel void iq_grid_expand_f16(device const uchar *weights [[buffer(0)]],
 
 kernel void iq_grid_decode(device const float4 *input [[buffer(0)]],
     device const uchar *weights [[buffer(1)]], device float *out [[buffer(2)]],
-    constant uint2 &shape [[buffer(3)]], device const uchar4 *grid [[buffer(4)]],
-    threadgroup uchar4 *local [[threadgroup(0)]], uint group [[threadgroup_position_in_grid]],
+    constant uint2 &shape [[buffer(3)]], device const uint2 *grid [[buffer(4)]],
+    threadgroup uint2 *local [[threadgroup(0)]], uint group [[threadgroup_position_in_grid]],
     ushort tid [[thread_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]],
     ushort sg [[simdgroup_index_in_threadgroup]], ushort groups [[simdgroups_per_threadgroup]]) {
-    if (cachedGrid) {
-        if (ternary_grid()) {
-            for (uint i = tid; i < 2048; i += 32 * groups)
-                ((threadgroup ushort *)local)[i] = ((device const ushort *)grid)[i];
-        } else {
-            const ushort entries = format == 18 ? 256 : format == 16 || format == 21 ? 512 :
-                                   format == 17 ? 1024 : 2048;
-            for (uint i = tid; i < entries; i += 32 * groups) local[i] = grid[i];
-        }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-    }
+    constexpr ushort lanesPerRow = 8;
+    const ushort entries = format == 18 ? 256 : format == 16 || format == 21 ? 512 :
+                           format == 17 ? 1024 : 2048;
+    for (uint i = tid; i < entries; i += 32 * groups) local[i] = grid[i];
+    threadgroup_barrier(mem_flags::mem_threadgroup);
     // A SIMD group holds independent row teams. Each lane reuses its input band across several rows.
     uint first = outputRows * ((group * groups + sg) * (32 / lanesPerRow) + lane / lanesPerRow);
     ushort laneInRow = lane % lanesPerRow;
-    if (first >= shape.y) return;
+    if (!fullGroups && first >= shape.y) return;
     const uint block = iq_block_bytes();
     uint rowBytes = block * (shape.x / 256);
     float acc[4] = {};
     for (uint i = laneInRow; i < shape.x / 32; i += lanesPerRow) {
         float4 x[8];
-        float4 sum4 = 0;
         #pragma clang loop unroll(full)
-        for (ushort j = 0; j < 8; ++j) x[j] = input[i * 8 + j];
-        if (ternary_grid()) {
-            #pragma clang loop unroll(full)
-            for (ushort j = 0; j < 4; ++j)
-                sum4[j] = dot(x[2 * j] + x[2 * j + 1], float4(1));
+        for (ushort j = 0; j < 8; ++j) {
+            float4 value = input[i * 8 + j];
+            x[j] = format == 29 ? value : value.xzyw;
         }
         #pragma clang loop unroll(full)
         for (ushort row = 0; row < outputRows; ++row) {
-            if (first + row < shape.y) {
+            if (fullGroups || first + row < shape.y) {
                 device const uchar *w = weights + ulong(first + row) * rowBytes + (i / 8) * block;
-                acc[row] += band_dot(w, i % 8, x, sum4, grid, local);
+                acc[row] += band_dot(w, i % 8, x, local);
             }
         }
     }
@@ -233,6 +230,6 @@ kernel void iq_grid_decode(device const float4 *input [[buffer(0)]],
         float total = acc[row];
         for (ushort shuffle = lanesPerRow / 2; shuffle > 0; shuffle /= 2)
             total += simd_shuffle_xor(total, shuffle);
-        if (laneInRow == 0 && first + row < shape.y) out[first + row] = total;
+        if (laneInRow == 0 && (fullGroups || first + row < shape.y)) out[first + row] = total;
     }
 }

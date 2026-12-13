@@ -2933,7 +2933,7 @@ int mtl_qmatmul_iq4_xs(const float* X, const unsigned char* W, float* O, int M, 
     }
 }
 
-static id<MTLBuffer> gPackedIQGrids[7];
+static id<MTLBuffer> gIQDecodeGrids[7], gIQPrefillGrids[7];
 static NSString *iqGridSource;
 
 void mtl_set_iq_grid_source(const char *source, size_t length) {
@@ -2964,15 +2964,33 @@ static int iq_grid_format(int type) {
     }
 }
 
+static void upload_iq_grid_layouts(int type, const uint8_t *grid, int count) {
+    if (!iqGridSource || count <= 0 || count % 4) return;
+    const int index = iq_grid_format(type);
+    // Prefill reads the compact bytes directly. Decode stages the half
+    // values in threadgroup memory and shares the input permutation.
+    gIQPrefillGrids[index] = [gDevice newBufferWithBytes:grid length:(NSUInteger)count
+                                               options:MTLResourceStorageModeShared];
+    id<MTLBuffer> buffer = [gDevice newBufferWithLength:(NSUInteger)count * sizeof(__fp16)
+                                             options:MTLResourceStorageModeShared];
+    if (!buffer) return;
+    __fp16 *out = buffer.contents;
+    const int lanes[] = {0, 2, 1, 3};
+    for (int i = 0; i < count; i += 4)
+        for (int j = 0; j < 4; ++j)
+            out[i + j] = (__fp16)grid[i + lanes[j]];
+    gIQDecodeGrids[index] = buffer;
+}
+
 static void upload_iq_grid_bytes(int type, const float *grid, int count) {
-    if (!iqGridSource) return;
+    if (!iqGridSource || count <= 0 || count > 4096) return;
     uint8_t bytes[4096];
     for (int i = 0; i < count; ++i) {
-        int value = (int)roundf(grid[i]);
-        if (value < 0 || value > 255 || fabsf(grid[i] - value) > 1e-4f) return;
-        bytes[i] = (uint8_t)value;
+        float integral = roundf(grid[i]);
+        if (!(integral >= 0 && integral <= 255 && fabsf(grid[i] - integral) <= 1e-4f)) return;
+        bytes[i] = (uint8_t)integral;
     }
-    gPackedIQGrids[iq_grid_format(type)] = [gDevice newBufferWithBytes:bytes length:count options:MTLResourceStorageModeShared];
+    upload_iq_grid_layouts(type, bytes, count);
 }
 
 // Shared exact-grid IQ1 family. IQ1_S and IQ1_M use the same 2048x8 ternary
@@ -3076,6 +3094,18 @@ int mtl_iq1_grid_upload(const unsigned short* grid, int count) {
         gIQ1Grid = [gDevice newBufferWithBytes:grid length:(size_t)count*sizeof(unsigned short)
                                            options:MTLResourceStorageModeShared];
         if (gIQ1Grid == nil) return -3;
+    }
+    if (iqGridSource) {
+        id<MTLBuffer> buffer = [gDevice newBufferWithLength:(NSUInteger)count * 8
+                                                 options:MTLResourceStorageModeShared];
+        if (buffer) {
+            uint8_t *out = buffer.contents;
+            for (int i = 0; i < count; ++i)
+                for (int lane = 0; lane < 8; ++lane)
+                    out[8 * i + lane] = ((grid[i] >> (2 * lane)) & 3) << 3;
+            gIQDecodeGrids[iq_grid_format(19)] = buffer;
+            gIQDecodeGrids[iq_grid_format(29)] = buffer;
+        }
     }
     return 0;
 }
@@ -3346,7 +3376,7 @@ int mtl_iq2_s_grid_upload(const unsigned short* grid, int count) {
             uint16_t code = (grid[i] >> (2 * j)) & 3;
             expanded[8 * i + j] = 8 + 17 * code + (code >> 1);
         }
-    gPackedIQGrids[iq_grid_format(22)] = [gDevice newBufferWithBytes:expanded length:sizeof(expanded) options:MTLResourceStorageModeShared];
+    upload_iq_grid_layouts(22, expanded, sizeof(expanded));
     return 0;
 }
 
@@ -6897,8 +6927,8 @@ static id<MTLComputePipelineState> quant_legacy_q5_pipeline(int qt) {
     return pipelines[index];
 }
 
-static id<MTLBuffer> iq_grid_buffer(int qt, int index) {
-    return qt == 19 || qt == 29 ? gIQ1Grid : gPackedIQGrids[index];
+static id<MTLBuffer> iq_grid_prefill_buffer(int qt, int index) {
+    return qt == 19 || qt == 29 ? gIQ1Grid : gIQPrefillGrids[index];
 }
 
 static id<MTLComputePipelineState> iq_grid_expand_pipeline(int qt, int index) {
@@ -7524,7 +7554,7 @@ static bool encode_expanded_quant_f16(void *rec, id<MTLBuffer> x, id<MTLBuffer> 
     bool rowMajor = quant_expand_row_major(qt);
     if (m > INT_MAX / MAX(k, n) || (rowMajor ? !dense_prefill_eligible(m, k, n, 1) : ensure_q4k_f16() != 0)) return false;
     int iq = iq_grid_format(qt);
-    id<MTLBuffer> codebook = iq >= 0 ? iq_grid_buffer(qt, iq) : nil;
+    id<MTLBuffer> codebook = iq >= 0 ? iq_grid_prefill_buffer(qt, iq) : nil;
     if (iq >= 0 && !codebook) return false;
     id<MTLComputePipelineState> expand = codebook ? iq_grid_expand_pipeline(qt, iq) : quant_expand_f16_pipeline(qt);
     if (!expand || expand.maxTotalThreadsPerThreadgroup < 32) return false;
@@ -8291,25 +8321,26 @@ static bool encode_packed_iq_decode(void *rec, void *x, void *weights, size_t of
                                    void *out, int k, int n, uint16_t type) {
     int format = iq_grid_format(type);
     if (format < 0 || !m2PrefillSource || k <= 0 || k % 256 || n < 128) return false;
-    id<MTLBuffer> grid = iq_grid_buffer(type, format);
+    id<MTLBuffer> grid = gIQDecodeGrids[format];
     if (!grid) return false;
-    const uint16_t rows = type == 19 ? 4 : 2;
-    const uint16_t lanes = type == 18 ? 16 : 8;
-    const bool cached = type == 16 || type == 19 || type == 21 || type == 22;
-    const NSUInteger groups = 4;
-    const NSUInteger rowsPerGroup = rows * groups * (32 / lanes);
-    static dispatch_once_t init[7];
-    static id<MTLComputePipelineState> pipelines[7];
-    dispatch_once(&init[format], ^{
+    const bool ternary = type == 19 || type == 29;
+    const uint16_t rows = ternary || type == 22 ? 4 : 2;
+    // Wider IQ1 groups amortize codebook staging on large projections.
+    const NSUInteger groups = ternary && n >= 4096 ? 8 : type == 16 || type == 18 || type == 21 ? 2 : 4;
+    const NSUInteger rowsPerGroup = rows * groups * 4; // Four eight-lane teams per SIMD group
+    const bool fullGroups = (NSUInteger)n % rowsPerGroup == 0;
+    const unsigned slot = 2 * format + fullGroups;
+    static dispatch_once_t init[14];
+    static id<MTLComputePipelineState> pipelines[14];
+    dispatch_once(&init[slot], ^{
         MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
         [values setConstantValue:&type type:MTLDataTypeUShort atIndex:0];
         [values setConstantValue:&rows type:MTLDataTypeUShort atIndex:1];
-        [values setConstantValue:&cached type:MTLDataTypeBool atIndex:2];
-        [values setConstantValue:&lanes type:MTLDataTypeUShort atIndex:3];
+        [values setConstantValue:&fullGroups type:MTLDataTypeBool atIndex:2];
         id<MTLFunction> fn = [iq_grid_library() newFunctionWithName:@"iq_grid_decode" constantValues:values error:NULL];
-        if (fn) pipelines[format] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+        if (fn) pipelines[slot] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
-    id<MTLComputePipelineState> pipe = pipelines[format];
+    id<MTLComputePipelineState> pipe = pipelines[slot];
     if (pipe.threadExecutionWidth != 32 || pipe.maxTotalThreadsPerThreadgroup < groups * 32) return false;
     uint32_t shape[] = {k, n};
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"qmatmul.iq.grid");
@@ -8319,7 +8350,7 @@ static bool encode_packed_iq_decode(void *rec, void *x, void *weights, size_t of
     [enc setBuffer:(__bridge id<MTLBuffer>)out offset:0 atIndex:2];
     [enc setBytes:shape length:sizeof(shape) atIndex:3];
     [enc setBuffer:grid offset:0 atIndex:4];
-    [enc setThreadgroupMemoryLength:cached ? grid.length : 16 atIndex:0];
+    [enc setThreadgroupMemoryLength:grid.length atIndex:0];
     [enc dispatchThreadgroups:MTLSizeMake(((NSUInteger)n + rowsPerGroup - 1) / rowsPerGroup, 1, 1)
         threadsPerThreadgroup:MTLSizeMake(32 * groups, 1, 1)];
     recorder_end_compute_encoder(rec, enc);

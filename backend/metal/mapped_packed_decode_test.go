@@ -23,7 +23,14 @@ func TestMappedGridAndFourBitDecode(t *testing.T) {
 	if !metal.Available() {
 		t.Skip("requires Metal")
 	}
-	const k, n = 768, 257
+	for _, n := range []int{256, 257, 4097} {
+		t.Run(fmt.Sprint(n), func(t *testing.T) { testMappedGridAndFourBitDecode(t, n) })
+	}
+}
+
+func testMappedGridAndFourBitDecode(t *testing.T, n int) {
+	t.Helper()
+	const k = 768
 	device := metal.Backend{}
 	for _, format := range []struct {
 		qt        gguf.QuantType
@@ -38,6 +45,12 @@ func TestMappedGridAndFourBitDecode(t *testing.T) {
 		{gguf.IQ4_NL, syntheticIQ4NL, "qmatmul.iq4_nl.packed"},
 		{gguf.IQ4_XS, syntheticIQ4XS, "qmatmul.iq4_xs.packed"},
 	} {
+		if n == 256 && format.label != "qmatmul.iq.grid" {
+			continue
+		}
+		if n == 4097 && format.qt != gguf.IQ1_S && format.qt != gguf.IQ1_M {
+			continue
+		}
 		t.Run(fmt.Sprint(format.qt), func(t *testing.T) {
 			const name = "output.weight"
 			var raw []byte
@@ -63,9 +76,27 @@ func TestMappedGridAndFourBitDecode(t *testing.T) {
 			for i, value := range qmRand(k, 1207) {
 				input[i] = float32(value)
 			}
-			want, err := gguf.QMatMul(tensor.WrapFloat32(tensor.Shape{1, k}, input), raw, format.qt, n, k)
-			if err != nil {
-				t.Fatal(err)
+			var want []float32
+			if format.label == "qmatmul.iq.grid" {
+				weights, err := gguf.Dequantize(raw, format.qt, n*k)
+				if err != nil {
+					t.Fatal(err)
+				}
+				data := weights.Storage().F32()
+				want = make([]float32, n)
+				for row := range n {
+					var total float64
+					for col, v := range data[row*k : (row+1)*k] {
+						total += float64(input[col]) * float64(v)
+					}
+					want[row] = float32(total)
+				}
+			} else {
+				output, err := gguf.QMatMul(tensor.WrapFloat32(tensor.Shape{1, k}, input), raw, format.qt, n, k)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want = output.Storage().F32()
 			}
 			x, err := device.NewDecodeBuffer(input)
 			if err != nil {
@@ -103,7 +134,7 @@ func TestMappedGridAndFourBitDecode(t *testing.T) {
 			if got[n] != guard {
 				t.Fatal("projection wrote past the output rows")
 			}
-			for i, reference := range want.Storage().F32() {
+			for i, reference := range want {
 				delta := math.Abs(float64(got[i] - reference))
 				if !(delta <= 1e-4*max(1, math.Abs(float64(reference)))) {
 					t.Fatalf("result[%d] = %g, CPU = %g", i, got[i], reference)
