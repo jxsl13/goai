@@ -48,10 +48,12 @@ type Tokenizer interface {
 
 // Config configures a single-model HTTP handler.
 type Config struct {
-	// Model is the name accepted by requests and advertised by /v1/models.
+	// Model is the name returned in replies and advertised by /v1/models.
 	Model string
 	// Aliases are additional names that route to Model.
 	Aliases []string
+	// AllowAnyModelName routes requests to Model regardless of the requested name.
+	AllowAnyModelName bool
 	// Context is the total prompt and generation capacity in tokens.
 	Context int
 	// Vocabulary is the number of token IDs understood by the model.
@@ -159,7 +161,7 @@ func (s *server) models(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *server) acceptsModel(name string) bool {
-	return name == s.cfg.Model || slices.Contains(s.cfg.Aliases, name)
+	return s.cfg.AllowAnyModelName || name == s.cfg.Model || slices.Contains(s.cfg.Aliases, name)
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

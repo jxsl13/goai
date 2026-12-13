@@ -19,6 +19,7 @@ type settings struct {
 	modelSource                               checkpoint.Source
 	host, apiPrefix, apiKey, chatTemplate     string
 	aliases                                   []string
+	strictModelName                           bool
 	port, totalContext, parallel, slotContext int
 	batchSize, microBatch                     int
 	kvPoolBytes                               int64
@@ -46,6 +47,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	fs.StringVar(&cfg.modelSource.Token, "hf-token", "", "Hugging Face bearer token")
 	fs.BoolVar(&cfg.modelSource.Offline, "offline", false, "load local or cached models without network access")
 	fs.StringVar(&alias, "alias", "", "comma-separated model names for the API")
+	fs.BoolVar(&cfg.strictModelName, "strict-model-name", false, "require the served model name or an alias in requests")
 	fs.StringVar(&cfg.host, "host", "127.0.0.1", "listen IP, hostname, or Unix .sock path")
 	fs.IntVar(&cfg.port, "port", 9931, "TCP listen port")
 	fs.IntVar(&cfg.totalContext, "ctx-size", 0, "total context tokens across parallel generation slots, 0 to use the model default")

@@ -3,28 +3,46 @@ package serve
 import "encoding/json"
 
 type completionRequest struct {
-	Model               string          `json:"model"`
-	Prompt              json.RawMessage `json:"prompt"`
-	Messages            []inputMessage  `json:"messages"`
-	MaxTokens           *int            `json:"max_tokens"`
-	MaxCompletionTokens *int            `json:"max_completion_tokens"`
-	Temperature         *float64        `json:"temperature"`
-	TopP                *float64        `json:"top_p"`
-	TopK                *int            `json:"top_k"`
-	MinP                *float64        `json:"min_p"`
-	FrequencyPenalty    *float64        `json:"frequency_penalty"`
-	PresencePenalty     *float64        `json:"presence_penalty"`
-	LogitBias           map[int]float32 `json:"logit_bias"`
-	Seed                *int64          `json:"seed"`
-	N                   *int            `json:"n"`
-	Stop                json.RawMessage `json:"stop"`
-	Stream              bool            `json:"stream"`
-	StreamOptions       *streamOptions  `json:"stream_options"`
-	Tools               []functionTool  `json:"tools"`
-	ToolChoice          *string         `json:"tool_choice"`
-	ResponseFormat      *responseFormat `json:"response_format"`
-	Logprobs            json.RawMessage `json:"logprobs"`
-	Speculative         *bool           `json:"speculative"`
+	Model               string              `json:"model"`
+	Prompt              json.RawMessage     `json:"prompt"`
+	Messages            []inputMessage      `json:"messages"`
+	MaxTokens           *int                `json:"max_tokens"`
+	MaxCompletionTokens *int                `json:"max_completion_tokens"`
+	Temperature         *float64            `json:"temperature"`
+	TopP                *float64            `json:"top_p"`
+	TopK                *int                `json:"top_k"`
+	MinP                *float64            `json:"min_p"`
+	FrequencyPenalty    *float64            `json:"frequency_penalty"`
+	PresencePenalty     *float64            `json:"presence_penalty"`
+	RepeatPenalty       *float64            `json:"repeat_penalty"`
+	LogitBias           map[int]float32     `json:"logit_bias"`
+	Seed                *int64              `json:"seed"`
+	N                   *int                `json:"n"`
+	Stop                json.RawMessage     `json:"stop"`
+	Stream              bool                `json:"stream"`
+	StreamOptions       *streamOptions      `json:"stream_options"`
+	Tools               []functionTool      `json:"tools"`
+	ToolChoice          json.RawMessage     `json:"tool_choice"`
+	ParallelToolCalls   *bool               `json:"parallel_tool_calls"`
+	ReasoningEffort     *string             `json:"reasoning_effort"`
+	ChatTemplateKwargs  *chatTemplateKwargs `json:"chat_template_kwargs"`
+	Modalities          []string            `json:"modalities"`
+	ResponseFormat      *responseFormat     `json:"response_format"`
+	Logprobs            json.RawMessage     `json:"logprobs"`
+	Speculative         *bool               `json:"speculative"`
+
+	// These client parameters do not affect local generation.
+	User             json.RawMessage `json:"user"`
+	Store            json.RawMessage `json:"store"`
+	Metadata         json.RawMessage `json:"metadata"`
+	ServiceTier      json.RawMessage `json:"service_tier"`
+	PromptCacheKey   json.RawMessage `json:"prompt_cache_key"`
+	SafetyIdentifier json.RawMessage `json:"safety_identifier"`
+	CachePrompt      json.RawMessage `json:"cache_prompt"`
+}
+
+type chatTemplateKwargs struct {
+	EnableThinking *bool `json:"enable_thinking"`
 }
 
 type responseFormat struct {

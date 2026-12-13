@@ -147,6 +147,7 @@ func loadServeModel(raw *gguf.RawFileHandle, modelPath string, cfg settings) (mo
 	if err != nil {
 		return model, nil, err
 	}
+	model.AllowAnyModelName = !cfg.strictModelName
 	model.Model = strings.TrimSuffix(filepath.Base(modelPath), filepath.Ext(modelPath))
 	if len(cfg.aliases) > 0 {
 		model.Model = cfg.aliases[0]

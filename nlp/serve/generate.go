@@ -88,6 +88,9 @@ func (s *server) complete(w http.ResponseWriter, r *http.Request, chat bool) {
 	reply := message{Role: "assistant", Content: &text}
 	if len(prepared.tools) > 0 {
 		calls, visible, _ := nlp.ParseToolCalls(s.cfg.Template.Family(), text, prepared.tools...)
+		if req.ParallelToolCalls != nil && !*req.ParallelToolCalls && len(calls) > 1 {
+			calls = calls[:1]
+		}
 		for i, call := range calls {
 			if !slices.ContainsFunc(req.Tools, func(t functionTool) bool { return t.Function.Name == call.Name }) {
 				reply.ToolCalls = nil
