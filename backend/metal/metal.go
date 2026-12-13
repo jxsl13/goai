@@ -6155,8 +6155,8 @@ var m2PrefillSource string
 //go:embed kernels/low_k_decode.metal
 var lowKDecodeSource string
 
-//go:embed kernels/iq_grid_decode.metal
-var iqGridDecodeSource string
+//go:embed kernels/iq_grid.metal
+var iqGridSource string
 
 //go:embed kernels/dense_projection.metal
 var denseProjectionSource string
@@ -6170,7 +6170,7 @@ func init() {
 		C.mtl_set_q4k_mm_source((*C.char)(unsafe.Pointer(unsafe.StringData(q4kMMSource))), C.size_t(len(q4kMMSource)))
 		C.mtl_set_m2_prefill_source((*C.char)(unsafe.Pointer(unsafe.StringData(m2PrefillSource))), C.size_t(len(m2PrefillSource)))
 		C.mtl_set_low_k_decode_source((*C.char)(unsafe.Pointer(unsafe.StringData(lowKDecodeSource))), C.size_t(len(lowKDecodeSource)))
-		C.mtl_set_iq_grid_decode_source((*C.char)(unsafe.Pointer(unsafe.StringData(iqGridDecodeSource))), C.size_t(len(iqGridDecodeSource)))
+		C.mtl_set_iq_grid_source((*C.char)(unsafe.Pointer(unsafe.StringData(iqGridSource))), C.size_t(len(iqGridSource)))
 		C.mtl_set_dense_projection_source((*C.char)(unsafe.Pointer(unsafe.StringData(denseProjectionSource))), C.size_t(len(denseProjectionSource)))
 		C.mtl_set_quant_expand_source((*C.char)(unsafe.Pointer(unsafe.StringData(quantExpandSource))), C.size_t(len(quantExpandSource)))
 		backend.Register(Backend{})
