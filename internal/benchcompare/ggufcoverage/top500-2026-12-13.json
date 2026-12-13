@@ -1,0 +1,2479 @@
+{
+  "captured_at": "2026-12-13T19:55:00.133908Z",
+  "source": "https://huggingface.co/api/models",
+  "models": [
+    {
+      "id": "unsloth/Qwen4-35B-A3B-GGUF",
+      "downloads": 28462711,
+      "architecture": "qwen4exp"
+    },
+    {
+      "id": "audio-cpp/audio.cpp-gguf",
+      "downloads": 11136937,
+      "architecture": "audiocpp"
+    },
+    {
+      "id": "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF",
+      "downloads": 10046735,
+      "architecture": "qwen4exp"
+    },
+    {
+      "id": "unsloth/Qwen3.8-27B-GGUF",
+      "downloads": 9404628,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF",
+      "downloads": 8224451,
+      "architecture": "qwen4exp"
+    },
+    {
+      "id": "unsloth/Inkling-2-Mini-GGUF",
+      "downloads": 8120507,
+      "architecture": "inkling2_loop"
+    },
+    {
+      "id": "unsloth/Qwen3.8-Flash-Next-GGUF",
+      "downloads": 7749239,
+      "architecture": "qwen4exp"
+    },
+    {
+      "id": "OpenUncensored/Qwen4-35B-A3B-Uncensored-GGUF",
+      "downloads": 6723739,
+      "architecture": "qwen4exp"
+    },
+    {
+      "id": "unsloth/gemma-4-26B-A4B-it-GGUF",
+      "downloads": 5944018,
+      "architecture": "gemma4"
+    },
+    {
+      "id": "SC117/Qwen4-35B-A3B-abliterated-UD-GGUF",
+      "downloads": 5609525,
+      "architecture": "qwen4exp"
+    },
+    {
+      "id": "huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF",
+      "downloads": 5107407,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "ornith-ai/Ornith-1.5-9B-GGUF",
+      "downloads": 4912778,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "AtomicChat/Inkling-2-Mini-Uncensored-GGUF",
+      "downloads": 4503840,
+      "architecture": "inkling2_loop"
+    },
+    {
+      "id": "ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF",
+      "downloads": 4099129
+    },
+    {
+      "id": "ornith-ai/Ornith-1.5-35B-A3B-GGUF",
+      "downloads": 3929357,
+      "architecture": "qwen35moe"
+    },
+    {
+      "id": "synthetic0x/Qwen4-35B-A3B-Heretic-GGUF",
+      "downloads": 3865511,
+      "architecture": "qwen4exp"
+    },
+    {
+      "id": "handy-computer/Qwen3-ASR-1.7B-gguf",
+      "downloads": 3848218,
+      "architecture": "qwen3_asr"
+    },
+    {
+      "id": "unsloth/MiniMax-H3-GGUF",
+      "downloads": 3772184
+    },
+    {
+      "id": "handy-computer/parakeet-ultra-gguf",
+      "downloads": 3601639,
+      "architecture": "parakeet"
+    },
+    {
+      "id": "SC117/Qwen3.8-Flash-Next-GSQ-RCO-abliterated-GGUF",
+      "downloads": 3572570,
+      "architecture": "qwen4exp"
+    },
+    {
+      "id": "agentionai/Qwen3.8-Flash-Next-Gyro-GGUF",
+      "downloads": 3420771,
+      "architecture": "qwen4exp"
+    },
+    {
+      "id": "unsloth/Qwen3.6-35B-A3B-MTP-GGUF",
+      "downloads": 3343689,
+      "architecture": "qwen35moe"
+    },
+    {
+      "id": "Qwen/Qwen3-VL-8B-Instruct-GGUF",
+      "downloads": 3070127,
+      "architecture": "qwen3vl"
+    },
+    {
+      "id": "0bserverx/Qwen3.8-27B-Heretic-Abliterated-Uncensored-GGUF",
+      "downloads": 3056171,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "unsloth/Qwen3.5-9B-GGUF",
+      "downloads": 2968704,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "ukisai/Swift-1.5-Qwen3.8-Flash-Next-GSQ-RCO-GGUF",
+      "downloads": 2775550,
+      "architecture": "qwen4exp"
+    },
+    {
+      "id": "byteshape/Qwen3.8-27B-GGUF",
+      "downloads": 2696168,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "turintech/gemma-4-E2B-it-Artemis-GGUF",
+      "downloads": 2561927,
+      "architecture": "gemma4"
+    },
+    {
+      "id": "pnnbao-ump/VieNeu-TTS-v3-Turbo",
+      "downloads": 2550359,
+      "architecture": "audiocpp"
+    },
+    {
+      "id": "prism-ml/Ternary-Bonsai-2-9B-gguf",
+      "downloads": 2549857,
+      "architecture": "dflash"
+    },
+    {
+      "id": "unsloth/Qwen-Image-2.1-Turbo-GGUF",
+      "downloads": 2539631,
+      "architecture": "qwen_image"
+    },
+    {
+      "id": "turintech/Nemotron-3.5-Bolt-E4B-Artemis-GGUF",
+      "downloads": 2458550,
+      "architecture": "gemma4"
+    },
+    {
+      "id": "prism-ml/Ternary-Bonsai-2-2B-gguf",
+      "downloads": 2450220,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "peasantsmith/GLM-5.3-Flash-Maya-GGUF",
+      "downloads": 2388231,
+      "architecture": "dflash"
+    },
+    {
+      "id": "cdiamond/Qwen3.8-27B-iMatrix-NVFP4-MTP-GGUF",
+      "downloads": 2311252,
+      "architecture": "clip"
+    },
+    {
+      "id": "DavidAU/Qwen3.8-27B-TURBO-Fable-Cold-Fusion-735-882-Heretic-Uncensored-NEO-CODER-MAX-MTP-GGUF",
+      "downloads": 2276973,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "mradermacher/Ornith-1.5-9B-uncensored-GGUF",
+      "downloads": 2251671,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "unsloth/Qwen3.6-35B-A3B-GGUF",
+      "downloads": 2242016,
+      "architecture": "qwen35moe"
+    },
+    {
+      "id": "peculiar-ragdoll/Tiel-Coder-35B-A3B-GGUF-MTP",
+      "downloads": 2214813,
+      "architecture": "clip"
+    },
+    {
+      "id": "unsloth/gemma-4-12b-it-GGUF",
+      "downloads": 2187087,
+      "architecture": "gemma4"
+    },
+    {
+      "id": "handy-computer/parakeet-unified-en-0.6b-gguf",
+      "downloads": 2113542,
+      "architecture": "parakeet"
+    },
+    {
+      "id": "bartowski/TheDrummer_Artemis-31B-v1.2-GGUF",
+      "downloads": 2012628,
+      "architecture": "gemma4"
+    },
+    {
+      "id": "city96/umt5-xxl-encoder-gguf",
+      "downloads": 2007913,
+      "architecture": "t5encoder"
+    },
+    {
+      "id": "turintech/gemma-4-E4B-it-Artemis-GGUF",
+      "downloads": 1988900,
+      "architecture": "gemma4"
+    },
+    {
+      "id": "ukisai/Swift-1.5-Qwen3.8-27B-GSQ-RCO-GGUF",
+      "downloads": 1944581,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-GGUF",
+      "downloads": 1923861
+    },
+    {
+      "id": "JonathanColetti/Qwen3.8-27B-Uncensored-GGUF",
+      "downloads": 1913613,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "DavidAU/Qwen3.5-9B-The-Defiant-Fable-Uncensored-Heretic-NEO-IMATRIX-MAX-MTP-GGUF",
+      "downloads": 1868115,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "migtissera/Tess-4.5-27B-GGUF",
+      "downloads": 1859203,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "DeepBeepMeep/MiniMax-H3",
+      "downloads": 1844889,
+      "architecture": "qwen3vl"
+    },
+    {
+      "id": "mixedbread-ai/mxbai-embed-large-v1",
+      "downloads": 1819142,
+      "architecture": "bert"
+    },
+    {
+      "id": "ornith-ai/Ornith-1.0-9B-GGUF",
+      "downloads": 1799508,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "strata-engine/Qwen4-35B-A3B-Strata",
+      "downloads": 1772063,
+      "architecture": "strata-ple"
+    },
+    {
+      "id": "Serveurperso/Qwen3-TTS-GGUF",
+      "downloads": 1771870,
+      "architecture": "qwen3-tts"
+    },
+    {
+      "id": "unsloth/Qwen3.5-4B-GGUF",
+      "downloads": 1725411,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "peculiar-ragdoll/Dirk-Qwen3.8-27B-GGUF",
+      "downloads": 1712788,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "turintech/Qwen3.5-4B-Artemis-GGUF",
+      "downloads": 1700479,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "turintech/Qwen3.5-9B-Artemis-GGUF",
+      "downloads": 1673778,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "prism-ml/Ternary-Bonsai-2.5-27B-GGUF",
+      "downloads": 1593743,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "HauhauCS/Qwen3.6-35B-A3B-Uncensored-HauhauCS-Aggressive",
+      "downloads": 1585129,
+      "architecture": "qwen35moe"
+    },
+    {
+      "id": "ggml-org/Qwen4-35B-A3B-GGUF",
+      "downloads": 1577833,
+      "architecture": "qwen4exp"
+    },
+    {
+      "id": "OsaurusAI/Diplodocus-preview-GGUF",
+      "downloads": 1576078,
+      "architecture": "k2-horizon"
+    },
+    {
+      "id": "bartowski/MiMo-V2.6-Distill-Qwen-9B-GGUF",
+      "downloads": 1543812,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "jegreene/Swift-1.5-Qwen3.8-27B-heretic-GSQ-RCO-GGUF",
+      "downloads": 1502815,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "AtomicChat/LFM2.5-24B-A2B-Uncensored-GGUF",
+      "downloads": 1498129,
+      "architecture": "lfm2moe"
+    },
+    {
+      "id": "huihui-ai/Huihui-Qwen3.8-Flash-Next-abliterated-v2-GGUF",
+      "downloads": 1455360
+    },
+    {
+      "id": "unsloth/Qwen3-4B-Instruct-2507-GGUF",
+      "downloads": 1452155,
+      "architecture": "qwen3"
+    },
+    {
+      "id": "dealignai/Qwen4-35B-A3B-UNCENSORED-GGUF",
+      "downloads": 1447830,
+      "architecture": "qwen4exp"
+    },
+    {
+      "id": "lmstudio-community/Qwen4-35B-A3B-GGUF",
+      "downloads": 1422047,
+      "architecture": "qwen4exp"
+    },
+    {
+      "id": "DeepBeepMeep/Wan2.1",
+      "downloads": 1402249,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "tencent/Hy-MT2-7B-GGUF",
+      "downloads": 1391069,
+      "architecture": "hunyuan-dense"
+    },
+    {
+      "id": "mradermacher/DeepSeek-V4-Pro-Qwen3.5-9B-UNCENSORED-heretic-GGUF",
+      "downloads": 1379468,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "QuantStack/Wan2.2-I2V-A14B-GGUF",
+      "downloads": 1371105,
+      "architecture": "wan"
+    },
+    {
+      "id": "chatrlabs/Qwen-Image-2.1-Uncensored-Omni-Quantized",
+      "downloads": 1351394,
+      "architecture": "qwen_image21"
+    },
+    {
+      "id": "mradermacher/Qwen3.8-27B-Fable-5-Coding-Distilled-GGUF",
+      "downloads": 1348252,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF",
+      "downloads": 1322264,
+      "architecture": "qwen3moe"
+    },
+    {
+      "id": "ISTA-DASLab/Qwen3.8-27B-GSQ-RCO-GGUF",
+      "downloads": 1313252,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "unsloth/Qwen-Image-2.1-GGUF",
+      "downloads": 1310670
+    },
+    {
+      "id": "Serveurperso/YuE2-GGUF",
+      "downloads": 1299633,
+      "architecture": "mert2"
+    },
+    {
+      "id": "HauhauCS/Qwen3.8-27B-Uncensored-HauhauCS-Aggressive-MTP-GGUF",
+      "downloads": 1292751,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "mradermacher/Qwen3.5-9B-Kimi-k3-Distilled-GGUF",
+      "downloads": 1288196,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "unsloth/Ornith-1.5-122B-GGUF",
+      "downloads": 1264228,
+      "architecture": "qwen35moe"
+    },
+    {
+      "id": "handy-computer/whisper-large-v3-gguf",
+      "downloads": 1251355,
+      "architecture": "whisper"
+    },
+    {
+      "id": "ggml-org/Inkling-2-Mini-GGUF",
+      "downloads": 1241996,
+      "architecture": "inkling2_loop"
+    },
+    {
+      "id": "Hearthscale/MiniMax-H3-Image-GGUF",
+      "downloads": 1237227
+    },
+    {
+      "id": "google/gemma-4-12B-it-qat-q4_0-gguf",
+      "downloads": 1236078,
+      "architecture": "gemma4"
+    },
+    {
+      "id": "ggml-org/Qwen3.8-27B-GGUF",
+      "downloads": 1235500,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "DavidAU/LFM2.5-24B-A2B-Turbo-Brilliance-50X-NEO-MAX-Imatrix-GGUF",
+      "downloads": 1186871,
+      "architecture": "lfm2moe"
+    },
+    {
+      "id": "DavidAU/Qwen3.8-27B-Turbo-Brilliance-50X-Reasoning-Instruct-NEO-MAX-MTP-GGUF",
+      "downloads": 1185240,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "handy-computer/cohere-transcribe-2.0-gguf",
+      "downloads": 1184437,
+      "architecture": "cohere_v2"
+    },
+    {
+      "id": "prism-ml/Ternary-Bonsai-2-27B-gguf",
+      "downloads": 1164202,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "peculiar-ragdoll/Cyber-Tiel-Coder-35B-A3B-GGUF-MTP",
+      "downloads": 1163895,
+      "architecture": "qwen35moe"
+    },
+    {
+      "id": "ttindall/Qwen3.8-27B-Defiance-Uncensored-MTP-GGUF",
+      "downloads": 1163690,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "turintech/Qwen3.5-2B-Artemis-GGUF",
+      "downloads": 1162011,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "ornith-ai/Ornith-1.5-397B-GGUF",
+      "downloads": 1158632,
+      "architecture": "qwen35moe"
+    },
+    {
+      "id": "unsloth/Z-Image-Turbo-GGUF",
+      "downloads": 1136317,
+      "architecture": "lumina2"
+    },
+    {
+      "id": "unsloth/gemma-4-E2B-it-GGUF",
+      "downloads": 1123177,
+      "architecture": "gemma4"
+    },
+    {
+      "id": "agentionai/Qwen3.8-Flash-Next-Gyro-abliterated-Huihui-GGUF",
+      "downloads": 1117673,
+      "architecture": "qwen4exp"
+    },
+    {
+      "id": "Qwen/Qwen2.5-1.5B-Instruct-GGUF",
+      "downloads": 1107475,
+      "architecture": "qwen2"
+    },
+    {
+      "id": "peculiar-ragdoll/Sharp-Spark-X2.5-4B-GGUF",
+      "downloads": 1105576,
+      "architecture": "spark2_5"
+    },
+    {
+      "id": "bottlecapai/ThinkingCap-Qwen3.8-27B-GGUF",
+      "downloads": 1104206,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "ornith-ai/Ornith-1.0-35B-GGUF",
+      "downloads": 1095888,
+      "architecture": "qwen35moe"
+    },
+    {
+      "id": "mradermacher/Simplicio-27B-GGUF",
+      "downloads": 1094445,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "turintech/Qwen3.5-0.8B-Artemis-GGUF",
+      "downloads": 1085847,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "nerkyor/Qwen3.8-27B-Coder390-EfficientThink-Opus5.5-GPT6Astra-Grok4.7-DSV4Pro-K3-SFT-RLOO-MTP-DFlash2",
+      "downloads": 1083895,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF",
+      "downloads": 1080749,
+      "architecture": "qwen4exp"
+    },
+    {
+      "id": "Jackrong/Qwopus3.8-27B-Flash-V2-GGUF",
+      "downloads": 1074927,
+      "architecture": "clip"
+    },
+    {
+      "id": "Qwen/Qwen3-4B-GGUF",
+      "downloads": 1048782,
+      "architecture": "qwen3"
+    },
+    {
+      "id": "agentionai/Qwen3.8-27B-AP-GGUF",
+      "downloads": 1044758,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "bartowski/OpenUncensored_Qwen4-35B-A3B-Uncensored-GGUF",
+      "downloads": 1043143,
+      "architecture": "qwen4exp"
+    },
+    {
+      "id": "XHToken/Spark-X2.6-4B-GGUF",
+      "downloads": 1042962,
+      "architecture": "spark2_5"
+    },
+    {
+      "id": "nokeepai/Qwen4-35B-A3B-Unbound-GGUF",
+      "downloads": 1042437,
+      "architecture": "qwen4exp"
+    },
+    {
+      "id": "mradermacher/Cyber-Ornith-1.5-9B-OBLITERATED-i1-GGUF",
+      "downloads": 1035511,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "rippertnt/HyperCLOVAX-SEED-Text-Instruct-1.5B-Q4_K_M-GGUF",
+      "downloads": 1032224,
+      "architecture": "llama"
+    },
+    {
+      "id": "CompendiumLabs/bge-large-en-v1.5-gguf",
+      "downloads": 1029562,
+      "architecture": "bert"
+    },
+    {
+      "id": "unsloth/Qwen-Image-Edit-2511-GGUF",
+      "downloads": 1004907,
+      "architecture": "qwen_image"
+    },
+    {
+      "id": "AtomicChat/Qwen3.8-Flash-Next-GGUF",
+      "downloads": 990859,
+      "architecture": "qwen4exp"
+    },
+    {
+      "id": "DavidAU/Qwen3.8-27B-Jumbo-Fusion-IQ-747-900-Turbo-Brilliance-50X-Reasoning-Instruct-NEO-MAX-MTP-GGUF",
+      "downloads": 981977,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "CompendiumLabs/bge-small-en-v1.5-gguf",
+      "downloads": 979001,
+      "architecture": "bert"
+    },
+    {
+      "id": "huihui-ai/Huihui-DeepSeek-V4-Flash-abliterated-ds4-GGUF",
+      "downloads": 955943,
+      "architecture": "deepseek4"
+    },
+    {
+      "id": "drbaph/Higgs-Audio-v3-Studio",
+      "downloads": 947281,
+      "architecture": "higgs_tts"
+    },
+    {
+      "id": "Qwen/Qwen3-8B-GGUF",
+      "downloads": 946405,
+      "architecture": "qwen3"
+    },
+    {
+      "id": "CompendiumLabs/bge-base-en-v1.5-gguf",
+      "downloads": 946029,
+      "architecture": "bert"
+    },
+    {
+      "id": "handy-computer/parakeet-tdt-0.6b-v3-gguf",
+      "downloads": 944727,
+      "architecture": "parakeet"
+    },
+    {
+      "id": "Maximilian228/Qwen3.8-Flash-Next-NVFP4-GPTQ-Strata",
+      "downloads": 938496,
+      "architecture": "strata-ple"
+    },
+    {
+      "id": "Serveurperso/ACE-Step-1.5-GGUF",
+      "downloads": 938015,
+      "architecture": "acestep-lm"
+    },
+    {
+      "id": "unsloth/gemma-4-E4B-it-GGUF",
+      "downloads": 931880,
+      "architecture": "gemma4"
+    },
+    {
+      "id": "Serveurperso/OmniVoice-GGUF",
+      "downloads": 924841,
+      "architecture": "omnivoice-lm"
+    },
+    {
+      "id": "mradermacher/AdaVaR-3B-GGUF",
+      "downloads": 909748,
+      "architecture": "qwen2vl"
+    },
+    {
+      "id": "unsloth/GLM-5.3-Flash-GGUF",
+      "downloads": 882092,
+      "architecture": "glm5-next"
+    },
+    {
+      "id": "google/gemma-4-E4B-it-qat-q4_0-gguf",
+      "downloads": 872635,
+      "architecture": "gemma4"
+    },
+    {
+      "id": "sergiogmn/Qwen4-35B-A3B-Cyber-GGUF",
+      "downloads": 863786,
+      "architecture": "qwen4exp"
+    },
+    {
+      "id": "VideoRebirthAI/hyperflow-h3-flash",
+      "downloads": 849647
+    },
+    {
+      "id": "unsloth/Qwen3.5-2B-GGUF",
+      "downloads": 839635,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "AtomicChat/MiniCPM-V-4.7-35B-A3B-Uncensored-GGUF",
+      "downloads": 831933,
+      "architecture": "qwen35moe"
+    },
+    {
+      "id": "Abiray/MiniMax-H3-Pruned-GGUF",
+      "downloads": 831031,
+      "architecture": "wan"
+    },
+    {
+      "id": "openbmb/MiniCPM5-2B-GGUF",
+      "downloads": 821043,
+      "architecture": "llama"
+    },
+    {
+      "id": "HauhauCS/Gemma4-12B-QAT-Uncensored-HauhauCS-Balanced",
+      "downloads": 816834,
+      "architecture": "gemma4"
+    },
+    {
+      "id": "unsloth/LFM2.5-24B-A2B-GGUF",
+      "downloads": 805247,
+      "architecture": "lfm2moe"
+    },
+    {
+      "id": "Maximilian228/Qwen3.8-Flash-Next-NVIDIA-NVFP4-Strata",
+      "downloads": 794182,
+      "architecture": "strata-ple"
+    },
+    {
+      "id": "handy-computer/whisper-large-v3-turbo-gguf",
+      "downloads": 780732,
+      "architecture": "whisper"
+    },
+    {
+      "id": "OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3-GGUF",
+      "downloads": 772576,
+      "architecture": "qwen4exp"
+    },
+    {
+      "id": "Qwen/Qwen2.5-0.5B-Instruct-GGUF",
+      "downloads": 765282,
+      "architecture": "qwen2"
+    },
+    {
+      "id": "unsloth/gemma-4-31B-it-GGUF",
+      "downloads": 757867,
+      "architecture": "gemma4"
+    },
+    {
+      "id": "DeepBeepMeep/LTX-2",
+      "downloads": 757213,
+      "architecture": "ltxv"
+    },
+    {
+      "id": "lmstudio-community/Qwen3.8-27B-GGUF",
+      "downloads": 756645,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "OBLITERATUS/Qwen3.8-27B-OBLITERATED",
+      "downloads": 750410,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "huihui-ai/Huihui-Qwen4-35B-A3B-abliterated-GGUF",
+      "downloads": 745366
+    },
+    {
+      "id": "soyaakinohara/Spark-X2.5-4B-Heretic-jp-gguf",
+      "downloads": 743367,
+      "architecture": "spark2_5"
+    },
+    {
+      "id": "unsloth/DeepSeek-V4.1-Flash-1017-GGUF",
+      "downloads": 742170,
+      "architecture": "deepseek41"
+    },
+    {
+      "id": "SC117/Qwen4-35B-A3B-abliterated-Strata",
+      "downloads": 736683,
+      "architecture": "strata-ple"
+    },
+    {
+      "id": "Jmica/Drama-3-GGUF",
+      "downloads": 728519
+    },
+    {
+      "id": "Qwen/Qwen3-VL-4B-Instruct-GGUF",
+      "downloads": 726136,
+      "architecture": "qwen3vl"
+    },
+    {
+      "id": "empero-ai/Qwen3.8-35B-A3B-Distill-GGUF",
+      "downloads": 720251,
+      "architecture": "qwen35moe"
+    },
+    {
+      "id": "HauhauCS/Qwen3.5-9B-Uncensored-HauhauCS-Aggressive",
+      "downloads": 718749,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "philbert440/Qwen3.8-27B-Uncensored-Cyber-GGUF",
+      "downloads": 718602,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "empero-ai/Qwen3.8-4B-Distill-GGUF",
+      "downloads": 708756,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "ornith-ai/Ornith-1.5-122B-GGUF",
+      "downloads": 707587,
+      "architecture": "qwen35moe"
+    },
+    {
+      "id": "llmfan46/Qwen3-Coder-Next-Uncensored-Heretic-GGUF",
+      "downloads": 702995,
+      "architecture": "qwen3next"
+    },
+    {
+      "id": "QuantStack/Wan2.2-TI2V-5B-GGUF",
+      "downloads": 699438,
+      "architecture": "wan"
+    },
+    {
+      "id": "AtomicChat/Qwen4-35B-A3B-GGUF",
+      "downloads": 695978,
+      "architecture": "qwen4exp"
+    },
+    {
+      "id": "InternScience/Sage-A1.5-Q8_0-GGUF",
+      "downloads": 689711,
+      "architecture": "qwen35moe"
+    },
+    {
+      "id": "prism-ml/Ternary-Bonsai-2-4B-gguf",
+      "downloads": 681076,
+      "architecture": "dflash"
+    },
+    {
+      "id": "unsloth/gemma-4-E2B-it-qat-mobile-GGUF",
+      "downloads": 680999,
+      "architecture": "gemma4"
+    },
+    {
+      "id": "Kujirachan/Underdog-Saluki-27B-1.0-MTP-Abliterated-GGUF",
+      "downloads": 673310,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "unsloth/MiniMax-H3-Image-GGUF",
+      "downloads": 670188,
+      "architecture": "hyvid"
+    },
+    {
+      "id": "unsloth/Qwen3.5-0.8B-GGUF",
+      "downloads": 669042,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "ggml-org/gpt-oss-20b-GGUF",
+      "downloads": 659298,
+      "architecture": "gpt-oss"
+    },
+    {
+      "id": "lmstudio-community/Qwen3.5-9B-GGUF",
+      "downloads": 654148,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "unsloth/NVIDIA-Nemotron-3.5-Bolt-E4B-GGUF",
+      "downloads": 641782,
+      "architecture": "gemma4"
+    },
+    {
+      "id": "huihui-ai/Huihui-Qwen3.6-35B-A3B-abliterated-MTP-GGUF",
+      "downloads": 641608,
+      "architecture": "qwen35moe"
+    },
+    {
+      "id": "InternScience/Sage-A1.5-Q4_K_M-GGUF",
+      "downloads": 633809,
+      "architecture": "qwen35moe"
+    },
+    {
+      "id": "ggml-org/gemma-3-1b-it-GGUF",
+      "downloads": 632869,
+      "architecture": "gemma3"
+    },
+    {
+      "id": "unsloth/LTX-2.5-GGUF",
+      "downloads": 626426,
+      "architecture": "ltxv"
+    },
+    {
+      "id": "handy-computer/Qwen3-ASR-0.6B-gguf",
+      "downloads": 619588,
+      "architecture": "qwen3_asr"
+    },
+    {
+      "id": "bartowski/Qwen4-35B-A3B-GGUF",
+      "downloads": 618560,
+      "architecture": "qwen4exp"
+    },
+    {
+      "id": "audio-cpp/MiniMax-Music3-GGUF",
+      "downloads": 618224,
+      "architecture": "audiocpp"
+    },
+    {
+      "id": "handy-computer/canary-1b-v2-gguf",
+      "downloads": 618077,
+      "architecture": "canary"
+    },
+    {
+      "id": "empero-ai/Qwen3.8-2B-Distill-GGUF",
+      "downloads": 609775,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "bartowski/LiquidAI_LFM2.5-1.2B-Instruct-GGUF",
+      "downloads": 609094,
+      "architecture": "lfm2"
+    },
+    {
+      "id": "HauhauCS/Gemma-4-E4B-Uncensored-HauhauCS-Aggressive",
+      "downloads": 602943,
+      "architecture": "gemma4"
+    },
+    {
+      "id": "unsloth/flux-3-image-klein-GGUF",
+      "downloads": 601822,
+      "architecture": "flux"
+    },
+    {
+      "id": "empero-ai/Qwen3.8-9B-Distill-GGUF",
+      "downloads": 601568,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "lmstudio-community/gemma-4-E4B-it-GGUF",
+      "downloads": 596288,
+      "architecture": "gemma4"
+    },
+    {
+      "id": "mradermacher/DeepSeek-V4-Pro-Qwen3.5-4B-UNCENSORED-heretic-GGUF",
+      "downloads": 588953,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "ccore/Qwen3.5-4B-3D-Coder",
+      "downloads": 586944,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "unsloth/Qwen3-1.7B-GGUF",
+      "downloads": 584523,
+      "architecture": "qwen3"
+    },
+    {
+      "id": "unsloth/Ornith-1.0-9B-GGUF",
+      "downloads": 578741,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "lmstudio-community/Inkling-2-Mini-GGUF",
+      "downloads": 577844,
+      "architecture": "inkling2_loop"
+    },
+    {
+      "id": "ggml-org/gpt-oss-120b-GGUF",
+      "downloads": 574262,
+      "architecture": "gpt-oss"
+    },
+    {
+      "id": "mradermacher/B1-9B-GGUF",
+      "downloads": 573978,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "unsloth/Qwen3-4B-GGUF",
+      "downloads": 571879,
+      "architecture": "qwen3"
+    },
+    {
+      "id": "mudler/Ornith-1.5-35B-A3B-APEX-MTP-GGUF",
+      "downloads": 571151,
+      "architecture": "clip"
+    },
+    {
+      "id": "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF",
+      "downloads": 569790,
+      "architecture": "qwen2"
+    },
+    {
+      "id": "unsloth/Qwen-Image-2512-GGUF",
+      "downloads": 568022,
+      "architecture": "qwen_image"
+    },
+    {
+      "id": "ampixa/sanoTTS",
+      "downloads": 562457,
+      "architecture": "sanotts"
+    },
+    {
+      "id": "unsloth/gpt-oss-20b-GGUF",
+      "downloads": 554366,
+      "architecture": "gpt-oss"
+    },
+    {
+      "id": "ggml-org/models-moved",
+      "downloads": 550614,
+      "architecture": "llama"
+    },
+    {
+      "id": "ibm-granite/granite-4.1-30b-fp8",
+      "downloads": 550547
+    },
+    {
+      "id": "nvidia/parakeet-tdt-0.6b-v3",
+      "downloads": 547810,
+      "architecture": "asr"
+    },
+    {
+      "id": "nokeepai/Inkling-2-Mini-Unbound-GGUF",
+      "downloads": 546369,
+      "architecture": "inkling2_loop"
+    },
+    {
+      "id": "peasantsmith/Hy4-Flash-Maya-GGUF",
+      "downloads": 540994,
+      "architecture": "hy_v4_flash"
+    },
+    {
+      "id": "sergiogmn/Inkling-2-Mini-Cyber-GGUF",
+      "downloads": 540051,
+      "architecture": "inkling2_loop"
+    },
+    {
+      "id": "jialinyyzz/humanizer",
+      "downloads": 539049,
+      "architecture": "gemma4"
+    },
+    {
+      "id": "abenzerps/Apodex-1.1-mini-GGUF",
+      "downloads": 528877,
+      "architecture": "qwen35moe"
+    },
+    {
+      "id": "unsloth/medgemma-2-26B-A4B-it-GGUF",
+      "downloads": 527924,
+      "architecture": "gemma4"
+    },
+    {
+      "id": "unsloth/FLUX.2-klein-4B-GGUF",
+      "downloads": 522261,
+      "architecture": "flux"
+    },
+    {
+      "id": "AtomicChat/Qwen4-35B-A3B-Pi-LoRA",
+      "downloads": 521516,
+      "architecture": "qwen4exp"
+    },
+    {
+      "id": "LiquidAI/LFM2.5-Audio-1.5B-JP-GGUF",
+      "downloads": 513446,
+      "architecture": "lfm2"
+    },
+    {
+      "id": "AtomicChat/Qwen-Image-2.1-Turbo-Uncensored-GGUF",
+      "downloads": 512567,
+      "architecture": "qwen3vl"
+    },
+    {
+      "id": "HauhauCS/Gemma4-26B-A4B-QAT-Uncensored-HauhauCS-Balanced-MTP",
+      "downloads": 512552,
+      "architecture": "gemma4"
+    },
+    {
+      "id": "farbodtavakkoli/OTel-2.0-Decision-26B-A4B-4bit",
+      "downloads": 511246,
+      "architecture": "gemma4"
+    },
+    {
+      "id": "SyndicateLabs/GLM-5.3-Flash-CYBERSECURITY-GGUF",
+      "downloads": 505318,
+      "architecture": "glm5-next"
+    },
+    {
+      "id": "mradermacher/Huihui-Qwen3.5-9B-abliterated-GGUF",
+      "downloads": 505073,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "Qwen/Qwen2.5-3B-Instruct-GGUF",
+      "downloads": 502889,
+      "architecture": "qwen2"
+    },
+    {
+      "id": "unsloth/LTX-2.3-GGUF",
+      "downloads": 498464,
+      "architecture": "ltxv"
+    },
+    {
+      "id": "unsloth/FLUX.2-klein-9B-GGUF",
+      "downloads": 496696,
+      "architecture": "flux"
+    },
+    {
+      "id": "ggml-org/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF",
+      "downloads": 494490,
+      "architecture": "nemotron_h_moe"
+    },
+    {
+      "id": "antirez/deepseek-v4-gguf",
+      "downloads": 488756,
+      "architecture": "deepseek4"
+    },
+    {
+      "id": "tracinginsights/tif1-lfm3-runs",
+      "downloads": 488451,
+      "architecture": "lfm3"
+    },
+    {
+      "id": "handy-computer/cohere-transcribe-03-2026-gguf",
+      "downloads": 487274,
+      "architecture": "cohere_asr"
+    },
+    {
+      "id": "handy-computer/nemotron-3.5-asr-streaming-0.6b-gguf",
+      "downloads": 471828,
+      "architecture": "parakeet"
+    },
+    {
+      "id": "ukisai/Swift-Qwen3.8-27B-GGUF",
+      "downloads": 467558,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "LoyalAI/Underdog-Saluki-27B-1.0",
+      "downloads": 466941,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "bartowski/Meta-Llama-3.1-8B-Instruct-GGUF",
+      "downloads": 461943,
+      "architecture": "llama"
+    },
+    {
+      "id": "unsloth/Qwen3.5-35B-A3B-GGUF",
+      "downloads": 460666,
+      "architecture": "qwen35moe"
+    },
+    {
+      "id": "DavidAU/Qwen3.8-Flash-Next-Turbo-Brilliance-50x-Reasoning-Instruct-GSQ-RCO-GGUF",
+      "downloads": 458321,
+      "architecture": "qwen4exp"
+    },
+    {
+      "id": "unsloth/Qwen3.5-27B-GGUF",
+      "downloads": 455458,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "cyjin-yl/Qwen3.8-27B-Uncensored-Cyber-agentic-imatrix-GGUF",
+      "downloads": 449123
+    },
+    {
+      "id": "gradium/phonon-31m-en",
+      "downloads": 443685
+    },
+    {
+      "id": "unsloth/MOSS-Image-SFT-GGUF",
+      "downloads": 440166,
+      "architecture": "moss_image"
+    },
+    {
+      "id": "bartowski/thomsonreuters_Thomson-1.0-Small-GGUF",
+      "downloads": 438565,
+      "architecture": "qwen35moe"
+    },
+    {
+      "id": "tencent/Hy-MT2-1.8B-GGUF",
+      "downloads": 436355,
+      "architecture": "hunyuan-dense"
+    },
+    {
+      "id": "ggml-org/gemma-4-E2B-it-GGUF",
+      "downloads": 436335,
+      "architecture": "gemma4"
+    },
+    {
+      "id": "LiquidAI/LFM2.5-Audio-1.5B-GGUF",
+      "downloads": 434341,
+      "architecture": "lfm2"
+    },
+    {
+      "id": "ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF",
+      "downloads": 433251,
+      "architecture": "inkling2_loop"
+    },
+    {
+      "id": "Qwen/Qwen3-VL-2B-Instruct-GGUF",
+      "downloads": 433250,
+      "architecture": "qwen3vl"
+    },
+    {
+      "id": "orcarouter/Qwen4-35B-A3B-abliterated-GGUF",
+      "downloads": 428154,
+      "architecture": "qwen4exp"
+    },
+    {
+      "id": "Qwen/Qwen3-14B-GGUF",
+      "downloads": 426152,
+      "architecture": "qwen3"
+    },
+    {
+      "id": "OBLITERATUS/Qwen4-35B-A3B-OBLITERATED",
+      "downloads": 421813,
+      "architecture": "qwen4exp"
+    },
+    {
+      "id": "QuantStack/Wan2.2-Animate-14B-GGUF",
+      "downloads": 419915,
+      "architecture": "wan"
+    },
+    {
+      "id": "abenzerps/Spark-X2.5-4B-GGUF",
+      "downloads": 417811,
+      "architecture": "spark2_5"
+    },
+    {
+      "id": "ggml-org/gemma-4-E4B-it-GGUF",
+      "downloads": 416234,
+      "architecture": "gemma4"
+    },
+    {
+      "id": "ggml-org/Qwen3.5-4B-GGUF",
+      "downloads": 414767,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "unsloth/Wan2.2-TI2V-5B-GGUF",
+      "downloads": 414271,
+      "architecture": "wan"
+    },
+    {
+      "id": "handy-computer/Voxtral-Mini-4B-Realtime-2602-gguf",
+      "downloads": 412980,
+      "architecture": "voxtral_realtime"
+    },
+    {
+      "id": "OBLITERATUS/Ornith-1.5-9B-OBLITERATED",
+      "downloads": 406879,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "unsloth/GLM-5.3-GGUF",
+      "downloads": 405966,
+      "architecture": "glm-dsa"
+    },
+    {
+      "id": "LiquidAI/LFM3-Audio-2B-GGUF",
+      "downloads": 405950,
+      "architecture": "lfm3"
+    },
+    {
+      "id": "ggml-org/Qwen2.5-VL-3B-Instruct-GGUF",
+      "downloads": 404741,
+      "architecture": "qwen2vl"
+    },
+    {
+      "id": "Qwen/Qwen2.5-7B-Instruct-GGUF",
+      "downloads": 403780,
+      "architecture": "qwen2"
+    },
+    {
+      "id": "tencent/HY-MT1.5-1.8B-GGUF",
+      "downloads": 401667,
+      "architecture": "hunyuan-dense"
+    },
+    {
+      "id": "nomic-ai/nomic-embed-text-v1.5-GGUF",
+      "downloads": 400838,
+      "architecture": "nomic-bert"
+    },
+    {
+      "id": "Zyphra/ZONOS3-Mini",
+      "downloads": 400465,
+      "architecture": "zonos3"
+    },
+    {
+      "id": "Kujirachan/Underdog-Saluki-27B-1.0-MTP-GGUF",
+      "downloads": 400091,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "google/gemma-4-26B-A4B-it-qat-q4_0-gguf",
+      "downloads": 399389,
+      "architecture": "gemma4"
+    },
+    {
+      "id": "LiquidAI/LFM3-1.7B-GGUF",
+      "downloads": 398928,
+      "architecture": "lfm3"
+    },
+    {
+      "id": "HauhauCS/Qwen3.5-4B-Uncensored-HauhauCS-Aggressive",
+      "downloads": 397201,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "nvidia/nemotron-3.5-asr-streaming-0.6b",
+      "downloads": 395111,
+      "architecture": "asr"
+    },
+    {
+      "id": "FINAL-Bench/POCKET-Darwin-180B-GGUF",
+      "downloads": 394681,
+      "architecture": "qwen4exp"
+    },
+    {
+      "id": "leejet/Z-Image-Turbo-GGUF",
+      "downloads": 394660
+    },
+    {
+      "id": "mudler/Ornith-1.5-35B-A3B-APEX-GGUF",
+      "downloads": 393405,
+      "architecture": "qwen35moe"
+    },
+    {
+      "id": "SC117/Qwen4-35B-A3B-abliterated-GSQ-RCO-GGUF",
+      "downloads": 389130
+    },
+    {
+      "id": "leejet/MiniMax-H3-GGUF",
+      "downloads": 388032
+    },
+    {
+      "id": "peculiar-ragdoll/Tiel-Coder-35B-A3B-GGUF",
+      "downloads": 383375,
+      "architecture": "qwen35moe"
+    },
+    {
+      "id": "runmyai/Qwen3.8-Flash-Next-TokenWing",
+      "downloads": 380385,
+      "architecture": "qwen4exp"
+    },
+    {
+      "id": "google/gemma-4-E2B-it-qat-q4_0-gguf",
+      "downloads": 379757,
+      "architecture": "gemma4"
+    },
+    {
+      "id": "unsloth/Muse-Glimmer-30B-GGUF",
+      "downloads": 378316,
+      "architecture": "muse-glimmer"
+    },
+    {
+      "id": "Kujirachan/Qwen4-35B-A3B-CHiPS-Abliterated-GGUF",
+      "downloads": 373172,
+      "architecture": "qwen4exp"
+    },
+    {
+      "id": "ggml-org/Qwen3.6-35B-A3B-GGUF",
+      "downloads": 371118,
+      "architecture": "qwen35moe"
+    },
+    {
+      "id": "AtomicChat/Inkling-2-Mini-GGUF",
+      "downloads": 363109,
+      "architecture": "inkling2_loop"
+    },
+    {
+      "id": "bartowski/Qwen2.5-32B-Instruct-GGUF",
+      "downloads": 359770,
+      "architecture": "qwen2"
+    },
+    {
+      "id": "abhishek085/spark-s1-4b-v6-GGUF",
+      "downloads": 359355,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "unsloth/Qwen3-0.6B-GGUF",
+      "downloads": 356291,
+      "architecture": "qwen3"
+    },
+    {
+      "id": "esatapedico/Qwen3.8-27B-NVFP4-MTP-GGUF",
+      "downloads": 354610,
+      "architecture": "clip"
+    },
+    {
+      "id": "calcuis/wan-1.3b-gguf",
+      "downloads": 354170,
+      "architecture": "pig"
+    },
+    {
+      "id": "Viggle/Viggle-Remake",
+      "downloads": 352375,
+      "architecture": "wan"
+    },
+    {
+      "id": "abenzerps/Qwen-Image-2.1-Turbo-Quantized",
+      "downloads": 350720,
+      "architecture": "qwen_image"
+    },
+    {
+      "id": "handy-computer/cohere-transcribe-2.0-nano-gguf",
+      "downloads": 349782,
+      "architecture": "cohere_v2"
+    },
+    {
+      "id": "ibm-granite/granite-4.2-8b-GGUF",
+      "downloads": 344992,
+      "architecture": "granite"
+    },
+    {
+      "id": "DavidAU/Qwen3.6-27B-Fable-Fusion-711-Uncensored-Heretic-NM-DAU-NEO-MAX-MTP-GGUF",
+      "downloads": 342694,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "huihui-ai/Huihui-GLM-5.3-Flash-abliterated-GGUF",
+      "downloads": 342473,
+      "architecture": "glm5-next"
+    },
+    {
+      "id": "Abiray/Qwen4-35B-A3B-Uncensored-abliterated-i1-GGUF",
+      "downloads": 335010,
+      "architecture": "qwen4exp"
+    },
+    {
+      "id": "datalab-to/surya-ocr-2-gguf",
+      "downloads": 334835,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "unsloth/Qwen3.6-27B-GGUF",
+      "downloads": 334826,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "AngelSlim/Hy4-flash-GGUF",
+      "downloads": 333771,
+      "architecture": "hy_v4_next_dfly"
+    },
+    {
+      "id": "ibm-granite/granite-4.2-3b-GGUF",
+      "downloads": 332706,
+      "architecture": "granite"
+    },
+    {
+      "id": "janhq/Jan-v3.5-4B-gguf",
+      "downloads": 330908,
+      "architecture": "qwen3"
+    },
+    {
+      "id": "bartowski/Qwen2.5-7B-Instruct-GGUF",
+      "downloads": 327964,
+      "architecture": "qwen2"
+    },
+    {
+      "id": "therickcain/Qwen3.8-27B-Heretic-Abliterated-Uncensored-GGUF",
+      "downloads": 327943,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "DavidAU/Qwen3.8-27B-Cold-Fusion-GAIN-V1.1-NM-DAU-NEO-MAX-MTP-GGUF",
+      "downloads": 325537,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "AngelSlim/Hy4-preview-GGUF",
+      "downloads": 323115,
+      "architecture": "hyv4"
+    },
+    {
+      "id": "QuantStack/Wan2.2-T2V-A14B-GGUF",
+      "downloads": 321959,
+      "architecture": "wan"
+    },
+    {
+      "id": "city96/t5-v1_1-xxl-encoder-gguf",
+      "downloads": 321157,
+      "architecture": "t5encoder"
+    },
+    {
+      "id": "llm-jp/llm-jp-4-33b-thinking-gguf",
+      "downloads": 319937,
+      "architecture": "llama"
+    },
+    {
+      "id": "unsloth/medgemma-2-E4B-it-GGUF",
+      "downloads": 319459,
+      "architecture": "gemma4"
+    },
+    {
+      "id": "ggml-org/embeddinggemma-300M-GGUF",
+      "downloads": 318254,
+      "architecture": "gemma-embedding"
+    },
+    {
+      "id": "realrebelai/MiniMax-H3_GGUFs",
+      "downloads": 317920,
+      "architecture": "wan"
+    },
+    {
+      "id": "huihui-ai/Huihui-DeepSeek-V4-Flash-0731-abliterated-GGUF",
+      "downloads": 317627,
+      "architecture": "deepseek4"
+    },
+    {
+      "id": "webAI-Official/TwIL-LM3",
+      "downloads": 316712,
+      "architecture": "smollm3"
+    },
+    {
+      "id": "XHToken/Spark-X2.5-4B-GGUF",
+      "downloads": 314214,
+      "architecture": "spark2_5"
+    },
+    {
+      "id": "alesha-pro/Qwen3.8-Flash-Next-abliterated-GSQ-RCO-Strata-GGUF",
+      "downloads": 311268,
+      "architecture": "controlvector"
+    },
+    {
+      "id": "handy-computer/silero-vad-v6.2-gguf",
+      "downloads": 311102,
+      "architecture": "silero_vad"
+    },
+    {
+      "id": "lmstudio-community/gemma-4-12B-it-QAT-GGUF",
+      "downloads": 310936,
+      "architecture": "gemma4"
+    },
+    {
+      "id": "bartowski/Llama-3.2-1B-Instruct-GGUF",
+      "downloads": 309689,
+      "architecture": "llama"
+    },
+    {
+      "id": "leejet/Qwen-Image-2.1-GGUF",
+      "downloads": 308877
+    },
+    {
+      "id": "empero-ai/Qwen3.8-27B-Ridge-GGUF",
+      "downloads": 308701,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "bartowski/Qwen3.8-27B-GGUF",
+      "downloads": 307008,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "Cdfee/Qwen3.8-27B-Heretic-Abliterated-Uncensored-GGUF",
+      "downloads": 306008,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "z-lab/Qwen3.8-27B-DFlash2-GGUF",
+      "downloads": 305067,
+      "architecture": "dflash"
+    },
+    {
+      "id": "ibm-granite/granite-4.2-30b-GGUF",
+      "downloads": 304863,
+      "architecture": "granite"
+    },
+    {
+      "id": "ccore/Inkling-2-Mini-3D-Coder",
+      "downloads": 302943,
+      "architecture": "inkling2_loop"
+    },
+    {
+      "id": "audio-cpp/AuK-Base-and-Flash-GGUF",
+      "downloads": 302312,
+      "architecture": "audiocpp"
+    },
+    {
+      "id": "ggml-org-dev/test-model-router-download",
+      "downloads": 301715,
+      "architecture": "llama"
+    },
+    {
+      "id": "antirez/deepseek-v4.1-flash-gguf",
+      "downloads": 299223,
+      "architecture": "deepseek41"
+    },
+    {
+      "id": "Muyuxiao/Qwen3.8-27B-Heretic-Abliterated-Uncensored-GGUF",
+      "downloads": 298554,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "mradermacher/Qwen3.8-9B-Distill-uncensored-heretic-GGUF",
+      "downloads": 296901,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "openbmb/MiniCPM-V-4.7-35B-A3B-gguf",
+      "downloads": 296643,
+      "architecture": "qwen35moe"
+    },
+    {
+      "id": "unsloth/Phi-4-mini-instruct-GGUF",
+      "downloads": 296516,
+      "architecture": "phi3"
+    },
+    {
+      "id": "superwhisper/s1-mini-GGUF",
+      "downloads": 295586,
+      "architecture": "qwen3"
+    },
+    {
+      "id": "bloomer010/Ling-3.0-tiny-GGUF",
+      "downloads": 294037,
+      "architecture": "bailingmoe3"
+    },
+    {
+      "id": "Abiray/DeepSeek-V4.1-Flash-1017-Uncensored-GSQ-RCO-IQ2_XXS-GGUF",
+      "downloads": 293180
+    },
+    {
+      "id": "AtomicChat/Ling-3.0-flash-GGUF",
+      "downloads": 292680,
+      "architecture": "bailingmoe3"
+    },
+    {
+      "id": "trklou/audio.cpp",
+      "downloads": 292471,
+      "architecture": "audiocpp"
+    },
+    {
+      "id": "jimmy31chen/RVN-Qwen3.8-Flash-Next-Abliterated-Uncensored-IQ3_S-Strata",
+      "downloads": 290385,
+      "architecture": "qwen4exp"
+    },
+    {
+      "id": "Abiray/MiniMax-H3-Image-GGUF",
+      "downloads": 290354,
+      "architecture": "wan"
+    },
+    {
+      "id": "audio-cpp/SAM-Audio-GGUF",
+      "downloads": 287689
+    },
+    {
+      "id": "mradermacher/Hemmingway-1-GGUF",
+      "downloads": 286972,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-Coder-GGUF",
+      "downloads": 286123
+    },
+    {
+      "id": "SC117/Swift-1.5-Qwen3.8-Flash-Next-GSQ-RCO-abliterated-GGUF",
+      "downloads": 286003,
+      "architecture": "qwen4exp"
+    },
+    {
+      "id": "mradermacher/gemma-4-31B-it-ARA-heretic-GGUF",
+      "downloads": 283488,
+      "architecture": "gemma4"
+    },
+    {
+      "id": "XHToken/Spark-X2.5-1.7B-GGUF",
+      "downloads": 283473,
+      "architecture": "spark2_5"
+    },
+    {
+      "id": "mradermacher/Huihui-Qwen3.5-4B-abliterated-GGUF",
+      "downloads": 281337,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "orcarouter/DeepSeek-V4.1-Flash-1017-abliterated-GGUF",
+      "downloads": 277821,
+      "architecture": "deepseek41"
+    },
+    {
+      "id": "ggml-org/gemma-4-26B-A4B-it-GGUF",
+      "downloads": 277110,
+      "architecture": "gemma4"
+    },
+    {
+      "id": "ggml-org/Qwen2.5-Omni-3B-GGUF",
+      "downloads": 272293,
+      "architecture": "qwen2vl"
+    },
+    {
+      "id": "Esobold/EsoTest_GGUFs",
+      "downloads": 272005,
+      "architecture": "gemma4"
+    },
+    {
+      "id": "bartowski/Qwen_Qwen3.6-35B-A3B-GGUF",
+      "downloads": 271115,
+      "architecture": "qwen35moe"
+    },
+    {
+      "id": "xannie1/Qwen3.8-27B-Heretic-Abliterated-Uncensored-GGUF",
+      "downloads": 269506,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "alesha-pro/Qwen4-35B-A3B-GSQ-RCO-Uncensored-GGUF",
+      "downloads": 268340,
+      "architecture": "controlvector"
+    },
+    {
+      "id": "HuggingFaceBio/Carbon-8B-GGUF",
+      "downloads": 267495,
+      "architecture": "llama"
+    },
+    {
+      "id": "leejet/FLUX.2-klein-4B-GGUF",
+      "downloads": 265033
+    },
+    {
+      "id": "orcarouter/Qwen3.8-Flash-Next-Uncensored-GGUF",
+      "downloads": 264985,
+      "architecture": "qwen4exp"
+    },
+    {
+      "id": "unsloth/Qwen3-Coder-Next-GGUF",
+      "downloads": 264593,
+      "architecture": "qwen3next"
+    },
+    {
+      "id": "Delgon/Qwen3.8-Flash-Next-PLE-GGUF",
+      "downloads": 264211,
+      "architecture": "qwen4exp"
+    },
+    {
+      "id": "Qwen/Qwen3-Embedding-0.6B-GGUF",
+      "downloads": 263493,
+      "architecture": "qwen3"
+    },
+    {
+      "id": "LiquidAI/LFM2.5-1.2B-Instruct-GGUF",
+      "downloads": 261269,
+      "architecture": "lfm2"
+    },
+    {
+      "id": "master-is-six/Qwen4-35B-A3B-RP-Uncensored-GGUF",
+      "downloads": 260830,
+      "architecture": "qwen4exp"
+    },
+    {
+      "id": "unsloth/Qwen2.5-VL-7B-Instruct-GGUF",
+      "downloads": 260628,
+      "architecture": "qwen2vl"
+    },
+    {
+      "id": "unsloth/GLM-4.7-Flash-GGUF",
+      "downloads": 259299,
+      "architecture": "deepseek2"
+    },
+    {
+      "id": "lmstudio-community/Qwen3.5-4B-GGUF",
+      "downloads": 257702,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "HuggingFaceBio/Carbon-3B-GGUF",
+      "downloads": 256449,
+      "architecture": "llama"
+    },
+    {
+      "id": "unsloth/gemma-4-26B-A4B-it-qat-GGUF",
+      "downloads": 255285,
+      "architecture": "gemma4"
+    },
+    {
+      "id": "unsloth/Qwen3-30B-A3B-Instruct-2507-GGUF",
+      "downloads": 254335,
+      "architecture": "qwen3moe"
+    },
+    {
+      "id": "handy-computer/Voxtral-Mini-3B-2507-gguf",
+      "downloads": 254080,
+      "architecture": "voxtral"
+    },
+    {
+      "id": "city96/FLUX.1-schnell-gguf",
+      "downloads": 253744,
+      "architecture": "flux"
+    },
+    {
+      "id": "mradermacher/Qwen2.5-7B-Instruct-abliterated-i1-GGUF",
+      "downloads": 253511,
+      "architecture": "qwen2"
+    },
+    {
+      "id": "Abiray/Inkling-2-Mini-Uncensored-GGUF",
+      "downloads": 252760,
+      "architecture": "inkling2_loop"
+    },
+    {
+      "id": "audio-cpp/Audio-Flamingo-GGUF",
+      "downloads": 252354
+    },
+    {
+      "id": "Cudecnik/Qwen4-35B-A3B-steering-matrix",
+      "downloads": 251674,
+      "architecture": "controlvector"
+    },
+    {
+      "id": "handy-computer/cohere-transcribe-arabic-07-2026-gguf",
+      "downloads": 251451,
+      "architecture": "cohere_asr"
+    },
+    {
+      "id": "Jmica/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B-GGUF",
+      "downloads": 248727
+    },
+    {
+      "id": "antflydb/gliner2-base-v1",
+      "downloads": 247839,
+      "architecture": "deberta"
+    },
+    {
+      "id": "ilintar/trellis2-gguf",
+      "downloads": 245754,
+      "architecture": "birefnet-swinl"
+    },
+    {
+      "id": "miaomiao1233/Qwen4-35B-A3B-Uncensored-Q8-GGUF",
+      "downloads": 245448,
+      "architecture": "qwen4exp"
+    },
+    {
+      "id": "LiquidAI/LFM3-Omni-2B-GGUF",
+      "downloads": 244799,
+      "architecture": "lfm3"
+    },
+    {
+      "id": "ggml-org/Qwen3.5-0.8B-GGUF",
+      "downloads": 244093,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "ENOSYS/GigaChat3.1-10B-A1.8B-750-v1-GGUF",
+      "downloads": 243179,
+      "architecture": "deepseek2"
+    },
+    {
+      "id": "unsloth/Qwen3-VL-8B-Instruct-GGUF",
+      "downloads": 243120,
+      "architecture": "qwen3vl"
+    },
+    {
+      "id": "city96/FLUX.1-dev-gguf",
+      "downloads": 242163,
+      "architecture": "flux"
+    },
+    {
+      "id": "Edge0/Edge0-145B-q3k",
+      "downloads": 241578,
+      "architecture": "qwen4exp"
+    },
+    {
+      "id": "AtomicChat/Inkling-2-Mini-Hermes-Agent-LoRA",
+      "downloads": 241373,
+      "architecture": "inkling2_loop"
+    },
+    {
+      "id": "Qwen/Qwen3-0.6B-GGUF",
+      "downloads": 241324,
+      "architecture": "qwen3"
+    },
+    {
+      "id": "antirez/ergo-gguf",
+      "downloads": 240950,
+      "architecture": "ergo"
+    },
+    {
+      "id": "llmfan46/gemma-4-26B-A4B-it-ultra-uncensored-heretic-GGUF",
+      "downloads": 240368,
+      "architecture": "gemma4"
+    },
+    {
+      "id": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B-4GB",
+      "downloads": 239563,
+      "architecture": "gemma4"
+    },
+    {
+      "id": "LiquidAI/LFM2.5-350M-GGUF",
+      "downloads": 239171,
+      "architecture": "lfm2"
+    },
+    {
+      "id": "audio-cpp/Yue2-3B-GGUF",
+      "downloads": 237771,
+      "architecture": "audiocpp"
+    },
+    {
+      "id": "DavidAU/Qwen3.8-27B-Ultimate-Heretic-Uncensored-Turbo-Brilliance-V2.0-50x-NEO-GGUF",
+      "downloads": 235238,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "unsloth/Qwen3-Next-80B-A3B-Instruct-GGUF",
+      "downloads": 234831,
+      "architecture": "qwen3next"
+    },
+    {
+      "id": "unsloth/Qwen3-8B-GGUF",
+      "downloads": 234117,
+      "architecture": "qwen3"
+    },
+    {
+      "id": "huihui-ai/Huihui-DeepSeek-V4.1-Flash-1017-abliterated-GGUF",
+      "downloads": 232304,
+      "architecture": "deepseek41"
+    },
+    {
+      "id": "Abiray/MiniMax-H3-GGUF",
+      "downloads": 232171,
+      "architecture": "qwen3vl"
+    },
+    {
+      "id": "AtomicChat/LFM3-1.7B-Uncensored-GGUF",
+      "downloads": 232058,
+      "architecture": "lfm3"
+    },
+    {
+      "id": "openbmb/MiniCPM5-15B-A2.5B-GGUF",
+      "downloads": 231826,
+      "architecture": "minicpm5_moe"
+    },
+    {
+      "id": "Hcompany/Holo-3.1-35B-A3B-GGUF",
+      "downloads": 231474,
+      "architecture": "qwen35moe"
+    },
+    {
+      "id": "city96/Wan2.1-I2V-14B-480P-gguf",
+      "downloads": 228350,
+      "architecture": "wan"
+    },
+    {
+      "id": "DavidAU/Qwen4-35B-A3B-Turbo-Brilliance-V2.0-200x-NEO-GGUF",
+      "downloads": 228249,
+      "architecture": "qwen4exp"
+    },
+    {
+      "id": "rico03/Qwen4-35B-A3B-Claude-Opus-Reasoning-Distilled-GGUF",
+      "downloads": 228194,
+      "architecture": "qwen4exp"
+    },
+    {
+      "id": "caveman-so/caveling-2-mini-GGUF",
+      "downloads": 227127,
+      "architecture": "inkling2_loop"
+    },
+    {
+      "id": "AtomicChat/DeepSeek-V4.1-Flash-1017-Uncensored-GSQ-RCO-GGUF",
+      "downloads": 226112,
+      "architecture": "deepseek41"
+    },
+    {
+      "id": "lmstudio-community/gemma-3-1b-it-GGUF",
+      "downloads": 225802,
+      "architecture": "gemma3"
+    },
+    {
+      "id": "bartowski/Qwen_Qwen3.5-9B-GGUF",
+      "downloads": 225735,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "HoppouAI/Breeze-TTS-2.cpp",
+      "downloads": 223539,
+      "architecture": "breeze-tts-2"
+    },
+    {
+      "id": "unsloth/DeepSeek-R1-Distill-Qwen-1.5B-GGUF",
+      "downloads": 222168,
+      "architecture": "qwen2"
+    },
+    {
+      "id": "bartowski/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF",
+      "downloads": 221512,
+      "architecture": "nemotron_h_moe"
+    },
+    {
+      "id": "hum-ma/Wan2.2-TI2V-5B-Turbo-GGUF",
+      "downloads": 216917,
+      "architecture": "wan"
+    },
+    {
+      "id": "sensenova/SenseNova-Loop-9B-GGUF",
+      "downloads": 216767,
+      "architecture": "sensenova_loop"
+    },
+    {
+      "id": "Viggle/Qwen-Image-2.1-viggle-turbo",
+      "downloads": 215741,
+      "architecture": "qwen_image"
+    },
+    {
+      "id": "lmstudio-community/Qwen3.6-35B-A3B-GGUF",
+      "downloads": 214820,
+      "architecture": "qwen35moe"
+    },
+    {
+      "id": "BoldingBuilds/GLM-5.3-Flash-Uncensored-GGUF",
+      "downloads": 214546,
+      "architecture": "glm5-next"
+    },
+    {
+      "id": "meshllm/Kimi-K3-UD-Q4_K_XL-layers",
+      "downloads": 212917,
+      "architecture": "kimi-k3"
+    },
+    {
+      "id": "mradermacher/DeepSeek-V4-Pro-Qwen3.5-9B-UNCENSORED-heretic-i1-GGUF",
+      "downloads": 211671,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "bartowski/Qwen_Qwen3-4B-Instruct-2507-GGUF",
+      "downloads": 210466,
+      "architecture": "qwen3"
+    },
+    {
+      "id": "taronaeo/Granite-4.0-3B-Vision-BE-GGUF",
+      "downloads": 210457,
+      "architecture": "granite"
+    },
+    {
+      "id": "taronaeo/Granite-4.2-3B-BE-GGUF",
+      "downloads": 210343,
+      "architecture": "granite"
+    },
+    {
+      "id": "nvidia/Nemotron-3-Diarization",
+      "downloads": 210122,
+      "architecture": "sortformer"
+    },
+    {
+      "id": "handy-computer/parakeet-tdt-0.6b-v2-gguf",
+      "downloads": 209934,
+      "architecture": "parakeet"
+    },
+    {
+      "id": "lxe/DeepSeek-V4.1-Flash-1017-dsx-t16",
+      "downloads": 208742
+    },
+    {
+      "id": "lmstudio-community/Bonsai-27B-GGUF",
+      "downloads": 208486,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "unsloth/Z-Image-GGUF",
+      "downloads": 207395,
+      "architecture": "lumina2"
+    },
+    {
+      "id": "DavidAU/Qwen3.8-Flash-Next-Abliterated-Uncensored-Turbo-Brilliance-50x-Reasoning-Instruct-GSQ-RCO-GGUF",
+      "downloads": 206828,
+      "architecture": "qwen4exp"
+    },
+    {
+      "id": "ggml-org/Qwen2.5-Omni-7B-GGUF",
+      "downloads": 205163,
+      "architecture": "qwen2vl"
+    },
+    {
+      "id": "llmfan46/gemma-4-E4B-it-ultra-uncensored-heretic-GGUF",
+      "downloads": 203260,
+      "architecture": "gemma4"
+    },
+    {
+      "id": "Abiray/DeepSeek-V4.1-Flash-1017-Uncensored-GSQ-RCO-Coder-GGUF",
+      "downloads": 202176
+    },
+    {
+      "id": "peasantsmith/DeepSeek-V4.1-Flash-1017-Maya-GGUF",
+      "downloads": 201140,
+      "architecture": "controlvector"
+    },
+    {
+      "id": "LiquidAI/LFM3-VL-2B-GGUF",
+      "downloads": 200726,
+      "architecture": "lfm3"
+    },
+    {
+      "id": "handy-computer/Fun-ASR-MLT-Nano-2512-gguf",
+      "downloads": 199848,
+      "architecture": "funasr_nano"
+    },
+    {
+      "id": "magnitudedev/Qwen4-35B-A3B-GGUF",
+      "downloads": 198870,
+      "architecture": "dflash"
+    },
+    {
+      "id": "TokenTinkerer/Cyber-Tiel-Coder-35B-A3B-MTP-TTQ-GGUF",
+      "downloads": 198756,
+      "architecture": "qwen35moe"
+    },
+    {
+      "id": "ukisai/Swift-Qwen4-35B-A3B-GGUF",
+      "downloads": 197836,
+      "architecture": "qwen4exp"
+    },
+    {
+      "id": "culturerevolt/gemma-4-12b-heretic-abliterated-GGUF",
+      "downloads": 195888,
+      "architecture": "gemma4"
+    },
+    {
+      "id": "unsloth/Qwen-Image-GGUF",
+      "downloads": 195182,
+      "architecture": "qwen_image"
+    },
+    {
+      "id": "unsloth/gemma-3-4b-it-GGUF",
+      "downloads": 194085,
+      "architecture": "gemma3"
+    },
+    {
+      "id": "lesliemore/z-image-turbo-nsfw-v2-GGUF",
+      "downloads": 192867,
+      "architecture": "lumina2"
+    },
+    {
+      "id": "unsloth/Qwen3-VL-2B-Instruct-GGUF",
+      "downloads": 192210,
+      "architecture": "qwen3vl"
+    },
+    {
+      "id": "Qwen/Qwen3-1.7B-GGUF",
+      "downloads": 191467,
+      "architecture": "qwen3"
+    },
+    {
+      "id": "tencent/Hy-MT3-7B-GGUF",
+      "downloads": 190670,
+      "architecture": "hunyuan-dense"
+    },
+    {
+      "id": "AInVFX/SeedVR2_comfyUI",
+      "downloads": 190235,
+      "architecture": "seedvr"
+    },
+    {
+      "id": "unsloth/DeepSeek-R1-GGUF-UD",
+      "downloads": 189584,
+      "architecture": "deepseek2"
+    },
+    {
+      "id": "empero-ai/Qwythos-9B-v2-GGUF",
+      "downloads": 188860,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "bartowski/SmolLM2-135M-Instruct-GGUF",
+      "downloads": 188784,
+      "architecture": "llama"
+    },
+    {
+      "id": "Ma7ee7/Qwen3.8_4B_Distilled_GGUF",
+      "downloads": 188767,
+      "architecture": "qwen3"
+    },
+    {
+      "id": "unsloth/Qwen3-VL-4B-Instruct-GGUF",
+      "downloads": 188343,
+      "architecture": "qwen3vl"
+    },
+    {
+      "id": "yanauto/Qwen4-35B-A3B-Heretic",
+      "downloads": 187752,
+      "architecture": "qwen4exp"
+    },
+    {
+      "id": "nvidia/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB-GGUF",
+      "downloads": 187630,
+      "architecture": "nemotron_h_moe"
+    },
+    {
+      "id": "google/gemma-4-31B-it-qat-q4_0-gguf",
+      "downloads": 187466,
+      "architecture": "gemma4"
+    },
+    {
+      "id": "bartowski/Llama-3.2-3B-Instruct-GGUF",
+      "downloads": 187121,
+      "architecture": "llama"
+    },
+    {
+      "id": "pnnbao-ump/VieNeu-TTS-0.3B-q4-gguf",
+      "downloads": 187037,
+      "architecture": "qwen3"
+    },
+    {
+      "id": "scragnog/MOSS-Music-8B-Instruct-GGUF",
+      "downloads": 186551,
+      "architecture": "moss-aud"
+    },
+    {
+      "id": "PhillyLabs/KAT-Coder-V2.5-Dev-35B-A3B-ABLITERATED-UNCENSORED-PHILADELPHIA-CLASS",
+      "downloads": 185634,
+      "architecture": "qwen35moe"
+    },
+    {
+      "id": "ggml-org/Flint-v1.1-GGUF",
+      "downloads": 185587,
+      "architecture": "flint"
+    },
+    {
+      "id": "alesha-pro/Hy4-flash-Uncensored-GGUF",
+      "downloads": 185492,
+      "architecture": "hy_v4_flash"
+    },
+    {
+      "id": "ggml-org/gemma-3-4b-it-GGUF",
+      "downloads": 185464,
+      "architecture": "gemma3"
+    },
+    {
+      "id": "bartowski/Inkling-2-Mini-GGUF",
+      "downloads": 184557,
+      "architecture": "inkling2_loop"
+    },
+    {
+      "id": "ChrisColeTech/LTX-2.5-uncensored-v1.1-FP8",
+      "downloads": 183956,
+      "architecture": "ltxv"
+    },
+    {
+      "id": "mradermacher/Qwen3-235B-A22B-abliterated-i1-GGUF",
+      "downloads": 183900,
+      "architecture": "qwen3moe"
+    },
+    {
+      "id": "onicubag/xTTSv2-GGUF",
+      "downloads": 183809,
+      "architecture": "xtts_v2"
+    },
+    {
+      "id": "bartowski/orcarouter_Qwen3.8-27B-Uncensored-GGUF",
+      "downloads": 183447,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "openbmb/MiniCPM-V-4.7-1B-gguf",
+      "downloads": 182602,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "LiquidAI/LFM2.5-2.6B-GGUF",
+      "downloads": 182297,
+      "architecture": "lfm2"
+    },
+    {
+      "id": "Mungert/DeepSeek-R1-Distill-Llama-70B-GGUF",
+      "downloads": 182164,
+      "architecture": "llama"
+    },
+    {
+      "id": "nomic-ai/nomic-embed-text-v2-moe-GGUF",
+      "downloads": 180934,
+      "architecture": "nomic-bert-moe"
+    },
+    {
+      "id": "unsloth/Qwen3.5-4B-MTP-GGUF",
+      "downloads": 179879,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "bartowski/google_gemma-4-26B-A4B-it-GGUF",
+      "downloads": 178805,
+      "architecture": "gemma4"
+    },
+    {
+      "id": "LiquidAI/LFM2.5-VL-450M-GGUF",
+      "downloads": 178760,
+      "architecture": "lfm2"
+    },
+    {
+      "id": "ggml-org/gemma-4-12B-it-GGUF",
+      "downloads": 176157,
+      "architecture": "gemma4"
+    },
+    {
+      "id": "ngquocvinh/Qwen4-35B-A3B-GGUF",
+      "downloads": 175994,
+      "architecture": "qwen4exp"
+    },
+    {
+      "id": "unsloth/Kimi-K3-GGUF",
+      "downloads": 174693,
+      "architecture": "kimi-k3"
+    },
+    {
+      "id": "Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF",
+      "downloads": 173654,
+      "architecture": "qwen2"
+    },
+    {
+      "id": "mradermacher/Qwen2.5-VL-7B-Instruct-GGUF",
+      "downloads": 173627,
+      "architecture": "qwen2vl"
+    },
+    {
+      "id": "llmfan46/Qwen3.6-35B-A3B-uncensored-heretic-Native-MTP-Preserved-GGUF",
+      "downloads": 173540,
+      "architecture": "qwen35moe"
+    },
+    {
+      "id": "huihui-ai/Huihui-Qwen3.8-Flash-Next-abliterated-GGUF",
+      "downloads": 172858,
+      "architecture": "qwen4exp"
+    },
+    {
+      "id": "Myric/KAT-Coder-V2.5-Dev-MTP-APEX-GGUF",
+      "downloads": 172231,
+      "architecture": "qwen35moe"
+    },
+    {
+      "id": "prism-ml/Ternary-Bonsai-8B-gguf",
+      "downloads": 172215,
+      "architecture": "qwen3"
+    },
+    {
+      "id": "Abiray/Sulphur-3-GGUF",
+      "downloads": 171065,
+      "architecture": "wan"
+    },
+    {
+      "id": "vantagewithai/Krea-2-Turbo-GGUF",
+      "downloads": 170894,
+      "architecture": "qwen_image"
+    },
+    {
+      "id": "Serveurperso/MiniMax-Music3-GGUF",
+      "downloads": 170744,
+      "architecture": "mm3-cond"
+    },
+    {
+      "id": "LiquidAI/d1-Omni-2B-GGUF",
+      "downloads": 170110,
+      "architecture": "lfm3"
+    },
+    {
+      "id": "benthecarman/Qwen4-35B-A3B-uncensored-GGUF",
+      "downloads": 168304,
+      "architecture": "qwen4exp"
+    },
+    {
+      "id": "Solstice-AI/Qwen3.8-27B-TURBO-Fable-Cold-Fusion-735-882-Heretic-Uncensored-NM-DAU-NVFP4",
+      "downloads": 168188,
+      "architecture": "clip"
+    },
+    {
+      "id": "LiquidAI/LFM2.5-8B-A1B-GGUF",
+      "downloads": 167998,
+      "architecture": "lfm2moe"
+    },
+    {
+      "id": "bartowski/Llama-3.3-70B-Instruct-GGUF",
+      "downloads": 164657,
+      "architecture": "llama"
+    },
+    {
+      "id": "unsloth/gemma-4-12B-it-qat-GGUF",
+      "downloads": 164264,
+      "architecture": "gemma4"
+    },
+    {
+      "id": "handy-computer/whisper-medium-gguf",
+      "downloads": 163214,
+      "architecture": "whisper"
+    },
+    {
+      "id": "unsloth/DeepSeek-R1-Distill-Qwen-7B-GGUF",
+      "downloads": 162381,
+      "architecture": "qwen2"
+    },
+    {
+      "id": "azukivc/Qwen3.8-27B-Uncensored-GGUF",
+      "downloads": 162325,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "ggml-org/Qwen2.5-VL-7B-Instruct-GGUF",
+      "downloads": 162183,
+      "architecture": "qwen2vl"
+    },
+    {
+      "id": "taronaeo/Granite-4.0-H-1B-BE-GGUF",
+      "downloads": 162005,
+      "architecture": "granitehybrid"
+    },
+    {
+      "id": "audio-cpp/Index-Echo-S2TT-GGUF",
+      "downloads": 161982
+    },
+    {
+      "id": "mradermacher/GLM-4.6-REAP-268B-A32B-Derestricted-i1-GGUF",
+      "downloads": 161251,
+      "architecture": "glm4moe"
+    },
+    {
+      "id": "Shockem/Qwen3.8-27b-Terse-Coder-GGUF",
+      "downloads": 161169,
+      "architecture": "qwen35"
+    },
+    {
+      "id": "unsloth/DeepSeek-R1-Distill-Qwen-14B-GGUF",
+      "downloads": 160822,
+      "architecture": "qwen2"
+    },
+    {
+      "id": "realrebelai/KREA-2_GGUFs",
+      "downloads": 160004,
+      "architecture": "krea2"
+    },
+    {
+      "id": "davidondrej/Qwen4-35B-A3B-Cloudroom-GGUF",
+      "downloads": 159334,
+      "architecture": "qwen4exp"
+    },
+    {
+      "id": "unsloth/FLUX.1-schnell-GGUF",
+      "downloads": 157994,
+      "architecture": "flux"
+    },
+    {
+      "id": "unsloth/DeepSeek-V4-Flash-0731-GGUF",
+      "downloads": 157946,
+      "architecture": "deepseek4"
+    },
+    {
+      "id": "AtomicChat/Qwen-Image-2.1-Turbo-GGUF",
+      "downloads": 157328
+    },
+    {
+      "id": "mradermacher/gpt-oss-120b-abliterated-i1-GGUF",
+      "downloads": 157081,
+      "architecture": "gpt-oss"
+    },
+    {
+      "id": "soyaakinohara/Qwen4-35B-A3B-Uncensored-ja-fixed-MXFP4-GGUF",
+      "downloads": 156443,
+      "architecture": "qwen4exp"
+    },
+    {
+      "id": "ggml-org/Qwen3-1.7B-GGUF",
+      "downloads": 156370,
+      "architecture": "qwen3"
+    },
+    {
+      "id": "ggml-org/Qwen3-Omni-30B-A3B-Instruct-GGUF",
+      "downloads": 155820,
+      "architecture": "qwen3vlmoe"
+    },
+    {
+      "id": "BigDannyPt/Wan-2.2-Remix-GGUF",
+      "downloads": 155353,
+      "architecture": "wan"
+    },
+    {
+      "id": "KasugaiSakura/Qwen-Image-2.1-Uncensored-Abenzerps-GGUF",
+      "downloads": 155121,
+      "architecture": "qwen_image21"
+    },
+    {
+      "id": "Qwen/Qwen2.5-Coder-14B-Instruct-GGUF",
+      "downloads": 154634,
+      "architecture": "qwen2"
+    },
+    {
+      "id": "jayn7/WAN2.2-I2V_A14B-DISTILL-LIGHTX2V-4STEP-GGUF",
+      "downloads": 154369,
+      "architecture": "wan"
+    },
+    {
+      "id": "lmstudio-community/gemma-4-12B-it-GGUF",
+      "downloads": 153384,
+      "architecture": "gemma4"
+    },
+    {
+      "id": "meta-models/Muse-Glimmer-30B-GGUF",
+      "downloads": 153360,
+      "architecture": "muse-glimmer"
+    },
+    {
+      "id": "CaptainArni/audio.cpp-gguf",
+      "downloads": 152303
+    },
+    {
+      "id": "bartowski/Qwen2.5-14B-Instruct-GGUF",
+      "downloads": 152057,
+      "architecture": "qwen2"
+    }
+  ]
+}
