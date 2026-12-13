@@ -86,6 +86,9 @@ func ropeKernel(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs) 
 	}
 	seq, width := q.Shape()[0], q.Shape()[1]
 	pr, _ := attrs.(backend.RoPEAttrs)
+	if pr.Profile != nil {
+		return ropeProfileKernel(ctx, q, pr, false)
+	}
 	heads := pr.Heads
 	if heads <= 0 {
 		heads = 1
@@ -179,6 +182,45 @@ func ropeKernel(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs) 
 	return []*tensor.Tensor{out}, nil
 }
 
+// ropeProfileKernel applies the scaled rotation or its transpose, retaining the tail of each head.
+func ropeProfileKernel(ctx *backend.Context, x *tensor.Tensor, a backend.RoPEAttrs, transpose bool) ([]*tensor.Tensor, error) {
+	rows, width := x.Shape()[0], x.Shape()[1]
+	heads := max(1, a.Heads)
+	if width%heads != 0 {
+		return nil, fmt.Errorf("ref: rope width %d not divisible by heads %d", width, heads)
+	}
+	headDim := width / heads
+	inv, gain, err := a.Profile.Frequencies(headDim, a.Base)
+	if err != nil {
+		return nil, err
+	}
+	out := tensor.NewOn(ctx.Device(), x.Dtype(), x.Shape())
+	sines, cosines := make([]float64, len(inv)), make([]float64, len(inv))
+	for row := range rows {
+		pos := float64(a.PosOffset + row)
+		if transpose {
+			pos = -pos
+		}
+		for i, freq := range inv {
+			s, c := math.Sincos(pos * freq)
+			sines[i], cosines[i] = gain*s, gain*c
+		}
+		for head := range heads {
+			off := head * headDim
+			for pair, sin := range sines {
+				lo, hi := off+pair, off+pair+len(inv)
+				re, im := x.AtF64(row, lo), x.AtF64(row, hi)
+				out.SetF64(re*cosines[pair]-im*sin, row, lo)
+				out.SetF64(im*cosines[pair]+re*sin, row, hi)
+			}
+			for col := off + a.Profile.Channels; col < off+headDim; col++ {
+				out.SetF64(x.AtF64(row, col), row, col)
+			}
+		}
+	}
+	return []*tensor.Tensor{out}, nil
+}
+
 // ropeBackwardKernel is the RoPE gradient: the per-position rotation is orthogonal, so
 // the backward is the INVERSE rotation (angle → −angle) applied to the upstream gradient
 // g[seq,width], independent of the original q. Input (g); returns dq of the same shape.
@@ -196,6 +238,9 @@ func ropeBackwardKernel(ctx *backend.Context, in []*tensor.Tensor, attrs backend
 	}
 	seq, width := g.Shape()[0], g.Shape()[1]
 	pr, _ := attrs.(backend.RoPEAttrs)
+	if pr.Profile != nil {
+		return ropeProfileKernel(ctx, g, pr, true)
+	}
 	heads := pr.Heads
 	if heads <= 0 {
 		heads = 1

@@ -13,7 +13,7 @@ import (
 
 type metalBatchAttention interface {
 	RecordBatchedAttentionF16KV(q, k, v, inv, kc, vc, out buffer, states []uint32,
-		heads, kvHeads, dk, rotaryDim, qStride, kvStride, kOff, vOff int, posDiv, scale float32, interleaved, tiledPrefill bool) error
+		heads, kvHeads, dk, rotaryDim, qStride, kvStride, kOff, vOff int, posDiv, scale, rotaryGain float32, interleaved, tiledPrefill bool) error
 }
 
 // batchedMetalDecoder serves independent binary16 KV slots with shared
@@ -522,11 +522,11 @@ func (b *batchedMetalDecoder) recordLayer(r recorder, attention metalBatchAttent
 			return fmt.Errorf("nlp/gpu: Metal recorder lacks paged binary16 attention")
 		}
 		if err := paged.RecordPagedAttentionF16KV(q, k, v, d.dinv.b, d.attn.b, b.paged.table, b.paged.slabs[index], states,
-			d.h, d.kvH, d.dk, d.rotaryDim, qStride, kvStride, kOff, vOff, b.paged.stride, d.posDiv, d.scale, layer.ropeInterleaved, tiledPrefill); err != nil {
+			d.h, d.kvH, d.dk, d.rotaryDim, qStride, kvStride, kOff, vOff, b.paged.stride, d.posDiv, d.scale, d.rotaryGain, layer.ropeInterleaved, tiledPrefill); err != nil {
 			return err
 		}
 	} else if err := attention.RecordBatchedAttentionF16KV(q, k, v, d.dinv.b, layer.kC, layer.vC, d.attn.b, states,
-		d.h, d.kvH, d.dk, d.rotaryDim, qStride, kvStride, kOff, vOff, d.posDiv, d.scale, layer.ropeInterleaved, tiledPrefill); err != nil {
+		d.h, d.kvH, d.dk, d.rotaryDim, qStride, kvStride, kOff, vOff, d.posDiv, d.scale, d.rotaryGain, layer.ropeInterleaved, tiledPrefill); err != nil {
 		return err
 	}
 

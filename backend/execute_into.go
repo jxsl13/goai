@@ -36,6 +36,18 @@ func ExecuteInto(ctx *Context, op Op, inputs, outputs []*tensor.Tensor, attrs At
 	}
 	var into IntoKernel
 	var kernelCtx *Context
+	if hasRoPEProfile(attrs) {
+		var err error
+		ctx, err = profileRoPEContext(ctx, op, dtype)
+		if err != nil {
+			return err
+		}
+		// Resolve the same CPU/reference kernel as Execute, even when the caller
+		// has a per-op route to an accelerator without profiled RoPE.
+		if ctx.opBackends != nil {
+			ctx = newContext(ctx.Backend, ctx.Recorder, nil)
+		}
+	}
 	if ctx.opBackends == nil {
 		if table := contextDispatchTable(ctx); table != uncachedDispatchTable {
 			resolved, err := cachedDispatch(ctx, op, dtype, table)

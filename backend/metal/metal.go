@@ -5430,7 +5430,7 @@ func (r *Recorder) MHAF16KV(q, k, v, o *DeviceBuffer, sq, sk, dm, heads, kvHeads
 }
 
 func (r *Recorder) recordBatchedAttentionF16KV(q, k, v, inv, kc, vc, out *DeviceBuffer, states []uint32,
-	heads, kvHeads, dk, rotaryDim, qStride, kvStride, kOff, vOff int, posDiv, scale float32, interleaved, tiledPrefill bool) error {
+	heads, kvHeads, dk, rotaryDim, qStride, kvStride, kOff, vOff int, posDiv, scale, rotaryGain float32, interleaved, tiledPrefill bool) error {
 	rows := len(states) / 2
 	if r == nil || r.handle == nil || len(states)%2 != 0 || rows < 1 || rows > 512 ||
 		!compactKVHead(dk) || rotaryDim < 2 || rotaryDim > dk || rotaryDim%2 != 0 || kvHeads < 1 || heads < 1 || heads > math.MaxInt32/dk || heads%kvHeads != 0 {
@@ -5462,7 +5462,7 @@ func (r *Recorder) recordBatchedAttentionF16KV(q, k, v, inv, kc, vc, out *Device
 	}
 	rc := C.mtl_recorder_dense_batch_attn(r.handle, q.handle, k.handle, v.handle, inv.handle, kc.handle, vc.handle, out.handle,
 		(*C.uint32_t)(unsafe.Pointer(&states[0])), C.int(rows), C.int(maxKeys), C.int(heads), C.int(kvHeads), C.int(dk), C.int(rotaryDim),
-		C.int(qStride), C.int(kvStride), C.int(kvStride), C.int(kOff), C.int(vOff), C.float(posDiv), C.float(scale),
+		C.int(qStride), C.int(kvStride), C.int(kvStride), C.int(kOff), C.int(vOff), C.float(posDiv), C.float(scale), C.float(rotaryGain),
 		boolToCInt(interleaved), boolToCInt(tiledPrefill), r.takeBarrier())
 	runtime.KeepAlive([...]*DeviceBuffer{q, k, v, inv, kc, vc, out})
 	if rc != 0 {
@@ -5661,15 +5661,18 @@ func (r *Recorder) checkMLABuffers(buffers []*DeviceBuffer) error {
 // (headsQ heads at element offset offQ) AND the k band (headsK heads at offK) of a fused
 // QKV buffer in place, rows `stride` floats wide — replacing two RoPEAt dispatches.
 func (r *Recorder) RoPEPair(qkv, inv *DeviceBuffer, seq, stride, headsQ, offQ, headsK, offK, hd, half, posOffset int, posDiv float32) error {
-	qEnd, kEnd := offQ+headsQ*hd, offK+headsK*hd
-	if seq < 1 || stride < 1 || offQ < 0 || offK < 0 || qEnd > stride || kEnd > stride ||
-		qkv.n < seq*stride || inv.n < half {
-		return fmt.Errorf("metal: Recorder rope2 shape mismatch: qkv=%d (want %d) stride=%d bands=%d/%d inv=%d (want %d)",
-			qkv.n, seq*stride, stride, qEnd, kEnd, inv.n, half)
+	return r.recordRotaryPair(qkv, qkv, inv, seq, stride, stride, headsQ, offQ, headsK, offK, hd, half, posOffset, posDiv, 1)
+}
+
+func (r *Recorder) recordRotaryPair(q, k, inv *DeviceBuffer, seq, qStride, kStride, headsQ, offQ, headsK, offK, hd, half, posOffset int, posDiv, gain float32) error {
+	if seq < 1 || qStride < headsQ*hd || kStride < headsK*hd || hd < 2 || half < 1 || 2*half > hd ||
+		offQ < 0 || offK < 0 || posOffset < 0 || posDiv <= 0 || gain <= 0 ||
+		q.n-offQ < (seq-1)*qStride+headsQ*hd || k.n-offK < (seq-1)*kStride+headsK*hd || inv.n < half {
+		return fmt.Errorf("metal: invalid rotary pair geometry")
 	}
-	rc := C.mtl_recorder_rope2(r.handle, qkv.handle, inv.handle,
-		C.int(seq), C.int(stride), C.int(headsQ), C.int(offQ), C.int(headsK), C.int(offK),
-		C.int(hd), C.int(half), C.int(posOffset), C.float(posDiv), r.takeBarrier())
+	rc := C.mtl_recorder_rope2(r.handle, q.handle, k.handle, inv.handle,
+		C.int(seq), C.int(qStride), C.int(kStride), C.int(headsQ), C.int(offQ), C.int(headsK), C.int(offK),
+		C.int(hd), C.int(half), C.int(posOffset), C.float(posDiv), C.float(gain), r.takeBarrier())
 	if rc != 0 {
 		return fmt.Errorf("metal: Recorder rope2 failed (%d)", int(rc))
 	}

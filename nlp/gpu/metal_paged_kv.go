@@ -63,7 +63,7 @@ func (cfg metalBatchConfig) poolPages(kvHeads, headDim, attentionLayers int) (pa
 
 type metalPagedAttention interface {
 	RecordPagedAttentionF16KV(q, k, v, inv, out, table buffer, slabs []buffer, states []uint32,
-		heads, kvHeads, dk, rotaryDim, qStride, kvStride, kOff, vOff, tableStride int, posDiv, scale float32, interleaved, tiledPrefill bool) error
+		heads, kvHeads, dk, rotaryDim, qStride, kvStride, kOff, vOff, tableStride int, posDiv, scale, rotaryGain float32, interleaved, tiledPrefill bool) error
 }
 
 // All attention layers share physical page IDs. Each layer owns its paired

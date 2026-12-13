@@ -88,7 +88,7 @@ func (d *Decoder) modelRecorders(r recorder) (modelRecorders, error) {
 	var c modelRecorders
 	// Qwen3.5 rotates separate q and k buffers, where the ordinary RoPE
 	// kernel already leaves channels past rotaryDim untouched.
-	if !d.noRope && d.rotaryDim < d.dk && d.qwen35 == nil {
+	if !d.noRope && !d.profiledRotary && d.rotaryDim < d.dk && d.qwen35 == nil {
 		if c.partial, _ = r.(partialRotaryRecorder); c.partial == nil {
 			return c, missingRecorderFeature(d.ops.name, "partial-rotary RoPE")
 		}

@@ -1,10 +1,14 @@
 package nlp_test
 
 import (
+	"bytes"
 	"fmt"
 	"math"
+	"slices"
+	"strings"
 	"testing"
 
+	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/format/safetensors"
 	"github.com/jxsl13/goai/nlp"
 	"github.com/jxsl13/goai/tensor"
@@ -231,4 +235,64 @@ func TestPhi3FromGGUFArchMismatch(t *testing.T) {
 	if _, err := nlp.Phi3FromGGUF(map[string]any{"general.architecture": "llama"}, nil); err == nil {
 		t.Error("Phi3FromGGUF must reject architecture llama")
 	}
+}
+
+func TestPhi3GGUFPartialRotary(t *testing.T) {
+	m := newPhi3StyleLlama(t)
+	meta, ts := nlp.Phi3ToGGUF(m)
+	meta["phi3.rope.dimension_count"] = uint32(6)
+	meta["phi3.rope.scaling.attn_factor"] = float32(1.25)
+	meta["phi3.rope.scaling.original_context_length"] = uint32(16)
+	for name, coeffs := range map[string][]float64{
+		"rope_factors_short.weight": {1, 2, 3},
+		"rope_factors_long.weight":  {4, 5, 6},
+	} {
+		ts[name] = tensor.New(tensor.F32, tensor.Shape{len(coeffs)})
+		for i, coeff := range coeffs {
+			ts[name].SetF64(coeff, i)
+		}
+	}
+	f := ggufByteTrip(t, meta, ts)
+	m, err := nlp.Phi3FromGGUF(f.Metadata, f.Tensors)
+	if err != nil {
+		t.Fatal(err)
+	}
+	buf := quantQwenGGUFBytes(t, m, nlp.Phi3ToGGUF)
+	raw, err := gguf.ReadRaw(bytes.NewReader(buf))
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, err := nlp.QuantPhi3FromGGUF(raw.Metadata, raw.Tensors)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer q.Close()
+	for _, cfg := range []nlp.LlamaConfig{m.Config, q.Config} {
+		for _, tc := range []struct {
+			ctx  int
+			want []float64
+		}{{16, []float64{1, 2, 3}}, {17, []float64{4, 5, 6}}} {
+			cfg.Ctx = tc.ctx
+			p := cfg.RoPE(cfg.Heads, 2).Profile
+			if p == nil || p.Channels != 6 || p.Gain != 1.25 || !slices.Equal(p.Factors, tc.want) {
+				t.Fatalf("context %d: profile %+v, want 6 channels, gain 1.25, factors %v", tc.ctx, p, tc.want)
+			}
+		}
+	}
+
+	meta["phi3.rope.dimension_count"] = uint32(7)
+	raw.Metadata["phi3.rope.dimension_count"] = uint32(7)
+	if _, err := nlp.Phi3FromGGUF(meta, ts); err == nil || !strings.Contains(err.Error(), "rotary dimension") {
+		t.Fatalf("float loader accepted an odd rotary dimension: %v", err)
+	}
+	if _, err := nlp.QuantPhi3FromGGUF(raw.Metadata, raw.Tensors); err == nil || !strings.Contains(err.Error(), "rotary dimension") {
+		t.Fatalf("quantized loader accepted an odd rotary dimension: %v", err)
+	}
+}
+
+func ExampleLlamaConfig_RoPE() {
+	cfg := nlp.LlamaConfig{RopeBase: 10000, Heads: 4, KVHeads: 2}
+	key := cfg.RoPE(cfg.KVHeads, 7)
+	fmt.Println(key.Heads, key.PosOffset, key.Base)
+	// Output: 2 7 10000
 }

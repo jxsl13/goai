@@ -373,7 +373,9 @@ type Decoder struct {
 	ops                                           backendOps
 	recurrentPos                                  int // committed position for Mamba, Mamba-2, Jamba and RWKV
 	d, h, kvH, dk, kvDim, half, hidden, v, maxLen int
-	qDim                                          int     // attention Q/O width = h·dk; == d (model dim) unless head_dim is decoupled (Gemma)
+	qDim                                          int // attention Q/O width = h·dk; == d (model dim) unless head_dim is decoupled (Gemma)
+	rotaryGain                                    float32
+	profiledRotary                                bool
 	rotaryDim                                     int     // rotated channels/head; == dk for full RoPE (Llama), < dk for partial rotary (GPT-NeoX/Phi/StableLM)
 	lnBias                                        bool    // true ⇒ LayerNorm-with-bias norms (StableLM/Phi/StarCoder2); false ⇒ RMSNorm (Llama)
 	ffnGELU                                       bool    // true ⇒ 2-layer GELU MLP (fc→GELU→proj: GPT-NeoX/Phi/StarCoder2); false ⇒ SwiGLU (Llama/StableLM)
@@ -524,7 +526,20 @@ func newDecoderWithHeadDim(cfg nlp.LlamaConfig, tokEmb *tensor.Tensor, ops backe
 	d.scale = float32(1.0 / math.Sqrt(float64(d.dk)))
 
 	invF64, posDiv64 := backend.RoPEFreqs(d.dk, backend.RoPEAttrs{Base: cfg.RopeBase, Heads: d.h})
-	d.invHost = make([]float32, d.half)
+	d.rotaryGain = 1
+	if profile := cfg.RoPE(d.h, 0).Profile; profile != nil {
+		if ops.name != string(backend.Metal) {
+			return nil, fmt.Errorf("nlp/gpu(%s): backend lacks LongRoPE and partial split-half rotary", ops.name)
+		}
+		var gain float64
+		var err error
+		invF64, gain, err = profile.Frequencies(d.dk, cfg.RopeBase)
+		if err != nil {
+			return nil, err
+		}
+		d.rotaryGain, d.rotaryDim, d.profiledRotary = float32(gain), profile.Channels, true
+	}
+	d.invHost = make([]float32, len(invF64))
 	for i := range d.invHost {
 		d.invHost[i] = float32(invF64[i])
 	}
@@ -614,7 +629,23 @@ func (d *Decoder) recordMappedQKVAppend(r recorder, b block, pos int) (bool, err
 		d.dk, pos, pos*d.kvDim, d.posDiv)
 }
 
+type rotaryPairRecorder interface {
+	RotaryPair(q, k, inv buffer, seq, qStride, kStride, headsQ, offQ, headsK, offK, headDim, rotaryDim, pos int, posDiv, gain float32) error
+}
+
+func (d *Decoder) recordProfiledRotary(r recorder, q, k, inv buffer, rows, qStride, kStride, qOff, kOff, pos int) error {
+	rotary, ok := r.(rotaryPairRecorder)
+	if !ok {
+		return fmt.Errorf("nlp/gpu(%s): recorder lacks profiled split-half rotary", d.ops.name)
+	}
+	return rotary.RotaryPair(q, k, inv, rows, qStride, kStride, d.h, qOff, d.kvH, kOff,
+		d.dk, d.rotaryDim, pos, d.posDiv, d.rotaryGain)
+}
+
 func (d *Decoder) recordSeparateRotary(r recorder, b block, start, rows, pos int) error {
+	if d.profiledRotary {
+		return d.recordProfiledRotary(r, d.q.b, d.k.b, d.dinv.b, rows, d.qDim, d.kvDim, start*d.qDim, start*d.kvDim, pos)
+	}
 	if b.ropeInterleaved {
 		rope, ok := r.(interface {
 			RoPEInterleavedQK(q, k, inv buffer, start, rows, heads, kvHeads, dk, pos int, posDiv float32) error
@@ -1463,6 +1494,9 @@ func (d *Decoder) bFinalBeta() buffer {
 func (d *Decoder) ropeQK(r recorder, partial partialRotaryRecorder, qkv, inv buffer, seq, stride, pos int) error {
 	if d.noRope { // MPT: position enters through the ALiBi attention bias, not rotary
 		return nil
+	}
+	if d.profiledRotary {
+		return d.recordProfiledRotary(r, qkv, qkv, inv, seq, stride, stride, 0, d.qDim, pos)
 	}
 	if d.rotaryDim < d.dk {
 		return partial.RoPEPartialPair(qkv, inv, seq, stride, d.h, 0, d.kvH, d.qDim, d.dk, d.rotaryDim, pos, d.posDiv)
@@ -3929,7 +3963,7 @@ func (d *Decoder) encodeStep(pos int, logits bool) (recorder, error) {
 			)
 			e = firstErr(e, recordBarrier(r))
 			if fr, ok := r.(ropePairF16KVAppendRecorder); e == nil && ok && d.kvStorage == kvF16 &&
-				!d.noRope && d.rotaryDim == dk && compactKVHead(dk) {
+				!d.noRope && !d.profiledRotary && d.rotaryDim == dk && compactKVHead(dk) {
 				e = fr.RoPEPairF16KVAppend(
 					d.qkv.b, d.dinv.b, b.kC, b.vC, D+2*kvDim,
 					H, 0, KVH, D, dk, d.half, D+kvDim, kvDim, pos, pos*kvDim, d.posDiv,
@@ -3944,7 +3978,7 @@ func (d *Decoder) encodeStep(pos int, logits bool) (recorder, error) {
 			e = d.recordSeparateQKV(r, b, 1)
 			e = firstErr(e, recordBarrier(r))
 			if fr, ok := r.(ropeF16KVAppendRecorder); e == nil && ok && d.kvStorage == kvF16 &&
-				!d.noRope && d.rotaryDim == dk && compactKVHead(dk) {
+				!d.noRope && !d.profiledRotary && d.rotaryDim == dk && compactKVHead(dk) {
 				e = fr.RoPEF16KVAppend(
 					d.q.b, d.k.b, d.v_.b, d.dinv.b, b.kC, b.vC,
 					H, KVH, dk, d.half, pos, pos*kvDim, d.posDiv, b.ropeInterleaved,
@@ -4434,7 +4468,7 @@ func (d *Decoder) runPrefillChunk(tokens []int, pos int, lastOnly, cacheOnly boo
 			// Float32 attention can read its cache directly. Initial f16 prefill
 			// also needs contiguous float32 K/V alongside the rounded cache.
 			needsContiguousKV := d.kvStorage != kvF32 && pos == 0 && d.dk <= maxF32AttentionHead
-			if sr, ok := r.(ropePairSplitRecorder); ok && d.kvStorage != kvQ8 && !d.noRope && d.rotaryDim == d.dk && d.dk%2 == 0 {
+			if sr, ok := r.(ropePairSplitRecorder); ok && d.kvStorage != kvQ8 && !d.noRope && !d.profiledRotary && d.rotaryDim == d.dk && d.dk%2 == 0 {
 				if d.kvStorage == kvF16 {
 					e = firstErr(e, sr.RoPEPairSplitF16KV(d.qkv.b, d.dinv.b, d.q.b, d.k.b, d.v_.b, b.kC, b.vC,
 						k, stride, H, 0, KVH, D, dk, d.half, D+kvDim, kvDim, pos, pos*kvDim, d.posDiv))

@@ -319,7 +319,7 @@ kernel void mha_paged_half_batch(device const float *q [[buffer(0)]],
 
 struct BatchedKVAppend {
     uint qStride, kStride, vStride, kOffset, vOffset, qHeads, kvHeads, dim, rotaryDim;
-    float positionDiv;
+    float positionDiv, gain;
     uint interleaved;
 };
 
@@ -335,7 +335,7 @@ inline void append_half_batch(device float *q, device const float *k,
     bool rotate = feature < rotaryHalf;
     if (pair < qPairs && !rotate) return;
     float angle = rotate ? (float(state.y)/p.positionDiv)*inv[feature] : 0.f;
-    float cosine = cos(angle), sine = sin(angle);
+    float cosine = cos(angle)*p.gain, sine = sin(angle)*p.gain;
     uint real = !rotate || p.interleaved ? 2*feature : feature;
     uint imag = !rotate || p.interleaved ? 1 : rotaryHalf;
     if (pair < qPairs) {

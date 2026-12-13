@@ -32,12 +32,12 @@ void mtl_set_compact_kv_source(const char *source, size_t length);
 int mtl_q8_kv_available(void);
 int mtl_recorder_dense_batch_attn(void *rec, void *q, void *k, void *v, void *inv, void *kc, void *vc, void *out,
     const uint32_t *states, int rows, int maxKeys, int heads, int kvHeads, int dk, int rotaryDim,
-    int qStride, int kStride, int vStride, int kOffset, int vOffset, float posDiv, float scale, int interleaved, int tiledPrefill, int barrierBefore);
+    int qStride, int kStride, int vStride, int kOffset, int vOffset, float posDiv, float scale, float rotaryGain, int interleaved, int tiledPrefill, int barrierBefore);
 int mtl_paged_f16kv_available(void);
 int mtl_recorder_paged_batch_attn(void *rec, void *q, void *k, void *v, void *inv, void *out, void *table,
     const uintptr_t *slabs, int slabCount, const uint32_t *states, int rows, int maxKeys, int heads, int kvHeads,
     int dk, int rotaryDim, int qStride, int kvStride, int kOffset, int vOffset, int tableStride,
-    float posDiv, float scale, int interleaved, int tiledPrefill, int barrierBefore);
+    float posDiv, float scale, float rotaryGain, int interleaved, int tiledPrefill, int barrierBefore);
 
 int mtl_recorder_rope_interleaved_qk(void *rec, void *q, void *k, void *inv, int rows, int heads,
     int kvHeads, int dk, int position, int qElemOff, int kElemOff, float posDiv, int barrierBefore);
@@ -438,9 +438,9 @@ int mtl_recorder_prepare_mla_cache(void *rec, void *q, void *compressed, void *k
 int mtl_recorder_rope(void* rec, void* qh, void* invh, void* oh,
                       int seq, int width, int heads, int hd, int half, int posOffset, float posDiv,
                       int elemOff, int barrierBefore);
-int mtl_recorder_rope2(void* rec, void* qh, void* invh,
-                       int seq, int stride, int headsQ, int offQ, int headsK, int offK,
-                       int hd, int half, int posOffset, float posDiv, int barrierBefore);
+int mtl_recorder_rope2(void* rec, void* qh, void* kh, void* invh,
+                       int seq, int qStride, int kStride, int headsQ, int offQ, int headsK, int offK,
+                       int hd, int half, int posOffset, float posDiv, float gain, int barrierBefore);
 int mtl_recorder_rope2_split(void* rec, void* qkvh, void* invh,
                              void* qh, void* kh, void* vh,
                              int seq, int stride, int headsQ, int offQ, int headsK, int offK,

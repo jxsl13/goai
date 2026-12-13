@@ -227,11 +227,11 @@ func newQuantNormScratch(x *tensor.Tensor, reuse bool) *tensor.Tensor {
 }
 
 func rotateQuantQK(ctx *backend.Context, q, k *tensor.Tensor, cfg LlamaConfig, pos int, reuse bool) (*tensor.Tensor, *tensor.Tensor, error) {
-	q, err := rotateQuantProjection(ctx, q, backend.RoPEAttrs{Base: cfg.RopeBase, Heads: cfg.Heads, PosOffset: pos}, reuse)
+	q, err := rotateQuantProjection(ctx, q, cfg.RoPE(cfg.Heads, pos), reuse)
 	if err != nil {
 		return nil, nil, err
 	}
-	k, err = rotateQuantProjection(ctx, k, backend.RoPEAttrs{Base: cfg.RopeBase, Heads: cfg.kvHeads(), PosOffset: pos}, reuse)
+	k, err = rotateQuantProjection(ctx, k, cfg.RoPE(cfg.kvHeads(), pos), reuse)
 	return q, k, err
 }
 

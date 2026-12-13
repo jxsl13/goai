@@ -36,15 +36,16 @@ type Llama struct {
 
 // LlamaConfig fixes the model geometry.
 type LlamaConfig struct {
-	Vocab    int     // vocabulary size
-	Ctx      int     // max context length
-	Dim      int     // embedding width (Heads·headDim)
-	Heads    int     // number of query heads
-	KVHeads  int     // key/value heads (GQA); 0 → Heads (standard MHA)
-	Layers   int     // number of transformer blocks
-	Hidden   int     // SwiGLU inner width (Llama uses ≈ (2/3)·4·Dim rounded)
-	Eps      float64 // RMSNorm epsilon
-	RopeBase float64 // RoPE frequency base θ; 0 → 10000
+	Vocab    int          // vocabulary size
+	Ctx      int          // max context length
+	Dim      int          // embedding width (Heads·headDim)
+	Heads    int          // number of query heads
+	KVHeads  int          // key/value heads (GQA); 0 → Heads (standard MHA)
+	Layers   int          // number of transformer blocks
+	Hidden   int          // SwiGLU inner width (Llama uses ≈ (2/3)·4·Dim rounded)
+	Eps      float64      // RMSNorm epsilon
+	RopeBase float64      // RoPE frequency base θ; 0 → 10000
+	rotary   *llamaRotary // optional rotary prefix and LongRoPE profiles
 
 	// Optional IBM Granite scalar multipliers (transformers GraniteForCausalLM).
 	// Granite is structurally a plain Llama plus four learned-at-config scalars; each
@@ -365,10 +366,10 @@ func (m *Llama) forwardBlock(ctx *backend.Context, x *tensor.Tensor, layer int, 
 	if k, err = applyQKNorm(layerCtx, k, b.KNorm, kv); err != nil {
 		return nil, err
 	}
-	if q, err = exec1(layerCtx, backend.OpRoPE, backend.RoPEAttrs{Base: cfg.RopeBase, Heads: cfg.Heads}, q); err != nil {
+	if q, err = exec1(layerCtx, backend.OpRoPE, cfg.RoPE(cfg.Heads, 0), q); err != nil {
 		return nil, err
 	}
-	if k, err = exec1(layerCtx, backend.OpRoPE, backend.RoPEAttrs{Base: cfg.RopeBase, Heads: kv}, k); err != nil {
+	if k, err = exec1(layerCtx, backend.OpRoPE, cfg.RoPE(kv, 0), k); err != nil {
 		return nil, err
 	}
 	if capture != nil {

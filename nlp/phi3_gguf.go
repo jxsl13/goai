@@ -38,9 +38,8 @@ import (
 // head_dim is Dim/Heads (phi3 writes no attention.key_length; its
 // rope.dimension_count is partial_rotary_factor·Dim/Heads, 1.0 for Phi-3). An
 // absent output.weight ties the LM head to token_embd (phi3's OUTPUT tensor is
-// optional in llama.cpp, TENSOR_DUPLICATED fallback). LongRoPE scaling factors
-// (rope_factors_long/short, 128k models) are not modeled — they are ignored if
-// present, matching GoAI's plain-RoPE Phi3FromHF.
+// optional in llama.cpp, TENSOR_DUPLICATED fallback). Partial rotary and
+// LongRoPE coefficients follow the GGUF metadata and allocated context.
 func Phi3FromGGUF(meta map[string]any, tensors map[string]*tensor.Tensor) (*Llama, error) {
 	const arch = "phi3"
 	if a, _ := meta[ggufArch].(string); a != arch {
@@ -71,6 +70,12 @@ func Phi3FromGGUF(meta map[string]any, tensors map[string]*tensor.Tensor) (*Llam
 		return nil, fmt.Errorf("nlp: Phi-3 GGUF dim %d not divisible by heads %d", dim, heads)
 	}
 	headDim := dim / heads // phi3 convention: no decoupled head_dim key
+	rotary, err := phi3Rotary(meta, headDim, func(name string) (*tensor.Tensor, error) {
+		return tensors[name], nil
+	})
+	if err != nil {
+		return nil, err
+	}
 	qSize, kvSize := heads*headDim, kv*headDim
 
 	// Unpack the packed attn_qkv / ffn_up tensors (llama.cpp's on-disk phi3 form)
@@ -109,7 +114,11 @@ func Phi3FromGGUF(meta map[string]any, tensors map[string]*tensor.Tensor) (*Llam
 			out[p+"ffn_up.weight"] = sliceRows(gu, ffn, 2*ffn)
 		}
 	}
-	return llamaArchFromGGUF(arch, meta, out)
+	model, err := llamaArchFromGGUF(arch, meta, out)
+	if err == nil {
+		model.Config.rotary = rotary
+	}
+	return model, err
 }
 
 // Phi3ToGGUF is the inverse of [Phi3FromGGUF]: it serializes a Phi-3 model (a
@@ -127,7 +136,26 @@ func Phi3ToGGUF(m *Llama) (map[string]any, map[string]*tensor.Tensor) {
 	const arch = "phi3"
 	meta, ts := llamaArchToGGUF(arch, m)
 	if m.Config.Heads > 0 {
-		meta[arch+".rope.dimension_count"] = uint32(m.Config.Dim / m.Config.Heads)
+		meta[phiRotaryChannels] = uint32(m.Config.Dim / m.Config.Heads)
+	}
+	if r := m.Config.rotary; r != nil {
+		meta[phiRotaryChannels] = uint32(r.Short.Channels)
+		if r.Short.Gain != 0 {
+			meta[phiRotaryGain] = float32(r.Short.Gain)
+		}
+		if r.OriginalContext > 0 {
+			meta[phiRotaryContext] = uint32(r.OriginalContext)
+		}
+		for name, factors := range map[string][]float64{phiRotaryShort: r.Short.Factors, phiRotaryLong: r.Long.Factors} {
+			if len(factors) == 0 {
+				continue
+			}
+			t := tensor.New(tensor.F32, tensor.Shape{len(factors)})
+			for i, factor := range factors {
+				t.SetF64(factor, i)
+			}
+			ts[name] = t
+		}
 	}
 	for l := range m.Blocks {
 		p := fmt.Sprintf("blk.%d.", l)

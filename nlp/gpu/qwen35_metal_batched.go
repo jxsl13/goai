@@ -441,7 +441,7 @@ func (b *batchedMetalDecoder) recordPagedQwen35Attention(r recorder, s qwen35Scr
 	if err := firstErr(
 		recordBarrier(r),
 		paged.RecordPagedAttentionF16KV(d.q.b, d.k.b, d.v_.b, d.dinv.b, d.attn.b, b.paged.table, b.paged.slabs[index], states,
-			d.h, d.kvH, d.dk, d.rotaryDim, d.qDim, d.kvDim, 0, 0, b.paged.stride, d.posDiv, d.scale, layer.ropeInterleaved, tiledPrefill),
+			d.h, d.kvH, d.dk, d.rotaryDim, d.qDim, d.kvDim, 0, 0, b.paged.stride, d.posDiv, d.scale, 1, layer.ropeInterleaved, tiledPrefill),
 	); err != nil {
 		return err
 	}
@@ -455,7 +455,7 @@ func (d *Decoder) recordBatchedQwen35Attention(r recorder, attention metalBatchA
 	if err := firstErr(
 		recordBarrier(r),
 		attention.RecordBatchedAttentionF16KV(d.q.b, d.k.b, d.v_.b, d.dinv.b, b.kC, b.vC, d.attn.b, states,
-			d.h, d.kvH, d.dk, d.rotaryDim, d.qDim, d.kvDim, 0, 0, d.posDiv, d.scale, b.ropeInterleaved, false),
+			d.h, d.kvH, d.dk, d.rotaryDim, d.qDim, d.kvDim, 0, 0, d.posDiv, d.scale, 1, b.ropeInterleaved, false),
 	); err != nil {
 		return err
 	}
