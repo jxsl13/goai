@@ -138,6 +138,12 @@ type quantAccRecorder interface {
 	QMatMulResidentAcc(x buffer, w qweight, dst buffer, m int) error
 }
 
+// rmsNormProjectionRecorder writes a normalized row and its corresponding
+// quantized projection in a single dispatch when the backend supports it.
+type rmsNormProjectionRecorder interface {
+	RMSNormProjection(x, gain buffer, w qweight, normalized, out buffer, eps float32) (bool, error)
+}
+
 // dependencyBarrierRecorder is implemented by the Metal adapter. Ordinary/profiling Metal
 // recorders make Barrier a no-op; the decode-only concurrent recorder emits a buffer-scope fence.
 // Other backends preserve their established command ordering without implementing this extension.

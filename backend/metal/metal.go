@@ -5163,6 +5163,57 @@ func (r *Recorder) ResidualRMSNorm(residual, update, gain, out *DeviceBuffer, di
 	return true, nil
 }
 
+// RMSNormProjection normalizes one row and projects it with a resident weight.
+// The normalized output can also feed sibling projections. Unsupported shapes
+// return false before recording any work.
+func (r *Recorder) RMSNormProjection(x, gain *DeviceBuffer, weight gpudecode.Weight, normalized, out *DeviceBuffer, eps float32) (bool, error) {
+	const inputs, outputs = 4096, 64
+	var handle unsafe.Pointer
+	var offset C.size_t
+	switch w := weight.(type) {
+	case *ResidentQWeight:
+		if w == nil || w.k != inputs || w.n != outputs || w.qt != qtQ8_0 {
+			return false, nil
+		}
+		handle = w.handle
+	case *mappedDecodeWeight:
+		if w == nil || w.k != inputs || w.n != outputs || w.qt != qtQ8_0 {
+			return false, nil
+		}
+		handle, offset = w.handle, w.offset
+	default:
+		return false, nil
+	}
+	if r == nil || r.handle == nil || handle == nil {
+		return false, errors.New("metal: RMSNorm projection requires a live recorder and weight")
+	}
+	buffers := [...]struct {
+		b *DeviceBuffer
+		n int
+	}{{x, inputs}, {gain, inputs}, {normalized, inputs}, {out, outputs}}
+	for _, b := range buffers {
+		if b.b == nil || b.b.handle == nil || b.b.bytes != 4 || b.b.n < b.n {
+			return false, errors.New("metal: RMSNorm projection requires live float32 row buffers")
+		}
+	}
+	if normalized.handle == x.handle || normalized.handle == gain.handle ||
+		out.handle == x.handle || out.handle == gain.handle || out.handle == normalized.handle {
+		return false, errors.New("metal: RMSNorm projection input and output buffers overlap")
+	}
+	barrier := r.takeBarrier()
+	rc := C.mtl_recorder_rmsnorm_q8_project(r.handle, x.handle, gain.handle, handle, offset,
+		normalized.handle, out.handle, C.float(eps), barrier)
+	runtime.KeepAlive(weight)
+	if rc == 1 {
+		r.pendingBarrier = barrier != 0
+		return false, nil
+	}
+	if rc != 0 {
+		return false, fmt.Errorf("metal: RMSNorm projection failed (%d)", int(rc))
+	}
+	return true, nil
+}
+
 // QKHeadNorm normalizes query and key heads in place before rotary embedding.
 // Strides and the key offset are measured in float32 elements.
 func (r *Recorder) QKHeadNorm(q, k, qGain, kGain *DeviceBuffer, seq, strideQ, strideK, offsetK, headsQ, headsK, dim int, qEps, kEps float32) error {

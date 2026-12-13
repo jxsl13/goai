@@ -5243,25 +5243,91 @@ static NSString* const kDecodeRMSNormSource =
      "  }\n"
      "  float norm=rsqrt(total/float(width)+eps);\n"
      "  for (ushort i=0;i<items;++i) { ushort j=i*threads+tid;out[j]=data[i]*norm*gamma[j]; }\n"
+     "}\n"
+     "kernel void rmsnorm_q8_project(device const float4 *input [[buffer(0)]], device const float4 *gain [[buffer(1)]],\n"
+     "    device const uchar *weight [[buffer(2)]], device float4 *normalized [[buffer(3)]], device float *out [[buffer(4)]],\n"
+     "    constant float &eps [[buffer(5)]], uint row [[threadgroup_position_in_grid]],\n"
+     "    ushort tid [[thread_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]],\n"
+     "    ushort sg [[simdgroup_index_in_threadgroup]]) {\n"
+     "    constexpr ushort inputs=4096, threads=256, blocks=inputs/32;\n"
+     "    const ushort chunk=tid%8;\n"
+     "    device const uchar *rowWeights=weight+row*blocks*34;\n"
+     "    float sum=0;\n"
+     "    float4 squares=0;\n"
+     "    for(ushort block=tid/8;block<blocks;block+=threads/8) {\n"
+     "        uint i=block*8+chunk;\n"
+     "        float4 raw=input[i];\n"
+     "        float4 weighted=raw*gain[i];\n"
+     "        squares=fma(raw,raw,squares);\n"
+     "        device const uchar *w=rowWeights+block*34;\n"
+     "        float scale=float(*(device const half*)w);\n"
+     "        device const char2 *q=(device const char2*)(w+2+4*chunk);\n"
+     "        float4 values=float4(float2(q[0]),float2(q[1]));\n"
+     "        sum+=dot(weighted,values)*scale;\n"
+     "    }\n"
+     "    threadgroup float2 partials[threads/32];\n"
+     "    float2 pair=float2(simd_sum(dot(squares,float4(1))),simd_sum(sum));\n"
+     "    if(lane==0) partials[sg]=pair;\n"
+     "    threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+     "    if(row!=0 && tid!=0) return;\n"
+     "    float2 total=0;\n"
+     "    for(ushort i=0;i<threads/32;++i) total+=partials[i];\n"
+     "    float norm=rsqrt(total.x/float(inputs)+eps);\n"
+     "    // One group also materializes the normalized row for sibling projections.\n"
+     "    if(row==0) {\n"
+     "        for(ushort i=tid;i<inputs/4;i+=threads)\n"
+     "            normalized[i]=input[i]*norm*gain[i];\n"
+     "    }\n"
+     "    if(tid==0)out[row]=total.y*norm;\n"
      "}\n";
+
+static id<MTLLibrary> decode_rmsnorm_library(void) {
+    static dispatch_once_t init;
+    static id<MTLLibrary> library;
+    dispatch_once(&init, ^{
+        if ([gDevice.name hasPrefix:@"Apple M2"])
+            library = [gDevice newLibraryWithSource:kDecodeRMSNormSource options:nil error:NULL];
+    });
+    return library;
+}
+
+int mtl_recorder_rmsnorm_q8_project(void *rec, void *x, void *gain, void *weights, size_t offset,
+                                    void *normalized, void *out, float eps, int barrierBefore) {
+    if (![gDevice.name isEqualToString:@"Apple M2 Pro"]) return 1;
+    static dispatch_once_t init;
+    static id<MTLComputePipelineState> pipe;
+    dispatch_once(&init, ^{
+        id<MTLFunction> fn = [decode_rmsnorm_library() newFunctionWithName:@"rmsnorm_q8_project"];
+        if (fn) pipe = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    });
+    if (pipe.threadExecutionWidth != 32 || pipe.maxTotalThreadsPerThreadgroup < 256) return 1;
+    if (barrierBefore) recorder_memory_barrier(rec);
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"rmsnorm.q8_0");
+    if (!enc) return -3;
+    [enc setComputePipelineState:pipe];
+    [enc setBuffer:(__bridge id<MTLBuffer>)x offset:0 atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)gain offset:0 atIndex:1];
+    [enc setBuffer:(__bridge id<MTLBuffer>)weights offset:offset atIndex:2];
+    [enc setBuffer:(__bridge id<MTLBuffer>)normalized offset:0 atIndex:3];
+    [enc setBuffer:(__bridge id<MTLBuffer>)out offset:0 atIndex:4];
+    [enc setBytes:&eps length:sizeof eps atIndex:5];
+    [enc dispatchThreadgroups:MTLSizeMake(64, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+    return 0;
+}
 
 static bool encode_decode_rmsnorm(void *rec, void *x, void *g, void *out, void *update, int dim, float eps, int barrierBefore) {
     if (dim < 2048 || dim > 4096 || dim % 1024) return false;
     bool add = update != NULL;
     unsigned config = dim / 1024 - 2;
-    static dispatch_once_t libInit, init[3][2];
-    static id<MTLLibrary> lib;
+    static dispatch_once_t init[3][2];
     static id<MTLComputePipelineState> pipelines[3][2];
-    dispatch_once(&libInit, ^{
-        if (![gDevice.name hasPrefix:@"Apple M2"]) return;
-        lib = [gDevice newLibraryWithSource:kDecodeRMSNormSource options:nil error:NULL];
-    });
     dispatch_once(&init[config][add], ^{
         uint16_t width = dim;
         MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
         [values setConstantValue:&width type:MTLDataTypeUShort atIndex:0];
         [values setConstantValue:&add type:MTLDataTypeBool atIndex:1];
-        id<MTLFunction> fn = [lib newFunctionWithName:@"decode_rmsnorm" constantValues:values error:NULL];
+        id<MTLFunction> fn = [decode_rmsnorm_library() newFunctionWithName:@"decode_rmsnorm" constantValues:values error:NULL];
         if (fn) pipelines[config][add] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
     id<MTLComputePipelineState> pipe = pipelines[config][add];

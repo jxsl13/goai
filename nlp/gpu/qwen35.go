@@ -464,11 +464,20 @@ func (d *Decoder) recordQwen35DeltaNet(r recorder, gd gatedDeltaRecorder, s qwen
 	// pos+rows reads the window this call leaves.
 	read, write := n.history[pos%2], n.history[(pos+rows)%2]
 	z, qkvStride, gateStride, gateOffset := s.z, convDim, q.valueHeads*128, 0
-	e := firstErr(
-		d.recordAttnNorm(r, b, rows),
-		recordBarrier(r),
-		n.qkv.record(r, d.xn.b, s.qkv, rows),
-	)
+	var e error
+	var fusedBetaAlpha bool
+	fused, canFuse := r.(rmsNormProjectionRecorder)
+	projection, quantized := n.betaAlpha.(quantLinear)
+	if canFuse && quantized && rows == 1 && !d.lnBias && !d.postNorm && !d.parallelTwoNorm {
+		fusedBetaAlpha, e = fused.RMSNormProjection(d.dx.b, b.gAttn, projection.w, d.xn.b, s.betaAlpha, d.eps)
+		if e != nil {
+			return e
+		}
+	}
+	if !fusedBetaAlpha {
+		e = d.recordAttnNorm(r, b, rows)
+	}
+	e = firstErr(e, recordBarrier(r), n.qkv.record(r, d.xn.b, s.qkv, rows))
 	if n.z != nil {
 		e = firstErr(e, n.z.record(r, d.xn.b, s.z, rows))
 	} else {
@@ -476,8 +485,10 @@ func (d *Decoder) recordQwen35DeltaNet(r recorder, gd gatedDeltaRecorder, s qwen
 		qkvStride += gateStride
 		z, gateStride, gateOffset = s.qkv, qkvStride, convDim
 	}
+	if !fusedBetaAlpha {
+		e = firstErr(e, n.betaAlpha.record(r, d.xn.b, s.betaAlpha, rows))
+	}
 	e = firstErr(e,
-		n.betaAlpha.record(r, d.xn.b, s.betaAlpha, rows),
 		recordBarrier(r),
 		gd.PrepareGatedDelta128(s.qkv, s.betaAlpha, n.filters, read, n.timeBias, n.rate,
 			s.q, s.k, s.v, s.decay, s.beta, rows, q.keyHeads, q.valueHeads, q.taps, qkvStride),

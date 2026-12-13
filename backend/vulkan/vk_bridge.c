@@ -258,7 +258,7 @@ static int ensure_init(void) {
 
 int vk_available(void) { return ensure_init() == 0 ? 1 : 0; }
 
-int vk_mha_decode_supported(void) {
+int vk_compute_shuffle32_supported(void) {
     if (ensure_init() != 0) return 0;
     VkPhysicalDeviceProperties device;
     vkGetPhysicalDeviceProperties(gPhys, &device);
@@ -1737,6 +1737,25 @@ int vk_recorder_rmsnorm(void* rec, const uint32_t* spv, int spvLen, void* xh, vo
         VkBuffer buf[3] = { x->buf, g->buf, o->buf };
         VkDeviceSize lens[3] = { (VkDeviceSize)rows*dim*4, (VkDeviceSize)dim*4, (VkDeviceSize)rows*dim*4 };
         rc = rec_dispatch(pc, 3, buf, lens, &push, sizeof(push), (uint32_t)rows, 1u, 1u);
+    }
+    pthread_mutex_unlock(&gLock);
+    return rc;
+}
+
+int vk_recorder_rmsnorm_q8_project(void* rec, const uint32_t* spv, int spvLen, void* xh, void* gh,
+                                   void* wh, void* nh, void* oh, float eps) {
+    if (!rec || !xh || !gh || !wh || !nh || !oh) return -2;
+    DevBuf* x = (DevBuf*)xh; DevBuf* g = (DevBuf*)gh;
+    DevBuf* normal = (DevBuf*)nh; DevBuf* out = (DevBuf*)oh;
+    ResidentBuf* weight = (ResidentBuf*)wh;
+    const uint32_t inputs = 4096, outputs = 64;
+    VkBuffer buf[5] = { x->buf, g->buf, weight->buf, normal->buf, out->buf };
+    VkDeviceSize lens[5] = { inputs*4, inputs*4, outputs*(inputs/32)*34, inputs*4, outputs*4 };
+    PipeCache* pc = NULL;
+    pthread_mutex_lock(&gLock);
+    int rc = -4;
+    if (pipeline_for(spv, spvLen, 5, sizeof(eps), &pc) == 0) {
+        rc = rec_dispatch(pc, 5, buf, lens, &eps, sizeof(eps), outputs, 1, 1);
     }
     pthread_mutex_unlock(&gLock);
     return rc;

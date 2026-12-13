@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/jxsl13/goai/format/gguf"
+	"github.com/jxsl13/goai/internal/testutil"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -148,4 +149,11 @@ func TestVulkanDecoderDenseProjection(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestRMSNormQ8Projection(t *testing.T) {
+	if !computeShuffle32Supported {
+		t.Skip("requires 32-lane compute subgroups with shuffle")
+	}
+	testutil.CheckRMSNormProjection(t, Backend{})
 }
