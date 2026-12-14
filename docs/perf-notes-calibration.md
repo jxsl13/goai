@@ -410,3 +410,21 @@ The automatic baseline selected a 256-row standalone prefill pass and
 the candidate selected 512 rows. Both used 32-row mixed prompt chunks.
 The candidate recovered the long-prefix cache hit, but its aggregate
 throughput reached 92.3% of the explicit GoAI reference on this trace.
+
+### Cache-only prompt processing
+
+The Metal scheduler reserves the last prompt token for a decode step that
+samples its logits. Earlier prompt chunks only need to update KV and
+recurrent state. Skipping their vocabulary projection and argmax changed
+the median Qwen3.5-9B processing time on the M2 Pro from 147.16 to 142.10 ms
+for a 32-row chunk and from 1,003.07 to 997.82 ms for 256 rows. These were
+ten interleaved repetitions per path with a 512-token starting position.
+
+The matched replay used Go 1.27.5, the same checkpoint and traces as above,
+a 65,536-token shared KV pool, a 9,216-token request limit, and 256
+standalone and 32 mixed prompt rows. Every arm completed all 64 requests.
+
+| Trace | Client cap | Previous output tok/s | Cache-only output tok/s | Previous median per-stream ITL | Cache-only median per-stream ITL |
+|---|---:|---:|---:|---:|---:|
+| mixed | 16 | 91.39 | 92.48 | 96.28 ms | 96.40 ms |
+| long | 8 | 25.21 | 25.33 | 74.71 ms | 74.79 ms |
