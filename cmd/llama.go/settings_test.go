@@ -52,6 +52,38 @@ func TestLlamaServerFlags(t *testing.T) {
 	}
 }
 
+func TestLlamaServerThreads(t *testing.T) {
+	for _, tc := range []struct {
+		name, env string
+		flags     []string
+		want      int
+	}{
+		{name: "automatic", want: -1},
+		{name: "environment", env: "4", want: 4},
+		{name: "long override", env: "4", flags: []string{"--threads", "2"}, want: 2},
+		{name: "short override", env: "4", flags: []string{"-t", "8"}, want: 8},
+		{name: "restore runtime default", env: "4", flags: []string{"-t", "-1"}, want: -1},
+		{name: "zero rejected", env: "0"},
+		{name: "negative rejected", flags: []string{"-t", "-2"}},
+		{name: "runtime overflow rejected", flags: []string{"-t", "4294967300"}},
+		{name: "bad environment", env: "many"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := parseSettings(append([]string{"-m", "fixture"}, tc.flags...), io.Discard,
+				func(key string) (string, bool) { return tc.env, key == "LLAMA_ARG_THREADS" && tc.env != "" })
+			if tc.want == 0 {
+				if err == nil {
+					t.Fatal("accepted invalid thread count")
+				}
+				return
+			}
+			if err != nil || cfg.threads != tc.want {
+				t.Fatalf("threads = %d, err = %v, want %d", cfg.threads, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestLlamaServerPrefixAndAPIKey(t *testing.T) {
 	cfg, err := parseSettings([]string{"-m", "fixture", "--api-prefix", "/local", "--api-key", "example"}, io.Discard, noEnvironment)
 	if err != nil {

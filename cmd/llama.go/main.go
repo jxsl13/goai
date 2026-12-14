@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"slices"
 	"strings"
@@ -48,6 +49,9 @@ func main() {
 	if options.listDevices {
 		listOffloadDevices(os.Stdout)
 		return
+	}
+	if options.threads > 0 {
+		runtime.GOMAXPROCS(options.threads)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

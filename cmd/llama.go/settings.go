@@ -26,7 +26,7 @@ type settings struct {
 	aliases                                   []string
 	strictModelName                           bool
 	port, totalContext, parallel, slotContext int
-	batchSize, microBatch                     int
+	batchSize, microBatch, threads            int
 	gpuLayers                                 int
 	kvPoolBytes                               int64
 	embedding                                 bool
@@ -69,6 +69,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	fs.IntVar(&cfg.port, "port", 9931, "TCP listen port")
 	fs.IntVar(&cfg.totalContext, "ctx-size", 0, "total context tokens across parallel generation slots, 0 to use the model default")
 	fs.IntVar(&cfg.parallel, "parallel", -1, "number of server slots, -1 to choose automatically")
+	fs.IntVar(&cfg.threads, "threads", -1, "CPU worker limit for Go operations, -1 to keep the Go runtime setting")
 	fs.BoolVar(&cfg.embedding, "embedding", false, "serve sentence embeddings for this GGUF")
 	fs.StringVar(&cfg.pooling, "pooling", "", "embedding pooling: mean, cls, last, or checkpoint default")
 	fs.IntVar(&cfg.normalize, "embd-normalize", 2, "embedding normalization: -1 none, 0 max absolute, 1 L1, 2 L2, or higher p-norm")
@@ -120,6 +121,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		{"port", "LLAMA_ARG_PORT", nil},
 		{"ctx-size", "LLAMA_ARG_CTX_SIZE", []string{"c"}},
 		{"parallel", "LLAMA_ARG_N_PARALLEL", []string{"np"}},
+		{"threads", "LLAMA_ARG_THREADS", []string{"t"}},
 		{"embedding", "LLAMA_ARG_EMBEDDINGS", []string{"embeddings"}},
 		{"pooling", "LLAMA_ARG_POOLING", nil},
 		{"embd-normalize", "", nil},
@@ -174,6 +176,9 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	}
 	if cfg.device != "" && cfg.device != metalDeviceID {
 		return cfg, fmt.Errorf("llama.go: unsupported offload device %q; see --list-devices", cfg.device)
+	}
+	if cfg.threads < -1 || cfg.threads == 0 || cfg.threads > math.MaxInt32 {
+		return cfg, fmt.Errorf("llama.go: --threads must be -1 or between 1 and %d", math.MaxInt32)
 	}
 	if maxNew < -1 || maxNew == 0 {
 		return cfg, fmt.Errorf("llama.go: --n-predict must be positive or -1")
