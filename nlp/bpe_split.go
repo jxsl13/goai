@@ -66,7 +66,7 @@ func bpePieceLen(s string, marksAsLetters bool, numbers int, joiners bool) int {
 	return bpeSymbolSpacePiece(s, first, size, marksAsLetters && !joiners, false)
 }
 
-func bpeJoiner(r rune) bool { return r == '‌' || r == '‍' }
+func bpeJoiner(r rune) bool { return r == '\u200c' || r == '\u200d' }
 
 func bpeFoldedContraction(s string) int {
 	if len(s) >= 2 && s[0] == '\'' {

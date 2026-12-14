@@ -71,3 +71,11 @@ func TestTekkenSplitterKeepsSingleDigitsAndSeparateContraction(t *testing.T) {
 		t.Errorf("%q splits into %q, want %q", text, got, want)
 	}
 }
+
+func TestK2HorizonKeepsJoinersWithinWords(t *testing.T) {
+	text := "a\u200cb q\u200dz"
+	want := []string{"a\u200cb", " q\u200dz"}
+	if got := slices.Collect(splitBPEWords(text, true, 3, true)); !slices.Equal(got, want) {
+		t.Errorf("K2-Horizon splits %q into %q, want %q", text, got, want)
+	}
+}
