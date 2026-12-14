@@ -207,6 +207,15 @@ func MaxPool2D(x *tensor.Tensor, kernel, stride int, opts ...PoolOption) (*tenso
 	return poolOp(backend.OpMaxPool2D, x, kernel, stride, opts)
 }
 
+// ConvTranspose2D applies transposed convolution to x[N,Cin,H,W] with
+// weights[Cin,Cout/groups,KH,KW] and an optional bias[Cout].
+func ConvTranspose2D(x, weights, bias *tensor.Tensor, attrs backend.ConvTranspose2DAttrs) (*tensor.Tensor, error) {
+	if bias == nil {
+		return eagerA(backend.OpConvTranspose2D, attrs, x, weights)
+	}
+	return eagerA(backend.OpConvTranspose2D, attrs, x, weights, bias)
+}
+
 // AvgPool2D pools k×k windows of x[NCHW] by average; stride 0 means stride = kernel.
 func AvgPool2D(x *tensor.Tensor, kernel, stride int, opts ...PoolOption) (*tensor.Tensor, error) {
 	return poolOp(backend.OpAvgPool2D, x, kernel, stride, opts)

@@ -18608,3 +18608,87 @@ int mtl_reflect_pad2d_f32(const float *X, float *O, int planes, int h, int w,
         return 0;
     }
 }
+
+typedef struct {
+    int shape[5];
+    MPSGraph *graph;
+    MPSGraphTensor *input, *weights, *bias, *output;
+} Stride2TransposePlan;
+
+static Stride2TransposePlan *stride2_transpose_plan(int n, int ci, int h, int w, int co) {
+    // All accesses are made under OP_BEGIN's lock.
+    static Stride2TransposePlan plans[4];
+    static unsigned next = 0;
+    int shape[] = {n, ci, h, w, co};
+    for (unsigned i = 0; i < 4; ++i) {
+        if (plans[i].graph && memcmp(plans[i].shape, shape, sizeof shape) == 0)
+            return &plans[i];
+    }
+    MPSGraph *g = [MPSGraph new];
+    MPSGraphTensor *input = [g placeholderWithShape:@[@(n), @(ci), @(h), @(w)] dataType:MPSDataTypeFloat32 name:nil];
+    MPSGraphTensor *weights = [g placeholderWithShape:@[@(ci), @(co), @3, @3] dataType:MPSDataTypeFloat32 name:nil];
+    MPSGraphTensor *bias = [g placeholderWithShape:@[@1, @(co), @1, @1] dataType:MPSDataTypeFloat32 name:nil];
+    MPSGraphConvolution2DOpDescriptor *desc = [MPSGraphConvolution2DOpDescriptor
+        descriptorWithStrideInX:2 strideInY:2 dilationRateInX:1 dilationRateInY:1 groups:1
+        paddingLeft:1 paddingRight:1 paddingTop:1 paddingBottom:1
+        paddingStyle:MPSGraphPaddingStyleExplicit dataLayout:MPSGraphTensorNamedDataLayoutNCHW
+        weightsLayout:MPSGraphTensorNamedDataLayoutOIHW];
+    if (!desc) return NULL;
+    MPSGraphTensor *transposed = [g convolution2DDataGradientWithIncomingGradientTensor:input
+        weightsTensor:weights outputShape:@[@(n), @(co), @(2*h), @(2*w)]
+        forwardConvolutionDescriptor:desc name:nil];
+    if (!transposed) return NULL;
+    MPSGraphTensor *output = [g additionWithPrimaryTensor:transposed secondaryTensor:bias name:nil];
+    if (!output) return NULL;
+    Stride2TransposePlan *plan = &plans[next];
+    next = (next + 1) % 4;
+    memcpy(plan->shape, shape, sizeof shape);
+    plan->graph = g;
+    plan->input = input;
+    plan->weights = weights;
+    plan->bias = bias;
+    plan->output = output;
+    return plan;
+}
+
+int mtl_conv_transpose_stride2_f32(const float *X, const float *W, const float *B, float *O,
+                               int n, int ci, int h, int w, int co) {
+    if (ensure_init() != 0) return -1;
+    size_t nx = (size_t)n * ci * h * w, nw = (size_t)ci * co * 9;
+    // The portable lowering handles nonfinite values at omitted taps.
+    for (size_t i = 0; i < nx; ++i) if (!isfinite(X[i])) return -7;
+    for (size_t i = 0; i < nw; ++i) if (!isfinite(W[i])) return -7;
+    OP_BEGIN;
+    @autoreleasepool {
+        Stride2TransposePlan *p = stride2_transpose_plan(n, ci, h, w, co);
+        if (!p) return -6;
+        size_t inBytes = nx * sizeof(float), weightBytes = nw * sizeof(float);
+        size_t biasBytes = (size_t)co * sizeof(float), outBytes = (size_t)n * co * (2*h) * (2*w) * sizeof(float);
+        // MPSGraphTensorData binds an entire buffer at offset zero.
+        size_t inOffset = 0, weightOffset = 0, outOffset = 0;
+        id<MTLBuffer> xb = wrap_nocopy(X, inBytes, &inOffset);
+        id<MTLBuffer> wb = wrap_nocopy(W, weightBytes, &weightOffset);
+        id<MTLBuffer> ob = wrap_nocopy(O, outBytes, &outOffset);
+        bool copyBack = !ob || outOffset != 0;
+        if (!xb || inOffset != 0) xb = pool_in(X, inBytes);
+        if (!wb || weightOffset != 0) wb = pool_in(W, weightBytes);
+        if (copyBack) ob = pool_buf(outBytes);
+        id<MTLBuffer> bb = B ? pool_in(B, biasBytes) : pool_buf(biasBytes);
+        if (!xb || !wb || !bb || !ob) return -2;
+        if (!B) memset(bb.contents, 0, biasBytes);
+        MPSGraphTensorData *xd = [[MPSGraphTensorData alloc] initWithMTLBuffer:xb shape:@[@(n), @(ci), @(h), @(w)] dataType:MPSDataTypeFloat32];
+        MPSGraphTensorData *wd = [[MPSGraphTensorData alloc] initWithMTLBuffer:wb shape:@[@(ci), @(co), @3, @3] dataType:MPSDataTypeFloat32];
+        MPSGraphTensorData *bd = [[MPSGraphTensorData alloc] initWithMTLBuffer:bb shape:@[@1, @(co), @1, @1] dataType:MPSDataTypeFloat32];
+        MPSGraphTensorData *od = [[MPSGraphTensorData alloc] initWithMTLBuffer:ob shape:@[@(n), @(co), @(2*h), @(2*w)] dataType:MPSDataTypeFloat32];
+        if (!xd || !wd || !bd || !od) return -2;
+        MPSCommandBuffer *cmd = [MPSCommandBuffer commandBufferFromCommandQueue:gQueue];
+        if (!cmd) return -3;
+        [p->graph encodeToCommandBuffer:cmd feeds:@{p->input: xd, p->weights: wd, p->bias: bd}
+            targetOperations:nil resultsDictionary:@{p->output: od} executionDescriptor:nil];
+        [cmd commit];
+        [cmd waitUntilCompleted];
+        if (cmd.status != MTLCommandBufferStatusCompleted) return -4;
+        if (copyBack) memcpy(O, ob.contents, outBytes);
+        return 0;
+    }
+}
