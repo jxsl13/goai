@@ -1,12 +1,9 @@
 #!/usr/bin/env python3
 """Golden fixtures for vision.PaddleOCRProjector.
 
-Runs the PaddleOCR-VL vision tower and projector from transformers' native
-implementation (no remote code). Position-table interpolation is patched back to
-the original PaddlePaddle code: bilinear, align_corners=False, no antialiasing.
-transformers 5.x samples the table with linspace (align_corners=True), and
-llama.cpp adds antialiasing. Both differ from the original whenever the patch
-grid is not 27x27.
+Runs the native PaddleOCR-VL vision tower and projector from Transformers
+5.27.1 with PyTorch 2.15.0. The position table uses the original PaddlePaddle
+interpolation (bilinear, align_corners=False, no antialiasing).
 
 Writes, under vision/testdata/:
   paddleocr_tiny.gguf         a random-weight mmproj GGUF with the real layout
@@ -25,7 +22,6 @@ import sys
 
 import numpy as np
 import torch
-import torch.nn.functional as F
 from gguf import GGUFReader, GGUFWriter, GGMLQuantizationType
 from transformers.models.paddleocr_vl import modeling_paddleocr_vl as M
 from transformers.models.paddleocr_vl.configuration_paddleocr_vl import (
@@ -35,21 +31,6 @@ from transformers.models.paddleocr_vl.configuration_paddleocr_vl import (
 
 OUT = os.path.join(os.path.dirname(__file__), "..", "vision", "testdata")
 PATCH = 14
-
-
-def original_embeddings_forward(self, pixel_values, grid_thw=None, **kwargs):
-    """PaddleOCR-VL's own SiglipVisionEmbeddings for one image."""
-    _, n, c, p, _ = pixel_values.shape
-    x = pixel_values.reshape(n, c, p, p).to(self.patch_embedding.weight.dtype)
-    emb = self.patch_embedding(x).flatten(1)
-    (_, h, w), = grid_thw.tolist()
-    side = int(self.position_embedding.weight.shape[0] ** 0.5)
-    table = self.position_embedding.weight.reshape(1, side, side, -1).permute(0, 3, 1, 2)
-    pos = F.interpolate(table, size=(h, w), mode="bilinear", align_corners=False)
-    return emb + pos.permute(0, 2, 3, 1).reshape(h * w, -1)
-
-
-M.PaddleOCRVisionEmbeddings.forward = original_embeddings_forward
 
 
 def smart_resize(height, width, factor=28, min_pixels=112896, max_pixels=1003520):
