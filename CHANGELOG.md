@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Added `backend.OpUpsample2D` (nearest and bilinear, PyTorch semantics) with `ops.Upsample2D` and the `nn.Upsample2D` layer, a `Pad` field for max and average pooling (`ops.WithPoolPad`), and `nn.FoldBatchNorm` for running conv+BatchNorm stacks as a single convolution. Forward values and gradients match PyTorch 2.12.1 to 1e-12 in float64. These are the U-Net decoder and ResNet stem layers used by comic text-mask models (#1968).
+
 - Added the `hunyuan-dense` and `hunyuan-moe` chat templates and detect them from GGUF metadata. llama.go now serves chat completions for Hy-MT2, Hy-MT3-1.8B and Hy-MT3-7B, which it previously refused for lack of a template. Rendered prompts match Jinja2 byte for byte and llama.cpp token for token.
 
 - Reduced prepared TinyLlama CPU weights by 44.375 MiB with lossless six-bit Q6_K tiles on NEON and x86 VNNI. M2 Pro eight-worker decode from an empty cache improved from 139.43 to 148.18 tokens/s with bit-identical logits.

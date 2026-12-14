@@ -175,6 +175,7 @@ const (
 	OpLayerNormSequenceClassifierBackward // fused boundary backward: (...,dO)→(dX,dGamma,dBeta,dW,dB)
 	OpPatchEmbedSequence                  // biased patch projection packed after one shared class row per batch plus shared positions
 	OpPatchEmbedSequenceBackward          // fused boundary backward: (...,dO)→(dPatches,dClass,dPos,dW,dB)
+	OpUpsample2D                          // resize x[N,C,H,W] to [N,C,OutH,OutW], nearest or bilinear (UpsampleAttrs)
 
 	numOps
 )
@@ -289,6 +290,7 @@ var opName = [...]string{
 	OpLayerNormSequenceClassifierBackward: "layernorm_sequence_classifier_backward",
 	OpPatchEmbedSequence:                  "patch_embed_sequence",
 	OpPatchEmbedSequenceBackward:          "patch_embed_sequence_backward",
+	OpUpsample2D:                          "upsample2d",
 }
 
 // String implements fmt.Stringer.
