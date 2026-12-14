@@ -2,6 +2,8 @@ package autograd
 
 import (
 	"fmt"
+	"math"
+
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/internal/parallel"
 	"github.com/jxsl13/goai/internal/spatialpad"
@@ -277,17 +279,20 @@ func avgPoolBackF32(gs, gxs []float32, planes, h, w, ho, wo, k, s int, inv float
 	}
 }
 
-// paddedPoolVJP applies PoolAttrs.Pad around an unpadded pooling gradient: it pads the
-// input exactly as the forward kernels do, runs the gradient on the padded input, and
-// crops the padding off the result. Gradient routed to a −Inf max-pool pad cannot occur
-// because the pad never wins a window that has a real element.
+// paddedPoolVJP runs the pooling gradient on a padded input and crops the
+// result. NaN padding lets max pooling route gradients to real −Inf inputs:
+// the backward pass picks the first value equal to the window maximum.
 func paddedPoolVJP(isMax bool, inner VJP) VJP {
+	fill := 0.0
+	if isMax {
+		fill = math.NaN()
+	}
 	return func(ctx *backend.Context, in, out []*tensor.Tensor, attrs backend.Attrs, g *tensor.Tensor) ([]*tensor.Tensor, error) {
 		pa, _ := attrs.(backend.PoolAttrs)
 		if pa.Pad == 0 {
 			return inner(ctx, in, out, attrs, g)
 		}
-		xp, unpadded, err := spatialpad.PoolInput(in[0], attrs, isMax)
+		xp, unpadded, err := spatialpad.PoolInput(in[0], attrs, fill)
 		if err != nil {
 			return nil, err
 		}

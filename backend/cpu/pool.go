@@ -94,11 +94,15 @@ func pool2dAvg[T normFloat](xs, os []T, n, c, h, w, k, s, ho, wo int, inv float6
 }
 
 func pool2dKernel(isMax bool) backend.Kernel {
+	fill := 0.0
+	if isMax {
+		fill = math.Inf(-1)
+	}
 	return func(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs) ([]*tensor.Tensor, error) {
 		if len(in) != 1 {
 			return nil, fmt.Errorf("cpu: pool wants 1 input, got %d", len(in))
 		}
-		x, attrs, err := spatialpad.PoolInput(in[0], attrs, isMax)
+		x, attrs, err := spatialpad.PoolInput(in[0], attrs, fill)
 		if err != nil {
 			return nil, fmt.Errorf("cpu: %w", err)
 		}
