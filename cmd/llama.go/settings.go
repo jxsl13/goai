@@ -28,6 +28,7 @@ type settings struct {
 	port, totalContext, parallel, slotContext int
 	batchSize, microBatch, threads            int
 	gpuLayers                                 int
+	cpuOnly                                   bool
 	kvPoolBytes                               int64
 	embedding                                 bool
 	pooling                                   string
@@ -86,7 +87,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	})
 	fs.IntVar(&cfg.slotContext, "kv-unified-per-slot", 0, "maximum context tokens per generation slot")
 	fs.Int64Var(&cfg.kvPoolBytes, "kv-pool-bytes", 0, "paged Metal KV byte budget")
-	fs.StringVar(&offload, "n-gpu-layers", "auto", "Metal offload: auto, all, or a full-offload layer count")
+	fs.StringVar(&offload, "n-gpu-layers", "auto", "Metal offload: auto, all, 0 for CPU generation, or a full-offload layer count")
 	fs.StringVar(&speculative, "speculative", "auto", "speculative decoding: auto, off, prompt-lookup, or mtp")
 	fs.StringVar(&cfg.chatTemplate, "chat-template", "", "chat template family, or detect from GGUF")
 	fs.StringVar(&cfg.apiPrefix, "api-prefix", "", "URL prefix for HTTP routes")
@@ -174,7 +175,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 			provided[option.name] = true
 		}
 	}
-	if cfg.device != "" && cfg.device != metalDeviceID {
+	if cfg.device != "" && cfg.device != metalDeviceID && cfg.device != "none" {
 		return cfg, fmt.Errorf("llama.go: unsupported offload device %q; see --list-devices", cfg.device)
 	}
 	if cfg.threads < -1 || cfg.threads == 0 || cfg.threads > math.MaxInt32 {
@@ -227,10 +228,27 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	}
 	if offload != "auto" && offload != "all" {
 		n, err := strconv.Atoi(offload)
-		if err != nil || n < 1 {
-			return cfg, fmt.Errorf("llama.go: --n-gpu-layers must be auto, all, or a positive full-offload layer count")
+		if err != nil || n < 0 {
+			return cfg, fmt.Errorf("llama.go: --n-gpu-layers must be auto, all, 0, or a positive full-offload layer count")
 		}
-		cfg.gpuLayers = n
+		cfg.gpuLayers, cfg.cpuOnly = n, n == 0
+	}
+	if cfg.device == "none" {
+		if cfg.gpuLayers > 0 || offload == "all" {
+			return cfg, fmt.Errorf("llama.go: --device none conflicts with GPU offload")
+		}
+		cfg.cpuOnly = true
+	}
+	if cfg.cpuOnly {
+		if cfg.device == metalDeviceID {
+			return cfg, fmt.Errorf("llama.go: CPU generation cannot offload to %s", metalDeviceID)
+		}
+		if cfg.embedding || cfg.slotContext > 0 || cfg.unifiedKV || cfg.kvPoolBytes > 0 {
+			return cfg, fmt.Errorf("llama.go: CPU generation does not support embeddings or a shared Metal KV pool")
+		}
+		if cfg.speculative != gpu.SpeculativeAuto && cfg.speculative != gpu.SpeculativeOff {
+			return cfg, fmt.Errorf("llama.go: CPU generation requires --speculative auto or off")
+		}
 	}
 	switch loadMode {
 	case "auto":

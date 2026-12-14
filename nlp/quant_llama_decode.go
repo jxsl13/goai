@@ -327,7 +327,7 @@ func (m *QuantLlama) Generate(prompt []int, maxNew int, s TokenSampler, opts ...
 	if err != nil {
 		return nil, err
 	}
-	lookup := maxNew > quantDraftSize+1 && m.supportsQuantPromptLookup(ctx, s)
+	lookup := !gc.DisableSpeculation && maxNew > quantDraftSize+1 && m.supportsQuantPromptLookup(ctx, s)
 	shortPrompt := len(prompt) < shortQuantLookupPrompt
 	retryAt := 0
 	for generated := 0; generated < maxNew; generated++ {

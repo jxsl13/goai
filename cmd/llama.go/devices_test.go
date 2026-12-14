@@ -34,9 +34,26 @@ func TestExplicitMetalDevice(t *testing.T) {
 			t.Fatalf("parse device from %v: got %q, err=%v", args, cfg.device, err)
 		}
 	}
-	for _, device := range []string{"none", "CUDA0", "MTL0,MTL1"} {
+	for _, device := range []string{"CUDA0", "MTL0,MTL1"} {
 		if _, err := parseSettings([]string{"--model", "test.gguf", "--device", device}, io.Discard, env); err == nil {
 			t.Fatalf("accepted unavailable offload selection %q", device)
+		}
+	}
+}
+
+func TestCPUDeviceSelection(t *testing.T) {
+	cfg, err := parseSettings([]string{"-m", "fixture", "--device", "none"}, io.Discard, noEnvironment)
+	if err != nil || !cfg.cpuOnly {
+		t.Fatalf("CPU device selection: %+v, %v", cfg, err)
+	}
+	for _, args := range [][]string{
+		{"--device", "none", "-ngl", "all"},
+		{"--device", metalDeviceID, "-ngl", "0"},
+		{"-ngl", "0", "--kv-unified"},
+		{"-ngl", "0", "--speculative", "mtp"},
+	} {
+		if _, err := parseSettings(append([]string{"-m", "fixture"}, args...), io.Discard, noEnvironment); err == nil {
+			t.Fatalf("accepted incompatible CPU settings %v", args)
 		}
 	}
 }

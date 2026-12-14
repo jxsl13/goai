@@ -43,8 +43,13 @@ owned memory.
 Run `llama.go --list-devices` without a checkpoint to list available offload
 devices. Use `--device MTL0` to select the Metal device shown in the list.
 
-Use `--n-gpu-layers auto`, `--n-gpu-layers all`, or a layer count covering
-the checkpoint's transformer blocks and output projection. For example,
+Use `--n-gpu-layers 0` or `--device none` for CPU-only text generation.
+`--threads` controls the Go worker limit and `--parallel` sets the number
+of independent CPU generation slots. CPU slots use private state per
+request. CPU-only generation does not use a shared Metal KV pool.
+
+For Metal, use `--n-gpu-layers auto`, `--n-gpu-layers all`, or a layer count
+covering the checkpoint's transformer blocks and output projection. For example,
 `-ngl 99` fully offloads a 36-block model. Partial offload requires a
 mixed CPU and GPU decoder.
 

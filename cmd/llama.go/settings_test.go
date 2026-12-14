@@ -305,7 +305,8 @@ func TestLlamaServerNumericFullOffload(t *testing.T) {
 	if err := (settings{gpuLayers: 99}).validateOffload(nil); err == nil {
 		t.Fatal("numeric offload accepted without a checkpoint block count")
 	}
-	if _, err := parseSettings([]string{"-m", "fixture", "-ngl", "0"}, io.Discard, noEnvironment); err == nil {
-		t.Fatal("accepted CPU-only mode for the Metal server")
+	cfg, err := parseSettings([]string{"-m", "fixture", "-ngl", "0"}, io.Discard, env)
+	if err != nil || !cfg.cpuOnly || cfg.gpuLayers != 0 {
+		t.Fatalf("CPU-only override: %+v, %v", cfg, err)
 	}
 }
