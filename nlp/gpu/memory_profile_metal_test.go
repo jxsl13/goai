@@ -46,6 +46,7 @@ func TestMappedMetalMemoryProfile(t *testing.T) {
 		"dense-metal/granite-4.2-3b-Q4_K_M.gguf",
 		"k2-horizon/Diplodocus-preview-Q4_K_M.gguf",
 		"translation/Hy-MT2-1.8B-Q4_K_M.gguf",
+		"gemma3/gemma-3-1b-it-Q4_K_M.gguf",
 	} {
 		t.Run(filepath.Base(name), func(t *testing.T) {
 			raw, err := gguf.OpenRawModel(filepath.Join(root, name))

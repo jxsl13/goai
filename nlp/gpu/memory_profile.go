@@ -8,6 +8,7 @@ import (
 
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/format/gguf"
+	"github.com/jxsl13/goai/internal/gemmatext"
 	"github.com/jxsl13/goai/nlp"
 )
 
@@ -33,13 +34,20 @@ type DraftMemory struct {
 	ScratchPerRow, FixedScratch int64
 }
 
-// ProfileGGUF estimates memory for the mapped dense and Qwen3.5 decoders. It
-// reads the loader's geometry without allocating Metal buffers.
+// ProfileGGUF estimates memory for mapped dense, Gemma 3, and Qwen3.5
+// decoders from their loader geometry before allocating Metal buffers.
 func ProfileGGUF(raw *gguf.RawFileHandle) (ModelMemory, error) {
 	if raw == nil || raw.RawFile == nil {
 		return ModelMemory{}, fmt.Errorf("nlp/gpu: missing GGUF for memory profile")
 	}
 	switch raw.Metadata["general.architecture"] {
+	case "gemma3":
+		model, c, err := loadGemma3MetalWeights(raw)
+		if err != nil {
+			return ModelMemory{}, err
+		}
+		defer model.Close()
+		return gemma3MemoryProfile(raw, c)
 	case "qwen35", "qwen35moe":
 		model, err := nlp.QuantQwen35FromGGUF(raw.Metadata, raw.Tensors)
 		if err != nil {
@@ -165,6 +173,21 @@ func denseMemoryProfile(raw *gguf.RawFileHandle, model *nlp.QuantLlama) (ModelMe
 	m.ScratchPerRow = decoderScratchBytes(c.Dim, c.Heads*width, heads*width, c.Hidden, 0, 0, true,
 		c.ResidualMult != 0 && c.ResidualMult != 1)
 	m.FixedScratch = m.ScratchPerRow + 4*int64(c.Vocab) + 2*int64(width)
+	return m, nil
+}
+
+func gemma3MemoryProfile(raw *gguf.RawFileHandle, c gemmatext.DenseModel) (ModelMemory, error) {
+	first := c.Layers[0]
+	m := newMemoryProfile(raw, len(c.Layers))
+	m.TrainedContext = c.Context
+	var err error
+	m.KVPerToken, err = memoryKVByStorage(first.KVHeads, first.HeadWidth, len(c.Layers), false)
+	if err != nil || first.Heads < 1 || first.Heads > math.MaxInt32/first.HeadWidth {
+		return ModelMemory{}, fmt.Errorf("nlp/gpu: invalid Gemma 3 memory geometry")
+	}
+	m.ScratchPerRow = decoderScratchBytes(c.Dim, first.Heads*first.HeadWidth, first.KVHeads*first.HeadWidth,
+		first.Gate.Out, 0, 0, false, false)
+	m.FixedScratch = m.ScratchPerRow + 4*(int64(c.Embedding.Shape[0])+int64(first.HeadWidth))
 	return m, nil
 }
 
