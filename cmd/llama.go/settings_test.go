@@ -242,3 +242,38 @@ func TestLlamaServerLoadMode(t *testing.T) {
 		t.Fatal("accepted an invalid load mode")
 	}
 }
+
+func TestLlamaServerNumericFullOffload(t *testing.T) {
+	meta := map[string]any{"general.architecture": "qwen3", "qwen3.block_count": uint32(36)}
+	env := func(key string) (string, bool) { return "99", key == "LLAMA_ARG_N_GPU_LAYERS" }
+	for _, tc := range []struct {
+		name       string
+		args       []string
+		wantLayers int
+		wantFit    bool
+	}{
+		{"environment", nil, 99, true},
+		{"exact full offload", []string{"-ngl", "37"}, 37, true},
+		{"blocks without output", []string{"--gpu-layers", "36"}, 36, false},
+		{"all overrides environment", []string{"--n-gpu-layers", "all"}, 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := parseSettings(append([]string{"-m", "fixture"}, tc.args...), io.Discard, env)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.gpuLayers != tc.wantLayers {
+				t.Fatalf("gpuLayers = %d, want %d", cfg.gpuLayers, tc.wantLayers)
+			}
+			if err := cfg.validateOffload(meta); (err == nil) != tc.wantFit {
+				t.Fatalf("validateOffload = %v, want fit %t", err, tc.wantFit)
+			}
+		})
+	}
+	if err := (settings{gpuLayers: 99}).validateOffload(nil); err == nil {
+		t.Fatal("numeric offload accepted without a checkpoint block count")
+	}
+	if _, err := parseSettings([]string{"-m", "fixture", "-ngl", "0"}, io.Discard, noEnvironment); err == nil {
+		t.Fatal("accepted CPU-only mode for the Metal server")
+	}
+}

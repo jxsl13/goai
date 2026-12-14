@@ -27,6 +27,7 @@ type settings struct {
 	strictModelName                           bool
 	port, totalContext, parallel, slotContext int
 	batchSize, microBatch                     int
+	gpuLayers                                 int
 	kvPoolBytes                               int64
 	embedding                                 bool
 	pooling                                   string
@@ -81,7 +82,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	})
 	fs.IntVar(&cfg.slotContext, "kv-unified-per-slot", 0, "maximum context tokens per generation slot")
 	fs.Int64Var(&cfg.kvPoolBytes, "kv-pool-bytes", 0, "paged Metal KV byte budget")
-	fs.StringVar(&offload, "n-gpu-layers", "auto", "Metal offload: auto or all")
+	fs.StringVar(&offload, "n-gpu-layers", "auto", "Metal offload: auto, all, or a full-offload layer count")
 	fs.StringVar(&speculative, "speculative", "auto", "speculative decoding: auto, off, prompt-lookup, or mtp")
 	fs.StringVar(&cfg.chatTemplate, "chat-template", "", "chat template family, or detect from GGUF")
 	fs.StringVar(&cfg.apiPrefix, "api-prefix", "", "URL prefix for HTTP routes")
@@ -213,7 +214,11 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		}
 	}
 	if offload != "auto" && offload != "all" {
-		return cfg, fmt.Errorf("llama.go: --n-gpu-layers %q is unsupported on the full-offload Metal server", offload)
+		n, err := strconv.Atoi(offload)
+		if err != nil || n < 1 {
+			return cfg, fmt.Errorf("llama.go: --n-gpu-layers must be auto, all, or a positive full-offload layer count")
+		}
+		cfg.gpuLayers = n
 	}
 	switch loadMode {
 	case "auto":
@@ -262,6 +267,23 @@ func (cfg settings) thinkingDefault(template *nlp.ChatTemplate) *bool {
 		return new(true)
 	}
 	return cfg.generation.EnableThinking
+}
+
+func (cfg settings) validateOffload(meta map[string]any) error {
+	if cfg.gpuLayers == 0 {
+		return nil
+	}
+	arch, _ := meta["general.architecture"].(string)
+	blocks, ok := metadataInt(meta[arch+".block_count"])
+	if arch == "" || !ok || blocks < 1 {
+		return fmt.Errorf("llama.go: cannot validate --n-gpu-layers %d without a checkpoint block count; use all", cfg.gpuLayers)
+	}
+	// The output projection occupies the slot after the transformer blocks.
+	if cfg.gpuLayers <= blocks {
+		return fmt.Errorf("llama.go: --n-gpu-layers %d cannot fully offload %d blocks and the output layer; use all or at least %d",
+			cfg.gpuLayers, blocks, uint64(blocks)+1)
+	}
+	return nil
 }
 
 func (cfg settings) tokenBudget() int {

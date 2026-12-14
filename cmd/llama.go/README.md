@@ -36,6 +36,11 @@ model. `auto` tries a read-only mapping and falls back to buffered IO.
 `mmap` requires a mapping for each shard. `none` reads each shard into
 owned memory.
 
+Use `--n-gpu-layers auto`, `--n-gpu-layers all`, or a layer count covering
+the checkpoint's transformer blocks and output projection. For example,
+`-ngl 99` fully offloads a 36-block model. Partial offload requires a
+mixed CPU and GPU decoder.
+
 Llama, dense Qwen2 and Qwen3, Granite, Phi-3, and Qwen3.5 reuse matching prefixes in idle decoder slots. Responses report reused tokens in `usage.prompt_tokens_details.cached_tokens`.
 
 Use `--temp`, `--top-k`, `--top-p`, `--min-p`, `--repeat-penalty`, `--presence-penalty`, `--frequency-penalty`, and `--seed` to set sampling defaults. For example, `--temp 0 -n 128` gives greedy completions with a default output budget of 128 tokens. `--n-predict` defaults to `-1` and uses the remaining context. Fields provided in an HTTP request override the corresponding server defaults.
