@@ -1,0 +1,252 @@
+# llama.go calibration on M2 Pro
+
+## Step 0 baseline
+
+Measurements used `bafca3602a93a56d289fc911f23880374e5c6586` on the Apple M2 Pro. The binary reported `llama.go bafca3602a93a56d289fc911f23880374e5c6586 (go1.27.5)`.
+IOAccelerator utilization had to be below 5% before each measured arm.
+
+| Checkpoint | Size in bytes | SHA-256 |
+|---|---:|---|
+| Qwen3.5-9B-Q4_K_M.gguf | 5,680,522,464 | `03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8` |
+| Qwen3-8B-Q4_K_M.gguf | 5,027,783,488 | `d98cdcbd03e17ce47681435b5150e34c1417f50b5c0019dd560e4882c5745785` |
+| Qwen3.8-27B-Q4_K_M.gguf | 19,403,678,976 | `53c76c79094c8f908c185c12a7b341454be014f18bf43f140c4589890657c8cb` |
+
+### One active sequence
+
+Each request used a 512-token prompt and a 256-token greedy completion. Decode throughput is the median across requests at each capacity.
+
+| Model | Speculation | Cap 1 runs | Cap 8 runs | Cap 1 tok/s | Cap 8 tok/s | Retained | Exact text |
+|---|---|---|---|---|---|---|---|
+| Qwen3.5-9B | off | 3 | 3 | 31.60 | 30.23 | 95.67% | yes |
+| Qwen3.5-9B | auto | 3 | 3 | 31.27 | 29.73 | 95.07% | yes |
+| Qwen3-8B | off | 3 | 3 | 33.93 | 32.76 | 96.55% | yes |
+| Qwen3-8B | auto | 3 | 3 | 61.26 | 60.10 | 98.10% | yes |
+| Qwen3.8-27B | off | 3 | 3 | 9.12 | 8.97 | 98.34% | yes |
+| Qwen3.8-27B | auto | 3 | 3 | 9.10 | 8.85 | 97.24% | yes |
+
+The pinned baseline missed the 98% retention target in 4 of the six comparisons. The prerequisite encode-overlap change subsequently passed all six checks with matching outputs. [Verification on main](https://github.com/jxsl13/goai/issues/1938#issuecomment-7693443555)
+
+### Decode cost by active streams and context
+
+Each isolated arm prefills the requested context, warms up three decode steps, then records nine timed steps.
+
+| Model | Active | Context per stream | Prefill (s) | Decode step (ms) | Aggregate decode tok/s | Status |
+|---|---|---|---|---|---|---|
+| Qwen3.5-9B | 1 | 512 | 2.21 | 33.29 | 30.04 | measured |
+| Qwen3.5-9B | 1 | 8192 | 24.73 | 34.84 | 28.70 | measured |
+| Qwen3.5-9B | 1 | 32768 | 120.76 | 42.52 | 23.52 | measured |
+| Qwen3.5-9B | 2 | 512 | 2.97 | 53.61 | 37.30 | measured |
+| Qwen3.5-9B | 2 | 8192 | 47.35 | 58.73 | 34.06 | measured |
+| Qwen3.5-9B | 2 | 32768 | 233.59 | 70.23 | 28.48 | measured |
+| Qwen3.5-9B | 4 | 512 | 5.69 | 56.01 | 71.42 | measured |
+| Qwen3.5-9B | 4 | 8192 | 94.57 | 64.99 | 61.55 | measured |
+| Qwen3.5-9B | 4 | 32768 | 467.36 | 102.28 | 39.11 | measured |
+| Qwen3.5-9B | 8 | 512 | 11.29 | 59.63 | 134.16 | measured |
+| Qwen3.5-9B | 8 | 8192 | 189.29 | 82.87 | 96.54 | measured |
+| Qwen3.5-9B | 8 | 32768 | 934.95 | 167.28 | 47.83 | measured |
+| Qwen3.5-9B | 16 | 512 | 23.14 | 100.80 | 158.73 | measured |
+| Qwen3.5-9B | 16 | 8192 | 378.01 | 152.30 | 105.06 | measured |
+| Qwen3.5-9B | 16 | 32768 | 1870.37 | 344.76 | 46.41 | measured |
+| Qwen3.5-9B | 32 | 512 | 44.63 | 181.44 | 176.36 | measured |
+| Qwen3.5-9B | 32 | 8192 | 756.00 | 289.84 | 110.41 | measured |
+| Qwen3.5-9B | 32 | 32768 |  |  |  | Estimated 40.30 GiB vs 24.96 GiB available |
+| Qwen3.5-9B | 64 | 512 | 98.64 | 332.15 | 192.68 | measured |
+| Qwen3.5-9B | 64 | 8192 |  |  |  | Estimated 25.81 GiB vs 24.96 GiB available |
+| Qwen3.5-9B | 64 | 32768 |  |  |  | Estimated 73.81 GiB vs 24.96 GiB available |
+| Qwen3-8B | 1 | 512 | 3.05 | 30.81 | 32.46 | measured |
+| Qwen3-8B | 1 | 8192 | 31.45 | 39.24 | 25.48 | measured |
+| Qwen3-8B | 1 | 32768 | 205.75 | 68.92 | 14.51 | measured |
+| Qwen3-8B | 2 | 512 | 4.94 | 47.36 | 42.23 | measured |
+| Qwen3-8B | 2 | 8192 | 60.28 | 68.91 | 29.02 | measured |
+| Qwen3-8B | 2 | 32768 | 411.37 | 146.57 | 13.65 | measured |
+| Qwen3-8B | 4 | 512 | 7.71 | 47.90 | 83.50 | measured |
+| Qwen3-8B | 4 | 8192 | 119.00 | 99.34 | 40.27 | measured |
+| Qwen3-8B | 4 | 32768 | 824.16 | 316.19 | 12.65 | measured |
+| Qwen3-8B | 8 | 512 | 13.74 | 50.88 | 157.23 | measured |
+| Qwen3-8B | 8 | 8192 | 239.27 | 181.19 | 44.15 | measured |
+| Qwen3-8B | 8 | 32768 |  |  |  | Estimated 42.20 GiB vs 24.96 GiB available |
+| Qwen3-8B | 16 | 512 | 25.82 | 84.71 | 188.88 | measured |
+| Qwen3-8B | 16 | 8192 | 479.19 | 464.65 | 34.43 | measured |
+| Qwen3-8B | 16 | 32768 |  |  |  | Estimated 78.21 GiB vs 24.96 GiB available |
+| Qwen3-8B | 32 | 512 | 50.93 | 161.77 | 197.81 | measured |
+| Qwen3-8B | 32 | 8192 |  |  |  | Estimated 42.24 GiB vs 24.96 GiB available |
+| Qwen3-8B | 32 | 32768 |  |  |  | Estimated 150.24 GiB vs 24.96 GiB available |
+| Qwen3-8B | 64 | 512 | 103.02 | 317.08 | 201.84 | measured |
+| Qwen3-8B | 64 | 8192 |  |  |  | Estimated 78.29 GiB vs 24.96 GiB available |
+| Qwen3-8B | 64 | 32768 |  |  |  | Estimated 294.29 GiB vs 24.96 GiB available |
+| Qwen3.8-27B | 1 | 512 | 7.56 | 110.73 | 9.03 | measured |
+| Qwen3.8-27B | 1 | 8192 | 84.51 | 117.77 | 8.49 | measured |
+| Qwen3.8-27B | 1 | 32768 | 403.54 | 141.38 | 7.07 | measured |
+| Qwen3.8-27B | 2 | 512 | 10.08 | 167.95 | 11.91 | measured |
+| Qwen3.8-27B | 2 | 8192 | 163.44 | 180.77 | 11.06 | measured |
+| Qwen3.8-27B | 2 | 32768 | 791.71 | 214.51 | 9.32 | measured |
+| Qwen3.8-27B | 4 | 512 | 19.56 | 181.23 | 22.07 | measured |
+| Qwen3.8-27B | 4 | 8192 | 326.34 | 199.45 | 20.06 | measured |
+| Qwen3.8-27B | 4 | 32768 |  |  |  | Estimated 28.14 GiB vs 24.96 GiB available |
+| Qwen3.8-27B | 8 | 512 | 38.89 | 191.13 | 41.86 | measured |
+| Qwen3.8-27B | 8 | 8192 | 656.61 | 7012.32 | 1.14 | measured |
+| Qwen3.8-27B | 8 | 32768 |  |  |  | Estimated 36.70 GiB vs 24.96 GiB available |
+| Qwen3.8-27B | 16 | 512 | 77.94 | 326.18 | 49.05 | measured |
+| Qwen3.8-27B | 16 | 8192 |  |  |  | Estimated 29.83 GiB vs 24.96 GiB available |
+| Qwen3.8-27B | 16 | 32768 |  |  |  | Estimated 53.83 GiB vs 24.96 GiB available |
+| Qwen3.8-27B | 32 | 512 |  |  |  | Estimated 25.09 GiB vs 24.96 GiB available |
+| Qwen3.8-27B | 32 | 8192 |  |  |  | Estimated 40.09 GiB vs 24.96 GiB available |
+| Qwen3.8-27B | 32 | 32768 |  |  |  | Estimated 88.09 GiB vs 24.96 GiB available |
+| Qwen3.8-27B | 64 | 512 |  |  |  | Estimated 30.62 GiB vs 24.96 GiB available |
+| Qwen3.8-27B | 64 | 8192 |  |  |  | Estimated 60.62 GiB vs 24.96 GiB available |
+| Qwen3.8-27B | 64 | 32768 |  |  |  | Estimated 156.62 GiB vs 24.96 GiB available |
+
+### Measured points above each absolute per-stream floor
+
+The balanced floor is 10 tok/s and the throughput floor is 5.3 tok/s. These are the highest tested counts that meet each floor. The table excludes the scheduler’s throughput-gain and memory checks.
+
+| Model | Context per stream | Profile | Measured points | Highest qualifying count | Per-stream tok/s | Aggregate tok/s |
+|---|---|---|---|---|---|---|
+| Qwen3.5-9B | 512 | balanced | 7 | 8 | 16.77 | 134.16 |
+| Qwen3.5-9B | 512 | throughput | 7 | 32 | 5.51 | 176.36 |
+| Qwen3.5-9B | 8192 | balanced | 6 | 8 | 12.07 | 96.54 |
+| Qwen3.5-9B | 8192 | throughput | 6 | 16 | 6.57 | 105.06 |
+| Qwen3.5-9B | 32768 | balanced | 5 | 2 | 14.24 | 28.48 |
+| Qwen3.5-9B | 32768 | throughput | 5 | 8 | 5.98 | 47.83 |
+| Qwen3-8B | 512 | balanced | 7 | 16 | 11.81 | 188.88 |
+| Qwen3-8B | 512 | throughput | 7 | 32 | 6.18 | 197.81 |
+| Qwen3-8B | 8192 | balanced | 5 | 4 | 10.07 | 40.27 |
+| Qwen3-8B | 8192 | throughput | 5 | 8 | 5.52 | 44.15 |
+| Qwen3-8B | 32768 | balanced | 3 | 1 | 14.51 | 14.51 |
+| Qwen3-8B | 32768 | throughput | 3 | 2 | 6.82 | 13.65 |
+| Qwen3.8-27B | 512 | balanced | 5 | none |  |  |
+| Qwen3.8-27B | 512 | throughput | 5 | 4 | 5.52 | 22.07 |
+| Qwen3.8-27B | 8192 | balanced | 4 | none |  |  |
+| Qwen3.8-27B | 8192 | throughput | 4 | 2 | 5.53 | 11.06 |
+| Qwen3.8-27B | 32768 | balanced | 2 | none |  |  |
+| Qwen3.8-27B | 32768 | throughput | 2 | 1 | 7.07 | 7.07 |
+
+### Throughput saturation with more active streams
+
+The following adjacent measured points had lower or equal total decode throughput after adding streams. These are measurements at a fixed context length per stream.
+
+| Model | Context per stream | Prior streams | New streams | Prior tok/s | New tok/s | Change |
+|---|---|---|---|---|---|---|
+| Qwen3.5-9B | 32768 | 8 | 16 | 47.83 | 46.41 | -2.96% |
+| Qwen3-8B | 8192 | 8 | 16 | 44.15 | 34.43 | -22.01% |
+| Qwen3-8B | 32768 | 1 | 2 | 14.51 | 13.65 | -5.95% |
+| Qwen3-8B | 32768 | 2 | 4 | 13.65 | 12.65 | -7.29% |
+| Qwen3.8-27B | 8192 | 4 | 8 | 20.06 | 1.14 | -94.31% |
+
+### Prompt chunk sizes
+
+Values are medians across the recorded repetitions.
+
+| Model | Mode | Streams | Rows | Runs | Cold tok/s | Warm tok/s | Cache hits | Cache misses | Cache bytes |
+|---|---|---|---|---|---|---|---|---|---|
+| Qwen3-8B | chunks | 4 | 128 | 2 | 144.00 | 252.69 | 0 | 0 | 0 |
+| Qwen3-8B | chunks | 4 | 256 | 2 | 255.24 | 269.17 | 0 | 0 | 0 |
+| Qwen3-8B | chunks | 4 | 512 | 2 | 317.24 | 327.39 | 0 | 0 | 0 |
+| Qwen3-8B | chunks | 4 | 1024 | 2 | 316.65 | 331.55 | 0 | 0 | 0 |
+| Qwen3-8B | chunks | 4 | 2048 | 2 | 320.39 | 324.85 | 0 | 0 | 0 |
+| Qwen3-8B | chunks | 16 | 128 | 2 | 221.02 | 253.03 | 0 | 0 | 0 |
+| Qwen3-8B | chunks | 16 | 256 | 2 | 248.20 | 269.59 | 0 | 0 | 0 |
+| Qwen3-8B | chunks | 16 | 512 | 2 | 312.20 | 327.71 | 0 | 0 | 0 |
+| Qwen3-8B | chunks | 16 | 1024 | 2 | 324.37 | 331.52 | 0 | 0 | 0 |
+| Qwen3-8B | chunks | 16 | 2048 | 2 | 317.32 | 324.65 | 0 | 0 | 0 |
+| Qwen3.5-9B | chunks | 4 | 128 | 2 | 185.93 | 231.52 | 0 | 0 | 0 |
+| Qwen3.5-9B | chunks | 4 | 256 | 2 | 208.28 | 254.29 | 0 | 0 | 0 |
+| Qwen3.5-9B | chunks | 4 | 512 | 2 | 314.59 | 324.83 | 0 | 0 | 0 |
+| Qwen3.5-9B | chunks | 4 | 1024 | 2 | 342.21 | 350.02 | 0 | 0 | 0 |
+| Qwen3.5-9B | chunks | 4 | 2048 | 2 | 344.43 | 349.65 | 0 | 0 | 0 |
+| Qwen3.5-9B | chunks | 16 | 128 | 2 | 218.10 | 230.95 | 0 | 0 | 0 |
+| Qwen3.5-9B | chunks | 16 | 256 | 2 | 245.62 | 254.59 | 0 | 0 | 0 |
+| Qwen3.5-9B | chunks | 16 | 512 | 2 | 315.46 | 324.56 | 0 | 0 | 0 |
+| Qwen3.5-9B | chunks | 16 | 1024 | 2 | 342.39 | 349.63 | 0 | 0 | 0 |
+| Qwen3.5-9B | chunks | 16 | 2048 | 2 | 342.83 | 349.51 | 0 | 0 | 0 |
+| Qwen3.8-27B | chunks | 4 | 128 | 2 | 19.65 | 69.78 | 0 | 0 | 0 |
+| Qwen3.8-27B | chunks | 4 | 256 | 2 | 79.04 | 80.18 | 0 | 0 | 0 |
+| Qwen3.8-27B | chunks | 4 | 512 | 2 | 96.34 | 97.56 | 0 | 0 | 0 |
+| Qwen3.8-27B | chunks | 4 | 1024 | 2 | 101.14 | 102.55 | 0 | 0 | 0 |
+| Qwen3.8-27B | chunks | 4 | 2048 | 2 | 101.61 | 102.43 | 0 | 0 | 0 |
+| Qwen3.8-27B | chunks | 16 | 128 | 2 | 49.93 | 69.77 | 0 | 0 | 0 |
+| Qwen3.8-27B | chunks | 16 | 256 | 2 | 79.22 | 80.35 | 0 | 0 | 0 |
+| Qwen3.8-27B | chunks | 16 | 512 | 2 | 96.64 | 97.69 | 0 | 0 | 0 |
+| Qwen3.8-27B | chunks | 16 | 1024 | 2 | 101.58 | 102.47 | 0 | 0 | 0 |
+| Qwen3.8-27B | chunks | 16 | 2048 | 2 | 100.93 | 102.06 | 0 | 0 | 0 |
+
+### Expanded-weight cache
+
+Values are medians across the recorded repetitions.
+
+| Model | Mode | Streams | Rows | Runs | Cold tok/s | Warm tok/s | Cache hits | Cache misses | Cache bytes |
+|---|---|---|---|---|---|---|---|---|---|
+| Qwen3-8B | cache-off | 1 | 512 | 2 | 264.92 | 327.66 | 0 | 0 | 0 |
+| Qwen3-8B | cache-off | 16 | 512 | 2 | 314.83 | 331.07 | 0 | 0 | 0 |
+| Qwen3-8B | cache-on | 1 | 512 | 2 | 301.77 | 322.58 | 231 | 77 | 3992977408 |
+| Qwen3-8B | cache-on | 16 | 512 | 2 | 302.36 | 325.17 | 231 | 77 | 3992977408 |
+| Qwen3.5-9B | cache-off | 1 | 512 | 2 | 265.89 | 324.39 | 0 | 0 | 0 |
+| Qwen3.5-9B | cache-off | 16 | 512 | 2 | 305.42 | 315.78 | 0 | 0 | 0 |
+| Qwen3.5-9B | cache-on | 1 | 512 | 2 | 292.77 | 306.05 | 168 | 56 | 3992977408 |
+| Qwen3.5-9B | cache-on | 16 | 512 | 2 | 278.14 | 294.97 | 168 | 56 | 3992977408 |
+
+### Scheduler iteration with prompt and decode work
+
+Active sequences start with a 512-token prefix. A new sequence takes one chunk while each active sequence advances by one token. The production scheduler uses one fused call when the combined batch fits its recorder. Otherwise the timed iteration includes a prefill call followed by a decode call.
+
+| Model | Decoding streams | Prompt rows | Runs | Production path | Median step (ms) |
+|---|---|---|---|---|---|
+| Qwen3-8B | 4 | 128 | 2 | fused-mixed | 646.93 |
+| Qwen3-8B | 4 | 256 | 2 | fused-mixed | 1186.54 |
+| Qwen3-8B | 4 | 512 | 2 | split-prefill-then-decode | 1611.37 |
+| Qwen3-8B | 4 | 1024 | 2 | split-prefill-then-decode | 3139.79 |
+| Qwen3-8B | 4 | 2048 | 2 | split-prefill-then-decode | 6360.11 |
+| Qwen3-8B | 16 | 128 | 2 | fused-mixed | 655.36 |
+| Qwen3-8B | 16 | 256 | 2 | fused-mixed | 1196.47 |
+| Qwen3-8B | 16 | 512 | 2 | split-prefill-then-decode | 1647.36 |
+| Qwen3-8B | 16 | 1024 | 2 | split-prefill-then-decode | 3173.65 |
+| Qwen3-8B | 16 | 2048 | 2 | split-prefill-then-decode | 6395.02 |
+| Qwen3.5-9B | 4 | 128 | 2 | split-prefill-then-decode | 613.16 |
+| Qwen3.5-9B | 4 | 256 | 2 | split-prefill-then-decode | 1060.09 |
+| Qwen3.5-9B | 4 | 512 | 2 | split-prefill-then-decode | 1638.09 |
+| Qwen3.5-9B | 4 | 1024 | 2 | split-prefill-then-decode | 2982.99 |
+| Qwen3.5-9B | 4 | 2048 | 2 | split-prefill-then-decode | 5915.59 |
+| Qwen3.5-9B | 16 | 128 | 2 | split-prefill-then-decode | 656.89 |
+| Qwen3.5-9B | 16 | 256 | 2 | split-prefill-then-decode | 1103.28 |
+| Qwen3.5-9B | 16 | 512 | 2 | split-prefill-then-decode | 1681.31 |
+| Qwen3.5-9B | 16 | 1024 | 2 | split-prefill-then-decode | 3029.02 |
+| Qwen3.5-9B | 16 | 2048 | 2 | split-prefill-then-decode | 5957.67 |
+| Qwen3.8-27B | 4 | 128 | 2 | split-prefill-then-decode | 2038.89 |
+| Qwen3.8-27B | 4 | 256 | 2 | split-prefill-then-decode | 3444.35 |
+| Qwen3.8-27B | 4 | 512 | 2 | split-prefill-then-decode | 5516.72 |
+| Qwen3.8-27B | 4 | 1024 | 2 | split-prefill-then-decode | 10264.87 |
+| Qwen3.8-27B | 4 | 2048 | 2 | split-prefill-then-decode | 20267.36 |
+| Qwen3.8-27B | 16 | 128 | 2 | split-prefill-then-decode | 2177.86 |
+| Qwen3.8-27B | 16 | 256 | 2 | split-prefill-then-decode | 3635.35 |
+| Qwen3.8-27B | 16 | 512 | 2 | split-prefill-then-decode | 5831.32 |
+| Qwen3.8-27B | 16 | 1024 | 2 | split-prefill-then-decode | 10575.51 |
+| Qwen3.8-27B | 16 | 2048 | 2 | split-prefill-then-decode | 20958.77 |
+
+### Speculation crossover
+
+Each arm requests up to 600 tokens for the code-edit workload. Inter-token latency is the median of the per-stream medians.
+
+| Model | Active streams | Speculation | Runs | Aggregate tok/s | Inter-token latency (ms) | Runs at full output budget | Accepted draft tokens | Rejected draft tokens |
+|---|---|---|---|---|---|---|---|---|
+| Qwen3.5-9B | 1 | auto | 3 | 117.73 | 0.0 | 3 | 1641 | 180 |
+| Qwen3.5-9B | 1 | off | 3 | 31.55 | 31.7 | 3 | 0 | 0 |
+| Qwen3.5-9B | 4 | auto | 3 | 96.00 | 0.0 | 3 | 6322 | 803 |
+| Qwen3.5-9B | 4 | off | 3 | 56.93 | 56.1 | 3 | 0 | 0 |
+| Qwen3.5-9B | 8 | auto | 3 | 119.97 | 0.0 | 3 | 11827 | 1161 |
+| Qwen3.5-9B | 8 | off | 3 | 105.51 | 60.9 | 3 | 0 | 0 |
+| Qwen3.5-9B | 16 | auto | 3 | 131.59 | 105.1 | 3 | 282 | 0 |
+| Qwen3.5-9B | 16 | off | 3 | 131.66 | 105.2 | 3 | 0 | 0 |
+| Qwen3.5-9B | 32 | auto | 3 | 148.97 | 194.7 | 3 | 0 | 0 |
+| Qwen3.5-9B | 32 | off | 3 | 149.10 | 194.5 | 3 | 0 | 0 |
+
+### Matched-output speculation comparison
+
+The ratio uses complete pairs whose prompt counts, completion counts and generated text match across speculation modes.
+
+| Model | Active streams | Complete pairs | Matched-output pairs | Median paired decode ratio |
+|---|---|---|---|---|
+| Qwen3.5-9B | 1 | 3 | 3 | 3.73× |
+| Qwen3.5-9B | 4 | 3 | 3 | 1.69× |
+| Qwen3.5-9B | 8 | 3 | 0 |  |
+| Qwen3.5-9B | 16 | 3 | 3 | 1.00× |
+| Qwen3.5-9B | 32 | 3 | 3 | 1.00× |
