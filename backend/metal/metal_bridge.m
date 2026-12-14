@@ -18498,3 +18498,48 @@ int mtl_recorder_mamba2_mix(void *rec, void *projected, void *filter, void *bias
     recorder_end_compute_encoder(rec, enc);
     return 0;
 }
+
+static NSString *gridSampleSource;
+
+void mtl_set_grid_sample_source(const char *source, size_t length) {
+    gridSampleSource = [[NSString alloc] initWithBytes:source length:length encoding:NSUTF8StringEncoding];
+}
+
+int mtl_grid_sample_f32(const float *X, const float *G, float *O, int n, int c, int h, int w, int points, int alignCorners) {
+    if (ensure_init() != 0) return -1;
+    static dispatch_once_t once;
+    static id<MTLComputePipelineState> pipe;
+    dispatch_once(&once, ^{
+        NSError *err = nil;
+        id<MTLLibrary> lib = [gDevice newLibraryWithSource:gridSampleSource options:nil error:&err];
+        id<MTLFunction> fn = [lib newFunctionWithName:@"grid_sample"];
+        if (fn) pipe = [gDevice newComputePipelineStateWithFunction:fn error:&err];
+        if (!pipe) NSLog(@"GoAI Metal grid_sample pipeline: %@", err);
+    });
+    if (!pipe) return -6;
+    @autoreleasepool {
+        size_t xs = (size_t)n * c * h * w, gs = (size_t)n * points * 2, os = (size_t)n * c * points;
+        id<MTLBuffer> xb = [gDevice newBufferWithBytes:X length:xs * sizeof(float) options:MTLResourceStorageModeShared];
+        id<MTLBuffer> gb = [gDevice newBufferWithBytes:G length:gs * sizeof(float) options:MTLResourceStorageModeShared];
+        id<MTLBuffer> ob = [gDevice newBufferWithLength:os * sizeof(float) options:MTLResourceStorageModeShared];
+        if (xb == nil || gb == nil || ob == nil) return -2;
+        uint32_t shape[6] = {(uint32_t)n, (uint32_t)c, (uint32_t)h, (uint32_t)w, (uint32_t)points, (uint32_t)(alignCorners != 0)};
+        id<MTLCommandBuffer> cmd = [gQueue commandBuffer];
+        if (cmd == nil) return -3;
+        id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+        [enc setComputePipelineState:pipe];
+        [enc setBuffer:xb offset:0 atIndex:0];
+        [enc setBuffer:gb offset:0 atIndex:1];
+        [enc setBuffer:ob offset:0 atIndex:2];
+        [enc setBytes:shape length:sizeof(shape) atIndex:3];
+        NSUInteger count = (NSUInteger)n * points;
+        [enc dispatchThreads:MTLSizeMake(count, 1, 1)
+            threadsPerThreadgroup:MTLSizeMake(MIN(count, MIN(256u, pipe.maxTotalThreadsPerThreadgroup)), 1, 1)];
+        [enc endEncoding];
+        [cmd commit];
+        [cmd waitUntilCompleted];
+        if (cmd.status != MTLCommandBufferStatusCompleted) return -4;
+        memcpy(O, ob.contents, os * sizeof(float));
+        return 0;
+    }
+}

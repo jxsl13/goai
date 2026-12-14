@@ -83,6 +83,7 @@ vulkan-spv:
 	glslc backend/vulkan/shaders/softmax_causal.comp -o backend/vulkan/shaders/softmax_causal.spv
 	glslc backend/vulkan/shaders/crossentropy.comp -o backend/vulkan/shaders/crossentropy.spv
 	glslc backend/vulkan/shaders/embed.comp -o backend/vulkan/shaders/embed.spv
+	glslc backend/vulkan/shaders/grid_sample.comp -o backend/vulkan/shaders/grid_sample.spv
 	glslc --target-env=vulkan1.1 backend/vulkan/shaders/mha_decode.comp -o backend/vulkan/shaders/mha_decode.spv
 	glslc backend/vulkan/shaders/qmatmul_q8.comp -o backend/vulkan/shaders/qmatmul_q8.spv
 	glslc backend/vulkan/shaders/qmatmul_q4_0.comp -o backend/vulkan/shaders/qmatmul_q4_0.spv

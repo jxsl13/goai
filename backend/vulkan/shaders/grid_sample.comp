@@ -1,0 +1,43 @@
+#version 450
+
+// grid_sample: bilinear, zero padding, PyTorch semantics (mirrors metal
+// kernels/grid_sample.metal). One invocation per grid point; it reads the four
+// corners once and loops over the channels.
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+layout(std430, binding = 0) readonly buffer BufX { float x[]; };
+layout(std430, binding = 1) readonly buffer BufG { float grid[]; };
+layout(std430, binding = 2) writeonly buffer BufO { float o[]; };
+layout(push_constant) uniform P { int n; int c; int h; int w; int points; int alignCorners; } p;
+void main() {
+    uint item = gl_GlobalInvocationID.x;
+    if (item >= uint(p.n * p.points)) return;
+    uint b = item / uint(p.points), pt = item % uint(p.points);
+    float gx = grid[2u * item], gy = grid[2u * item + 1u];
+    float ix, iy;
+    if (p.alignCorners != 0) {
+        ix = (gx + 1.0) * 0.5 * float(p.w - 1);
+        iy = (gy + 1.0) * 0.5 * float(p.h - 1);
+    } else {
+        ix = ((gx + 1.0) * float(p.w) - 1.0) * 0.5;
+        iy = ((gy + 1.0) * float(p.h) - 1.0) * 0.5;
+    }
+    float x0 = floor(ix), y0 = floor(iy);
+    float fx = ix - x0, fy = iy - y0;
+    float weight[4] = float[4]((1.0 - fx) * (1.0 - fy), fx * (1.0 - fy), (1.0 - fx) * fy, fx * fy);
+    int index[4];
+    for (int k = 0; k < 4; k++) {
+        float xx = x0 + float(k & 1), yy = y0 + float(k >> 1);
+        bool inside = xx >= 0.0 && xx < float(p.w) && yy >= 0.0 && yy < float(p.h); // false for NaN
+        index[k] = inside ? int(yy) * p.w + int(xx) : 0;
+        weight[k] = inside ? weight[k] : 0.0;
+    }
+    uint plane = uint(p.h * p.w);
+    for (uint ch = 0u; ch < uint(p.c); ch++) {
+        uint base = (b * uint(p.c) + ch) * plane;
+        float sum = 0.0;
+        for (int k = 0; k < 4; k++) {
+            sum += weight[k] * x[base + uint(index[k])];
+        }
+        o[(b * uint(p.c) + ch) * uint(p.points) + pt] = sum;
+    }
+}
