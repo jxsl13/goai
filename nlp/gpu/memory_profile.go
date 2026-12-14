@@ -3,6 +3,7 @@ package gpu
 import (
 	"fmt"
 	"math"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/jxsl13/goai/internal/gemmatext"
 	"github.com/jxsl13/goai/internal/gptoss"
 	"github.com/jxsl13/goai/internal/nemotronh"
+	"github.com/jxsl13/goai/internal/spark"
 	"github.com/jxsl13/goai/nlp"
 )
 
@@ -27,6 +29,12 @@ type ModelMemory struct {
 	Draft                       *DraftMemory
 	architecture                string
 	singleHistory               int64
+	windowKV                    []windowKVMemory
+}
+
+type windowKVMemory struct {
+	window        int
+	bytesPerToken int64
 }
 
 // DraftMemory describes the extra decoder activated by an embedded MTP head.
@@ -37,7 +45,7 @@ type DraftMemory struct {
 }
 
 // ProfileGGUF estimates memory for mapped dense, Gemma 3, GPT-OSS,
-// Nemotron-H, and Qwen3.5 decoders before allocating Metal buffers.
+// Nemotron-H, Qwen3.5, and Spark decoders before allocating Metal buffers.
 func ProfileGGUF(raw *gguf.RawFileHandle) (ModelMemory, error) {
 	if raw == nil || raw.RawFile == nil {
 		return ModelMemory{}, fmt.Errorf("nlp/gpu: missing GGUF for memory profile")
@@ -64,6 +72,13 @@ func ProfileGGUF(raw *gguf.RawFileHandle) (ModelMemory, error) {
 		}
 		defer model.Close()
 		return nemotronHMemoryProfile(raw, w, nemotronHMetalLayoutFor(w))
+	case "spark2_5":
+		model, w, err := loadSparkMetalWeights(raw)
+		if err != nil {
+			return ModelMemory{}, err
+		}
+		defer model.Close()
+		return sparkMemoryProfile(raw, w, sparkMetalLayoutFor(w))
 	case "qwen35", "qwen35moe":
 		model, err := nlp.QuantQwen35FromGGUF(raw.Metadata, raw.Tensors)
 		if err != nil {
@@ -250,6 +265,25 @@ func nemotronHMemoryProfile(raw *gguf.RawFileHandle, w nemotronh.Weights, layout
 	return m, nil
 }
 
+func sparkMemoryProfile(raw *gguf.RawFileHandle, w spark.Weights, layout sparkMetalLayout) (ModelMemory, error) {
+	m := newMemoryProfile(raw, len(w.Layers))
+	m.TrainedContext = w.Context
+	m.windowKV = layout.windowKV
+	attention := 1
+	if layout.fullKVHeads == 0 {
+		attention = 0
+	}
+	var err error
+	m.KVPerToken, err = memoryKVByStorage(max(1, layout.fullKVHeads), w.HeadDim, attention, false)
+	if err != nil || layout.heads < 1 || layout.heads > math.MaxInt32/w.HeadDim {
+		return ModelMemory{}, fmt.Errorf("nlp/gpu: invalid Spark memory geometry")
+	}
+	m.ScratchPerRow = decoderScratchBytes(w.Dim, layout.heads*w.HeadDim, layout.kvHeads*w.HeadDim,
+		layout.hidden, 0, 0, layout.packed, false)
+	m.FixedScratch = m.ScratchPerRow + 4*(int64(w.Embedding.Shape[0])+int64(w.HeadDim))
+	return m, nil
+}
+
 func hybridMemoryProfile(raw *gguf.RawFileHandle, model *nlp.QuantQwen35) (ModelMemory, error) {
 	c := model.Config
 	m := newMemoryProfile(raw, len(c.Recurrent))
@@ -401,6 +435,12 @@ func (m ModelMemory) fitContext(request, defaultLimit, slots int, storage kvStor
 		}
 		if fixed > budget {
 			context = 0
+		} else if len(m.windowKV) != 0 {
+			// A local cache stops growing when its ring reaches capacity.
+			// Search for the first context that crosses the available budget.
+			context = sort.Search(context, func(i int) bool {
+				return !m.contextFits(i+1, slots, kv, budget-fixed)
+			})
 		} else if kv > 0 {
 			context = int(min(int64(context), (budget-fixed)/kv))
 		}
@@ -415,6 +455,21 @@ func (m ModelMemory) fitContext(request, defaultLimit, slots int, storage kvStor
 	return min(defaultLimit, context), nil
 }
 
+func (m ModelMemory) contextFits(context, slots int, linearKV, budget int64) bool {
+	if linearKV > budget/int64(context) {
+		return false
+	}
+	budget -= linearKV * int64(context)
+	for _, window := range m.windowKV {
+		rows := int64(metalWindowCacheTokens(window.window, context))
+		if window.bytesPerToken > budget/int64(slots)/rows {
+			return false
+		}
+		budget -= window.bytesPerToken * rows * int64(slots)
+	}
+	return true
+}
+
 func decoderMemoryBudget(dev any) (int64, bool) {
 	if memory, ok := dev.(backend.MemoryProber); ok {
 		return memory.AvailableMemory()
@@ -425,5 +480,9 @@ func decoderMemoryBudget(dev any) (int64, bool) {
 // ProjectedMetalBytes estimates the initial contiguous Metal allocation. It
 // excludes lazy prefill scratch, graph temporaries, and optional weight caches.
 func (m ModelMemory) ProjectedMetalBytes(context, slots int) int64 {
-	return m.MetalWeights + m.FixedScratch + m.stateBytes(slots) + int64(context)*int64(slots)*m.KVPerToken[kvF16]
+	total := m.MetalWeights + m.FixedScratch + m.stateBytes(slots) + int64(context)*int64(slots)*m.KVPerToken[kvF16]
+	for _, window := range m.windowKV {
+		total += int64(metalWindowCacheTokens(window.window, context)) * int64(slots) * window.bytesPerToken
+	}
+	return total
 }

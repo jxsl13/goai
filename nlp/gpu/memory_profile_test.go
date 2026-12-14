@@ -51,3 +51,30 @@ func TestDenseProfileContextFit(t *testing.T) {
 		t.Fatal("accepted a shared pool exceeding the budget")
 	}
 }
+
+func TestWindowedProfileContextFit(t *testing.T) {
+	m := ModelMemory{
+		architecture: "spark2_5", TrainedContext: 16384, Weights: 1024,
+		KVPerToken: map[kvStorage]int64{kvF16: 128},
+		windowKV: []windowKVMemory{
+			{window: 2048, bytesPerToken: 512},
+			{window: 512, bytesPerToken: 256},
+		},
+	}
+	for _, ctx := range []int{64, 800, 8192} {
+		const streams = 2
+		first := int64(min(ctx, 2047+windowDecoderRows))
+		second := int64(min(ctx, 511+windowDecoderRows))
+		cache := streams * (128*int64(ctx) + 512*first + 256*second)
+		budget := m.Weights + decoderMemoryReserve + cache
+		if got := m.ProjectedMetalBytes(ctx, streams); got != cache {
+			t.Fatalf("context %d: projected %d bytes, want %d", ctx, got, cache)
+		}
+		if got, err := m.fitContext(ctx, m.TrainedContext, streams, kvF16, budget, true, 0); err != nil || got != ctx {
+			t.Fatalf("context %d in exact budget: got %d,%v", ctx, got, err)
+		}
+		if got, err := m.fitContext(0, m.TrainedContext, streams, kvF16, budget-1, true, 0); err != nil || got != ctx-1 {
+			t.Fatalf("context %d with one byte less: got %d,%v", ctx, got, err)
+		}
+	}
+}

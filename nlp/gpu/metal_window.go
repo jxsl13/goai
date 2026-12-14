@@ -193,6 +193,14 @@ func (m *metalWindowDecoder) recordQKV(r recorder, b block, inv buffer, rotaryDi
 		recordBarrier(r))
 }
 
+func metalWindowCacheTokens(window, limit int) int {
+	if limit <= 0 {
+		return 0
+	}
+	past := min(window-1, limit-1)
+	return past + min(windowDecoderRows, limit-past)
+}
+
 func (a *metalWindowAttention) allocateCache(b *block, limit, width int,
 	mk func([]float32) *bufSlot, makeKV func(int) buffer) {
 	stride := a.kvHeads * width
@@ -200,8 +208,7 @@ func (a *metalWindowAttention) allocateCache(b *block, limit, width int,
 		b.kC, b.vC = makeKV(limit*stride), makeKV(limit*stride)
 		return
 	}
-	past := min(a.window-1, limit-1)
-	capacity := (past + min(windowDecoderRows, limit-past)) * stride
+	capacity := metalWindowCacheTokens(a.window, limit) * stride
 	for slot := range a.keys {
 		a.keys[slot] = mk(make([]float32, capacity)).b
 		a.values[slot] = mk(make([]float32, capacity)).b
