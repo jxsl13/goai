@@ -43,6 +43,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	var alias string
 	var speculative string
 	var offload string
+	var reasoning string
 	var ignoreEOS bool
 	var seed int64
 	var maxNew, topK int
@@ -82,6 +83,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	fs.StringVar(&cfg.apiPrefix, "api-prefix", "", "URL prefix for HTTP routes")
 	fs.StringVar(&cfg.apiKey, "api-key", "", "require this bearer token on API routes")
 
+	fs.StringVar(&reasoning, "reasoning", "auto", "default thinking mode: on, off, or auto (use the template default)")
 	fs.IntVar(&maxNew, "n-predict", -1, "default output token budget, -1 to use the remaining context")
 	fs.BoolVar(&ignoreEOS, "ignore-eos", false, "mask end-of-generation tokens by default")
 	fs.Int64Var(&seed, "seed", -1, "default sampling seed, -1 to use a random seed")
@@ -119,6 +121,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		{"n-gpu-layers", "LLAMA_ARG_N_GPU_LAYERS", []string{"ngl", "gpu-layers"}},
 		{"api-prefix", "LLAMA_ARG_API_PREFIX", nil},
 		{"api-key", "LLAMA_API_KEY", nil},
+		{"reasoning", "LLAMA_ARG_REASONING", []string{"rea"}},
 		{"n-predict", "LLAMA_ARG_N_PREDICT", []string{"n", "predict"}},
 		{"seed", "", []string{"s"}},
 		{"temp", "LLAMA_ARG_TEMPERATURE", []string{"temperature"}},
@@ -188,6 +191,13 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	}
 	if seed >= 0 {
 		cfg.generation.Seed = new(uint64(seed))
+	}
+	switch reasoning {
+	case "on", "off":
+		cfg.generation.EnableThinking = new(reasoning == "on")
+	case "auto":
+	default:
+		return cfg, fmt.Errorf("llama.go: --reasoning must be on, off, or auto")
 	}
 	cfg.explicitNormalize = provided["embd-normalize"]
 	cfg.explicitBatch = provided["batch-size"] || provided["b"] || provided["ubatch-size"] || provided["ub"]

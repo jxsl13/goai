@@ -147,3 +147,30 @@ func TestCachePromptAndEOSFlags(t *testing.T) {
 		})
 	}
 }
+
+func TestLlamaServerReasoningFlag(t *testing.T) {
+	env := func(key string) (string, bool) { return "on", key == "LLAMA_ARG_REASONING" }
+	for _, tc := range []struct {
+		name string
+		args []string
+		want *bool
+	}{
+		{"environment", nil, new(true)},
+		{"short flag", []string{"-rea", "off"}, new(false)},
+		{"auto overrides environment", []string{"--reasoning", "auto"}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := parseSettings(append([]string{"-m", "fixture"}, tc.args...), io.Discard, env)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := cfg.generation.EnableThinking
+			if (got == nil) != (tc.want == nil) || got != nil && *got != *tc.want {
+				t.Fatalf("thinking mode %v, want %v", got, tc.want)
+			}
+		})
+	}
+	if _, err := parseSettings([]string{"-m", "fixture", "--reasoning", "maybe"}, io.Discard, noEnvironment); err == nil {
+		t.Fatal("accepted invalid reasoning mode")
+	}
+}

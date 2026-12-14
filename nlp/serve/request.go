@@ -318,8 +318,7 @@ func disableToolChoice(raw json.RawMessage) (bool, error) {
 	}
 }
 
-func requestThinking(req completionRequest, family string) (*bool, error) {
-	var enabled *bool
+func requestThinking(req completionRequest, family string, enabled *bool) (*bool, error) {
 	if req.ReasoningEffort != nil {
 		switch *req.ReasoningEffort {
 		case "none", "minimal":
@@ -333,14 +332,19 @@ func requestThinking(req completionRequest, family string) (*bool, error) {
 	if req.ChatTemplateKwargs != nil && req.ChatTemplateKwargs.EnableThinking != nil {
 		enabled = req.ChatTemplateKwargs.EnableThinking
 	}
-	if enabled != nil && *enabled {
-		switch family {
-		case "qwen3", "qwen35", "qwen38", "gemma4", "granite4", "lfm2moe", "lfm3":
-		default:
-			return nil, fmt.Errorf("thinking is unsupported by the %s template", family)
-		}
+	if enabled != nil && *enabled && !supportsThinking(family) {
+		return nil, fmt.Errorf("thinking is unsupported by the %s template", family)
 	}
 	return enabled, nil
+}
+
+func supportsThinking(family string) bool {
+	switch family {
+	case "qwen3", "qwen35", "qwen38", "gemma4", "granite4", "lfm2moe", "lfm3":
+		return true
+	default:
+		return false
+	}
 }
 
 func (s *server) chatPrompt(req completionRequest) ([]int, []json.RawMessage, error) {
@@ -432,7 +436,7 @@ func (s *server) chatPrompt(req completionRequest) ([]int, []json.RawMessage, er
 		tools = nil
 	}
 	options := []nlp.ChatRenderOption{nlp.WithGenerationPrompt(), nlp.WithChatTools(tools...)}
-	thinking, err := requestThinking(req, family)
+	thinking, err := requestThinking(req, family, s.cfg.Generation.EnableThinking)
 	if err != nil {
 		return nil, nil, err
 	}

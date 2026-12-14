@@ -48,6 +48,8 @@ type Tokenizer interface {
 
 // GenerationDefaults provides values for omitted completion request fields.
 type GenerationDefaults struct {
+	// EnableThinking sets the default for chat. Nil uses the model template default.
+	EnableThinking *bool
 	// IgnoreEOS masks end-of-generation tokens by default.
 	IgnoreEOS bool
 	// MaxTokens is the default output budget. Zero uses 256 and -1 uses the remaining context.
@@ -108,6 +110,12 @@ func New(cfg Config) (http.Handler, error) {
 	}
 	if cfg.Generation.MaxTokens < -1 {
 		return nil, fmt.Errorf("serve: invalid default output token budget %d", cfg.Generation.MaxTokens)
+	}
+	if enabled := cfg.Generation.EnableThinking; enabled != nil {
+		if *enabled && (cfg.Template == nil || !supportsThinking(cfg.Template.Family())) {
+			return nil, fmt.Errorf("serve: the configured chat template does not support thinking")
+		}
+		cfg.Generation.EnableThinking = new(*enabled)
 	}
 	if cfg.Generation.Seed != nil {
 		cfg.Generation.Seed = new(*cfg.Generation.Seed)
