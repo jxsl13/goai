@@ -56,13 +56,13 @@ func TestCalibrationCacheIgnoresCorruptionAndProvisionalResults(t *testing.T) {
 	if cachedStartupCalibration(path, &warnings) != nil || !bytes.Contains(warnings.Bytes(), []byte("ignoring calibration cache")) {
 		t.Fatalf("corrupt cache did not fall back with warning: %q", warnings.String())
 	}
-	if err := writeCalibration(path, &cal); err != nil {
+	if err := writeCalibration(path, calibrationRecord{Calibration: &cal}); err != nil {
 		t.Fatal(err)
 	}
 	for range 3 {
 		start := time.Now()
 		loaded, err := readCalibration(path)
-		if err != nil || !reflect.DeepEqual(loaded, &cal) {
+		if err != nil || (loaded == nil || !reflect.DeepEqual(loaded.Calibration, &cal)) {
 			t.Fatalf("loaded %+v, want %+v (%v)", loaded, cal, err)
 		}
 		t.Logf("cache lookup took %s", time.Since(start))
@@ -70,12 +70,12 @@ func TestCalibrationCacheIgnoresCorruptionAndProvisionalResults(t *testing.T) {
 	provisional := cal
 	provisional.Provisional = true
 	provisional.Duration *= 2
-	if err := writeCalibration(path, &provisional); err != nil {
+	if err := writeCalibration(path, calibrationRecord{Calibration: &provisional}); err != nil {
 		t.Fatal(err)
 	}
 	loaded, err := readCalibration(path)
 	files, filesErr := os.ReadDir(dir)
-	if err != nil || !reflect.DeepEqual(loaded, &cal) || filesErr != nil || len(files) != 1 {
+	if err != nil || (loaded == nil || !reflect.DeepEqual(loaded.Calibration, &cal)) || filesErr != nil || len(files) != 1 {
 		t.Fatalf("expected one intact cache file, got %+v and %v (%v, %v)", loaded, files, err, filesErr)
 	}
 }

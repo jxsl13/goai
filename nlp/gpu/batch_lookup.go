@@ -92,7 +92,7 @@ func (b *batchIteration) lookupStep(dec gpudecode.BatchedLlama, mode Speculative
 
 	guesses := r.lookupDraft(limit, adaptive)
 	if len(guesses) == 0 {
-		next, err := dec.Decode(b.seqs[:1], b.tokens[:1])
+		next, err := b.decodeOrdinary(dec, 1)
 		if err != nil {
 			return err
 		}

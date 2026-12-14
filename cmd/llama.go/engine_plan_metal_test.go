@@ -37,7 +37,7 @@ func TestPlannedMetalEngineUsesDefaultPoolAndOptInQ8(t *testing.T) {
 		if (plan.PoolBytes > 0) == q8 {
 			t.Fatalf("unexpected pool for Q8=%t: %+v", q8, plan)
 		}
-		engine, err := openPlannedEngine(raw, user, plan)
+		engine, err := openPlannedEngine(raw, user, startupPlan{Plan: plan, Host: planningHost(32)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -45,7 +45,7 @@ func TestPlannedMetalEngineUsesDefaultPoolAndOptInQ8(t *testing.T) {
 		stream, err := engine.Submit(ctx, gpu.BatchRequest{Prompt: []int{1, 3, 5}, MaxNew: 2})
 		if err != nil {
 			cancel()
-			engine.close()
+			engine.close(false)
 			t.Fatal(err)
 		}
 		var generated int
@@ -53,7 +53,7 @@ func TestPlannedMetalEngineUsesDefaultPoolAndOptInQ8(t *testing.T) {
 			if _, err := stream.Next(ctx); err != nil {
 				if err != io.EOF {
 					cancel()
-					engine.close()
+					engine.close(false)
 					t.Fatal(err)
 				}
 				break
@@ -61,7 +61,7 @@ func TestPlannedMetalEngineUsesDefaultPoolAndOptInQ8(t *testing.T) {
 			generated++
 		}
 		cancel()
-		engine.close()
+		engine.close(false)
 		if engine.context != 32 || generated != 2 {
 			t.Fatalf("planned engine chose context %d and %d tokens", engine.context, generated)
 		}

@@ -1,0 +1,220 @@
+package main
+
+import (
+	"cmp"
+	"context"
+	"maps"
+	"math"
+	"math/bits"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/jxsl13/goai/internal/hwprobe"
+	"github.com/jxsl13/goai/nlp/gpu"
+)
+
+const (
+	matureDecodeSamples       = 32
+	maxPersistedDecodeBuckets = 256
+	hostSampleInterval        = 2 * time.Second
+)
+
+type decodeBucket struct {
+	streams int
+	context int
+}
+
+func decodeBucketAt(streams, liveKV int) decodeBucket {
+	// Keep adjacent decode widths distinct so a fast narrower batch cannot
+	// make the next admission look cheaper. Bucket total KV geometrically.
+	return decodeBucket{streams: streams, context: bits.Len(uint(liveKV / 512))}
+}
+
+type decodeObservation struct {
+	Streams  int
+	KVTokens int
+	Step     time.Duration
+	Samples  int
+}
+
+type decodeObservations map[decodeBucket]decodeObservation
+
+func collectDecodeObservations(samples []decodeObservation) decodeObservations {
+	out := make(decodeObservations, len(samples))
+	for _, sample := range samples {
+		out[decodeBucketAt(sample.Streams, sample.KVTokens)] = sample
+	}
+	return out
+}
+
+func (o decodeObservations) observe(timing gpu.DecodeTiming) {
+	bucket := decodeBucketAt(timing.Streams, timing.KVTokens)
+	point := o[bucket]
+	if point.Samples == 0 {
+		point.Streams, point.KVTokens, point.Step = timing.Streams, timing.KVTokens, timing.Step
+	} else {
+		// Track the typical context of the observed steps for the slope correction.
+		point.KVTokens += (timing.KVTokens - point.KVTokens) / 8
+		point.Step += (timing.Step - point.Step) / 8
+	}
+	point.Samples = min(matureDecodeSamples, point.Samples+1)
+	o[bucket] = point
+}
+
+func (o decodeObservations) stepTime(cost gpu.DecodeCost, streams, liveKV int) time.Duration {
+	base := cost.StepTime(streams, liveKV)
+	sample := o[decodeBucketAt(streams, liveKV)]
+	if sample.Samples < matureDecodeSamples {
+		return base
+	}
+	// The measurement supplies the level. Retain the calibrated KV slope
+	// inside this bucket so a longer candidate prompt still has a cost.
+	reference := cost.StepTime(streams, sample.KVTokens)
+	if base < reference {
+		return max(1, sample.Step-(reference-base))
+	}
+	return sample.Step + min(time.Duration(math.MaxInt64)-sample.Step, base-reference)
+}
+
+type onlineAdmission struct {
+	mu            sync.Mutex
+	policy        AdmissionPolicy
+	observed      decodeObservations
+	host          hwprobe.Host
+	capacity, cap int
+	canPersist    bool
+	changed       bool
+	idleSince     time.Time
+}
+
+func newOnlineAdmission(p AdmissionPolicy, capacity int, host hwprobe.Host) *onlineAdmission {
+	o := &onlineAdmission{policy: p, observed: maps.Clone(p.observed), host: host, capacity: capacity}
+	if o.observed == nil {
+		o.observed = make(decodeObservations)
+	}
+	o.canPersist = host.GPUUtilization >= 0 && host.GPUUtilization <= 10
+	o.sampleHost(host, false, time.Now())
+	return o
+}
+
+func (o *onlineAdmission) admit(state gpu.AdmissionState) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if state.Running >= o.cap {
+		return false
+	}
+	return o.policy.permitsWith(state.Running, state.KVTokens, state.CandidatePrompt, func(width, kv int) time.Duration {
+		return o.observed.stepTime(o.policy.cost, width, kv)
+	})
+}
+
+func (o *onlineAdmission) observe(timing gpu.DecodeTiming) {
+	if timing.Step <= 0 {
+		return
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.observed.observe(timing)
+	o.changed = o.changed || o.observed[decodeBucketAt(timing.Streams, timing.KVTokens)].Samples >= matureDecodeSamples
+}
+
+func (o *onlineAdmission) sampleHost(sample hwprobe.Host, idle bool, now time.Time) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.cap = o.capacity
+	switch {
+	case sample.Thermal >= hwprobe.ThermalCritical:
+		o.cap = 1
+	case sample.Thermal >= hwprobe.ThermalSerious:
+		o.cap = max(1, o.capacity/2)
+	}
+	if !idle {
+		o.idleSince = time.Time{}
+	} else if o.idleSince.IsZero() {
+		o.idleSince = now
+	}
+	// Utilization during active serving includes our own command buffers.
+	// Judge background load only after a full idle sampling interval.
+	idleBusy := idle && now.Sub(o.idleSince) >= hostSampleInterval && sample.GPUUtilization > 10
+	if idleBusy || sample.Thermal >= hwprobe.ThermalSerious || sample.GPUUtilization < 0 ||
+		sample.OnBattery != o.host.OnBattery || sample.LowPower != o.host.LowPower ||
+		sample.GPUName != o.host.GPUName || sample.GPUCores != o.host.GPUCores || sample.OSVersion != o.host.OSVersion {
+		o.canPersist = false
+	}
+}
+
+func (o *onlineAdmission) monitor(ctx context.Context, scheduler *gpu.BatchScheduler) {
+	ticker := time.NewTicker(hostSampleInterval)
+	defer ticker.Stop()
+	previous := scheduler.Metrics()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-ticker.C:
+			before := scheduler.Metrics()
+			host, err := hwprobe.Probe()
+			if err != nil {
+				o.preventSave()
+				continue
+			}
+			after := scheduler.Metrics()
+			idle := batchWasIdle(previous, before) && batchWasIdle(before, after)
+			o.sampleHost(host, idle, now)
+			previous = after
+		}
+	}
+}
+
+func batchWasIdle(before, after gpu.BatchMetrics) bool {
+	return before.Running == 0 && after.Running == 0 && before.Generated == after.Generated &&
+		before.PrefillTokens == after.PrefillTokens
+}
+func (o *onlineAdmission) preventSave() {
+	o.mu.Lock()
+	o.canPersist = false
+	o.mu.Unlock()
+}
+
+func (o *onlineAdmission) persistentSamples() []decodeObservation {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if !o.canPersist || !o.changed {
+		return nil
+	}
+	return o.observed.matureSamples()
+}
+
+func (o decodeObservations) matureSamples() []decodeObservation {
+	observed := make([]decodeObservation, 0, len(o))
+	for _, point := range o {
+		if point.Samples >= matureDecodeSamples {
+			observed = append(observed, point)
+		}
+	}
+	slices.SortFunc(observed, func(a, b decodeObservation) int {
+		if order := cmp.Compare(a.Streams, b.Streams); order != 0 {
+			return order
+		}
+		return cmp.Compare(a.KVTokens, b.KVTokens)
+	})
+	return observed[:min(len(observed), maxPersistedDecodeBuckets)]
+}
+
+type admissionStatus struct {
+	Cap           int `json:"effective_admission_cap"`
+	MatureBuckets int `json:"mature_decode_buckets"`
+}
+
+func (o *onlineAdmission) status() admissionStatus {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	state := admissionStatus{Cap: o.cap}
+	for _, point := range o.observed {
+		if point.Samples >= matureDecodeSamples {
+			state.MatureBuckets++
+		}
+	}
+	return state
+}

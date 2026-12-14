@@ -114,7 +114,8 @@ func run(ctx context.Context, cfg settings) error {
 		encoder.SetIndent("", "  ")
 		return encoder.Encode(props)
 	}
-	defer release()
+	clean := false
+	defer func() { release(clean) }()
 	model.DisableMetrics = !cfg.metrics
 	handler, err := serve.New(model)
 	if err != nil {
@@ -146,6 +147,7 @@ func run(ctx context.Context, cfg settings) error {
 	select {
 	case err := <-done:
 		if errors.Is(err, http.ErrServerClosed) {
+			clean = true
 			return nil
 		}
 		return err
@@ -156,16 +158,19 @@ func run(ctx context.Context, cfg settings) error {
 			_ = srv.Close()
 			return err
 		}
+		clean = true
 		return nil
 	}
 }
 
-func loadServeModel(ctx context.Context, raw *gguf.RawFileHandle, modelPath string, cfg settings) (model serve.Config, release func(), props serverProperties, err error) {
+func loadServeModel(ctx context.Context, raw *gguf.RawFileHandle, modelPath string, cfg settings) (model serve.Config, release func(bool), props serverProperties, err error) {
 	if err := cfg.validateOffload(raw.Metadata); err != nil {
 		return model, nil, props, err
 	}
 	if cfg.embedding {
-		model, release, err = openEmbeddingModel(raw, cfg)
+		var closeEmbedding func()
+		model, closeEmbedding, err = openEmbeddingModel(raw, cfg)
+		release = func(bool) { closeEmbedding() }
 		props.TotalSlots = 1
 	} else {
 		var n int
@@ -183,7 +188,8 @@ func loadServeModel(ctx context.Context, raw *gguf.RawFileHandle, modelPath stri
 			if openErr != nil {
 				return model, nil, props, openErr
 			}
-			model.Context, model.Engine, release = contextLimit, engine, engine.close
+			model.Context, model.Engine = contextLimit, engine
+			release = func(bool) { engine.close() }
 			props.TotalSlots = cap(engine.slots)
 		} else {
 			plan, planErr := makeStartupPlan(ctx, raw, modelPath, cfg, model.Tokenizer, os.Stderr)
@@ -194,13 +200,16 @@ func loadServeModel(ctx context.Context, raw *gguf.RawFileHandle, modelPath stri
 			if cfg.planning.calibrate == calibrationOnly {
 				return model, nil, props, nil
 			}
-			engine, openErr := openPlannedEngine(raw, cfg, plan.Plan)
+			engine, openErr := openPlannedEngine(raw, cfg, plan)
 			if openErr != nil {
 				return model, nil, props, openErr
 			}
 			plan.print(os.Stderr, filepath.Base(modelPath))
 			model.Context, model.Engine, model.Metrics = engine.context, engine, engine.scheduler.Metrics
 			release = engine.close
+			if engine.admission != nil {
+				props.admission = engine.admission.status
+			}
 		}
 	}
 	if err != nil {

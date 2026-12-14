@@ -37,6 +37,7 @@ type plannerSettings struct {
 	fitMarginMiB     int64
 	fitContext       int
 	provisionalSlots int
+	observed         []decodeObservation
 }
 
 // Plan contains the Metal allocation, admission policy, and execution sizes.
@@ -150,7 +151,10 @@ func MakePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, us
 	plan.WeightCacheBytes = chooseWeightCache(model, cal, request, capacity)
 
 	source := "bandwidth fallback"
-	if plan.Admission.cost.Measured() {
+	switch {
+	case len(plan.Admission.observed) > 0:
+		source = "observed serving decode steps"
+	case plan.Admission.cost.Measured():
 		source = "measured decode steps"
 	}
 	plan.Reasons = append(plan.Reasons, fmt.Sprintf("%d slots with %d context tokens per request using %s",
@@ -174,12 +178,13 @@ func makeAdmission(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibratio
 	weightBytes := max(model.Weights, model.MetalWeights)
 	cost := gpu.FitDecodeCost(measured, float64(weightBytes)/throughput*float64(time.Second),
 		float64(model.KVBytes(user.planning.q8KV))/throughput*float64(time.Second))
+	observed := collectDecodeObservations(user.planning.observed)
 	floor := 10.0
 	switch user.planning.profile {
 	case "", "balanced":
 	case "latency":
 		context := min(admissionProbeContext, model.TrainedContext)
-		floor = 0.8 * float64(time.Second) / float64(cost.StepTime(1, context))
+		floor = 0.8 * float64(time.Second) / float64(observed.stepTime(cost, 1, context))
 	case "throughput":
 		floor = 5.3
 	default:
@@ -194,7 +199,7 @@ func makeAdmission(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibratio
 	stall := min(float64(math.MaxInt64-1024), 2*float64(time.Second)/floor)
 	return AdmissionPolicy{
 		Adaptive: user.parallel < 1 && model.Batchable, MinStreamTPS: floor,
-		MinThroughputGain: 0.01, StallBudget: time.Duration(max(1, stall)), cost: cost,
+		MinThroughputGain: 0.01, StallBudget: time.Duration(max(1, stall)), cost: cost, observed: observed,
 	}, nil
 }
 
