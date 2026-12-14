@@ -3,12 +3,14 @@ package vision_test
 import (
 	"math"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jxsl13/goai/backend"
 	_ "github.com/jxsl13/goai/backend/cpu"
 	"github.com/jxsl13/goai/format/npz"
+	"github.com/jxsl13/goai/format/safetensors"
 	"github.com/jxsl13/goai/tensor"
 	"github.com/jxsl13/goai/vision"
 )
@@ -105,4 +107,26 @@ func maxRelDiff(t *testing.T, got, want *tensor.Tensor) float64 {
 		diff = math.Max(diff, math.Abs(g[i]-w[i]))
 	}
 	return diff / scale
+}
+
+func TestUNetRejectsMalformedConvolution(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		shape tensor.Shape
+	}{
+		{"segmentation_head.0.weight", tensor.Shape{2, 8}},
+		{"segmentation_head.0.bias", tensor.Shape{1, 2}},
+		{"encoder.conv1.weight", tensor.Shape{0, 3, 7, 7}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			weights, _, err := safetensors.LoadFile("testdata/unet_tiny.safetensors")
+			if err != nil {
+				t.Fatal(err)
+			}
+			weights[tc.name] = tensor.New(tensor.F64, tc.shape)
+			if _, err := vision.LoadUNet(weights); err == nil || !strings.Contains(err.Error(), tc.name) {
+				t.Fatalf("LoadUNet malformed %s returned %v", tc.name, err)
+			}
+		})
+	}
 }

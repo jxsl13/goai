@@ -125,9 +125,15 @@ func LoadUNet(tensors map[string]*tensor.Tensor, opts ...UNetOption) (*UNet, err
 			l.convBN(p+"conv2.0", p+"conv2.1", 1, 1, true),
 		})
 	}
-	u.head = unetConv{w: l.cast(l.get("segmentation_head.0.weight")), b: l.cast(l.get("segmentation_head.0.bias")), stride: 1}
-	if u.head.w != nil {
-		u.head.pad = u.head.w.Shape()[2] / 2
+	headWeight := l.convWeight("segmentation_head.0.weight")
+	headBias := l.get("segmentation_head.0.bias")
+	if l.err == nil {
+		shape := headWeight.Shape()
+		if headBias.Ndim() != 1 || headBias.Shape()[0] != shape[0] {
+			l.err = fmt.Errorf("segmentation_head.0.bias must have shape [%d], got %v", shape[0], headBias.Shape())
+		} else {
+			u.head = unetConv{w: l.cast(headWeight), b: l.cast(headBias), stride: 1, pad: shape[2] / 2}
+		}
 	}
 	if l.err != nil {
 		return nil, fmt.Errorf("vision: LoadUNet: %w", l.err)
@@ -285,9 +291,17 @@ func (l *unetLoader) example() string {
 	return strings.Join(names[:min(3, len(names))], ", ")
 }
 
+func (l *unetLoader) convWeight(name string) *tensor.Tensor {
+	w := l.get(name)
+	if l.err == nil && (w.Ndim() != 4 || w.Numel() == 0) {
+		l.err = fmt.Errorf("%s must be a nonempty [F,C,KH,KW] tensor, got %v", name, w.Shape())
+	}
+	return w
+}
+
 // convBN folds BatchNorm bn into the bias-free convolution conv.
 func (l *unetLoader) convBN(conv, bn string, stride, pad int, relu bool) unetConv {
-	w := l.get(conv + ".weight")
+	w := l.convWeight(conv + ".weight")
 	gamma, beta := l.get(bn+".weight"), l.get(bn+".bias")
 	mean, variance := l.get(bn+".running_mean"), l.get(bn+".running_var")
 	if l.err != nil {
