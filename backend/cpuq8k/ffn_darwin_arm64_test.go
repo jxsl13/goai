@@ -8,6 +8,7 @@ import (
 	"os"
 	"runtime"
 	"slices"
+	"strconv"
 	"testing"
 
 	"github.com/jxsl13/goai/backend"
@@ -100,6 +101,15 @@ func TestResidentSwiGLUIntoMatchesSeparateProjections(t *testing.T) {
 }
 
 func TestSwiGLUStrictBatchMatchesSeparateProjections(t *testing.T) {
+	for _, workers := range []int{6, 8} {
+		t.Run(strconv.Itoa(workers)+" workers", func(t *testing.T) {
+			testSwiGLUStrictBatchMatchesSeparateProjections(t, workers)
+		})
+	}
+}
+
+func testSwiGLUStrictBatchMatchesSeparateProjections(t *testing.T, workers int) {
+	t.Helper()
 	b, ok := backend.Get(backend.CPUQ8K)
 	if !ok {
 		t.Skip("requires native CPUQ8K")
@@ -111,7 +121,7 @@ func TestSwiGLUStrictBatchMatchesSeparateProjections(t *testing.T) {
 	if !ok {
 		t.Skip("requires the native batched FFN")
 	}
-	old := runtime.GOMAXPROCS(8)
+	old := runtime.GOMAXPROCS(workers)
 	defer runtime.GOMAXPROCS(old)
 	const cols, hidden, out = strictSwiGLUCols, strictSwiGLUHidden, strictSwiGLUOutput
 	handles := strictSwiGLUWeights(t, b.(backend.ResidentQuantMatMuler))
