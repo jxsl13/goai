@@ -65,12 +65,12 @@ struct IQBand {
 inline IQBand read_band(device const uchar *w, uint band) {
     IQBand b = {};
     if (format == 29) {
-        uint scale0 = read_u16(w + 48), scale1 = read_u16(w + 50);
-        uint scale2 = read_u16(w + 52), scale3 = read_u16(w + 54);
         // IQ1_M stores the half-precision scale across four high nibbles.
-        b.d = float(as_type<half>(ushort((scale0 >> 12) | ((scale1 >> 12) << 4) |
-                                       ((scale2 >> 12) << 8) | (scale3 & 0xf000))));
-        b.scale = read_u16(w + 48 + 2 * (band / 2)) >> (6 * (band % 2));
+        uint2 scales = *(device const uint2 *)(w + 48);
+        uint halfBits = ((scales.x >> 12) & 0x000f) | ((scales.x >> 24) & 0x00f0) |
+                        ((scales.y >> 4) & 0x0f00) | ((scales.y >> 16) & 0xf000);
+        b.d = float(as_type<half>(ushort(halfBits)));
+        b.scale = scales[band / 4] >> (16 * ((band / 2) % 2) + 6 * (band % 2));
         b.high = read_u16(w + 32 + 2 * band);
         return b;
     }
