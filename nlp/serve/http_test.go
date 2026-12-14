@@ -78,7 +78,10 @@ func ExampleNew() {
 	var engine Engine = testEngine(func(context.Context, gpu.BatchRequest) (Stream, error) {
 		return &testStream{ids: codec.Encode("Hello")}, nil
 	})
-	handler, err := New(Config{Model: "local", Context: 1024, Vocabulary: 256, Tokenizer: codec, Engine: engine})
+	handler, err := New(Config{
+		Model: "local", Context: 1024, Vocabulary: 256, Tokenizer: codec, Engine: engine,
+		Generation: GenerationDefaults{MaxTokens: 32, Seed: new(uint64(9))},
+	})
 	if err != nil {
 		panic(err)
 	}
