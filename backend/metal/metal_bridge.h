@@ -882,3 +882,7 @@ void mtl_set_grid_sample_source(const char *source, size_t length);
 // mtl_grid_sample_f32 samples X[n,c,h,w] at G[n,points,2] into O[n,c,points]:
 // bilinear, zero padding, PyTorch grid_sample semantics.
 int mtl_grid_sample_f32(const float *X, const float *G, float *O, int n, int c, int h, int w, int points, int alignCorners);
+
+void mtl_set_reflect_pad_source(const char *source, size_t length);
+int mtl_reflect_pad2d_f32(const float *X, float *O, int planes, int h, int w,
+                         int oh, int ow, int top, int left);

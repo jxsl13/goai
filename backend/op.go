@@ -177,6 +177,7 @@ const (
 	OpPatchEmbedSequenceBackward          // fused boundary backward: (...,dO)→(dPatches,dClass,dPos,dW,dB)
 	OpUpsample2D                          // resize x[N,C,H,W] to [N,C,OutH,OutW], nearest or bilinear (UpsampleAttrs)
 	OpGridSample                          // sample x[N,C,H,W] at grid[N,Ho,Wo,2] → [N,C,Ho,Wo], bilinear, zero padding (GridSampleAttrs)
+	OpReflectPad2D                        // reflect NCHW spatial edges (ReflectPad2DAttrs)
 
 	numOps
 )
@@ -293,6 +294,7 @@ var opName = [...]string{
 	OpPatchEmbedSequenceBackward:          "patch_embed_sequence_backward",
 	OpUpsample2D:                          "upsample2d",
 	OpGridSample:                          "grid_sample",
+	OpReflectPad2D:                        "reflect_pad2d",
 }
 
 // String implements fmt.Stringer.

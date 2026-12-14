@@ -171,6 +171,21 @@ type GridSampleAttrs struct {
 
 func (GridSampleAttrs) opAttrs() {}
 
+// ReflectPad2DAttrs gives the non-negative padding on each NCHW spatial edge.
+// Each pad must be smaller than the corresponding input dimension.
+type ReflectPad2DAttrs struct {
+	// Left is the number of columns to mirror before the image.
+	Left int
+	// Right is the number of columns to mirror after the image.
+	Right int
+	// Top is the number of rows to mirror above the image.
+	Top int
+	// Bottom is the number of rows to mirror below the image.
+	Bottom int
+}
+
+func (ReflectPad2DAttrs) opAttrs() {}
+
 // ReduceAttrs parameterises the axis-reductions (OpSum, OpMean, OpMax, OpMin).
 // Its zero value (Axes nil, KeepDims false) already means "reduce over every axis
 // to a scalar", so no defaulting is needed.
@@ -896,6 +911,7 @@ var opAttrsSpec = [numOps]attrsSpec{
 	OpPatchEmbedSequenceBackward:          attrsOf(PatchEmbedSequenceAttrs{}),
 	OpUpsample2D:                          attrsOf(UpsampleAttrs{}),
 	OpGridSample:                          attrsOf(GridSampleAttrs{}),
+	OpReflectPad2D:                        attrsOf(ReflectPad2DAttrs{}),
 	OpRMSNorm:                             attrsOf(NormAttrs{}),
 	OpRMSNormBackward:                     attrsOf(NormAttrs{}),
 	OpRoPE:                                attrsOf(RoPEAttrs{}),
