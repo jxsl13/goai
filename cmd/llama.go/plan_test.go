@@ -1,0 +1,234 @@
+package main
+
+import (
+	"fmt"
+	"io"
+	"maps"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jxsl13/goai/format/gguf"
+	"github.com/jxsl13/goai/internal/hwprobe"
+	"github.com/jxsl13/goai/internal/testutil"
+	"github.com/jxsl13/goai/nlp/gpu"
+)
+
+func plannerFixture(t *testing.T) gpu.ModelMemory {
+	t.Helper()
+	raw, err := gguf.OpenRawModel(testutil.WriteQwen35GGUF(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	model, err := gpu.ProfileGGUF(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return model
+}
+
+func TestMakePlanModelAndHostMatrix(t *testing.T) {
+	fixture := plannerFixture(t)
+	for _, ram := range []int64{8, 16, 24, 32, 64, 128, 192} {
+		host := planningHost(ram)
+		for _, model := range []struct {
+			name                     string
+			weightsGiB               float64
+			kvKiB, stateMiB, context int
+		}{
+			{"Qwen3.5-9B", 5.29, 32, 48, 262144},
+			{"Qwen3.8-27B", 18.07, 64, 144, 262144},
+			{"Qwen3.6-35B", 20.61, 20, 60, 262144},
+			{"Phi-4-mini", 2.32, 128, 0, 131072},
+			{"Qwen2.5-Coder-7B", 4.36, 56, 0, 32768},
+			{"Qwen3-4B", 2.33, 144, 0, 262144},
+			{"Qwen3-8B", 4.68, 144, 0, 40960},
+			{"Granite-4.2-3B", 2.16, 80, 0, 131072},
+		} {
+			m := fixture
+			m.Weights = int64(model.weightsGiB * float64(gib))
+			m.MetalWeights = m.Weights
+			m.FixedScratch = 128 << 20
+			m.ScratchPerRow = 64 << 10
+			m.StatePerStream = int64(model.stateMiB) << 20
+			m.TrainedContext = model.context
+			m.KVPerToken = maps.Clone(fixture.KVPerToken)
+			for storage, bytes := range m.KVPerToken {
+				m.KVPerToken[storage] = bytes * (int64(model.kvKiB) << 10) / fixture.KVBytes(false)
+			}
+			for _, profile := range []string{"balanced", "latency", "throughput"} {
+				t.Run(fmt.Sprintf("%dGiB/%s/%s", ram, model.name, profile), func(t *testing.T) {
+					cfg := settings{parallel: -1, batchSize: 512, planning: plannerSettings{profile: profile}}
+					budget := host.MetalBudget - max(gib, host.PhysicalRAM/10)
+					p, err := MakePlan(host, m, nil, cfg)
+					minimum := max(m.Weights, m.MetalWeights) + m.FixedScratch + m.StatePerStream + m.KVBytes(false)*4096
+					if err != nil {
+						if minimum < budget || !strings.Contains(err.Error(), "more GiB") {
+							t.Fatalf("unexpected fit error: %v", err)
+						}
+						return
+					}
+					if p.Capacity < 1 || p.MaxContext < 4096 || p.MaxContext > m.TrainedContext ||
+						int64(p.MaxContext)*m.KVBytes(false) > p.PoolBytes {
+						t.Fatalf("invalid topology: %+v", p)
+					}
+					activeBytes := m.Weights + m.FixedScratch + m.StatePerStream*int64(p.Capacity) +
+						int64(p.PrefillChunk-1)*m.ScratchPerRow + p.PoolBytes + p.WeightCacheBytes
+					if activeBytes > budget {
+						t.Fatalf("plan uses %d bytes in a %d-byte budget", activeBytes, budget)
+					}
+					request := gpu.MetalMemoryRequest{Budget: budget, Slots: p.Capacity, Context: p.MaxContext,
+						Paged: true, PoolBytes: p.PoolBytes, ScratchRows: p.PrefillChunk, WeightCacheBytes: p.WeightCacheBytes}
+					if _, err := m.PlanMetalMemory(request); err != nil {
+						t.Fatalf("decoder memory check disagrees: %v", err)
+					}
+					if profile == "balanced" && p.Admission.MinStreamTPS != 10 ||
+						profile == "throughput" && p.Admission.MinStreamTPS != 5.3 ||
+						profile == "latency" && p.Admission.MinStreamTPS <= 0 {
+						t.Fatalf("wrong floor for %s: %g", profile, p.Admission.MinStreamTPS)
+					}
+				})
+			}
+		}
+	}
+}
+
+func planningHost(ram int64) hwprobe.Host {
+	return hwprobe.Host{GPUName: "Apple M2 Pro", GPUCores: 19, PhysicalRAM: ram * gib,
+		MetalBudget: (ram * gib) * 3 / 4, HostAvailable: (ram * gib) * 7 / 8}
+}
+
+func TestMakePlanPreservesExplicitOptions(t *testing.T) {
+	m := plannerFixture(t)
+	m.TrainedContext = 40960
+	cfg, err := parseSettings([]string{"-m", "fixture", "-np", "4", "-c", "16384", "-ub", "256",
+		"--kv-unified", "--kv-unified-per-slot", "4096", "--speculative", "off"}, io.Discard, noEnvironment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := MakePlan(planningHost(32), m, nil, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Capacity != 4 || p.Admission.Adaptive || p.MaxContext != 4096 || p.PoolTokens != 16384 ||
+		p.PrefillChunk != 256 || p.TokenBudget != 256 || p.Speculation != gpu.SpeculativeOff {
+		t.Fatalf("explicit options changed: %+v", p)
+	}
+	for _, flag := range []string{"parallel", "ctx-size", "ubatch-size", "kv-unified", "kv-unified-per-slot", "speculative"} {
+		if !p.UserSet[flag] || !slices.Contains(p.Reasons, "set by --"+flag) {
+			t.Errorf("missing reason for --%s: %v", flag, p.Reasons)
+		}
+	}
+	cfg.userSet["kv-unified"] = true
+	cfg.unifiedKV = false
+	p, err = MakePlan(planningHost(32), m, nil, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.PoolTokens != 0 || p.PoolBytes != 0 || p.MaxContext != 4096 {
+		t.Fatalf("explicit contiguous cache ignored: %+v", p)
+	}
+}
+
+func TestMakePlanChoosesMeasuredLimits(t *testing.T) {
+	m := plannerFixture(t)
+	m.TrainedContext = 32768
+	cfg := settings{parallel: -1, batchSize: 512}
+	cal := &Calibration{
+		Decode: []DecodeTiming{{1, 512, 32 * time.Millisecond}, {2, 1024, 52 * time.Millisecond}, {4, 2048, 54 * time.Millisecond}, {8, 4096, 90 * time.Millisecond}},
+		Prompt: []PromptTiming{
+			{Rows: 256, Prefill: time.Second},
+			{Rows: 512, Prefill: 1500 * time.Millisecond},
+			{Rows: 1024, Prefill: 4 * time.Second},
+			{Rows: 64, Active: 2, Mixed: 190 * time.Millisecond},
+			{Rows: 128, Active: 2, Mixed: 260 * time.Millisecond},
+		},
+		WeightCache:     &WeightCacheTiming{Bytes: 64 << 20, Uncached: 1500 * time.Millisecond, Cached: time.Second},
+		LoneSpeculation: &SpeculationTiming{Ordinary: 32 * time.Millisecond, Adaptive: 10 * time.Millisecond, MatchesOutput: false},
+	}
+	p, err := MakePlan(planningHost(32), m, cal, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.PrefillChunk != 512 || p.PromptChunk != 64 || p.WeightCacheBytes != 64<<20 || p.Speculation != gpu.SpeculativeOff {
+		t.Fatalf("did not use the verified measurements: %+v", p)
+	}
+	if !slices.Contains(p.Reasons, fmt.Sprintf("%d slots with %d context tokens per request using measured decode steps", p.Capacity, p.MaxContext)) {
+		t.Fatalf("missing measured-cost reason: %v", p.Reasons)
+	}
+	cal.Prompt[3].Mixed = 500 * time.Millisecond
+	cal.WeightCache.Cached = 2 * time.Second
+	p, err = MakePlan(planningHost(32), m, cal, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.PromptChunk >= 64 || p.WeightCacheBytes != 0 {
+		t.Fatalf("accepted a slower cache or prompt stall: %+v", p)
+	}
+}
+
+func TestMakePlanQ8AndBudgetOverrides(t *testing.T) {
+	m := plannerFixture(t)
+	m.TrainedContext = 65536
+	cfg := settings{parallel: -1, batchSize: 512, planning: plannerSettings{q8KV: true, fitMarginMiB: 512}}
+	if _, err := MakePlan(planningHost(16), m, nil, cfg); err == nil {
+		t.Fatal("enabled quantized KV without an explicit option")
+	}
+	cfg.userSet = map[string]bool{"kv-type": true, "fit-target": true, "min-stream-tps": true}
+	cfg.planning.minStreamTPS = 12
+	p, err := MakePlan(planningHost(16), m, nil, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.PoolBytes != 0 || p.Admission.Adaptive || p.Admission.MinStreamTPS != 12 || p.Capacity != 1 {
+		t.Fatalf("Q8 or floor override was ignored: %+v", p)
+	}
+	if !strings.Contains(p.Reasons[0], "0.50 GiB host margin") {
+		t.Errorf("override margin was ignored: %v", p.Reasons)
+	}
+	cfg.parallel = 2
+	if _, err := MakePlan(planningHost(16), m, nil, cfg); err == nil {
+		t.Fatal("accepted multiple sequences with standalone Q8 KV")
+	}
+	cfg.parallel = 1
+	cfg.planning.fitOff = true
+	m.Weights = 50 * gib
+	if _, err := MakePlan(planningHost(16), m, nil, cfg); err == nil || !strings.Contains(err.Error(), "more GiB") {
+		t.Fatalf("unfittable explicit plan: %v", err)
+	}
+}
+
+func TestMakePlanUsesHostAvailableMemory(t *testing.T) {
+	m := plannerFixture(t)
+	m.Weights = 6 * gib
+	host := planningHost(16)
+	cfg := settings{parallel: -1, batchSize: 512}
+	if _, err := MakePlan(host, m, nil, cfg); err != nil {
+		t.Fatal(err)
+	}
+	host.HostAvailable = 6 * gib
+	if _, err := MakePlan(host, m, nil, cfg); err == nil || !strings.Contains(err.Error(), "more GiB") {
+		t.Fatalf("the smaller free host budget did not block the plan: %v", err)
+	}
+}
+
+func TestMakePlanMTPRequiresContiguousKV(t *testing.T) {
+	m := plannerFixture(t)
+	m.Draft = &gpu.DraftMemory{KVPerToken: maps.Clone(m.KVPerToken), StatePerStream: 1024}
+	cfg := settings{parallel: 2, batchSize: 512, speculative: gpu.SpeculativeMTP,
+		userSet: map[string]bool{"parallel": true, "speculative": true}}
+	p, err := MakePlan(planningHost(16), m, nil, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.PoolBytes != 0 || p.PoolTokens != 0 || p.Capacity != 2 || p.Speculation != gpu.SpeculativeMTP {
+		t.Fatalf("invalid explicit MTP plan: %+v", p)
+	}
+	cfg.unifiedKV = true
+	cfg.userSet["kv-unified"] = true
+	if _, err := MakePlan(planningHost(16), m, nil, cfg); err == nil {
+		t.Fatal("accepted explicit MTP with an explicit paged pool")
+	}
+}

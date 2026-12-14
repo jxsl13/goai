@@ -41,6 +41,8 @@ type settings struct {
 	version, listDevices                      bool
 	device                                    string
 	generation                                serve.GenerationDefaults
+	userSet                                   map[string]bool
+	planning                                  plannerSettings
 }
 
 func parseSettings(args []string, output io.Writer, lookupEnv func(string) (string, bool)) (settings, error) {
@@ -306,6 +308,19 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		return cfg, err
 	}
 	cfg.keys = keys
+	cfg.userSet = make(map[string]bool, len(provided))
+	for name := range provided {
+		cfg.userSet[name] = true
+	}
+	for _, option := range options {
+		for _, alias := range option.aliases {
+			if provided[alias] {
+				cfg.userSet[option.name] = true
+				delete(cfg.userSet, alias)
+			}
+		}
+	}
+	delete(cfg.userSet, "no-cache-prompt")
 	return cfg, nil
 }
 

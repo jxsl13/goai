@@ -357,6 +357,8 @@ func mappedMoEMemoryProfile(raw *gguf.RawFileHandle, model *nlp.QuantMixtral, he
 	}
 	var err error
 	m.KVPerToken, err = memoryKVByStorage(heads, headDim, len(model.Blocks), false)
+	m.f32KV = !compactKVHead(headDim)
+	m.f32KV = !compactKVHead(headDim)
 	if err != nil {
 		return ModelMemory{}, err
 	}

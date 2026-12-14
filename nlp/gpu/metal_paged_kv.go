@@ -44,21 +44,25 @@ func (cfg metalBatchConfig) poolPages(kvHeads, headDim, attentionLayers int) (pa
 		return 0, 0, nil
 	}
 	pageBytes := int64(metalKVPageTokens) * int64(kvHeads) * int64(headDim) * 4 * int64(attentionLayers)
-	if pageBytes <= 0 {
+	return metalPoolPages(int64(cfg.pagedTokens), cfg.pagedBytes, pageBytes)
+}
+
+func metalPoolPages(tokens, bytes, pageBytes int64) (pages int, reserved int64, err error) {
+	if pageBytes <= 0 || tokens < 0 || bytes < 0 || (tokens > 0 && bytes > 0) {
 		return 0, 0, fmt.Errorf("nlp/gpu: invalid geometry for a shared Metal KV pool")
 	}
-	count := cfg.pagedBytes / pageBytes
-	if cfg.pagedTokens > 0 {
-		count = (int64(cfg.pagedTokens)-1)/metalKVPageTokens + 1
+	count := bytes / pageBytes
+	if tokens > 0 {
+		count = (tokens-1)/metalKVPageTokens + 1
 	}
-	if count < 1 || count > math.MaxUint32 || count > math.MaxInt64/pageBytes {
+	if count < 1 || count > math.MaxUint32 || count > math.MaxInt64/pageBytes || count > int64(math.MaxInt) {
 		return 0, 0, fmt.Errorf("nlp/gpu: invalid Metal KV pool budget")
 	}
-	bytes = cfg.pagedBytes
-	if cfg.pagedTokens > 0 {
-		bytes = count * pageBytes
+	reserved = bytes
+	if tokens > 0 {
+		reserved = count * pageBytes
 	}
-	return int(count), bytes, nil
+	return int(count), reserved, nil
 }
 
 type metalPagedAttention interface {
@@ -116,7 +120,20 @@ func newMetalPagedKV(d *Decoder, slots, pages int) (*metalPagedKV, error) {
 	return p, nil
 }
 
-func metalKVPages(tokens int) int { return (tokens + metalKVPageTokens - 1) / metalKVPageTokens }
+func metalKVPages(tokens int) int {
+	if tokens <= 0 {
+		return 0
+	}
+	return (tokens-1)/metalKVPageTokens + 1
+}
+
+func metalKVTableLimit(context, slots int, bytes int64) int {
+	pages := bytes / 4 / int64(slots)
+	if pages >= int64(metalKVPages(context)) {
+		return context
+	}
+	return int(pages) * metalKVPageTokens
+}
 
 func (p *metalPagedKV) addPages(n int) {
 	start := len(p.refs)

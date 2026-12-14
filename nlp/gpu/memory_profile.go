@@ -32,12 +32,15 @@ type ModelMemory struct {
 	FixedScratch int64
 	// TrainedContext is the maximum context length declared by the checkpoint.
 	TrainedContext int
+	// Batchable reports whether the architecture has a batched Metal decoder.
+	Batchable bool
 	// SupportsQ8KV reports whether the decoder can store its KV cache in Q8.
 	SupportsQ8KV bool
 	// Draft describes the optional embedded next-token predictor.
 	Draft *DraftMemory
 
 	architecture  string
+	f32KV         bool
 	singleHistory int64
 	windowKV      []windowKVMemory
 }
@@ -56,6 +59,8 @@ type DraftMemory struct {
 	ScratchPerRow int64
 	// FixedScratch estimates the draft buffers retained at construction.
 	FixedScratch int64
+	// StatePerStream accounts for the draft’s per-slot verification buffers.
+	StatePerStream int64
 }
 
 // ProfileGGUF estimates mapped Metal decoder memory before allocation,
@@ -64,6 +69,15 @@ func ProfileGGUF(raw *gguf.RawFileHandle) (ModelMemory, error) {
 	if raw == nil || raw.RawFile == nil {
 		return ModelMemory{}, fmt.Errorf("nlp/gpu: missing GGUF for memory profile")
 	}
+	memory, err := profileMetalGGUF(raw)
+	if err != nil {
+		return ModelMemory{}, err
+	}
+	memory.Batchable = MetalSupportsBatching(memory.architecture) && !memory.f32KV
+	return memory, nil
+}
+
+func profileMetalGGUF(raw *gguf.RawFileHandle) (ModelMemory, error) {
 	switch raw.Metadata["general.architecture"] {
 	case "deepseek2":
 		model, err := nlp.QuantDeepSeekV2FromMappedGGUF(raw)
@@ -135,12 +149,19 @@ func ProfileGGUF(raw *gguf.RawFileHandle) (ModelMemory, error) {
 	}
 }
 
-// KVBytes returns the bytes for one token of the selected compact KV storage.
+// KVBytes returns the unbounded cache bytes for one token in the selected storage.
 func (m ModelMemory) KVBytes(q8 bool) int64 {
+	return m.KVPerToken[m.kvFormat(q8)]
+}
+
+func (m ModelMemory) kvFormat(q8 bool) kvStorage {
 	if q8 {
-		return m.KVPerToken[kvQ8]
+		return kvQ8
 	}
-	return m.KVPerToken[kvF16]
+	if m.f32KV {
+		return kvF32
+	}
+	return kvF16
 }
 
 func newMemoryProfile(raw *gguf.RawFileHandle, layers int) ModelMemory {
@@ -237,6 +258,7 @@ func denseMemoryProfile(raw *gguf.RawFileHandle, model *nlp.QuantLlama) (ModelMe
 	}
 	var err error
 	m.KVPerToken, err = memoryKVByStorage(heads, width, len(model.Blocks), false)
+	m.f32KV = !compactKVHead(width)
 	if err != nil || width < 1 || c.Heads < 1 || c.Heads > math.MaxInt32/width {
 		return ModelMemory{}, fmt.Errorf("nlp/gpu: invalid dense memory geometry")
 	}
@@ -255,6 +277,25 @@ func (m ModelMemory) stateBytes(slots int) int64 {
 	return int64(slots) * m.StatePerStream
 }
 
+func (m ModelMemory) fixedMetalBytes(slots int) (int64, error) {
+	if slots < 1 || m.StatePerStream < 0 || m.singleHistory < 0 ||
+		m.StatePerStream > math.MaxInt64/int64(slots) ||
+		(slots == 1 && m.singleHistory > math.MaxInt64-m.StatePerStream) {
+		return 0, fmt.Errorf("nlp/gpu: invalid %s decoder memory geometry", m.architecture)
+	}
+	reserve := max(decoderMemoryReserve, m.FixedScratch)
+	weights := max(m.Weights, m.MetalWeights)
+	if weights < 0 || weights > math.MaxInt64-reserve {
+		return 0, fmt.Errorf("nlp/gpu: %s weights exceed addressable memory", m.architecture)
+	}
+	base := weights + reserve
+	state := m.stateBytes(slots)
+	if state > math.MaxInt64-base {
+		return 0, fmt.Errorf("nlp/gpu: %s recurrent state exceeds addressable memory", m.architecture)
+	}
+	return base + state, nil
+}
+
 func (m ModelMemory) fitContext(request, defaultLimit, slots int, storage kvStorage, budget int64, known bool, poolBytes int64) (int, error) {
 	if m.TrainedContext <= 0 || request < 0 || request > m.TrainedContext {
 		return 0, fmt.Errorf("nlp/gpu: %s cache limit %d outside [0,%d]", m.architecture, request, m.TrainedContext)
@@ -267,22 +308,17 @@ func (m ModelMemory) fitContext(request, defaultLimit, slots int, storage kvStor
 	context := m.TrainedContext
 	if known {
 		budget = max(0, budget)
-		reserve := max(decoderMemoryReserve, m.FixedScratch)
-		weights := max(m.Weights, m.MetalWeights)
-		if weights > math.MaxInt64-reserve {
-			return 0, fmt.Errorf("nlp/gpu: %s weights exceed addressable memory", m.architecture)
+		fixed, err := m.fixedMetalBytes(slots)
+		if err != nil {
+			return 0, err
 		}
-		base := weights + reserve
-		if state := m.stateBytes(slots); state > math.MaxInt64-base {
-			return 0, fmt.Errorf("nlp/gpu: %s recurrent state exceeds addressable memory", m.architecture)
-		}
-		fixed := base + m.stateBytes(slots)
 		kv := int64(slots) * perToken
 		if poolBytes > 0 {
 			if fixed > budget || poolBytes > budget-fixed {
 				return 0, fmt.Errorf("nlp/gpu: %s KV pool %d exceeds remaining working-set budget %d", m.architecture, poolBytes, budget-fixed)
 			}
 			fixed += poolBytes
+			context = metalKVTableLimit(context, slots, budget-fixed)
 			kv = 0
 		}
 		if fixed > budget {
@@ -332,7 +368,7 @@ func decoderMemoryBudget(dev any) (int64, bool) {
 // ProjectedMetalBytes estimates the initial contiguous Metal allocation. It
 // excludes lazy prefill scratch, graph temporaries, and optional weight caches.
 func (m ModelMemory) ProjectedMetalBytes(context, slots int) int64 {
-	total := m.MetalWeights + m.FixedScratch + m.stateBytes(slots) + int64(context)*int64(slots)*m.KVPerToken[kvF16]
+	total := m.MetalWeights + m.FixedScratch + m.stateBytes(slots) + int64(context)*int64(slots)*m.KVBytes(false)
 	for _, window := range m.windowKV {
 		total += int64(min(window.maxTokens, context)) * int64(slots) * window.bytesPerToken
 	}

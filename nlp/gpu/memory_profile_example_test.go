@@ -9,7 +9,7 @@ import (
 	"github.com/jxsl13/goai/nlp/gpu"
 )
 
-func ExampleModelMemory() {
+func exampleMemoryProfile() gpu.ModelMemory {
 	model, err := nlp.NewLlama(nlp.LlamaConfig{
 		Vocab: 64, Ctx: 128, Dim: 256, Heads: 4, KVHeads: 2,
 		Layers: 1, Hidden: 512, Eps: 1e-5, RopeBase: 10000,
@@ -46,6 +46,11 @@ func ExampleModelMemory() {
 	if err != nil {
 		panic(err)
 	}
+	return memory
+}
+
+func ExampleModelMemory() {
+	memory := exampleMemoryProfile()
 	fmt.Println(memory.TrainedContext, memory.KVBytes(false))
 	fmt.Println(memory.ProjectedMetalBytes(128, 2) > memory.MetalWeights)
 	// Output:
@@ -58,4 +63,30 @@ func ExampleDraftMemory() {
 	fmt.Println(draft.FixedScratch+4*draft.ScratchPerRow, "bytes")
 	// Output:
 	// 5120 bytes
+}
+
+func ExampleMetalMemoryRequest() {
+	memory := exampleMemoryProfile()
+	plan, err := memory.PlanMetalMemory(gpu.MetalMemoryRequest{
+		Budget: 1 << 30, Slots: 2, Context: 128, Paged: true,
+	})
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(plan.Context, plan.PoolTokens)
+	// Output:
+	// 128 256
+}
+
+func ExampleMetalMemoryCapacity() {
+	memory := exampleMemoryProfile()
+	plan, err := memory.PlanMetalMemory(gpu.MetalMemoryRequest{
+		Budget: 1 << 30, Slots: 2, Context: 64, Paged: true, PoolTokens: 100,
+	})
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(plan.PoolTokens, plan.PoolBytes)
+	// Output:
+	// 128 65536
 }
