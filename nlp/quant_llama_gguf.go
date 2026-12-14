@@ -132,7 +132,7 @@ func quantLlamaArchFromGGUF(arch string, meta map[string]any, tensors map[string
 		return nil, err
 	}
 	if arch == "paddleocr" {
-		if err := checkPaddleOCRRopeSections(meta, tensors["blk.0.attn_q.weight"], cfg.Heads); err != nil {
+		if cfg.MRoPESections, err = checkPaddleOCRRopeSections(meta, tensors["blk.0.attn_q.weight"], cfg.Heads); err != nil {
 			return nil, err
 		}
 	}

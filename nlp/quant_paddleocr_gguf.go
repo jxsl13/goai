@@ -26,24 +26,25 @@ func quantPaddleOCRFromGGUF(meta map[string]any, tensors map[string]gguf.QuantTe
 	return quantLlamaArchFromGGUF("paddleocr", meta, tensors, compactEmbedding)
 }
 
-func checkPaddleOCRRopeSections(meta map[string]any, query gguf.QuantTensor, heads int) error {
+func checkPaddleOCRRopeSections(meta map[string]any, query gguf.QuantTensor, heads int) ([4]int, error) {
+	var out [4]int
 	sections, ok := meta["paddleocr.rope.dimension_sections"].([]any)
-	if !ok || len(sections) == 0 {
-		return fmt.Errorf("nlp: PaddleOCR GGUF needs paddleocr.rope.dimension_sections")
+	if !ok || len(sections) == 0 || len(sections) > len(out) {
+		return out, fmt.Errorf("nlp: PaddleOCR GGUF needs paddleocr.rope.dimension_sections")
 	}
 	if len(query.Shape) != 2 || query.Shape[0] <= 0 || query.Shape[0]%heads != 0 {
-		return fmt.Errorf("nlp: PaddleOCR query projection shape %v does not have %d heads", query.Shape, heads)
+		return out, fmt.Errorf("nlp: PaddleOCR query projection shape %v does not have %d heads", query.Shape, heads)
 	}
 	headDim := query.Shape[0] / heads
 	rotaryDim, err := metaOptionalPositiveInt(meta, "paddleocr.rope.dimension_count", headDim)
 	if err != nil {
-		return err
+		return out, err
 	}
 	if rotaryDim != headDim {
-		return fmt.Errorf("nlp: PaddleOCR rotary width %d does not match head width %d", rotaryDim, headDim)
+		return out, fmt.Errorf("nlp: PaddleOCR rotary width %d does not match head width %d", rotaryDim, headDim)
 	}
 	total := 0
-	for _, s := range sections {
+	for i, s := range sections {
 		var n int
 		switch v := s.(type) {
 		case int32:
@@ -51,15 +52,16 @@ func checkPaddleOCRRopeSections(meta map[string]any, query gguf.QuantTensor, hea
 		case uint32:
 			n = int(v)
 		default:
-			return fmt.Errorf("nlp: PaddleOCR rope section %v (%T) is not an integer", s, s)
+			return out, fmt.Errorf("nlp: PaddleOCR rope section %v (%T) is not an integer", s, s)
 		}
 		if n < 0 {
-			return fmt.Errorf("nlp: PaddleOCR rope section %d is negative", n)
+			return out, fmt.Errorf("nlp: PaddleOCR rope section %d is negative", n)
 		}
+		out[i] = n
 		total += n
 	}
 	if 2*total != headDim {
-		return fmt.Errorf("nlp: PaddleOCR rope sections cover %d of %d head channels", 2*total, headDim)
+		return out, fmt.Errorf("nlp: PaddleOCR rope sections cover %d of %d head channels", 2*total, headDim)
 	}
-	return nil
+	return out, nil
 }
