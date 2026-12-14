@@ -105,3 +105,53 @@ func testFinalProjectionRowsPreservePrefillAndCache(t *testing.T, quantType gguf
 		t.Fatalf("disabled f16 route reduced 32 rows to %d", got)
 	}
 }
+
+func TestBF16FinalProjectionPreservesMappedPrefillAndCache(t *testing.T) {
+	if !metal.Available() {
+		t.Skip("requires Metal")
+	}
+	raw := mappedLlamaFixtureWith(t, nlp.LlamaConfig{Vocab: 96, Ctx: 160, Dim: 1024,
+		Heads: 16, KVHeads: 2, Layers: 1, Hidden: 1536, Eps: 1e-5, RopeBase: 10000},
+		func(string) gguf.QuantType { return gguf.BF16 })
+	d, err := NewQuantMetalFromGGUF(raw, 160)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Release()
+	last := &d.blocks[len(d.blocks)-1]
+	wo := last.wo
+	for _, tc := range []struct{ rows, want int }{{127, 127}, {128, 64}, {129, 64}} {
+		if got := d.finalProjectionRows(last, tc.rows); got != tc.want {
+			t.Fatalf("final projection uses %d rows for prompt %d, want %d", got, tc.rows, tc.want)
+		}
+	}
+	const rows = 129
+	prompt := make([]int, rows)
+	for i := range prompt {
+		prompt[i] = 1 + (13*i)%(d.v-1)
+	}
+	forward := func(output linear) (prefill, next []float32) {
+		t.Helper()
+		last.wo = output
+		if _, err := d.StepNLast([]int{5, 1, 4}, 0); err != nil {
+			t.Fatal(err)
+		}
+		prefill, err := d.StepNLast(prompt, 3)
+		if err != nil {
+			t.Fatal(err)
+		}
+		next, err = d.Step(11, 3+rows)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return prefill, next
+	}
+	before, nextBefore := forward(fullBatchLinear{wo})
+	after, nextAfter := forward(wo)
+	if !slices.Equal(before, after) {
+		t.Fatal("last prompt logits differ from full-batch execution")
+	}
+	if !slices.Equal(nextBefore, nextAfter) {
+		t.Fatal("next token logits differ after appending the prompt to the cache")
+	}
+}
