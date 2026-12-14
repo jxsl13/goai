@@ -8872,9 +8872,10 @@ static bool recorder_dense_prefill(void *rec, void *x, void *weights, size_t off
 
 
 // MPS matrix multiplication accepts matching FP32 operands, but no mixed
-// F32/BF16 inputs. Widen losslessly into command-buffer scratch for prefill.
+// F32/BF16 inputs. Widen losslessly for prefill, retaining the expansion
+// only when the batch recorder has enabled the shared weight cache.
 static bool recorder_bf16_prefill(void *rec, void *x, void *weights, size_t offset,
-                                  void *out, int m, int k, int n) {
+                                  void *out, int m, int k, int n, bool retain) {
     if (!dense_prefill_eligible(m, k, n, 0) || n < 128) return false;
     size_t elements = (size_t)k * n;
     size_t bytes = elements * sizeof(float);
@@ -8889,17 +8890,24 @@ static bool recorder_bf16_prefill(void *rec, void *x, void *weights, size_t offs
         if (fn) pipe = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
     if (pipe.maxTotalThreadsPerThreadgroup < 128) return false;
-    id<MTLBuffer> expanded = recorder_prefill_scratch(rec, M2ExpandWeight, bytes);
+    id<MTLBuffer> source = (__bridge id<MTLBuffer>)weights;
+    id<MTLCommandBuffer> cmd = recorder_command_buffer(rec);
+    int needsFill = 1;
+    GOAIWeightExpansion *entry = retain ? wcache_lookup(cmd, source, bytes, offset, true, &needsFill) : nil;
+    id<MTLBuffer> expanded = entry.buffer ?: recorder_prefill_scratch(rec, M2ExpandWeight, bytes);
     if (!expanded) return false;
-    recorder_memory_barrier(rec);
-    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"qmatmul.bf16.expand");
-    if (!enc) return false;
-    [enc setComputePipelineState:pipe];
-    [enc setBuffer:(__bridge id<MTLBuffer>)weights offset:offset atIndex:0];
-    [enc setBuffer:expanded offset:0 atIndex:1];
-    [enc dispatchThreads:MTLSizeMake(bytes / sizeof(float) / 4, 1, 1)
-        threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
-    recorder_end_compute_encoder(rec, enc);
+    if (needsFill) {
+        recorder_memory_barrier(rec);
+        id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"qmatmul.bf16.expand");
+        if (!enc) return false;
+        [enc setComputePipelineState:pipe];
+        [enc setBuffer:source offset:offset atIndex:0];
+        [enc setBuffer:expanded offset:0 atIndex:1];
+        [enc dispatchThreads:MTLSizeMake(elements / 4, 1, 1)
+            threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+        recorder_end_compute_encoder(rec, enc);
+        if (entry) wcache_recorded_fill(cmd, entry);
+    }
     return recorder_dense_prefill(rec, x, (__bridge void*)expanded, 0, out, m, k, n, 0);
 }
 
@@ -9090,7 +9098,8 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
             cacheWeights == MTLProjectionBatchCache)) return 0;
     if (qtype == 0 || qtype == 1 || qtype == 30) {
         if (qtype != 30 && recorder_dense_prefill(rec, xh, wbuf, weightOffset, oh, M, K, N, qtype)) return 0;
-        if (qtype == 30 && recorder_bf16_prefill(rec, xh, wbuf, weightOffset, oh, M, K, N)) return 0;
+        if (qtype == 30 && recorder_bf16_prefill(rec, xh, wbuf, weightOffset, oh, M, K, N,
+            cacheWeights == MTLProjectionBatchCache)) return 0;
         return recorder_dense_projection(rec, xh, wbuf, weightOffset, oh, M, K, N, qtype);
     }
     id<MTLComputePipelineState> pipe = nil;
