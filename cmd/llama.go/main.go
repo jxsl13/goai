@@ -84,13 +84,16 @@ func buildVersion() string {
 }
 
 func run(ctx context.Context, cfg settings) error {
-	if cfg.cpuOnly {
-		backend.SetPreference(backend.CPU)
+	_, metalAvailable := backend.Get(backend.Metal)
+	if cfg.device == metalDeviceID && !metalAvailable {
+		return fmt.Errorf("llama.go: offload device %s is unavailable", cfg.device)
 	}
-	if cfg.device == metalDeviceID {
-		if _, ok := backend.Get(backend.Metal); !ok {
-			return fmt.Errorf("llama.go: offload device %s is unavailable", cfg.device)
+	cfg.cpuOnly = cfg.cpuGeneration(metalAvailable)
+	if cfg.cpuOnly {
+		if err := cfg.validateCPUSettings(); err != nil {
+			return err
 		}
+		backend.SetPreference(backend.CPU)
 	}
 	modelPath, err := cfg.modelSource.Resolve(ctx)
 	if err != nil {
