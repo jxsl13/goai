@@ -4,6 +4,7 @@ using namespace metal;
 constant ushort format [[function_constant(0)]];
 constant ushort outputRows [[function_constant(1)]];
 constant bool fullGroups [[function_constant(2)]];
+constant bool advanceIQ2SBlocks [[function_constant(3)]];
 
 inline uint parity_signs(uint bits) {
     return bits | ((popcount(bits) & 1u) << 7);
@@ -235,20 +236,28 @@ kernel void iq_grid_decode(device const float4 *input [[buffer(0)]],
     if (!fullGroups && first >= shape.y) return;
     const uint block = iq_block_bytes();
     uint rowBytes = block * (shape.x / 256);
+    device const uchar *weightBlock = weights + ulong(first) * rowBytes;
+    device const float4 *inputBlock = input;
+    const uint laneOffset = laneInRow * 8;
     float acc[4] = {};
     for (uint i = laneInRow; i < shape.x / 32; i += lanesPerRow) {
         float4 x[8];
         #pragma clang loop unroll(full)
         for (ushort j = 0; j < 8; ++j) {
-            float4 value = input[i * 8 + j];
+            float4 value = advanceIQ2SBlocks ? inputBlock[laneOffset + j] : input[i * 8 + j];
             x[j] = format == 29 ? value : value.xzyw;
         }
         #pragma clang loop unroll(full)
         for (ushort row = 0; row < outputRows; ++row) {
             if (fullGroups || first + row < shape.y) {
-                device const uchar *w = weights + ulong(first + row) * rowBytes + (i / 8) * block;
+                device const uchar *w = advanceIQ2SBlocks ? weightBlock + uint(row) * rowBytes :
+                    weights + ulong(first + row) * rowBytes + (i / 8) * block;
                 acc[row] += band_dot(w, i % 8, x, local);
             }
+        }
+        if (advanceIQ2SBlocks) {
+            weightBlock += block;
+            inputBlock += 64;
         }
     }
     #pragma clang loop unroll(full)

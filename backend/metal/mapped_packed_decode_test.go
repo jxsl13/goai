@@ -25,13 +25,21 @@ func TestMappedGridAndFourBitDecode(t *testing.T) {
 		t.Skip("requires Metal")
 	}
 	for _, n := range []int{256, 257, 4097} {
-		t.Run(fmt.Sprint(n), func(t *testing.T) { testMappedGridAndFourBitDecode(t, n) })
+		t.Run(fmt.Sprint(n), func(t *testing.T) { testMappedGridAndFourBitDecode(t, n, 768) })
 	}
 }
 
-func testMappedGridAndFourBitDecode(t *testing.T, n int) {
+func TestMappedWideIQ2SDecode(t *testing.T) {
+	if !metal.Available() {
+		t.Skip("requires Metal")
+	}
+	for _, n := range []int{4096, 4097} {
+		t.Run(fmt.Sprint(n), func(t *testing.T) { testMappedGridAndFourBitDecode(t, n, 4096) })
+	}
+}
+
+func testMappedGridAndFourBitDecode(t *testing.T, n, k int) {
 	t.Helper()
-	const k = 768
 	device := metal.Backend{}
 	for _, format := range []struct {
 		qt        gguf.QuantType
@@ -49,7 +57,10 @@ func testMappedGridAndFourBitDecode(t *testing.T, n int) {
 		if n == 256 && format.label != "qmatmul.iq.grid" {
 			continue
 		}
-		if n == 4097 && format.qt != gguf.IQ1_S && format.qt != gguf.IQ1_M {
+		if k == 4096 && format.qt != gguf.IQ2_S {
+			continue
+		}
+		if k == 768 && n == 4097 && format.qt != gguf.IQ1_S && format.qt != gguf.IQ1_M {
 			continue
 		}
 		t.Run(fmt.Sprint(format.qt), func(t *testing.T) {
