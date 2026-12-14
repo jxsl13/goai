@@ -408,7 +408,10 @@ func SPMFromGGUF(meta map[string]any) (*SPM, error) {
 		}
 		vocab[i] = UnigramPiece{Piece: piece, Score: score}
 	}
-	var opts []SPMOption
+	// add_space_prefix defaults to true for SentencePiece, as in llama.cpp. Gemma
+	// and ERNIE (PaddleOCR-VL) set it to false: their pieces after a special
+	// token or at the start of the text carry no leading ▁.
+	opts := []SPMOption{WithSPMDummyPrefix(metaBool(meta, ggufTokAddSpacePrefix, true))}
 	if unk, ok := ggufTokenID(meta[ggufTokUnkID]); ok {
 		opts = append(opts, WithSPMUnkID(unk))
 	}

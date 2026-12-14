@@ -8,6 +8,8 @@ const (
 	ggufTokTokens = "tokenizer.ggml.tokens"
 	ggufTokScores = "tokenizer.ggml.scores"
 	ggufTokUnkID  = "tokenizer.ggml.unknown_token_id"
+	// ggufTokAddSpacePrefix is SentencePiece's add_dummy_prefix; absent means true.
+	ggufTokAddSpacePrefix = "tokenizer.ggml.add_space_prefix"
 )
 
 // UnigramFromGGUF builds a Unigram tokenizer from the metadata map of a parsed GGUF
@@ -63,7 +65,7 @@ func UnigramFromGGUF(meta map[string]any) (*Unigram, error) {
 		vocab[i] = UnigramPiece{Piece: piece, Score: score}
 	}
 
-	var opts []UnigramOption
+	opts := []UnigramOption{WithUnigramDummyPrefix(metaBool(meta, ggufTokAddSpacePrefix, true))}
 	if unk, ok := ggufTokenID(meta[ggufTokUnkID]); ok {
 		opts = append(opts, WithUnigramUnkID(unk))
 	}

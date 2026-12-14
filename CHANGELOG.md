@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Fixed `nlp.SPMFromGGUF` and `nlp.UnigramFromGGUF` ignoring `tokenizer.ggml.add_space_prefix`. They always prepended a `▁` to the text and after each special token. Gemma (1–3) and ERNIE/PaddleOCR-VL GGUFs set the flag to false, so every chat turn was mis-tokenized: Gemma 3's `user` became `▁user`. Encodings now match llama.cpp on Gemma 3 1B and PaddleOCR-VL-1.5.
+
 - Added `vision.PaddleOCRProjector`, the PaddleOCR-VL vision tower and projector loaded from its mmproj GGUF (clip projector type `paddleocr`). `Project` resizes an image with the original smart_resize rule and returns one embedding row per 28×28 tile. The position table is interpolated as in PaddlePaddle's own code (bilinear, align_corners=False, no antialiasing). Matches the original float64 golden to 1e-5 on a random-weight fixture and native Transformers 5.27.1 to 6.52e-6 on PaddleOCR-VL-1.5 (#1968).
 
 - Added the PaddleOCR-VL text decoder (GGUF architecture `paddleocr`, ERNIE-4.5-0.3B) to the CPU, Metal, CUDA and Vulkan dense decoders. With the M-RoPE sections covering half of each head, text-only decoding is NEOX rotary embedding, so the loader checks that and reuses the dense path. On PaddleOCR-VL-1.5 it matches llama.cpp on 52 of 53 teacher-forced greedy steps on CPU and Metal; the one difference is a near tie (#1968).
