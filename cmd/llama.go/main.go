@@ -88,7 +88,7 @@ func run(ctx context.Context, cfg settings) error {
 	if cfg.device == metalDeviceID && !metalAvailable {
 		return fmt.Errorf("llama.go: offload device %s is unavailable", cfg.device)
 	}
-	cfg.cpuOnly = cfg.cpuGeneration(metalAvailable)
+	cfg.cpuOnly = cfg.selectCPU(metalAvailable)
 	if cfg.cpuOnly {
 		if err := cfg.validateCPUSettings(); err != nil {
 			return err

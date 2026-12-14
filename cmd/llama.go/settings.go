@@ -284,18 +284,18 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	return cfg, nil
 }
 
-func (cfg settings) cpuGeneration(metalAvailable bool) bool {
-	return cfg.cpuOnly || cfg.autoOffload && cfg.device == "" && !cfg.embedding && !metalAvailable
+func (cfg settings) selectCPU(metalAvailable bool) bool {
+	return cfg.cpuOnly || cfg.autoOffload && cfg.device == "" && !metalAvailable
 }
 
 func (cfg settings) validateCPUSettings() error {
 	if cfg.device == metalDeviceID {
 		return fmt.Errorf("llama.go: CPU generation cannot offload to %s", metalDeviceID)
 	}
-	if cfg.embedding || cfg.slotContext > 0 || cfg.unifiedKV || cfg.kvPoolBytes > 0 {
-		return fmt.Errorf("llama.go: CPU generation does not support embeddings or a shared Metal KV pool")
+	if cfg.slotContext > 0 || cfg.unifiedKV || cfg.kvPoolBytes > 0 {
+		return fmt.Errorf("llama.go: CPU execution does not support a shared Metal KV pool")
 	}
-	if cfg.speculative != gpu.SpeculativeAuto && cfg.speculative != gpu.SpeculativeOff {
+	if !cfg.embedding && cfg.speculative != gpu.SpeculativeAuto && cfg.speculative != gpu.SpeculativeOff {
 		return fmt.Errorf("llama.go: CPU generation requires --speculative auto or off")
 	}
 	return nil

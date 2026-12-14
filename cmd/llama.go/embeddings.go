@@ -6,6 +6,7 @@ import (
 	"math"
 
 	"github.com/jxsl13/goai/format/gguf"
+	"github.com/jxsl13/goai/nlp"
 	"github.com/jxsl13/goai/nlp/gpu"
 	"github.com/jxsl13/goai/nlp/serve"
 )
@@ -110,7 +111,12 @@ func openEmbeddingModel(raw *gguf.RawFileHandle, options settings) (serve.Config
 			cfg.EmbeddingSuffix = []int{end}
 		}
 	}
-	encoder, err := gpu.NewMetalEncoderFromGGUF(raw, cfg.Context)
+	var encoder gpu.Encoder
+	if options.cpuOnly {
+		encoder, err = nlp.NewQuantCPUEncoder(raw, cfg.Context)
+	} else {
+		encoder, err = gpu.NewMetalEncoderFromGGUF(raw, cfg.Context)
+	}
 	if err != nil {
 		return cfg, nil, err
 	}
