@@ -36,16 +36,21 @@ type Llama struct {
 
 // LlamaConfig fixes the model geometry.
 type LlamaConfig struct {
-	Vocab    int          // vocabulary size
-	Ctx      int          // max context length
-	Dim      int          // embedding width (Heads·headDim)
-	Heads    int          // number of query heads
-	KVHeads  int          // key/value heads (GQA); 0 → Heads (standard MHA)
-	Layers   int          // number of transformer blocks
-	Hidden   int          // SwiGLU inner width (Llama uses ≈ (2/3)·4·Dim rounded)
-	Eps      float64      // RMSNorm epsilon
-	RopeBase float64      // RoPE frequency base θ; 0 → 10000
-	rotary   *llamaRotary // optional rotary prefix and LongRoPE profiles
+	Vocab    int     // vocabulary size
+	Ctx      int     // max context length
+	Dim      int     // embedding width (Heads·headDim)
+	Heads    int     // number of query heads
+	KVHeads  int     // key/value heads (GQA); 0 → Heads (standard MHA)
+	Layers   int     // number of transformer blocks
+	Hidden   int     // SwiGLU inner width (Llama uses ≈ (2/3)·4·Dim rounded)
+	Eps      float64 // RMSNorm epsilon
+	RopeBase float64 // RoPE frequency base θ; 0 → 10000
+	// MRoPESections splits each head's rotary frequency pairs, in order, between the
+	// temporal, height, width and a spare position axis (multimodal RoPE, Qwen2-VL
+	// style). All zero for text-only models; text tokens read the same position on
+	// every axis, so the split only matters for image tokens.
+	MRoPESections [4]int
+	rotary        *llamaRotary // optional rotary prefix and LongRoPE profiles
 
 	// Optional IBM Granite scalar multipliers (transformers GraniteForCausalLM).
 	// Granite is structurally a plain Llama plus four learned-at-config scalars; each

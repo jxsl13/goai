@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Added `gpu.GeneratePaddleOCRImage`, which reads images with PaddleOCR-VL on Metal. It feeds `vision.PaddleOCRProjector` rows into the dense decoder with multimodal rotary positions (`LlamaConfig.MRoPESections`, from `paddleocr.rope.dimension_sections`). On a rendered invoice line the first-step logits are within 0.003 of float64 Transformers, and the greedy answer is identical, for both mapped and in-memory weights. `scripts/golden_paddleocr_vision.py` now refuses a Transformers whose position-table interpolation differs from the original. CPU and Vulkan image paths are still missing.
+
 - Fixed `nlp.SPMFromGGUF` and `nlp.UnigramFromGGUF` ignoring `tokenizer.ggml.add_space_prefix`. They always prepended a `▁` to the text and after each special token. Gemma (1–3) and ERNIE/PaddleOCR-VL GGUFs set the flag to false, so every chat turn was mis-tokenized: Gemma 3's `user` became `▁user`. Encodings now match llama.cpp on Gemma 3 1B and PaddleOCR-VL-1.5.
 
 - Added `vision.PaddleOCRProjector`, the PaddleOCR-VL vision tower and projector loaded from its mmproj GGUF (clip projector type `paddleocr`). `Project` resizes an image with the original smart_resize rule and returns one embedding row per 28×28 tile. The position table is interpolated as in PaddlePaddle's own code (bilinear, align_corners=False, no antialiasing). Matches the original float64 golden to 1e-5 on a random-weight fixture and native Transformers 5.27.1 to 6.52e-6 on PaddleOCR-VL-1.5 (#1968).
