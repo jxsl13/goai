@@ -506,3 +506,58 @@ func TestMetalQwenReusesEarlierIdleCheckpoint(t *testing.T) {
 		}
 	}
 }
+
+func TestMetalPagedQwenRetainsSharedCheckpointAcrossShortPrompts(t *testing.T) {
+	if _, err := metalFactory(); err != nil {
+		t.Skip(err)
+	}
+	const ctxSize = qwenPromptCheckpointTokens + 64
+	raw := batchPrefixFixture(t, "qwen35", ctxSize)
+	decoder, err := NewBatchedQuantMetalFromGGUF(raw, 3, ctxSize, WithMetalKVPoolBytes(32<<20))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer decoder.Close()
+	b := decoder.(*batchedMetalDecoder)
+	// Give this small fixture room for just two recurrent checkpoints.
+	reserved := metalPrefixCheckpointBytes - 2*b.model.qwen35StateFloats()*4
+	b.checkpointBytes += reserved
+	defer func() { b.checkpointBytes -= reserved }()
+
+	long := make([]int, qwenPromptCheckpointTokens+1)
+	tokens := make([]int32, len(long)-1)
+	for i := range long {
+		long[i] = 7 + i%29
+		if i < len(tokens) {
+			tokens[i] = int32(long[i])
+		}
+	}
+	first := b.NewSequenceForPrompt(long).(*metalBatchSequence)
+	if _, err := b.Prefill([]gpudecode.BatchSequence{first}, [][]int32{tokens}); err != nil {
+		t.Fatal(err)
+	}
+	first.RememberPrompt(long[:len(tokens)])
+	first.RememberConsumed(long[:len(tokens)])
+	first.Release()
+	if count := b.paged.states.Len(); count != 1 {
+		t.Fatalf("cached %d shared checkpoints, want 1", count)
+	}
+
+	for _, seed := range []int{41, 52} {
+		short := []int{seed, seed + 1, seed + 2}
+		seq := b.NewSequence().(*metalBatchSequence)
+		defer seq.Release()
+		if _, err := b.Prefill([]gpudecode.BatchSequence{seq}, [][]int32{{int32(seed), int32(seed + 1)}}); err != nil {
+			t.Fatal(err)
+		}
+		seq.RememberPrompt(short[:2])
+	}
+	reused := b.NewSequenceForPrompt(long)
+	if reused == nil {
+		t.Fatal("could not reserve the long prompt slot")
+	}
+	defer reused.Release()
+	if got := reused.Len(); got != len(tokens) {
+		t.Fatalf("short prompts left %d reusable long-prefix tokens, want %d", got, len(tokens))
+	}
+}
