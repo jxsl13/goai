@@ -110,3 +110,18 @@ func ExampleLoadMode() {
 	fmt.Println(len(model.Tensors["dense_f32"].Data), mapped)
 	// Output: 24 false
 }
+
+func ExampleRawFileHandle_Fingerprint() {
+	model, err := gguf.OpenRaw("testdata/sample.gguf")
+	if err != nil {
+		panic(err)
+	}
+	defer model.Close()
+	id, err := model.Fingerprint()
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(len(id))
+	// Output:
+	// 32
+}

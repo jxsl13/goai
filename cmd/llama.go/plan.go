@@ -18,13 +18,25 @@ const (
 	defaultPromptChunk    = 32
 )
 
+type calibrationMode string
+
+const (
+	calibrationAuto  calibrationMode = "auto"
+	calibrationOff   calibrationMode = "off"
+	calibrationForce calibrationMode = "force"
+	calibrationOnly  calibrationMode = "only"
+)
+
 type plannerSettings struct {
-	profile      string
-	minStreamTPS float64
-	q8KV         bool
-	fitOff       bool
-	fitMarginMiB int64
-	fitContext   int
+	calibrate        calibrationMode
+	calibrateBudget  time.Duration
+	profile          string
+	minStreamTPS     float64
+	q8KV             bool
+	fitOff           bool
+	fitMarginMiB     int64
+	fitContext       int
+	provisionalSlots int
 }
 
 // Plan contains the Metal allocation, admission policy, and execution sizes.
@@ -49,6 +61,8 @@ type Plan struct {
 	WeightCacheBytes int64
 	// Speculation is the requested or measured default draft mode.
 	Speculation gpu.SpeculativeMode
+	// LookupLimit is the measured width that pauses adaptive lookup.
+	LookupLimit int
 	// Reasons records the source of the chosen settings.
 	Reasons []string
 	// UserSet records the canonical names of explicit CLI and environment settings.
@@ -91,8 +105,11 @@ func MakePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, us
 		return Plan{}, err
 	}
 	plan.PrefillChunk = choosePrefill(cal, user)
-	plan.Speculation = chooseSpeculation(cal, user)
+	plan.Speculation, plan.LookupLimit = chooseSpeculation(cal, user)
 	maxSlots := slotLimit(model, plan.Admission, user.parallel)
+	if user.parallel < 1 && user.planning.provisionalSlots > 0 {
+		maxSlots = min(maxSlots, user.planning.provisionalSlots)
+	}
 	if user.planning.q8KV && user.parallel > 1 {
 		return Plan{}, fmt.Errorf("llama.go: Q8 Metal KV currently requires one sequence")
 	}
@@ -124,12 +141,12 @@ func MakePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, us
 	}
 	plan.PoolBytes, plan.PoolTokens = capacity.PoolBytes, capacity.PoolTokens
 	plan.MaxContext, plan.Capacity = capacity.Context, request.Slots
-	plan.PrefillChunk = request.ScratchRows
+	plan.PrefillChunk = min(plan.PrefillChunk, request.ScratchRows)
 	plan.TokenBudget = max(512, plan.PrefillChunk)
 	if user.userSet["batch-size"] || user.userSet["ubatch-size"] || user.explicitBatch {
 		plan.TokenBudget = user.tokenBudget()
 	}
-	plan.PromptChunk = choosePromptChunk(cal, plan.Admission, plan.Capacity, plan.TokenBudget)
+	plan.PromptChunk = choosePromptChunk(cal, plan.Admission, plan.Capacity, min(plan.TokenBudget, request.ScratchRows))
 	plan.WeightCacheBytes = chooseWeightCache(model, cal, request, capacity)
 
 	source := "bandwidth fallback"
@@ -282,7 +299,7 @@ func findPlanMemory(model gpu.ModelMemory, user settings, budget int64, slots, p
 
 func planMemoryRequest(model gpu.ModelMemory, user settings, budget int64, slots, rows int, paged bool) gpu.MetalMemoryRequest {
 	req := gpu.MetalMemoryRequest{
-		Budget: budget, Slots: slots, ScratchRows: rows, Context: user.slotContext,
+		Budget: budget, Slots: slots, ScratchRows: max(rows, slots+1), Context: user.slotContext,
 		Paged: paged, PoolBytes: user.kvPoolBytes, Q8: user.planning.q8KV,
 		UseDraft: user.speculative == gpu.SpeculativeMTP,
 	}

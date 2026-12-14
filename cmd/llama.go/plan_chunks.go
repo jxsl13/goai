@@ -57,19 +57,24 @@ func choosePromptChunk(cal *gpu.Calibration, policy AdmissionPolicy, slots, toke
 	return min(defaultPromptChunk, extrapolated)
 }
 
-func chooseSpeculation(cal *gpu.Calibration, user settings) gpu.SpeculativeMode {
-	if user.userSet["speculative"] || user.speculative != "" && user.speculative != gpu.SpeculativeAuto {
-		return user.speculative
+func chooseSpeculation(cal *gpu.Calibration, user settings) (gpu.SpeculativeMode, int) {
+	explicit := user.userSet["speculative"] || user.speculative != "" && user.speculative != gpu.SpeculativeAuto
+	if explicit && user.speculative != gpu.SpeculativeAuto {
+		return user.speculative, 0
 	}
+	limit := 0
 	if cal != nil {
 		for _, probe := range cal.Speculation {
-			if probe.Streams == 1 && probe.Proposed > 0 && probe.Ordinary > 0 &&
-				probe.Adaptive > 0 && (!probe.MatchesOutput || probe.Adaptive >= probe.Ordinary) {
-				return gpu.SpeculativeOff
+			if probe.Streams > 0 && probe.Proposed > 0 && probe.Ordinary > 0 && probe.Adaptive > 0 &&
+				(!probe.MatchesOutput || probe.Adaptive >= probe.Ordinary) && (limit == 0 || probe.Streams < limit) {
+				limit = probe.Streams
 			}
 		}
 	}
-	return gpu.SpeculativeAuto
+	if limit == 1 && !explicit {
+		return gpu.SpeculativeOff, 0
+	}
+	return gpu.SpeculativeAuto, limit
 }
 
 func chooseWeightCache(model gpu.ModelMemory, cal *gpu.Calibration, req gpu.MetalMemoryRequest, capacity gpu.MetalMemoryCapacity) int64 {

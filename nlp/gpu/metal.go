@@ -119,9 +119,9 @@ func newQuantMetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, sequences int,
 	pooled := dev.NewDecodeRecorderPool()
 	configure := func(r recorder, err error) (recorder, error) {
 		r, err = uncachedMetalRecorder(r, err)
-		if err == nil && sequences >= 64 {
-			if cache, ok := r.(interface{ EnableBatchWeightCache() }); ok {
-				cache.EnableBatchWeightCache()
+		if err == nil && pool.cacheWeights(sequences) {
+			if cache, ok := r.(interface{ SetBatchWeightCache(bool) }); ok {
+				cache.SetBatchWeightCache(true)
 			}
 		}
 		return r, err

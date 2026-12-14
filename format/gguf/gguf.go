@@ -21,6 +21,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"path/filepath"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -358,10 +359,11 @@ func stringRecordSize[T ~[]byte | ~string](data T) (int, error) {
 // encoded) data section — shared by Read (which dequantizes each tensor) and ReadRaw (which
 // keeps each tensor in its quantized byte form).
 type parsed struct {
-	version uint32
-	meta    map[string]any
-	infos   []tensorInfo
-	data    []byte
+	version    uint32
+	meta       map[string]any
+	infos      []tensorInfo
+	data       []byte
+	dataOffset int64
 }
 
 // parse reads the GGUF header, metadata KVs, tensor infos and the aligned data section.
@@ -536,7 +538,7 @@ func parseSource(r io.Reader, mapped []byte) (*parsed, error) {
 		}
 	}
 
-	return &parsed{version: version, meta: meta, infos: infos, data: data}, nil
+	return &parsed{version: version, meta: meta, infos: infos, data: data, dataOffset: rd.n}, nil
 }
 
 // Read parses a GGUF stream, dequantizing every tensor to an F32 tensor (File.Tensors).
@@ -611,6 +613,7 @@ type RawFile struct {
 // rawFileOwner is indirect so even an accidental value-copy of RawFileHandle shares one close state
 // instead of copying a used sync.Once and risking a second munmap of the same address range.
 type rawFileOwner struct {
+	parts     []fingerprintPart
 	mappings  [][]byte
 	closeOnce sync.Once
 	closeErr  error
@@ -642,6 +645,7 @@ func (h *RawFileHandle) Close() error {
 			h.owner.release = nil
 			h.owner.mappings = nil
 		}
+		h.owner.parts = nil
 	})
 	return h.owner.closeErr
 }
@@ -758,7 +762,7 @@ func openRawMapped(mapped []byte, release func() error) (*RawFileHandle, error) 
 		var out *RawFile
 		out, err = readRawParsed(p)
 		if err == nil {
-			return &RawFileHandle{RawFile: out, owner: &rawFileOwner{release: release, mappings: [][]byte{mapped}}}, nil
+			return &RawFileHandle{RawFile: out, owner: &rawFileOwner{release: release, mappings: [][]byte{mapped}, parts: []fingerprintPart{{mapped: mapped, dataOffset: p.dataOffset}}}}, nil
 		}
 	}
 	return nil, errors.Join(err, release())
@@ -783,11 +787,21 @@ func openRawFile(path string, mode LoadMode) (*RawFileHandle, error) {
 			return nil, fmt.Errorf("gguf: cannot memory-map checkpoint %q", path)
 		}
 	}
-	raw, err := ReadRaw(bufio.NewReaderSize(f, 1<<20))
+	parsed, err := parse(bufio.NewReaderSize(f, 1<<20))
 	if err != nil {
 		return nil, err
 	}
-	return &RawFileHandle{RawFile: raw}, nil
+	raw, err := readRawParsed(parsed)
+	if err != nil {
+		return nil, err
+	}
+	info, statErr := f.Stat()
+	absolute, pathErr := filepath.Abs(path)
+	handle := &RawFileHandle{RawFile: raw}
+	if statErr == nil && pathErr == nil && info.Mode().IsRegular() {
+		handle.owner = &rawFileOwner{parts: []fingerprintPart{{path: absolute, info: info, dataOffset: parsed.dataOffset}}}
+	}
+	return handle, nil
 }
 
 // ReadFile parses a .gguf file.

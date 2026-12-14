@@ -21,6 +21,8 @@ import (
 type BatchSchedulerConfig struct {
 	// TokenBudget limits total decode and prefill rows per iteration. Zero uses 512.
 	TokenBudget int
+	// PrefillBatch limits prompt-only iterations. Zero uses TokenBudget.
+	PrefillBatch int
 	// PrefillChunk limits prompt rows while decode is active. Zero uses 32.
 	PrefillChunk int
 	// MaxWaiting bounds the admission queue. Zero uses 64.
@@ -30,6 +32,8 @@ type BatchSchedulerConfig struct {
 	ReusePrompt bool
 	// Speculative controls prompt lookup for greedy requests on supporting decoders.
 	Speculative SpeculativeMode
+	// LookupLimit pauses adaptive lookup at this many active requests. Zero uses 16.
+	LookupLimit int
 	// Admit checks the first queued request before reserving a decoder slot.
 	// Returning false leaves the queue in order. A lone request starts immediately.
 	Admit func(AdmissionState) bool
@@ -193,17 +197,23 @@ func NewBatchScheduler(dec gpudecode.BatchedLlama, cfg BatchSchedulerConfig) (*B
 }
 
 func newBatchScheduler(dec gpudecode.BatchedLlama, cfg BatchSchedulerConfig) (*BatchScheduler, error) {
-	if dec == nil || cfg.TokenBudget < 0 || cfg.PrefillChunk < 0 || cfg.MaxWaiting < 0 {
+	if dec == nil || cfg.TokenBudget < 0 || cfg.PrefillBatch < 0 || cfg.PrefillChunk < 0 || cfg.MaxWaiting < 0 || cfg.LookupLimit < 0 {
 		return nil, fmt.Errorf("nlp/gpu: invalid batch scheduler configuration")
 	}
 	if cfg.TokenBudget == 0 {
 		cfg.TokenBudget = 512
+	}
+	if cfg.PrefillBatch == 0 {
+		cfg.PrefillBatch = cfg.TokenBudget
 	}
 	if cfg.PrefillChunk == 0 {
 		cfg.PrefillChunk = 32
 	}
 	if cfg.MaxWaiting == 0 {
 		cfg.MaxWaiting = 64
+	}
+	if cfg.LookupLimit == 0 {
+		cfg.LookupLimit = batchedLookupSaturation
 	}
 	switch cfg.Speculative {
 	case "", SpeculativeOff, SpeculativeAuto, SpeculativePromptLookup, SpeculativeMTP:

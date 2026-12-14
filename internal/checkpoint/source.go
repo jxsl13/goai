@@ -18,6 +18,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/jxsl13/goai/internal/atomicfile"
 )
 
 const hubURL = "https://huggingface.co"
@@ -210,7 +212,7 @@ func (r resolver) fetchFile(ctx context.Context, dst, endpoint, token string, si
 	if size > 0 && resp.ContentLength >= 0 && resp.ContentLength != size {
 		return fmt.Errorf("model length %d does not match expected %d bytes", resp.ContentLength, size)
 	}
-	return atomicFile(dst, func(file *os.File) error {
+	err = atomicfile.Write(dst, func(file *os.File) error {
 		hash := sha256.New()
 		var dst io.Writer = file
 		if checksum != "" {
@@ -244,6 +246,11 @@ func (r resolver) fetchFile(ctx context.Context, dst, endpoint, token string, si
 		}
 		return nil
 	})
+	if err == nil && checksum != "" {
+		// Calibration can sample the file when a verified identity could not be persisted.
+		_ = recordVerifiedIdentity(dst, checksum)
+	}
+	return err
 }
 
 func cachedCheckpoint(path string, size int64) bool {
@@ -259,28 +266,4 @@ func cachedCheckpoint(path string, size int64) bool {
 	var magic [4]byte
 	_, err = io.ReadFull(file, magic[:])
 	return err == nil && string(magic[:]) == "GGUF"
-}
-
-func atomicFile(dst string, write func(*os.File) error) error {
-	dir := filepath.Dir(dst)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	file, err := os.CreateTemp(dir, ".download-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(file.Name())
-	if err := write(file); err != nil {
-		file.Close()
-		return err
-	}
-	if err := file.Sync(); err != nil {
-		file.Close()
-		return err
-	}
-	if err := file.Close(); err != nil {
-		return err
-	}
-	return os.Rename(file.Name(), dst)
 }

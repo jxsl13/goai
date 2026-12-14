@@ -51,7 +51,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	fs.SetOutput(output)
 	var alias string
 	var keyLists, keyFiles []string
-	var speculative string
+	var speculative, calibrate, kvType, fit string
 	var offload string
 	var loadMode string
 	var reasoning string
@@ -76,8 +76,8 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	fs.StringVar(&cfg.host, "host", "127.0.0.1", "listen IP, hostname, or Unix .sock path")
 	fs.IntVar(&cfg.port, "port", 9931, "TCP listen port")
 	fs.Int64Var(&timeoutSeconds, "timeout", 3600, "HTTP read and write timeout in seconds, 0 to disable")
-	fs.IntVar(&cfg.totalContext, "ctx-size", 0, "total context tokens across parallel generation slots, 0 to use the model default")
-	fs.IntVar(&cfg.parallel, "parallel", -1, "number of server slots, -1 to choose automatically")
+	fs.IntVar(&cfg.totalContext, "ctx-size", 0, "total context tokens across parallel generation slots, 0 to plan from the model and available memory")
+	fs.IntVar(&cfg.parallel, "parallel", -1, "number of server slots, -1 for adaptive admission")
 	fs.IntVar(&cfg.threads, "threads", -1, "CPU worker limit for Go operations, -1 to keep the Go runtime setting")
 	fs.BoolVar(&cfg.embedding, "embedding", false, "serve sentence embeddings for this GGUF")
 	fs.StringVar(&cfg.pooling, "pooling", "", "embedding pooling: mean, cls, last, or checkpoint default")
@@ -97,6 +97,14 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	fs.Int64Var(&cfg.kvPoolBytes, "kv-pool-bytes", 0, "paged Metal KV byte budget")
 	fs.StringVar(&offload, "n-gpu-layers", "auto", "Metal offload: auto, all, 0 for CPU generation, or a full-offload layer count")
 	fs.StringVar(&speculative, "speculative", "auto", "speculative decoding: auto, off, prompt-lookup, or mtp")
+	fs.StringVar(&calibrate, "calibrate", "auto", "Metal calibration: auto, off, force, or only")
+	fs.DurationVar(&cfg.planning.calibrateBudget, "calibrate-budget", 20*time.Second, "time budget for startup calibration")
+	fs.StringVar(&cfg.planning.profile, "profile", "balanced", "Metal planner profile: balanced, latency, or throughput")
+	fs.Float64Var(&cfg.planning.minStreamTPS, "min-stream-tps", 10, "minimum decode tokens per second for an admitted stream")
+	fs.StringVar(&kvType, "kv-type", "f16", "Metal attention cache: f16 or q8")
+	fs.StringVar(&fit, "fit", "on", "fit automatic Metal allocations to available memory: on or off")
+	fs.Int64Var(&cfg.planning.fitMarginMiB, "fit-target", 0, "unused host and Metal working-set margin in MiB")
+	fs.IntVar(&cfg.planning.fitContext, "fit-ctx", 0, "minimum context tokens for automatic Metal fitting")
 	fs.StringVar(&cfg.chatTemplate, "chat-template", "", "chat template family, or detect from GGUF")
 	fs.StringVar(&cfg.apiPrefix, "api-prefix", "", "URL prefix for HTTP routes")
 	fs.Func("api-key", "comma-separated bearer tokens for API routes", func(value string) error {
@@ -138,6 +146,14 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		{"timeout", "LLAMA_ARG_TIMEOUT", []string{"to"}},
 		{"ctx-size", "LLAMA_ARG_CTX_SIZE", []string{"c"}},
 		{"parallel", "LLAMA_ARG_N_PARALLEL", []string{"np"}},
+		{"calibrate", "GOAI_CALIBRATE", nil},
+		{"calibrate-budget", "", nil},
+		{"profile", "", nil},
+		{"min-stream-tps", "", nil},
+		{"kv-type", "", nil},
+		{"fit", "LLAMA_ARG_FIT", nil},
+		{"fit-target", "LLAMA_ARG_FIT_TARGET", nil},
+		{"fit-ctx", "LLAMA_ARG_FIT_CTX", nil},
 		{"threads", "LLAMA_ARG_THREADS", []string{"t"}},
 		{"embedding", "LLAMA_ARG_EMBEDDINGS", []string{"embeddings"}},
 		{"pooling", "LLAMA_ARG_POOLING", nil},
@@ -243,6 +259,46 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	cfg.explicitNormalize = provided["embd-normalize"]
 	cfg.explicitBatch = provided["batch-size"] || provided["b"] || provided["ubatch-size"] || provided["ub"]
 	cfg.speculative = gpu.SpeculativeMode(speculative)
+	switch cfg.speculative {
+	case gpu.SpeculativeAuto, gpu.SpeculativeOff, gpu.SpeculativePromptLookup, gpu.SpeculativeMTP:
+	default:
+		return cfg, fmt.Errorf("llama.go: --speculative must be auto, off, prompt-lookup, or mtp")
+	}
+	cfg.planning.calibrate = calibrationMode(calibrate)
+	switch cfg.planning.calibrate {
+	case calibrationAuto, calibrationOff, calibrationForce, calibrationOnly:
+	default:
+		return cfg, fmt.Errorf("llama.go: --calibrate must be auto, off, force, or only")
+	}
+	switch cfg.planning.profile {
+	case "balanced", "latency", "throughput":
+	default:
+		return cfg, fmt.Errorf("llama.go: --profile must be balanced, latency, or throughput")
+	}
+	switch kvType {
+	case "f16", "q8":
+		cfg.planning.q8KV = kvType == "q8"
+	default:
+		return cfg, fmt.Errorf("llama.go: --kv-type must be f16 or q8")
+	}
+	switch fit {
+	case "on", "off":
+		cfg.planning.fitOff = fit == "off"
+	default:
+		return cfg, fmt.Errorf("llama.go: --fit must be on or off")
+	}
+	if cfg.planning.calibrateBudget <= 0 {
+		return cfg, fmt.Errorf("llama.go: --calibrate-budget must be positive")
+	}
+	if floor := cfg.planning.minStreamTPS; floor <= 0 || math.IsNaN(floor) || math.IsInf(floor, 0) {
+		return cfg, fmt.Errorf("llama.go: --min-stream-tps must be finite and positive")
+	}
+	if cfg.planning.fitContext < 0 || cfg.planning.fitMarginMiB < 0 || cfg.planning.fitMarginMiB > math.MaxInt64>>20 {
+		return cfg, fmt.Errorf("llama.go: invalid --fit-ctx or --fit-target")
+	}
+	if cfg.embedding && (cfg.planning.calibrate == calibrationForce || cfg.planning.calibrate == calibrationOnly || cfg.planning.q8KV) {
+		return cfg, fmt.Errorf("llama.go: calibration and Q8 KV require Metal generation")
+	}
 	for name := range strings.SplitSeq(alias, ",") {
 		if name = strings.TrimSpace(name); name != "" && !slices.Contains(cfg.aliases, name) {
 			cfg.aliases = append(cfg.aliases, name)
@@ -291,9 +347,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	if cfg.embedding && (cfg.slotContext > 0 || cfg.unifiedKV || cfg.kvPoolBytes > 0) {
 		return cfg, fmt.Errorf("llama.go: shared KV flags apply to generation")
 	}
-	if cfg.slotContext > 0 && !cfg.unifiedKV && cfg.kvPoolBytes == 0 {
-		return cfg, fmt.Errorf("llama.go: --kv-unified-per-slot requires a shared KV pool")
-	}
+
 	if cfg.kvPoolBytes > 0 && cfg.totalContext > 0 {
 		return cfg, fmt.Errorf("llama.go: set a shared pool size in bytes or tokens")
 	}
@@ -329,6 +383,9 @@ func (cfg settings) selectCPU(metalAvailable bool) bool {
 }
 
 func (cfg settings) validateCPUSettings() error {
+	if cfg.planning.calibrate == calibrationForce || cfg.planning.calibrate == calibrationOnly || cfg.planning.q8KV {
+		return fmt.Errorf("llama.go: calibration and Q8 KV require Metal generation")
+	}
 	if cfg.device == metalDeviceID {
 		return fmt.Errorf("llama.go: CPU generation cannot offload to %s", metalDeviceID)
 	}

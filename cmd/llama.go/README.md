@@ -13,8 +13,9 @@ go run ./cmd/llama.go \
 The default address is `127.0.0.1:9931`. Set `--parallel 1` for one
 generation slot. `--ctx-size` sets the total token capacity across slots.
 With four contiguous slots, `--ctx-size 8192` gives each slot 2,048 tokens.
-With `--kv-unified`, slots share a paged token pool and
-`--kv-unified-per-slot` limits each request independently.
+Supported Metal models share a paged token pool by default. Within that pool,
+`--kv-unified-per-slot` limits each request independently. Use
+`--kv-unified=false` for contiguous KV.
 
 Use `--threads N`, `-t N`, or `LLAMA_ARG_THREADS` to set the Go runtime
 worker limit for CPU work. The default (`-1`) leaves the runtime setting
@@ -66,7 +67,7 @@ The default `auto` enables thinking when the chat template supports it.
 Requests can override the mode with `reasoning_effort` or
 `chat_template_kwargs.enable_thinking`.
 
-The default `--speculative auto` uses adaptive prompt lookup for greedy requests. Metal can verify drafts from several active slots in one batch, within the row and checkpoint budgets. Adaptive drafting pauses at sixteen active requests. Set `--speculative prompt-lookup` to skip adaptive gating or `--speculative off` to disable speculation. A request can opt out with `"speculative": false`. Responses with drafts include accepted and rejected prediction token counts in `usage.completion_tokens_details`.
+The default `--speculative auto` uses adaptive prompt lookup for greedy requests. Metal can verify drafts from several active slots in one batch, within the row and checkpoint budgets. Calibration can lower the active-request threshold for adaptive drafting. The fallback threshold is sixteen active requests. Set `--speculative prompt-lookup` to skip adaptive gating or `--speculative off` to disable speculation. A request can opt out with `"speculative": false`. Responses with drafts include accepted and rejected prediction token counts in `usage.completion_tokens_details`.
 
 Use `--speculative mtp` with a Qwen3.5-family GGUF that embeds a next-token-prediction head. Metal drafts one token per eligible slot and verifies the drafts together. Matching idle slots retain both the target and draft prefix state. Saturated batches with sixteen active requests use ordinary decoding.
 
@@ -81,6 +82,32 @@ starting with `#` ignored. The server accepts tokens from both sources.
 Set the HTTP request read and response write deadlines in seconds with
 `--timeout N`, `-to N`, or `LLAMA_ARG_TIMEOUT`. The default is 3,600 seconds.
 Use `0` to disable these deadlines.
+
+## What llama.go chooses for you
+
+On Metal, `llama.go -m model.gguf` sizes the context and KV pool from the
+checkpoint, the Metal working-set limit, and available host memory.
+`--parallel -1` enables adaptive admission and `--ctx-size 0` lets the planner
+choose the context. A positive `--parallel` fixes the slot count.
+
+Startup reports the plan and its reasons. `GET /props` returns the slot count,
+context limit, and `goai_plan` using the same API prefix and authentication as
+the completion routes. To print the plan as JSON and exit, run
+`llama.go -m model.gguf --calibrate only`.
+
+- `--calibrate auto` uses compatible saved measurements and calibrates on a
+  cache miss. `--calibrate force` refreshes measurements. `--calibrate off`
+  plans from the model and bandwidth estimates. `GOAI_CALIBRATE` sets the
+  default mode, and `--calibrate-budget` defaults to `20s`.
+- Clean measurements are cached under `goai/calibration/v1` in the OS user
+  cache directory. When the GPU starts out busy, the planner uses provisional
+  estimates and will try again on a later start.
+- `--profile balanced|latency|throughput` selects the admission policy.
+  `--min-stream-tps` overrides the per-stream decode floor.
+- `--fit on|off` controls fitting for automatic context selection.
+  `--fit-target` sets the unused memory margin in MiB, and `--fit-ctx` sets
+  a minimum automatic context in tokens. `--kv-type q8` opts into quantized
+  KV on Qwen3.5 with one contiguous slot. Binary16 KV remains the default.
 
 ## Model sources
 

@@ -32,8 +32,8 @@ func TestLlamaServerFlags(t *testing.T) {
 	if cfg.modelSource.Path != "cli.gguf" || !slices.Equal(cfg.aliases, []string{"one", "two"}) {
 		t.Fatalf("model %q, aliases %v", cfg.modelSource.Path, cfg.aliases)
 	}
-	if capacity, err := cfg.generationCapacity("qwen3", 32768); err != nil || capacity != (generationCapacity{slots: 4, context: 2048}) {
-		t.Fatalf("contiguous context: %+v, %v", capacity, err)
+	if cfg.parallel != 4 || cfg.totalContext != 8192 || !cfg.userSet["parallel"] || !cfg.userSet["ctx-size"] {
+		t.Fatalf("explicit parallel or context settings were lost: %+v", cfg)
 	}
 
 	cfg, err = parseSettings([]string{"-m", "cli.gguf", "-np", "4", "-c", "1000", "-kvu", "--kv-unified-per-slot", "600", "--host", "/tmp/llama.sock"}, io.Discard, noEnvironment)
@@ -43,12 +43,11 @@ func TestLlamaServerFlags(t *testing.T) {
 	if network, address := cfg.listenAddress(); network != "unix" || address != "/tmp/llama.sock" {
 		t.Fatalf("listen: %q %q", network, address)
 	}
-	want := generationCapacity{slots: 4, context: 600, poolTokens: 1000}
-	if capacity, err := cfg.generationCapacity("llama", 2048); err != nil || capacity != want {
-		t.Fatalf("unified context: %+v, %v", capacity, err)
+	if cfg.parallel != 4 || cfg.totalContext != 1000 || cfg.slotContext != 600 || !cfg.unifiedKV || !cfg.userSet["kv-unified"] {
+		t.Fatalf("explicit shared-context settings were lost: %+v", cfg)
 	}
 
-	for _, args := range [][]string{{"--listen", ":8000"}, {"--parallel", "0"}, {"--kv-unified-per-slot", "30"}, {"--port", "65536"}} {
+	for _, args := range [][]string{{"--listen", ":8000"}, {"--parallel", "0"}, {"--kv-unified-per-slot", "-30"}, {"--port", "65536"}} {
 		if _, err := parseSettings(append([]string{"-m", "fixture"}, args...), io.Discard, noEnvironment); err == nil {
 			t.Fatalf("accepted invalid flags %v", args)
 		}

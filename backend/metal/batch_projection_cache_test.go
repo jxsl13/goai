@@ -58,7 +58,7 @@ func TestMappedBatchProjectionCache(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer r.Free()
-				r.(interface{ EnableBatchWeightCache() }).EnableBatchWeightCache()
+				r.(interface{ SetBatchWeightCache(bool) }).SetBatchWeightCache(true)
 				if err := r.QMatMulResident(x, w, out, rows); err != nil {
 					t.Fatal(err)
 				}

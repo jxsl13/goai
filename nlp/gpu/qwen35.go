@@ -230,9 +230,9 @@ func newQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, slots in
 	pooled := dev.NewDecodeRecorderPool()
 	acquire := func(concurrent bool) (recorder, error) {
 		r, err := uncachedMetalRecorder(pooled(concurrent))
-		if err == nil && slots >= 64 {
-			if cache, ok := r.(interface{ EnableBatchWeightCache() }); ok {
-				cache.EnableBatchWeightCache()
+		if err == nil && cfg.pool.cacheWeights(slots) {
+			if cache, ok := r.(interface{ SetBatchWeightCache(bool) }); ok {
+				cache.SetBatchWeightCache(true)
 			}
 		}
 		return r, err

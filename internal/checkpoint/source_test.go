@@ -91,6 +91,19 @@ func TestHuggingFaceShardsAndOffline(t *testing.T) {
 	if err != nil || offline != got || requests != 3 {
 		t.Fatalf("offline: path %q, err %v, requests %d", offline, err, requests)
 	}
+	firstDigest := sha256.Sum256(payloads[0])
+	secondDigest := sha256.Sum256(payloads[1])
+	expectedFingerprint := fmt.Sprintf("%x", sha256.Sum256(append(firstDigest[:], secondDigest[:]...)))
+	if fingerprint, ok := VerifiedFingerprint(got); !ok || fingerprint != expectedFingerprint {
+		t.Fatalf("verified shard fingerprint %q, want %q", fingerprint, expectedFingerprint)
+	}
+	secondPath := filepath.Join(filepath.Dir(got), filepath.Base(names[1]))
+	if err := os.WriteFile(secondPath, []byte("GGUF changed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := VerifiedFingerprint(got); ok {
+		t.Fatal("used the verified identity after a shard changed")
+	}
 }
 
 func TestRejectInvalidDownload(t *testing.T) {
