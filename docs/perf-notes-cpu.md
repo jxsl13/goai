@@ -796,3 +796,23 @@ On an M2 Pro with Go 1.27.5, `BenchmarkQwen35CPUWorkingStorage` used four synthe
 The Darwin arm64 CPUQ8K worker team now fuses gate, up, SiLU, activation quantization and down for 2–32 rows. Gate and up intermediates stay in per-worker scratch, and the down projection reads the packed hidden rows. An unpaired last row uses the same quantized activation layout as single-token decode. A rejected activation still falls back to one-token arithmetic.
 
 On an M2 Pro with eight threads, `BenchmarkSwiGLUStrictPrefillStorage` reduced allocated bytes for a 32-row fixture from 629,192 to 94,235. The fixture verifies bitwise parity with separate projections and checks the first and last rows against one-token execution. A 32-row batch through the first feed-forward layer of Qwen3.5-9B Q4_K_M matched all 131,072 reference values bit for bit. Reproduce the checkpoint test with `GOAI_TEST_QWEN35_CPU_GGUF=/path/to/model.gguf go test ./backend/cpuq8k -run '^TestQwen35CheckpointSwiGLUPrefill$' -count=1`.
+
+### Qwen3.5 parallel CPU convolution
+
+The recurrent convolution computes disjoint channels in parallel while
+retaining token order within a channel and tap order within each output.
+The checkpoint test checks the result, final window and first-row
+checkpoint exactly against serial convolution.
+
+On an M2 Pro with Go 1.27.5 and eight CPU workers, a same-process timing
+test alternated the convolution settings over the same loaded
+Qwen3.5-9B Q4_K_M checkpoint. Median 64-token decode rose from 15.97 to
+16.23 output tok/s. Median 128-token prefill including the first prediction
+rose from 39.32 to 42.21 input tok/s. A separate four-pair comparison
+against the previous tree measured 15.32 to 16.26 decode tok/s and
+35.59 to 40.73 prefill tok/s. The exact-logit and first-token checks
+matched the reference.
+
+In the CPU-only comparison, llama.cpp b13269 `467be7e23` reached a median
+21.07 decode tok/s at eight threads with GPU devices disabled. The
+remaining decode gap is tracked in [#1797](https://github.com/jxsl13/goai/issues/1797).
