@@ -18,16 +18,28 @@ import (
 // Weights includes the mapped embedding and optional draft tensors. MetalWeights
 // estimates the buffers Metal retains for the target stack at construction.
 type ModelMemory struct {
-	Weights, MetalWeights       int64
-	KVPerToken                  map[kvStorage]int64
-	StatePerStream              int64
-	ScratchPerRow, FixedScratch int64
-	TrainedContext              int
-	SupportsQ8KV                bool
-	Draft                       *DraftMemory
-	architecture                string
-	singleHistory               int64
-	windowKV                    []windowKVMemory
+	// Weights is the total byte count of the checkpoint tensors.
+	Weights int64
+	// MetalWeights estimates the weight buffers retained at construction.
+	MetalWeights int64
+	// KVPerToken stores unbounded KV bytes per token for each storage format.
+	KVPerToken map[kvStorage]int64
+	// StatePerStream is the persistent recurrent state in bytes per sequence.
+	StatePerStream int64
+	// ScratchPerRow estimates temporary projection memory per prompt row.
+	ScratchPerRow int64
+	// FixedScratch estimates the workspace allocated at decoder construction.
+	FixedScratch int64
+	// TrainedContext is the maximum context length declared by the checkpoint.
+	TrainedContext int
+	// SupportsQ8KV reports whether the decoder can store its KV cache in Q8.
+	SupportsQ8KV bool
+	// Draft describes the optional embedded next-token predictor.
+	Draft *DraftMemory
+
+	architecture  string
+	singleHistory int64
+	windowKV      []windowKVMemory
 }
 
 type windowKVMemory struct {
@@ -38,8 +50,12 @@ type windowKVMemory struct {
 // DraftMemory describes the extra decoder activated by an embedded MTP head.
 // Its optional KV and scratch are in addition to the target decoder's state.
 type DraftMemory struct {
-	KVPerToken                  map[kvStorage]int64
-	ScratchPerRow, FixedScratch int64
+	// KVPerToken stores draft KV bytes per token for each storage format.
+	KVPerToken map[kvStorage]int64
+	// ScratchPerRow estimates temporary draft workspace per token row.
+	ScratchPerRow int64
+	// FixedScratch estimates the draft buffers retained at construction.
+	FixedScratch int64
 }
 
 // ProfileGGUF estimates mapped Metal decoder memory before allocation,
