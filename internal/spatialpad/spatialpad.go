@@ -5,7 +5,6 @@ package spatialpad
 
 import (
 	"fmt"
-	"math"
 
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/tensor"
@@ -77,22 +76,15 @@ func crop[T float32 | float64](src, dst []T, planes, h, w, p int) {
 	}
 }
 
-// PoolInput applies PoolAttrs.Pad the way PyTorch's MaxPool2d and AvgPool2d do
-// (count_include_pad=True): max pooling pads with −Inf, average pooling with
-// zeros, and the window count stays Kernel². It returns the padded input and
-// the attributes with Pad cleared, so the caller can pool without padding.
-// Like PyTorch, Pad may be at most half the kernel.
-func PoolInput(x *tensor.Tensor, attrs backend.Attrs, isMax bool) (*tensor.Tensor, backend.Attrs, error) {
+// PoolInput validates and applies PoolAttrs.Pad using fill. It clears Pad in
+// the returned attributes so the pooling kernel reads the padded input directly.
+func PoolInput(x *tensor.Tensor, attrs backend.Attrs, fill float64) (*tensor.Tensor, backend.Attrs, error) {
 	pa, _ := attrs.(backend.PoolAttrs)
 	if pa.Pad == 0 {
 		return x, attrs, nil
 	}
-	if pa.Pad < 0 || 2*pa.Pad > pa.Kernel {
+	if pa.Pad < 0 || pa.Pad > pa.Kernel/2 {
 		return nil, nil, fmt.Errorf("pool pad %d must be between 0 and half the kernel %d", pa.Pad, pa.Kernel)
-	}
-	fill := 0.0
-	if isMax {
-		fill = math.Inf(-1)
 	}
 	xp, err := Pad(x, pa.Pad, fill)
 	if err != nil {

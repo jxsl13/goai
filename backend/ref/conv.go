@@ -172,7 +172,7 @@ func maxPool2dKernel(ctx *backend.Context, in []*tensor.Tensor, attrs backend.At
 	if len(in) != 1 {
 		return nil, fmt.Errorf("ref: maxpool2d wants 1 input, got %d", len(in))
 	}
-	x, attrs, err := spatialpad.PoolInput(in[0], attrs, true)
+	x, attrs, err := spatialpad.PoolInput(in[0], attrs, math.Inf(-1))
 	if err != nil {
 		return nil, fmt.Errorf("ref: %w", err)
 	}
@@ -238,7 +238,7 @@ func avgPool2dKernel(ctx *backend.Context, in []*tensor.Tensor, attrs backend.At
 	if len(in) != 1 {
 		return nil, fmt.Errorf("ref: avgpool2d wants 1 input, got %d", len(in))
 	}
-	x, attrs, err := spatialpad.PoolInput(in[0], attrs, false)
+	x, attrs, err := spatialpad.PoolInput(in[0], attrs, 0)
 	if err != nil {
 		return nil, fmt.Errorf("ref: %w", err)
 	}
