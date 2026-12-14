@@ -176,6 +176,7 @@ const (
 	OpPatchEmbedSequence                  // biased patch projection packed after one shared class row per batch plus shared positions
 	OpPatchEmbedSequenceBackward          // fused boundary backward: (...,dO)→(dPatches,dClass,dPos,dW,dB)
 	OpUpsample2D                          // resize x[N,C,H,W] to [N,C,OutH,OutW], nearest or bilinear (UpsampleAttrs)
+	OpGridSample                          // sample x[N,C,H,W] at grid[N,Ho,Wo,2] → [N,C,Ho,Wo], bilinear, zero padding (GridSampleAttrs)
 
 	numOps
 )
@@ -291,6 +292,7 @@ var opName = [...]string{
 	OpPatchEmbedSequence:                  "patch_embed_sequence",
 	OpPatchEmbedSequenceBackward:          "patch_embed_sequence_backward",
 	OpUpsample2D:                          "upsample2d",
+	OpGridSample:                          "grid_sample",
 }
 
 // String implements fmt.Stringer.

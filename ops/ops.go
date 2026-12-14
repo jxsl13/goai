@@ -230,6 +230,14 @@ func Upsample2D(x *tensor.Tensor, outH, outW int, mode backend.UpsampleMode) (*t
 	return eagerA(backend.OpUpsample2D, backend.UpsampleAttrs{OutH: outH, OutW: outW, Mode: mode}, x)
 }
 
+// GridSample samples x[N,C,H,W] at the points of grid[N,Ho,Wo,2] and returns
+// [N,C,Ho,Wo]. Grid points are (x, y) pairs normalized to [-1, 1]; samples are
+// bilinear and points outside the image read zero, as PyTorch's
+// grid_sample(mode="bilinear", padding_mode="zeros", align_corners=alignCorners).
+func GridSample(x, grid *tensor.Tensor, alignCorners bool) (*tensor.Tensor, error) {
+	return eagerA(backend.OpGridSample, backend.GridSampleAttrs{AlignCorners: alignCorners}, x, grid)
+}
+
 // Softmax applies the numerically stable softmax over the last axis.
 func Softmax(x *tensor.Tensor) (*tensor.Tensor, error) { return eager(backend.OpSoftmax, x) }
 

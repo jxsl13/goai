@@ -1217,6 +1217,20 @@ int vk_crossentropy_f32(const uint32_t* spv, int spvLen,
     return vk_dispatch(spv, spvLen, 3, lens, data, up, down, &pc, sizeof(pc), (uint32_t)b, 1u, 1u);
 }
 
+// vk_grid_sample_f32: one invocation per grid point, 256 per workgroup.
+int vk_grid_sample_f32(const uint32_t* spv, int spvLen, const float* X, const float* G, float* O,
+                       int n, int c, int h, int w, int points, int alignCorners) {
+    VkDeviceSize lens[3] = {
+        (VkDeviceSize)n * c * h * w * sizeof(float),
+        (VkDeviceSize)n * points * 2 * sizeof(float),
+        (VkDeviceSize)n * c * points * sizeof(float),
+    };
+    void* data[3] = { (void*)X, (void*)G, O };
+    int up[3] = {1, 1, 0}, down[3] = {0, 0, 1};
+    struct { int32_t n, c, h, w, points, alignCorners; } pc = { n, c, h, w, points, alignCorners != 0 };
+    return vk_dispatch(spv, spvLen, 3, lens, data, up, down, &pc, sizeof(pc), ((uint32_t)(n * points) + 255u) / 256u, 1u, 1u);
+}
+
 // vk_embed_f32 (§T403): row gather O[m,d], O[i,:]=Table[Idx[i],:]. One invocation per output elem.
 int vk_embed_f32(const uint32_t* spv, int spvLen,
                  const float* Table, const float* Idx, float* O, int n, int m, int d) {

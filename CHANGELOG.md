@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Added `backend.OpGridSample` (`ops.GridSample`), PyTorch's `grid_sample` with bilinear sampling, zero padding and an `AlignCorners` attribute. It has reference, CPU, Metal and Vulkan kernels and matches torch on points inside and outside the image: within 1e-12 in float64 on ref and CPU (which agree bit for bit), and within 2e-6 in float32 on Metal and Vulkan. It is the sampling step of RT-DETR's multi-scale deformable attention (#1989).
+
 - Added `gpu.GeneratePaddleOCRImage`, which reads images with PaddleOCR-VL on Metal. It feeds `vision.PaddleOCRProjector` rows into the dense decoder with multimodal rotary positions (`LlamaConfig.MRoPESections`, from `paddleocr.rope.dimension_sections`). On a rendered invoice line the first-step logits are within 0.003 of float64 Transformers, and the greedy answer is identical, for both mapped and in-memory weights. `scripts/golden_paddleocr_vision.py` now refuses a Transformers whose position-table interpolation differs from the original. CPU and Vulkan image paths are still missing.
 
 - Fixed `nlp.SPMFromGGUF` and `nlp.UnigramFromGGUF` ignoring `tokenizer.ggml.add_space_prefix`. They always prepended a `▁` to the text and after each special token. Gemma (1–3) and ERNIE/PaddleOCR-VL GGUFs set the flag to false, so every chat turn was mis-tokenized: Gemma 3's `user` became `▁user`. Encodings now match llama.cpp on Gemma 3 1B and PaddleOCR-VL-1.5.

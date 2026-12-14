@@ -95,3 +95,17 @@ func ExamplePoolOption() {
 	fmt.Println(y.Shape(), y.Storage().F32())
 	// Output: (1, 1, 2, 2) [6 8 14 16]
 }
+
+// GridSample reads a 2×2 image at normalized (x, y) points. The centre of the
+// image averages all four pixels, and a point beyond the right edge reads zero.
+func ExampleGridSample() {
+	x := tensor.FromFloat64(tensor.Shape{1, 1, 2, 2}, []float64{1, 2, 3, 4})
+	grid := tensor.FromFloat64(tensor.Shape{1, 1, 3, 2}, []float64{
+		0, 0, // image centre
+		-0.5, -0.5, // centre of the top-left pixel
+		2, 0, // outside the image
+	})
+	y, _ := ops.GridSample(x, grid, false)
+	fmt.Println(y.AtF64(0, 0, 0, 0), y.AtF64(0, 0, 0, 1), y.AtF64(0, 0, 0, 2))
+	// Output: 2.5 1 0
+}

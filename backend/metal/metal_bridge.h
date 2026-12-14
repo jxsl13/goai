@@ -876,3 +876,9 @@ int mtl_recorder_mamba2_mix(void *rec, void *projected, void *filter, void *bias
     int headWidth, int groups, int taps, float eps, int reset, int barrierBefore);
 
 #endif
+
+// mtl_set_grid_sample_source hands over the grid_sample kernel source.
+void mtl_set_grid_sample_source(const char *source, size_t length);
+// mtl_grid_sample_f32 samples X[n,c,h,w] at G[n,points,2] into O[n,c,points]:
+// bilinear, zero padding, PyTorch grid_sample semantics.
+int mtl_grid_sample_f32(const float *X, const float *G, float *O, int n, int c, int h, int w, int points, int alignCorners);

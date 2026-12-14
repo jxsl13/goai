@@ -160,6 +160,17 @@ type UpsampleAttrs struct {
 
 func (UpsampleAttrs) opAttrs() {}
 
+// GridSampleAttrs parameterises OpGridSample, which samples bilinearly with
+// zero padding as PyTorch's grid_sample(mode="bilinear", padding_mode="zeros").
+type GridSampleAttrs struct {
+	// AlignCorners maps grid -1 and 1 to the centres of the corner pixels.
+	// The zero value maps them to the outer edges of the corner pixels,
+	// PyTorch's default align_corners=False.
+	AlignCorners bool
+}
+
+func (GridSampleAttrs) opAttrs() {}
+
 // ReduceAttrs parameterises the axis-reductions (OpSum, OpMean, OpMax, OpMin).
 // Its zero value (Axes nil, KeepDims false) already means "reduce over every axis
 // to a scalar", so no defaulting is needed.
@@ -884,6 +895,7 @@ var opAttrsSpec = [numOps]attrsSpec{
 	OpPatchEmbedSequence:                  attrsOf(PatchEmbedSequenceAttrs{}),
 	OpPatchEmbedSequenceBackward:          attrsOf(PatchEmbedSequenceAttrs{}),
 	OpUpsample2D:                          attrsOf(UpsampleAttrs{}),
+	OpGridSample:                          attrsOf(GridSampleAttrs{}),
 	OpRMSNorm:                             attrsOf(NormAttrs{}),
 	OpRMSNormBackward:                     attrsOf(NormAttrs{}),
 	OpRoPE:                                attrsOf(RoPEAttrs{}),

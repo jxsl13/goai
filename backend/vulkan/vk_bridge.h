@@ -121,6 +121,10 @@ int vk_batch_dispatch_bench(const uint32_t* spv, int spvLen, int iters, int oneB
 int vk_crossentropy_f32(const uint32_t* spv, int spvLen,
                         const float* Z, const float* T, float* L, int b, int c);
 
+// vk_grid_sample_f32 samples X[n,c,h,w] at G[n,points,2] into O[n,c,points]:
+// bilinear, zero padding, PyTorch grid_sample semantics.
+int vk_grid_sample_f32(const uint32_t* spv, int spvLen, const float* X, const float* G, float* O,
+                       int n, int c, int h, int w, int points, int alignCorners);
 // vk_embed_f32 (§T403): row gather O[m,d], O[i,:]=Table[Idx[i],:].
 int vk_embed_f32(const uint32_t* spv, int spvLen,
                  const float* Table, const float* Idx, float* O, int n, int m, int d);
