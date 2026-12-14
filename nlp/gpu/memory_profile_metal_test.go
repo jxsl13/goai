@@ -44,6 +44,8 @@ func TestMappedMetalMemoryProfile(t *testing.T) {
 		"dense-metal/Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
 		"dense-metal/Qwen3-8B-Q4_K_M.gguf",
 		"dense-metal/granite-4.2-3b-Q4_K_M.gguf",
+		"k2-horizon/Diplodocus-preview-Q4_K_M.gguf",
+		"translation/Hy-MT2-1.8B-Q4_K_M.gguf",
 	} {
 		t.Run(filepath.Base(name), func(t *testing.T) {
 			raw, err := gguf.OpenRawModel(filepath.Join(root, name))
@@ -54,7 +56,11 @@ func TestMappedMetalMemoryProfile(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer raw.Close()
-			checkMappedAllocation(t, raw, 1024, 1)
+			if raw.Metadata["general.architecture"] == "k2-horizon" {
+				checkMappedAllocation(t, raw, 0, 1)
+			} else {
+				checkMappedAllocation(t, raw, 1024, 1)
+			}
 		})
 	}
 }
@@ -69,13 +75,31 @@ func checkMappedAllocation(t *testing.T, raw *gguf.RawFileHandle, context, slots
 	if !ok {
 		t.Fatal("Metal memory accounting unavailable")
 	}
-	model, err := NewBatchedMetalFromGGUF(raw, slots, context)
-	if err != nil {
-		t.Fatal(err)
+	var loadedContext int
+	if raw.Metadata["general.architecture"] == "hunyuan-dense" {
+		model, err := NewQuantMetalFromGGUF(raw, context)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer model.Release()
+		loadedContext = model.Ctx()
+	} else {
+		model, err := NewBatchedMetalFromGGUF(raw, slots, context)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer model.Close()
+		loadedContext = model.Ctx()
 	}
-	defer model.Close()
+	wantContext := context
+	if wantContext == 0 {
+		wantContext = min(8192, memory.TrainedContext)
+	}
+	if loadedContext != wantContext {
+		t.Fatalf("decoder chose %d context tokens, want %d", loadedContext, wantContext)
+	}
 	_, after, _, ok := metal.MemoryBudget()
-	actual, estimate := after-before, memory.ProjectedMetalBytes(context, slots)
+	actual, estimate := after-before, memory.ProjectedMetalBytes(wantContext, slots)
 	if !ok || actual <= 0 {
 		t.Fatalf("invalid Metal allocation delta: before=%d after=%d", before, after)
 	}
