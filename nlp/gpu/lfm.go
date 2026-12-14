@@ -52,6 +52,14 @@ func newLFMMetal(raw *gguf.RawFileHandle, limit int) (*Decoder, error) {
 	if compactKVHead(c.HeadDim) {
 		storage = kvF16
 	}
+	memory, err := liquidMemoryProfile(raw, model)
+	if err != nil {
+		return nil, err
+	}
+	budget, known := decoderMemoryBudget(dev)
+	if _, err := memory.fitContext(limit, c.Context, 1, storage, budget, known, 0); err != nil {
+		return nil, err
+	}
 	if err := setMetalKVStorage(&ops, dev, storage); err != nil {
 		return nil, err
 	}

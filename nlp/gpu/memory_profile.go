@@ -11,6 +11,7 @@ import (
 	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/internal/gemmatext"
 	"github.com/jxsl13/goai/internal/gptoss"
+	"github.com/jxsl13/goai/internal/lfm"
 	"github.com/jxsl13/goai/internal/nemotronh"
 	"github.com/jxsl13/goai/internal/spark"
 	"github.com/jxsl13/goai/nlp"
@@ -44,7 +45,7 @@ type DraftMemory struct {
 	ScratchPerRow, FixedScratch int64
 }
 
-// ProfileGGUF estimates memory for mapped dense, Gemma 3, GPT-OSS,
+// ProfileGGUF estimates memory for mapped dense, Gemma 3, GPT-OSS, Liquid,
 // Nemotron-H, Qwen3.5, and Spark decoders before allocating Metal buffers.
 func ProfileGGUF(raw *gguf.RawFileHandle) (ModelMemory, error) {
 	if raw == nil || raw.RawFile == nil {
@@ -65,6 +66,12 @@ func ProfileGGUF(raw *gguf.RawFileHandle) (ModelMemory, error) {
 		}
 		defer model.Close()
 		return gptossMemoryProfile(raw, w)
+	case "lfm2", "lfm2moe", "lfm3":
+		model, err := lfm.Load(raw)
+		if err != nil {
+			return ModelMemory{}, err
+		}
+		return liquidMemoryProfile(raw, model)
 	case "nemotron_h_moe":
 		model, w, err := loadNemotronHMetalWeights(raw)
 		if err != nil {
@@ -236,6 +243,35 @@ func gptossMemoryProfile(raw *gguf.RawFileHandle, w gptoss.Weights) (ModelMemory
 	m.ScratchPerRow = decoderScratchBytes(w.Dim, w.Heads*w.HeadDim, w.KVHeads*w.HeadDim,
 		layer.Hidden, len(layer.Experts), 0, true, true)
 	m.FixedScratch = m.ScratchPerRow + 4*(int64(w.Embedding.Shape[0])+int64(w.HeadDim))
+	return m, nil
+}
+
+func liquidMemoryProfile(raw *gguf.RawFileHandle, model *lfm.Model) (ModelMemory, error) {
+	c := model.Config
+	m := newMemoryProfile(raw, len(model.Layers))
+	m.TrainedContext = c.Context
+	var fullAttention int
+	for _, layer := range model.Layers {
+		if a := layer.Attention; a != nil {
+			if a.Window == 0 {
+				fullAttention++
+			} else {
+				m.windowKV = append(m.windowKV, windowKVMemory{window: a.Window,
+					bytesPerToken: 16 * int64(c.KVHeads) * int64(c.HeadDim)})
+			}
+		} else {
+			// Two history buffers alternate when the gated convolution advances.
+			m.StatePerStream += 8 * int64(c.Dim) * int64(c.Taps-1)
+		}
+	}
+	var err error
+	m.KVPerToken, err = memoryKVByStorage(c.KVHeads, c.HeadDim, fullAttention, false)
+	if err != nil || c.Heads < 1 || c.Heads > math.MaxInt32/c.HeadDim {
+		return ModelMemory{}, fmt.Errorf("nlp/gpu: invalid Liquid memory geometry")
+	}
+	m.ScratchPerRow = decoderScratchBytes(c.Dim, c.Heads*c.HeadDim, c.KVHeads*c.HeadDim,
+		c.Hidden, c.Experts, 0, false, false)
+	m.FixedScratch = m.ScratchPerRow + 4*(int64(c.Vocab)+int64(c.HeadDim))
 	return m, nil
 }
 
