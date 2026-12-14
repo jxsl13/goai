@@ -6,6 +6,8 @@ import (
 	"net/http/httptest"
 	"slices"
 	"testing"
+
+	"github.com/jxsl13/goai/nlp"
 )
 
 func noEnvironment(string) (string, bool) { return "", false }
@@ -90,6 +92,34 @@ func TestNormalizeEmbeddingOrders(t *testing.T) {
 		normalizeEmbedding(got, tc.order)
 		if !slices.Equal(got, tc.want) {
 			t.Fatalf("order %d: got %v want %v", tc.order, got, tc.want)
+		}
+	}
+}
+
+func TestLlamaServerGenerationFlags(t *testing.T) {
+	env := map[string]string{
+		"LLAMA_ARG_TEMPERATURE": "0.9",
+		"LLAMA_ARG_N_PREDICT":   "100",
+		"LLAMA_ARG_MIN_P":       "0.1",
+	}
+	cfg, err := parseSettings([]string{"-m", "fixture", "--temperature", "0", "-n", "5", "-s", "9", "--top-k", "5",
+		"--top-p", "0.75", "--repeat-penalty", "1.1", "--frequency-penalty", "0.1", "--presence-penalty", "0.2"}, io.Discard,
+		func(key string) (string, bool) { v, ok := env[key]; return v, ok })
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := cfg.generation
+	if g.MaxTokens != 5 || g.Seed == nil || *g.Seed != 9 {
+		t.Fatalf("generation budget and seed: %+v", g)
+	}
+	s := nlp.NewSampler(*g.Seed, g.SamplerOptions...)
+	if s.Temperature != 0 || s.TopK != 5 || s.TopP != 0.75 || s.MinP != 0.1 ||
+		s.RepeatPenalty != 1.1 || s.FreqPenalty != 0.1 || s.PresencePenalty != 0.2 || s.PenaltyLastN != 64 {
+		t.Fatalf("generation flags did not configure sampler: %+v", s)
+	}
+	for _, args := range [][]string{{"--temp", "NaN"}, {"--top-k", "-1"}, {"--min-p", "2"}, {"-n", "-2"}, {"-s", "-2"}} {
+		if _, err := parseSettings(append([]string{"-m", "fixture"}, args...), io.Discard, noEnvironment); err == nil {
+			t.Fatalf("accepted invalid generation flags %v", args)
 		}
 	}
 }

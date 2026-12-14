@@ -46,6 +46,16 @@ type Tokenizer interface {
 	Decode([]int) string
 }
 
+// GenerationDefaults provides values for omitted completion request fields.
+type GenerationDefaults struct {
+	// MaxTokens is the default output budget. Zero uses 256 and -1 uses the remaining context.
+	MaxTokens int
+	// Seed is optional. A nil seed samples from a new random sequence for each request.
+	Seed *uint64
+	// SamplerOptions configure the sampler before request-specific options are applied.
+	SamplerOptions []nlp.SamplerOption
+}
+
 // Config configures a single-model HTTP handler.
 type Config struct {
 	// Model is the name returned in replies and advertised by /v1/models.
@@ -68,6 +78,8 @@ type Config struct {
 	Template *nlp.ChatTemplate
 	// Engine owns the inference request lifecycle.
 	Engine Engine
+	// Generation controls default completion settings.
+	Generation GenerationDefaults
 	// Embedder enables /v1/embeddings for this model.
 	Embedder EmbeddingEngine
 	// EmbeddingSuffix is appended to tokenized text inputs.
@@ -92,6 +104,13 @@ func New(cfg Config) (http.Handler, error) {
 	if cfg.Model == "" || cfg.Context < 2 || cfg.Vocabulary < 1 || cfg.Tokenizer == nil || (cfg.Engine == nil && cfg.Embedder == nil) {
 		return nil, fmt.Errorf("serve: model, context, vocabulary, tokenizer and an inference engine are required")
 	}
+	if cfg.Generation.MaxTokens < -1 {
+		return nil, fmt.Errorf("serve: invalid default output token budget %d", cfg.Generation.MaxTokens)
+	}
+	if cfg.Generation.Seed != nil {
+		cfg.Generation.Seed = new(*cfg.Generation.Seed)
+	}
+	cfg.Generation.SamplerOptions = slices.Clone(cfg.Generation.SamplerOptions)
 	cfg.Aliases = slices.Clone(cfg.Aliases)
 	for i, alias := range cfg.Aliases {
 		if alias == "" || alias == cfg.Model || slices.Contains(cfg.Aliases[:i], alias) {

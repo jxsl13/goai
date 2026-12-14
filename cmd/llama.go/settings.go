@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"slices"
@@ -12,7 +13,9 @@ import (
 	"strings"
 
 	"github.com/jxsl13/goai/internal/checkpoint"
+	"github.com/jxsl13/goai/nlp"
 	"github.com/jxsl13/goai/nlp/gpu"
+	"github.com/jxsl13/goai/nlp/serve"
 )
 
 type settings struct {
@@ -30,6 +33,7 @@ type settings struct {
 	unifiedKV                                 bool
 	speculative                               gpu.SpeculativeMode
 	version                                   bool
+	generation                                serve.GenerationDefaults
 }
 
 func parseSettings(args []string, output io.Writer, lookupEnv func(string) (string, bool)) (settings, error) {
@@ -39,6 +43,9 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	var alias string
 	var speculative string
 	var offload string
+	var seed int64
+	var maxNew, topK int
+	var temp, topP, minP, repetition, presence, frequency float64
 	fs.BoolVar(&cfg.version, "version", false, "show the build revision and Go version")
 	fs.StringVar(&cfg.modelSource.Path, "model", "", "local GGUF file or first shard")
 	fs.StringVar(&cfg.modelSource.URL, "model-url", "", "HTTP(S) URL to a GGUF model")
@@ -66,6 +73,16 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	fs.StringVar(&cfg.apiPrefix, "api-prefix", "", "URL prefix for HTTP routes")
 	fs.StringVar(&cfg.apiKey, "api-key", "", "require this bearer token on API routes")
 
+	fs.IntVar(&maxNew, "n-predict", -1, "default output token budget, -1 to use the remaining context")
+	fs.Int64Var(&seed, "seed", -1, "default sampling seed, -1 to use a random seed")
+	fs.Float64Var(&temp, "temp", 0.8, "default sampling temperature, 0 for greedy")
+	fs.IntVar(&topK, "top-k", 40, "default top-k sample size, 0 to disable")
+	fs.Float64Var(&topP, "top-p", 0.95, "default top-p threshold, 1 to disable")
+	fs.Float64Var(&minP, "min-p", 0.05, "default min-p threshold, 0 to disable")
+	fs.Float64Var(&repetition, "repeat-penalty", 1, "default repetition penalty, 1 to disable")
+	fs.Float64Var(&presence, "presence-penalty", 0, "default presence penalty")
+	fs.Float64Var(&frequency, "frequency-penalty", 0, "default frequency penalty")
+
 	options := []struct {
 		name, env string
 		aliases   []string
@@ -91,6 +108,15 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		{"n-gpu-layers", "LLAMA_ARG_N_GPU_LAYERS", []string{"ngl", "gpu-layers"}},
 		{"api-prefix", "LLAMA_ARG_API_PREFIX", nil},
 		{"api-key", "LLAMA_API_KEY", nil},
+		{"n-predict", "LLAMA_ARG_N_PREDICT", []string{"n", "predict"}},
+		{"seed", "", []string{"s"}},
+		{"temp", "LLAMA_ARG_TEMPERATURE", []string{"temperature"}},
+		{"top-k", "LLAMA_ARG_TOP_K", nil},
+		{"top-p", "LLAMA_ARG_TOP_P", nil},
+		{"min-p", "LLAMA_ARG_MIN_P", nil},
+		{"repeat-penalty", "LLAMA_ARG_REPEAT_PENALTY", nil},
+		{"presence-penalty", "LLAMA_ARG_PRESENCE_PENALTY", nil},
+		{"frequency-penalty", "LLAMA_ARG_FREQUENCY_PENALTY", nil},
 	}
 	for _, option := range options {
 		for _, alias := range option.aliases {
@@ -118,6 +144,35 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 			}
 			provided[option.name] = true
 		}
+	}
+	if maxNew < -1 || maxNew == 0 {
+		return cfg, fmt.Errorf("llama.go: --n-predict must be positive or -1")
+	}
+	if seed < -1 || topK < 0 {
+		return cfg, fmt.Errorf("llama.go: --seed must be at least -1 and --top-k must be nonnegative")
+	}
+	for _, value := range []struct {
+		name      string
+		v, lo, hi float64
+	}{
+		{"temp", temp, 0, 2}, {"top-p", topP, 0, 1}, {"min-p", minP, 0, 1},
+		{"repeat-penalty", repetition, 0, math.MaxFloat64},
+		{"presence-penalty", presence, -2, 2}, {"frequency-penalty", frequency, -2, 2},
+	} {
+		if !(value.v >= value.lo && value.v <= value.hi) {
+			return cfg, fmt.Errorf("llama.go: --%s must be in [%g,%g]", value.name, value.lo, value.hi)
+		}
+	}
+	cfg.generation = serve.GenerationDefaults{
+		MaxTokens: maxNew,
+		SamplerOptions: []nlp.SamplerOption{
+			nlp.WithTemperature(temp), nlp.WithTopK(topK), nlp.WithTopP(topP), nlp.WithMinP(minP),
+			nlp.WithRepeatPenalty(repetition), nlp.WithPresencePenalty(presence), nlp.WithFrequencyPenalty(frequency),
+			nlp.WithPenaltyWindow(64),
+		},
+	}
+	if seed >= 0 {
+		cfg.generation.Seed = new(uint64(seed))
 	}
 	cfg.explicitNormalize = provided["embd-normalize"]
 	cfg.explicitBatch = provided["batch-size"] || provided["b"] || provided["ubatch-size"] || provided["ub"]

@@ -78,7 +78,10 @@ func ExampleNew() {
 	var engine Engine = testEngine(func(context.Context, gpu.BatchRequest) (Stream, error) {
 		return &testStream{ids: codec.Encode("Hello")}, nil
 	})
-	handler, err := New(Config{Model: "local", Context: 1024, Vocabulary: 256, Tokenizer: codec, Engine: engine})
+	handler, err := New(Config{
+		Model: "local", Context: 1024, Vocabulary: 256, Tokenizer: codec, Engine: engine,
+		Generation: GenerationDefaults{MaxTokens: 32, Seed: new(uint64(9))},
+	})
 	if err != nil {
 		panic(err)
 	}
@@ -486,5 +489,52 @@ func TestJSONSchemaPreservesRequiredFields(t *testing.T) {
 	reply := decodeReply(t, w)
 	if *reply.Choices[0].Message.Content != `{"finding":"example","measurement":7}` {
 		t.Fatalf("unexpected guided response %s", w.Body.String())
+	}
+}
+
+func TestCompletionGenerationDefaults(t *testing.T) {
+	for _, tc := range []struct {
+		name, body         string
+		budget, wantBudget int
+		seed               uint64
+		temp               float64
+	}{
+		{"defaults", `{"model":"local","prompt":"hello"}`, 9, 9, 41, 0.75},
+		{"request overrides", `{"model":"local","prompt":"hello","max_tokens":3,"temperature":0.5,"seed":0}`, 9, 3, 0, 0.5},
+		{"default clipped to context", `{"model":"local","prompt":"hello"}`, 30, 11, 41, 0.75},
+		{"remaining context", `{"model":"local","prompt":"hello"}`, -1, 11, 41, 0.75},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			engine := testEngine(func(_ context.Context, req gpu.BatchRequest) (Stream, error) {
+				s := req.Sampler.(*nlp.Sampler)
+				want := nlp.NewSampler(tc.seed, nlp.WithTemperature(tc.temp), nlp.WithTopK(3))
+				if req.MaxNew != tc.wantBudget || s.Temperature != tc.temp || s.TopK != 3 {
+					t.Fatalf("budget=%d sampler=%+v", req.MaxNew, s)
+				}
+				for i := 0; i < 16; i++ {
+					logits := [...]float64{0.25, 0.3, 0.35, -1.0}
+					wantLogits := logits
+					if s.Sample(logits[:]) != want.Sample(wantLogits[:]) {
+						t.Fatal("sampling sequence did not honor configured seed")
+					}
+				}
+				return &testStream{ids: []int{'a'}}, nil
+			})
+			h, err := New(Config{
+				Model: "local", Context: 16, Vocabulary: 256, Tokenizer: bytesTokenizer{}, Engine: engine,
+				Generation: GenerationDefaults{
+					MaxTokens: tc.budget, Seed: new(uint64(41)),
+					SamplerOptions: []nlp.SamplerOption{nlp.WithTemperature(0.75), nlp.WithTopK(3)},
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/completions", strings.NewReader(tc.body)))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status %d: %s", rec.Code, rec.Body)
+			}
+		})
 	}
 }

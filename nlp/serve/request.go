@@ -112,7 +112,14 @@ func (s *server) prepare(req completionRequest, chat bool) (generationRequest, e
 	if req.MaxTokens != nil && req.MaxCompletionTokens != nil {
 		return out, fmt.Errorf("set only one of max_tokens and max_completion_tokens")
 	}
-	maxNew := min(256, remaining)
+	maxNew := remaining
+	switch n := s.cfg.Generation.MaxTokens; n {
+	case 0:
+		maxNew = min(256, remaining)
+	case -1:
+	default:
+		maxNew = min(n, remaining)
+	}
 	budget := req.MaxTokens
 	if budget == nil {
 		budget = req.MaxCompletionTokens
@@ -126,7 +133,7 @@ func (s *server) prepare(req completionRequest, chat bool) (generationRequest, e
 		}
 		maxNew = *budget
 	}
-	sampler, err := makeSampler(req)
+	sampler, err := makeSampler(req, s.cfg.Generation)
 	if err != nil {
 		return out, err
 	}
@@ -217,20 +224,29 @@ func parseStops(raw json.RawMessage) ([]string, error) {
 	return list, nil
 }
 
-func makeSampler(req completionRequest) (nlp.TokenSampler, error) {
-	var opts []nlp.SamplerOption
+func makeSampler(req completionRequest, defaults GenerationDefaults) (nlp.TokenSampler, error) {
+	var seed uint64
+	switch {
+	case req.Seed != nil:
+		seed = uint64(*req.Seed)
+	case defaults.Seed != nil:
+		seed = *defaults.Seed
+	default:
+		seed = rand.Uint64()
+	}
+	sampler := nlp.NewSampler(seed, defaults.SamplerOptions...)
 	if req.RepeatPenalty != nil {
 		p := *req.RepeatPenalty
 		if p < 0 || math.IsInf(p, 0) || math.IsNaN(p) {
 			return nil, fmt.Errorf("repeat_penalty must be finite and nonnegative")
 		}
-		opts = append(opts, nlp.WithRepeatPenalty(p))
+		nlp.WithRepeatPenalty(p)(sampler)
 	}
 	if req.TopK != nil {
 		if *req.TopK < 0 {
 			return nil, fmt.Errorf("top_k must be nonnegative")
 		}
-		opts = append(opts, nlp.WithTopK(*req.TopK))
+		nlp.WithTopK(*req.TopK)(sampler)
 	}
 	for _, f := range []struct {
 		name      string
@@ -248,14 +264,10 @@ func makeSampler(req completionRequest) (nlp.TokenSampler, error) {
 			if *f.value < f.low || *f.value > f.high {
 				return nil, fmt.Errorf("%s must be in [%g,%g]", f.name, f.low, f.high)
 			}
-			opts = append(opts, f.option(*f.value))
+			f.option(*f.value)(sampler)
 		}
 	}
-	seed := rand.Uint64()
-	if req.Seed != nil {
-		seed = uint64(*req.Seed)
-	}
-	return nlp.NewSampler(seed, opts...), nil
+	return sampler, nil
 }
 
 func hasJSONValue(value json.RawMessage) bool {
