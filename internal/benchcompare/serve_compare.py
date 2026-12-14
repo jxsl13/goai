@@ -394,6 +394,9 @@ def compare(args, engines, workloads):
             raise ValueError(f"{engine['name']} context_pool_limit must fit one request of {args.context} tokens")
     jobs = {w: workloads.jobs(w, args.requests) for w in args.workloads}
     traces = {w: arrivals(args.rate, args.requests, args.seed) for w in args.workloads}
+    turns = {w: [sum(len(job.outputs) > i for job in workload_jobs)
+                 for i in range(max(len(job.outputs) for job in workload_jobs))]
+             for w, workload_jobs in jobs.items()}
     plan = list(run_plan(args, engines))
     report = {
         "machine": platform.platform(), "host": host_info(),
@@ -437,7 +440,8 @@ def compare(args, engines, workloads):
         print(name, flush=True)
         log = args.output.parent / f"{args.output.stem}-{name}.log"
         run = {"engine": engine["name"], "workload": workload, "concurrency": concurrency,
-               "repeat": repeat, "log": log.name, "session": session}
+               "repeat": repeat, "log": log.name, "session": session,
+               "planned_requests": sum(turns[workload])}
         if any("{context_total}" in arg for arg in engine["command"]):
             run["context_total"] = total_context(engine, concurrency, args.context)
         try:
@@ -452,10 +456,8 @@ def compare(args, engines, workloads):
                                                  concurrency, args.timeout)
                 run.update(summary=summarize(samples, elapsed), samples=[asdict(s) for s in samples],
                            elapsed=elapsed, peak_workers=peak, peak_rss_mib=rss.peak / 1024)
-                planned = [sum(len(job.outputs) > i for job in jobs[workload])
-                           for i in range(max(len(job.outputs) for job in jobs[workload]))]
-                if len(planned) > 1:
-                    run["turns"] = summarize_turns(samples, planned)
+                if len(turns[workload]) > 1:
+                    run["turns"] = summarize_turns(samples, turns[workload])
         except (OSError, RuntimeError) as exc:
             run["error"] = str(exc)
         report["runs"].append(run)
@@ -491,7 +493,7 @@ def markdown(report):
         ceiling = engine.get("context_pool_limit")
         pool = f" Shared context pool ceiling {ceiling:,} tokens." if ceiling is not None else ""
         lines.append(f"- {engine['name']} {engine['version']} with `{engine['checkpoint']}`.{pool}")
-    lines.extend(["", "| Workload | Concurrency cap | Peak workers | Engine | Success | Requests/s | Output tok/s | Input tok | TTFT p50/p99 ms | ITL p50/p99 ms | TPOT p50/p99 ms | E2E p99 ms | Peak RSS MiB |",
+    lines.extend(["", "| Workload | Concurrency cap | Peak workers | Engine | Success / planned | Requests/s | Output tok/s | Input tok | TTFT p50/p99 ms | ITL p50/p99 ms | TPOT p50/p99 ms | E2E p99 ms | Peak RSS MiB |",
                   "| --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"])
     groups = {}
     for run in report["runs"]:
@@ -509,11 +511,12 @@ def markdown(report):
                 failures.append(f"- {engine} / {workload} / {concurrency}: {r['error']}. See `{r['log']}`.")
         for error in sorted({e for s in stats for e in s["errors"]}):
             failures.append(f"- {engine} / {workload} / {concurrency}: {error}.")
-        good, total = (sum(s[k] for s in stats) for k in ("succeeded", "requests"))
+        good = sum(s["succeeded"] for s in stats)
+        planned = sum(r["planned_requests"] for r in runs)
         rss = [r["peak_rss_mib"] for r in runs if "peak_rss_mib" in r]
         rss_cell = f"{max(rss):.1f}" if rss else "—"
         peak = max((r.get("peak_workers", 0) for r in runs), default=0)
-        lines.append(f"| {workload} | {concurrency} | {peak} | {engine} | {good}/{total} | {median('request_s')} | {median('output_tok_s')} | {median('median_input_tokens')} | {pair('ttft')} | {pair('itl')} | {pair('tpot')} | {median('e2e_p99_ms')} | {rss_cell} |")
+        lines.append(f"| {workload} | {concurrency} | {peak} | {engine} | {good}/{planned} | {median('request_s')} | {median('output_tok_s')} | {median('median_input_tokens')} | {pair('ttft')} | {pair('itl')} | {pair('tpot')} | {median('e2e_p99_ms')} | {rss_cell} |")
     lines.extend(["", "Rate and latency cells are medians across runs. Peak RSS is the largest sample across runs."])
     if len({r.get("session") for r in report["runs"]}) > 1:
         lines.extend(["", "This comparison resumed across multiple sessions. Session start times are recorded in JSON."])

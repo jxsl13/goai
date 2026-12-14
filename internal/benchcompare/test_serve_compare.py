@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 import io
 import json
 import threading
@@ -82,9 +83,33 @@ class ServeCompareTest(unittest.TestCase):
             report = compare(args, [engine], workloads)
             self.assertEqual(report["runs"][0]["context_total"], 196608)
             self.assertEqual(report["runs"][0]["error"], "not ready")
+            self.assertEqual(report["runs"][0]["planned_requests"], 1)
+            self.assertIn("| llama.cpp | 0/1 |", markdown(report))
             self.assertIn("196,608 tokens", markdown(report))
             with self.assertRaisesRegex(ValueError, "must fit one request"):
                 compare(args, [engine | {"context_pool_limit": 8192}], workloads)
+
+    def test_multi_turn_failures_keep_unattempted_turns_in_the_denominator(self):
+        engine = {"name": "fixture", "model": "qwen35", "command": ["server"],
+                  "version": "fixture", "checkpoint": "q4"}
+        workloads = SimpleNamespace(jobs=lambda *_: [Job([], [1, 1, 1])])
+        server = ("url", SimpleNamespace(peak=0), ["server"])
+        with tempfile.TemporaryDirectory() as root, \
+                patch("serve_compare.launch", return_value=nullcontext(server)), \
+                patch("serve_compare.chat", return_value=(Sample(), "")), \
+                patch("serve_compare.run_trace", return_value=(
+                    [Sample(turn=1), Sample(turn=2, error="timeout")], 1, 1)):
+            path = Path(root)
+            args = SimpleNamespace(output=path / "report.json", tokenizer=path, transformers_version="fixture",
+                                   seed=1867, rate=1, requests=1, context=9216, agent_prefix=4096,
+                                   workloads=["agent"], concurrency=[1], repeats=1, timeout=1,
+                                   resume=False, max_cases=None)
+            report = compare(args, [engine], workloads)
+            run = report["runs"][0]
+            self.assertEqual(run["planned_requests"], 3)
+            self.assertEqual(run["summary"]["requests"], 2)
+            self.assertEqual(run["turns"][2]["requests"], 0)
+            self.assertIn("| fixture | 1/3 |", markdown(report))
 
     def test_resume_restarts_only_the_interrupted_arm_and_checks_configuration(self):
         engines = [{"name": name, "model": "qwen35", "command": ["server"],
@@ -231,6 +256,7 @@ class ServeCompareTest(unittest.TestCase):
                   "context": 8192, "timing": "timing", "memory": "memory",
                   "engines": [{"name": "local", "version": "1", "checkpoint": "q4"}],
                   "runs": [{"engine": "local", "workload": "agent", "concurrency": 4,
+                            "planned_requests": 2,
                             "turns": summarize_turns([Sample(turn=1, queue=0.5, ttft=0.75),
                                                       Sample(turn=2, ttft=0.25, prompt_tokens=8,
                                                              cached_prompt_tokens=6)], [1, 1])}]}
@@ -263,9 +289,9 @@ class ServeCompareTest(unittest.TestCase):
                   "context": 8192, "timing": "timing", "memory": "memory",
                   "engines": [{"name": "local", "version": "1", "checkpoint": "q4"}],
                   "runs": [{"engine": "local", "workload": "short", "concurrency": 4,
-                            "log": "launch.log", "error": "failed to launch"},
+                            "log": "launch.log", "planned_requests": 1, "error": "failed to launch"},
                            {"engine": "local", "workload": "structured", "concurrency": 1,
-                            "summary": summarize([Sample(error="HTTP 400")], 1)}]}
+                            "planned_requests": 1, "summary": summarize([Sample(error="HTTP 400")], 1)}]}
         text = markdown(report)
         self.assertIn("failed to launch", text)
         self.assertIn("HTTP 400", text)

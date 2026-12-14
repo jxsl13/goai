@@ -4,7 +4,8 @@
 warms the model, sends the same seeded Poisson arrival trace to each engine, and
 rotates and reverses the order across cases and repetitions. The client queues
 jobs when the concurrency cap is reached. The report includes peak active
-workers alongside the configured cap. TTFT and end-to-end latency include
+workers alongside the configured cap. The success column uses the total
+number of planned turns, including turns skipped after an earlier failure. TTFT and end-to-end latency include
 client queue time. The multi-turn table also reports client queue time and
 request TTFT by turn. Request TTFT starts at HTTP submission and includes
 any queue inside the server. Cache reuse and misses include only requests
@@ -32,9 +33,9 @@ hostname.
 
 Build the current GoAI server with `go build -o llama.go ./cmd/llama.go`.
 Use the current llama-server release and a vllm-metal environment with its
-compatible vLLM release. Install `transformers` and `jinja2` in the benchmark Python
-environment and give the harness the local tokenizer directory from the MLX
-checkpoint.
+compatible vLLM release. Install `transformers` and `jinja2` in a Python 3.12
+benchmark environment and give the harness the local tokenizer directory from
+the MLX checkpoint.
 
 ```sh
 python internal/benchcompare/serve_compare.py \
@@ -44,6 +45,19 @@ python internal/benchcompare/serve_compare.py \
   --concurrency 1 2 4 8 16 64 \
   --rate 2 --requests 64 --repeats 3 --seed 1867 \
   --output /tmp/llama.go-results.json
+```
+
+For the Qwen3.5-9B M2 Pro agent sweep, use the example manifest with the
+executable and checkpoint paths set locally:
+
+```sh
+python internal/benchcompare/serve_compare.py \
+  --engines /path/to/engines.json \
+  --tokenizer /path/to/Qwen3.5-9B-4bit \
+  --workloads agent --concurrency 1 2 4 8 16 64 \
+  --requests 64 --rate 32 --context 9216 --agent-prefix 4096 \
+  --repeats 1 --seed 1867 --timeout 1500 \
+  --output /tmp/llama.go-agent.json
 ```
 
 The JSON report is updated as each engine finishes a run. After an interruption,
