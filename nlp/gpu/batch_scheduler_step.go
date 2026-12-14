@@ -147,15 +147,14 @@ func (s *BatchScheduler) run() {
 		}
 		s.publish(step, running)
 		mode := s.cfg.Speculative
-		if len(running) >= batchedLookupSaturation {
-			if mode == SpeculativeAuto && s.lookup {
-				mode = pauseLookupUnderLoad(running)
-			} else if mode == SpeculativeMTP {
-				mode = pauseMTPUnderLoad(running)
-			}
+		switch {
+		case mode == SpeculativeAuto && s.lookup && len(running) >= s.cfg.LookupLimit:
+			mode = pauseLookupUnderLoad(running)
+		case mode == SpeculativeMTP && len(running) >= batchedLookupSaturation:
+			mode = pauseMTPUnderLoad(running)
 		}
 		budget := s.cfg.TokenBudget
-		step.build(running, budget, s.cfg.PrefillChunk, prefiller != nil, spreadPrefill, s.ctxSize)
+		step.build(running, budget, s.cfg.PrefillBatch, s.cfg.PrefillChunk, prefiller != nil, spreadPrefill, s.ctxSize)
 		if len(step.ready)+len(step.prefill) == 0 {
 			select {
 			case <-s.stop:
@@ -320,7 +319,7 @@ func (s *BatchScheduler) yieldKVSlot(running []*scheduledBatchRequest) []*schedu
 	return slices.Delete(running, last, last+1)
 }
 
-func (b *batchIteration) build(running []*scheduledBatchRequest, budget, chunk int, canPrefill, spreadPrefill bool, ctxSize int) {
+func (b *batchIteration) build(running []*scheduledBatchRequest, budget, prefillBatch, chunk int, canPrefill, spreadPrefill bool, ctxSize int) {
 	b.tokenBudget = budget
 	clear(b.ready)
 	clear(b.prefill)
@@ -359,6 +358,8 @@ func (b *batchIteration) build(running []*scheduledBatchRequest, budget, chunk i
 	remaining := budget - len(b.ready)
 	if decoding {
 		remaining = min(remaining, chunk)
+	} else {
+		remaining = min(remaining, prefillBatch)
 	}
 	if !canPrefill || len(running) == 0 {
 		return

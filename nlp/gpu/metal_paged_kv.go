@@ -16,6 +16,7 @@ const (
 )
 
 type metalBatchConfig struct {
+	weightCache *bool
 	pagedBytes  int64
 	pagedTokens int
 }
@@ -33,6 +34,19 @@ func WithMetalKVPoolBytes(bytes int64) MetalBatchOption {
 // rounds the capacity up to an attention page. Zero uses contiguous KV.
 func WithMetalKVPoolTokens(tokens int) MetalBatchOption {
 	return func(cfg *metalBatchConfig) { cfg.pagedTokens = tokens }
+}
+
+// WithMetalBatchWeightCache selects whether batched Metal projections may
+// retain expanded weights within the active backend cache budget.
+func WithMetalBatchWeightCache(enabled bool) MetalBatchOption {
+	return func(cfg *metalBatchConfig) { cfg.weightCache = &enabled }
+}
+
+func (cfg metalBatchConfig) cacheWeights(slots int) bool {
+	if cfg.weightCache != nil {
+		return *cfg.weightCache
+	}
+	return slots >= 64
 }
 
 func (cfg metalBatchConfig) usesPagedKV() bool {

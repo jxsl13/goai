@@ -7,9 +7,16 @@ import (
 	"github.com/jxsl13/goai/backend/gpudecode"
 )
 
-func (b *batchedMetalDecoder) supportsLookup() bool { return b.paged == nil }
+func (*batchedMetalDecoder) supportsLookup() bool { return true }
 
 func (b *batchedMetalDecoder) verifyLookup(seq gpudecode.BatchSequence, window []int) (verified []int, err error) {
+	if b.paged != nil {
+		tokens, err := b.verifyLookupBatch([]gpudecode.BatchSequence{seq}, [][]int{window})
+		if err != nil {
+			return nil, err
+		}
+		return tokens[0], nil
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.dropNextDecode()
@@ -95,11 +102,10 @@ type metalLookupBatch struct {
 	rows, groups int
 }
 
-func (v *metalLookupBatch) append(s *metalBatchSequence, window []int, stride int) {
+func (v *metalLookupBatch) append(s *metalBatchSequence, window []int, base uint32) {
 	start := v.rows
 	v.rows += len(window)
 	copy(v.tokens[start:v.rows], window)
-	base := uint32(s.slot * stride)
 	for i := range window {
 		row := start + i
 		v.states[2*row], v.states[2*row+1] = base, uint32(s.length+i)
@@ -147,7 +153,6 @@ func (b *batchedMetalDecoder) verifyWindows(active []gpudecode.BatchSequence, wi
 		return nil, err
 	}
 	d := b.model
-	stride := d.maxLen * d.kvDim
 	var batch metalLookupBatch
 	var snapshots [batchedLookupRows]int
 	count := 0
@@ -161,11 +166,19 @@ func (b *batchedMetalDecoder) verifyWindows(active []gpudecode.BatchSequence, wi
 				return nil, fmt.Errorf("nlp/gpu: Metal speculative token %d outside vocabulary", token)
 			}
 		}
-		batch.append(b.active[i], window, stride)
+		batch.append(b.active[i], window, b.cacheBase(b.active[i]))
 		snapshots[i] = -1
 		if len(window) > 1 && d.qwen35 != nil && b.active[i].length > 0 {
 			snapshots[i] = count
 			count++
+		}
+	}
+	if b.paged != nil {
+		for i, seq := range b.active[:len(active)] {
+			b.paged.ends[i] = seq.length + len(windows[i])
+		}
+		if err := b.reservePaged(len(active)); err != nil {
+			return nil, err
 		}
 	}
 	logits, err := logitsForRows(d.ops, d.logits.b, d.logitsRows, &d.fullLogits, batch.rows, d.v)
@@ -206,7 +219,7 @@ func (b *batchedMetalDecoder) verifyWindows(active []gpudecode.BatchSequence, wi
 		b.lookupAccepted = acceptLookupRows(b.lookupAccepted, window, indices[span.start:span.start+span.rows])
 		verified[i] = b.lookupAccepted[start:]
 		if d.qwen35 != nil && len(verified[i]) < span.rows {
-			replay.append(b.active[i], window[:len(verified[i])], stride)
+			replay.append(b.active[i], window[:len(verified[i])], b.cacheBase(b.active[i]))
 			restore = restore || snapshots[i] >= 0
 		} else {
 			snapshots[i] = -1
@@ -224,12 +237,15 @@ func (b *batchedMetalDecoder) verifyWindows(active []gpudecode.BatchSequence, wi
 	}
 	for i, seq := range b.active[:len(active)] {
 		seq.length += len(verified[i])
+		if b.paged != nil {
+			b.paged.trim(seq.slot, metalKVPages(seq.length))
+		}
 	}
 	return verified[:len(active)], nil
 }
 
 func (b *batchedMetalDecoder) forwardLookupBatch(batch *metalLookupBatch, logits, capture buffer) error {
-	if batch.groups == 1 && b.model.qwen35 != nil {
+	if b.paged == nil && batch.groups == 1 && b.model.qwen35 != nil {
 		span := batch.spans[0]
 		logitRows := batch.rows
 		if logits == nil {

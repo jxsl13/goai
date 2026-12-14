@@ -70,8 +70,8 @@ func cacheProbeRecorder(acquire func() (recorder, error), enabled bool) func() (
 		if err != nil {
 			return nil, err
 		}
-		if cache, ok := r.(interface{ SetCalibrationWeightCache(bool) }); ok {
-			cache.SetCalibrationWeightCache(enabled)
+		if cache, ok := r.(interface{ SetBatchWeightCache(bool) }); ok {
+			cache.SetBatchWeightCache(enabled)
 		}
 		return r, nil
 	}

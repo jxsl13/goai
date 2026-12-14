@@ -267,7 +267,7 @@ func (b *batchedMetalDecoder) verifyMTP(active []gpudecode.BatchSequence, tokens
 			window = pending[:]
 		}
 		owners[draft.groups] = i
-		draft.append(&metalBatchSequence{slot: s.slot, length: s.mtp.position}, window, m.draft.maxLen*m.draft.kvDim)
+		draft.append(&metalBatchSequence{slot: s.slot, length: s.mtp.position}, window, uint32(s.slot*m.draft.maxLen*m.draft.kvDim))
 	}
 	if draft.groups == 0 {
 		picks, err := b.decodePrepared(len(active))

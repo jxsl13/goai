@@ -99,7 +99,11 @@ func OpenRawModel(path string, modes ...LoadMode) (_ *RawFileHandle, err error) 
 	for _, part := range parts {
 		if part.owner != nil {
 			owner.mappings = append(owner.mappings, part.owner.mappings...)
+			owner.parts = append(owner.parts, part.owner.parts...)
 		}
+	}
+	if len(owner.parts) != len(parts) {
+		owner.parts = nil
 	}
 	return &RawFileHandle{RawFile: first.RawFile, owner: owner}, nil
 }

@@ -46,6 +46,11 @@ func newGemma3Decoder(raw *gguf.RawFileHandle, limit, slots int, pool metalBatch
 			if precise, ok := r.(interface{ UseFloat32ShortProjections() }); ok {
 				precise.UseFloat32ShortProjections()
 			}
+			if pool.weightCache != nil {
+				if cache, ok := r.(interface{ SetBatchWeightCache(bool) }); ok {
+					cache.SetBatchWeightCache(*pool.weightCache)
+				}
+			}
 		}
 		return r, err
 	}

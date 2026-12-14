@@ -52,3 +52,11 @@ func ExampleDecodeCost() {
 	// Output:
 	// false 62ms
 }
+
+func ExampleWithMetalBatchWeightCache() {
+	var settings metalBatchConfig
+	WithMetalBatchWeightCache(true)(&settings)
+	fmt.Println(settings.cacheWeights(4))
+	// Output:
+	// true
+}

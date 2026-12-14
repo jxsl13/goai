@@ -4,12 +4,14 @@ package gpu
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"math"
 	"slices"
 	"testing"
 
 	"github.com/jxsl13/goai/backend/gpudecode"
+	"github.com/jxsl13/goai/backend/metal"
 	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/internal/testutil"
 )
@@ -18,60 +20,66 @@ func TestQwenMetalSchedulerLookupMatchesOrdinary(t *testing.T) {
 	if _, err := metalFactory(); err != nil {
 		t.Skip(err)
 	}
-	for _, slots := range []int{1, 4} {
-		raw, err := gguf.OpenRawModel(testutil.WriteQwen35GGUF(t))
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { raw.Close() })
-		raw.Metadata["qwen35.context_length"] = uint32(128)
-
-		var dec gpudecode.BatchedLlama
-		if slots == 1 {
-			dec, err = NewSingleMetalBatchDecoder(raw, 128)
-		} else {
-			dec, err = NewBatchedQuantMetalFromGGUF(raw, slots, 128)
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		sch, err := NewBatchScheduler(dec, BatchSchedulerConfig{
-			ReusePrompt: true, Speculative: SpeculativePromptLookup,
-		})
-		if err != nil {
-			dec.Close()
-			t.Fatal(err)
-		}
-		t.Cleanup(sch.Close)
-		prompt := make([]int, 67)
-		for i := range prompt {
-			prompt[i] = i % testutil.Qwen35Fixture.Vocab
-		}
-		ctx := context.Background()
-		run := func(disable bool) ([]int, int) {
-			t.Helper()
-			stream, err := sch.Submit(ctx, BatchRequest{Prompt: prompt, MaxNew: 12, DisableSpeculation: disable})
+	for _, tc := range []struct{ slots, pool int }{{1, 0}, {4, 0}, {1, 128}, {4, 512}} {
+		t.Run(fmt.Sprintf("%d-slots-pool-%d", tc.slots, tc.pool), func(t *testing.T) {
+			slots := tc.slots
+			if tc.pool > 0 && !(metal.Backend{}).PagedF16KVAvailable() {
+				t.Skip("requires argument-buffer Metal KV")
+			}
+			raw, err := gguf.OpenRawModel(testutil.WriteQwen35GGUF(t))
 			if err != nil {
 				t.Fatal(err)
 			}
-			var out []int
-			for {
-				token, err := stream.Next(ctx)
-				if err == io.EOF {
-					break
-				}
+			t.Cleanup(func() { raw.Close() })
+			raw.Metadata["qwen35.context_length"] = uint32(128)
+
+			var dec gpudecode.BatchedLlama
+			if slots == 1 && tc.pool == 0 {
+				dec, err = NewSingleMetalBatchDecoder(raw, 128)
+			} else {
+				dec, err = NewBatchedQuantMetalFromGGUF(raw, slots, 128, WithMetalKVPoolTokens(tc.pool))
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			sch, err := NewBatchScheduler(dec, BatchSchedulerConfig{
+				ReusePrompt: true, Speculative: SpeculativePromptLookup,
+			})
+			if err != nil {
+				dec.Close()
+				t.Fatal(err)
+			}
+			t.Cleanup(sch.Close)
+			prompt := make([]int, 67)
+			for i := range prompt {
+				prompt[i] = i % testutil.Qwen35Fixture.Vocab
+			}
+			ctx := context.Background()
+			run := func(disable bool) ([]int, int) {
+				t.Helper()
+				stream, err := sch.Submit(ctx, BatchRequest{Prompt: prompt, MaxNew: 12, DisableSpeculation: disable})
 				if err != nil {
 					t.Fatal(err)
 				}
-				out = append(out, token)
+				var out []int
+				for {
+					token, err := stream.Next(ctx)
+					if err == io.EOF {
+						break
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+					out = append(out, token)
+				}
+				return out, stream.SpeculationStats().Proposed
 			}
-			return out, stream.SpeculationStats().Proposed
-		}
-		ordinary, offProposed := run(true)
-		verified, onProposed := run(false)
-		if offProposed != 0 || onProposed <= 0 || !slices.Equal(ordinary, verified) {
-			t.Fatalf("%d slots: ordinary %v (%d proposals), speculative %v (%d proposals)", slots, ordinary, offProposed, verified, onProposed)
-		}
+			ordinary, offProposed := run(true)
+			verified, onProposed := run(false)
+			if offProposed != 0 || onProposed <= 0 || !slices.Equal(ordinary, verified) {
+				t.Fatalf("%d slots: ordinary %v (%d proposals), speculative %v (%d proposals)", slots, ordinary, offProposed, verified, onProposed)
+			}
+		})
 	}
 }
 
@@ -79,10 +87,16 @@ func TestMetalGroupedLookupRestoresOnlyRejectedSlots(t *testing.T) {
 	if _, err := metalFactory(); err != nil {
 		t.Skip(err)
 	}
-	for _, arch := range []string{"llama", "qwen35"} {
-		t.Run(arch, func(t *testing.T) {
+	for _, tc := range []struct {
+		arch string
+		pool int
+	}{{"llama", 0}, {"qwen35", 0}, {"llama", 192}, {"qwen35", 192}} {
+		t.Run(fmt.Sprintf("%s-pool-%d", tc.arch, tc.pool), func(t *testing.T) {
+			if tc.pool > 0 && !(metal.Backend{}).PagedF16KVAvailable() {
+				t.Skip("requires argument-buffer Metal KV")
+			}
 			var raw *gguf.RawFileHandle
-			if arch == "llama" {
+			if tc.arch == "llama" {
 				raw = mappedLlamaFixture(t)
 			} else {
 				var err error
@@ -94,9 +108,14 @@ func TestMetalGroupedLookupRestoresOnlyRejectedSlots(t *testing.T) {
 			}
 
 			prompts := [][]int32{{5, 6, 8, 2, 1, 25, 16}, {7, 9, 3}, {21, 17, 9, 2, 4}}
+			if tc.pool > 0 {
+				for i := range prompts {
+					prompts[i] = append(make([]int32, 31-len(prompts[i])), prompts[i]...)
+				}
+			}
 			open := func() (*batchedMetalDecoder, []gpudecode.BatchSequence) {
 				t.Helper()
-				out, err := NewBatchedQuantMetalFromGGUF(raw, len(prompts), 32)
+				out, err := NewBatchedQuantMetalFromGGUF(raw, len(prompts), 64, WithMetalKVPoolTokens(tc.pool))
 				if err != nil {
 					t.Fatal(err)
 				}

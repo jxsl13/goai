@@ -9,6 +9,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -104,9 +105,14 @@ func run(ctx context.Context, cfg settings) error {
 		return err
 	}
 	defer raw.Close()
-	model, release, err := loadServeModel(raw, modelPath, cfg)
+	model, release, props, err := loadServeModel(ctx, raw, modelPath, cfg)
 	if err != nil {
 		return err
+	}
+	if cfg.planning.calibrate == calibrationOnly {
+		encoder := json.NewEncoder(os.Stdout)
+		encoder.SetIndent("", "  ")
+		return encoder.Encode(props)
 	}
 	defer release()
 	model.DisableMetrics = !cfg.metrics
@@ -129,7 +135,7 @@ func run(ctx context.Context, cfg settings) error {
 		headerTimeout = min(headerTimeout, cfg.httpTimeout)
 	}
 	srv := &http.Server{
-		Handler:           cfg.wrapHandler(handler),
+		Handler:           cfg.wrapHandler(withProperties(handler, props)),
 		ReadHeaderTimeout: headerTimeout,
 		ReadTimeout:       cfg.httpTimeout,
 		WriteTimeout:      cfg.httpTimeout,
@@ -154,17 +160,18 @@ func run(ctx context.Context, cfg settings) error {
 	}
 }
 
-func loadServeModel(raw *gguf.RawFileHandle, modelPath string, cfg settings) (model serve.Config, release func(), err error) {
+func loadServeModel(ctx context.Context, raw *gguf.RawFileHandle, modelPath string, cfg settings) (model serve.Config, release func(), props serverProperties, err error) {
 	if err := cfg.validateOffload(raw.Metadata); err != nil {
-		return model, nil, err
+		return model, nil, props, err
 	}
 	if cfg.embedding {
 		model, release, err = openEmbeddingModel(raw, cfg)
+		props.TotalSlots = 1
 	} else {
 		var n int
 		model, n, err = modelConfig(raw, cfg.chatTemplate)
 		if err != nil {
-			return model, nil, err
+			return model, nil, props, err
 		}
 		if model.Template == nil {
 			fmt.Fprintln(os.Stderr, "llama.go: warning: no recognized chat template; pass --chat-template FAMILY to enable chat completions")
@@ -174,20 +181,30 @@ func loadServeModel(raw *gguf.RawFileHandle, modelPath string, cfg settings) (mo
 		if cfg.cpuOnly {
 			engine, contextLimit, openErr := openCPUEngine(raw, cfg, n)
 			if openErr != nil {
-				return model, nil, openErr
+				return model, nil, props, openErr
 			}
 			model.Context, model.Engine, release = contextLimit, engine, engine.close
+			props.TotalSlots = cap(engine.slots)
 		} else {
-			engine, openErr := openEngine(raw, cfg, n)
-			if openErr != nil {
-				return model, nil, openErr
+			plan, planErr := makeStartupPlan(ctx, raw, modelPath, cfg, model.Tokenizer, os.Stderr)
+			if planErr != nil {
+				return model, nil, props, planErr
 			}
+			props = plan.props()
+			if cfg.planning.calibrate == calibrationOnly {
+				return model, nil, props, nil
+			}
+			engine, openErr := openPlannedEngine(raw, cfg, plan.Plan)
+			if openErr != nil {
+				return model, nil, props, openErr
+			}
+			plan.print(os.Stderr, filepath.Base(modelPath))
 			model.Context, model.Engine, model.Metrics = engine.context, engine, engine.scheduler.Metrics
-			release = engine.scheduler.Close
+			release = engine.close
 		}
 	}
 	if err != nil {
-		return model, nil, err
+		return model, nil, props, err
 	}
 	model.AllowAnyModelName = !cfg.strictModelName
 	model.Model = strings.TrimSuffix(filepath.Base(modelPath), filepath.Ext(modelPath))
@@ -195,7 +212,8 @@ func loadServeModel(raw *gguf.RawFileHandle, modelPath string, cfg settings) (mo
 		model.Model = cfg.aliases[0]
 		model.Aliases = cfg.aliases[1:]
 	}
-	return model, release, nil
+	props.Context = model.Context
+	return model, release, props, nil
 }
 
 func modelConfig(raw *gguf.RawFileHandle, templateOverride string) (serve.Config, int, error) {

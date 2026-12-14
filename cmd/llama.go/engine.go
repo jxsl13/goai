@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"math"
 
 	"github.com/jxsl13/goai/backend/gpudecode"
 	"github.com/jxsl13/goai/format/gguf"
@@ -12,83 +11,40 @@ import (
 )
 
 type metalEngine struct {
-	scheduler *gpu.BatchScheduler
-	context   int
+	scheduler    *gpu.BatchScheduler
+	context      int
+	restoreCache func()
 }
 
 func (e metalEngine) Submit(ctx context.Context, req gpu.BatchRequest) (serve.Stream, error) {
 	return e.scheduler.Submit(ctx, req)
 }
 
-type generationCapacity struct {
-	slots, context, poolTokens int
-}
-
-func (cfg settings) generationCapacity(arch string, checkpointContext int) (generationCapacity, error) {
-	sequences := cfg.parallel
-	if sequences < 1 {
-		sequences = 1
-		if gpu.MetalSupportsBatching(arch) {
-			sequences = 4
-		}
-	}
-	shared := cfg.unifiedKV || cfg.kvPoolBytes > 0
-	context := cfg.totalContext
-	if context > 0 && !shared {
-		context /= sequences
-		if context < 2 {
-			return generationCapacity{}, fmt.Errorf("llama.go: --ctx-size leaves fewer than two tokens per slot")
-		}
-	}
-	if cfg.slotContext > 0 {
-		context = cfg.slotContext
-	}
-	if context == 0 && ((cfg.unifiedKV && cfg.kvPoolBytes == 0) || (arch != "qwen35" && arch != "qwen35moe")) {
-		context = 8192
-	}
-	if checkpointContext > 0 && context > 0 {
-		context = min(context, checkpointContext)
-	}
-	pool := cfg.totalContext
-	if cfg.unifiedKV && cfg.kvPoolBytes == 0 {
-		if pool == 0 {
-			if context > math.MaxInt/sequences {
-				return generationCapacity{}, fmt.Errorf("llama.go: shared KV token capacity overflows")
-			}
-			pool = context * sequences
-		}
-		if pool < context {
-			return generationCapacity{}, fmt.Errorf("llama.go: shared KV pool cannot hold one full slot")
-		}
-	} else {
-		pool = 0
-	}
-	return generationCapacity{slots: sequences, context: context, poolTokens: pool}, nil
-}
-
-func openEngine(raw *gguf.RawFileHandle, cfg settings, checkpointContext int) (metalEngine, error) {
-	arch, _ := raw.Metadata["general.architecture"].(string)
-	capacity, err := cfg.generationCapacity(arch, checkpointContext)
+func openPlannedEngine(raw *gguf.RawFileHandle, cfg settings, plan Plan) (metalEngine, error) {
+	restoreCache := configureServingWeightCache(plan.WeightCacheBytes)
+	dec, err := openPlannedDecoder(raw, cfg, plan, plan.WeightCacheBytes > 0)
 	if err != nil {
+		restoreCache()
 		return metalEngine{}, err
 	}
-	return openMetalEngine(raw, capacity, cfg.kvPoolBytes, gpu.BatchSchedulerConfig{
-		TokenBudget: cfg.tokenBudget(), ReusePrompt: cfg.cachePrompt, Speculative: cfg.speculative,
-	}, false)
+	scheduler, err := gpu.NewBatchScheduler(dec, plannedSchedulerConfig(cfg, plan))
+	if err != nil {
+		dec.Close()
+		restoreCache()
+		return metalEngine{}, err
+	}
+	return metalEngine{scheduler: scheduler, context: dec.Ctx(), restoreCache: restoreCache}, nil
 }
 
-func openPlannedEngine(raw *gguf.RawFileHandle, cfg settings, plan Plan) (metalEngine, error) {
-	if plan.Capacity < 1 || plan.MaxContext < 1 {
-		return metalEngine{}, fmt.Errorf("llama.go: invalid planned Metal capacity")
-	}
-	capacity := generationCapacity{slots: plan.Capacity, context: plan.MaxContext}
-	return openMetalEngine(raw, capacity, plan.PoolBytes, plannedSchedulerConfig(cfg, plan), cfg.planning.q8KV)
+func (e metalEngine) close() {
+	e.scheduler.Close()
+	e.restoreCache()
 }
 
 func plannedSchedulerConfig(cfg settings, plan Plan) gpu.BatchSchedulerConfig {
 	config := gpu.BatchSchedulerConfig{
-		TokenBudget: plan.TokenBudget, PrefillChunk: plan.PromptChunk,
-		ReusePrompt: cfg.cachePrompt, Speculative: plan.Speculation,
+		TokenBudget: plan.TokenBudget, PrefillBatch: plan.PrefillChunk, PrefillChunk: plan.PromptChunk,
+		ReusePrompt: cfg.cachePrompt, Speculative: plan.Speculation, LookupLimit: plan.LookupLimit,
 	}
 	if plan.Admission.Adaptive {
 		config.Admit = func(state gpu.AdmissionState) bool {
@@ -98,30 +54,20 @@ func plannedSchedulerConfig(cfg settings, plan Plan) gpu.BatchSchedulerConfig {
 	return config
 }
 
-func openMetalEngine(raw *gguf.RawFileHandle, capacity generationCapacity, poolBytes int64,
-	config gpu.BatchSchedulerConfig, q8 bool) (metalEngine, error) {
-	batched := capacity.slots > 1 || config.Speculative == gpu.SpeculativeMTP ||
-		poolBytes > 0 || capacity.poolTokens > 0
-	var dec gpudecode.BatchedLlama
-	var err error
+func openPlannedDecoder(raw *gguf.RawFileHandle, cfg settings, plan Plan, cache bool) (gpudecode.BatchedLlama, error) {
+	if plan.Capacity < 1 || plan.MaxContext < 1 {
+		return nil, fmt.Errorf("llama.go: invalid planned Metal capacity")
+	}
+	batched := plan.Capacity > 1 || plan.Speculation == gpu.SpeculativeMTP || plan.PoolBytes > 0 || cache
 	switch {
-	case batched && q8:
-		return metalEngine{}, fmt.Errorf("llama.go: Q8 Metal KV requires one contiguous sequence slot")
+	case batched && cfg.planning.q8KV:
+		return nil, fmt.Errorf("llama.go: Q8 Metal KV requires one contiguous sequence slot")
 	case batched:
-		dec, err = gpu.NewBatchedMetalFromGGUF(raw, capacity.slots, capacity.context,
-			gpu.WithMetalKVPoolBytes(poolBytes), gpu.WithMetalKVPoolTokens(capacity.poolTokens))
-	case q8:
-		dec, err = gpu.NewSingleMetalBatchDecoder(raw, capacity.context, gpu.WithQwen35Q8KV())
+		return gpu.NewBatchedMetalFromGGUF(raw, plan.Capacity, plan.MaxContext,
+			gpu.WithMetalKVPoolBytes(plan.PoolBytes), gpu.WithMetalBatchWeightCache(cache))
+	case cfg.planning.q8KV:
+		return gpu.NewSingleMetalBatchDecoder(raw, plan.MaxContext, gpu.WithQwen35Q8KV())
 	default:
-		dec, err = gpu.NewSingleMetalBatchDecoder(raw, capacity.context)
+		return gpu.NewSingleMetalBatchDecoder(raw, plan.MaxContext)
 	}
-	if err != nil {
-		return metalEngine{}, err
-	}
-	scheduler, err := gpu.NewBatchScheduler(dec, config)
-	if err != nil {
-		dec.Close()
-		return metalEngine{}, err
-	}
-	return metalEngine{scheduler: scheduler, context: dec.Ctx()}, nil
 }

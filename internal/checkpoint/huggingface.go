@@ -14,6 +14,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/jxsl13/goai/internal/atomicfile"
 )
 
 var (
@@ -82,7 +84,7 @@ func (r resolver) huggingFace(ctx context.Context, s Source) (string, error) {
 		}
 	}
 	if !s.Offline {
-		if err := atomicFile(indexPath, func(file *os.File) error { return json.NewEncoder(file).Encode(index) }); err != nil {
+		if err := atomicfile.Write(indexPath, func(file *os.File) error { return json.NewEncoder(file).Encode(index) }); err != nil {
 			return "", err
 		}
 	}

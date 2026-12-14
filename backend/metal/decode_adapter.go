@@ -85,13 +85,8 @@ func (d decodeRecorder) UseFloat32ShortProjections() {
 	d.r.fullPrecisionShort = true
 }
 
-// EnableBatchWeightCache allows mapped wide projections to use the Metal weight-cache budget.
-func (d decodeRecorder) EnableBatchWeightCache() {
-	d.r.batchWeightCache = true
-}
-
-// SetCalibrationWeightCache selects a matched scratch or cache-backed projection.
-func (d decodeRecorder) SetCalibrationWeightCache(enabled bool) {
+// SetBatchWeightCache selects scratch or cached expansions for batch projections.
+func (d decodeRecorder) SetBatchWeightCache(enabled bool) {
 	d.r.noWeightCache = true
 	d.r.batchWeightCache = enabled
 }

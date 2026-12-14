@@ -74,6 +74,19 @@ func (d *singleDecoder) NewSequence() gpudecode.BatchSequence {
 	return d.seq
 }
 
+func (d *singleDecoder) AdvanceUncomputed(sequence gpudecode.BatchSequence, position int) error {
+	if d.seq == nil || sequence != d.seq || d.seq.pos != 0 || position < 0 || position > d.Ctx() ||
+		d.dec.hasUncheckpointedRecurrentState() {
+		return fmt.Errorf("nlp/gpu: invalid timing-only single sequence position")
+	}
+	d.dec.dropPending()
+	if d.dec.qwen35 != nil {
+		d.dec.qwen35.nextPos = position
+	}
+	d.seq.pos = position
+	return nil
+}
+
 func (d *singleDecoder) NewSequenceForPrompt(prompt []int) gpudecode.BatchSequence {
 	if d.seq != nil {
 		return nil

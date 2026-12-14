@@ -9,7 +9,7 @@ import (
 
 func TestPlannedSchedulerUsesAdmissionAndMixedRowBudget(t *testing.T) {
 	plan := Plan{
-		TokenBudget: 32, PromptChunk: 3, Speculation: gpu.SpeculativeOff,
+		TokenBudget: 32, PrefillChunk: 16, PromptChunk: 3, LookupLimit: 4, Speculation: gpu.SpeculativeOff,
 		Admission: AdmissionPolicy{
 			Adaptive: true, MinStreamTPS: 10, MinThroughputGain: 0.01,
 			cost: gpu.FitDecodeCost([]gpu.DecodeTiming{
@@ -19,7 +19,7 @@ func TestPlannedSchedulerUsesAdmissionAndMixedRowBudget(t *testing.T) {
 		},
 	}
 	cfg := plannedSchedulerConfig(settings{cachePrompt: true}, plan)
-	if cfg.TokenBudget != 32 || cfg.PrefillChunk != 3 || !cfg.ReusePrompt || cfg.Speculative != gpu.SpeculativeOff {
+	if cfg.TokenBudget != 32 || cfg.PrefillBatch != 16 || cfg.PrefillChunk != 3 || cfg.LookupLimit != 4 || !cfg.ReusePrompt || cfg.Speculative != gpu.SpeculativeOff {
 		t.Fatalf("planned scheduler settings not applied: %+v", cfg)
 	}
 	if cfg.Admit == nil ||
