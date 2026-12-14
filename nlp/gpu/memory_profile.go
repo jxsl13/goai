@@ -9,6 +9,7 @@ import (
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/internal/gemmatext"
+	"github.com/jxsl13/goai/internal/gptoss"
 	"github.com/jxsl13/goai/internal/nemotronh"
 	"github.com/jxsl13/goai/nlp"
 )
@@ -35,8 +36,8 @@ type DraftMemory struct {
 	ScratchPerRow, FixedScratch int64
 }
 
-// ProfileGGUF estimates memory for mapped dense, Gemma 3, Nemotron-H, and
-// Qwen3.5 decoders before allocating Metal buffers.
+// ProfileGGUF estimates memory for mapped dense, Gemma 3, GPT-OSS,
+// Nemotron-H, and Qwen3.5 decoders before allocating Metal buffers.
 func ProfileGGUF(raw *gguf.RawFileHandle) (ModelMemory, error) {
 	if raw == nil || raw.RawFile == nil {
 		return ModelMemory{}, fmt.Errorf("nlp/gpu: missing GGUF for memory profile")
@@ -49,6 +50,13 @@ func ProfileGGUF(raw *gguf.RawFileHandle) (ModelMemory, error) {
 		}
 		defer model.Close()
 		return gemma3MemoryProfile(raw, c)
+	case "gpt-oss":
+		model, w, err := loadGPTOSSMetalWeights(raw)
+		if err != nil {
+			return ModelMemory{}, err
+		}
+		defer model.Close()
+		return gptossMemoryProfile(raw, w)
 	case "nemotron_h_moe":
 		model, w, err := loadNemotronHMetalWeights(raw)
 		if err != nil {
@@ -196,6 +204,23 @@ func gemma3MemoryProfile(raw *gguf.RawFileHandle, c gemmatext.DenseModel) (Model
 	m.ScratchPerRow = decoderScratchBytes(c.Dim, first.Heads*first.HeadWidth, first.KVHeads*first.HeadWidth,
 		first.Gate.Out, 0, 0, false, false)
 	m.FixedScratch = m.ScratchPerRow + 4*(int64(c.Embedding.Shape[0])+int64(first.HeadWidth))
+	return m, nil
+}
+
+func gptossMemoryProfile(raw *gguf.RawFileHandle, w gptoss.Weights) (ModelMemory, error) {
+	m := newMemoryProfile(raw, len(w.Layers))
+	m.TrainedContext = w.Context
+	var err error
+	// The current decoder retains complete KV buffers even in layers that
+	// mask attention to a sliding window.
+	m.KVPerToken, err = memoryKVByStorage(w.KVHeads, w.HeadDim, len(w.Layers), false)
+	if err != nil || len(w.Layers) == 0 || w.Heads < 1 || w.Heads > math.MaxInt32/w.HeadDim {
+		return ModelMemory{}, fmt.Errorf("nlp/gpu: invalid GPT-OSS memory geometry")
+	}
+	layer := w.Layers[0]
+	m.ScratchPerRow = decoderScratchBytes(w.Dim, w.Heads*w.HeadDim, w.KVHeads*w.HeadDim,
+		layer.Hidden, len(layer.Experts), 0, true, true)
+	m.FixedScratch = m.ScratchPerRow + 4*(int64(w.Embedding.Shape[0])+int64(w.HeadDim))
 	return m, nil
 }
 

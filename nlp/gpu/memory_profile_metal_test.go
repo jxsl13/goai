@@ -48,6 +48,7 @@ func TestMappedMetalMemoryProfile(t *testing.T) {
 		"translation/Hy-MT2-1.8B-Q4_K_M.gguf",
 		"gemma3/gemma-3-1b-it-Q4_K_M.gguf",
 		"nemotron/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-Q4_0.gguf",
+		"gpt-oss/gpt-oss-20b-MXFP4.gguf",
 	} {
 		t.Run(filepath.Base(name), func(t *testing.T) {
 			raw, err := gguf.OpenRawModel(filepath.Join(root, name))
@@ -79,7 +80,7 @@ func checkMappedAllocation(t *testing.T, raw *gguf.RawFileHandle, context, slots
 	}
 	var loadedContext int
 	switch raw.Metadata["general.architecture"] {
-	case "hunyuan-dense", "nemotron_h_moe":
+	case "gpt-oss", "hunyuan-dense", "nemotron_h_moe":
 		model, err := NewMetalFromGGUF(raw, context)
 		if err != nil {
 			t.Fatal(err)

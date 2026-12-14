@@ -13,16 +13,11 @@ import (
 )
 
 func newGPTOSSMetal(raw *gguf.RawFileHandle, limit int) (*Decoder, error) {
-	model, err := nlp.QuantModelFromGGUF(raw)
+	model, w, err := loadGPTOSSMetalWeights(raw)
 	if err != nil {
 		return nil, err
 	}
 	defer model.Close()
-	source, ok := model.(interface{ GPTOSSWeights() gptoss.Weights })
-	if !ok {
-		return nil, fmt.Errorf("nlp/gpu: invalid GPT-OSS weights")
-	}
-	w := source.GPTOSSWeights()
 	if limit < 0 || limit > w.Context || !compactKVHead(w.HeadDim) {
 		return nil, fmt.Errorf("nlp/gpu: invalid GPT-OSS context %d or head width %d", limit, w.HeadDim)
 	}
@@ -34,6 +29,14 @@ func newGPTOSSMetal(raw *gguf.RawFileHandle, limit int) (*Decoder, error) {
 	}
 	dev, err := metalFactory()
 	if err != nil {
+		return nil, err
+	}
+	memory, err := gptossMemoryProfile(raw, w)
+	if err != nil {
+		return nil, err
+	}
+	budget, known := decoderMemoryBudget(dev)
+	if _, err := memory.fitContext(limit, w.Context, 1, kvF16, budget, known, 0); err != nil {
 		return nil, err
 	}
 	ops := newMetalDecoderOps(dev)
@@ -110,4 +113,17 @@ func newGPTOSSMetal(raw *gguf.RawFileHandle, limit int) (*Decoder, error) {
 		return nil, err
 	}
 	return d, nil
+}
+
+func loadGPTOSSMetalWeights(raw *gguf.RawFileHandle) (nlp.QuantModel, gptoss.Weights, error) {
+	model, err := nlp.QuantModelFromGGUF(raw)
+	if err != nil {
+		return nil, gptoss.Weights{}, err
+	}
+	source, ok := model.(interface{ GPTOSSWeights() gptoss.Weights })
+	if !ok {
+		model.Close()
+		return nil, gptoss.Weights{}, fmt.Errorf("nlp/gpu: invalid GPT-OSS weights")
+	}
+	return model, source.GPTOSSWeights(), nil
 }
