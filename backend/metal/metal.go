@@ -83,15 +83,21 @@ func DeviceName() string {
 // optional; Metal can be available on devices that do not expose this counter-sampling mode.
 func RecorderProfilingAvailable() bool { return C.mtl_recorder_profile_support() == 0 }
 
+// MemoryBudget reports the active device's recommended working-set size, current
+// allocation in bytes, and registry identifier. The boolean reports whether the
+// device provides a working-set limit.
+func MemoryBudget() (limit, allocated int64, registryID uint64, ok bool) {
+	var maxBytes, current, registry C.uint64_t
+	ok = C.mtl_memory_budget(&maxBytes, &current, &registry) != 0
+	return int64(min(uint64(maxBytes), math.MaxInt64)), int64(min(uint64(current), math.MaxInt64)),
+		uint64(registry), ok
+}
+
 // AvailableMemory implements backend.MemoryProber using Metal's remaining
 // recommended working-set budget, which is safer for placement than total UMA.
 func (Backend) AvailableMemory() (bytes int64, ok bool) {
-	var free C.ulonglong
-	if C.mtl_available_memory(&free) == 0 {
-		return 0, false
-	}
-	const maxInt64Bytes = uint64(1<<63 - 1)
-	return int64(min(uint64(free), maxInt64Bytes)), true
+	limit, allocated, _, ok := MemoryBudget()
+	return max(0, limit-allocated), ok
 }
 
 // ggml quant type codes accelerated by the in-kernel quantized matmuls (§R94/§R100/§R99).

@@ -67,13 +67,12 @@ char* mtl_copy_device_name(void) {
     return name != NULL ? strdup(name) : NULL;
 }
 
-int mtl_available_memory(unsigned long long* bytes) {
+int mtl_memory_budget(uint64_t *limit, uint64_t *allocated, uint64_t *registryID) {
     if (ensure_init() != 0) return 0;
-    uint64_t limit = (uint64_t)gDevice.recommendedMaxWorkingSetSize;
-    if (limit == 0) return 0;
-    uint64_t used = (uint64_t)gDevice.currentAllocatedSize;
-    *bytes = limit > used ? (unsigned long long)(limit - used) : 0;
-    return 1;
+    *limit = gDevice.recommendedMaxWorkingSetSize;
+    *allocated = gDevice.currentAllocatedSize;
+    *registryID = gDevice.registryID;
+    return *limit != 0;
 }
 
 // Tagged recorder wrappers leave the default recorder as the exact retained raw MTLCommandBuffer
