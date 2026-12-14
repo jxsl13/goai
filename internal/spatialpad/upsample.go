@@ -75,27 +75,37 @@ func Upsample(x *tensor.Tensor, ua backend.UpsampleAttrs, run Runner) (*tensor.T
 	xc := x.Contiguous()
 	switch x.Dtype() {
 	case tensor.F32:
-		upsample(run, xc.Storage().F32(), out.Storage().F32(), n*c, h, w, ty, tx)
+		upsample(run, xc.Storage().F32(), out.Storage().F32(), n*c, h, w, ty, tx, ua.Mode == backend.UpsampleNearest)
 	case tensor.F64:
-		upsample(run, xc.Storage().F64(), out.Storage().F64(), n*c, h, w, ty, tx)
+		upsample(run, xc.Storage().F64(), out.Storage().F64(), n*c, h, w, ty, tx, ua.Mode == backend.UpsampleNearest)
 	default:
 		return nil, fmt.Errorf("upsample2d: unsupported dtype %v", x.Dtype())
 	}
 	return out, nil
 }
 
-func upsample[T float32 | float64](run Runner, src, dst []T, planes, h, w int, ty, tx [][2]Tap) {
+func upsample[T float32 | float64](run Runner, src, dst []T, planes, h, w int, ty, tx [][2]Tap, nearest bool) {
 	oh, ow := len(ty), len(tx)
 	run.run(planes, oh*ow*4, func(lo, hi int) {
 		for pl := lo; pl < hi; pl++ {
 			in := src[pl*h*w : (pl+1)*h*w]
 			out := dst[pl*oh*ow : (pl+1)*oh*ow]
 			for oy, ry := range ty {
-				r0, r1 := in[ry[0].Index*w:(ry[0].Index+1)*w], in[ry[1].Index*w:(ry[1].Index+1)*w]
+				r0 := in[ry[0].Index*w : (ry[0].Index+1)*w]
 				row := out[oy*ow : (oy+1)*ow]
+				if nearest {
+					for ox, cx := range tx {
+						row[ox] = r0[cx[0].Index]
+					}
+					continue
+				}
+				r1 := in[ry[1].Index*w : (ry[1].Index+1)*w]
 				for ox, cx := range tx {
-					v := ry[0].Weight*(cx[0].Weight*float64(r0[cx[0].Index])+cx[1].Weight*float64(r0[cx[1].Index])) +
-						ry[1].Weight*(cx[0].Weight*float64(r1[cx[0].Index])+cx[1].Weight*float64(r1[cx[1].Index]))
+					// Round each product before summing so inlining cannot give
+					// the CPU and reference calls different FMA reductions.
+					upper := float64(cx[0].Weight*float64(r0[cx[0].Index])) + float64(cx[1].Weight*float64(r0[cx[1].Index]))
+					lower := float64(cx[0].Weight*float64(r1[cx[0].Index])) + float64(cx[1].Weight*float64(r1[cx[1].Index]))
+					v := float64(ry[0].Weight*upper) + float64(ry[1].Weight*lower)
 					row[ox] = T(v)
 				}
 			}
@@ -122,16 +132,16 @@ func UpsampleGrad(g *tensor.Tensor, h, w int, ua backend.UpsampleAttrs, run Runn
 	gc := g.Contiguous()
 	switch g.Dtype() {
 	case tensor.F32:
-		upsampleGrad(run, gc.Storage().F32(), gx.Storage().F32(), n*c, h, w, ty, tx)
+		upsampleGrad(run, gc.Storage().F32(), gx.Storage().F32(), n*c, h, w, ty, tx, ua.Mode == backend.UpsampleNearest)
 	case tensor.F64:
-		upsampleGrad(run, gc.Storage().F64(), gx.Storage().F64(), n*c, h, w, ty, tx)
+		upsampleGrad(run, gc.Storage().F64(), gx.Storage().F64(), n*c, h, w, ty, tx, ua.Mode == backend.UpsampleNearest)
 	default:
 		return nil, fmt.Errorf("upsample2d gradient: unsupported dtype %v", g.Dtype())
 	}
 	return gx, nil
 }
 
-func upsampleGrad[T float32 | float64](run Runner, gs, gxs []T, planes, h, w int, ty, tx [][2]Tap) {
+func upsampleGrad[T float32 | float64](run Runner, gs, gxs []T, planes, h, w int, ty, tx [][2]Tap, nearest bool) {
 	oh, ow := len(ty), len(tx)
 	run.run(planes, oh*ow*4, func(lo, hi int) {
 		acc := make([]float64, h*w)
@@ -141,6 +151,10 @@ func upsampleGrad[T float32 | float64](run Runner, gs, gxs []T, planes, h, w int
 			for oy, ry := range ty {
 				for ox, cx := range tx {
 					v := float64(g[oy*ow+ox])
+					if nearest {
+						acc[ry[0].Index*w+cx[0].Index] += v
+						continue
+					}
 					for _, a := range ry {
 						for _, b := range cx {
 							acc[a.Index*w+b.Index] += a.Weight * b.Weight * v
