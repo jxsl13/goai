@@ -422,6 +422,6 @@ func SPMFromGGUF(meta map[string]any) (*SPM, error) {
 	for i, p := range vocab {
 		texts[i] = p.Piece
 	}
-	s.AddSpecialTokens(ggufSpecials(meta, texts))
+	s.specials.add(ggufSpecials(meta, texts))
 	return s, nil
 }

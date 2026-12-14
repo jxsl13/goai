@@ -108,3 +108,57 @@ func ExampleBPETokenizer_ContainsSpecialToken() {
 	// false
 	// true
 }
+
+func ExampleSPM_ContainsControlToken() {
+	tokenizer, err := nlp.SPMFromGGUF(map[string]any{
+		"tokenizer.ggml.model":      "llama",
+		"tokenizer.ggml.tokens":     []any{"<unk>", "<bos>", "\n"},
+		"tokenizer.ggml.scores":     []any{float32(0), float32(0), float32(0)},
+		"tokenizer.ggml.token_type": []any{int32(2), int32(3), int32(4)},
+	})
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(tokenizer.ContainsControlToken("<bos>"))
+	fmt.Println(tokenizer.ContainsControlToken("hello\nworld"), tokenizer.EncodeSpecial("\n"))
+	// Output:
+	// true
+	// false [2]
+}
+
+func ExampleBPETokenizer_ContainsControlToken() {
+	tokenizer, err := nlp.NewBPE([]string{"h", "i"}, nil)
+	if err != nil {
+		panic(err)
+	}
+	tokenizer.AddSpecialTokens(map[string]int{"[reserved]": 2})
+	fmt.Println(tokenizer.ContainsControlToken("[reserved]"))
+	// Output: true
+}
+
+func ExampleTokenizer_ContainsControlToken() {
+	var tokenizer nlp.Tokenizer
+	tokenizer.AddSpecialTokens(map[string]int{"[reserved]": 0})
+	fmt.Println(tokenizer.ContainsControlToken("[reserved]"))
+	// Output: true
+}
+
+func ExampleUnigram_ContainsControlToken() {
+	tokenizer, err := nlp.NewUnigram([]nlp.UnigramPiece{{Piece: "<unk>", Score: 0}})
+	if err != nil {
+		panic(err)
+	}
+	tokenizer.AddSpecialTokens(map[string]int{"[reserved]": 1})
+	fmt.Println(tokenizer.ContainsControlToken("[reserved]"))
+	// Output: true
+}
+
+func ExampleWordPiece_ContainsControlToken() {
+	tokenizer, err := nlp.NewWordPiece([]string{"[UNK]", "[SEP]"})
+	if err != nil {
+		panic(err)
+	}
+	tokenizer.AddSpecialTokens(map[string]int{"[SEP]": 1})
+	fmt.Println(tokenizer.ContainsControlToken("[SEP]"))
+	// Output: true
+}
