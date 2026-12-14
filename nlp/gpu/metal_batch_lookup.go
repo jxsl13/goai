@@ -12,6 +12,7 @@ func (b *batchedMetalDecoder) supportsLookup() bool { return b.paged == nil }
 func (b *batchedMetalDecoder) verifyLookup(seq gpudecode.BatchSequence, window []int) (verified []int, err error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.dropNextDecode()
 	var active [1]gpudecode.BatchSequence
 	active[0] = seq
 	if err := b.selectSequences(active[:], 1); err != nil {
@@ -141,6 +142,7 @@ func (b *batchedMetalDecoder) verifyLookupBatch(active []gpudecode.BatchSequence
 }
 
 func (b *batchedMetalDecoder) verifyWindows(active []gpudecode.BatchSequence, windows [][]int, capture buffer) (_ [][]int, err error) {
+	b.dropNextDecode()
 	if err := b.selectSequences(active, len(windows)); err != nil {
 		return nil, err
 	}
