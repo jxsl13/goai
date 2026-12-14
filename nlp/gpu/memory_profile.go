@@ -1,0 +1,312 @@
+package gpu
+
+import (
+	"fmt"
+	"math"
+	"strconv"
+	"strings"
+
+	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/format/gguf"
+	"github.com/jxsl13/goai/nlp"
+)
+
+// ModelMemory describes decoder residency and scratch requirements in bytes.
+// Weights includes the mapped embedding and optional draft tensors. MetalWeights
+// estimates the buffers Metal retains for the target stack at construction.
+type ModelMemory struct {
+	Weights, MetalWeights       int64
+	KVPerToken                  map[kvStorage]int64
+	StatePerStream              int64
+	ScratchPerRow, FixedScratch int64
+	TrainedContext              int
+	SupportsQ8KV                bool
+	Draft                       *DraftMemory
+	architecture                string
+	singleHistory               int64
+}
+
+// DraftMemory describes the extra decoder activated by an embedded MTP head.
+// Its optional KV and scratch are in addition to the target decoder's state.
+type DraftMemory struct {
+	KVPerToken                  map[kvStorage]int64
+	ScratchPerRow, FixedScratch int64
+}
+
+// ProfileGGUF estimates memory for the mapped dense and Qwen3.5 decoders. It
+// reads the loader's geometry without allocating Metal buffers.
+func ProfileGGUF(raw *gguf.RawFileHandle) (ModelMemory, error) {
+	if raw == nil || raw.RawFile == nil {
+		return ModelMemory{}, fmt.Errorf("nlp/gpu: missing GGUF for memory profile")
+	}
+	switch raw.Metadata["general.architecture"] {
+	case "qwen35", "qwen35moe":
+		model, err := nlp.QuantQwen35FromGGUF(raw.Metadata, raw.Tensors)
+		if err != nil {
+			return ModelMemory{}, err
+		}
+		defer model.Close()
+		return hybridMemoryProfile(raw, model)
+	default:
+		model, err := nlp.QuantDenseFromMappedGGUF(raw)
+		if err != nil {
+			return ModelMemory{}, err
+		}
+		defer model.Close()
+		return denseMemoryProfile(raw, model)
+	}
+}
+
+// KVBytes returns the bytes for one token of the selected compact KV storage.
+func (m ModelMemory) KVBytes(q8 bool) int64 {
+	if q8 {
+		return m.KVPerToken[kvQ8]
+	}
+	return m.KVPerToken[kvF16]
+}
+
+func newMemoryProfile(raw *gguf.RawFileHandle, layers int) ModelMemory {
+	arch, _ := raw.Metadata["general.architecture"].(string)
+	m := ModelMemory{architecture: arch}
+	_, separateOutput := raw.Tensors["output.weight"]
+	for name, tensor := range raw.Tensors {
+		m.Weights += int64(len(tensor.Data))
+		if name == "token_embd.weight" && separateOutput {
+			continue // the host gathers embedding rows from the shared mapping
+		}
+		if key, ok := strings.CutPrefix(name, "blk."); ok {
+			index, _, _ := strings.Cut(key, ".")
+			if i, err := strconv.Atoi(index); err == nil && i >= layers {
+				continue // optional next-token predictor, allocated when selected
+			}
+		}
+		if len(tensor.Shape) >= 2 {
+			if pages, _, ok := raw.MappedTensorPages(name); ok {
+				m.MetalWeights += int64(len(pages))
+				continue
+			}
+		}
+		m.MetalWeights += int64(len(tensor.Data))
+	}
+	return m
+}
+
+func contextLength(raw *gguf.RawFileHandle, arch string) (int, error) {
+	var n int64
+	switch v := raw.Metadata[arch+".context_length"].(type) {
+	case uint32:
+		n = int64(v)
+	case uint64:
+		n = int64(min(v, math.MaxInt32))
+	case int32:
+		n = int64(v)
+	case int64:
+		n = min(v, math.MaxInt32)
+	}
+	if n <= 0 {
+		return 0, fmt.Errorf("nlp/gpu: %s GGUF has no context_length", arch)
+	}
+	return int(n), nil
+}
+
+func memoryKVByStorage(heads, width, layers int, q8 bool) (map[kvStorage]int64, error) {
+	if heads < 1 || width < 1 || layers < 0 ||
+		int64(heads) > math.MaxInt32/int64(width) {
+		return nil, fmt.Errorf("nlp/gpu: invalid KV memory geometry")
+	}
+	row := int64(heads) * int64(width)
+	if int64(layers) > math.MaxInt64/8/row {
+		return nil, fmt.Errorf("nlp/gpu: KV memory geometry exceeds addressable memory")
+	}
+	result := map[kvStorage]int64{
+		kvF32: 2 * int64(layers) * kvF32.bytesFor(row),
+		kvF16: 2 * int64(layers) * kvF16.bytesFor(row),
+	}
+	if q8 {
+		result[kvQ8] = 2 * int64(layers) * kvQ8.bytesFor(row)
+	}
+	return result, nil
+}
+
+func decoderScratchBytes(dim, q, kv, hidden, experts, shared int, fusedQKV, biasedResidual bool) int64 {
+	d := Decoder{
+		d: dim, qDim: q, kvDim: kv, hidden: hidden,
+		nExperts: experts, moeSharedWidth: shared, moe: experts > 0, residentMoE: experts > 0,
+		separateQKVOnly: !fusedQKV,
+		qweights:        []qweight{nil}, // quantized projections use residual scratch
+	}
+	var bytes int64
+	d.makeScratch(func(n int) *bufSlot {
+		bytes += 4 * int64(n)
+		return nil
+	}, 1)
+	if biasedResidual {
+		bytes += 4
+	}
+	return bytes
+}
+
+func denseMemoryProfile(raw *gguf.RawFileHandle, model *nlp.QuantLlama) (ModelMemory, error) {
+	c := model.Config
+	m := newMemoryProfile(raw, len(model.Blocks))
+	m.TrainedContext = c.Ctx
+	width, heads := quantHeadDim(model), c.KVHeads
+	if heads == 0 {
+		heads = c.Heads
+	}
+	var err error
+	m.KVPerToken, err = memoryKVByStorage(heads, width, len(model.Blocks), false)
+	if err != nil || width < 1 || c.Heads < 1 || c.Heads > math.MaxInt32/width {
+		return ModelMemory{}, fmt.Errorf("nlp/gpu: invalid dense memory geometry")
+	}
+	m.ScratchPerRow = decoderScratchBytes(c.Dim, c.Heads*width, heads*width, c.Hidden, 0, 0, true,
+		c.ResidualMult != 0 && c.ResidualMult != 1)
+	m.FixedScratch = m.ScratchPerRow + 4*int64(c.Vocab) + 2*int64(width)
+	return m, nil
+}
+
+func hybridMemoryProfile(raw *gguf.RawFileHandle, model *nlp.QuantQwen35) (ModelMemory, error) {
+	c := model.Config
+	m := newMemoryProfile(raw, len(c.Recurrent))
+	var err error
+	m.TrainedContext, err = contextLength(raw, m.architecture)
+	if err != nil {
+		return ModelMemory{}, err
+	}
+	m.SupportsQ8KV = compactKVHead(c.HeadDim)
+	recurrent := 0
+	for _, layer := range c.Recurrent {
+		if layer {
+			recurrent++
+		}
+	}
+	m.KVPerToken, err = memoryKVByStorage(c.KVHeads, c.HeadDim, len(c.Recurrent)-recurrent, m.SupportsQ8KV)
+	if err != nil {
+		return ModelMemory{}, err
+	}
+	if c.StateDim < 1 || c.ValueHeads < 1 || c.KeyHeads < 1 || c.ConvKernel < 2 ||
+		c.ValueHeads > math.MaxInt32/c.StateDim/c.StateDim || c.KeyHeads > math.MaxInt32/c.StateDim/2 ||
+		c.Heads < 1 || c.Heads > math.MaxInt32/c.HeadDim {
+		return ModelMemory{}, fmt.Errorf("nlp/gpu: invalid Qwen3.5 memory geometry")
+	}
+	// A lone stream has two convolution histories for decode/verification.
+	convWidth := (2*int64(c.KeyHeads) + int64(c.ValueHeads)) * int64(c.StateDim)
+	history := 4 * int64(c.ConvKernel-1) * convWidth
+	m.StatePerStream = int64(recurrent) * (4*int64(c.ValueHeads)*int64(c.StateDim)*int64(c.StateDim) + history)
+	m.singleHistory = int64(recurrent) * history
+	m.ScratchPerRow, m.FixedScratch = hybridScratchBytes(model)
+	if draft, err := model.MTP(); err == nil && draft != nil {
+		dc := draft.Decoder.Config
+		kv, err := memoryKVByStorage(dc.KVHeads, dc.HeadDim, 1, m.SupportsQ8KV)
+		if err != nil {
+			return ModelMemory{}, err
+		}
+		row, fixed := hybridScratchBytes(&draft.Decoder)
+		m.Draft = &DraftMemory{KVPerToken: kv, ScratchPerRow: row + 12*int64(dc.Dim),
+			FixedScratch: fixed + 12*int64(dc.Dim) + int64(len(draft.Decoder.Out.Weight))}
+	}
+	return m, nil
+}
+
+func hybridScratchBytes(model *nlp.QuantQwen35) (row, fixed int64) {
+	c := model.Config
+	q, kv := c.Heads*c.HeadDim, c.KVHeads*c.HeadDim
+	experts, shared, hidden := 0, 0, c.Hidden
+	if len(model.Layers) > 0 && model.Layers[0].MoE != nil {
+		moe := model.Layers[0].MoE
+		experts, hidden = len(moe.Experts), moe.Experts[0].Gate.Out
+		if moe.Shared != nil {
+			shared = moe.Shared.Gate.Out
+		}
+	}
+	widths := qwen35ScratchWidths(c, model.Layers)
+	row = decoderScratchBytes(c.Dim, q, kv, hidden, experts, shared, false, false)
+	for _, width := range widths {
+		row += 4 * int64(width)
+	}
+	return row, row + 4*int64(c.Vocab) + 2*int64(c.RopeDim)
+}
+
+func qwen35ScratchWidths(c nlp.Qwen35Config, layers []*nlp.QuantQwen35Layer) [11]int {
+	q, key, value := c.Heads*c.HeadDim, c.KeyHeads*c.StateDim, c.ValueHeads*c.StateDim
+	var qkv, z int
+	for _, layer := range layers {
+		delta := layer.DeltaNet
+		if delta == nil {
+			continue
+		}
+		if delta.QKVGate != nil {
+			qkv = max(qkv, 2*key+2*value)
+		} else {
+			qkv, z = max(qkv, 2*key+value), value
+		}
+	}
+	return [11]int{2 * q, q, qkv, z, 2 * c.ValueHeads, key, key, value, c.ValueHeads, c.ValueHeads, value}
+}
+
+const decoderMemoryReserve = 128 << 20
+
+func (m ModelMemory) stateBytes(slots int) int64 {
+	if slots == 1 {
+		return m.StatePerStream + m.singleHistory
+	}
+	return int64(slots) * m.StatePerStream
+}
+
+func (m ModelMemory) fitContext(request, defaultLimit, slots int, storage kvStorage, budget int64, known bool, poolBytes int64) (int, error) {
+	if m.TrainedContext <= 0 || request < 0 || request > m.TrainedContext {
+		return 0, fmt.Errorf("nlp/gpu: %s cache limit %d outside [0,%d]", m.architecture, request, m.TrainedContext)
+	}
+	perToken, ok := m.KVPerToken[storage]
+	if slots < 1 || !ok || poolBytes < 0 || perToken > math.MaxInt64/int64(slots) ||
+		m.StatePerStream > math.MaxInt64/int64(slots) {
+		return 0, fmt.Errorf("nlp/gpu: invalid %s decoder memory geometry", m.architecture)
+	}
+	context := m.TrainedContext
+	if known {
+		budget = max(0, budget)
+		reserve := max(decoderMemoryReserve, m.FixedScratch)
+		if m.Weights > math.MaxInt64-reserve {
+			return 0, fmt.Errorf("nlp/gpu: %s weights exceed addressable memory", m.architecture)
+		}
+		base := m.Weights + reserve
+		if state := m.stateBytes(slots); state > math.MaxInt64-base {
+			return 0, fmt.Errorf("nlp/gpu: %s recurrent state exceeds addressable memory", m.architecture)
+		}
+		fixed := base + m.stateBytes(slots)
+		kv := int64(slots) * perToken
+		if poolBytes > 0 {
+			if fixed > budget || poolBytes > budget-fixed {
+				return 0, fmt.Errorf("nlp/gpu: %s KV pool %d exceeds remaining working-set budget %d", m.architecture, poolBytes, budget-fixed)
+			}
+			fixed += poolBytes
+			kv = 0
+		}
+		if fixed > budget {
+			context = 0
+		} else if kv > 0 {
+			context = int(min(int64(context), (budget-fixed)/kv))
+		}
+		if context == 0 || request > context {
+			return 0, fmt.Errorf("nlp/gpu: %s context limit %d exceeds the estimated GPU working-set budget: %d bytes available, %d bytes reserved, KV costs %d bytes/token; largest context that fits is %d tokens",
+				m.architecture, request, budget, fixed, kv, context)
+		}
+	}
+	if request > 0 {
+		return request, nil
+	}
+	return min(defaultLimit, context), nil
+}
+
+func decoderMemoryBudget(dev any) (int64, bool) {
+	if memory, ok := dev.(backend.MemoryProber); ok {
+		return memory.AvailableMemory()
+	}
+	return 0, false
+}
+
+// ProjectedMetalBytes estimates the initial contiguous Metal allocation. It
+// excludes lazy prefill scratch, graph temporaries, and optional weight caches.
+func (m ModelMemory) ProjectedMetalBytes(context, slots int) int64 {
+	return m.MetalWeights + m.FixedScratch + m.stateBytes(slots) + int64(context)*int64(slots)*m.KVPerToken[kvF16]
+}
