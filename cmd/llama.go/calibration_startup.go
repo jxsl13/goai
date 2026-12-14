@@ -41,13 +41,7 @@ func makeStartupPlan(ctx context.Context, raw *gguf.RawFileHandle, path string, 
 		return startupPlan{}, err
 	}
 	fallbackConfig := cfg
-	if cfg.planning.profile == "latency" {
-		fallbackConfig.planning.provisionalSlots = 1
-	} else {
-		// Avoid allocating recurrent slots for concurrency never measured on
-		// this device. Four was the serving default before calibration.
-		fallbackConfig.planning.provisionalSlots = 4
-	}
+	fallbackConfig.planning.slotCeiling = provisionalSlotLimit(cfg.planning.profile)
 	fallback, err := MakePlan(host, model, nil, fallbackConfig)
 	if err != nil {
 		return startupPlan{}, err
@@ -125,12 +119,13 @@ func makeStartupPlan(ctx context.Context, raw *gguf.RawFileHandle, path string, 
 	if !hasTiming && len(cfg.planning.observed) == 0 {
 		return report, nil
 	}
-	if !hasTiming {
-		// Online-only samples cannot justify allocating slots at widths that
-		// were never probed. Keep the provisional memory topology until an
-		// uncontended startup can complete the decode grid.
-		cfg.planning.provisionalSlots = fallbackConfig.planning.provisionalSlots
+	// Estimates fill gaps inside the measured range. Keep a conservative
+	// fallback if the probe could only measure the single-stream anchor.
+	width := measuredConcurrency(measured, cfg.planning.observed)
+	if width < 2 {
+		width = fallbackConfig.planning.slotCeiling
 	}
+	cfg.planning.slotCeiling = width
 	chosen, err := MakePlan(host, model, measured, cfg)
 	if err != nil {
 		fmt.Fprintf(log, "llama.go: warning: calibrated allocation did not fit: %v\n", err)
@@ -179,6 +174,32 @@ func setupCalibrationCache(raw *gguf.RawFileHandle, path string, host hwprobe.Ho
 	return key.file(cache)
 }
 
+const provisionalServingSlots = 4
+
+func provisionalSlotLimit(profile string) int {
+	if profile == "latency" {
+		return 1
+	}
+	return provisionalServingSlots
+}
+
+func measuredConcurrency(measured *gpu.Calibration, observed []decodeObservation) int {
+	width := 0
+	if measured != nil {
+		for _, sample := range measured.Decode {
+			if sample.Step > 0 && !sample.Estimated {
+				width = max(width, sample.Streams)
+			}
+		}
+	}
+	for _, sample := range observed {
+		if sample.Samples >= matureDecodeSamples && sample.Step > 0 {
+			width = max(width, sample.Streams)
+		}
+	}
+	return width
+}
+
 func calibrationProbePlan(plan Plan, model gpu.ModelMemory) Plan {
 	probe := plan
 	probe.Capacity = min(64, plan.Capacity)
@@ -190,7 +211,10 @@ func calibrationProbePlan(plan Plan, model gpu.ModelMemory) Plan {
 		// context instead of growing the transient pool to the serving cap.
 		spare := int64(plan.PoolTokens) - int64(plan.MaxContext)
 		anchor := int64(min(512, plan.MaxContext))
-		tokens := max(anchor, spare)
+		// Give a constrained grid room for a measured multi-stream step
+		// instead of forcing all concurrency costs to be extrapolated.
+		shortGrid := anchor * int64(min(probe.Capacity, provisionalServingSlots))
+		tokens := min(int64(plan.PoolTokens), max(shortGrid, spare))
 		probe.PoolBytes = min(plan.PoolBytes, tokens*perToken)
 		probe.MaxContext = min(probe.MaxContext, int(tokens))
 	}

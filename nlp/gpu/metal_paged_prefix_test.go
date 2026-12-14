@@ -89,3 +89,72 @@ func TestMetalKVReusesCommittedIdlePageWhenGrowthIsUnavailable(t *testing.T) {
 		})
 	}
 }
+
+func TestMetalKVAdmissionCountsPendingAndSharedPages(t *testing.T) {
+	p := &metalPagedKV{
+		layout: metalKVLayout{pages: 4, seed: 4, extent: 2},
+		stride: 4, pages: make([][]uint32, 2), tableHost: make([]float32, 8),
+		byHash: make(map[metalKVHash]*metalCachedPage),
+	}
+	p.addPages(4)
+	d := &batchedMetalDecoder{paged: p, model: &Decoder{}}
+	first := &metalBatchSequence{decoder: d, slot: 0}
+	second := &metalBatchSequence{decoder: d, slot: 1}
+	tokens := make([]int, 65)
+	for i := range tokens {
+		tokens[i] = i + 1
+	}
+	active := []pagedKVReservation{{seq: first, tokens: 65}}
+	if d.canAdmitKV(active, tokens[:33], false) {
+		t.Fatal("admitted a prompt over the pool while the active prompt was still pending")
+	}
+	if !d.canAdmitKV(active, tokens[:32], false) {
+		t.Fatal("rejected a prompt that fits in the remaining page")
+	}
+	one, two := d.takePagedPage(), d.takePagedPage()
+	p.appendPage(0, one)
+	p.appendPage(0, two)
+	if p.publishPrefix(first, tokens[:64]) == nil {
+		t.Fatal("could not cache active prefix")
+	}
+	active[0].tokens = 64
+	if d.canAdmitKV(active, tokens, false) || !d.canAdmitKV(active, tokens, true) {
+		t.Fatal("admission did not distinguish an ordinary prompt from an active shared prefix")
+	}
+	p.appendPage(1, one)
+	active = append(active, pagedKVReservation{seq: second, tokens: 32})
+	if !d.canAdmitKV(active, tokens[:64], false) {
+		t.Fatal("an already shared active page was charged twice")
+	}
+}
+
+func TestMetalPagedReleaseDropsPromptCheckpointWithoutRetainedKV(t *testing.T) {
+	pool := &metalPagedKV{
+		layout: metalKVLayout{pages: 4, seed: 4, extent: 4},
+		stride: 4, pages: make([][]uint32, 1), tableHost: make([]float32, 4),
+		byHash: make(map[metalKVHash]*metalCachedPage),
+	}
+	pool.addPages(4)
+	prompt := make([]int, metalKVPageTokens+1)
+	d := &batchedMetalDecoder{
+		paged: pool, model: &Decoder{qwen35: &qwen35Decoder{}},
+		slots:    make([]*metalBatchSequence, 1),
+		prefixes: []metalSlotPrefix{{prompt: prompt}},
+	}
+	seq := &metalBatchSequence{decoder: d, length: len(prompt)}
+	d.slots[0] = seq
+	for range 2 {
+		pool.appendPage(0, d.takePagedPage())
+	}
+
+	// An interrupted request did not publish its consumed history, so its
+	// slot has no retained KV even though it saved a recurrent checkpoint.
+	seq.Release()
+	if len(pool.pages[0]) != 0 {
+		t.Fatal("released slot still owns pages")
+	}
+	next := d.NewSequenceForPrompt(append(slices.Clone(prompt), 1))
+	if next == nil || next.Len() != 0 {
+		t.Fatalf("reopened slot reused a checkpoint whose pages were released: %v", next)
+	}
+}

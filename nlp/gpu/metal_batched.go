@@ -135,8 +135,13 @@ func (s *metalBatchSequence) Release() {
 	}
 	if d.slots[s.slot] == s {
 		d.slots[s.slot] = nil
-		if d.paged != nil && (d.prefixes == nil || len(d.prefixes[s.slot].live) != s.length) {
-			d.paged.trim(s.slot, 0)
+		if d.paged != nil {
+			if s.length > 0 && d.prefixes != nil && len(d.prefixes[s.slot].live) == s.length {
+				d.paged.trim(s.slot, metalKVPages(s.length))
+			} else {
+				d.paged.trim(s.slot, 0)
+				d.dropSlotPrefix(s.slot)
+			}
 		}
 	}
 }
