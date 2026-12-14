@@ -48,7 +48,8 @@ func hybridMemoryProfile(raw *gguf.RawFileHandle, model *nlp.QuantQwen35) (Model
 		}
 		row, fixed := hybridScratchBytes(&draft.Decoder)
 		m.Draft = &DraftMemory{KVPerToken: kv, ScratchPerRow: row + 12*int64(dc.Dim),
-			FixedScratch: fixed + 12*int64(dc.Dim) + int64(len(draft.Decoder.Out.Weight))}
+			FixedScratch:   fixed + 12*int64(dc.Dim) + int64(len(draft.Decoder.Out.Weight)),
+			StatePerStream: 16 * int64(dc.Dim)}
 	}
 	return m, nil
 }

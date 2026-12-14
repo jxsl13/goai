@@ -177,6 +177,8 @@ func liquidMemoryProfile(raw *gguf.RawFileHandle, model *lfm.Model) (ModelMemory
 	}
 	var err error
 	m.KVPerToken, err = memoryKVByStorage(c.KVHeads, c.HeadDim, fullAttention, false)
+	m.f32KV = !compactKVHead(c.HeadDim)
+	m.f32KV = !compactKVHead(c.HeadDim)
 	if err != nil || c.Heads < 1 || c.Heads > math.MaxInt32/c.HeadDim {
 		return ModelMemory{}, fmt.Errorf("nlp/gpu: invalid Liquid memory geometry")
 	}

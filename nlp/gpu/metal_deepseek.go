@@ -298,6 +298,7 @@ func deepSeekMetalMemoryProfile(raw *gguf.RawFileHandle, model *nlp.QuantDeepSee
 	}
 	cacheValues *= int64(len(model.Blocks))
 	m.KVPerToken = map[kvStorage]int64{kvF32: 4 * cacheValues}
+	m.f32KV = !compact
 	if compact {
 		m.KVPerToken[kvF16] = 2 * cacheValues
 	}

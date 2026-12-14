@@ -10,14 +10,56 @@ import (
 // DecodeTiming is one observed decode step at a given active width and total
 // number of resident KV tokens across those sequences.
 type DecodeTiming struct {
-	Streams  int
+	// Streams is the number of active decode sequences.
+	Streams int
+	// KVTokens counts the live cache entries across these sequences.
 	KVTokens int
-	Step     time.Duration
+	// Step is the median time for one decode iteration.
+	Step time.Duration
 }
 
 // Calibration contains the model-specific measurements used to build a plan.
 type Calibration struct {
+	// Decode measures the step cost at different widths and cache lengths.
 	Decode []DecodeTiming
+	// Prompt measures standalone and mixed prefill iterations.
+	Prompt []PromptTiming
+	// WeightCache compares matched prefill with and without cached expansion.
+	WeightCache *WeightCacheTiming
+	// LoneSpeculation compares a single request with speculation off and on.
+	LoneSpeculation *SpeculationTiming
+}
+
+// PromptTiming measures prefill alone or prompt rows mixed into an iteration.
+type PromptTiming struct {
+	// Rows counts the prompt tokens processed in one iteration.
+	Rows int
+	// Active counts the decoding streams in a mixed iteration.
+	Active int
+	// Prefill is the time to process the rows without concurrent decoding.
+	Prefill time.Duration
+	// Mixed is the duration of the entire mixed prompt and decode iteration.
+	Mixed time.Duration
+}
+
+// WeightCacheTiming compares matched warm prefill with and without expansion.
+type WeightCacheTiming struct {
+	// Bytes is the measured resident size of the expanded weights.
+	Bytes int64
+	// Uncached is the prefill duration with the weight cache disabled.
+	Uncached time.Duration
+	// Cached is the warm prefill duration with the weight cache enabled.
+	Cached time.Duration
+}
+
+// SpeculationTiming compares lone-request decoding with matching output.
+type SpeculationTiming struct {
+	// Ordinary is the decode duration with speculative decoding disabled.
+	Ordinary time.Duration
+	// Adaptive is the decode duration with adaptive prompt lookup.
+	Adaptive time.Duration
+	// MatchesOutput reports equal token budgets and identical generated text.
+	MatchesOutput bool
 }
 
 type decodeAnchor struct {
@@ -123,10 +165,15 @@ func (c decodeCost) stepTime(streams, kvTokens int) time.Duration {
 // AdmissionPolicy describes decode admission for an already memory-eligible
 // request. StallBudget bounds prompt work added to an iteration.
 type AdmissionPolicy struct {
-	MinStreamTPS      float64
+	// Adaptive enables the speed check for an otherwise eligible sequence.
+	Adaptive bool
+	// MinStreamTPS is the floor in tokens per second for each admitted stream.
+	MinStreamTPS float64
+	// MinThroughputGain is the minimum fractional aggregate gain for another stream.
 	MinThroughputGain float64
-	StallBudget       time.Duration
-	cost              decodeCost
+	// StallBudget limits the duration of a mixed prompt and decode iteration.
+	StallBudget time.Duration
+	cost        decodeCost
 }
 
 // permits applies the speed rules after the scheduler checks KV capacity.

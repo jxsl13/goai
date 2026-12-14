@@ -43,7 +43,7 @@ func TestDenseProfileContextFit(t *testing.T) {
 		t.Fatalf("one-byte short contiguous budget: %v", err)
 	}
 	pool := int64(kvPerToken * requested)
-	budget = memory.Weights + decoderMemoryReserve + pool
+	budget = memory.Weights + decoderMemoryReserve + pool + 4*slots*int64(metalKVPages(requested))
 	if got, err := memory.fitContext(requested, memory.TrainedContext, slots, kvF16, budget, true, pool); err != nil || got != requested {
 		t.Fatalf("shared pool charged per stream: got %d,%v", got, err)
 	}
@@ -93,5 +93,29 @@ func TestResidentMoEQKVExpansionBytes(t *testing.T) {
 	v.QT = gguf.Q8_0
 	if got := residentMoEQKVExpansionBytes(q, k, v); got != 0 {
 		t.Fatalf("unsupported mixed QKV allocated an unexpected %d bytes", got)
+	}
+}
+
+func TestMetalMemoryPlanIncludesDraftResidency(t *testing.T) {
+	const context, slots = 2048, 2
+	m := ModelMemory{
+		TrainedContext: context, Weights: 64 << 20, FixedScratch: 128 << 20,
+		KVPerToken: map[kvStorage]int64{kvF16: 512}, StatePerStream: 512,
+		Draft: &DraftMemory{KVPerToken: map[kvStorage]int64{kvF16: 128},
+			FixedScratch: 16 << 20, StatePerStream: 1024},
+	}
+	want := m.Weights + m.FixedScratch + m.Draft.FixedScratch +
+		slots*(m.StatePerStream+m.Draft.StatePerStream+context*(512+128))
+	req := MetalMemoryRequest{Budget: want, Slots: slots, Context: context, UseDraft: true}
+	if plan, err := m.PlanMetalMemory(req); err != nil || plan.Context != context {
+		t.Fatalf("fit exact target and draft budget: %+v, %v", plan, err)
+	}
+	req.Budget--
+	if _, err := m.PlanMetalMemory(req); err == nil {
+		t.Fatal("accepted target and draft with a one-byte budget shortfall")
+	}
+	req.UseDraft = false
+	if _, err := m.PlanMetalMemory(req); err != nil {
+		t.Fatalf("rejecting target without the optional draft: %v", err)
 	}
 }

@@ -1,0 +1,331 @@
+package main
+
+import (
+	"fmt"
+	"maps"
+	"math"
+	"slices"
+	"time"
+
+	"github.com/jxsl13/goai/internal/hwprobe"
+	"github.com/jxsl13/goai/nlp/gpu"
+)
+
+const (
+	gib                   = int64(1 << 30)
+	maxMetalSlots         = 512
+	admissionProbeContext = 512
+	defaultPromptChunk    = 32
+)
+
+type plannerSettings struct {
+	profile      string
+	minStreamTPS float64
+	q8KV         bool
+	fitOff       bool
+	fitMarginMiB int64
+	fitContext   int
+}
+
+// Plan contains the Metal allocation, admission policy, and execution sizes.
+type Plan struct {
+	// PoolBytes is the reserved byte budget for shared Metal KV.
+	PoolBytes int64
+	// PoolTokens is the usable page-rounded shared Metal KV token capacity.
+	PoolTokens int64
+	// MaxContext is the per-request token limit.
+	MaxContext int
+	// Capacity is the number of logical decode slots the working set can support.
+	Capacity int
+	// Admission defines how many of those slots may run concurrently.
+	Admission AdmissionPolicy
+	// TokenBudget limits total prompt and decode rows in an iteration.
+	TokenBudget int
+	// PrefillChunk limits rows for a standalone prefill pass.
+	PrefillChunk int
+	// PromptChunk limits prompt rows added to an iteration with running decodes.
+	PromptChunk int
+	// WeightCacheBytes reserves optional expanded weights.
+	WeightCacheBytes int64
+	// Speculation is the requested or measured default draft mode.
+	Speculation gpu.SpeculativeMode
+	// Reasons records the source of the chosen settings.
+	Reasons []string
+	// UserSet records the canonical names of explicit CLI and environment settings.
+	UserSet map[string]bool
+}
+
+// MakePlan selects a Metal configuration from host counters and model
+// geometry. It does not probe the host, open a checkpoint, or start a decoder.
+func MakePlan(host hwprobe.Host, model gpu.ModelMemory, cal *Calibration, user settings) (Plan, error) {
+	if host.MetalBudget <= 0 || host.MetalAllocated < 0 || host.PhysicalRAM <= 0 || host.HostAvailable < 0 {
+		return Plan{}, fmt.Errorf("llama.go: invalid Metal host budget or physical memory")
+	}
+	if user.cpuOnly || user.device == "none" {
+		return Plan{}, fmt.Errorf("llama.go: Metal planning requires an available GPU")
+	}
+	if model.TrainedContext < 1 || user.parallel < -1 || user.parallel == 0 && user.userSet["parallel"] ||
+		user.parallel > maxMetalSlots || user.totalContext < 0 || user.slotContext < 0 || user.kvPoolBytes < 0 ||
+		user.planning.fitContext < 0 {
+		return Plan{}, fmt.Errorf("llama.go: invalid model or requested Metal capacity")
+	}
+	if user.planning.q8KV && !user.userSet["kv-type"] {
+		return Plan{}, fmt.Errorf("llama.go: Q8 KV requires an explicit --kv-type setting")
+	}
+	available := min(max(0, host.MetalBudget-host.MetalAllocated), host.HostAvailable)
+	margin := max(gib, host.PhysicalRAM/10)
+	if user.userSet["fit-target"] {
+		if user.planning.fitMarginMiB < 0 || user.planning.fitMarginMiB > math.MaxInt64>>20 {
+			return Plan{}, fmt.Errorf("llama.go: invalid --fit-target memory margin")
+		}
+		margin = user.planning.fitMarginMiB << 20
+	}
+	budget := max(0, available-margin)
+	plan := Plan{UserSet: maps.Clone(user.userSet)}
+	plan.Reasons = append(plan.Reasons, fmt.Sprintf("Metal budget %.2f GiB after %.2f GiB host margin",
+		float64(budget)/float64(gib), float64(margin)/float64(gib)))
+
+	var err error
+	plan.Admission, err = makeAdmission(host, model, cal, user)
+	if err != nil {
+		return Plan{}, err
+	}
+	plan.PrefillChunk = choosePrefill(cal, user)
+	plan.Speculation = chooseSpeculation(cal, user)
+	maxSlots := slotLimit(model, plan.Admission, user.parallel)
+	if user.planning.q8KV && user.parallel > 1 {
+		return Plan{}, fmt.Errorf("llama.go: Q8 Metal KV currently requires one sequence")
+	}
+	if user.planning.q8KV {
+		maxSlots = 1
+		plan.Admission.Adaptive = false
+	}
+	if user.userSet["kv-unified"] && !user.unifiedKV && user.kvPoolBytes > 0 {
+		return Plan{}, fmt.Errorf("llama.go: --kv-pool-bytes requires shared KV")
+	}
+	paged := model.Batchable && !user.planning.q8KV
+	if user.userSet["kv-unified"] {
+		paged = user.unifiedKV
+	}
+	paged = paged || user.kvPoolBytes > 0
+	if plan.Speculation == gpu.SpeculativeMTP {
+		if model.Draft == nil || user.planning.q8KV || user.unifiedKV || user.kvPoolBytes > 0 {
+			return Plan{}, fmt.Errorf("llama.go: MTP requires a draft checkpoint and contiguous binary16 KV")
+		}
+		paged = false
+	}
+	if paged && (!model.Batchable || user.planning.q8KV) {
+		return Plan{}, fmt.Errorf("llama.go: shared Metal KV requires a batching architecture and binary16 KV")
+	}
+
+	request, capacity, err := findPlanMemory(model, user, budget, maxSlots, plan.PrefillChunk, paged)
+	if err != nil {
+		return Plan{}, err
+	}
+	plan.PoolBytes, plan.PoolTokens = capacity.PoolBytes, capacity.PoolTokens
+	plan.MaxContext, plan.Capacity = capacity.Context, request.Slots
+	plan.PrefillChunk = request.ScratchRows
+	plan.TokenBudget = max(512, plan.PrefillChunk)
+	if user.userSet["batch-size"] || user.userSet["ubatch-size"] || user.explicitBatch {
+		plan.TokenBudget = user.tokenBudget()
+	}
+	plan.PromptChunk = choosePromptChunk(cal, plan.Admission, plan.Capacity, plan.TokenBudget)
+	plan.WeightCacheBytes = chooseWeightCache(model, cal, request, capacity)
+
+	source := "bandwidth fallback"
+	if len(plan.Admission.cost.anchors) > 0 {
+		source = "measured decode steps"
+	}
+	plan.Reasons = append(plan.Reasons, fmt.Sprintf("%d slots with %d context tokens per request using %s",
+		plan.Capacity, plan.MaxContext, source))
+	for _, name := range slices.Sorted(maps.Keys(plan.UserSet)) {
+		if plan.UserSet[name] {
+			plan.Reasons = append(plan.Reasons, "set by --"+name)
+		}
+	}
+	return plan, nil
+}
+
+func makeAdmission(host hwprobe.Host, model gpu.ModelMemory, cal *Calibration, user settings) (AdmissionPolicy, error) {
+	var measured []DecodeTiming
+	if cal != nil {
+		measured = cal.Decode
+	}
+	// The estimate uses 80% of peak unified memory bandwidth. Apple publishes
+	// 200 GB/s for the M2 Pro; use the lower variant for split GPU tiers.
+	throughput := 0.8 * peakMetalBandwidth(host)
+	weightBytes := max(model.Weights, model.MetalWeights)
+	cost := fitDecodeCost(measured, float64(weightBytes)/throughput*float64(time.Second),
+		float64(model.KVBytes(user.planning.q8KV))/throughput*float64(time.Second))
+	floor := 10.0
+	switch user.planning.profile {
+	case "", "balanced":
+	case "latency":
+		context := min(admissionProbeContext, model.TrainedContext)
+		floor = 0.8 * float64(time.Second) / float64(cost.stepTime(1, context))
+	case "throughput":
+		floor = 5.3
+	default:
+		return AdmissionPolicy{}, fmt.Errorf("llama.go: unknown calibration profile %q", user.planning.profile)
+	}
+	if user.userSet["min-stream-tps"] {
+		floor = user.planning.minStreamTPS
+		if floor <= 0 || math.IsNaN(floor) || math.IsInf(floor, 0) {
+			return AdmissionPolicy{}, fmt.Errorf("llama.go: --min-stream-tps must be finite and positive")
+		}
+	}
+	stall := min(float64(math.MaxInt64-1024), 2*float64(time.Second)/floor)
+	return AdmissionPolicy{
+		Adaptive: user.parallel < 1 && model.Batchable, MinStreamTPS: floor,
+		MinThroughputGain: 0.01, StallBudget: time.Duration(max(1, stall)), cost: cost,
+	}, nil
+}
+
+func peakMetalBandwidth(host hwprobe.Host) float64 {
+	var gigs float64
+	switch host.GPUName {
+	case "Apple M1":
+		gigs = 68.25
+	case "Apple M2", "Apple M3":
+		gigs = 100
+	case "Apple M4":
+		gigs = 120
+	case "Apple M5":
+		gigs = 153
+	case "Apple M1 Pro", "Apple M2 Pro":
+		gigs = 200
+	case "Apple M1 Max", "Apple M2 Max":
+		gigs = 400
+	case "Apple M1 Ultra", "Apple M2 Ultra", "Apple M3 Ultra":
+		gigs = 800
+	case "Apple M3 Pro":
+		gigs = 150
+	case "Apple M3 Max":
+		gigs = 300
+		if host.GPUCores >= 40 {
+			gigs = 400
+		}
+	case "Apple M4 Pro":
+		gigs = 273
+	case "Apple M4 Max":
+		gigs = 410
+		if host.GPUCores >= 40 {
+			gigs = 546
+		}
+	case "Apple M5 Pro":
+		gigs = 307
+	case "Apple M5 Max":
+		gigs = 460
+		if host.GPUCores >= 40 {
+			gigs = 614
+		}
+	default:
+		gigs = 64
+	}
+	return gigs * 1e9
+}
+
+func slotLimit(model gpu.ModelMemory, policy AdmissionPolicy, explicit int) int {
+	if explicit > 0 {
+		return explicit
+	}
+	if !model.Batchable {
+		return 1
+	}
+	probe := min(admissionProbeContext, model.TrainedContext)
+	slots := 1
+	for slots < maxMetalSlots && policy.permits(slots, slots*probe, probe) {
+		slots++
+	}
+	return slots
+}
+
+func findPlanMemory(model gpu.ModelMemory, user settings, budget int64, slots, prefill int, paged bool) (gpu.MetalMemoryRequest, gpu.MetalMemoryCapacity, error) {
+	if !model.Batchable && slots > 1 {
+		return gpu.MetalMemoryRequest{}, gpu.MetalMemoryCapacity{}, fmt.Errorf("llama.go: this Metal architecture accepts one sequence")
+	}
+	minimum := user.planning.fitContext
+	if minimum == 0 {
+		minimum = min(4096, model.TrainedContext)
+	}
+	if minimum > model.TrainedContext {
+		return gpu.MetalMemoryRequest{}, gpu.MetalMemoryCapacity{}, fmt.Errorf("llama.go: --fit-ctx exceeds the trained context")
+	}
+	if user.planning.fitOff {
+		minimum = model.TrainedContext
+	}
+	leastSlots := 1
+	if user.parallel > 0 {
+		leastSlots = slots
+	}
+	var last error
+	var failed gpu.MetalMemoryRequest
+	for rows := prefill; ; rows = max(1, rows/2) {
+		for count := slots; count >= leastSlots; count-- {
+			req := planMemoryRequest(model, user, budget, count, rows, paged)
+			capacity, err := model.PlanMetalMemory(req)
+			if err == nil && req.Context == 0 && capacity.Context < minimum {
+				req.Context = minimum
+				capacity, err = model.PlanMetalMemory(req)
+			}
+			if err == nil {
+				return req, capacity, nil
+			}
+			last, failed = err, req
+		}
+		if rows == 1 || user.userSet["ubatch-size"] {
+			break
+		}
+	}
+	return gpu.MetalMemoryRequest{}, gpu.MetalMemoryCapacity{}, memoryPlanError(model, failed, last)
+}
+
+func planMemoryRequest(model gpu.ModelMemory, user settings, budget int64, slots, rows int, paged bool) gpu.MetalMemoryRequest {
+	req := gpu.MetalMemoryRequest{
+		Budget: budget, Slots: slots, ScratchRows: rows, Context: user.slotContext,
+		Paged: paged, PoolBytes: user.kvPoolBytes, Q8: user.planning.q8KV,
+		UseDraft: user.speculative == gpu.SpeculativeMTP,
+	}
+	if user.totalContext > 0 && paged && req.PoolBytes == 0 {
+		req.PoolTokens = int64(user.totalContext)
+		if req.Context == 0 {
+			req.Context = min(model.TrainedContext, user.totalContext)
+		}
+	} else if user.totalContext > 0 && req.Context == 0 {
+		req.Context = user.totalContext
+		if !paged {
+			// A positive total context requests capacity across every slot.
+			// Keep an impossible per-slot allocation distinguishable from auto.
+			req.Context /= slots
+			if req.Context < 2 {
+				req.Context = -1
+			}
+		}
+	}
+	if req.Context == 0 && user.planning.fitOff {
+		req.Context = model.TrainedContext
+	}
+	return req
+}
+
+func memoryPlanError(model gpu.ModelMemory, request gpu.MetalMemoryRequest, failure error) error {
+	lower, upper := request.Budget, int64(math.MaxInt64)
+	original := request.Budget
+	request.Budget = upper
+	if _, err := model.PlanMetalMemory(request); err != nil {
+		return fmt.Errorf("llama.go: %w", failure)
+	}
+	for lower < upper {
+		request.Budget = lower + (upper-lower)/2
+		if _, err := model.PlanMetalMemory(request); err == nil {
+			upper = request.Budget
+		} else {
+			lower = request.Budget + 1
+		}
+	}
+	hint := "use a smaller quant"
+	if model.SupportsQ8KV && !request.Q8 {
+		hint += " or set --kv-type q8"
+	}
+	return fmt.Errorf("llama.go: Metal plan needs %.2f more GiB, %s: %w", float64(lower-original)/float64(gib), hint, failure)
+}

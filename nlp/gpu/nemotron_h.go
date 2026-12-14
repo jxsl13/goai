@@ -487,6 +487,8 @@ func nemotronHMemoryProfile(raw *gguf.RawFileHandle, w nemotronh.Weights, layout
 	}
 	var err error
 	m.KVPerToken, err = memoryKVByStorage(max(1, layout.totalKVHeads), w.HeadDim, attention, false)
+	m.f32KV = !compactKVHead(w.HeadDim)
+	m.f32KV = !compactKVHead(w.HeadDim)
 	if err != nil {
 		return ModelMemory{}, err
 	}
