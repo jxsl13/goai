@@ -69,7 +69,11 @@ Use `--speculative mtp` with a Qwen3.5-family GGUF that embeds a next-token-pred
 
 Requests support one output, text prompts, token arrays for text completions, temperature, top-p, frequency and presence penalties, seed, token budgets, and up to four stop strings. Qwen3.5 and Qwen3.8 chat templates also accept function declarations and tool results. The server buffers responses to tool-enabled requests through parsing, then sends any function call deltas. Chat completions support `json_object` and the GoAI JSON Schema grammar subset through `response_format`. Unsupported options, including logprobs, return HTTP 400.
 
-Use `--host` and `--port` to change the address, `--api-prefix` to mount the routes under a prefix, and `--api-key` to require bearer authentication.
+Use `--host` and `--port` to change the address and `--api-prefix` to mount
+the routes under a prefix. Pass a comma-separated list of bearer tokens
+with `--api-key` or `LLAMA_API_KEY`. Use `--api-key-file` or
+`LLAMA_ARG_API_KEY_FILE` for one token per line, with blank lines and lines
+starting with `#` ignored. The server accepts tokens from both sources.
 
 Set the HTTP request read and response write deadlines in seconds with
 `--timeout N`, `-to N`, or `LLAMA_ARG_TIMEOUT`. The default is 3,600 seconds.
