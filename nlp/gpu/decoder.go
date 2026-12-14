@@ -4333,13 +4333,18 @@ func (d *Decoder) runPrefill(tokens []int, pos int, lastOnly, cacheOnly bool, ou
 }
 
 type prefillResult struct {
-	logits, hidden []float32
-	capture        *qwen35Capture
+	logits, hidden      []float32
+	capture             *qwen35Capture
+	image, visionAngles []float32
+	rotaryShift         int
 }
 
 func (d *Decoder) runPrefillChunk(tokens []int, pos int, lastOnly, cacheOnly bool, result prefillResult) (err error) {
 	out, capture := result.logits, result.capture
 	k := len(tokens)
+	if result.image != nil {
+		k = len(result.image) / d.d
+	}
 	verifyPair := capture != nil && capture.verifyPair
 	if d.hasUncheckpointedRecurrentState() {
 		// Carry recurrent state through each token and reset it at position zero.
@@ -4376,7 +4381,8 @@ func (d *Decoder) runPrefillChunk(tokens []int, pos int, lastOnly, cacheOnly boo
 	}
 	// A single append to a retained Metal half cache can use the decode
 	// recorder, including its fused rotary/cache update and encode overlap.
-	if k == 1 && pos > 0 && !cacheOnly && capture == nil && result.hidden == nil && d.kvStorage == kvF16 && d.ops.name == string(backend.Metal) {
+	if k == 1 && pos > 0 && !cacheOnly && capture == nil && result.hidden == nil &&
+		result.image == nil && result.rotaryShift == 0 && d.kvStorage == kvF16 && d.ops.name == string(backend.Metal) {
 		if out == nil {
 			return d.stepInto(tokens[0], pos)
 		}
@@ -4409,12 +4415,16 @@ func (d *Decoder) runPrefillChunk(tokens []int, pos int, lastOnly, cacheOnly boo
 	}
 	resident := d.selectScratch(scratch)
 	defer d.selectScratch(resident)
-	host := d.batchEmbedHost(k)
-	if d.ops.eagerPrefillHostStaging {
-		host = make([]float32, k*d.d)
-	}
-	if err := d.gatherEmbeddings(host, tokens); err != nil {
-		return err
+	host := result.image
+	if host == nil {
+		if d.ops.eagerPrefillHostStaging {
+			host = make([]float32, k*d.d)
+		} else {
+			host = d.batchEmbedHost(k)
+		}
+		if err := d.gatherEmbeddings(host, tokens); err != nil {
+			return err
+		}
 	}
 	if err := d.dx.b.UploadF32(host); err != nil {
 		return err
@@ -4438,6 +4448,13 @@ func (d *Decoder) runPrefillChunk(tokens []int, pos int, lastOnly, cacheOnly boo
 		}
 		if err == nil {
 			q35, err = d.qwen35.scratch(d.ops.newBuffer, k)
+		}
+		q35.rotaryShift = result.rotaryShift
+		if err == nil && result.visionAngles != nil {
+			q35.visionAngles, err = d.ops.newBuffer(result.visionAngles)
+			if err == nil {
+				defer q35.visionAngles.Release()
+			}
 		}
 		if err != nil {
 			r.Free()
