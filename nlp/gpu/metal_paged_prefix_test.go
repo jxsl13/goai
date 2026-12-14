@@ -1,13 +1,14 @@
 package gpu
 
 import (
+	"errors"
 	"slices"
 	"testing"
 )
 
 func TestMetalPagedPrefixLRU(t *testing.T) {
 	pool := &metalPagedKV{
-		maxPages: 3, stride: 2, pages: make([][]uint32, 2), tableHost: make([]float32, 4),
+		layout: metalKVLayout{pages: 3, seed: 3, extent: 3}, stride: 2, pages: make([][]uint32, 2), tableHost: make([]float32, 4),
 		byHash: make(map[metalKVHash]*metalCachedPage),
 	}
 	pool.addPages(3)
@@ -46,5 +47,45 @@ func TestMetalPagedPrefixLRU(t *testing.T) {
 	pool.appendPage(0, first)
 	if pool.idle.Len() != 0 || pool.refs[first] != 1 {
 		t.Fatal("an acquired page remained evictable")
+	}
+}
+
+func TestMetalKVReusesCommittedIdlePageWhenGrowthIsUnavailable(t *testing.T) {
+	for _, warning := range []bool{false, true} {
+		name := "allocation failure"
+		if warning {
+			name = "pressure warning"
+		}
+		t.Run(name, func(t *testing.T) {
+			attempts := 0
+			pool := &metalPagedKV{
+				layout: metalKVLayout{pages: 3, seed: 1, extent: 2},
+				stride: 1, pages: make([][]uint32, 1), tableHost: make([]float32, 1),
+				byHash:       make(map[metalKVHash]*metalCachedPage),
+				growthPaused: func() bool { return warning },
+				slabs:        [][]buffer{{nil, nil}},
+				alloc: func(int) (buffer, error) {
+					attempts++
+					return nil, errors.New("mock Metal allocation failure")
+				},
+			}
+			pool.addPages(1)
+			decoder := &batchedMetalDecoder{paged: pool, model: &Decoder{kvDim: 64}}
+			page := decoder.takePagedPage()
+			pool.appendPage(0, page)
+			if entry := pool.publishPrefix(&metalBatchSequence{}, make([]int, metalKVPageTokens)); entry == nil {
+				t.Fatal("could not cache a committed prefix page")
+			}
+			pool.trim(0, 0)
+			if err := decoder.preparePagedSpace(1); err != nil {
+				t.Fatalf("could not recycle a committed page: %v", err)
+			}
+			if got := decoder.takePagedPage(); got != page || len(pool.refs) != 1 {
+				t.Fatalf("recycled page %d, want %d with one committed page", got, page)
+			}
+			if warning && attempts != 0 || !warning && attempts != 1 {
+				t.Fatalf("warning=%t attempted %d allocations", warning, attempts)
+			}
+		})
 	}
 }

@@ -250,3 +250,24 @@ The ratio uses complete pairs whose prompt counts, completion counts and generat
 | Qwen3.5-9B | 8 | 3 | 0 |  |
 | Qwen3.5-9B | 16 | 3 | 3 | 1.00× |
 | Qwen3.5-9B | 32 | 3 | 3 | 1.00× |
+
+## Metal KV pool growth
+
+On the Apple M2 Pro with Go 1.27.5, the Step 8 allocation probe opened the
+Qwen3.5-9B Q4_K_M checkpoint with two slots and a 16,384-token pool. This
+checkpoint has SHA-256
+`e8dd94817e95d6c0939102049d068418269978377b13616c4726235e232841fe`.
+
+The pool committed 64 KV pages initially (64 MiB with this checkpoint). At
+position 2,049 it committed another 256 pages. The Metal allocator reported
+exactly 268,435,456 additional bytes, with 320 pages committed in total.
+
+```sh
+GOAI_TEST_PAGED_QWEN_GGUF=/path/to/Qwen3.5-9B-Q4_K_M.gguf \
+  go test ./nlp/gpu -run '^TestMetalPagedQwen9BExtentAllocation$' -count=1 -v
+```
+
+The native fixtures compare paged and contiguous logits, check both Metal
+attention paths with reordered pages across three extents, and verify that a
+simulated warning rolls back an incomplete allocation. Committed pages remain
+usable under a warning and growth resumes after it clears.

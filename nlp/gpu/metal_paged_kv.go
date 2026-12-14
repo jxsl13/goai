@@ -11,8 +11,10 @@ import (
 )
 
 const (
-	metalKVPageTokens = 32
-	metalKVSlabPages  = 64
+	metalKVPageTokens  = 32
+	metalKVSeedPages   = 64
+	metalKVExtentBytes = 256 << 20
+	metalKVPageBits    = 16
 )
 
 type metalBatchConfig struct {
@@ -25,7 +27,7 @@ type metalBatchConfig struct {
 type MetalBatchOption func(*metalBatchConfig)
 
 // WithMetalKVPoolBytes sets the byte budget for paged attention KV. A zero
-// budget uses contiguous KV. Paged KV allocates slabs as sequences append.
+// budget uses contiguous KV. The paged pool adds storage as sequences append.
 func WithMetalKVPoolBytes(bytes int64) MetalBatchOption {
 	return func(cfg *metalBatchConfig) { cfg.pagedBytes = bytes }
 }
@@ -53,12 +55,35 @@ func (cfg metalBatchConfig) usesPagedKV() bool {
 	return cfg.pagedBytes > 0 || cfg.pagedTokens > 0
 }
 
-func (cfg metalBatchConfig) poolPages(kvHeads, headDim, attentionLayers int) (pages int, bytes int64, err error) {
+type metalKVLayout struct {
+	pages, seed, extent int
+	reserved            int64
+}
+
+func (cfg metalBatchConfig) poolLayout(kvHeads, headDim, attentionLayers int) (metalKVLayout, error) {
 	if !cfg.usesPagedKV() {
-		return 0, 0, nil
+		return metalKVLayout{}, nil
 	}
 	pageBytes := int64(metalKVPageTokens) * int64(kvHeads) * int64(headDim) * 4 * int64(attentionLayers)
-	return metalPoolPages(int64(cfg.pagedTokens), cfg.pagedBytes, pageBytes)
+	pages, reserved, err := metalPoolPages(int64(cfg.pagedTokens), cfg.pagedBytes, pageBytes)
+	if err != nil {
+		return metalKVLayout{}, err
+	}
+	extent := metalKVExtentPages(pageBytes)
+	seed := min(pages, metalKVSeedPages, extent)
+	return metalKVLayout{pages: pages, seed: seed, extent: extent, reserved: reserved}, nil
+}
+
+func (layout metalKVLayout) shaderPage(id uint32) uint32 {
+	if id < uint32(layout.seed) {
+		return id
+	}
+	remaining := id - uint32(layout.seed)
+	slab, offset := remaining/uint32(layout.extent)+1, remaining%uint32(layout.extent)
+	return slab<<metalKVPageBits | offset
+}
+func metalKVExtentPages(pageBytes int64) int {
+	return int(min(max(1, metalKVExtentBytes/pageBytes), 1<<metalKVPageBits))
 }
 
 func metalPoolPages(tokens, bytes, pageBytes int64) (pages int, reserved int64, err error) {
@@ -71,6 +96,11 @@ func metalPoolPages(tokens, bytes, pageBytes int64) (pages int, reserved int64, 
 	}
 	if count < 1 || count > math.MaxUint32 || count > math.MaxInt64/pageBytes || count > int64(math.MaxInt) {
 		return 0, 0, fmt.Errorf("nlp/gpu: invalid Metal KV pool budget")
+	}
+	extent := metalKVExtentPages(pageBytes)
+	seed := min(int(count), metalKVSeedPages, extent)
+	if count-int64(seed) > int64((1<<metalKVPageBits)-1)*int64(extent) {
+		return 0, 0, fmt.Errorf("nlp/gpu: Metal KV pool exceeds the slab address space")
 	}
 	reserved = bytes
 	if tokens > 0 {
@@ -87,35 +117,41 @@ type metalPagedAttention interface {
 // All attention layers share physical page IDs. Each layer owns its paired
 // K/V slabs, and a slot's table maps logical blocks to physical page IDs.
 type metalPagedKV struct {
-	maxPages  int
-	stride    int
-	pages     [][]uint32
-	refs      []int32
-	free      []uint32
-	pageCache []*metalCachedPage
-	byHash    map[metalKVHash]*metalCachedPage
-	idle      list.List
-	states    list.List
-	rootHash  metalKVHash
-	matched   []uint32
-	slabs     [][]buffer
-	table     buffer
-	tableHost []float32
-	ends      []int
-	dirty     bool
-	alloc     func(int) (buffer, error)
+	layout       metalKVLayout
+	stride       int
+	pages        [][]uint32
+	refs         []int32
+	free         []uint32
+	pageCache    []*metalCachedPage
+	byHash       map[metalKVHash]*metalCachedPage
+	idle         list.List
+	states       list.List
+	rootHash     metalKVHash
+	matched      []uint32
+	slabs        [][]buffer
+	table        buffer
+	tableHost    []float32
+	ends         []int
+	dirty        bool
+	alloc        func(int) (buffer, error)
+	growthPaused func() bool
 }
 
-func newMetalPagedKV(d *Decoder, slots, pages int) (*metalPagedKV, error) {
+func newMetalPagedKV(d *Decoder, slots int, layout metalKVLayout) (*metalPagedKV, error) {
 	dev, err := metalFactory()
 	if err != nil {
 		return nil, err
 	}
 	p := &metalPagedKV{
-		maxPages: pages, stride: metalKVPages(d.maxLen),
+		layout: layout, stride: metalKVPages(d.maxLen),
 		pages: make([][]uint32, slots), slabs: make([][]buffer, len(d.blocks)),
 		ends: make([]int, slots), alloc: dev.NewDecodeF16KVBuffer,
 		byHash: make(map[metalKVHash]*metalCachedPage),
+	}
+	if pressure, ok := dev.(interface{ PagedKVMemoryPressure() bool }); ok {
+		p.growthPaused = pressure.PagedKVMemoryPressure
+		// Subscribe before the first request can grow the pool.
+		p.growthPaused()
 	}
 	// Each decoder owns one immutable model, adapter and modality namespace.
 	rand.Read(p.rootHash[:])
@@ -130,7 +166,7 @@ func newMetalPagedKV(d *Decoder, slots, pages int) (*metalPagedKV, error) {
 			p.slabs[i] = []buffer{layer.kC, layer.vC}
 		}
 	}
-	p.addPages(min(p.maxPages, metalKVSlabPages))
+	p.addPages(layout.seed)
 	return p, nil
 }
 
@@ -158,24 +194,43 @@ func (p *metalPagedKV) addPages(n int) {
 	}
 }
 
-func (p *metalPagedKV) grow(d *Decoder) error {
-	n := min(metalKVSlabPages, p.maxPages-len(p.refs))
+func (p *metalPagedKV) pressured() bool {
+	return p.growthPaused != nil && p.growthPaused()
+}
+
+func (p *metalPagedKV) grow(d *Decoder) (err error) {
+	if p.pressured() {
+		return errMetalKVGrowthPaused
+	}
+	n := min(p.layout.extent, p.layout.pages-len(p.refs))
 	size := n * metalKVPageTokens * d.kvDim
 	allocated := make([]buffer, 0, len(p.slabs)*2)
+	defer func() {
+		if err != nil {
+			for _, b := range allocated {
+				b.Release()
+			}
+		}
+	}()
 	for _, layer := range p.slabs {
 		if len(layer) == 0 {
 			continue
 		}
 		for range 2 {
+			if p.pressured() {
+				return errMetalKVGrowthPaused
+			}
 			buf, err := p.alloc(size)
 			if err != nil {
-				for _, b := range allocated {
-					b.Release()
-				}
 				return err
 			}
 			allocated = append(allocated, buf)
 		}
+	}
+	// Pressure can change while the device allocates the last layer buffer.
+	// Publish only complete extents allocated without a warning.
+	if p.pressured() {
+		return errMetalKVGrowthPaused
 	}
 	index := 0
 	for i, layer := range p.slabs {
@@ -188,7 +243,6 @@ func (p *metalPagedKV) grow(d *Decoder) error {
 	p.addPages(n)
 	return nil
 }
-
 func (p *metalPagedKV) trim(slot, keep int) {
 	for _, id := range p.pages[slot][keep:] {
 		p.refs[id]--
@@ -208,7 +262,7 @@ func (p *metalPagedKV) appendPage(slot int, id uint32) {
 		p.idle.Remove(entry.idle)
 		entry.idle = nil
 	}
-	p.tableHost[slot*p.stride+len(p.pages[slot])] = math.Float32frombits(id)
+	p.tableHost[slot*p.stride+len(p.pages[slot])] = math.Float32frombits(p.layout.shaderPage(id))
 	p.pages[slot] = append(p.pages[slot], id)
 	p.refs[id]++
 	p.dirty = true
@@ -222,6 +276,7 @@ func (b *batchedMetalDecoder) cacheBase(seq *metalBatchSequence) uint32 {
 }
 
 var errMetalKVPoolExhausted = errors.New("nlp/gpu: paged Metal KV pool exhausted")
+var errMetalKVGrowthPaused = fmt.Errorf("%w: growth paused by macOS memory pressure", errMetalKVPoolExhausted)
 
 // Reserve the whole scheduler step before running either prompt evaluation or
 // decode, since a pressure retry must not replay already committed tokens.
@@ -246,23 +301,8 @@ func (b *batchedMetalDecoder) reservePaged(rows int) error {
 	for i, seq := range b.active[:rows] {
 		need += max(0, metalKVPages(p.ends[i])-len(p.pages[seq.slot]))
 	}
-	for need > len(p.free)+p.idle.Len()+p.maxPages-len(p.refs) {
-		oldest := -1
-		for i, seq := range b.slots {
-			if seq == nil && len(p.pages[i]) > 0 && (oldest < 0 || b.prefixes[i].used < b.prefixes[oldest].used) {
-				oldest = i
-			}
-		}
-		if oldest < 0 {
-			return errMetalKVPoolExhausted
-		}
-		p.trim(oldest, 0)
-		b.dropSlotPrefix(oldest)
-	}
-	for len(p.free) < need && len(p.refs) < p.maxPages {
-		if err := p.grow(b.model); err != nil {
-			return err
-		}
+	if err := b.preparePagedSpace(need); err != nil {
+		return err
 	}
 	for i, seq := range b.active[:rows] {
 		for end := metalKVPages(p.ends[i]); len(p.pages[seq.slot]) < end; {
@@ -270,6 +310,56 @@ func (b *batchedMetalDecoder) reservePaged(rows int) error {
 		}
 	}
 	return nil
+}
+
+func (b *batchedMetalDecoder) preparePagedSpace(need int) error {
+	p := b.paged
+	if need <= len(p.free) {
+		return nil
+	}
+	var growthErr error
+	if p.pressured() {
+		growthErr = errMetalKVGrowthPaused
+	}
+	for {
+		growth := 0
+		if growthErr == nil {
+			growth = p.layout.pages - len(p.refs)
+		}
+		for need > len(p.free)+p.idle.Len()+growth {
+			if !b.reclaimIdlePagedSlot() {
+				if errors.Is(growthErr, errMetalKVPoolExhausted) {
+					return growthErr
+				}
+				if growthErr != nil {
+					return fmt.Errorf("%w: %w", errMetalKVPoolExhausted, growthErr)
+				}
+				return errMetalKVPoolExhausted
+			}
+		}
+		if len(p.free) >= need || growth == 0 {
+			return nil
+		}
+		// If the device refuses an allocation before the OS delivers its
+		// warning, try the same committed-page fallback.
+		growthErr = p.grow(b.model)
+	}
+}
+
+func (b *batchedMetalDecoder) reclaimIdlePagedSlot() bool {
+	p := b.paged
+	oldest := -1
+	for i, seq := range b.slots {
+		if seq == nil && len(p.pages[i]) > 0 && (oldest < 0 || b.prefixes[i].used < b.prefixes[oldest].used) {
+			oldest = i
+		}
+	}
+	if oldest < 0 {
+		return false
+	}
+	p.trim(oldest, 0)
+	b.dropSlotPrefix(oldest)
+	return true
 }
 
 func (b *batchedMetalDecoder) sharePagedPrefixes(forks []promptPrefixFork) error {

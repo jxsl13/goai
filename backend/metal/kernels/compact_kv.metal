@@ -130,14 +130,14 @@ inline void publish_compact_partial(threadgroup PartialAttention<Dim> &partial,
     }
 }
 
-// A physical page ID contains a slab number and a page within that slab.
+// A physical page address stores the slab in the high 16 bits and its local page in the low 16.
 struct KVSlab {
     device half *keys;
     device half *values;
 };
 
 inline uint slab_token(uint page, uint position) {
-    return ((page & 63) << 5) | (position & 31);
+    return ((page & 0xFFFFu) << 5) | (position & 31);
 }
 
 // Four, eight or sixteen adjacent lanes consume one K/V vector. Each
@@ -175,7 +175,7 @@ inline void compact_attention(device const float *q, device const uchar *k,
         device const uchar *valueSlab = v;
         if (Paged) {
             uint page = table[key >> 5];
-            const device KVSlab &slab = slabs[page >> 6];
+            const device KVSlab &slab = slabs[page >> 16];
             keySlab = (device const uchar *)slab.keys;
             valueSlab = (device const uchar *)slab.values;
             at = (slab_token(page, key) * p.kvHeads + kvHead) * Dim + feature;
@@ -372,7 +372,7 @@ inline void append_half_batch(device float *q, device const float *k,
         uint dest = state.x + state.y*p.kvHeads*p.dim + col;
         if (Paged) {
             uint page = tables[state.x*tableStride + (state.y >> 5)];
-            const device KVSlab &slab = slabs[page >> 6];
+            const device KVSlab &slab = slabs[page >> 16];
             keys = slab.keys;
             values = slab.values;
             dest = slab_token(page, state.y)*p.kvHeads*p.dim + col;

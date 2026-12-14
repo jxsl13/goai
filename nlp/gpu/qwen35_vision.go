@@ -83,7 +83,7 @@ func qwenVisionAngles(dst, frequencies []float32, sections [4]int, grid image.Po
 // generated token IDs. This method owns the decoder state for the call.
 func GenerateQwen35Image(d *Decoder, prefix, suffix []int, projected *tensor.Tensor, grid image.Point, maxNew int, opts ...nlp.GenerateOption) ([]int, error) {
 	if d == nil || d.qwen35 == nil || d.ops.name != string(backend.Metal) ||
-		d.qwen35.visionSections == [4]int{} || d.metalPoolPages != 0 {
+		d.qwen35.visionSections == [4]int{} || d.metalKVLayout.pages != 0 {
 		return nil, fmt.Errorf("nlp/gpu: image generation requires a Qwen3.5 Metal decoder with multi-axis rotary metadata and a contiguous cache")
 	}
 	if projected == nil || projected.Dtype() != tensor.F32 || projected.Ndim() != 2 ||

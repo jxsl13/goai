@@ -441,7 +441,7 @@ type Decoder struct {
 	residualWeights                               *bufSlot
 	fastCachedAttention                           bool
 	kvStorage                                     kvStorage
-	metalPoolPages                                int
+	metalKVLayout                                 metalKVLayout
 
 	blocks                                                         []block
 	out                                                            linear

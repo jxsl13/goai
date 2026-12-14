@@ -107,6 +107,9 @@ the completion routes. To print the plan as JSON and exit, run
   Serious thermal pressure limits new admissions to half the planned slots.
   Critical thermal pressure permits one request at a time as existing streams finish.
   `/props` reports the live admission cap and the number of measured buckets.
+- The paged Metal KV pool commits additional storage in page-aligned extents
+  up to 256 MiB. macOS memory warnings pause new extents, and the scheduler
+  can continue from committed pages until pressure clears.
 - `--profile balanced|latency|throughput` selects the admission policy.
   `--min-stream-tps` overrides the per-stream decode floor.
 - `--fit on|off` controls fitting for automatic context selection.

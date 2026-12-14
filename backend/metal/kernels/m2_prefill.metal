@@ -673,10 +673,11 @@ template<bool Paged, bool Value, typename Cache>
 inline vec<Cache, 4> flash_load_kv(device const uchar *data, uint token, uint width, uint feature,
     uint quantizedValues, threadgroup Cache *shared, device const FlashKVSlab *slabs, device const uint *table) {
     if (Paged) {
+        // The page table packs the slab index above the 16-bit local page.
         uint page = table[token >> 5];
-        const device FlashKVSlab &slab = slabs[page >> 6];
+        const device FlashKVSlab &slab = slabs[page >> 16];
         device const half *plane = Value ? slab.values : slab.keys;
-        uint row = ((page & 63) << 5) | (token & 31);
+        uint row = ((page & 0xFFFFu) << 5) | (token & 31);
         return vec<Cache, 4>(*(device const half4 *)(plane + row * width + feature));
     }
     return flash_stage_kv(data, ulong(token) * width + feature, quantizedValues, shared);

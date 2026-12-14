@@ -109,7 +109,7 @@ func TestMetalPagedKVMatchesContiguous(t *testing.T) {
 	p := paged.paged
 	old := p.tableHost[forkSlot*p.stride]
 	otherSlot := b[2].(*metalBatchSequence).slot
-	p.tableHost[forkSlot*p.stride] = math.Float32frombits(p.pages[otherSlot][0])
+	p.tableHost[forkSlot*p.stride] = math.Float32frombits(p.layout.shaderPage(p.pages[otherSlot][0]))
 	p.dirty = true
 	mutated := logits(paged, []gpudecode.BatchSequence{fork}, []int32{19})
 	p.tableHost[forkSlot*p.stride] = old
@@ -165,8 +165,14 @@ func TestMetalPagedLlama3BDeclaredContext(t *testing.T) {
 	for _, slot := range p.pages {
 		live += len(slot)
 	}
-	if live > 2*slots || len(p.refs) > 2*slots {
-		t.Fatalf("allocated %d pages with %d live for %d short slots", len(p.refs), live, slots)
+	expected := p.layout.seed
+	if live > expected {
+		extents := (live-expected-1)/p.layout.extent + 1
+		expected = min(p.layout.pages, expected+extents*p.layout.extent)
+	}
+	if live > 2*slots || len(p.refs) != expected {
+		t.Fatalf("allocated %d pages, want %d with %d live for %d short slots",
+			len(p.refs), expected, live, slots)
 	}
 	var usage syscall.Rusage
 	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &usage); err != nil {
@@ -416,4 +422,45 @@ func TestMetalPagedPrefixRestoresAcrossLiveSlots(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestMetalPagedQwen9BExtentAllocation(t *testing.T) {
+	path := os.Getenv("GOAI_TEST_PAGED_QWEN_GGUF")
+	if path == "" || !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("set GOAI_TEST_PAGED_QWEN_GGUF to Qwen3.5-9B Q4_K_M and use Metal tier 2")
+	}
+	raw, err := gguf.OpenRawModel(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	dec, err := NewBatchedMetalFromGGUF(raw, 2, 16384, WithMetalKVPoolTokens(16384))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dec.Close()
+	model := dec.(*batchedMetalDecoder)
+	layout := model.paged.layout
+	if layout.seed != 64 || layout.extent != 256 {
+		t.Fatalf("unexpected 9B checkpoint KV layout: %+v", layout)
+	}
+	_, before, _, ok := metal.MemoryBudget()
+	if !ok {
+		t.Fatal("Metal allocation counters unavailable")
+	}
+	seq := dec.NewSequence()
+	if seq == nil {
+		t.Fatal("could not reserve a KV slot")
+	}
+	defer seq.Release()
+	if err := model.AdvanceUncomputed(seq, layout.seed*metalKVPageTokens+1); err != nil {
+		t.Fatal(err)
+	}
+	_, after, _, ok := metal.MemoryBudget()
+	if !ok || after-before != metalKVExtentBytes || len(model.paged.refs) != layout.seed+layout.extent {
+		t.Fatalf("first growth committed %d Metal bytes and %d total pages, want %d bytes and %d pages",
+			after-before, len(model.paged.refs), metalKVExtentBytes, layout.seed+layout.extent)
+	}
+	t.Logf("%d seed pages, %d pages after growth, exact %d additional Metal bytes",
+		layout.seed, len(model.paged.refs), after-before)
 }
