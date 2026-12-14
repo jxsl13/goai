@@ -42,6 +42,9 @@ var quantDenseMappedGGUFDecoders = map[string]func(map[string]any, map[string]gg
 	"llama": func(meta map[string]any, tensors map[string]gguf.QuantTensor) (*QuantLlama, error) {
 		return quantLlamaFromGGUF(meta, tensors, true)
 	},
+	"paddleocr": func(meta map[string]any, tensors map[string]gguf.QuantTensor) (*QuantLlama, error) {
+		return quantPaddleOCRFromGGUF(meta, tensors, true)
+	},
 	"phi3": func(meta map[string]any, tensors map[string]gguf.QuantTensor) (*QuantLlama, error) {
 		return quantPhi3FromGGUF(meta, tensors, true)
 	},
@@ -96,6 +99,7 @@ var quantGGUFDecoders = map[string]quantGGUFDecoder{
 	"nemotron":       quantGGUFLoader(QuantNemotronFromGGUF),
 	"nemotron_h_moe": quantMappedGGUFLoader(loadQuantNemotronH),
 	"olmo2":          quantGGUFLoader(QuantOLMo2FromGGUF),
+	"paddleocr":      quantMappedGGUFLoader(QuantDenseFromMappedGGUF),
 	"phi3":           quantGGUFLoader(QuantPhi3FromGGUF),
 	"qwen2":          quantGGUFLoader(QuantQwen2FromGGUF),
 	"qwen2moe":       quantMappedGGUFLoader(QuantQwen2MoEFromMappedGGUF),
