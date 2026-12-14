@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Added `vision.PaddleOCRProjector`, the PaddleOCR-VL vision tower and projector loaded from its mmproj GGUF (clip projector type `paddleocr`). `Project` resizes an image with the original smart_resize rule and returns one embedding row per 28×28 tile. The position table is interpolated as in PaddlePaddle's own code (bilinear, align_corners=False, no antialiasing). Matches the original float64 golden to 1e-5 on a random-weight fixture and native Transformers 5.27.1 to 6.52e-6 on PaddleOCR-VL-1.5 (#1968).
+
 - Added the PaddleOCR-VL text decoder (GGUF architecture `paddleocr`, ERNIE-4.5-0.3B) to the CPU, Metal, CUDA and Vulkan dense decoders. With the M-RoPE sections covering half of each head, text-only decoding is NEOX rotary embedding, so the loader checks that and reuses the dense path. On PaddleOCR-VL-1.5 it matches llama.cpp on 52 of 53 teacher-forced greedy steps on CPU and Metal; the one difference is a near tie (#1968).
 
 - Added `vision.UNet`, which loads segmentation-models-pytorch U-Nets with ResNet-18/34 encoders from safetensors (`OpenUNet`, `LoadUNet`) and folds every BatchNorm into its convolution. It runs the MIT-licensed TareHimself/comic-text-mask text segmenter. Logits match smp 0.6.0 to 1e-10 in float64 on a depth-3 fixture and to 1e-3 relative in float32 on the real checkpoint (#1968).
