@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/internal/checkpoint"
 	"github.com/jxsl13/goai/nlp"
 	"github.com/jxsl13/goai/nlp/gpu"
@@ -20,11 +21,13 @@ import (
 
 type settings struct {
 	modelSource                               checkpoint.Source
+	loadMode                                  gguf.LoadMode
 	host, apiPrefix, apiKey, chatTemplate     string
 	aliases                                   []string
 	strictModelName                           bool
 	port, totalContext, parallel, slotContext int
 	batchSize, microBatch                     int
+	gpuLayers                                 int
 	kvPoolBytes                               int64
 	embedding                                 bool
 	pooling                                   string
@@ -43,6 +46,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	var alias string
 	var speculative string
 	var offload string
+	var loadMode string
 	var reasoning string
 	var ignoreEOS bool
 	var seed int64
@@ -50,6 +54,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	var temp, topP, minP, repetition, presence, frequency float64
 	fs.BoolVar(&cfg.version, "version", false, "show the build revision and Go version")
 	fs.StringVar(&cfg.modelSource.Path, "model", "", "local GGUF file or first shard")
+	fs.StringVar(&loadMode, "load-mode", "auto", "checkpoint loading: auto, mmap, or none (buffered)")
 	fs.StringVar(&cfg.modelSource.URL, "model-url", "", "HTTP(S) URL to a GGUF model")
 	fs.StringVar(&cfg.modelSource.Repo, "hf-repo", "", "Hugging Face GGUF repo as owner/repository[:quant]")
 	fs.StringVar(&cfg.modelSource.File, "hf-file", "", "explicit GGUF file inside the Hugging Face repo")
@@ -77,7 +82,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	})
 	fs.IntVar(&cfg.slotContext, "kv-unified-per-slot", 0, "maximum context tokens per generation slot")
 	fs.Int64Var(&cfg.kvPoolBytes, "kv-pool-bytes", 0, "paged Metal KV byte budget")
-	fs.StringVar(&offload, "n-gpu-layers", "auto", "Metal offload: auto or all")
+	fs.StringVar(&offload, "n-gpu-layers", "auto", "Metal offload: auto, all, or a full-offload layer count")
 	fs.StringVar(&speculative, "speculative", "auto", "speculative decoding: auto, off, prompt-lookup, or mtp")
 	fs.StringVar(&cfg.chatTemplate, "chat-template", "", "chat template family, or detect from GGUF")
 	fs.StringVar(&cfg.apiPrefix, "api-prefix", "", "URL prefix for HTTP routes")
@@ -100,6 +105,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		aliases   []string
 	}{
 		{"model", "LLAMA_ARG_MODEL", []string{"m"}},
+		{"load-mode", "LLAMA_ARG_LOAD_MODE", []string{"lm"}},
 		{"model-url", "LLAMA_ARG_MODEL_URL", []string{"mu"}},
 		{"hf-repo", "LLAMA_ARG_HF_REPO", []string{"hf", "hfr"}},
 		{"hf-file", "LLAMA_ARG_HF_FILE", []string{"hff"}},
@@ -208,7 +214,21 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		}
 	}
 	if offload != "auto" && offload != "all" {
-		return cfg, fmt.Errorf("llama.go: --n-gpu-layers %q is unsupported on the full-offload Metal server", offload)
+		n, err := strconv.Atoi(offload)
+		if err != nil || n < 1 {
+			return cfg, fmt.Errorf("llama.go: --n-gpu-layers must be auto, all, or a positive full-offload layer count")
+		}
+		cfg.gpuLayers = n
+	}
+	switch loadMode {
+	case "auto":
+		cfg.loadMode = gguf.LoadAuto
+	case "mmap":
+		cfg.loadMode = gguf.LoadMmap
+	case "none":
+		cfg.loadMode = gguf.LoadBuffered
+	default:
+		return cfg, fmt.Errorf("llama.go: --load-mode must be auto, mmap, or none")
 	}
 	cfg.modelSource.Cache, _ = lookupEnv("LLAMA_CACHE")
 	if err := cfg.modelSource.Validate(); err != nil {
@@ -247,6 +267,23 @@ func (cfg settings) thinkingDefault(template *nlp.ChatTemplate) *bool {
 		return new(true)
 	}
 	return cfg.generation.EnableThinking
+}
+
+func (cfg settings) validateOffload(meta map[string]any) error {
+	if cfg.gpuLayers == 0 {
+		return nil
+	}
+	arch, _ := meta["general.architecture"].(string)
+	blocks, ok := metadataInt(meta[arch+".block_count"])
+	if arch == "" || !ok || blocks < 1 {
+		return fmt.Errorf("llama.go: cannot validate --n-gpu-layers %d without a checkpoint block count; use all", cfg.gpuLayers)
+	}
+	// The output projection occupies the slot after the transformer blocks.
+	if cfg.gpuLayers <= blocks {
+		return fmt.Errorf("llama.go: --n-gpu-layers %d cannot fully offload %d blocks and the output layer; use all or at least %d",
+			cfg.gpuLayers, blocks, uint64(blocks)+1)
+	}
+	return nil
 }
 
 func (cfg settings) tokenBudget() int {

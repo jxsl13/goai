@@ -735,7 +735,19 @@ func readRawParsed(p *parsed) (*RawFile, error) {
 // Unsupported platforms, special or empty files, and mapping failures transparently use ReadRaw
 // through a buffered reader. Close remains valid and is a no-op for that fallback. A caller must
 // not truncate the file or call Close while tensor bytes are in use.
-func OpenRaw(path string) (*RawFileHandle, error) { return openRawFile(path, true) }
+func OpenRaw(path string) (*RawFileHandle, error) { return openRawFile(path, LoadAuto) }
+
+// LoadMode controls how OpenRawModel reads checkpoint bytes.
+type LoadMode uint8
+
+const (
+	// LoadAuto tries a read-only mapping and uses buffered IO when unavailable.
+	LoadAuto LoadMode = iota
+	// LoadMmap requires a read-only mapping for every file.
+	LoadMmap
+	// LoadBuffered reads every file into owned memory.
+	LoadBuffered
+)
 
 // openRawMapped establishes the ownership boundary shared by OpenRaw and its cleanup tests. On
 // success the returned RawFileHandle owns release. On failure this function invokes release before
@@ -752,20 +764,23 @@ func openRawMapped(mapped []byte, release func() error) (*RawFileHandle, error) 
 	return nil, errors.Join(err, release())
 }
 
-// openRawFile retains the buffered control for benchmarks and tests. Production always requests
-// mmap, while unsupported files and platforms preserve the portable ReadRaw path.
-func openRawFile(path string, allowMmap bool) (*RawFileHandle, error) {
+func openRawFile(path string, mode LoadMode) (*RawFileHandle, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	if allowMmap {
+	if mode != LoadBuffered {
 		if fi, statErr := f.Stat(); statErr == nil && fi.Mode().IsRegular() && fi.Size() > 0 &&
 			fi.Size() <= int64(^uint(0)>>1) {
 			if mapped, ok := mmapFileReadOnly(f, int(fi.Size())); ok {
 				return openRawMapped(mapped, func() error { return munmapFile(mapped) })
 			}
+		} else if mode == LoadMmap && statErr != nil {
+			return nil, fmt.Errorf("gguf: stat checkpoint %q: %w", path, statErr)
+		}
+		if mode == LoadMmap {
+			return nil, fmt.Errorf("gguf: cannot memory-map checkpoint %q", path)
 		}
 	}
 	raw, err := ReadRaw(bufio.NewReaderSize(f, 1<<20))

@@ -78,7 +78,7 @@ func run(ctx context.Context, cfg settings) error {
 	if err != nil {
 		return fmt.Errorf("llama.go: resolve checkpoint: %w", err)
 	}
-	raw, err := gguf.OpenRawModel(modelPath)
+	raw, err := gguf.OpenRawModel(modelPath, cfg.loadMode)
 	if err != nil {
 		return err
 	}
@@ -126,6 +126,9 @@ func run(ctx context.Context, cfg settings) error {
 }
 
 func loadServeModel(raw *gguf.RawFileHandle, modelPath string, cfg settings) (model serve.Config, release func(), err error) {
+	if err := cfg.validateOffload(raw.Metadata); err != nil {
+		return model, nil, err
+	}
 	if cfg.embedding {
 		model, release, err = openEmbeddingModel(raw, cfg)
 	} else {
