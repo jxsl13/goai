@@ -183,3 +183,18 @@ func loadGemma3MetalWeights(raw *gguf.RawFileHandle) (nlp.QuantModel, gemmatext.
 	}
 	return model, c, nil
 }
+
+func gemma3MemoryProfile(raw *gguf.RawFileHandle, c gemmatext.DenseModel) (ModelMemory, error) {
+	first := c.Layers[0]
+	m := newMemoryProfile(raw, len(c.Layers))
+	m.TrainedContext = c.Context
+	var err error
+	m.KVPerToken, err = memoryKVByStorage(first.KVHeads, first.HeadWidth, len(c.Layers), false)
+	if err != nil || first.Heads < 1 || first.Heads > math.MaxInt32/first.HeadWidth {
+		return ModelMemory{}, fmt.Errorf("nlp/gpu: invalid Gemma 3 memory geometry")
+	}
+	m.ScratchPerRow = decoderScratchBytes(c.Dim, first.Heads*first.HeadWidth, first.KVHeads*first.HeadWidth,
+		first.Gate.Out, 0, 0, false, false)
+	m.FixedScratch = m.ScratchPerRow + 4*(int64(c.Embedding.Shape[0])+int64(first.HeadWidth))
+	return m, nil
+}

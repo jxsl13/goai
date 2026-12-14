@@ -545,3 +545,40 @@ func (d *inklingMetalDecoder) step(tokens []int, pos int, lastOnly, cacheOnly bo
 	}
 	return nil
 }
+
+func inklingMemoryProfile(raw *gguf.RawFileHandle, model *inkling2.Model) (ModelMemory, error) {
+	c := model.Layout
+	if err := validateInklingMetalLayout(c); err != nil {
+		return ModelMemory{}, err
+	}
+	m := newMemoryProfile(raw, len(c.Physical))
+	m.TrainedContext = c.Context
+	var fullKVHeads int
+	for _, visit := range c.Visits {
+		layer := c.Physical[visit.Layer]
+		if layer.Window == 0 {
+			fullKVHeads += layer.KVHeads
+		} else {
+			m.windowKV = append(m.windowKV, windowKVMemory{maxTokens: layer.Window,
+				bytesPerToken: 4 * int64(layer.KVHeads) * int64(layer.HeadDim)})
+		}
+		width := int64(layer.KVHeads) * int64(layer.HeadDim)
+		m.StatePerStream += 8 * (width + int64(c.Dim)) * int64(c.ConvTaps-1)
+	}
+	attention := 1
+	if fullKVHeads == 0 {
+		attention = 0
+	}
+	var err error
+	m.KVPerToken, err = memoryKVByStorage(max(1, fullKVHeads), 128, attention, false)
+	if err != nil {
+		return ModelMemory{}, err
+	}
+	// The generated unit normalization vector is not in the checkpoint.
+	m.FixedScratch = 4 * int64(c.Dim)
+	d := inklingMetalDecoder{model: model}
+	d.allocateScratch(func(_ *buffer, length int) {
+		m.FixedScratch += 4 * int64(length)
+	})
+	return m, nil
+}

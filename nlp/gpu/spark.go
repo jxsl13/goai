@@ -150,3 +150,22 @@ func loadSparkMetalWeights(raw *gguf.RawFileHandle) (nlp.QuantModel, spark.Weigh
 	}
 	return model, source.SparkWeights(), nil
 }
+
+func sparkMemoryProfile(raw *gguf.RawFileHandle, w spark.Weights, layout sparkMetalLayout) (ModelMemory, error) {
+	m := newMemoryProfile(raw, len(w.Layers))
+	m.TrainedContext = w.Context
+	m.windowKV = layout.windowKV
+	attention := 1
+	if layout.fullKVHeads == 0 {
+		attention = 0
+	}
+	var err error
+	m.KVPerToken, err = memoryKVByStorage(max(1, layout.fullKVHeads), w.HeadDim, attention, false)
+	if err != nil || layout.heads < 1 || layout.heads > math.MaxInt32/w.HeadDim {
+		return ModelMemory{}, fmt.Errorf("nlp/gpu: invalid Spark memory geometry")
+	}
+	m.ScratchPerRow = decoderScratchBytes(w.Dim, layout.heads*w.HeadDim, layout.kvHeads*w.HeadDim,
+		layout.hidden, 0, 0, layout.packed, false)
+	m.FixedScratch = m.ScratchPerRow + 4*(int64(w.Embedding.Shape[0])+int64(w.HeadDim))
+	return m, nil
+}

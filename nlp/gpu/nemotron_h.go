@@ -473,3 +473,29 @@ func (m *metalNemotronH) recordExperts(r recorder, l *metalNemotronMoE, work [4]
 	}
 	return nil
 }
+
+func nemotronHMemoryProfile(raw *gguf.RawFileHandle, w nemotronh.Weights, layout nemotronHMetalLayout) (ModelMemory, error) {
+	m := newMemoryProfile(raw, len(w.Layers))
+	m.TrainedContext = w.Context
+	m.StatePerStream = layout.stateBytes
+	if w.HeadDim < 1 || layout.heads > math.MaxInt32/w.HeadDim {
+		return ModelMemory{}, fmt.Errorf("nlp/gpu: invalid Nemotron-H memory geometry")
+	}
+	attention := 1
+	if layout.totalKVHeads == 0 {
+		attention = 0
+	}
+	var err error
+	m.KVPerToken, err = memoryKVByStorage(max(1, layout.totalKVHeads), w.HeadDim, attention, false)
+	if err != nil {
+		return ModelMemory{}, err
+	}
+	row := decoderScratchBytes(w.Dim, layout.heads*w.HeadDim, layout.kvHeads*w.HeadDim,
+		layout.hidden, 0, 0, layout.packed, false)
+	m.FixedScratch = row + 4*int64(w.Embedding.Shape[0])
+	m.ScratchPerRow = row
+	for _, width := range layout.widths {
+		m.ScratchPerRow += 4 * int64(width)
+	}
+	return m, nil
+}

@@ -127,3 +127,20 @@ func loadGPTOSSMetalWeights(raw *gguf.RawFileHandle) (nlp.QuantModel, gptoss.Wei
 	}
 	return model, source.GPTOSSWeights(), nil
 }
+
+func gptossMemoryProfile(raw *gguf.RawFileHandle, w gptoss.Weights) (ModelMemory, error) {
+	m := newMemoryProfile(raw, len(w.Layers))
+	m.TrainedContext = w.Context
+	var err error
+	// The current decoder retains complete KV buffers even in layers that
+	// mask attention to a sliding window.
+	m.KVPerToken, err = memoryKVByStorage(w.KVHeads, w.HeadDim, len(w.Layers), false)
+	if err != nil || len(w.Layers) == 0 || w.Heads < 1 || w.Heads > math.MaxInt32/w.HeadDim {
+		return ModelMemory{}, fmt.Errorf("nlp/gpu: invalid GPT-OSS memory geometry")
+	}
+	layer := w.Layers[0]
+	m.ScratchPerRow = decoderScratchBytes(w.Dim, w.Heads*w.HeadDim, w.KVHeads*w.HeadDim,
+		layer.Hidden, len(layer.Experts), 0, true, true)
+	m.FixedScratch = m.ScratchPerRow + 4*(int64(w.Embedding.Shape[0])+int64(w.HeadDim))
+	return m, nil
+}

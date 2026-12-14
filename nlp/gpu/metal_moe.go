@@ -333,3 +333,67 @@ func (d *Decoder) uploadSharedExpert(mk func([]float32) *bufSlot, qlin func(*nn.
 		b.moeSharedGate = d.f32Lin(mk)(moe.SharedGate)
 	}
 }
+
+func profileMappedMoE(raw *gguf.RawFileHandle, load func(*gguf.RawFileHandle) (*nlp.QuantMixtral, error)) (ModelMemory, error) {
+	model, err := load(raw)
+	if err != nil {
+		return ModelMemory{}, err
+	}
+	defer model.Close()
+	width, err := quantMoEHeadDim(model)
+	if err != nil {
+		return ModelMemory{}, err
+	}
+	return mappedMoEMemoryProfile(raw, model, width)
+}
+
+func mappedMoEMemoryProfile(raw *gguf.RawFileHandle, model *nlp.QuantMixtral, headDim int) (ModelMemory, error) {
+	c := model.Config
+	m := newMemoryProfile(raw, len(model.Blocks))
+	m.TrainedContext = c.Ctx
+	heads := c.KVHeads
+	if heads == 0 {
+		heads = c.Heads
+	}
+	var err error
+	m.KVPerToken, err = memoryKVByStorage(heads, headDim, len(model.Blocks), false)
+	if err != nil {
+		return ModelMemory{}, err
+	}
+	var experts, shared int
+	var groupedQKV int64
+	for _, block := range model.Blocks {
+		if block == nil || block.MoE == nil {
+			continue
+		}
+		groupedQKV += residentMoEQKVExpansionBytes(block.Wq, block.Wk, block.Wv)
+		experts = max(experts, len(block.MoE.Experts))
+		if s := block.MoE.Shared; s != nil {
+			shared = max(shared, s.Gate.Out)
+		}
+	}
+	m.ScratchPerRow = decoderScratchBytes(c.Dim, c.Heads*headDim, heads*headDim, c.Hidden,
+		experts, shared, true, false)
+	m.FixedScratch = m.ScratchPerRow + 4*int64(c.Vocab) + 2*int64(headDim) + groupedQKV
+	return m, nil
+}
+
+// The mapped MoE constructor uploads its attention projections. A
+// mixed Q4_K/Q6_K group also retains an FP16 expansion for prefill.
+func residentMoEQKVExpansionBytes(q, k, v *nn.QuantLinear) int64 {
+	if q == nil || k == nil || v == nil || q.QT == k.QT && q.QT == v.QT {
+		return 0
+	}
+	var rows int64
+	for _, weight := range [3]*nn.QuantLinear{q, k, v} {
+		if (weight.QT != gguf.Q4_K && weight.QT != gguf.Q6_K) ||
+			weight.In != q.In || weight.Out < 1 {
+			return 0
+		}
+		rows += int64(weight.Out)
+	}
+	if q.In < 1 || int64(q.In) > math.MaxInt32/2/rows {
+		return 0
+	}
+	return 2 * rows * int64(q.In)
+}
