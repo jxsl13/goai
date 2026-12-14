@@ -426,3 +426,23 @@ func (m *QuantGemma) Close() error {
 	}
 	return first
 }
+
+// quantGeGLUTanh uses the tanh GELU in Gemma text and Spark.
+func quantGeGLUTanh(ctx *backend.Context, f *QuantGeGLU, x *tensor.Tensor) ([]float32, error) {
+	projections, err := gemmaTextProject(ctx, x, []*nn.QuantLinear{f.Gate, f.Up})
+	if err != nil {
+		return nil, err
+	}
+	gate, up := projections[0], projections[1]
+	h := gemmaTextData(gate)
+	u := gemmaTextData(up)
+	for i, g := range h {
+		t := float32(math.Tanh(float64(0.7978845608028654 * g * (1 + 0.044715*g*g))))
+		h[i] = (0.5 * g * (1 + t)) * u[i]
+	}
+	down, err := f.Down.Forward(ctx, tensor.WrapFloat32(gate.Shape(), h))
+	if err != nil {
+		return nil, err
+	}
+	return gemmaTextData(down), nil
+}
