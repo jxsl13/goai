@@ -53,8 +53,16 @@ func TestCalibrationProbeReservesOneServingContext(t *testing.T) {
 	plan.PoolTokens = int64(plan.MaxContext)
 	plan.PoolBytes = plan.PoolTokens * perToken
 	got = calibrationProbePlan(plan, model)
-	if got.MaxContext != 4*512 || got.PoolBytes != 4*512*perToken {
+	const shortGridTokens = 16 * (512 + 32)
+	if got.MaxContext != shortGridTokens || got.PoolBytes != shortGridTokens*perToken {
 		t.Fatalf("narrow pool did not leave room for the short decode grid: %+v", got)
+	}
+	plan.PoolTokens = 4096
+	plan.PoolBytes = plan.PoolTokens * perToken
+	plan.MaxContext = int(plan.PoolTokens)
+	got = calibrationProbePlan(plan, model)
+	if got.MaxContext != plan.MaxContext || got.PoolBytes != plan.PoolBytes {
+		t.Fatalf("short grid exceeded the planned serving pool: %+v", got)
 	}
 }
 

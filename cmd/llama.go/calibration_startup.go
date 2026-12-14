@@ -210,10 +210,13 @@ func calibrationProbePlan(plan Plan, model gpu.ModelMemory) Plan {
 		// Calibration commits real pages. Leave room for one serving
 		// context instead of growing the transient pool to the serving cap.
 		spare := int64(plan.PoolTokens) - int64(plan.MaxContext)
-		anchor := int64(min(512, plan.MaxContext))
-		// Give a constrained grid room for a measured multi-stream step
-		// instead of forcing all concurrency costs to be extrapolated.
-		shortGrid := anchor * int64(min(probe.Capacity, provisionalServingSlots))
+		// A short decode probe needs room to finish past its 512-token
+		// anchor. Reserve one extra 32-token page per stream, including
+		// when there is no spare capacity beyond one serving context.
+		const shortProbeWidth = 16
+		const shortProbePadding = 32
+		shortGrid := int64(min(admissionProbeContext, plan.MaxContext)+shortProbePadding) *
+			int64(min(probe.Capacity, shortProbeWidth))
 		tokens := min(int64(plan.PoolTokens), max(shortGrid, spare))
 		probe.PoolBytes = min(plan.PoolBytes, tokens*perToken)
 		probe.MaxContext = min(probe.MaxContext, int(tokens))

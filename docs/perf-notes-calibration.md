@@ -370,3 +370,17 @@ At 320 initial KV tokens per stream, isolated decode-step medians were
 per width). Aggregate steady-state decode rates were similar at those
 two widths. The replay also includes prompt admission, prefill, and
 request turnover.
+
+### Default startup with a tight calibration pool
+
+When the provisional KV pool had no spare space beyond one serving context,
+the temporary 2,048-token pool fit the one- and two-stream calibration
+points. Four streams ran out of pages before the end of the timing window,
+and the startup plan opened two slots. The startup diagnostic ended after
+recording that plan.
+
+Reserving 8,704 probe tokens when the serving budget can fit them covers
+the same short grid through width 16, including the final timed steps.
+With default tuning, a fresh Qwen3.5-9B calibration finished in 18.60
+seconds and opened 16 slots with 104,480 shared KV tokens. All 64 requests
+completed at 143.11 output tok/s and 96.40 ms median per-stream ITL.
