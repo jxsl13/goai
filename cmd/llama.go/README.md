@@ -16,6 +16,10 @@ With four contiguous slots, `--ctx-size 8192` gives each slot 2,048 tokens.
 With `--kv-unified`, slots share a paged token pool and
 `--kv-unified-per-slot` limits each request independently.
 
+Use `--threads N`, `-t N`, or `LLAMA_ARG_THREADS` to set the Go runtime
+worker limit for CPU work. The default (`-1`) leaves the runtime setting
+in effect, including `GOMAXPROCS` when it is set in the environment.
+
 ```sh
 curl -N http://127.0.0.1:9931/v1/chat/completions \
   -H 'Content-Type: application/json' \
