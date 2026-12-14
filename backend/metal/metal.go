@@ -982,7 +982,7 @@ func uploadResident(weight []byte, qt uint32, n, k int) (*ResidentQWeight, error
 // keeps the file mapping open through the last use and release of the weight.
 func (Backend) MapQuant(pages []byte, offset int, qt uint32, n, k int) (backend.ResidentWeight, error) {
 	switch qt {
-	case qtQ4_0, qtQ5_0, qtQ5_1, qtQ8_0, qtQ2_K, qtQ3_K, qtQ4_K, qtQ5_K, qtQ6_K, qtNVFP4:
+	case qtQ4_0, qtQ5_0, qtQ5_1, qtQ8_0, qtQ2_K, qtQ3_K, qtQ4_K, qtQ5_K, qtQ6_K, qtNVFP4, qtBF16:
 	default:
 		return nil, backend.ErrQuantUnsupported
 	}
@@ -1145,6 +1145,9 @@ func (r *ResidentQWeight) QMatMul(x *tensor.Tensor) (*tensor.Tensor, error) {
 		C.int(m), C.int(r.k), C.int(r.n), C.int(r.qt), boolToCInt(r.mapped),
 	)
 	runtime.KeepAlive(r)
+	if rc == 1 {
+		return nil, backend.ErrQuantUnsupported
+	}
 	if rc != 0 {
 		return nil, fmt.Errorf("metal: resident QMatMul failed (code %d)", int(rc))
 	}
