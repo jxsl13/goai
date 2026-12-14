@@ -468,6 +468,7 @@ type Decoder struct {
 	embedHost                                                      []float32      // reusable single-token embedding upload row [d]
 	mappedEmbed                                                    *gguf.QuantTensor
 	qwen35                                                         *qwen35Decoder // Qwen3.5 hybrid scratch; nil for other models
+	mropeSections                                                  [4]int         // multimodal rotary sections of a dense decoder (PaddleOCR-VL); zero otherwise
 	separateQKVOnly                                                bool
 	embedBatchHost                                                 []float32 // reusable batched embedding upload rows, retained at the high-water row count
 	// eagerGenerateResultControl retains the historical per-token logits allocations for same-binary benchmarks.
@@ -534,7 +535,7 @@ func newDecoderWithHeadDim(cfg nlp.LlamaConfig, tokEmb *tensor.Tensor, ops backe
 		ops: ops,
 		d:   cfg.Dim, h: cfg.Heads, kvH: cfg.KVHeads, hidden: cfg.Hidden, v: cfg.Vocab,
 		maxLen: cfg.Ctx, eps: float32(cfg.Eps), table: tokEmb,
-		pendingPos: -1, embMult: 1, embedHost: make([]float32, cfg.Dim),
+		pendingPos: -1, embMult: 1, embedHost: make([]float32, cfg.Dim), mropeSections: cfg.MRoPESections,
 	}
 	if d.kvH <= 0 {
 		d.kvH = d.h
@@ -4466,7 +4467,7 @@ func (d *Decoder) runPrefillChunk(tokens []int, pos int, lastOnly, cacheOnly boo
 	// A single append to a retained Metal half cache can use the decode
 	// recorder, including its fused rotary/cache update and encode overlap.
 	if k == 1 && pos > 0 && !cacheOnly && capture == nil && result.hidden == nil &&
-		result.image == nil && result.rotaryShift == 0 && d.kvStorage == kvF16 && d.ops.name == string(backend.Metal) {
+		result.image == nil && result.visionAngles == nil && result.rotaryShift == 0 && d.kvStorage == kvF16 && d.ops.name == string(backend.Metal) {
 		if out == nil {
 			return d.stepInto(tokens[0], pos)
 		}
@@ -4545,6 +4546,18 @@ func (d *Decoder) runPrefillChunk(tokens []int, pos int, lastOnly, cacheOnly boo
 			return err
 		}
 	}
+	var denseAngles buffer
+	if d.qwen35 == nil && result.visionAngles != nil {
+		if d.mla || len(result.visionAngles) != k*2*d.half {
+			r.Free()
+			return fmt.Errorf("nlp/gpu(%s): per-row rotary angles need a dense decoder and %d values", d.ops.name, k*2*d.half)
+		}
+		if denseAngles, err = d.ops.newBuffer(result.visionAngles); err != nil {
+			r.Free()
+			return err
+		}
+		defer denseAngles.Release()
+	}
 	for index, b := range d.blocks {
 		if d.qwen35 != nil {
 			if lastOnly && capture == nil && index == len(d.blocks)-1 {
@@ -4578,7 +4591,27 @@ func (d *Decoder) runPrefillChunk(tokens []int, pos int, lastOnly, cacheOnly boo
 		if mixedQKV {
 			prefillQKV = b.wqkvPrefill
 		}
-		if e == nil && prefillQKV != nil {
+		if e == nil && prefillQKV != nil && denseAngles != nil {
+			// Rows with their own rotary angles (image tiles, and the text after them)
+			// rotate separate query and key copies, then fill the cache from those.
+			e = firstErr(
+				d.recordQKVProjWith(r, prefillQKV, b.qkvBias, k),
+				d.recordQKNorm(r, b, k, stride),
+				recordBarrier(r),
+				r.Copy2D(d.qkv.b, 0, stride, d.q.b, 0, D, k, D),
+				r.Copy2D(d.qkv.b, D, stride, d.k.b, 0, kvDim, k, kvDim),
+				recordBarrier(r),
+				d.recordDenseVisionRotary(r, denseAngles, k),
+			)
+			if b.attentionSinks == nil && d.kvStorage != kvF32 && pos == 0 && d.dk <= maxF32AttentionHead {
+				e = firstErr(e, r.Copy2D(d.qkv.b, D+kvDim, stride, d.v_.b, 0, kvDim, k, kvDim))
+				attnK, attnV, attentionStorage = d.k.b, d.v_.b, kvF32
+			}
+			e = firstErr(e, d.recordKVPairCopy2D(
+				r, d.k.b, 0, kvDim, d.qkv.b, D+kvDim, stride,
+				b.kC, b.vC, pos*kvDim, kvDim, k, kvDim,
+			))
+		} else if e == nil && prefillQKV != nil {
 			e = firstErr(
 				d.recordQKVProjWith(r, prefillQKV, b.qkvBias, k),
 				d.recordQKNorm(r, b, k, stride), // per-head QK-norm (Qwen3); no-op otherwise
@@ -4623,9 +4656,15 @@ func (d *Decoder) runPrefillChunk(tokens []int, pos int, lastOnly, cacheOnly boo
 				))
 			}
 		} else if e == nil {
+			rotate := func() error { return d.recordSeparateRotary(r, b, 0, k, pos) }
+			if denseAngles != nil {
+				rotate = func() error {
+					return firstErr(recordBarrier(r), d.recordDenseVisionRotary(r, denseAngles, k))
+				}
+			}
 			e = firstErr(
 				d.recordSeparateQKV(r, b, k),
-				d.recordSeparateRotary(r, b, 0, k, pos),
+				rotate(),
 				d.recordKVPairBlit(r, d.k.b, 0, d.v_.b, 0, b.kC, b.vC, pos*kvDim, k*kvDim),
 			)
 			if b.attentionSinks == nil && d.kvStorage != kvF32 && pos == 0 && d.dk <= maxF32AttentionHead {

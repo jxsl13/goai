@@ -172,13 +172,12 @@ def sizes():
                    "cases_width_height_to_width_height": cases}, f)
 
 
-def real(path):
-    from PIL import Image, ImageDraw
-
+def load_real(path, dtype=torch.float32):
+    """The vision tower and projector of a real PaddleOCR-VL mmproj GGUF."""
     reader = GGUFReader(path)
     meta = {f.name: f for f in reader.fields.values()}
     layers = int(meta["clip.vision.block_count"].parts[-1][0])
-    vision, projector = build(1152, 16, layers, 4304, 27, 1024, torch.float32)
+    vision, projector = build(1152, 16, layers, 4304, 27, 1024, dtype)
     names = gguf_names(layers)
     seen = set()
     with torch.no_grad():
@@ -193,6 +192,13 @@ def real(path):
             seen.add(t.name)
     missing = set(names) - seen
     assert not missing, missing
+    return vision, projector
+
+
+def real(path):
+    from PIL import Image, ImageDraw
+
+    vision, projector = load_real(path)
     img = Image.new("RGB", (392, 56), "white")
     draw = ImageDraw.Draw(img)
     draw.text((6, 8), "PaddleOCR-VL 1.5", fill="black", font_size=30)
@@ -200,7 +206,32 @@ def real(path):
     np.savez_compressed(os.path.join(OUT, "paddleocr_vision_real.npz"), rgb=rgb.astype(np.float32), out=project(vision, projector, rgb).astype(np.float32))
 
 
+def check_interpolation():
+    """Fail on a Transformers whose position table is not the original's.
+
+    The fixtures need bilinear, align_corners=False sampling. Older native
+    implementations use linspace (align_corners=True) and would silently write
+    fixtures GoAI disagrees with on every non-square grid.
+    """
+    import torch.nn.functional as F
+
+    torch.manual_seed(0)
+    vision, _ = build(8, 2, 1, 8, 5, 4, torch.float64)
+    emb = vision.vision_model.embeddings
+    h, w = 3, 7
+    pixels = torch.zeros(1, h * w, 3, PATCH, PATCH, dtype=torch.float64)
+    with torch.no_grad():
+        native = emb(pixels, torch.tensor([[1, h, w]])).reshape(h * w, -1)
+        table = emb.position_embedding.weight.reshape(1, 5, 5, -1).permute(0, 3, 1, 2)
+        want = F.interpolate(table, size=(h, w), mode="bilinear", align_corners=False)
+        want = want.permute(0, 2, 3, 1).reshape(h * w, -1) + emb.patch_embedding.bias
+    if not torch.allclose(native, want, atol=1e-12):
+        raise SystemExit("this Transformers samples the PaddleOCR position table with align_corners=True; "
+                         "use one whose native interpolation matches the original (bilinear, align_corners=False)")
+
+
 if __name__ == "__main__":
+    check_interpolation()
     os.makedirs(OUT, exist_ok=True)
     tiny()
     sizes()
