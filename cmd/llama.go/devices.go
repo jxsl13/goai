@@ -19,10 +19,10 @@ func listOffloadDevices(out io.Writer) {
 	if name == "" {
 		name = "Metal"
 	}
-	fmt.Fprintf(out, "  %s (%s)", metalDeviceID, name)
+	fmt.Fprintf(out, "  %s: %s", metalDeviceID, name)
 	if memory, ok := b.(backend.MemoryProber); ok {
 		if bytes, ok := memory.AvailableMemory(); ok {
-			fmt.Fprintf(out, " (%d MiB available)", bytes>>20)
+			fmt.Fprintf(out, " (%d MiB free)", bytes>>20)
 		}
 	}
 	fmt.Fprintln(out)
