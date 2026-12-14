@@ -154,6 +154,32 @@ func (b *batchedMetalDecoder) NewSequence() gpudecode.BatchSequence {
 	return nil
 }
 
+var _ gpudecode.Positioner = (*batchedMetalDecoder)(nil)
+
+func (b *batchedMetalDecoder) AdvanceUncomputed(handle gpudecode.BatchSequence, position int) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	seq, ok := handle.(*metalBatchSequence)
+	if b.model == nil || !ok || seq == nil || seq.decoder != b || b.slots[seq.slot] != seq {
+		return fmt.Errorf("nlp/gpu: invalid Metal calibration sequence")
+	}
+	if seq.length != 0 || b.mtp != nil {
+		return fmt.Errorf("nlp/gpu: calibration positioning requires a fresh sequence without draft state")
+	}
+	if position < 0 || position > b.model.maxLen {
+		return fmt.Errorf("nlp/gpu: Metal calibration position %d outside [0,%d]", position, b.model.maxLen)
+	}
+	if b.paged != nil && position > 0 {
+		b.active[0] = seq
+		b.paged.ends[0] = position
+		if err := b.reservePaged(1); err != nil {
+			return err
+		}
+	}
+	seq.length = position
+	return nil
+}
+
 func (b *batchedMetalDecoder) Ctx() int {
 	b.mu.Lock()
 	defer b.mu.Unlock()

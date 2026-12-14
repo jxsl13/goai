@@ -6204,8 +6204,15 @@ func swapWeightCacheGB(gb float64) float64 { return float64(C.mtl_set_weight_cac
 func WeightCacheStats() (hits, misses int, bytes float64) {
 	var h, m C.int
 	var b C.double
-	C.mtl_weight_cache_stats(&h, &m, &b)
+	C.mtl_weight_cache_stats(&h, &m, &b, nil)
 	return int(h), int(m), float64(b)
+}
+
+// DecodeWeightCacheMemory reports the current expansion bytes and shared cache limit.
+func (Backend) DecodeWeightCacheMemory() (used, limit int64) {
+	var bytes, capacity C.double
+	C.mtl_weight_cache_stats(nil, nil, &bytes, &capacity)
+	return int64(bytes), int64(capacity)
 }
 
 // ProbeReadBandwidth times a pure streaming read over the given number of bytes using the same

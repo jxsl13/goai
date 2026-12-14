@@ -57,7 +57,7 @@ type Plan struct {
 
 // MakePlan selects a Metal configuration from host counters and model
 // geometry. It does not probe the host, open a checkpoint, or start a decoder.
-func MakePlan(host hwprobe.Host, model gpu.ModelMemory, cal *Calibration, user settings) (Plan, error) {
+func MakePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, user settings) (Plan, error) {
 	if host.MetalBudget <= 0 || host.MetalAllocated < 0 || host.PhysicalRAM <= 0 || host.HostAvailable < 0 {
 		return Plan{}, fmt.Errorf("llama.go: invalid Metal host budget or physical memory")
 	}
@@ -133,7 +133,7 @@ func MakePlan(host hwprobe.Host, model gpu.ModelMemory, cal *Calibration, user s
 	plan.WeightCacheBytes = chooseWeightCache(model, cal, request, capacity)
 
 	source := "bandwidth fallback"
-	if len(plan.Admission.cost.anchors) > 0 {
+	if plan.Admission.cost.Measured() {
 		source = "measured decode steps"
 	}
 	plan.Reasons = append(plan.Reasons, fmt.Sprintf("%d slots with %d context tokens per request using %s",
@@ -146,8 +146,8 @@ func MakePlan(host hwprobe.Host, model gpu.ModelMemory, cal *Calibration, user s
 	return plan, nil
 }
 
-func makeAdmission(host hwprobe.Host, model gpu.ModelMemory, cal *Calibration, user settings) (AdmissionPolicy, error) {
-	var measured []DecodeTiming
+func makeAdmission(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, user settings) (AdmissionPolicy, error) {
+	var measured []gpu.DecodeTiming
 	if cal != nil {
 		measured = cal.Decode
 	}
@@ -155,14 +155,14 @@ func makeAdmission(host hwprobe.Host, model gpu.ModelMemory, cal *Calibration, u
 	// 200 GB/s for the M2 Pro; use the lower variant for split GPU tiers.
 	throughput := 0.8 * peakMetalBandwidth(host)
 	weightBytes := max(model.Weights, model.MetalWeights)
-	cost := fitDecodeCost(measured, float64(weightBytes)/throughput*float64(time.Second),
+	cost := gpu.FitDecodeCost(measured, float64(weightBytes)/throughput*float64(time.Second),
 		float64(model.KVBytes(user.planning.q8KV))/throughput*float64(time.Second))
 	floor := 10.0
 	switch user.planning.profile {
 	case "", "balanced":
 	case "latency":
 		context := min(admissionProbeContext, model.TrainedContext)
-		floor = 0.8 * float64(time.Second) / float64(cost.stepTime(1, context))
+		floor = 0.8 * float64(time.Second) / float64(cost.StepTime(1, context))
 	case "throughput":
 		floor = 5.3
 	default:

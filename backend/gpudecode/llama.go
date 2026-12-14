@@ -85,6 +85,14 @@ type BatchSequence interface {
 	Release()
 }
 
+// Positioner prepares fresh sequences for timing without evaluating their
+// prefix. A positioned sequence has uncomputed KV and recurrent state, so
+// its logits are unsuitable for generation or prompt caching.
+type Positioner interface {
+	// AdvanceUncomputed moves a fresh sequence to the given token position.
+	AdvanceUncomputed(seq BatchSequence, position int) error
+}
+
 // BatchLogits is a caller-owned [batch, vocab] float32 result.
 // Free it after downloading the values or converting them to a host tensor.
 type BatchLogits interface {

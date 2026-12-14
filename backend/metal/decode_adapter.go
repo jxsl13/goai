@@ -90,6 +90,12 @@ func (d decodeRecorder) EnableBatchWeightCache() {
 	d.r.batchWeightCache = true
 }
 
+// SetCalibrationWeightCache selects a matched scratch or cache-backed projection.
+func (d decodeRecorder) SetCalibrationWeightCache(enabled bool) {
+	d.r.noWeightCache = true
+	d.r.batchWeightCache = enabled
+}
+
 // pooledDecodeRecorder keeps the two Go recorder wrappers used by Decoder's current/next command-buffer
 // overlap resident. Metal command buffers remain one-shot; only their allocation-free Go shells
 // alternate. Decoder is not safe for concurrent use, so this deliberately tiny pool needs no lock.

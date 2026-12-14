@@ -41,3 +41,24 @@ func ExampleBatchedLlamaPrefiller() {
 	fmt.Println("Packed prefill is unavailable")
 	// Output: Packed prefill is unavailable
 }
+
+type timingPositioner struct{}
+
+func (timingPositioner) AdvanceUncomputed(sequence gpudecode.BatchSequence, position int) error {
+	seq, ok := sequence.(*pageTable)
+	if !ok || seq.Len() != 0 || position < 0 {
+		return fmt.Errorf("invalid timing sequence")
+	}
+	seq.tokens = position
+	return nil
+}
+
+func ExamplePositioner() {
+	var positioner gpudecode.Positioner = timingPositioner{}
+	seq := &pageTable{pageIDs: []int{9, 2}}
+	if err := positioner.AdvanceUncomputed(seq, 32); err != nil {
+		panic(err)
+	}
+	fmt.Println(seq.Len())
+	// Output: 32
+}

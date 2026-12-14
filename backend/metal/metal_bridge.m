@@ -7180,11 +7180,12 @@ double mtl_set_weight_cache(double max_gb) {
     return (double)previous / 1e9;
 }
 
-void mtl_weight_cache_stats(int* hits, int* misses, double* bytes) {
+void mtl_weight_cache_stats(int* hits, int* misses, double* bytes, double* limit) {
     os_unfair_lock_lock(&gWCacheLock);
     if (hits) *hits = gWCacheHits;
     if (misses) *misses = gWCacheMisses;
     if (bytes) *bytes = (double)(gWCacheBytes + gWGroupBytes);
+    if (limit) *limit = (double)wcache_limit();
     os_unfair_lock_unlock(&gWCacheLock);
 }
 

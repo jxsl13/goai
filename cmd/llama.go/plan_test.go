@@ -136,17 +136,17 @@ func TestMakePlanChoosesMeasuredLimits(t *testing.T) {
 	m := plannerFixture(t)
 	m.TrainedContext = 32768
 	cfg := settings{parallel: -1, batchSize: 512}
-	cal := &Calibration{
-		Decode: []DecodeTiming{{1, 512, 32 * time.Millisecond}, {2, 1024, 52 * time.Millisecond}, {4, 2048, 54 * time.Millisecond}, {8, 4096, 90 * time.Millisecond}},
-		Prompt: []PromptTiming{
+	cal := &gpu.Calibration{
+		Decode: []gpu.DecodeTiming{{Streams: 1, KVTokens: 512, Step: 32 * time.Millisecond}, {Streams: 2, KVTokens: 1024, Step: 52 * time.Millisecond}, {Streams: 4, KVTokens: 2048, Step: 54 * time.Millisecond}, {Streams: 8, KVTokens: 4096, Step: 90 * time.Millisecond}},
+		Prompt: []gpu.PromptTiming{
 			{Rows: 256, Prefill: time.Second},
 			{Rows: 512, Prefill: 1500 * time.Millisecond},
 			{Rows: 1024, Prefill: 4 * time.Second},
 			{Rows: 64, Active: 2, Mixed: 190 * time.Millisecond},
 			{Rows: 128, Active: 2, Mixed: 260 * time.Millisecond},
 		},
-		WeightCache:     &WeightCacheTiming{Bytes: 64 << 20, Uncached: 1500 * time.Millisecond, Cached: time.Second},
-		LoneSpeculation: &SpeculationTiming{Ordinary: 32 * time.Millisecond, Adaptive: 10 * time.Millisecond, MatchesOutput: false},
+		WeightCache: &gpu.WeightCacheTiming{Bytes: 64 << 20, Uncached: 1500 * time.Millisecond, Cached: time.Second},
+		Speculation: []gpu.SpeculationTiming{{Streams: 1, Proposed: 8, Ordinary: 32 * time.Millisecond, Adaptive: 10 * time.Millisecond, MatchesOutput: false}},
 	}
 	p, err := MakePlan(planningHost(32), m, cal, cfg)
 	if err != nil {
