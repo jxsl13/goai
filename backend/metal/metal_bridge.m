@@ -8317,9 +8317,22 @@ static bool dense_prefill_eligible(int rows, int k, int n, int type) {
         (type == 0 || (type == 1 && [gDevice supportsFamily:MTLGPUFamilyApple7]));
 }
 
-// Keep both batch sizes in the same half-precision projection family. Cache
+static bool bf16_prefill_eligible(int m, int k, int n) {
+    if (!dense_prefill_eligible(m, k, n, 0) || n < 128) return false;
+    size_t elements = (size_t)k * n;
+    size_t bytes = elements * sizeof(float);
+    // Small matrix products are faster in the direct kernel, which avoids
+    // both the weight expansion and the MPS encoder setup.
+    uint64_t minWork = m < 64 ? 1u << 26 : 1u << 25;
+    return bytes <= (64u << 20) && (uint64_t)m * elements >= minWork;
+}
+
+// Keep both batch sizes in the same projection family. Cache
 // budgets and routing controls can change after the resident weights are built.
 int mtl_can_reduce_prefill_rows(int rows, int tile, int k, int n, int qt) {
+    if (qt == 30)
+        return bf16_prefill_eligible(rows, k, n) && bf16_prefill_eligible(tile, k, n);
+    if (tile != 8 && tile != 128) return 0;
     if (qt == 0 || qt == 1)
         return dense_prefill_eligible(rows, k, n, qt) && dense_prefill_eligible(tile, k, n, qt);
     if (!m2PrefillSource || n % 8 != 0) return 0;
@@ -8876,13 +8889,9 @@ static bool recorder_dense_prefill(void *rec, void *x, void *weights, size_t off
 // only when the batch recorder has enabled the shared weight cache.
 static bool recorder_bf16_prefill(void *rec, void *x, void *weights, size_t offset,
                                   void *out, int m, int k, int n, bool retain) {
-    if (!dense_prefill_eligible(m, k, n, 0) || n < 128) return false;
+    if (!bf16_prefill_eligible(m, k, n)) return false;
     size_t elements = (size_t)k * n;
     size_t bytes = elements * sizeof(float);
-    // Small matrix products are faster in the direct kernel, which avoids
-    // both the weight expansion and the MPS encoder setup.
-    uint64_t minWork = m < 64 ? 1u << 26 : 1u << 25;
-    if (bytes > (64u << 20) || (uint64_t)m * elements < minWork) return false;
     static dispatch_once_t once;
     static id<MTLComputePipelineState> pipe;
     dispatch_once(&once, ^{
