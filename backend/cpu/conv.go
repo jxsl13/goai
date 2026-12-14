@@ -26,6 +26,26 @@ var gemmConvF32Band = gemmF64Band
 var prepareConvF32AMX func(wt []float64, k, filters int) (multiply func(columns, product []float64, rows int), release func())
 
 func conv2dKernel(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs) ([]*tensor.Tensor, error) {
+	return conv2dForward(ctx, in, attrs, false)
+}
+
+// Conv2DReLU applies ReLU to the rounded convolution outputs as they are
+// written. It is an eager inference kernel.
+func (b *Backend) Conv2DReLU(ctx *backend.Context, in []*tensor.Tensor, attrs backend.ConvAttrs) (*tensor.Tensor, error) {
+	if ctx == nil {
+		ctx = backend.NewContext().WithBackend(b)
+	}
+	if ctx.Backend != b || ctx.Recorder != nil || ctx.HasOpBackendOverrides() {
+		return nil, fmt.Errorf("cpu: fused conv2d ReLU requires an eager CPU context without operator routing")
+	}
+	out, err := conv2dForward(ctx, in, attrs, true)
+	if err != nil {
+		return nil, err
+	}
+	return out[0], nil
+}
+
+func conv2dForward(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs, relu bool) ([]*tensor.Tensor, error) {
 	if len(in) != 2 && len(in) != 3 {
 		return nil, fmt.Errorf("cpu: conv2d wants (x, w[, bias]), got %d inputs", len(in))
 	}
@@ -67,10 +87,15 @@ func conv2dKernel(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs
 	// same ADR-0021/0026 tolerance-for-speed trade as the matmul op. The default
 	// build keeps the bit-exact fused f64 path below.
 	if f32NativeKernels && x.Dtype() == tensor.F32 {
-		return conv2dF32Native(ctx, xc, wcont, bias, convGeo{
+		values, err := conv2dF32Native(ctx, xc, wcont, bias, convGeo{
 			n: n, c: c, h: h, wd: wd, f: f, kh: kh, kw: kw,
 			s: s, p: p, ho: ho, wo: wo, k: k, rows: rows,
 		})
+		if err == nil && relu {
+			data := values[0].Storage().F32()
+			parallel(len(data), func(lo, hi int) { reluF32(data[lo:hi], data[lo:hi]) })
+		}
+		return values, err
 	}
 
 	// wt[(c,ky,kx), f]: transposed weights matching the column order
@@ -152,7 +177,11 @@ func conv2dKernel(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs
 					im2colFillBand(sc, xs, base, end, base, k, ho, wo, c, kh, kw, s, p, h, wd)
 					gemmF64Band(sc, wt, pw, 0, end-base, k, f)
 				}
-				convScatterBand(pw, os, bs, base, end, base, f, hw)
+				if relu {
+					convScatterReLU(pw, os, bs, base, end, base, f, hw)
+				} else {
+					convScatterBand(pw, os, bs, base, end, base, f, hw)
+				}
 			}
 		})
 	case tensor.F32:
@@ -189,7 +218,11 @@ func conv2dKernel(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs
 						multiply(sc, pw, end-base)
 					}
 				}
-				convScatterBand(pw, os, bs, base, end, base, f, hw)
+				if relu {
+					convScatterReLU(pw, os, bs, base, end, base, f, hw)
+				} else {
+					convScatterBand(pw, os, bs, base, end, base, f, hw)
+				}
 			}
 		})
 	default:
@@ -310,6 +343,29 @@ func convScatterBand[T normFloat](prod []float64, os []T, bs []float64, lo, hi, 
 			}
 		}
 	}
+}
+
+func convScatterReLU[T normFloat](prod []float64, os []T, bs []float64, lo, hi, off, f, hw int) {
+	for r := lo; r < hi; r++ {
+		ni, rem := r/hw, r%hw
+		pr := prod[(r-off)*f : (r-off)*f+f : (r-off)*f+f]
+		if bs != nil {
+			for fi, v := range pr {
+				os[(ni*f+fi)*hw+rem] = convPositive(T(v + bs[fi]))
+			}
+		} else {
+			for fi, v := range pr {
+				os[(ni*f+fi)*hw+rem] = convPositive(T(v))
+			}
+		}
+	}
+}
+
+func convPositive[T normFloat](v T) T {
+	if v > 0 {
+		return v
+	}
+	return 0
 }
 
 func init() {
