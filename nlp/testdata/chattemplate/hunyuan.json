@@ -1,0 +1,135 @@
+{
+  "jinja2": "3.1.6",
+  "messages": [
+    [
+      {
+        "role": "user",
+        "content": "Hello, 世界!"
+      }
+    ],
+    [
+      {
+        "role": "system",
+        "content": "Be brief."
+      },
+      {
+        "role": "user",
+        "content": " first \n"
+      },
+      {
+        "role": "assistant",
+        "content": "second"
+      },
+      {
+        "role": "user",
+        "content": "third?"
+      }
+    ],
+    [
+      {
+        "role": "user",
+        "content": "Question?"
+      },
+      {
+        "role": "assistant",
+        "content": "An answer."
+      }
+    ],
+    [
+      {
+        "role": "user",
+        "content": "翻译成德语：おはよう"
+      },
+      {
+        "role": "assistant",
+        "content": "Guten Morgen"
+      },
+      {
+        "role": "user",
+        "content": "Und: 안녕"
+      }
+    ],
+    [
+      {
+        "role": "system",
+        "content": ""
+      },
+      {
+        "role": "user",
+        "content": "empty system"
+      }
+    ],
+    [
+      {
+        "role": "user",
+        "content": ""
+      },
+      {
+        "role": "assistant",
+        "content": "after empty user"
+      }
+    ]
+  ],
+  "models": [
+    {
+      "repo": "tencent/Hy-MT2-1.8B-GGUF",
+      "revision": "6c541cd9ceb0f6ae60efb2c29fb597a498203db1",
+      "source": "{% if messages[0]['role'] == 'system' %}{% set loop_messages = messages[1:] %}{% set system_message = messages[0]['content'] %}<｜hy_begin▁of▁sentence｜>{{ system_message }}<｜hy_place▁holder▁no▁3｜>{% else %}{% set loop_messages = messages %}<｜hy_begin▁of▁sentence｜>{% endif %}{% for message in loop_messages %}{% if message['role'] == 'user' %}<｜hy_User｜>{{ message['content'] }}{% elif message['role'] == 'assistant' %}<｜hy_Assistant｜>{{ message['content'] }}<｜hy_place▁holder▁no▁2｜>{% endif %}{% endfor %}{% if add_generation_prompt %}<｜hy_Assistant｜>{% else %}<｜hy_place▁holder▁no▁8｜>{% endif %}",
+      "family": "hunyuan-dense",
+      "renders": [
+        "<｜hy_begin▁of▁sentence｜><｜hy_User｜>Hello, 世界!<｜hy_place▁holder▁no▁8｜>",
+        "<｜hy_begin▁of▁sentence｜><｜hy_User｜>Hello, 世界!<｜hy_Assistant｜>",
+        "<｜hy_begin▁of▁sentence｜>Be brief.<｜hy_place▁holder▁no▁3｜><｜hy_User｜> first \n<｜hy_Assistant｜>second<｜hy_place▁holder▁no▁2｜><｜hy_User｜>third?<｜hy_place▁holder▁no▁8｜>",
+        "<｜hy_begin▁of▁sentence｜>Be brief.<｜hy_place▁holder▁no▁3｜><｜hy_User｜> first \n<｜hy_Assistant｜>second<｜hy_place▁holder▁no▁2｜><｜hy_User｜>third?<｜hy_Assistant｜>",
+        "<｜hy_begin▁of▁sentence｜><｜hy_User｜>Question?<｜hy_Assistant｜>An answer.<｜hy_place▁holder▁no▁2｜><｜hy_place▁holder▁no▁8｜>",
+        "<｜hy_begin▁of▁sentence｜><｜hy_User｜>Question?<｜hy_Assistant｜>An answer.<｜hy_place▁holder▁no▁2｜><｜hy_Assistant｜>",
+        "<｜hy_begin▁of▁sentence｜><｜hy_User｜>翻译成德语：おはよう<｜hy_Assistant｜>Guten Morgen<｜hy_place▁holder▁no▁2｜><｜hy_User｜>Und: 안녕<｜hy_place▁holder▁no▁8｜>",
+        "<｜hy_begin▁of▁sentence｜><｜hy_User｜>翻译成德语：おはよう<｜hy_Assistant｜>Guten Morgen<｜hy_place▁holder▁no▁2｜><｜hy_User｜>Und: 안녕<｜hy_Assistant｜>",
+        "<｜hy_begin▁of▁sentence｜><｜hy_place▁holder▁no▁3｜><｜hy_User｜>empty system<｜hy_place▁holder▁no▁8｜>",
+        "<｜hy_begin▁of▁sentence｜><｜hy_place▁holder▁no▁3｜><｜hy_User｜>empty system<｜hy_Assistant｜>",
+        "<｜hy_begin▁of▁sentence｜><｜hy_User｜><｜hy_Assistant｜>after empty user<｜hy_place▁holder▁no▁2｜><｜hy_place▁holder▁no▁8｜>",
+        "<｜hy_begin▁of▁sentence｜><｜hy_User｜><｜hy_Assistant｜>after empty user<｜hy_place▁holder▁no▁2｜><｜hy_Assistant｜>"
+      ]
+    },
+    {
+      "repo": "tencent/Hy-MT3-1.8B-GGUF",
+      "revision": "02969629feae5b30a9c084179517a5de188f8862",
+      "source": "{% if messages[0]['role'] == 'system' %}{% set loop_messages = messages[1:] %}{% set system_message = messages[0]['content'] %}<｜hy_begin▁of▁sentence｜>{{ system_message }}<｜hy_place▁holder▁no▁3｜>{% else %}{% set loop_messages = messages %}<｜hy_begin▁of▁sentence｜>{% endif %}{% for message in loop_messages %}{% if message['role'] == 'user' %}<｜hy_User｜>{{ message['content'] }}{% elif message['role'] == 'assistant' %}<｜hy_Assistant｜>{{ message['content'] }}<｜hy_place▁holder▁no▁2｜>{% endif %}{% endfor %}{% if add_generation_prompt %}<｜hy_Assistant｜>{% else %}<｜hy_place▁holder▁no▁8｜>{% endif %}",
+      "family": "hunyuan-dense",
+      "renders": [
+        "<｜hy_begin▁of▁sentence｜><｜hy_User｜>Hello, 世界!<｜hy_place▁holder▁no▁8｜>",
+        "<｜hy_begin▁of▁sentence｜><｜hy_User｜>Hello, 世界!<｜hy_Assistant｜>",
+        "<｜hy_begin▁of▁sentence｜>Be brief.<｜hy_place▁holder▁no▁3｜><｜hy_User｜> first \n<｜hy_Assistant｜>second<｜hy_place▁holder▁no▁2｜><｜hy_User｜>third?<｜hy_place▁holder▁no▁8｜>",
+        "<｜hy_begin▁of▁sentence｜>Be brief.<｜hy_place▁holder▁no▁3｜><｜hy_User｜> first \n<｜hy_Assistant｜>second<｜hy_place▁holder▁no▁2｜><｜hy_User｜>third?<｜hy_Assistant｜>",
+        "<｜hy_begin▁of▁sentence｜><｜hy_User｜>Question?<｜hy_Assistant｜>An answer.<｜hy_place▁holder▁no▁2｜><｜hy_place▁holder▁no▁8｜>",
+        "<｜hy_begin▁of▁sentence｜><｜hy_User｜>Question?<｜hy_Assistant｜>An answer.<｜hy_place▁holder▁no▁2｜><｜hy_Assistant｜>",
+        "<｜hy_begin▁of▁sentence｜><｜hy_User｜>翻译成德语：おはよう<｜hy_Assistant｜>Guten Morgen<｜hy_place▁holder▁no▁2｜><｜hy_User｜>Und: 안녕<｜hy_place▁holder▁no▁8｜>",
+        "<｜hy_begin▁of▁sentence｜><｜hy_User｜>翻译成德语：おはよう<｜hy_Assistant｜>Guten Morgen<｜hy_place▁holder▁no▁2｜><｜hy_User｜>Und: 안녕<｜hy_Assistant｜>",
+        "<｜hy_begin▁of▁sentence｜><｜hy_place▁holder▁no▁3｜><｜hy_User｜>empty system<｜hy_place▁holder▁no▁8｜>",
+        "<｜hy_begin▁of▁sentence｜><｜hy_place▁holder▁no▁3｜><｜hy_User｜>empty system<｜hy_Assistant｜>",
+        "<｜hy_begin▁of▁sentence｜><｜hy_User｜><｜hy_Assistant｜>after empty user<｜hy_place▁holder▁no▁2｜><｜hy_place▁holder▁no▁8｜>",
+        "<｜hy_begin▁of▁sentence｜><｜hy_User｜><｜hy_Assistant｜>after empty user<｜hy_place▁holder▁no▁2｜><｜hy_Assistant｜>"
+      ]
+    },
+    {
+      "repo": "tencent/Hy-MT3-7B-GGUF",
+      "revision": "4447cb3fa166b0a9b7219fe942a7fa979ac46423",
+      "source": "{% set ns = namespace(has_head=true) %}{% set loop_messages = messages %}{% for message in loop_messages %}{% set content = message['content'] %}{% if loop.index0 == 0 %}{% if content == '' %}{% set ns.has_head = false %}{% elif message['role'] == 'system' %}{% set content = '<|startoftext|>' + content + '<|extra_4|>' %}{% endif %}{% endif %}{% if message['role'] == 'user' %}{% if loop.index0 == 1 and ns.has_head %}{% set content = content + '<|extra_0|>' %}{% else %}{% set content = '<|startoftext|>' + content + '<|extra_0|>' %}{% endif %}{% elif message['role'] == 'assistant' %}{% set content = content + '<|eos|>' %}{% endif %}{{ content }}{% endfor %}",
+      "family": "hunyuan-moe",
+      "renders": [
+        "<|startoftext|>Hello, 世界!<|extra_0|>",
+        "<|startoftext|>Hello, 世界!<|extra_0|>",
+        "<|startoftext|>Be brief.<|extra_4|> first \n<|extra_0|>second<|eos|><|startoftext|>third?<|extra_0|>",
+        "<|startoftext|>Be brief.<|extra_4|> first \n<|extra_0|>second<|eos|><|startoftext|>third?<|extra_0|>",
+        "<|startoftext|>Question?<|extra_0|>An answer.<|eos|>",
+        "<|startoftext|>Question?<|extra_0|>An answer.<|eos|>",
+        "<|startoftext|>翻译成德语：おはよう<|extra_0|>Guten Morgen<|eos|><|startoftext|>Und: 안녕<|extra_0|>",
+        "<|startoftext|>翻译成德语：おはよう<|extra_0|>Guten Morgen<|eos|><|startoftext|>Und: 안녕<|extra_0|>",
+        "<|startoftext|>empty system<|extra_0|>",
+        "<|startoftext|>empty system<|extra_0|>",
+        "<|startoftext|><|extra_0|>after empty user<|eos|>",
+        "<|startoftext|><|extra_0|>after empty user<|eos|>"
+      ]
+    }
+  ]
+}
