@@ -162,19 +162,29 @@ func newMappedQuantMoEMetal(model *nlp.QuantMixtral, raw *gguf.RawFileHandle, co
 }
 
 func newQuantMoEMetal(m *nlp.QuantMixtral, raw *gguf.RawFileHandle) (*Decoder, error) {
-	if m == nil || len(m.Blocks) == 0 || m.Config.Heads <= 0 {
-		return nil, fmt.Errorf("nlp/gpu: invalid quantized MoE")
+	headDim, err := quantMoEHeadDim(m)
+	if err != nil {
+		return nil, err
 	}
-	first := m.Blocks[0]
-	if first == nil || first.Wq == nil || first.Wq.Out < m.Config.Heads || first.Wq.Out%m.Config.Heads != 0 {
-		return nil, fmt.Errorf("nlp/gpu: invalid quantized MoE query width")
-	}
-	headDim := first.Wq.Out / m.Config.Heads
 	dev, err := metalFactory()
 	if err != nil {
 		return nil, err
 	}
 	cfg := m.Config
+	if raw != nil {
+		memory, err := mappedMoEMemoryProfile(raw, m, headDim)
+		if err != nil {
+			return nil, err
+		}
+		storage := kvF32
+		if compactKVHead(headDim) {
+			storage = kvF16
+		}
+		budget, known := decoderMemoryBudget(dev)
+		if _, err := memory.fitContext(cfg.Ctx, cfg.Ctx, 1, storage, budget, known, 0); err != nil {
+			return nil, err
+		}
+	}
 	lc := nlp.LlamaConfig{Vocab: cfg.Vocab, Ctx: cfg.Ctx, Dim: cfg.Dim, Heads: cfg.Heads,
 		KVHeads: cfg.KVHeads, Layers: cfg.Layers, Hidden: cfg.Hidden, Eps: cfg.Eps, RopeBase: cfg.RopeBase}
 	ops := newMetalDecoderOps(dev)
@@ -212,6 +222,17 @@ func newQuantMoEMetal(m *nlp.QuantMixtral, raw *gguf.RawFileHandle) (*Decoder, e
 		d.mappedEmbed = &embedding
 	}
 	return d, nil
+}
+
+func quantMoEHeadDim(m *nlp.QuantMixtral) (int, error) {
+	if m == nil || len(m.Blocks) == 0 || m.Config.Heads <= 0 {
+		return 0, fmt.Errorf("nlp/gpu: invalid quantized MoE")
+	}
+	first := m.Blocks[0]
+	if first == nil || first.Wq == nil || first.Wq.Out < m.Config.Heads || first.Wq.Out%m.Config.Heads != 0 {
+		return 0, fmt.Errorf("nlp/gpu: invalid quantized MoE query width")
+	}
+	return first.Wq.Out / m.Config.Heads, nil
 }
 
 func configureMappedMetalMoE(ops *backendOps, dev gpudecode.MetalFactory, raw *gguf.RawFileHandle) error {

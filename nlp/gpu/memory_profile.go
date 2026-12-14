@@ -46,8 +46,8 @@ type DraftMemory struct {
 	ScratchPerRow, FixedScratch int64
 }
 
-// ProfileGGUF estimates memory for mapped dense, Gemma 3, GPT-OSS, Inkling,
-// Liquid, Nemotron-H, Qwen3.5, and Spark decoders before allocating Metal buffers.
+// ProfileGGUF estimates mapped Metal decoder memory before allocation,
+// including dense, recurrent, windowed, and mixture-of-experts layouts.
 func ProfileGGUF(raw *gguf.RawFileHandle) (ModelMemory, error) {
 	if raw == nil || raw.RawFile == nil {
 		return ModelMemory{}, fmt.Errorf("nlp/gpu: missing GGUF for memory profile")
@@ -79,6 +79,12 @@ func ProfileGGUF(raw *gguf.RawFileHandle) (ModelMemory, error) {
 			return ModelMemory{}, err
 		}
 		return liquidMemoryProfile(raw, model)
+	case "mixtral":
+		return profileMappedMoE(raw, nlp.QuantMixtralFromMappedGGUF)
+	case "qwen2moe":
+		return profileMappedMoE(raw, nlp.QuantQwen2MoEFromMappedGGUF)
+	case "qwen3moe":
+		return profileMappedMoE(raw, nlp.QuantQwen3MoEFromMappedGGUF)
 	case "nemotron_h_moe":
 		model, w, err := loadNemotronHMetalWeights(raw)
 		if err != nil {
@@ -316,6 +322,48 @@ func liquidMemoryProfile(raw *gguf.RawFileHandle, model *lfm.Model) (ModelMemory
 	m.ScratchPerRow = decoderScratchBytes(c.Dim, c.Heads*c.HeadDim, c.KVHeads*c.HeadDim,
 		c.Hidden, c.Experts, 0, false, false)
 	m.FixedScratch = m.ScratchPerRow + 4*(int64(c.Vocab)+int64(c.HeadDim))
+	return m, nil
+}
+
+func profileMappedMoE(raw *gguf.RawFileHandle, load func(*gguf.RawFileHandle) (*nlp.QuantMixtral, error)) (ModelMemory, error) {
+	model, err := load(raw)
+	if err != nil {
+		return ModelMemory{}, err
+	}
+	defer model.Close()
+	width, err := quantMoEHeadDim(model)
+	if err != nil {
+		return ModelMemory{}, err
+	}
+	return mappedMoEMemoryProfile(raw, model, width)
+}
+
+func mappedMoEMemoryProfile(raw *gguf.RawFileHandle, model *nlp.QuantMixtral, headDim int) (ModelMemory, error) {
+	c := model.Config
+	m := newMemoryProfile(raw, len(model.Blocks))
+	m.TrainedContext = c.Ctx
+	heads := c.KVHeads
+	if heads == 0 {
+		heads = c.Heads
+	}
+	var err error
+	m.KVPerToken, err = memoryKVByStorage(heads, headDim, len(model.Blocks), false)
+	if err != nil {
+		return ModelMemory{}, err
+	}
+	var experts, shared int
+	for _, block := range model.Blocks {
+		if block == nil || block.MoE == nil {
+			continue
+		}
+		experts = max(experts, len(block.MoE.Experts))
+		if s := block.MoE.Shared; s != nil {
+			shared = max(shared, s.Gate.Out)
+		}
+	}
+	m.ScratchPerRow = decoderScratchBytes(c.Dim, c.Heads*headDim, heads*headDim, c.Hidden,
+		experts, shared, true, false)
+	m.FixedScratch = m.ScratchPerRow + 4*int64(c.Vocab) + 2*int64(headDim)
 	return m, nil
 }
 
