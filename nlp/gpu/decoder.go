@@ -51,6 +51,10 @@ type f16KVRecorder interface {
 	MHAF16KV(q, k, v, o buffer, sq, sk, dm, heads, kvHeads, dk, causal, window int, scale float32) error
 }
 
+type sinkF16KVRecorder interface {
+	MHAWithSinksF16KV(q, k, v, sinks, out buffer, sq, sk, heads, kvHeads, dim, window int, scale float32) error
+}
+
 type kvStorage uint8
 
 const (
@@ -320,6 +324,11 @@ type block struct {
 	// GEMV into the gu buffer + one SwiGLUHalves; nil = the separate wG/wU two-GEMV SwiGLU path.
 	wGU                 linear
 	gAttn, gFFN, kC, vC buffer
+	attentionSinks      buffer
+	attentionWindow     int
+	rotaryInverse       buffer
+	routerBias          buffer
+	expertBias          [3]buffer
 	bAttn, bFFN         buffer // LayerNorm betas (nil ⇒ RMSNorm, the Llama default)
 	// projection biases (nil ⇒ no bias): the fused-QKV bias [D+2·kvDim], the o-proj bias [D],
 	// and the GELU-MLP fc [hidden] / proj [D] biases — GPT-NeoX/Phi/StarCoder2 carry them.
@@ -652,9 +661,16 @@ func (d *Decoder) recordProfiledRotary(r recorder, q, k, inv buffer, rows, qStri
 		d.dk, d.rotaryDim, pos, d.posDiv, d.rotaryGain)
 }
 
+func (d *Decoder) rotaryInverseFor(b block) buffer {
+	if b.rotaryInverse != nil {
+		return b.rotaryInverse
+	}
+	return d.dinv.b
+}
+
 func (d *Decoder) recordSeparateRotary(r recorder, b block, start, rows, pos int) error {
 	if d.profiledRotary {
-		return d.recordProfiledRotary(r, d.q.b, d.k.b, d.dinv.b, rows, d.qDim, d.kvDim, start*d.qDim, start*d.kvDim, pos)
+		return d.recordProfiledRotary(r, d.q.b, d.k.b, d.rotaryInverseFor(b), rows, d.qDim, d.kvDim, start*d.qDim, start*d.kvDim, pos)
 	}
 	if b.ropeInterleaved {
 		rope, ok := r.(interface {
@@ -723,17 +739,23 @@ func (d *Decoder) recordQKNorm(r recorder, b block, seq, stride int) error {
 
 // recordMHA runs attention against the configured cache. Initial prefill
 // can pass kvF32 to recordMHAStorage to consume its uncompressed K/V rows.
-func (d *Decoder) recordMHA(r recorder, features *modelRecorders, q, kC, vC, o buffer, sq, sk int) error {
-	return d.recordMHAStorage(r, features, q, kC, vC, o, sq, sk, d.kvStorage)
-}
-
 // SetFastCachedAttention enables a different float32 softmax reduction for
 // multi-token appends to a binary16 KV cache on Apple M2. It can change
 // logits and generated text. Configure the decoder between forwards.
 // The default preserves the ordinary cached-attention reduction.
 func (d *Decoder) SetFastCachedAttention(enabled bool) { d.fastCachedAttention = enabled }
 
-func (d *Decoder) recordMHAStorage(r recorder, features *modelRecorders, q, kC, vC, o buffer, sq, sk int, storage kvStorage) error {
+func (d *Decoder) recordMHAStorage(r recorder, features *modelRecorders, q, kC, vC, o, sinks buffer, sq, sk, window int, storage kvStorage) error {
+	if sinks != nil {
+		sr, ok := r.(sinkF16KVRecorder)
+		if storage != kvF16 || !ok {
+			return fmt.Errorf("nlp/gpu(%s): learned attention sinks require a binary16 KV recorder", d.ops.name)
+		}
+		if err := recordBarrier(r); err != nil {
+			return err
+		}
+		return sr.MHAWithSinksF16KV(q, kC, vC, sinks, o, sq, sk, d.h, d.kvH, d.dk, window, d.scale)
+	}
 	if d.aliBiSlopes != nil {
 		return features.alibi.MHAALiBi(q, kC, vC, o, d.aliBiSlopes, sq, sk, d.qDim, d.h, d.kvH, d.dk, 1, 0, d.scale)
 	}
@@ -996,6 +1018,25 @@ func (d *Decoder) recordRoutedMoE(r recorder, experts expertMixRecorder, b block
 		if err := recordBarrier(r); err != nil {
 			return err
 		}
+		if b.routerBias != nil {
+			if err := r.AddBias(d.moeGate.b, b.routerBias, d.moeGate.b, rows, d.nExperts); err != nil {
+				return err
+			}
+			if err := recordBarrier(r); err != nil {
+				return err
+			}
+		}
+		if b.expertBias[0] != nil {
+			native, ok := r.(interface {
+				MoEAddBiasedMXFP4(x, logits, residual, gateBias, upBias, downBias buffer,
+					weights qweight, rows, topK int, scale float32) error
+			})
+			if !ok {
+				return missingRecorderFeature(d.ops.name, "biased MXFP4 experts")
+			}
+			return native.MoEAddBiasedMXFP4(in, d.moeGate.b, d.dx.b,
+				b.expertBias[0], b.expertBias[1], b.expertBias[2], b.moeBank, rows, d.topK, d.routedScale)
+		}
 		native, ok := r.(gpudecode.MoERecorder)
 		if !ok {
 			return missingRecorderFeature(d.ops.name, "resident MoE")
@@ -1199,7 +1240,7 @@ func (d *Decoder) recordJambaAttn(r recorder, features *modelRecorders, b block,
 		b.wv.record(r, d.xn.b, d.v_.b, 1),
 		r.Blit(d.k.b, 0, b.kC, pos*kvDim, kvDim), // append this token's K/V rows to the cache
 		r.Blit(d.v_.b, 0, b.vC, pos*kvDim, kvDim),
-		d.recordMHA(r, features, d.q.b, b.kC, b.vC, d.attn.b, 1, pos+1),
+		d.recordMHAStorage(r, features, d.q.b, b.kC, b.vC, d.attn.b, nil, 1, pos+1, 0, d.kvStorage),
 		d.recordOProj(r, b, 1), // dx += attn·Wo
 	)
 }
@@ -4001,7 +4042,7 @@ func (d *Decoder) encodeStep(pos int, logits bool) (recorder, error) {
 				)
 			} else if e == nil {
 				e = firstErr(
-					d.ropeQK(r, features.partial, d.qkv.b, d.dinv.b, 1, D+2*kvDim, pos), // q+k bands, ONE dispatch (§T613); full ∨ partial rotary
+					d.ropeQK(r, features.partial, d.qkv.b, d.rotaryInverseFor(b), 1, D+2*kvDim, pos), // q+k bands, ONE dispatch (§T613); full ∨ partial rotary
 					d.recordKVPairBlit(r, d.qkv.b, D, d.qkv.b, D+kvDim, b.kC, b.vC, pos*kvDim, kvDim),
 				)
 			}
@@ -4030,7 +4071,7 @@ func (d *Decoder) encodeStep(pos int, logits bool) (recorder, error) {
 			}
 			return r, nil
 		}
-		e = firstErr(e, d.recordMHA(r, &features, qBuf, b.kC, b.vC, d.attn.b, 1, pos+1))
+		e = firstErr(e, d.recordMHAStorage(r, &features, qBuf, b.kC, b.vC, d.attn.b, b.attentionSinks, 1, pos+1, b.attentionWindow, d.kvStorage))
 		e = firstErr(e, recordBarrier(r))
 		e = firstErr(e, d.recordDecodeAttentionFFN(r, features.experts, b))
 		e = firstErr(e, recordBarrier(r))
@@ -4515,7 +4556,7 @@ func (d *Decoder) runPrefillChunk(tokens []int, pos int, lastOnly, cacheOnly boo
 			split := false
 			// Float32 attention can read its cache directly. Initial f16 prefill
 			// also needs contiguous float32 K/V alongside the rounded cache.
-			needsContiguousKV := d.kvStorage != kvF32 && pos == 0 && d.dk <= maxF32AttentionHead
+			needsContiguousKV := b.attentionSinks == nil && d.kvStorage != kvF32 && pos == 0 && d.dk <= maxF32AttentionHead
 			if sr, ok := r.(ropePairSplitRecorder); ok && d.kvStorage != kvQ8 && !d.noRope && !d.profiledRotary && d.rotaryDim == d.dk && d.dk%2 == 0 {
 				if d.kvStorage == kvF16 {
 					e = firstErr(e, sr.RoPEPairSplitF16KV(d.qkv.b, d.dinv.b, d.q.b, d.k.b, d.v_.b, b.kC, b.vC,
@@ -4534,7 +4575,7 @@ func (d *Decoder) runPrefillChunk(tokens []int, pos int, lastOnly, cacheOnly boo
 			if !split {
 				e = firstErr(
 					e,
-					d.ropeQK(r, features.partial, d.qkv.b, d.dinv.b, k, stride, pos), // q+k bands, ONE dispatch (§T613); full ∨ partial rotary
+					d.ropeQK(r, features.partial, d.qkv.b, d.rotaryInverseFor(b), k, stride, pos), // q+k bands, ONE dispatch (§T613); full ∨ partial rotary
 					r.Copy2D(d.qkv.b, 0, stride, d.q.b, 0, D, k, D),
 				)
 				// At initial prefill, retain contiguous f32 K/V scratch for the established FlashMM
@@ -4557,7 +4598,7 @@ func (d *Decoder) runPrefillChunk(tokens []int, pos int, lastOnly, cacheOnly boo
 				d.recordSeparateRotary(r, b, 0, k, pos),
 				d.recordKVPairBlit(r, d.k.b, 0, d.v_.b, 0, b.kC, b.vC, pos*kvDim, k*kvDim),
 			)
-			if d.kvStorage != kvF32 && pos == 0 && d.dk <= maxF32AttentionHead {
+			if b.attentionSinks == nil && d.kvStorage != kvF32 && pos == 0 && d.dk <= maxF32AttentionHead {
 				attnK, attnV, attentionStorage = d.k.b, d.v_.b, kvF32
 			}
 		}
@@ -4568,7 +4609,7 @@ func (d *Decoder) runPrefillChunk(tokens []int, pos int, lastOnly, cacheOnly boo
 			e,
 			// sq=k vs sk=pos+k: the kernel's causal offset (sk-sq = pos) makes row i attend
 			// through absolute position pos+i — exactly the prefill/verify semantics.
-			d.recordMHAStorage(r, &features, d.q.b, attnK, attnV, d.attn.b, k, pos+k, attentionStorage),
+			d.recordMHAStorage(r, &features, d.q.b, attnK, attnV, d.attn.b, b.attentionSinks, k, pos+k, b.attentionWindow, attentionStorage),
 		)
 		if lastOnly && index == len(d.blocks)-1 && e == nil {
 			rows = d.finalProjectionRows(&b, k)

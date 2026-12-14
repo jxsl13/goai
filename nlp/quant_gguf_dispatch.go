@@ -78,6 +78,7 @@ var quantGGUFDecoders = map[string]quantGGUFDecoder{
 	"gemma":         quantGGUFLoader(QuantGemmaFromGGUF),
 	"gemma2":        quantGGUFLoader(QuantGemma2FromGGUF),
 	"gemma4":        quantMappedGGUFLoader(loadQuantGemma4),
+	"gpt-oss":       quantMappedGGUFLoader(loadQuantGPTOSS),
 	"gptneox":       quantGGUFLoader(QuantGPTNeoXFromGGUF),
 	"granite":       quantGGUFLoader(QuantGraniteFromGGUF),
 	"hunyuan-dense": quantMappedGGUFLoader(QuantDenseFromMappedGGUF),

@@ -60,10 +60,11 @@ inline float4 q8_values(uint packed) {
 
 template<ushort Dim, ushort HeadStride, bool Split = false>
 inline void merge_compact_attention(device float *out, constant KVAttention &p,
-    threadgroup PartialAttention<Dim> *partial, uint qRow, ushort lane) {
+    threadgroup PartialAttention<Dim> *partial, uint qRow, ushort lane, float sink = -INFINITY) {
     constexpr ushort columns = (Dim + 63) / 64;
-    float m = -INFINITY;
-    float mass = 0.0f;
+    // The learned sink is one extra softmax score with a zero value row.
+    float m = sink;
+    float mass = sink == -INFINITY ? 0.0f : 1.0f;
     float2 sumsOut[columns] = {};
     for (uint c = 0; c < p.chunks; c++) {
         float a = 0.0f, b = 0.0f;
@@ -145,7 +146,8 @@ inline void compact_attention(device const float *q, device const uchar *k,
     device const uchar *v, device float *out, constant KVAttention &p,
     threadgroup PartialAttention<Dim> *partial, uint head, uint qOffset, uint oOffset,
     uint firstKey, uint keysForChunks, uint keyLimit, ushort lane, ushort chunk,
-    device const KVSlab *slabs = nullptr, device const uint *table = nullptr) {
+    device const KVSlab *slabs = nullptr, device const uint *table = nullptr,
+    float sink = -INFINITY) {
     constexpr ushort lanesPerKey = Dim == 64 ? 4 : (Dim <= 128 ? 8 : 16);
     uint kvHead = head / (p.heads / p.kvHeads);
     uint per = (keysForChunks + p.chunks - 1) / p.chunks;
@@ -222,7 +224,7 @@ inline void compact_attention(device const float *q, device const uchar *k,
     threadgroup_barrier(mem_flags::mem_threadgroup);
     if (chunk != 0) return;
 
-    merge_compact_attention<Dim, 1, Split>(out,p,partial,oOffset,lane);
+    merge_compact_attention<Dim, 1, Split>(out,p,partial,oOffset,lane,sink);
 }
 
 template<bool Paged = false>
@@ -230,12 +232,13 @@ inline void compact_attention_row(device const float *q, device const uchar *k,
     device const uchar *v, device float *out, constant KVAttention &p,
     threadgroup float *scratch, uint head, uint qOffset, uint oOffset,
     uint keysForChunks, uint keyLimit, ushort lane, ushort chunk,
-    device const KVSlab *slabs = nullptr, device const uint *table = nullptr) {
+    device const KVSlab *slabs = nullptr, device const uint *table = nullptr,
+    uint firstKey = 0, float sink = -INFINITY) {
     switch (cacheHead) {
-        case 64: compact_attention<64, false, Paged>(q, k, v, out, p, (threadgroup PartialAttention<64> *)scratch, head, qOffset, oOffset, 0, keysForChunks, keyLimit, lane, chunk, slabs, table); break;
-        case 96: compact_attention<96, false, Paged>(q, k, v, out, p, (threadgroup PartialAttention<96> *)scratch, head, qOffset, oOffset, 0, keysForChunks, keyLimit, lane, chunk, slabs, table); break;
-        case 128: compact_attention<128, false, Paged>(q, k, v, out, p, (threadgroup PartialAttention<128> *)scratch, head, qOffset, oOffset, 0, keysForChunks, keyLimit, lane, chunk, slabs, table); break;
-        case 256: compact_attention<256, false, Paged>(q, k, v, out, p, (threadgroup PartialAttention<256> *)scratch, head, qOffset, oOffset, 0, keysForChunks, keyLimit, lane, chunk, slabs, table); break;
+        case 64: compact_attention<64, false, Paged>(q, k, v, out, p, (threadgroup PartialAttention<64> *)scratch, head, qOffset, oOffset, firstKey, keysForChunks, keyLimit, lane, chunk, slabs, table, sink); break;
+        case 96: compact_attention<96, false, Paged>(q, k, v, out, p, (threadgroup PartialAttention<96> *)scratch, head, qOffset, oOffset, firstKey, keysForChunks, keyLimit, lane, chunk, slabs, table, sink); break;
+        case 128: compact_attention<128, false, Paged>(q, k, v, out, p, (threadgroup PartialAttention<128> *)scratch, head, qOffset, oOffset, firstKey, keysForChunks, keyLimit, lane, chunk, slabs, table, sink); break;
+        case 256: compact_attention<256, false, Paged>(q, k, v, out, p, (threadgroup PartialAttention<256> *)scratch, head, qOffset, oOffset, firstKey, keysForChunks, keyLimit, lane, chunk, slabs, table, sink); break;
     }
 }
 
@@ -250,6 +253,19 @@ kernel void mha_compact_kv(device const float *q [[buffer(0)]],
                            ushort chunk [[simdgroup_index_in_threadgroup]]) {
     uint offset = (group.y * p.heads + group.x) * cacheHead;
     compact_attention_row(q,k,v,out,p,scratch,group.x,offset,offset,p.keys,compact_key_limit(p,group.y),lane,chunk);
+}
+
+kernel void mha_compact_kv_sinks(device const float *q [[buffer(0)]],
+    device const uchar *k [[buffer(1)]], device const uchar *v [[buffer(2)]],
+    device float *out [[buffer(3)]], constant KVAttention &p [[buffer(4)]],
+    device const float *sinks [[buffer(5)]], constant uint &window [[buffer(6)]],
+    threadgroup float *scratch [[threadgroup(0)]], uint2 group [[threadgroup_position_in_grid]],
+    ushort lane [[thread_index_in_simdgroup]], ushort chunk [[simdgroup_index_in_threadgroup]]) {
+    uint limit = compact_key_limit(p, group.y);
+    uint visible = window == 0 ? limit : min(window, limit);
+    uint offset = (group.y*p.heads + group.x)*cacheHead;
+    compact_attention_row(q,k,v,out,p,scratch,group.x,offset,offset,visible,limit,lane,chunk,
+                          nullptr,nullptr,limit-visible,sinks[group.x]);
 }
 
 // Decode one query with multiple threadgroups per head. The last two

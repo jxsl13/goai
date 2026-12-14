@@ -21,6 +21,7 @@ int mtl_resident_moe_available(int gateType, int downType, int hidden);
 int mtl_recorder_moe_row_axpy(void *rec, void *dst, void *src, void *weights, int rows, int cols, int barrierBefore);
 int mtl_recorder_moe_add(void *rec, void *xh, void *logitsH, void *dstH, void *biasH,
                         void *gateH, size_t gateOffset, void *upH, size_t upOffset, void *downH, size_t downOffset,
+                        void *gateBias, void *upBias, void *downBias,
                         int rows, int dim, int hidden, int experts, int topK, int gateType, int downType,
                         int raw, int sigmoid, float scale, int barrierBefore);
 void mtl_set_m2_prefill_source(const char *source, size_t length);
@@ -32,6 +33,9 @@ int mtl_record_vision_rotary(void *rec, void *q, void *k, void *angles,
                              int rows, int qheads, int kheads, int dim, int halfRotary);
 void mtl_set_quant_expand_source(const char *source, size_t length);
 void mtl_set_compact_kv_source(const char *source, size_t length);
+int mtl_recorder_mha_f16_kv_sinks(void *rec, void *q, void *k, void *v, void *sinks, void *out,
+                                   int sq, int sk, int heads, int kvHeads, int dk, int window,
+                                   float scale, int barrierBefore);
 int mtl_q8_kv_available(void);
 int mtl_recorder_dense_batch_attn(void *rec, void *q, void *k, void *v, void *inv, void *kc, void *vc, void *out,
     const uint32_t *states, int rows, int maxKeys, int heads, int kvHeads, int dk, int rotaryDim,

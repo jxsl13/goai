@@ -356,7 +356,7 @@ func denseMetalBatchEligible(d *Decoder) bool {
 	}
 	for i := range d.blocks {
 		b := &d.blocks[i]
-		if b.qkNormAfterRoPE || b.moeRouter != nil || b.oBias != nil || b.fcBias != nil || b.projBias != nil {
+		if b.attentionSinks != nil || b.qkNormAfterRoPE || b.moeRouter != nil || b.oBias != nil || b.fcBias != nil || b.projBias != nil {
 			return false
 		}
 	}

@@ -53,7 +53,7 @@ func newResidentMoE(dim, hidden, experts int, gateType, downType uint32) (*resid
 	}
 	layout := func(qt uint32, cols int) int {
 		switch gguf.QuantType(qt) {
-		case gguf.Q4_K, gguf.Q5_K, gguf.Q6_K, gguf.Q8_0, gguf.Q5_0:
+		case gguf.Q4_K, gguf.Q5_K, gguf.Q6_K, gguf.Q8_0, gguf.Q5_0, gguf.MXFP4:
 			rowBytes, align, _ := residentRowBytes(qt, cols)
 			if cols%align == 0 {
 				return rowBytes
@@ -155,6 +155,24 @@ func (Backend) MapDecodeMoEExperts(model *gguf.RawFileHandle, names [3]string) (
 func (m decodeRecorder) MoEAdd(x, logits, residual, selectionBias gpudecode.Buffer, weights gpudecode.Weight,
 	rows, topK int, raw, sigmoid bool, scale float32,
 ) error {
+	return m.moeAdd(x, logits, residual, selectionBias, weights, rows, topK, raw, sigmoid, scale, [3]gpudecode.Buffer{})
+}
+
+// MoEAddBiasedMXFP4 projects selected experts with their learned biases
+// and GPT-OSS's clamped gate activation before combining the residual.
+func (m decodeRecorder) MoEAddBiasedMXFP4(x, logits, residual, gateBias, upBias, downBias gpudecode.Buffer,
+	weights gpudecode.Weight, rows, topK int, scale float32,
+) error {
+	if gateBias == nil || upBias == nil || downBias == nil {
+		return fmt.Errorf("metal: GPT-OSS experts require all three bias buffers")
+	}
+	return m.moeAdd(x, logits, residual, nil, weights, rows, topK, false, false, scale,
+		[3]gpudecode.Buffer{gateBias, upBias, downBias})
+}
+
+func (m decodeRecorder) moeAdd(x, logits, residual, selectionBias gpudecode.Buffer, weights gpudecode.Weight,
+	rows, topK int, raw, sigmoid bool, scale float32, expertBias [3]gpudecode.Buffer,
+) error {
 	w, ok := weights.(*residentMoE)
 	src, srcOK := x.(*DeviceBuffer)
 	gate, gateOK := logits.(*DeviceBuffer)
@@ -177,11 +195,25 @@ func (m decodeRecorder) MoEAdd(x, logits, residual, selectionBias gpudecode.Buff
 	} else if sigmoid {
 		return fmt.Errorf("metal: sigmoid expert routing requires a selection bias")
 	}
+	var biases [3]unsafe.Pointer
+	if expertBias[0] != nil {
+		if w.gateType != qtMXFP4 || w.downType != qtMXFP4 {
+			return fmt.Errorf("metal: expert projection bias requires MXFP4 weights")
+		}
+		for i, width := range [...]int{w.hidden, w.hidden, w.dim} {
+			b, ok := expertBias[i].(*DeviceBuffer)
+			if !ok || b == nil || b.handle == nil || b.bytes != 4 || b.n/w.experts < width {
+				return fmt.Errorf("metal: invalid MXFP4 projection bias %d", i)
+			}
+			biases[i] = b.handle
+		}
+	}
 	rc := C.mtl_recorder_moe_add(m.r.handle, src.handle, gate.handle, dst.handle, biasHandle,
 		w.handles[0], w.offsets[0], w.handles[1], w.offsets[1], w.handles[2], w.offsets[2],
-		C.int(rows), C.int(w.dim), C.int(w.hidden), C.int(w.experts), C.int(topK), C.int(w.gateType), C.int(w.downType),
+		biases[0], biases[1], biases[2], C.int(rows), C.int(w.dim), C.int(w.hidden), C.int(w.experts), C.int(topK), C.int(w.gateType), C.int(w.downType),
 		boolToCInt(raw), boolToCInt(sigmoid), C.float(scale), m.r.takeBarrier())
 	runtime.KeepAlive(selectionBias)
+	runtime.KeepAlive(expertBias)
 	runtime.KeepAlive(w)
 	if rc != 0 {
 		return fmt.Errorf("metal: resident MoE recording failed (%d)", int(rc))
