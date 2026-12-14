@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/nlp"
@@ -79,6 +80,30 @@ func TestLlamaServerThreads(t *testing.T) {
 			}
 			if err != nil || cfg.threads != tc.want {
 				t.Fatalf("threads = %d, err = %v, want %d", cfg.threads, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestLlamaServerTimeout(t *testing.T) {
+	for _, tc := range []struct {
+		name, env string
+		flags     []string
+		want      time.Duration
+		invalid   bool
+	}{
+		{name: "default", want: time.Hour},
+		{name: "environment", env: "20", want: 20 * time.Second},
+		{name: "short flag overrides environment", env: "20", flags: []string{"-to", "5"}, want: 5 * time.Second},
+		{name: "long flag disables timeouts", env: "20", flags: []string{"--timeout", "0"}},
+		{name: "negative", flags: []string{"--timeout", "-1"}, invalid: true},
+		{name: "duration overflow", env: "9223372037", invalid: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := parseSettings(append([]string{"-m", "fixture"}, tc.flags...), io.Discard,
+				func(key string) (string, bool) { return tc.env, key == "LLAMA_ARG_TIMEOUT" && tc.env != "" })
+			if (err != nil) != tc.invalid || cfg.httpTimeout != tc.want {
+				t.Fatalf("timeout = %s, err = %v, want %s (invalid %t)", cfg.httpTimeout, err, tc.want, tc.invalid)
 			}
 		})
 	}

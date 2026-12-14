@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/internal/checkpoint"
@@ -24,6 +25,7 @@ type settings struct {
 	loadMode                                  gguf.LoadMode
 	host, apiPrefix, apiKey, chatTemplate     string
 	aliases                                   []string
+	httpTimeout                               time.Duration
 	strictModelName                           bool
 	port, totalContext, parallel, slotContext int
 	batchSize, microBatch, threads            int
@@ -53,6 +55,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	var ignoreEOS bool
 	var seed int64
 	var maxNew, topK int
+	var timeoutSeconds int64
 	var temp, topP, minP, repetition, presence, frequency float64
 	fs.BoolVar(&cfg.version, "version", false, "show the build revision and Go version")
 	fs.BoolVar(&cfg.listDevices, "list-devices", false, "list available offload devices and exit")
@@ -68,6 +71,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	fs.BoolVar(&cfg.strictModelName, "strict-model-name", false, "require the served model name or an alias in requests")
 	fs.StringVar(&cfg.host, "host", "127.0.0.1", "listen IP, hostname, or Unix .sock path")
 	fs.IntVar(&cfg.port, "port", 9931, "TCP listen port")
+	fs.Int64Var(&timeoutSeconds, "timeout", 3600, "HTTP read and write timeout in seconds, 0 to disable")
 	fs.IntVar(&cfg.totalContext, "ctx-size", 0, "total context tokens across parallel generation slots, 0 to use the model default")
 	fs.IntVar(&cfg.parallel, "parallel", -1, "number of server slots, -1 to choose automatically")
 	fs.IntVar(&cfg.threads, "threads", -1, "CPU worker limit for Go operations, -1 to keep the Go runtime setting")
@@ -120,6 +124,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		{"alias", "LLAMA_ARG_ALIAS", []string{"a"}},
 		{"host", "LLAMA_ARG_HOST", nil},
 		{"port", "LLAMA_ARG_PORT", nil},
+		{"timeout", "LLAMA_ARG_TIMEOUT", []string{"to"}},
 		{"ctx-size", "LLAMA_ARG_CTX_SIZE", []string{"c"}},
 		{"parallel", "LLAMA_ARG_N_PARALLEL", []string{"np"}},
 		{"threads", "LLAMA_ARG_THREADS", []string{"t"}},
@@ -175,6 +180,10 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 			provided[option.name] = true
 		}
 	}
+	if timeoutSeconds < 0 || timeoutSeconds > int64(math.MaxInt64)/int64(time.Second) {
+		return cfg, fmt.Errorf("llama.go: --timeout must be a nonnegative duration in seconds")
+	}
+	cfg.httpTimeout = time.Duration(timeoutSeconds) * time.Second
 	if cfg.device != "" && cfg.device != metalDeviceID && cfg.device != "none" {
 		return cfg, fmt.Errorf("llama.go: unsupported offload device %q; see --list-devices", cfg.device)
 	}

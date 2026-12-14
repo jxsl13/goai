@@ -71,6 +71,10 @@ Requests support one output, text prompts, token arrays for text completions, te
 
 Use `--host` and `--port` to change the address, `--api-prefix` to mount the routes under a prefix, and `--api-key` to require bearer authentication.
 
+Set the HTTP request read and response write deadlines in seconds with
+`--timeout N`, `-to N`, or `LLAMA_ARG_TIMEOUT`. The default is 3,600 seconds.
+Use `0` to disable these deadlines.
+
 ## Model sources
 
 Use `--model` for a local GGUF. For a split checkpoint, pass its first
