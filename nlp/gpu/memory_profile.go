@@ -80,15 +80,18 @@ func newMemoryProfile(raw *gguf.RawFileHandle, layers int) ModelMemory {
 				continue // optional next-token predictor, allocated when selected
 			}
 		}
-		if len(tensor.Shape) >= 2 {
-			if pages, _, ok := raw.MappedTensorPages(name); ok {
-				m.MetalWeights += int64(len(pages))
-				continue
-			}
-		}
-		m.MetalWeights += int64(len(tensor.Data))
+		m.MetalWeights += projectionBackingBytes(raw, name, tensor)
 	}
 	return m
+}
+
+func projectionBackingBytes(raw *gguf.RawFileHandle, name string, value gguf.QuantTensor) int64 {
+	if len(value.Shape) >= 2 {
+		if pages, _, ok := raw.MappedTensorPages(name); ok {
+			return int64(len(pages))
+		}
+	}
+	return int64(len(value.Data))
 }
 
 func contextLength(raw *gguf.RawFileHandle, arch string) (int, error) {
@@ -168,6 +171,7 @@ func denseMemoryProfile(raw *gguf.RawFileHandle, model *nlp.QuantLlama) (ModelMe
 func hybridMemoryProfile(raw *gguf.RawFileHandle, model *nlp.QuantQwen35) (ModelMemory, error) {
 	c := model.Config
 	m := newMemoryProfile(raw, len(c.Recurrent))
+	m.MetalWeights += hybridRepackedWeightBytes(raw, model)
 	var err error
 	m.TrainedContext, err = contextLength(raw, m.architecture)
 	if err != nil {
@@ -206,6 +210,37 @@ func hybridMemoryProfile(raw *gguf.RawFileHandle, model *nlp.QuantQwen35) (Model
 			FixedScratch: fixed + 12*int64(dc.Dim) + int64(len(draft.Decoder.Out.Weight))}
 	}
 	return m, nil
+}
+
+// The Metal constructor uploads the transposed convolution filters and
+// combines split recurrent gates. Those buffers do not retain GGUF pages.
+func hybridRepackedWeightBytes(raw *gguf.RawFileHandle, model *nlp.QuantQwen35) int64 {
+	var delta int64
+	for i, layer := range model.Layers {
+		d := layer.DeltaNet
+		if d == nil {
+			continue
+		}
+		prefix := "blk." + strconv.Itoa(i) + "."
+		conv := prefix + "ssm_conv1d.weight"
+		delta += 4*int64(len(d.Conv)) - projectionBackingBytes(raw, conv, raw.Tensors[conv])
+
+		packed := prefix + "ssm_beta_alpha.weight"
+		if value, ok := raw.Tensors[packed]; ok {
+			if d.BetaAlphaF32 != nil {
+				delta += 4*int64(d.BetaAlphaF32.Numel()) - projectionBackingBytes(raw, packed, value)
+			}
+			continue
+		}
+		beta, alpha := prefix+"ssm_beta.weight", prefix+"ssm_alpha.weight"
+		betaWeight, alphaWeight := raw.Tensors[beta], raw.Tensors[alpha]
+		bytes := int64(len(betaWeight.Data)) + int64(len(alphaWeight.Data))
+		if d.BetaAlphaF32 != nil {
+			bytes = 4 * int64(d.BetaAlphaF32.Numel())
+		}
+		delta += bytes - projectionBackingBytes(raw, beta, betaWeight) - projectionBackingBytes(raw, alpha, alphaWeight)
+	}
+	return delta
 }
 
 func hybridScratchBytes(model *nlp.QuantQwen35) (row, fixed int64) {
