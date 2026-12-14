@@ -338,6 +338,21 @@ func TestBatchedQwen35LoneEncodeOverlap(t *testing.T) {
 			t.Fatalf("step %d: wider decode retained the lone recorder", step)
 		}
 	}
+	draft := []int{15, 16}
+	got, err := candidate.verifyLookup(actual[0], draft)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := baseline.verifyLookup(expected[0], draft)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got, want) || candidate.nextDecode != nil {
+		t.Fatalf("lookahead kept a staged decode or changed verified tokens: got %v, want %v", got, want)
+	}
+	if _, err := candidate.Decode(actual[:1], []int32{17}); err != nil {
+		t.Fatal(err)
+	}
 	actual[0].Release()
 	if candidate.nextDecode != nil {
 		t.Fatal("sequence release retained the next recorder")
