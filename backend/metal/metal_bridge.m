@@ -8975,14 +8975,18 @@ static bool encode_packed_iq_decode(void *rec, void *x, void *weights, size_t of
     const NSUInteger groups = ternary && n >= 4096 ? 8 : type == 16 || type == 18 || type == 21 ? 2 : 4;
     const NSUInteger rowsPerGroup = rows * groups * 4; // Four eight-lane teams per SIMD group
     const bool fullGroups = (NSUInteger)n % rowsPerGroup == 0;
-    const unsigned slot = 2 * format + fullGroups;
-    static dispatch_once_t init[14];
-    static id<MTLComputePipelineState> pipelines[14];
+    // Large IQ2_S projections benefit from advancing across blocks. Short
+    // projections are faster with indexed addresses on M2 Pro.
+    const bool advanceIQ2SBlocks = type == 22 && k >= 4096 && n >= 4096;
+    const unsigned slot = 2 * (advanceIQ2SBlocks ? 7 : format) + fullGroups;
+    static dispatch_once_t init[16];
+    static id<MTLComputePipelineState> pipelines[16];
     dispatch_once(&init[slot], ^{
         MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
         [values setConstantValue:&type type:MTLDataTypeUShort atIndex:0];
         [values setConstantValue:&rows type:MTLDataTypeUShort atIndex:1];
         [values setConstantValue:&fullGroups type:MTLDataTypeBool atIndex:2];
+        [values setConstantValue:&advanceIQ2SBlocks type:MTLDataTypeBool atIndex:3];
         id<MTLFunction> fn = [iq_grid_library() newFunctionWithName:@"iq_grid_decode" constantValues:values error:NULL];
         if (fn) pipelines[slot] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
