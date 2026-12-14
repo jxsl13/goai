@@ -1,6 +1,7 @@
 package parallel
 
 import (
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -44,6 +45,57 @@ func TestRowsHandsOutDisjointContiguousRanges(t *testing.T) {
 	}
 	if total != n {
 		t.Fatalf("ranges cover %d indices, want %d", total, n)
+	}
+}
+
+func TestRowsHonorsRuntimeWorkerLimit(t *testing.T) {
+	capacity := Workers()
+	if capacity < 2 {
+		t.Skip("requires a worker pool initialized with more than one CPU")
+	}
+	previous := runtime.GOMAXPROCS(1)
+	defer runtime.GOMAXPROCS(previous)
+	if got := Workers(); got != capacity {
+		t.Fatalf("worker capacity changed from %d to %d", capacity, got)
+	}
+	var calls atomic.Int32
+	Rows(128, func(lo, hi int) {
+		calls.Add(1)
+		if lo != 0 || hi != 128 {
+			t.Errorf("range = [%d, %d), want one full range", lo, hi)
+		}
+	})
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("Rows called %d times, want 1", got)
+	}
+}
+
+func TestSumF64KeepsReductionChunksAtReducedRuntimeLimit(t *testing.T) {
+	capacity := Workers()
+	if capacity < 2 {
+		t.Skip("requires a worker pool initialized with more than one CPU")
+	}
+	values := make([]float64, 2*capacity)
+	// Fixed pairs combine to zero, while a single left-to-right sum yields one.
+	values[0], values[2], values[3] = 1e16, -1e16, 1
+	previous := runtime.GOMAXPROCS(1)
+	defer runtime.GOMAXPROCS(previous)
+	sum := func(lo, hi int) float64 {
+		var total float64
+		for _, x := range values[lo:hi] {
+			total += x
+		}
+		return total
+	}
+	if got := SumF64(len(values), sum); got != 0 {
+		t.Fatalf("SumF64 = %g, want zero from the fixed partition", got)
+	}
+	first, second := SumF64x2(len(values), func(lo, hi int) (float64, float64) {
+		total := sum(lo, hi)
+		return total, -total
+	})
+	if first != 0 || second != 0 {
+		t.Fatalf("SumF64x2 = (%g, %g), want two zeros from the fixed partition", first, second)
 	}
 }
 
