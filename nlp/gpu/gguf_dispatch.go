@@ -66,6 +66,7 @@ var metalGGUFDecoders = func() map[string]metalGGUFDecoder {
 	}}
 	loaders := map[string]metalGGUFDecoder{
 		"gemma4":        {defaultCache: newGemma4Metal},
+		"k2-horizon":    {defaultCache: NewQuantMetalFromGGUF},
 		"hunyuan-dense": {defaultCache: NewQuantMetalFromGGUF},
 		"lfm2":          {defaultCache: newLFMMetal},
 		"lfm2moe":       {defaultCache: newLFMMetal},
@@ -105,8 +106,9 @@ func MetalSupportsBatching(architecture string) bool {
 
 var batchedMetalGGUFDecoders = func() map[string]func(*gguf.RawFileHandle, int, int, ...MetalBatchOption) (gpudecode.BatchedLlama, error) {
 	loaders := map[string]func(*gguf.RawFileHandle, int, int, ...MetalBatchOption) (gpudecode.BatchedLlama, error){
-		"qwen35":    NewBatchedQuantMetalFromGGUF,
-		"qwen35moe": NewBatchedQuantMetalFromGGUF,
+		"k2-horizon": NewBatchedQuantMetalFromGGUF,
+		"qwen35":     NewBatchedQuantMetalFromGGUF,
+		"qwen35moe":  NewBatchedQuantMetalFromGGUF,
 	}
 	for arch := range denseGPUDecoders {
 		loaders[arch] = NewBatchedQuantMetalFromGGUF

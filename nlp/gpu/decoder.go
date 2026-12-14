@@ -379,7 +379,8 @@ type Decoder struct {
 	qDim                                          int // attention Q/O width = h·dk; == d (model dim) unless head_dim is decoupled (Gemma)
 	rotaryGain                                    float32
 	profiledRotary                                bool
-	rotaryDim                                     int     // rotated channels/head; == dk for full RoPE (Llama), < dk for partial rotary (GPT-NeoX/Phi/StableLM)
+	rotaryDim                                     int // rotated channels/head; == dk for full RoPE (Llama), < dk for partial rotary (GPT-NeoX/Phi/StableLM)
+	normGroups                                    int
 	lnBias                                        bool    // true ⇒ LayerNorm-with-bias norms (StableLM/Phi/StarCoder2); false ⇒ RMSNorm (Llama)
 	ffnGELU                                       bool    // true ⇒ 2-layer GELU MLP (fc→GELU→proj: GPT-NeoX/Phi/StarCoder2); false ⇒ SwiGLU (Llama/StableLM)
 	ffnReLU2                                      bool    // true ⇒ 2-layer squared-ReLU MLP (fc→relu²→proj: Nemotron); mutually exclusive with ffnGELU
@@ -851,7 +852,7 @@ func (d *Decoder) recordDecodeAttentionFFN(r recorder, experts expertMixRecorder
 	fused, ok := r.(interface {
 		ResidualRMSNorm(residual, update, gain, out buffer, dim int, eps float32) (bool, error)
 	})
-	if !ok || d.lnBias || d.postNorm || d.sandwich || d.parallelRes || d.parallelTwoNorm ||
+	if !ok || d.normGroups > 1 || d.lnBias || d.postNorm || d.sandwich || d.parallelRes || d.parallelTwoNorm ||
 		b.oBias != nil || b.moeRouter != nil || d.residualWeights != nil {
 		return firstErr(d.recordOProj(r, b, 1), recordBarrier(r), d.recordFFNSublayer(r, experts, b, 1))
 	}
@@ -1496,6 +1497,15 @@ func (d *Decoder) binElem(r recorder, a, b, o buffer, op, rows, width int) error
 func (d *Decoder) norm(r recorder, x, gamma, beta, o buffer, rows int) error {
 	if d.lnBias {
 		return r.LayerNorm(x, gamma, beta, o, rows, d.d, d.eps)
+	}
+	if d.normGroups > 1 {
+		grouped, ok := r.(interface {
+			GroupedRMSNorm(x, gain, out buffer, rows, dim, groups int, eps float32) error
+		})
+		if !ok {
+			return missingRecorderFeature(d.ops.name, "grouped RMSNorm")
+		}
+		return grouped.GroupedRMSNorm(x, gamma, o, rows, d.d, d.normGroups, d.eps)
 	}
 	return r.RMSNorm(x, gamma, o, rows, d.d, d.eps)
 }
@@ -3629,6 +3639,9 @@ func quantHeadDim(m *nlp.QuantLlama) int {
 // projection as a RESIDENT quantized weight consumed by the record-mode QMatMulResident (§T415).
 // The optional compact Metal cache layouts support specialized head widths.
 func newQuantDecoder(m *nlp.QuantLlama, ops backendOps) (*Decoder, error) {
+	if m != nil && m.RMSNormGroups > 1 && ops.name != string(backend.Metal) {
+		return nil, missingRecorderFeature(ops.name, "grouped RMSNorm")
+	}
 	headDim := quantHeadDim(m)
 	if headDim == 0 {
 		return nil, fmt.Errorf("nlp/gpu(%s): invalid dense attention head geometry", ops.name)
@@ -3652,6 +3665,7 @@ func newQuantDecoder(m *nlp.QuantLlama, ops backendOps) (*Decoder, error) {
 	if err != nil {
 		return nil, err
 	}
+	d.normGroups = m.RMSNormGroups
 	if embedding, ok := m.MappedEmbedding(); ok {
 		d.mappedEmbed = &embedding
 	}

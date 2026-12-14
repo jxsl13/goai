@@ -479,6 +479,14 @@ static NSString* const kRMSNormSource =
      "  threadgroup float red[32];\n"
      "  rmsnorm_row(X,G,O,(int)row*P[1],P[1],E[0],lane,tgsize,red);\n"
      "}\n"
+     "kernel void rmsnorm_grouped(device const float* X [[buffer(0)]], device const float* G [[buffer(1)]],\n"
+     "                         device float* O [[buffer(2)]], constant int* shape [[buffer(3)]],\n"
+     "                         constant float& eps [[buffer(4)]], uint2 group [[threadgroup_position_in_grid]],\n"
+     "                         uint lane [[thread_index_in_threadgroup]], uint3 tgsize [[threads_per_threadgroup]]) {\n"
+     "  threadgroup float red[32];\n"
+     "  int start=int(group.x)*shape[0];\n"
+     "  rmsnorm_row(X,G+start,O,int(group.y)*shape[1]+start,shape[0],eps,lane,tgsize.x,red);\n"
+     "}\n"
      "kernel void rmsnorm_qk(device float* query [[buffer(0)]], device float* keys [[buffer(1)]],\n"
      "                       device const float* qGain [[buffer(2)]], device const float* kGain [[buffer(3)]],\n"
      "                       constant int* shape [[buffer(4)]], constant float* eps [[buffer(5)]],\n"
@@ -492,7 +500,7 @@ static NSString* const kRMSNormSource =
      "  rmsnorm_row(data,key?kGain:qGain,data,base,shape[4],eps[key?1:0],lane.x,tgsize.x,red);\n"
      "}\n";
 
-static id<MTLComputePipelineState> gRMSNorm = nil, gRMSNormQK = nil;
+static id<MTLComputePipelineState> gRMSNorm = nil, gRMSNormQK = nil, gRMSNormGrouped = nil;
 
 static int ensure_rmsnorm(void) {
     if (gRMSNorm != nil) return 0;
@@ -503,6 +511,8 @@ static int ensure_rmsnorm(void) {
     if (fn == nil) return -6;
     id<MTLFunction> qk = [lib newFunctionWithName:@"rmsnorm_qk"];
     if (qk) gRMSNormQK = [gDevice newComputePipelineStateWithFunction:qk error:NULL];
+    id<MTLFunction> grouped = [lib newFunctionWithName:@"rmsnorm_grouped"];
+    if (grouped) gRMSNormGrouped = [gDevice newComputePipelineStateWithFunction:grouped error:NULL];
     gRMSNorm = [gDevice newComputePipelineStateWithFunction:fn error:&err];
     return gRMSNorm != nil ? 0 : -6;
 }
@@ -5470,6 +5480,24 @@ int mtl_recorder_rmsnorm(void* rec, void* xh, void* gh, void* oh, int rows, int 
     [enc setBytes:P length:sizeof(P) atIndex:3];
     [enc setBytes:E length:sizeof(E) atIndex:4];
     [enc dispatchThreadgroups:MTLSizeMake(rows, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+    return 0;
+}
+
+int mtl_recorder_grouped_rmsnorm(void *rec, void *x, void *gain, void *out,
+    int rows, int dim, int groups, float eps, int barrierBefore) {
+    if (ensure_rmsnorm() != 0 || !gRMSNormGrouped) return -6;
+    if (barrierBefore) recorder_memory_barrier(rec);
+    int shape[] = {dim / groups, dim};
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"rmsnorm.grouped");
+    [enc setComputePipelineState:gRMSNormGrouped];
+    [enc setBuffer:(__bridge id<MTLBuffer>)x offset:0 atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)gain offset:0 atIndex:1];
+    [enc setBuffer:(__bridge id<MTLBuffer>)out offset:0 atIndex:2];
+    [enc setBytes:shape length:sizeof shape atIndex:3];
+    [enc setBytes:&eps length:sizeof eps atIndex:4];
+    NSUInteger threads = MIN((NSUInteger)256, gRMSNormGrouped.maxTotalThreadsPerThreadgroup);
+    [enc dispatchThreadgroups:MTLSizeMake(groups, rows, 1) threadsPerThreadgroup:MTLSizeMake(threads, 1, 1)];
     recorder_end_compute_encoder(rec, enc);
     return 0;
 }
