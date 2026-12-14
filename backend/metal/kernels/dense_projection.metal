@@ -77,3 +77,9 @@ kernel void dense_projection(device const float *input [[buffer(0)]],
         if (paired) output[ulong(row + 1) * s.outputs + col] = sum.y;
     }
 }
+
+// Widen each BF16 bit pattern before the FP32 matrix product.
+kernel void expand_bf16_projection(device const ushort *weights [[buffer(0)]],
+    device float4 *expanded [[buffer(1)]], uint index [[thread_position_in_grid]]) {
+    expanded[index] = load_dense4(weights + 4 * index);
+}
