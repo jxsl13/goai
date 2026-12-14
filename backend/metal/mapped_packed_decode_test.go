@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/backend/gpudecode"
 	"github.com/jxsl13/goai/backend/metal"
 	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/tensor"
@@ -111,8 +112,14 @@ func testMappedGridAndFourBitDecode(t *testing.T, n int) {
 				t.Fatal(err)
 			}
 			defer out.Release()
+			var r gpudecode.Recorder
 			var profile backend.RecorderProfile
-			r, err := device.NewDecodeProfilingRecorder(8, &profile)
+			profiled := metal.RecorderProfilingAvailable()
+			if profiled {
+				r, err = device.NewDecodeProfilingRecorder(8, &profile)
+			} else {
+				r, err = device.NewDecodeRecorder()
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -123,7 +130,7 @@ func testMappedGridAndFourBitDecode(t *testing.T, n int) {
 			if err := r.Finish(); err != nil {
 				t.Fatal(err)
 			}
-			if strings.HasPrefix(metal.DeviceName(), "Apple M2") && !slices.ContainsFunc(profile.Events, func(event backend.RecorderProfileEvent) bool {
+			if profiled && strings.HasPrefix(metal.DeviceName(), "Apple M2") && !slices.ContainsFunc(profile.Events, func(event backend.RecorderProfileEvent) bool {
 				return event.Label == format.label
 			}) {
 				t.Fatalf("expected %s, got %+v", format.label, profile.Events)

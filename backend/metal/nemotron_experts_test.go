@@ -86,8 +86,14 @@ func testMappedMetalSquaredReLUExperts(t *testing.T, rows, hidden int, grouped b
 		t.Run(fmt.Sprint(normalize), func(t *testing.T) {
 			want := data(rows*dim, 4)
 			out := profileBuffer(t, want)
+			var rec gpudecode.Recorder
 			var profile backend.RecorderProfile
-			rec, err := dev.NewDecodeProfilingRecorder(32, &profile)
+			profiled := metal.RecorderProfilingAvailable()
+			if profiled {
+				rec, err = dev.NewDecodeProfilingRecorder(32, &profile)
+			} else {
+				rec, err = dev.NewDecodeRecorder()
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -108,7 +114,7 @@ func testMappedMetalSquaredReLUExperts(t *testing.T, rows, hidden int, grouped b
 					groupedPasses++
 				}
 			}
-			if (grouped && groupedPasses != 2) || (!grouped && groupedPasses != 0) {
+			if profiled && ((grouped && groupedPasses != 2) || (!grouped && groupedPasses != 0)) {
 				t.Fatalf("grouped=%t dispatched %d grouped expert projections", grouped, groupedPasses)
 			}
 			got := make([]float32, len(want))
