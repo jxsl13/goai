@@ -379,8 +379,8 @@ func (t *BPETokenizer) AddSpecialTokens(specials map[string]int) {
 
 func (t *BPETokenizer) addSpecialTokens(specials map[string]int, userDefined map[string]bool) {
 	t.specials.add(specials, userDefined)
-	if t.qwen4 {
-		// A Qwen4 pre-token can span a marker. Ordinary BPE must also
+	if t.pre != nil && t.pre.wholePiece {
+		// A pre-token can span a marker. Ordinary BPE must also
 		// exclude the final merge into its control ID on the fallback path.
 		for marker, id := range specials {
 			if ordinary, ok := t.vocab[marker]; ok && ordinary == id {

@@ -63,16 +63,11 @@ type BPETokenizer struct {
 	mergeRank map[[2]string]int // {left, right} → merge priority (list index). A struct key, not
 	//                            "left right", so the O(L²) merge scan looks up a pair with ZERO
 	//                            string allocation (no per-pair concat, no string() — T625 class).
-	unkID        int
-	hasUnk       bool
-	specials     specialSet // markers parsed only by EncodeSpecial (§B60)
-	lfm2         bool       // Liquid uses the Llama 3 split and whole-piece lookup
-	qwen2        bool       // GGUF Qwen2/Qwen3 pre-tokenization
-	qwen4        bool       // GGUF Qwen4 pre-tokenization and whole-piece vocabulary lookup
-	qwen35       bool       // GGUF Qwen3.5 pre-tokenization: the Qwen4 split with ordinary merges
-	inkling2     bool       // GPT-4o pre-tokenization and whole-piece vocabulary lookup
-	hunyuanDense bool       // Hunyuan Dense pre-tokenization
-	gemma4       bool       // raw UTF-8 with metaspace and explicit byte fallback
+	unkID    int
+	hasUnk   bool
+	specials specialSet // markers parsed only by EncodeSpecial (§B60)
+	pre      *bpePreset
+	gemma4   bool // raw UTF-8 with metaspace and explicit byte fallback
 }
 
 // NewBPE builds a byte-level BPE tokenizer from a vocabulary (byte-mapped token strings
@@ -87,7 +82,7 @@ func newBPE(vocab []string, mergeCount int, mergeAt func(int) string, opts ...BP
 	if len(vocab) == 0 {
 		return nil, fmt.Errorf("nlp: BPE needs a non-empty vocabulary")
 	}
-	t := &BPETokenizer{decoder: vocab}
+	t := &BPETokenizer{decoder: vocab, pre: &bpeGPT2}
 	buildVocab := func() {
 		t.vocab = make(map[string]int, len(vocab))
 		for id, tok := range vocab {
@@ -381,7 +376,7 @@ func (t *BPETokenizer) Encode(text string) []int {
 			// The merge and vocabulary lookups consume this buffer within the iteration.
 			word = unsafe.String(unsafe.SliceData(mapped), len(mapped))
 		}
-		if t.lfm2 || t.qwen4 || t.inkling2 {
+		if t.pre.wholePiece {
 			if id, ok := t.vocab[word]; ok {
 				if _, special := t.specials.byID[id]; !special {
 					ids = append(ids, id)
@@ -392,17 +387,7 @@ func (t *BPETokenizer) Encode(text string) []int {
 		ids, parts = t.bpeInto(word, ids, parts)
 		return true
 	}
-	if t.inkling2 {
-		inkling2SplitSeq(text)(emit)
-	} else if t.hunyuanDense {
-		hunyuanDenseSplitSeq(text)(emit)
-	} else if t.lfm2 {
-		splitBPEWords(text, false, 3)(emit)
-	} else if t.qwen2 || t.qwen4 || t.qwen35 {
-		splitBPEWords(text, !t.qwen2, 1)(emit)
-	} else {
-		gpt2SplitSeq(text)(emit)
-	}
+	t.pre.mode.emitPieces(text, emit)
 	return ids
 }
 
@@ -468,7 +453,8 @@ func writeBPEBytes(out *strings.Builder, symbol string) string {
 // tokenizer.ggml.tokens (the vocabulary) and tokenizer.ggml.merges (the
 // ordered "left right" merge rules). This wires a real .gguf model's embedded BPE
 // tokenizer — the Llama-3 / Qwen / Mistral family — to NewBPE, so weights and tokenizer
-// load from one file. SentencePiece/Unigram models ("t5"/"llama") use UnigramFromGGUF.
+// load from one file. An unrecognized tokenizer.ggml.pre value returns an
+// error. SentencePiece/Unigram models ("t5"/"llama") use UnigramFromGGUF.
 func BPEFromGGUF(meta map[string]any) (*BPETokenizer, error) {
 	model, _ := meta[ggufTokModel].(string)
 	switch model {
@@ -477,6 +463,14 @@ func BPEFromGGUF(meta map[string]any) (*BPETokenizer, error) {
 		return nil, fmt.Errorf("nlp: GGUF tokenizer.ggml.model=%q is SentencePiece/Unigram, use UnigramFromGGUF", model)
 	default:
 		return nil, fmt.Errorf("nlp: GGUF tokenizer.ggml.model=%q is not a BPE tokenizer", model)
+	}
+	name, ok := meta["tokenizer.ggml.pre"].(string)
+	if value := meta["tokenizer.ggml.pre"]; value != nil && !ok {
+		return nil, fmt.Errorf("nlp: GGUF tokenizer.ggml.pre has type %T, want string", value)
+	}
+	preset, ok := ggufBPEPresets[name]
+	if !ok {
+		return nil, fmt.Errorf("nlp: unsupported GGUF tokenizer.ggml.pre=%q", name)
 	}
 	toks, ok := meta[ggufTokTokens].([]any)
 	if !ok || len(toks) == 0 {
@@ -507,12 +501,7 @@ func BPEFromGGUF(meta map[string]any) (*BPETokenizer, error) {
 	}
 	// Control / user-defined / unknown tokens become the EncodeSpecial marker set (§B60).
 	// Plain Encode is unaffected: it still treats every marker as literal text.
-	t.lfm2 = meta["tokenizer.ggml.pre"] == "lfm2"
-	t.qwen2 = meta["tokenizer.ggml.pre"] == "qwen2"
-	t.qwen4 = meta["tokenizer.ggml.pre"] == "qwen4"
-	t.qwen35 = meta["tokenizer.ggml.pre"] == "qwen35"
-	t.inkling2 = meta["tokenizer.ggml.pre"] == "inkling2"
-	t.hunyuanDense = meta["tokenizer.ggml.pre"] == "hunyuan-dense"
+	t.pre = preset
 	t.gemma4 = model == "gemma4"
 	t.addSpecialTokens(ggufSpecials(meta, vocab))
 	return t, nil

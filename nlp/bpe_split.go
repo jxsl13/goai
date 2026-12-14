@@ -8,10 +8,10 @@ import (
 
 // splitBPEWords streams the Llama 3 and Qwen byte-level pre-tokenizers.
 // The presets differ in the size of number groups and handling of marks.
-func splitBPEWords(text string, marksAsLetters bool, numbers int) iter.Seq[string] {
+func splitBPEWords(text string, marksAsLetters bool, numbers int, joiners bool) iter.Seq[string] {
 	return func(yield func(string) bool) {
 		for len(text) > 0 {
-			n := bpePieceLen(text, marksAsLetters, numbers)
+			n := bpePieceLen(text, marksAsLetters, numbers, joiners)
 			if !yield(text[:n]) {
 				return
 			}
@@ -24,7 +24,7 @@ func bpeWordRune(r rune, marksAsLetters bool) bool {
 	return isLetterR(r) || (marksAsLetters && r >= utf8.RuneSelf && unicode.IsMark(r))
 }
 
-func bpePieceLen(s string, marksAsLetters bool, numbers int) int {
+func bpePieceLen(s string, marksAsLetters bool, numbers int, joiners bool) int {
 	if n := bpeFoldedContraction(s); n != 0 {
 		return n
 	}
@@ -43,7 +43,7 @@ func bpePieceLen(s string, marksAsLetters bool, numbers int) int {
 	}
 	if first != '\r' && first != '\n' {
 		next, _ := utf8.DecodeRuneInString(s[size:])
-		if bpeWordRune(first, marksAsLetters) || bpeWordRune(next, marksAsLetters) {
+		if bpeWordRune(first, marksAsLetters) || bpeWordRune(next, marksAsLetters) || joiners && (bpeJoiner(first) || bpeJoiner(next)) {
 			end := size
 			for end < len(s) {
 				if b := s[end]; b < utf8.RuneSelf {
@@ -54,7 +54,7 @@ func bpePieceLen(s string, marksAsLetters bool, numbers int) int {
 					continue
 				}
 				r, n := utf8.DecodeRuneInString(s[end:])
-				if !bpeWordRune(r, marksAsLetters) {
+				if !bpeWordRune(r, marksAsLetters) && !(joiners && bpeJoiner(r)) {
 					break
 				}
 				end += n
@@ -63,8 +63,10 @@ func bpePieceLen(s string, marksAsLetters bool, numbers int) int {
 		}
 	}
 
-	return bpeSymbolSpacePiece(s, first, size, marksAsLetters, false)
+	return bpeSymbolSpacePiece(s, first, size, marksAsLetters && !joiners, false)
 }
+
+func bpeJoiner(r rune) bool { return r == '‌' || r == '‍' }
 
 func bpeFoldedContraction(s string) int {
 	if len(s) >= 2 && s[0] == '\'' {
@@ -125,4 +127,30 @@ func bpeSymbolSpacePiece(s string, first rune, size int, marksAsLetters, slashIn
 		return last
 	}
 	return end
+}
+
+// SmolLM isolates each number before applying the GPT-2 word rules.
+func splitGPT2SingleDigits(text string) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		start := 0
+		for i, r := range text {
+			if !isNumberR(r) {
+				continue
+			}
+			for piece := range gpt2SplitSeq(text[start:i]) {
+				if !yield(piece) {
+					return
+				}
+			}
+			start = i + utf8.RuneLen(r)
+			if !yield(text[i:start]) {
+				return
+			}
+		}
+		for piece := range gpt2SplitSeq(text[start:]) {
+			if !yield(piece) {
+				return
+			}
+		}
+	}
 }
