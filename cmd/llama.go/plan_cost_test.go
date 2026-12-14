@@ -1,9 +1,10 @@
 package main
 
 import (
-	"github.com/jxsl13/goai/nlp/gpu"
 	"testing"
 	"time"
+
+	"github.com/jxsl13/goai/nlp/gpu"
 )
 
 func TestAdmissionPolicyUsesFloorAndThroughputKnee(t *testing.T) {
@@ -31,6 +32,37 @@ func TestAdmissionPolicyUsesFloorAndThroughputKnee(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := policy.permits(tc.active, 0, tc.candidate); got != tc.want {
 				t.Fatalf("admission = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestAdmissionComparesAdjacentWidthsAtSameTimingBaseline(t *testing.T) {
+	cost := gpu.FitDecodeCost([]gpu.DecodeTiming{
+		{Streams: 8, KVTokens: 4096, Step: 57678 * time.Microsecond},
+		{Streams: 16, KVTokens: 8192, Step: 96573 * time.Microsecond},
+	}, 0, 394)
+	policy := AdmissionPolicy{MinStreamTPS: 10, MinThroughputGain: 0.01, cost: cost}
+	next := decodeObservation{Streams: 16, KVTokens: 5020, Step: 96400 * time.Microsecond, Samples: matureDecodeSamples}
+	current := decodeObservation{Streams: 15, KVTokens: 4800, Step: 90 * time.Millisecond, Samples: matureDecodeSamples}
+	for _, test := range []struct {
+		name    string
+		samples []decodeObservation
+		permit  bool
+	}{
+		{name: "one measured width anchors the transition", samples: []decodeObservation{next}, permit: true},
+		{name: "two measured widths expose the throughput loss", samples: []decodeObservation{current, next}},
+		{name: "measured current width predicts that the next width misses the floor", samples: []decodeObservation{
+			{Streams: 15, KVTokens: 4800, Step: 97 * time.Millisecond, Samples: matureDecodeSamples},
+		}},
+		{name: "measured candidate below the stream-rate floor", samples: []decodeObservation{
+			{Streams: 16, KVTokens: 5020, Step: 101 * time.Millisecond, Samples: matureDecodeSamples},
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			policy.observed = collectDecodeObservations(test.samples)
+			if got := policy.permits(15, 4800, 220); got != test.permit {
+				t.Fatalf("admission = %t, want %t", got, test.permit)
 			}
 		})
 	}

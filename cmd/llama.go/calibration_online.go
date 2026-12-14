@@ -68,13 +68,41 @@ func (o decodeObservations) stepTime(cost gpu.DecodeCost, streams, liveKV int) t
 	if sample.Samples < matureDecodeSamples {
 		return base
 	}
-	// The measurement supplies the level. Retain the calibrated KV slope
-	// inside this bucket so a longer candidate prompt still has a cost.
-	reference := cost.StepTime(streams, sample.KVTokens)
-	if base < reference {
-		return max(1, sample.Step-(reference-base))
+	return sample.atContext(cost, base)
+}
+
+func (o decodeObservations) transition(cost gpu.DecodeCost, streams, liveKV, candidatePrompt int) (now, next time.Duration) {
+	nextKV := liveKV + candidatePrompt
+	now, next = cost.StepTime(streams, liveKV), cost.StepTime(streams+1, nextKV)
+	delta := next - now
+	current := o[decodeBucketAt(streams, liveKV)]
+	candidate := o[decodeBucketAt(streams+1, nextKV)]
+	currentMeasured, candidateMeasured := current.Samples >= matureDecodeSamples, candidate.Samples >= matureDecodeSamples
+	if currentMeasured {
+		now = current.atContext(cost, now)
 	}
-	return sample.Step + min(time.Duration(math.MaxInt64)-sample.Step, base-reference)
+	if candidateMeasured {
+		next = candidate.atContext(cost, next)
+	}
+	// Compare adjacent widths in the same timing regime. An observed
+	// level shift at only one width should not be charged as the cost of
+	// adding a stream. Preserve the calibrated width and KV cost delta.
+	switch {
+	case currentMeasured && !candidateMeasured:
+		next = now + min(time.Duration(math.MaxInt64)-now, delta)
+	case !currentMeasured && candidateMeasured:
+		now = max(time.Nanosecond, next-delta)
+	}
+	return now, next
+}
+
+func (s decodeObservation) atContext(cost gpu.DecodeCost, base time.Duration) time.Duration {
+	// Retain the calibrated KV slope inside the measured context bucket.
+	reference := cost.StepTime(s.Streams, s.KVTokens)
+	if base < reference {
+		return max(time.Nanosecond, s.Step-(reference-base))
+	}
+	return s.Step + min(time.Duration(math.MaxInt64)-s.Step, base-reference)
 }
 
 type onlineAdmission struct {
@@ -104,9 +132,7 @@ func (o *onlineAdmission) admit(state gpu.AdmissionState) bool {
 	if state.Running >= o.cap {
 		return false
 	}
-	return o.policy.permitsWith(state.Running, state.KVTokens, state.CandidatePrompt, func(width, kv int) time.Duration {
-		return o.observed.stepTime(o.policy.cost, width, kv)
-	})
+	return o.policy.permitsWith(state.Running, state.KVTokens, state.CandidatePrompt, o.observed)
 }
 
 func (o *onlineAdmission) observe(timing gpu.DecodeTiming) {
