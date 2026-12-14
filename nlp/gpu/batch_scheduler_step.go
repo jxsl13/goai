@@ -448,6 +448,17 @@ func (b *batchIteration) build(running []*scheduledBatchRequest, budget, prefill
 	}
 }
 
+// cacheBatchPrompts appends prompt rows whose logits will never be sampled.
+func cacheBatchPrompts(prefiller gpudecode.BatchedLlamaPrefiller, active []gpudecode.BatchSequence, prompts [][]int32) error {
+	if cache, ok := prefiller.(interface {
+		prefillBatchCache([]gpudecode.BatchSequence, [][]int32) error
+	}); ok {
+		return cache.prefillBatchCache(active, prompts)
+	}
+	_, err := prefiller.Prefill(active, prompts)
+	return err
+}
+
 func (b *batchIteration) execute(dec gpudecode.BatchedLlama, prefiller gpudecode.BatchedLlamaPrefiller, mixed mixedBatchDecoder, solo bool, mode SpeculativeMode) error {
 	if paged, ok := dec.(interface {
 		reserveBatchKV([]gpudecode.BatchSequence, [][]int32) error
@@ -490,7 +501,7 @@ func (b *batchIteration) execute(dec gpudecode.BatchedLlama, prefiller gpudecode
 		next, logits, err = mixed.mixedStep(b.seqs, b.groups[:len(b.seqs)], rows, greedy)
 	} else {
 		if len(b.prefill) > 0 {
-			if _, err := prefiller.Prefill(b.seqs[rows:], b.groups[rows:len(b.seqs)]); err != nil {
+			if err := cacheBatchPrompts(prefiller, b.seqs[rows:], b.groups[rows:len(b.seqs)]); err != nil {
 				return err
 			}
 		}

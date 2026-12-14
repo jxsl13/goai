@@ -53,7 +53,7 @@ func (r calibrationRun) promptSample(prefill gpudecode.BatchedLlamaPrefiller, mi
 	defer prompt.Release()
 	if !includeDecode {
 		started := r.now()
-		_, err := prefill.Prefill([]gpudecode.BatchSequence{prompt}, groups[1:])
+		err := cacheBatchPrompts(prefill, []gpudecode.BatchSequence{prompt}, groups[1:])
 		return r.now().Sub(started), err
 	}
 	active := r.dec.NewSequence()
@@ -70,7 +70,7 @@ func (r calibrationRun) promptSample(prefill gpudecode.BatchedLlamaPrefiller, mi
 		_, _, err := mixed.mixedStep(seqs, groups, 1, true)
 		return r.now().Sub(started), err
 	}
-	if _, err := prefill.Prefill(seqs[1:], groups[1:]); err != nil {
+	if err := cacheBatchPrompts(prefill, seqs[1:], groups[1:]); err != nil {
 		return 0, err
 	}
 	_, err := r.dec.Decode(seqs[:1], groups[0])

@@ -19,13 +19,16 @@ type qwen35SlotRecorder interface {
 
 // Each slot gets a contiguous prompt chunk so projections reuse their weights
 // and the gated delta scan can advance all rows in a single dispatch per layer.
-func (b *batchedMetalDecoder) prefillQwen35(prompts [][]int32) ([]int32, error) {
+func (b *batchedMetalDecoder) prefillQwen35(prompts [][]int32, predict bool) ([]int32, error) {
 	if b.paged != nil || len(prompts) > 1 && b.mtp == nil {
-		return b.prefillQwen35Batch(prompts)
+		return b.prefillQwen35Batch(prompts, predict)
 	}
 	d := b.model
 	q := d.qwen35
-	result := make([]int32, len(prompts))
+	var result []int32
+	if predict {
+		result = make([]int32, len(prompts))
+	}
 	tokens := make([]int, 0, q.prefillRows)
 	for i, prompt := range prompts {
 		seq := b.active[i]
@@ -36,7 +39,7 @@ func (b *batchedMetalDecoder) prefillQwen35(prompts [][]int32) ([]int32, error) 
 				tokens = append(tokens, int(token))
 			}
 			logitRows := 0
-			if end == len(prompt) {
+			if predict && end == len(prompt) {
 				logitRows = 1
 			}
 			var capture buffer
@@ -69,15 +72,19 @@ func (b *batchedMetalDecoder) prefillQwen35(prompts [][]int32) ([]int32, error) 
 
 const qwen35BatchPrefillRows = 2048
 
-func (b *batchedMetalDecoder) prefillQwen35Batch(prompts [][]int32) ([]int32, error) {
+func (b *batchedMetalDecoder) prefillQwen35Batch(prompts [][]int32, predict bool) ([]int32, error) {
 	d := b.model
 	tokens := make([]int, 0, qwen35BatchPrefillRows)
 	states := make([]uint32, 0, 2*qwen35BatchPrefillRows)
 	spans := make([]metalTokenSpan, 0, len(prompts))
-	selected := make([]int, 0, len(prompts))
-	finished := make([]int, 0, len(prompts))
-	picks := make([]int32, len(prompts))
-	result := make([]int32, len(prompts))
+	var selected, finished []int
+	var picks, result []int32
+	if predict {
+		selected = make([]int, 0, len(prompts))
+		finished = make([]int, 0, len(prompts))
+		picks = make([]int32, len(prompts))
+		result = make([]int32, len(prompts))
+	}
 	offsets := make([]int, len(prompts))
 	remaining := len(prompts)
 	for remaining > 0 {
@@ -98,8 +105,10 @@ func (b *batchedMetalDecoder) prefillQwen35Batch(prompts [][]int32) ([]int32, er
 			}
 			offsets[i] += n
 			if offsets[i] == len(prompt) {
-				selected = append(selected, len(tokens)-1)
-				finished = append(finished, i)
+				if predict {
+					selected = append(selected, len(tokens)-1)
+					finished = append(finished, i)
+				}
 				remaining--
 			}
 		}
