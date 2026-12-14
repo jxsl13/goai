@@ -241,16 +241,21 @@ func (b *batchedMetalDecoder) allocatePrefixState() growBuffer {
 		return growBuffer{}
 	}
 	for b.checkpointBytes+floats*4 > metalPrefixCheckpointBytes {
-		if b.paged != nil && b.paged.states.Len() != 0 {
-			b.releasePagedCheckpoint(b.paged.states.Front().Value.(*metalCachedPage))
-			continue
-		}
+		// Prefer giving up a checkpoint tied to one slot before dropping a
+		// page checkpoint that can restore the prefix in any slot.
 		oldest := -1
 		for i := range b.prefixes {
 			p := &b.prefixes[i]
 			if (p.state.b != nil || len(p.blocks) > 0) && (oldest < 0 || p.used < b.prefixes[oldest].used) {
 				oldest = i
 			}
+		}
+		if oldest < 0 {
+			if b.paged == nil || b.paged.states.Len() == 0 {
+				return growBuffer{}
+			}
+			b.releasePagedCheckpoint(b.paged.states.Front().Value.(*metalCachedPage))
+			continue
 		}
 		p := &b.prefixes[oldest]
 		if len(p.blocks) > 0 {

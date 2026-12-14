@@ -384,3 +384,29 @@ the same short grid through width 16, including the final timed steps.
 With default tuning, a fresh Qwen3.5-9B calibration finished in 18.60
 seconds and opened 16 slots with 104,480 shared KV tokens. All 64 requests
 completed at 143.11 output tok/s and 96.40 ms median per-stream ITL.
+
+## Mixed serving and shared recurrent checkpoints
+
+On the same M2 Pro, the 64-request mixed trace used a client cap of 16,
+a Poisson arrival rate of 32/s with seed 1867, and the Qwen3.5-9B Q4_K_M
+checkpoint listed above. Two requests contained 8,192 input tokens. Every
+arm started below 5% GPU utilization. GoAI used Go 1.27.5. The llama.cpp
+Mac ARM64 release was b13267 at `fe1563f36` with 16 slots and a shared
+KV pool.
+
+| Engine and settings | Completed | Output tok/s | Median per-stream ITL | Median cached long-prompt tokens |
+|---|---:|---:|---:|---:|
+| GoAI `333434cda`, automatic | 64/64 | 73.75 | 96.30 ms | 0 |
+| llama.cpp b13267, explicit 16 | 64/64 | 83.51 | 126.67 ms | 3,838 |
+| GoAI `333434cda`, explicit 16 | 64/64 | 99.30 | 96.57 ms | 4,128 |
+| GoAI with shared checkpoint retention, automatic | 64/64 | 91.66 | 96.42 ms | 3,840 |
+
+The previous eviction order let slot-private snapshots displace checkpoints
+shared across all slots. A native regression that allows only two
+checkpoints reproduced the loss of a 512-token prefix after two short
+prompts. The new eviction order retains the shared checkpoint.
+
+The automatic baseline selected a 256-row standalone prefill pass and
+the candidate selected 512 rows. Both used 32-row mixed prompt chunks.
+The candidate recovered the long-prefix cache hit, but its aggregate
+throughput reached 92.3% of the explicit GoAI reference on this trace.
