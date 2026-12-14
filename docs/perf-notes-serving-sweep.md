@@ -117,9 +117,8 @@ of 32, a context limit of 9,216, one repeat, and seed 1867.
 The retry used a llama.cpp-only manifest with a context_pool_limit of
 196608, cap 64, and a 720-second request timeout.
 
-The earlier agent pilot used four multi-turn jobs at two arrivals per second
-and cap 1. The full agent sweep remains tracked in
-[#1867](https://github.com/jxsl13/goai/issues/1867).
+The [agent sweep](perf-notes-serving-agent.md) covers 64 three-turn
+conversations per engine at each of the same six concurrency caps.
 
 ## Rows for follow-up work
 
@@ -128,12 +127,12 @@ and cap 1. The full agent sweep remains tracked in
 | [#1859 batched prompt ingestion](https://github.com/jxsl13/goai/issues/1859) | Long at caps 1 and 4 |
 | [#1860 chunked prefill](https://github.com/jxsl13/goai/issues/1860) | Mixed at caps 4, 8, and 16 |
 | [#1861 paged KV](https://github.com/jxsl13/goai/issues/1861) | Long and mixed at cap 64 |
-| [#1862 prefix caching](https://github.com/jxsl13/goai/issues/1862) | Agent pilot at cap 1 and the pending full agent sweep |
+| [#1862 prefix caching](https://github.com/jxsl13/goai/issues/1862) | [Agent sweep](perf-notes-serving-agent.md) at caps 1, 4, and 16 |
 | [#1863 batched speculation](https://github.com/jxsl13/goai/issues/1863) | Short at caps 4 and 16 |
 | [#1864 structured output](https://github.com/jxsl13/goai/issues/1864) | Structured at caps 1, 8, and 64 |
 | [#1865 CUDA paged decode](https://github.com/jxsl13/goai/issues/1865) | Short and long at cap 64 for a future CUDA run |
 | [#1866 HTTP serving](https://github.com/jxsl13/goai/issues/1866) | Short at caps 1 and 4 |
 | [#1868 multi-LoRA and scale-out](https://github.com/jxsl13/goai/issues/1868) | Mixed at cap 64 as the base-model comparison |
 
-The CUDA reference still needs a CUDA host. The full agent sweep and the
-timeout behavior of the capped long run remain part of [#1867](https://github.com/jxsl13/goai/issues/1867).
+The capped llama.cpp long result remains in the retry table with its
+completion count. CUDA vLLM still requires a CUDA host.
