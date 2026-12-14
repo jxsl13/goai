@@ -301,7 +301,15 @@ func (m *RTDETR) Forward(ctx *backend.Context, pixels *tensor.Tensor) (logits, b
 	if pixels.Shape()[2]%32 != 0 || pixels.Shape()[3]%32 != 0 {
 		return nil, nil, fmt.Errorf("vision: RTDETR.Forward needs height and width divisible by 32, got %v", pixels.Shape())
 	}
+	if ctx == nil {
+		ctx = backend.NewContext()
+	}
 	r := &rtRun{ctx: ctx}
+	if ctx.Recorder == nil && !ctx.HasOpBackendOverrides() {
+		r.fused, _ = ctx.Backend.(interface {
+			Conv2DReLU(*backend.Context, []*tensor.Tensor, backend.ConvAttrs) (*tensor.Tensor, bool, error)
+		})
+	}
 	features := m.backbone(r, pixels)
 	if r.err != nil {
 		return nil, nil, r.err
@@ -513,26 +521,40 @@ func (m *RTDETR) deformable(r *rtRun, l rtDecoderLayer, query, value *tensor.Ten
 				}
 			}
 		}
-		sampled := hostValues(r.op(backend.OpGridSample, backend.GridSampleAttrs{},
-			planes, rtTensor(m.dtype, tensor.Shape{heads, queries, points, 2}, grid))) // [heads, hd, queries, points]
+		sampled := r.op(backend.OpGridSample, backend.GridSampleAttrs{},
+			planes, rtTensor(m.dtype, tensor.Shape{heads, queries, points, 2}, grid)) // [heads, hd, queries, points]
 		if r.err != nil {
 			return nil
 		}
-		for hh := range heads {
-			for c := range hd {
-				for q := range queries {
-					src := sampled[((hh*hd+c)*queries+q)*points:][:points]
-					wts := weights[(q*heads+hh)*lp+li*points:][:points]
-					var sum float64
-					for p, v := range src {
-						sum += v * wts[p]
-					}
-					out[q*d+hh*hd+c] += sum
-				}
-			}
+		sampled = sampled.Contiguous()
+		levelWeights := weights[li*points:]
+		if sampled.Dtype() == tensor.F32 {
+			mixRTDETRSamples(out, sampled.Storage().F32(), levelWeights, queries, heads, hd, points, lp)
+		} else {
+			mixRTDETRSamples(out, sampled.Storage().F64(), levelWeights, queries, heads, hd, points, lp)
 		}
 	}
 	return rtTensor(m.dtype, tensor.Shape{queries, d}, out)
+}
+
+// mixRTDETRSamples widens each sampled value as it is consumed, keeping the
+// original point order and FP64 reduction without copying the feature map.
+func mixRTDETRSamples[T float32 | float64](out []float64, sampled []T, weights []float64,
+	queries, heads, headWidth, points, levelPoints int,
+) {
+	channels := heads * headWidth
+	for c := range channels {
+		head := c / headWidth
+		for q := range queries {
+			src := sampled[(c*queries+q)*points:][:points]
+			wts := weights[(q*heads+head)*levelPoints:][:points]
+			var sum float64
+			for p, v := range src {
+				sum += float64(v) * wts[p]
+			}
+			out[q*channels+c] += sum
+		}
+	}
 }
 
 // Detection is one object found by RTDETR.Detect.
@@ -676,6 +698,17 @@ func inverseSigmoid(x float64) float64 {
 }
 
 func rtTensor(dtype tensor.Dtype, shape tensor.Shape, vals []float64) *tensor.Tensor {
+	if dtype == tensor.F32 {
+		out := tensor.New(tensor.F32, shape)
+		dst := out.Storage().F32()
+		if len(vals) != len(dst) {
+			panic("vision: RTDETR tensor data does not match shape")
+		}
+		for i, v := range vals {
+			dst[i] = float32(v)
+		}
+		return out
+	}
 	t := tensor.FromFloat64(shape, vals)
 	if dtype != tensor.F64 {
 		t = t.Cast(dtype)
@@ -707,7 +740,10 @@ func hostValues(t *tensor.Tensor) []float64 {
 // rtRun executes ops and keeps the first error, so the model code reads as a
 // sequence of layers. Every method returns nil once an error is recorded.
 type rtRun struct {
-	ctx *backend.Context
+	ctx   *backend.Context
+	fused interface {
+		Conv2DReLU(*backend.Context, []*tensor.Tensor, backend.ConvAttrs) (*tensor.Tensor, bool, error)
+	}
 	err error
 }
 
@@ -814,7 +850,21 @@ func (r *rtRun) norm(n rtNorm, x *tensor.Tensor, eps float64) *tensor.Tensor {
 }
 
 func (r *rtRun) conv(c rtConv, x *tensor.Tensor) *tensor.Tensor {
-	x = r.op(backend.OpConv2D, backend.ConvAttrs{Stride: c.stride, Pad: c.pad}, x, c.w, c.b)
+	if r.err != nil {
+		return nil
+	}
+	attrs := backend.ConvAttrs{Stride: c.stride, Pad: c.pad}
+	if c.act == rtReLU && r.fused != nil {
+		out, fused, err := r.fused.Conv2DReLU(r.ctx, []*tensor.Tensor{x, c.w, c.b}, attrs)
+		if err != nil {
+			r.fail(fmt.Errorf("fused convolution: %w", err))
+			return nil
+		}
+		if fused {
+			return out
+		}
+	}
+	x = r.op(backend.OpConv2D, attrs, x, c.w, c.b)
 	switch c.act {
 	case rtReLU:
 		return r.op(backend.OpReLU, nil, x)
