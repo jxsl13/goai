@@ -111,14 +111,10 @@ func newQuantMetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, sequences int,
 	if err != nil {
 		return nil, err
 	}
-	if contextLimit == 0 && raw.Metadata["general.architecture"] == "k2-horizon" {
-		contextLimit = min(8192, model.Config.Ctx)
-	}
-	if contextLimit < 0 || contextLimit > model.Config.Ctx {
-		return nil, fmt.Errorf("nlp/gpu: dense cache limit %d outside [0,%d]", contextLimit, model.Config.Ctx)
-	}
-	if contextLimit > 0 {
-		model.Config.Ctx = contextLimit
+	defer model.Close()
+	memory, err := denseMemoryProfile(raw, model)
+	if err != nil {
+		return nil, err
 	}
 	pooled := dev.NewDecodeRecorderPool()
 	configure := func(r recorder, err error) (recorder, error) {
@@ -145,6 +141,7 @@ func newQuantMetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, sequences int,
 		return nil, err
 	}
 	var pages, slabTokens int
+	var poolBytes int64
 	if pool.usesPagedKV() {
 		paged, ok := dev.(interface{ PagedF16KVAvailable() bool })
 		if !ok || !paged.PagedF16KVAvailable() {
@@ -155,13 +152,27 @@ func newQuantMetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, sequences int,
 		if heads == 0 {
 			heads = c.Heads
 		}
-		pages, _, err = pool.poolPages(heads, quantHeadDim(model), len(model.Blocks))
+		pages, poolBytes, err = pool.poolPages(heads, quantHeadDim(model), len(model.Blocks))
 		if err != nil {
 			return nil, err
 		}
 		slabTokens = min(pages, metalKVSlabPages) * metalKVPageTokens
 	}
-	switch denseMetalKV(model) {
+	storage := denseMetalKV(model)
+	budget, known := decoderMemoryBudget(dev)
+	request := contextLimit
+	if request == 0 {
+		request = memory.TrainedContext
+		if memory.architecture == "k2-horizon" {
+			request = min(request, 8192)
+		}
+	}
+	context, err := memory.fitContext(request, memory.TrainedContext, sequences, storage, budget, known, poolBytes)
+	if err != nil {
+		return nil, err
+	}
+	model.Config.Ctx = context
+	switch storage {
 	case kvF16:
 		ops.kvStorage = kvF16
 		ops.newKVBuffer = func(n int) (gpudecode.Buffer, error) {

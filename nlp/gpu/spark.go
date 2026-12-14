@@ -13,33 +13,31 @@ import (
 )
 
 func newSparkMetal(raw *gguf.RawFileHandle, limit int) (*Decoder, error) {
-	model, err := nlp.QuantModelFromGGUF(raw)
+	model, w, err := loadSparkMetalWeights(raw)
 	if err != nil {
 		return nil, err
 	}
 	defer model.Close()
-	source, ok := model.(interface{ SparkWeights() spark.Weights })
-	if !ok {
-		return nil, fmt.Errorf("nlp/gpu: invalid Spark text weights")
-	}
-	w := source.SparkWeights()
 	if limit < 0 || limit > w.Context || !compactKVHead(w.HeadDim) {
 		return nil, fmt.Errorf("nlp/gpu: invalid Spark context %d or head width %d", limit, w.HeadDim)
 	}
 	if limit == 0 {
 		limit = min(w.Context, 8192)
 	}
-	heads, kvHeads, hidden := 0, 0, 0
-	packed := false
-	for _, l := range w.Layers {
-		heads, kvHeads, hidden = max(heads, l.Heads), max(kvHeads, l.KVHeads), max(hidden, l.FFN[0].Out)
-		packed = packed || l.PackedQKV != nil
-	}
-	if kvHeads > math.MaxInt32/w.HeadDim || limit > math.MaxInt32/kvHeads/w.HeadDim {
+	layout := sparkMetalLayoutFor(w)
+	if layout.kvHeads > math.MaxInt32/w.HeadDim || limit > math.MaxInt32/layout.kvHeads/w.HeadDim {
 		return nil, fmt.Errorf("nlp/gpu: Spark KV cache exceeds Metal indexing limits")
 	}
 	dev, err := metalFactory()
 	if err != nil {
+		return nil, err
+	}
+	memory, err := sparkMemoryProfile(raw, w, layout)
+	if err != nil {
+		return nil, err
+	}
+	budget, known := decoderMemoryBudget(dev)
+	if _, err := memory.fitContext(limit, w.Context, 1, kvF16, budget, known, 0); err != nil {
 		return nil, err
 	}
 	mapWeight, err := mappedMetalWeights(dev, raw)
@@ -53,13 +51,13 @@ func newSparkMetal(raw *gguf.RawFileHandle, limit int) (*Decoder, error) {
 	if err := setMetalKVStorage(&ops, dev, kvF16); err != nil {
 		return nil, err
 	}
-	cfg := nlp.LlamaConfig{Vocab: w.Embedding.Shape[0], Dim: w.Dim, Heads: heads, KVHeads: kvHeads,
-		Layers: len(w.Layers), Hidden: hidden, Ctx: limit, Eps: w.Norm.Eps}
+	cfg := nlp.LlamaConfig{Vocab: w.Embedding.Shape[0], Dim: w.Dim, Heads: layout.heads, KVHeads: layout.kvHeads,
+		Layers: len(w.Layers), Hidden: layout.hidden, Ctx: limit, Eps: w.Norm.Eps}
 	d, err := newDecoderWithHeadDim(cfg, nil, ops, w.HeadDim)
 	if err != nil {
 		return nil, err
 	}
-	d.kvStorage, d.mappedEmbed, d.separateQKVOnly = kvF16, &w.Embedding, !packed
+	d.kvStorage, d.mappedEmbed, d.separateQKVOnly = kvF16, &w.Embedding, !layout.packed
 	d.ffnGeGLUTanh = true
 	m := &metalWindowDecoder{decoder: d, architecture: "Spark", attn: make([]metalWindowAttention, len(w.Layers))}
 	mk := d.mkBuf(&err)
@@ -113,4 +111,61 @@ func newSparkMetal(raw *gguf.RawFileHandle, limit int) (*Decoder, error) {
 	}
 	d.eager = &generation.EagerDecode{Vocab: cfg.Vocab, Context: limit, Step: m.step}
 	return d, nil
+}
+
+type sparkMetalLayout struct {
+	heads, kvHeads, hidden int
+	fullKVHeads            int
+	packed                 bool
+	windowKV               []windowKVMemory
+}
+
+func sparkMetalLayoutFor(w spark.Weights) sparkMetalLayout {
+	var layout sparkMetalLayout
+	for _, layer := range w.Layers {
+		layout.heads = max(layout.heads, layer.Heads)
+		layout.kvHeads = max(layout.kvHeads, layer.KVHeads)
+		layout.hidden = max(layout.hidden, layer.FFN[0].Out)
+		layout.packed = layout.packed || layer.PackedQKV != nil
+		if layer.Window == 0 {
+			layout.fullKVHeads += layer.KVHeads
+		} else {
+			// Two ping-pong buffers for each of the Float32 K and V caches.
+			layout.windowKV = append(layout.windowKV, windowKVMemory{maxTokens: metalWindowCacheLimit(layer.Window),
+				bytesPerToken: 16 * int64(layer.KVHeads) * int64(w.HeadDim)})
+		}
+	}
+	return layout
+}
+
+func loadSparkMetalWeights(raw *gguf.RawFileHandle) (nlp.QuantModel, spark.Weights, error) {
+	model, err := nlp.QuantModelFromGGUF(raw)
+	if err != nil {
+		return nil, spark.Weights{}, err
+	}
+	source, ok := model.(interface{ SparkWeights() spark.Weights })
+	if !ok {
+		model.Close()
+		return nil, spark.Weights{}, fmt.Errorf("nlp/gpu: invalid Spark text weights")
+	}
+	return model, source.SparkWeights(), nil
+}
+
+func sparkMemoryProfile(raw *gguf.RawFileHandle, w spark.Weights, layout sparkMetalLayout) (ModelMemory, error) {
+	m := newMemoryProfile(raw, len(w.Layers))
+	m.TrainedContext = w.Context
+	m.windowKV = layout.windowKV
+	attention := 1
+	if layout.fullKVHeads == 0 {
+		attention = 0
+	}
+	var err error
+	m.KVPerToken, err = memoryKVByStorage(max(1, layout.fullKVHeads), w.HeadDim, attention, false)
+	if err != nil || layout.heads < 1 || layout.heads > math.MaxInt32/w.HeadDim {
+		return ModelMemory{}, fmt.Errorf("nlp/gpu: invalid Spark memory geometry")
+	}
+	m.ScratchPerRow = decoderScratchBytes(w.Dim, layout.heads*w.HeadDim, layout.kvHeads*w.HeadDim,
+		layout.hidden, 0, 0, layout.packed, false)
+	m.FixedScratch = m.ScratchPerRow + 4*(int64(w.Embedding.Shape[0])+int64(w.HeadDim))
+	return m, nil
 }

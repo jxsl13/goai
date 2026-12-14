@@ -2,6 +2,7 @@ package gpu
 
 import (
 	"fmt"
+	"math"
 
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/nn"
@@ -193,6 +194,10 @@ func (m *metalWindowDecoder) recordQKV(r recorder, b block, inv buffer, rotaryDi
 		recordBarrier(r))
 }
 
+func metalWindowCacheLimit(window int) int {
+	return min(window-1, math.MaxInt-windowDecoderRows) + windowDecoderRows
+}
+
 func (a *metalWindowAttention) allocateCache(b *block, limit, width int,
 	mk func([]float32) *bufSlot, makeKV func(int) buffer) {
 	stride := a.kvHeads * width
@@ -200,8 +205,7 @@ func (a *metalWindowAttention) allocateCache(b *block, limit, width int,
 		b.kC, b.vC = makeKV(limit*stride), makeKV(limit*stride)
 		return
 	}
-	past := min(a.window-1, limit-1)
-	capacity := (past + min(windowDecoderRows, limit-past)) * stride
+	capacity := min(limit, metalWindowCacheLimit(a.window)) * stride
 	for slot := range a.keys {
 		a.keys[slot] = mk(make([]float32, capacity)).b
 		a.values[slot] = mk(make([]float32, capacity)).b

@@ -82,12 +82,12 @@ func NewQuantQwen35VulkanFromGGUF(raw *gguf.RawFileHandle, contextLimit int) (*D
 			return nil, missingRecorderFeature(string(dev.Name()), "Qwen3.5 routed experts")
 		}
 	}
-	var budget int64
-	var known bool
-	if memory, ok := dev.(backend.MemoryProber); ok {
-		budget, known = memory.AvailableMemory()
+	memory, err := hybridMemoryProfile(raw, model)
+	if err != nil {
+		return nil, err
 	}
-	ctx, err := qwen35ContextLimit(raw, model.Config, contextLimit, 1, kvF32, budget, known, 0)
+	budget, known := decoderMemoryBudget(dev)
+	ctx, err := memory.fitContext(contextLimit, qwen35DefaultContext, 1, kvF32, budget, known, 0)
 	if err != nil {
 		return nil, err
 	}

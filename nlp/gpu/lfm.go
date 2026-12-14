@@ -52,6 +52,14 @@ func newLFMMetal(raw *gguf.RawFileHandle, limit int) (*Decoder, error) {
 	if compactKVHead(c.HeadDim) {
 		storage = kvF16
 	}
+	memory, err := liquidMemoryProfile(raw, model)
+	if err != nil {
+		return nil, err
+	}
+	budget, known := decoderMemoryBudget(dev)
+	if _, err := memory.fitContext(limit, c.Context, 1, storage, budget, known, 0); err != nil {
+		return nil, err
+	}
 	if err := setMetalKVStorage(&ops, dev, storage); err != nil {
 		return nil, err
 	}
@@ -147,4 +155,33 @@ func newLFMMetal(raw *gguf.RawFileHandle, limit int) (*Decoder, error) {
 		return nil
 	}}
 	return d, nil
+}
+
+func liquidMemoryProfile(raw *gguf.RawFileHandle, model *lfm.Model) (ModelMemory, error) {
+	c := model.Config
+	m := newMemoryProfile(raw, len(model.Layers))
+	m.TrainedContext = c.Context
+	var fullAttention int
+	for _, layer := range model.Layers {
+		if a := layer.Attention; a != nil {
+			if a.Window == 0 {
+				fullAttention++
+			} else {
+				m.windowKV = append(m.windowKV, windowKVMemory{maxTokens: metalWindowCacheLimit(a.Window),
+					bytesPerToken: 16 * int64(c.KVHeads) * int64(c.HeadDim)})
+			}
+		} else {
+			// Two history buffers alternate when the gated convolution advances.
+			m.StatePerStream += 8 * int64(c.Dim) * int64(c.Taps-1)
+		}
+	}
+	var err error
+	m.KVPerToken, err = memoryKVByStorage(c.KVHeads, c.HeadDim, fullAttention, false)
+	if err != nil || c.Heads < 1 || c.Heads > math.MaxInt32/c.HeadDim {
+		return ModelMemory{}, fmt.Errorf("nlp/gpu: invalid Liquid memory geometry")
+	}
+	m.ScratchPerRow = decoderScratchBytes(c.Dim, c.Heads*c.HeadDim, c.KVHeads*c.HeadDim,
+		c.Hidden, c.Experts, 0, false, false)
+	m.FixedScratch = m.ScratchPerRow + 4*(int64(c.Vocab)+int64(c.HeadDim))
+	return m, nil
 }

@@ -1,0 +1,124 @@
+//go:build darwin && cgo
+
+package gpu
+
+import (
+	"math"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/jxsl13/goai/backend/metal"
+	"github.com/jxsl13/goai/format/gguf"
+	"github.com/jxsl13/goai/internal/testutil"
+	"github.com/jxsl13/goai/nlp"
+)
+
+func TestMappedMetalMemoryProfile(t *testing.T) {
+	if !metal.Available() {
+		t.Skip("Metal unavailable")
+	}
+	t.Run("dense-fixture", func(t *testing.T) {
+		raw := mappedLlamaFixtureWith(t, nlp.LlamaConfig{Vocab: 256, Ctx: 4096, Dim: 512, Heads: 4, KVHeads: 2,
+			Layers: 4, Hidden: 768, Eps: 1e-5, RopeBase: 10000}, nil)
+		checkMappedAllocation(t, raw, 4096, 1)
+	})
+	t.Run("hybrid-fixture", func(t *testing.T) {
+		raw, err := gguf.OpenRawModel(testutil.WriteQwen35GGUF(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer raw.Close()
+		checkMappedAllocation(t, raw, 24, 4)
+	})
+	root := os.Getenv("GOAI_MODEL_MEMORY_ROOT")
+	if root == "" {
+		return
+	}
+	for _, name := range []string{
+		"qwen35/Qwen3.5-9B-Q4_K_M.gguf",
+		"qwen35/Qwen3.8-27B-Q4_K_M.gguf",
+		"qwen35/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf",
+		"dense-metal/Phi-4-mini-instruct-Q4_K_M.gguf",
+		"dense-metal/Qwen2.5-Coder-7B-Instruct-Q4_K_M.gguf",
+		"dense-metal/Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
+		"dense-metal/Qwen3-8B-Q4_K_M.gguf",
+		"dense-metal/granite-4.2-3b-Q4_K_M.gguf",
+		"k2-horizon/Diplodocus-preview-Q4_K_M.gguf",
+		"translation/Hy-MT2-1.8B-Q4_K_M.gguf",
+		"gemma3/gemma-3-1b-it-Q4_K_M.gguf",
+		"nemotron/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-Q4_0.gguf",
+		"gpt-oss/gpt-oss-20b-MXFP4.gguf",
+		"spark/Sharp-Spark-X2.5-4B-Q4_K_XL.gguf",
+		"liquid/LFM2.5-1.2B-Instruct-Q4_K_M.gguf",
+		"liquid/LFM2.5-24B-A2B-Q4_K_M.gguf",
+		"liquid/LFM3-1.7B-Q4_K_M.gguf",
+		"inkling2/Inkling-2-Mini-UD-Q4_K_M.gguf",
+		"qwen4/run-6Ex0lK/qwen2-moe-mapped-1641-weXKPQ/Qwen1.5-MoE-A2.7B-Chat.Q4_K_M.gguf",
+		"qwen4/run-6Ex0lK/qwen3-metal-IJETly/Qwen3-30B-A3B-Q4_K_M.gguf",
+		"qwen4/run-6Ex0lK/deepseek-quantized-1641-XL27y4/DeepSeek-V2-Lite-Chat-Q4_K_M.gguf",
+	} {
+		t.Run(filepath.Base(name), func(t *testing.T) {
+			raw, err := gguf.OpenRawModel(filepath.Join(root, name))
+			if os.IsNotExist(err) {
+				t.Skip("checkpoint not available")
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer raw.Close()
+			if arch := raw.Metadata["general.architecture"]; arch == "k2-horizon" || arch == "spark2_5" || arch == "inkling2_loop" {
+				checkMappedAllocation(t, raw, 0, 1)
+			} else {
+				checkMappedAllocation(t, raw, 1024, 1)
+			}
+		})
+	}
+}
+
+func checkMappedAllocation(t *testing.T, raw *gguf.RawFileHandle, context, slots int) {
+	t.Helper()
+	memory, err := ProfileGGUF(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, before, _, ok := metal.MemoryBudget()
+	if !ok {
+		t.Fatal("Metal memory accounting unavailable")
+	}
+	var loadedContext int
+	switch raw.Metadata["general.architecture"] {
+	case "deepseek2", "gpt-oss", "hunyuan-dense", "inkling2_loop", "lfm2", "lfm2moe", "lfm3", "mixtral", "nemotron_h_moe", "qwen2moe", "qwen3moe", "spark2_5":
+		model, err := NewMetalFromGGUF(raw, context)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer model.Release()
+		loadedContext = model.Ctx()
+	default:
+		model, err := NewBatchedMetalFromGGUF(raw, slots, context)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer model.Close()
+		loadedContext = model.Ctx()
+	}
+	wantContext := context
+	if wantContext == 0 {
+		wantContext = min(8192, memory.TrainedContext)
+	}
+	if loadedContext != wantContext {
+		t.Fatalf("decoder chose %d context tokens, want %d", loadedContext, wantContext)
+	}
+	_, after, _, ok := metal.MemoryBudget()
+	actual, estimate := after-before, memory.ProjectedMetalBytes(wantContext, slots)
+	if !ok || actual <= 0 {
+		t.Fatalf("invalid Metal allocation delta: before=%d after=%d", before, after)
+	}
+	delta := math.Abs(float64(actual-estimate) / float64(actual))
+	t.Logf("actual=%d estimate=%d delta=%.2f%% weights=%d metalWeights=%d kvPerToken=%d statePerStream=%d fixed=%d",
+		actual, estimate, 100*delta, memory.Weights, memory.MetalWeights, memory.KVBytes(false), memory.StatePerStream, memory.FixedScratch)
+	if delta > 0.05 {
+		t.Errorf("initial Metal allocation projection differs by %.2f%%, want at most 5%%", 100*delta)
+	}
+}

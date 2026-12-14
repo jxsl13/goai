@@ -162,19 +162,29 @@ func newMappedQuantMoEMetal(model *nlp.QuantMixtral, raw *gguf.RawFileHandle, co
 }
 
 func newQuantMoEMetal(m *nlp.QuantMixtral, raw *gguf.RawFileHandle) (*Decoder, error) {
-	if m == nil || len(m.Blocks) == 0 || m.Config.Heads <= 0 {
-		return nil, fmt.Errorf("nlp/gpu: invalid quantized MoE")
+	headDim, err := quantMoEHeadDim(m)
+	if err != nil {
+		return nil, err
 	}
-	first := m.Blocks[0]
-	if first == nil || first.Wq == nil || first.Wq.Out < m.Config.Heads || first.Wq.Out%m.Config.Heads != 0 {
-		return nil, fmt.Errorf("nlp/gpu: invalid quantized MoE query width")
-	}
-	headDim := first.Wq.Out / m.Config.Heads
 	dev, err := metalFactory()
 	if err != nil {
 		return nil, err
 	}
 	cfg := m.Config
+	if raw != nil {
+		memory, err := mappedMoEMemoryProfile(raw, m, headDim)
+		if err != nil {
+			return nil, err
+		}
+		storage := kvF32
+		if compactKVHead(headDim) {
+			storage = kvF16
+		}
+		budget, known := decoderMemoryBudget(dev)
+		if _, err := memory.fitContext(cfg.Ctx, cfg.Ctx, 1, storage, budget, known, 0); err != nil {
+			return nil, err
+		}
+	}
 	lc := nlp.LlamaConfig{Vocab: cfg.Vocab, Ctx: cfg.Ctx, Dim: cfg.Dim, Heads: cfg.Heads,
 		KVHeads: cfg.KVHeads, Layers: cfg.Layers, Hidden: cfg.Hidden, Eps: cfg.Eps, RopeBase: cfg.RopeBase}
 	ops := newMetalDecoderOps(dev)
@@ -212,6 +222,17 @@ func newQuantMoEMetal(m *nlp.QuantMixtral, raw *gguf.RawFileHandle) (*Decoder, e
 		d.mappedEmbed = &embedding
 	}
 	return d, nil
+}
+
+func quantMoEHeadDim(m *nlp.QuantMixtral) (int, error) {
+	if m == nil || len(m.Blocks) == 0 || m.Config.Heads <= 0 {
+		return 0, fmt.Errorf("nlp/gpu: invalid quantized MoE")
+	}
+	first := m.Blocks[0]
+	if first == nil || first.Wq == nil || first.Wq.Out < m.Config.Heads || first.Wq.Out%m.Config.Heads != 0 {
+		return 0, fmt.Errorf("nlp/gpu: invalid quantized MoE query width")
+	}
+	return first.Wq.Out / m.Config.Heads, nil
 }
 
 func configureMappedMetalMoE(ops *backendOps, dev gpudecode.MetalFactory, raw *gguf.RawFileHandle) error {
@@ -311,4 +332,68 @@ func (d *Decoder) uploadSharedExpert(mk func([]float32) *bufSlot, qlin func(*nn.
 	if moe.SharedGate != nil {
 		b.moeSharedGate = d.f32Lin(mk)(moe.SharedGate)
 	}
+}
+
+func profileMappedMoE(raw *gguf.RawFileHandle, load func(*gguf.RawFileHandle) (*nlp.QuantMixtral, error)) (ModelMemory, error) {
+	model, err := load(raw)
+	if err != nil {
+		return ModelMemory{}, err
+	}
+	defer model.Close()
+	width, err := quantMoEHeadDim(model)
+	if err != nil {
+		return ModelMemory{}, err
+	}
+	return mappedMoEMemoryProfile(raw, model, width)
+}
+
+func mappedMoEMemoryProfile(raw *gguf.RawFileHandle, model *nlp.QuantMixtral, headDim int) (ModelMemory, error) {
+	c := model.Config
+	m := newMemoryProfile(raw, len(model.Blocks))
+	m.TrainedContext = c.Ctx
+	heads := c.KVHeads
+	if heads == 0 {
+		heads = c.Heads
+	}
+	var err error
+	m.KVPerToken, err = memoryKVByStorage(heads, headDim, len(model.Blocks), false)
+	if err != nil {
+		return ModelMemory{}, err
+	}
+	var experts, shared int
+	var groupedQKV int64
+	for _, block := range model.Blocks {
+		if block == nil || block.MoE == nil {
+			continue
+		}
+		groupedQKV += residentMoEQKVExpansionBytes(block.Wq, block.Wk, block.Wv)
+		experts = max(experts, len(block.MoE.Experts))
+		if s := block.MoE.Shared; s != nil {
+			shared = max(shared, s.Gate.Out)
+		}
+	}
+	m.ScratchPerRow = decoderScratchBytes(c.Dim, c.Heads*headDim, heads*headDim, c.Hidden,
+		experts, shared, true, false)
+	m.FixedScratch = m.ScratchPerRow + 4*int64(c.Vocab) + 2*int64(headDim) + groupedQKV
+	return m, nil
+}
+
+// The mapped MoE constructor uploads its attention projections. A
+// mixed Q4_K/Q6_K group also retains an FP16 expansion for prefill.
+func residentMoEQKVExpansionBytes(q, k, v *nn.QuantLinear) int64 {
+	if q == nil || k == nil || v == nil || q.QT == k.QT && q.QT == v.QT {
+		return 0
+	}
+	var rows int64
+	for _, weight := range [3]*nn.QuantLinear{q, k, v} {
+		if (weight.QT != gguf.Q4_K && weight.QT != gguf.Q6_K) ||
+			weight.In != q.In || weight.Out < 1 {
+			return 0
+		}
+		rows += int64(weight.Out)
+	}
+	if q.In < 1 || int64(q.In) > math.MaxInt32/2/rows {
+		return 0
+	}
+	return 2 * rows * int64(q.In)
 }

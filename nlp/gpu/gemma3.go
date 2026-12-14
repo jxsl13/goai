@@ -17,21 +17,11 @@ func newGemma3Metal(raw *gguf.RawFileHandle, limit int) (*Decoder, error) {
 }
 
 func newGemma3Decoder(raw *gguf.RawFileHandle, limit, slots int, pool metalBatchConfig) (*Decoder, error) {
-	model, err := nlp.QuantModelFromGGUF(raw)
+	model, c, err := loadGemma3MetalWeights(raw)
 	if err != nil {
 		return nil, err
 	}
 	defer model.Close()
-	source, ok := model.(interface {
-		Gemma3Weights() (gemmatext.DenseModel, bool)
-	})
-	if !ok {
-		return nil, fmt.Errorf("nlp/gpu(metal): missing Gemma 3 dense weights")
-	}
-	c, ok := source.Gemma3Weights()
-	if !ok || len(c.Layers) == 0 || c.LogitCap != 0 {
-		return nil, fmt.Errorf("nlp/gpu(metal): unsupported Gemma 3 output or layer geometry")
-	}
 	if limit < 0 || limit > c.Context {
 		return nil, fmt.Errorf("nlp/gpu(metal): Gemma 3 context %d outside [0,%d]", limit, c.Context)
 	}
@@ -45,13 +35,6 @@ func newGemma3Decoder(raw *gguf.RawFileHandle, limit, slots int, pool metalBatch
 	kvWidth := first.HeadWidth * first.KVHeads
 	if limit > math.MaxInt32/kvWidth/slots {
 		return nil, fmt.Errorf("nlp/gpu(metal): Gemma 3 cache exceeds buffer limits")
-	}
-	for _, layer := range c.Layers {
-		if layer.Heads != first.Heads || layer.KVHeads != first.KVHeads ||
-			layer.HeadWidth != first.HeadWidth || layer.AttentionScale != first.AttentionScale ||
-			len(layer.Frequencies) != layer.HeadWidth/2 || layer.ResidualScale != 1 {
-			return nil, fmt.Errorf("nlp/gpu(metal): unsupported mixed Gemma 3 layer geometry")
-		}
 	}
 
 	dev, err := metalFactory()
@@ -81,17 +64,26 @@ func newGemma3Decoder(raw *gguf.RawFileHandle, limit, slots int, pool metalBatch
 		return nil, fmt.Errorf("nlp/gpu(metal): batched Gemma 3 requires a binary16 KV head width")
 	}
 	var pages int
+	var poolBytes int64
 	kvTokens := limit * slots
 	if pool.usesPagedKV() {
 		paged, ok := dev.(interface{ PagedF16KVAvailable() bool })
 		if !ok || !paged.PagedF16KVAvailable() {
 			return nil, fmt.Errorf("nlp/gpu(metal): paged Gemma 3 requires tier-2 Metal argument buffers")
 		}
-		pages, _, err = pool.poolPages(first.KVHeads, first.HeadWidth, len(c.Layers))
+		pages, poolBytes, err = pool.poolPages(first.KVHeads, first.HeadWidth, len(c.Layers))
 		if err != nil {
 			return nil, err
 		}
 		kvTokens = min(pages, metalKVSlabPages) * metalKVPageTokens
+	}
+	memory, err := gemma3MemoryProfile(raw, c)
+	if err != nil {
+		return nil, err
+	}
+	budget, known := decoderMemoryBudget(dev)
+	if _, err := memory.fitContext(limit, c.Context, slots, ops.kvStorage, budget, known, poolBytes); err != nil {
+		return nil, err
 	}
 	mapWeight, err := mappedMetalWeights(dev, raw)
 	if err != nil {
@@ -161,4 +153,48 @@ func newGemma3Decoder(raw *gguf.RawFileHandle, limit, slots int, pool metalBatch
 		return nil, err
 	}
 	return d, nil
+}
+
+func loadGemma3MetalWeights(raw *gguf.RawFileHandle) (nlp.QuantModel, gemmatext.DenseModel, error) {
+	model, err := nlp.QuantModelFromGGUF(raw)
+	if err != nil {
+		return nil, gemmatext.DenseModel{}, err
+	}
+	source, ok := model.(interface {
+		Gemma3Weights() (gemmatext.DenseModel, bool)
+	})
+	if !ok {
+		model.Close()
+		return nil, gemmatext.DenseModel{}, fmt.Errorf("nlp/gpu(metal): missing Gemma 3 dense weights")
+	}
+	c, ok := source.Gemma3Weights()
+	if !ok || len(c.Layers) == 0 || c.LogitCap != 0 {
+		model.Close()
+		return nil, gemmatext.DenseModel{}, fmt.Errorf("nlp/gpu(metal): unsupported Gemma 3 output or layer geometry")
+	}
+	first := c.Layers[0]
+	for _, layer := range c.Layers {
+		if layer.Heads != first.Heads || layer.KVHeads != first.KVHeads ||
+			layer.HeadWidth != first.HeadWidth || layer.AttentionScale != first.AttentionScale ||
+			len(layer.Frequencies) != layer.HeadWidth/2 || layer.ResidualScale != 1 {
+			model.Close()
+			return nil, gemmatext.DenseModel{}, fmt.Errorf("nlp/gpu(metal): unsupported mixed Gemma 3 layer geometry")
+		}
+	}
+	return model, c, nil
+}
+
+func gemma3MemoryProfile(raw *gguf.RawFileHandle, c gemmatext.DenseModel) (ModelMemory, error) {
+	first := c.Layers[0]
+	m := newMemoryProfile(raw, len(c.Layers))
+	m.TrainedContext = c.Context
+	var err error
+	m.KVPerToken, err = memoryKVByStorage(first.KVHeads, first.HeadWidth, len(c.Layers), false)
+	if err != nil || first.Heads < 1 || first.Heads > math.MaxInt32/first.HeadWidth {
+		return ModelMemory{}, fmt.Errorf("nlp/gpu: invalid Gemma 3 memory geometry")
+	}
+	m.ScratchPerRow = decoderScratchBytes(c.Dim, first.Heads*first.HeadWidth, first.KVHeads*first.HeadWidth,
+		first.Gate.Out, 0, 0, false, false)
+	m.FixedScratch = m.ScratchPerRow + 4*(int64(c.Embedding.Shape[0])+int64(first.HeadWidth))
+	return m, nil
 }

@@ -64,16 +64,11 @@ type nemotronExpertRecorder interface {
 }
 
 func newNemotronHMetal(raw *gguf.RawFileHandle, limit int) (*Decoder, error) {
-	model, err := nlp.QuantModelFromGGUF(raw)
+	model, w, err := loadNemotronHMetalWeights(raw)
 	if err != nil {
 		return nil, err
 	}
 	defer model.Close()
-	source, ok := model.(interface{ NemotronHWeights() nemotronh.Weights })
-	if !ok {
-		return nil, fmt.Errorf("nlp/gpu: invalid Nemotron-H weights")
-	}
-	w := source.NemotronHWeights()
 	if limit < 0 || limit > w.Context || (!compactKVHead(w.HeadDim) && w.HeadDim > maxF32AttentionHead) {
 		return nil, fmt.Errorf("nlp/gpu: invalid Nemotron-H context %d or head width %d", limit, w.HeadDim)
 	}
@@ -99,34 +94,26 @@ func newNemotronHMetal(raw *gguf.RawFileHandle, limit int) (*Decoder, error) {
 	if err := setMetalKVStorage(&ops, dev, storage); err != nil {
 		return nil, err
 	}
-	heads, kvHeads, hidden := 1, 1, 1
-	packed := false
-	for _, l := range w.Layers {
-		if a := l.Attention; a != nil {
-			heads, kvHeads = max(heads, a.Heads), max(kvHeads, a.KVHeads)
-			packed = packed || a.Packed != nil
-		}
-		if mixer := l.Mixer; mixer != nil {
-			hidden = max(hidden, mixer.Heads*mixer.HeadWidth)
-		}
-		if l.FFN != nil {
-			hidden = max(hidden, l.FFN.Up.Out)
-		}
-		if l.MoE != nil && l.MoE.Shared != nil {
-			hidden = max(hidden, l.MoE.Shared.Up.Out)
-		}
-	}
-	if kvHeads > math.MaxInt32/w.HeadDim || limit > math.MaxInt32/kvHeads/w.HeadDim {
+	layout := nemotronHMetalLayoutFor(w)
+	if layout.kvHeads > math.MaxInt32/w.HeadDim || limit > math.MaxInt32/layout.kvHeads/w.HeadDim {
 		return nil, fmt.Errorf("nlp/gpu: Nemotron-H KV cache exceeds Metal indexing limits")
 	}
-	cfg := nlp.LlamaConfig{Vocab: w.Embedding.Shape[0], Dim: w.Dim, Heads: heads, KVHeads: kvHeads, Layers: len(w.Layers),
-		Hidden: hidden, Ctx: limit, Eps: w.Norm.Eps}
+	memory, err := nemotronHMemoryProfile(raw, w, layout)
+	if err != nil {
+		return nil, err
+	}
+	budget, known := decoderMemoryBudget(dev)
+	if _, err := memory.fitContext(limit, w.Context, 1, storage, budget, known, 0); err != nil {
+		return nil, err
+	}
+	cfg := nlp.LlamaConfig{Vocab: w.Embedding.Shape[0], Dim: w.Dim, Heads: layout.heads,
+		KVHeads: layout.kvHeads, Layers: len(w.Layers), Hidden: layout.hidden, Ctx: limit, Eps: w.Norm.Eps}
 	d, err := newDecoderWithHeadDim(cfg, nil, ops, w.HeadDim)
 	if err != nil {
 		return nil, err
 	}
-	d.kvStorage, d.mappedEmbed, d.separateQKVOnly = storage, &w.Embedding, !packed
-	m := &metalNemotronH{decoder: d, layers: make([]metalNemotronLayer, len(w.Layers))}
+	d.kvStorage, d.mappedEmbed, d.separateQKVOnly = storage, &w.Embedding, !layout.packed
+	m := &metalNemotronH{decoder: d, layers: make([]metalNemotronLayer, len(w.Layers)), widths: layout.widths}
 	mk := d.mkBuf(&err)
 	makeKV := d.mkKVBuf(mk, &err)
 	upload := d.loadMappedProjection(mapWeight, &err)
@@ -175,7 +162,6 @@ func newNemotronHMetal(raw *gguf.RawFileHandle, limit int) (*Decoder, error) {
 					History: zero((v.Taps - 1) * conv), NextHistory: zero((v.Taps - 1) * conv), State: zero(inner * v.StateWidth),
 					Decay: vector(v.A), Skip: vector(v.Skip), DeltaBias: vector(v.DeltaBias), Gain: vector(v.Gain)},
 			}
-			m.widths[0] = max(m.widths[0], v.In.Out)
 		case l.Attention != nil:
 			a := l.Attention
 			layer.attention = &metalNemotronAttention{heads: a.Heads, kvHeads: a.KVHeads}
@@ -206,11 +192,8 @@ func newNemotronHMetal(raw *gguf.RawFileHandle, limit int) (*Decoder, error) {
 			d.qweights = append(d.qweights, bank)
 			routed := &metalNemotronMoE{router: upload(v.Router), bank: bank, bias: mk(v.Bias).b, shared: ffn(v.Shared),
 				topK: v.TopK, normalize: v.Normalize, scale: v.Scale}
-			m.widths[1] = max(m.widths[1], v.Router.Out)
 			if v.LatentDown != nil {
 				routed.latentDown, routed.latentUp = upload(v.LatentDown), upload(v.LatentUp)
-				m.widths[2] = max(m.widths[2], v.LatentDown.Out)
-				m.widths[3] = m.widths[2]
 			}
 			layer.moe = routed
 		default:
@@ -235,6 +218,60 @@ func newNemotronHMetal(raw *gguf.RawFileHandle, limit int) (*Decoder, error) {
 		return nil
 	}}
 	return d, nil
+}
+
+func loadNemotronHMetalWeights(raw *gguf.RawFileHandle) (nlp.QuantModel, nemotronh.Weights, error) {
+	model, err := nlp.QuantModelFromGGUF(raw)
+	if err != nil {
+		return nil, nemotronh.Weights{}, err
+	}
+	source, ok := model.(interface{ NemotronHWeights() nemotronh.Weights })
+	if !ok {
+		model.Close()
+		return nil, nemotronh.Weights{}, fmt.Errorf("nlp/gpu: invalid Nemotron-H weights")
+	}
+	return model, source.NemotronHWeights(), nil
+}
+
+type nemotronHMetalLayout struct {
+	heads, kvHeads, hidden int
+	totalKVHeads           int
+	stateBytes             int64
+	packed                 bool
+	widths                 [4]int
+}
+
+func nemotronHMetalLayoutFor(w nemotronh.Weights) nemotronHMetalLayout {
+	layout := nemotronHMetalLayout{heads: 1, kvHeads: 1, hidden: 1}
+	for _, layer := range w.Layers {
+		if a := layer.Attention; a != nil {
+			layout.heads = max(layout.heads, a.Heads)
+			layout.kvHeads = max(layout.kvHeads, a.KVHeads)
+			layout.totalKVHeads += a.KVHeads
+			layout.packed = layout.packed || a.Packed != nil
+		}
+		if mixer := layer.Mixer; mixer != nil {
+			inner := mixer.Heads * mixer.HeadWidth
+			conv := int64(inner) + 2*int64(mixer.Groups)*int64(mixer.StateWidth)
+			layout.hidden = max(layout.hidden, inner)
+			layout.widths[0] = max(layout.widths[0], mixer.In.Out)
+			layout.stateBytes += 4 * (2*int64(mixer.Taps-1)*conv + int64(inner)*int64(mixer.StateWidth))
+		}
+		if layer.FFN != nil {
+			layout.hidden = max(layout.hidden, layer.FFN.Up.Out)
+		}
+		if moe := layer.MoE; moe != nil {
+			layout.widths[1] = max(layout.widths[1], moe.Router.Out)
+			if moe.Shared != nil {
+				layout.hidden = max(layout.hidden, moe.Shared.Up.Out)
+			}
+			if moe.LatentDown != nil {
+				layout.widths[2] = max(layout.widths[2], moe.LatentDown.Out)
+				layout.widths[3] = layout.widths[2]
+			}
+		}
+	}
+	return layout
 }
 
 func (m *metalNemotronH) step(tokens []int, pos int, lastOnly, cacheOnly bool, out []float32) error {
@@ -435,4 +472,30 @@ func (m *metalNemotronH) recordExperts(r recorder, l *metalNemotronMoE, work [4]
 		return firstErr(recordBarrier(r), m.recordFFN(r, l.shared, rows))
 	}
 	return nil
+}
+
+func nemotronHMemoryProfile(raw *gguf.RawFileHandle, w nemotronh.Weights, layout nemotronHMetalLayout) (ModelMemory, error) {
+	m := newMemoryProfile(raw, len(w.Layers))
+	m.TrainedContext = w.Context
+	m.StatePerStream = layout.stateBytes
+	if w.HeadDim < 1 || layout.heads > math.MaxInt32/w.HeadDim {
+		return ModelMemory{}, fmt.Errorf("nlp/gpu: invalid Nemotron-H memory geometry")
+	}
+	attention := 1
+	if layout.totalKVHeads == 0 {
+		attention = 0
+	}
+	var err error
+	m.KVPerToken, err = memoryKVByStorage(max(1, layout.totalKVHeads), w.HeadDim, attention, false)
+	if err != nil {
+		return ModelMemory{}, err
+	}
+	row := decoderScratchBytes(w.Dim, layout.heads*w.HeadDim, layout.kvHeads*w.HeadDim,
+		layout.hidden, 0, 0, layout.packed, false)
+	m.FixedScratch = row + 4*int64(w.Embedding.Shape[0])
+	m.ScratchPerRow = row
+	for _, width := range layout.widths {
+		m.ScratchPerRow += 4 * int64(width)
+	}
+	return m, nil
 }

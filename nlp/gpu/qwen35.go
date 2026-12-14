@@ -212,12 +212,12 @@ func newQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, slots in
 			return nil, err
 		}
 	}
-	var budget int64
-	var known bool
-	if memory, ok := dev.(backend.MemoryProber); ok {
-		budget, known = memory.AvailableMemory()
+	memory, err := hybridMemoryProfile(raw, model)
+	if err != nil {
+		return nil, err
 	}
-	ctx, err := qwen35ContextLimit(raw, model.Config, contextLimit, slots, cfg.kvStorage, budget, known, poolBytes)
+	budget, known := decoderMemoryBudget(dev)
+	ctx, err := memory.fitContext(contextLimit, qwen35DefaultContext, slots, cfg.kvStorage, budget, known, poolBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -298,65 +298,6 @@ func newQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, slots in
 }
 
 const qwen35DefaultContext = 8192
-
-func qwen35ContextLimit(raw *gguf.RawFileHandle, cfg nlp.Qwen35Config, limit, slots int, storage kvStorage, budget int64, known bool, pagedBytes int64) (int, error) {
-	declared := 0
-	arch, _ := raw.Metadata["general.architecture"].(string)
-	switch v := raw.Metadata[arch+".context_length"].(type) {
-	case uint32:
-		declared = int(v)
-	case uint64:
-		declared = int(min(v, math.MaxInt32))
-	}
-	if declared <= 0 {
-		return 0, fmt.Errorf("nlp/gpu: qwen35 GGUF has no context_length")
-	}
-	if limit < 0 || limit > declared {
-		return 0, fmt.Errorf("nlp/gpu: qwen35 cache limit %d outside [0,%d]", limit, declared)
-	}
-	maxContext := declared
-	if known {
-		// Reserve room for mapped checkpoint pages, the recurrent state, and
-		// page alignment and one-row decoder scratch. Prompt-batch scratch is
-		// allocated separately when the decoder receives a prompt.
-		fixed := int64(128 << 20)
-		for _, t := range raw.Tensors {
-			fixed += int64(len(t.Data))
-		}
-		var kvPerToken int64
-		windows := int64(1)
-		if slots == 1 {
-			windows = 2
-		}
-		for _, recurrent := range cfg.Recurrent {
-			if recurrent {
-				state, heads, keyHeads := int64(cfg.StateDim), int64(cfg.ValueHeads), int64(cfg.KeyHeads)
-				fixed += 4 * int64(slots) * (heads*state*state + windows*int64(cfg.ConvKernel-1)*(2*keyHeads+heads)*state)
-			} else {
-				kvPerToken += 2 * int64(slots) * storage.bytesFor(int64(cfg.KVHeads)*int64(cfg.HeadDim))
-			}
-		}
-		if pagedBytes > 0 {
-			kvPerToken = 0
-			if pagedBytes > budget-fixed {
-				return 0, fmt.Errorf("nlp/gpu: Qwen3.5 KV pool %d exceeds remaining working-set budget %d", pagedBytes, budget-fixed)
-			}
-			fixed += pagedBytes
-		}
-		if budget < fixed {
-			maxContext = 0
-		} else if kvPerToken > 0 {
-			maxContext = int(min(int64(maxContext), (budget-fixed)/kvPerToken))
-		}
-		if maxContext == 0 || limit > maxContext {
-			return 0, fmt.Errorf("nlp/gpu: qwen35 context limit %d exceeds the estimated GPU working-set budget: %d bytes available, %d bytes reserved, KV costs %d bytes/token; largest context that fits is %d tokens", limit, budget, fixed, kvPerToken, maxContext)
-		}
-	}
-	if limit == 0 {
-		return min(qwen35DefaultContext, maxContext), nil
-	}
-	return limit, nil
-}
 
 func newQwen35Decoder(m *nlp.QuantQwen35, ctx, slots int, ops backendOps) (*Decoder, error) {
 	c := m.Config
@@ -451,8 +392,7 @@ func newQwen35Decoder(m *nlp.QuantQwen35, ctx, slots int, ops backendOps) (*Deco
 		return quantLinear{w: q}
 	}
 
-	convDim, valueDim := 2*c.KeyHeads*c.StateDim+c.ValueHeads*c.StateDim, c.ValueHeads*c.StateDim
-	var qkvWidth, zWidth int
+	convDim := (2*c.KeyHeads + c.ValueHeads) * c.StateDim
 	for l, layer := range m.Layers {
 		gb := block{gAttn: mk(layer.AttnNorm).b, gFFN: mk(layer.PostNorm).b}
 		if layer.MoE != nil {
@@ -484,10 +424,8 @@ func newQwen35Decoder(m *nlp.QuantQwen35, ctx, slots int, ops backendOps) (*Deco
 			}
 			if dn.QKVGate != nil {
 				gb.dnet.qkv = qlin(dn.QKVGate)
-				qkvWidth = convDim + valueDim
 			} else {
 				gb.dnet.qkv, gb.dnet.z = qlin(dn.QKV), qlin(dn.Gate)
-				qkvWidth, zWidth = max(qkvWidth, convDim), valueDim
 			}
 			if dn.BetaAlphaF32 != nil {
 				gb.dnet.betaAlpha = d.f32Lin(mk)(dn.BetaAlphaF32)
@@ -510,10 +448,9 @@ func newQwen35Decoder(m *nlp.QuantQwen35, ctx, slots int, ops backendOps) (*Deco
 	d.gFinal = mk(m.Norm)
 	d.out = qlin(m.Out)
 	d.allocScratch(mk)
-	keyDim := c.KeyHeads * c.StateDim
 	q35 := &qwen35Decoder{
 		keyHeads: c.KeyHeads, valueHeads: c.ValueHeads, taps: c.ConvKernel,
-		widths: [11]int{2 * d.qDim, d.qDim, qkvWidth, zWidth, 2 * c.ValueHeads, keyDim, keyDim, valueDim, c.ValueHeads, c.ValueHeads, valueDim},
+		widths: qwen35ScratchWidths(c, m.Layers),
 	}
 	for i, f := range q35.step.fields() {
 		if width := q35.widths[i]; width > 0 {

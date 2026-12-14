@@ -13,16 +13,11 @@ import (
 )
 
 func newGPTOSSMetal(raw *gguf.RawFileHandle, limit int) (*Decoder, error) {
-	model, err := nlp.QuantModelFromGGUF(raw)
+	model, w, err := loadGPTOSSMetalWeights(raw)
 	if err != nil {
 		return nil, err
 	}
 	defer model.Close()
-	source, ok := model.(interface{ GPTOSSWeights() gptoss.Weights })
-	if !ok {
-		return nil, fmt.Errorf("nlp/gpu: invalid GPT-OSS weights")
-	}
-	w := source.GPTOSSWeights()
 	if limit < 0 || limit > w.Context || !compactKVHead(w.HeadDim) {
 		return nil, fmt.Errorf("nlp/gpu: invalid GPT-OSS context %d or head width %d", limit, w.HeadDim)
 	}
@@ -34,6 +29,14 @@ func newGPTOSSMetal(raw *gguf.RawFileHandle, limit int) (*Decoder, error) {
 	}
 	dev, err := metalFactory()
 	if err != nil {
+		return nil, err
+	}
+	memory, err := gptossMemoryProfile(raw, w)
+	if err != nil {
+		return nil, err
+	}
+	budget, known := decoderMemoryBudget(dev)
+	if _, err := memory.fitContext(limit, w.Context, 1, kvF16, budget, known, 0); err != nil {
 		return nil, err
 	}
 	ops := newMetalDecoderOps(dev)
@@ -110,4 +113,34 @@ func newGPTOSSMetal(raw *gguf.RawFileHandle, limit int) (*Decoder, error) {
 		return nil, err
 	}
 	return d, nil
+}
+
+func loadGPTOSSMetalWeights(raw *gguf.RawFileHandle) (nlp.QuantModel, gptoss.Weights, error) {
+	model, err := nlp.QuantModelFromGGUF(raw)
+	if err != nil {
+		return nil, gptoss.Weights{}, err
+	}
+	source, ok := model.(interface{ GPTOSSWeights() gptoss.Weights })
+	if !ok {
+		model.Close()
+		return nil, gptoss.Weights{}, fmt.Errorf("nlp/gpu: invalid GPT-OSS weights")
+	}
+	return model, source.GPTOSSWeights(), nil
+}
+
+func gptossMemoryProfile(raw *gguf.RawFileHandle, w gptoss.Weights) (ModelMemory, error) {
+	m := newMemoryProfile(raw, len(w.Layers))
+	m.TrainedContext = w.Context
+	var err error
+	// The current decoder retains complete KV buffers even in layers that
+	// mask attention to a sliding window.
+	m.KVPerToken, err = memoryKVByStorage(w.KVHeads, w.HeadDim, len(w.Layers), false)
+	if err != nil || len(w.Layers) == 0 || w.Heads < 1 || w.Heads > math.MaxInt32/w.HeadDim {
+		return ModelMemory{}, fmt.Errorf("nlp/gpu: invalid GPT-OSS memory geometry")
+	}
+	layer := w.Layers[0]
+	m.ScratchPerRow = decoderScratchBytes(w.Dim, w.Heads*w.HeadDim, w.KVHeads*w.HeadDim,
+		layer.Hidden, len(layer.Experts), 0, true, true)
+	m.FixedScratch = m.ScratchPerRow + 4*(int64(w.Embedding.Shape[0])+int64(w.HeadDim))
+	return m, nil
 }
