@@ -193,3 +193,28 @@ and 163676 ns in another. Only the A-vs-B comparison WITHIN a round means anythi
 Controls drifted up to 9% and twice moved opposite to the effect — which strengthens
 rather than weakens a win measured under worse conditions. One early result was
 discarded entirely when an untouched control moved 46.4 → 37.0 µs on its own.
+
+## Paired Metal IQ2 codebook loads
+
+On the M2 Pro, the IQ2 decode kernel loaded the two adjacent codebook
+quartets together and applied their sign masks in one vector operation.
+The resident matvec test used one activation, 4,096 inputs and 65,536
+outputs, and compared the two kernels in alternating order against a
+roughly 185 GB/s read probe. The TinyLlama tests used the same GGUF per
+format for both GoAI implementations and llama.cpp b13171.
+
+| Format | Original matvec GB/s | Paired matvec GB/s | Paired share of probe | Original TinyLlama tg128 tok/s | Paired TinyLlama tg128 tok/s | llama.cpp tg128 tok/s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| IQ2_XXS | 109.4 | 117.5 | 63.5% | 234.1 | 242.9 | 185.3 |
+| IQ2_XS | 114.0 | 124.4 | 67.4% | 214.8 | 231.1 | 169.9 |
+| IQ2_S | 131.9 | 129.9 | 70.2% | 209.6 | 223.4 | 165.4 |
+
+Each TinyLlama row is the median of six GoAI decode samples and two
+llama.cpp runs with three repetitions each. The two GoAI versions
+produced identical output digests for every format. The existing scalar
+reference test covered mapped weights with both full and partial row
+tiles. Flipping one sign mask caused the test to fail for all three IQ2
+formats.
+
+The 70% matvec target remains open for IQ2_XXS, IQ2_XS, IQ1_S, and IQ1_M
+in [#1823](https://github.com/jxsl13/goai/issues/1823).
