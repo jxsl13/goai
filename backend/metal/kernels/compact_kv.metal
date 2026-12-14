@@ -41,6 +41,7 @@ constant bool byteCache [[function_constant(1)]];
 struct KVAttention {
     uint queries, keys, heads, kvHeads, chunks, values, causal;
     float scale;
+    uint window;
 };
 
 inline uint compact_key_limit(constant KVAttention &p, uint row) {
@@ -231,9 +232,8 @@ template<bool Paged = false>
 inline void compact_attention_row(device const float *q, device const uchar *k,
     device const uchar *v, device float *out, constant KVAttention &p,
     threadgroup float *scratch, uint head, uint qOffset, uint oOffset,
-    uint keysForChunks, uint keyLimit, ushort lane, ushort chunk,
-    device const KVSlab *slabs = nullptr, device const uint *table = nullptr,
-    uint firstKey = 0, float sink = -INFINITY) {
+    uint firstKey, uint keysForChunks, uint keyLimit, ushort lane, ushort chunk,
+    device const KVSlab *slabs = nullptr, device const uint *table = nullptr, float sink = -INFINITY) {
     switch (cacheHead) {
         case 64: compact_attention<64, false, Paged>(q, k, v, out, p, (threadgroup PartialAttention<64> *)scratch, head, qOffset, oOffset, firstKey, keysForChunks, keyLimit, lane, chunk, slabs, table, sink); break;
         case 96: compact_attention<96, false, Paged>(q, k, v, out, p, (threadgroup PartialAttention<96> *)scratch, head, qOffset, oOffset, firstKey, keysForChunks, keyLimit, lane, chunk, slabs, table, sink); break;
@@ -252,7 +252,10 @@ kernel void mha_compact_kv(device const float *q [[buffer(0)]],
                            ushort lane [[thread_index_in_simdgroup]],
                            ushort chunk [[simdgroup_index_in_threadgroup]]) {
     uint offset = (group.y * p.heads + group.x) * cacheHead;
-    compact_attention_row(q,k,v,out,p,scratch,group.x,offset,offset,p.keys,compact_key_limit(p,group.y),lane,chunk);
+    uint end = compact_key_limit(p, group.y);
+    uint span = p.window == 0 ? p.keys : p.window;
+    uint start = end - min(end, span);
+    compact_attention_row(q, k, v, out, p, scratch, group.x, offset, offset, start, span, end, lane, chunk);
 }
 
 kernel void mha_compact_kv_sinks(device const float *q [[buffer(0)]],
@@ -264,8 +267,8 @@ kernel void mha_compact_kv_sinks(device const float *q [[buffer(0)]],
     uint limit = compact_key_limit(p, group.y);
     uint visible = window == 0 ? limit : min(window, limit);
     uint offset = (group.y*p.heads + group.x)*cacheHead;
-    compact_attention_row(q,k,v,out,p,scratch,group.x,offset,offset,visible,limit,lane,chunk,
-                          nullptr,nullptr,limit-visible,sinks[group.x]);
+    compact_attention_row(q,k,v,out,p,scratch,group.x,offset,offset,limit-visible,visible,limit,lane,chunk,
+                          nullptr,nullptr,sinks[group.x]);
 }
 
 // Decode one query with multiple threadgroups per head. The last two
@@ -310,27 +313,31 @@ kernel void mha_q8_decode_merge256(device const float2 *partials [[buffer(0)]],
 kernel void mha_compact_half_batch(device const float *q [[buffer(0)]],
     device const half *k [[buffer(1)]], device const half *v [[buffer(2)]],
     device float *out [[buffer(3)]], constant KVAttention &p [[buffer(4)]],
-    constant uint2 *sequences [[buffer(5)]], constant uint &qStride [[buffer(6)]],
-    threadgroup float *scratch [[threadgroup(0)]], uint2 group [[threadgroup_position_in_grid]],
-    ushort lane [[thread_index_in_simdgroup]], ushort chunk [[simdgroup_index_in_threadgroup]]) {
-    uint2 state = sequences[group.y];
-    uint qOffset = group.y*qStride + group.x*cacheHead;
-    uint oOffset = (group.y*p.heads + group.x)*cacheHead;
-    compact_attention_row(q,(device const uchar *)(k + state.x),(device const uchar *)(v + state.x),
-        out,p,scratch,group.x,qOffset,oOffset,state.y+1,state.y+1,lane,chunk);
-}
-
-kernel void mha_paged_half_batch(device const float *q [[buffer(0)]],
-    device const KVSlab *slabs [[buffer(1)]], device const uint *tables [[buffer(2)]],
-    device float *out [[buffer(3)]], constant KVAttention &p [[buffer(4)]],
-    constant uint2 *sequences [[buffer(5)]], constant uint2 &strides [[buffer(6)]],
+    constant uint2 *sequences [[buffer(5)]], constant uint4 &strides [[buffer(6)]],
     threadgroup float *scratch [[threadgroup(0)]], uint2 group [[threadgroup_position_in_grid]],
     ushort lane [[thread_index_in_simdgroup]], ushort chunk [[simdgroup_index_in_threadgroup]]) {
     uint2 state = sequences[group.y];
     uint qOffset = group.y*strides.x + group.x*cacheHead;
     uint oOffset = (group.y*p.heads + group.x)*cacheHead;
+    uint end = state.y + 1;
+    uint start = strides.z == 0 ? 0 : end - min(end, strides.z);
+    compact_attention_row(q,(device const uchar *)(k + state.x),(device const uchar *)(v + state.x),
+        out,p,scratch,group.x,qOffset,oOffset,start,end-start,end,lane,chunk);
+}
+
+kernel void mha_paged_half_batch(device const float *q [[buffer(0)]],
+    device const KVSlab *slabs [[buffer(1)]], device const uint *tables [[buffer(2)]],
+    device float *out [[buffer(3)]], constant KVAttention &p [[buffer(4)]],
+    constant uint2 *sequences [[buffer(5)]], constant uint4 &strides [[buffer(6)]],
+    threadgroup float *scratch [[threadgroup(0)]], uint2 group [[threadgroup_position_in_grid]],
+    ushort lane [[thread_index_in_simdgroup]], ushort chunk [[simdgroup_index_in_threadgroup]]) {
+    uint2 state = sequences[group.y];
+    uint qOffset = group.y*strides.x + group.x*cacheHead;
+    uint oOffset = (group.y*p.heads + group.x)*cacheHead;
+    uint end = state.y + 1;
+    uint start = strides.z == 0 ? 0 : end - min(end, strides.z);
     compact_attention_row<true>(q,nullptr,nullptr,out,p,scratch,group.x,qOffset,oOffset,
-        state.y+1,state.y+1,lane,chunk,slabs,tables + state.x*strides.y);
+        start,end-start,end,lane,chunk,slabs,tables + state.x*strides.y);
 }
 
 struct BatchedKVAppend {
@@ -427,9 +434,10 @@ inline void compact_half_pair(device const float *q, device const half *k, devic
     uint queryRow = (group.y * p.heads + firstHead) * Dim;
     uint kvHead = firstHead / (p.heads / p.kvHeads);
     uint feature = (lane % lanesPerKey) * 16;
-    uint per = (p.keys + p.chunks - 1) / p.chunks;
-    uint start = chunk * per;
     uint keyLimit = compact_key_limit(p, group.y);
+    uint span = p.window == 0 ? p.keys : p.window;
+    uint per = (span + p.chunks - 1) / p.chunks;
+    uint start = keyLimit - min(keyLimit, span) + chunk * per;
     uint end = min(start + per, keyLimit);
     float4 query[2][4];
     #pragma clang loop unroll(full)

@@ -104,7 +104,7 @@ func TestPagedFlashAttentionReorderedSlabs(t *testing.T) {
 		}
 		defer r.Free()
 		if err := (decodeRecorder{r}).RecordPagedAttentionF16KV(q, k, v, inv, out, table, slabs, states,
-			heads, kvHeads, dim, dim, qWidth, dim, 0, 0, tableStride, 1, scale, 1, false, tiled); err != nil {
+			heads, kvHeads, dim, dim, qWidth, dim, 0, 0, tableStride, 0, 1, scale, 1, false, tiled); err != nil {
 			t.Fatal(err)
 		}
 		if err := r.Finish(); err != nil {

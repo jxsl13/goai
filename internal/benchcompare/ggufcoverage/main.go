@@ -42,6 +42,7 @@ type architecture struct {
 	Repos         int    `json:"repos"`
 	Downloads     int64  `json:"downloads"`
 	MetalDecoder  bool   `json:"metal_decoder"`
+	MetalBatch    bool   `json:"metal_batched_decoder"`
 	MetalEncoder  bool   `json:"metal_encoder"`
 	AnyGoAI       bool   `json:"any_goai"`
 	LlamaCPPKnown *bool  `json:"llama_cpp_known,omitempty"`
@@ -54,6 +55,7 @@ type report struct {
 	Repositories         int            `json:"repositories"`
 	Downloads            int64          `json:"downloads"`
 	MetalDecoder         coverage       `json:"metal_decoder"`
+	MetalBatch           coverage       `json:"metal_batched_decoder"`
 	MetalAny             coverage       `json:"metal_any"`
 	AnyGoAI              coverage       `json:"any_goai"`
 	LlamaCPPNames        *coverage      `json:"llama_cpp_architecture_names,omitempty"`
@@ -227,7 +229,7 @@ func score(s snapshot, d dispatch, llama map[string]bool, digest string) report 
 		if a == nil {
 			a = &architecture{
 				Name: m.Architecture, MetalDecoder: d.metal[m.Architecture], MetalEncoder: d.encoder[m.Architecture],
-				AnyGoAI: d.any[m.Architecture],
+				MetalBatch: d.batch[m.Architecture], AnyGoAI: d.any[m.Architecture],
 			}
 			if llama != nil {
 				a.LlamaCPPKnown = new(llama[m.Architecture])
@@ -240,6 +242,9 @@ func score(s snapshot, d dispatch, llama map[string]bool, digest string) report 
 		if a.MetalDecoder {
 			out.MetalDecoder.Downloads += m.Downloads
 		}
+		if a.MetalBatch {
+			out.MetalBatch.Downloads += m.Downloads
+		}
 		if a.MetalDecoder || a.MetalEncoder {
 			out.MetalAny.Downloads += m.Downloads
 		}
@@ -250,7 +255,7 @@ func score(s snapshot, d dispatch, llama map[string]bool, digest string) report 
 			out.LlamaCPPNames.Downloads += m.Downloads
 		}
 	}
-	for _, c := range []*coverage{&out.MetalDecoder, &out.MetalAny, &out.AnyGoAI, out.LlamaCPPNames} {
+	for _, c := range []*coverage{&out.MetalDecoder, &out.MetalBatch, &out.MetalAny, &out.AnyGoAI, out.LlamaCPPNames} {
 		if c != nil && out.Downloads > 0 {
 			c.Percent = 100 * float64(c.Downloads) / float64(out.Downloads)
 		}

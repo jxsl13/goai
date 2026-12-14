@@ -4601,12 +4601,13 @@ func flashAttnHost(q, k, v []float32, seq, dm, heads, dk, causal, kvHeads int, s
 // so intermediates stay device-resident across a whole decode step (§T370, ADR-0019 Phase 2 — the
 // batched-decode engine that is ~3× faster than per-op dispatch at realistic decode sizes, §T379).
 type Recorder struct {
-	handle           unsafe.Pointer
-	concurrent       bool
-	pendingBarrier   bool
-	noWeightCache    bool
-	batchWeightCache bool
-	pendingGroups    []pendingQGroup
+	handle             unsafe.Pointer
+	concurrent         bool
+	pendingBarrier     bool
+	noWeightCache      bool
+	batchWeightCache   bool
+	fullPrecisionShort bool
+	pendingGroups      []pendingQGroup
 }
 
 const recorderProfileInlineLabels = 16
@@ -5479,9 +5480,9 @@ func (r *Recorder) MHAF16KV(q, k, v, o *DeviceBuffer, sq, sk, dm, heads, kvHeads
 }
 
 func (r *Recorder) recordBatchedAttentionF16KV(q, k, v, inv, kc, vc, out *DeviceBuffer, states []uint32,
-	heads, kvHeads, dk, rotaryDim, qStride, kvStride, kOff, vOff int, posDiv, scale, rotaryGain float32, interleaved, tiledPrefill bool) error {
+	heads, kvHeads, dk, rotaryDim, qStride, kvStride, kOff, vOff, window int, posDiv, scale, rotaryGain float32, interleaved, tiledPrefill bool) error {
 	rows := len(states) / 2
-	if r == nil || r.handle == nil || len(states)%2 != 0 || rows < 1 || rows > 512 ||
+	if r == nil || r.handle == nil || len(states)%2 != 0 || rows < 1 || rows > 512 || window < 0 || window > math.MaxInt32 ||
 		!compactKVHead(dk) || rotaryDim < 2 || rotaryDim > dk || rotaryDim%2 != 0 || kvHeads < 1 || heads < 1 || heads > math.MaxInt32/dk || heads%kvHeads != 0 {
 		return errors.New("metal: invalid batched attention geometry")
 	}
@@ -5511,7 +5512,7 @@ func (r *Recorder) recordBatchedAttentionF16KV(q, k, v, inv, kc, vc, out *Device
 	}
 	rc := C.mtl_recorder_dense_batch_attn(r.handle, q.handle, k.handle, v.handle, inv.handle, kc.handle, vc.handle, out.handle,
 		(*C.uint32_t)(unsafe.Pointer(&states[0])), C.int(rows), C.int(maxKeys), C.int(heads), C.int(kvHeads), C.int(dk), C.int(rotaryDim),
-		C.int(qStride), C.int(kvStride), C.int(kvStride), C.int(kOff), C.int(vOff), C.float(posDiv), C.float(scale), C.float(rotaryGain),
+		C.int(qStride), C.int(kvStride), C.int(kvStride), C.int(kOff), C.int(vOff), C.int(window), C.float(posDiv), C.float(scale), C.float(rotaryGain),
 		boolToCInt(interleaved), boolToCInt(tiledPrefill), r.takeBarrier())
 	runtime.KeepAlive([...]*DeviceBuffer{q, k, v, inv, kc, vc, out})
 	if rc != 0 {
@@ -5566,8 +5567,8 @@ func (r *Recorder) mhaF16KV(q, k, v, o *DeviceBuffer, qOff, kvOff, oOff, sq, sk,
 	if q.bytes != 4 || k.bytes != 2 || v.bytes != 2 || o.bytes != 4 {
 		return fmt.Errorf("metal: Recorder f16-KV mha requires f32/f16/f16/f32 buffers, got %d/%d/%d/%d-byte elements", q.bytes, k.bytes, v.bytes, o.bytes)
 	}
-	if !compactKVHead(dk) || window != 0 {
-		return fmt.Errorf("metal: Recorder f16-KV mha requires head width 64, 96, 128, or 256 and window=0, got dk=%d window=%d", dk, window)
+	if !compactKVHead(dk) || window < 0 || window > math.MaxInt32 {
+		return fmt.Errorf("metal: invalid f16 KV head width %d or sliding window %d", dk, window)
 	}
 	if sq < 1 || sk < 1 || heads < 1 || heads > math.MaxInt32/dk || dm != heads*dk || kvHeads < 1 || heads%kvHeads != 0 ||
 		qOff < 0 || qOff > q.n || qOff > math.MaxInt32 || sq > math.MaxInt32 || sk > math.MaxInt32 ||
@@ -5832,25 +5833,28 @@ func (r *Recorder) LayerNorm(x, g, b, o *DeviceBuffer, rows, dim int, eps float3
 // QMatMulResident records O = X·dequant(W)ᵀ for uploaded or mapped Metal
 // weights. X and O stay on the device and have shapes [m,K] and [m,N].
 func (r *Recorder) QMatMulResident(x *DeviceBuffer, w gpudecode.Weight, o *DeviceBuffer, m int) error {
-	return r.recordResidentProjection(x, w, o, m, false)
+	return r.recordResidentProjection(x, w, o, m, false, !r.fullPrecisionShort || m > 32)
 }
 
-func (r *Recorder) recordResidentProjection(x *DeviceBuffer, weight gpudecode.Weight, o *DeviceBuffer, m int, accumulate bool) error {
+func (r *Recorder) recordResidentProjection(x *DeviceBuffer, weight gpudecode.Weight, o *DeviceBuffer, m int, accumulate, allowHalf bool) error {
 	var err error
 	switch w := weight.(type) {
 	case *ResidentQWeight:
 		if w == nil || w.handle == nil {
 			return errors.New("metal: resident weight is nil or closed")
 		}
-		err = r.recordQuantizedProjection(x, w.handle, w.offset, w.k, w.n, w.qt, o, m, accumulate)
+		err = r.recordQuantizedProjection(x, w.handle, w.offset, w.k, w.n, w.qt, o, m, accumulate, allowHalf)
 	case *mappedDecodeWeight:
 		if w == nil || w.handle == nil {
 			return errors.New("metal: mapped weight is nil or closed")
 		}
-		err = r.recordQuantizedProjection(x, w.handle, w.offset, w.k, w.n, w.qt, o, m, accumulate)
+		err = r.recordQuantizedProjection(x, w.handle, w.offset, w.k, w.n, w.qt, o, m, accumulate, allowHalf)
 	case *ResidentQGroup:
 		if accumulate {
 			return gpudecode.ErrQuantAccUnsupported
+		}
+		if !allowHalf {
+			return errors.New("metal: grouped quantized projection does not offer a float32 mode")
 		}
 		return r.QMatMulResidentGroup(x, w, o, m)
 	default:
@@ -5861,7 +5865,7 @@ func (r *Recorder) recordResidentProjection(x *DeviceBuffer, weight gpudecode.We
 }
 
 func (r *Recorder) recordQuantizedProjection(x *DeviceBuffer, weight unsafe.Pointer, offset C.size_t,
-	k, n int, qt uint32, o *DeviceBuffer, m int, accumulate bool,
+	k, n int, qt uint32, o *DeviceBuffer, m int, accumulate, allowHalf bool,
 ) error {
 	if r == nil || r.handle == nil || x == nil || x.handle == nil || o == nil || o.handle == nil {
 		return errors.New("metal: Recorder qmatmul requires a live recorder and buffers")
@@ -5890,7 +5894,8 @@ func (r *Recorder) recordQuantizedProjection(x *DeviceBuffer, weight unsafe.Poin
 			cacheWeights = C.MTLProjectionScratch
 		}
 		rc = C.mtl_recorder_qmatmul(r.handle, x.handle, weight, offset, o.handle,
-			C.int(m), C.int(k), C.int(n), C.int(qt), r.takeBarrier(), cacheWeights)
+			C.int(m), C.int(k), C.int(n), C.int(qt), r.takeBarrier(), cacheWeights,
+			boolToCInt(allowHalf))
 	}
 	if rc != 0 {
 		return fmt.Errorf("metal: Recorder qmatmul failed (%d)", int(rc))

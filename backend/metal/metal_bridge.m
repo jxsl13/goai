@@ -255,6 +255,7 @@ recorder_binary_encoder(void* rec, int op) {
         case 4: label = @"binary.max"; break;
         case 5: label = @"binary.min"; break;
         case 6: label = @"binary.swiglu"; break;
+        case 7: label = @"binary.geglu_tanh"; break;
     }
     return recorder_compute_encoder(rec, label);
 }
@@ -1715,6 +1716,12 @@ static NSString* const kBinarySource =
      "    case 4: r=max(x,y); break;\n"
      "    case 5: r=min(x,y); break;\n"
      "    case 6: r=(x/(1.0f+exp(-x)))*y; break;\n" // fused SwiGLU: silu(gate)*up (SPEC T613)
+     "    case 7: {\n"
+     // tanh rounds to ±1 in float32 outside this interval. Bounding the
+     // argument avoids non-finite results from the fast Metal intrinsic.
+     "      float arg=clamp(0.7978845608028654f*x*(1.0f+0.044715f*x*x),-10.0f,10.0f);\n"
+     "      r=(0.5f*x*(1.0f+tanh(arg)))*y; break;\n"
+     "    }\n"
      "    default: r=x; break;\n"
      "  }\n"
      "  O[gid]=r;\n"
@@ -2356,7 +2363,7 @@ static id<MTLComputePipelineState> q8_cooperative_pipeline(int M, int K, int N, 
 }
 
 static bool encode_short_quant_matrix(void *rec, id<MTLCommandBuffer> cmd, id<MTLBuffer> x, id<MTLBuffer> weights,
-    NSUInteger weightOffset, id<MTLBuffer> out, int m, int k, int n, int qt);
+    NSUInteger weightOffset, id<MTLBuffer> out, int m, int k, int n, int qt, bool allowHalf);
 
 int mtl_qmatmul_q8_0(const float* X, const unsigned char* W, float* O, int M, int K, int N) {
     if (ensure_init() != 0) return -1;
@@ -2378,7 +2385,7 @@ int mtl_qmatmul_q8_0(const float* X, const unsigned char* W, float* O, int M, in
         id<MTLCommandBuffer> cmd = [gQueue commandBuffer];
         if (cmd == nil) return -3;
         const int cooperative = M <= gCoopMaxM && q8_0_cooperative_enabled();
-        if (!cooperative || !encode_short_quant_matrix(NULL, cmd, xb, wb, 0, ob, M, K, N, 8)) {
+        if (!cooperative || !encode_short_quant_matrix(NULL, cmd, xb, wb, 0, ob, M, K, N, 8, true)) {
             id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
             int gridRows = M;
             id<MTLComputePipelineState> pipe = cooperative ? q8_cooperative_pipeline(M, K, N, &gridRows) : gQMatMulQ8;
@@ -6650,7 +6657,7 @@ int mtl_qmatmul_resident(const float* X, void* wbuf, size_t weightOffset, float*
         if (mapped && M >= 2 && (qtype == 12 || qtype == 14)) {
             void* rec = (__bridge void*)cmd;
             int rc = mtl_recorder_qmatmul(rec, (__bridge void*)xb, wbuf, weightOffset,
-                (__bridge void*)ob, M, K, N, qtype, 0, MTLProjectionScratch);
+                (__bridge void*)ob, M, K, N, qtype, 0, MTLProjectionScratch, 1);
             if (rc != 0) return rc;
             recorder_end_active_compute_encoder(rec);
             encoded = true;
@@ -6658,7 +6665,7 @@ int mtl_qmatmul_resident(const float* X, void* wbuf, size_t weightOffset, float*
         if (!encoded && (qtype == 6 || qtype == 7) && dense_quant_prefill_eligible(M, K, N, qtype)) {
             encoded = encode_expanded_quant_f16((__bridge void *)cmd, xb, wb, weightOffset, ob, M, K, N, qtype, true);
         }
-        if (!encoded && (qtype != 8 || !cooperative || !encode_short_quant_matrix(NULL, cmd, xb, wb, weightOffset, ob, M, K, N, 8))) {
+        if (!encoded && (qtype != 8 || !cooperative || !encode_short_quant_matrix(NULL, cmd, xb, wb, weightOffset, ob, M, K, N, 8, true))) {
             if (qtype == 8 && cooperative) pipe = q8_cooperative_pipeline(M, K, N, &gridRows);
             id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
             [enc setComputePipelineState:pipe];
@@ -6702,7 +6709,7 @@ int mtl_qmatmul_resident_group(const float *x, float *out, int m, int k, const m
             buffers[i] = pool_buf((size_t)m * p->rows * sizeof(float));
             if (!buffers[i]) return -2;
             int rc = mtl_recorder_qmatmul(rec, (__bridge void *)xb, p->weight, p->offset,
-                (__bridge void *)buffers[i], m, k, p->rows, p->qtype, 0, MTLProjectionScratch);
+                (__bridge void *)buffers[i], m, k, p->rows, p->qtype, 0, MTLProjectionScratch, 1);
             if (rc) return rc;
         }
         recorder_end_active_compute_encoder(rec);
@@ -7982,7 +7989,7 @@ static id<MTLComputePipelineState> q4_short_batch_pipeline(int m, int k, int n) 
 }
 
 static bool encode_short_quant_matrix(void *rec, id<MTLCommandBuffer> cmd, id<MTLBuffer> x, id<MTLBuffer> weights,
-    NSUInteger weightOffset, id<MTLBuffer> out, int m, int k, int n, int qt) {
+    NSUInteger weightOffset, id<MTLBuffer> out, int m, int k, int n, int qt, bool allowHalf) {
     enum { legacyQ4MatrixBase = 18, legacyQ4MatrixTiles = 16 };
     bool legacyQ4 = qt == 2;
     bool q4 = qt == 12;
@@ -8021,7 +8028,7 @@ static bool encode_short_quant_matrix(void *rec, id<MTLCommandBuffer> cmd, id<MT
 
     uint16_t tiles = (m + 7) / 8;
     bool half = legacyQ4 ? m >= 8 : q5 ? tiles > 1 : tiles > 2;
-    if (half && (!rec || !dense_quant_prefill_eligible(m, k, n, qt))) return false;
+    if (half && (!allowHalf || !rec || !dense_quant_prefill_eligible(m, k, n, qt))) return false;
     unsigned kind = q4 ? 8 : q6 ? 9 : (q5 ? 10 : 0) + tiles - 1;
     if (legacyQ4) kind = legacyQ4MatrixBase + (half ? tiles : 0);
     static dispatch_once_t packInit, projectInit[legacyQ4MatrixBase + legacyQ4MatrixTiles + 1];
@@ -9033,7 +9040,7 @@ static bool encode_narrow_q5k_decode(void *rec, void *x, void *weights, size_t o
     return true;
 }
 
-int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, void* oh, int M, int K, int N, int qtype, int barrierBefore, int cacheWeights) {
+int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, void* oh, int M, int K, int N, int qtype, int barrierBefore, int cacheWeights, int allowHalf) {
     if (rec == NULL || xh == NULL || wbuf == NULL || oh == NULL) return -2;
     if (barrierBefore) recorder_memory_barrier(rec);
     bool ordinaryCache = cacheWeights == MTLProjectionCache;
@@ -9140,12 +9147,12 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
         gridRows = 1;
         profileLabel = @"qmatmul.q4_0.batch";
     } else if (shortMatrix &&
-               encode_short_quant_matrix(rec, nil, xb, wb, weightOffset, ob, M, K, N, qtype)) {
+               encode_short_quant_matrix(rec, nil, xb, wb, weightOffset, ob, M, K, N, qtype, allowHalf)) {
         return 0;
     }
     if (qtype == 8 && cooperative) pipe = q8_cooperative_pipeline(M, K, N, &gridRows);
     int P[3] = {M, K, N};
-    if (!ordinaryCache && M >= 2 && M < 256 && N >= 512 && (qtype == 12 || qtype == 14) && K % 256 == 0) {
+    if (allowHalf && !ordinaryCache && M >= 2 && M < 256 && N >= 512 && (qtype == 12 || qtype == 14) && K % 256 == 0) {
         // Mapped weights have no expanded cache. The fused tiles read each
         // weight once per 32 rows, so split wider batches into balanced
         // chunks instead of re-reading the weight per row (9-23 rows) or
@@ -9162,14 +9169,14 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
     }
     bool mappedF16Prefill = !ordinaryCache && M >= 128 && N >= 128 && K % 256 == 0 &&
         gDQGemmF16Enabled && (qtype == 12 || qtype == 14);
-    if (mappedF16Prefill || q4k_dq_gemm_f16_eligible(M, K, N, qtype, ordinaryCache ? wcache_limit() : 0)) {
+    if (allowHalf && (mappedF16Prefill || q4k_dq_gemm_f16_eligible(M, K, N, qtype, ordinaryCache ? wcache_limit() : 0))) {
         if (encode_short_prefill(rec, xb, wb, weightOffset, ob, M, K, N, qtype, NULL)) return 0;
         if (encode_expanded_quant_f16(rec, xb, wb, weightOffset, ob, M, K, N, qtype, ordinaryCache)) return 0;
     }
     // Larger windows and shapes that miss the short matrix kernel can use expansion.
-    if (dense_quant_prefill_eligible(M, K, N, qtype) &&
+    if (allowHalf && dense_quant_prefill_eligible(M, K, N, qtype) &&
         encode_expanded_quant_f16(rec, xb, wb, weightOffset, ob, M, K, N, qtype, ordinaryCache)) return 0;
-    if ((qtype == 12 || qtype == 14) && cooperative && encode_short_quant_matrix(rec, nil, xb, wb, weightOffset, ob, M, K, N, qtype)) return 0;
+    if ((qtype == 12 || qtype == 14) && cooperative && encode_short_quant_matrix(rec, nil, xb, wb, weightOffset, ob, M, K, N, qtype, allowHalf)) return 0;
     // Prompt-processing path: expand the weight once into scratch, then a dense GEMM.
     if (q4k_dq_gemm_eligible(M, K, N, qtype)) {
         size_t need = (size_t)K * (size_t)N * sizeof(float);
@@ -12027,6 +12034,7 @@ static id<MTLComputePipelineState> q8KVPack, batchedHalfAppend, interleavedRoPE;
 struct CompactKVShape {
     uint32_t sq, sk, heads, kvHeads, chunks, values, causal;
     float scale;
+    uint32_t window;
 };
 
 void mtl_set_compact_kv_source(const char *source, size_t length) {
@@ -12141,11 +12149,12 @@ static id<MTLComputePipelineState> batched_half_attention_pipeline(int dk) {
 static void encode_half_batch_compact(void *rec, id<MTLComputePipelineState> pipe,
     void *q, void *k, void *v, void *out, const struct PagedFlashKV *paged,
     const uint32_t *states, id<MTLBuffer> stateBuffer, int first, int rows, int maxKeys, int heads, int kvHeads, int dk,
-    int qStride, int tableStride, float scale) {
+    int qStride, int tableStride, int window, float scale) {
     size_t chunks = MIN((size_t)(dk == 128 ? 16 : 8), pipe.maxTotalThreadsPerThreadgroup/32);
-    chunks = MIN(chunks, 1 + (size_t)(maxKeys-1)/gSplitKPerChunk);
-    struct CompactKVShape shape = {rows, maxKeys, heads, kvHeads, (uint32_t)chunks, 0, 0, scale};
-    uint32_t strides[2] = {qStride, tableStride};
+    int visible = window == 0 ? maxKeys : MIN(window, maxKeys);
+    chunks = MIN(chunks, 1 + (size_t)(visible-1)/gSplitKPerChunk);
+    struct CompactKVShape shape = {rows, maxKeys, heads, kvHeads, (uint32_t)chunks, 0, 0, scale, 0};
+    uint32_t strides[4] = {qStride, tableStride, window, 0};
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec,
         paged ? @"mha.paged.f16.attention" : @"mha.batch.f16.attention");
     [enc setComputePipelineState:pipe];
@@ -12163,7 +12172,7 @@ static void encode_half_batch_compact(void *rec, id<MTLComputePipelineState> pip
     [enc setBytes:&shape length:sizeof(shape) atIndex:4];
     if (stateBuffer) [enc setBuffer:stateBuffer offset:2*(size_t)first*sizeof(uint32_t) atIndex:5];
     else [enc setBytes:states + 2*first length:2*(size_t)rows*sizeof(uint32_t) atIndex:5];
-    [enc setBytes:strides length:paged ? sizeof(strides) : sizeof(strides[0]) atIndex:6];
+    [enc setBytes:strides length:sizeof(strides) atIndex:6];
     [enc setThreadgroupMemoryLength:chunks * (dk + 2) * sizeof(float) atIndex:0];
     [enc dispatchThreadgroups:MTLSizeMake(heads, rows, 1)
         threadsPerThreadgroup:MTLSizeMake(32*chunks, 1, 1)];
@@ -12172,7 +12181,7 @@ static void encode_half_batch_compact(void *rec, id<MTLComputePipelineState> pip
 
 static void encode_half_batch_attention(void *rec, id<MTLComputePipelineState> compact,
     void *q, void *k, void *v, void *out, struct PagedFlashKV *paged, const uint32_t *states, id<MTLBuffer> stateBuffer,
-    int rows, int maxKeys, int heads, int kvHeads, int dk, int qStride, int tableStride,
+    int rows, int maxKeys, int heads, int kvHeads, int dk, int qStride, int tableStride, int window,
     float scale, bool tiledPrefill) {
     int compactStart = 0;
     if (tiledPrefill && gFlashMMEnabled && rows >= 32) {
@@ -12181,7 +12190,7 @@ static void encode_half_batch_attention(void *rec, id<MTLComputePipelineState> c
             int end = first + 1;
             while (end < rows && states[2*end] == base && states[2*end+1] == position + (uint32_t)(end-first)) end++;
             int queries = end-first, keys = (int)position+queries;
-            if (queries >= 32) {
+            if (queries >= 32 && (window == 0 || keys <= window)) {
                 NSUInteger cacheOffset = (NSUInteger)base * sizeof(uint16_t);
                 if (paged) paged->tableOffset = (NSUInteger)base * tableStride * sizeof(uint32_t);
                 NSUInteger qOffset = (NSUInteger)first * qStride * sizeof(float);
@@ -12197,7 +12206,7 @@ static void encode_half_batch_attention(void *rec, id<MTLComputePipelineState> c
                 if (tiled) {
                     if (first > compactStart)
                         encode_half_batch_compact(rec, compact, q, k, v, out, paged, states, stateBuffer, compactStart,
-                            first-compactStart, maxKeys, heads, kvHeads, dk, qStride, tableStride, scale);
+                            first-compactStart, maxKeys, heads, kvHeads, dk, qStride, tableStride, window, scale);
                     compactStart = end;
                 }
             }
@@ -12206,12 +12215,12 @@ static void encode_half_batch_attention(void *rec, id<MTLComputePipelineState> c
     }
     if (rows > compactStart)
         encode_half_batch_compact(rec, compact, q, k, v, out, paged, states, stateBuffer, compactStart,
-            rows-compactStart, maxKeys, heads, kvHeads, dk, qStride, tableStride, scale);
+            rows-compactStart, maxKeys, heads, kvHeads, dk, qStride, tableStride, window, scale);
 }
 
 int mtl_recorder_dense_batch_attn(void *rec, void *q, void *k, void *v, void *inv, void *kc, void *vc, void *out,
     const uint32_t *states, int rows, int maxKeys, int heads, int kvHeads, int dk, int rotaryDim,
-    int qStride, int kStride, int vStride, int kOffset, int vOffset, float posDiv, float scale, float rotaryGain, int interleaved, int tiledPrefill, int barrierBefore) {
+    int qStride, int kStride, int vStride, int kOffset, int vOffset, int window, float posDiv, float scale, float rotaryGain, int interleaved, int tiledPrefill, int barrierBefore) {
     id<MTLComputePipelineState> attention = batched_half_attention_pipeline(dk);
     if (!attention || !batchedHalfAppend || batchedHalfAppend.maxTotalThreadsPerThreadgroup < 128) return -5;
     if (barrierBefore) recorder_memory_barrier(rec);
@@ -12234,7 +12243,7 @@ int mtl_recorder_dense_batch_attn(void *rec, void *q, void *k, void *v, void *in
     recorder_memory_barrier(rec);
 
     encode_half_batch_attention(rec, attention, q, kc, vc, out, NULL, states, nil,
-        rows, maxKeys, heads, kvHeads, dk, qStride, 0, scale, tiledPrefill);
+        rows, maxKeys, heads, kvHeads, dk, qStride, 0, window, scale, tiledPrefill);
     return 0;
 }
 
@@ -12266,7 +12275,7 @@ static id<MTLComputePipelineState> paged_half_attention_pipeline(int dk) {
 
 int mtl_recorder_paged_batch_attn(void *rec, void *q, void *k, void *v, void *inv, void *out, void *table,
     const uintptr_t *slabs, int slabCount, const uint32_t *states, int rows, int maxKeys, int heads, int kvHeads,
-    int dk, int rotaryDim, int qStride, int kvStride, int kOffset, int vOffset, int tableStride,
+    int dk, int rotaryDim, int qStride, int kvStride, int kOffset, int vOffset, int tableStride, int window,
     float posDiv, float scale, float rotaryGain, int interleaved, int tiledPrefill, int barrierBefore) {
     if (!mtl_paged_f16kv_available() || !ensure_compact_kv_library()) return -5;
     id<MTLComputePipelineState> attention = paged_half_attention_pipeline(dk);
@@ -12316,7 +12325,7 @@ int mtl_recorder_paged_batch_attn(void *rec, void *q, void *k, void *v, void *in
 
     struct PagedFlashKV paged = {addresses, (__bridge id<MTLBuffer>)table, slabs, slabCount, 0};
     encode_half_batch_attention(rec, attention, q, NULL, NULL, out, &paged, states, stateBuffer,
-        rows, maxKeys, heads, kvHeads, dk, qStride, tableStride, scale, tiledPrefill);
+        rows, maxKeys, heads, kvHeads, dk, qStride, tableStride, window, scale, tiledPrefill);
     return 0;
 }
 
@@ -12377,10 +12386,10 @@ static id<MTLComputePipelineState> compact_half_pair_pipeline(uint16_t dk) {
 }
 
 static int record_compact_kv_attention(void *rec, void *query, void *keys, void *vals, void *out,
-                            int sq, int sk, int heads, int kvHeads, int dk, int values, int causal,
+                            int sq, int sk, int heads, int kvHeads, int dk, int values, int causal, int window,
                             float scale, NSUInteger qOffset, NSUInteger kvOffset, NSUInteger outOffset) {
     bool byteCache = values != 0;
-    if (sq >= 32 && sk >= sq && (qOffset == 0 || outOffset != 0) && gFlashMMEnabled &&
+    if (window == 0 && sq >= 32 && sk >= sq && (qOffset == 0 || outOffset != 0) && gFlashMMEnabled &&
         encode_m2_flash_mm(rec, query, keys, vals, out, sq, sk, heads, kvHeads, causal, scale,
                            false, !byteCache, dk, (uint32_t)values, qOffset, kvOffset, outOffset)) return 0;
     id<MTLComputePipelineState> pipe = nil;
@@ -12397,8 +12406,9 @@ static int record_compact_kv_attention(void *rec, void *query, void *keys, void 
     // On M2, the 128-wide half cache benefits from more concurrent key ranges.
     size_t chunkLimit = dk == 128 && !byteCache ? 16 : 8;
     size_t chunks = MIN(chunkLimit, maxChunks);
-    chunks = MIN(chunks, 1 + (size_t)(sk-1)/gSplitKPerChunk);
-    struct CompactKVShape shape = {sq, sk, heads, kvHeads, (uint32_t)chunks, values, causal, scale};
+    int keysPerQuery = window > 0 ? MIN(window, sk) : sk;
+    chunks = MIN(chunks, 1 + (size_t)(keysPerQuery-1)/gSplitKPerChunk);
+    struct CompactKVShape shape = {sq, sk, heads, kvHeads, (uint32_t)chunks, values, causal, scale, window};
     NSString *label = @"mha.f16kv.wide";
     if (byteCache) label = @"mha.q8kv";
     else if (dk == 64) label = @"mha.f16kv.batch.compact";
@@ -12442,7 +12452,7 @@ static bool encode_q8_decode256(void *rec, void *query, void *keys, void *vals, 
         (size_t)heads * partitions * partialBytes);
     if (!scratch) return false;
 
-    struct CompactKVShape shape = {1, sk, heads, kvHeads, chunks, values, 1, scale};
+    struct CompactKVShape shape = {1, sk, heads, kvHeads, chunks, values, 1, scale, 0};
     recorder_memory_barrier(rec);
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"mha.q8kv.split");
     [enc setComputePipelineState:partials];
@@ -12468,7 +12478,7 @@ int mtl_recorder_mha_q8_kv(void *rec, void *query, void *keys, void *vals, void 
                            int sq, int sk, int heads, int kvHeads, int dk, int values, float scale, int barrierBefore) {
     if (sq == 1 && dk == 256 && encode_q8_decode256(rec, query, keys, vals, out, sk, heads, kvHeads, values, scale)) return 0;
     if (barrierBefore) recorder_memory_barrier(rec);
-    return record_compact_kv_attention(rec, query, keys, vals, out, sq, sk, heads, kvHeads, dk, values, 1, scale, 0, 0, 0);
+    return record_compact_kv_attention(rec, query, keys, vals, out, sq, sk, heads, kvHeads, dk, values, 1, 0, scale, 0, 0, 0);
 }
 
 // f16-KV attention retains keys and values in binary16 and accumulates in float32.
@@ -12477,7 +12487,8 @@ int mtl_recorder_mha_f16kv(void* rec, void* qh, void* kh, void* vh, void* oh,
                            int causal, int window, float scale, int qElemOff, int kvElemOff, int oElemOff, int barrierBefore, int fastCached) {
     if (rec == NULL || qh == NULL || kh == NULL || vh == NULL || oh == NULL ||
         qElemOff < 0 || kvElemOff < 0 || oElemOff < 0 || sq < 1 || sk < 1 || dm < 1 || heads < 1 || kvHeads < 1 ||
-        heads % kvHeads != 0 || compact_kv_config(dk) < 0 || dm != heads*dk || window != 0) return -2;
+        heads % kvHeads != 0 || compact_kv_config(dk) < 0 || dm != heads*dk || window < 0) return -2;
+    if (window >= sk) window = 0;
     if (barrierBefore) recorder_memory_barrier(rec);
 
     id<MTLBuffer> qb = (__bridge id<MTLBuffer>)qh;
@@ -12490,14 +12501,14 @@ int mtl_recorder_mha_f16kv(void* rec, void* qh, void* kh, void* vh, void* oh,
     NSUInteger outOffset = (NSUInteger)oElemOff * sizeof(float);
     NSUInteger oNeed = outOffset + (NSUInteger)sq * dm * sizeof(float);
     if (qNeed > qb.length || kvNeed > kb.length || kvNeed > vb.length || oNeed > ob.length) return -3;
-    if (dk != 64 || kvElemOff != 0 || oElemOff != 0) {
+    if (window != 0 || dk != 64 || kvElemOff != 0 || oElemOff != 0) {
         return record_compact_kv_attention(rec, qh, kh, vh, oh, sq, sk, heads, kvHeads, dk, 0,
-                                            causal, scale, (NSUInteger)qElemOff * sizeof(float), kvOffset, outOffset);
+                                            causal, window, scale, (NSUInteger)qElemOff * sizeof(float), kvOffset, outOffset);
     }
     if (sq >= 2 && sq <= 16 && sk >= 128 && sk <= 4096 && causal &&
         [gDevice.name isEqualToString:@"Apple M2 Pro"]) {
         if (fastCached && record_compact_kv_attention(rec, qh, kh, vh, oh, sq, sk, heads, kvHeads, 64, 0,
-            causal, scale, (NSUInteger)qElemOff * sizeof(float), 0, 0) == 0) return 0;
+            causal, 0, scale, (NSUInteger)qElemOff * sizeof(float), 0, 0) == 0) return 0;
         if (encode_m2_attention(rec, qh, kh, vh, oh, qElemOff, sq, sk, heads, kvHeads, 64, scale, true)) return 0;
     }
     if (ensure_mha_decode() != 0 || gMHADecode64F16KV == nil) return -5;

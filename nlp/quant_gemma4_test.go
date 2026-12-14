@@ -19,7 +19,7 @@ func TestQuantGemma4Decode(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = model.Close() })
-			m := model.(*quantGemma4)
+			m := model.(*quantGemmaText)
 			if m.layers[0].attention.width != 256 || m.layers[1].attention.width != 512 || m.layers[1].v != nil {
 				t.Fatal("incorrect local and global attention geometry")
 			}
@@ -44,11 +44,11 @@ func TestQuantGemma4Decode(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if !slices.Equal(gemma4Data(want), gemma4Data(got)) {
+			if !slices.Equal(gemmaTextData(want), gemmaTextData(got)) {
 				t.Fatal("cache-only prefill changed the logits")
 			}
 			batched := m.newDecode()
-			if err := m.prefill(ctx, batched, new(gemma4Prefill), prompt[:2]); err != nil {
+			if err := m.prefill(ctx, batched, new(gemmaTextPrefill), prompt[:2]); err != nil {
 				t.Fatal(err)
 			}
 			for i := 2; i < len(prompt); i++ {
@@ -57,8 +57,8 @@ func TestQuantGemma4Decode(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			for i, v := range gemma4Data(got) {
-				if delta := float64(v - gemma4Data(want)[i]); math.IsNaN(delta) || math.Abs(delta) > 2e-6 {
+			for i, v := range gemmaTextData(got) {
+				if delta := float64(v - gemmaTextData(want)[i]); math.IsNaN(delta) || math.Abs(delta) > 2e-6 {
 					t.Fatalf("batched prefill logit %d differs by %g", i, delta)
 				}
 			}
@@ -70,7 +70,7 @@ func TestQuantGemma4Decode(t *testing.T) {
 			if slices.Equal(global.key, global.value) {
 				t.Fatal("shared K/V projection must apply different transforms")
 			}
-			for _, v := range gemma4Data(got) {
+			for _, v := range gemmaTextData(got) {
 				if math.IsNaN(float64(v)) || math.Abs(float64(v)) > m.logitCap {
 					t.Fatalf("invalid softcapped logit %g", v)
 				}
@@ -104,7 +104,7 @@ func TestQuantGemma4RejectsMalformedExperts(t *testing.T) {
 }
 
 func TestQuantGemma4EagerSequence(t *testing.T) {
-	m, err := loadQuantGemma4(testutil.Gemma4Fixture(t, true))
+	m, err := loadQuantGemmaText(testutil.Gemma4Fixture(t, true))
 	if err != nil {
 		t.Fatal(err)
 	}
