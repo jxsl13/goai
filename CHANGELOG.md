@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Added the `hunyuan-dense` and `hunyuan-moe` chat templates and detect them from GGUF metadata. llama.go now serves chat completions for Hy-MT2, Hy-MT3-1.8B and Hy-MT3-7B, which it previously refused for lack of a template. Rendered prompts match Jinja2 byte for byte and llama.cpp token for token.
+
 - Reduced prepared TinyLlama CPU weights by 44.375 MiB with lossless six-bit Q6_K tiles on NEON and x86 VNNI. M2 Pro eight-worker decode from an empty cache improved from 139.43 to 148.18 tokens/s with bit-identical logits.
 
 - Reduced multi-worker CPUQ8K projection overhead. With four M2 Pro workers, TinyLlama decode from an empty cache improved from 70.85 to 139.59 tokens/s. llama.cpp reached 95.27 on the same weights and tokens.
