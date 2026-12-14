@@ -123,9 +123,16 @@ func run(ctx context.Context, cfg settings) error {
 	} else {
 		fmt.Fprintf(os.Stderr, "Serving %s at http://%s (context %d)\n", model.Model, listener.Addr(), model.Context)
 	}
+	headerTimeout := 5 * time.Second
+	if cfg.httpTimeout > 0 {
+		headerTimeout = min(headerTimeout, cfg.httpTimeout)
+	}
 	srv := &http.Server{
-		Handler: cfg.wrapHandler(handler), ReadHeaderTimeout: 5 * time.Second,
-		BaseContext: func(net.Listener) context.Context { return ctx },
+		Handler:           cfg.wrapHandler(handler),
+		ReadHeaderTimeout: headerTimeout,
+		ReadTimeout:       cfg.httpTimeout,
+		WriteTimeout:      cfg.httpTimeout,
+		BaseContext:       func(net.Listener) context.Context { return ctx },
 	}
 	done := make(chan error, 1)
 	go func() { done <- srv.Serve(listener) }()
