@@ -27,7 +27,9 @@ jobs:
         run: |
           nvidia-smi
           test -f /usr/local/cuda/include/cuda_runtime.h
-      - name: Check both attention head widths with mixed GGUF weights
+      - name: Check paged attention across head widths and cache formats
+        run: go test -tags cuda -count=1 -v -run '^(TestCUDAPagedDecodeAttnHeadWidths|TestPagedDecodeGQAQioHeadWidths|TestPagedDecodeGQAf16QioHeadWidths|TestPagedDecodeAttnI8MatchesRef|TestPagedPoolI8EndToEnd)$' ./backend/cuda
+      - name: Check mixed GGUF weights
         run: go test -tags cuda -count=1 -v -run '^TestBatchedCUDAMixedGGUF$' ./nlp/gpu
       - name: Check Llama 3.2 3B parity at 32 streams
         if: vars.GOAI_CUDA_LLAMA32_3B_GGUF != ''

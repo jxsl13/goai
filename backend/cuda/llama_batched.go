@@ -65,7 +65,7 @@ func (s *batchedLlamaSeq) Release() {
 }
 
 // NewBatchedLlamaF16 uploads m's weights as f16-resident and allocates one paged-KV pool per layer
-// sized for up to maxSeqs concurrent sequences of up to maxLen tokens. Supports 64- and 128-channel heads.
+// sized for up to maxSeqs concurrent sequences of up to maxLen tokens. Supports head widths of 64, 80, 96, 128, and 256.
 func (Backend) NewBatchedLlamaF16(m gpudecode.LlamaWeights, maxSeqs, maxLen int) (gpudecode.BatchedLlama, error) {
 	d, err := newBatchedLlamaF16(m, maxSeqs, maxLen)
 	if err != nil {
@@ -139,8 +139,8 @@ func newBatchedLlamaGeometry(dim, heads, kv, vocab, maxSeqs, maxLen, layers int,
 		return nil, fmt.Errorf("cuda: invalid batched Llama geometry")
 	}
 	hd := dim / heads
-	if hd != 64 && hd != 128 {
-		return nil, fmt.Errorf("cuda: batched Llama requires head dimension 64 or 128, got %d", hd)
+	if !supportedPagedHead(hd) {
+		return nil, fmt.Errorf("cuda: batched Llama does not support head dimension %d", hd)
 	}
 	blocksPerSeq := (maxLen-1)/16 + 1
 	if kv > math.MaxInt32/hd/16 || blocksPerSeq > math.MaxInt32/(kv*hd*16) ||
