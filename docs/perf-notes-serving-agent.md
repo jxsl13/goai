@@ -41,6 +41,19 @@ Peak sampled RSS of server and descendants; shared pages may be counted twice.
 
 Rate and latency cells are medians across runs. Peak RSS is the largest sample across runs.
 
+At cap 64, GoAI and vLLM-Metal completed all 192 planned turns. GoAI
+delivered 66.2 output tokens/s at 6,600 MiB peak sampled RSS, compared
+with 28.3 output tokens/s and 13,809 MiB for vLLM-Metal. vLLM-Metal
+had the lower median TTFT at this cap, 56.4 s versus GoAI's 78.7 s.
+At cap 8, llama.cpp had the highest measured output throughput at
+52.7 tokens/s.
+
+The cap-64 llama.cpp requests exhausted the configured 196,608-token
+F16 cache. All 64 first turns returned context-size errors, so the 128
+follow-up turns were skipped. The row measures capacity under that cache
+setting. A separately configured Q8_0 cache run is tracked in
+[#1867](https://github.com/jxsl13/goai/issues/1867).
+
 ## Multi-turn diagnostics
 
 Request TTFT starts at HTTP submission and includes queueing inside the server. Cache misses count requests whose reported cached-token count is zero. Cache reuse is the fraction of reported prompt tokens reused. Missing cache telemetry is excluded.
@@ -104,5 +117,5 @@ Request TTFT starts at HTTP submission and includes queueing inside the server. 
 
 ## Failures
 
-- llama.cpp / agent / 64: HTTP 500: 500: Context size has been exceeded..
+- llama.cpp / agent / 64: HTTP 500: 500: Context size has been exceeded.
 - llama.cpp / agent / 64: ValueError: {'code': 500, 'message': 'Context size has been exceeded.', 'type': 'server_error'}.
