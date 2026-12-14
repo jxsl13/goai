@@ -307,7 +307,7 @@ func (m *RTDETR) Forward(ctx *backend.Context, pixels *tensor.Tensor) (logits, b
 	r := &rtRun{ctx: ctx}
 	if ctx.Recorder == nil && !ctx.HasOpBackendOverrides() {
 		r.fused, _ = ctx.Backend.(interface {
-			Conv2DReLU(*backend.Context, []*tensor.Tensor, backend.ConvAttrs) (*tensor.Tensor, error)
+			Conv2DReLU(*backend.Context, []*tensor.Tensor, backend.ConvAttrs) (*tensor.Tensor, bool, error)
 		})
 	}
 	features := m.backbone(r, pixels)
@@ -742,7 +742,7 @@ func hostValues(t *tensor.Tensor) []float64 {
 type rtRun struct {
 	ctx   *backend.Context
 	fused interface {
-		Conv2DReLU(*backend.Context, []*tensor.Tensor, backend.ConvAttrs) (*tensor.Tensor, error)
+		Conv2DReLU(*backend.Context, []*tensor.Tensor, backend.ConvAttrs) (*tensor.Tensor, bool, error)
 	}
 	err error
 }
@@ -855,12 +855,14 @@ func (r *rtRun) conv(c rtConv, x *tensor.Tensor) *tensor.Tensor {
 	}
 	attrs := backend.ConvAttrs{Stride: c.stride, Pad: c.pad}
 	if c.act == rtReLU && r.fused != nil {
-		out, err := r.fused.Conv2DReLU(r.ctx, []*tensor.Tensor{x, c.w, c.b}, attrs)
+		out, fused, err := r.fused.Conv2DReLU(r.ctx, []*tensor.Tensor{x, c.w, c.b}, attrs)
 		if err != nil {
 			r.fail(fmt.Errorf("fused convolution: %w", err))
 			return nil
 		}
-		return out
+		if fused {
+			return out
+		}
 	}
 	x = r.op(backend.OpConv2D, attrs, x, c.w, c.b)
 	switch c.act {

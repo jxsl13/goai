@@ -30,19 +30,19 @@ func conv2dKernel(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs
 }
 
 // Conv2DReLU applies ReLU to the rounded convolution outputs as they are
-// written. It is an eager inference kernel.
-func (b *Backend) Conv2DReLU(ctx *backend.Context, in []*tensor.Tensor, attrs backend.ConvAttrs) (*tensor.Tensor, error) {
+// written. The boolean reports whether the context selected the fused kernel.
+func (b *Backend) Conv2DReLU(ctx *backend.Context, in []*tensor.Tensor, attrs backend.ConvAttrs) (*tensor.Tensor, bool, error) {
 	if ctx == nil {
 		ctx = backend.NewContext().WithBackend(b)
 	}
 	if ctx.Backend != b || ctx.Recorder != nil || ctx.HasOpBackendOverrides() {
-		return nil, fmt.Errorf("cpu: fused conv2d ReLU requires an eager CPU context without operator routing")
+		return nil, false, nil
 	}
 	out, err := conv2dForward(ctx, in, attrs, true)
 	if err != nil {
-		return nil, err
+		return nil, true, err
 	}
-	return out[0], nil
+	return out[0], true, nil
 }
 
 func conv2dForward(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs, relu bool) ([]*tensor.Tensor, error) {

@@ -14,7 +14,7 @@ func TestConv2DReLUExact(t *testing.T) {
 		t.Fatal("CPU backend unavailable")
 	}
 	fused, ok := cpu.(interface {
-		Conv2DReLU(*backend.Context, []*tensor.Tensor, backend.ConvAttrs) (*tensor.Tensor, error)
+		Conv2DReLU(*backend.Context, []*tensor.Tensor, backend.ConvAttrs) (*tensor.Tensor, bool, error)
 	})
 	if !ok {
 		t.Fatal("CPU has no fused convolution")
@@ -44,9 +44,16 @@ func TestConv2DReLUExact(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				got, err := fused.Conv2DReLU(ctx, in, attrs)
+				got, used, err := fused.Conv2DReLU(ctx, in, attrs)
 				if err != nil {
 					t.Fatal(err)
+				}
+				if !used {
+					t.Fatal("eager CPU context did not select fusion")
+				}
+				out, used, err := fused.Conv2DReLU(ctx.WithOpBackend(backend.OpReLU, backend.Ref), in, attrs)
+				if out != nil || used || err != nil {
+					t.Fatalf("fusion handled a routed context: used=%t err=%v", used, err)
 				}
 				data := got.Cast(tensor.F64).Storage().F64()
 				for i, v := range want[0].Cast(tensor.F64).Storage().F64() {
