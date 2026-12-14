@@ -109,6 +109,7 @@ func run(ctx context.Context, cfg settings) error {
 		return err
 	}
 	defer release()
+	model.DisableMetrics = !cfg.metrics
 	handler, err := serve.New(model)
 	if err != nil {
 		return err

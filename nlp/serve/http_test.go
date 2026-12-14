@@ -208,6 +208,21 @@ func TestStopAndUsage(t *testing.T) {
 	}
 }
 
+func TestDisabledMetricsEndpoint(t *testing.T) {
+	handler, err := New(Config{
+		Model: "local", Context: 1024, Vocabulary: 256, Tokenizer: bytesTokenizer{},
+		Engine: staticEngine("hello"), DisableMetrics: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if w.Code != http.StatusNotImplemented || !strings.Contains(w.Body.String(), "not_supported_error") {
+		t.Fatalf("disabled metrics status %d: %s", w.Code, w.Body.String())
+	}
+}
+
 func TestPrefixCacheMetrics(t *testing.T) {
 	s := server{cfg: Config{Metrics: func() gpu.BatchMetrics {
 		return gpu.BatchMetrics{PrefillTokens: 32, PrefillTokensReused: 96, PrefixCacheHits: 2}

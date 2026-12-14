@@ -33,7 +33,10 @@ curl -N http://127.0.0.1:9931/v1/chat/completions \
   }'
 ```
 
-The handler serves `/v1/models`, `/v1/chat/completions`, and `/v1/completions`, plus `/health` and Prometheus text at `/metrics`. An OpenAI client can use the base URL `http://127.0.0.1:9931/v1` and any nonempty placeholder API key.
+The handler serves `/v1/models`, `/v1/chat/completions`, and `/v1/completions`,
+plus `/health`. Enable Prometheus text at `/metrics` with `--metrics` or
+`LLAMA_ARG_ENDPOINT_METRICS=1`. An OpenAI client can use the base URL
+`http://127.0.0.1:9931/v1` and any nonempty placeholder API key.
 
 Use `--load-mode auto|mmap|none` to choose checkpoint loading for the whole
 model. `auto` tries a read-only mapping and falls back to buffered IO.

@@ -90,6 +90,8 @@ type Config struct {
 	EmbeddingSuffix []int
 	// Metrics, when present, reports scheduler state for /metrics.
 	Metrics func() gpu.BatchMetrics
+	// DisableMetrics returns HTTP 501 from /metrics instead of exposing counters.
+	DisableMetrics bool
 }
 
 type server struct {
@@ -152,7 +154,13 @@ func New(cfg Config) (http.Handler, error) {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", s.health)
-	mux.HandleFunc("GET /metrics", s.metrics)
+	if cfg.DisableMetrics {
+		mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, _ *http.Request) {
+			writeError(w, http.StatusNotImplemented, "metrics_disabled", "This server does not support the metrics endpoint")
+		})
+	} else {
+		mux.HandleFunc("GET /metrics", s.metrics)
+	}
 	mux.HandleFunc("GET /v1/models", s.models)
 	if cfg.Engine != nil {
 		mux.HandleFunc("POST /v1/chat/completions", func(w http.ResponseWriter, r *http.Request) {
@@ -201,7 +209,9 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 func writeError(w http.ResponseWriter, status int, code, message string) {
 	kind := "invalid_request_error"
-	if status >= 500 {
+	if status == http.StatusNotImplemented {
+		kind = "not_supported_error"
+	} else if status >= 500 {
 		kind = "server_error"
 	} else if status == http.StatusTooManyRequests {
 		kind = "rate_limit_error"

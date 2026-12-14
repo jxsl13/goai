@@ -26,6 +26,7 @@ type settings struct {
 	aliases                                   []string
 	httpTimeout                               time.Duration
 	strictModelName                           bool
+	metrics                                   bool
 	port, totalContext, parallel, slotContext int
 	batchSize, microBatch, threads            int
 	gpuLayers                                 int
@@ -69,6 +70,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	fs.BoolVar(&cfg.modelSource.Offline, "offline", false, "load local or cached models without network access")
 	fs.StringVar(&alias, "alias", "", "comma-separated model names for the API")
 	fs.BoolVar(&cfg.strictModelName, "strict-model-name", false, "require the served model name or an alias in requests")
+	fs.BoolVar(&cfg.metrics, "metrics", false, "enable the Prometheus metrics endpoint")
 	fs.StringVar(&cfg.host, "host", "127.0.0.1", "listen IP, hostname, or Unix .sock path")
 	fs.IntVar(&cfg.port, "port", 9931, "TCP listen port")
 	fs.Int64Var(&timeoutSeconds, "timeout", 3600, "HTTP read and write timeout in seconds, 0 to disable")
@@ -145,6 +147,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		{"kv-unified-per-slot", "LLAMA_ARG_KV_UNIFIED_PER_SLOT", nil},
 		{"n-gpu-layers", "LLAMA_ARG_N_GPU_LAYERS", []string{"ngl", "gpu-layers"}},
 		{"api-prefix", "LLAMA_ARG_API_PREFIX", nil},
+		{"metrics", "LLAMA_ARG_ENDPOINT_METRICS", nil},
 		{"api-key", "LLAMA_API_KEY", nil},
 		{"api-key-file", "LLAMA_ARG_API_KEY_FILE", nil},
 		{"reasoning", "LLAMA_ARG_REASONING", []string{"rea"}},
