@@ -92,6 +92,15 @@ func TestQuantPaddleOCRRejectsRopeSections(t *testing.T) {
 	}
 }
 
+func TestQuantPaddleOCRValidatesRopeBeforeLoadingWeights(t *testing.T) {
+	rf := paddleOCRGGUF(t, []any{int32(2), int32(1), int32(1), int32(0)})
+	rf.Metadata["paddleocr.rope.dimension_count"] = uint32(4)
+	delete(rf.Tensors, "token_embd.weight")
+	if _, err := nlp.QuantPaddleOCRFromGGUF(rf.Metadata, rf.Tensors); err == nil || !strings.Contains(err.Error(), "rotary width") {
+		t.Fatalf("expected the partial rotary width error before loading weights, got %v", err)
+	}
+}
+
 // TestPaddleOCRTextMatchesLlamaCpp replays greedy continuations that
 // llama.cpp produced from the real PaddleOCR-VL-1.5 GGUF on fixed token ids.
 // Set GOAI_PADDLEOCR_MODEL to the GGUF to run it. Each step is teacher forced

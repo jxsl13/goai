@@ -23,20 +23,24 @@ func QuantPaddleOCRFromGGUF(meta map[string]any, tensors map[string]gguf.QuantTe
 }
 
 func quantPaddleOCRFromGGUF(meta map[string]any, tensors map[string]gguf.QuantTensor, compactEmbedding bool) (*QuantLlama, error) {
-	q, err := quantLlamaArchFromGGUF("paddleocr", meta, tensors, compactEmbedding)
-	if err != nil {
-		return nil, err
-	}
-	if err := checkPaddleOCRRopeSections(meta, q); err != nil {
-		return nil, err
-	}
-	return q, nil
+	return quantLlamaArchFromGGUF("paddleocr", meta, tensors, compactEmbedding)
 }
 
-func checkPaddleOCRRopeSections(meta map[string]any, q *QuantLlama) error {
+func checkPaddleOCRRopeSections(meta map[string]any, query gguf.QuantTensor, heads int) error {
 	sections, ok := meta["paddleocr.rope.dimension_sections"].([]any)
-	if !ok || len(q.Blocks) == 0 || q.Blocks[0].Wq == nil || q.Config.Heads <= 0 {
+	if !ok || len(sections) == 0 {
 		return fmt.Errorf("nlp: PaddleOCR GGUF needs paddleocr.rope.dimension_sections")
+	}
+	if len(query.Shape) != 2 || query.Shape[0] <= 0 || query.Shape[0]%heads != 0 {
+		return fmt.Errorf("nlp: PaddleOCR query projection shape %v does not have %d heads", query.Shape, heads)
+	}
+	headDim := query.Shape[0] / heads
+	rotaryDim, err := metaOptionalPositiveInt(meta, "paddleocr.rope.dimension_count", headDim)
+	if err != nil {
+		return err
+	}
+	if rotaryDim != headDim {
+		return fmt.Errorf("nlp: PaddleOCR rotary width %d does not match head width %d", rotaryDim, headDim)
 	}
 	total := 0
 	for _, s := range sections {
@@ -54,7 +58,6 @@ func checkPaddleOCRRopeSections(meta map[string]any, q *QuantLlama) error {
 		}
 		total += n
 	}
-	headDim := q.Blocks[0].Wq.Out / q.Config.Heads
 	if 2*total != headDim {
 		return fmt.Errorf("nlp: PaddleOCR rope sections cover %d of %d head channels", 2*total, headDim)
 	}
