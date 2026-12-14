@@ -4194,6 +4194,7 @@ static bool recorder_dense_prefill(void *rec, void *x, void *weights, size_t off
                                    void *out, int m, int k, int n, int type);
 
 static bool dense_prefill_eligible(int rows, int k, int n, int type);
+static bool bf16_prefill_eligible(int m, int k, int n);
 static bool encode_expanded_quant_f16(void *rec, id<MTLBuffer> x, id<MTLBuffer> weights, NSUInteger offset,
     id<MTLBuffer> out, int m, int k, int n, int qt, bool cacheWeights);
 static int q4_0_cooperative_enabled(void);
@@ -6634,6 +6635,7 @@ int mtl_qmatmul_resident(const float* X, void* wbuf, size_t weightOffset, float*
         case 22: if (ensure_qmatmul_iq2() != 0 || gIQ2SGrid == nil) return -6; cooperative = M <= gCoopMaxM && iq2_s_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulIQ2SCooperative : gQMatMulIQ2S; iqGrid = gIQ2SGrid; break;
         case 23: if (ensure_qmatmul_iq4_xs() != 0) return -6; cooperative = M <= gCoopMaxM && iq4_xs_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulIQ4XSCooperative : gQMatMulIQ4XS; break;
         case 29: if (ensure_qmatmul_iq1() != 0 || gIQ1Grid == nil) return -6; cooperative = M <= gCoopMaxM && iq1_m_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulIQ1MCooperative : gQMatMulIQ1M; iqGrid = gIQ1Grid; break;
+        case 30: if (!bf16_prefill_eligible(M, K, N)) return 1; break;
         case 34: if (ensure_qmatmul_tq() != 0) return -6; cooperative = M <= gCoopMaxM && tq1_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulTQ1Cooperative : gQMatMulTQ1; break;
         case 35: if (ensure_qmatmul_tq() != 0) return -6; cooperative = M <= gCoopMaxM && tq2_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulTQ2Cooperative : gQMatMulTQ2; break;
         case 39: if (ensure_qmatmul_mxfp4() != 0) return -6; cooperative = M <= gCoopMaxM && mxfp4_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulMXFP4Cooperative : gQMatMulMXFP4; break;
@@ -6655,7 +6657,7 @@ int mtl_qmatmul_resident(const float* X, void* wbuf, size_t weightOffset, float*
         id<MTLCommandBuffer> cmd = [gQueue commandBuffer];
         if (cmd == nil) return -3;
         bool encoded = false;
-        if (mapped && M >= 2 && (qtype == 12 || qtype == 14)) {
+        if (qtype == 30 || (mapped && M >= 2 && (qtype == 12 || qtype == 14))) {
             void* rec = (__bridge void*)cmd;
             int rc = mtl_recorder_qmatmul(rec, (__bridge void*)xb, wbuf, weightOffset,
                 (__bridge void*)ob, M, K, N, qtype, 0, MTLProjectionScratch, 1);

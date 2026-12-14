@@ -3,12 +3,15 @@
 package metal_test
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"testing"
 
+	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/backend/metal"
 	"github.com/jxsl13/goai/format/gguf"
+	"github.com/jxsl13/goai/nn"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -176,4 +179,62 @@ func TestMappedBF16PrefillPreservesExponentRange(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestMappedEagerBF16Projection(t *testing.T) {
+	if !metal.Available() {
+		t.Skip("requires Metal")
+	}
+	const width = 512
+	weight := tensor.New(tensor.F32, tensor.Shape{width, width})
+	for i := range width {
+		weight.Storage().F32()[i*width+i] = 0x1p22
+	}
+	bytes, err := gguf.Quantize(weight, gguf.BF16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const name = "output.weight"
+	model := mappedProjectionFixture(t, name, bytes, gguf.BF16, width, width)
+	defer model.Close()
+	pages, offset, ok := model.MappedTensorPages(name)
+	if !ok {
+		t.Fatal("could not map BF16 weight pages")
+	}
+	dev := metal.Backend{}
+	resident, err := dev.MapQuant(pages, offset, uint32(gguf.BF16), width, width)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resident.Close()
+	const rows = 129
+	x := tensor.New(tensor.F32, tensor.Shape{rows, width})
+	for i := range x.Numel() {
+		x.Storage().F32()[i] = float32(i%17) * 0x1p-22
+	}
+	check := func(y *tensor.Tensor, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, v := range y.Storage().F32() {
+			if want := float32(i % 17); v != want {
+				t.Fatalf("output %d = %g, want %g", i, v, want)
+			}
+		}
+	}
+	check(resident.QMatMul(x))
+	narrow, err := x.Slice(0, 0, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resident.QMatMul(narrow); !errors.Is(err, backend.ErrQuantUnsupported) {
+		t.Fatalf("small eager BF16 projection returned %v", err)
+	}
+	linear, err := nn.NewMappedQuantLinear(model.Tensors[name], pages, offset)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer linear.Close()
+	check(linear.Forward(backend.NewContext().WithBackend(dev), narrow))
 }
