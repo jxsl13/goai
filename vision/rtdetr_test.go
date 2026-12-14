@@ -1,6 +1,7 @@
 package vision_test
 
 import (
+	"image"
 	"image/png"
 	"math"
 	"os"
@@ -158,3 +159,24 @@ func boxDist(a, b [4]float64) float64 {
 func abs(x float64) float64 { return math.Abs(x) }
 
 func sigmoidRef(x float64) float64 { return 1 / (1 + math.Exp(-x)) }
+
+func TestRTDETRDetectLimitsQueryClassPairs(t *testing.T) {
+	size := image.Pt(128, 96)
+	for _, dtype := range []tensor.Dtype{tensor.F32, tensor.F64} {
+		t.Run(dtype.String(), func(t *testing.T) {
+			m := openTinyRTDETR(t, vision.WithRTDETRDtype(dtype), vision.WithRTDETRInputSize(size.X, size.Y))
+			dets, err := m.Detect(backend.NewContext(), image.NewRGBA(image.Rectangle{Max: size}), 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(dets) != 20 {
+				t.Fatalf("got %d query/class pairs, want the top 20", len(dets))
+			}
+			for i := 1; i < len(dets); i++ {
+				if dets[i-1].Score < dets[i].Score {
+					t.Fatalf("detection %d scored above its predecessor", i)
+				}
+			}
+		})
+	}
+}

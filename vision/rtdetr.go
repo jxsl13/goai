@@ -545,8 +545,8 @@ type Detection struct {
 }
 
 // Detect resizes img bilinearly to the model's input size, runs Forward and
-// returns every (query, class) pair whose score exceeds threshold, highest
-// score first, as transformers' post_process_object_detection does.
+// returns the highest-scoring (query, class) pairs above threshold, up to
+// the number of decoder queries, as in transformers' post_process_object_detection.
 //
 // The resize has no antialiasing, unlike the PIL resize in transformers'
 // image processor, so large pages give slightly different scores; images
@@ -557,7 +557,7 @@ func (m *RTDETR) Detect(ctx *backend.Context, img image.Image, threshold float64
 		return nil, fmt.Errorf("vision: RTDETR.Detect: empty image")
 	}
 	size := m.cfg.inputSize
-	rgb := resizeRTDETRImage(img, size)
+	rgb := resizeRTDETRImage(img, size).Cast(m.dtype)
 	logits, boxes, err := m.Forward(ctx, rgb)
 	if err != nil {
 		return nil, err
@@ -579,7 +579,7 @@ func (m *RTDETR) Detect(ctx *backend.Context, img image.Image, threshold float64
 		}})
 	}
 	slices.SortStableFunc(out, func(a, b Detection) int { return cmp.Compare(b.Score, a.Score) })
-	return out, nil
+	return out[:min(len(out), logits.Shape()[1])], nil
 }
 
 // resizeRTDETRImage scales img to size with bilinear interpolation (half-pixel

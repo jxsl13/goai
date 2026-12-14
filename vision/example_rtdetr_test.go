@@ -31,7 +31,7 @@ func ExampleRTDETR_Detect() {
 	d := dets[0]
 	fmt.Printf("best: class %d, box width %.0f px of 256\n", d.Class, d.Box[2]-d.Box[0])
 	// Output:
-	// 60 candidates for 3 classes
+	// 20 candidates for 3 classes
 	// best: class 2, box width 38 px of 256
 }
 
