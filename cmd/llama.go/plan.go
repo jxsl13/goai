@@ -299,7 +299,8 @@ func findPlanMemory(model gpu.ModelMemory, user settings, budget int64, slots, p
 			break
 		}
 	}
-	return gpu.MetalMemoryRequest{}, gpu.MetalMemoryCapacity{}, memoryPlanError(model, failed, last)
+	allowQ8 := !user.unifiedKV && user.kvPoolBytes == 0 && user.speculative != gpu.SpeculativeMTP
+	return gpu.MetalMemoryRequest{}, gpu.MetalMemoryCapacity{}, memoryPlanError(model, failed, last, allowQ8)
 }
 
 func planMemoryRequest(model gpu.ModelMemory, user settings, budget int64, slots, rows int, paged bool) gpu.MetalMemoryRequest {
@@ -330,7 +331,7 @@ func planMemoryRequest(model gpu.ModelMemory, user settings, budget int64, slots
 	return req
 }
 
-func memoryPlanError(model gpu.ModelMemory, request gpu.MetalMemoryRequest, failure error) error {
+func memoryPlanError(model gpu.ModelMemory, request gpu.MetalMemoryRequest, failure error, allowQ8 bool) error {
 	lower, upper := request.Budget, int64(math.MaxInt64)
 	original := request.Budget
 	request.Budget = upper
@@ -346,8 +347,17 @@ func memoryPlanError(model gpu.ModelMemory, request gpu.MetalMemoryRequest, fail
 		}
 	}
 	hint := "use a smaller quant"
-	if model.SupportsQ8KV && !request.Q8 {
-		hint += " or set --kv-type q8"
+	if allowQ8 && model.SupportsQ8KV && !request.Q8 && request.Slots == 1 {
+		alternate := request
+		alternate.Budget = original
+		alternate.Q8, alternate.Paged = true, false
+		alternate.PoolBytes, alternate.PoolTokens = 0, 0
+		if alternate.Context == 0 {
+			alternate.Context = model.TrainedContext
+		}
+		if _, err := model.PlanMetalMemory(alternate); err == nil {
+			hint += " or set --kv-type q8"
+		}
 	}
 	return fmt.Errorf("llama.go: Metal plan needs %.2f more GiB, %s: %w", float64(lower-original)/float64(gib), hint, failure)
 }

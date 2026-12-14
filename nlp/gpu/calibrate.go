@@ -204,7 +204,7 @@ func (r calibrationRun) hasSamples(estimate time.Duration, count int) bool {
 }
 
 func (r calibrationRun) decode(point calibrationPoint, estimate time.Duration) (time.Duration, error) {
-	if !r.hasTime(estimate) {
+	if !r.hasSamples(estimate, calibrationSteps) {
 		return 0, nil
 	}
 	active := make([]gpudecode.BatchSequence, 0, point.streams)
@@ -214,20 +214,18 @@ func (r calibrationRun) decode(point calibrationPoint, estimate time.Duration) (
 		}
 	}()
 	for range point.streams {
-		if !r.hasTime(estimate) {
-			return 0, nil
-		}
 		seq := r.dec.NewSequence()
 		if seq == nil {
 			return 0, nil
 		}
 		active = append(active, seq)
-		if err := r.positioner.AdvanceUncomputed(seq, point.position); err != nil {
-			if errors.Is(err, errMetalKVPoolExhausted) {
-				return 0, nil
-			}
-			return 0, err
-		}
+	}
+	err := r.position(active, point.position)
+	if errors.Is(err, errMetalKVPoolExhausted) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
 	}
 	tokens := make([]int32, point.streams)
 	for i := range tokens {
@@ -240,13 +238,32 @@ func (r calibrationRun) decode(point calibrationPoint, estimate time.Duration) (
 	})
 }
 
+func (r calibrationRun) position(active []gpudecode.BatchSequence, position int) error {
+	if batched, ok := r.dec.(interface {
+		prepareCalibrationPositions([]gpudecode.BatchSequence, int, int) error
+	}); ok {
+		return batched.prepareCalibrationPositions(active, position, calibrationSteps)
+	}
+	for _, seq := range active {
+		if err := r.positioner.AdvanceUncomputed(seq, position); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (r calibrationRun) median(estimate time.Duration, sample func() (time.Duration, error)) (time.Duration, error) {
 	var timed [calibrationRuns]time.Duration
 	for i := range calibrationSteps {
 		if !r.hasTime(estimate) {
 			return 0, nil
 		}
-		elapsed, err := sample()
+		var elapsed time.Duration
+		err := withBatchResources(r.dec, func() error {
+			var sampleErr error
+			elapsed, sampleErr = sample()
+			return sampleErr
+		})
 		switch {
 		case errors.Is(err, errMetalKVPoolExhausted):
 			return 0, nil

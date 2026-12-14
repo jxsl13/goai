@@ -105,6 +105,15 @@ func makeStartupPlan(ctx context.Context, raw *gguf.RawFileHandle, path string, 
 			case len(cfg.planning.observed) > 0:
 				report.Source = "observed cache"
 			}
+			current, probeErr := hwprobe.Probe()
+			if probeErr != nil {
+				return startupPlan{}, fmt.Errorf("llama.go: refresh Metal memory after calibration: %w", probeErr)
+			}
+
+			if err := report.refreshMemory(current, fallbackConfig); err != nil {
+				return startupPlan{}, err
+			}
+			host = report.Host
 		}
 	}
 	hasTiming := measured != nil && slices.ContainsFunc(measured.Decode, func(sample gpu.DecodeTiming) bool {
@@ -138,6 +147,19 @@ func makeStartupPlan(ctx context.Context, raw *gguf.RawFileHandle, path string, 
 	return report, nil
 }
 
+func (s *startupPlan) refreshMemory(current hwprobe.Host, cfg settings) error {
+	// Use a fresh budget after closing the temporary decoder. Keep the
+	// pre-calibration utilization and power identity with the measurements.
+	s.Host.MetalBudget = current.MetalBudget
+	s.Host.MetalAllocated = current.MetalAllocated
+	s.Host.HostAvailable = current.HostAvailable
+	plan, err := MakePlan(s.Host, s.Model, nil, cfg)
+	if err == nil {
+		s.Plan = plan
+	}
+	return err
+}
+
 func cachedStartupCalibration(path string, log io.Writer) *calibrationRecord {
 	record, err := readCalibration(path)
 	if err != nil {
@@ -157,14 +179,29 @@ func setupCalibrationCache(raw *gguf.RawFileHandle, path string, host hwprobe.Ho
 	return key.file(cache)
 }
 
+func calibrationProbePlan(plan Plan, model gpu.ModelMemory) Plan {
+	probe := plan
+	probe.Capacity = min(64, plan.Capacity)
+	probe.MaxContext = min(16384, plan.MaxContext)
+	probe.Speculation = gpu.SpeculativeAuto
+	if plan.PoolTokens > 0 {
+		perToken := model.KVBytes(false)
+		// Calibration commits real pages. Leave room for one serving
+		// context instead of growing the transient pool to the serving cap.
+		spare := int64(plan.PoolTokens) - int64(plan.MaxContext)
+		anchor := int64(min(512, plan.MaxContext))
+		tokens := max(anchor, spare)
+		probe.PoolBytes = min(plan.PoolBytes, tokens*perToken)
+		probe.MaxContext = min(probe.MaxContext, int(tokens))
+	}
+	return probe
+}
+
 func probeCalibration(ctx context.Context, raw *gguf.RawFileHandle, cfg settings, plan Plan, host hwprobe.Host,
 	model gpu.ModelMemory, tokenizer serve.Tokenizer, log io.Writer) (*gpu.Calibration, error) {
 	ctx, cancel := context.WithTimeout(ctx, cfg.planning.calibrateBudget)
 	defer cancel()
-	probePlan := plan
-	probePlan.Capacity = min(64, plan.Capacity)
-	probePlan.MaxContext = min(16384, plan.MaxContext)
-	probePlan.Speculation = gpu.SpeculativeAuto
+	probePlan := calibrationProbePlan(plan, model)
 	dec, err := openPlannedDecoder(raw, cfg, probePlan, false)
 	if err != nil {
 		return nil, err
