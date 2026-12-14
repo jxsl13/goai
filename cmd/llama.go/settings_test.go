@@ -123,3 +123,27 @@ func TestLlamaServerGenerationFlags(t *testing.T) {
 		}
 	}
 }
+
+func TestCachePromptAndEOSFlags(t *testing.T) {
+	for _, spec := range []struct {
+		name   string
+		extra  []string
+		env    string
+		cache  bool
+		ignore bool
+	}{
+		{name: "default", cache: true},
+		{name: "env disabled", env: "false"},
+		{name: "disable flag overrides env", env: "true", extra: []string{"--no-cache-prompt", "--ignore-eos"}, ignore: true},
+		{name: "enable flag overrides env", env: "false", extra: []string{"--cache-prompt"}, cache: true},
+		{name: "last flag wins", extra: []string{"--no-cache-prompt", "--cache-prompt"}, cache: true},
+	} {
+		t.Run(spec.name, func(t *testing.T) {
+			cfg, err := parseSettings(append([]string{"-m", "cli.gguf"}, spec.extra...), io.Discard,
+				func(key string) (string, bool) { return spec.env, key == "LLAMA_ARG_CACHE_PROMPT" && spec.env != "" })
+			if err != nil || cfg.cachePrompt != spec.cache || cfg.generation.IgnoreEOS != spec.ignore {
+				t.Fatalf("cache=%v ignoreEOS=%v err=%v", cfg.cachePrompt, cfg.generation.IgnoreEOS, err)
+			}
+		})
+	}
+}

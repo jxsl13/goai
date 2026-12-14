@@ -40,7 +40,7 @@ func (b *batchIteration) sharePromptPrefixes(dec concurrentPromptDecoder, runnin
 	b.prefixOrder = b.prefixOrder[:0]
 	pending := false
 	for i, r := range running {
-		if !r.mtp && len(r.history)-1 >= sharedPromptBlock {
+		if r.reusePrompt && !r.mtp && len(r.history)-1 >= sharedPromptBlock {
 			b.prefixOrder = append(b.prefixOrder, i)
 			pending = pending || r.pos < len(r.history)-1
 		}

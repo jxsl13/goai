@@ -83,7 +83,7 @@ func openEngine(raw *gguf.RawFileHandle, cfg settings, checkpointContext int) (m
 		return metalEngine{}, err
 	}
 	scheduler, err := gpu.NewBatchScheduler(dec, gpu.BatchSchedulerConfig{
-		TokenBudget: cfg.tokenBudget(), ReusePrompt: true, Speculative: cfg.speculative,
+		TokenBudget: cfg.tokenBudget(), ReusePrompt: cfg.cachePrompt, Speculative: cfg.speculative,
 	})
 	if err != nil {
 		dec.Close()

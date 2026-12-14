@@ -211,6 +211,9 @@ func (s *server) generate(ctx context.Context, stream Stream, req generationRequ
 		last = now
 		s.stats.outputTokens.Add(1)
 		if slices.Contains(s.cfg.EOS, id) {
+			if req.ignoreEOS {
+				continue
+			}
 			finish = "stop"
 			break
 		}

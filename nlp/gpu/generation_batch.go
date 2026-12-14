@@ -21,8 +21,11 @@ type BatchRequest struct {
 	// Sampler selects a token from the next-token logits.
 	Sampler nlp.TokenSampler
 	// LogitBias adds per-token scores before history penalties and sampling.
+	// A negative infinite score masks a token.
 	// IDs outside the model vocabulary are ignored.
 	LogitBias map[int]float32
+	// CachePrompt overrides the scheduler's default prefix reuse for this request.
+	CachePrompt *bool
 	// Options specify per-sequence stopping and streaming.
 	Options []nlp.GenerateOption
 	// Logprobs requests the chosen token's log probability and this many
@@ -55,6 +58,9 @@ func GenerateBatch(dec gpudecode.BatchedLlama, requests []BatchRequest) ([][]int
 	}()
 	ctx := dec.Ctx()
 	for i, req := range requests {
+		if req.CachePrompt != nil && *req.CachePrompt {
+			return nil, fmt.Errorf("nlp/gpu: batch request %d uses prompt caching without a scheduler", i)
+		}
 		if req.Logprobs != nil {
 			return nil, fmt.Errorf("nlp/gpu: batch request %d uses logprobs without a scheduler", i)
 		}
@@ -201,11 +207,15 @@ func GenerateBatch(dec gpudecode.BatchedLlama, requests []BatchRequest) ([][]int
 
 func validateBatchLogitBias(bias map[int]float32) error {
 	for id, value := range bias {
-		if id < 0 || !(value >= -100 && value <= 100) {
+		if id < 0 || !(value >= -100 && value <= 100) && !hardLogitMask(value) {
 			return fmt.Errorf("nlp/gpu: invalid logit bias for token %d", id)
 		}
 	}
 	return nil
+}
+
+func hardLogitMask(value float32) bool {
+	return math.IsInf(float64(value), -1)
 }
 
 func sampleBatchRow(sampler nlp.TokenSampler, row []float32, logits []float64, history []int, bias map[int]float32) int {
@@ -217,7 +227,11 @@ func sampleBatchRow(sampler nlp.TokenSampler, row []float32, logits []float64, h
 	}
 	for id, value := range bias {
 		if uint(id) < uint(len(logits)) {
-			logits[id] += float64(value)
+			if hardLogitMask(value) {
+				logits[id] = math.Inf(-1)
+			} else {
+				logits[id] += float64(value)
+			}
 		}
 	}
 	if sampler == nil {

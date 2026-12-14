@@ -48,6 +48,8 @@ type Tokenizer interface {
 
 // GenerationDefaults provides values for omitted completion request fields.
 type GenerationDefaults struct {
+	// IgnoreEOS masks end-of-generation tokens by default.
+	IgnoreEOS bool
 	// MaxTokens is the default output budget. Zero uses 256 and -1 uses the remaining context.
 	MaxTokens int
 	// Seed is optional. A nil seed samples from a new random sequence for each request.

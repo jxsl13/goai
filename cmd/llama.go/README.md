@@ -75,3 +75,13 @@ The server uses the GGUF pooling mode and defaults to L2 normalization.
 Use `--pooling` or `--embd-normalize` to select another mode.
 Use `"encoding_format":"base64"` for
 base64-encoded little-endian float32 vectors.
+
+Use `--cache-prompt` or `--no-cache-prompt` to set the default for
+prefix reuse. `LLAMA_ARG_CACHE_PROMPT` also sets the default. A request
+can override it with `"cache_prompt": false` or `true`. Cold requests
+evaluate their own prompt and do not publish reusable prefixes.
+
+Use `--ignore-eos` to mask the model's end-of-generation tokens for
+fixed-length runs. A request can override it with `"ignore_eos": false`
+or `true`. Stop strings and the output token limit still apply.
+Structured output requires EOS to end its grammar.

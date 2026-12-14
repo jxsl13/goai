@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -537,4 +538,55 @@ func TestCompletionGenerationDefaults(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRequestCachePromptAndIgnoreEOS(t *testing.T) {
+	var seen gpu.BatchRequest
+	h, err := New(Config{
+		Model: "local", Context: 32, Vocabulary: 256, Tokenizer: bytesTokenizer{}, EOS: []int{3},
+		Generation: GenerationDefaults{IgnoreEOS: true},
+		Engine: testEngine(func(_ context.Context, req gpu.BatchRequest) (Stream, error) {
+			seen = req
+			if math.IsInf(float64(req.LogitBias[3]), -1) {
+				return &testStream{ids: []int{65, 66}}, nil
+			}
+			return &testStream{ids: []int{3, 66}}, nil
+		}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := post(h, "/v1/completions", `{"model":"local","prompt":"test","cache_prompt":false,"max_tokens":2}`)
+	if w.Code != http.StatusOK || seen.CachePrompt == nil || *seen.CachePrompt ||
+		!math.IsInf(float64(seen.LogitBias[3]), -1) || !strings.Contains(w.Body.String(), `"text":"AB"`) ||
+		!strings.Contains(w.Body.String(), `"finish_reason":"length"`) {
+		t.Fatalf("default ignore EOS and cold request: status=%d body=%s request=%+v", w.Code, w.Body, seen)
+	}
+	w = post(h, "/v1/completions", `{"model":"local","prompt":"test","cache_prompt":true,"ignore_eos":false,"max_tokens":2}`)
+	if w.Code != http.StatusOK || seen.CachePrompt == nil || !*seen.CachePrompt ||
+		math.IsInf(float64(seen.LogitBias[3]), -1) || !strings.Contains(w.Body.String(), `"finish_reason":"stop"`) {
+		t.Fatalf("explicit EOS and warm request: status=%d body=%s request=%+v", w.Code, w.Body, seen)
+	}
+}
+
+func ExampleGenerationDefaults() {
+	var budget int
+	handler, err := New(Config{
+		Model: "local", Context: 1024, Vocabulary: 256, Tokenizer: bytesTokenizer{},
+		Generation: GenerationDefaults{MaxTokens: 32, IgnoreEOS: true},
+		Engine: testEngine(func(_ context.Context, req gpu.BatchRequest) (Stream, error) {
+			budget = req.MaxNew
+			return &testStream{ids: []int{65}}, nil
+		}),
+	})
+	if err != nil {
+		panic(err)
+	}
+	first := post(handler, "/v1/completions", `{"model":"local","prompt":"Say hello"}`)
+	fmt.Println(first.Code, budget)
+	second := post(handler, "/v1/completions", `{"model":"local","prompt":"Say hello","max_tokens":5}`)
+	fmt.Println(second.Code, budget)
+	// Output:
+	// 200 32
+	// 200 5
 }
