@@ -62,9 +62,8 @@ int mtl_available(void);
 // Returns an owned copy of the active MTLDevice name, or NULL if unavailable.
 char* mtl_copy_device_name(void);
 
-// mtl_available_memory writes the remaining recommended working-set budget in
-// bytes and returns 1 when the device reports a limit.
-int mtl_available_memory(unsigned long long* bytes);
+// mtl_memory_budget samples the active device and reports whether it has a working-set limit.
+int mtl_memory_budget(uint64_t *limit, uint64_t *allocated, uint64_t *registryID);
 
 // mtl_matmul_f32 computes C[M,N] = A[M,K]·B[K,N], all row-major float32.
 // Returns 0 on success, nonzero on failure.
