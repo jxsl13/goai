@@ -5,10 +5,10 @@ import (
 	"unicode/utf8"
 )
 
-func inkling2SplitSeq(text string) iter.Seq[string] {
+func splitCaseAwareBPE(text string, numbers int, contractions bool) iter.Seq[string] {
 	return func(yield func(string) bool) {
 		for len(text) > 0 {
-			n := inkling2PieceLen(text)
+			n := caseAwareBPEPieceLen(text, numbers, contractions)
 			if !yield(text[:n]) {
 				return
 			}
@@ -17,13 +17,13 @@ func inkling2SplitSeq(text string) iter.Seq[string] {
 	}
 }
 
-// Inkling uses the GPT-4o boundaries from llama.cpp: case-aware words,
-// word-final contractions, digit groups of three, and symbol runs with slashes.
-func inkling2PieceLen(text string) int {
+// GPT-4o and Tekken share the case-aware word and symbol rules. Their
+// number widths and treatment of contractions differ.
+func caseAwareBPEPieceLen(text string, numbers int, contractions bool) int {
 	first, size := utf8.DecodeRuneInString(text)
 	if isNumberR(first) {
 		n := size
-		for i := 1; i < 3 && n < len(text); i++ {
+		for i := 1; i < numbers && n < len(text); i++ {
 			r, width := utf8.DecodeRuneInString(text[n:])
 			if !isNumberR(r) {
 				break
@@ -33,13 +33,19 @@ func inkling2PieceLen(text string) int {
 		return n
 	}
 	if first != '\r' && first != '\n' && !isLetterR(first) {
-		if end := inkling2WordLen(text[size:]); end > 0 {
+		if end := caseAwareBPEWordLen(text[size:]); end > 0 {
 			n := size + end
-			return n + bpeFoldedContraction(text[n:])
+			if contractions {
+				return n + bpeFoldedContraction(text[n:])
+			}
+			return n
 		}
 	}
-	if n := inkling2WordLen(text); n > 0 {
-		return n + bpeFoldedContraction(text[n:])
+	if n := caseAwareBPEWordLen(text); n > 0 {
+		if contractions {
+			return n + bpeFoldedContraction(text[n:])
+		}
+		return n
 	}
 	return bpeSymbolSpacePiece(text, first, size, false, true)
 }
@@ -48,7 +54,7 @@ func inkling2PieceLen(text string) int {
 // requires at least one non-uppercase letter or mark. If the second run is
 // empty, the first can give up its last neutral rune. Otherwise the fallback
 // consumes an uppercase-only run. The reference's case gates use ASCII ranges.
-func inkling2WordLen(text string) int {
+func caseAwareBPEWordLen(text string) int {
 	upper, neutralEnd := 0, 0
 	for upper < len(text) {
 		r, size := utf8.DecodeRuneInString(text[upper:])

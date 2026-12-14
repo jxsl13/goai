@@ -1,6 +1,9 @@
 package nlp
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // §R90: the GPT-2 byte→Unicode table maps printable bytes to themselves and the rest
 // to U+0100+, is a bijection over all 256 bytes, and puts space at 'Ġ' and newline at
@@ -67,4 +70,14 @@ func FuzzBPEByteRoundTrip(f *testing.F) {
 			t.Errorf("byte round-trip %q → %q", s, back)
 		}
 	})
+}
+
+func TestBPEFromGGUFRejectsUnknownPreTokenizer(t *testing.T) {
+	_, err := BPEFromGGUF(map[string]any{
+		ggufTokModel: "gpt2", ggufTokTokens: []any{"a", "b"},
+		"tokenizer.ggml.pre": "future-splitter",
+	})
+	if err == nil || !strings.Contains(err.Error(), "future-splitter") {
+		t.Fatalf("unknown pre-tokenizer error = %v", err)
+	}
 }
