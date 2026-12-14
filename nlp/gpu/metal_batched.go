@@ -497,7 +497,8 @@ func (b *batchedMetalDecoder) recordLayer(r recorder, attention metalBatchAttent
 	q, k, v := d.q.b, d.k.b, d.v_.b
 	qStride, kvStride, kOff, vOff := d.qDim, d.kvDim, 0, 0
 	projection := layer.wqkv
-	if projection == nil && rows >= layer.minMixedQKVRows {
+	if projection == nil && rows >= layer.minMixedQKVRows &&
+		(layer.maxMixedQKVRows == 0 || rows <= layer.maxMixedQKVRows) {
 		projection = layer.wqkvPrefill
 	}
 	if projection != nil {
@@ -533,13 +534,7 @@ func (b *batchedMetalDecoder) recordLayer(r recorder, attention metalBatchAttent
 	if err := recordBarrier(r); err != nil {
 		return err
 	}
-	if err := d.recordOProj(r, layer, rows); err != nil {
-		return err
-	}
-	if err := recordBarrier(r); err != nil {
-		return err
-	}
-	if err := d.recordFFNSublayer(r, nil, layer, rows); err != nil {
+	if err := d.recordAttentionFFN(r, nil, layer, rows); err != nil {
 		return err
 	}
 	return recordBarrier(r)

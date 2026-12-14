@@ -287,3 +287,113 @@ func TestMappedQuantExpertProjection(t *testing.T) {
 		})
 	}
 }
+
+func TestMappedQKVGroupOffsets(t *testing.T) {
+	if !Available() || !strings.HasPrefix(DeviceName(), "Apple M2") {
+		t.Skip("requires the Metal short-prefill kernel")
+	}
+	const k = 256
+	widths := [...]int{512, 64, 64}
+	types := [...]gguf.QuantType{gguf.Q4_K, gguf.Q4_K, gguf.Q6_K}
+	names := [...]string{"q.weight", "k.weight", "v.weight"}
+	matrices := make(map[string]*tensor.Tensor)
+	format := make(map[string]gguf.QuantType)
+	for i, name := range names {
+		matrix := tensor.New(tensor.F32, tensor.Shape{widths[i], k})
+		for j := range matrix.Storage().F32() {
+			matrix.Storage().F32()[j] = float32(math.Sin(float64(j)*0.037+float64(i))) * 0.125
+		}
+		matrices[name], format[name] = matrix, types[i]
+	}
+	file, err := os.CreateTemp(t.TempDir(), "*.gguf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	if err := gguf.WriteQuantized(file, &gguf.File{Version: 3, Tensors: matrices}, format); err != nil {
+		t.Fatal(err)
+	}
+	size, err := file.Seek(0, io.SeekCurrent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := int64(os.Getpagesize())
+	if err := file.Truncate((size + page - 1) / page * page); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := gguf.OpenRaw(file.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	dev := Backend{}
+	var mapped, copied [3]gpudecode.Weight
+	for i, name := range names {
+		mapped[i], err = dev.MapDecodeWeight(raw, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer mapped[i].Close()
+		if mapped[i].(*mappedDecodeWeight).offset == 0 {
+			t.Fatalf("%s fixture did not exercise a mapped offset", name)
+		}
+		copied[i], err = dev.UploadDecodeWeight(raw.Tensors[name].Data, uint32(types[i]), widths[i], k)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer copied[i].Close()
+	}
+	direct, err := NewResidentQGroup(mapped[:]...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer direct.Close()
+	if direct.handle != nil || direct.MaxPrefillRows() != 32 || !direct.SupportsShortPrefill() || direct.SupportsSingleToken() {
+		t.Fatal("mapped QKV group must use direct small-batch tiles without expanding its weights")
+	}
+	reference, err := NewResidentQGroup(copied[:]...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reference.Close()
+	for _, rows := range []int{2, 4, 17} {
+		t.Run(fmt.Sprint(rows), func(t *testing.T) {
+			values := make([]float32, rows*k)
+			for i := range values {
+				values[i] = float32(math.Cos(float64(i)*0.057)) * 0.25
+			}
+			input, err := NewDeviceBufferF32(values)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer input.Release()
+			project := func(group *ResidentQGroup) []float32 {
+				t.Helper()
+				out, err := NewDeviceBufferF32(make([]float32, rows*group.n))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer out.Release()
+				rec, err := NewRecorder()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer rec.Free()
+				if err := rec.QMatMulResidentGroup(input, group, out, rows); err != nil {
+					t.Fatal(err)
+				}
+				if err := rec.Finish(); err != nil {
+					t.Fatal(err)
+				}
+				host := make([]float32, rows*group.n)
+				if err := out.DownloadF32(host); err != nil {
+					t.Fatal(err)
+				}
+				return host
+			}
+			if !slices.Equal(project(direct), project(reference)) {
+				t.Fatal("mapped offsets changed grouped QKV results")
+			}
+		})
+	}
+}

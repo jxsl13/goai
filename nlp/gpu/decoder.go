@@ -316,9 +316,9 @@ type block struct {
 	// nil = fall back to wq/wk/wv (quantized blocks whose projections mix quant types).
 	wqkv linear
 	// wqkvPrefill groups mixed quantized projections when the batch meets
-	// minMixedQKVRows. Other batches use the individual wq/wk/wv weights.
-	wqkvPrefill     linear
-	minMixedQKVRows int
+	// allowed row range. Other batches use the individual wq/wk/wv weights.
+	wqkvPrefill                      linear
+	minMixedQKVRows, maxMixedQKVRows int
 	// wGU is the column-fused ffn_gate|ffn_up projection: one [in, 2·hidden] weight whose output row
 	// is [gate | up]. Non-nil (built when ops.fusedGateUp) = recordFFN runs one
 	// GEMV into the gu buffer + one SwiGLUHalves; nil = the separate wG/wU two-GEMV SwiGLU path.
@@ -868,38 +868,38 @@ func (d *Decoder) recordOutputProjection(r recorder, b block, input buffer, rows
 	return e
 }
 
-// recordDecodeAttentionFFN keeps a fused projection epilogue when available.
+// recordAttentionFFN keeps a fused projection epilogue when available.
 // Otherwise the residual add and the FFN input norm can share one dispatch.
-func (d *Decoder) recordDecodeAttentionFFN(r recorder, experts expertMixRecorder, b block) error {
+func (d *Decoder) recordAttentionFFN(r recorder, experts expertMixRecorder, b block, rows int) error {
 	fused, ok := r.(interface {
-		ResidualRMSNorm(residual, update, gain, out buffer, dim int, eps float32) (bool, error)
+		ResidualRMSNorm(residual, update, gain, out buffer, rows, dim int, eps float32) (bool, error)
 	})
 	if !ok || d.normGroups > 1 || d.lnBias || d.postNorm || d.sandwich || d.parallelRes || d.parallelTwoNorm ||
-		b.oBias != nil || b.moeRouter != nil || d.residualWeights != nil {
-		return firstErr(d.recordOProj(r, b, 1), recordBarrier(r), d.recordFFNSublayer(r, experts, b, 1))
+		b.oBias != nil || b.gAttn2 != nil || b.moeRouter != nil || d.residualWeights != nil {
+		return firstErr(d.recordOProj(r, b, rows), recordBarrier(r), d.recordFFNSublayer(r, experts, b, rows))
 	}
 	if q, ok := b.wo.(quantLinear); ok {
-		if err := q.accumulate(r, d.attn.b, d.dx.b, 1); err != gpudecode.ErrQuantAccUnsupported {
+		if err := q.accumulate(r, d.attn.b, d.dx.b, rows); err != gpudecode.ErrQuantAccUnsupported {
 			if err != nil {
 				return err
 			}
-			return firstErr(recordBarrier(r), d.recordFFNSublayer(r, experts, b, 1))
+			return firstErr(recordBarrier(r), d.recordFFNSublayer(r, experts, b, rows))
 		}
 	} else {
-		return firstErr(d.recordOProj(r, b, 1), recordBarrier(r), d.recordFFNSublayer(r, experts, b, 1))
+		return firstErr(d.recordOProj(r, b, rows), recordBarrier(r), d.recordFFNSublayer(r, experts, b, rows))
 	}
-	if err := firstErr(b.wo.record(r, d.attn.b, d.ao.b, 1), recordBarrier(r)); err != nil {
+	if err := firstErr(b.wo.record(r, d.attn.b, d.ao.b, rows), recordBarrier(r)); err != nil {
 		return err
 	}
-	used, err := fused.ResidualRMSNorm(d.dx.b, d.ao.b, b.gFFN, d.xn2.b, d.d, d.eps)
+	used, err := fused.ResidualRMSNorm(d.dx.b, d.ao.b, b.gFFN, d.xn2.b, rows, d.d, d.eps)
 	if err != nil {
 		return err
 	}
 	if used {
-		return firstErr(recordBarrier(r), d.recordFFN(r, b, d.xn2.b, 1))
+		return firstErr(recordBarrier(r), d.recordFFN(r, b, d.xn2.b, rows))
 	}
-	return firstErr(d.binElem(r, d.dx.b, d.ao.b, d.dx.b, binaryAdd, 1, d.d),
-		recordBarrier(r), d.recordFFNSublayer(r, experts, b, 1))
+	return firstErr(d.binElem(r, d.dx.b, d.ao.b, d.dx.b, binaryAdd, rows, d.d),
+		recordBarrier(r), d.recordFFNSublayer(r, experts, b, rows))
 }
 
 // recordDownProj records the FFN down-projection's residual epilogue: dx += act·Wdown, either fused
@@ -3856,6 +3856,9 @@ func newQuantizedTransformer(cfg nlp.LlamaConfig, embedding *tensor.Tensor, norm
 			}
 			gb.minMixedQKVRows = 24
 			if q, ok := gb.wqkvPrefill.(quantLinear); ok {
+				if group, ok := q.w.(interface{ MaxPrefillRows() int }); ok {
+					gb.maxMixedQKVRows = group.MaxPrefillRows()
+				}
 				if group, ok := q.w.(interface{ SupportsShortPrefill() bool }); ok && group.SupportsShortPrefill() {
 					gb.minMixedQKVRows = 2
 					if tokenGroup, ok := q.w.(interface{ SupportsSingleToken() bool }); ok && tokenGroup.SupportsSingleToken() {
@@ -4073,7 +4076,7 @@ func (d *Decoder) encodeStep(pos int, logits bool) (recorder, error) {
 		}
 		e = firstErr(e, d.recordMHAStorage(r, &features, qBuf, b.kC, b.vC, d.attn.b, b.attentionSinks, 1, pos+1, b.attentionWindow, d.kvStorage))
 		e = firstErr(e, recordBarrier(r))
-		e = firstErr(e, d.recordDecodeAttentionFFN(r, features.experts, b))
+		e = firstErr(e, d.recordAttentionFFN(r, features.experts, b, 1))
 		e = firstErr(e, recordBarrier(r))
 		if e != nil {
 			r.Free()
@@ -4544,7 +4547,8 @@ func (d *Decoder) runPrefillChunk(tokens []int, pos int, lastOnly, cacheOnly boo
 		e := d.recordAttnNorm(r, b, k)
 		attnK, attnV, attentionStorage := b.kC, b.vC, d.kvStorage
 		prefillQKV := b.wqkv
-		mixedQKV := prefillQKV == nil && b.wqkvPrefill != nil && k >= b.minMixedQKVRows
+		mixedQKV := prefillQKV == nil && b.wqkvPrefill != nil && k >= b.minMixedQKVRows &&
+			(b.maxMixedQKVRows == 0 || k <= b.maxMixedQKVRows)
 		if mixedQKV {
 			prefillQKV = b.wqkvPrefill
 		}

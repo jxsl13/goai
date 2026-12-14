@@ -16,7 +16,7 @@ func TestMixedQKVDecodeExact(t *testing.T) {
 	const k = 256
 	ns := [3]int{512, 32, 64}
 	weights := uploadMixedQGroupWeights(t, k, ns)
-	group, err := NewResidentQGroup(weights[:]...)
+	group, err := NewResidentQGroup(weights[0], weights[1], weights[2])
 	if err != nil {
 		t.Fatal(err)
 	}

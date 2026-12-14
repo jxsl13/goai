@@ -5,6 +5,7 @@ package metal_test
 import (
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -17,28 +18,38 @@ func TestResidualRMSNormMatchesSplit(t *testing.T) {
 	if !strings.HasPrefix(metal.DeviceName(), "Apple M2") {
 		t.Skip("requires Apple M2")
 	}
+	for _, rows := range []int{1, 4, 17} {
+		t.Run(strconv.Itoa(rows), func(t *testing.T) { checkResidualRMSNorm(t, rows) })
+	}
+}
+
+func checkResidualRMSNorm(t *testing.T, rows int) {
+	t.Helper()
 	const dim = 2048
 	const eps = 1e-5
-	x, y, g := make([]float32, dim), make([]float32, dim), make([]float32, dim)
+	size := rows * dim
+	x, y, g := make([]float32, size), make([]float32, size), make([]float32, dim)
 	for i := range x {
 		x[i] = float32((i%73)-36) / 31
 		y[i] = float32((i%109)-54) / 47
+	}
+	for i := range g {
 		g[i] = 0.75 + float32(i%19)/40
 	}
 	control := profileBuffer(t, x)
 	residual := profileBuffer(t, x)
 	update, gain := profileBuffer(t, y), profileBuffer(t, g)
-	want, got := profileBuffer(t, make([]float32, dim)), profileBuffer(t, make([]float32, dim))
+	want, got := profileBuffer(t, make([]float32, size)), profileBuffer(t, make([]float32, size))
 
 	ordinary, err := metal.NewRecorder()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer ordinary.Free()
-	if err := ordinary.BinaryN(control, update, control, 0, dim); err != nil {
+	if err := ordinary.BinaryN(control, update, control, 0, size); err != nil {
 		t.Fatal(err)
 	}
-	if err := ordinary.RMSNorm(control, gain, want, 1, dim, eps); err != nil {
+	if err := ordinary.RMSNorm(control, gain, want, rows, dim, eps); err != nil {
 		t.Fatal(err)
 	}
 	if err := ordinary.Finish(); err != nil {
@@ -50,7 +61,7 @@ func TestResidualRMSNormMatchesSplit(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer r.Free()
-	if used, err := r.ResidualRMSNorm(residual, update, gain, got, dim, eps); !used || err != nil {
+	if used, err := r.ResidualRMSNorm(residual, update, gain, got, rows, dim, eps); !used || err != nil {
 		t.Fatalf("residual RMSNorm dispatch used=%v err=%v", used, err)
 	}
 	if err := r.Finish(); err != nil {
@@ -64,7 +75,7 @@ func TestResidualRMSNormMatchesSplit(t *testing.T) {
 		t.Fatalf("expected a single residual RMSNorm dispatch, got %v", trace.Events)
 	}
 
-	left, right := make([]float32, dim), make([]float32, dim)
+	left, right := make([]float32, size), make([]float32, size)
 	if err := control.DownloadF32(left); err != nil {
 		t.Fatal(err)
 	}
