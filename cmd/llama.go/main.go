@@ -26,6 +26,7 @@ import (
 
 	"github.com/jxsl13/goai/backend"
 	_ "github.com/jxsl13/goai/backend/cpu"
+	_ "github.com/jxsl13/goai/backend/cpuq8k"
 	_ "github.com/jxsl13/goai/backend/metal"
 	_ "github.com/jxsl13/goai/backend/ref"
 	"github.com/jxsl13/goai/format/gguf"
@@ -83,6 +84,9 @@ func buildVersion() string {
 }
 
 func run(ctx context.Context, cfg settings) error {
+	if cfg.cpuOnly {
+		backend.SetPreference(backend.CPU)
+	}
 	if cfg.device == metalDeviceID {
 		if _, ok := backend.Get(backend.Metal); !ok {
 			return fmt.Errorf("llama.go: offload device %s is unavailable", cfg.device)
@@ -154,14 +158,22 @@ func loadServeModel(raw *gguf.RawFileHandle, modelPath string, cfg settings) (mo
 		if model.Template == nil {
 			fmt.Fprintln(os.Stderr, "llama.go: warning: no recognized chat template; pass --chat-template FAMILY to enable chat completions")
 		}
-		engine, openErr := openEngine(raw, cfg, n)
-		if openErr != nil {
-			return model, nil, openErr
-		}
 		model.Generation = cfg.generation
 		model.Generation.EnableThinking = cfg.thinkingDefault(model.Template)
-		model.Context, model.Engine, model.Metrics = engine.context, engine, engine.scheduler.Metrics
-		release = engine.scheduler.Close
+		if cfg.cpuOnly {
+			engine, contextLimit, openErr := openCPUEngine(raw, cfg, n)
+			if openErr != nil {
+				return model, nil, openErr
+			}
+			model.Context, model.Engine, release = contextLimit, engine, engine.close
+		} else {
+			engine, openErr := openEngine(raw, cfg, n)
+			if openErr != nil {
+				return model, nil, openErr
+			}
+			model.Context, model.Engine, model.Metrics = engine.context, engine, engine.scheduler.Metrics
+			release = engine.scheduler.Close
+		}
 	}
 	if err != nil {
 		return model, nil, err

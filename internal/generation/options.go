@@ -5,12 +5,13 @@ import "github.com/jxsl13/goai/backend"
 
 // Config holds the options applied to one generation call.
 type Config struct {
-	Backend       backend.Backend // explicit backend for decoders that can choose one
-	EOS           []int           // caller-provided stop ids
-	StopOnEOS     bool            // explicit and sampler-provided stop ids are active
-	TokenCallback func(int) bool  // observes an emitted token and can end generation
-	MTP           bool            // enables checkpoint-trained speculative decoding
-	PromptLookup  bool            // enables adaptive Qwen3.5 Metal speculation
+	Backend            backend.Backend // explicit backend for decoders that can choose one
+	EOS                []int           // caller-provided stop ids
+	StopOnEOS          bool            // explicit and sampler-provided stop ids are active
+	TokenCallback      func(int) bool  // observes an emitted token and can end generation
+	MTP                bool            // enables checkpoint-trained speculative decoding
+	PromptLookup       bool            // enables adaptive Qwen3.5 Metal speculation
+	DisableSpeculation bool            // disables speculative execution for this request
 }
 
 // Resolve applies functional options in order.
