@@ -1380,6 +1380,10 @@ func (Backend) Kernel(op backend.Op, dtype tensor.Dtype) (backend.Kernel, bool) 
 			return gridSampleF32, true
 		case backend.OpReflectPad2D:
 			return reflectPad2dF32, true
+		case backend.OpRFFT2:
+			return realFFTKernel(false), true
+		case backend.OpIRFFT2:
+			return realFFTKernel(true), true
 		case backend.OpConvTranspose2D:
 			return convTranspose2dKernel, true
 		case backend.OpConv2DBackward:

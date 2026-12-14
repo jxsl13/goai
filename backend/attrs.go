@@ -211,6 +211,29 @@ type ConvTranspose2DAttrs struct {
 
 func (ConvTranspose2DAttrs) opAttrs() {}
 
+// FFTNorm selects where a real Fourier transform pair applies normalization.
+type FFTNorm uint8
+
+const (
+	// FFTBackward leaves the forward transform unscaled and divides the inverse by H×W.
+	FFTBackward FFTNorm = iota
+	// FFTForward divides the forward by H×W and leaves the inverse unscaled.
+	FFTForward
+	// FFTOrtho divides both transforms by sqrt(H×W).
+	FFTOrtho
+)
+
+// FFT2Attrs configures a real FFT over the last two spatial axes.
+type FFT2Attrs struct {
+	// Norm specifies the scaling convention. The zero value is FFTBackward.
+	Norm FFTNorm
+	// Width is the real output width for OpIRFFT2, including odd widths.
+	// Use zero for OpRFFT2, which obtains the width from its input.
+	Width int
+}
+
+func (FFT2Attrs) opAttrs() {}
+
 // ReduceAttrs parameterises the axis-reductions (OpSum, OpMean, OpMax, OpMin).
 // Its zero value (Axes nil, KeepDims false) already means "reduce over every axis
 // to a scalar", so no defaulting is needed.
@@ -938,6 +961,8 @@ var opAttrsSpec = [numOps]attrsSpec{
 	OpGridSample:                          attrsOf(GridSampleAttrs{}),
 	OpReflectPad2D:                        attrsOf(ReflectPad2DAttrs{}),
 	OpConvTranspose2D:                     attrsOf(ConvTranspose2DAttrs{}),
+	OpRFFT2:                               attrsOf(FFT2Attrs{}),
+	OpIRFFT2:                              attrsOf(FFT2Attrs{}),
 	OpRMSNorm:                             attrsOf(NormAttrs{}),
 	OpRMSNormBackward:                     attrsOf(NormAttrs{}),
 	OpRoPE:                                attrsOf(RoPEAttrs{}),

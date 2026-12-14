@@ -2712,3 +2712,77 @@ done:
     pthread_mutex_unlock(&gLock);
     return rc;
 }
+
+// Both axes share one descriptor set and one submission. Only the input,
+// output and plan tables are transferred; the packed intermediate stays on-device.
+int vk_real_fft2_f32(const uint32_t* spv, int spvLen, int capacity, const float* X, float* O,
+                     const float* rows, int rowLen, int rowWork,
+                     const float* cols, int colLen, int colWork,
+                     int planes, int h, int w, int inverse, float scale) {
+    struct FFTParams { uint32_t planes, h, w, work, mode; float scale; };
+    pthread_mutex_lock(&gLock);
+    int rc = -1;
+    VkBuffer buf[5] = {0};
+    VkDeviceMemory mem[5] = {0};
+    int acquired[5] = {-2, -2, -2, -2, -2};
+    if (ensure_init() != 0) goto done;
+    VkPhysicalDeviceProperties props;
+    vkGetPhysicalDeviceProperties(gPhys, &props);
+    if (props.limits.maxComputeSharedMemorySize < (unsigned)capacity * 2u * sizeof(float)) {
+        rc = -9;
+        goto done;
+    }
+    uint32_t half = (uint32_t)w / 2u + 1u;
+    VkDeviceSize realBytes = (VkDeviceSize)planes * h * w * sizeof(float);
+    VkDeviceSize packedBytes = (VkDeviceSize)planes * h * half * 2u * sizeof(float);
+    VkDeviceSize lens[5] = {inverse ? packedBytes : realBytes, inverse ? realBytes : packedBytes,
+                           packedBytes, (VkDeviceSize)rowLen * sizeof(float), (VkDeviceSize)colLen * sizeof(float)};
+    for (int i = 0; i < 5; ++i) {
+        if (lens[i] > props.limits.maxStorageBufferRange) {
+            rc = -9;
+            goto done;
+        }
+        acquired[i] = pool_acquire(lens[i], &buf[i], &mem[i]);
+        if (acquired[i] == -2) { rc = -2; goto done; }
+    }
+    upload(mem[0], X, (size_t)lens[0]);
+    upload(mem[3], rows, (size_t)lens[3]);
+    upload(mem[4], cols, (size_t)lens[4]);
+
+    PipeCache *pipe = NULL;
+    if (pipeline_for(spv, spvLen, 5, sizeof(struct FFTParams), &pipe) != 0) { rc = -4; goto done; }
+    if (ensure_cmd() != 0) { rc = -5; goto done; }
+    dset_write(pipe->dset, 5, buf, lens);
+    vkResetCommandBuffer(gCmd, 0);
+    VkCommandBufferBeginInfo begin = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+                                       .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT };
+    vkBeginCommandBuffer(gCmd, &begin);
+    vkCmdBindPipeline(gCmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe->pipe);
+    vkCmdBindDescriptorSets(gCmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe->plLayout, 0, 1, &pipe->dset, 0, NULL);
+    for (int pass = 0; pass < 2; ++pass) {
+        int row = inverse ? pass == 1 : pass == 0;
+        uint32_t groups = (uint32_t)planes * (row ? (uint32_t)h : half);
+        uint32_t gx = groups < 65535u ? groups : 65535u;
+        struct FFTParams params = {planes, h, w, row ? rowWork : colWork,
+                                   (inverse ? 2u : 0u) + (uint32_t)pass, scale};
+        vkCmdPushConstants(gCmd, pipe->plLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(params), &params);
+        vkCmdDispatch(gCmd, gx, (groups + gx - 1u) / gx, 1u);
+        if (pass == 0) {
+            VkMemoryBarrier barrier = { .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+                .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT, .dstAccessMask = VK_ACCESS_SHADER_READ_BIT };
+            vkCmdPipelineBarrier(gCmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                 0, 1, &barrier, 0, NULL, 0, NULL);
+        }
+    }
+    vkEndCommandBuffer(gCmd);
+    VkSubmitInfo submit = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &gCmd };
+    if (vkQueueSubmit(gQueue, 1, &submit, VK_NULL_HANDLE) != VK_SUCCESS ||
+        vkQueueWaitIdle(gQueue) != VK_SUCCESS) { rc = -6; goto done; }
+    download(mem[1], O, (size_t)lens[1]);
+    rc = 0;
+done:
+    for (int i = 0; i < 5; ++i)
+        if (acquired[i] != -2) pool_release(acquired[i], buf[i], mem[i]);
+    pthread_mutex_unlock(&gLock);
+    return rc;
+}

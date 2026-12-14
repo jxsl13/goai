@@ -18692,3 +18692,78 @@ int mtl_conv_transpose_stride2_f32(const float *X, const float *W, const float *
         return 0;
     }
 }
+
+typedef struct {
+    int shape[5];
+    MPSGraph *graph;
+    MPSGraphTensor *input, *output;
+} RealFFTGraph;
+
+API_AVAILABLE(macos(14.0))
+static RealFFTGraph *real_fft_graph(int planes, int h, int w, int norm, int inverse) {
+    // OP_BEGIN serializes access to the graph cache.
+    static RealFFTGraph plans[8];
+    static unsigned cursor = 0;
+    int shape[] = {planes, h, w, norm, inverse};
+    for (unsigned i = 0; i < 8; ++i) {
+        if (plans[i].graph && memcmp(plans[i].shape, shape, sizeof shape) == 0)
+            return &plans[i];
+    }
+    MPSGraph *graph = [MPSGraph new];
+    MPSGraphFFTDescriptor *desc = [MPSGraphFFTDescriptor descriptor];
+    desc.inverse = inverse != 0;
+    desc.roundToOddHermitean = (w & 1) != 0;
+    desc.scalingMode = norm == 2 ? MPSGraphFFTScalingModeUnitary :
+        ((norm == 0) == (inverse != 0) ? MPSGraphFFTScalingModeSize : MPSGraphFFTScalingModeNone);
+    MPSGraphTensor *input = [graph placeholderWithShape:@[@(planes), @(h), @(inverse ? w/2+1 : w)]
+        dataType:inverse ? MPSDataTypeComplexFloat32 : MPSDataTypeFloat32 name:nil];
+    MPSGraphTensor *output = inverse ?
+        [graph HermiteanToRealFFTWithTensor:input axes:@[@1, @2] descriptor:desc name:nil] :
+        [graph realToHermiteanFFTWithTensor:input axes:@[@1, @2] descriptor:desc name:nil];
+    if (!output) return NULL;
+    RealFFTGraph *plan = &plans[cursor];
+    cursor = (cursor + 1) % 8;
+    memcpy(plan->shape, shape, sizeof shape);
+    plan->graph = graph;
+    plan->input = input;
+    plan->output = output;
+    return plan;
+}
+
+int mtl_real_fft2_f32(const float *X, float *O, int planes, int h, int w, int norm, int inverse) {
+    if (@available(macOS 14.0, *)) {
+        if (ensure_init() != 0) return -1;
+        OP_BEGIN;
+        @autoreleasepool {
+            RealFFTGraph *plan = real_fft_graph(planes, h, w, norm, inverse);
+            if (!plan) return -6;
+            size_t realBytes = (size_t)planes * h * w * sizeof(float);
+            size_t packedBytes = (size_t)planes * h * (w/2+1) * 2 * sizeof(float);
+            size_t inBytes = inverse ? packedBytes : realBytes;
+            size_t outBytes = inverse ? realBytes : packedBytes;
+            size_t xOffset = 0, oOffset = 0;
+            id<MTLBuffer> xb = wrap_nocopy(X, inBytes, &xOffset);
+            id<MTLBuffer> ob = wrap_nocopy(O, outBytes, &oOffset);
+            bool copyBack = !ob || oOffset != 0;
+            if (!xb || xOffset != 0) xb = pool_in(X, inBytes);
+            if (copyBack) ob = pool_buf(outBytes);
+            if (!xb || !ob) return -2;
+
+            MPSGraphTensorData *xd = [[MPSGraphTensorData alloc] initWithMTLBuffer:xb
+                shape:plan->input.shape dataType:plan->input.dataType];
+            MPSGraphTensorData *od = [[MPSGraphTensorData alloc] initWithMTLBuffer:ob
+                shape:plan->output.shape dataType:plan->output.dataType];
+            if (!xd || !od) return -2;
+            MPSCommandBuffer *cmd = [MPSCommandBuffer commandBufferFromCommandQueue:gQueue];
+            if (!cmd) return -3;
+            [plan->graph encodeToCommandBuffer:cmd feeds:@{plan->input: xd}
+                targetOperations:nil resultsDictionary:@{plan->output: od} executionDescriptor:nil];
+            [cmd commit];
+            [cmd waitUntilCompleted];
+            if (cmd.status != MTLCommandBufferStatusCompleted) return -4;
+            if (copyBack) memcpy(O, ob.contents, outBytes);
+            return 0;
+        }
+    }
+    return -9;
+}

@@ -179,6 +179,8 @@ const (
 	OpGridSample                          // sample x[N,C,H,W] at grid[N,Ho,Wo,2] → [N,C,Ho,Wo], bilinear, zero padding (GridSampleAttrs)
 	OpReflectPad2D                        // reflect NCHW spatial edges (ReflectPad2DAttrs)
 	OpConvTranspose2D                     // transposed cross-correlation with optional bias (ConvTranspose2DAttrs)
+	OpRFFT2                               // real FFT over the last two axes (FFT2Attrs)
+	OpIRFFT2                              // inverse packed real FFT (FFT2Attrs)
 
 	numOps
 )
@@ -297,6 +299,8 @@ var opName = [...]string{
 	OpGridSample:                          "grid_sample",
 	OpReflectPad2D:                        "reflect_pad2d",
 	OpConvTranspose2D:                     "conv_transpose2d",
+	OpRFFT2:                               "rfft2",
+	OpIRFFT2:                              "irfft2",
 }
 
 // String implements fmt.Stringer.
