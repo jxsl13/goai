@@ -332,7 +332,7 @@ func testMetalSchedulerMixedSampling(t *testing.T, policy testedSamplingPolicy) 
 					fail <- fmt.Errorf("row %d step %d sampled %d, want seeded reference %d", i, len(out), token.ID, wantToken)
 					return
 				}
-				want := batchHostLogprobs(row, mask, token.ID, top)
+				want := batchHostLogprobs(row, mask, nil, token.ID, top)
 				if len(token.Logprobs) != len(want) {
 					fail <- fmt.Errorf("row %d has %d scores, want %d", i, len(token.Logprobs), len(want))
 					return
@@ -424,5 +424,35 @@ func TestGenerateBatchMixedTopPStaysResident(t *testing.T) {
 	}
 	if full, partial := probe.downloads.Load(), probe.rowDownloads.Load(); full != 0 || partial != 0 {
 		t.Fatalf("downloaded %d full logits batches and %d rows", full, partial)
+	}
+}
+
+func TestMetalHardLogitBiasStaysResident(t *testing.T) {
+	if !metal.Available() {
+		t.Skip("requires Metal")
+	}
+	values := []float32{32, 7, 3, 5}
+	buffer, err := (metal.Backend{}).NewDecodeBuffer(values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer buffer.Release()
+	probe := new(monitoredGuideDecoder)
+	logits := monitoredGuideLogits{&metalBatchLogits{buf: buffer, rows: 1, cols: len(values)}, probe}
+	batch := batchIteration{samplingRows: []batchSamplingRow{
+		{enabled: true, logprobs: 2, bias: map[int]float32{0: float32(math.Inf(-1))}},
+	}}
+	picks, used, err := batch.maskedDraw(logits)
+	if err != nil || !used || len(picks) != 1 || picks[0] != 1 {
+		t.Fatalf("masked greedy = %v, used=%v err=%v", picks, used, err)
+	}
+	for _, id := range batch.scoreIDs {
+		if id == 0 {
+			t.Fatal("returned a top score for the excluded token")
+		}
+	}
+	if probe.downloads.Load() != 0 || probe.rowDownloads.Load() != 0 || probe.gathered.Load() != 0 ||
+		probe.scored.Load() != 1 {
+		t.Fatal("hard token mask did not stay on the device")
 	}
 }

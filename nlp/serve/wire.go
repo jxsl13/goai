@@ -30,6 +30,8 @@ type completionRequest struct {
 	ResponseFormat      *responseFormat     `json:"response_format"`
 	Logprobs            json.RawMessage     `json:"logprobs"`
 	Speculative         *bool               `json:"speculative"`
+	CachePrompt         *bool               `json:"cache_prompt"`
+	IgnoreEOS           *bool               `json:"ignore_eos"`
 
 	// These client parameters do not affect local generation.
 	User             json.RawMessage `json:"user"`
@@ -38,7 +40,6 @@ type completionRequest struct {
 	ServiceTier      json.RawMessage `json:"service_tier"`
 	PromptCacheKey   json.RawMessage `json:"prompt_cache_key"`
 	SafetyIdentifier json.RawMessage `json:"safety_identifier"`
-	CachePrompt      json.RawMessage `json:"cache_prompt"`
 }
 
 type chatTemplateKwargs struct {

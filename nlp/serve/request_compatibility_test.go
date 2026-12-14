@@ -107,3 +107,41 @@ func TestParallelToolCallsLimit(t *testing.T) {
 		}
 	}
 }
+
+func TestChatThinkingDefaultAndRequestOverrides(t *testing.T) {
+	template, err := nlp.NewChatTemplate("qwen35")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, fields string
+		configured   bool
+		wantThinking bool
+	}{
+		{"on", "", true, true},
+		{"off", "", false, false},
+		{"explicit effort wins", `,"reasoning_effort":"none"`, true, false},
+		{"template kwargs win", `,"reasoning_effort":"none","chat_template_kwargs":{"enable_thinking":true}`, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, err := New(Config{
+				Model: "qwen", Context: 2048, Vocabulary: 256,
+				Template: template, Tokenizer: bytesTokenizer{},
+				Generation: GenerationDefaults{EnableThinking: &tc.configured},
+				Engine: testEngine(func(_ context.Context, req gpu.BatchRequest) (Stream, error) {
+					prompt := (bytesTokenizer{}).Decode(req.Prompt)
+					thinking := strings.HasSuffix(prompt, "<|im_start|>assistant\n<think>\n")
+					if thinking != tc.wantThinking {
+						t.Fatalf("prompt = %q, want thinking %t", prompt, tc.wantThinking)
+					}
+					return &testStream{ids: (bytesTokenizer{}).Encode("reply")}, nil
+				}),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			body := `{"model":"qwen","messages":[{"role":"user","content":"Hello"}]` + tc.fields + "}"
+			decodeReply(t, post(h, "/v1/chat/completions", body))
+		})
+	}
+}

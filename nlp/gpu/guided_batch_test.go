@@ -1,6 +1,7 @@
 package gpu
 
 import (
+	"math"
 	"testing"
 
 	"github.com/jxsl13/goai/backend/gpudecode"
@@ -45,12 +46,15 @@ func TestNucleusFallbackKeepsSeededVariate(t *testing.T) {
 		sampleSamplers: []*nlp.Sampler{nlp.NewSampler(seed, options...)},
 		samplingRows:   make([]batchSamplingRow, 1),
 	}
-	step.samplingRows[0] = batchSamplingRow{history: []int{2, 2, 1}, bias: map[int]float32{1: 0.5}}
+	step.samplingRows[0] = batchSamplingRow{history: []int{2, 2, 1},
+		bias: map[int]float32{0: float32(math.Inf(-1)), 1: 0.5}}
+	step.packMasks(len(values))
 	ref := nlp.NewSampler(seed, options...)
 	logits := make([]float64, len(values))
 	for i, value := range values {
 		logits[i] = float64(value)
 	}
+	logits[0] = math.Inf(-1)
 	logits[1] += 0.5
 	for i := range 32 {
 		if err := step.drawMaskedRows(probe, len(values)); err != nil {

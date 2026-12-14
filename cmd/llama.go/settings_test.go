@@ -123,3 +123,95 @@ func TestLlamaServerGenerationFlags(t *testing.T) {
 		}
 	}
 }
+
+func TestCachePromptAndEOSFlags(t *testing.T) {
+	for _, spec := range []struct {
+		name   string
+		extra  []string
+		env    string
+		cache  bool
+		ignore bool
+	}{
+		{name: "default", cache: true},
+		{name: "env disabled", env: "false"},
+		{name: "disable flag overrides env", env: "true", extra: []string{"--no-cache-prompt", "--ignore-eos"}, ignore: true},
+		{name: "enable flag overrides env", env: "false", extra: []string{"--cache-prompt"}, cache: true},
+		{name: "last flag wins", extra: []string{"--no-cache-prompt", "--cache-prompt"}, cache: true},
+	} {
+		t.Run(spec.name, func(t *testing.T) {
+			cfg, err := parseSettings(append([]string{"-m", "cli.gguf"}, spec.extra...), io.Discard,
+				func(key string) (string, bool) { return spec.env, key == "LLAMA_ARG_CACHE_PROMPT" && spec.env != "" })
+			if err != nil || cfg.cachePrompt != spec.cache || cfg.generation.IgnoreEOS != spec.ignore {
+				t.Fatalf("cache=%v ignoreEOS=%v err=%v", cfg.cachePrompt, cfg.generation.IgnoreEOS, err)
+			}
+		})
+	}
+}
+
+func TestLlamaServerReasoningFlag(t *testing.T) {
+	env := func(key string) (string, bool) { return "on", key == "LLAMA_ARG_REASONING" }
+	for _, tc := range []struct {
+		name string
+		args []string
+		want *bool
+	}{
+		{"environment", nil, new(true)},
+		{"short flag", []string{"-rea", "off"}, new(false)},
+		{"auto overrides environment", []string{"--reasoning", "auto"}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := parseSettings(append([]string{"-m", "fixture"}, tc.args...), io.Discard, env)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := cfg.generation.EnableThinking
+			if (got == nil) != (tc.want == nil) || got != nil && *got != *tc.want {
+				t.Fatalf("thinking mode %v, want %v", got, tc.want)
+			}
+		})
+	}
+	if _, err := parseSettings([]string{"-m", "fixture", "--reasoning", "maybe"}, io.Discard, noEnvironment); err == nil {
+		t.Fatal("accepted invalid reasoning mode")
+	}
+}
+
+func TestLlamaServerThinkingDefaultUsesTemplateCapabilities(t *testing.T) {
+	qwen, err := nlp.NewChatTemplate("qwen35")
+	if err != nil {
+		t.Fatal(err)
+	}
+	llama, err := nlp.NewChatTemplate("llama3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, mode string
+		template   *nlp.ChatTemplate
+		want       *bool
+	}{
+		{"auto enables supported template", "auto", qwen, new(true)},
+		{"off disables supported template", "off", qwen, new(false)},
+		{"on enables supported template", "on", qwen, new(true)},
+		{"auto leaves unsupported template unchanged", "auto", llama, nil},
+		{"on leaves unsupported template unchanged", "on", llama, nil},
+		{"text only", "on", nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := parseSettings([]string{"-m", "fixture", "--reasoning", tc.mode}, io.Discard, noEnvironment)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := cfg.thinkingDefault(tc.template)
+			switch {
+			case tc.want == nil:
+				if got != nil {
+					t.Fatalf("got thinking %t, want template default", *got)
+				}
+			case got == nil:
+				t.Fatalf("got template default, want thinking %t", *tc.want)
+			case *got != *tc.want:
+				t.Fatalf("got thinking %t, want %t", *got, *tc.want)
+			}
+		})
+	}
+}

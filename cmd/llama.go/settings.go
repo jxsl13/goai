@@ -30,7 +30,7 @@ type settings struct {
 	pooling                                   string
 	normalize                                 int
 	explicitNormalize, explicitBatch          bool
-	unifiedKV                                 bool
+	unifiedKV, cachePrompt                    bool
 	speculative                               gpu.SpeculativeMode
 	version                                   bool
 	generation                                serve.GenerationDefaults
@@ -43,6 +43,8 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	var alias string
 	var speculative string
 	var offload string
+	var reasoning string
+	var ignoreEOS bool
 	var seed int64
 	var maxNew, topK int
 	var temp, topP, minP, repetition, presence, frequency float64
@@ -65,6 +67,14 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	fs.IntVar(&cfg.batchSize, "batch-size", 512, "maximum token rows per scheduler iteration")
 	fs.IntVar(&cfg.microBatch, "ubatch-size", 0, "maximum prompt chunk in tokens, 0 to choose automatically")
 	fs.BoolVar(&cfg.unifiedKV, "kv-unified", false, "share one paged KV pool across generation slots")
+	fs.BoolVar(&cfg.cachePrompt, "cache-prompt", true, "reuse matching prompt prefixes by default")
+	fs.BoolFunc("no-cache-prompt", "evaluate prompts from scratch by default", func(value string) error {
+		disabled, err := strconv.ParseBool(value)
+		if err == nil {
+			cfg.cachePrompt = !disabled
+		}
+		return err
+	})
 	fs.IntVar(&cfg.slotContext, "kv-unified-per-slot", 0, "maximum context tokens per generation slot")
 	fs.Int64Var(&cfg.kvPoolBytes, "kv-pool-bytes", 0, "paged Metal KV byte budget")
 	fs.StringVar(&offload, "n-gpu-layers", "auto", "Metal offload: auto or all")
@@ -73,7 +83,9 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	fs.StringVar(&cfg.apiPrefix, "api-prefix", "", "URL prefix for HTTP routes")
 	fs.StringVar(&cfg.apiKey, "api-key", "", "require this bearer token on API routes")
 
+	fs.StringVar(&reasoning, "reasoning", "auto", "default thinking mode: on, off, or auto (enable when the template supports it)")
 	fs.IntVar(&maxNew, "n-predict", -1, "default output token budget, -1 to use the remaining context")
+	fs.BoolVar(&ignoreEOS, "ignore-eos", false, "mask end-of-generation tokens by default")
 	fs.Int64Var(&seed, "seed", -1, "default sampling seed, -1 to use a random seed")
 	fs.Float64Var(&temp, "temp", 0.8, "default sampling temperature, 0 for greedy")
 	fs.IntVar(&topK, "top-k", 40, "default top-k sample size, 0 to disable")
@@ -104,10 +116,12 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		{"batch-size", "LLAMA_ARG_BATCH", []string{"b"}},
 		{"ubatch-size", "LLAMA_ARG_UBATCH", []string{"ub"}},
 		{"kv-unified", "LLAMA_ARG_KV_UNIFIED", []string{"kvu"}},
+		{"cache-prompt", "LLAMA_ARG_CACHE_PROMPT", nil},
 		{"kv-unified-per-slot", "LLAMA_ARG_KV_UNIFIED_PER_SLOT", nil},
 		{"n-gpu-layers", "LLAMA_ARG_N_GPU_LAYERS", []string{"ngl", "gpu-layers"}},
 		{"api-prefix", "LLAMA_ARG_API_PREFIX", nil},
 		{"api-key", "LLAMA_API_KEY", nil},
+		{"reasoning", "LLAMA_ARG_REASONING", []string{"rea"}},
 		{"n-predict", "LLAMA_ARG_N_PREDICT", []string{"n", "predict"}},
 		{"seed", "", []string{"s"}},
 		{"temp", "LLAMA_ARG_TEMPERATURE", []string{"temperature"}},
@@ -134,6 +148,9 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	}
 	provided := make(map[string]bool)
 	fs.Visit(func(f *flag.Flag) { provided[f.Name] = true })
+	if provided["no-cache-prompt"] {
+		provided["cache-prompt"] = true
+	}
 	for _, option := range options {
 		if option.env == "" || provided[option.name] || slices.ContainsFunc(option.aliases, func(a string) bool { return provided[a] }) {
 			continue
@@ -164,6 +181,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		}
 	}
 	cfg.generation = serve.GenerationDefaults{
+		IgnoreEOS: ignoreEOS,
 		MaxTokens: maxNew,
 		SamplerOptions: []nlp.SamplerOption{
 			nlp.WithTemperature(temp), nlp.WithTopK(topK), nlp.WithTopP(topP), nlp.WithMinP(minP),
@@ -173,6 +191,13 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	}
 	if seed >= 0 {
 		cfg.generation.Seed = new(uint64(seed))
+	}
+	switch reasoning {
+	case "on", "off":
+		cfg.generation.EnableThinking = new(reasoning == "on")
+	case "auto":
+	default:
+		return cfg, fmt.Errorf("llama.go: --reasoning must be on, off, or auto")
 	}
 	cfg.explicitNormalize = provided["embd-normalize"]
 	cfg.explicitBatch = provided["batch-size"] || provided["b"] || provided["ubatch-size"] || provided["ub"]
@@ -212,6 +237,16 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		return cfg, fmt.Errorf("llama.go: --api-prefix must start with a slash and end without one")
 	}
 	return cfg, nil
+}
+
+func (cfg settings) thinkingDefault(template *nlp.ChatTemplate) *bool {
+	if !template.SupportsThinking() {
+		return nil
+	}
+	if cfg.generation.EnableThinking == nil {
+		return new(true)
+	}
+	return cfg.generation.EnableThinking
 }
 
 func (cfg settings) tokenBudget() int {

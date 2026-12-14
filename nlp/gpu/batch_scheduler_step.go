@@ -29,11 +29,11 @@ func (s *BatchScheduler) reserve(r *scheduledBatchRequest) gpudecode.BatchSequen
 	var seq gpudecode.BatchSequence
 	if r.mtp {
 		var prompt []int
-		if s.cfg.ReusePrompt {
+		if r.reusePrompt {
 			prompt = r.history
 		}
 		seq = s.dec.(mtpBatchDecoder).newSequenceForMTP(prompt)
-	} else if cached, ok := s.dec.(promptBatchDecoder); ok && s.cfg.ReusePrompt {
+	} else if cached, ok := s.dec.(promptBatchDecoder); ok && r.reusePrompt {
 		seq = cached.NewSequenceForPrompt(r.history)
 	} else {
 		return s.dec.NewSequence()
@@ -110,7 +110,7 @@ func (s *BatchScheduler) run() {
 	packing, _ := s.dec.(interface{ spreadsPrefill() bool })
 	spreadPrefill := packing != nil && packing.spreadsPrefill()
 	var concurrentPrefix concurrentPromptDecoder
-	if s.cfg.ReusePrompt && prefiller != nil {
+	if prefiller != nil {
 		concurrentPrefix, _ = s.dec.(concurrentPromptDecoder)
 		step.prefixCheckpoints = concurrentPrefix != nil && concurrentPrefix.promptForkNeedsLiveState()
 	}
@@ -161,7 +161,7 @@ func (s *BatchScheduler) run() {
 			}
 			continue
 		}
-		if err := step.execute(s.dec, prefiller, mixed, s.cfg.ReusePrompt, len(running) == 1, mode); err != nil {
+		if err := step.execute(s.dec, prefiller, mixed, len(running) == 1, mode); err != nil {
 			if errors.Is(err, errMetalKVPoolExhausted) && len(running) > 1 {
 				running = s.yieldKVSlot(running)
 				pressureAt = len(running)
@@ -354,7 +354,7 @@ func (b *batchIteration) build(running []*scheduledBatchRequest, budget, chunk i
 		if n <= 0 {
 			continue
 		}
-		if b.prefixCheckpoints && !r.mtp {
+		if b.prefixCheckpoints && r.reusePrompt && !r.mtp {
 			n = min(n, qwenPromptCheckpointTokens-r.pos%qwenPromptCheckpointTokens)
 		}
 		if spreadPrefill {
@@ -369,7 +369,7 @@ func (b *batchIteration) build(running []*scheduledBatchRequest, budget, chunk i
 	}
 }
 
-func (b *batchIteration) execute(dec gpudecode.BatchedLlama, prefiller gpudecode.BatchedLlamaPrefiller, mixed mixedBatchDecoder, reusePrompt, solo bool, mode SpeculativeMode) error {
+func (b *batchIteration) execute(dec gpudecode.BatchedLlama, prefiller gpudecode.BatchedLlamaPrefiller, mixed mixedBatchDecoder, solo bool, mode SpeculativeMode) error {
 	if paged, ok := dec.(interface {
 		reserveBatchKV([]gpudecode.BatchSequence, [][]int32) error
 	}); ok {
@@ -380,7 +380,7 @@ func (b *batchIteration) execute(dec gpudecode.BatchedLlama, prefiller gpudecode
 	rows := len(b.ready)
 	greedy := true
 	for _, r := range b.ready {
-		if reusePrompt && !r.promptRemembered && r.pos+1 == len(r.history) {
+		if r.reusePrompt && !r.promptRemembered && r.pos+1 == len(r.history) {
 			if seq, ok := r.seq.(promptBatchSequence); ok {
 				seq.RememberPrompt(r.history[:r.pos])
 				r.promptRemembered = true
@@ -444,7 +444,7 @@ func (b *batchIteration) advancePrefill(rows int) {
 		n := len(b.groups[rows+i])
 		b.metrics.PrefillTokens += uint64(n)
 		r.pos += n
-		if b.prefixCheckpoints && !r.mtp && r.pos%qwenPromptCheckpointTokens == 0 && r.pos+1 < len(r.history) {
+		if b.prefixCheckpoints && r.reusePrompt && !r.mtp && r.pos%qwenPromptCheckpointTokens == 0 && r.pos+1 < len(r.history) {
 			if seq, ok := r.seq.(interface{ rememberBlockPrefix([]int) }); ok {
 				seq.rememberBlockPrefix(r.history[:r.pos])
 			}
@@ -518,7 +518,7 @@ func (b *batchIteration) emit(next []int32, logits gpudecode.BatchLogits, greedy
 			}
 			token = sampleBatchRow(sampler, row, b.samplerLogits, r.history, r.logitBias)
 			if r.logprobs >= 0 && uint(token) < uint(width) {
-				scores = batchHostLogprobs(row, mask, token, r.logprobs)
+				scores = batchHostLogprobs(row, mask, r.logitBias, token, r.logprobs)
 			}
 		}
 		b.emitToken(r, token, scores, now)

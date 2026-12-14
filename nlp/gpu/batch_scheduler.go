@@ -25,7 +25,8 @@ type BatchSchedulerConfig struct {
 	PrefillChunk int
 	// MaxWaiting bounds the admission queue. Zero uses 64.
 	MaxWaiting int
-	// ReusePrompt lets supporting decoders reuse a matching prefix in an idle slot.
+	// ReusePrompt enables prefix reuse by default for supporting decoders.
+	// BatchRequest.CachePrompt overrides it.
 	ReusePrompt bool
 	// Speculative controls prompt lookup for greedy requests on supporting decoders.
 	Speculative SpeculativeMode
@@ -150,6 +151,7 @@ type scheduledBatchRequest struct {
 	lastToken           time.Time
 	preempted           bool
 	promptRemembered    bool
+	reusePrompt         bool
 	lookup              *promptLookupGate
 	mtp                 bool
 	logprobs            int
@@ -260,11 +262,15 @@ func (s *BatchScheduler) Submit(ctx context.Context, req BatchRequest) (*BatchSt
 		return nil, ErrBatchQueueFull
 	}
 	history := slices.Clone(req.Prompt)
+	reusePrompt := s.cfg.ReusePrompt
+	if req.CachePrompt != nil {
+		reusePrompt = *req.CachePrompt
+	}
 	st := &scheduledBatchRequest{
 		ctx: ctx, stopWake: context.AfterFunc(ctx, s.signal), stream: t,
 		sampler: req.Sampler, control: control, history: history,
 		end: n + count, promptLen: n, submitted: time.Now(), logprobs: logprobs,
-		mtp: mtp, logitBias: maps.Clone(req.LogitBias),
+		mtp: mtp, reusePrompt: reusePrompt, logitBias: maps.Clone(req.LogitBias),
 	}
 	if lookup {
 		st.lookup = new(promptLookupGate)

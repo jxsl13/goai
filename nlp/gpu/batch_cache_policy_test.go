@@ -1,0 +1,149 @@
+package gpu
+
+import (
+	"context"
+	"errors"
+	"io"
+	"math"
+	"testing"
+
+	"github.com/jxsl13/goai/backend/gpudecode"
+)
+
+type cachePolicyDecoder struct {
+	read, saved int
+}
+
+type cachePolicySequence struct {
+	decoder *cachePolicyDecoder
+	pos     int
+}
+
+func (d *cachePolicyDecoder) Ctx() int { return 64 }
+func (d *cachePolicyDecoder) Close()   {}
+func (d *cachePolicyDecoder) NewSequence() gpudecode.BatchSequence {
+	return &cachePolicySequence{decoder: d}
+}
+
+func (d *cachePolicyDecoder) NewSequenceForPrompt(tokens []int) gpudecode.BatchSequence {
+	d.read++
+	return &cachePolicySequence{decoder: d, pos: len(tokens) - 1}
+}
+
+func (*cachePolicyDecoder) Decode(active []gpudecode.BatchSequence, tokens []int32) ([]int32, error) {
+	out := make([]int32, len(tokens))
+	for i, seq := range active {
+		seq.(*cachePolicySequence).pos++
+		out[i] = tokens[i] + 1
+	}
+	return out, nil
+}
+
+func (*cachePolicyDecoder) Logits([]gpudecode.BatchSequence, []int32) (gpudecode.BatchLogits, error) {
+	return nil, errors.New("cache test expects greedy decoding")
+}
+
+func (s *cachePolicySequence) Len() int               { return s.pos }
+func (*cachePolicySequence) Release()                 {}
+func (s *cachePolicySequence) RememberPrompt([]int)   { s.decoder.saved++ }
+func (s *cachePolicySequence) RememberConsumed([]int) { s.decoder.saved++ }
+
+func TestBatchRequestCachePromptOverridesScheduler(t *testing.T) {
+	for _, spec := range []struct {
+		name     string
+		reuse    bool
+		override *bool
+		want     bool
+	}{{"warm default", true, nil, true}, {"cold override", true, new(false), false},
+		{"cold default", false, nil, false}, {"warm override", false, new(true), true}} {
+		t.Run(spec.name, func(t *testing.T) {
+			d := new(cachePolicyDecoder)
+			s, err := NewBatchScheduler(d, BatchSchedulerConfig{ReusePrompt: spec.reuse})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			stream, err := s.Submit(context.Background(), BatchRequest{
+				Prompt: []int{1, 2, 3}, MaxNew: 1, CachePrompt: spec.override,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if token, err := stream.Next(context.Background()); err != nil || token != 4 {
+				t.Fatalf("generated token=%d err=%v", token, err)
+			}
+			if _, err := stream.Next(context.Background()); !errors.Is(err, io.EOF) {
+				t.Fatalf("completion ended with %v", err)
+			}
+			want := 0
+			if spec.want {
+				want = 2
+			}
+			if stream.CachedPromptTokens() != want || d.saved != want || (d.read != 0) != spec.want {
+				t.Fatalf("cache reads %d, saved states %d, cached tokens %d", d.read, d.saved, stream.CachedPromptTokens())
+			}
+		})
+	}
+}
+
+type cachePolicyForks struct{ count int }
+
+func (*cachePolicyForks) promptForkNeedsLiveState() bool { return false }
+func (d *cachePolicyForks) forkPromptPrefixes(forks []promptPrefixFork) error {
+	d.count += len(forks)
+	return nil
+}
+
+func TestColdRequestsNeitherGiveNorReceiveConcurrentPrefixes(t *testing.T) {
+	history := make([]int, 40)
+	for i := range history {
+		history[i] = i
+	}
+	for _, spec := range []struct {
+		name           string
+		source, target bool
+		copies         int
+	}{{"cold source", false, true, 0}, {"cold target", true, false, 0}, {"both warm", true, true, 1}} {
+		t.Run(spec.name, func(t *testing.T) {
+			d := new(cachePolicyForks)
+			b := new(batchIteration)
+			source := &scheduledBatchRequest{history: history, pos: 32, reusePrompt: spec.source, stream: new(BatchStream)}
+			target := &scheduledBatchRequest{history: history, reusePrompt: spec.target, stream: new(BatchStream)}
+			if err := b.sharePromptPrefixes(d, []*scheduledBatchRequest{source, target}); err != nil {
+				t.Fatal(err)
+			}
+			if d.count != spec.copies || target.pos != 32*spec.copies {
+				t.Fatalf("copied %d prefixes, target position is %d", d.count, target.pos)
+			}
+		})
+	}
+}
+
+func TestHardLogitBiasMasksScoresAndGreedyTokens(t *testing.T) {
+	bias := map[int]float32{0: float32(math.Inf(-1))}
+	if err := validateBatchLogitBias(bias); err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range []float32{float32(math.Inf(1)), float32(math.NaN()), -101, 101} {
+		if err := validateBatchLogitBias(map[int]float32{0: value}); err == nil {
+			t.Fatalf("accepted invalid bias %g", value)
+		}
+	}
+	logits := []float32{31, 4, 2}
+	if got := sampleBatchRow(nil, logits, make([]float64, len(logits)), nil, bias); got != 1 {
+		t.Fatalf("sampled masked token: got %d, want 1", got)
+	}
+	b := batchIteration{
+		masks:        [][]uint32{{7}},
+		samplingRows: []batchSamplingRow{{bias: bias}},
+	}
+	b.packMasks(len(logits))
+	if got := b.maskWords[0]; got != 6 || b.masks[0][0] != 7 {
+		t.Fatalf("mask = %b, guide mask = %b", got, b.masks[0][0])
+	}
+	for _, s := range batchHostLogprobs(logits, nil, bias, 1, 2) {
+		if s.ID == 0 {
+			t.Fatal("returned a score for a masked token")
+		}
+	}
+}

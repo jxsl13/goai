@@ -106,3 +106,16 @@ func ExampleChatToolCall() {
 	// true
 	// true
 }
+
+func ExampleChatTemplate_SupportsThinking() {
+	for _, family := range []string{"qwen35", "llama3"} {
+		template, err := nlp.NewChatTemplate(family)
+		if err != nil {
+			panic(err)
+		}
+		fmt.Println(template.Family(), template.SupportsThinking())
+	}
+	// Output:
+	// qwen35 true
+	// llama3 false
+}

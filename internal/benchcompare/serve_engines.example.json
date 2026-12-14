@@ -25,7 +25,10 @@
       "off"
     ],
     "request_options": {
-      "speculative": false
+      "speculative": false,
+      "chat_template_kwargs": {
+        "enable_thinking": false
+      }
     }
   },
   {

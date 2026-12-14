@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"math/rand/v2"
 	"net/http"
@@ -39,15 +40,20 @@ func readJSONRequest[T any](w http.ResponseWriter, r *http.Request) (T, error) {
 }
 
 type generationRequest struct {
-	batch gpu.BatchRequest
-	stops []string
-	tools []json.RawMessage
+	batch     gpu.BatchRequest
+	stops     []string
+	tools     []json.RawMessage
+	ignoreEOS bool
 }
 
 var errContext = errors.New("context length exceeded")
 
 func (s *server) prepare(req completionRequest, chat bool) (generationRequest, error) {
 	var out generationRequest
+	out.ignoreEOS = s.cfg.Generation.IgnoreEOS
+	if req.IgnoreEOS != nil {
+		out.ignoreEOS = *req.IgnoreEOS
+	}
 	if req.N != nil && *req.N != 1 {
 		return out, fmt.Errorf("n must be 1")
 	}
@@ -138,6 +144,9 @@ func (s *server) prepare(req completionRequest, chat bool) (generationRequest, e
 		return out, err
 	}
 	if req.ResponseFormat != nil && req.ResponseFormat.Type != "text" {
+		if out.ignoreEOS {
+			return out, fmt.Errorf("structured output requires end-of-generation tokens")
+		}
 		if len(out.tools) != 0 {
 			return out, fmt.Errorf("structured output is unsupported with active tools")
 		}
@@ -151,7 +160,19 @@ func (s *server) prepare(req completionRequest, chat bool) (generationRequest, e
 			return out, fmt.Errorf("invalid logit_bias for token %d", id)
 		}
 	}
-	out.batch = gpu.BatchRequest{Prompt: prompt, MaxNew: maxNew, Sampler: sampler, LogitBias: req.LogitBias, Options: []nlp.GenerateOption{nlp.WithEOS(s.cfg.EOS...)}}
+	bias := req.LogitBias
+	var options []nlp.GenerateOption
+	if out.ignoreEOS && len(s.cfg.EOS) != 0 {
+		bias = make(map[int]float32, len(bias)+len(s.cfg.EOS))
+		maps.Copy(bias, req.LogitBias)
+		for _, id := range s.cfg.EOS {
+			bias[id] = float32(math.Inf(-1))
+		}
+	} else if !out.ignoreEOS {
+		options = []nlp.GenerateOption{nlp.WithEOS(s.cfg.EOS...)}
+	}
+	out.batch = gpu.BatchRequest{Prompt: prompt, MaxNew: maxNew, Sampler: sampler,
+		LogitBias: bias, CachePrompt: req.CachePrompt, Options: options}
 	out.batch.DisableSpeculation = req.Speculative != nil && !*req.Speculative
 	return out, nil
 }
@@ -297,8 +318,7 @@ func disableToolChoice(raw json.RawMessage) (bool, error) {
 	}
 }
 
-func requestThinking(req completionRequest, family string) (*bool, error) {
-	var enabled *bool
+func requestThinking(req completionRequest, template *nlp.ChatTemplate, enabled *bool) (*bool, error) {
 	if req.ReasoningEffort != nil {
 		switch *req.ReasoningEffort {
 		case "none", "minimal":
@@ -312,12 +332,8 @@ func requestThinking(req completionRequest, family string) (*bool, error) {
 	if req.ChatTemplateKwargs != nil && req.ChatTemplateKwargs.EnableThinking != nil {
 		enabled = req.ChatTemplateKwargs.EnableThinking
 	}
-	if enabled != nil && *enabled {
-		switch family {
-		case "qwen3", "qwen35", "qwen38", "gemma4", "granite4", "lfm2moe", "lfm3":
-		default:
-			return nil, fmt.Errorf("thinking is unsupported by the %s template", family)
-		}
+	if enabled != nil && *enabled && !template.SupportsThinking() {
+		return nil, fmt.Errorf("thinking is unsupported by the %s template", template.Family())
 	}
 	return enabled, nil
 }
@@ -411,7 +427,7 @@ func (s *server) chatPrompt(req completionRequest) ([]int, []json.RawMessage, er
 		tools = nil
 	}
 	options := []nlp.ChatRenderOption{nlp.WithGenerationPrompt(), nlp.WithChatTools(tools...)}
-	thinking, err := requestThinking(req, family)
+	thinking, err := requestThinking(req, tpl, s.cfg.Generation.EnableThinking)
 	if err != nil {
 		return nil, nil, err
 	}

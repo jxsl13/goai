@@ -75,7 +75,7 @@ func (b *batchIteration) maskedDraw(logits gpudecode.BatchLogits) ([]int32, bool
 	b.hostRows = b.hostRows[:0]
 	defer func() { clear(b.sampleSamplers) }()
 	scored := -1
-	guided := false
+	masked := false
 	deviceRows := 0
 	for i, r := range b.samplingRows {
 		b.scoreCounts[i] = -1
@@ -87,10 +87,21 @@ func (b *batchIteration) maskedDraw(logits gpudecode.BatchLogits) ([]int32, bool
 		base := r.sampler
 		if guide, ok := base.(deviceGuidedSampler); ok {
 			b.guides[i] = guide
-			guided = true
+			masked = true
 			base = guide.GuidedBase()
 		}
-		if len(r.bias) == 0 && (base == nil || fastGreedySampler(base)) {
+		adjusted := false
+		for id, bias := range r.bias {
+			if uint(id) >= uint(logits.Cols()) || bias == 0 {
+				continue
+			}
+			if hardLogitMask(bias) {
+				masked = true
+			} else {
+				adjusted = true
+			}
+		}
+		if !adjusted && (base == nil || fastGreedySampler(base)) {
 			deviceRows++
 			continue
 		}
@@ -113,7 +124,7 @@ func (b *batchIteration) maskedDraw(logits gpudecode.BatchLogits) ([]int32, bool
 		b.sampleDraws = append(b.sampleDraws, draw)
 		b.sampleSamplers = append(b.sampleSamplers, sp)
 	}
-	if deviceRows == 0 || !guided && scored < 0 && len(b.sampleDraws) == 0 && len(b.hostRows) == 0 {
+	if deviceRows == 0 || !masked && scored < 0 && len(b.sampleDraws) == 0 && len(b.hostRows) == 0 {
 		return nil, false, nil
 	}
 	b.masks = slices.Grow(b.masks[:0], rows)[:rows]
@@ -165,7 +176,7 @@ func (b *batchIteration) maskedDraw(logits gpudecode.BatchLogits) ([]int32, bool
 		b.guides[row] = nil // the host sampler already advanced
 		if r.logprobs >= 0 && b.scoreStride > 0 && uint(token) < uint(logits.Cols()) {
 			start := row * b.scoreStride
-			scores := batchHostLogprobs(b.host, b.masks[row], token, r.logprobs)
+			scores := batchHostLogprobs(b.host, b.packedMask(row, logits.Cols()), nil, token, r.logprobs)
 			for j, score := range scores {
 				b.scoreIDs[start+j], b.scoreValues[start+j] = int32(score.ID), score.Logprob
 			}
@@ -217,7 +228,11 @@ func (b *batchIteration) drawMaskedRows(device maskedBatchSampler, width int) er
 			r := b.samplingRows[row]
 			for id, bias := range r.bias {
 				if uint(id) < uint(width) {
-					b.samplerLogits[id] += float64(bias)
+					if hardLogitMask(bias) {
+						b.samplerLogits[id] = math.Inf(-1)
+					} else {
+						b.samplerLogits[id] += float64(bias)
+					}
 				}
 			}
 			sp := b.sampleSamplers[i]
@@ -235,7 +250,7 @@ func (b *batchIteration) drawMaskedRows(device maskedBatchSampler, width int) er
 			b.scoreIDs[offset] = token
 			switch {
 			case fallback:
-				b.scoreValues[offset] = batchHostLogprobs(b.host, b.masks[row], int(token), 0)[0].Logprob
+				b.scoreValues[offset] = batchHostLogprobs(b.host, b.packedMask(row, width), nil, int(token), 0)[0].Logprob
 			case token != greedy && uint32(greedy) < uint32(width):
 				b.scoreValues[offset] = float32(float64(b.scoreValues[offset]) + float64(result.Logit) - float64(result.Peak))
 			}
@@ -278,7 +293,7 @@ func (b *batchIteration) prepareSamplePatches(device maskedBatchSampler, width i
 			}
 			b.patchIDs = b.patchIDs[:0]
 			for id := range b.historyCounts {
-				mask := b.masks[draw.Row]
+				mask := b.packedMask(draw.Row, width)
 				if mask == nil || mask[id/32]&(1<<(id%32)) != 0 {
 					b.patchIDs = append(b.patchIDs, id)
 				}
@@ -388,12 +403,22 @@ func (b *batchIteration) packMasks(width int) {
 		} else {
 			copy(row, mask)
 		}
+		for id, bias := range b.samplingRows[i].bias {
+			if uint(id) < uint(width) && hardLogitMask(bias) {
+				row[id/32] &^= uint32(1) << (id % 32)
+			}
+		}
 	}
 }
 
-func batchHostLogprobs(row []float32, mask []uint32, token, count int) []TokenLogprob {
+func (b *batchIteration) packedMask(row, width int) []uint32 {
+	stride := (width + 31) / 32
+	return b.maskWords[row*stride:][:stride]
+}
+
+func batchHostLogprobs(row []float32, mask []uint32, bias map[int]float32, token, count int) []TokenLogprob {
 	allowed := func(i int) bool {
-		return mask == nil || mask[i/32]&(uint32(1)<<(i%32)) != 0
+		return (mask == nil || mask[i/32]&(uint32(1)<<(i%32)) != 0) && !hardLogitMask(bias[i])
 	}
 	peak := math.Inf(-1)
 	var ranked [20]int
