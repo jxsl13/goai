@@ -218,3 +218,24 @@ tokens, GoAI reached 45.41 tok/s and llama.cpp reached 51.99 tok/s.
 
 The pinned snapshot attributes 3,907,403 downloads to Sharp Spark. Metal
 text decoding covers 47.85% of downloads with this addition.
+
+## Nemotron-H hybrid text decoding
+
+The mapped Nemotron-H decoder supports Mamba-2, full attention, and the
+checkpoint's routed and shared squared-ReLU experts. The Metal fixture
+exercises the hybrid layer sequence and the native tests check chunked
+Mamba-2 and mapped expert projections against scalar references.
+
+CPU and Metal matched all 20 reference tokens from llama.cpp b13171 Metal
+using the NVIDIA Nemotron 3.5 Lightning 30B-A3B Q4_0 checkpoint, including
+the 206-token probe. Its SHA-256 is
+`b09a3de2c7459c63590e23f4ddc52670d12dc7c28fd834e71cb6c917423b133b`.
+
+Three interleaved M2 Pro runs measured median prefill at 396.66 tok/s for
+512 tokens with grouped Q4_0 experts, 193.19 tok/s with indexed GoAI experts,
+and 597.36 tok/s with llama.cpp b13171. The corresponding 128-token decode
+rates were 48.44, 51.00, and 44.82 tok/s. The native scalar fixture verifies
+both expert paths and the two grouped projections used during prefill.
+
+The pinned snapshot attributes 903,632 downloads to this architecture.
+Metal text decoding covers 48.05% of downloads with this addition.

@@ -53,7 +53,7 @@ func newResidentMoE(dim, hidden, experts int, gateType, downType uint32) (*resid
 	}
 	layout := func(qt uint32, cols int) int {
 		switch gguf.QuantType(qt) {
-		case gguf.Q4_K, gguf.Q5_K, gguf.Q6_K, gguf.Q8_0, gguf.Q5_0, gguf.MXFP4:
+		case gguf.Q4_K, gguf.Q5_K, gguf.Q6_K, gguf.Q8_0, gguf.Q5_0, gguf.Q4_0, gguf.MXFP4:
 			rowBytes, align, _ := residentRowBytes(qt, cols)
 			if cols%align == 0 {
 				return rowBytes
@@ -108,11 +108,29 @@ func (Backend) UploadDecodeMoEExperts(experts []gpudecode.MoEExpert, dim, hidden
 // Banks with complete file pages are mapped. Others are copied into Metal
 // storage. Keep model open until the weight and its recorded work are released.
 func (Backend) MapDecodeMoEExperts(model *gguf.RawFileHandle, names [3]string) (gpudecode.Weight, error) {
+	return mapResidentMoEBanks(model, names, false)
+}
+
+// MapDecodeSquaredReLUExperts maps the up and down expert banks for a
+// squared-ReLU feed-forward block. The checkpoint must outlive the weights.
+func (Backend) MapDecodeSquaredReLUExperts(model *gguf.RawFileHandle, up, down string) (gpudecode.Weight, error) {
+	return mapResidentMoEBanks(model, [3]string{"", up, down}, true)
+}
+
+func mapResidentMoEBanks(model *gguf.RawFileHandle, names [3]string, squared bool) (gpudecode.Weight, error) {
 	if model == nil || model.RawFile == nil {
 		return nil, fmt.Errorf("metal: no mapped MoE model")
 	}
 	gate, up, down := model.Tensors[names[0]], model.Tensors[names[1]], model.Tensors[names[2]]
-	if len(gate.Shape) != 3 || !slices.Equal(up.Shape, gate.Shape) || up.GGType != gate.GGType {
+	if len(up.Shape) != 3 {
+		return nil, fmt.Errorf("metal: invalid mapped up expert bank")
+	}
+	if squared {
+		if up.GGType != qtQ4_0 || down.GGType != qtQ4_0 {
+			return nil, fmt.Errorf("metal: squared-ReLU experts require Q4_0 banks")
+		}
+		gate = up // same geometry; no separate gate allocation is needed
+	} else if !slices.Equal(up.Shape, gate.Shape) || up.GGType != gate.GGType {
 		return nil, fmt.Errorf("metal: inconsistent mapped gate and up expert banks")
 	}
 	experts, hidden, dim := gate.Shape[0], gate.Shape[1], gate.Shape[2]
@@ -124,6 +142,9 @@ func (Backend) MapDecodeMoEExperts(model *gguf.RawFileHandle, names [3]string) (
 		return nil, err
 	}
 	for i, w := range [...]gguf.QuantTensor{gate, up, down} {
+		if squared && i == 0 {
+			continue
+		}
 		if len(w.Data) != sizes[i]*experts {
 			_ = weights.Close()
 			return nil, fmt.Errorf("metal: invalid expert bank %s", names[i])
@@ -155,7 +176,7 @@ func (Backend) MapDecodeMoEExperts(model *gguf.RawFileHandle, names [3]string) (
 func (m decodeRecorder) MoEAdd(x, logits, residual, selectionBias gpudecode.Buffer, weights gpudecode.Weight,
 	rows, topK int, raw, sigmoid bool, scale float32,
 ) error {
-	return m.moeAdd(x, logits, residual, selectionBias, weights, rows, topK, raw, sigmoid, scale, [3]gpudecode.Buffer{})
+	return m.moeAdd(x, logits, residual, selectionBias, weights, rows, topK, boolToCInt(raw), sigmoid, scale, [3]gpudecode.Buffer{}, false)
 }
 
 // MoEAddBiasedMXFP4 projects selected experts with their learned biases
@@ -166,18 +187,34 @@ func (m decodeRecorder) MoEAddBiasedMXFP4(x, logits, residual, gateBias, upBias,
 	if gateBias == nil || upBias == nil || downBias == nil {
 		return fmt.Errorf("metal: GPT-OSS experts require all three bias buffers")
 	}
-	return m.moeAdd(x, logits, residual, nil, weights, rows, topK, false, false, scale,
-		[3]gpudecode.Buffer{gateBias, upBias, downBias})
+	return m.moeAdd(x, logits, residual, nil, weights, rows, topK, 0, false, scale,
+		[3]gpudecode.Buffer{gateBias, upBias, downBias}, false)
+}
+
+// MoEAddSquaredReLU routes selected Q4_0 experts using sigmoid affinities and
+// accumulates their squared-ReLU projections into the residual.
+func (m decodeRecorder) MoEAddSquaredReLU(x, logits, residual, selectionBias gpudecode.Buffer,
+	weights gpudecode.Weight, rows, topK int, normalize bool, scale float32) error {
+	if selectionBias == nil {
+		return fmt.Errorf("metal: squared-ReLU experts require a selection bias")
+	}
+	var rawMode C.int
+	if !normalize {
+		rawMode = 2
+	}
+	return m.moeAdd(x, logits, residual, selectionBias, weights, rows, topK, rawMode, true, scale, [3]gpudecode.Buffer{}, true)
 }
 
 func (m decodeRecorder) moeAdd(x, logits, residual, selectionBias gpudecode.Buffer, weights gpudecode.Weight,
-	rows, topK int, raw, sigmoid bool, scale float32, expertBias [3]gpudecode.Buffer,
+	rows, topK int, rawMode C.int, sigmoid bool, scale float32, expertBias [3]gpudecode.Buffer, squared bool,
 ) error {
 	w, ok := weights.(*residentMoE)
 	src, srcOK := x.(*DeviceBuffer)
 	gate, gateOK := logits.(*DeviceBuffer)
 	dst, dstOK := residual.(*DeviceBuffer)
-	if !ok || w == nil || w.handles[0] == nil || m.r == nil || m.r.handle == nil ||
+	if !ok || w == nil || w.handles[1] == nil || w.handles[2] == nil ||
+		(squared && (w.gateType != qtQ4_0 || w.downType != qtQ4_0)) || (!squared && w.handles[0] == nil) ||
+		m.r == nil || m.r.handle == nil ||
 		!srcOK || !gateOK || !dstOK || src == nil || gate == nil || dst == nil || src.handle == nil || gate.handle == nil || dst.handle == nil ||
 		src.bytes != 4 || gate.bytes != 4 || dst.bytes != 4 ||
 		rows <= 0 || topK < 1 || topK > w.experts || rows > src.n/w.dim ||
@@ -188,7 +225,7 @@ func (m decodeRecorder) moeAdd(x, logits, residual, selectionBias gpudecode.Buff
 	var biasHandle unsafe.Pointer
 	if selectionBias != nil {
 		bias, ok := selectionBias.(*DeviceBuffer)
-		if !ok || bias == nil || bias.handle == nil || bias.bytes != 4 || bias.n < w.experts || raw {
+		if !ok || bias == nil || bias.handle == nil || bias.bytes != 4 || bias.n < w.experts || rawMode == 1 {
 			return fmt.Errorf("metal: invalid expert selection bias")
 		}
 		biasHandle = bias.handle
@@ -211,7 +248,7 @@ func (m decodeRecorder) moeAdd(x, logits, residual, selectionBias gpudecode.Buff
 	rc := C.mtl_recorder_moe_add(m.r.handle, src.handle, gate.handle, dst.handle, biasHandle,
 		w.handles[0], w.offsets[0], w.handles[1], w.offsets[1], w.handles[2], w.offsets[2],
 		biases[0], biases[1], biases[2], C.int(rows), C.int(w.dim), C.int(w.hidden), C.int(w.experts), C.int(topK), C.int(w.gateType), C.int(w.downType),
-		boolToCInt(raw), boolToCInt(sigmoid), C.float(scale), m.r.takeBarrier())
+		rawMode, boolToCInt(sigmoid), C.float(scale), boolToCInt(squared), m.r.takeBarrier())
 	runtime.KeepAlive(selectionBias)
 	runtime.KeepAlive(expertBias)
 	runtime.KeepAlive(w)

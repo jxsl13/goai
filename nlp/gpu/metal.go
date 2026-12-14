@@ -403,3 +403,21 @@ func (d *Decoder) ProfileMetalStep(token, pos, maxEvents int) ([]float32, backen
 	}
 	return logits, profile, nil
 }
+
+func (d *Decoder) loadMappedProjection(mapWeight func(*nn.QuantLinear) (qweight, error), errp *error) func(*nn.QuantLinear) linear {
+	return func(q *nn.QuantLinear) linear {
+		if *errp != nil {
+			return quantLinear{}
+		}
+		w, loadErr := mapWeight(q)
+		if loadErr == backend.ErrQuantUnsupported {
+			w, loadErr = d.ops.uploadQWeight(q.Weight, uint32(q.QT), q.Out, q.In)
+		}
+		if loadErr != nil {
+			*errp = loadErr
+			return quantLinear{}
+		}
+		d.qweights = append(d.qweights, w)
+		return quantLinear{w: w}
+	}
+}
