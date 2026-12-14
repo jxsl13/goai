@@ -64,6 +64,77 @@ func TestMetalMixedStep(t *testing.T) {
 	checkMixedLogits(t, next, want)
 }
 
+func TestMetalBatchCachePrefillMatchesPredictingPrefill(t *testing.T) {
+	if _, err := metalFactory(); err != nil {
+		t.Skip(err)
+	}
+	for _, arch := range []string{"llama", "qwen35", "qwen35-checkpoint"} {
+		t.Run(arch, func(t *testing.T) {
+			const contextSize = 128
+			var raw *gguf.RawFileHandle
+			if arch == "qwen35-checkpoint" {
+				path := os.Getenv("GOAI_TEST_PAGED_QWEN_GGUF")
+				if path == "" {
+					t.Skip("set GOAI_TEST_PAGED_QWEN_GGUF to Qwen3.5 Q4_K_M")
+				}
+				var err error
+				raw, err = gguf.OpenRaw(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer raw.Close()
+			} else {
+				raw = batchPrefixFixture(t, arch, contextSize)
+			}
+			decoder, err := NewBatchedQuantMetalFromGGUF(raw, 4, contextSize, WithMetalKVPoolBytes(32<<20))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer decoder.Close()
+			prefiller := decoder.(*batchedMetalDecoder)
+			cached := []gpudecode.BatchSequence{decoder.NewSequence(), decoder.NewSequence()}
+			reference := []gpudecode.BatchSequence{decoder.NewSequence(), decoder.NewSequence()}
+			for _, seq := range append(slices.Clone(cached), reference...) {
+				if seq == nil {
+					t.Fatal("could not reserve a Metal batch sequence")
+				}
+				defer seq.Release()
+			}
+			prefixes := [][]int32{make([]int32, 29), make([]int32, 31)}
+			for row, prefix := range prefixes {
+				for i := range prefix {
+					prefix[i] = int32(7 + (row*17+i)%29)
+				}
+			}
+			for _, prompts := range [][][]int32{prefixes, {{4}, {12}}, {{21, 22, 23}, {42, 43}}} {
+				if err := cacheBatchPrompts(prefiller, cached, prompts); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := prefiller.Prefill(reference, prompts); err != nil {
+					t.Fatal(err)
+				}
+				for i := range cached {
+					if got, want := cached[i].Len(), reference[i].Len(); got != want {
+						t.Fatalf("slot %d has length %d, want %d", i, got, want)
+					}
+				}
+			}
+			tokens := []int32{27, 21}
+			got, err := decoder.Logits(cached, tokens)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer got.Free()
+			want, err := decoder.Logits(reference, tokens)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer want.Free()
+			checkMixedLogits(t, got, want)
+		})
+	}
+}
+
 func checkMixedLogits(t *testing.T, got, want gpudecode.BatchLogits) {
 	t.Helper()
 	if got.Rows() != want.Rows() || got.Cols() != want.Cols() {

@@ -333,6 +333,15 @@ func batchArgmax(logits buffer, vocab int, result []int32) error {
 // one argmax per prompt, in order. All inputs are validated before encoding,
 // and sequence lengths advance only after the whole batch succeeds.
 func (b *batchedMetalDecoder) Prefill(active []gpudecode.BatchSequence, prompts [][]int32) ([]int32, error) {
+	return b.prefill(active, prompts, true)
+}
+
+func (b *batchedMetalDecoder) prefillBatchCache(active []gpudecode.BatchSequence, prompts [][]int32) error {
+	_, err := b.prefill(active, prompts, false)
+	return err
+}
+
+func (b *batchedMetalDecoder) prefill(active []gpudecode.BatchSequence, prompts [][]int32, predict bool) ([]int32, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.dropNextDecode()
@@ -365,11 +374,20 @@ func (b *batchedMetalDecoder) Prefill(active []gpudecode.BatchSequence, prompts 
 			b.tokens[i] = int(prompts[i][0])
 			b.states[2*i], b.states[2*i+1] = b.cacheBase(seq), uint32(seq.length)
 		}
-		return b.decodePrepared(len(prompts))
+		rows := len(prompts)
+		if predict {
+			return b.decodePrepared(rows)
+		}
+		if err := b.forward(b.tokens[:rows], b.states[:2*rows], nil, nil, nil, nil); err != nil {
+			b.invalidateRecurrent(rows)
+			return nil, err
+		}
+		b.advance(rows)
+		return nil, nil
 	}
 
 	if d.qwen35 != nil {
-		return b.prefillQwen35(prompts)
+		return b.prefillQwen35(prompts, predict)
 	}
 
 	// The driver records up to 512 token rows. Adjacent rows can share a
@@ -378,8 +396,12 @@ func (b *batchedMetalDecoder) Prefill(active []gpudecode.BatchSequence, prompts 
 	const tile = metalBatchTile
 	tokens := make([]int, 0, tile)
 	states := make([]uint32, 0, 2*tile)
-	selected := make([]int, 0, len(active))
-	result := make([]int32, len(active))
+	var selected []int
+	var result []int32
+	if predict {
+		selected = make([]int, 0, len(active))
+		result = make([]int32, len(active))
+	}
 	seq, offset := 0, 0
 	for seq < len(prompts) {
 		first := seq
@@ -394,7 +416,9 @@ func (b *batchedMetalDecoder) Prefill(active []gpudecode.BatchSequence, prompts 
 			}
 			offset += count
 			if offset == len(prompts[seq]) {
-				selected = append(selected, len(tokens)-1)
+				if predict {
+					selected = append(selected, len(tokens)-1)
+				}
 				seq++
 				offset = 0
 			}

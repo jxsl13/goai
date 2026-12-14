@@ -38,11 +38,11 @@ func (d *prefixProbeDecoder) NewSequence() gpudecode.BatchSequence {
 	return d.batchedMetalDecoder.NewSequence()
 }
 
-func (d *prefixProbeDecoder) Prefill(active []gpudecode.BatchSequence, prompts [][]int32) ([]int32, error) {
+func (d *prefixProbeDecoder) prefillBatchCache(active []gpudecode.BatchSequence, prompts [][]int32) error {
 	for _, prompt := range prompts {
 		d.prefilled += len(prompt)
 	}
-	return d.batchedMetalDecoder.Prefill(active, prompts)
+	return d.batchedMetalDecoder.prefillBatchCache(active, prompts)
 }
 
 func (d *prefixProbeDecoder) mixedStep(active []gpudecode.BatchSequence, groups [][]int32, decodeRows int, greedy bool) ([]int32, gpudecode.BatchLogits, error) {
