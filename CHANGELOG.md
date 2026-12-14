@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Fixed `nlp.SPMFromGGUF` and `nlp.UnigramFromGGUF` ignoring `tokenizer.ggml.add_space_prefix`. They always prepended a `▁` to the text and after each special token. Gemma (1–3) and ERNIE/PaddleOCR-VL GGUFs set the flag to false, so every chat turn was mis-tokenized: Gemma 3's `user` became `▁user`. Encodings now match llama.cpp on Gemma 3 1B and PaddleOCR-VL-1.5.
+
 - Added the PaddleOCR-VL text decoder (GGUF architecture `paddleocr`, ERNIE-4.5-0.3B) to the CPU, Metal, CUDA and Vulkan dense decoders. With the M-RoPE sections covering half of each head, text-only decoding is NEOX rotary embedding, so the loader checks that and reuses the dense path. On PaddleOCR-VL-1.5 it matches llama.cpp on 52 of 53 teacher-forced greedy steps on CPU and Metal; the one difference is a near tie (#1968).
 
 - Added `vision.UNet`, which loads segmentation-models-pytorch U-Nets with ResNet-18/34 encoders from safetensors (`OpenUNet`, `LoadUNet`) and folds every BatchNorm into its convolution. It runs the MIT-licensed TareHimself/comic-text-mask text segmenter. Logits match smp 0.6.0 to 1e-10 in float64 on a depth-3 fixture and to 1e-3 relative in float32 on the real checkpoint (#1968).
