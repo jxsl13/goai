@@ -9,6 +9,7 @@ import (
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/internal/gemmatext"
+	"github.com/jxsl13/goai/internal/nemotronh"
 	"github.com/jxsl13/goai/nlp"
 )
 
@@ -34,8 +35,8 @@ type DraftMemory struct {
 	ScratchPerRow, FixedScratch int64
 }
 
-// ProfileGGUF estimates memory for mapped dense, Gemma 3, and Qwen3.5
-// decoders from their loader geometry before allocating Metal buffers.
+// ProfileGGUF estimates memory for mapped dense, Gemma 3, Nemotron-H, and
+// Qwen3.5 decoders before allocating Metal buffers.
 func ProfileGGUF(raw *gguf.RawFileHandle) (ModelMemory, error) {
 	if raw == nil || raw.RawFile == nil {
 		return ModelMemory{}, fmt.Errorf("nlp/gpu: missing GGUF for memory profile")
@@ -48,6 +49,13 @@ func ProfileGGUF(raw *gguf.RawFileHandle) (ModelMemory, error) {
 		}
 		defer model.Close()
 		return gemma3MemoryProfile(raw, c)
+	case "nemotron_h_moe":
+		model, w, err := loadNemotronHMetalWeights(raw)
+		if err != nil {
+			return ModelMemory{}, err
+		}
+		defer model.Close()
+		return nemotronHMemoryProfile(raw, w, nemotronHMetalLayoutFor(w))
 	case "qwen35", "qwen35moe":
 		model, err := nlp.QuantQwen35FromGGUF(raw.Metadata, raw.Tensors)
 		if err != nil {
@@ -188,6 +196,32 @@ func gemma3MemoryProfile(raw *gguf.RawFileHandle, c gemmatext.DenseModel) (Model
 	m.ScratchPerRow = decoderScratchBytes(c.Dim, first.Heads*first.HeadWidth, first.KVHeads*first.HeadWidth,
 		first.Gate.Out, 0, 0, false, false)
 	m.FixedScratch = m.ScratchPerRow + 4*(int64(c.Embedding.Shape[0])+int64(first.HeadWidth))
+	return m, nil
+}
+
+func nemotronHMemoryProfile(raw *gguf.RawFileHandle, w nemotronh.Weights, layout nemotronHMetalLayout) (ModelMemory, error) {
+	m := newMemoryProfile(raw, len(w.Layers))
+	m.TrainedContext = w.Context
+	m.StatePerStream = layout.stateBytes
+	if w.HeadDim < 1 || layout.heads > math.MaxInt32/w.HeadDim {
+		return ModelMemory{}, fmt.Errorf("nlp/gpu: invalid Nemotron-H memory geometry")
+	}
+	attention := 1
+	if layout.totalKVHeads == 0 {
+		attention = 0
+	}
+	var err error
+	m.KVPerToken, err = memoryKVByStorage(max(1, layout.totalKVHeads), w.HeadDim, attention, false)
+	if err != nil {
+		return ModelMemory{}, err
+	}
+	row := decoderScratchBytes(w.Dim, layout.heads*w.HeadDim, layout.kvHeads*w.HeadDim,
+		layout.hidden, 0, 0, layout.packed, false)
+	m.FixedScratch = row + 4*int64(w.Embedding.Shape[0])
+	m.ScratchPerRow = row
+	for _, width := range layout.widths {
+		m.ScratchPerRow += 4 * int64(width)
+	}
 	return m, nil
 }
 

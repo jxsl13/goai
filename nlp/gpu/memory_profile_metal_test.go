@@ -47,6 +47,7 @@ func TestMappedMetalMemoryProfile(t *testing.T) {
 		"k2-horizon/Diplodocus-preview-Q4_K_M.gguf",
 		"translation/Hy-MT2-1.8B-Q4_K_M.gguf",
 		"gemma3/gemma-3-1b-it-Q4_K_M.gguf",
+		"nemotron/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-Q4_0.gguf",
 	} {
 		t.Run(filepath.Base(name), func(t *testing.T) {
 			raw, err := gguf.OpenRawModel(filepath.Join(root, name))
@@ -77,14 +78,15 @@ func checkMappedAllocation(t *testing.T, raw *gguf.RawFileHandle, context, slots
 		t.Fatal("Metal memory accounting unavailable")
 	}
 	var loadedContext int
-	if raw.Metadata["general.architecture"] == "hunyuan-dense" {
-		model, err := NewQuantMetalFromGGUF(raw, context)
+	switch raw.Metadata["general.architecture"] {
+	case "hunyuan-dense", "nemotron_h_moe":
+		model, err := NewMetalFromGGUF(raw, context)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer model.Release()
 		loadedContext = model.Ctx()
-	} else {
+	default:
 		model, err := NewBatchedMetalFromGGUF(raw, slots, context)
 		if err != nil {
 			t.Fatal(err)
