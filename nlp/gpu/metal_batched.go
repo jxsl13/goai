@@ -35,6 +35,9 @@ type batchedMetalDecoder struct {
 	lookupAccepted              []int
 	mtp                         *metalBatchMTP
 	paged                       *metalPagedKV
+	nextDecode                  recorder
+	nextSequence                *metalBatchSequence
+	nextPosition                int
 }
 
 const metalBatchTile = 512
@@ -120,6 +123,9 @@ func (s *metalBatchSequence) Release() {
 	d := s.decoder
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if d.nextSequence == s {
+		d.dropNextDecode()
+	}
 	if d.slots[s.slot] == s {
 		d.slots[s.slot] = nil
 		if d.paged != nil && (d.prefixes == nil || len(d.prefixes[s.slot].live) != s.length) {
@@ -160,6 +166,7 @@ func (b *batchedMetalDecoder) Ctx() int {
 func (b *batchedMetalDecoder) Close() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.dropNextDecode()
 	if b.model != nil {
 		for i := range b.prefixes {
 			b.dropSlotPrefix(i)
@@ -221,7 +228,12 @@ func (b *batchedMetalDecoder) decodePrepared(rows int) ([]int32, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := b.forward(b.tokens[:rows], b.states[:2*rows], logits, nil, nil, nil); err != nil {
+	if rows == 1 && d.ops.asyncEncode && b.paged == nil && b.mtp == nil {
+		err = b.forwardOne(logits)
+	} else {
+		err = b.forward(b.tokens[:rows], b.states[:2*rows], logits, nil, nil, nil)
+	}
+	if err != nil {
 		b.invalidateRecurrent(rows)
 		return nil, err
 	}
@@ -254,6 +266,7 @@ func batchArgmax(logits buffer, vocab int, result []int32) error {
 func (b *batchedMetalDecoder) Prefill(active []gpudecode.BatchSequence, prompts [][]int32) ([]int32, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.dropNextDecode()
 	if err := b.selectSequences(active, len(prompts)); err != nil {
 		return nil, err
 	}
@@ -403,7 +416,60 @@ func (b *batchedMetalDecoder) invalidateRecurrent(rows int) {
 	}
 }
 
+func (b *batchedMetalDecoder) dropNextDecode() {
+	if b.nextDecode != nil {
+		b.nextDecode.Free()
+	}
+	b.nextDecode, b.nextSequence = nil, nil
+}
+
+func (b *batchedMetalDecoder) forwardOne(logits buffer) error {
+	d := b.model
+	seq := b.active[0]
+	scratch, err := d.scratchForRows(1)
+	if err != nil {
+		return err
+	}
+	old := d.selectScratch(scratch)
+	defer d.selectScratch(old)
+	if err := b.uploadEmbeddings(b.tokens[:1]); err != nil {
+		return err
+	}
+
+	var r recorder
+	if b.nextDecode != nil && b.nextSequence == seq && b.nextPosition == seq.length {
+		r = b.nextDecode
+		b.nextDecode, b.nextSequence = nil, nil
+	} else {
+		b.dropNextDecode()
+		r, err = b.encodeForward(1, b.states[:2], logits, nil, nil, nil)
+		if err != nil {
+			return err
+		}
+	}
+	defer r.Free()
+	if err := r.Commit(); err != nil {
+		return err
+	}
+
+	// GPU commands read the next token's embedding only after commit.
+	// Contiguous slots can be encoded ahead without reserving or publishing pages.
+	next := seq.length + 1
+	if next < d.maxLen {
+		states := [2]uint32{b.states[0], uint32(next)}
+		if encoded, err := b.encodeForward(1, states[:], logits, nil, nil, nil); err == nil {
+			b.nextDecode, b.nextSequence, b.nextPosition = encoded, seq, next
+		}
+	}
+	if err := r.Wait(); err != nil {
+		b.dropNextDecode()
+		return err
+	}
+	return nil
+}
+
 func (b *batchedMetalDecoder) forward(tokens []int, states []uint32, logits buffer, selected []int, spans []metalTokenSpan, capture buffer) error {
+	b.dropNextDecode()
 	d, rows := b.model, len(tokens)
 	scratch, err := d.scratchForRows(rows)
 	if err != nil {
@@ -411,35 +477,54 @@ func (b *batchedMetalDecoder) forward(tokens []int, states []uint32, logits buff
 	}
 	old := d.selectScratch(scratch)
 	defer d.selectScratch(old)
-	host := d.batchEmbedHost(rows)
+	if err := b.uploadEmbeddings(tokens); err != nil {
+		return err
+	}
+	r, err := b.encodeForward(rows, states, logits, selected, spans, capture)
+	if err != nil {
+		return err
+	}
+	defer r.Free()
+	return r.Finish()
+}
+
+func (b *batchedMetalDecoder) uploadEmbeddings(tokens []int) error {
+	d := b.model
+	host := d.batchEmbedHost(len(tokens))
 	if err := d.gatherEmbeddings(host, tokens); err != nil {
 		return err
 	}
-	if err := d.dx.b.UploadF32(host); err != nil {
-		return err
-	}
+	return d.dx.b.UploadF32(host)
+}
+
+func (b *batchedMetalDecoder) encodeForward(rows int, states []uint32, logits buffer, selected []int, spans []metalTokenSpan, capture buffer) (_ recorder, err error) {
+	d := b.model
 	acquire := d.ops.newDecodeRecorder
 	if acquire == nil {
 		acquire = d.ops.newRecorder
 	}
 	r, err := acquire()
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer r.Free()
+	defer func() {
+		if err != nil {
+			r.Free()
+		}
+	}()
 	attention, ok := r.(metalBatchAttention)
 	if !ok {
-		return fmt.Errorf("nlp/gpu: Metal recorder lacks batched binary16 attention")
+		return nil, fmt.Errorf("nlp/gpu: Metal recorder lacks batched binary16 attention")
 	}
 	if b.paged != nil && b.paged.dirty {
 		if err := b.paged.table.UploadF32(b.paged.tableHost); err != nil {
-			return err
+			return nil, err
 		}
 		b.paged.dirty = false
 	}
 	if d.qwen35 != nil {
 		if err := b.recordQwen35Layers(r, attention, rows, states, spans, selected, logits == nil && capture == nil); err != nil {
-			return err
+			return nil, err
 		}
 		if selected != nil {
 			rows, selected = len(selected), nil
@@ -455,37 +540,37 @@ func (b *batchedMetalDecoder) forward(tokens []int, states []uint32, logits buff
 		}
 		for i, layer := range d.blocks {
 			if err := b.recordLayer(r, attention, i, layer, rows, states, tiledPrefill); err != nil {
-				return err
+				return nil, err
 			}
 		}
 	}
 	if capture != nil {
 		if err := r.Blit(d.dx.b, 0, capture, 0, rows*d.d); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if logits == nil {
-		return r.Finish()
+		return r, nil
 	}
 	input := d.dx.b
 	if selected != nil {
 		input, rows = d.mo.b, len(selected)
 		for dst, src := range selected {
 			if err := r.Blit(d.dx.b, src*d.d, input, dst*d.d, d.d); err != nil {
-				return err
+				return nil, err
 			}
 		}
 	}
 	if err := d.norm(r, input, d.gFinal.b, d.bFinalBeta(), d.xn.b, rows); err != nil {
-		return err
+		return nil, err
 	}
 	if err := recordBarrier(r); err != nil {
-		return err
+		return nil, err
 	}
 	if err := d.recordLogits(r, logits, rows); err != nil {
-		return err
+		return nil, err
 	}
-	return r.Finish()
+	return r, nil
 }
 
 func (b *batchedMetalDecoder) recordLayer(r recorder, attention metalBatchAttention, index int, layer block, rows int, states []uint32, tiledPrefill bool) error {
