@@ -336,3 +336,51 @@ describe the replay outcomes under their respective memory plans.
 Automatic serving met the 100 ms median per-stream ITL target on this
 trace and reached 93.2% of the explicit 16-slot throughput. This arm
 remains below the 95% throughput target.
+
+### Matched Qwen3.5-9B scheduler replay
+
+The M2 Pro replayed the same 64-request trace on Go 1.27.5 at
+`fb571b4d944cc8e126d377c24d560a400bb7fd46`. Each arm had 16 slots,
+32,768 shared KV tokens, an 8,192-token request limit and a 32-row mixed
+prompt chunk. The controlled arms matched standalone prefill width and
+differed in automatic admission versus explicit `--parallel 16`.
+The GPU was below 5% before each launch and measured request trace.
+
+| Standalone prefill rows | Admission | Completed | Output tok/s | Median per-stream ITL |
+|---:|---|---:|---:|---:|
+| 512 | automatic | 64/64 | 133.64 | 90.23 ms |
+| 512 | explicit 16 | 64/64 | 143.11 | 96.38 ms |
+| 256 | automatic | 64/64 | 133.06 | 90.69 ms |
+| 256 | explicit 16 | 64/64 | 142.58 | 96.79 ms |
+
+With requests queued in the 512-row baseline, the automatic server used
+15 slots in 78 of 106 one-second samples and 16 slots in 27. The explicit
+server used 16 slots in 87 of 88 samples with a queue.
+
+Using a shared timing baseline when only one adjacent width has mature
+measurements, automatic admission kept all 16 slots occupied in all 88
+one-second samples with requests queued. It completed 64/64 at 143.38
+output tok/s, 107.3% of the matched automatic baseline and 100.2% of
+the explicit 16-slot result. Median per-stream ITL was 96.26 ms, below
+the 100 ms balanced target. This checks one workload at a client cap
+of 64 against the explicit 16-slot configuration.
+
+At 320 initial KV tokens per stream, isolated decode-step medians were
+90.39 ms at width 15 and 96.75 ms at width 16 (three interleaved runs
+per width). Aggregate steady-state decode rates were similar at those
+two widths. The replay also includes prompt admission, prefill, and
+request turnover.
+
+### Default startup with a tight calibration pool
+
+When the provisional KV pool had no spare space beyond one serving context,
+the temporary 2,048-token pool fit the one- and two-stream calibration
+points. Four streams ran out of pages before the end of the timing window,
+and the startup plan opened two slots. The startup diagnostic ended after
+recording that plan.
+
+Reserving 8,704 probe tokens when the serving budget can fit them covers
+the same short grid through width 16, including the final timed steps.
+With default tuning, a fresh Qwen3.5-9B calibration finished in 18.60
+seconds and opened 16 slots with 104,480 shared KV tokens. All 64 requests
+completed at 143.11 output tok/s and 96.40 ms median per-stream ITL.

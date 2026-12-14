@@ -25,24 +25,23 @@ type AdmissionPolicy struct {
 // permits applies the speed rules after the scheduler checks KV capacity.
 // The first request always has access to the single-stream path.
 func (p AdmissionPolicy) permits(active, liveKV, candidatePrompt int) bool {
-	return p.permitsWith(active, liveKV, candidatePrompt, p.stepTime)
+	return p.permitsWith(active, liveKV, candidatePrompt, p.observed)
 }
 
 func (p AdmissionPolicy) stepTime(streams, liveKV int) time.Duration {
 	return p.observed.stepTime(p.cost, streams, liveKV)
 }
 
-func (p AdmissionPolicy) permitsWith(active, liveKV, candidatePrompt int, stepTime func(int, int) time.Duration) bool {
+func (p AdmissionPolicy) permitsWith(active, liveKV, candidatePrompt int, observed decodeObservations) bool {
 	if active < 0 || liveKV < 0 || candidatePrompt < 0 || active == math.MaxInt || liveKV > math.MaxInt-candidatePrompt {
 		return false
 	}
 	if active == 0 {
 		return true
 	}
-	next := stepTime(active+1, liveKV+candidatePrompt)
+	now, next := observed.transition(p.cost, active, liveKV, candidatePrompt)
 	if float64(time.Second)/float64(next) < p.MinStreamTPS {
 		return false
 	}
-	now := stepTime(active, liveKV)
 	return float64(active+1)/float64(next) >= (1+p.MinThroughputGain)*float64(active)/float64(now)
 }
