@@ -68,26 +68,25 @@ func newGemma3Decoder(raw *gguf.RawFileHandle, limit, slots int, pool metalBatch
 	} else if slots > 1 || pool.usesPagedKV() {
 		return nil, fmt.Errorf("nlp/gpu(metal): batched Gemma 3 requires a binary16 KV head width")
 	}
-	var pages int
-	var poolBytes int64
+	var layout metalKVLayout
 	kvTokens := limit * slots
 	if pool.usesPagedKV() {
 		paged, ok := dev.(interface{ PagedF16KVAvailable() bool })
 		if !ok || !paged.PagedF16KVAvailable() {
 			return nil, fmt.Errorf("nlp/gpu(metal): paged Gemma 3 requires tier-2 Metal argument buffers")
 		}
-		pages, poolBytes, err = pool.poolPages(first.KVHeads, first.HeadWidth, len(c.Layers))
+		layout, err = pool.poolLayout(first.KVHeads, first.HeadWidth, len(c.Layers))
 		if err != nil {
 			return nil, err
 		}
-		kvTokens = min(pages, metalKVSlabPages) * metalKVPageTokens
+		kvTokens = layout.seed * metalKVPageTokens
 	}
 	memory, err := gemma3MemoryProfile(raw, c)
 	if err != nil {
 		return nil, err
 	}
 	budget, known := decoderMemoryBudget(dev)
-	if _, err := memory.fitContext(limit, c.Context, slots, ops.kvStorage, budget, known, poolBytes); err != nil {
+	if _, err := memory.fitContext(limit, c.Context, slots, ops.kvStorage, budget, known, layout.reserved); err != nil {
 		return nil, err
 	}
 	mapWeight, err := mappedMetalWeights(dev, raw)
@@ -101,7 +100,7 @@ func newGemma3Decoder(raw *gguf.RawFileHandle, limit, slots int, pool metalBatch
 		return nil, err
 	}
 	d.kvStorage, d.mappedEmbed, d.separateQKVOnly = ops.kvStorage, &c.Embedding, true
-	d.metalPoolPages = pages
+	d.metalKVLayout = layout
 	d.scale, d.embMult = float32(first.AttentionScale), float32(math.Sqrt(float64(c.Dim)))
 	d.ffnGeGLUTanh, d.sandwich, d.qkNorm = true, true, true
 	mk := d.mkBuf(&err)

@@ -101,3 +101,65 @@ func TestMetalCalibrationMeasuresDecodeAndMixedPrompt(t *testing.T) {
 	t.Logf("elapsed=%s before=%d%% after=%d%% provisional=%t decode=%+v prompt=%+v cache=%+v",
 		cal.Duration, cal.GPUUtilizationBefore, cal.GPUUtilizationAfter, cal.Provisional, cal.Decode, cal.Prompt, cal.WeightCache)
 }
+
+type countedKVBuffer struct {
+	buffer
+	released *int
+}
+
+func (b countedKVBuffer) Release() {
+	*b.released++
+	b.buffer.Release()
+}
+
+func TestMetalKVGrowthPausesAndRollsBackIncompleteExtent(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires argument-buffer Metal KV")
+	}
+	const contextSize = 2240
+	raw := mappedLlamaFixtureWith(t, nlp.LlamaConfig{Vocab: 128, Ctx: contextSize, Dim: 256, Heads: 4, KVHeads: 2,
+		Layers: 2, Hidden: 512, Eps: 1e-5, RopeBase: 10000}, nil)
+	batch, err := NewBatchedMetalFromGGUF(raw, 1, contextSize, WithMetalKVPoolTokens(contextSize))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer batch.Close()
+	b := batch.(*batchedMetalDecoder)
+	p := b.paged
+	seed := len(p.refs)
+	warn := true
+	p.growthPaused = func() bool { return warn }
+	s := b.NewSequence()
+	defer s.Release()
+	afterSeed := seed*metalKVPageTokens + 1
+	if err := b.AdvanceUncomputed(s, afterSeed); !errors.Is(err, errMetalKVGrowthPaused) || s.Len() != 0 || len(p.refs) != seed {
+		t.Fatalf("growth under warning: err=%v context=%d pages=%d", err, s.Len(), len(p.refs))
+	}
+
+	var allocs, releases int
+	alloc := p.alloc
+	p.alloc = func(size int) (buffer, error) {
+		raw, err := alloc(size)
+		if err != nil {
+			return nil, err
+		}
+		allocs++
+		warn = true
+		return countedKVBuffer{raw, &releases}, nil
+	}
+	warn = false
+	if err := b.AdvanceUncomputed(s, afterSeed); !errors.Is(err, errMetalKVGrowthPaused) || s.Len() != 0 || len(p.refs) != seed ||
+		allocs != 1 || releases != 1 || len(p.slabs[0]) != 2 {
+		t.Fatalf("interrupted extent: err=%v context=%d pages=%d allocations=%d releases=%d slabs=%d",
+			err, s.Len(), len(p.refs), allocs, releases, len(p.slabs[0])/2)
+	}
+	warn = false
+	p.alloc = alloc
+	if err := b.AdvanceUncomputed(s, afterSeed); err != nil || len(p.refs) != 70 || len(p.slabs[0]) != 4 {
+		t.Fatalf("growth after recovery: err=%v pages=%d slabs=%d", err, len(p.refs), len(p.slabs[0])/2)
+	}
+	warn = true
+	if next, err := b.Decode([]gpudecode.BatchSequence{s}, []int32{7}); err != nil || len(next) != 1 {
+		t.Fatalf("committed pages unusable under warning: %v, %v", next, err)
+	}
+}

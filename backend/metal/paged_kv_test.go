@@ -20,8 +20,9 @@ func TestPagedFlashAttentionReorderedSlabs(t *testing.T) {
 	const rows = queries + 2
 	const qWidth = heads * dim
 	pages := make([]uint32, (context+31)/32)
-	pages[0] = 64
-	for i := 1; i < len(pages); i++ {
+	pages[0] = 2 << 16
+	pages[1] = 1<<16 | 2
+	for i := 2; i < len(pages); i++ {
 		pages[i] = uint32(len(pages) - i)
 	}
 	tableData := make([]float32, 3*tableStride)
@@ -60,7 +61,11 @@ func TestPagedFlashAttentionReorderedSlabs(t *testing.T) {
 	}
 	kb, vb := f32(keys), f32(values)
 	denseK, denseV := f16(context*dim), f16(context*dim)
-	slabs := []gpudecode.Buffer{f16(64 * 32 * dim), f16(64 * 32 * dim), f16(32 * dim), f16(32 * dim)}
+	slabs := []gpudecode.Buffer{
+		f16(64 * 32 * dim), f16(64 * 32 * dim),
+		f16(3 * 32 * dim), f16(3 * 32 * dim),
+		f16(32 * dim), f16(32 * dim),
+	}
 	copyKV := func(first, count, offset int, k, v gpudecode.Buffer) {
 		t.Helper()
 		if err := (decodeRecorder{pack}).Copy2DF32ToF16Pair(kb, first*dim, dim, vb, first*dim, dim, k, offset, dim, v, offset, dim, count, dim); err != nil {
@@ -69,7 +74,7 @@ func TestPagedFlashAttentionReorderedSlabs(t *testing.T) {
 	}
 	copyKV(0, context, 0, denseK, denseV)
 	for i, page := range pages {
-		slab, row := page/64, int(page%64)*32
+		slab, row := page>>16, int(page&0xffff)*32
 		copyKV(i*32, min(32, context-i*32), row*dim, slabs[2*slab], slabs[2*slab+1])
 	}
 	if err := pack.Finish(); err != nil {

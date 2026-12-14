@@ -194,8 +194,7 @@ func newQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, slots in
 	if err != nil {
 		return nil, err
 	}
-	var pages int
-	var poolBytes int64
+	var layout metalKVLayout
 	if cfg.pool.usesPagedKV() {
 		paged, ok := dev.(interface{ PagedF16KVAvailable() bool })
 		if !ok || !paged.PagedF16KVAvailable() || cfg.kvStorage != kvF16 {
@@ -207,7 +206,7 @@ func newQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, slots in
 				attention++
 			}
 		}
-		pages, poolBytes, err = cfg.pool.poolPages(model.Config.KVHeads, model.Config.HeadDim, attention)
+		layout, err = cfg.pool.poolLayout(model.Config.KVHeads, model.Config.HeadDim, attention)
 		if err != nil {
 			return nil, err
 		}
@@ -217,7 +216,7 @@ func newQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, slots in
 		return nil, err
 	}
 	budget, known := decoderMemoryBudget(dev)
-	ctx, err := memory.fitContext(contextLimit, qwen35DefaultContext, slots, cfg.kvStorage, budget, known, poolBytes)
+	ctx, err := memory.fitContext(contextLimit, qwen35DefaultContext, slots, cfg.kvStorage, budget, known, layout.reserved)
 	if err != nil {
 		return nil, err
 	}
@@ -262,9 +261,7 @@ func newQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, slots in
 	if err := setMetalKVStorage(&ops, dev, cfg.kvStorage); err != nil {
 		return nil, err
 	}
-	if pages > 0 {
-		ops.kvSlabTokens = min(pages, metalKVSlabPages) * metalKVPageTokens
-	}
+	ops.kvSlabTokens = layout.seed * metalKVPageTokens
 	d, err := newQwen35Decoder(model, ctx, slots, ops)
 	if err != nil {
 		return nil, err
@@ -287,7 +284,7 @@ func newQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, slots in
 		}
 	}
 
-	d.metalPoolPages = pages
+	d.metalKVLayout = layout
 	d.ops.mapQWeight = nil
 	d.mappedEmbed = &model.TokEmb
 	d.qwen35.prefillRows = cfg.prefillRows

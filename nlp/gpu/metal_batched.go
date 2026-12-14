@@ -95,8 +95,8 @@ func NewBatchedQuantMetalFromGGUF(raw *gguf.RawFileHandle, maxSequences, context
 	if d.qwen35 != nil {
 		batch.deltaStates = make([]uint32, 2*maxSequences)
 	}
-	if d.metalPoolPages > 0 {
-		batch.paged, err = newMetalPagedKV(d, maxSequences, d.metalPoolPages)
+	if d.metalKVLayout.pages > 0 {
+		batch.paged, err = newMetalPagedKV(d, maxSequences, d.metalKVLayout)
 		if err != nil {
 			batch.Close()
 			return nil, err
