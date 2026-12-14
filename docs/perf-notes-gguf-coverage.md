@@ -20,6 +20,7 @@ table. Individual checkpoints still need loader and runtime verification.
 | Add Hunyuan Dense text decoding | 45.91% | 46.98% | 46.98% | 79.87% |
 | Add dense K2 Horizon text decoding | 46.26% | 47.33% | 47.33% | 79.87% |
 | Add GPT-OSS text decoding | 46.70% | 47.77% | 47.77% | 79.87% |
+| Add Gemma 3 text and batched decoding | 46.98% | 48.04% | 48.04% | 79.87% |
 
 The text decoder gain includes Inkling 2, dense Qwen2 and Qwen3, Granite,
 and Phi-3. The next measurement includes dense LFM2. BERT accounts for the additional 1.07 percentage points of
@@ -39,8 +40,10 @@ go run ./internal/benchcompare/ggufcoverage \
 ```
 
 Omit `-snapshot` to fetch the current ranking. `-save-snapshot` records it for
-reuse. The report includes download totals per architecture, counts for
-each dispatch route, and the SHA-256 of the llama.cpp table used.
+reuse. The report includes download totals per architecture, counts for each
+dispatch route, and the SHA-256 of the llama.cpp table used. Batched
+Metal dispatch accounts for 31.76% of this snapshot at `bafca3602` and
+32.39% with both K2 Horizon and Gemma 3 batch registration.
 
 ## Liquid text decoder graph
 
@@ -180,3 +183,23 @@ path, and 559.39 tok/s with llama.cpp b13171. The corresponding 128-token
 decode rates were 46.65, 46.80, and 51.54 tok/s. The native scalar fixture
 verified the grouped and indexed projections with learned expert biases
 and confirmed the grouped dispatch during prefill.
+
+
+## Gemma 3 text decoding
+
+Gemma 3 uses alternating local and full attention, per-layer rotary frequencies,
+sandwich normalization, and tanh GeGLU. The Metal decoder keeps the attention
+projections in float32 and uses binary16 KV storage for both contiguous and paged
+batches. Real Gemma 3 1B IT Q4_K_M native tests compare the CPU and Metal logits
+and exercise the sliding-window boundary in both batch layouts.
+
+CPU and Metal matched all 48 generated tokens on three probes. The llama.cpp
+b13171 Metal continuation matched the two shorter prompts. On the 601-token
+prompt, its sixth token was 886 during incremental generation and 614 when the
+first five continuation tokens were included in the prompt prefill. Both outcomes
+repeated three times with flash attention enabled and disabled. GoAI chose 614
+in both schedules. llama.cpp CPU also changed its choice between the two schedules.
+
+Three interleaved M2 Pro runs measured median prefill at 1,683.05 tok/s
+for 512 tokens in GoAI and 2,755.35 tok/s in llama.cpp b13171. At 128 decode
+tokens the rates were 110.79 and 128.03 tok/s, respectively.

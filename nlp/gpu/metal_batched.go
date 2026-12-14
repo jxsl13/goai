@@ -13,7 +13,7 @@ import (
 
 type metalBatchAttention interface {
 	RecordBatchedAttentionF16KV(q, k, v, inv, kc, vc, out buffer, states []uint32,
-		heads, kvHeads, dk, rotaryDim, qStride, kvStride, kOff, vOff int, posDiv, scale, rotaryGain float32, interleaved, tiledPrefill bool) error
+		heads, kvHeads, dk, rotaryDim, qStride, kvStride, kOff, vOff, window int, posDiv, scale, rotaryGain float32, interleaved, tiledPrefill bool) error
 }
 
 // batchedMetalDecoder serves independent binary16 KV slots with shared
@@ -70,6 +70,8 @@ func NewBatchedQuantMetalFromGGUF(raw *gguf.RawFileHandle, maxSequences, context
 	var d *Decoder
 	var err error
 	switch raw.Metadata["general.architecture"] {
+	case "gemma3":
+		d, err = newGemma3Decoder(raw, contextLimit, maxSequences, config)
 	case "qwen35", "qwen35moe":
 		d, err = newQuantQwen35MetalFromGGUF(raw, contextLimit, maxSequences, qwen35MetalConfig{
 			prefillRows: 1024, kvStorage: kvF16, pool: config,
@@ -522,12 +524,12 @@ func (b *batchedMetalDecoder) recordLayer(r recorder, attention metalBatchAttent
 		if !ok {
 			return fmt.Errorf("nlp/gpu: Metal recorder lacks paged binary16 attention")
 		}
-		if err := paged.RecordPagedAttentionF16KV(q, k, v, d.dinv.b, d.attn.b, b.paged.table, b.paged.slabs[index], states,
-			d.h, d.kvH, d.dk, d.rotaryDim, qStride, kvStride, kOff, vOff, b.paged.stride, d.posDiv, d.scale, d.rotaryGain, layer.ropeInterleaved, tiledPrefill); err != nil {
+		if err := paged.RecordPagedAttentionF16KV(q, k, v, d.rotaryInverseFor(layer), d.attn.b, b.paged.table, b.paged.slabs[index], states,
+			d.h, d.kvH, d.dk, d.rotaryDim, qStride, kvStride, kOff, vOff, b.paged.stride, layer.attentionWindow, d.posDiv, d.scale, d.rotaryGain, layer.ropeInterleaved, tiledPrefill); err != nil {
 			return err
 		}
-	} else if err := attention.RecordBatchedAttentionF16KV(q, k, v, d.dinv.b, layer.kC, layer.vC, d.attn.b, states,
-		d.h, d.kvH, d.dk, d.rotaryDim, qStride, kvStride, kOff, vOff, d.posDiv, d.scale, d.rotaryGain, layer.ropeInterleaved, tiledPrefill); err != nil {
+	} else if err := attention.RecordBatchedAttentionF16KV(q, k, v, d.rotaryInverseFor(layer), layer.kC, layer.vC, d.attn.b, states,
+		d.h, d.kvH, d.dk, d.rotaryDim, qStride, kvStride, kOff, vOff, layer.attentionWindow, d.posDiv, d.scale, d.rotaryGain, layer.ropeInterleaved, tiledPrefill); err != nil {
 		return err
 	}
 

@@ -9,7 +9,7 @@ import (
 	"github.com/jxsl13/goai/tensor"
 )
 
-func (m *quantGemma4) decodeExperts(ctx *backend.Context, st *gemma4Decode, r *gemma4Experts, residual, normed, ffn []float32) error {
+func (m *quantGemmaText) decodeExperts(ctx *backend.Context, st *gemmaTextDecode, r *gemma4Experts, residual, normed, ffn []float32) error {
 	rows := len(residual) / m.dim
 	scale := float32(1 / math.Sqrt(float64(m.dim)))
 	for start := 0; start < len(residual); start += m.dim {
@@ -30,15 +30,15 @@ func (m *quantGemma4) decodeExperts(ctx *backend.Context, st *gemma4Decode, r *g
 	}
 	st.routerLogits = st.routerLogits[:count]
 	m.normRows(normed, residual, r.preNorm)
-	logits := gemma4Data(scores)
+	logits := gemmaTextData(scores)
 	if rows > 1 {
 		return m.prefillExperts(ctx, st, r, logits, normed, ffn)
 	}
 	ids, weights := gemma4Route(st.routerLogits, logits, m.topK)
-	x := gemma4Row(normed)
+	x := gemmaTextRow(normed)
 	clear(st.expertSum)
 	for i, id := range ids {
-		y, err := gemma4GeGLU(ctx, &r.experts[id], x)
+		y, err := gemmaTextGeGLU(ctx, &r.experts[id], x)
 		if err != nil {
 			return err
 		}
@@ -58,7 +58,7 @@ func gemma4Route(dst []float64, scores []float32, count int) ([]int, []float64) 
 	return nn.TopKGating(dst, count)
 }
 
-func (m *quantGemma4) finishExperts(sum, ffn, gain []float32) {
+func (m *quantGemmaText) finishExperts(sum, ffn, gain []float32) {
 	rmsNormInto(sum, sum, gain, m.epsilon)
 	for i, v := range sum {
 		ffn[i] += v
@@ -75,7 +75,7 @@ type gemma4RoutedRows struct {
 	input, sums []float32
 }
 
-func (m *quantGemma4) prefillExperts(ctx *backend.Context, st *gemma4Decode, r *gemma4Experts, logits, input, ffn []float32) error {
+func (m *quantGemmaText) prefillExperts(ctx *backend.Context, st *gemmaTextDecode, r *gemma4Experts, logits, input, ffn []float32) error {
 	rows, count := len(input)/m.dim, len(r.experts)
 	work := &st.routedRows
 	work.assignments = slices.Grow(work.assignments[:0], count)[:count]
@@ -102,7 +102,7 @@ func (m *quantGemma4) prefillExperts(ctx *backend.Context, st *gemma4Decode, r *
 		for i, job := range group {
 			copy(work.input[i*m.dim:], input[job.input:][:m.dim])
 		}
-		y, err := gemma4GeGLU(ctx, &r.experts[id], tensor.WrapFloat32(tensor.Shape{len(group), m.dim}, work.input))
+		y, err := gemmaTextGeGLU(ctx, &r.experts[id], tensor.WrapFloat32(tensor.Shape{len(group), m.dim}, work.input))
 		if err != nil {
 			return err
 		}

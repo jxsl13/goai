@@ -65,6 +65,7 @@ var metalGGUFDecoders = func() map[string]metalGGUFDecoder {
 		return NewQuantQwen35MetalFromGGUF(raw, limit)
 	}}
 	loaders := map[string]metalGGUFDecoder{
+		"gemma3":        {defaultCache: newGemma3Metal},
 		"gemma4":        {defaultCache: newGemma4Metal},
 		"gpt-oss":       {defaultCache: newGPTOSSMetal},
 		"k2-horizon":    {defaultCache: NewQuantMetalFromGGUF},
@@ -107,6 +108,7 @@ func MetalSupportsBatching(architecture string) bool {
 
 var batchedMetalGGUFDecoders = func() map[string]func(*gguf.RawFileHandle, int, int, ...MetalBatchOption) (gpudecode.BatchedLlama, error) {
 	loaders := map[string]func(*gguf.RawFileHandle, int, int, ...MetalBatchOption) (gpudecode.BatchedLlama, error){
+		"gemma3":     NewBatchedQuantMetalFromGGUF,
 		"k2-horizon": NewBatchedQuantMetalFromGGUF,
 		"qwen35":     NewBatchedQuantMetalFromGGUF,
 		"qwen35moe":  NewBatchedQuantMetalFromGGUF,

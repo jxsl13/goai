@@ -8,12 +8,12 @@ import (
 	"github.com/jxsl13/goai/backend"
 )
 
-type gemma4Prefill struct {
+type gemmaTextPrefill struct {
 	state, normed []float32
 	rotary        [2][]rotaryPhase
 }
 
-func (m *quantGemma4) prefill(ctx *backend.Context, st *gemma4Decode, work *gemma4Prefill, tokens []int) error {
+func (m *quantGemmaText) prefill(ctx *backend.Context, st *gemmaTextDecode, work *gemmaTextPrefill, tokens []int) error {
 	rows := len(tokens)
 	size := rows * m.dim
 	work.state = slices.Grow(work.state[:0], size)[:size]
@@ -42,7 +42,7 @@ func (m *quantGemma4) prefill(ctx *backend.Context, st *gemma4Decode, work *gemm
 			rotaryReady[mode] = true
 		}
 		if err := m.decodeLayer(ctx, st, l, &st.cache[i], work.rotary[mode], state, normed, i == len(m.layers)-1); err != nil {
-			return fmt.Errorf("nlp: Gemma 4 prefill layer %d: %w", i, err)
+			return fmt.Errorf("nlp: Gemma text prefill layer %d: %w", i, err)
 		}
 	}
 	st.position += rows
@@ -51,14 +51,14 @@ func (m *quantGemma4) prefill(ctx *backend.Context, st *gemma4Decode, work *gemm
 
 // prefillPrefix updates the cache without evaluating the vocabulary head.
 // The portion beyond the first local ring wrap advances a row at a time.
-func (m *quantGemma4) prefillPrefix(ctx *backend.Context, st *gemma4Decode, tokens []int) error {
+func (m *quantGemmaText) prefillPrefix(ctx *backend.Context, st *gemmaTextDecode, tokens []int) error {
 	batchEnd := len(tokens)
 	for _, l := range m.layers {
 		if l.attention.window > 0 {
 			batchEnd = min(batchEnd, max(0, l.attention.window-st.position))
 		}
 	}
-	var prefill gemma4Prefill
+	var prefill gemmaTextPrefill
 	offset := 0
 	for offset < batchEnd {
 		count := min(batchEnd-offset, 64)

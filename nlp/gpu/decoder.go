@@ -200,9 +200,21 @@ func (l f32Linear) recordAdd(r recorder, x, _, dst buffer, m, _ int) error {
 	return r.MatMulAcc(x, l.w, dst, m, l.k, l.n)
 }
 
-type quantLinear struct{ w qweight }
+type quantLinear struct {
+	w                 qweight
+	float32Projection bool
+}
 
 func (l quantLinear) record(r recorder, x, o buffer, m int) error {
+	if l.float32Projection {
+		precise, ok := r.(interface {
+			QMatMulResidentFloat32(x buffer, w qweight, out buffer, rows int) error
+		})
+		if !ok {
+			return fmt.Errorf("nlp/gpu: recorder lacks float32 quantized projection")
+		}
+		return precise.QMatMulResidentFloat32(x, l.w, o, m)
+	}
 	return r.QMatMulResident(x, l.w, o, m)
 }
 
@@ -223,11 +235,11 @@ func (l quantLinear) recordAdd(r recorder, x, scratch, dst buffer, m, width int)
 	// Bound the add to the m rows actually written. Without this it runs over the whole
 	// context-sized buffer — 1024x the traffic at ctx=1024, and it dominated decode.
 	if bn, ok := r.(binaryNRecorder); ok && width > 0 {
-		e := r.QMatMulResident(x, l.w, scratch, m)
+		e := l.record(r, x, scratch, m)
 		e = firstErr(e, recordBarrier(r))
 		return firstErr(e, bn.BinaryN(dst, scratch, dst, binaryAdd, m*width))
 	}
-	e := r.QMatMulResident(x, l.w, scratch, m)
+	e := l.record(r, x, scratch, m)
 	e = firstErr(e, recordBarrier(r))
 	return firstErr(e, r.Binary(dst, scratch, dst, binaryAdd))
 }
@@ -390,10 +402,11 @@ type Decoder struct {
 	profiledRotary                                bool
 	rotaryDim                                     int // rotated channels/head; == dk for full RoPE (Llama), < dk for partial rotary (GPT-NeoX/Phi/StableLM)
 	normGroups                                    int
-	lnBias                                        bool    // true ⇒ LayerNorm-with-bias norms (StableLM/Phi/StarCoder2); false ⇒ RMSNorm (Llama)
-	ffnGELU                                       bool    // true ⇒ 2-layer GELU MLP (fc→GELU→proj: GPT-NeoX/Phi/StarCoder2); false ⇒ SwiGLU (Llama/StableLM)
-	ffnReLU2                                      bool    // true ⇒ 2-layer squared-ReLU MLP (fc→relu²→proj: Nemotron); mutually exclusive with ffnGELU
-	ffnGEGLU                                      bool    // true ⇒ GeGLU MLP: down(GELU(gate)⊙up) — Gemma's GELU-gated variant of SwiGLU
+	lnBias                                        bool // true ⇒ LayerNorm-with-bias norms (StableLM/Phi/StarCoder2); false ⇒ RMSNorm (Llama)
+	ffnGELU                                       bool // true ⇒ 2-layer GELU MLP (fc→GELU→proj: GPT-NeoX/Phi/StarCoder2); false ⇒ SwiGLU (Llama/StableLM)
+	ffnReLU2                                      bool // true ⇒ 2-layer squared-ReLU MLP (fc→relu²→proj: Nemotron); mutually exclusive with ffnGELU
+	ffnGEGLU                                      bool // true ⇒ GeGLU MLP: down(GELU(gate)⊙up) — Gemma's GELU-gated variant of SwiGLU
+	ffnGeGLUTanh                                  bool
 	parallelRes                                   bool    // true ⇒ parallel residual: attn+FFN both read norm(x0), sum onto x (GPT-NeoX/Phi/Cohere); false ⇒ sequential (Llama)
 	parallelTwoNorm                               bool    // parallel residual with SEPARATE attn/FFN norms both over x0 (GPT-NeoX); needs the FFN norm computed pre-attn-add
 	qkNorm                                        bool    // true ⇒ RMSNorm on Q and K before RoPE (Qwen3 per-head, OLMo2 full-width); false otherwise
@@ -681,9 +694,10 @@ func (d *Decoder) recordSeparateRotary(r recorder, b block, start, rows, pos int
 		}
 		return rope.RoPEInterleavedQK(d.q.b, d.k.b, d.dinv.b, start, rows, d.h, d.kvH, d.dk, pos, d.posDiv)
 	}
+	inv := d.rotaryInverseFor(b)
 	err := firstErr(
-		r.RoPEAt(d.q.b, d.dinv.b, d.q.b, start*d.qDim, rows, d.qDim, d.h, d.dk, d.half, pos, d.posDiv),
-		r.RoPEAt(d.k.b, d.dinv.b, d.k.b, start*d.kvDim, rows, d.kvDim, d.kvH, d.dk, d.half, pos, d.posDiv),
+		r.RoPEAt(d.q.b, inv, d.q.b, start*d.qDim, rows, d.qDim, d.h, d.dk, d.half, pos, d.posDiv),
+		r.RoPEAt(d.k.b, inv, d.k.b, start*d.kvDim, rows, d.kvDim, d.kvH, d.dk, d.half, pos, d.posDiv),
 	)
 	if err != nil || !b.qkNormAfterRoPE {
 		return err
@@ -757,20 +771,23 @@ func (d *Decoder) recordMHAStorage(r recorder, features *modelRecorders, q, kC, 
 		return sr.MHAWithSinksF16KV(q, kC, vC, sinks, o, sq, sk, d.h, d.kvH, d.dk, window, d.scale)
 	}
 	if d.aliBiSlopes != nil {
-		return features.alibi.MHAALiBi(q, kC, vC, o, d.aliBiSlopes, sq, sk, d.qDim, d.h, d.kvH, d.dk, 1, 0, d.scale)
+		return features.alibi.MHAALiBi(q, kC, vC, o, d.aliBiSlopes, sq, sk, d.qDim, d.h, d.kvH, d.dk, 1, window, d.scale)
 	}
 	if d.attnCap > 0 {
-		return features.capped.MHACap(q, kC, vC, o, sq, sk, d.qDim, d.h, d.kvH, d.dk, 1, 0, d.scale, d.attnCap)
+		return features.capped.MHACap(q, kC, vC, o, sq, sk, d.qDim, d.h, d.kvH, d.dk, 1, window, d.scale, d.attnCap)
 	}
 	if storage == kvQ8 {
 		qr, ok := r.(q8KVRecorder)
 		if !ok {
 			return fmt.Errorf("nlp/gpu(%s): Q8 KV cache requires recorder attention capability", d.ops.name)
 		}
+		if window != 0 {
+			return fmt.Errorf("nlp/gpu(%s): Q8 KV attention does not support a sliding window", d.ops.name)
+		}
 		return qr.MHAQ8KV(q, kC, vC, o, sq, sk, d.h, d.kvH, d.dk, d.scale)
 	}
 	if storage == kvF16 {
-		if d.fastCachedAttention && sq > 1 && sk > sq {
+		if window == 0 && d.fastCachedAttention && sq > 1 && sk > sq {
 			if fast, ok := r.(fastCachedAttentionRecorder); ok {
 				return fast.FastCachedAttentionF16KV(q, kC, vC, o, sq, sk, d.h, d.kvH, d.dk, d.scale)
 			}
@@ -779,9 +796,9 @@ func (d *Decoder) recordMHAStorage(r recorder, features *modelRecorders, q, kC, 
 		if !ok {
 			return fmt.Errorf("nlp/gpu(%s): f16 KV cache requires recorder conversion/attention capability", d.ops.name)
 		}
-		return fr.MHAF16KV(q, kC, vC, o, sq, sk, d.qDim, d.h, d.kvH, d.dk, 1, 0, d.scale)
+		return fr.MHAF16KV(q, kC, vC, o, sq, sk, d.qDim, d.h, d.kvH, d.dk, 1, window, d.scale)
 	}
-	return r.MHA(q, kC, vC, o, sq, sk, d.qDim, d.h, d.kvH, d.dk, 1, 0, d.scale)
+	return r.MHA(q, kC, vC, o, sq, sk, d.qDim, d.h, d.kvH, d.dk, 1, window, d.scale)
 }
 
 func (d *Decoder) recordKVPairBlit(r recorder,
@@ -1448,6 +1465,15 @@ func (d *Decoder) recordFFN(r recorder, b block, in buffer, rows int) error {
 			e = firstErr(e, r.AddBias(d.dx.b, b.projBias, d.dx.b, rows, d.d))
 		}
 		return e
+	}
+	if d.ffnGeGLUTanh {
+		return firstErr(
+			b.wG.record(r, in, d.gate.b, rows),
+			b.wU.record(r, in, d.up.b, rows),
+			recordBarrier(r),
+			d.binElem(r, d.gate.b, d.up.b, d.gate.b, gpudecode.BinaryGeGLUTanh, rows, d.hidden),
+			recordBarrier(r), d.recordDownProj(r, b, rows),
+		)
 	}
 	if d.ffnGEGLU {
 		// GeGLU (Gemma): down(GELU(gate)⊙up). Same 3-matrix gated shape as SwiGLU, but the gate
@@ -4055,7 +4081,7 @@ func (d *Decoder) encodeStep(pos int, logits bool) (recorder, error) {
 			if fr, ok := r.(ropeF16KVAppendRecorder); e == nil && ok && d.kvStorage == kvF16 &&
 				!b.qkNormAfterRoPE && !d.noRope && !d.profiledRotary && d.rotaryDim == dk && compactKVHead(dk) {
 				e = fr.RoPEF16KVAppend(
-					d.q.b, d.k.b, d.v_.b, d.dinv.b, b.kC, b.vC,
+					d.q.b, d.k.b, d.v_.b, d.rotaryInverseFor(b), b.kC, b.vC,
 					H, KVH, dk, d.half, pos, pos*kvDim, d.posDiv, b.ropeInterleaved,
 				)
 			} else if e == nil {

@@ -24,4 +24,6 @@ const (
 	BinaryMul = 2
 	// BinarySwiGLU computes SiLU(a) * b.
 	BinarySwiGLU = 6
+	// BinaryGeGLUTanh computes tanh-approximated GELU(a) * b.
+	BinaryGeGLUTanh = 7
 )

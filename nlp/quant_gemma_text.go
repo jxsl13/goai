@@ -6,30 +6,32 @@ import (
 
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/format/gguf"
+	"github.com/jxsl13/goai/internal/gemmatext"
 	"github.com/jxsl13/goai/internal/generation"
 	"github.com/jxsl13/goai/nn"
 	"github.com/jxsl13/goai/tensor"
 )
 
-type quantGemma4 struct {
+type quantGemmaText struct {
 	dim, context, topK int
+	normalizeValue     bool
 	epsilon            float32
 	logitCap           float64
 	embedding          gguf.QuantTensor
 	output             *nn.QuantLinear
 	norm               []float32
-	layers             []gemma4Layer
+	layers             []gemmaTextLayer
 }
 
-type gemma4AttentionConfig struct {
+type gemmaTextAttention struct {
 	heads, kvHeads, width int
 	rotary, window        int
-	base                  float64
+	base, scoreScale      float64
 	factors               []float32
 	frequencies           []float64
 }
 
-func (a *gemma4AttentionConfig) setFrequencies() {
+func (a *gemmaTextAttention) setFrequencies() {
 	a.frequencies = make([]float64, a.rotary/2)
 	for i := range a.frequencies {
 		f := math.Pow(a.base, -2*float64(i)/float64(a.rotary))
@@ -40,8 +42,8 @@ func (a *gemma4AttentionConfig) setFrequencies() {
 	}
 }
 
-type gemma4Layer struct {
-	attention                          gemma4AttentionConfig
+type gemmaTextLayer struct {
+	attention                          gemmaTextAttention
 	q, k, v, o                         *nn.QuantLinear
 	attnNorm, qNorm, kNorm             []float32
 	postAttnNorm, ffnNorm, postFFNNorm []float32
@@ -58,11 +60,11 @@ type gemma4Experts struct {
 	experts                  []QuantGeGLU
 }
 
-type gemma4Cache struct {
+type gemmaTextCache struct {
 	key, value []float32
 }
 
-func gemma4StoreKV(rows *[]float32, position, window, width int, data []float32) []float32 {
+func gemmaTextStoreKV(rows *[]float32, position, window, width int, data []float32) []float32 {
 	if window > 0 && position >= window {
 		// Once the ring wraps, decode attends to all live rows without a
 		// position-dependent mask. K and V can stay in their physical order.
@@ -75,8 +77,8 @@ func gemma4StoreKV(rows *[]float32, position, window, width int, data []float32)
 	return (*rows)[start:]
 }
 
-type gemma4Decode struct {
-	cache         []gemma4Cache
+type gemmaTextDecode struct {
+	cache         []gemmaTextCache
 	rotary        [2]rotaryPhase
 	state, normed []float32
 	expertSum     []float32
@@ -85,9 +87,9 @@ type gemma4Decode struct {
 	position      int
 }
 
-func (m *quantGemma4) newDecode() *gemma4Decode {
-	st := &gemma4Decode{
-		cache:  make([]gemma4Cache, len(m.layers)),
+func (m *quantGemmaText) newDecode() *gemmaTextDecode {
+	st := &gemmaTextDecode{
+		cache:  make([]gemmaTextCache, len(m.layers)),
 		state:  make([]float32, m.dim),
 		normed: make([]float32, m.dim),
 	}
@@ -97,16 +99,16 @@ func (m *quantGemma4) newDecode() *gemma4Decode {
 	return st
 }
 
-func gemma4Row(x []float32) *tensor.Tensor {
+func gemmaTextRow(x []float32) *tensor.Tensor {
 	return tensor.WrapFloat32(tensor.Shape{1, len(x)}, x)
 }
 
-func gemma4Data(t *tensor.Tensor) []float32 {
+func gemmaTextData(t *tensor.Tensor) []float32 {
 	t = t.Contiguous()
 	return t.Storage().F32()[t.Offset():][:t.Numel()]
 }
 
-func (m *quantGemma4) decode(ctx *backend.Context, st *gemma4Decode, token int, wantLogits bool) (*tensor.Tensor, error) {
+func (m *quantGemmaText) decode(ctx *backend.Context, st *gemmaTextDecode, token int, wantLogits bool) (*tensor.Tensor, error) {
 	if st.position >= m.context {
 		return nil, fmt.Errorf("nlp: context length %d exhausted", m.context)
 	}
@@ -138,14 +140,14 @@ func (m *quantGemma4) decode(ctx *backend.Context, st *gemma4Decode, token int, 
 		return nil, nil
 	}
 	rmsNormInto(st.normed, st.state, m.norm, m.epsilon)
-	out, err := m.output.Forward(ctx, gemma4Row(st.normed))
+	out, err := m.output.Forward(ctx, gemmaTextRow(st.normed))
 	if err != nil || m.logitCap == 0 {
 		return out, err
 	}
 	return exec1(ctx, backend.OpSoftCap, backend.SoftCapAttrs{Cap: m.logitCap}, out)
 }
 
-func (m *quantGemma4) decodeLayer(ctx *backend.Context, st *gemma4Decode, l *gemma4Layer, cache *gemma4Cache, rope []rotaryPhase, state, normed []float32, cacheOnly bool) error {
+func (m *quantGemmaText) decodeLayer(ctx *backend.Context, st *gemmaTextDecode, l *gemmaTextLayer, cache *gemmaTextCache, rope []rotaryPhase, state, normed []float32, cacheOnly bool) error {
 	cfg := l.attention
 	rows := len(rope)
 	m.normRows(normed, state, l.attnNorm)
@@ -159,33 +161,35 @@ func (m *quantGemma4) decodeLayer(ctx *backend.Context, st *gemma4Decode, l *gem
 		weights[count] = l.q
 		count++
 	}
-	projections, err := gemma4Project(ctx, x, weights[:count])
+	projections, err := gemmaTextProject(ctx, x, weights[:count])
 	if err != nil {
 		return err
 	}
-	k := gemma4Data(projections[0])
+	k := gemmaTextData(projections[0])
 	v := k
 	if l.v != nil {
-		v = gemma4Data(projections[1])
+		v = gemmaTextData(projections[1])
 	}
 	kvWidth := cfg.width * cfg.kvHeads
 	// Copy the raw V projection before rotating K, including when both
 	// originate from the same raw projection in a global layer.
-	values := gemma4StoreKV(&cache.value, st.position, cfg.window, kvWidth, v)
-	for i := 0; i < len(values); i += cfg.width {
-		head := values[i : i+cfg.width]
-		rmsNormUnitInto(head, head, m.epsilon)
+	values := gemmaTextStoreKV(&cache.value, st.position, cfg.window, kvWidth, v)
+	if m.normalizeValue {
+		for i := 0; i < len(values); i += cfg.width {
+			head := values[i : i+cfg.width]
+			rmsNormUnitInto(head, head, m.epsilon)
+		}
 	}
 	for i := range rows {
 		rope[i].normalizeAndRotate(k[i*kvWidth:][:kvWidth], l.kNorm, cfg.width, m.epsilon)
 	}
-	gemma4StoreKV(&cache.key, st.position, cfg.window, kvWidth, k)
+	gemmaTextStoreKV(&cache.key, st.position, cfg.window, kvWidth, k)
 	if cacheOnly {
 		return nil
 	}
 
 	qt := projections[count-1]
-	q := gemma4Data(qt)
+	q := gemmaTextData(qt)
 	qWidth := cfg.width * cfg.heads
 	for i := range rows {
 		rope[i].normalizeAndRotate(q[i*qWidth:][:qWidth], l.qNorm, cfg.width, m.epsilon)
@@ -193,8 +197,7 @@ func (m *quantGemma4) decodeLayer(ctx *backend.Context, st *gemma4Decode, l *gem
 	kvShape := tensor.Shape{len(cache.key) / kvWidth, kvWidth}
 	attn, err := exec1(ctx, backend.OpMHA, backend.AttnAttrs{
 		Heads: cfg.heads, KVHeads: cfg.kvHeads, Causal: rows > 1,
-		// OpMHA supplies 1/sqrt(width). Gemma 4 uses a score scale of one.
-		Scale: math.Sqrt(float64(cfg.width)),
+		Scale: cfg.scoreScale,
 	}, qt, tensor.WrapFloat32(kvShape, cache.key), tensor.WrapFloat32(kvShape, cache.value))
 	if err != nil {
 		return err
@@ -202,19 +205,19 @@ func (m *quantGemma4) decodeLayer(ctx *backend.Context, st *gemma4Decode, l *gem
 	return m.finishAttention(ctx, st, l, attn, state, normed)
 }
 
-func (m *quantGemma4) finishAttention(ctx *backend.Context, st *gemma4Decode, l *gemma4Layer, attn *tensor.Tensor, state, normed []float32) error {
+func (m *quantGemmaText) finishAttention(ctx *backend.Context, st *gemmaTextDecode, l *gemmaTextLayer, attn *tensor.Tensor, state, normed []float32) error {
 	rows := attn.Shape()[0]
 	proj, err := l.o.Forward(ctx, attn)
 	if err != nil {
 		return err
 	}
-	m.normRows(normed, gemma4Data(proj), l.postAttnNorm)
+	m.normRows(normed, gemmaTextData(proj), l.postAttnNorm)
 	for i, x := range normed {
 		state[i] += x
 	}
 
 	m.normRows(normed, state, l.ffnNorm)
-	ffn, err := gemma4GeGLU(ctx, &l.ffn, tensor.WrapFloat32(tensor.Shape{rows, m.dim}, normed))
+	ffn, err := gemmaTextGeGLU(ctx, &l.ffn, tensor.WrapFloat32(tensor.Shape{rows, m.dim}, normed))
 	if err != nil {
 		return err
 	}
@@ -231,14 +234,14 @@ func (m *quantGemma4) finishAttention(ctx *backend.Context, st *gemma4Decode, l 
 	return nil
 }
 
-func (m *quantGemma4) normRows(dst, src, gain []float32) {
+func (m *quantGemmaText) normRows(dst, src, gain []float32) {
 	for start := 0; start < len(src); start += m.dim {
 		end := start + m.dim
 		rmsNormInto(dst[start:end], src[start:end], gain, m.epsilon)
 	}
 }
 
-func gemma4Project(ctx *backend.Context, x *tensor.Tensor, weights []*nn.QuantLinear) ([3]*tensor.Tensor, error) {
+func gemmaTextProject(ctx *backend.Context, x *tensor.Tensor, weights []*nn.QuantLinear) ([3]*tensor.Tensor, error) {
 	var out [3]*tensor.Tensor
 	if ctx.Backend.Name() == backend.Metal && len(weights) > 1 {
 		group, used, err := nn.TryResidentQuantGroup(ctx, x, weights...)
@@ -256,15 +259,15 @@ func gemma4Project(ctx *backend.Context, x *tensor.Tensor, weights []*nn.QuantLi
 	return out, nil
 }
 
-// Gemma 4 uses the tanh approximation in both the dense and routed GeGLUs.
-func gemma4GeGLU(ctx *backend.Context, f *QuantGeGLU, x *tensor.Tensor) ([]float32, error) {
-	projections, err := gemma4Project(ctx, x, []*nn.QuantLinear{f.Gate, f.Up})
+// Gemma text decoders use the tanh approximation in their GeGLUs.
+func gemmaTextGeGLU(ctx *backend.Context, f *QuantGeGLU, x *tensor.Tensor) ([]float32, error) {
+	projections, err := gemmaTextProject(ctx, x, []*nn.QuantLinear{f.Gate, f.Up})
 	if err != nil {
 		return nil, err
 	}
 	gate, up := projections[0], projections[1]
-	h := gemma4Data(gate)
-	u := gemma4Data(up)
+	h := gemmaTextData(gate)
+	u := gemmaTextData(up)
 	for i, g := range h {
 		t := float32(math.Tanh(float64(0.7978845608028654 * g * (1 + 0.044715*g*g))))
 		h[i] = (0.5 * g * (1 + t)) * u[i]
@@ -273,16 +276,16 @@ func gemma4GeGLU(ctx *backend.Context, f *QuantGeGLU, x *tensor.Tensor) ([]float
 	if err != nil {
 		return nil, err
 	}
-	return gemma4Data(down), nil
+	return gemmaTextData(down), nil
 }
 
-func (m *quantGemma4) Generate(prompt []int, maxNew int, sampler TokenSampler, opts ...GenerateOption) ([]int, error) {
+func (m *quantGemmaText) Generate(prompt []int, maxNew int, sampler TokenSampler, opts ...GenerateOption) ([]int, error) {
 	if len(prompt) == 0 || len(prompt) > m.context {
-		return nil, fmt.Errorf("nlp: Gemma 4 prompt length must be in [1,%d]", m.context)
+		return nil, fmt.Errorf("nlp: Gemma text prompt length must be in [1,%d]", m.context)
 	}
 	for _, token := range prompt {
 		if uint(token) >= uint(m.embedding.Shape[0]) {
-			return nil, fmt.Errorf("nlp: Gemma 4 prompt token %d outside vocabulary of %d", token, m.embedding.Shape[0])
+			return nil, fmt.Errorf("nlp: Gemma text prompt token %d outside vocabulary of %d", token, m.embedding.Shape[0])
 		}
 	}
 	out := append([]int(nil), prompt...)
@@ -320,7 +323,7 @@ func (m *quantGemma4) Generate(prompt []int, maxNew int, sampler TokenSampler, o
 	return out, nil
 }
 
-func (m *quantGemma4) Close() error {
+func (m *quantGemmaText) Close() error {
 	var first error
 	closeWeight := func(w interface{ Close() error }) {
 		if err := w.Close(); err != nil && first == nil {
@@ -343,4 +346,29 @@ func (m *quantGemma4) Close() error {
 	}
 	closeWeight(m.output)
 	return first
+}
+
+// Gemma3Weights borrows the dense weights for a resident decoder.
+func (m *quantGemmaText) Gemma3Weights() (gemmatext.DenseModel, bool) {
+	if m.normalizeValue || m.topK != 0 {
+		return gemmatext.DenseModel{}, false
+	}
+	out := gemmatext.DenseModel{
+		Dim: m.dim, Context: m.context, Epsilon: m.epsilon, LogitCap: m.logitCap,
+		Embedding: m.embedding, Output: m.output, FinalNorm: m.norm,
+		Layers: make([]gemmatext.DenseLayer, len(m.layers)),
+	}
+	for i, l := range m.layers {
+		a := l.attention
+		out.Layers[i] = gemmatext.DenseLayer{
+			Heads: a.heads, KVHeads: a.kvHeads, HeadWidth: a.width, Window: a.window,
+			AttentionScale: a.scoreScale / math.Sqrt(float64(a.width)), Frequencies: a.frequencies,
+			Query: l.q, Key: l.k, Value: l.v, AttentionOutput: l.o,
+			Gate: l.ffn.Gate, Up: l.ffn.Up, Down: l.ffn.Down,
+			AttentionNorm: l.attnNorm, QueryNorm: l.qNorm, KeyNorm: l.kNorm,
+			PostAttentionNorm: l.postAttnNorm, FFNNorm: l.ffnNorm, PostNorm: l.postFFNNorm,
+			ResidualScale: l.scale,
+		}
+	}
+	return out, true
 }

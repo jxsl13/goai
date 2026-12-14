@@ -80,6 +80,11 @@ func (d decodeRecorder) DisableExpandedWeightCache() {
 	d.r.noWeightCache = true
 }
 
+// UseFloat32ShortProjections keeps the small projection reductions in float32.
+func (d decodeRecorder) UseFloat32ShortProjections() {
+	d.r.fullPrecisionShort = true
+}
+
 // EnableBatchWeightCache allows mapped wide projections to use the Metal weight-cache budget.
 func (d decodeRecorder) EnableBatchWeightCache() {
 	d.r.batchWeightCache = true
@@ -373,9 +378,9 @@ func (m decodeRecorder) MHAF16KVSlot(q, k, v, out gpudecode.Buffer, row, kvOff, 
 }
 
 func (m decodeRecorder) RecordBatchedAttentionF16KV(q, k, v, inv, kc, vc, out gpudecode.Buffer, states []uint32,
-	heads, kvHeads, dk, rotaryDim, qStride, kvStride, kOff, vOff int, posDiv, scale, rotaryGain float32, interleaved, tiledPrefill bool) error {
+	heads, kvHeads, dk, rotaryDim, qStride, kvStride, kOff, vOff, window int, posDiv, scale, rotaryGain float32, interleaved, tiledPrefill bool) error {
 	return m.r.recordBatchedAttentionF16KV(decodeBuffer(q), decodeBuffer(k), decodeBuffer(v), decodeBuffer(inv),
-		decodeBuffer(kc), decodeBuffer(vc), decodeBuffer(out), states, heads, kvHeads, dk, rotaryDim, qStride, kvStride, kOff, vOff, posDiv, scale, rotaryGain, interleaved, tiledPrefill)
+		decodeBuffer(kc), decodeBuffer(vc), decodeBuffer(out), states, heads, kvHeads, dk, rotaryDim, qStride, kvStride, kOff, vOff, window, posDiv, scale, rotaryGain, interleaved, tiledPrefill)
 }
 func (m decodeRecorder) Unary(x, o gpudecode.Buffer, op int) error {
 	if op == gpudecode.UnarySigmoid {
@@ -419,8 +424,14 @@ func (m decodeRecorder) SwiGLUHalves(gu, out gpudecode.Buffer, rows, hidden int)
 func (m decodeRecorder) QMatMulResident(x gpudecode.Buffer, w gpudecode.Weight, o gpudecode.Buffer, mm int) error {
 	return m.r.QMatMulResident(decodeBuffer(x), w, decodeBuffer(o), mm)
 }
+
+// QMatMulResidentFloat32 keeps quantized attention projections out of the half prefill paths.
+func (m decodeRecorder) QMatMulResidentFloat32(x gpudecode.Buffer, w gpudecode.Weight, o gpudecode.Buffer, mm int) error {
+	return m.r.recordResidentProjection(decodeBuffer(x), w, decodeBuffer(o), mm, false, false)
+}
+
 func (m decodeRecorder) QMatMulResidentAcc(x gpudecode.Buffer, w gpudecode.Weight, o gpudecode.Buffer, mm int) error {
-	return m.r.recordResidentProjection(decodeBuffer(x), w, decodeBuffer(o), mm, true)
+	return m.r.recordResidentProjection(decodeBuffer(x), w, decodeBuffer(o), mm, true, true)
 }
 func (m decodeRecorder) Commit() error { return m.r.Commit() }
 func (m decodeRecorder) Wait() error   { return m.r.Wait() }

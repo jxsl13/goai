@@ -39,11 +39,11 @@ int mtl_recorder_mha_f16_kv_sinks(void *rec, void *q, void *k, void *v, void *si
 int mtl_q8_kv_available(void);
 int mtl_recorder_dense_batch_attn(void *rec, void *q, void *k, void *v, void *inv, void *kc, void *vc, void *out,
     const uint32_t *states, int rows, int maxKeys, int heads, int kvHeads, int dk, int rotaryDim,
-    int qStride, int kStride, int vStride, int kOffset, int vOffset, float posDiv, float scale, float rotaryGain, int interleaved, int tiledPrefill, int barrierBefore);
+    int qStride, int kStride, int vStride, int kOffset, int vOffset, int window, float posDiv, float scale, float rotaryGain, int interleaved, int tiledPrefill, int barrierBefore);
 int mtl_paged_f16kv_available(void);
 int mtl_recorder_paged_batch_attn(void *rec, void *q, void *k, void *v, void *inv, void *out, void *table,
     const uintptr_t *slabs, int slabCount, const uint32_t *states, int rows, int maxKeys, int heads, int kvHeads,
-    int dk, int rotaryDim, int qStride, int kvStride, int kOffset, int vOffset, int tableStride,
+    int dk, int rotaryDim, int qStride, int kvStride, int kOffset, int vOffset, int tableStride, int window,
     float posDiv, float scale, float rotaryGain, int interleaved, int tiledPrefill, int barrierBefore);
 
 int mtl_recorder_rope_interleaved_qk(void *rec, void *q, void *k, void *inv, int rows, int heads,
@@ -586,7 +586,7 @@ int mtl_recorder_mapped_gated_ffn(void *rec, void *x, void *gate, size_t gateOff
 // mtl_recorder_qmatmul (§T413): record-mode quantized matmul over a DeviceBuffer X/O and a resident
 // quantized weight — the quantized batched-decode building block. Same qtype codes as above.
 enum { MTLProjectionScratch, MTLProjectionCache, MTLProjectionBatchCache };
-int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, void* oh, int M, int K, int N, int qtype, int barrierBefore, int cacheWeights);
+int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, void* oh, int M, int K, int N, int qtype, int barrierBefore, int cacheWeights, int allowHalf);
 int mtl_recorder_qmatmul_acc(void* rec, void* xh, void* wbuf, size_t weightOffset, void* oh, int K, int N, int qtype, int barrierBefore);
 
 // Heterogeneous QKV prefill group: q/k/v retain their original resident quantized buffers and
