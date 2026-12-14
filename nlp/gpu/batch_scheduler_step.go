@@ -434,7 +434,7 @@ func (b *batchIteration) build(running []*scheduledBatchRequest, budget, prefill
 			continue
 		}
 		if b.prefixCheckpoints && r.reusePrompt && !r.mtp {
-			n = min(n, qwenPromptCheckpointTokens-r.pos%qwenPromptCheckpointTokens)
+			n = min(n, nextQwenPromptCheckpoint(r.pos, len(r.history)-1)-r.pos)
 		}
 		if spreadPrefill {
 			// Give each pending prompt a share of the rows in this pass.
@@ -539,7 +539,8 @@ func (b *batchIteration) advancePrefill(rows int) {
 		n := len(b.groups[rows+i])
 		b.metrics.PrefillTokens += uint64(n)
 		r.pos += n
-		if b.prefixCheckpoints && r.reusePrompt && !r.mtp && r.pos%qwenPromptCheckpointTokens == 0 && r.pos+1 < len(r.history) {
+		if b.prefixCheckpoints && r.reusePrompt && !r.mtp && r.pos+1 < len(r.history) &&
+			r.pos == nextQwenPromptCheckpoint(r.pos-n, len(r.history)-1) {
 			if seq, ok := r.seq.(interface{ rememberBlockPrefix([]int) }); ok {
 				seq.rememberBlockPrefix(r.history[:r.pos])
 			}

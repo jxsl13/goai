@@ -446,6 +446,17 @@ func TestMetalPromptForkCopiesExactState(t *testing.T) {
 }
 
 func TestMetalQwenReusesEarlierIdleCheckpoint(t *testing.T) {
+	checkMetalQwenIdleCheckpoint(t, qwenPromptCheckpointTokens)
+}
+
+func TestMetalQwenReusesTerminalPageCheckpoint(t *testing.T) {
+	const checkpoint = qwenPromptCheckpointTokens + sharedPromptBlock
+	t.Run("contiguous", func(t *testing.T) { checkMetalQwenIdleCheckpoint(t, checkpoint) })
+	t.Run("paged", func(t *testing.T) { checkMetalQwenIdleCheckpoint(t, checkpoint, WithMetalKVPoolBytes(32<<20)) })
+}
+
+func checkMetalQwenIdleCheckpoint(t *testing.T, checkpoint int, options ...MetalBatchOption) {
+	t.Helper()
 	if _, err := metalFactory(); err != nil {
 		t.Skip(err)
 	}
@@ -453,7 +464,7 @@ func TestMetalQwenReusesEarlierIdleCheckpoint(t *testing.T) {
 	raw := batchPrefixFixture(t, "qwen35", ctxSize)
 	open := func(reuse bool) (*BatchScheduler, *prefixProbeDecoder) {
 		t.Helper()
-		dec, err := NewBatchedQuantMetalFromGGUF(raw, 1, ctxSize)
+		dec, err := NewBatchedQuantMetalFromGGUF(raw, 1, ctxSize, options...)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -483,7 +494,7 @@ func TestMetalQwenReusesEarlierIdleCheckpoint(t *testing.T) {
 		}
 		return token, stream.CachedPromptTokens(), sampler.logits
 	}
-	prefix := make([]int, qwenPromptCheckpointTokens+5)
+	prefix := make([]int, checkpoint+5)
 	for i := range prefix {
 		prefix[i] = 4 + i*13%37
 	}
@@ -497,9 +508,9 @@ func TestMetalQwenReusesEarlierIdleCheckpoint(t *testing.T) {
 		got, reused, a := run(warm, prompt)
 		want, _, b := run(cold, prompt)
 		prefilled := probe.prefilled - before
-		if reused != qwenPromptCheckpointTokens || prefilled != len(prompt)-1-reused {
+		if reused != checkpoint || prefilled != len(prompt)-1-reused {
 			t.Fatalf("reused %d and prefilled %d, want checkpoint %d and suffix %d",
-				reused, prefilled, qwenPromptCheckpointTokens, len(prompt)-1-qwenPromptCheckpointTokens)
+				reused, prefilled, checkpoint, len(prompt)-1-qwenPromptCheckpointTokens)
 		}
 		if got != want || len(a) == 0 || !slices.Equal(a, b) {
 			t.Fatalf("checkpoint and cold prefill diverged: tokens %d and %d", got, want)

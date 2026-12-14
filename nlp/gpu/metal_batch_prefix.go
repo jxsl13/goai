@@ -211,7 +211,7 @@ func (s *metalBatchSequence) rememberBlockPrefix(tokens []int) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.prefixes == nil || b.model == nil || b.model.qwen35 == nil ||
-		b.slots[s.slot] != s || s.mtp != nil || len(tokens) != s.length || s.length%qwenPromptCheckpointTokens != 0 {
+		b.slots[s.slot] != s || s.mtp != nil || len(tokens) != s.length || s.length%sharedPromptBlock != 0 {
 		return
 	}
 	if b.paged != nil {

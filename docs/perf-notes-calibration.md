@@ -428,3 +428,25 @@ standalone and 32 mixed prompt rows. Every arm completed all 64 requests.
 |---|---:|---:|---:|---:|---:|
 | mixed | 16 | 91.39 | 92.48 | 96.28 ms | 96.40 ms |
 | long | 8 | 25.21 | 25.33 | 74.71 ms | 74.79 ms |
+
+### Terminal page checkpoints
+
+The two long prompts in the mixed trace shared 8,173 tokens. The previous
+periodic checkpoint restored 7,680 tokens for the cache hit. Saving the
+last complete page before the prompt tail restored 8,160 tokens and left
+the final prompt token for sampling.
+
+On the M2 Pro with Go 1.27.5, automatic serving completed all 64 requests
+in each arm. The control was `a4eeda03f39bd73a8b0efa662c460cd6715e3bfb`.
+Both builds used a 65,536-token shared KV pool, a 9,216-token request limit,
+256 standalone prompt rows and 32 mixed prompt rows. GPU utilization was
+0% before the measured requests. The long pair ran in reverse engine order.
+
+| Trace | Client cap | Previous output tok/s | Terminal checkpoint output tok/s | Previous median per-stream ITL | Terminal checkpoint median per-stream ITL |
+|---|---:|---:|---:|---:|---:|
+| mixed | 16 | 92.43 | 94.14 | 96.36 ms | 96.39 ms |
+| long | 8 | 25.32 | 30.66 | 74.77 ms | 75.32 ms |
+
+Physical prefill in the long trace fell from 13,631 to 10,271 tokens.
+The explicit 16-slot control reached 100.49 output tok/s in the mixed
+trace, with 96.42 ms median per-stream ITL.
