@@ -19,6 +19,7 @@ table. Individual checkpoints still need loader and runtime verification.
 | LFM2, LFM2 MoE, and LFM3 text decoders | 45.37% | 46.44% | 46.44% | 79.87% |
 | Add Hunyuan Dense text decoding | 45.91% | 46.98% | 46.98% | 79.87% |
 | Add dense K2 Horizon text decoding | 46.26% | 47.33% | 47.33% | 79.87% |
+| Add GPT-OSS text decoding | 46.70% | 47.77% | 47.77% | 79.87% |
 
 The text decoder gain includes Inkling 2, dense Qwen2 and Qwen3, Granite,
 and Phi-3. The next measurement includes dense LFM2. BERT accounts for the additional 1.07 percentage points of
@@ -155,3 +156,27 @@ The checkpoint contains 6,327,738,208 bytes and has SHA-256
 `32c4d81cacb4af48c61e852e8bca2d974548900aca337088c14c2869e15311e4`.
 The native fixture also checks grouped normalization and mapped decoding
 across a prompt append and an incremental decode step.
+
+## GPT-OSS text decoder
+
+The 20B MXFP4 checkpoint uses a learned softmax sink per attention head,
+alternates local and full attention, and selects four experts per token.
+Metal reads the quantized expert banks directly from the mapped checkpoint
+and runs the GPT-OSS SwiGLU variant with its trained biases and scaling.
+[GPT-OSS checkpoint](https://huggingface.co/ggml-org/gpt-oss-20b-GGUF)
+
+On M2 Pro, the GPT-OSS CPU and Metal decoders both reproduced
+all 20 greedy tokens from llama.cpp b13171 Metal across three raw-prompt
+probes, including a prompt spanning the local window. The model was the
+12,109,566,624-byte MXFP4 file with SHA-256
+`27cd6c432c7672cb812a92f611cf3ba7bbc35928262bb1e1253ff4ee6ae35901`.
+llama.cpp CPU selected a different second token on the JSON-format prompt.
+Its top two choices there differed by 0.00198 in log probability.
+
+
+Three interleaved M2 Pro runs measured median prefill at 476.89 tok/s for
+512 tokens with grouped Metal experts, 98.12 tok/s with the indexed Metal
+path, and 559.39 tok/s with llama.cpp b13171. The corresponding 128-token
+decode rates were 46.65, 46.80, and 51.54 tok/s. The native scalar fixture
+verified the grouped and indexed projections with learned expert biases
+and confirmed the grouped dispatch during prefill.

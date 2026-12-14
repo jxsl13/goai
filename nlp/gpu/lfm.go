@@ -363,5 +363,5 @@ func (m *metalLFM) fullAttention(r recorder, b block, rows, pos int) error {
 	if pos == 0 && rows > 1 {
 		key, value, storage = d.k.b, d.v_.b, kvF32
 	}
-	return d.recordMHAStorage(r, nil, d.q.b, key, value, d.attn.b, rows, pos+rows, storage)
+	return d.recordMHAStorage(r, nil, d.q.b, key, value, d.attn.b, nil, rows, pos+rows, 0, storage)
 }

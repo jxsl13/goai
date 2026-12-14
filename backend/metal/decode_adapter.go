@@ -516,9 +516,13 @@ func (Backend) GroupDecodeWeights(weights []gpudecode.Weight) (gpudecode.Weight,
 	}
 	concrete := make([]*ResidentQWeight, 3)
 	for i, w := range weights {
-		var ok bool
-		concrete[i], ok = w.(*ResidentQWeight)
-		if !ok {
+		switch w := w.(type) {
+		case *ResidentQWeight:
+			concrete[i] = w
+		case *mappedDecodeWeight:
+			// The grouped kernels require each projection at buffer offset zero.
+			return nil, backend.ErrQuantUnsupported
+		default:
 			return nil, fmt.Errorf("metal: mixed QKV weight %d has type %T", i, w)
 		}
 	}

@@ -720,7 +720,7 @@ func (d *Decoder) recordQwen35Attention(r recorder, features *modelRecorders, s 
 		if err := slot.MHAF16KVSlot(d.q.b, keys, values, d.attn.b, 0, kvOff, rows, pos+rows, d.h, d.kvH, d.dk, d.scale); err != nil {
 			return err
 		}
-	} else if err := d.recordMHAStorage(r, features, d.q.b, keys, values, d.attn.b, rows, pos+rows, storage); err != nil {
+	} else if err := d.recordMHAStorage(r, features, d.q.b, keys, values, d.attn.b, nil, rows, pos+rows, 0, storage); err != nil {
 		return err
 	}
 	return firstErr(
