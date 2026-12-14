@@ -5,6 +5,7 @@ package gpu
 import (
 	"fmt"
 	"math"
+	"slices"
 	"testing"
 
 	"github.com/jxsl13/goai/backend/gpudecode"
@@ -282,5 +283,63 @@ func testQwen35ChunkedPrefillParity(t *testing.T, fixture func(testing.TB) strin
 		if d := math.Abs(float64(x[i] - y[i])); !(d <= 0.01*max(1, math.Abs(float64(y[i])))) {
 			t.Fatalf("post-prefill logit %d: chunked %g, tokenwise %g", i, x[i], y[i])
 		}
+	}
+}
+
+func TestBatchedQwen35LoneEncodeOverlap(t *testing.T) {
+	if _, err := metalFactory(); err != nil {
+		t.Skip(err)
+	}
+	raw, err := gguf.OpenRawModel(testutil.WriteQwen35GGUF(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	open := func(async bool) *batchedMetalDecoder {
+		t.Helper()
+		dec, err := NewBatchedMetalFromGGUF(raw, 8, 24)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b := dec.(*batchedMetalDecoder)
+		b.model.ops.asyncEncode = async
+		t.Cleanup(b.Close)
+		return b
+	}
+	// Release the decoders before closing the mapped checkpoint.
+	t.Cleanup(func() { _ = raw.Close() })
+	candidate, baseline := open(true), open(false)
+	actual := []gpudecode.BatchSequence{candidate.NewSequence(), candidate.NewSequence()}
+	expected := []gpudecode.BatchSequence{baseline.NewSequence(), baseline.NewSequence()}
+	for step, spec := range []struct {
+		first, end int
+		tokens     []int32
+	}{
+		{0, 1, []int32{7}}, {0, 1, []int32{8}},
+		{1, 2, []int32{9}}, {0, 2, []int32{10, 11}},
+		{0, 1, []int32{12}},
+	} {
+		got, err := candidate.Decode(actual[spec.first:spec.end], spec.tokens)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := baseline.Decode(expected[spec.first:spec.end], spec.tokens)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("step %d: asynchronous tokens %v, synchronous tokens %v", step, got, want)
+		}
+		if spec.end-spec.first == 1 {
+			if candidate.nextDecode == nil || candidate.nextSequence != actual[spec.first] ||
+				candidate.nextPosition != actual[spec.first].Len() {
+				t.Fatalf("step %d: missing next recorder for the active sequence", step)
+			}
+		} else if candidate.nextDecode != nil {
+			t.Fatalf("step %d: wider decode retained the lone recorder", step)
+		}
+	}
+	actual[0].Release()
+	if candidate.nextDecode != nil {
+		t.Fatal("sequence release retained the next recorder")
 	}
 }
