@@ -57,3 +57,29 @@ func TestCPUDeviceSelection(t *testing.T) {
 		}
 	}
 }
+
+func TestAutomaticCPUSelection(t *testing.T) {
+	for _, tc := range []struct {
+		name                    string
+		flags                   []string
+		withoutMetal, withMetal bool
+	}{
+		{name: "default", withoutMetal: true},
+		{name: "explicit auto", flags: []string{"-ngl", "auto"}, withoutMetal: true},
+		{name: "explicit CPU", flags: []string{"-ngl", "0"}, withoutMetal: true, withMetal: true},
+		{name: "explicit device", flags: []string{"--device", "MTL0"}},
+		{name: "full offload", flags: []string{"-ngl", "all"}},
+		{name: "layer count", flags: []string{"-ngl", "99"}},
+		{name: "embeddings", flags: []string{"--embedding"}, withoutMetal: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := parseSettings(append([]string{"-m", "test.gguf"}, tc.flags...), io.Discard, noEnvironment)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.selectCPU(false) != tc.withoutMetal || cfg.selectCPU(true) != tc.withMetal {
+				t.Fatalf("CPU generation without Metal=%t, with Metal=%t", cfg.selectCPU(false), cfg.selectCPU(true))
+			}
+		})
+	}
+}

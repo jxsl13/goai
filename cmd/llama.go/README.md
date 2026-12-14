@@ -43,7 +43,8 @@ owned memory.
 Run `llama.go --list-devices` without a checkpoint to list available offload
 devices. Use `--device MTL0` to select the Metal device shown in the list.
 
-Use `--n-gpu-layers 0` or `--device none` for CPU-only text generation.
+Text generation and embeddings default to CPU when no Metal backend is
+available. Use `--n-gpu-layers 0` or `--device none` to select CPU explicitly.
 `--threads` controls the Go worker limit and `--parallel` sets the number
 of independent CPU generation slots. CPU slots use private state per
 request. CPU-only generation does not use a shared Metal KV pool.
