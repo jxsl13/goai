@@ -12,6 +12,17 @@ import (
 // partial block remains private to each request.
 const sharedPromptBlock = 32
 
+// nextQwenPromptCheckpoint keeps periodic snapshots through long prompts
+// and records the last reusable full page before their private tail.
+func nextQwenPromptCheckpoint(pos, promptEnd int) int {
+	next := pos + qwenPromptCheckpointTokens - pos%qwenPromptCheckpointTokens
+	last := promptEnd - promptEnd%sharedPromptBlock
+	if last >= qwenPromptCheckpointTokens && last > pos {
+		return min(next, last)
+	}
+	return next
+}
+
 type promptPrefixFork struct {
 	source, target gpudecode.BatchSequence
 	length         int
