@@ -1,9 +1,44 @@
 package cpu
 
-import "runtime"
+import (
+	"math"
+	"runtime"
+)
+
+func init() {
+	gemmConvF32Band = gemmConvF32BandNeon
+}
 
 func gemmF64Band(A, B, C []float64, loRow, hiRow, k, n int) {
 	gemmF64BandPortable(A, B, C, loRow, hiRow, k, n)
+}
+
+func gemmConvF32BandNeon(A, B, C []float64, loRow, hiRow, k, n int) {
+	if k < 16 || n < 16 || hiRow-loRow < 4 {
+		gemmF64BandPortable(A, B, C, loRow, hiRow, k, n)
+		return
+	}
+	end := hiRow - (hiRow-loRow)%4
+	cols := n - n%8
+	for col := 0; col < cols; col += 8 {
+		for row := loRow; row < end; row += 4 {
+			gemmF64Tile4x8Neon(&A[row*k], &B[col], &C[row*n+col], k, k, n, n)
+		}
+	}
+	for row := loRow; row < end; row += 4 {
+		gemmF64FourRowTail(A, B, C, row, k, n, cols)
+	}
+	// Keep the portable kernel's NaN payload selection for exceptional inputs.
+	for _, v := range C[loRow*n : end*n] {
+		if math.Float64bits(v)&0x7ff0000000000000 == 0x7ff0000000000000 {
+			clear(C[loRow*n : end*n])
+			gemmF64BandPortable(A, B, C, loRow, hiRow, k, n)
+			return
+		}
+	}
+	if end < hiRow {
+		gemmF64BandPortable(A, B, C, end, hiRow, k, n)
+	}
 }
 
 // gemmF64Full shares packed B panels across row tiles when they can be reused.

@@ -98,3 +98,34 @@ func TestPackF64AMXTransposePaddedRows(t *testing.T) {
 		}
 	}
 }
+
+func TestConvF32AMXBandPreservesTailsAndNaNs(t *testing.T) {
+	if prepareConvF32AMX == nil {
+		t.Skip("physical M2 AMX is unavailable")
+	}
+	const rows, k, filters = 19, 129, 128
+	for _, exceptional := range []bool{false, true} {
+		a := make([]float64, rows*k)
+		w := make([]float64, k*filters)
+		for i := range a {
+			a[i] = float64(float32(math.Sin(float64(i))))
+		}
+		for i := range w {
+			w[i] = float64(float32(math.Cos(float64(i))))
+		}
+		if exceptional {
+			a[k+3] = float64(math.Float32frombits(0x7fc00017))
+			w[3*filters+7] = float64(math.Float32frombits(0x7fc00042))
+		}
+		multiply, release := prepareConvF32AMX(w, k, filters)
+		got, want := make([]float64, rows*filters), make([]float64, rows*filters)
+		multiply(a, got, rows)
+		release()
+		gemmF64BandPortable(a, w, want, 0, rows, k, filters)
+		for i := range got {
+			if math.Float64bits(got[i]) != math.Float64bits(want[i]) {
+				t.Fatalf("exceptional=%t output %d: AMX %016x, portable %016x", exceptional, i, math.Float64bits(got[i]), math.Float64bits(want[i]))
+			}
+		}
+	}
+}
