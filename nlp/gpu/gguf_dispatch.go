@@ -175,11 +175,12 @@ func NewVulkanFromGGUF(raw *gguf.RawFileHandle, contextLimit int) (*Decoder, err
 }
 
 var denseGPUDecoders = map[string]func(map[string]any, map[string]gguf.QuantTensor) (*nlp.QuantLlama, error){
-	"granite": nlp.QuantGraniteFromGGUF,
-	"llama":   nlp.QuantLlamaFromGGUF,
-	"phi3":    nlp.QuantPhi3FromGGUF,
-	"qwen2":   nlp.QuantQwen2FromGGUF,
-	"qwen3":   nlp.QuantQwen3FromGGUF,
+	"granite":   nlp.QuantGraniteFromGGUF,
+	"llama":     nlp.QuantLlamaFromGGUF,
+	"paddleocr": nlp.QuantPaddleOCRFromGGUF,
+	"phi3":      nlp.QuantPhi3FromGGUF,
+	"qwen2":     nlp.QuantQwen2FromGGUF,
+	"qwen3":     nlp.QuantQwen3FromGGUF,
 }
 
 var vulkanGGUFDecoders = func() map[string]ggufDecoder {

@@ -131,6 +131,11 @@ func quantLlamaArchFromGGUF(arch string, meta map[string]any, tensors map[string
 	if err != nil {
 		return nil, err
 	}
+	if arch == "paddleocr" {
+		if err := checkPaddleOCRRopeSections(meta, tensors["blk.0.attn_q.weight"], cfg.Heads); err != nil {
+			return nil, err
+		}
+	}
 	if arch == "hunyuan-dense" {
 		if mode, present := meta["hunyuan-dense.rope.scaling.type"]; present && mode != "none" {
 			return nil, fmt.Errorf("nlp: unsupported Hunyuan Dense GGUF rotary scaling %v", mode)
