@@ -1142,6 +1142,8 @@ func (Backend) Kernel(op backend.Op, dtype tensor.Dtype) (backend.Kernel, bool) 
 			return embedF32, true
 		case backend.OpGridSample:
 			return gridSampleF32, true
+		case backend.OpReflectPad2D:
+			return reflectPad2dF32, true
 		case backend.OpCrossEntropyBackward:
 			return crossentropyBackwardF32, true
 		case backend.OpEmbedBackward:

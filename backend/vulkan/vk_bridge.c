@@ -1231,6 +1231,20 @@ int vk_grid_sample_f32(const uint32_t* spv, int spvLen, const float* X, const fl
     return vk_dispatch(spv, spvLen, 3, lens, data, up, down, &pc, sizeof(pc), ((uint32_t)(n * points) + 255u) / 256u, 1u, 1u);
 }
 
+// vk_reflect_pad2d_f32 copies one output element per invocation.
+int vk_reflect_pad2d_f32(const uint32_t* spv, int spvLen, const float* X, float* O,
+                         int planes, int h, int w, int oh, int ow, int top, int left) {
+    uint32_t count = (uint32_t)planes * oh * ow;
+    VkDeviceSize lens[2] = {(VkDeviceSize)planes * h * w * sizeof(float), (VkDeviceSize)count * sizeof(float)};
+    void* data[2] = {(void*)X, O};
+    int up[2] = {1, 0}, down[2] = {0, 1};
+    struct { int32_t planes, h, w, oh, ow, top, left; } pc = {planes, h, w, oh, ow, top, left};
+    uint32_t groups = (count + 255u) / 256u;
+    uint32_t groupsX = groups < 65535u ? groups : 65535u;
+    return vk_dispatch(spv, spvLen, 2, lens, data, up, down, &pc, sizeof(pc),
+                       groupsX, (groups + groupsX - 1u) / groupsX, 1u);
+}
+
 // vk_embed_f32 (§T403): row gather O[m,d], O[i,:]=Table[Idx[i],:]. One invocation per output elem.
 int vk_embed_f32(const uint32_t* spv, int spvLen,
                  const float* Table, const float* Idx, float* O, int n, int m, int d) {

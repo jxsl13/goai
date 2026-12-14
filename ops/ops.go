@@ -238,6 +238,14 @@ func GridSample(x, grid *tensor.Tensor, alignCorners bool) (*tensor.Tensor, erro
 	return eagerA(backend.OpGridSample, backend.GridSampleAttrs{AlignCorners: alignCorners}, x, grid)
 }
 
+// ReflectPad2D mirrors the interior along each edge of an F32 or F64
+// NCHW tensor. Pads are non-negative and smaller than their input dimensions.
+func ReflectPad2D(x *tensor.Tensor, left, right, top, bottom int) (*tensor.Tensor, error) {
+	return eagerA(backend.OpReflectPad2D, backend.ReflectPad2DAttrs{
+		Left: left, Right: right, Top: top, Bottom: bottom,
+	}, x)
+}
+
 // Softmax applies the numerically stable softmax over the last axis.
 func Softmax(x *tensor.Tensor) (*tensor.Tensor, error) { return eager(backend.OpSoftmax, x) }
 

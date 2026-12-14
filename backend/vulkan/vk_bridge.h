@@ -125,6 +125,9 @@ int vk_crossentropy_f32(const uint32_t* spv, int spvLen,
 // bilinear, zero padding, PyTorch grid_sample semantics.
 int vk_grid_sample_f32(const uint32_t* spv, int spvLen, const float* X, const float* G, float* O,
                        int n, int c, int h, int w, int points, int alignCorners);
+
+int vk_reflect_pad2d_f32(const uint32_t* spv, int spvLen, const float* X, float* O,
+                         int planes, int h, int w, int oh, int ow, int top, int left);
 // vk_embed_f32 (§T403): row gather O[m,d], O[i,:]=Table[Idx[i],:].
 int vk_embed_f32(const uint32_t* spv, int spvLen,
                  const float* Table, const float* Idx, float* O, int n, int m, int d);
