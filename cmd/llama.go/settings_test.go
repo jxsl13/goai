@@ -138,6 +138,27 @@ func TestLlamaServerPrefixAndAPIKey(t *testing.T) {
 	}
 }
 
+func TestLlamaServerMetricsFlag(t *testing.T) {
+	for _, tc := range []struct {
+		name, env string
+		flags     []string
+		enabled   bool
+	}{
+		{name: "disabled by default"},
+		{name: "flag enables", flags: []string{"--metrics"}, enabled: true},
+		{name: "environment enables", env: "1", enabled: true},
+		{name: "flag overrides environment", env: "1", flags: []string{"--metrics=false"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := parseSettings(append([]string{"-m", "fixture"}, tc.flags...), io.Discard,
+				func(key string) (string, bool) { return tc.env, key == "LLAMA_ARG_ENDPOINT_METRICS" && tc.env != "" })
+			if err != nil || cfg.metrics != tc.enabled {
+				t.Fatalf("metrics = %t, err = %v, want %t", cfg.metrics, err, tc.enabled)
+			}
+		})
+	}
+}
+
 func TestLlamaServerAPIKeySources(t *testing.T) {
 	dir := t.TempDir()
 	first, second := filepath.Join(dir, "first"), filepath.Join(dir, "second")
