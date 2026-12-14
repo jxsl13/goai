@@ -186,6 +186,31 @@ type ReflectPad2DAttrs struct {
 
 func (ReflectPad2DAttrs) opAttrs() {}
 
+// ConvTranspose2DAttrs specifies the geometry of NCHW transposed convolution.
+// The zero value means unit stride and dilation, one group and no padding.
+type ConvTranspose2DAttrs struct {
+	// StrideH is the vertical input stride.
+	StrideH int
+	// StrideW is the horizontal input stride.
+	StrideW int
+	// PadH is the amount subtracted from either vertical edge.
+	PadH int
+	// PadW is the amount subtracted from either horizontal edge.
+	PadW int
+	// OutputPadH extends the bottom of the output.
+	OutputPadH int
+	// OutputPadW extends the right of the output.
+	OutputPadW int
+	// DilationH is the distance between vertical kernel taps.
+	DilationH int
+	// DilationW is the distance between horizontal kernel taps.
+	DilationW int
+	// Groups partitions input and output channels into independent blocks.
+	Groups int
+}
+
+func (ConvTranspose2DAttrs) opAttrs() {}
+
 // ReduceAttrs parameterises the axis-reductions (OpSum, OpMean, OpMax, OpMin).
 // Its zero value (Axes nil, KeepDims false) already means "reduce over every axis
 // to a scalar", so no defaulting is needed.
@@ -912,6 +937,7 @@ var opAttrsSpec = [numOps]attrsSpec{
 	OpUpsample2D:                          attrsOf(UpsampleAttrs{}),
 	OpGridSample:                          attrsOf(GridSampleAttrs{}),
 	OpReflectPad2D:                        attrsOf(ReflectPad2DAttrs{}),
+	OpConvTranspose2D:                     attrsOf(ConvTranspose2DAttrs{}),
 	OpRMSNorm:                             attrsOf(NormAttrs{}),
 	OpRMSNormBackward:                     attrsOf(NormAttrs{}),
 	OpRoPE:                                attrsOf(RoPEAttrs{}),
