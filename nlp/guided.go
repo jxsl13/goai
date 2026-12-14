@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+	"sync"
 )
 
 // RegexGuide implements regex/FSM-guided constrained decoding (Willard & Louf 2023, §R111, "Efficient
@@ -25,8 +26,11 @@ import (
 // whole output rarely needs them, and the common structured-output patterns (character classes,
 // literals, repetition, alternation) do not.
 type RegexGuide struct {
-	prog   *syntax.Prog
-	vocab  []string      // token id → its character string
+	prog  *syntax.Prog
+	vocab []string // token id → its character string
+	start int
+
+	mu     sync.Mutex
 	states []*guideState // interned states, indexed by state id
 	intern map[string]int
 }
@@ -52,19 +56,20 @@ func NewRegexGuide(pattern string, vocab []string) (*RegexGuide, error) {
 		return nil, fmt.Errorf("nlp: RegexGuide compile %q: %w", pattern, err)
 	}
 	g := &RegexGuide{prog: prog, vocab: vocab, intern: map[string]int{}}
-	g.intern[""] = -1 // reserve the dead state as id -1 conceptually (never stored)
-	delete(g.intern, "")
+	g.start = g.internClosure([]uint32{uint32(prog.Start)})
 	return g, nil
 }
 
 // Start returns the guide's initial FSM state id.
 func (g *RegexGuide) Start() int {
-	return g.internClosure([]uint32{uint32(g.prog.Start)})
+	return g.start
 }
 
 // Accepting reports whether state is a match/accept state — the only states from which generation may
 // terminate (EOS).
 func (g *RegexGuide) Accepting(state int) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
 	if state < 0 || state >= len(g.states) {
 		return false
 	}
@@ -80,6 +85,8 @@ func (g *RegexGuide) Allowed(state, token int) bool {
 // Advance consumes the token's characters from state and returns the resulting state id, or -1 if the
 // token is invalid (hits a dead state).
 func (g *RegexGuide) Advance(state, token int) int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
 	if state < 0 || state >= len(g.states) || token < 0 || token >= len(g.vocab) {
 		return -1
 	}
@@ -106,6 +113,8 @@ func (g *RegexGuide) advanceToken(state int, token string) int {
 }
 
 func (g *RegexGuide) allowedMask(state int) []uint32 {
+	g.mu.Lock()
+	defer g.mu.Unlock()
 	if state < 0 || state >= len(g.states) {
 		return nil
 	}
@@ -154,6 +163,7 @@ func (g *RegexGuide) MaskLogits(state int, logits []float64, eosID int) (eosAllo
 // eosID (−1 for none) is only ever allowed in accepting states; picking it stops
 // advancing. The wrapper is stateful: use a fresh Sampler per generated sequence,
 // and choose a pattern that always has a continuation (a dead end masks everything).
+// Samplers created from the same guide can run concurrently with separate inner samplers.
 //
 // Pass [WithEOS] to the Generate call to have eosID actually END the loop: the
 // returned sampler implements [StopTokener], so Generate honours it without the id
