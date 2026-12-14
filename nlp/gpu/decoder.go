@@ -4911,8 +4911,11 @@ func (d *Decoder) Ctx() int { return d.maxLen }
 
 // Release frees all device buffers and resident quantized weights.
 func (d *Decoder) Release() {
-	if d.eager != nil {
-		_ = d.eager.Close()
+	if eager := d.eager; eager != nil {
+		d.eager = nil
+		if eager.Close != nil {
+			_ = eager.Close()
+		}
 		d.hostLogits = nil
 	}
 	d.dropPending()

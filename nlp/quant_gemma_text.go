@@ -217,7 +217,7 @@ func (m *quantGemmaText) finishAttention(ctx *backend.Context, st *gemmaTextDeco
 	}
 
 	m.normRows(normed, state, l.ffnNorm)
-	ffn, err := gemmaTextGeGLU(ctx, &l.ffn, tensor.WrapFloat32(tensor.Shape{rows, m.dim}, normed))
+	ffn, err := quantGeGLUTanh(ctx, &l.ffn, tensor.WrapFloat32(tensor.Shape{rows, m.dim}, normed))
 	if err != nil {
 		return err
 	}
@@ -257,26 +257,6 @@ func gemmaTextProject(ctx *backend.Context, x *tensor.Tensor, weights []*nn.Quan
 		out[i] = y
 	}
 	return out, nil
-}
-
-// Gemma text decoders use the tanh approximation in their GeGLUs.
-func gemmaTextGeGLU(ctx *backend.Context, f *QuantGeGLU, x *tensor.Tensor) ([]float32, error) {
-	projections, err := gemmaTextProject(ctx, x, []*nn.QuantLinear{f.Gate, f.Up})
-	if err != nil {
-		return nil, err
-	}
-	gate, up := projections[0], projections[1]
-	h := gemmaTextData(gate)
-	u := gemmaTextData(up)
-	for i, g := range h {
-		t := float32(math.Tanh(float64(0.7978845608028654 * g * (1 + 0.044715*g*g))))
-		h[i] = (0.5 * g * (1 + t)) * u[i]
-	}
-	down, err := f.Down.Forward(ctx, tensor.WrapFloat32(gate.Shape(), h))
-	if err != nil {
-		return nil, err
-	}
-	return gemmaTextData(down), nil
 }
 
 func (m *quantGemmaText) Generate(prompt []int, maxNew int, sampler TokenSampler, opts ...GenerateOption) ([]int, error) {

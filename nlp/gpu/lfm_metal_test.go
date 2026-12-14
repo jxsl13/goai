@@ -75,12 +75,12 @@ func testLiquidMetalCausalChunksAndReset(t *testing.T, arch string) {
 	}
 	// Cross the production prompt chunk size with both attention and
 	// convolution histories already populated.
-	long, err := NewMetalFromGGUF(raw, lfmPrefillRows+16)
+	long, err := NewMetalFromGGUF(raw, windowDecoderRows+16)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer long.Release()
-	tokens := make([]int, lfmPrefillRows+7)
+	tokens := make([]int, windowDecoderRows+7)
 	for i := range tokens {
 		tokens[i] = (i*13 + 19) % 64
 	}
@@ -118,7 +118,7 @@ func metalLiquidFixture(t *testing.T, arch string) *gguf.RawFileHandle {
 		kv = []any{uint32(0), uint32(1), uint32(1), uint32(0)}
 	}
 	meta := map[string]any{
-		"general.architecture": arch, arch + ".embedding_length": uint32(dim), arch + ".context_length": uint32(lfmPrefillRows + 16),
+		"general.architecture": arch, arch + ".embedding_length": uint32(dim), arch + ".context_length": uint32(windowDecoderRows + 16),
 		arch + ".attention.head_count": uint32(heads), arch + ".attention.head_count_kv": kv,
 		arch + ".feed_forward_length": uint32(hidden), arch + ".shortconv.l_cache": uint32(taps), arch + ".block_count": uint32(len(kv)),
 		arch + ".attention.layer_norm_rms_epsilon": float32(1e-5), arch + ".rope.freq_base": float32(1e6),

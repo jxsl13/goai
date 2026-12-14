@@ -3,7 +3,6 @@ package nlp
 import (
 	"errors"
 	"fmt"
-	"math"
 	"slices"
 
 	"github.com/jxsl13/goai/backend"
@@ -197,7 +196,7 @@ func lfmAttention(ctx *backend.Context, c lfm.Config, a *lfm.Attention, input *t
 			frequencies = cache.localFrequencies
 		}
 		q, k = q.Contiguous(), k.Contiguous()
-		lfmApplyRotary(q, k, c.HeadDim, frequencies, cache)
+		rotateAttentionHeads(q, k, c.HeadDim, frequencies, cache.position, &cache.rotary)
 	} else {
 		cfg := LlamaConfig{Dim: c.Dim, Heads: c.Heads, KVHeads: c.KVHeads, RopeBase: c.RopeBase}
 		if q, k, err = rotateQuantQK(ctx, q, k, cfg, cache.position, canReuseQuantBuffers(ctx)); err != nil {
@@ -217,31 +216,9 @@ func lfmAttention(ctx *backend.Context, c lfm.Config, a *lfm.Attention, input *t
 			return nil, err
 		}
 		y = y.Contiguous()
-		values := y.Storage().F32()[y.Offset():]
-		gates := logits.Storage().F32()[logits.Offset():][:input.Shape()[0]*c.Heads]
-		for head, logit := range gates {
-			factor := float32(1 / (1 + math.Exp(-float64(logit))))
-			features := values[head*c.HeadDim:][:c.HeadDim]
-			for i := range features {
-				features[i] *= factor
-			}
-		}
+		sigmoidAttentionHeads(y, logits, c.HeadDim)
 	}
 	return work.Project(ctx, a.Out, y)
-}
-
-func lfmApplyRotary(q, k *tensor.Tensor, width int, frequencies []float64, cache *lfmCache) {
-	qWidth, kWidth := q.Shape()[1], k.Shape()[1]
-	qValues := q.Storage().F32()[q.Offset():]
-	kValues := k.Storage().F32()[k.Offset():]
-	for row := range q.Shape()[0] {
-		cache.rotary.set(frequencies, cache.position+row)
-		for _, features := range [][]float32{qValues[row*qWidth:][:qWidth], kValues[row*kWidth:][:kWidth]} {
-			for head := 0; head < len(features); head += width {
-				cache.rotary.rotateHead(features[head:][:width])
-			}
-		}
-	}
 }
 
 func (m *quantLFM) Generate(prompt []int, maxNew int, sampler TokenSampler, opts ...GenerateOption) ([]int, error) {

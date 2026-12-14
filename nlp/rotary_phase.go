@@ -1,6 +1,9 @@
 package nlp
 
-import "math"
+import (
+	"github.com/jxsl13/goai/tensor"
+	"math"
+)
 
 type rotaryPhase struct {
 	sin, cos []float32
@@ -33,4 +36,31 @@ func (r rotaryPhase) rotateHead(head []float32) {
 		head[i], head[j] = a*c-b*s, a*s+b*c
 	}
 
+}
+
+func rotateAttentionHeads(q, k *tensor.Tensor, width int, frequencies []float64, pos int, phase *rotaryPhase) {
+	qWidth, kWidth := q.Shape()[1], k.Shape()[1]
+	qValues := q.Storage().F32()[q.Offset():]
+	kValues := k.Storage().F32()[k.Offset():]
+	for row := range q.Shape()[0] {
+		phase.set(frequencies, pos+row)
+		for _, features := range [][]float32{qValues[row*qWidth:][:qWidth], kValues[row*kWidth:][:kWidth]} {
+			for head := 0; head < len(features); head += width {
+				phase.rotateHead(features[head:][:width])
+			}
+		}
+	}
+}
+
+func sigmoidAttentionHeads(y, gate *tensor.Tensor, width int) {
+	values := y.Storage().F32()[y.Offset():]
+	logits := gate.Contiguous()
+	scores := logits.Storage().F32()[logits.Offset():][:logits.Numel()]
+	for head, logit := range scores {
+		scale := float32(1 / (1 + math.Exp(-float64(logit))))
+		features := values[head*width:][:width]
+		for i := range features {
+			features[i] *= scale
+		}
+	}
 }

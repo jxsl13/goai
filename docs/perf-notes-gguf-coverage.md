@@ -203,3 +203,18 @@ in both schedules. llama.cpp CPU also changed its choice between the two schedul
 Three interleaved M2 Pro runs measured median prefill at 1,683.05 tok/s
 for 512 tokens in GoAI and 2,755.35 tok/s in llama.cpp b13171. At 128 decode
 tokens the rates were 110.79 and 128.03 tok/s, respectively.
+
+## Sharp Spark text decoding
+
+Sharp Spark's GGUF uses scaled partial rotary embeddings, causal sliding-window
+attention, and tanh GeGLU. The CPU and Metal decoders matched all 20 reference
+tokens on the Sharp Spark X2.5 4B Q4_K_XL checkpoint from three raw prompts.
+The file has SHA-256
+`8e5601dbd18fbc2b731cf674a040dd32f3ec2d09a312f4e0f3c4d7bc92998837`.
+
+Three interleaved M2 Pro runs measured median prefill at 364.97 tok/s for
+512 tokens in GoAI and 552.82 tok/s in llama.cpp b13171. At 128 decode
+tokens, GoAI reached 45.41 tok/s and llama.cpp reached 51.99 tok/s.
+
+The pinned snapshot attributes 3,907,403 downloads to Sharp Spark. Metal
+text decoding covers 47.85% of downloads with this addition.

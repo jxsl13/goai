@@ -102,6 +102,7 @@ var quantGGUFDecoders = map[string]quantGGUFDecoder{
 	"qwen35":        quantGGUFLoader(QuantQwen35FromGGUF),
 	"qwen35moe":     quantGGUFLoader(QuantQwen35FromGGUF),
 	"qwen3moe":      quantMappedGGUFLoader(QuantQwen3MoEFromMappedGGUF),
+	"spark2_5":      quantMappedGGUFLoader(loadQuantSpark),
 	"stablelm":      quantGGUFLoader(QuantStableLMFromGGUF),
 	"starcoder2":    quantGGUFLoader(QuantStarCoder2FromGGUF),
 

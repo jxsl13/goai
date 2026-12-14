@@ -38,7 +38,7 @@ func (m *quantGemmaText) decodeExperts(ctx *backend.Context, st *gemmaTextDecode
 	x := gemmaTextRow(normed)
 	clear(st.expertSum)
 	for i, id := range ids {
-		y, err := gemmaTextGeGLU(ctx, &r.experts[id], x)
+		y, err := quantGeGLUTanh(ctx, &r.experts[id], x)
 		if err != nil {
 			return err
 		}
@@ -102,7 +102,7 @@ func (m *quantGemmaText) prefillExperts(ctx *backend.Context, st *gemmaTextDecod
 		for i, job := range group {
 			copy(work.input[i*m.dim:], input[job.input:][:m.dim])
 		}
-		y, err := gemmaTextGeGLU(ctx, &r.experts[id], tensor.WrapFloat32(tensor.Shape{len(group), m.dim}, work.input))
+		y, err := quantGeGLUTanh(ctx, &r.experts[id], tensor.WrapFloat32(tensor.Shape{len(group), m.dim}, work.input))
 		if err != nil {
 			return err
 		}
