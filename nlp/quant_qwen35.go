@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"runtime"
 	"slices"
 
 	"github.com/jxsl13/goai/backend"
@@ -382,12 +383,10 @@ func (m *QuantQwen35) attentionRows(ctx *backend.Context, st *Qwen35DecodeState,
 	}
 	out := qwen35Scratch(&work.mix, rows*qw)
 	clear(out)
-	scores := qwen35Scratch(&work.scores, st.pos+rows)
 	group := c.Heads / c.KVHeads
 	scale := float32(1 / math.Sqrt(float64(hd)))
 	half := c.RopeDim / 2
 	for row := range rows {
-		pos := st.pos + row
 		rotation := angles[row*half:][:half]
 		key := k[row*kvw : (row+1)*kvw]
 		for i := range c.KVHeads {
@@ -397,40 +396,64 @@ func (m *QuantQwen35) attentionRows(ctx *backend.Context, st *Qwen35DecodeState,
 		}
 		st.k[l] = append(st.k[l], key...)
 		st.v[l] = append(st.v[l], v[row*kvw:(row+1)*kvw]...)
-		for i := range c.Heads {
-			kh := i / group
-			band := qg[row*2*qw+2*i*hd:][:2*hd]
-			qi, gate := band[:hd], band[hd:]
-			rmsNormInto(qi, qi, a.QNorm, c.Eps)
-			rotateQwen35Head(qi, rotation)
-			peak := float32(math.Inf(-1))
-			for t := range pos + 1 {
-				kt := st.k[l][t*kvw+kh*hd:][:hd]
-				var s float32
-				for j, qv := range qi {
-					s += qv * kt[j]
+	}
+
+	visible := st.pos + rows
+	// Each worker owns complete query rows and reads the shared KV cache.
+	// Keep enough work per worker to amortize dispatch on short prefixes.
+	workers := 1
+	if rows > 1 {
+		workItems := int64(qw) * (int64(rows)*int64(st.pos) + int64(rows)*int64(rows+1)/2)
+		workers = min(rows, parallel.Workers(), runtime.GOMAXPROCS(0), max(1, int(workItems>>15)))
+	}
+	scratch := qwen35Scratch(&work.scores, workers*visible)
+	attend := func(lo, hi int) {
+		for worker := lo; worker < hi; worker++ {
+			scores := scratch[worker*visible:][:visible]
+			for row := worker * rows / workers; row < (worker+1)*rows/workers; row++ {
+				pos := st.pos + row
+				rotation := angles[row*half:][:half]
+				for i := range c.Heads {
+					kh := i / group
+					band := qg[row*2*qw+2*i*hd:][:2*hd]
+					qi, gate := band[:hd], band[hd:]
+					rmsNormInto(qi, qi, a.QNorm, c.Eps)
+					rotateQwen35Head(qi, rotation)
+					peak := float32(math.Inf(-1))
+					for t := range pos + 1 {
+						kt := st.k[l][t*kvw+kh*hd:][:hd]
+						var s float32
+						for j, qv := range qi {
+							s += qv * kt[j]
+						}
+						s *= scale
+						scores[t] = s
+						peak = max(peak, s)
+					}
+					var sum float32
+					for t := range pos + 1 {
+						scores[t] = float32(math.Exp(float64(scores[t] - peak)))
+						sum += scores[t]
+					}
+					oi := out[row*qw+i*hd:][:hd]
+					for t := range pos + 1 {
+						weight := scores[t] / sum
+						vt := st.v[l][t*kvw+kh*hd:][:hd]
+						for j := range oi {
+							oi[j] += weight * vt[j]
+						}
+					}
+					for j := range oi {
+						oi[j] *= sigmoid32(gate[j])
+					}
 				}
-				s *= scale
-				scores[t] = s
-				peak = max(peak, s)
-			}
-			var sum float32
-			for t := range pos + 1 {
-				scores[t] = float32(math.Exp(float64(scores[t] - peak)))
-				sum += scores[t]
-			}
-			oi := out[row*qw+i*hd:][:hd]
-			for t := range pos + 1 {
-				weight := scores[t] / sum
-				vt := st.v[l][t*kvw+kh*hd:][:hd]
-				for j := range oi {
-					oi[j] += weight * vt[j]
-				}
-			}
-			for j := range oi {
-				oi[j] *= sigmoid32(gate[j])
 			}
 		}
+	}
+	if workers == 1 {
+		attend(0, 1)
+	} else {
+		parallel.Rows(workers, attend)
 	}
 	return qwen35Project(ctx, &work.mixerOutput, a.Wo, tensor.WrapFloat32(tensor.Shape{rows, qw}, out))
 }
