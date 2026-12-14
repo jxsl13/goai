@@ -138,6 +138,7 @@ func (s *BatchStream) NextToken(ctx context.Context) (BatchToken, error) {
 // Close releases the decoder. Clients may call Submit and Metrics concurrently.
 type BatchScheduler struct {
 	dec      gpudecode.BatchedLlama
+	borrowed bool
 	ctxSize  int
 	cfg      BatchSchedulerConfig
 	lookup   bool
@@ -183,6 +184,15 @@ var (
 // NewBatchScheduler starts a continuous batch scheduler with exclusive ownership
 // of dec. An error leaves dec with the caller.
 func NewBatchScheduler(dec gpudecode.BatchedLlama, cfg BatchSchedulerConfig) (*BatchScheduler, error) {
+	s, err := newBatchScheduler(dec, cfg)
+	if err != nil {
+		return nil, err
+	}
+	go s.run()
+	return s, nil
+}
+
+func newBatchScheduler(dec gpudecode.BatchedLlama, cfg BatchSchedulerConfig) (*BatchScheduler, error) {
 	if dec == nil || cfg.TokenBudget < 0 || cfg.PrefillChunk < 0 || cfg.MaxWaiting < 0 {
 		return nil, fmt.Errorf("nlp/gpu: invalid batch scheduler configuration")
 	}
@@ -222,7 +232,6 @@ func NewBatchScheduler(dec gpudecode.BatchedLlama, cfg BatchSchedulerConfig) (*B
 		mtpSlots: mtpSlots,
 		stop:     make(chan struct{}), done: make(chan struct{}),
 	}
-	go s.run()
 	return s, nil
 }
 

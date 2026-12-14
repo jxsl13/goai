@@ -5,6 +5,7 @@ package gpu
 import (
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/jxsl13/goai/backend/gpudecode"
 	"github.com/jxsl13/goai/backend/metal"
@@ -63,4 +64,40 @@ func TestMetalPositionerReservesUncomputedContext(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestMetalCalibrationMeasuresDecodeAndMixedPrompt(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires argument-buffer Metal KV")
+	}
+	raw := mappedLlamaFixtureWith(t, nlp.LlamaConfig{Vocab: 128, Ctx: 1200, Dim: 256, Heads: 4, KVHeads: 2,
+		Layers: 2, Hidden: 512, Eps: 1e-5, RopeBase: 10000}, nil)
+	dec, err := NewBatchedMetalFromGGUF(raw, 2, 1200, WithMetalKVPoolTokens(1600))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dec.Close()
+	const cacheBytes = 128 << 20
+	_, originalLimit := (metal.Backend{}).DecodeWeightCacheMemory()
+	metal.SetWeightCacheGB(float64(cacheBytes) / 1e9)
+	t.Cleanup(func() { metal.SetWeightCacheGB(float64(originalLimit) / 1e9) })
+	cal, err := Calibrate(t.Context(), dec, CalibrationConfig{
+		Capacity: 2, Budget: 10 * time.Second, Token: 7, WeightCacheBudget: cacheBytes,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cal.Decode) != 3 || len(cal.Prompt) == 0 || cal.Prompt[0].Mixed <= 0 ||
+		cal.Decode[0].Estimated || cal.Decode[1].Estimated || cal.Decode[2].Estimated ||
+		cal.WeightCache == nil || cal.WeightCache.Bytes <= 0 || cal.WeightCache.Bytes > cacheBytes {
+		t.Fatalf("calibration failed to measure native probes: %+v", cal)
+	}
+	first, second := dec.NewSequence(), dec.NewSequence()
+	if first == nil || second == nil {
+		t.Fatal("calibration retained live sequences")
+	}
+	defer first.Release()
+	defer second.Release()
+	t.Logf("elapsed=%s before=%d%% after=%d%% provisional=%t decode=%+v prompt=%+v cache=%+v",
+		cal.Duration, cal.GPUUtilizationBefore, cal.GPUUtilizationAfter, cal.Provisional, cal.Decode, cal.Prompt, cal.WeightCache)
 }

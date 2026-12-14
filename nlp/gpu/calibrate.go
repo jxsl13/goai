@@ -1,0 +1,263 @@
+package gpu
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"slices"
+	"time"
+
+	"github.com/jxsl13/goai/backend/gpudecode"
+)
+
+const (
+	calibrationWarm  = 3
+	calibrationRuns  = 9
+	calibrationSteps = calibrationWarm + calibrationRuns
+	calibrationMid   = calibrationWarm + calibrationRuns/2
+)
+
+// CalibrationConfig describes a timing-only probe on a fresh batch decoder.
+type CalibrationConfig struct {
+	// Capacity is the maximum number of concurrent sequences in the decoder.
+	Capacity int
+	// Token is a valid vocabulary ID used as repeated timing input.
+	Token int32
+	// Budget defaults to twenty seconds.
+	Budget time.Duration
+	// WeightStep estimates the cost of streaming the weights once.
+	WeightStep time.Duration
+	// KVTokenNanos estimates the incremental cost of reading one KV token.
+	KVTokenNanos float64
+	// Progress, when supplied, receives the completed decode grid points.
+	Progress func(DecodeTiming)
+	// GPUUtilization samples the percentage of GPU activity, or -1 if unavailable.
+	GPUUtilization func() int
+	// SpeculationPrompt supplies matched tokens for ordinary and adaptive generation.
+	SpeculationPrompt []int
+	// WeightCacheBudget is the memory available to experiment with expansion.
+	// A zero budget skips the cache probe.
+	WeightCacheBudget int64
+}
+
+// Calibrate times the batch decoder with synthetic inputs. It requires exclusive
+// access and releases its sequences before returning. Start production requests
+// on a fresh decoder so that probe state and allocated pages are discarded.
+func Calibrate(ctx context.Context, dec gpudecode.BatchedLlama, cfg CalibrationConfig) (Calibration, error) {
+	return calibrate(ctx, dec, cfg, time.Now)
+}
+
+type calibrationRun struct {
+	ctx        context.Context
+	now        func() time.Time
+	deadline   time.Time
+	reserve    time.Duration
+	dec        gpudecode.BatchedLlama
+	positioner gpudecode.Positioner
+	token      int32
+}
+
+type calibrationPoint struct {
+	streams  int
+	position int
+}
+
+func calibrate(ctx context.Context, dec gpudecode.BatchedLlama, cfg CalibrationConfig, now func() time.Time) (cal Calibration, err error) {
+	positioner, ok := dec.(gpudecode.Positioner)
+	if !ok {
+		return cal, errors.New("nlp/gpu: calibration requires a decoder that can position fresh sequences")
+	}
+	if cfg.Capacity < 1 || cfg.Token < 0 || cfg.Budget < 0 || cfg.WeightStep < 0 ||
+		cfg.KVTokenNanos < 0 || cfg.WeightCacheBudget < 0 || math.IsNaN(cfg.KVTokenNanos) || math.IsInf(cfg.KVTokenNanos, 0) {
+		return cal, errors.New("nlp/gpu: invalid calibration configuration")
+	}
+	if cfg.Budget == 0 {
+		cfg.Budget = 20 * time.Second
+	}
+	start := now()
+	deadline := start.Add(cfg.Budget)
+	if requested, ok := ctx.Deadline(); ok && requested.Before(deadline) {
+		deadline = requested
+	}
+	run := calibrationRun{ctx: ctx, now: now, deadline: deadline, dec: dec, positioner: positioner, token: cfg.Token}
+	defer func() {
+		cal.Duration = now().Sub(start)
+		cal.Provisional = cal.Provisional || cal.Duration > cfg.Budget
+	}()
+	cal.GPUUtilizationBefore, cal.GPUUtilizationAfter = -1, -1
+	if cfg.GPUUtilization != nil {
+		cal.GPUUtilizationBefore = cfg.GPUUtilization()
+	}
+	contextLimit := dec.Ctx()
+	if contextLimit < calibrationSteps {
+		return cal, fmt.Errorf("nlp/gpu: calibration needs at least %d context tokens", calibrationSteps)
+	}
+	grid := calibrationGrid(cfg.Capacity, contextLimit)
+	weight := max(cfg.WeightStep, time.Millisecond)
+	fit := FitDecodeCost(nil, float64(weight), cfg.KVTokenNanos)
+	anchor := grid[0]
+	cal.Decode = make([]DecodeTiming, len(grid))
+	for i, point := range grid {
+		cal.Decode[i] = DecodeTiming{Streams: point.streams, KVTokens: point.kvTokens(), Estimated: true}
+	}
+	if cal.GPUUtilizationBefore > 10 {
+		// Avoid starting synchronous GPU work behind an existing workload.
+		cal.GPUUtilizationAfter = cfg.GPUUtilization()
+		cal.Provisional = true
+		fillCalibrationEstimates(cal.Decode, fit, cfg.Progress)
+		return cal, ctx.Err()
+	}
+	prefiller, hasPrefill := dec.(gpudecode.BatchedLlamaPrefiller)
+	if hasPrefill {
+		run.deadline = start.Add(deadline.Sub(start) / 3 * 2)
+	}
+	for i, point := range grid {
+		sample := &cal.Decode[i]
+		estimate := fit.StepTime(point.streams, sample.KVTokens)
+		sample.Step, err = run.decode(point, estimate)
+		if err != nil {
+			return cal, err
+		}
+		if sample.Step > 0 {
+			sample.Estimated = false
+			fit = FitDecodeCost(cal.Decode[:i+1], float64(weight), cfg.KVTokenNanos)
+			if i == 0 {
+				run.reserve = 2 * calibrationSteps * min(sample.Step, cfg.Budget/(2*calibrationSteps))
+			}
+			if cfg.Progress != nil {
+				cfg.Progress(*sample)
+			}
+		}
+	}
+	run.deadline = deadline
+	if hasPrefill {
+		if err := run.prompts(&cal, prefiller, cfg.Capacity, contextLimit, fit.StepTime(1, anchor.kvTokens())); err != nil {
+			return cal, err
+		}
+	}
+	if err := run.speculation(&cal, cfg, fit); err != nil {
+		return cal, err
+	}
+	if hasPrefill {
+		if err := run.weightCache(&cal, prefiller, cfg.WeightCacheBudget); err != nil {
+			return cal, err
+		}
+	}
+	run.reserve = 0
+	last, err := run.decode(anchor, fit.StepTime(1, anchor.kvTokens()))
+	if err != nil {
+		return cal, err
+	}
+	first := cal.Decode[0].Step
+	if cfg.GPUUtilization != nil {
+		cal.GPUUtilizationAfter = cfg.GPUUtilization()
+	}
+	cal.Provisional = first == 0 || last == 0 ||
+		math.Abs(float64(last-first)) > 0.03*float64(first)
+	fillCalibrationEstimates(cal.Decode, fit, cfg.Progress)
+	return cal, ctx.Err()
+}
+
+func fillCalibrationEstimates(points []DecodeTiming, fit DecodeCost, progress func(DecodeTiming)) {
+	for i, point := range points {
+		if point.Estimated {
+			points[i].Step = fit.StepTime(point.Streams, point.KVTokens)
+			if progress != nil {
+				progress(points[i])
+			}
+		}
+	}
+}
+
+func calibrationGrid(capacity, contextLimit int) []calibrationPoint {
+	// The middle timed step starts after seven increments. Keep enough
+	// room for all twelve calls even at the decoder's context limit.
+	short := min(512-calibrationMid, contextLimit-calibrationSteps)
+	long := min(16*1024-calibrationMid, contextLimit-calibrationSteps)
+	var grid []calibrationPoint
+	for _, width := range [...]int{1, 2, 4, 8, 16, 32, 64} {
+		if width > capacity {
+			break
+		}
+		grid = append(grid, calibrationPoint{width, short})
+		// Take the narrow long anchor early so budget-limited runs can fit
+		// the KV slope before they reach the wide points.
+		if long > short && (width == 1 || width == 4 || width == 16) {
+			grid = append(grid, calibrationPoint{width, long})
+		}
+	}
+	return grid
+}
+
+func (p calibrationPoint) kvTokens() int {
+	return p.streams * (p.position + calibrationMid)
+}
+
+func (r calibrationRun) hasTime(estimate time.Duration) bool {
+	return r.hasSamples(estimate, 1)
+}
+
+func (r calibrationRun) hasSamples(estimate time.Duration, count int) bool {
+	remaining := r.deadline.Sub(r.now()) - r.reserve
+	return r.ctx.Err() == nil && remaining > 0 && estimate >= 0 && estimate <= remaining/time.Duration(count)
+}
+
+func (r calibrationRun) decode(point calibrationPoint, estimate time.Duration) (time.Duration, error) {
+	if !r.hasTime(estimate) {
+		return 0, nil
+	}
+	active := make([]gpudecode.BatchSequence, 0, point.streams)
+	defer func() {
+		for _, seq := range active {
+			seq.Release()
+		}
+	}()
+	for range point.streams {
+		if !r.hasTime(estimate) {
+			return 0, nil
+		}
+		seq := r.dec.NewSequence()
+		if seq == nil {
+			return 0, nil
+		}
+		active = append(active, seq)
+		if err := r.positioner.AdvanceUncomputed(seq, point.position); err != nil {
+			if errors.Is(err, errMetalKVPoolExhausted) {
+				return 0, nil
+			}
+			return 0, err
+		}
+	}
+	tokens := make([]int32, point.streams)
+	for i := range tokens {
+		tokens[i] = r.token
+	}
+	return r.median(estimate, func() (time.Duration, error) {
+		started := r.now()
+		_, err := r.dec.Decode(active, tokens)
+		return r.now().Sub(started), err
+	})
+}
+
+func (r calibrationRun) median(estimate time.Duration, sample func() (time.Duration, error)) (time.Duration, error) {
+	var timed [calibrationRuns]time.Duration
+	for i := range calibrationSteps {
+		if !r.hasTime(estimate) {
+			return 0, nil
+		}
+		elapsed, err := sample()
+		switch {
+		case errors.Is(err, errMetalKVPoolExhausted):
+			return 0, nil
+		case err != nil:
+			return 0, err
+		}
+		estimate = elapsed + elapsed/4
+		if i >= calibrationWarm {
+			timed[i-calibrationWarm] = elapsed
+		}
+	}
+	slices.Sort(timed[:])
+	return timed[len(timed)/2], nil
+}

@@ -6,7 +6,7 @@ import (
 	"github.com/jxsl13/goai/nlp/gpu"
 )
 
-func choosePrefill(cal *Calibration, user settings) int {
+func choosePrefill(cal *gpu.Calibration, user settings) int {
 	if user.userSet["ubatch-size"] && user.microBatch > 0 {
 		return user.tokenBudget()
 	}
@@ -30,7 +30,7 @@ func choosePrefill(cal *Calibration, user settings) int {
 	return rows
 }
 
-func choosePromptChunk(cal *Calibration, policy AdmissionPolicy, slots, tokenBudget int) int {
+func choosePromptChunk(cal *gpu.Calibration, policy AdmissionPolicy, slots, tokenBudget int) int {
 	limit := max(1, tokenBudget-slots)
 	if cal == nil {
 		return min(defaultPromptChunk, limit)
@@ -57,20 +57,22 @@ func choosePromptChunk(cal *Calibration, policy AdmissionPolicy, slots, tokenBud
 	return min(defaultPromptChunk, extrapolated)
 }
 
-func chooseSpeculation(cal *Calibration, user settings) gpu.SpeculativeMode {
+func chooseSpeculation(cal *gpu.Calibration, user settings) gpu.SpeculativeMode {
 	if user.userSet["speculative"] || user.speculative != "" && user.speculative != gpu.SpeculativeAuto {
 		return user.speculative
 	}
-	if cal != nil && cal.LoneSpeculation != nil {
-		probe := cal.LoneSpeculation
-		if probe.Ordinary > 0 && probe.Adaptive > 0 && (!probe.MatchesOutput || probe.Adaptive >= probe.Ordinary) {
-			return gpu.SpeculativeOff
+	if cal != nil {
+		for _, probe := range cal.Speculation {
+			if probe.Streams == 1 && probe.Proposed > 0 && probe.Ordinary > 0 &&
+				probe.Adaptive > 0 && (!probe.MatchesOutput || probe.Adaptive >= probe.Ordinary) {
+				return gpu.SpeculativeOff
+			}
 		}
 	}
 	return gpu.SpeculativeAuto
 }
 
-func chooseWeightCache(model gpu.ModelMemory, cal *Calibration, req gpu.MetalMemoryRequest, capacity gpu.MetalMemoryCapacity) int64 {
+func chooseWeightCache(model gpu.ModelMemory, cal *gpu.Calibration, req gpu.MetalMemoryRequest, capacity gpu.MetalMemoryCapacity) int64 {
 	if cal == nil || cal.WeightCache == nil {
 		return 0
 	}

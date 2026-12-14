@@ -12,7 +12,7 @@ func TestPlannedSchedulerUsesAdmissionAndMixedRowBudget(t *testing.T) {
 		TokenBudget: 32, PromptChunk: 3, Speculation: gpu.SpeculativeOff,
 		Admission: AdmissionPolicy{
 			Adaptive: true, MinStreamTPS: 10, MinThroughputGain: 0.01,
-			cost: fitDecodeCost([]DecodeTiming{
+			cost: gpu.FitDecodeCost([]gpu.DecodeTiming{
 				{Streams: 1, KVTokens: 0, Step: 50 * time.Millisecond},
 				{Streams: 2, KVTokens: 0, Step: 80 * time.Millisecond},
 			}, 0, 1000),

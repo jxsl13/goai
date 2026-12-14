@@ -103,7 +103,9 @@ func (s *BatchScheduler) run() {
 		s.waiting = nil
 		s.metrics.Running, s.metrics.KVTokens = 0, 0
 		s.mu.Unlock()
-		s.dec.Close()
+		if !s.borrowed {
+			s.dec.Close()
+		}
 		close(s.done)
 	}()
 	step := new(batchIteration)
