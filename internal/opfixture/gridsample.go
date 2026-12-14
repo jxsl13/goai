@@ -57,3 +57,25 @@ func CheckGridSample(t testing.TB, be backend.Backend, dtype tensor.Dtype, tol f
 	}
 	return outs
 }
+
+// CheckGridSamplePadding verifies that out-of-bounds corners contribute zero
+// even when the first input pixel is infinite.
+func CheckGridSamplePadding(t *testing.T, be backend.Backend, dtype tensor.Dtype) {
+	t.Helper()
+	x := tensor.FromFloat64(tensor.Shape{1, 1, 1, 2}, []float64{math.Inf(1), 2}).Cast(dtype)
+	grid := tensor.FromFloat64(tensor.Shape{1, 1, 2, 2}, []float64{1, 0, 5, 0}).Cast(dtype)
+	ctx := backend.NewContext().WithBackend(be)
+	for _, data := range []struct {
+		align          bool
+		pixel, outside float64
+	}{{true, 2, 0}, {false, 1, 0}} {
+		out, err := backend.Execute(ctx, backend.OpGridSample, []*tensor.Tensor{x, grid}, backend.GridSampleAttrs{AlignCorners: data.align})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := out[0].Cast(tensor.F64).Storage().F64()
+		if got[0] != data.pixel || got[1] != data.outside {
+			t.Errorf("%s %v alignCorners=%t: got %v, want [%g %g]", be.Name(), dtype, data.align, got, data.pixel, data.outside)
+		}
+	}
+}

@@ -10,7 +10,7 @@ import (
 
 // GridTap is one of the four bilinear corners a grid point reads: the flat
 // index Y·W+X into an input plane and its weight. Corners outside the plane
-// read zero, so their weight is 0 and Index is 0.
+// read zero and have Index -1.
 type GridTap struct {
 	Index  int
 	Weight float64
@@ -29,7 +29,7 @@ func GridSampleTaps(gx, gy float64, h, w int, alignCorners bool) [4]GridTap {
 		ix = ((gx+1)*float64(w) - 1) / 2
 		iy = ((gy+1)*float64(h) - 1) / 2
 	}
-	var taps [4]GridTap
+	taps := [4]GridTap{{Index: -1}, {Index: -1}, {Index: -1}, {Index: -1}}
 	if math.IsNaN(ix) || math.IsNaN(iy) {
 		return taps
 	}
@@ -83,7 +83,9 @@ func gridSample[T float32 | float64](run Runner, x, grid, out []T, n, c, h, w, p
 				plane := x[(b*c+ch)*h*w:][:h*w]
 				var sum float64
 				for _, t := range taps {
-					sum += t.Weight * float64(plane[t.Index])
+					if t.Index >= 0 {
+						sum += t.Weight * float64(plane[t.Index])
+					}
 				}
 				out[(b*c+ch)*points+p] = T(sum)
 			}
