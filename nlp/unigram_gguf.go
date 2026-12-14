@@ -77,7 +77,7 @@ func UnigramFromGGUF(meta map[string]any) (*Unigram, error) {
 	for i, p := range vocab {
 		texts[i] = p.Piece
 	}
-	u.AddSpecialTokens(ggufSpecials(meta, texts))
+	u.specials.add(ggufSpecials(meta, texts))
 	return u, nil
 }
 

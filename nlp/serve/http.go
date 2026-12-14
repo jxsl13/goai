@@ -41,8 +41,8 @@ type EmbeddingEngine interface {
 type Tokenizer interface {
 	Encode(string) []int
 	EncodeSpecial(string) []int
-	// ContainsSpecialToken reports marker text recognized by EncodeSpecial.
-	ContainsSpecialToken(string) bool
+	// ContainsControlToken reports tokenizer control or unknown markers.
+	ContainsControlToken(string) bool
 	Decode([]int) string
 }
 

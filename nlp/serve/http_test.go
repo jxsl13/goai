@@ -26,7 +26,7 @@ func (bytesTokenizer) Encode(s string) []int {
 	return out
 }
 func (t bytesTokenizer) EncodeSpecial(s string) []int   { return t.Encode(s) }
-func (bytesTokenizer) ContainsSpecialToken(string) bool { return false }
+func (bytesTokenizer) ContainsControlToken(string) bool { return false }
 func (bytesTokenizer) Decode(tokens []int) string {
 	b := make([]byte, len(tokens))
 	for i, token := range tokens {

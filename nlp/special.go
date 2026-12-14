@@ -71,10 +71,14 @@ const (
 // texts. Candidates are bucketed by first byte and ordered longest-first, so the first
 // byte-equal candidate at a position IS the longest match.
 type specialSet struct {
-	byText  map[string]int    // marker text → token id
-	byFirst map[byte][]string // first byte → candidates, longest first then lexicographic
-	byID    map[int]string    // token id → marker text, for decoding added tokens past the base vocab
+	byText         map[string]int
+	byID           map[int]string
+	userDefined    map[string]bool
+	byFirst        specialBuckets
+	controlByFirst specialBuckets
 }
+
+type specialBuckets map[byte][]string
 
 // specialFrag is one piece of a split input: either a resolved special token (ID >= 0)
 // or a run of literal text to hand to the ordinary merge loop (ID < 0).
@@ -87,17 +91,25 @@ type specialFrag struct {
 // stays deterministic regardless of insertion order.
 //
 //perfscan:ignore PS3058 tokenizer add() one-time registration; resource-only
-func (s *specialSet) add(specials map[string]int) {
+func (s *specialSet) add(specials map[string]int, userDefined map[string]bool) {
 	if s.byText == nil {
 		s.byText = make(map[string]int, len(specials))
+	}
+	if s.userDefined == nil && len(userDefined) != 0 {
+		s.userDefined = make(map[string]bool, len(userDefined))
 	}
 	for text, id := range specials {
 		if text == "" || id < 0 {
 			continue
 		}
 		s.byText[text] = id
+		if userDefined[text] {
+			s.userDefined[text] = true
+		} else {
+			delete(s.userDefined, text)
+		}
 	}
-	s.byFirst = make(map[byte][]string, len(s.byText))
+	s.byFirst = make(specialBuckets)
 	s.byID = make(map[int]string, len(s.byText))
 	//perfscan:ignore PS3003 one-time tokenizer registration loop; cold path
 	for text := range s.byText {
@@ -114,6 +126,17 @@ func (s *specialSet) add(specials map[string]int) {
 			}
 			return bucket[i] < bucket[j] // deterministic tie-break (unreachable: texts are unique)
 		})
+	}
+	s.controlByFirst = s.byFirst
+	if len(s.userDefined) > 0 {
+		s.controlByFirst = make(specialBuckets, len(s.byFirst))
+		for first, bucket := range s.byFirst {
+			for _, text := range bucket {
+				if !s.userDefined[text] {
+					s.controlByFirst[first] = append(s.controlByFirst[first], text)
+				}
+			}
+		}
 	}
 }
 
@@ -151,8 +174,8 @@ func (s *specialSet) textForID(id int) (string, bool) {
 	return t, ok
 }
 
-func (s *specialSet) matchPrefix(text string) string {
-	for _, marker := range s.byFirst[text[0]] {
+func (b specialBuckets) matchPrefix(text string) string {
+	for _, marker := range b[text[0]] {
 		if strings.HasPrefix(text, marker) {
 			return marker
 		}
@@ -160,12 +183,12 @@ func (s *specialSet) matchPrefix(text string) string {
 	return ""
 }
 
-func (s *specialSet) contains(text string) bool {
-	if len(s.byFirst) == 0 {
+func (b specialBuckets) contains(text string) bool {
+	if len(b) == 0 {
 		return false
 	}
 	for i := 0; i < len(text); i++ {
-		if s.matchPrefix(text[i:]) != "" {
+		if b.matchPrefix(text[i:]) != "" {
 			return true
 		}
 	}
@@ -179,7 +202,7 @@ func (s *specialSet) split(text string) []specialFrag {
 	var out []specialFrag
 	last := 0
 	for i := 0; i < len(text); {
-		matched := s.matchPrefix(text[i:])
+		matched := s.byFirst.matchPrefix(text[i:])
 		if matched == "" {
 			i++
 			continue
@@ -260,28 +283,41 @@ func RegisterChatSpecials(tok SpecialVocab, t *ChatTemplate) int {
 
 // ggufSpecials extracts the special-token set from GGUF metadata: every vocabulary entry
 // whose tokenizer.ggml.token_type is UNKNOWN, CONTROL or USER_DEFINED — the same three
-// types llama.cpp puts in cache_special_tokens. A file without the token_type array
+// types llama.cpp puts in cache_special_tokens. The second map identifies USER_DEFINED
+// texts that do not also occur as control or unknown tokens. A file without the token_type array
 // yields no specials (llama.cpp likewise leaves every token NORMAL and pre-splits
 // nothing), so EncodeSpecial degrades to Encode rather than guessing.
-func ggufSpecials(meta map[string]any, vocab []string) map[string]int {
+func ggufSpecials(meta map[string]any, vocab []string) (map[string]int, map[string]bool) {
 	types, ok := meta[ggufTokTypes].([]any)
 	if !ok || len(types) != len(vocab) {
-		return nil
+		return nil, nil
 	}
 	out := make(map[string]int)
+	var userDefined map[string]bool
 	for i, v := range types {
 		t, ok := ggufTokenID(v)
 		if !ok {
 			continue
 		}
+		text := vocab[i]
+		if text == "" {
+			continue
+		}
 		switch t {
-		case ggufTypeUnknown, ggufTypeControl, ggufTypeUserDefined:
-			if vocab[i] != "" {
-				out[vocab[i]] = i
+		case ggufTypeUnknown, ggufTypeControl:
+			out[text] = i
+			delete(userDefined, text)
+		case ggufTypeUserDefined:
+			if _, exists := out[text]; !exists {
+				if userDefined == nil {
+					userDefined = make(map[string]bool)
+				}
+				userDefined[text] = true
 			}
+			out[text] = i
 		}
 	}
-	return out
+	return out, userDefined
 }
 
 // ---------------------------------------------------------------------------
@@ -296,7 +332,7 @@ func ggufSpecials(meta map[string]any, vocab []string) map[string]int {
 //
 // Registering never changes [Tokenizer.Encode]. Not safe for concurrent use with
 // encoding — call it during setup.
-func (t *Tokenizer) AddSpecialTokens(specials map[string]int) { t.specials.add(specials) }
+func (t *Tokenizer) AddSpecialTokens(specials map[string]int) { t.specials.add(specials, nil) }
 
 func (t *Tokenizer) lookupSpecialID(text string) (int, bool) {
 	id, ok := t.ranks[text]
@@ -323,7 +359,13 @@ func (t *Tokenizer) EncodeSpecial(text string) []int {
 // ContainsSpecialToken reports whether text contains a marker that this
 // tokenizer recognizes during EncodeSpecial.
 func (t *Tokenizer) ContainsSpecialToken(text string) bool {
-	return t.specials.contains(text)
+	return t.specials.byFirst.contains(text)
+}
+
+// ContainsControlToken reports whether text contains a registered control or unknown
+// marker. GGUF USER_DEFINED text is classified separately.
+func (t *Tokenizer) ContainsControlToken(text string) bool {
+	return t.specials.controlByFirst.contains(text)
 }
 
 // AddSpecialTokens registers marker text → id pairs that [BPETokenizer.EncodeSpecial]
@@ -332,7 +374,11 @@ func (t *Tokenizer) ContainsSpecialToken(text string) bool {
 //
 // Register markers during setup, before concurrent encoding.
 func (t *BPETokenizer) AddSpecialTokens(specials map[string]int) {
-	t.specials.add(specials)
+	t.addSpecialTokens(specials, nil)
+}
+
+func (t *BPETokenizer) addSpecialTokens(specials map[string]int, userDefined map[string]bool) {
+	t.specials.add(specials, userDefined)
 	if t.qwen4 {
 		// A Qwen4 pre-token can span a marker. Ordinary BPE must also
 		// exclude the final merge into its control ID on the fallback path.
@@ -373,7 +419,13 @@ func (t *BPETokenizer) EncodeSpecial(text string) []int {
 // ContainsSpecialToken reports whether text contains a marker that this
 // tokenizer recognizes during EncodeSpecial.
 func (t *BPETokenizer) ContainsSpecialToken(text string) bool {
-	return t.specials.contains(text)
+	return t.specials.byFirst.contains(text)
+}
+
+// ContainsControlToken reports whether text contains a registered control or unknown
+// marker. GGUF USER_DEFINED text is classified separately.
+func (t *BPETokenizer) ContainsControlToken(text string) bool {
+	return t.specials.controlByFirst.contains(text)
 }
 
 // AddSpecialTokens registers marker text → id pairs that [SPM.EncodeSpecial] will match
@@ -382,7 +434,7 @@ func (t *BPETokenizer) ContainsSpecialToken(text string) bool {
 //
 // Registering never changes [SPM.Encode]. Not safe for concurrent use with encoding —
 // call it during setup.
-func (s *SPM) AddSpecialTokens(specials map[string]int) { s.specials.add(specials) }
+func (s *SPM) AddSpecialTokens(specials map[string]int) { s.specials.add(specials, nil) }
 
 func (s *SPM) lookupSpecialID(text string) (int, bool) {
 	id, ok := s.id[text]
@@ -410,7 +462,13 @@ func (s *SPM) EncodeSpecial(text string) []int {
 // ContainsSpecialToken reports whether text contains a marker that this
 // tokenizer recognizes during EncodeSpecial.
 func (s *SPM) ContainsSpecialToken(text string) bool {
-	return s.specials.contains(text)
+	return s.specials.byFirst.contains(text)
+}
+
+// ContainsControlToken reports whether text contains a registered control or unknown
+// marker. GGUF USER_DEFINED text is classified separately.
+func (s *SPM) ContainsControlToken(text string) bool {
+	return s.specials.controlByFirst.contains(text)
 }
 
 // AddSpecialTokens registers marker text → id pairs that [Unigram.EncodeSpecial] will
@@ -419,7 +477,7 @@ func (s *SPM) ContainsSpecialToken(text string) bool {
 //
 // Registering never changes [Unigram.Encode]. Not safe for concurrent use with encoding —
 // call it during setup.
-func (u *Unigram) AddSpecialTokens(specials map[string]int) { u.specials.add(specials) }
+func (u *Unigram) AddSpecialTokens(specials map[string]int) { u.specials.add(specials, nil) }
 
 func (u *Unigram) lookupSpecialID(text string) (int, bool) {
 	id, ok := u.id[text]
@@ -447,7 +505,13 @@ func (u *Unigram) EncodeSpecial(text string) []int {
 // ContainsSpecialToken reports whether text contains a marker that this
 // tokenizer recognizes during EncodeSpecial.
 func (u *Unigram) ContainsSpecialToken(text string) bool {
-	return u.specials.contains(text)
+	return u.specials.byFirst.contains(text)
+}
+
+// ContainsControlToken reports whether text contains a registered control or unknown
+// marker. GGUF USER_DEFINED text is classified separately.
+func (u *Unigram) ContainsControlToken(text string) bool {
+	return u.specials.controlByFirst.contains(text)
 }
 
 // AddSpecialTokens registers marker text → id pairs that [WordPiece.EncodeSpecial] will
@@ -457,7 +521,7 @@ func (u *Unigram) ContainsSpecialToken(text string) bool {
 //
 // Registering never changes [WordPiece.Encode]. Not safe for concurrent use with
 // encoding — call it during setup.
-func (w *WordPiece) AddSpecialTokens(specials map[string]int) { w.specials.add(specials) }
+func (w *WordPiece) AddSpecialTokens(specials map[string]int) { w.specials.add(specials, nil) }
 
 func (w *WordPiece) lookupSpecialID(text string) (int, bool) {
 	id, ok := w.id[text]
@@ -484,5 +548,11 @@ func (w *WordPiece) EncodeSpecial(text string) []int {
 // ContainsSpecialToken reports whether text contains a marker that this
 // tokenizer recognizes during EncodeSpecial.
 func (w *WordPiece) ContainsSpecialToken(text string) bool {
-	return w.specials.contains(text)
+	return w.specials.byFirst.contains(text)
+}
+
+// ContainsControlToken reports whether text contains a registered control or unknown
+// marker. GGUF USER_DEFINED text is classified separately.
+func (w *WordPiece) ContainsControlToken(text string) bool {
+	return w.specials.controlByFirst.contains(text)
 }

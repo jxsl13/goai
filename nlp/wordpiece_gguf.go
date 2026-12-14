@@ -54,7 +54,7 @@ func WordPieceFromGGUF(meta map[string]any) (*WordPiece, error) {
 		strip = lowercase
 	}
 	w.basic = &wordPieceNormalizer{lowercase, strip}
-	w.AddSpecialTokens(ggufSpecials(meta, vocab))
+	w.specials.add(ggufSpecials(meta, vocab))
 	return w, nil
 }
 

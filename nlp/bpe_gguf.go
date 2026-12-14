@@ -514,6 +514,6 @@ func BPEFromGGUF(meta map[string]any) (*BPETokenizer, error) {
 	t.inkling2 = meta["tokenizer.ggml.pre"] == "inkling2"
 	t.hunyuanDense = meta["tokenizer.ggml.pre"] == "hunyuan-dense"
 	t.gemma4 = model == "gemma4"
-	t.AddSpecialTokens(ggufSpecials(meta, vocab))
+	t.addSpecialTokens(ggufSpecials(meta, vocab))
 	return t, nil
 }

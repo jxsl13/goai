@@ -489,7 +489,7 @@ func validToolName(name string) bool {
 }
 
 func (s *server) containsReservedMarker(text string) bool {
-	if s.cfg.Tokenizer.ContainsSpecialToken(text) {
+	if s.cfg.Tokenizer.ContainsControlToken(text) {
 		return true
 	}
 	for _, marker := range s.templateMarkers {
