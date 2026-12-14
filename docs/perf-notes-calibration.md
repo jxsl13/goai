@@ -271,3 +271,43 @@ The native fixtures compare paged and contiguous logits, check both Metal
 attention paths with reordered pages across three extents, and verify that a
 simulated warning rolls back an incomplete allocation. Committed pages remain
 usable under a warning and growth resumes after it clears.
+
+## Idle Qwen3.5-9B acceptance
+
+The Apple M2 Pro ran GoAI at
+`4949af4a1a7bac8b5667c6e904c640fa27817b07` with Go 1.27.5. The checkpoint
+is the Qwen3.5-9B Q4_K_M file listed in the Step 0 table above. GPU utilization
+was 1% at the cold start. Calibration took 18.72 seconds and the full
+`--calibrate only` command returned in 19.57 seconds. The plan admitted up
+to 16 streams and allowed 262,144 tokens per request. Three consecutive cache
+hits reported identical plans.
+
+Each single-stream arm used the Step 0 prompt, requested 256 greedy output
+tokens, and started with GPU utilization below 5%. Automatic and
+`--parallel 1` starts alternated. All six pairs returned the requested output
+budget and identical completion text.
+
+| Speculation | Matched pairs | Automatic decode tok/s | `--parallel 1` decode tok/s | Retained |
+|---|---:|---:|---:|---:|
+| off | 3 | 29.86 | 30.26 | 98.70% |
+| auto | 3 | 29.46 | 29.84 | 98.73% |
+
+## Dense-model startup after calibration
+
+Qwen3-8B on the same M2 Pro used the Q4_K_M checkpoint listed in Step 0.
+Before this change, the calibration completed but serving startup asked
+Metal to reserve 13,061,062,656 KV bytes with only 9,356,476,416 bytes
+remaining in the working-set budget. With a bounded temporary pool and a
+fresh memory reading after calibration, the first serving start completed
+and exposed the full 40,960-token context. Its calibration took 18.99 seconds.
+
+GPU utilization was below 5% before every measured launch and request.
+All six 512-input, 256-output pairs matched in completion text.
+
+| Speculation | Matched pairs | Automatic decode tok/s | `--parallel 1` decode tok/s | Retained |
+|---|---:|---:|---:|---:|
+| off | 3 | 31.60 | 31.63 | 99.93% |
+| auto | 3 | 57.78 | 57.68 | 100.17% |
+
+The Qwen3.8-27B checkpoint was 3.64 GiB over the available default budget
+before KV allocation on this host. That arm did not reach serving.

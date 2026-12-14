@@ -11,6 +11,13 @@ import (
 	"github.com/jxsl13/goai/nlp"
 )
 
+func withBatchResources(dec gpudecode.BatchedLlama, run func() error) error {
+	if scoped, ok := dec.(interface{ withBatchResources(func() error) error }); ok {
+		return scoped.withBatchResources(run)
+	}
+	return run()
+}
+
 type mixedBatchDecoder interface {
 	mixedBatchLimit() int
 	mixedStep(active []gpudecode.BatchSequence, tokens [][]int32, decodeRows int, greedy bool) ([]int32, gpudecode.BatchLogits, error)
@@ -168,7 +175,10 @@ func (s *BatchScheduler) run() {
 		if s.cfg.Admit != nil && len(step.ready) > 0 {
 			started = time.Now()
 		}
-		if err := step.execute(s.dec, prefiller, mixed, len(running) == 1, mode); err != nil {
+		err := withBatchResources(s.dec, func() error {
+			return step.execute(s.dec, prefiller, mixed, len(running) == 1, mode)
+		})
+		if err != nil {
 			if errors.Is(err, errMetalKVPoolExhausted) && len(running) > 1 {
 				running = s.yieldKVSlot(running)
 				pressureAt = len(running)

@@ -44,6 +44,13 @@ const metalBatchTile = 512
 
 var _ gpudecode.BatchedLlamaPrefiller = (*batchedMetalDecoder)(nil)
 
+func (b *batchedMetalDecoder) withBatchResources(run func() error) error {
+	if scope := b.model.ops.withDecodeResources; scope != nil {
+		return scope(run)
+	}
+	return run()
+}
+
 func (b *batchedMetalDecoder) spreadsPrefill() bool {
 	return b.model != nil && b.model.qwen35 != nil && b.mtp == nil
 }
@@ -177,6 +184,37 @@ func (b *batchedMetalDecoder) AdvanceUncomputed(handle gpudecode.BatchSequence, 
 		}
 	}
 	seq.length = position
+	return nil
+}
+
+// Reserve the whole decode point before advancing any sequence. An
+// oversized timing point must not commit most of the KV pool and then
+// get discarded when a later sequence cannot reserve its pages.
+func (b *batchedMetalDecoder) prepareCalibrationPositions(active []gpudecode.BatchSequence, position, steps int) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if err := b.selectSequences(active, len(active)); err != nil {
+		return err
+	}
+	if position < 0 || steps < 1 || position > b.model.maxLen-steps || b.mtp != nil {
+		return fmt.Errorf("nlp/gpu: invalid Metal calibration batch position")
+	}
+	for _, seq := range b.active[:len(active)] {
+		if seq.length != 0 {
+			return fmt.Errorf("nlp/gpu: calibration positioning requires fresh sequences")
+		}
+	}
+	if p := b.paged; p != nil {
+		for i := range active {
+			p.ends[i] = position + steps
+		}
+		if err := b.reservePaged(len(active)); err != nil {
+			return err
+		}
+	}
+	for _, seq := range b.active[:len(active)] {
+		seq.length = position
+	}
 	return nil
 }
 

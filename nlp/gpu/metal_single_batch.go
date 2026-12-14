@@ -60,6 +60,13 @@ func (s *singleSequence) Release() {
 	}
 }
 
+func (d *singleDecoder) withBatchResources(run func() error) error {
+	if scope := d.dec.ops.withDecodeResources; scope != nil {
+		return scope(run)
+	}
+	return run()
+}
+
 func (d *singleDecoder) Ctx() int { return d.dec.Ctx() }
 func (d *singleDecoder) Close()   { d.dec.Release() }
 

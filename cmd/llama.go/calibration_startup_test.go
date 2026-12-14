@@ -1,0 +1,66 @@
+package main
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/jxsl13/goai/internal/hwprobe"
+)
+
+func TestStartupRefreshMemoryUsesLiveAllocation(t *testing.T) {
+	model := plannerFixture(t)
+	model.TrainedContext = 40960
+	model.Weights, model.MetalWeights = 6*gib, 6*gib
+	for storage := range model.KVPerToken {
+		model.KVPerToken[storage] = 128 << 10
+	}
+	host := planningHost(32)
+	host.GPUUtilization = 1
+	cfg := settings{parallel: 4, batchSize: 512, slotContext: 4096}
+	original, err := MakePlan(host, model, nil, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	startup := startupPlan{Plan: original, Host: host, Model: model}
+	current := host
+	current.MetalAllocated = 14 * gib
+	current.HostAvailable -= 3 * gib
+	current.GPUUtilization = 96
+	current.Thermal = hwprobe.ThermalFair
+	if err := startup.refreshMemory(current, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if startup.Plan.PoolBytes >= original.PoolBytes || startup.Plan.Capacity != 4 || startup.Plan.MaxContext != 4096 {
+		t.Fatalf("replanned allocation %+v, original %+v", startup.Plan, original)
+	}
+	if startup.Host.MetalAllocated != current.MetalAllocated || startup.Host.HostAvailable != current.HostAvailable ||
+		startup.Host.GPUUtilization != 1 || startup.Host.Thermal != host.Thermal {
+		t.Fatalf("refreshed memory changed the pre-calibration host identity: %+v", startup.Host)
+	}
+}
+
+func TestCalibrationProbeReservesOneServingContext(t *testing.T) {
+	model := plannerFixture(t)
+	perToken := model.KVBytes(false)
+	plan := Plan{Capacity: 128, MaxContext: 40960, PoolTokens: 100000, PoolBytes: 100000 * perToken}
+	got := calibrationProbePlan(plan, model)
+	if got.Capacity != 64 || got.MaxContext != 16384 || got.PoolBytes != (plan.PoolTokens-int64(plan.MaxContext))*perToken {
+		t.Fatalf("unexpected calibration pool: %+v", got)
+	}
+	plan.PoolTokens = int64(plan.MaxContext)
+	plan.PoolBytes = plan.PoolTokens * perToken
+	got = calibrationProbePlan(plan, model)
+	if got.MaxContext != 512 || got.PoolBytes != 512*perToken {
+		t.Fatalf("narrow pool did not leave room for the lone decode anchor: %+v", got)
+	}
+}
+
+func TestPlanDoesNotSuggestQ8ForUnfittableWeights(t *testing.T) {
+	model := plannerFixture(t)
+	model.Weights, model.MetalWeights = 17*gib, 17*gib
+	cfg := settings{parallel: 1, batchSize: 512, slotContext: 128}
+	_, err := MakePlan(planningHost(16), model, nil, cfg)
+	if err == nil || strings.Contains(err.Error(), "--kv-type q8") {
+		t.Fatalf("want a weight-budget error without a Q8 hint, got %v", err)
+	}
+}

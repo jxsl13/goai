@@ -163,3 +163,36 @@ func TestMetalKVGrowthPausesAndRollsBackIncompleteExtent(t *testing.T) {
 		t.Fatalf("committed pages unusable under warning: %v, %v", next, err)
 	}
 }
+
+func TestMetalCalibrationRejectsOversizedPointBeforeGrowth(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires argument-buffer Metal KV")
+	}
+	const contextSize = 2240
+	raw := mappedLlamaFixtureWith(t, nlp.LlamaConfig{Vocab: 128, Ctx: contextSize, Dim: 256, Heads: 4, KVHeads: 2,
+		Layers: 2, Hidden: 512, Eps: 1e-5, RopeBase: 10000}, nil)
+	dec, err := NewBatchedMetalFromGGUF(raw, 2, contextSize, WithMetalKVPoolTokens(contextSize))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dec.Close()
+	b := dec.(*batchedMetalDecoder)
+	seed := len(b.paged.refs)
+	active := []gpudecode.BatchSequence{b.NewSequence(), b.NewSequence()}
+	for _, seq := range active {
+		if seq == nil {
+			t.Fatal("could not reserve a calibration slot")
+		}
+		defer seq.Release()
+	}
+	position := seed*metalKVPageTokens + 1
+	if err := b.prepareCalibrationPositions(active, position, calibrationSteps); !errors.Is(err, errMetalKVPoolExhausted) ||
+		len(b.paged.refs) != seed || active[0].Len() != 0 || active[1].Len() != 0 {
+		t.Fatalf("oversized calibration mutated the pool: %v, %d pages, positions %d/%d",
+			err, len(b.paged.refs), active[0].Len(), active[1].Len())
+	}
+	if err := b.prepareCalibrationPositions(active, 512, calibrationSteps); err != nil ||
+		active[0].Len() != 512 || active[1].Len() != 512 {
+		t.Fatalf("an eligible point failed after rejection: %v", err)
+	}
+}
