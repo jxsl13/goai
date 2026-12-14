@@ -14,6 +14,7 @@ type serverProperties struct {
 	TotalSlots int             `json:"total_slots"`
 	Context    int             `json:"n_ctx"`
 	Plan       *planProperties `json:"goai_plan,omitempty"`
+	admission  func() admissionStatus
 }
 
 type planProperties struct {
@@ -39,6 +40,7 @@ type planProperties struct {
 	Calibration      string              `json:"calibration"`
 	CalibrationMS    int64               `json:"calibration_ms"`
 	Reasons          []string            `json:"reasons"`
+	Admission        *admissionStatus    `json:"live_admission,omitempty"`
 }
 
 func (s startupPlan) props() serverProperties {
@@ -81,7 +83,14 @@ func withProperties(handler http.Handler, props serverProperties) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /props", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(props)
+		current := props
+		if current.Plan != nil && current.admission != nil {
+			plan := *current.Plan
+			state := current.admission()
+			plan.Admission = &state
+			current.Plan = &plan
+		}
+		_ = json.NewEncoder(w).Encode(current)
 	})
 	mux.Handle("/", handler)
 	return mux

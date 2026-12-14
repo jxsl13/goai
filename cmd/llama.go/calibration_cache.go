@@ -98,10 +98,11 @@ func (key calibrationKey) file(cacheDir string) (string, error) {
 
 type calibrationRecord struct {
 	Version     int
-	Calibration gpu.Calibration
+	Calibration *gpu.Calibration    `json:",omitempty"`
+	Observed    []decodeObservation `json:",omitempty"`
 }
 
-func readCalibration(path string) (*gpu.Calibration, error) {
+func readCalibration(path string) (*calibrationRecord, error) {
 	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
@@ -122,21 +123,55 @@ func readCalibration(path string) (*gpu.Calibration, error) {
 	if err := json.Unmarshal(content, &record); err != nil {
 		return nil, err
 	}
-	if record.Version != calibrationVersion || !cacheableCalibration(&record.Calibration) {
+	if record.Version != calibrationVersion || !record.cacheable() {
 		return nil, errors.New("invalid or provisional calibration record")
 	}
-	return &record.Calibration, nil
+	return &record, nil
 }
 
-func writeCalibration(path string, value *gpu.Calibration) error {
-	if !cacheableCalibration(value) {
+func writeCalibration(path string, value calibrationRecord) error {
+	if !value.cacheable() {
 		return nil
 	}
+	value.Version = calibrationVersion
 	return atomicfile.Write(path, func(file *os.File) error {
-		return json.NewEncoder(file).Encode(calibrationRecord{Version: calibrationVersion, Calibration: *value})
+		return json.NewEncoder(file).Encode(value)
 	})
 }
 
+func saveServingCalibration(path string, initial calibrationRecord, observed []decodeObservation) error {
+	latest, err := readCalibration(path)
+	if err == nil && latest != nil {
+		initial = *latest
+	}
+	// Keep the full startup probe alongside the live bucket estimates.
+	combined := collectDecodeObservations(initial.Observed)
+	for bucket, point := range collectDecodeObservations(observed) {
+		combined[bucket] = point
+	}
+	initial.Observed = combined.matureSamples()
+	return writeCalibration(path, initial)
+}
+
+func (r calibrationRecord) cacheable() bool {
+	if (r.Calibration != nil && !cacheableCalibration(r.Calibration)) ||
+		(r.Calibration == nil && len(r.Observed) == 0) || len(r.Observed) > maxPersistedDecodeBuckets {
+		return false
+	}
+	seen := make(map[decodeBucket]struct{}, len(r.Observed))
+	for _, observation := range r.Observed {
+		if observation.Samples != matureDecodeSamples || observation.Streams < 1 || observation.Streams > maxMetalSlots ||
+			observation.KVTokens < 0 || observation.Step <= 0 {
+			return false
+		}
+		bucket := decodeBucketAt(observation.Streams, observation.KVTokens)
+		if _, exists := seen[bucket]; exists {
+			return false
+		}
+		seen[bucket] = struct{}{}
+	}
+	return true
+}
 func cacheableCalibration(cal *gpu.Calibration) bool {
 	if cal == nil || cal.Provisional || cal.Duration <= 0 || len(cal.Decode) == 0 || len(cal.Decode) > 10 ||
 		len(cal.Prompt) > 3 || len(cal.Speculation) > 4 {

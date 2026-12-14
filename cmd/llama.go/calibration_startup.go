@@ -23,6 +23,7 @@ type startupPlan struct {
 	Source      string
 	Measurement time.Duration
 	CachePath   string
+	cache       calibrationRecord
 	KVType      string
 }
 
@@ -66,18 +67,27 @@ func makeStartupPlan(ctx context.Context, raw *gguf.RawFileHandle, path string, 
 	if err != nil {
 		fmt.Fprintf(log, "llama.go: warning: calibration cache unavailable: %v\n", err)
 	}
-	var measured *gpu.Calibration
+	var record *calibrationRecord
 	if report.CachePath != "" && cfg.planning.calibrate != calibrationForce {
-		measured = cachedStartupCalibration(report.CachePath, log)
-		if measured != nil {
+		record = cachedStartupCalibration(report.CachePath, log)
+		if record != nil {
 			report.Source = "cache"
 		}
+	}
+	var measured *gpu.Calibration
+	if record != nil {
+		report.cache = *record
+		measured = record.Calibration
+		cfg.planning.observed = record.Observed
 	}
 	if measured == nil {
 		switch {
 		case host.GPUUtilization > 10:
 			report.Source = "provisional: GPU busy"
-			return report, nil
+			if len(cfg.planning.observed) == 0 {
+				return report, nil
+			}
+			report.Source = "observed cache"
 		default:
 			measured, err = probeCalibration(ctx, raw, cfg, initial, host, model, tokenizer, log)
 			if ctx.Err() != nil {
@@ -86,42 +96,55 @@ func makeStartupPlan(ctx context.Context, raw *gguf.RawFileHandle, path string, 
 			if err != nil && !errors.Is(err, context.DeadlineExceeded) {
 				fmt.Fprintf(log, "llama.go: warning: calibration fell back to bandwidth estimates: %v\n", err)
 			}
-			if measured == nil {
-				return report, nil
+			switch {
+			case cacheableCalibration(measured):
+				report.Source = "fresh"
+				report.cache.Calibration = measured
+			case measured != nil:
+				report.Source = "provisional"
+			case len(cfg.planning.observed) > 0:
+				report.Source = "observed cache"
 			}
 		}
-		report.Source = "fresh"
-		if measured.Provisional {
-			report.Source = "provisional"
-		}
 	}
-	report.Measurement = measured.Duration
-	if !slices.ContainsFunc(measured.Decode, func(sample gpu.DecodeTiming) bool { return !sample.Estimated && sample.Step > 0 }) {
+	hasTiming := measured != nil && slices.ContainsFunc(measured.Decode, func(sample gpu.DecodeTiming) bool {
+		return !sample.Estimated && sample.Step > 0
+	})
+	if measured != nil {
+		report.Measurement = measured.Duration
+	}
+	if !hasTiming && len(cfg.planning.observed) == 0 {
 		return report, nil
+	}
+	if !hasTiming {
+		// Online-only samples cannot justify allocating slots at widths that
+		// were never probed. Keep the provisional memory topology until an
+		// uncontended startup can complete the decode grid.
+		cfg.planning.provisionalSlots = fallbackConfig.planning.provisionalSlots
 	}
 	chosen, err := MakePlan(host, model, measured, cfg)
 	if err != nil {
 		fmt.Fprintf(log, "llama.go: warning: calibrated allocation did not fit: %v\n", err)
 		report.Source = "bandwidth fallback"
+		report.cache = calibrationRecord{}
 		return report, nil
 	}
 	report.Plan = chosen
 	if report.Source == "fresh" && report.CachePath != "" {
-		if err := writeCalibration(report.CachePath, measured); err != nil {
+		if err := writeCalibration(report.CachePath, report.cache); err != nil {
 			fmt.Fprintf(log, "llama.go: warning: could not write calibration cache: %v\n", err)
 		}
 	}
 	return report, nil
 }
 
-func cachedStartupCalibration(path string, log io.Writer) *gpu.Calibration {
-	measurement, err := readCalibration(path)
+func cachedStartupCalibration(path string, log io.Writer) *calibrationRecord {
+	record, err := readCalibration(path)
 	if err != nil {
 		fmt.Fprintf(log, "llama.go: warning: ignoring calibration cache: %v\n", err)
 	}
-	return measurement
+	return record
 }
-
 func setupCalibrationCache(raw *gguf.RawFileHandle, path string, host hwprobe.Host, cfg settings) (string, error) {
 	cache, err := os.UserCacheDir()
 	if err != nil {

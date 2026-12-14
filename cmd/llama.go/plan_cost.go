@@ -19,21 +19,30 @@ type AdmissionPolicy struct {
 	// StallBudget limits the duration of a mixed prompt and decode iteration.
 	StallBudget time.Duration
 	cost        gpu.DecodeCost
+	observed    decodeObservations
 }
 
 // permits applies the speed rules after the scheduler checks KV capacity.
 // The first request always has access to the single-stream path.
 func (p AdmissionPolicy) permits(active, liveKV, candidatePrompt int) bool {
+	return p.permitsWith(active, liveKV, candidatePrompt, p.stepTime)
+}
+
+func (p AdmissionPolicy) stepTime(streams, liveKV int) time.Duration {
+	return p.observed.stepTime(p.cost, streams, liveKV)
+}
+
+func (p AdmissionPolicy) permitsWith(active, liveKV, candidatePrompt int, stepTime func(int, int) time.Duration) bool {
 	if active < 0 || liveKV < 0 || candidatePrompt < 0 || active == math.MaxInt || liveKV > math.MaxInt-candidatePrompt {
 		return false
 	}
 	if active == 0 {
 		return true
 	}
-	next := p.cost.StepTime(active+1, liveKV+candidatePrompt)
+	next := stepTime(active+1, liveKV+candidatePrompt)
 	if float64(time.Second)/float64(next) < p.MinStreamTPS {
 		return false
 	}
-	now := p.cost.StepTime(active, liveKV)
+	now := stepTime(active, liveKV)
 	return float64(active+1)/float64(next) >= (1+p.MinThroughputGain)*float64(active)/float64(now)
 }

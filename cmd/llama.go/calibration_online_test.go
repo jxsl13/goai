@@ -1,0 +1,115 @@
+package main
+
+import (
+	"path/filepath"
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/jxsl13/goai/internal/hwprobe"
+	"github.com/jxsl13/goai/nlp/gpu"
+)
+
+func TestOnlineAdmissionNeedsMatureMatchingBucket(t *testing.T) {
+	policy := AdmissionPolicy{
+		Adaptive: true, MinStreamTPS: 10, MinThroughputGain: 0.01,
+		cost: gpu.FitDecodeCost([]gpu.DecodeTiming{
+			{Streams: 1, KVTokens: 512, Step: 30 * time.Millisecond},
+			{Streams: 2, KVTokens: 1024, Step: 50 * time.Millisecond},
+		}, 0, 0),
+	}
+	ctrl := newOnlineAdmission(policy, 4, planningHost(32))
+	next := gpu.AdmissionState{Running: 1, KVTokens: 512, CandidatePrompt: 512}
+	sample := gpu.DecodeTiming{Streams: 2, KVTokens: 1024, Step: 130 * time.Millisecond}
+	for range matureDecodeSamples - 1 {
+		ctrl.observe(sample)
+	}
+	if !ctrl.admit(next) || ctrl.status().MatureBuckets != 0 {
+		t.Fatal("immature observations changed the startup decision")
+	}
+	ctrl.observe(sample)
+	if ctrl.admit(next) || ctrl.status().MatureBuckets != 1 {
+		t.Fatal("the mature slow bucket did not limit admission")
+	}
+	otherContext := gpu.AdmissionState{Running: 1, KVTokens: 2048, CandidatePrompt: 2048}
+	if !ctrl.admit(otherContext) {
+		t.Fatal("an unrelated context bucket inherited the slow observation")
+	}
+	sample.Step = 50 * time.Millisecond
+	ctrl.observe(sample)
+	points := ctrl.persistentSamples()
+	if len(points) != 1 || points[0].Step != 120*time.Millisecond || points[0].Samples != matureDecodeSamples {
+		t.Fatalf("unexpected EWMA: %+v", points)
+	}
+}
+
+func TestOnlineAdmissionThermalCapAndContendedSave(t *testing.T) {
+	host := planningHost(32)
+	fallback := gpu.FitDecodeCost(nil, float64(10*time.Millisecond), 0)
+	ctrl := newOnlineAdmission(AdmissionPolicy{MinStreamTPS: 10, cost: fallback}, 8, host)
+	sample := gpu.DecodeTiming{Streams: 1, KVTokens: 100, Step: 10 * time.Millisecond}
+	for range matureDecodeSamples {
+		ctrl.observe(sample)
+	}
+	if len(ctrl.persistentSamples()) != 1 {
+		t.Fatal("quiet observations were discarded")
+	}
+	now := time.Now()
+	hot := host
+	hot.Thermal = hwprobe.ThermalSerious
+	ctrl.sampleHost(hot, false, now)
+	if state := ctrl.status(); state.Cap != 4 || ctrl.admit(gpu.AdmissionState{Running: 4}) {
+		t.Fatalf("serious thermal pressure cap = %d", state.Cap)
+	}
+	hot.Thermal = hwprobe.ThermalCritical
+	ctrl.sampleHost(hot, false, now)
+	if state := ctrl.status(); state.Cap != 1 || !ctrl.admit(gpu.AdmissionState{}) || ctrl.admit(gpu.AdmissionState{Running: 1}) {
+		t.Fatalf("critical thermal pressure cap = %d", state.Cap)
+	}
+	ctrl.sampleHost(host, false, now)
+	if ctrl.status().Cap != 8 || !ctrl.admit(gpu.AdmissionState{Running: 4}) || len(ctrl.persistentSamples()) != 0 {
+		t.Fatal("thermal recovery should restore admission without saving the contended session")
+	}
+
+	idle := newOnlineAdmission(AdmissionPolicy{cost: fallback}, 8, host)
+	for range matureDecodeSamples {
+		idle.observe(sample)
+	}
+	busy := host
+	busy.GPUUtilization = 95
+	idle.sampleHost(busy, false, now)
+	idle.sampleHost(busy, true, now)
+	if len(idle.persistentSamples()) != 1 {
+		t.Fatal("in-flight or freshly completed GPU work should not count as external load")
+	}
+	idle.sampleHost(busy, true, now.Add(hostSampleInterval))
+	if len(idle.persistentSamples()) != 0 {
+		t.Fatal("sustained GPU activity while idle was saved")
+	}
+}
+
+func TestServingCalibrationRestoresObservedBuckets(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "record.json")
+	startup := &gpu.Calibration{Duration: time.Second, Decode: []gpu.DecodeTiming{
+		{Streams: 1, KVTokens: 512, Step: 40 * time.Millisecond},
+	}}
+	observed := []decodeObservation{{Streams: 1, KVTokens: 512, Step: 30 * time.Millisecond, Samples: matureDecodeSamples}}
+	if err := writeCalibration(path, calibrationRecord{Calibration: startup}); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveServingCalibration(path, calibrationRecord{}, observed); err != nil {
+		t.Fatal(err)
+	}
+	read, err := readCalibration(path)
+	if err != nil || read == nil || !reflect.DeepEqual(read.Calibration, startup) || !reflect.DeepEqual(read.Observed, observed) {
+		t.Fatalf("restored record %+v, error %v", read, err)
+	}
+	user := settings{parallel: -1, batchSize: 512, planning: plannerSettings{observed: read.Observed}}
+	plan, err := MakePlan(planningHost(32), plannerFixture(t), read.Calibration, user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := plan.Admission.stepTime(1, 512); got != 30*time.Millisecond {
+		t.Fatalf("restored timing = %s, want 30ms", got)
+	}
+}

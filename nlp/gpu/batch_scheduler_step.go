@@ -76,6 +76,7 @@ type batchIteration struct {
 	patchIDs          []int
 	metrics           BatchMetrics
 	decodeEWMA        time.Duration
+	observeDecode     func(DecodeTiming)
 	nextPrefill       int
 	tokenBudget       int
 	lookupWindows     [][]int
@@ -108,7 +109,7 @@ func (s *BatchScheduler) run() {
 		}
 		close(s.done)
 	}()
-	step := new(batchIteration)
+	step := &batchIteration{observeDecode: s.cfg.ObserveDecode}
 	prefiller, _ := s.dec.(gpudecode.BatchedLlamaPrefiller)
 	packing, _ := s.dec.(interface{ spreadsPrefill() bool })
 	spreadPrefill := packing != nil && packing.spreadsPrefill()
@@ -463,9 +464,14 @@ func (b *batchIteration) execute(dec gpudecode.BatchedLlama, prefiller gpudecode
 					return err
 				}
 			}
-			if greedy {
+			switch {
+			case greedy && len(b.prefill) == 0:
+				next, err = b.decodeOrdinary(dec, rows)
+			case greedy:
 				next, err = dec.Decode(b.seqs[:rows], b.tokens[:rows])
-			} else {
+			case len(b.prefill) == 0:
+				logits, err = b.decodeLogits(dec, rows)
+			default:
 				logits, err = dec.Logits(b.seqs[:rows], b.tokens[:rows])
 			}
 		}

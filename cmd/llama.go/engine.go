@@ -3,9 +3,12 @@ package main
 import (
 	"context"
 	"fmt"
+	"os"
+	"time"
 
 	"github.com/jxsl13/goai/backend/gpudecode"
 	"github.com/jxsl13/goai/format/gguf"
+	"github.com/jxsl13/goai/internal/hwprobe"
 	"github.com/jxsl13/goai/nlp/gpu"
 	"github.com/jxsl13/goai/nlp/serve"
 )
@@ -14,31 +17,70 @@ type metalEngine struct {
 	scheduler    *gpu.BatchScheduler
 	context      int
 	restoreCache func()
+	stopMonitor  func()
+	admission    *onlineAdmission
+	startup      startupPlan
 }
 
 func (e metalEngine) Submit(ctx context.Context, req gpu.BatchRequest) (serve.Stream, error) {
 	return e.scheduler.Submit(ctx, req)
 }
 
-func openPlannedEngine(raw *gguf.RawFileHandle, cfg settings, plan Plan) (metalEngine, error) {
+func openPlannedEngine(raw *gguf.RawFileHandle, cfg settings, startup startupPlan) (metalEngine, error) {
+	plan := startup.Plan
 	restoreCache := configureServingWeightCache(plan.WeightCacheBytes)
 	dec, err := openPlannedDecoder(raw, cfg, plan, plan.WeightCacheBytes > 0)
 	if err != nil {
 		restoreCache()
 		return metalEngine{}, err
 	}
-	scheduler, err := gpu.NewBatchScheduler(dec, plannedSchedulerConfig(cfg, plan))
+	config := plannedSchedulerConfig(cfg, plan)
+	engine := metalEngine{context: dec.Ctx(), restoreCache: restoreCache, startup: startup}
+	if plan.Admission.Adaptive {
+		engine.admission = newOnlineAdmission(plan.Admission, plan.Capacity, startup.Host)
+		config.Admit = engine.admission.admit
+		if cfg.planning.calibrate != calibrationOff {
+			config.ObserveDecode = engine.admission.observe
+		}
+	}
+	engine.scheduler, err = gpu.NewBatchScheduler(dec, config)
 	if err != nil {
 		dec.Close()
 		restoreCache()
 		return metalEngine{}, err
 	}
-	return metalEngine{scheduler: scheduler, context: dec.Ctx(), restoreCache: restoreCache}, nil
+	if engine.admission != nil {
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			engine.admission.monitor(ctx, engine.scheduler)
+		}()
+		engine.stopMonitor = func() { cancel(); <-done }
+	}
+	return engine, nil
 }
 
-func (e metalEngine) close() {
+func (e metalEngine) close(clean bool) {
+	if e.stopMonitor != nil {
+		e.stopMonitor()
+	}
 	e.scheduler.Close()
 	e.restoreCache()
+	if clean && e.admission != nil && e.startup.CachePath != "" {
+		sample, err := hwprobe.Probe()
+		if err != nil {
+			return
+		}
+		e.admission.sampleHost(sample, false, time.Now())
+		observed := e.admission.persistentSamples()
+		if len(observed) == 0 {
+			return
+		}
+		if err := saveServingCalibration(e.startup.CachePath, e.startup.cache, observed); err != nil {
+			fmt.Fprintf(os.Stderr, "llama.go: warning: could not save serving calibration: %v\n", err)
+		}
+	}
 }
 
 func plannedSchedulerConfig(cfg settings, plan Plan) gpu.BatchSchedulerConfig {

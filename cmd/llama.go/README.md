@@ -102,6 +102,11 @@ the completion routes. To print the plan as JSON and exit, run
 - Clean measurements are cached under `goai/calibration/v1` in the OS user
   cache directory. When the GPU starts out busy, the planner uses provisional
   estimates and will try again on a later start.
+- Adaptive serving refines its decode estimate after 32 ordinary iterations in a
+  width and KV-context bucket. An uncontended clean shutdown saves those estimates.
+  Serious thermal pressure limits new admissions to half the planned slots.
+  Critical thermal pressure permits one request at a time as existing streams finish.
+  `/props` reports the live admission cap and the number of measured buckets.
 - `--profile balanced|latency|throughput` selects the admission policy.
   `--min-stream-tps` overrides the per-stream decode floor.
 - `--fit on|off` controls fitting for automatic context selection.

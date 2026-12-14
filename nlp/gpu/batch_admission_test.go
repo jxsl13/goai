@@ -154,3 +154,36 @@ func TestLongAdmissionWaitsInFIFOWithoutPreemption(t *testing.T) {
 		t.Fatalf("short request completion: %v", err)
 	}
 }
+
+func TestBatchSchedulerObservesOrdinaryDecodePositions(t *testing.T) {
+	dec := &lookupTestDecoder{schedulerTestDecoder{slots: 1}}
+	observed := make(chan DecodeTiming, 16)
+	scheduler, err := NewBatchScheduler(dec, BatchSchedulerConfig{
+		Speculative:   SpeculativeOff,
+		ObserveDecode: func(sample DecodeTiming) { observed <- sample },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer scheduler.Close()
+	stream, err := scheduler.Submit(t.Context(), BatchRequest{Prompt: []int{1, 2, 3, 4}, MaxNew: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectTokens(t, t.Context(), stream, 5, 4)
+	for pos := 3; pos <= 6; pos++ {
+		select {
+		case sample := <-observed:
+			if sample.KVTokens != pos || sample.Streams != 1 || sample.Step <= 0 {
+				t.Fatalf("unexpected decode sample: %+v", sample)
+			}
+		default:
+			t.Fatalf("no ordinary timing at position %d", pos)
+		}
+	}
+	select {
+	case extra := <-observed:
+		t.Fatalf("prompt evaluation generated a decode sample: %+v", extra)
+	default:
+	}
+}
