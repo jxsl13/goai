@@ -4,6 +4,7 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Added `vision.RTDETR`, an RT-DETR-v2 object detector (transformers' `RTDetrV2ForObjectDetection`) loaded from safetensors with `OpenRTDETR`/`LoadRTDETR`. `Forward` returns logits and relative boxes; `Detect` takes an `image.Image` and returns class, score and a box in source pixels. It runs ogkalu/comic-text-and-bubble-detector (bubble, text_bubble, text_free). A random-weight model matches transformers within 1e-14 in float64, and the real checkpoint in float32 reproduces transformers' 7 detections on a rendered page within 2e-3 in score and 0.5 px. The deformable attention samples with `backend.OpGridSample` (#1989).
 - Added `backend.OpGridSample` (`ops.GridSample`), PyTorch's `grid_sample` with bilinear sampling, zero padding and an `AlignCorners` attribute. It has reference, CPU, Metal and Vulkan kernels and matches torch on points inside and outside the image: within 1e-12 in float64 on ref and CPU (which agree bit for bit), and within 2e-6 in float32 on Metal and Vulkan. It is the sampling step of RT-DETR's multi-scale deformable attention (#1989).
 
 - Fixed `nlp.SPMFromGGUF` and `nlp.UnigramFromGGUF` ignoring `tokenizer.ggml.add_space_prefix`. They always prepended a `▁` to the text and after each special token. Gemma (1–3) and ERNIE/PaddleOCR-VL GGUFs set the flag to false, so every chat turn was mis-tokenized: Gemma 3's `user` became `▁user`. Encodings now match llama.cpp on Gemma 3 1B and PaddleOCR-VL-1.5.
