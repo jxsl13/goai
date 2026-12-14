@@ -54,6 +54,13 @@ func ProfileGGUF(raw *gguf.RawFileHandle) (ModelMemory, error) {
 		return ModelMemory{}, fmt.Errorf("nlp/gpu: missing GGUF for memory profile")
 	}
 	switch raw.Metadata["general.architecture"] {
+	case "deepseek2":
+		model, err := nlp.QuantDeepSeekV2FromMappedGGUF(raw)
+		if err != nil {
+			return ModelMemory{}, err
+		}
+		defer model.Close()
+		return deepSeekMetalMemoryProfile(raw, model, true)
 	case "gemma3":
 		model, c, err := loadGemma3MetalWeights(raw)
 		if err != nil {
@@ -225,6 +232,64 @@ func denseMemoryProfile(raw *gguf.RawFileHandle, model *nlp.QuantLlama) (ModelMe
 	m.ScratchPerRow = decoderScratchBytes(c.Dim, c.Heads*width, heads*width, c.Hidden, 0, 0, true,
 		c.ResidualMult != 0 && c.ResidualMult != 1)
 	m.FixedScratch = m.ScratchPerRow + 4*int64(c.Vocab) + 2*int64(width)
+	return m, nil
+}
+
+func deepSeekMetalMemoryProfile(raw *gguf.RawFileHandle, model *nlp.QuantDeepSeekV2, compact bool) (ModelMemory, error) {
+	c := model.Config
+	m := newMemoryProfile(raw, len(model.Blocks))
+	m.TrainedContext = c.Ctx
+	if c.Dim < 1 || c.Heads < 1 || c.KVLoraRank < 1 || c.QKNope < 1 || c.QKRope < 1 || c.VHead < 1 {
+		return ModelMemory{}, fmt.Errorf("nlp/gpu: invalid DeepSeek-V2 memory geometry")
+	}
+	cacheValues := int64(c.Heads) * (int64(c.QKNope) + int64(c.QKRope) + int64(c.VHead))
+	if compact {
+		cacheValues = int64(c.KVLoraRank) + int64(c.QKRope)
+	}
+	if cacheValues > math.MaxInt64/4/int64(max(1, len(model.Blocks))) {
+		return ModelMemory{}, fmt.Errorf("nlp/gpu: DeepSeek-V2 KV memory exceeds addressable size")
+	}
+	cacheValues *= int64(len(model.Blocks))
+	m.KVPerToken = map[kvStorage]int64{kvF32: 4 * cacheValues}
+	if compact {
+		m.KVPerToken[kvF16] = 2 * cacheValues
+	}
+	hidden, shared, experts := max(c.FFN, c.MoEHidden), 0, 0
+	for i, layer := range model.Blocks {
+		if compact || layer.WkvB == nil {
+			// The decoder uploads absorbed or reconstructed KV projections
+			// in Float32 in place of the corresponding quantized file tensors.
+			prefix := "blk." + strconv.Itoa(i) + ".attn_"
+			for _, suffix := range []string{"kv_b.weight", "k_b.weight", "v_b.weight"} {
+				name := prefix + suffix
+				if weight, ok := raw.Tensors[name]; ok {
+					m.MetalWeights -= projectionBackingBytes(raw, name, weight)
+				}
+			}
+			m.MetalWeights += 4 * int64(c.Heads) * int64(c.KVLoraRank) * (int64(c.QKNope) + int64(c.VHead))
+		}
+		if layer.Dense != nil {
+			hidden = max(hidden, layer.Dense.Gate.Out)
+		}
+		if layer.MoE != nil {
+			experts = max(experts, len(layer.MoE.Experts))
+			if layer.MoE.Shared != nil {
+				shared = max(shared, layer.MoE.Shared.Gate.Out)
+			}
+		}
+	}
+	d := Decoder{
+		d: c.Dim, h: c.Heads, qDim: c.Dim, kvDim: c.Dim, hidden: max(hidden, shared),
+		mla: true, mlaCompact: compact, qLoRA: c.QLoraRank, kvLoRA: c.KVLoraRank,
+		qkNope: c.QKNope, qkRope: c.QKRope, qkHead: c.QKNope + c.QKRope, vHead: c.VHead,
+		moe: experts > 0, residentMoE: experts > 0, nExperts: experts, moeSharedWidth: shared,
+		qweights: []qweight{nil},
+	}
+	d.makeScratch(func(n int) *bufSlot {
+		m.ScratchPerRow += 4 * int64(n)
+		return nil
+	}, 1)
+	m.FixedScratch = m.ScratchPerRow + 4*int64(c.Vocab) + 2*int64(c.QKRope+c.Dim/c.Heads)
 	return m, nil
 }
 
@@ -568,10 +633,11 @@ func (m ModelMemory) fitContext(request, defaultLimit, slots int, storage kvStor
 	if known {
 		budget = max(0, budget)
 		reserve := max(decoderMemoryReserve, m.FixedScratch)
-		if m.Weights > math.MaxInt64-reserve {
+		weights := max(m.Weights, m.MetalWeights)
+		if weights > math.MaxInt64-reserve {
 			return 0, fmt.Errorf("nlp/gpu: %s weights exceed addressable memory", m.architecture)
 		}
-		base := m.Weights + reserve
+		base := weights + reserve
 		if state := m.stateBytes(slots); state > math.MaxInt64-base {
 			return 0, fmt.Errorf("nlp/gpu: %s recurrent state exceeds addressable memory", m.architecture)
 		}

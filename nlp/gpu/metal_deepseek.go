@@ -5,7 +5,6 @@ import (
 	"math"
 	"slices"
 
-	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/nlp"
 	"github.com/jxsl13/goai/nn"
@@ -51,20 +50,13 @@ func newQuantDeepSeekV2MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit int, 
 	if err != nil {
 		return nil, err
 	}
-	if memory, ok := dev.(backend.MemoryProber); ok {
-		if free, known := memory.AvailableMemory(); known {
-			cfg := model.Config
-			rowBytes := int64(cfg.Heads) * (int64(cfg.QKNope) + int64(cfg.QKRope) + int64(cfg.VHead)) * 4
-			if compact {
-				rowBytes = (int64(cfg.KVLoraRank) + int64(cfg.QKRope)) * 4
-				if storage == kvF16 {
-					rowBytes /= 2
-				}
-			}
-			if rowBytes > 0 && len(model.Blocks) > 0 && int64(cfg.Ctx) > free/int64(len(model.Blocks))/rowBytes {
-				return nil, fmt.Errorf("nlp/gpu: DeepSeek-V2 context %d exceeds the available Metal memory for the KV cache", cfg.Ctx)
-			}
-		}
+	memory, err := deepSeekMetalMemoryProfile(raw, model, compact)
+	if err != nil {
+		return nil, err
+	}
+	budget, known := decoderMemoryBudget(dev)
+	if _, err := memory.fitContext(model.Config.Ctx, model.Config.Ctx, 1, storage, budget, known, 0); err != nil {
+		return nil, err
 	}
 	ops := newMetalDecoderOps(dev)
 	if storage == kvF16 {

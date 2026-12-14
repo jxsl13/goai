@@ -56,6 +56,7 @@ func TestMappedMetalMemoryProfile(t *testing.T) {
 		"inkling2/Inkling-2-Mini-UD-Q4_K_M.gguf",
 		"qwen4/run-6Ex0lK/qwen2-moe-mapped-1641-weXKPQ/Qwen1.5-MoE-A2.7B-Chat.Q4_K_M.gguf",
 		"qwen4/run-6Ex0lK/qwen3-metal-IJETly/Qwen3-30B-A3B-Q4_K_M.gguf",
+		"qwen4/run-6Ex0lK/deepseek-quantized-1641-XL27y4/DeepSeek-V2-Lite-Chat-Q4_K_M.gguf",
 	} {
 		t.Run(filepath.Base(name), func(t *testing.T) {
 			raw, err := gguf.OpenRawModel(filepath.Join(root, name))
@@ -87,7 +88,7 @@ func checkMappedAllocation(t *testing.T, raw *gguf.RawFileHandle, context, slots
 	}
 	var loadedContext int
 	switch raw.Metadata["general.architecture"] {
-	case "gpt-oss", "hunyuan-dense", "inkling2_loop", "lfm2", "lfm2moe", "lfm3", "mixtral", "nemotron_h_moe", "qwen2moe", "qwen3moe", "spark2_5":
+	case "deepseek2", "gpt-oss", "hunyuan-dense", "inkling2_loop", "lfm2", "lfm2moe", "lfm3", "mixtral", "nemotron_h_moe", "qwen2moe", "qwen3moe", "spark2_5":
 		model, err := NewMetalFromGGUF(raw, context)
 		if err != nil {
 			t.Fatal(err)
