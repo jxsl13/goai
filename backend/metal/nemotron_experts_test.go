@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/backend/gpudecode"
 	"github.com/jxsl13/goai/backend/metal"
 	"github.com/jxsl13/goai/format/gguf"
@@ -20,7 +21,13 @@ func TestMappedMetalSquaredReLUExperts(t *testing.T) {
 	if !metal.Available() {
 		t.Skip("Metal unavailable")
 	}
-	const rows, experts, dim, hidden, topK = 3, 5, 64, 96, 2
+	t.Run("indexed", func(t *testing.T) { testMappedMetalSquaredReLUExperts(t, 3, 96, false) })
+	t.Run("grouped", func(t *testing.T) { testMappedMetalSquaredReLUExperts(t, 67, 128, true) })
+}
+
+func testMappedMetalSquaredReLUExperts(t *testing.T, rows, hidden int, grouped bool) {
+	t.Helper()
+	const experts, dim, topK = 5, 64, 2
 	const scale = 2.5
 	const upName, downName = "blk.0.ffn_up_exps.weight", "blk.0.ffn_down_exps.weight"
 	data := func(n, seed int) []float32 {
@@ -57,7 +64,11 @@ func TestMappedMetalSquaredReLUExperts(t *testing.T) {
 	defer bank.Close()
 
 	x := data(rows*dim, 3)
-	logits := []float32{0.8, 1.1, 0.6, 2.4, -0.5, 0.2, -3, 4, 1, 1.5, 5, 4.3, 2, 0, 0.2}
+	scores := [...]float32{0.8, 1.1, 0.6, 2.4, -0.5, 0.2, -3, 4, 1, 1.5, 5, 4.3, 2, 0, 0.2}
+	logits := make([]float32, rows*experts)
+	for i := range logits {
+		logits[i] = scores[(i+i/len(scores))%len(scores)]
+	}
 	bias := []float32{0.15, 0, -0.2, 0.03, 0.17}
 	xb, lb, bb := profileBuffer(t, x), profileBuffer(t, logits), profileBuffer(t, bias)
 	project := func(row []float32, name string, out, expert int) []float32 {
@@ -75,7 +86,8 @@ func TestMappedMetalSquaredReLUExperts(t *testing.T) {
 		t.Run(fmt.Sprint(normalize), func(t *testing.T) {
 			want := data(rows*dim, 4)
 			out := profileBuffer(t, want)
-			rec, err := dev.NewDecodeRecorder()
+			var profile backend.RecorderProfile
+			rec, err := dev.NewDecodeProfilingRecorder(32, &profile)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -89,6 +101,15 @@ func TestMappedMetalSquaredReLUExperts(t *testing.T) {
 			}
 			if err := rec.Finish(); err != nil {
 				t.Fatal(err)
+			}
+			groupedPasses := 0
+			for _, event := range profile.Events {
+				if event.Label == "moe.grouped_mm" {
+					groupedPasses++
+				}
+			}
+			if (grouped && groupedPasses != 2) || (!grouped && groupedPasses != 0) {
+				t.Fatalf("grouped=%t dispatched %d grouped expert projections", grouped, groupedPasses)
 			}
 			got := make([]float32, len(want))
 			if err := out.DownloadF32(got); err != nil {
