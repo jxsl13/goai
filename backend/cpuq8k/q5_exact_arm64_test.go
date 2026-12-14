@@ -98,7 +98,8 @@ func TestResidentQ5MatchesExactProjection(t *testing.T) {
 		t.Fatal("Q5_K packing did not retain the exact GGUF bytes")
 	}
 
-	x := tensor.New(tensor.F32, tensor.Shape{7, k})
+	// Exercise several packed groups and both tail paths.
+	x := tensor.New(tensor.F32, tensor.Shape{19, k})
 	for i := range x.Storage().F32() {
 		x.Storage().F32()[i] = float32(math.Sin(float64(i)*.041)) * .05
 	}
