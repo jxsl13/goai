@@ -1,13 +1,11 @@
 package main
 
 import (
-	"crypto/subtle"
 	"flag"
 	"fmt"
 	"io"
 	"math"
 	"net"
-	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -23,7 +21,8 @@ import (
 type settings struct {
 	modelSource                               checkpoint.Source
 	loadMode                                  gguf.LoadMode
-	host, apiPrefix, apiKey, chatTemplate     string
+	host, apiPrefix, chatTemplate             string
+	keys                                      apiKeys
 	aliases                                   []string
 	httpTimeout                               time.Duration
 	strictModelName                           bool
@@ -48,6 +47,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	fs := flag.NewFlagSet("llama.go", flag.ContinueOnError)
 	fs.SetOutput(output)
 	var alias string
+	var keyLists, keyFiles []string
 	var speculative string
 	var offload string
 	var loadMode string
@@ -95,7 +95,14 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	fs.StringVar(&speculative, "speculative", "auto", "speculative decoding: auto, off, prompt-lookup, or mtp")
 	fs.StringVar(&cfg.chatTemplate, "chat-template", "", "chat template family, or detect from GGUF")
 	fs.StringVar(&cfg.apiPrefix, "api-prefix", "", "URL prefix for HTTP routes")
-	fs.StringVar(&cfg.apiKey, "api-key", "", "require this bearer token on API routes")
+	fs.Func("api-key", "comma-separated bearer tokens for API routes", func(value string) error {
+		keyLists = append(keyLists, value)
+		return nil
+	})
+	fs.Func("api-key-file", "file with one bearer token per line; # starts a comment", func(value string) error {
+		keyFiles = append(keyFiles, value)
+		return nil
+	})
 
 	fs.StringVar(&reasoning, "reasoning", "auto", "default thinking mode: on, off, or auto (enable when the template supports it)")
 	fs.IntVar(&maxNew, "n-predict", -1, "default output token budget, -1 to use the remaining context")
@@ -139,6 +146,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		{"n-gpu-layers", "LLAMA_ARG_N_GPU_LAYERS", []string{"ngl", "gpu-layers"}},
 		{"api-prefix", "LLAMA_ARG_API_PREFIX", nil},
 		{"api-key", "LLAMA_API_KEY", nil},
+		{"api-key-file", "LLAMA_ARG_API_KEY_FILE", nil},
 		{"reasoning", "LLAMA_ARG_REASONING", []string{"rea"}},
 		{"n-predict", "LLAMA_ARG_N_PREDICT", []string{"n", "predict"}},
 		{"seed", "", []string{"s"}},
@@ -290,6 +298,11 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	if prefix := cfg.apiPrefix; prefix != "" && (!strings.HasPrefix(prefix, "/") || strings.HasSuffix(prefix, "/")) {
 		return cfg, fmt.Errorf("llama.go: --api-prefix must start with a slash and end without one")
 	}
+	keys, err := loadAPIKeys(keyLists, keyFiles)
+	if err != nil {
+		return cfg, err
+	}
+	cfg.keys = keys
 	return cfg, nil
 }
 
@@ -349,23 +362,4 @@ func (cfg settings) listenAddress() (network, address string) {
 		return "unix", cfg.host
 	}
 	return "tcp", net.JoinHostPort(cfg.host, strconv.Itoa(cfg.port))
-}
-
-func (cfg settings) wrapHandler(handler http.Handler) http.Handler {
-	if cfg.apiKey != "" {
-		next := handler
-		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			scheme, token, _ := strings.Cut(r.Header.Get("Authorization"), " ")
-			if r.URL.Path != "/health" && (!strings.EqualFold(scheme, "Bearer") || subtle.ConstantTimeCompare([]byte(token), []byte(cfg.apiKey)) != 1) {
-				w.Header().Set("WWW-Authenticate", "Bearer")
-				http.Error(w, "Unauthorized", http.StatusUnauthorized)
-				return
-			}
-			next.ServeHTTP(w, r)
-		})
-	}
-	if cfg.apiPrefix != "" {
-		return http.StripPrefix(cfg.apiPrefix, handler)
-	}
-	return handler
 }

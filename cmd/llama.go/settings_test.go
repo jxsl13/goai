@@ -4,6 +4,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -132,6 +134,76 @@ func TestLlamaServerPrefixAndAPIKey(t *testing.T) {
 		handler.ServeHTTP(got, req)
 		if got.Code != tc.code {
 			t.Fatalf("%s: got HTTP %d want %d", tc.path, got.Code, tc.code)
+		}
+	}
+}
+
+func TestLlamaServerAPIKeySources(t *testing.T) {
+	dir := t.TempDir()
+	first, second := filepath.Join(dir, "first"), filepath.Join(dir, "second")
+	if err := os.WriteFile(first, []byte("# Comment with CRLF\r\n\r\nfile-one\r\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(second, []byte("file-two"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	env := map[string]string{
+		"LLAMA_API_KEY":          "env-one,env-two",
+		"LLAMA_ARG_API_KEY_FILE": second,
+	}
+	lookup := func(key string) (string, bool) { value, ok := env[key]; return value, ok }
+	for _, tc := range []struct {
+		name                  string
+		flags, accept, reject []string
+	}{
+		{
+			name:   "environment",
+			accept: []string{"env-one", "env-two", "file-two"},
+			reject: []string{"file-one", "env"},
+		},
+		{
+			name: "repeated options override environment",
+			flags: []string{"--api-key", "flag-one,flag-two", "--api-key", `"flag,three"`,
+				"--api-key-file", first, "--api-key-file", second},
+			accept: []string{"flag-one", "flag-two", "flag,three", "file-one", "file-two"},
+			reject: []string{"env-one", "# Comment with CRLF", "file"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := parseSettings(append([]string{"-m", "fixture"}, tc.flags...), io.Discard, lookup)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, key := range tc.accept {
+				if !cfg.keys.accepts("bEaReR " + key) {
+					t.Errorf("rejected test credential %q", key)
+				}
+			}
+			for _, key := range tc.reject {
+				if cfg.keys.accepts("Bearer "+key) || cfg.keys.accepts("Basic "+key) {
+					t.Errorf("accepted unexpected test credential %q", key)
+				}
+			}
+		})
+	}
+}
+
+func TestLlamaServerInvalidAPIKeySources(t *testing.T) {
+	dir := t.TempDir()
+	empty := filepath.Join(dir, "comments-only")
+	if err := os.WriteFile(empty, []byte("# No credentials\n\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, opts := range [][]string{
+		{"--api-key-file", ""},
+		{"--api-key-file", filepath.Join(dir, "missing")},
+		{"--api-key-file", empty},
+		{"--api-key-file", dir},
+		{"--api-key", ","},
+		{"--api-key", `"unterminated`},
+	} {
+		if _, err := parseSettings(append([]string{"-m", "fixture"}, opts...), io.Discard, noEnvironment); err == nil {
+			t.Errorf("accepted invalid test configuration %q", opts)
 		}
 	}
 }
