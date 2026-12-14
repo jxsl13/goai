@@ -75,6 +75,7 @@ type batchIteration struct {
 	historyCounts     map[int]int32
 	patchIDs          []int
 	metrics           BatchMetrics
+	decodeEWMA        time.Duration
 	nextPrefill       int
 	tokenBudget       int
 	lookupWindows     [][]int
@@ -161,6 +162,10 @@ func (s *BatchScheduler) run() {
 			}
 			continue
 		}
+		var started time.Time
+		if s.cfg.Admit != nil && len(step.ready) > 0 {
+			started = time.Now()
+		}
 		if err := step.execute(s.dec, prefiller, mixed, len(running) == 1, mode); err != nil {
 			if errors.Is(err, errMetalKVPoolExhausted) && len(running) > 1 {
 				running = s.yieldKVSlot(running)
@@ -172,6 +177,14 @@ func (s *BatchScheduler) run() {
 			}
 			running = running[:0]
 			continue
+		}
+		if !started.IsZero() {
+			elapsed := time.Since(started)
+			if step.decodeEWMA == 0 {
+				step.decodeEWMA = elapsed
+			} else {
+				step.decodeEWMA += (elapsed - step.decodeEWMA) / 8
+			}
 		}
 		running = slices.DeleteFunc(running, func(r *scheduledBatchRequest) bool { return r.seq == nil })
 		s.publish(step, running)
@@ -199,6 +212,13 @@ func (s *BatchScheduler) admit(step *batchIteration, running []*scheduledBatchRe
 		return false
 	})
 	s.mu.Unlock()
+	admit := s.cfg.Admit
+	state := AdmissionState{Running: len(running), StepEWMA: step.decodeEWMA}
+	if admit != nil {
+		for _, r := range running {
+			state.KVTokens += r.admissionTokens()
+		}
+	}
 	for len(running) < s.cfg.TokenBudget {
 		s.mu.Lock()
 		if s.closed || len(s.waiting) == 0 {
@@ -206,12 +226,20 @@ func (s *BatchScheduler) admit(step *batchIteration, running []*scheduledBatchRe
 			break
 		}
 		next := s.waiting[0]
-		if min(s.mtpSlots, s.cfg.TokenBudget) >= batchedLookupSaturation && len(running)+len(s.waiting) >= batchedLookupSaturation {
+		suppressDraft := min(s.mtpSlots, s.cfg.TokenBudget) >= batchedLookupSaturation &&
+			len(running)+len(s.waiting) >= batchedLookupSaturation
+		s.mu.Unlock()
+		if admit != nil && state.Running != 0 {
+			state.CandidatePrompt = len(next.history)
+			if !admit(state) {
+				break
+			}
+		}
+		if suppressDraft {
 			// A saturated batch uses an ordinary slot and its target
 			// prefix without building a draft cache it cannot use.
 			next.mtp = false
 		}
-		s.mu.Unlock()
 		seq := s.reserve(next)
 		if seq == nil {
 			if len(running) != 0 {
@@ -229,8 +257,18 @@ func (s *BatchScheduler) admit(step *batchIteration, running []*scheduledBatchRe
 		next.seq = seq
 		step.recordPrefixHit(next.pos)
 		running = append(running, next)
+		if admit != nil {
+			state.Running++
+			state.KVTokens += next.admissionTokens()
+		}
 	}
 	return running
+}
+
+func (r *scheduledBatchRequest) admissionTokens() int {
+	// A running sequence will cache the remainder of an admitted prompt or
+	// replay. Include it before the scheduler grants more slots.
+	return max(r.pos, len(r.history)-1)
 }
 
 func (s *BatchScheduler) preempt(step *batchIteration, running []*scheduledBatchRequest) []*scheduledBatchRequest {

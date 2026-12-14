@@ -72,19 +72,53 @@ func openEngine(raw *gguf.RawFileHandle, cfg settings, checkpointContext int) (m
 	if err != nil {
 		return metalEngine{}, err
 	}
+	return openMetalEngine(raw, capacity, cfg.kvPoolBytes, gpu.BatchSchedulerConfig{
+		TokenBudget: cfg.tokenBudget(), ReusePrompt: cfg.cachePrompt, Speculative: cfg.speculative,
+	}, false)
+}
+
+func openPlannedEngine(raw *gguf.RawFileHandle, cfg settings, plan Plan) (metalEngine, error) {
+	if plan.Capacity < 1 || plan.MaxContext < 1 {
+		return metalEngine{}, fmt.Errorf("llama.go: invalid planned Metal capacity")
+	}
+	capacity := generationCapacity{slots: plan.Capacity, context: plan.MaxContext}
+	return openMetalEngine(raw, capacity, plan.PoolBytes, plannedSchedulerConfig(cfg, plan), cfg.planning.q8KV)
+}
+
+func plannedSchedulerConfig(cfg settings, plan Plan) gpu.BatchSchedulerConfig {
+	config := gpu.BatchSchedulerConfig{
+		TokenBudget: plan.TokenBudget, PrefillChunk: plan.PromptChunk,
+		ReusePrompt: cfg.cachePrompt, Speculative: plan.Speculation,
+	}
+	if plan.Admission.Adaptive {
+		config.Admit = func(state gpu.AdmissionState) bool {
+			return plan.Admission.permits(state.Running, state.KVTokens, state.CandidatePrompt)
+		}
+	}
+	return config
+}
+
+func openMetalEngine(raw *gguf.RawFileHandle, capacity generationCapacity, poolBytes int64,
+	config gpu.BatchSchedulerConfig, q8 bool) (metalEngine, error) {
+	batched := capacity.slots > 1 || config.Speculative == gpu.SpeculativeMTP ||
+		poolBytes > 0 || capacity.poolTokens > 0
 	var dec gpudecode.BatchedLlama
-	if capacity.slots > 1 || cfg.speculative == gpu.SpeculativeMTP || cfg.kvPoolBytes > 0 || capacity.poolTokens > 0 {
+	var err error
+	switch {
+	case batched && q8:
+		return metalEngine{}, fmt.Errorf("llama.go: Q8 Metal KV requires one contiguous sequence slot")
+	case batched:
 		dec, err = gpu.NewBatchedMetalFromGGUF(raw, capacity.slots, capacity.context,
-			gpu.WithMetalKVPoolBytes(cfg.kvPoolBytes), gpu.WithMetalKVPoolTokens(capacity.poolTokens))
-	} else {
+			gpu.WithMetalKVPoolBytes(poolBytes), gpu.WithMetalKVPoolTokens(capacity.poolTokens))
+	case q8:
+		dec, err = gpu.NewSingleMetalBatchDecoder(raw, capacity.context, gpu.WithQwen35Q8KV())
+	default:
 		dec, err = gpu.NewSingleMetalBatchDecoder(raw, capacity.context)
 	}
 	if err != nil {
 		return metalEngine{}, err
 	}
-	scheduler, err := gpu.NewBatchScheduler(dec, gpu.BatchSchedulerConfig{
-		TokenBudget: cfg.tokenBudget(), ReusePrompt: cfg.cachePrompt, Speculative: cfg.speculative,
-	})
+	scheduler, err := gpu.NewBatchScheduler(dec, config)
 	if err != nil {
 		dec.Close()
 		return metalEngine{}, err

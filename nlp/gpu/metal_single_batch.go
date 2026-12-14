@@ -12,9 +12,23 @@ import (
 )
 
 // NewSingleMetalBatchDecoder adapts a mapped Metal decoder to a scheduler
-// with one sequence slot. Keep raw open until Close.
-func NewSingleMetalBatchDecoder(raw *gguf.RawFileHandle, contextLimit int) (gpudecode.BatchedLlama, error) {
-	dec, err := NewMetalFromGGUF(raw, contextLimit)
+// with one sequence slot. Optional settings apply to Qwen3.5 checkpoints.
+// Keep raw open until Close.
+func NewSingleMetalBatchDecoder(raw *gguf.RawFileHandle, contextLimit int, options ...Qwen35MetalOption) (gpudecode.BatchedLlama, error) {
+	var dec *Decoder
+	var err error
+	if len(options) == 0 {
+		dec, err = NewMetalFromGGUF(raw, contextLimit)
+	} else {
+		if raw == nil || raw.RawFile == nil {
+			return nil, fmt.Errorf("nlp/gpu: missing Metal batch GGUF")
+		}
+		arch, _ := raw.Metadata["general.architecture"].(string)
+		if arch != "qwen35" && arch != "qwen35moe" {
+			return nil, fmt.Errorf("nlp/gpu: Qwen3.5 Metal options require a Qwen3.5 checkpoint")
+		}
+		dec, err = NewQuantQwen35MetalFromGGUF(raw, contextLimit, options...)
+	}
 	if err != nil {
 		return nil, err
 	}
