@@ -26,8 +26,9 @@ records the resulting shared pool for each case, including a failed startup.
 The Qwen3.5-9B example gives GoAI and vllm-metal 6 GiB KV budgets and caps
 llama.cpp's unified pool at 196,608 tokens (about 6 GiB of F16 attention KV).
 The llama.cpp command still caps each slot with `--kv-unified-per-slot {context}`.
-Workload-independent request options can be set per engine, for example to
-disable reasoning in the chat template. The example binds vllm-metal’s local
+Workload-independent request options can be set per engine. The example
+sets thinking off for GoAI and vllm-metal to keep the workload consistent
+as server defaults change. The example binds vllm-metal’s local
 Gloo process group to `lo0` so startup does not depend on resolving the Mac’s
 hostname.
 

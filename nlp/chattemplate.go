@@ -204,6 +204,19 @@ func ChatTemplateFromGGUF(metadata map[string]any) (*ChatTemplate, error) {
 // Family returns the template family name ("chatml", "llama3", ...).
 func (t *ChatTemplate) Family() string { return t.family }
 
+// SupportsThinking reports whether the template can render a thinking mode.
+func (t *ChatTemplate) SupportsThinking() bool {
+	if t == nil {
+		return false
+	}
+	switch t.family {
+	case "qwen3", "qwen35", "qwen38", "gemma4", "granite4", "lfm2moe", "lfm3":
+		return true
+	default:
+		return false
+	}
+}
+
 // SpecialTokens returns the control markers this family's [ChatTemplate.Render] can emit
 // — "<|im_start|>", "<|eot_id|>", "[INST]" and so on — in descending length order so
 // longest-match wins where markers share a prefix.

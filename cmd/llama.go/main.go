@@ -142,6 +142,7 @@ func loadServeModel(raw *gguf.RawFileHandle, modelPath string, cfg settings) (mo
 			return model, nil, openErr
 		}
 		model.Generation = cfg.generation
+		model.Generation.EnableThinking = cfg.thinkingDefault(model.Template)
 		model.Context, model.Engine, model.Metrics = engine.context, engine, engine.scheduler.Metrics
 		release = engine.scheduler.Close
 	}

@@ -112,7 +112,7 @@ func New(cfg Config) (http.Handler, error) {
 		return nil, fmt.Errorf("serve: invalid default output token budget %d", cfg.Generation.MaxTokens)
 	}
 	if enabled := cfg.Generation.EnableThinking; enabled != nil {
-		if *enabled && (cfg.Template == nil || !supportsThinking(cfg.Template.Family())) {
+		if *enabled && !cfg.Template.SupportsThinking() {
 			return nil, fmt.Errorf("serve: the configured chat template does not support thinking")
 		}
 		cfg.Generation.EnableThinking = new(*enabled)

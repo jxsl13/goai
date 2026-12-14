@@ -174,3 +174,44 @@ func TestLlamaServerReasoningFlag(t *testing.T) {
 		t.Fatal("accepted invalid reasoning mode")
 	}
 }
+
+func TestLlamaServerThinkingDefaultUsesTemplateCapabilities(t *testing.T) {
+	qwen, err := nlp.NewChatTemplate("qwen35")
+	if err != nil {
+		t.Fatal(err)
+	}
+	llama, err := nlp.NewChatTemplate("llama3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, mode string
+		template   *nlp.ChatTemplate
+		want       *bool
+	}{
+		{"auto enables supported template", "auto", qwen, new(true)},
+		{"off disables supported template", "off", qwen, new(false)},
+		{"on enables supported template", "on", qwen, new(true)},
+		{"auto leaves unsupported template unchanged", "auto", llama, nil},
+		{"on leaves unsupported template unchanged", "on", llama, nil},
+		{"text only", "on", nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := parseSettings([]string{"-m", "fixture", "--reasoning", tc.mode}, io.Discard, noEnvironment)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := cfg.thinkingDefault(tc.template)
+			switch {
+			case tc.want == nil:
+				if got != nil {
+					t.Fatalf("got thinking %t, want template default", *got)
+				}
+			case got == nil:
+				t.Fatalf("got template default, want thinking %t", *tc.want)
+			case *got != *tc.want:
+				t.Fatalf("got thinking %t, want %t", *got, *tc.want)
+			}
+		})
+	}
+}

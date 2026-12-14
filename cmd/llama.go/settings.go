@@ -83,7 +83,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	fs.StringVar(&cfg.apiPrefix, "api-prefix", "", "URL prefix for HTTP routes")
 	fs.StringVar(&cfg.apiKey, "api-key", "", "require this bearer token on API routes")
 
-	fs.StringVar(&reasoning, "reasoning", "auto", "default thinking mode: on, off, or auto (use the template default)")
+	fs.StringVar(&reasoning, "reasoning", "auto", "default thinking mode: on, off, or auto (enable when the template supports it)")
 	fs.IntVar(&maxNew, "n-predict", -1, "default output token budget, -1 to use the remaining context")
 	fs.BoolVar(&ignoreEOS, "ignore-eos", false, "mask end-of-generation tokens by default")
 	fs.Int64Var(&seed, "seed", -1, "default sampling seed, -1 to use a random seed")
@@ -237,6 +237,16 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		return cfg, fmt.Errorf("llama.go: --api-prefix must start with a slash and end without one")
 	}
 	return cfg, nil
+}
+
+func (cfg settings) thinkingDefault(template *nlp.ChatTemplate) *bool {
+	if !template.SupportsThinking() {
+		return nil
+	}
+	if cfg.generation.EnableThinking == nil {
+		return new(true)
+	}
+	return cfg.generation.EnableThinking
 }
 
 func (cfg settings) tokenBudget() int {

@@ -36,8 +36,9 @@ Llama, dense Qwen2 and Qwen3, Granite, Phi-3, and Qwen3.5 reuse matching prefixe
 Use `--temp`, `--top-k`, `--top-p`, `--min-p`, `--repeat-penalty`, `--presence-penalty`, `--frequency-penalty`, and `--seed` to set sampling defaults. For example, `--temp 0 -n 128` gives greedy completions with a default output budget of 128 tokens. `--n-predict` defaults to `-1` and uses the remaining context. Fields provided in an HTTP request override the corresponding server defaults.
 
 Use `--reasoning on|off|auto` to set the default thinking mode for chat.
-The default `auto` follows the model's chat template. Requests can override
-it with `reasoning_effort` or `chat_template_kwargs.enable_thinking`.
+The default `auto` enables thinking when the chat template supports it.
+Requests can override the mode with `reasoning_effort` or
+`chat_template_kwargs.enable_thinking`.
 
 The default `--speculative auto` uses adaptive prompt lookup for greedy requests. Metal can verify drafts from several active slots in one batch, within the row and checkpoint budgets. Adaptive drafting pauses at sixteen active requests. Set `--speculative prompt-lookup` to skip adaptive gating or `--speculative off` to disable speculation. A request can opt out with `"speculative": false`. Responses with drafts include accepted and rejected prediction token counts in `usage.completion_tokens_details`.
 
