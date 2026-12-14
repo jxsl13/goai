@@ -311,3 +311,28 @@ All six 512-input, 256-output pairs matched in completion text.
 
 The Qwen3.8-27B checkpoint was 3.64 GiB over the available default budget
 before KV allocation on this host. That arm did not reach serving.
+
+## Short serving trace under memory pressure
+
+Go 1.27.5 on the same M2 Pro replayed the Qwen3.5-9B Q4_K_M short workload
+from the serving sweep. The client cap was 64, with 64 requests, up to 256
+output tokens per request, and the same Poisson trace (32 arrivals/s, seed
+1867). GPU utilization was below 5% before each measured launch and trace.
+
+| GoAI revision | Slots | Shared KV tokens | Completed | Output tok/s | Median per-stream ITL |
+|---|---:|---:|---:|---:|---:|
+| `da7ee9327efa1a2d6c90399e8152cba53169fde9` | 35 | 4,480 | 37/64 | 74.06 | 171.24 ms |
+| This change | 16 | 101,344 | 64/64 | 133.49 | 90.23 ms |
+| This change, `--parallel 16` | 16 | 183,232 | 64/64 | 143.23 | 96.34 ms |
+
+The baseline panicked when an idle slot exposed a recurrent checkpoint after
+its KV pages had been released. Its startup probe measured only one decode
+width. This change bounds automatic allocation by the widest measured decode
+step or mature serving observation, and accounts for pending prompt pages
+before admission. The candidate had 12.66 GiB of host memory available after
+calibration, versus 10.55 GiB for the baseline, so the two throughput values
+describe the replay outcomes under their respective memory plans.
+
+Automatic serving met the 100 ms median per-stream ITL target on this
+trace and reached 93.2% of the explicit 16-slot throughput. This arm
+remains below the 95% throughput target.

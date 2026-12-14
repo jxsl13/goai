@@ -3,6 +3,9 @@ package main
 import (
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/jxsl13/goai/nlp/gpu"
 
 	"github.com/jxsl13/goai/internal/hwprobe"
 )
@@ -50,8 +53,8 @@ func TestCalibrationProbeReservesOneServingContext(t *testing.T) {
 	plan.PoolTokens = int64(plan.MaxContext)
 	plan.PoolBytes = plan.PoolTokens * perToken
 	got = calibrationProbePlan(plan, model)
-	if got.MaxContext != 512 || got.PoolBytes != 512*perToken {
-		t.Fatalf("narrow pool did not leave room for the lone decode anchor: %+v", got)
+	if got.MaxContext != 4*512 || got.PoolBytes != 4*512*perToken {
+		t.Fatalf("narrow pool did not leave room for the short decode grid: %+v", got)
 	}
 }
 
@@ -62,5 +65,22 @@ func TestPlanDoesNotSuggestQ8ForUnfittableWeights(t *testing.T) {
 	_, err := MakePlan(planningHost(16), model, nil, cfg)
 	if err == nil || strings.Contains(err.Error(), "--kv-type q8") {
 		t.Fatalf("want a weight-budget error without a Q8 hint, got %v", err)
+	}
+}
+
+func TestMeasuredConcurrencyIgnoresUnverifiedWidths(t *testing.T) {
+	sample := gpu.DecodeTiming{Streams: 1, KVTokens: 512, Step: 30 * time.Millisecond}
+	estimate := gpu.DecodeTiming{Streams: 4, KVTokens: 2048, Step: 32 * time.Millisecond, Estimated: true}
+	cal := &gpu.Calibration{Decode: []gpu.DecodeTiming{sample, estimate}}
+	if got := measuredConcurrency(cal, nil); got != 1 {
+		t.Fatal("single-stream calibration treated estimates as observed concurrency")
+	}
+	cal.Decode[1].Estimated = false
+	if got := measuredConcurrency(cal, nil); got != 4 {
+		t.Fatal("measured multi-stream calibration was ignored")
+	}
+	observed := []decodeObservation{{Streams: 2, KVTokens: 1024, Step: 54 * time.Millisecond, Samples: matureDecodeSamples}}
+	if got := measuredConcurrency(nil, observed); got != 2 {
+		t.Fatal("mature serving observations were ignored")
 	}
 }

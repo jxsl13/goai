@@ -261,7 +261,7 @@ func testMetalPagedQwenMatchesContiguous(t *testing.T, chunk int) {
 	check(a, b, []int32{18, 19})
 }
 
-func TestMetalPagedSchedulerRecoversFromPoolPressure(t *testing.T) {
+func TestMetalPagedSchedulerQueuesPromptsUnderPoolPressure(t *testing.T) {
 	if !(metal.Backend{}).PagedF16KVAvailable() {
 		t.Skip("requires Metal tier-2 argument buffers")
 	}
@@ -309,8 +309,8 @@ func TestMetalPagedSchedulerRecoversFromPoolPressure(t *testing.T) {
 		}
 	}
 	scheduler.Close()
-	if len(pool.refs) != 3 || scheduler.Metrics().PrefillTokens != 96 {
-		t.Fatalf("allocated %d pages and evaluated %d prefix tokens, want three pages and one replay",
+	if len(pool.refs) != 3 || scheduler.Metrics().PrefillTokens != 64 {
+		t.Fatalf("allocated %d pages and evaluated %d prefix tokens, want three pages and no replay",
 			len(pool.refs), scheduler.Metrics().PrefillTokens)
 	}
 }

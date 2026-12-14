@@ -18,6 +18,15 @@ func withBatchResources(dec gpudecode.BatchedLlama, run func() error) error {
 	return run()
 }
 
+type pagedKVReservation struct {
+	seq    gpudecode.BatchSequence
+	tokens int
+}
+
+type pagedKVAdmitter interface {
+	canAdmitKV(running []pagedKVReservation, prompt []int, reuse bool) bool
+}
+
 type mixedBatchDecoder interface {
 	mixedBatchLimit() int
 	mixedStep(active []gpudecode.BatchSequence, tokens [][]int32, decodeRows int, greedy bool) ([]int32, gpudecode.BatchLogits, error)
@@ -83,6 +92,7 @@ type batchIteration struct {
 	patchIDs          []int
 	metrics           BatchMetrics
 	decodeEWMA        time.Duration
+	kvReservations    []pagedKVReservation
 	observeDecode     func(DecodeTiming)
 	nextPrefill       int
 	tokenBudget       int
@@ -247,6 +257,9 @@ func (s *BatchScheduler) admit(step *batchIteration, running []*scheduledBatchRe
 				break
 			}
 		}
+		if len(running) != 0 && !step.admitKV(s.dec, running, next) {
+			break
+		}
 		if suppressDraft {
 			// A saturated batch uses an ordinary slot and its target
 			// prefix without building a draft cache it cannot use.
@@ -275,6 +288,20 @@ func (s *BatchScheduler) admit(step *batchIteration, running []*scheduledBatchRe
 		}
 	}
 	return running
+}
+
+func (b *batchIteration) admitKV(dec gpudecode.BatchedLlama, running []*scheduledBatchRequest, next *scheduledBatchRequest) bool {
+	paged, ok := dec.(pagedKVAdmitter)
+	if !ok {
+		return true
+	}
+	b.kvReservations = slices.Grow(b.kvReservations[:0], len(running))[:len(running)]
+	for i, request := range running {
+		b.kvReservations[i] = pagedKVReservation{request.seq, max(request.pos+1, len(request.history))}
+	}
+	allowed := paged.canAdmitKV(b.kvReservations, next.history, next.reusePrompt)
+	clear(b.kvReservations)
+	return allowed
 }
 
 func (r *scheduledBatchRequest) admissionTokens() int {

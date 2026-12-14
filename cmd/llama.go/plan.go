@@ -28,16 +28,16 @@ const (
 )
 
 type plannerSettings struct {
-	calibrate        calibrationMode
-	calibrateBudget  time.Duration
-	profile          string
-	minStreamTPS     float64
-	q8KV             bool
-	fitOff           bool
-	fitMarginMiB     int64
-	fitContext       int
-	provisionalSlots int
-	observed         []decodeObservation
+	calibrate       calibrationMode
+	calibrateBudget time.Duration
+	profile         string
+	minStreamTPS    float64
+	q8KV            bool
+	fitOff          bool
+	fitMarginMiB    int64
+	fitContext      int
+	slotCeiling     int
+	observed        []decodeObservation
 }
 
 // Plan contains the Metal allocation, admission policy, and execution sizes.
@@ -108,8 +108,8 @@ func MakePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, us
 	plan.PrefillChunk = choosePrefill(cal, user)
 	plan.Speculation, plan.LookupLimit = chooseSpeculation(cal, user)
 	maxSlots := slotLimit(model, plan.Admission, user.parallel)
-	if user.parallel < 1 && user.planning.provisionalSlots > 0 {
-		maxSlots = min(maxSlots, user.planning.provisionalSlots)
+	if user.parallel < 1 && user.planning.slotCeiling > 0 {
+		maxSlots = min(maxSlots, user.planning.slotCeiling)
 	}
 	if user.planning.q8KV && user.parallel > 1 {
 		return Plan{}, fmt.Errorf("llama.go: Q8 Metal KV currently requires one sequence")
