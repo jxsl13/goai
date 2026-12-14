@@ -85,6 +85,14 @@ func newInkling2Metal(raw *gguf.RawFileHandle, limit int) (*Decoder, error) {
 		limit = 8192
 	}
 	limit = min(limit, model.Layout.Context)
+	memory, err := inklingMemoryProfile(raw, model)
+	if err != nil {
+		return nil, err
+	}
+	budget, known := decoderMemoryBudget(dev)
+	if _, err := memory.fitContext(limit, model.Layout.Context, 1, kvF16, budget, known, 0); err != nil {
+		return nil, err
+	}
 	ops := metalOpsWithPool(dev, dev.NewDecodeRecorderPool())
 	d := &inklingMetalDecoder{model: model, ops: ops, context: limit, host: make([]float32, model.Layout.Dim)}
 	if err := d.load(raw, mapper, dev.NewDecodeF16KVBuffer); err != nil {
@@ -97,9 +105,6 @@ func newInkling2Metal(raw *gguf.RawFileHandle, limit int) (*Decoder, error) {
 
 func (d *inklingMetalDecoder) load(raw *gguf.RawFileHandle, mapper inklingMetalFactory, newKV func(int) (buffer, error)) error {
 	c := d.model.Layout
-	if c.Dim > math.MaxInt32/2 || c.GateRank > math.MaxInt32 || c.Vocab > math.MaxInt32 || c.Experts > 256 || c.RelativeDim > 32 {
-		return fmt.Errorf("nlp/gpu: unsupported Inkling Metal geometry")
-	}
 	var err error
 	put := func(dst *buffer, values []float32) {
 		if err != nil || len(values) == 0 {
@@ -162,15 +167,8 @@ func (d *inklingMetalDecoder) load(raw *gguf.RawFileHandle, mapper inklingMetalF
 	put(&d.unit, unit)
 	project(&d.output, d.model.Output)
 	d.layers = make([]inklingMetalLayer, len(d.model.Layers))
-	var qWidth, kvWidth, relativeWidth, headCount, tapWidth int
 	for i, src := range d.model.Layers {
 		cfg := c.Physical[i]
-		if cfg.HeadDim != 128 || cfg.Heads > math.MaxInt32/128 || cfg.KVHeads > math.MaxInt32/128 {
-			return fmt.Errorf("nlp/gpu: Inkling layer %d requires supported 128-wide heads", i)
-		}
-		qWidth, kvWidth = max(qWidth, cfg.Heads*128), max(kvWidth, cfg.KVHeads*128)
-		relativeWidth, headCount = max(relativeWidth, cfg.Heads*c.RelativeDim), max(headCount, cfg.Heads)
-		tapWidth = max(tapWidth, cfg.KVHeads*c.ConvTaps)
 		l := &d.layers[i]
 		for _, p := range []struct {
 			dst *qweight
@@ -237,6 +235,32 @@ func (d *inklingMetalDecoder) load(raw *gguf.RawFileHandle, mapper inklingMetalF
 			return err
 		}
 	}
+	d.allocateScratch(zero)
+	return err
+}
+
+func validateInklingMetalLayout(c inkling2.Layout) error {
+	if c.Dim > math.MaxInt32/2 || c.GateRank > math.MaxInt32 || c.Vocab > math.MaxInt32 || c.Experts > 256 || c.RelativeDim > 32 {
+		return fmt.Errorf("nlp/gpu: unsupported Inkling Metal geometry")
+	}
+	for i, cfg := range c.Physical {
+		if cfg.HeadDim != 128 || cfg.Heads > math.MaxInt32/128 || cfg.KVHeads > math.MaxInt32/128 {
+			return fmt.Errorf("nlp/gpu: Inkling layer %d requires supported 128-wide heads", i)
+		}
+	}
+	return nil
+}
+
+// allocateScratch describes the same Float32 workspaces for allocation and
+// for the host's working-set estimate.
+func (d *inklingMetalDecoder) allocateScratch(zero func(*buffer, int)) {
+	c := d.model.Layout
+	var qWidth, kvWidth, relativeWidth, headCount, tapWidth int
+	for _, cfg := range c.Physical {
+		qWidth, kvWidth = max(qWidth, cfg.Heads*cfg.HeadDim), max(kvWidth, cfg.KVHeads*cfg.HeadDim)
+		relativeWidth, headCount = max(relativeWidth, cfg.Heads*c.RelativeDim), max(headCount, cfg.Heads)
+		tapWidth = max(tapWidth, cfg.KVHeads*c.ConvTaps)
+	}
 	s := &d.scratch
 	for _, dst := range []*buffer{&s.cur, &s.prelude, &s.previousOutput, &s.message, &s.gain, &s.forget, &s.input[0], &s.input[1], &s.input[2], &s.residual, &s.ffnIn, &s.ffnOut} {
 		zero(dst, c.Dim)
@@ -259,7 +283,6 @@ func (d *inklingMetalDecoder) load(raw *gguf.RawFileHandle, mapper inklingMetalF
 	zero(&s.sink, headCount)
 	zero(&s.router, c.Experts)
 	zero(&s.logits, c.Vocab)
-	return err
 }
 
 func (d *inklingMetalDecoder) close() error {

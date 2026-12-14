@@ -57,8 +57,8 @@ func TestWindowedProfileContextFit(t *testing.T) {
 		architecture: "spark2_5", TrainedContext: 16384, Weights: 1024,
 		KVPerToken: map[kvStorage]int64{kvF16: 128},
 		windowKV: []windowKVMemory{
-			{window: 2048, bytesPerToken: 512},
-			{window: 512, bytesPerToken: 256},
+			{maxTokens: 2047 + windowDecoderRows, bytesPerToken: 512},
+			{maxTokens: 511 + windowDecoderRows, bytesPerToken: 256},
 		},
 	}
 	for _, ctx := range []int{64, 800, 8192} {

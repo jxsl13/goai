@@ -131,7 +131,7 @@ func sparkMetalLayoutFor(w spark.Weights) sparkMetalLayout {
 			layout.fullKVHeads += layer.KVHeads
 		} else {
 			// Two ping-pong buffers for each of the Float32 K and V caches.
-			layout.windowKV = append(layout.windowKV, windowKVMemory{window: layer.Window,
+			layout.windowKV = append(layout.windowKV, windowKVMemory{maxTokens: metalWindowCacheLimit(layer.Window),
 				bytesPerToken: 16 * int64(layer.KVHeads) * int64(w.HeadDim)})
 		}
 	}

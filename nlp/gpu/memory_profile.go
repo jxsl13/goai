@@ -11,6 +11,7 @@ import (
 	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/internal/gemmatext"
 	"github.com/jxsl13/goai/internal/gptoss"
+	"github.com/jxsl13/goai/internal/inkling2"
 	"github.com/jxsl13/goai/internal/lfm"
 	"github.com/jxsl13/goai/internal/nemotronh"
 	"github.com/jxsl13/goai/internal/spark"
@@ -34,7 +35,7 @@ type ModelMemory struct {
 }
 
 type windowKVMemory struct {
-	window        int
+	maxTokens     int
 	bytesPerToken int64
 }
 
@@ -45,8 +46,8 @@ type DraftMemory struct {
 	ScratchPerRow, FixedScratch int64
 }
 
-// ProfileGGUF estimates memory for mapped dense, Gemma 3, GPT-OSS, Liquid,
-// Nemotron-H, Qwen3.5, and Spark decoders before allocating Metal buffers.
+// ProfileGGUF estimates memory for mapped dense, Gemma 3, GPT-OSS, Inkling,
+// Liquid, Nemotron-H, Qwen3.5, and Spark decoders before allocating Metal buffers.
 func ProfileGGUF(raw *gguf.RawFileHandle) (ModelMemory, error) {
 	if raw == nil || raw.RawFile == nil {
 		return ModelMemory{}, fmt.Errorf("nlp/gpu: missing GGUF for memory profile")
@@ -66,6 +67,12 @@ func ProfileGGUF(raw *gguf.RawFileHandle) (ModelMemory, error) {
 		}
 		defer model.Close()
 		return gptossMemoryProfile(raw, w)
+	case inkling2.Architecture:
+		model, err := inkling2.Load(raw)
+		if err != nil {
+			return ModelMemory{}, err
+		}
+		return inklingMemoryProfile(raw, model)
 	case "lfm2", "lfm2moe", "lfm3":
 		model, err := lfm.Load(raw)
 		if err != nil {
@@ -246,6 +253,43 @@ func gptossMemoryProfile(raw *gguf.RawFileHandle, w gptoss.Weights) (ModelMemory
 	return m, nil
 }
 
+func inklingMemoryProfile(raw *gguf.RawFileHandle, model *inkling2.Model) (ModelMemory, error) {
+	c := model.Layout
+	if err := validateInklingMetalLayout(c); err != nil {
+		return ModelMemory{}, err
+	}
+	m := newMemoryProfile(raw, len(c.Physical))
+	m.TrainedContext = c.Context
+	var fullKVHeads int
+	for _, visit := range c.Visits {
+		layer := c.Physical[visit.Layer]
+		if layer.Window == 0 {
+			fullKVHeads += layer.KVHeads
+		} else {
+			m.windowKV = append(m.windowKV, windowKVMemory{maxTokens: layer.Window,
+				bytesPerToken: 4 * int64(layer.KVHeads) * int64(layer.HeadDim)})
+		}
+		width := int64(layer.KVHeads) * int64(layer.HeadDim)
+		m.StatePerStream += 8 * (width + int64(c.Dim)) * int64(c.ConvTaps-1)
+	}
+	attention := 1
+	if fullKVHeads == 0 {
+		attention = 0
+	}
+	var err error
+	m.KVPerToken, err = memoryKVByStorage(max(1, fullKVHeads), 128, attention, false)
+	if err != nil {
+		return ModelMemory{}, err
+	}
+	// The generated unit normalization vector is not in the checkpoint.
+	m.FixedScratch = 4 * int64(c.Dim)
+	d := inklingMetalDecoder{model: model}
+	d.allocateScratch(func(_ *buffer, length int) {
+		m.FixedScratch += 4 * int64(length)
+	})
+	return m, nil
+}
+
 func liquidMemoryProfile(raw *gguf.RawFileHandle, model *lfm.Model) (ModelMemory, error) {
 	c := model.Config
 	m := newMemoryProfile(raw, len(model.Layers))
@@ -256,7 +300,7 @@ func liquidMemoryProfile(raw *gguf.RawFileHandle, model *lfm.Model) (ModelMemory
 			if a.Window == 0 {
 				fullAttention++
 			} else {
-				m.windowKV = append(m.windowKV, windowKVMemory{window: a.Window,
+				m.windowKV = append(m.windowKV, windowKVMemory{maxTokens: metalWindowCacheLimit(a.Window),
 					bytesPerToken: 16 * int64(c.KVHeads) * int64(c.HeadDim)})
 			}
 		} else {
@@ -497,7 +541,7 @@ func (m ModelMemory) contextFits(context, slots int, linearKV, budget int64) boo
 	}
 	budget -= linearKV * int64(context)
 	for _, window := range m.windowKV {
-		rows := int64(metalWindowCacheTokens(window.window, context))
+		rows := int64(min(window.maxTokens, context))
 		if window.bytesPerToken > budget/int64(slots)/rows {
 			return false
 		}
@@ -518,7 +562,7 @@ func decoderMemoryBudget(dev any) (int64, bool) {
 func (m ModelMemory) ProjectedMetalBytes(context, slots int) int64 {
 	total := m.MetalWeights + m.FixedScratch + m.stateBytes(slots) + int64(context)*int64(slots)*m.KVPerToken[kvF16]
 	for _, window := range m.windowKV {
-		total += int64(metalWindowCacheTokens(window.window, context)) * int64(slots) * window.bytesPerToken
+		total += int64(min(window.maxTokens, context)) * int64(slots) * window.bytesPerToken
 	}
 	return total
 }
