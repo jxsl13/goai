@@ -137,6 +137,9 @@ func newQuantMetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, sequences int,
 	ops.newProfilingRecorder = func(maxEvents int, dst *backend.RecorderProfile) (recorder, error) {
 		return configure(dev.NewDecodeProfilingRecorder(maxEvents, dst))
 	}
+	if sequences > 1 {
+		ops.groupQWeights = dev.GroupDecodeWeights
+	}
 	ops.mapQWeight, err = mappedMetalWeights(dev, raw)
 	if err != nil {
 		return nil, err

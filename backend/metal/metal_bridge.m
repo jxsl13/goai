@@ -5382,15 +5382,17 @@ static NSString* const kDecodeRMSNormSource =
      "kernel void decode_rmsnorm(device float4 *x [[buffer(0)]], device const float4 *gamma [[buffer(1)]],\n"
      "    device float4 *out [[buffer(2)]], constant float &eps [[buffer(3)]],\n"
      "    device const float4 *update [[buffer(4),function_constant(addResidual)]],\n"
+     "    uint row [[threadgroup_position_in_grid]],\n"
      "    ushort tid [[thread_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]],\n"
      "    ushort sg [[simdgroup_index_in_threadgroup]]) {\n"
      "  constexpr ushort threads=256;\n"
+     "  uint base=row*(uint(width)/4);\n"
      "  ushort items=width/(threads*4);\n"
      "  float4 data[4], sum=0.f;\n"
      "  for (ushort i=0;i<items;++i) {\n"
      "    ushort j=i*threads+tid;\n"
-     "    float4 v=x[j];\n"
-     "    if(addResidual) { v+=update[j]; x[j]=v; }\n"
+     "    float4 v=x[base+j];\n"
+     "    if(addResidual) { v+=update[base+j]; x[base+j]=v; }\n"
      "    data[i]=v;sum=fma(v,v,sum);\n"
      "  }\n"
      "  float total=simd_sum(dot(sum,float4(1.f)));\n"
@@ -5402,7 +5404,7 @@ static NSString* const kDecodeRMSNormSource =
      "    for(ushort i=0;i<threads/32;++i) total+=partials[i];\n"
      "  }\n"
      "  float norm=rsqrt(total/float(width)+eps);\n"
-     "  for (ushort i=0;i<items;++i) { ushort j=i*threads+tid;out[j]=data[i]*norm*gamma[j]; }\n"
+     "  for (ushort i=0;i<items;++i) { ushort j=i*threads+tid;out[base+j]=data[i]*norm*gamma[j]; }\n"
      "}\n"
      "constant ushort q8InputWidth [[function_constant(2)]];\n"
      "kernel void rmsnorm_q8_project(device const float4 *input [[buffer(0)]], device const float4 *gain [[buffer(1)]],\n"
@@ -5484,7 +5486,7 @@ int mtl_recorder_rmsnorm_q8_project(void *rec, void *x, void *gain, void *weight
     return 0;
 }
 
-static bool encode_decode_rmsnorm(void *rec, void *x, void *g, void *out, void *update, int dim, float eps, int barrierBefore) {
+static bool encode_decode_rmsnorm(void *rec, void *x, void *g, void *out, void *update, int rows, int dim, float eps, int barrierBefore) {
     if (dim < 2048 || dim > 4096 || dim % 1024) return false;
     bool add = update != NULL;
     unsigned config = dim / 1024 - 2;
@@ -5502,20 +5504,21 @@ static bool encode_decode_rmsnorm(void *rec, void *x, void *g, void *out, void *
     if (pipe.threadExecutionWidth != 32 || pipe.maxTotalThreadsPerThreadgroup < 256) return false;
     if (barrierBefore) recorder_memory_barrier(rec);
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, add ? @"rmsnorm.residual" : @"rmsnorm.decode");
+    if (!enc) return false;
     [enc setComputePipelineState:pipe];
     [enc setBuffer:(__bridge id<MTLBuffer>)x offset:0 atIndex:0];
     [enc setBuffer:(__bridge id<MTLBuffer>)g offset:0 atIndex:1];
     [enc setBuffer:(__bridge id<MTLBuffer>)out offset:0 atIndex:2];
     [enc setBytes:&eps length:sizeof(eps) atIndex:3];
     if (add) [enc setBuffer:(__bridge id<MTLBuffer>)update offset:0 atIndex:4];
-    [enc dispatchThreadgroups:MTLSizeMake(1,1,1) threadsPerThreadgroup:MTLSizeMake(256,1,1)];
+    [enc dispatchThreadgroups:MTLSizeMake(rows, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
     recorder_end_compute_encoder(rec, enc);
     return true;
 }
 
 int mtl_recorder_residual_rmsnorm(void *rec, void *residual, void *update, void *gain, void *out,
-                                   int dim, float eps, int barrierBefore) {
-    return encode_decode_rmsnorm(rec, residual, gain, out, update, dim, eps, barrierBefore) ? 0 : 1;
+                                   int rows, int dim, float eps, int barrierBefore) {
+    return encode_decode_rmsnorm(rec, residual, gain, out, update, rows, dim, eps, barrierBefore) ? 0 : 1;
 }
 
 // mtl_recorder_rmsnorm encodes O = rmsnorm(X)·gamma over device buffers xh (rows×dim),
@@ -5523,7 +5526,7 @@ int mtl_recorder_residual_rmsnorm(void *rec, void *residual, void *update, void 
 // kernel: one 256-thread threadgroup per row (§T345). No commit.
 int mtl_recorder_rmsnorm(void* rec, void* xh, void* gh, void* oh, int rows, int dim, float eps, int barrierBefore) {
     if (rec == NULL || xh == NULL || gh == NULL || oh == NULL) return -2;
-    if (rows == 1 && encode_decode_rmsnorm(rec, xh, gh, oh, NULL, dim, eps, barrierBefore)) return 0;
+    if (rows == 1 && encode_decode_rmsnorm(rec, xh, gh, oh, NULL, rows, dim, eps, barrierBefore)) return 0;
     if (ensure_rmsnorm() != 0) return -6;
     if (barrierBefore) recorder_memory_barrier(rec);
     id<MTLBuffer> xb = (__bridge id<MTLBuffer>)xh;
@@ -7518,13 +7521,13 @@ static void recorder_dequant_f16_weight(void *rec, id<MTLComputePipelineState> p
     recorder_end_compute_encoder(rec, enc);
 }
 
-static int recorder_dequant_f16_segment(void* rec, id<MTLBuffer> weight,
+static int recorder_dequant_f16_segment(void* rec, id<MTLBuffer> weight, NSUInteger offset,
                                         id<MTLBuffer> expanded, int K, int N,
                                         int destinationN, int destinationOffset,
                                         int qtype, NSString* profileLabel) {
     id<MTLComputePipelineState> pipe = quant_expand_f16_pipeline(qtype);
     if (!pipe) return -6;
-    recorder_dequant_f16_weight(rec, pipe, weight, 0, expanded, K, N, destinationN, destinationOffset, false, nil, profileLabel);
+    recorder_dequant_f16_weight(rec, pipe, weight, offset, expanded, K, N, destinationN, destinationOffset, false, nil, profileLabel);
     return 0;
 }
 
@@ -7861,6 +7864,7 @@ static BOOL encode_m2_flash_mm(void *rec, void *qh, void *kh, void *vh, void *oh
 // Segment boundaries are eight-row aligned so every SIMD group reads one weight format.
 struct MixedPrefill {
     __unsafe_unretained id<MTLBuffer> k, v;
+    NSUInteger kOffset, vOffset;
     uint32_t segments[3]; // first end, second end, Q6_K bitmask
 };
 
@@ -7950,8 +7954,8 @@ static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffs
     [enc setBuffer:out offset:outOffset atIndex:2];
     [enc setBytes:shape length:sizeof(shape) atIndex:3];
     if (mixed) {
-        [enc setBuffer:mixed->k offset:0 atIndex:4];
-        [enc setBuffer:mixed->v offset:0 atIndex:5];
+        [enc setBuffer:mixed->k offset:mixed->kOffset atIndex:4];
+        [enc setBuffer:mixed->v offset:mixed->vOffset atIndex:5];
         [enc setBytes:mixed->segments length:sizeof(mixed->segments) atIndex:6];
     }
     [enc dispatchThreadgroups:MTLSizeMake(((size_t)n + 15) / 16, !mixed && tiles == 4 ? 2 : 1, 1)
@@ -8158,15 +8162,15 @@ static bool encode_expanded_quant_f16(void *rec, id<MTLBuffer> x, id<MTLBuffer> 
 }
 
 static bool encode_mixed_qkv_decode(void *rec, id<MTLBuffer> x, id<MTLBuffer> w0, id<MTLBuffer> w1, id<MTLBuffer> w2,
-                                    id<MTLBuffer> out, int k, int n0, int n1, int n2, int qt0, int qt1, int qt2);
+                                    id<MTLBuffer> out, const size_t offsets[3], int k, int n0, int n1, int n2, int qt0, int qt1, int qt2);
 
 int mtl_recorder_qmatmul_mixed3(void* rec, void* xh,
-                                void* w0h, int n0, int qt0,
-                                void* w1h, int n1, int qt1,
-                                void* w2h, int n2, int qt2,
+                                void* w0h, size_t off0, int n0, int qt0,
+                                void* w1h, size_t off1, int n1, int qt1,
+                                void* w2h, size_t off2, int n2, int qt2,
                                 void* expandedh, void* oh, int M, int K, int needsFill, int allowDirect, int barrierBefore) {
     if (rec == NULL || xh == NULL || w0h == NULL || w1h == NULL || w2h == NULL ||
-        expandedh == NULL || oh == NULL) return -2;
+        oh == NULL) return -2;
     if (M < 1 || K <= 0 || K % 256 != 0 || n0 <= 0 || n1 <= 0 || n2 <= 0) return -3;
     if ((qt0 != 12 && qt0 != 14) || (qt1 != 12 && qt1 != 14) ||
         (qt2 != 12 && qt2 != 14)) return -7;
@@ -8178,31 +8182,36 @@ int mtl_recorder_qmatmul_mixed3(void* rec, void* xh,
     id<MTLBuffer> w2 = (__bridge id<MTLBuffer>)w2h;
     id<MTLBuffer> expanded = (__bridge id<MTLBuffer>)expandedh;
     id<MTLBuffer> ob = (__bridge id<MTLBuffer>)oh;
-    if (xb.length < (size_t)M*(size_t)K*sizeof(float) ||
-        expanded.length < (size_t)K*(size_t)N*sizeof(uint16_t) ||
+    const size_t offsets[] = {off0, off1, off2};
+    const size_t blocks = K / 256;
+    if (off0 > w0.length || (w0.length - off0) / blocks / (qt0 == 14 ? 210 : 144) < (size_t)n0 ||
+        off1 > w1.length || (w1.length - off1) / blocks / (qt1 == 14 ? 210 : 144) < (size_t)n1 ||
+        off2 > w2.length || (w2.length - off2) / blocks / (qt2 == 14 ? 210 : 144) < (size_t)n2 ||
+        xb.length < (size_t)M*(size_t)K*sizeof(float) ||
+        (expanded && expanded.length < (size_t)K*(size_t)N*sizeof(uint16_t)) ||
         ob.length < (size_t)M*(size_t)N*sizeof(float)) return -4;
 
     if (barrierBefore) recorder_memory_barrier(rec);
     if (M == 1) {
-        return encode_mixed_qkv_decode(rec, xb, w0, w1, w2, ob, K, n0, n1, n2, qt0, qt1, qt2) ? 0 : -7;
+        return encode_mixed_qkv_decode(rec, xb, w0, w1, w2, ob, offsets, K, n0, n1, n2, qt0, qt1, qt2) ? 0 : -7;
     }
 
     if (allowDirect && M <= 32 && N >= 512 && n0 % 8 == 0 && n1 % 8 == 0 && n2 % 8 == 0) {
         uint32_t mask = (qt0 == 14) | ((qt1 == 14) << 1) | ((qt2 == 14) << 2);
-        struct MixedPrefill mixed = {w1, w2, {n0, n0 + n1, mask}};
-        if (encode_short_prefill(rec, xb, w0, 0, ob, M, K, N, qt0, &mixed)) return 0;
+        struct MixedPrefill mixed = {w1, w2, off1, off2, {n0, n0 + n1, mask}};
+        if (encode_short_prefill(rec, xb, w0, off0, ob, M, K, N, qt0, &mixed)) return 0;
     }
 
-    if (M < 24) return -7;
+    if (M < 24 || !expanded) return -7;
     if (ensure_q4k_f16() != 0) return -6;
     if (needsFill) {
-        int rc = recorder_dequant_f16_segment(rec, w0, expanded, K, n0, N, 0, qt0,
+        int rc = recorder_dequant_f16_segment(rec, w0, off0, expanded, K, n0, N, 0, qt0,
             qt0 == 14 ? @"dequant.qkv_mixed.q6_k.f16" : @"dequant.qkv_mixed.q4_k.f16");
         if (rc != 0) return rc;
-        rc = recorder_dequant_f16_segment(rec, w1, expanded, K, n1, N, n0, qt1,
+        rc = recorder_dequant_f16_segment(rec, w1, off1, expanded, K, n1, N, n0, qt1,
             qt1 == 14 ? @"dequant.qkv_mixed.q6_k.f16" : @"dequant.qkv_mixed.q4_k.f16");
         if (rc != 0) return rc;
-        rc = recorder_dequant_f16_segment(rec, w2, expanded, K, n2, N, n0+n1, qt2,
+        rc = recorder_dequant_f16_segment(rec, w2, off2, expanded, K, n2, N, n0+n1, qt2,
             qt2 == 14 ? @"dequant.qkv_mixed.q6_k.f16" : @"dequant.qkv_mixed.q4_k.f16");
         if (rc != 0) return rc;
     } else {
@@ -9625,7 +9634,7 @@ int mtl_prepare_mixed_qkv_decode(void) {
 }
 
 static bool encode_mixed_qkv_decode(void *rec, id<MTLBuffer> x, id<MTLBuffer> w0, id<MTLBuffer> w1, id<MTLBuffer> w2,
-                                    id<MTLBuffer> out, int k, int n0, int n1, int n2, int qt0, int qt1, int qt2) {
+                                    id<MTLBuffer> out, const size_t offsets[3], int k, int n0, int n1, int n2, int qt0, int qt1, int qt2) {
     if (n0 % 4 || n1 % 4 || n2 % 4) return false;
     id<MTLComputePipelineState> pipe = mixed_qkv_decode_pipeline(false);
     if (!pipe) return false;
@@ -9634,9 +9643,9 @@ static bool encode_mixed_qkv_decode(void *rec, id<MTLBuffer> x, id<MTLBuffer> w0
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"qmatmul.decode.qkv_mixed");
     [enc setComputePipelineState:pipe];
     [enc setBuffer:x offset:0 atIndex:0];
-    [enc setBuffer:w0 offset:0 atIndex:1];
-    [enc setBuffer:w1 offset:0 atIndex:2];
-    [enc setBuffer:w2 offset:0 atIndex:3];
+    [enc setBuffer:w0 offset:offsets[0] atIndex:1];
+    [enc setBuffer:w1 offset:offsets[1] atIndex:2];
+    [enc setBuffer:w2 offset:offsets[2] atIndex:3];
     [enc setBuffer:out offset:0 atIndex:4];
     [enc setBytes:shape length:sizeof(shape) atIndex:5];
     [enc dispatchThreadgroups:MTLSizeMake(shape[3]/4, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];

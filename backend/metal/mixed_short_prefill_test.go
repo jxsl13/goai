@@ -32,7 +32,7 @@ func TestMixedShortPrefillPreservesExpandedPath(t *testing.T) {
 				weights[i] = w.(*ResidentQWeight)
 				t.Cleanup(func() { _ = w.Close() })
 			}
-			g, err := NewResidentQGroup(weights[:]...)
+			g, err := NewResidentQGroup(weights[0], weights[1], weights[2])
 			if err != nil {
 				t.Fatal(err)
 			}

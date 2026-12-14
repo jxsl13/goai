@@ -174,9 +174,9 @@ func (m decodeRecorder) RMSNormMatVec(x, gain, weights, norm, out gpudecode.Buff
 	return m.r.RMSNormMatVec(decodeBuffer(x), decodeBuffer(gain), decodeBuffer(weights), decodeBuffer(norm), decodeBuffer(out), k, n, eps)
 }
 
-// ResidualRMSNorm updates one residual row and writes its normalized value.
-func (m decodeRecorder) ResidualRMSNorm(residual, update, gain, out gpudecode.Buffer, dim int, eps float32) (bool, error) {
-	return m.r.ResidualRMSNorm(decodeBuffer(residual), decodeBuffer(update), decodeBuffer(gain), decodeBuffer(out), dim, eps)
+// ResidualRMSNorm updates residual rows and writes their normalized values.
+func (m decodeRecorder) ResidualRMSNorm(residual, update, gain, out gpudecode.Buffer, rows, dim int, eps float32) (bool, error) {
+	return m.r.ResidualRMSNorm(decodeBuffer(residual), decodeBuffer(update), decodeBuffer(gain), decodeBuffer(out), rows, dim, eps)
 }
 
 func (m decodeRecorder) LayerNorm(x, g, bb, o gpudecode.Buffer, rows, dim int, eps float32) error {
@@ -511,22 +511,11 @@ func (Backend) UploadDecodeWeight(weight []byte, qt uint32, n, k int) (gpudecode
 
 // GroupDecodeWeights groups three compatible QKV projections for one prefill dispatch.
 func (Backend) GroupDecodeWeights(weights []gpudecode.Weight) (gpudecode.Weight, error) {
-	if len(weights) != 3 {
-		return nil, fmt.Errorf("metal: mixed QKV group needs 3 weights, got %d", len(weights))
+	group, err := NewResidentQGroup(weights...)
+	if err != nil {
+		return nil, err
 	}
-	concrete := make([]*ResidentQWeight, 3)
-	for i, w := range weights {
-		switch w := w.(type) {
-		case *ResidentQWeight:
-			concrete[i] = w
-		case *mappedDecodeWeight:
-			// The grouped kernels require each projection at buffer offset zero.
-			return nil, backend.ErrQuantUnsupported
-		default:
-			return nil, fmt.Errorf("metal: mixed QKV weight %d has type %T", i, w)
-		}
-	}
-	return NewResidentQGroup(concrete...)
+	return group, nil
 }
 
 // PrepareGatedDelta128 records the Gated DeltaNet input stage for tokens rows:

@@ -754,34 +754,70 @@ const (
 	qGroupShortPrefill
 )
 
+type quantProjectionStorage struct {
+	handle unsafe.Pointer
+	offset C.size_t
+	k, n   int
+	qt     uint32
+}
+
+// projectionStorage borrows the encoded buffer without changing its lifetime.
+func projectionStorage(weight gpudecode.Weight) (quantProjectionStorage, bool) {
+	switch w := weight.(type) {
+	case *ResidentQWeight:
+		if w != nil {
+			return quantProjectionStorage{w.handle, w.offset, w.k, w.n, w.qt}, true
+		}
+	case *mappedDecodeWeight:
+		if w != nil {
+			return quantProjectionStorage{w.handle, w.offset, w.k, w.n, w.qt}, true
+		}
+	default:
+		if weight != nil {
+			return quantProjectionStorage{}, false
+		}
+	}
+	return quantProjectionStorage{}, true
+}
+
 type pendingQGroup struct {
 	group *ResidentQGroup
 	flags uint32
 }
 
 // ResidentQGroup is a Metal-only heterogeneous projection group. It reuses three ordinary
-// resident quantized weights for the established decode path and owns one budgeted f16 expansion
+// uploaded or mapped weights for the established decode path and owns one budgeted f16 expansion
 // whose columns preserve the segment order. The current user is mixed Q4_K/Q6_K QKV prefill.
 type ResidentQGroup struct {
-	segments     [3]*ResidentQWeight
+	segments     [3]gpudecode.Weight
 	handle       unsafe.Pointer // retained combined f16 MTLBuffer (nil after Close)
 	n, k         int
 	ready        atomic.Uint32
 	cleanup      runtime.Cleanup
 	shortPrefill bool
 	singleToken  bool
+	directOnly   bool
+	closed       bool
 }
 
-// NewResidentQGroup reserves one combined f16 expansion for three Q4_K/Q6_K weights with a common
-// K. It returns backend.ErrQuantUnsupported when the configured expanded-weight cache budget cannot
-// admit the group, allowing the decoder to retain its established separate-projection fallback.
-func NewResidentQGroup(weights ...*ResidentQWeight) (*ResidentQGroup, error) {
+// NewResidentQGroup groups three Q4_K/Q6_K weights with a common K.
+// Groups using mapped weights read them directly on small batches. Uploaded
+// groups reserve a combined f16 expansion for larger batches. Unsupported
+// shapes or insufficient expansion budget return backend.ErrQuantUnsupported.
+func NewResidentQGroup(weights ...gpudecode.Weight) (*ResidentQGroup, error) {
 	if len(weights) != 3 {
 		return nil, fmt.Errorf("metal: resident quant group needs exactly 3 weights, got %d", len(weights))
 	}
 	k, n := 0, 0
-	for i, w := range weights {
-		if w == nil || w.handle == nil {
+	shortAligned, hasMappedWeight := true, false
+	for i, weight := range weights {
+		_, mapped := weight.(*mappedDecodeWeight)
+		hasMappedWeight = hasMappedWeight || mapped
+		w, ok := projectionStorage(weight)
+		if !ok {
+			return nil, backend.ErrQuantUnsupported
+		}
+		if w.handle == nil {
 			return nil, fmt.Errorf("metal: resident quant group weight %d is nil/closed", i)
 		}
 		if w.qt != qtQ4_K && w.qt != qtQ6_K {
@@ -796,19 +832,26 @@ func NewResidentQGroup(weights ...*ResidentQWeight) (*ResidentQGroup, error) {
 			return nil, fmt.Errorf("metal: resident quant group invalid output width at weight %d", i)
 		}
 		n += w.n
+		shortAligned = shortAligned && w.n%8 == 0
 	}
 	const maxCInt = int(^uint32(0) >> 1)
 	if k <= 0 || n <= 0 || k > maxCInt/n/2 {
 		return nil, fmt.Errorf("metal: resident quant group expansion %dx%d exceeds bridge limit", k, n)
 	}
+	g := &ResidentQGroup{n: n, k: k, directOnly: hasMappedWeight}
+	copy(g.segments[:], weights)
+	g.shortPrefill = n >= 512 && shortAligned && C.mtl_prepare_short_mixed_qkv() != 0
+	if g.directOnly {
+		if !g.shortPrefill {
+			return nil, backend.ErrQuantUnsupported
+		}
+		return g, nil
+	}
 	h := C.mtl_qgroup_alloc(C.int(k * n * 2))
 	if h == nil {
 		return nil, backend.ErrQuantUnsupported
 	}
-	g := &ResidentQGroup{handle: h, n: n, k: k}
-	copy(g.segments[:], weights)
-	g.shortPrefill = n >= 512 && weights[0].n%8 == 0 && weights[1].n%8 == 0 && weights[2].n%8 == 0 &&
-		C.mtl_prepare_short_mixed_qkv() != 0
+	g.handle = h
 	g.singleToken = g.shortPrefill && C.mtl_prepare_mixed_qkv_decode() != 0
 	g.cleanup = runtime.AddCleanup(g, func(p unsafe.Pointer) { C.mtl_qgroup_free(p) }, h)
 	return g, nil
@@ -817,6 +860,7 @@ func NewResidentQGroup(weights ...*ResidentQWeight) (*ResidentQGroup, error) {
 // Close releases the combined f16 expansion. The ordinary segment weights keep their independent
 // lifetime and are closed by their owner. Safe to call more than once.
 func (g *ResidentQGroup) Close() error {
+	g.closed = true
 	if g.handle != nil {
 		g.cleanup.Stop()
 		C.mtl_qgroup_free(g.handle)
@@ -5224,13 +5268,18 @@ func (r *Recorder) RMSNorm(x, g, o *DeviceBuffer, rows, dim int, eps float32) er
 
 // ResidualRMSNorm adds update into residual and normalizes it into out.
 // It returns false for shapes without a fused Metal kernel.
-func (r *Recorder) ResidualRMSNorm(residual, update, gain, out *DeviceBuffer, dim int, eps float32) (bool, error) {
-	if r == nil || r.handle == nil || dim < 1 || dim > math.MaxInt32 {
+func (r *Recorder) ResidualRMSNorm(residual, update, gain, out *DeviceBuffer, rows, dim int, eps float32) (bool, error) {
+	if r == nil || r.handle == nil || rows < 1 || dim < 1 || rows > math.MaxInt32/dim {
 		return false, errors.New("metal: invalid residual RMSNorm shape")
 	}
-	for _, b := range [...]*DeviceBuffer{residual, update, gain, out} {
-		if b == nil || b.handle == nil || b.bytes != 4 || b.n < dim {
-			return false, errors.New("metal: residual RMSNorm requires live float32 row buffers")
+	size := rows * dim
+	for _, operand := range [...]struct {
+		buffer  *DeviceBuffer
+		minimum int
+	}{{residual, size}, {update, size}, {gain, dim}, {out, size}} {
+		b := operand.buffer
+		if b == nil || b.handle == nil || b.bytes != 4 || b.n < operand.minimum {
+			return false, errors.New("metal: residual RMSNorm requires live float32 buffers matching its shape")
 		}
 	}
 	if residual.handle == out.handle || residual.handle == update.handle || residual.handle == gain.handle ||
@@ -5239,7 +5288,7 @@ func (r *Recorder) ResidualRMSNorm(residual, update, gain, out *DeviceBuffer, di
 	}
 	barrier := r.takeBarrier()
 	rc := C.mtl_recorder_residual_rmsnorm(r.handle, residual.handle, update.handle, gain.handle, out.handle,
-		C.int(dim), C.float(eps), barrier)
+		C.int(rows), C.int(dim), C.float(eps), barrier)
 	if rc == 1 {
 		r.pendingBarrier = barrier != 0
 		return false, nil
@@ -5908,7 +5957,16 @@ func (r *Recorder) mappedGatedFFNAdd(x *DeviceBuffer, gate, up, down *mappedDeco
 
 // SupportsShortPrefill reports whether the group can project batches of 2–23 rows directly.
 func (g *ResidentQGroup) SupportsShortPrefill() bool {
-	return g != nil && g.handle != nil && g.shortPrefill
+	return g != nil && !g.closed && g.shortPrefill
+}
+
+// MaxPrefillRows bounds mapped groups to direct tiles without expanding their
+// weights. A zero result means the normal recorder limits apply.
+func (g *ResidentQGroup) MaxPrefillRows() int {
+	if g.directOnly {
+		return 32
+	}
+	return 0
 }
 
 // SupportsSingleToken reports whether the group can project one input row directly.
@@ -5920,19 +5978,22 @@ func (g *ResidentQGroup) SupportsSingleToken() bool {
 // Eligible short M2 batches read the quantized segments directly. Larger
 // batches use the combined f16 expansion.
 func (r *Recorder) QMatMulResidentGroup(x *DeviceBuffer, g *ResidentQGroup, o *DeviceBuffer, m int) error {
-	if g == nil || g.handle == nil {
+	if g == nil || g.closed {
 		return fmt.Errorf("metal: Recorder mixed qgroup is nil/closed")
 	}
-	if m < 1 || (m == 1 && !g.SupportsSingleToken()) || (m > 1 && m < 24 && !g.SupportsShortPrefill()) {
+	if m < 1 || (g.directOnly && m > g.MaxPrefillRows()) || (m == 1 && !g.SupportsSingleToken()) || (m > 1 && m < 24 && !g.SupportsShortPrefill()) {
 		return fmt.Errorf("metal: Recorder mixed qgroup does not support prefill size, got %d", m)
 	}
 	if x.n < m*g.k || o.n < m*g.n {
 		return fmt.Errorf("metal: Recorder mixed qgroup shape mismatch: x=%d (want %d) o=%d (want %d)", x.n, m*g.k, o.n, m*g.n)
 	}
-	for i, w := range g.segments {
-		if w == nil || w.handle == nil {
+	var segments [3]quantProjectionStorage
+	for i, weight := range g.segments {
+		w, _ := projectionStorage(weight)
+		if w.handle == nil {
 			return fmt.Errorf("metal: Recorder mixed qgroup segment %d is nil/closed", i)
 		}
+		segments[i] = w
 	}
 	ready := g.ready.Load()
 	fill := C.int(0)
@@ -5943,7 +6004,7 @@ func (r *Recorder) QMatMulResidentGroup(x *DeviceBuffer, g *ResidentQGroup, o *D
 	// the expansion. Its setup affects the latency of subsequent batch sizes.
 	want := qGroupExpanded
 	direct := C.int(0)
-	if m < 24 {
+	if m < 24 || g.directOnly {
 		want = 0
 		direct = 1
 	} else if m <= 32 {
@@ -5954,11 +6015,12 @@ func (r *Recorder) QMatMulResidentGroup(x *DeviceBuffer, g *ResidentQGroup, o *D
 	}
 	rc := C.mtl_recorder_qmatmul_mixed3(
 		r.handle, x.handle,
-		g.segments[0].handle, C.int(g.segments[0].n), C.int(g.segments[0].qt),
-		g.segments[1].handle, C.int(g.segments[1].n), C.int(g.segments[1].qt),
-		g.segments[2].handle, C.int(g.segments[2].n), C.int(g.segments[2].qt),
+		segments[0].handle, segments[0].offset, C.int(segments[0].n), C.int(segments[0].qt),
+		segments[1].handle, segments[1].offset, C.int(segments[1].n), C.int(segments[1].qt),
+		segments[2].handle, segments[2].offset, C.int(segments[2].n), C.int(segments[2].qt),
 		g.handle, o.handle, C.int(m), C.int(g.k), fill, direct, r.takeBarrier(),
 	)
+	runtime.KeepAlive(g)
 	if rc != 0 {
 		return fmt.Errorf("metal: Recorder mixed qgroup failed (%d)", int(rc))
 	}
