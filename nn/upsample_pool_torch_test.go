@@ -166,3 +166,40 @@ func TestFoldBatchNormMatchesTorch(t *testing.T) {
 		t.Error("FoldBatchNorm accepted a mis-shaped variance")
 	}
 }
+
+// TestUpsamplePoolNonFinite pins the two infinity cases PyTorch handles exactly:
+// nearest resizing copies ±Inf instead of multiplying it by a zero weight, and a
+// padded max-pool window whose only real element is −Inf still sends its gradient
+// to that element rather than to the cropped-away padding.
+func TestUpsamplePoolNonFinite(t *testing.T) {
+	cpu, _ := backend.Get(backend.CPU)
+	for _, be := range []backend.Backend{cpu, backend.Reference()} {
+		x := tensor.FromFloat64(tensor.Shape{1, 1, 1, 1}, []float64{math.Inf(1)})
+		ctx := backend.NewContext().WithBackend(be)
+		y, err := backend.Execute(ctx, backend.OpUpsample2D, []*tensor.Tensor{x}, backend.UpsampleAttrs{OutH: 2, OutW: 3})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, v := range y[0].Storage().F64() {
+			if !math.IsInf(v, 1) {
+				t.Fatalf("%s nearest output %d = %v, want +Inf", be.Name(), i, v)
+			}
+		}
+	}
+	tape := autograd.NewTape()
+	x := tensor.FromFloat64(tensor.Shape{1, 1, 1, 1}, []float64{math.Inf(-1)})
+	y, err := (&nn.MaxPool2D{Kernel: 3, Stride: 1, Pad: 1}).Forward(tape.Context(), x)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loss, err := backend.Execute(tape.Context(), backend.OpSum, []*tensor.Tensor{y}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tape.Backward(loss[0]); err != nil {
+		t.Fatal(err)
+	}
+	if g := tape.Grad(x).Storage().F64()[0]; g != 1 {
+		t.Fatalf("gradient of the −Inf element = %v, want 1", g)
+	}
+}

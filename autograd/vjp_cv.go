@@ -6,6 +6,7 @@ import (
 	"github.com/jxsl13/goai/internal/parallel"
 	"github.com/jxsl13/goai/internal/spatialpad"
 	"github.com/jxsl13/goai/tensor"
+	"math"
 )
 
 // CV VJPs (§T24b, closes §B24). Direct-loop implementations mirroring the
@@ -279,8 +280,10 @@ func avgPoolBackF32(gs, gxs []float32, planes, h, w, ho, wo, k, s int, inv float
 
 // paddedPoolVJP applies PoolAttrs.Pad around an unpadded pooling gradient: it pads the
 // input exactly as the forward kernels do, runs the gradient on the padded input, and
-// crops the padding off the result. Gradient routed to a −Inf max-pool pad cannot occur
-// because the pad never wins a window that has a real element.
+// crops the padding off the result. For max pooling the gradient pads with NaN rather than
+// the forward's −Inf: the backward routes to the first element equal to the window maximum,
+// and NaN equals nothing, so a window whose real elements are all −Inf still routes to a
+// real element instead of to the padding that is then cropped away.
 func paddedPoolVJP(isMax bool, inner VJP) VJP {
 	return func(ctx *backend.Context, in, out []*tensor.Tensor, attrs backend.Attrs, g *tensor.Tensor) ([]*tensor.Tensor, error) {
 		pa, _ := attrs.(backend.PoolAttrs)
@@ -290,6 +293,11 @@ func paddedPoolVJP(isMax bool, inner VJP) VJP {
 		xp, unpadded, err := spatialpad.PoolInput(in[0], attrs, isMax)
 		if err != nil {
 			return nil, err
+		}
+		if isMax {
+			if xp, err = spatialpad.Pad(in[0], pa.Pad, math.NaN()); err != nil {
+				return nil, err
+			}
 		}
 		grads, err := inner(ctx, []*tensor.Tensor{xp}, out, unpadded, g)
 		if err != nil {
