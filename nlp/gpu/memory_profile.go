@@ -16,6 +16,7 @@ import (
 	"github.com/jxsl13/goai/internal/nemotronh"
 	"github.com/jxsl13/goai/internal/spark"
 	"github.com/jxsl13/goai/nlp"
+	"github.com/jxsl13/goai/nn"
 )
 
 // ModelMemory describes decoder residency and scratch requirements in bytes.
@@ -352,10 +353,12 @@ func mappedMoEMemoryProfile(raw *gguf.RawFileHandle, model *nlp.QuantMixtral, he
 		return ModelMemory{}, err
 	}
 	var experts, shared int
+	var groupedQKV int64
 	for _, block := range model.Blocks {
 		if block == nil || block.MoE == nil {
 			continue
 		}
+		groupedQKV += residentMoEQKVExpansionBytes(block.Wq, block.Wk, block.Wv)
 		experts = max(experts, len(block.MoE.Experts))
 		if s := block.MoE.Shared; s != nil {
 			shared = max(shared, s.Gate.Out)
@@ -363,8 +366,28 @@ func mappedMoEMemoryProfile(raw *gguf.RawFileHandle, model *nlp.QuantMixtral, he
 	}
 	m.ScratchPerRow = decoderScratchBytes(c.Dim, c.Heads*headDim, heads*headDim, c.Hidden,
 		experts, shared, true, false)
-	m.FixedScratch = m.ScratchPerRow + 4*int64(c.Vocab) + 2*int64(headDim)
+	m.FixedScratch = m.ScratchPerRow + 4*int64(c.Vocab) + 2*int64(headDim) + groupedQKV
 	return m, nil
+}
+
+// The mapped MoE constructor uploads its attention projections. A
+// mixed Q4_K/Q6_K group also retains an FP16 expansion for prefill.
+func residentMoEQKVExpansionBytes(q, k, v *nn.QuantLinear) int64 {
+	if q == nil || k == nil || v == nil || q.QT == k.QT && q.QT == v.QT {
+		return 0
+	}
+	var rows int64
+	for _, weight := range [3]*nn.QuantLinear{q, k, v} {
+		if (weight.QT != gguf.Q4_K && weight.QT != gguf.Q6_K) ||
+			weight.In != q.In || weight.Out < 1 {
+			return 0
+		}
+		rows += int64(weight.Out)
+	}
+	if q.In < 1 || int64(q.In) > math.MaxInt32/2/rows {
+		return 0
+	}
+	return 2 * rows * int64(q.In)
 }
 
 func nemotronHMemoryProfile(raw *gguf.RawFileHandle, w nemotronh.Weights, layout nemotronHMetalLayout) (ModelMemory, error) {

@@ -78,3 +78,20 @@ func TestWindowedProfileContextFit(t *testing.T) {
 		}
 	}
 }
+
+func TestResidentMoEQKVExpansionBytes(t *testing.T) {
+	q := &nn.QuantLinear{QT: gguf.Q4_K, In: 2048, Out: 4096}
+	k := &nn.QuantLinear{QT: gguf.Q4_K, In: 2048, Out: 512}
+	v := &nn.QuantLinear{QT: gguf.Q6_K, In: 2048, Out: 512}
+	if got, want := residentMoEQKVExpansionBytes(q, k, v), int64(2*2048*(4096+512+512)); got != want {
+		t.Fatalf("mixed QKV expansion requires %d bytes, want %d", got, want)
+	}
+	v.QT = gguf.Q4_K
+	if got := residentMoEQKVExpansionBytes(q, k, v); got != 0 {
+		t.Fatalf("same-quant QKV allocated an unexpected %d bytes", got)
+	}
+	v.QT = gguf.Q8_0
+	if got := residentMoEQKVExpansionBytes(q, k, v); got != 0 {
+		t.Fatalf("unsupported mixed QKV allocated an unexpected %d bytes", got)
+	}
+}
