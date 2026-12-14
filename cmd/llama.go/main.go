@@ -78,7 +78,7 @@ func run(ctx context.Context, cfg settings) error {
 	if err != nil {
 		return fmt.Errorf("llama.go: resolve checkpoint: %w", err)
 	}
-	raw, err := gguf.OpenRawModel(modelPath)
+	raw, err := gguf.OpenRawModel(modelPath, cfg.loadMode)
 	if err != nil {
 		return err
 	}

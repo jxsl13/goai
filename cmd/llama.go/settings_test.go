@@ -7,6 +7,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/nlp"
 )
 
@@ -213,5 +214,31 @@ func TestLlamaServerThinkingDefaultUsesTemplateCapabilities(t *testing.T) {
 				t.Fatalf("got thinking %t, want %t", *got, *tc.want)
 			}
 		})
+	}
+}
+
+func TestLlamaServerLoadMode(t *testing.T) {
+	env := func(key string) (string, bool) { return "none", key == "LLAMA_ARG_LOAD_MODE" }
+	for _, tc := range []struct {
+		name string
+		args []string
+		mode gguf.LoadMode
+	}{
+		{"environment", nil, gguf.LoadBuffered},
+		{"long flag", []string{"--load-mode", "mmap"}, gguf.LoadMmap},
+		{"short flag", []string{"-lm", "auto"}, gguf.LoadAuto},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := parseSettings(append([]string{"-m", "test.gguf"}, tc.args...), io.Discard, env)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.loadMode != tc.mode {
+				t.Fatalf("load mode=%v, want %v", cfg.loadMode, tc.mode)
+			}
+		})
+	}
+	if _, err := parseSettings([]string{"-m", "test.gguf", "--load-mode", "invalid"}, io.Discard, noEnvironment); err == nil {
+		t.Fatal("accepted an invalid load mode")
 	}
 }

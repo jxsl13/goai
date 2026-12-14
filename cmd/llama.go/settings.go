@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/internal/checkpoint"
 	"github.com/jxsl13/goai/nlp"
 	"github.com/jxsl13/goai/nlp/gpu"
@@ -20,6 +21,7 @@ import (
 
 type settings struct {
 	modelSource                               checkpoint.Source
+	loadMode                                  gguf.LoadMode
 	host, apiPrefix, apiKey, chatTemplate     string
 	aliases                                   []string
 	strictModelName                           bool
@@ -43,6 +45,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	var alias string
 	var speculative string
 	var offload string
+	var loadMode string
 	var reasoning string
 	var ignoreEOS bool
 	var seed int64
@@ -50,6 +53,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	var temp, topP, minP, repetition, presence, frequency float64
 	fs.BoolVar(&cfg.version, "version", false, "show the build revision and Go version")
 	fs.StringVar(&cfg.modelSource.Path, "model", "", "local GGUF file or first shard")
+	fs.StringVar(&loadMode, "load-mode", "auto", "checkpoint loading: auto, mmap, or none (buffered)")
 	fs.StringVar(&cfg.modelSource.URL, "model-url", "", "HTTP(S) URL to a GGUF model")
 	fs.StringVar(&cfg.modelSource.Repo, "hf-repo", "", "Hugging Face GGUF repo as owner/repository[:quant]")
 	fs.StringVar(&cfg.modelSource.File, "hf-file", "", "explicit GGUF file inside the Hugging Face repo")
@@ -100,6 +104,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		aliases   []string
 	}{
 		{"model", "LLAMA_ARG_MODEL", []string{"m"}},
+		{"load-mode", "LLAMA_ARG_LOAD_MODE", []string{"lm"}},
 		{"model-url", "LLAMA_ARG_MODEL_URL", []string{"mu"}},
 		{"hf-repo", "LLAMA_ARG_HF_REPO", []string{"hf", "hfr"}},
 		{"hf-file", "LLAMA_ARG_HF_FILE", []string{"hff"}},
@@ -209,6 +214,16 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	}
 	if offload != "auto" && offload != "all" {
 		return cfg, fmt.Errorf("llama.go: --n-gpu-layers %q is unsupported on the full-offload Metal server", offload)
+	}
+	switch loadMode {
+	case "auto":
+		cfg.loadMode = gguf.LoadAuto
+	case "mmap":
+		cfg.loadMode = gguf.LoadMmap
+	case "none":
+		cfg.loadMode = gguf.LoadBuffered
+	default:
+		return cfg, fmt.Errorf("llama.go: --load-mode must be auto, mmap, or none")
 	}
 	cfg.modelSource.Cache, _ = lookupEnv("LLAMA_CACHE")
 	if err := cfg.modelSource.Validate(); err != nil {

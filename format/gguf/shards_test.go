@@ -1,6 +1,7 @@
 package gguf
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
@@ -47,6 +48,41 @@ func TestOpenRawModel(t *testing.T) {
 		if err != nil || got.Storage().F32()[0] != want {
 			t.Fatalf("%s: %v, %v", name, got, err)
 		}
+	}
+	mapped := h.owner != nil && len(h.owner.mappings) == 3
+	for _, tc := range []struct {
+		name string
+		mode LoadMode
+	}{
+		{"buffered", LoadBuffered},
+		{"mmap", LoadMmap},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file, err := OpenRawModel(first, tc.mode)
+			if tc.mode == LoadMmap && !mapped {
+				if err == nil {
+					file.Close()
+					t.Fatal("required mapping fell back to buffered IO")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer file.Close()
+			wantMappings := 0
+			if tc.mode == LoadMmap {
+				wantMappings = 3
+			}
+			if file.owner == nil || len(file.owner.mappings) != wantMappings {
+				t.Fatalf("expected %d shard mappings", wantMappings)
+			}
+			for name, tensor := range h.Tensors {
+				if !bytes.Equal(file.Tensors[name].Data, tensor.Data) {
+					t.Fatalf("load mode changed bytes of %q", name)
+				}
+			}
+		})
 	}
 	alias := *h
 	if err := alias.Close(); err != nil {

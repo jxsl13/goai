@@ -8,10 +8,21 @@ import (
 
 // OpenRawModel opens an ordinary GGUF or a numbered GGUF model beginning at
 // its first shard (name-00001-of-NNNNN.gguf). Metadata comes from the first
-// shard, which may contain no tensors. All tensor bytes retain OpenRaw's
-// original backing storage until the returned handle is closed.
-func OpenRawModel(path string) (_ *RawFileHandle, err error) {
-	first, err := OpenRaw(path)
+// shard, which may contain no tensors. The optional load mode applies to
+// every file and defaults to LoadAuto. Keep the handle open while using its
+// tensor bytes.
+func OpenRawModel(path string, modes ...LoadMode) (_ *RawFileHandle, err error) {
+	mode := LoadAuto
+	if len(modes) > 1 {
+		return nil, fmt.Errorf("gguf: specify at most one checkpoint load mode")
+	}
+	if len(modes) == 1 {
+		mode = modes[0]
+		if mode > LoadBuffered {
+			return nil, fmt.Errorf("gguf: invalid checkpoint load mode %d", mode)
+		}
+	}
+	first, err := openRawFile(path, mode)
 	if err != nil {
 		return nil, err
 	}
@@ -60,7 +71,7 @@ func OpenRawModel(path string) (_ *RawFileHandle, err error) {
 	}
 	for i := 1; i < int(count); i++ {
 		name := fmt.Sprintf("%s-%05d-of-%05d.gguf", stem, i+1, count)
-		part, err := OpenRaw(name)
+		part, err := openRawFile(name, mode)
 		if err != nil {
 			return nil, fmt.Errorf("gguf: open shard %d: %w", i+1, err)
 		}
