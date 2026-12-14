@@ -490,28 +490,17 @@ func (m *QuantQwen35) deltaNetRows(ctx *backend.Context, st *Qwen35DecodeState, 
 	}
 
 	// Convolution and state updates consume the projected rows in token order.
-	win := st.conv[l]
 	out := qwen35Scratch(&work.mix, rows*vd)
 	convolved := qwen35Scratch(&work.conv, rows*cd)
+	var savedWindow []float32
+	if checkpoint != nil {
+		savedWindow = checkpoint.conv[l]
+	}
+	qwen35ConvolveRows(input, d.Conv, st.conv[l], convolved, savedWindow, cd, kw)
 	sd, kd := c.StateDim, c.keyDim()
 	scale := float32(1 / math.Sqrt(float64(sd)))
 	for row := range rows {
-		qkv, _ := input.row(row)
 		mixed := convolved[row*cd : (row+1)*cd]
-		for ch := range cd {
-			taps := d.Conv[ch*kw:][:kw]
-			s := taps[kw-1] * qkv[ch]
-			for t := range kw - 1 {
-				s += taps[t] * win[t*cd+ch]
-			}
-			mixed[ch] = silu32(s)
-		}
-		copy(win, win[cd:])
-		copy(win[(kw-2)*cd:], qkv)
-		if checkpoint != nil && row == 0 {
-			copy(checkpoint.conv[l], win)
-		}
-
 		q, k := mixed[:kd], mixed[kd:2*kd]
 		for i := range c.KeyHeads {
 			l2NormInPlace(q[i*sd:(i+1)*sd], c.Eps)
@@ -549,6 +538,44 @@ func (m *QuantQwen35) deltaNetRows(ctx *backend.Context, st *Qwen35DecodeState, 
 		update(0, c.ValueHeads)
 	}
 	return qwen35Project(ctx, &work.mixerOutput, d.Out, tensor.WrapFloat32(tensor.Shape{rows, vd}, out))
+}
+
+// qwen35ConvolveRows advances each channel's convolution window in token
+// order. Independent channel ranges can share the same worker pool as DeltaNet.
+func qwen35ConvolveRows(input qwen35Pair, weights, window, out, savedWindow []float32, width, taps int) {
+	rows := len(out) / width
+	convolve := func(first, last int) {
+		for row := range rows {
+			qkv, _ := input.row(row)
+			mixed := out[row*width : (row+1)*width]
+			for ch := first; ch < last; ch++ {
+				w := weights[ch*taps:][:taps]
+				s := w[taps-1] * qkv[ch]
+				for tap := range taps - 1 {
+					s += w[tap] * window[tap*width+ch]
+				}
+				mixed[ch] = silu32(s)
+			}
+			for tap := range taps - 2 {
+				dst, src := tap*width, (tap+1)*width
+				copy(window[dst+first:dst+last], window[src+first:src+last])
+			}
+			lastTap := (taps - 2) * width
+			copy(window[lastTap+first:lastTap+last], qkv[first:last])
+			if savedWindow != nil && row == 0 {
+				for tap := range taps - 1 {
+					base := tap * width
+					copy(savedWindow[base+first:base+last], window[base+first:base+last])
+				}
+			}
+		}
+	}
+	// Keep small recurrent layers inline where dispatch costs more than the work.
+	if rows*width >= 8192 {
+		parallel.Rows(width, convolve)
+	} else {
+		convolve(0, width)
+	}
 }
 
 // A packed projection puts both bands in each row. Split projections
