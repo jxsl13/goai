@@ -30,10 +30,25 @@ type BatchSchedulerConfig struct {
 	ReusePrompt bool
 	// Speculative controls prompt lookup for greedy requests on supporting decoders.
 	Speculative SpeculativeMode
+	// Admit checks the first queued request before reserving a decoder slot.
+	// Returning false leaves the queue in order. A lone request starts immediately.
+	Admit func(AdmissionState) bool
 	// Preempt asks the scheduler to return one running sequence to the queue when
 	// no decoder slot is available. The next admission recomputes its cached
 	// prefix. A nil policy preserves the running sequences.
 	Preempt func(BatchMetrics) bool
+}
+
+// AdmissionState is the scheduler's snapshot for an admission decision.
+type AdmissionState struct {
+	// Running is the number of sequences that already hold decoder slots.
+	Running int
+	// KVTokens counts live tokens and pending prompt positions in those sequences.
+	KVTokens int
+	// CandidatePrompt is the number of tokens the first queued request will need.
+	CandidatePrompt int
+	// StepEWMA is the smoothed duration of completed decode iterations.
+	StepEWMA time.Duration
 }
 
 // BatchMetrics is a snapshot of admission, generated tokens and logical KV use.
