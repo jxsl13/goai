@@ -6,6 +6,9 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from http.client import HTTPException
 from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
+import fcntl
+import hashlib
 import json
 import math
 import os
@@ -170,7 +173,8 @@ def run_trace(url, engine, jobs, trace, concurrency, timeout):
             with lock:
                 active -= 1
 
-    with ThreadPoolExecutor(max_workers=concurrency) as pool:
+    pool = ThreadPoolExecutor(max_workers=concurrency)
+    try:
         start = time.monotonic()
         for job, offset in zip(jobs, trace, strict=True):
             due = start + offset
@@ -180,6 +184,9 @@ def run_trace(url, engine, jobs, trace, concurrency, timeout):
             batches.append(pool.submit(run, job, due))
         samples = [s for batch in batches for s in batch.result()]
         elapsed = time.monotonic() - start
+    finally:
+        # If interrupted, let launch stop the server before waiting on active HTTP reads.
+        pool.shutdown(wait=False, cancel_futures=True)
     return samples, elapsed, peak
 
 
@@ -318,25 +325,9 @@ def host_info():
             "cpu": sysctl("machdep.cpu.brand_string") or platform.processor(),
             "memory_bytes": int(memory) if memory.isdecimal() else None}
 
-def compare(args, engines, workloads):
-    for engine in engines:
-        if total_context(engine, 1, args.context) < args.context:
-            raise ValueError(f"{engine['name']} context_pool_limit must fit one request of {args.context} tokens")
-    report = {
-        "machine": platform.platform(), "host": host_info(),
-        "engines": engines, "python": platform.python_version(),
-        "transformers": args.transformers_version,
-        "seed": args.seed, "arrival_rate_jobs_s": args.rate, "jobs": args.requests,
-        "context": args.context, "agent_prefix": args.agent_prefix,
-        "tokenizer": str(args.tokenizer.resolve()),
-        "timing": "TTFT and E2E include client queueing; ITL measures inter-event gaps.",
-        "memory": "Peak sampled RSS of server and descendants; shared pages may be counted twice.",
-        "runs": [],
-    }
-    traces = {w: arrivals(args.rate, args.requests, args.seed) for w in args.workloads}
+def run_plan(args, engines):
     for repeat in range(args.repeats):
         for wi, workload in enumerate(args.workloads):
-            jobs = workloads.jobs(workload, args.requests)
             for ci, concurrency in enumerate(args.concurrency):
                 # Rotate the first engine across cases and reverse on repetitions.
                 offset = (wi + ci) % len(engines)
@@ -344,41 +335,103 @@ def compare(args, engines, workloads):
                 if repeat % 2:
                     order.reverse()
                 for engine in order:
-                    name = f"{repeat + 1}-{workload}-{concurrency}-{engine['name']}"
-                    print(name, flush=True)
-                    log = args.output.parent / f"{args.output.stem}-{name}.log"
-                    run = {"engine": engine["name"], "workload": workload,
-                           "concurrency": concurrency, "repeat": repeat + 1, "log": log.name}
-                    if any("{context_total}" in arg for arg in engine["command"]):
-                        run["context_total"] = total_context(engine, concurrency, args.context)
-                    try:
-                        with launch(engine, concurrency, args.context, log, args.timeout) as (url, rss, argv):
-                            run["command"] = argv
-                            warm = [{"role": "user", "content": "Say hello."}]
-                            sample, _ = chat(url, engine["model"], warm, 8, False,
-                                             engine.get("request_options", {}), args.timeout, time.monotonic())
-                            if sample.error:
-                                raise RuntimeError("warmup: " + sample.error)
-                            samples, elapsed, peak = run_trace(url, engine, jobs, traces[workload],
-                                                         concurrency, args.timeout)
-                            run.update(summary=summarize(samples, elapsed), samples=[asdict(s) for s in samples],
-                                       elapsed=elapsed, peak_workers=peak, peak_rss_mib=rss.peak / 1024)
-                    except (OSError, RuntimeError) as exc:
-                        run["error"] = str(exc)
-                    report["runs"].append(run)
-                    write_report(args.output, report)
+                    yield repeat + 1, workload, concurrency, engine
+
+
+def run_key(run):
+    return run.get("repeat"), run.get("workload"), run.get("concurrency"), run.get("engine")
+
+
+def comparison_fingerprint(jobs, traces):
+    source = Path(__file__)
+    digest = hashlib.sha256()
+    for path in (source, source.with_name("serve_workload.py")):
+        digest.update(path.read_bytes())
+    for name in sorted(jobs):
+        digest.update(json.dumps([name, traces[name], [asdict(job) for job in jobs[name]]],
+                                 sort_keys=True).encode())
+    return digest.hexdigest()
+
+
+def compare(args, engines, workloads):
+    for engine in engines:
+        if total_context(engine, 1, args.context) < args.context:
+            raise ValueError(f"{engine['name']} context_pool_limit must fit one request of {args.context} tokens")
+    jobs = {w: workloads.jobs(w, args.requests) for w in args.workloads}
+    traces = {w: arrivals(args.rate, args.requests, args.seed) for w in args.workloads}
+    plan = list(run_plan(args, engines))
+    report = {
+        "machine": platform.platform(), "host": host_info(),
+        "engines": engines, "python": platform.python_version(),
+        "transformers": args.transformers_version,
+        "seed": args.seed, "arrival_rate_jobs_s": args.rate, "jobs": args.requests,
+        "context": args.context, "agent_prefix": args.agent_prefix,
+        "workloads": list(args.workloads), "concurrency": list(args.concurrency),
+        "repeats": args.repeats, "timeout": args.timeout,
+        "fingerprint": comparison_fingerprint(jobs, traces),
+        "tokenizer": str(args.tokenizer.resolve()),
+        "timing": "TTFT and E2E include client queueing; ITL measures inter-event gaps.",
+        "memory": "Peak sampled RSS of server and descendants; shared pages may be counted twice.",
+        "runs": [],
+    }
+    if args.resume:
+        previous = json.loads(args.output.read_text())
+        if not isinstance(previous, dict) or any(
+            key != "runs" and previous.get(key) != value for key, value in report.items()
+        ):
+            raise ValueError("resume requires the original engines, settings, workloads and benchmark version")
+        runs = previous.get("runs")
+        expected = [(repeat, workload, concurrency, engine["name"])
+                    for repeat, workload, concurrency, engine in plan]
+        if (not isinstance(runs, list) or len(runs) > len(expected) or
+                any(not isinstance(run, dict) or ("summary" not in run and "error" not in run) for run in runs) or
+                [run_key(run) for run in runs] != expected[:len(runs)]):
+            raise ValueError("resume report has an invalid run sequence")
+        report["runs"] = runs
+        if len(runs) == len(plan):
+            write_report(args.output, report)
+    else:
+        write_report(args.output, report)
+    session = datetime.now(timezone.utc).isoformat()
+    for repeat, workload, concurrency, engine in plan[len(report["runs"]):]:
+        name = f"{repeat}-{workload}-{concurrency}-{engine['name']}"
+        print(name, flush=True)
+        log = args.output.parent / f"{args.output.stem}-{name}.log"
+        run = {"engine": engine["name"], "workload": workload, "concurrency": concurrency,
+               "repeat": repeat, "log": log.name, "session": session}
+        if any("{context_total}" in arg for arg in engine["command"]):
+            run["context_total"] = total_context(engine, concurrency, args.context)
+        try:
+            with launch(engine, concurrency, args.context, log, args.timeout) as (url, rss, argv):
+                run["command"] = argv
+                warm = [{"role": "user", "content": "Say hello."}]
+                sample, _ = chat(url, engine["model"], warm, 8, False,
+                                 engine.get("request_options", {}), args.timeout, time.monotonic())
+                if sample.error:
+                    raise RuntimeError("warmup: " + sample.error)
+                samples, elapsed, peak = run_trace(url, engine, jobs[workload], traces[workload],
+                                                 concurrency, args.timeout)
+                run.update(summary=summarize(samples, elapsed), samples=[asdict(s) for s in samples],
+                           elapsed=elapsed, peak_workers=peak, peak_rss_mib=rss.peak / 1024)
+        except (OSError, RuntimeError) as exc:
+            run["error"] = str(exc)
+        report["runs"].append(run)
+        write_report(args.output, report)
     return report
 
 
-def write_report(path, report):
+def write_atomic(path, text):
     tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(report, indent=2) + "\n")
+    tmp.write_text(text, encoding="utf-8")
     tmp.replace(path)
+
+
+def write_report(path, report):
+    write_atomic(path, json.dumps(report, indent=2) + "\n")
     table = path.with_suffix(".md")
     if table == path:
         table = path.with_suffix(".report.md")
-    table.write_text(markdown(report), encoding="utf-8")
-
+    write_atomic(table, markdown(report))
 
 def markdown(report):
     lines = [
@@ -419,6 +472,8 @@ def markdown(report):
         peak = max((r.get("peak_workers", 0) for r in runs), default=0)
         lines.append(f"| {workload} | {concurrency} | {peak} | {engine} | {good}/{total} | {median('request_s')} | {median('output_tok_s')} | {median('median_input_tokens')} | {pair('ttft')} | {pair('itl')} | {pair('tpot')} | {median('e2e_p99_ms')} | {rss_cell} |")
     lines.extend(["", "Rate and latency cells are medians across runs. Peak RSS is the largest sample across runs."])
+    if len({r.get("session") for r in report["runs"]}) > 1:
+        lines.extend(["", "This comparison resumed across multiple sessions. Session start times are recorded in JSON."])
     if failures:
         lines.extend(["", "## Failures", "", *failures])
     return "\n".join(lines) + "\n"
@@ -451,6 +506,7 @@ def main():
     parser.add_argument("--engines", type=Path, required=True)
     parser.add_argument("--tokenizer", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--resume", action="store_true", help="continue run order from the report at --output")
     parser.add_argument("--workloads", nargs="+", choices=WORKLOADS, default=WORKLOADS)
     parser.add_argument("--concurrency", nargs="+", type=int, default=[1, 2, 4, 8, 16, 64])
     parser.add_argument("--requests", type=int, default=64)
@@ -466,6 +522,8 @@ def main():
         math.isfinite(args.rate) and math.isfinite(args.timeout) and min(args.rate, args.timeout) > 0
     ):
         parser.error("capacities, arrival rate and timeout must be positive")
+    if len(set(args.workloads)) != len(args.workloads) or len(set(args.concurrency)) != len(args.concurrency):
+        parser.error("workloads and concurrency values must be unique")
     if "mixed" in args.workloads and args.requests < 3:
         parser.error("mixed needs at least three requests")
     from importlib.metadata import version
@@ -474,8 +532,24 @@ def main():
     args.transformers_version = version("transformers")
     tokenizer = AutoTokenizer.from_pretrained(args.tokenizer, local_files_only=True)
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    compare(args, load_manifest(args.engines), Workloads(tokenizer, args.agent_prefix))
+    with args.output.with_suffix(args.output.suffix + ".lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            parser.error("another comparison is writing to the output report")
+        try:
+            compare(args, load_manifest(args.engines), Workloads(tokenizer, args.agent_prefix))
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
+
+
+def interrupt(signum, _frame):
+    raise KeyboardInterrupt(signum)
 
 
 if __name__ == "__main__":
-    main()
+    signal.signal(signal.SIGTERM, interrupt)
+    try:
+        main()
+    except KeyboardInterrupt as exc:
+        raise SystemExit(128 + (exc.args[0] if exc.args else signal.SIGINT)) from None
