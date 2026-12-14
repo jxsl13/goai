@@ -28,15 +28,14 @@ kernel void grid_sample(device const float *x [[buffer(0)]],
     for (int k = 0; k < 4; k++) {
         float xx = x0 + float(k & 1), yy = y0 + float(k >> 1);
         bool inside = xx >= 0.0f && xx < float(w) && yy >= 0.0f && yy < float(h); // false for NaN
-        index[k] = inside ? int(yy) * int(w) + int(xx) : 0;
-        weight[k] = inside ? weight[k] : 0.0f;
+        index[k] = inside ? int(yy) * int(w) + int(xx) : -1;
     }
     uint plane = h * w;
     for (uint ch = 0; ch < c; ch++) {
         device const float *src = x + (b * c + ch) * plane;
         float sum = 0.0f;
         for (int k = 0; k < 4; k++) {
-            sum += weight[k] * src[index[k]];
+            if (index[k] >= 0) sum += weight[k] * src[index[k]];
         }
         out[(b * c + ch) * points + p] = sum;
     }

@@ -26,4 +26,5 @@ func TestGridSampleTorchParity(t *testing.T) {
 		t.Fatal("metal has no f32 grid_sample kernel")
 	}
 	opfixture.CheckGridSample(t, mb, tensor.F32, 2e-6)
+	opfixture.CheckGridSamplePadding(t, mb, tensor.F32)
 }

@@ -22,6 +22,8 @@ func TestGridSampleTorchParity(t *testing.T) {
 		dtype tensor.Dtype
 		tol   float64
 	}{{tensor.F64, 1e-12}, {tensor.F32, 1e-5}} {
+		opfixture.CheckGridSamplePadding(t, backend.Reference(), dt.dtype)
+		opfixture.CheckGridSamplePadding(t, cpu, dt.dtype)
 		ref := opfixture.CheckGridSample(t, backend.Reference(), dt.dtype, dt.tol)
 		got := opfixture.CheckGridSample(t, cpu, dt.dtype, dt.tol)
 		for key, r := range ref {

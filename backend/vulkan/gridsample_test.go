@@ -26,4 +26,5 @@ func TestGridSampleTorchParity(t *testing.T) {
 		t.Fatal("vulkan has no f32 grid_sample kernel")
 	}
 	opfixture.CheckGridSample(t, vb, tensor.F32, 2e-6)
+	opfixture.CheckGridSamplePadding(t, vb, tensor.F32)
 }
