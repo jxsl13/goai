@@ -111,6 +111,9 @@ func newQuantMetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, sequences int,
 	if err != nil {
 		return nil, err
 	}
+	if contextLimit == 0 && raw.Metadata["general.architecture"] == "k2-horizon" {
+		contextLimit = min(8192, model.Config.Ctx)
+	}
 	if contextLimit < 0 || contextLimit > model.Config.Ctx {
 		return nil, fmt.Errorf("nlp/gpu: dense cache limit %d outside [0,%d]", contextLimit, model.Config.Ctx)
 	}

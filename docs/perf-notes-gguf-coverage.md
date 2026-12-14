@@ -18,7 +18,7 @@ table. Individual checkpoints still need loader and runtime verification.
 | LFM2 and LFM3 text decoders | 44.55% | 45.62% | 45.62% | 79.87% |
 | LFM2, LFM2 MoE, and LFM3 text decoders | 45.37% | 46.44% | 46.44% | 79.87% |
 | Add Hunyuan Dense text decoding | 45.91% | 46.98% | 46.98% | 79.87% |
-| Add Hunyuan Dense text decoding | 45.91% | 46.98% | 46.98% | 79.87% |
+| Add dense K2 Horizon text decoding | 46.26% | 47.33% | 47.33% | 79.87% |
 
 The text decoder gain includes Inkling 2, dense Qwen2 and Qwen3, Granite,
 and Phi-3. The next measurement includes dense LFM2. BERT accounts for the additional 1.07 percentage points of
@@ -139,3 +139,19 @@ and the same Q4_K_M checkpoint. The drivers use synthetic inputs with
 matched lengths. Median Metal prefill was 1,425.50 tok/s in GoAI and
 1,394.46 tok/s in llama.cpp at 512 tokens. Single-sequence decode was
 101.20 versus 118.16 tok/s at 128 tokens.
+
+
+## Dense K2 Horizon text decoding
+
+The dense K2 Horizon decoder reuses the Llama-style projection and cache
+paths, with independent RMS normalization groups across each residual row.
+CPU and Metal both reproduced all 20 greedy tokens from llama.cpp b13171
+Metal on three raw prompts, including the longer context probe. The
+corresponding llama.cpp CPU run chose a different continuation on the short
+prompt. The comparison used Diplodocus-preview Q4_K_M with matching input
+token IDs in all runs.
+
+The checkpoint contains 6,327,738,208 bytes and has SHA-256
+`32c4d81cacb4af48c61e852e8bca2d974548900aca337088c14c2869e15311e4`.
+The native fixture also checks grouped normalization and mapped decoding
+across a prompt append and an incremental decode step.

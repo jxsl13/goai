@@ -38,6 +38,7 @@ var quantDenseMappedGGUFDecoders = map[string]func(map[string]any, map[string]gg
 	"hunyuan-dense": func(meta map[string]any, tensors map[string]gguf.QuantTensor) (*QuantLlama, error) {
 		return quantLlamaArchFromGGUF("hunyuan-dense", meta, tensors, true)
 	},
+	"k2-horizon": quantK2HorizonFromGGUF,
 	"llama": func(meta map[string]any, tensors map[string]gguf.QuantTensor) (*QuantLlama, error) {
 		return quantLlamaFromGGUF(meta, tensors, true)
 	},
@@ -81,6 +82,7 @@ var quantGGUFDecoders = map[string]quantGGUFDecoder{
 	"granite":       quantGGUFLoader(QuantGraniteFromGGUF),
 	"hunyuan-dense": quantMappedGGUFLoader(QuantDenseFromMappedGGUF),
 	"jamba":         quantGGUFLoader(QuantJambaFromGGUF),
+	"k2-horizon":    quantMappedGGUFLoader(quantK2HorizonFromMappedGGUF),
 	"lfm2":          quantMappedGGUFLoader(loadQuantLFM),
 	"lfm2moe":       quantMappedGGUFLoader(loadQuantLFM),
 	"lfm3":          quantMappedGGUFLoader(loadQuantLFM),

@@ -197,7 +197,7 @@ func (m *QuantLlama) decodeRows(ctx *backend.Context, cache *LlamaCache, x *tens
 		attn.Scale = cfg.AttentionMult * math.Sqrt(float64(cfg.Dim/cfg.Heads))
 	}
 	for l, b := range m.Blocks {
-		xb, err := quantRMSNorm(ctx, b.AttnNorm, x, normScratch)
+		xb, err := m.normalize(ctx, b.AttnNorm, x, normScratch)
 		if err != nil {
 			return nil, err
 		}
@@ -234,7 +234,7 @@ func (m *QuantLlama) decodeRows(ctx *backend.Context, cache *LlamaCache, x *tens
 		if x, err = addQuantResidual(ctx, x, o, reuseBuffers); err != nil {
 			return nil, err
 		}
-		xf, err := quantRMSNorm(ctx, b.FFNNorm, x, normScratch)
+		xf, err := m.normalize(ctx, b.FFNNorm, x, normScratch)
 		if err != nil {
 			return nil, err
 		}
@@ -249,7 +249,7 @@ func (m *QuantLlama) decodeRows(ctx *backend.Context, cache *LlamaCache, x *tens
 			return nil, err
 		}
 	}
-	if x, err = quantRMSNorm(ctx, m.Norm, x, normScratch); err != nil {
+	if x, err = m.normalize(ctx, m.Norm, x, normScratch); err != nil {
 		return nil, err
 	}
 	logits, err := logitsWork.Project(ctx, m.Out, x)

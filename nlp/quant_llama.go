@@ -25,7 +25,8 @@ type QuantLlama struct {
 	Norm   *nn.RMSNorm     // final pre-logits RMSNorm (f32 gain)
 	Out    *nn.QuantLinear // quantized output projection (In=dim, Out=vocab)
 
-	mappedEmbed *gguf.QuantTensor
+	RMSNormGroups int // one or zero uses full-width RMSNorm
+	mappedEmbed   *gguf.QuantTensor
 }
 
 // MappedEmbedding returns the compact token embedding, when present.
@@ -154,7 +155,7 @@ func (m *QuantLlama) forwardHidden(ctx *backend.Context, tokens []int, captureKV
 	}
 	valueOnly := seq == 1 && captureKV == nil && canUseStatelessBF16Value(ctx, cfg, kv)
 	for layer, b := range m.Blocks {
-		xb, err := quantRMSNorm(ctx, b.AttnNorm, x, normScratch)
+		xb, err := m.normalize(ctx, b.AttnNorm, x, normScratch)
 		if err != nil {
 			return nil, err
 		}
@@ -198,7 +199,7 @@ func (m *QuantLlama) forwardHidden(ctx *backend.Context, tokens []int, captureKV
 		if x, err = addQuantResidual(ctx, x, o, reuseBuffers); err != nil {
 			return nil, err
 		}
-		xf, err := quantRMSNorm(ctx, b.FFNNorm, x, normScratch)
+		xf, err := m.normalize(ctx, b.FFNNorm, x, normScratch)
 		if err != nil {
 			return nil, err
 		}
@@ -278,7 +279,7 @@ func addQuantResidual(ctx *backend.Context, residual, update *tensor.Tensor, reu
 }
 
 func (m *QuantLlama) logitsFromHidden(ctx *backend.Context, x *tensor.Tensor) (*tensor.Tensor, error) {
-	x, err := m.Norm.Forward(ctx, x)
+	x, err := m.normalize(ctx, m.Norm, x, nil)
 	if err != nil {
 		return nil, err
 	}
