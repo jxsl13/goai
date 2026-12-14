@@ -28,15 +28,14 @@ void main() {
     for (int k = 0; k < 4; k++) {
         float xx = x0 + float(k & 1), yy = y0 + float(k >> 1);
         bool inside = xx >= 0.0 && xx < float(p.w) && yy >= 0.0 && yy < float(p.h); // false for NaN
-        index[k] = inside ? int(yy) * p.w + int(xx) : 0;
-        weight[k] = inside ? weight[k] : 0.0;
+        index[k] = inside ? int(yy) * p.w + int(xx) : -1;
     }
     uint plane = uint(p.h * p.w);
     for (uint ch = 0u; ch < uint(p.c); ch++) {
         uint base = (b * uint(p.c) + ch) * plane;
         float sum = 0.0;
         for (int k = 0; k < 4; k++) {
-            sum += weight[k] * x[base + uint(index[k])];
+            if (index[k] >= 0) sum += weight[k] * x[base + uint(index[k])];
         }
         o[(b * uint(p.c) + ch) * uint(p.points) + pt] = sum;
     }
