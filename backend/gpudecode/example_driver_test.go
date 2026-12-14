@@ -201,3 +201,42 @@ func decodeProvider[T any]() (T, bool) {
 	var zero T
 	return zero, false
 }
+
+func ExampleQuantizedLlamaBlockWeights() {
+	layer := checked(nlp.QuantizeLlama(smallModel(), gguf.Q4_K)).Blocks[0]
+	q, k := layer.Wq, layer.Wk
+	block := gpudecode.QuantizedLlamaBlockWeights{
+		Wq: gguf.QuantTensor{Data: q.Weight, GGType: uint32(q.QT), Shape: tensor.Shape{q.Out, q.In}},
+		Wk: gguf.QuantTensor{Data: k.Weight, GGType: uint32(k.QT), Shape: tensor.Shape{k.Out, k.In}},
+	}
+	fmt.Println(block.Wq.Shape, block.Wk.Shape)
+	// Output: (256, 256) (128, 256)
+}
+
+func ExampleQuantizedLlamaWeights() {
+	const vocabulary, width = 2, 4
+	embedding := [vocabulary][width]float32{{1, 0, 0, 0}, {0, 1, 0, 0}}
+	weights := gpudecode.QuantizedLlamaWeights{
+		Vocab: vocabulary, Dim: width,
+		GatherEmbedding: func(tokens []int32, dst []float32) error {
+			for i, token := range tokens {
+				copy(dst[i*width:][:width], embedding[token][:])
+			}
+			return nil
+		},
+	}
+	dst := make([]float32, width)
+	if err := weights.GatherEmbedding([]int32{1}, dst); err != nil {
+		panic(err)
+	}
+	fmt.Println(dst)
+	// Output: [0 1 0 0]
+}
+
+func ExampleBatchedQuantizedLlamaProvider() {
+	// A caller can discover this optional interface on its configured backend.
+	cpu, _ := backend.Get(backend.CPU)
+	_, ok := cpu.(gpudecode.BatchedQuantizedLlamaProvider)
+	fmt.Println("paged GPU decoding on CPU:", ok)
+	// Output: paged GPU decoding on CPU: false
+}

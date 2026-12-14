@@ -114,6 +114,20 @@ var batchedMetalGGUFDecoders = func() map[string]func(*gguf.RawFileHandle, int, 
 	return loaders
 }()
 
+// NewBatchedCUDAFromGGUF selects a batched CUDA decoder by architecture.
+// Keep raw open until the decoder has been closed.
+func NewBatchedCUDAFromGGUF(raw *gguf.RawFileHandle, maxSequences, contextLimit int, options ...CUDABatchOption) (gpudecode.BatchedLlama, error) {
+	load, err := ggufdispatch.Select(raw, "nlp/gpu(cuda batched)", batchedCUDAGGUFDecoders)
+	if err != nil {
+		return nil, err
+	}
+	return load(raw, maxSequences, contextLimit, options...)
+}
+
+var batchedCUDAGGUFDecoders = map[string]func(*gguf.RawFileHandle, int, int, ...CUDABatchOption) (gpudecode.BatchedLlama, error){
+	"llama": newBatchedLlamaCUDAFromGGUF,
+}
+
 // Encoder returns contextual states for independent input sequences.
 // Do not call ForwardBatch or Release concurrently.
 type Encoder interface {
