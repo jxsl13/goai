@@ -123,3 +123,30 @@ func TestGemmF64SingleRowTile(t *testing.T) {
 		}
 	}
 }
+
+func TestConvF32NeonBandOffsetsAndTails(t *testing.T) {
+	const rows, columns, features = 11, 19, 17
+	const first, last = 1, 10
+	patterns := []uint64{0, 1 << 63, 1, 0x3ff0000000000000, 0xc004000000000000, 0x7ff0000000000000, 0xfff0000000000000, 0x7ff8000000000042, 0x7ff8000000000017}
+	a := make([]float64, rows*features)
+	b := make([]float64, features*columns)
+	got := make([]float64, rows*columns)
+	for i := range a {
+		a[i] = math.Float64frombits(patterns[(i*2+i/7)%len(patterns)])
+	}
+	for i := range b {
+		b[i] = math.Float64frombits(patterns[(i*5+i/3)%len(patterns)])
+	}
+	for i := range got {
+		got[i] = math.Sin(float64(i) * 0.4)
+	}
+	clear(got[first*columns : last*columns])
+	want := slices.Clone(got)
+	gemmConvF32BandNeon(a, b, got, first, last, features, columns)
+	gemmF64BandPortable(a, b, want, first, last, features, columns)
+	for i := range want {
+		if math.Float64bits(got[i]) != math.Float64bits(want[i]) {
+			t.Fatalf("output %d: NEON %016x, portable %016x", i, math.Float64bits(got[i]), math.Float64bits(want[i]))
+		}
+	}
+}

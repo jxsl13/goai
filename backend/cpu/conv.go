@@ -16,7 +16,15 @@ import (
 // f64 (§V10); f32 narrows once on store. Pooling stays on the reference
 // kernels via fallback (§I4) — conv is where the GEMM payoff lives.
 
+// The convolution product is zeroed before this kernel writes its band.
+var gemmConvF32Band = gemmF64Band
+
+// prepareConvF32AMX is supplied on supported Apple Silicon. Both operands
+// originate as FP32, so their products are exact in the FP64 accumulator.
+//
 //perfscan:ignore PS6004 error-path Errorf, cold
+var prepareConvF32AMX func(wt []float64, k, filters int) (multiply func(columns, product []float64, rows int), release func())
+
 func conv2dKernel(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs) ([]*tensor.Tensor, error) {
 	if len(in) != 2 && len(in) != 3 {
 		return nil, fmt.Errorf("cpu: conv2d wants (x, w[, bias]), got %d inputs", len(in))
@@ -94,6 +102,12 @@ func conv2dKernel(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs
 	hw := ho * wo
 	work := k + k*f + f // per-row: im2col fill + GEMM row + scatter
 	nw, cw := convSlots(rows, k, f, 8)
+	useAMX := prepareConvF32AMX != nil && x.Dtype() == tensor.F32 && rows >= 32*nw &&
+		k >= 128 && f >= 128 && f%32 == 0 && k*f <= 4<<20
+	if useAMX {
+		// Use whole 16-row AMX tiles while preserving the existing worker bands.
+		cw = max(16, cw-cw%16)
+	}
 	colsP := getF64(nw * cw * k)
 	defer putF64(colsP)
 	cols := *colsP
@@ -144,6 +158,12 @@ func conv2dKernel(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs
 	case tensor.F32:
 		xs, os := xc.Storage().F32(), out.Storage().F32()
 		wtFill(wt, wcont.Storage().F32(), f, k)
+		var multiply func(columns, product []float64, rows int)
+		if useAMX {
+			var release func()
+			multiply, release = prepareConvF32AMX(wt, k, f)
+			defer release()
+		}
 		parallelWork(rows, work, func(lo, hi int) {
 			sc, sp := convSlice(cols, &slot, cw, k, f)
 			pw := prod[sp : sp+cw*f : sp+cw*f]
@@ -163,7 +183,11 @@ func conv2dKernel(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs
 					conv1FilterBand(pw, xs, wt, base, end, base, ho, wo, c, kh, kw, s, h, wd)
 				} else {
 					im2colFillBand(sc, xs, base, end, base, k, ho, wo, c, kh, kw, s, p, h, wd)
-					gemmF64Band(sc, wt, pw, 0, end-base, k, f)
+					if multiply == nil {
+						gemmConvF32Band(sc, wt, pw, 0, end-base, k, f)
+					} else {
+						multiply(sc, pw, end-base)
+					}
 				}
 				convScatterBand(pw, os, bs, base, end, base, f, hw)
 			}
