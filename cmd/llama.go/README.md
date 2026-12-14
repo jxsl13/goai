@@ -36,6 +36,9 @@ model. `auto` tries a read-only mapping and falls back to buffered IO.
 `mmap` requires a mapping for each shard. `none` reads each shard into
 owned memory.
 
+Run `llama.go --list-devices` without a checkpoint to list available offload
+devices. Use `--device MTL0` to select the Metal device shown in the list.
+
 Use `--n-gpu-layers auto`, `--n-gpu-layers all`, or a layer count covering
 the checkpoint's transformer blocks and output projection. For example,
 `-ngl 99` fully offloads a 36-block model. Partial offload requires a

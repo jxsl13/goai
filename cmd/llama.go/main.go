@@ -23,6 +23,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jxsl13/goai/backend"
 	_ "github.com/jxsl13/goai/backend/cpu"
 	_ "github.com/jxsl13/goai/backend/metal"
 	_ "github.com/jxsl13/goai/backend/ref"
@@ -42,6 +43,10 @@ func main() {
 	}
 	if options.version {
 		fmt.Fprintln(os.Stdout, buildVersion())
+		return
+	}
+	if options.listDevices {
+		listOffloadDevices(os.Stdout)
 		return
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -74,6 +79,11 @@ func buildVersion() string {
 }
 
 func run(ctx context.Context, cfg settings) error {
+	if cfg.device == metalDeviceID {
+		if _, ok := backend.Get(backend.Metal); !ok {
+			return fmt.Errorf("llama.go: offload device %s is unavailable", cfg.device)
+		}
+	}
 	modelPath, err := cfg.modelSource.Resolve(ctx)
 	if err != nil {
 		return fmt.Errorf("llama.go: resolve checkpoint: %w", err)

@@ -35,7 +35,8 @@ type settings struct {
 	explicitNormalize, explicitBatch          bool
 	unifiedKV, cachePrompt                    bool
 	speculative                               gpu.SpeculativeMode
-	version                                   bool
+	version, listDevices                      bool
+	device                                    string
 	generation                                serve.GenerationDefaults
 }
 
@@ -53,6 +54,8 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	var maxNew, topK int
 	var temp, topP, minP, repetition, presence, frequency float64
 	fs.BoolVar(&cfg.version, "version", false, "show the build revision and Go version")
+	fs.BoolVar(&cfg.listDevices, "list-devices", false, "list available offload devices and exit")
+	fs.StringVar(&cfg.device, "device", "", "offload device ID (see --list-devices)")
 	fs.StringVar(&cfg.modelSource.Path, "model", "", "local GGUF file or first shard")
 	fs.StringVar(&loadMode, "load-mode", "auto", "checkpoint loading: auto, mmap, or none (buffered)")
 	fs.StringVar(&cfg.modelSource.URL, "model-url", "", "HTTP(S) URL to a GGUF model")
@@ -105,6 +108,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		aliases   []string
 	}{
 		{"model", "LLAMA_ARG_MODEL", []string{"m"}},
+		{"device", "LLAMA_ARG_DEVICE", []string{"dev"}},
 		{"load-mode", "LLAMA_ARG_LOAD_MODE", []string{"lm"}},
 		{"model-url", "LLAMA_ARG_MODEL_URL", []string{"mu"}},
 		{"hf-repo", "LLAMA_ARG_HF_REPO", []string{"hf", "hfr"}},
@@ -149,7 +153,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	if fs.NArg() != 0 {
 		return cfg, fmt.Errorf("llama.go: unexpected argument %q", fs.Arg(0))
 	}
-	if cfg.version {
+	if cfg.version || cfg.listDevices {
 		return cfg, nil
 	}
 	provided := make(map[string]bool)
@@ -167,6 +171,9 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 			}
 			provided[option.name] = true
 		}
+	}
+	if cfg.device != "" && cfg.device != metalDeviceID {
+		return cfg, fmt.Errorf("llama.go: unsupported offload device %q; see --list-devices", cfg.device)
 	}
 	if maxNew < -1 || maxNew == 0 {
 		return cfg, fmt.Errorf("llama.go: --n-predict must be positive or -1")
