@@ -192,22 +192,42 @@ func Conv2D(x, w, bias *tensor.Tensor, stride, pad int) (*tensor.Tensor, error) 
 	return out[0], nil
 }
 
+// PoolOption configures MaxPool2D and AvgPool2D.
+type PoolOption func(*backend.PoolAttrs)
+
+// WithPoolPad pads every spatial edge by pad before pooling, as PyTorch's padding
+// argument does: −Inf for max pooling, zeros counted in the average for average
+// pooling. pad may be at most kernel/2.
+func WithPoolPad(pad int) PoolOption {
+	return func(a *backend.PoolAttrs) { a.Pad = pad }
+}
+
 // MaxPool2D / AvgPool2D pool k×k windows; stride 0 means stride = kernel.
-func MaxPool2D(x *tensor.Tensor, kernel, stride int) (*tensor.Tensor, error) {
-	return poolOp(backend.OpMaxPool2D, x, kernel, stride)
+func MaxPool2D(x *tensor.Tensor, kernel, stride int, opts ...PoolOption) (*tensor.Tensor, error) {
+	return poolOp(backend.OpMaxPool2D, x, kernel, stride, opts)
 }
 
 // AvgPool2D pools k×k windows of x[NCHW] by average; stride 0 means stride = kernel.
-func AvgPool2D(x *tensor.Tensor, kernel, stride int) (*tensor.Tensor, error) {
-	return poolOp(backend.OpAvgPool2D, x, kernel, stride)
+func AvgPool2D(x *tensor.Tensor, kernel, stride int, opts ...PoolOption) (*tensor.Tensor, error) {
+	return poolOp(backend.OpAvgPool2D, x, kernel, stride, opts)
 }
 
-func poolOp(op backend.Op, x *tensor.Tensor, kernel, stride int) (*tensor.Tensor, error) {
+func poolOp(op backend.Op, x *tensor.Tensor, kernel, stride int, opts []PoolOption) (*tensor.Tensor, error) {
 	attrs := backend.PoolAttrs{Kernel: kernel}
 	if stride > 0 {
 		attrs.Stride = stride
 	}
+	for _, o := range opts {
+		o(&attrs)
+	}
 	return eagerA(op, attrs, x)
+}
+
+// Upsample2D resizes x[N,C,H,W] to [N,C,outH,outW] with backend.UpsampleNearest
+// (PyTorch mode="nearest") or backend.UpsampleBilinear (mode="bilinear",
+// align_corners=False).
+func Upsample2D(x *tensor.Tensor, outH, outW int, mode backend.UpsampleMode) (*tensor.Tensor, error) {
+	return eagerA(backend.OpUpsample2D, backend.UpsampleAttrs{OutH: outH, OutW: outW, Mode: mode}, x)
 }
 
 // Softmax applies the numerically stable softmax over the last axis.

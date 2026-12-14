@@ -5,6 +5,7 @@ import (
 	"math"
 
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/internal/spatialpad"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -97,7 +98,10 @@ func pool2dKernel(isMax bool) backend.Kernel {
 		if len(in) != 1 {
 			return nil, fmt.Errorf("cpu: pool wants 1 input, got %d", len(in))
 		}
-		x := in[0]
+		x, attrs, err := spatialpad.PoolInput(in[0], attrs, isMax)
+		if err != nil {
+			return nil, fmt.Errorf("cpu: %w", err)
+		}
 		n, c, h, w, k, s, ho, wo, err := poolDimsCPU(x, attrs)
 		if err != nil {
 			return nil, err

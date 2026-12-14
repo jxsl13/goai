@@ -81,3 +81,17 @@ func ExampleStopGradient() {
 	// Output:
 	// 1 2 3
 }
+
+// ExamplePoolOption pads the spatial edges before max pooling, the ResNet stem's
+// 3×3 stride-2 pool with padding 1.
+func ExamplePoolOption() {
+	x := tensor.FromFloat32(tensor.Shape{1, 1, 4, 4}, []float32{
+		1, 2, 3, 4,
+		5, 6, 7, 8,
+		9, 10, 11, 12,
+		13, 14, 15, 16,
+	})
+	y, _ := ops.MaxPool2D(x, 3, 2, ops.WithPoolPad(1))
+	fmt.Println(y.Shape(), y.Storage().F32())
+	// Output: (1, 1, 2, 2) [6 8 14 16]
+}

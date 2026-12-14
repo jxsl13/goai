@@ -120,6 +120,10 @@ func (a ConvAttrs) WithDefaults() ConvAttrs {
 type PoolAttrs struct {
 	Kernel int // pooling window size
 	Stride int // window step; 0 → Kernel (non-overlapping windows)
+	// Pad adds Pad elements on every spatial edge, at most Kernel/2 (PyTorch's
+	// rule). Max pooling pads with −Inf; average pooling pads with zeros and still
+	// divides by Kernel² (PyTorch's count_include_pad=True).
+	Pad int
 }
 
 func (PoolAttrs) opAttrs() {}
@@ -131,6 +135,30 @@ func (a PoolAttrs) WithDefaults() PoolAttrs {
 	}
 	return a
 }
+
+// UpsampleMode selects the OpUpsample2D interpolation.
+type UpsampleMode int
+
+const (
+	// UpsampleNearest copies source pixel ⌊dst·in/out⌋, PyTorch's mode="nearest".
+	UpsampleNearest UpsampleMode = iota
+	// UpsampleBilinear interpolates the four neighbours of source position
+	// (dst+0.5)·in/out − 0.5, PyTorch's mode="bilinear" with align_corners=False.
+	UpsampleBilinear
+)
+
+// UpsampleAttrs parameterises OpUpsample2D: the output spatial size and the mode.
+// The sizes may be smaller than the input, so the op also downsamples.
+type UpsampleAttrs struct {
+	// OutH is the output height.
+	OutH int
+	// OutW is the output width.
+	OutW int
+	// Mode is the interpolation; the zero value is UpsampleNearest.
+	Mode UpsampleMode
+}
+
+func (UpsampleAttrs) opAttrs() {}
 
 // ReduceAttrs parameterises the axis-reductions (OpSum, OpMean, OpMax, OpMin).
 // Its zero value (Axes nil, KeepDims false) already means "reduce over every axis
@@ -855,6 +883,7 @@ var opAttrsSpec = [numOps]attrsSpec{
 	OpLayerNormSequenceClassifierBackward: attrsOf(LayerNormSequenceClassifierAttrs{}),
 	OpPatchEmbedSequence:                  attrsOf(PatchEmbedSequenceAttrs{}),
 	OpPatchEmbedSequenceBackward:          attrsOf(PatchEmbedSequenceAttrs{}),
+	OpUpsample2D:                          attrsOf(UpsampleAttrs{}),
 	OpRMSNorm:                             attrsOf(NormAttrs{}),
 	OpRMSNormBackward:                     attrsOf(NormAttrs{}),
 	OpRoPE:                                attrsOf(RoPEAttrs{}),
