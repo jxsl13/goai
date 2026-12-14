@@ -173,10 +173,24 @@ func qwen35ProjectRows(ctx *backend.Context, work *nn.QuantProjectionWorkspace, 
 		}
 	}
 	out := make([]float32, rows*width)
+	cols := x.Shape()[1]
+	var input []float32
+	if canReuseQuantBuffers(ctx) && x.IsContiguous() && x.Dtype() == tensor.F32 && x.Device().Kind() == tensor.KindCPU {
+		input = x.Storage().F32()[x.Offset():][:rows*cols]
+	}
 	for i := range rows {
-		row, err := x.Slice(0, i, i+1)
-		if err != nil {
-			return nil, err
+		var row *tensor.Tensor
+		if input != nil {
+			// The CPU projection consumes its input synchronously. A zero-offset
+			// wrapper avoids copying an otherwise contiguous sliced row.
+			lo, hi := i*cols, (i+1)*cols
+			row = tensor.WrapFloat32(tensor.Shape{1, cols}, input[lo:hi:hi])
+		} else {
+			var err error
+			row, err = x.Slice(0, i, i+1)
+			if err != nil {
+				return nil, err
+			}
 		}
 		y, err := project(row, work)
 		if err != nil {
