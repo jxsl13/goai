@@ -95,7 +95,10 @@ func (q *QuantLinear) forwardOn(b backend.Backend, x *tensor.Tensor, work *Quant
 				}
 			}
 		}
-		return w.QMatMul(input)
+		y, err := w.QMatMul(input)
+		if !errors.Is(err, backend.ErrQuantUnsupported) {
+			return y, err
+		}
 	}
 	if qm, ok := b.(backend.QuantMatMuler); ok {
 		y, err := qm.QMatMul(asF32(x), q.Weight, uint32(q.QT), q.Out, q.In)
