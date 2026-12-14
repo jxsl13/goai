@@ -121,9 +121,10 @@ func (p groupedProvider) QMatMulSwiGLUStrictBatch(x *tensor.Tensor, handles [3]b
 		return nil, false, nil
 	}
 	limit := min(runtime.GOMAXPROCS(0), p.pool.limit)
-	// With one M2 Pro performance cluster the separate batch projections
-	// already fill the worker budget. Fuse when both clusters are available.
-	if limit < 8 {
+	// Use a partial second cluster once at least six workers are available.
+	// Keep the full-width path on hosts with a larger single cluster.
+	minWorkers := min(8, max(6, p.pool.groupLimit+1))
+	if limit < minWorkers {
 		return nil, false, nil
 	}
 	var weights [3]*weight
