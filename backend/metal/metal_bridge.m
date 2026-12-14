@@ -18154,3 +18154,36 @@ int mtl_record_liquid_window(void *rec, void *old_k, void *old_v, void *current_
     recorder_end_compute_encoder(rec, enc);
     return 0;
 }
+
+static NSString *visionRotarySource;
+
+void mtl_set_vision_rotary_source(const char *source, size_t length) {
+    visionRotarySource = [[NSString alloc] initWithBytes:source length:length encoding:NSUTF8StringEncoding];
+}
+
+int mtl_record_vision_rotary(void *rec, void *q, void *k, void *angles,
+                             int rows, int qheads, int kheads, int dim, int halfRotary) {
+    static dispatch_once_t init;
+    static id<MTLComputePipelineState> pipe;
+    dispatch_once(&init, ^{
+        NSError *err = nil;
+        id<MTLLibrary> lib = [gDevice newLibraryWithSource:visionRotarySource options:nil error:&err];
+        id<MTLFunction> fn = [lib newFunctionWithName:@"qwen_vision_rotary"];
+        if (fn) pipe = [gDevice newComputePipelineStateWithFunction:fn error:&err];
+        if (!pipe) NSLog(@"GoAI Metal vision rotary pipeline: %@", err);
+    });
+    if (!pipe) return -1;
+    recorder_memory_barrier(rec);
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"vision.rotary");
+    [enc setComputePipelineState:pipe];
+    [enc setBuffer:(__bridge id<MTLBuffer>)q offset:0 atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)k offset:0 atIndex:1];
+    [enc setBuffer:(__bridge id<MTLBuffer>)angles offset:0 atIndex:2];
+    uint32_t shape[] = {qheads, kheads, dim, halfRotary};
+    [enc setBytes:shape length:sizeof(shape) atIndex:3];
+    NSUInteger count = (NSUInteger)rows * ((NSUInteger)qheads + kheads) * halfRotary;
+    [enc dispatchThreads:MTLSizeMake(count, 1, 1)
+        threadsPerThreadgroup:MTLSizeMake(MIN(count, MIN(256u, pipe.maxTotalThreadsPerThreadgroup)), 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+    return 0;
+}

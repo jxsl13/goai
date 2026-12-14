@@ -27,6 +27,9 @@ void mtl_set_m2_prefill_source(const char *source, size_t length);
 void mtl_set_low_k_decode_source(const char* source, size_t length);
 void mtl_set_iq_grid_source(const char *source, size_t length);
 void mtl_set_dense_projection_source(const char *source, size_t length);
+void mtl_set_vision_rotary_source(const char *source, size_t length);
+int mtl_record_vision_rotary(void *rec, void *q, void *k, void *angles,
+                             int rows, int qheads, int kheads, int dim, int halfRotary);
 void mtl_set_quant_expand_source(const char *source, size_t length);
 void mtl_set_compact_kv_source(const char *source, size_t length);
 int mtl_q8_kv_available(void);

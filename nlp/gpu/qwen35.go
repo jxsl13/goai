@@ -28,6 +28,8 @@ type qwen35Scratch struct {
 	qg, gate                  buffer // attention: query|gate projection [2·qDim], gate [qDim]
 	qkv, z, betaAlpha         buffer // delta net projections; packed QKV may include z
 	q, k, v, decay, beta, out buffer // prepared delta net inputs and the gated output
+	visionAngles              buffer
+	rotaryShift               int
 }
 
 // qwen35Decoder holds the Qwen3.5-specific scratch shared by all layers: a
@@ -36,6 +38,7 @@ type qwen35Scratch struct {
 type qwen35Decoder struct {
 	nextPos                    int
 	prefillRows                int
+	visionSections             [4]int
 	keyHeads, valueHeads, taps int
 	widths                     [11]int // per-row element counts, in qwen35Scratch field order
 	step                       qwen35Scratch
@@ -266,6 +269,8 @@ func newQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, slots in
 	if err != nil {
 		return nil, err
 	}
+	arch, _ := raw.Metadata["general.architecture"].(string)
+	d.qwen35.visionSections = qwenVisionSections(raw.Metadata[arch+".rope.dimension_sections"], d.half)
 	if draft, draftErr := model.MTP(); draft != nil || draftErr != nil {
 		draftOps := ops
 		if upload := ops.uploadMoEExperts; upload != nil {
@@ -697,8 +702,10 @@ func (d *Decoder) recordQwen35Attention(r recorder, features *modelRecorders, s 
 	if pos == 0 && rows > 1 && d.kvStorage != kvF32 && d.dk <= maxF32AttentionHead {
 		keys, values, storage = d.k.b, d.v_.b, kvF32
 	}
+	if err := d.recordQwen35Rotary(r, s, b, rows, pos); err != nil {
+		return err
+	}
 	if err := firstErr(
-		d.recordSeparateRotary(r, b, 0, rows, pos),
 		d.recordKVPairBlit(r, d.k.b, 0, d.v_.b, 0, b.kC, b.vC, kvOff+pos*d.kvDim, rows*d.kvDim),
 		r.Unary(s.gate, s.gate, unarySigmoid),
 		recordBarrier(r),
