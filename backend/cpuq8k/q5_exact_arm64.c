@@ -198,57 +198,79 @@ void q5_packed_matvec(const float *x, const uint8_t *packed, float *out, int row
     q5_packed_row(x, NULL, w, out+row, NULL, blocks, 0);
 }
 
-// Four input rows share each decoded weight vector. Accumulation order
-// within a row is unchanged from the one- and two-row kernels.
 static inline __attribute__((always_inline)) void q5_mac4(
-    float32x4_t sum[4][4], uint8x16_t q, const float *x, size_t stride,
-    float gain, float offset) {
+    float32x4_t sum[16], uint8x16_t q, const float *x, float gain, float offset) {
   const float32x4_t data[] = Q5_EXPANSION(q);
 #pragma clang loop unroll(full)
   for (int i = 0; i < 4; ++i) {
-    const float32x4_t w = vsubq_f32(vmulq_n_f32(data[i], gain),
-                                    vdupq_n_f32(offset));
-#pragma clang loop unroll(full)
-    for (int row = 0; row < 4; ++row)
-      sum[row][i] = vfmaq_f32(sum[row][i], vld1q_f32(x + row*stride + 4*i), w);
+    const float32x4_t w = vsubq_f32(vmulq_n_f32(data[i], gain), vdupq_n_f32(offset));
+    sum[4*i]   = vfmaq_laneq_f32(sum[4*i],   vld1q_f32(x + 16*i),      w, 0);
+    sum[4*i+1] = vfmaq_laneq_f32(sum[4*i+1], vld1q_f32(x + 16*i + 4),  w, 1);
+    sum[4*i+2] = vfmaq_laneq_f32(sum[4*i+2], vld1q_f32(x + 16*i + 8),  w, 2);
+    sum[4*i+3] = vfmaq_laneq_f32(sum[4*i+3], vld1q_f32(x + 16*i + 12), w, 3);
   }
 }
-
 #undef Q5_EXPANSION
 #undef Q5_LANES
 
+// Keep the same 16 accumulation streams and reduction tree for each
+// input row, with the four independent rows in SIMD lanes.
 static inline __attribute__((always_inline)) void q5_packed_four(
     const float *x, const q5_exact_block *weights, float *out,
     int blocks, int stride) {
-  double total[4] = {0, 0, 0, 0};
-  const size_t width = (size_t)blocks * 256;
+  float64x2_t left = vdupq_n_f64(0), right = vdupq_n_f64(0);
   for (int block = 0; block < blocks; ++block) {
     const q5_exact_block *b = weights + block;
-    float32x4_t a[4][4] = {{0}};
+    float32x4_t a[16] = {{0}};
+    #pragma clang loop unroll_count(2)
     for (int band = 0; band < 8; ++band) {
-      const float *input = x + (size_t)block*256 + 32*band;
+      const float *input = x + (size_t)block*1024 + 128*band;
       const uint8_t *codes = b->codes + 32*band;
-      float gain = b->affine[2*band], offset = b->affine[2*band+1];
-      q5_mac4(a, vld1q_u8(codes), input, width, gain, offset);
-      q5_mac4(a, vld1q_u8(codes+16), input+16, width, gain, offset);
+      const float gain = b->affine[2*band], offset = b->affine[2*band+1];
+      q5_mac4(a, vld1q_u8(codes), input, gain, offset);
+      q5_mac4(a, vld1q_u8(codes+16), input+64, gain, offset);
     }
+    float32x4_t lanes[4];
 #pragma clang loop unroll(full)
-    for (int row = 0; row < 4; ++row)
-      total[row] += vaddvq_f32(vaddq_f32(vaddq_f32(a[row][0], a[row][1]),
-                                         vaddq_f32(a[row][2], a[row][3])));
+    for (int lane = 0; lane < 4; ++lane)
+      lanes[lane] = vaddq_f32(vaddq_f32(a[lane], a[4+lane]),
+                            vaddq_f32(a[8+lane], a[12+lane]));
+    float32x4_t combined = vaddq_f32(vaddq_f32(lanes[0], lanes[1]),
+                                     vaddq_f32(lanes[2], lanes[3]));
+    left = vaddq_f64(left, vcvt_f64_f32(vget_low_f32(combined)));
+    right = vaddq_f64(right, vcvt_high_f64_f32(combined));
   }
-#pragma clang loop unroll(full)
-  for (int row = 0; row < 4; ++row)
-    out[(size_t)row*stride] = (float)total[row];
+  float32x4_t values = vcvt_high_f32_f64(vcvt_f32_f64(left), right);
+  out[0] = vgetq_lane_f32(values, 0);
+  out[(size_t)stride] = vgetq_lane_f32(values, 1);
+  out[(size_t)2*stride] = vgetq_lane_f32(values, 2);
+  out[(size_t)3*stride] = vgetq_lane_f32(values, 3);
 }
 
-void q5_packed_matmat(const float *x, const uint8_t *packed, float *out, int rows, int cols, int blocks, int stride) {
+// Pack four activation rows together so each SIMD lane holds a different
+// row. The same packed activations are shared across output-column workers.
+void q5_interleave_inputs(const float *x, float *interleaved, int rows, int width) {
+  const size_t k = (size_t)width;
+  for (int row = 0; row < rows; row += 4) {
+    const float *src = x+row*k;
+    float *dst = interleaved+row*k;
+    for (size_t i = 0; i < k; i += 4) {
+      float32x4x4_t v = {{vld1q_f32(src+i), vld1q_f32(src+k+i),
+                          vld1q_f32(src+2*k+i), vld1q_f32(src+3*k+i)}};
+      vst4q_f32(dst+4*i, v);
+    }
+  }
+}
+
+void q5_packed_matmat(const float *x, const float *interleaved,
+    const uint8_t *packed, float *out, int rows, int cols, int blocks, int stride) {
+  const size_t k = (size_t)blocks * 256;
+  const int full = rows & ~3;
   const q5_exact_block *w = (const q5_exact_block *)packed;
-  const size_t k = (size_t)blocks*256;
   for (int col = 0; col < cols; ++col, w += blocks) {
     int row = 0;
-    for (; row+3 < rows; row += 4)
-      q5_packed_four(x+row*k, w, out+(size_t)row*stride+col, blocks, stride);
+    for (; row < full; row += 4)
+      q5_packed_four(interleaved+row*k, w, out+(size_t)row*stride+col, blocks, stride);
     for (; row+1 < rows; row += 2)
       q5_packed_row(x+row*k, x+(row+1)*k, w,
                    out+(size_t)row*stride+col, out+(size_t)(row+1)*stride+col, blocks, 1);

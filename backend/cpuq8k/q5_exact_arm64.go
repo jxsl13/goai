@@ -10,7 +10,8 @@ package cpuq8k
 // void q5_exact_unpack(const uint8_t *packed, uint8_t *raw, size_t blocks);
 // int q5_packed_team(q8k_team *team, const float *x, const uint8_t *weights, float *out, int rows, int blocks, int width);
 // void q5_packed_matvec(const float *x, const uint8_t *packed, float *out, int rows, int blocks);
-// void q5_packed_matmat(const float *x, const uint8_t *packed, float *out, int rows, int cols, int blocks, int stride);
+// void q5_interleave_inputs(const float *x, float *interleaved, int rows, int width);
+// void q5_packed_matmat(const float *x, const float *interleaved, const uint8_t *packed, float *out, int rows, int cols, int blocks, int stride);
 import "C"
 
 import (
@@ -71,6 +72,8 @@ func (p provider) q5Project(x *tensor.Tensor, weight []byte, qt uint32, n, k int
 	return out, nil
 }
 
+var q5InputPool = sync.Pool{New: func() any { return new([]float32) }}
+
 func runExactQ5(pool *workerPool, src []float32, weight []byte, dst []float32, rows, n, k int, packed bool) {
 	blocks := k / 256
 	stride := blocks * q5RawBlockBytes
@@ -97,6 +100,19 @@ func runExactQ5(pool *workerPool, src []float32, weight []byte, dst []float32, r
 	if pool != nil && workers > 1 {
 		pool.parkIdle()
 	}
+	var interleaved *C.float
+	if packed && rows >= 4 {
+		fullRows := rows &^ 3
+		size := fullRows * k
+		scratch := q5InputPool.Get().(*[]float32)
+		if cap(*scratch) < size {
+			*scratch = make([]float32, size)
+		}
+		buf := (*scratch)[:size]
+		defer q5InputPool.Put(scratch)
+		interleaved = (*C.float)(&buf[0])
+		C.q5_interleave_inputs((*C.float)(&src[0]), interleaved, C.int(fullRows), C.int(k))
+	}
 	parallel.Rows(workers, func(lo, hi int) {
 		first, end := lo*n/workers, hi*n/workers
 		input, w, output := (*C.float)(&src[0]), (*C.uint8_t)(&weight[first*stride]), (*C.float)(&dst[first])
@@ -104,7 +120,7 @@ func runExactQ5(pool *workerPool, src []float32, weight []byte, dst []float32, r
 		case packed && rows == 1:
 			C.q5_packed_matvec(input, w, output, C.int(end-first), C.int(blocks))
 		case packed:
-			C.q5_packed_matmat(input, w, output, C.int(rows), C.int(end-first), C.int(blocks), C.int(n))
+			C.q5_packed_matmat(input, interleaved, w, output, C.int(rows), C.int(end-first), C.int(blocks), C.int(n))
 		case rows == 1:
 			C.q5_exact_matvec(input, w, output, C.int(end-first), C.int(blocks))
 		default:
