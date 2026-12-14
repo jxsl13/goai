@@ -9,6 +9,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 import fcntl
 import hashlib
+from itertools import groupby, islice
 import json
 import math
 import os
@@ -29,6 +30,8 @@ from serve_workload import FOLLOW_UPS, WORKLOADS, Job, Workloads
 
 @dataclass
 class Sample:
+    job: int = 0
+    turn: int = 0
     prompt_tokens: int = 0
     cached_prompt_tokens: int | None = None
     completion_tokens: int = 0
@@ -105,7 +108,9 @@ def chat(url, model, messages, output, structured, options, timeout, due, clock=
                 if usage:
                     sample.prompt_tokens = usage["prompt_tokens"]
                     details = usage.get("prompt_tokens_details") or {}
-                    sample.cached_prompt_tokens = details.get("cached_tokens")
+                    cached = details.get("cached_tokens")
+                    if type(cached) is int and 0 <= cached <= sample.prompt_tokens:
+                        sample.cached_prompt_tokens = cached
                     sample.completion_tokens = usage["completion_tokens"]
                     predictions = usage.get("completion_tokens_details") or {}
                     sample.accepted_prediction_tokens = predictions.get("accepted_prediction_tokens", 0)
@@ -147,6 +152,7 @@ def run_job(url, engine, job: Job, timeout, due):
             due = time.monotonic()
         sample, content = chat(url, engine["model"], messages, output, job.structured,
                                engine.get("request_options", {}) | job.options, timeout, due)
+        sample.turn = turn + 1
         samples.append(sample)
         if sample.error or turn + 1 == len(job.outputs):
             break
@@ -162,13 +168,16 @@ def run_trace(url, engine, jobs, trace, concurrency, timeout):
     active = peak = 0
     lock = threading.Lock()
 
-    def run(job, due):
+    def run(index, job, due):
         nonlocal active, peak
         with lock:
             active += 1
             peak = max(peak, active)
         try:
-            return run_job(url, engine, job, timeout, due)
+            samples = run_job(url, engine, job, timeout, due)
+            for sample in samples:
+                sample.job = index
+            return samples
         finally:
             with lock:
                 active -= 1
@@ -176,12 +185,12 @@ def run_trace(url, engine, jobs, trace, concurrency, timeout):
     pool = ThreadPoolExecutor(max_workers=concurrency)
     try:
         start = time.monotonic()
-        for job, offset in zip(jobs, trace, strict=True):
+        for index, (job, offset) in enumerate(zip(jobs, trace, strict=True), start=1):
             due = start + offset
             delay = due - time.monotonic()
             if delay > 0:
                 time.sleep(delay)
-            batches.append(pool.submit(run, job, due))
+            batches.append(pool.submit(run, index, job, due))
         samples = [s for batch in batches for s in batch.result()]
         elapsed = time.monotonic() - start
     finally:
@@ -222,6 +231,32 @@ def summarize(samples, elapsed):
         for p in (50, 99):
             metrics[f"{name}_p{p}_ms"] = percentile(data, p)
     return metrics
+
+
+def summarize_turns(samples, expected):
+    groups = [[] for _ in expected]
+    for sample in samples:
+        groups[sample.turn - 1].append(sample)
+    summaries = []
+    for turn, (group, planned) in enumerate(zip(groups, expected, strict=True), start=1):
+        good = [s for s in group if not s.error]
+        observed = [s for s in good if s.cached_prompt_tokens is not None
+                    and 0 <= s.cached_prompt_tokens <= s.prompt_tokens]
+        prompt_tokens = sum(s.prompt_tokens for s in observed)
+        reused = sum(s.cached_prompt_tokens for s in observed)
+        record = {"turn": turn, "planned": planned, "requests": len(group),
+                  "succeeded": len(good), "cache_reports": len(observed),
+                  "cache_misses": sum(s.cached_prompt_tokens == 0 for s in observed),
+                  "reported_prompt_tokens": prompt_tokens, "cached_prompt_tokens": reused}
+        for name, values in (
+            ("client_queue", [s.queue for s in good]),
+            ("request_ttft", [max(0.0, s.ttft - s.queue) for s in good if s.ttft is not None]),
+            ("tpot", [s.tpot for s in good if s.tpot is not None]),
+        ):
+            for p in (50, 99):
+                record[f"{name}_p{p}_ms"] = percentile(values, p)
+        summaries.append(record)
+    return summaries
 
 
 class PeakRSS:
@@ -393,7 +428,11 @@ def compare(args, engines, workloads):
     else:
         write_report(args.output, report)
     session = datetime.now(timezone.utc).isoformat()
-    for repeat, workload, concurrency, engine in plan[len(report["runs"]):]:
+    pending = plan[len(report["runs"]):]
+    if args.max_cases is not None:
+        cases = groupby(pending, key=lambda arm: arm[:3])
+        pending = [arm for _, case in islice(cases, args.max_cases) for arm in case]
+    for repeat, workload, concurrency, engine in pending:
         name = f"{repeat}-{workload}-{concurrency}-{engine['name']}"
         print(name, flush=True)
         log = args.output.parent / f"{args.output.stem}-{name}.log"
@@ -413,6 +452,10 @@ def compare(args, engines, workloads):
                                                  concurrency, args.timeout)
                 run.update(summary=summarize(samples, elapsed), samples=[asdict(s) for s in samples],
                            elapsed=elapsed, peak_workers=peak, peak_rss_mib=rss.peak / 1024)
+                planned = [sum(len(job.outputs) > i for job in jobs[workload])
+                           for i in range(max(len(job.outputs) for job in jobs[workload]))]
+                if len(planned) > 1:
+                    run["turns"] = summarize_turns(samples, planned)
         except (OSError, RuntimeError) as exc:
             run["error"] = str(exc)
         report["runs"].append(run)
@@ -474,9 +517,44 @@ def markdown(report):
     lines.extend(["", "Rate and latency cells are medians across runs. Peak RSS is the largest sample across runs."])
     if len({r.get("session") for r in report["runs"]}) > 1:
         lines.extend(["", "This comparison resumed across multiple sessions. Session start times are recorded in JSON."])
+    lines.extend(markdown_turns(groups))
     if failures:
         lines.extend(["", "## Failures", "", *failures])
     return "\n".join(lines) + "\n"
+
+def markdown_turns(groups):
+    rows = []
+    for (workload, concurrency, engine), runs in groups.items():
+        by_turn = {}
+        for run in runs:
+            for turn in run.get("turns", ()):
+                by_turn.setdefault(turn["turn"], []).append(turn)
+        for turn, measures in sorted(by_turn.items()):
+            def total(key):
+                return sum(m[key] for m in measures)
+            def latency_pair(key):
+                cells = []
+                for p in (50, 99):
+                    values = [m[f"{key}_p{p}_ms"] for m in measures if m[f"{key}_p{p}_ms"] is not None]
+                    cells.append(f"{statistics.median(values):.1f}" if values else "—")
+                return " / ".join(cells)
+            cache_reports, prompt = total("cache_reports"), total("reported_prompt_tokens")
+            misses = f"{total('cache_misses')}/{cache_reports}" if cache_reports else "—"
+            reused = f"{100 * total('cached_prompt_tokens') / prompt:.1f}%" if prompt else "—"
+            rows.append(f"| {workload} | {concurrency} | {engine} | {turn} | {total('succeeded')}/{total('planned')} | "
+                        f"{latency_pair('client_queue')} | {latency_pair('request_ttft')} | "
+                        f"{latency_pair('tpot')} | {misses} | {reused} |")
+    if not rows:
+        return []
+    return ["", "## Multi-turn diagnostics", "",
+            "Request TTFT starts at HTTP submission and includes queueing inside the server. "
+            "Cache misses count requests whose reported cached-token count is zero. "
+            "Cache reuse is the fraction of reported prompt tokens reused. Missing cache telemetry is excluded.",
+            "",
+            "| Workload | Concurrency cap | Engine | Turn | Success / planned | Client queue p50/p99 ms | Request TTFT p50/p99 ms | TPOT p50/p99 ms | Cache misses / reported | Cached prompt tokens |",
+            "| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+            *rows]
+
 
 def load_manifest(path):
     engines = json.loads(path.read_text())
@@ -507,6 +585,7 @@ def main():
     parser.add_argument("--tokenizer", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--resume", action="store_true", help="continue run order from the report at --output")
+    parser.add_argument("--max-cases", type=int, help="exit after this many complete engine comparisons")
     parser.add_argument("--workloads", nargs="+", choices=WORKLOADS, default=WORKLOADS)
     parser.add_argument("--concurrency", nargs="+", type=int, default=[1, 2, 4, 8, 16, 64])
     parser.add_argument("--requests", type=int, default=64)
@@ -518,6 +597,8 @@ def main():
                         metavar="4096..8192")
     parser.add_argument("--timeout", type=float, default=300)
     args = parser.parse_args()
+    if args.max_cases is not None and args.max_cases <= 0:
+        parser.error("--max-cases must be positive")
     if min(*args.concurrency, args.requests, args.repeats, args.context) <= 0 or not (
         math.isfinite(args.rate) and math.isfinite(args.timeout) and min(args.rate, args.timeout) > 0
     ):

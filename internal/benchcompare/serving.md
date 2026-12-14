@@ -5,7 +5,10 @@ warms the model, sends the same seeded Poisson arrival trace to each engine, and
 rotates and reverses the order across cases and repetitions. The client queues
 jobs when the concurrency cap is reached. The report includes peak active
 workers alongside the configured cap. TTFT and end-to-end latency include
-client queue time.
+client queue time. The multi-turn table also reports client queue time and
+request TTFT by turn. Request TTFT starts at HTTP submission and includes
+any queue inside the server. Cache reuse and misses include only requests
+whose engine reported the cached token count.
 
 Use current engine releases. Download matching checkpoints in the 4-bit class
 and keep their exact revisions or hashes in the manifest. GoAI and llama.cpp can
@@ -50,6 +53,9 @@ manifest, run settings, and workload trace. A completed run that recorded an
 engine error stays in the report. Record updated engines or changed workload
 settings in a new comparison. The JSON identifies the session for each run,
 and the table identifies comparisons resumed across sessions.
+Use `--max-cases N` to stop after comparing all engines for N workload,
+concurrency, and repetition combinations. Resume with any positive case
+limit, or omit it to finish the sweep.
 
 The workloads include a 128-token chat with a 256-token output budget, a
 three-turn agent conversation with a 4,096-token shared prefix and 200 output
