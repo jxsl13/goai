@@ -63,6 +63,65 @@ kernel void qmatmul_legacy_indexed(
     }
 }
 
+inline float4 indexed_q4_0_values(uchar4 packed, bool high) {
+    return float4(high ? packed >> 4 : packed & 15) - 8.0f;
+}
+
+inline float2 indexed_q4_0_dot(device const float *x, device const uchar *weights,
+                               uint blocks, uint n, uint col, ushort lane) {
+    if (col >= n) return float2(0);
+    uint feature = 4*(lane%4), rowBytes = blocks*18;
+    device const uchar *w = weights + ulong(col)*rowBytes;
+    float4 a = 0, b = 0;
+    for (uint block = lane/4; block < blocks; block += 8) {
+        device const uchar *first = w + 18*block;
+        device const float4 *input = (device const float4 *)(x+32*block+feature);
+        float4 low = input[0], high = input[4];
+        uchar4 packed = *(device const packed_uchar4 *)(first+2+feature);
+        float scale = float(*(device const half *)first);
+        a = fma(low, scale*indexed_q4_0_values(packed, false), a);
+        a = fma(high, scale*indexed_q4_0_values(packed, true), a);
+        if (col+1 < n) {
+            device const uchar *second = first+rowBytes;
+            uchar4 other = *(device const packed_uchar4 *)(second+2+feature);
+            float nextScale = float(*(device const half *)second);
+            b = fma(low, nextScale*indexed_q4_0_values(other, false), b);
+            b = fma(high, nextScale*indexed_q4_0_values(other, true), b);
+        }
+    }
+    return float2(simd_sum(dot(a, float4(1))), simd_sum(dot(b, float4(1))));
+}
+
+kernel void qmatmul_q4_0_indexed(
+    device const float *input [[buffer(0)]], device const uchar *weights [[buffer(1)]],
+    device const uchar *up [[buffer(2)]], device float *out [[buffer(3)]],
+    device const uint *expert [[buffer(4)]], constant uint *shape [[buffer(5)]],
+    uint2 group [[threadgroup_position_in_grid]], ushort lane [[thread_index_in_simdgroup]],
+    ushort simd [[simdgroup_index_in_threadgroup]]) {
+    threadgroup float2 projectedUp;
+    constexpr uint down = 0, gateUp = 1, squaredUp = 2;
+    uint k = shape[0], n = shape[1], topK = shape[2], pass = shape[3], slot = group.y;
+    uint col = pass == gateUp ? 2*group.x : 4*group.x+2*simd;
+    uint blocks = k/32;
+    bool upPass = pass == gateUp && simd == 1;
+    device const uchar *bank = (upPass ? up : weights) + ulong(expert[slot])*n*blocks*18;
+    device const float *x = input + ulong(pass == down ? slot : slot/topK)*k;
+    float2 sum = indexed_q4_0_dot(x, bank, blocks, n, col, lane);
+    if (pass == gateUp) {
+        if (upPass && lane == 0) projectedUp = sum;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (upPass) return;
+        if (lane == 0) sum = (sum/(1.0f+exp(-sum)))*projectedUp;
+    } else if (pass == squaredUp) {
+        sum = max(sum, 0.0f);
+        sum *= sum;
+    }
+    if (lane == 0) {
+        if (col < n) out[ulong(slot)*n+col] = sum.x;
+        if (col+1 < n) out[ulong(slot)*n+col+1] = sum.y;
+    }
+}
+
 inline float routing_score(float value) {
     uint magnitude = as_type<uint>(value) & 0x7fffffffu;
     return magnitude > 0x7f800000u ? -INFINITY : value;
@@ -169,7 +228,7 @@ kernel void route_experts(device const float *logits [[buffer(0)]],
         earlier = best;
         earlierID = id;
     }
-    if (p.raw) {
+    if (p.raw == 1) {
         float partial = 0.0f;
         for (uint i = lane; i < p.experts; i += 32) {
             float score = routing_score(logits[i]);
@@ -177,6 +236,7 @@ kernel void route_experts(device const float *logits [[buffer(0)]],
         }
         total = simd_sum(partial);
     }
+    if (p.raw == 2) total = 1.0f;
     if (p.biasMode) total = max(total, 0x1p-14f);
     if (parallelSort) {
         // The first eight lanes carry one expert each. Count the smaller

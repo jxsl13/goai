@@ -237,6 +237,7 @@ recorder_unary_encoder(void* rec, int op) {
         case 7: label = @"unary.sqrt"; break;
         case 8: label = @"unary.abs"; break;
         case 9: label = @"unary.gelu"; break;
+        case 10: label = @"unary.relu2"; break;
     }
     return recorder_compute_encoder(rec, label);
 }
@@ -1356,6 +1357,7 @@ static NSString* const kUnarySource =
      "    case 7: r=sqrt(v); break;\n"
      "    case 8: r=fabs(v); break;\n"
      "    case 9: r=0.5f*v*(1.0f+aserf(v*0.70710678118654752f)); break;\n"
+     "    case 10: { float p=max(v,0.0f); r=p*p; break; }\n"
      "    default: r=v; break;\n"
      "  }\n"
      "  O[gid]=r;\n"
@@ -7558,7 +7560,7 @@ static id<MTLLibrary> m2_prefill_library(void) {
 
 typedef enum {
     M2PackedProjection, M2CachedScores, M2FlashPartials, M2GateInput, M2GateProduct, M2PadA, M2PadB, M2MoE,
-    M2ExpandWeight, M2ExpandInput, M2ExpandOutput, M2CompactKVPartials, M2ScratchCount
+    M2ExpandWeight, M2ExpandInput, M2ExpandOutput, M2CompactKVPartials, M2Mamba2, M2ScratchCount
 } M2ScratchKind;
 
 // A five-way split of 512 queries, 16 heads and 256 features takes about 40 MiB.
@@ -8398,12 +8400,13 @@ static id<MTLComputePipelineState> expert_projection_pipeline(int qt, bool compa
         case 14: kind = 3; break;
         case 13: kind = 4; break;
         case 39: kind = 5; break;
+        case 2: kind = 6; break;
         default: return nil;
     }
     if (!expert_pipelines()) return nil;
     if (qt == 12 && !compact) return gExpertMM;
-    static dispatch_once_t init[6][2];
-    static id<MTLComputePipelineState> pipelines[6][2];
+    static dispatch_once_t init[7][2];
+    static id<MTLComputePipelineState> pipelines[7][2];
     dispatch_once(&init[kind][compact], ^{
         pipelines[kind][compact] = make_expert_projection((uint16_t)qt, compact);
     });
@@ -8431,7 +8434,7 @@ void mtl_expert_weights_set(void *handle, size_t offset, const void *bytes, size
     memcpy((char *)buf.contents + offset, bytes, length);
 }
 
-typedef enum { ExpertDown, ExpertGate, ExpertUp } ExpertPass;
+typedef enum { ExpertDown, ExpertGate, ExpertUp, ExpertSquaredUp } ExpertPass;
 
 static bool encode_expert_mm(id<MTLCommandBuffer> cmd, id<MTLBuffer> x, id<MTLBuffer> w,
                              NSUInteger off, id<MTLBuffer> out, id<MTLBuffer> ids, id<MTLBuffer> tiles,
@@ -9854,6 +9857,15 @@ static id<MTLComputePipelineState> moe_indexed_pipeline(int qt) {
         });
         return pipe;
     }
+    if (qt == 2) {
+        static dispatch_once_t init;
+        static id<MTLComputePipelineState> pipe;
+        dispatch_once(&init, ^{
+            id<MTLFunction> fn = [residentMoELibrary newFunctionWithName:@"qmatmul_q4_0_indexed"];
+            if (fn) pipe = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+        });
+        return pipe;
+    }
     if (qt == 13) {
         return ensure_qmatmul_q5k() == 0 ? gQMatMulQ5KIndexed : nil;
     }
@@ -10012,11 +10024,11 @@ static void encode_indexed_experts(void *rec, id<MTLComputePipelineState> pipe,
                                    id<MTLBuffer> dst, NSUInteger dstOff,
                                    id<MTLBuffer> scratch, NSUInteger slots,
                                    uint32_t k, uint32_t n, uint32_t topK, uint32_t columns, int qt,
-                                   void *bias, void *upBias) {
+                                   void *bias, void *upBias, bool squaredUp) {
     uint32_t pair = up != nil;
-    uint32_t shape[] = {k, n, topK, pair, bias != NULL};
+    uint32_t shape[] = {k, n, topK, squaredUp ? 2 : pair, bias != NULL};
     recorder_memory_barrier(rec);
-    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, pair ? @"moe.gate_up" : @"moe.down");
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, pair ? @"moe.gate_up" : squaredUp ? @"moe.relu_squared_up" : @"moe.down");
     [enc setComputePipelineState:pipe];
     [enc setBuffer:src offset:srcOff atIndex:0];
     [enc setBuffer:weight offset:weightOff atIndex:1];
@@ -10057,8 +10069,9 @@ int mtl_recorder_moe_add(void *rec, void *xh, void *logitsH, void *dstH, void *b
                         void *gateH, size_t gateOffset, void *upH, size_t upOffset, void *downH, size_t downOffset,
                         void *gateBias, void *upBias, void *downBias,
                         int rows, int dim, int hidden, int experts, int topK, int gateType, int downType,
-                        int raw, int sigmoid, float scale, int barrierBefore) {
+                        int raw, int sigmoid, float scale, int squared, int barrierBefore) {
     if (!mtl_resident_moe_available(gateType, downType, hidden)) return -5;
+    if (squared && (gateType != 2 || downType != 2 || !upH)) return -5;
     NSUInteger slots = (NSUInteger)rows * topK, hiddenCount = slots * hidden;
     // These expert geometries benefit from grouping even
     // when only a few rows select each expert.
@@ -10066,10 +10079,10 @@ int mtl_recorder_moe_add(void *rec, void *xh, void *logitsH, void *dstH, void *b
     bool qwen35 = gMoEAppleM2 && topK == 8 && dim == 2048 && experts == 256 && hidden == 512 && downType == 13;
     bool deepseek = gMoEAppleM2 && topK == 6 && experts == 64 && dim == 2048 && hidden == 1408;
     bool gptOSS = gateType == 39 && downType == 39 && gateBias && upBias && downBias;
-    NSUInteger minimum = qwen30 ? 2 : qwen35 || gptOSS ? 4 : deepseek ? 3 : 8;
-    bool canGroup = rows >= 32 && slots >= minimum * experts && (gateType == 12 || gptOSS) &&
+    NSUInteger minimum = qwen30 ? 2 : qwen35 || gptOSS || squared ? 4 : deepseek ? 3 : 8;
+    bool canGroup = rows >= 32 && slots >= minimum * experts && (gateType == 12 || gptOSS || squared) &&
                     dim % 64 == 0 && hidden % 64 == 0 && gMoEGroupInit && gMoEGroup.threadExecutionWidth == 32;
-    bool compact = gptOSS || ((qwen30 || qwen35 || deepseek) && rows < 256);
+    bool compact = gptOSS || squared || ((qwen30 || qwen35 || deepseek) && rows < 256);
     id<MTLComputePipelineState> downPipe = canGroup ? expert_projection_pipeline(downType, compact) : nil;
     id<MTLComputePipelineState> gatePipe = downPipe ? expert_projection_pipeline(gateType, compact) : nil;
     bool grouped = gatePipe != nil;
@@ -10121,20 +10134,29 @@ int mtl_recorder_moe_add(void *rec, void *xh, void *logitsH, void *dstH, void *b
         [enc dispatchThreadgroups:MTLSizeMake(experts,1,1) threadsPerThreadgroup:MTLSizeMake(32,1,1)];
         recorder_end_compute_encoder(rec, enc);
         NSUInteger gateGrid = groupState + sizeof(uint32_t), downGrid = groupState + 4*sizeof(uint32_t);
-        encode_grouped_experts(rec, (__bridge id<MTLBuffer>)xh, 0, (__bridge id<MTLBuffer>)gateH,
-            gateOffset, scratch, active, tokens, tiles, gateGrid, dim, hidden, ExpertGate, gatePipe, gateBias);
+        if (!squared) {
+            encode_grouped_experts(rec, (__bridge id<MTLBuffer>)xh, 0, (__bridge id<MTLBuffer>)gateH,
+                gateOffset, scratch, active, tokens, tiles, gateGrid, dim, hidden, ExpertGate, gatePipe, gateBias);
+        }
         encode_grouped_experts(rec, (__bridge id<MTLBuffer>)xh, 0, (__bridge id<MTLBuffer>)upH,
-            upOffset, scratch, active, tokens, tiles, gateGrid, dim, hidden, ExpertUp, gatePipe, upBias);
+            upOffset, scratch, active, tokens, tiles, gateGrid, dim, hidden,
+            squared ? ExpertSquaredUp : ExpertUp, gatePipe, upBias);
         encode_grouped_experts(rec, scratch, active, (__bridge id<MTLBuffer>)downH,
             downOffset, scratch, result, tokens, tiles, downGrid, hidden, dim, ExpertDown, downPipe, downBias);
     } else {
-        encode_indexed_experts(rec, moe_indexed_pipeline(gateType), (__bridge id<MTLBuffer>)xh, 0,
-            (__bridge id<MTLBuffer>)gateH, gateOffset, (__bridge id<MTLBuffer>)upH, upOffset,
-            scratch, active, scratch, slots, dim, hidden, topK, 2, gateType, gateBias, upBias);
+        if (squared) {
+            encode_indexed_experts(rec, moe_indexed_pipeline(gateType), (__bridge id<MTLBuffer>)xh, 0,
+                (__bridge id<MTLBuffer>)upH, upOffset, nil, 0,
+                scratch, active, scratch, slots, dim, hidden, topK, 4, gateType, NULL, NULL, true);
+        } else {
+            encode_indexed_experts(rec, moe_indexed_pipeline(gateType), (__bridge id<MTLBuffer>)xh, 0,
+                (__bridge id<MTLBuffer>)gateH, gateOffset, (__bridge id<MTLBuffer>)upH, upOffset,
+                scratch, active, scratch, slots, dim, hidden, topK, 2, gateType, gateBias, upBias, false);
+        }
         uint32_t columns;
         id<MTLComputePipelineState> indexedDown = moe_down_pipeline(downType, hidden, &columns);
         encode_indexed_experts(rec, indexedDown, scratch, active,
-            (__bridge id<MTLBuffer>)downH, downOffset, nil, 0, scratch, result, scratch, slots, hidden, dim, topK, columns, downType, downBias, NULL);
+            (__bridge id<MTLBuffer>)downH, downOffset, nil, 0, scratch, result, scratch, slots, hidden, dim, topK, columns, downType, downBias, NULL, false);
     }
     recorder_memory_barrier(rec);
     enc = recorder_compute_encoder(rec, @"moe.combine");
@@ -18353,6 +18375,79 @@ int mtl_record_vision_rotary(void *rec, void *q, void *k, void *angles,
     NSUInteger count = (NSUInteger)rows * ((NSUInteger)qheads + kheads) * halfRotary;
     [enc dispatchThreads:MTLSizeMake(count, 1, 1)
         threadsPerThreadgroup:MTLSizeMake(MIN(count, MIN(256u, pipe.maxTotalThreadsPerThreadgroup)), 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+    return 0;
+}
+
+static id<MTLComputePipelineState> mamba2Conv, mamba2Scan, mamba2GateNorm;
+
+int mtl_init_mamba2(const char *source, size_t length) {
+    if (ensure_init() != 0) return -1;
+    @autoreleasepool {
+        NSError *err = nil;
+        NSString *code = [[NSString alloc] initWithBytes:source length:length encoding:NSUTF8StringEncoding];
+        id<MTLLibrary> lib = [gDevice newLibraryWithSource:code options:nil error:&err];
+        id<MTLFunction> conv = [lib newFunctionWithName:@"mamba2_conv"];
+        id<MTLFunction> scan = [lib newFunctionWithName:@"mamba2_scan"];
+        id<MTLFunction> norm = [lib newFunctionWithName:@"mamba2_gate_norm"];
+        if (conv) mamba2Conv = [gDevice newComputePipelineStateWithFunction:conv error:&err];
+        if (scan) mamba2Scan = [gDevice newComputePipelineStateWithFunction:scan error:&err];
+        if (norm) mamba2GateNorm = [gDevice newComputePipelineStateWithFunction:norm error:&err];
+        if (!mamba2Conv || mamba2Scan.threadExecutionWidth != 32 || mamba2GateNorm.threadExecutionWidth != 32) {
+            fprintf(stderr, "metal: Mamba-2 unavailable: %s\n", err.localizedDescription.UTF8String ?: "missing pipeline");
+            return -5;
+        }
+    }
+    return 0;
+}
+
+int mtl_recorder_mamba2_mix(void *rec, void *projected, void *filter, void *bias, void *history, void *next,
+    void *a, void *skip, void *dtBias, void *gain, void *state, void *out, int rows, int heads,
+    int headWidth, int groups, int taps, float eps, int reset, int barrierBefore) {
+    uint32_t inner = heads*headWidth, conv = inner+256*groups;
+    struct { uint32_t rows, heads, headWidth, groups, taps, inner, conv, projected, reset; float eps; }
+        shape = {rows, heads, headWidth, groups, taps, inner, conv, inner+conv+heads, reset, eps};
+    NSUInteger mixOffset = ((NSUInteger)rows*conv*sizeof(float)+255) & ~(NSUInteger)255;
+    id<MTLBuffer> scratch = recorder_prefill_scratch(rec, M2Mamba2, mixOffset+(NSUInteger)rows*inner*sizeof(float));
+    if (!scratch) return -6;
+    if (barrierBefore) recorder_memory_barrier(rec);
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"mamba2.conv");
+    [enc setComputePipelineState:mamba2Conv];
+    [enc setBuffer:(__bridge id<MTLBuffer>)projected offset:0 atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)filter offset:0 atIndex:1];
+    [enc setBuffer:(__bridge id<MTLBuffer>)bias offset:0 atIndex:2];
+    [enc setBuffer:(__bridge id<MTLBuffer>)history offset:0 atIndex:3];
+    [enc setBuffer:(__bridge id<MTLBuffer>)next offset:0 atIndex:4];
+    [enc setBuffer:scratch offset:0 atIndex:5];
+    [enc setBytes:&shape length:sizeof shape atIndex:6];
+    [enc dispatchThreads:MTLSizeMake(conv,rows,1)
+        threadsPerThreadgroup:MTLSizeMake(MIN((NSUInteger)128,mamba2Conv.maxTotalThreadsPerThreadgroup),1,1)];
+    recorder_end_compute_encoder(rec, enc);
+
+    recorder_memory_barrier(rec);
+    enc = recorder_compute_encoder(rec, @"mamba2.scan");
+    [enc setComputePipelineState:mamba2Scan];
+    [enc setBuffer:(__bridge id<MTLBuffer>)projected offset:0 atIndex:0];
+    [enc setBuffer:scratch offset:0 atIndex:1];
+    [enc setBuffer:(__bridge id<MTLBuffer>)a offset:0 atIndex:2];
+    [enc setBuffer:(__bridge id<MTLBuffer>)skip offset:0 atIndex:3];
+    [enc setBuffer:(__bridge id<MTLBuffer>)dtBias offset:0 atIndex:4];
+    [enc setBuffer:(__bridge id<MTLBuffer>)state offset:0 atIndex:5];
+    [enc setBuffer:scratch offset:mixOffset atIndex:6];
+    [enc setBytes:&shape length:sizeof shape atIndex:7];
+    [enc dispatchThreadgroups:MTLSizeMake(heads,headWidth/8,1) threadsPerThreadgroup:MTLSizeMake(32,1,1)];
+    recorder_end_compute_encoder(rec, enc);
+
+    recorder_memory_barrier(rec);
+    enc = recorder_compute_encoder(rec, @"mamba2.group_norm");
+    [enc setComputePipelineState:mamba2GateNorm];
+    [enc setBuffer:(__bridge id<MTLBuffer>)projected offset:0 atIndex:0];
+    [enc setBuffer:scratch offset:mixOffset atIndex:1];
+    [enc setBuffer:(__bridge id<MTLBuffer>)gain offset:0 atIndex:2];
+    [enc setBuffer:(__bridge id<MTLBuffer>)out offset:0 atIndex:3];
+    [enc setBytes:&shape length:sizeof shape atIndex:4];
+    NSUInteger threads = MIN((NSUInteger)256,mamba2GateNorm.maxTotalThreadsPerThreadgroup)/32*32;
+    [enc dispatchThreadgroups:MTLSizeMake(groups,rows,1) threadsPerThreadgroup:MTLSizeMake(threads,1,1)];
     recorder_end_compute_encoder(rec, enc);
     return 0;
 }

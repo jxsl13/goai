@@ -122,10 +122,10 @@ inline void project_expert_tile(device const float *x, device const uchar *w,
     int wr = tid/2, wk = (tid%2)*16;
     int xr = tid/4, xk = (tid%4)*8;
     int token = xr >= valid ? -1 : (pass ? tokens[row0+xr] : row0+xr);
-    bool legacy = expertQuant == 6 || expertQuant == 8;
+    bool legacy = expertQuant == 2 || expertQuant == 6 || expertQuant == 8;
     bool mxfp4 = expertQuant == 39;
     uint blockSize = legacy || mxfp4 ? 32 : 256;
-    uint blockBytes = mxfp4 ? 17 : expertQuant == 6 ? 22 : expertQuant == 8 ? 34 :
+    uint blockBytes = mxfp4 ? 17 : expertQuant == 2 ? 18 : expertQuant == 6 ? 22 : expertQuant == 8 ? 34 :
                       expertQuant == 13 ? 176 : expertQuant == 14 ? 210 : 144;
     w += (size_t(tile.expert)*n + col0+wr) * (k/blockSize*blockBytes);
 
@@ -163,6 +163,8 @@ inline void project_expert_tile(device const float *x, device const uchar *w,
                     uchar packed = block[6+i];
                     uint low = (packed >> (wk/4)) & 15;
                     q = int(low | (((high >> inner) & 1) << 4)) - 16;
+                } else if (expertQuant == 2) {
+                    q = int((block[2+i] >> (wk/4)) & 15) - 8;
                 } else {
                     q = ((device const char *)(block+2))[inner];
                 }
@@ -221,7 +223,7 @@ inline void project_expert_tile(device const float *x, device const uchar *w,
     }
     uint mr = tokenRows < 32 ? 0 : (sg/2)*16;
     uint nc = tokenRows < 32 ? sg*16 : (sg%2)*32;
-    if (!mxfp4 && pass != 2 && valid == tokenRows) {
+    if (!mxfp4 && pass < 2 && valid == tokenRows) {
         for (ushort v = 0; v < tokenFragments; v++) {
             for (ushort u = 0; u < weightFragments; u++) {
                 simdgroup_store(acc[v][u], out+(row0+mr+8*v)*n+col0+nc+8*u, n);
@@ -253,6 +255,9 @@ inline void project_expert_tile(device const float *x, device const uchar *w,
             } else {
                 value *= gate / (1.f + exp(-gate));
             }
+        } else if (pass == 3) {
+            value = max(value, 0.f);
+            value *= value;
         }
         *dst = value;
     }

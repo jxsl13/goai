@@ -91,7 +91,7 @@ const ggufSSMGroupCount = "ssm.group_count"
 // context_length 2^20, feed_forward_length 0, attention.head_count 0) is
 // ignored. Unlike "mamba" there is no ssm.dt_b_c_rms key for this arch.
 func Mamba2FromGGUF(meta map[string]any, tensors map[string]*tensor.Tensor) (*Mamba2, error) {
-	cfg, err := mamba2CfgFromGGUFMeta(meta)
+	cfg, err := mamba2ConfigFromGGUF(meta, "mamba2")
 	if err != nil {
 		return nil, err
 	}
@@ -224,7 +224,7 @@ func Mamba2FromGGUF(meta map[string]any, tensors map[string]*tensor.Tensor) (*Ma
 	return m, nil
 }
 
-// mamba2CfgFromGGUFMeta parses the mamba2.* metadata keys of a GGUF file whose
+// mamba2ConfigFromGGUF parses the mamba2.* metadata keys of a GGUF file whose
 // general.architecture is "mamba2" into a Mamba2Config. The key mapping
 // follows conversion/mamba.py Mamba2Model.set_gguf_parameters and
 // src/models/mamba2.cpp load_arch_hparams: ssm.inner_size is the intermediate
@@ -234,8 +234,7 @@ func Mamba2FromGGUF(meta map[string]any, tensors map[string]*tensor.Tensor) (*Ma
 // Intermediate/NumHeads exactly like build_mamba2_layer's
 // `head_dim = d_inner / n_head`. Vocab is left for the tensor loaders
 // (token_embd-derived). Shared by [Mamba2FromGGUF] and [QuantMamba2FromGGUF].
-func mamba2CfgFromGGUFMeta(meta map[string]any) (Mamba2Config, error) {
-	const arch = "mamba2"
+func mamba2ConfigFromGGUF(meta map[string]any, arch string) (Mamba2Config, error) {
 	if a, _ := meta[ggufArch].(string); a != arch {
 		return Mamba2Config{}, fmt.Errorf("nlp: GGUF general.architecture=%q, want %q", a, arch)
 	}

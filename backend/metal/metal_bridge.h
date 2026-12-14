@@ -23,7 +23,7 @@ int mtl_recorder_moe_add(void *rec, void *xh, void *logitsH, void *dstH, void *b
                         void *gateH, size_t gateOffset, void *upH, size_t upOffset, void *downH, size_t downOffset,
                         void *gateBias, void *upBias, void *downBias,
                         int rows, int dim, int hidden, int experts, int topK, int gateType, int downType,
-                        int raw, int sigmoid, float scale, int barrierBefore);
+                        int raw, int sigmoid, float scale, int squared, int barrierBefore);
 void mtl_set_m2_prefill_source(const char *source, size_t length);
 void mtl_set_low_k_decode_source(const char* source, size_t length);
 void mtl_set_iq_grid_source(const char *source, size_t length);
@@ -870,5 +870,10 @@ int mtl_record_gated_short_convolution(void *rec, void *projected, void *filter,
 int mtl_record_sigmoid_head_gate(void *rec, void *attention, void *gates, int head_width, int count, int barrier_before);
 int mtl_record_liquid_window(void *rec, void *old_k, void *old_v, void *current_k, void *current_v,
     void *new_k, void *new_v, int old_offset, int retained, int appended, int barrier_before);
+
+int mtl_init_mamba2(const char *source, size_t length);
+int mtl_recorder_mamba2_mix(void *rec, void *projected, void *filter, void *bias, void *history, void *next,
+    void *a, void *skip, void *dtBias, void *gain, void *state, void *out, int rows, int heads,
+    int headWidth, int groups, int taps, float eps, int reset, int barrierBefore);
 
 #endif
