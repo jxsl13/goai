@@ -255,6 +255,19 @@ func ReflectPad2D(x *tensor.Tensor, left, right, top, bottom int) (*tensor.Tenso
 	}, x)
 }
 
+// RFFT2 transforms the last two axes of a real F32 or F64 tensor.
+// The result is [..., H, W/2+1, 2], with real and imaginary values in the
+// last axis and the same scalar dtype as x.
+func RFFT2(x *tensor.Tensor, norm backend.FFTNorm) (*tensor.Tensor, error) {
+	return eagerA(backend.OpRFFT2, backend.FFT2Attrs{Norm: norm}, x)
+}
+
+// IRFFT2 returns the real inverse of a packed [..., H, W/2+1, 2] spectrum.
+// width is the original real width, which disambiguates odd and even sizes.
+func IRFFT2(spectrum *tensor.Tensor, width int, norm backend.FFTNorm) (*tensor.Tensor, error) {
+	return eagerA(backend.OpIRFFT2, backend.FFT2Attrs{Width: width, Norm: norm}, spectrum)
+}
+
 // Softmax applies the numerically stable softmax over the last axis.
 func Softmax(x *tensor.Tensor) (*tensor.Tensor, error) { return eager(backend.OpSoftmax, x) }
 

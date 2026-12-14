@@ -1,0 +1,143 @@
+#version 450
+
+// Each workgroup transforms one row or column. The intermediate stays in
+// device memory, transposed after the real-to-complex row pass for coalesced
+// input to the column pass.
+#ifndef FFT_CAPACITY
+#define FFT_CAPACITY 2048
+#endif
+#ifndef FFT_GROUP_SIZE
+#define FFT_GROUP_SIZE 128
+#endif
+
+layout(local_size_x = FFT_GROUP_SIZE) in;
+layout(std430, binding = 0) readonly buffer Input { float source[]; };
+layout(std430, binding = 1) writeonly buffer Output { float result[]; };
+layout(std430, binding = 2) buffer Scratch { vec2 intermediate[]; };
+layout(std430, binding = 3) readonly buffer RowPlan { vec2 rowPlan[]; };
+layout(std430, binding = 4) readonly buffer ColumnPlan { vec2 columnPlan[]; };
+layout(push_constant) uniform Params {
+    uint planes, height, width, work, mode;
+    float scale;
+} p;
+
+// The portable Vulkan path uses CPU transforms when a plan exceeds this
+// workgroup storage. Bluestein needs nextPow2(2*n-1) entries.
+shared vec2 values[FFT_CAPACITY];
+
+vec2 readPlan(uint i) {
+    return p.mode == 0u || p.mode == 3u ? rowPlan[i] : columnPlan[i];
+}
+
+vec2 conjugate(vec2 v) {
+    return vec2(v.x, -v.y);
+}
+
+vec2 multiply(vec2 a, vec2 b) {
+    return vec2(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x);
+}
+
+uint reverseIndex(uint i) {
+    return p.work == 1u ? 0u : bitfieldReverse(i) >> (31 - findMSB(p.work) + 1);
+}
+
+void radix(bool inverse) {
+    uint tid = gl_LocalInvocationID.x;
+    for (uint span = 2u; span <= p.work; span <<= 1u) {
+        uint middle = span >> 1u;
+        uint step = p.work / span;
+        for (uint i = tid; i < p.work / 2u; i += gl_WorkGroupSize.x) {
+            uint j = i & (middle - 1u);
+            uint left = (i / middle) * span + j;
+            vec2 root = readPlan(j * step);
+            if (inverse) root = conjugate(root);
+            vec2 a = values[left], b = multiply(root, values[left + middle]);
+            values[left] = a + b;
+            values[left + middle] = a - b;
+        }
+        barrier();
+    }
+}
+
+vec2 loadValue(uint plane, uint line, uint i, uint spectrumWidth) {
+    if (p.mode == 0u) {
+        return vec2(source[(plane * p.height + line) * p.width + i], 0);
+    }
+    if (p.mode == 1u) {
+        return intermediate[(plane * spectrumWidth + line) * p.height + i];
+    }
+    if (p.mode == 2u) {
+        uint index = 2u * ((plane * p.height + i) * spectrumWidth + line);
+        return vec2(source[index], source[index + 1u]);
+    }
+    bool mirrored = i >= spectrumWidth;
+    uint bin = mirrored ? p.width - i : i;
+    vec2 v = intermediate[(plane * p.height + line) * spectrumWidth + bin];
+    if (bin == 0u || ((p.width & 1u) == 0u && bin == p.width / 2u)) v.y = 0;
+    return mirrored ? conjugate(v) : v;
+}
+
+void storeValue(uint plane, uint line, uint i, uint spectrumWidth, vec2 v) {
+    if (p.mode == 0u) {
+        intermediate[(plane * spectrumWidth + i) * p.height + line] = v;
+    } else if (p.mode == 1u) {
+        uint index = 2u * ((plane * p.height + i) * spectrumWidth + line);
+        result[index] = v.x * p.scale;
+        result[index + 1u] = v.y * p.scale;
+    } else if (p.mode == 2u) {
+        intermediate[(plane * p.height + i) * spectrumWidth + line] = v;
+    } else {
+        result[(plane * p.height + line) * p.width + i] = v.x * p.scale;
+    }
+}
+
+void main() {
+    uint spectrumWidth = p.width / 2u + 1u;
+    bool row = p.mode == 0u || p.mode == 3u;
+    bool inverse = p.mode >= 2u;
+    uint length = row ? p.width : p.height;
+    uint lines = row ? p.height : spectrumWidth;
+    uint index = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    if (index >= p.planes * lines) return;
+
+    uint plane = index / lines, line = index % lines;
+    uint tid = gl_LocalInvocationID.x;
+    bool convolution = length != p.work;
+    uint chirp = p.work / 2u;
+    for (uint i = tid; i < p.work; i += gl_WorkGroupSize.x) {
+        vec2 v = vec2(0);
+        if (i < length) {
+            v = loadValue(plane, line, i, spectrumWidth);
+            if (convolution) v = multiply(inverse ? conjugate(v) : v, readPlan(chirp + i));
+        }
+        values[reverseIndex(i)] = v;
+    }
+    barrier();
+    radix(inverse && !convolution);
+
+    if (convolution) {
+        for (uint i = tid; i < p.work; i += gl_WorkGroupSize.x)
+            values[i] = multiply(values[i], readPlan(chirp + length + i));
+        barrier();
+        for (uint i = tid; i < p.work; i += gl_WorkGroupSize.x) {
+            uint j = reverseIndex(i);
+            if (j > i) {
+                vec2 v = values[i];
+                values[i] = values[j];
+                values[j] = v;
+            }
+        }
+        barrier();
+        radix(true);
+    }
+
+    uint count = p.mode == 0u ? spectrumWidth : length;
+    for (uint i = tid; i < count; i += gl_WorkGroupSize.x) {
+        vec2 v = values[i];
+        if (convolution) {
+            v = multiply(v, readPlan(chirp + i)) / float(p.work);
+            if (inverse) v = conjugate(v);
+        }
+        storeValue(plane, line, i, spectrumWidth, v);
+    }
+}

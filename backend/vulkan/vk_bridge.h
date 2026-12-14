@@ -128,6 +128,11 @@ int vk_grid_sample_f32(const uint32_t* spv, int spvLen, const float* X, const fl
 
 int vk_reflect_pad2d_f32(const uint32_t* spv, int spvLen, const float* X, float* O,
                          int planes, int h, int w, int oh, int ow, int top, int left);
+
+int vk_real_fft2_f32(const uint32_t* spv, int spvLen, int capacity, const float* X, float* O,
+                     const float* rows, int rowLen, int rowWork,
+                     const float* cols, int colLen, int colWork,
+                     int planes, int h, int w, int inverse, float scale);
 // vk_embed_f32 (§T403): row gather O[m,d], O[i,:]=Table[Idx[i],:].
 int vk_embed_f32(const uint32_t* spv, int spvLen,
                  const float* Table, const float* Idx, float* O, int n, int m, int d);

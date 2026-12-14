@@ -190,3 +190,18 @@ func ExampleUpsampleMode() {
 	// [0 0 3 3 6 6]
 	// [0 0.75 2.25 3.75 5.25 6]
 }
+
+func ExampleFFTNorm() {
+	ctx := backend.NewContext()
+	x := tensor.WrapFloat32(tensor.Shape{2, 2}, []float32{1, 1, 1, 1})
+	for _, norm := range []backend.FFTNorm{backend.FFTBackward, backend.FFTOrtho} {
+		spectrum, err := backend.Execute(ctx, backend.OpRFFT2, []*tensor.Tensor{x}, backend.FFT2Attrs{Norm: norm})
+		if err != nil {
+			panic(err)
+		}
+		fmt.Println(spectrum[0].AtF64(0, 0, 0))
+	}
+	// Output:
+	// 4
+	// 2
+}
