@@ -22,7 +22,15 @@ func (s *server) complete(w http.ResponseWriter, r *http.Request, chat bool) {
 		writeError(w, http.StatusBadRequest, "invalid_body", err.Error())
 		return
 	}
-	if !s.acceptsModel(req.Model) {
+	model := s.cfg.Model
+	if id, named := s.loraModels[req.Model]; named {
+		if req.LoRA != nil {
+			writeError(w, http.StatusBadRequest, "invalid_request", "a named LoRA model cannot be combined with a lora list")
+			return
+		}
+		req.LoRA = []loraEntry{{ID: id, Scale: 1}}
+		model = req.Model
+	} else if !s.acceptsModel(req.Model) {
 		writeError(w, http.StatusNotFound, "model_not_found", fmt.Sprintf("model %q is unavailable", req.Model))
 		return
 	}
@@ -57,7 +65,7 @@ func (s *server) complete(w http.ResponseWriter, r *http.Request, chat bool) {
 		id = "chat" + id
 		object = "chat.completion"
 	}
-	response := completionResponse{ID: id, Object: object, Created: time.Now().Unix(), Model: s.cfg.Model}
+	response := completionResponse{ID: id, Object: object, Created: time.Now().Unix(), Model: model}
 
 	var send func(choice) error
 	if req.Stream {

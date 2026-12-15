@@ -185,6 +185,17 @@ func OpenRawModelShards(path string, shards []string, modes ...LoadMode) (_ *Raw
 		}
 	}
 
+	// Validate the numbered tensors before extras can hide a missing weight.
+	// A replacement table can account for one absent tensor only when the
+	// numbered shards did not already provide the table.
+	_, hasPLE := first.Tensors[pleTensor]
+	if skipped > 0 && (skipped != 1 || hasPLE || backboneTensors+1 != int(total)) {
+		return nil, fmt.Errorf("gguf: incomplete model: %d shard(s) skipped, %d of %d tensors found in the numbered shards", skipped, backboneTensors, total)
+	}
+	if count > 1 && skipped == 0 && backboneTensors != int(total) {
+		return nil, fmt.Errorf("gguf: found %d tensors in %d shards, expected %d", backboneTensors, count, total)
+	}
+
 	fromExtra := make(map[string]bool)
 	for i, part := range extraParts {
 		override := pleOnly(part)
@@ -199,12 +210,6 @@ func OpenRawModelShards(path string, shards []string, modes ...LoadMode) (_ *Raw
 	parts = append(parts, extraParts...)
 	extraParts = nil
 
-	if skipped > 0 && (skipped != 1 || backboneTensors+1 != int(total)) {
-		return nil, fmt.Errorf("gguf: incomplete model: %d shard(s) skipped, %d of %d tensors found in the numbered shards", skipped, backboneTensors, total)
-	}
-	if count > 1 && len(extras) == 0 && len(first.Tensors) != int(total) {
-		return nil, fmt.Errorf("gguf: found %d tensors in %d shards, expected %d", len(first.Tensors), count, total)
-	}
 	owner := &rawFileOwner{release: closeParts}
 	for _, part := range parts {
 		if part.owner != nil {

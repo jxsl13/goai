@@ -109,3 +109,23 @@ func TestOpenRawModelShardsUnnumberedNames(t *testing.T) {
 		t.Fatal("opened from the second shard")
 	}
 }
+
+func TestExtraShardCannotMaskIncompleteSplit(t *testing.T) {
+	dir := t.TempDir()
+	first := filepath.Join(dir, "m-00001-of-00002.gguf")
+	second := filepath.Join(dir, "m-00002-of-00002.gguf")
+	extra := filepath.Join(dir, "extra.gguf")
+	writeShardFile(t, first, splitMeta(0, 2, 3), map[string]float32{"embd": 1, pleTensor: 2})
+	writeShardFile(t, extra, map[string]any{}, map[string]float32{pleTensor: 3})
+	if h, err := OpenRawModelShards(first, []string{extra}); err == nil {
+		h.Close()
+		t.Error("replacement table masked a missing non-table shard")
+	}
+	writeShardFile(t, first, splitMeta(0, 2, 3), map[string]float32{"embd": 1})
+	writeShardFile(t, second, splitMeta(1, 2, 3), map[string]float32{"blk": 2})
+	writeShardFile(t, extra, map[string]any{}, map[string]float32{"unrelated": 3})
+	if h, err := OpenRawModelShards(first, []string{extra}); err == nil {
+		h.Close()
+		t.Error("unrelated extra tensor masked an incomplete split")
+	}
+}

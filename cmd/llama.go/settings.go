@@ -268,6 +268,14 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		}
 		return nil
 	})
+	fs.Func("lora-modules", "register a LoRA GGUF as NAME=FILE for selection by model name (repeatable)", func(v string) error {
+		name, path, ok := strings.Cut(v, "=")
+		if !ok || strings.TrimSpace(name) == "" || strings.TrimSpace(name) != name || strings.TrimSpace(path) == "" {
+			return fmt.Errorf("expected LoRA NAME=FILE")
+		}
+		cfg.lora = append(cfg.lora, serve.LoRAAdapter{Name: name, Path: path})
+		return nil
+	})
 	fs.Func("lora-scaled", "LoRA adapters as FNAME:SCALE, comma-separated or repeated", func(v string) error {
 		for item := range strings.SplitSeq(v, ",") {
 			a, err := parseScaledLoRA(item)

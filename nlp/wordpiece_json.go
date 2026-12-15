@@ -84,7 +84,7 @@ func WordPieceFromJSON(data []byte, opts ...WordPieceOption) (*WordPiece, error)
 	if err != nil {
 		return nil, err
 	}
-	w.AddSpecialTokens(addedTokenSpecials(tj.AddedTokens))
+	w.specials.add(addedTokenSpecials(tj.AddedTokens), addedTokenOrdinary(tj.AddedTokens))
 	return w, nil
 }
 
