@@ -181,6 +181,7 @@ type scheduledBatchRequest struct {
 	mtp                 bool
 	logprobs            int
 	logitBias           map[int]float32
+	lora                []float32
 }
 
 var (
@@ -269,6 +270,9 @@ func (s *BatchScheduler) Submit(ctx context.Context, req BatchRequest) (*BatchSt
 	if err := validateBatchLogitBias(req.LogitBias); err != nil {
 		return nil, err
 	}
+	if err := checkBatchLoRA(s.dec, req.LoRA); err != nil {
+		return nil, err
+	}
 	logprobs := -1
 	if req.Logprobs != nil {
 		logprobs = *req.Logprobs
@@ -309,7 +313,7 @@ func (s *BatchScheduler) Submit(ctx context.Context, req BatchRequest) (*BatchSt
 		ctx: ctx, stopWake: context.AfterFunc(ctx, s.signal), stream: t,
 		sampler: req.Sampler, control: control, history: history,
 		end: n + count, promptLen: n, submitted: time.Now(), logprobs: logprobs,
-		mtp: mtp, reusePrompt: reusePrompt, logitBias: maps.Clone(req.LogitBias),
+		mtp: mtp, reusePrompt: reusePrompt, logitBias: maps.Clone(req.LogitBias), lora: slices.Clone(req.LoRA),
 	}
 	if lookup {
 		st.lookup = new(promptLookupGate)

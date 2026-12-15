@@ -38,6 +38,7 @@ type batchedMetalDecoder struct {
 	nextDecode                  recorder
 	nextSequence                *metalBatchSequence
 	nextPosition                int
+	lora                        *metalLoRA
 }
 
 const metalBatchTile = 512
@@ -109,6 +110,10 @@ func NewBatchedQuantMetalFromGGUF(raw *gguf.RawFileHandle, maxSequences, context
 			return nil, err
 		}
 	}
+	if err := batch.setupLoRA(config.lora); err != nil {
+		batch.Close()
+		return nil, err
+	}
 	return batch, nil
 }
 
@@ -119,6 +124,7 @@ type metalBatchSequence struct {
 	mtp          *metalMTPSlot
 	cachedBlocks int
 	cachedHash   metalKVHash
+	lora         []float32 // adapter scales; nil uses the decoder defaults
 }
 
 func (s *metalBatchSequence) Len() int {
@@ -245,6 +251,8 @@ func (b *batchedMetalDecoder) Close() {
 				b.releasePagedCheckpoint(b.paged.states.Front().Value.(*metalCachedPage))
 			}
 		}
+		b.lora.release()
+		b.lora = nil
 		b.prefillZero.release()
 		b.prefillHistory.release()
 		b.lookupCheckpoint.release()
@@ -297,7 +305,7 @@ func (b *batchedMetalDecoder) decodePrepared(rows int) ([]int32, error) {
 	if err != nil {
 		return nil, err
 	}
-	if rows == 1 && d.ops.asyncEncode && b.paged == nil && b.mtp == nil {
+	if rows == 1 && d.ops.asyncEncode && b.paged == nil && b.mtp == nil && b.lora == nil {
 		err = b.forwardOne(logits)
 	} else {
 		err = b.forward(b.tokens[:rows], b.states[:2*rows], logits, nil, nil, nil)
@@ -573,6 +581,11 @@ func (b *batchedMetalDecoder) forward(tokens []int, states []uint32, logits buff
 	if err := b.uploadEmbeddings(tokens); err != nil {
 		return err
 	}
+	if b.lora != nil {
+		if err := b.uploadLoRA(states[:2*rows]); err != nil {
+			return err
+		}
+	}
 	r, err := b.encodeForward(rows, states, logits, selected, spans, capture)
 	if err != nil {
 		return err
@@ -667,6 +680,9 @@ func (b *batchedMetalDecoder) encodeForward(rows int, states []uint32, logits bu
 }
 
 func (b *batchedMetalDecoder) recordLayer(r recorder, attention metalBatchAttention, index int, layer block, rows int, states []uint32, tiledPrefill bool) error {
+	if b.lora != nil && b.lora.active {
+		return b.recordLoRALayer(r, attention, index, layer, rows, states, tiledPrefill)
+	}
 	d := b.model
 	if err := d.recordAttnNorm(r, layer, rows); err != nil {
 		return err

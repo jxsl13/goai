@@ -21,6 +21,7 @@ type metalBatchConfig struct {
 	weightCache *bool
 	pagedBytes  int64
 	pagedTokens int
+	lora        []metalLoRAAdapter
 }
 
 // MetalBatchOption configures a batched Metal decoder.

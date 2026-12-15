@@ -16,6 +16,15 @@ type metalCachedPage struct {
 	state      growBuffer
 }
 
+// rootFor returns the hash-chain root for KV computed under an adapter mix,
+// so blocks of different mixes never match. The empty key is the plain root.
+func (p *metalPagedKV) rootFor(lora string) metalKVHash {
+	if lora == "" {
+		return p.rootHash
+	}
+	return sha256.Sum256(append(p.rootHash[:], lora...))
+}
+
 func metalPrefixHash(parent metalKVHash, tokens []int) metalKVHash {
 	var input [sha256.Size + 8*metalKVPageTokens]byte
 	copy(input[:], parent[:])
@@ -33,7 +42,7 @@ func (p *metalPagedKV) publishPrefix(seq *metalBatchSequence, tokens []int) *met
 		return nil
 	}
 	if seq.cachedBlocks == 0 {
-		seq.cachedHash = p.rootHash
+		seq.cachedHash = p.rootFor(seq.loraKey())
 	}
 	for seq.cachedBlocks < blocks {
 		index := seq.cachedBlocks
@@ -54,8 +63,13 @@ func (p *metalPagedKV) publishPrefix(seq *metalBatchSequence, tokens []int) *met
 // matchPrefix walks the hash chain without retaining pages. The caller holds
 // the decoder lock through the subsequent attach, so no page can be evicted.
 func (p *metalPagedKV) matchPrefix(tokens []int, hybrid bool) ([]uint32, *metalCachedPage) {
+	return p.matchPrefixFrom(tokens, hybrid, p.rootHash)
+}
+
+// matchPrefixFrom is matchPrefix along the chain of an adapter mix's root.
+func (p *metalPagedKV) matchPrefixFrom(tokens []int, hybrid bool, root metalKVHash) ([]uint32, *metalCachedPage) {
 	p.matched = p.matched[:0]
-	key := p.rootHash
+	key := root
 	var best *metalCachedPage
 	var length int
 	for first := 0; first+metalKVPageTokens <= len(tokens); first += metalKVPageTokens {
