@@ -44,6 +44,9 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
+	for _, note := range options.compatNotes {
+		fmt.Fprintln(os.Stderr, note)
+	}
 	if options.version {
 		fmt.Fprintln(os.Stdout, buildVersion())
 		return
