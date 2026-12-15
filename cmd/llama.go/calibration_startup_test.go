@@ -110,10 +110,52 @@ func TestRefreshAfterCalibrationWaitsForTransientMemory(t *testing.T) {
 		}
 		return sample, nil
 	}
-	if err := start.refreshAfterCalibration(t.Context(), cfg, probe); err != nil {
+	if err := start.refreshAfterCalibration(t.Context(), cfg, time.Time{}, probe); err != nil {
 		t.Fatal(err)
 	}
 	if calls != 2 || start.Plan.MaxContext < 4096 || start.Host.HostAvailable != host.HostAvailable {
 		t.Fatalf("recovered plan = %+v after %d probes", start.Plan, calls)
+	}
+}
+
+func TestRefreshAfterCalibrationRechecksSmallerFit(t *testing.T) {
+	host := planningHost(32)
+	model := plannerFixture(t)
+	model.TrainedContext = 262144
+	for storage := range model.KVPerToken {
+		model.KVPerToken[storage] = 32 << 10
+	}
+	model.Weights = 6 * gib
+	model.MetalWeights = model.Weights
+	cfg := settings{parallel: 4, batchSize: 512}
+	start := startupPlan{Host: host, Model: model}
+	if err := start.refreshMemory(host, cfg); err != nil {
+		t.Fatal(err)
+	}
+	before := start.Plan
+	low := host
+	low.HostAvailable = 10 * gib
+	calls := 0
+	probe := func() (hwprobe.Host, error) {
+		calls++
+		if calls == 1 {
+			return low, nil
+		}
+		return host, nil
+	}
+	if err := start.refreshAfterCalibration(t.Context(), cfg, time.Time{}, probe); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 || start.Plan.PoolTokens >= before.PoolTokens || start.Host.HostAvailable != low.HostAvailable {
+		t.Fatalf("expired budget should use the current smaller pool: %d calls, %d vs %d tokens", calls, start.Plan.PoolTokens, before.PoolTokens)
+	}
+	start.Plan = before
+	start.Host = host
+	calls = 0
+	if err := start.refreshAfterCalibration(t.Context(), cfg, time.Now().Add(time.Second), probe); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 2 || start.Plan.PoolTokens != before.PoolTokens || start.Host.HostAvailable != host.HostAvailable {
+		t.Fatalf("did not recover the available capacity: %d calls, %d vs %d tokens", calls, start.Plan.PoolTokens, before.PoolTokens)
 	}
 }

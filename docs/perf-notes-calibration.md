@@ -855,3 +855,36 @@ three complete cached launches. All four requests returned the same
 eight greedy tokens. The live KV pool varied from 186,272 to 203,232
 tokens across the cache hits as available memory changed. The cache
 stores timings and the planner checks memory again on every launch.
+
+## Reclaiming the temporary decoder's zeroed buffers
+
+On M2 Pro with Go 1.27.5, the Metal device still reported several
+gigabytes allocated after closing the temporary calibration decoder.
+The table reports process-wide Metal allocation in bytes immediately
+after close, using the Step 0 Q4_K_M checkpoints. Each trace began at
+409,600 bytes. The values were unchanged 1.5 seconds after close.
+
+| Model | Baseline 4d2ead5e4 | Local autorelease pool |
+| --- | ---: | ---: |
+| Qwen3.5-9B | 3,672,064,000 | 14,155,776 |
+| Qwen3-8B | 2,656,567,296 | 13,631,488 |
+
+Reading the Metal buffer's contents to zero it can extend the buffer
+lifetime to the surrounding autorelease pool. A local pool drains that
+temporary reference while the Go handle retains ownership. Reverting
+this change left the 8 MiB regression fixture allocated after explicit
+release in three of three runs.
+
+The macOS host-memory reading can lag the Metal counter. On Qwen3.5-9B,
+available host memory rose from 10.30 GB at close to 14.20 GB one second
+later. After fresh calibration, the planner now rechecks a smaller fit
+in 250 ms intervals while the calibration budget permits. It uses the
+latest sample and keeps the existing bounded retries for a failed fit.
+
+A separate Qwen3.5-9B loopback replay with an isolated cache measured
+18.94 seconds of calibration and 20.49 seconds from launch to the first
+successful `/props` response. Three cached launches took 160–166 ms.
+All four produced the same eight greedy tokens and selected 16 slots.
+The cached KV capacities ranged from 163,168 to 180,576 tokens as host
+memory changed. A separate busy-GPU launch reported a provisional plan
+and wrote no calibration record.
