@@ -107,6 +107,72 @@ func TestShortPrefillMatchesExpandedWeights(t *testing.T) {
 	}
 }
 
+func TestShortPrefillQ4K48MatchesTwoHalves(t *testing.T) {
+	if metal.DeviceName() != "Apple M2 Pro" {
+		t.Skip("requires an M2 Pro")
+	}
+	requireMetalProfile(t)
+
+	const rows, n, k = 48, 1031, 2048
+	const guard = -1234567
+	dev := metal.Backend{}
+	weight, err := dev.UploadDecodeWeight(syntheticQ4K(n, k), uint32(gguf.Q4_K), n, k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer weight.Close()
+
+	input := make([]float32, rows*k)
+	for i := range input {
+		input[i] = float32((i*37+i/17*13)%509-254) / 1024
+	}
+	project := func(input []float32, wantWide bool) []float32 {
+		t.Helper()
+		m := len(input) / k
+		x := profileBuffer(t, input)
+		y := make([]float32, (m+1)*n)
+		for i := range y {
+			y[i] = guard
+		}
+		out := profileBuffer(t, y)
+		var profile backend.RecorderProfile
+		rec, err := dev.NewDecodeProfilingRecorder(8, &profile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rec.Free()
+		if err := rec.QMatMulResident(x, weight, out, m); err != nil {
+			t.Fatal(err)
+		}
+		if err := rec.Finish(); err != nil {
+			t.Fatal(err)
+		}
+		wide := slices.ContainsFunc(profile.Events, func(event backend.RecorderProfileEvent) bool {
+			return event.Label == "qmatmul.short.q4_k.tile48"
+		})
+		if wide != wantWide {
+			t.Fatalf("M=%d: 48-row dispatch=%t, want %t", m, wide, wantWide)
+		}
+		if err := out.DownloadF32(y); err != nil {
+			t.Fatal(err)
+		}
+		for i, v := range y[m*n:] {
+			if v != guard {
+				t.Fatalf("M=%d: wrote past destination at offset %d", m, i)
+			}
+		}
+		return y[:m*n]
+	}
+
+	const split = rows / 2 * k
+	want := append(project(input[:split], false), project(input[split:], false)...)
+	for i, got := range project(input, true) {
+		if math.Float32bits(got) != math.Float32bits(want[i]) {
+			t.Fatalf("row %d column %d: got %g, two projections give %g", i/n, i%n, got, want[i])
+		}
+	}
+}
+
 type coldProjectionFormat struct {
 	name    string
 	qt      gguf.QuantType
