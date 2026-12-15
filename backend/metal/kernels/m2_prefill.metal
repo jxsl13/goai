@@ -1328,3 +1328,39 @@ kernel void dense_pack(device const float *a [[buffer(0)]], device const float *
     if (right) packedB[id - aVectors] = value;
     else packedA[id] = value;
 }
+
+// A lane unpacks its weight pairs once and accumulates both requests.
+kernel void qk_projection_two_rows(device const float2 *input [[buffer(0)]],
+    device const uchar *weight [[buffer(1)]], device float *out [[buffer(2)]],
+    constant Shape &s [[buffer(3)]], uint group [[threadgroup_position_in_grid]],
+    ushort simd [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
+    constexpr ushort lanesPerOutput = 8;
+    constexpr ushort teams = 32 / lanesPerOutput;
+    const uint col = (2 * group + simd) * teams + lane / lanesPerOutput;
+    if (col >= s.outputs) return;
+    const ushort band = lane % lanesPerOutput;
+    const uint blocks = s.inputs / 256;
+    const bool q6 = projectionQuant == 14;
+    const uint bytes = q6 ? 210 : 144;
+    device const uchar *block = weight + ulong(col) * blocks * bytes;
+    float2 sum = 0;
+    for (uint b = 0; b < blocks; ++b, block += bytes) {
+        const float d = *(device const half *)(block + (q6 ? 208 : 0));
+        const float dmin = q6 ? 0.f : float(*(device const half *)(block + 2));
+        const float2 factors = q6 ? float2(0) : q4_scale_min(block + 4, band, d, dmin);
+        device const float2 *x = input + (b * 256 + band * 32) / 2;
+        device const float2 *y = x + s.inputs / 2;
+        #pragma clang loop unroll(full)
+        for (ushort offset = 0; offset < 32; offset += 2) {
+            const float2 w = q6 ? q6_pair(block, d, band, offset / 8, offset) :
+                                  q4_pair(block, factors, band, offset);
+            sum += float2(dot(x[offset / 2], w), dot(y[offset / 2], w));
+        }
+    }
+    for (ushort offset = 1; offset < lanesPerOutput; offset *= 2)
+        sum += simd_shuffle_xor(sum, offset);
+    if (lane % lanesPerOutput == 0) {
+        out[col] = sum.x;
+        out[s.outputs + col] = sum.y;
+    }
+}
