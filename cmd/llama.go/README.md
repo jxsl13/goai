@@ -277,7 +277,7 @@ groups that describe its startup behavior:
 - **Default only.** Options llama.go supports only at llama-server's default,
   such as `--samplers` with the default order. Other values are refused.
 - **Refused.** Options that would change the generated text or need a missing
-  feature, such as `--mmproj`. llama.go exits with the reason and, where one
+  feature, such as `--mmproj-url`. llama.go exits with the reason and, where one
   exists, the alternative (for example a per-request `response_format`).
 
 Mirostat modes 1 and 2 apply temperature followed by adaptive sampling.
@@ -291,6 +291,34 @@ while a zero window means the whole history in GoAI. Use `--repeat-penalty 1`.
 `--dry-penalty-last-n 0` turns DRY off, as in llama-server.
 `TestLlamaServerFlagsClassified` checks the table against the saved
 `llama-server --help` output in `testdata/`.
+
+## Images
+
+With `--mmproj FILE` (`-mm`, `LLAMA_ARG_MMPROJ`), a Qwen3.5 model answers
+about images, as in llama-server. The file is the model's vision projector
+(`qwen3vl_merger`), for example `Qwen3.5-2B-mmproj-F16.gguf` next to
+`Qwen3.5-2B-Q4_K_M.gguf`. A chat message can then carry one image as an OpenAI
+`image_url` part with a base64 `data:` URL (PNG, JPEG or GIF):
+
+```json
+{"messages": [{"role": "user", "content": [
+  {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0..."}},
+  {"type": "text", "text": "What is in this picture?"}]}]}
+```
+
+`GET /props` then reports `modalities.vision: true`, and `prompt_tokens`
+counts the image's tiles. The projector runs on Metal. `--no-mmproj-offload`
+runs it on the CPU. llama.go checks at startup that the projector fits the
+model.
+
+Image projection and generation run one request at a time on a separate
+Qwen3.5 sequence that shares the mapped weights. Text requests use the
+batched engine. Chat requests can carry up to 32 MiB of JSON. Images
+are limited to 50 million pixels. The projector and that sequence's cache are not part of the memory
+plan (about 0.9 GB more for Qwen3.5-2B at `-c 4096`). One image per request
+is supported, only in user messages. `logprobs` and remote `http` image URLs
+are refused, and `--mmproj-url`, `--media-path`, audio and video are not
+supported.
 
 ## Context shift
 

@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Images: `llama.go --mmproj` (`-mm`, `--no-mmproj`, `--mmproj-offload`/`--no-mmproj-offload`) answers about one image per chat request with Qwen3.5 models, as llama-server does; `serve.Config.Vision` (`serve.Vision`, `serve.ImageEngine`, `serve.ImageRequest`) accepts OpenAI `image_url` parts with base64 data URLs, `serve.ErrInvalidRequest` maps engine errors to 400, and `gpu.GenerateQwen35Image` generates from an image with a token sampler (#1877).
+
 - `nlp/serve` refuses a rerank request whose prompts exceed 1,048,576 tokens in total (every prompt repeats the query, so a request within the 1 MiB body limit could expand to gigabytes of token IDs) before tokenizing further or calling the engine (#2110 review).
 - Context shift: `llama.go --context-shift` (with `--keep`, and per request `n_keep`/`n_discard`) keeps generating when a request fills its context, as llama-server does, and `gpu.BatchRequest.ContextShift` (`gpu.ContextShift`) brings the same to any `BatchScheduler`; the scheduler recomputes the kept tokens instead of rotating their keys (#1877).
 
