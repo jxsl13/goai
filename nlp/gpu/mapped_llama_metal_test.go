@@ -396,14 +396,20 @@ func TestMappedDenseMetalGGUF(t *testing.T) {
 		meta["general.architecture"] = "hunyuan-dense"
 		return meta, tensors
 	}
-	for arch, exporter := range map[string]func(*nlp.Llama) (map[string]any, map[string]*tensor.Tensor){
+	for name, exporter := range map[string]func(*nlp.Llama) (map[string]any, map[string]*tensor.Tensor){
 		"granite":       nlp.GraniteToGGUF,
 		"hunyuan-dense": hunyuanFixture,
 		"phi3":          nlp.Phi3ToGGUF,
 		"qwen2":         nlp.Qwen2ToGGUF,
 		"qwen3":         nlp.Qwen3ToGGUF,
+		"qwen3-yarn":    nlp.Qwen3ToGGUF,
 	} {
-		t.Run(arch, func(t *testing.T) {
+		t.Run(name, func(t *testing.T) {
+			arch, yarn := strings.CutSuffix(name, "-yarn")
+			if yarn && metal.DeviceName() != "Apple M2 Pro" {
+				t.Skip("requires M2 Pro mapped prefill")
+			}
+
 			const headDim = 128
 			cfg := nlp.LlamaConfig{Vocab: 128, Ctx: 64, Dim: 256, Heads: 2, KVHeads: 1,
 				Layers: 2, Hidden: 512, Eps: 1e-5, RopeBase: 10000}
@@ -450,6 +456,10 @@ func TestMappedDenseMetalGGUF(t *testing.T) {
 				for _, layer := range m.Blocks {
 					layer.Bq, layer.Bk, layer.Bv = bias(cfg.Dim), bias(headDim), bias(headDim)
 				}
+			}
+			if yarn {
+				// Cross the original context in every row of the ragged batch.
+				m.Config.YaRN = &nlp.YaRNScaling{Factor: 4, OrigCtx: 16}
 			}
 			meta, tensors := exporter(m)
 			raw := mappedQuantFixture(t, meta, tensors, func(name string) gguf.QuantType {
