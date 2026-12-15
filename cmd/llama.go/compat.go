@@ -117,7 +117,6 @@ var llamaServerCompat = []compatFlag{
 	ign(whyOneGPU, true, "tensor-split", "ts"),
 	ign(whyOneGPU, true, "main-gpu", "mg"),
 	ign("llama.go validates tensor shapes and offsets when it opens the GGUF", false, "check-tensors"),
-	rej("GGUF metadata overrides are not supported", true, "override-kv"),
 	ign("llama.go decides operator placement itself", false, "op-offload", "no-op-offload"),
 	rej(whyAdapter, true, "control-vector"),
 	rej(whyAdapter, true, "control-vector-scaled"),

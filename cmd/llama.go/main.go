@@ -125,7 +125,7 @@ func run(ctx context.Context, cfg settings) error {
 		return err
 	}
 	defer raw.Close()
-	if err := overrideRope(raw, cfg); err != nil {
+	if err := overrideMetadata(raw, cfg); err != nil {
 		return err
 	}
 	model, release, props, err := loadServeModel(ctx, raw, modelPath, cfg)

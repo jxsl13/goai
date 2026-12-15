@@ -94,6 +94,13 @@ curl and the OpenAI SDKs send no `Origin` and pass. `--cors-methods`,
 `--cors-headers` and `--cors-credentials`/`--no-cors-credentials` set the
 preflight answer. Preflight requests are answered before the API key check.
 
+`--override-kv KEY=TYPE:VALUE,...` replaces GGUF metadata before the model
+loads, as in llama-server: types `int`, `float`, `bool` and `str`, entries
+separated by commas, and a quoted entry may contain commas. A value takes
+the type of the value it replaces; a mismatched type, an integer outside that
+type's range and a malformed number are errors. The RoPE options below win
+over an override of the same key.
+
 `--rope-freq-base N` (or `LLAMA_ARG_ROPE_FREQ_BASE`) replaces the model's
 RoPE base frequency, as in llama-server. For llama, qwen2, qwen3, granite and
 phi3 models, `--rope-freq-scale N` (or its inverse, `--rope-scale 1/N`) sets
