@@ -165,7 +165,7 @@ groups that describe its startup behavior:
 - **Default only.** Options llama.go supports only at llama-server's default,
   such as `--keep 0` and `--reasoning-budget -1`. Other values are refused.
 - **Refused.** Options that would change the generated text or need a missing
-  feature, such as `--control-vector`, `--rope-freq-base`,
+  feature, such as `--control-vector`, `--rope-freq-scale`,
   draft models and `--mmproj`. llama.go exits with the reason and, where one
   exists, the alternative (for example a per-request `response_format`).
 

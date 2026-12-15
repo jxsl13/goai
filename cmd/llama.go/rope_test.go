@@ -32,7 +32,7 @@ func TestRopeFreqBaseOverride(t *testing.T) {
 			t.Errorf("%v %v: rope.freq_base %v (%T), want %v", tc.env, tc.args, got, got, tc.want)
 		}
 	}
-	for _, v := range []string{"-1", "1", "0.5", "NaN", "Inf"} {
+	for _, v := range []string{"-1", "1", "0.5", "NaN", "Inf", "1e100", "1.00000001", "1e-100"} {
 		if _, err := parse(nil, "--rope-freq-base", v); err == nil {
 			t.Errorf("--rope-freq-base %s was accepted", v)
 		}

@@ -352,8 +352,9 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 			provided[option.name] = true
 		}
 	}
-	if !(cfg.ropeFreqBase == 0 || cfg.ropeFreqBase > 1) || math.IsInf(cfg.ropeFreqBase, 0) {
-		return cfg, fmt.Errorf("llama.go: --rope-freq-base must be greater than 1, or 0 for the model's")
+	// Validate the rounded value the GGUF loaders will actually receive.
+	if base := float32(cfg.ropeFreqBase); cfg.ropeFreqBase != 0 && !(base > 1 && base <= math.MaxFloat32) {
+		return cfg, fmt.Errorf("llama.go: --rope-freq-base must be finite and greater than 1 as float32, or 0 for the model's")
 	}
 	if timeoutSeconds < 0 || timeoutSeconds > int64(math.MaxInt64)/int64(time.Second) {
 		return cfg, fmt.Errorf("llama.go: --timeout must be a nonnegative duration in seconds")
