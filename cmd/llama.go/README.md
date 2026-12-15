@@ -151,8 +151,12 @@ over an override of the same key.
 `--rope-freq-base N` (or `LLAMA_ARG_ROPE_FREQ_BASE`) replaces the model's
 RoPE base frequency, as in llama-server. For llama, qwen2, qwen3, granite and
 phi3 models, `--rope-freq-scale N` (or its inverse, `--rope-scale 1/N`) sets
-linear position interpolation and `--rope-scaling none|linear` replaces the model's scaling
-type. YaRN options are refused; llama.go reads YaRN from the GGUF.
+linear position interpolation and `--rope-scaling none|linear|yarn` replaces the model's scaling
+type. YaRN, from the GGUF or `--rope-scaling yarn` with `--rope-scale N`, works for
+llama, qwen2, qwen3 and granite models. `--yarn-orig-ctx`, `--yarn-beta-fast` and
+`--yarn-beta-slow` replace the model's values; as in llama-server they only act
+under YaRN and `--yarn-attn-factor` has no effect there. llama.go supports
+`--yarn-ext-factor` only at its defaults: 1 with YaRN, 0 without.
 
 Serve HTTPS with `--ssl-key-file` and `--ssl-cert-file` (or
 `LLAMA_ARG_SSL_KEY_FILE` and `LLAMA_ARG_SSL_CERT_FILE`), both PEM files.
@@ -236,7 +240,7 @@ groups that describe its startup behavior:
 - **Default only.** Options llama.go supports only at llama-server's default,
   such as `--keep 0` and `--reasoning-budget -1`. Other values are refused.
 - **Refused.** Options that would change the generated text or need a missing
-  feature, such as `--control-vector`, `--yarn-ext-factor`,
+  feature, such as `--control-vector`,
   draft models and `--mmproj`. llama.go exits with the reason and, where one
   exists, the alternative (for example a per-request `response_format`).
 

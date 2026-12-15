@@ -551,9 +551,11 @@ func newDecoderWithHeadDim(cfg nlp.LlamaConfig, tokEmb *tensor.Tensor, ops backe
 	d.kvDim = d.kvH * d.dk
 	d.half = d.dk / 2
 	d.rotaryDim = d.dk // full RoPE by default; partial-rotary constructors override before allocScratch
-	d.scale = float32(1.0 / math.Sqrt(float64(d.dk)))
+	// YaRN scales rotated queries and keys by m, so attention logits by m².
+	ropeGain := cfg.RoPEMagnitude()
+	d.scale = float32(ropeGain * ropeGain / math.Sqrt(float64(d.dk)))
 
-	invF64, posDiv64 := backend.RoPEFreqs(d.dk, backend.RoPEAttrs{Base: cfg.RopeBase, PosScale: cfg.RopeScale, Heads: d.h})
+	invF64, posDiv64 := backend.RoPEFreqs(d.dk, cfg.RoPE(d.h, 0))
 	d.rotaryGain = 1
 	if profile := cfg.RoPE(d.h, 0).Profile; profile != nil {
 		if ops.name != string(backend.Metal) {
@@ -2005,7 +2007,7 @@ func newDecoder(m *nlp.Llama, ops backendOps) (*Decoder, error) {
 	// projection bias, so nothing else in the add needs scaling), and LogitsScale divides the logits
 	// (baked as 1/LogitsScale into the untied lm_head). Separate uploads, so tied embed/lm_head is fine.
 	if cfg.AttentionMult != 0 {
-		d.scale = float32(cfg.AttentionMult)
+		d.scale = float32(cfg.AttentionMult * cfg.RoPEMagnitude() * cfg.RoPEMagnitude())
 	}
 	if cfg.EmbeddingMult != 0 && cfg.EmbeddingMult != 1 {
 		d.embMult = float32(cfg.EmbeddingMult)
@@ -3755,7 +3757,7 @@ func newQuantizedTransformer(cfg nlp.LlamaConfig, embedding *tensor.Tensor, norm
 			d.embMult = float32(cfg.EmbeddingMult)
 		}
 		if cfg.AttentionMult != 0 {
-			d.scale = float32(cfg.AttentionMult)
+			d.scale = float32(cfg.AttentionMult * cfg.RoPEMagnitude() * cfg.RoPEMagnitude())
 		}
 		if cfg.ResidualMult != 0 && cfg.ResidualMult != 1 {
 			d.residualMult = float32(cfg.ResidualMult)

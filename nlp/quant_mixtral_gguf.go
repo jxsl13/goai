@@ -84,6 +84,9 @@ func quantMoEModelFromGGUF(arch string, meta map[string]any, tensors map[string]
 	if lcfg.RopeScale != 0 {
 		return nil, fmt.Errorf("nlp: %s MoE GGUF linear rotary scaling is not supported", arch)
 	}
+	if lcfg.YaRN != nil {
+		return nil, fmt.Errorf("nlp: %s MoE GGUF YaRN rotary scaling is not supported", arch)
+	}
 	experts, err := metaInt(meta, arch+"."+ggufExpertCnt)
 	if err != nil {
 		if arch != "llama" {

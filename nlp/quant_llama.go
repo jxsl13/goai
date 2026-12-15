@@ -2,7 +2,6 @@ package nlp
 
 import (
 	"fmt"
-	"math"
 
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/format/gguf"
@@ -149,10 +148,7 @@ func (m *QuantLlama) forwardHidden(ctx *backend.Context, tokens []int, captureKV
 	reuseBuffers := canReuseQuantBuffers(ctx)
 	normScratch := newQuantNormScratch(x, reuseBuffers)
 	kv := cfg.kvHeads()
-	attn := backend.AttnAttrs{Heads: cfg.Heads, KVHeads: kv, Causal: true}
-	if cfg.AttentionMult != 0 {
-		attn.Scale = cfg.AttentionMult * math.Sqrt(float64(cfg.Dim/cfg.Heads))
-	}
+	attn := backend.AttnAttrs{Heads: cfg.Heads, KVHeads: kv, Causal: true, Scale: cfg.attnScale()}
 	valueOnly := seq == 1 && captureKV == nil && canUseStatelessBF16Value(ctx, cfg, kv)
 	for layer, b := range m.Blocks {
 		xb, err := m.normalize(ctx, b.AttnNorm, x, normScratch)

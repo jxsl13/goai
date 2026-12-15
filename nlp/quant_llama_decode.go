@@ -2,7 +2,6 @@ package nlp
 
 import (
 	"fmt"
-	"math"
 
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/internal/generation"
@@ -192,10 +191,7 @@ func (m *QuantLlama) decodeRows(ctx *backend.Context, cache *LlamaCache, x *tens
 		logitsWork = nn.NewStrictBatchProjectionWorkspace()
 		attentionWork, feedForwardWork = logitsWork, logitsWork
 	}
-	attn := backend.AttnAttrs{Heads: cfg.Heads, KVHeads: kv, Causal: false}
-	if cfg.AttentionMult != 0 {
-		attn.Scale = cfg.AttentionMult * math.Sqrt(float64(cfg.Dim/cfg.Heads))
-	}
+	attn := backend.AttnAttrs{Heads: cfg.Heads, KVHeads: kv, Causal: false, Scale: cfg.attnScale()}
 	for l, b := range m.Blocks {
 		xb, err := m.normalize(ctx, b.AttnNorm, x, normScratch)
 		if err != nil {

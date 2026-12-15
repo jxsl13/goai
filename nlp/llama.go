@@ -49,6 +49,9 @@ type LlamaConfig struct {
 	// divided by it before the rotation (llama.cpp's rope.scaling.factor with
 	// rope.scaling.type linear). 0 or 1 → no scaling.
 	RopeScale float64
+	// YaRN extends the trained context with YaRN rotary scaling (llama.cpp's
+	// rope.scaling.type yarn) and replaces RopeScale. Nil leaves it off.
+	YaRN *YaRNScaling
 	// MRoPESections splits each head's rotary frequency pairs, in order, between the
 	// temporal, height, width and a spare position axis (multimodal RoPE, Qwen2-VL
 	// style). All zero for text-only models; text tokens read the same position on
@@ -341,13 +344,7 @@ func (m *Llama) forwardBlock(ctx *backend.Context, x *tensor.Tensor, layer int, 
 	kv := cfg.kvHeads()
 	b := m.Blocks[layer]
 	layerCtx := contextForLayer(ctx, m.LayerBackends, layer)
-	attn := backend.AttnAttrs{Heads: cfg.Heads, KVHeads: kv, Causal: true}
-	// Granite: replace the default 1/√headDim pre-softmax scale with attention_multiplier.
-	// OpMHA builds in a 1/√headDim, and AttnAttrs.Scale is an EXTRA factor on top of it
-	// (as T5 uses it), so Scale = AttentionMult·√headDim leaves a net scale of AttentionMult.
-	if cfg.AttentionMult != 0 {
-		attn.Scale = cfg.AttentionMult * math.Sqrt(float64(cfg.Dim/cfg.Heads))
-	}
+	attn := backend.AttnAttrs{Heads: cfg.Heads, KVHeads: kv, Causal: true, Scale: cfg.attnScale()}
 
 	// attention sublayer: x += Wo·Attn(RoPE(Wq·x̄), RoPE(Wk·x̄), Wv·x̄), x̄=RMSNorm(x)
 	xb, err := b.AttnNorm.Forward(layerCtx, x)
@@ -487,3 +484,33 @@ func (m *Llama) Params() []*tensor.Tensor {
 	ps = append(ps, m.Norm.Gamma, m.Out)
 	return ps
 }
+
+// YaRNScaling is YaRN rotary context extension (Peng et al. 2023) as
+// llama.cpp applies it: low frequencies are interpolated by Factor, high
+// frequencies kept, with a linear ramp between the BetaFast and BetaSlow
+// correction bounds, and queries and keys scaled by
+// AttnFactor·(1 + 0.1·ln Factor).
+type YaRNScaling struct {
+	Factor     float64 // context extension factor s > 1
+	OrigCtx    int     // training context the extension starts from
+	BetaFast   float64 // high-frequency correction bound; 0 → 32
+	BetaSlow   float64 // low-frequency correction bound; 0 → 1
+	AttnFactor float64 // extra magnitude factor; 0 → 1
+}
+
+// magnitude is the factor YaRN multiplies rotated queries and keys by.
+func (y *YaRNScaling) magnitude() float64 {
+	if y == nil {
+		return 1
+	}
+	attn := y.AttnFactor
+	if attn == 0 {
+		attn = 1
+	}
+	return attn * (1 + 0.1*math.Log(y.Factor))
+}
+
+// RoPEMagnitude returns the factor rotary scaling multiplies queries and keys
+// by after the rotation: YaRN's attention factor, else 1. A decoder that
+// builds its own rotary tables scales the attention logits by its square.
+func (c LlamaConfig) RoPEMagnitude() float64 { return c.YaRN.magnitude() }
