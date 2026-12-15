@@ -47,12 +47,23 @@ func main() {
 	for _, note := range options.compatNotes {
 		fmt.Fprintln(os.Stderr, note)
 	}
+	if options.completion != "" {
+		fmt.Fprint(os.Stdout, options.completion)
+		return
+	}
 	if options.version {
 		fmt.Fprintln(os.Stdout, buildVersion())
 		return
 	}
 	if options.listDevices {
 		listOffloadDevices(os.Stdout)
+		return
+	}
+	if options.cacheList {
+		if err := listCachedModels(os.Stdout, options.modelSource.Cache); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 		return
 	}
 	if options.threads > 0 {

@@ -73,13 +73,9 @@ func (s Source) Resolve(ctx context.Context) (string, error) {
 	if s.Path != "" {
 		return s.Path, nil
 	}
-	cache := s.Cache
-	if cache == "" {
-		base, err := os.UserCacheDir()
-		if err != nil {
-			return "", fmt.Errorf("locate model cache: %w", err)
-		}
-		cache = filepath.Join(base, "llama.go")
+	cache, err := cacheDir(s.Cache)
+	if err != nil {
+		return "", err
 	}
 	transport := &http.Transport{
 		Proxy:                 http.ProxyFromEnvironment,
@@ -95,6 +91,18 @@ func (s Source) Resolve(ctx context.Context) (string, error) {
 		return r.huggingFace(ctx, s)
 	}
 	return r.fromURL(ctx, s)
+}
+
+// cacheDir returns cache, or the default model cache when it is empty.
+func cacheDir(cache string) (string, error) {
+	if cache != "" {
+		return cache, nil
+	}
+	base, err := os.UserCacheDir()
+	if err != nil {
+		return "", fmt.Errorf("locate model cache: %w", err)
+	}
+	return filepath.Join(base, "llama.go"), nil
 }
 
 type resolver struct {
