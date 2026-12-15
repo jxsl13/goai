@@ -303,8 +303,10 @@ generates until a stop.
 
 On Metal, attention-only models reuse the unchanged prefix and recompute
 the tokens that moved after the gap. A shared or published partial page
-is replayed from its start. Recurrent models such as Qwen3.5 rebuild the
-shortened history. The moved tokens now attend only to the retained
+is replayed from its start. Qwen3.5 can restore a request-private
+checkpoint at the last full page in the kept prefix. If the checkpoint
+is unavailable, the scheduler rebuilds the shortened history.
+The moved tokens now attend only to the retained
 history, so replies can differ from llama-server after a shift.
 CPU-only serving refuses `--context-shift`.
 
