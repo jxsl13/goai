@@ -20,25 +20,50 @@ func (Backend) PagedF16KVAvailable() bool { return C.mtl_paged_f16kv_available()
 
 func (m decodeRecorder) RecordPagedAttentionF16KV(q, k, v, inv, out, table gpudecode.Buffer, slabs []gpudecode.Buffer, states []uint32,
 	heads, kvHeads, dk, rotaryDim, qStride, kvStride, kOff, vOff, tableStride, window int, posDiv, scale, rotaryGain float32, interleaved, tiledPrefill bool) error {
+	if heads < 1 {
+		return fmt.Errorf("metal: invalid paged attention geometry")
+	}
+	return m.recordPagedF16KV(q, k, v, inv, out, table, slabs, states, heads, kvHeads, dk, rotaryDim,
+		qStride, kvStride, kOff, vOff, tableStride, window, posDiv, scale, rotaryGain, interleaved, tiledPrefill)
+}
+
+// RecordPagedKVF16 rotates packed keys and appends the key/value rows to the
+// binary16 cache. It uses the same page table and row positions as paged attention.
+func (m decodeRecorder) RecordPagedKVF16(k, v, inv, table gpudecode.Buffer, slabs []gpudecode.Buffer, states []uint32,
+	kvHeads, dk, rotaryDim, tableStride int, posDiv float32, interleaved bool) error {
+	return m.recordPagedF16KV(nil, k, v, inv, nil, table, slabs, states, 0, kvHeads, dk, rotaryDim,
+		0, kvHeads*dk, 0, 0, tableStride, 0, posDiv, 0, 1, interleaved, false)
+}
+
+func (m decodeRecorder) recordPagedF16KV(q, k, v, inv, out, table gpudecode.Buffer, slabs []gpudecode.Buffer, states []uint32,
+	heads, kvHeads, dk, rotaryDim, qStride, kvStride, kOff, vOff, tableStride, window int, posDiv, scale, rotaryGain float32,
+	interleaved, tiledPrefill bool) error {
 	rows := len(states) / 2
 	r := m.r
 	if r == nil || r.handle == nil || len(states)%2 != 0 || rows < 1 || rows > 2048 || tableStride < 1 || tableStride > math.MaxInt32 || window < 0 || window > math.MaxInt32 ||
-		!compactKVHead(dk) || rotaryDim < 2 || rotaryDim > dk || rotaryDim%2 != 0 || kvHeads < 1 || heads < 1 ||
+		!compactKVHead(dk) || rotaryDim < 2 || rotaryDim > dk || rotaryDim%2 != 0 || kvHeads < 1 || kvHeads > math.MaxInt32/dk ||
 		heads > math.MaxInt32/dk || heads%kvHeads != 0 || len(slabs) == 0 || len(slabs)%2 != 0 {
 		return fmt.Errorf("metal: invalid paged attention geometry")
 	}
 	qDim, kvDim := heads*dk, kvHeads*dk
-	qb, kb, vb := decodeBuffer(q), decodeBuffer(k), decodeBuffer(v)
-	ib, ob, tb := decodeBuffer(inv), decodeBuffer(out), decodeBuffer(table)
-	for _, b := range []*DeviceBuffer{qb, kb, vb, ib, ob, tb} {
+	kb, vb, ib, tb := decodeBuffer(k), decodeBuffer(v), decodeBuffer(inv), decodeBuffer(table)
+	for _, b := range []*DeviceBuffer{kb, vb, ib, tb} {
 		if b == nil || b.handle == nil || b.bytes != 4 {
-			return fmt.Errorf("metal: paged attention requires live four-byte inputs")
+			return fmt.Errorf("metal: paged KV requires live four-byte inputs")
 		}
 	}
-	if qStride < qDim || qStride > math.MaxInt32 || kvStride < kvDim || kvStride > math.MaxInt32 ||
-		kOff < 0 || kOff > kvStride-kvDim || vOff < 0 || vOff > kvStride-kvDim ||
-		qb.n/rows < qStride || kb.n/rows < kvStride || vb.n/rows < kvStride || ob.n/rows < qDim || ib.n < rotaryDim/2 {
-		return fmt.Errorf("metal: invalid paged attention buffers")
+	if kvStride < kvDim || kvStride > math.MaxInt32 || kOff < 0 || kOff > kvStride-kvDim ||
+		vOff < 0 || vOff > kvStride-kvDim || kb.n/rows < kvStride || vb.n/rows < kvStride || ib.n < rotaryDim/2 {
+		return fmt.Errorf("metal: invalid paged KV buffers")
+	}
+	var query, output unsafe.Pointer
+	if heads != 0 {
+		qb, ob := decodeBuffer(q), decodeBuffer(out)
+		if qb == nil || qb.handle == nil || qb.bytes != 4 || ob == nil || ob.handle == nil || ob.bytes != 4 ||
+			qStride < qDim || qStride > math.MaxInt32 || qb.n/rows < qStride || ob.n/rows < qDim {
+			return fmt.Errorf("metal: invalid paged attention query or output buffer")
+		}
+		query, output = qb.handle, ob.handle
 	}
 	maxKeys := 0
 	for i := range rows {
@@ -56,7 +81,7 @@ func (m decodeRecorder) RecordPagedAttentionF16KV(q, k, v, inv, out, table gpude
 		}
 		addresses[i] = C.uintptr_t(uintptr(b.handle))
 	}
-	rc := C.mtl_recorder_paged_batch_attn(r.handle, qb.handle, kb.handle, vb.handle, ib.handle, ob.handle, tb.handle,
+	rc := C.mtl_recorder_paged_batch_attn(r.handle, query, kb.handle, vb.handle, ib.handle, output, tb.handle,
 		&addresses[0], C.int(len(addresses)/2), (*C.uint32_t)(unsafe.Pointer(&states[0])), C.int(rows), C.int(maxKeys),
 		C.int(heads), C.int(kvHeads), C.int(dk), C.int(rotaryDim), C.int(qStride), C.int(kvStride), C.int(kOff), C.int(vOff),
 		C.int(tableStride), C.int(window), C.float(posDiv), C.float(scale), C.float(rotaryGain), boolToCInt(interleaved), boolToCInt(tiledPrefill), r.takeBarrier())

@@ -478,3 +478,35 @@ Every arm emitted 15,936 output tokens. The new automatic run matched
 the explicit throughput and met the 100 ms balanced ITL target on this
 trace. The pool was reduced from the earlier 65,536-token replay after
 the larger allocation exceeded available host memory.
+
+### Append-only Qwen attention during cache-only prefill
+
+In the final paged Qwen attention layer, a cache-only pass normalizes and
+projects keys and values, applies rotary embedding to the keys, and appends
+both tensors. The pass skips the query and gate projection, the read of
+prior KV pages for attention, and the attention output projection. Prefill
+that produces logits still runs the entire layer.
+
+A Qwen3.5-9B timing run on the M2 Pro forked a valid cached prefix before
+each sample. Seven interleaved repetitions gave these median append times.
+
+| Starting position | Prompt rows | Previous | Append-only |
+| ---: | ---: | ---: | ---: |
+| 512 | 32 | 141.01 ms | 138.76 ms |
+| 512 | 256 | 998.33 ms | 985.95 ms |
+| 4,096 | 32 | 178.54 ms | 171.89 ms |
+| 4,096 | 256 | 1,045.66 ms | 1,028.79 ms |
+
+The 64-request mixed replay used Go 1.27.5, 16 clients, the same checkpoint,
+and the same 22,528-token pool and 9,216-token request limit. Every arm
+completed all requests and emitted 15,936 output tokens.
+
+| Engine | Output tok/s | Median per-stream ITL | Median time to first token |
+| --- | ---: | ---: | ---: |
+| GoAI `51322edc9` | 100.18 | 96.36 ms | 96.72 s |
+| GoAI, append-only final layer | 101.55 | 96.35 ms | 95.97 s |
+| llama.cpp b13304, explicit 16 slots | 84.34 | 126.22 ms | 74.95 s |
+
+A fixture and the real checkpoint produced identical next-token logits
+after cache-only and predicting prefill across page boundaries. An
+intentionally altered rotary position scale failed the checkpoint test.

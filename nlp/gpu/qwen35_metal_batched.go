@@ -346,7 +346,13 @@ func (b *batchedMetalDecoder) recordQwen35Layers(r recorder, attention metalBatc
 			return err
 		}
 	}
-	for i, layer := range d.blocks {
+	for i := range d.blocks {
+		if cacheOnly && i == len(d.blocks)-1 && d.blocks[i].dnet == nil && b.paged != nil {
+			if appendKV, ok := r.(metalPagedKVAppender); ok {
+				return b.recordPagedQwen35KV(r, appendKV, i, rows, states)
+			}
+		}
+		layer := d.blocks[i]
 		var err error
 		if layer.dnet != nil && len(spans) != 0 {
 			err = d.recordQwen35SlotDelta(r, grouped, s, layer, spans, zero, temp)
@@ -435,6 +441,27 @@ func (d *Decoder) recordBatchedQwen35Delta(r recorder, gd batchedGatedDeltaRecor
 		gd.GatedDeltaOutputSiLU128(s.out, z, n.norm, s.out, rows, q.valueHeads, gateStride, gateOffset, d.eps),
 		recordBarrier(r),
 		n.out.recordAdd(r, s.out, d.mo.b, d.dx.b, rows, d.d),
+	)
+}
+
+type metalPagedKVAppender interface {
+	RecordPagedKVF16(k, v, inv, table buffer, slabs []buffer, states []uint32,
+		kvHeads, dk, rotaryDim, tableStride int, posDiv float32, interleaved bool) error
+}
+
+func (b *batchedMetalDecoder) recordPagedQwen35KV(r recorder, appendKV metalPagedKVAppender, index, rows int, states []uint32) error {
+	d := b.model
+	layer := &d.blocks[index]
+	return firstErr(
+		d.recordAttnNorm(r, *layer, rows),
+		recordBarrier(r),
+		layer.wk.record(r, d.xn.b, d.k.b, rows),
+		layer.wv.record(r, d.xn.b, d.v_.b, rows),
+		recordBarrier(r),
+		r.RMSNorm(d.k.b, layer.kN, d.k.b, rows*d.kvH, d.dk, layer.kNEps),
+		recordBarrier(r),
+		appendKV.RecordPagedKVF16(d.k.b, d.v_.b, d.dinv.b, b.paged.table, b.paged.slabs[index], states,
+			d.kvH, d.dk, d.rotaryDim, b.paged.stride, d.posDiv, layer.ropeInterleaved),
 	)
 }
 

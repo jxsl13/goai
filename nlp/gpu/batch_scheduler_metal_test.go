@@ -130,7 +130,20 @@ func TestMetalBatchCachePrefillMatchesPredictingPrefill(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer want.Free()
-			checkMixedLogits(t, got, want)
+			if arch == "llama" {
+				checkMixedLogits(t, got, want)
+				return
+			}
+			actual, expected := make([]float32, got.Rows()*got.Cols()), make([]float32, want.Rows()*want.Cols())
+			if err := got.DownloadF32(actual); err != nil {
+				t.Fatal(err)
+			}
+			if err := want.DownloadF32(expected); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(actual, expected) {
+				t.Fatal("Qwen cache-only prefill changed the next logits")
+			}
 		})
 	}
 }
