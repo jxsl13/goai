@@ -3,6 +3,7 @@
 package cpuq8k
 
 import (
+	"encoding/binary"
 	"errors"
 	"math"
 	"slices"
@@ -87,6 +88,14 @@ func TestResidentQ5MatchesExactProjection(t *testing.T) {
 	for i := 0; i < len(raw); i += q5RawBlockBytes {
 		raw[i], raw[i+1], raw[i+2], raw[i+3] = byte(i/q5RawBlockBytes), 0x20, byte(i/143), 0x1c
 	}
+	// Cover binary16's finite extremes, subnormal scales and both signs
+	// of zero, along with the ordinary scales in the rest of the matrix.
+	edgeScales := [...]uint16{0, 0x8000, 1, 0x8001, 0x03ff, 0x83ff, 0x7bff, 0xfbff}
+	for i, scale := range edgeScales {
+		pos := i * q5RawBlockBytes
+		binary.LittleEndian.PutUint16(raw[pos:], scale)
+		binary.LittleEndian.PutUint16(raw[pos+2:], edgeScales[len(edgeScales)-i-1])
+	}
 	factory := active.(backend.ResidentQuantMatMuler)
 	resident, err := factory.UploadQuant(raw, qt, n, k)
 	if err != nil {
@@ -137,5 +146,31 @@ func TestResidentQ5MatchesExactProjection(t *testing.T) {
 	}
 	if !slices.EqualFunc(want.Storage().F32(), generic.Storage().F32(), sameBits) {
 		t.Fatal("generic Q5_K prefill changed the GGUF projection")
+	}
+
+	// Nonfinite scales use the ordinary Q5_K path, where dequantization
+	// keeps its original multiply and subtract.
+	row, err := x.Slice(0, 0, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, scale := range []uint16{0x7c00, 0xfc00, 0x7e01} {
+		binary.LittleEndian.PutUint16(raw, scale)
+		exceptional, err := factory.UploadQuant(raw, qt, n, k)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = exceptional.(*exactQ5Weight).QMatMulInto(row, reusable)
+		_ = exceptional.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		ordinary, err := active.(backend.QuantMatMuler).QMatMul(row, raw, qt, n, k)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.EqualFunc(reusable.Storage().F32(), ordinary.Storage().F32(), sameBits) {
+			t.Fatalf("resident Q5_K changed results for nonfinite scale %04x", scale)
+		}
 	}
 }
