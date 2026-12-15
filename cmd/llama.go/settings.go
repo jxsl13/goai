@@ -404,8 +404,17 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	provided := make(map[string]bool)
 	markProvided := func(name string) {
 		provided[name] = true
-		// A negated flag also overrides its positive option's environment value.
-		if positive, ok := strings.CutPrefix(name, "no-"); ok {
+		// A negated boolean overrides its positive option's environment
+		// value. The host-buffer switch --no-host leaves --host alone.
+		positive, ok := strings.CutPrefix(name, "no-")
+		if !ok {
+			return
+		}
+		f := fs.Lookup(positive)
+		if f == nil {
+			return
+		}
+		if b, ok := f.Value.(interface{ IsBoolFlag() bool }); ok && b.IsBoolFlag() {
 			provided[positive] = true
 		}
 	}
