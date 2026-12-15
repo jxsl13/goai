@@ -63,9 +63,13 @@ func testI8MMBatchRows(t *testing.T, p backend.ResidentQuantMatMuler, rows int) 
 			t.Fatal(err)
 		}
 		if rows <= shortI8MMPrefillRows {
-			strict, err := resident.(*weight).QMatMulStrictBatch(x)
+			dst := tensor.New(tensor.F32, tensor.Shape{rows, n})
+			strict, err := resident.(*weight).QMatMulStrictBatch(x, dst)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if strict != dst {
+				t.Fatal("strict batch discarded its destination")
 			}
 			if !slices.EqualFunc(strict.Storage().F32(), got.Storage().F32(), equal) {
 				t.Fatalf("format %v: strict batch changed the projection", qt)
@@ -87,7 +91,7 @@ func testI8MMBatchRows(t *testing.T, p backend.ResidentQuantMatMuler, rows int) 
 
 		data[len(data)-1] = math.Float32frombits(0x7fc01234)
 		if rows <= shortI8MMPrefillRows {
-			if _, err := resident.(*weight).QMatMulStrictBatch(x); !errors.Is(err, backend.ErrQuantUnsupported) {
+			if _, err := resident.(*weight).QMatMulStrictBatch(x, got); !errors.Is(err, backend.ErrQuantUnsupported) {
 				t.Fatalf("format %v: strict batch accepted nonfinite input: %v", qt, err)
 			}
 		}
@@ -168,6 +172,21 @@ func testI8MMShortGroupRows(t *testing.T, group *groupedProvider, rows int) {
 			}) {
 				t.Fatalf("group of %d: projection %d changed bits", size, i)
 			}
+		}
+	}
+}
+
+func TestStrictBatchOutputRejectsAliasedOrMismatchedStorage(t *testing.T) {
+	x := tensor.New(tensor.F32, tensor.Shape{2, 256})
+	larger := tensor.New(tensor.F32, tensor.Shape{3, 256})
+	view, err := larger.Slice(0, 1, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, reuse := range []*tensor.Tensor{x, larger, view, tensor.New(tensor.F64, x.Shape())} {
+		out := strictBatchOutput(x, reuse, 256)
+		if out.Storage() == reuse.Storage() || out.Dtype() != tensor.F32 || !out.Shape().Equal(x.Shape()) {
+			t.Fatalf("unsafe destination for %v %v offset %d", reuse.Dtype(), reuse.Shape(), reuse.Offset())
 		}
 	}
 }

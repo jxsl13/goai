@@ -13,7 +13,7 @@ type residentProjectionGroupInto interface {
 	QMatMulResidentGroupInto(x *tensor.Tensor, weights []backend.ResidentWeight, out [3]*tensor.Tensor) (bool, error)
 }
 
-// QuantProjectionWorkspace holds single-row destinations for one eager
+// QuantProjectionWorkspace holds projection destinations for one eager
 // CPUQ8K sequence. The zero value is ready to use. Calls are sequential and
 // their results may be overwritten by the next projection of the same kind.
 type QuantProjectionWorkspace struct {

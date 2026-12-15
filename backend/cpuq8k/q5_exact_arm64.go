@@ -243,7 +243,7 @@ func (w *exactQ5Weight) QMatMulInto(x, out *tensor.Tensor) error {
 	return nil
 }
 
-func (w *exactQ5Weight) QMatMulStrictBatch(x *tensor.Tensor) (*tensor.Tensor, error) {
+func (w *exactQ5Weight) QMatMulStrictBatch(x, reuse *tensor.Tensor) (*tensor.Tensor, error) {
 	if x == nil || x.Ndim() != 2 || x.Shape()[0] < 2 || x.Shape()[0] > shortI8MMPrefillRows ||
 		x.Shape()[1] != w.cols || x.Dtype() != tensor.F32 || x.Device().Kind() != tensor.KindCPU {
 		return nil, backend.ErrQuantUnsupported
@@ -259,7 +259,7 @@ func (w *exactQ5Weight) QMatMulStrictBatch(x *tensor.Tensor) (*tensor.Tensor, er
 	if w.packed == nil {
 		return nil, fmt.Errorf("cpu-q8k: weight is closed")
 	}
-	out := tensor.New(tensor.F32, tensor.Shape{x.Shape()[0], w.rows})
+	out := strictBatchOutput(x, reuse, w.rows)
 	w.project(x, out)
 	return out, nil
 }

@@ -110,12 +110,19 @@ type Qwen35DecodeState struct {
 	work qwen35Workspace
 }
 
+// Single-row fallback must remain available when a strict tile rejects
+// an activation. Each live projection owns both destinations independently.
+type qwen35ProjectionWorkspace struct {
+	single nn.QuantProjectionWorkspace
+	batch  *nn.QuantProjectionWorkspace
+}
+
 type qwen35Workspace struct {
 	input, norm, mix, conv, scores, expertRows      []float32
-	attention                                       [3]nn.QuantProjectionWorkspace
-	delta                                           [4]nn.QuantProjectionWorkspace
+	attention                                       [3]qwen35ProjectionWorkspace
+	delta                                           [4]qwen35ProjectionWorkspace
 	attentionGroup, deltaInputGroup, deltaGateGroup nn.QuantProjectionWorkspace
-	mixerOutput, ffn, logits                        nn.QuantProjectionWorkspace
+	mixerOutput, ffn, logits                        qwen35ProjectionWorkspace
 	rotaryRates                                     []float64
 	rotaryAngles                                    []qwen35Angle
 	rotaryDim                                       int
@@ -135,6 +142,16 @@ func (st *Qwen35DecodeState) Len() int { return st.pos }
 
 // NewDecodeState returns an empty decode state for m.
 func (m *QuantQwen35) NewDecodeState() *Qwen35DecodeState {
+	return m.newDecodeState(0)
+}
+
+// Reserve the known prompt and at most one more tile. Early stops and
+// unbounded generation budgets should not force a full output allocation.
+func qwen35CacheRows(prompt, maxNew int) int {
+	return prompt + min(qwen35PrefillRows, max(1, maxNew)-1)
+}
+
+func (m *QuantQwen35) newDecodeState(cacheRows int) *Qwen35DecodeState {
 	c := m.Config
 	st := &Qwen35DecodeState{
 		k: make([][]float32, c.Layers), v: make([][]float32, c.Layers),
@@ -144,12 +161,16 @@ func (m *QuantQwen35) NewDecodeState() *Qwen35DecodeState {
 		if rec {
 			st.conv[l] = make([]float32, (c.ConvKernel-1)*c.convDim())
 			st.ssm[l] = make([]float32, c.ValueHeads*c.StateDim*c.StateDim)
+		} else if cacheRows > 0 {
+			size := cacheRows * c.KVHeads * c.HeadDim
+			st.k[l] = make([]float32, 0, size)
+			st.v[l] = make([]float32, 0, size)
 		}
 	}
 	return st
 }
 
-func qwen35Project(ctx *backend.Context, work *nn.QuantProjectionWorkspace, w *nn.QuantLinear, x *tensor.Tensor) ([]float32, error) {
+func qwen35Project(ctx *backend.Context, work *qwen35ProjectionWorkspace, w *nn.QuantLinear, x *tensor.Tensor) ([]float32, error) {
 	return qwen35ProjectRows(ctx, work, x, w.Out, func(row *tensor.Tensor, scratch *nn.QuantProjectionWorkspace) (*tensor.Tensor, error) {
 		return scratch.Project(ctx, w, row)
 	})
@@ -158,13 +179,23 @@ func qwen35Project(ctx *backend.Context, work *nn.QuantProjectionWorkspace, w *n
 // Batch only projections whose native kernel preserves the one-row
 // arithmetic. A small rounding change before Q8_K activation quantization
 // can alter later recurrent updates over an entire prompt.
-func qwen35ProjectRows(ctx *backend.Context, work *nn.QuantProjectionWorkspace, x *tensor.Tensor, width int,
+func qwen35ProjectRows(ctx *backend.Context, work *qwen35ProjectionWorkspace, x *tensor.Tensor, width int,
 	project func(*tensor.Tensor, *nn.QuantProjectionWorkspace) (*tensor.Tensor, error)) ([]float32, error) {
 	rows := x.Shape()[0]
+	var single *nn.QuantProjectionWorkspace
+	if work != nil {
+		single = &work.single
+	}
 	if rows == 1 || canReuseQuantBuffers(ctx) {
-		scratch := work
+		scratch := single
 		if rows > 1 {
-			scratch = nn.NewStrictBatchProjectionWorkspace()
+			if work == nil {
+				work = new(qwen35ProjectionWorkspace)
+			}
+			if work.batch == nil {
+				work.batch = nn.NewStrictBatchProjectionWorkspace()
+			}
+			scratch = work.batch
 		}
 		y, err := project(x, scratch)
 		if err == nil {
@@ -194,7 +225,7 @@ func qwen35ProjectRows(ctx *backend.Context, work *nn.QuantProjectionWorkspace, 
 				return nil, err
 			}
 		}
-		y, err := project(row, work)
+		y, err := project(row, single)
 		if err != nil {
 			return nil, err
 		}
@@ -247,7 +278,7 @@ func (m *QuantQwen35) DecodeStep(ctx *backend.Context, st *Qwen35DecodeState, to
 	return m.decodeRows(ctx, st, []int{token}, true, nil)
 }
 
-func (m *QuantQwen35) decodeRows(ctx *backend.Context, st *Qwen35DecodeState, tokens []int, wantLogits bool, logitsWork *nn.QuantProjectionWorkspace) ([]float32, error) {
+func (m *QuantQwen35) decodeRows(ctx *backend.Context, st *Qwen35DecodeState, tokens []int, wantLogits bool, logitsWork *qwen35ProjectionWorkspace) ([]float32, error) {
 	x, err := m.embedRows(st, tokens)
 	if err != nil {
 		return nil, err
@@ -366,7 +397,7 @@ func (m *QuantQwen35) forwardRows(ctx *backend.Context, st *Qwen35DecodeState, x
 	return nil
 }
 
-func (m *QuantQwen35) projectLogits(ctx *backend.Context, st *Qwen35DecodeState, x []float32, work *nn.QuantProjectionWorkspace) ([]float32, error) {
+func (m *QuantQwen35) projectLogits(ctx *backend.Context, st *Qwen35DecodeState, x []float32, work *qwen35ProjectionWorkspace) ([]float32, error) {
 	c := m.Config
 	h := qwen35Scratch(&st.work.norm, len(x))
 	for i := 0; i < len(x); i += c.Dim {
@@ -418,9 +449,9 @@ func (m *QuantQwen35) attentionRows(ctx *backend.Context, st *Qwen35DecodeState,
 			rmsNormInto(head, head, a.KNorm, c.Eps)
 			rotateQwen35Head(head, rotation)
 		}
-		st.k[l] = append(st.k[l], key...)
-		st.v[l] = append(st.v[l], v[row*kvw:(row+1)*kvw]...)
 	}
+	st.k[l] = append(st.k[l], k...)
+	st.v[l] = append(st.v[l], v...)
 
 	if queries == 0 {
 		return nil, nil
@@ -438,7 +469,10 @@ func (m *QuantQwen35) attentionRows(ctx *backend.Context, st *Qwen35DecodeState,
 		jobs = c.Heads
 	}
 	workers := min(jobs, parallel.Workers(), runtime.GOMAXPROCS(0), max(1, int(workItems>>15)))
-	scratch := qwen35Scratch(&work.scores, workers*visible)
+	// The visible prefix grows by one on every decode step. Grow capacity
+	// geometrically and discard the previous scores.
+	work.scores = slices.Grow(work.scores[:0], workers*visible)[:workers*visible]
+	scratch := work.scores
 	attendHeads := func(row, first, last int, scores []float32) {
 		pos := st.pos + firstQuery + row
 		rotation := angles[(firstQuery+row)*half:][:half]
@@ -654,7 +688,7 @@ func qwen35PackedPair(y []float32, left, right int) qwen35Pair {
 	return qwen35Pair{left: y, right: y[left:], leftWidth: left, rightWidth: right, leftStride: stride, rightStride: stride}
 }
 
-func qwen35ProjectPair(ctx *backend.Context, group *nn.QuantProjectionWorkspace, work []nn.QuantProjectionWorkspace,
+func qwen35ProjectPair(ctx *backend.Context, group *nn.QuantProjectionWorkspace, work []qwen35ProjectionWorkspace,
 	a, b, packed *nn.QuantLinear, x *tensor.Tensor, leftWidth, rightWidth int) (qwen35Pair, error) {
 	pair := qwen35Pair{leftWidth: leftWidth, rightWidth: rightWidth, leftStride: leftWidth, rightStride: rightWidth}
 	if packed != nil {
@@ -714,7 +748,7 @@ func (m *QuantQwen35) Generate(prompt []int, maxNew int, s TokenSampler, opts ..
 			return m.generateMTP(ctx, prompt, maxNew, s, gc)
 		}
 	}
-	st := m.NewDecodeState()
+	st := m.newDecodeState(qwen35CacheRows(len(prompt), maxNew))
 	out := append([]int(nil), prompt...)
 	// Size the batch for the CPU's quantized projection tiles. Only the
 	// last prompt row needs the vocabulary projection.
