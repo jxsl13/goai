@@ -103,3 +103,35 @@ func TestRerankHTTP(t *testing.T) {
 		t.Fatal("accepted an EOS outside the vocabulary")
 	}
 }
+
+// TestRerankAggregateBudget checks that a request whose prompts repeat a
+// long query is refused before the engine runs once their tokens exceed
+// maxRerankTokens.
+func TestRerankAggregateBudget(t *testing.T) {
+	calls := 0
+	engine := testEmbedder(func(_ context.Context, input [][]int) ([][]float32, error) {
+		calls++
+		out := make([][]float32, len(input))
+		for i := range input {
+			out[i] = []float32{1}
+		}
+		return out, nil
+	})
+	handler, err := New(Config{Model: "rank", Context: 4096, Vocabulary: 256, Tokenizer: rerankTokenizer{},
+		Embedder: engine, Reranking: &Reranking{Template: "{query}{document}"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Each prompt is the 3000-byte query plus one byte.
+	body := func(documents int) string {
+		return fmt.Sprintf(`{"query":%q,"documents":[%s]}`, strings.Repeat("q", 3000),
+			strings.TrimSuffix(strings.Repeat(`"d",`, documents), ","))
+	}
+	if rec := post(handler, "/v1/rerank", body(maxRerankTokens/3001)); rec.Code != 200 || calls != 1 {
+		t.Fatalf("within the budget: HTTP %d, %d calls: %s", rec.Code, calls, rec.Body)
+	}
+	rec := post(handler, "/v1/rerank", body(maxRerankTokens/3001+1))
+	if rec.Code != 400 || calls != 1 || !strings.Contains(rec.Body.String(), "in total") {
+		t.Fatalf("over the budget: HTTP %d, %d calls: %s", rec.Code, calls, rec.Body)
+	}
+}

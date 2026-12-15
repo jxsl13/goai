@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- `nlp/serve` refuses a rerank request whose prompts exceed 1,048,576 tokens in total (every prompt repeats the query, so a request within the 1 MiB body limit could expand to gigabytes of token IDs) before tokenizing further or calling the engine (#2110 review).
+
 - Speculative decoding with a separate draft model: `gpu.SpeculativeDraft` with `gpu.BatchSchedulerConfig.Draft` (`gpu.DraftModel`) drafts with a smaller attention-only model of the same vocabulary, verifies with the target and rolls the draft's KV back to the accepted prefix, and `llama.go` accepts llama-server's `--spec-draft-model`/`-md`, `--spec-type draft-simple`, `--spec-draft-n-max`, `--spec-draft-n-min` and `--spec-draft-p-min` (#1877).
 - Reranking: `llama.go --rerank` serves llama-server's `/rerank`, `/reranking`, `/v1/rerank` and `/v1/reranking` (Jina and TEI formats, `top_n`, `return_text`) with rank-pooled rerankers such as Qwen3-Reranker, and `serve.Config.Reranking` adds the endpoints to any embedding engine (#1877).
 
