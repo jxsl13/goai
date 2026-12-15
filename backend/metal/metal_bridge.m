@@ -12403,14 +12403,14 @@ int mtl_recorder_paged_batch_attn(void *rec, void *q, void *k, void *v, void *in
     int dk, int rotaryDim, int qStride, int kvStride, int kOffset, int vOffset, int tableStride, int window,
     float posDiv, float scale, float rotaryGain, int interleaved, int tiledPrefill, int barrierBefore) {
     if (!mtl_paged_f16kv_available() || !ensure_compact_kv_library()) return -5;
-    id<MTLComputePipelineState> attention = paged_half_attention_pipeline(dk);
+    id<MTLComputePipelineState> attention = heads > 0 ? paged_half_attention_pipeline(dk) : nil;
     static dispatch_once_t init;
     static id<MTLComputePipelineState> append;
     dispatch_once(&init, ^{
         id<MTLFunction> fn = [compactKVLibrary newFunctionWithName:@"rope_append_paged_half_batch"];
         if (fn) append = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
-    if (!attention || append.maxTotalThreadsPerThreadgroup < 128) return -5;
+    if ((heads > 0 && !attention) || append.maxTotalThreadsPerThreadgroup < 128) return -5;
     id<MTLBuffer> addresses = [gDevice newBufferWithLength:2*(size_t)slabCount*sizeof(uint64_t) options:MTLResourceStorageModeShared];
     if (!addresses) return -3;
     uint64_t *address = addresses.contents;
@@ -12433,7 +12433,8 @@ int mtl_recorder_paged_batch_attn(void *rec, void *q, void *k, void *v, void *in
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"mha.paged.f16.rope_append");
     [enc setComputePipelineState:append];
     for (int i = 0; i < slabCount*2; i++) [enc useResource:(__bridge id<MTLBuffer>)((void *)slabs[i]) usage:MTLResourceUsageWrite];
-    [enc setBuffer:(__bridge id<MTLBuffer>)q offset:0 atIndex:0];
+    // Append-only dispatches have no query lanes. Bind a live buffer for the unused argument.
+    [enc setBuffer:(__bridge id<MTLBuffer>)(q ? q : k) offset:0 atIndex:0];
     [enc setBuffer:(__bridge id<MTLBuffer>)k offset:0 atIndex:1];
     [enc setBuffer:(__bridge id<MTLBuffer>)v offset:0 atIndex:2];
     [enc setBuffer:(__bridge id<MTLBuffer>)inv offset:0 atIndex:3];
@@ -12446,6 +12447,7 @@ int mtl_recorder_paged_batch_attn(void *rec, void *q, void *k, void *v, void *in
     [enc dispatchThreads:MTLSizeMake((size_t)(heads + kvHeads)*dk/2, rows, 1)
         threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
     recorder_end_compute_encoder(rec, enc);
+    if (heads == 0) return 0;
     recorder_memory_barrier(rec);
 
     struct PagedFlashKV paged = {addresses, (__bridge id<MTLBuffer>)table, slabs, slabCount, 0};
