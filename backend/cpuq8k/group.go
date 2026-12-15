@@ -58,6 +58,7 @@ func (p groupedProvider) qMatMulResidentGroup(x *tensor.Tensor, handles []backen
 		weights[i] = w
 	}
 	var ends [4]int
+	var packedBytes uint64
 	for i, w := range weights[:len(handles)] {
 		// A pending Close must not block this group while it holds
 		// other weights whose groups may lock them in a different order.
@@ -69,6 +70,7 @@ func (p groupedProvider) qMatMulResidentGroup(x *tensor.Tensor, handles []backen
 			return out, false, nil
 		}
 		ends[i+1] = ends[i] + w.rows/4
+		packedBytes += uint64(len(w.packed))
 	}
 	if x.Shape()[0] > 1 {
 		if useAMXHalfPrefill && x.Shape()[0] > shortI8MMPrefillRows {
@@ -101,8 +103,8 @@ func (p groupedProvider) qMatMulResidentGroup(x *tensor.Tensor, handles []backen
 		}
 	}
 	width := limit
-	if useGroup && p.pool.groupLimit > 0 {
-		width = min(width, p.pool.groupLimit)
+	if useGroup {
+		width = p.pool.decodeWidth(limit, packedBytes)
 	}
 	workers := min(tiles, width, max(1, tiles*len(*row)/32))
 	if useGroup && workers >= 2 && workers == width && p.pool.runGroup(weights, *row, dst, limit, width) {

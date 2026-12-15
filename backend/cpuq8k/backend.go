@@ -267,11 +267,8 @@ func (w *weight) qMatMul(x, out *tensor.Tensor) (*tensor.Tensor, error) {
 	// One four-row tile covers 1,024 products per activation block.
 	workBlocks := tiles * len(q)
 	width := limit
-	// A projection at least as large as the cluster's L2 can use the
-	// memory bandwidth of both performance clusters.
-	if useGroup && w.pool.groupLimit > 0 &&
-		(w.pool.groupCacheBytes == 0 || uint64(len(w.packed)) < w.pool.groupCacheBytes) {
-		width = min(width, w.pool.groupLimit)
+	if useGroup {
+		width = w.pool.decodeWidth(limit, uint64(len(w.packed)))
 	}
 	workers := min(tiles, width, max(1, workBlocks/32))
 	if useGroup && workers >= 2 && workers == width && w.pool.run(w, q, dst, tiles, limit, width) {
