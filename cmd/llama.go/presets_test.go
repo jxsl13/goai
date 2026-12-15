@@ -1,6 +1,7 @@
 package main
 
 import (
+	"flag"
 	"io"
 	"slices"
 	"strings"
@@ -36,14 +37,22 @@ func TestLlamaServerPresets(t *testing.T) {
 			t.Errorf("--%s: %v", p.name, err)
 		}
 	}
-	gptOSS := expandPresets([]string{"--gpt-oss-20b-default"})
-	for _, want := range [][]string{{"--hf-file", "gpt-oss-20b-mxfp4.gguf"}, {"--ctx-size", "262144"}, {"--temp", "1"}, {"--top-k", "0"}, {"--min-p", "0.01"}} {
-		if i := slices.Index(gptOSS, want[0]); i < 0 || gptOSS[i+1] != want[1] {
-			t.Errorf("gpt-oss preset %v lacks %v", gptOSS, want)
-		}
+	cfg, err = parse("--gpt-oss-20b-default")
+	if err != nil || cfg.modelSource.File != "gpt-oss-20b-mxfp4.gguf" || cfg.totalContext != 262144 || cfg.parallel != 2 || cfg.batchSize != 32768 || !cfg.userSet["temp"] || !cfg.userSet["top-k"] || !cfg.userSet["min-p"] {
+		t.Fatalf("GPT-OSS preset: file %q, context %d, options %v, error %v", cfg.modelSource.File, cfg.totalContext, cfg.userSet, err)
 	}
-	if got := expandPresets([]string{"-m", "x", "--", "--spec-default"}); !slices.Equal(got, []string{"-m", "x", "--", "--spec-default"}) {
-		t.Errorf("expanded after --: %v", got)
+	fs := flag.NewFlagSet("preset", flag.ContinueOnError)
+	registerPresets(fs)
+	if err := fs.Parse([]string{"--", "--spec-default"}); err != nil || !slices.Equal(fs.Args(), []string{"--spec-default"}) {
+		t.Fatalf("parsed after --: %v %v", fs.Args(), err)
+	}
+	cfg, err = parse("-m", "model.gguf", "--alias", "--spec-default", "--fim-qwen-7b-default=false")
+	if err != nil || !slices.Equal(cfg.aliases, []string{"--spec-default"}) || cfg.modelSource.Repo != "" {
+		t.Fatalf("expanded a flag value or disabled preset: %v, %v", cfg.aliases, err)
+	}
+	cfg, err = parse("--fim-qwen-7b-default=true", "--offline")
+	if err != nil || !cfg.modelSource.Offline || cfg.port != 8012 || !cfg.userSet["batch-size"] {
+		t.Fatalf("explicit preset or offline flag lost: %v", err)
 	}
 	for _, name := range []string{"fim-qwen-7b-spec", "vision-gemma-4b-default"} {
 		if _, err := parse("-m", "model.gguf", "--"+name); err == nil {
