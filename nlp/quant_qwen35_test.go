@@ -293,28 +293,33 @@ func (s *qwen35LogitSampler) SampleWithHistory(logits []float64, _ []int) int {
 	return s.Sample(logits)
 }
 
-// TestQuantQwen35GenerateMatchesDecode covers two full prefill tiles and a
-// short tail, with both split and packed recurrence projections.
+// TestQuantQwen35GenerateMatchesDecode covers both a full final prefill
+// tile and a short tail, with split and packed recurrence projections.
 func TestQuantQwen35GenerateMatchesDecode(t *testing.T) {
-	t.Run("split", func(t *testing.T) { checkQwen35Prefill(t, openQwen35Fixture(t)) })
+	t.Run("split", func(t *testing.T) {
+		raw := openQwen35Fixture(t)
+		checkQwen35Prefill(t, raw, 64)
+		checkQwen35Prefill(t, raw, 67)
+	})
 	t.Run("packed", func(t *testing.T) {
 		raw, err := gguf.OpenRawModel(testutil.WriteQwen38GGUF(t, true))
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer raw.Close()
-		checkQwen35Prefill(t, raw)
+		checkQwen35Prefill(t, raw, 64)
+		checkQwen35Prefill(t, raw, 67)
 	})
 }
 
-func checkQwen35Prefill(t *testing.T, raw *gguf.RawFileHandle) {
+func checkQwen35Prefill(t *testing.T, raw *gguf.RawFileHandle, promptSize int) {
 	t.Helper()
 	m, err := nlp.QuantQwen35FromGGUF(raw.Metadata, raw.Tensors)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer m.Close()
-	prompt := make([]int, 67)
+	prompt := make([]int, promptSize)
 	for i := range prompt {
 		prompt[i] = (i*29 + 7) % m.Config.Vocab
 	}
