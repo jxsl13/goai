@@ -212,10 +212,18 @@ kernel void sample_masked_rows(
         return;
     }
 
+    // Temperature-last draws reweight the survivors; the filters below use
+    // inv_temperature, which is then 1.
+    bool reweight = params.draw_inv_temperature != params.inv_temperature;
     Split limits = {UINT_MAX, 0, UINT_MAX, 0, 0};
     for (uint i = tid; i < width; i += lanes) {
         float v = values[i];
-        ulong w = eligible(mask, i) && isfinite(v) ? fixed_weight(v, peak, params.inv_temperature) : 0;
+        bool candidate = eligible(mask, i) && isfinite(v);
+        ulong w = candidate ? fixed_weight(v, peak, params.inv_temperature) : 0;
+        // A token too unlikely for one fixed-point unit at temperature 1 can
+        // matter once heated, so it stays a candidate with one unit, within
+        // the one-unit rounding error each weight already carries.
+        if (reweight && candidate && w == 0) w = 1;
         weights[i] = w;
         if (w == 0) continue;
         uint k = key(v);
@@ -242,9 +250,6 @@ kernel void sample_masked_rows(
                             false, tid, lane, group, splits);
     }
     ulong min_weight = probability_mass(1ul << 40, params.min_p);
-    // Temperature-last draws reweight the survivors; the filters above used
-    // inv_temperature, which is then 1.
-    bool reweight = params.draw_inv_temperature != params.inv_temperature;
 
     // Contiguous chunks preserve token-ID order in the categorical draw.
     uint span = (width + lanes - 1) / lanes;
@@ -267,7 +272,7 @@ kernel void sample_masked_rows(
             if (k > lower) above_cutoff += weight;
         }
         if (weight >= min_weight) {
-            chunk += reweight && weight > 0 ? fixed_weight(values[i], peak, params.draw_inv_temperature) : weight;
+            chunk += reweight ? fixed_weight(values[i], peak, params.draw_inv_temperature) : weight;
             if (min_weight > 0 && weight > 0) least_kept = min(least_kept, float(weight));
         } else {
             discarded = max(discarded, float(weight));
@@ -314,9 +319,11 @@ kernel void sample_masked_rows(
     ulong prefix = 0, before = 0;
     for (uint i = start; i < end; i++) {
         if (key(values[i]) < lower || weights[i] == 0 || weights[i] < min_weight) continue;
+        ulong w = reweight ? fixed_weight(values[i], peak, params.draw_inv_temperature) : weights[i];
+        if (w == 0) continue; // heated below one unit: never drawn
         which = int(i);
         before = prefix;
-        prefix += reweight ? fixed_weight(values[i], peak, params.draw_inv_temperature) : weights[i];
+        prefix += w;
         if (prefix >= within) break;
     }
     results[draw] = Result{which, which < 0 ? -INFINITY : raw[which], raw_peak, 0,
