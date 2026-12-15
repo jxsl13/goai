@@ -406,9 +406,7 @@ int mtl_recorder_rope_pair_f16kv_append(void* rec,
                                         int hd, int half, int vOff, int vDim,
                                         int pos, int cacheOff, float posDiv, int barrierBefore);
 int mtl_recorder_matmul(void* rec, void* ah, void* bh, void* ch, int M, int K, int N,
-                        int accumulate);
-int mtl_recorder_matmul_strided_b(void* rec, void* ah, void* bh, void* ch,
-                                  int M, int K, int N, int bStride, int bOffset);
+                        int bStride, int bOffset, int accumulate);
 void mtl_host_gated_delta_step(void *state, void *next, const float *q, const float *k,
                                const float *v, const float *decay, const float *beta,
                                float *out, int key_heads, int value_heads, int groups);

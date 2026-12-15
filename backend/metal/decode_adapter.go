@@ -200,6 +200,9 @@ func (m decodeRecorder) MatMul(a, b, c gpudecode.Buffer, mm, k, n int) error {
 func (m decodeRecorder) MatMulAcc(a, b, c gpudecode.Buffer, mm, k, n int) error {
 	return m.r.MatMulAcc(decodeBuffer(a), decodeBuffer(b), decodeBuffer(c), mm, k, n)
 }
+func (m decodeRecorder) MatMulAccStridedB(a, b, c gpudecode.Buffer, rows, k, n, stride, offset int) error {
+	return m.r.matmulRec(decodeBuffer(a), decodeBuffer(b), decodeBuffer(c), rows, k, n, stride, offset, 1)
+}
 func (m decodeRecorder) MaskedF32Projection(input gpudecode.Buffer, weight gpudecode.Weight, mask, out gpudecode.Buffer, rows int) (bool, error) {
 	return m.r.maskedF32Projection(decodeBuffer(input), weight, decodeBuffer(mask), decodeBuffer(out), rows)
 }
