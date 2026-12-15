@@ -1,6 +1,7 @@
 package nlp
 
 import (
+	"cmp"
 	"fmt"
 	"math"
 	"strings"
@@ -269,7 +270,15 @@ func llamaArchToGGUF(arch string, m *Llama) (map[string]any, map[string]*tensor.
 		key(ggufRMSEps):   float32(c.Eps),
 		key(ggufRopeFreq): float32(ropeBaseOr(c.RopeBase)),
 	}
-	if c.RopeScale != 0 && c.RopeScale != 1 {
+	if y := c.YaRN; y != nil {
+		// YaRN replaces linear scaling, as when it is loaded.
+		meta[key("rope.scaling.type")] = "yarn"
+		meta[key("rope.scaling.factor")] = float32(y.Factor)
+		meta[key("rope.scaling.original_context_length")] = uint32(y.OrigCtx)
+		meta[key("rope.scaling.yarn_beta_fast")] = float32(cmp.Or(y.BetaFast, 32))
+		meta[key("rope.scaling.yarn_beta_slow")] = float32(cmp.Or(y.BetaSlow, 1))
+		meta[key("rope.scaling.attn_factor")] = float32(cmp.Or(y.AttnFactor, 1))
+	} else if c.RopeScale != 0 && c.RopeScale != 1 {
 		meta[key("rope.scaling.type")] = "linear"
 		meta[key("rope.scaling.factor")] = float32(c.RopeScale)
 	}
