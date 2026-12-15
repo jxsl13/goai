@@ -749,7 +749,7 @@ The routed probes measured one, two, four and eight streams.
 The control measured one stream before applying its serving cap.
 All requests completed. Nine of twelve paired GoAI responses
 matched byte for byte. Serving recorded zero pageouts and swapouts.
-One routed run recorded two pageouts during startup, and one
+One routed run recorded two pageouts before the timed replay, and one
 control launch still refused the fit before a successful retry.
 
 With the default reserve on the sampled host, the full Qwen3.8-27B
