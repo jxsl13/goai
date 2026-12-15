@@ -531,7 +531,7 @@ func (b *batchedMetalDecoder) forwardDecode(rows int, logits buffer) error {
 		return b.forward(b.tokens[:rows], b.states[:2*rows], logits, nil, nil, nil)
 	}
 	states := b.states[:2*rows]
-	if b.nextDecode != nil && (!slices.Equal(b.nextStates, states) || b.paged != nil && b.paged.dirty) {
+	if b.nextDecode != nil && !slices.Equal(b.nextStates, states) {
 		b.dropNextDecode()
 	}
 	scratch, err := d.scratchForRows(rows)
@@ -540,7 +540,7 @@ func (b *batchedMetalDecoder) forwardDecode(rows int, logits buffer) error {
 	}
 	old := d.selectScratch(scratch)
 	defer d.selectScratch(old)
-	if err := b.uploadEmbeddings(b.tokens[:rows]); err != nil {
+	if err := b.uploadInputs(b.tokens[:rows]); err != nil {
 		return err
 	}
 
@@ -579,13 +579,13 @@ func (b *batchedMetalDecoder) forwardDecode(rows int, logits buffer) error {
 }
 
 // stageNextDecode records work for the same ordered batch while the GPU
-// executes this step. At a page boundary the next step must reserve KV
-// and publish the new mapping first. A failed lookahead is retried normally.
+// executes this step. Recording does not reserve pages. The next call
+// reserves KV and publishes the mapping before committing the recorder.
 func (b *batchedMetalDecoder) stageNextDecode(states []uint32) {
 	b.nextStates = append(b.nextStates[:0], states...)
 	for i := 1; i < len(states); i += 2 {
 		next := int(states[i]) + 1
-		if next >= b.model.maxLen || b.paged != nil && next%metalKVPageTokens == 0 {
+		if next >= b.model.maxLen {
 			return
 		}
 		b.nextStates[i] = uint32(next)
@@ -604,7 +604,7 @@ func (b *batchedMetalDecoder) forward(tokens []int, states []uint32, logits buff
 	}
 	old := d.selectScratch(scratch)
 	defer d.selectScratch(old)
-	if err := b.uploadEmbeddings(tokens); err != nil {
+	if err := b.uploadInputs(tokens); err != nil {
 		return err
 	}
 	if b.lora != nil {
@@ -628,7 +628,15 @@ func (b *batchedMetalDecoder) forward(tokens []int, states []uint32, logits buff
 	return r.Finish()
 }
 
-func (b *batchedMetalDecoder) uploadEmbeddings(tokens []int) error {
+func (b *batchedMetalDecoder) uploadInputs(tokens []int) error {
+	// The GPU reads the shared page table at execution time. Refresh it
+	// even on a staged decode, after the previous step has completed.
+	if b.paged != nil && b.paged.dirty {
+		if err := b.paged.table.UploadF32(b.paged.tableHost); err != nil {
+			return err
+		}
+		b.paged.dirty = false
+	}
 	d := b.model
 	host := d.batchEmbedHost(len(tokens))
 	if err := d.gatherEmbeddings(host, tokens); err != nil {
@@ -655,12 +663,6 @@ func (b *batchedMetalDecoder) encodeHidden(rows int, states []uint32, predict bo
 	attention, ok := r.(metalBatchAttention)
 	if !ok {
 		return nil, fmt.Errorf("nlp/gpu: Metal recorder lacks batched binary16 attention")
-	}
-	if b.paged != nil && b.paged.dirty {
-		if err := b.paged.table.UploadF32(b.paged.tableHost); err != nil {
-			return nil, err
-		}
-		b.paged.dirty = false
 	}
 	cacheOnly := !predict && capture == nil
 	if d.qwen35 != nil {

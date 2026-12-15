@@ -354,6 +354,11 @@ func (b *batchedMetalDecoder) preparePagedSpace(need int) error {
 		// If the device refuses an allocation before the OS delivers its
 		// warning, try the same committed-page fallback.
 		growthErr = p.grow(b.model)
+		if growthErr == nil {
+			// Recorded commands bind the current slab addresses. Re-encode
+			// before using any page from the newly committed extent.
+			b.dropNextDecode()
+		}
 	}
 }
 
