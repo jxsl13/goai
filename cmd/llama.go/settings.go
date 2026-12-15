@@ -46,6 +46,7 @@ type settings struct {
 	loraOptions                               []gpu.MetalBatchOption
 	loraLayout                                string
 	lora                                      []serve.LoRAAdapter // --lora / --lora-scaled, in load order
+	shards                                    []string            // --shard / --ple, extra model GGUFs
 	pooling                                   string
 	normalize                                 int
 	explicitNormalize, explicitBatch          bool
@@ -249,6 +250,15 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		}
 		return err
 	})
+	fs.Func("shard", "extra GGUF shards for the model, comma-separated or repeated; they may live in any directory", func(v string) error {
+		for path := range strings.SplitSeq(v, ",") {
+			if path == "" {
+				return fmt.Errorf("empty shard path")
+			}
+			cfg.shards = append(cfg.shards, path)
+		}
+		return nil
+	})
 	fs.Func("lora", "LoRA adapter GGUF at scale 1; comma-separated or repeated for several", func(v string) error {
 		for path := range strings.SplitSeq(v, ",") {
 			if path == "" {
@@ -332,6 +342,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		{"reasoning", "LLAMA_ARG_REASONING", []string{"rea"}},
 		{"reasoning-format", "LLAMA_ARG_THINK", nil},
 		{"reasoning-effort", "LLAMA_ARG_REASONING_EFFORT", nil},
+		{"shard", "LLAMA_ARG_SHARD", []string{"ple"}},
 		{"skip-chat-parsing", "LLAMA_ARG_SKIP_CHAT_PARSING", nil},
 		{"special", "", []string{"sp"}},
 		{"no-skip-chat-parsing", "", nil},

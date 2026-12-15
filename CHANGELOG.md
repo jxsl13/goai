@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- `llama.go --shard`/`--ple` (`LLAMA_ARG_SHARD`) and the new `gguf.OpenRawModelShards` load split models whose shards live in other directories and extra GGUFs, including a separate per-layer embedding table, like llama.cpp (#1877).
+
 - Generated control tokens are left out of replies like llama-server, and `llama.go --special` (`-sp`) or `serve.GenerationDefaults.Special` prints them (#1877). Before, llama.go always printed them, as if `--special` were set. `nlp.ChatTemplate.PreservedTokens` lists the reasoning and tool-call markers that always stay.
 
 - `llama.go --skip-chat-parsing` (`LLAMA_ARG_SKIP_CHAT_PARSING`) and `serve.GenerationDefaults.SkipChatParsing` return the raw reply as `content`, without reasoning extraction or tool-call parsing, like llama-server (#1877).
