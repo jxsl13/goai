@@ -33,11 +33,20 @@ func bashCompletion(fs *flag.FlagSet) string {
 		}
 	})
 	files := func(flags, pattern string) string {
-		return fmt.Sprintf("        %s)\n            COMPREPLY=( $(compgen -f -X '!%s' -- \"$cur\") $(compgen -d -- \"$cur\") )\n            return 0\n            ;;\n", flags, pattern)
+		return fmt.Sprintf(`        %s)
+            while IFS= read -r match; do
+                COMPREPLY+=("$match")
+            done < <(compgen -f -X '!%s' -- "$cur"; compgen -d -- "$cur")
+            if type compopt >/dev/null 2>&1; then
+                compopt -o filenames 2>/dev/null || true
+            fi
+            return 0
+            ;;
+`, flags, pattern)
 	}
 	var b strings.Builder
 	b.WriteString("_llama_go_completions() {\n")
-	b.WriteString("    local cur prev opts\n")
+	b.WriteString("    local cur prev opts match\n")
 	b.WriteString("    COMPREPLY=()\n")
 	b.WriteString("    cur=\"${COMP_WORDS[COMP_CWORD]}\"\n")
 	b.WriteString("    prev=\"${COMP_WORDS[COMP_CWORD-1]}\"\n\n")

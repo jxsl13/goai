@@ -52,7 +52,7 @@ func TestBashCompletionSpellings(t *testing.T) {
 			}
 		}
 	}
-	for _, name := range []string{"model", "m", "port", "temp", "cors-origins", "adaptive-target"} {
+	for _, name := range []string{"model", "m", "port", "temp", "cors-origins", "adaptive-target", "cache-list", "cl"} {
 		if !seen[name] {
 			t.Errorf("does not offer %s", name)
 		}
