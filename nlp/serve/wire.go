@@ -29,6 +29,7 @@ type completionRequest struct {
 	Modalities          []string            `json:"modalities"`
 	ResponseFormat      *responseFormat     `json:"response_format"`
 	Logprobs            json.RawMessage     `json:"logprobs"`
+	TopLogprobs         *int                `json:"top_logprobs"`
 	Speculative         *bool               `json:"speculative"`
 	CachePrompt         *bool               `json:"cache_prompt"`
 	IgnoreEOS           *bool               `json:"ignore_eos"`
@@ -113,6 +114,27 @@ type choice struct {
 	Delta        *message `json:"delta,omitempty"`
 	FinishReason *string  `json:"finish_reason"`
 	Logprobs     any      `json:"logprobs"`
+}
+
+// choiceLogprobs is llama-server's logprobs object, used by chat and text
+// completions alike.
+type choiceLogprobs struct {
+	Content []tokenLogprob `json:"content"`
+}
+
+type tokenLogprob struct {
+	ID          int          `json:"id"`
+	Token       string       `json:"token"`
+	Bytes       []int        `json:"bytes"`
+	Logprob     float64      `json:"logprob"`
+	TopLogprobs []topLogprob `json:"top_logprobs"`
+}
+
+type topLogprob struct {
+	ID      int     `json:"id"`
+	Token   string  `json:"token"`
+	Bytes   []int   `json:"bytes"`
+	Logprob float64 `json:"logprob"`
 }
 
 type usage struct {

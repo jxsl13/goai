@@ -80,7 +80,7 @@ func TestChatRequestUnsupportedControls(t *testing.T) {
 		`"usr":"typo"`:             `unknown field \"usr\"`,
 		`"tool_choice":"required"`: "tool_choice required is unsupported",
 		`"tool_choice":{"type":"function","function":{"name":"f"}}`: "named function tool_choice is unsupported",
-		`"logprobs":true`:                          "logprobs is unsupported",
+		`"logprobs":true`:                          "logprobs are not supported by this engine",
 		`"chat_template_kwargs":{"thinking":true}`: `unknown field \"thinking\"`,
 		`"modalities":["audio"]`:                   "modalities only supports",
 	} {

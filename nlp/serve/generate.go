@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/jxsl13/goai/nlp"
+	"github.com/jxsl13/goai/nlp/gpu"
 )
 
 func (s *server) complete(w http.ResponseWriter, r *http.Request, chat bool) {
@@ -43,6 +44,10 @@ func (s *server) complete(w http.ResponseWriter, r *http.Request, chat bool) {
 		writeEngineError(w, err)
 		return
 	}
+	if _, ok := stream.(scoredStream); prepared.logprobs && !ok {
+		writeError(w, http.StatusBadRequest, "invalid_request", "logprobs are not supported by this engine")
+		return
+	}
 	serial := s.stats.requests.Add(1)
 	promptTokens := len(prepared.batch.Prompt)
 	s.stats.promptTokens.Add(uint64(promptTokens))
@@ -71,7 +76,7 @@ func (s *server) complete(w http.ResponseWriter, r *http.Request, chat bool) {
 			}
 		}
 	}
-	finish, text, tokens, err := s.generate(ctx, stream, prepared, start, send, chat)
+	finish, text, tokens, scores, err := s.generate(ctx, stream, prepared, start, send, chat)
 	if err != nil {
 		if req.Stream {
 			if ctx.Err() == nil {
@@ -124,7 +129,7 @@ func (s *server) complete(w http.ResponseWriter, r *http.Request, chat bool) {
 		}
 	}
 	if !req.Stream {
-		response.Choices = []choice{{FinishReason: &finish}}
+		response.Choices = []choice{{FinishReason: &finish, Logprobs: scores}}
 		if chat {
 			response.Choices[0].Message = &reply
 		} else {
@@ -138,11 +143,15 @@ func (s *server) complete(w http.ResponseWriter, r *http.Request, chat bool) {
 		for i := range reply.ToolCalls {
 			reply.ToolCalls[i].Index = new(i)
 		}
-		if err := send(choice{Delta: &message{Content: reply.Content, ToolCalls: reply.ToolCalls}}); err != nil {
+		if err := send(choice{Delta: &message{Content: reply.Content, ToolCalls: reply.ToolCalls}, Logprobs: scores}); err != nil {
 			return
 		}
+		scores = nil
 	}
 	end := choice{FinishReason: &finish}
+	if scores != nil && len(scores.Content) > 0 {
+		end.Logprobs = scores // tokens whose text the stop filter held back
+	}
 	if chat {
 		end.Delta = &message{}
 	} else {
@@ -172,34 +181,59 @@ func sendEvent(w http.ResponseWriter, v any) error {
 	return http.NewResponseController(w).Flush()
 }
 
+// scoredStream is a Stream that also reports each token's log probabilities.
+type scoredStream interface {
+	NextToken(context.Context) (gpu.BatchToken, error)
+}
+
+// generate streams the reply through send, or collects it when send is nil
+// or tools are active. With logprobs it returns the scores not yet sent: all
+// of them when collecting, otherwise those of tokens whose text is still held
+// back. Streamed chunks carry the scores of the tokens they complete.
 func (s *server) generate(ctx context.Context, stream Stream, req generationRequest, start time.Time,
-	send func(choice) error, chat bool) (finish, text string, tokens int, err error) {
+	send func(choice) error, chat bool) (finish, text string, tokens int, scores *choiceLogprobs, err error) {
 	var filter textFilter
 	var visible strings.Builder
 	var last time.Time
 	finish = "length"
+	collect := send == nil || len(req.tools) > 0
+	if req.logprobs {
+		scores = &choiceLogprobs{Content: []tokenLogprob{}}
+	}
 	emit := func(piece string) error {
 		if piece == "" {
 			return nil
 		}
-		if send == nil || len(req.tools) > 0 {
+		if collect {
 			visible.WriteString(piece)
 			return nil
 		}
+		c := choice{Text: &piece}
 		if chat {
-			return send(choice{Delta: &message{Content: &piece}})
+			c = choice{Delta: &message{Content: &piece}}
 		}
-		return send(choice{Text: &piece})
+		if scores != nil {
+			c.Logprobs, scores = scores, &choiceLogprobs{Content: []tokenLogprob{}}
+		}
+		return send(c)
 	}
+	scored, _ := stream.(scoredStream)
 	var prev []int
 	for tokens < req.batch.MaxNew {
-		id, err := stream.Next(ctx)
+		var token gpu.BatchToken
+		var err error
+		if req.logprobs {
+			token, err = scored.NextToken(ctx)
+		} else {
+			token.ID, err = stream.Next(ctx)
+		}
+		id := token.ID
 		if errors.Is(err, io.EOF) {
 			finish = "stop"
 			break
 		}
 		if err != nil {
-			return "", "", tokens, err
+			return "", "", tokens, nil, err
 		}
 		tokens++
 		now := time.Now()
@@ -217,19 +251,17 @@ func (s *server) generate(ctx context.Context, stream Stream, req generationRequ
 			finish = "stop"
 			break
 		}
-		piece := s.cfg.Tokenizer.Decode([]int{id})
+		piece := s.tokenPiece(prev, id)
+		if scores != nil {
+			scores.Content = append(scores.Content, s.tokenLogprob(prev, piece, token))
+		}
 		switch s.cfg.Tokenizer.(type) {
 		case *nlp.SPM, *nlp.Unigram:
-			// These tokenizers strip the initial dummy space of each decode.
-			if len(prev) != 0 {
-				both := s.cfg.Tokenizer.Decode([]int{prev[0], id})
-				piece = strings.TrimPrefix(both, s.cfg.Tokenizer.Decode(prev))
-			}
 			prev = append(prev[:0], id)
 		}
 		delta, hit := filter.push(piece, req.stops)
 		if err := emit(delta); err != nil {
-			return "", "", tokens, err
+			return "", "", tokens, nil, err
 		}
 		if hit {
 			finish = "stop"
@@ -237,9 +269,46 @@ func (s *server) generate(ctx context.Context, stream Stream, req generationRequ
 		}
 	}
 	if err := emit(strings.ToValidUTF8(filter.pending, "\uFFFD")); err != nil {
-		return "", "", tokens, err
+		return "", "", tokens, nil, err
 	}
-	return finish, visible.String(), tokens, nil
+	return finish, visible.String(), tokens, scores, nil
+}
+
+// tokenPiece is the text id adds after prev, the previous generated token.
+func (s *server) tokenPiece(prev []int, id int) string {
+	piece := s.cfg.Tokenizer.Decode([]int{id})
+	switch s.cfg.Tokenizer.(type) {
+	case *nlp.SPM, *nlp.Unigram:
+		// These tokenizers strip the initial dummy space of each decode.
+		if len(prev) != 0 {
+			both := s.cfg.Tokenizer.Decode([]int{prev[0], id})
+			piece = strings.TrimPrefix(both, s.cfg.Tokenizer.Decode(prev))
+		}
+	}
+	return piece
+}
+
+// tokenLogprob formats a generated token's scores. The scheduler lists the
+// sampled token first, then the top candidates.
+func (s *server) tokenLogprob(prev []int, piece string, token gpu.BatchToken) tokenLogprob {
+	out := tokenLogprob{ID: token.ID, Token: piece, Bytes: tokenBytes(piece), TopLogprobs: []topLogprob{}}
+	if len(token.Logprobs) == 0 {
+		return out
+	}
+	out.Logprob = float64(token.Logprobs[0].Logprob)
+	for _, c := range token.Logprobs[1:] {
+		text := s.tokenPiece(prev, c.ID)
+		out.TopLogprobs = append(out.TopLogprobs, topLogprob{ID: c.ID, Token: text, Bytes: tokenBytes(text), Logprob: float64(c.Logprob)})
+	}
+	return out
+}
+
+func tokenBytes(text string) []int {
+	out := make([]int, len(text))
+	for i := range len(text) {
+		out[i] = int(text[i])
+	}
+	return out
 }
 
 type textFilter struct{ pending string }
