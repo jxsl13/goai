@@ -80,6 +80,7 @@ type loraOutput struct {
 type loraMask struct {
 	widths []int
 	r      int
+	active bool
 	sparse bool
 	buf    growBuffer
 }
@@ -333,6 +334,12 @@ func (b *batchedMetalDecoder) uploadLoRA(states []uint32) error {
 				}
 			}
 		}
+		// An adapter can target only some layers or projections. Skip the
+		// upload and both matrix products when no row uses this group.
+		m.active = zeros < need
+		if !m.active {
+			continue
+		}
 		m.sparse = zeros >= need/3
 		buf, err := m.buf.ensure(d.ops.newBuffer, need)
 		if err != nil {
@@ -357,11 +364,15 @@ func (b *batchedMetalDecoder) slotSequence(base uint32) *metalBatchSequence {
 	return b.slots[slot]
 }
 
+func (g *loraGroup) active() bool {
+	return g != nil && g.mask.active
+}
+
 // recordLoRA records out += ((x·A) ⊙ mask)·B for each of the group's
 // outputs. outs maps an output name to the buffer that receives it; the
 // projection that wrote that buffer must be recorded before this call.
 func (b *batchedMetalDecoder) recordLoRA(r recorder, g *loraGroup, x buffer, rows int, outs map[string]buffer) error {
-	if g == nil {
+	if !g.active() {
 		return nil
 	}
 	d, t := b.model, b.lora.scratch[0].b
@@ -387,32 +398,12 @@ func (b *batchedMetalDecoder) recordLoRA(r recorder, g *loraGroup, x buffer, row
 	return err
 }
 
-// recordLoRALayer is recordLayer for decoders with adapters. It keeps the
-// projections separate from their epilogues so each adapter delta lands
-// before the norm, activation or residual add that follows it.
-func (b *batchedMetalDecoder) recordLoRALayer(r recorder, attention metalBatchAttention, index int, layer block, rows int, states []uint32, tiledPrefill bool) error {
-	d, ll := b.model, b.lora.layers[index]
-	if err := firstErr(d.recordAttnNorm(r, layer, rows), recordBarrier(r)); err != nil {
-		return err
-	}
-	q, k, v := d.q.b, d.k.b, d.v_.b
-	qStride, kvStride, kOff, vOff := d.qDim, d.kvDim, 0, 0
-	if layer.wqkvPrefill != nil && rows >= layer.minMixedQKVRows &&
-		(layer.maxMixedQKVRows == 0 || rows <= layer.maxMixedQKVRows) {
-		// The grouped projection writes [q | k | v] rows, as in recordLayer.
-		q, k, v = d.qkv.b, d.qkv.b, d.qkv.b
-		qStride = d.qDim + 2*d.kvDim
-		kvStride, kOff, vOff = qStride, d.qDim, d.qDim+d.kvDim
-		if err := firstErr(d.recordQKVProjWith(r, layer.wqkvPrefill, layer.qkvBias, rows),
-			b.recordLoRA(r, ll.qkvFused, d.xn.b, rows, map[string]buffer{"qkv": d.qkv.b}),
-			recordBarrier(r), d.recordQKNorm(r, layer, rows, qStride)); err != nil {
-			return err
-		}
-		return b.recordLoRAAttentionFFN(r, attention, index, layer, rows, states, tiledPrefill, q, k, v, qStride, kvStride, kOff, vOff)
-	}
+// Apply the adapter before the per-head normalization.
+func (b *batchedMetalDecoder) recordLoRAQKV(r recorder, group *loraGroup, layer block, rows int) error {
+	d := b.model
 	e := firstErr(layer.wq.record(r, d.xn.b, d.q.b, rows), layer.wk.record(r, d.xn.b, d.k.b, rows),
 		layer.wv.record(r, d.xn.b, d.v_.b, rows))
-	e = firstErr(e, b.recordLoRA(r, ll.qkv, d.xn.b, rows, map[string]buffer{"q": d.q.b, "k": d.k.b, "v": d.v_.b}))
+	e = firstErr(e, b.recordLoRA(r, group, d.xn.b, rows, map[string]buffer{"q": d.q.b, "k": d.k.b, "v": d.v_.b}))
 	for _, bias := range []struct {
 		b, out buffer
 		width  int
@@ -424,36 +415,16 @@ func (b *batchedMetalDecoder) recordLoRALayer(r recorder, attention metalBatchAt
 	if e == nil && !layer.qkNormAfterRoPE {
 		e = firstErr(recordBarrier(r), d.recordSeparateQKNorm(r, layer, rows))
 	}
-	if e != nil {
-		return e
-	}
-	return b.recordLoRAAttentionFFN(r, attention, index, layer, rows, states, tiledPrefill, q, k, v, qStride, kvStride, kOff, vOff)
+	return e
 }
 
-// recordLoRAAttentionFFN records attention over the projected q/k/v and the
-// rest of the layer with its adapter deltas.
-func (b *batchedMetalDecoder) recordLoRAAttentionFFN(r recorder, attention metalBatchAttention, index int, layer block, rows int,
-	states []uint32, tiledPrefill bool, q, k, v buffer, qStride, kvStride, kOff, vOff int) error {
-	d, ll := b.model, b.lora.layers[index]
-	if err := recordBarrier(r); err != nil {
-		return err
-	}
-	if b.paged != nil {
-		paged, ok := r.(metalPagedAttention)
-		if !ok {
-			return fmt.Errorf("nlp/gpu: Metal recorder lacks paged binary16 attention")
-		}
-		if err := paged.RecordPagedAttentionF16KV(q, k, v, d.rotaryInverseFor(layer), d.attn.b, b.paged.table, b.paged.slabs[index], states,
-			d.h, d.kvH, d.dk, d.rotaryDim, qStride, kvStride, kOff, vOff, b.paged.stride, layer.attentionWindow, d.posDiv, d.scale, d.rotaryGain, layer.ropeInterleaved, tiledPrefill); err != nil {
-			return err
-		}
-	} else if err := attention.RecordBatchedAttentionF16KV(q, k, v, d.rotaryInverseFor(layer), layer.kC, layer.vC, d.attn.b, states,
-		d.h, d.kvH, d.dk, d.rotaryDim, qStride, kvStride, kOff, vOff, layer.attentionWindow, d.posDiv, d.scale, d.rotaryGain, layer.ropeInterleaved, tiledPrefill); err != nil {
-		return err
-	}
+// recordLoRAFFN applies the attention output and feed-forward deltas
+// before their respective residual additions.
+func (b *batchedMetalDecoder) recordLoRAFFN(r recorder, ll loraLayer, layer block, rows int) error {
+	d := b.model
 	// ao = attn·(Wo + ΔWo), then dx += ao and xn2 = norm(dx), fused when the
 	// recorder can.
-	err := firstErr(recordBarrier(r), layer.wo.record(r, d.attn.b, d.ao.b, rows),
+	err := firstErr(layer.wo.record(r, d.attn.b, d.ao.b, rows),
 		b.recordLoRA(r, ll.o, d.attn.b, rows, map[string]buffer{"o": d.ao.b}), recordBarrier(r))
 	used := false
 	if fused, ok := r.(interface {
