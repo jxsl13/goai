@@ -25,7 +25,7 @@ func CheckMaxPool2D(t *testing.T, be backend.Backend) {
 		t.Fatal(err)
 	}
 
-	ctx := backend.NewContext().WithBackend(be)
+	ctx := backend.NewContext().WithBackend(be).WithOpBackend(backend.OpMaxPool2D, be.Name())
 	ref := backend.NewContext().WithBackend(backend.Reference())
 	x := fix["x"].Cast(tensor.F32)
 	for _, a := range []backend.PoolAttrs{

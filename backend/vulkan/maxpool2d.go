@@ -9,6 +9,7 @@ import (
 	_ "embed"
 	"fmt"
 	"math"
+	"runtime"
 	"unsafe"
 
 	"github.com/jxsl13/goai/backend"
@@ -25,6 +26,16 @@ func maxPool2dF32(ctx *backend.Context, in []*tensor.Tensor, attrs backend.Attrs
 	x, shape, err := spatialpad.MaxPoolShape(in, a)
 	if err != nil {
 		return nil, fmt.Errorf("vulkan: %w", err)
+	}
+	// MoltenVK's host round trip costs more than the CPU's four-tap
+	// kernel through the measured 2 MiB input size. Respect an explicit
+	// Vulkan override so callers can select the native path for any size.
+	_, forced := ctx.OpBackendOverride(backend.OpMaxPool2D)
+	if runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" && !forced &&
+		a.Kernel == 2 && a.Stride == 2 && a.Pad == 0 && x.Numel() <= 512*1024 {
+		if cpu, ok := cpuPrefers(backend.OpMaxPool2D, tensor.F32); ok {
+			return backend.Execute(ctx.WithBackend(cpu), backend.OpMaxPool2D, in, a)
+		}
 	}
 	out := tensor.NewOn(ctx.Device(), tensor.F32, shape)
 	if out.Numel() == 0 {
