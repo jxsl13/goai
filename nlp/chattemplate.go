@@ -252,6 +252,22 @@ func (t *ChatTemplate) SupportsThinking() bool {
 	}
 }
 
+// ReasoningTags returns the markers that enclose a thinking block in this
+// family's generated text, as llama-server's reasoning parser uses them to
+// move thoughts into reasoning_content. ok is false for families whose
+// output has no thinking block.
+func (t *ChatTemplate) ReasoningTags() (open, close string, ok bool) {
+	if t == nil {
+		return "", "", false
+	}
+	switch t.family {
+	case "qwen3", "qwen35", "qwen38", "granite4", "lfm2moe", "lfm3":
+		return "<think>", "</think>", true
+	default:
+		return "", "", false
+	}
+}
+
 // SpecialTokens returns the control markers this family's [ChatTemplate.Render] can emit
 // — "<|im_start|>", "<|eot_id|>", "[INST]" and so on — in descending length order so
 // longest-match wins where markers share a prefix.

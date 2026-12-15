@@ -444,3 +444,26 @@ func TestLlamaServerNumericFullOffload(t *testing.T) {
 		t.Fatalf("CPU-only override: %+v, %v", cfg, err)
 	}
 }
+
+func TestReasoningFormatSetting(t *testing.T) {
+	for _, c := range []struct {
+		args []string
+		env  map[string]string
+		want string
+	}{
+		{nil, nil, "auto"},
+		{[]string{"--reasoning-format", "none"}, nil, "none"},
+		{nil, map[string]string{"LLAMA_ARG_THINK": "deepseek-legacy"}, "deepseek-legacy"},
+	} {
+		cfg, err := parseSettings(append([]string{"-m", "fixture.gguf"}, c.args...), io.Discard, func(name string) (string, bool) {
+			v, ok := c.env[name]
+			return v, ok
+		})
+		if err != nil || cfg.generation.ReasoningFormat != c.want {
+			t.Errorf("%v %v: %q, %v, want %q", c.args, c.env, cfg.generation.ReasoningFormat, err, c.want)
+		}
+	}
+	if _, err := parseSettings([]string{"-m", "fixture.gguf", "--reasoning-format", "markdown"}, io.Discard, noEnvironment); err == nil {
+		t.Error("accepted --reasoning-format markdown")
+	}
+}

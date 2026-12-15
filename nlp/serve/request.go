@@ -47,6 +47,19 @@ type generationRequest struct {
 	ignoreEOS bool
 	// logprobs reports each generated token's log probability.
 	logprobs bool
+	// reasoning moves a chat reply's thinking block to reasoning_content.
+	reasoning *reasoningTags
+}
+
+// reasoningTags are the thinking markers of a chat reply; opened reports
+// that the prompt already ends inside the block. Without extract the reply
+// stays in content, which then starts with prefix: the block opening the
+// prompt ended with, as llama-server returns it.
+type reasoningTags struct {
+	open, close string
+	opened      bool
+	extract     bool
+	prefix      string
 }
 
 // maxTopLogprobs is the most candidates the batch scheduler reports.
@@ -96,10 +109,10 @@ func (s *server) prepare(req completionRequest, chat bool) (generationRequest, e
 		if len(req.Prompt) != 0 {
 			return out, fmt.Errorf("chat completions require messages")
 		}
-		prompt, out.tools, err = s.chatPrompt(req)
+		prompt, out.tools, out.reasoning, err = s.chatPrompt(req)
 	} else {
 		if len(req.Messages) != 0 || len(req.Tools) != 0 || hasJSONValue(req.ToolChoice) ||
-			req.MaxCompletionTokens != nil || req.ParallelToolCalls != nil || req.ReasoningEffort != nil ||
+			req.MaxCompletionTokens != nil || req.ParallelToolCalls != nil || req.ReasoningEffort != nil || req.ReasoningFormat != nil ||
 			req.ChatTemplateKwargs != nil || len(req.Modalities) != 0 {
 			return out, fmt.Errorf("chat parameters are unsupported on /v1/completions")
 		}
@@ -432,25 +445,50 @@ func requestThinking(req completionRequest, template *nlp.ChatTemplate, enabled 
 	return enabled, nil
 }
 
-func (s *server) chatPrompt(req completionRequest) ([]int, []json.RawMessage, error) {
+func (s *server) chatPrompt(req completionRequest) ([]int, []json.RawMessage, *reasoningTags, error) {
+	prompt, tools, text, err := s.renderChat(req)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	format := s.cfg.Generation.ReasoningFormat
+	if req.ReasoningFormat != nil {
+		format = *req.ReasoningFormat
+	}
+	extract, err := reasoningFormat(format)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	open, close, ok := s.cfg.Template.ReasoningTags()
+	if !ok {
+		return prompt, tools, nil, nil
+	}
+	tags := &reasoningTags{open: open, close: close, extract: extract,
+		opened: strings.HasSuffix(strings.TrimRight(text, reasoningSpace), open)}
+	if tags.opened && !extract {
+		tags.prefix = text[strings.LastIndex(text, open):]
+	}
+	return prompt, tools, tags, nil
+}
+
+func (s *server) renderChat(req completionRequest) ([]int, []json.RawMessage, string, error) {
 	tpl := s.cfg.Template
 	if tpl == nil {
-		return nil, nil, fmt.Errorf("chat requires a model template; set --chat-template FAMILY")
+		return nil, nil, "", fmt.Errorf("chat requires a model template; set --chat-template FAMILY")
 	}
 	if len(req.Messages) == 0 {
-		return nil, nil, fmt.Errorf("chat requires nonempty messages")
+		return nil, nil, "", fmt.Errorf("chat requires nonempty messages")
 	}
 	if len(req.Modalities) != 0 && !slices.Equal(req.Modalities, []string{"text"}) {
-		return nil, nil, fmt.Errorf(`modalities only supports ["text"]`)
+		return nil, nil, "", fmt.Errorf(`modalities only supports ["text"]`)
 	}
 	noTools, err := disableToolChoice(req.ToolChoice)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, "", err
 	}
 	family := tpl.Family()
 	qwenTools := family == "qwen3" || family == "qwen35" || family == "qwen38"
 	if len(req.Tools) != 0 && !qwenTools {
-		return nil, nil, fmt.Errorf("tools are unsupported by the %s template", family)
+		return nil, nil, "", fmt.Errorf("tools are unsupported by the %s template", family)
 	}
 	var tools []json.RawMessage
 	declared := make(map[string]bool)
@@ -458,16 +496,16 @@ func (s *server) chatPrompt(req completionRequest) ([]int, []json.RawMessage, er
 		f := tool.Function
 		if tool.Type != "function" || !validToolName(f.Name) || declared[f.Name] ||
 			(f.Strict != nil && *f.Strict) || (len(f.Parameters) > 0 && !jsonObject(f.Parameters)) {
-			return nil, nil, fmt.Errorf("invalid or unsupported function declaration %q", f.Name)
+			return nil, nil, "", fmt.Errorf("invalid or unsupported function declaration %q", f.Name)
 		}
 		declared[f.Name] = true
 		if s.containsReservedMarker(f.Name) || s.containsReservedMarker(f.Description) ||
 			jsonContainsMarker(f.Parameters, s.containsReservedMarker) {
-			return nil, nil, fmt.Errorf("tool declaration contains a reserved template marker")
+			return nil, nil, "", fmt.Errorf("tool declaration contains a reserved template marker")
 		}
 		raw, err := json.Marshal(tool)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, "", err
 		}
 		tools = append(tools, raw)
 	}
@@ -477,25 +515,34 @@ func (s *server) chatPrompt(req completionRequest) ([]int, []json.RawMessage, er
 	for i, m := range req.Messages {
 		content, err := messageText(m.Content)
 		if err != nil {
-			return nil, nil, fmt.Errorf("message %d content: %w", i, err)
+			return nil, nil, "", fmt.Errorf("message %d content: %w", i, err)
 		}
 		if s.containsReservedMarker(content) {
-			return nil, nil, fmt.Errorf("message %d contains a reserved template marker", i)
+			return nil, nil, "", fmt.Errorf("message %d contains a reserved template marker", i)
 		}
 		if len(pending) > 0 && m.Role != "tool" {
-			return nil, nil, fmt.Errorf("message %d must follow pending tool calls with tool results", i)
+			return nil, nil, "", fmt.Errorf("message %d must follow pending tool calls with tool results", i)
 		}
 		if (m.Role != "assistant" && len(m.ToolCalls) != 0) || (m.Role != "tool" && m.ToolCallID != "") {
-			return nil, nil, fmt.Errorf("message %d has inconsistent tool fields", i)
+			return nil, nil, "", fmt.Errorf("message %d has inconsistent tool fields", i)
 		}
 		role := m.Role
 		if i == 0 && role == "developer" {
 			role = "system"
 		}
 		messages[i] = nlp.ChatMessage{Role: role, Content: content}
+		if m.ReasoningContent != nil {
+			if m.Role != "assistant" {
+				return nil, nil, "", fmt.Errorf("message %d: only assistant messages carry reasoning_content", i)
+			}
+			if s.containsReservedMarker(*m.ReasoningContent) {
+				return nil, nil, "", fmt.Errorf("message %d reasoning_content contains a reserved template marker", i)
+			}
+			messages[i].ReasoningContent = m.ReasoningContent
+		}
 		if m.Role == "tool" {
 			if len(order) == 0 || m.ToolCallID != order[0] {
-				return nil, nil, fmt.Errorf("message %d must follow tool call order", i)
+				return nil, nil, "", fmt.Errorf("message %d must follow tool call order", i)
 			}
 			delete(pending, m.ToolCallID)
 			order = order[1:]
@@ -504,10 +551,10 @@ func (s *server) chatPrompt(req completionRequest) ([]int, []json.RawMessage, er
 			a := json.RawMessage(call.Function.Arguments)
 			if !qwenTools || call.Type != "function" || call.ID == "" || pending[call.ID] ||
 				!validToolName(call.Function.Name) || !jsonObject(a) {
-				return nil, nil, fmt.Errorf("message %d contains an invalid tool call", i)
+				return nil, nil, "", fmt.Errorf("message %d contains an invalid tool call", i)
 			}
 			if s.containsReservedMarker(call.Function.Name) || jsonContainsMarker(a, s.containsReservedMarker) {
-				return nil, nil, fmt.Errorf("message %d tool call contains a reserved template marker", i)
+				return nil, nil, "", fmt.Errorf("message %d tool call contains a reserved template marker", i)
 			}
 			pending[call.ID] = true
 			order = append(order, call.ID)
@@ -515,7 +562,7 @@ func (s *server) chatPrompt(req completionRequest) ([]int, []json.RawMessage, er
 		}
 	}
 	if len(pending) != 0 {
-		return nil, nil, fmt.Errorf("missing tool results")
+		return nil, nil, "", fmt.Errorf("missing tool results")
 	}
 	if noTools {
 		tools = nil
@@ -523,16 +570,16 @@ func (s *server) chatPrompt(req completionRequest) ([]int, []json.RawMessage, er
 	options := []nlp.ChatRenderOption{nlp.WithGenerationPrompt(), nlp.WithChatTools(tools...)}
 	thinking, err := requestThinking(req, tpl, s.cfg.Generation.EnableThinking)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, "", err
 	}
 	if thinking != nil {
 		options = append(options, nlp.WithThinking(*thinking))
 	}
 	text, err := tpl.Render(messages, options...)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, "", err
 	}
-	return s.cfg.Tokenizer.EncodeSpecial(text), tools, nil
+	return s.cfg.Tokenizer.EncodeSpecial(text), tools, text, nil
 }
 
 func messageText(raw json.RawMessage) (string, error) {

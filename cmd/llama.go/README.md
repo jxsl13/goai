@@ -69,6 +69,13 @@ The default `auto` enables thinking when the chat template supports it.
 Requests can override the mode with `reasoning_effort` or
 `chat_template_kwargs.enable_thinking`.
 
+Chat replies return a thinking block in `reasoning_content`, as llama-server
+does; streamed replies send it as `reasoning_content` deltas. Use
+`--reasoning-format none` (or `LLAMA_ARG_THINK=none`, or a request's
+`reasoning_format`) to leave it in `content`. `deepseek` and `deepseek-legacy`
+behave like `auto`, as in llama-server b13171. Clients can send an earlier
+turn's `reasoning_content` back on assistant messages.
+
 The default `--speculative auto` uses adaptive prompt lookup for greedy requests. Metal can verify drafts from several active slots in one batch, within the row and checkpoint budgets. Calibration can lower the active-request threshold for adaptive drafting. The fallback threshold is sixteen active requests. Set `--speculative prompt-lookup` to skip adaptive gating or `--speculative off` to disable speculation. A request can opt out with `"speculative": false`. Responses with drafts include accepted and rejected prediction token counts in `usage.completion_tokens_details`.
 
 Use `--speculative mtp` with a Qwen3.5-family GGUF that embeds a next-token-prediction head. Metal drafts one token per eligible slot and verifies the drafts together. Matching idle slots retain both the target and draft prefix state. Saturated batches with sixteen active requests use ordinary decoding.
