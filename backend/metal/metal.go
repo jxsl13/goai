@@ -4467,22 +4467,24 @@ func (b *DeviceBuffer) TopKN(n, k int) ([]int32, []float32, error) {
 // TopKNInto is TopKN with caller-owned result storage. The equal-length index and value slices set
 // k and may be reused across calls, avoiding two per-token allocations at a resident sampling boundary.
 func (b *DeviceBuffer) TopKNInto(n int, indices []int32, values []float32) error {
-	return b.TopKRowsInto(n, len(indices), indices, values)
+	return b.TopKRowsInto(n, len(indices), nil, indices, values)
 }
 
 // TopKRowsInto selects the highest k scores in each of len(indices)/k
 // consecutive rows of width elements. Indices are local to each row.
 // Both output slices must have the same size. Wait for writes to finish first.
-func (b *DeviceBuffer) TopKRowsInto(width, k int, indices []int32, values []float32) error {
+// If greedy is non-nil, it must have one flag per row. A nonzero flag
+// writes only the argmax and its score to the first slot of that row.
+func (b *DeviceBuffer) TopKRowsInto(width, k int, greedy, indices []int32, values []float32) error {
 	if b.handle == nil || b.bytes != 4 || width < 1 || k < 1 || k > 256 || k > width ||
 		len(indices) == 0 || len(indices) != len(values) || len(indices)%k != 0 {
 		return fmt.Errorf("metal: invalid top-k buffers for width %d and k=%d", width, k)
 	}
 	rows := len(indices) / k
-	if rows > b.n/width || rows > math.MaxInt32/width {
+	if rows > b.n/width || rows > math.MaxInt32/width || (greedy != nil && len(greedy) != rows) {
 		return fmt.Errorf("metal: invalid top-k shape %d×%d", rows, width)
 	}
-	rc := C.mtl_devbuf_topk_rows(b.handle, C.int(width), C.int(rows), C.int(k), (*C.int)(unsafe.Pointer(&indices[0])), (*C.float)(unsafe.Pointer(&values[0])))
+	rc := C.mtl_devbuf_topk_rows(b.handle, C.int(width), C.int(rows), C.int(k), (*C.int)(unsafe.Pointer(unsafe.SliceData(greedy))), (*C.int)(unsafe.Pointer(&indices[0])), (*C.float)(unsafe.Pointer(&values[0])))
 	runtime.KeepAlive(b)
 	if rc != 0 {
 		return fmt.Errorf("metal: top-k selection failed (code %d)", int(rc))
