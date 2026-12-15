@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"io"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"regexp"
 	"slices"
@@ -324,6 +326,62 @@ func TestLlamaServerLoRAFlags(t *testing.T) {
 	}
 }
 
+func TestLlamaServerCORSFlags(t *testing.T) {
+	parse := func(env map[string]string, args ...string) (settings, error) {
+		lookup := func(name string) (string, bool) { v, ok := env[name]; return v, ok }
+		return parseSettings(append([]string{"-m", "fixture.gguf"}, args...), io.Discard, lookup)
+	}
+	cfg, err := parse(nil)
+	if err != nil || cfg.cors != nil {
+		t.Fatalf("default CORS %+v, %v; want none", cfg.cors, err)
+	}
+	cfg, err = parse(nil, "--cors-origins", "https://a.example, http://b.test:3000", "--no-cors-credentials", "--cors-methods", "GET, POST")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := cfg.cors; c == nil || !slices.Equal(c.Origins, []string{"https://a.example", "http://b.test:3000"}) ||
+		c.Credentials || c.Methods != "GET, POST" || c.Headers != "*" {
+		t.Fatalf("CORS %+v", cfg.cors)
+	}
+	cfg, err = parse(map[string]string{"LLAMA_ARG_CORS_ORIGINS": "*", "LLAMA_ARG_CORS_CREDENTIALS": "false"})
+	if err != nil || cfg.cors == nil || !slices.Equal(cfg.cors.Origins, []string{"*"}) || cfg.cors.Credentials {
+		t.Fatalf("CORS from env %+v, %v", cfg.cors, err)
+	}
+	for _, args := range [][]string{{"--cors-methods", "GET"}, {"--no-cors-credentials"}, {"--cors-origins", "*,https://a.example"}} {
+		if _, err := parse(nil, args...); err == nil {
+			t.Errorf("%v was accepted", args)
+		}
+	}
+
+	// CORS runs before the API key check: a preflight needs no key, and a
+	// rejected origin never reaches it.
+	cfg, err = parse(nil, "--cors-origins", "https://a.example", "--api-key", "secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := cfg.wrapHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }))
+	for _, tc := range []struct {
+		method, origin, auth string
+		status               int
+	}{
+		{http.MethodOptions, "https://a.example", "", http.StatusOK},
+		{http.MethodPost, "https://a.example", "", http.StatusUnauthorized},
+		{http.MethodPost, "https://a.example", "Bearer secret", http.StatusNoContent},
+		{http.MethodPost, "https://evil.example", "Bearer secret", http.StatusForbidden},
+	} {
+		r := httptest.NewRequest(tc.method, "/v1/models", nil)
+		r.Header.Set("Origin", tc.origin)
+		if tc.auth != "" {
+			r.Header.Set("Authorization", tc.auth)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != tc.status {
+			t.Errorf("%s from %s: status %d, want %d", tc.method, tc.origin, w.Code, tc.status)
+		}
+	}
+}
+
 func TestLlamaServerChatTemplateKwargs(t *testing.T) {
 	parse := func(env map[string]string, args ...string) (settings, error) {
 		lookup := func(name string) (string, bool) { v, ok := env[name]; return v, ok }
@@ -350,6 +408,7 @@ func TestLlamaServerChatTemplateKwargs(t *testing.T) {
 	}
 	for _, args := range [][]string{
 		{"--chat-template-kwargs", `{"enable_thinking":"no"}`},
+		{"--chat-template-kwargs", `{"enable_thinking":null}`},
 		{"--chat-template-kwargs", `{"custom":1}`},
 		{"--chat-template-kwargs", `{"enable_thinking":true,"custom":true}`},
 		{"--chat-template-kwargs", `[true]`},
