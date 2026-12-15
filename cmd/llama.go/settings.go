@@ -22,6 +22,7 @@ import (
 type settings struct {
 	modelSource                   checkpoint.Source
 	loadMode                      gguf.LoadMode
+	ropeFreqBase                  float64 // replaces the GGUF's rope.freq_base when positive
 	host, apiPrefix, chatTemplate string
 	keys                          apiKeys
 	// cors is nil unless --cors-origins is given: llama.go then sends no
@@ -84,6 +85,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	fs.StringVar(&cfg.device, "device", "", "offload device ID (see --list-devices)")
 	fs.StringVar(&cfg.modelSource.Path, "model", "", "local GGUF file or first shard")
 	fs.StringVar(&loadMode, "load-mode", "auto", "checkpoint loading: auto, mmap, or none (buffered)")
+	fs.Float64Var(&cfg.ropeFreqBase, "rope-freq-base", 0, "RoPE base frequency; 0 uses the model's")
 	fs.StringVar(&cfg.modelSource.URL, "model-url", "", "HTTP(S) URL to a GGUF model")
 	fs.StringVar(&cfg.modelSource.Repo, "hf-repo", "", "Hugging Face GGUF repo as owner/repository[:quant]")
 	fs.StringVar(&cfg.modelSource.File, "hf-file", "", "explicit GGUF file inside the Hugging Face repo")
@@ -237,6 +239,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		{"host", "LLAMA_ARG_HOST", nil},
 		{"port", "LLAMA_ARG_PORT", nil},
 		{"timeout", "LLAMA_ARG_TIMEOUT", []string{"to"}},
+		{"rope-freq-base", "LLAMA_ARG_ROPE_FREQ_BASE", nil},
 		{"ctx-size", "LLAMA_ARG_CTX_SIZE", []string{"c"}},
 		{"parallel", "LLAMA_ARG_N_PARALLEL", []string{"np"}},
 		{"calibrate", "GOAI_CALIBRATE", nil},
@@ -348,6 +351,10 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 			}
 			provided[option.name] = true
 		}
+	}
+	// Validate the rounded value the GGUF loaders will actually receive.
+	if base := float32(cfg.ropeFreqBase); cfg.ropeFreqBase != 0 && !(base > 1 && base <= math.MaxFloat32) {
+		return cfg, fmt.Errorf("llama.go: --rope-freq-base must be finite and greater than 1 as float32, or 0 for the model's")
 	}
 	if timeoutSeconds < 0 || timeoutSeconds > int64(math.MaxInt64)/int64(time.Second) {
 		return cfg, fmt.Errorf("llama.go: --timeout must be a nonnegative duration in seconds")

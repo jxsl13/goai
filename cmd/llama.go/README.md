@@ -94,6 +94,10 @@ curl and the OpenAI SDKs send no `Origin` and pass. `--cors-methods`,
 `--cors-headers` and `--cors-credentials`/`--no-cors-credentials` set the
 preflight answer. Preflight requests are answered before the API key check.
 
+`--rope-freq-base N` (or `LLAMA_ARG_ROPE_FREQ_BASE`) replaces the model's
+RoPE base frequency, as in llama-server. Other rotary scaling options are
+refused; llama.go reads them from the GGUF.
+
 Set the HTTP request read and response write deadlines in seconds with
 `--timeout N`, `-to N`, or `LLAMA_ARG_TIMEOUT`. The default is 3,600 seconds.
 Use `0` to disable these deadlines.
@@ -161,7 +165,7 @@ groups that describe its startup behavior:
 - **Default only.** Options llama.go supports only at llama-server's default,
   such as `--keep 0` and `--reasoning-budget -1`. Other values are refused.
 - **Refused.** Options that would change the generated text or need a missing
-  feature, such as `--control-vector`, `--rope-freq-base`,
+  feature, such as `--control-vector`, `--rope-freq-scale`,
   draft models and `--mmproj`. llama.go exits with the reason and, where one
   exists, the alternative (for example a per-request `response_format`).
 
