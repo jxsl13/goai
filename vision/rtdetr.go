@@ -574,12 +574,19 @@ type Detection struct {
 // image processor, so large pages give slightly different scores; images
 // already at the input size (640×640 by default) are not resampled.
 func (m *RTDETR) Detect(ctx *backend.Context, img image.Image, threshold float64) ([]Detection, error) {
-	b := img.Bounds()
-	if b.Empty() {
-		return nil, fmt.Errorf("vision: RTDETR.Detect: empty image")
+	rgb, err := ImageTensor(img)
+	if err != nil {
+		return nil, err
 	}
+	b := img.Bounds()
 	size := m.cfg.inputSize
-	rgb := resizeRTDETRImage(img, size).Cast(m.dtype)
+	if b.Size() != size {
+		rgb, err = ResizeImage(nil, rgb, size, backend.UpsampleBilinear)
+		if err != nil {
+			return nil, err
+		}
+	}
+	rgb = rgb.Cast(m.dtype)
 	logits, boxes, err := m.Forward(ctx, rgb)
 	if err != nil {
 		return nil, err
@@ -602,30 +609,6 @@ func (m *RTDETR) Detect(ctx *backend.Context, img image.Image, threshold float64
 	}
 	slices.SortStableFunc(out, func(a, b Detection) int { return cmp.Compare(b.Score, a.Score) })
 	return out[:min(len(out), logits.Shape()[1])], nil
-}
-
-// resizeRTDETRImage scales img to size with bilinear interpolation (half-pixel
-// centres, no antialiasing) and returns pixels [1,3,H,W] in [0, 1] as float32.
-func resizeRTDETRImage(img image.Image, size image.Point) *tensor.Tensor {
-	b := img.Bounds()
-	w, h := b.Dx(), b.Dy()
-	src := make([]float32, 3*w*h)
-	for y := range h {
-		for x := range w {
-			r, g, bl, _ := img.At(b.Min.X+x, b.Min.Y+y).RGBA()
-			src[y*w+x], src[w*h+y*w+x], src[2*w*h+y*w+x] = float32(r>>8)/255, float32(g>>8)/255, float32(bl>>8)/255
-		}
-	}
-	x := tensor.FromFloat32(tensor.Shape{1, 3, h, w}, src)
-	if w == size.X && h == size.Y {
-		return x
-	}
-	out, err := backend.Execute(backend.NewContext(), backend.OpUpsample2D, []*tensor.Tensor{x},
-		backend.UpsampleAttrs{OutH: size.Y, OutW: size.X, Mode: backend.UpsampleBilinear})
-	if err != nil {
-		return x // sizes are validated by LoadRTDETR; unreachable
-	}
-	return out[0]
 }
 
 // rtAnchors returns the encoder proposal anchors in logit space and the mask

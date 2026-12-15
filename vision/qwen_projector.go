@@ -262,7 +262,7 @@ func (m *QwenVisionProjector) Project(ctx *backend.Context, img image.Image) (*t
 	if err != nil {
 		return nil, image.Point{}, err
 	}
-	rgb, err := resizeQwenRGB(img, size)
+	rgb, err := ResizeRGB(img, size)
 	if err != nil {
 		return nil, image.Point{}, err
 	}

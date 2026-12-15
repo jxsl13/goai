@@ -226,7 +226,7 @@ func (m *PaddleOCRProjector) Project(ctx *backend.Context, img image.Image) (*te
 	if err != nil {
 		return nil, image.Point{}, err
 	}
-	rgb, err := resizeQwenRGB(img, size)
+	rgb, err := ResizeRGB(img, size)
 	if err != nil {
 		return nil, image.Point{}, err
 	}
@@ -373,15 +373,7 @@ func paddleOCRImageSize(src image.Point, unit, minPixels, maxPixels int) (image.
 	if max(w, h)/min(w, h) > 200 {
 		return image.Point{}, fmt.Errorf("vision: PaddleOCR image %v is more than 200 times wider than tall or the reverse", src)
 	}
-	rw, rh := math.RoundToEven(w/tile)*tile, math.RoundToEven(h/tile)*tile
-	switch pixels := rw * rh; {
-	case pixels > float64(maxPixels):
-		beta := math.Sqrt(w * h / float64(maxPixels))
-		rw, rh = math.Floor(w/beta/tile)*tile, math.Floor(h/beta/tile)*tile
-	case pixels < float64(minPixels):
-		beta := math.Sqrt(float64(minPixels) / (w * h))
-		rw, rh = math.Ceil(w*beta/tile)*tile, math.Ceil(h*beta/tile)*tile
-	}
+	rw, rh := roundImageSize(w, h, tile, minPixels, maxPixels)
 	if rw < tile || rh < tile {
 		return image.Point{}, fmt.Errorf("vision: PaddleOCR image %v resizes to less than one tile", src)
 	}
