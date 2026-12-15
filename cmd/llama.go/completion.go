@@ -14,7 +14,7 @@ import (
 func bashCompletion(fs *flag.FlagSet) string {
 	// llama-server's spellings that the short-word rule gets wrong;
 	// TestBashCompletionSpellings checks them against its help.
-	singleDash, doubleDash := map[string]bool{"no-kvu": true}, map[string]bool{"webui": true}
+	singleDash, doubleDash := map[string]bool{"no-kvu": true}, map[string]bool{"webui": true, "ple": true}
 	refused, alias := map[string]bool{}, map[string]bool{}
 	for _, c := range llamaServerCompat {
 		for i, name := range c.names {

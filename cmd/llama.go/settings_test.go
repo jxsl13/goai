@@ -585,3 +585,19 @@ func TestSpecialSetting(t *testing.T) {
 		}
 	}
 }
+
+func TestShardSetting(t *testing.T) {
+	cfg, err := parseSettings([]string{"-m", "m-00001-of-00003.gguf", "--shard", "/a/m-00002-of-00003.gguf,/b/ple.gguf", "--ple", "/c/x.gguf"}, io.Discard, noEnvironment)
+	if err != nil || !slices.Equal(cfg.shards, []string{"/a/m-00002-of-00003.gguf", "/b/ple.gguf", "/c/x.gguf"}) || len(cfg.compatNotes) != 0 {
+		t.Fatalf("%q, %v, notes %q", cfg.shards, err, cfg.compatNotes)
+	}
+	cfg, err = parseSettings([]string{"-m", "m.gguf"}, io.Discard, func(name string) (string, bool) {
+		return "/d/y.gguf", name == "LLAMA_ARG_SHARD"
+	})
+	if err != nil || !slices.Equal(cfg.shards, []string{"/d/y.gguf"}) {
+		t.Fatalf("environment: %q, %v", cfg.shards, err)
+	}
+	if _, err := parseSettings([]string{"-m", "m.gguf", "--shard", "a,,b"}, io.Discard, noEnvironment); err == nil {
+		t.Fatal("accepted an empty shard path")
+	}
+}

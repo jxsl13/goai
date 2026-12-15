@@ -246,6 +246,15 @@ while a zero window means the whole history in GoAI. Use `--repeat-penalty 1`.
 `TestLlamaServerFlagsClassified` checks the table against the saved
 `llama-server --help` output in `testdata/`.
 
+## Split models
+
+A split model loads from its first shard (`name-00001-of-NNNNN.gguf`) with the
+other shards beside it. As in llama-server, `--shard FILE,...` (alias `--ple`,
+`LLAMA_ARG_SHARD`) names shards that live elsewhere: a file named like one of
+the numbered shards replaces it, and any other GGUF adds its tensors. A GGUF
+holding only the per-layer embedding table replaces the model's, and its
+numbered shard may then be missing.
+
 ## LoRA adapters
 
 Use `--lora-modules legal=legal.gguf --lora-modules code=code.gguf` to serve
