@@ -456,3 +456,57 @@ func TestSmallTopKMatchesDenseDistribution(t *testing.T) {
 		})
 	}
 }
+
+func BenchmarkQwen35SampleToken(b *testing.B) {
+	row := tensor.New(tensor.F32, tensor.Shape{1, 248320})
+	for i := range row.Storage().F32() {
+		row.Storage().F32()[i] = float32((i*71)%32749) / 1024
+	}
+	history := []int{1, 2, 1, 2, 3, 5}
+	for _, tc := range []struct {
+		name string
+		s    TokenSampler
+	}{
+		{"top-k", NewSampler(7, WithTopK(40), WithTemperature(0.8))},
+		{"repeat", NewSampler(7, WithTopK(40), WithRepeatPenalty(1.1))},
+		{"mirostat", NewMirostat(7, WithLlamaMirostat(2, 0.8))},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				sampleToken(tc.s, row, history)
+			}
+		})
+	}
+}
+
+type retainingRowSampler struct {
+	*Sampler
+	rows [][]float64
+}
+
+func (s *retainingRowSampler) SampleWithHistory(logits []float64, history []int) int {
+	s.rows = append(s.rows, logits)
+	return s.Sampler.SampleWithHistory(logits, history)
+}
+
+func TestSampleTokenRowOwnership(t *testing.T) {
+	s := &retainingRowSampler{Sampler: Greedy()}
+	row := tensor.New(tensor.F32, tensor.Shape{1, 4})
+	for i := range 4 {
+		clear(row.Storage().F32())
+		row.Storage().F32()[i] = 1
+		if got := sampleToken(s, row, nil); got != i {
+			t.Fatalf("draw %d selected token %d", i, got)
+		}
+		sampleToken(NewSampler(7, WithRepeatPenalty(2)), row, []int{i})
+		if row.Storage().F32()[i] != 1 {
+			t.Fatal("sampling changed the model logits")
+		}
+	}
+	for i, saved := range s.rows {
+		if saved[i] != 1 || sampling.Argmax(saved) != i {
+			t.Fatalf("custom sampler's retained row %d changed to %v", i, saved)
+		}
+	}
+}
