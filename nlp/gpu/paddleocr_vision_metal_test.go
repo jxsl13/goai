@@ -20,6 +20,8 @@ import (
 
 // paddleOCRImageRef is written by scripts/golden_paddleocr_image.py: the
 // native Transformers PaddleOCR-VL in float64 on testdata/paddleocr_line.png.
+// llama.cpp b13304 on Metal also matched the prefix, suffix and greedy IDs
+// (175 input positions including the 27×6 image grid).
 type paddleOCRImageRef struct {
 	Prefix    []int     `json:"prefix"`
 	Suffix    []int     `json:"suffix"`
