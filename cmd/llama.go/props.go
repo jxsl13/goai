@@ -1,13 +1,16 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/jxsl13/goai/nlp/gpu"
+	"github.com/jxsl13/goai/nlp/serve"
 )
 
 // serverProperties is GET /props: llama-server's fields that apply to
@@ -192,4 +195,16 @@ func writeJSONResponse(w http.ResponseWriter, status int, value any) {
 func writeNotSupported(w http.ResponseWriter, message string) {
 	writeJSONResponse(w, http.StatusNotImplemented, map[string]any{"error": map[string]any{
 		"code": http.StatusNotImplemented, "message": message, "type": "not_supported_error"}})
+}
+
+// countingEmbedder counts the embedding requests in flight for GET /slots.
+type countingEmbedder struct {
+	inner  serve.EmbeddingEngine
+	active atomic.Int64
+}
+
+func (e *countingEmbedder) Embed(ctx context.Context, batch [][]int) ([][]float32, error) {
+	e.active.Add(1)
+	defer e.active.Add(-1)
+	return e.inner.Embed(ctx, batch)
 }

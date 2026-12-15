@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -95,4 +96,28 @@ func writeTemplate(t *testing.T, source string) string {
 		t.Fatal(err)
 	}
 	return path
+}
+
+type blockingEmbedder struct{ entered, release chan struct{} }
+
+func (e blockingEmbedder) Embed(context.Context, [][]int) ([][]float32, error) {
+	e.entered <- struct{}{}
+	<-e.release
+	return [][]float32{{1}}, nil
+}
+
+// An embedding server's single slot is busy while a request is embedded.
+func TestCountingEmbedder(t *testing.T) {
+	inner := blockingEmbedder{make(chan struct{}), make(chan struct{})}
+	e := &countingEmbedder{inner: inner}
+	done := make(chan error)
+	go func() { _, err := e.Embed(context.Background(), [][]int{{1}}); done <- err }()
+	<-inner.entered
+	if got := e.active.Load(); got != 1 {
+		t.Fatalf("active during Embed = %d", got)
+	}
+	close(inner.release)
+	if err := <-done; err != nil || e.active.Load() != 0 {
+		t.Fatalf("after Embed: active %d, %v", e.active.Load(), err)
+	}
 }
