@@ -50,9 +50,6 @@ func loraFixtureAdapter(t *testing.T, base map[string]*tensor.Tensor, layers, ra
 // loraMix is one row of the mixed batch: a scale per adapter.
 type loraMix []float32
 
-// TestBatchedMetalLoRAMatchesMergedWeights serves the base model and three
-// adapters, plus a row mixing two adapters, in one batch. Every row's logits
-// must match a decoder whose weights have that row's adapters merged in.
 func TestLoRASequenceConcurrentScales(t *testing.T) {
 	decoder := &batchedMetalDecoder{lora: &metalLoRA{defaults: []float32{0}}}
 	sequence := &metalBatchSequence{decoder: decoder}
@@ -77,6 +74,9 @@ func TestLoRASequenceConcurrentScales(t *testing.T) {
 	}
 }
 
+// TestBatchedMetalLoRAMatchesMergedWeights serves the base model and three
+// adapters, plus a row mixing two adapters, in one batch. Every row's logits
+// must match a decoder whose weights have that row's adapters merged in.
 func TestBatchedMetalLoRAMatchesMergedWeights(t *testing.T) {
 	if !metal.Available() {
 		t.Skip("Metal unavailable")
@@ -186,6 +186,53 @@ func testLoRAParity(t *testing.T, arch string, prefill bool) {
 		if i > 0 && baseDiff < 50*diff {
 			t.Errorf("mix %v: adapter barely changes logits (%.3e vs %.3e)", mix, baseDiff, diff)
 		}
+	}
+}
+
+// A mask left over from an earlier batch must never contribute when
+// the next batch selects only adapters for other projections.
+func TestBatchedMetalLoRASwitchTargets(t *testing.T) {
+	if !metal.Available() {
+		t.Skip("Metal unavailable")
+	}
+	cfg := nlp.LlamaConfig{Vocab: 128, Ctx: 64, Dim: 256, Heads: 4, KVHeads: 2, Layers: 2, Hidden: 512, Eps: 1e-5, RopeBase: 10000}
+	model, err := nlp.NewLlama(cfg, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta, tensors := nlp.LlamaToGGUF(model)
+	raw := mappedQuantFixture(t, meta, tensors, nil)
+	query := loraFixtureAdapter(t, tensors, cfg.Layers, 8, 16, 1, "attn_q")
+	down := loraFixtureAdapter(t, tensors, cfg.Layers, 8, 16, 2, "ffn_down")
+	dec, err := NewBatchedQuantMetalFromGGUF(raw, 1, 32, WithMetalLoRA(query, 0), WithMetalLoRA(down, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dec.Close()
+	layer := dec.(*batchedMetalDecoder).lora.layers[0]
+	run := func(scales []float32) []float32 {
+		t.Helper()
+		seq := dec.NewSequence()
+		defer seq.Release()
+		if err := seq.(LoRASequence).SetLoRAScales(scales); err != nil {
+			t.Fatal(err)
+		}
+		out := stepLogits(t, dec, []gpudecode.BatchSequence{seq}, [][]int32{{3, 5}})
+		if layer.qkv.active() != (scales[0] != 0) || layer.down.active() != (scales[1] != 0) {
+			t.Fatalf("wrong active projections for scales %v", scales)
+		}
+		return out[1][0]
+	}
+	first := run([]float32{1, 0})
+	if layer.down.mask.buf.b != nil {
+		t.Fatal("uploaded a mask for an unused projection")
+	}
+	second := run([]float32{0, -0.5})
+	if slices.Equal(first, second) {
+		t.Fatal("switching targets had no effect")
+	}
+	if !slices.Equal(first, run([]float32{1, 0})) {
+		t.Fatal("stale down projection changed query-only logits")
 	}
 }
 
