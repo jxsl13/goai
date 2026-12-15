@@ -351,6 +351,7 @@ func TestLlamaServerChatTemplateKwargs(t *testing.T) {
 	for _, args := range [][]string{
 		{"--chat-template-kwargs", `{"enable_thinking":"no"}`},
 		{"--chat-template-kwargs", `{"custom":1}`},
+		{"--chat-template-kwargs", `{"enable_thinking":true,"custom":true}`},
 		{"--chat-template-kwargs", `[true]`},
 		{"--chat-template-kwargs", `null`},
 		{"--chat-template-kwargs", `{"enable_thinking":true}`, "--reasoning", "off"},
