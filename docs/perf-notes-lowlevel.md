@@ -406,3 +406,43 @@ IQ1_S and IQ1_M remain below the 70% target in [#1823](https://github.com/jxsl13
 Interleaving reduced IQ1_S bandwidth. Doubling the number of SIMD groups
 for IQ1_M raised the 65,536-output result but reduced the 32,769-output
 result from 111.08 to 103.27 GB/s.
+
+## Wide IQ1 decode on M2 Pro
+
+For at least 4,096 inputs and 65,536 IQ1_S or 49,152 IQ1_M outputs,
+each lane now computes eight rows from the shared 32 KiB half grid.
+The additional work per group amortizes the grid load. Smaller projections
+need more independent groups to keep the GPU busy. At 4,096 × 4,096,
+forcing eight rows reduced IQ1_M from 97.13 to 80.53 GB/s.
+
+IQ1_S interleaves row teams in pairs, advances through the weight blocks
+and computes one bias correction per band. IQ1_M retains contiguous teams
+and a separate correction per eight weights. The pipeline cache distinguishes
+both formats, tile sizes and tail handling.
+
+The [#1823](https://github.com/jxsl13/goai/issues/1823) check used Go 1.27.5,
+baseline `e77192136`, one resident activation and 4,096 × 65,536 weights.
+Each process measured six GPU timestamps after warm-up, eight projections
+per timestamp. Results are medians over three interleaved process runs
+per build, seven for IQ1_S. The last column uses each process's read probe.
+
+| Format | Baseline GB/s | New GB/s | New read-probe share |
+| --- | ---: | ---: | ---: |
+| IQ1_S | 123.09 | 128.89 | 70.45% |
+| IQ1_M | 120.59 | 134.32 | 72.72% |
+| IQ2_XXS | 139.97 | 139.71 | 75.44% |
+| IQ2_XS | 144.67 | 144.10 | 78.91% |
+| IQ2_S | 146.56 | 146.39 | 79.06% |
+| IQ3_XXS | 149.79 | 149.79 | 81.03% |
+| IQ3_S | 171.17 | 171.19 | 92.58% |
+
+IQ1_S was close to the threshold. In an independent check, nine of
+17 runs met the preselected 184 GB/s minimum read probe. Their median
+was 129.60 GB/s and 70.21% of the probe. Individual runs varied.
+At 65,537 outputs, the extra tail dispatch brought IQ1_S to 66.90%
+and IQ1_M to 69.02%. At 128,256 outputs they reached 73.60% and 76.03%.
+
+All 15 measured format and shape combinations matched the baseline
+output bits. The mapped scalar checks detected a broken SIMD reduction
+for all seven formats and a shared four/eight-row pipeline cache key
+at the IQ1_M tile transition.

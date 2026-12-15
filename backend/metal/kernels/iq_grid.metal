@@ -5,7 +5,7 @@ constant ushort format [[function_constant(0)]];
 constant ushort outputRows [[function_constant(1)]];
 constant bool fullGroups [[function_constant(2)]];
 constant bool advanceIQ2SBlocks [[function_constant(3)]];
-constant bool prebiasedIQ1M [[function_constant(4)]];
+constant bool prebiasedIQ1 [[function_constant(4)]];
 
 inline uint parity_signs(uint bits) {
     return bits | ((popcount(bits) & 1u) << 7);
@@ -155,10 +155,12 @@ inline float band_dot(device const uchar *w, uint band, thread const float4 *x,
         for (ushort j = 0; j < 4; ++j) {
             TernaryGroup g = ternary_group(w, b, band, j);
             float dot8;
-            if (prebiasedIQ1M) {
-                // IQ1_M stages half weights with the smaller bias already subtracted.
+            if (prebiasedIQ1) {
+                // IQ1 stages half weights with the smaller bias already subtracted.
                 uint4 words = uint4(((threadgroup const packed_uint4 *)grid)[g.index]);
-                half correction = g.bias > 1.0f ? 0.25h : 0.0h;
+                // IQ1_S shares bit 15 across the band. 0x3400 encodes 0.25 in half precision.
+                half correction = format == 19 ? as_type<half>(ushort((b.high >> 15) * 0x3400u))
+                                               : (g.bias > 1.0f ? 0.25h : 0.0h);
                 dot8 = dot(x[2 * j], float4(as_type<half4>(words.xy) - correction)) +
                        dot(x[2 * j + 1], float4(as_type<half4>(words.zw) - correction));
             } else {
@@ -240,8 +242,8 @@ kernel void iq_grid_decode(device const float4 *input [[buffer(0)]],
     const ushort entries = format == 18 ? 256 : format == 16 || format == 21 ? 512 :
                            format == 17 ? 1024 : 2048;
     if (ternary_grid()) {
-        // A 32-byte copy holds two IQ1_M entries or four IQ1_S entries.
-        const uint copies = prebiasedIQ1M ? entries / 2 : entries / 4;
+        // A 32-byte copy holds two prebiased entries or four compact entries.
+        const uint copies = prebiasedIQ1 ? entries / 2 : entries / 4;
         device const packed_ulong4 *source = (device const packed_ulong4 *)grid;
         threadgroup packed_ulong4 *dest = (threadgroup packed_ulong4 *)local;
         for (uint i = tid; i < copies; i += 32 * groups) dest[i] = source[i];
@@ -253,12 +255,15 @@ kernel void iq_grid_decode(device const float4 *input [[buffer(0)]],
         for (uint i = tid; i < entries; i += 32 * groups) local[i] = grid[i];
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    // Interleave four row teams for IQ2_XXS, IQ2_XS and IQ3_S. Adjacent
-    // lanes then read the same input band for different output rows.
+    // A row consists of eight lanes. Interleave teams in pairs for wide
+    // IQ1_S or in fours for IQ2_XXS, IQ2_XS and IQ3_S.
     constexpr ushort teams = 32 / lanesPerRow;
+    const bool paired = format == 19 && prebiasedIQ1;
     const bool interleaved = format == 16 || format == 17 || format == 21;
-    ushort team = interleaved ? lane % teams : lane / lanesPerRow;
-    ushort laneInRow = interleaved ? lane / teams : lane % lanesPerRow;
+    const ushort stride = paired ? 2 : (interleaved ? teams : 1);
+    const bool advance = advanceIQ2SBlocks || paired;
+    ushort team = (lane / (lanesPerRow * stride)) * stride + lane % stride;
+    ushort laneInRow = (lane / stride) % lanesPerRow;
     uint first = outputRows * ((group * groups + sg) * teams + team);
     if (!fullGroups && first >= shape.y) return;
     const uint block = iq_block_bytes();
@@ -266,23 +271,23 @@ kernel void iq_grid_decode(device const float4 *input [[buffer(0)]],
     device const uchar *weightBlock = weights + ulong(first) * rowBytes;
     device const float4 *inputBlock = input;
     const uint laneOffset = laneInRow * 8;
-    float acc[4] = {};
+    float acc[8] = {};
     for (uint i = laneInRow; i < shape.x / 32; i += lanesPerRow) {
         float4 x[8];
         #pragma clang loop unroll(full)
         for (ushort j = 0; j < 8; ++j) {
-            float4 value = advanceIQ2SBlocks ? inputBlock[laneOffset + j] : input[i * 8 + j];
-            x[j] = format == 29 && !prebiasedIQ1M ? value : value.xzyw;
+            float4 value = advance ? inputBlock[laneOffset + j] : input[i * 8 + j];
+            x[j] = format == 29 && !prebiasedIQ1 ? value : value.xzyw;
         }
         #pragma clang loop unroll(full)
         for (ushort row = 0; row < outputRows; ++row) {
             if (fullGroups || first + row < shape.y) {
-                device const uchar *w = advanceIQ2SBlocks ? weightBlock + uint(row) * rowBytes :
+                device const uchar *w = advance ? weightBlock + uint(row) * rowBytes :
                     weights + ulong(first + row) * rowBytes + (i / 8) * block;
                 acc[row] += band_dot(w, i % 8, x, local);
             }
         }
-        if (advanceIQ2SBlocks) {
+        if (advance) {
             weightBlock += block;
             inputBlock += 64;
         }
@@ -292,7 +297,7 @@ kernel void iq_grid_decode(device const float4 *input [[buffer(0)]],
         float total = acc[row];
         // Preserve the reduction order within each eight-lane team.
         for (ushort shuffle = lanesPerRow / 2; shuffle > 0; shuffle /= 2) {
-            ushort mask = interleaved ? shuffle * teams : shuffle;
+            ushort mask = shuffle * stride;
             total += simd_shuffle_xor(total, mask);
         }
         if (laneInRow == 0 && (fullGroups || first + row < shape.y)) out[first + row] = total;
