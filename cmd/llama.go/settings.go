@@ -71,7 +71,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	var speculative, calibrate, kvType, fit string
 	var offload string
 	var loadMode string
-	var reasoning, reasoningFormat, templateFile string
+	var reasoning, reasoningFormat, reasoningEffort, templateFile string
 	prefillAssistant := true
 	var ignoreEOS bool
 	var seed int64
@@ -190,6 +190,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	})
 
 	fs.StringVar(&reasoning, "reasoning", "auto", "default thinking mode: on, off, or auto (enable when the template supports it)")
+	fs.StringVar(&reasoningEffort, "reasoning-effort", "default", "reasoning effort level given to the chat template, such as low or xhigh; default keeps the template default")
 	fs.StringVar(&reasoningFormat, "reasoning-format", "auto", "how chat replies return thinking: none leaves it in content; auto, deepseek or deepseek-legacy move it to reasoning_content")
 	var templateKwargs string
 	fs.StringVar(&templateKwargs, "chat-template-kwargs", "", `default chat template arguments as a JSON object; only {"enable_thinking": bool} is supported`)
@@ -310,6 +311,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		{"ssl-cert-file", "LLAMA_ARG_SSL_CERT_FILE", nil},
 		{"reasoning", "LLAMA_ARG_REASONING", []string{"rea"}},
 		{"reasoning-format", "LLAMA_ARG_THINK", nil},
+		{"reasoning-effort", "LLAMA_ARG_REASONING_EFFORT", nil},
 		{"chat-template-kwargs", "LLAMA_ARG_CHAT_TEMPLATE_KWARGS", nil},
 		{"chat-template", "LLAMA_ARG_CHAT_TEMPLATE", nil},
 		{"chat-template-file", "LLAMA_ARG_CHAT_TEMPLATE_FILE", nil},
@@ -465,6 +467,9 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		cfg.generation.Seed = new(uint64(seed))
 	}
 	cfg.generation.NoAssistantPrefill = !prefillAssistant
+	if reasoningEffort != "default" {
+		cfg.generation.ReasoningEffort = reasoningEffort
+	}
 	switch reasoningFormat {
 	case "none", "auto", "deepseek", "deepseek-legacy":
 		cfg.generation.ReasoningFormat = reasoningFormat

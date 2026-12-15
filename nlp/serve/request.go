@@ -472,24 +472,31 @@ func disableToolChoice(raw json.RawMessage) (bool, error) {
 	}
 }
 
-func requestThinking(req completionRequest, template *nlp.ChatTemplate, enabled *bool) (*bool, error) {
+// requestThinking resolves the thinking mode and the reasoning effort level
+// given to the template. reasoning_effort "none" or "off" turns thinking off;
+// "minimal" does too and other levels turn it on, and every level but none
+// and off reaches the template, which may refuse it as llama-server's does.
+func requestThinking(req completionRequest, template *nlp.ChatTemplate, enabled *bool, effort string) (*bool, string, error) {
 	if req.ReasoningEffort != nil {
-		switch *req.ReasoningEffort {
-		case "none", "minimal":
+		effort = *req.ReasoningEffort
+		switch effort {
+		case "none", "off":
+			enabled, effort = new(false), ""
+		case "minimal":
 			enabled = new(false)
 		case "low", "medium", "high", "xhigh", "max":
 			enabled = new(true)
 		default:
-			return nil, fmt.Errorf("unsupported reasoning_effort %q", *req.ReasoningEffort)
+			return nil, "", fmt.Errorf("unsupported reasoning_effort %q", *req.ReasoningEffort)
 		}
 	}
 	if req.ChatTemplateKwargs != nil && req.ChatTemplateKwargs.EnableThinking != nil {
 		enabled = req.ChatTemplateKwargs.EnableThinking
 	}
 	if enabled != nil && *enabled && !template.SupportsThinking() {
-		return nil, fmt.Errorf("thinking is unsupported by the %s template", template.Family())
+		return nil, "", fmt.Errorf("thinking is unsupported by the %s template", template.Family())
 	}
-	return enabled, nil
+	return enabled, effort, nil
 }
 
 func (s *server) chatPrompt(req completionRequest) ([]int, []json.RawMessage, *reasoningTags, error) {
@@ -646,12 +653,15 @@ func (s *server) renderChat(req completionRequest) ([]int, []json.RawMessage, st
 	if continueFinal {
 		options = append(options, nlp.WithContinueFinalMessage())
 	}
-	thinking, err := requestThinking(req, tpl, s.cfg.Generation.EnableThinking)
+	thinking, effort, err := requestThinking(req, tpl, s.cfg.Generation.EnableThinking, s.cfg.Generation.ReasoningEffort)
 	if err != nil {
 		return nil, nil, "", err
 	}
 	if thinking != nil {
 		options = append(options, nlp.WithThinking(*thinking))
+	}
+	if effort != "" {
+		options = append(options, nlp.WithReasoningEffort(effort))
 	}
 	text, err := tpl.Render(messages, options...)
 	if err != nil {

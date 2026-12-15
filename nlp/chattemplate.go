@@ -72,6 +72,7 @@ type chatRenderCfg struct {
 	continueFinal    bool
 	withoutBOS       bool
 	thinking         *bool
+	effort           string
 	tools            []json.RawMessage
 }
 
@@ -111,6 +112,14 @@ func WithoutBOS() ChatRenderOption {
 // the renderer uses the checkpoint family's default.
 func WithThinking(enabled bool) ChatRenderOption {
 	return func(c *chatRenderCfg) { c.thinking = &enabled }
+}
+
+// WithReasoningEffort passes a reasoning effort level to the template, as
+// llama-server's reasoning_effort template argument. Qwen3.8 accepts xhigh
+// (its default), medium and low and rejects other levels; templates without
+// effort levels ignore it.
+func WithReasoningEffort(level string) ChatRenderOption {
+	return func(c *chatRenderCfg) { c.effort = level }
 }
 
 // WithChatTools sets the JSON function declarations for a Qwen3 template.

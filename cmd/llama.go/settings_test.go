@@ -469,6 +469,27 @@ func TestReasoningFormatSetting(t *testing.T) {
 	}
 }
 
+func TestReasoningEffortSetting(t *testing.T) {
+	for _, c := range []struct {
+		args []string
+		env  map[string]string
+		want string
+	}{
+		{nil, nil, ""},
+		{[]string{"--reasoning-effort", "default"}, nil, ""},
+		{[]string{"--reasoning-effort", "low"}, nil, "low"},
+		{nil, map[string]string{"LLAMA_ARG_REASONING_EFFORT": "xhigh"}, "xhigh"},
+	} {
+		cfg, err := parseSettings(append([]string{"-m", "fixture.gguf"}, c.args...), io.Discard, func(name string) (string, bool) {
+			v, ok := c.env[name]
+			return v, ok
+		})
+		if err != nil || cfg.generation.ReasoningEffort != c.want || len(cfg.compatNotes) != 0 {
+			t.Errorf("%v %v: %q, %v, notes %q; want %q", c.args, c.env, cfg.generation.ReasoningEffort, err, cfg.compatNotes, c.want)
+		}
+	}
+}
+
 func TestPrefillAssistantSetting(t *testing.T) {
 	for args, want := range map[string]bool{
 		"":                          false,
