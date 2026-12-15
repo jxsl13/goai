@@ -52,6 +52,10 @@ func (b *DeviceBuffer) SampleMaskedRowsInto(width int, masks []uint32, draws []g
 		if draw.Temperature <= 0 {
 			inv = 0
 		}
+		filterInv := inv
+		if draw.TemperatureLast && inv != 0 {
+			filterInv = 1 // the filters see the unscaled distribution
+		}
 		if width >= 1<<24 || inv != 0 && !(inv >= 0x1p-126 && inv <= math.MaxFloat32) {
 			continue
 		}
@@ -72,7 +76,7 @@ func (b *DeviceBuffer) SampleMaskedRowsInto(width int, masks []uint32, draws []g
 			offsets = append(offsets, uint32(adjustedRows*width+patch.ID))
 			patches = append(patches, rounded)
 		}
-		if math.IsInf(errBound, 1) || errBound*inv > 0.01 {
+		if math.IsInf(errBound, 1) || errBound*max(inv, filterInv) > 0.01 {
 			offsets, patches = offsets[:patchStart], patches[:patchStart]
 			continue
 		}
@@ -86,13 +90,13 @@ func (b *DeviceBuffer) SampleMaskedRowsInto(width int, masks []uint32, draws []g
 			}
 		}
 		params = append(params, C.mtl_sample_draw{
-			inv_temperature: C.float(inv), top_p: C.float(draw.TopP),
+			inv_temperature: C.float(filterInv), top_p: C.float(draw.TopP),
 			uniform: C.float(draw.Uniform), row: C.uint32_t(draw.Row),
 			top_k: C.uint32_t(min(draw.TopK, width)), min_p: C.float(draw.MinP),
-			radius: C.float(radius), adjusted: adjusted,
+			radius: C.float(radius), adjusted: adjusted, draw_inv_temperature: C.float(inv),
 		})
 		index = append(index, i)
-		rounding = append(rounding, math.Expm1(2*errBound*inv))
+		rounding = append(rounding, math.Expm1(2*errBound*max(inv, filterInv)))
 	}
 	if len(params) == 0 {
 		return nil

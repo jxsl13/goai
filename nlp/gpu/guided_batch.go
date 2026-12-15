@@ -52,7 +52,7 @@ func deviceRowSampler(s nlp.TokenSampler) *nlp.Sampler {
 		!(0 <= sp.TopP && sp.TopP <= 1) || !(0 <= sp.MinP && sp.MinP <= 1) || sp.TopK < 0 {
 		return nil
 	}
-	if sp.Epsilon != 0 || sp.Eta != 0 || sp.TopNSigma != 0 ||
+	if sp.Epsilon != 0 || sp.Eta != 0 || sp.TopNSigma != 0 || sp.DynaTempRange > 0 ||
 		(sp.Typical != 0 && sp.Typical != 1) || sp.XTCProbability != 0 ||
 		!finiteSamplingPenalty(sp) || sp.DRYMultiplier != 0 {
 		return nil
@@ -120,6 +120,7 @@ func (b *batchIteration) maskedDraw(logits gpudecode.BatchLogits) ([]int32, bool
 		draw := gpudecode.MaskedSampleDraw{Row: i}
 		if sp != nil {
 			draw.Temperature, draw.TopP, draw.TopK, draw.MinP = max(0, sp.Temperature), sp.TopP, sp.TopK, sp.MinP
+			draw.TemperatureLast = sp.TemperatureLast
 		}
 		b.sampleDraws = append(b.sampleDraws, draw)
 		b.sampleSamplers = append(b.sampleSamplers, sp)

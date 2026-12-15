@@ -196,6 +196,8 @@ const (
 	testCombinedFilters
 	testAdjusted
 	testUnsupportedPenalty
+	testTemperatureLast
+	testDynamicTemperature
 )
 
 func TestMetalSchedulerMixedTopPStaysResident(t *testing.T) {
@@ -212,6 +214,19 @@ func TestMetalSchedulerMixedPenaltiesAndBiasUseSparseAdjustments(t *testing.T) {
 
 func TestMetalSchedulerMixedPenaltyDownloadsOnlyUnsupportedRows(t *testing.T) {
 	testMetalSchedulerMixedSampling(t, testUnsupportedPenalty)
+}
+
+// TestMetalSchedulerTemperatureLastStaysResident checks llama.cpp's
+// temperature-last order in the device draw: every token matches the seeded
+// host sampler and no logits row is downloaded.
+func TestMetalSchedulerTemperatureLastStaysResident(t *testing.T) {
+	testMetalSchedulerMixedSampling(t, testTemperatureLast)
+}
+
+// TestMetalSchedulerDynamicTemperatureUsesHostRows checks that dynatemp,
+// which the device cannot draw, falls back to the host for its rows only.
+func TestMetalSchedulerDynamicTemperatureUsesHostRows(t *testing.T) {
+	testMetalSchedulerMixedSampling(t, testDynamicTemperature)
 }
 
 func testMetalSchedulerMixedSampling(t *testing.T, policy testedSamplingPolicy) {
@@ -262,6 +277,12 @@ func testMetalSchedulerMixedSampling(t *testing.T, policy testedSamplingPolicy) 
 				nlp.WithRepeatPenalty(1.12), nlp.WithFrequencyPenalty(0.17), nlp.WithPresencePenalty(0.13), nlp.WithPenaltyWindow(3))
 		case testUnsupportedPenalty:
 			return nlp.NewSampler(uint64(i), nlp.WithTemperature(0.8), nlp.WithTopP(0.9), nlp.WithDRY(0.8))
+		case testTemperatureLast:
+			// A high temperature makes the two orders keep different sets.
+			return nlp.NewSampler(uint64(i), nlp.WithTemperature(1.7), nlp.WithTopK(40), nlp.WithTopP(0.6),
+				nlp.WithMinP(0.2), nlp.WithTemperatureLast())
+		case testDynamicTemperature:
+			return nlp.NewSampler(uint64(i), nlp.WithTemperature(1), nlp.WithTopP(0.9), nlp.WithDynamicTemperature(0.5, 1))
 		default:
 			return nlp.NewSampler(uint64(i), nlp.WithTemperature(0.8), nlp.WithTopP(0.9))
 		}
@@ -365,7 +386,7 @@ func testMetalSchedulerMixedSampling(t *testing.T, policy testedSamplingPolicy) 
 		t.Fatalf("sampling policy %d downloaded %d full logits batches", policy, full)
 	}
 	switch policy {
-	case testUnsupportedPenalty:
+	case testUnsupportedPenalty, testDynamicTemperature:
 		if partial < slots/3 || partial > 4*(slots/3) {
 			t.Fatalf("unsupported sampler downloaded %d rows, expected only unsupported rows", partial)
 		}
