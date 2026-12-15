@@ -453,6 +453,7 @@ I8MM void q8k_matmat_i8mm(int q6, const uint8_t *weights, const q8k_activation *
         case 8: accumulate_q6(act, w, NULL, pair, blocks, 4, acc); continue;
         case 10: accumulate_q6(act, w, NULL, pair, blocks, 5, acc); continue;
         case 12: accumulate_q6(act, w, NULL, pair, blocks, 6, acc); continue;
+        default: break;
         }
         q6_group expanded[16];
         pack_q6_i8mm(expanded, w);
@@ -481,6 +482,7 @@ I8MM void q8k_matmat_i8mm(int q6, const uint8_t *weights, const q8k_activation *
         case 4: accumulate_q4(act, w, NULL, pair, blocks, 2, acc); continue;
         case 6: accumulate_q4(act, w, NULL, pair, blocks, 3, acc); continue;
         case 8: accumulate_q4(act, w, NULL, pair, blocks, 4, acc); continue;
+        default: break;
         }
         q4_panel panel;
         pack_q4_i8mm(panel, w);
