@@ -76,6 +76,11 @@ func TestPropsAndSlotsEndpoints(t *testing.T) {
 	if w := do(serveProps(parse("--no-slots"), 0), http.MethodGet, "/slots"); w.Code != http.StatusNotImplemented || !strings.Contains(w.Body.String(), "`--slots`") {
 		t.Errorf("--no-slots: %d %s", w.Code, w.Body)
 	}
+	var family serverProperties
+	family.describe(parse("--chat-template", "qwen3"), meta, "", "")
+	if family.ChatTemplate != "" {
+		t.Fatal("advertised the replaced GGUF template")
+	}
 	var fromFile serverProperties
 	fromFile.describe(parse("--chat-template-file", writeTemplate(t, "{% for m in messages %}{{ m.content }}{% endfor %}")), meta, "", "")
 	if !strings.HasPrefix(fromFile.ChatTemplate, "{% for m") {

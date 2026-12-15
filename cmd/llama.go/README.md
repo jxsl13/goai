@@ -100,6 +100,14 @@ instructions and refuses other levels, as llama-server does.
 `--reasoning-effort LEVEL` (`LLAMA_ARG_REASONING_EFFORT`) sets the level for
 requests without one and, like llama-server's option, leaves the thinking
 mode alone; `default` keeps the template's default.
+`--reasoning-budget N` (`LLAMA_ARG_THINK_BUDGET`) limits a thinking block to
+N tokens, counting a newline the prompt adds after the opening tag, as
+llama-server does: once they are spent, llama.go finishes the current
+character and forces `--reasoning-budget-message` (`LLAMA_ARG_THINK_BUDGET_MESSAGE`)
+followed by the closing tag. `0` closes the block at once and `-1` (the
+default) leaves it unrestricted. Requests override both with
+`reasoning_budget_tokens` (or `thinking_budget_tokens`) and
+`reasoning_budget_message`.
 `--skip-chat-parsing` (`LLAMA_ARG_SKIP_CHAT_PARSING`) returns everything the
 model writes as `content`, as llama-server does: the prompt still declares
 tools and opens thinking, but replies are not split into `reasoning_content`
@@ -324,12 +332,13 @@ or `HF_TOKEN` to access a gated Hugging Face repository.
 
 llama-server's presets work the same way: `--fim-qwen-1.5b-default`,
 `-3b-`, `-7b-` and `--fim-qwen-30b-default` (Qwen Coder for `/infill` on port
-8012), `--gpt-oss-20b-default` and `--gpt-oss-120b-default` (port 8013),
-`--embd-gemma-default` (embeddings on port 8011) and `--spec-default`. Each
+8012), `--gpt-oss-20b-default` and `--gpt-oss-120b-default` (port 8013) and
+`--spec-default`. Each
 expands to the options it stands for, downloading the checkpoint if needed,
 and options after it override them. The presets that need a draft model
-(`--fim-qwen-7b-spec`, `--fim-qwen-14b-spec`) or image input
-(`--vision-gemma-*`) are refused.
+(`--fim-qwen-7b-spec`, `--fim-qwen-14b-spec`), image input
+(`--vision-gemma-*`) or the EmbeddingGemma encoder (`--embd-gemma-default`)
+are refused.
 
 `llama.go --completion-bash` prints a bash completion script for the options
 llama.go accepts, spelled as llama-server spells them. Load it with

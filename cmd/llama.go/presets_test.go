@@ -24,10 +24,6 @@ func TestLlamaServerPresets(t *testing.T) {
 	if cfg, err = parse("--port", "9000", "-fim-qwen-1.5b-default"); err != nil || cfg.port != 8012 || cfg.batchSize != 1024 {
 		t.Errorf("--port then fim preset: port %d, batch %d, %v", cfg.port, cfg.batchSize, err)
 	}
-	cfg, err = parse("--embd-gemma-default")
-	if err != nil || !cfg.embedding || cfg.parallel != 32 || cfg.totalContext != 65536 || cfg.port != 8011 {
-		t.Errorf("embedding preset: %+v, %v", cfg.modelSource, err)
-	}
 	cfg, err = parse("-m", "model.gguf", "--spec-default")
 	if err != nil || cfg.speculative != gpu.SpeculativePromptLookup {
 		t.Errorf("spec preset: speculative %q, %v", cfg.speculative, err)
@@ -54,7 +50,7 @@ func TestLlamaServerPresets(t *testing.T) {
 	if err != nil || !cfg.modelSource.Offline || cfg.port != 8012 || !cfg.userSet["batch-size"] {
 		t.Fatalf("explicit preset or offline flag lost: %v", err)
 	}
-	for _, name := range []string{"fim-qwen-7b-spec", "vision-gemma-4b-default"} {
+	for _, name := range []string{"fim-qwen-7b-spec", "vision-gemma-4b-default", "embd-gemma-default"} {
 		if _, err := parse("-m", "model.gguf", "--"+name); err == nil {
 			t.Errorf("--%s was accepted", name)
 		}

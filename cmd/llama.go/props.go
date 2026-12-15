@@ -57,9 +57,14 @@ func (p *serverProperties) describe(cfg settings, meta map[string]any, modelPath
 	p.Defaults.Context = p.Context
 	p.ModelAlias, p.ModelPath = name, modelPath
 	p.EndpointSlots, p.EndpointProps, p.EndpointMetrics = cfg.slotsEndpoint, cfg.propsEndpoint, cfg.metrics
-	p.ChatTemplate, _ = meta["tokenizer.chat_template"].(string)
-	if looksLikeJinja(cfg.chatTemplate) {
+	switch {
+	case cfg.chatTemplate == "":
+		p.ChatTemplate, _ = meta["tokenizer.chat_template"].(string)
+	case looksLikeJinja(cfg.chatTemplate):
 		p.ChatTemplate = cfg.chatTemplate
+	default:
+		// Native family overrides have no Jinja source to advertise.
+		p.ChatTemplate = ""
 	}
 	tokens, _ := meta["tokenizer.ggml.tokens"].([]any)
 	tokenText := func(key string) string {

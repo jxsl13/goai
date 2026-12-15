@@ -29,6 +29,11 @@ type completionRequest struct {
 	ParallelToolCalls   *bool           `json:"parallel_tool_calls"`
 	ReasoningEffort     *string         `json:"reasoning_effort"`
 	ReasoningFormat     *string         `json:"reasoning_format"`
+	// ReasoningBudgetTokens (or ThinkingBudgetTokens) limits a chat reply's
+	// thinking block as llama-server does; -1 uses the server default.
+	ReasoningBudgetTokens  *int    `json:"reasoning_budget_tokens"`
+	ThinkingBudgetTokens   *int    `json:"thinking_budget_tokens"`
+	ReasoningBudgetMessage *string `json:"reasoning_budget_message"`
 	// ContinueFinalMessage and AddGenerationPrompt control how a final
 	// assistant message is rendered, as in llama-server.
 	ContinueFinalMessage *bool               `json:"continue_final_message"`

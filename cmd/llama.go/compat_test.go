@@ -146,7 +146,6 @@ func TestLlamaServerCompatActions(t *testing.T) {
 		{[]string{"--control-vector", "a.gguf"}, "--control-vector is not supported: control vectors"},
 		{[]string{"--mirostat", "3"}, "--mirostat must be 0, 1 or 2"},
 		{[]string{"--keep", "16"}, "--keep 16 is not supported (accepted: 0)"},
-		{[]string{"--reasoning-budget", "0"}, "thinking budgets"},
 		{[]string{"--service-sock", "service.sock"}, "router service sockets"},
 		{[]string{"--chat-input-special"}, "server prompt boundary"},
 		{[]string{"--no-chat-input-special"}, "server prompt boundary"},
@@ -161,7 +160,7 @@ func TestLlamaServerCompatActions(t *testing.T) {
 			t.Errorf("%v: error %v, want %q", c.args, err, c.want)
 		}
 	}
-	for _, args := range [][]string{{"--keep", "0"}, {"--reasoning-budget", "-1"}} {
+	for _, args := range [][]string{{"--keep", "0"}} {
 		if cfg, err := parse(args...); err != nil || len(cfg.compatNotes) != 0 {
 			t.Errorf("%v: %v, notes %q", args, err, cfg.compatNotes)
 		}

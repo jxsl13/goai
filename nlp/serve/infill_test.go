@@ -195,3 +195,37 @@ func BenchmarkInfillRequest(b *testing.B) {
 		}
 	}
 }
+
+// Extra context is trimmed so the prompt leaves room for the output: the
+// request's n_predict, and at least one token when the default budget is
+// the rest of the context (Codex review on #2087).
+func TestInfillExtraLeavesOutputRoom(t *testing.T) {
+	var seen gpu.BatchRequest
+	bos := 1
+	h, err := New(Config{Model: "coder", Context: 4096, Vocabulary: 305, BOS: &bos, Tokenizer: bytesTokenizer{},
+		FIM: &FIMTokens{300, 301, 302, -1, -1}, Generation: GenerationDefaults{MaxTokens: -1},
+		Engine: testEngine(func(_ context.Context, req gpu.BatchRequest) (Stream, error) {
+			seen = req
+			return &testStream{ids: []int{97}}, nil
+		})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefix, suffix, extra := strings.Repeat("a", 1536), strings.Repeat("b", 510), strings.Repeat("c", 3000)
+	for _, tc := range []struct {
+		predict string
+		want    int
+	}{
+		{"", 4095},                        // all but one token
+		{`,"n_predict":500`, 1048 + 2050}, // context - batch - 2*500 extra tokens
+		{`,"max_tokens":500`, 1048 + 2050},
+	} {
+		body := fmt.Sprintf(`{"input_prefix":"%s","input_suffix":"%s","input_extra":[{"text":"%s"}]%s}`, prefix, suffix, extra, tc.predict)
+		if w := post(h, "/infill", body); w.Code != http.StatusOK {
+			t.Fatalf("%q: status %d %s", tc.predict, w.Code, w.Body)
+		}
+		if len(seen.Prompt) != tc.want {
+			t.Fatalf("%q: prompt length %d, want %d", tc.predict, len(seen.Prompt), tc.want)
+		}
+	}
+}

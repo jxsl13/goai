@@ -235,8 +235,6 @@ var llamaServerCompat = []compatFlag{
 	rej("router service sockets require llama-server router mode", true, "service-sock"),
 	ign(whyRouter, false, "models-autoload", "no-models-autoload"),
 	ign(whyTemplate, false, "jinja", "no-jinja"),
-	def("thinking budgets are not supported", []string{"-1"}, "reasoning-budget"),
-	rej("thinking budgets are not supported", true, "reasoning-budget-message"),
 	rej("chat message control-token handling is fixed by the server prompt boundary", false, "chat-input-special", "no-chat-input-special"),
 	ign("llama.go keeps the model loaded", true, "sleep-idle-seconds"),
 	ign(whyLog, true, "log-prompts-dir"),
@@ -244,6 +242,8 @@ var llamaServerCompat = []compatFlag{
 	rej("text to speech is not served", true, "tts-voice"),
 	rej(whyDraft, false, "fim-qwen-7b-spec"),
 	rej(whyDraft, false, "fim-qwen-14b-spec"),
+	// EmbeddingGemma's gemma-embedding architecture has no encoder yet.
+	rej("EmbeddingGemma (the gemma-embedding architecture) is not supported", false, "embd-gemma-default"),
 	rej(whyMultimod, false, "vision-gemma-4b-default"),
 	rej(whyMultimod, false, "vision-gemma-12b-default"),
 }
