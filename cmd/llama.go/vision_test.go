@@ -1,0 +1,80 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"io"
+	"strings"
+	"testing"
+)
+
+func TestMMProjSettings(t *testing.T) {
+	parse := func(env map[string]string, args ...string) (settings, error) {
+		lookup := func(name string) (string, bool) { v, ok := env[name]; return v, ok }
+		return parseSettings(append([]string{"-m", "fixture.gguf"}, args...), io.Discard, lookup)
+	}
+	for _, c := range []struct {
+		env     map[string]string
+		args    []string
+		path    string
+		offload bool
+	}{
+		{nil, nil, "", true},
+		{nil, []string{"--mmproj", "p.gguf"}, "p.gguf", true},
+		{nil, []string{"-mm", "p.gguf", "--no-mmproj-offload"}, "p.gguf", false},
+		{nil, []string{"--mmproj", "p.gguf", "--no-mmproj"}, "", true},
+		{map[string]string{"LLAMA_ARG_MMPROJ": "e.gguf", "LLAMA_ARG_MMPROJ_OFFLOAD": "false"}, nil, "e.gguf", false},
+		{map[string]string{"LLAMA_ARG_MMPROJ": "e.gguf", "LLAMA_ARG_NO_MMPROJ": "1"}, nil, "", true},
+	} {
+		cfg, err := parse(c.env, c.args...)
+		if err != nil || cfg.mmproj != c.path || cfg.mmprojOffload != c.offload || len(cfg.compatNotes) != 0 {
+			t.Errorf("%v %v: path %q offload %v notes %q, %v", c.env, c.args, cfg.mmproj, cfg.mmprojOffload, cfg.compatNotes, err)
+		}
+	}
+	for _, args := range [][]string{{"--mmproj", "p.gguf", "-ngl", "0"}, {"--mmproj", "p.gguf", "--embedding"}} {
+		if _, err := parse(nil, args...); err == nil || !strings.Contains(err.Error(), "--mmproj needs Metal generation") {
+			t.Errorf("%v: %v", args, err)
+		}
+	}
+	if _, err := parse(nil, "--mmproj-url", "https://example.com/p.gguf"); err == nil {
+		t.Error("--mmproj-url was accepted")
+	}
+}
+
+func TestBiasedSampler(t *testing.T) {
+	logits := []float64{1, 3, 2}
+	if got := (biasedSampler{nil, map[int]float32{2: 5, 9: 100, -1: 100}}).Sample(logits); got != 2 {
+		t.Fatalf("biased greedy picked %d", got)
+	}
+	if got := (biasedSampler{nil, map[int]float32{1: float32(-1e30)}}).Sample([]float64{1, 3, 2}); got != 2 {
+		t.Fatalf("masked greedy picked %d", got)
+	}
+}
+
+func TestImageStream(t *testing.T) {
+	s := &imageStream{tokens: make(chan int, 4), done: make(chan struct{}), prompt: 9}
+	s.tokens <- 7
+	s.tokens <- 8
+	close(s.done)
+	ctx := context.Background()
+	// Tokens queued before the end are delivered before EOF.
+	for _, want := range []int{7, 8} {
+		if got, err := s.Next(ctx); err != nil || got != want {
+			t.Fatalf("Next = %d, %v; want %d", got, err, want)
+		}
+	}
+	if _, err := s.Next(ctx); !errors.Is(err, io.EOF) || s.PromptTokens() != 9 {
+		t.Fatalf("after the tokens: %v, prompt %d", err, s.PromptTokens())
+	}
+	failed := &imageStream{tokens: make(chan int), done: make(chan struct{}), err: errors.New("boom")}
+	close(failed.done)
+	if _, err := failed.Next(ctx); err == nil || err.Error() != "boom" {
+		t.Fatalf("failed stream: %v", err)
+	}
+	waiting := &imageStream{tokens: make(chan int), done: make(chan struct{})}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := waiting.Next(canceled); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled wait: %v", err)
+	}
+}

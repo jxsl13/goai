@@ -41,7 +41,9 @@ type settings struct {
 	metrics, warmup bool
 	// slotsEndpoint serves GET /slots; propsEndpoint accepts POST /props.
 	slotsEndpoint, propsEndpoint              bool
-	contextShift                              bool // --context-shift
+	contextShift                              bool   // --context-shift
+	mmproj                                    string // --mmproj, the vision projector GGUF
+	mmprojOffload                             bool   // run the projector on Metal
 	port, totalContext, parallel, slotContext int
 	batchSize, microBatch, threads            int
 	infillBatch                               int  // --batch-size when given, for /infill's prefix and suffix
@@ -161,6 +163,22 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		return err
 	})
 	fs.IntVar(&keep, "keep", 0, "prompt tokens after BOS a context shift keeps (-1 = all)")
+	fs.StringVar(&cfg.mmproj, "mmproj", "", "vision projector GGUF; chat messages may then carry one image (Qwen3.5)")
+	fs.BoolFunc("no-mmproj", "load no vision projector", func(value string) error {
+		disabled, err := strconv.ParseBool(value)
+		if err == nil && disabled {
+			cfg.mmproj = ""
+		}
+		return err
+	})
+	fs.BoolVar(&cfg.mmprojOffload, "mmproj-offload", true, "run the vision projector on Metal")
+	fs.BoolFunc("no-mmproj-offload", "run the vision projector on the CPU", func(value string) error {
+		disabled, err := strconv.ParseBool(value)
+		if err == nil {
+			cfg.mmprojOffload = !disabled
+		}
+		return err
+	})
 	fs.BoolVar(&cfg.slotsEndpoint, "slots", true, "serve the slot monitoring endpoint GET /slots")
 	fs.BoolFunc("no-slots", "disable GET /slots", func(value string) error {
 		disabled, err := strconv.ParseBool(value)
@@ -425,6 +443,9 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		{"metrics", "LLAMA_ARG_ENDPOINT_METRICS", nil},
 		{"slots", "LLAMA_ARG_ENDPOINT_SLOTS", nil},
 		{"context-shift", "LLAMA_ARG_CONTEXT_SHIFT", nil},
+		{"mmproj", "LLAMA_ARG_MMPROJ", []string{"mm"}},
+		{"no-mmproj", "LLAMA_ARG_NO_MMPROJ", nil},
+		{"mmproj-offload", "LLAMA_ARG_MMPROJ_OFFLOAD", nil},
 		{"keep", "", []string{"k"}},
 		{"props", "LLAMA_ARG_ENDPOINT_PROPS", nil},
 		{"api-key", "LLAMA_API_KEY", nil},
@@ -862,8 +883,12 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	delete(cfg.userSet, "no-warmup")
 	delete(cfg.userSet, "no-slots")
 	delete(cfg.userSet, "no-context-shift")
+	delete(cfg.userSet, "no-mmproj-offload")
 	if cfg.generation.Keep < -1 {
 		return cfg, fmt.Errorf("llama.go: --keep must be at least -1")
+	}
+	if cfg.mmproj != "" && (cfg.cpuOnly || cfg.embedding) {
+		return cfg, fmt.Errorf("llama.go: --mmproj needs Metal generation")
 	}
 	return cfg, nil
 }

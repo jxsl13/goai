@@ -50,7 +50,7 @@ const (
 	whyOffload   = "partial or per-tensor offload is not supported; use --n-gpu-layers 0 for CPU or all for Metal"
 	whyOneGPU    = "llama.go uses one GPU"
 	whyAdaptiveP = "adaptive-p runs only when --samplers lists adaptive_p, as in llama-server"
-	whyMultimod  = "llama.go does not serve image, audio or video input"
+	whyMultimod  = "llama.go serves still images through --mmproj (Qwen3.5) only"
 	whyRouter    = "llama.go serves one model per process"
 	whyTools     = "built-in tools, MCP and agents are not part of llama.go"
 	whyTemplate  = "llama.go renders the GGUF chat template natively"
@@ -182,10 +182,8 @@ var llamaServerCompat = []compatFlag{
 	ign(whyCache, true, "slot-prompt-similarity", "sps"),
 	ign("reverse prompts only apply to interactive mode; send stop strings per request", true, "reverse-prompt", "r"),
 	ign(whyBatching, false, "cont-batching", "cb", "no-cont-batching", "nocb"),
-	rej(whyMultimod, true, "mmproj", "mm"),
 	rej(whyMultimod, true, "mmproj-url", "mmu"),
-	ign(whyMultimod, false, "mmproj-auto", "no-mmproj", "no-mmproj-auto"),
-	ign(whyMultimod, false, "mmproj-offload", "no-mmproj-offload"),
+	ign("llama.go loads a projector only when --mmproj names it", false, "mmproj-auto", "no-mmproj-auto"),
 	ign(whyMultimod, true, "mmproj-device", "mmdev"),
 	ign(whyMultimod, true, "image-min-tokens"),
 	ign(whyMultimod, true, "image-max-tokens"),

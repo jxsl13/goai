@@ -17,7 +17,11 @@ import (
 )
 
 func (s *server) complete(w http.ResponseWriter, r *http.Request, chat bool) {
-	req, err := readJSONRequest[completionRequest](w, r)
+	limit := int64(maxRequestBytes)
+	if chat && s.cfg.Vision != nil {
+		limit = s.cfg.Vision.maxBytes()
+	}
+	req, err := readJSONRequestLimit[completionRequest](w, r, limit)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_body", err.Error())
 		return
@@ -53,7 +57,19 @@ func (s *server) respond(w http.ResponseWriter, r *http.Request, req completionR
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	start := time.Now()
-	stream, err := s.cfg.Engine.Submit(ctx, prepared.batch)
+	var stream Stream
+	if prepared.image != nil {
+		if prepared.logprobs {
+			writeError(w, http.StatusBadRequest, "invalid_request", "logprobs are not supported with image input")
+			return
+		}
+		batch := prepared.batch
+		batch.ContextShift, batch.CachePrompt = nil, nil
+		stream, err = s.cfg.Vision.Engine.SubmitImage(ctx, ImageRequest{BatchRequest: batch,
+			Suffix: prepared.image.suffix, Image: prepared.image.image})
+	} else {
+		stream, err = s.cfg.Engine.Submit(ctx, prepared.batch)
+	}
 	if err != nil {
 		writeEngineError(w, err)
 		return
@@ -64,6 +80,9 @@ func (s *server) respond(w http.ResponseWriter, r *http.Request, req completionR
 	}
 	serial := s.stats.requests.Add(1)
 	promptTokens := len(prepared.batch.Prompt)
+	if counted, ok := stream.(interface{ PromptTokens() int }); ok {
+		promptTokens = counted.PromptTokens()
+	}
 	s.stats.promptTokens.Add(uint64(promptTokens))
 	id := fmt.Sprintf("cmpl-%d-%d", s.created, serial)
 	object := "text_completion"

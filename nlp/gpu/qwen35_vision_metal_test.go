@@ -134,4 +134,42 @@ func TestQwen35ImageSingleTileAsText(t *testing.T) {
 	if !slices.Equal(got, want[len(input):]) {
 		t.Fatalf("single tile generated %v, ordinary token generated %v", got, want[len(input):])
 	}
+	// A sampler sees the text tokens and downloads the logits; a greedy one
+	// matches the device argmax.
+	recorder := &historySampler{inner: nlp.Greedy()}
+	sampled, err := SampleQwen35Image(d, input[:1], input[2:], vector, image.Pt(1, 1), 3, recorder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(sampled, got) {
+		t.Fatalf("greedy sampler generated %v, device argmax %v", sampled, got)
+	}
+	wantHistory := append([]int{input[0], input[2], input[3]}, sampled[:len(sampled)-1]...)
+	if len(recorder.histories) != len(sampled) || !slices.Equal(recorder.histories[len(sampled)-1], wantHistory) {
+		t.Fatalf("sampler histories %v, want the last to be %v", recorder.histories, wantHistory)
+	}
+	// A sampler that always picks token 5 decides the output.
+	fixed, err := SampleQwen35Image(d, input[:1], input[2:], vector, image.Pt(1, 1), 3, fixedSampler(5))
+	if err != nil || !slices.Equal(fixed, []int{5, 5, 5}) {
+		t.Fatalf("fixed sampler generated %v, %v", fixed, err)
+	}
+	if _, err := SampleQwen35Image(d, input[:1], input[2:], vector, image.Pt(1, 1), 3, fixedSampler(d.v)); err == nil {
+		t.Fatal("accepted a sampled token outside the vocabulary")
+	}
 }
+
+type historySampler struct {
+	inner     nlp.TokenSampler
+	histories [][]int
+}
+
+func (h *historySampler) Sample(logits []float64) int { return h.SampleWithHistory(logits, nil) }
+func (h *historySampler) SampleWithHistory(logits []float64, history []int) int {
+	h.histories = append(h.histories, slices.Clone(history))
+	return h.inner.SampleWithHistory(logits, history)
+}
+
+type fixedSampler int
+
+func (f fixedSampler) Sample([]float64) int                   { return int(f) }
+func (f fixedSampler) SampleWithHistory([]float64, []int) int { return int(f) }

@@ -152,6 +152,9 @@ type Config struct {
 	// /rerank, /reranking, /v1/rerank and /v1/reranking. The Embedder then
 	// returns one score per prompt as the first value of each vector.
 	Reranking *Reranking
+	// Vision, when present, accepts one image per chat request
+	// (llama-server's --mmproj); it needs Engine and Template.
+	Vision *Vision
 	// Metrics, when present, reports scheduler state for /metrics.
 	Metrics func() gpu.BatchMetrics
 	// DisableMetrics returns HTTP 501 from /metrics instead of exposing counters.
@@ -313,6 +316,13 @@ func New(cfg Config) (http.Handler, error) {
 		}
 		cfg.Reranking = &copied
 	}
+	if v := cfg.Vision; v != nil {
+		if v.Engine == nil || cfg.Engine == nil || cfg.Template == nil || v.MaxBytes < 0 || v.MaxPixels < 0 {
+			return nil, fmt.Errorf("serve: vision needs an image engine, a text engine and a chat template")
+		}
+		copied := *v
+		cfg.Vision = &copied
+	}
 	cfg.LoRA = slices.Clone(cfg.LoRA)
 	if len(cfg.LoRA) != 0 && cfg.Engine == nil {
 		return nil, fmt.Errorf("serve: LoRA adapters need an inference engine")
@@ -415,8 +425,14 @@ func writeError(w http.ResponseWriter, status int, code, message string) {
 	writeJSON(w, status, errorResponse{Error: apiError{Message: message, Type: kind, Code: code}})
 }
 
+// ErrInvalidRequest marks an engine error the request caused, such as an
+// image the projector cannot use; the server answers 400 with its message.
+var ErrInvalidRequest = errors.New("invalid request")
+
 func writeEngineError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, ErrInvalidRequest):
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 	case errors.Is(err, gpu.ErrBatchQueueFull):
 		writeError(w, http.StatusTooManyRequests, "queue_full", err.Error())
 	case errors.Is(err, gpu.ErrBatchSchedulerClosed):
