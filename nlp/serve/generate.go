@@ -280,7 +280,7 @@ func (s *server) generate(ctx context.Context, stream Stream, req generationRequ
 	prefix := ""
 	if chat && req.reasoning != nil {
 		if req.reasoning.extract {
-			split = newReasoningSplitter(req.reasoning.open, req.reasoning.close, req.reasoning.opened, req.reasoning.atTag, req.reasoning.closed)
+			split = newReasoningSplitter(req.reasoning)
 		} else if req.prefill == nil || send == nil {
 			// Streamed continuations carry only new text.
 			prefix = req.reasoning.prefix

@@ -32,6 +32,8 @@ func TestReasoningSplitterChunking(t *testing.T) {
 		// A prompt that ends with a closed block (thinking off) starts the
 		// content after whitespace, as llama-server's " red" -> "red".
 		{"prompt closed", " \n red", false, "", "red", true},
+		{"prompt closed, code", "  ```go\n    x := 1\n```", false, "", "```go\n    x := 1\n```", true},
+		{"prompt closed, partial tag", "  <thin", false, "", "<thin", true},
 		{"prompt closed, reply opens", "<think>x</think> y", false, "x", "y", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -42,7 +44,7 @@ func TestReasoningSplitterChunking(t *testing.T) {
 			}
 			chunkings = append(chunkings, strings.Split(tc.output, ""))
 			for _, chunks := range chunkings {
-				s := newReasoningSplitter("<think>", "</think>", tc.opened, tc.opened, tc.closed)
+				s := newReasoningSplitter(&reasoningTags{open: "<think>", close: "</think>", opened: tc.opened, atTag: tc.opened, closed: tc.closed})
 				var reasoning, content string
 				for _, chunk := range chunks {
 					r, c := s.push(chunk, false)

@@ -565,17 +565,16 @@ func (s *server) chatPrompt(req completionRequest) ([]int, []json.RawMessage, *r
 	}
 	// The prompt ends inside a thinking block when its last open tag follows
 	// its last close tag: a thinking generation prompt or a continued thought.
+	start, end := strings.LastIndex(text, open), strings.LastIndex(text, close)
+	trimmed := strings.TrimRight(text, reasoningSpace)
 	tags := &reasoningTags{open: open, close: close, extract: extract,
-		opened: strings.LastIndex(text, open) > strings.LastIndex(text, close),
-		atTag:  strings.HasSuffix(strings.TrimRight(text, reasoningSpace), open)}
-	// A generation prompt can also end with a closed, empty block (thinking
-	// off). llama-server parses it with the reply: extracted, the content
-	// starts after the whitespace that follows the block; otherwise the
-	// block opens the content.
-	tags.closed = !tags.opened && strings.LastIndex(text, open) >= 0 &&
-		strings.HasSuffix(strings.TrimRight(text, reasoningSpace), close)
+		opened: start > end, atTag: strings.HasSuffix(trimmed, open)}
+	// Qwen can end its generation prompt with an empty thinking block.
+	// Only that block belongs to the new reply, never a previous thought.
+	tags.closed = start >= 0 && start+len(open) <= end && strings.HasSuffix(trimmed, close) &&
+		strings.Trim(text[start+len(open):end], reasoningSpace) == ""
 	if (tags.opened || tags.closed) && !extract {
-		tags.prefix = text[strings.LastIndex(text, open):]
+		tags.prefix = text[start:]
 	}
 	return prompt, tools, tags, img, nil
 }
