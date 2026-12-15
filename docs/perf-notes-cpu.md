@@ -842,3 +842,16 @@ produce a repeatable decode gain. Allowing ten or twelve native workers
 instead of eight dropped the median from 16.29 to 13.84 or 13.57 tok/s
 in a separate paired test. All 64 reference logit rows had the same
 SHA-256 digest under each configuration.
+
+### Fused affine for exact ARM64 Q5_K decode
+
+Single-row resident Q5_K projections combine the affine weight calculation
+into one fused multiply-add when the GGUF half scales are finite. The half
+scale, group scale and code produce a product representable in float32, so
+the change retains the original weight bits and accumulation order.
+
+On an M2 Pro with eight workers, six paired 64-token runs in the same loaded
+Qwen3.5-9B Q4_K_M process measured a 3.95% median paired throughput gain.
+Separate-process timings varied substantially. The full 64-row logit
+hashes and the hashes of the first prediction after 128-token prefill
+matched the original kernels on both the 9B and 2B checkpoints.

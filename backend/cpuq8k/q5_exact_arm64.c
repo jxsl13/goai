@@ -5,7 +5,7 @@
 #include <stdint.h>
 #include <string.h>
 
-// The multiply and subtract in GGUF's affine dequantization round separately.
+// The raw GGUF path retains separate multiply and subtract operations.
 #if defined(__clang__)
 #pragma clang fp contract(off)
 #elif defined(__GNUC__)
@@ -25,14 +25,22 @@ static inline float32x4_t q5_expand_codes(uint8x16_t codes, uint8x16_t lanes) {
                          q5_expand_codes(q, Q5_LANES(8)), \
                          q5_expand_codes(q, Q5_LANES(12))}
 
+// The packed path has finite half scales. Their 11-bit significands,
+// multiplied by a 6-bit group scale and a 5-bit code, fit exactly in
+// float32. An FMA can round the affine subtraction exactly once.
+static inline float32x4_t q5_affine_finite(float32x4_t codes, float gain, float offset) {
+  return vfmaq_n_f32(vdupq_n_f32(-offset), codes, gain);
+}
+
 static inline void q5_mac(float32x4_t sum[4], float32x4_t paired[4], uint8x16_t q,
                           const float *x, const float *y, float gain, float offset,
-                          int pair) {
+                          int pair, int fuse) {
   const float32x4_t data[] = Q5_EXPANSION(q);
 #pragma clang loop unroll(full)
   for (int i = 0; i < 4; ++i) {
-    float32x4_t w = vsubq_f32(vmulq_n_f32(data[i], gain),
-                              vdupq_n_f32(offset));
+    float32x4_t w = fuse
+        ? q5_affine_finite(data[i], gain, offset)
+        : vsubq_f32(vmulq_n_f32(data[i], gain), vdupq_n_f32(offset));
     sum[i] = vfmaq_f32(sum[i], vld1q_f32(x + 4*i), w);
     if (pair)
       paired[i] = vfmaq_f32(paired[i], vld1q_f32(y + 4*i), w);
@@ -77,16 +85,16 @@ static inline __attribute__((always_inline)) void q5_exact_row(const float *x, c
       float gain, offset;
       q5_scale(weights + 4, 2*p, d, dm, &gain, &offset);
       q5_mac(a, b, q5_with_high_bit(vandq_u8(low_mask, q0), high0),
-             in, y, gain, offset, pair);
+             in, y, gain, offset, pair, 0);
       q5_mac(a, b, q5_with_high_bit(vandq_u8(low_mask, q1), high1),
-             in + 16, pair ? y + 16 : NULL, gain, offset, pair);
+             in + 16, pair ? y + 16 : NULL, gain, offset, pair, 0);
       q5_scale(weights + 4, 2*p+1, d, dm, &gain, &offset);
       high0 = vshrq_n_u8(high0, 1);
       high1 = vshrq_n_u8(high1, 1);
       q5_mac(a, b, q5_with_high_bit(vshrq_n_u8(q0, 4), high0),
-             in + 32, pair ? y + 32 : NULL, gain, offset, pair);
+             in + 32, pair ? y + 32 : NULL, gain, offset, pair, 0);
       q5_mac(a, b, q5_with_high_bit(vshrq_n_u8(q1, 4), high1),
-             in + 48, pair ? y + 48 : NULL, gain, offset, pair);
+             in + 48, pair ? y + 48 : NULL, gain, offset, pair, 0);
       high0 = vshrq_n_u8(high0, 1);
       high1 = vshrq_n_u8(high1, 1);
     }
@@ -129,13 +137,18 @@ typedef struct {
 
 _Static_assert(sizeof(q5_exact_block) == 336, "unexpected Q5_K packed block stride");
 
-void q5_exact_pack(const uint8_t *raw, uint8_t *packed, size_t blocks) {
+int q5_exact_pack(const uint8_t *raw, uint8_t *packed, size_t blocks) {
   q5_exact_block *out = (q5_exact_block *)packed;
+  int finite = 1;
   for (size_t block = 0; block < blocks; ++block, raw += 176) {
     q5_exact_block *b = out + block;
     memcpy(b->header, raw, sizeof b->header);
     uint32_t scales;
     memcpy(&scales, raw, sizeof scales);
+    // Keep nonfinite scales on the ordinary path, which preserves the
+    // separate dequantization operations and their NaN behavior.
+    finite &= (scales & 0x7c00u) != 0x7c00u &&
+              (scales & 0x7c000000u) != 0x7c000000u;
     float32x4_t d = vcvt_f32_f16(vreinterpret_f16_u32(vcreate_u32(scales)));
     for (int band = 0; band < 8; ++band) {
       q5_scale(raw + 4, band, vgetq_lane_f32(d, 0), vgetq_lane_f32(d, 1),
@@ -147,6 +160,7 @@ void q5_exact_pack(const uint8_t *raw, uint8_t *packed, size_t blocks) {
       }
     }
   }
+  return finite;
 }
 
 void q5_exact_unpack(const uint8_t *packed, uint8_t *raw, size_t blocks) {
@@ -168,7 +182,7 @@ void q5_exact_unpack(const uint8_t *packed, uint8_t *raw, size_t blocks) {
 }
 
 static inline __attribute__((always_inline)) void q5_packed_row(const float *x, const float *other,
-    const q5_exact_block *w, float *out, float *paired_out, int blocks, int pair) {
+    const q5_exact_block *w, float *out, float *paired_out, int blocks, int pair, int fuse) {
   double total = 0.0, paired_total = 0.0;
   for (int block = 0; block < blocks; ++block) {
     const q5_exact_block *b = w + block;
@@ -180,8 +194,8 @@ static inline __attribute__((always_inline)) void q5_packed_row(const float *x, 
       const uint8_t *codes = b->codes + 32*band;
       const float *left = x + start, *right = pair ? other + start : NULL;
       float gain = b->affine[2*band], offset = b->affine[2*band+1];
-      q5_mac(a, p, vld1q_u8(codes), left, right, gain, offset, pair);
-      q5_mac(a, p, vld1q_u8(codes+16), left+16, pair ? right+16 : NULL, gain, offset, pair);
+      q5_mac(a, p, vld1q_u8(codes), left, right, gain, offset, pair, fuse);
+      q5_mac(a, p, vld1q_u8(codes+16), left+16, pair ? right+16 : NULL, gain, offset, pair, fuse);
     }
     total += vaddvq_f32(vaddq_f32(vaddq_f32(a[0], a[1]), vaddq_f32(a[2], a[3])));
     if (pair)
@@ -195,7 +209,7 @@ static inline __attribute__((always_inline)) void q5_packed_row(const float *x, 
 void q5_packed_matvec(const float *x, const uint8_t *packed, float *out, int rows, int blocks) {
   const q5_exact_block *w = (const q5_exact_block *)packed;
   for (int row = 0; row < rows; ++row, w += blocks)
-    q5_packed_row(x, NULL, w, out+row, NULL, blocks, 0);
+    q5_packed_row(x, NULL, w, out+row, NULL, blocks, 0, 1);
 }
 
 static inline __attribute__((always_inline)) void q5_mac4(
@@ -273,9 +287,9 @@ void q5_packed_matmat(const float *x, const float *interleaved,
       q5_packed_four(interleaved+row*k, w, out+(size_t)row*stride+col, blocks, stride);
     for (; row+1 < rows; row += 2)
       q5_packed_row(x+row*k, x+(row+1)*k, w,
-                   out+(size_t)row*stride+col, out+(size_t)(row+1)*stride+col, blocks, 1);
+                   out+(size_t)row*stride+col, out+(size_t)(row+1)*stride+col, blocks, 1, 0);
     if (row < rows)
-      q5_packed_row(x+row*k, NULL, w, out+(size_t)row*stride+col, NULL, blocks, 0);
+      q5_packed_row(x+row*k, NULL, w, out+(size_t)row*stride+col, NULL, blocks, 0, 0);
   }
 }
 

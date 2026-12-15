@@ -6,7 +6,7 @@ package cpuq8k
 // #include <stdint.h>
 // void q5_exact_matvec(const float *x, const uint8_t *weights, float *out, int rows, int blocks);
 // void q5_exact_matmat(const float *x, const uint8_t *weights, float *out, int rows, int cols, int blocks, int stride);
-// void q5_exact_pack(const uint8_t *raw, uint8_t *packed, size_t blocks);
+// int q5_exact_pack(const uint8_t *raw, uint8_t *packed, size_t blocks);
 // void q5_exact_unpack(const uint8_t *packed, uint8_t *raw, size_t blocks);
 // int q5_packed_team(q8k_team *team, const float *x, const uint8_t *weights, float *out, int rows, int blocks, int width);
 // void q5_packed_matvec(const float *x, const uint8_t *packed, float *out, int rows, int blocks);
@@ -135,12 +135,13 @@ const q5PackedBlockBytes = 336
 // exactQ5Weight owns an immutable snapshot in feature order. It retains
 // the original block header for reconstructing bytes on the generic path.
 type exactQ5Weight struct {
-	pool        *workerPool
-	cleanup     runtime.Cleanup
-	mu          sync.RWMutex
-	packed, raw []byte
-	rawOnce     sync.Once
-	rows, cols  int
+	pool         *workerPool
+	cleanup      runtime.Cleanup
+	mu           sync.RWMutex
+	packed, raw  []byte
+	rawOnce      sync.Once
+	rows, cols   int
+	finiteAffine bool
 }
 
 func (p provider) uploadExactQ5(raw []byte, rows, cols int) (backend.ResidentWeight, error) {
@@ -156,8 +157,8 @@ func (p provider) uploadExactQ5(raw []byte, rows, cols int) (backend.ResidentWei
 		return nil, fmt.Errorf("cpu-q8k: invalid Q5_K projection weight size %d", len(raw))
 	}
 	packed := make([]byte, rows*blocks*q5PackedBlockBytes)
-	C.q5_exact_pack((*C.uint8_t)(&raw[0]), (*C.uint8_t)(&packed[0]), C.size_t(rows*blocks))
-	w := &exactQ5Weight{pool: p.pool, packed: packed, rows: rows, cols: cols}
+	finite := C.q5_exact_pack((*C.uint8_t)(&raw[0]), (*C.uint8_t)(&packed[0]), C.size_t(rows*blocks)) != 0
+	w := &exactQ5Weight{pool: p.pool, packed: packed, rows: rows, cols: cols, finiteAffine: finite}
 	if p.pool != nil {
 		p.pool.acquire()
 		w.cleanup = runtime.AddCleanup(w, (*workerPool).release, p.pool)
@@ -241,5 +242,9 @@ func (w *exactQ5Weight) QMatMulStrictBatch(x *tensor.Tensor) (*tensor.Tensor, er
 func (w *exactQ5Weight) project(x, out *tensor.Tensor) {
 	x = x.Contiguous()
 	src := x.Storage().F32()[x.Offset():][:x.Numel()]
-	runExactQ5(w.pool, src, w.packed, out.Storage().F32(), x.Shape()[0], w.rows, w.cols, true)
+	weights := w.packed
+	if !w.finiteAffine {
+		weights = w.original()
+	}
+	runExactQ5(w.pool, src, weights, out.Storage().F32(), x.Shape()[0], w.rows, w.cols, w.finiteAffine)
 }
