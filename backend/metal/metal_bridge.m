@@ -18767,3 +18767,63 @@ int mtl_real_fft2_f32(const float *X, float *O, int planes, int h, int w, int no
     }
     return -9;
 }
+
+static NSString *resize2dSource;
+
+void mtl_set_resize2d_source(const char *source, size_t length) {
+    resize2dSource = [[NSString alloc] initWithBytes:source length:length encoding:NSUTF8StringEncoding];
+}
+
+int mtl_resize2d_f32(const float *X, float *O, const uint32_t *rows, const uint32_t *cols,
+                     int planes, int h, int w, int oh, int ow, int mode) {
+    if (ensure_init() != 0) return -1;
+    static dispatch_once_t once;
+    static id<MTLComputePipelineState> pipe;
+    dispatch_once(&once, ^{
+        NSError *err = nil;
+        MTLCompileOptions *options = [MTLCompileOptions new];
+        if (@available(macOS 15.0, *)) {
+            options.mathMode = MTLMathModeSafe;
+        }
+        id<MTLLibrary> lib = [gDevice newLibraryWithSource:resize2dSource options:options error:&err];
+        id<MTLFunction> fn = [lib newFunctionWithName:@"resize2d"];
+        if (fn) pipe = [gDevice newComputePipelineStateWithFunction:fn error:&err];
+        if (!pipe) NSLog(@"GoAI Metal resize2d pipeline: %@", err);
+    });
+    if (!pipe) return -6;
+    OP_BEGIN;
+    @autoreleasepool {
+        size_t inBytes = (size_t)planes * h * w * sizeof(float);
+        size_t count = (size_t)planes * oh * ow;
+        size_t outBytes = count * sizeof(float);
+        if (mode == 2) count /= 4;
+        size_t xOffset = 0, oOffset = 0;
+        id<MTLBuffer> xb = wrap_nocopy(X, inBytes, &xOffset);
+        id<MTLBuffer> ob = wrap_nocopy(O, outBytes, &oOffset);
+        bool copyBack = ob == nil;
+        if (!xb) { xOffset = 0; xb = pool_in(X, inBytes); }
+        if (!ob) { oOffset = 0; ob = pool_buf(outBytes); }
+        id<MTLBuffer> rowPlan = pool_in(rows, (size_t)(mode == 2 ? 1 : oh) * 4 * sizeof(uint32_t));
+        id<MTLBuffer> colPlan = pool_in(cols, (size_t)(mode == 2 ? 1 : ow) * 4 * sizeof(uint32_t));
+        if (!xb || !ob || !rowPlan || !colPlan) return -2;
+
+        uint32_t shape[6] = {planes, h, w, oh, ow, mode};
+        id<MTLCommandBuffer> cmd = [gQueue commandBuffer];
+        if (!cmd) return -3;
+        id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+        [enc setComputePipelineState:pipe];
+        [enc setBuffer:xb offset:xOffset atIndex:0];
+        [enc setBuffer:ob offset:oOffset atIndex:1];
+        [enc setBuffer:rowPlan offset:0 atIndex:2];
+        [enc setBuffer:colPlan offset:0 atIndex:3];
+        [enc setBytes:shape length:sizeof(shape) atIndex:4];
+        [enc dispatchThreads:MTLSizeMake(count, 1, 1)
+            threadsPerThreadgroup:MTLSizeMake(MIN(count, MIN(256u, pipe.maxTotalThreadsPerThreadgroup)), 1, 1)];
+        [enc endEncoding];
+        [cmd commit];
+        [cmd waitUntilCompleted];
+        if (cmd.status != MTLCommandBufferStatusCompleted) return -4;
+        if (copyBack) memcpy(O, ob.contents, outBytes);
+        return 0;
+    }
+}

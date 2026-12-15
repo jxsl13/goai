@@ -85,6 +85,7 @@ vulkan-spv:
 	glslc backend/vulkan/shaders/embed.comp -o backend/vulkan/shaders/embed.spv
 	glslc backend/vulkan/shaders/grid_sample.comp -o backend/vulkan/shaders/grid_sample.spv
 	glslc backend/vulkan/shaders/reflect_pad2d.comp -o backend/vulkan/shaders/reflect_pad2d.spv
+	glslc backend/vulkan/shaders/resize2d.comp -o backend/vulkan/shaders/resize2d.spv
 	glslc backend/vulkan/shaders/real_fft2.comp -o backend/vulkan/shaders/real_fft2.spv
 	glslc -DFFT_CAPACITY=256 -DFFT_GROUP_SIZE=32 backend/vulkan/shaders/real_fft2.comp -o backend/vulkan/shaders/real_fft2_short.spv
 	glslc --target-env=vulkan1.1 backend/vulkan/shaders/mha_decode.comp -o backend/vulkan/shaders/mha_decode.spv
