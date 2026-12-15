@@ -1032,3 +1032,39 @@ to one pair within the background-load threshold. In that pair the
 original and rebased paths reached 15.98 and 16.98 tok/s. The quiet
 llama.cpp b13304 sample with `-dev none -ngl 0` reached 20.92 tok/s.
 This leaves the 90% CPU decode target in #1797 open.
+
+### ARM64 Q4_K scale expansion for Qwen3.5
+
+On the M2 Pro, the decode kernel widens four group scales with one
+NEON table lookup. The I8MM prefill kernel uses the same lookup to
+duplicate each pair of scales for two input rows. The packed weights
+and the order of the integer dots and floating-point reductions are
+unchanged.
+
+Against dcbc9e850, 16 alternating pairs of single-worker calls to
+the production kernels used 2,048 outputs and 4,096 input features.
+The table reports median elapsed time per call. The last column is the
+median of the paired speedups. All output bytes matched.
+
+| Input rows | Original (µs) | Table lookup (µs) | Paired change |
+| ---: | ---: | ---: | ---: |
+| 1 | 108.76 | 106.08 | +2.37% |
+| 2 | 364.97 | 366.23 | −0.19% |
+| 4 | 372.89 | 355.39 | +4.87% |
+| 8 | 579.84 | 563.34 | +2.97% |
+| 16 | 1107.07 | 1081.26 | +2.53% |
+| 32 | 2232.79 | 2202.89 | +1.71% |
+
+With Go 1.27.5 and eight workers, Qwen3.5-9B and 2B Q4_K_M each
+matched the baseline bit for bit across all 64 decode logit rows and
+the first prediction logits after a 128-token prompt. Four runs per
+build and workload used alternating order. Concurrent local tests
+affected those timings, so the kernel speedups above apply only to
+the projections.
+
+A separate eight-thread comparison used the official llama.cpp b13332
+macOS arm64 release with `-dev none -ngl 0 -t 8 -p 0 -n 64`. Only one
+adjacent candidate and llama.cpp pair had median background CPU use
+below half a core in both runs. GoAI reached 17.55 tok/s and llama.cpp
+20.99 tok/s. GoAI hashed every logit row and llama-bench used its own
+token stream. This sample falls short of the 90% target in #1797.
