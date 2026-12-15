@@ -979,3 +979,41 @@ output token. No prompt tokens were reused. The 59,104-token shared pool
 held one full request at a time. All returned HTTP 200 after 320.42,
 640.59 and 960.45 s, with no change to the system pageout or swapout
 counters.
+
+### Incomplete standalone prefill measurements
+
+The next Qwen3-8B startup measured only 256 rows in the calibration
+window. With the cache-only optimization, this plan also completed
+three concurrent requests of 40,960 tokens without pageouts or swapouts.
+They finished after 341.96, 683.64 and 1,025.21 s. The previous run
+used 512 rows, so those two runs do not isolate the cache-only change.
+
+Using the same optimized decoder and alternating just the chunk width
+gave these results over three pairs per length after one warm-up pair:
+
+| Input tokens | 256-row median | 512-row median | Median paired throughput gain |
+| ---: | ---: | ---: | ---: |
+| 1,024 | 3.804 s | 2.924 s | 30.02% |
+| 2,048 | 7.873 s | 6.098 s | 29.09% |
+
+A single 256-row timing cannot establish that it beats 512. The planner
+therefore checks whether the 512-row default can retain the same context
+and slots on M2 Pro with non-routed paged models. It keeps the measured
+choice if another standalone width was measured, an explicit batch size
+was supplied, or the extra scratch would reduce the selected context.
+Changing chunk widths changed the logit values in this test, although
+the greedy prediction matched at both lengths.
+
+For 1,024 and 2,048 input tokens the relative L2 differences between
+the 256- and 512-row logit vectors were 0.0461% and 0.0578% on 8B,
+and 0.0611% and 0.0751% on 9B. Both widths picked the same next
+token in all four cases. Other prompts can change near a tie.
+
+The final automatic 8B launch measured only 256 rows, selected 512,
+retained 19 slots and a 40,960-token context, and finished one full
+request in 312.37 s with no pageouts or swapouts. Three later cache
+hits reported 40,960, 36,800 and 36,160 tokens as available memory
+fell from 14.72 to 13.03 GiB. The last two used 256 rows to preserve
+capacity. All three returned the same eight greedy tokens. Stable
+plans across changing memory pressure and the other model sweeps
+remain open in #1928.

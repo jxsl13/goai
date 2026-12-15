@@ -16,6 +16,7 @@ const (
 	maxMetalSlots         = 512
 	admissionProbeContext = 512
 	defaultPromptChunk    = 32
+	defaultPrefillRows    = 512
 )
 
 type calibrationMode string
@@ -139,6 +140,20 @@ func MakePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, us
 	if err != nil {
 		return Plan{}, err
 	}
+	// On M2 Pro the first standalone sample is slower than the default
+	// on long dense prompts. Use the wider tile only when its scratch
+	// still fits the selected slot count and context.
+	keptDefault := false
+	if host.GPUName == "Apple M2 Pro" && request.Paged && !model.RoutedDecode() &&
+		plan.PrefillChunk == 256 && incompletePrefillGrid(cal, user) {
+		trial := request
+		trial.ScratchRows = max(request.ScratchRows, defaultPrefillRows)
+		if larger, err := model.PlanMetalMemory(trial); err == nil && larger.Context >= capacity.Context {
+			request, capacity = trial, larger
+			plan.PrefillChunk = defaultPrefillRows
+			keptDefault = true
+		}
+	}
 	if cal != nil && request.Paged && user.automaticPool() {
 		capacity = stablePool(model, request, capacity, user.planning.calibratedPool)
 		plan.Reasons = append(plan.Reasons, fmt.Sprintf("Shared KV budget %.2f GiB after %.2f GiB host margin",
@@ -147,10 +162,13 @@ func MakePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, us
 		plan.Reasons = append(plan.Reasons, fmt.Sprintf("Metal budget %.2f GiB after %.2f GiB host margin",
 			float64(budget)/float64(gib), float64(margin)/float64(gib)))
 	}
+	if keptDefault {
+		plan.Reasons = append(plan.Reasons, "using the 512-row M2 Pro prefill default because only 256 rows were measured")
+	}
 	plan.PoolBytes, plan.PoolTokens = capacity.PoolBytes, capacity.PoolTokens
 	plan.MaxContext, plan.Capacity = capacity.Context, request.Slots
 	plan.PrefillChunk = min(plan.PrefillChunk, request.ScratchRows)
-	plan.TokenBudget = max(512, plan.PrefillChunk)
+	plan.TokenBudget = max(defaultPrefillRows, plan.PrefillChunk)
 	if user.userSet["batch-size"] || user.userSet["ubatch-size"] || user.explicitBatch {
 		plan.TokenBudget = user.tokenBudget()
 	}

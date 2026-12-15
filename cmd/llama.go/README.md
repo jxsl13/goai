@@ -178,6 +178,11 @@ the completion routes. To print the plan as JSON and exit, run
   fit if that enables the full trained context. Memory loss immediately
   reduces the limit when necessary. Explicit pool, context and fit
   constraints take precedence.
+- When calibration only measures a 256-row standalone prefill, the M2 Pro
+  planner keeps its 512-row default for non-routed paged models if the
+  same context and slots still fit. Explicit batch settings and comparisons
+  between measured sizes take precedence. Mixed prompt/decode batches use
+  their own stall budget.
 - Adaptive serving refines its decode estimate after 32 ordinary iterations in a
   width and KV-context bucket. An uncontended clean shutdown saves those estimates.
   Serious thermal pressure limits new admissions to half the planned slots.

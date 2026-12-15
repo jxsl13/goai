@@ -14,7 +14,7 @@ func choosePrefill(cal *gpu.Calibration, user settings) int {
 	if user.userSet["batch-size"] || user.explicitBatch {
 		limit = max(1, user.tokenBudget())
 	}
-	rows := min(512, limit)
+	rows := min(defaultPrefillRows, limit)
 	rate := 0.0
 	if cal != nil {
 		for _, measurement := range cal.Prompt {
@@ -28,6 +28,19 @@ func choosePrefill(cal *gpu.Calibration, user settings) int {
 		}
 	}
 	return rows
+}
+
+// A mixed prompt/decode sample does not compare standalone chunk sizes.
+func incompletePrefillGrid(cal *gpu.Calibration, user settings) bool {
+	if cal == nil || user.explicitBatch || user.userSet["batch-size"] || user.userSet["ubatch-size"] {
+		return false
+	}
+	for _, timing := range cal.Prompt {
+		if timing.Prefill > 0 && timing.Rows != 256 {
+			return false
+		}
+	}
+	return true
 }
 
 func choosePromptChunk(cal *gpu.Calibration, policy AdmissionPolicy, slots, tokenBudget int) int {
