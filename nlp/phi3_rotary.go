@@ -86,5 +86,12 @@ func phi3Rotary(meta map[string]any, headDim int, load func(string) (*tensor.Ten
 	if channels == headDim && gain == 1 && len(r.Short.Factors)+len(r.Long.Factors) == 0 {
 		return nil, nil
 	}
+	// The profiled rotation has no linear position scaling on every backend,
+	// so a file asking for both is refused rather than half-applied.
+	if scale, err := ggufLinearRopeScale("phi3", meta); err != nil {
+		return nil, err
+	} else if scale != 0 {
+		return nil, fmt.Errorf("nlp: Phi-3 GGUF rotary profile with linear scaling factor %g is not supported", scale)
+	}
 	return r, nil
 }

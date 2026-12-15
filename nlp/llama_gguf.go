@@ -269,6 +269,10 @@ func llamaArchToGGUF(arch string, m *Llama) (map[string]any, map[string]*tensor.
 		key(ggufRMSEps):   float32(c.Eps),
 		key(ggufRopeFreq): float32(ropeBaseOr(c.RopeBase)),
 	}
+	if c.RopeScale != 0 && c.RopeScale != 1 {
+		meta[key("rope.scaling.type")] = "linear"
+		meta[key("rope.scaling.factor")] = float32(c.RopeScale)
+	}
 	ts := map[string]*tensor.Tensor{
 		"token_embd.weight":  cloneF64(m.TokEmb),
 		"output_norm.weight": cloneF64(m.Norm.Gamma),
