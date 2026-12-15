@@ -51,7 +51,6 @@ const (
 	whyOffload   = "partial or per-tensor offload is not supported; use --n-gpu-layers 0 for CPU or all for Metal"
 	whyOneGPU    = "llama.go uses one GPU"
 	whyAdapter   = "control vectors are not supported"
-	whySampler   = "this sampler is not available as a server default"
 	whyAdaptiveP = "adaptive-p runs only when --samplers lists adaptive_p, as in llama-server"
 	whyMultimod  = "llama.go does not serve image, audio or video input"
 	whyRouter    = "llama.go serves one model per process"
