@@ -1106,7 +1106,7 @@ While Metal executes the current token, the host records the next token's
 layers through final normalization. The output projection waits until the
 caller supplies its logit buffer. Each 32-token KV page ends the lookahead.
 A page-table update or a change of sequence or batch invalidates staged
-work. LoRA and MTP keep the synchronous batch path.
+work. At this revision LoRA and MTP kept the synchronous batch path.
 
 On the 19-core M2 Pro with Go 1.27.5, one active sequence occupied a
 16-slot decoder with a 4,096-token paged pool. Each run used a 128-token
@@ -1138,3 +1138,46 @@ answers within each mode. Rates include prompt processing and HTTP time.
 | Greedy, speculation off | 31.52 | 33.03 | 4.73% |
 | Temperature 0.6, seed 123, speculation off | 30.93 | 32.43 | 4.72% |
 | Greedy, automatic speculation | 31.75 | 33.05 | 4.10% |
+
+### Overlapping paged batches and LoRA decode (#1868, #1928)
+
+The decoder now stages the next hidden-state computation for an ordered
+paged batch. Every row must stay inside its current KV page. Slot release,
+a change of row order, position or batch size, and a pending page-table
+upload invalidate that work. MTP and multi-row contiguous batches still
+use synchronous recording. LoRA masks stay on the device while the
+ordered scales match. A failed upload invalidates the entire mask set.
+
+On M2 Pro with Go 1.27.5, four alternating process pairs compared
+80f4a918f with the new path on Qwen3-4B-Instruct-2507 Q4_K_M. Both
+loaded three synthetic rank-16 adapters covering all seven attention
+and feed-forward projections. Each sequence started with 128 prompt
+tokens and six warm-up steps before 34 timed greedy steps. The active
+single stream used adapter one. The active 16-stream batch repeated
+adapters one, two, three and base in that order. All generated IDs and
+the final logit vectors matched bit for bit. Rates are median total
+tokens/s. Gains are the median of paired throughput changes.
+
+| Streams | Adapter mix | Previous | Overlapped | Gain |
+| ---: | --- | ---: | ---: | ---: |
+| 1 | Disabled | 50.68 | 54.01 | 6.51% |
+| 1 | Active | 38.34 | 41.86 | 8.99% |
+| 16 | Disabled | 339.28 | 351.04 | 3.47% |
+| 16 | Mixed | 291.69 | 304.45 | 4.31% |
+
+Repeated preparation of an unchanged 16-row mixed mask fell from
+2,619 to 77 ns per call and from one allocation to zero. Reusing the
+mask without overlapping multi-row recording changed mixed throughput
+by −0.01% in a separate four-pair run.
+
+On Qwen3.5-9B Q4_K_M without adapters, the same decoder alternated
+synchronous and overlapped recording at 2, 8 and 16 streams. After one
+warm-up pair, three pairs with four warm-up steps and 32 timed steps
+gave median paired gains of 3.65%, 4.00% and 3.91% respectively.
+The generated IDs and final logits matched at each width.
+
+Three additional alternating process pairs on the new build measured
+304.55 tok/s mixed versus 349.78 tok/s with no adapters loaded at 16
+streams. Median paired retention was 87.16%, above the 85% target in
+#1868. At one stream the corresponding retention was 77.15%. This is
+single-device evidence only.

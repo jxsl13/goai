@@ -3,6 +3,7 @@ package gpu
 import (
 	"fmt"
 	"math"
+	"slices"
 	"sync"
 
 	"github.com/jxsl13/goai/backend/gpudecode"
@@ -36,8 +37,7 @@ type batchedMetalDecoder struct {
 	mtp                         *metalBatchMTP
 	paged                       *metalPagedKV
 	nextDecode                  recorder
-	nextSequence                *metalBatchSequence
-	nextPosition                int
+	nextStates                  []uint32 // ordered (cache base, position) pairs of the staged decode
 	lora                        *metalLoRA
 	control                     []buffer // per-layer control vector; nil entries add nothing
 }
@@ -141,10 +141,9 @@ func (s *metalBatchSequence) Release() {
 	d := s.decoder
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.nextSequence == s {
-		d.dropNextDecode()
-	}
 	if d.slots[s.slot] == s {
+		// A reused slot can have the same position but different KV or adapter scales.
+		d.dropNextDecode()
 		d.slots[s.slot] = nil
 		if d.paged != nil {
 			if s.length > 0 && d.prefixes != nil && len(d.prefixes[s.slot].live) == s.length {
@@ -509,6 +508,7 @@ func (b *batchedMetalDecoder) invalidateRecurrent(rows int) {
 	if b.model.qwen35 == nil {
 		return
 	}
+	b.dropNextDecode()
 	for _, seq := range b.active[:rows] {
 		b.dropSlotPrefix(seq.slot)
 		if b.paged != nil {
@@ -522,32 +522,40 @@ func (b *batchedMetalDecoder) dropNextDecode() {
 	if b.nextDecode != nil {
 		b.nextDecode.Free()
 	}
-	b.nextDecode, b.nextSequence = nil, nil
+	b.nextDecode = nil
 }
 
 func (b *batchedMetalDecoder) forwardDecode(rows int, logits buffer) error {
 	d := b.model
-	if rows != 1 || !d.ops.asyncEncode || b.mtp != nil || b.lora != nil {
+	if !d.ops.asyncEncode || b.mtp != nil || rows > 1 && b.paged == nil {
 		return b.forward(b.tokens[:rows], b.states[:2*rows], logits, nil, nil, nil)
 	}
-	seq := b.active[0]
-	scratch, err := d.scratchForRows(1)
+	states := b.states[:2*rows]
+	if b.nextDecode != nil && (!slices.Equal(b.nextStates, states) || b.paged != nil && b.paged.dirty) {
+		b.dropNextDecode()
+	}
+	scratch, err := d.scratchForRows(rows)
 	if err != nil {
 		return err
 	}
 	old := d.selectScratch(scratch)
 	defer d.selectScratch(old)
-	if err := b.uploadEmbeddings(b.tokens[:1]); err != nil {
+	if err := b.uploadEmbeddings(b.tokens[:rows]); err != nil {
 		return err
 	}
 
-	var r recorder
-	if b.nextDecode != nil && b.nextSequence == seq && b.nextPosition == seq.length && (b.paged == nil || !b.paged.dirty) {
-		r = b.nextDecode
-		b.nextDecode, b.nextSequence = nil, nil
-	} else {
-		b.dropNextDecode()
-		r, err = b.encodeHidden(1, b.states[:2], true, nil, nil, nil)
+	r := b.nextDecode
+	b.nextDecode = nil
+	if r == nil {
+		// A live sequence's adapter mix cannot change after its first token.
+		// A staged step therefore already has the right masks. On a miss,
+		// select the current mix before recording either step.
+		if b.lora != nil {
+			if err := b.uploadLoRA(states); err != nil {
+				return err
+			}
+		}
+		r, err = b.encodeHidden(rows, states, true, nil, nil, nil)
 		if err != nil {
 			return err
 		}
@@ -555,28 +563,36 @@ func (b *batchedMetalDecoder) forwardDecode(rows int, logits buffer) error {
 	defer r.Free()
 	// Bind the output only when the caller is known. Decode reuses the
 	// resident row, while Logits returns a separate caller-owned buffer.
-	if err := d.recordLogits(r, logits, 1); err != nil {
+	if err := d.recordLogits(r, logits, rows); err != nil {
 		return err
 	}
 	if err := r.Commit(); err != nil {
 		return err
 	}
 
-	// GPU commands read the next token's embedding only after commit.
-	// Stay within the current page. The next step reserves a new page
-	// at a boundary and publishes its mapping before encoding attention.
-	next := seq.length + 1
-	if next < d.maxLen && (b.paged == nil || next%metalKVPageTokens != 0) {
-		states := [2]uint32{b.states[0], uint32(next)}
-		if encoded, err := b.encodeHidden(1, states[:], true, nil, nil, nil); err == nil {
-			b.nextDecode, b.nextSequence, b.nextPosition = encoded, seq, next
-		}
-	}
+	b.stageNextDecode(states)
 	if err := r.Wait(); err != nil {
 		b.dropNextDecode()
 		return err
 	}
 	return nil
+}
+
+// stageNextDecode records work for the same ordered batch while the GPU
+// executes this step. At a page boundary the next step must reserve KV
+// and publish the new mapping first. A failed lookahead is retried normally.
+func (b *batchedMetalDecoder) stageNextDecode(states []uint32) {
+	b.nextStates = append(b.nextStates[:0], states...)
+	for i := 1; i < len(states); i += 2 {
+		next := int(states[i]) + 1
+		if next >= b.model.maxLen || b.paged != nil && next%metalKVPageTokens == 0 {
+			return
+		}
+		b.nextStates[i] = uint32(next)
+	}
+	if r, err := b.encodeHidden(len(states)/2, b.nextStates, true, nil, nil, nil); err == nil {
+		b.nextDecode = r
+	}
 }
 
 func (b *batchedMetalDecoder) forward(tokens []int, states []uint32, logits buffer, selected []int, spans []metalTokenSpan, capture buffer) error {
