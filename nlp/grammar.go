@@ -254,6 +254,20 @@ func (g *GrammarGuide) Sampler(inner TokenSampler, eosID int) TokenSampler {
 	return &guidedSampler{g: session, inner: inner, eos: eosID, state: session.Start()}
 }
 
+// SamplerAfter is [GrammarGuide.Sampler] for a generation that continues
+// prefix, text already in the prompt that the grammar must also cover: the
+// constraint starts in the state after it, as llama-server feeds an assistant
+// prefill to its grammar. It errors when the grammar does not allow prefix.
+func (g *GrammarGuide) SamplerAfter(inner TokenSampler, eosID int, prefix string) (TokenSampler, error) {
+	sampler := g.Sampler(inner, eosID).(*guidedSampler)
+	state := sampler.g.(*GrammarGuide).advanceToken(sampler.state, prefix)
+	if state < 0 {
+		return nil, fmt.Errorf("nlp: GrammarGuide.SamplerAfter: the grammar does not allow the prefix %q", prefix)
+	}
+	sampler.state = state
+	return sampler, nil
+}
+
 // consume advances every resting stack by one rune and returns the new resting stack set
 // (deduplicated). Empty result means the rune is invalid from this state.
 func (g *GrammarGuide) consume(stacks []gStack, r rune) []gStack {

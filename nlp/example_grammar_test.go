@@ -68,6 +68,28 @@ func ExampleGrammarGuide_Sampler() {
 	// Output: 0 1
 }
 
+// SamplerAfter continues text the prompt already holds: after "((" only
+// the two closing parentheses remain, and a prefix outside the grammar is an
+// error.
+func ExampleGrammarGuide_SamplerAfter() {
+	vocab := []string{"(", ")"}
+	g, err := nlp.NewGrammarGuide(`root ::= "((" "))"`, vocab)
+	if err != nil {
+		panic(err)
+	}
+	s, err := g.SamplerAfter(nlp.Greedy(), -1, "((")
+	if err != nil {
+		panic(err)
+	}
+	opening := []float64{1, 0} // "(" always looks better to greedy
+	fmt.Println(s.Sample(opening), s.Sample(opening))
+	_, err = g.SamplerAfter(nlp.Greedy(), -1, ")")
+	fmt.Println(err != nil)
+	// Output:
+	// 1 1
+	// true
+}
+
 // A JSON Schema compiles to a grammar that forces conforming output: build the guide from
 // the generated GBNF and generation can only ever produce documents with an integer "id".
 func ExampleJSONSchemaToGrammar() {

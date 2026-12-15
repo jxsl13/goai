@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Structured output, thinking and continued assistant messages work together (#1877): JSON and grammar-constrained replies stay in `content` when the prompt opens a thinking block, their constraint starts after a continued assistant message (new `nlp.GrammarGuide.SamplerAfter`) instead of restarting a fresh object, and a continued thought cannot be constrained. Streamed replies with tools send reasoning and content in separate deltas, and with `reasoning_format: "none"` a continued thought is no longer duplicated into `reasoning_content` or re-streamed.
+
 - `llama.go --chat-template-file FILE` (`LLAMA_ARG_CHAT_TEMPLATE_FILE`) and Jinja source in `--chat-template` (`LLAMA_ARG_CHAT_TEMPLATE`) select the native renderer whose family the template matches, as detection does for the GGUF template (#1877). A template no renderer matches is refused instead of being ignored.
 
 - `llama.go` continues a final assistant message like llama-server (#1877): the prompt ends inside that message (inside its thought when it has only `reasoning_content`), non-streamed replies repeat the prefilled text and streamed deltas carry only the continuation. `--no-prefill-assistant` (`GenerationDefaults.NoAssistantPrefill`) restores a complete turn; requests accept `continue_final_message` and `add_generation_prompt`. The library option is `nlp.WithContinueFinalMessage`, whose prompts match llama-server's for seven local GGUFs. Before, llama.go closed the message and opened a new turn although its compatibility note said it continued.
