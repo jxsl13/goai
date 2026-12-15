@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- `llama.go` serves HTTPS with `--ssl-key-file` and `--ssl-cert-file` (#1877), also as `LLAMA_ARG_SSL_KEY_FILE`/`LLAMA_ARG_SSL_CERT_FILE`: PEM key and certificate, TLS 1.2 or newer, read before the model loads so a missing or mismatched file fails fast. One flag without the other is an error.
+
 - Linear RoPE scaling follow-ups (#1877): the llama-family GGUF export writes `RopeScale` back as `rope.scaling.type` linear and `rope.scaling.factor`, so an exported model reloads with the same logits. Phi-3 files that combine a rotary profile with any linear factor, also one below 1, and Mixtral and other MoE GGUFs with a linear factor are refused instead of loading without the scaling.
 
 - `llama.go --completion-bash` prints a bash completion script (#1877) in the shape of llama-server's: every accepted option with llama-server's spelling (checked against its help text), refused options left out, and file completion for `--model`, `--lora`, `--grammar-file`, `--json-schema-file` and `--api-key-file`.

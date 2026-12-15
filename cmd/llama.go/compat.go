@@ -235,8 +235,6 @@ var llamaServerCompat = []compatFlag{
 	rej("peer-to-peer tunnels are not supported", false, "connect"),
 	rej("peer-to-peer tunnels are not supported", true, "connect-code"),
 	rej("reranking is not served", false, "rerank", "reranking"),
-	rej("TLS is not built in; put a reverse proxy in front of llama.go", true, "ssl-key-file"),
-	rej("TLS is not built in; put a reverse proxy in front of llama.go", true, "ssl-cert-file"),
 	ign("llama.go does not send SSE keep-alive comments", true, "sse-ping-interval"),
 	ign(whyCPU, true, "threads-http"),
 	rej("global properties cannot be changed at runtime", false, "props"),
