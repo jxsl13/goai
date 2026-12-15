@@ -1037,3 +1037,37 @@ wait but increased total time from launch to first text. In a separate
 alternating trial a two-token prefill added 21.20 and 11.87 ms to readiness
 over one decode step, saving only 2.27 and 0.82 ms at first text. The
 default uses one step. These trials did not measure steady-state throughput.
+
+### Mapped Q4_K and Q6_K prefill with float32 accumulation (#1877, #1928)
+
+On the M2 Pro, the short projection kernel can keep its half inputs
+and accumulate directly into float32 matrix fragments. This avoids
+rounding each eight-term dot and the final output to binary16. The
+decoder uses this for multiple token tiles. One-tile, grouped QKV and
+ordinary cached projections retain their existing rounding.
+
+In the Qwen3 YaRN fixture (factor 4, original context 16), four sequences
+appended 33, 32, 31 and 30 tokens before the next decode. The maximum
+absolute logit difference against the CPU reference dropped from 0.00928
+to 0.00673. All four greedy token IDs matched for both contiguous and paged
+KV. The existing per-logit tolerance is unchanged.
+
+Qwen3-8B Q4_K_M measurements on Go 1.27.5 used four alternating process
+pairs against d1573376b. Each cache-only append forked a 512-token paged
+prefix. Each process discarded two warm-ups and timed four appends per
+length. Times are medians of process medians. Gains are median paired
+throughput changes. These measurements exclude the vocabulary projection.
+
+| Appended tokens | Previous ms | Float accumulation ms | Gain |
+| ---: | ---: | ---: | ---: |
+| 32 | 124.48 | 119.31 | 4.37% |
+| 48 | 200.82 | 192.66 | 4.23% |
+| 126 | 495.56 | 472.48 | 4.86% |
+
+The unchanged eight-token control varied by 1.18%. Different accumulation
+can change the chosen token when two scores are close.
+
+For a separate Qwen3-8B quality check, the next decode consumed token 113
+after appends of 8, 16, 32, 48 and 126 tokens. All 151,936 logits were
+finite for every length. The greedy token matched in all five pairs.
+Relative L2 differences were 0%, 0.0098%, 0.0336%, 0.0727% and 0.0152%.

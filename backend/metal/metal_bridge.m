@@ -7878,10 +7878,10 @@ static id<MTLComputePipelineState> short_prefill_pack(void) {
     return pack.maxTotalThreadsPerThreadgroup >= 128 ? pack : nil;
 }
 
-static id<MTLComputePipelineState> short_prefill_project(uint16_t tiles, bool q6, bool grouped, bool ragged, uint16_t stripe) {
-    static dispatch_once_t init[4][6][2];
-    static id<MTLComputePipelineState> project[4][6][2];
-    int kind = stripe ? 3 : grouped ? 2 : q6;
+static id<MTLComputePipelineState> short_prefill_project(uint16_t tiles, bool q6, bool grouped, bool ragged, uint16_t stripe, bool wideSum) {
+    static dispatch_once_t init[8][6][2];
+    static id<MTLComputePipelineState> project[8][6][2];
+    int kind = (stripe ? 3 : grouped ? 2 : q6) + (wideSum ? 4 : 0);
     dispatch_once(&init[kind][tiles - 1][ragged], ^{
         MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
         [values setConstantValue:&tiles type:MTLDataTypeUShort atIndex:0];
@@ -7889,6 +7889,7 @@ static id<MTLComputePipelineState> short_prefill_project(uint16_t tiles, bool q6
             [values setConstantValue:&q6 type:MTLDataTypeBool atIndex:1];
             [values setConstantValue:&ragged type:MTLDataTypeBool atIndex:14];
             [values setConstantValue:&stripe type:MTLDataTypeUShort atIndex:20];
+            [values setConstantValue:&wideSum type:MTLDataTypeBool atIndex:21];
         }
         id<MTLFunction> fn = [m2_prefill_library() newFunctionWithName:(grouped ? @"mixed_prefill" : @"quant_prefill")
                                            constantValues:values error:NULL];
@@ -7901,23 +7902,23 @@ static id<MTLComputePipelineState> short_prefill_project(uint16_t tiles, bool q6
 int mtl_prepare_short_mixed_qkv(void) {
     if (!m2PrefillSource || ![gDevice.name hasPrefix:@"Apple M2"] || !short_prefill_pack()) return 0;
     for (uint16_t tiles = 1; tiles <= 3; tiles++) {
-        if (!short_prefill_project(tiles, false, true, false, 0)) return 0;
+        if (!short_prefill_project(tiles, false, true, false, 0, false)) return 0;
     }
     return 1;
 }
 
 static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffset, id<MTLBuffer> weight, NSUInteger offset,
                                     id<MTLBuffer> out, NSUInteger outOffset, int m, int k, int n, int qt,
-                                    const struct MixedPrefill *mixed);
+                                    const struct MixedPrefill *mixed, bool wideSum);
 
 static BOOL encode_short_prefill(void *rec, id<MTLBuffer> x, id<MTLBuffer> weight, NSUInteger offset,
                                  id<MTLBuffer> out, int m, int k, int n, int qt, const struct MixedPrefill *mixed) {
-    return encode_short_prefill_at(rec, x, 0, weight, offset, out, 0, m, k, n, qt, mixed);
+    return encode_short_prefill_at(rec, x, 0, weight, offset, out, 0, m, k, n, qt, mixed, false);
 }
 
 static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffset, id<MTLBuffer> weight, NSUInteger offset,
                                     id<MTLBuffer> out, NSUInteger outOffset, int m, int k, int n, int qt,
-                                    const struct MixedPrefill *mixed) {
+                                    const struct MixedPrefill *mixed, bool wideSum) {
     const bool ragged = n % 8 != 0;
     const bool wideQ4 = m == 48 && qt == 12 && !mixed && gDeviceIsM2Pro && k >= 2048;
     if (!m2PrefillSource || m < 2 || (m > 32 && !wideQ4) || (mixed && ragged)) return NO;
@@ -7928,7 +7929,7 @@ static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffs
     bool grouped = mixed != NULL;
     // Keep the two 16-token halves for nearby Q4_K output tiles in the same grid stripe.
     uint16_t stripe = !grouped && qt == 12 && tiles == 4 && gDeviceIsM2Pro && k >= 2048 && n >= 1024 ? 8 : 0;
-    id<MTLComputePipelineState> pipeline = short_prefill_project(tiles, q6, grouped, ragged, stripe);
+    id<MTLComputePipelineState> pipeline = short_prefill_project(tiles, q6, grouped, ragged, stripe, wideSum);
     if (!pipeline) return NO;
 
     // Reuse storage within a command buffer. Independent recorders can encode
@@ -9322,10 +9323,14 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
     }
     if (qtype == 8 && cooperative) pipe = q8_cooperative_pipeline(M, K, N, &gridRows);
     int P[3] = {M, K, N};
+    // M2 Pro benefits from accumulating mapped projections directly in float
+    // once there is more than one eight-row matrix tile. Keep a single tile
+    // on the half-dot path, as well as projections tied to MPS cache entries.
+    bool wideSum = gDeviceIsM2Pro && M > 8;
     // A native 48-row Q4_K projection packs activations once, then handles
     // three token tiles in each of two grid slices.
     if (allowHalf && !ordinaryCache && M == 48 && N >= 512 && qtype == 12 && K % 256 == 0 &&
-        encode_short_prefill(rec, xb, wb, weightOffset, ob, M, K, N, qtype, NULL)) return 0;
+        encode_short_prefill_at(rec, xb, 0, wb, weightOffset, ob, 0, M, K, N, qtype, NULL, wideSum)) return 0;
     if (allowHalf && !ordinaryCache && M >= 2 && M < 256 && N >= 512 && (qtype == 12 || qtype == 14) && K % 256 == 0) {
         // Mapped weights have no expanded cache. The fused tiles read each
         // weight once per 32 rows, so split wider batches into balanced
@@ -9336,7 +9341,7 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
         for (int c = 0, row = 0; c < chunks && encoded; c++) {
             int rows = (M - row) / (chunks - c);
             encoded = encode_short_prefill_at(rec, xb, (NSUInteger)row * K * sizeof(float), wb, weightOffset,
-                                              ob, (NSUInteger)row * N * sizeof(float), rows, K, N, qtype, NULL);
+                                              ob, (NSUInteger)row * N * sizeof(float), rows, K, N, qtype, NULL, wideSum);
             row += rows;
         }
         if (encoded) return 0;

@@ -268,13 +268,14 @@ kernel void qk_projection_half_matrix(device const half2 *x [[buffer(0)]],
 
 constant bool raggedPrefill [[function_constant(14)]];
 constant ushort shortPrefillStripe [[function_constant(20)]];
+constant bool floatPrefillSum [[function_constant(21)]];
 
 // Split four or six token tiles between two workgroups for homogeneous projections.
 // The smaller Q/K/V segments share one dispatch and reuse each decoded weight across the batch.
 template<bool sixBit, bool split>
 inline void project_tile(device const half2 *x, device const uchar *weights,
                          device float *out, constant Shape &s, uint outputRow,
-                         uint weightRow, uint tileGroup, ushort lane, bool ragged = false) {
+                         uint weightRow, uint tileGroup, ushort lane, bool ragged = false, bool wideSum = false) {
     ushort2 pos = fragment_position(lane);
     uint row = outputRow + pos.x;
     ushort tiles = split && tokenTiles >= 4 ? tokenTiles / 2 : tokenTiles;
@@ -285,7 +286,10 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
     uint bytes = sixBit ? 210 : 144;
     uint sourceRow = ragged ? min(row, s.outputs-1) : weightRow + pos.x;
     device const uchar *block = weights + ulong(sourceRow) * blocks * bytes;
-    float2 sum[6] = {};
+    simdgroup_float8x8 sum[6];
+    #pragma clang loop unroll(full)
+    for (ushort t = 0; t < tiles; t++)
+        sum[t] = make_filled_simdgroup_matrix<float, 8, 8>(0.f);
 
     for (uint b = 0; b < blocks; b++, block += bytes) {
         float d = *(device const half *)(block + (sixBit ? 208 : 0));
@@ -336,11 +340,16 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
                         simdgroup_half8x8 a;
                         a.thread_elements()[0] = activation.x;
                         a.thread_elements()[1] = activation.y;
-                        // Match the f16 MPS projection: half-precision eight-term dot,
-                        // then add each partial in input order at float precision.
-                        auto dot = make_filled_simdgroup_matrix<half, 8, 8>(half(0));
-                        simdgroup_multiply_accumulate(dot, w, a, dot);
-                        sum[t] += float2(dot.thread_elements()[0], dot.thread_elements()[1]);
+                        if (wideSum) {
+                            simdgroup_multiply_accumulate(sum[t], w, a, sum[t]);
+                        } else {
+                            // Cached and grouped projections match the half-dot rounding
+                            // of their expanded MPS weights, including the final store.
+                            auto dot = make_filled_simdgroup_matrix<half, 8, 8>(half(0));
+                            simdgroup_multiply_accumulate(dot, w, a, dot);
+                            sum[t].thread_elements()[0] += float(dot.thread_elements()[0]);
+                            sum[t].thread_elements()[1] += float(dot.thread_elements()[1]);
+                        }
                     }
                 }
             }
@@ -351,8 +360,10 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
     #pragma clang loop unroll(full)
     for (ushort t = 0; t < tiles; t++) {
         uint token = 8 * (firstTile + t) + pos.y;
-        if (token < s.tokens) out[ulong(token) * s.outputs + row] = float(half(sum[t].x));
-        if (token + 1 < s.tokens) out[ulong(token + 1) * s.outputs + row] = float(half(sum[t].y));
+        float2 pair(sum[t].thread_elements()[0], sum[t].thread_elements()[1]);
+        if (!wideSum) pair = float2(half2(pair));
+        if (token < s.tokens) out[ulong(token) * s.outputs + row] = pair.x;
+        if (token + 1 < s.tokens) out[ulong(token + 1) * s.outputs + row] = pair.y;
     }
 }
 
@@ -373,9 +384,9 @@ kernel void quant_prefill(device const half2 *x [[buffer(0)]],
     uint row = 8 * (2 * outputGroup + simd);
     if (row >= s.outputs) return;
     if (q6) {
-        project_tile<true, true>(x, weights, out, s, row, row, tokenSlice, lane, raggedPrefill);
+        project_tile<true, true>(x, weights, out, s, row, row, tokenSlice, lane, raggedPrefill, floatPrefillSum);
     } else {
-        project_tile<false, true>(x, weights, out, s, row, row, tokenSlice, lane, raggedPrefill);
+        project_tile<false, true>(x, weights, out, s, row, row, tokenSlice, lane, raggedPrefill, floatPrefillSum);
     }
 }
 
