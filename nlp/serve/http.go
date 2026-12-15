@@ -81,6 +81,15 @@ type GenerationDefaults struct {
 	// --reasoning-preserve; a request's chat_template_kwargs
 	// preserve_reasoning overrides it. Nil keeps each template's default.
 	PreserveReasoning *bool
+	// ReasoningBudget limits the tokens of a chat reply's thinking block,
+	// as llama-server's --reasoning-budget: once it is spent the reply is
+	// made to write ReasoningBudgetMessage and close the block. Zero closes
+	// it at once; nil leaves thinking unrestricted. A request's
+	// reasoning_budget_tokens overrides it.
+	ReasoningBudget *int
+	// ReasoningBudgetMessage is written before the forced end of a thinking
+	// block, as llama-server's --reasoning-budget-message.
+	ReasoningBudgetMessage string
 	// IgnoreEOS masks end-of-generation tokens by default.
 	IgnoreEOS bool
 	// MaxTokens is the default output budget. Zero uses 256 and -1 uses the remaining context.
@@ -191,6 +200,12 @@ func New(cfg Config) (http.Handler, error) {
 	}
 	if cfg.Generation.MaxTokens < -1 {
 		return nil, fmt.Errorf("serve: invalid default output token budget %d", cfg.Generation.MaxTokens)
+	}
+	if budget := cfg.Generation.ReasoningBudget; budget != nil {
+		if *budget < -1 {
+			return nil, fmt.Errorf("serve: invalid default reasoning budget %d", *budget)
+		}
+		cfg.Generation.ReasoningBudget = new(*budget)
 	}
 	if enabled := cfg.Generation.EnableThinking; enabled != nil {
 		if *enabled && !cfg.Template.SupportsThinking() {

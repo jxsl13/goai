@@ -245,6 +245,9 @@ func (s *server) prepare(req completionRequest, chat bool, infill []int) (genera
 		}
 		out.reasoning = nil
 	}
+	if sampler, err = s.reasoningBudget(req, out.reasoning, sampler, prompt); err != nil {
+		return out, err
+	}
 	if s.cfg.Generation.SkipChatParsing && out.prefill != nil {
 		// Raw replies do not echo a continued thought.
 		out.prefill.reasoning = ""

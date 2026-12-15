@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- `llama.go` accepts llama-server's `--reasoning-budget` and `--reasoning-budget-message`, and `nlp/serve` the request fields `reasoning_budget_tokens`, `thinking_budget_tokens` and `reasoning_budget_message`: a thinking block that spends its budget is closed with the message, as llama-server does (#1877).
+
 - `nlp/serve` `/infill` trims `input_extra` so the prompt leaves room for the request's `n_predict` (or `max_tokens`) and never fills the whole context, instead of failing with `context_length_exceeded` (#2087 review).
 
 - `llama.go` accepts llama-server's model presets (`--fim-qwen-*-default`, `--gpt-oss-*-default`, `--spec-default`) and expands them in place, so later options override them as in llama-server; `--embd-gemma-default` stays refused until the gemma-embedding encoder exists (#1877).
