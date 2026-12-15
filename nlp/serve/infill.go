@@ -58,17 +58,17 @@ func (s *server) infill(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotImplemented, "not_supported", "Infill is not supported by this model: it has no fill-in-the-middle tokens")
 		return
 	}
-	prompt, err := s.infillPrompt(req)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
-		return
-	}
 	if req.NPredict != nil && *req.NPredict >= 0 {
 		if req.MaxTokens != nil {
 			writeError(w, http.StatusBadRequest, "invalid_request", "set only one of n_predict and max_tokens")
 			return
 		}
 		req.MaxTokens = req.NPredict
+	}
+	prompt, err := s.infillPrompt(req)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
 	}
 	if req.Model == "" {
 		req.Model = s.cfg.Model // llama-server's /infill names no model
@@ -114,9 +114,15 @@ func (s *server) infillPrompt(req infillRequest) ([]int, error) {
 	if batch <= 0 {
 		batch = 2048
 	}
+	// The output budget the extra context leaves room for: the request's,
+	// else the server default; "the rest of the context" (-1) reserves none.
+	predict := s.cfg.Generation.MaxTokens
+	if req.MaxTokens != nil {
+		predict = *req.MaxTokens
+	}
 	tokens := buildInfillPrompt(*s.cfg.FIM, s.cfg.BOS, s.cfg.Tokenizer.Encode, infillParts{
 		prefix: prefix, suffix: suffix, prompt: prompt, extra: extra,
-		batch: batch, predict: s.cfg.Generation.MaxTokens, context: s.cfg.Context, spm: s.cfg.SPMInfill,
+		batch: batch, predict: max(0, predict), context: s.cfg.Context, spm: s.cfg.SPMInfill,
 	})
 	return tokens, nil
 }
@@ -183,6 +189,13 @@ func buildInfillPrompt(f FIMTokens, bos *int, encode func(string) []int, p infil
 	prefixTake := min(len(p.prefix), 3*(p.batch/4))
 	suffixTake := min(len(p.suffix), max(0, p.batch/4-(2+len(p.prompt))))
 	extraTake := min(max(0, p.context-p.batch-2*p.predict), len(extra))
+	// Unlike llama-server, never take so much extra context that the prompt
+	// leaves no room for a generated token.
+	fixed := prefixTake + suffixTake + len(p.prompt) + 3
+	if bos != nil {
+		fixed++
+	}
+	extraTake = min(extraTake, max(0, p.context-1-fixed))
 
 	// Append into one buffer even for long editor prefixes.
 	out := make([]int, 0, extraTake+prefixTake+suffixTake+len(p.prompt)+4)

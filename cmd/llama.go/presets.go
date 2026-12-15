@@ -32,9 +32,6 @@ func gptOSSPreset(size, file string) llamaServerPreset {
 }
 
 var llamaServerPresets = []llamaServerPreset{
-	{"embd-gemma-default", "EmbeddingGemma 300M embeddings on port 8011", []string{
-		"--hf-repo=ggml-org/embeddinggemma-300M-qat-q4_0-GGUF", "--hf-file=embeddinggemma-300M-qat-Q4_0.gguf",
-		"--port=8011", "--ubatch-size=2048", "--batch-size=2048", "--parallel=32", "--ctx-size=65536", "--embedding=true"}},
 	fimPreset("1.5b", "ggml-org/Qwen2.5-Coder-1.5B-Q8_0-GGUF", "qwen2.5-coder-1.5b-q8_0.gguf"),
 	fimPreset("3b", "ggml-org/Qwen2.5-Coder-3B-Q8_0-GGUF", "qwen2.5-coder-3b-q8_0.gguf"),
 	fimPreset("7b", "ggml-org/Qwen2.5-Coder-7B-Q8_0-GGUF", "qwen2.5-coder-7b-q8_0.gguf"),
