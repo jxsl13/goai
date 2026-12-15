@@ -119,3 +119,50 @@ func TestMetalMemoryPlanIncludesDraftResidency(t *testing.T) {
 		t.Fatalf("rejecting target without the optional draft: %v", err)
 	}
 }
+
+func TestDenseLoRAFit(t *testing.T) {
+	raw := &gguf.RawFileHandle{RawFile: &gguf.RawFile{Metadata: map[string]any{"general.architecture": "llama"}}}
+	model := &nlp.QuantLlama{
+		Config: nlp.LlamaConfig{Dim: 256, Heads: 4, KVHeads: 2, Hidden: 512, Ctx: 4096, Vocab: 64},
+		Blocks: []*nlp.QuantBlock{{Wq: &nn.QuantLinear{Out: 256}}},
+	}
+	adapter := &nlp.LoRAAdapter{Pairs: map[string]nlp.LoRAPair{
+		"blk.0.attn_k.weight":   {A: tensor.New(tensor.F32, tensor.Shape{8, 256}), B: tensor.New(tensor.F32, tensor.Shape{128, 8})},
+		"blk.0.ffn_gate.weight": {A: tensor.New(tensor.F32, tensor.Shape{8, 256}), B: tensor.New(tensor.F32, tensor.Shape{512, 8})},
+	}}
+	base, err := denseMemoryProfile(raw, model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	with, err := denseMemoryProfile(raw, model, metalLoRAAdapter{adapter: adapter, scale: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	base.Batchable, with.Batchable = true, true
+	// K needs a full QKV output band, gate needs no up band. Both share
+	// the same rank mask and temporary projection across the two groups.
+	const weights = 4 * 8 * ((256 + 256 + 128 + 128) + (256 + 512))
+	const scratch = 4 * (8 + 8)
+	if with.Weights-base.Weights != weights || with.MetalWeights-base.MetalWeights != weights ||
+		with.FixedScratch-base.FixedScratch != scratch || with.ScratchPerRow-base.ScratchPerRow != scratch {
+		t.Fatalf("unexpected LoRA profile: base %+v, with adapters %+v", base, with)
+	}
+	for _, paged := range []bool{false, true} {
+		req := MetalMemoryRequest{Slots: 2, Context: 128, ScratchRows: 16, Paged: paged}
+		req.Budget = decoderMemoryReserve + weights + 15*with.ScratchPerRow + 256*with.KVBytes(false)
+		if paged {
+			req.PoolTokens = 256
+			req.Budget += 4 * 2 * int64(metalKVPages(128))
+		}
+		if _, err := with.PlanMetalMemory(req); err != nil {
+			t.Fatalf("paged=%v: %v", paged, err)
+		}
+		req.Budget--
+		if _, err := with.PlanMetalMemory(req); err == nil {
+			t.Fatalf("paged=%v: accepted one byte short", paged)
+		}
+		if _, err := base.PlanMetalMemory(req); err != nil {
+			t.Fatalf("paged=%v: base should fit: %v", paged, err)
+		}
+	}
+}

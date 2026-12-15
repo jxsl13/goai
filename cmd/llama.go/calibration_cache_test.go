@@ -12,7 +12,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jxsl13/goai/format/gguf"
+	"github.com/jxsl13/goai/internal/hwprobe"
+	"github.com/jxsl13/goai/nlp"
 	"github.com/jxsl13/goai/nlp/gpu"
+	"github.com/jxsl13/goai/nlp/serve"
+	"github.com/jxsl13/goai/tensor"
 )
 
 func TestCalibrationCacheKeyTracksRevisionModelAndPower(t *testing.T) {
@@ -122,5 +127,46 @@ func TestCalibrationUsesMeasuredLookupCrossover(t *testing.T) {
 	user := settings{speculative: gpu.SpeculativePromptLookup, userSet: map[string]bool{"speculative": true}}
 	if mode, limit := chooseSpeculation(cal, user); mode != gpu.SpeculativePromptLookup || limit != 0 {
 		t.Fatalf("explicit lookup policy = %s/%d", mode, limit)
+	}
+}
+
+func TestLoRACalibrationLayout(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "adapter.gguf")
+	base := filepath.Join(t.TempDir(), "base.gguf")
+	if err := gguf.WriteFile(base, &gguf.File{Version: 3, Metadata: map[string]any{"general.architecture": "llama"},
+		Tensors: map[string]*tensor.Tensor{"blk.0.attn_q.weight": tensor.New(tensor.F32, tensor.Shape{256, 256})}}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := gguf.OpenRawModel(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	keyFor := func(target string, rank int, scale float32) string {
+		t.Helper()
+		a := &nlp.LoRAAdapter{Arch: "llama", Pairs: map[string]nlp.LoRAPair{
+			target: {A: tensor.New(tensor.F32, tensor.Shape{rank, 256}), B: tensor.New(tensor.F32, tensor.Shape{256, rank})},
+		}}
+		meta, ts := nlp.LoRAToGGUF(a)
+		if err := gguf.WriteFile(path, &gguf.File{Version: 3, Metadata: meta, Tensors: ts}); err != nil {
+			t.Fatal(err)
+		}
+		cfg := settings{lora: []serve.LoRAAdapter{{Path: path, Scale: scale}}}
+		if err := cfg.loadAdapters(raw); err != nil {
+			t.Fatal(err)
+		}
+		key, err := makeCalibrationKey(raw, base, hwprobe.Host{}, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(cfg.loraOptions) != 1 || key.LoRALayout == "" {
+			t.Fatal("missing adapter layout")
+		}
+		return key.LoRALayout
+	}
+	const query = "blk.0.attn_q.weight"
+	key := keyFor(query, 8, 1)
+	if keyFor(query, 8, 1) != key || keyFor(query, 8, 0) == key || keyFor(query, 16, 1) == key || keyFor("blk.0.ffn_gate.weight", 8, 1) == key {
+		t.Fatal("calibration identity must follow adapter targets, ranks and scales")
 	}
 }
