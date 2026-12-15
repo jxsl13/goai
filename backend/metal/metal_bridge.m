@@ -6476,6 +6476,22 @@ static int resident_topk(const float *input, int n, int k, int *out_idx, double 
     int heap_indices[residentTopKMax];
     int size = 0;
     for (int i = 0; i < n; ++i) {
+#if defined(__aarch64__)
+        // The unadjusted heap contains exact float inputs. Equal scores
+        // lose to earlier token IDs, so only a strictly larger lane can
+        // change it. Keep scalar ordering until all retained scores are numeric.
+        if (!counts && size == k && (i & 15) == 0 && !isnan(heap_values[0])) {
+            const float32x4_t cutoff = vdupq_n_f32((float)heap_values[0]);
+            for (; i <= n - 16; i += 16) {
+                uint32x4_t a = vcgtq_f32(vld1q_f32(input + i), cutoff);
+                uint32x4_t b = vcgtq_f32(vld1q_f32(input + i + 4), cutoff);
+                uint32x4_t c = vcgtq_f32(vld1q_f32(input + i + 8), cutoff);
+                uint32x4_t d = vcgtq_f32(vld1q_f32(input + i + 12), cutoff);
+                if (vmaxvq_u32(vorrq_u32(vorrq_u32(a, b), vorrq_u32(c, d)))) break;
+            }
+            if (i == n) break;
+        }
+#endif
         double v = input[i];
         if (counts) {
             if (isnan(v)) return 1; // preserve the reference behavior via the host sampler

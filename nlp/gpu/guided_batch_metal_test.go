@@ -477,3 +477,96 @@ func TestMetalHardLogitBiasStaysResident(t *testing.T) {
 		t.Fatal("hard token mask did not stay on the device")
 	}
 }
+
+func BenchmarkMetalSingleRowSampling(b *testing.B) {
+	if !metal.Available() {
+		b.Skip("requires Metal")
+	}
+	for _, width := range []int{151936, 248320} {
+		b.Run(fmt.Sprint(width), func(b *testing.B) {
+			values := make([]float32, width)
+			for i := range values {
+				values[i] = float32(math.Sin(float64(i)*.07)*5 + math.Cos(float64(i)*.813)*4 + float64(i%13)*.11)
+			}
+			buf, err := (metal.Backend{}).NewDecodeBuffer(values)
+			if err != nil {
+				b.Fatal(err)
+			}
+			defer buf.Release()
+			logits := &metalBatchLogits{buf: buf, rows: 1, cols: width}
+			sp := nlp.NewSampler(123, nlp.WithTemperature(.8), nlp.WithTopK(40), nlp.WithTopP(.95), nlp.WithMinP(.05), nlp.WithTemperatureLast())
+			batch := batchIteration{samplingRows: []batchSamplingRow{{enabled: true, logprobs: -1, sampler: sp}}}
+			b.ReportAllocs()
+			for b.Loop() {
+				ids, used, err := batch.maskedDraw(logits)
+				if err != nil || !used || len(ids) != 1 || ids[0] < 0 {
+					b.Fatalf("draw: %v %v %v", ids, used, err)
+				}
+			}
+		})
+	}
+}
+
+func TestMetalSingleRowSampling(t *testing.T) {
+	if !metal.Available() {
+		t.Skip("Metal unavailable")
+	}
+	t.Setenv("GOAI_DEVICE_TOPK_SAMPLE", "1")
+	const width = 8193
+	values := make([]float32, width)
+	ref := make([]float64, width)
+	for i := range values {
+		values[i] = float32(math.Sin(float64(i)*.37)*4 + math.Cos(float64(i)*.08)*3)
+		ref[i] = float64(values[i])
+	}
+	buf, err := (metal.Backend{}).NewDecodeBuffer(values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer buf.Release()
+	logits := &metalBatchLogits{buf: buf, rows: 1, cols: width}
+	for _, last := range []bool{false, true} {
+		opts := []nlp.SamplerOption{nlp.WithTemperature(.8), nlp.WithTopK(40), nlp.WithTopP(.95), nlp.WithMinP(.05)}
+		if last {
+			opts = append(opts, nlp.WithTemperatureLast(), nlp.WithTopNSigma(-1))
+		}
+		s, want := nlp.NewSampler(57, opts...), nlp.NewSampler(57, opts...)
+		b := batchIteration{samplingRows: []batchSamplingRow{{enabled: true, logprobs: -1, sampler: s}}}
+		for i := range 64 {
+			picks, used, err := b.maskedDraw(logits)
+			if err != nil || !used || len(b.maskWords) != 0 || len(picks) != 1 {
+				t.Fatalf("shortlist draw %d: %v, used=%v err=%v", i, picks, used, err)
+			}
+			if expected := want.Sample(ref); int(picks[0]) != expected {
+				t.Fatalf("temperature last %v draw %d: got %d want %d", last, i, picks[0], expected)
+			}
+		}
+	}
+	// These requests need the full row or a separate sampling policy.
+	for _, row := range []batchSamplingRow{
+		{enabled: true, logprobs: 0, sampler: nlp.NewSampler(1, nlp.WithTopK(40))},
+		{enabled: true, logprobs: -1, sampler: nlp.NewSampler(1, nlp.WithTopK(40)), bias: map[int]float32{2: 1}},
+		{enabled: true, logprobs: -1, sampler: nlp.NewSampler(1, nlp.WithTopK(40), nlp.WithTopNSigma(2))},
+		{enabled: true, logprobs: -1, sampler: nlp.NewSampler(1, nlp.WithTopK(40), nlp.WithRepeatPenalty(1.2))},
+		{enabled: true, logprobs: -1, sampler: nlp.NewSampler(1, nlp.WithTopK(40), nlp.WithDynamicTemperature(.3, 1))},
+	} {
+		b := batchIteration{samplingRows: []batchSamplingRow{row}}
+		if _, used, err := b.singleTopK(logits); used || err != nil {
+			t.Fatalf("unexpected shortlist for %+v: %v", row, err)
+		}
+	}
+	// A tie across the cutoff must fall back before advancing the RNG.
+	clear(values)
+	if err := buf.UploadF32(values); err != nil {
+		t.Fatal(err)
+	}
+	sp := nlp.NewSampler(23, nlp.WithTopK(40))
+	row := batchSamplingRow{enabled: true, logprobs: -1, sampler: sp}
+	b := batchIteration{samplingRows: []batchSamplingRow{row}}
+	if _, used, err := b.singleTopK(logits); used || err != nil {
+		t.Fatalf("tie: used=%v err=%v", used, err)
+	}
+	if sp.DrawUniform() != nlp.NewSampler(23).DrawUniform() {
+		t.Fatal("tie consumed a draw")
+	}
+}

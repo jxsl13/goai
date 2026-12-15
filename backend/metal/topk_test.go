@@ -228,3 +228,42 @@ func TestMetalResidentArgmax(t *testing.T) {
 		t.Fatal("argmax accepted a count past the buffer")
 	}
 }
+
+func TestMetalTopKBlockBoundaries(t *testing.T) {
+	if !metal.Available() {
+		t.Skip("Metal unavailable")
+	}
+	// The initial heap contains NaNs. Later blocks have ties, a NaN
+	// alongside a new maximum, and a final partial block.
+	x := make([]float32, 99)
+	for i := range x {
+		x[i] = float32(math.NaN())
+	}
+	for i := 16; i < 64; i++ {
+		x[i] = 3
+	}
+	x[69], x[80], x[95], x[97], x[98] = 5, 4, 4, 6, 100
+	buf, err := metal.NewDeviceBufferF32(x)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer buf.Release()
+	for _, tc := range []struct {
+		n    int
+		want []int32
+	}{
+		{64, []int32{16, 17, 18, 19, 20}},
+		{96, []int32{69, 80, 95, 16, 17}},
+		{98, []int32{97, 69, 80, 95, 16}},
+	} {
+		ids, values, err := buf.TopKN(tc.n, len(tc.want))
+		if err != nil || !equalInt32(ids, tc.want) {
+			t.Fatalf("n=%d: %v, want %v, err=%v", tc.n, ids, tc.want, err)
+		}
+		for i, id := range ids {
+			if values[i] != x[id] {
+				t.Fatalf("rank %d: score mismatch", i)
+			}
+		}
+	}
+}

@@ -1242,3 +1242,37 @@ paired throughput changes were −0.29% and −0.09% on Qwen3-4B and +0.10%
 and +0.18% on Qwen3.5-9B. All 16 pairs matched in generated token IDs and
 final float32 logits. The measured benefit is lower CPU use at essentially
 unchanged throughput.
+
+### Single-stream top-k sampling on Metal (#1928)
+
+For an unmasked, penalty-free row, the scheduler can read the highest
+k + 1 scores from shared Metal memory. The extra score detects cutoff
+ties before the sampler consumes a random draw. Candidates return to
+token-ID order for seeded sampling. ARM64 compares 16 unadjusted logits
+at a time and skips blocks that cannot improve the heap. Earlier IDs
+win ties. The existing paths still handle constrained requests, scores,
+penalties, ambiguous cutoffs and multi-row draws.
+
+Four alternating loopback process pairs per Q4_K_M model compared
+45e155a58 with the new implementation on M2 Pro using Go 1.27.5.
+Each server used `--calibrate off -np 16 -c 8192`, warmed up with 12
+tokens and answered the same Python coding prompt with seed 123, no
+prompt reuse and speculation disabled. All 24 paired replies matched
+byte for byte at 96 tokens. Rates include prompt processing and HTTP
+time. Gains are median paired throughput changes.
+
+| Model | Temperature | Previous tok/s | Updated tok/s | Gain |
+| --- | ---: | ---: | ---: | ---: |
+| Qwen3-8B | 0.8 (default) | 32.55 | 33.07 | 1.60% |
+| Qwen3-8B | 0.6 | 32.56 | 33.03 | 1.06% |
+| Qwen3.5-9B | 0.8 (default) | 29.22 | 30.28 | 3.67% |
+| Qwen3.5-9B | 0.6 | 29.22 | 30.27 | 3.70% |
+
+Greedy controls stayed within 0.01%. On synthetic logits,
+`BenchmarkMetalSingleRowSampling` with top-k 40, top-p 0.95 and min-p
+0.05 fell from 3,555 to 23 µs at 151,936 entries and from 5,622 to
+29 µs at 248,320 entries (five alternating process pairs, 300 ms per
+benchmark). This isolates the draw from model execution. The benchmark
+used four Go allocations per draw instead of two, with 96 bytes per
+draw. It uses the library default of zero for disabled top-n-sigma.
+The CLI uses −1, which previously took the full host path.
