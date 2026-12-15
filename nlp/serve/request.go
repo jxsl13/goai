@@ -139,6 +139,11 @@ func (s *server) prepare(req completionRequest, chat bool) (generationRequest, e
 		if err == nil {
 			out.prefill, err = s.prefillText(req)
 		}
+		if err == nil && s.cfg.Generation.SkipChatParsing {
+			// The reply stays raw content: no tool grammar or parsing, no
+			// reasoning split. Keep the prefill until constraints are checked.
+			out.tools, out.reasoning = nil, nil
+		}
 	} else {
 		if len(req.Messages) != 0 || len(req.Tools) != 0 || hasJSONValue(req.ToolChoice) ||
 			req.MaxCompletionTokens != nil || req.ParallelToolCalls != nil || req.ReasoningEffort != nil || req.ReasoningFormat != nil ||
@@ -235,6 +240,10 @@ func (s *server) prepare(req completionRequest, chat bool) (generationRequest, e
 			return out, fmt.Errorf("constrained output cannot continue an assistant message's reasoning")
 		}
 		out.reasoning = nil
+	}
+	if s.cfg.Generation.SkipChatParsing && out.prefill != nil {
+		// Raw replies do not echo a continued thought.
+		out.prefill.reasoning = ""
 	}
 	for id, bias := range req.LogitBias {
 		if id < 0 || id >= s.cfg.Vocabulary || !(bias >= -100 && bias <= 100) {
