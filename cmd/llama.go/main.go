@@ -219,6 +219,9 @@ func loadServeModel(ctx context.Context, raw *gguf.RawFileHandle, modelPath stri
 			release = func(bool) { engine.close() }
 			props.TotalSlots = cap(engine.slots)
 		} else {
+			if err := cfg.loadAdapters(raw); err != nil {
+				return model, nil, props, err
+			}
 			plan, planErr := makeStartupPlan(ctx, raw, modelPath, cfg, model.Tokenizer, os.Stderr)
 			if planErr != nil {
 				return model, nil, props, planErr

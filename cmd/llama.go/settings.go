@@ -41,6 +41,8 @@ type settings struct {
 	cpuOnly, autoOffload                      bool
 	kvPoolBytes                               int64
 	embedding                                 bool
+	loraOptions                               []gpu.MetalBatchOption
+	loraLayout                                string
 	lora                                      []serve.LoRAAdapter // --lora / --lora-scaled, in load order
 	pooling                                   string
 	normalize                                 int

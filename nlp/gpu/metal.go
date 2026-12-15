@@ -112,7 +112,7 @@ func newQuantMetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, sequences int,
 		return nil, err
 	}
 	defer model.Close()
-	memory, err := denseMemoryProfile(raw, model)
+	memory, err := denseMemoryProfile(raw, model, pool.lora...)
 	if err != nil {
 		return nil, err
 	}
