@@ -33,8 +33,9 @@ func TestMappedWideIQ2SDecode(t *testing.T) {
 	if !metal.Available() {
 		t.Skip("requires Metal")
 	}
-	for _, n := range []int{4096, 4097} {
-		t.Run(fmt.Sprint(n), func(t *testing.T) { testMappedGridAndFourBitDecode(t, n, 4096) })
+	for _, shape := range [][2]int{{2048, 2048}, {2048, 5633}, {4096, 4096}, {4096, 4097}} {
+		k, n := shape[0], shape[1]
+		t.Run(fmt.Sprintf("%dx%d", k, n), func(t *testing.T) { testMappedGridAndFourBitDecode(t, n, k) })
 	}
 }
 
@@ -73,7 +74,7 @@ func testMappedGridAndFourBitDecode(t *testing.T, n, k int) {
 			if format.qt != gguf.IQ1_S && format.qt != gguf.IQ1_M {
 				continue
 			}
-		} else if k == 4096 && format.qt != gguf.IQ2_S {
+		} else if k != 768 && format.qt != gguf.IQ2_S {
 			continue
 		}
 		if k == 768 && n == 4097 && format.qt != gguf.IQ1_S && format.qt != gguf.IQ1_M {
