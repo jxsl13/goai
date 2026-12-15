@@ -1602,8 +1602,9 @@ context. A shift makes room for more output and resets the separate
 draft sequence and prompt lookup state. A 16-token scheduler test
 covers four shifts in a single request with both speculative modes.
 
-On M2 Pro with Go 1.27.5, a 23-token counting prompt requested 400
-greedy tokens in a 256-token context. Each run used one Metal slot,
+On M2 Pro with Go 1.27.5, a counting prompt requested 400 greedy
+tokens in a 256-token context. It used 23 input tokens on Qwen3-8B
+and 24 on Qwen3.5-9B. Each run used one Metal slot,
 a 12-token warm-up and no prompt cache reuse. Rates include prompt
 processing and HTTP time for one request per configuration.
 
