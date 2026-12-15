@@ -33,7 +33,7 @@ func makeStartupPlan(ctx context.Context, raw *gguf.RawFileHandle, path string, 
 	if err != nil {
 		return startupPlan{}, fmt.Errorf("llama.go: inspect Metal host: %w", err)
 	}
-	model, err := gpu.ProfileGGUF(raw)
+	model, err := gpu.ProfileGGUF(raw, cfg.loraOptions...)
 	if err != nil {
 		return startupPlan{}, err
 	}

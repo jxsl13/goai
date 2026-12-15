@@ -799,3 +799,30 @@ gate/up SIMD dispatch, and a concurrent recorder held near the
 original throughput. Moving the grouped expert path into short
 decode lowered six-stream throughput to about 115 tok/s. The
 indexed expert path remains in use at those widths.
+
+## Accounting for LoRA before choosing KV capacity
+
+On the M2 Pro with Go 1.27.5, the Qwen3-4B-Instruct-2507 Q4_K_M
+16-stream replay used the rank-16 layouts from the
+[serving sweep](perf-notes-serving-sweep.md). The base decoder allocated
+2,760,491,008 bytes. The table compares the additional resident weights
+reported by the planner with the change in Metal allocation immediately
+after construction. The previous planner at `c98ce9d10` counted zero
+adapter bytes for all three layouts.
+
+| Three loaded adapters | Planned bytes | Measured bytes | Extra scratch bytes per row |
+| --- | ---: | ---: | ---: |
+| All projections | 615,776,256 | 615,776,256 | 1,728 |
+| Disjoint layers | 205,258,752 | 205,258,752 | 1,344 |
+| Disjoint targets | 165,150,720 | 165,150,720 | 448 |
+
+The profile reserves grouped QKV bands before the device selects its
+kernels. A device using only separate projections may use less when
+adapters cover a subset of QKV. Scratch includes the widest intermediate
+projection and one mask per distinct rank layout.
+
+A separate loopback check used a zero-valued, key-only rank-16 adapter
+across 36 layers. With calibration off, the `/props` weight estimate
+rose by 20,054,016 bytes both at scale one and with
+`--lora-init-without-apply`. The two servers and the base model returned
+the same four greedy tokens.
