@@ -177,3 +177,31 @@ func TestSaturatedProjections(t *testing.T) {
 	}
 	p.leave()
 }
+
+func TestDecodeWidth(t *testing.T) {
+	const mib = 1 << 20
+	pool := workerPool{limit: 8, groupLimit: 4, groupCacheBytes: 16 * mib}
+	for _, tc := range []struct {
+		limit int
+		bytes uint64
+		want  int
+	}{
+		{8, 4*mib - 1, 4},
+		{8, 4 * mib, 8},
+		{6, 9 * mib, 6},
+		{2, 9 * mib, 2},
+		{2, mib, 2},
+	} {
+		if got := pool.decodeWidth(tc.limit, tc.bytes); got != tc.want {
+			t.Errorf("limit %d, packed bytes %d: got %d workers, want %d", tc.limit, tc.bytes, got, tc.want)
+		}
+	}
+	pool.groupCacheBytes = 0
+	if got := pool.decodeWidth(8, 32*mib); got != 4 {
+		t.Errorf("unknown cache size: got %d workers, want 4", got)
+	}
+	pool.groupLimit = 0
+	if got := pool.decodeWidth(8, mib); got != 8 {
+		t.Errorf("no cluster limit: got %d workers, want 8", got)
+	}
+}

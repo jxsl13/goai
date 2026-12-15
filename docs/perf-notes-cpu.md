@@ -1150,3 +1150,40 @@ decode windows. Their medians were 17.65 tok/s for GoAI and 21.07 for
 llama.cpp. The excluded pair measured 15.52 and 17.82. GoAI hashed
 each logit row and llama-bench used its own token stream. The 90%
 decode target in #1797 remains open.
+
+### Sizing M2 Pro decode teams by total packed bytes
+
+The single-row Q4_K and Q6_K paths now use the same worker selection
+for one projection, a group of projections and a fused SwiGLU. Count
+all packed matrices in the submission. On the M2 Pro the second
+performance cluster becomes eligible at 4 MiB, a quarter of one
+cluster's 16 MiB L2. Each SwiGLU worker still needs its own 256-value
+hidden block. Unknown cache sizes keep the single-cluster limit.
+
+The baseline was c95495cd1 with Go 1.27.5 and eight workers. Each
+round rotated or reversed the order of the four scheduling policies.
+The table shows median paired decode throughput changes for ten rounds
+of 20 steps on Qwen3.5 Q4_K_M. Local background load varied.
+
+| Checkpoint | 2 MiB | 4 MiB | 8 MiB |
+| --- | ---: | ---: | ---: |
+| 9B | +0.53% | +1.57% | +1.13% |
+| 2B | +6.74% | +4.24% | +3.05% |
+
+The 4 MiB policy won eight of ten rounds on 9B and nine on 2B.
+The smaller threshold won on 2B, but a separate rotating set of Q4_K
+matrices showed a 6.8% slowdown with eight workers on 2.25 MiB
+projections. At 4.5 MiB the change was +0.4%, and at 9 MiB it was
++8.5%. Combining the exact Q5_K and Q4_K products in one submission
+did not consistently improve decode and was left out.
+
+Separate builds matched all 64 decode logit rows and the first prediction
+after 128 prompt tokens bit for bit on both checkpoints.
+Four alternating 64-step 9B pairs used the official llama.cpp b13335
+macOS arm64 build with `-dev none -ngl 0 -t 8 -p 0 -n 64 -r 1`.
+Two pairs had median background CPU use below half a core in both
+decode windows. GoAI reached 18.02 and 18.05 tok/s versus llama.cpp
+at 20.77 and 20.81. The other pairs reached 15.22 vs 21.11 and
+16.16 vs 19.38 with background work during GoAI decode. GoAI hashed
+each logit row and llama-bench used its own token stream. The low-load
+median ratio was 86.7%, below the 90% target in #1797.

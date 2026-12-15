@@ -43,8 +43,7 @@ func (p groupedProvider) QMatMulResidentSwiGLUInto(x *tensor.Tensor, handles [3]
 		return false
 	}
 	limit := min(runtime.GOMAXPROCS(0), p.pool.limit)
-	width := min(limit, p.pool.groupLimit)
-	if width < 2 {
+	if limit < 2 || p.pool.groupLimit < 2 {
 		return false
 	}
 	var weights [3]*weight
@@ -68,15 +67,13 @@ func (p groupedProvider) QMatMulResidentSwiGLUInto(x *tensor.Tensor, handles [3]
 		weights[i] = w
 	}
 	gate, up, down := weights[0], weights[1], weights[2]
-	// A matrix that exceeds one cluster's L2 benefits from streaming on
-	// both performance clusters. Keep smaller jobs on the original team.
-	if cache := p.pool.groupCacheBytes; cache > 0 &&
-		uint64(max(len(gate.packed), len(up.packed), len(down.packed))) >= cache {
-		width = limit
-	}
+	packedBytes := uint64(len(gate.packed)) + uint64(len(up.packed)) + uint64(len(down.packed))
 	hiddenBlocks := gate.rows / 256
+	// A worker needs at least one hidden block. A wider team must not
+	// disqualify a narrow layer that could run on one cluster.
+	width := p.pool.decodeWidth(min(limit, hiddenBlocks), packedBytes)
 	if gate.cols != x.Shape()[1] || up.cols != gate.cols || up.rows != gate.rows ||
-		down.cols != gate.rows || gate.rows%256 != 0 || hiddenBlocks < width {
+		down.cols != gate.rows || gate.rows%256 != 0 || hiddenBlocks < min(limit, p.pool.groupLimit) {
 		return false
 	}
 
