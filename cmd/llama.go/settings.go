@@ -66,7 +66,8 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	var temp, topP, minP, repetition, presence, frequency float64
 	var typical, topNSigma, xtcProbability, xtcThreshold float64
 	var dynaRange, dynaExp float64
-	var repeatLastN int
+	var repeatLastN, mirostat int
+	var mirostatEta, mirostatTau float64
 	var specType, cacheTypeK, cacheTypeV string
 	var dryMultiplier, dryBase float64
 	var dryAllowed, dryLastN int
@@ -142,6 +143,9 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	fs.BoolVar(&ignoreEOS, "ignore-eos", false, "mask end-of-generation tokens by default")
 	fs.Int64Var(&seed, "seed", -1, "default sampling seed, -1 to use a random seed")
 	fs.Float64Var(&temp, "temp", 0.8, "default sampling temperature, 0 for greedy")
+	fs.IntVar(&mirostat, "mirostat", 0, "Mirostat sampling mode: 0 off, 1 Zipf top-k, 2 surprise cutoff")
+	fs.Float64Var(&mirostatEta, "mirostat-lr", 0.1, "Mirostat learning rate (eta)")
+	fs.Float64Var(&mirostatTau, "mirostat-ent", 5, "Mirostat target surprise in bits (tau)")
 	fs.IntVar(&topK, "top-k", 40, "default top-k sample size, 0 to disable")
 	fs.Float64Var(&topP, "top-p", 0.95, "default top-p threshold, 1 to disable")
 	fs.Float64Var(&minP, "min-p", 0.05, "default min-p threshold, 0 to disable")
@@ -243,6 +247,9 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		{"n-predict", "LLAMA_ARG_N_PREDICT", []string{"n", "predict"}},
 		{"seed", "", []string{"s"}},
 		{"temp", "LLAMA_ARG_TEMPERATURE", []string{"temperature"}},
+		{"mirostat", "", nil},
+		{"mirostat-lr", "", nil},
+		{"mirostat-ent", "", nil},
 		{"top-k", "LLAMA_ARG_TOP_K", nil},
 		{"top-p", "LLAMA_ARG_TOP_P", nil},
 		{"min-p", "LLAMA_ARG_MIN_P", nil},
@@ -330,11 +337,15 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	if seed < -1 || topK < 0 {
 		return cfg, fmt.Errorf("llama.go: --seed must be at least -1 and --top-k must be nonnegative")
 	}
+	if mirostat < 0 || mirostat > 2 {
+		return cfg, fmt.Errorf("llama.go: --mirostat must be 0, 1 or 2")
+	}
 	for _, value := range []struct {
 		name      string
 		v, lo, hi float64
 	}{
 		{"temp", temp, 0, 2}, {"top-p", topP, 0, 1}, {"min-p", minP, 0, 1},
+		{"mirostat-lr", mirostatEta, 0, math.MaxFloat32}, {"mirostat-ent", mirostatTau, 0, math.MaxFloat32},
 		{"repeat-penalty", repetition, 0, math.MaxFloat64},
 		{"presence-penalty", presence, -2, 2}, {"frequency-penalty", frequency, -2, 2},
 		{"typical", typical, 0, 1}, {"xtc-probability", xtcProbability, 0, 1}, {"xtc-threshold", xtcThreshold, 0, 1},
@@ -346,8 +357,11 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		}
 	}
 	cfg.generation = serve.GenerationDefaults{
-		IgnoreEOS: ignoreEOS,
-		MaxTokens: maxNew,
+		IgnoreEOS:   ignoreEOS,
+		MaxTokens:   maxNew,
+		Mirostat:    mirostat,
+		MirostatEta: new(mirostatEta),
+		MirostatTau: new(mirostatTau),
 		SamplerOptions: []nlp.SamplerOption{
 			nlp.WithTemperature(temp), nlp.WithTopK(topK), nlp.WithTopP(topP), nlp.WithMinP(minP),
 			nlp.WithRepeatPenalty(repetition), nlp.WithPresencePenalty(presence), nlp.WithFrequencyPenalty(frequency),

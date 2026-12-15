@@ -9,6 +9,9 @@ type completionRequest struct {
 	MaxTokens           *int                `json:"max_tokens"`
 	MaxCompletionTokens *int                `json:"max_completion_tokens"`
 	Temperature         *float64            `json:"temperature"`
+	Mirostat            *int                `json:"mirostat"`
+	MirostatEta         *float64            `json:"mirostat_eta"`
+	MirostatTau         *float64            `json:"mirostat_tau"`
 	TopP                *float64            `json:"top_p"`
 	TopK                *int                `json:"top_k"`
 	MinP                *float64            `json:"min_p"`

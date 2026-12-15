@@ -2,6 +2,7 @@ package serve
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -351,7 +352,37 @@ func makeSampler(req completionRequest, defaults GenerationDefaults) (nlp.TokenS
 			f.option(*f.value)(sampler)
 		}
 	}
+	mode, eta, tau, err := mirostatParameters(req, defaults)
+	if err != nil {
+		return nil, err
+	}
+	if mode != 0 {
+		return nlp.NewMirostat(seed, nlp.WithMirostatEta(eta), nlp.WithMirostatTau(tau),
+			nlp.WithLlamaMirostat(mode, sampler.Temperature)), nil
+	}
 	return sampler, nil
+}
+
+func mirostatParameters(req completionRequest, defaults GenerationDefaults) (mode int, eta, tau float64, err error) {
+	mode, eta, tau = defaults.Mirostat, 0.1, 5
+	if req.Mirostat != nil {
+		mode = *req.Mirostat
+	}
+	if value := cmp.Or(req.MirostatEta, defaults.MirostatEta); value != nil {
+		eta = *value
+	}
+	if value := cmp.Or(req.MirostatTau, defaults.MirostatTau); value != nil {
+		tau = *value
+	}
+	switch {
+	case mode < 0 || mode > 2:
+		err = fmt.Errorf("mirostat must be 0, 1 or 2")
+	case !(eta >= 0 && eta <= math.MaxFloat32):
+		err = fmt.Errorf("mirostat_eta must be a nonnegative finite float32")
+	case !(tau >= 0 && tau <= math.MaxFloat32):
+		err = fmt.Errorf("mirostat_tau must be a nonnegative finite float32")
+	}
+	return mode, eta, tau, err
 }
 
 func hasJSONValue(value json.RawMessage) bool {

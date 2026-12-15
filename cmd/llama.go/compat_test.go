@@ -139,7 +139,7 @@ func TestLlamaServerCompatActions(t *testing.T) {
 	}{
 		{[]string{"--control-vector", "a.gguf"}, "--control-vector is not supported: control vectors"},
 		{[]string{"--rope-freq-base", "1e6"}, "rotary scaling from the GGUF"},
-		{[]string{"--mirostat", "2"}, "--mirostat is not supported"},
+		{[]string{"--mirostat", "3"}, "--mirostat must be 0, 1 or 2"},
 		{[]string{"--keep", "16"}, "--keep 16 is not supported (accepted: 0)"},
 		{[]string{"--reasoning-budget", "0"}, "thinking budgets"},
 		{[]string{"--service-sock", "service.sock"}, "router service sockets"},

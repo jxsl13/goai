@@ -132,7 +132,8 @@ groups that describe its startup behavior:
   defaults (`--temp`, `--top-k`, `--top-p`, `--min-p`, `--typical`,
   `--top-n-sigma`, `--xtc-probability`, `--xtc-threshold`,
   `--dynatemp-range`, `--dynatemp-exp`, the penalties, `--repeat-last-n`,
-  the `--dry-*` options and `--logit-bias`), a default
+  the `--dry-*` options, `--logit-bias`, `--mirostat`, `--mirostat-lr` and
+  `--mirostat-ent`), a default
   grammar (`--grammar`, `--grammar-file`, `--json-schema`,
   `--json-schema-file`), API keys, and the endpoints. A request's own
   `logit_bias` replaces the default bias, and a JSON `response_format`,
@@ -147,9 +148,15 @@ groups that describe its startup behavior:
 - **Default only.** Options llama.go supports only at llama-server's default,
   such as `--keep 0` and `--reasoning-budget -1`. Other values are refused.
 - **Refused.** Options that would change the generated text or need a missing
-  feature, such as `--control-vector`, `--mirostat`, `--rope-freq-base`,
+  feature, such as `--control-vector`, `--rope-freq-base`,
   draft models and `--mmproj`. llama.go exits with the reason and, where one
   exists, the alternative (for example a per-request `response_format`).
+
+Mirostat modes 1 and 2 apply temperature followed by adaptive sampling.
+They bypass the regular truncation and repetition penalties. Completion and
+chat requests can override the mode, learning rate and target surprise with
+`mirostat`, `mirostat_eta` and `mirostat_tau`. Mode 0 selects the regular
+sampling chain.
 
 `--repeat-last-n 0` is refused: llama-server reads it as "penalties off",
 while a zero window means the whole history in GoAI. Use `--repeat-penalty 1`.

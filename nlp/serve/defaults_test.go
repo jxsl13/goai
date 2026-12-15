@@ -128,3 +128,37 @@ func TestDefaultDRYBreakers(t *testing.T) {
 		t.Error("empty breaker accepted")
 	}
 }
+
+func TestMirostatRequestOverrides(t *testing.T) {
+	var seen nlp.TokenSampler
+	h, err := newDefaultsHandler(t, GenerationDefaults{Mirostat: 1, MirostatTau: new(4.0)},
+		testEngine(func(_ context.Context, req gpu.BatchRequest) (Stream, error) {
+			seen = req.Sampler
+			return &testStream{ids: []int{97}}, nil
+		}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const text = `{"model":"qwen","prompt":"abc"`
+	const chat = `{"model":"qwen","messages":[{"role":"user","content":"abc"}]`
+	w := post(h, "/v1/completions", text+"}")
+	m, ok := seen.(*nlp.Mirostat)
+	if w.Code != 200 || !ok || m.Tau != 4 || m.Eta != 0.1 {
+		t.Fatalf("unexpected default sampler %T (%d): %s", seen, w.Code, w.Body)
+	}
+	w = post(h, "/v1/chat/completions", chat+`,"mirostat":2,"mirostat_eta":0,"mirostat_tau":3,"temperature":0}`)
+	next, ok := seen.(*nlp.Mirostat)
+	if w.Code != 200 || !ok || next == m || next.Tau != 3 || next.Eta != 0 ||
+		next.Sample([]float64{0, 2, 1}) != 1 {
+		t.Fatalf("unexpected overridden sampler %T (%d): %s", seen, w.Code, w.Body)
+	}
+	w = post(h, "/v1/completions", text+`,"mirostat":0}`)
+	if _, ok := seen.(*nlp.Sampler); w.Code != 200 || !ok {
+		t.Fatalf("unexpected disabled sampler %T (%d): %s", seen, w.Code, w.Body)
+	}
+	for _, field := range []string{`"mirostat":3`, `"mirostat_eta":-1`, `"mirostat_tau":-1`} {
+		if w := post(h, "/v1/completions", text+","+field+"}"); w.Code != 400 {
+			t.Fatalf("accepted %s (%d): %s", field, w.Code, w.Body)
+		}
+	}
+}
