@@ -81,6 +81,19 @@ with `--api-key` or `LLAMA_API_KEY`. Use `--api-key-file` or
 `LLAMA_ARG_API_KEY_FILE` for one token per line, with blank lines and lines
 starting with `#` ignored. The server accepts tokens from both sources.
 
+Browsers on other origins cannot read llama.go's replies by default: it sends
+no CORS headers unless `--cors-origins` is set. This differs from
+llama-server, whose default `*` lets any website read a local server's
+replies. `--cors-origins` takes a comma-separated list of origins
+(`https://app.example`), `*` for any origin, or `localhost` for same-origin
+requests only. With a list or `localhost`, llama.go rejects with HTTP 403
+the browser requests llama-server rejects: cross-origin requests from other
+origins, cross-site requests without an `Origin`, and requests that reach a
+loopback address under another host name (DNS rebinding). Clients such as
+curl and the OpenAI SDKs send no `Origin` and pass. `--cors-methods`,
+`--cors-headers` and `--cors-credentials`/`--no-cors-credentials` set the
+preflight answer. Preflight requests are answered before the API key check.
+
 Set the HTTP request read and response write deadlines in seconds with
 `--timeout N`, `-to N`, or `LLAMA_ARG_TIMEOUT`. The default is 3,600 seconds.
 Use `0` to disable these deadlines.

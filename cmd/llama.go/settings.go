@@ -19,10 +19,13 @@ import (
 )
 
 type settings struct {
-	modelSource                               checkpoint.Source
-	loadMode                                  gguf.LoadMode
-	host, apiPrefix, chatTemplate             string
-	keys                                      apiKeys
+	modelSource                   checkpoint.Source
+	loadMode                      gguf.LoadMode
+	host, apiPrefix, chatTemplate string
+	keys                          apiKeys
+	// cors is nil unless --cors-origins is given: llama.go then sends no
+	// CORS headers, so browsers on other origins cannot read replies.
+	cors                                      *serve.CORS
 	aliases                                   []string
 	httpTimeout                               time.Duration
 	strictModelName                           bool
@@ -116,6 +119,19 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		return err
 	})
 	fs.IntVar(&cfg.slotContext, "kv-unified-per-slot", 0, "maximum context tokens per generation slot")
+	var corsOrigins, corsMethods, corsHeaders string
+	corsCredentials := true
+	fs.StringVar(&corsOrigins, "cors-origins", "", "comma-separated origins allowed to read replies; * for any, localhost for same-origin only; unset sends no CORS headers")
+	fs.StringVar(&corsMethods, "cors-methods", serve.DefaultCORSMethods, "Access-Control-Allow-Methods for --cors-origins")
+	fs.StringVar(&corsHeaders, "cors-headers", serve.DefaultCORSHeaders, "Access-Control-Allow-Headers for --cors-origins")
+	fs.BoolVar(&corsCredentials, "cors-credentials", true, "allow credentialed cross-origin requests with --cors-origins")
+	fs.BoolFunc("no-cors-credentials", "disallow credentialed cross-origin requests", func(value string) error {
+		disabled, err := strconv.ParseBool(value)
+		if err == nil {
+			corsCredentials = !disabled
+		}
+		return err
+	})
 	fs.Int64Var(&cfg.kvPoolBytes, "kv-pool-bytes", 0, "paged Metal KV byte budget")
 	fs.StringVar(&offload, "n-gpu-layers", "auto", "Metal offload: auto, all, 0 for CPU generation, or a full-offload layer count")
 	fs.StringVar(&speculative, "speculative", "auto", "speculative decoding: auto, off, prompt-lookup, or mtp")
@@ -236,6 +252,11 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		{"ubatch-size", "LLAMA_ARG_UBATCH", []string{"ub"}},
 		{"kv-unified", "LLAMA_ARG_KV_UNIFIED", []string{"kvu"}},
 		{"no-kv-unified", "", []string{"no-kvu"}},
+		{"cors-origins", "LLAMA_ARG_CORS_ORIGINS", nil},
+		{"cors-methods", "LLAMA_ARG_CORS_METHODS", nil},
+		{"cors-headers", "LLAMA_ARG_CORS_HEADERS", nil},
+		{"cors-credentials", "LLAMA_ARG_CORS_CREDENTIALS", nil},
+		{"no-cors-credentials", "", nil},
 		{"cache-prompt", "LLAMA_ARG_CACHE_PROMPT", nil},
 		{"kv-unified-per-slot", "LLAMA_ARG_KV_UNIFIED_PER_SLOT", nil},
 		{"n-gpu-layers", "LLAMA_ARG_N_GPU_LAYERS", []string{"ngl", "gpu-layers"}},
@@ -309,6 +330,9 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	}
 	if provided["no-cache-prompt"] {
 		provided["cache-prompt"] = true
+	}
+	if provided["no-cors-credentials"] {
+		provided["cors-credentials"] = true
 	}
 	for _, option := range options {
 		if option.env == "" || provided[option.name] || slices.ContainsFunc(option.aliases, func(a string) bool { return provided[a] }) {
@@ -518,6 +542,19 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	}
 	if cfg.normalize < -1 {
 		return cfg, fmt.Errorf("llama.go: --embd-normalize must be at least -1")
+	}
+	if corsOrigins != "" {
+		cfg.cors = &serve.CORS{Methods: corsMethods, Headers: corsHeaders, Credentials: corsCredentials}
+		for _, origin := range strings.Split(corsOrigins, ",") {
+			if origin = strings.TrimSpace(origin); origin != "" {
+				cfg.cors.Origins = append(cfg.cors.Origins, origin)
+			}
+		}
+		if len(cfg.cors.Origins) > 1 && (slices.Contains(cfg.cors.Origins, "*") || slices.Contains(cfg.cors.Origins, "localhost")) {
+			return cfg, fmt.Errorf("llama.go: --cors-origins * and localhost cannot be combined with other origins")
+		}
+	} else if provided["cors-methods"] || provided["cors-headers"] || provided["cors-credentials"] {
+		return cfg, fmt.Errorf("llama.go: --cors-methods, --cors-headers and --cors-credentials need --cors-origins")
 	}
 	if prefix := cfg.apiPrefix; prefix != "" && (!strings.HasPrefix(prefix, "/") || strings.HasSuffix(prefix, "/")) {
 		return cfg, fmt.Errorf("llama.go: --api-prefix must start with a slash and end without one")
