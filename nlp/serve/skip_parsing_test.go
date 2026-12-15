@@ -1,36 +1,10 @@
 package serve
 
 import (
-	"encoding/json"
 	"strings"
 	"testing"
 )
 
-// rawStream reassembles a chat stream's reasoning and content deltas.
-func rawStream(t *testing.T, body string) (reasoning, content string) {
-	t.Helper()
-	var r, c strings.Builder
-	for line := range strings.SplitSeq(body, "\n") {
-		data, ok := strings.CutPrefix(line, "data: ")
-		if !ok || data == "[DONE]" {
-			continue
-		}
-		var event completionResponse
-		if err := json.Unmarshal([]byte(data), &event); err != nil {
-			t.Fatal(err)
-		}
-		if d := event.Choices[0].Delta; d != nil {
-			r.WriteString(derefString(d.ReasoningContent))
-			c.WriteString(derefString(d.Content))
-		}
-	}
-	return r.String(), c.String()
-}
-
-// With SkipChatParsing the reply is the raw model output, as llama-server's
-// --skip-chat-parsing returns it: the prompt still declares the tools and
-// opens thinking, but nothing is split or parsed and the prompt's opening
-// tag is not restored.
 func TestSkipChatParsing(t *testing.T) {
 	const raw = "Plan.\n</think>\n\n<tool_call>\n<function=weather>\n<parameter=city>\nParis\n</parameter>\n</function>\n</tool_call>"
 	var prompts []string
@@ -46,7 +20,7 @@ func TestSkipChatParsing(t *testing.T) {
 			choice.Message.ReasoningContent != nil || len(choice.Message.ToolCalls) != 0 {
 			t.Fatalf("%s: %+v", format, choice.Message)
 		}
-		if reasoning, content := rawStream(t, post(h, "/v1/chat/completions", strings.Replace(body, "{", `{"stream":true,`, 1)).Body.String()); reasoning != "" || content != raw {
+		if reasoning, content := streamParts(t, post(h, "/v1/chat/completions", strings.Replace(body, "{", `{"stream":true,`, 1)).Body.String()); reasoning != "" || content != raw {
 			t.Fatalf("%s stream: reasoning %q content %q", format, reasoning, content)
 		}
 	}
@@ -57,5 +31,23 @@ func TestSkipChatParsing(t *testing.T) {
 	msg := decodeReply(t, post(h, "/v1/chat/completions", `{"model":"qwen","messages":[{"role":"user","content":"Hi"},{"role":"assistant","reasoning_content":"Plan"}],"chat_template_kwargs":{"enable_thinking":true}}`)).Choices[0].Message
 	if msg.ReasoningContent != nil || *msg.Content != raw {
 		t.Fatalf("continued thought: %+v", msg)
+	}
+}
+
+func TestSkipChatParsingConstrainedPrefill(t *testing.T) {
+	h, err := newDefaultsHandler(t, GenerationDefaults{SkipChatParsing: true}, guidedEngine(`"a":1}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := func(field string) string {
+		return `{"model":"qwen","messages":[{"role":"user","content":"Hi"},{"role":"assistant",` + field + `}],"chat_template_kwargs":{"enable_thinking":true},"response_format":{"type":"json_object"}}`
+	}
+	w := post(h, "/v1/chat/completions", request(`"reasoning_content":"Plan"`))
+	if w.Code != 400 || !strings.Contains(w.Body.String(), "constrained output cannot continue") {
+		t.Fatalf("constrained thought: %d %s", w.Code, w.Body)
+	}
+	msg := decodeReply(t, post(h, "/v1/chat/completions", request(`"content":"{"`))).Choices[0].Message
+	if msg.Content == nil || *msg.Content != `{"a":1}` || msg.ReasoningContent != nil {
+		t.Fatalf("continued content: %+v", msg)
 	}
 }

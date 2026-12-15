@@ -26,12 +26,19 @@ int q8k_available(void) {
 static inline float32x4_t half_scales(const uint16_t *p) {
   return vcvt_f32_f16(vreinterpret_f16_u16(vld1_u16(p)));
 }
-static inline int32x4_t unsigned_scales(const uint8_t *p) {
-  uint32_t v;
-  memcpy(&v, p, 4);
-  return vreinterpretq_s32_u32(
-      vmovl_u16(vget_low_u16(vmovl_u8(vreinterpret_u8_u32(vdup_n_u32(v))))));
+// Each group has four low and four high scales. TBL widens the selected
+// bytes directly into the output lanes, zeroing the other three bytes.
+static inline uint8x16_t q4_scales(const q4_tile *w, int h) {
+  const uint8_t *scale = (const uint8_t *)&w->scale;
+  return vcombine_u8(vld1_u8(scale + 8*h), vdup_n_u8(0));
 }
+
+static inline int32x4_t q4_lanes(uint8x16_t scales, int a, int b, int c, int d) {
+  const uint8x16_t lanes = {a,255,255,255, b,255,255,255,
+                            c,255,255,255, d,255,255,255};
+  return vreinterpretq_s32_u8(vqtbl1q_u8(scales, lanes));
+}
+
 static inline int32x4_t signed_scales(const int8_t *p) {
   int32_t v;
   memcpy(&v, p, 4);
@@ -72,12 +79,9 @@ static inline float32x4_t dot_q4_tile(const q8k_activation *x,
       QDOT4(3);
 #undef QDOT4
     }
-    const uint8_t *scale = (const uint8_t *)&w->scale;
-    uint16x8_t scales = vmovl_u8(vld1_u8(scale + 8 * h));
-    int32x4_t scale_lo = vreinterpretq_s32_u32(vmovl_u16(vget_low_u16(scales)));
-    sum = vmlaq_s32(sum, a, scale_lo);
-    int32x4_t scale_hi = vreinterpretq_s32_u32(vmovl_high_u16(scales));
-    sum = vmlaq_s32(sum, b, scale_hi);
+    uint8x16_t scales = q4_scales(w, h);
+    sum = vmlaq_s32(sum, a, q4_lanes(scales, 0, 1, 2, 3));
+    sum = vmlaq_s32(sum, b, q4_lanes(scales, 4, 5, 6, 7));
   }
   return vmulq_n_f32(vfmsq_f32(vmulq_f32(half_scales(w->d), vcvtq_f32_s32(sum)),
                                half_scales(w->dm),
@@ -314,13 +318,13 @@ I8MM_INLINE void dot_q4_pairs(const q8k_activation *x, const q4_tile *w,
         hi23[p] = vmmlaq_s32(hi23[p], hi, t[3]);
       }
     }
-    int32x4_t sl = unsigned_scales(w->scale[2*h]);
-    int32x4_t sh = unsigned_scales(w->scale[2*h+1]);
+    // I8MM accumulates two rows for each pair of output channels.
+    uint8x16_t scales = q4_scales(w, h);
     for (int p = 0; p < pairs; ++p) {
-      sum01[p] = vmlaq_s32(sum01[p], lo01[p], repeat_pair(sl, 0));
-      sum23[p] = vmlaq_s32(sum23[p], lo23[p], repeat_pair(sl, 1));
-      sum01[p] = vmlaq_s32(sum01[p], hi01[p], repeat_pair(sh, 0));
-      sum23[p] = vmlaq_s32(sum23[p], hi23[p], repeat_pair(sh, 1));
+      sum01[p] = vmlaq_s32(sum01[p], lo01[p], q4_lanes(scales, 0, 1, 0, 1));
+      sum23[p] = vmlaq_s32(sum23[p], lo23[p], q4_lanes(scales, 2, 3, 2, 3));
+      sum01[p] = vmlaq_s32(sum01[p], hi01[p], q4_lanes(scales, 4, 5, 4, 5));
+      sum23[p] = vmlaq_s32(sum23[p], hi23[p], q4_lanes(scales, 6, 7, 6, 7));
     }
   }
   float32x4_t d = half_scales(w->d), dm = half_scales(w->dm);

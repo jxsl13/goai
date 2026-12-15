@@ -91,7 +91,9 @@ func (s *server) complete(w http.ResponseWriter, r *http.Request, chat bool) {
 	}
 
 	if p := prepared.prefill; p != nil && !req.Stream {
-		if p.reasoning != "" {
+		// With reasoning_format none the restored thinking prefix in the
+		// content already holds a continued thought.
+		if p.reasoning != "" && (prepared.reasoning == nil || prepared.reasoning.extract) {
 			reasoning = new(p.reasoning + derefString(reasoning))
 		}
 		text = p.content + text
@@ -149,7 +151,13 @@ func (s *server) complete(w http.ResponseWriter, r *http.Request, chat bool) {
 		for i := range reply.ToolCalls {
 			reply.ToolCalls[i].Index = new(i)
 		}
-		if err := send(choice{Delta: &message{Content: reply.Content, ReasoningContent: reply.ReasoningContent, ToolCalls: reply.ToolCalls}, Logprobs: scores}); err != nil {
+		// Reasoning and content travel in separate deltas, as without tools.
+		if reply.ReasoningContent != nil {
+			if err := send(choice{Delta: &message{ReasoningContent: reply.ReasoningContent}}); err != nil {
+				return
+			}
+		}
+		if err := send(choice{Delta: &message{Content: reply.Content, ToolCalls: reply.ToolCalls}, Logprobs: scores}); err != nil {
 			return
 		}
 		scores = nil
@@ -219,7 +227,8 @@ func (s *server) generate(ctx context.Context, stream Stream, req generationRequ
 	if chat && req.reasoning != nil {
 		if req.reasoning.extract {
 			split = newReasoningSplitter(req.reasoning.open, req.reasoning.close, req.reasoning.opened, req.reasoning.atTag)
-		} else {
+		} else if req.prefill == nil || send == nil {
+			// Streamed continuations carry only new text.
 			prefix = req.reasoning.prefix
 		}
 	}

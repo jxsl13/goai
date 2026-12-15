@@ -48,7 +48,7 @@ func TestChatTemplateFileAndJinja(t *testing.T) {
 		want string
 	}{
 		{[]string{"--chat-template-file", file, "--chat-template", "chatml"}, "only one"},
-		{[]string{"--chat-template-file", filepath.Join(dir, "missing.jinja")}, "no such file"},
+		{[]string{"--chat-template-file", filepath.Join(dir, "missing.jinja")}, "missing.jinja"}, // the OS wording differs on Windows
 		{[]string{"--chat-template-file", plain}, "not a Jinja template"},
 	} {
 		if _, err := parseSettings(append([]string{"-m", "fixture.gguf"}, c.args...), io.Discard, noEnvironment); err == nil || !strings.Contains(err.Error(), c.want) {
