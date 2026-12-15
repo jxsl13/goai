@@ -76,6 +76,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	var alias string
 	var keyLists, keyFiles []string
 	var speculative, calibrate, kvType, fit string
+	var rerank bool
 	var offload string
 	var loadMode string
 	var reasoning, reasoningFormat, reasoningEffort, templateFile string
@@ -140,7 +141,8 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	fs.IntVar(&cfg.parallel, "parallel", -1, "number of server slots, -1 for adaptive admission")
 	fs.IntVar(&cfg.threads, "threads", -1, "CPU worker limit for Go operations, -1 to keep the Go runtime setting")
 	fs.BoolVar(&cfg.embedding, "embedding", false, "serve sentence embeddings for this GGUF")
-	fs.StringVar(&cfg.pooling, "pooling", "", "embedding pooling: mean, cls, last, or checkpoint default")
+	fs.StringVar(&cfg.pooling, "pooling", "", "embedding pooling: mean, cls, last, rank, or checkpoint default")
+	fs.BoolVar(&rerank, "rerank", false, "serve /rerank with a reranking GGUF (implies --embedding --pooling rank)")
 	fs.IntVar(&cfg.normalize, "embd-normalize", 2, "embedding normalization: -1 none, 0 max absolute, 1 L1, 2 L2, or higher p-norm")
 	fs.IntVar(&cfg.batchSize, "batch-size", 512, "maximum token rows per scheduler iteration")
 	fs.BoolVar(&cfg.spmInfill, "spm-infill", false, "use the suffix/prefix/middle order for /infill instead of prefix/suffix/middle")
@@ -388,6 +390,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		{"threads", "LLAMA_ARG_THREADS", []string{"t"}},
 		{"embedding", "LLAMA_ARG_EMBEDDINGS", []string{"embeddings"}},
 		{"pooling", "LLAMA_ARG_POOLING", nil},
+		{"rerank", "LLAMA_ARG_RERANKING", []string{"reranking"}},
 		{"embd-normalize", "", nil},
 		{"batch-size", "LLAMA_ARG_BATCH", []string{"b"}},
 		{"ubatch-size", "LLAMA_ARG_UBATCH", []string{"ub"}},
@@ -729,6 +732,13 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		if err := cfg.validateCPUSettings(); err != nil {
 			return cfg, err
 		}
+	}
+	if rerank {
+		// llama-server's --rerank turns on embeddings with rank pooling.
+		if cfg.pooling != "" && cfg.pooling != "rank" {
+			return cfg, fmt.Errorf("llama.go: --rerank needs --pooling rank, not %s", cfg.pooling)
+		}
+		cfg.embedding, cfg.pooling = true, "rank"
 	}
 	if cfg.embedding {
 		if err := cfg.validateNoAdapters(); err != nil {

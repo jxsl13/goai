@@ -1447,3 +1447,47 @@ including the warm-up.
 
 Throughput rose 4.18% in this pair. The new result reaches 88.03% of
 the earlier 64-slot rate. The 95% target remains open.
+
+### Q4_K byte pairs in Metal projections (#1928)
+
+After masking the two nibbles in a packed word, the shader reads its
+two bytes as a vector to form the matrix fragment. The scale, minimum,
+activation packing and accumulation order are unchanged.
+
+Three alternating process pairs per Q4_K_M model compared this change
+with `3be57897e` on M2 Pro using Go 1.27.5. Each paged sequence began
+with 128 prompt tokens and eight warm-up steps before 32 timed greedy
+decode steps. All token IDs and final float32 logits matched bit for
+bit in the 12 comparisons. Rates are median total tokens/s. Changes
+are the medians of paired throughput differences in percent.
+
+| Model | Streams | Previous | Byte pairs | Paired change |
+| --- | ---: | ---: | ---: | ---: |
+| Qwen3.5-9B | 8 | 142.62 | 142.55 | −0.21% |
+| Qwen3.5-9B | 16 | 171.79 | 177.06 | +2.86% |
+| Qwen3-8B | 8 | 172.41 | 172.15 | −0.16% |
+| Qwen3-8B | 16 | 210.02 | 221.58 | +5.50% |
+
+Two alternating automatic server pairs replayed the same 64-client
+Qwen3.5-9B short trace as above using Transformers 5.27.1. Every launch
+chose 16 slots and a 32-row mixed chunk. Median total output rose from
+156.19 to 162.47 tok/s (+4.02% paired) and the median per-stream gap
+fell from 92.58 to 88.54 ms. A separate updated server with 64 fixed
+slots delivered 179.11 tok/s at 298.36 ms. Automatic serving retained
+90.71% of that rate, below the 95% target.
+
+Each automatic pair matched 63 of 64 response text hashes. Request
+39 differed between builds in both pairs, but matched when run alone.
+Request 9 varied between repeats of the same build. All requests
+completed with 128 input and 256 output tokens. These HTTP results
+do not establish identical output under concurrent scheduling.
+
+For 4,096 × 4,096 Q4_K projections, every output bit matched at
+all 127 widths from 2 through 128 rows. A separate one-hot test
+checked adjacent values in all eight bands against CPU dequantization
+and failed when the two bytes were deliberately reversed.
+
+With request order held fixed, replaying jobs 33–48 as one paged
+batch produced identical IDs for all 4,096 generated tokens and
+bit-identical final float32 logits. This includes job 39. The cause
+of the concurrent HTTP difference remains unresolved.

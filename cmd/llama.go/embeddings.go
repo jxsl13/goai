@@ -17,6 +17,9 @@ const (
 	meanPool embeddingPooling = 1
 	clsPool  embeddingPooling = 2
 	lastPool embeddingPooling = 3
+	// rankPool scores a query-document prompt with the model's classifier,
+	// as llama.cpp's LLAMA_POOLING_TYPE_RANK.
+	rankPool embeddingPooling = 4
 )
 
 type embeddingEngine struct {
@@ -28,7 +31,8 @@ type embeddingEngine struct {
 	batchSlots  int
 	slot        chan struct{}
 	lastOnly    func([][]int) ([][]float32, error)
-	closed      bool // guarded by slot
+	classifier  *rankHead // scores rank-pooled states
+	closed      bool      // guarded by slot
 }
 
 func openEmbeddingModel(raw *gguf.RawFileHandle, options settings) (serve.Config, func(), error) {
@@ -63,7 +67,7 @@ func openEmbeddingModel(raw *gguf.RawFileHandle, options settings) (serve.Config
 	}
 	if value, ok := meta[arch+".pooling_type"]; ok && options.pooling == "" {
 		v, valid := metadataInt(value)
-		if !valid || v < int(meanPool) || v > int(lastPool) {
+		if !valid || v < int(meanPool) || v > int(rankPool) {
 			return cfg, nil, fmt.Errorf("llama.go: unsupported embedding pooling type %v", value)
 		}
 		pooling = embeddingPooling(v)
@@ -76,8 +80,23 @@ func openEmbeddingModel(raw *gguf.RawFileHandle, options settings) (serve.Config
 		pooling = clsPool
 	case "last":
 		pooling = lastPool
+	case "rank":
+		pooling = rankPool
 	default:
-		return cfg, nil, fmt.Errorf("llama.go: --pooling must be mean, cls, or last")
+		return cfg, nil, fmt.Errorf("llama.go: --pooling must be mean, cls, last, or rank")
+	}
+	var head *rankHead
+	if pooling == rankPool {
+		var err error
+		if head, err = readRankHead(raw, arch, width); err != nil {
+			return cfg, nil, err
+		}
+		cfg.Reranking = &serve.Reranking{}
+		if template, ok := meta["tokenizer.chat_template.rerank"].(string); ok {
+			cfg.Reranking.Template = template
+		} else if err := rerankTokens(meta, values, cfg.Reranking); err != nil {
+			return cfg, nil, err
+		}
 	}
 	tokenizer, err := ggufTokenizer(meta)
 	if err != nil {
@@ -131,10 +150,11 @@ func openEmbeddingModel(raw *gguf.RawFileHandle, options settings) (serve.Config
 	engine := &embeddingEngine{
 		encoder: encoder, width: width, pooling: pooling, normalize: normalize,
 		batchTokens: batchTokens, batchSlots: options.parallel, slot: make(chan struct{}, 1),
+		classifier: head,
 	}
 	if last, ok := encoder.(interface {
 		ForwardLastBatch([][]int) ([][]float32, error)
-	}); ok && pooling == lastPool {
+	}); ok && (pooling == lastPool || pooling == rankPool && arch != "bert") {
 		engine.lastOnly = last.ForwardLastBatch
 	}
 	cfg.Embedder = engine
@@ -221,6 +241,12 @@ func (e *embeddingEngine) forward(ctx context.Context, inputs [][]int) ([][]floa
 func (e *embeddingEngine) pool(states []float32) []float32 {
 	out := make([]float32, e.width)
 	switch e.pooling {
+	case rankPool:
+		// Causal models score their last token, encoders the first.
+		if e.lastOnly != nil || e.classifier.last {
+			return e.classifier.score(states[len(states)-e.width:])
+		}
+		return e.classifier.score(states[:e.width])
 	case clsPool:
 		copy(out, states)
 	case lastPool:
