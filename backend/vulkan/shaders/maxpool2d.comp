@@ -1,0 +1,37 @@
+#version 450
+
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer Input { uint source[]; };
+layout(std430, binding = 1) writeonly buffer Output { uint result[]; };
+layout(push_constant) uniform PoolShape {
+    uint planes;
+    int height, width, outHeight, outWidth, kernelSize, stride, pad;
+} s;
+
+void main() {
+    uint item = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * (gl_NumWorkGroups.x * gl_WorkGroupSize.x);
+    uint planeSize = uint(s.outHeight) * uint(s.outWidth);
+    if (item >= s.planes * planeSize) return;
+    uint plane = item / planeSize;
+    uint pixel = item % planeSize;
+    int y = int(pixel / uint(s.outWidth)) * s.stride - s.pad;
+    int x = int(pixel % uint(s.outWidth)) * s.stride - s.pad;
+    uint base = plane * uint(s.height) * uint(s.width);
+    // Integer ordering keeps subnormals intact on devices that flush FP32
+    // comparisons. NaNs never win and both signs of zero have the same key.
+    uint best = 0xff800000u;
+    int bestKey = -0x7f800000;
+    for (int iy = max(0, y); iy < min(s.height, y + s.kernelSize); ++iy) {
+        uint row = base + uint(iy) * uint(s.width);
+        for (int ix = max(0, x); ix < min(s.width, x + s.kernelSize); ++ix) {
+            uint v = source[row + uint(ix)];
+            int magnitude = int(v & 0x7fffffffu);
+            int key = (v & 0x80000000u) != 0u ? -magnitude : magnitude;
+            if (magnitude <= 0x7f800000 && key > bestKey) {
+                best = v;
+                bestKey = key;
+            }
+        }
+    }
+    result[item] = best;
+}

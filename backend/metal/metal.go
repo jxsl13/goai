@@ -1382,6 +1382,8 @@ func (Backend) Kernel(op backend.Op, dtype tensor.Dtype) (backend.Kernel, bool) 
 			return reflectPad2dF32, true
 		case backend.OpUpsample2D:
 			return resize2dF32, true
+		case backend.OpMaxPool2D:
+			return maxPool2dF32, true
 		case backend.OpRFFT2:
 			return realFFTKernel(false), true
 		case backend.OpIRFFT2:

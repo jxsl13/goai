@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/internal/opfixture"
 	"github.com/jxsl13/goai/tensor"
 
 	_ "github.com/jxsl13/goai/backend/cpu"
@@ -85,3 +86,11 @@ func benchPool(b *testing.B, op backend.Op) {
 
 func BenchmarkMaxPool2D_cpu(b *testing.B) { benchPool(b, backend.OpMaxPool2D) }
 func BenchmarkAvgPool2D_cpu(b *testing.B) { benchPool(b, backend.OpAvgPool2D) }
+
+func TestMaxPool2DParity(t *testing.T) {
+	be, ok := backend.Get(backend.CPU)
+	if !ok {
+		t.Fatal("CPU backend unavailable")
+	}
+	opfixture.CheckMaxPool2D(t, be)
+}

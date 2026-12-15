@@ -160,6 +160,7 @@ func (u *UNet) Forward(ctx *backend.Context, x *tensor.Tensor) (*tensor.Tensor, 
 	if m := 1 << u.Depth(); x.Shape()[2]%m != 0 || x.Shape()[3]%m != 0 {
 		return nil, fmt.Errorf("vision: UNet.Forward needs height and width divisible by %d, got %v", m, x.Shape())
 	}
+	spatialCtx := unetSpatialContext(ctx, x)
 	features := []*tensor.Tensor{x}
 	h, err := u.stem.forward(ctx, x)
 	if err != nil {
@@ -168,7 +169,7 @@ func (u *UNet) Forward(ctx *backend.Context, x *tensor.Tensor) (*tensor.Tensor, 
 	features = append(features, h)
 	for i, stage := range u.stages {
 		if i == 0 {
-			if h, err = unetExec(ctx, backend.OpMaxPool2D, backend.PoolAttrs{Kernel: 3, Stride: 2, Pad: 1}, h); err != nil {
+			if h, err = unetExec(spatialCtx, backend.OpMaxPool2D, backend.PoolAttrs{Kernel: 3, Stride: 2, Pad: 1}, h); err != nil {
 				return nil, err
 			}
 		}
@@ -182,10 +183,9 @@ func (u *UNet) Forward(ctx *backend.Context, x *tensor.Tensor) (*tensor.Tensor, 
 	// The decoder starts at the deepest feature and walks back up; every block
 	// resizes to the next-shallower feature and concatenates it, except the last,
 	// which only resizes to the input size.
-	resizeCtx := unetResizeContext(ctx, x)
 	for i, convs := range u.decoder {
 		skip := features[len(features)-2-i]
-		up, err := unetExec(resizeCtx, backend.OpUpsample2D,
+		up, err := unetExec(spatialCtx, backend.OpUpsample2D,
 			backend.UpsampleAttrs{OutH: skip.Shape()[2], OutW: skip.Shape()[3], Mode: backend.UpsampleNearest}, h)
 		if err != nil {
 			return nil, err
@@ -207,13 +207,13 @@ func (u *UNet) Forward(ctx *backend.Context, x *tensor.Tensor) (*tensor.Tensor, 
 	return u.head.forward(ctx, h)
 }
 
-func unetResizeContext(ctx *backend.Context, x *tensor.Tensor) *backend.Context {
+func unetSpatialContext(ctx *backend.Context, x *tensor.Tensor) *backend.Context {
 	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" || x.Dtype() != tensor.F32 ||
 		ctx == nil || ctx.Backend == nil || ctx.Recorder != nil || ctx.HasOpBackendOverrides() {
 		return ctx
 	}
-	// The host-resident decoder features are cheap to upsample on the CPU.
-	// These cutoffs reflect end-to-end text-mask measurements on M2 Pro.
+	// These cutoffs reflect text-mask measurements with host-resident
+	// features on M2 Pro. Keep GPU dispatch for larger image batches.
 	shape := x.Shape()
 	pixels := shape[0] * shape[2] * shape[3]
 	switch ctx.Backend.Name() {
@@ -231,7 +231,7 @@ func unetResizeContext(ctx *backend.Context, x *tensor.Tensor) *backend.Context 
 	if _, ok := backend.Get(backend.CPU); !ok {
 		return ctx
 	}
-	return ctx.WithOpBackend(backend.OpUpsample2D, backend.CPU)
+	return ctx.WithLayerBackend(backend.CPU, backend.OpUpsample2D, backend.OpMaxPool2D)
 }
 
 func (c *unetConv) forward(ctx *backend.Context, x *tensor.Tensor) (*tensor.Tensor, error) {

@@ -1,6 +1,5 @@
-// Package spatialpad pads and crops the two spatial axes of NCHW tensors. The
-// pooling kernels and their gradients share it so padded pooling has one
-// definition: pad the input, pool without padding, and crop the gradient.
+// Package spatialpad implements spatial operations on the last two axes of NCHW
+// tensors, including padding, cropping, resizing and pooling.
 package spatialpad
 
 import (
