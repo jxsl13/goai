@@ -44,7 +44,7 @@ const (
 	whyCPU       = "llama.go schedules CPU work with the Go runtime; use --threads to cap it"
 	whyLog       = "llama.go writes its own log lines to stderr"
 	whyUI        = "llama.go has no web UI"
-	whyDraft     = "separate draft models are not supported; use --speculative prompt-lookup or mtp"
+	whyDraft     = "llama.go loads the --spec-draft-model GGUF whole onto Metal with binary16 KV"
 	whyDraftCPU  = "llama.go has no draft model to place on CPU threads"
 	whyLookup    = "llama.go sizes prompt-lookup drafts adaptively"
 	whyOffload   = "partial or per-tensor offload is not supported; use --n-gpu-layers 0 for CPU or all for Metal"
@@ -144,18 +144,14 @@ var llamaServerCompat = []compatFlag{
 	rej(whyDraft, true, "spec-draft-override-tensor", "otd", "override-tensor-draft"),
 	rej(whyDraft, false, "spec-draft-cpu-moe", "cmoed", "cpu-moe-draft"),
 	rej(whyDraft, true, "spec-draft-n-cpu-moe", "spec-draft-ncmoe", "ncmoed", "n-cpu-moe-draft"),
-	ign(whyLookup, true, "spec-draft-n-max"),
-	ign(whyLookup, true, "spec-draft-n-min"),
 	ign(whyLookup, true, "spec-draft-n-ubatch"),
 	rej(whyDraft, true, "spec-synth-len"),
 	rej(whyDraft, true, "spec-synth-rates"),
 	ign(whyLookup, true, "spec-draft-p-split", "draft-p-split"),
-	ign(whyLookup, true, "spec-draft-p-min", "draft-p-min"),
 	ign("llama.go samples on the host", false, "spec-draft-backend-sampling", "no-spec-draft-backend-sampling"),
-	rej(whyDraft, true, "spec-draft-sampling"),
+	def("llama.go drafts greedily", []string{"greedy"}, "spec-draft-sampling"),
 	rej(whyDraft, true, "spec-draft-device", "devd", "device-draft"),
 	rej(whyDraft, true, "spec-draft-ngl", "ngld", "gpu-layers-draft", "n-gpu-layers-draft"),
-	rej(whyDraft, true, "spec-draft-model", "md", "model-draft"),
 	def(whyDraft, []string{"f16"}, "spec-draft-type-k", "ctkd", "cache-type-k-draft"),
 	def(whyDraft, []string{"f16"}, "spec-draft-type-v", "ctvd", "cache-type-v-draft"),
 	ign(whyLookup, true, "spec-ngram-mod-n-min"),
@@ -304,10 +300,12 @@ func speculativeFromSpecType(list string) (string, error) {
 		return "off", nil
 	case len(types) == 1 && types[0] == "draft-mtp":
 		return "mtp", nil
+	case len(types) == 1 && types[0] == "draft-simple":
+		return "draft", nil
 	}
 	for _, t := range types {
 		if !strings.HasPrefix(t, "ngram-") {
-			return "", fmt.Errorf("llama.go: --spec-type %s is not supported: use none, draft-mtp, or ngram-* types; %s", list, whyDraft)
+			return "", fmt.Errorf("llama.go: --spec-type %s is not supported: use none, draft-simple, draft-mtp, or ngram-* types", list)
 		}
 	}
 	return "prompt-lookup", nil

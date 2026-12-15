@@ -54,9 +54,19 @@ func openPlannedEngine(raw *gguf.RawFileHandle, cfg settings, startup startupPla
 			config.ObserveDecode = engine.admission.observe
 		}
 	}
+	if plan.Speculation == gpu.SpeculativeDraft {
+		if config.Draft, err = openDraftModel(cfg, plan); err != nil {
+			dec.Close()
+			restoreCache()
+			return metalEngine{}, err
+		}
+	}
 	engine.scheduler, err = gpu.NewBatchScheduler(dec, config)
 	if err != nil {
 		dec.Close()
+		if config.Draft != nil {
+			config.Draft.Decoder.Close()
+		}
 		restoreCache()
 		return metalEngine{}, err
 	}
