@@ -139,3 +139,43 @@ func TestQ4ScaleLanes(t *testing.T) {
 		}
 	}
 }
+
+// Every code is 33 (a signed value of one). Select each group in turn
+// to check sign extension and lane order independently of another kernel.
+func TestQ6ScaleLanes(t *testing.T) {
+	const outputs, cols = 4, 256
+	scales := [...]int8{-128, 127, -1, 0, 1, -64, 63, -32, 31, -16, 15, -8, 7, -4, 3, -2}
+	raw := make([]byte, outputs*210)
+	for row := range outputs {
+		block := raw[row*210:][:210]
+		for i := range 128 {
+			block[i] = 0x11
+		}
+		for i := range 64 {
+			block[128+i] = 0xaa
+		}
+		for g := range scales {
+			block[192+g] = byte(scales[(g+row)%len(scales)])
+		}
+		binary.LittleEndian.PutUint16(block[208:], 0x3c00)
+	}
+	w, err := uploader(t).UploadQuant(raw, uint32(gguf.Q6_K), outputs, cols)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	for g := range scales {
+		x := tensor.New(tensor.F32, tensor.Shape{1, cols})
+		x.Storage().F32()[16*g] = 127
+		out, err := w.QMatMul(x)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for row, got := range out.Storage().F32()[:outputs] {
+			want := 127 * float32(scales[(g+row)%len(scales)])
+			if got != want {
+				t.Fatalf("group %d, output %d: got %g, want %g", g, row, got, want)
+			}
+		}
+	}
+}
