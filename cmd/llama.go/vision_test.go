@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/jxsl13/goai/nlp/serve"
 	"io"
 	"strings"
 	"testing"
@@ -76,5 +77,23 @@ func TestImageStream(t *testing.T) {
 	cancel()
 	if _, err := waiting.Next(canceled); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled wait: %v", err)
+	}
+}
+
+func TestImageAdmissionCancellation(t *testing.T) {
+	e := &imageEngine{slot: make(chan struct{}, 1)}
+	e.slot <- struct{}{}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := e.SubmitImage(ctx, serve.ImageRequest{}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("queued request: %v", err)
+	}
+	<-e.slot
+	e.closed = true
+	if _, err := e.SubmitImage(context.Background(), serve.ImageRequest{}); err == nil {
+		t.Fatal("closed engine admitted an image")
+	}
+	if len(e.slot) != 0 {
+		t.Fatal("failed admission kept the image slot")
 	}
 }

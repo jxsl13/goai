@@ -908,6 +908,9 @@ func (cfg settings) validateNoAdapters() error {
 }
 
 func (cfg settings) validateCPUSettings() error {
+	if cfg.mmproj != "" {
+		return fmt.Errorf("llama.go: --mmproj needs Metal generation")
+	}
 	if cfg.contextShift {
 		return fmt.Errorf("llama.go: --context-shift needs Metal generation")
 	}
