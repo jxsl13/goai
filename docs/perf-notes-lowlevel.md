@@ -347,3 +347,30 @@ The table path reached 35.0% of the probe for IQ2_XXS and
 quartet-first accumulation gave no repeatable improvement on that
 shape. The original decode path remains the baseline for
 [#1823](https://github.com/jxsl13/goai/issues/1823).
+
+## Metal IQ2_XXS and IQ2_XS sign expansion
+
+The decoder duplicates each sign byte at bit positions 10 and 24 with
+one multiplication. Four shifts then align the sign pairs with bits 15
+and 31 of the packed half lanes. IQ2_XXS also reads the four indices of
+a band together using two aligned 16-bit loads.
+
+On an M2 Pro with Go 1.27.5, the resident matvec below used one input
+row. Each entry is the median of three interleaved process runs against
+`dfbc09e63`. Each process timed six groups of eight projections with
+GPU timestamps after a warm-up. The final column uses the read probe
+from each process.
+
+| Format | Inputs × outputs | Baseline GB/s | New GB/s | New probe share |
+| --- | ---: | ---: | ---: | ---: |
+| IQ2_XXS | 2,048 × 5,632 | 89.59 | 95.40 | 51.67% |
+| IQ2_XXS | 4,096 × 8,193 | 98.95 | 104.73 | 56.62% |
+| IQ2_XXS | 4,096 × 65,536 | 117.45 | 126.56 | 68.46% |
+| IQ2_XS | 2,048 × 5,632 | 98.25 | 105.25 | 56.95% |
+| IQ2_XS | 4,096 × 8,193 | 100.83 | 113.34 | 61.11% |
+| IQ2_XS | 4,096 × 65,536 | 124.62 | 131.30 | 70.97% |
+
+All output bits matched across seven shapes per format. Removing the
+upper copy of the sign byte failed the mapped scalar-reference tests
+for both formats at 256 and 257 outputs. IQ2_XS crossed the 70% target
+at 4,096 × 65,536. IQ2_XXS still falls short on that shape.
