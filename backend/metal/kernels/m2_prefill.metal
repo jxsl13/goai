@@ -269,7 +269,7 @@ kernel void qk_projection_half_matrix(device const half2 *x [[buffer(0)]],
 constant bool raggedPrefill [[function_constant(14)]];
 constant ushort shortPrefillStripe [[function_constant(20)]];
 
-// Split four token tiles between two workgroups for the wider homogeneous projections.
+// Split four or six token tiles between two workgroups for homogeneous projections.
 // The smaller Q/K/V segments share one dispatch and reuse each decoded weight across the batch.
 template<bool sixBit, bool split>
 inline void project_tile(device const half2 *x, device const uchar *weights,
@@ -277,7 +277,7 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
                          uint weightRow, uint tileGroup, ushort lane, bool ragged = false) {
     ushort2 pos = fragment_position(lane);
     uint row = outputRow + pos.x;
-    ushort tiles = split && tokenTiles == 4 ? 2 : tokenTiles;
+    ushort tiles = split && tokenTiles >= 4 ? tokenTiles / 2 : tokenTiles;
     uint firstTile = tileGroup * tiles;
     // Reusing the high words pays off for one tile or split four-tile batches.
     bool reuseQ6High = sixBit && (tokenTiles == 1 || tokenTiles == 4);
@@ -285,7 +285,7 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
     uint bytes = sixBit ? 210 : 144;
     uint sourceRow = ragged ? min(row, s.outputs-1) : weightRow + pos.x;
     device const uchar *block = weights + ulong(sourceRow) * blocks * bytes;
-    float2 sum[4] = {};
+    float2 sum[6] = {};
 
     for (uint b = 0; b < blocks; b++, block += bytes) {
         float d = *(device const half *)(block + (sixBit ? 208 : 0));

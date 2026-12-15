@@ -31,26 +31,32 @@ func (b *batchedMetalDecoder) NewSequenceForPrompt(prompt []int) gpudecode.Batch
 	if len(prompt) == 0 {
 		return nil
 	}
-	return b.newSequenceForPrompt(prompt, false, nil)
+	return b.newSequenceForPrompt(prompt, false)
 }
 
 func (b *batchedMetalDecoder) newSequenceForMTP(prompt []int) gpudecode.BatchSequence {
-	return b.newSequenceForPrompt(prompt, true, nil)
+	return b.newSequenceForPrompt(prompt, true)
 }
 
 // NewLoRASequenceForPrompt is NewSequenceForPrompt for a sequence with its own
 // adapter scales. It reuses only KV computed with the same scales and returns
 // nil when the scales are invalid or every slot is live.
 func (b *batchedMetalDecoder) NewLoRASequenceForPrompt(prompt []int, scales []float32) gpudecode.BatchSequence {
-	if len(prompt) == 0 || b.lora == nil || b.lora.checkScales(scales) != nil {
-		return nil
-	}
-	return b.newSequenceForPrompt(prompt, false, scales)
-}
-
-func (b *batchedMetalDecoder) newSequenceForPrompt(prompt []int, mtp bool, scales []float32) gpudecode.BatchSequence {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if len(prompt) == 0 || b.lora.checkScales(scales) != nil {
+		return nil
+	}
+	return b.newSequenceForPromptLocked(prompt, false, scales)
+}
+
+func (b *batchedMetalDecoder) newSequenceForPrompt(prompt []int, mtp bool) gpudecode.BatchSequence {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.newSequenceForPromptLocked(prompt, mtp, nil)
+}
+
+func (b *batchedMetalDecoder) newSequenceForPromptLocked(prompt []int, mtp bool, scales []float32) gpudecode.BatchSequence {
 	if b.model == nil {
 		return nil
 	}
