@@ -2,6 +2,7 @@ package serve
 
 import (
 	"encoding/json"
+	"fmt"
 	"math"
 	"net/http"
 	"slices"
@@ -40,6 +41,9 @@ type rerankResult struct {
 	score float64
 	text  string
 }
+
+// maxRerankTokens bounds the tokens of all prompts of one rerank request.
+const maxRerankTokens = maxRequestBytes
 
 func (s *server) rerank(w http.ResponseWriter, r *http.Request) {
 	request, err := readJSONRequest[rerankRequest](w, r)
@@ -95,6 +99,9 @@ func (s *server) rerank(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "rerank text must not contain control tokens")
 		return
 	}
+	// Every prompt repeats the query, so a request within the body limit
+	// could otherwise expand to gigabytes of tokens. Cap the sum, checked
+	// while tokenizing, at as many tokens as the body limit has bytes.
 	prompts := make([][]int, len(documents))
 	total := 0
 	for i, document := range documents {
@@ -103,7 +110,11 @@ func (s *server) rerank(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "invalid_request", "rerank prompt does not fit the context")
 			return
 		}
-		total += len(prompts[i])
+		if total += len(prompts[i]); total > maxRerankTokens {
+			writeError(w, http.StatusBadRequest, "invalid_request",
+				fmt.Sprintf("rerank prompts exceed %d tokens in total; send fewer documents or a shorter query", maxRerankTokens))
+			return
+		}
 	}
 	scores, err := s.cfg.Embedder.Embed(r.Context(), prompts)
 	if err != nil {

@@ -328,12 +328,12 @@ dropped, and generation goes on. Requests can set `n_keep` and `n_discard`.
 `max_tokens` may then exceed the room the prompt leaves, and `-n -1`
 generates until a stop.
 
-llama-server rotates the cached keys of the tokens it keeps, so they still
-carry what they saw of the dropped tokens. llama.go recomputes the kept tokens
-instead: they then attend only to each other. So replies agree up to the first
-shift and may differ after it. The recomputation costs one prefill of the kept
-tokens per shift. It works for every Metal model, Qwen3.5's recurrent layers
-included. CPU-only serving refuses `--context-shift`.
+On Metal, attention-only models reuse the unchanged prefix and recompute
+the tokens that moved after the gap. A shared or published partial page
+is replayed from its start. Recurrent models such as Qwen3.5 rebuild the
+shortened history. The moved tokens now attend only to the retained
+history, so replies can differ from llama-server after a shift.
+CPU-only serving refuses `--context-shift`.
 
 ## Split models
 
@@ -455,7 +455,9 @@ and its `cls.output` classifier. Requests with `documents` get Jina's reply
 TEI's (a bare array with `score`, and `text` when `return_text` is set);
 `top_n` keeps the best documents. Unlike llama-server, llama.go refuses a
 query or document that contains control tokens instead of parsing them into
-the prompt.
+the prompt. The total limit is 1,048,576 prompt tokens per request,
+including the repeated query and template for each document. Split
+larger document lists across requests.
 
 ```bash
 llama.go -m qwen3-reranker-0.6b-q8_0.gguf --rerank
