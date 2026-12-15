@@ -397,3 +397,40 @@ func TestMappedQKVGroupOffsets(t *testing.T) {
 		})
 	}
 }
+
+func TestQuantResidualFallbackPreservesBarrier(t *testing.T) {
+	if !Available() {
+		t.Skip("requires Metal")
+	}
+	const rows, k, n = 2, 256, 8
+	device := Backend{}
+	weight, err := device.UploadDecodeWeight(make([]byte, n*144), uint32(gguf.Q4_K), n, k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer weight.Close()
+	x, err := device.NewDecodeBuffer(make([]float32, rows*k))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer x.Release()
+	out, err := device.NewDecodeBuffer(make([]float32, rows*n))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer out.Release()
+	rec, err := NewRecorder()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rec.Free()
+	if err := rec.Barrier(); err != nil {
+		t.Fatal(err)
+	}
+	if err := (decodeRecorder{rec}).QMatMulResidentAcc(x, weight, out, rows); err != gpudecode.ErrQuantAccUnsupported {
+		t.Fatalf("accumulate outside the paired shape returned %v", err)
+	}
+	if !rec.pendingBarrier {
+		t.Fatal("declining a fused residual consumed the pending barrier")
+	}
+}
