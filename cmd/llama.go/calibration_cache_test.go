@@ -33,6 +33,7 @@ func TestCalibrationCacheKeyTracksRevisionModelAndPower(t *testing.T) {
 	}{
 		{"revision", func(k *calibrationKey) { k.Revision = "new" }},
 		{"model", func(k *calibrationKey) { k.Model = "second" }},
+		{"metadata", func(k *calibrationKey) { k.MetadataOverrides = "override" }},
 		{"GPU family", func(k *calibrationKey) { k.GPUName = "Apple M4 Pro" }},
 		{"power source", func(k *calibrationKey) { k.OnBattery = true }},
 		{"low power", func(k *calibrationKey) { k.LowPower = true }},

@@ -23,6 +23,7 @@ type settings struct {
 	modelSource                   checkpoint.Source
 	loadMode                      gguf.LoadMode
 	ropeFreqBase                  float64 // replaces the GGUF's rope.freq_base when positive
+	kvOverrides                   []kvOverride
 	ropeFreqScale                 float64 // linear RoPE frequency scale; 0 keeps the model's
 	ropeScaling                   string  // "none" or "linear" replaces the model's scaling type
 	host, apiPrefix, chatTemplate string
@@ -94,6 +95,11 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	fs.StringVar(&cfg.modelSource.Path, "model", "", "local GGUF file or first shard")
 	fs.StringVar(&loadMode, "load-mode", "auto", "checkpoint loading: auto, mmap, or none (buffered)")
 	fs.Float64Var(&cfg.ropeFreqBase, "rope-freq-base", 0, "RoPE base frequency; 0 uses the model's")
+	fs.Func("override-kv", "override model metadata: KEY=TYPE:VALUE,... with type int, float, bool or str", func(value string) error {
+		overrides, err := parseKVOverrides(value)
+		cfg.kvOverrides = append(cfg.kvOverrides, overrides...)
+		return err
+	})
 	fs.Float64Var(&cfg.ropeFreqScale, "rope-freq-scale", 0, "linear RoPE frequency scale, expands context by 1/N; 0 uses the model's")
 	var ropeScale float64
 	fs.Float64Var(&ropeScale, "rope-scale", 0, "linear RoPE context scaling factor, expands context by N; 0 uses the model's")
