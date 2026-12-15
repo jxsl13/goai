@@ -53,8 +53,9 @@ func (cfg *settings) ropeScaleSettings(scale float64, scaleGiven, freqScaleGiven
 			cfg.ropeFreqScale = 1 / scale
 		}
 	}
-	if !(cfg.ropeFreqScale >= 0) || math.IsInf(cfg.ropeFreqScale, 0) {
-		return fmt.Errorf("llama.go: --rope-freq-scale must be positive, or 0 for the model's")
+	// The GGUF loaders receive the factor 1/scale as float32.
+	if factor := float32(1 / cfg.ropeFreqScale); cfg.ropeFreqScale != 0 && !(factor > 0 && factor <= math.MaxFloat32) {
+		return fmt.Errorf("llama.go: --rope-freq-scale and --rope-scale must be positive with a float32 factor, or 0 for the model's")
 	}
 	switch cfg.ropeScaling {
 	case "", "none", "linear":

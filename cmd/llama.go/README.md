@@ -96,8 +96,8 @@ preflight answer. Preflight requests are answered before the API key check.
 
 `--rope-freq-base N` (or `LLAMA_ARG_ROPE_FREQ_BASE`) replaces the model's
 RoPE base frequency, as in llama-server. For llama, qwen2, qwen3, granite and
-phi3 models, `--rope-freq-scale N` or `--rope-scale 1/N` sets linear position
-interpolation and `--rope-scaling none|linear` replaces the model's scaling
+phi3 models, `--rope-freq-scale N` (or its inverse, `--rope-scale 1/N`) sets
+linear position interpolation and `--rope-scaling none|linear` replaces the model's scaling
 type. YaRN options are refused; llama.go reads YaRN from the GGUF.
 
 Set the HTTP request read and response write deadlines in seconds with
