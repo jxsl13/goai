@@ -64,3 +64,30 @@ func TestCORS(t *testing.T) {
 		})
 	}
 }
+
+// TestCORSCredentialsOnActualResponses checks that a credentialed fetch from
+// an allowed origin gets Allow-Credentials on the response itself.
+func TestCORSCredentialsOnActualResponses(t *testing.T) {
+	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	for _, tc := range []struct {
+		name   string
+		cors   CORS
+		origin string
+		want   string
+	}{
+		{"listed with credentials", CORS{Origins: []string{"https://app.example"}, Credentials: true}, "https://app.example", "true"},
+		{"any with credentials", CORS{Origins: []string{"*"}, Credentials: true}, "https://x.example", "true"},
+		{"without credentials", CORS{Origins: []string{"https://app.example"}}, "https://app.example", ""},
+		{"no origin, nothing allowed", CORS{Origins: []string{"*"}, Credentials: true}, "", ""},
+	} {
+		r := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+		if tc.origin != "" {
+			r.Header.Set("Origin", tc.origin)
+		}
+		w := httptest.NewRecorder()
+		tc.cors.Handler(ok).ServeHTTP(w, r)
+		if got := w.Header().Get("Access-Control-Allow-Credentials"); got != tc.want || w.Code != http.StatusNoContent {
+			t.Errorf("%s: status %d, Allow-Credentials %q, want %q", tc.name, w.Code, got, tc.want)
+		}
+	}
+}

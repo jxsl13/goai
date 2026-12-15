@@ -71,12 +71,15 @@ func (c CORS) Handler(next http.Handler) http.Handler {
 			h.Set("Access-Control-Allow-Origin", origin)
 			h.Add("Vary", "Origin")
 		}
+		// Browsers check Allow-Credentials on the actual response of a
+		// credentialed request too, not only on the preflight.
+		if c.Credentials && h.Get("Access-Control-Allow-Origin") != "" {
+			h.Set("Access-Control-Allow-Credentials", "true")
+		}
 		if r.Method == http.MethodOptions {
-			credentials := "false"
-			if c.Credentials {
-				credentials = "true"
+			if !c.Credentials {
+				h.Set("Access-Control-Allow-Credentials", "false")
 			}
-			h.Set("Access-Control-Allow-Credentials", credentials)
 			h.Set("Access-Control-Allow-Methods", c.Methods)
 			h.Set("Access-Control-Allow-Headers", c.Headers)
 			w.WriteHeader(http.StatusOK)
