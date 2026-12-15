@@ -43,7 +43,11 @@ func TestMappedWideIQ1TailDecode(t *testing.T) {
 	if !metal.Available() {
 		t.Skip("requires Metal")
 	}
-	testMappedGridAndFourBitDecode(t, 32769, 4096)
+	// Exercise the compact and wide IQ1 pipelines in the same process so a
+	// cache key that omits the row count cannot pass by compiling first.
+	for _, n := range []int{32769, 49153, 65537} {
+		t.Run(fmt.Sprint(n), func(t *testing.T) { testMappedGridAndFourBitDecode(t, n, 4096) })
+	}
 }
 
 func testMappedGridAndFourBitDecode(t *testing.T, n, k int) {
@@ -52,7 +56,7 @@ func testMappedGridAndFourBitDecode(t *testing.T, n, k int) {
 	var sampledRows []int
 	if n >= 32768 {
 		// Check both sides of a complete tile boundary and the single tail.
-		sampledRows = []int{0, 127, 128, n - 2, n - 1}
+		sampledRows = []int{0, 127, 128, 255, 256, n - 2, n - 1}
 	}
 	for _, format := range []struct {
 		qt        gguf.QuantType
