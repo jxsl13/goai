@@ -551,3 +551,80 @@ func TestMetalDenseCacheOnlyPrefill(t *testing.T) {
 		}
 	}
 }
+
+func TestMetalPagedDecodeOverlap(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires paged Metal KV")
+	}
+	for _, arch := range []string{"llama", "qwen35"} {
+		t.Run(arch, func(t *testing.T) {
+			const limit = 2*metalKVPageTokens + 3
+			raw := batchPrefixFixture(t, arch, limit)
+			open := func(async bool) *batchedMetalDecoder {
+				d, err := NewBatchedMetalFromGGUF(raw, 2, limit, WithMetalKVPoolTokens(4*metalKVPageTokens))
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(d.Close)
+				b := d.(*batchedMetalDecoder)
+				b.model.ops.asyncEncode = async
+				return b
+			}
+			run := func(async bool) ([]int32, []float32) {
+				d := open(async)
+				seq := d.NewSequence()
+				defer seq.Release()
+				peer := d.NewSequence()
+				defer peer.Release()
+				active := []gpudecode.BatchSequence{seq}
+				var ids []int32
+				for i := 0; i < limit-2; i++ {
+					if i == 3 {
+						if err := d.reserveBatchKV([]gpudecode.BatchSequence{peer}, [][]int32{{1}}); err != nil {
+							t.Fatal(err)
+						}
+						if !d.paged.dirty {
+							t.Fatal("missing peer page update")
+						}
+					}
+					next, err := d.Decode(active, []int32{int32(1 + i%24)})
+					if err != nil {
+						t.Fatal(err)
+					}
+					ids = append(ids, next[0])
+					if d.paged.dirty || len(d.paged.pages[0]) != metalKVPages(i+1) {
+						t.Fatalf("step %d: unexpected page reservation or pending table upload", i)
+					}
+					if (d.nextDecode != nil) != (async && (i+1)%metalKVPageTokens != 0) {
+						t.Fatalf("step %d: unexpected staged decode", i)
+					}
+				}
+				logits, err := d.Logits(active, []int32{9})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer logits.Free()
+				if (d.nextDecode != nil) != async {
+					t.Fatal("unexpected staging after logit request")
+				}
+				values := make([]float32, logits.Cols())
+				if err := logits.DownloadF32(values); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := d.Decode(active, []int32{10}); err != nil || d.nextDecode != nil {
+					t.Fatalf("context end: %v", err)
+				}
+				retained := make([]float32, len(values))
+				if err := logits.DownloadF32(retained); err != nil || !slices.Equal(values, retained) {
+					t.Fatal("decode overwrote caller-owned logits")
+				}
+				return ids, values
+			}
+			want, ref := run(false)
+			got, values := run(true)
+			if !slices.Equal(got, want) || !slices.Equal(values, ref) {
+				t.Fatal("paged overlap changed predictions or logits")
+			}
+		})
+	}
+}

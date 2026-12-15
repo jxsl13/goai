@@ -1099,3 +1099,42 @@ Control lengths 24, 32, 48 and 96 varied by less than 1% in the final
 comparison. After 57, 64, 96, 121, 126, 127 and 128 tokens, the complete
 next-token logit vectors matched the baseline bit for bit on both models.
 These timings exclude first-use pipeline compilation.
+
+### Overlapping single-stream paged Metal decode (#1928)
+
+While Metal executes the current token, the host records the next token's
+layers through final normalization. The output projection waits until the
+caller supplies its logit buffer. Each 32-token KV page ends the lookahead.
+A page-table update or a change of sequence or batch invalidates staged
+work. LoRA and MTP keep the synchronous batch path.
+
+On the 19-core M2 Pro with Go 1.27.5, one active sequence occupied a
+16-slot decoder with a 4,096-token paged pool. Each run used a 128-token
+prompt, eight warm-up tokens and 64 timed tokens. After discarding one
+warm-up pair, four pairs alternated synchronous and overlapped recording
+on the same decoder. These Q4_K_M results show median tokens/s and the
+median paired throughput change. Token IDs and final float32 logits
+matched exactly in every run.
+
+| Model | Synchronous | Overlapped | Gain |
+| --- | ---: | ---: | ---: |
+| Qwen3-8B | 32.08 | 33.89 | 5.54% |
+| Qwen3.5-9B | 30.12 | 31.09 | 3.21% |
+| Qwen3.5-2B | 96.83 | 103.00 | 6.40% |
+
+One 9B pair slowed from 30.14 to 28.85 tok/s. The other three improved.
+A separate test requested independently owned logits on every step and
+selected the maximum on the GPU. Its median paired gains were 5.75%,
+5.67% and 5.98% respectively.
+
+Three alternating loopback server pairs compared b58bfb1c6 with this
+change on Qwen3-8B using `--calibrate off -np 16 -c 8192`. Each process
+warmed up with 12 tokens, then answered the same Python coding prompt
+with prompt caching disabled. All nine pairs returned identical 96-token
+answers within each mode. Rates include prompt processing and HTTP time.
+
+| Request | Previous tok/s | Overlapped tok/s | Paired gain |
+| --- | ---: | ---: | ---: |
+| Greedy, speculation off | 31.52 | 33.03 | 4.73% |
+| Temperature 0.6, seed 123, speculation off | 30.93 | 32.43 | 4.72% |
+| Greedy, automatic speculation | 31.75 | 33.05 | 4.10% |
