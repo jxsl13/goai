@@ -1003,3 +1003,32 @@ A convolution reference with a ragged channel count and an exceptional
 activation checks the scalar tail and the recurrent checkpoint. The
 reference also detects a deliberately unfused tap update. The 9B
 decode result remains below the 90% target in #1797.
+
+### Table lookup for resident ARM64 Q5_K codes
+
+The M2 Pro resident path stores five-bit codes as byte offsets into
+the float32 encodings of 32 through 63. One NEON table lookup supplies
+the exponent and the code bits. The packed bias subtracts 32 times
+the group gain, so the fused affine produces the same weight. Packing
+checks that the adjusted bias is exactly representable and preserves
+the original layout for weights that fail the check. The packed block
+size and the projection reduction order stay the same.
+
+For Qwen3.5-9B Q4_K_M on the M2 Pro, the native Q5_K probe measured
+about 1.39 to 1.15 ms for the 4,096 × 4,096 DeltaNet projection and
+2.71 to 2.25 ms for the 4,096 × 8,192 projection. The paired-output
+variant and the separate-header layout showed no repeatable gain.
+
+Go 1.27.5 used eight workers in the full model. Eight same-process
+pairs of 24 decode steps had median paired gains of 1.44% on 9B and
+1.48% on 2B. The ordinary and rebased formats produced identical
+logits at all checked steps. Three separate pp128 runs per build,
+with background load present, measured medians of 49.32 and 50.61
+input tok/s on 9B and 200.12 and 209.25 on 2B. The first-prediction
+logit hashes matched.
+
+An unrelated local workload limited the eight-thread 9B decode replay
+to one pair within the background-load threshold. In that pair the
+original and rebased paths reached 15.98 and 16.98 tok/s. The quiet
+llama.cpp b13304 sample with `-dev none -ngl 0` reached 20.92 tok/s.
+This leaves the 90% CPU decode target in #1797 open.
