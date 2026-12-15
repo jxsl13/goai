@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- `llama.go --cache-list` (`-cl`) lists the Hugging Face models in the download cache (#1877) as llama-server does: one `owner/repository:TAG` line per repository and quantization tag, from first shards only, without projector and draft sidecars. The output for an empty cache is byte-identical to llama-server b13171's. `checkpoint.ListCached` implements it.
+
 - The llama-family GGUF loaders (llama, qwen2, qwen3, granite, phi3) apply linear RoPE scaling (#1877): `rope.scaling.factor` (or `rope.scale_linear`) with `rope.scaling.type` linear or absent becomes `LlamaConfig.RopeScale`, which divides positions on the CPU backends and in the GPU decoder. Such files were loaded without their scaling before. `llama.go` accepts `--rope-freq-scale`, `--rope-scale` and `--rope-scaling none|linear` (and `LLAMA_ARG_ROPE_FREQ_SCALE`, `LLAMA_ARG_ROPE_SCALE`, `LLAMA_ARG_ROPE_SCALING_TYPE`) for these architectures; with freq-scale 0.5, scale 4, scaling none, and scale 2 with base 100000, 48 greedy Qwen3-4B tokens match llama-server b13171 exactly. YaRN overrides stay refused.
 
 - `llama.go` accepts `--rope-freq-base` and `LLAMA_ARG_ROPE_FREQ_BASE` (#1877): the value replaces the GGUF's `rope.freq_base` before the model loads. With base 100000 (Qwen3-4B) and base 1000 (Gemma 3 1B, Phi-4-mini, Granite 4.2 3B, Qwen3.5 2B), 40–48 greedy chat tokens match llama-server b13171 exactly.

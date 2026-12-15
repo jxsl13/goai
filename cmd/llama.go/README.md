@@ -210,6 +210,8 @@ SHA-256 before caching. Choose a specific repository file with `--hf-file`
 or supply a direct download URL with `--model-url`. Add `--offline` to use
 the files already cached. Set `LLAMA_CACHE` to select the cache directory
 or `HF_TOKEN` to access a gated Hugging Face repository.
+`--cache-list` (or `-cl`) prints the cached Hugging Face models as
+`owner/repository:TAG`, the form `--hf-repo` accepts, in llama-server's format.
 
 ## Embeddings
 

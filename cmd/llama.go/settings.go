@@ -46,7 +46,7 @@ type settings struct {
 	explicitNormalize, explicitBatch          bool
 	unifiedKV, cachePrompt                    bool
 	speculative                               gpu.SpeculativeMode
-	version, listDevices                      bool
+	version, listDevices, cacheList           bool
 	device                                    string
 	generation                                serve.GenerationDefaults
 	userSet                                   map[string]bool
@@ -84,6 +84,8 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	var loraWithoutApply bool
 	fs.BoolVar(&cfg.version, "version", false, "show the build revision and Go version")
 	fs.BoolVar(&cfg.listDevices, "list-devices", false, "list available offload devices and exit")
+	fs.BoolVar(&cfg.cacheList, "cache-list", false, "list the Hugging Face models in the download cache and exit")
+	fs.BoolVar(&cfg.cacheList, "cl", false, "alias for --cache-list")
 	fs.StringVar(&cfg.device, "device", "", "offload device ID (see --list-devices)")
 	fs.StringVar(&cfg.modelSource.Path, "model", "", "local GGUF file or first shard")
 	fs.StringVar(&loadMode, "load-mode", "auto", "checkpoint loading: auto, mmap, or none (buffered)")
@@ -332,6 +334,10 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		return cfg, fmt.Errorf("llama.go: unexpected argument %q", fs.Arg(0))
 	}
 	if cfg.version || cfg.listDevices {
+		return cfg, nil
+	}
+	if cfg.cacheList {
+		cfg.modelSource.Cache, _ = lookupEnv("LLAMA_CACHE")
 		return cfg, nil
 	}
 	provided := make(map[string]bool)
