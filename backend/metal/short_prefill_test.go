@@ -23,22 +23,33 @@ func TestShortPrefillMatchesExpandedWeights(t *testing.T) {
 	}
 	requireMetalProfile(t)
 
-	const k, n, referenceRows = 768, 520, 40
-	input := make([]float32, referenceRows*k)
-	for i := range input {
-		input[i] = float32(math.Sin(float64(i)*0.07)) / 1024
+	const referenceRows = 40
+	shortRows := []int{2, 3, 4, 5, 6, 7, 8, 9, 15, 16, 17, 23, 24, 25, 31, 32}
+	type testShape struct {
+		qt      gguf.QuantType
+		fixture func(n, k int) []byte
+		k, n    int
+		label   string
+		rows    []int
 	}
-	x := profileBuffer(t, input)
-	for _, tc := range []struct {
-		qt    gguf.QuantType
-		raw   []byte
-		label string
-	}{
-		{gguf.Q4_K, syntheticQ4K(n, k), "qmatmul.short.q4_k"},
-		{gguf.Q6_K, syntheticQ6K(n, k), "qmatmul.short.q6_k"},
-	} {
+	cases := []testShape{
+		{gguf.Q4_K, syntheticQ4K, 768, 520, "qmatmul.short.q4_k", shortRows},
+		{gguf.Q6_K, syntheticQ6K, 768, 520, "qmatmul.short.q6_k", shortRows},
+	}
+	if device == "Apple M2 Pro" {
+		// 1,031 outputs leave an incomplete stripe and a ragged final matrix row tile.
+		cases = append(cases, testShape{gguf.Q4_K, syntheticQ4K, 2048, 1031, "qmatmul.short.q4_k.striped", []int{25, 31, 32}})
+	}
+	for _, tc := range cases {
 		t.Run(tc.label, func(t *testing.T) {
-			weight, err := (metal.Backend{}).UploadQuant(tc.raw, uint32(tc.qt), n, k)
+			k, n := tc.k, tc.n
+			input := make([]float32, referenceRows*k)
+			for i := range input {
+				input[i] = float32(math.Sin(float64(i)*0.07)) / 1024
+			}
+			x := profileBuffer(t, input)
+			raw := tc.fixture(n, k)
+			weight, err := (metal.Backend{}).UploadQuant(raw, uint32(tc.qt), n, k)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -82,7 +93,7 @@ func TestShortPrefillMatchesExpandedWeights(t *testing.T) {
 			}
 			// A longer batch runs the expanded-weight MPS path on the same input rows.
 			want := project(t, referenceRows, false)
-			for _, m := range []int{2, 3, 4, 5, 6, 7, 8, 9, 15, 16, 17, 23, 24, 25, 31, 32} {
+			for _, m := range tc.rows {
 				t.Run(fmt.Sprint(m), func(t *testing.T) {
 					got := project(t, m, true)
 					for i, v := range got {

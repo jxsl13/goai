@@ -46,6 +46,7 @@ void mtl_set_coop_max_m(int m) { gCoopMaxM = m; }
 
 static id<MTLDevice> gDevice = nil;
 static id<MTLCommandQueue> gQueue = nil;
+static bool gDeviceIsM2Pro;
 
 static int ensure_init(void) {
     static dispatch_once_t once;
@@ -54,6 +55,7 @@ static int ensure_init(void) {
         if (dev != nil && MPSSupportsMTLDevice(dev)) {
             gDevice = dev;
             gQueue = [dev newCommandQueue];
+            gDeviceIsM2Pro = [dev.name isEqualToString:@"Apple M2 Pro"];
         }
     });
     return (gDevice != nil && gQueue != nil) ? 0 : -1;
@@ -7899,16 +7901,17 @@ static id<MTLComputePipelineState> short_prefill_pack(void) {
     return pack.maxTotalThreadsPerThreadgroup >= 128 ? pack : nil;
 }
 
-static id<MTLComputePipelineState> short_prefill_project(uint16_t tiles, bool q6, bool grouped, bool ragged) {
-    static dispatch_once_t init[3][4][2];
-    static id<MTLComputePipelineState> project[3][4][2];
-    int kind = grouped ? 2 : q6;
+static id<MTLComputePipelineState> short_prefill_project(uint16_t tiles, bool q6, bool grouped, bool ragged, uint16_t stripe) {
+    static dispatch_once_t init[4][4][2];
+    static id<MTLComputePipelineState> project[4][4][2];
+    int kind = stripe ? 3 : grouped ? 2 : q6;
     dispatch_once(&init[kind][tiles - 1][ragged], ^{
         MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
         [values setConstantValue:&tiles type:MTLDataTypeUShort atIndex:0];
         if (!grouped) {
             [values setConstantValue:&q6 type:MTLDataTypeBool atIndex:1];
             [values setConstantValue:&ragged type:MTLDataTypeBool atIndex:14];
+            [values setConstantValue:&stripe type:MTLDataTypeUShort atIndex:20];
         }
         id<MTLFunction> fn = [m2_prefill_library() newFunctionWithName:(grouped ? @"mixed_prefill" : @"quant_prefill")
                                            constantValues:values error:NULL];
@@ -7921,7 +7924,7 @@ static id<MTLComputePipelineState> short_prefill_project(uint16_t tiles, bool q6
 int mtl_prepare_short_mixed_qkv(void) {
     if (!m2PrefillSource || ![gDevice.name hasPrefix:@"Apple M2"] || !short_prefill_pack()) return 0;
     for (uint16_t tiles = 1; tiles <= 3; tiles++) {
-        if (!short_prefill_project(tiles, false, true, false)) return 0;
+        if (!short_prefill_project(tiles, false, true, false, 0)) return 0;
     }
     return 1;
 }
@@ -7946,7 +7949,9 @@ static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffs
     uint16_t tiles = (m + 7) / 8;
     bool q6 = qt == 14;
     bool grouped = mixed != NULL;
-    id<MTLComputePipelineState> pipeline = short_prefill_project(tiles, q6, grouped, ragged);
+    // Keep the two 16-token halves for nearby Q4_K output tiles in the same grid stripe.
+    uint16_t stripe = !grouped && qt == 12 && tiles == 4 && gDeviceIsM2Pro && k >= 2048 && n >= 1024 ? 8 : 0;
+    id<MTLComputePipelineState> pipeline = short_prefill_project(tiles, q6, grouped, ragged, stripe);
     if (!pipeline) return NO;
 
     // Reuse storage within a command buffer. Independent recorders can encode
@@ -7967,8 +7972,9 @@ static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffs
     recorder_end_compute_encoder(rec, enc);
 
     recorder_memory_barrier(rec);
-    NSString *label = q6 ? @"qmatmul.short.q6_k" : @"qmatmul.short.q4_k";
-    enc = recorder_compute_encoder(rec, grouped ? @"qmatmul.short.qkv" : label);
+    NSString *label = grouped ? @"qmatmul.short.qkv" : q6 ? @"qmatmul.short.q6_k"
+                        : stripe ? @"qmatmul.short.q4_k.striped" : @"qmatmul.short.q4_k";
+    enc = recorder_compute_encoder(rec, label);
     [enc setComputePipelineState:pipeline];
     [enc setBuffer:packed offset:0 atIndex:0];
     [enc setBuffer:weight offset:offset atIndex:1];
@@ -7979,7 +7985,13 @@ static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffs
         [enc setBuffer:mixed->v offset:mixed->vOffset atIndex:5];
         [enc setBytes:mixed->segments length:sizeof(mixed->segments) atIndex:6];
     }
-    [enc dispatchThreadgroups:MTLSizeMake(((size_t)n + 15) / 16, !mixed && tiles == 4 ? 2 : 1, 1)
+    NSUInteger groups = ((NSUInteger)n + 15) / 16;
+    NSUInteger slices = !grouped && tiles == 4 ? 2 : 1;
+    if (stripe) {
+        groups = ((groups + stripe - 1) / stripe) * stripe * slices;
+        slices = 1;
+    }
+    [enc dispatchThreadgroups:MTLSizeMake(groups, slices, 1)
         threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
     recorder_end_compute_encoder(rec, enc);
     return YES;

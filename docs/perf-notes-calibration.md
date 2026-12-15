@@ -577,3 +577,55 @@ differed across harnesses.
 All GoAI token streams matched. The full-model differences were small.
 The mapped test verified bit-identical residual outputs at an odd
 output width and detected a deliberately omitted residual add.
+
+### Q4_K prompt projection ordering on M2 Pro
+
+The short Q4_K projection groups the two halves of a 25–32-token
+prompt for nearby output tiles in one grid stripe. This improves reuse
+of the quantized weights while keeping each output’s accumulation
+order. The 64-thread workgroups still calculate 16 output columns.
+
+An isolated 32-token screen rotated real 9B checkpoint weights through
+both grid orders. All output bits matched. Timings are GPU medians per
+projection. The screening shader also unrolled the outer weight loop
+by two. The production comparison below changed the grid order alone.
+
+| Inputs × outputs | Original grid | Striped grid |
+| ---: | ---: | ---: |
+| 4,096 × 1,024 | 107.02 µs | 102.20 µs |
+| 4,096 × 4,096 | 302.29 µs | 285.80 µs |
+| 4,096 × 8,192 | 573.53 µs | 544.86 µs |
+| 4,096 × 12,288 | 846.38 µs | 799.76 µs |
+| 12,288 × 4,096 | 903.00 µs | 861.92 µs |
+
+The cache-only checkpoint replay forked a valid 512-token paged prefix
+before every measured append. Each process discarded two warm-up
+samples per length. The 9B profile recorded 127 striped projections
+for one 32-token append.
+
+| Model | Appended tokens | Original | Striped |
+| --- | ---: | ---: | ---: |
+| Qwen3.5-9B | 32 | 139.89 ms | 135.62 ms |
+| Qwen3.5-9B | 256 | 986.25 ms | 986.42 ms |
+| Qwen3.5-2B | 32 | 37.69 ms | 36.37 ms |
+| Qwen3.5-2B | 256 | 200.21 ms | 200.59 ms |
+
+The same 32-token 9B replay took 243.64 ms with transient
+FP16 weight expansion and 207.53 ms with the 4 GB expanded
+weight cache. The mapped Q4_K path was faster than either.
+
+GoAI used Go 1.27.5, the same paged prompts in both arms, and three
+warm-up and nine timed decode steps. The GoAI token streams matched.
+llama.cpp b13304 used the same GGUFs, flash attention, and 64 decode
+steps. Its generated prompt tokens and step count differed.
+
+| Model | Streams × cached tokens | Original prefill tok/s | Striped prefill tok/s | Original step | Striped step | llama.cpp step |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Qwen3.5-9B | 1 × 512 | 316.37 | 316.40 | 33.10 ms | 32.97 ms | 34.12 ms |
+| Qwen3.5-9B | 2 × 512 | 344.37 | 344.24 | 53.75 ms | 53.75 ms | 58.84 ms |
+| Qwen3.5-2B | 1 × 512 | 1,265.89 | 1,270.46 | 10.96 ms | 11.14 ms | 10.27 ms |
+
+A ragged 1,031-column regression checked the 25-, 31- and 32-token
+outputs against the existing expanded-weight multiplication and
+checked the guard after the destination. Forcing both grid slices
+to compute the first 16 tokens made the regression fail.
