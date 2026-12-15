@@ -1098,3 +1098,55 @@ GoAI hashed each logit row and llama-bench used its own token stream.
 The static baseline encountered CPU contention in the second of those
 pairs. The crossover gains under load do not predict idle speedup.
 The 90% target in #1797 remains open.
+
+### ARM64 short-prompt projection and Q6_K scale lookup
+
+On Apple ARM64, a prompt that fits a single I8MM tile uses each
+unpacked weight group immediately. Larger Q6_K tiles reuse the expanded
+signed scales and weights. The single-row kernel uses a NEON lookup
+table of scale bytes and their signs. No model storage format changes.
+
+The M2 Pro used Go 1.27.5. Run the same benchmark on 86422c881 and
+the candidate with `go test ./backend/cpuq8k -run '^$' -bench '^BenchmarkI8MMProjection$' -benchtime 170ms -cpu 1`.
+Three interleaved runs per build gave these median times in µs for
+2,048 outputs and 4,096 input features. The probe includes activation
+packing, reuses output storage and forces I8MM. Other paths can select
+AMX for large batches.
+
+| Rows | Q4_K before | Q4_K after | Q6_K before | Q6_K after |
+| ---: | ---: | ---: | ---: | ---: |
+| 2 | 361.4 | 204.8 | 335.7 | 274.3 |
+| 4 | 347.9 | 312.0 | 426.6 | 381.4 |
+| 6 | 441.0 | 418.6 | 530.8 | 494.4 |
+| 8 | 545.3 | 549.7 | 611.8 | 609.0 |
+| 10 | 764.6 | 770.3 | 867.9 | 718.5 |
+| 12 | 794.2 | 793.0 | 826.7 | 826.2 |
+| 32 | 2118.1 | 2084.5 | 2143.9 | 2036.3 |
+| 128 | 9845.3 | 8044.2 | 11554.7 | 7578.7 |
+
+For Qwen3.5 Q4_K_M with eight workers, alternate kernels in the same
+process and time generation through the first token. The table shows
+median paired throughput changes over six pairs per length, three at
+128 tokens. Each pair used the same deterministic input tokens.
+Qwen3.5 splits long prompts into chunks of at most 32 rows.
+
+| Prompt tokens | 2 | 4 | 6 | 8 | 10 | 12 | 16 | 24 | 32 | 128 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 9B | +7.35% | +6.46% | +5.50% | −0.94% | +1.79% | −0.20% | +0.25% | −1.05% | +0.55% | −0.66% |
+| 2B | +5.37% | −0.18% | +2.53% | −0.39% | −0.14% | −2.01% | +2.97% | +4.11% | −0.72% | +1.54% |
+
+All first-prediction logit hashes and 64 decode rows matched per
+checkpoint. A native sanitizer probe compared each width from 2 to
+512 against the original single-row kernel for both formats.
+The real 248,320-output vocabulary projection used 16 alternating pairs
+of 20 calls each. Median paired throughput rose 2.49% on 9B and 1.53%
+on 2B with one worker. With eight workers the changes were −0.08% and
++0.13%, respectively.
+
+Four alternating 64-step 9B runs used the official llama.cpp b13335
+macOS arm64 build with `-dev none -ngl 0 -t 8 -p 0 -n 64 -r 1`.
+Three pairs had median background CPU use below half a core in both
+decode windows. Their medians were 17.65 tok/s for GoAI and 21.07 for
+llama.cpp. The excluded pair measured 15.52 and 17.82. GoAI hashed
+each logit row and llama-bench used its own token stream. The 90%
+decode target in #1797 remains open.
