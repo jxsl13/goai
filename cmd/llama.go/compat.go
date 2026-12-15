@@ -101,7 +101,6 @@ var llamaServerCompat = []compatFlag{
 	ign("escapes only apply to command-line prompts", false, "escape", "e", "no-escape"),
 	rej(whyRope, true, "rope-scaling"),
 	rej(whyRope, true, "rope-scale"),
-	rej(whyRope, true, "rope-freq-base"),
 	rej(whyRope, true, "rope-freq-scale"),
 	rej(whyRope, true, "yarn-orig-ctx"),
 	rej(whyRope, true, "yarn-ext-factor"),

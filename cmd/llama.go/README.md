@@ -94,6 +94,10 @@ curl and the OpenAI SDKs send no `Origin` and pass. `--cors-methods`,
 `--cors-headers` and `--cors-credentials`/`--no-cors-credentials` set the
 preflight answer. Preflight requests are answered before the API key check.
 
+`--rope-freq-base N` (or `LLAMA_ARG_ROPE_FREQ_BASE`) replaces the model's
+RoPE base frequency, as in llama-server. Other rotary scaling options are
+refused; llama.go reads them from the GGUF.
+
 Set the HTTP request read and response write deadlines in seconds with
 `--timeout N`, `-to N`, or `LLAMA_ARG_TIMEOUT`. The default is 3,600 seconds.
 Use `0` to disable these deadlines.
