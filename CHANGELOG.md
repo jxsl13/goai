@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- `llama.go --skip-chat-parsing` (`LLAMA_ARG_SKIP_CHAT_PARSING`) and `serve.GenerationDefaults.SkipChatParsing` return the raw reply as `content`, without reasoning extraction or tool-call parsing, like llama-server (#1877).
+
 - Reasoning effort levels reach the chat template (#1877): `nlp.WithReasoningEffort` renders the Qwen3.8 template's `xhigh`, `medium` and `low` instructions and refuses other levels as llama-server does; before, Qwen3.8 always rendered `xhigh`. `nlp/serve` passes a request's `reasoning_effort` (now also `off`) and `GenerationDefaults.ReasoningEffort`, and `llama.go --reasoning-effort` (`LLAMA_ARG_REASONING_EFFORT`) sets the default.
 
 - `llama.go --chat-template-file FILE` (`LLAMA_ARG_CHAT_TEMPLATE_FILE`) and Jinja source in `--chat-template` (`LLAMA_ARG_CHAT_TEMPLATE`) select the native renderer whose family the template matches, as detection does for the GGUF template (#1877). A template no renderer matches is refused instead of being ignored.

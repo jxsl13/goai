@@ -139,6 +139,14 @@ func (s *server) prepare(req completionRequest, chat bool) (generationRequest, e
 		if err == nil {
 			out.prefill, err = s.prefillText(req)
 		}
+		if err == nil && s.cfg.Generation.SkipChatParsing {
+			// The reply stays raw content: no tool grammar or parsing, no
+			// reasoning split, and a continued thought is not echoed.
+			out.tools, out.reasoning = nil, nil
+			if out.prefill != nil {
+				out.prefill.reasoning = ""
+			}
+		}
 	} else {
 		if len(req.Messages) != 0 || len(req.Tools) != 0 || hasJSONValue(req.ToolChoice) ||
 			req.MaxCompletionTokens != nil || req.ParallelToolCalls != nil || req.ReasoningEffort != nil || req.ReasoningFormat != nil ||

@@ -503,3 +503,24 @@ func TestPrefillAssistantSetting(t *testing.T) {
 		}
 	}
 }
+
+func TestSkipChatParsingSetting(t *testing.T) {
+	for _, c := range []struct {
+		args []string
+		env  map[string]string
+		want bool
+	}{
+		{nil, nil, false},
+		{[]string{"--skip-chat-parsing"}, nil, true},
+		{[]string{"--skip-chat-parsing", "--no-skip-chat-parsing"}, nil, false},
+		{nil, map[string]string{"LLAMA_ARG_SKIP_CHAT_PARSING": "1"}, true},
+	} {
+		cfg, err := parseSettings(append([]string{"-m", "fixture.gguf"}, c.args...), io.Discard, func(name string) (string, bool) {
+			v, ok := c.env[name]
+			return v, ok
+		})
+		if err != nil || cfg.generation.SkipChatParsing != c.want || len(cfg.compatNotes) != 0 {
+			t.Errorf("%v %v: %v, %v, notes %q; want %v", c.args, c.env, cfg.generation.SkipChatParsing, err, cfg.compatNotes, c.want)
+		}
+	}
+}

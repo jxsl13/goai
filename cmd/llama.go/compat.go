@@ -251,7 +251,6 @@ var llamaServerCompat = []compatFlag{
 	def("thinking budgets are not supported", []string{"-1"}, "reasoning-budget"),
 	rej("thinking budgets are not supported", true, "reasoning-budget-message"),
 	rej(whyTemplate, false, "reasoning-preserve", "no-reasoning-preserve"),
-	rej(whyTemplate, false, "skip-chat-parsing", "no-skip-chat-parsing"),
 	rej("chat message control-token handling is fixed by the server prompt boundary", false, "chat-input-special", "no-chat-input-special"),
 	ign("llama.go keeps the model loaded", true, "sleep-idle-seconds"),
 	ign(whyLog, true, "log-prompts-dir"),
