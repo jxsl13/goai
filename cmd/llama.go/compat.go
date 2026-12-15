@@ -217,7 +217,6 @@ var llamaServerCompat = []compatFlag{
 	ign(whyUI, false, "ui", "webui", "no-ui", "no-webui"),
 	rej("peer-to-peer tunnels are not supported", false, "connect"),
 	rej("peer-to-peer tunnels are not supported", true, "connect-code"),
-	rej("reranking is not served", false, "rerank", "reranking"),
 	ign("llama.go does not send SSE keep-alive comments", true, "sse-ping-interval"),
 	ign(whyCPU, true, "threads-http"),
 	rej("slot save and restore are not supported", true, "slot-save-path"),

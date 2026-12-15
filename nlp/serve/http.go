@@ -144,6 +144,10 @@ type Config struct {
 	Embedder EmbeddingEngine
 	// EmbeddingSuffix is appended to tokenized text inputs.
 	EmbeddingSuffix []int
+	// Reranking, when present with an Embedder, serves llama-server's
+	// /rerank, /reranking, /v1/rerank and /v1/reranking. The Embedder then
+	// returns one score per prompt as the first value of each vector.
+	Reranking *Reranking
 	// Metrics, when present, reports scheduler state for /metrics.
 	Metrics func() gpu.BatchMetrics
 	// DisableMetrics returns HTTP 501 from /metrics instead of exposing counters.
@@ -286,6 +290,19 @@ func New(cfg Config) (http.Handler, error) {
 			return nil, fmt.Errorf("serve: invalid embedding suffix token %d", id)
 		}
 	}
+	if r := cfg.Reranking; r != nil {
+		if cfg.Embedder == nil {
+			return nil, fmt.Errorf("serve: reranking needs an embedding engine")
+		}
+		copied := *r
+		if copied.Template == "" && (copied.EOS < 0 || copied.EOS >= cfg.Vocabulary || copied.SEP != nil && (*copied.SEP < 0 || *copied.SEP >= cfg.Vocabulary)) {
+			return nil, fmt.Errorf("serve: invalid reranking tokens")
+		}
+		if copied.SEP != nil {
+			copied.SEP = new(*copied.SEP)
+		}
+		cfg.Reranking = &copied
+	}
 	cfg.LoRA = slices.Clone(cfg.LoRA)
 	if len(cfg.LoRA) != 0 && cfg.Engine == nil {
 		return nil, fmt.Errorf("serve: LoRA adapters need an inference engine")
@@ -330,7 +347,11 @@ func New(cfg Config) (http.Handler, error) {
 		mux.HandleFunc("GET /lora-adapters", s.listLoRA)
 		mux.HandleFunc("POST /lora-adapters", s.setLoRA)
 	}
-	if cfg.Embedder != nil {
+	if cfg.Embedder != nil && cfg.Reranking != nil {
+		for _, path := range []string{"/rerank", "/reranking", "/v1/rerank", "/v1/reranking"} {
+			mux.HandleFunc("POST "+path, s.rerank)
+		}
+	} else if cfg.Embedder != nil {
 		mux.HandleFunc("POST /v1/embeddings", s.embed)
 	}
 	return mux, nil
