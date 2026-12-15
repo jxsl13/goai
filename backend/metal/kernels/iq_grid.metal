@@ -253,9 +253,13 @@ kernel void iq_grid_decode(device const float4 *input [[buffer(0)]],
         for (uint i = tid; i < entries; i += 32 * groups) local[i] = grid[i];
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    // A SIMD group holds independent row teams. Each lane reuses its input band across several rows.
-    uint first = outputRows * ((group * groups + sg) * (32 / lanesPerRow) + lane / lanesPerRow);
-    ushort laneInRow = lane % lanesPerRow;
+    // Interleave four row teams for IQ2_XXS, IQ2_XS and IQ3_S. Adjacent
+    // lanes then read the same input band for different output rows.
+    constexpr ushort teams = 32 / lanesPerRow;
+    const bool interleaved = format == 16 || format == 17 || format == 21;
+    ushort team = interleaved ? lane % teams : lane / lanesPerRow;
+    ushort laneInRow = interleaved ? lane / teams : lane % lanesPerRow;
+    uint first = outputRows * ((group * groups + sg) * teams + team);
     if (!fullGroups && first >= shape.y) return;
     const uint block = iq_block_bytes();
     uint rowBytes = block * (shape.x / 256);
@@ -286,8 +290,11 @@ kernel void iq_grid_decode(device const float4 *input [[buffer(0)]],
     #pragma clang loop unroll(full)
     for (ushort row = 0; row < outputRows; ++row) {
         float total = acc[row];
-        for (ushort shuffle = lanesPerRow / 2; shuffle > 0; shuffle /= 2)
-            total += simd_shuffle_xor(total, shuffle);
+        // Preserve the reduction order within each eight-lane team.
+        for (ushort shuffle = lanesPerRow / 2; shuffle > 0; shuffle /= 2) {
+            ushort mask = interleaved ? shuffle * teams : shuffle;
+            total += simd_shuffle_xor(total, mask);
+        }
         if (laneInRow == 0 && (fullGroups || first + row < shape.y)) out[first + row] = total;
     }
 }
