@@ -19,6 +19,7 @@ type metalEngine struct {
 	scheduler    *gpu.BatchScheduler
 	context      int
 	restoreCache func()
+	closeDraft   func()
 	stopMonitor  func()
 	admission    *onlineAdmission
 	startup      startupPlan
@@ -54,9 +55,21 @@ func openPlannedEngine(raw *gguf.RawFileHandle, cfg settings, startup startupPla
 			config.ObserveDecode = engine.admission.observe
 		}
 	}
+	engine.closeDraft = func() {}
+	if plan.Speculation == gpu.SpeculativeDraft {
+		if config.Draft, engine.closeDraft, err = openDraftModel(raw, cfg, plan); err != nil {
+			dec.Close()
+			restoreCache()
+			return metalEngine{}, err
+		}
+	}
 	engine.scheduler, err = gpu.NewBatchScheduler(dec, config)
 	if err != nil {
 		dec.Close()
+		if config.Draft != nil {
+			config.Draft.Decoder.Close()
+		}
+		engine.closeDraft()
 		restoreCache()
 		return metalEngine{}, err
 	}
@@ -87,6 +100,9 @@ func (e metalEngine) close(clean bool) {
 		e.stopMonitor()
 	}
 	e.scheduler.Close()
+	if e.closeDraft != nil {
+		e.closeDraft()
+	}
 	e.restoreCache()
 	if clean && e.admission != nil && e.startup.CachePath != "" {
 		sample, err := hwprobe.Probe()

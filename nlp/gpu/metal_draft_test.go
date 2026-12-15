@@ -1,0 +1,149 @@
+//go:build darwin && cgo
+
+package gpu
+
+import (
+	"context"
+	"errors"
+	"io"
+	"slices"
+	"testing"
+
+	"github.com/jxsl13/goai/backend/gpudecode"
+	"github.com/jxsl13/goai/backend/metal"
+	"github.com/jxsl13/goai/format/gguf"
+	"github.com/jxsl13/goai/nlp"
+)
+
+// A smaller draft model of the same vocabulary leaves greedy output exactly
+// as the target alone produces it, and the target is a copy of the draft at
+// the same seed, so most drafts are accepted.
+func TestBatchedMetalDraftModelKeepsGreedyOutput(t *testing.T) {
+	if !metal.Available() {
+		t.Skip("Metal unavailable")
+	}
+	open := func(layers int, seed uint64) *gguf.RawFileHandle {
+		model, err := nlp.NewLlama(nlp.LlamaConfig{Vocab: 128, Ctx: 128, Dim: 128, Heads: 2, KVHeads: 1, Layers: layers, Hidden: 256, Eps: 1e-5, RopeBase: 10000}, seed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		meta, tensors := nlp.LlamaToGGUF(model)
+		return mappedQuantFixture(t, meta, tensors, func(string) gguf.QuantType { return gguf.F16 })
+	}
+	targetRaw := open(2, 5)
+	generate := func(draftRaw *gguf.RawFileHandle, max int) ([]int, nlp.SpecStats) {
+		target, err := NewBatchedQuantMetalFromGGUF(targetRaw, 1, 128)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg := BatchSchedulerConfig{Speculative: SpeculativeOff}
+		if draftRaw != nil {
+			draft, err := NewBatchedQuantMetalFromGGUF(draftRaw, 1, 128)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg = BatchSchedulerConfig{Speculative: SpeculativeDraft, Draft: &DraftModel{Decoder: draft, Max: max}}
+		}
+		sch, err := NewBatchScheduler(target, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer sch.Close()
+		ctx := context.Background()
+		stream, err := sch.Submit(ctx, BatchRequest{Prompt: []int{3, 17, 42, 9, 77, 5, 64, 2}, MaxNew: 48})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []int
+		for {
+			token, err := stream.Next(ctx)
+			if errors.Is(err, io.EOF) {
+				return out, stream.SpeculationStats()
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, token)
+		}
+	}
+	want, _ := generate(nil, 0)
+	for _, tc := range []struct {
+		name  string
+		draft *gguf.RawFileHandle
+		max   int
+	}{
+		{"same model", targetRaw, 3},
+		{"same model, long drafts", targetRaw, 8},
+		{"unrelated model", open(1, 99), 4},
+	} {
+		got, stats := generate(tc.draft, tc.max)
+		t.Logf("%s: %+v", tc.name, stats)
+		if !slices.Equal(got, want) {
+			t.Fatalf("%s: drafted output %v differs from %v", tc.name, got, want)
+		}
+		if tc.draft == targetRaw && (stats.Proposed == 0 || stats.Accepted < stats.Proposed*9/10) {
+			t.Errorf("%s: the target rejected its own drafts: %+v", tc.name, stats)
+		}
+		if tc.draft != targetRaw && stats.Proposed == 0 {
+			t.Errorf("%s: nothing was drafted", tc.name)
+		}
+	}
+}
+
+// A truncated sequence continues exactly like a fresh sequence holding the
+// kept prefix.
+func TestBatchedMetalTruncateSequence(t *testing.T) {
+	if !metal.Available() {
+		t.Skip("Metal unavailable")
+	}
+	model, err := nlp.NewLlama(nlp.LlamaConfig{Vocab: 128, Ctx: 64, Dim: 128, Heads: 2, KVHeads: 1, Layers: 2, Hidden: 256, Eps: 1e-5, RopeBase: 10000}, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta, tensors := nlp.LlamaToGGUF(model)
+	dec, err := NewBatchedQuantMetalFromGGUF(mappedQuantFixture(t, meta, tensors, func(string) gguf.QuantType { return gguf.F16 }), 2, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dec.Close()
+	prompt := []int32{3, 17, 42, 9, 77}
+	logits := func(seq gpudecode.BatchSequence, token int32) []float32 {
+		out, err := dec.Logits([]gpudecode.BatchSequence{seq}, []int32{token})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer out.Free()
+		host := make([]float32, out.Cols())
+		if err := out.DownloadF32(host); err != nil {
+			t.Fatal(err)
+		}
+		return host
+	}
+	rolled, fresh := dec.NewSequence(), dec.NewSequence()
+	prefill := dec.(gpudecode.BatchedLlamaPrefiller)
+	if _, err := prefill.Prefill([]gpudecode.BatchSequence{rolled, fresh}, [][]int32{prompt, prompt}); err != nil {
+		t.Fatal(err)
+	}
+	for _, token := range []int32{100, 101, 102} { // rejected guesses
+		logits(rolled, token)
+	}
+	td := dec.(draftDecoder)
+	if !td.canTruncate() {
+		t.Fatal("a dense Metal decoder cannot truncate")
+	}
+	if err := td.truncateSequence(rolled, len(prompt)); err != nil {
+		t.Fatal(err)
+	}
+	if rolled.Len() != len(prompt) {
+		t.Fatalf("length %d after truncation", rolled.Len())
+	}
+	for _, token := range []int32{5, 6} {
+		got, want := logits(rolled, token), logits(fresh, token)
+		if !slices.Equal(got, want) {
+			t.Fatalf("token %d: truncated sequence differs from a fresh one", token)
+		}
+	}
+	if td.truncateSequence(rolled, rolled.Len()+1) == nil || td.truncateSequence(rolled, -1) == nil {
+		t.Fatal("truncated past the sequence")
+	}
+}

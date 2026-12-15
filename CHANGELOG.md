@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Speculative decoding with a separate draft model: `gpu.SpeculativeDraft` with `gpu.BatchSchedulerConfig.Draft` (`gpu.DraftModel`) drafts with a smaller attention-only model of the same vocabulary, verifies with the target and rolls the draft's KV back to the accepted prefix, and `llama.go` accepts llama-server's `--spec-draft-model`/`-md`, `--spec-type draft-simple`, `--spec-draft-n-max`, `--spec-draft-n-min` and `--spec-draft-p-min` (#1877).
+
 - Control vectors, as llama.cpp's: `nlp.ReadControlVectorGGUF` / `nlp.ControlVectorFromGGUF` read `direction.N` files into an `nlp.ControlVector` (with `Add` and `Range`), `gpu.WithMetalControlVector` adds the directions after each layer of the batched Metal decoder (dense and Qwen3.5), and `llama.go` accepts `--control-vector`, `--control-vector-scaled` and `--control-vector-layer-range START END` (#1877).
 
 - `llama.go` accepts llama-server's `--no-chat-input-special`, which asks for what llama.go always does (chat messages never produce control tokens); `--chat-input-special` stays refused (#1877).

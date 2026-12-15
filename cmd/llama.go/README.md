@@ -141,6 +141,18 @@ The default `--speculative auto` uses adaptive prompt lookup for greedy requests
 
 Use `--speculative mtp` with a Qwen3.5-family GGUF that embeds a next-token-prediction head. Metal drafts one token per eligible slot and verifies the drafts together. Matching idle slots retain both the target and draft prefix state. Saturated batches with sixteen active requests use ordinary decoding.
 
+A separate draft model drafts with `--spec-type draft-simple` (or
+`--speculative draft`) and `--spec-draft-model`/`-md FILE`, as in
+llama-server: the draft model must use the target's tokens (llama.cpp's
+vocabulary check) and an attention-only architecture, because rejected
+drafts are rolled back by truncating its KV cache. For a lone greedy request
+it drafts up to `--spec-draft-n-max` tokens (default 3), drops drafts shorter
+than `--spec-draft-n-min`, stops at a token less likely than
+`--spec-draft-p-min` among its top ten, and the target verifies the draft in
+one forward, so the reply is the target's own. Concurrent requests decode
+without drafts. Like llama-server, `-md` without `draft-simple` drafts
+nothing; llama.go then does not load the draft model.
+
 Requests support one output, text prompts, token arrays for text completions, temperature, top-p, frequency and presence penalties, seed, token budgets, and up to four stop strings. Qwen3.5 and Qwen3.8 chat templates also accept function declarations and tool results. The server buffers responses to tool-enabled requests through parsing, then sends any function call deltas. Chat completions support `json_object` and the GoAI JSON Schema grammar subset through `response_format`. Chat completions report log probabilities with `logprobs: true` and `top_logprobs` (at most 20), text completions with `logprobs: N`, in llama-server's format: `logprobs.content` lists each token's `id`, `token`, `bytes`, `logprob` and `top_logprobs`. The scores come from the model's logits before sampling, and CPU-only serving (`--device none` or `-ngl 0`) does not report them. Unsupported options return HTTP 400.
 
 Use `--host` and `--port` to change the address and `--api-prefix` to mount
@@ -252,8 +264,8 @@ groups that describe its startup behavior:
   `--json-schema-file`), API keys, and the endpoints. A request's own
   `logit_bias` replaces the default bias, and a JSON `response_format`,
   active tools or `ignore_eos` replace the default grammar. `--spec-type none`,
-  `draft-mtp` and `ngram-*` set `--speculative off`, `mtp` and
-  `prompt-lookup`. `--cache-type-k`/`--cache-type-v` `f16` or `q8_0` set
+  `draft-simple`, `draft-mtp` and `ngram-*` set `--speculative off`,
+  `draft`, `mtp` and `prompt-lookup`. `--cache-type-k`/`--cache-type-v` `f16` or `q8_0` set
   `--kv-type`; K and V must match.
 - **No effect.** Options that only tune CPU placement, logging, the web UI or
   caches llama.go manages itself (for example `--flash-attn`, `--threads-batch`,
