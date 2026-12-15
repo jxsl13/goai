@@ -2,6 +2,7 @@ package nlp
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 )
 
@@ -30,5 +31,39 @@ func TestNgramLookup(t *testing.T) {
 				t.Errorf("NgramLookup(%v, %d, %d) = %v, want %v", c.seq, c.maxNgram, c.draftLen, got, c.want)
 			}
 		})
+	}
+}
+
+func TestNgramLookupMatchesLongestFirst(t *testing.T) {
+	// Exhaustive binary histories cover overlapping matches, equal-length
+	// ties and suffixes whose earlier occurrence ends at the last token.
+	for n := 0; n <= 10; n++ {
+		for bits := range 1 << n {
+			seq := make([]int, n)
+			for i := range seq {
+				seq[i] = (bits >> i) & 1
+			}
+			for width := 0; width <= n+1; width++ {
+				var want []int
+				for size := min(width, n-1); size > 0 && want == nil; size-- {
+					for end := size; end < n; end++ {
+						if slices.Equal(seq[end-size:end], seq[n-size:]) {
+							want = seq[end:min(end+3, n)]
+							break
+						}
+					}
+				}
+				got := NgramLookup(seq, width, 3)
+				if !slices.Equal(got, want) {
+					t.Fatalf("seq=%v width=%d: got %v, want %v", seq, width, got, want)
+				}
+				if len(got) > 0 {
+					got[0] = -1
+					if want[0] == -1 {
+						t.Fatal("draft aliases input")
+					}
+				}
+			}
+		}
 	}
 }
