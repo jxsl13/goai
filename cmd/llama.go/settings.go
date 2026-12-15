@@ -48,9 +48,10 @@ type settings struct {
 	cpuOnly, autoOffload                      bool
 	kvPoolBytes                               int64
 	embedding                                 bool
-	loraOptions                               []gpu.MetalBatchOption
-	loraLayout                                string
+	adapterOptions                            []gpu.MetalBatchOption
+	adapterLayout                             string
 	lora                                      []serve.LoRAAdapter // --lora / --lora-scaled, in load order
+	control                                   controlVectors      // --control-vector*
 	shards                                    []string            // --shard / --ple, extra model GGUFs
 	pooling                                   string
 	normalize                                 int
@@ -319,6 +320,26 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		}
 		return nil
 	})
+	fs.Func("control-vector", "control vector GGUF at scale 1; comma-separated or repeated for several", func(v string) error {
+		for path := range strings.SplitSeq(v, ",") {
+			if path == "" {
+				return fmt.Errorf("empty control vector path")
+			}
+			cfg.control.files = append(cfg.control.files, serveScaledFile{path, 1})
+		}
+		return nil
+	})
+	fs.Func("control-vector-scaled", "control vectors as FNAME:SCALE, comma-separated or repeated", func(v string) error {
+		for item := range strings.SplitSeq(v, ",") {
+			a, err := parseScaledLoRA(item)
+			if err != nil {
+				return fmt.Errorf("control vector %q is not FNAME:SCALE", item)
+			}
+			cfg.control.files = append(cfg.control.files, serveScaledFile{a.Path, a.Scale})
+		}
+		return nil
+	})
+	fs.Func("control-vector-layer-range", "steer layers START through END, inclusive (two values, as in llama-server)", cfg.control.setRange)
 	fs.BoolVar(&loraWithoutApply, "lora-init-without-apply", false, "load LoRA adapters at scale 0; set scales with POST /lora-adapters")
 	fs.StringVar(&grammar, "grammar", "", "default GBNF grammar for requests without response_format")
 	fs.StringVar(&grammarFile, "grammar-file", "", "file with the default GBNF grammar")
@@ -443,7 +464,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	var compat compatState
 	registerPresets(fs)
 	registerCompat(fs, &compat)
-	if err := fs.Parse(args); err != nil {
+	if err := fs.Parse(joinLayerRange(args)); err != nil {
 		return cfg, err
 	}
 	if *completionBash {
@@ -709,8 +730,10 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 			return cfg, err
 		}
 	}
-	if len(cfg.lora) != 0 && (cfg.embedding || cfg.cpuOnly) {
-		return cfg, fmt.Errorf("llama.go: LoRA adapters need Metal generation (no --embedding or CPU-only serving)")
+	if cfg.embedding {
+		if err := cfg.validateNoAdapters(); err != nil {
+			return cfg, err
+		}
 	}
 	switch loadMode {
 	case "auto":
@@ -802,7 +825,20 @@ func (cfg settings) selectCPU(metalAvailable bool) bool {
 	return cfg.cpuOnly || cfg.autoOffload && cfg.device == "" && !metalAvailable
 }
 
+func (cfg settings) validateNoAdapters() error {
+	if len(cfg.control.files) != 0 {
+		return fmt.Errorf("llama.go: control vectors need Metal generation (no --embedding or CPU-only serving)")
+	}
+	if len(cfg.lora) != 0 {
+		return fmt.Errorf("llama.go: LoRA adapters need Metal generation (no --embedding or CPU-only serving)")
+	}
+	return nil
+}
+
 func (cfg settings) validateCPUSettings() error {
+	if err := cfg.validateNoAdapters(); err != nil {
+		return err
+	}
 	if cfg.planning.calibrate == calibrationForce || cfg.planning.calibrate == calibrationOnly || cfg.planning.q8KV {
 		return fmt.Errorf("llama.go: calibration and Q8 KV require Metal generation")
 	}

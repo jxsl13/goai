@@ -160,10 +160,10 @@ func TestLoRACalibrationLayout(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(cfg.loraOptions) != 1 || key.LoRALayout == "" {
+		if len(cfg.adapterOptions) != 1 || key.AdapterLayout == "" {
 			t.Fatal("missing adapter layout")
 		}
-		return key.LoRALayout
+		return key.AdapterLayout
 	}
 	const query = "blk.0.attn_q.weight"
 	key := keyFor(query, 8, 1)

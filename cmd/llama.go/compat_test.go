@@ -143,7 +143,7 @@ func TestLlamaServerCompatActions(t *testing.T) {
 		args []string
 		want string
 	}{
-		{[]string{"--control-vector", "a.gguf"}, "--control-vector is not supported: control vectors"},
+		{[]string{"--control-vector", "a.gguf", "-ngl", "0"}, "control vectors need Metal generation"},
 		{[]string{"--mirostat", "3"}, "--mirostat must be 0, 1 or 2"},
 		{[]string{"--keep", "16"}, "--keep 16 is not supported (accepted: 0)"},
 		{[]string{"--service-sock", "service.sock"}, "router service sockets"},

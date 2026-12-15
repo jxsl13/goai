@@ -380,7 +380,8 @@ func (b *batchedMetalDecoder) recordQwen35Layers(r recorder, attention metalBatc
 				}
 			}
 		}
-		if err := firstErr(recordBarrier(r), d.recordFFNSublayer(r, features.experts, layer, ffnRows), recordBarrier(r)); err != nil {
+		if err := firstErr(recordBarrier(r), d.recordFFNSublayer(r, features.experts, layer, ffnRows), recordBarrier(r),
+			b.recordControl(r, i, ffnRows)); err != nil {
 			return err
 		}
 	}

@@ -104,15 +104,27 @@ func (e metalEngine) close(clean bool) {
 	}
 }
 
-// loadAdapters prepares one set of factors for planning, calibration and serving.
-// Calibration depends on the active scales, adapted projections and ranks.
+// loadAdapters prepares one set of adapter options for planning, calibration and serving.
+// Calibration depends on the steered layers, active scales, adapted projections and ranks.
 func (cfg *settings) loadAdapters(raw *gguf.RawFileHandle) error {
-	if len(cfg.lora) == 0 {
+	directions, err := cfg.control.directions(raw.Metadata)
+	if err != nil {
+		return err
+	}
+	if len(directions) == 0 && len(cfg.lora) == 0 {
 		return nil
 	}
 	arch, _ := raw.Metadata["general.architecture"].(string)
-	options := make([]gpu.MetalBatchOption, 0, len(cfg.lora))
+	options := make([]gpu.MetalBatchOption, 0, len(cfg.lora)+1)
 	layout := sha256.New()
+	for layer, dir := range directions {
+		if dir != nil {
+			fmt.Fprintf(layout, "control=%d width=%d\n", layer, len(dir))
+		}
+	}
+	if len(directions) > 0 {
+		options = append(options, gpu.WithMetalControlVector(directions))
+	}
 	for _, a := range cfg.lora {
 		adapter, err := nlp.ReadLoRAGGUF(a.Path)
 		if err != nil {
@@ -127,8 +139,8 @@ func (cfg *settings) loadAdapters(raw *gguf.RawFileHandle) error {
 			fmt.Fprintf(layout, "%q=%d\n", name, adapter.Pairs[name].Rank())
 		}
 	}
-	cfg.loraOptions = options
-	cfg.loraLayout = fmt.Sprintf("%x", layout.Sum(nil))
+	cfg.adapterOptions = options
+	cfg.adapterLayout = fmt.Sprintf("%x", layout.Sum(nil))
 	return nil
 }
 
@@ -149,13 +161,13 @@ func openPlannedDecoder(raw *gguf.RawFileHandle, cfg settings, plan Plan, cache 
 	if plan.Capacity < 1 || plan.MaxContext < 1 {
 		return nil, fmt.Errorf("llama.go: invalid planned Metal capacity")
 	}
-	batched := plan.Capacity > 1 || plan.Speculation == gpu.SpeculativeMTP || plan.PoolBytes > 0 || cache || len(cfg.loraOptions) != 0
+	batched := plan.Capacity > 1 || plan.Speculation == gpu.SpeculativeMTP || plan.PoolBytes > 0 || cache || len(cfg.adapterOptions) != 0
 	switch {
 	case batched && cfg.planning.q8KV:
 		return nil, fmt.Errorf("llama.go: Q8 Metal KV requires one contiguous sequence slot")
 	case batched:
 		options := []gpu.MetalBatchOption{gpu.WithMetalKVPoolBytes(plan.PoolBytes), gpu.WithMetalBatchWeightCache(cache)}
-		options = append(options, cfg.loraOptions...)
+		options = append(options, cfg.adapterOptions...)
 		return gpu.NewBatchedMetalFromGGUF(raw, plan.Capacity, plan.MaxContext, options...)
 	case cfg.planning.q8KV:
 		return gpu.NewSingleMetalBatchDecoder(raw, plan.MaxContext, gpu.WithQwen35Q8KV())
