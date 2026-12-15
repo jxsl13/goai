@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -155,6 +156,8 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	})
 
 	fs.StringVar(&reasoning, "reasoning", "auto", "default thinking mode: on, off, or auto (enable when the template supports it)")
+	var templateKwargs string
+	fs.StringVar(&templateKwargs, "chat-template-kwargs", "", `default chat template arguments as a JSON object; only {"enable_thinking": bool} is supported`)
 	fs.IntVar(&maxNew, "n-predict", -1, "default output token budget, -1 to use the remaining context")
 	fs.BoolVar(&ignoreEOS, "ignore-eos", false, "mask end-of-generation tokens by default")
 	fs.Int64Var(&seed, "seed", -1, "default sampling seed, -1 to use a random seed")
@@ -265,6 +268,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		{"api-key", "LLAMA_API_KEY", nil},
 		{"api-key-file", "LLAMA_ARG_API_KEY_FILE", nil},
 		{"reasoning", "LLAMA_ARG_REASONING", []string{"rea"}},
+		{"chat-template-kwargs", "LLAMA_ARG_CHAT_TEMPLATE_KWARGS", nil},
 		{"n-predict", "LLAMA_ARG_N_PREDICT", []string{"n", "predict"}},
 		{"seed", "", []string{"s"}},
 		{"temp", "LLAMA_ARG_TEMPERATURE", []string{"temperature"}},
@@ -407,6 +411,18 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	case "auto":
 	default:
 		return cfg, fmt.Errorf("llama.go: --reasoning must be on, off, or auto")
+	}
+	if templateKwargs != "" {
+		thinking, err := parseTemplateKwargs(templateKwargs)
+		if err != nil {
+			return cfg, err
+		}
+		if thinking != nil {
+			if cfg.generation.EnableThinking != nil && *cfg.generation.EnableThinking != *thinking {
+				return cfg, fmt.Errorf("llama.go: --chat-template-kwargs enable_thinking contradicts --reasoning")
+			}
+			cfg.generation.EnableThinking = thinking
+		}
 	}
 	cfg.explicitNormalize = provided["embd-normalize"]
 	cfg.explicitBatch = provided["batch-size"] || provided["b"] || provided["ubatch-size"] || provided["ub"]
@@ -639,4 +655,23 @@ func (cfg settings) listenAddress() (network, address string) {
 		return "unix", cfg.host
 	}
 	return "tcp", net.JoinHostPort(cfg.host, strconv.Itoa(cfg.port))
+}
+
+// parseTemplateKwargs reads --chat-template-kwargs. Like a request's
+// chat_template_kwargs, it supports only enable_thinking.
+func parseTemplateKwargs(raw string) (*bool, error) {
+	var kwargs map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(raw), &kwargs); err != nil || kwargs == nil {
+		return nil, fmt.Errorf("llama.go: --chat-template-kwargs must be a JSON object")
+	}
+	var thinking *bool
+	for key, value := range kwargs {
+		if key != "enable_thinking" {
+			return nil, fmt.Errorf("llama.go: --chat-template-kwargs supports only enable_thinking, not %q", key)
+		}
+		if err := json.Unmarshal(value, &thinking); err != nil || thinking == nil {
+			return nil, fmt.Errorf("llama.go: --chat-template-kwargs enable_thinking must be true or false")
+		}
+	}
+	return thinking, nil
 }

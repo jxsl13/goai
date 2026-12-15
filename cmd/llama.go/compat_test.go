@@ -381,3 +381,42 @@ func TestLlamaServerCORSFlags(t *testing.T) {
 		}
 	}
 }
+
+func TestLlamaServerChatTemplateKwargs(t *testing.T) {
+	parse := func(env map[string]string, args ...string) (settings, error) {
+		lookup := func(name string) (string, bool) { v, ok := env[name]; return v, ok }
+		return parseSettings(append([]string{"-m", "fixture.gguf"}, args...), io.Discard, lookup)
+	}
+	for _, tc := range []struct {
+		env  map[string]string
+		args []string
+		want *bool
+	}{
+		{nil, []string{"--chat-template-kwargs", `{"enable_thinking":false}`}, new(false)},
+		{nil, []string{"--chat-template-kwargs", `{"enable_thinking":true}`, "--reasoning", "on"}, new(true)},
+		{nil, []string{"--chat-template-kwargs", `{}`}, nil},
+		{map[string]string{"LLAMA_ARG_CHAT_TEMPLATE_KWARGS": `{"enable_thinking":false}`}, nil, new(false)},
+	} {
+		cfg, err := parse(tc.env, tc.args...)
+		if err != nil {
+			t.Fatalf("%v %v: %v", tc.env, tc.args, err)
+		}
+		got := cfg.generation.EnableThinking
+		if (got == nil) != (tc.want == nil) || got != nil && *got != *tc.want {
+			t.Fatalf("%v %v: enable_thinking %v, want %v", tc.env, tc.args, got, tc.want)
+		}
+	}
+	for _, args := range [][]string{
+		{"--chat-template-kwargs", `{"enable_thinking":"no"}`},
+		{"--chat-template-kwargs", `{"enable_thinking":null}`},
+		{"--chat-template-kwargs", `{"custom":1}`},
+		{"--chat-template-kwargs", `{"enable_thinking":true,"custom":true}`},
+		{"--chat-template-kwargs", `[true]`},
+		{"--chat-template-kwargs", `null`},
+		{"--chat-template-kwargs", `{"enable_thinking":true}`, "--reasoning", "off"},
+	} {
+		if _, err := parse(nil, args...); err == nil {
+			t.Errorf("%v was accepted", args)
+		}
+	}
+}

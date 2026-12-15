@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- `llama.go` accepts `--chat-template-kwargs` and `LLAMA_ARG_CHAT_TEMPLATE_KWARGS` (#1877) with the one template argument requests may send, `enable_thinking`, as the server-wide thinking default. Other keys and a value that contradicts `--reasoning` exit with the reason.
+
 - `llama.go` accepts llama-server's CORS options (#1877): `--cors-origins`, `--cors-methods`, `--cors-headers` and `--cors-credentials`/`--no-cors-credentials`, also as `LLAMA_ARG_CORS_*`. `serve.CORS` is the middleware: it answers preflights before authentication and, for an origin list or `localhost`, rejects cross-origin, cross-site and DNS-rebinding requests with 403 as llama-server does. With `--cors-origins https://a.example`, llama.go and llama-server b13171 return the same status and CORS headers for preflight, listed and foreign origins, rebinding hosts, cross-site requests and curl. Unlike llama-server, llama.go stays without CORS headers until `--cors-origins` is given, and with `*` it adds `Vary: Origin` to the echoed origin.
 
 - `nlp/serve` and `llama.go` report log probabilities (#1877): `logprobs: true` with `top_logprobs` on chat completions and `logprobs: N` on text completions, streamed or not, in llama-server's `logprobs.content` format (`id`, `token`, `bytes`, `logprob`, `top_logprobs`). Before, serve rejected `logprobs`. Engines whose streams implement `NextToken` (the Metal batch scheduler) supply the scores; others reject the request. On Qwen3-4B Q4_K_M with 12 greedy tokens and top 5, llama.go and llama-server b13171 report the same tokens and candidate order, with log probabilities within 0.06.
