@@ -95,7 +95,11 @@ func (cfg settings) wrapHandler(handler http.Handler) http.Handler {
 		})
 	}
 	if cfg.apiPrefix != "" {
-		return http.StripPrefix(cfg.apiPrefix, handler)
+		handler = http.StripPrefix(cfg.apiPrefix, handler)
+	}
+	if cfg.cors != nil {
+		// Outermost: preflights carry no Authorization header.
+		handler = cfg.cors.Handler(handler)
 	}
 	return handler
 }
