@@ -22,14 +22,13 @@ const (
 type CalibrationConfig struct {
 	// Capacity is the maximum number of concurrent sequences in the decoder.
 	Capacity int
-	// Token is a valid vocabulary ID used as repeated timing input.
-	Token int32
+	// Tokens supplies valid vocabulary IDs for decode and prefill timings.
+	// A batch cycles through the list. An empty list uses token zero.
+	Tokens []int32
 	// Budget defaults to twenty seconds.
 	Budget time.Duration
-	// WeightStep estimates the cost of streaming the weights once.
-	WeightStep time.Duration
-	// KVTokenNanos estimates the incremental cost of reading one KV token.
-	KVTokenNanos float64
+	// InitialCost estimates decode steps before any measurements exist.
+	InitialCost DecodeCost
 	// Progress, when supplied, receives the completed decode grid points.
 	Progress func(DecodeTiming)
 	// GPUUtilization samples the percentage of GPU activity, or -1 if unavailable.
@@ -55,7 +54,7 @@ type calibrationRun struct {
 	reserve    time.Duration
 	dec        gpudecode.BatchedLlama
 	positioner gpudecode.Positioner
-	token      int32
+	tokens     []int32
 }
 
 type calibrationPoint struct {
@@ -68,8 +67,11 @@ func calibrate(ctx context.Context, dec gpudecode.BatchedLlama, cfg CalibrationC
 	if !ok {
 		return cal, errors.New("nlp/gpu: calibration requires a decoder that can position fresh sequences")
 	}
-	if cfg.Capacity < 1 || cfg.Token < 0 || cfg.Budget < 0 || cfg.WeightStep < 0 ||
-		cfg.KVTokenNanos < 0 || cfg.WeightCacheBudget < 0 || math.IsNaN(cfg.KVTokenNanos) || math.IsInf(cfg.KVTokenNanos, 0) {
+	initial := cfg.InitialCost
+	if cfg.Capacity < 1 || cfg.Budget < 0 || initial.weightNanos < 0 || initial.kvTokenNanos < 0 ||
+		cfg.WeightCacheBudget < 0 || math.IsNaN(initial.kvTokenNanos) || math.IsInf(initial.kvTokenNanos, 0) ||
+		math.IsNaN(initial.weightNanos) || math.IsInf(initial.weightNanos, 0) ||
+		slices.ContainsFunc(cfg.Tokens, func(token int32) bool { return token < 0 }) {
 		return cal, errors.New("nlp/gpu: invalid calibration configuration")
 	}
 	if cfg.Budget == 0 {
@@ -80,7 +82,12 @@ func calibrate(ctx context.Context, dec gpudecode.BatchedLlama, cfg CalibrationC
 	if requested, ok := ctx.Deadline(); ok && requested.Before(deadline) {
 		deadline = requested
 	}
-	run := calibrationRun{ctx: ctx, now: now, deadline: deadline, dec: dec, positioner: positioner, token: cfg.Token}
+	tokens := cfg.Tokens
+	if len(tokens) == 0 {
+		tokens = []int32{0}
+	}
+	run := calibrationRun{ctx: ctx, now: now, deadline: deadline, dec: dec, positioner: positioner,
+		tokens: tokens}
 	defer func() {
 		cal.Duration = now().Sub(start)
 		cal.Provisional = cal.Provisional || cal.Duration > cfg.Budget
@@ -94,8 +101,8 @@ func calibrate(ctx context.Context, dec gpudecode.BatchedLlama, cfg CalibrationC
 		return cal, fmt.Errorf("nlp/gpu: calibration needs at least %d context tokens", calibrationSteps)
 	}
 	grid := calibrationGrid(cfg.Capacity, contextLimit)
-	weight := max(cfg.WeightStep, time.Millisecond)
-	fit := FitDecodeCost(nil, float64(weight), cfg.KVTokenNanos)
+	initial.weightNanos = max(initial.weightNanos, float64(time.Millisecond))
+	fit := initial
 	anchor := grid[0]
 	cal.Decode = make([]DecodeTiming, len(grid))
 	for i, point := range grid {
@@ -121,7 +128,7 @@ func calibrate(ctx context.Context, dec gpudecode.BatchedLlama, cfg CalibrationC
 		}
 		if sample.Step > 0 {
 			sample.Estimated = false
-			fit = FitDecodeCost(cal.Decode[:i+1], float64(weight), cfg.KVTokenNanos)
+			fit = initial.fit(cal.Decode[:i+1])
 			if i == 0 {
 				run.reserve = 2 * calibrationSteps * min(sample.Step, cfg.Budget/(2*calibrationSteps))
 			}
@@ -227,15 +234,20 @@ func (r calibrationRun) decode(point calibrationPoint, estimate time.Duration) (
 	if err != nil {
 		return 0, err
 	}
-	tokens := make([]int32, point.streams)
-	for i := range tokens {
-		tokens[i] = r.token
-	}
+	tokens := r.sampleTokens(point.streams)
 	return r.median(estimate, func() (time.Duration, error) {
 		started := r.now()
 		_, err := r.dec.Decode(active, tokens)
 		return r.now().Sub(started), err
 	})
+}
+
+func (r calibrationRun) sampleTokens(n int) []int32 {
+	tokens := make([]int32, n)
+	for i := range tokens {
+		tokens[i] = r.tokens[i%len(r.tokens)]
+	}
+	return tokens
 }
 
 func (r calibrationRun) position(active []gpudecode.BatchSequence, position int) error {

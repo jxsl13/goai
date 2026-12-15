@@ -714,3 +714,45 @@ median inter-token latency and 35.49 s median time to first token,
 versus 66.83 s for the faster GoAI control. Every arm generated 7,744
 tokens, with some response digests differing. These replay results
 support retaining separate prompt and decode forwards in this scheduler.
+
+## Routed Qwen calibration and memory resampling
+
+The fallback now estimates Qwen3.6 decode traffic from the selected
+experts. At each width it counts the maximum distinct experts those
+rows can select, capped at the size of the bank. The memory plan
+still reserves every expert. Calibration cycles through distinct
+prompt tokens so the measured batch can exercise different routes.
+
+The original startup rejected a usable plan immediately after a
+temporary decoder closed. In one native probe, the first host
+sample reported 10.04 GiB available and the next sample reported
+14.75 GiB after 250 ms. On a failed fit, the planner now resamples
+for up to 1.25 seconds while applying the same memory formula and
+reserve. [XNU host statistics implementation](https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/kern/host.c)
+
+Go 1.27.5 on the M2 Pro served the first 16 layers of the Qwen3.6
+35B checkpoint from Table B. llama.cpp copied the retained weights
+without re-quantization. Each replay sent six distinct prompts with
+80 greedy output tokens per request. Both GoAI arms used an
+8,192-token pool, a 22 tok/s admission floor, and speculation off.
+The memory-resample control kept the full-bank timing estimate
+and repeated probe tokens.
+
+| Engine and replay | Slots | Output tok/s | Median per-stream ITL |
+| --- | ---: | ---: | ---: |
+| GoAI memory-resample control, two runs | 4 | 100.14 | 33.15 ms |
+| GoAI routed calibration, two runs | 6 | 124.29 | 43.87 ms |
+| llama.cpp b13327, two runs | 4 | 137.74 | 23.31 ms |
+| GoAI routed calibration, between peer runs | 6 | 123.72 | 43.78 ms |
+
+The routed probes measured one, two, four and eight streams.
+The control measured one stream before applying its serving cap.
+All requests completed. Nine of twelve paired GoAI responses
+matched byte for byte. Serving recorded zero pageouts and swapouts.
+One routed run recorded two pageouts before the timed replay, and one
+control launch still refused the fit before a successful retry.
+
+With the default reserve on the sampled host, the full Qwen3.8-27B
+and Qwen3.6-35B checkpoints needed another 5.75 and 8.22 GiB,
+respectively. The separate Qwen4-35B shard set declares
+`qwen4exp`, which the integrated server does not currently load.

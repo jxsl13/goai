@@ -3,6 +3,7 @@ package gpu
 import (
 	"context"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -61,7 +62,7 @@ func scriptedCalibrationTime(streams, live int) time.Duration {
 func TestCalibrateRecoversDecodeCurve(t *testing.T) {
 	dec := &scriptedCalibrationDecoder{}
 	cal, err := calibrate(context.Background(), dec, CalibrationConfig{
-		Capacity: 16, WeightStep: 20 * time.Millisecond,
+		Capacity: 16, InitialCost: FitDecodeCost(nil, float64(20*time.Millisecond), 0),
 	}, func() time.Time { return dec.now })
 	if err != nil {
 		t.Fatal(err)
@@ -96,7 +97,7 @@ func TestCalibrateRejectsDriftAndLoadedGPU(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dec := &scriptedCalibrationDecoder{}
 			cal, err := calibrate(context.Background(), dec, CalibrationConfig{
-				Capacity: 4, WeightStep: 20 * time.Millisecond,
+				Capacity: 4, InitialCost: FitDecodeCost(nil, float64(20*time.Millisecond), 0),
 				Progress: func(timing DecodeTiming) {
 					if timing.Streams == 4 && timing.KVTokens > 2048 {
 						dec.drift = tc.drift
@@ -118,7 +119,7 @@ func TestCalibrateBoundsTimeAndLabelsEstimatedPoints(t *testing.T) {
 	dec := &scriptedCalibrationDecoder{}
 	budget := 1250 * time.Millisecond
 	cal, err := calibrate(context.Background(), dec, CalibrationConfig{
-		Capacity: 64, Budget: budget, WeightStep: 20 * time.Millisecond,
+		Capacity: 64, Budget: budget, InitialCost: FitDecodeCost(nil, float64(20*time.Millisecond), 0),
 	}, func() time.Time { return dec.now })
 	if err != nil {
 		t.Fatal(err)
@@ -148,7 +149,7 @@ func TestCalibrateBoundsTimeAndLabelsEstimatedPoints(t *testing.T) {
 func ExampleCalibrate() {
 	dec := &scriptedCalibrationDecoder{}
 	cal, err := Calibrate(context.Background(), dec, CalibrationConfig{
-		Capacity: 1, WeightStep: 20 * time.Millisecond,
+		Capacity: 1, InitialCost: FitDecodeCost(nil, float64(20*time.Millisecond), 0),
 	})
 	if err != nil {
 		panic(err)
@@ -156,4 +157,30 @@ func ExampleCalibrate() {
 	fmt.Println(len(cal.Decode), dec.active)
 	// Output:
 	// 2 0
+}
+
+type routedCalibrationDecoder struct {
+	scriptedCalibrationDecoder
+	seen map[int][]int32
+}
+
+func (d *routedCalibrationDecoder) Decode(active []gpudecode.BatchSequence, tokens []int32) ([]int32, error) {
+	d.seen[len(active)] = append([]int32(nil), tokens...)
+	return d.scriptedCalibrationDecoder.Decode(active, tokens)
+}
+
+func TestCalibrateCyclesRoutedTokens(t *testing.T) {
+	d := &routedCalibrationDecoder{seen: make(map[int][]int32)}
+	if _, err := calibrate(t.Context(), d, CalibrationConfig{
+		Capacity: 4, Tokens: []int32{7, 19, 53},
+		InitialCost: FitDecodeCost(nil, float64(20*time.Millisecond), 0),
+	}, func() time.Time { return d.now }); err != nil {
+		t.Fatal(err)
+	}
+	if got := d.seen[1]; !slices.Equal(got, []int32{7}) {
+		t.Errorf("single-stream anchor got %v", got)
+	}
+	if got := d.seen[4]; !slices.Equal(got, []int32{7, 19, 53, 7}) {
+		t.Errorf("four-stream probe got %v", got)
+	}
 }

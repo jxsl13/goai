@@ -159,6 +159,9 @@ func MakePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, us
 	}
 	plan.Reasons = append(plan.Reasons, fmt.Sprintf("%d slots with %d context tokens per request using %s",
 		plan.Capacity, plan.MaxContext, source))
+	if model.RoutedDecode() && !plan.Admission.cost.Measured() {
+		plan.Reasons = append(plan.Reasons, "bandwidth estimate uses selected experts while fit reserves all weights")
+	}
 	if plan.Admission.retainedTPS > 0 {
 		plan.Reasons = append(plan.Reasons, "latency admission requires 98% of the estimated single-stream rate at the shortest context")
 	}
@@ -178,9 +181,7 @@ func makeAdmission(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibratio
 	// The estimate uses 80% of peak unified memory bandwidth. Apple publishes
 	// 200 GB/s for the M2 Pro; use the lower variant for split GPU tiers.
 	throughput := 0.8 * peakMetalBandwidth(host)
-	weightBytes := max(model.Weights, model.MetalWeights)
-	cost := gpu.FitDecodeCost(measured, float64(weightBytes)/throughput*float64(time.Second),
-		float64(model.KVBytes(user.planning.q8KV))/throughput*float64(time.Second))
+	cost := model.DecodeCost(measured, throughput, user.planning.q8KV)
 	observed := collectDecodeObservations(user.planning.observed)
 	floor, retained := 10.0, 0.0
 	switch user.planning.profile {

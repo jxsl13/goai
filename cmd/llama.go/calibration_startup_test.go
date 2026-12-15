@@ -92,3 +92,28 @@ func TestMeasuredConcurrencyIgnoresUnverifiedWidths(t *testing.T) {
 		t.Fatal("mature serving observations were ignored")
 	}
 }
+
+func TestRefreshAfterCalibrationWaitsForTransientMemory(t *testing.T) {
+	host := planningHost(32)
+	model := plannerFixture(t)
+	model.TrainedContext = 40960
+	model.Weights = 6 * gib
+	model.MetalWeights = model.Weights
+	start := startupPlan{Host: host, Model: model}
+	cfg := settings{parallel: -1, batchSize: 512}
+	calls := 0
+	probe := func() (hwprobe.Host, error) {
+		calls++
+		sample := host
+		if calls == 1 {
+			sample.HostAvailable = 5 * gib
+		}
+		return sample, nil
+	}
+	if err := start.refreshAfterCalibration(t.Context(), cfg, probe); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 2 || start.Plan.MaxContext < 4096 || start.Host.HostAvailable != host.HostAvailable {
+		t.Fatalf("recovered plan = %+v after %d probes", start.Plan, calls)
+	}
+}

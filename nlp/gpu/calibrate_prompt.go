@@ -13,11 +13,7 @@ func (r calibrationRun) prompts(cal *Calibration, prefill gpudecode.BatchedLlama
 		if rows > contextLimit || !r.hasTime(estimate) {
 			break
 		}
-		tokens := make([]int32, rows)
-		for i := range tokens {
-			tokens[i] = r.token
-		}
-		groups := [][]int32{{r.token}, tokens}
+		groups := [][]int32{{r.tokens[0]}, r.sampleTokens(rows)}
 		prefillStep, err := r.median(estimate, func() (time.Duration, error) {
 			return r.promptSample(prefill, mixed, groups, false)
 		})

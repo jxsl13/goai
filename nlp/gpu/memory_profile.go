@@ -42,6 +42,7 @@ type ModelMemory struct {
 	architecture  string
 	f32KV         bool
 	singleHistory int64
+	routedWeights []routedDecodeWeights
 	windowKV      []windowKVMemory
 }
 

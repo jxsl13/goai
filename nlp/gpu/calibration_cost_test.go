@@ -38,3 +38,30 @@ func TestDecodeCostFallback(t *testing.T) {
 		t.Fatalf("bandwidth cost = %s, want 62ms", got)
 	}
 }
+
+func TestRoutedDecodeCostTracksExpertTraffic(t *testing.T) {
+	model := ModelMemory{
+		Weights: 6400, MetalWeights: 6000,
+		routedWeights: []routedDecodeWeights{{bytes: 4800, largestExpert: 300, experts: 16, topK: 2}},
+	}
+	for width, want := range map[int]int64{1: 1800, 2: 2400, 4: 3600, 8: 6000, 16: 6000} {
+		if got := model.decodeWeightBytes(width); got != want {
+			t.Errorf("%d streams read %d bytes, want %d", width, got, want)
+		}
+	}
+	const bandwidth = 1e9 // one nanosecond per byte
+	cold := model.DecodeCost(nil, bandwidth, false)
+	if got := cold.StepTime(4, 0); got != 3600*time.Nanosecond {
+		t.Errorf("cold four-stream step = %v", got)
+	}
+	first := DecodeTiming{Streams: 1, Step: 5 * time.Microsecond}
+	anchor := model.DecodeCost([]DecodeTiming{first}, bandwidth, false)
+	if got := anchor.StepTime(4, 0); got != 10*time.Microsecond {
+		t.Errorf("four-stream step with one measured anchor = %v", got)
+	}
+	second := DecodeTiming{Streams: 4, Step: 8 * time.Microsecond}
+	fit := model.DecodeCost([]DecodeTiming{first, second}, bandwidth, false)
+	if got := fit.StepTime(4, 0); got != second.Step {
+		t.Errorf("measured four-stream step = %v, want %v", got, second.Step)
+	}
+}

@@ -3,6 +3,7 @@ package gpu_test
 import (
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/nlp"
@@ -56,6 +57,23 @@ func ExampleModelMemory() {
 	// Output:
 	// 128 512
 	// true
+}
+
+func ExampleModelMemory_DecodeCost() {
+	memory := exampleMemoryProfile()
+	measured := []gpu.DecodeTiming{{Streams: 2, KVTokens: 256, Step: 20 * time.Millisecond}}
+	cost := memory.DecodeCost(measured, 160e9, false)
+	fmt.Println(cost.StepTime(2, 256))
+	// Output:
+	// 20ms
+}
+
+func ExampleModelMemory_RoutedDecode() {
+	// This Llama fixture uses a dense feed-forward layer.
+	memory := exampleMemoryProfile()
+	fmt.Println(memory.RoutedDecode())
+	// Output:
+	// false
 }
 
 func ExampleDraftMemory() {
