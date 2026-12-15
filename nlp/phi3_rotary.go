@@ -24,7 +24,7 @@ type llamaRotary struct {
 
 // RoPE returns the query or key rotary parameters at the given token offset.
 func (c LlamaConfig) RoPE(heads, pos int) backend.RoPEAttrs {
-	a := backend.RoPEAttrs{Base: c.RopeBase, Heads: heads, PosOffset: pos}
+	a := backend.RoPEAttrs{Base: c.RopeBase, PosScale: c.RopeScale, Heads: heads, PosOffset: pos}
 	if r := c.rotary; r != nil {
 		a.Profile = &r.Short
 		if r.OriginalContext > 0 && c.Ctx > r.OriginalContext {

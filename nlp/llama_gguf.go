@@ -2,6 +2,7 @@ package nlp
 
 import (
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/jxsl13/goai/nn"
@@ -367,7 +368,28 @@ func llamaCfgFromGGUFMeta(arch string, meta map[string]any) (LlamaConfig, error)
 	if cfg.Ctx, err = metaOptionalPositiveInt(meta, key(ggufCtxLen), dim); err != nil {
 		return LlamaConfig{}, err
 	}
+	if cfg.RopeScale, err = ggufLinearRopeScale(arch, meta); err != nil {
+		return LlamaConfig{}, err
+	}
 	return cfg, nil
+}
+
+// ggufLinearRopeScale returns the linear RoPE scaling factor as llama.cpp
+// reads it: rope.scaling.factor (or the older rope.scale_linear) when
+// rope.scaling.type is linear or absent. Other scaling types are left to the
+// architectures that implement them; 1 means no scaling.
+func ggufLinearRopeScale(arch string, meta map[string]any) (float64, error) {
+	if kind, present := meta[arch+".rope.scaling.type"]; present && kind != "linear" {
+		return 0, nil
+	}
+	factor := metaFloat(meta, arch+".rope.scaling.factor", metaFloat(meta, arch+".rope.scale_linear", 0))
+	switch {
+	case factor == 0 || factor == 1:
+		return 0, nil
+	case !(factor > 0) || math.IsInf(factor, 0):
+		return 0, fmt.Errorf("nlp: invalid %s GGUF linear rotary scaling factor %g", arch, factor)
+	}
+	return factor, nil
 }
 
 func ropeBaseOr(b float64) float64 {
