@@ -21,6 +21,7 @@ import (
 )
 
 type settings struct {
+	draftRaw                      *gguf.RawFileHandle
 	modelSource                   checkpoint.Source
 	loadMode                      gguf.LoadMode
 	ropeFreqBase                  float64 // replaces the GGUF's rope.freq_base when positive
@@ -222,7 +223,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	})
 	fs.Int64Var(&cfg.kvPoolBytes, "kv-pool-bytes", 0, "paged Metal KV byte budget")
 	fs.StringVar(&offload, "n-gpu-layers", "auto", "Metal offload: auto, all, 0 for CPU generation, or a full-offload layer count")
-	fs.StringVar(&speculative, "speculative", "auto", "speculative decoding: auto, off, prompt-lookup, or mtp")
+	fs.StringVar(&speculative, "speculative", "auto", "speculative decoding: auto, off, prompt-lookup, mtp, or draft")
 	fs.StringVar(&calibrate, "calibrate", "auto", "Metal calibration: auto, off, force, or only")
 	fs.DurationVar(&cfg.planning.calibrateBudget, "calibrate-budget", 20*time.Second, "time budget for startup calibration")
 	fs.StringVar(&cfg.planning.profile, "profile", "balanced", "Metal planner profile: balanced, latency, or throughput")

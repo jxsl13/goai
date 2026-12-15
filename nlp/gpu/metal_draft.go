@@ -22,7 +22,7 @@ func (b *batchedMetalDecoder) truncateSequence(seq gpudecode.BatchSequence, n in
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	s, ok := seq.(*metalBatchSequence)
-	if !ok || s.decoder != b || b.model == nil {
+	if !ok || s == nil || s.decoder != b || b.model == nil || b.slots[s.slot] != s {
 		return fmt.Errorf("nlp/gpu: sequence does not belong to this Metal decoder")
 	}
 	if b.model.qwen35 != nil || s.mtp != nil {

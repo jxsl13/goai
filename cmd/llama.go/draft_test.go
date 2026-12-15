@@ -33,6 +33,7 @@ func TestDraftModelSettings(t *testing.T) {
 	}
 	for _, args := range [][]string{
 		{"--spec-type", "draft-simple"},
+		{"-md", "d.gguf", "--spec-type", "draft-simple", "--spec-draft-p-min", "NaN"},
 		{"-md", "d.gguf", "--spec-type", "draft-simple", "--spec-draft-n-max", "0"},
 		{"-md", "d.gguf", "--spec-type", "draft-simple", "--spec-draft-n-max", "25"},
 		{"-md", "d.gguf", "--spec-type", "draft-simple", "--spec-draft-p-min", "1.5"},
@@ -94,5 +95,48 @@ func TestDraftVocabularyMatches(t *testing.T) {
 		d["tokenizer.ggml.bos_token_id"] = uint32(2)
 	})); err == nil {
 		t.Error("accepted a different BOS that both tokenizers insert")
+	}
+}
+
+func TestDraftMemoryReservation(t *testing.T) {
+	target := plannerFixture(t)
+	draft := target
+	draft.StatePerStream = 0
+	draft.TrainedContext = 8192
+	target.TrainedContext = 16384
+	target.Weights = 4 * gib
+	draft.Weights = 2 * gib
+	user := settings{parallel: 4, totalContext: 8192, slotContext: 2048, speculative: gpu.SpeculativeDraft}
+	user.planning.draft = &draft
+	plan, err := MakePlan(planningHost(32), target, nil, user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.Capacity != 4 || plan.DraftContext != 2048 {
+		t.Fatalf("target slots %d draft context %d", plan.Capacity, plan.DraftContext)
+	}
+	ctx, bytes, err := reserveDraft(target, draft, user, 16*gib, 512, true)
+	if err != nil || ctx != 2048 {
+		t.Fatalf("draft context %d: %v", ctx, err)
+	}
+	req := gpu.MetalMemoryRequest{Slots: 1, Context: ctx, ScratchRows: 512, Budget: bytes}
+	if _, err := draft.PlanMetalMemory(req); err != nil {
+		t.Fatal(err)
+	}
+	req.Budget--
+	if _, err := draft.PlanMetalMemory(req); err == nil {
+		t.Error("draft reservation exceeds one slot")
+	}
+	if _, _, err := reserveDraft(target, draft, user, 5*gib, 512, true); err == nil {
+		t.Fatal("accepted overcommitted target and draft")
+	}
+	draft.TrainedContext = 1024
+	plan, err = MakePlan(planningHost(32), target, nil, user)
+	if err != nil || plan.DraftContext != 1024 || plan.MaxContext != 2048 {
+		t.Fatalf("short draft limited target: %d %d %v", plan.DraftContext, plan.MaxContext, err)
+	}
+	draft.StatePerStream = 1024
+	if _, err := MakePlan(planningHost(32), target, nil, user); err == nil {
+		t.Error("accepted a recurrent draft")
 	}
 }

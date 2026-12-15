@@ -71,66 +71,64 @@ func (b *batchIteration) draftStep(dec gpudecode.BatchedLlama, draft *DraftModel
 	start := time.Now()
 	limit := min(draft.Max, b.tokenBudget-1, r.end-len(r.history)-1, cap(r.stream.tokens)-len(r.stream.tokens)-1,
 		dec.Ctx()-r.pos-1, draft.Decoder.Ctx()-r.pos-1)
-	var fed, guesses []int
-	if limit > 0 {
+	proposed := 0
+	if limit >= max(1, draft.Min) {
+		// A compatible draft vocabulary may have additional padding IDs.
+		// Never feed those IDs to the target verifier.
+		vocab := math.MaxInt
+		switch target := dec.(type) {
+		case *batchedMetalDecoder:
+			vocab = target.model.v
+		case *singleDecoder:
+			vocab = target.dec.v
+		}
 		var err error
-		if fed, guesses, err = b.draftTokens(r, draft, limit); err != nil {
+		proposed, err = b.draftTokens(r, draft, limit, vocab)
+		if err != nil {
 			return err
 		}
 	}
 	var verified []int
-	if len(guesses) == 0 || len(guesses) < draft.Min {
+	if proposed < max(1, draft.Min) {
 		next, err := b.decodeOrdinary(dec, 1)
 		if err != nil {
 			return err
 		}
 		verified = []int{int(next[0])}
-		guesses = nil
+		proposed = 0
 	} else {
-		window := append(make([]int, 0, len(guesses)+1), r.history[r.pos])
-		window = append(window, guesses...)
 		var err error
-		if verified, err = dec.(lookupBatchDecoder).verifyLookup(r.seq, window); err != nil {
+		verified, err = dec.(lookupBatchDecoder).verifyLookup(r.seq, b.draftWindow[:proposed+1])
+		if err != nil {
 			return err
 		}
 	}
-	// The draft sequence keeps history[pos] and the fed guesses the target
-	// accepted.
-	keep := r.pos
-	if len(fed) > 0 {
-		keep++
-		for i, token := range fed[1:] {
-			if i >= len(verified) || verified[i] != token {
-				break
-			}
-			keep++
-		}
-	}
-	b.emitVerified(r, verified, len(guesses), start, time.Now(), false)
-	if r.draftSeq != nil && keep < r.draftLen {
-		if err := draft.Decoder.(draftDecoder).truncateSequence(r.draftSeq, keep); err != nil {
+	b.emitVerified(r, verified, proposed, start, time.Now(), false)
+	// The target position includes the input and accepted guesses. Trim
+	// any rejected suffix the draft has already consumed.
+	if r.draftSeq != nil && r.pos < r.draftLen {
+		if err := draft.Decoder.(draftDecoder).truncateSequence(r.draftSeq, r.pos); err != nil {
 			return err
 		}
-		r.draftLen = keep
+		r.draftLen = r.pos
 	}
 	return nil
 }
 
-// draftTokens brings the request's draft sequence up to its position and
-// drafts greedily from history[pos]. fed lists the tokens appended to the
-// draft sequence, starting with history[pos].
-func (b *batchIteration) draftTokens(r *scheduledBatchRequest, draft *DraftModel, limit int) (fed, guesses []int, err error) {
+// draftTokens catches up the draft's KV and writes the current input
+// followed by its proposed successors into the verification window.
+func (b *batchIteration) draftTokens(r *scheduledBatchRequest, draft *DraftModel, limit, vocab int) (int, error) {
 	dd := draft.Decoder
 	if r.draftSeq == nil {
 		if r.draftSeq = dd.NewSequence(); r.draftSeq == nil {
-			return nil, nil, nil // every draft slot is busy: decode without a draft
+			return 0, nil
 		}
 		r.draftLen = 0
 	}
 	seqs := []gpudecode.BatchSequence{r.draftSeq}
 	if r.draftLen > r.pos {
 		if err := dd.(draftDecoder).truncateSequence(r.draftSeq, r.pos); err != nil {
-			return nil, nil, err
+			return 0, err
 		}
 		r.draftLen = r.pos
 	}
@@ -139,32 +137,30 @@ func (b *batchIteration) draftTokens(r *scheduledBatchRequest, draft *DraftModel
 		for i, token := range r.history[r.draftLen:r.pos] {
 			prompt[i] = int32(token)
 		}
-		if _, err := dd.(gpudecode.BatchedLlamaPrefiller).Prefill(seqs, [][]int32{prompt}); err != nil {
-			return nil, nil, err
+		if err := cacheBatchPrompts(dd.(gpudecode.BatchedLlamaPrefiller), seqs, [][]int32{prompt}); err != nil {
+			return 0, err
 		}
 		r.draftLen = r.pos
 	}
-	token := r.history[r.pos]
-	for len(guesses) < limit {
-		next, p, err := draftNext(dd, seqs, token, draft.MinProbability > 0)
+	b.draftWindow[0] = r.history[r.pos]
+	for i := range limit {
+		next, p, err := b.draftNext(dd, seqs, b.draftWindow[i], draft.MinProbability > 0)
 		if err != nil {
-			return nil, nil, err
+			return 0, err
 		}
-		fed = append(fed, token)
 		r.draftLen++
-		if p < draft.MinProbability {
-			break
+		if uint(next) >= uint(vocab) || p < draft.MinProbability {
+			return i, nil
 		}
-		guesses = append(guesses, next)
-		token = next
+		b.draftWindow[i+1] = next
 	}
-	return fed, guesses, nil
+	return limit, nil
 }
 
 // draftNext feeds token to the draft sequence and returns its most likely
 // successor. With probability set, it also returns that token's share of
 // the 10 most likely tokens, as llama.cpp's top-k draft sampler sees it.
-func draftNext(dd gpudecode.BatchedLlama, seqs []gpudecode.BatchSequence, token int, probability bool) (int, float32, error) {
+func (b *batchIteration) draftNext(dd gpudecode.BatchedLlama, seqs []gpudecode.BatchSequence, token int, probability bool) (int, float32, error) {
 	if !probability {
 		next, err := dd.Decode(seqs, []int32{int32(token)})
 		if err != nil {
@@ -176,13 +172,32 @@ func draftNext(dd gpudecode.BatchedLlama, seqs []gpudecode.BatchSequence, token 
 	if err != nil {
 		return 0, 0, err
 	}
-	host := make([]float32, logits.Cols())
-	err = logits.DownloadF32(host)
-	logits.Free()
-	if err != nil {
+	defer logits.Free()
+	const k = 10
+	n := logits.Cols()
+	if n < 1 || logits.Rows() != 1 {
+		return 0, 0, fmt.Errorf("nlp/gpu: invalid draft logits shape")
+	}
+	if l, ok := logits.(*metalBatchLogits); ok && !deviceTopKSamplingDisabled() {
+		if top, ok := l.buf.(deviceTopKIntoer); ok {
+			count := min(k, n)
+			b.maskedIDs = slices.Grow(b.maskedIDs[:0], count)[:count]
+			b.host = slices.Grow(b.host[:0], count)[:count]
+			if err := top.TopKNInto(n, b.maskedIDs, b.host); err != nil {
+				return 0, 0, err
+			}
+			var sum float64
+			for _, v := range b.host {
+				sum += math.Exp(float64(v - b.host[0]))
+			}
+			return int(b.maskedIDs[0]), float32(1 / sum), nil
+		}
+	}
+	b.host = slices.Grow(b.host[:0], n)[:n]
+	if err := logits.DownloadF32(b.host); err != nil {
 		return 0, 0, err
 	}
-	next, p := topKShare(host, 10)
+	next, p := topKShare(b.host, k)
 	return next, p, nil
 }
 
@@ -191,6 +206,9 @@ func draftNext(dd gpudecode.BatchedLlama, seqs []gpudecode.BatchSequence, token 
 func topKShare(logits []float32, k int) (int, float32) {
 	top := make([]int, 0, k+1)
 	for i, v := range logits {
+		if len(top) == k && v <= logits[top[k-1]] {
+			continue
+		}
 		at, _ := slices.BinarySearchFunc(top, v, func(j int, v float32) int {
 			switch {
 			case logits[j] > v:

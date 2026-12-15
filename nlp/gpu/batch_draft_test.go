@@ -172,3 +172,17 @@ func TestTopKShare(t *testing.T) {
 		t.Fatalf("share %v, want %v", p, want)
 	}
 }
+
+func TestDraftStopsAtTargetVocabulary(t *testing.T) {
+	draft := &draftTestDecoder{slots: 1, t: t}
+	r := &scheduledBatchRequest{history: []int{1, 2, 3}, pos: 2}
+	var b batchIteration
+	n, err := b.draftTokens(r, &DraftModel{Decoder: draft}, 3, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.draftSeq.Release()
+	if n != 1 || !slices.Equal(b.draftWindow[:n+1], []int{3, 4}) || r.draftLen != 4 {
+		t.Fatalf("window %v, draft position %d", b.draftWindow[:n+1], r.draftLen)
+	}
+}

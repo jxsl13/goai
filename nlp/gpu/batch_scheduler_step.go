@@ -98,6 +98,7 @@ type batchIteration struct {
 	kvReservations    []pagedKVReservation
 	observeDecode     func(DecodeTiming)
 	draft             *DraftModel
+	draftWindow       [servingDraftTokens + 1]int
 	nextPrefill       int
 	tokenBudget       int
 	lookupWindows     [][]int

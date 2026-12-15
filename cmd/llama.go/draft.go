@@ -2,9 +2,10 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"slices"
+	"sort"
 
-	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/nlp/gpu"
 )
 
@@ -20,7 +21,7 @@ func (d draftSettings) validate(mode gpu.SpeculativeMode) error {
 	switch {
 	case mode == gpu.SpeculativeDraft && d.path == "":
 		return fmt.Errorf("llama.go: --speculative draft (--spec-type draft-simple) needs --spec-draft-model")
-	case d.max < 1 || d.max > 24 || d.min < 0 || d.pMin < 0 || d.pMin > 1:
+	case d.max < 1 || d.max > 24 || d.min < 0 || math.IsNaN(d.pMin) || d.pMin < 0 || d.pMin > 1:
 		return fmt.Errorf("llama.go: --spec-draft-n-max must be 1 to 24, --spec-draft-n-min at least 0, and --spec-draft-p-min 0 to 1")
 	}
 	return nil
@@ -62,22 +63,44 @@ func draftVocabularyMatches(target, draft map[string]any) error {
 	return nil
 }
 
-// openDraftModel opens the draft GGUF as a batched Metal decoder with the
-// target's slots and context, so every request can draft.
-func openDraftModel(target *gguf.RawFileHandle, cfg settings, plan Plan) (*gpu.DraftModel, func(), error) {
-	raw, err := gguf.OpenRawModelShards(cfg.draft.path, nil, cfg.loadMode)
+// reserveDraft finds the longest draft context that leaves room for the
+// target. Only a lone request drafts. Its attention cache needs one slot,
+// even when the target can serve several requests concurrently.
+func reserveDraft(model, draft gpu.ModelMemory, user settings, budget int64, rows int, paged bool) (int, int64, error) {
+	if !draft.Batchable || draft.StatePerStream != 0 || !model.Batchable {
+		return 0, 0, fmt.Errorf("llama.go: separate drafts require a batched target and an attention-only draft model")
+	}
+	target := planMemoryRequest(model, user, budget, max(1, user.parallel), rows, paged)
+	limit := min(model.TrainedContext, draft.TrainedContext)
+	if target.Context > 0 {
+		limit = min(limit, target.Context)
+	}
+	// The draft uses the dense prefill graph in chunks of at most 512 rows.
+	request := gpu.MetalMemoryRequest{Slots: 1, ScratchRows: min(defaultPrefillRows, limit)}
+	needed := func(context int) (int64, error) {
+		request.Context = context
+		return minimumMetalBudget(draft, request)
+	}
+	fit := sort.Search(limit, func(i int) bool {
+		bytes, err := needed(i + 1)
+		if err != nil || bytes > budget {
+			return true
+		}
+		target.Budget = budget - bytes
+		capacity, err := model.PlanMetalMemory(target)
+		return err != nil || capacity.Context < i+1
+	})
+	if fit < 2 {
+		return 0, 0, fmt.Errorf("llama.go: target and draft model do not fit the Metal budget together")
+	}
+	bytes, err := needed(fit)
+	return fit, bytes, err
+}
+
+func openDraftModel(cfg settings, plan Plan) (*gpu.DraftModel, error) {
+	dec, err := gpu.NewBatchedMetalFromGGUF(cfg.draftRaw, 1, min(plan.MaxContext, plan.DraftContext))
 	if err != nil {
-		return nil, nil, fmt.Errorf("llama.go: --spec-draft-model: %w", err)
+		return nil, fmt.Errorf("llama.go: --spec-draft-model: %w", err)
 	}
-	if err := draftVocabularyMatches(target.Metadata, raw.Metadata); err != nil {
-		raw.Close()
-		return nil, nil, err
-	}
-	dec, err := gpu.NewBatchedMetalFromGGUF(raw, plan.Capacity, plan.MaxContext)
-	if err != nil {
-		raw.Close()
-		return nil, nil, fmt.Errorf("llama.go: --spec-draft-model: %w", err)
-	}
-	draft := &gpu.DraftModel{Decoder: dec, Max: cfg.draft.max, Min: cfg.draft.min, MinProbability: float32(cfg.draft.pMin)}
-	return draft, func() { raw.Close() }, nil
+	return &gpu.DraftModel{Decoder: dec, Max: cfg.draft.max, Min: cfg.draft.min, MinProbability: float32(cfg.draft.pMin)}, nil
 }

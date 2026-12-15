@@ -31,7 +31,7 @@ func TestBatchedMetalDraftModelKeepsGreedyOutput(t *testing.T) {
 		return mappedQuantFixture(t, meta, tensors, func(string) gguf.QuantType { return gguf.F16 })
 	}
 	targetRaw := open(2, 5)
-	generate := func(draftRaw *gguf.RawFileHandle, max int) ([]int, nlp.SpecStats) {
+	generate := func(draftRaw *gguf.RawFileHandle, max int, pMin float32) ([]int, nlp.SpecStats) {
 		target, err := NewBatchedQuantMetalFromGGUF(targetRaw, 1, 128)
 		if err != nil {
 			t.Fatal(err)
@@ -42,7 +42,7 @@ func TestBatchedMetalDraftModelKeepsGreedyOutput(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			cfg = BatchSchedulerConfig{Speculative: SpeculativeDraft, Draft: &DraftModel{Decoder: draft, Max: max}}
+			cfg = BatchSchedulerConfig{Speculative: SpeculativeDraft, Draft: &DraftModel{Decoder: draft, Max: max, MinProbability: pMin}}
 		}
 		sch, err := NewBatchScheduler(target, cfg)
 		if err != nil {
@@ -66,7 +66,7 @@ func TestBatchedMetalDraftModelKeepsGreedyOutput(t *testing.T) {
 			out = append(out, token)
 		}
 	}
-	want, _ := generate(nil, 0)
+	want, _ := generate(nil, 0, 0)
 	for _, tc := range []struct {
 		name  string
 		draft *gguf.RawFileHandle
@@ -76,7 +76,7 @@ func TestBatchedMetalDraftModelKeepsGreedyOutput(t *testing.T) {
 		{"same model, long drafts", targetRaw, 8},
 		{"unrelated model", open(1, 99), 4},
 	} {
-		got, stats := generate(tc.draft, tc.max)
+		got, stats := generate(tc.draft, tc.max, 0)
 		t.Logf("%s: %+v", tc.name, stats)
 		if !slices.Equal(got, want) {
 			t.Fatalf("%s: drafted output %v differs from %v", tc.name, got, want)
@@ -87,6 +87,16 @@ func TestBatchedMetalDraftModelKeepsGreedyOutput(t *testing.T) {
 		if tc.draft != targetRaw && stats.Proposed == 0 {
 			t.Errorf("%s: nothing was drafted", tc.name)
 		}
+	}
+
+	got, stats := generate(targetRaw, 3, 0.01)
+	if !slices.Equal(got, want) || stats.Accepted == 0 {
+		t.Fatalf("probability gate: output %v stats %+v", got, stats)
+	}
+	t.Setenv("GOAI_DEVICE_TOPK_SAMPLE", "0")
+	host, hostStats := generate(targetRaw, 3, 0.01)
+	if !slices.Equal(host, got) || hostStats.Proposed != stats.Proposed || hostStats.Accepted != stats.Accepted {
+		t.Fatalf("host and resident draft selection disagree: %+v %+v", hostStats, stats)
 	}
 }
 
@@ -145,5 +155,9 @@ func TestBatchedMetalTruncateSequence(t *testing.T) {
 	}
 	if td.truncateSequence(rolled, rolled.Len()+1) == nil || td.truncateSequence(rolled, -1) == nil {
 		t.Fatal("truncated past the sequence")
+	}
+	rolled.Release()
+	if td.truncateSequence(rolled, 0) == nil {
+		t.Fatal("truncated a released draft sequence")
 	}
 }

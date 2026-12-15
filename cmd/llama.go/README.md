@@ -141,17 +141,20 @@ The default `--speculative auto` uses adaptive prompt lookup for greedy requests
 
 Use `--speculative mtp` with a Qwen3.5-family GGUF that embeds a next-token-prediction head. Metal drafts one token per eligible slot and verifies the drafts together. Matching idle slots retain both the target and draft prefix state. Saturated batches with sixteen active requests use ordinary decoding.
 
-A separate draft model drafts with `--spec-type draft-simple` (or
-`--speculative draft`) and `--spec-draft-model`/`-md FILE`, as in
-llama-server: the draft model must use the target's tokens (llama.cpp's
-vocabulary check) and an attention-only architecture, because rejected
-drafts are rolled back by truncating its KV cache. For a lone greedy request
-it drafts up to `--spec-draft-n-max` tokens (default 3), drops drafts shorter
-than `--spec-draft-n-min`, stops at a token less likely than
-`--spec-draft-p-min` among its top ten, and the target verifies the draft in
-one forward, so the reply is the target's own. Concurrent requests decode
-without drafts. Like llama-server, `-md` without `draft-simple` drafts
-nothing; llama.go then does not load the draft model.
+Use `--spec-type draft-simple -md FILE` or
+`--speculative draft --spec-draft-model FILE` for a separate Metal draft.
+The draft must be an attention-only model with compatible token IDs.
+The planner reserves its weights, workspace and one KV slot alongside
+the target. A lone greedy request can propose up to `--spec-draft-n-max`
+tokens (default 3). The draft stops when a token's probability among
+its top ten falls below `--spec-draft-p-min`. Proposals shorter than
+`--spec-draft-n-min` are discarded. The target verifies the remaining
+proposals and the draft rolls back rejected tokens.
+
+Concurrent requests and requests beyond the draft context use ordinary
+target decoding. The server reports the draft reservation at startup.
+Passing `-md` alone leaves drafting disabled. A large draft can reduce
+throughput, so compare with `--spec-type none` on your own prompts.
 
 Requests support one output, text prompts, token arrays for text completions, temperature, top-p, frequency and presence penalties, seed, token budgets, and up to four stop strings. Qwen3.5 and Qwen3.8 chat templates also accept function declarations and tool results. The server buffers responses to tool-enabled requests through parsing, then sends any function call deltas. Chat completions support `json_object` and the GoAI JSON Schema grammar subset through `response_format`. Chat completions report log probabilities with `logprobs: true` and `top_logprobs` (at most 20), text completions with `logprobs: N`, in llama-server's format: `logprobs.content` lists each token's `id`, `token`, `bytes`, `logprob` and `top_logprobs`. The scores come from the model's logits before sampling, and CPU-only serving (`--device none` or `-ngl 0`) does not report them. Unsupported options return HTTP 400.
 
