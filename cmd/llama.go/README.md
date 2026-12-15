@@ -324,7 +324,11 @@ llama.go -hf CompendiumLabs/bge-small-en-v1.5-gguf:F16 --embedding
 
 Hugging Face downloads resolve to a commit and verify each GGUF's published
 SHA-256 before caching. Choose a specific repository file with `--hf-file`
-or supply a direct download URL with `--model-url`. Add `--offline` to use
+or supply a direct download URL with `--model-url`. `--docker-repo`
+(`-dr`, `LLAMA_ARG_DOCKER_REPO`) pulls a Docker Hub model image as
+llama-server does, written `[namespace/]model[:tag]` with namespace `ai/`
+and tag `latest` by default (for example `-dr smollm2:135M-Q4_0`); its GGUF
+layer is verified against the manifest digest. Add `--offline` to use
 the files already cached. Set `LLAMA_CACHE` to select the cache directory
 or `HF_TOKEN` to access a gated Hugging Face repository.
 `--cache-list` (or `-cl`) prints the cached Hugging Face models as

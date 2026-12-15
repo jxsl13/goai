@@ -126,6 +126,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	fs.StringVar(&cfg.modelSource.URL, "model-url", "", "HTTP(S) URL to a GGUF model")
 	fs.StringVar(&cfg.modelSource.Repo, "hf-repo", "", "Hugging Face GGUF repo as owner/repository[:quant]")
 	fs.StringVar(&cfg.modelSource.File, "hf-file", "", "explicit GGUF file inside the Hugging Face repo")
+	fs.StringVar(&cfg.modelSource.Docker, "docker-repo", "", "Docker Hub model as [namespace/]model[:tag]; the namespace defaults to ai/ and the tag to latest")
 	fs.StringVar(&cfg.modelSource.Token, "hf-token", "", "Hugging Face bearer token")
 	fs.BoolVar(&cfg.modelSource.Offline, "offline", false, "load local or cached models without network access")
 	fs.StringVar(&alias, "alias", "", "comma-separated model names for the API")
@@ -336,6 +337,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		{"load-mode", "LLAMA_ARG_LOAD_MODE", []string{"lm"}},
 		{"model-url", "LLAMA_ARG_MODEL_URL", []string{"mu"}},
 		{"hf-repo", "LLAMA_ARG_HF_REPO", []string{"hf", "hfr"}},
+		{"docker-repo", "LLAMA_ARG_DOCKER_REPO", []string{"dr"}},
 		{"hf-file", "LLAMA_ARG_HF_FILE", []string{"hff"}},
 		{"hf-token", "HF_TOKEN", []string{"hft"}},
 		{"offline", "LLAMA_ARG_OFFLINE", nil},
