@@ -23,6 +23,7 @@ type settings struct {
 	modelSource                   checkpoint.Source
 	loadMode                      gguf.LoadMode
 	ropeFreqBase                  float64 // replaces the GGUF's rope.freq_base when positive
+	sslKeyFile, sslCertFile       string  // PEM key and certificate; both set serve HTTPS
 	kvOverrides                   []kvOverride
 	ropeFreqScale                 float64 // linear RoPE frequency scale; 0 keeps the model's
 	ropeScaling                   string  // "none" or "linear" replaces the model's scaling type
@@ -170,6 +171,8 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		keyLists = append(keyLists, value)
 		return nil
 	})
+	fs.StringVar(&cfg.sslKeyFile, "ssl-key-file", "", "PEM-encoded TLS private key; serve HTTPS together with --ssl-cert-file")
+	fs.StringVar(&cfg.sslCertFile, "ssl-cert-file", "", "PEM-encoded TLS certificate; serve HTTPS together with --ssl-key-file")
 	fs.Func("api-key-file", "file with one bearer token per line; # starts a comment", func(value string) error {
 		keyFiles = append(keyFiles, value)
 		return nil
@@ -291,6 +294,8 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		{"metrics", "LLAMA_ARG_ENDPOINT_METRICS", nil},
 		{"api-key", "LLAMA_API_KEY", nil},
 		{"api-key-file", "LLAMA_ARG_API_KEY_FILE", nil},
+		{"ssl-key-file", "LLAMA_ARG_SSL_KEY_FILE", nil},
+		{"ssl-cert-file", "LLAMA_ARG_SSL_CERT_FILE", nil},
 		{"reasoning", "LLAMA_ARG_REASONING", []string{"rea"}},
 		{"chat-template-kwargs", "LLAMA_ARG_CHAT_TEMPLATE_KWARGS", nil},
 		{"n-predict", "LLAMA_ARG_N_PREDICT", []string{"n", "predict"}},
@@ -583,6 +588,9 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	}
 	if cfg.host == "" {
 		return cfg, fmt.Errorf("llama.go: --host must be nonempty")
+	}
+	if (cfg.sslKeyFile == "") != (cfg.sslCertFile == "") {
+		return cfg, fmt.Errorf("llama.go: HTTPS needs both --ssl-key-file and --ssl-cert-file")
 	}
 	if cfg.port < 0 || cfg.port > 65535 || cfg.totalContext < 0 || cfg.parallel == 0 || cfg.parallel < -1 ||
 		cfg.slotContext < 0 || cfg.kvPoolBytes < 0 || cfg.batchSize < 1 || cfg.microBatch < 0 {

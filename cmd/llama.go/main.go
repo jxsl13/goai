@@ -9,6 +9,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -99,6 +100,11 @@ func buildVersion() string {
 }
 
 func run(ctx context.Context, cfg settings) error {
+	// Read the certificate before the model so a bad file fails fast.
+	tlsConfig, err := cfg.tlsConfig()
+	if err != nil {
+		return err
+	}
 	_, metalAvailable := backend.Get(backend.Metal)
 	if cfg.device == metalDeviceID && !metalAvailable {
 		return fmt.Errorf("llama.go: offload device %s is unavailable", cfg.device)
@@ -143,10 +149,14 @@ func run(ctx context.Context, cfg settings) error {
 	if err != nil {
 		return err
 	}
+	scheme := "http"
+	if tlsConfig != nil {
+		listener, scheme = tls.NewListener(listener, tlsConfig), "https"
+	}
 	if network == "unix" {
 		fmt.Fprintf(os.Stderr, "Serving %s on %s (context %d)\n", model.Model, listener.Addr(), model.Context)
 	} else {
-		fmt.Fprintf(os.Stderr, "Serving %s at http://%s (context %d)\n", model.Model, listener.Addr(), model.Context)
+		fmt.Fprintf(os.Stderr, "Serving %s at %s://%s (context %d)\n", model.Model, scheme, listener.Addr(), model.Context)
 	}
 	headerTimeout := 5 * time.Second
 	if cfg.httpTimeout > 0 {

@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- `llama.go` serves HTTPS with `--ssl-key-file` and `--ssl-cert-file` (#1877), also as `LLAMA_ARG_SSL_KEY_FILE`/`LLAMA_ARG_SSL_CERT_FILE`: PEM key and certificate, TLS 1.2 or newer, read before the model loads so a missing or mismatched file fails fast. One flag without the other is an error.
+
 - `llama.go --override-kv KEY=TYPE:VALUE,...` replaces GGUF metadata before loading (#1877), with llama-server's types, comma and quote rules, and length limits. Overrides keep the stored value's type, so every metadata reader sees them; type mismatches, out-of-range integers and malformed numbers are errors. Against llama-server b13171, `qwen3.rope.freq_base=float:100000` (Qwen3-4B, 48 chat tokens), `qwen3.context_length=int:1024` (context 1024), and Gemma 3 1B with and without `tokenizer.ggml.add_bos_token=bool:false` (16 text tokens) match. With `add_bos_token=bool:true` on a GGUF that names no BOS token, llama-server adds its vocabulary-type default (id 11, `,`, for BPE); llama.go adds none.
 
 - Linear RoPE scaling follow-ups (#1877): the llama-family GGUF export writes `RopeScale` back as `rope.scaling.type` linear and `rope.scaling.factor`, so an exported model reloads with the same logits. Phi-3 files that combine a rotary profile with any linear factor, also one below 1, and Mixtral and other MoE GGUFs with a linear factor are refused instead of loading without the scaling.

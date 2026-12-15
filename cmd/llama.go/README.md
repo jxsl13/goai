@@ -107,6 +107,10 @@ phi3 models, `--rope-freq-scale N` (or its inverse, `--rope-scale 1/N`) sets
 linear position interpolation and `--rope-scaling none|linear` replaces the model's scaling
 type. YaRN options are refused; llama.go reads YaRN from the GGUF.
 
+Serve HTTPS with `--ssl-key-file` and `--ssl-cert-file` (or
+`LLAMA_ARG_SSL_KEY_FILE` and `LLAMA_ARG_SSL_CERT_FILE`), both PEM files.
+llama.go reads them before loading the model and accepts TLS 1.2 or newer.
+
 Set the HTTP request read and response write deadlines in seconds with
 `--timeout N`, `-to N`, or `LLAMA_ARG_TIMEOUT`. The default is 3,600 seconds.
 Use `0` to disable these deadlines.
