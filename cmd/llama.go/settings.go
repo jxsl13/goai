@@ -39,6 +39,8 @@ type settings struct {
 	metrics                                   bool
 	port, totalContext, parallel, slotContext int
 	batchSize, microBatch, threads            int
+	infillBatch                               int  // --batch-size when given, for /infill's prefix and suffix
+	spmInfill                                 bool // /infill puts the suffix first
 	gpuLayers                                 int
 	cpuOnly, autoOffload                      bool
 	kvPoolBytes                               int64
@@ -129,6 +131,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	fs.StringVar(&cfg.pooling, "pooling", "", "embedding pooling: mean, cls, last, or checkpoint default")
 	fs.IntVar(&cfg.normalize, "embd-normalize", 2, "embedding normalization: -1 none, 0 max absolute, 1 L1, 2 L2, or higher p-norm")
 	fs.IntVar(&cfg.batchSize, "batch-size", 512, "maximum token rows per scheduler iteration")
+	fs.BoolVar(&cfg.spmInfill, "spm-infill", false, "use the suffix/prefix/middle order for /infill instead of prefix/suffix/middle")
 	fs.IntVar(&cfg.microBatch, "ubatch-size", 0, "maximum prompt chunk in tokens, 0 to choose automatically")
 	fs.BoolVar(&cfg.unifiedKV, "kv-unified", false, "share one paged KV pool across generation slots")
 	fs.BoolVar(&cfg.cachePrompt, "cache-prompt", true, "reuse matching prompt prefixes by default")
@@ -553,6 +556,9 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	}
 	cfg.explicitNormalize = provided["embd-normalize"]
 	cfg.explicitBatch = provided["batch-size"] || provided["b"] || provided["ubatch-size"] || provided["ub"]
+	if provided["batch-size"] || provided["b"] {
+		cfg.infillBatch = cfg.batchSize
+	}
 	if err := cfg.generationExtras(dryMultiplier, dryBase, dryAllowed, dryLastN, dryBreakers, logitBias,
 		grammar, grammarFile, jsonSchema, jsonSchemaFile); err != nil {
 		return cfg, err

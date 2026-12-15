@@ -39,6 +39,15 @@ plus `/health`. Enable Prometheus text at `/metrics` with `--metrics` or
 `LLAMA_ARG_ENDPOINT_METRICS=1`. An OpenAI client can use the base URL
 `http://127.0.0.1:9931/v1` and any nonempty placeholder API key.
 
+Models with fill-in-the-middle tokens, such as Qwen2.5-Coder, also get
+llama-server's `POST /infill` for editor completion. It takes `input_prefix`,
+`input_suffix`, optional `input_extra` files (`{"filename", "text"}`), `prompt`
+and `n_predict`, builds the same FIM prompt as llama-server and replies in
+llama-server's `/completion` format (`content`, `stop`, `tokens_predicted`,
+`tokens_evaluated`). `--spm-infill` puts the suffix before the prefix. As in
+llama-server, the FIM pad, repository and file markers end generation on
+every endpoint.
+
 Use `--load-mode auto|mmap|none` to choose checkpoint loading for the whole
 model. `auto` tries a read-only mapping and falls back to buffered IO.
 `mmap` requires a mapping for each shard. `none` reads each shard into

@@ -210,6 +210,7 @@ func loadServeModel(ctx context.Context, raw *gguf.RawFileHandle, modelPath stri
 		}
 		model.Generation = cfg.generation
 		model.Generation.EnableThinking = cfg.thinkingDefault(model.Template)
+		model.SPMInfill, model.InfillBatch = cfg.spmInfill, cfg.infillBatch
 		if cfg.cpuOnly {
 			engine, contextLimit, openErr := openCPUEngine(raw, cfg, n)
 			if openErr != nil {
@@ -290,6 +291,13 @@ func modelConfig(raw *gguf.RawFileHandle, templateOverride string) (serve.Config
 			if !slices.Contains(cfg.EOS, i) {
 				cfg.EOS = append(cfg.EOS, i)
 			}
+		}
+	}
+	var ends []int
+	cfg.FIM, ends = modelFIM(meta, tokens)
+	for _, id := range ends {
+		if !slices.Contains(cfg.EOS, id) {
+			cfg.EOS = append(cfg.EOS, id)
 		}
 	}
 	arch, _ := meta["general.architecture"].(string)

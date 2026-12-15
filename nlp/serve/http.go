@@ -144,6 +144,14 @@ type Config struct {
 	// a named model, the request's own "lora" list, or the server-wide scales that
 	// POST /lora-adapters sets.
 	LoRA []LoRAAdapter
+	// FIM, when present, enables llama-server's /infill with these markers.
+	FIM *FIMTokens
+	// SPMInfill puts the suffix before the prefix in /infill prompts, as
+	// llama-server's --spm-infill does.
+	SPMInfill bool
+	// InfillBatch bounds the prefix and suffix /infill keeps, as
+	// llama-server's batch size does; 0 uses its default of 2048.
+	InfillBatch int
 }
 
 // LoRAAdapter describes one adapter loaded by the engine.
@@ -296,6 +304,7 @@ func New(cfg Config) (http.Handler, error) {
 		mux.HandleFunc("POST /v1/completions", func(w http.ResponseWriter, r *http.Request) {
 			s.complete(w, r, false)
 		})
+		mux.HandleFunc("POST /infill", s.infill)
 		mux.HandleFunc("GET /lora-adapters", s.listLoRA)
 		mux.HandleFunc("POST /lora-adapters", s.setLoRA)
 	}

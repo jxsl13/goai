@@ -201,7 +201,6 @@ var llamaServerCompat = []compatFlag{
 	ign("llama.go never shifts the context", false, "no-context-shift"),
 	ign("reverse prompts only apply to interactive mode; send stop strings per request", true, "reverse-prompt", "r"),
 	ign("llama.go warms up while it calibrates", false, "warmup", "no-warmup"),
-	rej("the infill endpoint is not served", false, "spm-infill"),
 	ign(whyBatching, false, "cont-batching", "cb", "no-cont-batching", "nocb"),
 	rej(whyMultimod, true, "mmproj", "mm"),
 	rej(whyMultimod, true, "mmproj-url", "mmu"),

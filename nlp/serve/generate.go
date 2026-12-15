@@ -22,6 +22,13 @@ func (s *server) complete(w http.ResponseWriter, r *http.Request, chat bool) {
 		writeError(w, http.StatusBadRequest, "invalid_body", err.Error())
 		return
 	}
+	s.respond(w, r, req, chat, false)
+}
+
+// respond generates a reply to a prepared request. native selects
+// llama-server's /completion reply format, which /infill uses, in place of
+// the OpenAI one.
+func (s *server) respond(w http.ResponseWriter, r *http.Request, req completionRequest, chat, native bool) {
 	model := s.cfg.Model
 	if id, named := s.loraModels[req.Model]; named {
 		if req.LoRA != nil {
@@ -78,6 +85,14 @@ func (s *server) complete(w http.ResponseWriter, r *http.Request, chat bool) {
 			response.Choices = []choice{c}
 			return sendEvent(w, response)
 		}
+		if native {
+			send = func(c choice) error {
+				if c.Text == nil || *c.Text == "" {
+					return nil
+				}
+				return sendEvent(w, nativeCompletion{Content: *c.Text})
+			}
+		}
 		if chat {
 			if err := send(choice{Delta: &message{Role: "assistant"}}); err != nil {
 				return
@@ -98,6 +113,19 @@ func (s *server) complete(w http.ResponseWriter, r *http.Request, chat bool) {
 		return
 	}
 
+	if native {
+		final := nativeCompletion{Stop: true, Model: model, TokensPredicted: tokens, TokensEvaluated: promptTokens}
+		if cache, ok := stream.(interface{ CachedPromptTokens() int }); ok {
+			final.TokensCached = cache.CachedPromptTokens()
+		}
+		if req.Stream {
+			_ = sendEvent(w, final)
+			return
+		}
+		final.Content = text
+		writeJSON(w, http.StatusOK, final)
+		return
+	}
 	if p := prepared.prefill; p != nil && !req.Stream {
 		// With reasoning_format none the restored thinking prefix in the
 		// content already holds a continued thought.
