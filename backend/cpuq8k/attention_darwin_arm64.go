@@ -8,7 +8,7 @@ extern void goai_q8k_append_attention_rows(uintptr_t, int, int);
 
 static inline int q8k_team_run_append_attention(q8k_team *team, uintptr_t handle,
                                                 int rows, int limit) {
-  return q8k_team_run_rows(team, goai_q8k_append_attention_rows, handle, rows, limit);
+  return q8k_team_run_rows(team, goai_q8k_append_attention_rows, handle, rows, limit, 0);
 }
 */
 import "C"

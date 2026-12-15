@@ -471,5 +471,6 @@ static void q5_packed_rows(uintptr_t handle, int lo, int hi) {
 
 int q5_packed_team(q8k_team *team, const float *x, const uint8_t *weights, float *out, int rows, int blocks, int width, int rebased) {
   exact_q5_job job = { x, weights, out, blocks, rebased };
-  return q8k_team_run_rows(team, q5_packed_rows, (uintptr_t)&job, rows, width);
+  // Rows are independent. Let faster cores claim more of a large projection.
+  return q8k_team_run_rows(team, q5_packed_rows, (uintptr_t)&job, rows, width, 64);
 }
