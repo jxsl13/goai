@@ -2,6 +2,7 @@ package vision
 
 import (
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -181,9 +182,10 @@ func (u *UNet) Forward(ctx *backend.Context, x *tensor.Tensor) (*tensor.Tensor, 
 	// The decoder starts at the deepest feature and walks back up; every block
 	// resizes to the next-shallower feature and concatenates it, except the last,
 	// which only resizes to the input size.
+	resizeCtx := unetResizeContext(ctx, x)
 	for i, convs := range u.decoder {
 		skip := features[len(features)-2-i]
-		up, err := unetExec(ctx, backend.OpUpsample2D,
+		up, err := unetExec(resizeCtx, backend.OpUpsample2D,
 			backend.UpsampleAttrs{OutH: skip.Shape()[2], OutW: skip.Shape()[3], Mode: backend.UpsampleNearest}, h)
 		if err != nil {
 			return nil, err
@@ -203,6 +205,33 @@ func (u *UNet) Forward(ctx *backend.Context, x *tensor.Tensor) (*tensor.Tensor, 
 		}
 	}
 	return u.head.forward(ctx, h)
+}
+
+func unetResizeContext(ctx *backend.Context, x *tensor.Tensor) *backend.Context {
+	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" || x.Dtype() != tensor.F32 ||
+		ctx == nil || ctx.Backend == nil || ctx.Recorder != nil || ctx.HasOpBackendOverrides() {
+		return ctx
+	}
+	// The host-resident decoder features are cheap to upsample on the CPU.
+	// These cutoffs reflect end-to-end text-mask measurements on M2 Pro.
+	shape := x.Shape()
+	pixels := shape[0] * shape[2] * shape[3]
+	switch ctx.Backend.Name() {
+	case backend.Metal:
+		if pixels > 96*128 {
+			return ctx
+		}
+	case backend.Vulkan:
+		if pixels > 384*512 {
+			return ctx
+		}
+	default:
+		return ctx
+	}
+	if _, ok := backend.Get(backend.CPU); !ok {
+		return ctx
+	}
+	return ctx.WithOpBackend(backend.OpUpsample2D, backend.CPU)
 }
 
 func (c *unetConv) forward(ctx *backend.Context, x *tensor.Tensor) (*tensor.Tensor, error) {
