@@ -313,3 +313,36 @@ The narrower byte grids traded half loads for integer conversion and
 reached 42–45%. The IQ2_XS wire-order experiment reached 69.6% and
 changed the projection bits. IQ2_XXS, IQ2_XS, IQ1_S, and IQ1_M
 remain below 70% in [#1823](https://github.com/jxsl13/goai/issues/1823).
+
+## Whole-model IQ results on the M2 Pro
+
+GoAI at `5862d8a53` used Go 1.27.5. The comparison used the
+official llama.cpp b13304 build on the same TinyLlama-1.1B GGUF in
+each row. The four IQ files were re-quantized from the same
+Q4_K_M input using one importance matrix. The two interleaved
+process runs per engine each contained three repeats. GoAI timed
+`StepNLast` at 512 prompt tokens and greedy generation of 128
+timed tokens. `llama-bench` used `-ngl 99 -fa on -p 512 -n 128`
+with its benchmark input tokens.
+
+| Checkpoint | GoAI pp512 tok/s | llama.cpp pp512 tok/s | GoAI tg128 tok/s | llama.cpp tg128 tok/s |
+| --- | ---: | ---: | ---: | ---: |
+| Q4_K_M | 2,279.24 | 2,220.05 | 201.17 | 195.49 |
+| IQ2_XXS | 2,263.82 | 2,178.42 | 238.55 | 185.41 |
+| IQ2_XS | 2,251.63 | 2,169.54 | 236.27 | 168.44 |
+| IQ1_S | 2,261.84 | 2,238.97 | 249.74 | 173.09 |
+| IQ1_M | 2,255.55 | 2,189.86 | 232.02 | 163.70 |
+
+In the four IQ checkpoints, the named IQ format accounts for 61–77%
+of tensor payload bytes. Its projection shapes are 2,048 × 256,
+2,048 × 2,048, 2,048 × 5,632 and 5,632 × 2,048. The separate
+4,096 × 65,536 test reached approximately 63%, 67%, 67% and 65%
+of the read probe for the four IQ formats in table order.
+
+The 4,096 × 65,536 screen found that compact static signed
+quartets traded arithmetic for extra dependent table loads.
+The table path reached 35.0% of the probe for IQ2_XXS and
+51.0% for IQ1_S. Packed band loads, three-output teams, and
+quartet-first accumulation gave no repeatable improvement on that
+shape. The original decode path remains the baseline for
+[#1823](https://github.com/jxsl13/goai/issues/1823).
