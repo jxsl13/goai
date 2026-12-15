@@ -428,7 +428,9 @@ and its `cls.output` classifier. Requests with `documents` get Jina's reply
 TEI's (a bare array with `score`, and `text` when `return_text` is set);
 `top_n` keeps the best documents. Unlike llama-server, llama.go refuses a
 query or document that contains control tokens instead of parsing them into
-the prompt.
+the prompt. The total limit is 1,048,576 prompt tokens per request,
+including the repeated query and template for each document. Split
+larger document lists across requests.
 
 ```bash
 llama.go -m qwen3-reranker-0.6b-q8_0.gguf --rerank

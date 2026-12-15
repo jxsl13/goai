@@ -117,21 +117,29 @@ func TestRerankAggregateBudget(t *testing.T) {
 		}
 		return out, nil
 	})
-	handler, err := New(Config{Model: "rank", Context: 4096, Vocabulary: 256, Tokenizer: rerankTokenizer{},
+	handler, err := New(Config{Model: "rank", Context: 4097, Vocabulary: 256, Tokenizer: rerankTokenizer{},
 		Embedder: engine, Reranking: &Reranking{Template: "{query}{document}"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Each prompt is the 3000-byte query plus one byte.
-	body := func(documents int) string {
-		return fmt.Sprintf(`{"query":%q,"documents":[%s]}`, strings.Repeat("q", 3000),
-			strings.TrimSuffix(strings.Repeat(`"d",`, documents), ","))
-	}
-	if rec := post(handler, "/v1/rerank", body(maxRerankTokens/3001)); rec.Code != 200 || calls != 1 {
-		t.Fatalf("within the budget: HTTP %d, %d calls: %s", rec.Code, calls, rec.Body)
-	}
-	rec := post(handler, "/v1/rerank", body(maxRerankTokens/3001+1))
-	if rec.Code != 400 || calls != 1 || !strings.Contains(rec.Body.String(), "in total") {
-		t.Fatalf("over the budget: HTTP %d, %d calls: %s", rec.Code, calls, rec.Body)
+	// Leave room for one extra token in the last document so the
+	// per-prompt context check cannot mask an aggregate off-by-one.
+	const size = 4096
+	query := strings.Repeat("q", size-1)
+	for _, field := range []string{"documents", "texts"} {
+		before := calls
+		for i, last := range []string{"d", "dd"} {
+			body := fmt.Sprintf(`{"query":%q,"%s":[%s%q]}`, query, field, strings.Repeat(`"d",`, maxRerankTokens/size-1), last)
+			rec := post(handler, "/v1/rerank", body)
+			if i == 0 && rec.Code != 200 {
+				t.Fatalf("%s at limit: HTTP %d: %s", field, rec.Code, rec.Body)
+			}
+			if i == 1 && (rec.Code != 400 || !strings.Contains(rec.Body.String(), "in total")) {
+				t.Fatalf("%s one over limit: HTTP %d: %s", field, rec.Code, rec.Body)
+			}
+			if calls != before+1 {
+				t.Fatalf("%s: got %d engine calls, want one", field, calls-before)
+			}
+		}
 	}
 }
