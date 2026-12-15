@@ -5,6 +5,7 @@ package metal_test
 import (
 	"math"
 	"math/rand/v2"
+	"slices"
 	"sort"
 	"testing"
 
@@ -264,6 +265,29 @@ func TestMetalTopKBlockBoundaries(t *testing.T) {
 			if values[i] != x[id] {
 				t.Fatalf("rank %d: score mismatch", i)
 			}
+		}
+	}
+}
+
+func TestMetalTopKRowsInto(t *testing.T) {
+	if !metal.Available() {
+		t.Skip("Metal unavailable")
+	}
+	buf, err := metal.NewDeviceBufferF32([]float32{2, 7, 9, 7, 1, 5, 0, 5, 4, 0, 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer buf.Release()
+	ids, values := make([]int32, 6), make([]float32, 6)
+	if err := buf.TopKRowsInto(5, 3, ids, values); err != nil {
+		t.Fatal(err)
+	}
+	if !equalInt32(ids, []int32{2, 1, 3, 0, 2, 3}) || !slices.Equal(values, []float32{9, 7, 7, 5, 5, 4}) {
+		t.Fatalf("got %v %v", ids, values)
+	}
+	for _, tc := range []struct{ width, k, n, m int }{{5, 0, 6, 6}, {0, 1, 1, 1}, {5, 3, 5, 5}, {5, 3, 6, 5}, {5, 3, 0, 0}, {6, 3, 6, 6}, {5, 6, 6, 6}, {math.MaxInt, 3, 6, 6}} {
+		if err := buf.TopKRowsInto(tc.width, tc.k, ids[:tc.n], values[:tc.m]); err == nil {
+			t.Errorf("accepted %+v", tc)
 		}
 	}
 }

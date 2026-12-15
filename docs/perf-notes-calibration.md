@@ -1250,8 +1250,8 @@ k + 1 scores from shared Metal memory. The extra score detects cutoff
 ties before the sampler consumes a random draw. Candidates return to
 token-ID order for seeded sampling. ARM64 compares 16 unadjusted logits
 at a time and skips blocks that cannot improve the heap. Earlier IDs
-win ties. The existing paths still handle constrained requests, scores,
-penalties, ambiguous cutoffs and multi-row draws.
+win ties. At this revision the existing paths still handled constrained requests,
+scores, penalties, ambiguous cutoffs and multi-row draws.
 
 Four alternating loopback process pairs per Q4_K_M model compared
 45e155a58 with the new implementation on M2 Pro using Go 1.27.5.
@@ -1300,3 +1300,42 @@ The allocation reduction is consistent. Timings outside the shortlist
 changed by less than 1%. A separate replay across five filter settings
 and seven input sizes matched all 35 distributions and 560 seeded draws
 bit for bit. These measurements exclude decoder execution.
+
+### Batched top-k sampling on Metal (#1928)
+
+For eligible rows, a single native call selects candidate scores from
+shared memory. The scheduler checks all rows before drawing any tokens.
+A batch with a bias, active penalties, guided sampling, log probabilities
+or an unresolved cutoff tie falls back without advancing any sampler.
+Multi-row selection keeps up to eight scores beyond the largest requested
+k, capped at 256 candidates or the vocabulary size. With only one extra
+score, four-stream Qwen3-4B took the fast path on 18 of 32 measured steps.
+With eight extra scores it used the fast path on all 32.
+
+Three alternating process pairs per Q4_K_M model compared 9c31ad63b's
+sampling path with the new implementation on M2 Pro and Go 1.27.5.
+Each stream had a 32-token prompt, eight warm-up draws and 32 timed
+draws with temperature 0.8 applied last, top-k 40, top-p 0.95 and
+min-p 0.05. Seeds were 123 plus the row index. The model ran with a
+paged KV pool and no speculation. Rates are median total tokens/s and
+gains are median paired changes.
+
+| Model | Streams | Previous | Updated | Gain |
+| --- | ---: | ---: | ---: | ---: |
+| Qwen3-4B-Instruct-2507 | 4 | 142.99 | 151.21 | 5.94% |
+| Qwen3-4B-Instruct-2507 | 16 | 317.51 | 356.18 | 12.34% |
+| Qwen3.5-9B | 4 | 72.43 | 76.55 | 5.46% |
+| Qwen3.5-9B | 16 | 156.74 | 172.65 | 10.12% |
+
+Generated IDs and final float32 logits matched bit for bit in all 12
+comparisons. Four more alternating server pairs on Qwen3-4B used
+`--calibrate off -np 16 -c 8192`. After a 12-token warm-up, 16 simultaneous
+loopback requests asked for 64 tokens each on a Python coding prompt,
+with distinct seeds and prompt reuse disabled. All 64 responses matched
+their baseline text and token counts. Median total throughput including
+prefill and HTTP rose from 254.15 to 276.38 tok/s (+8.88% paired).
+
+Five alternating process pairs of `BenchmarkMetalBatchSampling` with
+151,936 synthetic scores per row measured 1,606 → 117 µs at four rows
+and 6,471 → 519 µs at 16 rows. The single-row control measured
+23.05 → 23.22 µs. These timings isolate sampling from model execution.

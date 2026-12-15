@@ -60,40 +60,60 @@ func deviceRowSampler(s nlp.TokenSampler) *nlp.Sampler {
 	return sp
 }
 
-// singleTopK reads a shortlist from a completed, CPU-visible Metal row.
-// Leave ambiguous cutoffs to the regular path before drawing any randomness.
-func (b *batchIteration) singleTopK(l *metalBatchLogits) ([]int32, bool, error) {
-	row := b.samplingRows[0]
-	if !row.active() || row.logprobs >= 0 || len(row.bias) != 0 {
-		return nil, false, nil
-	}
-	sp, k := fastTopKSampler(row.sampler, l.cols)
-	if sp == nil || !(sp.Temperature > 0) || sp.TopK >= l.cols ||
-		sp.DynaTempRange > 0 || sp.XTCProbability != 0 || sp.Epsilon != 0 || sp.Eta != 0 ||
-		(sp.Typical != 0 && sp.Typical != 1) {
-		return nil, false, nil
-	}
-	top, ok := l.buf.(deviceTopKIntoer)
+// residentTopK reads candidate scores from completed Metal rows. Check
+// every cutoff before consuming any RNG state, since one ambiguous row
+// sends the entire batch through the regular sampling path.
+func (b *batchIteration) residentTopK(l *metalBatchLogits) ([]int32, bool, error) {
+	top, ok := l.buf.(interface {
+		TopKRowsInto(int, int, []int32, []float32) error
+	})
 	if !ok {
 		return nil, false, nil
 	}
-	b.maskedIDs = slices.Grow(b.maskedIDs[:0], k)[:k]
-	b.host = slices.Grow(b.host[:0], k)[:k]
-	if err := top.TopKNInto(l.cols, b.maskedIDs, b.host); err != nil {
+	stride := 0
+	b.sampleSamplers = b.sampleSamplers[:0]
+	defer func() { clear(b.sampleSamplers) }()
+	for _, row := range b.samplingRows {
+		if !row.active() || row.logprobs >= 0 || len(row.bias) != 0 {
+			return nil, false, nil
+		}
+		sp, k := fastTopKSampler(row.sampler, l.cols)
+		if sp == nil || !(sp.Temperature > 0) || sp.TopK >= l.cols ||
+			sp.DynaTempRange > 0 || sp.XTCProbability != 0 || sp.Epsilon != 0 || sp.Eta != 0 ||
+			(sp.Typical != 0 && sp.Typical != 1) {
+			return nil, false, nil
+		}
+		stride = max(stride, k)
+		b.sampleSamplers = append(b.sampleSamplers, sp)
+	}
+	// Quantized rows often have a few equal scores at rank k. Keep
+	// extra candidates so one small tie need not stall the whole batch.
+	if l.rows > 1 {
+		stride = min(stride+7, 256, l.cols)
+	}
+	size := l.rows * stride
+	b.maskedIDs = slices.Grow(b.maskedIDs[:0], size)[:size]
+	b.host = slices.Grow(b.host[:0], size)[:size]
+	if err := top.TopKRowsInto(l.cols, stride, b.maskedIDs, b.host); err != nil {
 		return nil, true, err
 	}
-	if !completeTopK(sp, b.host, l.cols) {
-		return nil, false, nil
+	for i, sp := range b.sampleSamplers {
+		if !completeTopK(sp, b.host[i*stride:][:stride], l.cols) {
+			return nil, false, nil
+		}
 	}
-	token := sampleTopKCandidates(sp, b.maskedIDs, b.host)
-	b.maskedIDs = b.maskedIDs[:1]
-	b.maskedIDs[0] = int32(token)
+	// Compact picks into the consumed prefix of the candidate ID buffer.
+	for i, sp := range b.sampleSamplers {
+		start, end := i*stride, (i+1)*stride
+		b.maskedIDs[i] = int32(sampleTopKCandidates(sp, b.maskedIDs[start:end], b.host[start:end]))
+	}
+	b.maskedIDs = b.maskedIDs[:l.rows]
 	return b.maskedIDs, true, nil
 }
 
 func (b *batchIteration) maskedDraw(logits gpudecode.BatchLogits) ([]int32, bool, error) {
-	if l, ok := logits.(*metalBatchLogits); ok && l.rows == 1 && len(b.samplingRows) == 1 {
-		if picks, used, err := b.singleTopK(l); used {
+	if l, ok := logits.(*metalBatchLogits); ok && l.rows > 0 && len(b.samplingRows) == l.rows {
+		if picks, used, err := b.residentTopK(l); used {
 			return picks, true, err
 		}
 	}
