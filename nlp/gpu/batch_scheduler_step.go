@@ -24,7 +24,7 @@ type pagedKVReservation struct {
 }
 
 type pagedKVAdmitter interface {
-	canAdmitKV(running []pagedKVReservation, prompt []int, reuse bool) bool
+	canAdmitKV(running []pagedKVReservation, prompt []int, reuse bool, scales []float32) bool
 }
 
 type mixedBatchDecoder interface {
@@ -310,7 +310,7 @@ func (b *batchIteration) admitKV(dec gpudecode.BatchedLlama, running []*schedule
 	for i, request := range running {
 		b.kvReservations[i] = pagedKVReservation{request.seq, max(request.pos+1, len(request.history))}
 	}
-	allowed := paged.canAdmitKV(b.kvReservations, next.history, next.reusePrompt)
+	allowed := paged.canAdmitKV(b.kvReservations, next.history, next.reusePrompt, next.lora)
 	clear(b.kvReservations)
 	return allowed
 }

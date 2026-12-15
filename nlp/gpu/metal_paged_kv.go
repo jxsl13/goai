@@ -136,6 +136,9 @@ type metalPagedKV struct {
 	dirty        bool
 	alloc        func(int) (buffer, error)
 	growthPaused func() bool
+
+	// Admission scratch indexed by committed physical page ID.
+	admissionSeen []bool
 }
 
 func newMetalPagedKV(d *Decoder, slots int, layout metalKVLayout) (*metalPagedKV, error) {

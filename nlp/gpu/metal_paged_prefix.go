@@ -22,7 +22,12 @@ func (p *metalPagedKV) rootFor(lora string) metalKVHash {
 	if lora == "" {
 		return p.rootHash
 	}
-	return sha256.Sum256(append(p.rootHash[:], lora...))
+	digest := sha256.New()
+	digest.Write(p.rootHash[:])
+	digest.Write([]byte(lora))
+	var key metalKVHash
+	digest.Sum(key[:0])
+	return key
 }
 
 func metalPrefixHash(parent metalKVHash, tokens []int) metalKVHash {
@@ -60,16 +65,11 @@ func (p *metalPagedKV) publishPrefix(seq *metalBatchSequence, tokens []int) *met
 	return p.byHash[seq.cachedHash]
 }
 
-// matchPrefix walks the hash chain without retaining pages. The caller holds
-// the decoder lock through the subsequent attach, so no page can be evicted.
-func (p *metalPagedKV) matchPrefix(tokens []int, hybrid bool) ([]uint32, *metalCachedPage) {
-	return p.matchPrefixFrom(tokens, hybrid, p.rootHash)
-}
-
-// matchPrefixFrom is matchPrefix along the chain of an adapter mix's root.
-func (p *metalPagedKV) matchPrefixFrom(tokens []int, hybrid bool, root metalKVHash) ([]uint32, *metalCachedPage) {
+// matchPrefix walks the same adapter-specific hash chain for admission
+// and attachment. The returned page list is scratch protected by the decoder lock.
+func (p *metalPagedKV) matchPrefix(tokens []int, hybrid bool, loraKey string) ([]uint32, *metalCachedPage) {
 	p.matched = p.matched[:0]
-	key := root
+	key := p.rootFor(loraKey)
 	var best *metalCachedPage
 	var length int
 	for first := 0; first+metalKVPageTokens <= len(tokens); first += metalKVPageTokens {
