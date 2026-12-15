@@ -66,6 +66,11 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	var typical, topNSigma, xtcProbability, xtcThreshold float64
 	var repeatLastN int
 	var specType, cacheTypeK, cacheTypeV string
+	var dryMultiplier, dryBase float64
+	var dryAllowed, dryLastN int
+	var dryBreakers []string
+	var grammar, grammarFile, jsonSchema, jsonSchemaFile string
+	logitBias := map[int]float32{}
 	fs.BoolVar(&cfg.version, "version", false, "show the build revision and Go version")
 	fs.BoolVar(&cfg.listDevices, "list-devices", false, "list available offload devices and exit")
 	fs.StringVar(&cfg.device, "device", "", "offload device ID (see --list-devices)")
@@ -145,6 +150,25 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	fs.Float64Var(&topNSigma, "top-n-sigma", -1, "default top-n-sigma threshold, -1 to disable")
 	fs.Float64Var(&xtcProbability, "xtc-probability", 0, "default XTC probability, 0 to disable")
 	fs.Float64Var(&xtcThreshold, "xtc-threshold", 0.1, "default XTC threshold, above 0.5 disables XTC")
+	fs.Float64Var(&dryMultiplier, "dry-multiplier", 0, "default DRY multiplier, 0 to disable")
+	fs.Float64Var(&dryBase, "dry-base", 1.75, "default DRY base, at least 1")
+	fs.IntVar(&dryAllowed, "dry-allowed-length", 2, "default longest repetition DRY leaves alone")
+	fs.IntVar(&dryLastN, "dry-penalty-last-n", -1, "history tokens DRY scans, -1 for the whole context, 0 to disable")
+	fs.Func("dry-sequence-breaker", "add a DRY sequence breaker, replacing the defaults; none for no breakers", func(v string) error {
+		dryBreakers = append(dryBreakers, unescapeBreaker(v))
+		return nil
+	})
+	fs.Func("logit-bias", "default bias TOKEN_ID+BIAS or TOKEN_ID-BIAS; repeatable", func(v string) error {
+		id, bias, err := parseLogitBias(v)
+		if err == nil {
+			logitBias[id] = bias
+		}
+		return err
+	})
+	fs.StringVar(&grammar, "grammar", "", "default GBNF grammar for requests without response_format")
+	fs.StringVar(&grammarFile, "grammar-file", "", "file with the default GBNF grammar")
+	fs.StringVar(&jsonSchema, "json-schema", "", "default JSON schema for requests without response_format")
+	fs.StringVar(&jsonSchemaFile, "json-schema-file", "", "file with the default JSON schema")
 	fs.StringVar(&specType, "spec-type", "", "llama-server speculative types: none, draft-mtp, or ngram-* (sets --speculative)")
 	fs.StringVar(&cacheTypeK, "cache-type-k", "", "llama-server KV type for K: f16 or q8_0 (sets --kv-type)")
 	fs.StringVar(&cacheTypeV, "cache-type-v", "", "llama-server KV type for V: f16 or q8_0 (sets --kv-type)")
@@ -206,6 +230,16 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		{"xtc-probability", "", nil},
 		{"xtc-threshold", "", nil},
 		{"spec-type", "", nil},
+		{"dry-multiplier", "", nil},
+		{"dry-base", "", nil},
+		{"dry-allowed-length", "", nil},
+		{"dry-penalty-last-n", "", nil},
+		{"dry-sequence-breaker", "", nil},
+		{"logit-bias", "", []string{"l"}},
+		{"grammar", "", nil},
+		{"grammar-file", "", nil},
+		{"json-schema", "", []string{"j"}},
+		{"json-schema-file", "", []string{"jf"}},
 		{"cache-type-k", "LLAMA_ARG_CACHE_TYPE_K", []string{"ctk"}},
 		{"cache-type-v", "LLAMA_ARG_CACHE_TYPE_V", []string{"ctv"}},
 	}
@@ -305,6 +339,10 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	}
 	cfg.explicitNormalize = provided["embd-normalize"]
 	cfg.explicitBatch = provided["batch-size"] || provided["b"] || provided["ubatch-size"] || provided["ub"]
+	if err := cfg.generationExtras(dryMultiplier, dryBase, dryAllowed, dryLastN, dryBreakers, logitBias,
+		grammar, grammarFile, jsonSchema, jsonSchemaFile); err != nil {
+		return cfg, err
+	}
 	if repeatLastN < -1 || repeatLastN == 0 {
 		return cfg, fmt.Errorf("llama.go: --repeat-last-n must be -1 or positive; disable penalties with --repeat-penalty 1 instead of 0")
 	}

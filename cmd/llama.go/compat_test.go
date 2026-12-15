@@ -3,8 +3,10 @@ package main
 import (
 	"bufio"
 	"io"
+	"math"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -203,5 +205,78 @@ func TestLlamaServerSamplingDefaults(t *testing.T) {
 	}
 	if len(cfg.compatNotes) != 0 {
 		t.Errorf("default run printed notes %q", cfg.compatNotes)
+	}
+}
+
+// TestLlamaServerGenerationExtras checks the DRY, logit-bias and grammar
+// defaults, including llama-server's "0 disables DRY" window.
+func TestLlamaServerGenerationExtras(t *testing.T) {
+	dir := t.TempDir()
+	schemaFile := dir + "/schema.json"
+	if err := os.WriteFile(schemaFile, []byte(`{"type":"object","properties":{"a":{"type":"integer"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	parse := func(args ...string) (settings, error) {
+		return parseSettings(append([]string{"-m", "fixture.gguf"}, args...), io.Discard, noEnvironment)
+	}
+	cfg, err := parse("--dry-multiplier", "0.8", "--dry-base", "2", "--dry-allowed-length", "3", "--dry-penalty-last-n", "-1",
+		"-l", "15+1.5", "--logit-bias", "2-inf", "-l", "15-2", "-jf", schemaFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := samplerFrom(cfg)
+	if s.DRYMultiplier != 0.8 || s.DRYBase != 2 || s.DRYAllowedLen != 3 || s.DRYRange != 0 {
+		t.Errorf("DRY sampler %+v", s)
+	}
+	if !slices.Equal(cfg.generation.DRYBreakers, defaultDRYBreakers) {
+		t.Errorf("breakers %q", cfg.generation.DRYBreakers)
+	}
+	if len(cfg.generation.LogitBias) != 2 || cfg.generation.LogitBias[15] != -2 || !math.IsInf(float64(cfg.generation.LogitBias[2]), -1) {
+		t.Errorf("logit bias %v", cfg.generation.LogitBias)
+	}
+	if !strings.Contains(cfg.generation.Grammar, "root ::=") {
+		t.Errorf("schema grammar %q", cfg.generation.Grammar)
+	}
+
+	cfg, err = parse("--dry-multiplier", "0.8", "--dry-penalty-last-n", "0", "--dry-sequence-breaker", `\n`)
+	if err != nil || samplerFrom(cfg).DRYMultiplier != 0 || cfg.generation.DRYBreakers != nil {
+		t.Errorf("window 0 must disable DRY: %v %+v", err, cfg.generation)
+	}
+	cfg, err = parse("--dry-multiplier", "0.8", "--dry-penalty-last-n", "128", "--dry-sequence-breaker", `\n`, "--dry-sequence-breaker", "###")
+	if err != nil || samplerFrom(cfg).DRYRange != 128 || !slices.Equal(cfg.generation.DRYBreakers, []string{"\n", "###"}) {
+		t.Errorf("breakers: %v %q", err, cfg.generation.DRYBreakers)
+	}
+	cfg, err = parse("--dry-multiplier", "0.8", "--dry-sequence-breaker", "none")
+	if err != nil || len(cfg.generation.DRYBreakers) != 0 || samplerFrom(cfg).DRYMultiplier != 0.8 {
+		t.Errorf("none: %v %q", err, cfg.generation.DRYBreakers)
+	}
+	cfg, err = parse("--grammar", `root ::= "yes" | "no"`)
+	if err != nil || cfg.generation.Grammar != `root ::= "yes" | "no"` {
+		t.Errorf("grammar: %v %q", err, cfg.generation.Grammar)
+	}
+	cfg, err = parse()
+	if err != nil || cfg.generation.Grammar != "" || cfg.generation.LogitBias != nil || cfg.generation.DRYBreakers != nil || samplerFrom(cfg).DRYMultiplier != 0 {
+		t.Errorf("defaults: %v %+v", err, cfg.generation)
+	}
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"-l", "15"}, "TOKEN_ID+BIAS"},
+		{[]string{"-l", "x+1"}, "invalid token id"},
+		{[]string{"-l", "1+101"}, "[-100, 100]"},
+		{[]string{"-l", "1+inf"}, "[-100, 100]"},
+		{[]string{"-l", "1+nan"}, "invalid bias"},
+		{[]string{"--dry-base", "0.5"}, "--dry-base"},
+		{[]string{"--dry-allowed-length", "0"}, "--dry-allowed-length"},
+		{[]string{"--dry-multiplier", "0.8", "--dry-sequence-breaker", "none", "--dry-sequence-breaker", "x"}, "none cannot"},
+		{[]string{"--grammar", "root ::= yes"}, "never defined"},
+		{[]string{"--grammar", `root ::= "a"`, "-j", `{}`}, "only one of"},
+		{[]string{"-j", `{"type":"bogus"}`}, "--json-schema"},
+		{[]string{"--grammar-file", dir + "/missing"}, "--grammar-file"},
+	} {
+		if _, err := parse(c.args...); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%v: error %v, want %q", c.args, err, c.want)
+		}
 	}
 }

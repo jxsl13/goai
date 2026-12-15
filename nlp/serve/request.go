@@ -143,6 +143,20 @@ func (s *server) prepare(req completionRequest, chat bool) (generationRequest, e
 	if err != nil {
 		return out, err
 	}
+	if len(s.cfg.Generation.DRYBreakers) != 0 {
+		if base, ok := sampler.(*nlp.Sampler); ok {
+			nlp.WithDRYBreakers(s.dryBreakers()...)(base)
+		}
+	}
+	// The default grammar yields to JSON output, tools and ignore_eos, like
+	// llama-server's --grammar; response_format "text" keeps it.
+	plainText := req.ResponseFormat == nil || req.ResponseFormat.Type == "text"
+	if plainText && s.cfg.Generation.Grammar != "" && len(out.tools) == 0 && !out.ignoreEOS {
+		sampler, err = s.grammarSampler(sampler)
+		if err != nil {
+			return out, err
+		}
+	}
 	if req.ResponseFormat != nil && req.ResponseFormat.Type != "text" {
 		if out.ignoreEOS {
 			return out, fmt.Errorf("structured output requires end-of-generation tokens")
@@ -161,10 +175,14 @@ func (s *server) prepare(req completionRequest, chat bool) (generationRequest, e
 		}
 	}
 	bias := req.LogitBias
+	if bias == nil {
+		bias = s.cfg.Generation.LogitBias
+	}
 	var options []nlp.GenerateOption
 	if out.ignoreEOS && len(s.cfg.EOS) != 0 {
-		bias = make(map[int]float32, len(bias)+len(s.cfg.EOS))
-		maps.Copy(bias, req.LogitBias)
+		base := bias
+		bias = make(map[int]float32, len(base)+len(s.cfg.EOS))
+		maps.Copy(bias, base)
 		for _, id := range s.cfg.EOS {
 			bias[id] = float32(math.Inf(-1))
 		}
@@ -177,10 +195,9 @@ func (s *server) prepare(req completionRequest, chat bool) (generationRequest, e
 	return out, nil
 }
 
-func (s *server) jsonSampler(inner nlp.TokenSampler, schema *schemaSpec) (nlp.TokenSampler, error) {
-	if len(s.cfg.EOS) == 0 {
-		return nil, fmt.Errorf("structured output requires a model EOS token")
-	}
+// vocabulary returns every token's text, with "\x00" for empty pieces and EOS
+// tokens, which the grammar guides handle separately.
+func (s *server) vocabulary() []string {
 	s.vocabOnce.Do(func() {
 		s.jsonVocabulary = make([]string, s.cfg.Vocabulary)
 		for id := range s.jsonVocabulary {
@@ -194,6 +211,39 @@ func (s *server) jsonSampler(inner nlp.TokenSampler, schema *schemaSpec) (nlp.To
 		}
 		s.jsonGuide, s.jsonGuideErr = nlp.NewJSONObjectGuide(s.jsonVocabulary)
 	})
+	return s.jsonVocabulary
+}
+
+// grammarSampler constrains inner with the default grammar.
+func (s *server) grammarSampler(inner nlp.TokenSampler) (nlp.TokenSampler, error) {
+	s.grammarOnce.Do(func() {
+		s.grammarGuide, s.grammarErr = nlp.NewGrammarGuide(s.cfg.Generation.Grammar, s.vocabulary())
+	})
+	if s.grammarErr != nil {
+		return nil, s.grammarErr
+	}
+	return s.grammarGuide.Sampler(inner, s.cfg.EOS[0]), nil
+}
+
+// dryBreakers returns the ids of every token whose text contains one of the
+// default DRY sequence breakers.
+func (s *server) dryBreakers() []int {
+	s.breakerOnce.Do(func() {
+		for id := range s.cfg.Vocabulary {
+			text := s.cfg.Tokenizer.Decode([]int{id})
+			if slices.ContainsFunc(s.cfg.Generation.DRYBreakers, func(b string) bool { return strings.Contains(text, b) }) {
+				s.breakerIDs = append(s.breakerIDs, id)
+			}
+		}
+	})
+	return s.breakerIDs
+}
+
+func (s *server) jsonSampler(inner nlp.TokenSampler, schema *schemaSpec) (nlp.TokenSampler, error) {
+	if len(s.cfg.EOS) == 0 {
+		return nil, fmt.Errorf("structured output requires a model EOS token")
+	}
+	s.vocabulary()
 	var guide *nlp.GrammarGuide
 	var err error
 	if schema == nil {

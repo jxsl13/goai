@@ -129,8 +129,12 @@ Each option falls into one of four groups:
 
 - **Implemented.** Model sources, context, slots, batching, fit, sampling
   defaults (`--temp`, `--top-k`, `--top-p`, `--min-p`, `--typical`,
-  `--top-n-sigma`, `--xtc-probability`, `--xtc-threshold`, the penalties and
-  `--repeat-last-n`), API keys, and the endpoints. `--spec-type none`,
+  `--top-n-sigma`, `--xtc-probability`, `--xtc-threshold`, the penalties,
+  `--repeat-last-n`, the `--dry-*` options and `--logit-bias`), a default
+  grammar (`--grammar`, `--grammar-file`, `--json-schema`,
+  `--json-schema-file`), API keys, and the endpoints. A request's own
+  `logit_bias` replaces the default bias, and a JSON `response_format`,
+  active tools or `ignore_eos` replace the default grammar. `--spec-type none`,
   `draft-mtp` and `ngram-*` set `--speculative off`, `mtp` and
   `prompt-lookup`. `--cache-type-k`/`--cache-type-v` `f16` or `q8_0` set
   `--kv-type`; K and V must match.
@@ -141,12 +145,13 @@ Each option falls into one of four groups:
 - **Default only.** Options llama.go supports only at llama-server's default,
   such as `--keep 0` and `--reasoning-budget -1`. Other values are refused.
 - **Refused.** Options that would change the generated text or need a missing
-  feature, such as `--lora`, `--grammar`, `--mirostat`, `--rope-freq-base`,
+  feature, such as `--lora`, `--mirostat`, `--rope-freq-base`,
   draft models and `--mmproj`. llama.go exits with the reason and, where one
   exists, the alternative (for example a per-request `response_format`).
 
 `--repeat-last-n 0` is refused: llama-server reads it as "penalties off",
 while a zero window means the whole history in GoAI. Use `--repeat-penalty 1`.
+`--dry-penalty-last-n 0` turns DRY off, as in llama-server.
 `TestLlamaServerFlagsClassified` checks the table against the saved
 `llama-server --help` output in `testdata/`.
 

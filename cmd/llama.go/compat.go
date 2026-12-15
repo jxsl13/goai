@@ -3,8 +3,13 @@ package main
 import (
 	"flag"
 	"fmt"
+	"math"
+	"os"
 	"slices"
+	"strconv"
 	"strings"
+
+	"github.com/jxsl13/goai/nlp"
 )
 
 // compatAction says how llama.go treats a llama-server option it does not
@@ -46,7 +51,6 @@ const (
 	whyOneGPU    = "llama.go uses one GPU"
 	whyAdapter   = "LoRA adapters and control vectors are not supported"
 	whySampler   = "this sampler is not available as a server default"
-	whyGrammar   = "server-wide grammars are not supported; send response_format with a JSON schema per request"
 	whyMultimod  = "llama.go does not serve image, audio or video input"
 	whyRouter    = "llama.go serves one model per process"
 	whyTools     = "built-in tools, MCP and agents are not part of llama.go"
@@ -139,11 +143,6 @@ var llamaServerCompat = []compatFlag{
 	// Sampling.
 	rej(whySampler, true, "samplers"),
 	rej(whySampler, true, "sampling-seq", "sampler-seq"),
-	rej(whySampler, true, "dry-multiplier"),
-	rej(whySampler, true, "dry-base"),
-	rej(whySampler, true, "dry-allowed-length"),
-	rej(whySampler, true, "dry-penalty-last-n"),
-	rej(whySampler, true, "dry-sequence-breaker"),
 	rej(whySampler, true, "adaptive-target"),
 	rej(whySampler, true, "adaptive-decay"),
 	rej(whySampler, true, "dynatemp-range"),
@@ -151,11 +150,6 @@ var llamaServerCompat = []compatFlag{
 	rej(whySampler, true, "mirostat"),
 	rej(whySampler, true, "mirostat-lr"),
 	rej(whySampler, true, "mirostat-ent"),
-	rej("server-wide logit biases are not supported; send logit_bias per request", true, "logit-bias", "l"),
-	rej(whyGrammar, true, "grammar"),
-	rej(whyGrammar, true, "grammar-file"),
-	rej(whyGrammar, true, "json-schema", "j"),
-	rej(whyGrammar, true, "json-schema-file", "jf"),
 	ign("llama.go samples on the host", false, "backend-sampling", "bs"),
 
 	// Speculative decoding with a separate draft model.
@@ -387,4 +381,107 @@ func kvTypeFromCacheTypes(k, v string) (string, error) {
 		return "q8", nil
 	}
 	return "", fmt.Errorf("llama.go: KV cache type %s is not supported: use f16 or q8_0", k)
+}
+
+// parseLogitBias reads llama-server's --logit-bias TOKEN_ID(+|-)BIAS, for
+// example 15043+1 or 2-inf.
+func parseLogitBias(value string) (int, float32, error) {
+	i := strings.IndexAny(value, "+-")
+	if i <= 0 {
+		return 0, 0, fmt.Errorf("llama.go: --logit-bias %q must be TOKEN_ID+BIAS or TOKEN_ID-BIAS", value)
+	}
+	id, err := strconv.Atoi(value[:i])
+	if err != nil {
+		return 0, 0, fmt.Errorf("llama.go: --logit-bias %q: invalid token id", value)
+	}
+	bias, err := strconv.ParseFloat(value[i+1:], 32)
+	if err != nil || math.IsNaN(bias) || value[i+1] == '+' || value[i+1] == '-' {
+		return 0, 0, fmt.Errorf("llama.go: --logit-bias %q: invalid bias", value)
+	}
+	if value[i] == '-' {
+		bias = -bias
+	}
+	if !(bias >= -100 && bias <= 100) && !math.IsInf(bias, -1) {
+		return 0, 0, fmt.Errorf("llama.go: --logit-bias %q: bias must be in [-100, 100] or -inf", value)
+	}
+	return id, float32(bias), nil
+}
+
+// unescapeBreaker resolves the escapes llama-server accepts in
+// --dry-sequence-breaker.
+var unescapeBreaker = strings.NewReplacer(`\n`, "\n", `\t`, "\t", `\r`, "\r", `\"`, `"`, `\'`, "'", `\\`, `\`).Replace
+
+// defaultDRYBreakers are llama-server's sequence breakers when DRY is on and
+// no --dry-sequence-breaker is given.
+var defaultDRYBreakers = []string{"\n", ":", `"`, "*"}
+
+// generationExtras adds the llama-server DRY, logit-bias and grammar defaults
+// to cfg.generation. llama-server reads a DRY window of 0 as "off" while GoAI
+// reads it as the whole history, so 0 disables DRY here and -1 maps to 0.
+func (cfg *settings) generationExtras(multiplier, base float64, allowed, lastN int, breakers []string,
+	bias map[int]float32, grammar, grammarFile, schema, schemaFile string) error {
+	if !(multiplier >= 0) || math.IsInf(multiplier, 0) || !(base >= 1) || math.IsInf(base, 0) {
+		return fmt.Errorf("llama.go: --dry-multiplier must be finite and nonnegative and --dry-base finite and at least 1")
+	}
+	if allowed < 1 || lastN < -1 {
+		return fmt.Errorf("llama.go: --dry-allowed-length must be positive and --dry-penalty-last-n -1 or more")
+	}
+	if multiplier > 0 && lastN != 0 {
+		if breakers == nil {
+			breakers = defaultDRYBreakers
+		}
+		if slices.Contains(breakers, "none") {
+			if len(breakers) != 1 {
+				return fmt.Errorf("llama.go: --dry-sequence-breaker none cannot be combined with other breakers")
+			}
+			breakers = nil
+		}
+		if slices.Contains(breakers, "") {
+			return fmt.Errorf("llama.go: --dry-sequence-breaker must not be empty")
+		}
+		cfg.generation.SamplerOptions = append(cfg.generation.SamplerOptions, nlp.WithDRY(multiplier),
+			nlp.WithDRYBase(base), nlp.WithDRYAllowedLength(allowed), nlp.WithDRYRange(max(lastN, 0)))
+		cfg.generation.DRYBreakers = breakers
+	}
+	if len(bias) != 0 {
+		cfg.generation.LogitBias = bias
+	}
+	sources := 0
+	for _, v := range []string{grammar, grammarFile, schema, schemaFile} {
+		if v != "" {
+			sources++
+		}
+	}
+	if sources > 1 {
+		return fmt.Errorf("llama.go: use only one of --grammar, --grammar-file, --json-schema and --json-schema-file")
+	}
+	read := func(name, path string) (string, error) {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return "", fmt.Errorf("llama.go: --%s: %w", name, err)
+		}
+		return string(data), nil
+	}
+	var err error
+	switch {
+	case grammarFile != "":
+		grammar, err = read("grammar-file", grammarFile)
+	case schemaFile != "":
+		schema, err = read("json-schema-file", schemaFile)
+	}
+	if err != nil {
+		return err
+	}
+	if schema != "" {
+		if grammar, err = nlp.JSONSchemaToGrammar([]byte(schema)); err != nil {
+			return fmt.Errorf("llama.go: --json-schema: %w", err)
+		}
+	}
+	if grammar != "" {
+		if _, err := nlp.NewGrammarGuide(grammar, nil); err != nil {
+			return fmt.Errorf("llama.go: --grammar: %w", err)
+		}
+		cfg.generation.Grammar = grammar
+	}
+	return nil
 }
