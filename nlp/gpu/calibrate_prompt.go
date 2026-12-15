@@ -8,7 +8,7 @@ import (
 
 func (r calibrationRun) prompts(cal *Calibration, prefill gpudecode.BatchedLlamaPrefiller, capacity, contextLimit int, decodeStep time.Duration) error {
 	mixed, _ := r.dec.(mixedBatchDecoder)
-	estimate := 12 * min(decodeStep, r.deadline.Sub(r.now())/12)
+	estimate := calibrationSteps * min(decodeStep, r.deadline.Sub(r.now())/calibrationSteps)
 	for _, rows := range [...]int{256, 512, 1024} {
 		if rows > contextLimit || !r.hasTime(estimate) {
 			break
@@ -23,22 +23,51 @@ func (r calibrationRun) prompts(cal *Calibration, prefill gpudecode.BatchedLlama
 		if prefillStep == 0 {
 			break
 		}
-		timing := PromptTiming{Rows: rows, Prefill: prefillStep}
+		cal.Prompt = append(cal.Prompt, PromptTiming{Rows: rows, Prefill: prefillStep})
 		if capacity > 1 {
-			timing.Mixed, err = r.median(prefillStep+decodeStep, func() (time.Duration, error) {
+			mixedRows, estimate := r.mixedProbeSize(rows, prefillStep, decodeStep)
+			if mixedRows == 0 {
+				break
+			}
+			groups[1] = groups[1][:mixedRows]
+			duration, err := r.median(estimate, func() (time.Duration, error) {
 				return r.promptSample(prefill, mixed, groups, true)
 			})
 			if err != nil {
 				return err
 			}
-			if timing.Mixed > 0 {
-				timing.Active = 1
+			if duration == 0 {
+				break
 			}
+			if mixedRows != rows {
+				cal.Prompt = append(cal.Prompt, PromptTiming{Rows: mixedRows, Active: 1, Mixed: duration})
+				break
+			}
+			timing := &cal.Prompt[len(cal.Prompt)-1]
+			timing.Active, timing.Mixed = 1, duration
 		}
-		cal.Prompt = append(cal.Prompt, timing)
 		estimate = 2 * prefillStep
+		if !r.hasSamples(estimate, calibrationSteps) {
+			break
+		}
 	}
 	return nil
+}
+
+// A partial median is discarded. When the full mixed tile won't fit,
+// estimate the scheduler's default chunk from the measured prefill rate.
+// Keep the decode cost fixed while reducing the number of prompt rows.
+func (r calibrationRun) mixedProbeSize(rows int, prefill, decode time.Duration) (int, time.Duration) {
+	if r.hasSamples(prefill+decode, calibrationSteps) {
+		return rows, prefill + decode
+	}
+	for width := min(rows, defaultMixedPromptRows); width > 0; width /= 2 {
+		estimate := prefill/time.Duration(rows/width) + decode
+		if r.hasSamples(estimate, calibrationSteps) {
+			return width, estimate
+		}
+	}
+	return 0, 0
 }
 
 func (r calibrationRun) promptSample(prefill gpudecode.BatchedLlamaPrefiller, mixed mixedBatchDecoder, groups [][]int32, includeDecode bool) (time.Duration, error) {

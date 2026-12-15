@@ -17,6 +17,8 @@ import (
 	"github.com/jxsl13/goai/nlp"
 )
 
+const defaultMixedPromptRows = 32
+
 // BatchSchedulerConfig sets the token budget and admission limits of a scheduler.
 type BatchSchedulerConfig struct {
 	// TokenBudget limits total decode and prefill rows per iteration. Zero uses 512.
@@ -213,7 +215,7 @@ func newBatchScheduler(dec gpudecode.BatchedLlama, cfg BatchSchedulerConfig) (*B
 		cfg.PrefillBatch = cfg.TokenBudget
 	}
 	if cfg.PrefillChunk == 0 {
-		cfg.PrefillChunk = 32
+		cfg.PrefillChunk = defaultMixedPromptRows
 	}
 	if cfg.MaxWaiting == 0 {
 		cfg.MaxWaiting = 64
