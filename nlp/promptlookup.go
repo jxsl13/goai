@@ -1,45 +1,25 @@
 package nlp
 
 import (
+	"slices"
+
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/internal/generation"
 	"github.com/jxsl13/goai/internal/sampling"
 )
 
-// NgramLookup is the prompt-lookup drafter (Saxena; the reference-copy of LLMA, Yang
-// et al. 2023, §R89): it proposes a continuation for seq WITHOUT a draft model by
-// copying from seq's own history. Trying the longest n-gram first (maxNgram down to 1),
-// it takes the suffix of that length, finds an EARLIER occurrence of it in seq, and
-// returns the up-to-draftLen tokens that FOLLOWED that occurrence — the guess that the
-// same continuation repeats. Returns nil when no n-gram recurs. Because every draft is
-// verified against the model, a wrong guess only costs speed, never correctness.
-// Exported for external speculative loops (e.g. the nlp/gpu batched decoders, §T426).
+// NgramLookup returns up to draftLen tokens following the earliest
+// occurrence of the longest repeated suffix of seq, up to maxNgram tokens.
+// The draft owns its storage. A missing match or nonpositive limit returns nil.
 func NgramLookup(seq []int, maxNgram, draftLen int) []int {
-	n := len(seq)
-	for size := maxNgram; size >= 1; size-- {
-		if n < size+1 {
-			continue
-		}
-		suf := seq[n-size:]
-		for start := 0; start+size <= n-1; start++ { // strictly earlier match, ≥1 following token
-			match := true
-			for j := 0; j < size; j++ {
-				if seq[start+j] != suf[j] {
-					match = false
-					break
-				}
-			}
-			if !match {
-				continue
-			}
-			from := start + size
-			end := min(from+draftLen, n)
-			//perfscan:ignore PS3021 small bounded draft-slice copy per spec round
-			if from < end {
-				return append([]int(nil), seq[from:end]...)
-			}
-		}
+	if draftLen <= 0 {
+		return nil
 	}
-	return nil
+	from, size := generation.Lookup(seq, maxNgram)
+	if size == 0 {
+		return nil
+	}
+	return slices.Clone(seq[from : from+min(draftLen, len(seq)-from)])
 }
 
 // SuffixLookup is a frequency-scored prompt-lookup drafter — the SuffixDecoding idea (Oliaro et al.,

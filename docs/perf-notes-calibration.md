@@ -888,3 +888,31 @@ All four produced the same eight greedy tokens and selected 16 slots.
 The cached KV capacities ranged from 163,168 to 180,576 tokens as host
 memory changed. A separate busy-GPU launch reported a provisional plan
 and wrote no calibration record.
+
+## Adaptive prompt lookup on Qwen3-8B (#1928)
+
+On an M2 Pro with Go 1.27.5, compare c044036ab with the lookup change
+on 473077898. Run `go test ./nlp -run '^$' -bench '^BenchmarkLookupLongHistory$' -benchtime 300ms`
+with the same benchmark on both revisions. Medians of three interleaved
+runs for 131,072 tokens, an eight-token window and a 24-token draft:
+
+| Match | Before (µs) | After (µs) |
+|---|---:|---:|
+| None | 924.8 | 77.2 |
+| Bigram | 751.8 | 77.1 |
+| Eight tokens | 57.9 | 38.7 |
+
+For Qwen3-8B-Q4_K_M on Metal, use one slot, context 1024, calibration
+off and temperature zero. In a short reasoning chat, toggle prompt
+caching, speculation and streaming independently. Previously the two
+cache-plus-speculation runs generated 405 tokens with 8 accepted and
+82–83 rejected draft tokens. The other six generated 304 tokens.
+With the new gate all eight generated 304 tokens with the same reasoning
+digest and correct answer, without draft verification. Different output
+lengths prevent a direct throughput comparison.
+
+With reasoning and caching off, asking for a verbatim copy of 18 Go
+functions still yielded the same 192-token output digest in three runs.
+The new gate accepted 178 predictions per run (previously 178–180).
+Median wall time was 2.595 s versus 2.596 s before. These two prompts
+do not establish equivalence for other inputs or models.

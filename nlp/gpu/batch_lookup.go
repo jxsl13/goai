@@ -5,7 +5,7 @@ import (
 	"time"
 
 	"github.com/jxsl13/goai/backend/gpudecode"
-	"github.com/jxsl13/goai/nlp"
+	"github.com/jxsl13/goai/internal/generation"
 )
 
 // SpeculativeMode selects a scheduler's draft policy.
@@ -67,7 +67,15 @@ func (r *scheduledBatchRequest) lookupDraft(limit int, adaptive bool) []int {
 	}
 	var guesses []int
 	if !adaptive || r.lookup.needsLookup(generated) {
-		guesses = nlp.NgramLookup(r.history, servingNgramTokens, limit)
+		from, size := generation.Lookup(r.history, servingNgramTokens)
+		// A full draft already in the prompt is useful for copying code.
+		// Otherwise require a longer match before probing: two ordinary
+		// confirmations then establish an eight-token repeat.
+		promptCopy := r.promptLen-from >= servingDraftTokens
+		if size > 0 && (!adaptive || r.lookup.armed || promptCopy || size >= servingNgramTokens-2) {
+			end := min(from+limit, len(r.history))
+			guesses = r.history[from:end:end]
+		}
 	}
 	if adaptive {
 		guesses = r.lookup.draft(guesses, generated)

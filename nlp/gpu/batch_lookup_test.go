@@ -136,3 +136,30 @@ func TestLookupLoadPauseClearsDraftConfidence(t *testing.T) {
 		t.Fatal("lookup did not resume probing after the recovery tokens")
 	}
 }
+
+func TestAdaptiveLookupEvidence(t *testing.T) {
+	// A short match in generated text should not launch a speculative
+	// window. Explicit lookup and an already profitable gate may use it.
+	r := &scheduledBatchRequest{history: []int{9, 1, 2, 3, 4, 5, 1, 2}, promptLen: 1, lookup: new(promptLookupGate)}
+	if draft := r.lookupDraft(4, true); len(draft) != 0 || len(r.lookup.shadow) != 0 {
+		t.Fatal("short generated match started a probe")
+	}
+	if draft := r.lookupDraft(4, false); !slices.Equal(draft, []int{3, 4, 5, 1}) {
+		t.Fatalf("explicit draft = %v", draft)
+	}
+	r.lookup.armed = true
+	if draft := r.lookupDraft(4, true); !slices.Equal(draft, []int{3, 4, 5, 1}) {
+		t.Fatalf("armed draft = %v", draft)
+	}
+	for _, history := range [][]int{
+		{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 1, 2, 3, 4, 5, 6},
+		append(append([]int{1, 2}, make([]int, servingDraftTokens)...), 1, 2),
+	} {
+		r.history = history
+		r.promptLen = len(history) - 2
+		r.lookup = new(promptLookupGate)
+		if draft := r.lookupDraft(4, true); len(draft) != 0 || len(r.lookup.shadow) != 4 {
+			t.Fatalf("expected a shadow probe for %v", history)
+		}
+	}
+}
