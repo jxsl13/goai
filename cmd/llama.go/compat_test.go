@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -435,5 +436,33 @@ func TestAdaptivePHasNoEffect(t *testing.T) {
 	}
 	if !slices.Equal(cfg.compatNotes, want) {
 		t.Fatalf("startup notes %q, want %q", cfg.compatNotes, want)
+	}
+}
+
+func TestCacheList(t *testing.T) {
+	cache := t.TempDir()
+	path := filepath.Join(cache, "hf", "unsloth", "Qwen3-4B-GGUF", "rev", "Qwen3-4B-Q4_K_M.gguf")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, flag := range []string{"--cache-list", "-cl"} {
+		env := map[string]string{"LLAMA_CACHE": cache}
+		cfg, err := parseSettings([]string{flag}, io.Discard, func(name string) (string, bool) { v, ok := env[name]; return v, ok })
+		if err != nil {
+			t.Fatalf("%s without a model: %v", flag, err)
+		}
+		if !cfg.cacheList || cfg.modelSource.Cache != cache {
+			t.Fatalf("%s: cacheList %v, cache %q", flag, cfg.cacheList, cfg.modelSource.Cache)
+		}
+		var out strings.Builder
+		if err := listCachedModels(&out, cfg.modelSource.Cache); err != nil {
+			t.Fatal(err)
+		}
+		if want := "number of models in cache: 1\n   1. unsloth/Qwen3-4B-GGUF:Q4_K_M\n"; out.String() != want {
+			t.Fatalf("%s printed %q, want %q", flag, out.String(), want)
+		}
 	}
 }

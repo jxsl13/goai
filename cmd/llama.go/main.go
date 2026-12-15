@@ -55,6 +55,13 @@ func main() {
 		listOffloadDevices(os.Stdout)
 		return
 	}
+	if options.cacheList {
+		if err := listCachedModels(os.Stdout, options.modelSource.Cache); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	if options.threads > 0 {
 		runtime.GOMAXPROCS(options.threads)
 	}

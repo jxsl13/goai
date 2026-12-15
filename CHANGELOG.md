@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- `llama.go --cache-list` (`-cl`) lists the Hugging Face models in the download cache (#1877) as llama-server does: one `owner/repository:TAG` line per repository and quantization tag, from first shards only, without projector and draft sidecars. The output for an empty cache is byte-identical to llama-server b13171's. `checkpoint.ListCached` implements it.
+
 - `llama.go` accepts `--rope-freq-base` and `LLAMA_ARG_ROPE_FREQ_BASE` (#1877): the value replaces the GGUF's `rope.freq_base` before the model loads. With base 100000 (Qwen3-4B) and base 1000 (Gemma 3 1B, Phi-4-mini, Granite 4.2 3B, Qwen3.5 2B), 40–48 greedy chat tokens match llama-server b13171 exactly.
 
 - `llama.go` accepts `--adaptive-target` and `--adaptive-decay`, and serve accepts the request fields `adaptive_target` and `adaptive_decay`, as settings without effect (#1877). llama-server runs adaptive-p only when `--samplers` lists `adaptive_p`; with its default order, which is the only one llama.go accepts, llama-server b13171 returns the same post-sampling distribution with and without them.
