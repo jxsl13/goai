@@ -55,7 +55,6 @@ const (
 	whyRouter    = "llama.go serves one model per process"
 	whyTools     = "built-in tools, MCP and agents are not part of llama.go"
 	whyTemplate  = "llama.go renders the GGUF chat template natively"
-	whyPreset    = "model presets download fixed checkpoints; pass --hf-repo or --model instead"
 	whyCache     = "llama.go reuses cached prompt pages automatically (--cache-prompt)"
 	whyBatching  = "llama.go always batches continuously"
 	whyAttention = "attention kernels are always fused"
@@ -246,18 +245,10 @@ var llamaServerCompat = []compatFlag{
 	ign(whyLog, true, "log-prompts-dir"),
 	rej("text to speech is not served", true, "tts-lang"),
 	rej("text to speech is not served", true, "tts-voice"),
-	rej(whyPreset, false, "embd-gemma-default"),
-	rej(whyPreset, false, "fim-qwen-1.5b-default"),
-	rej(whyPreset, false, "fim-qwen-3b-default"),
-	rej(whyPreset, false, "fim-qwen-7b-default"),
-	rej(whyPreset, false, "fim-qwen-7b-spec"),
-	rej(whyPreset, false, "fim-qwen-14b-spec"),
-	rej(whyPreset, false, "fim-qwen-30b-default"),
-	rej(whyPreset, false, "gpt-oss-20b-default"),
-	rej(whyPreset, false, "gpt-oss-120b-default"),
-	rej(whyPreset, false, "vision-gemma-4b-default"),
-	rej(whyPreset, false, "vision-gemma-12b-default"),
-	rej(whyPreset, false, "spec-default"),
+	rej(whyDraft, false, "fim-qwen-7b-spec"),
+	rej(whyDraft, false, "fim-qwen-14b-spec"),
+	rej(whyMultimod, false, "vision-gemma-4b-default"),
+	rej(whyMultimod, false, "vision-gemma-12b-default"),
 }
 
 // compatState collects what the llama-server options did during parsing.

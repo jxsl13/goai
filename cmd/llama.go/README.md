@@ -308,6 +308,15 @@ or `HF_TOKEN` to access a gated Hugging Face repository.
 `--cache-list` (or `-cl`) prints the cached Hugging Face models as
 `owner/repository:TAG`, the form `--hf-repo` accepts, in llama-server's format.
 
+llama-server's presets work the same way: `--fim-qwen-1.5b-default`,
+`-3b-`, `-7b-` and `--fim-qwen-30b-default` (Qwen Coder for `/infill` on port
+8012), `--gpt-oss-20b-default` and `--gpt-oss-120b-default` (port 8013),
+`--embd-gemma-default` (embeddings on port 8011) and `--spec-default`. Each
+expands to the options it stands for, downloading the checkpoint if needed,
+and options after it override them. The presets that need a draft model
+(`--fim-qwen-7b-spec`, `--fim-qwen-14b-spec`) or image input
+(`--vision-gemma-*`) are refused.
+
 `llama.go --completion-bash` prints a bash completion script for the options
 llama.go accepts, spelled as llama-server spells them. Load it with
 `source <(llama.go --completion-bash)`.

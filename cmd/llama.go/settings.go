@@ -417,8 +417,12 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		}
 	}
 	var compat compatState
+	for _, p := range llamaServerPresets {
+		// Presets are expanded before parsing; the flags document them.
+		fs.BoolFunc(p.name, "llama-server preset: "+p.usage+" (sets "+strings.Join(p.args, " ")+")", func(string) error { return nil })
+	}
 	registerCompat(fs, &compat)
-	if err := fs.Parse(args); err != nil {
+	if err := fs.Parse(expandPresets(args)); err != nil {
 		return cfg, err
 	}
 	if *completionBash {

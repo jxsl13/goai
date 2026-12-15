@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- `llama.go` accepts llama-server's model presets (`--fim-qwen-*-default`, `--gpt-oss-*-default`, `--embd-gemma-default`, `--spec-default`) and expands them in place, so later options override them as in llama-server (#1877).
+
 - YaRN rotary scaling for llama, qwen2, qwen3 and granite GGUFs (`nlp.YaRNScaling`, `LlamaConfig.YaRN`), on the CPU and GPU decoders. A GGUF with `rope.scaling.type` yarn previously loaded without its scaling. `llama.go` accepts `--rope-scaling yarn` and `--yarn-orig-ctx`/`--yarn-beta-fast`/`--yarn-beta-slow`/`--yarn-ext-factor`/`--yarn-attn-factor` as llama-server does (#1877).
 
 - `llama.go --shard`/`--ple` (`LLAMA_ARG_SHARD`) and the new `gguf.OpenRawModelShards` load split models whose shards live in other directories and extra GGUFs, including a separate per-layer embedding table, like llama.cpp (#1877).
