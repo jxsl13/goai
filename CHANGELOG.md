@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Linear RoPE scaling follow-ups (#1877): the llama-family GGUF export writes `RopeScale` back as `rope.scaling.type` linear and `rope.scaling.factor`, so an exported model reloads with the same logits. Phi-3 files that combine a rotary profile with any linear factor, also one below 1, and Mixtral and other MoE GGUFs with a linear factor are refused instead of loading without the scaling.
+
 - The llama-family GGUF loaders (llama, qwen2, qwen3, granite, phi3) apply linear RoPE scaling (#1877): `rope.scaling.factor` (or `rope.scale_linear`) with `rope.scaling.type` linear or absent becomes `LlamaConfig.RopeScale`, which divides positions on the CPU backends and in the GPU decoder. Such files were loaded without their scaling before. `llama.go` accepts `--rope-freq-scale`, `--rope-scale` and `--rope-scaling none|linear` (and `LLAMA_ARG_ROPE_FREQ_SCALE`, `LLAMA_ARG_ROPE_SCALE`, `LLAMA_ARG_ROPE_SCALING_TYPE`) for these architectures; with freq-scale 0.5, scale 4, scaling none, and scale 2 with base 100000, 48 greedy Qwen3-4B tokens match llama-server b13171 exactly. YaRN overrides stay refused.
 
 - `llama.go` accepts `--rope-freq-base` and `LLAMA_ARG_ROPE_FREQ_BASE` (#1877): the value replaces the GGUF's `rope.freq_base` before the model loads. With base 100000 (Qwen3-4B) and base 1000 (Gemma 3 1B, Phi-4-mini, Granite 4.2 3B, Qwen3.5 2B), 40–48 greedy chat tokens match llama-server b13171 exactly.

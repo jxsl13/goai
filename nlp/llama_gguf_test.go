@@ -152,3 +152,35 @@ func ExampleLlamaFromGGUF() {
 	fmt.Println(back.Config.Dim, back.Config.Heads, back.Config.KVHeads, len(back.Blocks))
 	// Output: 16 4 2 1
 }
+
+// TestLlamaGGUFRoundTripKeepsLinearRopeScale checks that the export writes
+// RopeScale back as linear rope.scaling metadata, so a reload keeps both
+// the config and the logits.
+func TestLlamaGGUFRoundTripKeepsLinearRopeScale(t *testing.T) {
+	orig, err := nlp.NewLlama(nlp.LlamaConfig{
+		Vocab: 12, Ctx: 16, Dim: 8, Heads: 4, KVHeads: 2, Layers: 2, Hidden: 16, Eps: 1e-5, RopeBase: 10000, RopeScale: 2.5,
+	}, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		export func(*nlp.Llama) (map[string]any, map[string]*tensor.Tensor)
+		load   func(map[string]any, map[string]*tensor.Tensor) (*nlp.Llama, error)
+	}{
+		{"llama", nlp.LlamaToGGUF, nlp.LlamaFromGGUF},
+		{"qwen3", nlp.Qwen3ToGGUF, nlp.Qwen3FromGGUF},
+	} {
+		meta, ts := tc.export(orig)
+		back, err := tc.load(meta, ts)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if back.Config.RopeScale != 2.5 {
+			t.Fatalf("%s: RopeScale %g after round trip, want 2.5", tc.name, back.Config.RopeScale)
+		}
+		if d := maxLogitDiff(t, orig, back, []int{1, 5, 3, 9}); d > 1e-9 {
+			t.Errorf("%s: round-trip max logit diff %g", tc.name, d)
+		}
+	}
+}
