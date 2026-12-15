@@ -275,9 +275,9 @@ groups that describe its startup behavior:
   `--cont-batching`, `--log-file`). llama.go starts and prints one line per
   such option saying why it has no effect.
 - **Default only.** Options llama.go supports only at llama-server's default,
-  such as `--keep 0`. Other values are refused.
+  such as `--samplers` with the default order. Other values are refused.
 - **Refused.** Options that would change the generated text or need a missing
-  feature, such as separate draft models and `--mmproj`. llama.go exits with the reason and, where one
+  feature, such as `--mmproj`. llama.go exits with the reason and, where one
   exists, the alternative (for example a per-request `response_format`).
 
 Mirostat modes 1 and 2 apply temperature followed by adaptive sampling.
@@ -291,6 +291,22 @@ while a zero window means the whole history in GoAI. Use `--repeat-penalty 1`.
 `--dry-penalty-last-n 0` turns DRY off, as in llama-server.
 `TestLlamaServerFlagsClassified` checks the table against the saved
 `llama-server --help` output in `testdata/`.
+
+## Context shift
+
+With `--context-shift` (`LLAMA_ARG_CONTEXT_SHIFT`), a request that fills its
+slot's context keeps generating, as in llama-server. The first `--keep` prompt
+tokens (`-1` for the whole prompt, BOS kept on top) stay, half of the rest is
+dropped, and generation goes on. Requests can set `n_keep` and `n_discard`.
+`max_tokens` may then exceed the room the prompt leaves, and `-n -1`
+generates until a stop.
+
+llama-server rotates the cached keys of the tokens it keeps, so they still
+carry what they saw of the dropped tokens. llama.go recomputes the kept tokens
+instead: they then attend only to each other. So replies agree up to the first
+shift and may differ after it. The recomputation costs one prefill of the kept
+tokens per shift. It works for every Metal model, Qwen3.5's recurrent layers
+included. CPU-only serving refuses `--context-shift`.
 
 ## Split models
 

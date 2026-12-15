@@ -112,7 +112,12 @@ type BatchStream struct {
 	err                error // published by closing tokens
 	cached             atomic.Int64
 	proposed, accepted atomic.Int64
+	shifts             atomic.Int64
 }
+
+// ContextShifts returns how often the request's context was shifted
+// (BatchRequest.ContextShift).
+func (s *BatchStream) ContextShifts() int { return int(s.shifts.Load()) }
 
 // CachedPromptTokens returns the number of input tokens reused at admission.
 // The count is available once the stream has delivered its first token.
@@ -177,6 +182,7 @@ type scheduledBatchRequest struct {
 	sampler             nlp.TokenSampler
 	history             []int
 	end, pos, promptLen int
+	deferredTokens      int // requested output beyond the current context window
 	seq                 gpudecode.BatchSequence
 	submitted           time.Time
 	lastToken           time.Time
@@ -188,6 +194,7 @@ type scheduledBatchRequest struct {
 	logprobs            int
 	logitBias           map[int]float32
 	lora                []float32
+	shift               *ContextShift           // nil ends the request at the context
 	drafts              bool                    // eligible for draft-model speculation
 	draftSeq            gpudecode.BatchSequence // the request's sequence in the draft model
 	draftLen            int                     // tokens of history in draftSeq
@@ -318,7 +325,17 @@ func (s *BatchScheduler) Submit(ctx context.Context, req BatchRequest) (*BatchSt
 		return nil, ErrBatchSchedulerClosed
 	}
 	count := min(req.MaxNew, s.ctxSize-n)
-	if count <= 0 {
+	var shift *ContextShift
+	deferredTokens := 0
+	if req.ContextShift != nil {
+		if s.ctxSize < 4 || req.ContextShift.Keep < 0 || req.ContextShift.Discard < 0 {
+			return nil, fmt.Errorf("nlp/gpu: invalid context shift %+v", *req.ContextShift)
+		}
+		// All speculative paths use end to bound their verification window.
+		// Expose additional output only after a shift makes room for it.
+		shift, deferredTokens = new(*req.ContextShift), req.MaxNew-count
+	}
+	if count <= 0 && deferredTokens == 0 {
 		close(t.tokens)
 		return t, nil
 	}
@@ -333,8 +350,8 @@ func (s *BatchScheduler) Submit(ctx context.Context, req BatchRequest) (*BatchSt
 	st := &scheduledBatchRequest{
 		ctx: ctx, stopWake: context.AfterFunc(ctx, s.signal), stream: t,
 		sampler: req.Sampler, control: control, history: history,
-		end: n + count, promptLen: n, submitted: time.Now(), logprobs: logprobs,
-		mtp: mtp, drafts: drafts, reusePrompt: reusePrompt, logitBias: maps.Clone(req.LogitBias), lora: slices.Clone(req.LoRA),
+		end: n + count, deferredTokens: deferredTokens, promptLen: n, submitted: time.Now(), logprobs: logprobs,
+		mtp: mtp, shift: shift, drafts: drafts, reusePrompt: reusePrompt, logitBias: maps.Clone(req.LogitBias), lora: slices.Clone(req.LoRA),
 	}
 	if lookup {
 		st.lookup = new(promptLookupGate)

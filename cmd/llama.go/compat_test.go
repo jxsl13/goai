@@ -145,7 +145,8 @@ func TestLlamaServerCompatActions(t *testing.T) {
 	}{
 		{[]string{"--control-vector", "a.gguf", "-ngl", "0"}, "control vectors need Metal generation"},
 		{[]string{"--mirostat", "3"}, "--mirostat must be 0, 1 or 2"},
-		{[]string{"--keep", "16"}, "--keep 16 is not supported (accepted: 0)"},
+		{[]string{"--keep", "-2"}, "--keep must be at least -1"},
+		{[]string{"--context-shift", "-ngl", "0"}, "--context-shift needs Metal generation"},
 		{[]string{"--service-sock", "service.sock"}, "router service sockets"},
 		{[]string{"--chat-input-special"}, "server prompt boundary"},
 		{[]string{"--repeat-last-n", "0"}, "--repeat-penalty 1"},
@@ -159,10 +160,16 @@ func TestLlamaServerCompatActions(t *testing.T) {
 			t.Errorf("%v: error %v, want %q", c.args, err, c.want)
 		}
 	}
-	for _, args := range [][]string{{"--keep", "0"}} {
+	for _, args := range [][]string{{"--keep", "0"}, {"--context-shift", "-k", "-1"}, {"--no-context-shift"}} {
 		if cfg, err := parse(args...); err != nil || len(cfg.compatNotes) != 0 {
 			t.Errorf("%v: %v, notes %q", args, err, cfg.compatNotes)
 		}
+	}
+	if cfg, err := parse("--context-shift", "--keep", "5"); err != nil || !cfg.contextShift || cfg.generation.Keep != 5 {
+		t.Errorf("--context-shift --keep 5: %v %d %v", cfg.contextShift, cfg.generation.Keep, err)
+	}
+	if cfg, err := parse("--context-shift", "--no-context-shift"); err != nil || cfg.contextShift {
+		t.Errorf("--no-context-shift: %v %v", cfg.contextShift, err)
 	}
 }
 

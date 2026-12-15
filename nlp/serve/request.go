@@ -178,13 +178,18 @@ func (s *server) prepare(req completionRequest, chat bool, infill []int) (genera
 	if req.MaxTokens != nil && req.MaxCompletionTokens != nil {
 		return out, fmt.Errorf("set only one of max_tokens and max_completion_tokens")
 	}
+	room := remaining
+	if s.cfg.ContextShift {
+		room = math.MaxInt32 // shifts make room for any length
+	}
 	maxNew := remaining
 	switch n := s.cfg.Generation.MaxTokens; n {
 	case 0:
-		maxNew = min(256, remaining)
+		maxNew = min(256, room)
 	case -1:
+		maxNew = room
 	default:
-		maxNew = min(n, remaining)
+		maxNew = min(n, room)
 	}
 	budget := req.MaxTokens
 	if budget == nil {
@@ -194,7 +199,7 @@ func (s *server) prepare(req completionRequest, chat bool, infill []int) (genera
 		if *budget <= 0 {
 			return out, fmt.Errorf("maximum generated tokens must be positive")
 		}
-		if *budget > remaining {
+		if *budget > room {
 			return out, fmt.Errorf("%w: %d prompt tokens and %d output tokens for context %d", errContext, len(prompt), *budget, s.cfg.Context)
 		}
 		maxNew = *budget
@@ -278,6 +283,9 @@ func (s *server) prepare(req completionRequest, chat bool, infill []int) (genera
 		out.batch.Logprobs = &top
 	}
 	out.batch.DisableSpeculation = req.Speculative != nil && !*req.Speculative
+	if out.batch.ContextShift, err = s.contextShift(req, len(prompt)); err != nil {
+		return out, err
+	}
 	if out.batch.LoRA, err = s.requestLoRA(req.LoRA); err != nil {
 		return out, err
 	}
@@ -804,4 +812,30 @@ func parseLogprobs(raw json.RawMessage, top *int, chat bool) (int, error) {
 		n = min(*top, maxTopLogprobs)
 	}
 	return n, nil
+}
+
+// contextShift resolves a request's n_keep and n_discard as llama-server
+// does: BOS is kept on top of n_keep, and -1 keeps the whole prompt, BOS
+// included, plus one more token.
+func (s *server) contextShift(req completionRequest, promptTokens int) (*gpu.ContextShift, error) {
+	if !s.cfg.ContextShift {
+		return nil, nil
+	}
+	keep, discard := s.cfg.Generation.Keep, 0
+	if req.NKeep != nil {
+		keep = *req.NKeep
+	}
+	if req.NDiscard != nil {
+		discard = *req.NDiscard
+	}
+	if keep < -1 || discard < 0 {
+		return nil, fmt.Errorf("n_keep must be at least -1 and n_discard at least 0")
+	}
+	if keep == -1 {
+		keep = promptTokens
+	}
+	if s.cfg.BOS != nil && keep < math.MaxInt {
+		keep++
+	}
+	return &gpu.ContextShift{Keep: keep, Discard: discard}, nil
 }

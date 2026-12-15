@@ -1594,3 +1594,29 @@ own undrafted text on all three prompts and llama.cpp matched its own
 on two. Across servers the undrafted text matched on two prompts and
 drafted text on one. These are throughput observations on different
 generated sequences.
+
+### Context shifts during speculative decoding (#1877)
+
+The scheduler now limits each speculative window to the remaining
+context. A shift makes room for more output and resets the separate
+draft sequence and prompt lookup state. A 16-token scheduler test
+covers four shifts in a single request with both speculative modes.
+
+On M2 Pro with Go 1.27.5, a counting prompt requested 400 greedy
+tokens in a 256-token context. It used 23 input tokens on Qwen3-8B
+and 24 on Qwen3.5-9B. Each run used one Metal slot,
+a 12-token warm-up and no prompt cache reuse. Rates include prompt
+processing and HTTP time for one request per configuration.
+
+| Model | Server and mode | Output tok/s |
+| --- | --- | ---: |
+| Qwen3-8B Q4_K_M | GoAI, ordinary | 30.78 |
+| Qwen3-8B Q4_K_M | GoAI, Qwen3-4B-Instruct-2507 Q4_K_M draft | 20.70 |
+| Qwen3-8B Q4_K_M | GoAI, forced prompt lookup | 15.66 |
+| Qwen3-8B Q4_K_M | llama.cpp b13357, ordinary | 32.71 |
+| Qwen3.5-9B Q4_K_M | GoAI, ordinary | 28.53 |
+
+All five requests ended at the requested length. All three GoAI
+Qwen3-8B texts were identical. The llama.cpp text shared the first
+618 characters. GoAI recomputes the shortened history, so a shifted
+request can diverge from a server that rotates cached keys.
