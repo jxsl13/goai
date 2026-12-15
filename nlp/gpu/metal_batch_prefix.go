@@ -340,6 +340,24 @@ func (b *batchedMetalDecoder) releaseSlotCheckpoint(slot int) {
 	p.promptMTP = false
 }
 
+func (b *batchedMetalDecoder) promptLoRADefaults() []float32 {
+	if b.lora == nil {
+		return nil
+	}
+	return b.lora.defaults
+}
+
+// The copied pages replace the target's old history, but the slot still
+// belongs to its adapter mix when it later returns to the idle cache.
+func (b *batchedMetalDecoder) commitPromptFork(target *metalBatchSequence, length int) {
+	if b.prefixes != nil {
+		key := b.prefixes[target.slot].lora
+		b.dropSlotPrefix(target.slot)
+		b.prefixes[target.slot].lora = key
+	}
+	target.length = length
+}
+
 func (b *batchedMetalDecoder) promptForkNeedsLiveState() bool {
 	return b.model.qwen35 != nil
 }
@@ -408,8 +426,7 @@ func (b *batchedMetalDecoder) forkPromptPrefixes(forks []promptPrefixFork) error
 	}
 	for _, fork := range forks {
 		target := fork.target.(*metalBatchSequence)
-		b.dropSlotPrefix(target.slot)
-		target.length = fork.length
+		b.commitPromptFork(target, fork.length)
 	}
 	return nil
 }

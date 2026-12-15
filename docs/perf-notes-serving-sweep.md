@@ -257,3 +257,23 @@ numeric list or empty list with prompt caching enabled. Separately, the
 128 prompt tokens, three warm-ups and 15 measured steps) yielded medians
 of 289.06 tok/s mixed and 334.25 tok/s base, or 86.48%. This measures
 single-device decode. Multi-device scaling remains open in #1868.
+
+## Concurrent prompt reuse with LoRA (#1868)
+
+At `3fe779844`, a six-request Metal batch with identical 70-token
+prompts copied 64 tokens across different adapter mixes. Four rows
+produced logits that diverged from independent single-sequence runs
+with the same weights and scales. This happened with both contiguous
+and paged KV. The scheduler now groups by effective scales before
+matching tokens. The copied slot keeps its adapter key when it becomes
+idle. The regression checks every logit against the independent runs,
+including default scales, explicit base weights and a fractional scale.
+Only the two followers with matching mixes reuse 64 tokens each.
+
+On M2 Pro with Go 1.27.5, five alternating process pairs ran
+`BenchmarkConcurrentPrefixAdapterGroups` for 500 ms per arm with
+64 separate 4,096-token prefixes and eight interleaved adapter mixes.
+Both arms enforced adapter isolation. Comparing complete 32-token
+blocks reduced median grouping time from 663.07 to 204.08 µs. Both
+selected 56 forks per iteration and reported zero allocations per
+operation. This measures scheduler work before GPU copies.

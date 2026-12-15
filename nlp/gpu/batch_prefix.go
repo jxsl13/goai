@@ -5,12 +5,25 @@ import (
 	"slices"
 
 	"github.com/jxsl13/goai/backend/gpudecode"
-	"github.com/jxsl13/goai/internal/generation"
 )
 
 // Reuse complete KV blocks. Short prefixes cost less to evaluate and the
 // partial block remains private to each request.
 const sharedPromptBlock = 32
+
+// sharedPromptTokens counts only complete KV blocks. Fixed-size array
+// equality lets the compiler compare a whole block at a time.
+func sharedPromptTokens(a, b []int) int {
+	n := 0
+	for len(a) >= sharedPromptBlock && len(b) >= sharedPromptBlock {
+		if *(*[sharedPromptBlock]int)(a) != *(*[sharedPromptBlock]int)(b) {
+			break
+		}
+		n += sharedPromptBlock
+		a, b = a[sharedPromptBlock:], b[sharedPromptBlock:]
+	}
+	return n
+}
 
 // nextQwenPromptCheckpoint keeps periodic snapshots through long prompts
 // and records the last reusable full page before their private tail.
@@ -30,6 +43,7 @@ type promptPrefixFork struct {
 
 type concurrentPromptDecoder interface {
 	promptForkNeedsLiveState() bool
+	promptLoRADefaults() []float32
 	forkPromptPrefixes([]promptPrefixFork) error
 }
 
@@ -63,8 +77,22 @@ func (b *batchIteration) sharePromptPrefixes(dec concurrentPromptDecoder, runnin
 		history := running[i].history
 		return history[:len(history)-1]
 	}
+	// A token match is meaningful only within one effective adapter mix.
+	// Keep matching requests adjacent even when adapters arrive interleaved.
+	defaults := dec.promptLoRADefaults()
+	mix := func(i int) []float32 {
+		if scales := running[i].lora; scales != nil {
+			return scales
+		}
+		return defaults
+	}
 	slices.SortFunc(b.prefixOrder, func(i, j int) int {
-		if cmp := slices.Compare(prefix(i), prefix(j)); cmp != 0 {
+		if order := slices.Compare(mix(i), mix(j)); order != 0 {
+			return order
+		}
+		a, b := prefix(i), prefix(j)
+		n := sharedPromptTokens(a, b)
+		if cmp := slices.Compare(a[n:], b[n:]); cmp != 0 {
 			return cmp
 		}
 		return i - j
@@ -73,8 +101,12 @@ func (b *batchIteration) sharePromptPrefixes(dec concurrentPromptDecoder, runnin
 	// length of the adjacent pairs. Compute each pair's token match once.
 	b.prefixShared = slices.Grow(b.prefixShared[:0], len(b.prefixOrder))[:len(b.prefixOrder)]
 	for i := 1; i < len(b.prefixOrder); i++ {
-		shared := generation.SharedPrefix(prefix(b.prefixOrder[i-1]), prefix(b.prefixOrder[i]))
-		b.prefixShared[i] = shared - shared%sharedPromptBlock
+		left, right := b.prefixOrder[i-1], b.prefixOrder[i]
+		if !slices.Equal(mix(left), mix(right)) {
+			b.prefixShared[i] = 0
+			continue
+		}
+		b.prefixShared[i] = sharedPromptTokens(prefix(left), prefix(right))
 	}
 	b.prefillEnd = slices.Grow(b.prefillEnd, len(running))[:len(running)]
 	b.prefillWait = slices.Grow(b.prefillWait, len(running))[:len(running)]
@@ -156,6 +188,11 @@ func (b *batchIteration) sharePromptPrefixes(dec concurrentPromptDecoder, runnin
 		return err
 	}
 	for _, fork := range b.prefixCandidates {
+		// A live fork identifies a useful recurrent checkpoint even when
+		// the shared prefix is shorter than the periodic checkpoint interval.
+		if exact && fork.length < qwenPromptCheckpointTokens {
+			fork.source.rememberBlockPrefix(fork.length)
+		}
 		target := fork.target
 		saved := fork.length - target.pos
 		target.pos = fork.length
