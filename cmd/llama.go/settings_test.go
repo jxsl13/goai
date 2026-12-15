@@ -524,3 +524,18 @@ func TestSkipChatParsingSetting(t *testing.T) {
 		}
 	}
 }
+
+// A negated flag on the command line wins over the environment variable of
+// its positive option, for every flag pair.
+func TestNegatedFlagBeatsEnvironment(t *testing.T) {
+	env := map[string]string{"LLAMA_ARG_SKIP_CHAT_PARSING": "1", "LLAMA_ARG_KV_UNIFIED": "1"}
+	lookup := func(name string) (string, bool) { v, ok := env[name]; return v, ok }
+	cfg, err := parseSettings([]string{"-m", "fixture.gguf"}, io.Discard, lookup)
+	if err != nil || !cfg.generation.SkipChatParsing {
+		t.Fatalf("environment alone: %v, %v", cfg.generation.SkipChatParsing, err)
+	}
+	cfg, err = parseSettings([]string{"-m", "fixture.gguf", "--no-skip-chat-parsing"}, io.Discard, lookup)
+	if err != nil || cfg.generation.SkipChatParsing {
+		t.Fatalf("--no-skip-chat-parsing with the environment set: %v, %v", cfg.generation.SkipChatParsing, err)
+	}
+}

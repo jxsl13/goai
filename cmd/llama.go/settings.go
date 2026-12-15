@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"net"
 	"os"
@@ -394,14 +395,12 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 			provided[option.name] = true
 		}
 	}
-	if provided["no-kv-unified"] {
-		provided["kv-unified"] = true
-	}
-	if provided["no-cache-prompt"] {
-		provided["cache-prompt"] = true
-	}
-	if provided["no-cors-credentials"] {
-		provided["cors-credentials"] = true
+	// A negated flag on the command line wins over the positive option's
+	// environment variable, as in llama-server.
+	for name := range maps.Clone(provided) {
+		if positive, ok := strings.CutPrefix(name, "no-"); ok {
+			provided[positive] = true
+		}
 	}
 	for _, option := range options {
 		if option.env == "" || provided[option.name] || slices.ContainsFunc(option.aliases, func(a string) bool { return provided[a] }) {
