@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- `llama.go` and `nlp/serve` return a chat reply's thinking block in `reasoning_content`, as llama-server does (#1877): `--reasoning-format` (`LLAMA_ARG_THINK`, request `reasoning_format`, `GenerationDefaults.ReasoningFormat`) selects `none` to keep it in `content`; `auto`, `deepseek` and `deepseek-legacy` split it, and streamed replies send `reasoning_content` deltas. Assistant history messages accept `reasoning_content`. `ChatTemplate.ReasoningTags` reports the markers for Qwen3, Qwen3.5, Qwen3.8, Granite 4 and Liquid thinking templates. Before, the option was accepted but thoughts always stayed in `content`.
+
 - `llama.go` serves HTTPS with `--ssl-key-file` and `--ssl-cert-file` (#1877), also as `LLAMA_ARG_SSL_KEY_FILE`/`LLAMA_ARG_SSL_CERT_FILE`: PEM key and certificate, TLS 1.2 or newer, read before the model loads so a missing or mismatched file fails fast. One flag without the other is an error.
 
 - `llama.go --override-kv KEY=TYPE:VALUE,...` replaces GGUF metadata before loading (#1877), with llama-server's types, comma and quote rules, and length limits. Overrides keep the stored value's type, so every metadata reader sees them; type mismatches, out-of-range integers and malformed numbers are errors. Against llama-server b13171, `qwen3.rope.freq_base=float:100000` (Qwen3-4B, 48 chat tokens), `qwen3.context_length=int:1024` (context 1024), and Gemma 3 1B with and without `tokenizer.ggml.add_bos_token=bool:false` (16 text tokens) match. With `add_bos_token=bool:true` on a GGUF that names no BOS token, llama-server adds its vocabulary-type default (id 11, `,`, for BPE); llama.go adds none.

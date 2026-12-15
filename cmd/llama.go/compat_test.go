@@ -159,7 +159,7 @@ func TestLlamaServerCompatActions(t *testing.T) {
 			t.Errorf("%v: error %v, want %q", c.args, err, c.want)
 		}
 	}
-	for _, args := range [][]string{{"--keep", "0"}, {"--reasoning-format", "deepseek"}, {"--reasoning-budget", "-1"}} {
+	for _, args := range [][]string{{"--keep", "0"}, {"--reasoning-budget", "-1"}} {
 		if cfg, err := parse(args...); err != nil || len(cfg.compatNotes) != 0 {
 			t.Errorf("%v: %v, notes %q", args, err, cfg.compatNotes)
 		}

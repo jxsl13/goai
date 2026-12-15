@@ -76,7 +76,7 @@ func (s *server) complete(w http.ResponseWriter, r *http.Request, chat bool) {
 			}
 		}
 	}
-	finish, text, tokens, scores, err := s.generate(ctx, stream, prepared, start, send, chat)
+	finish, text, reasoning, tokens, scores, err := s.generate(ctx, stream, prepared, start, send, chat)
 	if err != nil {
 		if req.Stream {
 			if ctx.Err() == nil {
@@ -90,7 +90,7 @@ func (s *server) complete(w http.ResponseWriter, r *http.Request, chat bool) {
 		return
 	}
 
-	reply := message{Role: "assistant", Content: &text}
+	reply := message{Role: "assistant", Content: &text, ReasoningContent: reasoning}
 	if len(prepared.tools) > 0 {
 		calls, visible, _ := nlp.ParseToolCalls(s.cfg.Template.Family(), text, prepared.tools...)
 		if req.ParallelToolCalls != nil && !*req.ParallelToolCalls && len(calls) > 1 {
@@ -143,7 +143,7 @@ func (s *server) complete(w http.ResponseWriter, r *http.Request, chat bool) {
 		for i := range reply.ToolCalls {
 			reply.ToolCalls[i].Index = new(i)
 		}
-		if err := send(choice{Delta: &message{Content: reply.Content, ToolCalls: reply.ToolCalls}, Logprobs: scores}); err != nil {
+		if err := send(choice{Delta: &message{Content: reply.Content, ReasoningContent: reply.ReasoningContent, ToolCalls: reply.ToolCalls}, Logprobs: scores}); err != nil {
 			return
 		}
 		scores = nil
@@ -189,33 +189,63 @@ type scoredStream interface {
 // generate streams the reply through send, or collects it when send is nil
 // or tools are active. With logprobs it returns the scores not yet sent: all
 // of them when collecting, otherwise those of tokens whose text is still held
-// back. Streamed chunks carry the scores of the tokens they complete.
+// back. Streamed chunks carry the scores of the tokens they complete. A chat
+// reply's thinking block goes to reasoning, which is nil when none opened.
 func (s *server) generate(ctx context.Context, stream Stream, req generationRequest, start time.Time,
-	send func(choice) error, chat bool) (finish, text string, tokens int, scores *choiceLogprobs, err error) {
+	send func(choice) error, chat bool) (finish, text string, reasoning *string, tokens int, scores *choiceLogprobs, err error) {
 	var filter textFilter
-	var visible strings.Builder
+	var visible, thought strings.Builder
 	var last time.Time
 	finish = "length"
 	collect := send == nil || len(req.tools) > 0
 	if req.logprobs {
 		scores = &choiceLogprobs{Content: []tokenLogprob{}}
 	}
-	emit := func(piece string) error {
+	var split *reasoningSplitter
+	prefix := ""
+	if chat && req.reasoning != nil {
+		if req.reasoning.extract {
+			split = newReasoningSplitter(req.reasoning.open, req.reasoning.close, req.reasoning.opened)
+		} else {
+			prefix = req.reasoning.prefix
+		}
+	}
+	deliver := func(piece string, reasoning bool) error {
 		if piece == "" {
 			return nil
 		}
 		if collect {
-			visible.WriteString(piece)
+			if reasoning {
+				thought.WriteString(piece)
+			} else {
+				visible.WriteString(piece)
+			}
 			return nil
 		}
 		c := choice{Text: &piece}
 		if chat {
 			c = choice{Delta: &message{Content: &piece}}
+			if reasoning {
+				c = choice{Delta: &message{ReasoningContent: &piece}}
+			}
 		}
 		if scores != nil {
 			c.Logprobs, scores = scores, &choiceLogprobs{Content: []tokenLogprob{}}
 		}
 		return send(c)
+	}
+	emit := func(piece string, final bool) error {
+		if split == nil {
+			if prefix != "" && (piece != "" || final) {
+				piece, prefix = prefix+piece, ""
+			}
+			return deliver(piece, false)
+		}
+		thinking, content := split.push(piece, final)
+		if err := deliver(thinking, true); err != nil {
+			return err
+		}
+		return deliver(content, false)
 	}
 	scored, _ := stream.(scoredStream)
 	var prev []int
@@ -233,7 +263,7 @@ func (s *server) generate(ctx context.Context, stream Stream, req generationRequ
 			break
 		}
 		if err != nil {
-			return "", "", tokens, nil, err
+			return "", "", nil, tokens, nil, err
 		}
 		tokens++
 		now := time.Now()
@@ -260,18 +290,21 @@ func (s *server) generate(ctx context.Context, stream Stream, req generationRequ
 			prev = append(prev[:0], id)
 		}
 		delta, hit := filter.push(piece, req.stops)
-		if err := emit(delta); err != nil {
-			return "", "", tokens, nil, err
+		if err := emit(delta, false); err != nil {
+			return "", "", nil, tokens, nil, err
 		}
 		if hit {
 			finish = "stop"
 			break
 		}
 	}
-	if err := emit(strings.ToValidUTF8(filter.pending, "\uFFFD")); err != nil {
-		return "", "", tokens, nil, err
+	if err := emit(strings.ToValidUTF8(filter.pending, "\uFFFD"), true); err != nil {
+		return "", "", nil, tokens, nil, err
 	}
-	return finish, visible.String(), tokens, scores, nil
+	if thought.Len() > 0 {
+		reasoning = new(thought.String())
+	}
+	return finish, visible.String(), reasoning, tokens, scores, nil
 }
 
 // tokenPiece is the text id adds after prev, the previous generated token.

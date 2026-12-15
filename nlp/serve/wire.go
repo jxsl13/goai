@@ -28,6 +28,7 @@ type completionRequest struct {
 	ToolChoice          json.RawMessage     `json:"tool_choice"`
 	ParallelToolCalls   *bool               `json:"parallel_tool_calls"`
 	ReasoningEffort     *string             `json:"reasoning_effort"`
+	ReasoningFormat     *string             `json:"reasoning_format"`
 	ChatTemplateKwargs  *chatTemplateKwargs `json:"chat_template_kwargs"`
 	Modalities          []string            `json:"modalities"`
 	ResponseFormat      *responseFormat     `json:"response_format"`
@@ -84,6 +85,8 @@ type inputMessage struct {
 	Content    json.RawMessage `json:"content"`
 	ToolCallID string          `json:"tool_call_id"`
 	ToolCalls  []toolCall      `json:"tool_calls"`
+	// ReasoningContent is an earlier assistant turn's thinking.
+	ReasoningContent *string `json:"reasoning_content"`
 }
 
 type functionTool struct {
@@ -111,9 +114,10 @@ type calledFunction struct {
 }
 
 type message struct {
-	Role      string     `json:"role,omitempty"`
-	Content   *string    `json:"content"`
-	ToolCalls []toolCall `json:"tool_calls,omitempty"`
+	Role             string     `json:"role,omitempty"`
+	Content          *string    `json:"content"`
+	ReasoningContent *string    `json:"reasoning_content,omitempty"`
+	ToolCalls        []toolCall `json:"tool_calls,omitempty"`
 }
 
 type choice struct {

@@ -52,6 +52,10 @@ type Tokenizer interface {
 type GenerationDefaults struct {
 	// EnableThinking sets the default for chat. Nil uses the model template default.
 	EnableThinking *bool
+	// ReasoningFormat selects how chat replies return a thinking block, as
+	// llama-server's --reasoning-format: "none" leaves it in content; "",
+	// "auto", "deepseek" and "deepseek-legacy" move it to reasoning_content.
+	ReasoningFormat string
 	// IgnoreEOS masks end-of-generation tokens by default.
 	IgnoreEOS bool
 	// MaxTokens is the default output budget. Zero uses 256 and -1 uses the remaining context.
@@ -156,6 +160,9 @@ func New(cfg Config) (http.Handler, error) {
 			return nil, fmt.Errorf("serve: the configured chat template does not support thinking")
 		}
 		cfg.Generation.EnableThinking = new(*enabled)
+	}
+	if _, err := reasoningFormat(cfg.Generation.ReasoningFormat); err != nil {
+		return nil, fmt.Errorf("serve: %w", err)
 	}
 	if cfg.Generation.Seed != nil {
 		cfg.Generation.Seed = new(*cfg.Generation.Seed)
