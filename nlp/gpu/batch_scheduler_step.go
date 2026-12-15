@@ -43,6 +43,9 @@ type promptBatchSequence interface {
 
 func (s *BatchScheduler) reserve(r *scheduledBatchRequest) gpudecode.BatchSequence {
 	var seq gpudecode.BatchSequence
+	if r.lora != nil {
+		return reserveLoRA(s.dec, r)
+	}
 	if r.mtp {
 		var prompt []int
 		if r.reusePrompt {

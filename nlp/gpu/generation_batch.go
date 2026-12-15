@@ -33,6 +33,10 @@ type BatchRequest struct {
 	Logprobs *int
 	// DisableSpeculation opts out of prompt lookup in a speculative scheduler.
 	DisableSpeculation bool
+	// LoRA sets one scale per adapter the decoder loaded (WithMetalLoRA), in
+	// load order. Nil uses the decoder's default scales; decoders without
+	// adapters reject a non-nil LoRA.
+	LoRA []float32
 }
 
 // GenerateBatch generates from independent prompts in one decoder. It returns
@@ -81,9 +85,18 @@ func GenerateBatch(dec gpudecode.BatchedLlama, requests []BatchRequest) ([][]int
 		if count <= 0 {
 			continue
 		}
+		if err := checkBatchLoRA(dec, req.LoRA); err != nil {
+			return nil, err
+		}
 		seq := dec.NewSequence()
 		if seq == nil {
 			return nil, fmt.Errorf("nlp/gpu: no free slot for batch request %d", i)
+		}
+		if req.LoRA != nil {
+			if err := seq.(LoRASequence).SetLoRAScales(req.LoRA); err != nil {
+				seq.Release()
+				return nil, err
+			}
 		}
 		states[i] = state{end: size + count, seq: seq, control: generation.Resolve(req.Options)}
 		active = append(active, i)

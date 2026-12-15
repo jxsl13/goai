@@ -24,25 +24,37 @@ type metalSlotPrefix struct {
 	used         uint64
 	liveMTP      *metalMTPSlot
 	promptMTP    bool
+	lora         string // adapter mix the slot's KV was computed with
 }
 
 func (b *batchedMetalDecoder) NewSequenceForPrompt(prompt []int) gpudecode.BatchSequence {
 	if len(prompt) == 0 {
 		return nil
 	}
-	return b.newSequenceForPrompt(prompt, false)
+	return b.newSequenceForPrompt(prompt, false, nil)
 }
 
 func (b *batchedMetalDecoder) newSequenceForMTP(prompt []int) gpudecode.BatchSequence {
-	return b.newSequenceForPrompt(prompt, true)
+	return b.newSequenceForPrompt(prompt, true, nil)
 }
 
-func (b *batchedMetalDecoder) newSequenceForPrompt(prompt []int, mtp bool) gpudecode.BatchSequence {
+// NewLoRASequenceForPrompt is NewSequenceForPrompt for a sequence with its own
+// adapter scales. It reuses only KV computed with the same scales and returns
+// nil when the scales are invalid or every slot is live.
+func (b *batchedMetalDecoder) NewLoRASequenceForPrompt(prompt []int, scales []float32) gpudecode.BatchSequence {
+	if len(prompt) == 0 || b.lora == nil || b.lora.checkScales(scales) != nil {
+		return nil
+	}
+	return b.newSequenceForPrompt(prompt, false, scales)
+}
+
+func (b *batchedMetalDecoder) newSequenceForPrompt(prompt []int, mtp bool, scales []float32) gpudecode.BatchSequence {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.model == nil {
 		return nil
 	}
+	key := b.loraKeyFor(scales)
 	if b.prefixes == nil {
 		b.prefixes = make([]metalSlotPrefix, len(b.slots))
 	}
@@ -51,7 +63,7 @@ func (b *batchedMetalDecoder) newSequenceForPrompt(prompt []int, mtp bool) gpude
 	var shared []uint32
 	var boundary *metalCachedPage
 	if b.paged != nil && !mtp {
-		shared, boundary = b.paged.matchPrefix(prefix, b.model.qwen35 != nil)
+		shared, boundary = b.paged.matchPrefixFrom(prefix, b.model.qwen35 != nil, b.paged.rootFor(key))
 	}
 	sharedLength := len(shared) * metalKVPageTokens
 	oldest, slot, length := -1, -1, 0
@@ -63,6 +75,13 @@ func (b *batchedMetalDecoder) newSequenceForPrompt(prompt []int, mtp bool) gpude
 		p := &b.prefixes[i]
 		if oldest < 0 || p.used < b.prefixes[oldest].used {
 			oldest = i
+		}
+		if p.lora != key {
+			// KV computed under another adapter mix is not reusable.
+			if slot < 0 || length == 0 && p.used < b.prefixes[slot].used {
+				slot, length, restore = i, 0, nil
+			}
+			continue
 		}
 		if sharedLength != 0 && min(len(prefix), max(len(p.live), len(p.prompt))) <= sharedLength {
 			continue
@@ -159,7 +178,8 @@ func (b *batchedMetalDecoder) newSequenceForPrompt(prompt []int, mtp bool) gpude
 	}
 	b.prefixEpoch++
 	p.used = b.prefixEpoch
-	seq := &metalBatchSequence{decoder: b, slot: slot, length: length, mtp: draft}
+	seq := &metalBatchSequence{decoder: b, slot: slot, length: length, mtp: draft, lora: slices.Clone(scales)}
+	p.lora = key
 	if useShared && length != 0 {
 		seq.cachedBlocks, seq.cachedHash = len(shared), boundary.key
 	}
