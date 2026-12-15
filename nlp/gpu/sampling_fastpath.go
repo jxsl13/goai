@@ -65,7 +65,7 @@ func deviceTopKSamplingDisabled() bool {
 // cutoff tie. Penalties and top-n-sigma depend on the full vocabulary.
 func fastTopKSampler(s nlp.TokenSampler, vocab int) (*nlp.Sampler, int) {
 	sp, ok := s.(*nlp.Sampler)
-	if !ok || deviceTopKSamplingDisabled() || vocab < 1 || sp.TopK < 1 {
+	if !ok || sp == nil || deviceTopKSamplingDisabled() || vocab < 1 || sp.TopK < 1 {
 		return nil, 0
 	}
 	if !(sp.RepeatPenalty == 0 || sp.RepeatPenalty == 1) || sp.FreqPenalty != 0 || sp.PresencePenalty != 0 || sp.DRYMultiplier != 0 || sp.TopNSigma > 0 {

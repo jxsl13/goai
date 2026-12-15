@@ -60,7 +60,43 @@ func deviceRowSampler(s nlp.TokenSampler) *nlp.Sampler {
 	return sp
 }
 
+// singleTopK reads a shortlist from a completed, CPU-visible Metal row.
+// Leave ambiguous cutoffs to the regular path before drawing any randomness.
+func (b *batchIteration) singleTopK(l *metalBatchLogits) ([]int32, bool, error) {
+	row := b.samplingRows[0]
+	if !row.active() || row.logprobs >= 0 || len(row.bias) != 0 {
+		return nil, false, nil
+	}
+	sp, k := fastTopKSampler(row.sampler, l.cols)
+	if sp == nil || !(sp.Temperature > 0) || sp.TopK >= l.cols ||
+		sp.DynaTempRange > 0 || sp.XTCProbability != 0 || sp.Epsilon != 0 || sp.Eta != 0 ||
+		(sp.Typical != 0 && sp.Typical != 1) {
+		return nil, false, nil
+	}
+	top, ok := l.buf.(deviceTopKIntoer)
+	if !ok {
+		return nil, false, nil
+	}
+	b.maskedIDs = slices.Grow(b.maskedIDs[:0], k)[:k]
+	b.host = slices.Grow(b.host[:0], k)[:k]
+	if err := top.TopKNInto(l.cols, b.maskedIDs, b.host); err != nil {
+		return nil, true, err
+	}
+	if !completeTopK(sp, b.host, l.cols) {
+		return nil, false, nil
+	}
+	token := sampleTopKCandidates(sp, b.maskedIDs, b.host)
+	b.maskedIDs = b.maskedIDs[:1]
+	b.maskedIDs[0] = int32(token)
+	return b.maskedIDs, true, nil
+}
+
 func (b *batchIteration) maskedDraw(logits gpudecode.BatchLogits) ([]int32, bool, error) {
+	if l, ok := logits.(*metalBatchLogits); ok && l.rows == 1 && len(b.samplingRows) == 1 {
+		if picks, used, err := b.singleTopK(l); used {
+			return picks, true, err
+		}
+	}
 	device, ok := logits.(maskedBatchArgmax)
 	if !ok {
 		return nil, false, nil
