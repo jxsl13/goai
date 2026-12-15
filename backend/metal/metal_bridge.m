@@ -2954,7 +2954,7 @@ int mtl_qmatmul_iq4_xs(const float* X, const unsigned char* W, float* O, int M, 
     }
 }
 
-static id<MTLBuffer> gIQDecodeGrids[7], gIQPrefillGrids[7];
+static id<MTLBuffer> gIQDecodeGrids[7], gIQPrefillGrids[7], gIQ1MPrebiasedGrid;
 static NSString *iqGridSource;
 
 void mtl_set_iq_grid_source(const char *source, size_t length) {
@@ -3126,6 +3126,16 @@ int mtl_iq1_grid_upload(const unsigned short* grid, int count) {
                     out[8 * i + lane] = ((grid[i] >> (2 * lane)) & 3) << 3;
             gIQDecodeGrids[iq_grid_format(19)] = buffer;
             gIQDecodeGrids[iq_grid_format(29)] = buffer;
+        }
+        id<MTLBuffer> prebiased = [gDevice newBufferWithLength:(NSUInteger)count * 8 * sizeof(__fp16)
+                                                    options:MTLResourceStorageModeShared];
+        if (prebiased) {
+            __fp16 *out = prebiased.contents;
+            const int lanes[] = {0, 2, 1, 3, 4, 6, 5, 7};
+            for (int i = 0; i < count; ++i)
+                for (int lane = 0; lane < 8; ++lane)
+                    out[8 * i + lane] = (float)((grid[i] >> (2 * lanes[lane])) & 3) - 0.875f;
+            gIQ1MPrebiasedGrid = prebiased;
         }
     }
     return 0;
@@ -8965,16 +8975,17 @@ static bool encode_quant_row_major(void *rec, void *x, void *weights, size_t off
 
 static id<MTLComputePipelineState> packed_iq_decode_pipeline(uint16_t type, int format,
                                                           uint16_t rows, bool fullGroups,
-                                                          bool advanceIQ2SBlocks) {
-    const unsigned slot = 2 * (advanceIQ2SBlocks ? 7 : format) + fullGroups;
-    static dispatch_once_t init[16];
-    static id<MTLComputePipelineState> pipelines[16];
+                                                          bool advanceIQ2SBlocks, bool prebiasedIQ1M) {
+    const unsigned slot = 2 * (prebiasedIQ1M ? 8 : advanceIQ2SBlocks ? 7 : format) + fullGroups;
+    static dispatch_once_t init[18];
+    static id<MTLComputePipelineState> pipelines[18];
     dispatch_once(&init[slot], ^{
         MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
         [values setConstantValue:&type type:MTLDataTypeUShort atIndex:0];
         [values setConstantValue:&rows type:MTLDataTypeUShort atIndex:1];
         [values setConstantValue:&fullGroups type:MTLDataTypeBool atIndex:2];
         [values setConstantValue:&advanceIQ2SBlocks type:MTLDataTypeBool atIndex:3];
+        [values setConstantValue:&prebiasedIQ1M type:MTLDataTypeBool atIndex:4];
         id<MTLFunction> fn = [iq_grid_library() newFunctionWithName:@"iq_grid_decode" constantValues:values error:NULL];
         if (fn) pipelines[slot] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
@@ -8985,7 +8996,10 @@ static bool encode_packed_iq_decode(void *rec, void *x, void *weights, size_t of
                                    void *out, int k, int n, uint16_t type) {
     int format = iq_grid_format(type);
     if (format < 0 || !m2PrefillSource || k <= 0 || k % 256 || n < 128) return false;
-    id<MTLBuffer> grid = gIQDecodeGrids[format];
+    // The larger prebiased table pays off for wide IQ1_M projections on M2 Pro.
+    const bool prebiasedIQ1M = type == 29 && k >= 4096 && n >= 4096 && gIQ1MPrebiasedGrid &&
+                               gIQ1MPrebiasedGrid.length <= gDevice.maxThreadgroupMemoryLength;
+    id<MTLBuffer> grid = prebiasedIQ1M ? gIQ1MPrebiasedGrid : gIQDecodeGrids[format];
     if (!grid) return false;
     const bool ternary = type == 19 || type == 29;
     const uint16_t rows = ternary || type == 22 ? 4 : 2;
@@ -9002,9 +9016,9 @@ static bool encode_packed_iq_decode(void *rec, void *x, void *weights, size_t of
     // for the extra tail dispatch on the M2 Pro.
     const bool splitTail = ternary && k >= 4096 && n >= 32768 && !fullGroups;
     id<MTLComputePipelineState> pipe =
-        packed_iq_decode_pipeline(type, format, rows, fullGroups || splitTail, advanceIQ2SBlocks);
+        packed_iq_decode_pipeline(type, format, rows, fullGroups || splitTail, advanceIQ2SBlocks, prebiasedIQ1M);
     id<MTLComputePipelineState> tail = splitTail
-        ? packed_iq_decode_pipeline(type, format, rows, false, advanceIQ2SBlocks) : nil;
+        ? packed_iq_decode_pipeline(type, format, rows, false, advanceIQ2SBlocks, prebiasedIQ1M) : nil;
     if (pipe.threadExecutionWidth != 32 || pipe.maxTotalThreadsPerThreadgroup < groups * 32) return false;
     if (splitTail && (tail.threadExecutionWidth != 32 || tail.maxTotalThreadsPerThreadgroup < groups * 32)) return false;
     uint32_t shape[] = {k, n};

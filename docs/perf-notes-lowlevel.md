@@ -237,3 +237,24 @@ The TinyLlama medians use the same GGUF per format and three runs per engine.
 GoAI generated identical output before and after the change. The mapped test
 agreed with the scalar reference at both dispatch boundaries. Deliberately
 omitting the tail weight offset failed at the final row for both formats.
+
+## Prebiased Metal IQ1_M codebook
+
+The M2 IQ1_M decoder uses an expanded half-precision codebook for
+projections with at least 4,096 inputs and 4,096 outputs. Each entry
+already includes the default ternary bias. Codes with the other bias
+subtract a quarter, and the activation permutation is shared across rows.
+
+| Inputs | Outputs | Original GB/s | Prebiased GB/s |
+| ---: | ---: | ---: | ---: |
+| 4,096 | 65,536 | 119.20 | 120.81 |
+| 4,096 | 32,769 | 105.61 | 111.64 |
+| 7,168 | 4,096 | 88.78 | 100.68 |
+| 8,192 | 32,769 | 108.81 | 115.52 |
+
+Each row is the median of three interleaved runs on an M2 Pro. The
+65,536-output measurement reached 65.3% of the read probe. The restricted
+dispatch avoids the smaller projections where the unrestricted layout
+reduced TinyLlama decode throughput. The mapped scalar reference agreed
+across complete and partial tiles, and deliberately swapping the quarter
+correction for an eighth failed the wide IQ1_M test.
