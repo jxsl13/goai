@@ -339,7 +339,13 @@ func TestMappedPrefillSharedPack(t *testing.T) {
 		name    string
 		qt      gguf.QuantType
 		fixture func(int, int) []byte
-	}{{"Q4_K", gguf.Q4_K, syntheticQ4K}, {"Q6_K", gguf.Q6_K, syntheticQ6K}} {
+	}{
+		{"Q4_K", gguf.Q4_K, syntheticQ4K},
+		{"Q5_K", gguf.Q5_K, func(n, k int) []byte {
+			return coldProjectionFixture(t, coldProjectionFormat{"Q5_K", gguf.Q5_K, nil}, n, k, 19)
+		}},
+		{"Q6_K", gguf.Q6_K, syntheticQ6K},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			weight, err := dev.UploadDecodeWeight(tc.fixture(n, k), uint32(tc.qt), n, k)
 			if err != nil {
@@ -373,7 +379,7 @@ func TestMappedPrefillSharedPack(t *testing.T) {
 				}
 				packs := 0
 				for _, event := range profile.Events {
-					if event.Label == "qmatmul.short.pack" {
+					if event.Label == "qmatmul.short.pack" || event.Label == "qmatmul.q5_k.matrix.pack" {
 						packs++
 					}
 				}
@@ -394,7 +400,12 @@ func TestMappedPrefillSharedPack(t *testing.T) {
 			for i := 0; i < 128; i += 32 {
 				want = append(want, project(input[i*k:(i+32)*k])...)
 			}
-			for _, rows := range []int{57, 64, 121, 126, 127} {
+			// Check one-tile batches against the same wide reference used
+			// for shared packs, including both sides of the eight-row boundary.
+			for _, rows := range []int{3, 4, 5, 6, 7, 8, 9, 15, 16, 17, 24, 57, 64, 121, 126, 127} {
+				if tc.qt == gguf.Q5_K && rows > 64 {
+					continue // Q5_K switches to expanded weights above 64 rows.
+				}
 				for i, v := range project(input[:rows*k]) {
 					if math.Float32bits(v) != math.Float32bits(want[i]) {
 						t.Fatalf("%d rows: [%d,%d] got %g, want %g", rows, i/n, i%n, v, want[i])
