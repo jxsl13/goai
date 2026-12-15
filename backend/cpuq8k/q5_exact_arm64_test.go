@@ -75,6 +75,92 @@ func TestQ5ExactProjectionMatchesDecode(t *testing.T) {
 	}
 }
 
+func TestRebasedQ5PreservesProjectionAndWireBytes(t *testing.T) {
+	if _, ok := backend.Get(backend.CPUQ8K); !ok {
+		t.Skip("requires ARM64 CPUQ8K")
+	}
+	const n, k = 4097, 2048
+	raw := make([]byte, n*(k/256)*q5RawBlockBytes)
+	for offset := 0; offset < len(raw); offset += q5RawBlockBytes {
+		block := raw[offset:][:q5RawBlockBytes]
+		binary.LittleEndian.PutUint16(block, 0x2000)
+		binary.LittleEndian.PutUint16(block[2:], 0x1c00)
+		for j := 4; j < 16; j++ {
+			block[j] = 0x11
+		}
+		for j := 16; j < len(block); j++ {
+			block[j] = byte((offset/176 + j*71) % 256)
+		}
+	}
+	p := provider{pool: &workerPool{limit: 2, groupLimit: 2}}
+	upload := func(t *testing.T, raw []byte, layout q5Layout) *exactQ5Weight {
+		t.Helper()
+		w, err := p.uploadExactQ5(raw, n, k)
+		if err != nil {
+			t.Fatal(err)
+		}
+		weight := w.(*exactQ5Weight)
+		t.Cleanup(func() { _ = weight.Close() })
+		if weight.layout != layout || !slices.Equal(raw, weight.original()) {
+			t.Fatalf("layout = %d, want %d with original GGUF bytes", weight.layout, layout)
+		}
+		return weight
+	}
+	weight := upload(t, raw, q5Rebased)
+	x := tensor.New(tensor.F32, tensor.Shape{17, k})
+	for i := range x.Storage().F32() {
+		x.Storage().F32()[i] = float32(math.Sin(float64(i)*0.041)) * 0.125
+	}
+	for _, rows := range []int{1, 5, 17} {
+		in, err := x.Slice(0, 0, rows)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var native *tensor.Tensor
+		if rows == 1 {
+			native, err = weight.QMatMul(in)
+		} else {
+			native, err = weight.QMatMulStrictBatch(in)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		for row := range rows {
+			one, err := in.Slice(0, row, row+1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, err := gguf.QMatMul(one, raw, gguf.Q5_K, n, k)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for col, value := range want.Storage().F32() {
+				got := native.Storage().F32()[row*n+col]
+				if math.Float32bits(got) != math.Float32bits(value) {
+					t.Fatalf("%d rows, row %d column %d: got %g, want %g", rows, row, col, got, value)
+				}
+			}
+		}
+	}
+
+	for _, tc := range []struct {
+		name   string
+		d, dm  uint16
+		layout q5Layout
+	}{
+		{"rounded bias", 0x3c00, 0x0001, q5Packed},
+		{"negative zero", 0xa000, 0x0000, q5Packed},
+		{"nonfinite scale", 0x7c00, 0x1c00, q5Raw},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			copyRaw := slices.Clone(raw)
+			binary.LittleEndian.PutUint16(copyRaw, tc.d)
+			binary.LittleEndian.PutUint16(copyRaw[2:], tc.dm)
+			upload(t, copyRaw, tc.layout)
+		})
+	}
+}
+
 func TestResidentQ5MatchesExactProjection(t *testing.T) {
 	active, ok := backend.Get(backend.CPUQ8K)
 	if !ok {

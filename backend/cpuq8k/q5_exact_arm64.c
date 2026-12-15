@@ -20,26 +20,37 @@ static inline float32x4_t q5_expand_codes(uint8x16_t codes, uint8x16_t lanes) {
 
 #define Q5_LANES(i) ((uint8x16_t){255,255,255,(i), 255,255,255,(i)+1, \
                                    255,255,255,(i)+2, 255,255,255,(i)+3})
-#define Q5_EXPANSION(q) {q5_expand_codes(q, Q5_LANES(0)), \
-                         q5_expand_codes(q, Q5_LANES(4)), \
-                         q5_expand_codes(q, Q5_LANES(8)), \
-                         q5_expand_codes(q, Q5_LANES(12))}
+// A biased code represents the exact float32 value 32 + code. Its
+// exponent byte is 0x42 and the next byte is the packed five-bit code
+// shifted left twice. TBL supplies both bytes and clears the others.
+#define Q5_BIASED_LANES(i) ((uint8x16_t){255,255,(i),16, 255,255,(i)+1,16, \
+                                          255,255,(i)+2,16, 255,255,(i)+3,16})
+static inline __attribute__((always_inline)) float32x4_t q5_expand_biased(
+    uint8x16_t codes, uint8x16_t lanes) {
+  const uint8x16x2_t table = {{codes, vdupq_n_u8(0x42)}};
+  return vreinterpretq_f32_u8(vqtbl2q_u8(table, lanes));
+}
+#define Q5_CODE(q,i,rebased) ((rebased) ? q5_expand_biased((q), Q5_BIASED_LANES(i)) \
+                                        : q5_expand_codes((q), Q5_LANES(i)))
+#define Q5_EXPANSION(q,rebased) {Q5_CODE(q,0,rebased), Q5_CODE(q,4,rebased), \
+                                  Q5_CODE(q,8,rebased), Q5_CODE(q,12,rebased)}
 
 typedef enum {
   q5_subtract_offset,
   q5_add_bias,
   q5_fuse_bias,
+  q5_rebased_bias,
 } q5_affine_mode;
 
 static inline void q5_mac(float32x4_t sum[4], float32x4_t paired[4], uint8x16_t q,
                           const float *x, const float *y, float gain, float offset,
                           int pair, q5_affine_mode mode) {
-  const float32x4_t data[] = Q5_EXPANSION(q);
+  const float32x4_t data[] = Q5_EXPANSION(q, mode == q5_rebased_bias);
 #pragma clang loop unroll(full)
   for (int i = 0; i < 4; ++i) {
     float32x4_t affine = vdupq_n_f32(offset);
     float32x4_t w;
-    if (mode == q5_fuse_bias) {
+    if (mode >= q5_fuse_bias) {
       // The product of a finite half scale, 6-bit group scale and
       // 5-bit code fits exactly in float32. Only the affine sum rounds.
       w = vfmaq_n_f32(affine, data[i], gain);
@@ -144,9 +155,17 @@ typedef struct {
 
 _Static_assert(sizeof(q5_exact_block) == 336, "unexpected Q5_K packed block stride");
 
-int q5_exact_pack(const uint8_t *raw, uint8_t *packed, size_t blocks) {
+// Both half-derived terms are multiples of 2^-24 and the difference
+// has magnitude below 2^28. Binary64 represents it exactly.
+static inline double q5_rebase(float gain, float bias) {
+  return (double)bias - 32.0 * (double)gain;
+}
+
+// Return 0 for raw projection, 1 for the ordinary packed layout and 2
+// for packed codes with the exponent supplied by a table lookup.
+int q5_exact_pack(const uint8_t *raw, uint8_t *packed, size_t blocks, int allow_rebase) {
   q5_exact_block *out = (q5_exact_block *)packed;
-  int finite = 1;
+  int finite = 1, rebase = allow_rebase;
   for (size_t block = 0; block < blocks; ++block, raw += 176) {
     q5_exact_block *b = out + block;
     memcpy(b->header, raw, sizeof b->header);
@@ -162,6 +181,16 @@ int q5_exact_pack(const uint8_t *raw, uint8_t *packed, size_t blocks) {
                &b->affine[2*band], &b->affine[2*band+1]);
       // Keep the additive term ready for the decode FMA.
       b->affine[2*band+1] = -b->affine[2*band+1];
+      if (rebase && finite) {
+        const float gain = b->affine[2*band], bias = b->affine[2*band+1];
+        const double shifted = q5_rebase(gain, bias);
+        // Keep the original route when rebasing would round, or
+        // change a negative zero produced by a zero code.
+        if (gain == 0.0f || shifted == 0.0 ||
+            (bias == 0.0f && signbit(bias) && gain < 0.0f) ||
+            shifted != (double)(float)shifted)
+          rebase = 0;
+      }
       for (int i = 0; i < 32; ++i) {
         uint8_t low = (raw[48+band/2*32+i] >> (4*(band%2))) & 15;
         uint8_t high = (raw[16+i] >> band) & 1;
@@ -169,18 +198,29 @@ int q5_exact_pack(const uint8_t *raw, uint8_t *packed, size_t blocks) {
       }
     }
   }
-  return finite;
+  if (!finite) return 0;
+  if (!rebase) return 1;
+  for (size_t block = 0; block < blocks; ++block) {
+    q5_exact_block *b = out + block;
+    for (int band = 0; band < 8; ++band)
+      b->affine[2*band+1] = (float)q5_rebase(b->affine[2*band], b->affine[2*band+1]);
+    for (int i = 0; i < 256; ++i)
+      b->codes[i] <<= 2;
+  }
+  return 2;
 }
 
-void q5_exact_unpack(const uint8_t *packed, uint8_t *raw, size_t blocks) {
+void q5_exact_unpack(const uint8_t *packed, uint8_t *raw, size_t blocks, int rebased) {
   const q5_exact_block *src = (const q5_exact_block *)packed;
+  const int shift = rebased ? 2 : 0;
   for (size_t block = 0; block < blocks; ++block, raw += 176) {
     const q5_exact_block *b = src + block;
     memcpy(raw, b->header, sizeof b->header);
     for (int i = 0; i < 32; ++i) {
       uint8_t high = 0;
       for (int pair = 0; pair < 4; ++pair) {
-        uint8_t lowCode = b->codes[64*pair+i], highCode = b->codes[64*pair+32+i];
+        uint8_t lowCode = b->codes[64*pair+i] >> shift;
+        uint8_t highCode = b->codes[64*pair+32+i] >> shift;
         raw[48+32*pair+i] = (lowCode & 15) | ((highCode & 15) << 4);
         high |= ((lowCode >> 4) & 1) << (2*pair);
         high |= ((highCode >> 4) & 1) << (2*pair+1);
@@ -191,8 +231,7 @@ void q5_exact_unpack(const uint8_t *packed, uint8_t *raw, size_t blocks) {
 }
 
 static inline __attribute__((always_inline)) void q5_packed_row(const float *x, const float *other,
-    const q5_exact_block *w, float *out, float *paired_out, int blocks, int pair, int fuse) {
-  q5_affine_mode mode = fuse ? q5_fuse_bias : q5_add_bias;
+    const q5_exact_block *w, float *out, float *paired_out, int blocks, int pair, q5_affine_mode mode) {
   double total = 0.0, paired_total = 0.0;
   for (int block = 0; block < blocks; ++block) {
     const q5_exact_block *b = w + block;
@@ -216,26 +255,32 @@ static inline __attribute__((always_inline)) void q5_packed_row(const float *x, 
     *paired_out = (float)paired_total;
 }
 
-void q5_packed_matvec(const float *x, const uint8_t *packed, float *out, int rows, int blocks) {
+static inline __attribute__((always_inline)) void q5_packed_matvec_layout(
+    const float *x, const uint8_t *packed, float *out, int rows, int blocks, q5_affine_mode mode) {
   const q5_exact_block *w = (const q5_exact_block *)packed;
   for (int row = 0; row < rows; ++row, w += blocks)
-    q5_packed_row(x, NULL, w, out+row, NULL, blocks, 0, 1);
+    q5_packed_row(x, NULL, w, out+row, NULL, blocks, 0, mode);
+}
+
+void q5_packed_matvec(const float *x, const uint8_t *packed, float *out, int rows, int blocks, int rebased) {
+  if (rebased)
+    q5_packed_matvec_layout(x, packed, out, rows, blocks, q5_rebased_bias);
+  else
+    q5_packed_matvec_layout(x, packed, out, rows, blocks, q5_fuse_bias);
 }
 
 static inline __attribute__((always_inline)) void q5_mac4(
-    float32x4_t sum[16], uint8x16_t q, const float *x, float gain, float bias) {
-  const float32x4_t data[] = Q5_EXPANSION(q);
+    float32x4_t sum[16], uint8x16_t q, const float *x, float gain, float bias, int rebased) {
+  const float32x4_t data[] = Q5_EXPANSION(q, rebased);
 #pragma clang loop unroll(full)
   for (int i = 0; i < 4; ++i) {
-    const float32x4_t w = vaddq_f32(vmulq_n_f32(data[i], gain), vdupq_n_f32(bias));
+    const float32x4_t w = rebased ? vfmaq_n_f32(vdupq_n_f32(bias), data[i], gain)
+                                 : vaddq_f32(vmulq_n_f32(data[i], gain), vdupq_n_f32(bias));
     sum[4*i]   = vfmaq_laneq_f32(sum[4*i],   vld1q_f32(x + 16*i),      w, 0);
     sum[4*i+1] = vfmaq_laneq_f32(sum[4*i+1], vld1q_f32(x + 16*i + 4),  w, 1);
     sum[4*i+2] = vfmaq_laneq_f32(sum[4*i+2], vld1q_f32(x + 16*i + 8),  w, 2);
     sum[4*i+3] = vfmaq_laneq_f32(sum[4*i+3], vld1q_f32(x + 16*i + 12), w, 3);
   }
-}
-static inline float32x4_t q5_pair_affine(uint8x16_t codes, uint8x16_t lanes, float gain, float bias) {
-  return vaddq_f32(vmulq_n_f32(q5_expand_codes(codes, lanes), gain), vdupq_n_f32(bias));
 }
 
 typedef struct {
@@ -247,7 +292,7 @@ typedef struct {
 // the four activation vectors for both columns before advancing.
 static inline __attribute__((always_inline)) void q5_paired_halves(
     const float *input, const q5_exact_block *first, const q5_exact_block *second,
-    q5_partial *result0, q5_partial *result1, int feature) {
+    q5_partial *result0, q5_partial *result1, int feature, int rebased) {
   float32x4_t a[8] = {{0}}, b[8] = {{0}};
   for (int band = 0; band < 8; ++band) {
     const float g0 = first->affine[2*band], bias0 = first->affine[2*band+1];
@@ -260,9 +305,12 @@ static inline __attribute__((always_inline)) void q5_paired_halves(
       const float *x = input+4*offset;
 #pragma clang loop unroll(full)
       for (int i = 0; i < 2; ++i) {
-        const uint8x16_t lanes = i ? Q5_LANES(4) : Q5_LANES(0);
-        const float32x4_t w0 = q5_pair_affine(q0, lanes, g0, bias0);
-        const float32x4_t w1 = q5_pair_affine(q1, lanes, g1, bias1);
+        const float32x4_t qv0 = Q5_CODE(q0, i*4, rebased);
+        const float32x4_t qv1 = Q5_CODE(q1, i*4, rebased);
+        const float32x4_t w0 = rebased ? vfmaq_n_f32(vdupq_n_f32(bias0), qv0, g0)
+                                        : vaddq_f32(vmulq_n_f32(qv0, g0), vdupq_n_f32(bias0));
+        const float32x4_t w1 = rebased ? vfmaq_n_f32(vdupq_n_f32(bias1), qv1, g1)
+                                        : vaddq_f32(vmulq_n_f32(qv1, g1), vdupq_n_f32(bias1));
         const float32x4_t x0 = vld1q_f32(x+16*i);
         const float32x4_t x1 = vld1q_f32(x+16*i+4);
         const float32x4_t x2 = vld1q_f32(x+16*i+8);
@@ -301,14 +349,14 @@ static inline void q5_store4(float *out, int stride, float64x2_t left, float64x2
 }
 
 static inline __attribute__((always_inline)) void q5_paired_four(const float *x, const q5_exact_block *first,
-    const q5_exact_block *second, float *out, int blocks, int stride) {
+    const q5_exact_block *second, float *out, int blocks, int stride, int rebased) {
   float64x2_t left0 = vdupq_n_f64(0), right0 = vdupq_n_f64(0);
   float64x2_t left1 = vdupq_n_f64(0), right1 = vdupq_n_f64(0);
   for (int block = 0; block < blocks; ++block) {
     q5_partial l0, l1, r0, r1;
     const float *input = x + (size_t)block * 1024;
-    q5_paired_halves(input, first+block, second+block, &l0, &l1, 0);
-    q5_paired_halves(input, first+block, second+block, &r0, &r1, 8);
+    q5_paired_halves(input, first+block, second+block, &l0, &l1, 0, rebased);
+    q5_paired_halves(input, first+block, second+block, &r0, &r1, 8, rebased);
     const float32x4_t one = q5_pair_reduce(l0, r0), two = q5_pair_reduce(l1, r1);
     left0 = vaddq_f64(left0, vcvt_f64_f32(vget_low_f32(one)));
     right0 = vaddq_f64(right0, vcvt_high_f64_f32(one));
@@ -319,14 +367,11 @@ static inline __attribute__((always_inline)) void q5_paired_four(const float *x,
   q5_store4(out+1, stride, left1, right1);
 }
 
-#undef Q5_EXPANSION
-#undef Q5_LANES
-
 // Keep the same 16 accumulation streams and reduction tree for each
 // input row, with the four independent rows in SIMD lanes.
 static inline __attribute__((always_inline)) void q5_packed_four(
     const float *x, const q5_exact_block *weights, float *out,
-    int blocks, int stride) {
+    int blocks, int stride, int rebased) {
   float64x2_t left = vdupq_n_f64(0), right = vdupq_n_f64(0);
   for (int block = 0; block < blocks; ++block) {
     const q5_exact_block *b = weights + block;
@@ -336,8 +381,8 @@ static inline __attribute__((always_inline)) void q5_packed_four(
       const float *input = x + (size_t)block*1024 + 128*band;
       const uint8_t *codes = b->codes + 32*band;
       const float gain = b->affine[2*band], bias = b->affine[2*band+1];
-      q5_mac4(a, vld1q_u8(codes), input, gain, bias);
-      q5_mac4(a, vld1q_u8(codes+16), input+64, gain, bias);
+      q5_mac4(a, vld1q_u8(codes), input, gain, bias, rebased);
+      q5_mac4(a, vld1q_u8(codes+16), input+64, gain, bias, rebased);
     }
     float32x4_t lanes[4];
 #pragma clang loop unroll(full)
@@ -372,17 +417,18 @@ void q5_interleave_inputs(const float *x, float *interleaved, int rows, int widt
 }
 
 static void q5_packed_remainder(const float *x, const q5_exact_block *w,
-    float *out, int row, int rows, int blocks, int stride) {
+    float *out, int row, int rows, int blocks, int stride, int rebased) {
+  const q5_affine_mode mode = rebased ? q5_rebased_bias : q5_add_bias;
   const size_t k = (size_t)blocks * 256;
   for (; row+1 < rows; row += 2)
     q5_packed_row(x+row*k, x+(row+1)*k, w,
-                 out+(size_t)row*stride, out+(size_t)(row+1)*stride, blocks, 1, 0);
+                 out+(size_t)row*stride, out+(size_t)(row+1)*stride, blocks, 1, mode);
   if (row < rows)
-    q5_packed_row(x+row*k, NULL, w, out+(size_t)row*stride, NULL, blocks, 0, 0);
+    q5_packed_row(x+row*k, NULL, w, out+(size_t)row*stride, NULL, blocks, 0, mode);
 }
 
-void q5_packed_matmat(const float *x, const float *interleaved,
-    const uint8_t *packed, float *out, int rows, int cols, int blocks, int stride, int paired) {
+static inline __attribute__((always_inline)) void q5_packed_matmat_layout(const float *x, const float *interleaved,
+    const uint8_t *packed, float *out, int rows, int cols, int blocks, int stride, int paired, int rebased) {
   const size_t k = (size_t)blocks * 256;
   const int full = rows & ~3;
   const q5_exact_block *w = (const q5_exact_block *)packed;
@@ -390,32 +436,40 @@ void q5_packed_matmat(const float *x, const float *interleaved,
   if (paired) {
     for (; col+1 < cols; col += 2, w += 2*(size_t)blocks) {
       for (int row = 0; row < full; row += 4)
-        q5_paired_four(interleaved+row*k, w, w+blocks, out+(size_t)row*stride+col, blocks, stride);
-      q5_packed_remainder(x, w, out+col, full, rows, blocks, stride);
-      q5_packed_remainder(x, w+blocks, out+col+1, full, rows, blocks, stride);
+        q5_paired_four(interleaved+row*k, w, w+blocks, out+(size_t)row*stride+col, blocks, stride, rebased);
+      q5_packed_remainder(x, w, out+col, full, rows, blocks, stride, rebased);
+      q5_packed_remainder(x, w+blocks, out+col+1, full, rows, blocks, stride, rebased);
     }
   }
   for (; col < cols; ++col, w += blocks) {
     for (int row = 0; row < full; row += 4)
-      q5_packed_four(interleaved+row*k, w, out+(size_t)row*stride+col, blocks, stride);
-    q5_packed_remainder(x, w, out+col, full, rows, blocks, stride);
+      q5_packed_four(interleaved+row*k, w, out+(size_t)row*stride+col, blocks, stride, rebased);
+    q5_packed_remainder(x, w, out+col, full, rows, blocks, stride, rebased);
   }
+}
+
+void q5_packed_matmat(const float *x, const float *interleaved,
+    const uint8_t *packed, float *out, int rows, int cols, int blocks, int stride, int paired, int rebased) {
+  if (rebased)
+    q5_packed_matmat_layout(x, interleaved, packed, out, rows, cols, blocks, stride, paired, 1);
+  else
+    q5_packed_matmat_layout(x, interleaved, packed, out, rows, cols, blocks, stride, paired, 0);
 }
 
 typedef struct {
   const float *x;
   const uint8_t *weights;
   float *out;
-  int blocks;
+  int blocks, rebased;
 } exact_q5_job;
 
 static void q5_packed_rows(uintptr_t handle, int lo, int hi) {
   const exact_q5_job *job = (const exact_q5_job *)handle;
   q5_packed_matvec(job->x, job->weights + (size_t)lo*job->blocks*sizeof(q5_exact_block),
-                   job->out + lo, hi - lo, job->blocks);
+                   job->out + lo, hi - lo, job->blocks, job->rebased);
 }
 
-int q5_packed_team(q8k_team *team, const float *x, const uint8_t *weights, float *out, int rows, int blocks, int width) {
-  exact_q5_job job = { x, weights, out, blocks };
+int q5_packed_team(q8k_team *team, const float *x, const uint8_t *weights, float *out, int rows, int blocks, int width, int rebased) {
+  exact_q5_job job = { x, weights, out, blocks, rebased };
   return q8k_team_run_rows(team, q5_packed_rows, (uintptr_t)&job, rows, width);
 }
