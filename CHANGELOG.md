@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- `POST /infill` and `llama.go --spm-infill` serve fill-in-the-middle completion like llama-server (`serve.Config.FIM`, `serve.FIMTokens`). llama.go finds the FIM tokens as llama.cpp does and, like llama.cpp, ends generation at the FIM pad, repository and file markers (#1877).
+
 - YaRN rotary scaling for llama, qwen2, qwen3 and granite GGUFs (`nlp.YaRNScaling`, `LlamaConfig.YaRN`), on the CPU and GPU decoders. A GGUF with `rope.scaling.type` yarn previously loaded without its scaling. `llama.go` accepts `--rope-scaling yarn` and `--yarn-orig-ctx`/`--yarn-beta-fast`/`--yarn-beta-slow`/`--yarn-ext-factor`/`--yarn-attn-factor` as llama-server does (#1877).
 
 - `llama.go --shard`/`--ple` (`LLAMA_ARG_SHARD`) and the new `gguf.OpenRawModelShards` load split models whose shards live in other directories and extra GGUFs, including a separate per-layer embedding table, like llama.cpp (#1877).

@@ -93,7 +93,7 @@ const maxTopLogprobs = 20
 
 var errContext = errors.New("context length exceeded")
 
-func (s *server) prepare(req completionRequest, chat bool) (generationRequest, error) {
+func (s *server) prepare(req completionRequest, chat bool, infill []int) (generationRequest, error) {
 	var out generationRequest
 	out.ignoreEOS = s.cfg.Generation.IgnoreEOS
 	if req.IgnoreEOS != nil {
@@ -151,12 +151,16 @@ func (s *server) prepare(req completionRequest, chat bool) (generationRequest, e
 			req.ChatTemplateKwargs != nil || len(req.Modalities) != 0 {
 			return out, fmt.Errorf("chat parameters are unsupported on /v1/completions")
 		}
-		prompt, err = s.textPrompt(req.Prompt)
+		if infill != nil {
+			prompt = infill
+		} else {
+			prompt, err = s.textPrompt(req.Prompt)
+		}
 	}
 	if err != nil {
 		return out, err
 	}
-	if s.cfg.BOS != nil && (chat || req.Prompt[0] == '"') && (len(prompt) == 0 || prompt[0] != *s.cfg.BOS) {
+	if infill == nil && s.cfg.BOS != nil && (chat || req.Prompt[0] == '"') && (len(prompt) == 0 || prompt[0] != *s.cfg.BOS) {
 		prompt = append([]int{*s.cfg.BOS}, prompt...)
 	}
 	if len(prompt) == 0 {

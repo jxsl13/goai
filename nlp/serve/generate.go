@@ -22,6 +22,12 @@ func (s *server) complete(w http.ResponseWriter, r *http.Request, chat bool) {
 		writeError(w, http.StatusBadRequest, "invalid_body", err.Error())
 		return
 	}
+	s.respond(w, r, req, chat, nil)
+}
+
+// respond shares generation between OpenAI requests and llama-server's
+// /infill. A prebuilt infill prompt selects the native response format.
+func (s *server) respond(w http.ResponseWriter, r *http.Request, req completionRequest, chat bool, infill []int) {
 	model := s.cfg.Model
 	if id, named := s.loraModels[req.Model]; named {
 		if req.LoRA != nil {
@@ -34,7 +40,7 @@ func (s *server) complete(w http.ResponseWriter, r *http.Request, chat bool) {
 		writeError(w, http.StatusNotFound, "model_not_found", fmt.Sprintf("model %q is unavailable", req.Model))
 		return
 	}
-	prepared, err := s.prepare(req, chat)
+	prepared, err := s.prepare(req, chat, infill)
 	if err != nil {
 		code := "invalid_request"
 		if errors.Is(err, errContext) {
@@ -78,6 +84,14 @@ func (s *server) complete(w http.ResponseWriter, r *http.Request, chat bool) {
 			response.Choices = []choice{c}
 			return sendEvent(w, response)
 		}
+		if infill != nil {
+			send = func(c choice) error {
+				if c.Text == nil || *c.Text == "" {
+					return nil
+				}
+				return sendEvent(w, nativeCompletion{Content: *c.Text})
+			}
+		}
 		if chat {
 			if err := send(choice{Delta: &message{Role: "assistant"}}); err != nil {
 				return
@@ -98,6 +112,19 @@ func (s *server) complete(w http.ResponseWriter, r *http.Request, chat bool) {
 		return
 	}
 
+	if infill != nil {
+		final := nativeCompletion{Stop: true, Model: model, TokensPredicted: tokens, TokensEvaluated: promptTokens}
+		if cache, ok := stream.(interface{ CachedPromptTokens() int }); ok {
+			final.TokensCached = cache.CachedPromptTokens()
+		}
+		if req.Stream {
+			_ = sendEvent(w, final)
+			return
+		}
+		final.Content = text
+		writeJSON(w, http.StatusOK, final)
+		return
+	}
 	if p := prepared.prefill; p != nil && !req.Stream {
 		// With reasoning_format none the restored thinking prefix in the
 		// content already holds a continued thought.
