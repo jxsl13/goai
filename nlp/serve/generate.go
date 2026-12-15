@@ -332,6 +332,9 @@ func (s *server) generate(ctx context.Context, stream Stream, req generationRequ
 // tokenPiece is the text id adds after prev, the previous generated token.
 func (s *server) tokenPiece(prev []int, id int) string {
 	piece := s.cfg.Tokenizer.Decode([]int{id})
+	if !s.cfg.Generation.Special && s.hiddenControl(piece, id) {
+		return ""
+	}
 	switch s.cfg.Tokenizer.(type) {
 	case *nlp.SPM, *nlp.Unigram:
 		// These tokenizers strip the initial dummy space of each decode.
@@ -341,6 +344,17 @@ func (s *server) tokenPiece(prev []int, id int) string {
 		}
 	}
 	return piece
+}
+
+// hiddenControl reports whether id is a control or unknown token whose text
+// replies leave out, as llama-server does without --special. piece is its
+// text; the parser markers of the template stay.
+func (s *server) hiddenControl(piece string, id int) bool {
+	if piece == "" || !s.cfg.Tokenizer.ContainsControlToken(piece) ||
+		!slices.Equal(s.cfg.Tokenizer.EncodeSpecial(piece), []int{id}) {
+		return false
+	}
+	return !slices.Contains(s.cfg.Template.PreservedTokens(), piece)
 }
 
 // tokenLogprob formats a generated token's scores. The scheduler lists the

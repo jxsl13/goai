@@ -1,6 +1,7 @@
 package main
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -157,5 +158,97 @@ func TestRefreshAfterCalibrationRechecksSmallerFit(t *testing.T) {
 	}
 	if calls != 2 || start.Plan.PoolTokens != before.PoolTokens || start.Host.HostAvailable != host.HostAvailable {
 		t.Fatalf("did not recover the available capacity: %d calls, %d vs %d tokens", calls, start.Plan.PoolTokens, before.PoolTokens)
+	}
+}
+
+func TestCalibratedPoolTracksLiveMemory(t *testing.T) {
+	model := plannerFixture(t)
+	model.TrainedContext = 262144
+	model.Weights, model.MetalWeights = 5*gib, 5*gib
+	model.FixedScratch, model.ScratchPerRow, model.StatePerStream = 0, 0, 0
+	for storage := range model.KVPerToken {
+		model.KVPerToken[storage] = 32 << 10
+	}
+	host := planningHost(32)
+	host.HostAvailable = host.PhysicalRAM/10 + 11*gib
+	cfg := settings{parallel: 4, batchSize: 512, planning: plannerSettings{profile: "balanced"}}
+	cal := &gpu.Calibration{Duration: time.Second, Decode: []gpu.DecodeTiming{{Streams: 1, KVTokens: 512, Step: 30 * time.Millisecond}}}
+	plan := func(h hwprobe.Host, user settings) Plan {
+		t.Helper()
+		p, err := MakePlan(h, model, cal, user)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	fresh := plan(host, cfg)
+	cfg.planning.calibratedPool = fresh.PoolBytes
+	if fresh.PoolBytes == 0 || fresh.MaxContext >= model.TrainedContext {
+		t.Fatalf("expected a memory-limited pool: %+v", fresh)
+	}
+	for _, gain := range []int64{64 << 20, 512 << 20, 900 << 20} {
+		h := host
+		h.HostAvailable += gain
+		cached := plan(h, cfg)
+		if !reflect.DeepEqual(cached, fresh) {
+			t.Fatalf("gain %d changed the plan: %+v vs %+v", gain, cached, fresh)
+		}
+	}
+	for _, change := range []int64{-gib, gib + 1<<20} {
+		h := host
+		h.HostAvailable += change
+		live := cfg
+		live.planning.calibratedPool = 0
+		got, want := plan(h, cfg), plan(h, live)
+		if got.PoolBytes == fresh.PoolBytes || !reflect.DeepEqual(got, want) {
+			t.Fatalf("change %d: got %+v, want live fit %+v", change, got, want)
+		}
+	}
+	h := host
+	h.HostAvailable += 512 << 20
+	live := cfg
+	live.planning.calibratedPool = 0
+	larger := plan(h, live)
+	if larger.PoolBytes <= fresh.PoolBytes {
+		t.Fatal("fixture did not grow")
+	}
+	// A new full context wins even when the gain is small.
+	model.TrainedContext = larger.MaxContext
+	if got := plan(h, cfg); got.MaxContext != model.TrainedContext {
+		t.Fatalf("lost trained context: %+v", got)
+	}
+	model.TrainedContext = 262144
+	// An explicit capacity must bypass the cached preference.
+	explicit := cfg
+	explicit.totalContext = larger.MaxContext
+	explicit.userSet = map[string]bool{"ctx-size": true}
+	if got := plan(h, explicit); got.MaxContext != explicit.totalContext {
+		t.Fatalf("lost --ctx-size: %+v", got)
+	}
+	explicit = cfg
+	explicit.kvPoolBytes = larger.PoolBytes
+	if got := plan(h, explicit); got.PoolBytes != explicit.kvPoolBytes {
+		t.Fatalf("lost explicit KV budget: %+v", got)
+	}
+	for _, override := range []func(*settings){
+		func(c *settings) { c.planning.fitContext = 8192 },
+		func(c *settings) {
+			c.userSet = map[string]bool{"fit-target": true}
+			c.planning.fitMarginMiB = 2048
+		},
+		func(c *settings) { c.slotContext = 8192 },
+	} {
+		explicit = cfg
+		override(&explicit)
+		uncached := explicit
+		uncached.planning.calibratedPool = 0
+		if !reflect.DeepEqual(plan(h, explicit), plan(h, uncached)) {
+			t.Fatal("cached pool changed an explicit fit")
+		}
+	}
+	// A malformed partial-page size cannot control serving capacity.
+	cfg.planning.calibratedPool++
+	if got := plan(h, cfg); got.PoolBytes != larger.PoolBytes {
+		t.Fatalf("accepted partial-page cache: %+v", got)
 	}
 }

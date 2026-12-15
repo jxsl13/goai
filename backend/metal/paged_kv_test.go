@@ -172,3 +172,81 @@ func TestPagedFlashAttentionReorderedSlabs(t *testing.T) {
 		t.Fatal("wrong physical page did not change tiled results")
 	}
 }
+
+// Appending a packed projection must address the same keys and values
+// as ordinary attention, including the first token of the next page.
+func TestPagedKVAppendPackedProjection(t *testing.T) {
+	if !(Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires Metal tier-2 argument buffers")
+	}
+	const dim, heads = 64, 2
+	const stride = (heads + 2) * dim
+	const kOff, vOff = heads * dim, (heads + 1) * dim
+	const rows, capacity = 3, 64 * dim
+	states := []uint32{0, 30, 0, 31, 0, 32}
+	packed := make([]float32, rows*stride)
+	for i := range packed {
+		packed[i] = float32(i%103-51) / 32
+	}
+	inv := make([]float32, dim/2)
+	for i := range inv {
+		inv[i] = float32(i+1) / 64
+	}
+	f32 := func(data []float32) *DeviceBuffer {
+		t.Helper()
+		buf, err := NewDeviceBufferF32(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(buf.Release)
+		return buf
+	}
+	f16 := func() *DeviceBuffer {
+		t.Helper()
+		buf, err := NewDeviceBufferF16Zeros(capacity)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(buf.Release)
+		return buf
+	}
+	table := f32([]float32{math.Float32frombits(1), 0})
+	freq := f32(inv)
+	run := func(only, interleaved bool) []uint16 {
+		t.Helper()
+		input := f32(packed)
+		k, v := f16(), f16()
+		slabs := []gpudecode.Buffer{k, v}
+		rec, err := NewRecorder()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rec.Free()
+		d := decodeRecorder{rec}
+		if only {
+			err = d.RecordPagedKVF16(input, input, freq, table, slabs, states, 1, dim, dim, stride, kOff, vOff, 2, 2, 1.125, interleaved)
+		} else {
+			out := f32(make([]float32, rows*heads*dim))
+			err = d.RecordPagedAttentionF16KV(input, input, input, freq, out, table, slabs, states, heads, 1, dim, dim, stride, stride, kOff, vOff, 2, 0, 2, .125, 1.125, interleaved, false)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := rec.Finish(); err != nil {
+			t.Fatal(err)
+		}
+		bits := make([]uint16, 2*capacity)
+		if err := k.downloadF16Bits(bits[:capacity]); err != nil {
+			t.Fatal(err)
+		}
+		if err := v.downloadF16Bits(bits[capacity:]); err != nil {
+			t.Fatal(err)
+		}
+		return bits
+	}
+	for _, interleaved := range []bool{false, true} {
+		if !slices.Equal(run(true, interleaved), run(false, interleaved)) {
+			t.Fatalf("interleaved=%t: KV bits changed", interleaved)
+		}
+	}
+}

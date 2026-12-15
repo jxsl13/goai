@@ -74,6 +74,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	var reasoning, reasoningFormat, reasoningEffort, templateFile string
 	prefillAssistant := true
 	var skipChatParsing bool
+	var special bool
 	reasoningPreserve := true
 	var ignoreEOS bool
 	var seed int64
@@ -161,6 +162,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		}
 		return err
 	})
+	fs.BoolVar(&special, "special", false, "print control tokens in replies")
 	fs.BoolFunc("no-kv-unified", "give each generation slot its own KV cache", func(value string) error {
 		disabled, err := strconv.ParseBool(value)
 		if err == nil {
@@ -331,6 +333,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		{"reasoning-format", "LLAMA_ARG_THINK", nil},
 		{"reasoning-effort", "LLAMA_ARG_REASONING_EFFORT", nil},
 		{"skip-chat-parsing", "LLAMA_ARG_SKIP_CHAT_PARSING", nil},
+		{"special", "", []string{"sp"}},
 		{"no-skip-chat-parsing", "", nil},
 		{"reasoning-preserve", "LLAMA_ARG_REASONING_PRESERVE", nil},
 		{"no-reasoning-preserve", "", nil},
@@ -401,15 +404,18 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	provided := make(map[string]bool)
 	markProvided := func(name string) {
 		provided[name] = true
-		// A negated flag also overrides its positive option's environment
-		// value. Only boolean pairs negate: --no-host, for one, is
-		// llama-server's host-buffer switch, not a negated --host.
-		if positive, ok := strings.CutPrefix(name, "no-"); ok {
-			if f := fs.Lookup(positive); f != nil {
-				if b, ok := f.Value.(interface{ IsBoolFlag() bool }); ok && b.IsBoolFlag() {
-					provided[positive] = true
-				}
-			}
+		// A negated boolean overrides its positive option's environment
+		// value. The host-buffer switch --no-host leaves --host alone.
+		positive, ok := strings.CutPrefix(name, "no-")
+		if !ok {
+			return
+		}
+		f := fs.Lookup(positive)
+		if f == nil {
+			return
+		}
+		if b, ok := f.Value.(interface{ IsBoolFlag() bool }); ok && b.IsBoolFlag() {
+			provided[positive] = true
 		}
 	}
 	fs.Visit(func(f *flag.Flag) { markProvided(f.Name) })
@@ -494,6 +500,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	}
 	cfg.generation.NoAssistantPrefill = !prefillAssistant
 	cfg.generation.SkipChatParsing = skipChatParsing
+	cfg.generation.Special = special
 	// llama-server preserves reasoning unless told otherwise, also where the
 	// template's own default drops it (Granite 4.2).
 	cfg.generation.PreserveReasoning = &reasoningPreserve

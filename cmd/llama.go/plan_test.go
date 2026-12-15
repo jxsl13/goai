@@ -232,3 +232,46 @@ func TestMakePlanMTPRequiresContiguousKV(t *testing.T) {
 		t.Fatal("accepted explicit MTP with an explicit paged pool")
 	}
 }
+
+func TestPartialPrefillGridKeepsContextAndOverrides(t *testing.T) {
+	host := planningHost(32)
+	model := plannerFixture(t)
+	model.TrainedContext = 40960
+	model.ScratchPerRow = 256 << 10
+	cfg := settings{parallel: 4, batchSize: 512, planning: plannerSettings{profile: "balanced"}}
+	cal := &gpu.Calibration{Decode: []gpu.DecodeTiming{{Streams: 1, KVTokens: 512, Step: 30 * time.Millisecond}}, Prompt: []gpu.PromptTiming{
+		{Rows: 256, Prefill: time.Second},
+		{Rows: 32, Active: 1, Mixed: 160 * time.Millisecond},
+	}}
+	check := func(cfg settings, want int) Plan {
+		t.Helper()
+		plan, err := MakePlan(host, model, cal, cfg)
+		if err != nil || plan.PrefillChunk != want || plan.Capacity != 4 || plan.PromptChunk != 32 {
+			t.Fatalf("want %d rows: %+v, %v", want, plan, err)
+		}
+		return plan
+	}
+	check(cfg, 512)
+	explicit := cfg
+	explicit.microBatch = 256
+	explicit.userSet = map[string]bool{"ubatch-size": true}
+	check(explicit, 256)
+	host.GPUName = "Apple M1"
+	check(cfg, 256)
+	host.GPUName = "Apple M2 Pro"
+	cal.Prompt = append(cal.Prompt, gpu.PromptTiming{Rows: 512, Prefill: 3 * time.Second})
+	check(cfg, 256)
+	cal.Prompt = cal.Prompt[:2]
+	// Leave just enough room for a full context at the measured size.
+	model.MetalWeights = 5 * gib
+	model.Weights = model.MetalWeights
+	model.FixedScratch = 128 << 20
+	model.StatePerStream = 0
+	for storage := range model.KVPerToken {
+		model.KVPerToken[storage] = 144 << 10
+	}
+	host.HostAvailable = host.PhysicalRAM/10 + model.Weights + model.FixedScratch + 255*model.ScratchPerRow + int64(model.TrainedContext)*model.KVBytes(false) + (2 << 20)
+	if got := check(cfg, 256); got.MaxContext != model.TrainedContext {
+		t.Fatalf("lost trained context: %+v", got)
+	}
+}

@@ -201,7 +201,6 @@ var llamaServerCompat = []compatFlag{
 	rej("context shifting is not supported; requests that exceed the context fail", false, "context-shift"),
 	ign("llama.go never shifts the context", false, "no-context-shift"),
 	ign("reverse prompts only apply to interactive mode; send stop strings per request", true, "reverse-prompt", "r"),
-	rej("special tokens are never printed in responses", false, "special", "sp"),
 	ign("llama.go warms up while it calibrates", false, "warmup", "no-warmup"),
 	rej("the infill endpoint is not served", false, "spm-infill"),
 	ign(whyBatching, false, "cont-batching", "cb", "no-cont-batching", "nocb"),
