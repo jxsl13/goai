@@ -62,6 +62,8 @@ Llama, dense Qwen2 and Qwen3, Granite, Phi-3, and Qwen3.5 reuse matching prefixe
 
 Use `--temp`, `--top-k`, `--top-p`, `--min-p`, `--repeat-penalty`, `--presence-penalty`, `--frequency-penalty`, and `--seed` to set sampling defaults. For example, `--temp 0 -n 128` gives greedy completions with a default output budget of 128 tokens. `--n-predict` defaults to `-1` and uses the remaining context. Fields provided in an HTTP request override the corresponding server defaults.
 
+Like llama-server, llama.go applies the temperature after the other filters: top-k, typical, top-p, min-p and XTC see the unscaled distribution. `--samplers` and `--sampling-seq` accept only this default order.
+
 Use `--reasoning on|off|auto` to set the default thinking mode for chat.
 The default `auto` enables thinking when the chat template supports it.
 Requests can override the mode with `reasoning_effort` or
@@ -128,8 +130,9 @@ groups that describe its startup behavior:
 
 - **Implemented.** Model sources, context, slots, batching, fit, sampling
   defaults (`--temp`, `--top-k`, `--top-p`, `--min-p`, `--typical`,
-  `--top-n-sigma`, `--xtc-probability`, `--xtc-threshold`, the penalties,
-  `--repeat-last-n`, the `--dry-*` options and `--logit-bias`), a default
+  `--top-n-sigma`, `--xtc-probability`, `--xtc-threshold`,
+  `--dynatemp-range`, `--dynatemp-exp`, the penalties, `--repeat-last-n`,
+  the `--dry-*` options and `--logit-bias`), a default
   grammar (`--grammar`, `--grammar-file`, `--json-schema`,
   `--json-schema-file`), API keys, and the endpoints. A request's own
   `logit_bias` replaces the default bias, and a JSON `response_format`,

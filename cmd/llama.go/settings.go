@@ -65,6 +65,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	var timeoutSeconds int64
 	var temp, topP, minP, repetition, presence, frequency float64
 	var typical, topNSigma, xtcProbability, xtcThreshold float64
+	var dynaRange, dynaExp float64
 	var repeatLastN int
 	var specType, cacheTypeK, cacheTypeV string
 	var dryMultiplier, dryBase float64
@@ -149,6 +150,8 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	fs.Float64Var(&frequency, "frequency-penalty", 0, "default frequency penalty")
 	fs.IntVar(&repeatLastN, "repeat-last-n", 64, "history tokens the penalties look at, -1 for the whole context")
 	fs.Float64Var(&typical, "typical", 1, "default locally typical sampling threshold, 1 to disable")
+	fs.Float64Var(&dynaRange, "dynatemp-range", 0, "default dynamic temperature range around --temp, 0 to disable")
+	fs.Float64Var(&dynaExp, "dynatemp-exp", 1, "default dynamic temperature exponent")
 	fs.Float64Var(&topNSigma, "top-n-sigma", -1, "default top-n-sigma threshold, -1 to disable")
 	fs.Float64Var(&xtcProbability, "xtc-probability", 0, "default XTC probability, 0 to disable")
 	fs.Float64Var(&xtcThreshold, "xtc-threshold", 0.1, "default XTC threshold, above 0.5 disables XTC")
@@ -248,6 +251,8 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		{"frequency-penalty", "LLAMA_ARG_FREQUENCY_PENALTY", nil},
 		{"repeat-last-n", "", nil},
 		{"typical", "", []string{"typical-p"}},
+		{"dynatemp-range", "", nil},
+		{"dynatemp-exp", "", nil},
 		{"top-n-sigma", "", []string{"top-nsigma"}},
 		{"xtc-probability", "", nil},
 		{"xtc-threshold", "", nil},
@@ -334,6 +339,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		{"presence-penalty", presence, -2, 2}, {"frequency-penalty", frequency, -2, 2},
 		{"typical", typical, 0, 1}, {"xtc-probability", xtcProbability, 0, 1}, {"xtc-threshold", xtcThreshold, 0, 1},
 		{"top-n-sigma", topNSigma, -math.MaxFloat64, math.MaxFloat64},
+		{"dynatemp-range", dynaRange, 0, math.MaxFloat64}, {"dynatemp-exp", dynaExp, math.SmallestNonzeroFloat64, math.MaxFloat64},
 	} {
 		if !(value.v >= value.lo && value.v <= value.hi) {
 			return cfg, fmt.Errorf("llama.go: --%s must be in [%g,%g]", value.name, value.lo, value.hi)
@@ -347,7 +353,12 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 			nlp.WithRepeatPenalty(repetition), nlp.WithPresencePenalty(presence), nlp.WithFrequencyPenalty(frequency),
 			nlp.WithPenaltyWindow(max(repeatLastN, 0)), nlp.WithTypical(typical), nlp.WithTopNSigma(topNSigma),
 			nlp.WithXTC(xtcProbability), nlp.WithXTCThreshold(xtcThreshold),
+			// llama-server's chain filters first and applies the temperature last.
+			nlp.WithTemperatureLast(),
 		},
+	}
+	if dynaRange > 0 {
+		cfg.generation.SamplerOptions = append(cfg.generation.SamplerOptions, nlp.WithDynamicTemperature(dynaRange, dynaExp))
 	}
 	if seed >= 0 {
 		cfg.generation.Seed = new(uint64(seed))
