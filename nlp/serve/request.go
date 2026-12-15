@@ -192,6 +192,9 @@ func (s *server) prepare(req completionRequest, chat bool) (generationRequest, e
 	out.batch = gpu.BatchRequest{Prompt: prompt, MaxNew: maxNew, Sampler: sampler,
 		LogitBias: bias, CachePrompt: req.CachePrompt, Options: options}
 	out.batch.DisableSpeculation = req.Speculative != nil && !*req.Speculative
+	if out.batch.LoRA, err = s.requestLoRA(req.LoRA); err != nil {
+		return out, err
+	}
 	return out, nil
 }
 

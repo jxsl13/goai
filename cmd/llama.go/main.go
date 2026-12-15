@@ -209,6 +209,7 @@ func loadServeModel(ctx context.Context, raw *gguf.RawFileHandle, modelPath stri
 			}
 			plan.print(os.Stderr, filepath.Base(modelPath))
 			model.Context, model.Engine, model.Metrics = engine.context, engine, engine.scheduler.Metrics
+			model.LoRA = cfg.lora
 			release = engine.close
 			if engine.admission != nil {
 				props.admission = engine.admission.status

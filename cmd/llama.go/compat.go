@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/jxsl13/goai/nlp"
+	"github.com/jxsl13/goai/nlp/serve"
 )
 
 // compatAction says how llama.go treats a llama-server option it does not
@@ -49,7 +50,7 @@ const (
 	whyRope      = "llama.go reads rotary scaling from the GGUF metadata"
 	whyOffload   = "partial or per-tensor offload is not supported; use --n-gpu-layers 0 for CPU or all for Metal"
 	whyOneGPU    = "llama.go uses one GPU"
-	whyAdapter   = "LoRA adapters and control vectors are not supported"
+	whyAdapter   = "control vectors are not supported"
 	whySampler   = "this sampler is not available as a server default"
 	whyMultimod  = "llama.go does not serve image, audio or video input"
 	whyRouter    = "llama.go serves one model per process"
@@ -124,8 +125,6 @@ var llamaServerCompat = []compatFlag{
 	ign("llama.go validates tensor shapes and offsets when it opens the GGUF", false, "check-tensors"),
 	rej("GGUF metadata overrides are not supported", true, "override-kv"),
 	ign("llama.go decides operator placement itself", false, "op-offload", "no-op-offload"),
-	rej(whyAdapter, true, "lora"),
-	rej(whyAdapter, true, "lora-scaled"),
 	rej(whyAdapter, true, "control-vector"),
 	rej(whyAdapter, true, "control-vector-scaled"),
 	rej(whyAdapter, true, "control-vector-layer-range"),
@@ -276,7 +275,6 @@ var llamaServerCompat = []compatFlag{
 	ign("llama.go continues a trailing assistant message", false, "prefill-assistant"),
 	rej("llama.go always continues a trailing assistant message", false, "no-prefill-assistant"),
 	rej("chat message control-token handling is fixed by the server prompt boundary", false, "chat-input-special", "no-chat-input-special"),
-	rej(whyAdapter, false, "lora-init-without-apply"),
 	ign("llama.go keeps the model loaded", true, "sleep-idle-seconds"),
 	ign(whyLog, true, "log-prompts-dir"),
 	rej("text to speech is not served", true, "tts-lang"),
@@ -486,4 +484,18 @@ func (cfg *settings) generationExtras(multiplier, base float64, allowed, lastN i
 		cfg.generation.Grammar = grammar
 	}
 	return nil
+}
+
+// parseScaledLoRA parses one --lora-scaled item, FNAME:SCALE. The scale
+// follows the last colon, so paths may contain colons.
+func parseScaledLoRA(item string) (serve.LoRAAdapter, error) {
+	i := strings.LastIndexByte(item, ':')
+	if i <= 0 {
+		return serve.LoRAAdapter{}, fmt.Errorf("LoRA %q is not FNAME:SCALE", item)
+	}
+	scale, err := strconv.ParseFloat(item[i+1:], 32)
+	if err != nil || math.IsNaN(scale) || math.IsInf(scale, 0) {
+		return serve.LoRAAdapter{}, fmt.Errorf("LoRA %q has an invalid scale", item)
+	}
+	return serve.LoRAAdapter{Path: item[:i], Scale: float32(scale)}, nil
 }
