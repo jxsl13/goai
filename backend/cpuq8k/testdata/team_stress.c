@@ -4,6 +4,7 @@
 #include <assert.h>
 #include <pthread.h>
 #include <stdlib.h>
+#include <stdatomic.h>
 #include <time.h>
 
 int q8k_tile_bytes(int q6) { return q6 ? 8 : 4; }
@@ -65,6 +66,29 @@ static void *exercise(void *arg) {
   }
   return NULL;
 }
+typedef struct {
+  _Atomic int calls;
+  int visits[4097];
+} row_check;
+
+static void visit_rows(uintptr_t handle, int lo, int hi) {
+  row_check *check = (row_check *)handle;
+  assert(0 <= lo && lo < hi && hi <= 4097);
+  atomic_fetch_add(&check->calls, 1);
+  for (int i = lo; i < hi; ++i)
+    ++check->visits[i];
+}
+
+static void check_rows(q8k_team *team, int grain) {
+  row_check check = {0};
+  int width = q8k_team_run_rows(team, visit_rows, (uintptr_t)&check, 4097, 8, grain);
+  assert(width > 1);
+  int calls = grain ? (4097 + grain - 1) / grain : width;
+  assert(atomic_load(&check.calls) == calls);
+  for (int i = 0; i < 4097; ++i)
+    assert(check.visits[i] == 1);
+}
+
 int main(void) {
   assert(q8k_team_new(1, 0) == NULL);
   for (int cycle = 0; cycle < 16; ++cycle) {
@@ -86,5 +110,7 @@ int main(void) {
   assert(wide);
   caller single = {wide, 0, 8};
   exercise(&single);
+  check_rows(wide, 0);
+  check_rows(wide, 64);
   q8k_team_free(wide);
 }

@@ -1068,3 +1068,33 @@ adjacent candidate and llama.cpp pair had median background CPU use
 below half a core in both runs. GoAI reached 17.55 tok/s and llama.cpp
 20.99 tok/s. GoAI hashed every logit row and llama-bench used its own
 token stream. This sample falls short of the 90% target in #1797.
+
+### Balancing packed Q5_K projections on M2 Pro
+
+A single decoder can now distribute a large packed Q5_K matrix in
+64-row chunks. A worker that finishes early claims another range.
+Concurrent projections keep static partitions. Go attention callbacks
+also keep one range per participant because their join counts callbacks.
+
+On an M2 Pro with Go 1.27.5 and eight workers, a same-process crossover
+used ten rounds of 24 decode steps with Qwen3.5 Q4_K_M. Each round
+rotated or reversed the order of static assignment and three dynamic
+chunk sizes. The table gives the median paired change from static
+assignment. Other local tests were running during parts of the sweep.
+
+| Checkpoint | 16 rows | 32 rows | 64 rows |
+| --- | ---: | ---: | ---: |
+| 9B | +10.84% | +8.31% | +12.02% |
+| 2B | −0.39% | −0.25% | +1.28% |
+
+Separate builds against 26b64051c matched all 64 decode logit rows
+and the first prediction after 128 prompt tokens bit for bit on both
+models. In four alternating 9B rounds against llama.cpp b13334
+(`-dev none -ngl 0 -t 8 -p 0 -n 64 -r 1`), two candidate/reference
+pairs had median background CPU use below half a core during the
+approximate decode interval (the final 64-token duration sampled at
+0.3 s intervals). They reached 17.71 vs 21.03 and 17.83 vs 20.96 tok/s.
+GoAI hashed each logit row and llama-bench used its own token stream.
+The static baseline encountered CPU contention in the second of those
+pairs. The crossover gains under load do not predict idle speedup.
+The 90% target in #1797 remains open.
