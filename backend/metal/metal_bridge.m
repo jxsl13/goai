@@ -9144,6 +9144,41 @@ static bool encode_narrow_q5k_decode(void *rec, void *x, void *weights, size_t o
     return true;
 }
 
+static bool encode_paired_qk_decode(void *rec, void *x, void *weights, size_t offset,
+                                    void *out, int k, int n, uint16_t quant) {
+    if (!m2PrefillSource || k % 256 || ![gDevice.name isEqualToString:@"Apple M2 Pro"]) return false;
+    // The existing matrix kernel wins on wide output and most FFN
+    // projections. Share weights directly on narrow attention projections
+    // and the measured Q6_K feed-forward down projection.
+    bool narrow = k >= 2048 && k <= 8192 && n >= 512 && n <= 1024;
+    bool down = quant == 14 && k == 12288 && n == 4096;
+    if (!narrow && !down) return false;
+    const unsigned slot = quant == 14;
+    static dispatch_once_t init[2];
+    static id<MTLComputePipelineState> pipelines[2];
+    dispatch_once(&init[slot], ^{
+        MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
+        [values setConstantValue:&quant type:MTLDataTypeUShort atIndex:15];
+        id<MTLFunction> fn = [m2_prefill_library() newFunctionWithName:@"qk_projection_two_rows" constantValues:values error:NULL];
+        if (fn) pipelines[slot] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    });
+    id<MTLComputePipelineState> pipe = pipelines[slot];
+    if (pipe.threadExecutionWidth != 32 || pipe.maxTotalThreadsPerThreadgroup < 64) return false;
+    uint32_t shape[] = {2, k, n};
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec,
+        quant == 14 ? @"qmatmul.q6_k.paired" : @"qmatmul.q4_k.paired");
+    [enc setComputePipelineState:pipe];
+    [enc setBuffer:(__bridge id<MTLBuffer>)x offset:0 atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)weights offset:offset atIndex:1];
+    [enc setBuffer:(__bridge id<MTLBuffer>)out offset:0 atIndex:2];
+    [enc setBytes:shape length:sizeof(shape) atIndex:3];
+    const NSUInteger columns = 8;
+    [enc dispatchThreadgroups:MTLSizeMake(((NSUInteger)n + columns - 1) / columns, 1, 1)
+        threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+    return true;
+}
+
 int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, void* oh, int M, int K, int N, int qtype, int barrierBefore, int cacheWeights, int allowHalf) {
     if (rec == NULL || xh == NULL || wbuf == NULL || oh == NULL) return -2;
     if (barrierBefore) recorder_memory_barrier(rec);
@@ -9241,6 +9276,8 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
         case 41: if (ensure_qmatmul_q1() != 0) return -6; profileLabel = @"qmatmul.q1_0"; cooperative = M <= gCoopMaxM && q1_cooperative_enabled(); coopRows = 2; pipe = cooperative ? gQMatMulQ1Cooperative : gQMatMulQ1; break;
         default: return -7;
     }
+    if (M == 2 && cooperative && (qtype == 12 || qtype == 14) &&
+        encode_paired_qk_decode(rec, xh, wbuf, weightOffset, oh, K, N, (uint16_t)qtype)) return 0;
     id<MTLBuffer> xb = (__bridge id<MTLBuffer>)xh;
     id<MTLBuffer> wb = (__bridge id<MTLBuffer>)wbuf; // resident, not owned here
     id<MTLBuffer> ob = (__bridge id<MTLBuffer>)oh;

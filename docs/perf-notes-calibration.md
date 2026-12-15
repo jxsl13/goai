@@ -510,3 +510,37 @@ completed all requests and emitted 15,936 output tokens.
 A fixture and the real checkpoint produced identical next-token logits
 after cache-only and predicting prefill across page boundaries. An
 intentionally altered rotary position scale failed the checkpoint test.
+
+### Paired Metal projections for two decoding streams
+
+On M2 Pro, the paired Q4_K and Q6_K decode kernel unpacks each weight
+once for two active sequences. An eight-lane team accumulates each
+output column independently for both sequences. Dispatch covers the
+measured narrow attention shapes and the 12,288-input, 4,096-output
+Q6_K down projection.
+
+The same-process projection screen used two activations. At 4,096
+inputs and 1,024 outputs, Q4_K took 104.41 µs before and 90.93 µs after,
+and Q6_K took 67.73 µs before and 38.33 µs after. The Q6_K down
+projection took 338.17 µs before and 322.51 µs after. The tested
+vocabulary shapes favored the existing matrix kernel.
+
+GoAI used the paged binary16 cache and the same GGUFs on either side.
+Reported step times are medians after three warm-up steps. At 512 cached
+tokens, llama.cpp b13304 used the same checkpoints in
+`llama-batched-bench` with flash attention enabled and 64 decode steps.
+The step counts and prompt token streams differed between harnesses.
+
+| Model | Sequences × cached tokens | Original step | Paired step | llama.cpp step |
+| --- | ---: | ---: | ---: | ---: |
+| Qwen3.5-9B | 1 × 512 | 33.05 ms | 33.07 ms | 34.25 ms |
+| Qwen3.5-9B | 2 × 512 | 53.91 ms | 53.73 ms | 58.98 ms |
+| Qwen3.5-9B | 2 × 2,048 | 56.46 ms | 56.24 ms | — |
+| Qwen3-8B | 1 × 512 | 31.66 ms | 31.74 ms | 29.60 ms |
+| Qwen3-8B | 2 × 512 | 46.93 ms | 46.96 ms | 49.93 ms |
+| Qwen3-8B | 2 × 2,048 | 52.42 ms | 52.40 ms | — |
+
+The two GoAI versions generated identical token streams in every case.
+Native tests matched CPU-reference outputs with mapped weights and an odd
+output width. Deliberately substituting the first input for the second
+failed the reference checks for both formats.

@@ -221,3 +221,79 @@ func mappedProjectionFixture(t *testing.T, name string, raw []byte, qt gguf.Quan
 	}
 	return model
 }
+
+func TestMappedTwoRowKQuantDecode(t *testing.T) {
+	if !metal.Available() || metal.DeviceName() != "Apple M2 Pro" || !metal.RecorderProfilingAvailable() {
+		t.Skip("requires profiling on Apple M2 Pro")
+	}
+	const rows, n, k = 2, 1023, 4096
+	const name = "output.weight"
+	device := metal.Backend{}
+	for _, format := range []struct {
+		qt    gguf.QuantType
+		raw   []byte
+		label string
+	}{
+		{gguf.Q4_K, syntheticQ4K(n, k), "qmatmul.q4_k.paired"},
+		{gguf.Q6_K, syntheticQ6K(n, k), "qmatmul.q6_k.paired"},
+	} {
+		t.Run(fmt.Sprint(format.qt), func(t *testing.T) {
+			model := mappedProjectionFixture(t, name, format.raw, format.qt, n, k)
+			defer model.Close()
+			w, err := device.MapDecodeWeight(model, name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer w.Close()
+			input := make([]float32, rows*k)
+			for i, v := range qmRand(len(input), 1928) {
+				input[i] = float32(v)
+			}
+			expected, err := gguf.QMatMul(tensor.WrapFloat32(tensor.Shape{rows, k}, input), format.raw, format.qt, n, k)
+			if err != nil {
+				t.Fatal(err)
+			}
+			x, err := device.NewDecodeBuffer(input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer x.Release()
+			actual := make([]float32, rows*n+1)
+			const guard = -1928
+			actual[rows*n] = guard
+			out, err := device.NewDecodeBuffer(actual)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer out.Release()
+			var profile backend.RecorderProfile
+			r, err := device.NewDecodeProfilingRecorder(8, &profile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.Free()
+			if err := r.QMatMulResident(x, w, out, rows); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.Finish(); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.ContainsFunc(profile.Events, func(event backend.RecorderProfileEvent) bool {
+				return event.Label == format.label
+			}) {
+				t.Fatalf("expected %s, got %+v", format.label, profile.Events)
+			}
+			if err := out.DownloadF32(actual); err != nil {
+				t.Fatal(err)
+			}
+			if actual[rows*n] != guard {
+				t.Fatal("paired projection wrote past the output rows")
+			}
+			for i, want := range expected.Storage().F32() {
+				if delta := math.Abs(float64(actual[i] - want)); !(delta <= 0.00015*max(1, math.Abs(float64(want)))) {
+					t.Fatalf("result[%d] = %g, CPU = %g", i, actual[i], want)
+				}
+			}
+		})
+	}
+}
