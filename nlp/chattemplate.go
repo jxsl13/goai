@@ -73,6 +73,7 @@ type chatRenderCfg struct {
 	withoutBOS       bool
 	thinking         *bool
 	effort           string
+	preserve         *bool
 	tools            []json.RawMessage
 }
 
@@ -120,6 +121,15 @@ func WithThinking(enabled bool) ChatRenderOption {
 // effort levels ignore it.
 func WithReasoningEffort(level string) ChatRenderOption {
 	return func(c *chatRenderCfg) { c.effort = level }
+}
+
+// WithPreserveReasoning sets whether assistant reasoning before the last user
+// message stays in the prompt, as llama-server's preserve_reasoning template
+// argument (--reasoning-preserve). Without it each template keeps its own
+// default: Qwen3.8 preserves the reasoning and Granite 4.2 drops it. Other
+// templates ignore it.
+func WithPreserveReasoning(preserve bool) ChatRenderOption {
+	return func(c *chatRenderCfg) { c.preserve = &preserve }
 }
 
 // WithChatTools sets the JSON function declarations for a Qwen3 template.

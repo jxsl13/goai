@@ -81,6 +81,11 @@ instructions and refuses other levels, as llama-server does.
 `--reasoning-effort LEVEL` (`LLAMA_ARG_REASONING_EFFORT`) sets the level for
 requests without one and, like llama-server's option, leaves the thinking
 mode alone; `default` keeps the template's default.
+Like llama-server, llama.go keeps assistant reasoning from earlier turns in
+the prompt, also for Granite 4.2, whose template drops it by default.
+`--no-reasoning-preserve` (`LLAMA_ARG_REASONING_PRESERVE=0`) drops reasoning
+before the last user message on Qwen3.8 and Granite 4.2, and a request's
+`chat_template_kwargs.preserve_reasoning` overrides either.
 
 Chat replies return a thinking block in `reasoning_content`, as llama-server
 does; streamed replies send it as `reasoning_content` deltas. Use

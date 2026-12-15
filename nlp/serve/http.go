@@ -65,6 +65,11 @@ type GenerationDefaults struct {
 	// --reasoning-effort. Empty keeps the template default. Unlike the
 	// request field it does not change the thinking mode.
 	ReasoningEffort string
+	// PreserveReasoning sets whether assistant reasoning before the last
+	// user message stays in the prompt, as llama-server's
+	// --reasoning-preserve; a request's chat_template_kwargs
+	// preserve_reasoning overrides it. Nil keeps each template's default.
+	PreserveReasoning *bool
 	// IgnoreEOS masks end-of-generation tokens by default.
 	IgnoreEOS bool
 	// MaxTokens is the default output budget. Zero uses 256 and -1 uses the remaining context.

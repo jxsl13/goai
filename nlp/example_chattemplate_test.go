@@ -164,3 +164,18 @@ func ExampleWithContinueFinalMessage() {
 	fmt.Printf("%q\n", prompt)
 	// Output: "<|im_start|>user\nCount to five.<|im_end|>\n<|im_start|>assistant\none, two,"
 }
+
+// WithPreserveReasoning keeps an earlier turn's reasoning that Granite 4.2
+// drops by default.
+func ExampleWithPreserveReasoning() {
+	tpl, _ := nlp.NewChatTemplate("granite4")
+	history := []nlp.ChatMessage{
+		{Role: "user", Content: "First?"},
+		{Role: "assistant", Content: "One.", ReasoningContent: new("Think one.")},
+		{Role: "user", Content: "Second?"},
+	}
+	dropped, _ := tpl.Render(history)
+	kept, _ := tpl.Render(history, nlp.WithPreserveReasoning(true))
+	fmt.Println(strings.Contains(dropped, "Think one."), strings.Contains(kept, "Think one."))
+	// Output: false true
+}

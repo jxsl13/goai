@@ -663,6 +663,13 @@ func (s *server) renderChat(req completionRequest) ([]int, []json.RawMessage, st
 	if effort != "" {
 		options = append(options, nlp.WithReasoningEffort(effort))
 	}
+	preserve := s.cfg.Generation.PreserveReasoning
+	if req.ChatTemplateKwargs != nil && req.ChatTemplateKwargs.PreserveReasoning != nil {
+		preserve = req.ChatTemplateKwargs.PreserveReasoning
+	}
+	if preserve != nil {
+		options = append(options, nlp.WithPreserveReasoning(*preserve))
+	}
 	text, err := tpl.Render(messages, options...)
 	if err != nil {
 		return nil, nil, "", err

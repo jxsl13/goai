@@ -73,6 +73,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	var loadMode string
 	var reasoning, reasoningFormat, reasoningEffort, templateFile string
 	prefillAssistant := true
+	reasoningPreserve := true
 	var ignoreEOS bool
 	var seed int64
 	var maxNew, topK int
@@ -140,6 +141,14 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		disabled, err := strconv.ParseBool(value)
 		if err == nil {
 			prefillAssistant = !disabled
+		}
+		return err
+	})
+	fs.BoolVar(&reasoningPreserve, "reasoning-preserve", true, "keep assistant reasoning from earlier turns in the prompt, for templates that can drop it")
+	fs.BoolFunc("no-reasoning-preserve", "drop assistant reasoning before the last user message, for templates that support it", func(value string) error {
+		disabled, err := strconv.ParseBool(value)
+		if err == nil {
+			reasoningPreserve = !disabled
 		}
 		return err
 	})
@@ -312,6 +321,8 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		{"reasoning", "LLAMA_ARG_REASONING", []string{"rea"}},
 		{"reasoning-format", "LLAMA_ARG_THINK", nil},
 		{"reasoning-effort", "LLAMA_ARG_REASONING_EFFORT", nil},
+		{"reasoning-preserve", "LLAMA_ARG_REASONING_PRESERVE", nil},
+		{"no-reasoning-preserve", "", nil},
 		{"chat-template-kwargs", "LLAMA_ARG_CHAT_TEMPLATE_KWARGS", nil},
 		{"chat-template", "LLAMA_ARG_CHAT_TEMPLATE", nil},
 		{"chat-template-file", "LLAMA_ARG_CHAT_TEMPLATE_FILE", nil},
@@ -467,6 +478,9 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		cfg.generation.Seed = new(uint64(seed))
 	}
 	cfg.generation.NoAssistantPrefill = !prefillAssistant
+	// llama-server preserves reasoning unless told otherwise, also where the
+	// template's own default drops it (Granite 4.2).
+	cfg.generation.PreserveReasoning = &reasoningPreserve
 	if reasoningEffort != "default" {
 		cfg.generation.ReasoningEffort = reasoningEffort
 	}
