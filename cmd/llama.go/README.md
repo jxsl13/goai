@@ -81,6 +81,10 @@ instructions and refuses other levels, as llama-server does.
 `--reasoning-effort LEVEL` (`LLAMA_ARG_REASONING_EFFORT`) sets the level for
 requests without one and, like llama-server's option, leaves the thinking
 mode alone; `default` keeps the template's default.
+`--skip-chat-parsing` (`LLAMA_ARG_SKIP_CHAT_PARSING`) returns everything the
+model writes as `content`, as llama-server does: the prompt still declares
+tools and opens thinking, but replies are not split into `reasoning_content`
+or parsed into `tool_calls`, and `reasoning_format` is ignored.
 Like llama-server, llama.go keeps assistant reasoning from earlier turns in
 the prompt, also for Granite 4.2, whose template drops it by default.
 `--no-reasoning-preserve` (`LLAMA_ARG_REASONING_PRESERVE=0`) drops reasoning

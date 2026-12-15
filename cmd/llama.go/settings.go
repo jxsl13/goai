@@ -73,6 +73,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	var loadMode string
 	var reasoning, reasoningFormat, reasoningEffort, templateFile string
 	prefillAssistant := true
+	var skipChatParsing bool
 	reasoningPreserve := true
 	var ignoreEOS bool
 	var seed int64
@@ -141,6 +142,14 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		disabled, err := strconv.ParseBool(value)
 		if err == nil {
 			prefillAssistant = !disabled
+		}
+		return err
+	})
+	fs.BoolVar(&skipChatParsing, "skip-chat-parsing", false, "return everything the model writes, including reasoning and tool calls, as content")
+	fs.BoolFunc("no-skip-chat-parsing", "parse reasoning and tool calls out of the reply", func(value string) error {
+		disabled, err := strconv.ParseBool(value)
+		if err == nil {
+			skipChatParsing = !disabled
 		}
 		return err
 	})
@@ -321,6 +330,8 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		{"reasoning", "LLAMA_ARG_REASONING", []string{"rea"}},
 		{"reasoning-format", "LLAMA_ARG_THINK", nil},
 		{"reasoning-effort", "LLAMA_ARG_REASONING_EFFORT", nil},
+		{"skip-chat-parsing", "LLAMA_ARG_SKIP_CHAT_PARSING", nil},
+		{"no-skip-chat-parsing", "", nil},
 		{"reasoning-preserve", "LLAMA_ARG_REASONING_PRESERVE", nil},
 		{"no-reasoning-preserve", "", nil},
 		{"chat-template-kwargs", "LLAMA_ARG_CHAT_TEMPLATE_KWARGS", nil},
@@ -478,6 +489,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		cfg.generation.Seed = new(uint64(seed))
 	}
 	cfg.generation.NoAssistantPrefill = !prefillAssistant
+	cfg.generation.SkipChatParsing = skipChatParsing
 	// llama-server preserves reasoning unless told otherwise, also where the
 	// template's own default drops it (Granite 4.2).
 	cfg.generation.PreserveReasoning = &reasoningPreserve

@@ -65,6 +65,12 @@ type GenerationDefaults struct {
 	// --reasoning-effort. Empty keeps the template default. Unlike the
 	// request field it does not change the thinking mode.
 	ReasoningEffort string
+	// SkipChatParsing returns everything the model writes as content, as
+	// llama-server's --skip-chat-parsing: the prompt still declares tools
+	// and opens thinking, but replies are neither split into
+	// reasoning_content nor parsed into tool_calls, and a request's
+	// reasoning_format is ignored.
+	SkipChatParsing bool
 	// PreserveReasoning sets whether assistant reasoning before the last
 	// user message stays in the prompt, as llama-server's
 	// --reasoning-preserve; a request's chat_template_kwargs
