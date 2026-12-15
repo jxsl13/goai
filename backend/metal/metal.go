@@ -4467,31 +4467,25 @@ func (b *DeviceBuffer) TopKN(n, k int) ([]int32, []float32, error) {
 // TopKNInto is TopKN with caller-owned result storage. The equal-length index and value slices set
 // k and may be reused across calls, avoiding two per-token allocations at a resident sampling boundary.
 func (b *DeviceBuffer) TopKNInto(n int, indices []int32, values []float32) error {
-	if b.handle == nil {
-		return fmt.Errorf("metal: TopKNInto on released buffer")
+	return b.TopKRowsInto(n, len(indices), indices, values)
+}
+
+// TopKRowsInto selects the highest k scores in each of len(indices)/k
+// consecutive rows of width elements. Indices are local to each row.
+// Both output slices must have the same size. Wait for writes to finish first.
+func (b *DeviceBuffer) TopKRowsInto(width, k int, indices []int32, values []float32) error {
+	if b.handle == nil || b.bytes != 4 || width < 1 || k < 1 || k > 256 || k > width ||
+		len(indices) == 0 || len(indices) != len(values) || len(indices)%k != 0 {
+		return fmt.Errorf("metal: invalid top-k buffers for width %d and k=%d", width, k)
 	}
-	if b.bytes != 4 {
-		return fmt.Errorf("metal: TopKNInto requires f32 storage, got %d-byte elements", b.bytes)
+	rows := len(indices) / k
+	if rows > b.n/width || rows > math.MaxInt32/width {
+		return fmt.Errorf("metal: invalid top-k shape %d×%d", rows, width)
 	}
-	if n < 1 || n > b.n {
-		return fmt.Errorf("metal: TopKNInto n=%d out of range (1..%d)", n, b.n)
-	}
-	k := len(indices)
-	if len(values) != k {
-		return fmt.Errorf("metal: TopKNInto index/value lengths differ: %d != %d", k, len(values))
-	}
-	if k < 1 || k > 256 || k > n {
-		return fmt.Errorf("metal: TopKNInto k=%d out of range for n=%d (1..min(256,n))", k, n)
-	}
-	rc := C.mtl_devbuf_topk(
-		b.handle,
-		C.int(n),
-		C.int(k),
-		(*C.int)(unsafe.Pointer(&indices[0])),
-		(*C.float)(unsafe.Pointer(&values[0])),
-	)
+	rc := C.mtl_devbuf_topk_rows(b.handle, C.int(width), C.int(rows), C.int(k), (*C.int)(unsafe.Pointer(&indices[0])), (*C.float)(unsafe.Pointer(&values[0])))
+	runtime.KeepAlive(b)
 	if rc != 0 {
-		return fmt.Errorf("metal: TopKNInto failed (code %d)", int(rc))
+		return fmt.Errorf("metal: top-k selection failed (code %d)", int(rc))
 	}
 	return nil
 }
