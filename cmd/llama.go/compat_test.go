@@ -31,14 +31,14 @@ type llamaServerOption struct {
 
 var helpName = regexp.MustCompile(`^-{1,2}[A-Za-z0-9][\w.-]*`)
 
-// readLlamaServerHelp parses testdata/llama-server-b13171-help.txt, the
-// output of `llama-server --help` from llama.cpp b13171. An option line starts
+// readLlamaServerHelp parses testdata/llama-server-b13304-help.txt, the
+// output of `llama-server --help` from llama.cpp b13304. An option line starts
 // with "-"; its spellings are separated by commas, and a placeholder after a
 // single space (not two, which start the description) means the option takes
 // a value.
 func readLlamaServerHelp(t *testing.T) []llamaServerOption {
 	t.Helper()
-	f, err := os.Open("testdata/llama-server-b13171-help.txt")
+	f, err := os.Open("testdata/llama-server-b13304-help.txt")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +106,7 @@ func TestLlamaServerFlagsClassified(t *testing.T) {
 	for _, c := range llamaServerCompat {
 		for _, name := range c.names {
 			if !known[name] {
-				t.Errorf("llamaServerCompat lists --%s, which llama-server b13171 does not have", name)
+				t.Errorf("llamaServerCompat lists --%s, which llama-server b13304 does not have", name)
 			}
 		}
 		if c.reason == "" || (c.action == compatDefault) != (len(c.accept) > 0) {
@@ -141,6 +141,9 @@ func TestLlamaServerCompatActions(t *testing.T) {
 		{[]string{"--mirostat", "2"}, "--mirostat is not supported"},
 		{[]string{"--keep", "16"}, "--keep 16 is not supported (accepted: 0)"},
 		{[]string{"--reasoning-budget", "0"}, "thinking budgets"},
+		{[]string{"--service-sock", "service.sock"}, "router service sockets"},
+		{[]string{"--chat-input-special"}, "server prompt boundary"},
+		{[]string{"--no-chat-input-special"}, "server prompt boundary"},
 		{[]string{"--repeat-last-n", "0"}, "--repeat-penalty 1"},
 		{[]string{"--spec-type", "draft-eagle3"}, "--spec-type draft-eagle3 is not supported"},
 		{[]string{"-ctk", "q8_0", "-ctv", "f16"}, "must match"},
@@ -178,6 +181,15 @@ func TestLlamaServerSpeculativeAndKVTypes(t *testing.T) {
 		}
 		if cfg.speculative != c.spec || cfg.planning.q8KV != c.q8 {
 			t.Errorf("%v: speculative %s q8 %v, want %s %v", c.args, cfg.speculative, cfg.planning.q8KV, c.spec, c.q8)
+		}
+		if c.spec != gpu.SpeculativeAuto && !cfg.userSet["speculative"] {
+			t.Errorf("%v: the mapped speculation setting must be explicit in the plan", c.args)
+		}
+		if c.q8 {
+			plan, err := MakePlan(planningHost(16), plannerFixture(t), nil, cfg)
+			if err != nil || plan.Capacity != 1 || plan.PoolBytes != 0 {
+				t.Errorf("%v: the mapped Q8 option must plan one contiguous sequence: %+v, %v", c.args, plan, err)
+			}
 		}
 	}
 }

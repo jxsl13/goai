@@ -355,6 +355,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 			return cfg, fmt.Errorf("llama.go: --spec-type %s conflicts with --speculative %s", specType, speculative)
 		}
 		speculative = mode
+		provided["speculative"] = true
 	}
 	if provided["cache-type-k"] || provided["cache-type-v"] {
 		mode, err := kvTypeFromCacheTypes(cacheTypeK, cacheTypeV)
@@ -365,6 +366,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 			return cfg, fmt.Errorf("llama.go: --cache-type-k/--cache-type-v conflict with --kv-type %s", kvType)
 		}
 		kvType = mode
+		provided["kv-type"] = true
 	}
 	cfg.speculative = gpu.SpeculativeMode(speculative)
 	switch cfg.speculative {

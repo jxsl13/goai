@@ -671,6 +671,9 @@
 --models-memory-margin N                for router server, MiB of device memory to keep free per device,
                                         unload LRU models until a new one fits (default: 0, 0 = disabled)
                                         (env: LLAMA_ARG_MODELS_MEMORY_MARGIN)
+--service-sock PATH                     for router server, UNIX socket (ending in .sock) of the service API
+                                        used by 'llama service' (default: disabled)
+                                        (env: LLAMA_ARG_SERVICE_SOCK)
 --models-autoload, --no-models-autoload
                                         for router server, whether to automatically load models (default:
                                         enabled)
@@ -752,6 +755,13 @@
                                         then it will be treated as a full message and not prefilled
                                         
                                         (env: LLAMA_ARG_PREFILL_ASSISTANT)
+--chat-input-special, --no-chat-input-special
+                                        experimental: whether to parse special tokens from user input messages
+                                        in chat completions, does not affect the raw /completions endpoint
+                                        (default: enabled)
+                                        note: this is not a security feature, do not rely on it to prevent
+                                        prompt injection
+                                        (env: LLAMA_ARG_CHAT_INPUT_SPECIAL)
 -sps,  --slot-prompt-similarity SIMILARITY
                                         how much the prompt of a request must match the prompt of a slot in
                                         order to use that slot (default: 0.10, 0.0 = disabled)

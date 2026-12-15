@@ -73,9 +73,9 @@ func def(why string, accept []string, names ...string) compatFlag {
 	return compatFlag{names: names, value: true, action: compatDefault, accept: accept, reason: why}
 }
 
-// llamaServerCompat lists every llama-server (b13171) option that llama.go
+// llamaServerCompat lists every llama-server (b13304) option that llama.go
 // does not define as its own flag. TestLlamaServerFlagsClassified checks the
-// list against testdata/llama-server-b13171-help.txt.
+// list against testdata/llama-server-b13304-help.txt.
 var llamaServerCompat = []compatFlag{
 	// Common parameters.
 	{names: []string{"usage"}, action: compatReject, reason: "use --help"},
@@ -263,6 +263,7 @@ var llamaServerCompat = []compatFlag{
 	rej(whyRouter, true, "models-preset"),
 	rej(whyRouter, true, "models-max"),
 	rej(whyRouter, true, "models-memory-margin"),
+	rej("router service sockets require llama-server router mode", true, "service-sock"),
 	ign(whyRouter, false, "models-autoload", "no-models-autoload"),
 	ign(whyTemplate, false, "jinja", "no-jinja"),
 	def("llama.go returns thinking as reasoning_content", []string{"auto", "deepseek"}, "reasoning-format"),
@@ -274,6 +275,7 @@ var llamaServerCompat = []compatFlag{
 	rej(whyTemplate, false, "skip-chat-parsing", "no-skip-chat-parsing"),
 	ign("llama.go continues a trailing assistant message", false, "prefill-assistant"),
 	rej("llama.go always continues a trailing assistant message", false, "no-prefill-assistant"),
+	rej("chat message control-token handling is fixed by the server prompt boundary", false, "chat-input-special", "no-chat-input-special"),
 	rej(whyAdapter, false, "lora-init-without-apply"),
 	ign("llama.go keeps the model loaded", true, "sleep-idle-seconds"),
 	ign(whyLog, true, "log-prompts-dir"),

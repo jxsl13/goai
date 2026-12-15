@@ -122,10 +122,9 @@ the completion routes. To print the plan as JSON and exit, run
 
 ## llama-server command lines
 
-llama.go accepts every option of llama.cpp's `llama-server` (build b13171),
-with the same spellings and the same number of arguments, so existing
-`llama-server` command lines start unchanged or fail with a clear reason.
-Each option falls into one of four groups:
+llama.go recognizes the option spellings and argument counts in the
+`llama-server` b13304 help output. Each option falls into one of four
+groups that describe its startup behavior:
 
 - **Implemented.** Model sources, context, slots, batching, fit, sampling
   defaults (`--temp`, `--top-k`, `--top-p`, `--min-p`, `--typical`,
