@@ -247,11 +247,28 @@ func (g *GrammarGuide) MaskLogits(state int, logits []float64, eosID int) (eosAl
 // (the sampler implements [StopTokener]); without it the loop runs the full maxNew
 // and EOSEmitted ([EOSReporter]) reports the post-EOS filler tail (§B76).
 func (g *GrammarGuide) Sampler(inner TokenSampler, eosID int) TokenSampler {
-	session := &GrammarGuide{
+	session := g.newSession()
+	return &guidedSampler{g: session, inner: inner, eos: eosID, state: session.Start()}
+}
+
+func (g *GrammarGuide) newSession() *GrammarGuide {
+	return &GrammarGuide{
 		alts: g.alts, ruleAlts: g.ruleAlts, vocab: g.vocab,
 		intern: make(map[string]int), masks: g.masks,
 	}
-	return &guidedSampler{g: session, inner: inner, eos: eosID, state: session.Start()}
+}
+
+// SamplerAfter is [GrammarGuide.Sampler] for a generation that continues
+// prefix, text already in the prompt that the grammar must also cover: the
+// constraint starts in the state after it, as llama-server feeds an assistant
+// prefill to its grammar. It errors when the grammar does not allow prefix.
+func (g *GrammarGuide) SamplerAfter(inner TokenSampler, eosID int, prefix string) (TokenSampler, error) {
+	session := g.newSession()
+	state := session.advanceToken(session.Start(), prefix)
+	if state < 0 {
+		return nil, fmt.Errorf("nlp: GrammarGuide.SamplerAfter: the grammar does not allow the prefix %q", prefix)
+	}
+	return &guidedSampler{g: session, inner: inner, eos: eosID, state: state}, nil
 }
 
 // consume advances every resting stack by one rune and returns the new resting stack set

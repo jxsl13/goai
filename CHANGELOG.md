@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Structured output, thinking and continued assistant messages work together (#1877): JSON and grammar-constrained replies stay in `content` when the prompt opens a thinking block, their constraint starts after a continued assistant message (new `nlp.GrammarGuide.SamplerAfter`) instead of restarting a fresh object, and a continued thought cannot be constrained. Streamed replies with tools send reasoning and content in separate deltas, and with `reasoning_format: "none"` a continued thought is no longer duplicated into `reasoning_content` or re-streamed.
+
 - Reasoning effort levels reach the chat template (#1877): `nlp.WithReasoningEffort` renders the Qwen3.8 template's `xhigh`, `medium` and `low` instructions and refuses other levels as llama-server does; before, Qwen3.8 always rendered `xhigh`. `nlp/serve` passes a request's `reasoning_effort` (now also `off`) and `GenerationDefaults.ReasoningEffort`, and `llama.go --reasoning-effort` (`LLAMA_ARG_REASONING_EFFORT`) sets the default.
 
 - `llama.go --chat-template-file FILE` (`LLAMA_ARG_CHAT_TEMPLATE_FILE`) and Jinja source in `--chat-template` (`LLAMA_ARG_CHAT_TEMPLATE`) select the native renderer whose family the template matches, as detection does for the GGUF template (#1877). A template no renderer matches is refused instead of being ignored.

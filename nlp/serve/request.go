@@ -202,11 +202,18 @@ func (s *server) prepare(req completionRequest, chat bool) (generationRequest, e
 	// The default grammar yields to JSON output, tools and ignore_eos, like
 	// llama-server's --grammar; response_format "text" keeps it.
 	plainText := req.ResponseFormat == nil || req.ResponseFormat.Type == "text"
+	// A continued assistant message is already part of the constrained text.
+	prefill := ""
+	if out.prefill != nil {
+		prefill = out.prefill.content
+	}
+	constrained := false
 	if plainText && s.cfg.Generation.Grammar != "" && len(out.tools) == 0 && !out.ignoreEOS {
-		sampler, err = s.grammarSampler(sampler)
+		sampler, err = s.grammarSampler(sampler, prefill)
 		if err != nil {
 			return out, err
 		}
+		constrained = true
 	}
 	if req.ResponseFormat != nil && req.ResponseFormat.Type != "text" {
 		if out.ignoreEOS {
@@ -215,10 +222,19 @@ func (s *server) prepare(req completionRequest, chat bool) (generationRequest, e
 		if len(out.tools) != 0 {
 			return out, fmt.Errorf("structured output is unsupported with active tools")
 		}
-		sampler, err = s.jsonSampler(sampler, req.ResponseFormat.JSONSchema)
+		sampler, err = s.jsonSampler(sampler, req.ResponseFormat.JSONSchema, prefill)
 		if err != nil {
 			return out, err
 		}
+		constrained = true
+	}
+	if constrained {
+		// Constrained output cannot close a thinking block, so it is all
+		// content even when the prompt opened one.
+		if out.prefill != nil && out.prefill.reasoning != "" {
+			return out, fmt.Errorf("constrained output cannot continue an assistant message's reasoning")
+		}
+		out.reasoning = nil
 	}
 	for id, bias := range req.LogitBias {
 		if id < 0 || id >= s.cfg.Vocabulary || !(bias >= -100 && bias <= 100) {
@@ -271,15 +287,16 @@ func (s *server) vocabulary() []string {
 	return s.jsonVocabulary
 }
 
-// grammarSampler constrains inner with the default grammar.
-func (s *server) grammarSampler(inner nlp.TokenSampler) (nlp.TokenSampler, error) {
+// grammarSampler constrains inner with the default grammar, starting after
+// prefill.
+func (s *server) grammarSampler(inner nlp.TokenSampler, prefill string) (nlp.TokenSampler, error) {
 	s.grammarOnce.Do(func() {
 		s.grammarGuide, s.grammarErr = nlp.NewGrammarGuide(s.cfg.Generation.Grammar, s.vocabulary())
 	})
 	if s.grammarErr != nil {
 		return nil, s.grammarErr
 	}
-	return s.grammarGuide.Sampler(inner, s.cfg.EOS[0]), nil
+	return s.grammarGuide.SamplerAfter(inner, s.cfg.EOS[0], prefill)
 }
 
 // dryBreakers returns the ids of every token whose text contains one of the
@@ -296,7 +313,7 @@ func (s *server) dryBreakers() []int {
 	return s.breakerIDs
 }
 
-func (s *server) jsonSampler(inner nlp.TokenSampler, schema *schemaSpec) (nlp.TokenSampler, error) {
+func (s *server) jsonSampler(inner nlp.TokenSampler, schema *schemaSpec, prefill string) (nlp.TokenSampler, error) {
 	if len(s.cfg.EOS) == 0 {
 		return nil, fmt.Errorf("structured output requires a model EOS token")
 	}
@@ -315,7 +332,7 @@ func (s *server) jsonSampler(inner nlp.TokenSampler, schema *schemaSpec) (nlp.To
 	if err != nil {
 		return nil, err
 	}
-	return guide.Sampler(inner, s.cfg.EOS[0]), nil
+	return guide.SamplerAfter(inner, s.cfg.EOS[0], prefill)
 }
 
 func (s *server) textPrompt(raw json.RawMessage) ([]int, error) {
