@@ -3,6 +3,7 @@ package nlp
 import (
 	"math"
 	"math/rand/v2"
+	"slices"
 	"sort"
 	"testing"
 
@@ -507,6 +508,33 @@ func TestSampleTokenRowOwnership(t *testing.T) {
 	for i, saved := range s.rows {
 		if saved[i] != 1 || sampling.Argmax(saved) != i {
 			t.Fatalf("custom sampler's retained row %d changed to %v", i, saved)
+		}
+	}
+}
+
+func TestSamplingScratchOwnership(t *testing.T) {
+	// Repeatedly change row sizes and combine penalties with filters so
+	// several scratch buffers are live at once.
+	for _, last := range []bool{false, true} {
+		opts := []SamplerOption{WithTemperature(.8), WithTopK(40), WithTopP(.95), WithTypical(.9), WithRepeatPenalty(1.2)}
+		if last {
+			opts = append(opts, WithTemperatureLast())
+		}
+		s := NewSampler(17, opts...)
+		input := realisticLogits(513, 9)
+		saved := s.Dist(input)
+		original := slices.Clone(saved)
+		for _, n := range []int{8193, 41, 17, 513, 131, 4096, 513} {
+			logits := realisticLogits(n, 11)
+			before := slices.Clone(logits)
+			history := []int{1, 2, 2, 3}
+			for range 4 {
+				_ = s.SampleWithHistory(logits, history)
+				_ = s.Dist(logits)
+			}
+			if !slices.Equal(logits, before) || !slices.Equal(saved, original) {
+				t.Fatalf("temperatureLast=%v width=%d: changed caller-owned values", last, n)
+			}
 		}
 	}
 }

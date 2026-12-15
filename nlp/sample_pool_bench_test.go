@@ -52,8 +52,7 @@ func BenchmarkTypicalTruncate(b *testing.B) {
 }
 
 // BenchmarkSamplerDist measures the per-token distribution build (temperature + top-k
-// + top-p) — the z working buffer and top-k scratch are pooled (T948); the returned
-// probs is a separate slice.
+// + top-p). Dist owns its result and borrows only temporary selection buffers.
 func BenchmarkSamplerDist(b *testing.B) {
 	const vocab = 32000
 	logits := make([]float64, vocab)
@@ -65,5 +64,30 @@ func BenchmarkSamplerDist(b *testing.B) {
 	b.ResetTimer()
 	for range b.N {
 		_ = s.Dist(logits)
+	}
+}
+
+// BenchmarkSamplingScratch covers the Metal shortlist and full CPU rows.
+func BenchmarkSamplingScratch(b *testing.B) {
+	for _, tc := range []struct {
+		name    string
+		width   int
+		options []SamplerOption
+	}{
+		{"shortlist", 41, []SamplerOption{WithTemperature(.8), WithTopK(40), WithTopP(.95), WithMinP(.05), WithTemperatureLast()}},
+		{"typical", 256, []SamplerOption{WithTemperature(.8), WithTypical(.9), WithTopP(.95)}},
+		{"full", 151936, []SamplerOption{WithTemperature(.8), WithTopK(40), WithTopP(.95), WithMinP(.05), WithTemperatureLast()}},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			logits := make([]float64, tc.width)
+			for i := range logits {
+				logits[i] = math.Sin(float64(i)*.07)*5 + math.Cos(float64(i)*.813)*4 + float64(i%13)*.11
+			}
+			s := NewSampler(123, tc.options...)
+			b.ReportAllocs()
+			for b.Loop() {
+				s.Sample(logits)
+			}
+		})
 	}
 }
