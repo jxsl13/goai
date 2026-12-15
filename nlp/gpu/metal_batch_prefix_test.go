@@ -327,6 +327,15 @@ func TestMetalSchedulerPrefillsConcurrentPrefixOnce(t *testing.T) {
 				if probe.prefilled-before != want {
 					t.Fatalf("extension prefilled %d, want %d", probe.prefilled-before, want)
 				}
+				// Arrive after the original requests have finished. None of their
+				// private tails match, so a recurrent decoder needs the fork state.
+				sampler = &prefixProbeSampler{}
+				late := append(slices.Clone(prefix), 21, 3, 7)
+				stream, err = s.Submit(ctx, BatchRequest{Prompt: late, MaxNew: 1, Sampler: sampler})
+				if err != nil {
+					t.Fatal(err)
+				}
+				out = append(out, read(stream, sampler))
 				s.Close()
 				if s.Metrics().PrefillTokens != uint64(probe.prefilled) {
 					t.Fatalf("metrics reported %d prefilled tokens, recorder received %d", s.Metrics().PrefillTokens, probe.prefilled)
@@ -338,8 +347,11 @@ func TestMetalSchedulerPrefillsConcurrentPrefixOnce(t *testing.T) {
 			if warm[0].cached != 0 || warm[1].cached != shared || warm[2].cached != shared/2 || warm[3].cached != len(prompts[0]) {
 				t.Fatalf("cached prefix lengths are %d, %d, %d, %d", warm[0].cached, warm[1].cached, warm[2].cached, warm[3].cached)
 			}
-			wantSaved := uint64(shared + shared/2 + len(prompts[0]))
-			if warmMetrics.PrefixCacheHits != 3 || warmMetrics.PrefillTokensReused != wantSaved ||
+			if warm[4].cached != shared || cold[4].cached != 0 {
+				t.Fatalf("late request reused %d warm and %d cold tokens", warm[4].cached, cold[4].cached)
+			}
+			wantSaved := uint64(shared + shared/2 + len(prompts[0]) + shared)
+			if warmMetrics.PrefixCacheHits != 4 || warmMetrics.PrefillTokensReused != wantSaved ||
 				coldMetrics.PrefillTokens-warmMetrics.PrefillTokens != wantSaved {
 				t.Fatalf("warm metrics %v, cold metrics %v, want %d tokens saved", warmMetrics, coldMetrics, wantSaved)
 			}

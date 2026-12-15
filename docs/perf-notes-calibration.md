@@ -1395,3 +1395,55 @@ The first automatic run overlapped a checkpoint checksum calculation,
 so we repeated it without that load. Host memory availability also changed.
 The two fixed widths were measured once each. This checks a single
 workload and client cap, including the planner’s mixed chunk choice.
+
+### Short chat at client caps 4, 8 and 64 (#1928)
+
+At `3fe779844`, we repeated the preceding M2 Pro Qwen3.5-9B Q4_K_M
+trace with Go 1.27.5, Transformers 5.27.1 and the same checkpoint,
+request settings and KV budget. Each server used a 32-row mixed
+prompt chunk. Every arm completed all 64 requests with 128 input and
+256 output tokens each. GPU utilization was below 5% before each
+launch and timed trace. Rows follow run order, with one run per setting.
+
+| Clients | Parallel setting | Slots | Output tok/s | Median stream ITL |
+| ---: | --- | ---: | ---: | ---: |
+| 64 | Automatic | 16 | 149.94 | 92.81 ms |
+| 64 | Explicit 16 | 16 | 149.76 | 92.76 ms |
+| 64 | Explicit 32 | 32 | 168.91 | 164.19 ms |
+| 64 | Explicit 64 | 64 | 177.66 | 301.13 ms |
+| 8 | Explicit 8 | 8 | 126.33 | 54.84 ms |
+| 8 | Automatic | 16 | 126.23 | 54.83 ms |
+| 8 | Explicit 16 | 16 | 126.38 | 54.87 ms |
+| 4 | Automatic | 16 | 68.49 | 52.31 ms |
+| 4 | Explicit 4 | 4 | 68.65 | 52.30 ms |
+| 4 | Explicit 8 | 8 | 68.55 | 52.37 ms |
+
+Automatic admission retained 99.76% and 99.88% of the fastest tested
+fixed throughput at caps 4 and 8. At 64 clients it retained 84.39%,
+below the 95% target. The two faster fixed widths exceeded the
+balanced 100 ms median gap limit. The automatic plan stayed within
+that limit at all three caps.
+
+### Reusing short recurrent prefixes after a live fork (#1928)
+
+When concurrent prompts share a complete block before the first
+512-token checkpoint, the scheduler now saves the recurrent state at
+the fork. Later requests can restore it after the original requests
+finish. This uses the existing bounded checkpoint cache. A regression
+with a new private suffix restored 64 tokens instead of zero and matched
+cold logits within the test tolerance for paged and contiguous Qwen KV.
+
+One additional 64-client pair on the same short trace compared the
+checkpoint change with an otherwise identical build including LoRA
+isolation. Both chose 16 slots and a 32-row mixed chunk. Each emitted
+16,384 tokens across 64 successful requests. The checkpoint build ran
+first. Prefill counts are the last server metrics sample after admission,
+including the warm-up.
+
+| Build | Physical prefill tokens | Reused tokens | Output tok/s | Median stream ITL |
+| --- | ---: | ---: | ---: | ---: |
+| With fork checkpoint | 2,303 | 5,952 | 156.40 | 92.36 ms |
+| Without fork checkpoint | 3,167 | 5,088 | 150.12 | 92.67 ms |
+
+Throughput rose 4.18% in this pair. The new result reaches 88.03% of
+the earlier 64-slot rate. The 95% target remains open.

@@ -188,6 +188,11 @@ func (b *batchIteration) sharePromptPrefixes(dec concurrentPromptDecoder, runnin
 		return err
 	}
 	for _, fork := range b.prefixCandidates {
+		// A live fork identifies a useful recurrent checkpoint even when
+		// the shared prefix is shorter than the periodic checkpoint interval.
+		if exact && fork.length < qwenPromptCheckpointTokens {
+			fork.source.rememberBlockPrefix(fork.length)
+		}
 		target := fork.target
 		saved := fork.length - target.pos
 		target.pos = fork.length

@@ -545,6 +545,12 @@ func (b *batchIteration) execute(dec gpudecode.BatchedLlama, prefiller gpudecode
 	return b.emit(next, logits, greedy)
 }
 
+func (r *scheduledBatchRequest) rememberBlockPrefix(length int) {
+	if seq, ok := r.seq.(interface{ rememberBlockPrefix([]int) }); ok {
+		seq.rememberBlockPrefix(r.history[:length])
+	}
+}
+
 func (b *batchIteration) advancePrefill(rows int) {
 	for i, r := range b.prefill {
 		n := len(b.groups[rows+i])
@@ -552,9 +558,7 @@ func (b *batchIteration) advancePrefill(rows int) {
 		r.pos += n
 		if b.prefixCheckpoints && r.reusePrompt && !r.mtp && r.pos+1 < len(r.history) &&
 			r.pos == nextQwenPromptCheckpoint(r.pos-n, len(r.history)-1) {
-			if seq, ok := r.seq.(interface{ rememberBlockPrefix([]int) }); ok {
-				seq.rememberBlockPrefix(r.history[:r.pos])
-			}
+			r.rememberBlockPrefix(r.pos)
 		}
 	}
 }
