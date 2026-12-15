@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestSplitDocker(t *testing.T) {
@@ -94,6 +95,18 @@ func TestDockerModel(t *testing.T) {
 	moved := testGGUF(9)
 	movedDigest := fmt.Sprintf("sha256:%x", sha256.Sum256(moved))
 	manifest = fmt.Sprintf(`{"layers":[{"mediaType":"application/vnd.docker.ai.gguf.v3","digest":%q,"size":%d}]}`, movedDigest, len(moved))
+	// A failed refresh must leave the verified previous model available offline.
+	digest, blob = movedDigest, testGGUF(8)
+	if _, err := r.docker(ctx, source); err == nil || !strings.Contains(err.Error(), "checksum") {
+		t.Fatalf("invalid replacement: %v", err)
+	}
+	offline := Source{Docker: source.Docker, Offline: true}
+	if got, err := r.docker(ctx, offline); err != nil || got != path {
+		t.Fatalf("previous model lost after failed refresh: %q, %v", got, err)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != string(payload) {
+		t.Fatalf("failed refresh changed checkpoint: %v", err)
+	}
 	digest, blob = movedDigest, moved
 	if got, err := r.docker(ctx, source); err != nil {
 		t.Fatal(err)
@@ -101,6 +114,26 @@ func TestDockerModel(t *testing.T) {
 		t.Fatal("a moved tag reused the old file")
 	}
 
+	// A same-size edit with intact magic must not be trusted as verified.
+	if err := os.WriteFile(path, payload, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, time.Unix(1, 0), time.Unix(1, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.docker(ctx, offline); err == nil {
+		t.Fatal("offline accepted a modified checkpoint")
+	}
+	if _, err := r.docker(ctx, source); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != string(moved) {
+		t.Fatalf("online failed to repair checkpoint: %v", err)
+	}
+	paths = nil
+	if _, err := r.docker(ctx, source); err != nil || len(paths) != 2 {
+		t.Fatalf("cache hit: %v requests %v", err, paths)
+	}
 	// A blob that does not match its digest is rejected and not cached.
 	os.Remove(path)
 	blob = testGGUF(8)

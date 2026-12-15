@@ -2,17 +2,15 @@ package checkpoint
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
-
-	"github.com/jxsl13/goai/internal/atomicfile"
 )
 
 const (
@@ -61,15 +59,12 @@ func (r resolver) docker(ctx context.Context, s Source) (string, error) {
 	}
 	dir := filepath.Join(r.cache, "docker", filepath.FromSlash(repo))
 	dst := filepath.Join(dir, tag+".gguf")
-	record := filepath.Join(dir, tag+".layer.json")
+	// The verified identity binds a digest to the file size and modification
+	// time. A tag alone cannot identify the contents of a mutable image.
+	cached, verified := readVerifiedIdentity(dst)
 	if s.Offline {
-		var layer dockerLayer
-		data, err := os.ReadFile(record)
-		if err != nil || json.Unmarshal(data, &layer) != nil {
+		if !verified || !cachedCheckpoint(dst, 0) {
 			return "", fmt.Errorf("model %s:%s from Docker Hub unavailable in offline cache", repo, tag)
-		}
-		if !cachedCheckpoint(dst, layer.Size) {
-			return "", fmt.Errorf("checkpoint file unavailable in offline cache")
 		}
 		return dst, nil
 	}
@@ -82,18 +77,14 @@ func (r resolver) docker(ctx context.Context, s Source) (string, error) {
 		return "", err
 	}
 	sum := strings.ToLower(dockerDigest.FindStringSubmatch(layer.Digest)[1])
-	previous, _ := os.ReadFile(record)
-	if prior := (dockerLayer{}); json.Unmarshal(previous, &prior) != nil || prior.Digest != layer.Digest {
-		// A moved tag must not reuse the old file just because it has the new size.
-		_ = os.Remove(dst)
+	if verified && hex.EncodeToString(cached) == sum && cachedCheckpoint(dst, layer.Size) {
+		return dst, nil
 	}
+	// Stage and verify the replacement before replacing the old tag. A
+	// failed or cancelled pull leaves the last verified file usable offline.
 	blob := r.dockerRegistry + "/v2/" + repo + "/blobs/sha256:" + sum
-	if err := r.fetchFile(ctx, dst, blob, token, layer.Size, sum, false); err != nil {
+	if err := r.downloadFile(ctx, dst, blob, token, layer.Size, sum); err != nil {
 		return "", fmt.Errorf("model %s:%s from Docker Hub: %w", repo, tag, err)
-	}
-	data, _ := json.Marshal(layer)
-	if err := atomicfile.Write(record, func(file *os.File) error { _, err := file.Write(data); return err }); err != nil {
-		return "", err
 	}
 	return dst, nil
 }

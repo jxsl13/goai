@@ -223,6 +223,10 @@ func (r resolver) fetchFile(ctx context.Context, dst, endpoint, token string, si
 	if offline {
 		return fmt.Errorf("checkpoint file unavailable in offline cache")
 	}
+	return r.downloadFile(ctx, dst, endpoint, token, size, checksum)
+}
+
+func (r resolver) downloadFile(ctx context.Context, dst, endpoint, token string, size int64, checksum string) error {
 	resp, err := r.get(ctx, endpoint, token)
 	if err != nil {
 		return err

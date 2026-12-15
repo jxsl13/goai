@@ -138,6 +138,7 @@ func openEmbeddingModel(raw *gguf.RawFileHandle, options settings) (serve.Config
 		engine.lastOnly = last.ForwardLastBatch
 	}
 	cfg.Embedder = engine
+	cfg.Metrics = func() gpu.BatchMetrics { return gpu.BatchMetrics{Running: len(engine.slot)} }
 	return cfg, engine.close, nil
 }
 
