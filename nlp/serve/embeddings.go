@@ -28,7 +28,7 @@ func (s *server) embed(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	if request.Model != "" && !s.acceptsModel(request.Model) {
+	if _, named := s.loraModels[request.Model]; named || (request.Model != "" && !s.acceptsModel(request.Model)) {
 		writeError(w, http.StatusNotFound, "model_not_found", "unknown model "+request.Model)
 		return
 	}

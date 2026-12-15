@@ -110,3 +110,101 @@ func ExampleLoRAAdapter() {
 	// [1 0]
 	// [0 0.5]
 }
+
+func TestNamedLoRAModels(t *testing.T) {
+	var seen []float32
+	tpl, err := nlp.NewChatTemplate("qwen35")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := Config{Model: "base", Aliases: []string{"alias"}, AllowAnyModelName: true, Context: 2048, Vocabulary: 256, Template: tpl, Tokenizer: bytesTokenizer{},
+		LoRA: []LoRAAdapter{{Name: "one"}, {Name: "two"}, {Name: "three"}},
+		Engine: testEngine(func(_ context.Context, req gpu.BatchRequest) (Stream, error) {
+			seen = req.LoRA
+			return &testStream{ids: []int{97}}, nil
+		}), Embedder: testEmbedder(func(context.Context, [][]int) ([][]float32, error) {
+			t.Fatal("adapter reached embedder")
+			return nil, nil
+		})}
+	h, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"base", "alias", "one", " "} {
+		cfg.LoRA[2].Name = name
+		if _, err := New(cfg); err == nil {
+			t.Errorf("accepted name %q", name)
+		}
+	}
+	for path, key := range map[string]string{"/v1/models": "id", "/lora-adapters": "name"} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+		body := w.Body.String()
+		names := []string{"one", "two", "three"}
+		if key == "id" {
+			names = append([]string{"base", "alias"}, names...)
+		}
+		for _, name := range names {
+			var ok bool
+			_, body, ok = strings.Cut(body, fmt.Sprintf(`"%s":"%s"`, key, name))
+			if !ok {
+				t.Fatalf("%s: %s", path, w.Body)
+			}
+		}
+	}
+	if w := post(h, "/lora-adapters", `[{"id":1,"scale":0.25}]`); w.Code != 200 {
+		t.Fatal(w.Body)
+	}
+	for _, tc := range []struct {
+		name, model string
+		want        []float32
+	}{
+		{"one", "one", []float32{1, 0, 0}}, {"two", "two", []float32{0, 1, 0}}, {"three", "three", []float32{0, 0, 1}},
+		{"alias", "base", []float32{0, .25, 0}}, {"base", "base", []float32{0, .25, 0}},
+	} {
+		for path, body := range map[string]string{
+			"/v1/completions":      `{"model":"%s","prompt":"abc"}`,
+			"/v1/chat/completions": `{"model":"%s","messages":[{"role":"user","content":"abc"}],"stream":true}`,
+		} {
+			seen = nil
+			w := post(h, path, fmt.Sprintf(body, tc.name))
+			if w.Code != 200 || !slices.Equal(seen, tc.want) || !strings.Contains(w.Body.String(), `"model":"`+tc.model+`"`) {
+				t.Errorf("%s %s: %v %d %s", path, tc.name, seen, w.Code, w.Body)
+			}
+		}
+	}
+	seen = nil
+	if w := post(h, "/v1/completions", `{"model":"one","prompt":"abc","lora":[]}`); w.Code != 400 || seen != nil {
+		t.Errorf("ambiguous request: %d %v", w.Code, seen)
+	}
+	if w := post(h, "/v1/embeddings", `{"model":"one","input":"abc"}`); w.Code != 404 {
+		t.Errorf("embedding: %d", w.Code)
+	}
+}
+
+func BenchmarkLoRAModelSelection(b *testing.B) {
+	h, err := New(Config{Model: "base", Context: 2048, Vocabulary: 256, Tokenizer: bytesTokenizer{},
+		LoRA: []LoRAAdapter{{Name: "one"}, {Name: "two"}, {Name: "three"}},
+		Engine: testEngine(func(_ context.Context, req gpu.BatchRequest) (Stream, error) {
+			if !slices.Equal(req.LoRA, []float32{0, 1, 0}) {
+				b.Fatalf("scales %v", req.LoRA)
+			}
+			return &testStream{ids: []int{97}}, nil
+		})})
+	if err != nil {
+		b.Fatal(err)
+	}
+	for name, body := range map[string]string{
+		"numeric": `{"model":"base","prompt":"abc","lora":[{"id":1,"scale":1}]}`,
+		"named":   `{"model":"two","prompt":"abc"}`,
+	} {
+		b.Run(name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				if w := post(h, "/v1/completions", body); w.Code != 200 {
+					b.Fatal(w.Body)
+				}
+			}
+		})
+	}
+}
