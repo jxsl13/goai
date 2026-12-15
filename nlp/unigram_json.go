@@ -56,7 +56,7 @@ func UnigramFromJSON(data []byte, opts ...UnigramOption) (*Unigram, error) {
 	if err != nil {
 		return nil, err
 	}
-	u.AddSpecialTokens(addedTokenSpecials(tj.AddedTokens))
+	u.specials.add(addedTokenSpecials(tj.AddedTokens), addedTokenOrdinary(tj.AddedTokens))
 	return u, nil
 }
 

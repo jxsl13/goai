@@ -4,7 +4,7 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
-- Generated control tokens are left out of replies like llama-server, and `llama.go --special` (`-sp`) or `serve.GenerationDefaults.Special` prints them (#1877). Before, llama.go always printed them, as if `--special` were set. `nlp.ChatTemplate.PreservedTokens` lists the reasoning and tool-call markers that always stay.
+- Generated control tokens are left out of replies like llama-server, and `llama.go --special` (`-sp`) or `serve.GenerationDefaults.Special` prints them (#1877). Before, llama.go always printed them, as if `--special` were set. `nlp.ChatTemplate.PreservedTokens` lists the reasoning and tool-call markers that always stay. tokenizer.json added tokens not flagged `special` now count as ordinary words, like GGUF USER_DEFINED tokens, instead of control markers.
 
 - `llama.go --skip-chat-parsing` (`LLAMA_ARG_SKIP_CHAT_PARSING`) and `serve.GenerationDefaults.SkipChatParsing` return the raw reply as `content`, without reasoning extraction or tool-call parsing, like llama-server (#1877).
 

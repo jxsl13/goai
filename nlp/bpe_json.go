@@ -108,7 +108,7 @@ func BPEFromJSON(data []byte, opts ...BPEOption) (*BPETokenizer, error) {
 	case tj.Model.IgnoreMerges && matchesBPESplit(tj.PreTokenizer, bpeSplitStage(true, 1)):
 		t.pre = &bpeQwen4
 	}
-	t.AddSpecialTokens(addedTokenSpecials(tj.AddedTokens))
+	t.addSpecialTokens(addedTokenSpecials(tj.AddedTokens), addedTokenOrdinary(tj.AddedTokens))
 	return t, nil
 }
 
@@ -122,6 +122,19 @@ func addedTokenSpecials(added []addedToken) map[string]int {
 	for _, a := range added {
 		if a.Content != "" && a.ID >= 0 {
 			out[a.Content] = a.ID
+		}
+	}
+	return out
+}
+
+// addedTokenOrdinary returns the added tokens not flagged "special": they are
+// pre-split like the others but are ordinary words, like GGUF's USER_DEFINED,
+// not control markers.
+func addedTokenOrdinary(added []addedToken) map[string]bool {
+	out := make(map[string]bool)
+	for _, a := range added {
+		if !a.Special && a.Content != "" {
+			out[a.Content] = true
 		}
 	}
 	return out
