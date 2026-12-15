@@ -77,7 +77,7 @@ func TestNativeAppendAttentionMatchesCPU(t *testing.T) {
 	}
 }
 
-func TestNativeAttentionRowsJoinAfterPanic(t *testing.T) {
+func TestNativeDecodeRowsJoinAfterPanic(t *testing.T) {
 	p := nativeAttentionTestProvider(t)
 	var visited [16]bool
 	defer func() {
@@ -90,7 +90,7 @@ func TestNativeAttentionRowsJoinAfterPanic(t *testing.T) {
 			}
 		}
 	}()
-	p.RunAppendAttentionRows(len(visited), true, func(lo, hi int) {
+	p.RunDecodeRows(len(visited), true, func(lo, hi int) {
 		for i := lo; i < hi; i++ {
 			visited[i] = true
 		}

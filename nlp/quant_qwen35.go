@@ -555,7 +555,7 @@ func rotateQwen35Head(head []float32, angles []qwen35Angle) {
 
 func (m *QuantQwen35) deltaNetRows(ctx *backend.Context, st *Qwen35DecodeState, l int, d *QuantQwen35DeltaNet, h *tensor.Tensor, checkpoint *Qwen35DecodeState) ([]float32, error) {
 	c, work := m.Config, &st.work
-	rows, kw, cd, vd := h.Shape()[0], c.ConvKernel, c.convDim(), c.valueDim()
+	rows, cd, vd := h.Shape()[0], c.convDim(), c.valueDim()
 	input, err := qwen35ProjectPair(ctx, &work.deltaInputGroup, work.delta[:2], d.QKV, d.Gate, d.QKVGate, h, cd, vd)
 	if err != nil {
 		return nil, err
@@ -574,30 +574,41 @@ func (m *QuantQwen35) deltaNetRows(ctx *backend.Context, st *Qwen35DecodeState, 
 		}
 	}
 
-	// Convolution and state updates consume the projected rows in token order.
-	out := qwen35Scratch(&work.mix, rows*vd)
-	convolved := qwen35Scratch(&work.conv, rows*cd)
-	var savedWindow []float32
+	out := d.updateHeads(ctx, c, st, l, input, gates, rows, checkpoint)
+	return qwen35Project(ctx, &work.mixerOutput, d.Out, tensor.WrapFloat32(tensor.Shape{rows, vd}, out))
+}
+
+func (d *QuantQwen35DeltaNet) updateHeads(ctx *backend.Context, c Qwen35Config, st *Qwen35DecodeState, l int,
+	input, gates qwen35Pair, rows int, checkpoint *Qwen35DecodeState) []float32 {
+	cd, vd, kw := c.convDim(), c.valueDim(), c.ConvKernel
+	out := qwen35Scratch(&st.work.mix, rows*vd)
+	convolved := qwen35Scratch(&st.work.conv, rows*cd)
+	window, ssm := st.conv[l], st.ssm[l]
+	var savedWindow, savedState []float32
 	if checkpoint != nil {
-		savedWindow = checkpoint.conv[l]
+		savedWindow, savedState = checkpoint.conv[l], checkpoint.ssm[l]
 	}
-	qwen35ConvolveRows(input, d.Conv, st.conv[l], convolved, savedWindow, cd, kw)
 	sd, kd := c.StateDim, c.keyDim()
 	scale := float32(1 / math.Sqrt(float64(sd)))
-	for row := range rows {
-		mixed := convolved[row*cd : (row+1)*cd]
-		q, k := mixed[:kd], mixed[kd:2*kd]
-		for i := range c.KeyHeads {
-			l2NormInPlace(q[i*sd:(i+1)*sd], c.Eps)
-			l2NormInPlace(k[i*sd:(i+1)*sd], c.Eps)
+	convolve := func(first, last int) {
+		qwen35ConvolveRange(input, d.Conv, window, convolved, savedWindow, cd, kw, first*sd, last*sd)
+	}
+	prepare := func(lo, hi int) {
+		convolve(lo, hi)
+		convolve(c.KeyHeads+lo, c.KeyHeads+hi)
+		for token := range rows {
+			mixed := convolved[token*cd:][:cd]
+			for hk := lo; hk < hi; hk++ {
+				l2NormInPlace(mixed[hk*sd:][:sd], c.Eps)
+				l2NormInPlace(mixed[kd+hk*sd:][:sd], c.Eps)
+			}
 		}
 	}
-	// Heads have disjoint states. Each head keeps the reference's token
-	// order and float32 reduction order even when computing in parallel.
 	update := func(lo, hi int) {
+		convolve(2*c.KeyHeads+lo, 2*c.KeyHeads+hi)
 		for hv := lo; hv < hi; hv++ {
-			hk := hv % c.KeyHeads // llama.cpp's head broadcast for this layout
-			state := st.ssm[l][hv*sd*sd:][:sd*sd]
+			hk := hv % c.KeyHeads
+			state := ssm[hv*sd*sd:][:sd*sd]
 			for token := range rows {
 				mixed := convolved[token*cd : (token+1)*cd]
 				qh, kh, vh := mixed[hk*sd:][:sd], mixed[kd+hk*sd:][:sd], mixed[2*kd+hv*sd:][:sd]
@@ -607,20 +618,47 @@ func (m *QuantQwen35) deltaNetRows(ctx *backend.Context, st *Qwen35DecodeState, 
 				decay := float32(math.Exp(float64(softplus32(alpha[hv]+d.DtBias[hv]) * d.A[hv])))
 				oh := out[token*vd+hv*sd:][:sd]
 				qwen35DeltaHead(state, oh, qh, kh, vh, decay, b, scale)
-				if checkpoint != nil && token == 0 {
-					copy(checkpoint.ssm[l][hv*sd*sd:][:sd*sd], state)
+				if savedState != nil && token == 0 {
+					copy(savedState[hv*sd*sd:][:sd*sd], state)
 				}
 				rmsNormInto(oh, oh, d.Norm, c.Eps)
 				qwen35ApplyGate(oh, z[hv*sd:][:sd])
 			}
 		}
 	}
-	if rows*vd*sd >= 256*1024 {
+	// Keep value heads parallel when they all share one query/key pair.
+	if rows*vd*sd < 256*1024 {
+		prepare(0, c.KeyHeads)
+		update(0, c.ValueHeads)
+	} else if c.KeyHeads == 1 {
+		prepare(0, 1)
 		parallel.Rows(c.ValueHeads, update)
 	} else {
-		update(0, c.ValueHeads)
+		// Each worker owns a range of query/key pairs and every value
+		// head that broadcasts from them. No intermediate barrier is needed.
+		run := func(lo, hi int) {
+			prepare(lo, hi)
+			for base := 0; base+lo < c.ValueHeads; base += c.KeyHeads {
+				update(base+lo, min(base+hi, c.ValueHeads))
+			}
+		}
+		if rows != 1 || !runQwen35DecodeHeads(ctx, c.KeyHeads, run) {
+			parallel.Rows(c.KeyHeads, run)
+		}
 	}
-	return qwen35Project(ctx, &work.mixerOutput, d.Out, tensor.WrapFloat32(tensor.Shape{rows, vd}, out))
+	return out
+}
+
+// Single-token updates can borrow one cluster of projection workers.
+// Prompt batches run faster on the Go pool.
+func runQwen35DecodeHeads(ctx *backend.Context, heads int, update func(int, int)) bool {
+	if !canReuseQuantBuffers(ctx) {
+		return false
+	}
+	team, ok := ctx.Backend.(interface {
+		RunDecodeRows(int, bool, func(int, int)) bool
+	})
+	return ok && team.RunDecodeRows(heads, false, update)
 }
 
 func qwen35ApplyGate(out, gate []float32) {
@@ -629,45 +667,36 @@ func qwen35ApplyGate(out, gate []float32) {
 	}
 }
 
-// qwen35ConvolveRows advances each channel's convolution window in token
-// order. Independent channel ranges can share the same worker pool as DeltaNet.
-func qwen35ConvolveRows(input qwen35Pair, weights, window, out, savedWindow []float32, width, taps int) {
+// qwen35ConvolveRange advances a disjoint channel range in token order.
+func qwen35ConvolveRange(input qwen35Pair, weights, window, out, savedWindow []float32, width, taps, first, last int) {
 	rows := len(out) / width
-	convolve := func(first, last int) {
-		for row := range rows {
-			qkv, _ := input.row(row)
-			mixed := out[row*width : (row+1)*width]
-			start := first
-			if taps == 4 {
-				start += cpuactivation.Conv4SiLUPrefix(mixed, qkv, weights, window, width, first, last)
+	for row := range rows {
+		qkv, _ := input.row(row)
+		mixed := out[row*width : (row+1)*width]
+		start := first
+		if taps == 4 {
+			start += cpuactivation.Conv4SiLUPrefix(mixed, qkv, weights, window, width, first, last)
+		}
+		for ch := start; ch < last; ch++ {
+			w := weights[ch*taps:][:taps]
+			s := w[taps-1] * qkv[ch]
+			for tap := range taps - 1 {
+				s += w[tap] * window[tap*width+ch]
 			}
-			for ch := start; ch < last; ch++ {
-				w := weights[ch*taps:][:taps]
-				s := w[taps-1] * qkv[ch]
-				for tap := range taps - 1 {
-					s += w[tap] * window[tap*width+ch]
-				}
-				mixed[ch] = silu32(s)
-			}
-			for tap := range taps - 2 {
-				dst, src := tap*width, (tap+1)*width
-				copy(window[dst+first:dst+last], window[src+first:src+last])
-			}
-			lastTap := (taps - 2) * width
-			copy(window[lastTap+first:lastTap+last], qkv[first:last])
-			if savedWindow != nil && row == 0 {
-				for tap := range taps - 1 {
-					base := tap * width
-					copy(savedWindow[base+first:base+last], window[base+first:base+last])
-				}
+			mixed[ch] = silu32(s)
+		}
+		for tap := range taps - 2 {
+			dst, src := tap*width, (tap+1)*width
+			copy(window[dst+first:dst+last], window[src+first:src+last])
+		}
+		lastTap := (taps - 2) * width
+		copy(window[lastTap+first:lastTap+last], qkv[first:last])
+		if savedWindow != nil && row == 0 {
+			for tap := range taps - 1 {
+				base := tap * width
+				copy(savedWindow[base+first:base+last], window[base+first:base+last])
 			}
 		}
-	}
-	// Keep small recurrent layers inline where dispatch costs more than the work.
-	if rows*width >= 8192 {
-		parallel.Rows(width, convolve)
-	} else {
-		convolve(0, width)
 	}
 }
 

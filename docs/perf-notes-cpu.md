@@ -1229,3 +1229,61 @@ decode windows. Their medians were 18.28 tok/s for GoAI and 21.06 for
 llama.cpp. The remaining pair measured 15.91 and 20.98. GoAI hashed
 each logit row and llama-bench used its own token stream. The 90%
 decode target in #1797 remains open.
+
+### Scheduling Qwen3.5 recurrence by key head
+
+A worker now convolves and normalizes its own query and key channels
+and processes all the value heads that share them. Their convolution
+windows, recurrent matrices and first-token checkpoints are disjoint.
+For a single shared key head the decoder prepares the common query and
+key first, then partitions the value heads. Prompt batches use Go
+workers. Single-token decode can reuse one cluster of the M2 Pro
+CPUQ8K projection team.
+
+The initial scheduling sweep used Go 1.27.5, eight workers and eight
+rotating rounds of 20 decode steps per configuration. Compared with
+afeec6c55, the median paired changes on Qwen3.5 Q4_K_M were:
+
+| Worker choice after grouping by key | 9B | 2B |
+| --- | ---: | ---: |
+| Go pool | +0.09% | +1.63% |
+| One native cluster | +1.81% | +4.34% |
+| Both native clusters | +0.74% | −3.81% |
+
+Background work varied across rounds. On 128-token prefill, one native
+cluster lost about 20% on both models. Grouping by key on the Go pool
+instead gained 2.29% on 9B and 4.27% on 2B in three paired rounds.
+
+To run the checkpoint benchmark, set `GOAI_BENCH_QWEN35_GGUF` to the
+local Qwen3.5-9B Q4_K_M file. The 64-step loop uses fixed input IDs,
+a new state and a warmed model. It excludes model loading and logit
+hashing. Earlier timings that hashed every logit row inside the loop
+are not directly comparable.
+
+```sh
+GOMAXPROCS=8 go test ./nlp -run '^$' -bench '^BenchmarkQwen35CPUDecode64$' -benchtime=1x -cpu=8 -count=1
+llama-bench -m "$GOAI_BENCH_QWEN35_GGUF" -dev none -ngl 0 -t 8 -p 0 -n 64 -r 1
+```
+
+A separate correctness run hashed every float32 logit for all 64 steps.
+The original and final builds matched bit for bit on 9B and 2B, including
+the first prediction after a batched 128-token prompt. The 9B decode
+SHA-256 was `d11376edeb5c42736ddccdec8f3fa3353b9758508d457c3901f1e0272d068344`.
+The corresponding 2B digest was
+`76446b21566dede33114f90f9fb6c3fad81cb6a84b4d71dd4115a11e66ef984f`.
+
+The final build ran eight alternating 64-step pairs on the M2 Pro
+with the official llama.cpp b13335 macOS arm64 release. In five pairs
+the median background load stayed below half a core in both timing
+windows. Their medians were 18.97 tok/s for GoAI and 21.09 for
+llama.cpp (89.92%). Requiring every 0.3 s sample to stay below that
+limit left three pairs, at 18.97 and 21.10 tok/s (89.87%).
+This narrowly misses the 90% target in #1797. GoAI used the fixed
+IDs above and llama-bench used its own token stream.
+
+One of three alternating 128-token prefill pairs passed the stricter
+load check. GoAI processed 64.80 input tok/s through its first greedy
+prediction, using four 32-row chunks. llama-bench measured 94.88
+input tok/s with `-p 128 -n 0`. These prefill timings cover different
+work at the output head. A separate ten-round trial found no consistent
+decode benefit from applying the output gate across adjacent heads.

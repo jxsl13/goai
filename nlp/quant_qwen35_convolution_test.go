@@ -54,7 +54,10 @@ func TestQwen35ConvolutionKeepsTapAndCheckpointOrder(t *testing.T) {
 				}
 			}
 			out, saved := make([]float32, len(want)), make([]float32, len(checkpoint))
-			qwen35ConvolveRows(input, weights, window, out, saved, width, taps)
+			// Exercise nonzero offsets and a ragged final range.
+			for first := 0; first < width; first += 257 {
+				qwen35ConvolveRange(input, weights, window, out, saved, width, taps, first, min(first+257, width))
+			}
 			for _, result := range []struct {
 				name      string
 				got, want []float32
