@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- `llama.go --chat-template-file FILE` (`LLAMA_ARG_CHAT_TEMPLATE_FILE`) and Jinja source in `--chat-template` (`LLAMA_ARG_CHAT_TEMPLATE`) select the native renderer whose family the template matches, as detection does for the GGUF template (#1877). A template no renderer matches is refused instead of being ignored.
+
 - `llama.go` continues a final assistant message like llama-server (#1877): the prompt ends inside that message (inside its thought when it has only `reasoning_content`), non-streamed replies repeat the prefilled text and streamed deltas carry only the continuation. `--no-prefill-assistant` (`GenerationDefaults.NoAssistantPrefill`) restores a complete turn; requests accept `continue_final_message` and `add_generation_prompt`. The library option is `nlp.WithContinueFinalMessage`, whose prompts match llama-server's for seven local GGUFs. Before, llama.go closed the message and opened a new turn although its compatibility note said it continued.
 
 - `llama.go` and `nlp/serve` return a chat reply's thinking block in `reasoning_content`, as llama-server does (#1877): `--reasoning-format` (`LLAMA_ARG_THINK`, request `reasoning_format`, `GenerationDefaults.ReasoningFormat`) selects `none` to keep it in `content`; `auto`, `deepseek` and `deepseek-legacy` split it, and streamed replies send `reasoning_content` deltas. Assistant history messages accept `reasoning_content`. `ChatTemplate.ReasoningTags` reports the markers for Qwen3, Qwen3.5, Qwen3.8, Granite 4 and Liquid thinking templates. Before, the option was accepted but thoughts always stayed in `content`.

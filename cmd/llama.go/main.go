@@ -265,9 +265,9 @@ func modelConfig(raw *gguf.RawFileHandle, templateOverride string) (serve.Config
 	}
 	cfg.Tokenizer = tokenizer
 	if templateOverride != "" {
-		cfg.Template, err = nlp.NewChatTemplate(templateOverride)
+		cfg.Template, err = chatTemplateOverride(templateOverride)
 		if err != nil {
-			return cfg, 0, fmt.Errorf("llama.go: --chat-template: %w", err)
+			return cfg, 0, err
 		}
 	} else {
 		cfg.Template, _ = nlp.ChatTemplateFromGGUF(meta)
