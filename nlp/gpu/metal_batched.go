@@ -628,8 +628,9 @@ func (b *batchedMetalDecoder) encodeForward(rows int, states []uint32, logits bu
 		}
 		b.paged.dirty = false
 	}
+	cacheOnly := logits == nil && capture == nil
 	if d.qwen35 != nil {
-		if err := b.recordQwen35Layers(r, attention, rows, states, spans, selected, logits == nil && capture == nil); err != nil {
+		if err := b.recordQwen35Layers(r, attention, rows, states, spans, selected, cacheOnly); err != nil {
 			return nil, err
 		}
 		if selected != nil {
@@ -645,7 +646,7 @@ func (b *batchedMetalDecoder) encodeForward(rows int, states []uint32, logits bu
 			}
 		}
 		for i, layer := range d.blocks {
-			if err := b.recordLayer(r, attention, i, layer, rows, states, tiledPrefill); err != nil {
+			if err := b.recordLayer(r, attention, i, layer, rows, states, tiledPrefill, cacheOnly && i == len(d.blocks)-1); err != nil {
 				return nil, err
 			}
 		}
@@ -679,7 +680,7 @@ func (b *batchedMetalDecoder) encodeForward(rows int, states []uint32, logits bu
 	return r, nil
 }
 
-func (b *batchedMetalDecoder) recordLayer(r recorder, attention metalBatchAttention, index int, layer block, rows int, states []uint32, tiledPrefill bool) error {
+func (b *batchedMetalDecoder) recordLayer(r recorder, attention metalBatchAttention, index int, layer block, rows int, states []uint32, tiledPrefill, kvOnly bool) error {
 	var adapters loraLayer
 	if b.lora != nil && b.lora.active {
 		adapters = b.lora.layers[index]
@@ -727,6 +728,13 @@ func (b *batchedMetalDecoder) recordLayer(r recorder, attention metalBatchAttent
 		return err
 	}
 	if b.paged != nil {
+		// With no logits or hidden-state capture, the last layer only
+		// needs its KV writes. Keep the same projections, adapters, and
+		// normalization as a predicting batch.
+		if appendKV, ok := r.(metalPagedKVAppender); kvOnly && ok {
+			return appendKV.RecordPagedKVF16(k, v, d.rotaryInverseFor(layer), b.paged.table, b.paged.slabs[index], states,
+				d.kvH, d.dk, d.rotaryDim, kvStride, kOff, vOff, b.paged.stride, d.posDiv, d.rotaryGain, layer.ropeInterleaved)
+		}
 		paged, ok := r.(metalPagedAttention)
 		if !ok {
 			return fmt.Errorf("nlp/gpu: Metal recorder lacks paged binary16 attention")
@@ -740,6 +748,9 @@ func (b *batchedMetalDecoder) recordLayer(r recorder, attention metalBatchAttent
 		return err
 	}
 
+	if kvOnly {
+		return nil
+	}
 	if err := recordBarrier(r); err != nil {
 		return err
 	}

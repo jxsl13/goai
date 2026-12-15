@@ -110,6 +110,11 @@ func metalPoolPages(tokens, bytes, pageBytes int64) (pages int, reserved int64, 
 	return int(count), reserved, nil
 }
 
+type metalPagedKVAppender interface {
+	RecordPagedKVF16(k, v, inv, table buffer, slabs []buffer, states []uint32,
+		kvHeads, dk, rotaryDim, kvStride, kOff, vOff, tableStride int, posDiv, rotaryGain float32, interleaved bool) error
+}
+
 type metalPagedAttention interface {
 	RecordPagedAttentionF16KV(q, k, v, inv, out, table buffer, slabs []buffer, states []uint32,
 		heads, kvHeads, dk, rotaryDim, qStride, kvStride, kOff, vOff, tableStride, window int, posDiv, scale, rotaryGain float32, interleaved, tiledPrefill bool) error

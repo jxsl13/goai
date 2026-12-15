@@ -27,12 +27,13 @@ func (m decodeRecorder) RecordPagedAttentionF16KV(q, k, v, inv, out, table gpude
 		qStride, kvStride, kOff, vOff, tableStride, window, posDiv, scale, rotaryGain, interleaved, tiledPrefill)
 }
 
-// RecordPagedKVF16 rotates packed keys and appends the key/value rows to the
-// binary16 cache. It uses the same page table and row positions as paged attention.
+// RecordPagedKVF16 rotates and appends keys and values without computing
+// attention. Strides and offsets are in float32 elements, including when
+// both inputs refer to the same packed QKV projection.
 func (m decodeRecorder) RecordPagedKVF16(k, v, inv, table gpudecode.Buffer, slabs []gpudecode.Buffer, states []uint32,
-	kvHeads, dk, rotaryDim, tableStride int, posDiv float32, interleaved bool) error {
+	kvHeads, dk, rotaryDim, kvStride, kOff, vOff, tableStride int, posDiv, rotaryGain float32, interleaved bool) error {
 	return m.recordPagedF16KV(nil, k, v, inv, nil, table, slabs, states, 0, kvHeads, dk, rotaryDim,
-		0, kvHeads*dk, 0, 0, tableStride, 0, posDiv, 0, 1, interleaved, false)
+		0, kvStride, kOff, vOff, tableStride, 0, posDiv, 0, rotaryGain, interleaved, false)
 }
 
 func (m decodeRecorder) recordPagedF16KV(q, k, v, inv, out, table gpudecode.Buffer, slabs []gpudecode.Buffer, states []uint32,
