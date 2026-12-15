@@ -172,6 +172,12 @@ the completion routes. To print the plan as JSON and exit, run
 - Clean measurements are cached under `goai/calibration/v1` in the OS user
   cache directory. When the GPU starts out busy, the planner uses provisional
   estimates and will try again on a later start.
+- With automatic shared KV sizing, each cache hit checks live memory first.
+  The planner keeps the calibrated pool size when the extra space is at
+  most 1 GiB and at most one sixth of the saved pool. It takes the larger
+  fit if that enables the full trained context. Memory loss immediately
+  reduces the limit when necessary. Explicit pool, context and fit
+  constraints take precedence.
 - Adaptive serving refines its decode estimate after 32 ordinary iterations in a
   width and KV-context bucket. An uncontended clean shutdown saves those estimates.
   Serious thermal pressure limits new admissions to half the planned slots.

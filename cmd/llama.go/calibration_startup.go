@@ -74,6 +74,7 @@ func makeStartupPlan(ctx context.Context, raw *gguf.RawFileHandle, path string, 
 		report.cache = *record
 		measured = record.Calibration
 		cfg.planning.observed = record.Observed
+		cfg.planning.calibratedPool = record.PoolBytes
 	}
 	if measured == nil {
 		switch {
@@ -132,6 +133,9 @@ func makeStartupPlan(ctx context.Context, raw *gguf.RawFileHandle, path string, 
 	}
 	report.Plan = chosen
 	if report.Source == "fresh" && report.CachePath != "" {
+		if cfg.automaticPool() {
+			report.cache.PoolBytes = chosen.PoolBytes
+		}
 		if err := writeCalibration(report.CachePath, report.cache); err != nil {
 			fmt.Fprintf(log, "llama.go: warning: could not write calibration cache: %v\n", err)
 		}

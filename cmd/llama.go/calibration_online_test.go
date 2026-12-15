@@ -94,14 +94,14 @@ func TestServingCalibrationRestoresObservedBuckets(t *testing.T) {
 		{Streams: 1, KVTokens: 512, Step: 40 * time.Millisecond},
 	}}
 	observed := []decodeObservation{{Streams: 1, KVTokens: 512, Step: 30 * time.Millisecond, Samples: matureDecodeSamples}}
-	if err := writeCalibration(path, calibrationRecord{Calibration: startup}); err != nil {
+	if err := writeCalibration(path, calibrationRecord{Calibration: startup, PoolBytes: 4 * gib}); err != nil {
 		t.Fatal(err)
 	}
 	if err := saveServingCalibration(path, calibrationRecord{}, observed); err != nil {
 		t.Fatal(err)
 	}
 	read, err := readCalibration(path)
-	if err != nil || read == nil || !reflect.DeepEqual(read.Calibration, startup) || !reflect.DeepEqual(read.Observed, observed) {
+	if err != nil || read == nil || read.PoolBytes != 4*gib || !reflect.DeepEqual(read.Calibration, startup) || !reflect.DeepEqual(read.Observed, observed) {
 		t.Fatalf("restored record %+v, error %v", read, err)
 	}
 	user := settings{parallel: -1, batchSize: 512, planning: plannerSettings{observed: read.Observed}}
