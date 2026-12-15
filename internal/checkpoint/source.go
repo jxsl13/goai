@@ -24,12 +24,14 @@ import (
 
 const hubURL = "https://huggingface.co"
 
-// Source identifies one local file, model URL, or Hugging Face model repository.
+// Source identifies one local file, model URL, Hugging Face model
+// repository, or Docker Hub model image.
 type Source struct {
 	Path    string // local GGUF or the first shard of a local GGUF
 	URL     string // HTTP(S) URL to a GGUF
 	Repo    string // owner/repository with an optional :quant suffix
 	File    string // explicit file within Repo
+	Docker  string // Docker Hub model as [namespace/]model[:tag]
 	Token   string // Hugging Face bearer token
 	Cache   string // model cache directory
 	Offline bool   // use only local files and cached snapshots
@@ -38,13 +40,13 @@ type Source struct {
 // Validate checks the source without opening files or making HTTP requests.
 func (s Source) Validate() error {
 	var count int
-	for _, v := range []string{s.Path, s.URL, s.Repo} {
+	for _, v := range []string{s.Path, s.URL, s.Repo, s.Docker} {
 		if v != "" {
 			count++
 		}
 	}
 	if count != 1 {
-		return fmt.Errorf("specify one of --model, --model-url, or --hf-repo")
+		return fmt.Errorf("specify one of --model, --model-url, --hf-repo, or --docker-repo")
 	}
 	if s.File != "" && s.Repo == "" {
 		return fmt.Errorf("--hf-file requires --hf-repo")
@@ -59,6 +61,10 @@ func (s Source) Validate() error {
 	}
 	if s.Repo != "" {
 		_, _, err := splitRepo(s.Repo)
+		return err
+	}
+	if s.Docker != "" {
+		_, _, err := splitDocker(s.Docker)
 		return err
 	}
 	return nil
@@ -86,9 +92,13 @@ func (s Source) Resolve(ctx context.Context) (string, error) {
 		IdleConnTimeout:       30 * time.Second,
 	}
 	defer transport.CloseIdleConnections()
-	r := resolver{cache: cache, hub: hubURL, http: &http.Client{Transport: transport, CheckRedirect: redirect}}
+	r := resolver{cache: cache, hub: hubURL, dockerAuth: dockerAuthURL, dockerRegistry: dockerRegistryURL,
+		http: &http.Client{Transport: transport, CheckRedirect: redirect}}
 	if s.Repo != "" {
 		return r.huggingFace(ctx, s)
+	}
+	if s.Docker != "" {
+		return r.docker(ctx, s)
 	}
 	return r.fromURL(ctx, s)
 }
@@ -106,8 +116,9 @@ func cacheDir(cache string) (string, error) {
 }
 
 type resolver struct {
-	cache, hub string
-	http       *http.Client
+	cache, hub                 string
+	dockerAuth, dockerRegistry string
+	http                       *http.Client
 }
 
 func redirect(req *http.Request, via []*http.Request) error {

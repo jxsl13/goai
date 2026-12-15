@@ -95,7 +95,7 @@ func makeCalibrationKey(raw *gguf.RawFileHandle, path string, host hwprobe.Host,
 		}
 		key.Revision += fmt.Sprintf("/%d/%d", meta.Size(), meta.ModTime().UnixNano())
 	}
-	if cfg.modelSource.Repo != "" && len(cfg.shards) == 0 {
+	if (cfg.modelSource.Repo != "" || cfg.modelSource.Docker != "") && len(cfg.shards) == 0 {
 		// A verified download covers only its own file, not extra shards.
 		if sum, ok := checkpoint.VerifiedFingerprint(path); ok {
 			key.Model = "sha256:" + sum

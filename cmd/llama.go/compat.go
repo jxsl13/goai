@@ -114,7 +114,6 @@ var llamaServerCompat = []compatFlag{
 	rej(whyAdapter, true, "control-vector"),
 	rej(whyAdapter, true, "control-vector-scaled"),
 	rej(whyAdapter, true, "control-vector-layer-range"),
-	rej("Docker Hub models are not supported; use --hf-repo", true, "docker-repo", "dr"),
 	ign(whyLog, false, "log-disable"),
 	ign(whyLog, true, "log-file"),
 	ign(whyLog, false, "log-jsonl", "no-log-jsonl"),

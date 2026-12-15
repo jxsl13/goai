@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- `llama.go` accepts llama-server's `--docker-repo` (`-dr`, `LLAMA_ARG_DOCKER_REPO`): it pulls a Docker Hub model image's GGUF layer, verifies it against the manifest digest, caches it for `--offline`, and downloads again when the tag moves (#1877).
+
 - `llama.go` accepts llama-server's `--reasoning-budget` and `--reasoning-budget-message`, and `nlp/serve` the request fields `reasoning_budget_tokens`, `thinking_budget_tokens` and `reasoning_budget_message`: a thinking block that spends its budget is closed with the message, as llama-server does (#1877).
 
 - `nlp/serve` `/infill` trims `input_extra` so the prompt leaves room for the request's `n_predict` (or `max_tokens`) and never fills the whole context, instead of failing with `context_length_exceeded` (#2087 review).
