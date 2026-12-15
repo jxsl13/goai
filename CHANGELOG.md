@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- `llama.go --override-kv KEY=TYPE:VALUE,...` replaces GGUF metadata before loading (#1877), with llama-server's types, comma and quote rules, and length limits. Overrides keep the stored value's type, so every metadata reader sees them; type mismatches, out-of-range integers and malformed numbers are errors. Against llama-server b13171, `qwen3.rope.freq_base=float:100000` (Qwen3-4B, 48 chat tokens), `qwen3.context_length=int:1024` (context 1024), and Gemma 3 1B with and without `tokenizer.ggml.add_bos_token=bool:false` (16 text tokens) match. With `add_bos_token=bool:true` on a GGUF that names no BOS token, llama-server adds its vocabulary-type default (id 11, `,`, for BPE); llama.go adds none.
+
 - `llama.go --completion-bash` prints a bash completion script (#1877) in the shape of llama-server's: every accepted option with llama-server's spelling (checked against its help text), refused options left out, and file completion for `--model`, `--lora`, `--grammar-file`, `--json-schema-file` and `--api-key-file`.
 
 - `llama.go --cache-list` (`-cl`) lists the Hugging Face models in the download cache (#1877) as llama-server does: one `owner/repository:TAG` line per repository and quantization tag, from first shards only, without projector and draft sidecars. The output for an empty cache is byte-identical to llama-server b13171's. `checkpoint.ListCached` implements it.
