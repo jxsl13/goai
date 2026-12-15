@@ -64,6 +64,13 @@ Use `--temp`, `--top-k`, `--top-p`, `--min-p`, `--repeat-penalty`, `--presence-p
 
 Like llama-server, llama.go applies the temperature after the other filters: top-k, typical, top-p, min-p and XTC see the unscaled distribution. `--samplers` and `--sampling-seq` accept only this default order.
 
+llama.go renders chat templates natively. It detects the renderer from the
+GGUF's Jinja template. `--chat-template` selects a family by name (such as
+`chatml`, `llama3`, `qwen3`) or takes Jinja source, and
+`--chat-template-file FILE` reads Jinja source from a file. llama.go detects
+the family from that source the same way and refuses a template no native
+renderer matches; it never executes the Jinja itself.
+
 Use `--reasoning on|off|auto` to set the default thinking mode for chat.
 The default `auto` enables thinking when the chat template supports it.
 Requests can override the mode with `reasoning_effort` or

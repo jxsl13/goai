@@ -252,7 +252,6 @@ var llamaServerCompat = []compatFlag{
 	def("thinking budgets are not supported", []string{"-1"}, "reasoning-budget"),
 	rej("thinking budgets are not supported", true, "reasoning-budget-message"),
 	rej(whyTemplate, false, "reasoning-preserve", "no-reasoning-preserve"),
-	rej(whyTemplate, true, "chat-template-file"),
 	rej(whyTemplate, false, "skip-chat-parsing", "no-skip-chat-parsing"),
 	ign("llama.go continues a trailing assistant message", false, "prefill-assistant"),
 	rej("llama.go always continues a trailing assistant message", false, "no-prefill-assistant"),

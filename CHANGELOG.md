@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- `llama.go --chat-template-file FILE` (`LLAMA_ARG_CHAT_TEMPLATE_FILE`) and Jinja source in `--chat-template` (`LLAMA_ARG_CHAT_TEMPLATE`) select the native renderer whose family the template matches, as detection does for the GGUF template (#1877). A template no renderer matches is refused instead of being ignored.
+
 - `llama.go` and `nlp/serve` return a chat reply's thinking block in `reasoning_content`, as llama-server does (#1877): `--reasoning-format` (`LLAMA_ARG_THINK`, request `reasoning_format`, `GenerationDefaults.ReasoningFormat`) selects `none` to keep it in `content`; `auto`, `deepseek` and `deepseek-legacy` split it, and streamed replies send `reasoning_content` deltas. Assistant history messages accept `reasoning_content`. `ChatTemplate.ReasoningTags` reports the markers for Qwen3, Qwen3.5, Qwen3.8, Granite 4 and Liquid thinking templates. Before, the option was accepted but thoughts always stayed in `content`.
 
 - Qwen3-2507 Instruct GGUFs are detected as `qwen3` instead of plain `chatml`: their template is Qwen3's without the `enable_thinking` switch, so `ChatTemplate.Render` now renders their tool declarations and reasoning blocks byte for byte like llama-server, ignores `WithThinking`, and `SupportsThinking` reports false. `ParseToolCalls` and `ToolCallGrammar` support the classic Qwen3 `<tool_call>{"name": ..., "arguments": {...}}</tool_call>` format, so llama.go returns structured `tool_calls` for Qwen3 and Qwen3-2507 models; before, tool requests were refused for 2507 and Qwen3 calls came back as plain text.
