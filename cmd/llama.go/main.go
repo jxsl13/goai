@@ -218,6 +218,7 @@ func loadServeModel(ctx context.Context, raw *gguf.RawFileHandle, modelPath stri
 		model.Generation = cfg.generation
 		model.Generation.EnableThinking = cfg.thinkingDefault(model.Template)
 		model.SPMInfill, model.InfillBatch = cfg.spmInfill, cfg.infillBatch
+		model.ContextShift = cfg.contextShift
 		if cfg.cpuOnly {
 			engine, contextLimit, openErr := openCPUEngine(raw, cfg, n)
 			if openErr != nil {

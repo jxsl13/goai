@@ -37,6 +37,25 @@ type BatchRequest struct {
 	// load order. Nil uses the decoder's default scales; decoders without
 	// adapters reject a non-nil LoRA.
 	LoRA []float32
+	// ContextShift, when present, lets a BatchScheduler request generate
+	// past the context: MaxNew is then not capped by it. Other decoders
+	// ignore it.
+	ContextShift *ContextShift
+}
+
+// ContextShift drops old tokens when a request fills its context, as
+// llama-server's --context-shift: the first Keep tokens stay, the next
+// Discard tokens go and the rest moves up. llama-server rotates the cached
+// keys of the moved tokens; the scheduler recomputes them from the
+// shortened history instead, so the moved tokens attend only to what is
+// kept, and the shift works for recurrent models too.
+type ContextShift struct {
+	// Keep counts the tokens at the start that are never dropped, at most
+	// the context minus 4.
+	Keep int
+	// Discard counts the tokens dropped per shift. Zero drops half of the
+	// tokens after Keep.
+	Discard int
 }
 
 // GenerateBatch generates from independent prompts in one decoder. It returns

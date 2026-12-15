@@ -92,7 +92,11 @@ type GenerationDefaults struct {
 	ReasoningBudgetMessage string
 	// IgnoreEOS masks end-of-generation tokens by default.
 	IgnoreEOS bool
-	// MaxTokens is the default output budget. Zero uses 256 and -1 uses the remaining context.
+	// Keep is the default n_keep under Config.ContextShift: the prompt
+	// tokens after BOS a shift never drops, or -1 for the whole prompt.
+	Keep int
+	// MaxTokens is the default output budget. Zero uses 256 and -1 uses the
+	// remaining context, or no limit under Config.ContextShift.
 	MaxTokens int
 	// Seed is optional. A nil seed samples from a new random sequence for each request.
 	Seed *uint64
@@ -162,6 +166,12 @@ type Config struct {
 	// SPMInfill puts the suffix before the prefix in /infill prompts, as
 	// llama-server's --spm-infill does.
 	SPMInfill bool
+	// ContextShift lets generation run past the context, as llama-server's
+	// --context-shift: a full request drops old tokens (gpu.ContextShift),
+	// max_tokens may exceed the room the prompt leaves, and a server-wide
+	// MaxTokens of -1 generates until a stop. Requests choose the kept and
+	// dropped token counts with n_keep and n_discard.
+	ContextShift bool
 	// InfillBatch bounds the prefix and suffix /infill keeps, as
 	// llama-server's batch size does; 0 uses its default of 2048.
 	InfillBatch int

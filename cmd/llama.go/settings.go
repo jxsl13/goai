@@ -40,6 +40,7 @@ type settings struct {
 	metrics, warmup bool
 	// slotsEndpoint serves GET /slots; propsEndpoint accepts POST /props.
 	slotsEndpoint, propsEndpoint              bool
+	contextShift                              bool // --context-shift
 	port, totalContext, parallel, slotContext int
 	batchSize, microBatch, threads            int
 	infillBatch                               int  // --batch-size when given, for /infill's prefix and suffix
@@ -77,6 +78,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	var keyLists, keyFiles []string
 	var speculative, calibrate, kvType, fit string
 	var rerank bool
+	var keep int
 	var offload string
 	var loadMode string
 	var reasoning, reasoningFormat, reasoningEffort, templateFile string
@@ -148,6 +150,15 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	fs.BoolVar(&cfg.spmInfill, "spm-infill", false, "use the suffix/prefix/middle order for /infill instead of prefix/suffix/middle")
 	fs.IntVar(&cfg.microBatch, "ubatch-size", 0, "maximum prompt chunk in tokens, 0 to choose automatically")
 	fs.BoolVar(&cfg.unifiedKV, "kv-unified", false, "share one paged KV pool across generation slots")
+	fs.BoolVar(&cfg.contextShift, "context-shift", false, "drop old tokens when a request fills its context instead of ending it")
+	fs.BoolFunc("no-context-shift", "end a request when it fills its context (the default)", func(value string) error {
+		disabled, err := strconv.ParseBool(value)
+		if err == nil {
+			cfg.contextShift = !disabled
+		}
+		return err
+	})
+	fs.IntVar(&keep, "keep", 0, "prompt tokens after BOS a context shift keeps (-1 = all)")
 	fs.BoolVar(&cfg.slotsEndpoint, "slots", true, "serve the slot monitoring endpoint GET /slots")
 	fs.BoolFunc("no-slots", "disable GET /slots", func(value string) error {
 		disabled, err := strconv.ParseBool(value)
@@ -407,6 +418,8 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		{"api-prefix", "LLAMA_ARG_API_PREFIX", nil},
 		{"metrics", "LLAMA_ARG_ENDPOINT_METRICS", nil},
 		{"slots", "LLAMA_ARG_ENDPOINT_SLOTS", nil},
+		{"context-shift", "LLAMA_ARG_CONTEXT_SHIFT", nil},
+		{"keep", "", []string{"k"}},
 		{"props", "LLAMA_ARG_ENDPOINT_PROPS", nil},
 		{"api-key", "LLAMA_API_KEY", nil},
 		{"api-key-file", "LLAMA_ARG_API_KEY_FILE", nil},
@@ -588,6 +601,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	if seed >= 0 {
 		cfg.generation.Seed = new(uint64(seed))
 	}
+	cfg.generation.Keep = keep
 	cfg.generation.NoAssistantPrefill = !prefillAssistant
 	cfg.generation.SkipChatParsing = skipChatParsing
 	cfg.generation.Special = special
@@ -828,6 +842,13 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	delete(cfg.userSet, "no-cache-prompt")
 	delete(cfg.userSet, "no-warmup")
 	delete(cfg.userSet, "no-slots")
+	delete(cfg.userSet, "no-context-shift")
+	if cfg.generation.Keep < -1 {
+		return cfg, fmt.Errorf("llama.go: --keep must be at least -1")
+	}
+	if cfg.contextShift && cfg.cpuOnly {
+		return cfg, fmt.Errorf("llama.go: --context-shift needs Metal generation")
+	}
 	return cfg, nil
 }
 

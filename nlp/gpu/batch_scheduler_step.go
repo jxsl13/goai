@@ -166,6 +166,7 @@ func (s *BatchScheduler) run() {
 			running = running[:0]
 			continue
 		}
+		running = s.shiftContexts(running)
 		s.publish(step, running)
 		mode := s.cfg.Speculative
 		switch {

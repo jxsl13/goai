@@ -109,7 +109,12 @@ type BatchStream struct {
 	err                error // published by closing tokens
 	cached             atomic.Int64
 	proposed, accepted atomic.Int64
+	shifts             atomic.Int64
 }
+
+// ContextShifts returns how often the request's context was shifted
+// (BatchRequest.ContextShift).
+func (s *BatchStream) ContextShifts() int { return int(s.shifts.Load()) }
 
 // CachedPromptTokens returns the number of input tokens reused at admission.
 // The count is available once the stream has delivered its first token.
@@ -184,6 +189,7 @@ type scheduledBatchRequest struct {
 	logprobs            int
 	logitBias           map[int]float32
 	lora                []float32
+	shift               *ContextShift // nil ends the request at the context
 }
 
 var (
@@ -299,6 +305,14 @@ func (s *BatchScheduler) Submit(ctx context.Context, req BatchRequest) (*BatchSt
 		return nil, ErrBatchSchedulerClosed
 	}
 	count := min(req.MaxNew, s.ctxSize-n)
+	var shift *ContextShift
+	if req.ContextShift != nil {
+		if req.ContextShift.Keep < 0 || req.ContextShift.Discard < 0 {
+			return nil, fmt.Errorf("nlp/gpu: invalid context shift %+v", *req.ContextShift)
+		}
+		copied := *req.ContextShift
+		shift, count = &copied, req.MaxNew
+	}
 	if count <= 0 {
 		close(t.tokens)
 		return t, nil
@@ -315,7 +329,7 @@ func (s *BatchScheduler) Submit(ctx context.Context, req BatchRequest) (*BatchSt
 		ctx: ctx, stopWake: context.AfterFunc(ctx, s.signal), stream: t,
 		sampler: req.Sampler, control: control, history: history,
 		end: n + count, promptLen: n, submitted: time.Now(), logprobs: logprobs,
-		mtp: mtp, reusePrompt: reusePrompt, logitBias: maps.Clone(req.LogitBias), lora: slices.Clone(req.LoRA),
+		mtp: mtp, shift: shift, reusePrompt: reusePrompt, logitBias: maps.Clone(req.LogitBias), lora: slices.Clone(req.LoRA),
 	}
 	if lookup {
 		st.lookup = new(promptLookupGate)

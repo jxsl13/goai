@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Context shift: `llama.go --context-shift` (with `--keep`, and per request `n_keep`/`n_discard`) keeps generating when a request fills its context, as llama-server does, and `gpu.BatchRequest.ContextShift` (`gpu.ContextShift`) brings the same to any `BatchScheduler`; the scheduler recomputes the kept tokens instead of rotating their keys (#1877).
+
 - Reranking: `llama.go --rerank` serves llama-server's `/rerank`, `/reranking`, `/v1/rerank` and `/v1/reranking` (Jina and TEI formats, `top_n`, `return_text`) with rank-pooled rerankers such as Qwen3-Reranker, and `serve.Config.Reranking` adds the endpoints to any embedding engine (#1877).
 
 - Control vectors, as llama.cpp's: `nlp.ReadControlVectorGGUF` / `nlp.ControlVectorFromGGUF` read `direction.N` files into an `nlp.ControlVector` (with `Add` and `Range`), `gpu.WithMetalControlVector` adds the directions after each layer of the batched Metal decoder (dense and Qwen3.5), and `llama.go` accepts `--control-vector`, `--control-vector-scaled` and `--control-vector-layer-range START END` (#1877).
