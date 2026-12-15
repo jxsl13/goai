@@ -3,41 +3,45 @@ package serve
 import "encoding/json"
 
 type completionRequest struct {
-	Model               string              `json:"model"`
-	Prompt              json.RawMessage     `json:"prompt"`
-	Messages            []inputMessage      `json:"messages"`
-	MaxTokens           *int                `json:"max_tokens"`
-	MaxCompletionTokens *int                `json:"max_completion_tokens"`
-	Temperature         *float64            `json:"temperature"`
-	Mirostat            *int                `json:"mirostat"`
-	MirostatEta         *float64            `json:"mirostat_eta"`
-	MirostatTau         *float64            `json:"mirostat_tau"`
-	TopP                *float64            `json:"top_p"`
-	TopK                *int                `json:"top_k"`
-	MinP                *float64            `json:"min_p"`
-	FrequencyPenalty    *float64            `json:"frequency_penalty"`
-	PresencePenalty     *float64            `json:"presence_penalty"`
-	RepeatPenalty       *float64            `json:"repeat_penalty"`
-	LogitBias           map[int]float32     `json:"logit_bias"`
-	Seed                *int64              `json:"seed"`
-	N                   *int                `json:"n"`
-	Stop                json.RawMessage     `json:"stop"`
-	Stream              bool                `json:"stream"`
-	StreamOptions       *streamOptions      `json:"stream_options"`
-	Tools               []functionTool      `json:"tools"`
-	ToolChoice          json.RawMessage     `json:"tool_choice"`
-	ParallelToolCalls   *bool               `json:"parallel_tool_calls"`
-	ReasoningEffort     *string             `json:"reasoning_effort"`
-	ReasoningFormat     *string             `json:"reasoning_format"`
-	ChatTemplateKwargs  *chatTemplateKwargs `json:"chat_template_kwargs"`
-	Modalities          []string            `json:"modalities"`
-	ResponseFormat      *responseFormat     `json:"response_format"`
-	Logprobs            json.RawMessage     `json:"logprobs"`
-	TopLogprobs         *int                `json:"top_logprobs"`
-	Speculative         *bool               `json:"speculative"`
-	CachePrompt         *bool               `json:"cache_prompt"`
-	IgnoreEOS           *bool               `json:"ignore_eos"`
-	LoRA                []loraEntry         `json:"lora"`
+	Model               string          `json:"model"`
+	Prompt              json.RawMessage `json:"prompt"`
+	Messages            []inputMessage  `json:"messages"`
+	MaxTokens           *int            `json:"max_tokens"`
+	MaxCompletionTokens *int            `json:"max_completion_tokens"`
+	Temperature         *float64        `json:"temperature"`
+	Mirostat            *int            `json:"mirostat"`
+	MirostatEta         *float64        `json:"mirostat_eta"`
+	MirostatTau         *float64        `json:"mirostat_tau"`
+	TopP                *float64        `json:"top_p"`
+	TopK                *int            `json:"top_k"`
+	MinP                *float64        `json:"min_p"`
+	FrequencyPenalty    *float64        `json:"frequency_penalty"`
+	PresencePenalty     *float64        `json:"presence_penalty"`
+	RepeatPenalty       *float64        `json:"repeat_penalty"`
+	LogitBias           map[int]float32 `json:"logit_bias"`
+	Seed                *int64          `json:"seed"`
+	N                   *int            `json:"n"`
+	Stop                json.RawMessage `json:"stop"`
+	Stream              bool            `json:"stream"`
+	StreamOptions       *streamOptions  `json:"stream_options"`
+	Tools               []functionTool  `json:"tools"`
+	ToolChoice          json.RawMessage `json:"tool_choice"`
+	ParallelToolCalls   *bool           `json:"parallel_tool_calls"`
+	ReasoningEffort     *string         `json:"reasoning_effort"`
+	ReasoningFormat     *string         `json:"reasoning_format"`
+	// ContinueFinalMessage and AddGenerationPrompt control how a final
+	// assistant message is rendered, as in llama-server.
+	ContinueFinalMessage *bool               `json:"continue_final_message"`
+	AddGenerationPrompt  *bool               `json:"add_generation_prompt"`
+	ChatTemplateKwargs   *chatTemplateKwargs `json:"chat_template_kwargs"`
+	Modalities           []string            `json:"modalities"`
+	ResponseFormat       *responseFormat     `json:"response_format"`
+	Logprobs             json.RawMessage     `json:"logprobs"`
+	TopLogprobs          *int                `json:"top_logprobs"`
+	Speculative          *bool               `json:"speculative"`
+	CachePrompt          *bool               `json:"cache_prompt"`
+	IgnoreEOS            *bool               `json:"ignore_eos"`
+	LoRA                 []loraEntry         `json:"lora"`
 
 	// llama-server applies adaptive-p only when the sampler chain lists it,
 	// which requests here cannot, so these settings have no effect there

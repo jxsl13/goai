@@ -90,6 +90,12 @@ func (s *server) complete(w http.ResponseWriter, r *http.Request, chat bool) {
 		return
 	}
 
+	if p := prepared.prefill; p != nil && !req.Stream {
+		if p.reasoning != "" {
+			reasoning = new(p.reasoning + derefString(reasoning))
+		}
+		text = p.content + text
+	}
 	reply := message{Role: "assistant", Content: &text, ReasoningContent: reasoning}
 	if len(prepared.tools) > 0 {
 		calls, visible, _ := nlp.ParseToolCalls(s.cfg.Template.Family(), text, prepared.tools...)
@@ -170,6 +176,13 @@ func (s *server) complete(w http.ResponseWriter, r *http.Request, chat bool) {
 	_ = http.NewResponseController(w).Flush()
 }
 
+func derefString(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}
+
 func sendEvent(w http.ResponseWriter, v any) error {
 	data, err := json.Marshal(v)
 	if err != nil {
@@ -205,7 +218,7 @@ func (s *server) generate(ctx context.Context, stream Stream, req generationRequ
 	prefix := ""
 	if chat && req.reasoning != nil {
 		if req.reasoning.extract {
-			split = newReasoningSplitter(req.reasoning.open, req.reasoning.close, req.reasoning.opened)
+			split = newReasoningSplitter(req.reasoning.open, req.reasoning.close, req.reasoning.opened, req.reasoning.atTag)
 		} else {
 			prefix = req.reasoning.prefix
 		}

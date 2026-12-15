@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -465,5 +466,19 @@ func TestReasoningFormatSetting(t *testing.T) {
 	}
 	if _, err := parseSettings([]string{"-m", "fixture.gguf", "--reasoning-format", "markdown"}, io.Discard, noEnvironment); err == nil {
 		t.Error("accepted --reasoning-format markdown")
+	}
+}
+
+func TestPrefillAssistantSetting(t *testing.T) {
+	for args, want := range map[string]bool{
+		"":                          false,
+		"--no-prefill-assistant":    true,
+		"--prefill-assistant=false": true,
+		"--no-prefill-assistant --prefill-assistant": false,
+	} {
+		cfg, err := parseSettings(append([]string{"-m", "fixture.gguf"}, strings.Fields(args)...), io.Discard, noEnvironment)
+		if err != nil || cfg.generation.NoAssistantPrefill != want || len(cfg.compatNotes) != 0 {
+			t.Errorf("%q: NoAssistantPrefill %v, %v, notes %q; want %v", args, cfg.generation.NoAssistantPrefill, err, cfg.compatNotes, want)
+		}
 	}
 }

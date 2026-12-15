@@ -69,6 +69,7 @@ type ChatTemplate struct {
 // chatRenderCfg collects the ChatRenderOption flags for one Render call.
 type chatRenderCfg struct {
 	generationPrompt bool
+	continueFinal    bool
 	withoutBOS       bool
 	thinking         *bool
 	tools            []json.RawMessage
@@ -83,6 +84,21 @@ type ChatRenderOption func(*chatRenderCfg)
 func WithGenerationPrompt() ChatRenderOption {
 	return func(c *chatRenderCfg) { c.generationPrompt = true }
 }
+
+// WithContinueFinalMessage renders the last message, which must be an
+// assistant turn without tool calls, as the start of the reply: the prompt
+// ends after its content, with no turn end and no generation prompt, so the
+// model continues it. This is llama-server's prefill of a trailing assistant
+// message. When that message has only reasoning_content, the prompt ends
+// inside its thinking block instead. Do not combine it with
+// [WithGenerationPrompt].
+func WithContinueFinalMessage() ChatRenderOption {
+	return func(c *chatRenderCfg) { c.continueFinal = true }
+}
+
+// continueMarker stands in for the end of the continued message while the
+// family renderer formats it; no message can contain it.
+const continueMarker = "\x00goai:continue\x00"
 
 // WithoutBOS suppresses the beginning-of-sequence STRING some templates render (llama3
 // "<|begin_of_text|>", gemma "<bos>", mistral "<s>"). Use it when the tokenizer adds the
@@ -326,6 +342,49 @@ func (t *ChatTemplate) Render(messages []ChatMessage, opts ...ChatRenderOption) 
 	for _, o := range opts {
 		o(&cfg)
 	}
+	if cfg.continueFinal {
+		return t.renderContinuation(messages, cfg)
+	}
+	return t.render(messages, cfg)
+}
+
+// renderContinuation renders the conversation with a marker after the last
+// message's text and cuts the result there.
+func (t *ChatTemplate) renderContinuation(messages []ChatMessage, cfg chatRenderCfg) (string, error) {
+	n := len(messages)
+	switch {
+	case cfg.generationPrompt:
+		return "", fmt.Errorf("nlp: ChatTemplate.Render: WithContinueFinalMessage conflicts with WithGenerationPrompt")
+	case n == 0 || messages[n-1].Role != "assistant":
+		return "", fmt.Errorf("nlp: ChatTemplate.Render: WithContinueFinalMessage needs a final assistant message")
+	case len(messages[n-1].ToolCalls) > 0:
+		return "", fmt.Errorf("nlp: ChatTemplate.Render: cannot continue an assistant message with tool calls")
+	}
+	for _, m := range messages {
+		if strings.Contains(m.Content, continueMarker) || (m.ReasoningContent != nil && strings.Contains(*m.ReasoningContent, continueMarker)) {
+			return "", fmt.Errorf("nlp: ChatTemplate.Render: message contains a NUL-delimited reserved marker")
+		}
+	}
+	last := messages[n-1]
+	if last.Content == "" && last.ReasoningContent != nil && *last.ReasoningContent != "" {
+		last.ReasoningContent = new(*last.ReasoningContent + continueMarker)
+	} else {
+		last.Content += continueMarker
+	}
+	copied := append(messages[:n-1:n-1], last)
+	cfg.continueFinal = false
+	text, err := t.render(copied, cfg)
+	if err != nil {
+		return "", err
+	}
+	cut := strings.LastIndex(text, continueMarker)
+	if cut < 0 {
+		return "", fmt.Errorf("nlp: ChatTemplate.Render: the %s template does not render the final message's text", t.family)
+	}
+	return text[:cut], nil
+}
+
+func (t *ChatTemplate) render(messages []ChatMessage, cfg chatRenderCfg) (string, error) {
 	switch t.family {
 	case "qwen3", "qwen35", "qwen38":
 		if t.noThinkingSwitch {

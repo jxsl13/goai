@@ -83,6 +83,15 @@ does; streamed replies send it as `reasoning_content` deltas. Use
 behave like `auto`, as in llama-server b13171. Clients can send an earlier
 turn's `reasoning_content` back on assistant messages.
 
+When a chat request ends with an assistant message, llama.go continues that
+message, as llama-server does: the prompt ends after its text, and the reply
+repeats it before the generated text (streamed deltas carry only the new text).
+An assistant message with only `reasoning_content` continues the thought.
+`--no-prefill-assistant` renders it as a complete turn instead. Requests can
+send `continue_final_message` with `add_generation_prompt: false`, or
+`add_generation_prompt: false` alone to render the conversation without an
+assistant opener.
+
 The default `--speculative auto` uses adaptive prompt lookup for greedy requests. Metal can verify drafts from several active slots in one batch, within the row and checkpoint budgets. Calibration can lower the active-request threshold for adaptive drafting. The fallback threshold is sixteen active requests. Set `--speculative prompt-lookup` to skip adaptive gating or `--speculative off` to disable speculation. A request can opt out with `"speculative": false`. Responses with drafts include accepted and rejected prediction token counts in `usage.completion_tokens_details`.
 
 Use `--speculative mtp` with a Qwen3.5-family GGUF that embeds a next-token-prediction head. Metal drafts one token per eligible slot and verifies the drafts together. Matching idle slots retain both the target and draft prefix state. Saturated batches with sixteen active requests use ordinary decoding.
