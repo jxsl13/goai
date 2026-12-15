@@ -267,6 +267,7 @@ kernel void qk_projection_half_matrix(device const half2 *x [[buffer(0)]],
 }
 
 constant bool raggedPrefill [[function_constant(14)]];
+constant ushort shortPrefillStripe [[function_constant(20)]];
 
 // Split four token tiles between two workgroups for the wider homogeneous projections.
 // The smaller Q/K/V segments share one dispatch and reuse each decoded weight across the batch.
@@ -362,12 +363,19 @@ kernel void quant_prefill(device const half2 *x [[buffer(0)]],
                           uint2 group [[threadgroup_position_in_grid]],
                           ushort simd [[simdgroup_index_in_threadgroup]],
                           ushort lane [[thread_index_in_simdgroup]]) {
-    uint row = 8 * (2 * group.x + simd);
+    uint outputGroup = group.x;
+    uint tokenSlice = group.y;
+    if (shortPrefillStripe) {
+        uint stripe = group.x / shortPrefillStripe;
+        outputGroup = (stripe / 2) * shortPrefillStripe + group.x % shortPrefillStripe;
+        tokenSlice = stripe % 2;
+    }
+    uint row = 8 * (2 * outputGroup + simd);
     if (row >= s.outputs) return;
     if (q6) {
-        project_tile<true, true>(x, weights, out, s, row, row, group.y, lane, raggedPrefill);
+        project_tile<true, true>(x, weights, out, s, row, row, tokenSlice, lane, raggedPrefill);
     } else {
-        project_tile<false, true>(x, weights, out, s, row, row, group.y, lane, raggedPrefill);
+        project_tile<false, true>(x, weights, out, s, row, row, tokenSlice, lane, raggedPrefill);
     }
 }
 
