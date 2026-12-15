@@ -50,6 +50,7 @@ type metalLoRA struct {
 	scratch     [1]growBuffer // rows × max R
 	maxR        int
 	host        []float32
+	scales      [][]float32 // immutable per-sequence scales in uploaded row order
 	active      bool
 }
 
@@ -322,24 +323,43 @@ func (l *metalLoRA) maskFor(widths []int) *loraMask {
 	return m
 }
 
-// upload writes each row's adapter scales into every mask. It reports
-// whether any row uses an adapter; when none does, the layers skip LoRA.
+// uploadLoRA reuses the device masks while the ordered adapter mixes match.
+// Sequence scales are cloned on assignment, so the saved slices stay immutable.
 func (b *batchedMetalDecoder) uploadLoRA(states []uint32) error {
 	l := b.lora
 	rows := len(states) / 2
-	scales := make([][]float32, rows)
-	l.active = false
+	same := rows == len(l.scales)
+	if rows < len(l.scales) {
+		clear(l.scales[rows:])
+	}
+	scales := slices.Grow(l.scales[:0], rows)[:rows]
+	// A partially uploaded batch must never count as a cache hit on retry.
+	l.scales = nil
 	for row := range rows {
 		seq := b.slotSequence(states[2*row])
 		if seq == nil {
 			return fmt.Errorf("nlp/gpu: LoRA row %d has no live sequence", row)
 		}
-		scales[row] = seq.loraScales(l.defaults)
-		for _, s := range scales[row] {
-			l.active = l.active || s != 0
+		current := seq.loraScales(l.defaults)
+		same = same && slices.Equal(scales[row], current)
+		scales[row] = current
+	}
+	if same {
+		l.scales = scales
+		return nil
+	}
+	l.active = false
+	for _, mix := range scales {
+		if slices.ContainsFunc(mix, func(v float32) bool { return v != 0 }) {
+			l.active = true
+			break
 		}
 	}
 	if !l.active {
+		for _, m := range l.masks {
+			m.active = false
+		}
+		l.scales = scales
 		return nil
 	}
 	d := b.model
@@ -382,6 +402,7 @@ func (b *batchedMetalDecoder) uploadLoRA(states []uint32) error {
 			return err
 		}
 	}
+	l.scales = scales
 	return nil
 }
 

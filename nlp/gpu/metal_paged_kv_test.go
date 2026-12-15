@@ -628,3 +628,54 @@ func TestMetalPagedDecodeOverlap(t *testing.T) {
 		})
 	}
 }
+
+func TestMetalPagedBatchOverlap(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires paged Metal KV")
+	}
+	for _, arch := range []string{"llama", "qwen35"} {
+		t.Run(arch, func(t *testing.T) {
+			raw := batchPrefixFixture(t, arch, 96)
+			run := func(async bool) []float32 {
+				d, err := NewBatchedMetalFromGGUF(raw, 2, 96, WithMetalKVPoolTokens(192))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer d.Close()
+				b := d.(*batchedMetalDecoder)
+				b.model.ops.asyncEncode = async
+				seqs := []gpudecode.BatchSequence{d.NewSequence(), d.NewSequence()}
+				defer seqs[0].Release()
+				defer seqs[1].Release()
+				if _, err := d.Decode(seqs[:1], []int32{7}); err != nil {
+					t.Fatal(err)
+				}
+				for i := range metalKVPageTokens + 2 {
+					if i == 4 {
+						seqs[0], seqs[1] = seqs[1], seqs[0]
+					}
+					if _, err := d.Decode(seqs, []int32{int32(i % 17), 11}); err != nil {
+						t.Fatal(err)
+					}
+					boundary := seqs[0].Len()%metalKVPageTokens == 0 || seqs[1].Len()%metalKVPageTokens == 0
+					if (b.nextDecode != nil) != (async && !boundary) {
+						t.Fatalf("step %d: unexpected staging at lengths %d, %d", i, seqs[0].Len(), seqs[1].Len())
+					}
+				}
+				out, err := d.Logits(seqs, []int32{13, 17})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer out.Free()
+				values := make([]float32, 2*out.Cols())
+				if err := out.DownloadF32(values); err != nil {
+					t.Fatal(err)
+				}
+				return values
+			}
+			if !slices.Equal(run(false), run(true)) {
+				t.Fatal("mixed positions changed logits")
+			}
+		})
+	}
+}

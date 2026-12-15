@@ -218,6 +218,9 @@ func TestBatchedMetalLoRASwitchTargets(t *testing.T) {
 			t.Fatal(err)
 		}
 		out := stepLogits(t, dec, []gpudecode.BatchSequence{seq}, [][]int32{{3, 5}})
+		if b := dec.(*batchedMetalDecoder); b.nextDecode == nil || !slices.Equal(b.nextStates, []uint32{0, uint32(seq.Len())}) {
+			t.Fatal("missing staged decode for the current LoRA sequence")
+		}
 		if layer.qkv.active() != (scales[0] != 0) || layer.down.active() != (scales[1] != 0) {
 			t.Fatalf("wrong active projections for scales %v", scales)
 		}
@@ -227,7 +230,11 @@ func TestBatchedMetalLoRASwitchTargets(t *testing.T) {
 	if layer.down.mask.buf.b != nil {
 		t.Fatal("uploaded a mask for an unused projection")
 	}
+	base := run([]float32{0, 0})
 	second := run([]float32{0, -0.5})
+	if slices.Equal(base, first) || slices.Equal(base, second) {
+		t.Fatal("inactive adapter mix reused a steered result")
+	}
 	if slices.Equal(first, second) {
 		t.Fatal("switching targets had no effect")
 	}
@@ -534,4 +541,70 @@ func TestBatchedMetalLoRARequests(t *testing.T) {
 			t.Error("two scales for one adapter were accepted")
 		}
 	})
+}
+
+func TestMetalPagedLoRAOverlap(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires paged Metal KV")
+	}
+	cfg := nlp.LlamaConfig{Vocab: 128, Ctx: 96, Dim: 256, Heads: 4, KVHeads: 2, Layers: 2, Hidden: 512, Eps: 1e-5, RopeBase: 10000}
+	model, err := nlp.NewLlama(cfg, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta, tensors := nlp.LlamaToGGUF(model)
+	raw := mappedQuantFixture(t, meta, tensors, nil)
+	adapter := loraFixtureAdapter(t, tensors, cfg.Layers, 8, 16, 1, "attn_q", "ffn_down")
+	run := func(async bool) []float32 {
+		dec, err := NewBatchedMetalFromGGUF(raw, 2, 96, WithMetalKVPoolTokens(192), WithMetalLoRA(adapter, 0))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer dec.Close()
+		b := dec.(*batchedMetalDecoder)
+		b.model.ops.asyncEncode = async
+		open := func(scale float32) gpudecode.BatchSequence {
+			seq := dec.NewSequence()
+			if err := seq.(LoRASequence).SetLoRAScales([]float32{scale}); err != nil {
+				t.Fatal(err)
+			}
+			return seq
+		}
+		a, c := open(1), open(-.5)
+		var values []float32
+		step := func(seqs ...gpudecode.BatchSequence) {
+			tokens := []int32{7, 11}
+			logits, err := dec.Logits(seqs, tokens[:len(seqs)])
+			if err != nil {
+				t.Fatal(err)
+			}
+			row := make([]float32, logits.Rows()*logits.Cols())
+			if err := logits.DownloadF32(row); err != nil {
+				t.Fatal(err)
+			}
+			logits.Free()
+			values = append(values, row...)
+			if async && b.nextDecode == nil {
+				t.Fatal("missing staged decode")
+			}
+		}
+		step(a, c)
+		step(a, c)
+		step(c, a)
+		step(a)
+		step(c, a)
+		c.Release()
+		if b.nextDecode != nil {
+			t.Fatal("release retained a staged batch")
+		}
+		c = open(0)
+		step(c, a)
+		step(c, a)
+		a.Release()
+		c.Release()
+		return values
+	}
+	if !slices.Equal(run(false), run(true)) {
+		t.Fatal("reordering or replacing LoRA sequences changed logits")
+	}
 }

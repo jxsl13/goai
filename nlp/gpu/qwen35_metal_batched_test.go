@@ -330,8 +330,9 @@ func TestBatchedQwen35LoneEncodeOverlap(t *testing.T) {
 			t.Fatalf("step %d: asynchronous tokens %v, synchronous tokens %v", step, got, want)
 		}
 		if spec.end-spec.first == 1 {
-			if candidate.nextDecode == nil || candidate.nextSequence != actual[spec.first] ||
-				candidate.nextPosition != actual[spec.first].Len() {
+			seq := actual[spec.first].(*metalBatchSequence)
+			wantState := []uint32{candidate.cacheBase(seq), uint32(seq.Len())}
+			if candidate.nextDecode == nil || !slices.Equal(candidate.nextStates, wantState) {
 				t.Fatalf("step %d: missing next recorder for the active sequence", step)
 			}
 		} else if candidate.nextDecode != nil {
