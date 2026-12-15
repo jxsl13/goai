@@ -599,7 +599,9 @@ func TestMetalContextShiftRetainsPrefix(t *testing.T) {
 		{"contiguous", "llama", 0, false, 65},
 		{"private page", "llama", 32 << 20, false, 65},
 		{"published page", "llama", 32 << 20, true, 64},
-		{"recurrent", "qwen35", 32 << 20, false, 0},
+		{"recurrent paged", "qwen35", 32 << 20, false, 64},
+		{"recurrent contiguous", "qwen35", 0, false, 64},
+		{"recurrent cached", "qwen35", 32 << 20, true, 64},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			raw := batchPrefixFixture(t, tc.arch, ctxSize)
@@ -633,7 +635,7 @@ func TestMetalContextShiftRetainsPrefix(t *testing.T) {
 				if _, err := stream.Next(ctx); err != io.EOF {
 					t.Fatal(err)
 				}
-				if shift != nil && stream.ContextShifts() != 1 {
+				if shift != nil && stream.ContextShifts() != 3 {
 					t.Fatalf("shifts %d", stream.ContextShifts())
 				}
 				return out, sampler.logits, probe.prefilled
@@ -642,20 +644,70 @@ func TestMetalContextShiftRetainsPrefix(t *testing.T) {
 			for i := range prompt {
 				prompt[i] = 5 + i*7%37
 			}
-			out, got, prefilled := run(prompt, 29, &ContextShift{Keep: 65, Discard: 31})
-			if want := 99 + 96 - tc.retained; prefilled != want {
+			out, got, prefilled := run(prompt, 91, &ContextShift{Keep: 65, Discard: 31})
+			if want := 99 + 3*(96-tc.retained); prefilled != want {
 				t.Fatalf("prefilled %d, want %d", prefilled, want)
 			}
-			history := append(slices.Clone(prompt), out[:28]...)
-			kept := slices.Delete(history, 65, 96)
+			kept := slices.Clone(prompt)
+			for _, token := range out[:90] {
+				kept = append(kept, token)
+				if len(kept) == ctxSize {
+					kept = slices.Delete(kept, 65, 96)
+				}
+			}
 			want, ref, _ := run(kept, 1, nil)
-			if out[28] != want[0] || len(got) == 0 || len(got) != len(ref) {
-				t.Fatalf("shifted token %d, fresh %d", out[28], want[0])
+			if out[90] != want[0] || len(got) == 0 || len(got) != len(ref) {
+				t.Fatalf("shifted token %d, fresh %d", out[90], want[0])
 			}
 			for i, v := range got {
 				if !(math.Abs(v-ref[i]) <= .008*max(1, math.Abs(ref[i]))) {
 					t.Fatalf("logit %d: shifted %g fresh %g", i, v, ref[i])
 				}
+			}
+		})
+	}
+}
+
+func TestMetalShiftCheckpointLifetime(t *testing.T) {
+	if _, err := metalFactory(); err != nil {
+		t.Skip(err)
+	}
+	const ctxSize = 128
+	raw := batchPrefixFixture(t, "qwen35", ctxSize)
+	for _, exit := range []string{"release", "invalidate", "close"} {
+		t.Run(exit, func(t *testing.T) {
+			dec, err := NewBatchedQuantMetalFromGGUF(raw, 1, ctxSize, WithMetalKVPoolBytes(32<<20))
+			if err != nil {
+				t.Fatal(err)
+			}
+			b := dec.(*batchedMetalDecoder)
+			defer b.Close()
+			seq := b.NewSequence().(*metalBatchSequence)
+			if err := b.prefillBatchCache([]gpudecode.BatchSequence{seq}, [][]int32{make([]int32, 64)}); err != nil {
+				t.Fatal(err)
+			}
+			b.checkpointBytes = metalPrefixCheckpointBytes
+			seq.rememberShiftState()
+			if seq.retainPrefix(64) != 0 || seq.shiftState.state.b != nil {
+				t.Fatal("retained a prefix without checkpoint space")
+			}
+			b.checkpointBytes = 0
+			seq.rememberShiftState()
+			used := b.checkpointBytes
+			seq.rememberShiftState()
+			if used == 0 || b.checkpointBytes != used || len(b.paged.byHash) != 0 {
+				t.Fatal("checkpoint missing, repeated or published")
+			}
+			switch exit {
+			case "release":
+				seq.Release()
+			case "invalidate":
+				b.invalidateRecurrent(1)
+			case "close":
+				b.Close()
+			}
+			if b.checkpointBytes != 0 || seq.shiftState.state.b != nil {
+				t.Fatal("request checkpoint leaked")
 			}
 		})
 	}

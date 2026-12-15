@@ -75,13 +75,10 @@ func qwenVisionAngles(dst, frequencies []float32, sections [4]int, grid image.Po
 	}
 }
 
-// GenerateQwen35Image replaces one image placeholder with projected image
-// embeddings and generates up to maxNew greedy tokens using the Qwen3.5 Metal
-// decoder. Prefix and suffix are the tokenized parts of the chat prompt around
-// the placeholder, including the vision delimiters. Pass the embeddings and
-// tile grid returned by a Qwen vision projector. The result contains only
-// generated token IDs. This method owns the decoder state for the call.
-func GenerateQwen35Image(d *Decoder, prefix, suffix []int, projected *tensor.Tensor, grid image.Point, maxNew int, opts ...nlp.GenerateOption) ([]int, error) {
+// GenerateQwen35Image places the projected tiles between prefix and suffix
+// and samples up to maxNew tokens. A nil sampler uses device argmax. Sampler
+// history includes the text prompt and generated tokens, excluding image tiles.
+func GenerateQwen35Image(d *Decoder, prefix, suffix []int, projected *tensor.Tensor, grid image.Point, maxNew int, sampler nlp.TokenSampler, opts ...nlp.GenerateOption) ([]int, error) {
 	if d == nil || d.qwen35 == nil || d.ops.name != string(backend.Metal) ||
 		d.qwen35.visionSections == [4]int{} || d.metalKVLayout.pages != 0 {
 		return nil, fmt.Errorf("nlp/gpu: image generation requires a Qwen3.5 Metal decoder with multi-axis rotary metadata and a contiguous cache")
@@ -137,9 +134,29 @@ func GenerateQwen35Image(d *Decoder, prefix, suffix []int, projected *tensor.Ten
 	pos += len(suffix)
 	control := generation.Resolve(opts)
 	out := make([]int, 0, generated)
+	var history []int
+	var logits []float32
+	var scores []float64
+	hostSample := sampler != nil && !fastGreedySampler(sampler)
+	if hostSample {
+		history = append(append(make([]int, 0, len(prefix)+len(suffix)+generated), prefix...), suffix...)
+		logits, scores = make([]float32, d.v), make([]float64, d.v)
+	}
 	for i := range generated {
 		var token int
-		if argmax, ok := d.logits.b.(deviceArgmaxNer); ok {
+		if hostSample {
+			if err := d.logits.b.DownloadF32(logits); err != nil {
+				return nil, err
+			}
+			for j, logit := range logits {
+				scores[j] = float64(logit)
+			}
+			token = sampler.SampleWithHistory(scores, history)
+			if token < 0 || token >= d.v {
+				return nil, fmt.Errorf("nlp/gpu: sampler returned invalid token %d", token)
+			}
+			history = append(history, token)
+		} else if argmax, ok := d.logits.b.(deviceArgmaxNer); ok {
 			var err error
 			token, err = argmax.ArgmaxN(d.v)
 			if err != nil {
@@ -153,7 +170,7 @@ func GenerateQwen35Image(d *Decoder, prefix, suffix []int, projected *tensor.Ten
 			token = sampling.Argmax(logits)
 		}
 		out = append(out, token)
-		if control.Stop(token, nil) || i+1 == generated {
+		if control.Stop(token, sampler) || i+1 == generated {
 			break
 		}
 		if err := d.runPrefillChunk([]int{token}, pos+i, true, false, stage); err != nil {

@@ -5,6 +5,16 @@ import (
 	"slices"
 )
 
+// Keep the checkpoint page-aligned so restoration never has to append
+// into the middle of a published or shared page.
+func (r *scheduledBatchRequest) shiftBoundary(ctxSize int) int {
+	if r.deferredTokens == 0 || r.mtp {
+		return 0
+	}
+	keep := min(r.shift.Keep, ctxSize-4)
+	return keep - keep%sharedPromptBlock
+}
+
 // shiftContexts shifts every running request whose next token would not
 // fit its context, as llama-server does before a decode.
 func (s *BatchScheduler) shiftContexts(running []*scheduledBatchRequest) []*scheduledBatchRequest {

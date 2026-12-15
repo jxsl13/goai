@@ -396,6 +396,11 @@ func (b *batchIteration) build(running []*scheduledBatchRequest, budget, prefill
 	}
 	decoding := false
 	for _, r := range running {
+		if b.prefixCheckpoints && r.pos > 0 && r.pos == r.shiftBoundary(ctxSize) {
+			if seq, ok := r.seq.(interface{ rememberShiftState() }); ok {
+				seq.rememberShiftState()
+			}
+		}
 		final := r.pos+1 == len(r.history)
 		decoding = decoding || final
 		space := cap(r.stream.tokens) - len(r.stream.tokens)
@@ -450,8 +455,13 @@ func (b *batchIteration) build(running []*scheduledBatchRequest, budget, prefill
 		if n <= 0 {
 			continue
 		}
-		if b.prefixCheckpoints && r.reusePrompt && !r.mtp {
-			n = min(n, nextQwenPromptCheckpoint(r.pos, len(r.history)-1)-r.pos)
+		if b.prefixCheckpoints {
+			if r.reusePrompt && !r.mtp {
+				n = min(n, nextQwenPromptCheckpoint(r.pos, len(r.history)-1)-r.pos)
+			}
+			if boundary := r.shiftBoundary(ctxSize); boundary > r.pos {
+				n = min(n, boundary-r.pos)
+			}
 		}
 		if spreadPrefill {
 			// Give each pending prompt a share of the rows in this pass.

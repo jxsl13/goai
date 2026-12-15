@@ -267,6 +267,19 @@ func loadServeModel(ctx context.Context, raw *gguf.RawFileHandle, modelPath stri
 				model.Context, model.Engine, model.Metrics = engine.context, engine, engine.scheduler.Metrics
 				model.LoRA = cfg.lora
 				release = engine.close
+				if cfg.mmproj != "" {
+					images, visionErr := openImageEngine(raw, cfg.mmproj, engine.context, cfg.mmprojOffload)
+					if visionErr != nil {
+						engine.close(false)
+						return model, nil, props, visionErr
+					}
+					model.Vision = &serve.Vision{Engine: images, Start: qwenVisionStart, End: qwenVisionEnd}
+					props.Modalities.Vision = true
+					release = func(drain bool) {
+						engine.close(drain)
+						images.close()
+					}
+				}
 				if engine.admission != nil {
 					props.admission = engine.admission.status
 				}
