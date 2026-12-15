@@ -164,6 +164,7 @@ func (s *BatchScheduler) run() {
 			running = s.admit(step, running)
 			pressureAt = 0
 		}
+		running = s.shiftContexts(running)
 		if err := step.sharePromptPrefixes(concurrentPrefix, running); err != nil {
 			for _, r := range running {
 				r.finish(err)
@@ -171,7 +172,6 @@ func (s *BatchScheduler) run() {
 			running = running[:0]
 			continue
 		}
-		running = s.shiftContexts(running)
 		s.publish(step, running)
 		mode := s.cfg.Speculative
 		switch {
@@ -660,7 +660,7 @@ func (b *batchIteration) emitToken(r *scheduledBatchRequest, token int, scores [
 	r.lastToken = now
 	b.metrics.Generated++
 	r.stream.tokens <- BatchToken{ID: token, Logprobs: scores}
-	if r.control.Stop(token, r.sampler) || len(r.history) == r.end {
+	if r.control.Stop(token, r.sampler) || (len(r.history) == r.end && r.deferredTokens == 0) {
 		r.finish(nil)
 	}
 }

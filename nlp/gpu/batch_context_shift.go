@@ -40,10 +40,22 @@ func (s *BatchScheduler) shiftContext(r *scheduledBatchRequest) error {
 		return fmt.Errorf("nlp/gpu: the context is full and the shift would drop no tokens (keep %d)", keep)
 	}
 	r.history = slices.Delete(r.history, keep, keep+discard)
-	r.end -= discard
+	available := min(discard, r.deferredTokens)
+	r.end -= discard - available
+	r.deferredTokens -= available
 	// Prompt tokens among the dropped ones no longer count as prompt.
 	r.promptLen -= max(0, min(r.promptLen, keep+discard)-keep)
 	r.promptLen = max(r.promptLen, 0)
+	// A draft or a pending lookup prediction still describes the old
+	// history. Truncating the tail cannot remove a gap in its middle.
+	if r.draftSeq != nil {
+		r.draftSeq.Release()
+		r.draftSeq = nil
+		r.draftLen = 0
+	}
+	if r.lookup != nil {
+		*r.lookup = promptLookupGate{}
+	}
 	r.seq.Release()
 	r.seq, r.pos, r.preempted, r.promptRemembered = nil, 0, true, false
 	seq := s.reserve(r)

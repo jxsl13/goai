@@ -128,3 +128,63 @@ func TestBatchSchedulerContextShift(t *testing.T) {
 		t.Fatalf("keep 15: %d tokens, %d shifts, %v", len(got), shifts, err)
 	}
 }
+
+type shiftLookupDecoder struct{ lookupTestDecoder }
+
+func (*shiftLookupDecoder) Ctx() int { return 16 }
+
+func (d *shiftLookupDecoder) verifyLookup(seq gpudecode.BatchSequence, window []int) ([]int, error) {
+	if seq.Len()+len(window) > d.Ctx() {
+		return nil, errors.New("speculative verification crossed the context boundary")
+	}
+	return d.lookupTestDecoder.verifyLookup(seq, window)
+}
+
+type shiftDraftDecoder struct {
+	draftTestDecoder
+	opened int
+}
+
+func (d *shiftDraftDecoder) NewSequence() gpudecode.BatchSequence {
+	d.opened++
+	return d.draftTestDecoder.NewSequence()
+}
+
+func TestContextShiftSpeculation(t *testing.T) {
+	for _, mode := range []SpeculativeMode{SpeculativePromptLookup, SpeculativeDraft} {
+		t.Run(string(mode), func(t *testing.T) {
+			target := &shiftLookupDecoder{lookupTestDecoder{schedulerTestDecoder{slots: 1}}}
+			draft := &shiftDraftDecoder{draftTestDecoder: draftTestDecoder{slots: 1, t: t}}
+			cfg := BatchSchedulerConfig{Speculative: mode}
+			if mode == SpeculativeDraft {
+				cfg.Draft = &DraftModel{Decoder: draft, Max: 6}
+			}
+			s, err := NewBatchScheduler(target, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			ctx := context.Background()
+			prompt := []int{1, 2, 3, 4, 5, 6, 7, 8, 1, 2, 3, 4, 5}
+			stream, err := s.Submit(ctx, BatchRequest{Prompt: prompt, MaxNew: 31, ContextShift: &ContextShift{Keep: 1}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i := range 31 {
+				token, err := stream.Next(ctx)
+				if err != nil || token != 6+i {
+					t.Fatalf("step %d: token %d, error %v", i, token, err)
+				}
+			}
+			if _, err := stream.Next(ctx); err != io.EOF {
+				t.Fatalf("end: %v", err)
+			}
+			if stream.ContextShifts() != 4 || stream.SpeculationStats().Proposed == 0 {
+				t.Fatalf("shifts %d, stats %+v", stream.ContextShifts(), stream.SpeculationStats())
+			}
+			if mode == SpeculativeDraft && (draft.opened != 5 || draft.active != 0) {
+				t.Fatalf("draft sequences opened %d, active %d", draft.opened, draft.active)
+			}
+		})
+	}
+}

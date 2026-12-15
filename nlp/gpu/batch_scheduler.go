@@ -182,6 +182,7 @@ type scheduledBatchRequest struct {
 	sampler             nlp.TokenSampler
 	history             []int
 	end, pos, promptLen int
+	deferredTokens      int // requested output beyond the current context window
 	seq                 gpudecode.BatchSequence
 	submitted           time.Time
 	lastToken           time.Time
@@ -325,14 +326,16 @@ func (s *BatchScheduler) Submit(ctx context.Context, req BatchRequest) (*BatchSt
 	}
 	count := min(req.MaxNew, s.ctxSize-n)
 	var shift *ContextShift
+	deferredTokens := 0
 	if req.ContextShift != nil {
-		if req.ContextShift.Keep < 0 || req.ContextShift.Discard < 0 {
+		if s.ctxSize < 4 || req.ContextShift.Keep < 0 || req.ContextShift.Discard < 0 {
 			return nil, fmt.Errorf("nlp/gpu: invalid context shift %+v", *req.ContextShift)
 		}
-		copied := *req.ContextShift
-		shift, count = &copied, req.MaxNew
+		// All speculative paths use end to bound their verification window.
+		// Expose additional output only after a shift makes room for it.
+		shift, deferredTokens = new(*req.ContextShift), req.MaxNew-count
 	}
-	if count <= 0 {
+	if count <= 0 && deferredTokens == 0 {
 		close(t.tokens)
 		return t, nil
 	}
@@ -347,7 +350,7 @@ func (s *BatchScheduler) Submit(ctx context.Context, req BatchRequest) (*BatchSt
 	st := &scheduledBatchRequest{
 		ctx: ctx, stopWake: context.AfterFunc(ctx, s.signal), stream: t,
 		sampler: req.Sampler, control: control, history: history,
-		end: n + count, promptLen: n, submitted: time.Now(), logprobs: logprobs,
+		end: n + count, deferredTokens: deferredTokens, promptLen: n, submitted: time.Now(), logprobs: logprobs,
 		mtp: mtp, shift: shift, drafts: drafts, reusePrompt: reusePrompt, logitBias: maps.Clone(req.LogitBias), lora: slices.Clone(req.LoRA),
 	}
 	if lookup {

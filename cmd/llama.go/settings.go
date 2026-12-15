@@ -865,9 +865,6 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	if cfg.generation.Keep < -1 {
 		return cfg, fmt.Errorf("llama.go: --keep must be at least -1")
 	}
-	if cfg.contextShift && cfg.cpuOnly {
-		return cfg, fmt.Errorf("llama.go: --context-shift needs Metal generation")
-	}
 	return cfg, nil
 }
 
@@ -886,6 +883,9 @@ func (cfg settings) validateNoAdapters() error {
 }
 
 func (cfg settings) validateCPUSettings() error {
+	if cfg.contextShift {
+		return fmt.Errorf("llama.go: --context-shift needs Metal generation")
+	}
 	if err := cfg.validateNoAdapters(); err != nil {
 		return err
 	}

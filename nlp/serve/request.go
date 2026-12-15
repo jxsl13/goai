@@ -834,7 +834,7 @@ func (s *server) contextShift(req completionRequest, promptTokens int) (*gpu.Con
 	if keep == -1 {
 		keep = promptTokens
 	}
-	if s.cfg.BOS != nil {
+	if s.cfg.BOS != nil && keep < math.MaxInt {
 		keep++
 	}
 	return &gpu.ContextShift{Keep: keep, Discard: discard}, nil
