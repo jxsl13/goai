@@ -203,6 +203,11 @@ one Metal batch, and the prompt cache is kept apart per adapter mix. Adapters
 need Metal generation with a dense Llama-style model (llama, qwen2, qwen3 and
 similar); MoE, Qwen3.5 and CPU-only serving refuse them at startup.
 
+Startup reserves adapter weights and per-row scratch before choosing the
+KV pool, including for adapters loaded at scale zero. Calibration uses
+the configured scales and distinguishes adapter ranks and targets in
+its cache. The weight estimate in `/props` includes the adapter stacks.
+
 ## Model sources
 
 Use `--model` for a local GGUF. For a split checkpoint, pass its first

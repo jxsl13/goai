@@ -43,13 +43,14 @@ type metalLoRAAdapter struct {
 
 // metalLoRA holds the stacked adapter factors of every layer.
 type metalLoRA struct {
-	defaults []float32
-	layers   []loraLayer
-	masks    []*loraMask
-	scratch  [1]growBuffer // rows × max R
-	maxR     int
-	host     []float32
-	active   bool
+	weightBytes int64
+	defaults    []float32
+	layers      []loraLayer
+	masks       []*loraMask
+	scratch     [1]growBuffer // rows × max R
+	maxR        int
+	host        []float32
+	active      bool
 }
 
 // loraLayer groups the adapted projections by input: q/k/v share one A
@@ -100,6 +101,17 @@ func (b *batchedMetalDecoder) setupLoRA(adapters []metalLoRAAdapter) error {
 		return fmt.Errorf("nlp/gpu: LoRA adapters need a dense pre-norm SwiGLU model: %s", reason)
 	}
 	l := &metalLoRA{}
+	if err := l.buildLayers(adapters, len(d.blocks), d.d, d.qDim, d.kvDim, d.hidden, d); err != nil {
+		l.release()
+		return err
+	}
+	b.lora = l
+	return nil
+}
+
+// With no decoder, plan the same stacks without allocating factor buffers.
+// Reserve grouped QKV bands until the device selects its projection kernels.
+func (l *metalLoRA) buildLayers(adapters []metalLoRAAdapter, layers, dim, q, kv, hidden int, d *Decoder) error {
 	used := map[string]bool{}
 	for _, a := range adapters {
 		if a.adapter == nil || len(a.adapter.Pairs) == 0 {
@@ -110,40 +122,36 @@ func (b *batchedMetalDecoder) setupLoRA(adapters []metalLoRAAdapter) error {
 		}
 		l.defaults = append(l.defaults, a.scale)
 	}
-	newBuffer := d.ops.newBuffer
-	for i := range d.blocks {
+	for i := range layers {
 		prefix := "blk." + strconv.Itoa(i) + "."
 		group := func(in int, fused bool, targets ...loraTarget) (*loraGroup, error) {
-			return l.buildGroup(newBuffer, d.ops.uploadQWeight, adapters, prefix, in, fused, targets, used)
+			return l.buildGroup(d, adapters, prefix, in, fused, targets, used)
 		}
 		l.layers = append(l.layers, loraLayer{})
 		ll := &l.layers[i]
 		var err error
-		ll.qkv, err = group(d.d, d.blocks[i].wqkvPrefill != nil,
-			loraTarget{"attn_q.weight", d.qDim}, loraTarget{"attn_k.weight", d.kvDim}, loraTarget{"attn_v.weight", d.kvDim})
+		ll.qkv, err = group(dim, d == nil || d.blocks[i].wqkvPrefill != nil,
+			loraTarget{"attn_q.weight", q}, loraTarget{"attn_k.weight", kv}, loraTarget{"attn_v.weight", kv})
 		if err == nil {
-			ll.o, err = group(d.qDim, false, loraTarget{"attn_output.weight", d.d})
+			ll.o, err = group(q, false, loraTarget{"attn_output.weight", dim})
 		}
 		if err == nil {
-			ll.gateUp, err = group(d.d, false, loraTarget{"ffn_gate.weight", d.hidden}, loraTarget{"ffn_up.weight", d.hidden})
+			ll.gateUp, err = group(dim, false, loraTarget{"ffn_gate.weight", hidden}, loraTarget{"ffn_up.weight", hidden})
 		}
 		if err == nil {
-			ll.down, err = group(d.hidden, false, loraTarget{"ffn_down.weight", d.d})
+			ll.down, err = group(hidden, false, loraTarget{"ffn_down.weight", dim})
 		}
 		if err != nil {
-			l.release()
 			return err
 		}
 	}
 	for ai, a := range adapters {
 		for _, name := range a.adapter.Names() {
 			if !used[strconv.Itoa(ai)+"/"+name] {
-				l.release()
 				return fmt.Errorf("nlp/gpu: LoRA adapter %d adapts %s, which batched Metal LoRA does not support", ai, name)
 			}
 		}
 	}
-	b.lora = l
 	return nil
 }
 
@@ -182,7 +190,7 @@ func loraIneligible(d *Decoder, b *batchedMetalDecoder) string {
 // buildGroup stacks the factors of every adapter for one input group. A has
 // one column per (adapter, target, rank) triple; B maps that column back to
 // the target's output columns, scaled by the adapter's alpha/rank.
-func (l *metalLoRA) buildGroup(newBuffer func([]float32) (buffer, error), uploadWeight func([]byte, uint32, int, int) (qweight, error), adapters []metalLoRAAdapter, prefix string,
+func (l *metalLoRA) buildGroup(d *Decoder, adapters []metalLoRAAdapter, prefix string,
 	in int, fused bool, targets []loraTarget, used map[string]bool) (*loraGroup, error) {
 	type column struct {
 		pair   nlp.LoRAPair
@@ -200,8 +208,11 @@ func (l *metalLoRA) buildGroup(newBuffer func([]float32) (buffer, error), upload
 				continue
 			}
 			used[strconv.Itoa(ai)+"/"+name] = true
+			if pair.A == nil || pair.B == nil || pair.A.Ndim() != 2 || pair.B.Ndim() != 2 {
+				return nil, fmt.Errorf("nlp/gpu: LoRA %s requires two matrices", name)
+			}
 			as, bs := pair.A.Shape(), pair.B.Shape()
-			if as[1] != in || bs[0] != t.width {
+			if as[0] < 1 || as[0] != bs[1] || as[1] != in || bs[0] != t.width {
 				return nil, fmt.Errorf("nlp/gpu: LoRA %s is [%d, %d] for a [%d, %d] weight", name, bs[0], as[1], t.width, in)
 			}
 			cols = append(cols, column{pair, float32(a.adapter.Factor(pair.Rank())), index})
@@ -216,7 +227,6 @@ func (l *metalLoRA) buildGroup(newBuffer func([]float32) (buffer, error), upload
 	if r == 0 {
 		return nil, nil
 	}
-	a := make([]byte, 4*in*r)
 	g := &loraGroup{in: in, r: r, mask: l.maskFor(widths)}
 	outputs := make([]loraOutput, len(targets))
 	for i, target := range targets {
@@ -228,6 +238,23 @@ func (l *metalLoRA) buildGroup(newBuffer func([]float32) (buffer, error), upload
 			g.stride += target.width
 		}
 	}
+	l.maxR = max(l.maxR, r)
+	if d == nil {
+		width := int64(in) + int64(g.stride)
+		if !fused {
+			for i, target := range targets {
+				if present[i] {
+					width += int64(target.width)
+				}
+			}
+		}
+		if width <= 0 || int64(r) > (math.MaxInt64-l.weightBytes)/4/width {
+			return nil, fmt.Errorf("nlp/gpu: LoRA weights exceed addressable memory")
+		}
+		l.weightBytes += 4 * int64(r) * width
+		return g, nil
+	}
+	a := make([]byte, 4*in*r)
 	packed := make([]float32, r*g.stride)
 	separate := make([][]float32, len(targets))
 	if !fused {
@@ -257,11 +284,11 @@ func (l *metalLoRA) buildGroup(newBuffer func([]float32) (buffer, error), upload
 		c += rank
 	}
 	var err error
-	if g.a, err = uploadWeight(a, 0, r, in); err != nil { // GGUF type 0 = F32
+	if g.a, err = d.ops.uploadQWeight(a, 0, r, in); err != nil { // GGUF type 0 = F32
 		return nil, err
 	}
 	if fused {
-		if g.fused, err = newBuffer(packed); err != nil {
+		if g.fused, err = d.ops.newBuffer(packed); err != nil {
 			g.release()
 			return nil, err
 		}
@@ -271,14 +298,13 @@ func (l *metalLoRA) buildGroup(newBuffer func([]float32) (buffer, error), upload
 			continue
 		}
 		if !fused {
-			if output.b, err = newBuffer(separate[i]); err != nil {
+			if output.b, err = d.ops.newBuffer(separate[i]); err != nil {
 				g.release()
 				return nil, err
 			}
 		}
 		g.outs = append(g.outs, output)
 	}
-	l.maxR = max(l.maxR, r)
 	return g, nil
 }
 

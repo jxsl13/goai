@@ -56,7 +56,7 @@ func TestOverrideKV(t *testing.T) {
 		}
 	}
 	for _, value := range []string{
-		"novalue", "k=int", "k=int:1x", "k=bool:yes", "k=double:1", "=int:1",
+		"novalue", "k=str", "k=float:NaN", "k=float:Inf", "k=int", "k=int:1x", "k=bool:yes", "k=double:1", "=int:1",
 		strings.Repeat("k", 128) + "=int:1", "k=str:" + strings.Repeat("v", 128),
 	} {
 		if _, err := parseSettings([]string{"-m", "fixture.gguf", "--override-kv", value}, io.Discard, noEnvironment); err == nil {

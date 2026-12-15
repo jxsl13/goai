@@ -18,7 +18,7 @@ import (
 // Weights includes the mapped embedding and optional draft tensors. MetalWeights
 // estimates the buffers Metal retains for the target stack at construction.
 type ModelMemory struct {
-	// Weights is the total byte count of the checkpoint tensors.
+	// Weights includes the checkpoint tensors and resident adapter stacks.
 	Weights int64
 	// MetalWeights estimates the weight buffers retained at construction.
 	MetalWeights int64
@@ -66,11 +66,17 @@ type DraftMemory struct {
 
 // ProfileGGUF estimates mapped Metal decoder memory before allocation,
 // including dense, recurrent, windowed, and mixture-of-experts layouts.
-func ProfileGGUF(raw *gguf.RawFileHandle) (ModelMemory, error) {
+// Pass [WithMetalLoRA] for each adapter, including those initially disabled.
+// Pool and weight-cache budgets are applied separately by [ModelMemory.PlanMetalMemory].
+func ProfileGGUF(raw *gguf.RawFileHandle, options ...MetalBatchOption) (ModelMemory, error) {
 	if raw == nil || raw.RawFile == nil {
 		return ModelMemory{}, fmt.Errorf("nlp/gpu: missing GGUF for memory profile")
 	}
-	memory, err := profileMetalGGUF(raw)
+	var config metalBatchConfig
+	for _, option := range options {
+		option(&config)
+	}
+	memory, err := profileMetalGGUF(raw, config.lora)
 	if err != nil {
 		return ModelMemory{}, err
 	}
@@ -78,7 +84,13 @@ func ProfileGGUF(raw *gguf.RawFileHandle) (ModelMemory, error) {
 	return memory, nil
 }
 
-func profileMetalGGUF(raw *gguf.RawFileHandle) (ModelMemory, error) {
+func profileMetalGGUF(raw *gguf.RawFileHandle, adapters []metalLoRAAdapter) (ModelMemory, error) {
+	if len(adapters) > 0 {
+		arch, _ := raw.Metadata["general.architecture"].(string)
+		if !MetalSupportsBatching(arch) || arch == "qwen35" || arch == "qwen35moe" || arch == "gemma3" {
+			return ModelMemory{}, fmt.Errorf("nlp/gpu: LoRA requires a dense pre-norm SwiGLU decoder, got %s", arch)
+		}
+	}
 	switch raw.Metadata["general.architecture"] {
 	case "deepseek2":
 		model, err := nlp.QuantDeepSeekV2FromMappedGGUF(raw)
@@ -146,7 +158,7 @@ func profileMetalGGUF(raw *gguf.RawFileHandle) (ModelMemory, error) {
 			return ModelMemory{}, err
 		}
 		defer model.Close()
-		return denseMemoryProfile(raw, model)
+		return denseMemoryProfile(raw, model, adapters...)
 	}
 }
 
@@ -249,7 +261,7 @@ func decoderScratchBytes(dim, q, kv, hidden, experts, shared int, fusedQKV, bias
 	return bytes
 }
 
-func denseMemoryProfile(raw *gguf.RawFileHandle, model *nlp.QuantLlama) (ModelMemory, error) {
+func denseMemoryProfile(raw *gguf.RawFileHandle, model *nlp.QuantLlama, adapters ...metalLoRAAdapter) (ModelMemory, error) {
 	c := model.Config
 	m := newMemoryProfile(raw, len(model.Blocks))
 	m.TrainedContext = c.Ctx
@@ -265,6 +277,22 @@ func denseMemoryProfile(raw *gguf.RawFileHandle, model *nlp.QuantLlama) (ModelMe
 	}
 	m.ScratchPerRow = decoderScratchBytes(c.Dim, c.Heads*width, heads*width, c.Hidden, 0, 0, true,
 		c.ResidualMult != 0 && c.ResidualMult != 1)
+	if len(adapters) > 0 {
+		var layout metalLoRA
+		if err := layout.buildLayers(adapters, len(model.Blocks), c.Dim, c.Heads*width, heads*width, c.Hidden, nil); err != nil {
+			return ModelMemory{}, err
+		}
+		if layout.weightBytes > math.MaxInt64-max(m.Weights, m.MetalWeights) {
+			return ModelMemory{}, fmt.Errorf("nlp/gpu: model and LoRA weights exceed addressable memory")
+		}
+		m.Weights += layout.weightBytes
+		m.MetalWeights += layout.weightBytes
+		// One reusable projection and one scale buffer per distinct layout.
+		m.ScratchPerRow += 4 * int64(layout.maxR)
+		for _, mask := range layout.masks {
+			m.ScratchPerRow += 4 * int64(mask.r)
+		}
+	}
 	m.FixedScratch = m.ScratchPerRow + 4*int64(c.Vocab) + 2*int64(width)
 	return m, nil
 }

@@ -29,13 +29,21 @@ func parseKVOverrides(value string) ([]kvOverride, error) {
 		if !ok || key == "" || len(key) >= 128 {
 			return nil, fmt.Errorf("malformed KV override %q, want KEY=TYPE:VALUE", item)
 		}
-		kind, raw, _ := strings.Cut(typed, ":")
+		kind, raw, ok := strings.Cut(typed, ":")
+		if !ok {
+			return nil, fmt.Errorf("malformed KV override %q, want KEY=TYPE:VALUE", item)
+		}
 		var v any
 		switch kind {
 		case "int":
 			v, err = strconv.ParseInt(raw, 10, 64)
 		case "float":
-			v, err = strconv.ParseFloat(raw, 64)
+			var number float64
+			number, err = strconv.ParseFloat(raw, 64)
+			if math.IsNaN(number) || math.IsInf(number, 0) {
+				err = fmt.Errorf("expected a finite number")
+			}
+			v = number
 		case "bool":
 			if raw != "true" && raw != "false" {
 				err = fmt.Errorf("want true or false")
@@ -142,7 +150,7 @@ func overrideValue(old, value any) (any, error) {
 		switch old.(type) {
 		case nil, float32:
 			f := float32(v)
-			return f, check(!math.IsInf(float64(f), 0) || math.IsInf(v, 0))
+			return f, check(!math.IsInf(float64(f), 0))
 		case float64:
 			return v, nil
 		}
@@ -160,7 +168,7 @@ func overrideValue(old, value any) (any, error) {
 
 func check(ok bool) error {
 	if !ok {
-		return fmt.Errorf("value out of range for the model's integer type")
+		return fmt.Errorf("value out of range for the model's numeric type")
 	}
 	return nil
 }

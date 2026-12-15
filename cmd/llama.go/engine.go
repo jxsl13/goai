@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"os"
 	"time"
@@ -29,12 +30,8 @@ func (e metalEngine) Submit(ctx context.Context, req gpu.BatchRequest) (serve.St
 
 func openPlannedEngine(raw *gguf.RawFileHandle, cfg settings, startup startupPlan) (metalEngine, error) {
 	plan := startup.Plan
-	adapters, err := readLoRAAdapters(raw, cfg.lora)
-	if err != nil {
-		return metalEngine{}, err
-	}
 	restoreCache := configureServingWeightCache(plan.WeightCacheBytes)
-	dec, err := openPlannedDecoder(raw, cfg, plan, plan.WeightCacheBytes > 0, adapters...)
+	dec, err := openPlannedDecoder(raw, cfg, plan, plan.WeightCacheBytes > 0)
 	if err != nil {
 		restoreCache()
 		return metalEngine{}, err
@@ -88,22 +85,32 @@ func (e metalEngine) close(clean bool) {
 	}
 }
 
-// readLoRAAdapters reads the --lora adapters and checks that each was made
-// for the model's architecture.
-func readLoRAAdapters(raw *gguf.RawFileHandle, list []serve.LoRAAdapter) ([]*nlp.LoRAAdapter, error) {
+// loadAdapters prepares one set of factors for planning, calibration and serving.
+// Calibration depends on the active scales, adapted projections and ranks.
+func (cfg *settings) loadAdapters(raw *gguf.RawFileHandle) error {
+	if len(cfg.lora) == 0 {
+		return nil
+	}
 	arch, _ := raw.Metadata["general.architecture"].(string)
-	adapters := make([]*nlp.LoRAAdapter, len(list))
-	for i, a := range list {
+	options := make([]gpu.MetalBatchOption, 0, len(cfg.lora))
+	layout := sha256.New()
+	for _, a := range cfg.lora {
 		adapter, err := nlp.ReadLoRAGGUF(a.Path)
 		if err != nil {
-			return nil, fmt.Errorf("llama.go: --lora %s: %w", a.Path, err)
+			return fmt.Errorf("llama.go: --lora %s: %w", a.Path, err)
 		}
 		if adapter.Arch != "" && adapter.Arch != arch {
-			return nil, fmt.Errorf("llama.go: --lora %s is for %s, the model is %s", a.Path, adapter.Arch, arch)
+			return fmt.Errorf("llama.go: --lora %s is for %s, the model is %s", a.Path, adapter.Arch, arch)
 		}
-		adapters[i] = adapter
+		options = append(options, gpu.WithMetalLoRA(adapter, a.Scale))
+		fmt.Fprintf(layout, "scale=%g\n", a.Scale)
+		for _, name := range adapter.Names() {
+			fmt.Fprintf(layout, "%q=%d\n", name, adapter.Pairs[name].Rank())
+		}
 	}
-	return adapters, nil
+	cfg.loraOptions = options
+	cfg.loraLayout = fmt.Sprintf("%x", layout.Sum(nil))
+	return nil
 }
 
 func plannedSchedulerConfig(cfg settings, plan Plan) gpu.BatchSchedulerConfig {
@@ -119,19 +126,17 @@ func plannedSchedulerConfig(cfg settings, plan Plan) gpu.BatchSchedulerConfig {
 
 // openPlannedDecoder opens the planned Metal decoder. LoRA adapters need the
 // batched decoder, which then serves each request at its own scales.
-func openPlannedDecoder(raw *gguf.RawFileHandle, cfg settings, plan Plan, cache bool, adapters ...*nlp.LoRAAdapter) (gpudecode.BatchedLlama, error) {
+func openPlannedDecoder(raw *gguf.RawFileHandle, cfg settings, plan Plan, cache bool) (gpudecode.BatchedLlama, error) {
 	if plan.Capacity < 1 || plan.MaxContext < 1 {
 		return nil, fmt.Errorf("llama.go: invalid planned Metal capacity")
 	}
-	batched := plan.Capacity > 1 || plan.Speculation == gpu.SpeculativeMTP || plan.PoolBytes > 0 || cache || len(adapters) != 0
+	batched := plan.Capacity > 1 || plan.Speculation == gpu.SpeculativeMTP || plan.PoolBytes > 0 || cache || len(cfg.loraOptions) != 0
 	switch {
 	case batched && cfg.planning.q8KV:
 		return nil, fmt.Errorf("llama.go: Q8 Metal KV requires one contiguous sequence slot")
 	case batched:
 		options := []gpu.MetalBatchOption{gpu.WithMetalKVPoolBytes(plan.PoolBytes), gpu.WithMetalBatchWeightCache(cache)}
-		for _, a := range adapters {
-			options = append(options, gpu.WithMetalLoRA(a, 0)) // serve sends every request's scales
-		}
+		options = append(options, cfg.loraOptions...)
 		return gpu.NewBatchedMetalFromGGUF(raw, plan.Capacity, plan.MaxContext, options...)
 	case cfg.planning.q8KV:
 		return gpu.NewSingleMetalBatchDecoder(raw, plan.MaxContext, gpu.WithQwen35Q8KV())

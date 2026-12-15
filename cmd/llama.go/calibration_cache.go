@@ -22,6 +22,8 @@ import (
 const calibrationVersion = 1
 
 type calibrationKey struct {
+	MetadataOverrides                              string `json:",omitempty"`
+	LoRALayout                                     string `json:",omitempty"`
 	Version                                        int
 	Revision, GoVersion, Model, GPUName, OSVersion string
 	GPUCores                                       int
@@ -34,12 +36,22 @@ type calibrationKey struct {
 
 func makeCalibrationKey(raw *gguf.RawFileHandle, path string, host hwprobe.Host, cfg settings) (calibrationKey, error) {
 	key := calibrationKey{
-		Version: calibrationVersion,
+		Version: calibrationVersion, LoRALayout: cfg.loraLayout,
 		GPUName: host.GPUName, GPUCores: host.GPUCores, OSVersion: host.OSVersion,
 		OnBattery: host.OnBattery, LowPower: host.LowPower, Q8: cfg.planning.q8KV,
 		Parallel: cfg.parallel, Context: cfg.totalContext, SlotContext: cfg.slotContext,
 		PoolBytes: cfg.kvPoolBytes, LoadMode: int(cfg.loadMode),
 		Profile: cfg.planning.profile, MinStreamTPS: cfg.planning.minStreamTPS,
+	}
+	// The checkpoint fingerprint only covers the original file. Include
+	// overrides before either the local or verified-download cache lookup.
+	if len(cfg.kvOverrides) > 0 || cfg.ropeFreqBase != 0 || cfg.ropeFreqScale != 0 || cfg.ropeScaling != "" {
+		digest := sha256.New()
+		for _, override := range cfg.kvOverrides {
+			fmt.Fprintf(digest, "%q %T %#v\n", override.key, override.value, override.value)
+		}
+		fmt.Fprintf(digest, "rope %g %g %q", cfg.ropeFreqBase, cfg.ropeFreqScale, cfg.ropeScaling)
+		key.MetadataOverrides = hex.EncodeToString(digest.Sum(nil))
 	}
 	if cfg.userSet["kv-unified"] {
 		if cfg.unifiedKV {
