@@ -1,9 +1,11 @@
 package main
 
 import (
+	"errors"
 	"testing"
 	"time"
 
+	"github.com/jxsl13/goai/backend/gpudecode"
 	"github.com/jxsl13/goai/nlp/gpu"
 )
 
@@ -30,5 +32,46 @@ func TestPlannedSchedulerUsesAdmissionAndMixedRowBudget(t *testing.T) {
 	plan.Admission.Adaptive = false
 	if cfg := plannedSchedulerConfig(settings{}, plan); cfg.Admit != nil {
 		t.Fatal("an explicit hard cap must run without an adaptive admission callback")
+	}
+}
+
+func TestWarmupToken(t *testing.T) {
+	meta := map[string]any{"tokenizer.ggml.tokens": make([]any, 4), "tokenizer.ggml.bos_token_id": uint32(1), "tokenizer.ggml.eos_token_id": uint32(2), "tokenizer.ggml.cls_token_id": uint32(3)}
+	for i, key := range []string{"bos", "eos", "cls"} {
+		if got := warmupToken(meta); got != i+1 {
+			t.Fatalf("expected %s, got %d", key, got)
+		}
+		meta["tokenizer.ggml."+key+"_token_id"] = uint32(4)
+	}
+	if warmupToken(meta) != 0 {
+		t.Fatal("expected token zero without valid markers")
+	}
+}
+
+type warmupProbe struct {
+	gpudecode.BatchedLlama
+	released bool
+	failure  error
+	token    int32
+}
+
+func (p *warmupProbe) NewSequence() gpudecode.BatchSequence { return p }
+func (p *warmupProbe) Len() int                             { return 0 }
+func (p *warmupProbe) Release()                             { p.released = true }
+func (p *warmupProbe) Decode(active []gpudecode.BatchSequence, tokens []int32) ([]int32, error) {
+	if len(active) != 1 || active[0] != p || len(tokens) != 1 || p.released {
+		return nil, errors.New("invalid warmup step")
+	}
+	p.token = tokens[0]
+	return nil, p.failure
+}
+
+func TestWarmMetalDecoderReleasesSequence(t *testing.T) {
+	for _, failure := range []error{nil, errors.New("decode failed")} {
+		probe := &warmupProbe{failure: failure}
+		err := warmMetalDecoder(probe, 7)
+		if !errors.Is(err, failure) || !probe.released || probe.token != 7 {
+			t.Fatalf("warmup got token %d, released %t, error %v", probe.token, probe.released, err)
+		}
 	}
 }
