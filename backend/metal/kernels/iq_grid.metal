@@ -5,6 +5,7 @@ constant ushort format [[function_constant(0)]];
 constant ushort outputRows [[function_constant(1)]];
 constant bool fullGroups [[function_constant(2)]];
 constant bool advanceIQ2SBlocks [[function_constant(3)]];
+constant bool prebiasedIQ1M [[function_constant(4)]];
 
 inline uint parity_signs(uint bits) {
     return bits | ((popcount(bits) & 1u) << 7);
@@ -24,7 +25,7 @@ inline uint read_u32(device const uchar *p) {
 inline half4 ternary_values(uint word, half bias) {
     const uint2 lanes = (uint2(word, word >> 8) & 0x00ff00ffu) | 0x58005800u;
     half4 decoded = as_type<half4>(lanes) - bias;
-    // IQ1_M reads the input in wire order and permutes the weight lanes.
+    // The compact IQ1_M table stores codes in wire order.
     return format == 29 ? decoded.xzyw : decoded;
 }
 
@@ -146,10 +147,19 @@ inline float band_dot(device const uchar *w, uint band, thread const float4 *x,
         #pragma clang loop unroll(full)
         for (ushort j = 0; j < 4; ++j) {
             TernaryGroup g = ternary_group(w, b, band, j);
-            uint2 words = grid[g.index];
-            half bias = half(128.f + g.bias);
-            float dot8 = dot(x[2 * j], float4(ternary_values(words.x, bias))) +
-                         dot(x[2 * j + 1], float4(ternary_values(words.y, bias)));
+            float dot8;
+            if (prebiasedIQ1M) {
+                // IQ1_M stages half weights with the smaller bias already subtracted.
+                uint4 words = uint4(((threadgroup const packed_uint4 *)grid)[g.index]);
+                half correction = g.bias > 1.0f ? 0.25h : 0.0h;
+                dot8 = dot(x[2 * j], float4(as_type<half4>(words.xy) - correction)) +
+                       dot(x[2 * j + 1], float4(as_type<half4>(words.zw) - correction));
+            } else {
+                uint2 words = grid[g.index];
+                half bias = half(128.f + g.bias);
+                dot8 = dot(x[2 * j], float4(ternary_values(words.x, bias))) +
+                       dot(x[2 * j + 1], float4(ternary_values(words.y, bias)));
+            }
             sum += g.factor * dot8;
         }
         return sum * b.d;
@@ -223,10 +233,11 @@ kernel void iq_grid_decode(device const float4 *input [[buffer(0)]],
     const ushort entries = format == 18 ? 256 : format == 16 || format == 21 ? 512 :
                            format == 17 ? 1024 : 2048;
     if (ternary_grid()) {
-        // Copy four IQ1 entries at a time before any lane looks up a code.
+        // A 32-byte copy holds two IQ1_M entries or four IQ1_S entries.
+        const uint copies = prebiasedIQ1M ? entries / 2 : entries / 4;
         device const packed_ulong4 *source = (device const packed_ulong4 *)grid;
         threadgroup packed_ulong4 *dest = (threadgroup packed_ulong4 *)local;
-        for (uint i = tid; i < entries / 4; i += 32 * groups) dest[i] = source[i];
+        for (uint i = tid; i < copies; i += 32 * groups) dest[i] = source[i];
     } else if (paired_signed_grid()) {
         device const packed_uint4 *source = (device const packed_uint4 *)grid;
         threadgroup packed_uint4 *pairs = (threadgroup packed_uint4 *)local;
@@ -250,7 +261,7 @@ kernel void iq_grid_decode(device const float4 *input [[buffer(0)]],
         #pragma clang loop unroll(full)
         for (ushort j = 0; j < 8; ++j) {
             float4 value = advanceIQ2SBlocks ? inputBlock[laneOffset + j] : input[i * 8 + j];
-            x[j] = format == 29 ? value : value.xzyw;
+            x[j] = format == 29 && !prebiasedIQ1M ? value : value.xzyw;
         }
         #pragma clang loop unroll(full)
         for (ushort row = 0; row < outputRows; ++row) {
