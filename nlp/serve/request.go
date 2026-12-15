@@ -44,7 +44,12 @@ type generationRequest struct {
 	stops     []string
 	tools     []json.RawMessage
 	ignoreEOS bool
+	// logprobs reports each generated token's log probability.
+	logprobs bool
 }
+
+// maxTopLogprobs is the most candidates the batch scheduler reports.
+const maxTopLogprobs = 20
 
 var errContext = errors.New("context length exceeded")
 
@@ -60,9 +65,11 @@ func (s *server) prepare(req completionRequest, chat bool) (generationRequest, e
 	if req.StreamOptions != nil && !req.Stream {
 		return out, fmt.Errorf("stream_options requires stream=true")
 	}
-	if hasJSONValue(req.Logprobs) && string(req.Logprobs) != "false" {
-		return out, fmt.Errorf("logprobs is unsupported; omit it or set it to false")
+	top, lpErr := parseLogprobs(req.Logprobs, req.TopLogprobs, chat)
+	if lpErr != nil {
+		return out, lpErr
 	}
+	out.logprobs = top >= 0
 	if f := req.ResponseFormat; f != nil {
 		if !chat || (f.Type != "text" && f.Type != "json_object" && f.Type != "json_schema") {
 			return out, fmt.Errorf("response_format supports text, json_object and json_schema on chat completions")
@@ -191,6 +198,9 @@ func (s *server) prepare(req completionRequest, chat bool) (generationRequest, e
 	}
 	out.batch = gpu.BatchRequest{Prompt: prompt, MaxNew: maxNew, Sampler: sampler,
 		LogitBias: bias, CachePrompt: req.CachePrompt, Options: options}
+	if out.logprobs {
+		out.batch.Logprobs = &top
+	}
 	out.batch.DisableSpeculation = req.Speculative != nil && !*req.Speculative
 	if out.batch.LoRA, err = s.requestLoRA(req.LoRA); err != nil {
 		return out, err
@@ -565,4 +575,44 @@ func jsonContainsMarker(raw []byte, contains func(string) bool) bool {
 			return true
 		}
 	}
+}
+
+// parseLogprobs returns the number of top candidates to report, or -1 when
+// the request asks for no logprobs. Chat requests use logprobs: true with
+// top_logprobs; text completions use logprobs: N. Like llama-server, counts
+// above the supported maximum are clamped.
+func parseLogprobs(raw json.RawMessage, top *int, chat bool) (int, error) {
+	if !chat {
+		if top != nil {
+			return -1, fmt.Errorf("top_logprobs applies to chat completions; use logprobs: N")
+		}
+		if !hasJSONValue(raw) {
+			return -1, nil
+		}
+		var n int
+		if err := json.Unmarshal(raw, &n); err != nil || n < 0 {
+			return -1, fmt.Errorf("logprobs must be a nonnegative integer")
+		}
+		return min(n, maxTopLogprobs), nil
+	}
+	enabled := false
+	if hasJSONValue(raw) {
+		if err := json.Unmarshal(raw, &enabled); err != nil {
+			return -1, fmt.Errorf("logprobs must be a boolean")
+		}
+	}
+	if top != nil && !enabled {
+		return -1, fmt.Errorf("top_logprobs requires logprobs to be set to true")
+	}
+	if !enabled {
+		return -1, nil
+	}
+	n := 0
+	if top != nil {
+		if *top < 0 {
+			return -1, fmt.Errorf("top_logprobs must be nonnegative")
+		}
+		n = min(*top, maxTopLogprobs)
+	}
+	return n, nil
 }
