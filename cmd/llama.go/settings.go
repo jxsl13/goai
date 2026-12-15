@@ -43,6 +43,9 @@ type settings struct {
 	generation                                serve.GenerationDefaults
 	userSet                                   map[string]bool
 	planning                                  plannerSettings
+	// compatNotes lists the llama-server options that were accepted without
+	// effect, printed once at startup.
+	compatNotes []string
 }
 
 func parseSettings(args []string, output io.Writer, lookupEnv func(string) (string, bool)) (settings, error) {
@@ -60,6 +63,14 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	var maxNew, topK int
 	var timeoutSeconds int64
 	var temp, topP, minP, repetition, presence, frequency float64
+	var typical, topNSigma, xtcProbability, xtcThreshold float64
+	var repeatLastN int
+	var specType, cacheTypeK, cacheTypeV string
+	var dryMultiplier, dryBase float64
+	var dryAllowed, dryLastN int
+	var dryBreakers []string
+	var grammar, grammarFile, jsonSchema, jsonSchemaFile string
+	logitBias := map[int]float32{}
 	fs.BoolVar(&cfg.version, "version", false, "show the build revision and Go version")
 	fs.BoolVar(&cfg.listDevices, "list-devices", false, "list available offload devices and exit")
 	fs.StringVar(&cfg.device, "device", "", "offload device ID (see --list-devices)")
@@ -90,6 +101,13 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		disabled, err := strconv.ParseBool(value)
 		if err == nil {
 			cfg.cachePrompt = !disabled
+		}
+		return err
+	})
+	fs.BoolFunc("no-kv-unified", "give each generation slot its own KV cache", func(value string) error {
+		disabled, err := strconv.ParseBool(value)
+		if err == nil {
+			cfg.unifiedKV = !disabled
 		}
 		return err
 	})
@@ -127,6 +145,33 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	fs.Float64Var(&repetition, "repeat-penalty", 1, "default repetition penalty, 1 to disable")
 	fs.Float64Var(&presence, "presence-penalty", 0, "default presence penalty")
 	fs.Float64Var(&frequency, "frequency-penalty", 0, "default frequency penalty")
+	fs.IntVar(&repeatLastN, "repeat-last-n", 64, "history tokens the penalties look at, -1 for the whole context")
+	fs.Float64Var(&typical, "typical", 1, "default locally typical sampling threshold, 1 to disable")
+	fs.Float64Var(&topNSigma, "top-n-sigma", -1, "default top-n-sigma threshold, -1 to disable")
+	fs.Float64Var(&xtcProbability, "xtc-probability", 0, "default XTC probability, 0 to disable")
+	fs.Float64Var(&xtcThreshold, "xtc-threshold", 0.1, "default XTC threshold, above 0.5 disables XTC")
+	fs.Float64Var(&dryMultiplier, "dry-multiplier", 0, "default DRY multiplier, 0 to disable")
+	fs.Float64Var(&dryBase, "dry-base", 1.75, "default DRY base, at least 1")
+	fs.IntVar(&dryAllowed, "dry-allowed-length", 2, "default longest repetition DRY leaves alone")
+	fs.IntVar(&dryLastN, "dry-penalty-last-n", -1, "history tokens DRY scans, -1 for the whole context, 0 to disable")
+	fs.Func("dry-sequence-breaker", "add a DRY sequence breaker, replacing the defaults; none for no breakers", func(v string) error {
+		dryBreakers = append(dryBreakers, unescapeBreaker(v))
+		return nil
+	})
+	fs.Func("logit-bias", "default bias TOKEN_ID+BIAS or TOKEN_ID-BIAS; repeatable", func(v string) error {
+		id, bias, err := parseLogitBias(v)
+		if err == nil {
+			logitBias[id] = bias
+		}
+		return err
+	})
+	fs.StringVar(&grammar, "grammar", "", "default GBNF grammar for requests without response_format")
+	fs.StringVar(&grammarFile, "grammar-file", "", "file with the default GBNF grammar")
+	fs.StringVar(&jsonSchema, "json-schema", "", "default JSON schema for requests without response_format")
+	fs.StringVar(&jsonSchemaFile, "json-schema-file", "", "file with the default JSON schema")
+	fs.StringVar(&specType, "spec-type", "", "llama-server speculative types: none, draft-mtp, or ngram-* (sets --speculative)")
+	fs.StringVar(&cacheTypeK, "cache-type-k", "", "llama-server KV type for K: f16 or q8_0 (sets --kv-type)")
+	fs.StringVar(&cacheTypeV, "cache-type-v", "", "llama-server KV type for V: f16 or q8_0 (sets --kv-type)")
 
 	options := []struct {
 		name, env string
@@ -152,8 +197,8 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		{"min-stream-tps", "", nil},
 		{"kv-type", "", nil},
 		{"fit", "LLAMA_ARG_FIT", nil},
-		{"fit-target", "LLAMA_ARG_FIT_TARGET", nil},
-		{"fit-ctx", "LLAMA_ARG_FIT_CTX", nil},
+		{"fit-target", "LLAMA_ARG_FIT_TARGET", []string{"fitt"}},
+		{"fit-ctx", "LLAMA_ARG_FIT_CTX", []string{"fitc"}},
 		{"threads", "LLAMA_ARG_THREADS", []string{"t"}},
 		{"embedding", "LLAMA_ARG_EMBEDDINGS", []string{"embeddings"}},
 		{"pooling", "LLAMA_ARG_POOLING", nil},
@@ -161,6 +206,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		{"batch-size", "LLAMA_ARG_BATCH", []string{"b"}},
 		{"ubatch-size", "LLAMA_ARG_UBATCH", []string{"ub"}},
 		{"kv-unified", "LLAMA_ARG_KV_UNIFIED", []string{"kvu"}},
+		{"no-kv-unified", "", []string{"no-kvu"}},
 		{"cache-prompt", "LLAMA_ARG_CACHE_PROMPT", nil},
 		{"kv-unified-per-slot", "LLAMA_ARG_KV_UNIFIED_PER_SLOT", nil},
 		{"n-gpu-layers", "LLAMA_ARG_N_GPU_LAYERS", []string{"ngl", "gpu-layers"}},
@@ -178,15 +224,39 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		{"repeat-penalty", "LLAMA_ARG_REPEAT_PENALTY", nil},
 		{"presence-penalty", "LLAMA_ARG_PRESENCE_PENALTY", nil},
 		{"frequency-penalty", "LLAMA_ARG_FREQUENCY_PENALTY", nil},
+		{"repeat-last-n", "", nil},
+		{"typical", "", []string{"typical-p"}},
+		{"top-n-sigma", "", []string{"top-nsigma"}},
+		{"xtc-probability", "", nil},
+		{"xtc-threshold", "", nil},
+		{"spec-type", "", nil},
+		{"dry-multiplier", "", nil},
+		{"dry-base", "", nil},
+		{"dry-allowed-length", "", nil},
+		{"dry-penalty-last-n", "", nil},
+		{"dry-sequence-breaker", "", nil},
+		{"logit-bias", "", []string{"l"}},
+		{"grammar", "", nil},
+		{"grammar-file", "", nil},
+		{"json-schema", "", []string{"j"}},
+		{"json-schema-file", "", []string{"jf"}},
+		{"cache-type-k", "LLAMA_ARG_CACHE_TYPE_K", []string{"ctk"}},
+		{"cache-type-v", "LLAMA_ARG_CACHE_TYPE_V", []string{"ctv"}},
 	}
 	for _, option := range options {
 		for _, alias := range option.aliases {
 			fs.Var(fs.Lookup(option.name).Value, alias, "alias for --"+option.name)
 		}
 	}
+	var compat compatState
+	registerCompat(fs, &compat)
 	if err := fs.Parse(args); err != nil {
 		return cfg, err
 	}
+	if compat.rejected != nil {
+		return cfg, compat.rejected
+	}
+	cfg.compatNotes = compat.notes
 	if fs.NArg() != 0 {
 		return cfg, fmt.Errorf("llama.go: unexpected argument %q", fs.Arg(0))
 	}
@@ -195,6 +265,14 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	}
 	provided := make(map[string]bool)
 	fs.Visit(func(f *flag.Flag) { provided[f.Name] = true })
+	for _, option := range options {
+		if slices.ContainsFunc(option.aliases, func(a string) bool { return provided[a] }) {
+			provided[option.name] = true
+		}
+	}
+	if provided["no-kv-unified"] {
+		provided["kv-unified"] = true
+	}
 	if provided["no-cache-prompt"] {
 		provided["cache-prompt"] = true
 	}
@@ -232,6 +310,8 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		{"temp", temp, 0, 2}, {"top-p", topP, 0, 1}, {"min-p", minP, 0, 1},
 		{"repeat-penalty", repetition, 0, math.MaxFloat64},
 		{"presence-penalty", presence, -2, 2}, {"frequency-penalty", frequency, -2, 2},
+		{"typical", typical, 0, 1}, {"xtc-probability", xtcProbability, 0, 1}, {"xtc-threshold", xtcThreshold, 0, 1},
+		{"top-n-sigma", topNSigma, -math.MaxFloat64, math.MaxFloat64},
 	} {
 		if !(value.v >= value.lo && value.v <= value.hi) {
 			return cfg, fmt.Errorf("llama.go: --%s must be in [%g,%g]", value.name, value.lo, value.hi)
@@ -243,7 +323,8 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		SamplerOptions: []nlp.SamplerOption{
 			nlp.WithTemperature(temp), nlp.WithTopK(topK), nlp.WithTopP(topP), nlp.WithMinP(minP),
 			nlp.WithRepeatPenalty(repetition), nlp.WithPresencePenalty(presence), nlp.WithFrequencyPenalty(frequency),
-			nlp.WithPenaltyWindow(64),
+			nlp.WithPenaltyWindow(max(repeatLastN, 0)), nlp.WithTypical(typical), nlp.WithTopNSigma(topNSigma),
+			nlp.WithXTC(xtcProbability), nlp.WithXTCThreshold(xtcThreshold),
 		},
 	}
 	if seed >= 0 {
@@ -258,6 +339,35 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	}
 	cfg.explicitNormalize = provided["embd-normalize"]
 	cfg.explicitBatch = provided["batch-size"] || provided["b"] || provided["ubatch-size"] || provided["ub"]
+	if err := cfg.generationExtras(dryMultiplier, dryBase, dryAllowed, dryLastN, dryBreakers, logitBias,
+		grammar, grammarFile, jsonSchema, jsonSchemaFile); err != nil {
+		return cfg, err
+	}
+	if repeatLastN < -1 || repeatLastN == 0 {
+		return cfg, fmt.Errorf("llama.go: --repeat-last-n must be -1 or positive; disable penalties with --repeat-penalty 1 instead of 0")
+	}
+	if provided["spec-type"] {
+		mode, err := speculativeFromSpecType(specType)
+		if err != nil {
+			return cfg, err
+		}
+		if provided["speculative"] && mode != speculative {
+			return cfg, fmt.Errorf("llama.go: --spec-type %s conflicts with --speculative %s", specType, speculative)
+		}
+		speculative = mode
+		provided["speculative"] = true
+	}
+	if provided["cache-type-k"] || provided["cache-type-v"] {
+		mode, err := kvTypeFromCacheTypes(cacheTypeK, cacheTypeV)
+		if err != nil {
+			return cfg, err
+		}
+		if provided["kv-type"] && mode != kvType {
+			return cfg, fmt.Errorf("llama.go: --cache-type-k/--cache-type-v conflict with --kv-type %s", kvType)
+		}
+		kvType = mode
+		provided["kv-type"] = true
+	}
 	cfg.speculative = gpu.SpeculativeMode(speculative)
 	switch cfg.speculative {
 	case gpu.SpeculativeAuto, gpu.SpeculativeOff, gpu.SpeculativePromptLookup, gpu.SpeculativeMTP:

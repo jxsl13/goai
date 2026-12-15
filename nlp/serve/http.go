@@ -13,6 +13,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"math"
 	"net/http"
 	"slices"
 	"sync"
@@ -58,6 +60,16 @@ type GenerationDefaults struct {
 	Seed *uint64
 	// SamplerOptions configure the sampler before request-specific options are applied.
 	SamplerOptions []nlp.SamplerOption
+	// LogitBias applies to requests that send no logit_bias of their own; a
+	// request's logit_bias replaces it. Biases are in [-100, 100] or −Inf.
+	LogitBias map[int]float32
+	// Grammar is a GBNF grammar that constrains requests without a
+	// response_format, tools or ignore_eos. The model needs an EOS token.
+	Grammar string
+	// DRYBreakers are strings at which DRY repetition matches stop, as
+	// llama.cpp's dry_sequence_breakers: every token whose text contains one
+	// of them is a breaker.
+	DRYBreakers []string
 }
 
 // Config configures a single-model HTTP handler.
@@ -103,6 +115,11 @@ type server struct {
 	jsonVocabulary  []string
 	jsonGuide       *nlp.GrammarGuide
 	jsonGuideErr    error
+	grammarOnce     sync.Once
+	grammarGuide    *nlp.GrammarGuide
+	grammarErr      error
+	breakerOnce     sync.Once
+	breakerIDs      []int
 }
 
 // New returns a handler for models, chat, completions, health and metrics.
@@ -123,6 +140,24 @@ func New(cfg Config) (http.Handler, error) {
 		cfg.Generation.Seed = new(*cfg.Generation.Seed)
 	}
 	cfg.Generation.SamplerOptions = slices.Clone(cfg.Generation.SamplerOptions)
+	cfg.Generation.LogitBias = maps.Clone(cfg.Generation.LogitBias)
+	for id, bias := range cfg.Generation.LogitBias {
+		if id < 0 || id >= cfg.Vocabulary || !(bias >= -100 && bias <= 100 || math.IsInf(float64(bias), -1)) {
+			return nil, fmt.Errorf("serve: invalid default logit bias %g for token %d", bias, id)
+		}
+	}
+	if cfg.Generation.Grammar != "" {
+		if len(cfg.EOS) == 0 {
+			return nil, fmt.Errorf("serve: a default grammar requires a model EOS token")
+		}
+		if _, err := nlp.NewGrammarGuide(cfg.Generation.Grammar, nil); err != nil {
+			return nil, fmt.Errorf("serve: default grammar: %w", err)
+		}
+	}
+	cfg.Generation.DRYBreakers = slices.Clone(cfg.Generation.DRYBreakers)
+	if slices.Contains(cfg.Generation.DRYBreakers, "") {
+		return nil, fmt.Errorf("serve: empty DRY sequence breaker")
+	}
 	cfg.Aliases = slices.Clone(cfg.Aliases)
 	for i, alias := range cfg.Aliases {
 		if alias == "" || alias == cfg.Model || slices.Contains(cfg.Aliases[:i], alias) {
