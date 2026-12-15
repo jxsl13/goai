@@ -718,11 +718,17 @@ var typicalKeepPool = sync.Pool{New: func() any { return []bool(nil) }}
 // returned distribution is a separate slice, so these are pure scratch.
 var float64ScratchPool = sync.Pool{New: func() any { return []float64(nil) }}
 
-// penalizeBufPool reuses the per-token penalized-logits copy in SampleWithHistory (T949):
-// penalize/DRY need a mutable copy of logits (the input is never mutated), which was a
-// fresh make per token when penalties are on. The copy lives only until Sample returns,
-// so SampleWithHistory pools it (Put once, iff a copy was actually taken).
-var penalizeBufPool = sync.Pool{New: func() any { return []float64(nil) }}
+// Built-in samplers consume the mutable logits row before returning a token.
+var samplingRows = sync.Pool{New: func() any { return new([]float64) }}
+
+func borrowSamplingRow(n int) *[]float64 {
+	row := samplingRows.Get().(*[]float64)
+	if cap(*row) < n {
+		*row = make([]float64, n)
+	}
+	*row = (*row)[:n]
+	return row
+}
 
 // sampleProbsPool reuses the per-token probability buffer that Sample draws from
 // (T950). Sample builds the distribution via distInto into this pooled buffer and
@@ -1187,29 +1193,19 @@ func (s *Sampler) hasTokenPenalties() bool {
 	return (s.RepeatPenalty > 0 && s.RepeatPenalty != 1) || s.FreqPenalty != 0 || s.PresencePenalty != 0
 }
 
-// penalize returns the logits with the repetition penalties applied over the recent
-// history via ApplyPenalties (on a copy; the input is never mutated). No-op when all
-// penalties are off.
-func (s *Sampler) penalize(logits []float64, history []int) []float64 {
-	if !s.hasTokenPenalties() {
-		return logits
+// sampleMutable applies penalties directly to a private conversion or copy.
+func (s *Sampler) sampleMutable(logits []float64, history []int) int {
+	if len(history) > 0 && len(logits) > 0 && s.hasTokenPenalties() {
+		window := history
+		if s.PenaltyLastN > 0 && len(window) > s.PenaltyLastN {
+			window = window[len(window)-s.PenaltyLastN:]
+		}
+		ApplyPenalties(logits, window, s.RepeatPenalty, s.FreqPenalty, s.PresencePenalty)
 	}
-	w := history
-	if s.PenaltyLastN > 0 && len(w) > s.PenaltyLastN {
-		w = w[len(w)-s.PenaltyLastN:]
+	if s.DRYMultiplier > 0 && len(logits) > 0 {
+		s.applyDRY(logits, history)
 	}
-	if len(w) == 0 || len(logits) == 0 {
-		return logits
-	}
-	out := penalizeBufPool.Get().([]float64) // Put by SampleWithHistory after Sample returns
-	if cap(out) < len(logits) {
-		out = make([]float64, len(logits))
-	} else {
-		out = out[:len(logits)]
-	}
-	copy(out, logits)
-	ApplyPenalties(out, w, s.RepeatPenalty, s.FreqPenalty, s.PresencePenalty)
-	return out
+	return s.Sample(logits)
 }
 
 // SampleWithHistory applies the sampler's repetition penalties (RepeatPenalty,
@@ -1222,26 +1218,14 @@ func (s *Sampler) penalize(logits []float64, history []int) []float64 {
 // apply penalties: their lossless accept/reject math compares raw model
 // distributions.
 func (s *Sampler) SampleWithHistory(logits []float64, history []int) int {
-	out := s.penalize(logits, history)
-	pooled := len(out) > 0 && &out[0] != &logits[0] // penalize returned a pooled copy
-	if s.DRYMultiplier > 0 && len(out) > 0 {
-		if !pooled { // penalize passed the original through: take a pooled copy for DRY
-			c := penalizeBufPool.Get().([]float64)
-			if cap(c) < len(logits) {
-				c = make([]float64, len(logits))
-			} else {
-				c = c[:len(logits)]
-			}
-			copy(c, logits)
-			out, pooled = c, true
-		}
-		s.applyDRY(out, history) // DRY after the token-level penalties (§T573)
+	if len(logits) == 0 || (s.DRYMultiplier <= 0 && (len(history) == 0 || !s.hasTokenPenalties())) {
+		return s.Sample(logits)
 	}
-	tok := s.Sample(out)
-	if pooled {
-		penalizeBufPool.Put(out) // safe: Sample consumed out and returns an int, not out
-	}
-	return tok
+	row := borrowSamplingRow(len(logits))
+	copy(*row, logits)
+	token := s.sampleMutable(*row, history)
+	samplingRows.Put(row)
+	return token
 }
 
 // Dist returns the probability distribution this sampler draws from for the given
@@ -1587,7 +1571,8 @@ func truncateAboveKeeping(probs []float64, thresh float64, top int) {
 }
 
 // sampleToken reads dense CPU logits directly for a plain greedy Sampler.
-// Other samplers receive their own float64 copy and the original history.
+// A built-in sampler can reuse its conversion buffer for penalties. Custom
+// samplers may retain their input, so they receive an independent copy.
 func sampleToken(s TokenSampler, t *tensor.Tensor, history []int) int {
 	if sampler, ok := s.(*Sampler); ok && sampler.Temperature <= 0 &&
 		!sampler.hasTokenPenalties() && sampler.DRYMultiplier <= 0 &&
@@ -1601,32 +1586,51 @@ func sampleToken(s TokenSampler, t *tensor.Tensor, history []int) int {
 			return sampling.Argmax(t.Storage().F64()[start:end])
 		}
 	}
-	return s.SampleWithHistory(rowLogits(t), history)
+	switch sampler := s.(type) {
+	case *Sampler:
+		row := borrowSamplingRow(t.Shape()[1])
+		copyLogitRow(*row, t)
+		token := sampler.sampleMutable(*row, history)
+		samplingRows.Put(row)
+		return token
+	case *Mirostat:
+		row := borrowSamplingRow(t.Shape()[1])
+		copyLogitRow(*row, t)
+		token := sampler.Sample(*row)
+		samplingRows.Put(row)
+		return token
+	default:
+		return s.SampleWithHistory(rowLogits(t), history)
+	}
 }
 
 // rowLogits copies row 0 of a [1,vocab] logits tensor to a slice. On the hot
 // per-token sampling path, so it uses typed []T access (§base-perf) instead of a
 // per-element AtF64 dispatch over the whole vocab.
-//
-//perfscan:ignore PS3033,PS6004 already-typed F64/F32 fast path; AtF64 default is exotic-dtype fallback | verification-only class, no wall-clo
 func rowLogits(t *tensor.Tensor) []float64 {
-	v := t.Shape()[1]
-	out := make([]float64, v)
-	tc := t.Contiguous()
-	switch tc.Dtype() {
+	out := make([]float64, t.Shape()[1])
+	copyLogitRow(out, t)
+	return out
+}
+
+func copyLogitRow(out []float64, t *tensor.Tensor) {
+	if !t.IsContiguous() {
+		t = t.Contiguous()
+	}
+	start := t.Offset()
+	end := start + len(out)
+	switch t.Dtype() {
 	case tensor.F64:
-		copy(out, tc.Storage().F64()[:v]) // row 0 of a contiguous [1,v]
+		copy(out, t.Storage().F64()[start:end])
 	case tensor.F32:
-		src := tc.Storage().F32()
-		for j := 0; j < v; j++ {
-			out[j] = float64(src[j])
+		for i, v := range t.Storage().F32()[start:end] {
+			out[i] = float64(v)
 		}
 	default:
-		for j := 0; j < v; j++ {
-			out[j] = tc.AtF64(0, j)
+		for i := range out {
+			out[i] = t.AtF64(0, i)
 		}
 	}
-	return out
 }
 
 // GenerateOption configures a Generate call (functional options, §C12).
