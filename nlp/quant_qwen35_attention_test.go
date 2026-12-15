@@ -2,7 +2,9 @@ package nlp
 
 import (
 	"math"
+	"math/rand/v2"
 	"runtime"
+	"slices"
 	"testing"
 
 	"github.com/jxsl13/goai/format/gguf"
@@ -61,6 +63,47 @@ func TestQwen35DecodeAttentionHeadParity(t *testing.T) {
 	for i, logit := range want {
 		if math.Float32bits(got[i]) != math.Float32bits(logit) {
 			t.Fatalf("logit %d: parallel %g, serial %g", i, got[i], logit)
+		}
+	}
+}
+
+func TestQwen35AttentionKernelsMatchScalar(t *testing.T) {
+	rng := rand.New(rand.NewPCG(1797, 42))
+	for _, width := range []int{15, 32, 128, 256} {
+		for _, tokens := range []int{1, 3, 4, 5, 6, 7, 65, 257} {
+			const headOffset = 7
+			stride := 2*width + headOffset
+			data := func(n int) []float32 {
+				v := make([]float32, n)
+				for i := range v {
+					v[i] = 2*rng.Float32() - 1
+				}
+				return v
+			}
+			query := data(width)
+			keys := data(tokens * stride)[headOffset:]
+			values := data(tokens * stride)[headOffset:]
+			const scale = float32(0.137)
+			wantScore, gotScore := make([]float32, tokens), make([]float32, tokens)
+			qwen35AttentionScoresScalar(wantScore, query, keys, stride, scale)
+			qwen35AttentionScores(gotScore, query, keys, stride, scale)
+			bitsEqual := func(a, b float32) bool { return math.Float32bits(a) == math.Float32bits(b) }
+			if !slices.EqualFunc(wantScore, gotScore, bitsEqual) {
+				t.Fatalf("width %d, tokens %d: changed a score", width, tokens)
+			}
+			var sum float32
+			for i, score := range wantScore {
+				wantScore[i] = float32(math.Exp(float64(score)))
+				sum += wantScore[i]
+			}
+			copy(gotScore, wantScore)
+			want := data(width)
+			got := slices.Clone(want)
+			qwen35AttentionValuesScalar(want, values, wantScore, stride, sum)
+			qwen35AttentionValues(got, values, gotScore, stride, sum)
+			if !slices.EqualFunc(want, got, bitsEqual) {
+				t.Fatalf("width %d, tokens %d: changed a weighted value", width, tokens)
+			}
 		}
 	}
 }
