@@ -163,17 +163,25 @@ func TestMetalQ8MatrixShortRows(t *testing.T) {
 	requireMetalProfile(t)
 
 	// Cover partial output and token tiles as well as a square projection at the crossover.
-	t.Run("6x512x2049", func(t *testing.T) { checkMetalQ8Matrix(t, 6, 512, 2049) })
-	t.Run("5x1056x8193", func(t *testing.T) { checkMetalQ8Matrix(t, 5, 1056, 8193) })
-	t.Run("4x2048x2048", func(t *testing.T) { checkMetalQ8Matrix(t, 4, 2048, 2048) })
-	t.Run("9x2048x2049", func(t *testing.T) { checkMetalQ8Matrix(t, 9, 2048, 2049) })
-	t.Run("15x2048x2049", func(t *testing.T) { checkMetalQ8Matrix(t, 15, 2048, 2049) })
-	t.Run("17x2048x2049", func(t *testing.T) { checkMetalQ8Matrix(t, 17, 2048, 2049) })
-	t.Run("47x2048x2049", func(t *testing.T) { checkMetalQ8Matrix(t, 47, 2048, 2049) })
-	t.Run("64x2048x2049", func(t *testing.T) { checkMetalQ8Matrix(t, 64, 2048, 2049) })
+	for _, shape := range [][3]int{
+		{6, 512, 2049}, {5, 1056, 8193}, {4, 2048, 2048}, {9, 2048, 2049},
+		{15, 2048, 2049}, {17, 2048, 2049}, {47, 2048, 2049}, {64, 2048, 2049},
+	} {
+		m, k, n := shape[0], shape[1], shape[2]
+		t.Run(fmt.Sprintf("%dx%dx%d", m, k, n), func(t *testing.T) { checkMetalQ8Matrix(t, m, k, n, false) })
+	}
+	// Exercise both packed input precisions, the ninth through sixteenth
+	// tiles and a partial final group on the mapped-weight path.
+	for _, shape := range [][3]int{
+		{8, 1024, 1024}, {14, 1024, 3073}, {16, 3072, 1024}, {17, 1024, 1024},
+		{32, 1024, 1024}, {65, 1024, 2049}, {69, 3072, 1024}, {128, 1024, 2048},
+	} {
+		m, k, n := shape[0], shape[1], shape[2]
+		t.Run(fmt.Sprintf("mapped/%dx%dx%d", m, k, n), func(t *testing.T) { checkMetalQ8Matrix(t, m, k, n, true) })
+	}
 }
 
-func checkMetalQ8Matrix(t *testing.T, m, k, n int) {
+func checkMetalQ8Matrix(t *testing.T, m, k, n int, mapped bool) {
 	t.Helper()
 	raw, err := gguf.Quantize(tensor.FromFloat64(tensor.Shape{n, k}, qmRand(n*k, 13)), gguf.Q8_0)
 	if err != nil {
@@ -221,21 +229,21 @@ func checkMetalQ8Matrix(t *testing.T, m, k, n int) {
 		data[i] = canary
 	}
 	x, y := profileBuffer(t, input.Storage().F32()), profileBuffer(t, data)
-	rec, err := metal.NewProfilingRecorder(8)
+	var profile backend.RecorderProfile
+	rec, err := (metal.Backend{}).NewDecodeProfilingRecorder(8, &profile)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer rec.Free()
+	if mapped {
+		rec.(interface{ DisableExpandedWeightCache() }).DisableExpandedWeightCache()
+	}
 	for range 2 {
 		if err := rec.QMatMulResident(x, weight, y, m); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if err := rec.Finish(); err != nil {
-		t.Fatal(err)
-	}
-	profile, err := rec.Profile()
-	if err != nil {
 		t.Fatal(err)
 	}
 	var labels []string
