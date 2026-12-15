@@ -136,3 +136,34 @@ conversations per engine at each of the same six concurrency caps.
 
 The capped llama.cpp long result remains in the retry table with its
 completion count. CUDA vLLM still requires a CUDA host.
+
+## Masked Metal LoRA at 16 streams
+
+Go 1.27.5 on the M2 Pro ran Qwen3-4B-Instruct-2507 Q4_K_M with
+16 paged sequences at a 128-token prefix. The mixed batch assigned
+four rows to each of three rank-16 adapters and kept four rows on
+the base model. Each adapter covered Q, K, V, attention output, and
+all three SwiGLU projections. The final replay interleaved ten
+process launches with 15 timed decode steps per launch.
+
+| Decode path | Launches | Median tok/s | Share of base |
+| --- | ---: | ---: | ---: |
+| Base model | 3 | 341.36 | 100% |
+| Original multi-LoRA | 3 | 283.89 | 83.16% |
+| Masked input projection | 4 | 294.91 | 86.39% |
+
+The masked projection skips a dot product when both rows in a pair
+have zero scale for its output and writes zeros to scratch for
+those rows. Nonzero scales are applied in the same dispatch. The
+existing output accumulation consumes the result. The earlier
+attempt to fuse the mask into output accumulation reached 274.07
+tok/s versus 276.42 tok/s for the mixed control in its screening
+runs.
+
+Mixed and dense-scale output hashes matched their corresponding
+controls at the first and eighteenth decode steps. The ten-launch
+repeat followed a pilot with two transient slowdowns. The pilot
+also tested dense scales with every adapter active on every row,
+which used the existing dispatch and yielded 280.50 versus 277.88
+tok/s in one launch per arm. The 16-stream result covers the
+multi-LoRA decode throughput target in #1868.

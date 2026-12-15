@@ -8843,6 +8843,32 @@ static id<MTLLibrary> dense_projection_library(void) {
     return library;
 }
 
+int mtl_recorder_masked_f32_projection(void *rec, void *input, void *weights, size_t weightOffset,
+                            void *mask, void *out, int rows, int inputs, int outputs, int barrierBefore) {
+    if (ensure_init() != 0) return -1;
+    static dispatch_once_t once;
+    static id<MTLComputePipelineState> pipeline;
+    dispatch_once(&once, ^{
+        id<MTLFunction> fn = [dense_projection_library() newFunctionWithName:@"masked_f32_projection"];
+        if (fn != nil) pipeline = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    });
+    if (pipeline == nil || pipeline.threadExecutionWidth != 32 || pipeline.maxTotalThreadsPerThreadgroup < 64) return 1;
+    if (barrierBefore) recorder_memory_barrier(rec);
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"qmatmul.f32.masked");
+    if (enc == nil) return -3;
+    const uint32_t shape[] = {rows, inputs, outputs};
+    [enc setComputePipelineState:pipeline];
+    [enc setBuffer:(__bridge id<MTLBuffer>)input offset:0 atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)weights offset:weightOffset atIndex:1];
+    [enc setBuffer:(__bridge id<MTLBuffer>)out offset:0 atIndex:2];
+    [enc setBuffer:(__bridge id<MTLBuffer>)mask offset:0 atIndex:3];
+    [enc setBytes:shape length:sizeof(shape) atIndex:4];
+    [enc dispatchThreadgroups:MTLSizeMake(((NSUInteger)outputs + 1) / 2, ((NSUInteger)rows + 1) / 2, 1)
+        threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+    return 0;
+}
+
 static id<MTLComputePipelineState> dense_projection_pipeline(uint16_t type, bool narrow) {
     static dispatch_once_t pipelineOnce[3][2];
     static id<MTLComputePipelineState> pipelines[3][2];

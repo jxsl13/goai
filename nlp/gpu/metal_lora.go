@@ -80,6 +80,7 @@ type loraOutput struct {
 type loraMask struct {
 	widths []int
 	r      int
+	sparse bool
 	buf    growBuffer
 }
 
@@ -319,15 +320,20 @@ func (b *batchedMetalDecoder) uploadLoRA(states []uint32) error {
 			l.host = make([]float32, need)
 		}
 		host := l.host[:need]
+		zeros := 0
 		for row, s := range scales {
 			c := row * m.r
 			for a, w := range m.widths {
+				if s[a] == 0 {
+					zeros += w
+				}
 				for range w {
 					host[c] = s[a]
 					c++
 				}
 			}
 		}
+		m.sparse = zeros >= need/3
 		buf, err := m.buf.ensure(d.ops.newBuffer, need)
 		if err != nil {
 			return err
@@ -359,8 +365,22 @@ func (b *batchedMetalDecoder) recordLoRA(r recorder, g *loraGroup, x buffer, row
 		return nil
 	}
 	d, t := b.model, b.lora.scratch[0].b
-	err := firstErr(quantLinear{w: g.a}.record(r, x, t, rows), recordBarrier(r),
-		d.binElem(r, t, g.mask.buf.b, t, binaryMul, rows, g.r), recordBarrier(r))
+	var projected bool
+	var err error
+	if projection, ok := r.(interface {
+		MaskedF32Projection(input buffer, weight qweight, mask, out buffer, rows int) (bool, error)
+	}); ok && g.mask.sparse && rows >= 8 && rows <= 32 && g.in >= 1024 && g.r <= 192 {
+		projected, err = projection.MaskedF32Projection(x, g.a, g.mask.buf.b, t, rows)
+		if err != nil {
+			return err
+		}
+	}
+	if projected {
+		err = recordBarrier(r)
+	} else {
+		err = firstErr(quantLinear{w: g.a}.record(r, x, t, rows), recordBarrier(r),
+			d.binElem(r, t, g.mask.buf.b, t, binaryMul, rows, g.r), recordBarrier(r))
+	}
 	for _, o := range g.outs {
 		err = firstErr(err, r.MatMulAcc(t, o.b, outs[o.target], rows, g.r, o.width))
 	}
