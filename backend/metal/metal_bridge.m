@@ -2366,7 +2366,7 @@ static id<MTLComputePipelineState> q8_cooperative_pipeline(int M, int K, int N, 
 }
 
 static bool encode_short_quant_matrix(void *rec, id<MTLCommandBuffer> cmd, id<MTLBuffer> x, id<MTLBuffer> weights,
-    NSUInteger weightOffset, id<MTLBuffer> out, int m, int k, int n, int qt, bool allowHalf);
+    NSUInteger weightOffset, id<MTLBuffer> out, int m, int k, int n, int qt, bool allowHalf, bool mapped);
 
 int mtl_qmatmul_q8_0(const float* X, const unsigned char* W, float* O, int M, int K, int N) {
     if (ensure_init() != 0) return -1;
@@ -2388,7 +2388,7 @@ int mtl_qmatmul_q8_0(const float* X, const unsigned char* W, float* O, int M, in
         id<MTLCommandBuffer> cmd = [gQueue commandBuffer];
         if (cmd == nil) return -3;
         const int cooperative = M <= gCoopMaxM && q8_0_cooperative_enabled();
-        if (!cooperative || !encode_short_quant_matrix(NULL, cmd, xb, wb, 0, ob, M, K, N, 8, true)) {
+        if (!cooperative || !encode_short_quant_matrix(NULL, cmd, xb, wb, 0, ob, M, K, N, 8, true, false)) {
             id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
             int gridRows = M;
             id<MTLComputePipelineState> pipe = cooperative ? q8_cooperative_pipeline(M, K, N, &gridRows) : gQMatMulQ8;
@@ -6685,7 +6685,7 @@ int mtl_qmatmul_resident(const float* X, void* wbuf, size_t weightOffset, float*
         if (!encoded && (qtype == 6 || qtype == 7) && dense_quant_prefill_eligible(M, K, N, qtype)) {
             encoded = encode_expanded_quant_f16((__bridge void *)cmd, xb, wb, weightOffset, ob, M, K, N, qtype, true);
         }
-        if (!encoded && (qtype != 8 || !cooperative || !encode_short_quant_matrix(NULL, cmd, xb, wb, weightOffset, ob, M, K, N, 8, true))) {
+        if (!encoded && (qtype != 8 || !cooperative || !encode_short_quant_matrix(NULL, cmd, xb, wb, weightOffset, ob, M, K, N, 8, true, false))) {
             if (qtype == 8 && cooperative) pipe = q8_cooperative_pipeline(M, K, N, &gridRows);
             id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
             [enc setComputePipelineState:pipe];
@@ -8039,8 +8039,8 @@ static id<MTLComputePipelineState> q4_short_batch_pipeline(int m, int k, int n) 
 }
 
 static bool encode_short_quant_matrix(void *rec, id<MTLCommandBuffer> cmd, id<MTLBuffer> x, id<MTLBuffer> weights,
-    NSUInteger weightOffset, id<MTLBuffer> out, int m, int k, int n, int qt, bool allowHalf) {
-    enum { legacyQ4MatrixBase = 18, legacyQ4MatrixTiles = 16 };
+    NSUInteger weightOffset, id<MTLBuffer> out, int m, int k, int n, int qt, bool allowHalf, bool mapped) {
+    enum { mappedQ5Tile = 18, legacyQ4MatrixBase = 19, legacyQ4MatrixTiles = 16 };
     bool legacyQ4 = qt == 2;
     bool q4 = qt == 12;
     bool q5 = qt == 13;
@@ -8078,9 +8078,16 @@ static bool encode_short_quant_matrix(void *rec, id<MTLCommandBuffer> cmd, id<MT
     }
 
     uint16_t tiles = (m + 7) / 8;
+    // The mapped Q5_K kernel pads its last tile to eight rows. Use the same
+    // half inputs and float accumulators on either side of that boundary.
+    // Ordinary projections keep their full-precision one-tile pipeline.
+    bool mappedTile = mapped && q5 && tiles == 1 && m >= 3 && allowHalf &&
+        dense_quant_prefill_eligible(8, k, n, qt);
     bool half = legacyQ4 ? m >= 8 : q5 ? tiles > 1 : tiles > 2;
     if (half && (!allowHalf || !rec || !dense_quant_prefill_eligible(m, k, n, qt))) return false;
+    half |= mappedTile;
     unsigned kind = q4 ? 8 : q6 ? 9 : (q5 ? 10 : 0) + tiles - 1;
+    if (mappedTile) kind = mappedQ5Tile;
     if (legacyQ4) kind = legacyQ4MatrixBase + (half ? tiles : 0);
     static dispatch_once_t packInit, projectInit[legacyQ4MatrixBase + legacyQ4MatrixTiles + 1];
     static id<MTLComputePipelineState> pack, projects[legacyQ4MatrixBase + legacyQ4MatrixTiles + 1];
@@ -9363,16 +9370,15 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
         gridRows = 1;
         profileLabel = @"qmatmul.q4_0.batch";
     } else if (shortMatrix &&
-               encode_short_quant_matrix(rec, nil, xb, wb, weightOffset, ob, M, K, N, qtype, allowHalf)) {
+               encode_short_quant_matrix(rec, nil, xb, wb, weightOffset, ob, M, K, N, qtype, allowHalf, !ordinaryCache)) {
         return 0;
     }
     if (qtype == 8 && cooperative) pipe = q8_cooperative_pipeline(M, K, N, &gridRows);
     int P[3] = {M, K, N};
-    // M2 Pro benefits from accumulating mapped projections directly in float
-    // once there is more than one eight-row matrix tile. Keep a single tile
-    // on the half-dot path, as well as projections tied to MPS cache entries.
-    bool wideSum = gDeviceIsM2Pro && M > 8;
     if (allowHalf && !ordinaryCache && M >= 2 && M < 256 && N >= 512 && (qtype == 12 || qtype == 14) && K % 256 == 0) {
+        // Keep mapped projections on the same accumulation path as active
+        // batches grow or shrink across the eight-row tile boundary.
+        const bool wideSum = gDeviceIsM2Pro;
         // Pack once when all row slices fit the same projection grid.
         if (wideSum && M > 32 && M <= 128 &&
             encode_short_prefill_at(rec, xb, 0, wb, weightOffset, ob, 0, M, K, N, qtype, NULL, true)) return 0;
@@ -9396,7 +9402,7 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
     // Larger windows and shapes that miss the short matrix kernel can use expansion.
     if (allowHalf && dense_quant_prefill_eligible(M, K, N, qtype) &&
         encode_expanded_quant_f16(rec, xb, wb, weightOffset, ob, M, K, N, qtype, ordinaryCache)) return 0;
-    if ((qtype == 12 || qtype == 14) && cooperative && encode_short_quant_matrix(rec, nil, xb, wb, weightOffset, ob, M, K, N, qtype, allowHalf)) return 0;
+    if ((qtype == 12 || qtype == 14) && cooperative && encode_short_quant_matrix(rec, nil, xb, wb, weightOffset, ob, M, K, N, qtype, allowHalf, !ordinaryCache)) return 0;
     // Prompt-processing path: expand the weight once into scratch, then a dense GEMM.
     if (q4k_dq_gemm_eligible(M, K, N, qtype)) {
         size_t need = (size_t)K * (size_t)N * sizeof(float);
