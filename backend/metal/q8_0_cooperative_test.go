@@ -163,6 +163,7 @@ func TestMetalQ8MatrixShortRows(t *testing.T) {
 	requireMetalProfile(t)
 
 	// Cover partial output and token tiles as well as a square projection at the crossover.
+	t.Run("6x512x2049", func(t *testing.T) { checkMetalQ8Matrix(t, 6, 512, 2049) })
 	t.Run("5x1056x8193", func(t *testing.T) { checkMetalQ8Matrix(t, 5, 1056, 8193) })
 	t.Run("4x2048x2048", func(t *testing.T) { checkMetalQ8Matrix(t, 4, 2048, 2048) })
 	t.Run("9x2048x2049", func(t *testing.T) { checkMetalQ8Matrix(t, 9, 2048, 2049) })

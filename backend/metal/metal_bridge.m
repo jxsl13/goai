@@ -8046,10 +8046,11 @@ static bool encode_short_quant_matrix(void *rec, id<MTLCommandBuffer> cmd, id<MT
         // The expanded-weight cache pays off above 120 rows on M2 Pro.
         if (m > 120 && wcache_limit() != 0) return false;
     } else {
-        if (!gQMatMulQ8RowsLibrary || m < 3 || m > 64 || k < 1024 || n < 2048)
+        bool shortK = gDeviceIsM2Pro && k == 512 && m >= 4 && m <= 8 && n >= 2048;
+        if (!gQMatMulQ8RowsLibrary || m < 3 || m > 64 || (!shortK && k < 1024) || n < 2048)
             return false;
         size_t minElements = m == 3 ? 16u << 20 : (k >= 2048 ? 4u << 20 : 8u << 20);
-        if ((m == 3 && k < 2048) || (size_t)k * n < minElements)
+        if (!shortK && ((m == 3 && k < 2048) || (size_t)k * n < minElements))
             return false;
     }
 
