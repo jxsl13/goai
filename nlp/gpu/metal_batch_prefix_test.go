@@ -584,3 +584,79 @@ func TestMetalPagedQwenRetainsSharedCheckpointAcrossShortPrompts(t *testing.T) {
 		t.Fatalf("short prompts left %d reusable long-prefix tokens, want %d", got, len(tokens))
 	}
 }
+
+func TestMetalContextShiftRetainsPrefix(t *testing.T) {
+	if _, err := metalFactory(); err != nil {
+		t.Skip(err)
+	}
+	const ctxSize = 128
+	for _, tc := range []struct {
+		name, arch string
+		pool       int64
+		reuse      bool
+		retained   int
+	}{
+		{"contiguous", "llama", 0, false, 65},
+		{"private page", "llama", 32 << 20, false, 65},
+		{"published page", "llama", 32 << 20, true, 64},
+		{"recurrent", "qwen35", 32 << 20, false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := batchPrefixFixture(t, tc.arch, ctxSize)
+			run := func(prompt []int, count int, shift *ContextShift) ([]int, []float64, int) {
+				t.Helper()
+				dec, err := NewBatchedQuantMetalFromGGUF(raw, 1, ctxSize, WithMetalKVPoolBytes(tc.pool))
+				if err != nil {
+					t.Fatal(err)
+				}
+				probe := &prefixProbeDecoder{batchedMetalDecoder: dec.(*batchedMetalDecoder)}
+				sch, err := NewBatchScheduler(probe, BatchSchedulerConfig{ReusePrompt: tc.reuse})
+				if err != nil {
+					dec.Close()
+					t.Fatal(err)
+				}
+				defer sch.Close()
+				ctx := context.Background()
+				sampler := &prefixProbeSampler{}
+				stream, err := sch.Submit(ctx, BatchRequest{Prompt: prompt, MaxNew: count, Sampler: sampler, ContextShift: shift})
+				if err != nil {
+					t.Fatal(err)
+				}
+				var out []int
+				for range count {
+					token, err := stream.Next(ctx)
+					if err != nil {
+						t.Fatal(err)
+					}
+					out = append(out, token)
+				}
+				if _, err := stream.Next(ctx); err != io.EOF {
+					t.Fatal(err)
+				}
+				if shift != nil && stream.ContextShifts() != 1 {
+					t.Fatalf("shifts %d", stream.ContextShifts())
+				}
+				return out, sampler.logits, probe.prefilled
+			}
+			prompt := make([]int, 100)
+			for i := range prompt {
+				prompt[i] = 5 + i*7%37
+			}
+			out, got, prefilled := run(prompt, 29, &ContextShift{Keep: 65, Discard: 31})
+			if want := 99 + 96 - tc.retained; prefilled != want {
+				t.Fatalf("prefilled %d, want %d", prefilled, want)
+			}
+			history := append(slices.Clone(prompt), out[:28]...)
+			kept := slices.Delete(history, 65, 96)
+			want, ref, _ := run(kept, 1, nil)
+			if out[28] != want[0] || len(got) == 0 || len(got) != len(ref) {
+				t.Fatalf("shifted token %d, fresh %d", out[28], want[0])
+			}
+			for i, v := range got {
+				if !(math.Abs(v-ref[i]) <= .008*max(1, math.Abs(ref[i]))) {
+					t.Fatalf("logit %d: shifted %g fresh %g", i, v, ref[i])
+				}
+			}
+		})
+	}
+}

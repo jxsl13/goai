@@ -113,15 +113,11 @@ func (b *batchedMetalDecoder) newSequenceForPromptLocked(prompt []int, mtp bool,
 				n, checkpoint = len(p.prompt), p.state.b
 			}
 		}
-		if b.paged != nil && n%metalKVPageTokens != 0 {
-			// Appending to the last page must preserve any cached or shared copy.
-			id := b.paged.pages[i][n/metalKVPageTokens]
-			if b.paged.refs[id] > 1 || b.paged.pageCache[id] != nil {
-				if b.model.qwen35 != nil {
-					n, checkpoint = 0, nil
-				} else {
-					n -= n % metalKVPageTokens
-				}
+		if b.paged != nil && b.paged.protectedTail(i, n) {
+			if b.model.qwen35 != nil {
+				n, checkpoint = 0, nil
+			} else {
+				n -= n % metalKVPageTokens
 			}
 		}
 		if slot < 0 || n > length || n == length && p.used < b.prefixes[slot].used {
@@ -347,9 +343,36 @@ func (b *batchedMetalDecoder) promptLoRADefaults() []float32 {
 	return b.lora.defaults
 }
 
-// The copied pages replace the target's old history, but the slot still
-// belongs to its adapter mix when it later returns to the idle cache.
-func (b *batchedMetalDecoder) commitPromptFork(target *metalBatchSequence, length int) {
+// retainPrefix rewinds a live attention cache after a context shift.
+// A recurrent state cannot be rewound by shortening its KV history.
+func (s *metalBatchSequence) retainPrefix(keep int) int {
+	b := s.decoder
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.model == nil || b.model.qwen35 != nil || s.mtp != nil || b.slots[s.slot] != s || keep <= 0 || keep > s.length {
+		return 0
+	}
+	if p := b.paged; p != nil {
+		if p.protectedTail(s.slot, keep) {
+			keep -= keep % metalKVPageTokens
+			if keep == 0 {
+				return 0
+			}
+		}
+		p.trim(s.slot, metalKVPages(keep))
+		if s.cachedBlocks > keep/metalKVPageTokens {
+			// Rebuild the hash chain from the retained tokens on publication.
+			s.cachedBlocks = 0
+		}
+	}
+	b.dropNextDecode()
+	b.replaceSlotPrefix(s, keep)
+	return keep
+}
+
+// Drop the previous history while retaining the adapter identity of the
+// live slot for later reuse.
+func (b *batchedMetalDecoder) replaceSlotPrefix(target *metalBatchSequence, length int) {
 	if b.prefixes != nil {
 		key := b.prefixes[target.slot].lora
 		b.dropSlotPrefix(target.slot)
@@ -426,7 +449,7 @@ func (b *batchedMetalDecoder) forkPromptPrefixes(forks []promptPrefixFork) error
 	}
 	for _, fork := range forks {
 		target := fork.target.(*metalBatchSequence)
-		b.commitPromptFork(target, fork.length)
+		b.replaceSlotPrefix(target, fork.length)
 	}
 	return nil
 }

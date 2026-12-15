@@ -200,3 +200,59 @@ func TestPagedAdmissionUsesCandidateLoRA(t *testing.T) {
 		})
 	}
 }
+
+func TestMetalRetainPrefixProtectsPartialPage(t *testing.T) {
+	for _, mode := range []string{"private", "shared", "published"} {
+		t.Run(mode, func(t *testing.T) {
+			p := &metalPagedKV{layout: metalKVLayout{pages: 4, seed: 4, extent: 4}, stride: 3, pages: make([][]uint32, 2), tableHost: make([]float32, 6), byHash: make(map[metalKVHash]*metalCachedPage)}
+			p.addPages(4)
+			d := &batchedMetalDecoder{paged: p, model: &Decoder{}, slots: make([]*metalBatchSequence, 2), prefixes: make([]metalSlotPrefix, 2)}
+			seq := &metalBatchSequence{decoder: d, length: 96}
+			d.slots[0] = seq
+			d.prefixes[0].lora = "adapter"
+			for range 3 {
+				p.appendPage(0, d.takePagedPage())
+			}
+			tokens := make([]int, 96)
+			for i := range tokens {
+				tokens[i] = i
+			}
+			old := p.pages[0][1]
+			switch mode {
+			case "shared":
+				p.appendPage(1, old)
+			case "published":
+				p.publishPrefix(seq, tokens)
+			}
+			want := 32
+			if mode == "private" {
+				want = 45
+			}
+			if got := seq.retainPrefix(45); got != want || seq.Len() != want || len(p.pages[0]) != metalKVPages(want) || d.prefixes[0].lora != "adapter" {
+				t.Fatalf("retained %d, want %d, pages %v", got, want, p.pages[0])
+			}
+			if mode == "private" {
+				return
+			}
+			p.appendPage(0, d.takePagedPage())
+			if p.pages[0][1] == old {
+				t.Fatal("append would overwrite another prefix")
+			}
+			if mode == "shared" {
+				if p.refs[old] != 1 || p.pages[1][0] != old {
+					t.Fatal("peer lost its original page")
+				}
+				return
+			}
+			updated := slices.Clone(tokens[:64])
+			updated[45]++
+			p.publishPrefix(seq, updated)
+			if ids, _ := p.matchPrefix(updated, false, ""); len(ids) != 2 || ids[1] != p.pages[0][1] {
+				t.Fatalf("new prefix not indexed: %v", ids)
+			}
+			if ids, _ := p.matchPrefix(tokens, false, ""); len(ids) != 3 || ids[1] != old {
+				t.Fatalf("original prefix not preserved: %v", ids)
+			}
+		})
+	}
+}

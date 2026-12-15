@@ -301,12 +301,12 @@ dropped, and generation goes on. Requests can set `n_keep` and `n_discard`.
 `max_tokens` may then exceed the room the prompt leaves, and `-n -1`
 generates until a stop.
 
-llama-server rotates the cached keys of the tokens it keeps, so they still
-carry what they saw of the dropped tokens. llama.go recomputes the kept tokens
-instead: they then attend only to each other. So replies agree up to the first
-shift and may differ after it. The recomputation costs one prefill of the kept
-tokens per shift. It works for every Metal model, Qwen3.5's recurrent layers
-included. CPU-only serving refuses `--context-shift`.
+On Metal, attention-only models reuse the unchanged prefix and recompute
+the tokens that moved after the gap. A shared or published partial page
+is replayed from its start. Recurrent models such as Qwen3.5 rebuild the
+shortened history. The moved tokens now attend only to the retained
+history, so replies can differ from llama-server after a shift.
+CPU-only serving refuses `--context-shift`.
 
 ## Split models
 

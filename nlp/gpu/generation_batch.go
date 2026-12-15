@@ -46,9 +46,8 @@ type BatchRequest struct {
 // ContextShift drops old tokens when a request fills its context, as
 // llama-server's --context-shift: the first Keep tokens stay, the next
 // Discard tokens go and the rest moves up. llama-server rotates the cached
-// keys of the moved tokens; the scheduler recomputes them from the
-// shortened history instead, so the moved tokens attend only to what is
-// kept, and the shift works for recurrent models too.
+// keys of the moved tokens; the scheduler recomputes the moved tokens
+// using the retained prefix. Recurrent models rebuild the shortened history.
 type ContextShift struct {
 	// Keep counts the tokens at the start that are never dropped, at most
 	// the context minus 4.

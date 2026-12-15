@@ -1620,3 +1620,32 @@ All five requests ended at the requested length. All three GoAI
 Qwen3-8B texts were identical. The llama.cpp text shared the first
 618 characters. GoAI recomputes the shortened history, so a shifted
 request can diverge from a server that rotates cached keys.
+
+### Keeping the unchanged prefix across context shifts (#1877)
+
+Attention-only Metal sequences now retain KV rows before the discarded
+range and prefill only the moved suffix. If the boundary would overwrite
+a shared or published page, replay begins at that page's start. The
+scheduler still rebuilds recurrent state. Tests compare the shifted
+token and logits with a fresh evaluation of the shortened history and
+check that active peers and previously indexed pages remain intact.
+
+On M2 Pro with Go 1.27.5, Qwen3-4B-Instruct-2507 Q4_K_M served a
+192-token prompt about library deliveries with 192 greedy output tokens,
+one slot, `--context-shift --keep 192 -c 256`, speculation disabled and
+prompt reuse disabled. Each of five shifts dropped 31 tokens. Keeping
+the first 192 positions reduced the prefill per shift from 224 rows
+to 32. Three interleaved rounds per server used a 12-token warm-up.
+We excluded attempts overlapping another inference server or GPU test.
+Rates include prompt processing and HTTP time.
+
+| Server | Median output tok/s |
+| --- | ---: |
+| GoAI at `67a1a502f` | 30.43 |
+| GoAI retaining the unchanged prefix | 42.98 |
+| llama.cpp b13358 (`08c00f2be`) | 51.17 |
+
+Median paired GoAI throughput increased 41.39%. All six GoAI texts
+matched. llama.cpp rotated cached keys and produced different text.
+This workload deliberately retains a long prefix. With zero tokens
+kept, the scheduler still recomputes the entire shortened history.
