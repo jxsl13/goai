@@ -163,6 +163,20 @@ func TestPagedFlashAttentionReorderedSlabs(t *testing.T) {
 	if !slices.Equal(tiled[:qWidth], compact[:qWidth]) || !slices.Equal(tiled[(rows-1)*qWidth:], compact[(rows-1)*qWidth:]) {
 		t.Fatal("short rows changed in a mixed dispatch")
 	}
+	// Reach the last address in both the inline table and the larger
+	// buffer-backed table. Redirect the first page to the same physical K/V.
+	for _, count := range []int{64, 65} {
+		for len(slabs) < 2*count {
+			slabs = append(slabs, slabs[4], slabs[5])
+		}
+		tableData[tableStride] = math.Float32frombits(uint32(count-1) << 16)
+		if err := table.UploadF32(tableData); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(check(false), compact) || !slices.Equal(check(true), tiled) {
+			t.Fatalf("%d slab pairs changed attention", count)
+		}
+	}
 	tableData[tableStride] = tableData[tableStride+1]
 	if err := table.UploadF32(tableData); err != nil {
 		t.Fatal(err)
@@ -247,6 +261,53 @@ func TestPagedKVAppendPackedProjection(t *testing.T) {
 	for _, interleaved := range []bool{false, true} {
 		if !slices.Equal(run(true, interleaved), run(false, interleaved)) {
 			t.Fatalf("interleaved=%t: KV bits changed", interleaved)
+		}
+	}
+}
+
+func BenchmarkRecordPagedAttention(b *testing.B) {
+	if !(Backend{}).PagedF16KVAvailable() {
+		b.Skip("requires argument buffers")
+	}
+	const dim, heads = 128, 8
+	alloc := func(n int, half bool) *DeviceBuffer {
+		var buf *DeviceBuffer
+		var err error
+		if half {
+			buf, err = NewDeviceBufferF16Zeros(n)
+		} else {
+			buf, err = NewDeviceBufferF32(make([]float32, n))
+		}
+		if err != nil {
+			b.Fatal(err)
+		}
+		b.Cleanup(buf.Release)
+		return buf
+	}
+	q, k, v := alloc(heads*dim, false), alloc(dim, false), alloc(dim, false)
+	inv, out, table := alloc(dim/2, false), alloc(heads*dim, false), alloc(1, false)
+	states := []uint32{0, 0}
+	slabs := []gpudecode.Buffer{alloc(32*dim, true), alloc(32*dim, true)}
+	r, err := NewRecorder()
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer r.Free()
+	record := func() {
+		if err := (decodeRecorder{r}).RecordPagedAttentionF16KV(q, k, v, inv, out, table, slabs, states, heads, 1, dim, dim, heads*dim, dim, 0, 0, 1, 0, 1, .125, 1, false, false); err != nil {
+			b.Fatal(err)
+		}
+	}
+	record()
+	b.ReportAllocs()
+	// Measure encoding only. Discard each command buffer after 32 layers.
+	for b.Loop() {
+		r.Free()
+		if err := r.Reset(); err != nil {
+			b.Fatal(err)
+		}
+		for range 32 {
+			record()
 		}
 	}
 }

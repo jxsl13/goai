@@ -1211,3 +1211,34 @@ The staggered batches had a prepared command at 32 of 32 timed steps,
 up from 16. Aligned batches went from 31 to 32. The complete generated
 token sequences and final float32 logits matched bit for bit in all
 16 comparisons. This measures a fixed batch with unequal prompt lengths.
+
+### Host cost of recording paged attention (#1928)
+
+The Metal recorder reuses Go storage for the K/V handles. For up to 64
+slab pairs, Metal copies the GPU addresses into each dispatch using
+`setBytes`. Larger pools retain a shared address buffer per layer. Tests
+compare compact and tiled attention across reordered slabs, including
+the last address in both 64- and 65-pair tables.
+
+On M2 Pro with Go 1.27.5, six alternating fresh-process pairs compared
+1602daa71 with this change. `BenchmarkRecordPagedAttention` recorded 32
+layers per iteration, with 1,000 iterations per process. Median recording
+time fell from 127.75 to 42.97 µs, and Go allocations fell from 32 to
+zero. This benchmark discards the command buffer without GPU execution.
+
+Four alternating Qwen3-4B-Instruct-2507 Q4_K_M process pairs measured
+process user plus system CPU time during 64 greedy steps after 16 warm-ups.
+Each step ran inside the decoder's resource scope. Medians include the
+test driver's token handling. Changes are medians of paired differences
+as a percentage of baseline.
+
+| Streams | CPU µs/step before | CPU µs/step after | CPU change | Go allocations/step before → after |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 1,312 | 1,076 | −18.39% | 41.14 → 5.15 |
+| 16 | 1,409 | 1,204 | −14.20% | 41.28 → 5.27 |
+
+In a separate replay of the aligned and staggered 16-stream cases above,
+paired throughput changes were −0.29% and −0.09% on Qwen3-4B and +0.10%
+and +0.18% on Qwen3.5-9B. All 16 pairs matched in generated token IDs and
+final float32 logits. The measured benefit is lower CPU use at essentially
+unchanged throughput.

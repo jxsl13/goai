@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math"
 	"runtime"
+	"slices"
 	"unsafe"
 
 	"github.com/jxsl13/goai/backend/gpudecode"
@@ -74,7 +75,9 @@ func (m decodeRecorder) recordPagedF16KV(q, k, v, inv, out, table gpudecode.Buff
 		}
 		maxKeys = max(maxKeys, keys)
 	}
-	addresses := make([]C.uintptr_t, len(slabs))
+	// The bridge copies GPU addresses into the command before returning.
+	r.slabHandles = slices.Grow(r.slabHandles[:0], len(slabs))[:len(slabs)]
+	addresses := r.slabHandles
 	for i, slab := range slabs {
 		b := decodeBuffer(slab)
 		if b == nil || b.handle == nil || b.bytes != 2 || b.n/(32*kvDim) < 1 || b.n%(32*kvDim) != 0 {

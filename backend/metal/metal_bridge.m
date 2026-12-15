@@ -7740,7 +7740,18 @@ struct PagedFlashKV {
     const uintptr_t *slabs;
     int slabCount;
     NSUInteger tableOffset;
+    const uint64_t *inlineAddresses;
 };
+
+// setBytes snapshots the address list for each dispatch. The slabs themselves
+// remain bound through useResource, including when a later layer reuses scratch.
+static void bind_paged_addresses(id<MTLComputeCommandEncoder> enc, const struct PagedFlashKV *paged, NSUInteger index) {
+    if (paged->inlineAddresses) {
+        [enc setBytes:paged->inlineAddresses length:2 * (size_t)paged->slabCount * sizeof(uint64_t) atIndex:index];
+    } else {
+        [enc setBuffer:paged->addresses offset:0 atIndex:index];
+    }
+}
 
 static BOOL encode_m2_flash_mm_variant(void *rec, void *qh, void *kh, void *vh, void *oh,
                                        int sq, int sk, int heads, int kvHeads, int causal, float scale,
@@ -7825,7 +7836,7 @@ static BOOL encode_m2_flash_mm_variant(void *rec, void *qh, void *kh, void *vh, 
     if (paged) {
         for (int i = 0; i < paged->slabCount*2; i++)
             [enc useResource:(__bridge id<MTLBuffer>)((void *)paged->slabs[i]) usage:MTLResourceUsageRead];
-        [enc setBuffer:paged->addresses offset:0 atIndex:1];
+        bind_paged_addresses(enc, paged, 1);
         [enc setBuffer:paged->table offset:paged->tableOffset atIndex:2];
     } else {
         [enc setBuffer:(__bridge id<MTLBuffer>)kh offset:kvOffset atIndex:1];
@@ -12366,7 +12377,7 @@ static void encode_half_batch_compact(void *rec, id<MTLComputePipelineState> pip
     if (paged) {
         for (int i = 0; i < paged->slabCount*2; i++)
             [enc useResource:(__bridge id<MTLBuffer>)((void *)paged->slabs[i]) usage:MTLResourceUsageRead];
-        [enc setBuffer:paged->addresses offset:0 atIndex:1];
+        bind_paged_addresses(enc, paged, 1);
         [enc setBuffer:paged->table offset:0 atIndex:2];
     } else {
         [enc setBuffer:(__bridge id<MTLBuffer>)k offset:0 atIndex:1];
@@ -12490,9 +12501,17 @@ int mtl_recorder_paged_batch_attn(void *rec, void *q, void *k, void *v, void *in
         if (fn) append = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
     if ((heads > 0 && !attention) || append.maxTotalThreadsPerThreadgroup < 128) return -5;
-    id<MTLBuffer> addresses = [gDevice newBufferWithLength:2*(size_t)slabCount*sizeof(uint64_t) options:MTLResourceStorageModeShared];
-    if (!addresses) return -3;
-    uint64_t *address = addresses.contents;
+    // Inline up to 64 slab pairs (1 KiB). Larger pools keep one shared
+    // buffer for the append and every attention dispatch in this layer.
+    uint64_t local[128];
+    const size_t addressBytes = 2 * (size_t)slabCount * sizeof(uint64_t);
+    id<MTLBuffer> addresses __attribute__((objc_precise_lifetime)) = nil;
+    uint64_t *address = local;
+    if (addressBytes > sizeof(local)) {
+        addresses = [gDevice newBufferWithLength:addressBytes options:MTLResourceStorageModeShared];
+        if (!addresses) return -3;
+        address = addresses.contents;
+    }
     if (@available(macOS 13.0, *)) {
         for (int i = 0; i < slabCount*2; i++) address[i] = ((__bridge id<MTLBuffer>)((void *)slabs[i])).gpuAddress;
     } else {
@@ -12517,7 +12536,8 @@ int mtl_recorder_paged_batch_attn(void *rec, void *q, void *k, void *v, void *in
     [enc setBuffer:(__bridge id<MTLBuffer>)k offset:0 atIndex:1];
     [enc setBuffer:(__bridge id<MTLBuffer>)v offset:0 atIndex:2];
     [enc setBuffer:(__bridge id<MTLBuffer>)inv offset:0 atIndex:3];
-    [enc setBuffer:addresses offset:0 atIndex:4];
+    struct PagedFlashKV paged = {addresses, (__bridge id<MTLBuffer>)table, slabs, slabCount, 0, addresses ? NULL : local};
+    bind_paged_addresses(enc, &paged, 4);
     [enc setBuffer:(__bridge id<MTLBuffer>)table offset:0 atIndex:5];
     [enc setBytes:&rotary length:sizeof(rotary) atIndex:6];
     if (stateBuffer) [enc setBuffer:stateBuffer offset:0 atIndex:7];
@@ -12529,7 +12549,6 @@ int mtl_recorder_paged_batch_attn(void *rec, void *q, void *k, void *v, void *in
     if (heads == 0) return 0;
     recorder_memory_barrier(rec);
 
-    struct PagedFlashKV paged = {addresses, (__bridge id<MTLBuffer>)table, slabs, slabCount, 0};
     encode_half_batch_attention(rec, attention, q, NULL, NULL, out, &paged, states, stateBuffer,
         rows, maxKeys, heads, kvHeads, dk, qStride, tableStride, window, scale, tiledPrefill);
     return 0;
