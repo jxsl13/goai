@@ -4,6 +4,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jxsl13/goai/internal/hwprobe"
+
 	"github.com/jxsl13/goai/nlp/gpu"
 )
 
@@ -30,7 +32,7 @@ func TestAdmissionPolicyUsesFloorAndThroughputKnee(t *testing.T) {
 		{"invalid negative prompt", 1, -1, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := policy.permits(tc.active, 0, tc.candidate); got != tc.want {
+			if got := policy.permits(gpu.AdmissionState{Running: tc.active, CandidatePrompt: tc.candidate}); got != tc.want {
 				t.Fatalf("admission = %t, want %t", got, tc.want)
 			}
 		})
@@ -61,7 +63,7 @@ func TestAdmissionComparesAdjacentWidthsAtSameTimingBaseline(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			policy.observed = collectDecodeObservations(test.samples)
-			if got := policy.permits(15, 4800, 220); got != test.permit {
+			if got := policy.permits(gpu.AdmissionState{Running: 15, KVTokens: 4800, CandidatePrompt: 220}); got != test.permit {
 				t.Fatalf("admission = %t, want %t", got, test.permit)
 			}
 		})
@@ -74,10 +76,65 @@ func TestAdmissionKeepsTheRateFloorForLongQueuedPrompts(t *testing.T) {
 		{Streams: 15, KVTokens: 4041, Step: 91 * time.Millisecond},
 	}, 0, 400)
 	policy := AdmissionPolicy{MinStreamTPS: 10, MinThroughputGain: 0.01, cost: cost}
-	if !policy.permits(14, 4041, 8192) {
+	if !policy.permits(gpu.AdmissionState{Running: 14, KVTokens: 4041, CandidatePrompt: 8192}) {
 		t.Fatal("a wider decode batch above the rate floor was rejected for the long FIFO head")
 	}
-	if policy.permits(14, 4041, 24576) {
+	if policy.permits(gpu.AdmissionState{Running: 14, KVTokens: 4041, CandidatePrompt: 24576}) {
 		t.Fatal("admitted a prompt whose full context drops below the rate floor")
+	}
+}
+
+func TestLatencyAdmissionRetainsSingleStreamRate(t *testing.T) {
+	host := hwprobe.Host{GPUName: "Apple M2 Pro"}
+	model := gpu.ModelMemory{TrainedContext: 16384, Weights: 1 << 30, Batchable: true}
+	user := settings{userSet: map[string]bool{}}
+	user.planning.profile = "latency"
+	cal := &gpu.Calibration{Decode: []gpu.DecodeTiming{
+		{Streams: 1, Step: 50 * time.Millisecond},
+		{Streams: 2, Step: 55 * time.Millisecond},
+	}}
+	state := gpu.AdmissionState{Running: 1, KVTokens: 512, ShortestKV: 512, CandidatePrompt: 512}
+	policy, err := makeAdmission(host, model, cal, user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if policy.permits(state) {
+		t.Fatal("admitted a second stream at 90.9% of the single-stream rate")
+	}
+	user.userSet["min-stream-tps"] = true
+	user.planning.minStreamTPS = 10
+	policy, err = makeAdmission(host, model, cal, user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !policy.permits(state) {
+		t.Fatal("the explicit absolute floor did not override the relative floor")
+	}
+}
+
+func TestLatencyAdmissionUsesFastestRequestInMixedContexts(t *testing.T) {
+	cost := gpu.FitDecodeCost([]gpu.DecodeTiming{
+		{Streams: 1, Step: 50 * time.Millisecond},
+		{Streams: 2, Step: 50 * time.Millisecond},
+		{Streams: 3, Step: 50 * time.Millisecond},
+	}, 0, 1000)
+	policy := AdmissionPolicy{retainedTPS: 0.98, MinThroughputGain: 0.01, cost: cost}
+	policy.observed = collectDecodeObservations([]decodeObservation{
+		{Streams: 3, KVTokens: 15000, Step: 55800 * time.Microsecond, Samples: matureDecodeSamples},
+	})
+	state := gpu.AdmissionState{Running: 2, KVTokens: 10000, ShortestKV: 5000, CandidatePrompt: 5000}
+	if !policy.permits(state) {
+		t.Fatal("rejected equal long requests within 2% of their single-stream rate")
+	}
+	state.ShortestKV = 100
+	if policy.permits(state) {
+		t.Fatal("admitted a mixed batch that would slow the shortest running request")
+	}
+	state.ShortestKV, state.CandidatePrompt = 5000, 100
+	policy.observed = collectDecodeObservations([]decodeObservation{
+		{Streams: 3, KVTokens: 10100, Step: 55800 * time.Microsecond, Samples: matureDecodeSamples},
+	})
+	if policy.permits(state) {
+		t.Fatal("admitted a short queued request below its single-stream rate")
 	}
 }

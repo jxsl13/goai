@@ -111,7 +111,10 @@ the completion routes. To print the plan as JSON and exit, run
   up to 256 MiB. macOS memory warnings pause new extents, and the scheduler
   can continue from committed pages until pressure clears.
 - `--profile balanced|latency|throughput` selects the admission policy.
-  `--min-stream-tps` overrides the per-stream decode floor.
+  The latency profile admits another request only when its estimated batch
+  rate retains at least 98% of the single-stream rate at the shortest
+  request’s context. `--min-stream-tps` replaces that relative target with
+  an absolute per-stream rate.
 - `--fit on|off` controls fitting for automatic context selection.
   `--fit-target` sets the unused memory margin in MiB, and `--fit-ctx` sets
   a minimum automatic context in tokens. `--kv-type q8` opts into quantized

@@ -28,7 +28,8 @@ type calibrationKey struct {
 	OnBattery, LowPower, Q8                        bool
 	Parallel, Context, SlotContext, LoadMode       int
 	PoolBytes                                      int64
-	Paged                                          string
+	Paged, Profile                                 string
+	MinStreamTPS                                   float64
 }
 
 func makeCalibrationKey(raw *gguf.RawFileHandle, path string, host hwprobe.Host, cfg settings) (calibrationKey, error) {
@@ -38,6 +39,7 @@ func makeCalibrationKey(raw *gguf.RawFileHandle, path string, host hwprobe.Host,
 		OnBattery: host.OnBattery, LowPower: host.LowPower, Q8: cfg.planning.q8KV,
 		Parallel: cfg.parallel, Context: cfg.totalContext, SlotContext: cfg.slotContext,
 		PoolBytes: cfg.kvPoolBytes, LoadMode: int(cfg.loadMode),
+		Profile: cfg.planning.profile, MinStreamTPS: cfg.planning.minStreamTPS,
 	}
 	if cfg.userSet["kv-unified"] {
 		if cfg.unifiedKV {

@@ -52,6 +52,8 @@ type AdmissionState struct {
 	Running int
 	// KVTokens counts live tokens and pending prompt positions in those sequences.
 	KVTokens int
+	// ShortestKV is the smallest live or pending context among the running sequences.
+	ShortestKV int
 	// CandidatePrompt is the number of tokens the first queued request will need.
 	CandidatePrompt int
 	// StepEWMA is the smoothed duration of completed decode iterations.

@@ -89,9 +89,7 @@ func plannedSchedulerConfig(cfg settings, plan Plan) gpu.BatchSchedulerConfig {
 		ReusePrompt: cfg.cachePrompt, Speculative: plan.Speculation, LookupLimit: plan.LookupLimit,
 	}
 	if plan.Admission.Adaptive {
-		config.Admit = func(state gpu.AdmissionState) bool {
-			return plan.Admission.permits(state.Running, state.KVTokens, state.CandidatePrompt)
-		}
+		config.Admit = plan.Admission.permits
 	}
 	return config
 }

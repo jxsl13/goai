@@ -629,3 +629,53 @@ A ragged 1,031-column regression checked the 25-, 31- and 32-token
 outputs against the existing expanded-weight multiplication and
 checked the guard after the destination. Forcing both grid slices
 to compute the first 16 tokens made the regression fail.
+
+## Latency profile and mixed context admission
+
+The latency profile compares the estimated decode step with the
+single-stream rate at the shortest admitted context. It requires
+98% of that rate before adding a sequence. An explicit stream rate
+still selects an absolute floor. Calibration records now distinguish
+profiles and explicit rate floors because they can change the probe
+width.
+
+Go 1.27.5 on the M2 Pro compared the candidate with main at
+`7f93cb93c`. Both ran two simultaneous requests per replay,
+with three interleaved repetitions per checkpoint and speculation
+setting. Each request used the same 512-token input and 128 output
+tokens. The checkpoints match the Step 0 table. All GoAI arms
+generated identical output. Each tested server chose or was given one
+slot, so the results measure a protected decode rate while another
+request waits.
+
+| Model | Speculation | Original latency profile | New latency profile | Explicit one slot | Retained |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Qwen3.5-9B | off | 30.26 tok/s | 30.32 tok/s | 30.31 tok/s | 100.02% |
+| Qwen3.5-9B | auto | 29.70 tok/s | 29.71 tok/s | 29.71 tok/s | 99.97% |
+| Qwen3-8B | off | 31.65 tok/s | 31.65 tok/s | 31.67 tok/s | 99.93% |
+| Qwen3-8B | auto | 36.07 tok/s | 36.09 tok/s | 35.97 tok/s | 100.36% |
+
+In a second replay, a 2,048-token request arrived after the first token
+of a 512-token request. Each request generated 96 tokens, with
+speculation disabled. Both checkpoint arms kept the second response
+behind the first and generated identical output to the one-slot
+reference.
+
+| Model | Request | Explicit one slot | New latency profile | Retained |
+| --- | --- | ---: | ---: | ---: |
+| Qwen3.5-9B | short | 30.42 tok/s | 30.32 tok/s | 99.68% |
+| Qwen3.5-9B | long | 29.49 tok/s | 29.49 tok/s | 100.02% |
+| Qwen3-8B | short | 31.78 tok/s | 31.70 tok/s | 99.74% |
+| Qwen3-8B | long | 29.32 tok/s | 29.32 tok/s | 100.00% |
+
+The 9B profile-switch check reused the latency record for balanced on
+main, which produced a 16-slot balanced plan from that record.
+The candidate calibrated balanced independently, chose 11 slots,
+and then reused the balanced record when restarted. The host refused
+the Qwen3.8-27B default plan before reserving KV in this session. Its
+available memory was 2.72 GiB below the plan requirement.
+
+A scheduler fixture verifies that a 90.9% retention transition is
+rejected and that equally long requests can still share a step when
+their own reference rates meet the target. A mixed-length case checks
+that the shortest running or queued request supplies the baseline.
