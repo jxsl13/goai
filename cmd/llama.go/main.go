@@ -231,6 +231,7 @@ func loadServeModel(ctx context.Context, raw *gguf.RawFileHandle, modelPath stri
 			model.Context, model.Engine = contextLimit, engine
 			release = func(bool) { engine.close() }
 			props.TotalSlots = cap(engine.slots)
+			props.active = func() int { return len(engine.slots) }
 		} else {
 			if err := cfg.loadAdapters(raw); err != nil {
 				return model, nil, props, err
@@ -254,6 +255,8 @@ func loadServeModel(ctx context.Context, raw *gguf.RawFileHandle, modelPath stri
 			if engine.admission != nil {
 				props.admission = engine.admission.status
 			}
+			metrics := engine.scheduler.Metrics
+			props.active = func() int { return metrics().Running }
 		}
 	}
 	if err != nil {
@@ -266,6 +269,7 @@ func loadServeModel(ctx context.Context, raw *gguf.RawFileHandle, modelPath stri
 		model.Aliases = cfg.aliases[1:]
 	}
 	props.Context = model.Context
+	props.describe(cfg, raw.Metadata, modelPath, model.Model)
 	return model, release, props, nil
 }
 

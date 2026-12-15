@@ -10,11 +10,67 @@ import (
 	"github.com/jxsl13/goai/nlp/gpu"
 )
 
+// serverProperties is GET /props: llama-server's fields that apply to
+// llama.go, plus the startup plan.
 type serverProperties struct {
-	TotalSlots int             `json:"total_slots"`
-	Context    int             `json:"n_ctx"`
-	Plan       *planProperties `json:"goai_plan,omitempty"`
-	admission  func() admissionStatus
+	Defaults        generationSettings `json:"default_generation_settings"`
+	TotalSlots      int                `json:"total_slots"`
+	Context         int                `json:"n_ctx"`
+	ModelAlias      string             `json:"model_alias"`
+	ModelPath       string             `json:"model_path"`
+	Modalities      modalities         `json:"modalities"`
+	EndpointSlots   bool               `json:"endpoint_slots"`
+	EndpointProps   bool               `json:"endpoint_props"`
+	EndpointMetrics bool               `json:"endpoint_metrics"`
+	ChatTemplate    string             `json:"chat_template"`
+	BOSToken        string             `json:"bos_token"`
+	EOSToken        string             `json:"eos_token"`
+	BuildInfo       string             `json:"build_info"`
+	IsSleeping      bool               `json:"is_sleeping"`
+	Plan            *planProperties    `json:"goai_plan,omitempty"`
+	admission       func() admissionStatus
+	// active counts the requests being generated, for GET /slots.
+	active func() int
+}
+
+type generationSettings struct {
+	Context int `json:"n_ctx"`
+}
+
+// modalities lists the inputs besides text; llama.go serves text only.
+type modalities struct {
+	Vision bool `json:"vision"`
+	Video  bool `json:"video"`
+	Audio  bool `json:"audio"`
+}
+
+// slotStatus is one entry of llama-server's GET /slots.
+type slotStatus struct {
+	ID           int  `json:"id"`
+	Context      int  `json:"n_ctx"`
+	Speculative  bool `json:"speculative"`
+	IsProcessing bool `json:"is_processing"`
+}
+
+// describe fills the properties that come from the model and options.
+func (p *serverProperties) describe(cfg settings, meta map[string]any, modelPath, name string) {
+	p.Defaults.Context = p.Context
+	p.ModelAlias, p.ModelPath = name, modelPath
+	p.EndpointSlots, p.EndpointProps, p.EndpointMetrics = cfg.slotsEndpoint, cfg.propsEndpoint, cfg.metrics
+	p.ChatTemplate, _ = meta["tokenizer.chat_template"].(string)
+	if looksLikeJinja(cfg.chatTemplate) {
+		p.ChatTemplate = cfg.chatTemplate
+	}
+	tokens, _ := meta["tokenizer.ggml.tokens"].([]any)
+	tokenText := func(key string) string {
+		if id, ok := metadataInt(meta[key]); ok && id >= 0 && id < len(tokens) {
+			text, _ := tokens[id].(string)
+			return text
+		}
+		return ""
+	}
+	p.BOSToken, p.EOSToken = tokenText("tokenizer.ggml.bos_token_id"), tokenText("tokenizer.ggml.eos_token_id")
+	p.BuildInfo = buildVersion()
 }
 
 type planProperties struct {
@@ -92,6 +148,43 @@ func withProperties(handler http.Handler, props serverProperties) http.Handler {
 		}
 		_ = json.NewEncoder(w).Encode(current)
 	})
+	mux.HandleFunc("POST /props", func(w http.ResponseWriter, _ *http.Request) {
+		if !props.EndpointProps {
+			writeNotSupported(w, "This server does not support changing global properties. Start it with `--props`")
+			return
+		}
+		// Like llama-server, no property can be changed yet.
+		writeJSONResponse(w, http.StatusOK, map[string]bool{"success": true})
+	})
+	mux.HandleFunc("GET /slots", func(w http.ResponseWriter, _ *http.Request) {
+		if !props.EndpointSlots {
+			writeNotSupported(w, "This server does not support slots endpoint. Start it with `--slots`")
+			return
+		}
+		// llama.go schedules requests onto a shared pool rather than fixed
+		// slots, so the first slots stand for the running requests.
+		active := 0
+		if props.active != nil {
+			active = props.active()
+		}
+		slots := make([]slotStatus, max(props.TotalSlots, 1))
+		for i := range slots {
+			slots[i] = slotStatus{ID: i, Context: props.Context, IsProcessing: i < active}
+		}
+		writeJSONResponse(w, http.StatusOK, slots)
+	})
 	mux.Handle("/", handler)
 	return mux
+}
+
+func writeJSONResponse(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(value)
+}
+
+// writeNotSupported answers as llama-server does for a disabled endpoint.
+func writeNotSupported(w http.ResponseWriter, message string) {
+	writeJSONResponse(w, http.StatusNotImplemented, map[string]any{"error": map[string]any{
+		"code": http.StatusNotImplemented, "message": message, "type": "not_supported_error"}})
 }

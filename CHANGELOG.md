@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- `llama.go` serves llama-server's `GET /slots` (off with `--no-slots`, which it used to accept without serving the endpoint) and `POST /props` with `--props`, and `GET /props` adds llama-server's `default_generation_settings.n_ctx`, `model_alias`, `model_path`, `modalities`, `endpoint_*`, `chat_template`, `bos_token`, `eos_token`, `build_info` and `is_sleeping` (#1877).
+
 - `llama.go` accepts llama-server's model presets (`--fim-qwen-*-default`, `--gpt-oss-*-default`, `--embd-gemma-default`, `--spec-default`) and expands them in place, so later options override them as in llama-server (#1877).
 
 - `POST /infill` and `llama.go --spm-infill` serve fill-in-the-middle completion like llama-server (`serve.Config.FIM`, `serve.FIMTokens`). llama.go finds the FIM tokens as llama.cpp does and, like llama.cpp, ends generation at the FIM pad, repository and file markers (#1877).

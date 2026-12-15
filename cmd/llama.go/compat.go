@@ -225,8 +225,6 @@ var llamaServerCompat = []compatFlag{
 	rej("reranking is not served", false, "rerank", "reranking"),
 	ign("llama.go does not send SSE keep-alive comments", true, "sse-ping-interval"),
 	ign(whyCPU, true, "threads-http"),
-	rej("global properties cannot be changed at runtime", false, "props"),
-	ign("llama.go serves /slots", false, "slots", "no-slots"),
 	rej("slot save and restore are not supported", true, "slot-save-path"),
 	rej(whyMultimod, true, "media-path"),
 	ign(whyMultimod, false, "media-allow-private-urls"),
