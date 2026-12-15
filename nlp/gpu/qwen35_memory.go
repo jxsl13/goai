@@ -13,6 +13,11 @@ func hybridMemoryProfile(raw *gguf.RawFileHandle, model *nlp.QuantQwen35) (Model
 	c := model.Config
 	m := newMemoryProfile(raw, len(c.Recurrent))
 	m.MetalWeights += hybridRepackedWeightBytes(raw, model)
+	for _, layer := range model.Layers {
+		if layer.MoE != nil {
+			m.addRoutedDecodeWeights(layer.MoE)
+		}
+	}
 	var err error
 	m.TrainedContext, err = contextLength(raw, m.architecture)
 	if err != nil {

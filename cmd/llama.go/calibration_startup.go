@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"slices"
 	"time"
@@ -99,12 +100,7 @@ func makeStartupPlan(ctx context.Context, raw *gguf.RawFileHandle, path string, 
 			case len(cfg.planning.observed) > 0:
 				report.Source = "observed cache"
 			}
-			current, probeErr := hwprobe.Probe()
-			if probeErr != nil {
-				return startupPlan{}, fmt.Errorf("llama.go: refresh Metal memory after calibration: %w", probeErr)
-			}
-
-			if err := report.refreshMemory(current, fallbackConfig); err != nil {
+			if err := report.refreshAfterCalibration(ctx, fallbackConfig, hwprobe.Probe); err != nil {
 				return startupPlan{}, err
 			}
 			host = report.Host
@@ -153,6 +149,26 @@ func (s *startupPlan) refreshMemory(current hwprobe.Host, cfg settings) error {
 		s.Plan = plan
 	}
 	return err
+}
+
+// A temporary decoder can affect the cached host VM sample for up to a
+// second. Retry a failed fit through the next sampling window.
+func (s *startupPlan) refreshAfterCalibration(ctx context.Context, cfg settings, probe func() (hwprobe.Host, error)) error {
+	const retries = 5
+	for attempt := 0; ; attempt++ {
+		current, err := probe()
+		if err != nil {
+			return fmt.Errorf("llama.go: refresh Metal memory after calibration: %w", err)
+		}
+		if err := s.refreshMemory(current, cfg); err == nil || attempt == retries {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
 }
 
 func cachedStartupCalibration(path string, log io.Writer) *calibrationRecord {
@@ -245,19 +261,15 @@ func probeCalibration(ctx context.Context, raw *gguf.RawFileHandle, cfg settings
 	if tokenizer != nil {
 		prompt = tokenizer.Encode(calibrationPrompt)
 	}
-	token := int32(0)
-	if len(prompt) > 0 {
-		token = int32(prompt[0])
-	}
 	var cacheBudget int64
 	if memory, err := hwprobe.Probe(); err == nil {
 		cacheBudget = max(0, min(memory.HostAvailable, memory.MetalBudget-memory.MetalAllocated)-max(gib, memory.PhysicalRAM/10))
 	}
 	throughput := 0.8 * peakMetalBandwidth(host)
 	measurements, err := gpu.Calibrate(ctx, dec, gpu.CalibrationConfig{
-		Capacity: probePlan.Capacity, Token: token, Budget: cfg.planning.calibrateBudget,
-		WeightStep:     time.Duration(float64(max(model.Weights, model.MetalWeights)) / throughput * float64(time.Second)),
-		KVTokenNanos:   float64(model.KVBytes(cfg.planning.q8KV)) / throughput * float64(time.Second),
+		Capacity: probePlan.Capacity, Budget: cfg.planning.calibrateBudget,
+		Tokens:         calibrationProbeTokens(prompt, model.RoutedDecode()),
+		InitialCost:    model.DecodeCost(nil, throughput, cfg.planning.q8KV),
 		GPUUtilization: sampleGPU, SpeculationPrompt: prompt, WeightCacheBudget: cacheBudget,
 		Progress: func(timing gpu.DecodeTiming) {
 			source := "measured"
@@ -274,6 +286,25 @@ func probeCalibration(ctx context.Context, raw *gguf.RawFileHandle, cfg settings
 		measurements.Provisional = true
 	}
 	return &measurements, nil
+}
+
+// Distinct prompt tokens avoid routing every probe stream to the same
+// experts. Keep the first token as the common single-stream anchor.
+func calibrationProbeTokens(prompt []int, routed bool) []int32 {
+	limit := 1
+	if routed {
+		limit = maxMetalSlots
+	}
+	tokens := make([]int32, 0, min(len(prompt), limit))
+	for _, token := range prompt {
+		if token >= 0 && token <= math.MaxInt32 && !slices.Contains(tokens, int32(token)) {
+			tokens = append(tokens, int32(token))
+			if len(tokens) == limit {
+				break
+			}
+		}
+	}
+	return tokens
 }
 
 const calibrationPrompt = `Repeat this Go function verbatim, beginning with func. Do not add a fence.

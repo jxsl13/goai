@@ -5,6 +5,8 @@ import (
 	"slices"
 	"sort"
 	"time"
+
+	"github.com/jxsl13/goai/nlp"
 )
 
 // DecodeTiming is one observed decode step at a given active width and total
@@ -83,9 +85,10 @@ type decodeAnchor struct {
 // DecodeCost represents T(n) + gamma*S. The anchors contain T(n), independent
 // of the context length at which each anchor was measured.
 type DecodeCost struct {
-	anchors      []decodeAnchor
-	weightNanos  float64
-	kvTokenNanos float64
+	anchors       []decodeAnchor
+	weightAtWidth func(int) float64
+	weightNanos   float64
+	kvTokenNanos  float64
 }
 
 func sortedMedian(samples []float64) float64 {
@@ -97,9 +100,70 @@ func sortedMedian(samples []float64) float64 {
 	return samples[mid]
 }
 
+type routedDecodeWeights struct {
+	bytes, largestExpert int64
+	experts, topK        int
+}
+
+func (m *ModelMemory) addRoutedDecodeWeights(moe *nlp.QuantMoE) {
+	bank := routedDecodeWeights{experts: len(moe.Experts), topK: moe.TopK}
+	for _, expert := range moe.Experts {
+		bytes := int64(len(expert.Gate.Weight)) + int64(len(expert.Up.Weight)) + int64(len(expert.Down.Weight))
+		bank.bytes += bytes
+		bank.largestExpert = max(bank.largestExpert, bytes)
+	}
+	if bank.largestExpert > 0 && bank.topK > 0 && bank.topK <= bank.experts {
+		m.routedWeights = append(m.routedWeights, bank)
+	}
+}
+
+// RoutedDecode reports whether the decoder reads selected expert weights.
+func (m ModelMemory) RoutedDecode() bool {
+	return len(m.routedWeights) > 0
+}
+
+func (m ModelMemory) decodeWeightBytes(streams int) int64 {
+	if !m.RoutedDecode() {
+		return max(m.Weights, m.MetalWeights)
+	}
+	// Count every resident non-expert tensor. At each routed layer, assume
+	// distinct experts across streams until the layer's bank is exhausted.
+	bytes := m.MetalWeights
+	for _, bank := range m.routedWeights {
+		active := bank.experts
+		if streams <= bank.experts/bank.topK {
+			active = max(1, streams) * bank.topK
+		}
+		if bank.largestExpert <= (bank.bytes-1)/int64(active) {
+			bytes -= bank.bytes - int64(active)*bank.largestExpert
+		}
+	}
+	return max(0, bytes)
+}
+
+// DecodeCost fits observed steps using the model's estimated decode traffic
+// and cache bytes at the supplied bandwidth in bytes per second.
+func (m ModelMemory) DecodeCost(measured []DecodeTiming, bandwidth float64, q8 bool) DecodeCost {
+	nanosPerByte := float64(time.Second) / bandwidth
+	cost := DecodeCost{
+		weightNanos:  float64(m.decodeWeightBytes(1)) * nanosPerByte,
+		kvTokenNanos: float64(m.KVBytes(q8)) * nanosPerByte,
+	}
+	if m.RoutedDecode() {
+		cost.weightAtWidth = func(streams int) float64 {
+			return float64(m.decodeWeightBytes(streams)) * nanosPerByte
+		}
+	}
+	return cost.fit(measured)
+}
+
 // FitDecodeCost estimates decode time from measured steps and bandwidth defaults.
 func FitDecodeCost(measured []DecodeTiming, weightNanos, kvTokenNanos float64) DecodeCost {
-	cost := DecodeCost{weightNanos: weightNanos, kvTokenNanos: kvTokenNanos}
+	return (DecodeCost{weightNanos: weightNanos, kvTokenNanos: kvTokenNanos}).fit(measured)
+}
+
+func (cost DecodeCost) fit(measured []DecodeTiming) DecodeCost {
+	cost.anchors = nil
 	buckets := make(map[int]map[int][]float64)
 	for _, sample := range measured {
 		if sample.Estimated || sample.Streams < 1 || sample.KVTokens < 0 || sample.Step <= 0 {
@@ -172,8 +236,16 @@ func (c DecodeCost) StepTime(streams, kvTokens int) time.Duration {
 				first := c.anchors[n-2]
 				slope := (last.nanos - first.nanos) / float64(last.streams-first.streams)
 				nanos += slope * float64(streams-last.streams)
+			} else if c.weightAtWidth != nil {
+				// Scale the lone observed anchor by the estimated increase
+				// in expert traffic until a second width can be measured.
+				if base := c.weightAtWidth(last.streams); base > 0 {
+					nanos *= c.weightAtWidth(streams) / base
+				}
 			}
 		}
+	} else if c.weightAtWidth != nil {
+		nanos = c.weightAtWidth(streams)
 	}
 	nanos += float64(kvTokens) * c.kvTokenNanos
 	if nanos >= float64(math.MaxInt64) {

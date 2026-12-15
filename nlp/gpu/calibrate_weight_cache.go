@@ -30,10 +30,7 @@ func (r calibrationRun) weightCache(cal *Calibration, decoder gpudecode.BatchedL
 	if !r.hasSamples(timing.Prefill, 3*calibrationSteps) {
 		return nil
 	}
-	groups := [][]int32{{r.token}, make([]int32, timing.Rows)}
-	for i := range groups[1] {
-		groups[1][i] = r.token
-	}
+	groups := [][]int32{{r.tokens[0]}, r.sampleTokens(timing.Rows)}
 	ops := &batch.model.ops
 	plain, decode := ops.newRecorder, ops.newDecodeRecorder
 	defer func() {

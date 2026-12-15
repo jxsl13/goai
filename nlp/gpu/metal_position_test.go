@@ -82,7 +82,7 @@ func TestMetalCalibrationMeasuresDecodeAndMixedPrompt(t *testing.T) {
 	metal.SetWeightCacheGB(float64(cacheBytes) / 1e9)
 	t.Cleanup(func() { metal.SetWeightCacheGB(float64(originalLimit) / 1e9) })
 	cal, err := Calibrate(t.Context(), dec, CalibrationConfig{
-		Capacity: 2, Budget: 10 * time.Second, Token: 7, WeightCacheBudget: cacheBytes,
+		Capacity: 2, Budget: 10 * time.Second, Tokens: []int32{7}, WeightCacheBudget: cacheBytes,
 	})
 	if err != nil {
 		t.Fatal(err)
