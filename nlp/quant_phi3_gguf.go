@@ -51,9 +51,6 @@ func quantPhi3FromGGUF(meta map[string]any, tensors map[string]gguf.QuantTensor,
 	if err != nil {
 		return nil, err
 	}
-	if rotary != nil && cfg.RopeScale > 1 {
-		return nil, fmt.Errorf("nlp: Phi-3 GGUF LongRoPE with linear rotary scaling is not supported")
-	}
 	qSize, kvSize := cfg.Heads*headDim, cfg.KVHeads*headDim
 
 	// Unpack the packed attn_qkv / ffn_up tensors (llama.cpp's on-disk phi3 form) into the

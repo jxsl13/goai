@@ -58,6 +58,9 @@ func MixtralFromGGUF(meta map[string]any, tensors map[string]*tensor.Tensor) (*M
 	if err != nil {
 		return nil, err
 	}
+	if lcfg.RopeScale != 0 {
+		return nil, fmt.Errorf("nlp: Mixtral GGUF linear rotary scaling is not supported")
+	}
 	experts, err := metaInt(meta, arch+"."+ggufExpertCnt)
 	if err != nil {
 		return nil, fmt.Errorf("nlp: not a Mixtral (MoE) GGUF — dense llama files load via LlamaFromGGUF: %w", err)
