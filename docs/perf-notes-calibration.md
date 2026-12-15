@@ -679,3 +679,38 @@ A scheduler fixture verifies that a 90.9% retention transition is
 rejected and that equally long requests can still share a step when
 their own reference rates meet the target. A mixed-length case checks
 that the shortest running or queued request supplies the baseline.
+
+## 48-token Q4_K prompt appends and mixed serving
+
+On the M2 Pro, the homogeneous mapped Q4_K path can pack and dispatch
+48 tokens together. Two workgroups cover 24 tokens each. Against the
+previous path on Qwen3.5-9B projection weights, the 4,096 × 8,192
+projection fell from 1,068 to 822 µs and the 12,288 × 4,096 projection
+fell from 1,598 to 1,300 µs. Output bits matched across five shapes,
+including a regression test with a ragged 1,031-column output.
+
+Full-model cache-only appends forked the same 512-token prefix on
+both arms, with two interleaved process runs and 14 timed appends per
+arm. Go 1.27.5 ran both arms on the M2 Pro.
+
+| Checkpoint | Original 48 | Single dispatch 48 | Original 256 | Single dispatch 256 |
+| --- | ---: | ---: | ---: | ---: |
+| Qwen3.5-9B Q4_K_M | 217.14 ms | 211.07 ms | 986.91 ms | 986.09 ms |
+| Qwen3.5-2B Q4_K_M | 56.47 ms | 52.99 ms | 199.95 ms | 199.96 ms |
+
+A separate experiment grouped independent Qwen decode rows and prompt
+rows into one forward pass. On the 9B checkpoint, 16 decode and 16
+prompt rows took 155.86 ms versus 176.69 ms in separate passes. With
+16 decode and 32 prompt rows the combined step took 242.68 ms versus
+231.72 ms in separate passes.
+
+In a 32-request replay with 16 fixed slots, both separate-pass GoAI
+controls served 73.89 and 78.60 tok/s and had median inter-token
+latencies of 105.79 and 104.91 ms. Restricting the combined path to
+32 total rows yielded 61.04 tok/s and 106.75 ms. Clipping prompt
+chunks to fit instead yielded 74.01 tok/s and 165.51 ms. The latest
+rolling llama.cpp build, b13304, served 70.64 tok/s with 127.52 ms
+median inter-token latency and 35.49 s median time to first token,
+versus 66.83 s for the faster GoAI control. Every arm generated 7,744
+tokens, with some response digests differing. These replay results
+support retaining separate prompt and decode forwards in this scheduler.
