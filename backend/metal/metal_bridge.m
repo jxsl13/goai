@@ -8963,6 +8963,24 @@ static bool encode_quant_row_major(void *rec, void *x, void *weights, size_t off
     return recorder_dense_prefill(rec, x, (__bridge void*)expanded, 0, out, m, k, n, 1);
 }
 
+static id<MTLComputePipelineState> packed_iq_decode_pipeline(uint16_t type, int format,
+                                                          uint16_t rows, bool fullGroups,
+                                                          bool advanceIQ2SBlocks) {
+    const unsigned slot = 2 * (advanceIQ2SBlocks ? 7 : format) + fullGroups;
+    static dispatch_once_t init[16];
+    static id<MTLComputePipelineState> pipelines[16];
+    dispatch_once(&init[slot], ^{
+        MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
+        [values setConstantValue:&type type:MTLDataTypeUShort atIndex:0];
+        [values setConstantValue:&rows type:MTLDataTypeUShort atIndex:1];
+        [values setConstantValue:&fullGroups type:MTLDataTypeBool atIndex:2];
+        [values setConstantValue:&advanceIQ2SBlocks type:MTLDataTypeBool atIndex:3];
+        id<MTLFunction> fn = [iq_grid_library() newFunctionWithName:@"iq_grid_decode" constantValues:values error:NULL];
+        if (fn) pipelines[slot] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    });
+    return pipelines[slot];
+}
+
 static bool encode_packed_iq_decode(void *rec, void *x, void *weights, size_t offset,
                                    void *out, int k, int n, uint16_t type) {
     int format = iq_grid_format(type);
@@ -8978,20 +8996,17 @@ static bool encode_packed_iq_decode(void *rec, void *x, void *weights, size_t of
     // Large IQ2_S projections benefit from advancing across blocks. Short
     // projections are faster with indexed addresses on M2 Pro.
     const bool advanceIQ2SBlocks = type == 22 && k >= 4096 && n >= 4096;
-    const unsigned slot = 2 * (advanceIQ2SBlocks ? 7 : format) + fullGroups;
-    static dispatch_once_t init[16];
-    static id<MTLComputePipelineState> pipelines[16];
-    dispatch_once(&init[slot], ^{
-        MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
-        [values setConstantValue:&type type:MTLDataTypeUShort atIndex:0];
-        [values setConstantValue:&rows type:MTLDataTypeUShort atIndex:1];
-        [values setConstantValue:&fullGroups type:MTLDataTypeBool atIndex:2];
-        [values setConstantValue:&advanceIQ2SBlocks type:MTLDataTypeBool atIndex:3];
-        id<MTLFunction> fn = [iq_grid_library() newFunctionWithName:@"iq_grid_decode" constantValues:values error:NULL];
-        if (fn) pipelines[slot] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
-    });
-    id<MTLComputePipelineState> pipe = pipelines[slot];
+    const NSUInteger completeGroups = (NSUInteger)n / rowsPerGroup;
+    const NSUInteger tailRows = (NSUInteger)n % rowsPerGroup;
+    // At this width, removing per-row guards from the whole tiles pays
+    // for the extra tail dispatch on the M2 Pro.
+    const bool splitTail = ternary && k >= 4096 && n >= 32768 && !fullGroups;
+    id<MTLComputePipelineState> pipe =
+        packed_iq_decode_pipeline(type, format, rows, fullGroups || splitTail, advanceIQ2SBlocks);
+    id<MTLComputePipelineState> tail = splitTail
+        ? packed_iq_decode_pipeline(type, format, rows, false, advanceIQ2SBlocks) : nil;
     if (pipe.threadExecutionWidth != 32 || pipe.maxTotalThreadsPerThreadgroup < groups * 32) return false;
+    if (splitTail && (tail.threadExecutionWidth != 32 || tail.maxTotalThreadsPerThreadgroup < groups * 32)) return false;
     uint32_t shape[] = {k, n};
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"qmatmul.iq.grid");
     [enc setComputePipelineState:pipe];
@@ -9001,8 +9016,20 @@ static bool encode_packed_iq_decode(void *rec, void *x, void *weights, size_t of
     [enc setBytes:shape length:sizeof(shape) atIndex:3];
     [enc setBuffer:grid offset:0 atIndex:4];
     [enc setThreadgroupMemoryLength:grid.length atIndex:0];
-    [enc dispatchThreadgroups:MTLSizeMake(((NSUInteger)n + rowsPerGroup - 1) / rowsPerGroup, 1, 1)
-        threadsPerThreadgroup:MTLSizeMake(32 * groups, 1, 1)];
+    const NSUInteger mainGroups = completeGroups + (!splitTail && tailRows != 0);
+    const MTLSize threads = MTLSizeMake(32 * groups, 1, 1);
+    [enc dispatchThreadgroups:MTLSizeMake(mainGroups, 1, 1) threadsPerThreadgroup:threads];
+    if (splitTail) {
+        const NSUInteger firstTailRow = completeGroups * rowsPerGroup;
+        const NSUInteger blockBytes = type == 19 ? 50 : 56;
+        const NSUInteger rowBytes = blockBytes * (NSUInteger)(k / 256);
+        shape[1] = (uint32_t)tailRows;
+        [enc setComputePipelineState:tail];
+        [enc setBuffer:(__bridge id<MTLBuffer>)weights offset:offset + firstTailRow * rowBytes atIndex:1];
+        [enc setBuffer:(__bridge id<MTLBuffer>)out offset:firstTailRow * sizeof(float) atIndex:2];
+        [enc setBytes:shape length:sizeof(shape) atIndex:3];
+        [enc dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:threads];
+    }
     recorder_end_compute_encoder(rec, enc);
     return true;
 }

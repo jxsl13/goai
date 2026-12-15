@@ -218,3 +218,22 @@ formats.
 
 The 70% matvec target remains open for IQ2_XXS, IQ2_XS, IQ1_S, and IQ1_M
 in [#1823](https://github.com/jxsl13/goai/issues/1823).
+
+## Wide Metal IQ1 decode
+
+The M2 Pro IQ1 kernels copy four codebook entries at a time into threadgroup
+memory. Projections with at least 4,096 inputs and 32,768 outputs use the
+full-tile kernel for complete tiles and a guarded dispatch for any remaining
+rows. Smaller projections retain one dispatch.
+
+| Format | 65,536 outputs, GB/s before → after | 65,537 outputs, GB/s before → after | TinyLlama tg128, tok/s before → after | llama.cpp b13304 tg128, tok/s |
+| --- | ---: | ---: | ---: | ---: |
+| IQ1_S | 122.15 → 123.54 | 105.25 → 118.85 | 243.42 → 248.69 | 174.82 |
+| IQ1_M | 117.90 → 119.12 | 108.52 → 115.22 | 227.58 → 231.88 | 163.66 |
+
+The resident matvec used one activation and 4,096 inputs. The 65,536-output
+measurements reached 66.6% and 65.2% of the read probe, respectively.
+The TinyLlama medians use the same GGUF per format and three runs per engine.
+GoAI generated identical output before and after the change. The mapped test
+agreed with the scalar reference at both dispatch boundaries. Deliberately
+omitting the tail weight offset failed at the final row for both formats.

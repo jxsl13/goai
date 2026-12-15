@@ -38,9 +38,21 @@ func TestMappedWideIQ2SDecode(t *testing.T) {
 	}
 }
 
+func TestMappedWideIQ1TailDecode(t *testing.T) {
+	if !metal.Available() {
+		t.Skip("requires Metal")
+	}
+	testMappedGridAndFourBitDecode(t, 32769, 4096)
+}
+
 func testMappedGridAndFourBitDecode(t *testing.T, n, k int) {
 	t.Helper()
 	device := metal.Backend{}
+	var sampledRows []int
+	if n >= 32768 {
+		// Check both sides of a complete tile boundary and the single tail.
+		sampledRows = []int{0, 127, 128, n - 2, n - 1}
+	}
 	for _, format := range []struct {
 		qt        gguf.QuantType
 		synthetic func(n, k, seed int) []byte
@@ -57,7 +69,11 @@ func testMappedGridAndFourBitDecode(t *testing.T, n, k int) {
 		if n == 256 && format.label != "qmatmul.iq.grid" {
 			continue
 		}
-		if k == 4096 && format.qt != gguf.IQ2_S {
+		if len(sampledRows) != 0 {
+			if format.qt != gguf.IQ1_S && format.qt != gguf.IQ1_M {
+				continue
+			}
+		} else if k == 4096 && format.qt != gguf.IQ2_S {
 			continue
 		}
 		if k == 768 && n == 4097 && format.qt != gguf.IQ1_S && format.qt != gguf.IQ1_M {
@@ -68,6 +84,11 @@ func testMappedGridAndFourBitDecode(t *testing.T, n, k int) {
 			var raw []byte
 			if format.synthetic != nil {
 				raw = format.synthetic(n, k, 73)
+				if len(sampledRows) != 0 {
+					// Give the tail distinct weights so a bad buffer offset is visible.
+					tail := format.synthetic(1, k, 193)
+					copy(raw[len(raw)-len(tail):], tail)
+				}
 			} else {
 				weights := tensor.FromFloat64(tensor.Shape{n, k}, qmRand(n*k, 17))
 				var err error
@@ -90,13 +111,22 @@ func testMappedGridAndFourBitDecode(t *testing.T, n, k int) {
 			}
 			var want []float32
 			if format.label == "qmatmul.iq.grid" {
-				weights, err := gguf.Dequantize(raw, format.qt, n*k)
+				packed, count := raw, n
+				if len(sampledRows) != 0 {
+					rowBytes := len(raw) / n
+					count = len(sampledRows)
+					packed = make([]byte, 0, count*rowBytes)
+					for _, row := range sampledRows {
+						packed = append(packed, raw[row*rowBytes:][:rowBytes]...)
+					}
+				}
+				weights, err := gguf.Dequantize(packed, format.qt, count*k)
 				if err != nil {
 					t.Fatal(err)
 				}
 				data := weights.Storage().F32()
-				want = make([]float32, n)
-				for row := range n {
+				want = make([]float32, count)
+				for row := range count {
 					var total float64
 					for col, v := range data[row*k : (row+1)*k] {
 						total += float64(input[col]) * float64(v)
@@ -153,9 +183,13 @@ func testMappedGridAndFourBitDecode(t *testing.T, n, k int) {
 				t.Fatal("projection wrote past the output rows")
 			}
 			for i, reference := range want {
-				delta := math.Abs(float64(got[i] - reference))
+				row := i
+				if len(sampledRows) != 0 {
+					row = sampledRows[i]
+				}
+				delta := math.Abs(float64(got[row] - reference))
 				if !(delta <= 1e-4*max(1, math.Abs(float64(reference)))) {
-					t.Fatalf("result[%d] = %g, CPU = %g", i, got[i], reference)
+					t.Fatalf("result[%d] = %g, CPU = %g", row, got[row], reference)
 				}
 			}
 		})
