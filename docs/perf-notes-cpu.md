@@ -1187,3 +1187,45 @@ at 20.77 and 20.81. The other pairs reached 15.22 vs 21.11 and
 16.16 vs 19.38 with background work during GoAI decode. GoAI hashed
 each logit row and llama-bench used its own token stream. The low-load
 median ratio was 86.7%, below the 90% target in #1797.
+
+### Q8_0 projections in recurrent gates
+
+Qwen3.5 uses two narrow Q8_0 projections per DeltaNet layer for beta and
+alpha. CPUQ8K on M2 Pro can borrow one cluster of resident workers and
+decode weights once for up to four input rows at a time. Each input
+keeps the original ARM64 single-row FMA order and pairwise reduction.
+A nonfinite output sends the projection back to GGUF.
+
+On Go 1.27.5, run `go test ./backend/cpuq8k -run '^$' -bench '^BenchmarkQ8GateProjection$' -cpu 8 -count 4 -benchtime 250ms`.
+The medians below use 32 outputs and 4,096 features, including output
+allocation. The reference invokes GGUF once per input row.
+
+| Rows | Reference (µs) | Native (µs) | Reference allocs | Native allocs |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 11.54 | 3.53 | 13 | 3 |
+| 4 | 46.93 | 5.75 | 64 | 3 |
+| 32 | 375.46 | 66.89 | 512 | 3 |
+
+In ten alternating same-process pairs of 28 decode steps, median paired
+throughput changed by +1.49% on Qwen3.5-9B Q4_K_M and +0.02% on 2B.
+The 9B candidate won seven pairs. Background activity varied and the
+unpaired medians were 18.00 tok/s before and 17.82 after. Separate
+builds against 4d7a44e03 matched all 64 decode logit rows and the first
+prediction after 128 prompt tokens bit for bit on each model.
+
+Six same-process pairs per prompt length measured generation through
+the first prediction. These are median paired throughput changes.
+Every logit digest matched for each checkpoint and prompt length.
+
+| Checkpoint | 4 tokens | 8 tokens | 32 tokens | 128 tokens |
+| --- | ---: | ---: | ---: | ---: |
+| 9B | +3.46% | +3.37% | +2.64% | +2.85% |
+| 2B | +2.33% | +0.14% | +1.07% | +1.37% |
+
+Four alternating 64-step pairs on 9B used the official llama.cpp b13335
+macOS arm64 build with `-dev none -ngl 0 -t 8 -p 0 -n 64 -r 1`.
+Three pairs had median background CPU use below half a core in both
+decode windows. Their medians were 18.28 tok/s for GoAI and 21.06 for
+llama.cpp. The remaining pair measured 15.91 and 20.98. GoAI hashed
+each logit row and llama-bench used its own token stream. The 90%
+decode target in #1797 remains open.

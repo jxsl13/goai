@@ -26,28 +26,7 @@ import (
 	"github.com/jxsl13/goai/tensor"
 )
 
-// QMatMul accelerates single-row Q5_K using the GGUF CPU reduction order.
-func (p provider) QMatMul(x *tensor.Tensor, weight []byte, qt uint32, n, k int) (*tensor.Tensor, error) {
-	if x == nil || x.Ndim() != 2 || x.Shape()[0] != 1 {
-		return nil, backend.ErrQuantUnsupported
-	}
-	return p.q5Project(x, weight, qt, n, k)
-}
-
-// QMatMulStrictBatch shares Q5_K dequantization across input rows while
-// retaining the accumulation order of QMatMul for each result.
-func (p provider) QMatMulStrictBatch(x *tensor.Tensor, weight []byte, qt uint32, n, k int) (*tensor.Tensor, error) {
-	if x == nil || x.Ndim() != 2 || x.Shape()[0] < 2 || x.Shape()[0] > shortI8MMPrefillRows {
-		return nil, backend.ErrQuantUnsupported
-	}
-	return p.q5Project(x, weight, qt, n, k)
-}
-
-func (p provider) q5Project(x *tensor.Tensor, weight []byte, qt uint32, n, k int) (*tensor.Tensor, error) {
-	if qt != uint32(gguf.Q5_K) ||
-		x.Dtype() != tensor.F32 || x.Device().Kind() != tensor.KindCPU || n == 0 || k == 0 {
-		return nil, backend.ErrQuantUnsupported
-	}
+func (p provider) q5Project(x *tensor.Tensor, weight []byte, n, k int) (*tensor.Tensor, error) {
 	if n <= 0 || k <= 0 || k%256 != 0 || x.Shape()[1] != k || n > math.MaxInt32 || k > math.MaxInt32 {
 		return nil, fmt.Errorf("cpu-q8k: invalid Q5_K projection dimensions %d by %d", n, k)
 	}
