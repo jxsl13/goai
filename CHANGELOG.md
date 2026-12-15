@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- `llama.go` accepts `--rope-freq-base` and `LLAMA_ARG_ROPE_FREQ_BASE` (#1877): the value replaces the GGUF's `rope.freq_base` before the model loads. With base 100000 (Qwen3-4B) and base 1000 (Gemma 3 1B, Phi-4-mini, Granite 4.2 3B, Qwen3.5 2B), 40–48 greedy chat tokens match llama-server b13171 exactly.
+
 - `llama.go` accepts `--adaptive-target` and `--adaptive-decay`, and serve accepts the request fields `adaptive_target` and `adaptive_decay`, as settings without effect (#1877). llama-server runs adaptive-p only when `--samplers` lists `adaptive_p`; with its default order, which is the only one llama.go accepts, llama-server b13171 returns the same post-sampling distribution with and without them.
 
 - `llama.go` accepts `--chat-template-kwargs` and `LLAMA_ARG_CHAT_TEMPLATE_KWARGS` (#1877) with the one template argument requests may send, `enable_thinking`, as the server-wide thinking default. Other keys and a value that contradicts `--reasoning` exit with the reason.
