@@ -103,3 +103,43 @@ func TestRerankHTTP(t *testing.T) {
 		t.Fatal("accepted an EOS outside the vocabulary")
 	}
 }
+
+// TestRerankAggregateBudget checks that a request whose prompts repeat a
+// long query is refused before the engine runs once their tokens exceed
+// maxRerankTokens.
+func TestRerankAggregateBudget(t *testing.T) {
+	calls := 0
+	engine := testEmbedder(func(_ context.Context, input [][]int) ([][]float32, error) {
+		calls++
+		out := make([][]float32, len(input))
+		for i := range input {
+			out[i] = []float32{1}
+		}
+		return out, nil
+	})
+	handler, err := New(Config{Model: "rank", Context: 4097, Vocabulary: 256, Tokenizer: rerankTokenizer{},
+		Embedder: engine, Reranking: &Reranking{Template: "{query}{document}"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Leave room for one extra token in the last document so the
+	// per-prompt context check cannot mask an aggregate off-by-one.
+	const size = 4096
+	query := strings.Repeat("q", size-1)
+	for _, field := range []string{"documents", "texts"} {
+		before := calls
+		for i, last := range []string{"d", "dd"} {
+			body := fmt.Sprintf(`{"query":%q,"%s":[%s%q]}`, query, field, strings.Repeat(`"d",`, maxRerankTokens/size-1), last)
+			rec := post(handler, "/v1/rerank", body)
+			if i == 0 && rec.Code != 200 {
+				t.Fatalf("%s at limit: HTTP %d: %s", field, rec.Code, rec.Body)
+			}
+			if i == 1 && (rec.Code != 400 || !strings.Contains(rec.Body.String(), "in total")) {
+				t.Fatalf("%s one over limit: HTTP %d: %s", field, rec.Code, rec.Body)
+			}
+			if calls != before+1 {
+				t.Fatalf("%s: got %d engine calls, want one", field, calls-before)
+			}
+		}
+	}
+}
