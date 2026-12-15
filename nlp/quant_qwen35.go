@@ -9,6 +9,7 @@ import (
 
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/format/gguf"
+	"github.com/jxsl13/goai/internal/cpuactivation"
 	"github.com/jxsl13/goai/internal/generation"
 	"github.com/jxsl13/goai/internal/parallel"
 	"github.com/jxsl13/goai/nn"
@@ -576,9 +577,7 @@ func (m *QuantQwen35) deltaNetRows(ctx *backend.Context, st *Qwen35DecodeState, 
 					copy(checkpoint.ssm[l][hv*sd*sd:][:sd*sd], state)
 				}
 				rmsNormInto(oh, oh, d.Norm, c.Eps)
-				for j := range oh {
-					oh[j] *= silu32(z[hv*sd+j])
-				}
+				qwen35ApplyGate(oh, z[hv*sd:][:sd])
 			}
 		}
 	}
@@ -590,6 +589,12 @@ func (m *QuantQwen35) deltaNetRows(ctx *backend.Context, st *Qwen35DecodeState, 
 	return qwen35Project(ctx, &work.mixerOutput, d.Out, tensor.WrapFloat32(tensor.Shape{rows, vd}, out))
 }
 
+func qwen35ApplyGate(out, gate []float32) {
+	for j := cpuactivation.MultiplySiLUPrefix(out, gate); j < len(out); j++ {
+		out[j] *= silu32(gate[j])
+	}
+}
+
 // qwen35ConvolveRows advances each channel's convolution window in token
 // order. Independent channel ranges can share the same worker pool as DeltaNet.
 func qwen35ConvolveRows(input qwen35Pair, weights, window, out, savedWindow []float32, width, taps int) {
@@ -598,7 +603,11 @@ func qwen35ConvolveRows(input qwen35Pair, weights, window, out, savedWindow []fl
 		for row := range rows {
 			qkv, _ := input.row(row)
 			mixed := out[row*width : (row+1)*width]
-			for ch := first; ch < last; ch++ {
+			start := first
+			if taps == 4 {
+				start += cpuactivation.Conv4SiLUPrefix(mixed, qkv, weights, window, width, first, last)
+			}
+			for ch := start; ch < last; ch++ {
 				w := weights[ch*taps:][:taps]
 				s := w[taps-1] * qkv[ch]
 				for tap := range taps - 1 {

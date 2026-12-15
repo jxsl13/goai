@@ -13,6 +13,7 @@ import (
 	"runtime"
 
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/internal/cpuactivation"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -30,7 +31,7 @@ func (groupedProvider) FuseSwiGLUStrictBatch(gate, up *tensor.Tensor) bool {
 	}
 	g := gate.Storage().F32()[gate.Offset():]
 	u := up.Storage().F32()[up.Offset():]
-	return C.q8k_swiglu((*C.float)(&g[0]), (*C.float)(&u[0]), C.int(n)) != 0
+	return cpuactivation.FuseSwiGLU(g[:n], u[:n])
 }
 
 // QMatMulResidentSwiGLUInto runs the three projections for one eager CPU row.

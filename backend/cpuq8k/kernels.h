@@ -101,7 +101,7 @@ typedef void (*q8k_row_runner)(uintptr_t, int, int);
 int q8k_team_run_rows(q8k_team *team, q8k_row_runner run, uintptr_t handle,
                       int rows, int limit);
 #ifdef GOAI_Q8K_FFN
-int q8k_swiglu(float *gate, const float *up, int n);
+int goai_swiglu_f64(float *gate, const float *up, int n);
 int q8k_team_run_ffn(q8k_team *team, const q8k_activation *x,
                     q8k_activation *hidden, int blocks, int hidden_blocks,
                     int limit, int q0, const uint8_t *w0, float *d0, int n0,
