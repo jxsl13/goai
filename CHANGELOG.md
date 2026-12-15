@@ -4,7 +4,9 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
-- `llama.go` accepts llama-server's model presets (`--fim-qwen-*-default`, `--gpt-oss-*-default`, `--embd-gemma-default`, `--spec-default`) and expands them in place, so later options override them as in llama-server (#1877).
+- `nlp/serve` `/infill` trims `input_extra` so the prompt leaves room for the request's `n_predict` (or `max_tokens`) and never fills the whole context, instead of failing with `context_length_exceeded` (#2087 review).
+
+- `llama.go` accepts llama-server's model presets (`--fim-qwen-*-default`, `--gpt-oss-*-default`, `--spec-default`) and expands them in place, so later options override them as in llama-server; `--embd-gemma-default` stays refused until the gemma-embedding encoder exists (#1877).
 
 - `POST /infill` and `llama.go --spm-infill` serve fill-in-the-middle completion like llama-server (`serve.Config.FIM`, `serve.FIMTokens`). llama.go finds the FIM tokens as llama.cpp does and, like llama.cpp, ends generation at the FIM pad, repository and file markers (#1877).
 
