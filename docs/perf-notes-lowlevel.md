@@ -321,8 +321,9 @@ official llama.cpp b13304 build on the same TinyLlama-1.1B GGUF in
 each row. The four IQ files were re-quantized from the same
 Q4_K_M input using one importance matrix. The two interleaved
 process runs per engine each contained three repeats. GoAI timed
-`StepNLast` at 512 prompt tokens and greedy generation of 128
-timed tokens. `llama-bench` used `-ngl 99 -fa on -p 512 -n 128`
+`StepNLast` at 512 prompt tokens. Its greedy decode timing
+includes the first prediction from a one-token seed and reports the
+128 subsequent steps. `llama-bench` used `-ngl 99 -fa on -p 512 -n 128`
 with its benchmark input tokens.
 
 | Checkpoint | GoAI pp512 tok/s | llama.cpp pp512 tok/s | GoAI tg128 tok/s | llama.cpp tg128 tok/s |
