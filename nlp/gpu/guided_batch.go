@@ -65,17 +65,28 @@ func deviceRowSampler(s nlp.TokenSampler) *nlp.Sampler {
 // sends the entire batch through the regular sampling path.
 func (b *batchIteration) residentTopK(l *metalBatchLogits) ([]int32, bool, error) {
 	top, ok := l.buf.(interface {
-		TopKRowsInto(int, int, []int32, []float32) error
+		TopKRowsInto(int, int, []int32, []int32, []float32) error
 	})
 	if !ok {
 		return nil, false, nil
 	}
 	stride := 0
+	var greedy []int32
 	b.sampleSamplers = b.sampleSamplers[:0]
 	defer func() { clear(b.sampleSamplers) }()
-	for _, row := range b.samplingRows {
+	for i, row := range b.samplingRows {
 		if !row.active() || row.logprobs >= 0 || len(row.bias) != 0 {
 			return nil, false, nil
+		}
+		if row.sampler == nil || fastGreedySampler(row.sampler) {
+			if greedy == nil {
+				b.scoreCounts = slices.Grow(b.scoreCounts[:0], l.rows)[:l.rows]
+				greedy = b.scoreCounts
+				clear(greedy)
+			}
+			greedy[i] = 1
+			b.sampleSamplers = append(b.sampleSamplers, nil)
+			continue
 		}
 		sp, k := fastTopKSampler(row.sampler, l.cols)
 		if sp == nil || !(sp.Temperature > 0) || sp.TopK >= l.cols ||
@@ -86,6 +97,9 @@ func (b *batchIteration) residentTopK(l *metalBatchLogits) ([]int32, bool, error
 		stride = max(stride, k)
 		b.sampleSamplers = append(b.sampleSamplers, sp)
 	}
+	if stride == 0 {
+		return nil, false, nil
+	}
 	// Quantized rows often have a few equal scores at rank k. Keep
 	// extra candidates so one small tie need not stall the whole batch.
 	if l.rows > 1 {
@@ -94,17 +108,21 @@ func (b *batchIteration) residentTopK(l *metalBatchLogits) ([]int32, bool, error
 	size := l.rows * stride
 	b.maskedIDs = slices.Grow(b.maskedIDs[:0], size)[:size]
 	b.host = slices.Grow(b.host[:0], size)[:size]
-	if err := top.TopKRowsInto(l.cols, stride, b.maskedIDs, b.host); err != nil {
+	if err := top.TopKRowsInto(l.cols, stride, greedy, b.maskedIDs, b.host); err != nil {
 		return nil, true, err
 	}
 	for i, sp := range b.sampleSamplers {
-		if !completeTopK(sp, b.host[i*stride:][:stride], l.cols) {
+		if sp != nil && !completeTopK(sp, b.host[i*stride:][:stride], l.cols) {
 			return nil, false, nil
 		}
 	}
 	// Compact picks into the consumed prefix of the candidate ID buffer.
 	for i, sp := range b.sampleSamplers {
 		start, end := i*stride, (i+1)*stride
+		if sp == nil {
+			b.maskedIDs[i] = b.maskedIDs[start]
+			continue
+		}
 		b.maskedIDs[i] = int32(sampleTopKCandidates(sp, b.maskedIDs[start:end], b.host[start:end]))
 	}
 	b.maskedIDs = b.maskedIDs[:l.rows]

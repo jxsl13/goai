@@ -576,8 +576,16 @@ func BenchmarkMetalBatchSampling(b *testing.B) {
 		b.Skip("requires Metal")
 	}
 	const width = 151936
-	for _, rows := range []int{1, 4, 16} {
-		b.Run(fmt.Sprint(rows), func(b *testing.B) {
+	for _, tc := range []struct {
+		rows  int
+		mixed bool
+	}{{1, false}, {4, false}, {16, false}, {4, true}, {16, true}} {
+		rows := tc.rows
+		name := fmt.Sprint(rows)
+		if tc.mixed {
+			name += "/mixed"
+		}
+		b.Run(name, func(b *testing.B) {
 			values := make([]float32, rows*width)
 			for i := range values {
 				values[i] = float32(math.Sin(float64(i)*.07)*5 + math.Cos(float64(i)*.813)*4 + float64(i%13)*.11)
@@ -591,6 +599,9 @@ func BenchmarkMetalBatchSampling(b *testing.B) {
 			batch := batchIteration{samplingRows: make([]batchSamplingRow, rows)}
 			for i := range rows {
 				sp := nlp.NewSampler(uint64(i), nlp.WithTemperature(.8), nlp.WithTopK(40), nlp.WithTopP(.95), nlp.WithMinP(.05), nlp.WithTemperatureLast(), nlp.WithTopNSigma(-1))
+				if tc.mixed && i%2 == 0 {
+					sp = nlp.Greedy()
+				}
 				batch.samplingRows[i] = batchSamplingRow{enabled: true, logprobs: -1, sampler: sp}
 			}
 			host := make([]float32, len(values))
@@ -651,6 +662,13 @@ func TestMetalBatchTopKDraws(t *testing.T) {
 	defer buf.Release()
 	logits := &metalBatchLogits{buf: buf, rows: len(ks), cols: width}
 	for step := range 64 {
+		if step == 32 {
+			// Mix implicit and explicit greedy rows with seeded draws.
+			// Row zero has three equal maxima.
+			b.samplingRows[0].sampler = nil
+			b.samplingRows[2].sampler = nlp.Greedy()
+			samplers[0], samplers[2] = nlp.Greedy(), nlp.Greedy()
+		}
 		picks, used, err := b.residentTopK(logits)
 		if err != nil || !used || len(picks) != len(ks) {
 			t.Fatalf("step %d: used %v, error %v", step, used, err)
@@ -671,7 +689,7 @@ func TestMetalBatchTopKDraws(t *testing.T) {
 		t.Fatalf("tie: used %v error %v", used, err)
 	}
 	for i, r := range b.samplingRows {
-		if r.sampler.(*nlp.Sampler).DrawUniform() != samplers[i].DrawUniform() {
+		if r.sampler != nil && r.sampler.(*nlp.Sampler).DrawUniform() != samplers[i].DrawUniform() {
 			t.Fatalf("fallback consumed row %d RNG", i)
 		}
 	}

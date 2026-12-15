@@ -108,7 +108,7 @@ func (b *DeviceBuffer) TopPInto(n int, temperature, topP float64, indices []int3
 
 	// A broader nucleus may fit even when the logit floor admitted too many
 	// tokens. Select a bounded prefix and reject ties that could cross it.
-	rc := C.mtl_devbuf_topk_rows(b.handle, C.int(n), 1, C.int(len(indices)), (*C.int)(unsafe.Pointer(&indices[0])), (*C.float)(unsafe.Pointer(&values[0])))
+	rc := C.mtl_devbuf_topk_rows(b.handle, C.int(n), 1, C.int(len(indices)), nil, (*C.int)(unsafe.Pointer(&indices[0])), (*C.float)(unsafe.Pointer(&values[0])))
 	if rc != 0 {
 		return 0, 0, 0, fmt.Errorf("metal: resident top-p selection failed (code %d)", rc)
 	}

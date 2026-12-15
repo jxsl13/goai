@@ -1339,3 +1339,28 @@ Five alternating process pairs of `BenchmarkMetalBatchSampling` with
 151,936 synthetic scores per row measured 1,606 → 117 µs at four rows
 and 6,471 → 519 µs at 16 rows. The single-row control measured
 23.05 → 23.22 µs. These timings isolate sampling from model execution.
+
+### Mixed greedy and top-k sampling on Metal (#1928)
+
+Compared with c55a03f6c, greedy rows now use argmax in the same call
+that selects top-k candidates for sampled rows. All sampled cutoffs
+must pass before the first random draw. A tie beyond the candidate
+buffer still sends the whole batch to the regular sampler.
+
+We repeated the preceding M2 Pro Q4_K_M decode benchmark with Go 1.27.5,
+using greedy decoding for even-numbered rows (starting at zero) and the
+same seeded sampler for odd rows. Generated token IDs and final float32
+logits matched bit for bit across all 12 comparisons. Rates are median
+total tokens/s over three alternating process pairs per model.
+
+| Model | Streams | Previous | Updated | Paired gain |
+| --- | ---: | ---: | ---: | ---: |
+| Qwen3-4B-Instruct-2507 | 4 | 142.69 | 151.52 | 6.19% |
+| Qwen3-4B-Instruct-2507 | 16 | 332.84 | 357.34 | 7.59% |
+| Qwen3.5-9B | 4 | 73.17 | 76.53 | 4.59% |
+| Qwen3.5-9B | 16 | 163.99 | 172.79 | 5.29% |
+
+Repeating the 16-request Qwen3-4B loopback benchmark with temperature
+zero on half the requests gave 263.36 → 276.15 total tokens/s including
+prefill and HTTP (5.34% median paired gain). All 64 responses matched
+the baseline text and token counts across four alternating server pairs.
