@@ -248,6 +248,14 @@ while a zero window means the whole history in GoAI. Use `--repeat-penalty 1`.
 
 ## LoRA adapters
 
+Use `--lora-modules legal=legal.gguf --lora-modules code=code.gguf` to serve
+two named adapters on one base model. Both start at scale zero for base
+requests. Sending `"model": "legal"` to either completions endpoint selects
+only the legal adapter at scale 1, even after a server-wide scale change.
+Use a unique name per adapter. Both `GET /v1/models` and `GET /lora-adapters`
+show these names. To supply an explicit `lora` list, select the base model
+or one of its aliases.
+
 `--lora FILE` loads a llama.cpp LoRA GGUF at scale 1, `--lora-scaled
 FILE:SCALE` at another scale; both take comma-separated lists and may repeat.
 `--lora-init-without-apply` loads them at scale 0. As in llama-server, a

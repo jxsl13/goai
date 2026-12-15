@@ -240,3 +240,20 @@ one free page and a 16,384-token common prefix. Medians are from three
 The matching mix now verifies all 512 cached pages. The mismatched mix
 stops at the first page. All three prior checks allocated about 19 KB
 per attempt for a map. The decoder now reuses a byte per committed page.
+
+## Named LoRA selection on M2 Pro
+
+On 2026-12-15 with Go 1.27.5, `go test ./nlp/serve -run '^$' -bench
+'^BenchmarkLoRAModelSelection$' -count 5 -benchtime=500ms` measured median
+HTTP handler times of 4.019 µs for a named adapter and 4.557 µs for the
+equivalent numeric list. Both used 60 allocations per request. This includes
+JSON decoding and a one-token test engine, excluding network and GPU time.
+
+A live four-slot llama.go server with Qwen3-4B-Instruct-2507 Q4_K_M and
+three synthetic rank-16 adapters produced four distinct greedy completions
+for one prompt. Each named adapter and the base model matched the respective
+numeric list or empty list with prompt caching enabled. Separately, the
+16-stream Metal decode test above (three interleaved launches per arm,
+128 prompt tokens, three warm-ups and 15 measured steps) yielded medians
+of 289.06 tok/s mixed and 334.25 tok/s base, or 86.48%. This measures
+single-device decode. Multi-device scaling remains open in #1868.
