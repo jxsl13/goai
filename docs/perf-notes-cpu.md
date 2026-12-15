@@ -905,3 +905,29 @@ kernel fell from 926 to 310 microseconds and value accumulation from 442
 to 164 microseconds. The separate-process short-decode timings varied
 substantially. All 64 logit rows and the first prediction after prefill
 matched the scalar path bit for bit on the 9B and 2B checkpoints.
+
+### Paired resident Q5_K projections in CPU prefill
+
+On the M2 Pro, resident Q5_K prompt tiles with at least 16 rows share
+activation loads across two adjacent output columns. The kernel evaluates
+eight feature streams at a time and retains the original float32
+reduction tree and float64 block accumulation. Smaller prompt tiles
+use the single-column kernel.
+
+On an M2 Pro with eight workers and Go 1.27.5, the warm crossover toggled
+the paired kernel in one loaded model and counted each eligible
+projection. The 128-token runs used five alternating pairs per model.
+The 512-token run used three pairs. Times include the first prediction.
+
+| Checkpoint and prompt | Original input tok/s | Paired input tok/s | Median paired gain | llama.cpp b13304 input tok/s |
+| --- | ---: | ---: | ---: | ---: |
+| Qwen3.5-9B, 128 tokens | 53.65 | 57.82 | 7.7% | 99.02 |
+| Qwen3.5-2B, 128 tokens | 195.62 | 211.67 | 8.6% | 424.61 |
+| Qwen3.5-9B, 512 tokens | 52.62 | 53.35 | 4.7% | 91.96 |
+
+The native 32-row projection with 4,096 inputs and 512 outputs took
+3.12 ms with one output column at a time and 2.72 ms with paired columns.
+The warm runs produced identical first-prediction logit hashes.
+Independent 64-step decode runs also matched every logit row. The 9B
+decode medians were 17.18 tok/s before and 17.17 tok/s after, versus
+20.48 tok/s for llama.cpp on the CPU-only run.
