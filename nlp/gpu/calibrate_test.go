@@ -184,3 +184,52 @@ func TestCalibrateCyclesRoutedTokens(t *testing.T) {
 		t.Errorf("four-stream probe got %v", got)
 	}
 }
+
+type timedPromptDecoder struct {
+	scriptedCalibrationDecoder
+	widths []int
+}
+
+func (d *timedPromptDecoder) Prefill(_ []gpudecode.BatchSequence, prompts [][]int32) ([]int32, error) {
+	rows := len(prompts[0])
+	d.widths = append(d.widths, rows)
+	d.now = d.now.Add(time.Duration(rows) * time.Millisecond)
+	return nil, nil
+}
+
+func TestPromptProbeFitsCompleteMixedSample(t *testing.T) {
+	for _, tc := range []struct {
+		budget time.Duration
+		mixed  int
+	}{
+		{4 * time.Second, 32},
+		{3700 * time.Millisecond, 16},
+		{3250 * time.Millisecond, 0},
+		{7 * time.Second, 256},
+	} {
+		dec := &timedPromptDecoder{}
+		run := calibrationRun{ctx: t.Context(), dec: dec, positioner: dec, tokens: []int32{1},
+			now: func() time.Time { return dec.now }, deadline: dec.now.Add(tc.budget), reserve: 100 * time.Millisecond}
+		var cal Calibration
+		if err := run.prompts(&cal, dec, 2, 1024, 24*time.Millisecond); err != nil {
+			t.Fatal(err)
+		}
+		want := []PromptTiming{{Rows: 256, Prefill: 256 * time.Millisecond}}
+		if tc.mixed > 0 {
+			mixed := time.Duration(tc.mixed)*time.Millisecond + scriptedCalibrationTime(1, 512)
+			if tc.mixed == 256 {
+				want[0].Active = 1
+				want[0].Mixed = mixed
+			} else {
+				want = append(want, PromptTiming{Rows: tc.mixed, Active: 1, Mixed: mixed})
+			}
+		}
+		calls := calibrationSteps
+		if tc.mixed > 0 {
+			calls += calibrationSteps
+		}
+		if !slices.Equal(cal.Prompt, want) || len(dec.widths) != calls || dec.active != 0 || dec.now.After(run.deadline.Add(-run.reserve)) {
+			t.Fatalf("budget %v: got %+v, want %+v, widths %v, live %d", tc.budget, cal.Prompt, want, dec.widths, dec.active)
+		}
+	}
+}
