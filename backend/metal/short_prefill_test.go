@@ -404,3 +404,50 @@ func TestMappedPrefillSharedPack(t *testing.T) {
 		})
 	}
 }
+
+// Select adjacent weights from every Q4_K band so swapping the packed
+// bytes or taking the wrong nibble changes a directly observable output.
+func TestMappedQ4KBytePairs(t *testing.T) {
+	if metal.DeviceName() != "Apple M2 Pro" {
+		t.Skip("requires M2 Pro")
+	}
+	const rows, k, n = 16, 512, 513
+	raw := syntheticQ4K(n, k)
+	input := make([]float32, rows*k)
+	for i := range rows {
+		band := i / 2
+		input[i*k+256*(band%2)+32*band+4*band+i%2] = 1
+	}
+	ref, err := gguf.QMatMul(tensor.WrapFloat32(tensor.Shape{rows, k}, input), raw, gguf.Q4_K, n, k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dev := metal.Backend{}
+	weight, err := dev.UploadDecodeWeight(raw, uint32(gguf.Q4_K), n, k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer weight.Close()
+	rec, err := dev.NewDecodeRecorder()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rec.Free()
+	rec.(interface{ DisableExpandedWeightCache() }).DisableExpandedWeightCache()
+	got := make([]float32, rows*n)
+	out := profileBuffer(t, got)
+	if err := rec.QMatMulResident(profileBuffer(t, input), weight, out, rows); err != nil {
+		t.Fatal(err)
+	}
+	if err := rec.Finish(); err != nil {
+		t.Fatal(err)
+	}
+	if err := out.DownloadF32(got); err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range ref.Storage().F32() {
+		if got[i] != want {
+			t.Fatalf("row %d column %d: got %g, want %g", i/n, i%n, got[i], want)
+		}
+	}
+}

@@ -330,7 +330,7 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
                         pair = half2(q6_pair(block, d, band, part, 8 * part + pos.y));
                     } else {
                         ushort q = (packed[part] >> (4 * nibble)) & 0x0f0f;
-                        pair = half2(params.x * float2(q & 255, q >> 8) - params.y);
+                        pair = half2(params.x * float2(as_type<uchar2>(q)) - params.y);
                     }
                     simdgroup_half8x8 w;
                     w.thread_elements()[0] = pair.x;
