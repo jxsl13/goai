@@ -4631,6 +4631,7 @@ type Recorder struct {
 	batchWeightCache   bool
 	fullPrecisionShort bool
 	pendingGroups      []pendingQGroup
+	slabHandles        []C.uintptr_t // reused only while encoding paged KV commands
 }
 
 const recorderProfileInlineLabels = 16
