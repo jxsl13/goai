@@ -65,6 +65,10 @@ type GenerationDefaults struct {
 	// --reasoning-effort. Empty keeps the template default. Unlike the
 	// request field it does not change the thinking mode.
 	ReasoningEffort string
+	// Special prints control tokens in replies, as llama-server's --special.
+	// By default a generated control token adds no text, except the markers
+	// the template's reply parsers need ([nlp.ChatTemplate.PreservedTokens]).
+	Special bool
 	// SkipChatParsing returns everything the model writes as content, as
 	// llama-server's --skip-chat-parsing: the prompt still declares tools
 	// and opens thinking, but replies are neither split into

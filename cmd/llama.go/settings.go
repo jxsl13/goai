@@ -74,6 +74,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	var reasoning, reasoningFormat, reasoningEffort, templateFile string
 	prefillAssistant := true
 	var skipChatParsing bool
+	var special bool
 	reasoningPreserve := true
 	var ignoreEOS bool
 	var seed int64
@@ -161,6 +162,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		}
 		return err
 	})
+	fs.BoolVar(&special, "special", false, "print control tokens in replies")
 	fs.BoolFunc("no-kv-unified", "give each generation slot its own KV cache", func(value string) error {
 		disabled, err := strconv.ParseBool(value)
 		if err == nil {
@@ -331,6 +333,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		{"reasoning-format", "LLAMA_ARG_THINK", nil},
 		{"reasoning-effort", "LLAMA_ARG_REASONING_EFFORT", nil},
 		{"skip-chat-parsing", "LLAMA_ARG_SKIP_CHAT_PARSING", nil},
+		{"special", "", []string{"sp"}},
 		{"no-skip-chat-parsing", "", nil},
 		{"reasoning-preserve", "LLAMA_ARG_REASONING_PRESERVE", nil},
 		{"no-reasoning-preserve", "", nil},
@@ -488,6 +491,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	}
 	cfg.generation.NoAssistantPrefill = !prefillAssistant
 	cfg.generation.SkipChatParsing = skipChatParsing
+	cfg.generation.Special = special
 	// llama-server preserves reasoning unless told otherwise, also where the
 	// template's own default drops it (Granite 4.2).
 	cfg.generation.PreserveReasoning = &reasoningPreserve
