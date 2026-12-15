@@ -56,6 +56,11 @@ type GenerationDefaults struct {
 	// llama-server's --reasoning-format: "none" leaves it in content; "",
 	// "auto", "deepseek" and "deepseek-legacy" move it to reasoning_content.
 	ReasoningFormat string
+	// ReasoningEffort is the reasoning effort level given to the chat
+	// template when a request sends no reasoning_effort, as llama-server's
+	// --reasoning-effort. Empty keeps the template default. Unlike the
+	// request field it does not change the thinking mode.
+	ReasoningEffort string
 	// IgnoreEOS masks end-of-generation tokens by default.
 	IgnoreEOS bool
 	// MaxTokens is the default output budget. Zero uses 256 and -1 uses the remaining context.
@@ -163,6 +168,13 @@ func New(cfg Config) (http.Handler, error) {
 	}
 	if _, err := reasoningFormat(cfg.Generation.ReasoningFormat); err != nil {
 		return nil, fmt.Errorf("serve: %w", err)
+	}
+	if effort := cfg.Generation.ReasoningEffort; effort != "" && cfg.Template != nil {
+		// Fail at startup for a level the template refuses.
+		probe := []nlp.ChatMessage{{Role: "user", Content: "probe"}}
+		if _, err := cfg.Template.Render(probe, nlp.WithGenerationPrompt(), nlp.WithReasoningEffort(effort)); err != nil {
+			return nil, fmt.Errorf("serve: default reasoning effort: %w", err)
+		}
 	}
 	if cfg.Generation.Seed != nil {
 		cfg.Generation.Seed = new(*cfg.Generation.Seed)

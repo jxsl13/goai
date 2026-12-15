@@ -67,7 +67,13 @@ Like llama-server, llama.go applies the temperature after the other filters: top
 Use `--reasoning on|off|auto` to set the default thinking mode for chat.
 The default `auto` enables thinking when the chat template supports it.
 Requests can override the mode with `reasoning_effort` or
-`chat_template_kwargs.enable_thinking`.
+`chat_template_kwargs.enable_thinking`. `reasoning_effort` `none` or `off`
+turns thinking off; other levels also reach templates that define effort
+levels: Qwen3.8 renders its `xhigh` (default), `medium` and `low`
+instructions and refuses other levels, as llama-server does.
+`--reasoning-effort LEVEL` (`LLAMA_ARG_REASONING_EFFORT`) sets the level for
+requests without one and, like llama-server's option, leaves the thinking
+mode alone; `default` keeps the template's default.
 
 Chat replies return a thinking block in `reasoning_content`, as llama-server
 does; streamed replies send it as `reasoning_content` deltas. Use

@@ -133,3 +133,19 @@ func ExampleChatTemplate_ReasoningTags() {
 	// <think> </think> true
 	// false
 }
+
+// WithReasoningEffort selects one of the Qwen3.8 template's effort levels.
+func ExampleWithReasoningEffort() {
+	tpl, _ := nlp.NewChatTemplate("qwen38")
+	prompt, err := tpl.Render([]nlp.ChatMessage{{Role: "user", Content: "Hi"}},
+		nlp.WithGenerationPrompt(), nlp.WithReasoningEffort("low"))
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(strings.Contains(prompt, "Reasoning effort is set to low."))
+	_, err = tpl.Render([]nlp.ChatMessage{{Role: "user", Content: "Hi"}}, nlp.WithReasoningEffort("max"))
+	fmt.Println(err != nil)
+	// Output:
+	// true
+	// true
+}
