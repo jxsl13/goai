@@ -73,11 +73,14 @@ func (v *Vision) maxPixels() int {
 	return 50_000_000
 }
 
-// messageContent joins a message's text parts and decodes its image parts,
-// marking each image's place in the text with imageSentinel.
-func (s *server) messageContent(raw json.RawMessage) (string, []image.Image, error) {
+// messageContent marks the image position without decoding pixels.
+// Validate the image count and message roles before allocating an image.
+func (s *server) messageContent(raw json.RawMessage) (string, *string, error) {
 	if len(raw) == 0 || raw[0] != '[' {
 		text, err := messageText(raw)
+		if strings.Contains(text, imageSentinel) {
+			return "", nil, fmt.Errorf("text contains a reserved marker")
+		}
 		return text, nil, err
 	}
 	var parts []struct {
@@ -94,7 +97,7 @@ func (s *server) messageContent(raw json.RawMessage) (string, []image.Image, err
 		return "", nil, fmt.Errorf("expected content parts: %w", err)
 	}
 	var joined strings.Builder
-	var images []image.Image
+	var url *string
 	for _, part := range parts {
 		switch {
 		case part.Type == "text" && part.Text != nil && part.ImageURL == nil:
@@ -106,17 +109,20 @@ func (s *server) messageContent(raw json.RawMessage) (string, []image.Image, err
 			if s.cfg.Vision == nil {
 				return "", nil, fmt.Errorf("image input is not supported; start the server with a multimodal projector (--mmproj)")
 			}
-			img, err := s.cfg.Vision.decodeImage(part.ImageURL.URL)
-			if err != nil {
-				return "", nil, err
+			if url != nil {
+				return "", nil, fmt.Errorf("only one image per request is supported")
 			}
-			images = append(images, img)
+			url = &part.ImageURL.URL
 			joined.WriteString(imageSentinel)
 		default:
 			return "", nil, fmt.Errorf("only text and image_url parts are supported")
 		}
 	}
-	return joined.String(), images, nil
+	content := joined.String()
+	if url == nil && strings.Contains(content, imageSentinel) {
+		return "", nil, fmt.Errorf("text contains a reserved marker")
+	}
+	return content, url, nil
 }
 
 // decodeImage decodes a base64 data URL after checking its dimensions.

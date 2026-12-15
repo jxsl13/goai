@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"image"
 	"io"
 	"maps"
 	"math"
@@ -179,15 +178,24 @@ func (s *server) prepare(req completionRequest, chat bool, infill []int) (genera
 			return out, fmt.Errorf("prompt token %d is outside the vocabulary", token)
 		}
 	}
-	remaining := s.cfg.Context - len(prompt)
+	promptLen := len(prompt)
+	if out.image != nil {
+		promptLen += len(out.image.suffix)
+		for _, token := range out.image.suffix {
+			if token < 0 || token >= s.cfg.Vocabulary {
+				return out, fmt.Errorf("prompt token %d is outside the vocabulary", token)
+			}
+		}
+	}
+	remaining := s.cfg.Context - promptLen
 	if remaining <= 0 {
-		return out, fmt.Errorf("%w: %d prompt tokens for context %d", errContext, len(prompt), s.cfg.Context)
+		return out, fmt.Errorf("%w: %d prompt tokens for context %d", errContext, promptLen, s.cfg.Context)
 	}
 	if req.MaxTokens != nil && req.MaxCompletionTokens != nil {
 		return out, fmt.Errorf("set only one of max_tokens and max_completion_tokens")
 	}
 	room := remaining
-	if s.cfg.ContextShift {
+	if s.cfg.ContextShift && out.image == nil {
 		room = math.MaxInt32 // shifts make room for any length
 	}
 	maxNew := remaining
@@ -208,7 +216,7 @@ func (s *server) prepare(req completionRequest, chat bool, infill []int) (genera
 			return out, fmt.Errorf("maximum generated tokens must be positive")
 		}
 		if *budget > room {
-			return out, fmt.Errorf("%w: %d prompt tokens and %d output tokens for context %d", errContext, len(prompt), *budget, s.cfg.Context)
+			return out, fmt.Errorf("%w: %d prompt tokens and %d output tokens for context %d", errContext, promptLen, *budget, s.cfg.Context)
 		}
 		maxNew = *budget
 	}
@@ -258,7 +266,12 @@ func (s *server) prepare(req completionRequest, chat bool, infill []int) (genera
 		}
 		out.reasoning = nil
 	}
-	if sampler, err = s.reasoningBudget(req, out.reasoning, sampler, prompt); err != nil {
+	// A thinking tag may be in the text following an image.
+	history := prompt
+	if out.image != nil {
+		history = slices.Concat(prompt, out.image.suffix)
+	}
+	if sampler, err = s.reasoningBudget(req, out.reasoning, sampler, history); err != nil {
 		return out, err
 	}
 	if s.cfg.Generation.SkipChatParsing && out.prefill != nil {
@@ -617,15 +630,21 @@ func (s *server) renderChat(req completionRequest) ([]int, []json.RawMessage, st
 		tools = append(tools, raw)
 	}
 	messages := make([]nlp.ChatMessage, len(req.Messages))
-	var images []image.Image
+	var imageURL *string
 	pending := make(map[string]bool)
 	var order []string
 	for i, m := range req.Messages {
-		content, parts, err := s.messageContent(m.Content)
-		if err == nil && len(parts) != 0 && m.Role != "user" {
-			err = fmt.Errorf("only user messages can carry images")
+		content, url, err := s.messageContent(m.Content)
+		if url != nil {
+			switch {
+			case m.Role != "user":
+				err = fmt.Errorf("only user messages can carry images")
+			case imageURL != nil:
+				err = fmt.Errorf("only one image per request is supported")
+			default:
+				imageURL = url
+			}
 		}
-		images = append(images, parts...)
 		if err != nil {
 			return nil, nil, "", nil, fmt.Errorf("message %d content: %w", i, err)
 		}
@@ -711,17 +730,18 @@ func (s *server) renderChat(req completionRequest) ([]int, []json.RawMessage, st
 	if err != nil {
 		return nil, nil, "", nil, err
 	}
-	if len(images) == 0 {
+	if imageURL == nil {
 		return s.cfg.Tokenizer.EncodeSpecial(text), tools, text, nil, nil
-	}
-	if len(images) > 1 {
-		return nil, nil, "", nil, fmt.Errorf("only one image per request is supported")
 	}
 	prefix, suffix, err := s.splitImagePrompt(text)
 	if err != nil {
 		return nil, nil, "", nil, err
 	}
-	return prefix, tools, text, &imageInput{image: images[0], suffix: suffix}, nil
+	img, err := s.cfg.Vision.decodeImage(*imageURL)
+	if err != nil {
+		return nil, nil, "", nil, err
+	}
+	return prefix, tools, text, &imageInput{image: img, suffix: suffix}, nil
 }
 
 func messageText(raw json.RawMessage) (string, error) {

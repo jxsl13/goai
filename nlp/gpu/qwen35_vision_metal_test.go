@@ -72,7 +72,7 @@ func TestQwen35ImageCheckpoint(t *testing.T) {
 	const after = "<|vision_end|>" + question + "<|im_end|>\n<|im_start|>assistant\n"
 	stop := tokenizer.EncodeSpecial("<|im_end|>")
 	result, err := GenerateQwen35Image(model, tokenizer.EncodeSpecial(before), tokenizer.EncodeSpecial(after),
-		features, grid, 24, nlp.WithEOS(stop...))
+		features, grid, 24, nil, nlp.WithEOS(stop...))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +127,7 @@ func TestQwen35ImageSingleTileAsText(t *testing.T) {
 	if err := d.gatherEmbeddings(vector.Storage().F32(), input[1:2]); err != nil {
 		t.Fatal(err)
 	}
-	got, err := GenerateQwen35Image(d, input[:1], input[2:], vector, image.Pt(1, 1), 3)
+	got, err := GenerateQwen35Image(d, input[:1], input[2:], vector, image.Pt(1, 1), 3, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,7 +137,7 @@ func TestQwen35ImageSingleTileAsText(t *testing.T) {
 	// A sampler sees the text tokens and downloads the logits; a greedy one
 	// matches the device argmax.
 	recorder := &historySampler{inner: nlp.Greedy()}
-	sampled, err := SampleQwen35Image(d, input[:1], input[2:], vector, image.Pt(1, 1), 3, recorder)
+	sampled, err := GenerateQwen35Image(d, input[:1], input[2:], vector, image.Pt(1, 1), 3, recorder)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,11 +149,11 @@ func TestQwen35ImageSingleTileAsText(t *testing.T) {
 		t.Fatalf("sampler histories %v, want the last to be %v", recorder.histories, wantHistory)
 	}
 	// A sampler that always picks token 5 decides the output.
-	fixed, err := SampleQwen35Image(d, input[:1], input[2:], vector, image.Pt(1, 1), 3, fixedSampler(5))
+	fixed, err := GenerateQwen35Image(d, input[:1], input[2:], vector, image.Pt(1, 1), 3, fixedSampler(5))
 	if err != nil || !slices.Equal(fixed, []int{5, 5, 5}) {
 		t.Fatalf("fixed sampler generated %v, %v", fixed, err)
 	}
-	if _, err := SampleQwen35Image(d, input[:1], input[2:], vector, image.Pt(1, 1), 3, fixedSampler(d.v)); err == nil {
+	if _, err := GenerateQwen35Image(d, input[:1], input[2:], vector, image.Pt(1, 1), 3, fixedSampler(d.v)); err == nil {
 		t.Fatal("accepted a sampled token outside the vocabulary")
 	}
 }

@@ -75,21 +75,10 @@ func qwenVisionAngles(dst, frequencies []float32, sections [4]int, grid image.Po
 	}
 }
 
-// GenerateQwen35Image replaces one image placeholder with projected image
-// embeddings and generates up to maxNew greedy tokens using the Qwen3.5 Metal
-// decoder. Prefix and suffix are the tokenized parts of the chat prompt around
-// the placeholder, including the vision delimiters. Pass the embeddings and
-// tile grid returned by a Qwen vision projector. The result contains only
-// generated token IDs. This method owns the decoder state for the call.
-func GenerateQwen35Image(d *Decoder, prefix, suffix []int, projected *tensor.Tensor, grid image.Point, maxNew int, opts ...nlp.GenerateOption) ([]int, error) {
-	return SampleQwen35Image(d, prefix, suffix, projected, grid, maxNew, nil, opts...)
-}
-
-// SampleQwen35Image is GenerateQwen35Image with a token sampler. The sampler
-// sees the text tokens of the prompt and the generated tokens as its
-// history; image tiles have no token IDs. A nil sampler picks the most likely
-// token on the device, as GenerateQwen35Image does.
-func SampleQwen35Image(d *Decoder, prefix, suffix []int, projected *tensor.Tensor, grid image.Point, maxNew int, sampler nlp.TokenSampler, opts ...nlp.GenerateOption) ([]int, error) {
+// GenerateQwen35Image places the projected tiles between prefix and suffix
+// and samples up to maxNew tokens. A nil sampler uses device argmax. Sampler
+// history includes the text prompt and generated tokens, excluding image tiles.
+func GenerateQwen35Image(d *Decoder, prefix, suffix []int, projected *tensor.Tensor, grid image.Point, maxNew int, sampler nlp.TokenSampler, opts ...nlp.GenerateOption) ([]int, error) {
 	if d == nil || d.qwen35 == nil || d.ops.name != string(backend.Metal) ||
 		d.qwen35.visionSections == [4]int{} || d.metalKVLayout.pages != 0 {
 		return nil, fmt.Errorf("nlp/gpu: image generation requires a Qwen3.5 Metal decoder with multi-axis rotary metadata and a contiguous cache")
@@ -148,13 +137,14 @@ func SampleQwen35Image(d *Decoder, prefix, suffix []int, projected *tensor.Tenso
 	var history []int
 	var logits []float32
 	var scores []float64
-	if sampler != nil {
+	hostSample := sampler != nil && !fastGreedySampler(sampler)
+	if hostSample {
 		history = append(append(make([]int, 0, len(prefix)+len(suffix)+generated), prefix...), suffix...)
 		logits, scores = make([]float32, d.v), make([]float64, d.v)
 	}
 	for i := range generated {
 		var token int
-		if sampler != nil {
+		if hostSample {
 			if err := d.logits.b.DownloadF32(logits); err != nil {
 				return nil, err
 			}

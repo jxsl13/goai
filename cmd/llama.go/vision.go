@@ -8,7 +8,6 @@ import (
 	"image/color"
 	"io"
 	"os"
-	"sync"
 
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/format/gguf"
@@ -26,7 +25,7 @@ import (
 type imageEngine struct {
 	projector *vision.QwenVisionProjector
 	device    *backend.Context
-	mu        sync.Mutex // serializes the decoder
+	slot      chan struct{} // owns the projector and decoder together
 	decoder   *gpu.Decoder
 	context   int
 	closed    bool
@@ -59,12 +58,12 @@ func openImageEngine(raw *gguf.RawFileHandle, path string, contextLimit int, off
 		_ = projector.Close()
 		return nil, fmt.Errorf("llama.go: --mmproj: %w", err)
 	}
-	e := &imageEngine{projector: projector, device: backend.NewContext().WithBackend(device), decoder: decoder, context: contextLimit}
+	e := &imageEngine{slot: make(chan struct{}, 1), projector: projector, device: backend.NewContext().WithBackend(device), decoder: decoder, context: contextLimit}
 	// One step on a small image proves that the projector fits the model.
 	blank := image.NewUniform(color.Gray{Y: 128})
 	features, grid, err := e.projector.Project(e.device, &boundedImage{blank, image.Rect(0, 0, 64, 64)})
 	if err == nil {
-		_, err = gpu.GenerateQwen35Image(decoder, []int{0}, []int{0}, features, grid, 1)
+		_, err = gpu.GenerateQwen35Image(decoder, []int{0}, []int{0}, features, grid, 1, nil)
 	}
 	if err != nil {
 		e.close()
@@ -82,8 +81,8 @@ type boundedImage struct {
 func (b *boundedImage) Bounds() image.Rectangle { return b.bounds }
 
 func (e *imageEngine) close() {
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	e.slot <- struct{}{}
+	defer func() { <-e.slot }()
 	if e.closed {
 		return
 	}
@@ -95,6 +94,24 @@ func (e *imageEngine) close() {
 // SubmitImage projects the image and starts generating once the decoder is
 // free. The stream reports the prompt length including the image tiles.
 func (e *imageEngine) SubmitImage(ctx context.Context, req serve.ImageRequest) (serve.Stream, error) {
+	select {
+	case e.slot <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	// Generation takes ownership of the slot only after projection succeeds.
+	started := false
+	defer func() {
+		if !started {
+			<-e.slot
+		}
+	}()
+	if e.closed {
+		return nil, errors.New("llama.go: the image engine is closed")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	features, grid, err := e.projector.Project(e.device, req.Image)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", serve.ErrInvalidRequest, err)
@@ -116,19 +133,15 @@ func (e *imageEngine) SubmitImage(ctx context.Context, req serve.ImageRequest) (
 			return true
 		}
 	}))
+	started = true
 	go func() {
 		defer close(stream.done)
-		e.mu.Lock()
-		defer e.mu.Unlock()
-		if e.closed {
-			stream.err = errors.New("llama.go: the image engine is closed")
-			return
-		}
+		defer func() { <-e.slot }()
 		if ctx.Err() != nil {
 			stream.err = ctx.Err()
 			return
 		}
-		_, stream.err = gpu.SampleQwen35Image(e.decoder, req.Prompt, req.Suffix, features, grid, req.MaxNew, sampler, options...)
+		_, stream.err = gpu.GenerateQwen35Image(e.decoder, req.Prompt, req.Suffix, features, grid, req.MaxNew, sampler, options...)
 	}()
 	return stream, nil
 }
@@ -172,6 +185,13 @@ func (s *imageStream) Next(ctx context.Context) (int, error) {
 type biasedSampler struct {
 	inner nlp.TokenSampler
 	bias  map[int]float32
+}
+
+func (b biasedSampler) StopTokens() []int {
+	if stopper, ok := b.inner.(interface{ StopTokens() []int }); ok {
+		return stopper.StopTokens()
+	}
+	return nil
 }
 
 func (b biasedSampler) Sample(logits []float64) int { return b.SampleWithHistory(logits, nil) }

@@ -307,7 +307,7 @@ about images, as in llama-server. The file is the model's vision projector
 ```
 
 `GET /props` then reports `modalities.vision: true`, and `prompt_tokens`
-counts the image's tiles. The projector runs on Metal; `--no-mmproj-offload`
+counts the image's tiles. The projector runs on Metal. `--no-mmproj-offload`
 runs it on the CPU. llama.go checks at startup that the projector fits the
 model.
 
@@ -319,11 +319,12 @@ width (`ggml-org/Qwen3.5-0.8B-GGUF:Q4_0` gets `mmproj-Qwen3.5-0.8B-Q8_0.gguf`).
 `--no-mmproj-auto` or `--no-mmproj` turns this off; a repository without a
 projector serves text only.
 
-Image requests are generated one at a time on their own Qwen3.5 sequence,
-which shares the model's mapped weights; text requests keep the batched
-engine. The projector and that sequence's cache are not part of the memory
+Image projection and generation run one request at a time on a separate
+Qwen3.5 sequence that shares the mapped weights. Text requests use the
+batched engine. Chat requests can carry up to 32 MiB of JSON. Images
+are limited to 50 million pixels. The projector and that sequence's cache are not part of the memory
 plan (about 0.9 GB more for Qwen3.5-2B at `-c 4096`). One image per request
-is supported, only in user messages; `logprobs` and remote `http` image URLs
+is supported, only in user messages. `logprobs` and remote `http` image URLs
 are refused, and `--media-path`, audio and video are not supported.
 
 ## Context shift
@@ -337,8 +338,10 @@ generates until a stop.
 
 On Metal, attention-only models reuse the unchanged prefix and recompute
 the tokens that moved after the gap. A shared or published partial page
-is replayed from its start. Recurrent models such as Qwen3.5 rebuild the
-shortened history. The moved tokens now attend only to the retained
+is replayed from its start. Qwen3.5 can restore a request-private
+checkpoint at the last full page in the kept prefix. If the checkpoint
+is unavailable, the scheduler rebuilds the shortened history.
+The moved tokens now attend only to the retained
 history, so replies can differ from llama-server after a shift.
 CPU-only serving refuses `--context-shift`.
 

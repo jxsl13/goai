@@ -47,7 +47,8 @@ type BatchRequest struct {
 // llama-server's --context-shift: the first Keep tokens stay, the next
 // Discard tokens go and the rest moves up. llama-server rotates the cached
 // keys of the moved tokens; the scheduler recomputes the moved tokens
-// using the retained prefix. Recurrent models rebuild the shortened history.
+// using the retained prefix. Recurrent models without a matching checkpoint
+// rebuild the shortened history.
 type ContextShift struct {
 	// Keep counts the tokens at the start that are never dropped, at most
 	// the context minus 4.

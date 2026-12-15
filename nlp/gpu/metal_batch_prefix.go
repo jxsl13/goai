@@ -343,14 +343,50 @@ func (b *batchedMetalDecoder) promptLoRADefaults() []float32 {
 	return b.lora.defaults
 }
 
-// retainPrefix rewinds a live attention cache after a context shift.
-// A recurrent state cannot be rewound by shortening its KV history.
+// rememberShiftState takes a private snapshot at the last full page
+// before the gap. It shares the prefix cache budget but is never published.
+func (s *metalBatchSequence) rememberShiftState() {
+	b := s.decoder
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.model == nil || b.model.qwen35 == nil || s.mtp != nil || b.slots[s.slot] != s || s.shiftState.state.b != nil {
+		return
+	}
+	state := b.allocatePrefixState()
+	if state.b == nil {
+		return
+	}
+	s.shiftState = metalBlockCheckpoint{length: s.length, state: state}
+	if err := b.model.copyQwen35State(state.b, s.slot, 0, false, false); err != nil {
+		s.releaseShiftState()
+	}
+}
+
+// The decoder lock protects checkpoint accounting.
+func (s *metalBatchSequence) releaseShiftState() {
+	s.decoder.checkpointBytes -= s.shiftState.state.n * 4
+	s.shiftState.state.release()
+	s.shiftState.length = 0
+}
+
+// retainPrefix rewinds a live cache after a context shift. A recurrent
+// model also needs the state and convolution history at that position.
 func (s *metalBatchSequence) retainPrefix(keep int) int {
 	b := s.decoder
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.model == nil || b.model.qwen35 != nil || s.mtp != nil || b.slots[s.slot] != s || keep <= 0 || keep > s.length {
+	if b.model == nil || s.mtp != nil || b.slots[s.slot] != s || keep <= 0 || keep > s.length {
 		return 0
+	}
+	if b.model.qwen35 != nil {
+		saved := &s.shiftState
+		if saved.state.b == nil || saved.length > keep {
+			return 0
+		}
+		if err := b.model.copyQwen35State(saved.state.b, s.slot, 0, false, true); err != nil {
+			return 0
+		}
+		keep = saved.length
 	}
 	if p := b.paged; p != nil {
 		if p.protectedTail(s.slot, keep) {
