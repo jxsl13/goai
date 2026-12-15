@@ -138,21 +138,33 @@ func LoRAToGGUF(a *LoRAAdapter) (map[string]any, map[string]*tensor.Tensor) {
 // Merge adds scale·Factor·B·A to each adapted weight in tensors, the offline
 // equivalent of llama.cpp's llama-export-lora. Weights must be [out, in].
 func (a *LoRAAdapter) Merge(tensors map[string]*tensor.Tensor, scale float64) error {
-	for _, name := range a.Names() {
+	names := a.Names()
+	for _, name := range names {
 		p := a.Pairs[name]
 		w := tensors[name]
 		if w == nil {
 			return fmt.Errorf("nlp: LoRA adapts %s, which the model lacks", name)
 		}
 		ws := w.Shape()
-		rank, in, out := p.Rank(), p.A.Shape()[1], p.B.Shape()[0]
-		if len(ws) != 2 || ws[0] != out || ws[1] != in {
-			return fmt.Errorf("nlp: LoRA %s is [%d, %d], weight is %v", name, out, in, ws)
+		if p.A == nil || p.B == nil {
+			return fmt.Errorf("nlp: LoRA %s lacks a factor", name)
 		}
+		as, bs := p.A.Shape(), p.B.Shape()
+		if len(as) != 2 || len(bs) != 2 || as[0] < 1 || as[0] != bs[1] {
+			return fmt.Errorf("nlp: LoRA %s has A %v and B %v, want [rank, in] and [out, rank]", name, as, bs)
+		}
+		if len(ws) != 2 || ws[0] != bs[0] || ws[1] != as[1] {
+			return fmt.Errorf("nlp: LoRA %s is [%d, %d], weight is %v", name, bs[0], as[1], ws)
+		}
+	}
+	for _, name := range names {
+		p, w := a.Pairs[name], tensors[name]
+		rank, in, out := p.Rank(), p.A.Shape()[1], p.B.Shape()[0]
 		merged := tensor.New(tensor.F32, tensor.Shape{out, in})
 		dst := merged.Storage().F32()
 		copy(dst, w.Contiguous().Cast(tensor.F32).Storage().F32())
-		av, bv := p.A.Storage().F32(), p.B.Storage().F32()
+		av := p.A.Contiguous().Cast(tensor.F32).Storage().F32()
+		bv := p.B.Contiguous().Cast(tensor.F32).Storage().F32()
 		f := scale * a.Factor(rank)
 		row := make([]float64, in)
 		for o := range out {

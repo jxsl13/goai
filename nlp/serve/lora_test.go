@@ -49,7 +49,7 @@ func TestLoRAScales(t *testing.T) {
 	expect("request list", 0, 2)
 	complete(`,"lora":[]`)
 	expect("empty request list", 0, 0)
-	for _, bad := range []string{`,"lora":[{"id":2,"scale":1}]`, `,"lora":[{"id":-1,"scale":1}]`, `,"lora":[{"id":0,"scale":1,"x":1}]`} {
+	for _, bad := range []string{`,"lora":[{"id":2,"scale":1}]`, `,"lora":[{"id":-1,"scale":1}]`, `,"lora":[{"id":0,"scale":1,"x":1}]`, `,"lora":[{"id":0,"scale":101}]`} {
 		if code := complete(bad); code != http.StatusBadRequest || seen != nil {
 			t.Errorf("request %s: status %d, engine saw %v", bad, code, seen)
 		}
@@ -62,6 +62,9 @@ func TestLoRAScales(t *testing.T) {
 	expect("after POST", 0, 0.25)
 	if w := post(h, "/lora-adapters", `[{"id":5,"scale":1}]`); w.Code != http.StatusBadRequest {
 		t.Errorf("POST with a bad id: %d", w.Code)
+	}
+	if w := post(h, "/lora-adapters", `[{"id":1,"scale":-101}]`); w.Code != http.StatusBadRequest {
+		t.Errorf("POST with an out-of-range scale: %d", w.Code)
 	}
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/lora-adapters", nil))

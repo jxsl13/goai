@@ -7902,8 +7902,8 @@ static id<MTLComputePipelineState> short_prefill_pack(void) {
 }
 
 static id<MTLComputePipelineState> short_prefill_project(uint16_t tiles, bool q6, bool grouped, bool ragged, uint16_t stripe) {
-    static dispatch_once_t init[4][4][2];
-    static id<MTLComputePipelineState> project[4][4][2];
+    static dispatch_once_t init[4][6][2];
+    static id<MTLComputePipelineState> project[4][6][2];
     int kind = stripe ? 3 : grouped ? 2 : q6;
     dispatch_once(&init[kind][tiles - 1][ragged], ^{
         MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
@@ -7941,9 +7941,9 @@ static BOOL encode_short_prefill(void *rec, id<MTLBuffer> x, id<MTLBuffer> weigh
 static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffset, id<MTLBuffer> weight, NSUInteger offset,
                                     id<MTLBuffer> out, NSUInteger outOffset, int m, int k, int n, int qt,
                                     const struct MixedPrefill *mixed) {
-    // The final activation tile is zero-padded when the batch has fewer than eight rows.
-    bool ragged = n % 8 != 0;
-    if (!m2PrefillSource || m < 2 || m > 32 || (mixed && ragged)) return NO;
+    const bool ragged = n % 8 != 0;
+    const bool wideQ4 = m == 48 && qt == 12 && !mixed && gDeviceIsM2Pro && k >= 2048;
+    if (!m2PrefillSource || m < 2 || (m > 32 && !wideQ4) || (mixed && ragged)) return NO;
     id<MTLComputePipelineState> pack = short_prefill_pack();
     if (!pack) return NO;
     uint16_t tiles = (m + 7) / 8;
@@ -7973,6 +7973,7 @@ static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffs
 
     recorder_memory_barrier(rec);
     NSString *label = grouped ? @"qmatmul.short.qkv" : q6 ? @"qmatmul.short.q6_k"
+                        : wideQ4 ? @"qmatmul.short.q4_k.tile48"
                         : stripe ? @"qmatmul.short.q4_k.striped" : @"qmatmul.short.q4_k";
     enc = recorder_compute_encoder(rec, label);
     [enc setComputePipelineState:pipeline];
@@ -7986,7 +7987,7 @@ static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffs
         [enc setBytes:mixed->segments length:sizeof(mixed->segments) atIndex:6];
     }
     NSUInteger groups = ((NSUInteger)n + 15) / 16;
-    NSUInteger slices = !grouped && tiles == 4 ? 2 : 1;
+    NSUInteger slices = !grouped && (tiles == 4 || tiles == 6) ? 2 : 1;
     if (stripe) {
         groups = ((groups + stripe - 1) / stripe) * stripe * slices;
         slices = 1;
@@ -8842,6 +8843,32 @@ static id<MTLLibrary> dense_projection_library(void) {
     return library;
 }
 
+int mtl_recorder_masked_f32_projection(void *rec, void *input, void *weights, size_t weightOffset,
+                            void *mask, void *out, int rows, int inputs, int outputs, int barrierBefore) {
+    if (ensure_init() != 0) return -1;
+    static dispatch_once_t once;
+    static id<MTLComputePipelineState> pipeline;
+    dispatch_once(&once, ^{
+        id<MTLFunction> fn = [dense_projection_library() newFunctionWithName:@"masked_f32_projection"];
+        if (fn != nil) pipeline = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    });
+    if (pipeline == nil || pipeline.threadExecutionWidth != 32 || pipeline.maxTotalThreadsPerThreadgroup < 64) return 1;
+    if (barrierBefore) recorder_memory_barrier(rec);
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"qmatmul.f32.masked");
+    if (enc == nil) return -3;
+    const uint32_t shape[] = {rows, inputs, outputs};
+    [enc setComputePipelineState:pipeline];
+    [enc setBuffer:(__bridge id<MTLBuffer>)input offset:0 atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)weights offset:weightOffset atIndex:1];
+    [enc setBuffer:(__bridge id<MTLBuffer>)out offset:0 atIndex:2];
+    [enc setBuffer:(__bridge id<MTLBuffer>)mask offset:0 atIndex:3];
+    [enc setBytes:shape length:sizeof(shape) atIndex:4];
+    [enc dispatchThreadgroups:MTLSizeMake(((NSUInteger)outputs + 1) / 2, ((NSUInteger)rows + 1) / 2, 1)
+        threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+    return 0;
+}
+
 static id<MTLComputePipelineState> dense_projection_pipeline(uint16_t type, bool narrow) {
     static dispatch_once_t pipelineOnce[3][2];
     static id<MTLComputePipelineState> pipelines[3][2];
@@ -9310,6 +9337,10 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
     }
     if (qtype == 8 && cooperative) pipe = q8_cooperative_pipeline(M, K, N, &gridRows);
     int P[3] = {M, K, N};
+    // A native 48-row Q4_K projection packs activations once, then handles
+    // three token tiles in each of two grid slices.
+    if (allowHalf && !ordinaryCache && M == 48 && N >= 512 && qtype == 12 && K % 256 == 0 &&
+        encode_short_prefill(rec, xb, wb, weightOffset, ob, M, K, N, qtype, NULL)) return 0;
     if (allowHalf && !ordinaryCache && M >= 2 && M < 256 && N >= 512 && (qtype == 12 || qtype == 14) && K % 256 == 0) {
         // Mapped weights have no expanded cache. The fused tiles read each
         // weight once per 32 rows, so split wider batches into balanced

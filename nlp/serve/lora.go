@@ -3,10 +3,14 @@ package serve
 import (
 	"encoding/json"
 	"fmt"
-	"math"
 	"net/http"
 	"slices"
 )
+
+// Match the scale range the batched decoder accepts.
+func validLoRAScale(scale float32) bool {
+	return scale >= -100 && scale <= 100
+}
 
 // loraFromEntries returns one scale per loaded adapter: the listed ones set,
 // every other adapter 0, as llama-server parses its "lora" lists.
@@ -16,8 +20,8 @@ func (s *server) loraFromEntries(entries []loraEntry) ([]float32, error) {
 		if e.ID < 0 || e.ID >= len(scales) {
 			return nil, fmt.Errorf("invalid LoRA adapter id %d", e.ID)
 		}
-		if math.IsNaN(float64(e.Scale)) || math.IsInf(float64(e.Scale), 0) {
-			return nil, fmt.Errorf("invalid scale for LoRA adapter %d", e.ID)
+		if !validLoRAScale(e.Scale) {
+			return nil, fmt.Errorf("LoRA adapter %d scale %g outside [-100, 100]", e.ID, e.Scale)
 		}
 		scales[e.ID] = e.Scale
 	}

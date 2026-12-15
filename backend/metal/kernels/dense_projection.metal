@@ -83,3 +83,32 @@ kernel void expand_bf16_projection(device const ushort *weights [[buffer(0)]],
     device float4 *expanded [[buffer(1)]], uint index [[thread_position_in_grid]]) {
     expanded[index] = load_dense4(weights + 4 * index);
 }
+
+// Pair consecutive inputs to share F32 weight loads. A SIMD group with no
+// active row skips the dot product and still clears both destinations.
+kernel void masked_f32_projection(device const float *input [[buffer(0)]],
+    device const float *weights [[buffer(1)]], device float *out [[buffer(2)]],
+    device const float *mask [[buffer(3)]], constant DenseProjectionShape &s [[buffer(4)]],
+    uint2 group [[threadgroup_position_in_grid]], ushort simd [[simdgroup_index_in_threadgroup]],
+    ushort lane [[thread_index_in_simdgroup]]) {
+    const uint col = 2 * group.x + simd;
+    if (col >= s.outputs) return;
+    const uint row = 2 * group.y;
+    const bool paired = row + 1 < s.rows;
+    const uint pos = row * s.outputs + col;
+    const float firstScale = mask[pos];
+    const float secondScale = paired ? mask[pos + s.outputs] : 0.0f;
+    const bool first = firstScale != 0.0f;
+    const bool second = secondScale != 0.0f;
+    float2 sum = 0.0f;
+    if (first || second) {
+        const device float *x = input + ulong(row + !first) * s.inputs;
+        const device float *w = weights + ulong(col) * s.inputs;
+        sum = dense_dot_pair(x, w, s.inputs, first && second, lane, 32);
+        if (!first) sum = float2(0.0f, sum.x);
+    }
+    if (lane == 0) {
+        out[pos] = sum.x * firstScale;
+        if (paired) out[pos + s.outputs] = sum.y * secondScale;
+    }
+}

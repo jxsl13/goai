@@ -53,6 +53,30 @@ type loraMix []float32
 // TestBatchedMetalLoRAMatchesMergedWeights serves the base model and three
 // adapters, plus a row mixing two adapters, in one batch. Every row's logits
 // must match a decoder whose weights have that row's adapters merged in.
+func TestLoRASequenceConcurrentScales(t *testing.T) {
+	decoder := &batchedMetalDecoder{lora: &metalLoRA{defaults: []float32{0}}}
+	sequence := &metalBatchSequence{decoder: decoder}
+	done := make(chan error, 1)
+	go func() {
+		for i := range 1000 {
+			if err := sequence.SetLoRAScales([]float32{float32(i % 2)}); err != nil {
+				done <- err
+				return
+			}
+		}
+		done <- nil
+	}()
+	for range 1000 {
+		scales := sequence.LoRAScales()
+		if len(scales) != 1 || (scales[0] != 0 && scales[0] != 1) {
+			t.Errorf("read unexpected scales %v", scales)
+		}
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestBatchedMetalLoRAMatchesMergedWeights(t *testing.T) {
 	if !metal.Available() {
 		t.Skip("Metal unavailable")

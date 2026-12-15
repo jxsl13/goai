@@ -380,6 +380,8 @@ int mtl_recorder_unary(void* rec, void* xh, void* oh, int n, int op, int barrier
 int mtl_recorder_bias_gelu(void* rec, void* xh, void* bh, void* oh,
                            int rows, int n, int barrierBefore);
 int mtl_recorder_swiglu_halves(void *rec, void *gu, void *out, int rows, int hidden, int barrierBefore);
+int mtl_recorder_masked_f32_projection(void *rec, void *input, void *weights, size_t weightOffset,
+                            void *mask, void *out, int rows, int inputs, int outputs, int barrierBefore);
 int mtl_recorder_binary(void* rec, void* ah, void* bh, void* oh, int n, int op, int barrierBefore);
 int mtl_recorder_blit(void* rec, void* srcH, size_t srcOff, void* dstH, size_t dstOff, size_t nbytes);
 int mtl_recorder_copy2d(void* rec, void* srcH, int srcOff, int srcStride,

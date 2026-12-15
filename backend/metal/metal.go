@@ -5236,6 +5236,41 @@ func (r *Recorder) MatMulAcc(a, b, c *DeviceBuffer, m, k, n int) error {
 	return r.matmulRec(a, b, c, m, k, n, 1)
 }
 
+// maskedF32Projection applies a per-row scale to each projected output.
+func (r *Recorder) maskedF32Projection(x *DeviceBuffer, weight gpudecode.Weight, mask, out *DeviceBuffer, rows int) (bool, error) {
+	w, ok := projectionStorage(weight)
+	if !ok || w.handle == nil || w.qt != 0 || w.k <= 0 || w.n <= 0 {
+		return false, errors.New("metal: masked projection requires resident float32 weights")
+	}
+	if r == nil || r.handle == nil || rows < 1 || max(rows, w.k, w.n) > math.MaxInt32 {
+		return false, errors.New("metal: invalid masked projection recorder or shape")
+	}
+	for _, operand := range [...]struct {
+		b     *DeviceBuffer
+		width int
+	}{{x, w.k}, {mask, w.n}, {out, w.n}} {
+		b := operand.b
+		if b == nil || b.handle == nil || b.bytes != 4 || b.n/rows < operand.width {
+			return false, errors.New("metal: masked projection requires live float32 buffers matching its shape")
+		}
+	}
+	if out.handle == x.handle || out.handle == mask.handle || out.handle == w.handle {
+		return false, errors.New("metal: masked projection destination aliases an operand")
+	}
+	barrier := r.takeBarrier()
+	rc := C.mtl_recorder_masked_f32_projection(r.handle, x.handle, w.handle, w.offset, mask.handle, out.handle,
+		C.int(rows), C.int(w.k), C.int(w.n), barrier)
+	runtime.KeepAlive(weight)
+	if rc == 1 {
+		r.pendingBarrier = barrier != 0
+		return false, nil
+	}
+	if rc != 0 {
+		return false, fmt.Errorf("metal: masked projection failed (%d)", int(rc))
+	}
+	return true, nil
+}
+
 // MatMulStridedB records C = A·B where B is an N-column band beginning at bOffset
 // inside rows of bStride elements. The projection reads the original weights in place.
 func (r *Recorder) MatMulStridedB(a, b, c *DeviceBuffer, m, k, n, bStride, bOffset int) error {
