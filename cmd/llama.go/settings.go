@@ -23,6 +23,8 @@ type settings struct {
 	modelSource                   checkpoint.Source
 	loadMode                      gguf.LoadMode
 	ropeFreqBase                  float64 // replaces the GGUF's rope.freq_base when positive
+	ropeFreqScale                 float64 // linear RoPE frequency scale; 0 keeps the model's
+	ropeScaling                   string  // "none" or "linear" replaces the model's scaling type
 	host, apiPrefix, chatTemplate string
 	keys                          apiKeys
 	// cors is nil unless --cors-origins is given: llama.go then sends no
@@ -86,6 +88,10 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	fs.StringVar(&cfg.modelSource.Path, "model", "", "local GGUF file or first shard")
 	fs.StringVar(&loadMode, "load-mode", "auto", "checkpoint loading: auto, mmap, or none (buffered)")
 	fs.Float64Var(&cfg.ropeFreqBase, "rope-freq-base", 0, "RoPE base frequency; 0 uses the model's")
+	fs.Float64Var(&cfg.ropeFreqScale, "rope-freq-scale", 0, "linear RoPE frequency scale, expands context by 1/N; 0 uses the model's")
+	var ropeScale float64
+	fs.Float64Var(&ropeScale, "rope-scale", 0, "linear RoPE context scaling factor, expands context by N; 0 uses the model's")
+	fs.StringVar(&cfg.ropeScaling, "rope-scaling", "", "RoPE scaling method: none or linear; empty uses the model's")
 	fs.StringVar(&cfg.modelSource.URL, "model-url", "", "HTTP(S) URL to a GGUF model")
 	fs.StringVar(&cfg.modelSource.Repo, "hf-repo", "", "Hugging Face GGUF repo as owner/repository[:quant]")
 	fs.StringVar(&cfg.modelSource.File, "hf-file", "", "explicit GGUF file inside the Hugging Face repo")
@@ -240,6 +246,9 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		{"port", "LLAMA_ARG_PORT", nil},
 		{"timeout", "LLAMA_ARG_TIMEOUT", []string{"to"}},
 		{"rope-freq-base", "LLAMA_ARG_ROPE_FREQ_BASE", nil},
+		{"rope-freq-scale", "LLAMA_ARG_ROPE_FREQ_SCALE", nil},
+		{"rope-scale", "LLAMA_ARG_ROPE_SCALE", nil},
+		{"rope-scaling", "LLAMA_ARG_ROPE_SCALING_TYPE", nil},
 		{"ctx-size", "LLAMA_ARG_CTX_SIZE", []string{"c"}},
 		{"parallel", "LLAMA_ARG_N_PARALLEL", []string{"np"}},
 		{"calibrate", "GOAI_CALIBRATE", nil},
@@ -354,6 +363,9 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	}
 	if !(cfg.ropeFreqBase == 0 || cfg.ropeFreqBase > 1) || math.IsInf(cfg.ropeFreqBase, 0) {
 		return cfg, fmt.Errorf("llama.go: --rope-freq-base must be greater than 1, or 0 for the model's")
+	}
+	if err := cfg.ropeScaleSettings(ropeScale, provided["rope-scale"], provided["rope-freq-scale"]); err != nil {
+		return cfg, err
 	}
 	if timeoutSeconds < 0 || timeoutSeconds > int64(math.MaxInt64)/int64(time.Second) {
 		return cfg, fmt.Errorf("llama.go: --timeout must be a nonnegative duration in seconds")
