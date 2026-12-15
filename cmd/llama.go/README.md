@@ -144,7 +144,7 @@ groups that describe its startup behavior:
 - **Default only.** Options llama.go supports only at llama-server's default,
   such as `--keep 0` and `--reasoning-budget -1`. Other values are refused.
 - **Refused.** Options that would change the generated text or need a missing
-  feature, such as `--lora`, `--mirostat`, `--rope-freq-base`,
+  feature, such as `--control-vector`, `--mirostat`, `--rope-freq-base`,
   draft models and `--mmproj`. llama.go exits with the reason and, where one
   exists, the alternative (for example a per-request `response_format`).
 
@@ -153,6 +153,19 @@ while a zero window means the whole history in GoAI. Use `--repeat-penalty 1`.
 `--dry-penalty-last-n 0` turns DRY off, as in llama-server.
 `TestLlamaServerFlagsClassified` checks the table against the saved
 `llama-server --help` output in `testdata/`.
+
+## LoRA adapters
+
+`--lora FILE` loads a llama.cpp LoRA GGUF at scale 1, `--lora-scaled
+FILE:SCALE` at another scale; both take comma-separated lists and may repeat.
+`--lora-init-without-apply` loads them at scale 0. As in llama-server, a
+request's `"lora": [{"id": 0, "scale": 0.5}]` sets the adapters it lists and
+zeroes the others for that request only, `GET /lora-adapters` lists the
+adapters with their server-wide scales, and `POST /lora-adapters` with the same
+list replaces those scales. Requests with different adapters or scales share
+one Metal batch, and the prompt cache is kept apart per adapter mix. Adapters
+need Metal generation with a dense Llama-style model (llama, qwen2, qwen3 and
+similar); MoE, Qwen3.5 and CPU-only serving refuse them at startup.
 
 ## Model sources
 

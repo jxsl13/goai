@@ -32,6 +32,7 @@ type completionRequest struct {
 	Speculative         *bool               `json:"speculative"`
 	CachePrompt         *bool               `json:"cache_prompt"`
 	IgnoreEOS           *bool               `json:"ignore_eos"`
+	LoRA                []loraEntry         `json:"lora"`
 
 	// These client parameters do not affect local generation.
 	User             json.RawMessage `json:"user"`
@@ -40,6 +41,12 @@ type completionRequest struct {
 	ServiceTier      json.RawMessage `json:"service_tier"`
 	PromptCacheKey   json.RawMessage `json:"prompt_cache_key"`
 	SafetyIdentifier json.RawMessage `json:"safety_identifier"`
+}
+
+// loraEntry sets one adapter's scale, as in llama-server's "lora" field.
+type loraEntry struct {
+	ID    int     `json:"id"`
+	Scale float32 `json:"scale"`
 }
 
 type chatTemplateKwargs struct {

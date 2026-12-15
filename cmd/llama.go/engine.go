@@ -9,6 +9,7 @@ import (
 	"github.com/jxsl13/goai/backend/gpudecode"
 	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/internal/hwprobe"
+	"github.com/jxsl13/goai/nlp"
 	"github.com/jxsl13/goai/nlp/gpu"
 	"github.com/jxsl13/goai/nlp/serve"
 )
@@ -28,8 +29,12 @@ func (e metalEngine) Submit(ctx context.Context, req gpu.BatchRequest) (serve.St
 
 func openPlannedEngine(raw *gguf.RawFileHandle, cfg settings, startup startupPlan) (metalEngine, error) {
 	plan := startup.Plan
+	adapters, err := readLoRAAdapters(raw, cfg.lora)
+	if err != nil {
+		return metalEngine{}, err
+	}
 	restoreCache := configureServingWeightCache(plan.WeightCacheBytes)
-	dec, err := openPlannedDecoder(raw, cfg, plan, plan.WeightCacheBytes > 0)
+	dec, err := openPlannedDecoder(raw, cfg, plan, plan.WeightCacheBytes > 0, adapters...)
 	if err != nil {
 		restoreCache()
 		return metalEngine{}, err
@@ -83,6 +88,24 @@ func (e metalEngine) close(clean bool) {
 	}
 }
 
+// readLoRAAdapters reads the --lora adapters and checks that each was made
+// for the model's architecture.
+func readLoRAAdapters(raw *gguf.RawFileHandle, list []serve.LoRAAdapter) ([]*nlp.LoRAAdapter, error) {
+	arch, _ := raw.Metadata["general.architecture"].(string)
+	adapters := make([]*nlp.LoRAAdapter, len(list))
+	for i, a := range list {
+		adapter, err := nlp.ReadLoRAGGUF(a.Path)
+		if err != nil {
+			return nil, fmt.Errorf("llama.go: --lora %s: %w", a.Path, err)
+		}
+		if adapter.Arch != "" && adapter.Arch != arch {
+			return nil, fmt.Errorf("llama.go: --lora %s is for %s, the model is %s", a.Path, adapter.Arch, arch)
+		}
+		adapters[i] = adapter
+	}
+	return adapters, nil
+}
+
 func plannedSchedulerConfig(cfg settings, plan Plan) gpu.BatchSchedulerConfig {
 	config := gpu.BatchSchedulerConfig{
 		TokenBudget: plan.TokenBudget, PrefillBatch: plan.PrefillChunk, PrefillChunk: plan.PromptChunk,
@@ -94,17 +117,22 @@ func plannedSchedulerConfig(cfg settings, plan Plan) gpu.BatchSchedulerConfig {
 	return config
 }
 
-func openPlannedDecoder(raw *gguf.RawFileHandle, cfg settings, plan Plan, cache bool) (gpudecode.BatchedLlama, error) {
+// openPlannedDecoder opens the planned Metal decoder. LoRA adapters need the
+// batched decoder, which then serves each request at its own scales.
+func openPlannedDecoder(raw *gguf.RawFileHandle, cfg settings, plan Plan, cache bool, adapters ...*nlp.LoRAAdapter) (gpudecode.BatchedLlama, error) {
 	if plan.Capacity < 1 || plan.MaxContext < 1 {
 		return nil, fmt.Errorf("llama.go: invalid planned Metal capacity")
 	}
-	batched := plan.Capacity > 1 || plan.Speculation == gpu.SpeculativeMTP || plan.PoolBytes > 0 || cache
+	batched := plan.Capacity > 1 || plan.Speculation == gpu.SpeculativeMTP || plan.PoolBytes > 0 || cache || len(adapters) != 0
 	switch {
 	case batched && cfg.planning.q8KV:
 		return nil, fmt.Errorf("llama.go: Q8 Metal KV requires one contiguous sequence slot")
 	case batched:
-		return gpu.NewBatchedMetalFromGGUF(raw, plan.Capacity, plan.MaxContext,
-			gpu.WithMetalKVPoolBytes(plan.PoolBytes), gpu.WithMetalBatchWeightCache(cache))
+		options := []gpu.MetalBatchOption{gpu.WithMetalKVPoolBytes(plan.PoolBytes), gpu.WithMetalBatchWeightCache(cache)}
+		for _, a := range adapters {
+			options = append(options, gpu.WithMetalLoRA(a, 0)) // serve sends every request's scales
+		}
+		return gpu.NewBatchedMetalFromGGUF(raw, plan.Capacity, plan.MaxContext, options...)
 	case cfg.planning.q8KV:
 		return gpu.NewSingleMetalBatchDecoder(raw, plan.MaxContext, gpu.WithQwen35Q8KV())
 	default:

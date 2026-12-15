@@ -12,6 +12,7 @@ import (
 
 	"github.com/jxsl13/goai/nlp"
 	"github.com/jxsl13/goai/nlp/gpu"
+	"github.com/jxsl13/goai/nlp/serve"
 )
 
 // samplerFrom applies the server's default sampler options to a fresh sampler.
@@ -136,7 +137,7 @@ func TestLlamaServerCompatActions(t *testing.T) {
 		args []string
 		want string
 	}{
-		{[]string{"--lora", "a.gguf"}, "--lora is not supported: LoRA"},
+		{[]string{"--control-vector", "a.gguf"}, "--control-vector is not supported: control vectors"},
 		{[]string{"--rope-freq-base", "1e6"}, "rotary scaling from the GGUF"},
 		{[]string{"--mirostat", "2"}, "--mirostat is not supported"},
 		{[]string{"--keep", "16"}, "--keep 16 is not supported (accepted: 0)"},
@@ -289,6 +290,36 @@ func TestLlamaServerGenerationExtras(t *testing.T) {
 	} {
 		if _, err := parse(c.args...); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%v: error %v, want %q", c.args, err, c.want)
+		}
+	}
+}
+
+// TestLlamaServerLoRAFlags checks --lora, --lora-scaled and
+// --lora-init-without-apply against llama-server's spellings and semantics.
+func TestLlamaServerLoRAFlags(t *testing.T) {
+	cfg, err := parseSettings([]string{"-m", "fixture.gguf", "--lora", "a.gguf,b.gguf",
+		"--lora-scaled", "C:/x.gguf:0.5,d.gguf:-1", "--lora", "e.gguf"}, io.Discard, noEnvironment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []serve.LoRAAdapter{{Path: "a.gguf", Scale: 1}, {Path: "b.gguf", Scale: 1},
+		{Path: "C:/x.gguf", Scale: 0.5}, {Path: "d.gguf", Scale: -1}, {Path: "e.gguf", Scale: 1}}
+	if !slices.Equal(cfg.lora, want) {
+		t.Errorf("adapters %v, want %v", cfg.lora, want)
+	}
+	cfg, err = parseSettings([]string{"-m", "fixture.gguf", "--lora-scaled", "a.gguf:2", "--lora-init-without-apply"}, io.Discard, noEnvironment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(cfg.lora, []serve.LoRAAdapter{{Path: "a.gguf"}}) {
+		t.Errorf("--lora-init-without-apply adapters %v", cfg.lora)
+	}
+	for _, bad := range [][]string{
+		{"--lora-scaled", "a.gguf"}, {"--lora-scaled", "a.gguf:x"}, {"--lora-scaled", "a.gguf:NaN"}, {"--lora", "a.gguf,"},
+		{"--lora", "a.gguf", "--embedding"}, {"--lora", "a.gguf", "--device", "none"},
+	} {
+		if _, err := parseSettings(append([]string{"-m", "fixture.gguf"}, bad...), io.Discard, noEnvironment); err == nil {
+			t.Errorf("%v accepted", bad)
 		}
 	}
 }

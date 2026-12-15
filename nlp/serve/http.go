@@ -104,6 +104,19 @@ type Config struct {
 	Metrics func() gpu.BatchMetrics
 	// DisableMetrics returns HTTP 501 from /metrics instead of exposing counters.
 	DisableMetrics bool
+	// LoRA lists the adapters the engine loaded, in load order. Every
+	// request then carries one scale per adapter in gpu.BatchRequest.LoRA:
+	// the request's own "lora" list, or the server-wide scales that
+	// POST /lora-adapters sets.
+	LoRA []LoRAAdapter
+}
+
+// LoRAAdapter describes one adapter loaded by the engine.
+type LoRAAdapter struct {
+	// Path names the adapter in GET /lora-adapters.
+	Path string
+	// Scale is the starting server-wide scale.
+	Scale float32
 }
 
 type server struct {
@@ -120,6 +133,8 @@ type server struct {
 	grammarErr      error
 	breakerOnce     sync.Once
 	breakerIDs      []int
+	loraMu          sync.Mutex
+	loraScales      []float32
 }
 
 // New returns a handler for models, chat, completions, health and metrics.
@@ -183,7 +198,17 @@ func New(cfg Config) (http.Handler, error) {
 			return nil, fmt.Errorf("serve: invalid embedding suffix token %d", id)
 		}
 	}
+	cfg.LoRA = slices.Clone(cfg.LoRA)
+	if len(cfg.LoRA) != 0 && cfg.Engine == nil {
+		return nil, fmt.Errorf("serve: LoRA adapters need an inference engine")
+	}
 	s := &server{cfg: cfg, created: time.Now().Unix()}
+	for _, a := range cfg.LoRA {
+		if !validLoRAScale(a.Scale) {
+			return nil, fmt.Errorf("serve: invalid scale %g for LoRA adapter %q", a.Scale, a.Path)
+		}
+		s.loraScales = append(s.loraScales, a.Scale)
+	}
 	if cfg.Template != nil {
 		s.templateMarkers = cfg.Template.SpecialTokens()
 	}
@@ -204,6 +229,8 @@ func New(cfg Config) (http.Handler, error) {
 		mux.HandleFunc("POST /v1/completions", func(w http.ResponseWriter, r *http.Request) {
 			s.complete(w, r, false)
 		})
+		mux.HandleFunc("GET /lora-adapters", s.listLoRA)
+		mux.HandleFunc("POST /lora-adapters", s.setLoRA)
 	}
 	if cfg.Embedder != nil {
 		mux.HandleFunc("POST /v1/embeddings", s.embed)

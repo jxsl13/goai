@@ -33,6 +33,7 @@ type settings struct {
 	cpuOnly, autoOffload                      bool
 	kvPoolBytes                               int64
 	embedding                                 bool
+	lora                                      []serve.LoRAAdapter // --lora / --lora-scaled, in load order
 	pooling                                   string
 	normalize                                 int
 	explicitNormalize, explicitBatch          bool
@@ -71,6 +72,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	var dryBreakers []string
 	var grammar, grammarFile, jsonSchema, jsonSchemaFile string
 	logitBias := map[int]float32{}
+	var loraWithoutApply bool
 	fs.BoolVar(&cfg.version, "version", false, "show the build revision and Go version")
 	fs.BoolVar(&cfg.listDevices, "list-devices", false, "list available offload devices and exit")
 	fs.StringVar(&cfg.device, "device", "", "offload device ID (see --list-devices)")
@@ -165,6 +167,26 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		}
 		return err
 	})
+	fs.Func("lora", "LoRA adapter GGUF at scale 1; comma-separated or repeated for several", func(v string) error {
+		for path := range strings.SplitSeq(v, ",") {
+			if path == "" {
+				return fmt.Errorf("empty LoRA path")
+			}
+			cfg.lora = append(cfg.lora, serve.LoRAAdapter{Path: path, Scale: 1})
+		}
+		return nil
+	})
+	fs.Func("lora-scaled", "LoRA adapters as FNAME:SCALE, comma-separated or repeated", func(v string) error {
+		for item := range strings.SplitSeq(v, ",") {
+			a, err := parseScaledLoRA(item)
+			if err != nil {
+				return err
+			}
+			cfg.lora = append(cfg.lora, a)
+		}
+		return nil
+	})
+	fs.BoolVar(&loraWithoutApply, "lora-init-without-apply", false, "load LoRA adapters at scale 0; set scales with POST /lora-adapters")
 	fs.StringVar(&grammar, "grammar", "", "default GBNF grammar for requests without response_format")
 	fs.StringVar(&grammarFile, "grammar-file", "", "file with the default GBNF grammar")
 	fs.StringVar(&jsonSchema, "json-schema", "", "default JSON schema for requests without response_format")
@@ -406,6 +428,11 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	if cfg.planning.fitContext < 0 || cfg.planning.fitMarginMiB < 0 || cfg.planning.fitMarginMiB > math.MaxInt64>>20 {
 		return cfg, fmt.Errorf("llama.go: invalid --fit-ctx or --fit-target")
 	}
+	if loraWithoutApply {
+		for i := range cfg.lora {
+			cfg.lora[i].Scale = 0
+		}
+	}
 	if cfg.embedding && (cfg.planning.calibrate == calibrationForce || cfg.planning.calibrate == calibrationOnly || cfg.planning.q8KV) {
 		return cfg, fmt.Errorf("llama.go: calibration and Q8 KV require Metal generation")
 	}
@@ -432,6 +459,9 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		if err := cfg.validateCPUSettings(); err != nil {
 			return cfg, err
 		}
+	}
+	if len(cfg.lora) != 0 && (cfg.embedding || cfg.cpuOnly) {
+		return cfg, fmt.Errorf("llama.go: LoRA adapters need Metal generation (no --embedding or CPU-only serving)")
 	}
 	switch loadMode {
 	case "auto":
