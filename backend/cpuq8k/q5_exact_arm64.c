@@ -234,6 +234,91 @@ static inline __attribute__((always_inline)) void q5_mac4(
     sum[4*i+3] = vfmaq_laneq_f32(sum[4*i+3], vld1q_f32(x + 16*i + 12), w, 3);
   }
 }
+static inline float32x4_t q5_pair_affine(uint8x16_t codes, uint8x16_t lanes, float gain, float bias) {
+  return vaddq_f32(vmulq_n_f32(q5_expand_codes(codes, lanes), gain), vdupq_n_f32(bias));
+}
+
+typedef struct {
+  float32x4_t partial[4];
+} q5_partial;
+
+// Pair two output columns without doubling the tile's register footprint.
+// Process eight of the original sixteen feature streams per pass, reusing
+// the four activation vectors for both columns before advancing.
+static inline __attribute__((always_inline)) void q5_paired_halves(
+    const float *input, const q5_exact_block *first, const q5_exact_block *second,
+    q5_partial *result0, q5_partial *result1, int feature) {
+  float32x4_t a[8] = {{0}}, b[8] = {{0}};
+  for (int band = 0; band < 8; ++band) {
+    const float g0 = first->affine[2*band], bias0 = first->affine[2*band+1];
+    const float g1 = second->affine[2*band], bias1 = second->affine[2*band+1];
+#pragma clang loop unroll(full)
+    for (int half = 0; half < 2; ++half) {
+      const int offset = 32*band + 16*half + feature;
+      const uint8x16_t q0 = vcombine_u8(vld1_u8(first->codes + offset), vdup_n_u8(0));
+      const uint8x16_t q1 = vcombine_u8(vld1_u8(second->codes + offset), vdup_n_u8(0));
+      const float *x = input+4*offset;
+#pragma clang loop unroll(full)
+      for (int i = 0; i < 2; ++i) {
+        const uint8x16_t lanes = i ? Q5_LANES(4) : Q5_LANES(0);
+        const float32x4_t w0 = q5_pair_affine(q0, lanes, g0, bias0);
+        const float32x4_t w1 = q5_pair_affine(q1, lanes, g1, bias1);
+        const float32x4_t x0 = vld1q_f32(x+16*i);
+        const float32x4_t x1 = vld1q_f32(x+16*i+4);
+        const float32x4_t x2 = vld1q_f32(x+16*i+8);
+        const float32x4_t x3 = vld1q_f32(x+16*i+12);
+        a[4*i]   = vfmaq_laneq_f32(a[4*i],   x0, w0, 0);
+        a[4*i+1] = vfmaq_laneq_f32(a[4*i+1], x1, w0, 1);
+        a[4*i+2] = vfmaq_laneq_f32(a[4*i+2], x2, w0, 2);
+        a[4*i+3] = vfmaq_laneq_f32(a[4*i+3], x3, w0, 3);
+        b[4*i]   = vfmaq_laneq_f32(b[4*i],   x0, w1, 0);
+        b[4*i+1] = vfmaq_laneq_f32(b[4*i+1], x1, w1, 1);
+        b[4*i+2] = vfmaq_laneq_f32(b[4*i+2], x2, w1, 2);
+        b[4*i+3] = vfmaq_laneq_f32(b[4*i+3], x3, w1, 3);
+      }
+    }
+  }
+#pragma clang loop unroll(full)
+  for (int i=0;i<4;i++) {
+    result0->partial[i] = vaddq_f32(a[i], a[i+4]);
+    result1->partial[i] = vaddq_f32(b[i], b[i+4]);
+  }
+}
+
+static inline float32x4_t q5_pair_reduce(q5_partial l, q5_partial r) {
+  float32x4_t lanes[4];
+#pragma clang loop unroll(full)
+  for (int i = 0; i < 4; ++i) lanes[i] = vaddq_f32(l.partial[i], r.partial[i]);
+  return vaddq_f32(vaddq_f32(lanes[0], lanes[1]), vaddq_f32(lanes[2], lanes[3]));
+}
+
+static inline void q5_store4(float *out, int stride, float64x2_t left, float64x2_t right) {
+  const float32x4_t lanes = vcvt_high_f32_f64(vcvt_f32_f64(left), right);
+  out[0] = vgetq_lane_f32(lanes, 0);
+  out[(size_t)stride] = vgetq_lane_f32(lanes, 1);
+  out[(size_t)2*stride] = vgetq_lane_f32(lanes, 2);
+  out[(size_t)3*stride] = vgetq_lane_f32(lanes, 3);
+}
+
+static inline __attribute__((always_inline)) void q5_paired_four(const float *x, const q5_exact_block *first,
+    const q5_exact_block *second, float *out, int blocks, int stride) {
+  float64x2_t left0 = vdupq_n_f64(0), right0 = vdupq_n_f64(0);
+  float64x2_t left1 = vdupq_n_f64(0), right1 = vdupq_n_f64(0);
+  for (int block = 0; block < blocks; ++block) {
+    q5_partial l0, l1, r0, r1;
+    const float *input = x + (size_t)block * 1024;
+    q5_paired_halves(input, first+block, second+block, &l0, &l1, 0);
+    q5_paired_halves(input, first+block, second+block, &r0, &r1, 8);
+    const float32x4_t one = q5_pair_reduce(l0, r0), two = q5_pair_reduce(l1, r1);
+    left0 = vaddq_f64(left0, vcvt_f64_f32(vget_low_f32(one)));
+    right0 = vaddq_f64(right0, vcvt_high_f64_f32(one));
+    left1 = vaddq_f64(left1, vcvt_f64_f32(vget_low_f32(two)));
+    right1 = vaddq_f64(right1, vcvt_high_f64_f32(two));
+  }
+  q5_store4(out, stride, left0, right0);
+  q5_store4(out+1, stride, left1, right1);
+}
+
 #undef Q5_EXPANSION
 #undef Q5_LANES
 
@@ -286,20 +371,34 @@ void q5_interleave_inputs(const float *x, float *interleaved, int rows, int widt
   }
 }
 
+static void q5_packed_remainder(const float *x, const q5_exact_block *w,
+    float *out, int row, int rows, int blocks, int stride) {
+  const size_t k = (size_t)blocks * 256;
+  for (; row+1 < rows; row += 2)
+    q5_packed_row(x+row*k, x+(row+1)*k, w,
+                 out+(size_t)row*stride, out+(size_t)(row+1)*stride, blocks, 1, 0);
+  if (row < rows)
+    q5_packed_row(x+row*k, NULL, w, out+(size_t)row*stride, NULL, blocks, 0, 0);
+}
+
 void q5_packed_matmat(const float *x, const float *interleaved,
-    const uint8_t *packed, float *out, int rows, int cols, int blocks, int stride) {
+    const uint8_t *packed, float *out, int rows, int cols, int blocks, int stride, int paired) {
   const size_t k = (size_t)blocks * 256;
   const int full = rows & ~3;
   const q5_exact_block *w = (const q5_exact_block *)packed;
-  for (int col = 0; col < cols; ++col, w += blocks) {
-    int row = 0;
-    for (; row < full; row += 4)
+  int col = 0;
+  if (paired) {
+    for (; col+1 < cols; col += 2, w += 2*(size_t)blocks) {
+      for (int row = 0; row < full; row += 4)
+        q5_paired_four(interleaved+row*k, w, w+blocks, out+(size_t)row*stride+col, blocks, stride);
+      q5_packed_remainder(x, w, out+col, full, rows, blocks, stride);
+      q5_packed_remainder(x, w+blocks, out+col+1, full, rows, blocks, stride);
+    }
+  }
+  for (; col < cols; ++col, w += blocks) {
+    for (int row = 0; row < full; row += 4)
       q5_packed_four(interleaved+row*k, w, out+(size_t)row*stride+col, blocks, stride);
-    for (; row+1 < rows; row += 2)
-      q5_packed_row(x+row*k, x+(row+1)*k, w,
-                   out+(size_t)row*stride+col, out+(size_t)(row+1)*stride+col, blocks, 1, 0);
-    if (row < rows)
-      q5_packed_row(x+row*k, NULL, w, out+(size_t)row*stride+col, NULL, blocks, 0, 0);
+    q5_packed_remainder(x, w, out+col, full, rows, blocks, stride);
   }
 }
 

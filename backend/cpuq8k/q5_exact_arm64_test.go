@@ -80,7 +80,7 @@ func TestResidentQ5MatchesExactProjection(t *testing.T) {
 	if !ok {
 		t.Skip("requires ARM64 CPUQ8K")
 	}
-	const n, k, qt = 4096, 2048, uint32(gguf.Q5_K)
+	const n, k, qt = 4097, 2048, uint32(gguf.Q5_K)
 	raw := make([]byte, n*(k/256)*q5RawBlockBytes)
 	for i := range raw {
 		raw[i] = byte((i*37 + i/113) % 256)
