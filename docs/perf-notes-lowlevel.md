@@ -374,3 +374,35 @@ All output bits matched across seven shapes per format. Removing the
 upper copy of the sign byte failed the mapped scalar-reference tests
 for both formats at 256 and 257 outputs. IQ2_XS crossed the 70% target
 at 4,096 × 65,536. IQ2_XXS still falls short on that shape.
+
+## Interleaved Metal IQ decode lanes
+
+For IQ2_XXS, IQ2_XS and IQ3_S, four adjacent SIMD lanes now consume
+the same input band for different output rows. Each row still uses eight
+lanes. Multiplying each XOR shuffle distance by four preserves the
+addition order within that row.
+
+On the M2 Pro with Go 1.27.5, the resident 4,096 × 65,536 matvec
+used one input row and eight projections per GPU timestamp. Each column
+reports the median of three interleaved process runs with six timed
+samples after warm-up. The baseline was `a28f9b1c4`.
+
+| Format | Baseline GB/s | New GB/s | New read-probe share |
+| --- | ---: | ---: | ---: |
+| IQ2_XXS | 126.59 | 139.96 | 75.75% |
+| IQ2_XS | 131.19 | 145.71 | 78.88% |
+| IQ3_S | 166.39 | 170.98 | 92.41% |
+| IQ3_XXS | 149.87 | 149.72 | 80.94% |
+| IQ2_S | 146.39 | 146.54 | 79.30% |
+| IQ1_S | 123.43 | 123.32 | 66.68% |
+| IQ1_M | 120.66 | 120.66 | 65.25% |
+
+The three interleaved formats gained 2.3–14.7% across a separate sweep
+of seven shapes each, including 4,096 × 8,193. All output hashes matched.
+Using the original shuffle distances with interleaved lanes failed the
+mapped scalar checks at both 256 and 257 outputs for all three formats.
+
+IQ1_S and IQ1_M remain below the 70% target in [#1823](https://github.com/jxsl13/goai/issues/1823).
+Interleaving reduced IQ1_S bandwidth. Doubling the number of SIMD groups
+for IQ1_M raised the 65,536-output result but reduced the 32,769-output
+result from 111.08 to 103.27 GB/s.
