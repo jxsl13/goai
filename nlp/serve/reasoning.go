@@ -26,7 +26,8 @@ const reasoningSpace = " \t\r\n"
 // whitespace after it are dropped, the reasoning ends before the close tag,
 // and the content starts after the whitespace that follows it. Without a
 // close tag all text is reasoning. Text that does not start with the open tag
-// is content unless the prompt already opened the block.
+// is content unless the prompt already opened the block. A prompt that ends
+// inside a continued thought keeps the reply's leading whitespace.
 type reasoningSplitter struct {
 	open, close string
 	state       int // splitUndecided, splitReasoning or splitContent
@@ -40,10 +41,10 @@ const (
 	splitContent
 )
 
-func newReasoningSplitter(open, close string, opened bool) *reasoningSplitter {
+func newReasoningSplitter(open, close string, opened, atTag bool) *reasoningSplitter {
 	s := &reasoningSplitter{open: open, close: close}
 	if opened {
-		s.state, s.skipSpace = splitReasoning, true
+		s.state, s.skipSpace = splitReasoning, atTag
 	}
 	return s
 }

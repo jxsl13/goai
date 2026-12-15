@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -485,6 +486,20 @@ func TestReasoningEffortSetting(t *testing.T) {
 		})
 		if err != nil || cfg.generation.ReasoningEffort != c.want || len(cfg.compatNotes) != 0 {
 			t.Errorf("%v %v: %q, %v, notes %q; want %q", c.args, c.env, cfg.generation.ReasoningEffort, err, cfg.compatNotes, c.want)
+		}
+	}
+}
+
+func TestPrefillAssistantSetting(t *testing.T) {
+	for args, want := range map[string]bool{
+		"":                          false,
+		"--no-prefill-assistant":    true,
+		"--prefill-assistant=false": true,
+		"--no-prefill-assistant --prefill-assistant": false,
+	} {
+		cfg, err := parseSettings(append([]string{"-m", "fixture.gguf"}, strings.Fields(args)...), io.Discard, noEnvironment)
+		if err != nil || cfg.generation.NoAssistantPrefill != want || len(cfg.compatNotes) != 0 {
+			t.Errorf("%q: NoAssistantPrefill %v, %v, notes %q; want %v", args, cfg.generation.NoAssistantPrefill, err, cfg.compatNotes, want)
 		}
 	}
 }

@@ -64,6 +64,13 @@ Use `--temp`, `--top-k`, `--top-p`, `--min-p`, `--repeat-penalty`, `--presence-p
 
 Like llama-server, llama.go applies the temperature after the other filters: top-k, typical, top-p, min-p and XTC see the unscaled distribution. `--samplers` and `--sampling-seq` accept only this default order.
 
+llama.go renders chat templates natively. It detects the renderer from the
+GGUF's Jinja template. `--chat-template` selects a family by name (such as
+`chatml`, `llama3`, `qwen3`) or takes Jinja source, and
+`--chat-template-file FILE` reads Jinja source from a file. llama.go detects
+the family from that source the same way and refuses a template no native
+renderer matches; it never executes the Jinja itself.
+
 Use `--reasoning on|off|auto` to set the default thinking mode for chat.
 The default `auto` enables thinking when the chat template supports it.
 Requests can override the mode with `reasoning_effort` or
@@ -81,6 +88,15 @@ does; streamed replies send it as `reasoning_content` deltas. Use
 `reasoning_format`) to leave it in `content`. `deepseek` and `deepseek-legacy`
 behave like `auto`, as in llama-server b13171. Clients can send an earlier
 turn's `reasoning_content` back on assistant messages.
+
+When a chat request ends with an assistant message, llama.go continues that
+message, as llama-server does: the prompt ends after its text, and the reply
+repeats it before the generated text (streamed deltas carry only the new text).
+An assistant message with only `reasoning_content` continues the thought.
+`--no-prefill-assistant` renders it as a complete turn instead. Requests can
+send `continue_final_message` with `add_generation_prompt: false`, or
+`add_generation_prompt: false` alone to render the conversation without an
+assistant opener.
 
 The default `--speculative auto` uses adaptive prompt lookup for greedy requests. Metal can verify drafts from several active slots in one batch, within the row and checkpoint budgets. Calibration can lower the active-request threshold for adaptive drafting. The fallback threshold is sixteen active requests. Set `--speculative prompt-lookup` to skip adaptive gating or `--speculative off` to disable speculation. A request can opt out with `"speculative": false`. Responses with drafts include accepted and rejected prediction token counts in `usage.completion_tokens_details`.
 

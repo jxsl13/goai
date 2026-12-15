@@ -7,6 +7,7 @@ import (
 	"io"
 	"math"
 	"net"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -70,7 +71,8 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	var speculative, calibrate, kvType, fit string
 	var offload string
 	var loadMode string
-	var reasoning, reasoningFormat, reasoningEffort string
+	var reasoning, reasoningFormat, reasoningEffort, templateFile string
+	prefillAssistant := true
 	var ignoreEOS bool
 	var seed int64
 	var maxNew, topK int
@@ -133,6 +135,14 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		}
 		return err
 	})
+	fs.BoolVar(&prefillAssistant, "prefill-assistant", true, "continue a final assistant message instead of opening a new turn")
+	fs.BoolFunc("no-prefill-assistant", "render a final assistant message as a complete turn", func(value string) error {
+		disabled, err := strconv.ParseBool(value)
+		if err == nil {
+			prefillAssistant = !disabled
+		}
+		return err
+	})
 	fs.BoolFunc("no-kv-unified", "give each generation slot its own KV cache", func(value string) error {
 		disabled, err := strconv.ParseBool(value)
 		if err == nil {
@@ -165,7 +175,8 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	fs.StringVar(&fit, "fit", "on", "fit automatic Metal allocations to available memory: on or off")
 	fs.Int64Var(&cfg.planning.fitMarginMiB, "fit-target", 0, "unused host and Metal working-set margin in MiB")
 	fs.IntVar(&cfg.planning.fitContext, "fit-ctx", 0, "minimum context tokens for automatic Metal fitting")
-	fs.StringVar(&cfg.chatTemplate, "chat-template", "", "chat template family, or detect from GGUF")
+	fs.StringVar(&cfg.chatTemplate, "chat-template", "", "chat template family or Jinja source to detect one from; default: detect from GGUF")
+	fs.StringVar(&templateFile, "chat-template-file", "", "Jinja chat template file to detect the chat template family from")
 	fs.StringVar(&cfg.apiPrefix, "api-prefix", "", "URL prefix for HTTP routes")
 	fs.Func("api-key", "comma-separated bearer tokens for API routes", func(value string) error {
 		keyLists = append(keyLists, value)
@@ -302,6 +313,8 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		{"reasoning-format", "LLAMA_ARG_THINK", nil},
 		{"reasoning-effort", "LLAMA_ARG_REASONING_EFFORT", nil},
 		{"chat-template-kwargs", "LLAMA_ARG_CHAT_TEMPLATE_KWARGS", nil},
+		{"chat-template", "LLAMA_ARG_CHAT_TEMPLATE", nil},
+		{"chat-template-file", "LLAMA_ARG_CHAT_TEMPLATE_FILE", nil},
 		{"n-predict", "LLAMA_ARG_N_PREDICT", []string{"n", "predict"}},
 		{"seed", "", []string{"s"}},
 		{"temp", "LLAMA_ARG_TEMPERATURE", []string{"temperature"}},
@@ -453,6 +466,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	if seed >= 0 {
 		cfg.generation.Seed = new(uint64(seed))
 	}
+	cfg.generation.NoAssistantPrefill = !prefillAssistant
 	if reasoningEffort != "default" {
 		cfg.generation.ReasoningEffort = reasoningEffort
 	}
@@ -604,6 +618,19 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	}
 	if (cfg.sslKeyFile == "") != (cfg.sslCertFile == "") {
 		return cfg, fmt.Errorf("llama.go: HTTPS needs both --ssl-key-file and --ssl-cert-file")
+	}
+	if templateFile != "" {
+		if cfg.chatTemplate != "" {
+			return cfg, fmt.Errorf("llama.go: set only one of --chat-template and --chat-template-file")
+		}
+		source, err := os.ReadFile(templateFile)
+		if err != nil {
+			return cfg, fmt.Errorf("llama.go: --chat-template-file: %w", err)
+		}
+		if !looksLikeJinja(string(source)) {
+			return cfg, fmt.Errorf("llama.go: --chat-template-file %s is not a Jinja template", templateFile)
+		}
+		cfg.chatTemplate = string(source)
 	}
 	if cfg.port < 0 || cfg.port > 65535 || cfg.totalContext < 0 || cfg.parallel == 0 || cfg.parallel < -1 ||
 		cfg.slotContext < 0 || cfg.kvPoolBytes < 0 || cfg.batchSize < 1 || cfg.microBatch < 0 {

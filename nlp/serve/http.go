@@ -56,6 +56,10 @@ type GenerationDefaults struct {
 	// llama-server's --reasoning-format: "none" leaves it in content; "",
 	// "auto", "deepseek" and "deepseek-legacy" move it to reasoning_content.
 	ReasoningFormat string
+	// NoAssistantPrefill renders a final assistant message as a complete
+	// turn and opens a new one, as llama-server's --no-prefill-assistant.
+	// By default the reply continues that message.
+	NoAssistantPrefill bool
 	// ReasoningEffort is the reasoning effort level given to the chat
 	// template when a request sends no reasoning_effort, as llama-server's
 	// --reasoning-effort. Empty keeps the template default. Unlike the
