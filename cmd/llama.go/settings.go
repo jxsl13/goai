@@ -71,6 +71,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	var offload string
 	var loadMode string
 	var reasoning, reasoningFormat string
+	prefillAssistant := true
 	var ignoreEOS bool
 	var seed int64
 	var maxNew, topK int
@@ -130,6 +131,14 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		disabled, err := strconv.ParseBool(value)
 		if err == nil {
 			cfg.cachePrompt = !disabled
+		}
+		return err
+	})
+	fs.BoolVar(&prefillAssistant, "prefill-assistant", true, "continue a final assistant message instead of opening a new turn")
+	fs.BoolFunc("no-prefill-assistant", "render a final assistant message as a complete turn", func(value string) error {
+		disabled, err := strconv.ParseBool(value)
+		if err == nil {
+			prefillAssistant = !disabled
 		}
 		return err
 	})
@@ -451,6 +460,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	if seed >= 0 {
 		cfg.generation.Seed = new(uint64(seed))
 	}
+	cfg.generation.NoAssistantPrefill = !prefillAssistant
 	switch reasoningFormat {
 	case "none", "auto", "deepseek", "deepseek-legacy":
 		cfg.generation.ReasoningFormat = reasoningFormat

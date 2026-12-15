@@ -37,7 +37,7 @@ func TestReasoningSplitterChunking(t *testing.T) {
 			}
 			chunkings = append(chunkings, strings.Split(tc.output, ""))
 			for _, chunks := range chunkings {
-				s := newReasoningSplitter("<think>", "</think>", tc.opened)
+				s := newReasoningSplitter("<think>", "</think>", tc.opened, tc.opened)
 				var reasoning, content string
 				for _, chunk := range chunks {
 					r, c := s.push(chunk, false)
