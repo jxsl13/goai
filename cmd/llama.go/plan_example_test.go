@@ -20,7 +20,7 @@ func ExampleAdmissionPolicy() {
 			{Streams: 3, KVTokens: 0, Step: 120 * time.Millisecond},
 		}, 0, 0),
 	}
-	fmt.Println(policy.permits(1, 0, 0), policy.permits(2, 0, 0))
+	fmt.Println(policy.permits(gpu.AdmissionState{Running: 1}), policy.permits(gpu.AdmissionState{Running: 2}))
 	// Output:
 	// true false
 }

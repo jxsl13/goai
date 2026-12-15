@@ -237,8 +237,12 @@ func (s *BatchScheduler) admit(step *batchIteration, running []*scheduledBatchRe
 	admit := s.cfg.Admit
 	state := AdmissionState{Running: len(running), StepEWMA: step.decodeEWMA}
 	if admit != nil {
-		for _, r := range running {
-			state.KVTokens += r.admissionTokens()
+		for i, r := range running {
+			tokens := r.admissionTokens()
+			if i == 0 || tokens < state.ShortestKV {
+				state.ShortestKV = tokens
+			}
+			state.KVTokens += tokens
 		}
 	}
 	for len(running) < s.cfg.TokenBudget {
@@ -283,8 +287,12 @@ func (s *BatchScheduler) admit(step *batchIteration, running []*scheduledBatchRe
 		step.recordPrefixHit(next.pos)
 		running = append(running, next)
 		if admit != nil {
+			tokens := next.admissionTokens()
+			if state.Running == 0 || tokens < state.ShortestKV {
+				state.ShortestKV = tokens
+			}
 			state.Running++
-			state.KVTokens += next.admissionTokens()
+			state.KVTokens += tokens
 		}
 	}
 	return running

@@ -159,6 +159,9 @@ func MakePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, us
 	}
 	plan.Reasons = append(plan.Reasons, fmt.Sprintf("%d slots with %d context tokens per request using %s",
 		plan.Capacity, plan.MaxContext, source))
+	if plan.Admission.retainedTPS > 0 {
+		plan.Reasons = append(plan.Reasons, "latency admission requires 98% of the estimated single-stream rate at the shortest context")
+	}
 	for _, name := range slices.Sorted(maps.Keys(plan.UserSet)) {
 		if plan.UserSet[name] {
 			plan.Reasons = append(plan.Reasons, "set by --"+name)
@@ -179,19 +182,20 @@ func makeAdmission(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibratio
 	cost := gpu.FitDecodeCost(measured, float64(weightBytes)/throughput*float64(time.Second),
 		float64(model.KVBytes(user.planning.q8KV))/throughput*float64(time.Second))
 	observed := collectDecodeObservations(user.planning.observed)
-	floor := 10.0
+	floor, retained := 10.0, 0.0
 	switch user.planning.profile {
 	case "", "balanced":
 	case "latency":
 		context := min(admissionProbeContext, model.TrainedContext)
-		floor = 0.8 * float64(time.Second) / float64(observed.stepTime(cost, 1, context))
+		retained = 0.98
+		floor = retained * float64(time.Second) / float64(observed.stepTime(cost, 1, context))
 	case "throughput":
 		floor = 5.3
 	default:
 		return AdmissionPolicy{}, fmt.Errorf("llama.go: unknown calibration profile %q", user.planning.profile)
 	}
 	if user.userSet["min-stream-tps"] {
-		floor = user.planning.minStreamTPS
+		floor, retained = user.planning.minStreamTPS, 0
 		if floor <= 0 || math.IsNaN(floor) || math.IsInf(floor, 0) {
 			return AdmissionPolicy{}, fmt.Errorf("llama.go: --min-stream-tps must be finite and positive")
 		}
@@ -199,7 +203,7 @@ func makeAdmission(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibratio
 	stall := min(float64(math.MaxInt64-1024), 2*float64(time.Second)/floor)
 	return AdmissionPolicy{
 		Adaptive: user.parallel < 1 && model.Batchable, MinStreamTPS: floor,
-		MinThroughputGain: 0.01, StallBudget: time.Duration(max(1, stall)), cost: cost, observed: observed,
+		MinThroughputGain: 0.01, StallBudget: time.Duration(max(1, stall)), cost: cost, observed: observed, retainedTPS: retained,
 	}, nil
 }
 
@@ -256,7 +260,9 @@ func slotLimit(model gpu.ModelMemory, policy AdmissionPolicy, explicit int) int 
 	}
 	probe := min(admissionProbeContext, model.TrainedContext)
 	slots := 1
-	for slots < maxMetalSlots && policy.permits(slots, slots*probe, probe) {
+	for slots < maxMetalSlots && policy.permits(gpu.AdmissionState{
+		Running: slots, KVTokens: slots * probe, ShortestKV: probe, CandidatePrompt: probe,
+	}) {
 		slots++
 	}
 	return slots

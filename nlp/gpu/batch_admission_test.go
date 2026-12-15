@@ -9,7 +9,7 @@ import (
 )
 
 func ExampleAdmissionState() {
-	state := AdmissionState{Running: 2, KVTokens: 1024, CandidatePrompt: 512, StepEWMA: 60 * time.Millisecond}
+	state := AdmissionState{Running: 2, KVTokens: 1024, ShortestKV: 512, CandidatePrompt: 512, StepEWMA: 60 * time.Millisecond}
 	fmt.Println(state.Running+1, state.KVTokens+state.CandidatePrompt)
 	// Output:
 	// 3 1536
@@ -79,7 +79,7 @@ func TestAdmissionFloorLimitsShortRequests(t *testing.T) {
 		t.Fatal(err)
 	}
 	state := admissionObservation(t, ctx, states, func(s AdmissionState) bool { return s.Running == 2 })
-	if state.StepEWMA <= 0 || state.KVTokens < 3 || state.CandidatePrompt != 1 {
+	if state.StepEWMA <= 0 || state.KVTokens < 3 || state.ShortestKV < 1 || state.ShortestKV > state.KVTokens/2 || state.CandidatePrompt != 1 {
 		t.Fatalf("incomplete admission state: %+v", state)
 	}
 	select {

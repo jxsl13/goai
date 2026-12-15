@@ -132,7 +132,7 @@ func (o *onlineAdmission) admit(state gpu.AdmissionState) bool {
 	if state.Running >= o.cap {
 		return false
 	}
-	return o.policy.permitsWith(state.Running, state.KVTokens, state.CandidatePrompt, o.observed)
+	return o.policy.permitsWith(state, o.observed)
 }
 
 func (o *onlineAdmission) observe(timing gpu.DecodeTiming) {
