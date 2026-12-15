@@ -42,10 +42,17 @@ inline bool paired_signed_grid() {
 // sign bits [0,2], [1,3], [4,6], [5,7] in the pre-permuted grid.
 inline float paired_signed_dot(thread const float4 *x, threadgroup const uint2 *grid, uint first, uint signs) {
     uint4 packed = uint4(*(threadgroup const packed_uint4 *)(grid + first));
-    uint4 bits = uint4(signs);
-    uint4 low = (bits << uint4(15, 14, 11, 10)) & 0x00008000u;
-    uint4 high = (bits << uint4(29, 28, 25, 24)) & 0x80000000u;
-    packed ^= low | high;
+    if (format == 22) {
+        // Each pair starts in bits 0 and 2. Multiplication places those
+        // signs at bits 15 and 31 of the two packed half lanes.
+        uint4 pairs = (uint4(signs) >> uint4(0, 1, 4, 5)) & 5u;
+        packed ^= (pairs * 0x20008000u) & 0x80008000u;
+    } else {
+        uint4 bits = uint4(signs);
+        uint4 low = (bits << uint4(15, 14, 11, 10)) & 0x00008000u;
+        uint4 high = (bits << uint4(29, 28, 25, 24)) & 0x80000000u;
+        packed ^= low | high;
+    }
     return dot(x[0], float4(as_type<half4>(packed.xy))) +
            dot(x[1], float4(as_type<half4>(packed.zw)));
 }

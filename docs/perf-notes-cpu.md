@@ -956,3 +956,50 @@ gain for two tiles and a 0.13% loss for four tiles. Four tiles ran
 faster in the isolated recurrence probe. Checkpoint timings varied across
 runs. All checked decode logits and prefill predictions on both the 9B
 and 2B checkpoints matched bit for bit.
+
+### Native ARM64 Qwen3.5 convolution and gate
+
+The macOS ARM64 CPU path now evaluates four depthwise convolution
+channels together and applies the DeltaNet output gate in vectors.
+Convolution updates the same taps in order with the ARM64 reference
+FMAs. The activation rounds the sigmoid to float32 before multiplying.
+Its exponential is shared with the existing native feed-forward SiLU.
+
+The M2 Pro used eight CPU workers, Go 1.27.5, and Qwen3.5 Q4_K_M.
+Same-process decode used eight rounds of 24 steps per arm. Prompt
+processing used four rounds at 128 tokens through the first prediction.
+Each round rotated through scalar, convolution-only, gate-only and
+combined arms. The table gives the median paired change from scalar.
+The 2B decode runs varied considerably across rounds.
+
+| Checkpoint | Workload | Convolution | Gate | Combined |
+| --- | --- | ---: | ---: | ---: |
+| Qwen3.5-9B | Decode | 1.36% | 0.27% | 1.79% |
+| Qwen3.5-9B | Prefill 128 | 2.48% | 1.15% | 2.99% |
+| Qwen3.5-2B | Decode | 11.50% | 2.62% | 5.46% |
+| Qwen3.5-2B | Prefill 128 | 4.89% | 1.32% | 5.32% |
+
+The separate-process medians were interleaved with the official
+llama.cpp b13304 build at eight threads and `-dev none -ngl 0`.
+GoAI verified all 64 decode logit rows and the first prediction after
+pp128 bit for bit. Decode times include the logit hashing in both GoAI
+arms. The llama.cpp benchmark used its own token stream.
+
+The first 9B separate-process replay varied widely. Its medians were
+17.37 tok/s on main and 15.44 tok/s with the native kernels.
+The 9B decode row below uses 6 quiet alternating pairs
+from 10 attempts, using a fixed limit of half a CPU core
+of background load for both timed arms. The archive includes every
+trial, including those above the background-load limit.
+
+| Checkpoint | Workload | Original | Combined | llama.cpp |
+| --- | --- | ---: | ---: | ---: |
+| Qwen3.5-9B | Decode | 17.27 tok/s | 17.51 tok/s | 21.17 tok/s |
+| Qwen3.5-9B | Prefill 128 | 58.31 tok/s | 59.69 tok/s | 94.93 tok/s |
+| Qwen3.5-2B | Decode | 48.81 tok/s | 51.30 tok/s | 74.51 tok/s |
+| Qwen3.5-2B | Prefill 128 | 200.60 tok/s | 222.86 tok/s | 421.15 tok/s |
+
+A convolution reference with a ragged channel count and an exceptional
+activation checks the scalar tail and the recurrent checkpoint. The
+reference also detects a deliberately unfused tap update. The 9B
+decode result remains below the 90% target in #1797.

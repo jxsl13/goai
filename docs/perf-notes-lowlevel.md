@@ -258,3 +258,58 @@ dispatch avoids the smaller projections where the unrestricted layout
 reduced TinyLlama decode throughput. The mapped scalar reference agreed
 across complete and partial tiles, and deliberately swapping the quarter
 correction for an eighth failed the wide IQ1_M test.
+
+## Packed sign arithmetic for Metal IQ2_S decode
+
+The IQ2_S decoder extracts each adjacent sign pair into bits 0 and 2,
+then uses one vector multiplication and mask to put the two signs into
+their existing codebook lanes. The arithmetic applies both signs
+before the paired dot products.
+
+Measurements used Go 1.27.5 on the M2 Pro, one resident activation,
+three interleaved runs, and a read probe of about 185 GB/s. Every
+sampled output bit matched at complete and ragged row counts.
+
+| Inputs × outputs | Original GB/s | Packed signs GB/s | Packed share of probe |
+| ---: | ---: | ---: | ---: |
+| 2,048 × 2,048 | 62.85 | 72.56 | 39.37% |
+| 2,048 × 5,632 | 93.64 | 105.95 | 57.25% |
+| 2,048 × 32,000 | 118.51 | 134.29 | 72.72% |
+| 5,632 × 2,048 | 74.76 | 88.88 | 48.22% |
+| 4,096 × 4,096 | 103.74 | 112.41 | 60.82% |
+| 4,096 × 8,193 | 100.35 | 105.50 | 57.11% |
+| 4,096 × 65,536 | 138.87 | 146.11 | 79.28% |
+
+The 2,048-input, 32,000-output projection crossed the 70% bandwidth
+target. The mapped scalar test covered both input widths and partial
+tiles. Dropping the upper sign bit caused that test to fail.
+
+| TinyLlama format | Original tg128 tok/s | Packed tg128 tok/s | llama.cpp b13304 tg128 tok/s |
+| --- | ---: | ---: | ---: |
+| IQ2_S | 221.49 | 222.11 | 167.28 |
+| IQ2_XS | 227.88 | 227.28 | 164.87 |
+
+Each model row used the same GGUF for three alternating runs and
+identical greedy output between the two GoAI versions. The IQ2_XS
+checkpoint is the control for the format-specific shader change.
+
+Here is the current seven-format coverage at 4,096 × 65,536. IQ2_S
+uses the new shader. The other formats use the current main baseline.
+
+| Format | Resident matvec GB/s | Read-probe share |
+| --- | ---: | ---: |
+| IQ2_XXS | 117.56 | 63.43% |
+| IQ2_XS | 124.68 | 67.52% |
+| IQ3_XXS | 149.93 | 81.09% |
+| IQ1_S | 123.48 | 66.89% |
+| IQ3_S | 166.17 | 90.01% |
+| IQ2_S | 146.11 | 79.28% |
+| IQ1_M | 120.59 | 65.29% |
+
+The other measured variants included sign lookups, padded and
+split codebooks, and precomputed IQ1 activation dots. The exact IQ1
+activation-dot tables reached only 8–9% of the probe in that sweep.
+The narrower byte grids traded half loads for integer conversion and
+reached 42–45%. The IQ2_XS wire-order experiment reached 69.6% and
+changed the projection bits. IQ2_XXS, IQ2_XS, IQ1_S, and IQ1_M
+remain below 70% in [#1823](https://github.com/jxsl13/goai/issues/1823).
