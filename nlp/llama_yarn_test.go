@@ -123,3 +123,39 @@ func TestGGUFYaRN(t *testing.T) {
 		}
 	}
 }
+
+// A YaRN model exported to GGUF loads back with the same scaling, for every
+// llama-family exporter, and YaRN takes precedence over a linear factor.
+func TestYaRNGGUFRoundTrip(t *testing.T) {
+	y := YaRNScaling{Factor: 4, OrigCtx: 8, BetaFast: 16, BetaSlow: 2, AttnFactor: 0.5}
+	m, err := NewLlama(LlamaConfig{
+		Vocab: 12, Ctx: 32, Dim: 8, Heads: 4, KVHeads: 2, Layers: 1, Hidden: 16, Eps: 1e-5, RopeBase: 10000,
+		RopeScale: 3, YaRN: &y,
+	}, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, export := range []struct {
+		arch string
+		to   func(*Llama) (map[string]any, map[string]*tensor.Tensor)
+	}{{"llama", LlamaToGGUF}, {"qwen2", Qwen2ToGGUF}, {"qwen3", Qwen3ToGGUF}} {
+		meta, _ := export.to(m)
+		cfg, err := llamaCfgFromGGUFMeta(export.arch, meta)
+		if err != nil {
+			t.Fatalf("%s: %v", export.arch, err)
+		}
+		if cfg.YaRN == nil || *cfg.YaRN != y || cfg.RopeScale != 0 {
+			t.Errorf("%s: YaRN %+v, linear %g; want %+v and no linear factor", export.arch, cfg.YaRN, cfg.RopeScale, y)
+		}
+	}
+	// Unset bounds and magnitude export as llama.cpp's defaults.
+	m.Config.YaRN = &YaRNScaling{Factor: 2, OrigCtx: 16}
+	meta, _ := LlamaToGGUF(m)
+	cfg, err := llamaCfgFromGGUFMeta("llama", meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if *cfg.YaRN != (YaRNScaling{Factor: 2, OrigCtx: 16, BetaFast: 32, BetaSlow: 1, AttnFactor: 1}) {
+		t.Errorf("defaults %+v", *cfg.YaRN)
+	}
+}
