@@ -544,3 +544,36 @@ The two GoAI versions generated identical token streams in every case.
 Native tests matched CPU-reference outputs with mapped weights and an odd
 output width. Deliberately substituting the first input for the second
 failed the reference checks for both formats.
+
+### Fused Metal residuals for paired projections
+
+The two-row Q4_K and Q6_K projection can add directly into the residual.
+Unsupported shapes keep the recorder barrier for the fallback. The Metal
+profiler recorded 16 fused Q6_K down projections in one paged
+Qwen3.5-9B decode step.
+
+Twelve interleaved projection runs on the M2 Pro produced identical
+float32 outputs after a sequence of residual adds.
+
+| Format and projection | Separate add | Fused add |
+| --- | ---: | ---: |
+| Q4_K, 4,096 × 1,024 | 95.55 µs | 90.49 µs |
+| Q6_K, 4,096 × 1,024 | 105.67 µs | 101.36 µs |
+| Q6_K, 12,288 × 4,096 | 322.82 µs | 320.36 µs |
+
+GoAI's two-stream paged replay used the same GGUFs and prompt tokens for
+both builds. Step times are medians after three warm-up steps. At 512
+cached tokens, llama.cpp b13304 used the same checkpoints with flash
+attention and 64 decode steps. The prompt streams and step counts
+differed across harnesses.
+
+| Model | Cached tokens per stream | Separate add | Fused add | llama.cpp step |
+| --- | ---: | ---: | ---: | ---: |
+| Qwen3.5-9B | 512 | 53.72 ms | 53.76 ms | 58.96 ms |
+| Qwen3.5-9B | 2,048 | 56.15 ms | 56.09 ms | — |
+| Qwen3-8B | 512 | 46.97 ms | 46.93 ms | 49.88 ms |
+| Qwen3-8B | 2,048 | 52.42 ms | 52.28 ms | — |
+
+All GoAI token streams matched. The full-model differences were small.
+The mapped test verified bit-identical residual outputs at an odd
+output width and detected a deliberately omitted residual add.

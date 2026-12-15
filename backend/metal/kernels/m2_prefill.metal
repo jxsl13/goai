@@ -1329,6 +1329,8 @@ kernel void dense_pack(device const float *a [[buffer(0)]], device const float *
     else packedA[id] = value;
 }
 
+constant bool pairedQKAdd [[function_constant(19)]];
+
 // A lane unpacks its weight pairs once and accumulates both requests.
 kernel void qk_projection_two_rows(device const float2 *input [[buffer(0)]],
     device const uchar *weight [[buffer(1)]], device float *out [[buffer(2)]],
@@ -1360,6 +1362,9 @@ kernel void qk_projection_two_rows(device const float2 *input [[buffer(0)]],
     for (ushort offset = 1; offset < lanesPerOutput; offset *= 2)
         sum += simd_shuffle_xor(sum, offset);
     if (lane % lanesPerOutput == 0) {
+        if (pairedQKAdd) {
+            sum += float2(out[col], out[s.outputs + col]);
+        }
         out[col] = sum.x;
         out[s.outputs + col] = sum.y;
     }

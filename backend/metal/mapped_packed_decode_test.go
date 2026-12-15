@@ -294,6 +294,47 @@ func TestMappedTwoRowKQuantDecode(t *testing.T) {
 					t.Fatalf("result[%d] = %g, CPU = %g", i, actual[i], want)
 				}
 			}
+
+			projected := slices.Clone(actual[:rows*n])
+			for i := range projected {
+				residual := float32(i%19-9) / 8
+				actual[i] = residual
+				projected[i] += residual
+			}
+			if err := out.UploadF32(actual); err != nil {
+				t.Fatal(err)
+			}
+			var added backend.RecorderProfile
+			acc, err := device.NewDecodeProfilingRecorder(8, &added)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer acc.Free()
+			residual := acc.(interface {
+				QMatMulResidentAcc(gpudecode.Buffer, gpudecode.Weight, gpudecode.Buffer, int) error
+			})
+			if err := residual.QMatMulResidentAcc(x, w, out, rows); err != nil {
+				t.Fatal(err)
+			}
+			if err := acc.Finish(); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.ContainsFunc(added.Events, func(event backend.RecorderProfileEvent) bool {
+				return event.Label == format.label+".acc"
+			}) {
+				t.Fatalf("expected %s.acc, got %+v", format.label, added.Events)
+			}
+			if err := out.DownloadF32(actual); err != nil {
+				t.Fatal(err)
+			}
+			if actual[rows*n] != guard {
+				t.Fatal("paired residual projection wrote past the output rows")
+			}
+			for i, want := range projected {
+				if math.Float32bits(actual[i]) != math.Float32bits(want) {
+					t.Fatalf("residual[%d] = %g, separate add = %g", i, actual[i], want)
+				}
+			}
 		})
 	}
 }

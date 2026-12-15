@@ -5894,8 +5894,13 @@ func (r *Recorder) recordQuantizedProjection(x *DeviceBuffer, weight unsafe.Poin
 		return errors.New("metal: Recorder qmatmul requires a live recorder and buffers")
 	}
 	if accumulate {
-		narrowQ5 := qt == qtQ5_K && k == 4096 && n == 4096
-		if m != 1 || (qt != qtQ4_K && qt != qtQ6_K && !narrowQ5) || x.handle == o.handle {
+		narrowQ5 := m == 1 && qt == qtQ5_K && k == 4096 && n == 4096
+		// Avoid entering the native recorder for wider two-row shapes
+		// whose residual add only has a separate dispatch.
+		paired := m == 2 && (n <= int(C.MTLPairedQKMaxNarrowOutputs) ||
+			qt == qtQ6_K && k == int(C.MTLPairedQKDownInputs) && n == int(C.MTLPairedQKDownOutputs))
+		kQuant := (m == 1 || paired) && (qt == qtQ4_K || qt == qtQ6_K)
+		if (!kQuant && !narrowQ5) || x.handle == o.handle {
 			return gpudecode.ErrQuantAccUnsupported
 		}
 	}
@@ -5904,9 +5909,11 @@ func (r *Recorder) recordQuantizedProjection(x *DeviceBuffer, weight unsafe.Poin
 	}
 	var rc C.int
 	if accumulate {
+		barrier := r.takeBarrier()
 		rc = C.mtl_recorder_qmatmul_acc(r.handle, x.handle, weight, offset, o.handle,
-			C.int(k), C.int(n), C.int(qt), r.takeBarrier())
+			C.int(m), C.int(k), C.int(n), C.int(qt), barrier)
 		if rc == 1 {
+			r.pendingBarrier = barrier != 0
 			return gpudecode.ErrQuantAccUnsupported
 		}
 	} else {
