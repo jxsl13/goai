@@ -38,6 +38,12 @@ type completionRequest struct {
 	IgnoreEOS           *bool               `json:"ignore_eos"`
 	LoRA                []loraEntry         `json:"lora"`
 
+	// llama-server applies adaptive-p only when the sampler chain lists it,
+	// which requests here cannot, so these settings have no effect there
+	// either.
+	AdaptiveTarget json.RawMessage `json:"adaptive_target"`
+	AdaptiveDecay  json.RawMessage `json:"adaptive_decay"`
+
 	// These client parameters do not affect local generation.
 	User             json.RawMessage `json:"user"`
 	Store            json.RawMessage `json:"store"`

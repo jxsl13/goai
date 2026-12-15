@@ -145,3 +145,11 @@ func TestChatThinkingDefaultAndRequestOverrides(t *testing.T) {
 		})
 	}
 }
+
+func TestAdaptivePRequestFieldsAccepted(t *testing.T) {
+	h := newTestHandler(t, staticEngine("reply"))
+	w := post(h, "/v1/chat/completions", `{"model":"qwen","messages":[{"role":"user","content":"Hi"}],"adaptive_target":0.3,"adaptive_decay":0.9}`)
+	if out := decodeReply(t, w); *out.Choices[0].Message.Content != "reply" {
+		t.Fatalf("unexpected reply: %s", w.Body)
+	}
+}

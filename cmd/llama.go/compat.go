@@ -51,7 +51,7 @@ const (
 	whyOffload   = "partial or per-tensor offload is not supported; use --n-gpu-layers 0 for CPU or all for Metal"
 	whyOneGPU    = "llama.go uses one GPU"
 	whyAdapter   = "control vectors are not supported"
-	whySampler   = "this sampler is not available as a server default"
+	whyAdaptiveP = "adaptive-p runs only when --samplers lists adaptive_p, as in llama-server"
 	whyMultimod  = "llama.go does not serve image, audio or video input"
 	whyRouter    = "llama.go serves one model per process"
 	whyTools     = "built-in tools, MCP and agents are not part of llama.go"
@@ -142,8 +142,10 @@ var llamaServerCompat = []compatFlag{
 	// Sampling.
 	def("llama.go applies llama-server's default sampler order", []string{"penalties;dry;top_n_sigma;top_k;typ_p;top_p;min_p;xtc;temperature"}, "samplers"),
 	def("llama.go applies llama-server's default sampler order", []string{"edskypmxt"}, "sampling-seq", "sampler-seq"),
-	rej(whySampler, true, "adaptive-target"),
-	rej(whySampler, true, "adaptive-decay"),
+	// llama-server runs adaptive-p only when --samplers lists adaptive_p,
+	// which the default order llama.go accepts does not.
+	ign(whyAdaptiveP, true, "adaptive-target"),
+	ign(whyAdaptiveP, true, "adaptive-decay"),
 	ign("llama.go samples on the host", false, "backend-sampling", "bs"),
 
 	// Speculative decoding with a separate draft model.
