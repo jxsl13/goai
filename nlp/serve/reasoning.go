@@ -41,10 +41,15 @@ const (
 	splitContent
 )
 
-func newReasoningSplitter(open, close string, opened, atTag bool) *reasoningSplitter {
+func newReasoningSplitter(open, close string, opened, atTag, closed bool) *reasoningSplitter {
 	s := &reasoningSplitter{open: open, close: close}
-	if opened {
+	switch {
+	case opened:
 		s.state, s.skipSpace = splitReasoning, atTag
+	case closed:
+		// The prompt's block is over: unless the reply opens another one,
+		// it is content after its leading whitespace.
+		s.skipSpace = true
 	}
 	return s
 }

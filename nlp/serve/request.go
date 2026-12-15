@@ -83,7 +83,9 @@ type reasoningTags struct {
 	opened      bool
 	// atTag reports that the prompt ends right after the open tag, so the
 	// whitespace that starts the reply is dropped from the reasoning.
-	atTag   bool
+	atTag bool
+	// closed reports that the generation prompt ends with a closed block.
+	closed  bool
 	extract bool
 	prefix  string
 }
@@ -545,7 +547,13 @@ func (s *server) chatPrompt(req completionRequest) ([]int, []json.RawMessage, *r
 	tags := &reasoningTags{open: open, close: close, extract: extract,
 		opened: strings.LastIndex(text, open) > strings.LastIndex(text, close),
 		atTag:  strings.HasSuffix(strings.TrimRight(text, reasoningSpace), open)}
-	if tags.opened && !extract {
+	// A generation prompt can also end with a closed, empty block (thinking
+	// off). llama-server parses it with the reply: extracted, the content
+	// starts after the whitespace that follows the block; otherwise the
+	// block opens the content.
+	tags.closed = !tags.opened && strings.LastIndex(text, open) >= 0 &&
+		strings.HasSuffix(strings.TrimRight(text, reasoningSpace), close)
+	if (tags.opened || tags.closed) && !extract {
 		tags.prefix = text[strings.LastIndex(text, open):]
 	}
 	return prompt, tools, tags, nil

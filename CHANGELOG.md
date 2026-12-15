@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- `nlp/serve` chat replies to a prompt that ends with a closed, empty thinking block (Qwen's `enable_thinking: false`) start their content after the leading whitespace, and with `reasoning_format: none` carry the prompt's block, as llama-server does (#1877).
+
 - `nlp/serve` refuses a rerank request whose prompts exceed 1,048,576 tokens in total (every prompt repeats the query, so a request within the 1 MiB body limit could expand to gigabytes of token IDs) before tokenizing further or calling the engine (#2110 review).
 - Context shift: `llama.go --context-shift` (with `--keep`, and per request `n_keep`/`n_discard`) keeps generating when a request fills its context, as llama-server does, and `gpu.BatchRequest.ContextShift` (`gpu.ContextShift`) brings the same to any `BatchScheduler`; the scheduler recomputes the kept tokens instead of rotating their keys (#1877).
 

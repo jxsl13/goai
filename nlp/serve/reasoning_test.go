@@ -17,17 +17,22 @@ func TestReasoningSplitterChunking(t *testing.T) {
 		name, output       string
 		opened             bool
 		reasoning, content string
+		closed             bool
 	}{
-		{"prompt opened", "Okay.\n</think>\n\n391", true, "Okay.\n", "391"},
-		{"output opens", "<think>\nOkay.\n</think>\n\n391", false, "Okay.\n", "391"},
-		{"no thinking", "391", false, "", "391"},
-		{"leading space kept", "\n\n391", false, "", "\n\n391"},
-		{"unclosed", "Still thinking", true, "Still thinking", ""},
-		{"empty block", "<think></think>answer", false, "", "answer"},
-		{"late tag is content", "Answer <think>x</think>", false, "", "Answer <think>x</think>"},
-		{"partial open tag", "  <thin", false, "", "  <thin"},
-		{"partial close tag", "a</thi", true, "a</thi", ""},
-		{"second block is content", "<think>a</think>b<think>c</think>", false, "a", "b<think>c</think>"},
+		{"prompt opened", "Okay.\n</think>\n\n391", true, "Okay.\n", "391", false},
+		{"output opens", "<think>\nOkay.\n</think>\n\n391", false, "Okay.\n", "391", false},
+		{"no thinking", "391", false, "", "391", false},
+		{"leading space kept", "\n\n391", false, "", "\n\n391", false},
+		{"unclosed", "Still thinking", true, "Still thinking", "", false},
+		{"empty block", "<think></think>answer", false, "", "answer", false},
+		{"late tag is content", "Answer <think>x</think>", false, "", "Answer <think>x</think>", false},
+		{"partial open tag", "  <thin", false, "", "  <thin", false},
+		{"partial close tag", "a</thi", true, "a</thi", "", false},
+		{"second block is content", "<think>a</think>b<think>c</think>", false, "a", "b<think>c</think>", false},
+		// A prompt that ends with a closed block (thinking off) starts the
+		// content after whitespace, as llama-server's " red" -> "red".
+		{"prompt closed", " \n red", false, "", "red", true},
+		{"prompt closed, reply opens", "<think>x</think> y", false, "x", "y", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// Every split point, plus one byte at a time.
@@ -37,7 +42,7 @@ func TestReasoningSplitterChunking(t *testing.T) {
 			}
 			chunkings = append(chunkings, strings.Split(tc.output, ""))
 			for _, chunks := range chunkings {
-				s := newReasoningSplitter("<think>", "</think>", tc.opened, tc.opened)
+				s := newReasoningSplitter("<think>", "</think>", tc.opened, tc.opened, tc.closed)
 				var reasoning, content string
 				for _, chunk := range chunks {
 					r, c := s.push(chunk, false)
@@ -155,5 +160,46 @@ func TestReasoningContentHistory(t *testing.T) {
 		`{"role":"assistant","content":"Hello!","reasoning_content":"Greet them."}]}`))
 	if len(prompts) != 1 || !strings.Contains(prompts[0], "<think>\nGreet them.\n</think>\n\nHello!") {
 		t.Fatalf("prompt lacks the earlier reasoning: %q", prompts)
+	}
+}
+
+// TestThinkingOffContent checks a reply to a prompt that ends with Qwen's
+// closed, empty block (enable_thinking false) against llama-server b13171,
+// which answered " red" from Qwen3.5-2B as "red", streamed or not, and with
+// reasoning_format none as the prompt's block followed by " red".
+func TestThinkingOffContent(t *testing.T) {
+	const off = `{"model":"qwen","messages":[{"role":"user","content":"Color?"}],"chat_template_kwargs":{"enable_thinking":false}`
+	var prompts []string
+	h := newTestHandler(t, thinkingEngine(t, " red", &prompts))
+	msg := decodeReply(t, post(h, "/v1/chat/completions", off+"}")).Choices[0].Message
+	if !strings.HasSuffix(prompts[0], "<think>\n\n</think>\n\n") || msg.Content == nil || *msg.Content != "red" || msg.ReasoningContent != nil {
+		t.Fatalf("prompt %q, reply %+v", prompts[0], msg)
+	}
+	none := decodeReply(t, post(h, "/v1/chat/completions", off+`,"reasoning_format":"none"}`)).Choices[0].Message
+	if *none.Content != "<think>\n\n</think>\n\n red" {
+		t.Fatalf("reasoning_format none: %q", *none.Content)
+	}
+	w := post(h, "/v1/chat/completions", off+`,"stream":true}`)
+	var content strings.Builder
+	for line := range strings.SplitSeq(w.Body.String(), "\n") {
+		data, ok := strings.CutPrefix(line, "data: ")
+		if !ok || data == "[DONE]" {
+			continue
+		}
+		var event completionResponse
+		if err := json.Unmarshal([]byte(data), &event); err != nil {
+			t.Fatal(err)
+		}
+		if len(event.Choices) > 0 && event.Choices[0].Delta != nil && event.Choices[0].Delta.Content != nil {
+			content.WriteString(*event.Choices[0].Delta.Content)
+		}
+	}
+	if content.String() != "red" {
+		t.Fatalf("streamed content %q", content.String())
+	}
+	// Continuing a final assistant message keeps the reply as it is.
+	cont := `{"model":"qwen","messages":[{"role":"user","content":"Color?"},{"role":"assistant","content":"It is"}],"chat_template_kwargs":{"enable_thinking":false}}`
+	if msg := decodeReply(t, post(h, "/v1/chat/completions", cont)).Choices[0].Message; msg.Content == nil || !strings.HasSuffix(*msg.Content, " red") {
+		t.Fatalf("continuation: %+v", msg)
 	}
 }
