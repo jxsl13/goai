@@ -298,6 +298,9 @@ func New(cfg Config) (http.Handler, error) {
 		if copied.Template == "" && (copied.EOS < 0 || copied.EOS >= cfg.Vocabulary || copied.SEP != nil && (*copied.SEP < 0 || *copied.SEP >= cfg.Vocabulary)) {
 			return nil, fmt.Errorf("serve: invalid reranking tokens")
 		}
+		if copied.SEP != nil {
+			copied.SEP = new(*copied.SEP)
+		}
 		cfg.Reranking = &copied
 	}
 	cfg.LoRA = slices.Clone(cfg.LoRA)

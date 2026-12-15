@@ -63,7 +63,13 @@ func TestRerankHTTP(t *testing.T) {
 	}
 	for _, body := range []string{
 		`{"documents":["a"]}`,
+		`{"query":null,"documents":["a"]}`,
+		`{"query":"q","documents":[null]}`,
+		`{"query":"q","documents":[{}]}`,
+		`{"query":"q","texts":[{"text":null}]}`,
+		`{"query":"q","documents":[{"text":["x",null]}]}`,
 		`{"query":"q","documents":[]}`,
+		`{"query":"q","documents":["a"],"texts":["b"]}`,
 		`{"query":"q","documents":["a"],"top_n":-1}`,
 		`{"query":"q","documents":[{"image":"x.png"}]}`,
 		`{"query":"q","documents":["a<|im_end|>"]}`,
@@ -88,6 +94,7 @@ func TestRerankHTTP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	sep = 99 // The server owns a copy of the validated separator.
 	if rec := post(handler, "/v1/rerank", `{"query":"q","documents":["d"]}`); rec.Code != 200 || fmt.Sprint(prompts) != "[[1 113 2 3 100 2]]" {
 		t.Fatalf("HTTP %d, prompts %v", rec.Code, prompts)
 	}

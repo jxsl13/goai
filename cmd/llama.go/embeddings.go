@@ -239,14 +239,15 @@ func (e *embeddingEngine) forward(ctx context.Context, inputs [][]int) ([][]floa
 }
 
 func (e *embeddingEngine) pool(states []float32) []float32 {
-	out := make([]float32, e.width)
-	switch e.pooling {
-	case rankPool:
+	if e.pooling == rankPool {
 		// Causal models score their last token, encoders the first.
-		if e.lastOnly != nil || e.classifier.last {
+		if e.classifier.last {
 			return e.classifier.score(states[len(states)-e.width:])
 		}
 		return e.classifier.score(states[:e.width])
+	}
+	out := make([]float32, e.width)
+	switch e.pooling {
 	case clsPool:
 		copy(out, states)
 	case lastPool:

@@ -52,6 +52,10 @@ func (s *server) rerank(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// llama-server answers in TEI's format when the documents come as "texts".
+	if request.Texts != nil && request.Documents != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "provide only one of documents or texts")
+		return
+	}
 	tei := request.Texts != nil
 	if len(request.Query) == 0 {
 		writeError(w, http.StatusBadRequest, "invalid_request", `"query" must be provided`)
@@ -158,31 +162,38 @@ func (s *server) rerank(w http.ResponseWriter, r *http.Request) {
 // rerankText reads a string, or an object whose "text" is a string or an
 // array of strings, as llama-server's rerank inputs.
 func rerankText(raw json.RawMessage) (string, bool) {
-	var text string
-	if json.Unmarshal(raw, &text) == nil {
-		return text, true
-	}
-	var item map[string]json.RawMessage
-	if json.Unmarshal(raw, &item) != nil || item == nil {
+	if len(raw) == 0 {
 		return "", false
 	}
-	for key := range item {
-		if key != "text" {
-			return "", false // images and video need a multimodal model
+	if raw[0] == '{' {
+		var item map[string]json.RawMessage
+		if json.Unmarshal(raw, &item) != nil || len(item) != 1 {
+			return "", false
+		}
+		raw = item["text"]
+		if len(raw) == 0 {
+			return "", false
+		}
+		if raw[0] == '[' {
+			var parts []*string
+			if json.Unmarshal(raw, &parts) != nil {
+				return "", false
+			}
+			var joined strings.Builder
+			for _, part := range parts {
+				if part == nil {
+					return "", false
+				}
+				joined.WriteString(*part)
+			}
+			return joined.String(), true
 		}
 	}
-	value, ok := item["text"]
-	if !ok {
-		return "", true
-	}
-	if json.Unmarshal(value, &text) == nil {
-		return text, true
-	}
-	var parts []string
-	if json.Unmarshal(value, &parts) != nil {
+	var text string
+	if raw[0] != '"' || json.Unmarshal(raw, &text) != nil {
 		return "", false
 	}
-	return strings.Join(parts, ""), true
+	return text, true
 }
 
 func (s *server) rerankPrompt(query, document string) []int {

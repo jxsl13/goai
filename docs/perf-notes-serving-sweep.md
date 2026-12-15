@@ -277,3 +277,31 @@ Both arms enforced adapter isolation. Comparing complete 32-token
 blocks reduced median grouping time from 663.07 to 204.08 µs. Both
 selected 56 forks per iteration and reported zero allocations per
 operation. This measures scheduler work before GPU copies.
+
+## Qwen3 reranking on Metal (#1877)
+
+On M2 Pro, the rank-pooled encoder shares a common causal prefix of
+at least 32 tokens within a last-row batch. It leaves at least one
+private token per sequence, including duplicate inputs. Full embedding
+outputs still evaluate each sequence independently.
+
+Go 1.27.5 and llama.cpp b13355 used the same Qwen3-Reranker-0.6B
+Q8_0 GGUF (SHA-256
+`22c9979ce4fbcdc5acdc310c6641c32797eff1aa980b8f7a2db8a8ea23429a48`)
+with four slots, 2,048 context tokens and full GPU offload. Three
+interleaved launches per build each timed seven loopback requests to
+`/v1/rerank` after exercising all four route spellings. The query asked
+for the capital of France. The four documents described Paris, the
+Moon, Lyon and Berlin. All runs reported 338 prompt tokens and the
+same document order (0, 2, 3, 1). The table shows medians of per-launch
+medians.
+
+| Server | Four-document latency | Top score |
+| --- | ---: | ---: |
+| GoAI before prefix reuse | 203.48 ms | 0.997487 |
+| GoAI with prefix reuse | 164.86 ms | 0.997503 |
+| llama.cpp b13355 | 103.08 ms | 0.997488 |
+
+Prefix reuse reduced GoAI latency by 19.0% on this request. The
+largest absolute score difference from llama.cpp was 0.00055.
+This short example does not measure ranking quality across datasets.
