@@ -46,6 +46,7 @@ type settings struct {
 	explicitNormalize, explicitBatch          bool
 	unifiedKV, cachePrompt                    bool
 	speculative                               gpu.SpeculativeMode
+	completion                                string // bash completion script for --completion-bash
 	version, listDevices, cacheList           bool
 	device                                    string
 	generation                                serve.GenerationDefaults
@@ -84,6 +85,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	var loraWithoutApply bool
 	fs.BoolVar(&cfg.version, "version", false, "show the build revision and Go version")
 	fs.BoolVar(&cfg.listDevices, "list-devices", false, "list available offload devices and exit")
+	completionBash := fs.Bool("completion-bash", false, "print a bash completion script and exit")
 	fs.BoolVar(&cfg.cacheList, "cache-list", false, "list the Hugging Face models in the download cache and exit")
 	fs.BoolVar(&cfg.cacheList, "cl", false, "alias for --cache-list")
 	fs.StringVar(&cfg.device, "device", "", "offload device ID (see --list-devices)")
@@ -325,6 +327,10 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	registerCompat(fs, &compat)
 	if err := fs.Parse(args); err != nil {
 		return cfg, err
+	}
+	if *completionBash {
+		cfg.completion = bashCompletion(fs)
+		return cfg, nil
 	}
 	if compat.rejected != nil {
 		return cfg, compat.rejected

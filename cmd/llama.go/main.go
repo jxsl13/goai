@@ -47,6 +47,10 @@ func main() {
 	for _, note := range options.compatNotes {
 		fmt.Fprintln(os.Stderr, note)
 	}
+	if options.completion != "" {
+		fmt.Fprint(os.Stdout, options.completion)
+		return
+	}
 	if options.version {
 		fmt.Fprintln(os.Stdout, buildVersion())
 		return

@@ -213,6 +213,10 @@ or `HF_TOKEN` to access a gated Hugging Face repository.
 `--cache-list` (or `-cl`) prints the cached Hugging Face models as
 `owner/repository:TAG`, the form `--hf-repo` accepts, in llama-server's format.
 
+`llama.go --completion-bash` prints a bash completion script for the options
+llama.go accepts, spelled as llama-server spells them. Load it with
+`source <(llama.go --completion-bash)`.
+
 ## Embeddings
 
 Start the server with `--embedding --model path.gguf` for a BERT or Qwen3

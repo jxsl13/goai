@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- `llama.go --completion-bash` prints a bash completion script (#1877) in the shape of llama-server's: every accepted option with llama-server's spelling (checked against its help text), refused options left out, and file completion for `--model`, `--lora`, `--grammar-file`, `--json-schema-file` and `--api-key-file`.
+
 - `llama.go --cache-list` (`-cl`) lists the Hugging Face models in the download cache (#1877) as llama-server does: one `owner/repository:TAG` line per repository and quantization tag, from first shards only, without projector and draft sidecars. The output for an empty cache is byte-identical to llama-server b13171's. `checkpoint.ListCached` implements it.
 
 - The llama-family GGUF loaders (llama, qwen2, qwen3, granite, phi3) apply linear RoPE scaling (#1877): `rope.scaling.factor` (or `rope.scale_linear`) with `rope.scaling.type` linear or absent becomes `LlamaConfig.RopeScale`, which divides positions on the CPU backends and in the GPU decoder. Such files were loaded without their scaling before. `llama.go` accepts `--rope-freq-scale`, `--rope-scale` and `--rope-scaling none|linear` (and `LLAMA_ARG_ROPE_FREQ_SCALE`, `LLAMA_ARG_ROPE_SCALE`, `LLAMA_ARG_ROPE_SCALING_TYPE`) for these architectures; with freq-scale 0.5, scale 4, scaling none, and scale 2 with base 100000, 48 greedy Qwen3-4B tokens match llama-server b13171 exactly. YaRN overrides stay refused.
