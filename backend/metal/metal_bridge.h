@@ -525,6 +525,7 @@ typedef struct {
     uint32_t row, top_k;
     float min_p, radius;
     uint32_t adjusted;
+    float draw_inv_temperature; // the draw's 1/T; inv_temperature sets the filters'
 } mtl_sample_draw;
 
 typedef struct {

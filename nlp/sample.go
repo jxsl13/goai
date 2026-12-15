@@ -86,6 +86,18 @@ type Sampler struct {
 	XTCProbability float64 // chance per draw that exclusion fires; typical 0.5
 	XTCThreshold   float64 // qualifying probability; typical 0.1 (>0.5 disables)
 
+	// TemperatureLast applies the truncation filters to the model's own
+	// distribution and the temperature to the survivors, as llama.cpp's
+	// default sampler chain does. The default scales first, as Hugging Face
+	// does. See sample_temperature_last.go.
+	TemperatureLast bool
+	// DynaTempRange > 0 picks each step's temperature from the survivors'
+	// normalized entropy within Temperature ± DynaTempRange (llama.cpp's
+	// dynatemp); it implies TemperatureLast.
+	DynaTempRange float64
+	// DynaTempExp shapes the entropy-to-temperature curve; ≤0 → 1 (linear).
+	DynaTempExp float64
+
 	rng *rand.Rand
 }
 
@@ -1139,6 +1151,15 @@ func (s *Sampler) Sample(logits []float64) int {
 	} else {
 		dst = dst[:len(logits)]
 	}
+	if s.temperatureLast() {
+		// XTC acts before the temperature in llama.cpp's chain.
+		var listed [smallTopKLimit]int
+		n := s.filterUntempered(dst, logits, &listed)
+		defer sampleProbsPool.Put(dst)
+		u := s.prepareDraw(dst, rng)
+		s.temper(dst, listedPrefix(&listed, n))
+		return sampling.Categorical(dst, u)
+	}
 	probs := s.distInto(dst, logits)
 	defer sampleProbsPool.Put(probs) // Put on every draw-loop return path
 	u := s.prepareDraw(probs, rng)
@@ -1345,13 +1366,22 @@ func (s *Sampler) fillProbabilities(dst, logits []float64) {
 // without a second vocabulary-sized buffer. Retained values are scaled and
 // visited in the same order as in fillProbabilities.
 func (s *Sampler) fillSmallTopK(dst, logits []float64) bool {
+	var indices [smallTopKLimit]int
+	_, ok := s.fillSmallTopKInto(dst, logits, &indices)
+	return ok
+}
+
+// fillSmallTopKInto is fillSmallTopK that also reports the candidates it
+// wrote: indices[:n] holds every nonzero entry of dst (and possibly entries
+// the nucleus zeroed).
+func (s *Sampler) fillSmallTopKInto(dst, logits []float64, indices *[smallTopKLimit]int) (int, bool) {
 	k, n := s.TopK, len(logits)
 	if k < 1 || k > smallTopKLimit || n < 4096 || k >= n || s.TopNSigma > 0 {
-		return false
+		return 0, false
 	}
 	invT := 1 / s.Temperature
 	if !(invT > 0) || math.IsInf(invT, 0) {
-		return false
+		return 0, false
 	}
 	var buffer [smallTopKLimit]float64
 	heap := buffer[:k]
@@ -1359,7 +1389,7 @@ func (s *Sampler) fillSmallTopK(dst, logits []float64) bool {
 	maximum := math.Inf(-1)
 	for _, val := range heap {
 		if math.IsNaN(val) {
-			return false
+			return 0, false
 		}
 		if val > maximum {
 			maximum = val
@@ -1372,14 +1402,14 @@ func (s *Sampler) fillSmallTopK(dst, logits []float64) bool {
 	remaining := n/32 + 2*k
 	for _, val := range logits[k:] {
 		if math.IsNaN(val) {
-			return false
+			return 0, false
 		}
 		if val > maximum {
 			maximum = val
 		}
 		if val > heap[0] {
 			if remaining == 0 {
-				return false
+				return 0, false
 			}
 			remaining--
 			heap[0] = val
@@ -1388,16 +1418,15 @@ func (s *Sampler) fillSmallTopK(dst, logits []float64) bool {
 	}
 	m := maximum * invT
 	if math.IsInf(m, 0) {
-		return false
+		return 0, false
 	}
 	threshold := heap[0] * invT
 	keep := buffer[:0]
-	var indices [smallTopKLimit]int
 	for i, val := range logits {
 		z := val * invT
 		if z >= threshold {
 			if len(keep) == smallTopKLimit {
-				return false
+				return 0, false
 			}
 			indices[len(keep)] = i
 			keep = append(keep, z)
@@ -1409,13 +1438,13 @@ func (s *Sampler) fillSmallTopK(dst, logits []float64) bool {
 		keep[i] *= inv
 	}
 	if s.TopP > 0 && s.TopP < 1 && !smallTopKNucleus(keep, s.TopP) {
-		return false
+		return 0, false
 	}
 	clear(dst)
 	for i, value := range keep {
 		dst[indices[i]] = value
 	}
-	return true
+	return len(keep), true
 }
 
 // smallTopKNucleus follows the same descending prefix as nucleusTopP when its
@@ -1465,6 +1494,12 @@ func siftTopKMin(heap []float64, root int) {
 // greedy one-hot stays in Dist. Both probability paths define every output lane
 // before the remaining filters read it.
 func (s *Sampler) distInto(dst, logits []float64) []float64 {
+	if s.temperatureLast() {
+		var listed [smallTopKLimit]int
+		n := s.filterUntempered(dst, logits, &listed)
+		s.temper(dst, listedPrefix(&listed, n))
+		return dst
+	}
 	if !s.fillSmallTopK(dst, logits) {
 		s.fillProbabilities(dst, logits)
 		if s.TopP > 0 && s.TopP < 1 {

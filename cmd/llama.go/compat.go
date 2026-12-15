@@ -140,12 +140,10 @@ var llamaServerCompat = []compatFlag{
 	ign(whyLog, false, "log-timestamps", "no-log-timestamps"),
 
 	// Sampling.
-	rej(whySampler, true, "samplers"),
-	rej(whySampler, true, "sampling-seq", "sampler-seq"),
+	def("llama.go applies llama-server's default sampler order", []string{"penalties;dry;top_n_sigma;top_k;typ_p;top_p;min_p;xtc;temperature"}, "samplers"),
+	def("llama.go applies llama-server's default sampler order", []string{"edskypmxt"}, "sampling-seq", "sampler-seq"),
 	rej(whySampler, true, "adaptive-target"),
 	rej(whySampler, true, "adaptive-decay"),
-	rej(whySampler, true, "dynatemp-range"),
-	rej(whySampler, true, "dynatemp-exp"),
 	rej(whySampler, true, "mirostat"),
 	rej(whySampler, true, "mirostat-lr"),
 	rej(whySampler, true, "mirostat-ent"),

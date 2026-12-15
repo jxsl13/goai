@@ -64,7 +64,8 @@ func newResidentSampler(s nlp.TokenSampler, logits buffer, vocab int, prompt []i
 		}
 	}
 	if sp.Temperature > 0 && sp.TopK <= 0 && (sp.TopP <= 0 || sp.TopP == 1) && sp.MinP > 0 && sp.MinP < 1 &&
-		(sp.Typical == 0 || sp.Typical == 1) && sp.Epsilon == 0 && sp.Eta == 0 && sp.TopNSigma <= 0 && sp.XTCProbability == 0 && !samplerUsesHistory(sp) {
+		(sp.Typical == 0 || sp.Typical == 1) && sp.Epsilon == 0 && sp.Eta == 0 && sp.TopNSigma <= 0 && sp.XTCProbability == 0 && !samplerUsesHistory(sp) &&
+		!temperatureOrderMatters(sp) {
 		if minp, ok := logits.(residentMinPIntoer); ok {
 			return &residentSampler{sampler: sp, minP: minp, vocab: vocab, size: min(residentSamplingCapacity, vocab)}
 		}
