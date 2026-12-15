@@ -277,7 +277,7 @@ groups that describe its startup behavior:
 - **Default only.** Options llama.go supports only at llama-server's default,
   such as `--samplers` with the default order. Other values are refused.
 - **Refused.** Options that would change the generated text or need a missing
-  feature, such as `--mmproj-url`. llama.go exits with the reason and, where one
+  feature, such as `--media-path`. llama.go exits with the reason and, where one
   exists, the alternative (for example a per-request `response_format`).
 
 Mirostat modes 1 and 2 apply temperature followed by adaptive sampling.
@@ -311,13 +311,20 @@ counts the image's tiles. The projector runs on Metal; `--no-mmproj-offload`
 runs it on the CPU. llama.go checks at startup that the projector fits the
 model.
 
+`--mmproj-url URL` (`-mmu`) downloads the projector into the model cache
+first. A Qwen3.5 model from `--hf-repo` brings its repository's projector
+along, as llama-server's `--mmproj-auto` does: the `mmproj` GGUF in the
+model's directory, preferring the exact quantization tag, then the closest
+width (`ggml-org/Qwen3.5-0.8B-GGUF:Q4_0` gets `mmproj-Qwen3.5-0.8B-Q8_0.gguf`).
+`--no-mmproj-auto` or `--no-mmproj` turns this off; a repository without a
+projector serves text only.
+
 Image requests are generated one at a time on their own Qwen3.5 sequence,
 which shares the model's mapped weights; text requests keep the batched
 engine. The projector and that sequence's cache are not part of the memory
 plan (about 0.9 GB more for Qwen3.5-2B at `-c 4096`). One image per request
 is supported, only in user messages; `logprobs` and remote `http` image URLs
-are refused, and `--mmproj-url`, `--media-path`, audio and video are not
-supported.
+are refused, and `--media-path`, audio and video are not supported.
 
 ## Context shift
 

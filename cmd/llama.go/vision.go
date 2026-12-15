@@ -7,10 +7,12 @@ import (
 	"image"
 	"image/color"
 	"io"
+	"os"
 	"sync"
 
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/format/gguf"
+	"github.com/jxsl13/goai/internal/checkpoint"
 	"github.com/jxsl13/goai/nlp"
 	"github.com/jxsl13/goai/nlp/gpu"
 	"github.com/jxsl13/goai/nlp/serve"
@@ -184,4 +186,33 @@ func (b biasedSampler) SampleWithHistory(logits []float64, history []int) int {
 		return nlp.Greedy().SampleWithHistory(logits, history)
 	}
 	return b.inner.SampleWithHistory(logits, history)
+}
+
+// projectorPath returns the vision projector to load: --mmproj, the
+// download of --mmproj-url, or, for a Qwen3.5 model from --hf-repo, the
+// repository's projector as llama-server's --mmproj-auto picks it.
+func (cfg settings) projectorPath(ctx context.Context, meta map[string]any) (string, error) {
+	switch {
+	case cfg.mmproj != "":
+		return cfg.mmproj, nil
+	case cfg.mmprojURL != "":
+		source := checkpoint.Source{URL: cfg.mmprojURL, Cache: cfg.modelSource.Cache, Offline: cfg.modelSource.Offline}
+		path, err := source.Resolve(ctx)
+		if err != nil {
+			return "", fmt.Errorf("llama.go: --mmproj-url: %w", err)
+		}
+		return path, nil
+	case cfg.modelSource.Repo == "" || !cfg.mmprojAuto || cfg.noMMProj:
+		return "", nil
+	}
+	if arch, _ := meta["general.architecture"].(string); arch != "qwen35" && arch != "qwen35moe" {
+		return "", nil
+	}
+	path, err := cfg.modelSource.ResolveSibling(ctx, "mmproj")
+	if err != nil {
+		// As in llama-server, a missing projector leaves the server text-only.
+		fmt.Fprintf(os.Stderr, "llama.go: warning: serving text only; the repository's vision projector is unavailable: %v\n", err)
+		return "", nil
+	}
+	return path, nil
 }

@@ -36,8 +36,36 @@ func TestMMProjSettings(t *testing.T) {
 			t.Errorf("%v: %v", args, err)
 		}
 	}
-	if _, err := parse(nil, "--mmproj-url", "https://example.com/p.gguf"); err == nil {
-		t.Error("--mmproj-url was accepted")
+	cfg, err := parse(map[string]string{"LLAMA_ARG_MMPROJ_URL": "https://example.com/p.gguf"}, "--no-mmproj-auto")
+	if err != nil || cfg.mmprojURL != "https://example.com/p.gguf" || cfg.mmprojAuto || len(cfg.compatNotes) != 0 {
+		t.Errorf("--mmproj-url: %q auto %v notes %q, %v", cfg.mmprojURL, cfg.mmprojAuto, cfg.compatNotes, err)
+	}
+	if cfg, err := parse(nil, "-mmu", "https://example.com/p.gguf", "--no-mmproj"); err != nil || cfg.mmprojURL != "" || !cfg.noMMProj {
+		t.Errorf("--no-mmproj after -mmu: %q %v, %v", cfg.mmprojURL, cfg.noMMProj, err)
+	}
+	if _, err := parse(nil, "--mmproj", "p.gguf", "--mmproj-url", "https://example.com/p.gguf"); err == nil {
+		t.Error("accepted --mmproj with --mmproj-url")
+	}
+}
+
+func TestProjectorPath(t *testing.T) {
+	qwen := map[string]any{"general.architecture": "qwen35"}
+	for _, c := range []struct {
+		name string
+		cfg  settings
+		meta map[string]any
+		want string
+	}{
+		{"explicit", settings{mmproj: "p.gguf"}, nil, "p.gguf"},
+		{"local model", settings{mmprojAuto: true}, qwen, ""},
+		{"auto off", func() settings { s := settings{}; s.modelSource.Repo = "o/m"; return s }(), qwen, ""},
+		{"no-mmproj", func() settings { s := settings{mmprojAuto: true, noMMProj: true}; s.modelSource.Repo = "o/m"; return s }(), qwen, ""},
+		{"other arch", func() settings { s := settings{mmprojAuto: true}; s.modelSource.Repo = "o/m"; return s }(), map[string]any{"general.architecture": "gemma3"}, ""},
+	} {
+		got, err := c.cfg.projectorPath(context.Background(), c.meta)
+		if err != nil || got != c.want {
+			t.Errorf("%s: %q, %v; want %q", c.name, got, err, c.want)
+		}
 	}
 }
 

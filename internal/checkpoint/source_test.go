@@ -190,3 +190,75 @@ func TestModelURLShards(t *testing.T) {
 		t.Fatalf("direct URL cache: got %q, %v", again, err)
 	}
 }
+
+// TestBestSibling follows llama.cpp's find_best_sibling for mmproj files.
+func TestBestSibling(t *testing.T) {
+	files := func(names ...string) []hfFile {
+		out := make([]hfFile, len(names))
+		for i, name := range names {
+			out[i] = hfFile{Name: name}
+		}
+		return out
+	}
+	for _, c := range []struct {
+		files      []hfFile
+		model, tag string
+		want       string
+	}{
+		// The closest width to the model's Q4_K_M: Q8_0 over F16 and BF16.
+		{files("m-Q4_K_M.gguf", "mmproj-F16.gguf", "mmproj-Q8_0.gguf", "mmproj-BF16.gguf"), "m-Q4_K_M.gguf", "", "mmproj-Q8_0.gguf"},
+		// An exact tag beats a closer width.
+		{files("m-F16.gguf", "mmproj-Q8_0.gguf", "mmproj-F16.gguf"), "m-F16.gguf", "f16", "mmproj-F16.gguf"},
+		{files("m-Q4_K_M.gguf", "mmproj-BF16.gguf", "mmproj-F16.gguf"), "m-Q4_K_M.gguf", "", "mmproj-BF16.gguf"},
+		// The deepest directory shared with the model wins; other directories never match.
+		{files("q4/m-Q4_K_M.gguf", "mmproj-Q8_0.gguf", "q4/mmproj-F16.gguf", "q8/mmproj-Q4_0.gguf"), "q4/m-Q4_K_M.gguf", "", "q4/mmproj-F16.gguf"},
+		{files("q4/m-Q4_K_M.gguf", "q8/mmproj-Q4_0.gguf"), "q4/m-Q4_K_M.gguf", "", ""},
+		{files("m-Q4_K_M.gguf", "mmproj-F16.txt"), "m-Q4_K_M.gguf", "", ""},
+		// A tag, not the model's file name, sets the width to approach.
+		{files("m-Q4_K_M.gguf", "mmproj-Q4_0.gguf", "mmproj-F16.gguf"), "m-Q4_K_M.gguf", "bf16", "mmproj-F16.gguf"},
+		// A projector below the model's directory never pairs with it.
+		{files("m-Q4_K_M.gguf", "sub/mmproj-F16.gguf", "a/b/mmproj-Q8_0.gguf"), "m-Q4_K_M.gguf", "", ""},
+	} {
+		got, ok := bestSibling(c.files, c.model, "mmproj", c.tag)
+		if got.Name != c.want || ok != (c.want != "") {
+			t.Errorf("%s %q: got %q (%v), want %q", c.model, c.tag, got.Name, ok, c.want)
+		}
+	}
+	for name, want := range map[string]int{"a-Q4_K_M.gguf": 4, "a-BF16.gguf": 16, "a-IQ2_XXS.gguf": 2, "a.gguf": 0, "a-F16-00001-of-00002.gguf": 16} {
+		if got := quantBits(name); got != want {
+			t.Errorf("quantBits(%q) = %d, want %d", name, got, want)
+		}
+	}
+}
+
+func TestResolveSibling(t *testing.T) {
+	model, projector := testGGUF(1), testGGUF(2)
+	index := hfIndex{Revision: testRevision, Files: []hfFile{
+		indexFile("m-Q4_K_M.gguf", model), indexFile("mmproj-F16.gguf", projector)}}
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		switch req.URL.Path {
+		case "/api/models/owner/model":
+			json.NewEncoder(w).Encode(index)
+		case "/owner/model/resolve/" + testRevision + "/mmproj-F16.gguf":
+			w.Write(projector)
+		default:
+			http.NotFound(w, req)
+		}
+	}))
+	defer hub.Close()
+	r := resolver{cache: t.TempDir(), hub: hub.URL, http: hub.Client()}
+	src := Source{Repo: "owner/model"}
+	got, err := r.huggingFaceSibling(t.Context(), src, "mmproj")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if payload, err := os.ReadFile(got); err != nil || !bytes.Equal(payload, projector) || filepath.Base(got) != "mmproj-F16.gguf" {
+		t.Fatalf("sibling %q: %v", got, err)
+	}
+	if none, err := r.huggingFaceSibling(t.Context(), src, "mtp-"); err != nil || none != "" {
+		t.Fatalf("missing sibling: %q, %v", none, err)
+	}
+	if none, err := (Source{Path: "local.gguf"}).ResolveSibling(t.Context(), "mmproj"); err != nil || none != "" {
+		t.Fatalf("local source: %q, %v", none, err)
+	}
+}

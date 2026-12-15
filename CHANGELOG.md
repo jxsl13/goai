@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- `llama.go --mmproj-url` (`-mmu`) downloads a vision projector into the model cache, and a Qwen3.5 model from `--hf-repo` downloads its repository's projector, as llama-server's `--mmproj-auto` picks it (`--no-mmproj-auto` turns it off); `checkpoint.Source.ResolveSibling` selects and fetches it (#1877).
+
 - Images: `llama.go --mmproj` (`-mm`, `--no-mmproj`, `--mmproj-offload`/`--no-mmproj-offload`) answers about one image per chat request with Qwen3.5 models, as llama-server does; `serve.Config.Vision` (`serve.Vision`, `serve.ImageEngine`, `serve.ImageRequest`) accepts OpenAI `image_url` parts with base64 data URLs, `serve.ErrInvalidRequest` maps engine errors to 400, and `gpu.SampleQwen35Image` generates from an image with a token sampler (#1877).
 
 - `nlp/serve` refuses a rerank request whose prompts exceed 1,048,576 tokens in total (every prompt repeats the query, so a request within the 1 MiB body limit could expand to gigabytes of token IDs) before tokenizing further or calling the engine (#2110 review).
