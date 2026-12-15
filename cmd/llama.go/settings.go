@@ -401,9 +401,15 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	provided := make(map[string]bool)
 	markProvided := func(name string) {
 		provided[name] = true
-		// A negated flag also overrides its positive option's environment value.
+		// A negated flag also overrides its positive option's environment
+		// value. Only boolean pairs negate: --no-host, for one, is
+		// llama-server's host-buffer switch, not a negated --host.
 		if positive, ok := strings.CutPrefix(name, "no-"); ok {
-			provided[positive] = true
+			if f := fs.Lookup(positive); f != nil {
+				if b, ok := f.Value.(interface{ IsBoolFlag() bool }); ok && b.IsBoolFlag() {
+					provided[positive] = true
+				}
+			}
 		}
 	}
 	fs.Visit(func(f *flag.Flag) { markProvided(f.Name) })

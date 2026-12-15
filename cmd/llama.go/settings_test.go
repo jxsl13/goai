@@ -561,3 +561,18 @@ func TestReasoningPreserveSetting(t *testing.T) {
 		}
 	}
 }
+
+// --no-host is llama-server's host-buffer switch, so it must not stop
+// LLAMA_ARG_HOST from setting the listen address.
+func TestNoHostKeepsHostEnvironment(t *testing.T) {
+	lookup := func(name string) (string, bool) {
+		if name == "LLAMA_ARG_HOST" {
+			return "0.0.0.0", true
+		}
+		return "", false
+	}
+	cfg, err := parseSettings([]string{"-m", "fixture.gguf", "--no-host"}, io.Discard, lookup)
+	if err != nil || cfg.host != "0.0.0.0" {
+		t.Fatalf("host %q, %v", cfg.host, err)
+	}
+}
