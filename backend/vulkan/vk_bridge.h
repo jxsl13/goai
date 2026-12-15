@@ -129,6 +129,8 @@ int vk_grid_sample_f32(const uint32_t* spv, int spvLen, const float* X, const fl
 int vk_reflect_pad2d_f32(const uint32_t* spv, int spvLen, const float* X, float* O,
                          int planes, int h, int w, int oh, int ow, int top, int left);
 
+int vk_maxpool2d_f32(const uint32_t* spv, int spvLen, const float* X, float* O,
+                     int planes, int h, int w, int oh, int ow, int kernel, int stride, int pad);
 int vk_resize2d_f32(const uint32_t* spv, int spvLen, const float* X, float* O,
                     const uint32_t* rows, const uint32_t* cols,
                     int planes, int h, int w, int oh, int ow, int mode);

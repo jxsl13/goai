@@ -18559,6 +18559,38 @@ int mtl_grid_sample_f32(const float *X, const float *G, float *O, int n, int c, 
     }
 }
 
+static int spatial_unary_f32(id<MTLComputePipelineState> pipe, const float *X, float *O,
+                             size_t inCount, size_t count, const uint32_t *shape, size_t shapeBytes) {
+    if (!pipe) return -6;
+    size_t inBytes = inCount * sizeof(float);
+    OP_BEGIN;
+    @autoreleasepool {
+        size_t outBytes = count * sizeof(float);
+        size_t inOffset = 0, outOffset = 0;
+        id<MTLBuffer> xb = wrap_nocopy(X, inBytes, &inOffset);
+        id<MTLBuffer> ob = wrap_nocopy(O, outBytes, &outOffset);
+        bool copyBack = ob == nil;
+        if (xb == nil) { inOffset = 0; xb = pool_in(X, inBytes); }
+        if (ob == nil) { outOffset = 0; ob = pool_buf(outBytes); }
+        if (xb == nil || ob == nil) return -2;
+        id<MTLCommandBuffer> cmd = [gQueue commandBuffer];
+        if (!cmd) return -3;
+        id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+        [enc setComputePipelineState:pipe];
+        [enc setBuffer:xb offset:inOffset atIndex:0];
+        [enc setBuffer:ob offset:outOffset atIndex:1];
+        [enc setBytes:shape length:shapeBytes atIndex:2];
+        [enc dispatchThreads:MTLSizeMake(count, 1, 1)
+            threadsPerThreadgroup:MTLSizeMake(MIN(count, MIN(256u, pipe.maxTotalThreadsPerThreadgroup)), 1, 1)];
+        [enc endEncoding];
+        [cmd commit];
+        [cmd waitUntilCompleted];
+        if (cmd.status != MTLCommandBufferStatusCompleted) return -4;
+        if (copyBack) memcpy(O, ob.contents, outBytes);
+        return 0;
+    }
+}
+
 static NSString *reflectPadSource;
 
 void mtl_set_reflect_pad_source(const char *source, size_t length) {
@@ -18577,36 +18609,32 @@ int mtl_reflect_pad2d_f32(const float *X, float *O, int planes, int h, int w,
         if (fn) pipe = [gDevice newComputePipelineStateWithFunction:fn error:&err];
         if (!pipe) NSLog(@"GoAI Metal reflect_pad2d pipeline: %@", err);
     });
-    if (!pipe) return -6;
-    OP_BEGIN;
-    @autoreleasepool {
-        size_t inBytes = (size_t)planes * h * w * sizeof(float);
-        size_t count = (size_t)planes * oh * ow;
-        size_t outBytes = count * sizeof(float);
-        size_t inOffset = 0, outOffset = 0;
-        id<MTLBuffer> xb = wrap_nocopy(X, inBytes, &inOffset);
-        id<MTLBuffer> ob = wrap_nocopy(O, outBytes, &outOffset);
-        bool copyBack = ob == nil;
-        if (xb == nil) { inOffset = 0; xb = pool_in(X, inBytes); }
-        if (ob == nil) { outOffset = 0; ob = pool_buf(outBytes); }
-        if (xb == nil || ob == nil) return -2;
-        uint32_t shape[7] = {planes, h, w, oh, ow, top, left};
-        id<MTLCommandBuffer> cmd = [gQueue commandBuffer];
-        if (!cmd) return -3;
-        id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
-        [enc setComputePipelineState:pipe];
-        [enc setBuffer:xb offset:inOffset atIndex:0];
-        [enc setBuffer:ob offset:outOffset atIndex:1];
-        [enc setBytes:shape length:sizeof(shape) atIndex:2];
-        [enc dispatchThreads:MTLSizeMake(count, 1, 1)
-            threadsPerThreadgroup:MTLSizeMake(MIN(count, MIN(256u, pipe.maxTotalThreadsPerThreadgroup)), 1, 1)];
-        [enc endEncoding];
-        [cmd commit];
-        [cmd waitUntilCompleted];
-        if (cmd.status != MTLCommandBufferStatusCompleted) return -4;
-        if (copyBack) memcpy(O, ob.contents, outBytes);
-        return 0;
-    }
+    uint32_t shape[] = {planes, h, w, oh, ow, top, left};
+    return spatial_unary_f32(pipe, X, O, (size_t)planes * h * w, (size_t)planes * oh * ow,
+                             shape, sizeof(shape));
+}
+
+static NSString *maxPool2dSource;
+
+void mtl_set_maxpool2d_source(const char *source, size_t length) {
+    maxPool2dSource = [[NSString alloc] initWithBytes:source length:length encoding:NSUTF8StringEncoding];
+}
+
+int mtl_maxpool2d_f32(const float *X, float *O, int planes, int h, int w,
+                     int oh, int ow, int kernel, int stride, int pad) {
+    if (ensure_init() != 0) return -1;
+    static dispatch_once_t once;
+    static id<MTLComputePipelineState> pipe;
+    dispatch_once(&once, ^{
+        NSError *err = nil;
+        id<MTLLibrary> lib = [gDevice newLibraryWithSource:maxPool2dSource options:nil error:&err];
+        id<MTLFunction> fn = [lib newFunctionWithName:@"maxpool2d"];
+        if (fn) pipe = [gDevice newComputePipelineStateWithFunction:fn error:&err];
+        if (!pipe) NSLog(@"GoAI Metal maxpool2d pipeline: %@", err);
+    });
+    uint32_t shape[] = {planes, h, w, oh, ow, kernel, stride, pad};
+    return spatial_unary_f32(pipe, X, O, (size_t)planes * h * w, (size_t)planes * oh * ow,
+                             shape, sizeof(shape));
 }
 
 typedef struct {

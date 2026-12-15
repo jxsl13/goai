@@ -2817,3 +2817,27 @@ int vk_resize2d_f32(const uint32_t* spv, int spvLen, const float* X, float* O,
     pthread_mutex_unlock(&gLock);
     return rc;
 }
+
+int vk_maxpool2d_f32(const uint32_t* spv, int spvLen, const float* X, float* O,
+                     int planes, int h, int w, int oh, int ow, int kernel, int stride, int pad) {
+    uint32_t count = (uint32_t)planes * oh * ow;
+    VkDeviceSize lens[] = {(VkDeviceSize)planes * h * w * sizeof(float), (VkDeviceSize)count * sizeof(float)};
+    void* data[] = {(void*)X, O};
+    int up[] = {1, 0}, down[] = {0, 1};
+    uint32_t params[] = {planes, h, w, oh, ow, kernel, stride, pad};
+    uint32_t groups = (count + 255u) / 256u;
+    uint32_t groupsX = groups < 65535u ? groups : 65535u;
+    pthread_mutex_lock(&gLock);
+    int rc = -1;
+    if (ensure_init() == 0) {
+        VkPhysicalDeviceProperties props;
+        vkGetPhysicalDeviceProperties(gPhys, &props);
+        rc = -9;
+        if (lens[0] <= props.limits.maxStorageBufferRange && lens[1] <= props.limits.maxStorageBufferRange) {
+            rc = vk_dispatch_locked(spv, spvLen, 2, lens, data, up, down, params, sizeof(params),
+                                    groupsX, (groups + groupsX - 1u) / groupsX, 1u, NULL);
+        }
+    }
+    pthread_mutex_unlock(&gLock);
+    return rc;
+}
