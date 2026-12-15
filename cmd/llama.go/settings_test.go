@@ -274,6 +274,23 @@ func TestLlamaServerGenerationFlags(t *testing.T) {
 	}
 }
 
+func TestLlamaServerMirostatFlags(t *testing.T) {
+	cfg, err := parseSettings([]string{"-m", "fixture", "--mirostat", "2",
+		"--mirostat-lr", "0", "--mirostat-ent", "3.5"}, io.Discard, noEnvironment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := cfg.generation
+	if g.Mirostat != 2 || *g.MirostatEta != 0 || *g.MirostatTau != 3.5 {
+		t.Fatalf("unexpected Mirostat configuration: %+v", g)
+	}
+	for _, args := range [][]string{{"--mirostat-lr", "-1"}, {"--mirostat-ent", "NaN"}} {
+		if _, err := parseSettings(append([]string{"-m", "fixture"}, args...), io.Discard, noEnvironment); err == nil {
+			t.Fatalf("accepted invalid Mirostat flags %v", args)
+		}
+	}
+}
+
 func TestCachePromptAndEOSFlags(t *testing.T) {
 	for _, spec := range []struct {
 		name   string

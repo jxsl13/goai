@@ -60,6 +60,12 @@ type GenerationDefaults struct {
 	Seed *uint64
 	// SamplerOptions configure the sampler before request-specific options are applied.
 	SamplerOptions []nlp.SamplerOption
+	// Mirostat selects the llama.cpp sampling mode. Zero uses the regular sampler.
+	Mirostat int
+	// MirostatEta sets the adaptation rate. Nil uses 0.1.
+	MirostatEta *float64
+	// MirostatTau sets the target surprise in bits. Nil uses 5.
+	MirostatTau *float64
 	// LogitBias applies to requests that send no logit_bias of their own; a
 	// request's logit_bias replaces it. Biases are in [-100, 100] or −Inf.
 	LogitBias map[int]float32
@@ -153,6 +159,15 @@ func New(cfg Config) (http.Handler, error) {
 	}
 	if cfg.Generation.Seed != nil {
 		cfg.Generation.Seed = new(*cfg.Generation.Seed)
+	}
+	if _, _, _, err := mirostatParameters(completionRequest{}, cfg.Generation); err != nil {
+		return nil, fmt.Errorf("serve: invalid generation defaults: %w", err)
+	}
+	if cfg.Generation.MirostatEta != nil {
+		cfg.Generation.MirostatEta = new(*cfg.Generation.MirostatEta)
+	}
+	if cfg.Generation.MirostatTau != nil {
+		cfg.Generation.MirostatTau = new(*cfg.Generation.MirostatTau)
 	}
 	cfg.Generation.SamplerOptions = slices.Clone(cfg.Generation.SamplerOptions)
 	cfg.Generation.LogitBias = maps.Clone(cfg.Generation.LogitBias)

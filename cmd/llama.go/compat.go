@@ -144,9 +144,6 @@ var llamaServerCompat = []compatFlag{
 	def("llama.go applies llama-server's default sampler order", []string{"edskypmxt"}, "sampling-seq", "sampler-seq"),
 	rej(whySampler, true, "adaptive-target"),
 	rej(whySampler, true, "adaptive-decay"),
-	rej(whySampler, true, "mirostat"),
-	rej(whySampler, true, "mirostat-lr"),
-	rej(whySampler, true, "mirostat-ent"),
 	ign("llama.go samples on the host", false, "backend-sampling", "bs"),
 
 	// Speculative decoding with a separate draft model.
