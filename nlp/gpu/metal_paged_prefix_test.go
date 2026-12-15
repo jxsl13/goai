@@ -25,13 +25,13 @@ func TestMetalPagedPrefixLRU(t *testing.T) {
 		t.Fatal("an active page entered the eviction queue")
 	}
 	pool.trim(0, 0)
-	matched, _ := pool.matchPrefix(input, false)
+	matched, _ := pool.matchPrefix(input, false, "")
 	if !slices.Equal(matched, []uint32{first, second}) || pool.idle.Len() != 2 {
 		t.Fatal("released pages were not indexed in order")
 	}
 	altered := slices.Clone(input)
 	altered[0] += 19
-	if matched, _ := pool.matchPrefix(altered, false); len(matched) != 0 {
+	if matched, _ := pool.matchPrefix(altered, false, ""); len(matched) != 0 {
 		t.Fatal("a different parent block matched")
 	}
 	pool.appendPage(1, first)
@@ -40,7 +40,7 @@ func TestMetalPagedPrefixLRU(t *testing.T) {
 	if fresh == first || fresh == second || decoder.takePagedPage() != second {
 		t.Fatal("allocation must use a blank page before the least-recently-used cached page")
 	}
-	matched, _ = pool.matchPrefix(input, false)
+	matched, _ = pool.matchPrefix(input, false, "")
 	if !slices.Equal(matched, []uint32{first}) || pool.byHash[entry.key] != nil {
 		t.Fatal("an evicted page remained visible through its hash")
 	}
@@ -105,10 +105,10 @@ func TestMetalKVAdmissionCountsPendingAndSharedPages(t *testing.T) {
 		tokens[i] = i + 1
 	}
 	active := []pagedKVReservation{{seq: first, tokens: 65}}
-	if d.canAdmitKV(active, tokens[:33], false) {
+	if d.canAdmitKV(active, tokens[:33], false, nil) {
 		t.Fatal("admitted a prompt over the pool while the active prompt was still pending")
 	}
-	if !d.canAdmitKV(active, tokens[:32], false) {
+	if !d.canAdmitKV(active, tokens[:32], false, nil) {
 		t.Fatal("rejected a prompt that fits in the remaining page")
 	}
 	one, two := d.takePagedPage(), d.takePagedPage()
@@ -118,12 +118,12 @@ func TestMetalKVAdmissionCountsPendingAndSharedPages(t *testing.T) {
 		t.Fatal("could not cache active prefix")
 	}
 	active[0].tokens = 64
-	if d.canAdmitKV(active, tokens, false) || !d.canAdmitKV(active, tokens, true) {
+	if d.canAdmitKV(active, tokens, false, nil) || !d.canAdmitKV(active, tokens, true, nil) {
 		t.Fatal("admission did not distinguish an ordinary prompt from an active shared prefix")
 	}
 	p.appendPage(1, one)
 	active = append(active, pagedKVReservation{seq: second, tokens: 32})
-	if !d.canAdmitKV(active, tokens[:64], false) {
+	if !d.canAdmitKV(active, tokens[:64], false, nil) {
 		t.Fatal("an already shared active page was charged twice")
 	}
 }
@@ -156,5 +156,47 @@ func TestMetalPagedReleaseDropsPromptCheckpointWithoutRetainedKV(t *testing.T) {
 	next := d.NewSequenceForPrompt(append(slices.Clone(prompt), 1))
 	if next == nil || next.Len() != 0 {
 		t.Fatalf("reopened slot reused a checkpoint whose pages were released: %v", next)
+	}
+}
+
+func TestPagedAdmissionUsesCandidateLoRA(t *testing.T) {
+	base := []float32{0, 0}
+	adapter := []float32{0.5, -1}
+	for _, tc := range []struct {
+		name                string
+		resident, candidate []float32
+		reuse, want         bool
+	}{
+		{"same mix", adapter, slices.Clone(adapter), true, true},
+		{"default mix", adapter, nil, true, true},
+		{"different scale", adapter, []float32{0.5, 1}, true, false},
+		{"base to adapter", base, adapter, true, false},
+		{"base to default", base, nil, true, false},
+		{"adapter to base", adapter, base, true, false},
+		{"explicit base", base, base, true, true},
+		{"reuse disabled", adapter, adapter, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &metalPagedKV{
+				layout: metalKVLayout{pages: 6, seed: 3, extent: 3},
+				stride: 3, pages: make([][]uint32, 2), tableHost: make([]float32, 6),
+				byHash:       make(map[metalKVHash]*metalCachedPage),
+				growthPaused: func() bool { return true },
+			}
+			p.addPages(3)
+			d := &batchedMetalDecoder{paged: p, model: &Decoder{}, lora: &metalLoRA{defaults: adapter}}
+			seq := &metalBatchSequence{decoder: d, slot: 0, lora: tc.resident}
+			prefix := make([]int, 2*metalKVPageTokens)
+			for range 2 {
+				p.appendPage(0, d.takePagedPage())
+			}
+			p.publishPrefix(seq, prefix)
+			running := []*scheduledBatchRequest{{seq: seq, history: prefix, pos: len(prefix) - 1}}
+			next := &scheduledBatchRequest{history: append(prefix, 1), reusePrompt: tc.reuse, lora: tc.candidate}
+			var step batchIteration
+			if got := step.admitKV(d, running, next); got != tc.want {
+				t.Fatalf("admission = %t, want %t with one free page", got, tc.want)
+			}
+		})
 	}
 }

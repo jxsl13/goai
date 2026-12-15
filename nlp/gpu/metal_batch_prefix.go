@@ -69,7 +69,7 @@ func (b *batchedMetalDecoder) newSequenceForPromptLocked(prompt []int, mtp bool,
 	var shared []uint32
 	var boundary *metalCachedPage
 	if b.paged != nil && !mtp {
-		shared, boundary = b.paged.matchPrefixFrom(prefix, b.model.qwen35 != nil, b.paged.rootFor(key))
+		shared, boundary = b.paged.matchPrefix(prefix, b.model.qwen35 != nil, key)
 	}
 	sharedLength := len(shared) * metalKVPageTokens
 	oldest, slot, length := -1, -1, 0

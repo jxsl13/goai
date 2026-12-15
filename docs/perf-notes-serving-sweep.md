@@ -218,3 +218,25 @@ The latter was 86.28% of the 334.37 tok/s base control. Both sampled
 logit hashes matched the baseline in each layout. A key-only fixture
 checks the nonzero K offset and the two empty bands against separate
 projections.
+
+## LoRA admission with a full paged KV pool
+
+The scheduler and decoder now look up the same prefix hash chain for the
+candidate's adapter scales, including server defaults. On a four-page
+Metal fixture with two pages of live prompt KV, a second request using
+the same adapter attached 64 tokens. Scale zero and the opposite scale
+attached none. Only the matching requests passed admission.
+
+An M2 Pro admission microbenchmark with Go 1.27.5 used 512 active pages,
+one free page and a 16,384-token common prefix. Medians are from three
+300 ms runs per case against `3256b5113`.
+
+| Candidate | Prior decision | New decision | Prior µs/check | New µs/check | New allocations/check |
+| --- | --- | --- | ---: | ---: | ---: |
+| Base sharing base | admit | admit | 116.44 | 92.62 | 0 |
+| Matching adapter mix | queue | admit | 19.60 | 92.28 | 1 |
+| Adapter over base | admit | queue | 115.99 | 0.46 | 1 |
+
+The matching mix now verifies all 512 cached pages. The mismatched mix
+stops at the first page. All three prior checks allocated about 19 KB
+per attempt for a map. The decoder now reuses a byte per committed page.
