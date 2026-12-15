@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Reasoning effort levels reach the chat template (#1877): `nlp.WithReasoningEffort` renders the Qwen3.8 template's `xhigh`, `medium` and `low` instructions and refuses other levels as llama-server does; before, Qwen3.8 always rendered `xhigh`. `nlp/serve` passes a request's `reasoning_effort` (now also `off`) and `GenerationDefaults.ReasoningEffort`, and `llama.go --reasoning-effort` (`LLAMA_ARG_REASONING_EFFORT`) sets the default.
+
 - `llama.go --chat-template-file FILE` (`LLAMA_ARG_CHAT_TEMPLATE_FILE`) and Jinja source in `--chat-template` (`LLAMA_ARG_CHAT_TEMPLATE`) select the native renderer whose family the template matches, as detection does for the GGUF template (#1877). A template no renderer matches is refused instead of being ignored.
 
 - `llama.go` continues a final assistant message like llama-server (#1877): the prompt ends inside that message (inside its thought when it has only `reasoning_content`), non-streamed replies repeat the prefilled text and streamed deltas carry only the continuation. `--no-prefill-assistant` (`GenerationDefaults.NoAssistantPrefill`) restores a complete turn; requests accept `continue_final_message` and `add_generation_prompt`. The library option is `nlp.WithContinueFinalMessage`, whose prompts match llama-server's for seven local GGUFs. Before, llama.go closed the message and opened a new turn although its compatibility note said it continued.

@@ -12,7 +12,14 @@ import (
 
 const qwenThinkOpen = "<think>\n"
 const qwenThinkClose = "\n</think>\n\n"
-const qwen38Reasoning = "Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer."
+
+// qwen38Effort maps the Qwen3.8 template's reasoning effort levels to the
+// system instruction it renders while thinking; medium renders none.
+var qwen38Effort = map[string]string{
+	"xhigh":  "Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.",
+	"medium": "",
+	"low":    "Reasoning effort is set to low. Keep your thinking brief and focused, moving directly to the conclusion without unnecessary elaboration.",
+}
 
 func renderQwenChat(messages []ChatMessage, cfg chatRenderCfg, family string) (string, error) {
 	classic := family == "qwen3"
@@ -23,6 +30,17 @@ func renderQwenChat(messages []ChatMessage, cfg chatRenderCfg, family string) (s
 	thinking := family != "qwen35"
 	if cfg.thinking != nil {
 		thinking = *cfg.thinking
+	}
+	effort := cfg.effort
+	if qwen38 {
+		if effort == "" {
+			effort = "xhigh"
+		}
+		// llama-server rejects a level the template does not list even with
+		// thinking off, where the template itself would not check it.
+		if _, ok := qwen38Effort[effort]; !ok {
+			return "", fmt.Errorf("nlp: reasoning_effort %q is not supported by the %s template, supported levels: low, medium, xhigh", effort, family)
+		}
 	}
 	lastQuery := len(messages) - 1
 	foundQuery := false
@@ -43,7 +61,7 @@ func renderQwenChat(messages []ChatMessage, cfg chatRenderCfg, family string) (s
 		return "", fmt.Errorf("nlp: %s: no user query found", family)
 	}
 	var b strings.Builder
-	if err := writeQwenSystem(&b, messages[0], cfg.tools, classic, qwen38, thinking); err != nil {
+	if err := writeQwenSystem(&b, messages[0], cfg.tools, classic, qwen38, thinking, effort); err != nil {
 		return "", err
 	}
 	for i, m := range messages {
@@ -128,7 +146,7 @@ func qwenTrimSpace(s string) string {
 	})
 }
 
-func writeQwenSystem(b *strings.Builder, first ChatMessage, tools []json.RawMessage, classic, qwen38, thinking bool) error {
+func writeQwenSystem(b *strings.Builder, first ChatMessage, tools []json.RawMessage, classic, qwen38, thinking bool, effort string) error {
 	system := ""
 	if first.Role == "system" {
 		system = first.Content
@@ -138,7 +156,7 @@ func writeQwenSystem(b *strings.Builder, first ChatMessage, tools []json.RawMess
 	}
 	instructions := ""
 	if qwen38 && thinking {
-		instructions = qwen38Reasoning
+		instructions = qwen38Effort[effort]
 	}
 	if len(tools) == 0 {
 		if instructions != "" && system != "" {

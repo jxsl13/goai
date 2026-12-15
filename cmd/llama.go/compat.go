@@ -248,7 +248,6 @@ var llamaServerCompat = []compatFlag{
 	rej("router service sockets require llama-server router mode", true, "service-sock"),
 	ign(whyRouter, false, "models-autoload", "no-models-autoload"),
 	ign(whyTemplate, false, "jinja", "no-jinja"),
-	rej("set reasoning_effort per request", true, "reasoning-effort"),
 	def("thinking budgets are not supported", []string{"-1"}, "reasoning-budget"),
 	rej("thinking budgets are not supported", true, "reasoning-budget-message"),
 	rej(whyTemplate, false, "reasoning-preserve", "no-reasoning-preserve"),
