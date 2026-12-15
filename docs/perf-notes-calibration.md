@@ -450,3 +450,31 @@ Both builds used a 65,536-token shared KV pool, a 9,216-token request limit,
 Physical prefill in the long trace fell from 13,631 to 10,271 tokens.
 The explicit 16-slot control reached 100.49 output tok/s in the mixed
 trace, with 96.42 ms median per-stream ITL.
+
+### Long prompts in the adaptive admission queue
+
+Adaptive admission now compares decode widths at the proposed KV footprint
+when estimating aggregate throughput. The per-stream floor still includes
+the candidate's full context. The prior controller rejected an 8,192-token
+prompt at the head of the queue even when the predicted stream rate cleared
+the floor. Removing the matched-context calculation reproduces that
+rejection in a regression test.
+
+The M2 Pro replay used Go 1.27.5, the same Qwen3.5-9B Q4_K_M weights, 64
+requests, 16 clients, a 22,528-token shared KV pool and a 9,216-token request
+limit. The trace used 32 arrivals/s and seed 1867. GPU utilization was 0%
+before each run. All GoAI arms used 256 standalone and 32 mixed prompt
+rows. The original automatic build at `e2dd7e8fa` sampled rejected decisions
+in its server log.
+
+| Engine and settings | Completed | Output tok/s | Median per-stream ITL | Median time to first token |
+| --- | ---: | ---: | ---: | ---: |
+| GoAI, previous automatic | 64/64 | 93.89 | 96.57 ms | 95.66 s |
+| GoAI, matched-context automatic | 64/64 | 100.41 | 96.41 ms | 97.60 s |
+| GoAI, explicit 16 slots | 64/64 | 100.41 | 96.49 ms | 96.70 s |
+| llama.cpp b13304, explicit 16 slots | 64/64 | 84.25 | 126.22 ms | 74.90 s |
+
+Every arm emitted 15,936 output tokens. The new automatic run matched
+the explicit throughput and met the 100 ms balanced ITL target on this
+trace. The pool was reduced from the earlier 65,536-token replay after
+the larger allocation exceeded available host memory.

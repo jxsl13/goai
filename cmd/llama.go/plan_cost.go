@@ -43,5 +43,9 @@ func (p AdmissionPolicy) permitsWith(active, liveKV, candidatePrompt int, observ
 	if float64(time.Second)/float64(next) < p.MinStreamTPS {
 		return false
 	}
+	// Compare widths at the proposed KV footprint so the extra reads from
+	// a long queued prompt do not mask the throughput gain from batching it.
+	contextCost := p.cost.StepTime(active, liveKV+candidatePrompt) - p.cost.StepTime(active, liveKV)
+	now += min(time.Duration(math.MaxInt64)-now, contextCost)
 	return float64(active+1)/float64(next) >= (1+p.MinThroughputGain)*float64(active)/float64(now)
 }

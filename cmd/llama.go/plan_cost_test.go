@@ -67,3 +67,17 @@ func TestAdmissionComparesAdjacentWidthsAtSameTimingBaseline(t *testing.T) {
 		})
 	}
 }
+
+func TestAdmissionKeepsTheRateFloorForLongQueuedPrompts(t *testing.T) {
+	cost := gpu.FitDecodeCost([]gpu.DecodeTiming{
+		{Streams: 14, KVTokens: 4041, Step: 86 * time.Millisecond},
+		{Streams: 15, KVTokens: 4041, Step: 91 * time.Millisecond},
+	}, 0, 400)
+	policy := AdmissionPolicy{MinStreamTPS: 10, MinThroughputGain: 0.01, cost: cost}
+	if !policy.permits(14, 4041, 8192) {
+		t.Fatal("a wider decode batch above the rate floor was rejected for the long FIFO head")
+	}
+	if policy.permits(14, 4041, 24576) {
+		t.Fatal("admitted a prompt whose full context drops below the rate floor")
+	}
+}
