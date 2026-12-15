@@ -619,10 +619,14 @@ func (b *batchedMetalDecoder) loraKeyFor(scales []float32) string {
 	if !slices.ContainsFunc(scales, func(v float32) bool { return v != 0 }) {
 		return ""
 	}
+	// Keys are local to the decoder. Fixed-width bits keep adapter order
+	// and exact scales without formatting each float into a separate string.
 	var sb strings.Builder
+	sb.Grow(4 * len(scales))
+	var bits [4]byte
 	for _, v := range scales {
-		sb.WriteString(strconv.FormatUint(uint64(math.Float32bits(v)), 16))
-		sb.WriteByte(',')
+		binary.LittleEndian.PutUint32(bits[:], math.Float32bits(v))
+		sb.Write(bits[:])
 	}
 	return sb.String()
 }

@@ -4,7 +4,7 @@ package gpu
 // of every resident request before another prompt takes a slot. Fall back to
 // physical prefix accounting only when the cheap logical bound exceeds the
 // pool, since shared pages can make those requests fit.
-func (b *batchedMetalDecoder) canAdmitKV(running []pagedKVReservation, prompt []int, reuse bool) bool {
+func (b *batchedMetalDecoder) canAdmitKV(running []pagedKVReservation, prompt []int, reuse bool, scales []float32) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	p := b.paged
@@ -26,20 +26,26 @@ func (b *batchedMetalDecoder) canAdmitKV(running []pagedKVReservation, prompt []
 	if needed <= capacity {
 		return true
 	}
-	seen := make(map[uint32]struct{})
+	// IDs are dense and bounded by committed pages, even when the pool
+	// can grow further. Reuse this scratch across admission attempts.
+	if cap(p.admissionSeen) < len(p.refs) {
+		p.admissionSeen = make([]bool, len(p.refs))
+	}
+	seen := p.admissionSeen[:len(p.refs)]
+	clear(seen)
 	for _, request := range running {
 		s := request.seq.(*metalBatchSequence)
 		for _, id := range p.pages[s.slot] {
-			if _, dup := seen[id]; dup {
+			if seen[id] {
 				needed--
 			}
-			seen[id] = struct{}{}
+			seen[id] = true
 		}
 	}
 	if reuse && len(prompt) > 0 && needed > capacity {
-		shared, _ := p.matchPrefix(prompt[:len(prompt)-1], b.model.qwen35 != nil)
+		shared, _ := p.matchPrefix(prompt[:len(prompt)-1], b.model.qwen35 != nil, b.loraKeyFor(scales))
 		for _, id := range shared {
-			if _, active := seen[id]; active {
+			if seen[id] {
 				needed--
 			}
 		}
