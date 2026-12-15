@@ -931,3 +931,28 @@ The warm runs produced identical first-prediction logit hashes.
 Independent 64-step decode runs also matched every logit row. The 9B
 decode medians were 17.18 tok/s before and 17.17 tok/s after, versus
 20.48 tok/s for llama.cpp on the CPU-only run.
+
+### Paired ARM64 Qwen3.5 DeltaNet state tiles
+
+The ARM64 recurrence shares each key and query broadcast across two
+eight-channel state tiles. Prediction reads the state. Update repeats
+the same rounded decay multiply before writing the new state, preserving
+the float32 accumulation order and the packed state layout.
+
+The M2 Pro used eight CPU workers, Go 1.27.5, and the same Qwen3.5-9B
+Q4_K_M checkpoint. The recurrence probe rotated across 32 resident heads.
+The decode column uses the warm 64-step crossover. Prefill at 512 tokens
+uses three interleaved independent runs through the first generated token.
+
+| Workload | Original | Paired tiles | llama.cpp b13304 |
+| --- | ---: | ---: | ---: |
+| 128-wide recurrence per head | 4.41 µs | 2.50 µs | — |
+| Decode | 17.31 tok/s | 17.52 tok/s | 21.10 tok/s |
+| Prefill 512 tokens | 53.05 input tok/s | 57.24 input tok/s | 95.02 input tok/s |
+
+The warm 64-step crossover had a 1.8% median paired decode gain.
+A shorter 18-round crossover measured a 0.53% median paired decode
+gain for two tiles and a 0.13% loss for four tiles. Four tiles ran
+faster in the isolated recurrence probe. Checkpoint timings varied across
+runs. All checked decode logits and prefill predictions on both the 9B
+and 2B checkpoints matched bit for bit.

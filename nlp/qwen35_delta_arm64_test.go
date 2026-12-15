@@ -9,7 +9,7 @@ import (
 )
 
 func TestQwen35OrderedDeltaHead(t *testing.T) {
-	for _, width := range []int{7, 8, 24, 128} {
+	for _, width := range []int{7, 8, 16, 24, 32, 48, 64, 96, 128} {
 		t.Run(fmt.Sprint(width), func(t *testing.T) {
 			rng := rand.New(rand.NewPCG(19, 83))
 			randomize := func(dst []float32) {
