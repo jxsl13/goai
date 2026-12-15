@@ -49,6 +49,29 @@ type generationRequest struct {
 	logprobs bool
 	// reasoning moves a chat reply's thinking block to reasoning_content.
 	reasoning *reasoningTags
+	// prefill is the continued final assistant message, which a
+	// non-streamed reply repeats before the generated text as llama-server
+	// does.
+	prefill *prefillText
+}
+
+type prefillText struct{ content, reasoning string }
+
+// continuation decides, as llama-server, whether the final assistant message
+// is continued and whether a generation prompt follows the conversation.
+func (s *server) continuation(req completionRequest) (continueFinal, addGeneration bool, err error) {
+	addGeneration = req.AddGenerationPrompt == nil || *req.AddGenerationPrompt
+	continueFinal = req.ContinueFinalMessage != nil && *req.ContinueFinalMessage
+	if n := len(req.Messages); !continueFinal && !s.cfg.Generation.NoAssistantPrefill && req.Messages[n-1].Role == "assistant" {
+		if n >= 2 && req.Messages[n-2].Role == "assistant" {
+			return false, false, fmt.Errorf("cannot have 2 or more assistant messages at the end of the list")
+		}
+		continueFinal, addGeneration = true, false
+	}
+	if continueFinal && addGeneration {
+		return false, false, fmt.Errorf("cannot set both add_generation_prompt and continue_final_message to true")
+	}
+	return continueFinal, addGeneration, nil
 }
 
 // reasoningTags are the thinking markers of a chat reply; opened reports
@@ -58,8 +81,11 @@ type generationRequest struct {
 type reasoningTags struct {
 	open, close string
 	opened      bool
-	extract     bool
-	prefix      string
+	// atTag reports that the prompt ends right after the open tag, so the
+	// whitespace that starts the reply is dropped from the reasoning.
+	atTag   bool
+	extract bool
+	prefix  string
 }
 
 // maxTopLogprobs is the most candidates the batch scheduler reports.
@@ -110,9 +136,13 @@ func (s *server) prepare(req completionRequest, chat bool) (generationRequest, e
 			return out, fmt.Errorf("chat completions require messages")
 		}
 		prompt, out.tools, out.reasoning, err = s.chatPrompt(req)
+		if err == nil {
+			out.prefill, err = s.prefillText(req)
+		}
 	} else {
 		if len(req.Messages) != 0 || len(req.Tools) != 0 || hasJSONValue(req.ToolChoice) ||
 			req.MaxCompletionTokens != nil || req.ParallelToolCalls != nil || req.ReasoningEffort != nil || req.ReasoningFormat != nil ||
+			req.ContinueFinalMessage != nil || req.AddGenerationPrompt != nil ||
 			req.ChatTemplateKwargs != nil || len(req.Modalities) != 0 {
 			return out, fmt.Errorf("chat parameters are unsupported on /v1/completions")
 		}
@@ -462,12 +492,33 @@ func (s *server) chatPrompt(req completionRequest) ([]int, []json.RawMessage, *r
 	if !ok {
 		return prompt, tools, nil, nil
 	}
+	// The prompt ends inside a thinking block when its last open tag follows
+	// its last close tag: a thinking generation prompt or a continued thought.
 	tags := &reasoningTags{open: open, close: close, extract: extract,
-		opened: strings.HasSuffix(strings.TrimRight(text, reasoningSpace), open)}
+		opened: strings.LastIndex(text, open) > strings.LastIndex(text, close),
+		atTag:  strings.HasSuffix(strings.TrimRight(text, reasoningSpace), open)}
 	if tags.opened && !extract {
 		tags.prefix = text[strings.LastIndex(text, open):]
 	}
 	return prompt, tools, tags, nil
+}
+
+// prefillText is the continued final message the reply repeats; nil when
+// the reply does not continue one. renderChat has validated the request.
+func (s *server) prefillText(req completionRequest) (*prefillText, error) {
+	continueFinal, _, err := s.continuation(req)
+	if err != nil || !continueFinal {
+		return nil, err
+	}
+	last := req.Messages[len(req.Messages)-1]
+	content, err := messageText(last.Content)
+	if err != nil {
+		return nil, err
+	}
+	if content == "" && last.ReasoningContent != nil && *last.ReasoningContent != "" {
+		return &prefillText{reasoning: *last.ReasoningContent}, nil
+	}
+	return &prefillText{content: content}, nil
 }
 
 func (s *server) renderChat(req completionRequest) ([]int, []json.RawMessage, string, error) {
@@ -567,7 +618,17 @@ func (s *server) renderChat(req completionRequest) ([]int, []json.RawMessage, st
 	if noTools {
 		tools = nil
 	}
-	options := []nlp.ChatRenderOption{nlp.WithGenerationPrompt(), nlp.WithChatTools(tools...)}
+	continueFinal, addGeneration, err := s.continuation(req)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	options := []nlp.ChatRenderOption{nlp.WithChatTools(tools...)}
+	if addGeneration {
+		options = append(options, nlp.WithGenerationPrompt())
+	}
+	if continueFinal {
+		options = append(options, nlp.WithContinueFinalMessage())
+	}
 	thinking, err := requestThinking(req, tpl, s.cfg.Generation.EnableThinking)
 	if err != nil {
 		return nil, nil, "", err

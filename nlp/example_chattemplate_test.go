@@ -133,3 +133,18 @@ func ExampleChatTemplate_ReasoningTags() {
 	// <think> </think> true
 	// false
 }
+
+// WithContinueFinalMessage ends the prompt inside a final assistant message,
+// so the model continues it instead of starting a new reply.
+func ExampleWithContinueFinalMessage() {
+	tpl, _ := nlp.NewChatTemplate("chatml")
+	prompt, err := tpl.Render([]nlp.ChatMessage{
+		{Role: "user", Content: "Count to five."},
+		{Role: "assistant", Content: "one, two,"},
+	}, nlp.WithContinueFinalMessage())
+	if err != nil {
+		panic(err)
+	}
+	fmt.Printf("%q\n", prompt)
+	// Output: "<|im_start|>user\nCount to five.<|im_end|>\n<|im_start|>assistant\none, two,"
+}
