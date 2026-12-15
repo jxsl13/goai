@@ -869,3 +869,15 @@ were 51.95 and 52.71 input tok/s through the first generated token. The
 2B timing varied between the two measurement methods. Eight generated
 logit rows after prefill and all 64 standalone decode logit rows matched
 bit for bit on both checkpoints.
+
+### Precomputed additive bias for resident Q5_K
+
+Resident Q5_K stores the additive affine bias when it packs each weight block.
+Decode can pass it directly to the fused multiply-add. Each packed block
+occupies 336 bytes.
+
+On the M2 Pro, six paired 64-token runs in one loaded Qwen3.5-9B Q4_K_M
+process measured a 4.10% median paired gain at eight workers. Separate-process
+medians were 16.81 and 17.06 decode tok/s. All 64 decode logit rows and the
+first prediction after 128-token prefill matched bit for bit on the 9B and
+2B checkpoints.
