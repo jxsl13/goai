@@ -6000,13 +6000,17 @@ void* mtl_devbuf_upload(const void* data, int nbytes) {
 }
 
 // Allocate a retained zeroed Shared buffer without first materializing an equal-size
-// Go slice. Metal does not promise newBufferWithLength contents, so zero explicitly.
+// Go slice. Reading contents for memset can autorelease the buffer to keep
+// the returned pointer alive. Drain that temporary reference here so a
+// decoder's explicit Release can reclaim KV and recurrent state immediately.
 void* mtl_devbuf_alloc_zero(int nbytes) {
-    if (ensure_init() != 0 || nbytes <= 0) return NULL;
-    id<MTLBuffer> buf = [gDevice newBufferWithLength:(size_t)nbytes options:MTLResourceStorageModeShared];
-    if (buf == nil) return NULL;
-    memset(buf.contents, 0, (size_t)nbytes);
-    return (__bridge_retained void*)buf;
+    @autoreleasepool {
+        if (ensure_init() != 0 || nbytes <= 0) return NULL;
+        id<MTLBuffer> buf = [gDevice newBufferWithLength:(size_t)nbytes options:MTLResourceStorageModeShared];
+        if (buf == nil) return NULL;
+        memset(buf.contents, 0, (size_t)nbytes);
+        return (__bridge_retained void*)buf;
+    }
 }
 
 int mtl_devbuf_download(void* handle, void* dst, int nbytes) {

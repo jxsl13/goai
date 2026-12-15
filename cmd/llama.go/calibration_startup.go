@@ -84,6 +84,7 @@ func makeStartupPlan(ctx context.Context, raw *gguf.RawFileHandle, path string, 
 			}
 			report.Source = "observed cache"
 		default:
+			deadline := time.Now().Add(cfg.planning.calibrateBudget)
 			measured, err = probeCalibration(ctx, raw, cfg, initial, host, model, tokenizer, log)
 			if ctx.Err() != nil {
 				return startupPlan{}, ctx.Err()
@@ -100,7 +101,7 @@ func makeStartupPlan(ctx context.Context, raw *gguf.RawFileHandle, path string, 
 			case len(cfg.planning.observed) > 0:
 				report.Source = "observed cache"
 			}
-			if err := report.refreshAfterCalibration(ctx, fallbackConfig, hwprobe.Probe); err != nil {
+			if err := report.refreshAfterCalibration(ctx, fallbackConfig, deadline, hwprobe.Probe); err != nil {
 				return startupPlan{}, err
 			}
 			host = report.Host
@@ -151,22 +152,32 @@ func (s *startupPlan) refreshMemory(current hwprobe.Host, cfg settings) error {
 	return err
 }
 
-// A temporary decoder can affect the cached host VM sample for up to a
-// second. Retry a failed fit through the next sampling window.
-func (s *startupPlan) refreshAfterCalibration(ctx context.Context, cfg settings, probe func() (hwprobe.Host, error)) error {
+// Host VM statistics can include the temporary decoder for up to a second
+// after Metal releases it. Retry a failed fit, or a smaller successful fit
+// while calibration still has time. Always use the most recent budget.
+func (s *startupPlan) refreshAfterCalibration(ctx context.Context, cfg settings, deadline time.Time, probe func() (hwprobe.Host, error)) error {
 	const retries = 5
+	const interval = 250 * time.Millisecond
+	before := s.Plan
 	for attempt := 0; ; attempt++ {
 		current, err := probe()
 		if err != nil {
 			return fmt.Errorf("llama.go: refresh Metal memory after calibration: %w", err)
 		}
-		if err := s.refreshMemory(current, cfg); err == nil || attempt == retries {
+		err = s.refreshMemory(current, cfg)
+		if attempt == retries {
 			return err
+		}
+		if err == nil {
+			reduced := s.Plan.Capacity < before.Capacity || s.Plan.MaxContext < before.MaxContext || s.Plan.PoolTokens < before.PoolTokens
+			if !reduced || time.Until(deadline) < interval {
+				return nil
+			}
 		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(250 * time.Millisecond):
+		case <-time.After(interval):
 		}
 	}
 }
