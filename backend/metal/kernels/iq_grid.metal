@@ -222,7 +222,12 @@ kernel void iq_grid_decode(device const float4 *input [[buffer(0)]],
     constexpr ushort lanesPerRow = 8;
     const ushort entries = format == 18 ? 256 : format == 16 || format == 21 ? 512 :
                            format == 17 ? 1024 : 2048;
-    if (paired_signed_grid()) {
+    if (ternary_grid()) {
+        // Copy four IQ1 entries at a time before any lane looks up a code.
+        device const packed_ulong4 *source = (device const packed_ulong4 *)grid;
+        threadgroup packed_ulong4 *dest = (threadgroup packed_ulong4 *)local;
+        for (uint i = tid; i < entries / 4; i += 32 * groups) dest[i] = source[i];
+    } else if (paired_signed_grid()) {
         device const packed_uint4 *source = (device const packed_uint4 *)grid;
         threadgroup packed_uint4 *pairs = (threadgroup packed_uint4 *)local;
         for (uint i = tid; i < entries / 2; i += 32 * groups) pairs[i] = source[i];
