@@ -346,12 +346,13 @@ func (b *batchedMetalDecoder) recordQwen35Layers(r recorder, attention metalBatc
 			return err
 		}
 	}
-	for i, layer := range d.blocks {
-		if cacheOnly && i == len(d.blocks)-1 && layer.dnet == nil && b.paged != nil {
+	for i := range d.blocks {
+		if cacheOnly && i == len(d.blocks)-1 && d.blocks[i].dnet == nil && b.paged != nil {
 			if appendKV, ok := r.(metalPagedKVAppender); ok {
-				return b.recordPagedQwen35KV(r, appendKV, layer, i, rows, states)
+				return b.recordPagedQwen35KV(r, appendKV, i, rows, states)
 			}
 		}
+		layer := d.blocks[i]
 		var err error
 		if layer.dnet != nil && len(spans) != 0 {
 			err = d.recordQwen35SlotDelta(r, grouped, s, layer, spans, zero, temp)
@@ -448,10 +449,11 @@ type metalPagedKVAppender interface {
 		kvHeads, dk, rotaryDim, tableStride int, posDiv float32, interleaved bool) error
 }
 
-func (b *batchedMetalDecoder) recordPagedQwen35KV(r recorder, appendKV metalPagedKVAppender, layer block, index, rows int, states []uint32) error {
+func (b *batchedMetalDecoder) recordPagedQwen35KV(r recorder, appendKV metalPagedKVAppender, index, rows int, states []uint32) error {
 	d := b.model
+	layer := &d.blocks[index]
 	return firstErr(
-		d.recordAttnNorm(r, layer, rows),
+		d.recordAttnNorm(r, *layer, rows),
 		recordBarrier(r),
 		layer.wk.record(r, d.xn.b, d.k.b, rows),
 		layer.wv.record(r, d.xn.b, d.v_.b, rows),
