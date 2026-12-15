@@ -36,7 +36,7 @@ type settings struct {
 	aliases                                   []string
 	httpTimeout                               time.Duration
 	strictModelName                           bool
-	metrics                                   bool
+	metrics, warmup                           bool
 	port, totalContext, parallel, slotContext int
 	batchSize, microBatch, threads            int
 	infillBatch                               int  // --batch-size when given, for /infill's prefix and suffix
@@ -134,6 +134,14 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	fs.BoolVar(&cfg.spmInfill, "spm-infill", false, "use the suffix/prefix/middle order for /infill instead of prefix/suffix/middle")
 	fs.IntVar(&cfg.microBatch, "ubatch-size", 0, "maximum prompt chunk in tokens, 0 to choose automatically")
 	fs.BoolVar(&cfg.unifiedKV, "kv-unified", false, "share one paged KV pool across generation slots")
+	fs.BoolVar(&cfg.warmup, "warmup", true, "run one model step before accepting requests")
+	fs.BoolFunc("no-warmup", "skip the serving model warmup", func(value string) error {
+		disabled, err := strconv.ParseBool(value)
+		if err == nil {
+			cfg.warmup = !disabled
+		}
+		return err
+	})
 	fs.BoolVar(&cfg.cachePrompt, "cache-prompt", true, "reuse matching prompt prefixes by default")
 	fs.BoolFunc("no-cache-prompt", "evaluate prompts from scratch by default", func(value string) error {
 		disabled, err := strconv.ParseBool(value)
@@ -742,6 +750,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		}
 	}
 	delete(cfg.userSet, "no-cache-prompt")
+	delete(cfg.userSet, "no-warmup")
 	return cfg, nil
 }
 

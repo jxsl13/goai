@@ -198,6 +198,12 @@ func loadServeModel(ctx context.Context, raw *gguf.RawFileHandle, modelPath stri
 		var closeEmbedding func()
 		model, closeEmbedding, err = openEmbeddingModel(raw, cfg)
 		release = func(bool) { closeEmbedding() }
+		if err == nil && cfg.warmup {
+			if _, warmErr := model.Embedder.Embed(ctx, [][]int{{warmupToken(raw.Metadata)}}); warmErr != nil {
+				closeEmbedding()
+				return model, nil, props, fmt.Errorf("llama.go: embedding warmup: %w", warmErr)
+			}
+		}
 		props.TotalSlots = 1
 	} else {
 		var n int
@@ -215,6 +221,12 @@ func loadServeModel(ctx context.Context, raw *gguf.RawFileHandle, modelPath stri
 			engine, contextLimit, openErr := openCPUEngine(raw, cfg, n)
 			if openErr != nil {
 				return model, nil, props, openErr
+			}
+			if cfg.warmup {
+				if _, warmErr := engine.model.Generate([]int{warmupToken(raw.Metadata)}, 1, nlp.Greedy()); warmErr != nil {
+					engine.close()
+					return model, nil, props, fmt.Errorf("llama.go: CPU warmup: %w", warmErr)
+				}
 			}
 			model.Context, model.Engine = contextLimit, engine
 			release = func(bool) { engine.close() }
@@ -255,6 +267,16 @@ func loadServeModel(ctx context.Context, raw *gguf.RawFileHandle, modelPath stri
 	}
 	props.Context = model.Context
 	return model, release, props, nil
+}
+
+func warmupToken(meta map[string]any) int {
+	tokens, _ := meta["tokenizer.ggml.tokens"].([]any)
+	for _, key := range []string{"tokenizer.ggml.bos_token_id", "tokenizer.ggml.eos_token_id", "tokenizer.ggml.cls_token_id"} {
+		if id, ok := metadataInt(meta[key]); ok && id < len(tokens) {
+			return id
+		}
+	}
+	return 0
 }
 
 func modelConfig(raw *gguf.RawFileHandle, templateOverride string) (serve.Config, int, error) {

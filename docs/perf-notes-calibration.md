@@ -1017,3 +1017,23 @@ fell from 14.72 to 13.03 GiB. The last two used 256 rows to preserve
 capacity. All three returned the same eight greedy tokens. Stable
 plans across changing memory pressure and the other model sweeps
 remain open in #1928.
+
+### Serving warmup and time to first text (#1877)
+
+On M2 Pro with Go 1.27.5, fresh llama.go processes alternated the default
+one-token warmup and `--no-warmup` with `--calibrate off -np 1 -c 2048`.
+The loopback client polled health every 5 ms, checked metrics, then streamed
+eight greedy tokens for “The capital of France is” with prompt reuse off.
+Readiness starts at process launch. First text starts at request submission
+and ends at the first nonempty text event. Times are medians in milliseconds.
+
+| Q4_K_M model | Pairs | Ready, off | Ready, on | First text, off | First text, on |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Qwen3-8B | 4 | 87.84 | 148.49 | 107.04 | 73.86 |
+| Qwen3.5-9B | 3 | 96.57 | 160.98 | 101.17 | 84.24 |
+
+All outputs matched within each model. Warmup reduced the first client's
+wait but increased total time from launch to first text. In a separate
+alternating trial a two-token prefill added 21.20 and 11.87 ms to readiness
+over one decode step, saving only 2.27 and 0.82 ms at first text. The
+default uses one step. These trials did not measure steady-state throughput.

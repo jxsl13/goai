@@ -36,6 +36,15 @@ func openPlannedEngine(raw *gguf.RawFileHandle, cfg settings, startup startupPla
 		restoreCache()
 		return metalEngine{}, err
 	}
+	// Warm the serving decoder before the scheduler owns it. A disposable
+	// sequence keeps warmup out of prompt reuse, metrics and admission samples.
+	if cfg.warmup {
+		if err := warmMetalDecoder(dec, int32(warmupToken(raw.Metadata))); err != nil {
+			dec.Close()
+			restoreCache()
+			return metalEngine{}, fmt.Errorf("llama.go: Metal warmup: %w", err)
+		}
+	}
 	config := plannedSchedulerConfig(cfg, plan)
 	engine := metalEngine{context: dec.Ctx(), restoreCache: restoreCache, startup: startup}
 	if plan.Admission.Adaptive {
@@ -61,6 +70,16 @@ func openPlannedEngine(raw *gguf.RawFileHandle, cfg settings, startup startupPla
 		engine.stopMonitor = func() { cancel(); <-done }
 	}
 	return engine, nil
+}
+
+func warmMetalDecoder(dec gpudecode.BatchedLlama, token int32) error {
+	seq := dec.NewSequence()
+	if seq == nil {
+		return fmt.Errorf("no free sequence")
+	}
+	defer seq.Release()
+	_, err := dec.Decode([]gpudecode.BatchSequence{seq}, []int32{token})
+	return err
 }
 
 func (e metalEngine) close(clean bool) {
