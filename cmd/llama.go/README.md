@@ -397,3 +397,20 @@ Use `--ignore-eos` to mask the model's end-of-generation tokens for
 fixed-length runs. A request can override it with `"ignore_eos": false`
 or `true`. Stop strings and the output token limit still apply.
 Structured output requires EOS to end its grammar.
+
+## Reranking
+
+`--rerank` (or `--reranking`, `LLAMA_ARG_RERANKING`) serves llama-server's
+`/rerank`, `/reranking`, `/v1/rerank` and `/v1/reranking` with a reranking
+GGUF such as Qwen3-Reranker: it implies `--embedding --pooling rank`. Each
+document is scored with the model's `tokenizer.chat_template.rerank` prompt
+and its `cls.output` classifier. Requests with `documents` get Jina's reply
+(`results` with `relevance_score`, `usage`), and requests with `texts` get
+TEI's (a bare array with `score`, and `text` when `return_text` is set);
+`top_n` keeps the best documents. Unlike llama-server, llama.go refuses a
+query or document that contains control tokens instead of parsing them into
+the prompt.
+
+```bash
+llama.go -m qwen3-reranker-0.6b-q8_0.gguf --rerank
+```

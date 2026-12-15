@@ -556,6 +556,20 @@ func TestMappedDenseMetalGGUF(t *testing.T) {
 					t.Fatal("invalid embedding output shape")
 				}
 				check("encoder final row", last[0], hidden[0][(rows-1)*cfg.Dim:])
+				// Include duplicate prompts, a single private token and a longer
+				// suffix that must overwrite the preceding document's KV.
+				inputs := [][]int{prompt, append(slices.Clone(prompt[:rows-1]), 17, 91, 4), prompt}
+				got, err := encoder.(*causalMetalEncoder).ForwardLastBatch(inputs)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for i, input := range inputs {
+					want, err := encoder.ForwardBatch([][]int{input})
+					if err != nil {
+						t.Fatal(err)
+					}
+					check("shared encoder prefix", got[i], want[0][(len(input)-1)*cfg.Dim:])
+				}
 			}
 
 			for _, pagedBytes := range []int64{0, 32 << 20} {

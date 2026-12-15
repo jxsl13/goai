@@ -5,6 +5,7 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 ## [Unreleased]
 
 - Speculative decoding with a separate draft model: `gpu.SpeculativeDraft` with `gpu.BatchSchedulerConfig.Draft` (`gpu.DraftModel`) drafts with a smaller attention-only model of the same vocabulary, verifies with the target and rolls the draft's KV back to the accepted prefix, and `llama.go` accepts llama-server's `--spec-draft-model`/`-md`, `--spec-type draft-simple`, `--spec-draft-n-max`, `--spec-draft-n-min` and `--spec-draft-p-min` (#1877).
+- Reranking: `llama.go --rerank` serves llama-server's `/rerank`, `/reranking`, `/v1/rerank` and `/v1/reranking` (Jina and TEI formats, `top_n`, `return_text`) with rank-pooled rerankers such as Qwen3-Reranker, and `serve.Config.Reranking` adds the endpoints to any embedding engine (#1877).
 
 - Control vectors, as llama.cpp's: `nlp.ReadControlVectorGGUF` / `nlp.ControlVectorFromGGUF` read `direction.N` files into an `nlp.ControlVector` (with `Add` and `Range`), `gpu.WithMetalControlVector` adds the directions after each layer of the batched Metal decoder (dense and Qwen3.5), and `llama.go` accepts `--control-vector`, `--control-vector-scaled` and `--control-vector-layer-range START END` (#1877).
 

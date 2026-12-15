@@ -1491,3 +1491,76 @@ With request order held fixed, replaying jobs 33–48 as one paged
 batch produced identical IDs for all 4,096 generated tokens and
 bit-identical final float32 logits. This includes job 39. The cause
 of the concurrent HTTP difference remains unresolved.
+
+### Replaying request 39 and changing active width (#1928)
+
+We traced the 64-client short workload with both versions of the Q4_K
+shader from #2109. All 64 text hashes matched on this replay. Request
+39 reused 96 tokens, appended 31 and sampled from the last prompt token.
+It ran at widths 15 and 16. The row positions and all 256 emitted IDs
+matched between builds.
+
+We then held the recorded row positions and widths fixed in a paged
+decoder. With either shader, processing 127 tokens in one prompt pass
+reproduced one historical text hash. Processing 96 tokens, sharing the
+committed pages and recurrent state, then appending 31 tokens reproduced
+the other. The first different choice was token 45. Splitting the first
+96 tokens into 32 + 32 + 32 or 64 + 32 gave the same result as 96 + 31.
+These tests show that prompt processing can produce both responses.
+The earlier runs lack the prefix creation trace needed to identify the
+exact cause in those runs.
+
+Separately, mapped projections changed arithmetic across eight rows.
+The M2 Pro now uses float32 accumulation for single-tile Q4_K and Q6_K
+as well as wider batches. Eligible mapped Q5_K projections at 3–8 rows
+use the same half inputs and float32 accumulation as at 9–16 rows.
+Ordinary Q5_K projections retain their one-tile float inputs.
+
+We fed the same 127-token prefill and subsequent input tokens from
+request 39 to Qwen3.5-9B Q4_K_M at 4, 8 and 16 streams. Each step used
+the recorded token so a different choice could not change later inputs.
+The table compares the first stream against the 16-stream logits across
+256 steps. Both smaller widths gave the same measurements.
+
+| M2 Pro projection policy | Matching greedy choices | Relative L2 error | Max absolute error |
+| --- | ---: | ---: | ---: |
+| `1eb2d7376` | 255/256 | 0.09318% | 0.14731 |
+| Float32 accumulation for Q4_K and Q6_K | 255/256 | 0.05591% | 0.10685 |
+| Also align Q5_K inputs | 256/256 | 0.04638% | 0.06142 |
+
+The model logits still differ across widths. The projection regression
+checks exact output bits against 32 rows for the affected formats,
+including ragged output columns and both sides of the tile boundary.
+
+Three alternating process pairs per Q4_K_M model compared the complete
+change with `1eb2d7376` on M2 Pro and Go 1.27.5. Each paged stream
+started with 32 prompt tokens and eight warm-up steps before 32 timed
+greedy steps. Rates are median total tokens/s and changes are median
+paired gains. The 16-stream controls matched token IDs and final logits
+bit for bit. Smaller batches can change their choices with the new
+rounding policy.
+
+| Model | Streams | Previous | Updated | Paired change |
+| --- | ---: | ---: | ---: | ---: |
+| Qwen3.5-9B | 4 | 76.79 | 78.19 | +1.78% |
+| Qwen3.5-9B | 8 | 145.86 | 148.41 | +1.70% |
+| Qwen3.5-9B | 16 | 182.38 | 182.31 | −0.15% |
+| Qwen3-8B | 4 | 89.26 | 89.26 | −0.04% |
+| Qwen3-8B | 8 | 176.32 | 176.68 | +0.21% |
+| Qwen3-8B | 16 | 228.16 | 228.00 | −0.13% |
+
+One traced short-chat replay per build and client cap used the
+Qwen3.5-9B checkpoint above, Transformers 5.27.1, 16 automatic slots,
+a 22,528-token shared pool and a 32-row mixed prompt chunk. Each run
+completed all 64 requests with 256 output tokens each.
+
+| Clients | Previous tok/s | Updated tok/s | Previous median stream ITL | Updated median stream ITL |
+| ---: | ---: | ---: | ---: | ---: |
+| 8 | 132.03 | 133.98 | 55.21 ms | 53.89 ms |
+| 64 | 161.33 | 162.28 | 88.92 ms | 88.60 ms |
+
+At eight clients, 19 response text hashes changed between builds.
+At 64 clients, one changed. Comparing the two client caps within each
+build, agreement rose from 47/64 to 61/64. Requests 23, 39 and 41 still
+differed across caps in the updated build. This measures consistency,
+not answer quality. Scheduling and prompt chunking can vary across runs.
