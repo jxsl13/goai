@@ -76,6 +76,8 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	var offload string
 	var loadMode string
 	var reasoning, reasoningFormat, reasoningEffort, templateFile string
+	reasoningBudget := -1
+	var reasoningBudgetMessage string
 	prefillAssistant := true
 	var skipChatParsing bool
 	var special bool
@@ -228,6 +230,8 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	})
 
 	fs.StringVar(&reasoning, "reasoning", "auto", "default thinking mode: on, off, or auto (enable when the template supports it)")
+	fs.IntVar(&reasoningBudget, "reasoning-budget", -1, "token budget for thinking: -1 for unrestricted, 0 to end it at once")
+	fs.StringVar(&reasoningBudgetMessage, "reasoning-budget-message", "", "message written before the end of a thinking block whose budget is spent")
 	fs.StringVar(&reasoningEffort, "reasoning-effort", "default", "reasoning effort level given to the chat template, such as low or xhigh; default keeps the template default")
 	fs.StringVar(&reasoningFormat, "reasoning-format", "auto", "how chat replies return thinking: none leaves it in content; auto, deepseek or deepseek-legacy move it to reasoning_content")
 	var templateKwargs string
@@ -372,6 +376,8 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		{"reasoning", "LLAMA_ARG_REASONING", []string{"rea"}},
 		{"reasoning-format", "LLAMA_ARG_THINK", nil},
 		{"reasoning-effort", "LLAMA_ARG_REASONING_EFFORT", nil},
+		{"reasoning-budget", "LLAMA_ARG_THINK_BUDGET", nil},
+		{"reasoning-budget-message", "LLAMA_ARG_THINK_BUDGET_MESSAGE", nil},
 		{"shard", "LLAMA_ARG_SHARD", []string{"ple"}},
 		{"skip-chat-parsing", "LLAMA_ARG_SKIP_CHAT_PARSING", nil},
 		{"special", "", []string{"sp"}},
@@ -548,6 +554,13 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	// llama-server preserves reasoning unless told otherwise, also where the
 	// template's own default drops it (Granite 4.2).
 	cfg.generation.PreserveReasoning = &reasoningPreserve
+	if reasoningBudget < -1 {
+		return cfg, fmt.Errorf("llama.go: --reasoning-budget must be -1 or more")
+	}
+	if reasoningBudget >= 0 {
+		cfg.generation.ReasoningBudget = &reasoningBudget
+	}
+	cfg.generation.ReasoningBudgetMessage = reasoningBudgetMessage
 	if reasoningEffort != "default" {
 		cfg.generation.ReasoningEffort = reasoningEffort
 	}

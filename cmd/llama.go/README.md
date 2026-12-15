@@ -96,6 +96,14 @@ instructions and refuses other levels, as llama-server does.
 `--reasoning-effort LEVEL` (`LLAMA_ARG_REASONING_EFFORT`) sets the level for
 requests without one and, like llama-server's option, leaves the thinking
 mode alone; `default` keeps the template's default.
+`--reasoning-budget N` (`LLAMA_ARG_THINK_BUDGET`) limits a thinking block to
+N tokens, counting a newline the prompt adds after the opening tag, as
+llama-server does: once they are spent, llama.go finishes the current
+character and forces `--reasoning-budget-message` (`LLAMA_ARG_THINK_BUDGET_MESSAGE`)
+followed by the closing tag. `0` closes the block at once and `-1` (the
+default) leaves it unrestricted. Requests override both with
+`reasoning_budget_tokens` (or `thinking_budget_tokens`) and
+`reasoning_budget_message`.
 `--skip-chat-parsing` (`LLAMA_ARG_SKIP_CHAT_PARSING`) returns everything the
 model writes as `content`, as llama-server does: the prompt still declares
 tools and opens thinking, but replies are not split into `reasoning_content`
