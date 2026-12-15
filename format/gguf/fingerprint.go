@@ -1,12 +1,10 @@
 package gguf
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"hash"
-	"io"
 	"os"
 )
 
@@ -25,47 +23,73 @@ func (h *RawFileHandle) Fingerprint() ([sha256.Size]byte, error) {
 	if h == nil || h.owner == nil || len(h.owner.parts) == 0 {
 		return [sha256.Size]byte{}, errors.New("gguf: checkpoint fingerprint unavailable")
 	}
-	digest := sha256.New()
+	digest := fingerprintHash{Hash: sha256.New()}
 	for _, part := range h.owner.parts {
-		if err := part.hash(digest); err != nil {
+		if err := part.hash(&digest); err != nil {
 			return [sha256.Size]byte{}, err
 		}
 	}
 	return [sha256.Size]byte(digest.Sum(nil)), nil
 }
 
-func (p fingerprintPart) hash(digest hash.Hash) error {
-	if p.mapped != nil {
-		return p.hashSections(digest, bytes.NewReader(p.mapped), int64(len(p.mapped)))
-	}
-	file, err := os.Open(p.path)
-	if err != nil {
-		return err
-	}
-	defer file.Close()
-	info, err := file.Stat()
-	if err != nil {
-		return err
-	}
-	if !os.SameFile(info, p.info) || info.Size() != p.info.Size() || !info.ModTime().Equal(p.info.ModTime()) {
-		return errors.New("gguf: checkpoint changed since open")
-	}
-	return p.hashSections(digest, file, info.Size())
+// Reuse the header and buffered I/O scratch across all shards. Mapped
+// checkpoints feed their sampled byte ranges directly to SHA-256.
+type fingerprintHash struct {
+	hash.Hash
+	header [16]byte
+	buf    []byte
 }
 
-func (p fingerprintPart) hashSections(digest hash.Hash, data io.ReaderAt, size int64) error {
+func (p fingerprintPart) hash(digest *fingerprintHash) error {
+	size := int64(len(p.mapped))
+	var file *os.File
+	if p.mapped == nil {
+		var err error
+		file, err = os.Open(p.path)
+		if err != nil {
+			return err
+		}
+		defer file.Close()
+		info, err := file.Stat()
+		if err != nil {
+			return err
+		}
+		if !os.SameFile(info, p.info) || info.Size() != p.info.Size() || !info.ModTime().Equal(p.info.ModTime()) {
+			return errors.New("gguf: checkpoint changed since open")
+		}
+		size = info.Size()
+	}
 	if p.dataOffset < 0 || p.dataOffset > size {
 		return errors.New("gguf: invalid checkpoint tensor offset")
 	}
-	header := binary.LittleEndian.AppendUint64(nil, uint64(size))
-	header = binary.LittleEndian.AppendUint64(header, uint64(p.dataOffset))
-	digest.Write(header)
+	binary.LittleEndian.PutUint64(digest.header[:8], uint64(size))
+	binary.LittleEndian.PutUint64(digest.header[8:], uint64(p.dataOffset))
+	digest.Write(digest.header[:])
 	const sample = 1 << 20
-	head := min(size, p.dataOffset+min(sample, size-p.dataOffset))
-	if _, err := io.CopyN(digest, io.NewSectionReader(data, 0, head), head); err != nil {
+	head := p.dataOffset + min(sample, size-p.dataOffset)
+	tail := max(head, size-sample)
+	if p.mapped != nil {
+		digest.Write(p.mapped[:head])
+		digest.Write(p.mapped[tail:])
+		return nil
+	}
+	if err := digest.writeRange(file, 0, head); err != nil {
 		return err
 	}
-	tail := max(head, size-sample)
-	_, err := io.CopyN(digest, io.NewSectionReader(data, tail, size-tail), size-tail)
-	return err
+	return digest.writeRange(file, tail, size)
+}
+
+func (d *fingerprintHash) writeRange(file *os.File, start, end int64) error {
+	if d.buf == nil {
+		d.buf = make([]byte, 32<<10)
+	}
+	for start < end {
+		chunk := d.buf[:min(int64(len(d.buf)), end-start)]
+		if _, err := file.ReadAt(chunk, start); err != nil {
+			return err
+		}
+		d.Write(chunk)
+		start += int64(len(chunk))
+	}
+	return nil
 }

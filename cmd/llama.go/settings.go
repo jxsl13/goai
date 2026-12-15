@@ -47,6 +47,7 @@ type settings struct {
 	loraOptions                               []gpu.MetalBatchOption
 	loraLayout                                string
 	lora                                      []serve.LoRAAdapter // --lora / --lora-scaled, in load order
+	shards                                    []string            // --shard / --ple, extra model GGUFs
 	pooling                                   string
 	normalize                                 int
 	explicitNormalize, explicitBatch          bool
@@ -255,6 +256,15 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		}
 		return err
 	})
+	fs.Func("shard", "extra GGUF shards for the model, comma-separated or repeated; they may live in any directory", func(v string) error {
+		for path := range strings.SplitSeq(v, ",") {
+			if path == "" {
+				return fmt.Errorf("empty shard path")
+			}
+			cfg.shards = append(cfg.shards, path)
+		}
+		return nil
+	})
 	fs.Func("lora", "LoRA adapter GGUF at scale 1; comma-separated or repeated for several", func(v string) error {
 		for path := range strings.SplitSeq(v, ",") {
 			if path == "" {
@@ -262,6 +272,14 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 			}
 			cfg.lora = append(cfg.lora, serve.LoRAAdapter{Path: path, Scale: 1})
 		}
+		return nil
+	})
+	fs.Func("lora-modules", "register a LoRA GGUF as NAME=FILE for selection by model name (repeatable)", func(v string) error {
+		name, path, ok := strings.Cut(v, "=")
+		if !ok || strings.TrimSpace(name) == "" || strings.TrimSpace(name) != name || strings.TrimSpace(path) == "" {
+			return fmt.Errorf("expected LoRA NAME=FILE")
+		}
+		cfg.lora = append(cfg.lora, serve.LoRAAdapter{Name: name, Path: path})
 		return nil
 	})
 	fs.Func("lora-scaled", "LoRA adapters as FNAME:SCALE, comma-separated or repeated", func(v string) error {
@@ -343,6 +361,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		{"reasoning", "LLAMA_ARG_REASONING", []string{"rea"}},
 		{"reasoning-format", "LLAMA_ARG_THINK", nil},
 		{"reasoning-effort", "LLAMA_ARG_REASONING_EFFORT", nil},
+		{"shard", "LLAMA_ARG_SHARD", []string{"ple"}},
 		{"skip-chat-parsing", "LLAMA_ARG_SKIP_CHAT_PARSING", nil},
 		{"special", "", []string{"sp"}},
 		{"no-skip-chat-parsing", "", nil},

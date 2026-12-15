@@ -17,6 +17,7 @@ import (
 	"math"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -140,13 +141,16 @@ type Config struct {
 	DisableMetrics bool
 	// LoRA lists the adapters the engine loaded, in load order. Every
 	// request then carries one scale per adapter in gpu.BatchRequest.LoRA:
-	// the request's own "lora" list, or the server-wide scales that
+	// a named model, the request's own "lora" list, or the server-wide scales that
 	// POST /lora-adapters sets.
 	LoRA []LoRAAdapter
 }
 
 // LoRAAdapter describes one adapter loaded by the engine.
 type LoRAAdapter struct {
+	// Name optionally exposes this adapter as a generation model. Selecting
+	// it applies only this adapter at scale 1, independent of server defaults.
+	Name string
 	// Path names the adapter in GET /lora-adapters.
 	Path string
 	// Scale is the starting server-wide scale.
@@ -167,6 +171,7 @@ type server struct {
 	grammarErr      error
 	breakerOnce     sync.Once
 	breakerIDs      []int
+	loraModels      map[string]int
 	loraMu          sync.Mutex
 	loraScales      []float32
 }
@@ -256,7 +261,16 @@ func New(cfg Config) (http.Handler, error) {
 		return nil, fmt.Errorf("serve: LoRA adapters need an inference engine")
 	}
 	s := &server{cfg: cfg, created: time.Now().Unix()}
-	for _, a := range cfg.LoRA {
+	for i, a := range cfg.LoRA {
+		if a.Name != "" {
+			if s.loraModels == nil {
+				s.loraModels = make(map[string]int)
+			}
+			if _, exists := s.loraModels[a.Name]; exists || strings.TrimSpace(a.Name) != a.Name || a.Name == cfg.Model || slices.Contains(cfg.Aliases, a.Name) {
+				return nil, fmt.Errorf("serve: invalid or repeated LoRA model name %q", a.Name)
+			}
+			s.loraModels[a.Name] = i
+		}
 		if !validLoRAScale(a.Scale) {
 			return nil, fmt.Errorf("serve: invalid scale %g for LoRA adapter %q", a.Scale, a.Path)
 		}
@@ -305,6 +319,11 @@ func (s *server) models(w http.ResponseWriter, _ *http.Request) {
 	data := []model{{s.cfg.Model, "model", s.created, "goai"}}
 	for _, alias := range s.cfg.Aliases {
 		data = append(data, model{alias, "model", s.created, "goai"})
+	}
+	for _, a := range s.cfg.LoRA {
+		if a.Name != "" {
+			data = append(data, model{a.Name, "model", s.created, "goai"})
+		}
 	}
 	writeJSON(w, http.StatusOK, struct {
 		Object string  `json:"object"`

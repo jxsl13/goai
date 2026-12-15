@@ -46,6 +46,7 @@ func (s *server) requestLoRA(entries []loraEntry) ([]float32, error) {
 }
 
 type loraAdapterInfo struct {
+	Name  string  `json:"name,omitempty"`
 	ID    int     `json:"id"`
 	Path  string  `json:"path"`
 	Scale float32 `json:"scale"`
@@ -56,7 +57,7 @@ func (s *server) listLoRA(w http.ResponseWriter, _ *http.Request) {
 	s.loraMu.Lock()
 	out := make([]loraAdapterInfo, len(s.cfg.LoRA))
 	for i, a := range s.cfg.LoRA {
-		out[i] = loraAdapterInfo{ID: i, Path: a.Path, Scale: s.loraScales[i]}
+		out[i] = loraAdapterInfo{Name: a.Name, ID: i, Path: a.Path, Scale: s.loraScales[i]}
 	}
 	s.loraMu.Unlock()
 	writeJSON(w, http.StatusOK, out)

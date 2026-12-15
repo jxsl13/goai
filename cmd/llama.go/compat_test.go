@@ -465,3 +465,19 @@ func TestCacheList(t *testing.T) {
 		}
 	}
 }
+
+func TestNamedLoRAFlags(t *testing.T) {
+	cfg, err := parseSettings([]string{"-m", "fixture.gguf", "--lora-modules", "one=a.gguf", "--lora-modules", "two=b=c.gguf"}, io.Discard, noEnvironment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []serve.LoRAAdapter{{Name: "one", Path: "a.gguf"}, {Name: "two", Path: "b=c.gguf"}}
+	if !slices.Equal(cfg.lora, want) {
+		t.Fatalf("got %v, want %v", cfg.lora, want)
+	}
+	for _, bad := range []string{"one", "=a", "one=", " =a"} {
+		if _, err := parseSettings([]string{"-m", "fixture.gguf", "--lora-modules", bad}, io.Discard, noEnvironment); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+}
