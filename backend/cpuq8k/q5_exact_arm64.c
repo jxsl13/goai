@@ -25,22 +25,29 @@ static inline float32x4_t q5_expand_codes(uint8x16_t codes, uint8x16_t lanes) {
                          q5_expand_codes(q, Q5_LANES(8)), \
                          q5_expand_codes(q, Q5_LANES(12))}
 
-// The packed path has finite half scales. Their 11-bit significands,
-// multiplied by a 6-bit group scale and a 5-bit code, fit exactly in
-// float32. An FMA can round the affine subtraction exactly once.
-static inline float32x4_t q5_affine_finite(float32x4_t codes, float gain, float offset) {
-  return vfmaq_n_f32(vdupq_n_f32(-offset), codes, gain);
-}
+typedef enum {
+  q5_subtract_offset,
+  q5_add_bias,
+  q5_fuse_bias,
+} q5_affine_mode;
 
 static inline void q5_mac(float32x4_t sum[4], float32x4_t paired[4], uint8x16_t q,
                           const float *x, const float *y, float gain, float offset,
-                          int pair, int fuse) {
+                          int pair, q5_affine_mode mode) {
   const float32x4_t data[] = Q5_EXPANSION(q);
 #pragma clang loop unroll(full)
   for (int i = 0; i < 4; ++i) {
-    float32x4_t w = fuse
-        ? q5_affine_finite(data[i], gain, offset)
-        : vsubq_f32(vmulq_n_f32(data[i], gain), vdupq_n_f32(offset));
+    float32x4_t affine = vdupq_n_f32(offset);
+    float32x4_t w;
+    if (mode == q5_fuse_bias) {
+      // The product of a finite half scale, 6-bit group scale and
+      // 5-bit code fits exactly in float32. Only the affine sum rounds.
+      w = vfmaq_n_f32(affine, data[i], gain);
+    } else {
+      float32x4_t product = vmulq_n_f32(data[i], gain);
+      w = mode == q5_add_bias ? vaddq_f32(product, affine)
+                              : vsubq_f32(product, affine);
+    }
     sum[i] = vfmaq_f32(sum[i], vld1q_f32(x + 4*i), w);
     if (pair)
       paired[i] = vfmaq_f32(paired[i], vld1q_f32(y + 4*i), w);
@@ -85,16 +92,16 @@ static inline __attribute__((always_inline)) void q5_exact_row(const float *x, c
       float gain, offset;
       q5_scale(weights + 4, 2*p, d, dm, &gain, &offset);
       q5_mac(a, b, q5_with_high_bit(vandq_u8(low_mask, q0), high0),
-             in, y, gain, offset, pair, 0);
+             in, y, gain, offset, pair, q5_subtract_offset);
       q5_mac(a, b, q5_with_high_bit(vandq_u8(low_mask, q1), high1),
-             in + 16, pair ? y + 16 : NULL, gain, offset, pair, 0);
+             in + 16, pair ? y + 16 : NULL, gain, offset, pair, q5_subtract_offset);
       q5_scale(weights + 4, 2*p+1, d, dm, &gain, &offset);
       high0 = vshrq_n_u8(high0, 1);
       high1 = vshrq_n_u8(high1, 1);
       q5_mac(a, b, q5_with_high_bit(vshrq_n_u8(q0, 4), high0),
-             in + 32, pair ? y + 32 : NULL, gain, offset, pair, 0);
+             in + 32, pair ? y + 32 : NULL, gain, offset, pair, q5_subtract_offset);
       q5_mac(a, b, q5_with_high_bit(vshrq_n_u8(q1, 4), high1),
-             in + 48, pair ? y + 48 : NULL, gain, offset, pair, 0);
+             in + 48, pair ? y + 48 : NULL, gain, offset, pair, q5_subtract_offset);
       high0 = vshrq_n_u8(high0, 1);
       high1 = vshrq_n_u8(high1, 1);
     }
@@ -153,6 +160,8 @@ int q5_exact_pack(const uint8_t *raw, uint8_t *packed, size_t blocks) {
     for (int band = 0; band < 8; ++band) {
       q5_scale(raw + 4, band, vgetq_lane_f32(d, 0), vgetq_lane_f32(d, 1),
                &b->affine[2*band], &b->affine[2*band+1]);
+      // Keep the additive term ready for the decode FMA.
+      b->affine[2*band+1] = -b->affine[2*band+1];
       for (int i = 0; i < 32; ++i) {
         uint8_t low = (raw[48+band/2*32+i] >> (4*(band%2))) & 15;
         uint8_t high = (raw[16+i] >> band) & 1;
@@ -183,6 +192,7 @@ void q5_exact_unpack(const uint8_t *packed, uint8_t *raw, size_t blocks) {
 
 static inline __attribute__((always_inline)) void q5_packed_row(const float *x, const float *other,
     const q5_exact_block *w, float *out, float *paired_out, int blocks, int pair, int fuse) {
+  q5_affine_mode mode = fuse ? q5_fuse_bias : q5_add_bias;
   double total = 0.0, paired_total = 0.0;
   for (int block = 0; block < blocks; ++block) {
     const q5_exact_block *b = w + block;
@@ -193,9 +203,9 @@ static inline __attribute__((always_inline)) void q5_packed_row(const float *x, 
       const size_t start = (size_t)block*256 + 32*band;
       const uint8_t *codes = b->codes + 32*band;
       const float *left = x + start, *right = pair ? other + start : NULL;
-      float gain = b->affine[2*band], offset = b->affine[2*band+1];
-      q5_mac(a, p, vld1q_u8(codes), left, right, gain, offset, pair, fuse);
-      q5_mac(a, p, vld1q_u8(codes+16), left+16, pair ? right+16 : NULL, gain, offset, pair, fuse);
+      float gain = b->affine[2*band], bias = b->affine[2*band+1];
+      q5_mac(a, p, vld1q_u8(codes), left, right, gain, bias, pair, mode);
+      q5_mac(a, p, vld1q_u8(codes+16), left+16, pair ? right+16 : NULL, gain, bias, pair, mode);
     }
     total += vaddvq_f32(vaddq_f32(vaddq_f32(a[0], a[1]), vaddq_f32(a[2], a[3])));
     if (pair)
@@ -213,11 +223,11 @@ void q5_packed_matvec(const float *x, const uint8_t *packed, float *out, int row
 }
 
 static inline __attribute__((always_inline)) void q5_mac4(
-    float32x4_t sum[16], uint8x16_t q, const float *x, float gain, float offset) {
+    float32x4_t sum[16], uint8x16_t q, const float *x, float gain, float bias) {
   const float32x4_t data[] = Q5_EXPANSION(q);
 #pragma clang loop unroll(full)
   for (int i = 0; i < 4; ++i) {
-    const float32x4_t w = vsubq_f32(vmulq_n_f32(data[i], gain), vdupq_n_f32(offset));
+    const float32x4_t w = vaddq_f32(vmulq_n_f32(data[i], gain), vdupq_n_f32(bias));
     sum[4*i]   = vfmaq_laneq_f32(sum[4*i],   vld1q_f32(x + 16*i),      w, 0);
     sum[4*i+1] = vfmaq_laneq_f32(sum[4*i+1], vld1q_f32(x + 16*i + 4),  w, 1);
     sum[4*i+2] = vfmaq_laneq_f32(sum[4*i+2], vld1q_f32(x + 16*i + 8),  w, 2);
@@ -240,9 +250,9 @@ static inline __attribute__((always_inline)) void q5_packed_four(
     for (int band = 0; band < 8; ++band) {
       const float *input = x + (size_t)block*1024 + 128*band;
       const uint8_t *codes = b->codes + 32*band;
-      const float gain = b->affine[2*band], offset = b->affine[2*band+1];
-      q5_mac4(a, vld1q_u8(codes), input, gain, offset);
-      q5_mac4(a, vld1q_u8(codes+16), input+64, gain, offset);
+      const float gain = b->affine[2*band], bias = b->affine[2*band+1];
+      q5_mac4(a, vld1q_u8(codes), input, gain, bias);
+      q5_mac4(a, vld1q_u8(codes+16), input+64, gain, bias);
     }
     float32x4_t lanes[4];
 #pragma clang loop unroll(full)
