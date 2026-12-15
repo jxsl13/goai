@@ -210,8 +210,11 @@ def percentile(values, p):
 def summarize(samples, elapsed):
     successful = [s for s in samples if not s.error]
     cached = [s.cached_prompt_tokens for s in successful if s.cached_prompt_tokens is not None]
+    stream_itl = [statistics.median(s.event_gaps) for s in successful if s.event_gaps]
     metrics = {
         "requests": len(samples),
+        "streams_with_itl": len(stream_itl),
+        "median_per_stream_itl_ms": statistics.median(stream_itl) * 1000 if stream_itl else None,
         "succeeded": len(successful),
         "failed": len(samples) - len(successful),
         "request_s": len(successful) / elapsed,
@@ -408,7 +411,7 @@ def compare(args, engines, workloads):
         "repeats": args.repeats, "timeout": args.timeout,
         "fingerprint": comparison_fingerprint(jobs, traces),
         "tokenizer": str(args.tokenizer.resolve()),
-        "timing": "TTFT and E2E include client queueing; ITL measures inter-event gaps.",
+        "timing": "TTFT and E2E include client queueing. ITL percentiles pool event gaps. Stream ITL is the median of per-stream median gaps.",
         "memory": "Peak sampled RSS of server and descendants; shared pages may be counted twice.",
         "runs": [],
     }
@@ -493,8 +496,8 @@ def markdown(report):
         ceiling = engine.get("context_pool_limit")
         pool = f" Shared context pool ceiling {ceiling:,} tokens." if ceiling is not None else ""
         lines.append(f"- {engine['name']} {engine['version']} with `{engine['checkpoint']}`.{pool}")
-    lines.extend(["", "| Workload | Concurrency cap | Peak workers | Engine | Success / planned | Requests/s | Output tok/s | Input tok | TTFT p50/p99 ms | ITL p50/p99 ms | TPOT p50/p99 ms | E2E p99 ms | Peak RSS MiB |",
-                  "| --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"])
+    lines.extend(["", "| Workload | Concurrency cap | Peak workers | Engine | Success / planned | Requests/s | Output tok/s | Input tok | TTFT p50/p99 ms | ITL p50/p99 ms | Stream ITL ms | TPOT p50/p99 ms | E2E p99 ms | Peak RSS MiB |",
+                  "| --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"])
     groups = {}
     for run in report["runs"]:
         groups.setdefault((run["workload"], run["concurrency"], run["engine"]), []).append(run)
@@ -516,7 +519,7 @@ def markdown(report):
         rss = [r["peak_rss_mib"] for r in runs if "peak_rss_mib" in r]
         rss_cell = f"{max(rss):.1f}" if rss else "—"
         peak = max((r.get("peak_workers", 0) for r in runs), default=0)
-        lines.append(f"| {workload} | {concurrency} | {peak} | {engine} | {good}/{planned} | {median('request_s')} | {median('output_tok_s')} | {median('median_input_tokens')} | {pair('ttft')} | {pair('itl')} | {pair('tpot')} | {median('e2e_p99_ms')} | {rss_cell} |")
+        lines.append(f"| {workload} | {concurrency} | {peak} | {engine} | {good}/{planned} | {median('request_s')} | {median('output_tok_s')} | {median('median_input_tokens')} | {pair('ttft')} | {pair('itl')} | {median('median_per_stream_itl_ms')} | {pair('tpot')} | {median('e2e_p99_ms')} | {rss_cell} |")
     lines.extend(["", "Rate and latency cells are medians across runs. Peak RSS is the largest sample across runs."])
     if len({r.get("session") for r in report["runs"]}) > 1:
         lines.extend(["", "This comparison resumed across multiple sessions. Session start times are recorded in JSON."])

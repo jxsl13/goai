@@ -98,7 +98,7 @@ class ServeCompareTest(unittest.TestCase):
                 patch("serve_compare.launch", return_value=nullcontext(server)), \
                 patch("serve_compare.chat", return_value=(Sample(), "")), \
                 patch("serve_compare.run_trace", return_value=(
-                    [Sample(turn=1), Sample(turn=2, error="timeout")], 1, 1)):
+                    [Sample(turn=1, event_gaps=[.01, .03]), Sample(turn=2, error="timeout")], 1, 1)):
             path = Path(root)
             args = SimpleNamespace(output=path / "report.json", tokenizer=path, transformers_version="fixture",
                                    seed=1867, rate=1, requests=1, context=9216, agent_prefix=4096,
@@ -109,6 +109,11 @@ class ServeCompareTest(unittest.TestCase):
             self.assertEqual(run["planned_requests"], 3)
             self.assertEqual(run["summary"]["requests"], 2)
             self.assertEqual(run["turns"][2]["requests"], 0)
+            header, divider, row = [line.split("|") for line in markdown(report).splitlines()
+                                    if line.startswith("|")][:3]
+            self.assertEqual(len(header), len(divider))
+            self.assertEqual(len(header), len(row))
+            self.assertEqual(row[header.index(" Stream ITL ms ")].strip(), "20.0")
             self.assertIn("| fixture | 1/3 |", markdown(report))
 
     def test_resume_restarts_only_the_interrupted_arm_and_checks_configuration(self):
@@ -264,6 +269,17 @@ class ServeCompareTest(unittest.TestCase):
         self.assertIn("Multi-turn diagnostics", table)
         self.assertIn("| agent | 4 | local | 1 | 1/1 | 500.0 / 500.0 | 250.0 / 250.0 | — / — | — | — |", table)
         self.assertIn("| agent | 4 | local | 2 | 1/1 | 0.0 / 0.0 | 250.0 / 250.0 | — / — | 0/1 | 75.0% |", table)
+
+    def test_stream_itl_weights_each_successful_stream_once(self):
+        samples = [Sample(event_gaps=[.01] * 9), Sample(event_gaps=[.08, .10]),
+                   Sample(event_gaps=[.5], error="truncated"), Sample(chunks=1)]
+        got = summarize(samples, 2)
+        self.assertEqual(got["itl_p50_ms"], 10)
+        self.assertEqual(got["streams_with_itl"], 2)
+        self.assertAlmostEqual(got["median_per_stream_itl_ms"], 50)
+        missing = summarize(samples[2:], 1)
+        self.assertEqual(missing["streams_with_itl"], 0)
+        self.assertIsNone(missing["median_per_stream_itl_ms"])
 
     def test_errors_are_not_successful_throughput(self):
         samples = [Sample(completion_tokens=10, ttft=.4, e2e=1), Sample(completion_tokens=6, error="truncated")]

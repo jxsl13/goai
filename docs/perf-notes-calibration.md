@@ -1364,3 +1364,34 @@ Repeating the 16-request Qwen3-4B loopback benchmark with temperature
 zero on half the requests gave 263.36 → 276.15 total tokens/s including
 prefill and HTTP (5.34% median paired gain). All 64 responses matched
 the baseline text and token counts across four alternating server pairs.
+
+### Short chat at a client cap of 16 (#1928)
+
+On the M2 Pro, Go 1.27.5 at `47ad82d96` replayed the short workload
+from the [serving sweep](perf-notes-serving-sweep.md) with the same
+Qwen3.5-9B Q4_K_M checkpoint (SHA-256
+`03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8`).
+Transformers 5.27.1 sized the prompts with thinking disabled. Each
+launch served a four-token warm-up followed by 64 requests with 128
+input and 256 output tokens each. The Poisson trace used 32 arrivals/s
+and seed 1867. Each server used a 22,528-token shared pool, a 9,216-token
+request limit, 256 standalone prefill rows and automatic speculation.
+The first three launches calibrated from scratch. The automatic repeat
+used the calibration cache and observed serving timings.
+
+| Parallel setting | Slots | Mixed rows | Completed | Output tok/s | Pooled ITL p50 | Median stream ITL |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Automatic (first) | 16 | 16 | 64/64 | 143.76 | 92.90 ms | 93.08 ms |
+| Explicit 16 | 16 | 32 | 64/64 | 149.68 | 92.71 ms | 92.71 ms |
+| Explicit 8 | 8 | 32 | 64/64 | 126.63 | 54.89 ms | 54.86 ms |
+| Automatic (repeat) | 16 | 16 | 64/64 | 144.17 | 92.52 ms | 92.80 ms |
+
+The first automatic run reached 96.04% of the faster fixed setting.
+The repeat reached 96.32%. Both automatic runs met
+the balanced 100 ms median stream target. Each stream contributes one
+median of its SSE event gaps. Pooled p50 gives each gap equal weight.
+All 64 streams per run had measurable gaps. The table follows run order.
+The first automatic run overlapped a checkpoint checksum calculation,
+so we repeated it without that load. Host memory availability also changed.
+The two fixed widths were measured once each. This checks a single
+workload and client cap, including the planner’s mixed chunk choice.

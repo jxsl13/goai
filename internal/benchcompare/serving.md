@@ -88,7 +88,13 @@ Set `speculative` to `false` in the GoAI manifest's request options to measure
 the sampler without speculative decoding.
 
 The run writes JSON samples, a Markdown table, and per-server logs. ITL measures
-the time between SSE content events. One event can contain multiple tokens.
+the time between SSE events carrying content or reasoning. One event can
+contain multiple tokens. ITL p50 and p99 pool all gaps from successful
+requests. Stream ITL takes the median gap within each successful response,
+then the median across responses, so longer streams get the same weight as
+short ones. The JSON fields `median_per_stream_itl_ms` and `streams_with_itl`
+give this value and its sample count. Responses with fewer than two timed
+events contribute no gaps. If none qualify, Stream ITL is unavailable.
 TPOT uses the reported completion token count. Peak RSS is sampled for the
 server and its descendants and may count shared pages more than once. Start
 failures, rejected structured requests, and incomplete streams appear in the
