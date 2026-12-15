@@ -1,0 +1,36 @@
+#version 450
+
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) readonly buffer Input { uint source[]; };
+layout(std430, binding = 1) writeonly buffer Output { uint result[]; };
+layout(std430, binding = 2) readonly buffer YAxis { uvec4 rows[]; };
+layout(std430, binding = 3) readonly buffer XAxis { uvec4 cols[]; };
+layout(push_constant) uniform Params {
+    uint planes, height, width, outHeight, outWidth, mode;
+} p;
+
+void main() {
+    uint item = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * (gl_NumWorkGroups.x * gl_WorkGroupSize.x);
+    uint planeSize = p.outHeight * p.outWidth;
+    if (p.mode == 2u) {
+        if (item >= p.planes * p.height * p.width) return;
+        uint at = (item / p.width) * 2u * p.outWidth + (item % p.width) * 2u;
+        uint value = source[item];
+        result[at] = result[at+1u] = result[at+p.outWidth] = result[at+p.outWidth+1u] = value;
+        return;
+    }
+    if (item >= p.planes * planeSize) return;
+    uint plane = item / planeSize;
+    uvec4 y = rows[(item / p.outWidth) % p.outHeight], x = cols[item % p.outWidth];
+    uint first = (plane * p.height + y.x) * p.width;
+    if (p.mode != 0u) {
+        result[item] = source[first + x.x];
+        return;
+    }
+    uint last = (plane * p.height + y.y) * p.width;
+    float horizontal0 = uintBitsToFloat(source[first + x.x]) * uintBitsToFloat(x.z) +
+                        uintBitsToFloat(source[first + x.y]) * uintBitsToFloat(x.w);
+    float horizontal1 = uintBitsToFloat(source[last + x.x]) * uintBitsToFloat(x.z) +
+                        uintBitsToFloat(source[last + x.y]) * uintBitsToFloat(x.w);
+    result[item] = floatBitsToUint(horizontal0 * uintBitsToFloat(y.z) + horizontal1 * uintBitsToFloat(y.w));
+}

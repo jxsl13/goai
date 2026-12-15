@@ -887,6 +887,10 @@ void mtl_set_reflect_pad_source(const char *source, size_t length);
 int mtl_reflect_pad2d_f32(const float *X, float *O, int planes, int h, int w,
                          int oh, int ow, int top, int left);
 
+void mtl_set_resize2d_source(const char *source, size_t length);
+int mtl_resize2d_f32(const float *X, float *O, const uint32_t *rows, const uint32_t *cols,
+                     int planes, int h, int w, int oh, int ow, int mode);
+
 int mtl_real_fft2_f32(const float *X, float *O, int planes, int h, int w, int norm, int inverse);
 
 int mtl_conv_transpose_stride2_f32(const float *X, const float *W, const float *B, float *O,

@@ -2,6 +2,8 @@ package spatialpad
 
 import (
 	"fmt"
+	"math"
+	"math/bits"
 
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/tensor"
@@ -26,7 +28,9 @@ func UpsampleTaps(in, out int, mode backend.UpsampleMode) ([][2]Tap, error) {
 	for d := range taps {
 		switch mode {
 		case backend.UpsampleNearest:
-			i := d * in / out // exact ⌊d·in/out⌋
+			hi, lo := bits.Mul64(uint64(d), uint64(in))
+			index, _ := bits.Div64(hi, lo, uint64(out))
+			i := int(index) // exact ⌊d·in/out⌋
 			taps[d] = [2]Tap{{i, 1}, {i, 0}}
 		case backend.UpsampleBilinear:
 			src := (float64(d)+0.5)*scale - 0.5
@@ -56,13 +60,53 @@ func (r Runner) run(n, work int, body func(lo, hi int)) {
 	r(n, work, body)
 }
 
+// UpsampleShape validates the resize geometry before allocating output or taps.
+func UpsampleShape(x *tensor.Tensor, ua backend.UpsampleAttrs) (tensor.Shape, error) {
+	if x == nil || x.Ndim() != 4 {
+		return nil, fmt.Errorf("upsample2d wants x[N,C,H,W]")
+	}
+	dtype := x.Dtype()
+	if dtype != tensor.F32 && dtype != tensor.F64 {
+		return nil, fmt.Errorf("upsample2d: unsupported dtype %v", dtype)
+	}
+	if min(x.Shape()[2], x.Shape()[3], ua.OutH, ua.OutW) < 1 {
+		return nil, fmt.Errorf("upsample2d invalid spatial sizes %v to %dx%d", x.Shape(), ua.OutH, ua.OutW)
+	}
+	if ua.Mode != backend.UpsampleNearest && ua.Mode != backend.UpsampleBilinear {
+		return nil, fmt.Errorf("unknown upsample mode %d", ua.Mode)
+	}
+	shape := tensor.Shape{x.Shape()[0], x.Shape()[1], ua.OutH, ua.OutW}
+	bytes := dtype.Size()
+	for i := len(shape) - 1; i >= 0; i-- {
+		if shape[i] != 0 && bytes > math.MaxInt/shape[i] {
+			return nil, fmt.Errorf("upsample2d output %v exceeds addressable size", shape)
+		}
+		bytes *= shape[i]
+	}
+	return shape, nil
+}
+
 // Upsample resizes x[N,C,H,W] to attrs.OutH×attrs.OutW. Each output sums its
 // taps in (row tap, column tap) order in float64 and rounds once.
 func Upsample(x *tensor.Tensor, ua backend.UpsampleAttrs, run Runner) (*tensor.Tensor, error) {
-	if x.Ndim() != 4 {
-		return nil, fmt.Errorf("upsample2d wants x[N,C,H,W], got %v", x.Shape())
+	shape, err := UpsampleShape(x, ua)
+	if err != nil {
+		return nil, err
 	}
 	n, c, h, w := x.Shape()[0], x.Shape()[1], x.Shape()[2], x.Shape()[3]
+	out := tensor.NewOn(x.Device(), x.Dtype(), shape)
+	if out.Numel() == 0 {
+		return out, nil
+	}
+	if doubleNearest(h, w, ua) {
+		xc := x.Contiguous()
+		if x.Dtype() == tensor.F32 {
+			copyDoubleNearest(run, xc.Storage().F32(), out.Storage().F32(), n*c*h, w)
+		} else {
+			copyDoubleNearest(run, xc.Storage().F64(), out.Storage().F64(), n*c*h, w)
+		}
+		return out, nil
+	}
 	ty, err := UpsampleTaps(h, ua.OutH, ua.Mode)
 	if err != nil {
 		return nil, err
@@ -71,7 +115,6 @@ func Upsample(x *tensor.Tensor, ua backend.UpsampleAttrs, run Runner) (*tensor.T
 	if err != nil {
 		return nil, err
 	}
-	out := tensor.NewOn(x.Device(), x.Dtype(), tensor.Shape{n, c, ua.OutH, ua.OutW})
 	xc := x.Contiguous()
 	switch x.Dtype() {
 	case tensor.F32:
@@ -82,6 +125,25 @@ func Upsample(x *tensor.Tensor, ua backend.UpsampleAttrs, run Runner) (*tensor.T
 		return nil, fmt.Errorf("upsample2d: unsupported dtype %v", x.Dtype())
 	}
 	return out, nil
+}
+
+func doubleNearest(h, w int, a backend.UpsampleAttrs) bool {
+	return a.Mode == backend.UpsampleNearest &&
+		a.OutH%2 == 0 && a.OutH/2 == h && a.OutW%2 == 0 && a.OutW/2 == w
+}
+
+func copyDoubleNearest[T float32 | float64](run Runner, src, dst []T, rows, width int) {
+	run.run(rows, 4*width, func(lo, hi int) {
+		for i := lo; i < hi; i++ {
+			from := src[i*width:][:width]
+			pair := dst[i*4*width:][:4*width]
+			first := pair[:2*width]
+			for j, v := range from {
+				first[2*j], first[2*j+1] = v, v
+			}
+			copy(pair[2*width:], first)
+		}
+	})
 }
 
 func upsample[T float32 | float64](run Runner, src, dst []T, planes, h, w int, ty, tx [][2]Tap, nearest bool) {

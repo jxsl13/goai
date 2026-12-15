@@ -1380,6 +1380,8 @@ func (Backend) Kernel(op backend.Op, dtype tensor.Dtype) (backend.Kernel, bool) 
 			return gridSampleF32, true
 		case backend.OpReflectPad2D:
 			return reflectPad2dF32, true
+		case backend.OpUpsample2D:
+			return resize2dF32, true
 		case backend.OpRFFT2:
 			return realFFTKernel(false), true
 		case backend.OpIRFFT2:
