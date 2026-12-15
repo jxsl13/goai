@@ -6,6 +6,10 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 - `llama.go` accepts llama-server's `--reasoning-budget` and `--reasoning-budget-message`, and `nlp/serve` the request fields `reasoning_budget_tokens`, `thinking_budget_tokens` and `reasoning_budget_message`: a thinking block that spends its budget is closed with the message, as llama-server does (#1877).
 
+- `nlp/serve` `/infill` trims `input_extra` so the prompt leaves room for the request's `n_predict` (or `max_tokens`) and never fills the whole context, instead of failing with `context_length_exceeded` (#2087 review).
+
+- `llama.go` accepts llama-server's model presets (`--fim-qwen-*-default`, `--gpt-oss-*-default`, `--spec-default`) and expands them in place, so later options override them as in llama-server; `--embd-gemma-default` stays refused until the gemma-embedding encoder exists (#1877).
+
 - `POST /infill` and `llama.go --spm-infill` serve fill-in-the-middle completion like llama-server (`serve.Config.FIM`, `serve.FIMTokens`). llama.go finds the FIM tokens as llama.cpp does and, like llama.cpp, ends generation at the FIM pad, repository and file markers (#1877).
 
 - YaRN rotary scaling for llama, qwen2, qwen3 and granite GGUFs (`nlp.YaRNScaling`, `LlamaConfig.YaRN`), on the CPU and GPU decoders. A GGUF with `rope.scaling.type` yarn previously loaded without its scaling. `llama.go` accepts `--rope-scaling yarn` and `--yarn-orig-ctx`/`--yarn-beta-fast`/`--yarn-beta-slow`/`--yarn-ext-factor`/`--yarn-attn-factor` as llama-server does (#1877).

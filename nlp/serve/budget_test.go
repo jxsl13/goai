@@ -162,3 +162,42 @@ func TestBudgetSamplerStates(t *testing.T) {
 		})
 	}
 }
+
+func BenchmarkReasoningBudget(b *testing.B) {
+	tok := bytesTokenizer{}
+	complete := func(id int) bool { return utf8Complete(tok.Decode([]int{id})) }
+	b.ReportAllocs()
+	for b.Loop() {
+		s := newBudgetSampler(nil, []int{1}, []int{2}, []int{2}, 512, complete, []int{1})
+		for range 512 {
+			s.accept('a', false)
+		}
+		if s.state != budgetForcing {
+			b.Fatal("did not close at the budget")
+		}
+	}
+}
+
+func TestBudgetChecksBytesOnlyAtBoundary(t *testing.T) {
+	var checked []int
+	s := newBudgetSampler(nil, []int{1}, []int{2}, []int{2}, 3, func(id int) bool {
+		checked = append(checked, id)
+		return id == 6
+	}, []int{1})
+	for _, id := range []int{3, 4, 5, 6} {
+		s.accept(id, false)
+	}
+	if len(checked) != 2 || checked[0] != 5 || checked[1] != 6 || s.state != budgetForcing {
+		t.Fatalf("checked %v, state %d", checked, s.state)
+	}
+}
+
+func TestReasoningBudgetSnapshot(t *testing.T) {
+	budget := 3
+	h := budgetHandler(t, &budget, "")
+	budget = 0
+	reply := decodeReply(t, post(h, "/v1/chat/completions", `{"model":"qwen","max_tokens":40,"temperature":0,"messages":[{"role":"user","content":"Hi"}],"chat_template_kwargs":{"enable_thinking":true}}`))
+	if got := reply.Choices[0].Message.ReasoningContent; got == nil || *got != "aa" {
+		t.Fatal("server budget changed after New")
+	}
+}

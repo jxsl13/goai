@@ -18,37 +18,28 @@ const (
 	budgetDone                        // passthrough until a new start tag
 )
 
-// tokenMatcher reports when the tokens seen so far end with one of its
-// sequences, then starts over, like llama.cpp's reasoning budget matcher.
+// tokenMatcher recognizes a tag in the accepted token stream. Most
+// templates encode each tag as one control token.
 type tokenMatcher struct {
-	seqs   [][]int
-	recent []int
-}
-
-func newTokenMatcher(seqs ...[]int) tokenMatcher {
-	var m tokenMatcher
-	for _, s := range seqs {
-		if len(s) > 0 && !slices.ContainsFunc(m.seqs, func(o []int) bool { return slices.Equal(o, s) }) {
-			m.seqs = append(m.seqs, s)
-		}
-	}
-	return m
+	tag, recent []int
 }
 
 func (m *tokenMatcher) advance(token int) bool {
+	switch len(m.tag) {
+	case 0:
+		return false
+	case 1:
+		return token == m.tag[0]
+	}
+	if len(m.recent) == len(m.tag) {
+		m.recent = m.recent[:copy(m.recent, m.recent[1:])]
+	}
 	m.recent = append(m.recent, token)
-	longest := 0
-	for _, s := range m.seqs {
-		longest = max(longest, len(s))
-		if len(m.recent) >= len(s) && slices.Equal(m.recent[len(m.recent)-len(s):], s) {
-			m.recent = m.recent[:0]
-			return true
-		}
+	if !slices.Equal(m.recent, m.tag) {
+		return false
 	}
-	if len(m.recent) > longest {
-		m.recent = slices.Delete(m.recent, 0, len(m.recent)-longest)
-	}
-	return false
+	m.reset()
+	return true
 }
 
 func (m *tokenMatcher) reset() { m.recent = m.recent[:0] }
@@ -74,7 +65,7 @@ type budgetSampler struct {
 }
 
 func newBudgetSampler(inner nlp.TokenSampler, start, end, forced []int, budget int, complete func(int) bool, prompt []int) *budgetSampler {
-	s := &budgetSampler{inner: inner, start: newTokenMatcher(start), end: newTokenMatcher(end),
+	s := &budgetSampler{inner: inner, start: tokenMatcher{tag: start}, end: tokenMatcher{tag: end},
 		forced: forced, budget: budget, complete: complete, seen: -1}
 	for _, token := range prompt {
 		s.accept(token, true)
@@ -122,28 +113,25 @@ func (s *budgetSampler) accept(token int, prompt bool) {
 			s.state = budgetDone
 			return
 		}
-		whole := prompt || s.complete == nil || s.complete(token)
-		switch {
-		case s.state == budgetWaitUTF8:
-			if whole {
-				s.state, s.forcePos = budgetForcing, 0
-				s.end.reset()
-			}
-		default:
+		if s.state == budgetCounting {
 			s.remaining--
-			if s.remaining <= 0 {
-				if whole {
-					s.state, s.forcePos = budgetForcing, 0
-				} else {
-					s.state = budgetWaitUTF8
-				}
-				s.end.reset()
+			if s.remaining > 0 {
+				return
 			}
+			s.end.reset()
 		}
+		// Decode token bytes only at the boundary, when a split character
+		// might require another draw before the closing tag.
+		if !prompt && s.complete != nil && !s.complete(token) {
+			s.state = budgetWaitUTF8
+			return
+		}
+		s.state, s.forcePos = budgetForcing, 0
+		s.end.reset()
 	case budgetForcing:
 		ended := s.end.advance(token)
-		// llama.cpp also counts a prompt token after the start tag as forced,
-		// so a zero budget after a prompt's "<think>\n" forces nothing.
+		// Prompt text after the opening tag must not consume the forced
+		// closing tag when the budget is zero.
 		if !prompt {
 			s.forcePos++
 		}

@@ -426,6 +426,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		}
 	}
 	var compat compatState
+	registerPresets(fs)
 	registerCompat(fs, &compat)
 	if err := fs.Parse(args); err != nil {
 		return cfg, err
