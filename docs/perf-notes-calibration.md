@@ -756,3 +756,46 @@ With the default reserve on the sampled host, the full Qwen3.8-27B
 and Qwen3.6-35B checkpoints needed another 5.75 and 8.22 GiB,
 respectively. The separate Qwen4-35B shard set declares
 `qwen4exp`, which the integrated server does not currently load.
+
+## Short Q8_0 projections in routed Qwen decode
+
+At six streams, the 16-layer Qwen3.6 fixture from the previous
+section spent about 6.9 ms per profiled step in routed expert down
+projections and about 6.0 ms in the shared expert's Q8_0 down
+projections. The latter have 512 inputs and 2,048 outputs. On the
+M2 Pro, the existing Q8_0 matrix tile now handles this input width
+for batches of four through eight rows and at least 2,048 outputs.
+
+Go 1.27.5 ran the same fixture, with SHA-256
+`1502abbe444cac227ad048a96961e4e8c33ae68849a3260677be953936486e10`.
+The decode probe warmed 128 tokens per stream. Each process run
+then timed 15 decode steps after three warm-ups. These medians use
+two alternating launches per arm and width.
+
+| Active streams | Original decode tok/s | Short Q8_0 tile tok/s |
+| --- | ---: | ---: |
+| 4 | 122.04 | 122.64 |
+| 6 | 137.39 | 139.72 |
+| 8 | 146.30 | 149.38 |
+
+Two alternating serving replays kept the same 22 tok/s admission
+floor, 8,192-token pool, and six requests of 80 generated tokens.
+GoAI rose from 125.37 to 126.55 output tok/s, and median per-stream
+ITL fell from 43.57 to 43.27 ms. The official llama.cpp b13327
+build reached 136.25 tok/s and 23.06 ms on the same fixture and
+requests. The GoAI arms both admitted six streams. Ten of twelve
+paired completions matched byte for byte, and the timed replays
+recorded zero pageouts and swapouts.
+
+On six-stream logit snapshots before and after the timed steps,
+normalized RMS error was at most 0.000212 versus the original
+projection path, and all sampled argmax IDs matched. A native
+6 × 512 × 2,049 test checks scalar accuracy, a partial output
+tile, and destination bounds. Disabling the short matrix route
+fails its dispatch assertion.
+
+Split-SIMD and paired-column Q5_K expert down projections, independent
+gate/up SIMD dispatch, and a concurrent recorder held near the
+original throughput. Moving the grouped expert path into short
+decode lowered six-stream throughput to about 115 tok/s. The
+indexed expert path remains in use at those widths.
