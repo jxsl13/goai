@@ -81,7 +81,6 @@ var llamaServerCompat = []compatFlag{
 	// Common parameters.
 	{names: []string{"usage"}, action: compatReject, reason: "use --help"},
 	rej("there is no model cache listing; see --offline and --hf-repo", false, "cache-list", "cl"),
-	rej("shell completion is not generated", false, "completion-bash"),
 	ign(whyCPU, true, "threads-batch", "tb"),
 	ign(whyCPU, true, "cpu-mask", "C"),
 	ign(whyCPU, true, "cpu-range", "Cr"),

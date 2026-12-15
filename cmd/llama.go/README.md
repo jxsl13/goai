@@ -211,6 +211,10 @@ or supply a direct download URL with `--model-url`. Add `--offline` to use
 the files already cached. Set `LLAMA_CACHE` to select the cache directory
 or `HF_TOKEN` to access a gated Hugging Face repository.
 
+`llama.go --completion-bash` prints a bash completion script for the options
+llama.go accepts, spelled as llama-server spells them. Load it with
+`source <(llama.go --completion-bash)`.
+
 ## Embeddings
 
 Start the server with `--embedding --model path.gguf` for a BERT or Qwen3
