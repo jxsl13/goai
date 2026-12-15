@@ -305,3 +305,34 @@ medians.
 Prefix reuse reduced GoAI latency by 19.0% on this request. The
 largest absolute score difference from llama.cpp was 0.00055.
 This short example does not measure ranking quality across datasets.
+
+### Direct Q8_0 projections for the reranker (#1877)
+
+On M2 Pro, the mapped Q8_0 matrix kernel now covers projections with
+a 1,024-wide smaller dimension and at most 6,144 on the other side.
+It starts at eight rows. Matrices below 2,048 on the larger dimension
+stop at 32 rows, and rectangular projections reaching that dimension
+can use up to 128 rows. The kernel packs the input once and reads
+quantized weights directly. The four-document example above shares
+69 tokens, followed by private suffixes of 14–16 tokens.
+
+We compared `7b299c4da` and the updated GoAI with Go 1.27.5 against
+llama.cpp b13356 (`ca09e073d`). All used the same Q8_0 model and
+server settings as above. Before each launch and timed series we
+required three GPU utilization samples below 5%. We excluded launches
+overlapping another inference server or GPU test. Each cell is the
+median of three interleaved process medians, in milliseconds.
+
+| Request | Prompt tokens | Previous GoAI | Updated GoAI | llama.cpp | Latency reduction vs llama.cpp |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Four short documents | 338 | 166.05 | 63.11 | 103.80 | 39.2% |
+| Four extended documents | 498 | 188.12 | 115.87 | 130.77 | 11.4% |
+| Twelve documents | 1,148 | 527.03 | 221.98 | 319.48 | 30.5% |
+
+Each launch timed seven short requests and three of each larger case.
+The extended case appended four copies of a sentence about public
+transport to each document. The twelve-document case cycled through
+the four originals, appending one copy of that sentence and the index.
+The servers agreed on all document positions and token counts. The
+largest absolute score difference between updated GoAI and llama.cpp
+was 0.000165 or less. These results cover the three local requests.
