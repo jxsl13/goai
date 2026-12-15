@@ -444,11 +444,6 @@ func (d *Decoder) recordBatchedQwen35Delta(r recorder, gd batchedGatedDeltaRecor
 	)
 }
 
-type metalPagedKVAppender interface {
-	RecordPagedKVF16(k, v, inv, table buffer, slabs []buffer, states []uint32,
-		kvHeads, dk, rotaryDim, tableStride int, posDiv float32, interleaved bool) error
-}
-
 func (b *batchedMetalDecoder) recordPagedQwen35KV(r recorder, appendKV metalPagedKVAppender, index, rows int, states []uint32) error {
 	d := b.model
 	layer := &d.blocks[index]
@@ -461,7 +456,7 @@ func (b *batchedMetalDecoder) recordPagedQwen35KV(r recorder, appendKV metalPage
 		r.RMSNorm(d.k.b, layer.kN, d.k.b, rows*d.kvH, d.dk, layer.kNEps),
 		recordBarrier(r),
 		appendKV.RecordPagedKVF16(d.k.b, d.v_.b, d.dinv.b, b.paged.table, b.paged.slabs[index], states,
-			d.kvH, d.dk, d.rotaryDim, b.paged.stride, d.posDiv, layer.ropeInterleaved),
+			d.kvH, d.dk, d.rotaryDim, d.kvDim, 0, 0, b.paged.stride, d.posDiv, 1, layer.ropeInterleaved),
 	)
 }
 

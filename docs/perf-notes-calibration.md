@@ -916,3 +916,104 @@ functions still yielded the same 192-token output digest in three runs.
 The new gate accepted 178 predictions per run (previously 178–180).
 Median wall time was 2.595 s versus 2.596 s before. These two prompts
 do not establish equivalence for other inputs or models.
+
+## Stable automatic KV capacity across cached starts (#1928)
+
+On the M2 Pro with Go 1.27.5, three cached Qwen3.5-9B loopback starts
+at 2ae335913 returned 261,664, 255,936 and 254,336 tokens of context
+from the same calibration. Rounding down to 256 MiB boundaries alone
+still produced two plans when host availability changed by 0.69 GiB.
+
+The calibrated plan now records the automatic pool size. Each start
+fits the live memory budget first. The prior pool is eligible only
+when it still fits, growth is at most 1 GiB and one sixth of the prior
+pool, and the current fit would not unlock a full trained context.
+Explicit pool, context and fit constraints bypass this preference.
+The startup header still prints live counters. The automatic plan
+reports the selected KV budget and host margin.
+
+The following measurements used isolated cache directories. Each model
+had four cache hits and four interleaved calibration-off runs in fresh
+processes. Times cover planning after opening the GGUF and tokenizer,
+including host probing and cache lookup. All four cached plan JSON
+objects matched per model.
+
+| Checkpoint | Median off | Median hit | Added time | Context per request |
+| --- | ---: | ---: | ---: | ---: |
+| Qwen3.5-9B Q4_K_M | 2.11 ms | 8.26 ms | 6.15 ms | 223,424 |
+| Qwen3-8B Q4_K_M | 1.40 ms | 5.10 ms | 3.70 ms | 40,960 |
+
+In a separate loopback trial the 9B calibration took 18.34 s. The full
+launch through the first successful HTTP response took 20.45 s.
+Available memory dropped from 16.29 to 14.14 GiB on the first restart,
+so the live check reduced capacity from 223,072 to 152,576 tokens.
+The next two cache hits restored 223,072. In an 8B trial with less
+memory, all three cached starts returned identical properties at 37,536
+tokens. The planner allowed 40,960 again once the full context fit.
+The eight-token greedy output was identical across all four launches
+within each trial.
+
+### Dense Metal cache-only prefill
+
+A dense cache-only pass still records each layer's keys and values.
+With paged KV it now skips the final attention reduction and feed-forward
+network. With contiguous KV it skips the final feed-forward network.
+Predicting passes and hidden-state captures retain the full computation.
+
+On the same M2 Pro, an isolated Qwen3-8B Q4_K_M decoder alternated the
+full and cache-only final layer in one process. Both arms appended the
+same token IDs without a vocabulary projection. Timing ended before
+scoring a subsequent token. Its entire float32 logit vector matched bit
+for bit across arms. The table excludes one warm-up pair per length.
+
+| Input tokens | Pairs | Full final layer | Optimized | Median paired throughput gain |
+| ---: | ---: | ---: | ---: | ---: |
+| 32 | 6 | 120.19 ms | 117.63 ms | 2.28% |
+| 512 | 6 | 1,472.90 ms | 1,429.92 ms | 2.98% |
+| 2,048 | 3 | 6,275.17 ms | 6,098.27 ms | 2.97% |
+
+Before the final-layer change, the server accepted three simultaneous
+Qwen3-8B HTTP requests without context or parallelism flags. Each
+contained 40,959 input tokens and requested one
+output token. No prompt tokens were reused. The 59,104-token shared pool
+held one full request at a time. All returned HTTP 200 after 320.42,
+640.59 and 960.45 s, with no change to the system pageout or swapout
+counters.
+
+### Incomplete standalone prefill measurements
+
+The next Qwen3-8B startup measured only 256 rows in the calibration
+window. With the cache-only optimization, this plan also completed
+three concurrent requests of 40,960 tokens without pageouts or swapouts.
+They finished after 341.96, 683.64 and 1,025.21 s. The previous run
+used 512 rows, so those two runs do not isolate the cache-only change.
+
+Using the same optimized decoder and alternating just the chunk width
+gave these results over three pairs per length after one warm-up pair:
+
+| Input tokens | 256-row median | 512-row median | Median paired throughput gain |
+| ---: | ---: | ---: | ---: |
+| 1,024 | 3.804 s | 2.924 s | 30.02% |
+| 2,048 | 7.873 s | 6.098 s | 29.09% |
+
+A single 256-row timing cannot establish that it beats 512. The planner
+therefore checks whether the 512-row default can retain the same context
+and slots on M2 Pro with non-routed paged models. It keeps the measured
+choice if another standalone width was measured, an explicit batch size
+was supplied, or the extra scratch would reduce the selected context.
+Changing chunk widths changed the logit values in this test, although
+the greedy prediction matched at both lengths.
+
+For 1,024 and 2,048 input tokens the relative L2 differences between
+the 256- and 512-row logit vectors were 0.0461% and 0.0578% on 8B,
+and 0.0611% and 0.0751% on 9B. Both widths picked the same next
+token in all four cases. Other prompts can change near a tie.
+
+The final automatic 8B launch measured only 256 rows, selected 512,
+retained 19 slots and a 40,960-token context, and finished one full
+request in 312.37 s with no pageouts or swapouts. Three later cache
+hits reported 40,960, 36,800 and 36,160 tokens as available memory
+fell from 14.72 to 13.03 GiB. The last two used 256 rows to preserve
+capacity. All three returned the same eight greedy tokens. Stable
+plans across changing memory pressure and the other model sweeps
+remain open in #1928.

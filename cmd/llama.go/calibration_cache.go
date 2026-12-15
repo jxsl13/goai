@@ -112,6 +112,7 @@ func (key calibrationKey) file(cacheDir string) (string, error) {
 
 type calibrationRecord struct {
 	Version     int
+	PoolBytes   int64               `json:",omitempty"`
 	Calibration *gpu.Calibration    `json:",omitempty"`
 	Observed    []decodeObservation `json:",omitempty"`
 }
@@ -168,7 +169,8 @@ func saveServingCalibration(path string, initial calibrationRecord, observed []d
 }
 
 func (r calibrationRecord) cacheable() bool {
-	if (r.Calibration != nil && !cacheableCalibration(r.Calibration)) ||
+	if r.PoolBytes < 0 || r.PoolBytes > 0 && r.Calibration == nil ||
+		(r.Calibration != nil && !cacheableCalibration(r.Calibration)) ||
 		(r.Calibration == nil && len(r.Observed) == 0) || len(r.Observed) > maxPersistedDecodeBuckets {
 		return false
 	}

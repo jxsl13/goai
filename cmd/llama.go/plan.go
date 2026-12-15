@@ -16,6 +16,7 @@ const (
 	maxMetalSlots         = 512
 	admissionProbeContext = 512
 	defaultPromptChunk    = 32
+	defaultPrefillRows    = 512
 )
 
 type calibrationMode string
@@ -37,6 +38,7 @@ type plannerSettings struct {
 	fitMarginMiB    int64
 	fitContext      int
 	slotCeiling     int
+	calibratedPool  int64
 	observed        []decodeObservation
 }
 
@@ -97,8 +99,6 @@ func MakePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, us
 	}
 	budget := max(0, available-margin)
 	plan := Plan{UserSet: maps.Clone(user.userSet)}
-	plan.Reasons = append(plan.Reasons, fmt.Sprintf("Metal budget %.2f GiB after %.2f GiB host margin",
-		float64(budget)/float64(gib), float64(margin)/float64(gib)))
 
 	var err error
 	plan.Admission, err = makeAdmission(host, model, cal, user)
@@ -140,10 +140,35 @@ func MakePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, us
 	if err != nil {
 		return Plan{}, err
 	}
+	// On M2 Pro the first standalone sample is slower than the default
+	// on long dense prompts. Use the wider tile only when its scratch
+	// still fits the selected slot count and context.
+	keptDefault := false
+	if host.GPUName == "Apple M2 Pro" && request.Paged && !model.RoutedDecode() &&
+		plan.PrefillChunk == 256 && incompletePrefillGrid(cal, user) {
+		trial := request
+		trial.ScratchRows = max(request.ScratchRows, defaultPrefillRows)
+		if larger, err := model.PlanMetalMemory(trial); err == nil && larger.Context >= capacity.Context {
+			request, capacity = trial, larger
+			plan.PrefillChunk = defaultPrefillRows
+			keptDefault = true
+		}
+	}
+	if cal != nil && request.Paged && user.automaticPool() {
+		capacity = stablePool(model, request, capacity, user.planning.calibratedPool)
+		plan.Reasons = append(plan.Reasons, fmt.Sprintf("Shared KV budget %.2f GiB after %.2f GiB host margin",
+			float64(capacity.PoolBytes)/float64(gib), float64(margin)/float64(gib)))
+	} else {
+		plan.Reasons = append(plan.Reasons, fmt.Sprintf("Metal budget %.2f GiB after %.2f GiB host margin",
+			float64(budget)/float64(gib), float64(margin)/float64(gib)))
+	}
+	if keptDefault {
+		plan.Reasons = append(plan.Reasons, "using the 512-row M2 Pro prefill default because only 256 rows were measured")
+	}
 	plan.PoolBytes, plan.PoolTokens = capacity.PoolBytes, capacity.PoolTokens
 	plan.MaxContext, plan.Capacity = capacity.Context, request.Slots
 	plan.PrefillChunk = min(plan.PrefillChunk, request.ScratchRows)
-	plan.TokenBudget = max(512, plan.PrefillChunk)
+	plan.TokenBudget = max(defaultPrefillRows, plan.PrefillChunk)
 	if user.userSet["batch-size"] || user.userSet["ubatch-size"] || user.explicitBatch {
 		plan.TokenBudget = user.tokenBudget()
 	}
@@ -171,6 +196,28 @@ func MakePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, us
 		}
 	}
 	return plan, nil
+}
+
+func (cfg settings) automaticPool() bool {
+	return cfg.totalContext == 0 && cfg.slotContext == 0 && cfg.kvPoolBytes == 0 &&
+		!cfg.planning.fitOff && !cfg.userSet["fit-target"] && cfg.planning.fitContext == 0
+}
+
+// stablePool treats a previous fit as a preference, never as permission
+// to allocate more than today's budget. Ignore transient gains of up to
+// 1 GiB (four growth extents), bounded to a sixth of the previous pool.
+// Take a larger fit if it unlocks the full trained context.
+func stablePool(model gpu.ModelMemory, req gpu.MetalMemoryRequest, fit gpu.MetalMemoryCapacity, previous int64) gpu.MetalMemoryCapacity {
+	if previous <= 0 || previous >= fit.PoolBytes || fit.PoolBytes-previous > min(gib, previous/6) {
+		return fit
+	}
+	req.PoolBytes = previous
+	cached, err := model.PlanMetalMemory(req)
+	if err != nil || cached.PoolTokens*model.KVBytes(false) != previous || cached.Context < min(4096, model.TrainedContext) ||
+		fit.Context == model.TrainedContext && cached.Context < fit.Context {
+		return fit
+	}
+	return cached
 }
 
 func makeAdmission(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, user settings) (AdmissionPolicy, error) {

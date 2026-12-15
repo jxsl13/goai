@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/backend/gpudecode"
 	"github.com/jxsl13/goai/backend/metal"
 	"github.com/jxsl13/goai/format/gguf"
@@ -463,4 +464,90 @@ func TestMetalPagedQwen9BExtentAllocation(t *testing.T) {
 	}
 	t.Logf("%d seed pages, %d pages after growth, exact %d additional Metal bytes",
 		layout.seed, len(model.paged.refs), after-before)
+}
+
+// Compare a cache-only append with a predicting prefill. The next token
+// consumes every layer's KV, including the final layer's rotated keys.
+func TestMetalDenseCacheOnlyPrefill(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires Metal tier-2 argument buffers")
+	}
+	raw := mappedLlamaFixture(t)
+	for _, paged := range []bool{false, true} {
+		var options []MetalBatchOption
+		if paged {
+			options = append(options, WithMetalKVPoolTokens(2*96))
+		}
+		dec, err := NewBatchedQuantMetalFromGGUF(raw, 2, 96, options...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b := dec.(*batchedMetalDecoder)
+		t.Cleanup(b.Close)
+		b.model.rotaryGain = 1.125
+		for _, length := range []int{1, 17, 65} {
+			run := func(cacheOnly bool) []float32 {
+				t.Helper()
+				seqs := []gpudecode.BatchSequence{b.NewSequence(), b.NewSequence()}
+				for _, seq := range seqs {
+					defer seq.Release()
+				}
+				prompts := [][]int32{make([]int32, length), make([]int32, max(1, length-3))}
+				for i, prompt := range prompts {
+					for j := range prompt {
+						prompt[j] = int32(1 + (j*17+i*23)%100)
+					}
+				}
+				if cacheOnly {
+					if err := b.prefillBatchCache(seqs, prompts); err != nil {
+						t.Fatal(err)
+					}
+				} else if _, err := b.Prefill(seqs, prompts); err != nil {
+					t.Fatal(err)
+				}
+				for i, seq := range seqs {
+					if seq.Len() != len(prompts[i]) {
+						t.Fatalf("slot %d: advanced to %d", i, seq.Len())
+					}
+				}
+				logits, err := b.Logits(seqs, []int32{23, 47})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer logits.Free()
+				out := make([]float32, logits.Rows()*logits.Cols())
+				if err := logits.DownloadF32(out); err != nil {
+					t.Fatal(err)
+				}
+				return out
+			}
+			got := run(true)
+			want := run(false)
+			if !slices.Equal(got, want) {
+				t.Fatalf("paged=%t length=%d: cache-only prefill changed next logits", paged, length)
+			}
+		}
+		if !paged || !metal.RecorderProfilingAvailable() {
+			continue
+		}
+		var profile backend.RecorderProfile
+		b.model.ops.newDecodeRecorder = func() (recorder, error) { return b.model.ops.newProfilingRecorder(256, &profile) }
+		seq := b.NewSequence()
+		if err := b.prefillBatchCache([]gpudecode.BatchSequence{seq}, [][]int32{{5, 11, 23}}); err != nil {
+			t.Fatal(err)
+		}
+		seq.Release()
+		var appends, attention int
+		for _, event := range profile.Events {
+			switch event.Label {
+			case "mha.paged.f16.rope_append":
+				appends++
+			case "mha.paged.f16.attention":
+				attention++
+			}
+		}
+		if appends != len(b.model.blocks) || attention != appends-1 {
+			t.Fatalf("recorded %d KV appends and %d attention passes for %d layers", appends, attention, len(b.model.blocks))
+		}
+	}
 }
