@@ -56,4 +56,15 @@ func TestLinearRopeScaleRefusedWhereUnsupported(t *testing.T) {
 	if _, err := MixtralFromGGUF(meta, nil); err == nil || !strings.Contains(err.Error(), "linear rotary scaling") {
 		t.Errorf("Mixtral loader: %v, want a linear scaling refusal", err)
 	}
+	meta["llama.rope.scaling.type"] = "yarn"
+	if _, err := quantMoEModelFromGGUF("llama", meta, nil, false); err == nil || !strings.Contains(err.Error(), "YaRN rotary scaling") {
+		t.Errorf("quantized MoE loader: %v, want a YaRN refusal", err)
+	}
+	if _, err := MixtralFromGGUF(meta, nil); err == nil || !strings.Contains(err.Error(), "YaRN rotary scaling") {
+		t.Errorf("Mixtral loader: %v, want a YaRN refusal", err)
+	}
+	yarn := map[string]any{phiRotaryGain: float32(1.19), "phi3.rope.scaling.type": "yarn"}
+	if _, err := phi3Rotary(yarn, 8, func(string) (*tensor.Tensor, error) { return nil, nil }); err == nil || !strings.Contains(err.Error(), "YaRN") {
+		t.Errorf("Phi-3 rotary profile with YaRN: %v, want a refusal", err)
+	}
 }

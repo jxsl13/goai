@@ -141,7 +141,6 @@ func TestLlamaServerCompatActions(t *testing.T) {
 		want string
 	}{
 		{[]string{"--control-vector", "a.gguf"}, "--control-vector is not supported: control vectors"},
-		{[]string{"--yarn-ext-factor", "0.5"}, "rotary scaling from the GGUF"},
 		{[]string{"--mirostat", "3"}, "--mirostat must be 0, 1 or 2"},
 		{[]string{"--keep", "16"}, "--keep 16 is not supported (accepted: 0)"},
 		{[]string{"--reasoning-budget", "0"}, "thinking budgets"},

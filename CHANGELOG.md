@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- YaRN rotary scaling for llama, qwen2, qwen3 and granite GGUFs (`nlp.YaRNScaling`, `LlamaConfig.YaRN`), on the CPU and GPU decoders. A GGUF with `rope.scaling.type` yarn previously loaded without its scaling. `llama.go` accepts `--rope-scaling yarn` and `--yarn-orig-ctx`/`--yarn-beta-fast`/`--yarn-beta-slow`/`--yarn-ext-factor`/`--yarn-attn-factor` as llama-server does (#1877).
+
 - Generated control tokens are left out of replies like llama-server, and `llama.go --special` (`-sp`) or `serve.GenerationDefaults.Special` prints them (#1877). Before, llama.go always printed them, as if `--special` were set. `nlp.ChatTemplate.PreservedTokens` lists the reasoning and tool-call markers that always stay. tokenizer.json added tokens not flagged `special` now count as ordinary words, like GGUF USER_DEFINED tokens, instead of control markers.
 
 - `llama.go --skip-chat-parsing` (`LLAMA_ARG_SKIP_CHAT_PARSING`) and `serve.GenerationDefaults.SkipChatParsing` return the raw reply as `content`, without reasoning extraction or tool-call parsing, like llama-server (#1877).

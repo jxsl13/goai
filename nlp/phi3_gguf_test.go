@@ -296,3 +296,9 @@ func ExampleLlamaConfig_RoPE() {
 	fmt.Println(key.Heads, key.PosOffset, key.Base)
 	// Output: 2 7 10000
 }
+
+func ExampleLlamaConfig_RoPEMagnitude() {
+	cfg := nlp.LlamaConfig{YaRN: &nlp.YaRNScaling{Factor: math.E, OrigCtx: 4096}}
+	fmt.Printf("%.2f\n", cfg.RoPEMagnitude())
+	// Output: 1.10
+}

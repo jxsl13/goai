@@ -27,7 +27,8 @@ type settings struct {
 	sslKeyFile, sslCertFile       string  // PEM key and certificate; both set serve HTTPS
 	kvOverrides                   []kvOverride
 	ropeFreqScale                 float64 // linear RoPE frequency scale; 0 keeps the model's
-	ropeScaling                   string  // "none" or "linear" replaces the model's scaling type
+	ropeScaling                   string  // "none", "linear" or "yarn" replaces the model's scaling type
+	yarn                          yarnSettings
 	host, apiPrefix, chatTemplate string
 	keys                          apiKeys
 	// cors is nil unless --cors-origins is given: llama.go then sends no
@@ -109,7 +110,12 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	fs.Float64Var(&cfg.ropeFreqScale, "rope-freq-scale", 0, "linear RoPE frequency scale, expands context by 1/N; 0 uses the model's")
 	var ropeScale float64
 	fs.Float64Var(&ropeScale, "rope-scale", 0, "linear RoPE context scaling factor, expands context by N; 0 uses the model's")
-	fs.StringVar(&cfg.ropeScaling, "rope-scaling", "", "RoPE scaling method: none or linear; empty uses the model's")
+	fs.StringVar(&cfg.ropeScaling, "rope-scaling", "", "RoPE scaling method: none, linear or yarn; empty uses the model's")
+	fs.IntVar(&cfg.yarn.origCtx, "yarn-orig-ctx", 0, "YaRN: original context size of the model; 0 uses the model's")
+	fs.Float64Var(&cfg.yarn.extFactor, "yarn-ext-factor", -1, "YaRN: extrapolation mix factor; only 1 is supported, negative uses the default")
+	fs.Float64Var(&cfg.yarn.attnFactor, "yarn-attn-factor", -1, "YaRN: attention magnitude; no effect with YaRN, as in llama-server; negative uses the default")
+	fs.Float64Var(&cfg.yarn.betaSlow, "yarn-beta-slow", -1, "YaRN: high correction dim; negative uses the model's")
+	fs.Float64Var(&cfg.yarn.betaFast, "yarn-beta-fast", -1, "YaRN: low correction dim; negative uses the model's")
 	fs.StringVar(&cfg.modelSource.URL, "model-url", "", "HTTP(S) URL to a GGUF model")
 	fs.StringVar(&cfg.modelSource.Repo, "hf-repo", "", "Hugging Face GGUF repo as owner/repository[:quant]")
 	fs.StringVar(&cfg.modelSource.File, "hf-file", "", "explicit GGUF file inside the Hugging Face repo")
@@ -297,6 +303,11 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		{"rope-freq-scale", "LLAMA_ARG_ROPE_FREQ_SCALE", nil},
 		{"rope-scale", "LLAMA_ARG_ROPE_SCALE", nil},
 		{"rope-scaling", "LLAMA_ARG_ROPE_SCALING_TYPE", nil},
+		{"yarn-orig-ctx", "LLAMA_ARG_YARN_ORIG_CTX", nil},
+		{"yarn-ext-factor", "LLAMA_ARG_YARN_EXT_FACTOR", nil},
+		{"yarn-attn-factor", "LLAMA_ARG_YARN_ATTN_FACTOR", nil},
+		{"yarn-beta-slow", "LLAMA_ARG_YARN_BETA_SLOW", nil},
+		{"yarn-beta-fast", "LLAMA_ARG_YARN_BETA_FAST", nil},
 		{"ctx-size", "LLAMA_ARG_CTX_SIZE", []string{"c"}},
 		{"parallel", "LLAMA_ARG_N_PARALLEL", []string{"np"}},
 		{"calibrate", "GOAI_CALIBRATE", nil},
@@ -440,6 +451,9 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		return cfg, fmt.Errorf("llama.go: --rope-freq-base must be finite and greater than 1 as float32, or 0 for the model's")
 	}
 	if err := cfg.ropeScaleSettings(ropeScale, provided["rope-scale"], provided["rope-freq-scale"]); err != nil {
+		return cfg, err
+	}
+	if err := cfg.yarn.validate(); err != nil {
 		return cfg, err
 	}
 	if timeoutSeconds < 0 || timeoutSeconds > int64(math.MaxInt64)/int64(time.Second) {
