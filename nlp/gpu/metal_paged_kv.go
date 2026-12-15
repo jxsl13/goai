@@ -22,6 +22,8 @@ type metalBatchConfig struct {
 	pagedBytes  int64
 	pagedTokens int
 	lora        []metalLoRAAdapter
+	// controlVector holds one residual-stream direction per layer.
+	controlVector [][]float32
 }
 
 // MetalBatchOption configures a batched Metal decoder.

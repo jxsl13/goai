@@ -313,6 +313,17 @@ KV pool, including for adapters loaded at scale zero. Calibration uses
 the configured scales and distinguishes adapter ranks and targets in
 its cache. The weight estimate in `/props` includes the adapter stacks.
 
+## Control vectors
+
+`--control-vector FILE` steers generation with a llama.cpp control vector, such
+as one made by `llama-cvector-generator`: after each layer N the vector's
+`direction.N` is added to every token's residual stream. Pass several files
+(comma-separated or repeated) to add them up, `--control-vector-scaled
+FILE:SCALE` to scale one, and `--control-vector-layer-range START END` to steer
+only layers START through END (by default 1 through the last layer), as in
+llama-server. Control vectors apply to every request and need Metal
+generation.
+
 ## Model sources
 
 Use `--model` for a local GGUF. For a split checkpoint, pass its first

@@ -107,6 +107,14 @@ func (e metalEngine) close(clean bool) {
 // loadAdapters prepares one set of factors for planning, calibration and serving.
 // Calibration depends on the active scales, adapted projections and ranks.
 func (cfg *settings) loadAdapters(raw *gguf.RawFileHandle) error {
+	directions, err := cfg.control.directions(raw.Metadata)
+	if err != nil {
+		return err
+	}
+	if directions != nil {
+		// Control vectors need the batched decoder, like LoRA adapters.
+		defer func() { cfg.loraOptions = append(cfg.loraOptions, gpu.WithMetalControlVector(directions)) }()
+	}
 	if len(cfg.lora) == 0 {
 		return nil
 	}

@@ -39,6 +39,7 @@ type batchedMetalDecoder struct {
 	nextSequence                *metalBatchSequence
 	nextPosition                int
 	lora                        *metalLoRA
+	control                     []buffer // per-layer control vector; nil entries add nothing
 }
 
 const metalBatchTile = 512
@@ -111,6 +112,10 @@ func NewBatchedQuantMetalFromGGUF(raw *gguf.RawFileHandle, maxSequences, context
 		}
 	}
 	if err := batch.setupLoRA(config.lora); err != nil {
+		batch.Close()
+		return nil, err
+	}
+	if err := batch.setupControlVector(config.controlVector); err != nil {
 		batch.Close()
 		return nil, err
 	}
@@ -253,6 +258,7 @@ func (b *batchedMetalDecoder) Close() {
 		}
 		b.lora.release()
 		b.lora = nil
+		b.releaseControl()
 		b.prefillZero.release()
 		b.prefillHistory.release()
 		b.lookupCheckpoint.release()
@@ -646,8 +652,14 @@ func (b *batchedMetalDecoder) encodeForward(rows int, states []uint32, logits bu
 			}
 		}
 		for i, layer := range d.blocks {
-			if err := b.recordLayer(r, attention, i, layer, rows, states, tiledPrefill, cacheOnly && i == len(d.blocks)-1); err != nil {
+			kvOnly := cacheOnly && i == len(d.blocks)-1
+			if err := b.recordLayer(r, attention, i, layer, rows, states, tiledPrefill, kvOnly); err != nil {
 				return nil, err
+			}
+			if !kvOnly {
+				if err := b.recordControl(r, i, rows); err != nil {
+					return nil, err
+				}
 			}
 		}
 	}

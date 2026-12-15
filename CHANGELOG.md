@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Control vectors, as llama.cpp's: `nlp.ReadControlVectorGGUF` / `nlp.ControlVectorFromGGUF` read `direction.N` files into an `nlp.ControlVector` (with `Add` and `Range`), `gpu.WithMetalControlVector` adds the directions after each layer of the batched Metal decoder (dense and Qwen3.5), and `llama.go` accepts `--control-vector`, `--control-vector-scaled` and `--control-vector-layer-range START END` (#1877).
+
 - `llama.go` accepts llama-server's `--docker-repo` (`-dr`, `LLAMA_ARG_DOCKER_REPO`): it pulls a Docker Hub model image's GGUF layer, verifies it against the manifest digest, caches it for `--offline`, and downloads again when the tag moves (#1877).
 
 - `llama.go` serves llama-server's `GET /slots` (off with `--no-slots`, which it used to accept without serving the endpoint) and `POST /props` with `--props`, and `GET /props` adds llama-server's `default_generation_settings.n_ctx`, `model_alias`, `model_path`, `modalities`, `endpoint_*`, `chat_template`, `bos_token`, `eos_token`, `build_info` and `is_sleeping` (#1877).
