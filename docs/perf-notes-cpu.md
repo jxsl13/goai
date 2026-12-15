@@ -855,3 +855,17 @@ Qwen3.5-9B Q4_K_M process measured a 3.95% median paired throughput gain.
 Separate-process timings varied substantially. The full 64-row logit
 hashes and the hashes of the first prediction after 128-token prefill
 matched the original kernels on both the 9B and 2B checkpoints.
+
+### Qwen3.5 final-layer prefill work
+
+Every prompt row still supplies keys and values to the final attention
+layer. Earlier prompt tiles need only those cache updates. In the final
+tile, the last row alone feeds the query and output projections and, for
+a dense final layer, the feed-forward sublayer.
+
+On an M2 Pro with eight workers, five same-process pairs of Qwen3.5-9B
+Q4_K_M pp128 measured a 1.48% median paired gain. Separate-process medians
+were 51.95 and 52.71 input tok/s through the first generated token. The
+2B timing varied between the two measurement methods. Eight generated
+logit rows after prefill and all 64 standalone decode logit rows matched
+bit for bit on both checkpoints.
