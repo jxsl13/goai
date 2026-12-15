@@ -40,6 +40,7 @@ type ModelMemory struct {
 	Draft *DraftMemory
 
 	architecture  string
+	layers        int
 	f32KV         bool
 	singleHistory int64
 	routedWeights []routedDecodeWeights
@@ -66,7 +67,8 @@ type DraftMemory struct {
 
 // ProfileGGUF estimates mapped Metal decoder memory before allocation,
 // including dense, recurrent, windowed, and mixture-of-experts layouts.
-// Pass [WithMetalLoRA] for each adapter, including those initially disabled.
+// Pass [WithMetalLoRA] for each adapter, including those initially disabled,
+// and [WithMetalControlVector] for steering directions.
 // Pool and weight-cache budgets are applied separately by [ModelMemory.PlanMetalMemory].
 func ProfileGGUF(raw *gguf.RawFileHandle, options ...MetalBatchOption) (ModelMemory, error) {
 	if raw == nil || raw.RawFile == nil {
@@ -81,6 +83,26 @@ func ProfileGGUF(raw *gguf.RawFileHandle, options ...MetalBatchOption) (ModelMem
 		return ModelMemory{}, err
 	}
 	memory.Batchable = MetalSupportsBatching(memory.architecture) && !memory.f32KV
+	if len(config.controlVector) > 0 {
+		if !memory.Batchable {
+			return ModelMemory{}, fmt.Errorf("nlp/gpu: control vectors require a batched Metal decoder")
+		}
+		shape := raw.Tensors["token_embd.weight"].Shape
+		if len(shape) != 2 {
+			return ModelMemory{}, fmt.Errorf("nlp/gpu: control vectors require a token embedding matrix")
+		}
+		for i, dir := range config.controlVector[:min(memory.layers, len(config.controlVector))] {
+			active, err := activeControlDirection(i, dir, shape[1])
+			if err != nil {
+				return ModelMemory{}, err
+			}
+			if active {
+				size := 4 * int64(len(dir))
+				memory.Weights += size
+				memory.MetalWeights += size
+			}
+		}
+	}
 	return memory, nil
 }
 
@@ -179,7 +201,7 @@ func (m ModelMemory) kvFormat(q8 bool) kvStorage {
 
 func newMemoryProfile(raw *gguf.RawFileHandle, layers int) ModelMemory {
 	arch, _ := raw.Metadata["general.architecture"].(string)
-	m := ModelMemory{architecture: arch}
+	m := ModelMemory{architecture: arch, layers: layers}
 	_, separateOutput := raw.Tensors["output.weight"]
 	for name, tensor := range raw.Tensors {
 		m.Weights += int64(len(tensor.Data))

@@ -1071,3 +1071,31 @@ For a separate Qwen3-8B quality check, the next decode consumed token 113
 after appends of 8, 16, 32, 48 and 126 tokens. All 151,936 logits were
 finite for every length. The greedy token matched in all five pairs.
 Relative L2 differences were 0%, 0.0098%, 0.0336%, 0.0727% and 0.0152%.
+
+### Sharing packed activations across Metal projection slices (#1928)
+
+On M2 Pro, the mapped short Q4_K and Q6_K projection path packs the
+activation matrix once for 57–64 and 121–128 rows. Each workgroup still
+computes two eight-row tiles. With 126 appended tokens on Qwen3-8B,
+the profiler counted 248 packing dispatches, down from 910. The wider
+buffer needs up to 128 rows of half inputs instead of 32. The 96-row
+experiment lost 0.69% on 8B, so that width keeps the previous path.
+
+Against bdf5601d0 with Go 1.27.5, three alternating process pairs per
+Q4_K_M model forked a 512-token paged prefix into a second slot. The
+client timed three cache-only appends after two warm-ups per length,
+excluding vocabulary projection. Processes started below 5% GPU use.
+Runs overlapping other detected inference jobs were repeated. Times are
+medians of process medians, with median paired throughput gains.
+
+| Model | Appended tokens | Previous ms | Shared pack ms | Gain |
+| --- | ---: | ---: | ---: | ---: |
+| Qwen3-8B | 64 | 237.04 | 227.82 | 4.00% |
+| Qwen3-8B | 126 | 471.29 | 441.90 | 6.66% |
+| Qwen3.5-9B | 64 | 237.95 | 232.24 | 2.48% |
+| Qwen3.5-9B | 126 | 512.47 | 493.06 | 3.97% |
+
+Control lengths 24, 32, 48 and 96 varied by less than 1% in the final
+comparison. After 57, 64, 96, 121, 126, 127 and 128 tokens, the complete
+next-token logit vectors matched the baseline bit for bit on both models.
+These timings exclude first-use pipeline compilation.

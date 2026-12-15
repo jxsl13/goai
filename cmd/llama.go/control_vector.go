@@ -2,10 +2,10 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
-	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/nlp"
 )
 
@@ -32,9 +32,13 @@ func joinLayerRange(args []string) []string {
 			return append(out, args[i:]...)
 		}
 		if (arg == "--control-vector-layer-range" || arg == "-control-vector-layer-range") && i+2 < len(args) {
-			out = append(out, arg, args[i+1]+" "+args[i+2])
-			i += 2
-			continue
+			_, startErr := strconv.Atoi(args[i+1])
+			_, endErr := strconv.Atoi(args[i+2])
+			if startErr == nil && endErr == nil {
+				out = append(out, arg, args[i+1]+" "+args[i+2])
+				i += 2
+				continue
+			}
 		}
 		out = append(out, arg)
 	}
@@ -65,11 +69,7 @@ func (c controlVectors) directions(meta map[string]any) ([][]float32, error) {
 	layers, _ := metadataInt(meta[arch+".block_count"])
 	var sum nlp.ControlVector
 	for _, f := range c.files {
-		file, err := gguf.ReadFile(f.path)
-		if err != nil {
-			return nil, fmt.Errorf("llama.go: --control-vector %s: %w", f.path, err)
-		}
-		v, err := nlp.ControlVectorFromGGUF(file.Tensors, f.scale)
+		v, err := nlp.ReadControlVectorGGUF(f.path, f.scale)
 		if err != nil {
 			return nil, fmt.Errorf("llama.go: --control-vector %s: %w", f.path, err)
 		}
@@ -87,5 +87,17 @@ func (c controlVectors) directions(meta map[string]any) ([][]float32, error) {
 	if last <= 0 {
 		last = layers
 	}
-	return sum.Range(first, last).Directions, nil
+	// The sum is private to this load. Discard inactive layers in place.
+	active := false
+	for i, dir := range sum.Directions {
+		if i < first || i > last || i >= layers || !slices.ContainsFunc(dir, func(v float32) bool { return v != 0 }) {
+			sum.Directions[i] = nil
+		} else {
+			active = true
+		}
+	}
+	if !active {
+		return nil, nil
+	}
+	return sum.Directions, nil
 }

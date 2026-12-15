@@ -68,3 +68,26 @@ func TestControlVectorOptions(t *testing.T) {
 		t.Fatalf("no vectors: %v, %v", got, err)
 	}
 }
+
+func TestControlVectorLayout(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "control.gguf")
+	d := tensor.FromFloat32(tensor.Shape{2}, []float32{1, 2})
+	if err := gguf.WriteFile(path, &gguf.File{Version: 3, Tensors: map[string]*tensor.Tensor{"direction.1": d, "direction.2": d}}); err != nil {
+		t.Fatal(err)
+	}
+	raw := &gguf.RawFileHandle{RawFile: &gguf.RawFile{Metadata: map[string]any{"general.architecture": "llama", "llama.block_count": uint32(3)}}}
+	load := func(first int, scale float32) settings {
+		cfg := settings{control: controlVectors{files: []serveScaledFile{{path, scale}}, first: first}}
+		if err := cfg.loadAdapters(raw); err != nil {
+			t.Fatal(err)
+		}
+		return cfg
+	}
+	a, b, off := load(1, 1), load(2, 1), load(1, 0)
+	if a.adapterLayout == "" || a.adapterLayout == b.adapterLayout || len(a.adapterOptions) != 1 || off.adapterLayout != "" || len(off.adapterOptions) != 0 {
+		t.Fatal("wrong control vector calibration layout")
+	}
+	if a.validateCPUSettings() == nil {
+		t.Fatal("automatic CPU fallback ignored control vectors")
+	}
+}

@@ -115,10 +115,33 @@ func TestBatchedMetalControlVectorMatchesCPU(t *testing.T) {
 		}
 	}
 
-	if _, err := NewBatchedQuantMetalFromGGUF(raw, 1, 64, WithMetalControlVector([][]float32{nil, make([]float32, 3)})); err != nil {
+	zero, err := NewBatchedQuantMetalFromGGUF(raw, 1, 64, WithMetalControlVector([][]float32{nil, make([]float32, 3)}))
+	if err != nil {
 		t.Fatalf("an all-zero direction of the wrong width should add nothing: %v", err)
 	}
+	zero.Close()
 	if _, err := NewBatchedQuantMetalFromGGUF(raw, 1, 64, WithMetalControlVector([][]float32{nil, {1, 2, 3}})); err == nil {
 		t.Fatal("accepted a direction of the wrong width")
+	}
+}
+
+func TestControlVectorMemory(t *testing.T) {
+	raw := mappedLlamaFixture(t)
+	base, err := ProfileGGUF(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := make([]float32, 256)
+	dir[0] = 1
+	// Layer 2 is beyond the two-layer model, and layer 0 is inactive.
+	got, err := ProfileGGUF(raw, WithMetalControlVector([][]float32{{0}, dir, dir}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Weights-base.Weights != 1024 || got.MetalWeights-base.MetalWeights != 1024 {
+		t.Fatalf("added %d model bytes and %d Metal bytes", got.Weights-base.Weights, got.MetalWeights-base.MetalWeights)
+	}
+	if _, err := ProfileGGUF(raw, WithMetalControlVector([][]float32{nil, {1}})); err == nil {
+		t.Fatal("planner accepted a wrong-width control vector")
 	}
 }

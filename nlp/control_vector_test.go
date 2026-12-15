@@ -104,3 +104,43 @@ func ExampleControlVector_Width() {
 	fmt.Println(nlp.ControlVector{Directions: [][]float32{nil, {1, 2, 3}}}.Width())
 	// Output: 3
 }
+
+func TestControlVectorView(t *testing.T) {
+	for _, start := range []int{0, 1} {
+		view, err := direction(1, 2, 3, 4).Slice(0, start, start+2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := nlp.ControlVectorFromGGUF(map[string]*tensor.Tensor{"direction.1": view}, 1)
+		if err != nil || got.Width() != 2 || got.Directions[1][0] != float32(start+1) {
+			t.Fatalf("view at %d: %v, %v", start, got, err)
+		}
+	}
+	if _, err := nlp.ControlVectorFromGGUF(map[string]*tensor.Tensor{"direction.65536": direction(1)}, 1); err == nil {
+		t.Fatal("accepted oversized layer index")
+	}
+}
+
+func TestControlVectorStoredType(t *testing.T) {
+	f, err := os.CreateTemp(t.TempDir(), "control-*.gguf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := &gguf.File{Tensors: map[string]*tensor.Tensor{"direction.1": direction(1, 2)}}
+	err = gguf.WriteQuantized(f, model, map[string]gguf.QuantType{"direction.1": gguf.F16})
+	closeErr := f.Close()
+	if err != nil || closeErr != nil {
+		t.Fatal(err, closeErr)
+	}
+	if _, err := nlp.ReadControlVectorGGUF(f.Name(), 1); err == nil {
+		t.Fatal("accepted a stored F16 direction")
+	}
+}
+
+func TestControlVectorAddRejectsRaggedInput(t *testing.T) {
+	a := nlp.ControlVector{Directions: [][]float32{nil, {1, 2}, {3, 4}}}
+	b := nlp.ControlVector{Directions: [][]float32{nil, {1, 2}, {1, 2, 3}}}
+	if err := a.Add(b); err == nil || a.Directions[1][0] != 1 {
+		t.Fatal("ragged input changed the destination")
+	}
+}

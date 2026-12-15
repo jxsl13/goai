@@ -48,8 +48,8 @@ type settings struct {
 	cpuOnly, autoOffload                      bool
 	kvPoolBytes                               int64
 	embedding                                 bool
-	loraOptions                               []gpu.MetalBatchOption
-	loraLayout                                string
+	adapterOptions                            []gpu.MetalBatchOption
+	adapterLayout                             string
 	lora                                      []serve.LoRAAdapter // --lora / --lora-scaled, in load order
 	control                                   controlVectors      // --control-vector*
 	shards                                    []string            // --shard / --ple, extra model GGUFs
@@ -730,11 +730,10 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 			return cfg, err
 		}
 	}
-	if len(cfg.lora) != 0 && (cfg.embedding || cfg.cpuOnly) {
-		return cfg, fmt.Errorf("llama.go: LoRA adapters need Metal generation (no --embedding or CPU-only serving)")
-	}
-	if len(cfg.control.files) != 0 && (cfg.embedding || cfg.cpuOnly) {
-		return cfg, fmt.Errorf("llama.go: control vectors need Metal generation (no --embedding or CPU-only serving)")
+	if cfg.embedding {
+		if err := cfg.validateNoAdapters(); err != nil {
+			return cfg, err
+		}
 	}
 	switch loadMode {
 	case "auto":
@@ -826,7 +825,20 @@ func (cfg settings) selectCPU(metalAvailable bool) bool {
 	return cfg.cpuOnly || cfg.autoOffload && cfg.device == "" && !metalAvailable
 }
 
+func (cfg settings) validateNoAdapters() error {
+	if len(cfg.control.files) != 0 {
+		return fmt.Errorf("llama.go: control vectors need Metal generation (no --embedding or CPU-only serving)")
+	}
+	if len(cfg.lora) != 0 {
+		return fmt.Errorf("llama.go: LoRA adapters need Metal generation (no --embedding or CPU-only serving)")
+	}
+	return nil
+}
+
 func (cfg settings) validateCPUSettings() error {
+	if err := cfg.validateNoAdapters(); err != nil {
+		return err
+	}
 	if cfg.planning.calibrate == calibrationForce || cfg.planning.calibrate == calibrationOnly || cfg.planning.q8KV {
 		return fmt.Errorf("llama.go: calibration and Q8 KV require Metal generation")
 	}

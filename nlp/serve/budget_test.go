@@ -201,3 +201,26 @@ func TestReasoningBudgetSnapshot(t *testing.T) {
 		t.Fatal("server budget changed after New")
 	}
 }
+
+// As in llama-server b13171, --skip-chat-parsing applies no thinking
+// budget: Qwen3-8B with --reasoning-budget 2 still thinks past two tokens
+// there ("<think>\nOkay, so I need to figure out what ").
+func TestReasoningBudgetWithoutParsing(t *testing.T) {
+	tpl, err := nlp.NewChatTemplate("qwen35")
+	if err != nil {
+		t.Fatal(err)
+	}
+	three := 3
+	h, err := New(Config{
+		Model: "qwen", Context: 2048, Vocabulary: 256, EOS: []int{0},
+		Tokenizer: bytesTokenizer{}, Template: tpl, Engine: thinkingModel(nil),
+		Generation: GenerationDefaults{ReasoningBudget: &three, SkipChatParsing: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := decodeReply(t, post(h, "/v1/chat/completions", `{"model":"qwen","max_tokens":40,"temperature":0,"messages":[{"role":"user","content":"Hi"}],"chat_template_kwargs":{"enable_thinking":true}}`)).Choices[0].Message
+	if msg.Content == nil || *msg.Content != strings.Repeat("a", 40) || msg.ReasoningContent != nil {
+		t.Fatalf("raw reply %+v", msg)
+	}
+}

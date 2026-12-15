@@ -123,11 +123,11 @@ func TestLlamaServerCompatActions(t *testing.T) {
 	parse := func(args ...string) (settings, error) {
 		return parseSettings(append([]string{"-m", "fixture.gguf"}, args...), io.Discard, noEnvironment)
 	}
-	cfg, err := parse("-fa", "on", "--threads-batch", "8", "-fa", "off", "--no-warmup", "--log-colors", "off")
+	cfg, err := parse("-fa", "on", "--threads-batch", "8", "-fa", "off", "--no-warmup", "--log-colors", "off", "--no-chat-input-special")
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"--fa has no effect", "--threads-batch has no effect", "--log-colors has no effect"}
+	want := []string{"--fa has no effect", "--threads-batch has no effect", "--log-colors has no effect", "--no-chat-input-special has no effect"}
 	if cfg.warmup {
 		t.Fatal("--no-warmup ignored")
 	}
@@ -148,7 +148,6 @@ func TestLlamaServerCompatActions(t *testing.T) {
 		{[]string{"--keep", "16"}, "--keep 16 is not supported (accepted: 0)"},
 		{[]string{"--service-sock", "service.sock"}, "router service sockets"},
 		{[]string{"--chat-input-special"}, "server prompt boundary"},
-		{[]string{"--no-chat-input-special"}, "server prompt boundary"},
 		{[]string{"--repeat-last-n", "0"}, "--repeat-penalty 1"},
 		{[]string{"--spec-type", "draft-eagle3"}, "--spec-type draft-eagle3 is not supported"},
 		{[]string{"-ctk", "q8_0", "-ctv", "f16"}, "must match"},

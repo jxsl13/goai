@@ -15,15 +15,26 @@ func WithMetalControlVector(directions [][]float32) MetalBatchOption {
 	return func(cfg *metalBatchConfig) { cfg.controlVector = directions }
 }
 
+func activeControlDirection(i int, dir []float32, width int) (bool, error) {
+	if !slices.ContainsFunc(dir, func(v float32) bool { return v != 0 }) {
+		return false, nil
+	}
+	if len(dir) != width {
+		return false, fmt.Errorf("nlp/gpu: control vector for layer %d has %d values, the model width is %d", i, len(dir), width)
+	}
+	return true, nil
+}
+
 // setupControlVector uploads one direction buffer per steered layer.
 func (b *batchedMetalDecoder) setupControlVector(directions [][]float32) error {
 	d := b.model
-	for i, dir := range directions {
-		if i >= len(d.blocks) || !slices.ContainsFunc(dir, func(v float32) bool { return v != 0 }) {
-			continue
+	for i, dir := range directions[:min(len(directions), len(d.blocks))] {
+		active, err := activeControlDirection(i, dir, d.d)
+		if err != nil {
+			return err
 		}
-		if len(dir) != d.d {
-			return fmt.Errorf("nlp/gpu: control vector for layer %d has %d values, the model width is %d", i, len(dir), d.d)
+		if !active {
+			continue
 		}
 		if b.control == nil {
 			b.control = make([]buffer, len(d.blocks))

@@ -260,10 +260,9 @@ groups that describe its startup behavior:
   `--cont-batching`, `--log-file`). llama.go starts and prints one line per
   such option saying why it has no effect.
 - **Default only.** Options llama.go supports only at llama-server's default,
-  such as `--keep 0` and `--reasoning-budget -1`. Other values are refused.
+  such as `--keep 0`. Other values are refused.
 - **Refused.** Options that would change the generated text or need a missing
-  feature, such as `--control-vector`,
-  draft models and `--mmproj`. llama.go exits with the reason and, where one
+  feature, such as separate draft models and `--mmproj`. llama.go exits with the reason and, where one
   exists, the alternative (for example a per-request `response_format`).
 
 Mirostat modes 1 and 2 apply temperature followed by adaptive sampling.
@@ -321,8 +320,8 @@ as one made by `llama-cvector-generator`: after each layer N the vector's
 (comma-separated or repeated) to add them up, `--control-vector-scaled
 FILE:SCALE` to scale one, and `--control-vector-layer-range START END` to steer
 only layers START through END (by default 1 through the last layer), as in
-llama-server. Control vectors apply to every request and need Metal
-generation.
+llama-server. Control vectors apply to every request and require batched
+Metal generation with F16 KV. Only active layers consume device memory.
 
 ## Model sources
 

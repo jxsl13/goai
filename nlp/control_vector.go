@@ -21,14 +21,27 @@ type ControlVector struct {
 }
 
 // ReadControlVectorGGUF reads a llama.cpp control vector file, whose F32
-// 1-D tensors direction.N steer layer N (N ≥ 1), scaled by strength.
+// 1-D tensors direction.N steer layer N (1 ≤ N ≤ 65535), scaled by strength.
 // Directions repeated within the file add up.
 func ReadControlVectorGGUF(path string, strength float32) (ControlVector, error) {
-	f, err := gguf.ReadFile(path)
+	f, err := gguf.OpenRaw(path)
 	if err != nil {
 		return ControlVector{}, err
 	}
-	return ControlVectorFromGGUF(f.Tensors, strength)
+	defer f.Close()
+	// Check the stored type before decoding, since dequantization always returns F32.
+	tensors := make(map[string]*tensor.Tensor, len(f.Tensors))
+	for name, raw := range f.Tensors {
+		if gguf.QuantType(raw.GGType) != gguf.F32 || len(raw.Shape) != 1 {
+			return ControlVector{}, fmt.Errorf("nlp: control vector tensor %s must be 1-D F32", name)
+		}
+		t, err := raw.Dequantize()
+		if err != nil {
+			return ControlVector{}, err
+		}
+		tensors[name] = t
+	}
+	return ControlVectorFromGGUF(tensors, strength)
 }
 
 // ControlVectorFromGGUF builds a control vector from the tensors of a
@@ -38,18 +51,20 @@ func ControlVectorFromGGUF(tensors map[string]*tensor.Tensor, strength float32) 
 	width := -1
 	for _, name := range slices.Sorted(maps.Keys(tensors)) {
 		index, ok := strings.CutPrefix(name, "direction.")
-		layer, err := strconv.Atoi(index)
-		if !ok || err != nil || layer < 0 {
+		// Reject oversized indices before allocating a dense layer table.
+		n, err := strconv.ParseUint(index, 10, 16)
+		layer := int(n)
+		if !ok || err != nil {
 			return ControlVector{}, fmt.Errorf("nlp: control vector tensor %q is not direction.N", name)
 		}
 		if layer == 0 {
 			return ControlVector{}, fmt.Errorf("nlp: control vector tensor direction.0 is invalid; layers count from 1")
 		}
 		t := tensors[name]
-		if t.Dtype() != tensor.F32 || len(t.Shape()) != 1 {
+		if t == nil || t.Dtype() != tensor.F32 || len(t.Shape()) != 1 || t.Numel() == 0 {
 			return ControlVector{}, fmt.Errorf("nlp: control vector tensor %s must be 1-D F32", name)
 		}
-		values := t.Storage().F32()
+		values := t.Contiguous().Storage().F32()[:t.Numel()]
 		if width < 0 {
 			width = len(values)
 		} else if len(values) != width {
@@ -84,8 +99,18 @@ func (c ControlVector) Width() int {
 // Add sums other into c, as llama.cpp combines several --control-vector
 // files.
 func (c *ControlVector) Add(other ControlVector) error {
-	if w, o := c.Width(), other.Width(); w != 0 && o != 0 && w != o {
-		return fmt.Errorf("nlp: control vectors of width %d and %d cannot be added", w, o)
+	// Validate public direction slices before changing any entry.
+	width := 0
+	for _, vector := range []ControlVector{*c, other} {
+		for _, dir := range vector.Directions {
+			if dir == nil {
+				continue
+			}
+			if len(dir) == 0 || width != 0 && len(dir) != width {
+				return fmt.Errorf("nlp: control vectors of width %d and %d cannot be added", width, len(dir))
+			}
+			width = len(dir)
+		}
 	}
 	for layer, dir := range other.Directions {
 		if dir == nil {
