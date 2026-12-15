@@ -48,10 +48,10 @@ inline float paired_signed_dot(thread const float4 *x, threadgroup const uint2 *
         uint4 pairs = (uint4(signs) >> uint4(0, 1, 4, 5)) & 5u;
         packed ^= (pairs * 0x20008000u) & 0x80008000u;
     } else {
-        uint4 bits = uint4(signs);
-        uint4 low = (bits << uint4(15, 14, 11, 10)) & 0x00008000u;
-        uint4 high = (bits << uint4(29, 28, 25, 24)) & 0x80000000u;
-        packed ^= low | high;
+        // Duplicate the sign byte at bits 10 and 24. Each shift aligns
+        // one pair with the sign bits of the two packed half lanes.
+        uint bits = signs * 0x01000400u;
+        packed ^= (uint4(bits) << uint4(5, 4, 1, 0)) & 0x80008000u;
     }
     return dot(x[0], float4(as_type<half4>(packed.xy))) +
            dot(x[1], float4(as_type<half4>(packed.zw)));
@@ -126,7 +126,7 @@ inline uint3 signed_group(device const uchar *w, IQBand b, uint band, ushort j) 
 
     uint index, signs;
     if (format == 16) {
-        index = w[2 + 8 * band + j];
+        index = (read_u32(w + 2 + 8 * band) >> (8 * j)) & 255;
         signs = parity_signs((b.packed >> (7 * j)) & 127);
     } else if (format == 17) {
         uint code = read_u16(w + 2 + 8 * band + 2 * j);
