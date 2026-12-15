@@ -33,11 +33,13 @@ type settings struct {
 	keys                          apiKeys
 	// cors is nil unless --cors-origins is given: llama.go then sends no
 	// CORS headers, so browsers on other origins cannot read replies.
-	cors                                      *serve.CORS
-	aliases                                   []string
-	httpTimeout                               time.Duration
-	strictModelName                           bool
-	metrics, warmup                           bool
+	cors            *serve.CORS
+	aliases         []string
+	httpTimeout     time.Duration
+	strictModelName bool
+	metrics, warmup bool
+	// slotsEndpoint serves GET /slots; propsEndpoint accepts POST /props.
+	slotsEndpoint, propsEndpoint              bool
 	port, totalContext, parallel, slotContext int
 	batchSize, microBatch, threads            int
 	infillBatch                               int  // --batch-size when given, for /infill's prefix and suffix
@@ -142,6 +144,15 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	fs.BoolVar(&cfg.spmInfill, "spm-infill", false, "use the suffix/prefix/middle order for /infill instead of prefix/suffix/middle")
 	fs.IntVar(&cfg.microBatch, "ubatch-size", 0, "maximum prompt chunk in tokens, 0 to choose automatically")
 	fs.BoolVar(&cfg.unifiedKV, "kv-unified", false, "share one paged KV pool across generation slots")
+	fs.BoolVar(&cfg.slotsEndpoint, "slots", true, "serve the slot monitoring endpoint GET /slots")
+	fs.BoolFunc("no-slots", "disable GET /slots", func(value string) error {
+		disabled, err := strconv.ParseBool(value)
+		if err == nil {
+			cfg.slotsEndpoint = !disabled
+		}
+		return err
+	})
+	fs.BoolVar(&cfg.propsEndpoint, "props", false, "accept POST /props, as llama-server does; no property can be changed yet")
 	fs.BoolVar(&cfg.warmup, "warmup", true, "run one model step before accepting requests")
 	fs.BoolFunc("no-warmup", "skip the serving model warmup", func(value string) error {
 		disabled, err := strconv.ParseBool(value)
@@ -369,6 +380,8 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		{"n-gpu-layers", "LLAMA_ARG_N_GPU_LAYERS", []string{"ngl", "gpu-layers"}},
 		{"api-prefix", "LLAMA_ARG_API_PREFIX", nil},
 		{"metrics", "LLAMA_ARG_ENDPOINT_METRICS", nil},
+		{"slots", "LLAMA_ARG_ENDPOINT_SLOTS", nil},
+		{"props", "LLAMA_ARG_ENDPOINT_PROPS", nil},
 		{"api-key", "LLAMA_API_KEY", nil},
 		{"api-key-file", "LLAMA_ARG_API_KEY_FILE", nil},
 		{"ssl-key-file", "LLAMA_ARG_SSL_KEY_FILE", nil},
@@ -779,6 +792,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	}
 	delete(cfg.userSet, "no-cache-prompt")
 	delete(cfg.userSet, "no-warmup")
+	delete(cfg.userSet, "no-slots")
 	return cfg, nil
 }
 

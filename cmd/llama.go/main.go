@@ -33,6 +33,7 @@ import (
 	_ "github.com/jxsl13/goai/backend/ref"
 	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/nlp"
+	"github.com/jxsl13/goai/nlp/gpu"
 	"github.com/jxsl13/goai/nlp/serve"
 )
 
@@ -231,6 +232,7 @@ func loadServeModel(ctx context.Context, raw *gguf.RawFileHandle, modelPath stri
 			model.Context, model.Engine = contextLimit, engine
 			release = func(bool) { engine.close() }
 			props.TotalSlots = cap(engine.slots)
+			model.Metrics = func() gpu.BatchMetrics { return gpu.BatchMetrics{Running: len(engine.slots)} }
 		} else {
 			if err := cfg.loadAdapters(raw); err != nil {
 				return model, nil, props, err
@@ -241,18 +243,19 @@ func loadServeModel(ctx context.Context, raw *gguf.RawFileHandle, modelPath stri
 			}
 			props = plan.props()
 			if cfg.planning.calibrate == calibrationOnly {
-				return model, nil, props, nil
-			}
-			engine, openErr := openPlannedEngine(raw, cfg, plan)
-			if openErr != nil {
-				return model, nil, props, openErr
-			}
-			plan.print(os.Stderr, filepath.Base(modelPath))
-			model.Context, model.Engine, model.Metrics = engine.context, engine, engine.scheduler.Metrics
-			model.LoRA = cfg.lora
-			release = engine.close
-			if engine.admission != nil {
-				props.admission = engine.admission.status
+				model.Context = plan.Plan.MaxContext
+			} else {
+				engine, openErr := openPlannedEngine(raw, cfg, plan)
+				if openErr != nil {
+					return model, nil, props, openErr
+				}
+				plan.print(os.Stderr, filepath.Base(modelPath))
+				model.Context, model.Engine, model.Metrics = engine.context, engine, engine.scheduler.Metrics
+				model.LoRA = cfg.lora
+				release = engine.close
+				if engine.admission != nil {
+					props.admission = engine.admission.status
+				}
 			}
 		}
 	}
@@ -265,7 +268,11 @@ func loadServeModel(ctx context.Context, raw *gguf.RawFileHandle, modelPath stri
 		model.Model = cfg.aliases[0]
 		model.Aliases = cfg.aliases[1:]
 	}
+	if metrics := model.Metrics; metrics != nil {
+		props.active = func() int { return metrics().Running }
+	}
 	props.Context = model.Context
+	props.describe(cfg, raw.Metadata, modelPath, model.Model)
 	return model, release, props, nil
 }
 

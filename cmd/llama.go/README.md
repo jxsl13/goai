@@ -42,7 +42,11 @@ curl -N http://127.0.0.1:9931/v1/chat/completions \
 
 The handler serves `/v1/models`, `/v1/chat/completions`, and `/v1/completions`,
 plus `/health`. Enable Prometheus text at `/metrics` with `--metrics` or
-`LLAMA_ARG_ENDPOINT_METRICS=1`. An OpenAI client can use the base URL
+`LLAMA_ARG_ENDPOINT_METRICS=1`. `GET /props` and `GET /slots` answer in
+llama-server's format; `--no-slots` turns `/slots` off and `--props` accepts
+`POST /props`, which, as in llama-server, changes nothing yet. llama.go
+schedules requests onto a shared pool, so `/slots` marks as many slots busy
+as there are running requests. An OpenAI client can use the base URL
 `http://127.0.0.1:9931/v1` and any nonempty placeholder API key.
 
 Models with fill-in-the-middle tokens, such as Qwen2.5-Coder, also get
@@ -190,8 +194,9 @@ checkpoint, the Metal working-set limit, and available host memory.
 `--parallel -1` enables adaptive admission and `--ctx-size 0` lets the planner
 choose the context. A positive `--parallel` fixes the slot count.
 
-Startup reports the plan and its reasons. `GET /props` returns the slot count,
-context limit, and `goai_plan` using the same API prefix and authentication as
+Startup reports the plan and its reasons. `GET /props` returns llama-server's
+fields (slot count, context limit, model, chat template, endpoints) and
+`goai_plan` using the same API prefix and authentication as
 the completion routes. To print the plan as JSON and exit, run
 `llama.go -m model.gguf --calibrate only`.
 
