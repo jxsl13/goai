@@ -447,30 +447,19 @@ func (m *QuantQwen35) attentionRows(ctx *backend.Context, st *Qwen35DecodeState,
 			qi, gate := band[:hd], band[hd:]
 			rmsNormInto(qi, qi, a.QNorm, c.Eps)
 			rotateQwen35Head(qi, rotation)
+			weights := scores[:pos+1]
+			qwen35AttentionScores(weights, qi, st.k[l][kh*hd:], kvw, scale)
 			peak := float32(math.Inf(-1))
-			for t := range pos + 1 {
-				kt := st.k[l][t*kvw+kh*hd:][:hd]
-				var s float32
-				for j, qv := range qi {
-					s += qv * kt[j]
-				}
-				s *= scale
-				scores[t] = s
-				peak = max(peak, s)
+			for _, score := range weights {
+				peak = max(peak, score)
 			}
 			var sum float32
-			for t := range pos + 1 {
-				scores[t] = float32(math.Exp(float64(scores[t] - peak)))
-				sum += scores[t]
+			for t, score := range weights {
+				weights[t] = float32(math.Exp(float64(score - peak)))
+				sum += weights[t]
 			}
 			oi := out[row*qw+i*hd:][:hd]
-			for t := range pos + 1 {
-				weight := scores[t] / sum
-				vt := st.v[l][t*kvw+kh*hd:][:hd]
-				for j := range oi {
-					oi[j] += weight * vt[j]
-				}
-			}
+			qwen35AttentionValues(oi, st.v[l][kh*hd:], weights, kvw, sum)
 			for j := range oi {
 				oi[j] *= sigmoid32(gate[j])
 			}

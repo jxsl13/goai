@@ -881,3 +881,27 @@ process measured a 4.10% median paired gain at eight workers. Separate-process
 medians were 16.81 and 17.06 decode tok/s. All 64 decode logit rows and the
 first prediction after 128-token prefill matched bit for bit on the 9B and
 2B checkpoints.
+
+### Ordered ARM64 Qwen3.5 attention
+
+The ARM64 score kernel assigns four independent key rows to SIMD lanes.
+Each lane accumulates features in the scalar float32 order. The value
+kernel keeps adjacent output channels in registers and accumulates the
+normalized weights in token order.
+
+The M2 Pro used eight CPU workers, Go 1.27.5, and the Qwen3.5-9B Q4_K_M
+checkpoint. Decode used four alternating pairs of 64 steps after a shared
+2,048-token prefix in one loaded model. Prefill used three interleaved
+runs per implementation and timed through the first generated token.
+The llama.cpp b13304 runs used `-dev none -ngl 0`.
+
+| Workload | Scalar GoAI tok/s | Ordered ARM64 GoAI tok/s | llama.cpp tok/s |
+| --- | ---: | ---: | ---: |
+| Decode after 2,048 cached tokens | 13.71 | 15.53 | 19.88 |
+| Prefill 512 tokens | 46.05 | 48.24 | 94.67 |
+
+The median paired decode gain was 13.2%. The isolated 4,096-key score
+kernel fell from 926 to 310 microseconds and value accumulation from 442
+to 164 microseconds. The separate-process short-decode timings varied
+substantially. All 64 logit rows and the first prediction after prefill
+matched the scalar path bit for bit on the 9B and 2B checkpoints.
