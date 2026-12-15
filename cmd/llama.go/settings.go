@@ -399,23 +399,21 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		return cfg, nil
 	}
 	provided := make(map[string]bool)
-	fs.Visit(func(f *flag.Flag) { provided[f.Name] = true })
-	for _, option := range options {
-		if slices.ContainsFunc(option.aliases, func(a string) bool { return provided[a] }) {
-			provided[option.name] = true
+	markProvided := func(name string) {
+		provided[name] = true
+		// A negated flag also overrides its positive option's environment value.
+		if positive, ok := strings.CutPrefix(name, "no-"); ok {
+			provided[positive] = true
 		}
 	}
-	if provided["no-kv-unified"] {
-		provided["kv-unified"] = true
-	}
-	if provided["no-cache-prompt"] {
-		provided["cache-prompt"] = true
-	}
-	if provided["no-cors-credentials"] {
-		provided["cors-credentials"] = true
+	fs.Visit(func(f *flag.Flag) { markProvided(f.Name) })
+	for _, option := range options {
+		if slices.ContainsFunc(option.aliases, func(a string) bool { return provided[a] }) {
+			markProvided(option.name)
+		}
 	}
 	for _, option := range options {
-		if option.env == "" || provided[option.name] || slices.ContainsFunc(option.aliases, func(a string) bool { return provided[a] }) {
+		if option.env == "" || provided[option.name] {
 			continue
 		}
 		if value, ok := lookupEnv(option.env); ok {

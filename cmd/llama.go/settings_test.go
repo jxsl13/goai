@@ -525,6 +525,21 @@ func TestSkipChatParsingSetting(t *testing.T) {
 	}
 }
 
+// A negated flag on the command line wins over the environment variable of
+// its positive option, for every flag pair.
+func TestNegatedFlagBeatsEnvironment(t *testing.T) {
+	env := map[string]string{"LLAMA_ARG_SKIP_CHAT_PARSING": "1", "LLAMA_ARG_KV_UNIFIED": "1"}
+	lookup := func(name string) (string, bool) { v, ok := env[name]; return v, ok }
+	cfg, err := parseSettings([]string{"-m", "fixture.gguf"}, io.Discard, lookup)
+	if err != nil || !cfg.generation.SkipChatParsing || !cfg.unifiedKV {
+		t.Fatalf("environment alone: skip=%v unified=%v err=%v", cfg.generation.SkipChatParsing, cfg.unifiedKV, err)
+	}
+	cfg, err = parseSettings([]string{"-m", "fixture.gguf", "--no-skip-chat-parsing", "--no-kvu"}, io.Discard, lookup)
+	if err != nil || cfg.generation.SkipChatParsing || cfg.unifiedKV {
+		t.Fatalf("negated flags: skip=%v unified=%v err=%v", cfg.generation.SkipChatParsing, cfg.unifiedKV, err)
+	}
+}
+
 func TestReasoningPreserveSetting(t *testing.T) {
 	for _, c := range []struct {
 		args []string
@@ -533,6 +548,7 @@ func TestReasoningPreserveSetting(t *testing.T) {
 	}{
 		{nil, nil, true}, // llama-server's default
 		{[]string{"--no-reasoning-preserve"}, nil, false},
+		{[]string{"--no-reasoning-preserve"}, map[string]string{"LLAMA_ARG_REASONING_PRESERVE": "1"}, false},
 		{[]string{"--no-reasoning-preserve", "--reasoning-preserve"}, nil, true},
 		{nil, map[string]string{"LLAMA_ARG_REASONING_PRESERVE": "0"}, false},
 	} {
