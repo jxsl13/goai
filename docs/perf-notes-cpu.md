@@ -816,3 +816,29 @@ matched the reference.
 In the CPU-only comparison, llama.cpp b13269 `467be7e23` reached a median
 21.07 decode tok/s at eight threads with GPU devices disabled. The
 remaining decode gap is tracked in [#1797](https://github.com/jxsl13/goai/issues/1797).
+
+### Qwen3.5 CPU baseline with llama.cpp b13304
+
+On an M2 Pro (32 GB), Go 1.27.5, and the published Qwen3.5-9B Q4_K_M
+checkpoint, four alternating CPU-only runs yielded these median rates.
+
+| Workers | GoAI decode (tok/s) | llama.cpp decode (tok/s) |
+| ---: | ---: | ---: |
+| 6 | 15.45 | 18.76 |
+| 8 | 16.09 | 21.13 |
+
+GoAI measured 64 DecodeStep calls after warming up the model. The llama.cpp
+b13304 build (2dbf557c4) used `llama-bench -ngl 0 -dev none -p 128 -n 64`.
+GoAI's batched pp128 through the first generated token measured 51.55 input
+tok/s at eight workers; llama-bench's prefill-only case measured 99.35 input
+tok/s. The eight-worker decode rate remains below the issue's 90% target.
+
+In an instrumented eight-worker replay, feed-forward sublayers accounted
+for about 40% of wall time, and exact Q5_K projections inside the DeltaNet
+mixer accounted for about 29%. Splitting the ARM64 dot-product accumulator
+chains, software prefetching, reusing bounded workers for fallback
+projections, and building with Go profile-guided optimization did not
+produce a repeatable decode gain. Allowing ten or twelve native workers
+instead of eight dropped the median from 16.29 to 13.84 or 13.57 tok/s
+in a separate paired test. All 64 reference logit rows had the same
+SHA-256 digest under each configuration.
