@@ -179,3 +179,11 @@ func ExampleWithPreserveReasoning() {
 	fmt.Println(strings.Contains(dropped, "Think one."), strings.Contains(kept, "Think one."))
 	// Output: false true
 }
+
+// PreservedTokens lists the markers a reply parser needs, which a server
+// keeps even when it hides other control tokens.
+func ExampleChatTemplate_PreservedTokens() {
+	tpl, _ := nlp.NewChatTemplate("qwen35")
+	fmt.Println(tpl.PreservedTokens())
+	// Output: [<think> </think> <tool_call> </tool_call>]
+}

@@ -287,6 +287,29 @@ func (t *ChatTemplate) ReasoningTags() (open, close string, ok bool) {
 	}
 }
 
+// PreservedTokens returns the marker text this family's reply parsers read:
+// its reasoning tags and, for families with tool calls, the tool-call
+// markers. Like llama-server's preserved_tokens, a server that hides control
+// tokens from replies must still print these, or reasoning extraction and
+// [ParseToolCalls] lose their delimiters.
+func (t *ChatTemplate) PreservedTokens() []string {
+	var out []string
+	if open, close, ok := t.ReasoningTags(); ok {
+		out = append(out, open, close)
+	}
+	if t == nil {
+		return out
+	}
+	if syntax, err := toolSyntax(t.family); err == nil {
+		if syntax.gemma {
+			out = append(out, "<|channel>", "<channel|>", gemmaToolOpen, gemmaToolClose, gemmaToolQuote)
+		} else {
+			out = append(out, qwenToolOpen, qwenToolClose)
+		}
+	}
+	return out
+}
+
 // SpecialTokens returns the control markers this family's [ChatTemplate.Render] can emit
 // — "<|im_start|>", "<|eot_id|>", "[INST]" and so on — in descending length order so
 // longest-match wins where markers share a prefix.

@@ -85,6 +85,9 @@ mode alone; `default` keeps the template's default.
 model writes as `content`, as llama-server does: the prompt still declares
 tools and opens thinking, but replies are not split into `reasoning_content`
 or parsed into `tool_calls`, and `reasoning_format` is ignored.
+Like llama-server, replies leave out generated control tokens such as
+`<|im_start|>` unless `--special` (`-sp`) is given; the reasoning and
+tool-call markers the chat parser reads always stay.
 Like llama-server, llama.go keeps assistant reasoning from earlier turns in
 the prompt, also for Granite 4.2, whose template drops it by default.
 `--no-reasoning-preserve` (`LLAMA_ARG_REASONING_PRESERVE=0`) drops reasoning

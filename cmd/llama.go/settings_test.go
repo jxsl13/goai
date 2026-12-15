@@ -561,3 +561,12 @@ func TestReasoningPreserveSetting(t *testing.T) {
 		}
 	}
 }
+
+func TestSpecialSetting(t *testing.T) {
+	for args, want := range map[string]bool{"": false, "--special": true, "-sp": true} {
+		cfg, err := parseSettings(append([]string{"-m", "fixture.gguf"}, strings.Fields(args)...), io.Discard, noEnvironment)
+		if err != nil || cfg.generation.Special != want || len(cfg.compatNotes) != 0 {
+			t.Errorf("%q: %v, %v, notes %q", args, cfg.generation.Special, err, cfg.compatNotes)
+		}
+	}
+}
