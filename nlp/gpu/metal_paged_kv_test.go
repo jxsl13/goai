@@ -4,6 +4,7 @@ package gpu
 
 import (
 	"context"
+	"errors"
 	"io"
 	"math"
 	"os"
@@ -595,7 +596,7 @@ func TestMetalPagedDecodeOverlap(t *testing.T) {
 					if d.paged.dirty || len(d.paged.pages[0]) != metalKVPages(i+1) {
 						t.Fatalf("step %d: unexpected page reservation or pending table upload", i)
 					}
-					if (d.nextDecode != nil) != (async && (i+1)%metalKVPageTokens != 0) {
+					if (d.nextDecode != nil) != async {
 						t.Fatalf("step %d: unexpected staged decode", i)
 					}
 				}
@@ -657,8 +658,7 @@ func TestMetalPagedBatchOverlap(t *testing.T) {
 					if _, err := d.Decode(seqs, []int32{int32(i % 17), 11}); err != nil {
 						t.Fatal(err)
 					}
-					boundary := seqs[0].Len()%metalKVPageTokens == 0 || seqs[1].Len()%metalKVPageTokens == 0
-					if (b.nextDecode != nil) != (async && !boundary) {
+					if (b.nextDecode != nil) != async {
 						t.Fatalf("step %d: unexpected staging at lengths %d, %d", i, seqs[0].Len(), seqs[1].Len())
 					}
 				}
@@ -677,5 +677,69 @@ func TestMetalPagedBatchOverlap(t *testing.T) {
 				t.Fatal("mixed positions changed logits")
 			}
 		})
+	}
+}
+
+// A staged attention command binds the slab list, but reads page mappings
+// only after submission. Force the next page into a second slab and check
+// that the decoder retries a refused reservation without advancing the row.
+func TestMetalPagedStagedGrowth(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires paged Metal KV")
+	}
+	const limit = (metalKVSeedPages + 1) * metalKVPageTokens
+	raw := batchPrefixFixture(t, "llama", limit)
+	run := func(grow bool) []float32 {
+		d, err := NewBatchedMetalFromGGUF(raw, 2, limit, WithMetalKVPoolTokens(limit))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer d.Close()
+		b := d.(*batchedMetalDecoder)
+		p := b.paged
+		seq := b.NewSequence()
+		defer seq.Release()
+		if grow {
+			peer := b.NewSequence()
+			defer peer.Release()
+			if err := b.AdvanceUncomputed(peer, (len(p.refs)-1)*metalKVPageTokens); err != nil {
+				t.Fatal(err)
+			}
+		}
+		active := []gpudecode.BatchSequence{seq}
+		for i := range metalKVPageTokens {
+			if _, err := b.Decode(active, []int32{int32(i + 1)}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if b.nextDecode == nil || len(p.pages[0]) != 1 {
+			t.Fatal("lookahead must stage without reserving the next page")
+		}
+		if grow {
+			p.growthPaused = func() bool { return true }
+			if _, err := b.Decode(active, []int32{7}); !errors.Is(err, errMetalKVGrowthPaused) || seq.Len() != metalKVPageTokens {
+				t.Fatalf("growth retry: length %d, error %v", seq.Len(), err)
+			}
+			p.growthPaused = nil
+		}
+		if err := b.reserveBatchKV(active, [][]int32{{7}}); err != nil {
+			t.Fatal(err)
+		}
+		if !p.dirty || (b.nextDecode == nil) != grow {
+			t.Fatalf("growth %v: wrong mapping or staged command", grow)
+		}
+		out, err := b.Logits(active, []int32{7})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer out.Free()
+		vals := make([]float32, out.Cols())
+		if err := out.DownloadF32(vals); err != nil {
+			t.Fatal(err)
+		}
+		return vals
+	}
+	if !slices.Equal(run(false), run(true)) {
+		t.Fatal("slab growth changed logits")
 	}
 }

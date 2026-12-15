@@ -1141,10 +1141,10 @@ answers within each mode. Rates include prompt processing and HTTP time.
 
 ### Overlapping paged batches and LoRA decode (#1868, #1928)
 
-The decoder now stages the next hidden-state computation for an ordered
-paged batch. Every row must stay inside its current KV page. Slot release,
-a change of row order, position or batch size, and a pending page-table
-upload invalidate that work. MTP and multi-row contiguous batches still
+At f65489e43 the decoder staged the next hidden-state computation for an
+ordered paged batch. Every row had to stay inside its current KV page. Slot
+release, a change of row order, position or batch size, and a pending
+page-table upload invalidated that work. MTP and multi-row contiguous batches still
 use synchronous recording. LoRA masks stay on the device while the
 ordered scales match. A failed upload invalidates the entire mask set.
 
@@ -1181,3 +1181,33 @@ Three additional alternating process pairs on the new build measured
 streams. Median paired retention was 87.16%, above the 85% target in
 #1868. At one stream the corresponding retention was 77.15%. This is
 single-device evidence only.
+
+### Staggered decode across KV page boundaries (#1928)
+
+Metal records the KV slab addresses when preparing commands, then reads
+the shared page table when executing them. The decoder can now prepare
+a step across a page boundary before it knows the physical page number.
+The next call reserves pages and uploads any changed mappings before
+submission. Pool growth invalidates staged commands because the new
+slabs were absent when the commands were recorded. A refused reservation
+leaves the sequence position unchanged.
+
+On the M2 Pro with Go 1.27.5, four alternating process pairs per Q4_K_M
+checkpoint compared f65489e43 with this change. Each process used 16
+streams, a 512-token context and an 8,192-token shared pool. The aligned
+case used 32 prompt tokens per stream. The staggered case used 32, 34,
+…, 62 tokens. After eight warm-up steps, 32 timed greedy steps crossed
+one page boundary per stream. Rates are median total tokens/s. Changes
+are medians of paired throughput changes.
+
+| Checkpoint | Prompts | Previous | Updated | Change |
+| --- | --- | ---: | ---: | ---: |
+| Qwen3-4B-Instruct-2507 | Aligned | 366.42 | 366.41 | −0.03% |
+| Qwen3-4B-Instruct-2507 | Staggered | 357.44 | 363.27 | +1.63% |
+| Qwen3.5-9B | Aligned | 176.61 | 176.57 | −0.05% |
+| Qwen3.5-9B | Staggered | 172.17 | 175.82 | +2.15% |
+
+The staggered batches had a prepared command at 32 of 32 timed steps,
+up from 16. Aligned batches went from 31 to 32. The complete generated
+token sequences and final float32 logits matched bit for bit in all
+16 comparisons. This measures a fixed batch with unequal prompt lengths.
