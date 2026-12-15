@@ -29,7 +29,7 @@ func (m *QuantQwen35) MTP() (*Qwen35MTP, error) { return m.mtp, m.mtpErr }
 
 type qwen35DraftState struct {
 	decode *Qwen35DecodeState
-	merge  nn.QuantProjectionWorkspace
+	merge  qwen35ProjectionWorkspace
 	prev   []float32
 	pairs  []float32
 }
@@ -69,8 +69,9 @@ func (m *Qwen35MTP) advance(ctx *backend.Context, st *qwen35DraftState, tokens [
 }
 
 func (m *QuantQwen35) generateMTP(ctx *backend.Context, prompt []int, maxNew int, sampler TokenSampler, cfg generation.Config) ([]int, error) {
-	st, checkpoint := m.NewDecodeState(), m.NewDecodeState()
-	draft := qwen35DraftState{decode: m.mtp.Decoder.NewDecodeState(), prev: make([]float32, m.Config.Dim)}
+	cacheRows := qwen35CacheRows(len(prompt), maxNew)
+	st, checkpoint := m.newDecodeState(cacheRows), m.NewDecodeState()
+	draft := qwen35DraftState{decode: m.mtp.Decoder.newDecodeState(cacheRows), prev: make([]float32, m.Config.Dim)}
 	dim, vocab := m.Config.Dim, m.Config.Vocab
 	out := append([]int(nil), prompt...)
 	var last []float32

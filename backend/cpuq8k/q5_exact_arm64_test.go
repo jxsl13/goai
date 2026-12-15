@@ -120,7 +120,7 @@ func TestRebasedQ5PreservesProjectionAndWireBytes(t *testing.T) {
 		if rows == 1 {
 			native, err = weight.QMatMul(in)
 		} else {
-			native, err = weight.QMatMulStrictBatch(in)
+			native, err = weight.QMatMulStrictBatch(in, nil)
 		}
 		if err != nil {
 			t.Fatal(err)
@@ -198,9 +198,13 @@ func TestResidentQ5MatchesExactProjection(t *testing.T) {
 	for i := range x.Storage().F32() {
 		x.Storage().F32()[i] = float32(math.Sin(float64(i)*.041)) * .05
 	}
-	got, err := w.QMatMulStrictBatch(x)
+	dst := tensor.New(tensor.F32, tensor.Shape{19, n})
+	got, err := w.QMatMulStrictBatch(x, dst)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if got != dst {
+		t.Fatal("strict Q5_K batch discarded its destination")
 	}
 	reusable := tensor.New(tensor.F32, tensor.Shape{1, n})
 	sameBits := func(a, b float32) bool { return math.Float32bits(a) == math.Float32bits(b) }

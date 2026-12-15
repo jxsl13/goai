@@ -154,9 +154,20 @@ func (p *workerPool) runI8MM(w *weight, act activationRow, packed []int8, dst []
 	return true
 }
 
+// strictBatchOutput accepts only a complete, independent CPU destination.
+func strictBatchOutput(x, reuse *tensor.Tensor, width int) *tensor.Tensor {
+	shape := tensor.Shape{x.Shape()[0], width}
+	if reuse != nil && reuse.Shape().Equal(shape) && reuse.Dtype() == tensor.F32 &&
+		reuse.Device().Kind() == tensor.KindCPU && reuse.Offset() == 0 &&
+		reuse.IsContiguous() && reuse.Storage() != x.Storage() {
+		return reuse
+	}
+	return tensor.New(tensor.F32, shape)
+}
+
 // QMatMulStrictBatch uses only the native K-quant kernel. A batch that
 // cannot be quantized must not change the arithmetic for its other rows.
-func (w *weight) QMatMulStrictBatch(x *tensor.Tensor) (*tensor.Tensor, error) {
+func (w *weight) QMatMulStrictBatch(x, reuse *tensor.Tensor) (*tensor.Tensor, error) {
 	w.mu.RLock()
 	defer w.mu.RUnlock()
 	if w.packed == nil || x == nil || x.Ndim() != 2 || x.Shape()[1] != w.cols ||
@@ -164,7 +175,11 @@ func (w *weight) QMatMulStrictBatch(x *tensor.Tensor) (*tensor.Tensor, error) {
 		x.Shape()[0] < 2 || x.Shape()[0] > shortI8MMPrefillRows {
 		return nil, backend.ErrQuantUnsupported
 	}
-	if out := w.tryI8MMBatch(x); out != nil {
+	if !supportsI8MMPrefillRows(x.Shape()[0]) {
+		return nil, backend.ErrQuantUnsupported
+	}
+	out := strictBatchOutput(x, reuse, w.rows)
+	if w.projectI8MM(x, out.Storage().F32()) {
 		return out, nil
 	}
 	return nil, backend.ErrQuantUnsupported
