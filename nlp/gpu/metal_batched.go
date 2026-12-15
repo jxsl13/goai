@@ -680,8 +680,9 @@ func (b *batchedMetalDecoder) encodeForward(rows int, states []uint32, logits bu
 }
 
 func (b *batchedMetalDecoder) recordLayer(r recorder, attention metalBatchAttention, index int, layer block, rows int, states []uint32, tiledPrefill bool) error {
+	var adapters loraLayer
 	if b.lora != nil && b.lora.active {
-		return b.recordLoRALayer(r, attention, index, layer, rows, states, tiledPrefill)
+		adapters = b.lora.layers[index]
 	}
 	d := b.model
 	if err := d.recordAttnNorm(r, layer, rows); err != nil {
@@ -704,7 +705,19 @@ func (b *batchedMetalDecoder) recordLayer(r recorder, attention metalBatchAttent
 		q, k, v = d.qkv.b, d.qkv.b, d.qkv.b
 		qStride = d.qDim + 2*d.kvDim
 		kvStride, kOff, vOff = qStride, d.qDim, d.qDim+d.kvDim
+		if adapters.qkvFused.active() {
+			if err := b.recordLoRA(r, adapters.qkvFused, d.xn.b, rows, map[string]buffer{"qkv": q}); err != nil {
+				return err
+			}
+			if err := recordBarrier(r); err != nil {
+				return err
+			}
+		}
 		if err := d.recordQKNorm(r, layer, rows, qStride); err != nil {
+			return err
+		}
+	} else if adapters.qkv.active() {
+		if err := b.recordLoRAQKV(r, adapters.qkv, layer, rows); err != nil {
 			return err
 		}
 	} else if err := d.recordSeparateQKV(r, layer, rows); err != nil {
@@ -729,6 +742,11 @@ func (b *batchedMetalDecoder) recordLayer(r recorder, attention metalBatchAttent
 
 	if err := recordBarrier(r); err != nil {
 		return err
+	}
+	// Keep the same residual addition order across layers in an adapted
+	// batch, even when an individual projection has no active adapters.
+	if b.lora != nil && b.lora.active {
+		return b.recordLoRAFFN(r, adapters, layer, rows)
 	}
 	if err := d.recordAttentionFFN(r, nil, layer, rows); err != nil {
 		return err

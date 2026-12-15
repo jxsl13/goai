@@ -167,3 +167,28 @@ also tested dense scales with every adapter active on every row,
 which used the existing dispatch and yielded 280.50 versus 277.88
 tok/s in one launch per arm. The 16-stream result covers the
 multi-LoRA decode throughput target in #1868.
+
+## Skipping unused LoRA projection groups
+
+The Metal batch recorder checks whether any sequence selects an adapter
+that contributes to each projection group. An all-zero group skips its
+mask upload and both matrix products. Adapted batches keep their residual
+addition order, including on layers with no selected adapter.
+
+On an M2 Pro with Go 1.27.5, the Qwen3-4B-Instruct-2507 Q4_K_M
+replay used 16 paged sequences, 128 prompt tokens and three loaded
+rank-16 adapters. Each result is the median of three process launches
+with 15 timed steps after three warm-ups. The base model without
+adapters reached 335.40 tokens/s across three control launches.
+
+| Adapter selection | Baseline 877d92694 tok/s | New tok/s | Share of base |
+| --- | ---: | ---: | ---: |
+| Query only | 311.93 | 325.77 | 97.13% |
+| Every third layer | 311.78 | 318.28 | 94.89% |
+| All three adapters plus base | 289.87 | 288.76 | 86.09% |
+
+In the first two cases, 12 sequences selected the first adapter and
+four selected the base model. The other adapters covered disjoint
+projections or disjoint layers. In the last case, each adapter covered
+all seven projections and served four sequences. All sampled logits
+matched the baseline bit for bit at steps one and eighteen.
