@@ -190,7 +190,7 @@ static void run_ffn(tile_job *j) {
                j->activation, gate->output + row, tiles_per_block, j->blocks);
     q8k_matvec(up->q6, up->weights + tile * up->tile_bytes, j->activation,
                up->output + row, tiles_per_block, j->blocks);
-    if (!q8k_swiglu(gate->output + row, up->output + row, rows_per_block) ||
+    if (!goai_swiglu_f64(gate->output + row, up->output + row, rows_per_block) ||
         !q8k_quantize(gate->output + row, work->hidden + block, 1))
       atomic_store_explicit(&work->failed, 1, memory_order_relaxed);
   }
@@ -248,7 +248,7 @@ static inline __attribute__((always_inline)) void run_ffn_batch(tile_job *j, int
                    j->blocks, rows, rows_per_block);
     for (int r = 0; r < rows; ++r) {
       int at = r * rows_per_block;
-      if (!q8k_swiglu(gate_block + at, up_block + at, rows_per_block) ||
+      if (!goai_swiglu_f64(gate_block + at, up_block + at, rows_per_block) ||
           !q8k_quantize(gate_block + at, work->hidden + r * hidden_blocks + b, 1)) {
         atomic_store_explicit(&work->failed, 1, memory_order_relaxed);
         break;

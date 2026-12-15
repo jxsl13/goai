@@ -1,6 +1,7 @@
 package nlp
 
 import (
+	"math"
 	"slices"
 	"testing"
 )
@@ -9,10 +10,12 @@ func TestQwen35ConvolutionKeepsTapAndCheckpointOrder(t *testing.T) {
 	for _, shape := range []struct {
 		name              string
 		rows, width, taps int
+		largeActivation   bool
 	}{
-		{"single-row", 1, 8192, 4},
-		{"batched", 4, 4096, 4},
-		{"two-tap", 3, 73, 2},
+		{"single-row", 1, 8192, 4, false},
+		{"batched", 4, 4096, 4, false},
+		{"ragged-with-large-activation", 3, 73, 4, true},
+		{"two-tap", 3, 73, 2, false},
 	} {
 		t.Run(shape.name, func(t *testing.T) {
 			rows, width, taps := shape.rows, shape.width, shape.taps
@@ -26,6 +29,10 @@ func TestQwen35ConvolutionKeepsTapAndCheckpointOrder(t *testing.T) {
 			}
 			for i := range window {
 				window[i] = float32((i*13)%127-63) / 71
+			}
+			if shape.largeActivation {
+				// Leave an exact SIMD prefix before forcing the scalar tail.
+				data[17], weights[17*taps+taps-1] = 1024, 1
 			}
 			input := qwen35PackedPair(data, width, 5)
 			wantWindow := slices.Clone(window)
@@ -52,10 +59,27 @@ func TestQwen35ConvolutionKeepsTapAndCheckpointOrder(t *testing.T) {
 				name      string
 				got, want []float32
 			}{{"output", out, want}, {"window", window, wantWindow}, {"first-row checkpoint", saved, checkpoint}} {
-				if !slices.Equal(result.got, result.want) {
+				if !slices.EqualFunc(result.got, result.want, func(a, b float32) bool {
+					return math.Float32bits(a) == math.Float32bits(b)
+				}) {
 					t.Fatalf("%s changed from the serial convolution", result.name)
 				}
 			}
 		})
+	}
+}
+
+func TestQwen35GateKeepsSigmoidRounding(t *testing.T) {
+	gate := []float32{-1.25, 3.125, -17.58, 0.125, 1024, -1024, -0.75, 0.25, 0.5}
+	out := []float32{0.25, -0.875, 2.25, 1.5, 0.625, -0.25, 0.25, -0.5, 0.25}
+	want := slices.Clone(out)
+	for i, value := range gate {
+		want[i] *= silu32(value)
+	}
+	qwen35ApplyGate(out, gate)
+	for i, value := range out {
+		if math.Float32bits(value) != math.Float32bits(want[i]) {
+			t.Fatalf("gate result %d = %08x, want %08x", i, math.Float32bits(value), math.Float32bits(want[i]))
+		}
 	}
 }
