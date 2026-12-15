@@ -324,3 +324,83 @@ func testColdProjection(t *testing.T, format coldProjectionFormat) {
 		t.Fatal("cold-weight sweep accessed the expanded-weight cache")
 	}
 }
+
+// Compare one packed activation buffer with the same rows submitted as
+// independent 32-row projections. Exercise both incomplete token tiles
+// and output widths that do not fill the last group.
+func TestMappedPrefillSharedPack(t *testing.T) {
+	if metal.DeviceName() != "Apple M2 Pro" {
+		t.Skip("requires M2 Pro")
+	}
+	requireMetalProfile(t)
+	const k, n = 2048, 1031
+	dev := metal.Backend{}
+	for _, tc := range []struct {
+		name    string
+		qt      gguf.QuantType
+		fixture func(int, int) []byte
+	}{{"Q4_K", gguf.Q4_K, syntheticQ4K}, {"Q6_K", gguf.Q6_K, syntheticQ6K}} {
+		t.Run(tc.name, func(t *testing.T) {
+			weight, err := dev.UploadDecodeWeight(tc.fixture(n, k), uint32(tc.qt), n, k)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer weight.Close()
+			input := make([]float32, 128*k)
+			for i := range input {
+				input[i] = float32((i*37+i/17*13)%509-254) / 1024
+			}
+			project := func(x []float32) []float32 {
+				t.Helper()
+				m := len(x) / k
+				dst := make([]float32, (m+1)*n)
+				for i := range dst {
+					dst[i] = -1234567
+				}
+				out := profileBuffer(t, dst)
+				var profile backend.RecorderProfile
+				rec, err := dev.NewDecodeProfilingRecorder(16, &profile)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer rec.Free()
+				rec.(interface{ DisableExpandedWeightCache() }).DisableExpandedWeightCache()
+				if err := rec.QMatMulResident(profileBuffer(t, x), weight, out, m); err != nil {
+					t.Fatal(err)
+				}
+				if err := rec.Finish(); err != nil {
+					t.Fatal(err)
+				}
+				packs := 0
+				for _, event := range profile.Events {
+					if event.Label == "qmatmul.short.pack" {
+						packs++
+					}
+				}
+				if packs != 1 {
+					t.Fatalf("%d rows: got %d activation packs, want one", m, packs)
+				}
+				if err := out.DownloadF32(dst); err != nil {
+					t.Fatal(err)
+				}
+				for i, v := range dst[m*n:] {
+					if v != -1234567 {
+						t.Fatalf("%d rows: overwrote guard at %d", m, i)
+					}
+				}
+				return dst[:m*n]
+			}
+			var want []float32
+			for i := 0; i < 128; i += 32 {
+				want = append(want, project(input[i*k:(i+32)*k])...)
+			}
+			for _, rows := range []int{57, 64, 121, 126, 127} {
+				for i, v := range project(input[:rows*k]) {
+					if math.Float32bits(v) != math.Float32bits(want[i]) {
+						t.Fatalf("%d rows: [%d,%d] got %g, want %g", rows, i/n, i%n, v, want[i])
+					}
+				}
+			}
+		})
+	}
+}
