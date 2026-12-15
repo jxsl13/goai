@@ -420,3 +420,20 @@ func TestLlamaServerChatTemplateKwargs(t *testing.T) {
 		}
 	}
 }
+
+// TestAdaptivePHasNoEffect checks that the adaptive-p options are accepted
+// and reported as inactive: llama-server b13171 gives the same post-sampling
+// distribution with and without them unless --samplers lists adaptive_p.
+func TestAdaptivePHasNoEffect(t *testing.T) {
+	cfg, err := parseSettings([]string{"-m", "fixture.gguf", "--adaptive-target", "0.3", "--adaptive-decay", "0.5"}, io.Discard, noEnvironment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"llama.go: --adaptive-target has no effect: " + whyAdaptiveP,
+		"llama.go: --adaptive-decay has no effect: " + whyAdaptiveP,
+	}
+	if !slices.Equal(cfg.compatNotes, want) {
+		t.Fatalf("startup notes %q, want %q", cfg.compatNotes, want)
+	}
+}
