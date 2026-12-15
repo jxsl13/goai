@@ -45,6 +45,8 @@ type completionRequest struct {
 	TopLogprobs          *int                `json:"top_logprobs"`
 	Speculative          *bool               `json:"speculative"`
 	CachePrompt          *bool               `json:"cache_prompt"`
+	NKeep                *int                `json:"n_keep"`
+	NDiscard             *int                `json:"n_discard"`
 	IgnoreEOS            *bool               `json:"ignore_eos"`
 	LoRA                 []loraEntry         `json:"lora"`
 
