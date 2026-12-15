@@ -1276,3 +1276,27 @@ benchmark). This isolates the draw from model execution. The benchmark
 used four Go allocations per draw instead of two, with 96 bytes per
 draw. It uses the library default of zero for disabled top-n-sigma.
 The CLI uses −1, which previously took the full host path.
+
+### Sampling scratch reuse (#1928)
+
+Returning a slice directly to a sync.Pool boxed its header on every
+draw. The sampler now pools pointers to the slices and uses the output
+as temporary storage for scaled logits. Public `Dist` results remain
+caller-owned. Pool misses and larger inputs can still allocate.
+
+Five alternating fresh-process pairs on M2 Pro with Go 1.27.5 compared
+497b62ff1 with this change. Each benchmark ran for 300 ms with allocation
+reporting. Values are medians per draw.
+
+| Benchmark | Before | Updated | Go allocations before → after |
+| --- | ---: | ---: | ---: |
+| 41-score shortlist | 987 ns | 945 ns | 4 → 0 |
+| Typical sampling, 256 scores | 4.837 µs | 4.848 µs | 6 → 0 |
+| CPU sampling, 151,936 scores | 336.31 µs | 336.00 µs | 1 → 0 |
+| Metal sampling, 151,936 scores | 22.47 µs | 22.30 µs | 4 → 0 |
+| Metal sampling, 248,320 scores | 27.82 µs | 27.92 µs | 4 → 0 |
+
+The allocation reduction is consistent. Timings outside the shortlist
+changed by less than 1%. A separate replay across five filter settings
+and seven input sizes matched all 35 distributions and 560 seeded draws
+bit for bit. These measurements exclude decoder execution.
