@@ -1,0 +1,509 @@
+{
+ "Renderer": "llama-server b13171 /apply-template, default --prefill-assistant",
+ "Cases": [
+  {
+   "Name": "Qwen3-4B-Instruct-2507-Q4_K_M/plain",
+   "Family": "qwen3",
+   "Thinking": false,
+   "Messages": [
+    {
+     "role": "user",
+     "content": "Write the numbers from one to ten in words, separated by commas."
+    },
+    {
+     "role": "assistant",
+     "content": "one, two, three,"
+    }
+   ],
+   "Prompt": "<|im_start|>user\nWrite the numbers from one to ten in words, separated by commas.<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\none, two, three,"
+  },
+  {
+   "Name": "Qwen3-4B-Instruct-2507-Q4_K_M/plain/thinking",
+   "Family": "qwen3",
+   "Thinking": true,
+   "Messages": [
+    {
+     "role": "user",
+     "content": "Write the numbers from one to ten in words, separated by commas."
+    },
+    {
+     "role": "assistant",
+     "content": "one, two, three,"
+    }
+   ],
+   "Prompt": "<|im_start|>user\nWrite the numbers from one to ten in words, separated by commas.<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\none, two, three,"
+  },
+  {
+   "Name": "Qwen3-4B-Instruct-2507-Q4_K_M/system_space",
+   "Family": "qwen3",
+   "Thinking": false,
+   "Messages": [
+    {
+     "role": "system",
+     "content": "Be brief."
+    },
+    {
+     "role": "user",
+     "content": "Hi"
+    },
+    {
+     "role": "assistant",
+     "content": "Hello there "
+    }
+   ],
+   "Prompt": "<|im_start|>system\nBe brief.<|im_end|>\n<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\nHello there "
+  },
+  {
+   "Name": "Qwen3-4B-Instruct-2507-Q4_K_M/system_space/thinking",
+   "Family": "qwen3",
+   "Thinking": true,
+   "Messages": [
+    {
+     "role": "system",
+     "content": "Be brief."
+    },
+    {
+     "role": "user",
+     "content": "Hi"
+    },
+    {
+     "role": "assistant",
+     "content": "Hello there "
+    }
+   ],
+   "Prompt": "<|im_start|>system\nBe brief.<|im_end|>\n<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\nHello there "
+  },
+  {
+   "Name": "Qwen3-8B-Q4_K_M/plain",
+   "Family": "qwen3",
+   "Thinking": false,
+   "Messages": [
+    {
+     "role": "user",
+     "content": "Write the numbers from one to ten in words, separated by commas."
+    },
+    {
+     "role": "assistant",
+     "content": "one, two, three,"
+    }
+   ],
+   "Prompt": "<|im_start|>user\nWrite the numbers from one to ten in words, separated by commas.<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\none, two, three,"
+  },
+  {
+   "Name": "Qwen3-8B-Q4_K_M/plain/thinking",
+   "Family": "qwen3",
+   "Thinking": true,
+   "Messages": [
+    {
+     "role": "user",
+     "content": "Write the numbers from one to ten in words, separated by commas."
+    },
+    {
+     "role": "assistant",
+     "content": "one, two, three,"
+    }
+   ],
+   "Prompt": "<|im_start|>user\nWrite the numbers from one to ten in words, separated by commas.<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\none, two, three,"
+  },
+  {
+   "Name": "Qwen3-8B-Q4_K_M/system_space",
+   "Family": "qwen3",
+   "Thinking": false,
+   "Messages": [
+    {
+     "role": "system",
+     "content": "Be brief."
+    },
+    {
+     "role": "user",
+     "content": "Hi"
+    },
+    {
+     "role": "assistant",
+     "content": "Hello there "
+    }
+   ],
+   "Prompt": "<|im_start|>system\nBe brief.<|im_end|>\n<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\nHello there "
+  },
+  {
+   "Name": "Qwen3-8B-Q4_K_M/system_space/thinking",
+   "Family": "qwen3",
+   "Thinking": true,
+   "Messages": [
+    {
+     "role": "system",
+     "content": "Be brief."
+    },
+    {
+     "role": "user",
+     "content": "Hi"
+    },
+    {
+     "role": "assistant",
+     "content": "Hello there "
+    }
+   ],
+   "Prompt": "<|im_start|>system\nBe brief.<|im_end|>\n<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\nHello there "
+  },
+  {
+   "Name": "gemma-3-1b-it-Q4_K_M/plain",
+   "Family": "gemma",
+   "Thinking": false,
+   "Messages": [
+    {
+     "role": "user",
+     "content": "Write the numbers from one to ten in words, separated by commas."
+    },
+    {
+     "role": "assistant",
+     "content": "one, two, three,"
+    }
+   ],
+   "Prompt": "<start_of_turn>user\nWrite the numbers from one to ten in words, separated by commas.<end_of_turn>\n<start_of_turn>model\none, two, three,"
+  },
+  {
+   "Name": "gemma-3-1b-it-Q4_K_M/plain/thinking",
+   "Family": "gemma",
+   "Thinking": true,
+   "Messages": [
+    {
+     "role": "user",
+     "content": "Write the numbers from one to ten in words, separated by commas."
+    },
+    {
+     "role": "assistant",
+     "content": "one, two, three,"
+    }
+   ],
+   "Prompt": "<start_of_turn>user\nWrite the numbers from one to ten in words, separated by commas.<end_of_turn>\n<start_of_turn>model\none, two, three,"
+  },
+  {
+   "Name": "gemma-3-1b-it-Q4_K_M/system_space",
+   "Family": "gemma",
+   "Thinking": false,
+   "Messages": [
+    {
+     "role": "system",
+     "content": "Be brief."
+    },
+    {
+     "role": "user",
+     "content": "Hi"
+    },
+    {
+     "role": "assistant",
+     "content": "Hello there "
+    }
+   ],
+   "Prompt": "<start_of_turn>user\nBe brief.\n\nHi<end_of_turn>\n<start_of_turn>model\nHello there "
+  },
+  {
+   "Name": "gemma-3-1b-it-Q4_K_M/system_space/thinking",
+   "Family": "gemma",
+   "Thinking": true,
+   "Messages": [
+    {
+     "role": "system",
+     "content": "Be brief."
+    },
+    {
+     "role": "user",
+     "content": "Hi"
+    },
+    {
+     "role": "assistant",
+     "content": "Hello there "
+    }
+   ],
+   "Prompt": "<start_of_turn>user\nBe brief.\n\nHi<end_of_turn>\n<start_of_turn>model\nHello there "
+  },
+  {
+   "Name": "Qwen3.5-2B-Q4_K_M/plain",
+   "Family": "qwen35",
+   "Thinking": false,
+   "Messages": [
+    {
+     "role": "user",
+     "content": "Write the numbers from one to ten in words, separated by commas."
+    },
+    {
+     "role": "assistant",
+     "content": "one, two, three,"
+    }
+   ],
+   "Prompt": "<|im_start|>user\nWrite the numbers from one to ten in words, separated by commas.<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\none, two, three,"
+  },
+  {
+   "Name": "Qwen3.5-2B-Q4_K_M/plain/thinking",
+   "Family": "qwen35",
+   "Thinking": true,
+   "Messages": [
+    {
+     "role": "user",
+     "content": "Write the numbers from one to ten in words, separated by commas."
+    },
+    {
+     "role": "assistant",
+     "content": "one, two, three,"
+    }
+   ],
+   "Prompt": "<|im_start|>user\nWrite the numbers from one to ten in words, separated by commas.<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\none, two, three,"
+  },
+  {
+   "Name": "Qwen3.5-2B-Q4_K_M/system_space",
+   "Family": "qwen35",
+   "Thinking": false,
+   "Messages": [
+    {
+     "role": "system",
+     "content": "Be brief."
+    },
+    {
+     "role": "user",
+     "content": "Hi"
+    },
+    {
+     "role": "assistant",
+     "content": "Hello there "
+    }
+   ],
+   "Prompt": "<|im_start|>system\nBe brief.<|im_end|>\n<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\nHello there "
+  },
+  {
+   "Name": "Qwen3.5-2B-Q4_K_M/system_space/thinking",
+   "Family": "qwen35",
+   "Thinking": true,
+   "Messages": [
+    {
+     "role": "system",
+     "content": "Be brief."
+    },
+    {
+     "role": "user",
+     "content": "Hi"
+    },
+    {
+     "role": "assistant",
+     "content": "Hello there "
+    }
+   ],
+   "Prompt": "<|im_start|>system\nBe brief.<|im_end|>\n<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\nHello there "
+  },
+  {
+   "Name": "granite-4.2-3b-Q4_K_M/plain",
+   "Family": "granite4",
+   "Thinking": false,
+   "Messages": [
+    {
+     "role": "user",
+     "content": "Write the numbers from one to ten in words, separated by commas."
+    },
+    {
+     "role": "assistant",
+     "content": "one, two, three,"
+    }
+   ],
+   "Prompt": "<|im_start|>system\n<|im_end|>\n<|im_start|>user\nWrite the numbers from one to ten in words, separated by commas.<|im_end|>\n<|im_start|>assistant\n<think></think>one, two, three,"
+  },
+  {
+   "Name": "granite-4.2-3b-Q4_K_M/plain/thinking",
+   "Family": "granite4",
+   "Thinking": true,
+   "Messages": [
+    {
+     "role": "user",
+     "content": "Write the numbers from one to ten in words, separated by commas."
+    },
+    {
+     "role": "assistant",
+     "content": "one, two, three,"
+    }
+   ],
+   "Prompt": "<|im_start|>system\n<|im_end|>\n<|im_start|>user\nWrite the numbers from one to ten in words, separated by commas.<|im_end|>\n<|im_start|>assistant\n<think></think>one, two, three,"
+  },
+  {
+   "Name": "granite-4.2-3b-Q4_K_M/system_space",
+   "Family": "granite4",
+   "Thinking": false,
+   "Messages": [
+    {
+     "role": "system",
+     "content": "Be brief."
+    },
+    {
+     "role": "user",
+     "content": "Hi"
+    },
+    {
+     "role": "assistant",
+     "content": "Hello there "
+    }
+   ],
+   "Prompt": "<|im_start|>system\nBe brief.<|im_end|>\n<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\n<think></think>Hello there "
+  },
+  {
+   "Name": "granite-4.2-3b-Q4_K_M/system_space/thinking",
+   "Family": "granite4",
+   "Thinking": true,
+   "Messages": [
+    {
+     "role": "system",
+     "content": "Be brief."
+    },
+    {
+     "role": "user",
+     "content": "Hi"
+    },
+    {
+     "role": "assistant",
+     "content": "Hello there "
+    }
+   ],
+   "Prompt": "<|im_start|>system\nBe brief.<|im_end|>\n<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\n<think></think>Hello there "
+  },
+  {
+   "Name": "LFM2.5-1.2B-Instruct-Q4_K_M/plain",
+   "Family": "lfm2",
+   "Thinking": false,
+   "Messages": [
+    {
+     "role": "user",
+     "content": "Write the numbers from one to ten in words, separated by commas."
+    },
+    {
+     "role": "assistant",
+     "content": "one, two, three,"
+    }
+   ],
+   "Prompt": "<|im_start|>user\nWrite the numbers from one to ten in words, separated by commas.<|im_end|>\n<|im_start|>assistant\n<think></think>one, two, three,"
+  },
+  {
+   "Name": "LFM2.5-1.2B-Instruct-Q4_K_M/plain/thinking",
+   "Family": "lfm2",
+   "Thinking": true,
+   "Messages": [
+    {
+     "role": "user",
+     "content": "Write the numbers from one to ten in words, separated by commas."
+    },
+    {
+     "role": "assistant",
+     "content": "one, two, three,"
+    }
+   ],
+   "Prompt": "<|im_start|>user\nWrite the numbers from one to ten in words, separated by commas.<|im_end|>\n<|im_start|>assistant\n<think></think>one, two, three,"
+  },
+  {
+   "Name": "LFM2.5-1.2B-Instruct-Q4_K_M/system_space",
+   "Family": "lfm2",
+   "Thinking": false,
+   "Messages": [
+    {
+     "role": "system",
+     "content": "Be brief."
+    },
+    {
+     "role": "user",
+     "content": "Hi"
+    },
+    {
+     "role": "assistant",
+     "content": "Hello there "
+    }
+   ],
+   "Prompt": "<|im_start|>system\nBe brief.<|im_end|>\n<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\n<think></think>Hello there "
+  },
+  {
+   "Name": "LFM2.5-1.2B-Instruct-Q4_K_M/system_space/thinking",
+   "Family": "lfm2",
+   "Thinking": true,
+   "Messages": [
+    {
+     "role": "system",
+     "content": "Be brief."
+    },
+    {
+     "role": "user",
+     "content": "Hi"
+    },
+    {
+     "role": "assistant",
+     "content": "Hello there "
+    }
+   ],
+   "Prompt": "<|im_start|>system\nBe brief.<|im_end|>\n<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\n<think></think>Hello there "
+  },
+  {
+   "Name": "Phi-4-mini-instruct-Q4_K_M/plain",
+   "Family": "phi4",
+   "Thinking": false,
+   "Messages": [
+    {
+     "role": "user",
+     "content": "Write the numbers from one to ten in words, separated by commas."
+    },
+    {
+     "role": "assistant",
+     "content": "one, two, three,"
+    }
+   ],
+   "Prompt": "<|user|>Write the numbers from one to ten in words, separated by commas.<|end|><|assistant|>one, two, three,"
+  },
+  {
+   "Name": "Phi-4-mini-instruct-Q4_K_M/plain/thinking",
+   "Family": "phi4",
+   "Thinking": true,
+   "Messages": [
+    {
+     "role": "user",
+     "content": "Write the numbers from one to ten in words, separated by commas."
+    },
+    {
+     "role": "assistant",
+     "content": "one, two, three,"
+    }
+   ],
+   "Prompt": "<|user|>Write the numbers from one to ten in words, separated by commas.<|end|><|assistant|>one, two, three,"
+  },
+  {
+   "Name": "Phi-4-mini-instruct-Q4_K_M/system_space",
+   "Family": "phi4",
+   "Thinking": false,
+   "Messages": [
+    {
+     "role": "system",
+     "content": "Be brief."
+    },
+    {
+     "role": "user",
+     "content": "Hi"
+    },
+    {
+     "role": "assistant",
+     "content": "Hello there "
+    }
+   ],
+   "Prompt": "<|system|>Be brief.<|end|><|user|>Hi<|end|><|assistant|>Hello there "
+  },
+  {
+   "Name": "Phi-4-mini-instruct-Q4_K_M/system_space/thinking",
+   "Family": "phi4",
+   "Thinking": true,
+   "Messages": [
+    {
+     "role": "system",
+     "content": "Be brief."
+    },
+    {
+     "role": "user",
+     "content": "Hi"
+    },
+    {
+     "role": "assistant",
+     "content": "Hello there "
+    }
+   ],
+   "Prompt": "<|system|>Be brief.<|end|><|user|>Hi<|end|><|assistant|>Hello there "
+  }
+ ]
+}
