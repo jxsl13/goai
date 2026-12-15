@@ -45,6 +45,10 @@ type LlamaConfig struct {
 	Hidden   int     // SwiGLU inner width (Llama uses ≈ (2/3)·4·Dim rounded)
 	Eps      float64 // RMSNorm epsilon
 	RopeBase float64 // RoPE frequency base θ; 0 → 10000
+	// RopeScale is the linear position interpolation factor: positions are
+	// divided by it before the rotation (llama.cpp's rope.scaling.factor with
+	// rope.scaling.type linear). 0 or 1 → no scaling.
+	RopeScale float64
 	// MRoPESections splits each head's rotary frequency pairs, in order, between the
 	// temporal, height, width and a spare position axis (multimodal RoPE, Qwen2-VL
 	// style). All zero for text-only models; text tokens read the same position on
