@@ -20,7 +20,7 @@ func TestQwenToolCallRoundTrip(t *testing.T) {
 	if err = json.Unmarshal(data, &golden); err != nil {
 		t.Fatal(err)
 	}
-	for _, family := range []string{"qwen35", "qwen38"} {
+	for family, wantRest := range map[string]string{"qwen3": "Checking.\n\n", "qwen35": "Checking.\n\n\n", "qwen38": "Checking.\n\n\n"} {
 		t.Run(family, func(t *testing.T) {
 			_, tail, ok := strings.Cut(golden[family+"_history_tools"], "Checking.")
 			if !ok {
@@ -28,10 +28,15 @@ func TestQwenToolCallRoundTrip(t *testing.T) {
 			}
 			expected, _, _ := strings.Cut(tail, "<|im_end|>")
 			calls, rest, err := nlp.ParseToolCalls(family, "Checking."+expected)
-			if err != nil || len(calls) != 2 || rest != "Checking.\n\n\n" {
+			if err != nil || len(calls) != 2 || rest != wantRest {
 				t.Fatalf("calls=%+v rest=%q error=%v", calls, rest, err)
 			}
-			if calls[0].Name != "weather" || string(calls[0].Arguments) != `{"place":"Köln \u003c3","options":[true,{"z":1e-05,"a":1.0}],"cached":false,"units":null}` ||
+			// Qwen3 keeps the emitted JSON text; the XML families build it and escape '<'.
+			place := `Köln \u003c3`
+			if family == "qwen3" {
+				place = "Köln <3"
+			}
+			if calls[0].Name != "weather" || string(calls[0].Arguments) != `{"place":"`+place+`","options":[true,{"z":1e-05,"a":1.0}],"cached":false,"units":null}` ||
 				calls[1].Name != "clock" || string(calls[1].Arguments) != "{}" {
 				t.Fatalf("unexpected calls: %+v", calls)
 			}
@@ -117,6 +122,11 @@ func TestToolCallNestedAndTruncated(t *testing.T) {
 		{"qwen38", "<tool_call><function=f><tool_call><function=g></function></tool_call></function></tool_call>"},
 		{"gemma4", `<|tool_call>call:f{x:<|"|>incomplete`},
 		{"gemma4", "<|tool_call>call:f{x:" + strings.Repeat("[", 130) + "0" + strings.Repeat("]", 130) + "}<tool_call|>"},
+		{"qwen3", `<tool_call>{"name": "f", "arguments": {"x": 1}}`},
+		{"qwen3", `<tool_call>{"name": "f", "arguments": {"x": 1</tool_call>`},
+		{"qwen3", `<tool_call>{"arguments": {}}</tool_call>`},
+		{"qwen3", `<tool_call>{"name": "f", "arguments": [1]}</tool_call>`},
+		{"qwen3", `<tool_call>{"name": "f", "arguments": "not json"}</tool_call>`},
 	} {
 		if calls, rest, err := nlp.ParseToolCalls(tc.family, tc.text); err == nil || len(calls) != 0 || rest != tc.text {
 			t.Fatalf("%s malformed call: calls=%+v rest=%q error=%v", tc.family, calls, rest, err)
@@ -126,6 +136,7 @@ func TestToolCallNestedAndTruncated(t *testing.T) {
 
 func TestToolCallGrammar(t *testing.T) {
 	for _, tc := range []struct{ family, valid, wrong string }{
+		{"qwen3", "<tool_call>\n{\"name\": \"f\", \"arguments\": {\"x\": [1, {\"y\": null}]}}\n</tool_call>", "<tool_call>{\"name\": \"f\"}</tool_call>"},
 		{"qwen35", "<tool_call><function=f><parameter=src>\nfunc[T < 2]\n<x>hi</x>\n</parameter></function></tool_call>", "<tool_call><function=f></tool_call>"},
 		{"qwen38", "<tool_call><function=f><parameter=x>\n</parameter></function></tool_call>", "<tool_call><parameter=x>2</parameter></tool_call>"},
 		{"qwen4", qwen4ToolGolden, "<tool_call><function=f><parameter=x>value</function></tool_call>"},
@@ -150,11 +161,12 @@ func TestToolCallGrammar(t *testing.T) {
 
 func FuzzParseToolCalls(f *testing.F) {
 	f.Add(qwen4ToolGolden)
+	f.Add(`<tool_call>{"name": "f", "arguments": "{\"a\": 1}"}</tool_call>`)
 	f.Add(gemma4ToolGolden)
 	f.Add("<tool_call><function=x><parameter=y></parameter>")
 	f.Add(`<|tool_call>call:x{k:[<|"|>a<|"|>,{y:null}]}<tool_call|>`)
 	f.Fuzz(func(t *testing.T, text string) {
-		for _, family := range []string{"qwen35", "qwen38", "qwen4", "gemma4"} {
+		for _, family := range []string{"qwen3", "qwen35", "qwen38", "qwen4", "gemma4"} {
 			calls, rest, _ := nlp.ParseToolCalls(family, text)
 			if len(calls) == 0 && rest != text {
 				t.Fatal("discarded text without a parsed call")
@@ -192,4 +204,18 @@ func ExampleToolCallGrammar() {
 	}
 	fmt.Println(guide.Accepting(guide.Advance(guide.Start(), 0)))
 	// Output: true
+}
+
+func TestQwen3ToolCallVariants(t *testing.T) {
+	// Arguments arrive as an object, as a JSON string holding one, or not at all.
+	text := `<think>Maybe <tool_call>{"name": "no"}</tool_call></think>Sure.<tool_call>
+{"name": "read", "arguments": "{\"path\": \"a.go\"}"}
+</tool_call><tool_call>{"name": "status"}</tool_call>`
+	calls, rest, err := nlp.ParseToolCalls("qwen3", text)
+	if err != nil || len(calls) != 2 || rest != `<think>Maybe <tool_call>{"name": "no"}</tool_call></think>Sure.` {
+		t.Fatalf("calls=%+v rest=%q error=%v", calls, rest, err)
+	}
+	if calls[0].Name != "read" || string(calls[0].Arguments) != `{"path":"a.go"}` || calls[1].Name != "status" || string(calls[1].Arguments) != "{}" {
+		t.Fatalf("unexpected calls: %+v", calls)
+	}
 }

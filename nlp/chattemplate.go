@@ -61,6 +61,9 @@ type ChatToolCall struct {
 type ChatTemplate struct {
 	family      string
 	omitPhi4EOS bool // the Phi-4-mini GGUF template omits the training EOS
+	// noThinkingSwitch marks Qwen3-2507 Instruct: the Qwen3 template without
+	// enable_thinking, so the generation prompt never closes a thought.
+	noThinkingSwitch bool
 }
 
 // chatRenderCfg collects the ChatRenderOption flags for one Render call.
@@ -167,6 +170,10 @@ func DetectChatTemplate(jinja string) (*ChatTemplate, error) {
 		default:
 			return nil, fmt.Errorf("nlp: DetectChatTemplate: unrecognized thinking ChatML template; raw jinja: %s", jinja)
 		}
+	case strings.Contains(jinja, "<|im_start|>") && strings.Contains(jinja, "last_query_index") && strings.Contains(jinja, "reasoning_content") &&
+		!strings.Contains(jinja, "render_content") && !strings.Contains(jinja, "<function="):
+		// Qwen3-2507 Instruct: the Qwen3 template without the enable_thinking switch.
+		return &ChatTemplate{family: "qwen3", noThinkingSwitch: true}, nil
 	case strings.Contains(jinja, "<|im_start|>") && strings.Contains(jinja, "keep_past_thinking") && strings.Contains(jinja, "last_assistant_index"):
 		return &ChatTemplate{family: "lfm2"}, nil
 	case strings.Contains(jinja, "<|im_start|>"):
@@ -216,6 +223,9 @@ func (t *ChatTemplate) Family() string { return t.family }
 // SupportsThinking reports whether the template can render a thinking mode.
 func (t *ChatTemplate) SupportsThinking() bool {
 	if t == nil {
+		return false
+	}
+	if t.noThinkingSwitch {
 		return false
 	}
 	switch t.family {
@@ -302,6 +312,9 @@ func (t *ChatTemplate) Render(messages []ChatMessage, opts ...ChatRenderOption) 
 	}
 	switch t.family {
 	case "qwen3", "qwen35", "qwen38":
+		if t.noThinkingSwitch {
+			cfg.thinking = nil
+		}
 		return renderQwenChat(messages, cfg, t.family)
 	case "gemma4":
 		return renderGemma4Chat(messages, cfg)
