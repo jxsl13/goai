@@ -204,7 +204,7 @@ func New(cfg Config) (http.Handler, error) {
 	}
 	s := &server{cfg: cfg, created: time.Now().Unix()}
 	for _, a := range cfg.LoRA {
-		if math.IsNaN(float64(a.Scale)) || math.IsInf(float64(a.Scale), 0) {
+		if !validLoRAScale(a.Scale) {
 			return nil, fmt.Errorf("serve: invalid scale %g for LoRA adapter %q", a.Scale, a.Path)
 		}
 		s.loraScales = append(s.loraScales, a.Scale)
