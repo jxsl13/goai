@@ -127,6 +127,7 @@ type metalBatchSequence struct {
 	slot         int
 	length       int
 	mtp          *metalMTPSlot
+	shiftState   metalBlockCheckpoint // private to this live request
 	cachedBlocks int
 	cachedHash   metalKVHash
 	lora         []float32 // adapter scales; nil uses the decoder defaults
@@ -144,6 +145,7 @@ func (s *metalBatchSequence) Release() {
 	if d.slots[s.slot] == s {
 		// A reused slot can have the same position but different KV or adapter scales.
 		d.dropNextDecode()
+		s.releaseShiftState()
 		d.slots[s.slot] = nil
 		if d.paged != nil {
 			if s.length > 0 && d.prefixes != nil && len(d.prefixes[s.slot].live) == s.length {
@@ -247,6 +249,11 @@ func (b *batchedMetalDecoder) Close() {
 	defer b.mu.Unlock()
 	b.dropNextDecode()
 	if b.model != nil {
+		for _, seq := range b.slots {
+			if seq != nil {
+				seq.releaseShiftState()
+			}
+		}
 		for i := range b.prefixes {
 			b.dropSlotPrefix(i)
 		}
@@ -514,6 +521,7 @@ func (b *batchedMetalDecoder) invalidateRecurrent(rows int) {
 		if b.paged != nil {
 			b.paged.trim(seq.slot, 0)
 		}
+		seq.releaseShiftState()
 		b.slots[seq.slot] = nil
 	}
 }

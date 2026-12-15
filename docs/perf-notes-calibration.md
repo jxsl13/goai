@@ -1649,3 +1649,36 @@ Median paired GoAI throughput increased 41.39%. All six GoAI texts
 matched. llama.cpp rotated cached keys and produced different text.
 This workload deliberately retains a long prefix. With zero tokens
 kept, the scheduler still recomputes the entire shortened history.
+
+### Recurrent context shifts on Qwen3.5 (#1877)
+
+A request that will need a shift can retain one private copy of its
+recurrent state and convolution history at the last full 32-token page
+inside the kept prefix. The snapshot counts against the existing
+256 MiB checkpoint budget. It is never published for another request.
+If a speculative step skips the boundary, the budget is exhausted or
+restoration fails, the scheduler can rebuild the shortened history.
+
+On M2 Pro with Go 1.27.5, Qwen3.5-9B Q4_K_M received the same library
+delivery prompt as the preceding test. Its tokenizer counted 193 input
+tokens. The server used one slot, a 256-token context, 192 retained
+tokens, greedy generation and no cross-request prompt reuse or
+speculation. Each run warmed up with 12 tokens. We excluded attempts
+overlapping a separate inference server or GPU test.
+
+| Build | Completed output tokens per request | Median output tok/s |
+| --- | ---: | ---: |
+| GoAI at `914a519df` | 192 | 16.89 |
+| GoAI with private recurrent checkpoint | 192 | 24.78 |
+
+The median paired gain over three alternating process pairs was 47.34%
+including prompt processing and HTTP time. All six GoAI texts matched.
+In all three llama.cpp b13358 runs the server reported that this
+context did not support KV shifting and stopped after 63 tokens.
+That shorter workload is excluded from the throughput comparison.
+
+The regression shifts three times, then compares the next token and
+logits with a fresh evaluation of the retained history. It covers
+contiguous and paged state, a nonaligned keep length, and prompt reuse
+on and off. Separate checks cover exhausted checkpoint space, private
+state isolation and cleanup on sequence release, invalidation and close.
