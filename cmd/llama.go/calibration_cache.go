@@ -45,12 +45,20 @@ func makeCalibrationKey(raw *gguf.RawFileHandle, path string, host hwprobe.Host,
 	}
 	// The checkpoint fingerprint only covers the original file. Include
 	// overrides before either the local or verified-download cache lookup.
-	if len(cfg.kvOverrides) > 0 || cfg.ropeFreqBase != 0 || cfg.ropeFreqScale != 0 || cfg.ropeScaling != "" {
+	arch, _ := raw.Metadata["general.architecture"].(string)
+	prefix := arch + ".rope.scaling."
+	yarn := cfg.yarn.changesModel() && raw.Metadata[prefix+"type"] == "yarn"
+	if yarn || len(cfg.kvOverrides) > 0 || cfg.ropeFreqBase != 0 || cfg.ropeFreqScale != 0 || cfg.ropeScaling != "" {
 		digest := sha256.New()
 		for _, override := range cfg.kvOverrides {
 			fmt.Fprintf(digest, "%q %T %#v\n", override.key, override.value, override.value)
 		}
 		fmt.Fprintf(digest, "rope %g %g %q", cfg.ropeFreqBase, cfg.ropeFreqScale, cfg.ropeScaling)
+		if yarn {
+			for _, name := range []string{"original_context_length", "yarn_ext_factor", "yarn_beta_fast", "yarn_beta_slow"} {
+				fmt.Fprintf(digest, "%s=%v\n", name, raw.Metadata[prefix+name])
+			}
+		}
 		key.MetadataOverrides = hex.EncodeToString(digest.Sum(nil))
 	}
 	if cfg.userSet["kv-unified"] {

@@ -67,7 +67,9 @@ func TestRopeScaleOverride(t *testing.T) {
 		{map[string]string{"LLAMA_ARG_ROPE_FREQ_SCALE": "0.25"}, nil, nil, float32(4), nil, ""},
 		{nil, []string{"--rope-scaling", "none"}, map[string]any{"qwen3.rope.scaling.factor": float32(4)}, float32(4), "none", ""},
 		{map[string]string{"LLAMA_ARG_ROPE_SCALING_TYPE": "linear"}, nil, map[string]any{"qwen3.rope.scaling.type": "yarn", "qwen3.rope.scaling.factor": float32(4)}, float32(4), "linear", ""},
-		{nil, []string{"--rope-freq-scale", "0.5"}, map[string]any{"qwen3.rope.scaling.type": "yarn"}, nil, "yarn", "pass --rope-scaling linear or none"},
+		{nil, []string{"--rope-freq-scale", "0.5"}, map[string]any{"qwen3.rope.scaling.type": "yarn"}, float32(2), "yarn", ""},
+		{nil, []string{"--rope-freq-scale", "0.5"}, map[string]any{"qwen3.rope.scaling.type": "longrope"}, nil, "longrope", "pass --rope-scaling linear, yarn or none"},
+		{map[string]string{"LLAMA_ARG_ROPE_SCALING_TYPE": "yarn"}, []string{"--rope-scale", "4"}, nil, float32(4), "yarn", ""},
 	} {
 		cfg, err := parse(tc.env, tc.args...)
 		if err != nil {
@@ -105,8 +107,91 @@ func TestRopeScaleOverride(t *testing.T) {
 		{"--rope-scale", "1e100"},
 		{"--rope-freq-scale", "1e-100"},
 		{"--rope-freq-scale", "1e100"},
-		{"--rope-scaling", "yarn"},
 		{"--rope-scaling", "ntk"},
+	} {
+		if _, err := parse(nil, args...); err == nil {
+			t.Errorf("%v was accepted", args)
+		}
+	}
+}
+
+func TestYaRNOverride(t *testing.T) {
+	parse := func(env map[string]string, args ...string) (settings, error) {
+		lookup := func(name string) (string, bool) { v, ok := env[name]; return v, ok }
+		return parseSettings(append([]string{"-m", "fixture.gguf"}, args...), io.Discard, lookup)
+	}
+	const p = "qwen3.rope.scaling."
+	yarnModel := func() *gguf.RawFileHandle {
+		return &gguf.RawFileHandle{RawFile: &gguf.RawFile{Metadata: map[string]any{
+			"general.architecture": "qwen3", p + "type": "yarn", p + "factor": float32(4),
+			p + "original_context_length": uint32(32768),
+		}}}
+	}
+	plainModel := func(arch string) *gguf.RawFileHandle {
+		return &gguf.RawFileHandle{RawFile: &gguf.RawFile{Metadata: map[string]any{"general.architecture": arch}}}
+	}
+	for _, tc := range []struct {
+		env  map[string]string
+		args []string
+		raw  func() *gguf.RawFileHandle
+		want map[string]any
+	}{
+		{nil, nil, yarnModel, map[string]any{p + "type": "yarn", p + "original_context_length": uint32(32768), p + "yarn_beta_fast": nil}},
+		{nil, []string{"--yarn-orig-ctx", "8192", "--yarn-beta-fast", "16", "--yarn-beta-slow", "2", "--yarn-ext-factor", "1"}, yarnModel,
+			map[string]any{p + "original_context_length": uint32(8192), p + "yarn_beta_fast": float32(16), p + "yarn_beta_slow": float32(2), p + "yarn_ext_factor": float32(1)}},
+		{map[string]string{"LLAMA_ARG_YARN_ORIG_CTX": "4096", "LLAMA_ARG_YARN_BETA_FAST": "24"}, nil, yarnModel,
+			map[string]any{p + "original_context_length": uint32(4096), p + "yarn_beta_fast": float32(24)}},
+		{nil, []string{"--yarn-beta-fast", "0.75"}, func() *gguf.RawFileHandle {
+			raw := yarnModel()
+			raw.Metadata[p+"yarn_beta_slow"] = float32(0.5)
+			return raw
+		}, map[string]any{p + "yarn_beta_fast": float32(0.75), p + "yarn_beta_slow": float32(0.5)}},
+		// llama-server ignores --yarn-attn-factor under YaRN.
+		{nil, []string{"--yarn-attn-factor", "2"}, yarnModel, map[string]any{p + "attn_factor": nil}},
+		{nil, []string{"--rope-scaling", "yarn", "--rope-scale", "2", "--yarn-orig-ctx", "2048"}, func() *gguf.RawFileHandle { return plainModel("llama") },
+			map[string]any{"llama.rope.scaling.type": "yarn", "llama.rope.scaling.factor": float32(2), "llama.rope.scaling.original_context_length": uint32(2048)}},
+		// The --yarn-* corrections only apply under YaRN, as in llama-server.
+		{nil, []string{"--yarn-orig-ctx", "2048", "--yarn-beta-fast", "8"}, func() *gguf.RawFileHandle { return plainModel("llama") },
+			map[string]any{"llama.rope.scaling.original_context_length": nil, "llama.rope.scaling.yarn_beta_fast": nil}},
+	} {
+		cfg, err := parse(tc.env, tc.args...)
+		if err != nil {
+			t.Fatalf("%v %v: %v", tc.env, tc.args, err)
+		}
+		raw := tc.raw()
+		if err := overrideRope(raw, cfg); err != nil {
+			t.Fatalf("%v %v: %v", tc.env, tc.args, err)
+		}
+		for k, want := range tc.want {
+			if got := raw.Metadata[k]; got != want {
+				t.Errorf("%v %v: %s = %v (%T), want %v", tc.env, tc.args, k, got, got, want)
+			}
+		}
+	}
+	for _, tc := range []struct {
+		args []string
+		raw  func() *gguf.RawFileHandle
+		want string
+	}{
+		{[]string{"--yarn-ext-factor", "0.5"}, yarnModel, "must be 1 with YaRN"},
+		{[]string{"--yarn-ext-factor", "1"}, func() *gguf.RawFileHandle { return plainModel("llama") }, "needs YaRN scaling"},
+		{[]string{"--yarn-attn-factor", "2"}, func() *gguf.RawFileHandle { return plainModel("llama") }, "needs YaRN scaling"},
+		{[]string{"--yarn-beta-fast", "1", "--yarn-beta-slow", "2"}, yarnModel, "greater than --yarn-beta-slow"},
+		{[]string{"--rope-scaling", "yarn", "--rope-scale", "2"}, func() *gguf.RawFileHandle { return plainModel("phi3") }, "not supported for phi3"},
+		{[]string{"--rope-scaling", "yarn", "--rope-scale", "2"}, func() *gguf.RawFileHandle { return plainModel("gemma3") }, "not supported for gemma3"},
+	} {
+		cfg, err := parse(nil, tc.args...)
+		if err != nil {
+			t.Fatalf("%v: %v", tc.args, err)
+		}
+		if err := overrideRope(tc.raw(), cfg); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%v: error %v, want %q", tc.args, err, tc.want)
+		}
+	}
+	for _, args := range [][]string{
+		{"--yarn-orig-ctx", "-1"},
+		{"--yarn-beta-fast", "NaN"},
+		{"--yarn-ext-factor", "1e100"},
 	} {
 		if _, err := parse(nil, args...); err == nil {
 			t.Errorf("%v was accepted", args)

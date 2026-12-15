@@ -22,13 +22,12 @@ func (s *server) complete(w http.ResponseWriter, r *http.Request, chat bool) {
 		writeError(w, http.StatusBadRequest, "invalid_body", err.Error())
 		return
 	}
-	s.respond(w, r, req, chat, false)
+	s.respond(w, r, req, chat, nil)
 }
 
-// respond generates a reply to a prepared request. native selects
-// llama-server's /completion reply format, which /infill uses, in place of
-// the OpenAI one.
-func (s *server) respond(w http.ResponseWriter, r *http.Request, req completionRequest, chat, native bool) {
+// respond shares generation between OpenAI requests and llama-server's
+// /infill. A prebuilt infill prompt selects the native response format.
+func (s *server) respond(w http.ResponseWriter, r *http.Request, req completionRequest, chat bool, infill []int) {
 	model := s.cfg.Model
 	if id, named := s.loraModels[req.Model]; named {
 		if req.LoRA != nil {
@@ -41,7 +40,7 @@ func (s *server) respond(w http.ResponseWriter, r *http.Request, req completionR
 		writeError(w, http.StatusNotFound, "model_not_found", fmt.Sprintf("model %q is unavailable", req.Model))
 		return
 	}
-	prepared, err := s.prepare(req, chat)
+	prepared, err := s.prepare(req, chat, infill)
 	if err != nil {
 		code := "invalid_request"
 		if errors.Is(err, errContext) {
@@ -85,7 +84,7 @@ func (s *server) respond(w http.ResponseWriter, r *http.Request, req completionR
 			response.Choices = []choice{c}
 			return sendEvent(w, response)
 		}
-		if native {
+		if infill != nil {
 			send = func(c choice) error {
 				if c.Text == nil || *c.Text == "" {
 					return nil
@@ -113,7 +112,7 @@ func (s *server) respond(w http.ResponseWriter, r *http.Request, req completionR
 		return
 	}
 
-	if native {
+	if infill != nil {
 		final := nativeCompletion{Stop: true, Model: model, TokensPredicted: tokens, TokensEvaluated: promptTokens}
 		if cache, ok := stream.(interface{ CachedPromptTokens() int }); ok {
 			final.TokensCached = cache.CachedPromptTokens()

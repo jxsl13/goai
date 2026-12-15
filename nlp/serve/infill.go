@@ -70,11 +70,10 @@ func (s *server) infill(w http.ResponseWriter, r *http.Request) {
 		}
 		req.MaxTokens = req.NPredict
 	}
-	req.Prompt, _ = json.Marshal(prompt)
 	if req.Model == "" {
 		req.Model = s.cfg.Model // llama-server's /infill names no model
 	}
-	s.respond(w, r, req.completionRequest, false, true)
+	s.respond(w, r, req.completionRequest, false, prompt)
 }
 
 // infillPrompt tokenizes an /infill request into llama-server's FIM prompt.
@@ -126,20 +125,23 @@ func (s *server) infillPrompt(req infillRequest) ([]int, error) {
 // strings and token IDs. Text is tokenized without special tokens.
 func (s *server) mixedTokens(raw json.RawMessage, field string) ([]int, error) {
 	var text string
-	if json.Unmarshal(raw, &text) == nil {
+	if len(raw) > 0 && raw[0] == '"' && json.Unmarshal(raw, &text) == nil {
 		return s.cfg.Tokenizer.Encode(text), nil
 	}
 	var parts []json.RawMessage
-	if json.Unmarshal(raw, &parts) != nil {
+	if len(raw) == 0 || raw[0] != '[' || json.Unmarshal(raw, &parts) != nil {
 		return nil, fmt.Errorf("%q must be a string or an array of strings and token IDs", field)
 	}
 	var tokens []int
 	for _, part := range parts {
 		var id int
 		switch {
-		case json.Unmarshal(part, &text) == nil:
+		case part[0] == '"' && json.Unmarshal(part, &text) == nil:
 			tokens = append(tokens, s.cfg.Tokenizer.Encode(text)...)
-		case json.Unmarshal(part, &id) == nil:
+		case part[0] >= '0' && part[0] <= '9' && json.Unmarshal(part, &id) == nil:
+			if id >= s.cfg.Vocabulary {
+				return nil, fmt.Errorf("%q token %d is outside the vocabulary", field, id)
+			}
 			tokens = append(tokens, id)
 		default:
 			return nil, fmt.Errorf("%q must be a string or an array of strings and token IDs", field)
@@ -182,19 +184,24 @@ func buildInfillPrompt(f FIMTokens, bos *int, encode func(string) []int, p infil
 	suffixTake := min(len(p.suffix), max(0, p.batch/4-(2+len(p.prompt))))
 	extraTake := min(max(0, p.context-p.batch-2*p.predict), len(extra))
 
-	prefix := append([]int{f.Pre}, p.prefix[len(p.prefix)-prefixTake:]...)
-	prefix = append(prefix, p.prompt...)
-	suffix := append([]int{f.Suf}, p.suffix[:suffixTake]...)
-	first, second := prefix, suffix
-	if p.spm {
-		first, second = suffix, prefix
-	}
-	out := make([]int, 0, extraTake+len(first)+len(second)+2)
+	// Append into one buffer even for long editor prefixes.
+	out := make([]int, 0, extraTake+prefixTake+suffixTake+len(p.prompt)+4)
 	out = append(out, extra[len(extra)-extraTake:]...)
 	if bos != nil {
 		out = append(out, *bos)
 	}
-	out = append(out, first...)
-	out = append(out, second...)
+	appendSuffix := func() {
+		out = append(out, f.Suf)
+		out = append(out, p.suffix[:suffixTake]...)
+	}
+	if p.spm {
+		appendSuffix()
+	}
+	out = append(out, f.Pre)
+	out = append(out, p.prefix[len(p.prefix)-prefixTake:]...)
+	out = append(out, p.prompt...)
+	if !p.spm {
+		appendSuffix()
+	}
 	return append(out, f.Mid)
 }

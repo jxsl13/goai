@@ -585,3 +585,36 @@ func TestMappedDenseMetalGGUF(t *testing.T) {
 		})
 	}
 }
+
+func TestMappedMetalYaRN(t *testing.T) {
+	if !metal.Available() {
+		t.Skip("Metal unavailable")
+	}
+	raw := mappedLlamaFixture(t)
+	const prefix = "llama.rope.scaling."
+	raw.Metadata[prefix+"type"] = "yarn"
+	raw.Metadata[prefix+"factor"] = float32(4)
+	raw.Metadata[prefix+"original_context_length"] = uint32(24)
+	raw.Metadata[prefix+"attn_factor"] = float32(0.75)
+	raw.Metadata[prefix+"yarn_beta_fast"] = float32(12)
+	raw.Metadata[prefix+"yarn_beta_slow"] = float32(0.5)
+	d, err := NewMetalFromGGUF(raw, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Release()
+	gain := 0.75 * (1 + 0.1*math.Log(4))
+	want := float32(gain * gain / math.Sqrt(64))
+	if d.scale != want || d.posDiv != 1 {
+		t.Fatalf("attention scale %g, position divisor %g, want %g and 1", d.scale, d.posDiv, want)
+	}
+	inv, _ := backend.RoPEFreqs(64, backend.RoPEAttrs{Base: 10000, YaRNScale: 4, YaRNOrigCtx: 24, YaRNBetaFast: 12, YaRNBetaSlow: 0.5})
+	if len(d.invHost) != len(inv) {
+		t.Fatalf("got %d rotary frequencies, want %d", len(d.invHost), len(inv))
+	}
+	for i, f := range inv {
+		if d.invHost[i] != float32(f) {
+			t.Fatalf("frequency %d = %g, want %g", i, d.invHost[i], f)
+		}
+	}
+}

@@ -51,6 +51,9 @@ func cudaLlamaWeights(m *nlp.Llama) (gpudecode.LlamaWeights, error) {
 		return gpudecode.LlamaWeights{}, fmt.Errorf("nlp/gpu: missing Llama model or final norm")
 	}
 	c := m.Config
+	if c.RopeScale != 0 || c.YaRN != nil {
+		return gpudecode.LlamaWeights{}, fmt.Errorf("nlp/gpu: the CUDA Llama graph has no rotary scaling")
+	}
 	model := gpudecode.LlamaWeights{
 		Vocab: c.Vocab, Ctx: c.Ctx, Dim: c.Dim, Heads: c.Heads, KVHeads: c.KVHeads, Hidden: c.Hidden,
 		Eps: c.Eps, RopeBase: c.RopeBase, TokEmb: m.TokEmb, Norm: m.Norm.Gamma, Out: m.Out,

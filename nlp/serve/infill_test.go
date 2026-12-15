@@ -131,6 +131,9 @@ func TestInfillErrors(t *testing.T) {
 		{fim, `{"input_suffix":"b"}`, http.StatusBadRequest, `"input_prefix" is required`},
 		{fim, `{"input_prefix":"a"}`, http.StatusBadRequest, `"input_suffix" is required`},
 		{fim, `{"input_prefix":"a","input_suffix":"b","prompt":[1]}`, http.StatusBadRequest, `"prompt" must be a string`},
+		{fim, `{"input_prefix":null,"input_suffix":"b"}`, http.StatusBadRequest, `"input_prefix" must be a string or an array`},
+		{fim, `{"input_prefix":["a",null],"input_suffix":"b"}`, http.StatusBadRequest, `"input_prefix" must be a string or an array`},
+		{fim, `{"input_prefix":"a","input_suffix":[1,2,305]}`, http.StatusBadRequest, `outside the vocabulary`},
 		{fim, `{"input_prefix":{},"input_suffix":"b"}`, http.StatusBadRequest, `"input_prefix" must be a string or an array`},
 		{fim, `{"input_prefix":"a","input_suffix":"b","input_extra":[{"filename":"x"}]}`, http.StatusBadRequest, `needs a "text" string`},
 		{fim, `{"input_prefix":"a","input_suffix":"b","n_predict":2,"max_tokens":2}`, http.StatusBadRequest, "only one of n_predict and max_tokens"},
@@ -170,4 +173,25 @@ func ExampleFIMTokens() {
 	}
 	fmt.Println(prompt[0], codec.Decode(prompt[1:5]), prompt[5], prompt[7], reply.Content)
 	// Output: 256 a =  257 258 b + c
+}
+
+func BenchmarkInfillRequest(b *testing.B) {
+	var seen gpu.BatchRequest
+	bos := 1
+	h, err := New(Config{Model: "coder", Context: 4096, Vocabulary: 305, BOS: &bos, Tokenizer: bytesTokenizer{}, FIM: &FIMTokens{300, 301, 302, -1, -1},
+		Engine: testEngine(func(_ context.Context, req gpu.BatchRequest) (Stream, error) {
+			seen = req
+			return &testStream{ids: []int{97}}, nil
+		})})
+	if err != nil {
+		b.Fatal(err)
+	}
+	body := fmt.Sprintf(`{"input_prefix":"%s","input_suffix":"%s","n_predict":1}`, strings.Repeat("a", 1536), strings.Repeat("b", 510))
+	b.ReportAllocs()
+	for b.Loop() {
+		w := post(h, "/infill", body)
+		if w.Code != 200 || len(seen.Prompt) != 2050 {
+			b.Fatalf("status %d prompt length %d", w.Code, len(seen.Prompt))
+		}
+	}
 }

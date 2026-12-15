@@ -245,6 +245,13 @@ func New(cfg Config) (http.Handler, error) {
 			return nil, fmt.Errorf("serve: invalid or repeated model alias %q", alias)
 		}
 	}
+	if cfg.FIM != nil {
+		fim := *cfg.FIM
+		if fim.Pre < 0 || fim.Suf < 0 || fim.Mid < 0 || max(fim.Pre, fim.Suf, fim.Mid, fim.Rep, fim.Sep) >= cfg.Vocabulary {
+			return nil, fmt.Errorf("serve: invalid fill-in-the-middle token IDs")
+		}
+		cfg.FIM = &fim
+	}
 	cfg.EOS = slices.Clone(cfg.EOS)
 	for _, id := range cfg.EOS {
 		if id < 0 || id >= cfg.Vocabulary {

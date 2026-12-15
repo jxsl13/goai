@@ -197,3 +197,42 @@ func TestCacheStoresMixedChunkSeparately(t *testing.T) {
 		t.Fatal("accepted a mixed-only sample without a decoding stream")
 	}
 }
+
+func TestYaRNCalibrationKey(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "model.gguf")
+	if err := gguf.WriteFile(path, &gguf.File{Version: 3, Metadata: map[string]any{"general.architecture": "qwen3", "qwen3.rope.scaling.type": "yarn", "qwen3.rope.scaling.factor": float32(4)}, Tensors: map[string]*tensor.Tensor{"w": tensor.New(tensor.F32, tensor.Shape{2})}}); err != nil {
+		t.Fatal(err)
+	}
+	keyFor := func(args ...string) string {
+		t.Helper()
+		raw, err := gguf.OpenRawModel(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer raw.Close()
+		cfg, err := parseSettings(append([]string{"-m", path}, args...), io.Discard, noEnvironment)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := overrideMetadata(raw, cfg); err != nil {
+			t.Fatal(err)
+		}
+		key, err := makeCalibrationKey(raw, path, hwprobe.Host{}, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return key.MetadataOverrides
+	}
+	base := keyFor()
+	if keyFor("--yarn-attn-factor", "2") != base {
+		t.Fatal("ignored flag changed calibration identity")
+	}
+	seen := map[string]bool{base: true}
+	for _, args := range [][]string{{"--yarn-orig-ctx", "4096"}, {"--yarn-beta-fast", "16"}, {"--yarn-beta-slow", "2"}, {"--yarn-ext-factor", "1"}} {
+		key := keyFor(args...)
+		if seen[key] {
+			t.Errorf("reused calibration after %v", args)
+		}
+		seen[key] = true
+	}
+}

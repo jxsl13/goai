@@ -47,7 +47,6 @@ const (
 	whyDraft     = "separate draft models are not supported; use --speculative prompt-lookup or mtp"
 	whyDraftCPU  = "llama.go has no draft model to place on CPU threads"
 	whyLookup    = "llama.go sizes prompt-lookup drafts adaptively"
-	whyRope      = "llama.go reads rotary scaling from the GGUF metadata"
 	whyOffload   = "partial or per-tensor offload is not supported; use --n-gpu-layers 0 for CPU or all for Metal"
 	whyOneGPU    = "llama.go uses one GPU"
 	whyAdapter   = "control vectors are not supported"
@@ -97,11 +96,6 @@ var llamaServerCompat = []compatFlag{
 	ign(whyAttention, true, "flash-attn", "fa"),
 	ign("llama.go reports timings in its responses", false, "perf", "no-perf"),
 	ign("escapes only apply to command-line prompts", false, "escape", "e", "no-escape"),
-	rej(whyRope, true, "yarn-orig-ctx"),
-	rej(whyRope, true, "yarn-ext-factor"),
-	rej(whyRope, true, "yarn-attn-factor"),
-	rej(whyRope, true, "yarn-beta-slow"),
-	rej(whyRope, true, "yarn-beta-fast"),
 	ign("the KV cache always lives on the device that runs the model", false, "kv-offload", "kvo", "no-kv-offload", "nkvo"),
 	ign("llama.go chooses weight layouts itself", false, "repack", "no-repack", "nr"),
 	ign("llama.go chooses host buffers itself", false, "no-host"),

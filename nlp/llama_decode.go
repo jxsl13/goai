@@ -61,10 +61,15 @@ func (m *Llama) embedOne(token int) (*tensor.Tensor, error) {
 // case) returns 0, which AttnAttrs.WithDefaults reads as 1 and leaves the kernel's own
 // 1/√headDim untouched.
 func (c LlamaConfig) attnScale() float64 {
+	// YaRN scales queries and keys by m after the rotation: logits by m².
+	m := c.RoPEMagnitude()
 	if c.AttentionMult == 0 {
-		return 0
+		if m == 1 {
+			return 0
+		}
+		return m * m
 	}
-	return c.AttentionMult * math.Sqrt(float64(c.Dim/c.Heads))
+	return c.AttentionMult * math.Sqrt(float64(c.Dim/c.Heads)) * m * m
 }
 
 // attendFunc is the attention core of ONE block: given the block index and that block's
