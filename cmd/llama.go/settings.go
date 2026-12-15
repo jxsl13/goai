@@ -5,7 +5,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"maps"
 	"math"
 	"net"
 	"os"
@@ -75,6 +74,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	var reasoning, reasoningFormat, reasoningEffort, templateFile string
 	prefillAssistant := true
 	var skipChatParsing bool
+	reasoningPreserve := true
 	var ignoreEOS bool
 	var seed int64
 	var maxNew, topK int
@@ -150,6 +150,14 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		disabled, err := strconv.ParseBool(value)
 		if err == nil {
 			skipChatParsing = !disabled
+		}
+		return err
+	})
+	fs.BoolVar(&reasoningPreserve, "reasoning-preserve", true, "keep assistant reasoning from earlier turns in the prompt, for templates that can drop it")
+	fs.BoolFunc("no-reasoning-preserve", "drop assistant reasoning before the last user message, for templates that support it", func(value string) error {
+		disabled, err := strconv.ParseBool(value)
+		if err == nil {
+			reasoningPreserve = !disabled
 		}
 		return err
 	})
@@ -324,6 +332,8 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		{"reasoning-effort", "LLAMA_ARG_REASONING_EFFORT", nil},
 		{"skip-chat-parsing", "LLAMA_ARG_SKIP_CHAT_PARSING", nil},
 		{"no-skip-chat-parsing", "", nil},
+		{"reasoning-preserve", "LLAMA_ARG_REASONING_PRESERVE", nil},
+		{"no-reasoning-preserve", "", nil},
 		{"chat-template-kwargs", "LLAMA_ARG_CHAT_TEMPLATE_KWARGS", nil},
 		{"chat-template", "LLAMA_ARG_CHAT_TEMPLATE", nil},
 		{"chat-template-file", "LLAMA_ARG_CHAT_TEMPLATE_FILE", nil},
@@ -389,21 +399,21 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		return cfg, nil
 	}
 	provided := make(map[string]bool)
-	fs.Visit(func(f *flag.Flag) { provided[f.Name] = true })
-	for _, option := range options {
-		if slices.ContainsFunc(option.aliases, func(a string) bool { return provided[a] }) {
-			provided[option.name] = true
-		}
-	}
-	// A negated flag on the command line wins over the positive option's
-	// environment variable, as in llama-server.
-	for name := range maps.Clone(provided) {
+	markProvided := func(name string) {
+		provided[name] = true
+		// A negated flag also overrides its positive option's environment value.
 		if positive, ok := strings.CutPrefix(name, "no-"); ok {
 			provided[positive] = true
 		}
 	}
+	fs.Visit(func(f *flag.Flag) { markProvided(f.Name) })
 	for _, option := range options {
-		if option.env == "" || provided[option.name] || slices.ContainsFunc(option.aliases, func(a string) bool { return provided[a] }) {
+		if slices.ContainsFunc(option.aliases, func(a string) bool { return provided[a] }) {
+			markProvided(option.name)
+		}
+	}
+	for _, option := range options {
+		if option.env == "" || provided[option.name] {
 			continue
 		}
 		if value, ok := lookupEnv(option.env); ok {
@@ -478,6 +488,9 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	}
 	cfg.generation.NoAssistantPrefill = !prefillAssistant
 	cfg.generation.SkipChatParsing = skipChatParsing
+	// llama-server preserves reasoning unless told otherwise, also where the
+	// template's own default drops it (Granite 4.2).
+	cfg.generation.PreserveReasoning = &reasoningPreserve
 	if reasoningEffort != "default" {
 		cfg.generation.ReasoningEffort = reasoningEffort
 	}

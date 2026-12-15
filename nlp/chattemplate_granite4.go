@@ -33,7 +33,8 @@ func renderGranite4Text(messages []ChatMessage, cfg chatRenderCfg) (string, erro
 			if len(m.ToolCalls) != 0 {
 				return "", fmt.Errorf("nlp: granite4 text renderer does not accept tool calls")
 			}
-			content = granite4AssistantText(m, i < lastUser)
+			truncate := cfg.preserve == nil || !*cfg.preserve
+			content = granite4AssistantText(m, truncate && i < lastUser)
 		}
 		writeChatMLTurn(&b, m.Role, content)
 	}

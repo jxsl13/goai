@@ -95,7 +95,8 @@ func renderQwenChat(messages []ChatMessage, cfg chatRenderCfg, family string) (s
 				}
 			}
 			b.WriteString("<|im_start|>assistant\n")
-			includeThinking := qwen38 || (i > lastQuery && (!classic || i == len(messages)-1 || reasoning != ""))
+			preserve := qwen38 && (cfg.preserve == nil || *cfg.preserve)
+			includeThinking := preserve || (i > lastQuery && (!classic || i == len(messages)-1 || reasoning != ""))
 			if includeThinking {
 				if classic {
 					reasoning = strings.Trim(reasoning, "\n")
