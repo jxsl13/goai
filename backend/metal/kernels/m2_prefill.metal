@@ -270,7 +270,8 @@ constant bool raggedPrefill [[function_constant(14)]];
 constant ushort shortPrefillStripe [[function_constant(20)]];
 constant bool floatPrefillSum [[function_constant(21)]];
 
-// Split four or six token tiles between two workgroups for homogeneous projections.
+// A workgroup handles two eight-token tiles of a wide projection, or three
+// for the 48-row kernel. Each group reads the same packed activation buffer.
 // The smaller Q/K/V segments share one dispatch and reuse each decoded weight across the batch.
 template<bool sixBit, bool split>
 inline void project_tile(device const half2 *x, device const uchar *weights,
@@ -278,7 +279,8 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
                          uint weightRow, uint tileGroup, ushort lane, bool ragged = false, bool wideSum = false) {
     ushort2 pos = fragment_position(lane);
     uint row = outputRow + pos.x;
-    ushort tiles = split && tokenTiles >= 4 ? tokenTiles / 2 : tokenTiles;
+    ushort tiles = tokenTiles;
+    if (split && tokenTiles >= 4) tiles = tokenTiles == 6 ? 3 : 2;
     uint firstTile = tileGroup * tiles;
     // Reusing the high words pays off for one tile or split four-tile batches.
     bool reuseQ6High = sixBit && (tokenTiles == 1 || tokenTiles == 4);
@@ -378,8 +380,9 @@ kernel void quant_prefill(device const half2 *x [[buffer(0)]],
     uint tokenSlice = group.y;
     if (shortPrefillStripe) {
         uint stripe = group.x / shortPrefillStripe;
-        outputGroup = (stripe / 2) * shortPrefillStripe + group.x % shortPrefillStripe;
-        tokenSlice = stripe % 2;
+        uint slices = tokenTiles / 2;
+        outputGroup = (stripe / slices) * shortPrefillStripe + group.x % shortPrefillStripe;
+        tokenSlice = stripe % slices;
     }
     uint row = 8 * (2 * outputGroup + simd);
     if (row >= s.outputs) return;
