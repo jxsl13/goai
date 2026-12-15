@@ -608,3 +608,106 @@ func TestMetalPagedLoRAOverlap(t *testing.T) {
 		t.Fatal("reordering or replacing LoRA sequences changed logits")
 	}
 }
+
+// A shared token prefix is reusable only within the same adapter mix.
+// Queue all mixes before starting the scheduler to force one admission wave.
+func TestMetalConcurrentLoRAPrefix(t *testing.T) {
+	if !metal.Available() {
+		t.Skip("Metal unavailable")
+	}
+	cfg := nlp.LlamaConfig{Vocab: 128, Ctx: 128, Dim: 256, Heads: 4, KVHeads: 2, Layers: 2, Hidden: 512, Eps: 1e-5, RopeBase: 10000}
+	model, err := nlp.NewLlama(cfg, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta, tensors := nlp.LlamaToGGUF(model)
+	raw := mappedQuantFixture(t, meta, tensors, nil)
+	a := loraFixtureAdapter(t, tensors, cfg.Layers, 8, 16, 1, "attn_k", "attn_v")
+	b := loraFixtureAdapter(t, tensors, cfg.Layers, 4, 0, 2, "attn_v")
+	scales := [][]float32{nil, {0, 1}, {1, 0}, {0, 0}, {0, 1}, {.5, 0}}
+	prompt := make([]int, 70)
+	for i := range prompt {
+		prompt[i] = (i*37 + 5) % cfg.Vocab
+	}
+	for _, paged := range []bool{false, true} {
+		t.Run(fmt.Sprintf("paged=%v", paged), func(t *testing.T) {
+			options := []MetalBatchOption{WithMetalLoRA(a, 1), WithMetalLoRA(b, 0)}
+			if paged {
+				options = append(options, WithMetalKVPoolBytes(32<<20))
+			}
+			open := func(n int) *batchedMetalDecoder {
+				dec, err := NewBatchedQuantMetalFromGGUF(raw, n, 128, options...)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return dec.(*batchedMetalDecoder)
+			}
+			ref := open(1)
+			defer ref.Close()
+			dec := open(len(scales))
+			scheduler, err := newBatchScheduler(dec, BatchSchedulerConfig{ReusePrompt: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+			streams := make([]*BatchStream, len(scales))
+			samplers := make([]prefixProbeSampler, len(scales))
+			for i, mix := range scales {
+				streams[i], err = scheduler.Submit(ctx, BatchRequest{Prompt: prompt, MaxNew: 1, LoRA: mix, Sampler: &samplers[i]})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			go scheduler.run()
+			defer scheduler.Close()
+			ids := make([]int32, len(prompt))
+			for j, v := range prompt {
+				ids[j] = int32(v)
+			}
+			for i, stream := range streams {
+				if _, err := stream.Next(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := stream.Next(ctx); err != io.EOF {
+					t.Fatalf("stream %d ended with %v", i, err)
+				}
+				want := 0
+				if i == 2 || i == 4 {
+					want = 64
+				}
+				if got := stream.CachedPromptTokens(); got != want {
+					t.Errorf("row %d reused %d tokens, want %d", i, got, want)
+				}
+				seq := ref.NewSequence().(*metalBatchSequence)
+				if err := seq.SetLoRAScales(scales[i]); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := ref.Prefill([]gpudecode.BatchSequence{seq}, [][]int32{ids[:len(ids)-1]}); err != nil {
+					t.Fatal(err)
+				}
+				logits := stepLogits(t, ref, []gpudecode.BatchSequence{seq}, [][]int32{ids[len(ids)-1:]})
+				seq.Release()
+				expected := logits[0][0]
+				if len(samplers[i].logits) != len(expected) {
+					t.Fatal("missing sampled logits")
+				}
+				for j, v := range samplers[i].logits {
+					if !(math.Abs(v-float64(expected[j])) <= .008*max(1, math.Abs(float64(expected[j])))) {
+						t.Errorf("row %d logit %d: got %g, independent %g", i, j, v, expected[j])
+						break
+					}
+				}
+			}
+			// A forked slot must keep its mix when published for later requests.
+			dec.mu.Lock()
+			defer dec.mu.Unlock()
+			for i, mix := range scales {
+				if dec.prefixes[i].lora != dec.loraKeyFor(mix) {
+					t.Errorf("idle slot %d lost adapter mix %v", i, mix)
+				}
+			}
+		})
+	}
+}

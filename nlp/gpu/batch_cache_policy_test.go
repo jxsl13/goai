@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"math"
+	"slices"
 	"testing"
 
 	"github.com/jxsl13/goai/backend/gpudecode"
@@ -88,6 +89,7 @@ func TestBatchRequestCachePromptOverridesScheduler(t *testing.T) {
 
 type cachePolicyForks struct{ count int }
 
+func (*cachePolicyForks) promptLoRADefaults() []float32  { return nil }
 func (*cachePolicyForks) promptForkNeedsLiveState() bool { return false }
 func (d *cachePolicyForks) forkPromptPrefixes(forks []promptPrefixFork) error {
 	d.count += len(forks)
@@ -145,5 +147,78 @@ func TestHardLogitBiasMasksScoresAndGreedyTokens(t *testing.T) {
 		if s.ID == 0 {
 			t.Fatal("returned a score for a masked token")
 		}
+	}
+}
+
+func TestConcurrentPrefixAdapterGroups(t *testing.T) {
+	for _, pos := range []int{0, 32} {
+		// Interleave otherwise identical requests so matching scales must
+		// still find each other across a different adapter and the base.
+		mixes := [][]float32{{1, 0}, {0, 1}, {0, 0}, {1, 0}, {.5, 0}, {0, 1}}
+		running := make([]*scheduledBatchRequest, len(mixes))
+		for i, mix := range mixes {
+			running[i] = &scheduledBatchRequest{lora: mix, reusePrompt: true, history: make([]int, 40), stream: new(BatchStream)}
+		}
+		running[0].pos, running[1].pos = pos, pos
+		var b batchIteration
+		d := new(cachePolicyForks)
+		if err := b.sharePromptPrefixes(d, running); err != nil {
+			t.Fatal(err)
+		}
+		for i, r := range running {
+			follower := i == 3 || i == 5
+			want := 0
+			if follower {
+				want = pos
+			}
+			if b.prefillWait[i] != (pos == 0 && follower) || r.stream.CachedPromptTokens() != want {
+				t.Errorf("position %d row %d: waiting %t cached %d", pos, i, b.prefillWait[i], r.stream.CachedPromptTokens())
+			}
+		}
+	}
+}
+
+func BenchmarkConcurrentPrefixAdapterGroups(b *testing.B) {
+	const rows = 64
+	history := make([]int, 4097)
+	running := make([]*scheduledBatchRequest, rows)
+	for i := range running {
+		mix := make([]float32, 8)
+		mix[i%len(mix)] = 1
+		running[i] = &scheduledBatchRequest{lora: mix, reusePrompt: true, history: slices.Clone(history), stream: new(BatchStream)}
+	}
+	var step batchIteration
+	var dec cachePolicyForks
+	b.ReportAllocs()
+	for b.Loop() {
+		for i, r := range running {
+			r.pos = 0
+			if i < 8 {
+				r.pos = 4096
+			}
+		}
+		if err := step.sharePromptPrefixes(&dec, running); err != nil {
+			b.Fatal(err)
+		}
+	}
+	b.ReportMetric(float64(dec.count)/float64(b.N), "forks/op")
+}
+
+func TestSharedPromptTokens(t *testing.T) {
+	a := make([]int, 3*sharedPromptBlock+7)
+	for i := range a {
+		a[i] = i + 1
+	}
+	b := slices.Clone(a)
+	for i := range a {
+		want := i - i%sharedPromptBlock
+		if got := sharedPromptTokens(a, b[:i]); got != want {
+			t.Fatalf("length %d: got %d want %d", i, got, want)
+		}
+		b[i]++
+		if got := sharedPromptTokens(b, a); got != want {
+			t.Fatalf("difference at %d: got %d want %d", i, got, want)
+		}
+		b[i]--
 	}
 }

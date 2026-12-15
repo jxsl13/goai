@@ -396,8 +396,7 @@ func (b *batchedMetalDecoder) sharePagedPrefixes(forks []promptPrefixFork) error
 		for _, id := range p.pages[source.slot][:metalKVPages(fork.length)] {
 			p.appendPage(target.slot, id)
 		}
-		b.dropSlotPrefix(target.slot)
-		target.length = fork.length
+		b.commitPromptFork(target, fork.length)
 	}
 	return nil
 }
