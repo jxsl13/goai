@@ -488,16 +488,10 @@ func (m *QuantQwen35) attentionRows(ctx *backend.Context, st *Qwen35DecodeState,
 			for _, score := range weights {
 				peak = max(peak, score)
 			}
-			var sum float32
-			for t, score := range weights {
-				weights[t] = float32(math.Exp(float64(score - peak)))
-				sum += weights[t]
-			}
+			sum := qwen35AttentionExp(weights, peak)
 			oi := out[row*qw+i*hd:][:hd]
 			qwen35AttentionValues(oi, st.v[l][kh*hd:], weights, kvw, sum)
-			for j := range oi {
-				oi[j] *= sigmoid32(gate[j])
-			}
+			qwen35ApplyAttentionGate(oi, gate)
 		}
 	}
 	attend := func(lo, hi int) {
@@ -514,7 +508,7 @@ func (m *QuantQwen35) attentionRows(ctx *backend.Context, st *Qwen35DecodeState,
 	}
 	if workers == 1 {
 		attend(0, 1)
-	} else {
+	} else if queries != 1 || !runQwen35DecodeHeads(ctx, workers, visible >= 128, attend) {
 		parallel.Rows(workers, attend)
 	}
 	return qwen35Project(ctx, &work.mixerOutput, a.Wo, tensor.WrapFloat32(tensor.Shape{queries, qw}, out))
@@ -642,23 +636,47 @@ func (d *QuantQwen35DeltaNet) updateHeads(ctx *backend.Context, c Qwen35Config, 
 				update(base+lo, min(base+hi, c.ValueHeads))
 			}
 		}
-		if rows != 1 || !runQwen35DecodeHeads(ctx, c.KeyHeads, run) {
+		if rows != 1 || !runQwen35DecodeHeads(ctx, c.KeyHeads, false, run) {
 			parallel.Rows(c.KeyHeads, run)
 		}
 	}
 	return out
 }
 
-// Single-token updates can borrow one cluster of projection workers.
+// Single-token updates can borrow the projection workers. Long attention
+// windows can use both performance clusters.
 // Prompt batches run faster on the Go pool.
-func runQwen35DecodeHeads(ctx *backend.Context, heads int, update func(int, int)) bool {
+func runQwen35DecodeHeads(ctx *backend.Context, heads int, wide bool, update func(int, int)) bool {
 	if !canReuseQuantBuffers(ctx) {
 		return false
 	}
 	team, ok := ctx.Backend.(interface {
 		RunDecodeRows(int, bool, func(int, int)) bool
 	})
-	return ok && team.RunDecodeRows(heads, false, update)
+	return ok && team.RunDecodeRows(heads, wide, update)
+}
+
+// Keep the float32 sum in token order, including across a scalar tail.
+func qwen35AttentionExp(scores []float32, peak float32) float32 {
+	start := 0
+	if len(scores) >= 256 {
+		start = cpuactivation.ShiftedExpPrefix(scores, peak)
+	}
+	var sum float32
+	for _, v := range scores[:start] {
+		sum += v
+	}
+	for i := start; i < len(scores); i++ {
+		scores[i] = float32(math.Exp(float64(scores[i] - peak)))
+		sum += scores[i]
+	}
+	return sum
+}
+
+func qwen35ApplyAttentionGate(out, gate []float32) {
+	for i := cpuactivation.MultiplySigmoidPrefix(out, gate); i < len(out); i++ {
+		out[i] *= sigmoid32(gate[i])
+	}
 }
 
 func qwen35ApplyGate(out, gate []float32) {

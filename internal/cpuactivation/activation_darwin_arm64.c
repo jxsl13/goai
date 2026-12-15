@@ -39,10 +39,14 @@ static inline float32x2_t qwen_sigmoid_pair(float32x2_t x) {
   return vcvt_f32_f64(vdivq_f64(one, vaddq_f64(one, exp)));
 }
 
-static inline float32x4_t qwen_silu(float32x4_t x) {
+static inline float32x4_t qwen_sigmoid(float32x4_t x) {
   float32x2_t lo = qwen_sigmoid_pair(vget_low_f32(x));
   float32x2_t hi = qwen_sigmoid_pair(vget_high_f32(x));
-  return vmulq_f32(x, vcombine_f32(lo, hi));
+  return vcombine_f32(lo, hi);
+}
+
+static inline float32x4_t qwen_silu(float32x4_t x) {
+  return vmulq_f32(x, qwen_sigmoid(x));
 }
 
 static inline uint32x4_t qwen_finite_range(float32x4_t x) {
@@ -66,14 +70,22 @@ int goai_qwen_conv4(float *out, const float *input, const float *weights,
   return n;
 }
 
-int goai_qwen_apply_gate(float *out, const float *gate, int n) {
+static inline int qwen_apply_gate(float *out, const float *gate, int n, int silu) {
   for (int i = 0; i < n; i += 4) {
     float32x4_t x = vld1q_f32(gate + i);
     if (!vminvq_u32(qwen_finite_range(x)))
       return i;
-    vst1q_f32(out + i, vmulq_f32(vld1q_f32(out + i), qwen_silu(x)));
+    vst1q_f32(out + i, vmulq_f32(vld1q_f32(out + i), silu ? qwen_silu(x) : qwen_sigmoid(x)));
   }
   return n;
+}
+
+int goai_qwen_apply_gate(float *out, const float *gate, int n) {
+  return qwen_apply_gate(out, gate, n, 1);
+}
+
+int goai_qwen_apply_sigmoid(float *out, const float *gate, int n) {
+  return qwen_apply_gate(out, gate, n, 0);
 }
 
 static inline float64x2_t silu_f64_pair(float64x2_t x) {
@@ -94,4 +106,17 @@ int goai_swiglu_f64(float *gate, const float *up, int n) {
     vst1q_f32(gate + i, vmulq_f32(vcombine_f32(lo, hi), vld1q_f32(up + i)));
   }
   return 1;
+}
+
+// Keep subtraction and the stored result in float32, as in the Go softmax.
+int goai_shifted_exp(float *scores, float peak, int n) {
+  for (int i = 0; i < n; i += 4) {
+    float32x4_t x = vsubq_f32(vdupq_n_f32(peak), vld1q_f32(scores+i));
+    if (!vminvq_u32(qwen_finite_range(x)))
+      return i;
+    float64x2_t lo = goai_exp_negative_pair(vcvt_f64_f32(vget_low_f32(x)));
+    float64x2_t hi = goai_exp_negative_pair(vcvt_high_f64_f32(x));
+    vst1q_f32(scores+i, vcvt_high_f32_f64(vcvt_f32_f64(lo), hi));
+  }
+  return n;
 }
