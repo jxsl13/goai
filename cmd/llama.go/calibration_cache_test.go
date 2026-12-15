@@ -171,3 +171,29 @@ func TestLoRACalibrationLayout(t *testing.T) {
 		t.Fatal("calibration identity must follow adapter targets, ranks and scales")
 	}
 }
+
+func TestCacheStoresMixedChunkSeparately(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "calibration.json")
+	cal := &gpu.Calibration{
+		Duration: time.Second,
+		Decode:   []gpu.DecodeTiming{{Streams: 1, Step: 30 * time.Millisecond}},
+		Prompt:   []gpu.PromptTiming{{Rows: 256, Prefill: time.Second}, {Rows: 32, Active: 1, Mixed: 145 * time.Millisecond}},
+	}
+	if err := writeCalibration(path, calibrationRecord{Calibration: cal}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := readCalibration(path)
+	if err != nil || got == nil || !reflect.DeepEqual(got.Calibration, cal) {
+		t.Fatalf("round trip: %+v, %v", got, err)
+	}
+	if rows := choosePrefill(got.Calibration, settings{}); rows != 256 {
+		t.Fatalf("prefill rows %d", rows)
+	}
+	if rows := choosePromptChunk(got.Calibration, AdmissionPolicy{StallBudget: 100 * time.Millisecond}, 4, 512); rows != 22 {
+		t.Fatalf("mixed rows %d", rows)
+	}
+	cal.Prompt[1].Active = 0
+	if cacheableCalibration(cal) {
+		t.Fatal("accepted a mixed-only sample without a decoding stream")
+	}
+}

@@ -826,3 +826,32 @@ across 36 layers. With calibration off, the `/props` weight estimate
 rose by 20,054,016 bytes both at scale one and with
 `--lora-init-without-apply`. The two servers and the base model returned
 the same four greedy tokens.
+
+## Mixed prompt calibration under the startup deadline
+
+On the M2 Pro with Go 1.27.5, the 256-row standalone prefill median
+took about one second per sample on both Qwen checkpoints. At
+`83ff5ea45`, the remaining budget could not cover three warm-ups and
+nine timed mixed steps of that width. The partial series was discarded.
+When the full mixed series cannot fit, the probe now estimates how many
+prompt rows can run alongside one decoding stream, starting at the
+scheduler's 32-row default and halving as needed. The standalone and
+mixed results retain their actual widths.
+
+The runs used the Q4_K_M checkpoints from Step 0, default settings and
+a temporary cache directory. Times below cover the calibration grid and
+the median of three cached planning calls in separate processes. The
+planning calls include the host probe, model profile and cache lookup.
+
+| Model | Prior grid | Prior mixed step | Revised grid | Revised mixed step | Cached planning |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Qwen3.5-9B | 18.62 s | missing | 18.32 s | 165.07 ms at 32 rows | 8.13 ms |
+| Qwen3-8B | 18.13 s | missing | 17.82 s | 177.84 ms at 32 rows | 5.79 ms |
+
+Each set of three cached planning calls returned identical plan JSON
+at a constant host budget. A separate Qwen3.5-9B loopback replay reached
+`/props` in 19.23 seconds on the first launch, then 149.8–169.1 ms for
+three complete cached launches. All four requests returned the same
+eight greedy tokens. The live KV pool varied from 186,272 to 203,232
+tokens across the cache hits as available memory changed. The cache
+stores timings and the planner checks memory again on every launch.
