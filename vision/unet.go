@@ -169,7 +169,7 @@ func (u *UNet) Forward(ctx *backend.Context, x *tensor.Tensor) (*tensor.Tensor, 
 	features = append(features, h)
 	for i, stage := range u.stages {
 		if i == 0 {
-			if h, err = unetExec(spatialCtx, backend.OpMaxPool2D, backend.PoolAttrs{Kernel: 3, Stride: 2, Pad: 1}, h); err != nil {
+			if h, err = imageOp(spatialCtx, backend.OpMaxPool2D, backend.PoolAttrs{Kernel: 3, Stride: 2, Pad: 1}, h); err != nil {
 				return nil, err
 			}
 		}
@@ -185,7 +185,7 @@ func (u *UNet) Forward(ctx *backend.Context, x *tensor.Tensor) (*tensor.Tensor, 
 	// which only resizes to the input size.
 	for i, convs := range u.decoder {
 		skip := features[len(features)-2-i]
-		up, err := unetExec(spatialCtx, backend.OpUpsample2D,
+		up, err := imageOp(spatialCtx, backend.OpUpsample2D,
 			backend.UpsampleAttrs{OutH: skip.Shape()[2], OutW: skip.Shape()[3], Mode: backend.UpsampleNearest}, h)
 		if err != nil {
 			return nil, err
@@ -242,7 +242,7 @@ func (c *unetConv) forward(ctx *backend.Context, x *tensor.Tensor) (*tensor.Tens
 	if !c.relu {
 		return out[0], nil
 	}
-	return unetExec(ctx, backend.OpReLU, nil, out[0])
+	return imageOp(ctx, backend.OpReLU, nil, out[0])
 }
 
 func (b *unetBlock) forward(ctx *backend.Context, x *tensor.Tensor) (*tensor.Tensor, error) {
@@ -263,15 +263,7 @@ func (b *unetBlock) forward(ctx *backend.Context, x *tensor.Tensor) (*tensor.Ten
 	if err != nil {
 		return nil, err
 	}
-	return unetExec(ctx, backend.OpReLU, nil, sum[0])
-}
-
-func unetExec(ctx *backend.Context, op backend.Op, attrs backend.Attrs, x *tensor.Tensor) (*tensor.Tensor, error) {
-	out, err := backend.Execute(ctx, op, []*tensor.Tensor{x}, attrs)
-	if err != nil {
-		return nil, err
-	}
-	return out[0], nil
+	return imageOp(ctx, backend.OpReLU, nil, sum[0])
 }
 
 // unetLoader reads state-dict entries and records the first missing or

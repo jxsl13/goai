@@ -95,20 +95,6 @@ func (m *LaMa) Inpaint(ctx *backend.Context, image, mask *tensor.Tensor) (*tenso
 	return out, nil
 }
 
-// symmetricIndices mirrors the boundary including its outer pixel, as in the
-// dataset's symmetric padding to the model's spatial multiple.
-func symmetricIndices(size, padded int) []int {
-	indices := make([]int, padded)
-	for i := range indices {
-		x := i % (2 * size)
-		if x >= size {
-			x = 2*size - 1 - x
-		}
-		indices[i] = x
-	}
-	return indices
-}
-
 func prepareLaMaInput(dst, rgb, mask []float32, n, h, w, ph, pw int) {
 	rows, columns := symmetricIndices(h, ph), symmetricIndices(w, pw)
 	parallel.Rows(n*ph, func(lo, hi int) {
@@ -243,7 +229,14 @@ func lamaPoints(count int, run func(lo, hi int)) {
 }
 
 func (e *lamaEval) reflect(x *tensor.Tensor, pad int) *tensor.Tensor {
-	return e.op(backend.OpReflectPad2D, backend.ReflectPad2DAttrs{Left: pad, Right: pad, Top: pad, Bottom: pad}, x)
+	if e.err != nil {
+		return nil
+	}
+	out, err := ReflectPadImage(e.ctx, x, backend.ReflectPad2DAttrs{Left: pad, Right: pad, Top: pad, Bottom: pad})
+	if err != nil {
+		e.err = fmt.Errorf("%s: %w", backend.OpReflectPad2D, err)
+	}
+	return out
 }
 
 func (e *lamaEval) convolve(c lamaConv, x *tensor.Tensor, stride int, relu bool) *tensor.Tensor {
