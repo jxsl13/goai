@@ -19,10 +19,13 @@ const (
 type toolCallSyntax struct {
 	open, thinkOpen, thinkClose string
 	gemma                       bool
+	json                        bool // classic Qwen3: one JSON object per call
 }
 
 func toolSyntax(family string) (toolCallSyntax, error) {
 	switch family {
+	case "qwen3":
+		return toolCallSyntax{open: qwenToolOpen, thinkOpen: "<think>", thinkClose: "</think>", json: true}, nil
 	case "qwen35", "qwen38", "qwen4":
 		return toolCallSyntax{open: qwenToolOpen, thinkOpen: "<think>", thinkClose: "</think>"}, nil
 	case "gemma4":
@@ -33,7 +36,8 @@ func toolSyntax(family string) (toolCallSyntax, error) {
 }
 
 // ParseToolCalls extracts tool calls from one generated assistant response.
-// It supports qwen35, qwen38, qwen4, and gemma4. Calls and JSON object members
+// It supports qwen3, qwen35, qwen38, qwen4, and gemma4. Qwen3 calls are a JSON
+// object {"name": ..., "arguments": {...}} between <tool_call> tags. Calls and JSON object members
 // retain their emitted order. Other response text is returned verbatim.
 // A malformed or truncated call returns an error and leaves that call and the
 // unparsed suffix in the returned text. Earlier complete calls are retained.
@@ -71,6 +75,8 @@ func ParseToolCalls(family, text string, tools ...json.RawMessage) ([]ChatToolCa
 		body := left[start+len(syntax.open):]
 		if syntax.gemma {
 			c, suffix, err = parseGemmaToolCall(body)
+		} else if syntax.json {
+			c, suffix, err = parseJSONToolCall(body)
 		} else {
 			if len(calls) == 0 && len(tools) > 0 {
 				types, err = toolParameterTypes(tools)
@@ -162,6 +168,43 @@ func toolParameterTypes(tools []json.RawMessage) (map[string]map[string]string, 
 		types[spec.Name] = fields
 	}
 	return types, nil
+}
+
+// parseJSONToolCall reads one classic Qwen3 call body: a JSON object with a
+// name and an arguments object, then the closing tag. Arguments encoded as a
+// JSON string holding an object are accepted too.
+func parseJSONToolCall(text string) (ChatToolCall, string, error) {
+	dec := json.NewDecoder(strings.NewReader(text))
+	var call struct {
+		Name      *string         `json:"name"`
+		Arguments json.RawMessage `json:"arguments"`
+	}
+	if err := dec.Decode(&call); err != nil {
+		return ChatToolCall{}, "", err
+	}
+	if call.Name == nil || *call.Name == "" {
+		return ChatToolCall{}, "", fmt.Errorf("call has no function name")
+	}
+	args := call.Arguments
+	if len(args) == 0 || string(args) == "null" {
+		args = json.RawMessage("{}")
+	}
+	if args[0] == '"' {
+		var encoded string
+		if err := json.Unmarshal(args, &encoded); err != nil {
+			return ChatToolCall{}, "", err
+		}
+		args = json.RawMessage(encoded)
+	}
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, args); err != nil || compact.Bytes()[0] != '{' {
+		return ChatToolCall{}, "", fmt.Errorf("arguments of %q are not a JSON object", *call.Name)
+	}
+	suffix, ok := strings.CutPrefix(trimToolSpace(text[dec.InputOffset():]), qwenToolClose)
+	if !ok {
+		return ChatToolCall{}, "", fmt.Errorf("expected %s", qwenToolClose)
+	}
+	return ChatToolCall{Name: *call.Name, Arguments: compact.Bytes()}, suffix, nil
 }
 
 func parseQwenToolCall(family, text string, types map[string]map[string]string) (ChatToolCall, string, error) {
