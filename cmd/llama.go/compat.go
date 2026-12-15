@@ -234,7 +234,10 @@ var llamaServerCompat = []compatFlag{
 	rej("router service sockets require llama-server router mode", true, "service-sock"),
 	ign(whyRouter, false, "models-autoload", "no-models-autoload"),
 	ign(whyTemplate, false, "jinja", "no-jinja"),
-	rej("chat message control-token handling is fixed by the server prompt boundary", false, "chat-input-special", "no-chat-input-special"),
+	// llama-server parses control tokens in chat messages by default; llama.go
+	// never does, so only the switch that turns parsing off is accepted.
+	rej("chat message control-token handling is fixed by the server prompt boundary", false, "chat-input-special"),
+	ign("llama.go never parses control tokens in chat messages", false, "no-chat-input-special"),
 	ign("llama.go keeps the model loaded", true, "sleep-idle-seconds"),
 	ign(whyLog, true, "log-prompts-dir"),
 	rej("text to speech is not served", true, "tts-lang"),

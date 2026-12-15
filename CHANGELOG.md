@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- `llama.go` accepts llama-server's `--no-chat-input-special`, which asks for what llama.go always does (chat messages never produce control tokens); `--chat-input-special` stays refused (#1877).
+
 - `llama.go`'s `GET /slots` marks an embedding server's slot busy while it embeds (#2093 review).
 
 - `llama.go` accepts llama-server's `--docker-repo` (`-dr`, `LLAMA_ARG_DOCKER_REPO`): it pulls a Docker Hub model image's GGUF layer, verifies it against the manifest digest, caches it for `--offline`, and downloads again when the tag moves (#1877).
