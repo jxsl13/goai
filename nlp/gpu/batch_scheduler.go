@@ -36,6 +36,9 @@ type BatchSchedulerConfig struct {
 	Speculative SpeculativeMode
 	// LookupLimit pauses adaptive lookup at this many active requests. Zero uses 16.
 	LookupLimit int
+	// Draft is the draft model of SpeculativeDraft. Drafts are verified for
+	// a lone greedy request; concurrent requests decode one token per step.
+	Draft *DraftModel
 	// Admit checks the first queued request before reserving a decoder slot.
 	// Returning false leaves the queue in order. A lone request starts immediately.
 	Admit func(AdmissionState) bool
@@ -159,6 +162,7 @@ type BatchScheduler struct {
 	cfg      BatchSchedulerConfig
 	lookup   bool
 	mtpSlots int
+	draft    *DraftModel
 	wake     chan struct{}
 	stop     chan struct{}
 	done     chan struct{}
@@ -189,7 +193,10 @@ type scheduledBatchRequest struct {
 	logprobs            int
 	logitBias           map[int]float32
 	lora                []float32
-	shift               *ContextShift // nil ends the request at the context
+	shift               *ContextShift           // nil ends the request at the context
+	drafts              bool                    // eligible for draft-model speculation
+	draftSeq            gpudecode.BatchSequence // the request's sequence in the draft model
+	draftLen            int                     // tokens of history in draftSeq
 }
 
 var (
@@ -230,7 +237,7 @@ func newBatchScheduler(dec gpudecode.BatchedLlama, cfg BatchSchedulerConfig) (*B
 		cfg.LookupLimit = batchedLookupSaturation
 	}
 	switch cfg.Speculative {
-	case "", SpeculativeOff, SpeculativeAuto, SpeculativePromptLookup, SpeculativeMTP:
+	case "", SpeculativeOff, SpeculativeAuto, SpeculativePromptLookup, SpeculativeMTP, SpeculativeDraft:
 	default:
 		return nil, fmt.Errorf("nlp/gpu: unknown speculative mode %q", cfg.Speculative)
 	}
@@ -238,6 +245,17 @@ func newBatchScheduler(dec gpudecode.BatchedLlama, cfg BatchSchedulerConfig) (*B
 	n := dec.Ctx()
 	if n <= 0 {
 		return nil, fmt.Errorf("nlp/gpu: batch scheduler decoder has no context capacity")
+	}
+	var draft *DraftModel
+	if cfg.Speculative == SpeculativeDraft {
+		if cfg.Draft == nil {
+			return nil, fmt.Errorf("nlp/gpu: speculative draft mode needs a draft model")
+		}
+		copied := *cfg.Draft
+		if err := copied.validate(dec); err != nil {
+			return nil, err
+		}
+		draft = &copied
 	}
 	mtpSlots := 0
 	if cfg.Speculative == SpeculativeMTP {
@@ -253,8 +271,8 @@ func newBatchScheduler(dec gpudecode.BatchedLlama, cfg BatchSchedulerConfig) (*B
 	s := &BatchScheduler{
 		dec: dec, ctxSize: n, cfg: cfg, wake: make(chan struct{}, 1),
 		lookup:   supported && (cfg.Speculative == SpeculativeAuto || cfg.Speculative == SpeculativePromptLookup) && spec.supportsLookup(),
-		mtpSlots: mtpSlots,
-		stop:     make(chan struct{}), done: make(chan struct{}),
+		mtpSlots: mtpSlots, draft: draft,
+		stop: make(chan struct{}), done: make(chan struct{}),
 	}
 	return s, nil
 }
@@ -293,7 +311,8 @@ func (s *BatchScheduler) Submit(ctx context.Context, req BatchRequest) (*BatchSt
 	eligible := !req.DisableSpeculation && req.Logprobs == nil && len(req.LogitBias) == 0 && (req.Sampler == nil || fastGreedySampler(req.Sampler))
 	lookup := s.lookup && eligible
 	mtp := s.mtpSlots > 0 && eligible && min(req.MaxNew, s.ctxSize-n) > 1
-	if lookup {
+	drafts := s.draft != nil && eligible
+	if lookup || drafts {
 		capacity = servingDraftTokens + 1
 	} else if mtp {
 		capacity = 4
@@ -329,7 +348,7 @@ func (s *BatchScheduler) Submit(ctx context.Context, req BatchRequest) (*BatchSt
 		ctx: ctx, stopWake: context.AfterFunc(ctx, s.signal), stream: t,
 		sampler: req.Sampler, control: control, history: history,
 		end: n + count, promptLen: n, submitted: time.Now(), logprobs: logprobs,
-		mtp: mtp, shift: shift, reusePrompt: reusePrompt, logitBias: maps.Clone(req.LogitBias), lora: slices.Clone(req.LoRA),
+		mtp: mtp, shift: shift, drafts: drafts, reusePrompt: reusePrompt, logitBias: maps.Clone(req.LogitBias), lora: slices.Clone(req.LoRA),
 	}
 	if lookup {
 		st.lookup = new(promptLookupGate)
@@ -374,6 +393,10 @@ func (r *scheduledBatchRequest) finish(err error) {
 		}
 		r.seq.Release()
 		r.seq = nil
+	}
+	if r.draftSeq != nil {
+		r.draftSeq.Release()
+		r.draftSeq = nil
 	}
 	r.stopWake()
 	r.stream.err = err

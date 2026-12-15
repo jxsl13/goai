@@ -129,6 +129,19 @@ func run(ctx context.Context, cfg settings) error {
 	if err := overrideMetadata(raw, cfg); err != nil {
 		return err
 	}
+	if cfg.speculative == gpu.SpeculativeDraft {
+		if cfg.embedding || cfg.planning.q8KV {
+			return fmt.Errorf("llama.go: separate drafts require batched Metal generation with f16 KV")
+		}
+		cfg.draftRaw, err = gguf.OpenRawModelShards(cfg.draft.path, nil, cfg.loadMode)
+		if err != nil {
+			return fmt.Errorf("llama.go: --spec-draft-model: %w", err)
+		}
+		defer cfg.draftRaw.Close()
+		if err := draftVocabularyMatches(raw.Metadata, cfg.draftRaw.Metadata); err != nil {
+			return err
+		}
+	}
 	model, release, props, err := loadServeModel(ctx, raw, modelPath, cfg)
 	if err != nil {
 		return err

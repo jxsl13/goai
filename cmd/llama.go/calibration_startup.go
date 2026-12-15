@@ -37,6 +37,13 @@ func makeStartupPlan(ctx context.Context, raw *gguf.RawFileHandle, path string, 
 	if err != nil {
 		return startupPlan{}, err
 	}
+	if cfg.draftRaw != nil {
+		profile, err := gpu.ProfileGGUF(cfg.draftRaw)
+		if err != nil {
+			return startupPlan{}, fmt.Errorf("llama.go: profile draft model: %w", err)
+		}
+		cfg.planning.draft = &profile
+	}
 	initial, err := MakePlan(host, model, nil, cfg)
 	if err != nil {
 		return startupPlan{}, err

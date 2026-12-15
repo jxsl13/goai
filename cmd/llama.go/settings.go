@@ -21,6 +21,7 @@ import (
 )
 
 type settings struct {
+	draftRaw                      *gguf.RawFileHandle
 	modelSource                   checkpoint.Source
 	loadMode                      gguf.LoadMode
 	ropeFreqBase                  float64 // replaces the GGUF's rope.freq_base when positive
@@ -53,6 +54,7 @@ type settings struct {
 	adapterLayout                             string
 	lora                                      []serve.LoRAAdapter // --lora / --lora-scaled, in load order
 	control                                   controlVectors      // --control-vector*
+	draft                                     draftSettings       // --spec-draft-*
 	shards                                    []string            // --shard / --ple, extra model GGUFs
 	pooling                                   string
 	normalize                                 int
@@ -232,7 +234,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	})
 	fs.Int64Var(&cfg.kvPoolBytes, "kv-pool-bytes", 0, "paged Metal KV byte budget")
 	fs.StringVar(&offload, "n-gpu-layers", "auto", "Metal offload: auto, all, 0 for CPU generation, or a full-offload layer count")
-	fs.StringVar(&speculative, "speculative", "auto", "speculative decoding: auto, off, prompt-lookup, or mtp")
+	fs.StringVar(&speculative, "speculative", "auto", "speculative decoding: auto, off, prompt-lookup, mtp, or draft")
 	fs.StringVar(&calibrate, "calibrate", "auto", "Metal calibration: auto, off, force, or only")
 	fs.DurationVar(&cfg.planning.calibrateBudget, "calibrate-budget", 20*time.Second, "time budget for startup calibration")
 	fs.StringVar(&cfg.planning.profile, "profile", "balanced", "Metal planner profile: balanced, latency, or throughput")
@@ -358,7 +360,11 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	fs.StringVar(&grammarFile, "grammar-file", "", "file with the default GBNF grammar")
 	fs.StringVar(&jsonSchema, "json-schema", "", "default JSON schema for requests without response_format")
 	fs.StringVar(&jsonSchemaFile, "json-schema-file", "", "file with the default JSON schema")
-	fs.StringVar(&specType, "spec-type", "", "llama-server speculative types: none, draft-mtp, or ngram-* (sets --speculative)")
+	fs.StringVar(&specType, "spec-type", "", "llama-server speculative types: none, draft-simple, draft-mtp, or ngram-* (sets --speculative)")
+	fs.StringVar(&cfg.draft.path, "spec-draft-model", "", "draft model GGUF for --spec-type draft-simple (--speculative draft)")
+	fs.IntVar(&cfg.draft.max, "spec-draft-n-max", 3, "most tokens to draft per step with --spec-draft-model")
+	fs.IntVar(&cfg.draft.min, "spec-draft-n-min", 0, "drop drafts shorter than this many tokens")
+	fs.Float64Var(&cfg.draft.pMin, "spec-draft-p-min", 0, "end a draft at a token less likely than this among the draft model's top 10")
 	fs.StringVar(&cacheTypeK, "cache-type-k", "", "llama-server KV type for K: f16 or q8_0 (sets --kv-type)")
 	fs.StringVar(&cacheTypeV, "cache-type-v", "", "llama-server KV type for V: f16 or q8_0 (sets --kv-type)")
 
@@ -459,6 +465,10 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		{"xtc-probability", "", nil},
 		{"xtc-threshold", "", nil},
 		{"spec-type", "", nil},
+		{"spec-draft-model", "LLAMA_ARG_SPEC_DRAFT_MODEL", []string{"md", "model-draft"}},
+		{"spec-draft-n-max", "LLAMA_ARG_SPEC_DRAFT_N_MAX", nil},
+		{"spec-draft-n-min", "LLAMA_ARG_SPEC_DRAFT_N_MIN", nil},
+		{"spec-draft-p-min", "LLAMA_ARG_SPEC_DRAFT_P_MIN", []string{"draft-p-min"}},
 		{"dry-multiplier", "", nil},
 		{"dry-base", "", nil},
 		{"dry-allowed-length", "", nil},
@@ -679,9 +689,18 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	}
 	cfg.speculative = gpu.SpeculativeMode(speculative)
 	switch cfg.speculative {
-	case gpu.SpeculativeAuto, gpu.SpeculativeOff, gpu.SpeculativePromptLookup, gpu.SpeculativeMTP:
+	case gpu.SpeculativeAuto, gpu.SpeculativeOff, gpu.SpeculativePromptLookup, gpu.SpeculativeMTP, gpu.SpeculativeDraft:
 	default:
-		return cfg, fmt.Errorf("llama.go: --speculative must be auto, off, prompt-lookup, or mtp")
+		return cfg, fmt.Errorf("llama.go: --speculative must be auto, off, prompt-lookup, mtp, or draft")
+	}
+	if err := cfg.draft.validate(cfg.speculative); err != nil {
+		return cfg, err
+	}
+	if cfg.draft.path != "" && cfg.speculative != gpu.SpeculativeDraft {
+		// llama-server loads a draft model but drafts with it only under
+		// --spec-type draft-simple; llama.go does not load it at all.
+		cfg.compatNotes = append(cfg.compatNotes, "--spec-draft-model has no effect without --spec-type draft-simple")
+		cfg.draft.path = ""
 	}
 	cfg.planning.calibrate = calibrationMode(calibrate)
 	switch cfg.planning.calibrate {

@@ -29,6 +29,7 @@ const (
 )
 
 type plannerSettings struct {
+	draft           *gpu.ModelMemory
 	calibrate       calibrationMode
 	calibrateBudget time.Duration
 	profile         string
@@ -44,6 +45,8 @@ type plannerSettings struct {
 
 // Plan contains the Metal allocation, admission policy, and execution sizes.
 type Plan struct {
+	// DraftContext limits the separate draft decoder to one sequence.
+	DraftContext int
 	// PoolBytes is the reserved byte budget for shared Metal KV.
 	PoolBytes int64
 	// PoolTokens is the usable page-rounded shared Metal KV token capacity.
@@ -136,6 +139,18 @@ func MakePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, us
 		return Plan{}, fmt.Errorf("llama.go: shared Metal KV requires a batching architecture and binary16 KV")
 	}
 
+	if plan.Speculation == gpu.SpeculativeDraft {
+		if user.planning.draft == nil {
+			return Plan{}, fmt.Errorf("llama.go: missing draft model profile")
+		}
+		context, reserved, err := reserveDraft(model, *user.planning.draft, user, budget, plan.PrefillChunk, paged)
+		if err != nil {
+			return Plan{}, err
+		}
+		budget -= reserved
+		plan.DraftContext = context
+		plan.Reasons = append(plan.Reasons, fmt.Sprintf("reserved %.2f GiB for one draft slot with up to %d tokens", float64(reserved)/float64(gib), context))
+	}
 	request, capacity, err := findPlanMemory(model, user, budget, maxSlots, plan.PrefillChunk, paged)
 	if err != nil {
 		return Plan{}, err
@@ -385,12 +400,11 @@ func planMemoryRequest(model gpu.ModelMemory, user settings, budget int64, slots
 	return req
 }
 
-func memoryPlanError(model gpu.ModelMemory, request gpu.MetalMemoryRequest, failure error, allowQ8 bool) error {
-	lower, upper := request.Budget, int64(math.MaxInt64)
-	original := request.Budget
+func minimumMetalBudget(model gpu.ModelMemory, request gpu.MetalMemoryRequest) (int64, error) {
+	lower, upper := int64(0), int64(math.MaxInt64)
 	request.Budget = upper
 	if _, err := model.PlanMetalMemory(request); err != nil {
-		return fmt.Errorf("llama.go: %w", failure)
+		return 0, err
 	}
 	for lower < upper {
 		request.Budget = lower + (upper-lower)/2
@@ -399,6 +413,15 @@ func memoryPlanError(model gpu.ModelMemory, request gpu.MetalMemoryRequest, fail
 		} else {
 			lower = request.Budget + 1
 		}
+	}
+	return lower, nil
+}
+
+func memoryPlanError(model gpu.ModelMemory, request gpu.MetalMemoryRequest, failure error, allowQ8 bool) error {
+	original := request.Budget
+	lower, err := minimumMetalBudget(model, request)
+	if err != nil {
+		return fmt.Errorf("llama.go: %w", failure)
 	}
 	hint := "use a smaller quant"
 	if allowQ8 && model.SupportsQ8KV && !request.Q8 && request.Slots == 1 {

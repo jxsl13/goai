@@ -97,6 +97,8 @@ type batchIteration struct {
 	decodeEWMA        time.Duration
 	kvReservations    []pagedKVReservation
 	observeDecode     func(DecodeTiming)
+	draft             *DraftModel
+	draftWindow       [servingDraftTokens + 1]int
 	nextPrefill       int
 	tokenBudget       int
 	lookupWindows     [][]int
@@ -126,10 +128,13 @@ func (s *BatchScheduler) run() {
 		s.mu.Unlock()
 		if !s.borrowed {
 			s.dec.Close()
+			if s.draft != nil {
+				s.draft.Decoder.Close()
+			}
 		}
 		close(s.done)
 	}()
-	step := &batchIteration{observeDecode: s.cfg.ObserveDecode}
+	step := &batchIteration{observeDecode: s.cfg.ObserveDecode, draft: s.draft}
 	prefiller, _ := s.dec.(gpudecode.BatchedLlamaPrefiller)
 	packing, _ := s.dec.(interface{ spreadsPrefill() bool })
 	spreadPrefill := packing != nil && packing.spreadsPrefill()
@@ -491,6 +496,9 @@ func (b *batchIteration) execute(dec gpudecode.BatchedLlama, prefiller gpudecode
 		if r.pos+1 == len(r.history) && (r.logprobs >= 0 || len(r.logitBias) != 0 || r.sampler != nil && !fastGreedySampler(r.sampler)) {
 			greedy = false
 		}
+	}
+	if solo && greedy && rows == 1 && len(b.prefill) == 0 && b.ready[0].drafts && mode == SpeculativeDraft {
+		return b.draftStep(dec, b.draft)
 	}
 	if solo && greedy && rows == 1 && len(b.prefill) == 0 && b.ready[0].lookup != nil && mode != SpeculativeOff {
 		return b.lookupStep(dec, mode)

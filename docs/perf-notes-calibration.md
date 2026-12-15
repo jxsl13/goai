@@ -1564,3 +1564,33 @@ At 64 clients, one changed. Comparing the two client caps within each
 build, agreement rose from 47/64 to 61/64. Requests 23, 39 and 41 still
 differed across caps in the updated build. This measures consistency,
 not answer quality. Scheduling and prompt chunking can vary across runs.
+
+### Separate draft model on M2 Pro (#1877)
+
+The server reserves one draft slot within the Metal budget. Drafting
+only runs for a lone eligible request. The Qwen3-4B-Instruct-2507
+Q4_K_M draft reservation was 2.82 GiB at 2,048 context tokens. The
+target was Qwen3-8B Q4_K_M. With a nonzero probability threshold the
+Metal path reads the ten highest logits directly from shared storage.
+At 0.1, the initial PR and the revised server agreed on all generated
+text and accepted and rejected token counts.
+
+Go 1.27.5 and llama.cpp b13357 (4530d1c83) ran separately with one
+slot, full Metal offload, a 2,048-token context and no prompt cache
+reuse. Each launch began below 5% GPU utilization, warmed up with 12
+tokens and served three greedy completions of 96 tokens each (Python
+primes, Go Fibonacci and library delivery advice). Rates divide all
+288 generated tokens by total loopback request time, including prefill.
+Each setting was measured once.
+
+| Mode | GoAI tok/s | llama.cpp tok/s |
+| --- | ---: | ---: |
+| No draft | 32.12 | 28.77 |
+| Draft up to three, default probability floor | 23.74 | 19.85 |
+| Draft up to three, probability floor 0.1 | 23.48 | 19.41 |
+
+The 4B draft slowed both servers on these prompts. GoAI matched its
+own undrafted text on all three prompts and llama.cpp matched its own
+on two. Across servers the undrafted text matched on two prompts and
+drafted text on one. These are throughput observations on different
+generated sequences.
