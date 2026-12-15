@@ -206,10 +206,6 @@ func loadServeModel(ctx context.Context, raw *gguf.RawFileHandle, modelPath stri
 			}
 		}
 		props.TotalSlots = 1
-		if err == nil {
-			counted := &countingEmbedder{inner: model.Embedder}
-			model.Embedder, props.active = counted, func() int { return int(counted.active.Load()) }
-		}
 	} else {
 		var n int
 		model, n, err = modelConfig(raw, cfg.chatTemplate)

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -98,26 +97,28 @@ func writeTemplate(t *testing.T, source string) string {
 	return path
 }
 
-type blockingEmbedder struct{ entered, release chan struct{} }
-
-func (e blockingEmbedder) Embed(context.Context, [][]int) ([][]float32, error) {
-	e.entered <- struct{}{}
-	<-e.release
-	return [][]float32{{1}}, nil
-}
-
-// An embedding server's single slot is busy while a request is embedded.
-func TestCountingEmbedder(t *testing.T) {
-	inner := blockingEmbedder{make(chan struct{}), make(chan struct{})}
-	e := &countingEmbedder{inner: inner}
-	done := make(chan error)
-	go func() { _, err := e.Embed(context.Background(), [][]int{{1}}); done <- err }()
-	<-inner.entered
-	if got := e.active.Load(); got != 1 {
-		t.Fatalf("active during Embed = %d", got)
+// Check the actual embedding slot, including release on an encoder error.
+func TestEmbeddingSlotStatus(t *testing.T) {
+	e := &embeddingEngine{width: 1, slot: make(chan struct{}, 1), pooling: lastPool}
+	h := withProperties(http.NotFoundHandler(), serverProperties{TotalSlots: 1, EndpointSlots: true, active: func() int { return e.metrics().Running }})
+	check := func(busy bool) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/slots", nil))
+		var slots []slotStatus
+		if err := json.Unmarshal(w.Body.Bytes(), &slots); err != nil || len(slots) != 1 || slots[0].IsProcessing != busy {
+			t.Fatalf("want busy=%t, got %s", busy, w.Body)
+		}
 	}
-	close(inner.release)
-	if err := <-done; err != nil || e.active.Load() != 0 {
-		t.Fatalf("after Embed: active %d, %v", e.active.Load(), err)
+	for _, failure := range []error{nil, io.ErrUnexpectedEOF} {
+		e.lastOnly = func([][]int) ([][]float32, error) {
+			check(true)
+			return [][]float32{{1}}, failure
+		}
+		check(false)
+		if _, err := e.Embed(t.Context(), [][]int{{1}}); err != failure {
+			t.Fatal(err)
+		}
+		check(false)
 	}
 }
