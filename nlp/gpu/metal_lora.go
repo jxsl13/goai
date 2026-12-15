@@ -531,10 +531,13 @@ func (s *metalBatchSequence) SetLoRAScales(scales []float32) error {
 
 // LoRAScales returns the sequence's adapter scales.
 func (s *metalBatchSequence) LoRAScales() []float32 {
-	if s.decoder.lora == nil {
+	b := s.decoder
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.lora == nil {
 		return nil
 	}
-	return slices.Clone(s.loraScales(s.decoder.lora.defaults))
+	return slices.Clone(s.loraScales(b.lora.defaults))
 }
 
 func (s *metalBatchSequence) loraScales(defaults []float32) []float32 {
@@ -582,6 +585,8 @@ type loraBatchDecoder interface {
 
 // LoRAAdapters returns the number of loaded adapters.
 func (b *batchedMetalDecoder) LoRAAdapters() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	if b.lora == nil {
 		return 0
 	}
@@ -594,11 +599,15 @@ func checkBatchLoRA(dec gpudecode.BatchedLlama, scales []float32) error {
 		return nil
 	}
 	l, ok := dec.(loraBatchDecoder)
-	if !ok || l.LoRAAdapters() == 0 {
+	if !ok {
 		return fmt.Errorf("nlp/gpu: the decoder has no LoRA adapters")
 	}
-	if len(scales) != l.LoRAAdapters() {
-		return fmt.Errorf("nlp/gpu: %d LoRA scales for %d adapters", len(scales), l.LoRAAdapters())
+	count := l.LoRAAdapters()
+	if count == 0 {
+		return fmt.Errorf("nlp/gpu: the decoder has no LoRA adapters")
+	}
+	if len(scales) != count {
+		return fmt.Errorf("nlp/gpu: %d LoRA scales for %d adapters", len(scales), count)
 	}
 	for _, v := range scales {
 		if !(v >= -100 && v <= 100) {
