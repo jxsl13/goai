@@ -363,6 +363,13 @@ func TestBatchedMetalLoRAGroupedQKV(t *testing.T) {
 	if !metal.Available() {
 		t.Skip("Metal unavailable")
 	}
+	t.Run("all", func(t *testing.T) { checkLoRAGroupedQKV(t, "attn_q", "attn_k", "attn_v") })
+	// A grouped key-only update must leave space for the absent Q and V
+	// bands. The separate path reads K at the same nonzero offset.
+	t.Run("key-only", func(t *testing.T) { checkLoRAGroupedQKV(t, "attn_k") })
+}
+
+func checkLoRAGroupedQKV(t *testing.T, targets ...string) {
 	cfg := nlp.LlamaConfig{Vocab: 128, Ctx: 96, Dim: 256, Heads: 4, KVHeads: 2, Layers: 2, Hidden: 512, Eps: 1e-5, RopeBase: 10000}
 	model, err := nlp.NewLlama(cfg, 7)
 	if err != nil {
@@ -374,7 +381,7 @@ func TestBatchedMetalLoRAGroupedQKV(t *testing.T) {
 	}
 	meta, tensors := nlp.Qwen3ToGGUF(model)
 	adapters := []*nlp.LoRAAdapter{
-		loraFixtureAdapter(t, tensors, cfg.Layers, 8, 16, 1, "attn_q", "attn_k", "attn_v"),
+		loraFixtureAdapter(t, tensors, cfg.Layers, 8, 16, 1, targets...),
 		loraFixtureAdapter(t, tensors, cfg.Layers, 4, 0, 2, "attn_k", "ffn_up"),
 	}
 	mixes := []loraMix{{0, 0}, {1, 0}, {0, 1}, {0.5, 2}}

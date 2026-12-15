@@ -4753,7 +4753,7 @@ static BOOL encode_m2_matmul(void *rec, id<MTLBuffer> a, size_t aOff, id<MTLBuff
 // recorder's command buffer. C must be a distinct device buffer (MPS forbids aliasing result).
 // M×K · K×N → M×N, all row-major. No commit — intermediates stay device-resident (§T369).
 int mtl_recorder_matmul(void* rec, void* ah, void* bh, void* ch, int M, int K, int N,
-                        int accumulate) {
+                        int bStride, int bOffset, int accumulate) {
     if (rec == NULL || ah == NULL || bh == NULL || ch == NULL) return -2;
     if (ensure_init() != 0) return -1;
     recorder_end_active_compute_encoder(rec);
@@ -4761,45 +4761,18 @@ int mtl_recorder_matmul(void* rec, void* ah, void* bh, void* ch, int M, int K, i
     id<MTLBuffer> aBuf = (__bridge id<MTLBuffer>)ah;
     id<MTLBuffer> bBuf = (__bridge id<MTLBuffer>)bh;
     id<MTLBuffer> cBuf = (__bridge id<MTLBuffer>)ch;
-    if (encode_m2_matmul(rec, aBuf, 0, bBuf, 0, cBuf, 0, M, K, N, N, accumulate != 0)) return 0;
-    MPSMatrixDescriptor* aDesc = [MPSMatrixDescriptor matrixDescriptorWithRows:M columns:K rowBytes:(size_t)K*sizeof(float) dataType:MPSDataTypeFloat32];
-    MPSMatrixDescriptor* bDesc = [MPSMatrixDescriptor matrixDescriptorWithRows:K columns:N rowBytes:(size_t)N*sizeof(float) dataType:MPSDataTypeFloat32];
-    MPSMatrixDescriptor* cDesc = [MPSMatrixDescriptor matrixDescriptorWithRows:M columns:N rowBytes:(size_t)N*sizeof(float) dataType:MPSDataTypeFloat32];
-    MPSMatrix* mA = [[MPSMatrix alloc] initWithBuffer:aBuf descriptor:aDesc];
-    MPSMatrix* mB = [[MPSMatrix alloc] initWithBuffer:bBuf descriptor:bDesc];
-    MPSMatrix* mC = [[MPSMatrix alloc] initWithBuffer:cBuf descriptor:cDesc];
-    // accumulate!=0: beta=1 turns the multiply into C += A·B — the residual-add
-    // epilogue (SPEC T613), one dispatch instead of matmul-then-elementwise-add.
-    MPSMatrixMultiplication* mm = [[MPSMatrixMultiplication alloc]
-        initWithDevice:gDevice transposeLeft:NO transposeRight:NO
-        resultRows:M resultColumns:N interiorColumns:K alpha:1.0 beta:(accumulate != 0 ? 1.0 : 0.0)];
-    [mm encodeToCommandBuffer:cmd leftMatrix:mA rightMatrix:mB resultMatrix:mC];
-    recorder_note_mps_omission(rec);
-    return 0;
-}
-
-// mtl_recorder_matmul_strided_b encodes C=A*B where B is a column band inside a wider
-// row-major matrix. bStride is the full B row width and bOffset selects the first column.
-// MPSMatrix views the band without copying or retaining a duplicate device weight.
-int mtl_recorder_matmul_strided_b(void* rec, void* ah, void* bh, void* ch,
-                                  int M, int K, int N, int bStride, int bOffset) {
-    if (rec == NULL || ah == NULL || bh == NULL || ch == NULL) return -2;
-    if (ensure_init() != 0) return -1;
-    recorder_end_active_compute_encoder(rec);
-    id<MTLCommandBuffer> cmd = recorder_command_buffer(rec);
-    id<MTLBuffer> aBuf = (__bridge id<MTLBuffer>)ah;
-    id<MTLBuffer> bBuf = (__bridge id<MTLBuffer>)bh;
-    id<MTLBuffer> cBuf = (__bridge id<MTLBuffer>)ch;
-    if (encode_m2_matmul(rec, aBuf, 0, bBuf, (size_t)bOffset * sizeof(float), cBuf, 0, M, K, N, bStride, false)) return 0;
+    if (encode_m2_matmul(rec, aBuf, 0, bBuf, (size_t)bOffset * sizeof(float), cBuf, 0, M, K, N, bStride, accumulate != 0)) return 0;
     MPSMatrixDescriptor* aDesc = [MPSMatrixDescriptor matrixDescriptorWithRows:M columns:K rowBytes:(size_t)K*sizeof(float) dataType:MPSDataTypeFloat32];
     MPSMatrixDescriptor* bDesc = [MPSMatrixDescriptor matrixDescriptorWithRows:K columns:N rowBytes:(size_t)bStride*sizeof(float) dataType:MPSDataTypeFloat32];
     MPSMatrixDescriptor* cDesc = [MPSMatrixDescriptor matrixDescriptorWithRows:M columns:N rowBytes:(size_t)N*sizeof(float) dataType:MPSDataTypeFloat32];
     MPSMatrix* mA = [[MPSMatrix alloc] initWithBuffer:aBuf descriptor:aDesc];
     MPSMatrix* mB = [[MPSMatrix alloc] initWithBuffer:bBuf offset:(NSUInteger)bOffset*sizeof(float) descriptor:bDesc];
     MPSMatrix* mC = [[MPSMatrix alloc] initWithBuffer:cBuf descriptor:cDesc];
+    // accumulate!=0: beta=1 turns the multiply into C += A·B — the residual-add
+    // epilogue (SPEC T613), one dispatch instead of matmul-then-elementwise-add.
     MPSMatrixMultiplication* mm = [[MPSMatrixMultiplication alloc]
         initWithDevice:gDevice transposeLeft:NO transposeRight:NO
-        resultRows:M resultColumns:N interiorColumns:K alpha:1.0 beta:0.0];
+        resultRows:M resultColumns:N interiorColumns:K alpha:1.0 beta:(accumulate != 0 ? 1.0 : 0.0)];
     [mm encodeToCommandBuffer:cmd leftMatrix:mA rightMatrix:mB resultMatrix:mC];
     recorder_note_mps_omission(rec);
     return 0;
@@ -9380,7 +9353,7 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
         id<MTLBuffer> scratch = dq_scratch(need);
         if (scratch != nil) {
             if (mtl_recorder_dequant_qk(rec, wbuf, weightOffset, (__bridge void*)scratch, K, N, qtype) == 0 &&
-                mtl_recorder_matmul(rec, xh, (__bridge void*)scratch, oh, M, K, N, 0) == 0) {
+                mtl_recorder_matmul(rec, xh, (__bridge void*)scratch, oh, M, K, N, N, 0, 0) == 0) {
                 return 0;
             }
         }

@@ -553,7 +553,7 @@ func newDecoderWithHeadDim(cfg nlp.LlamaConfig, tokEmb *tensor.Tensor, ops backe
 	d.rotaryDim = d.dk // full RoPE by default; partial-rotary constructors override before allocScratch
 	d.scale = float32(1.0 / math.Sqrt(float64(d.dk)))
 
-	invF64, posDiv64 := backend.RoPEFreqs(d.dk, backend.RoPEAttrs{Base: cfg.RopeBase, Heads: d.h})
+	invF64, posDiv64 := backend.RoPEFreqs(d.dk, backend.RoPEAttrs{Base: cfg.RopeBase, PosScale: cfg.RopeScale, Heads: d.h})
 	d.rotaryGain = 1
 	if profile := cfg.RoPE(d.h, 0).Profile; profile != nil {
 		if ops.name != string(backend.Metal) {

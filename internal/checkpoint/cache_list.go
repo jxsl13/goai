@@ -42,10 +42,14 @@ func ListCached(cache string) ([]CachedModel, error) {
 		return nil, err
 	}
 	var out []CachedModel
+	seen := make(map[CachedModel]bool)
 	for _, owner := range owners {
-		repos, err := os.ReadDir(filepath.Join(root, owner.Name()))
-		if err != nil || !owner.IsDir() {
+		if !owner.IsDir() {
 			continue
+		}
+		repos, err := os.ReadDir(filepath.Join(root, owner.Name()))
+		if err != nil {
+			return nil, err
 		}
 		for _, repo := range repos {
 			if !repo.IsDir() {
@@ -68,7 +72,8 @@ func ListCached(cache string) ([]CachedModel, error) {
 				}
 				if tag, ok := listedTag(name); ok {
 					m := CachedModel{Repo: id, Tag: tag}
-					if !slices.Contains(out, m) {
+					if !seen[m] {
+						seen[m] = true
 						out = append(out, m)
 					}
 				}

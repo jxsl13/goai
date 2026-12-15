@@ -192,3 +192,29 @@ four selected the base model. The other adapters covered disjoint
 projections or disjoint layers. In the last case, each adapter covered
 all seven projections and served four sequences. All sampled logits
 matched the baseline bit for bit at steps one and eighteen.
+
+## Sharing Metal LoRA factors across QKV layouts
+
+Grouped and separate QKV dispatches now share a single pair of adapter
+matrices. The separate path reads the Q, K and V bands with a row stride
+and column offset. Gate and up projections retain independent output
+matrices. Combining those too reduced the median mixed decode rate to
+284.5 tok/s in the initial four-launch screen.
+
+The M2 Pro replay used Go 1.27.5, Qwen3-4B-Instruct-2507 Q4_K_M and
+the 16-stream, 128-token setup above. Metal allocation was measured
+immediately before and after decoder construction. Subtracting the
+2,760,491,008-byte base decoder isolates the adapter cost.
+
+| Adapter layout | Baseline 9c305171b | Shared QKV | Saved |
+| --- | ---: | ---: | ---: |
+| Three rank-16 adapters on all projections | 759.38 MiB | 587.25 MiB | 172.13 MiB |
+| Adapters on disjoint layers | 253.13 MiB | 195.75 MiB | 57.38 MiB |
+| Adapters on disjoint targets | 172.13 MiB | 157.50 MiB | 14.63 MiB |
+
+The final three interleaved mixed launches per build yielded medians of
+287.76 and 288.48 tok/s respectively, using 15 timed steps per launch.
+The latter was 86.28% of the 334.37 tok/s base control. Both sampled
+logit hashes matched the baseline in each layout. A key-only fixture
+checks the nonzero K offset and the two empty bands against separate
+projections.
