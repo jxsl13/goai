@@ -119,3 +119,17 @@ func ExampleChatTemplate_SupportsThinking() {
 	// qwen35 true
 	// llama3 false
 }
+
+// ReasoningTags reports the markers around a thinking block in generated text,
+// so a server can move the thoughts out of the visible answer.
+func ExampleChatTemplate_ReasoningTags() {
+	qwen, _ := nlp.NewChatTemplate("qwen3")
+	open, close, ok := qwen.ReasoningTags()
+	fmt.Println(open, close, ok)
+	llama, _ := nlp.NewChatTemplate("llama3")
+	_, _, ok = llama.ReasoningTags()
+	fmt.Println(ok)
+	// Output:
+	// <think> </think> true
+	// false
+}

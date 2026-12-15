@@ -70,7 +70,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	var speculative, calibrate, kvType, fit string
 	var offload string
 	var loadMode string
-	var reasoning string
+	var reasoning, reasoningFormat string
 	var ignoreEOS bool
 	var seed int64
 	var maxNew, topK int
@@ -179,6 +179,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	})
 
 	fs.StringVar(&reasoning, "reasoning", "auto", "default thinking mode: on, off, or auto (enable when the template supports it)")
+	fs.StringVar(&reasoningFormat, "reasoning-format", "auto", "how chat replies return thinking: none leaves it in content; auto, deepseek or deepseek-legacy move it to reasoning_content")
 	var templateKwargs string
 	fs.StringVar(&templateKwargs, "chat-template-kwargs", "", `default chat template arguments as a JSON object; only {"enable_thinking": bool} is supported`)
 	fs.IntVar(&maxNew, "n-predict", -1, "default output token budget, -1 to use the remaining context")
@@ -297,6 +298,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		{"ssl-key-file", "LLAMA_ARG_SSL_KEY_FILE", nil},
 		{"ssl-cert-file", "LLAMA_ARG_SSL_CERT_FILE", nil},
 		{"reasoning", "LLAMA_ARG_REASONING", []string{"rea"}},
+		{"reasoning-format", "LLAMA_ARG_THINK", nil},
 		{"chat-template-kwargs", "LLAMA_ARG_CHAT_TEMPLATE_KWARGS", nil},
 		{"n-predict", "LLAMA_ARG_N_PREDICT", []string{"n", "predict"}},
 		{"seed", "", []string{"s"}},
@@ -448,6 +450,12 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	}
 	if seed >= 0 {
 		cfg.generation.Seed = new(uint64(seed))
+	}
+	switch reasoningFormat {
+	case "none", "auto", "deepseek", "deepseek-legacy":
+		cfg.generation.ReasoningFormat = reasoningFormat
+	default:
+		return cfg, fmt.Errorf("llama.go: --reasoning-format must be none, auto, deepseek or deepseek-legacy")
 	}
 	switch reasoning {
 	case "on", "off":

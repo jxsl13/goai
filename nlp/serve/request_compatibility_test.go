@@ -63,10 +63,18 @@ func TestChatRequestMetadataAndThinking(t *testing.T) {
 				if sampler := req.Sampler.(*nlp.Sampler); sampler.RepeatPenalty != tc.penalty {
 					t.Fatalf("repetition penalty = %g, want %g", sampler.RepeatPenalty, tc.penalty)
 				}
-				return &testStream{ids: (bytesTokenizer{}).Encode("reply")}, nil
+				output := "reply"
+				if tc.suffix == on {
+					output = "Greet.\n</think>\n\nreply"
+				}
+				return &testStream{ids: (bytesTokenizer{}).Encode(output)}, nil
 			}))
 			w := post(h, "/v1/chat/completions", prefix+tc.fields+"}")
-			if out := decodeReply(t, w); *out.Choices[0].Message.Content != "reply" {
+			out := decodeReply(t, w)
+			msg := out.Choices[0].Message
+			wantThought := tc.suffix == on
+			if *msg.Content != "reply" || (msg.ReasoningContent != nil) != wantThought ||
+				(wantThought && *msg.ReasoningContent != "Greet.\n") {
 				t.Fatalf("unexpected reply: %s", w.Body)
 			}
 		})
