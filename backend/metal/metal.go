@@ -5226,14 +5226,14 @@ func (r *Recorder) Binary(a, b, o *DeviceBuffer, op int) error {
 // MatMul records C = A·B over device-resident float32 matrices.
 // C must be distinct from both inputs.
 func (r *Recorder) MatMul(a, b, c *DeviceBuffer, m, k, n int) error {
-	return r.matmulRec(a, b, c, m, k, n, 0)
+	return r.matmulRec(a, b, c, m, k, n, n, 0, 0)
 }
 
 // MatMulAcc records C += A·B — the residual-add epilogue (§T613): a projection
 // whose result feeds an elementwise add (the transformer residual stream) lands directly in
 // the running sum, saving the separate add dispatch. C must hold valid input values.
 func (r *Recorder) MatMulAcc(a, b, c *DeviceBuffer, m, k, n int) error {
-	return r.matmulRec(a, b, c, m, k, n, 1)
+	return r.matmulRec(a, b, c, m, k, n, n, 0, 1)
 }
 
 // maskedF32Projection applies a per-row scale to each projected output.
@@ -5274,22 +5274,14 @@ func (r *Recorder) maskedF32Projection(x *DeviceBuffer, weight gpudecode.Weight,
 // MatMulStridedB records C = A·B where B is an N-column band beginning at bOffset
 // inside rows of bStride elements. The projection reads the original weights in place.
 func (r *Recorder) MatMulStridedB(a, b, c *DeviceBuffer, m, k, n, bStride, bOffset int) error {
-	if err := r.validateMatMul(a, b, c, m, k, n, bStride, bOffset); err != nil {
-		return err
-	}
-	rc := C.mtl_recorder_matmul_strided_b(r.handle, a.handle, b.handle, c.handle,
-		C.int(m), C.int(k), C.int(n), C.int(bStride), C.int(bOffset))
-	if rc != 0 {
-		return fmt.Errorf("metal: Recorder strided matmul failed (%d)", int(rc))
-	}
-	return nil
+	return r.matmulRec(a, b, c, m, k, n, bStride, bOffset, 0)
 }
 
-func (r *Recorder) matmulRec(a, b, c *DeviceBuffer, m, k, n, accumulate int) error {
-	if err := r.validateMatMul(a, b, c, m, k, n, n, 0); err != nil {
+func (r *Recorder) matmulRec(a, b, c *DeviceBuffer, m, k, n, stride, offset, accumulate int) error {
+	if err := r.validateMatMul(a, b, c, m, k, n, stride, offset); err != nil {
 		return err
 	}
-	rc := C.mtl_recorder_matmul(r.handle, a.handle, b.handle, c.handle, C.int(m), C.int(k), C.int(n), C.int(accumulate))
+	rc := C.mtl_recorder_matmul(r.handle, a.handle, b.handle, c.handle, C.int(m), C.int(k), C.int(n), C.int(stride), C.int(offset), C.int(accumulate))
 	if rc != 0 {
 		return fmt.Errorf("metal: Recorder matmul failed (%d)", int(rc))
 	}

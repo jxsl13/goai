@@ -705,8 +705,8 @@ func (b *batchedMetalDecoder) recordLayer(r recorder, attention metalBatchAttent
 		q, k, v = d.qkv.b, d.qkv.b, d.qkv.b
 		qStride = d.qDim + 2*d.kvDim
 		kvStride, kOff, vOff = qStride, d.qDim, d.qDim+d.kvDim
-		if adapters.qkvFused.active() {
-			if err := b.recordLoRA(r, adapters.qkvFused, d.xn.b, rows, map[string]buffer{"qkv": q}); err != nil {
+		if adapters.qkv.active() {
+			if err := b.recordLoRA(r, adapters.qkv, d.xn.b, rows, q); err != nil {
 				return err
 			}
 			if err := recordBarrier(r); err != nil {
