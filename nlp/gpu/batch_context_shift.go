@@ -22,9 +22,8 @@ func (s *BatchScheduler) shiftContexts(running []*scheduledBatchRequest) []*sche
 	return running
 }
 
-// shiftContext drops Discard tokens after the first Keep and recomputes
-// the rest in a fresh sequence. The request then prefills the shortened
-// history like a preempted one and continues generating.
+// shiftContext keeps the unchanged prefix where possible. Tokens after
+// the gap must be recomputed at their new positions.
 func (s *BatchScheduler) shiftContext(r *scheduledBatchRequest) error {
 	// llama-server counts the tokens in its cache: every token but the one
 	// about to be decoded.
@@ -56,13 +55,18 @@ func (s *BatchScheduler) shiftContext(r *scheduledBatchRequest) error {
 	if r.lookup != nil {
 		*r.lookup = promptLookupGate{}
 	}
-	r.seq.Release()
-	r.seq, r.pos, r.preempted, r.promptRemembered = nil, 0, true, false
-	seq := s.reserve(r)
-	if seq == nil {
-		return fmt.Errorf("nlp/gpu: batch scheduler could not reserve a slot to shift the context")
+	r.preempted, r.promptRemembered = true, false
+	r.pos = 0
+	if seq, ok := r.seq.(interface{ retainPrefix(int) int }); ok && keep > 0 {
+		r.pos = seq.retainPrefix(keep)
 	}
-	r.seq = seq
+	if r.pos == 0 {
+		r.seq.Release()
+		r.seq = s.reserve(r)
+		if r.seq == nil {
+			return fmt.Errorf("nlp/gpu: batch scheduler could not reserve a slot to shift the context")
+		}
+	}
 	r.stream.shifts.Add(1)
 	return nil
 }

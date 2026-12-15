@@ -254,6 +254,17 @@ func (p *metalPagedKV) grow(d *Decoder) (err error) {
 	p.addPages(n)
 	return nil
 }
+
+// protectedTail reports whether appending at length would overwrite
+// part of a shared or published page. A full page needs no further writes.
+func (p *metalPagedKV) protectedTail(slot, length int) bool {
+	if length%metalKVPageTokens == 0 {
+		return false
+	}
+	id := p.pages[slot][length/metalKVPageTokens]
+	return p.refs[id] > 1 || p.pageCache[id] != nil
+}
+
 func (p *metalPagedKV) trim(slot, keep int) {
 	for _, id := range p.pages[slot][keep:] {
 		p.refs[id]--
@@ -396,7 +407,7 @@ func (b *batchedMetalDecoder) sharePagedPrefixes(forks []promptPrefixFork) error
 		for _, id := range p.pages[source.slot][:metalKVPages(fork.length)] {
 			p.appendPage(target.slot, id)
 		}
-		b.commitPromptFork(target, fork.length)
+		b.replaceSlotPrefix(target, fork.length)
 	}
 	return nil
 }
