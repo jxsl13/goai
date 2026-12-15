@@ -127,7 +127,10 @@ func TestLlamaServerCompatActions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"--fa has no effect", "--threads-batch has no effect", "--no-warmup has no effect", "--log-colors has no effect"}
+	want := []string{"--fa has no effect", "--threads-batch has no effect", "--log-colors has no effect"}
+	if cfg.warmup {
+		t.Fatal("--no-warmup ignored")
+	}
 	if len(cfg.compatNotes) != len(want) {
 		t.Fatalf("notes %q, want one per option", cfg.compatNotes)
 	}
@@ -478,6 +481,21 @@ func TestNamedLoRAFlags(t *testing.T) {
 	for _, bad := range []string{"one", "=a", "one=", " =a"} {
 		if _, err := parseSettings([]string{"-m", "fixture.gguf", "--lora-modules", bad}, io.Discard, noEnvironment); err == nil {
 			t.Errorf("accepted %q", bad)
+		}
+	}
+}
+
+func TestWarmupFlags(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want bool
+	}{
+		{nil, true}, {[]string{"--no-warmup"}, false}, {[]string{"--no-warmup=false"}, true},
+		{[]string{"--warmup=false"}, false}, {[]string{"--no-warmup", "--warmup"}, true},
+	} {
+		cfg, err := parseSettings(append([]string{"-m", "fixture.gguf"}, tc.args...), io.Discard, noEnvironment)
+		if err != nil || cfg.warmup != tc.want || cfg.userSet["warmup"] != (len(tc.args) > 0) || cfg.userSet["no-warmup"] {
+			t.Errorf("%v: warmup=%t provided=%v err=%v", tc.args, cfg.warmup, cfg.userSet, err)
 		}
 	}
 }

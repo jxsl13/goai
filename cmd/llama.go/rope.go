@@ -61,7 +61,7 @@ type yarnSettings struct {
 }
 
 func (y yarnSettings) validate() error {
-	if y.origCtx < 0 || y.origCtx > math.MaxUint32 {
+	if y.origCtx < 0 || uint64(y.origCtx) > math.MaxUint32 {
 		return fmt.Errorf("llama.go: --yarn-orig-ctx must be between 0 and %d", uint32(math.MaxUint32))
 	}
 	for _, f := range []struct {
@@ -91,17 +91,10 @@ func (y yarnSettings) check(yarn bool) error {
 	if !yarn && y.attnFactor >= 0 && y.attnFactor != 1 {
 		return fmt.Errorf("llama.go: --yarn-attn-factor other than 1 needs YaRN scaling, where it has no effect")
 	}
-	if yarn && (y.betaSlow >= 0 || y.betaFast >= 0) {
-		slow, fast := y.betaSlow, y.betaFast
-		if slow < 0 {
-			slow = 1
-		}
-		if fast < 0 {
-			fast = 32
-		}
-		if !(fast > slow && slow > 0) {
-			return fmt.Errorf("llama.go: --yarn-beta-fast must be greater than --yarn-beta-slow, which must be positive")
-		}
+	// A single override must be checked against the other bound from the
+	// checkpoint. The GGUF loader validates that pair after applying overrides.
+	if yarn && (y.betaSlow == 0 || y.betaFast == 0 || (y.betaSlow > 0 && y.betaFast > 0 && y.betaFast <= y.betaSlow)) {
+		return fmt.Errorf("llama.go: --yarn-beta-fast must be greater than --yarn-beta-slow, which must be positive")
 	}
 	return nil
 }

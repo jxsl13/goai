@@ -141,6 +141,11 @@ func TestYaRNOverride(t *testing.T) {
 			map[string]any{p + "original_context_length": uint32(8192), p + "yarn_beta_fast": float32(16), p + "yarn_beta_slow": float32(2), p + "yarn_ext_factor": float32(1)}},
 		{map[string]string{"LLAMA_ARG_YARN_ORIG_CTX": "4096", "LLAMA_ARG_YARN_BETA_FAST": "24"}, nil, yarnModel,
 			map[string]any{p + "original_context_length": uint32(4096), p + "yarn_beta_fast": float32(24)}},
+		{nil, []string{"--yarn-beta-fast", "0.75"}, func() *gguf.RawFileHandle {
+			raw := yarnModel()
+			raw.Metadata[p+"yarn_beta_slow"] = float32(0.5)
+			return raw
+		}, map[string]any{p + "yarn_beta_fast": float32(0.75), p + "yarn_beta_slow": float32(0.5)}},
 		// llama-server ignores --yarn-attn-factor under YaRN.
 		{nil, []string{"--yarn-attn-factor", "2"}, yarnModel, map[string]any{p + "attn_factor": nil}},
 		{nil, []string{"--rope-scaling", "yarn", "--rope-scale", "2", "--yarn-orig-ctx", "2048"}, func() *gguf.RawFileHandle { return plainModel("llama") },

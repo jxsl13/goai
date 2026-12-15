@@ -17,6 +17,12 @@ Supported Metal models share a paged token pool by default. Within that pool,
 `--kv-unified-per-slot` limits each request independently. Use
 `--kv-unified=false` for contiguous KV.
 
+By default `--warmup` runs one token through the serving model before
+the listener opens. This moves first-use work into startup for generation
+and embeddings. Use `--no-warmup` to open the listener sooner. Calibration
+is independent. To skip both stages, pass `--no-warmup --calibrate off`
+when serving on Metal.
+
 Use `--threads N`, `-t N`, or `LLAMA_ARG_THREADS` to set the Go runtime
 worker limit for CPU work. The default (`-1`) leaves the runtime setting
 in effect, including `GOMAXPROCS` when it is set in the environment.
