@@ -85,6 +85,11 @@ mode alone; `default` keeps the template's default.
 model writes as `content`, as llama-server does: the prompt still declares
 tools and opens thinking, but replies are not split into `reasoning_content`
 or parsed into `tool_calls`, and `reasoning_format` is ignored.
+Like llama-server, llama.go keeps assistant reasoning from earlier turns in
+the prompt, also for Granite 4.2, whose template drops it by default.
+`--no-reasoning-preserve` (`LLAMA_ARG_REASONING_PRESERVE=0`) drops reasoning
+before the last user message on Qwen3.8 and Granite 4.2, and a request's
+`chat_template_kwargs.preserve_reasoning` overrides either.
 
 Chat replies return a thinking block in `reasoning_content`, as llama-server
 does; streamed replies send it as `reasoning_content` deltas. Use

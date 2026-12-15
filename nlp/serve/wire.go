@@ -65,7 +65,8 @@ type loraEntry struct {
 }
 
 type chatTemplateKwargs struct {
-	EnableThinking *bool `json:"enable_thinking"`
+	EnableThinking    *bool `json:"enable_thinking"`
+	PreserveReasoning *bool `json:"preserve_reasoning"`
 }
 
 type responseFormat struct {

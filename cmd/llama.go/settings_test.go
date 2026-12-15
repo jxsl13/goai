@@ -524,3 +524,24 @@ func TestSkipChatParsingSetting(t *testing.T) {
 		}
 	}
 }
+
+func TestReasoningPreserveSetting(t *testing.T) {
+	for _, c := range []struct {
+		args []string
+		env  map[string]string
+		want bool
+	}{
+		{nil, nil, true}, // llama-server's default
+		{[]string{"--no-reasoning-preserve"}, nil, false},
+		{[]string{"--no-reasoning-preserve", "--reasoning-preserve"}, nil, true},
+		{nil, map[string]string{"LLAMA_ARG_REASONING_PRESERVE": "0"}, false},
+	} {
+		cfg, err := parseSettings(append([]string{"-m", "fixture.gguf"}, c.args...), io.Discard, func(name string) (string, bool) {
+			v, ok := c.env[name]
+			return v, ok
+		})
+		if err != nil || cfg.generation.PreserveReasoning == nil || *cfg.generation.PreserveReasoning != c.want || len(cfg.compatNotes) != 0 {
+			t.Errorf("%v %v: %v, %v, notes %q; want %v", c.args, c.env, cfg.generation.PreserveReasoning, err, cfg.compatNotes, c.want)
+		}
+	}
+}
