@@ -1287,3 +1287,62 @@ prediction, using four 32-row chunks. llama-bench measured 94.88
 input tok/s with `-p 128 -n 0`. These prefill timings cover different
 work at the output head. A separate ten-round trial found no consistent
 decode benefit from applying the output gate across adjacent heads.
+
+### Qwen3.5 attention on the M2 Pro (#1797)
+
+Single-query attention now borrows the resident projection workers.
+It can use both performance clusters from 128 visible tokens onward.
+Multi-query prefill retains the Go worker pool. The ARM64 gate rounds
+each sigmoid to float32 before multiplying. From 256 visible tokens,
+the vectorized softmax exponential shares the existing ARM64 polynomial.
+The sum still accumulates in token order, including any scalar tail.
+
+The scheduling probe used the first full attention layer of each Q4_K_M
+checkpoint, a deterministic synthetic KV history and eight rotating
+rounds. For example, on 9B at 4,096 visible tokens the one-cluster
+variant took 3.01 ms and the two-cluster variant 1.74 ms. On 2B the
+corresponding times were 0.95 and 0.53 ms. Both used the vectorized
+gate and exponential. All checked layer outputs matched at eleven
+context lengths from 1 through 4,096.
+
+For the full model comparison, the M2 Pro ran Go 1.27.5 and the official
+macOS arm64 llama.cpp b13335 binary. GoAI used eight workers, fixed
+input IDs and a warmed model. llama-bench used its own token stream
+with `-dev none -ngl 0 -t 8 -p 0 -n 64 -r 1`. Logit hashing was outside
+the timed runs. Separate builds compared every float32 logit to
+3c85e55a2 over 64 decode steps and after a 128-token prompt on both 9B
+and 2B. The hashes matched the preceding section.
+
+Ten 64-step pairs alternated which engine ran first. For the quiet
+comparison, every 0.3 s sample of background CPU use had to stay below
+half a core during both decode windows. Four pairs passed. Their
+medians were 19.114 vs 21.048 tok/s, or 90.81%. The median of their
+paired ratios was 90.74%. With a median-load filter instead of a peak
+filter, six pairs passed and the ratio of medians was 91.02%.
+
+| Pair | GoAI tok/s | llama.cpp tok/s | Peak background CPU (% of one core) |
+| ---: | ---: | ---: | ---: |
+| 1 | 19.097 | 21.124 | 46.4 |
+| 2 | 19.183 | 20.219 | 125.9 |
+| 3 | 19.067 | 21.005 | 34.3 |
+| 4 | 16.469 | 21.137 | 114.3 |
+| 5 | 16.460 | 20.030 | 135.9 |
+| 6 | 19.221 | 20.995 | 22.7 |
+| 7 | 16.475 | 20.165 | 136.9 |
+| 8 | 19.130 | 21.091 | 19.6 |
+| 9 | 16.404 | 21.095 | 135.1 |
+| 10 | 18.797 | 20.619 | 177.1 |
+
+For 128-token prefill, two of three alternating pairs passed the same
+peak-load filter. GoAI processed 64.66 input tok/s through its first
+greedy prediction using four 32-token chunks, and llama-bench reported
+95.99 input tok/s with `-p 128 -n 0`. These measurements include
+different output-head work. The remaining pair measured 63.11 vs
+94.24 tok/s. The issue's 90% criterion applies to decode only.
+
+A 513-token prompt exercised both the longer attention path and a
+single-row tail. All four subsequent prediction hashes matched the
+baseline on both models. In four 300 ms runs of
+`BenchmarkQwen35AttentionGate`, the 256-element gate median fell from
+1,618 to 461 ns without allocations. This isolated speedup does not
+apply to the whole decoder.
