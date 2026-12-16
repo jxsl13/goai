@@ -247,21 +247,20 @@ func measuredConcurrency(measured *gpu.Calibration, observed []decodeObservation
 func calibrationProbePlan(plan Plan, model gpu.ModelMemory) Plan {
 	probe := plan
 	probe.Capacity = min(64, plan.Capacity)
-	probe.MaxContext = min(16384, plan.MaxContext)
+	// Leave a page for the timed steps following the 16K midpoint.
+	probe.MaxContext = min(16*1024+32, plan.MaxContext)
 	probe.Speculation = gpu.SpeculativeAuto
 	if plan.PoolTokens > 0 {
 		perToken := model.KVBytes(false)
-		// Calibration commits real pages. Leave room for one serving
-		// context instead of growing the transient pool to the serving cap.
-		spare := int64(plan.PoolTokens) - int64(plan.MaxContext)
-		// A short decode probe needs room to finish past its 512-token
-		// anchor. Reserve one extra 32-token page per stream, including
-		// when there is no spare capacity beyond one serving context.
-		const shortProbeWidth = 16
-		const shortProbePadding = 32
-		shortGrid := int64(min(admissionProbeContext, plan.MaxContext)+shortProbePadding) *
-			int64(min(probe.Capacity, shortProbeWidth))
-		tokens := min(int64(plan.PoolTokens), max(shortGrid, spare))
+		// A single-slot pool usually has no spare pages. Still allow one
+		// long decode sample so its KV slope is measured across more than
+		// the padding at the end of the short sample. Short probes through
+		// width 16 also fit within this allowance on long-context models.
+		spare := plan.PoolTokens - int64(plan.MaxContext)
+		shortGrid := int64(min(admissionProbeContext, plan.MaxContext)+32) *
+			int64(min(probe.Capacity, 16))
+		tokens := min(plan.PoolTokens, max(int64(probe.MaxContext), shortGrid, spare))
+		probe.PoolTokens = tokens
 		probe.PoolBytes = min(plan.PoolBytes, tokens*perToken)
 		probe.MaxContext = min(probe.MaxContext, int(tokens))
 	}

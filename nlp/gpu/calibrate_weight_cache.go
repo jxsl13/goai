@@ -27,7 +27,14 @@ func (r calibrationRun) weightCache(cal *Calibration, decoder gpudecode.BatchedL
 		return nil
 	}
 	timing := cal.Prompt[0]
-	if !r.hasSamples(timing.Prefill, 3*calibrationSteps) {
+	// The standalone prompt grid already ran this exact input with
+	// three warmups and nine timed iterations. Only repeat the baseline
+	// when the supplied decoder had caching enabled during that grid.
+	samples := calibrationSteps + calibrationSteps/2
+	if batch.cacheWeights {
+		samples *= 2
+	}
+	if !r.hasSamples(timing.Prefill, samples) {
 		return nil
 	}
 	groups := [][]int32{{r.tokens[0]}, r.sampleTokens(timing.Rows)}
@@ -36,9 +43,12 @@ func (r calibrationRun) weightCache(cal *Calibration, decoder gpudecode.BatchedL
 	defer func() {
 		ops.newRecorder, ops.newDecodeRecorder = plain, decode
 	}()
-	var duration [2]time.Duration
+	duration := [2]time.Duration{timing.Prefill, 0}
 	before := used
 	for arm, enable := range [...]bool{false, true} {
+		if !enable && !batch.cacheWeights {
+			continue
+		}
 		ops.newRecorder = cacheProbeRecorder(plain, enable)
 		ops.newDecodeRecorder = cacheProbeRecorder(decode, enable)
 		duration[arm], err = r.median(timing.Prefill, func() (time.Duration, error) {

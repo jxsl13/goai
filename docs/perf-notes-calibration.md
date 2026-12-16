@@ -1710,3 +1710,38 @@ joint plan had 5.79 GiB available and selected 97,002 tokens. It reserved
 3.25 GiB for images and left 2.54 GiB for text, including a 97,024-token
 page-rounded pool. Both configurations answered all six warm color
 requests correctly. The exact context depends on live available memory.
+
+### Long-context calibration in a single serving slot (#1928)
+
+When the paged pool had no spare tokens beyond one request, a single
+slot left the probe just 544 tokens. Its medians at 512 and 539 tokens
+could differ by less than timing noise. In the 2B baseline the second
+median was lower, so the fitted KV cost was zero. The temporary decoder
+now has room for a 16,384-token midpoint and one page of padding when
+the serving allocation permits it. The probe still releases its pages
+before the serving decoder opens.
+
+On the M2 Pro with Go 1.27.5, fresh Qwen3.5 Q4_K_M processes started
+after three GPU samples below 5% utilization. An independent one-slot
+paged decoder measured 4,096, 8,192, 12,288 and 24,576 resident tokens.
+For each length we took the median of three runs of the usual three
+warmups and nine timed decode steps. The table gives mean absolute
+percentage error against those four medians and the time spent in the
+calibration grid. Each fit used one cacheable run with an empty cache.
+
+| Checkpoint and slots | Error at 39a0a92f6 | Revised error | Prior grid | Revised grid |
+| --- | ---: | ---: | ---: | ---: |
+| 2B, one | 36.12% | 2.78% | 13.41 s | 17.97 s |
+| 9B, automatic | 3.34% | 3.55% | 19.03 s | 18.10 s |
+
+The 2B run now measures the 1,024-row prompt as well. With an explicit
+544-token context to hold the grid constant, the time fell from 12.44 s
+to 10.08 s. The weight-cache comparison reuses the 256-row standalone
+median when the probe decoder ran with expanded weights disabled.
+The two tests of cached expansion retained the same 2,038,431,744 bytes.
+
+Using each unrestricted 2B calibration cache in alternating process
+order, six HTTP completions per build with 2,061 input tokens and four
+greedy output tokens took 1.443 s median before and 1.391 s after.
+Prompt reuse was disabled. The four-token prefixes matched. This short
+output measures prompt processing and does not establish answer quality.
