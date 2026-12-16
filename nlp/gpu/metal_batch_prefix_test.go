@@ -834,6 +834,23 @@ func TestMetalPagedQwenPrivatePromptTail(t *testing.T) {
 				t.Fatal("live checkpoint changed logits")
 			}
 			other.Release()
+			// The longer request ends prefill on a full page, but the
+			// checkpoint it can borrow ends one row earlier.
+			extended := b.NewSequenceForPrompt(ids[:prefix+2])
+			if extended.Len() != prefix {
+				t.Fatalf("extended prompt restored %d rows, want %d", extended.Len(), prefix)
+			}
+			if !slices.Equal(readPagedLogits(t, b, extended, input[prefix]), want) {
+				t.Fatal("extended prompt changed logits")
+			}
+			extended.Release()
+			mismatch := slices.Clone(ids)
+			mismatch[prefix-1]++
+			branched := b.NewSequenceForPrompt(mismatch)
+			if branched.Len() != boundary {
+				t.Fatalf("mismatching prompt restored %d rows, want %d", branched.Len(), boundary)
+			}
+			branched.Release()
 			first.Release()
 			// A continuation can still resume the entire live state.
 			continued := b.NewSequenceForPrompt(append(slices.Clone(ids), 10)).(*metalBatchSequence)
@@ -850,15 +867,14 @@ func TestMetalPagedQwenPrivatePromptTail(t *testing.T) {
 			}
 			peer := b.NewSequenceForPrompt(ids)
 			defer peer.Release()
-			if peer.Len() != boundary {
-				t.Fatalf("peer restored %d rows, want %d", peer.Len(), boundary)
+			if peer.Len() != prefix {
+				t.Fatalf("peer restored %d rows, want %d", peer.Len(), prefix)
 			}
 			if !slices.Equal(readPagedLogits(t, b, repeat, input[prefix]), want) {
 				t.Fatal("restoring the private tail changed logits")
 			}
-			appendRows(peer, input[boundary:prefix])
 			if !slices.Equal(readPagedLogits(t, b, peer, input[prefix]), want) {
-				t.Fatal("replaying a shared checkpoint changed logits")
+				t.Fatal("borrowing a private checkpoint changed logits")
 			}
 		})
 	}
@@ -910,5 +926,45 @@ func TestMetalRecurrentForkWithOneSparePage(t *testing.T) {
 		if !(math.Abs(float64(got[i]-x)) <= 0.008*max(1, math.Abs(float64(x)))) {
 			t.Fatalf("fallback changed logit %d: %g, want %g", i, got[i], x)
 		}
+	}
+}
+
+func TestMetalRecurrentPromptChoosesLongestPeer(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires paged Metal KV")
+	}
+	const limit = 96
+	raw := batchPrefixFixture(t, "qwen35", limit)
+	dec, err := NewBatchedMetalFromGGUF(raw, 3, limit, WithMetalKVPoolTokens(3*limit))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dec.Close()
+	b := dec.(*batchedMetalDecoder)
+	ids := make([]int, 70)
+	input := make([]int32, len(ids))
+	for i := range ids {
+		ids[i] = 1 + i%29
+		input[i] = int32(ids[i])
+	}
+	// Both slots match the extension. The shorter checkpoint comes first.
+	for _, n := range []int{14, 46} {
+		seq := b.NewSequenceForPrompt(ids[:n+1]).(*metalBatchSequence)
+		defer seq.Release()
+		if err := b.prefillBatchCache([]gpudecode.BatchSequence{seq}, [][]int32{input[seq.Len():n]}); err != nil {
+			t.Fatal(err)
+		}
+		seq.RememberPrompt(ids[:n])
+	}
+	extended := b.NewSequenceForPrompt(ids)
+	if extended.Len() != 46 {
+		t.Fatalf("restored %d rows, want longest checkpoint at 46", extended.Len())
+	}
+	extended.Release()
+	ids[30]++
+	branch := b.NewSequenceForPrompt(ids)
+	defer branch.Release()
+	if branch.Len() != 14 {
+		t.Fatalf("restored %d rows after divergence, want 14", branch.Len())
 	}
 }

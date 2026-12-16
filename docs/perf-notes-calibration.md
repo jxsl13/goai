@@ -4232,3 +4232,48 @@ All 64 automatic response hashes matched between builds. Fixed 64
 matched 61 of 64. Automatic throughput reached 88.68% of fixed 64,
 below the 95% target. Fixed 64 exceeded the balanced 100 ms ITL
 limit. A single replay cannot establish a sustained serving gain.
+
+### Extending a busy slot's recurrent checkpoint (#1928)
+
+At `bcf7ca9e6`, a busy Qwen3.5 slot could lend its saved checkpoint
+only if the new prefill ended exactly there. A longer request often
+replayed the last partial page. The decoder now compares the entire
+saved prompt against the start of the new one and chooses the longest
+matching checkpoint in the same adapter mix. It copies the partial
+page only when this improves on the idle slot and shared page index.
+The new request may end on any page boundary.
+
+On M2 Pro with Go 1.27.5, use Qwen3.5-9B Q4_K_M, 16 slots and 8,192
+total context tokens with prompt caching. Turn off GoAI calibration
+and speculation. After a 12-token warmup, prime a prompt of length L
+in 15, 46, 63, 87 and 128 using IDs `1000 + (17*j + 32*L + clients) % 8192`
+for zero-based position j. Each follow-up keeps the first L−1 tokens,
+adds ID 2000 plus its client index and then repeats ID 3000 plus that
+index N times. Generate four greedy tokens. This extends prefill by N
+rows because the final input is used for sampling. Set N to 12 or the
+distance to the next 32-row boundary.
+
+Median wall time in ms from releasing the clients together through the
+last HTTP reply. Each GoAI build ran two passes in opposite orders.
+[llama-server b13385](https://github.com/ggml-org/llama.cpp/releases/tag/b13385)
+(macOS arm64, `451ada150`) ran one pass.
+
+| Extension | Clients | GoAI before | GoAI revised | llama-server |
+| --- | ---: | ---: | ---: | ---: |
+| To boundary | 4 | 776.56 | 357.75 | 1,128.81 |
+| To boundary | 16 | 2,365.73 | 897.93 | 4,781.73 |
+| 12 rows | 4 | 824.30 | 366.49 | 1,210.48 |
+| 12 rows | 16 | 2,653.13 | 994.60 | 4,387.13 |
+
+All 400 revised and 200 comparator texts matched the corresponding
+parent replies. All revised requests reused L−1 rows. For 16 clients
+and 12 additional rows, total prefill across ten bursts fell from
+5,668 to 1,920 rows, excluding the sampling row.
+
+One Q8 pass with 12 additional rows reduced the 16-client median from
+2,651.37 to 992.40 ms. All 100 revised replies matched. The preceding
+64-client short trace with Transformers 5.27.1 produced 192.10 tokens/s
+and 75.89 ms median per-stream ITL, versus 192.19 and 75.83 on the
+parent. All 64 responses matched and both runs reused 6,079 tokens.
+The short prompts share 104 tokens but diverge before the 127-row
+prompt checkpoint. This change requires an entire saved prefix match.

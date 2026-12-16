@@ -137,12 +137,13 @@ func (b *batchedMetalDecoder) newSequenceForPrefixLocked(tokens []int, limit int
 	p := &b.prefixes[slot]
 	if b.paged != nil {
 		pool := b.paged
+		var peerLength int
 		var peerState buffer
-		if b.model.qwen35 != nil && !mtp && length < limit && limit%metalKVPageTokens != 0 && len(pool.free) > 0 {
-			peerState = b.attachRecurrentPrompt(slot, prefix, key)
+		if b.model.qwen35 != nil && !mtp && length < limit && len(pool.free) > 0 {
+			peerLength, peerState = b.attachRecurrentPrompt(slot, prefix, key, length)
 		}
 		if peerState != nil {
-			length, restore, useShared = limit, peerState, false
+			length, restore, useShared = peerLength, peerState, false
 		} else if useShared {
 			pool.trim(slot, 0)
 			for _, id := range shared {
@@ -207,27 +208,35 @@ func (b *batchedMetalDecoder) newSequenceForPrefixLocked(tokens []int, limit int
 	return seq
 }
 
-// attachRecurrentPrompt restores the KV for an exact private checkpoint
-// held by a busy slot. Its live recurrent state may already be further ahead.
-func (b *batchedMetalDecoder) attachRecurrentPrompt(slot int, prefix []int, key string) buffer {
-	p := b.paged
+// attachRecurrentPrompt borrows the longest matching saved prompt from a
+// busy slot. Its live state may have advanced beyond that checkpoint.
+func (b *batchedMetalDecoder) attachRecurrentPrompt(slot int, prefix []int, key string, best int) (int, buffer) {
+	source := -1
 	for i, peer := range b.slots {
-		if peer == nil || peer.length < len(prefix) {
-			continue
-		}
 		saved := &b.prefixes[i]
-		if saved.state.b == nil || saved.lora != key || !slices.Equal(saved.prompt, prefix) {
+		n := len(saved.prompt)
+		if peer == nil || n <= best || n > len(prefix) || n > peer.length ||
+			saved.state.b == nil || saved.lora != key || !slices.Equal(saved.prompt, prefix[:n]) {
 			continue
 		}
-		tail, ok := b.copyPagedKV(p.pages[i][len(prefix)/metalKVPageTokens])
-		if !ok {
-			return nil
+		source, best = i, n
+		if best == len(prefix) {
+			break
 		}
-		p.installPrefix(slot, i, len(prefix), tail)
-		b.dropSlotPrefix(slot)
-		return saved.state.b
 	}
-	return nil
+	if source < 0 {
+		return 0, nil
+	}
+	// Page-aligned checkpoints live in the shared page index. A private
+	// prompt always ends on a partial page that the borrower will extend.
+	p := b.paged
+	tail, ok := b.copyPagedKV(p.pages[source][best/metalKVPageTokens])
+	if !ok {
+		return 0, nil
+	}
+	p.installPrefix(slot, source, best, tail)
+	b.dropSlotPrefix(slot)
+	return best, b.prefixes[source].state.b
 }
 
 func (s *metalBatchSequence) RememberPrompt(tokens []int) {
