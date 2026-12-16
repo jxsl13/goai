@@ -146,6 +146,9 @@ func run(ctx context.Context, cfg settings) error {
 			return fmt.Errorf("llama.go: --spec-draft-model: %w", err)
 		}
 		defer cfg.draftRaw.Close()
+		if err := fullOffload("--spec-draft-ngl", cfg.draft.gpuLayers, cfg.draftRaw.Metadata); err != nil {
+			return err
+		}
 		if err := draftVocabularyMatches(raw.Metadata, cfg.draftRaw.Metadata); err != nil {
 			return err
 		}

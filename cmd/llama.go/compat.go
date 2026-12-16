@@ -148,8 +148,6 @@ var llamaServerCompat = []compatFlag{
 	ign(whyLookup, true, "spec-draft-p-split", "draft-p-split"),
 	ign("llama.go samples on the host", false, "spec-draft-backend-sampling", "no-spec-draft-backend-sampling"),
 	def("llama.go drafts greedily", []string{"greedy"}, "spec-draft-sampling"),
-	rej(whyDraft, true, "spec-draft-device", "devd", "device-draft"),
-	rej(whyDraft, true, "spec-draft-ngl", "ngld", "gpu-layers-draft", "n-gpu-layers-draft"),
 	def(whyDraft, []string{"f16"}, "spec-draft-type-k", "ctkd", "cache-type-k-draft"),
 	def(whyDraft, []string{"f16"}, "spec-draft-type-v", "ctvd", "cache-type-v-draft"),
 	ign(whyLookup, true, "spec-ngram-mod-n-min"),
