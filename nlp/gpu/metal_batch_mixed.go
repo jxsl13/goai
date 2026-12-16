@@ -28,13 +28,9 @@ func (b *batchedMetalDecoder) canMix(decodeRows, total int) bool {
 	if b.model.qwen35 == nil {
 		return total <= metalBatchTile
 	}
-	// Paged Qwen can share projections across independent decode rows
-	// and contiguous prompt spans. Three-tile batches and batches above
-	// four tiles often cost more than separate prompt and decode steps.
-	if b.paged == nil || b.mtp != nil || b.model.moe || decodeRows > 16 {
-		return false
-	}
-	return total <= 16 || total > 24 && total <= qwenMixedRows
+	// Paged dense Qwen shares projections across decode rows and
+	// contiguous prompt spans up to one four-tile batch.
+	return b.paged != nil && b.mtp == nil && !b.model.moe && decodeRows <= 16 && total <= qwenMixedRows
 }
 
 // mixedStep records one forward for both prompt chunks and decoding
