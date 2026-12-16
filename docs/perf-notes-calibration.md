@@ -3649,3 +3649,59 @@ token IDs and final float32 logits bit for bit. Mean aggregate decode
 rates at 16, 17 and 24 streams changed from 209.52, 170.55 and 228.91
 to 209.39, 170.62 and 228.91 tokens/s. These differences are below
 0.1% and show no clear end-to-end gain.
+
+### Sharing several prompt steps with active decodes (#1928)
+
+At `2cbf1f47e`, with eight active decodes and 48 pending prompt rows,
+the first 32 prompt rows ran separately from decode, then the remaining
+16 shared a forward. Two shared steps of 24 prompt rows each save one
+forward. With 5–16 active decodes, the scheduler now compares how many
+steps the longest pending prompt needs at each width. It shares long
+appends when the narrower width fits the same number of steps. For
+49 rows and a 32-row limit, the scheduler still uses all 32 rows first.
+The rule for up to four active decodes and the existing short-tail
+behavior are unchanged.
+
+On M2 Pro, Go 1.27.5, Step 0 Qwen3.5-9B-Q4_K_M, start N greedy
+12-token streams with “The capital of France is”. As soon as every stream has
+delivered four tokens, submit a four-output request containing P+1
+input token IDs. Readers keep consuming throughout the overlap.
+The last input token supplies the first prediction. For case i and
+zero-based position j, use ID `1 + (19*j + 3 + i) % 2048`. Disable
+prompt caching and ignore EOS. Warm up with (8,48) at i = -1. The ten
+(N,P) pairs in order are (5,40), (6,52), (8,33), (8,48), (8,72),
+(10,44), (12,40), (15,34), (8,64) and (8,96).
+
+Two processes per server, reversing order on the second pass, used
+16 slots and 16,384 total context tokens. GoAI used its shared pool,
+calibration off and speculation off. The macOS arm64 release of
+[llama.cpp b13378](https://github.com/ggml-org/llama.cpp/releases/tag/b13378)
+(`db1abdd89`) used full Metal offload, flash attention and 1,024 tokens
+per slot. The table gives median incoming latency and the median of
+the longest inter-token gap across all existing streams in each case.
+All 20 incoming texts and 176 existing streams matched across servers.
+
+| Server | Incoming (ms) | Longest gap (ms) |
+| --- | ---: | ---: |
+| GoAI baseline | 639.31 | 152.41 |
+| GoAI revised | 600.55 | 113.55 |
+| llama-server b13378 | 879.18 | 355.43 |
+
+Repeating the overlap cases with automatic GoAI settings and separate
+warm calibration caches, both builds chose 16 slots and 31 mixed
+prompt rows. Available memory allowed between 205,984 and 239,264 pool
+tokens. Median incoming latency fell from 641.53 to 601.82 ms. The
+median longest gap fell from 152.33 to 111.75 ms and the single longest
+revised gap was 118.49 ms. All 196 texts matched. An initial harness
+paused readers at token four, inflating gaps. The results above use
+continuous readers throughout.
+
+The 64-client short trace still falls short of the throughput goal.
+With Transformers 5.27.1, seed 1867, 32 arrivals/s, a 22,528-token
+pool, 9,216 per request, 256-row microbatch and 2 GiB fit margin,
+both fresh launches completed all 64 requests of 128 input and 256
+output tokens. Both reused 5,952 tokens. Automatic admission selected
+16 slots and achieved 187.92 output tokens/s with 77.22 ms median
+per-stream ITL. Fixed 64 achieved 215.72 tokens/s with 264.84 ms ITL.
+That puts automatic throughput at 87.11% of fixed 64 in this pair.
+60 of 64 response hashes matched between widths.

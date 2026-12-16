@@ -8,17 +8,20 @@ import (
 
 const qwenMixedRows = 32
 
-// Short tails share a four-tile projection with active decodes.
-// For longer prompts, reserving up to four of the 32 rows for decode
-// saves a separate forward pass without crowding out prompt work.
+// Keep prompt and decode rows in one projection when they fit. Above
+// four active decodes, avoid slowing a long prompt with extra iterations.
 func (b *batchedMetalDecoder) mixedPromptRows(decodeRows, limit, pending int) int {
-	if pending > limit && decodeRows > 4 {
+	if limit <= 0 || limit > qwenMixedRows || !b.canMix(decodeRows, qwenMixedRows) || b.model.qwen35 == nil {
 		return limit
 	}
-	if limit <= qwenMixedRows && b.canMix(decodeRows, qwenMixedRows) && b.model.qwen35 != nil {
-		return min(limit, qwenMixedRows-decodeRows)
+	shared := min(limit, qwenMixedRows-decodeRows)
+	if decodeRows > 4 && pending > limit {
+		// Compare ceiling divisions without adding to the prompt length.
+		if (pending-1)/shared > (pending-1)/limit {
+			return limit
+		}
 	}
-	return limit
+	return shared
 }
 
 func (b *batchedMetalDecoder) canMix(decodeRows, total int) bool {

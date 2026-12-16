@@ -335,6 +335,23 @@ func TestQwenMixedPromptBudget(t *testing.T) {
 			t.Fatalf("%+v: got %d active rows and groups %v", tc, len(step.ready), step.groups[:len(step.seqs)])
 		}
 	}
+	// Share a long prompt when it needs the same number of iterations
+	// at the narrower width. Exercise both calibrated and default limits.
+	for _, tc := range []struct{ active, limit, pending, want int }{
+		{5, 32, 54, 27}, {5, 32, 55, 32},
+		{8, 31, 48, 24}, {8, 31, 49, 31},
+		{8, 31, 63, 24}, {8, 32, 64, 32},
+		{8, 32, 72, 24}, {8, 32, 73, 32},
+		{15, 32, 34, 17}, {15, 32, 35, 32},
+		{16, 31, 32, 16}, {16, 32, 33, 32},
+	} {
+		prompt.pos = len(prompt.history) - 1 - tc.pending
+		step.build(running[17-tc.active:], 256, 128, tc.limit, true, true, 256)
+		if got := len(step.groups[tc.active]); got != tc.want {
+			t.Errorf("%+v: got %d prompt rows", tc, got)
+		}
+	}
+	prompt.pos = 96
 	// A backpressured stream consumes no row in the combined projection.
 	running[15].stream.tokens <- BatchToken{}
 	step.build(running[15:], 256, 128, 32, true, true, 256)
