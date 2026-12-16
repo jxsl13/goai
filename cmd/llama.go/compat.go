@@ -45,9 +45,10 @@ const (
 	whyLog       = "llama.go writes its own log lines to stderr"
 	whyUI        = "llama.go has no web UI"
 	whyDraft     = "llama.go loads the --spec-draft-model GGUF whole onto Metal with binary16 KV"
-	whyDraftCPU  = "llama.go has no draft model to place on CPU threads"
+	whyDraftCPU  = "the --spec-draft-model runs on Metal, not on CPU threads"
+	whyDraftMoE  = "CPU experts need a qwen35moe model, and a separate draft must be attention-only"
 	whyLookup    = "llama.go sizes prompt-lookup drafts adaptively"
-	whyOffload   = "partial or per-tensor offload is not supported; use --n-gpu-layers 0 for CPU or all for Metal"
+	whyOffload   = "only Qwen3.5 MoE routed experts run on the CPU (--cpu-moe, --n-cpu-moe, --override-tensor); dense FFN offload and a Metal expert cache are not supported"
 	whyOneGPU    = "llama.go uses one GPU"
 	whyAdaptiveP = "adaptive-p runs only when --samplers lists adaptive_p, as in llama-server"
 	whyMultimod  = "llama.go serves still images through --mmproj (Qwen3.5 and Gemma 3) only"
@@ -135,9 +136,9 @@ var llamaServerCompat = []compatFlag{
 	ign(whyDraftCPU, true, "spec-draft-cpu-strict-batch", "cpu-strict-batch-draft"),
 	ign(whyDraftCPU, true, "spec-draft-prio-batch", "prio-batch-draft"),
 	ign(whyDraftCPU, true, "spec-draft-poll-batch", "poll-batch-draft"),
-	rej(whyDraft, true, "spec-draft-override-tensor", "otd", "override-tensor-draft"),
-	rej(whyDraft, false, "spec-draft-cpu-moe", "cmoed", "cpu-moe-draft"),
-	rej(whyDraft, true, "spec-draft-n-cpu-moe", "spec-draft-ncmoe", "ncmoed", "n-cpu-moe-draft"),
+	rej(whyDraftMoE, true, "spec-draft-override-tensor", "otd", "override-tensor-draft"),
+	rej(whyDraftMoE, false, "spec-draft-cpu-moe", "cmoed", "cpu-moe-draft"),
+	rej(whyDraftMoE, true, "spec-draft-n-cpu-moe", "spec-draft-ncmoe", "ncmoed", "n-cpu-moe-draft"),
 	rej(whyDraft, true, "spec-synth-len"),
 	rej(whyDraft, true, "spec-synth-rates"),
 	ign(whyLookup, true, "spec-draft-p-split", "draft-p-split"),
