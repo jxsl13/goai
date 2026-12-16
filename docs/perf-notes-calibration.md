@@ -2959,3 +2959,50 @@ gain. [llama-server b13368](https://github.com/ggml-org/llama.cpp/releases/tag/b
 (`7b923e60a`, macOS arm64) delivered 99.47 and 99.55 tok/s. All 34
 GoAI response hashes matched the baseline. Two responses per pass
 differed between GoAI and llama-server.
+
+## Strided query copies and 4,096-channel RMSNorm (#1928)
+
+On the M2 Pro, each Qwen3.5-9B attention layer extracts a 256-float
+query from each 512-float query/gate row. With 17 streams and 16 heads
+per stream this previously took 272 blits per layer. One compute grid
+now copies those rows, reducing 2,176 blits to eight dispatches per step.
+The M2 Pro path requires distinct buffers, at least 32 rows, widths
+from 128 through 1,024 floats and 16-byte alignment of offsets, strides
+and widths. Smaller, wider, in-place or unaligned copies retain blits.
+The 4,096-channel Metal RMSNorm also keeps each lane's 16 input values
+through the reduction, avoiding a second read.
+
+Two opposite-order process pairs measured 12 copies per command
+buffer, with two warmups and nine timed passes. At 272 × 256, median
+GPU time per copy fell from 47.09 to 6.62 µs and from 49.17 to 5.33 µs.
+All 48 paired hashes matched across the tested shapes. A 32 × 4,096
+copy slowed from 7.30 to 8.85 µs on the first pass, so the final
+dispatch excludes that width. A separate experiment combining residual
+adds with Q4_K, Q5_K and Q6_K projections removed 64 dispatches but
+showed no clear decode gain and was dropped.
+
+The same three-pair Qwen3.5-9B-Q4_K_M decode protocol as above used
+Go 1.27.5 and baseline `fec8fb73f`. All nine paired token and logit
+hashes matched. Values are median aggregate tokens/s.
+
+| Active streams | Baseline | Revised | Median paired change |
+| ---: | ---: | ---: | ---: |
+| 16 | 207.29 | 208.24 | +0.77% |
+| 17 | 169.50 | 170.67 | +0.70% |
+| 24 | 227.19 | 228.76 | +0.60% |
+
+At 17 streams, all three revised processes averaged under 100 ms per
+decode step. The median throughput corresponds to 99.61 ms. For the
+17-client fixed-slot HTTP replay above, GoAI improved from 165.10 to
+166.43 tok/s and from 164.72 to 166.54 tok/s. All 34 GoAI response
+hashes matched. [llama-server b13369](https://github.com/ggml-org/llama.cpp/releases/tag/b13369)
+(`e51bee5e5`, macOS arm64) delivered 99.56 and 99.48 tok/s. Two
+responses per pass differed across servers.
+
+Two more opposite-order GoAI pairs measured streaming delivery with
+the same 17 fixed slots. Each client received 64 nonempty events for
+64 output tokens. Taking the median of the 17 per-client median gaps,
+the first pair improved from 102.91 to 102.14 ms and the second from
+103.19 to 102.25 ms. All 34 streamed text hashes matched. The 100 ms
+target is still open at the HTTP client. Fixed slots do not exercise
+automatic admission.
