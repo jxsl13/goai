@@ -2128,3 +2128,54 @@ mean of the median per-stream gaps fell 7.07%. Automatic throughput
 was essentially unchanged. Relative to the fresh 64-slot result,
 automatic throughput fell from 88.29% to 82.69%, below the 95% goal.
 Only the automatic plan met the 100 ms balanced latency target.
+
+### Reading the Qwen attention gate from its projection (#1928)
+
+At `9982ca896` each full attention layer copied the second half of
+every projected head into gate scratch. The sigmoid covered the
+largest previous prefill even when the current batch held fewer rows.
+The shared Metal gate now uses a scalar per head for Liquid models
+and the trailing logits of each packed head for Qwen3.5. Other
+recorders reuse the consumed query buffer. The allocation estimate
+and decoder both drop a float32 gate vector per row.
+
+On the 19-core M2 Pro, 16 simultaneous 128-token prompts on Qwen3.5-9B
+Q4_K_M grew the previous gate scratch to 2,048 × 4,096 floats (32 MiB).
+We disabled asynchronous recording for profiling and took the median
+of four decode steps after one warmup. The eight sigmoid calls alone
+took 2.78 ms per step. Eight packed gates including multiplication took
+0.064 ms. Copies fell from 16 to eight. Profiled command duration fell
+from 90.46 to 88.36 ms. A separate initial allocation check at 1,024
+context tokens measured 5,190,615,040 bytes against 5,190,668,928
+projected bytes.
+
+Uninstrumented Go 1.27.5 runs used 16 paged slots, 512 tokens per slot,
+eight warmup steps and 32 timed greedy steps. Three process pairs per
+prompt length reversed order in the middle pair. All 18 paired hashes
+of token IDs and final float32 logits matched. Throughput is the median
+across runs and change is the median paired difference.
+
+| Prompt tokens per stream | Streams | Before tok/s | Packed tok/s | Change |
+| ---: | ---: | ---: | ---: | ---: |
+| 32 | 4 | 79.42 | 79.18 | −0.29% |
+| 32 | 8 | 150.11 | 152.05 | +0.94% |
+| 32 | 16 | 189.70 | 191.70 | +1.20% |
+| 128 | 1 | 31.44 | 31.49 | +0.16% |
+| 128 | 8 | 146.33 | 150.37 | +2.73% |
+| 128 | 16 | 184.20 | 190.70 | +3.57% |
+
+Two opposite-order automatic short replay pairs used Transformers
+5.27.1 and the same 64-client settings as the larger prompt batch
+experiment. All four runs selected 16 slots and a 32-row mixed chunk.
+All 256 requests completed and all 128 paired response hashes matched.
+
+| Build in run order | Calibration | Output tok/s | Median per-stream ITL | P99 ITL |
+| --- | --- | ---: | ---: | ---: |
+| Packed | Provisional | 170.63 | 85.00 ms | 133.56 ms |
+| Baseline | Fresh | 169.36 | 85.43 ms | 135.94 ms |
+| Baseline | Cached | 169.33 | 85.32 ms | 136.35 ms |
+| Packed | Fresh | 170.84 | 84.93 ms | 133.47 ms |
+
+Mean automatic throughput rose 0.82% and the mean of the two p99
+values fell 1.93%. These paired runs do not establish the 95% target
+relative to a new fixed-slot sweep.

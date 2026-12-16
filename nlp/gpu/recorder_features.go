@@ -11,6 +11,12 @@ type partialRotaryRecorder interface {
 	RoPEPartialPair(qkv, inv buffer, seq, stride, headsQ, offQ, headsK, offK, hd, rotaryDim, pos int, posDiv float32) error
 }
 
+// A head uses either a single broadcast gate or the final headWidth
+// logits in each gateStride-wide projection row.
+type headGateRecorder interface {
+	SigmoidHeadGate(attention, gates buffer, headWidth, count, gateStride int) error
+}
+
 type cappedAttentionRecorder interface {
 	MHACap(q, k, v, out buffer, sq, sk, dim, heads, kvHeads, dk, causal, window int, scale, cap float32) error
 }

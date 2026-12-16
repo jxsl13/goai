@@ -109,7 +109,7 @@ func hybridScratchBytes(model *nlp.QuantQwen35) (row, fixed int64) {
 	return row, row + 4*int64(c.Vocab) + 2*int64(c.RopeDim)
 }
 
-func qwen35ScratchWidths(c nlp.Qwen35Config, layers []*nlp.QuantQwen35Layer) [11]int {
+func qwen35ScratchWidths(c nlp.Qwen35Config, layers []*nlp.QuantQwen35Layer) [qwen35ScratchCount]int {
 	q, key, value := c.Heads*c.HeadDim, c.KeyHeads*c.StateDim, c.ValueHeads*c.StateDim
 	var qkv, z int
 	for _, layer := range layers {
@@ -123,5 +123,5 @@ func qwen35ScratchWidths(c nlp.Qwen35Config, layers []*nlp.QuantQwen35Layer) [11
 			qkv, z = max(qkv, 2*key+value), value
 		}
 	}
-	return [11]int{2 * q, q, qkv, z, 2 * c.ValueHeads, key, key, value, c.ValueHeads, c.ValueHeads, value}
+	return [qwen35ScratchCount]int{2 * q, qkv, z, 2 * c.ValueHeads, key, key, value, c.ValueHeads, c.ValueHeads, value}
 }
