@@ -182,15 +182,42 @@ func TestMakePlanQ8AndBudgetOverrides(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p.PoolBytes != 0 || p.Admission.Adaptive || p.Admission.MinStreamTPS != 12 || p.Capacity != 1 {
+	// Q8 pages take 34 bytes per channel where binary16 takes 64.
+	if p.PoolBytes != p.PoolTokens*m.KVBytes(true) || p.Admission.MinStreamTPS != 12 || p.Capacity < 2 {
 		t.Fatalf("Q8 or floor override was ignored: %+v", p)
 	}
 	if !strings.Contains(p.Reasons[0], "0.50 GiB host margin") {
 		t.Errorf("override margin was ignored: %v", p.Reasons)
 	}
+	// When memory bounds the pool, the same budget holds 1.88 times the tokens.
+	tight := m
+	tight.Weights = 11 * gib
+	q8, err := MakePlan(planningHost(16), tight, nil, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.planning.q8KV = false
+	f16, err := MakePlan(planningHost(16), tight, nil, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f16.PoolBytes != f16.PoolTokens*m.KVBytes(false) || q8.PoolTokens*10 < f16.PoolTokens*18 {
+		t.Fatalf("Q8 pool holds %d tokens, binary16 %d", q8.PoolTokens, f16.PoolTokens)
+	}
+	cfg.planning.q8KV = true
+	// Without the shared pool, Q8 is the contiguous single-sequence cache.
+	cfg.userSet["kv-unified"] = true
+	contiguous, err := MakePlan(planningHost(16), m, nil, cfg)
+	if err != nil || contiguous.PoolBytes != 0 || contiguous.Capacity != 1 || contiguous.Admission.Adaptive {
+		t.Fatalf("contiguous Q8 plan: %+v, %v", contiguous, err)
+	}
 	cfg.parallel = 2
 	if _, err := MakePlan(planningHost(16), m, nil, cfg); err == nil {
-		t.Fatal("accepted multiple sequences with standalone Q8 KV")
+		t.Fatal("accepted multiple sequences with a contiguous Q8 KV cache")
+	}
+	delete(cfg.userSet, "kv-unified")
+	if p, err := MakePlan(planningHost(16), m, nil, cfg); err != nil || p.Capacity != 2 || p.PoolBytes == 0 {
+		t.Fatalf("Q8 pages with two sequences: %+v, %v", p, err)
 	}
 	cfg.parallel = 1
 	cfg.planning.fitOff = true

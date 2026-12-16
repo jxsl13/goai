@@ -47,7 +47,7 @@ func TestCalibrationProbeFitsLongAnchorAndShortGrid(t *testing.T) {
 	model := plannerFixture(t)
 	perToken := model.KVBytes(false)
 	plan := Plan{Capacity: 128, MaxContext: 40960, PoolTokens: 100000, PoolBytes: 100000 * perToken}
-	got := calibrationProbePlan(plan, model)
+	got := calibrationProbePlan(plan, perToken)
 	if got.Capacity != 64 || got.MaxContext != 16416 || got.PoolBytes != (plan.PoolTokens-int64(plan.MaxContext))*perToken {
 		t.Fatalf("unexpected calibration pool: %+v", got)
 	}
@@ -64,7 +64,7 @@ func TestCalibrationProbeFitsLongAnchorAndShortGrid(t *testing.T) {
 	} {
 		pool := int64(tc.pool)
 		plan := Plan{Capacity: tc.slots, MaxContext: tc.context, PoolTokens: pool, PoolBytes: pool * perToken}
-		got := calibrationProbePlan(plan, model)
+		got := calibrationProbePlan(plan, perToken)
 		if got.MaxContext != tc.wantContext || got.PoolTokens != int64(tc.wantPool) || got.PoolBytes != int64(tc.wantPool)*perToken {
 			t.Fatalf("slots=%d context=%d: probe context=%d pool=%d", tc.slots, tc.context, got.MaxContext, got.PoolBytes/perToken)
 		}
@@ -343,5 +343,35 @@ func TestCalibratedPoolSurvivesTransientPeak(t *testing.T) {
 	_, short := live(81888)
 	if got := stablePool(m, req, two, short.PoolBytes); got != two {
 		t.Fatalf("missed second full context: %+v", got)
+	}
+}
+
+func TestCalibratedQ8PoolAndProbe(t *testing.T) {
+	m := plannerFixture(t)
+	m.TrainedContext = 40960
+	perToken := m.KVBytes(true)
+	if perToken <= 0 || perToken >= m.KVBytes(false) {
+		t.Fatal("fixture needs compact Q8 KV")
+	}
+	const tokens = 65536
+	// Make the live fit one page larger than the cached preference.
+	req := gpu.MetalMemoryRequest{Paged: true, Q8: true, Slots: 16, Context: m.TrainedContext, PoolTokens: tokens + 32, ScratchRows: 512}
+	budget, err := minimumMetalBudget(m, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Budget, req.PoolTokens, req.Context = budget, 0, 0
+	live, err := m.PlanMetalMemory(req)
+	if err != nil || live.PoolTokens != tokens+32 {
+		t.Fatalf("live fit %+v: %v", live, err)
+	}
+	cached := stablePool(m, req, live, tokens*perToken)
+	if cached.PoolTokens != tokens || cached.Context != m.TrainedContext {
+		t.Errorf("Q8 preference ignored: %+v", cached)
+	}
+	plan := Plan{Capacity: 16, MaxContext: m.TrainedContext, PoolTokens: tokens, PoolBytes: tokens * perToken}
+	probe := calibrationProbePlan(plan, perToken)
+	if probe.PoolBytes != probe.PoolTokens*perToken || probe.PoolTokens != tokens-int64(m.TrainedContext) {
+		t.Errorf("Q8 probe reserves %d bytes for %d tokens at %d bytes each", probe.PoolBytes, probe.PoolTokens, perToken)
 	}
 }

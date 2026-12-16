@@ -321,3 +321,41 @@ func TestMetalKVDiskSeparatesAdapterWeights(t *testing.T) {
 	}
 	sameDiskLogits(t, "same adapter", warm, cold)
 }
+
+// Q8 pages round-trip through the disk cache, and a binary16 pool never
+// loads them: the two formats store different bytes for one prefix.
+func TestMetalKVDiskCacheStoresQ8Pages(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires Metal tier-2 argument buffers")
+	}
+	cfg := nlp.LlamaConfig{Vocab: 128, Ctx: 256, Dim: 512, Heads: 4, KVHeads: 2, Layers: 2, Hidden: 1024, Eps: 1e-5, RopeBase: 10000}
+	raw := mappedLlamaFixtureWith(t, cfg, nil)
+	prompt := diskPrompt(3*metalKVPageTokens + 5)
+	dir := t.TempDir()
+	cold := runDiskPrompt(t, raw, prompt, WithMetalKVQ8())
+	runDiskPrompt(t, raw, prompt, WithMetalKVQ8(), WithMetalKVDiskCache(dir, 0, 0))
+	files := diskFiles(t, dir)
+	if len(files) != 3 {
+		t.Fatalf("closing wrote %d page files, want 3", len(files))
+	}
+	info, err := os.Stat(files[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Two layers, K and V, 34 bytes per channel of a 256-wide KV row.
+	if pages := int64(2 * 2 * 34 * 256); info.Size() < pages || info.Size() > pages+256 {
+		t.Fatalf("Q8 page file holds %d bytes, want %d plus a header", info.Size(), pages)
+	}
+	warm := runDiskPrompt(t, raw, prompt, WithMetalKVQ8(), WithMetalKVDiskCache(dir, 0, 0))
+	if warm.cached != 3*metalKVPageTokens {
+		t.Fatalf("restart reused %d Q8 tokens", warm.cached)
+	}
+	sameDiskLogits(t, "warm Q8", warm, cold)
+	if binary16 := runDiskPrompt(t, raw, prompt, WithMetalKVDiskCache(dir, 0, 0)); binary16.cached != 0 {
+		t.Fatalf("a binary16 pool loaded %d tokens of Q8 pages", binary16.cached)
+	}
+	// Sharing the directory must not discard the other format's files.
+	if again := runDiskPrompt(t, raw, prompt, WithMetalKVQ8(), WithMetalKVDiskCache(dir, 0, 0)); again.cached != 3*metalKVPageTokens {
+		t.Fatalf("after a binary16 run, Q8 reused %d tokens", again.cached)
+	}
+}

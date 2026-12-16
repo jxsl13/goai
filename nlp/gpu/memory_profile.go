@@ -38,6 +38,9 @@ type ModelMemory struct {
 	Batchable bool
 	// SupportsQ8KV reports whether the decoder can store its KV cache in Q8.
 	SupportsQ8KV bool
+	// SupportsPagedQ8KV reports whether the shared paged pool can store Q8
+	// pages, see [WithMetalKVQ8].
+	SupportsPagedQ8KV bool
 	// Draft describes the optional embedded next-token predictor.
 	Draft *DraftMemory
 
@@ -89,6 +92,8 @@ func ProfileGGUF(raw *gguf.RawFileHandle, options ...MetalBatchOption) (ModelMem
 		return ModelMemory{}, err
 	}
 	memory.Batchable = MetalSupportsBatching(memory.architecture) && !memory.f32KV
+	_, q8 := memory.KVPerToken[kvQ8]
+	memory.SupportsPagedQ8KV = memory.Batchable && q8 && len(memory.windowKV) == 0
 	if len(config.controlVector) > 0 {
 		if !memory.Batchable {
 			return ModelMemory{}, fmt.Errorf("nlp/gpu: control vectors require a batched Metal decoder")
@@ -298,7 +303,7 @@ func denseMemoryProfile(raw *gguf.RawFileHandle, model *nlp.QuantLlama, adapters
 		heads = c.Heads
 	}
 	var err error
-	m.KVPerToken, err = memoryKVByStorage(heads, width, len(model.Blocks), false)
+	m.KVPerToken, err = memoryKVByStorage(heads, width, len(model.Blocks), compactKVHead(width))
 	m.f32KV = !compactKVHead(width)
 	if err != nil || width < 1 || c.Heads < 1 || c.Heads > math.MaxInt32/width {
 		return ModelMemory{}, fmt.Errorf("nlp/gpu: invalid dense memory geometry")

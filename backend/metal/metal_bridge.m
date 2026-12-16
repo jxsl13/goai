@@ -7974,10 +7974,10 @@ static BOOL encode_m2_flash_mm_variant(void *rec, void *qh, void *kh, void *vh, 
 
     bool q8KV = quantizedValues != 0;
     bool banded = radius > 0;
-    unsigned cacheKind = banded ? 4 : paged ? 3 : (q8KV ? 2 : (unsigned)halfKV);
+    unsigned cacheKind = banded ? 4 : paged ? (q8KV ? 5 : 3) : (q8KV ? 2 : (unsigned)halfKV);
     unsigned groupConfig = cachedGroup ? 1 + __builtin_ctz(cachedGroup) : 0;
-    static dispatch_once_t init[2][2][2][5][5][4], mergeInit[5];
-    static id<MTLComputePipelineState> pipelines[2][2][2][5][5][4], merges[5];
+    static dispatch_once_t init[2][2][2][6][5][4], mergeInit[5];
+    static id<MTLComputePipelineState> pipelines[2][2][2][6][5][4], merges[5];
     dispatch_once(&init[large][aligned][ordered][cacheKind][config][groupConfig], ^{
         MTLFunctionConstantValues *constants = [MTLFunctionConstantValues new];
         [constants setConstantValue:&halfKV type:MTLDataTypeBool atIndex:2];
@@ -8020,7 +8020,7 @@ static BOOL encode_m2_flash_mm_variant(void *rec, void *qh, void *kh, void *vh, 
     struct { uint32_t queries, keys, heads, kvHeads, parts; int32_t causal; float scale; uint32_t quantizedValues, queryStride, radius; }
         shape = {sq, sk, heads, kvHeads, parts, causal, scale, quantizedValues, queryStride, radius};
     if (parts > 1) recorder_memory_barrier(rec);
-    NSString *label = paged ? @"mha.paged.f16.flash_mm" : cachedGroup ? @"mha.f16kv.cached_wide" : q8KV ? @"mha.q8kv.flash_mm" : (halfKV ? @"mha.f16kv.flash_mm" :
+    NSString *label = paged ? (q8KV ? @"mha.paged.q8.flash_mm" : @"mha.paged.f16.flash_mm") : cachedGroup ? @"mha.f16kv.cached_wide" : q8KV ? @"mha.q8kv.flash_mm" : (halfKV ? @"mha.f16kv.flash_mm" :
         (dk == 128 ? @"mha.flash_mm128" : @"mha.flash_mm"));
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, label);
     [enc setComputePipelineState:pipe];
@@ -12697,14 +12697,14 @@ static id<MTLComputePipelineState> batched_half_attention_pipeline(int dk) {
 static void encode_half_batch_compact(void *rec, id<MTLComputePipelineState> pipe,
     void *q, void *k, void *v, void *out, const struct PagedFlashKV *paged,
     const uint32_t *states, id<MTLBuffer> stateBuffer, int first, int rows, int maxKeys, int heads, int kvHeads, int dk,
-    int qStride, int tableStride, int window, float scale) {
+    int qStride, int tableStride, int window, float scale, bool q8) {
     size_t chunks = MIN((size_t)(dk == 128 ? 16 : 8), pipe.maxTotalThreadsPerThreadgroup/32);
     int visible = window == 0 ? maxKeys : MIN(window, maxKeys);
     chunks = MIN(chunks, 1 + (size_t)(visible-1)/gSplitKPerChunk);
     struct CompactKVShape shape = {rows, maxKeys, heads, kvHeads, (uint32_t)chunks, 0, 0, scale, 0};
     uint32_t strides[4] = {qStride, tableStride, window, 0};
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec,
-        paged ? @"mha.paged.f16.attention" : @"mha.batch.f16.attention");
+        paged ? (q8 ? @"mha.paged.q8.attention" : @"mha.paged.f16.attention") : @"mha.batch.f16.attention");
     [enc setComputePipelineState:pipe];
     [enc setBuffer:(__bridge id<MTLBuffer>)q offset:(NSUInteger)first*qStride*sizeof(float) atIndex:0];
     if (paged) {
@@ -12730,7 +12730,7 @@ static void encode_half_batch_compact(void *rec, id<MTLComputePipelineState> pip
 static void encode_half_batch_attention(void *rec, id<MTLComputePipelineState> compact,
     void *q, void *k, void *v, void *out, struct PagedFlashKV *paged, const uint32_t *states, id<MTLBuffer> stateBuffer,
     int rows, int maxKeys, int heads, int kvHeads, int dk, int qStride, int tableStride, int window,
-    float scale, bool tiledPrefill) {
+    float scale, bool tiledPrefill, bool q8) {
     int compactStart = 0;
     // A partially filled query tile pays off once the paged kernel can
     // partition a long prefix. Smaller spans keep the compact dispatch.
@@ -12750,15 +12750,18 @@ static void encode_half_batch_attention(void *rec, id<MTLComputePipelineState> c
                 int group = heads / kvHeads;
                 uint16_t reuse = (dk == 128 || dk == 256) && queries >= 64 && position >= 256
                     ? (group % 4 == 0 ? 4 : group % 2 == 0 ? 2 : 1) : 0;
+                // Paged Q8 tiles locate each page's scales themselves; a nonzero
+                // offset only selects the Q8 loader.
+                uint32_t quantized = q8 ? 1 : 0;
                 BOOL tiled = encode_m2_flash_mm_variant(rec, q, k, v, out, queries, keys, heads, kvHeads, 1,
-                    scale, false, true, dk, 0, reuse, qOffset, cacheOffset, outOffset, qStride, paged, 0);
+                    scale, false, true, dk, quantized, reuse, qOffset, cacheOffset, outOffset, qStride, paged, 0);
                 if (!tiled && reuse)
                     tiled = encode_m2_flash_mm_variant(rec, q, k, v, out, queries, keys, heads, kvHeads, 1,
-                        scale, false, true, dk, 0, 0, qOffset, cacheOffset, outOffset, qStride, paged, 0);
+                        scale, false, true, dk, quantized, 0, qOffset, cacheOffset, outOffset, qStride, paged, 0);
                 if (tiled) {
                     if (first > compactStart)
                         encode_half_batch_compact(rec, compact, q, k, v, out, paged, states, stateBuffer, compactStart,
-                            first-compactStart, maxKeys, heads, kvHeads, dk, qStride, tableStride, window, scale);
+                            first-compactStart, maxKeys, heads, kvHeads, dk, qStride, tableStride, window, scale, q8);
                     compactStart = end;
                 }
             }
@@ -12767,7 +12770,7 @@ static void encode_half_batch_attention(void *rec, id<MTLComputePipelineState> c
     }
     if (rows > compactStart)
         encode_half_batch_compact(rec, compact, q, k, v, out, paged, states, stateBuffer, compactStart,
-            rows-compactStart, maxKeys, heads, kvHeads, dk, qStride, tableStride, window, scale);
+            rows-compactStart, maxKeys, heads, kvHeads, dk, qStride, tableStride, window, scale, q8);
 }
 
 int mtl_recorder_dense_batch_attn(void *rec, void *q, void *k, void *v, void *inv, void *kc, void *vc, void *out,
@@ -12795,7 +12798,7 @@ int mtl_recorder_dense_batch_attn(void *rec, void *q, void *k, void *v, void *in
     recorder_memory_barrier(rec);
 
     encode_half_batch_attention(rec, attention, q, kc, vc, out, NULL, states, nil,
-        rows, maxKeys, heads, kvHeads, dk, qStride, 0, window, scale, tiledPrefill);
+        rows, maxKeys, heads, kvHeads, dk, qStride, 0, window, scale, tiledPrefill, false);
     return 0;
 }
 
@@ -12806,38 +12809,41 @@ int mtl_paged_f16kv_available(void) {
     return 0;
 }
 
-static id<MTLComputePipelineState> paged_half_attention_pipeline(int dk) {
+static id<MTLComputePipelineState> paged_attention_pipeline(int dk, bool q8) {
     int config = compact_kv_config(dk);
     if (config < 0 || !ensure_compact_kv_library()) return nil;
-    static dispatch_once_t init[4];
-    static id<MTLComputePipelineState> pipelines[4];
-    dispatch_once(&init[config], ^{
+    static dispatch_once_t init[2][4];
+    static id<MTLComputePipelineState> pipelines[2][4];
+    dispatch_once(&init[q8][config], ^{
         uint16_t width = dk;
-        bool byteCache = false;
+        bool byteCache = q8;
         MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
         [values setConstantValue:&width type:MTLDataTypeUShort atIndex:0];
         [values setConstantValue:&byteCache type:MTLDataTypeBool atIndex:1];
         id<MTLFunction> fn = [compactKVLibrary newFunctionWithName:@"mha_paged_half_batch"
                                                     constantValues:values error:NULL];
-        if (fn) pipelines[config] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+        if (fn) pipelines[q8][config] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
-    id<MTLComputePipelineState> pipe = pipelines[config];
+    id<MTLComputePipelineState> pipe = pipelines[q8][config];
     return pipe.threadExecutionWidth == 32 ? pipe : nil;
 }
 
 int mtl_recorder_paged_batch_attn(void *rec, void *q, void *k, void *v, void *inv, void *out, void *table,
     const uintptr_t *slabs, int slabCount, const uint32_t *states, int rows, int maxKeys, int heads, int kvHeads,
     int dk, int rotaryDim, int qStride, int kvStride, int kOffset, int vOffset, int tableStride, int window,
-    float posDiv, float scale, float rotaryGain, int interleaved, int tiledPrefill, int barrierBefore) {
+    float posDiv, float scale, float rotaryGain, int interleaved, int tiledPrefill, int q8, int barrierBefore) {
     if (!mtl_paged_f16kv_available() || !ensure_compact_kv_library()) return -5;
-    id<MTLComputePipelineState> attention = heads > 0 ? paged_half_attention_pipeline(dk) : nil;
-    static dispatch_once_t init;
-    static id<MTLComputePipelineState> append;
-    dispatch_once(&init, ^{
-        id<MTLFunction> fn = [compactKVLibrary newFunctionWithName:@"rope_append_paged_half_batch"];
-        if (fn) append = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    if (q8 && dk % 32 != 0) return -5;
+    id<MTLComputePipelineState> attention = heads > 0 ? paged_attention_pipeline(dk, q8 != 0) : nil;
+    static dispatch_once_t init[2];
+    static id<MTLComputePipelineState> appends[2];
+    dispatch_once(&init[q8 != 0], ^{
+        NSString *name = q8 ? @"rope_append_paged_q8_batch" : @"rope_append_paged_half_batch";
+        id<MTLFunction> fn = [compactKVLibrary newFunctionWithName:name];
+        if (fn) appends[q8 != 0] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
-    if ((heads > 0 && !attention) || append.maxTotalThreadsPerThreadgroup < 128) return -5;
+    id<MTLComputePipelineState> append = appends[q8 != 0];
+    if ((heads > 0 && !attention) || append.maxTotalThreadsPerThreadgroup < 128 || append.threadExecutionWidth != 32) return -5;
     // Inline up to 64 slab pairs (1 KiB). Larger pools keep one shared
     // buffer for the append and every attention dispatch in this layer.
     uint64_t local[128];
@@ -12865,7 +12871,7 @@ int mtl_recorder_paged_batch_attn(void *rec, void *q, void *k, void *v, void *in
     struct { uint32_t qStride, kStride, vStride, kOffset, vOffset, heads, kvHeads, dk, rotaryDim; float posDiv, gain; uint32_t interleaved; }
         rotary = {qStride, kvStride, kvStride, kOffset, vOffset, heads, kvHeads, dk, rotaryDim, posDiv, rotaryGain, interleaved};
     uint32_t stride = tableStride;
-    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"mha.paged.f16.rope_append");
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, q8 ? @"mha.paged.q8.rope_append" : @"mha.paged.f16.rope_append");
     [enc setComputePipelineState:append];
     for (int i = 0; i < slabCount*2; i++) [enc useResource:(__bridge id<MTLBuffer>)((void *)slabs[i]) usage:MTLResourceUsageWrite];
     // Append-only dispatches have no query lanes. Bind a live buffer for the unused argument.
@@ -12880,14 +12886,21 @@ int mtl_recorder_paged_batch_attn(void *rec, void *q, void *k, void *v, void *in
     if (stateBuffer) [enc setBuffer:stateBuffer offset:0 atIndex:7];
     else [enc setBytes:states length:stateBytes atIndex:7];
     [enc setBytes:&stride length:sizeof(stride) atIndex:8];
-    [enc dispatchThreads:MTLSizeMake((size_t)(heads + kvHeads)*dk/2, rows, 1)
-        threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+    if (q8) {
+        // One 32-lane group per block of 32 K/V channels; leading groups rotate query pairs.
+        size_t queryGroups = ((size_t)heads*dk/2 + 31) / 32;
+        [enc dispatchThreadgroups:MTLSizeMake(queryGroups + (size_t)kvHeads*dk/32, rows, 1)
+            threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+    } else {
+        [enc dispatchThreads:MTLSizeMake((size_t)(heads + kvHeads)*dk/2, rows, 1)
+            threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+    }
     recorder_end_compute_encoder(rec, enc);
     if (heads == 0) return 0;
     recorder_memory_barrier(rec);
 
     encode_half_batch_attention(rec, attention, q, NULL, NULL, out, &paged, states, stateBuffer,
-        rows, maxKeys, heads, kvHeads, dk, qStride, tableStride, window, scale, tiledPrefill);
+        rows, maxKeys, heads, kvHeads, dk, qStride, tableStride, window, scale, tiledPrefill, q8 != 0);
     return 0;
 }
 

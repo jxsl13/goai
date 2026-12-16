@@ -173,9 +173,12 @@ func newQuantMetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, sequences int,
 	switch storage {
 	case kvF16:
 		ops.kvStorage = kvF16
+		if layout.q8 {
+			ops.kvStorage = kvQ8
+		}
 		ops.newKVBuffer = func(n int) (gpudecode.Buffer, error) {
 			if layout.seed > 0 {
-				return dev.NewDecodeF16KVBuffer(layout.seed * metalKVPageTokens * (n / model.Config.Ctx))
+				return layout.newBuffer(dev, layout.seed*metalKVPageTokens*(n/model.Config.Ctx))
 			}
 			if n < 1 || n > math.MaxInt32/sequences {
 				return nil, fmt.Errorf("nlp/gpu: Metal KV cache for %d sequences exceeds buffer limits", sequences)

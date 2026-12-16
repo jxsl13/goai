@@ -24,6 +24,7 @@ type metalBatchConfig struct {
 	weightCache *bool
 	pagedBytes  int64
 	pagedTokens int
+	q8KV        bool
 	lora        []metalLoRAAdapter
 	// controlVector holds one residual-stream direction per layer.
 	controlVector [][]float32
@@ -42,6 +43,14 @@ func WithMetalKVPoolBytes(bytes int64) MetalBatchOption {
 // rounds the capacity up to an attention page. Zero uses contiguous KV.
 func WithMetalKVPoolTokens(tokens int) MetalBatchOption {
 	return func(cfg *metalBatchConfig) { cfg.pagedTokens = tokens }
+}
+
+// WithMetalKVQ8 stores the paged KV pool as signed bytes with one binary16
+// scale per 32 channels, 53.125% of the binary16 pool bytes, so the same
+// budget holds 1.88 times the tokens. It needs [WithMetalKVPoolBytes] or
+// [WithMetalKVPoolTokens]. Quantization can change logits and generated text.
+func WithMetalKVQ8() MetalBatchOption {
+	return func(cfg *metalBatchConfig) { cfg.q8KV = true }
 }
 
 // WithMetalBatchWeightCache selects whether batched Metal projections may
@@ -64,20 +73,64 @@ func (cfg metalBatchConfig) usesPagedKV() bool {
 type metalKVLayout struct {
 	pages, seed, extent int
 	reserved            int64
+	// q8 stores each page as signed bytes plus one binary16 scale per 32 channels.
+	q8 bool
 }
 
 func (cfg metalBatchConfig) poolLayout(kvHeads, headDim, attentionLayers int) (metalKVLayout, error) {
 	if !cfg.usesPagedKV() {
+		if cfg.q8KV {
+			return metalKVLayout{}, fmt.Errorf("nlp/gpu: Q8 Metal KV needs a paged KV pool")
+		}
 		return metalKVLayout{}, nil
 	}
+	// Each binary16 channel takes two bytes per token in K and in V. A Q8
+	// page takes 34 bytes per channel in each: 32 bytes and one scale.
 	pageBytes := int64(metalKVPageTokens) * int64(kvHeads) * int64(headDim) * 4 * int64(attentionLayers)
+	if cfg.q8KV {
+		pageBytes = metalKVPageBytesQ8 * int64(kvHeads) * int64(headDim) * int64(attentionLayers)
+	}
 	pages, reserved, err := metalPoolPages(int64(cfg.pagedTokens), cfg.pagedBytes, pageBytes)
 	if err != nil {
 		return metalKVLayout{}, err
 	}
 	extent := metalKVExtentPages(pageBytes)
 	seed := min(pages, metalKVSeedPages, extent)
-	return metalKVLayout{pages: pages, seed: seed, extent: extent, reserved: reserved}, nil
+	return metalKVLayout{pages: pages, seed: seed, extent: extent, reserved: reserved, q8: cfg.q8KV}, nil
+}
+
+// metalKVPageBytesQ8 is the size of one Q8 page per KV channel and layer:
+// 32 bytes plus one binary16 scale, in both K and V.
+const metalKVPageBytesQ8 = 2 * 34
+
+// useStorage points a decoder's seed slabs at the layout's page storage.
+// Binary16 pools keep the configured allocator.
+func (layout metalKVLayout) useStorage(ops *backendOps, dev any) {
+	if !layout.q8 {
+		return
+	}
+	ops.kvStorage = kvQ8
+	ops.newKVBuffer = func(n int) (gpudecode.Buffer, error) { return layout.newBuffer(dev, n) }
+}
+
+// newBuffer allocates n values of the layout's page storage.
+func (layout metalKVLayout) newBuffer(dev any, n int) (gpudecode.Buffer, error) {
+	if layout.q8 {
+		factory, ok := dev.(interface {
+			NewDecodePagedQ8KVBuffer(int) (gpudecode.Buffer, error)
+		})
+		if !ok {
+			return nil, fmt.Errorf("nlp/gpu: Metal driver has no paged Q8 KV allocator")
+		}
+		return factory.NewDecodePagedQ8KVBuffer(n)
+	}
+	factory, ok := dev.(interface {
+		NewDecodeF16KVBuffer(int) (gpudecode.Buffer, error)
+	})
+	if !ok {
+		return nil, fmt.Errorf("nlp/gpu: Metal driver has no binary16 KV allocator")
+	}
+	return factory.NewDecodeF16KVBuffer(n)
 }
 
 func (layout metalKVLayout) shaderPage(id uint32) uint32 {
@@ -125,6 +178,59 @@ type metalPagedAttention interface {
 		heads, kvHeads, dk, rotaryDim, qStride, kvStride, kOff, vOff, tableStride, window int, posDiv, scale, rotaryGain float32, interleaved, tiledPrefill bool) error
 }
 
+type metalPagedQ8KVAppender interface {
+	RecordPagedKVQ8(k, v, inv, table buffer, slabs []buffer, states []uint32,
+		kvHeads, dk, rotaryDim, kvStride, kOff, vOff, tableStride int, posDiv, rotaryGain float32, interleaved bool) error
+}
+
+type metalPagedQ8Attention interface {
+	RecordPagedAttentionQ8KV(q, k, v, inv, out, table buffer, slabs []buffer, states []uint32,
+		heads, kvHeads, dk, rotaryDim, qStride, kvStride, kOff, vOff, tableStride, window int, posDiv, scale, rotaryGain float32, interleaved, tiledPrefill bool) error
+}
+
+// metalPagedAppend rotates and stores keys and values without attention.
+type metalPagedAppend func(k, v, inv, table buffer, slabs []buffer, states []uint32,
+	kvHeads, dk, rotaryDim, kvStride, kOff, vOff, tableStride int, posDiv, rotaryGain float32, interleaved bool) error
+
+// metalPagedAttend appends keys and values, then attends over each row's pages.
+type metalPagedAttend func(q, k, v, inv, out, table buffer, slabs []buffer, states []uint32,
+	heads, kvHeads, dk, rotaryDim, qStride, kvStride, kOff, vOff, tableStride, window int, posDiv, scale, rotaryGain float32, interleaved, tiledPrefill bool) error
+
+// appender returns r's KV-only append for the pool's page storage.
+func (p *metalPagedKV) appender(r recorder) (metalPagedAppend, bool) {
+	if p.layout.q8 {
+		if a, ok := r.(metalPagedQ8KVAppender); ok {
+			return a.RecordPagedKVQ8, true
+		}
+		return nil, false
+	}
+	if a, ok := r.(metalPagedKVAppender); ok {
+		return a.RecordPagedKVF16, true
+	}
+	return nil, false
+}
+
+// Keep the method-value selection inline so each attention layer can
+// call its recorder without allocating a bound method on the heap.
+var (
+	errNoPagedQ8  = errors.New("nlp/gpu: Metal recorder lacks paged Q8 attention")
+	errNoPagedF16 = errors.New("nlp/gpu: Metal recorder lacks paged binary16 attention")
+)
+
+// attention returns r's paged attention for the pool's page storage.
+func (p *metalPagedKV) attention(r recorder) (metalPagedAttend, error) {
+	if p.layout.q8 {
+		if a, ok := r.(metalPagedQ8Attention); ok {
+			return a.RecordPagedAttentionQ8KV, nil
+		}
+		return nil, errNoPagedQ8
+	}
+	if a, ok := r.(metalPagedAttention); ok {
+		return a.RecordPagedAttentionF16KV, nil
+	}
+	return nil, errNoPagedF16
+}
+
 // All attention layers share physical page IDs. Each layer owns its paired
 // K/V slabs, and a slot's table maps logical blocks to physical page IDs.
 type metalPagedKV struct {
@@ -160,9 +266,10 @@ func newMetalPagedKV(d *Decoder, slots int, layout metalKVLayout) (*metalPagedKV
 	p := &metalPagedKV{
 		layout: layout, stride: metalKVPages(d.maxLen),
 		pages: make([][]uint32, slots), slabs: make([][]buffer, len(d.blocks)),
-		ends: make([]int, slots), alloc: dev.NewDecodeF16KVBuffer,
+		ends:   make([]int, slots),
 		byHash: make(map[metalKVHash]*metalCachedPage),
 	}
+	p.alloc = func(n int) (buffer, error) { return layout.newBuffer(dev, n) }
 	if pressure, ok := dev.(interface{ PagedKVMemoryPressure() bool }); ok {
 		p.growthPaused = pressure.PagedKVMemoryPressure
 		// Subscribe before the first request can grow the pool.

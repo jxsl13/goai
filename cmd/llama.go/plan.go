@@ -118,17 +118,10 @@ func MakePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, us
 	if user.parallel < 1 && user.planning.slotCeiling > 0 {
 		maxSlots = min(maxSlots, user.planning.slotCeiling)
 	}
-	if user.planning.q8KV && user.parallel > 1 {
-		return Plan{}, fmt.Errorf("llama.go: Q8 Metal KV currently requires one sequence")
-	}
-	if user.planning.q8KV {
-		maxSlots = 1
-		plan.Admission.Adaptive = false
-	}
 	if user.userSet["kv-unified"] && !user.unifiedKV && user.kvPoolBytes > 0 {
 		return Plan{}, fmt.Errorf("llama.go: --kv-pool-bytes requires shared KV")
 	}
-	paged := model.Batchable && !user.planning.q8KV
+	paged := model.Batchable
 	if user.userSet["kv-unified"] {
 		paged = user.unifiedKV
 	}
@@ -139,8 +132,21 @@ func MakePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, us
 		}
 		paged = false
 	}
-	if paged && (!model.Batchable || user.planning.q8KV) {
-		return Plan{}, fmt.Errorf("llama.go: shared Metal KV requires a batching architecture and binary16 KV")
+	if paged && !model.Batchable {
+		return Plan{}, fmt.Errorf("llama.go: shared Metal KV requires a batching architecture")
+	}
+	if user.planning.q8KV {
+		switch {
+		case paged && !model.SupportsPagedQ8KV:
+			return Plan{}, fmt.Errorf("llama.go: this model cannot store Q8 pages in the shared Metal KV pool")
+		case !paged && !model.SupportsQ8KV:
+			return Plan{}, fmt.Errorf("llama.go: a contiguous Q8 KV cache needs a Qwen3.5 model, keep the shared KV pool")
+		case !paged && user.parallel > 1:
+			return Plan{}, fmt.Errorf("llama.go: a contiguous Q8 KV cache serves one sequence, keep the shared KV pool for --parallel")
+		case !paged:
+			maxSlots = 1
+			plan.Admission.Adaptive = false
+		}
 	}
 
 	if plan.Speculation == gpu.SpeculativeDraft {
@@ -250,7 +256,7 @@ func stablePool(model gpu.ModelMemory, req gpu.MetalMemoryRequest, fit gpu.Metal
 	// When memory recovers enough for a full context, keep the full
 	// request and round only the surplus down to 256 MiB extents.
 	// This leaves room for small VM fluctuations on the next launch.
-	perToken := model.KVBytes(false)
+	perToken := model.KVBytes(req.Q8)
 	if fit.Context == model.TrainedContext && previous/perToken < int64(fit.Context) {
 		full := int64(fit.Context) * perToken
 		const extent = 256 << 20
@@ -475,7 +481,7 @@ search:
 	if failed.Context == 0 {
 		failed.Context = minimum
 	}
-	allowQ8 := !user.unifiedKV && user.kvPoolBytes == 0 && user.speculative != gpu.SpeculativeMTP
+	allowQ8 := user.speculative != gpu.SpeculativeMTP
 	return gpu.MetalMemoryRequest{}, gpu.MetalMemoryCapacity{}, memoryPlanError(model, failed, last, allowQ8)
 }
 
@@ -531,11 +537,10 @@ func memoryPlanError(model gpu.ModelMemory, request gpu.MetalMemoryRequest, fail
 		return fmt.Errorf("llama.go: %w", failure)
 	}
 	hint := "use a smaller quant"
-	if allowQ8 && model.SupportsQ8KV && !request.Q8 && request.Slots == 1 {
+	if q8 := request.Paged && model.SupportsPagedQ8KV || !request.Paged && model.SupportsQ8KV && request.Slots == 1; allowQ8 && q8 && !request.Q8 {
 		alternate := request
 		alternate.Budget = original
-		alternate.Q8, alternate.Paged = true, false
-		alternate.PoolBytes, alternate.PoolTokens = 0, 0
+		alternate.Q8 = true
 		if alternate.Context == 0 {
 			alternate.Context = model.TrainedContext
 		}

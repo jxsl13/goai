@@ -103,6 +103,7 @@ func newGemma3Decoder(raw *gguf.RawFileHandle, limit, slots int, pool metalBatch
 	if _, err := memory.fitContext(limit, c.Context, slots, ops.kvStorage, budget, known, layout.reserved); err != nil {
 		return nil, err
 	}
+	layout.useStorage(&ops, dev)
 	mapWeight, err := mappedMetalWeights(dev, raw)
 	if err != nil {
 		return nil, err
@@ -219,7 +220,7 @@ func gemma3MemoryProfile(raw *gguf.RawFileHandle, c gemmatext.DenseModel) (Model
 	m := newMemoryProfile(raw, len(c.Layers))
 	m.TrainedContext = c.Context
 	var err error
-	m.KVPerToken, err = memoryKVByStorage(first.KVHeads, first.HeadWidth, len(c.Layers), false)
+	m.KVPerToken, err = memoryKVByStorage(first.KVHeads, first.HeadWidth, len(c.Layers), compactKVHead(first.HeadWidth))
 	m.f32KV = !compactKVHead(first.HeadWidth)
 	if err != nil || first.Heads < 1 || first.Heads > math.MaxInt32/first.HeadWidth {
 		return ModelMemory{}, fmt.Errorf("nlp/gpu: invalid Gemma 3 memory geometry")

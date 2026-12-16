@@ -148,6 +148,12 @@ inline uint slab_token(uint page, uint position) {
     return ((page & 0xFFFFu) << 5) | (position & 31);
 }
 
+// A Q8 page holds 32 token rows of signed bytes, then one binary16 scale
+// for each group of 32 bytes: 34 bytes per channel instead of 64.
+inline uint q8_page_base(uint page, uint width) {
+    return (page & 0xFFFFu) * 34 * width;
+}
+
 // Four, eight or sixteen adjacent lanes consume one K/V vector. Each
 // active lane handles sixteen features regardless of the head dimension.
 template<ushort Dim, bool Split = false, bool Paged = false>
@@ -179,26 +185,39 @@ inline void compact_attention(device const float *q, device const uchar *k,
     float4 sums[4] = {};
     for (uint key = start + lane / lanesPerKey; key < end; key += 32 / lanesPerKey) {
         uint at = (key * p.kvHeads + kvHead) * Dim + feature;
+        uint scaleAt = at / 32;
         device const uchar *keySlab = k;
         device const uchar *valueSlab = v;
+        device const half *keyScales = ks;
+        device const half *valueScales = vs;
         if (Paged) {
             uint page = table[key >> 5];
             const device KVSlab &slab = slabs[page >> 16];
             keySlab = (device const uchar *)slab.keys;
             valueSlab = (device const uchar *)slab.values;
-            at = (slab_token(page, key) * p.kvHeads + kvHead) * Dim + feature;
+            if (byteCache) {
+                uint width = p.kvHeads * Dim;
+                uint base = q8_page_base(page, width);
+                uint inPage = (key & 31) * width + kvHead * Dim + feature;
+                at = base + inPage;
+                scaleAt = inPage / 32;
+                keyScales = (device const half *)(keySlab + base + 32 * width);
+                valueScales = (device const half *)(valueSlab + base + 32 * width);
+            } else {
+                at = (slab_token(page, key) * p.kvHeads + kvHead) * Dim + feature;
+            }
         }
         float score = 0.0f;
         uint4 vw = {};
         float valueScale = 1.0f;
         if (feature < Dim) {
             if (byteCache) {
-                uint4 kw = *(device const uint4 *)(k + at);
-                vw = *(device const uint4 *)(v + at);
+                uint4 kw = *(device const uint4 *)(keySlab + at);
+                vw = *(device const uint4 *)(valueSlab + at);
                 score = dot(query[0], q8_values(kw.x)) + dot(query[1], q8_values(kw.y)) +
                         dot(query[2], q8_values(kw.z)) + dot(query[3], q8_values(kw.w));
-                score *= float(ks[at / 32]);
-                valueScale = float(vs[at / 32]);
+                score *= float(keyScales[scaleAt]);
+                valueScale = float(valueScales[scaleAt]);
             } else {
                 device const half4 *keys = (device const half4 *)((device const half *)keySlab + at);
                 score = dot(query[0], float4(keys[0])) + dot(query[1], float4(keys[1])) +
@@ -411,6 +430,61 @@ kernel void rope_append_paged_half_batch(device float *q [[buffer(0)]],
     constant uint2 *sequences [[buffer(7)]], constant uint &tableStride [[buffer(8)]],
     uint2 gid [[thread_position_in_grid]]) {
     append_half_batch<true>(q,k,v,inv,nullptr,nullptr,p,sequences,gid,slabs,tables,tableStride);
+}
+
+// One SIMD group quantizes 32 adjacent K and V channels of one row into
+// its paged Q8 block. Leading groups rotate query pairs in place.
+kernel void rope_append_paged_q8_batch(device float *q [[buffer(0)]],
+    device const float *k [[buffer(1)]], device const float *v [[buffer(2)]],
+    device const float *inv [[buffer(3)]], device const KVSlab *slabs [[buffer(4)]],
+    device const uint *tables [[buffer(5)]], constant BatchedKVAppend &p [[buffer(6)]],
+    constant uint2 *sequences [[buffer(7)]], constant uint &tableStride [[buffer(8)]],
+    uint2 group [[threadgroup_position_in_grid]], ushort lane [[thread_index_in_simdgroup]]) {
+    uint halfDim = p.dim/2, qPairs = p.qHeads*halfDim, qGroups = (qPairs + 31)/32;
+    uint row = group.y, rotaryHalf = p.rotaryDim/2;
+    uint2 state = sequences[row];
+    if (group.x < qGroups) {
+        uint pair = group.x*32 + lane, feature = pair%halfDim;
+        if (pair >= qPairs || feature >= rotaryHalf) return;
+        float angle = (float(state.y)/p.positionDiv)*inv[feature];
+        float cosine = cos(angle)*p.gain, sine = sin(angle)*p.gain;
+        uint real = p.interleaved ? 2*feature : feature;
+        uint imag = p.interleaved ? 1 : rotaryHalf;
+        uint at = row*p.qStride + (pair/halfDim)*p.dim + real;
+        float a = q[at], b = q[at+imag];
+        q[at] = fma(-b,sine,a*cosine);
+        q[at+imag] = fma(a,sine,b*cosine);
+        return;
+    }
+    uint col = (group.x - qGroups)*32 + lane, feature = col%p.dim;
+    uint from = row*p.kStride + p.kOffset;
+    float key = k[from + col];
+    if (feature < p.rotaryDim) {
+        bool imag = p.interleaved ? (feature & 1) != 0 : feature >= rotaryHalf;
+        uint pairFeature = p.interleaved ? feature/2 : feature - (imag ? rotaryHalf : 0);
+        uint partner = p.interleaved ? feature ^ 1 : (imag ? feature - rotaryHalf : feature + rotaryHalf);
+        float other = k[from + col - feature + partner];
+        float angle = (float(state.y)/p.positionDiv)*inv[pairFeature];
+        float cosine = cos(angle)*p.gain, sine = sin(angle)*p.gain;
+        key = imag ? fma(other,sine,key*cosine) : fma(-other,sine,key*cosine);
+    }
+    float value = v[row*p.vStride + p.vOffset + col];
+    float2 peak = float2(simd_max(abs(key)), simd_max(abs(value)));
+    half2 steps = half2(peak / 127.0f);
+    uint page = tables[state.x*tableStride + (state.y >> 5)];
+    const device KVSlab &slab = slabs[page >> 16];
+    uint width = p.kvHeads*p.dim, base = q8_page_base(page, width);
+    uint inPage = (state.y & 31)*width + col;
+    device char *keys = (device char *)slab.keys + base;
+    device char *values = (device char *)slab.values + base;
+    if (lane == 0) {
+        ((device half *)(keys + 32*width))[inPage/32] = steps.x;
+        ((device half *)(values + 32*width))[inPage/32] = steps.y;
+    }
+    float2 reciprocal = select(float2(0), float2(127) / peak, steps != half2(0));
+    float2 rounded = clamp(rint(float2(key, value) * reciprocal), -127.0f, 127.0f);
+    keys[inPage] = char(rounded.x);
+    values[inPage] = char(rounded.y);
 }
 
 struct InterleavedRoPE {

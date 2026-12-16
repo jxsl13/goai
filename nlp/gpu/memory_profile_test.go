@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/jxsl13/goai/format/gguf"
+	"github.com/jxsl13/goai/internal/gemmatext"
 	"github.com/jxsl13/goai/nlp"
 	"github.com/jxsl13/goai/nn"
 	"github.com/jxsl13/goai/tensor"
@@ -29,7 +30,9 @@ func TestDenseProfileContextFit(t *testing.T) {
 		t.Fatal(err)
 	}
 	const kvPerToken = 2 * 2 * 128 * 2 * 2
-	if memory.logitRowBytes != 4*int64(model.Config.Vocab) || memory.KVBytes(false) != kvPerToken || memory.KVBytes(true) != 0 || memory.StatePerStream != 0 ||
+	// Paged Q8 stores one byte per channel plus one binary16 scale per 32.
+	const q8PerToken = 2 * 2 * (2*128 + 2*128/16)
+	if memory.logitRowBytes != 4*int64(model.Config.Vocab) || memory.KVBytes(false) != kvPerToken || memory.KVBytes(true) != q8PerToken || memory.StatePerStream != 0 ||
 		memory.Weights != 3072 || memory.MetalWeights != 2048 || memory.ScratchPerRow <= 0 {
 		t.Fatalf("unexpected dense profile %+v", memory)
 	}
@@ -221,5 +224,18 @@ func TestMetalDraftLogitsBudget(t *testing.T) {
 		if _, err := m.PlanMetalMemory(req); err == nil {
 			t.Fatalf("%d slots accepted a short draft budget", tc.slots)
 		}
+	}
+}
+
+func TestGemma3PagedKVProfile(t *testing.T) {
+	raw := &gguf.RawFileHandle{RawFile: &gguf.RawFile{Metadata: map[string]any{"general.architecture": "gemma3"}}}
+	layer := gemmatext.DenseLayer{Heads: 4, KVHeads: 2, HeadWidth: 256, Gate: &nn.QuantLinear{Out: 1024}}
+	c := gemmatext.DenseModel{Dim: 512, Context: 4096, Embedding: gguf.QuantTensor{Shape: tensor.Shape{128, 512}}, Layers: []gemmatext.DenseLayer{layer, layer}}
+	m, err := gemma3MemoryProfile(raw, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.KVBytes(true) != 2*2*2*256*17/16 || m.KVBytes(true)*64 != m.KVBytes(false)*34 {
+		t.Fatalf("incorrect Gemma 3 KV costs: %v", m.KVPerToken)
 	}
 }

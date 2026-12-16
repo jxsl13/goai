@@ -267,6 +267,7 @@ func newQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, slots in
 	if err := setMetalKVStorage(&ops, dev, cfg.kvStorage); err != nil {
 		return nil, err
 	}
+	layout.useStorage(&ops, dev)
 	ops.kvSlabTokens = layout.seed * metalKVPageTokens
 	d, err := newQwen35Decoder(model, ctx, slots, ops, cfg.pool.cpuExperts)
 	if err != nil {
