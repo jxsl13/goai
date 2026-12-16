@@ -40,7 +40,7 @@ func TestMappedMetalMemoryProfile(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer raw.Close()
-		for _, layers := range []int{2, 4} {
+		for _, layers := range [][]int{{1, 3}, {0, 1, 2, 3}} {
 			checkMappedAllocation(t, raw, 24, 64, WithMetalCPUExperts(layers))
 		}
 	})

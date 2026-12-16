@@ -24,7 +24,7 @@ func TestBatchedQwen35MoEMetal(t *testing.T) {
 }
 
 func TestBatchedQwen35CPUExperts(t *testing.T) {
-	for _, layers := range []int{1, 2, 4, 99} {
+	for _, layers := range [][]int{{0}, {0, 1}, {0, 1, 2, 3}, {1, 3}} {
 		t.Run(fmt.Sprintf("host-%d", layers), func(t *testing.T) {
 			testBatchedQwen35Metal(t, testutil.WriteQwen35MoEGGUF, []int{1, 2}, WithMetalCPUExperts(layers), WithMetalKVPoolTokens(128))
 		})

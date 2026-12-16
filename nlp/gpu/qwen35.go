@@ -302,7 +302,7 @@ func newQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, slots in
 
 const qwen35DefaultContext = 8192
 
-func newQwen35Decoder(m *nlp.QuantQwen35, ctx, slots int, ops backendOps, cpuExperts int) (*Decoder, error) {
+func newQwen35Decoder(m *nlp.QuantQwen35, ctx, slots int, ops backendOps, cpuExperts map[int]bool) (*Decoder, error) {
 	c := m.Config
 	if c.StateDim != 128 {
 		return nil, fmt.Errorf("nlp/gpu(%s): qwen35 needs 128-wide delta heads, got %d", ops.name, c.StateDim)
@@ -334,7 +334,7 @@ func newQwen35Decoder(m *nlp.QuantQwen35, ctx, slots int, ops backendOps, cpuExp
 	d.posDiv = 1
 	d.kvStorage = ops.kvStorage
 	d.separateQKVOnly = true
-	if cpuExperts > 0 {
+	if len(cpuExperts) > 0 {
 		cpu, ok := backend.Get(backend.CPU)
 		if !ok {
 			d.Release()
@@ -409,7 +409,7 @@ func newQwen35Decoder(m *nlp.QuantQwen35, ctx, slots int, ops backendOps, cpuExp
 		gb := block{gAttn: mk(layer.AttnNorm).b, gFFN: mk(layer.PostNorm).b}
 		if layer.MoE != nil {
 			if err == nil {
-				if l < cpuExperts {
+				if cpuExperts[l] {
 					routed := *layer.MoE
 					routed.Shared, routed.SharedGate = nil, nil
 					gb.hostMoE = &routed

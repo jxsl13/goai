@@ -19,7 +19,7 @@ const (
 )
 
 type metalBatchConfig struct {
-	cpuExperts  int
+	cpuExperts  map[int]bool
 	weightCache *bool
 	pagedBytes  int64
 	pagedTokens int

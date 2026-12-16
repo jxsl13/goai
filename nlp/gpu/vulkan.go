@@ -91,7 +91,7 @@ func NewQuantQwen35VulkanFromGGUF(raw *gguf.RawFileHandle, contextLimit int) (*D
 	if err != nil {
 		return nil, err
 	}
-	d, err := newQwen35Decoder(model, ctx, 1, recorderOps(dev), 0)
+	d, err := newQwen35Decoder(model, ctx, 1, recorderOps(dev), nil)
 	if err != nil {
 		return nil, err
 	}
