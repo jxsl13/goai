@@ -358,3 +358,27 @@ prompt tokens respectively. Relative L2 error in the projected features
 against the original GoAI path was 5.21e-5 and 4.68e-5 or less. Parallel
 GELU reproduced the serial Metal path byte for byte. These two fixtures
 check request latency and basic image handling, not general visual accuracy.
+
+### Recording the vision encoder on Metal
+
+A second sweep used the same settings, models and releases. It ran the
+recorded encoder, the eager baseline and llama.cpp, then reversed that
+order. Each process answered one warmup request and six measured requests.
+The recorded path keeps the residual stream on Metal for all 24 blocks
+and reuses the mapped F16 weights across requests.
+
+| Server | Red median (6) | Blue median (6) | Overall median (12) |
+| --- | ---: | ---: | ---: |
+| GoAI e93524ec7 | 281 ms | 301 ms | 299 ms |
+| GoAI recorded encoder | 173 ms | 173 ms | 173 ms |
+| llama.cpp b13358 | 178 ms | 182 ms | 182 ms |
+
+All 36 answers and prompt counts matched the previous sweep. The 42%
+latency reduction against the eager baseline includes the full request.
+The 5% lead over llama.cpp applies only to these two fixtures and this
+configuration. Shader compilation can increase first-use latency.
+
+Projected features had relative L2 errors of 3.75e-5 (red), 2.76e-5
+(blue) and 2.83e-5 (480 × 320 checkerboard with color gradients) against
+the eager baseline. Reusing the device weights preserved the recorded
+features byte for byte on the two solid images.

@@ -16,7 +16,11 @@ import (
 )
 
 func writeTinyQwenProjector(path string) error {
-	const width, patch, head, hidden, output = 8, 2, 1, 16, 6
+	return writeQwenProjector(path, 8, 1, 16, gguf.F32)
+}
+
+func writeQwenProjector(path string, width, head, hidden int, format gguf.QuantType) error {
+	const patch, output = 2, 6
 	metadata := map[string]any{
 		"general.architecture": "clip", "clip.has_vision_encoder": true,
 		"clip.projector_type": "qwen3vl_merger", "clip.vision.embedding_length": uint32(width),
@@ -63,7 +67,11 @@ func writeTinyQwenProjector(path string) error {
 	if err != nil {
 		return err
 	}
-	err = gguf.Write(f, &gguf.File{Metadata: metadata, Tensors: tensors})
+	formats := make(map[string]gguf.QuantType)
+	for _, key := range []string{"attn_qkv", "attn_out", "ffn_up", "ffn_down"} {
+		formats["v.blk.0."+key+".weight"] = format
+	}
+	err = gguf.WriteQuantized(f, &gguf.File{Metadata: metadata, Tensors: tensors}, formats)
 	if closeErr := f.Close(); err == nil {
 		err = closeErr
 	}

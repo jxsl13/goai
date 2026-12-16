@@ -191,6 +191,9 @@ func (m decodeRecorder) LayerNorm(x, g, bb, o gpudecode.Buffer, rows, dim int, e
 func (m decodeRecorder) AddBias(x, bb, o gpudecode.Buffer, rows, n int) error {
 	return m.r.AddBias(decodeBuffer(x), decodeBuffer(bb), decodeBuffer(o), rows, n)
 }
+func (m decodeRecorder) BiasGELUTanh(x, bb, o gpudecode.Buffer, rows, n int) error {
+	return m.r.biasGELU(decodeBuffer(x), decodeBuffer(bb), decodeBuffer(o), rows, n, true)
+}
 func (m decodeRecorder) BiasGELU(x, bb, o gpudecode.Buffer, rows, n int) error {
 	return m.r.BiasGELU(decodeBuffer(x), decodeBuffer(bb), decodeBuffer(o), rows, n)
 }
