@@ -28,7 +28,7 @@ type pagedKVAdmitter interface {
 }
 
 type mixedBatchDecoder interface {
-	mixedBatchLimit() int
+	canMix(decodeRows, total int) bool
 	mixedStep(active []gpudecode.BatchSequence, tokens [][]int32, decodeRows int, greedy bool) ([]int32, gpudecode.BatchLogits, error)
 }
 
@@ -144,9 +144,6 @@ func (s *BatchScheduler) run() {
 		step.prefixCheckpoints = concurrentPrefix != nil && concurrentPrefix.promptForkNeedsLiveState()
 	}
 	mixed, _ := s.dec.(mixedBatchDecoder)
-	if mixed != nil && mixed.mixedBatchLimit() == 0 {
-		mixed = nil
-	}
 	for {
 		select {
 		case <-s.stop:
@@ -527,7 +524,7 @@ func (b *batchIteration) execute(dec gpudecode.BatchedLlama, prefiller gpudecode
 	for i := range b.prefill {
 		total += len(b.groups[rows+i])
 	}
-	if len(b.prefill) > 0 && rows > 0 && mixed != nil && total <= mixed.mixedBatchLimit() {
+	if len(b.prefill) > 0 && rows > 0 && mixed != nil && mixed.canMix(rows, total) {
 		next, logits, err = mixed.mixedStep(b.seqs, b.groups[:len(b.seqs)], rows, greedy)
 	} else {
 		if len(b.prefill) > 0 {

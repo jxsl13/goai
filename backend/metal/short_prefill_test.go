@@ -397,12 +397,12 @@ func TestMappedPrefillSharedPack(t *testing.T) {
 				return dst[:m*n]
 			}
 			var want []float32
-			for i := 0; i < 128; i += 32 {
-				want = append(want, project(input[i*k:(i+32)*k])...)
+			for i := 0; i < 128; i += 16 {
+				want = append(want, project(input[i*k:(i+16)*k])...)
 			}
 			// Check one-tile batches against the same wide reference used
 			// for shared packs, including both sides of the eight-row boundary.
-			for _, rows := range []int{3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 24, 57, 64, 121, 126, 127} {
+			for _, rows := range []int{3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 24, 25, 26, 27, 28, 29, 30, 31, 32, 57, 64, 121, 126, 127} {
 				if tc.qt == gguf.Q5_K && rows > 64 {
 					continue // Q5_K switches to expanded weights above 64 rows.
 				}

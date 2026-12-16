@@ -8045,7 +8045,7 @@ static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffs
     if ((m > 32 && !wideQ4 && !wideBatch) || (mixed && ragged)) return NO;
     // Match project_tile's half4 load. Mixed QKV and narrow accumulation
     // use the ordinary half2 packing even when there are two tiles.
-    const bool pair = wideSum && tiles == 2 && !mixed;
+    const bool pair = wideSum && (tiles == 2 || tiles == 4) && !mixed;
     id<MTLComputePipelineState> pack = short_prefill_pack(pair);
     if (!pack) return NO;
     bool q6 = qt == 14;

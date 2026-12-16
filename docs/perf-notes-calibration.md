@@ -1787,3 +1787,44 @@ Automatic throughput was 92.63% of the fixed 64-slot result, short of
 95%. Request 39 differed between the automatic runs. The fixed 64-slot
 run matched all baseline text hashes. The controlled projection and
 decode checks therefore do not imply identical concurrent HTTP output.
+
+### Sharing projections during Qwen prompt appends (#1928)
+
+On the M2 Pro, the Step 0 Qwen3.5-9B Q4_K_M model can run a short
+prompt append alongside independent decode rows in one Metal forward.
+The projections share weights, while each prompt advances its own
+convolution history and recurrent state. Only the decode rows produce
+logits. A four-tile projection now packs each pair of activation tiles
+together. Calibration and serving apply the same selection rule.
+
+A 48-shape sweep tested 1, 2, 4, 8, 12 and 15 active streams and
+1, 4, 8, 12, 16, 24, 28 and 31 prompt rows. Combining the work could
+be slower when it needed a third tile or more than four tiles. Paged
+dense Qwen uses the combined path at up to 16 decode rows and totals
+of 2–16 or 25–32 rows. Contiguous KV, MTP and routed models keep
+separate execution.
+
+For the 29 eligible combinations, we alternated the combined and
+separate paths inside one process with distinct slots and matching
+inputs. Each started with 32 prefix tokens. We discarded the first
+iteration and compared the fourth of six sorted step times. The
+median reduction across shapes was 22.9% (range 4.97–44.54%). After
+seven iterations, all 156 active-row greedy choices and all 29 prompt
+continuations matched. The largest relative L2 difference in logits
+was 0.072%. Arithmetic can vary with batch shape.
+
+Two runs per build in opposite order used Go 1.27.5, eight slots,
+4,096 shared tokens, no calibration, no prompt reuse and no speculation.
+Four simultaneous requests generated 96 tokens each. After generation
+started, the client submitted 20 sequential nine-token prompts with
+one output token each. Median latency across 40 short requests fell
+from 203.83 ms at `295f2ccf9` to 180.52 ms. Median elapsed time for
+the entire workload fell from 6.15 to 5.67 seconds. All texts matched.
+
+In one 64-client short trace per build with Transformers 5.27.1,
+both used 16 automatic slots, a 2 GiB fit margin, 22,528 shared tokens,
+9,216 per request and a 32-row mixed chunk. The revised server ran
+first with fresh calibration. The baseline reused its calibration.
+All 64 response hashes matched. Throughput was 165.99 versus 166.58
+tokens/s and median per-stream ITL was 86.40 versus 86.14 ms. This
+small difference does not establish a throughput gain at saturation.
