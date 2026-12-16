@@ -101,6 +101,7 @@ type batchIteration struct {
 	kvReservations    []pagedKVReservation
 	observeDecode     func(DecodeTiming)
 	draft             *DraftModel
+	draftPrefillLimit int
 	draftWindow       [servingDraftTokens + 1]int
 	draftPrompt       []int32
 	nextPrefill       int
@@ -139,6 +140,12 @@ func (s *BatchScheduler) run() {
 		close(s.done)
 	}()
 	step := &batchIteration{observeDecode: s.cfg.ObserveDecode, draft: s.draft}
+	if d, ok := s.dec.(*batchedMetalDecoder); ok && s.draft != nil {
+		step.draftPrefillLimit = d.shortPrefillTile
+		if s.draft.PrefillChunk > 0 {
+			step.draftPrefillLimit = min(step.draftPrefillLimit, s.draft.PrefillChunk)
+		}
+	}
 	prefiller, _ := s.dec.(gpudecode.BatchedLlamaPrefiller)
 	packing, _ := s.dec.(interface{ spreadsPrefill() bool })
 	spreadPrefill := packing != nil && packing.spreadsPrefill()
@@ -485,6 +492,12 @@ func (b *batchIteration) build(running []*scheduledBatchRequest, budget, prefill
 			n = min(n, 1+(remaining-1)/pending)
 			pending--
 		}
+		// A short, solitary greedy prompt can produce the first token
+		// in prefill. Keep both target and draft within one batch each.
+		if r.drafts && len(running) == 1 && r.pos == 0 && n < remaining &&
+			n+1 == len(r.history) && len(r.history) == r.promptLen && r.promptLen <= b.draftPrefillLimit {
+			n++
+		}
 		b.prefill = append(b.prefill, r)
 		add(r, n)
 		remaining -= n
@@ -510,6 +523,9 @@ func (b *batchIteration) execute(dec gpudecode.BatchedLlama, prefiller gpudecode
 		if err := paged.reserveBatchKV(b.seqs, b.groups[:len(b.seqs)]); err != nil {
 			return err
 		}
+	}
+	if solo && len(b.prefill) == 1 && len(b.groups[0]) == len(b.prefill[0].history) {
+		return b.prefillDraftTarget(prefiller)
 	}
 	rows := len(b.ready)
 	greedy := true

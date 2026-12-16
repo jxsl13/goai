@@ -73,7 +73,7 @@ type BatchMetrics struct {
 	Running int
 	// KVTokens counts cached positions across the active sequences.
 	KVTokens int
-	// PrefillTokens counts tokens evaluated in prompt prefill calls.
+	// PrefillTokens counts prompt rows before the row used to sample the first token.
 	PrefillTokens uint64
 	// PrefillTokensReused counts prompt work skipped through cached prefixes.
 	PrefillTokensReused uint64

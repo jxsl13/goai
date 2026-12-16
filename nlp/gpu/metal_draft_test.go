@@ -232,3 +232,70 @@ func TestMetalDraftPrefixReuse(t *testing.T) {
 		t.Fatalf("drafted %d after catching up %v, err %v", n, step.draftPrompt, err)
 	}
 }
+
+func TestMetalDraftTargetPrefill(t *testing.T) {
+	if !metal.Available() {
+		t.Skip("Metal unavailable")
+	}
+	raw := batchPrefixFixture(t, "llama", 128)
+	open := func() gpudecode.BatchedLlama {
+		t.Helper()
+		d, err := NewBatchedQuantMetalFromGGUF(raw, 1, 128)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	prompt := []int{3, 17, 42, 9, 77}
+	run := func(tile, batch, chunk, count int) ([]int, nlp.SpecStats) {
+		t.Helper()
+		target := open()
+		target.(*batchedMetalDecoder).shortPrefillTile = tile
+		sch, err := NewBatchScheduler(target, BatchSchedulerConfig{
+			ReusePrompt: true, PrefillBatch: batch, Speculative: SpeculativeDraft,
+			Draft: &DraftModel{Decoder: open(), PrefillChunk: chunk, Max: 3},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			sch.Close()
+			if m := sch.Metrics(); m.PrefillTokens != uint64(len(prompt)-1) || m.Generated != uint64(count) {
+				t.Errorf("unexpected accounting %+v", m)
+			}
+		}()
+		ctx := context.Background()
+		stream, err := sch.Submit(ctx, BatchRequest{Prompt: prompt, MaxNew: count})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []int
+		for {
+			token, err := stream.Next(ctx)
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, token)
+		}
+		return out, stream.SpeculationStats()
+	}
+	// With two outputs there is only room to propose on the first step.
+	want, stats := run(5, 5, 5, 2)
+	if len(want) != 2 || stats.Proposed != 0 {
+		t.Fatalf("fused prefill got %v, stats %+v", want, stats)
+	}
+	for _, limits := range [][3]int{{0, 5, 5}, {4, 5, 5}, {5, 4, 5}, {5, 5, 4}} {
+		got, stats := run(limits[0], limits[1], limits[2], 2)
+		if !slices.Equal(got, want) || stats.Proposed != 1 {
+			t.Fatalf("limits %v got %v, stats %+v", limits, got, stats)
+		}
+	}
+	got, stats := run(5, 5, 5, 9)
+	ref, _ := run(0, 5, 5, 9)
+	if !slices.Equal(got, ref) || stats.Accepted == 0 {
+		t.Fatalf("continuation %v, want %v, stats %+v", got, ref, stats)
+	}
+}
