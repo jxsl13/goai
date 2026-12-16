@@ -159,6 +159,9 @@ func MakePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, us
 		}
 		budget -= reserved
 		plan.DraftContext = context
+		if user.draft.q8KV {
+			plan.Reasons = append(plan.Reasons, "separate draft uses paged Q8 KV")
+		}
 		plan.Reasons = append(plan.Reasons, fmt.Sprintf("reserved %.2f GiB for one draft slot with up to %d tokens", float64(reserved)/float64(gib), context))
 	}
 	request, capacity, err := findPlanMemory(model, user, budget, maxSlots, plan.PrefillChunk, paged)

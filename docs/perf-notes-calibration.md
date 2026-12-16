@@ -3552,3 +3552,25 @@ Selecting recorder methods across 36 layers went from 36 allocations
 350 ms runs fell from 366 to 69 ns for F16 and 357 to 65 ns for Q8.
 This microbenchmark excludes GPU execution. Concurrent GPU activity
 prevented a controlled end-to-end throughput comparison.
+
+### Independent draft KV storage on M2 Pro (#1877)
+
+Go 1.27.5, baseline `5b20a5b78`, Qwen3-8B target and Qwen3-4B-Instruct-2507
+draft, both Q4_K_M. The baseline refused `-ctkd q8_0 -ctvd q8_0`.
+With a fixed 20 GiB planner budget, one slot and draft microbatch 64,
+the two draft formats reserve the following bytes including weights,
+scratch and KV. These are planner reservations, not measured residency.
+
+| Draft context | F16 (144 KiB/token) | Q8 (76.5 KiB/token) |
+| ---: | ---: | ---: |
+| 4,097 | 3,246,063,616 | 2,965,307,908 |
+| 32,768 | 7,473,774,592 | 5,208,854,528 |
+
+For each combination of F16 and Q8 target and draft, run draft-simple
+with one slot, calibration off, prompt caching on and draft microbatch
+64. Send 63, 63, 97 and 97 tokens in order, token j equal to
+`1000 + (17*j) % 1000`, requesting 16 greedy tokens each time. Repeat
+at context limits 257 and 4,097 with target microbatches 64 and 512
+respectively. All 32 drafted responses matched the corresponding
+target-only text. Each group of four accepted 43 predictions. F16
+rejected 10 and Q8 rejected 13. GPU contention precluded a speed claim.

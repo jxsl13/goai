@@ -121,7 +121,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	var dynaRange, dynaExp float64
 	var repeatLastN, mirostat int
 	var mirostatEta, mirostatTau float64
-	var specType, cacheTypeK, cacheTypeV string
+	var specType, cacheTypeK, cacheTypeV, draftTypeK, draftTypeV string
 	var dryMultiplier, dryBase float64
 	var dryAllowed, dryLastN int
 	var dryBreakers []string
@@ -431,6 +431,8 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	fs.StringVar(&cfg.draft.path, "spec-draft-model", "", "draft model GGUF for --spec-type draft-simple (--speculative draft)")
 	fs.StringVar(&cfg.draft.repo, "spec-draft-hf", "", "Hugging Face draft model as owner/repository[:quant], downloaded like --hf-repo")
 	fs.IntVar(&cfg.draft.microBatch, "spec-draft-n-ubatch", 0, "maximum draft prefill rows, 0 to inherit the target microbatch")
+	fs.StringVar(&draftTypeK, "spec-draft-type-k", "", "separate draft K cache type: f16 or q8_0")
+	fs.StringVar(&draftTypeV, "spec-draft-type-v", "", "separate draft V cache type: f16 or q8_0")
 	fs.IntVar(&cfg.draft.max, "spec-draft-n-max", 3, "most tokens to draft per step with --spec-draft-model")
 	fs.IntVar(&cfg.draft.min, "spec-draft-n-min", 0, "drop drafts shorter than this many tokens")
 	fs.Float64Var(&cfg.draft.pMin, "spec-draft-p-min", 0, "end a draft at a token less likely than this among the draft model's top 10")
@@ -649,6 +651,17 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	case gpu.SpeculativeAuto, gpu.SpeculativeOff, gpu.SpeculativePromptLookup, gpu.SpeculativeMTP, gpu.SpeculativeDraft:
 	default:
 		return cfg, fmt.Errorf("llama.go: --speculative must be auto, off, prompt-lookup, mtp, or draft")
+	}
+	if provided["spec-draft-type-k"] || provided["spec-draft-type-v"] {
+		mode, err := kvTypeFromCacheTypes(draftTypeK, draftTypeV)
+		if err != nil {
+			return cfg, fmt.Errorf("--spec-draft-type-k/--spec-draft-type-v: %w", err)
+		}
+		if cfg.speculative == gpu.SpeculativeDraft {
+			cfg.draft.q8KV = mode == "q8"
+		} else {
+			cfg.compatNotes = append(cfg.compatNotes, "draft cache types have no effect without --spec-type draft-simple")
+		}
 	}
 	if err := cfg.draft.validate(cfg.speculative); err != nil {
 		return cfg, err
@@ -1108,6 +1121,8 @@ var settingOptions = []settingOption{
 	{"spec-draft-model", "LLAMA_ARG_SPEC_DRAFT_MODEL", []string{"md", "model-draft"}},
 	{"spec-draft-hf", "LLAMA_ARG_SPEC_DRAFT_HF_REPO", []string{"hfd", "hfrd", "hf-repo-draft"}},
 	{"spec-draft-n-ubatch", "LLAMA_ARG_SPEC_DRAFT_N_UBATCH", nil},
+	{"spec-draft-type-k", "LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K", []string{"ctkd", "cache-type-k-draft"}},
+	{"spec-draft-type-v", "LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_V", []string{"ctvd", "cache-type-v-draft"}},
 	{"spec-draft-n-max", "LLAMA_ARG_SPEC_DRAFT_N_MAX", nil},
 	{"spec-draft-ngl", "LLAMA_ARG_N_GPU_LAYERS_DRAFT", []string{"ngld", "gpu-layers-draft", "n-gpu-layers-draft"}},
 	{"spec-draft-device", "", []string{"devd", "device-draft"}},

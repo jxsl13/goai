@@ -106,17 +106,28 @@ func TestBatchedMetalTruncateSequence(t *testing.T) {
 	if !metal.Available() {
 		t.Skip("Metal unavailable")
 	}
+	t.Run("contiguous", func(t *testing.T) { checkMetalTruncate(t) })
+	if (metal.Backend{}).PagedF16KVAvailable() {
+		t.Run("pagedQ8", func(t *testing.T) { checkMetalTruncate(t, WithMetalKVPoolTokens(128), WithMetalKVQ8()) })
+	}
+}
+
+func checkMetalTruncate(t *testing.T, options ...MetalBatchOption) {
 	model, err := nlp.NewLlama(nlp.LlamaConfig{Vocab: 128, Ctx: 64, Dim: 128, Heads: 2, KVHeads: 1, Layers: 2, Hidden: 256, Eps: 1e-5, RopeBase: 10000}, 8)
 	if err != nil {
 		t.Fatal(err)
 	}
 	meta, tensors := nlp.LlamaToGGUF(model)
-	dec, err := NewBatchedQuantMetalFromGGUF(mappedQuantFixture(t, meta, tensors, func(string) gguf.QuantType { return gguf.F16 }), 2, 64)
+	dec, err := NewBatchedQuantMetalFromGGUF(mappedQuantFixture(t, meta, tensors, func(string) gguf.QuantType { return gguf.F16 }), 2, 64, options...)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer dec.Close()
-	prompt := []int32{3, 17, 42, 9, 77}
+	// Rejected guesses cross a page boundary. Reuse that page after rollback.
+	prompt := make([]int32, 31)
+	for i := range prompt {
+		prompt[i] = int32(i + 1)
+	}
 	logits := func(seq gpudecode.BatchSequence, token int32) []float32 {
 		out, err := dec.Logits([]gpudecode.BatchSequence{seq}, []int32{token})
 		if err != nil {

@@ -197,6 +197,13 @@ its top ten falls below `--spec-draft-p-min`. Proposals shorter than
 `--spec-draft-n-min` are discarded. The target verifies the remaining
 proposals and the draft rolls back rejected tokens.
 
+Set `--spec-draft-type-k q8_0 --spec-draft-type-v q8_0` (`-ctkd`, `-ctvd`)
+to store the separate draft’s KV in 32-token Q8 pages. The default is
+`f16`. Setting either flag selects both caches. When both are set, they
+must agree. The target’s `--kv-type` is independent. The corresponding
+environment variables are `LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K` and
+`LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_V`.
+
 Use `--spec-draft-n-ubatch N` or `LLAMA_ARG_SPEC_DRAFT_N_UBATCH` to
 limit how many prompt tokens the separate draft processes in one pass.
 Zero inherits the target prefill chunk. The Metal decoder caps each
@@ -312,7 +319,7 @@ the completion routes. To print the plan as JSON and exit, run
   KV pool as signed bytes with one binary16 scale per 32 channels, so the
   same memory holds about 1.88 times as many tokens as binary16. Dense
   models and Qwen3.5 support `--parallel` and the in-memory prompt cache.
-  A separate draft keeps its binary16 cache. Only dense models support
+  A separate draft defaults to binary16 KV. Only dense models support
   `--cache-disk`. With `--no-kv-unified`, Qwen3.5
   instead keeps one contiguous Q8 slot. Q8 can change logits and generated
   text; binary16 KV remains the default.
