@@ -79,9 +79,25 @@ func (s Source) Resolve(ctx context.Context) (string, error) {
 	if s.Path != "" {
 		return s.Path, nil
 	}
-	cache, err := cacheDir(s.Cache)
+	r, done, err := newResolver(s.Cache)
 	if err != nil {
 		return "", err
+	}
+	defer done()
+	if s.Repo != "" {
+		return r.huggingFace(ctx, s)
+	}
+	if s.Docker != "" {
+		return r.docker(ctx, s)
+	}
+	return r.fromURL(ctx, s)
+}
+
+// newResolver prepares downloads into cache; done releases its connections.
+func newResolver(cache string) (resolver, func(), error) {
+	cache, err := cacheDir(cache)
+	if err != nil {
+		return resolver{}, nil, err
 	}
 	transport := &http.Transport{
 		Proxy:                 http.ProxyFromEnvironment,
@@ -91,16 +107,9 @@ func (s Source) Resolve(ctx context.Context) (string, error) {
 		ResponseHeaderTimeout: 30 * time.Second,
 		IdleConnTimeout:       30 * time.Second,
 	}
-	defer transport.CloseIdleConnections()
 	r := resolver{cache: cache, hub: hubURL, dockerAuth: dockerAuthURL, dockerRegistry: dockerRegistryURL,
 		http: &http.Client{Transport: transport, CheckRedirect: redirect}}
-	if s.Repo != "" {
-		return r.huggingFace(ctx, s)
-	}
-	if s.Docker != "" {
-		return r.docker(ctx, s)
-	}
-	return r.fromURL(ctx, s)
+	return r, transport.CloseIdleConnections, nil
 }
 
 // cacheDir returns cache, or the default model cache when it is empty.

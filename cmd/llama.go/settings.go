@@ -44,6 +44,8 @@ type settings struct {
 	contextShift                              bool   // --context-shift
 	mmproj                                    string // --mmproj, the vision projector GGUF
 	mmprojOffload                             bool   // run the projector on Metal
+	mmprojURL                                 string // --mmproj-url
+	mmprojAuto, noMMProj                      bool   // fetch a -hf repo's projector; --no-mmproj
 	port, totalContext, parallel, slotContext int
 	batchSize, microBatch, threads            int
 	infillBatch                               int  // --batch-size when given, for /infill's prefix and suffix
@@ -167,7 +169,16 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	fs.BoolFunc("no-mmproj", "load no vision projector", func(value string) error {
 		disabled, err := strconv.ParseBool(value)
 		if err == nil && disabled {
-			cfg.mmproj = ""
+			cfg.mmproj, cfg.mmprojURL, cfg.noMMProj = "", "", true
+		}
+		return err
+	})
+	fs.StringVar(&cfg.mmprojURL, "mmproj-url", "", "HTTP(S) URL of a vision projector GGUF, downloaded into the model cache")
+	fs.BoolVar(&cfg.mmprojAuto, "mmproj-auto", true, "with --hf-repo, also download the repo's vision projector for a Qwen3.5 model")
+	fs.BoolFunc("no-mmproj-auto", "do not download a --hf-repo's vision projector", func(value string) error {
+		disabled, err := strconv.ParseBool(value)
+		if err == nil {
+			cfg.mmprojAuto = !disabled
 		}
 		return err
 	})
@@ -447,6 +458,8 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		{"mmproj", "LLAMA_ARG_MMPROJ", []string{"mm"}},
 		{"no-mmproj", "LLAMA_ARG_NO_MMPROJ", nil},
 		{"mmproj-offload", "LLAMA_ARG_MMPROJ_OFFLOAD", nil},
+		{"mmproj-url", "LLAMA_ARG_MMPROJ_URL", []string{"mmu"}},
+		{"mmproj-auto", "LLAMA_ARG_MMPROJ_AUTO", nil},
 		{"keep", "", []string{"k"}},
 		{"props", "LLAMA_ARG_ENDPOINT_PROPS", nil},
 		{"api-key", "LLAMA_API_KEY", nil},
@@ -891,10 +904,14 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	delete(cfg.userSet, "no-slots")
 	delete(cfg.userSet, "no-context-shift")
 	delete(cfg.userSet, "no-mmproj-offload")
+	delete(cfg.userSet, "no-mmproj-auto")
+	if cfg.mmproj != "" && cfg.mmprojURL != "" {
+		return cfg, fmt.Errorf("llama.go: set only one of --mmproj and --mmproj-url")
+	}
 	if cfg.generation.Keep < -1 {
 		return cfg, fmt.Errorf("llama.go: --keep must be at least -1")
 	}
-	if cfg.mmproj != "" && (cfg.cpuOnly || cfg.embedding) {
+	if (cfg.mmproj != "" || cfg.mmprojURL != "") && (cfg.cpuOnly || cfg.embedding) {
 		return cfg, fmt.Errorf("llama.go: --mmproj needs Metal generation")
 	}
 	return cfg, nil
@@ -915,7 +932,7 @@ func (cfg settings) validateNoAdapters() error {
 }
 
 func (cfg settings) validateCPUSettings() error {
-	if cfg.mmproj != "" {
+	if cfg.mmproj != "" || cfg.mmprojURL != "" {
 		return fmt.Errorf("llama.go: --mmproj needs Metal generation")
 	}
 	if cfg.contextShift {
