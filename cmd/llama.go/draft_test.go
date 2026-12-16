@@ -261,3 +261,67 @@ func TestDraftMicrobatchReservation(t *testing.T) {
 		t.Fatalf("draft context limit ignored: %d", got)
 	}
 }
+
+func TestDraftKVTypes(t *testing.T) {
+	parse := func(env map[string]string, args ...string) (settings, error) {
+		return parseSettings(append([]string{"-m", "target.gguf", "-md", "draft.gguf", "--spec-type", "draft-simple"}, args...), io.Discard, func(k string) (string, bool) { v, ok := env[k]; return v, ok })
+	}
+	for _, args := range [][]string{
+		{"-ctkd", "q8_0", "-ctvd", "q8_0"},
+		{"--spec-draft-type-k", "q8_0"},
+		{"--spec-draft-type-v", "q8_0"},
+		{"--cache-type-k-draft", "q8_0", "--cache-type-v-draft", "q8_0"},
+	} {
+		cfg, err := parse(nil, args...)
+		if err != nil || !cfg.draft.q8KV || cfg.planning.q8KV {
+			t.Errorf("%v: draft Q8=%t target Q8=%t err=%v", args, cfg.draft.q8KV, cfg.planning.q8KV, err)
+		}
+	}
+	env := map[string]string{"LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K": "q8_0", "LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_V": "q8_0"}
+	cfg, err := parse(env)
+	if err != nil || !cfg.draft.q8KV {
+		t.Fatalf("draft environment: %+v, %v", cfg.draft, err)
+	}
+	cfg, err = parse(env, "-ctkd", "f16", "-ctvd", "f16", "--kv-type", "q8")
+	if err != nil || cfg.draft.q8KV || !cfg.planning.q8KV {
+		t.Fatalf("independent override: %+v, %v", cfg.draft, err)
+	}
+	for _, args := range [][]string{{"-ctkd", "f16", "-ctvd", "q8_0"}, {"-ctvd", "q4_0"}} {
+		if _, err := parse(nil, args...); err == nil || !strings.Contains(err.Error(), "spec-draft-type") {
+			t.Errorf("%v: %v", args, err)
+		}
+	}
+}
+
+func TestDraftQ8PageReservation(t *testing.T) {
+	target := plannerFixture(t)
+	target.TrainedContext = 8192
+	draft := target
+	draft.StatePerStream = 0
+	const limit = 4097
+	user := settings{parallel: 1, slotContext: limit, totalContext: limit}
+	user.draft.q8KV = true
+	ctx, reserved, err := reserveDraft(target, draft, user, 16*gib, 512, true)
+	if err != nil || ctx != limit {
+		t.Fatalf("context=%d: %v", ctx, err)
+	}
+	req := gpu.MetalMemoryRequest{Slots: 1, Context: ctx, ScratchRows: 512, Q8: true, Paged: true, PoolTokens: limit, Budget: reserved}
+	capacity, err := draft.PlanMetalMemory(req)
+	if err != nil || capacity.PoolTokens != 4128 {
+		t.Fatalf("capacity=%+v: %v", capacity, err)
+	}
+	req.Budget--
+	if _, err := draft.PlanMetalMemory(req); err == nil {
+		t.Fatal("draft reservation exceeds the rounded pool and table")
+	}
+	user.draft.q8KV = false
+	_, f16, err := reserveDraft(target, draft, user, 16*gib, 512, true)
+	if err != nil || f16 <= reserved {
+		t.Fatalf("F16=%d Q8=%d: %v", f16, reserved, err)
+	}
+	draft.SupportsPagedQ8KV = false
+	user.draft.q8KV = true
+	if _, _, err := reserveDraft(target, draft, user, 16*gib, 512, true); err == nil || !strings.Contains(err.Error(), "Q8") {
+		t.Fatalf("unsupported draft: %v", err)
+	}
+}

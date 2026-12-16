@@ -44,7 +44,7 @@ const (
 	whyCPU       = "llama.go schedules CPU work with the Go runtime; use --threads to cap it"
 	whyLog       = "llama.go writes its own log lines to stderr"
 	whyUI        = "llama.go has no web UI"
-	whyDraft     = "llama.go loads the --spec-draft-model GGUF whole onto Metal with binary16 KV"
+	whyDraft     = "llama.go verifies proposals from a draft model and does not synthesize acceptance rates"
 	whyDraftCPU  = "the --spec-draft-model runs on Metal, not on CPU threads"
 	whyDraftMoE  = "CPU experts need a qwen35moe model, and a separate draft must be attention-only"
 	whyLookup    = "llama.go sizes prompt-lookup drafts adaptively"
@@ -144,8 +144,6 @@ var llamaServerCompat = []compatFlag{
 	ign(whyLookup, true, "spec-draft-p-split", "draft-p-split"),
 	ign("llama.go samples on the host", false, "spec-draft-backend-sampling", "no-spec-draft-backend-sampling"),
 	def("llama.go drafts greedily", []string{"greedy"}, "spec-draft-sampling"),
-	def(whyDraft, []string{"f16"}, "spec-draft-type-k", "ctkd", "cache-type-k-draft"),
-	def(whyDraft, []string{"f16"}, "spec-draft-type-v", "ctvd", "cache-type-v-draft"),
 	ign(whyLookup, true, "spec-ngram-mod-n-min"),
 	ign(whyLookup, true, "spec-ngram-mod-n-max"),
 	ign(whyLookup, true, "spec-ngram-mod-n-match"),
@@ -294,7 +292,7 @@ func kvTypeFromCacheTypes(k, v string) (string, error) {
 		v = k
 	}
 	if k != v {
-		return "", fmt.Errorf("llama.go: --cache-type-k %s and --cache-type-v %s must match", k, v)
+		return "", fmt.Errorf("llama.go: K and V cache types must match, got %s and %s", k, v)
 	}
 	switch k {
 	case "f16":

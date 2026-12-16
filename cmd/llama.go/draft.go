@@ -16,6 +16,7 @@ type draftSettings struct {
 	path       string
 	max, min   int
 	microBatch int
+	q8KV       bool
 	pMin       float64
 	repo       string // --spec-draft-hf: a Hugging Face repo as owner/model[:quant]
 	// layers is --spec-draft-ngl: auto, all or a full-offload count.
@@ -123,9 +124,15 @@ func reserveDraft(model, draft gpu.ModelMemory, user settings, budget int64, row
 	if target.Context > 0 {
 		limit = min(limit, target.Context)
 	}
-	request := gpu.MetalMemoryRequest{Slots: 1}
+	if user.draft.q8KV && !draft.SupportsPagedQ8KV {
+		return 0, 0, fmt.Errorf("llama.go: the draft model does not support paged Q8 KV")
+	}
+	request := gpu.MetalMemoryRequest{Slots: 1, Q8: user.draft.q8KV, Paged: user.draft.q8KV}
 	needed := func(context int) (int64, error) {
 		request.Context = context
+		if request.Paged {
+			request.PoolTokens = int64(context)
+		}
 		request.ScratchRows = user.draft.prefillRows(rows, context)
 		return minimumMetalBudget(draft, request)
 	}
@@ -150,7 +157,12 @@ func reserveDraft(model, draft gpu.ModelMemory, user settings, budget int64, row
 }
 
 func openDraftModel(cfg settings, plan Plan) (*gpu.DraftModel, error) {
-	dec, err := gpu.NewBatchedMetalFromGGUF(cfg.draftRaw, 1, min(plan.MaxContext, plan.DraftContext))
+	limit := min(plan.MaxContext, plan.DraftContext)
+	var options []gpu.MetalBatchOption
+	if cfg.draft.q8KV {
+		options = []gpu.MetalBatchOption{gpu.WithMetalKVPoolTokens(limit), gpu.WithMetalKVQ8()}
+	}
+	dec, err := gpu.NewBatchedMetalFromGGUF(cfg.draftRaw, 1, limit, options...)
 	if err != nil {
 		return nil, fmt.Errorf("llama.go: --spec-draft-model: %w", err)
 	}
