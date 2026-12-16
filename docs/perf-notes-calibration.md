@@ -2003,3 +2003,68 @@ Mean throughput rose 4.18% and the mean of the two p99 values fell
 Response hashes matched in 127 of 128 pairwise comparisons. Request
 38 differed in the cached pair. Splitting changes the reduction order,
 and these measurements do not establish bitwise parity.
+
+### Sharing Qwen activation loads across mapped projections (#1928)
+
+On M2 Pro, mapped Q4_K and Q6_K projections with 25–32 input rows
+and at least 4,096 outputs now reuse each unpacked weight across all
+four eight-row tiles. With only 1,024 outputs this layout slowed
+32-row projections by 11–18% in an exploratory sweep, so smaller
+output matrices retain two slices. For 41–48 rows, one activation
+pack feeds three 16-row slices. The host supplies the slice size to
+the shader and distinguishes the two four-tile layouts in the pipeline
+cache. Grouped QKV and narrow accumulation keep their existing layouts.
+
+We compared against `f3ce4595b` using Go 1.27.5. Three process pairs
+alternated order. Each sample rotated through distinct weight buffers
+and used the median GPU time of nine passes after warmup. The table
+shows medians across processes. The 32-row Q4_K case with 1,024
+outputs is an unchanged control.
+
+| Format | Outputs × inputs | Rows | Before | After |
+| --- | ---: | ---: | ---: | ---: |
+| Q4_K | 1,024 × 4,096 | 32 | 91.25 µs | 91.88 µs |
+| Q4_K | 1,024 × 4,096 | 47 | 179.90 µs | 123.51 µs |
+| Q4_K | 12,288 × 4,096 | 32 | 730.36 µs | 665.93 µs |
+| Q4_K | 4,096 × 12,288 | 47 | 1,297.42 µs | 1,180.49 µs |
+| Q6_K | 4,096 × 12,288 | 32 | 906.33 µs | 740.68 µs |
+| Q6_K | 32,768 × 4,096 | 47 | 3,312.67 µs | 3,324.92 µs |
+
+All 254 hashes matched for 4,096 × 4,096 projections at widths 2–128.
+The regression test also checks 1,031 and 4,097 outputs in the same
+process, including every tail of the sixth tile and a guard row.
+
+We repeated the 7,168-token prefix experiment above. Each width used
+one warmup and six timed appends in a single process per build. The
+baseline ran first for Qwen3.5 and second for Qwen3. All 24 follow-up
+logit vectors were bitwise identical.
+
+| Q4_K_M model | Rows | Before | After |
+| --- | ---: | ---: | ---: |
+| Qwen3.5-9B | 32 | 143.08 ms | 134.83 ms |
+| Qwen3.5-9B | 47 | 238.37 ms | 228.55 ms |
+| Qwen3.5-9B | 63 | 266.42 ms | 266.60 ms |
+| Qwen3-8B | 32 | 170.55 ms | 161.84 ms |
+| Qwen3-8B | 47 | 308.85 ms | 293.11 ms |
+| Qwen3-8B | 63 | 347.66 ms | 346.76 ms |
+
+A separate experiment enabled only the new six-tile layout and
+combined 32 prompt rows with 9, 12 or 15 decode rows on Qwen3.5-9B.
+At a 4,096-token prompt prefix this took 2.2–3.4% longer than separate
+passes. The scheduler still uses separate passes at those widths.
+
+Two Qwen3.5-9B mixed replay pairs used the same 64-client workload,
+Transformers 5.27.1, 16 automatic slots and 32-row mixed chunk as the
+paged attention experiment. We ran the baseline first with fresh
+calibration and reversed the order with cached calibration. All 256
+requests completed and all 128 paired response hashes matched.
+
+| Calibration | Build | Output tok/s | Median per-stream ITL | P99 ITL |
+| --- | --- | ---: | ---: | ---: |
+| Fresh | Baseline | 120.12 | 85.33 ms | 229.71 ms |
+| Fresh | Tuned | 122.89 | 85.44 ms | 220.58 ms |
+| Cached | Tuned | 122.77 | 85.62 ms | 222.42 ms |
+| Cached | Baseline | 119.99 | 85.56 ms | 230.45 ms |
+
+Mean throughput rose 2.31% and the mean of the two p99 values fell
+3.73%. Both tuned runs still exceeded the 200 ms mixed-step target.

@@ -34,7 +34,7 @@ kernel void pack_prefill(device const float *x [[buffer(0)]],
                        m + 1 < s.tokens ? x[(m + 1) * s.inputs + k] : 0);
 }
 
-// Two or four activation tiles are consumed in pairs. Each pair has
+// Paired activation tiles share a half4 load. Each pair has
 // a full first tile, including when the final tile is partial.
 kernel void pack_prefill_pair(device const float *x [[buffer(0)]],
     device half4 *packed [[buffer(1)]], constant Shape &s [[buffer(2)]],
@@ -281,20 +281,18 @@ kernel void qk_projection_half_matrix(device const half2 *x [[buffer(0)]],
 constant bool raggedPrefill [[function_constant(14)]];
 constant ushort shortPrefillStripe [[function_constant(20)]];
 constant bool floatPrefillSum [[function_constant(21)]];
+constant ushort prefillSliceTiles [[function_constant(23)]];
 
-// A workgroup handles two eight-token tiles of a wide projection, or three
-// for the 48-row kernel. Each group reads the same packed activation buffer.
+// Each group processes one slice of the packed activation buffer.
 // The smaller Q/K/V segments share one dispatch and reuse each decoded weight across the batch.
-template<bool sixBit, bool split>
+template<bool sixBit>
 inline void project_tile(device const half2 *x, device const uchar *weights,
                          device float *out, constant Shape &s, uint outputRow,
-                         uint weightRow, uint tileGroup, ushort lane, bool ragged = false, bool wideSum = false) {
+                         uint weightRow, uint tileGroup, ushort lane, ushort tiles, bool ragged = false, bool wideSum = false) {
     ushort2 pos = fragment_position(lane);
     uint row = outputRow + pos.x;
-    ushort tiles = tokenTiles;
-    if (split && tokenTiles >= 4) tiles = tokenTiles == 6 ? 3 : 2;
     uint firstTile = tileGroup * tiles;
-    // Reusing the high words pays off for one tile or split four-tile batches.
+    // Reusing the high words pays off for one tile or four-tile batches.
     bool reuseQ6High = sixBit && (tokenTiles == 1 || tokenTiles == 4);
     uint blocks = s.inputs / 256;
     uint bytes = sixBit ? 210 : 144;
@@ -348,13 +346,17 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
                     w.thread_elements()[0] = pair.x;
                     w.thread_elements()[1] = pair.y;
                     uint kTile = b * 32 + band * 4 + part;
-                    half4 activations;
-                    bool paired = wideSum && (tokenTiles == 2 || tokenTiles == 4);
-                    if (paired)
-                        activations = ((device const half4 *)x)[((kTile * tokenTiles + firstTile) / 2) * 32 + lane];
+                    bool paired = wideSum && (tokenTiles == 2 || tokenTiles == 4 || tokenTiles == 6);
+                    half4 activations[2];
+                    if (paired) {
+                        uint base = (kTile * tokenTiles + firstTile) / 2;
+                        #pragma clang loop unroll(full)
+                        for (ushort p = 0; p < tiles / 2; p++)
+                            activations[p] = ((device const half4 *)x)[(base + p) * 32 + lane];
+                    }
                     #pragma clang loop unroll(full)
                     for (ushort t = 0; t < tiles; t++) {
-                        half2 activation = paired ? (t == 0 ? activations.xy : activations.zw) :
+                        half2 activation = paired ? (t % 2 == 0 ? activations[t/2].xy : activations[t/2].zw) :
                             x[(kTile * tokenTiles + firstTile + t) * 32 + lane];
                         simdgroup_half8x8 a;
                         a.thread_elements()[0] = activation.x;
@@ -398,16 +400,16 @@ kernel void quant_prefill(device const half2 *x [[buffer(0)]],
     uint tokenSlice = group.y;
     if (shortPrefillStripe) {
         uint stripe = group.x / shortPrefillStripe;
-        uint slices = tokenTiles / 2;
+        uint slices = tokenTiles / prefillSliceTiles;
         outputGroup = (stripe / slices) * shortPrefillStripe + group.x % shortPrefillStripe;
         tokenSlice = stripe % slices;
     }
     uint row = 8 * (simds * outputGroup + simd);
     if (row >= s.outputs) return;
     if (q6) {
-        project_tile<true, true>(x, weights, out, s, row, row, tokenSlice, lane, raggedPrefill, floatPrefillSum);
+        project_tile<true>(x, weights, out, s, row, row, tokenSlice, lane, prefillSliceTiles, raggedPrefill, floatPrefillSum);
     } else {
-        project_tile<false, true>(x, weights, out, s, row, row, tokenSlice, lane, raggedPrefill, floatPrefillSum);
+        project_tile<false>(x, weights, out, s, row, row, tokenSlice, lane, prefillSliceTiles, raggedPrefill, floatPrefillSum);
     }
 }
 
@@ -434,9 +436,9 @@ kernel void mixed_prefill(device const half2 *x [[buffer(0)]],
         weights = wk;
     }
     if (segments[2] & (1u << segment)) {
-        project_tile<true, false>(x, weights, out, s, row, row - start, 0, lane);
+        project_tile<true>(x, weights, out, s, row, row - start, 0, lane, tokenTiles);
     } else {
-        project_tile<false, false>(x, weights, out, s, row, row - start, 0, lane);
+        project_tile<false>(x, weights, out, s, row, row - start, 0, lane, tokenTiles);
     }
 }
 
