@@ -155,11 +155,6 @@ func (b *batchedMetalDecoder) newSequenceForPrefixLocked(tokens []int, limit int
 			}
 			pool.trim(slot, metalKVPages(length))
 		}
-		if b.model.qwen35 == nil && length == sharedLength && limit < len(tokens) {
-			if tail := pool.matchPromptTail(tokens[length:], boundary, key); tail != nil && b.copyTail(slot, len(shared), tail.page) {
-				length = limit
-			}
-		}
 	}
 	if restore != nil && b.model.copyQwen35State(restore, slot, 0, false, true) != nil {
 		length = 0
@@ -199,6 +194,9 @@ func (b *batchedMetalDecoder) newSequenceForPrefixLocked(tokens []int, limit int
 	if useShared && length != 0 {
 		seq.cachedBlocks, seq.cachedHash = len(shared), boundary.key
 	}
+	if b.paged != nil && b.model.qwen35 == nil && limit == len(tokens)-1 {
+		b.attachPromptTail(seq, tokens, sharedLength, boundary, key)
+	}
 	b.slots[slot] = seq
 	return seq
 }
@@ -216,6 +214,13 @@ func (s *metalBatchSequence) RememberPrompt(tokens []int) {
 			return
 		}
 		b.paged.publishPrefix(s, tokens)
+		if b.model.qwen35 == nil && len(tokens)%metalKVPageTokens != 0 && s.promptTail.length != len(tokens) {
+			parent := s.cachedHash
+			if s.cachedBlocks == 0 {
+				parent = b.paged.rootFor(s.loraKey())
+			}
+			s.promptTail = metalPromptTail{len(tokens), metalPrefixHash(parent, tokens[s.cachedBlocks*metalKVPageTokens:])}
+		}
 	}
 	if b.model.qwen35 == nil {
 		return
@@ -428,6 +433,7 @@ func (b *batchedMetalDecoder) replaceSlotPrefix(target *metalBatchSequence, leng
 		b.dropSlotPrefix(target.slot)
 		b.prefixes[target.slot].lora = key
 	}
+	target.promptTail = metalPromptTail{}
 	target.length = length
 }
 

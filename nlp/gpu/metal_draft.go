@@ -32,6 +32,9 @@ func (b *batchedMetalDecoder) truncateSequence(seq gpudecode.BatchSequence, n in
 		return fmt.Errorf("nlp/gpu: cannot truncate a %d-token Metal sequence to %d tokens", s.length, n)
 	}
 	b.dropNextDecode()
+	if n < s.promptTail.length {
+		s.promptTail = metalPromptTail{}
+	}
 	s.length = n
 	return nil
 }

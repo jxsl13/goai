@@ -342,19 +342,21 @@ func TestBatchedMetalLoRAPrefixReuse(t *testing.T) {
 				t.Fatalf("fresh decoder reused %d tokens", first)
 			}
 			if paged {
-				// Pin the matching slot. Only the indexed first page can
-				// satisfy the second request, and only for the same mix.
+				// Pin the matching slot. Both indexed pages and a live
+				// partial tail must be isolated by the effective adapter mix.
 				owner := b.NewLoRASequenceForPrompt(prompt, []float32{1, 0})
-				for _, scale := range []float32{0.5, 1} {
-					peer := b.NewLoRASequenceForPrompt(prompt[:metalKVPageTokens], []float32{scale, 0})
-					want := 0
-					if scale == 1 {
-						want = metalKVPageTokens - 1
+				for _, length := range []int{metalKVPageTokens, len(prompt)} {
+					for _, scale := range []float32{0.5, 1} {
+						peer := b.NewLoRASequenceForPrompt(prompt[:length], []float32{scale, 0})
+						want := 0
+						if scale == 1 {
+							want = length - 1
+						}
+						if peer.Len() != want {
+							t.Fatalf("length %d scale %g reused %d rows, want %d", length, scale, peer.Len(), want)
+						}
+						peer.Release()
 					}
-					if peer.Len() != want {
-						t.Fatalf("scale %g reused %d rows, want %d", scale, peer.Len(), want)
-					}
-					peer.Release()
 				}
 				owner.(*metalBatchSequence).RememberConsumed(prompt[:owner.Len()])
 				owner.Release()
