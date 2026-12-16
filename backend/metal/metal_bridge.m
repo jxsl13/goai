@@ -7857,7 +7857,7 @@ static BOOL encode_m2_flash_mm_variant(void *rec, void *qh, void *kh, void *vh, 
                                        bool ordered, bool halfKV, int dk, uint32_t quantizedValues, uint16_t cachedGroup, NSUInteger qOffset, NSUInteger kvOffset, NSUInteger outOffset,
                                        int queryStride, const struct PagedFlashKV *paged, int radius) {
     int config = compact_kv_config(dk);
-    if (!m2PrefillSource || sq < 32 || sk < sq || config < 0 || (ordered && dk != 64)) return NO;
+    if (!m2PrefillSource || sq < (paged ? 16 : 32) || sk < sq || config < 0 || (ordered && dk != 64)) return NO;
     // Six to nine 64-row tiles across three query heads leave an
     // imbalanced final wave on M2 Pro. Split both axes in this range.
     bool splitEncoder = gDeviceIsM2Pro && cachedGroup == 1 && !halfKV && dk == 256 &&
@@ -12569,13 +12569,17 @@ static void encode_half_batch_attention(void *rec, id<MTLComputePipelineState> c
     int rows, int maxKeys, int heads, int kvHeads, int dk, int qStride, int tableStride, int window,
     float scale, bool tiledPrefill) {
     int compactStart = 0;
-    if (tiledPrefill && gFlashMMEnabled && rows >= 32) {
+    // A partially filled query tile pays off once the paged kernel can
+    // partition a long prefix. Smaller spans keep the compact dispatch.
+    const bool shortPaged = gDeviceIsM2Pro && paged && (dk == 128 || dk == 256);
+    if (tiledPrefill && gFlashMMEnabled && rows >= (shortPaged ? 16 : 32)) {
         for (int first = 0; first < rows;) {
             uint32_t base = states[2*first], position = states[2*first+1];
             int end = first + 1;
             while (end < rows && states[2*end] == base && states[2*end+1] == position + (uint32_t)(end-first)) end++;
             int queries = end-first, keys = (int)position+queries;
-            if (queries >= 32 && (window == 0 || keys <= window)) {
+            int minQueries = shortPaged && position >= 1024 ? 16 : 32;
+            if (queries >= minQueries && (window == 0 || keys <= window)) {
                 NSUInteger cacheOffset = (NSUInteger)base * sizeof(uint16_t);
                 if (paged) paged->tableOffset = (NSUInteger)base * tableStride * sizeof(uint32_t);
                 NSUInteger qOffset = (NSUInteger)first * qStride * sizeof(float);
