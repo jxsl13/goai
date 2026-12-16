@@ -245,7 +245,9 @@ func (b *batchedMetalDecoder) attachRecurrentPrompt(slot int, prefix []int, key 
 	return best, b.prefixes[source].state.b
 }
 
-func (s *metalBatchSequence) setCheckpointLimit(limit int) { s.maxSnapshots = limit }
+func (s *metalBatchSequence) setPromptLimits(limit int, cacheBytes int64) {
+	s.maxSnapshots, s.cacheBytes = limit, cacheBytes
+}
 
 func (s *metalBatchSequence) RememberPrompt(tokens []int) {
 	b := s.decoder

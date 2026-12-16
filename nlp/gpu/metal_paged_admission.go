@@ -30,11 +30,7 @@ func (b *batchedMetalDecoder) canAdmitKV(running []pagedKVReservation, prompt []
 	}
 	// IDs are dense and bounded by committed pages, even when the pool
 	// can grow further. Reuse this scratch across admission attempts.
-	if cap(p.admissionSeen) < len(p.refs) {
-		p.admissionSeen = make([]bool, len(p.refs))
-	}
-	seen := p.admissionSeen[:len(p.refs)]
-	clear(seen)
+	seen := p.seenPages()
 	for _, request := range running {
 		s := request.seq.(*metalBatchSequence)
 		for _, id := range p.pages[s.slot] {
@@ -124,4 +120,15 @@ func (b *batchedMetalDecoder) pendingForkPages(running []pagedKVReservation, pre
 		attached = max(attached, metalKVPages(common))
 	}
 	return max(0, best-attached)
+}
+
+// seenPages returns cleared scratch for counting distinct physical pages
+// while the caller holds the decoder lock.
+func (p *metalPagedKV) seenPages() []bool {
+	if cap(p.admissionSeen) < len(p.refs) {
+		p.admissionSeen = make([]bool, len(p.refs))
+	}
+	seen := p.admissionSeen[:len(p.refs)]
+	clear(seen)
+	return seen
 }

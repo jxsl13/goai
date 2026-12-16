@@ -40,6 +40,10 @@ type BatchSchedulerConfig struct {
 	// Zero uses only the decoder's shared memory budget. -1 disables
 	// prompt snapshots without affecting context shifts or live forks.
 	MaxCheckpoints int
+	// PromptCacheBytes caps idle Metal KV and saved recurrent states.
+	// Zero uses the decoder's existing limits. -1 drops idle cache data.
+	// Active requests still use the configured KV pool.
+	PromptCacheBytes int64
 	// Speculative controls prompt lookup for greedy requests on supporting decoders.
 	Speculative SpeculativeMode
 	// LookupLimit pauses adaptive lookup at this many active requests. Zero uses 16.
@@ -230,8 +234,14 @@ func newBatchScheduler(dec gpudecode.BatchedLlama, cfg BatchSchedulerConfig) (*B
 	if dec == nil || cfg.TokenBudget < 0 || cfg.PrefillBatch < 0 || cfg.PrefillChunk < 0 || cfg.MaxWaiting < 0 || cfg.LookupLimit < 0 {
 		return nil, fmt.Errorf("nlp/gpu: invalid batch scheduler configuration")
 	}
+	if cfg.PromptCacheBytes < -1 {
+		return nil, fmt.Errorf("nlp/gpu: invalid prompt cache size")
+	}
 	if cfg.MaxCheckpoints < -1 {
 		return nil, fmt.Errorf("nlp/gpu: invalid checkpoint limit")
+	}
+	if cfg.PromptCacheBytes == -1 {
+		cfg.MaxCheckpoints = -1
 	}
 	if cfg.CheckpointInterval < 0 || cfg.CheckpointInterval > math.MaxInt-(sharedPromptBlock-1) {
 		return nil, fmt.Errorf("nlp/gpu: invalid checkpoint interval")

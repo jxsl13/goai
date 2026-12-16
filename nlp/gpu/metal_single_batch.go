@@ -51,6 +51,7 @@ type singleSequence struct {
 	verify         greedyVerifier
 	rollback       speculativeRollback
 	skipCheckpoint bool
+	cacheBytes     int64
 }
 
 func (s *singleSequence) Len() int { return s.pos }
@@ -58,6 +59,16 @@ func (s *singleSequence) Release() {
 	if s.owner.seq == s {
 		s.rollback.release()
 		s.owner.seq = nil
+		if s.cacheBytes != 0 {
+			d := s.owner
+			used := d.dec.promptKVBytes(max(len(d.live), len(d.prompt)))
+			if d.checkpoint != nil {
+				used += int64(d.dec.qwen35StateFloats()) * 4
+			}
+			if used > s.cacheBytes {
+				d.clearPrompt()
+			}
+		}
 	}
 }
 
@@ -75,9 +86,7 @@ func (d *singleDecoder) NewSequence() gpudecode.BatchSequence {
 	if d.seq != nil {
 		return nil
 	}
-	d.live, d.prompt = nil, nil
-	d.checkpoint.Release()
-	d.checkpoint = nil
+	d.clearPrompt()
 	d.seq = &singleSequence{owner: d}
 	return d.seq
 }
@@ -125,7 +134,16 @@ func (d *singleDecoder) NewSequenceForPrompt(prompt []int) gpudecode.BatchSequen
 	return d.seq
 }
 
-func (s *singleSequence) setCheckpointLimit(limit int) { s.skipCheckpoint = limit < 0 }
+func (d *singleDecoder) clearPrompt() {
+	d.live, d.prompt = nil, nil
+	d.checkpoint.Release()
+	d.checkpoint = nil
+}
+
+func (s *singleSequence) setPromptLimits(limit int, cacheBytes int64) {
+	s.skipCheckpoint = limit < 0
+	s.cacheBytes = cacheBytes
+}
 
 func (s *singleSequence) RememberPrompt(tokens []int) {
 	d := s.owner

@@ -1146,3 +1146,113 @@ func TestSingleMetalPromptCheckpointsDisabled(t *testing.T) {
 		t.Fatal("single slot saved a disabled prompt checkpoint")
 	}
 }
+
+func TestMetalIdlePromptBudget(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires paged Metal KV")
+	}
+	const limit = 128
+	raw := batchPrefixFixture(t, "llama", limit)
+	for _, format := range []string{"f16", "q8"} {
+		t.Run(format, func(t *testing.T) {
+			options := []MetalBatchOption{WithMetalKVPoolTokens(2 * limit)}
+			if format == "q8" {
+				options = append(options, WithMetalKVQ8())
+			}
+			dec, err := NewBatchedMetalFromGGUF(raw, 2, limit, options...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer dec.Close()
+			b := dec.(*batchedMetalDecoder)
+			p := b.paged
+			bytes := int64(32 * 64 * 4 * 2)
+			if format == "q8" {
+				bytes = 68 * 64 * 2
+			}
+			if p.layout.pageBytes != bytes {
+				t.Fatalf("page size %d, want %d", p.layout.pageBytes, bytes)
+			}
+			scheduler, err := newBatchScheduler(dec, BatchSchedulerConfig{PromptCacheBytes: bytes})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ids := make([]int, 65)
+			input := make([]int32, 64)
+			for i := range input {
+				ids[i] = 1 + i%29
+				input[i] = int32(ids[i])
+			}
+			reserve := func() *metalBatchSequence {
+				return scheduler.reserve(&scheduledBatchRequest{history: ids, reusePrompt: true, stream: new(BatchStream)}).(*metalBatchSequence)
+			}
+			first := reserve()
+			if err := b.prefillBatchCache([]gpudecode.BatchSequence{first}, [][]int32{input}); err != nil {
+				t.Fatal(err)
+			}
+			first.RememberPrompt(ids[:64])
+			first.RememberConsumed(ids[:64])
+			second := reserve()
+			if second.Len() != 64 {
+				t.Fatalf("live reuse %d, want 64", second.Len())
+			}
+			first.Release()
+			if len(p.pages[second.slot]) != 2 {
+				t.Fatal("evicted a live page")
+			}
+			second.RememberConsumed(ids[:64])
+			second.Release()
+			if len(p.byHash) != 1 || p.idle.Len() != 1 {
+				t.Fatalf("cached %d pages, %d idle", len(p.byHash), p.idle.Len())
+			}
+			third := reserve()
+			if third.Len() != 32 {
+				t.Fatalf("idle reuse %d, want 32", third.Len())
+			}
+			third.Release()
+			b.trimPromptCache(0)
+			if len(p.byHash) != 0 || len(p.free) != len(p.refs) {
+				t.Fatal("disabled cache retained pages")
+			}
+		})
+	}
+}
+
+func TestMetalContiguousPromptBudget(t *testing.T) {
+	if _, err := metalFactory(); err != nil {
+		t.Skip(err)
+	}
+	raw := batchPrefixFixture(t, "qwen35", 128)
+	for _, single := range []bool{false, true} {
+		t.Run(fmt.Sprintf("single=%t", single), func(t *testing.T) {
+			var d gpudecode.BatchedLlama
+			var err error
+			if single {
+				d, err = NewSingleMetalBatchDecoder(raw, 128)
+			} else {
+				d, err = NewBatchedMetalFromGGUF(raw, 1, 128)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer d.Close()
+			s, err := newBatchScheduler(d, BatchSchedulerConfig{PromptCacheBytes: 1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ids := []int{1, 2, 3, 4}
+			seq := s.reserve(&scheduledBatchRequest{history: ids, reusePrompt: true, stream: new(BatchStream)})
+			if _, err := d.(gpudecode.BatchedLlamaPrefiller).Prefill([]gpudecode.BatchSequence{seq}, [][]int32{{1, 2, 3}}); err != nil {
+				t.Fatal(err)
+			}
+			seq.(promptBatchSequence).RememberPrompt(ids[:3])
+			seq.(promptBatchSequence).RememberConsumed(ids[:3])
+			seq.Release()
+			next := d.(promptBatchDecoder).NewSequenceForPrompt(ids)
+			defer next.Release()
+			if next.Len() != 0 {
+				t.Fatalf("restored %d rows over a one-byte limit", next.Len())
+			}
+		})
+	}
+}

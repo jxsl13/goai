@@ -159,6 +159,7 @@ type metalBatchSequence struct {
 	cachedHash   metalKVHash
 	promptTail   metalPromptTail
 	maxSnapshots int
+	cacheBytes   int64
 	lora         []float32 // adapter scales; nil uses the decoder defaults
 }
 
@@ -183,6 +184,9 @@ func (s *metalBatchSequence) Release() {
 				d.paged.trim(s.slot, 0)
 				d.dropSlotPrefix(s.slot)
 			}
+		}
+		if s.cacheBytes != 0 {
+			d.trimPromptCache(max(s.cacheBytes, 0))
 		}
 	}
 }

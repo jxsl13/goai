@@ -158,6 +158,11 @@ func (b *batchedMetalDecoder) takePagedPage() uint32 {
 		p.free = p.free[:n-1]
 		return id
 	}
+	return b.evictIdlePage()
+}
+
+func (b *batchedMetalDecoder) evictIdlePage() uint32 {
+	p := b.paged
 	entry := p.idle.Front().Value.(*metalCachedPage)
 	b.spillPage(entry, false)
 	p.idle.Remove(entry.idle)
