@@ -249,3 +249,47 @@ func TestGroupedPrefillSharesRowsAcrossPrompts(t *testing.T) {
 		t.Fatalf("with active decode got %d decode rows and %d prompt groups, want one decode row and one 32-row prompt group", len(step.ready), len(step.prefill))
 	}
 }
+
+func TestQwenMixedPromptBudget(t *testing.T) {
+	dec := &batchedMetalDecoder{model: &Decoder{qwen35: &qwen35Decoder{}}, paged: &metalPagedKV{}}
+	step := batchIteration{mixed: dec}
+	running := make([]*scheduledBatchRequest, 18)
+	for i := range running {
+		running[i] = &scheduledBatchRequest{history: []int{1}, stream: &BatchStream{tokens: make(chan BatchToken, 1)}}
+	}
+	prompt := running[len(running)-1]
+	prompt.history = make([]int, 129)
+	step.build(running[2:], 256, 128, 32, true, true, 256)
+	if len(step.groups[15]) != 32 {
+		t.Fatal("long prompt lost prefill capacity")
+	}
+	step.build(running[17:], 256, 128, 32, true, true, 256)
+	if len(step.groups[0]) != 128 {
+		t.Fatal("standalone prefill was limited")
+	}
+	prompt.pos = 96
+	for _, tc := range []struct{ active, chunk, budget, want int }{
+		{1, 32, 256, 31}, {8, 32, 256, 24}, {15, 32, 256, 17}, {16, 32, 256, 16}, {17, 32, 256, 32},
+		{15, 8, 256, 8}, {15, 32, 19, 4}, {15, 64, 256, 32},
+	} {
+		step.build(running[17-tc.active:], tc.budget, 128, tc.chunk, true, true, 256)
+		if len(step.ready) != tc.active || len(step.prefill) != 1 || len(step.groups[tc.active]) != tc.want {
+			t.Fatalf("%+v: got %d active rows and groups %v", tc, len(step.ready), step.groups[:len(step.seqs)])
+		}
+	}
+	// A backpressured stream consumes no row in the combined projection.
+	running[15].stream.tokens <- BatchToken{}
+	step.build(running[15:], 256, 128, 32, true, true, 256)
+	if len(step.ready) != 1 || len(step.groups[1]) != 31 {
+		t.Fatalf("blocked stream reduced the prompt budget: %v", step.groups[:len(step.seqs)])
+	}
+	for _, other := range []*batchedMetalDecoder{
+		{model: &Decoder{}, paged: dec.paged},
+		{model: dec.model}, {model: dec.model, paged: dec.paged, mtp: &metalBatchMTP{}},
+		{model: &Decoder{qwen35: &qwen35Decoder{}, moe: true}, paged: dec.paged},
+	} {
+		if got := other.mixedPromptRows(15, 32); got != 32 {
+			t.Errorf("unrelated decoder limited prompt to %d", got)
+		}
+	}
+}

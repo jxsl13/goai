@@ -1893,3 +1893,50 @@ runs. The fixed run reported provisional calibration with 64 slots
 explicitly selected. The 0.6% automatic throughput difference needs
 replication. Automatic reached 92.55% of the fixed result, below the
 95% goal. The fixed plan exceeded the 100 ms balanced latency budget.
+
+### Fitting short Qwen prompt tails beside active decodes (#1928)
+
+At `35c912f60` the short replay usually reused 96 of 128 prompt
+tokens. After reserving the last token for sampling, 31 prompt rows
+could arrive alongside 15 decode rows. That forced two separate
+forwards. Paged dense Qwen3.5 now leaves space for the 15 active rows
+and schedules up to 17 prompt rows in that step. The scheduler counts
+only decode rows ready to run. The existing shape check still chooses
+whether to combine the work.
+
+This applies when all remaining prompt spans fit individually within
+the mixed chunk limit and that limit is at most 32. Standalone prefill,
+larger chunks, MTP, routed models and contiguous caches retain their
+previous budgets. On the mixed trace, keeping every chunk within 32
+total rows reduced p99 inter-token latency to 183.69 ms but throughput
+fell to 111.75 tokens/s. Halving prompt chunks after repeated stalls
+reached 107.46 tokens/s. Both experiments slowed long prompts.
+
+We used the Step 0 Qwen3.5-9B Q4_K_M model, Go 1.27.5 and Transformers
+5.27.1 on the 19-core M2 Pro. Each replay used 64 clients, 32 arrivals/s,
+seed 1867, 16 automatic slots, a 256-row microbatch, 22,528 shared KV
+tokens, a 9,216-token request limit and a 2 GiB fit margin. Short jobs
+used 128 input and 256 output tokens. The mixed replay replaced jobs
+22 and 43 with 8,192 input and 32 output tokens each.
+
+| Trace and build | Output tok/s | Median per-stream ITL | P99 ITL | Gaps over 200 ms |
+| --- | ---: | ---: | ---: | ---: |
+| Short, baseline | 168.16 | 85.41 ms | 214.15 ms | 741 |
+| Short, short tails | 167.90 | 85.40 ms | 146.12 ms | 0 |
+| Mixed, baseline | 114.85 | 86.01 ms | 275.40 ms | 4,449 |
+| Mixed, short tails | 115.14 | 85.32 ms | 273.35 ms | 4,029 |
+
+All requests completed. Each row is one replay. Both short runs used
+cached calibration. Mixed used cached calibration for the baseline
+and fresh calibration for the change. A second short baseline with
+fresh calibration reached 167.40 tokens/s and 215.09 ms p99, also
+with 741 gaps over 200 ms. Throughput differences are small. The
+mixed trace still exceeds the 200 ms stall target.
+
+Six short and five mixed response hashes changed. To check the effect
+of splitting a 31-row append after a 96-token prefix, we compared
+separate execution with three splits at each of 9, 12 and 15 active
+streams. Both paths consumed the same tokens over ten steps including
+eight subsequent steps with the new stream. All 1,152 greedy choices
+matched. The largest relative L2 difference in a logits row was 0.18%.
+These checks do not establish identical free-running generations.

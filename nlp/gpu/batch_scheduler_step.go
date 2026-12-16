@@ -28,6 +28,7 @@ type pagedKVAdmitter interface {
 }
 
 type mixedBatchDecoder interface {
+	mixedPromptRows(decodeRows, limit int) int
 	canMix(decodeRows, total int) bool
 	mixedStep(active []gpudecode.BatchSequence, tokens [][]int32, decodeRows int, greedy bool) ([]int32, gpudecode.BatchLogits, error)
 }
@@ -67,6 +68,7 @@ func (s *BatchScheduler) reserve(r *scheduledBatchRequest) gpudecode.BatchSequen
 }
 
 type batchIteration struct {
+	mixed             mixedBatchDecoder
 	ready, prefill    []*scheduledBatchRequest
 	seqs              []gpudecode.BatchSequence
 	groups            [][]int32
@@ -143,7 +145,7 @@ func (s *BatchScheduler) run() {
 		concurrentPrefix, _ = s.dec.(concurrentPromptDecoder)
 		step.prefixCheckpoints = concurrentPrefix != nil && concurrentPrefix.promptForkNeedsLiveState()
 	}
-	mixed, _ := s.dec.(mixedBatchDecoder)
+	step.mixed, _ = s.dec.(mixedBatchDecoder)
 	for {
 		select {
 		case <-s.stop:
@@ -192,7 +194,7 @@ func (s *BatchScheduler) run() {
 			started = time.Now()
 		}
 		err := withBatchResources(s.dec, func() error {
-			return step.execute(s.dec, prefiller, mixed, len(running) == 1, mode)
+			return step.execute(s.dec, prefiller, len(running) == 1, mode)
 		})
 		if err != nil {
 			if errors.Is(err, errMetalKVPoolExhausted) && len(running) > 1 {
@@ -392,13 +394,16 @@ func (b *batchIteration) build(running []*scheduledBatchRequest, budget, prefill
 		groupCount++
 	}
 	decoding := false
+	longestPrompt := 0
 	for _, r := range running {
 		if b.prefixCheckpoints && r.pos > 0 && r.pos == r.shiftBoundary(ctxSize) {
 			if seq, ok := r.seq.(interface{ rememberShiftState() }); ok {
 				seq.rememberShiftState()
 			}
 		}
-		final := r.pos+1 == len(r.history)
+		pending := len(r.history) - r.pos - 1
+		longestPrompt = max(longestPrompt, pending)
+		final := pending == 0
 		decoding = decoding || final
 		space := cap(r.stream.tokens) - len(r.stream.tokens)
 		if space == 0 || space == 1 && r.mtp && r.end-len(r.history) > 1 {
@@ -414,6 +419,11 @@ func (b *batchIteration) build(running []*scheduledBatchRequest, budget, prefill
 	}
 	remaining := budget - len(b.ready)
 	if decoding {
+		// Keep the full prefill rate while a prompt needs multiple
+		// chunks. Short tails can share a projection with decode rows.
+		if b.mixed != nil && len(b.ready) > 0 && longestPrompt > 0 && longestPrompt <= chunk {
+			chunk = b.mixed.mixedPromptRows(len(b.ready), chunk)
+		}
 		remaining = min(remaining, chunk)
 	} else {
 		remaining = min(remaining, prefillBatch)
@@ -483,7 +493,7 @@ func cacheBatchPrompts(prefiller gpudecode.BatchedLlamaPrefiller, active []gpude
 	return err
 }
 
-func (b *batchIteration) execute(dec gpudecode.BatchedLlama, prefiller gpudecode.BatchedLlamaPrefiller, mixed mixedBatchDecoder, solo bool, mode SpeculativeMode) error {
+func (b *batchIteration) execute(dec gpudecode.BatchedLlama, prefiller gpudecode.BatchedLlamaPrefiller, solo bool, mode SpeculativeMode) error {
 	if paged, ok := dec.(interface {
 		reserveBatchKV([]gpudecode.BatchSequence, [][]int32) error
 	}); ok {
@@ -524,8 +534,8 @@ func (b *batchIteration) execute(dec gpudecode.BatchedLlama, prefiller gpudecode
 	for i := range b.prefill {
 		total += len(b.groups[rows+i])
 	}
-	if len(b.prefill) > 0 && rows > 0 && mixed != nil && mixed.canMix(rows, total) {
-		next, logits, err = mixed.mixedStep(b.seqs, b.groups[:len(b.seqs)], rows, greedy)
+	if len(b.prefill) > 0 && rows > 0 && b.mixed != nil && b.mixed.canMix(rows, total) {
+		next, logits, err = b.mixed.mixedStep(b.seqs, b.groups[:len(b.seqs)], rows, greedy)
 	} else {
 		if len(b.prefill) > 0 {
 			if err := cacheBatchPrompts(prefiller, b.seqs[rows:], b.groups[rows:len(b.seqs)]); err != nil {

@@ -6,6 +6,17 @@ import (
 	"github.com/jxsl13/goai/backend/gpudecode"
 )
 
+const qwenMixedRows = 32
+
+// Keep short prompt chunks and active decode rows in one four-tile
+// projection. Larger chunks favor prompt throughput and keep their limit.
+func (b *batchedMetalDecoder) mixedPromptRows(decodeRows, limit int) int {
+	if limit <= qwenMixedRows && b.canMix(decodeRows, qwenMixedRows) && b.model.qwen35 != nil {
+		return min(limit, qwenMixedRows-decodeRows)
+	}
+	return limit
+}
+
 func (b *batchedMetalDecoder) canMix(decodeRows, total int) bool {
 	if b.model == nil || decodeRows < 1 || total <= decodeRows {
 		return false
@@ -19,7 +30,7 @@ func (b *batchedMetalDecoder) canMix(decodeRows, total int) bool {
 	if b.paged == nil || b.mtp != nil || b.model.moe || decodeRows > 16 {
 		return false
 	}
-	return total <= 16 || total > 24 && total <= 32
+	return total <= 16 || total > 24 && total <= qwenMixedRows
 }
 
 // mixedStep records one forward for both prompt chunks and decoding
