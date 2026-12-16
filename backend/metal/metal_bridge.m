@@ -10302,6 +10302,27 @@ int mtl_resident_moe_available(int gateType, int downType, int hidden) {
            down.threadExecutionWidth == 32 && down.maxTotalThreadsPerThreadgroup >= 64;
 }
 
+int mtl_record_shared_expert(void *rec, void *input, void *gate, void *update, void *dst, int rows) {
+    if (!gDeviceIsM2Pro || !ensure_resident_moe()) return 0;
+    static dispatch_once_t init;
+    static id<MTLComputePipelineState> pipe;
+    dispatch_once(&init, ^{
+        id<MTLFunction> fn = [residentMoELibrary newFunctionWithName:@"add_shared_expert"];
+        if (fn) pipe = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    });
+    if (pipe.threadExecutionWidth != 32 || pipe.maxTotalThreadsPerThreadgroup < 256) return 0;
+    recorder_memory_barrier(rec);
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"moe.shared.gated");
+    [enc setComputePipelineState:pipe];
+    [enc setBuffer:(__bridge id<MTLBuffer>)input offset:0 atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)gate offset:0 atIndex:1];
+    [enc setBuffer:(__bridge id<MTLBuffer>)update offset:0 atIndex:2];
+    [enc setBuffer:(__bridge id<MTLBuffer>)dst offset:0 atIndex:3];
+    [enc dispatchThreadgroups:MTLSizeMake(rows, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+    recorder_end_compute_encoder(rec, enc);
+    return 1;
+}
+
 int mtl_recorder_moe_row_axpy(void *rec, void *dst, void *src, void *weights, int rows, int cols, int barrierBefore) {
     if (!ensure_resident_moe()) return -5;
     if (barrierBefore) recorder_memory_barrier(rec);

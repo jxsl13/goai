@@ -348,3 +348,34 @@ kernel void group_experts(device const uint *routes [[buffer(0)]],
         position += simd_sum(match);
     }
 }
+
+// The M2 Pro single-column projection accumulates in input order.
+// Preserve its rounding before broadcasting the gate to the residual row.
+kernel void add_shared_expert(device const float4 *input [[buffer(0)]],
+    device const float4 *gate [[buffer(1)]], device const float4 *update [[buffer(2)]],
+    device float4 *residual [[buffer(3)]],
+    uint row [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]]) {
+    constexpr uint vectors = 2048 / 4;
+    threadgroup float weight;
+    uint start = row * vectors;
+    threadgroup float4 inputs[vectors], weights[vectors];
+    for (uint j = tid; j < vectors; j += 256) {
+        inputs[j] = input[start+j];
+        weights[j] = gate[j];
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (tid == 0) {
+        float sum = 0;
+        #pragma clang loop unroll_count(8)
+        for (uint j = 0; j < vectors; j++) {
+            float4 a = inputs[j], b = weights[j];
+            sum = fma(a.x, b.x, sum);
+            sum = fma(a.y, b.y, sum);
+            sum = fma(a.z, b.z, sum);
+            sum = fma(a.w, b.w, sum);
+        }
+        weight = 1.0f / (1.0f + exp(-sum));
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint j = tid; j < vectors; j += 256) residual[start+j] += update[start+j] * weight;
+}

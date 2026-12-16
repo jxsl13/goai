@@ -1039,8 +1039,19 @@ func (d *Decoder) recordMoE(r recorder, experts expertMixRecorder, b block, in b
 	if b.moeSharedGate == nil {
 		return firstErr(e, s.wD.recordAdd(r, d.gate.b, d.mo.b, d.dx.b, rows, d.d))
 	}
-	return firstErr(e,
-		s.wD.record(r, d.gate.b, d.mo.b, rows),
+	if err := firstErr(e, s.wD.record(r, d.gate.b, d.mo.b, rows)); err != nil {
+		return err
+	}
+	// The fused operation reads the down projection and orders that
+	// dependency itself. The separate gate can run alongside down.
+	if fused, ok := r.(sharedExpertRecorder); ok {
+		if gate, ok := b.moeSharedGate.(f32Linear); ok && gate.n == 1 && gate.k == d.d {
+			if used, err := fused.SharedExpertAdd(in, gate.w, d.mo.b, d.dx.b, rows, d.d); used || err != nil {
+				return err
+			}
+		}
+	}
+	return firstErr(
 		b.moeSharedGate.record(r, in, d.moeCol.b, rows),
 		recordBarrier(r),
 		r.Unary(d.moeCol.b, d.moeCol.b, unarySigmoid),
