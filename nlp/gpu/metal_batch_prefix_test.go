@@ -821,6 +821,19 @@ func TestMetalPagedQwenPrivatePromptTail(t *testing.T) {
 			want := readPagedLogits(t, b, first, input[prefix])
 			appendRows(first, input[prefix+1:])
 			first.RememberConsumed(ids)
+			// The owner has advanced past its prompt. Restore a peer
+			// from the saved checkpoint without rewinding the owner.
+			other := b.NewSequenceForPrompt(ids[:prefix+1]).(*metalBatchSequence)
+			if other.Len() != prefix {
+				t.Fatalf("live peer restored %d rows, want %d", other.Len(), prefix)
+			}
+			if b.paged.pages[first.slot][0] != b.paged.pages[other.slot][0] || b.paged.pages[first.slot][1] == b.paged.pages[other.slot][1] {
+				t.Fatal("expected shared full page and private tail")
+			}
+			if !slices.Equal(readPagedLogits(t, b, other, input[prefix]), want) {
+				t.Fatal("live checkpoint changed logits")
+			}
+			other.Release()
 			first.Release()
 			// A continuation can still resume the entire live state.
 			continued := b.NewSequenceForPrompt(append(slices.Clone(ids), 10)).(*metalBatchSequence)
@@ -848,5 +861,54 @@ func TestMetalPagedQwenPrivatePromptTail(t *testing.T) {
 				t.Fatal("replaying a shared checkpoint changed logits")
 			}
 		})
+	}
+}
+
+func TestMetalRecurrentForkWithOneSparePage(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires paged Metal KV")
+	}
+	const page = metalKVPageTokens
+	raw := batchPrefixFixture(t, "qwen35", 2*page)
+	dec, err := NewBatchedMetalFromGGUF(raw, 3, 2*page, WithMetalKVPoolTokens(4*page))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dec.Close()
+	b := dec.(*batchedMetalDecoder)
+	source, first, second := b.NewSequence(), b.NewSequence(), b.NewSequence()
+	// The leader uses two pages. A second request already owns one.
+	// Only the first follower can take a private copy of the tail.
+	prompt := make([]int32, page+5)
+	for i := range prompt {
+		prompt[i] = int32(i%29 + 1)
+	}
+	if err := b.prefillBatchCache([]gpudecode.BatchSequence{source, second}, [][]int32{prompt, {3, 5}}); err != nil {
+		t.Fatal(err)
+	}
+	forks := []promptPrefixFork{{source, first, len(prompt)}, {source, second, len(prompt)}}
+	if err := b.forkPromptPrefixes(forks); err != nil {
+		t.Fatal(err)
+	}
+	if first.Len() != len(prompt) || second.Len() != 2 || forks[1].length != 2 || len(b.paged.free) != 0 {
+		t.Fatalf("lengths %d and %d, committed %d, free pages %d", first.Len(), second.Len(), forks[1].length, len(b.paged.free))
+	}
+	if !slices.Equal(readPagedLogits(t, b, source, 11), readPagedLogits(t, b, first, 11)) {
+		t.Fatal("fork did not restore the complete recurrent state")
+	}
+	got := readPagedLogits(t, b, second, 11)
+	first.Release()
+	source.Release()
+	second.Release()
+	cold := b.NewSequence()
+	defer cold.Release()
+	if err := b.prefillBatchCache([]gpudecode.BatchSequence{cold}, [][]int32{{3, 5}}); err != nil {
+		t.Fatal(err)
+	}
+	check := readPagedLogits(t, b, cold, 11)
+	for i, x := range check {
+		if !(math.Abs(float64(got[i]-x)) <= 0.008*max(1, math.Abs(float64(x)))) {
+			t.Fatalf("fallback changed logit %d: %g, want %g", i, got[i], x)
+		}
 	}
 }
