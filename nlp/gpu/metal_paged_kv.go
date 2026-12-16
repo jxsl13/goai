@@ -19,6 +19,7 @@ const (
 )
 
 type metalBatchConfig struct {
+	disk        *metalKVDiskConfig
 	cpuExperts  map[int]bool
 	weightCache *bool
 	pagedBytes  int64

@@ -4,6 +4,7 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- llama.go accepts llama-server's `--cache-disk` (`-cdisk`), `--cache-disk-max-size` and `--cache-disk-min-tokens`. `gpu.WithMetalKVDiskCache` writes the prompt KV pages that the paged Metal pool evicts, plus the pool's pages on a clean shutdown, into files under a per-model namespace, and loads them back for a later prompt with the same prefix, also after a restart. On Qwen3-8B with a 3690-token prompt, the first answer after a restart took 0.7 s instead of 12.5 s. Qwen3.5 models are refused because their recurrent state is not stored. `metal.DeviceBuffer` gains `DownloadBytesRange` and `UploadBytesRange` (#1877).
 - llama.go serves llama-server's `POST /slots/{id}?action=save|restore|erase` with `--slot-save-path`: requests take idle slots by longest shared prefix, a slot file holds the slot's tokens, and restore evaluates them into the prefix cache (#1877).
 - llama.go serves several models as llama-server's router when started without a model: models from the cache, `--models-dir` and `--models-preset` INI presets run in child processes started on demand, routed by the request's `model`, with `GET /models`, `POST /models/load`/`unload`, `--models-max`, `--models-memory-margin` and `--models-autoload` (#1877).
 - llama.go accepts `--spec-draft-ngl` (`-ngld`) and `--spec-draft-device` (`-devd`) when they keep the draft model whole on Metal, and refuses CPU placement with a reason (#1877).

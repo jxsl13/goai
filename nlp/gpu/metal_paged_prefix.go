@@ -94,6 +94,7 @@ func (b *batchedMetalDecoder) takePagedPage() uint32 {
 		return id
 	}
 	entry := p.idle.Front().Value.(*metalCachedPage)
+	b.spillPage(entry, false)
 	p.idle.Remove(entry.idle)
 	delete(p.byHash, entry.key)
 	p.pageCache[entry.page] = nil
