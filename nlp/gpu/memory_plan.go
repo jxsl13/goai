@@ -18,13 +18,14 @@ type MetalMemoryRequest struct {
 	ScratchRows int
 	// WeightCacheBytes reserves optional expanded weights.
 	WeightCacheBytes int64
-	// Paged selects a binary16 pool shared by the decode sequences.
+	// Paged selects a pool shared by the decode sequences, binary16 unless Q8 is set.
 	Paged bool
 	// PoolTokens requests a particular paged pool capacity, rounded up to a page.
 	PoolTokens int64
 	// PoolBytes caps the shared pool in bytes and is exclusive with PoolTokens.
 	PoolBytes int64
-	// Q8 requests quantized KV storage.
+	// Q8 requests quantized KV storage: a contiguous single-sequence cache,
+	// or Q8 pages when Paged is set.
 	Q8 bool
 	// UseDraft reserves the embedded MTP decoder and its verification buffers.
 	UseDraft bool
@@ -92,8 +93,11 @@ func (m ModelMemory) PlanMetalMemory(req MetalMemoryRequest) (MetalMemoryCapacit
 		return MetalMemoryCapacity{}, fmt.Errorf("nlp/gpu: Metal scratch and weight cache need %d more bytes", extra-req.Budget)
 	}
 	budget := req.Budget - extra
-	if req.Q8 && !m.SupportsQ8KV {
-		return MetalMemoryCapacity{}, fmt.Errorf("nlp/gpu: %s does not support Q8 KV", m.architecture)
+	if req.Q8 && !req.Paged && !m.SupportsQ8KV {
+		return MetalMemoryCapacity{}, fmt.Errorf("nlp/gpu: %s does not support a contiguous Q8 KV cache", m.architecture)
+	}
+	if req.Q8 && req.Paged && !m.SupportsPagedQ8KV {
+		return MetalMemoryCapacity{}, fmt.Errorf("nlp/gpu: %s does not support Q8 pages in a shared pool", m.architecture)
 	}
 	if !req.Paged {
 		if req.PoolTokens != 0 || req.PoolBytes != 0 {
@@ -102,14 +106,14 @@ func (m ModelMemory) PlanMetalMemory(req MetalMemoryRequest) (MetalMemoryCapacit
 		context, err := m.fitContext(req.Context, m.TrainedContext, req.Slots, storage, budget, true, 0)
 		return MetalMemoryCapacity{Context: context}, err
 	}
-	if !m.Batchable || storage != kvF16 || len(m.windowKV) != 0 {
+	if !m.Batchable || (storage != kvF16 && storage != kvQ8) || len(m.windowKV) != 0 {
 		return MetalMemoryCapacity{}, fmt.Errorf("nlp/gpu: %s does not support a shared pool with this KV storage", m.architecture)
 	}
 	fixed, err := m.fixedMetalBytes(req.Slots)
 	if err != nil {
 		return MetalMemoryCapacity{}, err
 	}
-	perToken := m.KVBytes(false)
+	perToken := m.KVBytes(req.Q8)
 	if perToken < 1 || perToken > math.MaxInt64/metalKVPageTokens {
 		return MetalMemoryCapacity{}, fmt.Errorf("nlp/gpu: invalid Metal KV page size")
 	}

@@ -308,8 +308,13 @@ the completion routes. To print the plan as JSON and exit, run
   an absolute per-stream rate.
 - `--fit on|off` controls fitting for automatic context selection.
   `--fit-target` sets the unused memory margin in MiB, and `--fit-ctx` sets
-  a minimum automatic context in tokens. `--kv-type q8` opts into quantized
-  KV on Qwen3.5 with one contiguous slot. Binary16 KV remains the default.
+  a minimum automatic context in tokens. `--kv-type q8` stores the shared
+  KV pool as signed bytes with one binary16 scale per 32 channels, so the
+  same memory holds 1.88 times the tokens of binary16. It works with
+  `--parallel`, the prompt cache, `--cache-disk` and a separate draft
+  model, for dense models and Qwen3.5. With `--no-kv-unified`, Qwen3.5
+  instead keeps one contiguous Q8 slot. Q8 can change logits and generated
+  text; binary16 KV remains the default.
 
 ## llama-server command lines
 

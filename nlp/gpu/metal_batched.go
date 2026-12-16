@@ -100,7 +100,7 @@ func NewBatchedQuantMetalFromGGUF(raw *gguf.RawFileHandle, maxSequences, context
 	if err != nil {
 		return nil, err
 	}
-	if d.kvStorage != kvF16 || (d.qwen35 == nil && !denseMetalBatchEligible(d)) || d.v > math.MaxInt32/maxSequences {
+	if (d.kvStorage != kvF16 && (d.kvStorage != kvQ8 || !d.metalKVLayout.q8)) || (d.qwen35 == nil && !denseMetalBatchEligible(d)) || d.v > math.MaxInt32/maxSequences {
 		d.Release()
 		return nil, fmt.Errorf("nlp/gpu: incompatible geometry for batched Metal")
 	}
@@ -825,15 +825,15 @@ func (b *batchedMetalDecoder) recordLayer(r recorder, attention metalBatchAttent
 		// With no logits or hidden-state capture, the last layer only
 		// needs its KV writes. Keep the same projections, adapters, and
 		// normalization as a predicting batch.
-		if appendKV, ok := r.(metalPagedKVAppender); kvOnly && ok {
-			return appendKV.RecordPagedKVF16(k, v, d.rotaryInverseFor(layer), b.paged.table, b.paged.slabs[index], states,
+		if appendKV, ok := b.paged.appender(r); kvOnly && ok {
+			return appendKV(k, v, d.rotaryInverseFor(layer), b.paged.table, b.paged.slabs[index], states,
 				d.kvH, d.dk, d.rotaryDim, kvStride, kOff, vOff, b.paged.stride, d.posDiv, d.rotaryGain, layer.ropeInterleaved)
 		}
-		paged, ok := r.(metalPagedAttention)
-		if !ok {
-			return fmt.Errorf("nlp/gpu: Metal recorder lacks paged binary16 attention")
+		paged, err := b.paged.attention(r)
+		if err != nil {
+			return err
 		}
-		if err := paged.RecordPagedAttentionF16KV(q, k, v, d.rotaryInverseFor(layer), d.attn.b, b.paged.table, b.paged.slabs[index], states,
+		if err := paged(q, k, v, d.rotaryInverseFor(layer), d.attn.b, b.paged.table, b.paged.slabs[index], states,
 			d.h, d.kvH, d.dk, d.rotaryDim, qStride, kvStride, kOff, vOff, b.paged.stride, layer.attentionWindow, d.posDiv, d.scale, d.rotaryGain, layer.ropeInterleaved, tiledPrefill); err != nil {
 			return err
 		}

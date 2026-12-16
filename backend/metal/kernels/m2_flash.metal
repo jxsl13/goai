@@ -69,6 +69,13 @@ inline vec<Cache, 4> flash_load_kv(device const uchar *data, uint token, uint wi
         uint page = table[token >> 5];
         const device FlashKVSlab &slab = slabs[page >> 16];
         device const half *plane = Value ? slab.values : slab.keys;
+        if (q8FlashKV) {
+            // Q8 pages hold 32 byte rows, then one binary16 scale per 32 bytes.
+            device const uchar *bytes = (device const uchar *)plane + (page & 0xFFFFu) * 34 * width;
+            uint at = (token & 31) * width + feature;
+            float4 quantized = float4(*(device const char4 *)(bytes + at));
+            return vec<Cache, 4>(quantized * float(((device const half *)(bytes + 32 * width))[at / 32]));
+        }
         uint row = ((page & 0xFFFFu) << 5) | (token & 31);
         return vec<Cache, 4>(*(device const half4 *)(plane + row * width + feature));
     }

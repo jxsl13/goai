@@ -356,7 +356,7 @@ func (b *batchedMetalDecoder) recordQwen35Layers(r recorder, attention metalBatc
 	}
 	for i := range d.blocks {
 		if cacheOnly && i == len(d.blocks)-1 && d.blocks[i].dnet == nil && b.paged != nil {
-			if appendKV, ok := r.(metalPagedKVAppender); ok {
+			if appendKV, ok := b.paged.appender(r); ok {
 				return b.recordPagedQwen35KV(r, appendKV, i, rows, states)
 			}
 		}
@@ -432,7 +432,7 @@ func (d *Decoder) recordQwen35SpanAttention(r recorder, native qwen35SlotRecorde
 	return d.recordQwen35AttentionOutput(r, s, b, rows)
 }
 
-func (b *batchedMetalDecoder) recordPagedQwen35KV(r recorder, appendKV metalPagedKVAppender, index, rows int, states []uint32) error {
+func (b *batchedMetalDecoder) recordPagedQwen35KV(r recorder, appendKV metalPagedAppend, index, rows int, states []uint32) error {
 	d := b.model
 	layer := &d.blocks[index]
 	return firstErr(
@@ -443,23 +443,23 @@ func (b *batchedMetalDecoder) recordPagedQwen35KV(r recorder, appendKV metalPage
 		recordBarrier(r),
 		r.RMSNorm(d.k.b, layer.kN, d.k.b, rows*d.kvH, d.dk, layer.kNEps),
 		recordBarrier(r),
-		appendKV.RecordPagedKVF16(d.k.b, d.v_.b, d.dinv.b, b.paged.table, b.paged.slabs[index], states,
+		appendKV(d.k.b, d.v_.b, d.dinv.b, b.paged.table, b.paged.slabs[index], states,
 			d.kvH, d.dk, d.rotaryDim, d.kvDim, 0, 0, b.paged.stride, d.posDiv, 1, layer.ropeInterleaved),
 	)
 }
 
 func (b *batchedMetalDecoder) recordPagedQwen35Attention(r recorder, s qwen35Scratch, layer block, index, rows int, states []uint32, tiledPrefill bool) error {
 	d := b.model
-	paged, ok := r.(metalPagedAttention)
-	if !ok {
-		return fmt.Errorf("nlp/gpu: Metal recorder lacks paged binary16 attention")
+	paged, err := b.paged.attention(r)
+	if err != nil {
+		return err
 	}
 	if err := d.recordQwen35AttentionInputs(r, s, layer, rows); err != nil {
 		return err
 	}
 	if err := firstErr(
 		recordBarrier(r),
-		paged.RecordPagedAttentionF16KV(d.q.b, d.k.b, d.v_.b, d.dinv.b, d.attn.b, b.paged.table, b.paged.slabs[index], states,
+		paged(d.q.b, d.k.b, d.v_.b, d.dinv.b, d.attn.b, b.paged.table, b.paged.slabs[index], states,
 			d.h, d.kvH, d.dk, d.rotaryDim, d.qDim, d.kvDim, 0, 0, b.paged.stride, 0, d.posDiv, d.scale, 1, layer.ropeInterleaved, tiledPrefill),
 	); err != nil {
 		return err

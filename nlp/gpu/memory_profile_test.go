@@ -29,7 +29,9 @@ func TestDenseProfileContextFit(t *testing.T) {
 		t.Fatal(err)
 	}
 	const kvPerToken = 2 * 2 * 128 * 2 * 2
-	if memory.logitRowBytes != 4*int64(model.Config.Vocab) || memory.KVBytes(false) != kvPerToken || memory.KVBytes(true) != 0 || memory.StatePerStream != 0 ||
+	// Paged Q8 stores one byte per channel plus one binary16 scale per 32.
+	const q8PerToken = 2 * 2 * (2*128 + 2*128/16)
+	if memory.logitRowBytes != 4*int64(model.Config.Vocab) || memory.KVBytes(false) != kvPerToken || memory.KVBytes(true) != q8PerToken || memory.StatePerStream != 0 ||
 		memory.Weights != 3072 || memory.MetalWeights != 2048 || memory.ScratchPerRow <= 0 {
 		t.Fatalf("unexpected dense profile %+v", memory)
 	}

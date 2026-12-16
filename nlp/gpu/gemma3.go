@@ -103,6 +103,7 @@ func newGemma3Decoder(raw *gguf.RawFileHandle, limit, slots int, pool metalBatch
 	if _, err := memory.fitContext(limit, c.Context, slots, ops.kvStorage, budget, known, layout.reserved); err != nil {
 		return nil, err
 	}
+	layout.useStorage(&ops, dev)
 	mapWeight, err := mappedMetalWeights(dev, raw)
 	if err != nil {
 		return nil, err

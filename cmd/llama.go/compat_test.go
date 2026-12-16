@@ -197,9 +197,10 @@ func TestLlamaServerSpeculativeAndKVTypes(t *testing.T) {
 			t.Errorf("%v: the mapped speculation setting must be explicit in the plan", c.args)
 		}
 		if c.q8 {
-			plan, err := MakePlan(planningHost(16), plannerFixture(t), nil, cfg)
-			if err != nil || plan.Capacity != 1 || plan.PoolBytes != 0 {
-				t.Errorf("%v: the mapped Q8 option must plan one contiguous sequence: %+v, %v", c.args, plan, err)
+			memory := plannerFixture(t)
+			plan, err := MakePlan(planningHost(16), memory, nil, cfg)
+			if err != nil || plan.PoolTokens == 0 || plan.PoolBytes != plan.PoolTokens*memory.KVBytes(true) {
+				t.Errorf("%v: the mapped Q8 option must plan a pool of Q8 pages: %+v, %v", c.args, plan, err)
 			}
 		}
 	}

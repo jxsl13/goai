@@ -111,6 +111,10 @@ func metalKVNamespace(raw *gguf.RawFileHandle, d *Decoder, config metalBatchConf
 			digest.Write(word[:])
 		}
 	}
+	if d.metalKVLayout.q8 {
+		// Q8 pages hold other bytes than binary16 pages of the same prefix.
+		digest.Write([]byte("q8 pages"))
+	}
 	writeUint := func(v uint64) {
 		binary.LittleEndian.PutUint64(word[:], v)
 		digest.Write(word[:])
@@ -212,6 +216,9 @@ func newMetalKVDisk(cfg *metalKVDiskConfig, namespace metalKVHash, p *metalPaged
 		}
 	}
 	part := metalKVPageTokens * kvDim * 2
+	if p.layout.q8 {
+		part = metalKVPageBytesQ8 / 2 * kvDim
+	}
 	c := &metalKVDisk{
 		dir:       filepath.Join(cfg.dir, hex.EncodeToString(namespace[:16])),
 		namespace: namespace,

@@ -181,10 +181,13 @@ func openPlannedDecoder(raw *gguf.RawFileHandle, cfg settings, plan Plan, cache 
 	}
 	batched := plan.Capacity > 1 || plan.Speculation == gpu.SpeculativeMTP || plan.PoolBytes > 0 || cache || len(cfg.lora) != 0 || len(cfg.control.files) != 0
 	switch {
-	case batched && cfg.planning.q8KV:
-		return nil, fmt.Errorf("llama.go: Q8 Metal KV requires one contiguous sequence slot")
+	case batched && cfg.planning.q8KV && plan.PoolBytes == 0:
+		return nil, fmt.Errorf("llama.go: Q8 Metal KV serves several sequences only from the shared KV pool")
 	case batched || len(cfg.cpuExpertLayers) > 0 && !cfg.planning.q8KV:
 		options := []gpu.MetalBatchOption{gpu.WithMetalKVPoolBytes(plan.PoolBytes), gpu.WithMetalBatchWeightCache(cache)}
+		if cfg.planning.q8KV {
+			options = append(options, gpu.WithMetalKVQ8())
+		}
 		options = append(options, cfg.batchOptions...)
 		if cfg.cacheDisk != "" {
 			if plan.PoolBytes == 0 {

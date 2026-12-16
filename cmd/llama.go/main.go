@@ -134,8 +134,8 @@ func run(ctx context.Context, cfg settings) error {
 		return err
 	}
 	if cfg.speculative == gpu.SpeculativeDraft {
-		if cfg.embedding || cfg.planning.q8KV {
-			return fmt.Errorf("llama.go: separate drafts require batched Metal generation with f16 KV")
+		if cfg.embedding {
+			return fmt.Errorf("llama.go: separate drafts require batched Metal generation")
 		}
 		draftPath := cfg.draft.path
 		if cfg.draft.repo != "" {
