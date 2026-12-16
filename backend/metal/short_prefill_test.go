@@ -495,11 +495,13 @@ func TestMappedQuantBytePairs(t *testing.T) {
 
 func checkQuantBytePairs(t *testing.T, qt gguf.QuantType, raw []byte, n, k int) {
 	t.Helper()
-	const rows = 16
+	const rows = 24
 	input := make([]float32, rows*k)
 	for i := range rows {
-		band := i / 2
-		input[i*k+256*(band%2)+32*band+4*band+i%2] = 1
+		band := i / 2 % 8
+		// Select different input blocks for the first and third tiles.
+		block := (band + i/16) % 2
+		input[i*k+256*block+32*band+4*band+i%2] = 1
 	}
 	ref, err := gguf.QMatMul(tensor.WrapFloat32(tensor.Shape{rows, k}, input), raw, qt, n, k)
 	if err != nil {
@@ -536,10 +538,12 @@ func checkQuantBytePairs(t *testing.T, qt gguf.QuantType, raw []byte, n, k int) 
 			}
 		}
 	}
-	// Check both halves against the CPU reference independently. Comparing
-	// only to another eight-row dispatch can hide a shared packing error.
-	check(0, 8)
-	check(8, 8)
-	check(0, 7)
-	check(0, rows)
+	// Check each tile against the CPU reference independently, then
+	// exercise complete and partial groups with the same activations.
+	for first := 0; first < rows; first += 8 {
+		check(first, 8)
+	}
+	for _, width := range []int{7, 9, 16, 17, 23, 24} {
+		check(0, width)
+	}
 }
