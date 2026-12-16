@@ -77,6 +77,25 @@ kernel void gated_delta_prepare128(
     }
 }
 
+// One lane owns four channels throughout the shift. Older history is
+// consumed in increasing order, so short appends can update it in place.
+kernel void gated_delta_history(device const float4 *qkv [[buffer(0)]],
+                                device float4 *history [[buffer(1)]],
+                                constant uint4 *spans [[buffer(2)]],
+                                constant uint3 &shape [[buffer(3)]],
+                                uint2 gid [[thread_position_in_grid]]) {
+    uint4 span = spans[gid.y];
+    uint start = span.x, rows = span.y, slot = span.z, pos = span.w;
+    uint keep = shape.x, width = shape.y, stride = shape.z;
+    uint first = slot * keep * width + gid.x;
+    for (uint i = 0; i < keep; ++i) {
+        uint row = rows + i;
+        float4 v = row >= keep ? qkv[(start + row - keep) * stride + gid.x]
+                               : pos ? history[first + row * width] : float4(0.f);
+        history[first + i * width] = v;
+    }
+}
+
 constant bool saveFirstState [[function_constant(0)]];
 
 struct DeltaOutput {

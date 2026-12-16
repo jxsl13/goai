@@ -418,6 +418,9 @@ void mtl_host_gated_delta_pair(void *first, void *second, const float *query, co
                                const float *value, const float *decay, const float *beta,
                                float *out, int key_heads, int value_heads, int groups);
 int mtl_gated_delta_available(const char *source, size_t sourceLen);
+int mtl_recorder_gated_delta_history(void *rec, const char *source, size_t sourceLen,
+                                    void *qkv, void *history, const uint32_t *spans, int count,
+                                    int keep, int width, int stride, int barrierBefore);
 int mtl_recorder_gated_delta_prepare(void *rec, const char *source, size_t sourceLen, void **buffers,
                                     int start, int tokens, int keyHeads, int valueHeads, int taps, int qkvStride, size_t historyOffset, const uint32_t *states, int barrierBefore);
 int mtl_recorder_gated_delta_output(void *rec, const char *source, size_t sourceLen,

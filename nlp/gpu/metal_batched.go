@@ -20,29 +20,30 @@ type metalBatchAttention interface {
 // batchedMetalDecoder serves independent binary16 KV slots with shared
 // resident weights. It serializes decode and prefill calls.
 type batchedMetalDecoder struct {
-	mu                          sync.Mutex
-	cacheWeights                bool
-	shortPrefillTile            int
-	model                       *Decoder
-	slots                       []*metalBatchSequence
-	active                      []*metalBatchSequence
-	seen                        []bool
-	tokens                      []int
-	states                      []uint32
-	deltaStates                 []uint32
-	prefillZero, prefillHistory growBuffer
-	prefixes                    []metalSlotPrefix
-	checkpointBytes             int
-	prefixEpoch                 uint64
-	lookupCheckpoint            growBuffer
-	lookupAccepted              []int
-	mtp                         *metalBatchMTP
-	paged                       *metalPagedKV
-	disk                        *metalKVDisk
-	nextDecode                  recorder
-	nextStates                  []uint32 // ordered (cache base, position) pairs of the staged decode
-	lora                        *metalLoRA
-	control                     []buffer // per-layer control vector; nil entries add nothing
+	mu               sync.Mutex
+	cacheWeights     bool
+	shortPrefillTile int
+	model            *Decoder
+	slots            []*metalBatchSequence
+	active           []*metalBatchSequence
+	seen             []bool
+	tokens           []int
+	states           []uint32
+	deltaStates      []uint32
+	prefillZero      growBuffer
+	historySpans     [][4]uint32
+	prefixes         []metalSlotPrefix
+	checkpointBytes  int
+	prefixEpoch      uint64
+	lookupCheckpoint growBuffer
+	lookupAccepted   []int
+	mtp              *metalBatchMTP
+	paged            *metalPagedKV
+	disk             *metalKVDisk
+	nextDecode       recorder
+	nextStates       []uint32 // ordered (cache base, position) pairs of the staged decode
+	lora             *metalLoRA
+	control          []buffer // per-layer control vector; nil entries add nothing
 }
 
 const metalBatchTile = 512
@@ -296,7 +297,6 @@ func (b *batchedMetalDecoder) Close() {
 		b.lora = nil
 		b.releaseControl()
 		b.prefillZero.release()
-		b.prefillHistory.release()
 		b.lookupCheckpoint.release()
 		if b.mtp != nil {
 			b.mtp.release()

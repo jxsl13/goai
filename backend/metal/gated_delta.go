@@ -190,6 +190,32 @@ func (r *Recorder) prepareGatedDelta128(p GatedDeltaPreparation128, states []uin
 	return nil
 }
 
+// Span entries are (start row, row count, slot, prior position). Each
+// slot must have a single writer across the entire command.
+func (r *Recorder) gatedDeltaHistory(x, h *DeviceBuffer, keep, width, stride int, spans [][4]uint32) error {
+	if r == nil || r.handle == nil || x == nil || h == nil || x.handle == nil || h.handle == nil || x.handle == h.handle ||
+		x.bytes != 4 || h.bytes != 4 || keep < 1 || width < 4 || width%4 != 0 || stride < width || stride%4 != 0 || len(spans) == 0 || len(spans) > 512 {
+		return errors.New("metal: invalid gated delta history buffers or shape")
+	}
+	var seen [512]bool
+	for _, span := range spans {
+		start, rows, slot := int(span[0]), int(span[1]), int(span[2])
+		if rows == 0 || start > x.n/stride-rows || slot >= len(seen) || seen[slot] || slot >= h.n/width/keep {
+			return errors.New("metal: invalid gated delta history span")
+		}
+		seen[slot] = true
+	}
+	rc := C.mtl_recorder_gated_delta_history(r.handle, (*C.char)(unsafe.Pointer(unsafe.StringData(gatedDeltaSource))), C.size_t(len(gatedDeltaSource)),
+		x.handle, h.handle, (*C.uint32_t)(unsafe.Pointer(&spans[0][0])), C.int(len(spans)), C.int(keep), C.int(width), C.int(stride), boolToCInt(r.pendingBarrier))
+	runtime.KeepAlive(x)
+	runtime.KeepAlive(h)
+	if rc != 0 {
+		return fmt.Errorf("metal: recording gated delta history failed (%d)", int(rc))
+	}
+	r.pendingBarrier = false
+	return nil
+}
+
 // GatedDeltaOutput128 applies per-head RMS normalization and sigmoid gating
 // to a recorded gated delta output. Input and out have shape [tokens,heads,128].
 // The same 128 gain values are used for each head. Gate logits start at

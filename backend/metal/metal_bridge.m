@@ -5325,6 +5325,34 @@ int mtl_gated_delta_available(const char *source, size_t sourceLen) {
     return p && p.threadExecutionWidth >= 4 && p.maxTotalThreadsPerThreadgroup >= 64;
 }
 
+int mtl_recorder_gated_delta_history(void *rec, const char *source, size_t sourceLen,
+                                    void *qkv, void *history, const uint32_t *spans, int count,
+                                    int keep, int width, int stride, int barrierBefore) {
+    static dispatch_once_t once;
+    static id<MTLComputePipelineState> pipeline;
+    dispatch_once(&once, ^{
+        id<MTLFunction> fn = [gated_delta_library(source, sourceLen) newFunctionWithName:@"gated_delta_history"];
+        if (fn) pipeline = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+    });
+    if (!pipeline || pipeline.maxTotalThreadsPerThreadgroup < 128) return -6;
+    if (barrierBefore) recorder_memory_barrier(rec);
+    id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"gated_delta128.history");
+    if (!enc) return -3;
+    uint32_t shape[4] = {(uint32_t)keep, (uint32_t)width/4, (uint32_t)stride/4, 0};
+    [enc setComputePipelineState:pipeline];
+    [enc setBuffer:(__bridge id<MTLBuffer>)qkv offset:0 atIndex:0];
+    [enc setBuffer:(__bridge id<MTLBuffer>)history offset:0 atIndex:1];
+    [enc setBytes:shape length:sizeof(shape) atIndex:3];
+    // Metal permits 4 KiB of inline data per argument.
+    for (int i = 0; i < count; i += 256) {
+        int n = MIN(count - i, 256);
+        [enc setBytes:spans+4*i length:n*4*sizeof(uint32_t) atIndex:2];
+        [enc dispatchThreads:MTLSizeMake(width/4, n, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+    }
+    recorder_end_compute_encoder(rec, enc);
+    return 0;
+}
+
 int mtl_recorder_gated_delta_prepare(void *rec, const char *source, size_t sourceLen, void **buffers,
                                     int start, int tokens, int keyHeads, int valueHeads, int taps, int qkvStride, size_t historyOffset, const uint32_t *states, int barrierBefore) {
     bool independent = states != NULL;
