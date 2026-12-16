@@ -209,3 +209,39 @@ func (b *DeviceBuffer) DownloadF32Range(offset int, dst []float32) error {
 	}
 	return nil
 }
+
+// DownloadBytesRange copies length(dst) bytes starting at byte offset from
+// the buffer's shared storage, whatever its element type. The caller must
+// ensure no in-flight command writes the range.
+func (b *DeviceBuffer) DownloadBytesRange(offset int, dst []byte) error {
+	if b.handle == nil || offset < 0 || offset > b.ByteLen() || len(dst) > b.ByteLen()-offset {
+		return fmt.Errorf("metal: invalid byte download range")
+	}
+	if len(dst) == 0 {
+		return nil
+	}
+	rc := C.mtl_devbuf_download_range(b.handle, unsafe.Pointer(&dst[0]), C.size_t(offset), C.size_t(len(dst)))
+	runtime.KeepAlive(b)
+	if rc != 0 {
+		return fmt.Errorf("metal: byte range download failed (%d)", int(rc))
+	}
+	return nil
+}
+
+// UploadBytesRange copies src into the buffer's shared storage at byte
+// offset, whatever its element type. The caller must ensure no in-flight
+// command reads or writes the range.
+func (b *DeviceBuffer) UploadBytesRange(offset int, src []byte) error {
+	if b.handle == nil || offset < 0 || offset > b.ByteLen() || len(src) > b.ByteLen()-offset {
+		return fmt.Errorf("metal: invalid byte upload range")
+	}
+	if len(src) == 0 {
+		return nil
+	}
+	rc := C.mtl_devbuf_upload_range(b.handle, unsafe.Pointer(&src[0]), C.size_t(offset), C.size_t(len(src)))
+	runtime.KeepAlive(b)
+	if rc != 0 {
+		return fmt.Errorf("metal: byte range upload failed (%d)", int(rc))
+	}
+	return nil
+}

@@ -19,6 +19,7 @@ const (
 )
 
 type metalBatchConfig struct {
+	disk        *metalKVDiskConfig
 	cpuExperts  map[int]bool
 	weightCache *bool
 	pagedBytes  int64
@@ -137,6 +138,7 @@ type metalPagedKV struct {
 	idle         list.List
 	states       list.List
 	rootHash     metalKVHash
+	diskMinPages int // zero when persistence is disabled
 	matched      []uint32
 	slabs        [][]buffer
 	table        buffer

@@ -23,6 +23,10 @@ import (
 type settings struct {
 	// slotSavePath is --slot-save-path, the directory for slot files.
 	slotSavePath string
+	// cacheDisk is --cache-disk: evicted prompt pages are kept there.
+	cacheDisk          string
+	cacheDiskMaxMiB    int
+	cacheDiskMinTokens int
 	// router serves several models through child processes, as
 	// llama-server does when started without a model.
 	router routerSettings
@@ -208,6 +212,9 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	})
 	fs.BoolVar(&cfg.slotsEndpoint, "slots", true, "serve the slot monitoring endpoint GET /slots")
 	fs.StringVar(&cfg.slotSavePath, "slot-save-path", "", "directory for POST /slots/{id}?action=save and restore files")
+	fs.StringVar(&cfg.cacheDisk, "cache-disk", "", "directory for prompt KV pages evicted from Metal, loaded back by later prompts and after a restart")
+	fs.IntVar(&cfg.cacheDiskMaxMiB, "cache-disk-max-size", -1, "most MiB in --cache-disk, oldest files removed first; -1 for no limit")
+	fs.IntVar(&cfg.cacheDiskMinTokens, "cache-disk-min-tokens", 1024, "minimum prompt tokens to store or reuse on disk")
 	fs.StringVar(&cfg.router.dir, "models-dir", "", "router: directory of GGUF models to serve, as llama-server")
 	fs.StringVar(&cfg.router.presetFile, "models-preset", "", "router: INI file of model presets, as llama-server")
 	fs.IntVar(&cfg.router.max, "models-max", 4, "router: most models loaded at once, 0 for no limit")
@@ -712,6 +719,12 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	if cfg.cpuExpertCount < 0 {
 		return cfg, fmt.Errorf("llama.go: --n-cpu-moe must be nonnegative")
 	}
+	if cfg.cacheDiskMaxMiB < -1 || cfg.cacheDiskMaxMiB == 0 || int64(cfg.cacheDiskMaxMiB) > math.MaxInt64>>20 {
+		return cfg, fmt.Errorf("llama.go: --cache-disk-max-size must be positive, or -1 for no limit")
+	}
+	if cfg.cacheDiskMinTokens < 0 {
+		return cfg, fmt.Errorf("llama.go: --cache-disk-min-tokens must be nonnegative")
+	}
 	if cpuMoE {
 		cfg.cpuExpertCount = math.MaxInt
 	}
@@ -742,6 +755,9 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		cfg.embedding, cfg.pooling = true, "rank"
 	}
 	if cfg.embedding {
+		if cfg.cacheDisk != "" {
+			return cfg, fmt.Errorf("llama.go: --cache-disk requires paged Metal generation")
+		}
 		if err := cfg.validateNoAdapters(); err != nil {
 			return cfg, err
 		}
@@ -878,6 +894,9 @@ func (cfg settings) validateNoAdapters() error {
 }
 
 func (cfg settings) validateCPUSettings() error {
+	if cfg.cacheDisk != "" {
+		return fmt.Errorf("llama.go: --cache-disk requires paged Metal generation")
+	}
 	if cfg.mmproj != "" || cfg.mmprojURL != "" {
 		return fmt.Errorf("llama.go: --mmproj needs Metal generation")
 	}
@@ -1034,6 +1053,9 @@ var settingOptions = []settingOption{
 	{"metrics", "LLAMA_ARG_ENDPOINT_METRICS", nil},
 	{"slots", "LLAMA_ARG_ENDPOINT_SLOTS", nil},
 	{"slot-save-path", "LLAMA_ARG_SLOT_SAVE_PATH", nil},
+	{"cache-disk", "LLAMA_ARG_CACHE_DISK", []string{"cdisk"}},
+	{"cache-disk-max-size", "LLAMA_ARG_CACHE_DISK_MAX_SIZE", nil},
+	{"cache-disk-min-tokens", "LLAMA_ARG_CACHE_DISK_MIN_TOKENS", nil},
 	{"models-dir", "LLAMA_ARG_MODELS_DIR", nil},
 	{"models-preset", "LLAMA_ARG_MODELS_PRESET", nil},
 	{"models-max", "LLAMA_ARG_MODELS_MAX", nil},

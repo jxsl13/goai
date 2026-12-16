@@ -6561,6 +6561,16 @@ int mtl_devbuf_download_range(void *handle, void *dst, size_t offset, size_t len
     return 0;
 }
 
+int mtl_devbuf_upload_range(void *handle, const void *src, size_t offset, size_t length) {
+    if (!handle || !src) return -2;
+    id<MTLBuffer> buf = (__bridge id<MTLBuffer>)handle;
+    if (offset > buf.length || length > buf.length - offset) return -3;
+    char *data = (char *)buf.contents;
+    if (!data) return -4;
+    memcpy(data + offset, src, length);
+    return 0;
+}
+
 static inline int topk_worse(double av, int ai, double bv, int bi) {
     return topk_better(bv, bi, av, ai);
 }
