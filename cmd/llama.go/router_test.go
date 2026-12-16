@@ -217,7 +217,7 @@ func TestRouterModelLimitBusy(t *testing.T) {
 	r, _ := testRouter(t, 1,
 		&routedModel{name: "a", source: []string{"--model", "a.gguf"}},
 		&routedModel{name: "b", source: []string{"--model", "b.gguf"}})
-	a, err := r.acquire(context.Background(), "a", true)
+	a, _, err := r.acquire(context.Background(), "a", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -388,7 +388,7 @@ func TestRouterMemoryMargin(t *testing.T) {
 		t.Fatalf("b without room: %d, a %s", code, routerStatusOf(t, r, "a"))
 	}
 	// Nothing idle is left to unload: a busy model stays and a loads anyway.
-	b, err := r.acquire(context.Background(), "b", false)
+	b, _, err := r.acquire(context.Background(), "b", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -398,5 +398,24 @@ func TestRouterMemoryMargin(t *testing.T) {
 	mu.Unlock()
 	if code, _ := routerPost(t, r, "/v1/completions", `{"model":"a"}`); code != http.StatusOK || routerStatusOf(t, r, "b") != modelLoaded {
 		t.Fatalf("a: %d, b %s", code, routerStatusOf(t, r, "b"))
+	}
+}
+
+func TestRouterRequestKeepsOriginalHandler(t *testing.T) {
+	r := &modelRouter{models: make(map[string]*routedModel)}
+	m := &routedModel{name: "test"}
+	r.add(m)
+	m.status = modelLoaded
+	m.proxy = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusAccepted) })
+	active, proxy, err := r.acquire(t.Context(), m.name, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.release(active)
+	m.proxy = nil
+	w := httptest.NewRecorder()
+	proxy.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/", nil))
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("status %d", w.Code)
 	}
 }

@@ -110,30 +110,33 @@ func (r *modelRouter) add(m *routedModel) {
 
 // acquire returns the loaded model for a request, loading it first when
 // autoload allows. The caller must release it.
-func (r *modelRouter) acquire(ctx context.Context, name string, autoload bool) (*routedModel, error) {
+func (r *modelRouter) acquire(ctx context.Context, name string, autoload bool) (*routedModel, http.Handler, error) {
 	if name == "" {
-		return nil, routerModelError{"model name is missing from the request"}
+		return nil, nil, routerModelError{"model name is missing from the request"}
 	}
 	for {
 		r.mu.Lock()
 		m := r.models[name]
 		if m == nil {
 			r.mu.Unlock()
-			return nil, routerModelError{fmt.Sprintf("model '%s' not found", name)}
+			return nil, nil, routerModelError{fmt.Sprintf("model '%s' not found", name)}
 		}
 		var wait chan struct{}
 		switch m.status {
 		case modelLoaded:
 			m.active++
 			m.lastUsed = time.Now()
+			// A child can exit while the request is in flight. Keep
+			// this generation's handler even if the model reloads.
+			proxy := m.proxy
 			r.mu.Unlock()
-			return m, nil
+			return m, proxy, nil
 		case modelUnloading:
 			wait = m.exited
 		case modelUnloaded:
 			if !autoload {
 				r.mu.Unlock()
-				return nil, errModelNotLoaded
+				return nil, nil, errModelNotLoaded
 			}
 			r.startLoad(m)
 			wait = m.ready
@@ -144,7 +147,7 @@ func (r *modelRouter) acquire(ctx context.Context, name string, autoload bool) (
 		select {
 		case <-wait:
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return nil, nil, ctx.Err()
 		}
 		r.mu.Lock()
 		failed := m.status == modelUnloaded && (m.failed || m.loadErr != nil)
@@ -152,9 +155,9 @@ func (r *modelRouter) acquire(ctx context.Context, name string, autoload bool) (
 		r.mu.Unlock()
 		if failed {
 			if loadErr != nil {
-				return nil, loadErr
+				return nil, nil, loadErr
 			}
-			return nil, fmt.Errorf("model '%s' failed to load (exit code %d)", name, code)
+			return nil, nil, fmt.Errorf("model '%s' failed to load (exit code %d)", name, code)
 		}
 	}
 }
@@ -216,12 +219,11 @@ func (r *modelRouter) run(m *routedModel) {
 	exited := make(chan struct{})
 	r.mu.Lock()
 	m.cmd, m.exited, m.args = cmd, exited, append([]string{r.executable}, args...)
-	stopping := m.stopping
+	if m.stopping {
+		r.stop(m)
+	}
 	r.mu.Unlock()
 	fmt.Fprintf(r.log, "router: loading %s on port %d\n", m.name, port)
-	if stopping {
-		terminate(cmd)
-	}
 	go func() {
 		err := cmd.Wait()
 		out.flush()
@@ -246,10 +248,10 @@ func (r *modelRouter) run(m *routedModel) {
 		}
 		r.mu.Lock()
 		if m.cmd == cmd && m.status == modelLoading {
+			m.endLoad()
 			m.status, m.proxy, m.lastUsed = modelLoaded, childProxy(target, key), time.Now()
 			fmt.Fprintf(r.log, "router: %s loaded\n", m.name)
 		}
-		m.endLoad()
 		r.mu.Unlock()
 		return
 	}
@@ -491,7 +493,7 @@ func (r *modelRouter) forward(w http.ResponseWriter, req *http.Request) {
 	if value := req.URL.Query().Get("autoload"); value != "" {
 		autoload = value == "true" || value == "1"
 	}
-	m, err := r.acquire(req.Context(), name, autoload)
+	m, proxy, err := r.acquire(req.Context(), name, autoload)
 	if err != nil {
 		var missing routerModelError
 		switch {
@@ -509,7 +511,7 @@ func (r *modelRouter) forward(w http.ResponseWriter, req *http.Request) {
 		req.Body = io.NopCloser(bytes.NewReader(body))
 		req.ContentLength = int64(len(body))
 	}
-	m.proxy.ServeHTTP(w, req)
+	proxy.ServeHTTP(w, req)
 }
 
 type routerStatus struct {
