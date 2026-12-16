@@ -4135,3 +4135,46 @@ tokens/s and median per-stream ITL fell from 77.14 to 76.08 ms.
 Both runs reused 6,079 prompt tokens and all 64 response hashes
 matched. This single pair reached 88.81% of the historical fixed-64
 reference, still below the 95% target.
+
+### Four input tiles per load at small batch sizes (#1928)
+
+At `56a663581`, mapped Q4_K and Q6_K projections with one eight-row
+token tile loaded each pair of half values separately. The Metal packer
+now places four successive input tiles in one 16-byte vector per lane.
+The same indexing covers both one and two token tiles. The shader keeps
+the accumulation order and the packed buffer size. The byte-pair test
+checks seven and eight rows against the CPU reference independently
+of the 16-row projection.
+
+On M2 Pro with Go 1.27.5 and Qwen3.5-9B Q4_K_M, repeat the preceding
+decode protocol with 3, 4, 8, 12 and 16 streams. Two process pairs
+ran in opposite orders. All ten paired hashes of generated IDs and
+final float32 logits matched. Mean aggregate output tokens/s follow.
+
+| Streams | Before | Revised |
+| ---: | ---: | ---: |
+| 3 | 62.55 | 66.03 |
+| 4 | 81.75 | 86.69 |
+| 8 | 155.28 | 164.99 |
+| 12 | 164.73 | 164.59 |
+| 16 | 212.25 | 212.33 |
+
+The short serving trace used 64 requests capped at eight concurrent
+clients, seed 1867, 32 arrivals/s and Transformers 5.27.1. All three
+servers completed every request with 128 input and 256 output tokens.
+Use 22,528 total context, 9,216 tokens per slot and a 2 GiB fit target.
+Both GoAI builds used 256-row microbatches and chose 16 slots and 31
+mixed prompt rows. [llama-server b13385](https://github.com/ggml-org/llama.cpp/releases/tag/b13385)
+(macOS arm64, `451ada150`) used 16 slots, unified KV and flash attention.
+
+| Server in run order | Output tokens/s | Median per-stream ITL (ms) | Median cached tokens |
+| --- | ---: | ---: | ---: |
+| GoAI before | 144.93 | 51.35 | 96 |
+| GoAI revised | 152.07 | 48.83 | 96 |
+| llama-server | 93.14 | 71.49 | 0 |
+
+All 64 GoAI response hashes matched between builds. Both reused
+6,079 prompt tokens. Only 12 of 64 llama-server texts matched GoAI.
+The single serving pass includes differences in prompt reuse and
+generated text. It measures throughput on this trace and establishes
+neither output quality nor the best hand-tuned configuration.

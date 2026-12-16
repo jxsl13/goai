@@ -8186,7 +8186,7 @@ static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffs
     // Pad three tiles to a single aligned uint4 load per lane. The
     // projection still computes only the three live tiles.
     const bool triple = wideSum && !mixed && tiles == 3;
-    const unsigned tilesPerLoad = fourTiles || triple || (pair && tiles == 2) ? 4 : pair ? 2 : 1;
+    const unsigned tilesPerLoad = fourTiles || triple || (wideSum && tiles <= 2) ? 4 : pair ? 2 : 1;
     // Longer transformer prompts will also need attention. Start building
     // its library while the first projection compiles.
     if (m >= 32 && k >= 2048 && n >= 2048) {

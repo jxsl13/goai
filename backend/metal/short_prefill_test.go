@@ -500,26 +500,35 @@ func checkQuantBytePairs(t *testing.T, qt gguf.QuantType, raw []byte, n, k int) 
 		t.Fatal(err)
 	}
 	defer weight.Close()
-	rec, err := dev.NewDecodeRecorder()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rec.Free()
-	rec.(interface{ DisableExpandedWeightCache() }).DisableExpandedWeightCache()
-	got := make([]float32, rows*n)
-	out := profileBuffer(t, got)
-	if err := rec.QMatMulResident(profileBuffer(t, input), weight, out, rows); err != nil {
-		t.Fatal(err)
-	}
-	if err := rec.Finish(); err != nil {
-		t.Fatal(err)
-	}
-	if err := out.DownloadF32(got); err != nil {
-		t.Fatal(err)
-	}
-	for i, want := range ref.Storage().F32() {
-		if got[i] != want {
-			t.Fatalf("row %d column %d: got %g, want %g", i/n, i%n, got[i], want)
+	check := func(first, rows int) {
+		t.Helper()
+		rec, err := dev.NewDecodeRecorder()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rec.Free()
+		rec.(interface{ DisableExpandedWeightCache() }).DisableExpandedWeightCache()
+		got := make([]float32, rows*n)
+		out := profileBuffer(t, got)
+		if err := rec.QMatMulResident(profileBuffer(t, input[first*k:(first+rows)*k]), weight, out, rows); err != nil {
+			t.Fatal(err)
+		}
+		if err := rec.Finish(); err != nil {
+			t.Fatal(err)
+		}
+		if err := out.DownloadF32(got); err != nil {
+			t.Fatal(err)
+		}
+		for i, want := range ref.Storage().F32()[first*n : (first+rows)*n] {
+			if got[i] != want {
+				t.Fatalf("%d rows, row %d column %d: got %g, want %g", rows, first+i/n, i%n, got[i], want)
+			}
 		}
 	}
+	// Check both halves against the CPU reference independently. Comparing
+	// only to another eight-row dispatch can hide a shared packing error.
+	check(0, 8)
+	check(8, 8)
+	check(0, 7)
+	check(0, rows)
 }
