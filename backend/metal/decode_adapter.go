@@ -574,6 +574,10 @@ func (m decodeRecorder) PrepareBatchedGatedDelta128(qkv, betaAlpha, filters, his
 		tokens, keyHeads, valueHeads, taps, qkvStride, states, 0, 0)
 }
 
+func (m decodeRecorder) GatedDeltaHistory(qkv, history gpudecode.Buffer, keep, width, stride int, spans [][4]uint32) error {
+	return m.r.gatedDeltaHistory(decodeBuffer(qkv), decodeBuffer(history), keep, width, stride, spans)
+}
+
 func (m decodeRecorder) PrepareGatedDeltaSlot128(qkv, betaAlpha, filters, history, timeBias, rate, q, k, v, decay, beta gpudecode.Buffer,
 	tokens, keyHeads, valueHeads, taps, qkvStride, slot, start int) error {
 	return m.prepareGatedDelta(qkv, betaAlpha, filters, history, timeBias, rate, q, k, v, decay, beta,

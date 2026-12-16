@@ -820,3 +820,68 @@ func BenchmarkGatedDeltaPair128(b *testing.B) {
 		})
 	}
 }
+
+func TestGatedDeltaHistory(t *testing.T) {
+	if !Available() {
+		t.Skip("no Metal device")
+	}
+	// Cross the 256-span inline argument limit. Include an untouched
+	// slot, reversed slots, short overlapping shifts and strided inputs.
+	const slots, keep, width, stride = 258, 3, 128, 256
+	input := make([]float32, slots*4*stride)
+	history := make([]float32, slots*keep*width)
+	for i := range input {
+		input[i] = float32(i + 1)
+	}
+	for i := range history {
+		history[i] = -float32(i + 1)
+	}
+	want := slices.Clone(history)
+	spans := make([][4]uint32, slots-1)
+	for i := range spans {
+		start, rows, slot, pos := 4*i, 1+i%4, slots-1-i, i%3
+		spans[i] = [4]uint32{uint32(start), uint32(rows), uint32(slot), uint32(pos)}
+		window := want[slot*keep*width:][:keep*width]
+		if pos == 0 {
+			clear(window)
+		}
+		for j := range rows {
+			copy(window, window[width:])
+			copy(window[(keep-1)*width:], input[(start+j)*stride:][:width])
+		}
+	}
+	src, err := NewDeviceBufferF32(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer src.Release()
+	dst, err := NewDeviceBufferF32(history)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dst.Release()
+	r, err := NewConcurrentRecorder()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Free()
+	for _, bad := range [][][4]uint32{nil, {{0, 0, 1, 1}}, {{0, 1, slots, 1}}, {{slots * 4, 1, 0, 1}}, {{0, 1, 0, 0}, {1, 1, 0, 1}}} {
+		if err := r.gatedDeltaHistory(src, dst, keep, width, stride, bad); err == nil {
+			t.Fatalf("accepted spans %v", bad)
+		}
+	}
+	if err := r.gatedDeltaHistory(src, dst, keep, width, stride, spans); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Finish(); err != nil {
+		t.Fatal(err)
+	}
+	if err := dst.DownloadF32(history); err != nil {
+		t.Fatal(err)
+	}
+	for i, v := range history {
+		if v != want[i] {
+			t.Fatalf("history[%d]=%g, want %g", i, v, want[i])
+		}
+	}
+}

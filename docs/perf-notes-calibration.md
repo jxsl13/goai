@@ -3705,3 +3705,53 @@ output tokens. Both reused 5,952 tokens. Automatic admission selected
 per-stream ITL. Fixed 64 achieved 215.72 tokens/s with 264.84 ms ITL.
 That puts automatic throughput at 87.11% of fixed 64 in this pair.
 60 of 64 response hashes matched between widths.
+
+### Grouping DeltaNet prompt histories on Metal (#1928)
+
+At `3098e359d`, each recurrent layer switched from compute to copies
+and back for every prompt span. A short append also copied through
+temporary storage. The new path prepares all independent slots before
+updating any prompt history. A Metal dispatch updates up to 256 slots
+in place, one lane per four channels. The recurrent scans can run
+independently of these writes. The single-token decode path still
+updates its own history during preparation.
+
+On Apple M2 Pro with Go 1.27.5, two opposite-order process pairs used
+the Qwen3.5-2B and 9B Q4_K_M checkpoints identified above. Each process
+used 16 slots, 512 context tokens per slot and 8,192 pool tokens. Assign
+slots in reverse order. Time one fresh cache-only prefill and one append
+of the same length, then read all logits after one more token and release
+the slots. Use the median of four repetitions after one warmup, then
+average the two process medians. Times below are in milliseconds. The
+uneven case cycles through one, two, three and four rows per slot.
+
+| Model | Slots × rows | Fresh before | Fresh after | Append before | Append after |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 2B | 1 × 32 | 29.45 | 29.09 | 29.91 | 29.11 |
+| 2B | 4 × 8 | 29.86 | 29.31 | 31.58 | 29.46 |
+| 2B | 16 × 2 | 38.03 | 31.72 | 43.00 | 34.33 |
+| 2B | 16 × 8 | invalid | 112.21 | invalid | 114.59 |
+| 2B | 16 × 16 | 192.49 | 185.73 | 197.99 | 188.88 |
+| 2B | 16 × uneven | 49.72 | 43.29 | 53.74 | 45.94 |
+| 9B | 1 × 32 | 98.30 | 98.09 | 98.80 | 98.81 |
+| 9B | 4 × 8 | 99.55 | 98.87 | 102.52 | 100.52 |
+| 9B | 16 × 2 | 112.03 | 103.12 | 122.73 | 109.24 |
+| 9B | 16 × 8 | 450.38 | 442.28 | 460.58 | 449.29 |
+| 9B | 16 × 16 | 954.18 | 949.22 | 965.05 | 958.42 |
+| 9B | 16 × uneven | 175.26 | 165.07 | 186.66 | 171.93 |
+
+The 2B baseline returned NaN for every one of 3,973,120 logits after
+growing from 16 × 2 to 16 × 8 in this sequence. Running 16 × 8 on a
+fresh decoder produced finite scores. The revised path matched that
+fresh reference bit for bit in both sweeps and matched the baseline
+hashes for all other cases. The regression test reproduces the failure
+with `GOAI_TEST_PAGED_QWEN_GGUF` set to the 2B checkpoint. Grouping
+the existing commands alone also avoided the failure. These experiments
+do not isolate the underlying cause of the NaNs.
+
+Repeating the preceding 64-client short trace with Transformers 5.27.1,
+fresh calibration took 14.259 s and chose 16 slots and 31 mixed rows.
+All 64 response hashes matched the prior automatic run. The server
+reused 5,952 tokens, delivered 188.29 output tokens/s and measured
+77.15 ms median per-stream ITL. The earlier run delivered 187.92
+tokens/s. One replay does not establish a sustained throughput gain.

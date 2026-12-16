@@ -5,6 +5,7 @@ package gpu
 import (
 	"fmt"
 	"math"
+	"os"
 	"slices"
 	"testing"
 
@@ -421,6 +422,70 @@ func TestQwen35PrefillReusedSlot(t *testing.T) {
 	if !slices.Equal(run(false), run(true)) {
 		t.Fatal("prior slot contents changed continuation logits")
 	}
+}
+
+// A previously used decoder produced nonfinite scores on the 2B Q4_K_M
+// checkpoint when the packed batch grew from 32 to 128 rows.
+func TestQwen35PrefillBatchGrowth(t *testing.T) {
+	path := os.Getenv("GOAI_TEST_PAGED_QWEN_GGUF")
+	if path == "" {
+		t.Skip("set GOAI_TEST_PAGED_QWEN_GGUF to a Qwen3.5 checkpoint")
+	}
+	if _, err := metalFactory(); err != nil {
+		t.Skip(err)
+	}
+	raw, err := gguf.OpenRawModel(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	d, err := NewBatchedMetalFromGGUF(raw, 16, 512, WithMetalKVPoolTokens(8192))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	run := func(n, rows int) {
+		t.Helper()
+		seqs := make([]gpudecode.BatchSequence, n)
+		prompts := make([][]int32, n)
+		input := make([]int32, n)
+		for i := range seqs {
+			seq := d.NewSequence()
+			if seq == nil {
+				t.Fatal("missing slot")
+			}
+			defer seq.Release()
+			seqs[n-1-i] = seq
+			prompts[i] = make([]int32, rows)
+			for j := range rows {
+				prompts[i][j] = int32(1 + (j*13+i*11)%1024)
+			}
+			input[i] = int32(130 + i)
+		}
+		for range 2 {
+			if err := cacheBatchPrompts(d.(gpudecode.BatchedLlamaPrefiller), seqs, prompts); err != nil {
+				t.Fatal(err)
+			}
+		}
+		out, err := d.Logits(seqs, input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer out.Free()
+		values := make([]float32, out.Rows()*out.Cols())
+		if err := out.DownloadF32(values); err != nil {
+			t.Fatal(err)
+		}
+		for i, v := range values {
+			if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
+				t.Fatalf("%d slots x %d rows: logit %d = %g", n, rows, i, v)
+			}
+		}
+	}
+	run(1, 32)
+	run(4, 8)
+	run(16, 2)
+	run(16, 8)
 }
 
 func TestMetalBatchLogitsLifetime(t *testing.T) {
