@@ -455,7 +455,22 @@ func TestMappedQuantBytePairs(t *testing.T) {
 		t.Skip("requires M2 Pro")
 	}
 	const k, n = 512, 513
-	t.Run("Q4_K", func(t *testing.T) { checkQuantBytePairs(t, gguf.Q4_K, syntheticQ4K(n, k), n, k) })
+	t.Run("Q4_K", func(t *testing.T) {
+		raw := syntheticQ4K(n, k)
+		// Alternate exact half scales 2^-12 and 2^5 across output rows.
+		// Dividing the smaller scale by 16 must happen in float32.
+		for row := range n {
+			for block := range k / 256 {
+				off := (row*(k/256) + block) * 144
+				scale := byte(0x0c)
+				if row%2 != 0 {
+					scale = 0x50
+				}
+				raw[off+1], raw[off+3] = scale, scale-4
+			}
+		}
+		checkQuantBytePairs(t, gguf.Q4_K, raw, n, k)
+	})
 	raw := syntheticQ6K(n, k)
 	// Small signed scales make each selected integer exactly representable
 	// in the kernel's half precision matrix fragments.

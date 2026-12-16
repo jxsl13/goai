@@ -2377,3 +2377,68 @@ reuse showed little effect. The baseline with cached calibration reached
 172.32 tokens/s and the revised build with fresh calibration reached
 172.36 tokens/s. Both chose 16 slots and returned identical text on all
 64 requests. This replay does not establish a steady throughput gain.
+
+### Q4_K high-nibble scaling on M2 Pro (#1928)
+
+At `563692499`, unpacking the high four bits of each byte shifted
+four words per band in the mapped projection kernel. The shader now
+masks those bits in place and multiplies the float32 band scale by
+1/16 once. The minimum, half conversion and accumulation order stay
+the same. Tests select both bytes in each band and exercise small
+and large scales. All 254 Q4_K and Q6_K projection hashes matched
+on 4,096 × 4,096 matrices at widths 2–128.
+
+The Go 1.27.5 comparison used three process pairs, reversing order
+in the middle pair. Rotating weight buffers through nine timed passes
+gave the following median GPU times for 16 input rows.
+
+| Q4_K outputs × inputs | Before | After |
+| --- | ---: | ---: |
+| 4,096 × 4,096 | 147.48 µs | 143.89 µs |
+| 12,288 × 4,096 | 383.95 µs | 377.49 µs |
+| 4,096 × 12,288 | 411.15 µs | 404.15 µs |
+
+An instrumented 16-stream Qwen3.5-9B run after 128 prompt tokens per
+stream showed little difference in total GPU time. Median command
+duration over four steps after one warmup was 87.66 versus 87.96 ms.
+The uninstrumented decode comparison below used 32 prompt tokens per
+stream, 16 paged slots, 512 tokens per slot, eight warmups and 32
+timed greedy steps. All 27 paired token and logit hashes matched.
+Rates are median aggregate tokens/s. Changes are median paired gains.
+
+| Q4_K_M model | Streams | Before | After | Change |
+| --- | ---: | ---: | ---: | ---: |
+| Qwen3.5-9B | 4 | 79.47 | 81.26 | +2.26% |
+| Qwen3.5-9B | 8 | 151.71 | 154.83 | +2.06% |
+| Qwen3.5-9B | 16 | 192.63 | 194.46 | +1.11% |
+| Qwen3-8B | 4 | 90.12 | 92.57 | +2.72% |
+| Qwen3-8B | 8 | 177.70 | 183.03 | +3.09% |
+| Qwen3-8B | 16 | 239.26 | 242.90 | +1.52% |
+| Qwen3.5-2B | 4 | 268.33 | 273.45 | +1.84% |
+| Qwen3.5-2B | 8 | 499.57 | 509.30 | +1.72% |
+| Qwen3.5-2B | 16 | 629.24 | 631.32 | +0.64% |
+
+For Qwen3.5-2B and 9B, three alternating process pairs also measured
+16, 24, 32, 48 and 64-token appends starting with 1,024 cached tokens.
+Each width had one warmup and six timed appends. The median paired
+time changes ranged from −1.01% to +0.58%. All 72 follow-up logit
+vectors matched bit for bit.
+
+One short replay per build and slot setting used Qwen3.5-9B,
+Transformers 5.27.1, 64 clients, 32 arrivals/s, seed 1867, 128 input
+and 256 output tokens per request. All runs used fresh calibration,
+22,528 shared tokens, a 9,216-token request limit, a 256-row microbatch
+and a 2 GiB fit margin. All 256 requests completed.
+
+| Build in run order | Slots | Output tok/s | Median per-stream ITL |
+| --- | --- | ---: | ---: |
+| Baseline | Automatic 16 | 172.33 | 84.30 ms |
+| Tuned | Automatic 16 | 173.74 | 83.59 ms |
+| Tuned | Fixed 64 | 209.43 | 269.86 ms |
+| Baseline | Fixed 64 | 208.83 | 270.64 ms |
+
+All 128 same-configuration response pairs matched across builds.
+Switching between 16 and 64 slots changed the same six responses
+in both builds. Automatic throughput rose from 82.52% to 82.96% of
+the corresponding fixed result in this sample, below the 95% target.
+Only automatic mode met the 100 ms median latency goal.
