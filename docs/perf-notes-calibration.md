@@ -4571,3 +4571,63 @@ tokens. With a 128 MiB limit, [llama-server b13385](https://github.com/ggml-org/
 reported zero reused tokens at all three lengths and averaged 1,110.56 ms
 for the last pair. Its nine texts matched the parent. The two servers
 differ in cache placement, so these numbers apply to this prompt sequence.
+
+### Distributing recurrent snapshots within the byte budget (#1928)
+
+On the M2 Pro, the Qwen3.5-9B Q4_K_M checkpoint needs about 50 MiB
+per saved state. Only five fit in 256 MiB. On `92b0dc0a3`, an initial
+4,096-row prefill with default spacing saved eight states and evicted
+the first three. The new scheduler retains the final state, reserves
+the last complete page when necessary and distributes the remaining
+snapshots across eligible periodic stops. Tighter per-slot caps still
+choose the most recent stops. Other slots and context shifts can
+evict snapshots earlier.
+
+Use Go 1.27.5, two slots, 12,288 total context tokens and four greedy
+outputs with EOS ignored. Disable GoAI calibration and speculation.
+After a 12-token warmup, for each i from 2 through 7, prime 4,096 IDs
+`1000 + (17*j + 301*i) % 8192` followed by ID 3000. Send a follow-up
+with the first 512*i IDs, 32 copies of 2000+i and ID 3000. Time each
+HTTP request separately. The table shows one pass, in milliseconds,
+with [llama-server b13385](https://github.com/ggml-org/llama.cpp/releases/tag/b13385)
+for macOS arm64 (`451ada150`) at its default checkpoint spacing.
+
+| Shared rows | Parent reused | Revised reused | Parent ms | Revised ms | llama-server ms |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,024 | 0 | 1,024 | 3,207 | 251 | 3,592 |
+| 1,536 | 0 | 1,024 | 4,711 | 1,740 | 5,248 |
+| 2,048 | 2,048 | 2,048 | 241 | 241 | 6,924 |
+| 2,560 | 2,560 | 2,048 | 245 | 1,777 | 8,572 |
+| 3,072 | 3,072 | 3,072 | 252 | 246 | 10,260 |
+| 3,584 | 3,584 | 3,584 | 249 | 249 | 317 |
+
+Total follow-up time fell from 8.90 to 4.50 s. The 2,560-row case
+lost its exact hit and replayed 512 extra tokens. Median prime time
+was 12.37 s before and 12.35 s after. llama-server reused only the
+last prefix (3,581 tokens) and took 34.91 s for the six follow-ups.
+All 12 revised texts and all 12 comparator texts matched the parent.
+
+An initial implementation merged prefill chunks between surviving
+checkpoints. With 512 initial rows and `-cms 64` it raised median cold
+time from 1.70 to 1.85 s. The final implementation keeps the original
+projection widths and skips only snapshot copies. Repeating the six
+pairs at this smaller scale with 64*i shared rows gave 1.70–1.71 s
+median prime times on both builds and reduced total follow-up time
+from about 2.37 to 1.79 s in each pass.
+
+For the mixed serving trace, Transformers 5.27.1 generated 62 requests
+of 128 input and 256 output tokens and two of 8,192 input and 32 output
+tokens. Use 16 clients, seed 1867, 32 arrivals/s, 65,536 shared context
+tokens, 9,216 per slot, microbatch 256 and a 2 GiB fit target. Both
+automatic runs selected 16 slots. All runs completed all 64 requests.
+
+| Run | Output tokens/s | Median per-stream ITL (ms) | Reused tokens | Matches vs parent |
+| --- | ---: | ---: | ---: | ---: |
+| Parent auto | 140.22 | 73.48 | 14,331 | 64/64 |
+| Revised auto | 142.82 | 73.43 | 14,828 | 59/64 |
+| Revised fixed 16 | 141.42 | 73.34 | 14,547 | 62/64 |
+
+Both long responses matched across automatic runs. The five differences
+were short responses. Prompt reuse varied between runs. One pass per
+setting does not establish a sustained throughput gain or the best
+fixed width.

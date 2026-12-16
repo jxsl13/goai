@@ -1256,3 +1256,66 @@ func TestMetalContiguousPromptBudget(t *testing.T) {
 		})
 	}
 }
+
+// Give the small test model the same five-snapshot budget as Qwen3.5-9B.
+type fiveCheckpointDecoder struct{ *batchedMetalDecoder }
+
+func (*fiveCheckpointDecoder) promptCheckpointCapacity() int { return 5 }
+
+func TestMetalCheckpointCoverage(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires paged Metal KV")
+	}
+	const ctxSize = 640
+	raw := batchPrefixFixture(t, "qwen35", ctxSize)
+	d, err := NewBatchedMetalFromGGUF(raw, 1, ctxSize, WithMetalKVPoolTokens(2*ctxSize))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := d.(*batchedMetalDecoder)
+	bytes := b.model.qwen35StateFloats() * 4
+	if got := b.promptCheckpointCapacity(); got != metalPrefixCheckpointBytes/bytes {
+		t.Fatalf("capacity %d for %d bytes per state", got, bytes)
+	}
+	b.checkpointBytes = metalPrefixCheckpointBytes - 5*bytes
+	s, err := NewBatchScheduler(&fiveCheckpointDecoder{b}, BatchSchedulerConfig{
+		ReusePrompt: true, CheckpointInterval: 64, MaxCheckpoints: 32, PrefillBatch: 45,
+	})
+	if err != nil {
+		d.Close()
+		t.Fatal(err)
+	}
+	defer s.Close()
+	run := func(ids []int) int {
+		t.Helper()
+		stream, err := s.Submit(t.Context(), BatchRequest{Prompt: ids, MaxNew: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := stream.Next(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := stream.Next(t.Context()); err != io.EOF {
+			t.Fatalf("completion ended with %v", err)
+		}
+		return stream.CachedPromptTokens()
+	}
+	prompt := make([]int, 513)
+	for i := range prompt {
+		prompt[i] = 1 + i%29
+	}
+	if got := run(prompt); got != 0 {
+		t.Fatalf("cold prompt reused %d", got)
+	}
+	b.mu.Lock()
+	count, used := b.paged.states.Len(), b.checkpointBytes
+	b.mu.Unlock()
+	if count != 5 || used != metalPrefixCheckpointBytes {
+		t.Fatalf("saved %d states, charged %d bytes", count, used)
+	}
+	for _, n := range []int{448, 384, 256, 128} {
+		if got := run(append(slices.Clone(prompt[:n]), 42)); got != n {
+			t.Fatalf("prefix %d restored %d rows", n, got)
+		}
+	}
+}

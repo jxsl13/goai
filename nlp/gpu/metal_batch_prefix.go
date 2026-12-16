@@ -525,6 +525,16 @@ func (b *batchedMetalDecoder) replaceSlotPrefix(target *metalBatchSequence, leng
 	target.length = length
 }
 
+// promptCheckpointCapacity bounds a single request's snapshots before
+// competition from other slots and context shifts.
+func (b *batchedMetalDecoder) promptCheckpointCapacity() int {
+	floats := b.model.qwen35StateFloats()
+	if floats == 0 {
+		return 0
+	}
+	return (metalPrefixCheckpointBytes / 4) / floats
+}
+
 func (b *batchedMetalDecoder) promptForkNeedsLiveState() bool {
 	return b.model.qwen35 != nil
 }

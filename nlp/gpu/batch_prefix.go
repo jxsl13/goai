@@ -57,6 +57,41 @@ func (b *batchIteration) nextQwenPromptCheckpoint(pos, promptEnd int) int {
 	return next
 }
 
+// keepPromptCheckpoint spreads the available snapshots over the stops
+// selected by nextQwenPromptCheckpoint. Do not merge the intervening
+// prefill chunks: that changes the projection widths and their rounding.
+func (b *batchIteration) keepPromptCheckpoint(pos, end int) bool {
+	capacity := b.checkpointSlots
+	if capacity == 0 || b.checkpointLimit > 0 && b.checkpointLimit <= capacity {
+		return true
+	}
+	// The final prompt state is saved separately. Reserve another slot
+	// when its last full page precedes the end.
+	last := end - end%sharedPromptBlock
+	if pos == last {
+		return capacity >= 2
+	}
+	reserved := 1
+	if last < end {
+		reserved++
+	}
+	keep := capacity - reserved
+	if keep <= 0 {
+		return false
+	}
+	periods := (last - 1) / b.checkpointSpacing
+	eligible := periods
+	if b.checkpointLimit > 0 {
+		eligible = min(eligible, b.checkpointLimit-reserved)
+	}
+	if keep >= eligible {
+		return true
+	}
+	// Keep the last stop in each equal fraction of the eligible range.
+	i := pos/b.checkpointSpacing - (periods - eligible)
+	return i*keep/eligible != (i-1)*keep/eligible
+}
+
 type promptPrefixFork struct {
 	source, target gpudecode.BatchSequence
 	length         int // requested prefix, reduced to the committed length on fallback

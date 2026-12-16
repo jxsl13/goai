@@ -456,3 +456,35 @@ func TestCheckpointLimitSkipsDiscardedStops(t *testing.T) {
 		t.Fatal("accepted invalid checkpoint limit")
 	}
 }
+
+func TestCheckpointBudgetCoverage(t *testing.T) {
+	for _, tc := range []struct {
+		capacity, limit, end int
+		want                 []int
+	}{
+		{5, 32, 4096, []int{1024, 2048, 3072, 3584, 4096}},
+		{5, 0, 4096, []int{1024, 2048, 3072, 3584, 4096}},
+		{5, 32, 8191, []int{2560, 5120, 7680, 8160, 8191}},
+		{5, 3, 4096, []int{3072, 3584, 4096}},
+		{5, 32, 1541, []int{512, 1024, 1536, 1541}},
+		{2, 32, 8191, []int{8160, 8191}},
+		{1, 32, 8191, []int{8191}},
+		{5, -1, 4096, []int{4096}},
+	} {
+		step := batchIteration{checkpointSpacing: 512, checkpointLimit: tc.limit, checkpointSlots: tc.capacity}
+		var got []int
+		for pos := 0; pos < tc.end; {
+			next := step.nextQwenPromptCheckpoint(pos, tc.end)
+			if next <= pos || next > tc.end {
+				t.Fatalf("invalid stop %d after %d", next, pos)
+			}
+			if next == tc.end || step.keepPromptCheckpoint(next, tc.end) {
+				got = append(got, next)
+			}
+			pos = next
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("capacity %d limit %d end %d: got %v, want %v", tc.capacity, tc.limit, tc.end, got, tc.want)
+		}
+	}
+}

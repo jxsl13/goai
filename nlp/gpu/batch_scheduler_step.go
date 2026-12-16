@@ -116,6 +116,7 @@ type batchIteration struct {
 	prefixShared      []int
 	checkpointSpacing int
 	checkpointLimit   int
+	checkpointSlots   int
 	prefixForks       []promptPrefixFork
 }
 
@@ -151,6 +152,12 @@ func (s *BatchScheduler) run() {
 		if concurrentPrefix != nil && concurrentPrefix.promptForkNeedsLiveState() {
 			step.checkpointSpacing = s.cfg.CheckpointInterval
 			step.checkpointLimit = s.cfg.MaxCheckpoints
+			if budget, ok := s.dec.(interface{ promptCheckpointCapacity() int }); ok {
+				step.checkpointSlots = budget.promptCheckpointCapacity()
+				if step.checkpointSlots == 0 {
+					step.checkpointLimit = -1
+				}
+			}
 		}
 	}
 	step.mixed, _ = s.dec.(mixedBatchDecoder)
@@ -648,7 +655,7 @@ func (b *batchIteration) advancePrefill(rows int) {
 		b.metrics.PrefillTokens += uint64(n)
 		r.pos += n
 		if b.checkpointSpacing > 0 && r.reusePrompt && !r.mtp && r.pos+1 < len(r.history) &&
-			r.pos == b.nextQwenPromptCheckpoint(r.pos-n, len(r.history)-1) {
+			r.pos == b.nextQwenPromptCheckpoint(r.pos-n, len(r.history)-1) && b.keepPromptCheckpoint(r.pos, len(r.history)-1) {
 			r.rememberBlockPrefix(r.pos)
 		}
 	}
