@@ -161,3 +161,51 @@ func TestBatchedMetalTruncateSequence(t *testing.T) {
 		t.Fatal("truncated a released draft sequence")
 	}
 }
+
+// Exercise the draft slot separately so a target cache hit cannot mask a
+// full draft prefill. Each call consumes the prompt and proposes one token.
+func TestMetalDraftPrefixReuse(t *testing.T) {
+	if !metal.Available() {
+		t.Skip("Metal unavailable")
+	}
+	model, err := nlp.NewLlama(nlp.LlamaConfig{Vocab: 128, Ctx: 64, Dim: 128, Heads: 2, KVHeads: 1, Layers: 1, Hidden: 256, Eps: 1e-5, RopeBase: 10000}, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta, tensors := nlp.LlamaToGGUF(model)
+	dec, err := NewBatchedQuantMetalFromGGUF(mappedQuantFixture(t, meta, tensors, func(string) gguf.QuantType { return gguf.F16 }), 1, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dec.Close()
+	run := func(prompt []int, reuse bool, consumed, wantRows int, finishErr error) int {
+		t.Helper()
+		r := &scheduledBatchRequest{
+			history: prompt, pos: len(prompt) - 1, reusePrompt: reuse,
+			stream: &BatchStream{tokens: make(chan BatchToken)}, stopWake: func() bool { return false },
+		}
+		var b batchIteration
+		if n, err := b.draftTokens(r, &DraftModel{Decoder: dec}, 1, 128, 128); err != nil || n != 1 {
+			t.Fatalf("drafted %d tokens, err %v", n, err)
+		}
+		r.pos = consumed
+		r.finish(finishErr)
+		if len(b.draftPrompt) != wantRows {
+			t.Fatalf("prefilled %d rows for %v, want %d", len(b.draftPrompt), prompt, wantRows)
+		}
+		return b.draftWindow[1]
+	}
+	prompt := []int{3, 17, 42, 9, 77}
+	want := run(prompt, true, 5, 4, nil)
+	if got := run(prompt, true, 5, 0, nil); got != want {
+		t.Fatalf("cached draft %d, want %d", got, want)
+	}
+	other := []int{3, 17, 42, 8, 77}
+	got := run(other, true, 5, 1, nil)
+	if fresh := run(other, false, 5, 4, nil); got != fresh {
+		t.Fatalf("divergent draft %d, want %d", got, fresh)
+	}
+	run(other, true, 5, 4, context.Canceled)
+	run(other, true, 3, 4, nil) // stopped with unverified KV past the target
+	run(other, true, 5, 4, nil)
+}
