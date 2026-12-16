@@ -93,7 +93,7 @@ func MakePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, us
 	if user.planning.q8KV && !user.userSet["kv-type"] {
 		return Plan{}, fmt.Errorf("llama.go: Q8 KV requires an explicit --kv-type setting")
 	}
-	available := min(max(0, host.MetalBudget-host.MetalAllocated), host.HostAvailable)
+	available := model.UnifiedBudget(host.HostAvailable, host.MetalBudget-host.MetalAllocated)
 	margin := max(gib, host.PhysicalRAM/10)
 	if user.userSet["fit-target"] {
 		if user.planning.fitMarginMiB < 0 || user.planning.fitMarginMiB > math.MaxInt64>>20 {
@@ -103,6 +103,9 @@ func MakePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, us
 	}
 	budget := max(0, available-margin)
 	plan := Plan{UserSet: maps.Clone(user.userSet)}
+	if model.HostExpertBytes > 0 {
+		plan.Reasons = append(plan.Reasons, fmt.Sprintf("CPU routing and experts use %.2f GiB of host memory outside the Metal working set", float64(model.HostExpertBytes)/float64(gib)))
+	}
 
 	var err error
 	plan.Admission, err = makeAdmission(host, model, cal, user)
@@ -179,8 +182,12 @@ func MakePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, us
 		plan.Reasons = append(plan.Reasons, fmt.Sprintf("Shared KV budget %.2f GiB after %.2f GiB host margin",
 			float64(capacity.PoolBytes)/float64(gib), float64(margin)/float64(gib)))
 	} else {
-		plan.Reasons = append(plan.Reasons, fmt.Sprintf("Metal budget %.2f GiB after %.2f GiB host margin",
-			float64(budget)/float64(gib), float64(margin)/float64(gib)))
+		resource := "Metal"
+		if model.HostExpertBytes > 0 {
+			resource = "Combined CPU and Metal"
+		}
+		plan.Reasons = append(plan.Reasons, fmt.Sprintf("%s budget %.2f GiB after %.2f GiB host margin",
+			resource, float64(budget)/float64(gib), float64(margin)/float64(gib)))
 	}
 	if keptDefault {
 		plan.Reasons = append(plan.Reasons, "using the 512-row M2 Pro prefill default because only 256 rows were measured")

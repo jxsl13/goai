@@ -262,7 +262,7 @@ func loadServeModel(ctx context.Context, raw *gguf.RawFileHandle, modelPath stri
 			props.TotalSlots = cap(engine.slots)
 			model.Metrics = func() gpu.BatchMetrics { return gpu.BatchMetrics{Running: len(engine.slots)} }
 		} else {
-			if err := cfg.loadAdapters(raw); err != nil {
+			if err := cfg.loadBatchOptions(raw); err != nil {
 				return model, nil, props, err
 			}
 			projector, err := cfg.projectorPath(ctx, modelPath, raw.Metadata)
@@ -287,7 +287,7 @@ func loadServeModel(ctx context.Context, raw *gguf.RawFileHandle, modelPath stri
 				model.LoRA = cfg.lora
 				release = engine.close
 				if projector != "" {
-					images, visionErr := openImageEngine(raw, projector, engine.context, cfg.mmprojOffload)
+					images, visionErr := openImageEngine(raw, projector, engine.context, cfg.mmprojOffload, cfg.cpuExpertLayers)
 					if visionErr != nil {
 						engine.close(false)
 						return model, nil, props, visionErr

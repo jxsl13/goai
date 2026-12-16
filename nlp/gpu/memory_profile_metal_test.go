@@ -34,6 +34,16 @@ func TestMappedMetalMemoryProfile(t *testing.T) {
 		// sizing even on devices with page-granular accounting.
 		checkMappedAllocation(t, raw, 24, 64)
 	})
+	t.Run("host-experts", func(t *testing.T) {
+		raw, err := gguf.OpenRawModel(testutil.WriteQwen35MoEGGUF(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer raw.Close()
+		for _, layers := range []int{2, 4} {
+			checkMappedAllocation(t, raw, 24, 64, WithMetalCPUExperts(layers))
+		}
+	})
 	root := os.Getenv("GOAI_MODEL_MEMORY_ROOT")
 	if root == "" {
 		return
@@ -79,9 +89,9 @@ func TestMappedMetalMemoryProfile(t *testing.T) {
 	}
 }
 
-func checkMappedAllocation(t *testing.T, raw *gguf.RawFileHandle, context, slots int) {
+func checkMappedAllocation(t *testing.T, raw *gguf.RawFileHandle, context, slots int, options ...MetalBatchOption) {
 	t.Helper()
-	memory, err := ProfileGGUF(raw)
+	memory, err := ProfileGGUF(raw, options...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,7 +109,7 @@ func checkMappedAllocation(t *testing.T, raw *gguf.RawFileHandle, context, slots
 		defer model.Release()
 		loadedContext = model.Ctx()
 	default:
-		model, err := NewBatchedMetalFromGGUF(raw, slots, context)
+		model, err := NewBatchedMetalFromGGUF(raw, slots, context, options...)
 		if err != nil {
 			t.Fatal(err)
 		}

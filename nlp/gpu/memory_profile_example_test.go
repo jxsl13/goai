@@ -108,3 +108,13 @@ func ExampleMetalMemoryCapacity() {
 	// Output:
 	// 128 65536
 }
+
+func ExampleModelMemory_UnifiedBudget() {
+	const gib = 1 << 30
+	m := gpu.ModelMemory{HostExpertBytes: 4 * gib}
+	fmt.Println(m.UnifiedBudget(24*gib, 18*gib) / gib)
+	fmt.Println(m.UnifiedBudget(20*gib, 18*gib) / gib)
+	// Output:
+	// 22
+	// 20
+}

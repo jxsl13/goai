@@ -78,13 +78,13 @@ func TestControlVectorLayout(t *testing.T) {
 	raw := &gguf.RawFileHandle{RawFile: &gguf.RawFile{Metadata: map[string]any{"general.architecture": "llama", "llama.block_count": uint32(3)}}}
 	load := func(first int, scale float32) settings {
 		cfg := settings{control: controlVectors{files: []serveScaledFile{{path, scale}}, first: first}}
-		if err := cfg.loadAdapters(raw); err != nil {
+		if err := cfg.loadBatchOptions(raw); err != nil {
 			t.Fatal(err)
 		}
 		return cfg
 	}
 	a, b, off := load(1, 1), load(2, 1), load(1, 0)
-	if a.adapterLayout == "" || a.adapterLayout == b.adapterLayout || len(a.adapterOptions) != 1 || off.adapterLayout != "" || len(off.adapterOptions) != 0 {
+	if a.batchLayout == "" || a.batchLayout == b.batchLayout || len(a.batchOptions) != 1 || off.batchLayout != "" || len(off.batchOptions) != 0 {
 		t.Fatal("wrong control vector calibration layout")
 	}
 	if a.validateCPUSettings() == nil {

@@ -89,8 +89,22 @@ request. CPU-only generation does not use a shared Metal KV pool.
 
 For Metal, use `--n-gpu-layers auto`, `--n-gpu-layers all`, or a layer count
 covering the checkpoint's transformer blocks and output projection. For example,
-`-ngl 99` fully offloads a 36-block model. Partial offload requires a
-mixed CPU and GPU decoder.
+`-ngl 99` fully offloads a 36-block model. Splitting whole transformer
+blocks between CPU and GPU is unsupported.
+
+For a `qwen35moe` GGUF, use `--n-cpu-moe 4` (`-ncmoe 4`) to run routing
+and selected experts on the CPU in the first four transformer blocks.
+Use `--cpu-moe` (`-cmoe`) for every target block. The environment
+variables are `LLAMA_ARG_N_CPU_MOE` and `LLAMA_ARG_CPU_MOE`. A count
+of zero keeps all experts on Metal. A count above the target depth
+selects all target blocks. Attention, recurrent state, shared experts,
+and any embedded draft remain on Metal.
+
+This can help when the complete model fits in RAM but exceeds the
+Metal working set. Every CPU layer synchronizes with Metal. Leave
+these flags unset for faster decoding when the model fits. Startup
+reports the CPU weight size and accounts for it against free host RAM.
+Changing placement selects a separate calibration cache entry.
 
 Llama, dense Qwen2 and Qwen3, Granite, Phi-3, and Qwen3.5 reuse matching prefixes in idle decoder slots. Responses report reused tokens in `usage.prompt_tokens_details.cached_tokens`.
 

@@ -259,7 +259,7 @@ func (m *QuantMoE) forwardRoutedRows(ctx *backend.Context, x, logits *tensor.Ten
 			return out, err
 		}
 	}
-	if kernel := hostmoe.Select(ctx, x, experts); kernel != nil && ctx.Backend == backend.Default() {
+	if kernel := hostmoe.Select(ctx, x, experts); kernel != nil {
 		if hostRoutes := m.hostPrefillRoutes(routes, x.Shape()[1]); hostRoutes != nil {
 			return kernel(x, hostRoutes, func(e int, batch *tensor.Tensor) (*tensor.Tensor, error) {
 				return m.Experts[e].Forward(ctx, batch)

@@ -154,17 +154,17 @@ func TestLoRACalibrationLayout(t *testing.T) {
 			t.Fatal(err)
 		}
 		cfg := settings{lora: []serve.LoRAAdapter{{Path: path, Scale: scale}}}
-		if err := cfg.loadAdapters(raw); err != nil {
+		if err := cfg.loadBatchOptions(raw); err != nil {
 			t.Fatal(err)
 		}
 		key, err := makeCalibrationKey(raw, base, hwprobe.Host{}, cfg)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(cfg.adapterOptions) != 1 || key.AdapterLayout == "" {
+		if len(cfg.batchOptions) != 1 || key.BatchLayout == "" {
 			t.Fatal("missing adapter layout")
 		}
-		return key.AdapterLayout
+		return key.BatchLayout
 	}
 	const query = "blk.0.attn_q.weight"
 	key := keyFor(query, 8, 1)

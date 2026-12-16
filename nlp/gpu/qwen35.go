@@ -217,7 +217,11 @@ func newQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, slots in
 	if err != nil {
 		return nil, err
 	}
+	if err := memory.placeCPUExperts(raw, cfg.pool.cpuExperts); err != nil {
+		return nil, err
+	}
 	budget, known := decoderMemoryBudget(dev)
+	budget = memory.UnifiedBudget(math.MaxInt64, budget)
 	ctx, err := memory.fitContext(contextLimit, qwen35DefaultContext, slots, cfg.kvStorage, budget, known, layout.reserved)
 	if err != nil {
 		return nil, err
@@ -264,7 +268,7 @@ func newQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, slots in
 		return nil, err
 	}
 	ops.kvSlabTokens = layout.seed * metalKVPageTokens
-	d, err := newQwen35Decoder(model, ctx, slots, ops)
+	d, err := newQwen35Decoder(model, ctx, slots, ops, cfg.pool.cpuExperts)
 	if err != nil {
 		return nil, err
 	}
@@ -298,7 +302,7 @@ func newQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, slots in
 
 const qwen35DefaultContext = 8192
 
-func newQwen35Decoder(m *nlp.QuantQwen35, ctx, slots int, ops backendOps) (*Decoder, error) {
+func newQwen35Decoder(m *nlp.QuantQwen35, ctx, slots int, ops backendOps, cpuExperts int) (*Decoder, error) {
 	c := m.Config
 	if c.StateDim != 128 {
 		return nil, fmt.Errorf("nlp/gpu(%s): qwen35 needs 128-wide delta heads, got %d", ops.name, c.StateDim)
@@ -330,6 +334,15 @@ func newQwen35Decoder(m *nlp.QuantQwen35, ctx, slots int, ops backendOps) (*Deco
 	d.posDiv = 1
 	d.kvStorage = ops.kvStorage
 	d.separateQKVOnly = true
+	if cpuExperts > 0 {
+		cpu, ok := backend.Get(backend.CPU)
+		if !ok {
+			d.Release()
+			return nil, fmt.Errorf("nlp/gpu: CPU backend required for host experts")
+		}
+		d.hostExperts = &hostExperts{ctx: backend.NewContext().WithBackend(cpu)}
+		d.ops.asyncEncode = false
+	}
 
 	mk := d.mkBuf(&err)
 	mkCache := d.mkKVBuf(mk, &err)
@@ -396,7 +409,16 @@ func newQwen35Decoder(m *nlp.QuantQwen35, ctx, slots int, ops backendOps) (*Deco
 		gb := block{gAttn: mk(layer.AttnNorm).b, gFFN: mk(layer.PostNorm).b}
 		if layer.MoE != nil {
 			if err == nil {
-				err = d.uploadResidentMoE(mk, l, &gb, layer.MoE)
+				if l < cpuExperts {
+					routed := *layer.MoE
+					routed.Shared, routed.SharedGate = nil, nil
+					gb.hostMoE = &routed
+					d.qweights = append(d.qweights, gb.hostMoE)
+					d.moe = true
+					d.nExperts, d.topK, d.hidden = len(routed.Experts), routed.TopK, routed.Experts[0].Gate.Out
+				} else {
+					err = d.uploadResidentMoE(mk, l, &gb, layer.MoE)
+				}
 			}
 			if err == nil {
 				d.uploadSharedExpert(mk, qlin, &gb, layer.MoE)

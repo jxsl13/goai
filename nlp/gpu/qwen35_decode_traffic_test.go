@@ -31,3 +31,38 @@ func TestQwen35MoEProfileKeepsResidentExperts(t *testing.T) {
 		t.Fatal("the allocator accepted a budget that covers only the active experts")
 	}
 }
+
+func TestCPUExpertMemoryBudget(t *testing.T) {
+	raw, err := gguf.OpenRawModel(testutil.WriteQwen35MoEGGUF(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	base, err := ProfileGGUF(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var bytes int64
+	for _, suffix := range []string{"gate_exps", "up_exps", "down_exps", "gate_inp"} {
+		bytes += int64(len(raw.Tensors["blk.0.ffn_"+suffix+".weight"].Data))
+	}
+	for _, n := range []int{0, 1, 2, 4, 99} {
+		m, err := ProfileGGUF(raw, WithMetalCPUExperts(n))
+		if err != nil {
+			t.Fatal(err)
+		}
+		moved := int64(min(n, testutil.Qwen35Fixture.Layers)) * bytes
+		if m.Weights != base.Weights || m.HostExpertBytes != moved || base.MetalWeights-m.MetalWeights < moved {
+			t.Fatalf("layers=%d, total=%d host=%d Metal=%d", n, m.Weights, m.HostExpertBytes, m.MetalWeights)
+		}
+		if m.decodeWeightBytes(1) <= 0 || m.decodeWeightBytes(2) != m.MetalWeights+m.HostExpertBytes {
+			t.Fatalf("host traffic missing at %d layers: %d / %d", n, m.decodeWeightBytes(1), m.decodeWeightBytes(2))
+		}
+		if m.UnifiedBudget(base.Weights, base.Weights) != base.Weights || m.UnifiedBudget(base.Weights, base.Weights-moved) != base.Weights {
+			t.Fatalf("incorrect host or device limit for %d layers", n)
+		}
+	}
+	if _, err := ProfileGGUF(raw, WithMetalCPUExperts(-1)); err == nil {
+		t.Fatal("accepted negative layer count")
+	}
+}

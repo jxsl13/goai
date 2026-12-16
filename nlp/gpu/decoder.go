@@ -320,6 +320,7 @@ type moeFFN struct {
 }
 
 type block struct {
+	hostMoE                    *nlp.QuantMoE
 	ropeInterleaved            bool
 	qkNormAfterRoPE            bool
 	wq, wk, wv, wo, wG, wU, wD linear
@@ -392,6 +393,7 @@ type decoderScratch struct {
 // Decoder holds a Llama's weights + KV cache as device-resident buffers and runs one batched decode
 // step per token. Not safe for concurrent use — one Decoder per goroutine. Release when done.
 type Decoder struct {
+	hostExperts                                   *hostExperts
 	eager                                         *generation.EagerDecode
 	hostLogits                                    []float32
 	ops                                           backendOps
@@ -989,7 +991,7 @@ func (d *Decoder) recordLogits(r recorder, logits buffer, rows int) error {
 // survives attention since recordOProj writes dx, not xn) and adds onto the residual in parallel —
 // no second norm. Both leave dx += FFN(·).
 func (d *Decoder) recordFFNSublayer(r recorder, experts expertMixRecorder, b block, rows int) error {
-	if b.moeRouter != nil {
+	if b.moeRouter != nil || b.hostMoE != nil {
 		// sparse MoE — per BLOCK (DeepSeek-V2 mixes dense and MoE layers): pre-norm, then route →
 		// per-expert SwiGLU → weighted combine (+ optional shared expert).
 		if e := d.norm(r, d.dx.b, b.gFFN, b.bFFN, d.xn2.b, rows); e != nil {
@@ -1048,6 +1050,9 @@ func (d *Decoder) recordMoE(r recorder, experts expertMixRecorder, b block, in b
 }
 
 func (d *Decoder) recordRoutedMoE(r recorder, experts expertMixRecorder, b block, in buffer, rows int) error {
+	if b.hostMoE != nil {
+		return d.recordHostExperts(r, b.hostMoE, in, rows)
+	}
 	if b.moeBank != nil {
 		if err := recordBarrier(r); err != nil {
 			return err
@@ -1708,7 +1713,7 @@ func (d *Decoder) makeScratch(mk func(int) *bufSlot, rows int) decoderScratch {
 	}
 	if d.moe {
 		s.moeGate = mk(rows * d.nExperts)
-		if !d.residentMoE {
+		if !d.residentMoE && d.hostExperts == nil {
 			s.moeW = mk(rows * d.nExperts)
 		}
 		if !d.residentMoE || d.moeSharedWidth > 0 {

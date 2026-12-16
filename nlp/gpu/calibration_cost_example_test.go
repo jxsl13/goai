@@ -60,3 +60,17 @@ func ExampleWithMetalBatchWeightCache() {
 	// Output:
 	// true
 }
+
+func ExampleWithMetalCPUExperts() {
+	var cfg metalBatchConfig
+	WithMetalCPUExperts(4)(&cfg)
+	fmt.Println(cfg.cpuExperts)
+	// Output: 4
+}
+
+func ExampleWithQwen35CPUExperts() {
+	var cfg qwen35MetalConfig
+	WithQwen35CPUExperts(2)(&cfg)
+	fmt.Println(cfg.pool.cpuExperts)
+	// Output: 2
+}
