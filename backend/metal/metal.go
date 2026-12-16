@@ -982,7 +982,7 @@ func uploadResident(weight []byte, qt uint32, n, k int) (*ResidentQWeight, error
 // keeps the file mapping open through the last use and release of the weight.
 func (Backend) MapQuant(pages []byte, offset int, qt uint32, n, k int) (backend.ResidentWeight, error) {
 	switch qt {
-	case qtQ4_0, qtQ5_0, qtQ5_1, qtQ8_0, qtQ2_K, qtQ3_K, qtQ4_K, qtQ5_K, qtQ6_K, qtNVFP4, qtBF16:
+	case qtF16, qtQ4_0, qtQ5_0, qtQ5_1, qtQ8_0, qtQ2_K, qtQ3_K, qtQ4_K, qtQ5_K, qtQ6_K, qtNVFP4, qtBF16:
 	default:
 		return nil, backend.ErrQuantUnsupported
 	}
@@ -1133,6 +1133,10 @@ func (r *ResidentQWeight) QMatMul(x *tensor.Tensor) (*tensor.Tensor, error) {
 		return nil, fmt.Errorf("metal: resident QMatMul is f32-only, got %v", x.Dtype())
 	}
 	m := x.Shape()[0]
+	// Reject decode and small batches before allocating a discarded result.
+	if r.qt == qtF16 && m > 0 && (m < 32 || r.n < 128) {
+		return nil, backend.ErrQuantUnsupported
+	}
 	out := tensor.New(tensor.F32, tensor.Shape{m, r.n})
 	if m == 0 || r.n == 0 {
 		return out, nil
@@ -5003,6 +5007,10 @@ func (r *Recorder) Unary(x, o *DeviceBuffer, op int) error {
 // BiasGELU records O[i,j] = GELU(X[i,j]+B[j]) over exactly rows*n active f32 elements.
 // X and O may alias; storage beyond the active prefix is left untouched.
 func (r *Recorder) BiasGELU(x, b, o *DeviceBuffer, rows, n int) error {
+	return r.biasGELU(x, b, o, rows, n, false)
+}
+
+func (r *Recorder) biasGELU(x, b, o *DeviceBuffer, rows, n int, approximate bool) error {
 	if x == nil || b == nil || o == nil {
 		return fmt.Errorf("metal: Recorder bias-gelu requires non-nil buffers")
 	}
@@ -5011,7 +5019,7 @@ func (r *Recorder) BiasGELU(x, b, o *DeviceBuffer, rows, n int) error {
 		return fmt.Errorf("metal: Recorder bias-gelu shape mismatch: x=%d o=%d b=%d rows=%d n=%d", x.n, o.n, b.n, rows, n)
 	}
 	rc := C.mtl_recorder_bias_gelu(r.handle, x.handle, b.handle, o.handle,
-		C.int(rows), C.int(n), r.takeBarrier())
+		C.int(rows), C.int(n), boolToCInt(approximate), r.takeBarrier())
 	if rc != 0 {
 		return fmt.Errorf("metal: Recorder bias-gelu failed (%d)", int(rc))
 	}

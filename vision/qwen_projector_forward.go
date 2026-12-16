@@ -6,6 +6,7 @@ import (
 	"math"
 
 	"github.com/jxsl13/goai/backend"
+	"github.com/jxsl13/goai/internal/parallel"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -30,10 +31,14 @@ func (m *QwenVisionProjector) forward(ctx *backend.Context, patches *tensor.Tens
 		}
 	}
 	rotary := qwenVisionRotary(coords, m.cfg.width/m.cfg.heads)
-	for i, layer := range m.blocks {
-		x, err = layer.forward(ctx, x, rotary, m.cfg.heads)
-		if err != nil {
-			return nil, fmt.Errorf("vision: Qwen encoder block %d: %w", i, err)
+	if recorded, err := m.recordBlocks(ctx, x, rotary); err != nil {
+		return nil, err
+	} else if !recorded {
+		for i, layer := range m.blocks {
+			x, err = layer.forward(ctx, x, rotary, m.cfg.heads)
+			if err != nil {
+				return nil, fmt.Errorf("vision: Qwen encoder block %d: %w", i, err)
+			}
 		}
 	}
 	x, err = m.postNorm.Forward(ctx, x)
@@ -133,8 +138,8 @@ func qwenVisionRotary(coords []image.Point, headDim int) []float32 {
 		for i, freq := range inverse {
 			sy, cy := math.Sincos(float64(p.Y) * freq)
 			sx, cx := math.Sincos(float64(p.X) * freq)
-			angles[i], angles[quarter+i] = float32(cy), float32(cx)
-			angles[2*quarter+i], angles[3*quarter+i] = float32(sy), float32(sx)
+			angles[2*i], angles[2*i+1] = float32(cy), float32(sy)
+			angles[2*(quarter+i)], angles[2*(quarter+i)+1] = float32(cx), float32(sx)
 		}
 	}
 	return table
@@ -144,13 +149,12 @@ func rotateQwenVision(query, key, table []float32, heads, dim int) {
 	half := dim / 2
 	width := heads * dim
 	for row := range len(table) / dim {
-		c := table[row*dim:][:half]
-		s := table[row*dim+half:][:half]
+		angles := table[row*dim:][:dim]
 		for h := range heads {
 			off := row*width + h*dim
 			q, k := query[off:][:dim], key[off:][:dim]
-			for i, cos := range c {
-				sin := s[i]
+			for i := range half {
+				cos, sin := angles[2*i], angles[2*i+1]
 				qa, qb, ka, kb := q[i], q[i+half], k[i], k[i+half]
 				q[i], q[i+half] = qa*cos-qb*sin, qa*sin+qb*cos
 				k[i], k[i+half] = ka*cos-kb*sin, ka*sin+kb*cos
@@ -160,8 +164,13 @@ func rotateQwenVision(query, key, table []float32, heads, dim int) {
 }
 
 func qwenVisionGELU(values []float32) {
-	for i, v := range values {
-		x := float64(v)
-		values[i] = float32(.5 * x * (1 + math.Tanh(.7978845608028654*x*(1+.044715*x*x))))
-	}
+	// Each patch contributes thousands of independent activations.
+	const chunk = 8192
+	parallel.Rows((len(values)+chunk-1)/chunk, func(lo, hi int) {
+		part := values[lo*chunk : min(hi*chunk, len(values))]
+		for i, v := range part {
+			x := float64(v)
+			part[i] = float32(.5 * x * (1 + math.Tanh(.7978845608028654*x*(1+.044715*x*x))))
+		}
+	})
 }

@@ -328,13 +328,20 @@ relative to that directory, such as `file://scans/page1.png`, as in
 llama-server. Absolute paths, `..` and links that leave the directory are
 refused; files are limited to the 32 MiB request size.
 
+An `http://` or `https://` image URL is downloaded as in llama-server: at
+most 10 MiB, ten seconds and five redirects, and only from public
+addresses. Every connection is checked after the name is resolved, so
+loopback, private, link-local (cloud metadata) and other internal
+addresses are refused. `--media-allow-private-urls`
+(`LLAMA_ARG_MEDIA_ALLOW_PRIVATE_URLS`) allows them.
+
 Image projection and generation run one request at a time on a separate
 Qwen3.5 sequence that shares the mapped weights. Text requests use the
 batched engine. Chat requests can carry up to 32 MiB of JSON. Images
 are limited to 50 million pixels. The projector and that sequence's cache are not part of the memory
 plan (about 0.9 GB more for Qwen3.5-2B at `-c 4096`). One image per request
-is supported, only in user messages. `logprobs` and remote `http` image URLs
-are refused, and audio and video are not supported.
+is supported, only in user messages. `logprobs` is refused, and audio and
+video are not supported.
 
 ## Context shift
 

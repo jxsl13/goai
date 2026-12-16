@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"runtime"
 	"testing"
 
 	"github.com/jxsl13/goai/backend"
@@ -230,6 +231,65 @@ func TestMappedEagerBF16Projection(t *testing.T) {
 	}
 	if _, err := resident.QMatMul(narrow); !errors.Is(err, backend.ErrQuantUnsupported) {
 		t.Fatalf("small eager BF16 projection returned %v", err)
+	}
+	linear, err := nn.NewMappedQuantLinear(model.Tensors[name], pages, offset)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer linear.Close()
+	check(linear.Forward(backend.NewContext().WithBackend(dev), narrow))
+}
+
+func TestMappedEagerF16Projection(t *testing.T) {
+	if runtime.GOARCH != "arm64" || !metal.Available() {
+		t.Skip("requires Metal")
+	}
+	const rows, k, n = 196, 1024, 512
+	const name = "v.blk.0.attn_out.weight"
+	weights := tensor.FromFloat64(tensor.Shape{n, k}, qmRand(n*k, 29))
+	data, err := gguf.Quantize(weights, gguf.F16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := mappedProjectionFixture(t, name, data, gguf.F16, n, k)
+	defer model.Close()
+	pages, offset, ok := model.MappedTensorPages(name)
+	if !ok {
+		t.Fatal("could not map F16 weight pages")
+	}
+	dev := metal.Backend{}
+	resident, err := dev.MapQuant(pages, offset, uint32(gguf.F16), n, k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resident.Close()
+	x := tensor.FromFloat64(tensor.Shape{rows, k}, qmRand(rows*k, 17)).Cast(tensor.F32)
+	for i := range x.Storage().F32() {
+		x.Storage().F32()[i] /= 16
+	}
+	want, err := gguf.QMatMul(x, data, gguf.F16, n, k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(y *tensor.Tensor, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, v := range y.Storage().F32() {
+			ref := float64(want.Storage().F32()[i])
+			if !(math.Abs(float64(v)-ref) <= 2e-5*math.Max(1, math.Abs(ref))) {
+				t.Fatalf("output %d: Metal=%g CPU=%g", i, v, ref)
+			}
+		}
+	}
+	check(resident.QMatMul(x))
+	narrow, err := x.Slice(0, 0, 31)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resident.QMatMul(narrow); !errors.Is(err, backend.ErrQuantUnsupported) {
+		t.Fatalf("small eager F16 projection returned %v", err)
 	}
 	linear, err := nn.NewMappedQuantLinear(model.Tensors[name], pages, offset)
 	if err != nil {

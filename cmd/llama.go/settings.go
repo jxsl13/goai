@@ -47,6 +47,7 @@ type settings struct {
 	mmprojURL                                 string // --mmproj-url
 	mmprojAuto, noMMProj                      bool   // fetch a -hf repo's projector; --no-mmproj
 	mediaPath                                 string // --media-path: directory of file:// images
+	mediaAllowPrivate                         bool   // --media-allow-private-urls
 	port, totalContext, parallel, slotContext int
 	batchSize, microBatch, threads            int
 	infillBatch                               int  // --batch-size when given, for /infill's prefix and suffix
@@ -167,6 +168,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	})
 	fs.IntVar(&keep, "keep", 0, "prompt tokens after BOS a context shift keeps (-1 = all)")
 	fs.StringVar(&cfg.mediaPath, "media-path", "", "directory for file:// image URLs with relative paths")
+	fs.BoolVar(&cfg.mediaAllowPrivate, "media-allow-private-urls", false, "allow http(s) image URLs that point to local or private addresses")
 	fs.StringVar(&cfg.mmproj, "mmproj", "", "vision projector GGUF; chat messages may then carry one image (Qwen3.5)")
 	fs.BoolFunc("no-mmproj", "load no vision projector", func(value string) error {
 		disabled, err := strconv.ParseBool(value)
@@ -460,6 +462,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		{"mmproj", "LLAMA_ARG_MMPROJ", []string{"mm"}},
 		{"no-mmproj", "LLAMA_ARG_NO_MMPROJ", nil},
 		{"mmproj-offload", "LLAMA_ARG_MMPROJ_OFFLOAD", nil},
+		{"media-allow-private-urls", "LLAMA_ARG_MEDIA_ALLOW_PRIVATE_URLS", nil},
 		{"mmproj-url", "LLAMA_ARG_MMPROJ_URL", []string{"mmu"}},
 		{"mmproj-auto", "LLAMA_ARG_MMPROJ_AUTO", nil},
 		{"keep", "", []string{"k"}},

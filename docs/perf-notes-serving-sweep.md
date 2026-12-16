@@ -336,3 +336,49 @@ the four originals, appending one copy of that sentence and the index.
 The servers agreed on all document positions and token counts. The
 largest absolute score difference between updated GoAI and llama.cpp
 was 0.000165 or less. These results cover the three local requests.
+
+## Qwen3.5 image requests on M2 Pro, December 16, 2026
+
+The local chat endpoint served Qwen3.5-2B-Q4_K_M with its F16 projector,
+all layers on Metal, one slot and a 4096-token context. GoAI used Go 1.27.5
+with calibration off. Each process warmed up once, then alternated three
+pairs of solid red (224 × 224) and blue (320 × 200) PNGs as data URLs.
+The prompt was “What color is this image? Answer with one word.” Temperature
+was zero, thinking and prompt caching were off, and the limit was 12 tokens.
+The second pass reversed process order. Times include the HTTP round trip.
+
+| Server | Red median (6) | Blue median (6) | Overall median (12) |
+| --- | ---: | ---: | ---: |
+| GoAI 143c59a8e | 668 ms | 751 ms | 716 ms |
+| GoAI with mapped F16 and parallel GELU | 288 ms | 322 ms | 313 ms |
+| llama.cpp b13358 (08c00f2be) | 175 ms | 182 ms | 182 ms |
+
+Every answer matched the color ignoring case. All servers counted 74 and 85
+prompt tokens respectively. Relative L2 error in the projected features
+against the original GoAI path was 5.21e-5 and 4.68e-5 or less. Parallel
+GELU reproduced the serial Metal path byte for byte. These two fixtures
+check request latency and basic image handling, not general visual accuracy.
+
+### Recording the vision encoder on Metal
+
+A second sweep used the same settings, models and releases. It ran the
+recorded encoder, the eager baseline and llama.cpp, then reversed that
+order. Each process answered one warmup request and six measured requests.
+The recorded path keeps the residual stream on Metal for all 24 blocks
+and reuses the mapped F16 weights across requests.
+
+| Server | Red median (6) | Blue median (6) | Overall median (12) |
+| --- | ---: | ---: | ---: |
+| GoAI e93524ec7 | 281 ms | 301 ms | 299 ms |
+| GoAI recorded encoder | 173 ms | 173 ms | 173 ms |
+| llama.cpp b13358 | 178 ms | 182 ms | 182 ms |
+
+All 36 answers and prompt counts matched the previous sweep. The 42%
+latency reduction against the eager baseline includes the full request.
+The 5% lead over llama.cpp applies only to these two fixtures and this
+configuration. Shader compilation can increase first-use latency.
+
+Projected features had relative L2 errors of 3.75e-5 (red), 2.76e-5
+(blue) and 2.83e-5 (480 × 320 checkerboard with color gradients) against
+the eager baseline. Reusing the device weights preserved the recorded
+features byte for byte on the two solid images.

@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/jxsl13/goai/backend/gpudecode"
 	"github.com/jxsl13/goai/backend/metal"
 )
 
@@ -132,5 +133,39 @@ func TestRecorderBiasGELUProfileIsOneDispatch(t *testing.T) {
 	}
 	if got := profile(false); !reflect.DeepEqual(got, []string{"addbias", "unary.gelu"}) {
 		t.Fatalf("split labels = %v", got)
+	}
+}
+
+func TestRecorderBiasGELUTanh(t *testing.T) {
+	if !metal.Available() {
+		t.Skip("requires Metal")
+	}
+	r, err := (metal.Backend{}).NewDecodeRecorder()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Free()
+	fused := r.(interface {
+		BiasGELUTanh(x, b, o gpudecode.Buffer, rows, n int) error
+	})
+	input := []float32{-100, -16, -2, 0, 1, 3, 16, 100}
+	bias := []float32{0.25, -0.5}
+	x, b := biasGELUBuffer(t, input), biasGELUBuffer(t, bias)
+	if err := fused.BiasGELUTanh(x, b, x, 4, 2); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Finish(); err != nil {
+		t.Fatal(err)
+	}
+	out := make([]float32, len(input))
+	if err := x.DownloadF32(out); err != nil {
+		t.Fatal(err)
+	}
+	for i, v := range input {
+		a := float64(v + bias[i%2])
+		want := 0.5 * a * (1 + math.Tanh(math.Sqrt(2/math.Pi)*a*(1+0.044715*a*a)))
+		if !(math.Abs(float64(out[i])-want) < 1e-5) {
+			t.Fatalf("GELU(%g)=%g, want %g", a, out[i], want)
+		}
 	}
 }
