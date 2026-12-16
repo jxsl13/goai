@@ -116,5 +116,6 @@ func (r calibrationRun) collectSpeculation(ctx context.Context, inputs []*BatchS
 		outputs[i] = output
 		proposed += stream.SpeculationStats().Proposed
 	}
-	return outputs, proposed, r.now().Sub(started), nil
+	// Zero means no sample; a run below the clock's resolution took 1ns.
+	return outputs, proposed, max(r.now().Sub(started), time.Nanosecond), nil
 }

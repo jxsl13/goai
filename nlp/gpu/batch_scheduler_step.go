@@ -210,7 +210,9 @@ func (s *BatchScheduler) run() {
 			continue
 		}
 		if !started.IsZero() {
-			elapsed := time.Since(started)
+			// Zero marks an unmeasured EWMA, so a step faster than the
+			// clock's resolution (coarse on Windows) still counts as 1ns.
+			elapsed := max(time.Since(started), time.Nanosecond)
 			if step.decodeEWMA == 0 {
 				step.decodeEWMA = elapsed
 			} else {
