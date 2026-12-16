@@ -2582,3 +2582,40 @@ measured the same six decode points and chose 16 slots, 512 standalone
 rows, 32 mixed rows and automatic speculation. This measures fresh
 calibration time only. A preliminary sequence without idle time hit
 the busy-GPU guard and was excluded in full.
+
+### Measuring the first stream above 16 (#1928)
+
+At `77c9987ea`, the temporary KV pool could stop at 16,416 tokens
+even with room for all 64 short probes in the serving plan. A 512-token
+midpoint needs 544 tokens per slot once the timed steps cross the page
+boundary. The temporary decoder now allows up to 34,816 tokens for
+the short grid, bounded by the serving pool. Pages grow on demand.
+
+Widening the grid alone exposed an interpolation error. On M2 Pro,
+Qwen3.5-9B Q4_K_M measured 79.4 ms at 16 streams and 139.3 ms at 32.
+The throughput profile chose 25 slots. In two opposite-order HTTP
+pairs this reduced throughput from 198.6 to 162.9 output tokens/s.
+Measuring 17 streams directly exposed the jump to 115.9 ms from
+79.0 ms at 16. The planner kept 16 slots. The 32-stream probe runs
+before 17 so a steep local slope cannot consume the budget for wider
+probes through extrapolation.
+
+With Go 1.27.5, the final comparison used two opposite-order pairs
+of cached server launches, each with 48 simultaneous one-token
+prompts, 64 greedy outputs per request, EOS ignored and prompt reuse
+disabled. All 96 paired response hashes matched. Mean throughput
+was 199.2 tokens/s before and 201.1 after, within 1% on this workload.
+The fresh runs behind these caches took 17.31 and 13.41 seconds.
+The revised run measured nine decode points, up from six. The
+20-second budget left no complete prompt median on the revised run.
+Both plans used 512 standalone and 32 mixed rows.
+
+On Qwen3.5-2B Q4_K_M the old pool already accommodated the wide
+grid. The extra point measured 38.0 ms at 17 streams. With the same
+throughput profile and HTTP workload the plan changed from 29 to 16
+slots. The first 16 completions arrived in 1.86 seconds on average,
+down from 2.80. Request 24 in completion order moved from 2.80 to
+3.67 seconds as more requests waited in the queue. Aggregate throughput
+fell 1.4%, from 568.5 to 560.6 tokens/s. All 96 paired response hashes
+matched. Only fresh, cacheable calibrations were replayed. Two earlier
+2B candidate calibrations were provisional.
