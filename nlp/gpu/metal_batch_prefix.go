@@ -31,11 +31,12 @@ func (b *batchedMetalDecoder) NewSequenceForPrompt(prompt []int) gpudecode.Batch
 	if len(prompt) == 0 {
 		return nil
 	}
-	return b.newSequenceForPrompt(prompt, false)
+	// Replay the final token for fresh target logits.
+	return b.newSequenceForPrefix(prompt[:len(prompt)-1], false)
 }
 
 func (b *batchedMetalDecoder) newSequenceForMTP(prompt []int) gpudecode.BatchSequence {
-	return b.newSequenceForPrompt(prompt, true)
+	return b.newSequenceForPrefix(prompt[:max(0, len(prompt)-1)], true)
 }
 
 // NewLoRASequenceForPrompt is NewSequenceForPrompt for a sequence with its own
@@ -47,16 +48,16 @@ func (b *batchedMetalDecoder) NewLoRASequenceForPrompt(prompt []int, scales []fl
 	if len(prompt) == 0 || b.lora.checkScales(scales) != nil {
 		return nil
 	}
-	return b.newSequenceForPromptLocked(prompt, false, scales)
+	return b.newSequenceForPrefixLocked(prompt[:len(prompt)-1], false, scales)
 }
 
-func (b *batchedMetalDecoder) newSequenceForPrompt(prompt []int, mtp bool) gpudecode.BatchSequence {
+func (b *batchedMetalDecoder) newSequenceForPrefix(prefix []int, mtp bool) gpudecode.BatchSequence {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.newSequenceForPromptLocked(prompt, mtp, nil)
+	return b.newSequenceForPrefixLocked(prefix, mtp, nil)
 }
 
-func (b *batchedMetalDecoder) newSequenceForPromptLocked(prompt []int, mtp bool, scales []float32) gpudecode.BatchSequence {
+func (b *batchedMetalDecoder) newSequenceForPrefixLocked(prefix []int, mtp bool, scales []float32) gpudecode.BatchSequence {
 	if b.model == nil {
 		return nil
 	}
@@ -64,8 +65,6 @@ func (b *batchedMetalDecoder) newSequenceForPromptLocked(prompt []int, mtp bool,
 	if b.prefixes == nil {
 		b.prefixes = make([]metalSlotPrefix, len(b.slots))
 	}
-	// The final prompt token always runs again to produce fresh logits.
-	prefix := prompt[:max(0, len(prompt)-1)]
 	var shared []uint32
 	var boundary *metalCachedPage
 	if b.paged != nil && !mtp {
