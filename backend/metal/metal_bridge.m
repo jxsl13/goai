@@ -7984,14 +7984,14 @@ struct MixedPrefill {
     uint32_t segments[3]; // first end, second end, Q6_K bitmask
 };
 
-static id<MTLComputePipelineState> short_prefill_pack(void) {
-    static dispatch_once_t init;
-    static id<MTLComputePipelineState> pack;
-    dispatch_once(&init, ^{
-        id<MTLFunction> fn = [m2_prefill_library() newFunctionWithName:@"pack_prefill"];
-        if (fn) pack = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
+static id<MTLComputePipelineState> short_prefill_pack(bool pair) {
+    static dispatch_once_t init[2];
+    static id<MTLComputePipelineState> pack[2];
+    dispatch_once(&init[pair], ^{
+        id<MTLFunction> fn = [m2_prefill_library() newFunctionWithName:pair ? @"pack_prefill_pair" : @"pack_prefill"];
+        if (fn) pack[pair] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
-    return pack.maxTotalThreadsPerThreadgroup >= 128 ? pack : nil;
+    return pack[pair].maxTotalThreadsPerThreadgroup >= 128 ? pack[pair] : nil;
 }
 
 static id<MTLComputePipelineState> short_prefill_project(uint16_t tiles, bool q6, bool grouped, bool ragged, uint16_t stripe, bool wideSum) {
@@ -8016,7 +8016,7 @@ static id<MTLComputePipelineState> short_prefill_project(uint16_t tiles, bool q6
 }
 
 int mtl_prepare_short_mixed_qkv(void) {
-    if (!m2PrefillSource || ![gDevice.name hasPrefix:@"Apple M2"] || !short_prefill_pack()) return 0;
+    if (!m2PrefillSource || ![gDevice.name hasPrefix:@"Apple M2"] || !short_prefill_pack(false)) return 0;
     for (uint16_t tiles = 1; tiles <= 3; tiles++) {
         if (!short_prefill_project(tiles, false, true, false, 0, false)) return 0;
     }
@@ -8043,7 +8043,10 @@ static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffs
     uint16_t tiles = (m + 7) / 8;
     const bool wideBatch = wideSum && !mixed && (tiles == 8 || tiles == 16);
     if ((m > 32 && !wideQ4 && !wideBatch) || (mixed && ragged)) return NO;
-    id<MTLComputePipelineState> pack = short_prefill_pack();
+    // Match project_tile's half4 load. Mixed QKV and narrow accumulation
+    // use the ordinary half2 packing even when there are two tiles.
+    const bool pair = wideSum && tiles == 2 && !mixed;
+    id<MTLComputePipelineState> pack = short_prefill_pack(pair);
     if (!pack) return NO;
     bool q6 = qt == 14;
     bool grouped = mixed != NULL;
@@ -8065,7 +8068,7 @@ static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffs
     [enc setBuffer:x offset:xOffset atIndex:0];
     [enc setBuffer:packed offset:0 atIndex:1];
     [enc setBytes:shape length:sizeof(shape) atIndex:2];
-    [enc dispatchThreads:MTLSizeMake(bytes / (2 * sizeof(uint16_t)), 1, 1)
+    [enc dispatchThreads:MTLSizeMake(bytes / ((pair ? 4 : 2) * sizeof(uint16_t)), 1, 1)
         threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
     recorder_end_compute_encoder(rec, enc);
 
@@ -8199,7 +8202,7 @@ static bool encode_short_quant_matrix(void *rec, id<MTLCommandBuffer> cmd, id<MT
         if (fn) projects[kind] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
     id<MTLComputePipelineState> project = projects[kind];
-    id<MTLComputePipelineState> packer = half ? short_prefill_pack() : pack;
+    id<MTLComputePipelineState> packer = half ? short_prefill_pack(false) : pack;
     if (packer.maxTotalThreadsPerThreadgroup < 128 || project.threadExecutionWidth != 32 ||
         project.maxTotalThreadsPerThreadgroup < 64) return false;
 
