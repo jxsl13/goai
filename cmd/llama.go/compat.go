@@ -128,7 +128,6 @@ var llamaServerCompat = []compatFlag{
 	ign("llama.go samples on the host", false, "backend-sampling", "bs"),
 
 	// Speculative decoding with a separate draft model.
-	rej(whyDraft, true, "spec-draft-hf", "hfd", "hfrd", "hf-repo-draft"),
 	ign(whyDraftCPU, true, "spec-draft-threads", "td", "threads-draft"),
 	ign(whyDraftCPU, true, "spec-draft-threads-batch", "tbd", "threads-batch-draft"),
 	ign(whyDraftCPU, true, "spec-draft-cpu-mask", "Cd", "cpu-mask-draft"),
@@ -182,8 +181,6 @@ var llamaServerCompat = []compatFlag{
 	ign(whyCache, true, "slot-prompt-similarity", "sps"),
 	ign("reverse prompts only apply to interactive mode; send stop strings per request", true, "reverse-prompt", "r"),
 	ign(whyBatching, false, "cont-batching", "cb", "no-cont-batching", "nocb"),
-	rej(whyMultimod, true, "mmproj-url", "mmu"),
-	ign("llama.go loads a projector only when --mmproj names it", false, "mmproj-auto", "no-mmproj-auto"),
 	ign(whyMultimod, true, "mmproj-device", "mmdev"),
 	ign(whyMultimod, true, "image-min-tokens"),
 	ign(whyMultimod, true, "image-max-tokens"),

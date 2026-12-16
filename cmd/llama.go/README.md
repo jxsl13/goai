@@ -143,6 +143,9 @@ Use `--speculative mtp` with a Qwen3.5-family GGUF that embeds a next-token-pred
 
 Use `--spec-type draft-simple -md FILE` or
 `--speculative draft --spec-draft-model FILE` for a separate Metal draft.
+`--spec-draft-hf owner/repo[:quant]` (`-hfd`) downloads the draft from
+Hugging Face like `--hf-repo`, for example
+`-hfd ggml-org/Qwen3-0.6B-GGUF:Q4_0` for a Qwen3-8B target.
 The draft must be an attention-only model with compatible token IDs.
 The planner reserves its weights, workspace and one KV slot alongside
 the target. A lone greedy request can propose up to `--spec-draft-n-max`
@@ -277,7 +280,7 @@ groups that describe its startup behavior:
 - **Default only.** Options llama.go supports only at llama-server's default,
   such as `--samplers` with the default order. Other values are refused.
 - **Refused.** Options that would change the generated text or need a missing
-  feature, such as `--mmproj-url`. llama.go exits with the reason and, where one
+  feature, such as `--media-path`. llama.go exits with the reason and, where one
   exists, the alternative (for example a per-request `response_format`).
 
 Mirostat modes 1 and 2 apply temperature followed by adaptive sampling.
@@ -311,6 +314,15 @@ counts the image's tiles. The projector runs on Metal. `--no-mmproj-offload`
 runs it on the CPU. llama.go checks at startup that the projector fits the
 model.
 
+`--mmproj-url URL` (`-mmu`) downloads the projector into the model cache
+first. With a Qwen3.5 model from `--hf-repo`, automatic selection uses
+the same repository revision as the model. It looks for an `mmproj`
+GGUF in the model's directory or its nearest matching ancestor, then
+prefers the requested quantization tag or the closest bit width.
+Use `--offline` to reuse the cached snapshot. If no matching projector
+is available, automatic mode serves text only. Use `--no-mmproj-auto`
+to skip automatic selection or `--no-mmproj` to disable vision.
+
 With `--media-path DIR`, an image can also be a `file://` URL with a path
 relative to that directory, such as `file://scans/page1.png`, as in
 llama-server. Absolute paths, `..` and links that leave the directory are
@@ -322,7 +334,7 @@ batched engine. Chat requests can carry up to 32 MiB of JSON. Images
 are limited to 50 million pixels. The projector and that sequence's cache are not part of the memory
 plan (about 0.9 GB more for Qwen3.5-2B at `-c 4096`). One image per request
 is supported, only in user messages. `logprobs` and remote `http` image URLs
-are refused, and `--mmproj-url`, audio and video are not supported.
+are refused, and audio and video are not supported.
 
 ## Context shift
 
