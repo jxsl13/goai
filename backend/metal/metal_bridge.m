@@ -8144,7 +8144,8 @@ static bool encode_short_quant_matrix(void *rec, id<MTLCommandBuffer> cmd, id<MT
     // Q8 and Q5 specialize their pipelines by the number of token tiles.
     enum {
         q8MatrixTiles = 16, q4Matrix = q8MatrixTiles, q6Matrix, q5MatrixBase,
-        mappedQ5Tile = q5MatrixBase + 8, legacyQ4MatrixBase, legacyQ4MatrixTiles = 16
+        mappedQ5Tile = q5MatrixBase + 8, singleQ5Base,
+        legacyQ4MatrixBase = singleQ5Base + 8, legacyQ4MatrixTiles = 16
     };
     bool legacyQ4 = qt == 2;
     bool q4 = qt == 12;
@@ -8197,7 +8198,11 @@ static bool encode_short_quant_matrix(void *rec, id<MTLCommandBuffer> cmd, id<MT
     if (half && (!allowHalf || !rec || !dense_quant_prefill_eligible(m, k, n, qt))) return false;
     half |= mappedTile;
     unsigned kind = q4 ? q4Matrix : q6 ? q6Matrix : (q5 ? q5MatrixBase : 0) + tiles - 1;
-    if (mappedTile) kind = mappedQ5Tile;
+    // Large Q5_K matrices benefit from one SIMD group per threadgroup.
+    // Four and six tiles also benefit from paired loads on small matrices.
+    const bool singleQ5 = q5 && half && (MIN(k, n) >= 4096 || tiles == 4 || tiles == 6);
+    if (singleQ5) kind = singleQ5Base + tiles - 1;
+    else if (mappedTile) kind = mappedQ5Tile;
     if (legacyQ4) kind = legacyQ4MatrixBase + (half ? tiles : 0);
     static dispatch_once_t packInit, projectInit[legacyQ4MatrixBase + legacyQ4MatrixTiles + 1];
     static id<MTLComputePipelineState> pack, projects[legacyQ4MatrixBase + legacyQ4MatrixTiles + 1];
@@ -8213,6 +8218,7 @@ static bool encode_short_quant_matrix(void *rec, id<MTLCommandBuffer> cmd, id<MT
             MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
             [values setConstantValue:&quant type:MTLDataTypeUShort atIndex:15];
             [values setConstantValue:&tiles type:MTLDataTypeUShort atIndex:0];
+            [values setConstantValue:&singleQ5 type:MTLDataTypeBool atIndex:24];
             fn = [lib newFunctionWithName:(half ? @"qk_projection_half_matrix" : @"qk_projection_matrix") constantValues:values error:NULL];
         } else {
             MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
@@ -8223,7 +8229,8 @@ static bool encode_short_quant_matrix(void *rec, id<MTLCommandBuffer> cmd, id<MT
         if (fn) projects[kind] = [gDevice newComputePipelineStateWithFunction:fn error:NULL];
     });
     id<MTLComputePipelineState> project = projects[kind];
-    id<MTLComputePipelineState> packer = half ? short_prefill_pack(false) : pack;
+    const bool paired = singleQ5 && tiles % 2 == 0;
+    id<MTLComputePipelineState> packer = half ? short_prefill_pack(paired) : pack;
     if (packer.maxTotalThreadsPerThreadgroup < 128 || project.threadExecutionWidth != 32 ||
         project.maxTotalThreadsPerThreadgroup < 64) return false;
 
@@ -8240,7 +8247,9 @@ static bool encode_short_quant_matrix(void *rec, id<MTLCommandBuffer> cmd, id<MT
     [enc setBuffer:x offset:0 atIndex:0];
     [enc setBuffer:packed offset:0 atIndex:1];
     [enc setBytes:shape length:sizeof(shape) atIndex:2];
-    [enc dispatchThreads:MTLSizeMake((size_t)4 * k * (half ? tiles : 1), half ? 1 : tiles, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+    const NSUInteger packedTiles = paired ? tiles / 2 : tiles;
+    [enc dispatchThreads:MTLSizeMake((size_t)4 * k * (half ? packedTiles : 1), half ? 1 : tiles, 1)
+        threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
     if (rec) {
         recorder_end_compute_encoder(rec, enc);
         recorder_memory_barrier(rec);
@@ -8255,8 +8264,9 @@ static bool encode_short_quant_matrix(void *rec, id<MTLCommandBuffer> cmd, id<MT
     [enc setBuffer:weights offset:weightOffset atIndex:1];
     [enc setBuffer:out offset:0 atIndex:2];
     [enc setBytes:shape length:sizeof(shape) atIndex:3];
-    [enc dispatchThreadgroups:MTLSizeMake(((NSUInteger)n + 15) / 16, 1, 1)
-        threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+    const NSUInteger outputs = singleQ5 ? 8 : 16;
+    [enc dispatchThreadgroups:MTLSizeMake(((NSUInteger)n + outputs - 1) / outputs, 1, 1)
+        threadsPerThreadgroup:MTLSizeMake(4 * outputs, 1, 1)];
     if (rec) recorder_end_compute_encoder(rec, enc);
     else [enc endEncoding];
     return true;

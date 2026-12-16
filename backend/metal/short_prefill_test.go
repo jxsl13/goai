@@ -343,7 +343,6 @@ func TestMappedPrefillSharedPack(t *testing.T) {
 }
 
 func checkMappedPrefillPack(t *testing.T, n int) {
-	const k = 2048
 	dev := metal.Backend{}
 	for _, tc := range []struct {
 		name    string
@@ -357,6 +356,10 @@ func checkMappedPrefillPack(t *testing.T, n int) {
 		{"Q6_K", gguf.Q6_K, syntheticQ6K},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			k := 2048
+			if tc.qt == gguf.Q5_K && n >= 4096 {
+				k = 4096 // Select the wide Q5_K grid with a ragged final group.
+			}
 			weight, err := dev.UploadDecodeWeight(tc.fixture(n, k), uint32(tc.qt), n, k)
 			if err != nil {
 				t.Fatal(err)
@@ -428,9 +431,12 @@ func checkMappedPrefillPack(t *testing.T, n int) {
 				check(rows)
 			}
 			if tc.qt == gguf.Q5_K {
-				check(57)
-				check(64)
-				return // Q5_K expands weights above 64 rows.
+				// Cross between paired and unpaired tiles on both output
+				// grids. Q5_K expands weights above 64 rows.
+				for rows := 33; rows <= 64; rows++ {
+					check(rows)
+				}
+				return
 			}
 			// Cover every possible tail of the last paired activation tile.
 			for end := 48; end <= 128; end += 16 {
