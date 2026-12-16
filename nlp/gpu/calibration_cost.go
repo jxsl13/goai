@@ -102,11 +102,11 @@ func sortedMedian(samples []float64) float64 {
 
 type routedDecodeWeights struct {
 	bytes, largestExpert int64
-	experts, topK        int
+	experts, topK, layer int
 }
 
-func (m *ModelMemory) addRoutedDecodeWeights(moe *nlp.QuantMoE) {
-	bank := routedDecodeWeights{experts: len(moe.Experts), topK: moe.TopK}
+func (m *ModelMemory) addRoutedDecodeWeights(layer int, moe *nlp.QuantMoE) {
+	bank := routedDecodeWeights{experts: len(moe.Experts), topK: moe.TopK, layer: layer}
 	for _, expert := range moe.Experts {
 		bytes := int64(len(expert.Gate.Weight)) + int64(len(expert.Up.Weight)) + int64(len(expert.Down.Weight))
 		bank.bytes += bytes
@@ -124,7 +124,7 @@ func (m ModelMemory) RoutedDecode() bool {
 
 func (m ModelMemory) decodeWeightBytes(streams int) int64 {
 	if !m.RoutedDecode() {
-		return max(m.Weights, m.MetalWeights)
+		return max(m.Weights-m.HostExperts, m.MetalWeights)
 	}
 	// Count every resident non-expert tensor. At each routed layer, assume
 	// distinct experts across streams until the layer's bank is exhausted.

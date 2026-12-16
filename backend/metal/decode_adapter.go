@@ -458,6 +458,9 @@ func (m decodeRecorder) Wait() error   { return m.r.Wait() }
 func (m decodeRecorder) Finish() error { return m.r.Finish() }
 func (m decodeRecorder) Free()         { m.r.Free() }
 
+// HostSync pauses the GPU at this point and runs fn on the host; see [Recorder.HostSync].
+func (m decodeRecorder) HostSync(fn func() error) error { return m.r.HostSync(fn) }
+
 func (m profileDecodeRecorder) Finish() error {
 	if err := m.r.Finish(); err != nil {
 		return err

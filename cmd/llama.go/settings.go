@@ -60,26 +60,28 @@ type settings struct {
 	infillBatch                               int  // --batch-size when given, for /infill's prefix and suffix
 	spmInfill                                 bool // /infill puts the suffix first
 	gpuLayers                                 int
-	cpuOnly, autoOffload                      bool
-	kvPoolBytes                               int64
-	embedding                                 bool
-	adapterOptions                            []gpu.MetalBatchOption
-	adapterLayout                             string
-	lora                                      []serve.LoRAAdapter // --lora / --lora-scaled, in load order
-	control                                   controlVectors      // --control-vector*
-	draft                                     draftSettings       // --spec-draft-*
-	shards                                    []string            // --shard / --ple, extra model GGUFs
-	pooling                                   string
-	normalize                                 int
-	explicitNormalize, explicitBatch          bool
-	unifiedKV, cachePrompt                    bool
-	speculative                               gpu.SpeculativeMode
-	completion                                string // bash completion script for --completion-bash
-	version, listDevices, cacheList           bool
-	device                                    string
-	generation                                serve.GenerationDefaults
-	userSet                                   map[string]bool
-	planning                                  plannerSettings
+	// cpuMoE runs the routed experts of this many leading layers on the CPU.
+	cpuMoE                           int
+	cpuOnly, autoOffload             bool
+	kvPoolBytes                      int64
+	embedding                        bool
+	adapterOptions                   []gpu.MetalBatchOption
+	adapterLayout                    string
+	lora                             []serve.LoRAAdapter // --lora / --lora-scaled, in load order
+	control                          controlVectors      // --control-vector*
+	draft                            draftSettings       // --spec-draft-*
+	shards                           []string            // --shard / --ple, extra model GGUFs
+	pooling                          string
+	normalize                        int
+	explicitNormalize, explicitBatch bool
+	unifiedKV, cachePrompt           bool
+	speculative                      gpu.SpeculativeMode
+	completion                       string // bash completion script for --completion-bash
+	version, listDevices, cacheList  bool
+	device                           string
+	generation                       serve.GenerationDefaults
+	userSet                          map[string]bool
+	planning                         plannerSettings
 	// compatNotes lists the llama-server options that were accepted without
 	// effect, printed once at startup.
 	compatNotes []string
@@ -212,6 +214,15 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		cfg.router.autoload = !on
 		return err
 	})
+	fs.BoolFunc("cpu-moe", "run the mixture-of-experts weights of every layer on the CPU", func(value string) error {
+		on, err := strconv.ParseBool(value)
+		if err == nil && on {
+			cfg.cpuMoE = math.MaxInt32
+		}
+		return err
+	})
+	var nCPUMoE int
+	fs.IntVar(&nCPUMoE, "n-cpu-moe", 0, "run the mixture-of-experts weights of the first N layers on the CPU")
 	fs.BoolFunc("no-slots", "disable GET /slots", func(value string) error {
 		disabled, err := strconv.ParseBool(value)
 		if err == nil {
@@ -698,6 +709,10 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 			cfg.aliases = append(cfg.aliases, name)
 		}
 	}
+	if nCPUMoE < 0 {
+		return cfg, fmt.Errorf("llama.go: --n-cpu-moe must not be negative")
+	}
+	cfg.cpuMoE = max(cfg.cpuMoE, nCPUMoE)
 	cfg.autoOffload = offload == "auto"
 	if offload != "auto" && offload != "all" {
 		n, err := strconv.Atoi(offload)
@@ -1007,6 +1022,8 @@ var settingOptions = []settingOption{
 	{"cache-prompt", "LLAMA_ARG_CACHE_PROMPT", nil},
 	{"kv-unified-per-slot", "LLAMA_ARG_KV_UNIFIED_PER_SLOT", nil},
 	{"n-gpu-layers", "LLAMA_ARG_N_GPU_LAYERS", []string{"ngl", "gpu-layers"}},
+	{"cpu-moe", "LLAMA_ARG_CPU_MOE", []string{"cmoe"}},
+	{"n-cpu-moe", "LLAMA_ARG_N_CPU_MOE", []string{"ncmoe"}},
 	{"api-prefix", "LLAMA_ARG_API_PREFIX", nil},
 	{"metrics", "LLAMA_ARG_ENDPOINT_METRICS", nil},
 	{"slots", "LLAMA_ARG_ENDPOINT_SLOTS", nil},

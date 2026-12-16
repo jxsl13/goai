@@ -294,12 +294,20 @@ func (d *Decoder) uploadResidentMoE(mk func([]float32) *bufSlot, layer int, b *b
 		d.moeRaw != raw || d.routedScale != scale) {
 		return fmt.Errorf("nlp/gpu (%s): inconsistent MoE layer geometry", d.ops.name)
 	}
-	bank, err := d.uploadQuantExpertBank(layer, moe.Experts, hidden, gateType, downType)
-	if err != nil {
-		return err
+	if layer < d.ops.hostExperts {
+		host, err := newHostExperts(moe, d.d)
+		if err != nil {
+			return err
+		}
+		b.hostExperts = host
+	} else {
+		bank, err := d.uploadQuantExpertBank(layer, moe.Experts, hidden, gateType, downType)
+		if err != nil {
+			return err
+		}
+		d.qweights = append(d.qweights, bank)
+		b.moeBank = bank
 	}
-	d.qweights = append(d.qweights, bank)
-	b.moeBank = bank
 	b.moeRouter = d.f32Lin(mk)(moe.Router)
 	d.residentMoE, d.moe = true, true
 	d.nExperts, d.topK, d.hidden = count, moe.TopK, hidden

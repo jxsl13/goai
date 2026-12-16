@@ -80,6 +80,9 @@ func NewBatchedQuantMetalFromGGUF(raw *gguf.RawFileHandle, maxSequences, context
 		return nil, fmt.Errorf("nlp/gpu: Metal KV pool requires a nonnegative byte or token budget")
 	}
 
+	if config.hostExperts > 0 && !supportsHostExperts(raw) {
+		return nil, fmt.Errorf("nlp/gpu: host experts support %v, got %v", hostExpertArchitectures, raw.Metadata["general.architecture"])
+	}
 	var d *Decoder
 	var err error
 	switch raw.Metadata["general.architecture"] {

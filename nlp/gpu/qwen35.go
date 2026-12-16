@@ -217,6 +217,7 @@ func newQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, slots in
 	if err != nil {
 		return nil, err
 	}
+	memory.keepExpertsOnHost(raw, cfg.pool.hostExperts)
 	budget, known := decoderMemoryBudget(dev)
 	ctx, err := memory.fitContext(contextLimit, qwen35DefaultContext, slots, cfg.kvStorage, budget, known, layout.reserved)
 	if err != nil {
@@ -260,6 +261,7 @@ func newQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, slots in
 			return nil, err
 		}
 	}
+	ops.hostExperts = cfg.pool.hostExperts
 	if err := setMetalKVStorage(&ops, dev, cfg.kvStorage); err != nil {
 		return nil, err
 	}
@@ -272,6 +274,7 @@ func newQuantQwen35MetalFromGGUF(raw *gguf.RawFileHandle, contextLimit, slots in
 	d.qwen35.visionSections = qwenVisionSections(raw.Metadata[arch+".rope.dimension_sections"], d.half)
 	if draft, draftErr := model.MTP(); draft != nil || draftErr != nil {
 		draftOps := ops
+		draftOps.hostExperts = 0 // the draft's layer indices restart at zero; it stays on Metal
 		if upload := ops.uploadMoEExperts; upload != nil {
 			first := model.Config.Layers
 			draftOps.uploadMoEExperts = func(layer int, experts []gpudecode.MoEExpert, width, hidden int, gate, down uint32) (qweight, error) {

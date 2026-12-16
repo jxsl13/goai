@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/jxsl13/goai/backend/gpudecode"
@@ -121,7 +122,7 @@ func (cfg *settings) loadAdapters(raw *gguf.RawFileHandle) error {
 	if err != nil {
 		return err
 	}
-	if len(directions) == 0 && len(cfg.lora) == 0 {
+	if len(directions) == 0 && len(cfg.lora) == 0 && cfg.cpuMoE == 0 {
 		return nil
 	}
 	arch, _ := raw.Metadata["general.architecture"].(string)
@@ -147,6 +148,14 @@ func (cfg *settings) loadAdapters(raw *gguf.RawFileHandle) error {
 		fmt.Fprintf(layout, "scale=%g\n", a.Scale)
 		for _, name := range adapter.Names() {
 			fmt.Fprintf(layout, "%q=%d\n", name, adapter.Pairs[name].Rank())
+		}
+	}
+	if cfg.cpuMoE > 0 {
+		if hasExpertWeights(raw) {
+			options = append(options, gpu.WithMetalHostExperts(cfg.cpuMoE))
+			fmt.Fprintf(layout, "cpu-moe=%d\n", cfg.cpuMoE)
+		} else {
+			fmt.Fprintln(os.Stderr, "llama.go: --cpu-moe and --n-cpu-moe have no effect: the model has no expert weights")
 		}
 	}
 	cfg.adapterOptions = options
@@ -184,4 +193,14 @@ func openPlannedDecoder(raw *gguf.RawFileHandle, cfg settings, plan Plan, cache 
 	default:
 		return gpu.NewSingleMetalBatchDecoder(raw, plan.MaxContext)
 	}
+}
+
+// hasExpertWeights reports whether the model stores routed expert banks.
+func hasExpertWeights(raw *gguf.RawFileHandle) bool {
+	for name := range raw.Tensors {
+		if strings.HasSuffix(name, "_exps.weight") {
+			return true
+		}
+	}
+	return false
 }

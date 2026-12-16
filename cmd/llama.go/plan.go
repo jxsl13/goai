@@ -93,7 +93,8 @@ func MakePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, us
 	if user.planning.q8KV && !user.userSet["kv-type"] {
 		return Plan{}, fmt.Errorf("llama.go: Q8 KV requires an explicit --kv-type setting")
 	}
-	available := min(max(0, host.MetalBudget-host.MetalAllocated), host.HostAvailable)
+	// Experts run on the CPU need host memory but no Metal working set.
+	available := min(max(0, host.MetalBudget-host.MetalAllocated), host.HostAvailable-model.HostExperts)
 	margin := max(gib, host.PhysicalRAM/10)
 	if user.userSet["fit-target"] {
 		if user.planning.fitMarginMiB < 0 || user.planning.fitMarginMiB > math.MaxInt64>>20 {

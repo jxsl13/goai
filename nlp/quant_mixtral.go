@@ -169,6 +169,13 @@ func routeWithSelectionBias(logits []float64, bias []float32, topK int, sigmoid,
 	return selected, weights
 }
 
+// ForwardRouted returns the mix of the top-k routed experts for x [T, dim]
+// without the shared expert. Decoders that run the shared expert elsewhere,
+// such as a Metal decoder that keeps routed experts in host memory, use it.
+func (m *QuantMoE) ForwardRouted(ctx *backend.Context, x *tensor.Tensor) (*tensor.Tensor, error) {
+	return m.forwardRouted(ctx, x)
+}
+
 func (m *QuantMoE) forwardRouted(ctx *backend.Context, x *tensor.Tensor) (*tensor.Tensor, error) {
 	logits, err := exec1(ctx, backend.OpMatMul, nil, x, m.Router) // [T, E] f32 gate logits
 	if err != nil {

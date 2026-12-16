@@ -22,6 +22,10 @@ type ModelMemory struct {
 	Weights int64
 	// MetalWeights estimates the weight buffers retained at construction.
 	MetalWeights int64
+	// HostExperts is the part of Weights that stays in host memory because
+	// [WithMetalHostExperts] runs those routed experts on the CPU. It needs
+	// host memory but not Metal working set.
+	HostExperts int64
 	// KVPerToken stores unbounded KV bytes per token for each storage format.
 	KVPerToken map[kvStorage]int64
 	// StatePerStream is the persistent recurrent state in bytes per sequence.
@@ -78,10 +82,14 @@ func ProfileGGUF(raw *gguf.RawFileHandle, options ...MetalBatchOption) (ModelMem
 	for _, option := range options {
 		option(&config)
 	}
+	if config.hostExperts > 0 && !supportsHostExperts(raw) {
+		return ModelMemory{}, fmt.Errorf("nlp/gpu: host experts support %v, got %v", hostExpertArchitectures, raw.Metadata["general.architecture"])
+	}
 	memory, err := profileMetalGGUF(raw, config.lora)
 	if err != nil {
 		return ModelMemory{}, err
 	}
+	memory.keepExpertsOnHost(raw, config.hostExperts)
 	memory.Batchable = MetalSupportsBatching(memory.architecture) && !memory.f32KV
 	if len(config.controlVector) > 0 {
 		if !memory.Batchable {
@@ -335,7 +343,7 @@ func (m ModelMemory) fixedMetalBytes(slots int) (int64, error) {
 		return 0, fmt.Errorf("nlp/gpu: invalid %s decoder memory geometry", m.architecture)
 	}
 	reserve := max(decoderMemoryReserve, m.FixedScratch)
-	weights := max(m.Weights, m.MetalWeights)
+	weights := max(m.Weights-m.HostExperts, m.MetalWeights)
 	if weights < 0 || weights > math.MaxInt64-reserve {
 		return 0, fmt.Errorf("nlp/gpu: %s weights exceed addressable memory", m.architecture)
 	}

@@ -273,9 +273,11 @@ type backendOps struct {
 	newProfilingRecorder func(int, *backend.RecorderProfile) (recorder, error)
 	uploadQWeight        func(weight []byte, qt uint32, n, k int) (qweight, error) // resident quantized upload
 	mapQWeight           func(weight *nn.QuantLinear) (qweight, error)
-	mapOutputWeight      func() (qweight, error)
-	uploadMoEExperts     func(int, []gpudecode.MoEExpert, int, int, uint32, uint32) (qweight, error)
-	groupQWeights        func(weights []qweight) (qweight, error) // optional heterogeneous prefill group
+	// hostExperts keeps the routed experts of this many leading layers on the CPU.
+	hostExperts      int
+	mapOutputWeight  func() (qweight, error)
+	uploadMoEExperts func(int, []gpudecode.MoEExpert, int, int, uint32, uint32) (qweight, error)
+	groupQWeights    func(weights []qweight) (qweight, error) // optional heterogeneous prefill group
 	// quantizeF32 quantizes a host f32 weight [in,out] to a resident Q8_0 device weight in one call
 	// (no pre-quantized ggml bytes needed). Set only by the cuda Q8 recurrent-decode constructors —
 	// nil elsewhere, so the caller keeps the f32 path. Lets a decoder trade the f32 weight's bandwidth
@@ -352,9 +354,10 @@ type block struct {
 	moeRouter                                             linear // sparse-MoE gate: dim → nExperts logits (Mixtral); nil unless d.moe
 	moeSelectionBias                                      buffer
 	moeBank                                               qweight
-	moeExperts                                            []moeFFN // the per-expert SwiGLU FFNs (Mixtral); len == d.nExperts
-	moeShared                                             moeFFN   // Qwen2-MoE shared expert (SwiGLU on every token); zero-value when absent
-	moeSharedGate                                         linear   // Qwen2-MoE shared-expert gate: dim → 1 logit, sigmoid-scaled; nil when absent
+	hostExperts                                           *hostExperts // routed experts run on the CPU (--cpu-moe)
+	moeExperts                                            []moeFFN     // the per-expert SwiGLU FFNs (Mixtral); len == d.nExperts
+	moeShared                                             moeFFN       // Qwen2-MoE shared expert (SwiGLU on every token); zero-value when absent
+	moeSharedGate                                         linear       // Qwen2-MoE shared-expert gate: dim → 1 logit, sigmoid-scaled; nil when absent
 	moeSharedWidth                                        int
 	wqA, wqB, wkvA, wkvB                                  linear         // DeepSeek-V2 MLA low-rank projections (q_a/q_b/kv_a/kv_b); nil unless d.mla
 	gQA, gKvA                                             buffer         // MLA latent RMSNorm gains (q_a_layernorm / kv_a_layernorm)
@@ -1048,6 +1051,9 @@ func (d *Decoder) recordMoE(r recorder, experts expertMixRecorder, b block, in b
 }
 
 func (d *Decoder) recordRoutedMoE(r recorder, experts expertMixRecorder, b block, in buffer, rows int) error {
+	if b.hostExperts != nil {
+		return d.recordHostExperts(r, b.hostExperts, in, rows)
+	}
 	if b.moeBank != nil {
 		if err := recordBarrier(r); err != nil {
 			return err

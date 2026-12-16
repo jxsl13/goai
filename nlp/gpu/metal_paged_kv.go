@@ -25,6 +25,19 @@ type metalBatchConfig struct {
 	lora        []metalLoRAAdapter
 	// controlVector holds one residual-stream direction per layer.
 	controlVector [][]float32
+	// hostExperts keeps the routed experts of this many leading layers on the CPU.
+	hostExperts int
+}
+
+// WithMetalHostExperts keeps the routed experts of the first layers in host
+// memory and runs them on the CPU, as llama.cpp's --n-cpu-moe. Their weights
+// leave the Metal working set, so a mixture-of-experts model larger than the
+// Metal budget can still serve attention and shared experts on the GPU. Each
+// such layer pauses the GPU once per step. A count of at least the layer
+// count keeps every layer's experts on the CPU, as --cpu-moe; zero keeps all
+// on Metal. Qwen3.5 mixture-of-experts checkpoints support it.
+func WithMetalHostExperts(layers int) MetalBatchOption {
+	return func(cfg *metalBatchConfig) { cfg.hostExperts = max(layers, 0) }
 }
 
 // MetalBatchOption configures a batched Metal decoder.

@@ -476,6 +476,11 @@ int mtl_recorder_mha_f16kv(void* rec, void* qh, void* kh, void* vh, void* oh,
 int mtl_recorder_finish(void* rec);
 int mtl_recorder_commit(void* rec);
 int mtl_recorder_wait(void* rec);
+void* mtl_shared_event_new(void);
+void mtl_shared_event_free(void* event);
+int mtl_recorder_host_sync(void* rec, void* event, uint64_t signal, uint64_t wait);
+int mtl_recorder_await_event(void* rec, void* event, uint64_t value);
+void mtl_shared_event_signal(void* event, uint64_t value);
 double mtl_last_gpu_seconds(void);
 
 // mtl_probe_gemm_dtype times an MPS GEMM [M,K]x[K,N] in f16 (f16!=0) or f32 and returns the best

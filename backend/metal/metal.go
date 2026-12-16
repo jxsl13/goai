@@ -4633,6 +4633,10 @@ type Recorder struct {
 	fullPrecisionShort bool
 	pendingGroups      []pendingQGroup
 	slabHandles        []C.uintptr_t // reused only while encoding paged KV commands
+	// hostEvent orders HostSync work; hostValue is its last encoded value.
+	hostEvent unsafe.Pointer
+	hostValue uint64
+	hostTasks []func() error
 }
 
 const recorderProfileInlineLabels = 16
@@ -6121,8 +6125,63 @@ func (r *Recorder) AddBias(x, b, o *DeviceBuffer, rows, n int) error {
 	return nil
 }
 
+// HostSync records a point where the GPU pauses. When the command buffer
+// runs, fn executes on the calling goroutine of Finish or Wait after all
+// earlier work has completed, and later work starts after fn returns. fn may
+// read and write shared buffers. An error from fn is returned by Finish or
+// Wait; the GPU still continues, so its results are then undefined.
+func (r *Recorder) HostSync(fn func() error) error {
+	if r.handle == nil || fn == nil {
+		return errors.New("metal: Recorder host sync needs an open recorder and a function")
+	}
+	if r.hostEvent == nil {
+		r.hostEvent = C.mtl_shared_event_new()
+		if r.hostEvent == nil {
+			return errors.New("metal: cannot create a shared event")
+		}
+	}
+	r.hostValue += 2
+	if rc := C.mtl_recorder_host_sync(r.handle, r.hostEvent, C.uint64_t(r.hostValue-1), C.uint64_t(r.hostValue)); rc != 0 {
+		r.hostValue -= 2
+		return fmt.Errorf("metal: Recorder host sync failed (%d)", int(rc))
+	}
+	r.pendingBarrier = false
+	r.hostTasks = append(r.hostTasks, fn)
+	return nil
+}
+
+// runHostTasks serves the HostSync points of a committed command buffer in order.
+func (r *Recorder) runHostTasks() error {
+	if len(r.hostTasks) == 0 {
+		return nil
+	}
+	tasks := r.hostTasks
+	r.hostTasks = r.hostTasks[:0]
+	first := r.hostValue - 2*uint64(len(tasks))
+	var err error
+	for i, fn := range tasks {
+		value := first + 2*uint64(i) + 1
+		if rc := C.mtl_recorder_await_event(r.handle, r.hostEvent, C.uint64_t(value)); rc != 0 {
+			// Release every remaining wait so the command buffer can end.
+			C.mtl_shared_event_signal(r.hostEvent, C.uint64_t(r.hostValue))
+			return errors.Join(err, fmt.Errorf("metal: command buffer ended before host sync %d (%d)", i, int(rc)))
+		}
+		if err == nil {
+			err = fn()
+		}
+		C.mtl_shared_event_signal(r.hostEvent, C.uint64_t(value+1))
+	}
+	return err
+}
+
 // Finish submits the command buffer and waits.
 func (r *Recorder) Finish() error {
+	if len(r.hostTasks) > 0 {
+		if err := r.Commit(); err != nil {
+			return err
+		}
+		return r.Wait()
+	}
 	rc := C.mtl_recorder_finish(r.handle)
 	if rc != 0 {
 		return fmt.Errorf("metal: Recorder finish failed (%d)", int(rc))
@@ -6144,7 +6203,11 @@ func (r *Recorder) Commit() error {
 
 // Wait blocks until a Commit'ed command buffer completes on the GPU.
 func (r *Recorder) Wait() error {
+	hostErr := r.runHostTasks()
 	rc := C.mtl_recorder_wait(r.handle)
+	if hostErr != nil {
+		return hostErr
+	}
 	if rc != 0 {
 		return fmt.Errorf("metal: Recorder wait failed (%d)", int(rc))
 	}
@@ -6420,10 +6483,19 @@ func ProbeMixedMMA() int { return int(C.mtl_probe_mixed_mma()) }
 
 func (r *Recorder) Free() {
 	if r.handle != nil {
+		if len(r.hostTasks) > 0 {
+			// Unblock an abandoned command buffer before releasing it.
+			C.mtl_shared_event_signal(r.hostEvent, C.uint64_t(r.hostValue))
+		}
 		C.mtl_recorder_free(r.handle)
 		r.handle = nil
 	}
 	r.pendingGroups = nil
+	r.hostTasks = r.hostTasks[:0]
+	if r.hostEvent != nil {
+		C.mtl_shared_event_free(r.hostEvent)
+		r.hostEvent, r.hostValue = nil, 0
+	}
 }
 
 // chainMatMulReLU records an MPS matmul then a ReLU into one command buffer over a

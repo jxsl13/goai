@@ -5982,6 +5982,53 @@ int mtl_recorder_wait(void* rec) {
     return completed ? 0 : -4;
 }
 
+// Host synchronization points. The command buffer signals `signal` once all
+// earlier work completes, then waits for `wait`, which the host sets after it
+// has read and written shared buffers.
+void* mtl_shared_event_new(void) {
+    if (ensure_init() != 0) return NULL;
+    id<MTLSharedEvent> event = [gDevice newSharedEvent];
+    return event ? (__bridge_retained void*)event : NULL;
+}
+
+void mtl_shared_event_free(void* event) {
+    if (event == NULL) return;
+    id<MTLSharedEvent> e = (__bridge_transfer id<MTLSharedEvent>)event;
+    (void)e;
+}
+
+int mtl_recorder_host_sync(void* rec, void* event, uint64_t signal, uint64_t wait) {
+    if (rec == NULL || event == NULL) return -2;
+    recorder_end_active_compute_encoder(rec);
+    id<MTLCommandBuffer> cmd = recorder_command_buffer(rec);
+    id<MTLSharedEvent> e = (__bridge id<MTLSharedEvent>)event;
+    [cmd encodeSignalEvent:e value:signal];
+    [cmd encodeWaitForEvent:e value:wait];
+    return 0;
+}
+
+// mtl_recorder_await_event blocks until the committed command buffer signals
+// value. It returns -4 if the buffer fails or ends first.
+int mtl_recorder_await_event(void* rec, void* event, uint64_t value) {
+    if (rec == NULL || event == NULL) return -2;
+    id<MTLCommandBuffer> cmd = recorder_command_buffer(rec);
+    id<MTLSharedEvent> e = (__bridge id<MTLSharedEvent>)event;
+    for (unsigned spin = 0;; spin++) {
+        if (e.signaledValue >= value) return 0;
+        MTLCommandBufferStatus status = cmd.status;
+        if (status == MTLCommandBufferStatusError || status == MTLCommandBufferStatusCompleted) {
+            return e.signaledValue >= value ? 0 : -4;
+        }
+        // Layers finish within tens of microseconds; spin briefly, then yield.
+        if (spin >= 256) usleep(spin >= 16384 ? 100 : 2);
+    }
+}
+
+void mtl_shared_event_signal(void* event, uint64_t value) {
+    if (event == NULL) return;
+    ((__bridge id<MTLSharedEvent>)event).signaledValue = value;
+}
+
 void mtl_recorder_free(void* rec) {
     if (rec == NULL) return;
     recorder_end_active_compute_encoder(rec);

@@ -77,6 +77,20 @@ covering the checkpoint's transformer blocks and output projection. For example,
 `-ngl 99` fully offloads a 36-block model. Partial offload requires a
 mixed CPU and GPU decoder.
 
+For Qwen3.5 and Qwen3.6 mixture-of-experts models, `--cpu-moe` (`-cmoe`,
+`LLAMA_ARG_CPU_MOE`) runs the routed experts of every layer on the CPU.
+`--n-cpu-moe N` (`-ncmoe`, `LLAMA_ARG_N_CPU_MOE`) does this for the first N
+layers. Attention, the shared experts and the output projection stay on
+Metal. The CPU reads expert weights from the mapped GGUF, so they are not part
+of the Metal working set. On Apple Silicon both share one memory. These
+options help only when a model fits in free memory but not in the Metal
+working-set limit that `--list-devices` shows. Each such layer stops the GPU
+once per step. On an M2 Pro, a 16-layer crop of Qwen3.6-35B-A3B UD-Q4_K_M
+decodes at 76.5 tokens/s on Metal, 52.1 with `--n-cpu-moe 8` and 30.6 with
+`--cpu-moe`. llama-server b13171 reaches 89.9, 59.4 and 38.3 on the same
+file. Prompt processing with CPU experts is slower than in llama-server. Other
+architectures refuse these options; models without experts ignore them.
+
 Llama, dense Qwen2 and Qwen3, Granite, Phi-3, and Qwen3.5 reuse matching prefixes in idle decoder slots. Responses report reused tokens in `usage.prompt_tokens_details.cached_tokens`.
 
 Use `--temp`, `--top-k`, `--top-p`, `--min-p`, `--repeat-penalty`, `--presence-penalty`, `--frequency-penalty`, and `--seed` to set sampling defaults. For example, `--temp 0 -n 128` gives greedy completions with a default output budget of 128 tokens. `--n-predict` defaults to `-1` and uses the remaining context. Fields provided in an HTTP request override the corresponding server defaults.

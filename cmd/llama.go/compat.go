@@ -98,8 +98,6 @@ var llamaServerCompat = []compatFlag{
 	ign("llama.go reads tensors on demand when mapping the checkpoint", true, "lazy-mode", "lzm"),
 	rej("RPC offload is not supported", true, "rpc"),
 	rej(whyOffload, true, "override-tensor", "ot"),
-	rej(whyOffload, false, "cpu-moe", "cmoe"),
-	rej(whyOffload, true, "n-cpu-moe", "ncmoe"),
 	rej(whyOffload, true, "moe-cache-mib"),
 	rej(whyOffload, true, "moe-cache-cpu-share"),
 	rej(whyOffload, true, "n-cpu-ffn", "ncffn"),
