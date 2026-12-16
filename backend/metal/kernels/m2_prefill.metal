@@ -252,6 +252,8 @@ inline void project_qk(device const V *x, device const uchar *weight, device flo
     #pragma clang loop unroll(full)
     for (ushort t = 0; t < tokenTiles; ++t)
         sums[t] = make_filled_simdgroup_matrix<float, 8, 8>(0.f);
+    bool triple = q5 && packedHalf && tokenTiles == 3;
+    device const uint4 *packedInput = (device const uint4 *)x + lane;
     for (uint b = 0; b < blocks; ++b, block += bytes) {
         float d = *(device const half *)(block + (q6 ? 208 : 0));
         float dmin = q6 ? 0.f : float(*(device const half *)(block + 2));
@@ -287,7 +289,7 @@ inline void project_qk(device const V *x, device const uchar *weight, device flo
                 w.thread_elements()[0] = T(values.x);
                 w.thread_elements()[1] = T(values.y);
                 uint tile = 32 * b + 4 * band + part;
-                bool compact = (singleQ5 && tokenTiles <= 2) || (q5 && packedHalf && tokenTiles == 3);
+                bool compact = (singleQ5 && tokenTiles <= 2) || triple;
                 bool paired = singleQ5 && !compact && tokenTiles % 2 == 0;
                 half4 pair;
                 #pragma clang loop unroll(full)
@@ -296,7 +298,8 @@ inline void project_qk(device const V *x, device const uchar *weight, device flo
                     if (paired && (t & 1) == 0)
                         pair = ((device const half4 *)x)[offset / 2 * 32 + lane];
                     if (compact && part == 0)
-                        inputs[t] = ((device const uint4 *)x)[(tile / 4 * tokenTiles + t) * 32 + lane];
+                        inputs[t] = triple ? packedInput[(band * 3 + t) * 32] :
+                            ((device const uint4 *)x)[(tile / 4 * tokenTiles + t) * 32 + lane];
                     V activation = compact ? V(as_type<half2>(inputs[t][part])) :
                         paired ? V(t % 2 == 0 ? pair.xy : pair.zw) : x[offset * 32 + lane];
                     a.thread_elements()[0] = activation.x;
@@ -305,6 +308,7 @@ inline void project_qk(device const V *x, device const uchar *weight, device flo
                 }
             }
         }
+        if (triple && b + 1 < blocks) packedInput += 8 * 3 * 32;
     }
     if (row >= s.outputs) return;
     #pragma clang loop unroll(full)
@@ -357,6 +361,10 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
     for (ushort t = 0; t < tiles; t++)
         sum[t] = make_filled_simdgroup_matrix<float, 8, 8>(0.f);
 
+    // Three token tiles read 8 bands of 3 vectors per lane.
+    // Advance the lane pointer once per block instead of scaling kTile.
+    bool triple = wideSum && tokenTiles == 3;
+    device const uint4 *packedInput = (device const uint4 *)x + lane;
     for (uint b = 0; b < blocks; b++, block += bytes) {
         float d = *(device const half *)(block + (sixBit ? 208 : 0));
         float dmin = sixBit ? 0 : float(*(device const half *)(block + 2));
@@ -421,7 +429,8 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
                     #pragma clang loop unroll(full)
                     for (ushort t = 0; t < tiles; t++) {
                         if (compact && part == 0)
-                            inputs[t] = ((device const uint4 *)x)[(kTile / 4 * tokenTiles + t) * 32 + lane];
+                            inputs[t] = triple ? packedInput[(band * 3 + t) * 32] :
+                                ((device const uint4 *)x)[(kTile / 4 * tokenTiles + t) * 32 + lane];
                         half2 activation = compact ? as_type<half2>(inputs[t][part]) :
                             packedTiles ? (t % 2 == 0 ? activations[t/2].xy : activations[t/2].zw) :
                             x[(kTile * tokenTiles + firstTile + t) * 32 + lane];
@@ -442,6 +451,7 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
                 }
             }
         }
+        if (triple && b + 1 < blocks) packedInput += 8 * 3 * 32;
     }
 
     if (ragged && row >= s.outputs) return;
