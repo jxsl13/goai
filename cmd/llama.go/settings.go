@@ -45,6 +45,8 @@ type settings struct {
 	mmproj                                    string // --mmproj, the vision projector GGUF
 	mmprojOffload                             bool   // run the projector on Metal
 	mediaPath                                 string // --media-path: directory of file:// images
+	mmprojURL                                 string // --mmproj-url
+	mmprojAuto, noMMProj                      bool   // fetch a -hf repo's projector; --no-mmproj
 	port, totalContext, parallel, slotContext int
 	batchSize, microBatch, threads            int
 	infillBatch                               int  // --batch-size when given, for /infill's prefix and suffix
@@ -169,7 +171,16 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	fs.BoolFunc("no-mmproj", "load no vision projector", func(value string) error {
 		disabled, err := strconv.ParseBool(value)
 		if err == nil && disabled {
-			cfg.mmproj = ""
+			cfg.mmproj, cfg.mmprojURL, cfg.noMMProj = "", "", true
+		}
+		return err
+	})
+	fs.StringVar(&cfg.mmprojURL, "mmproj-url", "", "HTTP(S) URL of a vision projector GGUF, downloaded into the model cache")
+	fs.BoolVar(&cfg.mmprojAuto, "mmproj-auto", true, "with --hf-repo, also download the repo's vision projector for a Qwen3.5 model")
+	fs.BoolFunc("no-mmproj-auto", "do not download a --hf-repo's vision projector", func(value string) error {
+		disabled, err := strconv.ParseBool(value)
+		if err == nil {
+			cfg.mmprojAuto = !disabled
 		}
 		return err
 	})
@@ -382,6 +393,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	fs.StringVar(&jsonSchemaFile, "json-schema-file", "", "file with the default JSON schema")
 	fs.StringVar(&specType, "spec-type", "", "llama-server speculative types: none, draft-simple, draft-mtp, or ngram-* (sets --speculative)")
 	fs.StringVar(&cfg.draft.path, "spec-draft-model", "", "draft model GGUF for --spec-type draft-simple (--speculative draft)")
+	fs.StringVar(&cfg.draft.repo, "spec-draft-hf", "", "Hugging Face draft model as owner/repository[:quant], downloaded like --hf-repo")
 	fs.IntVar(&cfg.draft.max, "spec-draft-n-max", 3, "most tokens to draft per step with --spec-draft-model")
 	fs.IntVar(&cfg.draft.min, "spec-draft-n-min", 0, "drop drafts shorter than this many tokens")
 	fs.Float64Var(&cfg.draft.pMin, "spec-draft-p-min", 0, "end a draft at a token less likely than this among the draft model's top 10")
@@ -448,6 +460,8 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		{"mmproj", "LLAMA_ARG_MMPROJ", []string{"mm"}},
 		{"no-mmproj", "LLAMA_ARG_NO_MMPROJ", nil},
 		{"mmproj-offload", "LLAMA_ARG_MMPROJ_OFFLOAD", nil},
+		{"mmproj-url", "LLAMA_ARG_MMPROJ_URL", []string{"mmu"}},
+		{"mmproj-auto", "LLAMA_ARG_MMPROJ_AUTO", nil},
 		{"keep", "", []string{"k"}},
 		{"props", "LLAMA_ARG_ENDPOINT_PROPS", nil},
 		{"api-key", "LLAMA_API_KEY", nil},
@@ -489,6 +503,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		{"xtc-threshold", "", nil},
 		{"spec-type", "", nil},
 		{"spec-draft-model", "LLAMA_ARG_SPEC_DRAFT_MODEL", []string{"md", "model-draft"}},
+		{"spec-draft-hf", "LLAMA_ARG_SPEC_DRAFT_HF_REPO", []string{"hfd", "hfrd", "hf-repo-draft"}},
 		{"spec-draft-n-max", "LLAMA_ARG_SPEC_DRAFT_N_MAX", nil},
 		{"spec-draft-n-min", "LLAMA_ARG_SPEC_DRAFT_N_MIN", nil},
 		{"spec-draft-p-min", "LLAMA_ARG_SPEC_DRAFT_P_MIN", []string{"draft-p-min"}},
@@ -719,11 +734,20 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	if err := cfg.draft.validate(cfg.speculative); err != nil {
 		return cfg, err
 	}
-	if cfg.draft.path != "" && cfg.speculative != gpu.SpeculativeDraft {
+	if cfg.draft.repo != "" {
+		if err := (checkpoint.Source{Repo: cfg.draft.repo}).Validate(); err != nil {
+			return cfg, fmt.Errorf("llama.go: --spec-draft-hf: %w", err)
+		}
+	}
+	if (cfg.draft.path != "" || cfg.draft.repo != "") && cfg.speculative != gpu.SpeculativeDraft {
 		// llama-server loads a draft model but drafts with it only under
 		// --spec-type draft-simple; llama.go does not load it at all.
-		cfg.compatNotes = append(cfg.compatNotes, "--spec-draft-model has no effect without --spec-type draft-simple")
-		cfg.draft.path = ""
+		option := "--spec-draft-model"
+		if cfg.draft.repo != "" {
+			option = "--spec-draft-hf"
+		}
+		cfg.compatNotes = append(cfg.compatNotes, option+" has no effect without --spec-type draft-simple")
+		cfg.draft.path, cfg.draft.repo = "", ""
 	}
 	cfg.planning.calibrate = calibrationMode(calibrate)
 	switch cfg.planning.calibrate {
@@ -886,10 +910,14 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	delete(cfg.userSet, "no-slots")
 	delete(cfg.userSet, "no-context-shift")
 	delete(cfg.userSet, "no-mmproj-offload")
+	delete(cfg.userSet, "no-mmproj-auto")
+	if cfg.mmproj != "" && cfg.mmprojURL != "" {
+		return cfg, fmt.Errorf("llama.go: set only one of --mmproj and --mmproj-url")
+	}
 	if cfg.generation.Keep < -1 {
 		return cfg, fmt.Errorf("llama.go: --keep must be at least -1")
 	}
-	if cfg.mmproj != "" && (cfg.cpuOnly || cfg.embedding) {
+	if (cfg.mmproj != "" || cfg.mmprojURL != "") && (cfg.cpuOnly || cfg.embedding) {
 		return cfg, fmt.Errorf("llama.go: --mmproj needs Metal generation")
 	}
 	if cfg.mediaPath != "" {
@@ -915,7 +943,7 @@ func (cfg settings) validateNoAdapters() error {
 }
 
 func (cfg settings) validateCPUSettings() error {
-	if cfg.mmproj != "" {
+	if cfg.mmproj != "" || cfg.mmprojURL != "" {
 		return fmt.Errorf("llama.go: --mmproj needs Metal generation")
 	}
 	if cfg.contextShift {

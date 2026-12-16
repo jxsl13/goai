@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -40,8 +42,36 @@ func TestMMProjSettings(t *testing.T) {
 			t.Errorf("%v: %v", args, err)
 		}
 	}
-	if _, err := parse(nil, "--mmproj-url", "https://example.com/p.gguf"); err == nil {
-		t.Error("--mmproj-url was accepted")
+	cfg, err := parse(map[string]string{"LLAMA_ARG_MMPROJ_URL": "https://example.com/p.gguf"}, "--no-mmproj-auto")
+	if err != nil || cfg.mmprojURL != "https://example.com/p.gguf" || cfg.mmprojAuto || len(cfg.compatNotes) != 0 {
+		t.Errorf("--mmproj-url: %q auto %v notes %q, %v", cfg.mmprojURL, cfg.mmprojAuto, cfg.compatNotes, err)
+	}
+	if cfg, err := parse(nil, "-mmu", "https://example.com/p.gguf", "--no-mmproj"); err != nil || cfg.mmprojURL != "" || !cfg.noMMProj {
+		t.Errorf("--no-mmproj after -mmu: %q %v, %v", cfg.mmprojURL, cfg.noMMProj, err)
+	}
+	if _, err := parse(nil, "--mmproj", "p.gguf", "--mmproj-url", "https://example.com/p.gguf"); err == nil {
+		t.Error("accepted --mmproj with --mmproj-url")
+	}
+}
+
+func TestProjectorPath(t *testing.T) {
+	qwen := map[string]any{"general.architecture": "qwen35"}
+	for _, c := range []struct {
+		name string
+		cfg  settings
+		meta map[string]any
+		want string
+	}{
+		{"explicit", settings{mmproj: "p.gguf"}, nil, "p.gguf"},
+		{"local model", settings{mmprojAuto: true}, qwen, ""},
+		{"auto off", func() settings { s := settings{}; s.modelSource.Repo = "o/m"; return s }(), qwen, ""},
+		{"no-mmproj", func() settings { s := settings{mmprojAuto: true, noMMProj: true}; s.modelSource.Repo = "o/m"; return s }(), qwen, ""},
+		{"other arch", func() settings { s := settings{mmprojAuto: true}; s.modelSource.Repo = "o/m"; return s }(), map[string]any{"general.architecture": "gemma3"}, ""},
+	} {
+		got, err := c.cfg.projectorPath(context.Background(), "model.gguf", c.meta)
+		if err != nil || got != c.want {
+			t.Errorf("%s: %q, %v; want %q", c.name, got, err, c.want)
+		}
 	}
 }
 
@@ -98,6 +128,32 @@ func TestImageAdmissionCancellation(t *testing.T) {
 	}
 	if len(e.slot) != 0 {
 		t.Fatal("failed admission kept the image slot")
+	}
+}
+
+func TestProjectorURLCache(t *testing.T) {
+	payload := "GGUF" + strings.Repeat("x", 20)
+	host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			t.Error("sent repository credentials to a projector URL")
+		}
+		io.WriteString(w, payload)
+	}))
+	defer host.Close()
+	cfg := settings{mmprojURL: host.URL + "/projector.gguf"}
+	cfg.modelSource.Cache = t.TempDir()
+	cfg.modelSource.Token = "test-token"
+	first, err := cfg.projectorPath(t.Context(), "model.gguf", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(first); err != nil || string(got) != payload {
+		t.Fatalf("projector download: %v, %q", err, got)
+	}
+	host.Close()
+	cfg.modelSource.Offline = true
+	if cached, err := cfg.projectorPath(t.Context(), "model.gguf", nil); err != nil || cached != first {
+		t.Fatalf("offline projector: %q, %v", cached, err)
 	}
 }
 

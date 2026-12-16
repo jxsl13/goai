@@ -32,6 +32,7 @@ import (
 	_ "github.com/jxsl13/goai/backend/metal"
 	_ "github.com/jxsl13/goai/backend/ref"
 	"github.com/jxsl13/goai/format/gguf"
+	"github.com/jxsl13/goai/internal/checkpoint"
 	"github.com/jxsl13/goai/nlp"
 	"github.com/jxsl13/goai/nlp/gpu"
 	"github.com/jxsl13/goai/nlp/serve"
@@ -133,7 +134,14 @@ func run(ctx context.Context, cfg settings) error {
 		if cfg.embedding || cfg.planning.q8KV {
 			return fmt.Errorf("llama.go: separate drafts require batched Metal generation with f16 KV")
 		}
-		cfg.draftRaw, err = gguf.OpenRawModelShards(cfg.draft.path, nil, cfg.loadMode)
+		draftPath := cfg.draft.path
+		if cfg.draft.repo != "" {
+			source := checkpoint.Source{Repo: cfg.draft.repo, Token: cfg.modelSource.Token, Cache: cfg.modelSource.Cache, Offline: cfg.modelSource.Offline}
+			if draftPath, err = source.Resolve(ctx); err != nil {
+				return fmt.Errorf("llama.go: --spec-draft-hf: %w", err)
+			}
+		}
+		cfg.draftRaw, err = gguf.OpenRawModelShards(draftPath, nil, cfg.loadMode)
 		if err != nil {
 			return fmt.Errorf("llama.go: --spec-draft-model: %w", err)
 		}
@@ -267,8 +275,13 @@ func loadServeModel(ctx context.Context, raw *gguf.RawFileHandle, modelPath stri
 				model.Context, model.Engine, model.Metrics = engine.context, engine, engine.scheduler.Metrics
 				model.LoRA = cfg.lora
 				release = engine.close
-				if cfg.mmproj != "" {
-					images, visionErr := openImageEngine(raw, cfg.mmproj, engine.context, cfg.mmprojOffload)
+				projector, projectorErr := cfg.projectorPath(ctx, modelPath, raw.Metadata)
+				if projectorErr != nil {
+					engine.close(false)
+					return model, nil, props, projectorErr
+				}
+				if projector != "" {
+					images, visionErr := openImageEngine(raw, projector, engine.context, cfg.mmprojOffload)
 					if visionErr != nil {
 						engine.close(false)
 						return model, nil, props, visionErr

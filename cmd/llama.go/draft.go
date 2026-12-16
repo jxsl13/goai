@@ -15,12 +15,15 @@ type draftSettings struct {
 	path     string
 	max, min int
 	pMin     float64
+	repo     string // --spec-draft-hf: a Hugging Face repo as owner/model[:quant]
 }
 
 func (d draftSettings) validate(mode gpu.SpeculativeMode) error {
 	switch {
-	case mode == gpu.SpeculativeDraft && d.path == "":
-		return fmt.Errorf("llama.go: --speculative draft (--spec-type draft-simple) needs --spec-draft-model")
+	case d.path != "" && d.repo != "":
+		return fmt.Errorf("llama.go: set only one of --spec-draft-model and --spec-draft-hf")
+	case mode == gpu.SpeculativeDraft && d.path == "" && d.repo == "":
+		return fmt.Errorf("llama.go: --speculative draft (--spec-type draft-simple) needs --spec-draft-model or --spec-draft-hf")
 	case d.max < 1 || d.max > 24 || d.min < 0 || math.IsNaN(d.pMin) || d.pMin < 0 || d.pMin > 1:
 		return fmt.Errorf("llama.go: --spec-draft-n-max must be 1 to 24, --spec-draft-n-min at least 0, and --spec-draft-p-min 0 to 1")
 	}
