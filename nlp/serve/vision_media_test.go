@@ -58,7 +58,7 @@ func TestVisionMediaPath(t *testing.T) {
 	}
 	for _, limit := range []int64{info.Size(), math.MaxInt64} {
 		v := Vision{Media: root.FS(), MaxBytes: limit}
-		if _, err := v.decodeImage("file://img/a.png"); err != nil {
+		if _, err := v.decodeImage(t.Context(), "file://img/a.png"); err != nil {
 			t.Fatalf("file at limit %d: %v", limit, err)
 		}
 	}

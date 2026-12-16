@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- `nlp/serve` ends a remote chat image's download when its request is cancelled, instead of letting it run for up to ten seconds (#1877).
+
 - `llama.go` downloads `http(s)` image URLs as llama-server does (10 MiB, 10 s, five redirects, public addresses only unless `--media-allow-private-urls`); `serve.Vision.Remote` and `serve.RemoteImageClient` provide it (#1877).
 
 - `llama.go --media-path` serves `file://` image URLs relative to a directory, as llama-server does; `serve.Vision.Media` reads them from an `fs.FS` (an `os.Root` in llama.go, so links cannot leave it) (#1877).

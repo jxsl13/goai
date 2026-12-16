@@ -44,7 +44,7 @@ func (s *server) respond(w http.ResponseWriter, r *http.Request, req completionR
 		writeError(w, http.StatusNotFound, "model_not_found", fmt.Sprintf("model %q is unavailable", req.Model))
 		return
 	}
-	prepared, err := s.prepare(req, chat, infill)
+	prepared, err := s.prepare(r.Context(), req, chat, infill)
 	if err != nil {
 		code := "invalid_request"
 		if errors.Is(err, errContext) {
