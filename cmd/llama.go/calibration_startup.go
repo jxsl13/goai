@@ -145,15 +145,37 @@ func makeStartupPlan(ctx context.Context, raw *gguf.RawFileHandle, path string, 
 		return report, nil
 	}
 	report.Plan = chosen
-	if report.Source == "fresh" && report.CachePath != "" {
-		if cfg.automaticPool() {
-			report.cache.PoolBytes = chosen.PoolBytes
-		}
-		if err := writeCalibration(report.CachePath, report.cache); err != nil {
-			fmt.Fprintf(log, "llama.go: warning: could not write calibration cache: %v\n", err)
-		}
+	if err := report.saveStartupCalibration(cfg); err != nil {
+		fmt.Fprintf(log, "llama.go: warning: could not write calibration cache: %v\n", err)
 	}
 	return report, nil
+}
+
+func (s *startupPlan) saveStartupCalibration(cfg settings) error {
+	if s.CachePath == "" {
+		return nil
+	}
+	switch s.Source {
+	case "fresh":
+		if cfg.automaticPool() {
+			s.cache.PoolBytes = s.Plan.PoolBytes
+		}
+	case "cache":
+		// Once a larger fit wins, anchor subsequent starts to it.
+		// Never lower the preference during transient memory pressure.
+		if !cfg.automaticPool() || s.Plan.PoolBytes <= s.cache.PoolBytes {
+			return nil
+		}
+		latest, err := readCalibration(s.CachePath)
+		if err != nil || latest == nil || latest.PoolBytes != s.cache.PoolBytes {
+			return err
+		}
+		s.cache = *latest
+		s.cache.PoolBytes = s.Plan.PoolBytes
+	default:
+		return nil
+	}
+	return writeCalibration(s.CachePath, s.cache)
 }
 
 func (s *startupPlan) refreshMemory(current hwprobe.Host, cfg settings) error {

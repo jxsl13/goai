@@ -256,3 +256,37 @@ func TestCalibratedPoolTracksLiveMemory(t *testing.T) {
 		t.Fatalf("accepted partial-page cache: %+v", got)
 	}
 }
+
+func TestRecoveredPoolToleratesSmallMemoryDrops(t *testing.T) {
+	m := plannerFixture(t)
+	m.TrainedContext = 262144
+	m.Weights, m.MetalWeights = 5*gib, 5*gib
+	m.FixedScratch, m.ScratchPerRow, m.StatePerStream = 0, 0, 0
+	for storage := range m.KVPerToken {
+		m.KVPerToken[storage] = 32 << 10
+	}
+	host := planningHost(32)
+	host.HostAvailable = host.PhysicalRAM/10 + 14*gib + (160 << 20)
+	cfg := settings{parallel: 4, batchSize: 512, planning: plannerSettings{calibratedPool: 4 * gib}}
+	cal := &gpu.Calibration{Decode: []gpu.DecodeTiming{{Streams: 1, KVTokens: 512, Step: 30 * time.Millisecond}}}
+	roomy := planningHost(32)
+	unlimited, err := MakePlan(roomy, m, cal, cfg)
+	if err != nil || unlimited.PoolBytes != 11*gib {
+		t.Fatalf("recovery reduced an unconstrained pool: %+v, %v", unlimited, err)
+	}
+	p, err := MakePlan(host, m, cal, cfg)
+	if err != nil || p.MaxContext != m.TrainedContext || p.PoolBytes <= 8*gib || p.PoolBytes%(256<<20) != 0 {
+		t.Fatalf("recovered %+v, %v", p, err)
+	}
+	cfg.planning.calibratedPool = p.PoolBytes
+	host.HostAvailable -= 64 << 20
+	got, err := MakePlan(host, m, cal, cfg)
+	if err != nil || !reflect.DeepEqual(got, p) {
+		t.Fatalf("small memory drop changed plan: %+v vs %+v, %v", p, got, err)
+	}
+	host.HostAvailable -= gib
+	got, err = MakePlan(host, m, cal, cfg)
+	if err != nil || got.PoolBytes >= p.PoolBytes {
+		t.Fatalf("retained unsafe pool %+v, %v", got, err)
+	}
+}

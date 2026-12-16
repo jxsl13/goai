@@ -2724,3 +2724,54 @@ were on the China prompt. Both GoAI builds produced the same two
 variants across repetitions. llama-server matched 37 of the 48
 baseline replies. The burst comparison measures throughput under
 variable batching. The fixed-input checks above isolate numerical parity.
+
+### Measuring mixed prompt work under a short calibration budget (#1928)
+
+At `224f4eb44`, a 256-row standalone prompt that could not finish
+its median also prevented measurement of smaller mixed steps. The
+new probe uses the most recent standalone sample to budget a mixed
+step with one active decoder. Only a complete median enters the
+cache. A mixed-only result cannot select a standalone chunk or serve
+as the baseline for expanded-weight caching. The startup report
+explains the chosen mixed limit. An automatic pool that grows after
+a cached launch now updates the saved preference. A smaller live
+budget still takes priority.
+
+On M2 Pro with Go 1.27.5, Qwen3.5-9B Q4_K_M measured a 32-row mixed
+step at 141.5 ms on the default profile. Calibration took 15.52 s.
+Three cached starts gave identical reports with 16 slots and 265,056
+shared KV tokens. With `--min-stream-tps 16`, the 125 ms stall budget
+reduced the mixed limit from 32 to 28 rows. Cold calibration with that
+floor took 13.72 s before and 15.40 s after. Both plans had ten slots.
+
+For each replay we submitted a 481-token request after the fourth
+token of a 48-token stream. The incoming request generated four tokens.
+Both used greedy sampling with EOS ignored and prompt caching disabled.
+Two launches per arm each ran three pairs, reversing the launch order
+on the second pass. GoAI used its cached automatic plan with the 16
+tokens/s floor. The macOS ARM64 build of
+[llama.cpp b13362](https://github.com/ggml-org/llama.cpp/releases/tag/b13362)
+(`3f4c934b9`) used ten slots and 40,960 context tokens.
+
+| Server | Longest token gap during overlap | Incoming request | Existing stream, first to last token |
+| --- | ---: | ---: | ---: |
+| GoAI baseline | 146 ms | 2.419 s | 3.261 s |
+| GoAI revised | 119 ms | 2.277 s | 3.055 s |
+| llama-server b13362 | 1,570 ms | 1.912 s | 3.313 s |
+
+Each column reports the median of six runs. One revised run had a
+150 ms gap, so the budget is a scheduling target. All paired responses
+matched. The incoming request completed fastest on llama-server.
+
+In a separate recovery test we reduced the saved pool preference to
+4 GiB in an isolated cache. Before stabilizing the recovered capacity,
+the next three launches selected 275,776, 275,392 and 274,496 tokens
+as available RAM fell by 40 MiB. On a tight fit, recovery now leaves
+64 MiB of headroom where possible and rounds the surplus above one
+full trained context down to whole 256 MiB growth extents. Repeating
+the test produced three identical cached reports with 270,336 tokens.
+A lower live limit still reduces the pool. Explicit fits bypass this
+preference.
+
+The 35B Qwen3.6 run could not start under the default margin during
+this session. The initial fit was 2.74 GiB short before KV allocation.
