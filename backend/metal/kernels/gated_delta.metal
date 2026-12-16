@@ -50,12 +50,10 @@ kernel void gated_delta_prepare128(
         for (uint tap = 0; tap + 1 < shape.taps; ++tap) {
             float4 prior = state.y == 0 ? float4(0.f) : history[historyBase + tap * rowWidth];
             value = fma(prior, filters[tap * rowWidth + part], value);
+            // Each lane owns its channel. Shift into the tap already consumed.
+            if (tap > 0) history[historyBase + (tap - 1) * rowWidth] = prior;
         }
         value = fma(current, filters[(shape.taps - 1) * rowWidth + part], value);
-        // All reads and writes for this channel belong to the same lane.
-        for (uint tap = 0; tap + 2 < shape.taps; ++tap)
-            history[historyBase + tap * rowWidth] =
-                state.y == 0 ? float4(0.f) : history[historyBase + (tap + 1) * rowWidth];
         if (shape.taps > 1)
             history[historyBase + (shape.taps - 2) * rowWidth] = current;
     } else {

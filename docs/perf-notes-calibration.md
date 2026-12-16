@@ -3608,3 +3608,44 @@ reasons included fluctuating available memory. All ten revised reports
 were identical. Calibrated paged plans report the selected KV budget
 including when explicitly sized. Startup still prints live memory, and
 the planner still checks each allocation against current headroom.
+
+### Shifting DeltaNet history during decode (#1928)
+
+In the Metal kernel for independent decode rows, each lane now moves
+the previous activation into the history row it just consumed. For
+four taps this reads three history rows instead of five. Each slot
+appears at most once in the batch. A reset still clears old history,
+and prompt spans still use an immutable prefix.
+
+On M2 Pro with Go 1.27.5, compare `26fd3e2cd` with the single-pass loop
+and a hand-unrolled four-tap alternative. Each process ran five sweeps
+with 16 key heads, 32 value heads, head width 128 and four taps.
+For each width, take the median Metal command duration per dispatch
+over 15 commands of 48 preparations after four warmups. The table
+reports medians across 15 sweeps per variant in three process orders.
+All query, key, value and history hashes matched.
+
+| Rows | Baseline µs | Single pass µs | Unrolled µs |
+| ---: | ---: | ---: | ---: |
+| 1 | 15.19 | 15.32 | 15.09 |
+| 4 | 15.61 | 15.57 | 15.63 |
+| 8 | 15.82 | 16.05 | 16.38 |
+| 16 | 18.32 | 17.38 | 18.12 |
+| 17 | 21.50 | 19.17 | 22.69 |
+| 24 | 31.72 | 27.18 | 36.85 |
+| 32 | 26.46 | 24.27 | 24.85 |
+| 64 | 48.17 | 45.54 | 50.21 |
+
+Short trials favored unrolling, but longer sweeps reversed the result
+at 17 and 24 rows. We kept the generic loop. Separate experiments with
+Q4_K scale loads, Q5_K and Q6_K bit shifts and Q6_K low-word reuse
+showed no consistent decode improvement and were dropped.
+
+Two opposite-order process pairs on the Step 0 Qwen3.5-9B-Q4_K_M
+checkpoint used 24 slots, 512 context tokens per slot and 8,192
+shared KV tokens. Each stream started with a distinct 32-token prompt,
+then eight warmup and 32 timed greedy steps. All six pairs matched
+token IDs and final float32 logits bit for bit. Mean aggregate decode
+rates at 16, 17 and 24 streams changed from 209.52, 170.55 and 228.91
+to 209.39, 170.62 and 228.91 tokens/s. These differences are below
+0.1% and show no clear end-to-end gain.
