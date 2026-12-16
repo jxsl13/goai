@@ -1,12 +1,10 @@
 package vision
 
 import (
-	"fmt"
 	"image"
 	"math"
 
 	"github.com/jxsl13/goai/backend"
-	"github.com/jxsl13/goai/internal/parallel"
 	"github.com/jxsl13/goai/tensor"
 )
 
@@ -19,7 +17,7 @@ func (m *QwenVisionProjector) forward(ctx *backend.Context, patches *tensor.Tens
 	if err != nil {
 		return nil, err
 	}
-	x, err := qwenVisionOp(ctx, backend.OpAdd, nil, a, b)
+	x, err := visionOp(ctx, backend.OpAdd, nil, a, b)
 	if err != nil {
 		return nil, err
 	}
@@ -31,15 +29,9 @@ func (m *QwenVisionProjector) forward(ctx *backend.Context, patches *tensor.Tens
 		}
 	}
 	rotary := qwenVisionRotary(coords, m.cfg.width/m.cfg.heads)
-	if recorded, err := m.recordBlocks(ctx, x, rotary); err != nil {
+	x, err = m.encoder.forward(ctx, m.raw, x, rotary, m.cfg.heads, m.cfg.hidden)
+	if err != nil {
 		return nil, err
-	} else if !recorded {
-		for i, layer := range m.blocks {
-			x, err = layer.forward(ctx, x, rotary, m.cfg.heads)
-			if err != nil {
-				return nil, fmt.Errorf("vision: Qwen encoder block %d: %w", i, err)
-			}
-		}
 	}
 	x, err = m.postNorm.Forward(ctx, x)
 	if err != nil {
@@ -53,55 +45,8 @@ func (m *QwenVisionProjector) forward(ctx *backend.Context, patches *tensor.Tens
 	if err != nil {
 		return nil, err
 	}
-	qwenVisionGELU(features.Storage().F32())
+	visionGELU(features.Storage().F32())
 	return m.mergeOut.forward(ctx, features)
-}
-
-func (l qwenVisionBlock) forward(ctx *backend.Context, x *tensor.Tensor, rotary []float32, heads int) (*tensor.Tensor, error) {
-	h, err := l.attnNorm.Forward(ctx, x)
-	if err != nil {
-		return nil, err
-	}
-	packed, err := l.qkv.forward(ctx, h)
-	if err != nil {
-		return nil, err
-	}
-	width := x.Shape()[1]
-	var qkv [3]*tensor.Tensor
-	for i := range qkv {
-		view, err := packed.Slice(1, i*width, (i+1)*width)
-		if err != nil {
-			return nil, err
-		}
-		qkv[i] = view.Contiguous()
-	}
-	rotateQwenVision(qkv[0].Storage().F32(), qkv[1].Storage().F32(), rotary, heads, width/heads)
-	attn, err := qwenVisionOp(ctx, backend.OpMHA, backend.AttnAttrs{Heads: heads}, qkv[:]...)
-	if err != nil {
-		return nil, err
-	}
-	attn, err = l.out.forward(ctx, attn)
-	if err != nil {
-		return nil, err
-	}
-	x, err = qwenVisionOp(ctx, backend.OpAdd, nil, x, attn)
-	if err != nil {
-		return nil, err
-	}
-	h, err = l.ffnNorm.Forward(ctx, x)
-	if err != nil {
-		return nil, err
-	}
-	h, err = l.up.forward(ctx, h)
-	if err != nil {
-		return nil, err
-	}
-	qwenVisionGELU(h.Storage().F32())
-	h, err = l.down.forward(ctx, h)
-	if err != nil {
-		return nil, err
-	}
-	return qwenVisionOp(ctx, backend.OpAdd, nil, x, h)
 }
 
 func addQwenPosition(dst, position []float32, coords []image.Point, grid image.Point, size, width int) {
@@ -161,16 +106,4 @@ func rotateQwenVision(query, key, table []float32, heads, dim int) {
 			}
 		}
 	}
-}
-
-func qwenVisionGELU(values []float32) {
-	// Each patch contributes thousands of independent activations.
-	const chunk = 8192
-	parallel.Rows((len(values)+chunk-1)/chunk, func(lo, hi int) {
-		part := values[lo*chunk : min(hi*chunk, len(values))]
-		for i, v := range part {
-			x := float64(v)
-			part[i] = float32(.5 * x * (1 + math.Tanh(.7978845608028654*x*(1+.044715*x*x))))
-		}
-	})
 }

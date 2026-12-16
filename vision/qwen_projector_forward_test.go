@@ -11,7 +11,7 @@ func TestQwenVisionGELU(t *testing.T) {
 	for i := range values {
 		values[i] = float32(i%257-128) / 16
 	}
-	qwenVisionGELU(values)
+	visionGELU(values)
 	for i, got := range values {
 		x := float64(i%257-128) / 16
 		want := float32(0.5 * x * (1 + math.Tanh(math.Sqrt(2/math.Pi)*(x+0.044715*x*x*x))))

@@ -21,6 +21,7 @@ type visionDevice interface {
 
 type visionRecorder interface {
 	gpudecode.Recorder
+	VisionAttention(q, k, v, out gpudecode.Buffer, rows, heads, dim int, scale float32) error
 	VisionRotary(queries, keys, angles gpudecode.Buffer, rows, heads, kvHeads, dim, half int) error
 	BiasGELUTanh(x, b, o gpudecode.Buffer, rows, n int) error
 }
@@ -43,7 +44,14 @@ func (w *visionWeights) close() error {
 	return err
 }
 
-func (m *QwenVisionProjector) deviceWeights(dev visionDevice) (*visionWeights, error) {
+func (l visionBlock) projections() []visionLinear {
+	if l.qkv.weight != nil {
+		return []visionLinear{l.qkv, l.out, l.up, l.down}
+	}
+	return []visionLinear{l.q, l.k, l.v, l.out, l.up, l.down}
+}
+
+func (m *visionEncoder) deviceWeights(dev visionDevice, raw *gguf.RawFileHandle) (*visionWeights, error) {
 	m.residentMu.Lock()
 	defer m.residentMu.Unlock()
 	if w := m.resident[dev]; w != nil {
@@ -51,15 +59,17 @@ func (m *QwenVisionProjector) deviceWeights(dev visionDevice) (*visionWeights, e
 	}
 	w := &visionWeights{matrices: make(map[*nn.QuantLinear]gpudecode.Weight), vectors: make(map[*tensor.Tensor]gpudecode.Buffer)}
 	for _, l := range m.blocks {
-		for _, p := range [...]qwenVisionLinear{l.qkv, l.out, l.up, l.down} {
-			matrix, err := dev.MapDecodeWeight(m.raw, p.name)
+		vectors := []*tensor.Tensor{l.attnNorm.Gamma, l.attnNorm.Beta, l.ffnNorm.Gamma, l.ffnNorm.Beta}
+		for _, p := range l.projections() {
+			vectors = append(vectors, p.bias)
+			matrix, err := dev.MapDecodeWeight(raw, p.name)
 			if err != nil {
 				_ = w.close()
 				return nil, err
 			}
 			w.matrices[p.weight] = matrix
 		}
-		for _, t := range [...]*tensor.Tensor{l.attnNorm.Gamma, l.attnNorm.Beta, l.ffnNorm.Gamma, l.ffnNorm.Beta, l.qkv.bias, l.out.bias, l.up.bias, l.down.bias} {
+		for _, t := range vectors {
 			b, err := dev.NewDecodeBuffer(t.Storage().F32())
 			if err != nil {
 				_ = w.close()
@@ -77,17 +87,19 @@ func (m *QwenVisionProjector) deviceWeights(dev visionDevice) (*visionWeights, e
 
 // recordBlocks keeps the residual stream on the device until the last block.
 // Scratch buffers belong to this projection, so concurrent images cannot alias.
-func (m *QwenVisionProjector) recordBlocks(ctx *backend.Context, x *tensor.Tensor, rotary []float32) (bool, error) {
+func (m *visionEncoder) recordBlocks(ctx *backend.Context, raw *gguf.RawFileHandle, x *tensor.Tensor, rotary []float32, heads, hidden int) (bool, error) {
 	dev, ok := ctx.Backend.(visionDevice)
-	rows, width, heads := x.Shape()[0], m.cfg.width, m.cfg.heads
+	rows, width := x.Shape()[0], x.Shape()[1]
 	dim := width / heads
 	if !ok || !reflect.ValueOf(dev).Comparable() || rows < 32 || dim > 128 ||
-		width%8 != 0 || m.cfg.hidden%8 != 0 || rows > math.MaxInt32/4/max(3*width, m.cfg.hidden) {
+		width%8 != 0 || hidden%8 != 0 || rows > math.MaxInt32/4/max(3*width, hidden) {
 		return false, nil
 	}
 	for _, l := range m.blocks {
-		if l.qkv.weight.QT != gguf.F16 || l.out.weight.QT != gguf.F16 || l.up.weight.QT != gguf.F16 || l.down.weight.QT != gguf.F16 {
-			return false, nil
+		for _, p := range l.projections() {
+			if p.weight.QT != gguf.F16 {
+				return false, nil
+			}
 		}
 	}
 	buffers := make([]gpudecode.Buffer, 0, 8)
@@ -105,7 +117,7 @@ func (m *QwenVisionProjector) recordBlocks(ctx *backend.Context, x *tensor.Tenso
 	if !ok {
 		return false, nil
 	}
-	weights, err := m.deviceWeights(dev)
+	weights, err := m.deviceWeights(dev, raw)
 	if errors.Is(err, backend.ErrQuantUnsupported) {
 		return false, nil
 	}
@@ -126,8 +138,15 @@ func (m *QwenVisionProjector) recordBlocks(ctx *backend.Context, x *tensor.Tenso
 		}
 		return keep(dev.NewDecodeF32Zeros(rows * n))
 	}
-	stream, angles := keep(dev.NewDecodeBuffer(x.Storage().F32())), keep(dev.NewDecodeBuffer(rotary))
-	tmp, packed, ff := scratch(width), scratch(3*width), scratch(m.cfg.hidden)
+	stream := keep(dev.NewDecodeBuffer(x.Storage().F32()))
+	var angles, packed gpudecode.Buffer
+	if rotary != nil {
+		angles = keep(dev.NewDecodeBuffer(rotary))
+	}
+	if m.blocks[0].qkv.weight != nil {
+		packed = scratch(3 * width)
+	}
+	tmp, ff := scratch(width), scratch(hidden)
 	q, k, v := scratch(width), scratch(width), scratch(width)
 	if err != nil {
 		return false, err
@@ -135,7 +154,7 @@ func (m *QwenVisionProjector) recordBlocks(ctx *backend.Context, x *tensor.Tenso
 	norm := func(l *nn.LayerNorm) error {
 		return r.LayerNorm(stream, weights.vectors[l.Gamma], weights.vectors[l.Beta], tmp, rows, width, float32(l.Eps))
 	}
-	project := func(l qwenVisionLinear, in, out gpudecode.Buffer, gelu bool) error {
+	project := func(l visionLinear, in, out gpudecode.Buffer, gelu bool) error {
 		w, b := weights.matrices[l.weight], weights.vectors[l.bias]
 		if err := r.QMatMulResident(in, w, out, rows); err != nil {
 			return err
@@ -145,7 +164,7 @@ func (m *QwenVisionProjector) recordBlocks(ctx *backend.Context, x *tensor.Tenso
 		}
 		return r.AddBias(out, b, out, rows, l.weight.Out)
 	}
-	residual := func(l qwenVisionLinear, in gpudecode.Buffer) error {
+	residual := func(l visionLinear, in gpudecode.Buffer) error {
 		// Q is dead after attention and can hold either residual projection.
 		if err := project(l, in, q, false); err != nil {
 			return err
@@ -153,22 +172,33 @@ func (m *QwenVisionProjector) recordBlocks(ctx *backend.Context, x *tensor.Tenso
 		return r.Binary(stream, q, stream, gpudecode.BinaryAdd)
 	}
 	scale := float32(1 / math.Sqrt(float64(dim)))
-	block := func(l qwenVisionBlock) error {
+	block := func(l visionBlock) error {
 		if err := norm(l.attnNorm); err != nil {
 			return err
 		}
-		if err := project(l.qkv, tmp, packed, false); err != nil {
-			return err
+		destinations := [...]gpudecode.Buffer{q, k, v}
+		if l.qkv.weight != nil {
+			if err := project(l.qkv, tmp, packed, false); err != nil {
+				return err
+			}
+			for j, dst := range destinations {
+				if err := r.Copy2D(packed, j*width, 3*width, dst, 0, width, rows, width); err != nil {
+					return err
+				}
+			}
+		} else {
+			for j, proj := range [...]visionLinear{l.q, l.k, l.v} {
+				if err := project(proj, tmp, destinations[j], false); err != nil {
+					return err
+				}
+			}
 		}
-		for j, dst := range [...]gpudecode.Buffer{q, k, v} {
-			if err := r.Copy2D(packed, j*width, 3*width, dst, 0, width, rows, width); err != nil {
+		if rotary != nil {
+			if err := r.VisionRotary(q, k, angles, rows, heads, heads, dim, dim/2); err != nil {
 				return err
 			}
 		}
-		if err := r.VisionRotary(q, k, angles, rows, heads, heads, dim, dim/2); err != nil {
-			return err
-		}
-		if err := r.MHA(q, k, v, tmp, rows, rows, width, heads, heads, dim, 0, 0, scale); err != nil {
+		if err := r.VisionAttention(q, k, v, tmp, rows, heads, dim, scale); err != nil {
 			return err
 		}
 		if err := residual(l.out, tmp); err != nil {
@@ -187,7 +217,7 @@ func (m *QwenVisionProjector) recordBlocks(ctx *backend.Context, x *tensor.Tenso
 			if errors.Is(err, backend.ErrQuantUnsupported) {
 				return false, nil
 			}
-			return false, fmt.Errorf("vision: record Qwen encoder block %d: %w", i, err)
+			return false, fmt.Errorf("vision: record encoder block %d: %w", i, err)
 		}
 	}
 	if err := r.Finish(); err != nil {

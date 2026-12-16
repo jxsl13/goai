@@ -18,18 +18,21 @@ import (
 // writeTinyGemma3Projector writes an 8-pixel square tower with 2-pixel
 // patches, pooled 2×2 into 4 tokens of width 6. Its feed-forward matrices
 // use the swapped names of ggml-org/gemma-3-4b-it-GGUF.
-func writeTinyGemma3Projector(path string) error { return writeGemma3Projector(path, true) }
+func writeTinyGemma3Projector(path string) error {
+	return writeGemma3Projector(path, true, 8, 8, gguf.F32)
+}
 
 // writeGemma3Projector names fc1 ffn_down and fc2 ffn_up when swapped, and
 // the other way round otherwise, holding the same weights.
-func writeGemma3Projector(path string, swapped bool) error {
-	const width, hidden, patch, output = 8, 16, 2, 6
+func writeGemma3Projector(path string, swapped bool, side, width int, format gguf.QuantType) error {
+	const patch, output = 2, 6
+	hidden := 2 * width
 	metadata := map[string]any{
 		"general.architecture": "clip", "clip.has_vision_encoder": true,
 		"clip.projector_type": "gemma3", "clip.vision.embedding_length": uint32(width),
 		"clip.vision.feed_forward_length": uint32(hidden), "clip.vision.attention.head_count": uint32(2),
 		"clip.vision.projection_dim": uint32(output), "clip.vision.patch_size": uint32(patch),
-		"clip.vision.image_size": uint32(8), "clip.vision.block_count": uint32(1),
+		"clip.vision.image_size": uint32(side), "clip.vision.block_count": uint32(1),
 		"clip.vision.projector.scale_factor":       uint32(2),
 		"clip.vision.attention.layer_norm_epsilon": float32(1e-6),
 		"clip.vision.image_mean":                   []any{float32(.5), float32(.5), float32(.5)},
@@ -65,14 +68,18 @@ func writeGemma3Projector(path string, swapped bool) error {
 	linear(fc2, width, hidden)
 	add("v.patch_embd.weight", tensor.Shape{width, 3, patch, patch}, mixed)
 	add("v.patch_embd.bias", tensor.Shape{width}, mixed)
-	add("v.position_embd.weight", tensor.Shape{16, width}, mixed)
+	add("v.position_embd.weight", tensor.Shape{(side / patch) * (side / patch), width}, mixed)
 	add("mm.soft_emb_norm.weight", tensor.Shape{width}, ones)
 	add("mm.input_projection.weight", tensor.Shape{width, output}, mixed)
 	f, err := os.Create(path)
 	if err != nil {
 		return err
 	}
-	err = gguf.WriteQuantized(f, &gguf.File{Metadata: metadata, Tensors: tensors}, nil)
+	formats := make(map[string]gguf.QuantType)
+	for _, key := range []string{"attn_q", "attn_k", "attn_v", "attn_out", "ffn_up", "ffn_down"} {
+		formats["v.blk.0."+key+".weight"] = format
+	}
+	err = gguf.WriteQuantized(f, &gguf.File{Metadata: metadata, Tensors: tensors}, formats)
 	if closeErr := f.Close(); err == nil {
 		err = closeErr
 	}
@@ -173,7 +180,7 @@ func TestGemma3VisionFeedForwardNames(t *testing.T) {
 	var out [2][]float32
 	for i, swapped := range []bool{false, true} {
 		path := filepath.Join(t.TempDir(), "mmproj.gguf")
-		if err := writeGemma3Projector(path, swapped); err != nil {
+		if err := writeGemma3Projector(path, swapped, 8, 8, gguf.F32); err != nil {
 			t.Fatal(err)
 		}
 		projector, err := vision.OpenGemma3VisionProjector(path)
