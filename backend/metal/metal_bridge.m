@@ -9521,7 +9521,11 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
         gDQGemmF16Enabled && (qtype == 12 || qtype == 14);
     if (allowHalf && (mappedF16Prefill || q4k_dq_gemm_f16_eligible(M, K, N, qtype, ordinaryCache ? wcache_limit() : 0))) {
         if (encode_short_prefill(rec, xb, wb, weightOffset, ob, M, K, N, qtype, NULL)) return 0;
-        if (encode_expanded_quant_f16(rec, xb, wb, weightOffset, ob, M, K, N, qtype, ordinaryCache, cacheWeights == MTLProjectionRowCache)) return 0;
+        // A device without mixed-type MPS support cannot retain the
+        // row-major expansion. Honor the batch cache on its transposed path.
+        bool retain = ordinaryCache || (mappedF16Prefill && cacheWeights == MTLProjectionBatchCache &&
+                                        !dense_prefill_eligible(M, K, N, 1));
+        if (encode_expanded_quant_f16(rec, xb, wb, weightOffset, ob, M, K, N, qtype, retain, cacheWeights == MTLProjectionRowCache)) return 0;
     }
     // Larger windows and shapes that miss the short matrix kernel can use expansion.
     if (allowHalf && dense_quant_prefill_eligible(M, K, N, qtype) &&

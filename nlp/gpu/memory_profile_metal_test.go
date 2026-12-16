@@ -29,7 +29,10 @@ func TestMappedMetalMemoryProfile(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer raw.Close()
-		checkMappedAllocation(t, raw, 24, 4)
+		// The driver can round each small buffer to a separate page.
+		// Use enough recurrent slots that the 5% check measures state
+		// sizing even on devices with page-granular accounting.
+		checkMappedAllocation(t, raw, 24, 64)
 	})
 	root := os.Getenv("GOAI_MODEL_MEMORY_ROOT")
 	if root == "" {
