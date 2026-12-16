@@ -4,6 +4,7 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- Grammar, JSON-schema and regex guides build a token mask by walking a rune trie of the vocabulary once (llguidance's method) instead of every token separately: shared prefixes share grammar steps and a dead prefix prunes its subtree. On Qwen3's 151669-token vocabulary, a fresh JSON guide spends 2.8–3.1 ms per token instead of 5.6–5.9 ms. Guides over the same vocabulary slice share the trie, and parse-stack keys are varints instead of formatted integers.
 - llama.go serves llama-server's `POST /slots/{id}?action=save|restore|erase` with `--slot-save-path`: requests take idle slots by longest shared prefix, a slot file holds the slot's tokens, and restore evaluates them into the prefix cache (#1877).
 - llama.go serves several models as llama-server's router when started without a model: models from the cache, `--models-dir` and `--models-preset` INI presets run in child processes started on demand, routed by the request's `model`, with `GET /models`, `POST /models/load`/`unload`, `--models-max`, `--models-memory-margin` and `--models-autoload` (#1877).
 - llama.go accepts `--spec-draft-ngl` (`-ngld`) and `--spec-draft-device` (`-devd`) when they keep the draft model whole on Metal, and refuses CPU placement with a reason (#1877).
