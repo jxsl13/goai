@@ -44,3 +44,33 @@ func TestCacheDiskNeedsPagedPool(t *testing.T) {
 		t.Fatalf("unpaged plan: %v", err)
 	}
 }
+
+func TestCacheRAMSettings(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		env  string
+		want int64
+	}{
+		{nil, "", 8192 << 20},
+		{nil, "512", 512 << 20},
+		{[]string{"-cram", "64"}, "bad", 64 << 20},
+		{[]string{"--cache-ram=0"}, "128", -1},
+		{[]string{"--cache-ram=-1"}, "", 0},
+	} {
+		cfg, err := parseSettings(append([]string{"-m", "fixture.gguf"}, tc.args...), io.Discard, func(name string) (string, bool) {
+			return tc.env, name == "LLAMA_ARG_CACHE_RAM" && tc.env != ""
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := plannedSchedulerConfig(cfg, Plan{}).PromptCacheBytes
+		if got != tc.want || len(cfg.compatNotes) > 0 || cfg.userSet["cache-ram"] != (tc.env != "" || len(tc.args) > 0) {
+			t.Errorf("args %v env %q: budget %d, notes %v, flags %v", tc.args, tc.env, got, cfg.compatNotes, cfg.userSet)
+		}
+	}
+	for _, args := range [][]string{{"-cram", "-2"}, {"--cache-ram", "2147483648"}, {"-cram", "0", "-cdisk", "pages"}} {
+		if _, err := parseSettings(append([]string{"-m", "fixture.gguf"}, args...), io.Discard, noEnvironment); err == nil || !strings.Contains(err.Error(), "cache-ram") {
+			t.Errorf("args %v: got %v, want cache-ram error", args, err)
+		}
+	}
+}

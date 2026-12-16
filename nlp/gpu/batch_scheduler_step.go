@@ -59,8 +59,8 @@ func (s *BatchScheduler) reserve(r *scheduledBatchRequest) gpudecode.BatchSequen
 		return s.dec.NewSequence()
 	}
 	if seq != nil {
-		if limited, ok := seq.(interface{ setCheckpointLimit(int) }); ok {
-			limited.setCheckpointLimit(s.cfg.MaxCheckpoints)
+		if limited, ok := seq.(interface{ setPromptLimits(int, int64) }); ok {
+			limited.setPromptLimits(s.cfg.MaxCheckpoints, s.cfg.PromptCacheBytes)
 		}
 		r.pos = seq.Len()
 		if !r.preempted {

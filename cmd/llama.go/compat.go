@@ -165,7 +165,6 @@ var llamaServerCompat = []compatFlag{
 	ign(whyLookup, true, "lookup-cache-dynamic", "lcd"),
 
 	// Server.
-	ign(whyCache, true, "cache-ram", "cram"),
 	ign(whyCache, false, "cache-idle-slots", "no-cache-idle-slots"),
 	ign(whyCache, true, "cache-reuse"),
 	ign(whyCache, true, "slot-prompt-similarity", "sps"),

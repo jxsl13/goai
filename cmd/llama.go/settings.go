@@ -26,6 +26,7 @@ type settings struct {
 	// cacheDisk is --cache-disk: evicted prompt pages are kept there.
 	cacheDisk          string
 	cacheDiskMaxMiB    int
+	cacheRAMMiB        int
 	cacheDiskMinTokens int
 	checkpointMinStep  int
 	ctxCheckpoints     int
@@ -214,6 +215,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	})
 	fs.BoolVar(&cfg.slotsEndpoint, "slots", true, "serve the slot monitoring endpoint GET /slots")
 	fs.StringVar(&cfg.slotSavePath, "slot-save-path", "", "directory for POST /slots/{id}?action=save and restore files")
+	fs.IntVar(&cfg.cacheRAMMiB, "cache-ram", 8192, "idle Metal prompt cache in MiB, 0 to disable or -1 for no additional limit")
 	fs.StringVar(&cfg.cacheDisk, "cache-disk", "", "directory for prompt KV pages evicted from Metal, loaded back by later prompts and after a restart")
 	fs.IntVar(&cfg.cacheDiskMaxMiB, "cache-disk-max-size", -1, "most MiB in --cache-disk, oldest files removed first; -1 for no limit")
 	fs.IntVar(&cfg.cacheDiskMinTokens, "cache-disk-min-tokens", 1024, "minimum prompt tokens to store or reuse on disk")
@@ -736,6 +738,12 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	if cfg.cpuExpertCount < 0 {
 		return cfg, fmt.Errorf("llama.go: --n-cpu-moe must be nonnegative")
 	}
+	if cfg.cacheRAMMiB < -1 || cfg.cacheRAMMiB > math.MaxInt32 {
+		return cfg, fmt.Errorf("llama.go: --cache-ram must be -1 or between 0 and %d MiB", math.MaxInt32)
+	}
+	if cfg.cacheRAMMiB == 0 && cfg.cacheDisk != "" {
+		return cfg, fmt.Errorf("llama.go: --cache-disk requires --cache-ram other than zero")
+	}
 	if cfg.cacheDiskMaxMiB < -1 || cfg.cacheDiskMaxMiB == 0 || int64(cfg.cacheDiskMaxMiB) > math.MaxInt64>>20 {
 		return cfg, fmt.Errorf("llama.go: --cache-disk-max-size must be positive, or -1 for no limit")
 	}
@@ -1075,6 +1083,7 @@ var settingOptions = []settingOption{
 	{"metrics", "LLAMA_ARG_ENDPOINT_METRICS", nil},
 	{"slots", "LLAMA_ARG_ENDPOINT_SLOTS", nil},
 	{"slot-save-path", "LLAMA_ARG_SLOT_SAVE_PATH", nil},
+	{"cache-ram", "LLAMA_ARG_CACHE_RAM", []string{"cram"}},
 	{"cache-disk", "LLAMA_ARG_CACHE_DISK", []string{"cdisk"}},
 	{"cache-disk-max-size", "LLAMA_ARG_CACHE_DISK_MAX_SIZE", nil},
 	{"cache-disk-min-tokens", "LLAMA_ARG_CACHE_DISK_MIN_TOKENS", nil},

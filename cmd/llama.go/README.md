@@ -644,6 +644,19 @@ keeps temporary activations on the GPU and processes each sequence
 independently. Use `-ngl 0` for CPU inference. GGUFs converted with sentence-transformers
 dense layers (`dense_2`, `dense_3`) are refused.
 
+Use `--cache-ram N` (`-cram`, `LLAMA_ARG_CACHE_RAM`) to limit idle
+Metal prompt data in MiB. The default is 8192. Set −1 to use only
+the existing KV pool and recurrent checkpoint budgets. Zero disables
+idle reuse and prompt snapshots, and cannot be combined with
+`--cache-disk`. Requests can still share a live prefix.
+
+On slot release, GoAI counts idle KV and saved recurrent states.
+Shared pages count once. Active pages and context-shift state stay
+available to their requests. Eviction returns pages to the KV pool
+and releases saved checkpoints. The pool retains its allocated slabs,
+so this setting does not cap total process or device memory.
+Contiguous decoders discard whole idle prefixes.
+
 With `--cache-disk DIR` (`-cdisk`, `LLAMA_ARG_CACHE_DISK`), prompt KV
 pages that the Metal pool evicts are written to files in `DIR`. A later
 prompt with the same prefix loads them back instead of evaluating them

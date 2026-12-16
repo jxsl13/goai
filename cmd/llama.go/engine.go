@@ -171,6 +171,12 @@ func plannedSchedulerConfig(cfg settings, plan Plan) gpu.BatchSchedulerConfig {
 	if cfg.userSet["ctx-checkpoints"] && cfg.ctxCheckpoints == 0 {
 		config.MaxCheckpoints = -1
 	}
+	switch {
+	case cfg.cacheRAMMiB > 0:
+		config.PromptCacheBytes = int64(cfg.cacheRAMMiB) << 20
+	case cfg.userSet["cache-ram"] && cfg.cacheRAMMiB == 0:
+		config.PromptCacheBytes = -1
+	}
 	if cfg.userSet["checkpoint-min-step"] {
 		// CLI zero allows every page. The Go zero value selects the default.
 		config.CheckpointInterval = max(1, cfg.checkpointMinStep)

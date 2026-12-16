@@ -73,6 +73,7 @@ func (cfg metalBatchConfig) usesPagedKV() bool {
 type metalKVLayout struct {
 	pages, seed, extent int
 	reserved            int64
+	pageBytes           int64
 	// q8 stores each page as signed bytes plus one binary16 scale per 32 channels.
 	q8 bool
 }
@@ -96,7 +97,7 @@ func (cfg metalBatchConfig) poolLayout(kvHeads, headDim, attentionLayers int) (m
 	}
 	extent := metalKVExtentPages(pageBytes)
 	seed := min(pages, metalKVSeedPages, extent)
-	return metalKVLayout{pages: pages, seed: seed, extent: extent, reserved: reserved, q8: cfg.q8KV}, nil
+	return metalKVLayout{pages: pages, seed: seed, extent: extent, reserved: reserved, pageBytes: pageBytes, q8: cfg.q8KV}, nil
 }
 
 // metalKVPageBytesQ8 is the size of one Q8 page per KV channel and layer:

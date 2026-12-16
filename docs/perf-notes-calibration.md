@@ -4538,3 +4538,36 @@ with the same slot count, context, spacing and limit of three reported
 zero prompt reuse and mean follow-up times of 898.45, 1,305.46 and
 1,705.82 ms. All nine comparator texts matched. Checkpoint placement
 differs between the servers, so the results depend on the prompt shape.
+
+### Idle Metal prompt cache budget (#1877)
+
+On `4947ef2b3`, llama.go accepted `-cram 0` and still restored every
+tested prefix. The new implementation charges idle KV and saved
+recurrent states when a slot finishes. A shared physical page counts
+once. Live pages stay available until the last active user finishes.
+Eviction returns pages to the pool and releases saved snapshots.
+Contiguous decoders discard complete idle prefixes. The budget does
+not include unused slab capacity, weights or active inference memory.
+
+Go 1.27.5 on M2 Pro served the preceding Qwen3.5-9B Q4_K_M workload
+with two slots, 2,048 context tokens, `-cms 64` and calibration and
+speculation off. Use shared lengths of 64, 128 and 256 with 32 copies
+of the final ID. Each length has one priming request, two distinct
+follow-ups and a cold control. The table shows the last length only.
+Time is the mean of the two follow-ups. RSS is one process sample from
+`ps` after the cold control, excluding some device allocations.
+
+| Budget (MiB) | Reused tokens | Follow-up (ms) | Final RSS (MiB) |
+| --- | ---: | ---: | ---: |
+| Parent, zero ignored | 256 | 229.84 | 698.7 |
+| 0 | 0 | 1,293.63 | 450.9 |
+| 64 | 64 | 841.42 | 508.4 |
+| 128 | 128 | 637.39 | 557.8 |
+| 256 | 256 | 236.48 | 653.6 |
+| Default (8,192) | 256 | 233.56 | 704.2 |
+
+All 60 revised texts matched the parent. Cold controls reused zero
+tokens. With a 128 MiB limit, [llama-server b13385](https://github.com/ggml-org/llama.cpp/releases/tag/b13385)
+reported zero reused tokens at all three lengths and averaged 1,110.56 ms
+for the last pair. Its nine texts matched the parent. The two servers
+differ in cache placement, so these numbers apply to this prompt sequence.
