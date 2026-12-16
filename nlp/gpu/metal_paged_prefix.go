@@ -37,7 +37,7 @@ func metalPrefixHash(parent metalKVHash, tokens []int) metalKVHash {
 	for i, token := range tokens {
 		binary.LittleEndian.PutUint64(input[sha256.Size+8*i:], uint64(token))
 	}
-	return sha256.Sum256(input[:])
+	return sha256.Sum256(input[:sha256.Size+8*len(tokens)])
 }
 
 // publishPrefix indexes only complete pages known to contain committed tokens.
@@ -96,20 +96,56 @@ func (p *metalPagedKV) matchPrefix(tokens []int, hybrid bool, loraKey string) ([
 	return p.matched[:length], best
 }
 
-// matchPromptTail includes the sampling token in the page hash. When a
-// peer owns this page the caller can still copy it and replay the last
-// row privately. A partial page cannot authenticate the preceding rows.
-func (p *metalPagedKV) matchPromptTail(tokens []int, boundary *metalCachedPage, loraKey string) *metalCachedPage {
-	if len(tokens) != metalKVPageTokens || len(p.free) == 0 {
-		return nil
+// A live sequence may lend the committed end of its prompt. The page
+// itself remains private, since generation can still append to it.
+type metalPromptTail struct {
+	length int
+	key    metalKVHash
+}
+
+// attachPromptTail runs under the decoder lock, after matching complete
+// pages. The last token is known but must be replayed for fresh logits.
+func (b *batchedMetalDecoder) attachPromptTail(s *metalBatchSequence, tokens []int, start int, boundary *metalCachedPage, loraKey string) {
+	tail := tokens[start:]
+	if len(tail) < 2 || len(tail) > metalKVPageTokens {
+		return
 	}
+	p := b.paged
 	var parent metalKVHash
 	if boundary == nil {
 		parent = p.rootFor(loraKey)
 	} else {
 		parent = boundary.key
 	}
-	return p.byHash[metalPrefixHash(parent, tokens)]
+	want := metalPromptTail{len(tokens) - 1, metalPrefixHash(parent, tail[:len(tail)-1])}
+	if s.length == want.length {
+		s.promptTail = want
+		return
+	}
+	if len(p.free) == 0 {
+		return
+	}
+	index := start / metalKVPageTokens
+	install := func(source uint32) {
+		if b.copyTail(s.slot, index, source) {
+			s.length, s.promptTail = want.length, want
+		}
+	}
+	// Greedy prefill can commit the sampling row as well. In either
+	// case only the rows before it count toward the new sequence.
+	whole := metalPromptTail{len(tokens), metalPrefixHash(parent, tail)}
+	if len(tail) == metalKVPageTokens {
+		if entry := p.byHash[whole.key]; entry != nil {
+			install(entry.page)
+			return
+		}
+	}
+	for _, peer := range b.slots {
+		if peer != nil && peer.length >= peer.promptTail.length && (peer.promptTail == want || peer.promptTail == whole) {
+			install(p.pages[peer.slot][index])
+			return
+		}
+	}
 }
 
 func (b *batchedMetalDecoder) takePagedPage() uint32 {

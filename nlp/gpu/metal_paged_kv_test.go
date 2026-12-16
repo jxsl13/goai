@@ -1051,8 +1051,10 @@ func TestMetalPagedDenseTailAcrossLiveSlots(t *testing.T) {
 		name  string
 		q8    bool
 		pages int
+		rows  int
 	}{
-		{"f16", false, 5}, {"q8", true, 5}, {"full", false, 2},
+		{"f16", false, 5, 64}, {"q8", true, 5, 64}, {"full", false, 2, 64},
+		{"partial", false, 5, 47}, {"partial Q8", true, 5, 47}, {"partial full pool", false, 2, 47},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			opts := []MetalBatchOption{WithMetalKVPoolTokens(tc.pages * page)}
@@ -1065,7 +1067,7 @@ func TestMetalPagedDenseTailAcrossLiveSlots(t *testing.T) {
 			}
 			defer dec.Close()
 			b := dec.(*batchedMetalDecoder)
-			ids := make([]int, 2*page)
+			ids := make([]int, tc.rows)
 			input := make([]int32, len(ids))
 			for i := range ids {
 				ids[i] = i%29 + 1
@@ -1076,8 +1078,11 @@ func TestMetalPagedDenseTailAcrossLiveSlots(t *testing.T) {
 			if err := b.prefillBatchCache([]gpudecode.BatchSequence{first}, [][]int32{input[:len(ids)-1]}); err != nil {
 				t.Fatal(err)
 			}
+			first.RememberPrompt(ids[:len(ids)-1])
 			want := readPagedLogits(t, b, first, input[len(ids)-1])
-			first.RememberConsumed(ids)
+			if tc.rows == 2*page {
+				first.RememberConsumed(ids)
+			}
 			peer := b.NewSequenceForPrompt(ids).(*metalBatchSequence)
 			defer peer.Release()
 			if tc.pages == 2 {
@@ -1104,4 +1109,48 @@ func TestMetalPagedDenseTailAcrossLiveSlots(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestMetalPagedLiveTailAfterGreedyPrefill(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires paged Metal KV")
+	}
+	raw := batchPrefixFixture(t, "llama", 64)
+	dec, err := NewBatchedMetalFromGGUF(raw, 2, 64, WithMetalKVPoolTokens(128))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dec.Close()
+	b := dec.(*batchedMetalDecoder)
+	ids := []int{1, 2, 3, 4, 5, 6}
+	first := b.NewSequenceForPrompt(ids).(*metalBatchSequence)
+	defer first.Release()
+	appendRows := func(rows []int32) {
+		t.Helper()
+		if _, err := b.Prefill([]gpudecode.BatchSequence{first}, [][]int32{rows}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(prompt []int, want int) {
+		t.Helper()
+		peer := b.NewSequenceForPrompt(prompt)
+		defer peer.Release()
+		if got := peer.Len(); got != want {
+			t.Fatalf("prompt %v reused %d rows, want %d", prompt, got, want)
+		}
+	}
+	appendRows([]int32{1, 2, 3, 4, 5, 6})
+	// Until the prompt is committed, no other slot may reuse it.
+	check(ids, 0)
+	first.RememberPrompt(ids)
+	check(ids, len(ids)-1)
+	check(append(slices.Clone(ids), 7), len(ids))
+	check([]int{1, 2, 3, 4, 5, 0}, 0)
+	// Refill the same positions after a rollback. A length check alone
+	// cannot distinguish these rows from the original committed prompt.
+	if err := b.truncateSequence(first, 3); err != nil {
+		t.Fatal(err)
+	}
+	appendRows([]int32{9, 8, 7})
+	check(ids, 0)
 }
