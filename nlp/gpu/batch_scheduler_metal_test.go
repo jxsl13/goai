@@ -429,3 +429,53 @@ func TestMetalGreedyPrefillReuse(t *testing.T) {
 		})
 	}
 }
+
+func TestMetalRecurrentGreedyPrefill(t *testing.T) {
+	if _, err := metalFactory(); err != nil {
+		t.Skip(err)
+	}
+	raw := batchPrefixFixture(t, "qwen35", 128)
+	dec, err := NewBatchedMetalFromGGUF(raw, 1, 128, WithMetalKVPoolTokens(128))
+	if err != nil {
+		t.Fatal(err)
+	}
+	prompt := []int{3, 17, 42, 9, 7}
+	dec.(*batchedMetalDecoder).shortPrefillTile = len(prompt)
+	var steps []int
+	s, err := NewBatchScheduler(dec, BatchSchedulerConfig{
+		ReusePrompt: true, Speculative: SpeculativeOff,
+		ObserveDecode: func(d DecodeTiming) { steps = append(steps, d.KVTokens) },
+	})
+	if err != nil {
+		dec.Close()
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	var first int
+	// Only the first request can sample directly from prefill. The second
+	// saves the recurrent state needed to replay the third request.
+	for i, reuse := range []bool{false, true, true} {
+		stream, err := s.Submit(ctx, BatchRequest{Prompt: prompt, MaxNew: 1, CachePrompt: &reuse})
+		if err != nil {
+			t.Fatal(err)
+		}
+		token, err := stream.Next(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := stream.Next(ctx); err != io.EOF {
+			t.Fatalf("request %d: %v", i, err)
+		}
+		if i == 0 {
+			first = token
+		}
+		want := 0
+		if i == 2 {
+			want = len(prompt) - 1
+		}
+		if token != first || stream.CachedPromptTokens() != want || len(steps) != i {
+			t.Fatalf("request %d: token %d (first %d), cached %d (want %d), decode steps %v", i, token, first, stream.CachedPromptTokens(), want, steps)
+		}
+	}
+}

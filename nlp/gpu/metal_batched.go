@@ -111,9 +111,11 @@ func NewBatchedQuantMetalFromGGUF(raw *gguf.RawFileHandle, maxSequences, context
 	batch := &batchedMetalDecoder{model: d, cacheWeights: config.cacheWeights(maxSequences), slots: make([]*metalBatchSequence, maxSequences),
 		active: make([]*metalBatchSequence, maxSequences), seen: make([]bool, maxSequences),
 		tokens: make([]int, maxSequences), states: make([]uint32, 2*maxSequences)}
-	// Only the mapped dense Qwen3 path has been measured with short
-	// prompt tiles. Keep the existing layout for cached expansions and LoRA.
-	if raw.Metadata["general.architecture"] == "qwen3" && !batch.cacheWeights && len(config.lora) == 0 && len(d.blocks) > 0 {
+	// Dense Qwen models can sample the last row of a short prompt in
+	// the same forward. Keep cached expansions and adapters separate.
+	arch := raw.Metadata["general.architecture"]
+	shortPrompt := arch == "qwen3" || arch == "qwen35" && config.usesPagedKV()
+	if shortPrompt && !batch.cacheWeights && len(config.lora) == 0 && len(d.blocks) > 0 {
 		if gate, ok := d.blocks[0].wG.(quantLinear); ok && !gate.float32Projection {
 			if policy, ok := gate.w.(interface{ ShortPrefillTile() int }); ok {
 				batch.shortPrefillTile = policy.ShortPrefillTile()
@@ -389,7 +391,12 @@ func (b *batchedMetalDecoder) prefillBatchCache(active []gpudecode.BatchSequence
 // two smaller passes. Only a separate draft model saves enough work
 // on the first step to offset that split on M2 Pro.
 func (b *batchedMetalDecoder) predictPrompt(rows int, drafting bool) bool {
-	return rows <= b.shortPrefillTile && (drafting || rows != 33)
+	if rows > b.shortPrefillTile || rows == 33 && !drafting {
+		return false
+	}
+	// Qwen3.5 also has a faster 48-row projection. Keep that tile
+	// intact when just one sampling row would push it over the edge.
+	return rows != 49 || b.model.qwen35 == nil
 }
 
 // Keep full and aligned batches on the wide matrix path. For a
@@ -704,7 +711,9 @@ func (b *batchedMetalDecoder) uploadInputs(tokens []int) error {
 func (b *batchedMetalDecoder) encodeHidden(rows int, states []uint32, predict bool, selected []int, spans []metalTokenSpan, capture buffer) (_ recorder, err error) {
 	d := b.model
 	acquire := d.ops.newDecodeRecorder
-	if acquire == nil {
+	// A lone Qwen3.5 row can overlap projections even when more slots
+	// are reserved. Wider batches share scratch across projections.
+	if acquire == nil || d.qwen35 != nil && len(b.slots) > 1 && rows > 1 {
 		acquire = d.ops.newRecorder
 	}
 	r, err := acquire()
