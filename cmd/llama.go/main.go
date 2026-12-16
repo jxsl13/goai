@@ -107,6 +107,9 @@ func run(ctx context.Context, cfg settings) error {
 	if err != nil {
 		return err
 	}
+	if cfg.router.enabled {
+		return runRouter(ctx, cfg, tlsConfig)
+	}
 	_, metalAvailable := backend.Get(backend.Metal)
 	if cfg.device == metalDeviceID && !metalAvailable {
 		return fmt.Errorf("llama.go: offload device %s is unavailable", cfg.device)

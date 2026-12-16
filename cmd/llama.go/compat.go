@@ -51,7 +51,6 @@ const (
 	whyOneGPU    = "llama.go uses one GPU"
 	whyAdaptiveP = "adaptive-p runs only when --samplers lists adaptive_p, as in llama-server"
 	whyMultimod  = "llama.go serves still images through --mmproj (Qwen3.5 and Gemma 3) only"
-	whyRouter    = "llama.go serves one model per process"
 	whyTools     = "built-in tools, MCP and agents are not part of llama.go"
 	whyTemplate  = "llama.go renders the GGUF chat template natively"
 	whyCache     = "llama.go reuses cached prompt pages automatically (--cache-prompt)"
@@ -205,12 +204,7 @@ var llamaServerCompat = []compatFlag{
 	rej("peer-to-peer tunnels are not supported", true, "connect-code"),
 	ign("llama.go does not send SSE keep-alive comments", true, "sse-ping-interval"),
 	ign(whyCPU, true, "threads-http"),
-	rej(whyRouter, true, "models-dir"),
-	rej(whyRouter, true, "models-preset"),
-	rej(whyRouter, true, "models-max"),
-	rej(whyRouter, true, "models-memory-margin"),
 	rej("router service sockets require llama-server router mode", true, "service-sock"),
-	ign(whyRouter, false, "models-autoload", "no-models-autoload"),
 	ign(whyTemplate, false, "jinja", "no-jinja"),
 	// llama-server parses control tokens in chat messages by default; llama.go
 	// never does, so only the switch that turns parsing off is accepted.

@@ -22,7 +22,14 @@ import (
 
 type settings struct {
 	// slotSavePath is --slot-save-path, the directory for slot files.
-	slotSavePath                  string
+	slotSavePath string
+	// router serves several models through child processes, as
+	// llama-server does when started without a model.
+	router routerSettings
+	// args are the command-line arguments after the program name, and
+	// flags the set that parsed them; the router passes them on.
+	args                          []string
+	flags                         *flag.FlagSet
 	draftRaw                      *gguf.RawFileHandle
 	modelSource                   checkpoint.Source
 	loadMode                      gguf.LoadMode
@@ -198,6 +205,16 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	})
 	fs.BoolVar(&cfg.slotsEndpoint, "slots", true, "serve the slot monitoring endpoint GET /slots")
 	fs.StringVar(&cfg.slotSavePath, "slot-save-path", "", "directory for POST /slots/{id}?action=save and restore files")
+	fs.StringVar(&cfg.router.dir, "models-dir", "", "router: directory of GGUF models to serve, as llama-server")
+	fs.StringVar(&cfg.router.presetFile, "models-preset", "", "router: INI file of model presets, as llama-server")
+	fs.IntVar(&cfg.router.max, "models-max", 4, "router: most models loaded at once, 0 for no limit")
+	fs.IntVar(&cfg.router.marginMiB, "models-memory-margin", 0, "router: MiB of memory to keep free, unloading idle models until a new one fits; 0 disables")
+	fs.BoolVar(&cfg.router.autoload, "models-autoload", true, "router: load a requested model that is not loaded")
+	fs.BoolFunc("no-models-autoload", "router: answer requests for unloaded models with an error", func(value string) error {
+		on, err := strconv.ParseBool(value)
+		cfg.router.autoload = !on
+		return err
+	})
 	fs.BoolFunc("no-slots", "disable GET /slots", func(value string) error {
 		disabled, err := strconv.ParseBool(value)
 		if err == nil {
@@ -407,131 +424,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	fs.StringVar(&cacheTypeK, "cache-type-k", "", "llama-server KV type for K: f16 or q8_0 (sets --kv-type)")
 	fs.StringVar(&cacheTypeV, "cache-type-v", "", "llama-server KV type for V: f16 or q8_0 (sets --kv-type)")
 
-	options := []struct {
-		name, env string
-		aliases   []string
-	}{
-		{"model", "LLAMA_ARG_MODEL", []string{"m"}},
-		{"device", "LLAMA_ARG_DEVICE", []string{"dev"}},
-		{"load-mode", "LLAMA_ARG_LOAD_MODE", []string{"lm"}},
-		{"model-url", "LLAMA_ARG_MODEL_URL", []string{"mu"}},
-		{"hf-repo", "LLAMA_ARG_HF_REPO", []string{"hf", "hfr"}},
-		{"docker-repo", "LLAMA_ARG_DOCKER_REPO", []string{"dr"}},
-		{"hf-file", "LLAMA_ARG_HF_FILE", []string{"hff"}},
-		{"hf-token", "HF_TOKEN", []string{"hft"}},
-		{"offline", "LLAMA_ARG_OFFLINE", nil},
-		{"alias", "LLAMA_ARG_ALIAS", []string{"a"}},
-		{"host", "LLAMA_ARG_HOST", nil},
-		{"port", "LLAMA_ARG_PORT", nil},
-		{"timeout", "LLAMA_ARG_TIMEOUT", []string{"to"}},
-		{"rope-freq-base", "LLAMA_ARG_ROPE_FREQ_BASE", nil},
-		{"rope-freq-scale", "LLAMA_ARG_ROPE_FREQ_SCALE", nil},
-		{"rope-scale", "LLAMA_ARG_ROPE_SCALE", nil},
-		{"rope-scaling", "LLAMA_ARG_ROPE_SCALING_TYPE", nil},
-		{"yarn-orig-ctx", "LLAMA_ARG_YARN_ORIG_CTX", nil},
-		{"yarn-ext-factor", "LLAMA_ARG_YARN_EXT_FACTOR", nil},
-		{"yarn-attn-factor", "LLAMA_ARG_YARN_ATTN_FACTOR", nil},
-		{"yarn-beta-slow", "LLAMA_ARG_YARN_BETA_SLOW", nil},
-		{"yarn-beta-fast", "LLAMA_ARG_YARN_BETA_FAST", nil},
-		{"ctx-size", "LLAMA_ARG_CTX_SIZE", []string{"c"}},
-		{"parallel", "LLAMA_ARG_N_PARALLEL", []string{"np"}},
-		{"calibrate", "GOAI_CALIBRATE", nil},
-		{"calibrate-budget", "", nil},
-		{"profile", "", nil},
-		{"min-stream-tps", "", nil},
-		{"kv-type", "", nil},
-		{"fit", "LLAMA_ARG_FIT", nil},
-		{"fit-target", "LLAMA_ARG_FIT_TARGET", []string{"fitt"}},
-		{"fit-ctx", "LLAMA_ARG_FIT_CTX", []string{"fitc"}},
-		{"threads", "LLAMA_ARG_THREADS", []string{"t"}},
-		{"embedding", "LLAMA_ARG_EMBEDDINGS", []string{"embeddings"}},
-		{"pooling", "LLAMA_ARG_POOLING", nil},
-		{"rerank", "LLAMA_ARG_RERANKING", []string{"reranking"}},
-		{"embd-normalize", "", nil},
-		{"batch-size", "LLAMA_ARG_BATCH", []string{"b"}},
-		{"ubatch-size", "LLAMA_ARG_UBATCH", []string{"ub"}},
-		{"kv-unified", "LLAMA_ARG_KV_UNIFIED", []string{"kvu"}},
-		{"no-kv-unified", "", []string{"no-kvu"}},
-		{"cors-origins", "LLAMA_ARG_CORS_ORIGINS", nil},
-		{"cors-methods", "LLAMA_ARG_CORS_METHODS", nil},
-		{"cors-headers", "LLAMA_ARG_CORS_HEADERS", nil},
-		{"cors-credentials", "LLAMA_ARG_CORS_CREDENTIALS", nil},
-		{"no-cors-credentials", "", nil},
-		{"cache-prompt", "LLAMA_ARG_CACHE_PROMPT", nil},
-		{"kv-unified-per-slot", "LLAMA_ARG_KV_UNIFIED_PER_SLOT", nil},
-		{"n-gpu-layers", "LLAMA_ARG_N_GPU_LAYERS", []string{"ngl", "gpu-layers"}},
-		{"api-prefix", "LLAMA_ARG_API_PREFIX", nil},
-		{"metrics", "LLAMA_ARG_ENDPOINT_METRICS", nil},
-		{"slots", "LLAMA_ARG_ENDPOINT_SLOTS", nil},
-		{"slot-save-path", "LLAMA_ARG_SLOT_SAVE_PATH", nil},
-		{"context-shift", "LLAMA_ARG_CONTEXT_SHIFT", nil},
-		{"mmproj", "LLAMA_ARG_MMPROJ", []string{"mm"}},
-		{"no-mmproj", "LLAMA_ARG_NO_MMPROJ", nil},
-		{"mmproj-offload", "LLAMA_ARG_MMPROJ_OFFLOAD", nil},
-		{"media-allow-private-urls", "LLAMA_ARG_MEDIA_ALLOW_PRIVATE_URLS", nil},
-		{"mmproj-url", "LLAMA_ARG_MMPROJ_URL", []string{"mmu"}},
-		{"mmproj-auto", "LLAMA_ARG_MMPROJ_AUTO", nil},
-		{"keep", "", []string{"k"}},
-		{"props", "LLAMA_ARG_ENDPOINT_PROPS", nil},
-		{"api-key", "LLAMA_API_KEY", nil},
-		{"api-key-file", "LLAMA_ARG_API_KEY_FILE", nil},
-		{"ssl-key-file", "LLAMA_ARG_SSL_KEY_FILE", nil},
-		{"ssl-cert-file", "LLAMA_ARG_SSL_CERT_FILE", nil},
-		{"reasoning", "LLAMA_ARG_REASONING", []string{"rea"}},
-		{"reasoning-format", "LLAMA_ARG_THINK", nil},
-		{"reasoning-effort", "LLAMA_ARG_REASONING_EFFORT", nil},
-		{"reasoning-budget", "LLAMA_ARG_THINK_BUDGET", nil},
-		{"reasoning-budget-message", "LLAMA_ARG_THINK_BUDGET_MESSAGE", nil},
-		{"shard", "LLAMA_ARG_SHARD", []string{"ple"}},
-		{"skip-chat-parsing", "LLAMA_ARG_SKIP_CHAT_PARSING", nil},
-		{"special", "", []string{"sp"}},
-		{"no-skip-chat-parsing", "", nil},
-		{"reasoning-preserve", "LLAMA_ARG_REASONING_PRESERVE", nil},
-		{"no-reasoning-preserve", "", nil},
-		{"chat-template-kwargs", "LLAMA_ARG_CHAT_TEMPLATE_KWARGS", nil},
-		{"chat-template", "LLAMA_ARG_CHAT_TEMPLATE", nil},
-		{"chat-template-file", "LLAMA_ARG_CHAT_TEMPLATE_FILE", nil},
-		{"n-predict", "LLAMA_ARG_N_PREDICT", []string{"n", "predict"}},
-		{"seed", "", []string{"s"}},
-		{"temp", "LLAMA_ARG_TEMPERATURE", []string{"temperature"}},
-		{"mirostat", "", nil},
-		{"mirostat-lr", "", nil},
-		{"mirostat-ent", "", nil},
-		{"top-k", "LLAMA_ARG_TOP_K", nil},
-		{"top-p", "LLAMA_ARG_TOP_P", nil},
-		{"min-p", "LLAMA_ARG_MIN_P", nil},
-		{"repeat-penalty", "LLAMA_ARG_REPEAT_PENALTY", nil},
-		{"presence-penalty", "LLAMA_ARG_PRESENCE_PENALTY", nil},
-		{"frequency-penalty", "LLAMA_ARG_FREQUENCY_PENALTY", nil},
-		{"repeat-last-n", "", nil},
-		{"typical", "", []string{"typical-p"}},
-		{"dynatemp-range", "", nil},
-		{"dynatemp-exp", "", nil},
-		{"top-n-sigma", "", []string{"top-nsigma"}},
-		{"xtc-probability", "", nil},
-		{"xtc-threshold", "", nil},
-		{"spec-type", "", nil},
-		{"spec-draft-model", "LLAMA_ARG_SPEC_DRAFT_MODEL", []string{"md", "model-draft"}},
-		{"spec-draft-hf", "LLAMA_ARG_SPEC_DRAFT_HF_REPO", []string{"hfd", "hfrd", "hf-repo-draft"}},
-		{"spec-draft-n-max", "LLAMA_ARG_SPEC_DRAFT_N_MAX", nil},
-		{"spec-draft-ngl", "LLAMA_ARG_N_GPU_LAYERS_DRAFT", []string{"ngld", "gpu-layers-draft", "n-gpu-layers-draft"}},
-		{"spec-draft-device", "", []string{"devd", "device-draft"}},
-		{"spec-draft-n-min", "LLAMA_ARG_SPEC_DRAFT_N_MIN", nil},
-		{"spec-draft-p-min", "LLAMA_ARG_SPEC_DRAFT_P_MIN", []string{"draft-p-min"}},
-		{"dry-multiplier", "", nil},
-		{"dry-base", "", nil},
-		{"dry-allowed-length", "", nil},
-		{"dry-penalty-last-n", "", nil},
-		{"dry-sequence-breaker", "", nil},
-		{"logit-bias", "", []string{"l"}},
-		{"grammar", "", nil},
-		{"grammar-file", "", nil},
-		{"json-schema", "", []string{"j"}},
-		{"json-schema-file", "", []string{"jf"}},
-		{"cache-type-k", "LLAMA_ARG_CACHE_TYPE_K", []string{"ctk"}},
-		{"cache-type-v", "LLAMA_ARG_CACHE_TYPE_V", []string{"ctv"}},
-	}
-	for _, option := range options {
+	for _, option := range settingOptions {
 		for _, alias := range option.aliases {
 			fs.Var(fs.Lookup(option.name).Value, alias, "alias for --"+option.name)
 		}
@@ -578,12 +471,12 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		}
 	}
 	fs.Visit(func(f *flag.Flag) { markProvided(f.Name) })
-	for _, option := range options {
+	for _, option := range settingOptions {
 		if slices.ContainsFunc(option.aliases, func(a string) bool { return provided[a] }) {
 			markProvided(option.name)
 		}
 	}
-	for _, option := range options {
+	for _, option := range settingOptions {
 		if option.env == "" || provided[option.name] {
 			continue
 		}
@@ -850,7 +743,18 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		return cfg, fmt.Errorf("llama.go: --load-mode must be auto, mmap, or none")
 	}
 	cfg.modelSource.Cache, _ = lookupEnv("LLAMA_CACHE")
-	if err := cfg.modelSource.Validate(); err != nil {
+	cfg.args, cfg.flags = args, fs
+	if s := cfg.modelSource; s.Path == "" && s.URL == "" && s.Repo == "" && s.Docker == "" && s.File == "" {
+		// Without a model llama-server becomes a router.
+		cfg.router.enabled = true
+		if cfg.router.max < 0 || cfg.router.marginMiB < 0 {
+			return cfg, fmt.Errorf("llama.go: --models-max and --models-memory-margin must be at least 0")
+		}
+	} else if cfg.router.dir != "" || cfg.router.presetFile != "" {
+		cfg.compatNotes = append(cfg.compatNotes, "--models-dir and --models-preset have no effect with a model")
+	}
+	if cfg.router.enabled {
+	} else if err := cfg.modelSource.Validate(); err != nil {
 		return cfg, fmt.Errorf("llama.go: %w", err)
 	}
 	if cfg.host == "" {
@@ -911,7 +815,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	for name := range provided {
 		cfg.userSet[name] = true
 	}
-	for _, option := range options {
+	for _, option := range settingOptions {
 		for _, alias := range option.aliases {
 			if provided[alias] {
 				cfg.userSet[option.name] = true
@@ -1045,4 +949,140 @@ func parseTemplateKwargs(raw string) (*bool, error) {
 		}
 	}
 	return thinking, nil
+}
+
+// settingOption names a flag, its llama-server environment variable and
+// its aliases.
+type settingOption struct {
+	name, env string
+	aliases   []string
+}
+
+// settingOptions maps llama-server's environment variables and short
+// spellings onto llama.go's flags.
+var settingOptions = []settingOption{
+	{"model", "LLAMA_ARG_MODEL", []string{"m"}},
+	{"device", "LLAMA_ARG_DEVICE", []string{"dev"}},
+	{"load-mode", "LLAMA_ARG_LOAD_MODE", []string{"lm"}},
+	{"model-url", "LLAMA_ARG_MODEL_URL", []string{"mu"}},
+	{"hf-repo", "LLAMA_ARG_HF_REPO", []string{"hf", "hfr"}},
+	{"docker-repo", "LLAMA_ARG_DOCKER_REPO", []string{"dr"}},
+	{"hf-file", "LLAMA_ARG_HF_FILE", []string{"hff"}},
+	{"hf-token", "HF_TOKEN", []string{"hft"}},
+	{"offline", "LLAMA_ARG_OFFLINE", nil},
+	{"alias", "LLAMA_ARG_ALIAS", []string{"a"}},
+	{"host", "LLAMA_ARG_HOST", nil},
+	{"port", "LLAMA_ARG_PORT", nil},
+	{"timeout", "LLAMA_ARG_TIMEOUT", []string{"to"}},
+	{"rope-freq-base", "LLAMA_ARG_ROPE_FREQ_BASE", nil},
+	{"rope-freq-scale", "LLAMA_ARG_ROPE_FREQ_SCALE", nil},
+	{"rope-scale", "LLAMA_ARG_ROPE_SCALE", nil},
+	{"rope-scaling", "LLAMA_ARG_ROPE_SCALING_TYPE", nil},
+	{"yarn-orig-ctx", "LLAMA_ARG_YARN_ORIG_CTX", nil},
+	{"yarn-ext-factor", "LLAMA_ARG_YARN_EXT_FACTOR", nil},
+	{"yarn-attn-factor", "LLAMA_ARG_YARN_ATTN_FACTOR", nil},
+	{"yarn-beta-slow", "LLAMA_ARG_YARN_BETA_SLOW", nil},
+	{"yarn-beta-fast", "LLAMA_ARG_YARN_BETA_FAST", nil},
+	{"ctx-size", "LLAMA_ARG_CTX_SIZE", []string{"c"}},
+	{"parallel", "LLAMA_ARG_N_PARALLEL", []string{"np"}},
+	{"calibrate", "GOAI_CALIBRATE", nil},
+	{"calibrate-budget", "", nil},
+	{"profile", "", nil},
+	{"min-stream-tps", "", nil},
+	{"kv-type", "", nil},
+	{"fit", "LLAMA_ARG_FIT", nil},
+	{"fit-target", "LLAMA_ARG_FIT_TARGET", []string{"fitt"}},
+	{"fit-ctx", "LLAMA_ARG_FIT_CTX", []string{"fitc"}},
+	{"threads", "LLAMA_ARG_THREADS", []string{"t"}},
+	{"embedding", "LLAMA_ARG_EMBEDDINGS", []string{"embeddings"}},
+	{"pooling", "LLAMA_ARG_POOLING", nil},
+	{"rerank", "LLAMA_ARG_RERANKING", []string{"reranking"}},
+	{"embd-normalize", "", nil},
+	{"batch-size", "LLAMA_ARG_BATCH", []string{"b"}},
+	{"ubatch-size", "LLAMA_ARG_UBATCH", []string{"ub"}},
+	{"kv-unified", "LLAMA_ARG_KV_UNIFIED", []string{"kvu"}},
+	{"no-kv-unified", "", []string{"no-kvu"}},
+	{"cors-origins", "LLAMA_ARG_CORS_ORIGINS", nil},
+	{"cors-methods", "LLAMA_ARG_CORS_METHODS", nil},
+	{"cors-headers", "LLAMA_ARG_CORS_HEADERS", nil},
+	{"cors-credentials", "LLAMA_ARG_CORS_CREDENTIALS", nil},
+	{"no-cors-credentials", "", nil},
+	{"cache-prompt", "LLAMA_ARG_CACHE_PROMPT", nil},
+	{"kv-unified-per-slot", "LLAMA_ARG_KV_UNIFIED_PER_SLOT", nil},
+	{"n-gpu-layers", "LLAMA_ARG_N_GPU_LAYERS", []string{"ngl", "gpu-layers"}},
+	{"api-prefix", "LLAMA_ARG_API_PREFIX", nil},
+	{"metrics", "LLAMA_ARG_ENDPOINT_METRICS", nil},
+	{"slots", "LLAMA_ARG_ENDPOINT_SLOTS", nil},
+	{"slot-save-path", "LLAMA_ARG_SLOT_SAVE_PATH", nil},
+	{"models-dir", "LLAMA_ARG_MODELS_DIR", nil},
+	{"models-preset", "LLAMA_ARG_MODELS_PRESET", nil},
+	{"models-max", "LLAMA_ARG_MODELS_MAX", nil},
+	{"models-memory-margin", "LLAMA_ARG_MODELS_MEMORY_MARGIN", nil},
+	{"models-autoload", "LLAMA_ARG_MODELS_AUTOLOAD", nil},
+	{"context-shift", "LLAMA_ARG_CONTEXT_SHIFT", nil},
+	{"mmproj", "LLAMA_ARG_MMPROJ", []string{"mm"}},
+	{"no-mmproj", "LLAMA_ARG_NO_MMPROJ", nil},
+	{"mmproj-offload", "LLAMA_ARG_MMPROJ_OFFLOAD", nil},
+	{"media-allow-private-urls", "LLAMA_ARG_MEDIA_ALLOW_PRIVATE_URLS", nil},
+	{"mmproj-url", "LLAMA_ARG_MMPROJ_URL", []string{"mmu"}},
+	{"mmproj-auto", "LLAMA_ARG_MMPROJ_AUTO", nil},
+	{"keep", "", []string{"k"}},
+	{"props", "LLAMA_ARG_ENDPOINT_PROPS", nil},
+	{"api-key", "LLAMA_API_KEY", nil},
+	{"api-key-file", "LLAMA_ARG_API_KEY_FILE", nil},
+	{"ssl-key-file", "LLAMA_ARG_SSL_KEY_FILE", nil},
+	{"ssl-cert-file", "LLAMA_ARG_SSL_CERT_FILE", nil},
+	{"reasoning", "LLAMA_ARG_REASONING", []string{"rea"}},
+	{"reasoning-format", "LLAMA_ARG_THINK", nil},
+	{"reasoning-effort", "LLAMA_ARG_REASONING_EFFORT", nil},
+	{"reasoning-budget", "LLAMA_ARG_THINK_BUDGET", nil},
+	{"reasoning-budget-message", "LLAMA_ARG_THINK_BUDGET_MESSAGE", nil},
+	{"shard", "LLAMA_ARG_SHARD", []string{"ple"}},
+	{"skip-chat-parsing", "LLAMA_ARG_SKIP_CHAT_PARSING", nil},
+	{"special", "", []string{"sp"}},
+	{"no-skip-chat-parsing", "", nil},
+	{"reasoning-preserve", "LLAMA_ARG_REASONING_PRESERVE", nil},
+	{"no-reasoning-preserve", "", nil},
+	{"chat-template-kwargs", "LLAMA_ARG_CHAT_TEMPLATE_KWARGS", nil},
+	{"chat-template", "LLAMA_ARG_CHAT_TEMPLATE", nil},
+	{"chat-template-file", "LLAMA_ARG_CHAT_TEMPLATE_FILE", nil},
+	{"n-predict", "LLAMA_ARG_N_PREDICT", []string{"n", "predict"}},
+	{"seed", "", []string{"s"}},
+	{"temp", "LLAMA_ARG_TEMPERATURE", []string{"temperature"}},
+	{"mirostat", "", nil},
+	{"mirostat-lr", "", nil},
+	{"mirostat-ent", "", nil},
+	{"top-k", "LLAMA_ARG_TOP_K", nil},
+	{"top-p", "LLAMA_ARG_TOP_P", nil},
+	{"min-p", "LLAMA_ARG_MIN_P", nil},
+	{"repeat-penalty", "LLAMA_ARG_REPEAT_PENALTY", nil},
+	{"presence-penalty", "LLAMA_ARG_PRESENCE_PENALTY", nil},
+	{"frequency-penalty", "LLAMA_ARG_FREQUENCY_PENALTY", nil},
+	{"repeat-last-n", "", nil},
+	{"typical", "", []string{"typical-p"}},
+	{"dynatemp-range", "", nil},
+	{"dynatemp-exp", "", nil},
+	{"top-n-sigma", "", []string{"top-nsigma"}},
+	{"xtc-probability", "", nil},
+	{"xtc-threshold", "", nil},
+	{"spec-type", "", nil},
+	{"spec-draft-model", "LLAMA_ARG_SPEC_DRAFT_MODEL", []string{"md", "model-draft"}},
+	{"spec-draft-hf", "LLAMA_ARG_SPEC_DRAFT_HF_REPO", []string{"hfd", "hfrd", "hf-repo-draft"}},
+	{"spec-draft-n-max", "LLAMA_ARG_SPEC_DRAFT_N_MAX", nil},
+	{"spec-draft-ngl", "LLAMA_ARG_N_GPU_LAYERS_DRAFT", []string{"ngld", "gpu-layers-draft", "n-gpu-layers-draft"}},
+	{"spec-draft-device", "", []string{"devd", "device-draft"}},
+	{"spec-draft-n-min", "LLAMA_ARG_SPEC_DRAFT_N_MIN", nil},
+	{"spec-draft-p-min", "LLAMA_ARG_SPEC_DRAFT_P_MIN", []string{"draft-p-min"}},
+	{"dry-multiplier", "", nil},
+	{"dry-base", "", nil},
+	{"dry-allowed-length", "", nil},
+	{"dry-penalty-last-n", "", nil},
+	{"dry-sequence-breaker", "", nil},
+	{"logit-bias", "", []string{"l"}},
+	{"grammar", "", nil},
+	{"grammar-file", "", nil},
+	{"json-schema", "", []string{"j"}},
+	{"json-schema-file", "", []string{"jf"}},
+	{"cache-type-k", "LLAMA_ARG_CACHE_TYPE_K", []string{"ctk"}},
+	{"cache-type-v", "LLAMA_ARG_CACHE_TYPE_V", []string{"ctv"}},
 }
