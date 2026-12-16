@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -190,7 +191,7 @@ func TestCacheStoresMixedChunkSeparately(t *testing.T) {
 	if rows := choosePrefill(got.Calibration, settings{}); rows != 256 {
 		t.Fatalf("prefill rows %d", rows)
 	}
-	if rows := choosePromptChunk(got.Calibration, AdmissionPolicy{StallBudget: 100 * time.Millisecond}, 4, 512); rows != 22 {
+	if rows, _ := choosePromptChunk(got.Calibration, AdmissionPolicy{StallBudget: 100 * time.Millisecond}, 4, 512); rows != 22 {
 		t.Fatalf("mixed rows %d", rows)
 	}
 	cal.Prompt[1].Active = 0
@@ -258,5 +259,42 @@ func TestCalibrationCachePreservesWideAdmissionKnee(t *testing.T) {
 	state := gpu.AdmissionState{Running: 16, KVTokens: 16 * 512, CandidatePrompt: 512}
 	if policy.permits(state) {
 		t.Fatal("admitted a slower seventeenth stream")
+	}
+}
+
+func TestStartupCacheRemembersRecoveredPool(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "calibration.json")
+	cal := &gpu.Calibration{Duration: time.Second, Decode: []gpu.DecodeTiming{{Streams: 1, Step: 30 * time.Millisecond}},
+		Prompt: []gpu.PromptTiming{{Rows: 32, Active: 1, Mixed: 141 * time.Millisecond}}}
+	start := startupPlan{Source: "fresh", CachePath: path, Plan: Plan{PoolBytes: 6 * gib}, cache: calibrationRecord{Calibration: cal}}
+	if err := start.saveStartupCalibration(settings{}); err != nil {
+		t.Fatal(err)
+	}
+	observed := []decodeObservation{{Streams: 1, KVTokens: 512, Step: 31 * time.Millisecond, Samples: matureDecodeSamples}}
+	if err := saveServingCalibration(path, calibrationRecord{}, observed); err != nil {
+		t.Fatal(err)
+	}
+	start.Source = "cache"
+	check := func(cfg settings, planned, want int64) {
+		t.Helper()
+		start.Plan.PoolBytes = planned
+		if err := start.saveStartupCalibration(cfg); err != nil {
+			t.Fatal(err)
+		}
+		got, err := readCalibration(path)
+		if err != nil || got == nil || got.PoolBytes != want || !reflect.DeepEqual(got.Observed, observed) || !reflect.DeepEqual(got.Calibration, cal) {
+			t.Fatalf("cached %+v err %v, want %d", got, err, want)
+		}
+	}
+	check(settings{}, 8*gib, 8*gib)
+	check(settings{}, 5*gib, 8*gib)
+	check(settings{totalContext: 4096}, 9*gib, 8*gib)
+	check(settings{userSet: map[string]bool{"fit-target": true}}, 9*gib, 8*gib)
+	if rows := choosePrefill(cal, settings{}); rows != defaultPrefillRows {
+		t.Fatalf("mixed-only timing changed standalone width to %d", rows)
+	}
+	rows, reason := choosePromptChunk(cal, AdmissionPolicy{StallBudget: 125 * time.Millisecond}, 10, 512)
+	if rows != 28 || !strings.Contains(reason, "141ms") || !strings.Contains(reason, "125ms") {
+		t.Fatalf("mixed chunk %d: %s", rows, reason)
 	}
 }

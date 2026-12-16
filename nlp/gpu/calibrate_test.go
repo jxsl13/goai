@@ -295,3 +295,31 @@ func TestCalibrationMeasuresFirstWidthAboveSixteen(t *testing.T) {
 		}
 	}
 }
+
+func TestPromptProbeRecoversMixedTimingAfterIncompletePrefill(t *testing.T) {
+	for _, tc := range []struct {
+		budget      time.Duration
+		slots, rows int
+	}{
+		{1600 * time.Millisecond, 2, 32},
+		{1400 * time.Millisecond, 2, 16},
+		{1050 * time.Millisecond, 2, 0},
+		{1600 * time.Millisecond, 1, 0},
+	} {
+		dec := &timedPromptDecoder{}
+		run := calibrationRun{ctx: t.Context(), dec: dec, positioner: dec, tokens: []int32{1}, now: func() time.Time { return dec.now }, deadline: dec.now.Add(tc.budget), reserve: 100 * time.Millisecond}
+		var cal Calibration
+		if err := run.prompts(&cal, dec, tc.slots, 1024, 24*time.Millisecond); err != nil {
+			t.Fatal(err)
+		}
+		var want []PromptTiming
+		calls := calibrationWarm
+		if tc.rows > 0 {
+			want = []PromptTiming{{Rows: tc.rows, Active: 1, Mixed: time.Duration(tc.rows)*time.Millisecond + scriptedCalibrationTime(1, 512)}}
+			calls += calibrationSteps
+		}
+		if !slices.Equal(cal.Prompt, want) || len(dec.widths) != calls || dec.active != 0 || dec.now.After(run.deadline.Add(-run.reserve)) {
+			t.Fatalf("budget %v slots %d: got %+v, want %+v, widths %v, live %d", tc.budget, tc.slots, cal.Prompt, want, dec.widths, dec.active)
+		}
+	}
+}

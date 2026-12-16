@@ -7,7 +7,7 @@ import (
 )
 
 func (r calibrationRun) weightCache(cal *Calibration, decoder gpudecode.BatchedLlamaPrefiller, budget int64) error {
-	if budget == 0 || len(cal.Prompt) == 0 {
+	if budget == 0 || len(cal.Prompt) == 0 || cal.Prompt[0].Prefill <= 0 {
 		return nil
 	}
 	batch, ok := decoder.(*batchedMetalDecoder)

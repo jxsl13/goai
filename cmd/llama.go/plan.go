@@ -199,7 +199,11 @@ func MakePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, us
 	if user.userSet["batch-size"] || user.userSet["ubatch-size"] || user.explicitBatch {
 		plan.TokenBudget = user.tokenBudget()
 	}
-	plan.PromptChunk = choosePromptChunk(cal, plan.Admission, plan.Capacity, min(plan.TokenBudget, request.ScratchRows))
+	var promptReason string
+	plan.PromptChunk, promptReason = choosePromptChunk(cal, plan.Admission, plan.Capacity, min(plan.TokenBudget, request.ScratchRows))
+	if plan.Capacity > 1 {
+		plan.Reasons = append(plan.Reasons, promptReason)
+	}
 	plan.WeightCacheBytes = chooseWeightCache(model, cal, request, capacity)
 
 	source := "bandwidth fallback"
@@ -235,7 +239,31 @@ func (cfg settings) automaticPool() bool {
 // 1 GiB (four growth extents), bounded to a sixth of the previous pool.
 // Take a larger fit if it unlocks the full trained context.
 func stablePool(model gpu.ModelMemory, req gpu.MetalMemoryRequest, fit gpu.MetalMemoryCapacity, previous int64) gpu.MetalMemoryCapacity {
-	if previous <= 0 || previous >= fit.PoolBytes || fit.PoolBytes-previous > min(gib, previous/6) {
+	if previous <= 0 || previous >= fit.PoolBytes {
+		return fit
+	}
+	// When memory recovers enough for a full context, keep the full
+	// request and round only the surplus down to 256 MiB extents.
+	// This leaves room for small VM fluctuations on the next launch.
+	perToken := model.KVBytes(false)
+	if fit.Context == model.TrainedContext && previous/perToken < int64(fit.Context) {
+		full := int64(fit.Context) * perToken
+		const extent = 256 << 20
+		// Free memory dropped by 40 MiB between consecutive starts.
+		// Keep a quarter extent of headroom only on a tight fit.
+		trial := req
+		trial.Budget -= extent / 4
+		if smaller, err := model.PlanMetalMemory(trial); err == nil && smaller.PoolBytes == fit.PoolBytes {
+			return fit
+		}
+		surplus := max(0, fit.PoolBytes-full-extent/4)
+		req.PoolTokens = (full + surplus/extent*extent) / perToken
+		if recovered, err := model.PlanMetalMemory(req); err == nil && recovered.Context == fit.Context {
+			return recovered
+		}
+		return fit
+	}
+	if fit.PoolBytes-previous > min(gib, previous/6) {
 		return fit
 	}
 	req.PoolBytes = previous

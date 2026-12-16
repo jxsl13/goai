@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/jxsl13/goai/nlp/gpu"
@@ -43,31 +44,37 @@ func incompletePrefillGrid(cal *gpu.Calibration, user settings) bool {
 	return true
 }
 
-func choosePromptChunk(cal *gpu.Calibration, policy AdmissionPolicy, slots, tokenBudget int) int {
+func choosePromptChunk(cal *gpu.Calibration, policy AdmissionPolicy, slots, tokenBudget int) (int, string) {
 	limit := max(1, tokenBudget-slots)
-	if cal == nil {
-		return min(defaultPromptChunk, limit)
-	}
+	fallback := min(defaultPromptChunk, limit)
 	stalls := make(map[int]time.Duration)
-	for _, measurement := range cal.Prompt {
-		if measurement.Rows > 0 && measurement.Active > 0 && measurement.Active <= slots && measurement.Mixed > 0 {
-			stalls[measurement.Rows] = max(stalls[measurement.Rows], measurement.Mixed)
+	if cal != nil {
+		for _, m := range cal.Prompt {
+			if m.Rows > 0 && m.Active > 0 && m.Active <= slots && m.Mixed > 0 {
+				stalls[m.Rows] = max(stalls[m.Rows], m.Mixed)
+			}
 		}
 	}
-	rows := 0
-	extrapolated := limit
+	rows, estimate, basis := 0, fallback, 0
 	for width, stall := range stalls {
-		if width <= limit && stall <= policy.StallBudget {
-			rows = max(rows, width)
+		if stall <= policy.StallBudget {
+			if width <= limit {
+				rows = max(rows, width)
+			}
+			continue
 		}
-		if stall > policy.StallBudget {
-			extrapolated = min(extrapolated, max(1, int(float64(width)*float64(policy.StallBudget)/float64(stall))))
+		scaled := max(1, int(float64(width)*float64(policy.StallBudget)/float64(stall)))
+		if scaled < estimate || scaled == estimate && width < basis {
+			estimate, basis = scaled, width
 		}
 	}
 	if rows > 0 {
-		return rows
+		return rows, fmt.Sprintf("%d mixed prompt rows took %s within the %s stall budget", rows, stalls[rows].Round(time.Millisecond), policy.StallBudget.Round(time.Millisecond))
 	}
-	return min(defaultPromptChunk, extrapolated)
+	if basis > 0 {
+		return estimate, fmt.Sprintf("estimated %d mixed prompt rows because %d took %s against a %s stall budget", estimate, basis, stalls[basis].Round(time.Millisecond), policy.StallBudget.Round(time.Millisecond))
+	}
+	return fallback, fmt.Sprintf("using the default mixed prompt limit capped at %d rows by the token budget", fallback)
 }
 
 func chooseSpeculation(cal *gpu.Calibration, user settings) (gpu.SpeculativeMode, int) {

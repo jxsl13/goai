@@ -14,18 +14,26 @@ func (r calibrationRun) prompts(cal *Calibration, prefill gpudecode.BatchedLlama
 			break
 		}
 		groups := [][]int32{{r.tokens[0]}, r.sampleTokens(rows)}
+		var prefillEstimate time.Duration
 		prefillStep, err := r.median(estimate, func() (time.Duration, error) {
-			return r.promptSample(prefill, mixed, groups, false)
+			elapsed, err := r.promptSample(prefill, mixed, groups, false)
+			prefillEstimate = elapsed
+			return elapsed, err
 		})
 		if err != nil {
 			return err
 		}
-		if prefillStep == 0 {
+		if prefillStep > 0 {
+			cal.Prompt = append(cal.Prompt, PromptTiming{Rows: rows, Prefill: prefillStep})
+			prefillEstimate = prefillStep
+		} else if capacity < 2 || len(cal.Prompt) != 0 || prefillEstimate <= 0 {
 			break
 		}
-		cal.Prompt = append(cal.Prompt, PromptTiming{Rows: rows, Prefill: prefillStep})
 		if capacity > 1 {
-			mixedRows, estimate := r.mixedProbeSize(rows, prefillStep, decodeStep)
+			// When the first tile cannot finish, use its last sample
+			// only to budget a smaller mixed probe. Never publish a
+			// partial median as a standalone prefill measurement.
+			mixedRows, estimate := r.mixedProbeSize(rows, prefillEstimate, decodeStep)
 			if mixedRows == 0 {
 				break
 			}
@@ -39,7 +47,7 @@ func (r calibrationRun) prompts(cal *Calibration, prefill gpudecode.BatchedLlama
 			if duration == 0 {
 				break
 			}
-			if mixedRows != rows {
+			if prefillStep == 0 || mixedRows != rows {
 				cal.Prompt = append(cal.Prompt, PromptTiming{Rows: mixedRows, Active: 1, Mixed: duration})
 				break
 			}
