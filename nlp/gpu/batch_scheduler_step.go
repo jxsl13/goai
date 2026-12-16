@@ -46,9 +46,8 @@ type promptBatchSequence interface {
 func (s *BatchScheduler) reserve(r *scheduledBatchRequest) gpudecode.BatchSequence {
 	var seq gpudecode.BatchSequence
 	if r.lora != nil {
-		return reserveLoRA(s.dec, r)
-	}
-	if r.mtp {
+		seq = reserveLoRA(s.dec, r)
+	} else if r.mtp {
 		var prompt []int
 		if r.reusePrompt {
 			prompt = r.history
@@ -60,6 +59,9 @@ func (s *BatchScheduler) reserve(r *scheduledBatchRequest) gpudecode.BatchSequen
 		return s.dec.NewSequence()
 	}
 	if seq != nil {
+		if limited, ok := seq.(interface{ setCheckpointLimit(int) }); ok {
+			limited.setCheckpointLimit(s.cfg.MaxCheckpoints)
+		}
 		r.pos = seq.Len()
 		if !r.preempted {
 			r.stream.cached.Store(int64(r.pos))
@@ -113,6 +115,7 @@ type batchIteration struct {
 	prefixOrder       []int
 	prefixShared      []int
 	checkpointSpacing int
+	checkpointLimit   int
 	prefixForks       []promptPrefixFork
 }
 
@@ -147,6 +150,7 @@ func (s *BatchScheduler) run() {
 		concurrentPrefix, _ = s.dec.(concurrentPromptDecoder)
 		if concurrentPrefix != nil && concurrentPrefix.promptForkNeedsLiveState() {
 			step.checkpointSpacing = s.cfg.CheckpointInterval
+			step.checkpointLimit = s.cfg.MaxCheckpoints
 		}
 	}
 	step.mixed, _ = s.dec.(mixedBatchDecoder)
@@ -511,7 +515,7 @@ func (b *batchIteration) canPrefillGreedy(r *scheduledBatchRequest) bool {
 	}
 	// Recurrent prompt reuse needs the state just before the last token.
 	// Keep the separate draft path on its existing verification schedule.
-	if b.checkpointSpacing > 0 && (r.reusePrompt || r.drafts) {
+	if b.checkpointSpacing > 0 && (r.drafts || r.reusePrompt && b.checkpointLimit >= 0) {
 		return false
 	}
 	d, ok := b.mixed.(*batchedMetalDecoder)

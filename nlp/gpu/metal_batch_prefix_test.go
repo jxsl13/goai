@@ -5,6 +5,7 @@ package gpu
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"slices"
@@ -1049,5 +1050,99 @@ func TestMetalPagedQwenBranchCheckpoints(t *testing.T) {
 			ids[39]++
 			check(32)
 		})
+	}
+}
+
+func TestMetalPromptCheckpointLimit(t *testing.T) {
+	if _, err := metalFactory(); err != nil {
+		t.Skip(err)
+	}
+	const ctxSize = 128
+	raw := batchPrefixFixture(t, "qwen35", ctxSize)
+	for _, pool := range []int{0, 4 * ctxSize} {
+		for _, limit := range []int{-1, 1, 2} {
+			t.Run(fmt.Sprintf("pool=%d/limit=%d", pool, limit), func(t *testing.T) {
+				dec, err := NewBatchedMetalFromGGUF(raw, 2, ctxSize, WithMetalKVPoolTokens(pool))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer dec.Close()
+				b := dec.(*batchedMetalDecoder)
+				scheduler, err := newBatchScheduler(dec, BatchSchedulerConfig{MaxCheckpoints: limit})
+				if err != nil {
+					t.Fatal(err)
+				}
+				size := b.model.qwen35StateFloats() * 4
+				// Force more live fork boundaries than the periodic scheduler
+				// would choose, then add a private prompt checkpoint per slot.
+				for slot := range 2 {
+					ids := make([]int, 98)
+					input := make([]int32, len(ids))
+					for i := range ids {
+						ids[i] = 1 + (i+slot)%29
+						input[i] = int32(ids[i])
+					}
+					seq := scheduler.reserve(&scheduledBatchRequest{history: ids, reusePrompt: true, stream: new(BatchStream)}).(*metalBatchSequence)
+					defer seq.Release()
+					for _, end := range []int{32, 64, 96, 97} {
+						if err := b.prefillBatchCache([]gpudecode.BatchSequence{seq}, [][]int32{input[seq.Len():end]}); err != nil {
+							t.Fatal(err)
+						}
+						if end == 97 {
+							seq.RememberPrompt(ids[:end])
+						} else {
+							seq.rememberBlockPrefix(ids[:end])
+						}
+						want := (slot*max(limit, 0) + min(max(limit, 0), end/32)) * size
+						if b.checkpointBytes != want {
+							t.Fatalf("slot %d at %d: used %d bytes, want %d", slot, end, b.checkpointBytes, want)
+						}
+					}
+				}
+				for i, p := range b.prefixes {
+					if (p.state.b != nil) != (limit > 0) {
+						t.Fatalf("slot %d: private checkpoint presence differs from limit", i)
+					}
+					if pool == 0 && limit == 2 && (len(p.blocks) != 1 || p.blocks[0].length != 96) {
+						t.Fatalf("slot %d did not retain the last block", i)
+					}
+				}
+				if pool != 0 && limit == 2 {
+					owners := [2]int{}
+					for e := b.paged.states.Front(); e != nil; e = e.Next() {
+						owners[e.Value.(*metalCachedPage).owner]++
+					}
+					if owners != [2]int{1, 1} {
+						t.Fatalf("shared checkpoints per slot: %v", owners)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestSingleMetalPromptCheckpointsDisabled(t *testing.T) {
+	if _, err := metalFactory(); err != nil {
+		t.Skip(err)
+	}
+	raw := batchPrefixFixture(t, "qwen35", 128)
+	dec, err := NewSingleMetalBatchDecoder(raw, 128)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dec.Close()
+	scheduler, err := newBatchScheduler(dec, BatchSchedulerConfig{MaxCheckpoints: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := []int{1, 2, 3, 4}
+	seq := scheduler.reserve(&scheduledBatchRequest{history: ids, reusePrompt: true, stream: new(BatchStream)})
+	defer seq.Release()
+	if _, err := dec.(gpudecode.BatchedLlamaPrefiller).Prefill([]gpudecode.BatchSequence{seq}, [][]int32{{1, 2, 3}}); err != nil {
+		t.Fatal(err)
+	}
+	seq.(promptBatchSequence).RememberPrompt(ids[:3])
+	if dec.(*singleDecoder).checkpoint != nil {
+		t.Fatal("single slot saved a disabled prompt checkpoint")
 	}
 }

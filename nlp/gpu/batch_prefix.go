@@ -28,11 +28,31 @@ func sharedPromptTokens(a, b []int) int {
 // nextQwenPromptCheckpoint keeps periodic snapshots through long prompts
 // and records the last reusable full page before their private tail.
 func (b *batchIteration) nextQwenPromptCheckpoint(pos, promptEnd int) int {
+	limit := b.checkpointLimit
+	if limit == -1 || limit == 1 {
+		return promptEnd
+	}
 	step := b.checkpointSpacing
-	next := pos + min(step-pos%step, promptEnd-pos)
 	last := promptEnd - promptEnd%sharedPromptBlock
-	if last >= min(step, qwenPromptCheckpointTokens) && last > pos {
-		return min(next, last)
+	if last < min(step, qwenPromptCheckpointTokens) || last <= pos {
+		return promptEnd
+	}
+	next := pos + min(step-pos%step, last-pos)
+	if limit == 0 {
+		return next
+	}
+	// Reserve the prompt checkpoint and any separate last full page.
+	// Skip periodic stops that would be evicted during this same prefill.
+	remaining := limit - 1
+	if last < promptEnd {
+		remaining--
+	}
+	if remaining == 0 {
+		return last
+	}
+	periods := (last - 1) / step
+	if periods > remaining {
+		next = max(next, (periods-remaining+1)*step)
 	}
 	return next
 }

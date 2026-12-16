@@ -158,6 +158,7 @@ type metalBatchSequence struct {
 	cachedBlocks int
 	cachedHash   metalKVHash
 	promptTail   metalPromptTail
+	maxSnapshots int
 	lora         []float32 // adapter scales; nil uses the decoder defaults
 }
 

@@ -109,3 +109,33 @@ func TestCheckpointSpacingSettings(t *testing.T) {
 		}
 	}
 }
+
+func TestContextCheckpointLimit(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		env  string
+		want int
+	}{
+		{nil, "", 32},
+		{nil, "2", 2},
+		{[]string{"-ctxcp", "1"}, "bad", 1},
+		{[]string{"--ctx-checkpoints=0"}, "2", -1},
+		{[]string{"--swa-checkpoints", "4"}, "", 4},
+	} {
+		cfg, err := parseSettings(append([]string{"-m", "fixture.gguf"}, tc.args...), io.Discard, func(name string) (string, bool) {
+			return tc.env, name == "LLAMA_ARG_CTX_CHECKPOINTS" && tc.env != ""
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := plannedSchedulerConfig(cfg, Plan{}).MaxCheckpoints
+		if got != tc.want || len(cfg.compatNotes) != 0 || cfg.userSet["ctx-checkpoints"] != (tc.env != "" || len(tc.args) > 0) {
+			t.Errorf("args %v env %q: limit %d, notes %v, flags %v", tc.args, tc.env, got, cfg.compatNotes, cfg.userSet)
+		}
+	}
+	for _, value := range []string{"-1", "2147483648"} {
+		if _, err := parseSettings([]string{"-m", "fixture.gguf", "--ctx-checkpoints", value}, io.Discard, noEnvironment); err == nil {
+			t.Errorf("accepted checkpoint limit %s", value)
+		}
+	}
+}

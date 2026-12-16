@@ -245,11 +245,16 @@ func (b *batchedMetalDecoder) attachRecurrentPrompt(slot int, prefix []int, key 
 	return best, b.prefixes[source].state.b
 }
 
+func (s *metalBatchSequence) setCheckpointLimit(limit int) { s.maxSnapshots = limit }
+
 func (s *metalBatchSequence) RememberPrompt(tokens []int) {
 	b := s.decoder
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.slots[s.slot] != s || b.prefixes == nil || len(tokens) == 0 || len(tokens) != s.length {
+		return
+	}
+	if s.maxSnapshots < 0 && b.model.qwen35 != nil {
 		return
 	}
 	if b.paged != nil {
@@ -277,7 +282,7 @@ func (s *metalBatchSequence) RememberPrompt(tokens []int) {
 	p.promptMTP = false
 	d := b.model
 	if p.state.b == nil {
-		p.state = b.allocatePrefixState()
+		p.state = s.promptState()
 		if p.state.b == nil {
 			return
 		}
@@ -294,7 +299,7 @@ func (s *metalBatchSequence) rememberBlockPrefix(tokens []int) {
 	b := s.decoder
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.prefixes == nil || b.model == nil || b.model.qwen35 == nil ||
+	if s.maxSnapshots < 0 || b.prefixes == nil || b.model == nil || b.model.qwen35 == nil ||
 		b.slots[s.slot] != s || s.mtp != nil || len(tokens) != s.length {
 		return
 	}
@@ -306,7 +311,7 @@ func (s *metalBatchSequence) rememberBlockPrefix(tokens []int) {
 	if len(p.blocks) > 0 && p.blocks[len(p.blocks)-1].length >= s.length {
 		return
 	}
-	state := b.allocatePrefixState()
+	state := s.promptState()
 	if state.b == nil {
 		return
 	}
@@ -315,6 +320,51 @@ func (s *metalBatchSequence) rememberBlockPrefix(tokens []int) {
 		return
 	}
 	p.blocks = append(p.blocks, metalBlockCheckpoint{length: s.length, state: state})
+}
+
+// promptState reuses a snapshot from this slot at its limit. A shared
+// checkpoint is charged once, to the slot that first saved it.
+func (s *metalBatchSequence) promptState() growBuffer {
+	b := s.decoder
+	if s.maxSnapshots == 0 {
+		return b.allocatePrefixState()
+	}
+	p := &b.prefixes[s.slot]
+	count := len(p.blocks)
+	if p.state.b != nil {
+		count++
+	}
+	if count >= s.maxSnapshots {
+		return p.takePrivateState()
+	}
+	if b.paged != nil && count+b.paged.states.Len() >= s.maxSnapshots {
+		var oldest *metalCachedPage
+		for e := b.paged.states.Front(); e != nil; e = e.Next() {
+			page := e.Value.(*metalCachedPage)
+			if page.owner != s.slot {
+				continue
+			}
+			if oldest == nil {
+				oldest = page
+			}
+			count++
+			if count == s.maxSnapshots {
+				return b.paged.takeCheckpoint(oldest)
+			}
+		}
+	}
+	return b.allocatePrefixState()
+}
+
+func (p *metalSlotPrefix) takePrivateState() growBuffer {
+	if len(p.blocks) > 0 {
+		return p.takeBlock(0)
+	}
+	state := p.state
+	p.state = growBuffer{}
+	p.prompt = nil
+	p.promptMTP = false
+	return state
 }
 
 func (b *batchedMetalDecoder) allocatePrefixState() growBuffer {
@@ -344,14 +394,7 @@ func (b *batchedMetalDecoder) allocatePrefixState() growBuffer {
 		}
 	}
 	if oldest != nil {
-		if len(oldest.blocks) > 0 {
-			return oldest.takeBlock(0)
-		}
-		state := oldest.state
-		oldest.state = growBuffer{}
-		oldest.prompt = nil
-		oldest.promptMTP = false
-		return state
+		return oldest.takePrivateState()
 	}
 	if b.paged != nil && b.paged.states.Len() > 0 {
 		return b.paged.takeCheckpoint(b.paged.states.Front().Value.(*metalCachedPage))

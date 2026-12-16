@@ -4501,3 +4501,40 @@ On a synthetic Metal fixture, changing prefill batch widths changed
 logits by up to 2.87 × 10⁻⁶ without changing the predicted token.
 With identical batch widths the restored and cold logits matched
 exactly for contiguous and paged caches.
+
+### Bounding recurrent prompt checkpoints per slot (#1877)
+
+On `1d086d4e2` the server accepted `-ctxcp 0` but still saved recurrent
+snapshots. The new implementation charges each shared snapshot to its
+creating slot and reuses an existing buffer at the slot limit. The
+decoder's independent 256 MiB budget still applies. The scheduler skips
+periodic stops that would be displaced by later snapshots during the
+same prefill. Disabling prompt checkpoints preserves live prefix forks
+and context-shift state.
+
+Go 1.27.5 on M2 Pro served the preceding Qwen3.5-9B Q4_K_M checkpoint
+with two slots, 2,048 context tokens, `-cms 64`, calibration off and
+speculation off. Repeat the preceding prefix experiment at lengths
+128, 256 and 384 with 96 copies of the final ID instead of 32. Send
+three cached requests per length followed by one uncached control.
+Each cell below shows the mean of the two follow-ups after priming.
+The RSS column is a single process sample from `ps` after the final
+control. It excludes some device allocations and is not peak memory.
+
+| Checkpoint limit | 128 (ms) | 256 (ms) | 384 (ms) | Final RSS (MiB) |
+| --- | ---: | ---: | ---: | ---: |
+| Parent, zero ignored | 429.97 | 430.12 | 431.36 | 776.4 |
+| Zero | 869.77 | 1,492.93 | 1,882.88 | 529.7 |
+| One | 870.06 | 1,496.03 | 1,873.87 | 621.9 |
+| Two | 860.70 | 1,353.45 | 1,710.34 | 737.5 |
+| Three | 430.45 | 429.95 | 431.82 | 784.5 |
+| Default (32) | 426.33 | 429.53 | 431.36 | 774.7 |
+
+Three snapshots retained the common prefix, the next 64-token
+boundary and the final prompt state. Smaller limits missed the common
+prefix in this workload. All 60 revised texts matched the parent.
+[llama-server b13385](https://github.com/ggml-org/llama.cpp/releases/tag/b13385)
+with the same slot count, context, spacing and limit of three reported
+zero prompt reuse and mean follow-up times of 898.45, 1,305.46 and
+1,705.82 ms. All nine comparator texts matched. Checkpoint placement
+differs between the servers, so the results depend on the prompt shape.
