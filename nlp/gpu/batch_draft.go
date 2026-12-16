@@ -66,28 +66,6 @@ func (d *DraftModel) validate(target gpudecode.BatchedLlama) error {
 	return nil
 }
 
-// prefillDraftTarget samples the final prompt row on the target. The
-// draft decoder catches up when the first generated token is consumed.
-func (b *batchIteration) prefillDraftTarget(prefiller gpudecode.BatchedLlamaPrefiller) error {
-	r := b.prefill[0]
-	next, err := prefiller.Prefill(b.seqs, b.groups[:1])
-	if err != nil {
-		return err
-	}
-	r.pos = len(r.history)
-	b.metrics.PrefillTokens += uint64(r.pos - 1)
-	if err := r.ctx.Err(); err != nil {
-		r.finish(err)
-		return nil
-	}
-	if seq, ok := r.seq.(promptBatchSequence); ok && r.reusePrompt {
-		seq.RememberPrompt(r.history)
-		r.promptRemembered = true
-	}
-	b.emitToken(r, int(next[0]), nil, time.Now())
-	return nil
-}
-
 // draftStep drafts up to Max tokens with the draft model, verifies them with
 // one target forward and keeps the draft sequence at the accepted prefix.
 func (b *batchIteration) draftStep(dec gpudecode.BatchedLlama, draft *DraftModel) error {

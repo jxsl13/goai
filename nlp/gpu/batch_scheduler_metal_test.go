@@ -378,3 +378,54 @@ func BenchmarkMetalBatchSchedulerStaggered(b *testing.B) {
 	b.ReportMetric(p(ttft, 99), "ttft_p99_ms")
 	b.ReportMetric(p(itl, 99), "itl_p99_ms")
 }
+
+func TestMetalGreedyPrefillReuse(t *testing.T) {
+	if _, err := metalFactory(); err != nil {
+		t.Skip(err)
+	}
+	raw := batchPrefixFixture(t, "llama", 128)
+	prompt := []int{3, 17, 42, 9, 77}
+	for _, mode := range []SpeculativeMode{SpeculativeOff, SpeculativeAuto} {
+		t.Run(string(mode), func(t *testing.T) {
+			dec, err := NewBatchedQuantMetalFromGGUF(raw, 1, 128)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dec.(*batchedMetalDecoder).shortPrefillTile = len(prompt)
+			var steps []int
+			sch, err := NewBatchScheduler(dec, BatchSchedulerConfig{
+				ReusePrompt: true, Speculative: mode,
+				ObserveDecode: func(d DecodeTiming) { steps = append(steps, d.KVTokens) },
+			})
+			if err != nil {
+				dec.Close()
+				t.Fatal(err)
+			}
+			t.Cleanup(sch.Close)
+			ctx := context.Background()
+			var first int
+			for i, cached := range []int{0, len(prompt) - 1} {
+				stream, err := sch.Submit(ctx, BatchRequest{Prompt: prompt, MaxNew: 1})
+				if err != nil {
+					t.Fatal(err)
+				}
+				token, err := stream.Next(ctx)
+				if err != nil || stream.CachedPromptTokens() != cached {
+					t.Fatalf("request %d reused %d rows, want %d, err %v", i, stream.CachedPromptTokens(), cached, err)
+				}
+				if _, err := stream.Next(ctx); err != io.EOF {
+					t.Fatalf("terminal error %v", err)
+				}
+				if i == 0 {
+					first = token
+				} else if token != first {
+					t.Fatalf("cached token %d, prefill token %d", token, first)
+				}
+			}
+			// Only the cached request used a standalone decode.
+			if !slices.Equal(steps, []int{len(prompt) - 1}) {
+				t.Fatalf("decode timing positions %v", steps)
+			}
+		})
+	}
+}

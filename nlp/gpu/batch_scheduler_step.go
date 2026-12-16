@@ -101,7 +101,6 @@ type batchIteration struct {
 	kvReservations    []pagedKVReservation
 	observeDecode     func(DecodeTiming)
 	draft             *DraftModel
-	draftPrefillLimit int
 	draftWindow       [servingDraftTokens + 1]int
 	draftPrompt       []int32
 	nextPrefill       int
@@ -140,12 +139,6 @@ func (s *BatchScheduler) run() {
 		close(s.done)
 	}()
 	step := &batchIteration{observeDecode: s.cfg.ObserveDecode, draft: s.draft}
-	if d, ok := s.dec.(*batchedMetalDecoder); ok && s.draft != nil {
-		step.draftPrefillLimit = d.shortPrefillTile
-		if s.draft.PrefillChunk > 0 {
-			step.draftPrefillLimit = min(step.draftPrefillLimit, s.draft.PrefillChunk)
-		}
-	}
 	prefiller, _ := s.dec.(gpudecode.BatchedLlamaPrefiller)
 	packing, _ := s.dec.(interface{ spreadsPrefill() bool })
 	spreadPrefill := packing != nil && packing.spreadsPrefill()
@@ -492,10 +485,8 @@ func (b *batchIteration) build(running []*scheduledBatchRequest, budget, prefill
 			n = min(n, 1+(remaining-1)/pending)
 			pending--
 		}
-		// A short, solitary greedy prompt can produce the first token
-		// in prefill. Keep both target and draft within one batch each.
-		if r.drafts && len(running) == 1 && r.pos == 0 && n < remaining &&
-			n+1 == len(r.history) && len(r.history) == r.promptLen && r.promptLen <= b.draftPrefillLimit {
+		// Include the sampling row only if the entire initial prompt fits.
+		if len(running) == 1 && n < remaining && n+1 == r.promptLen && b.canPrefillGreedy(r) {
 			n++
 		}
 		b.prefill = append(b.prefill, r)
@@ -503,6 +494,43 @@ func (b *batchIteration) build(running []*scheduledBatchRequest, budget, prefill
 		remaining -= n
 		b.nextPrefill = j + 1
 	}
+}
+
+func (r *scheduledBatchRequest) greedy() bool {
+	return r.logprobs < 0 && len(r.logitBias) == 0 && (r.sampler == nil || fastGreedySampler(r.sampler))
+}
+
+func (b *batchIteration) canPrefillGreedy(r *scheduledBatchRequest) bool {
+	if r.pos != 0 || r.promptLen != len(r.history) || r.end <= r.promptLen || r.mtp {
+		return false
+	}
+	if r.drafts && b.draft.PrefillChunk > 0 && r.promptLen > b.draft.PrefillChunk {
+		return false
+	}
+	d, ok := b.mixed.(*batchedMetalDecoder)
+	return ok && d.predictPrompt(r.promptLen, r.drafts) && r.greedy()
+}
+
+// prefillGreedy samples the final prompt row. Keep prefill time out of
+// the ordinary decode measurements used by admission and prompt lookup.
+func (b *batchIteration) prefillGreedy(prefiller gpudecode.BatchedLlamaPrefiller) error {
+	r := b.prefill[0]
+	next, err := prefiller.Prefill(b.seqs, b.groups[:1])
+	if err != nil {
+		return err
+	}
+	r.pos = len(r.history)
+	b.metrics.PrefillTokens += uint64(r.pos - 1)
+	if err := r.ctx.Err(); err != nil {
+		r.finish(err)
+		return nil
+	}
+	if seq, ok := r.seq.(promptBatchSequence); ok && r.reusePrompt {
+		seq.RememberPrompt(r.history)
+		r.promptRemembered = true
+	}
+	b.emitToken(r, int(next[0]), nil, time.Now())
+	return nil
 }
 
 // cacheBatchPrompts appends prompt rows whose logits will never be sampled.
@@ -525,7 +553,7 @@ func (b *batchIteration) execute(dec gpudecode.BatchedLlama, prefiller gpudecode
 		}
 	}
 	if solo && len(b.prefill) == 1 && len(b.groups[0]) == len(b.prefill[0].history) {
-		return b.prefillDraftTarget(prefiller)
+		return b.prefillGreedy(prefiller)
 	}
 	rows := len(b.ready)
 	greedy := true
@@ -536,7 +564,7 @@ func (b *batchIteration) execute(dec gpudecode.BatchedLlama, prefiller gpudecode
 				r.promptRemembered = true
 			}
 		}
-		if r.pos+1 == len(r.history) && (r.logprobs >= 0 || len(r.logitBias) != 0 || r.sampler != nil && !fastGreedySampler(r.sampler)) {
+		if r.pos+1 == len(r.history) && !r.greedy() {
 			greedy = false
 		}
 	}

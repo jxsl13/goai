@@ -370,6 +370,13 @@ func (b *batchedMetalDecoder) prefillBatchCache(active []gpudecode.BatchSequence
 	return err
 }
 
+// At 33 rows the mapped projection splits a full 32-row batch into
+// two smaller passes. Only a separate draft model saves enough work
+// on the first step to offset that split on M2 Pro.
+func (b *batchedMetalDecoder) predictPrompt(rows int, drafting bool) bool {
+	return rows <= b.shortPrefillTile && (drafting || rows != 33)
+}
+
 // Keep full and aligned batches on the wide matrix path. For a
 // partial first prompt, short projections avoid expanding every weight.
 func (b *batchedMetalDecoder) initialPrefillTile(rows int) int {

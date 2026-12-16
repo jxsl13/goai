@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jxsl13/goai/backend/gpudecode"
+	"github.com/jxsl13/goai/nlp"
 )
 
 type schedulerTestSequence struct {
@@ -221,6 +222,54 @@ func TestBatchSchedulerRecomputePreemption(t *testing.T) {
 	}
 	if _, err := first.Next(ctx); err != io.EOF {
 		t.Fatalf("resumed stream terminal error = %v", err)
+	}
+}
+
+func TestMetalPredictPrompt(t *testing.T) {
+	d := &batchedMetalDecoder{shortPrefillTile: 64}
+	for _, rows := range []int{2, 32, 33, 34, 64, 65} {
+		if d.predictPrompt(rows, false) != (rows <= 64 && rows != 33) || d.predictPrompt(rows, true) != (rows <= 64) {
+			t.Errorf("unexpected prefill policy for %d rows", rows)
+		}
+	}
+}
+
+func TestGreedyPrefillSamplingRow(t *testing.T) {
+	request := func() *scheduledBatchRequest {
+		return &scheduledBatchRequest{
+			history: []int{1, 2, 3, 4}, promptLen: 4, end: 6, logprobs: -1,
+			stream: &BatchStream{tokens: make(chan BatchToken, 1)},
+		}
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(*scheduledBatchRequest)
+		rows   int
+	}{
+		{"ordinary", nil, 4},
+		{"lookup", func(r *scheduledBatchRequest) { r.lookup = new(promptLookupGate) }, 4},
+		{"sampling", func(r *scheduledBatchRequest) { r.sampler = &nlp.Sampler{Temperature: 1} }, 3},
+		{"scores", func(r *scheduledBatchRequest) { r.logprobs = 0 }, 3},
+		{"bias", func(r *scheduledBatchRequest) { r.logitBias = map[int]float32{1: 2} }, 3},
+		{"mtp", func(r *scheduledBatchRequest) { r.mtp = true }, 3},
+		{"partial", func(r *scheduledBatchRequest) { r.pos = 1 }, 2},
+		{"full context", func(r *scheduledBatchRequest) { r.end = 4; r.deferredTokens = 2 }, 3},
+		{"resumed", func(r *scheduledBatchRequest) { r.promptLen = 3 }, 3},
+	} {
+		r := request()
+		if tc.change != nil {
+			tc.change(r)
+		}
+		b := batchIteration{mixed: &batchedMetalDecoder{shortPrefillTile: 4}}
+		b.build([]*scheduledBatchRequest{r}, 4, 4, 4, true, false, 8)
+		if got := len(b.groups[0]); got != tc.rows {
+			t.Errorf("%s: built %d rows, want %d", tc.name, got, tc.rows)
+		}
+	}
+	b := batchIteration{mixed: &batchedMetalDecoder{shortPrefillTile: 4}}
+	b.build([]*scheduledBatchRequest{request(), request()}, 8, 8, 8, true, false, 8)
+	if len(b.prefill) != 2 || len(b.groups[0]) != 3 || len(b.groups[1]) != 3 {
+		t.Fatalf("concurrent prompts must reserve their sampling rows: %v", b.groups)
 	}
 }
 
