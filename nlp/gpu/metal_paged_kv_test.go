@@ -1154,3 +1154,102 @@ func TestMetalPagedLiveTailAfterGreedyPrefill(t *testing.T) {
 	appendRows([]int32{9, 8, 7})
 	check(ids, 0)
 }
+
+func TestMetalColdPromptTail(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires paged Metal KV")
+	}
+	const limit = 96
+	raw := batchPrefixFixture(t, "llama", limit)
+	for _, tc := range []struct {
+		name string
+		rows int
+		q8   bool
+	}{
+		{"first page", 14, false}, {"partial", 46, false}, {"q8", 46, true}, {"last row", 63, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := []MetalBatchOption{WithMetalKVPoolTokens(3 * limit)}
+			if tc.q8 {
+				opts = append(opts, WithMetalKVQ8())
+			}
+			dec, err := NewBatchedMetalFromGGUF(raw, 3, limit, opts...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s, err := newBatchScheduler(dec, BatchSchedulerConfig{ReusePrompt: true, Speculative: SpeculativeOff})
+			if err != nil {
+				dec.Close()
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			prompt := make([]int, tc.rows+1)
+			for i := range prompt {
+				prompt[i] = 1 + i%29
+			}
+			// Start all requests before the scheduler runs. They share the
+			// prefill but need separate writable pages for the last token.
+			var streams [3]*BatchStream
+			for i := range streams {
+				prompt[tc.rows] = 41 + i
+				streams[i], err = s.Submit(ctx, BatchRequest{Prompt: prompt, MaxNew: 1})
+				if err != nil {
+					dec.Close()
+					t.Fatal(err)
+				}
+			}
+			go s.run()
+			defer s.Close()
+			for i, stream := range streams {
+				if _, err := stream.Next(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := stream.Next(ctx); err != io.EOF {
+					t.Fatal(err)
+				}
+				want := 0
+				if i > 0 {
+					want = tc.rows
+				}
+				if got := stream.CachedPromptTokens(); got != want {
+					t.Fatalf("request %d reused %d rows, want %d", i, got, want)
+				}
+			}
+			s.Close()
+			m := s.Metrics()
+			if m.PrefillTokens != uint64(tc.rows) || m.PrefillTokensReused != uint64(tc.rows*2) || m.PrefixCacheHits != 2 {
+				t.Fatalf("unexpected prompt work: %+v", m)
+			}
+		})
+	}
+}
+
+func TestMetalColdTailWithoutSparePage(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires paged Metal KV")
+	}
+	const page = metalKVPageTokens
+	raw := batchPrefixFixture(t, "llama", 2*page)
+	dec, err := NewBatchedMetalFromGGUF(raw, 2, 2*page, WithMetalKVPoolTokens(2*page))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dec.Close()
+	b := dec.(*batchedMetalDecoder)
+	history := make([]int, page+9)
+	source := &scheduledBatchRequest{seq: b.NewSequence(), history: history, pos: len(history) - 1, reusePrompt: true}
+	target := &scheduledBatchRequest{seq: b.NewSequence(), history: history, reusePrompt: true, stream: new(BatchStream)}
+	if err := b.prefillBatchCache([]gpudecode.BatchSequence{source.seq}, [][]int32{make([]int32, source.pos)}); err != nil {
+		t.Fatal(err)
+	}
+	var step batchIteration
+	for range 2 {
+		if err := step.sharePromptPrefixes(b, []*scheduledBatchRequest{source, target}); err != nil {
+			t.Fatal(err)
+		}
+		if target.pos != page || target.seq.Len() != page || target.stream.CachedPromptTokens() != page || step.metrics.PrefillTokensReused != page || step.metrics.PrefixCacheHits != 1 {
+			t.Fatalf("fallback claimed uncommitted rows: pos=%d length=%d metrics=%+v", target.pos, target.seq.Len(), step.metrics)
+		}
+	}
+}

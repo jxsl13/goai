@@ -87,9 +87,13 @@ func TestBatchRequestCachePromptOverridesScheduler(t *testing.T) {
 	}
 }
 
-type cachePolicyForks struct{ count int }
+type cachePolicyForks struct {
+	count int
+	tails bool
+}
 
 func (*cachePolicyForks) promptLoRADefaults() []float32  { return nil }
+func (d *cachePolicyForks) canForkPromptTail() bool      { return d.tails }
 func (*cachePolicyForks) promptForkNeedsLiveState() bool { return false }
 func (d *cachePolicyForks) forkPromptPrefixes(forks []promptPrefixFork) error {
 	d.count += len(forks)
@@ -116,6 +120,39 @@ func TestColdRequestsNeitherGiveNorReceiveConcurrentPrefixes(t *testing.T) {
 			}
 			if d.count != spec.copies || target.pos != 32*spec.copies {
 				t.Fatalf("copied %d prefixes, target position is %d", d.count, target.pos)
+			}
+		})
+	}
+}
+
+func TestConcurrentPromptTailPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*scheduledBatchRequest, *scheduledBatchRequest)
+		want   int
+	}{
+		{"matching", nil, 14},
+		{"different sampling row", func(_, r *scheduledBatchRequest) { r.history[14]++ }, 14},
+		{"different tail", func(_, r *scheduledBatchRequest) { r.history[13]++ }, 0},
+		{"uncached source", func(r, _ *scheduledBatchRequest) { r.reusePrompt = false }, 0},
+		{"uncached target", func(_, r *scheduledBatchRequest) { r.reusePrompt = false }, 0},
+		{"different adapter", func(_, r *scheduledBatchRequest) { r.lora = []float32{1} }, 0},
+		{"mtp", func(r, _ *scheduledBatchRequest) { r.mtp = true }, 0},
+		{"unfinished longer source", func(r, _ *scheduledBatchRequest) { r.history = append(r.history, 1); r.pos = 5 }, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := &scheduledBatchRequest{history: make([]int, 15), pos: 14, reusePrompt: true, stream: new(BatchStream)}
+			target := &scheduledBatchRequest{history: make([]int, 15), reusePrompt: true, stream: new(BatchStream)}
+			if tc.change != nil {
+				tc.change(source, target)
+			}
+			var step batchIteration
+			dec := &cachePolicyForks{tails: true}
+			if err := step.sharePromptPrefixes(dec, []*scheduledBatchRequest{source, target}); err != nil {
+				t.Fatal(err)
+			}
+			if target.pos != tc.want || target.stream.CachedPromptTokens() != tc.want || len(step.prefillWait) > 0 && step.prefillWait[1] {
+				t.Fatalf("reused %d rows, want %d, waits %v", target.pos, tc.want, step.prefillWait)
 			}
 		})
 	}
