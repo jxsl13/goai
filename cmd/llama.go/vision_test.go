@@ -3,10 +3,13 @@ package main
 import (
 	"context"
 	"errors"
-	"github.com/jxsl13/goai/nlp/serve"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/jxsl13/goai/nlp/serve"
 )
 
 func TestMMProjSettings(t *testing.T) {
@@ -95,5 +98,24 @@ func TestImageAdmissionCancellation(t *testing.T) {
 	}
 	if len(e.slot) != 0 {
 		t.Fatal("failed admission kept the image slot")
+	}
+}
+
+func TestMediaPathSettings(t *testing.T) {
+	parse := func(args ...string) (settings, error) {
+		return parseSettings(append([]string{"-m", "fixture.gguf"}, args...), io.Discard, func(string) (string, bool) { return "", false })
+	}
+	dir := t.TempDir()
+	if cfg, err := parse("--media-path", dir); err != nil || cfg.mediaPath != dir || len(cfg.compatNotes) != 0 {
+		t.Fatalf("--media-path: %q %q, %v", cfg.mediaPath, cfg.compatNotes, err)
+	}
+	file := filepath.Join(dir, "x.png")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{file, filepath.Join(dir, "missing")} {
+		if _, err := parse("--media-path", path); err == nil || !strings.Contains(err.Error(), "not a directory") {
+			t.Errorf("%s: %v", path, err)
+		}
 	}
 }

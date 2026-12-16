@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- `llama.go --media-path` serves `file://` image URLs relative to a directory, as llama-server does; `serve.Vision.Media` reads them from an `fs.FS` (an `os.Root` in llama.go, so links cannot leave it) (#1877).
+
 - `nlp/serve` chat replies to a prompt that ends with a closed, empty thinking block (Qwen's `enable_thinking: false`) start their content after the leading whitespace, and with `reasoning_format: none` carry the prompt's block, as llama-server does (#1877).
 - Images: `llama.go --mmproj` (`-mm`, `--no-mmproj`, `--mmproj-offload`/`--no-mmproj-offload`) answers about one image per chat request with Qwen3.5 models, as llama-server does; `serve.Config.Vision` (`serve.Vision`, `serve.ImageEngine`, `serve.ImageRequest`) accepts OpenAI `image_url` parts with base64 data URLs, `serve.ErrInvalidRequest` maps engine errors to 400, and `gpu.GenerateQwen35Image` generates from an image with a token sampler (#1877).
 

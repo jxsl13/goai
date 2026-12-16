@@ -274,10 +274,22 @@ func loadServeModel(ctx context.Context, raw *gguf.RawFileHandle, modelPath stri
 						return model, nil, props, visionErr
 					}
 					model.Vision = &serve.Vision{Engine: images, Start: qwenVisionStart, End: qwenVisionEnd}
+					var media *os.Root
+					if cfg.mediaPath != "" {
+						if media, err = os.OpenRoot(cfg.mediaPath); err != nil {
+							images.close()
+							engine.close(false)
+							return model, nil, props, fmt.Errorf("llama.go: --media-path: %w", err)
+						}
+						model.Vision.Media = media.FS()
+					}
 					props.Modalities.Vision = true
 					release = func(drain bool) {
 						engine.close(drain)
 						images.close()
+						if media != nil {
+							media.Close()
+						}
 					}
 				}
 				if engine.admission != nil {

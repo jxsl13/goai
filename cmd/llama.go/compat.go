@@ -211,7 +211,6 @@ var llamaServerCompat = []compatFlag{
 	ign("llama.go does not send SSE keep-alive comments", true, "sse-ping-interval"),
 	ign(whyCPU, true, "threads-http"),
 	rej("slot save and restore are not supported", true, "slot-save-path"),
-	rej(whyMultimod, true, "media-path"),
 	ign(whyMultimod, false, "media-allow-private-urls"),
 	rej(whyRouter, true, "models-dir"),
 	rej(whyRouter, true, "models-preset"),
