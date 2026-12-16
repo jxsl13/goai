@@ -155,6 +155,8 @@ type Config struct {
 	// Vision, when present, accepts one image per chat request
 	// (llama-server's --mmproj); it needs Engine and Template.
 	Vision *Vision
+	// Audio accepts a WAV recording in a chat message.
+	Audio *Audio
 	// Metrics, when present, reports scheduler state for /metrics.
 	Metrics func() gpu.BatchMetrics
 	// DisableMetrics returns HTTP 501 from /metrics instead of exposing counters.
@@ -322,6 +324,22 @@ func New(cfg Config) (http.Handler, error) {
 		}
 		copied := *v
 		cfg.Vision = &copied
+	}
+	if a := cfg.Audio; a != nil {
+		if a.Engine == nil || cfg.Engine == nil || cfg.Template == nil || a.MaxBytes < 0 {
+			return nil, fmt.Errorf("serve: audio needs an audio engine, a text engine and a chat template")
+		}
+		copied := *a
+		if id := a.TranscriptStart; id != nil {
+			if *id < 0 || *id >= cfg.Vocabulary {
+				return nil, fmt.Errorf("serve: invalid audio transcript token")
+			}
+			copied.TranscriptStart = new(*id)
+		}
+		if copied.MaxBytes == 0 {
+			copied.MaxBytes = 32 << 20
+		}
+		cfg.Audio = &copied
 	}
 	cfg.LoRA = slices.Clone(cfg.LoRA)
 	if len(cfg.LoRA) != 0 && cfg.Engine == nil {

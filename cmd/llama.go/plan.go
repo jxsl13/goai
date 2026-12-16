@@ -161,7 +161,7 @@ func MakePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, us
 			float64(host.HostAvailable)/float64(gib), float64(max(0, host.MetalBudget-host.MetalAllocated))/float64(gib), float64(margin)/float64(gib))
 	}
 	if user.planning.vision.fixed != 0 {
-		plan.Reasons = append(plan.Reasons, fmt.Sprintf("reserved %.2f GiB for --mmproj and one image decoder with %d tokens of F16 KV", float64(budget-request.Budget)/float64(gib), capacity.Context))
+		plan.Reasons = append(plan.Reasons, fmt.Sprintf("reserved %.2f GiB for --mmproj and one media decoder with %d tokens of F16 KV", float64(budget-request.Budget)/float64(gib), capacity.Context))
 		budget = request.Budget
 	}
 	// On M2 Pro the first standalone sample is slower than the default
@@ -468,7 +468,7 @@ search:
 		}
 	}
 	if user.planning.vision.fixed != 0 {
-		return gpu.MetalMemoryRequest{}, gpu.MetalMemoryCapacity{}, fmt.Errorf("llama.go: text and --mmproj image engines do not fit together: %w", last)
+		return gpu.MetalMemoryRequest{}, gpu.MetalMemoryCapacity{}, fmt.Errorf("llama.go: text and --mmproj media engines do not fit together: %w", last)
 	}
 	// A failure before even one page fits still needs the entire
 	// minimum context when reporting how much memory to free.

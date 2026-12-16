@@ -23,6 +23,7 @@ type visionRecorder interface {
 	gpudecode.Recorder
 	VisionAttention(q, k, v, out gpudecode.Buffer, rows, heads, dim int, scale float32) error
 	VisionRotary(queries, keys, angles gpudecode.Buffer, rows, heads, kvHeads, dim, half int) error
+	BiasGELU(x, b, o gpudecode.Buffer, rows, n int) error
 	BiasGELUTanh(x, b, o gpudecode.Buffer, rows, n int) error
 }
 
@@ -96,11 +97,8 @@ func (m *Encoder) recordBlocks(ctx *backend.Context, raw *gguf.RawFileHandle, x 
 		return false, nil
 	}
 	for _, l := range m.Blocks {
-		if l.ExactGELU {
-			return false, nil
-		}
 		for _, p := range l.projections() {
-			if p.Weight.QT != gguf.F16 {
+			if p.Weight.QT != gguf.F16 && !(l.ExactGELU && p.Weight.QT == gguf.BF16) {
 				return false, nil
 			}
 		}
@@ -157,10 +155,13 @@ func (m *Encoder) recordBlocks(ctx *backend.Context, raw *gguf.RawFileHandle, x 
 	norm := func(l *nn.LayerNorm) error {
 		return r.LayerNorm(stream, weights.vectors[l.Gamma], weights.vectors[l.Beta], tmp, rows, width, float32(l.Eps))
 	}
-	project := func(l Linear, in, out gpudecode.Buffer, gelu bool) error {
+	project := func(l Linear, in, out gpudecode.Buffer, gelu, exact bool) error {
 		w, b := weights.matrices[l.Weight], weights.vectors[l.Bias]
 		if err := r.QMatMulResident(in, w, out, rows); err != nil {
 			return err
+		}
+		if gelu && exact {
+			return r.BiasGELU(out, b, out, rows, l.Weight.Out)
 		}
 		if gelu {
 			return r.BiasGELUTanh(out, b, out, rows, l.Weight.Out)
@@ -169,7 +170,7 @@ func (m *Encoder) recordBlocks(ctx *backend.Context, raw *gguf.RawFileHandle, x 
 	}
 	residual := func(l Linear, in gpudecode.Buffer) error {
 		// Q is dead after attention and can hold either residual projection.
-		if err := project(l, in, q, false); err != nil {
+		if err := project(l, in, q, false, false); err != nil {
 			return err
 		}
 		return r.Binary(stream, q, stream, gpudecode.BinaryAdd)
@@ -181,7 +182,7 @@ func (m *Encoder) recordBlocks(ctx *backend.Context, raw *gguf.RawFileHandle, x 
 		}
 		destinations := [...]gpudecode.Buffer{q, k, v}
 		if l.QKV.Weight != nil {
-			if err := project(l.QKV, tmp, packed, false); err != nil {
+			if err := project(l.QKV, tmp, packed, false, false); err != nil {
 				return err
 			}
 			for j, dst := range destinations {
@@ -191,7 +192,7 @@ func (m *Encoder) recordBlocks(ctx *backend.Context, raw *gguf.RawFileHandle, x 
 			}
 		} else {
 			for j, proj := range [...]Linear{l.Q, l.K, l.V} {
-				if err := project(proj, tmp, destinations[j], false); err != nil {
+				if err := project(proj, tmp, destinations[j], false, false); err != nil {
 					return err
 				}
 			}
@@ -210,7 +211,7 @@ func (m *Encoder) recordBlocks(ctx *backend.Context, raw *gguf.RawFileHandle, x 
 		if err := norm(l.FFNNorm); err != nil {
 			return err
 		}
-		if err := project(l.Up, tmp, ff, true); err != nil {
+		if err := project(l.Up, tmp, ff, true, l.ExactGELU); err != nil {
 			return err
 		}
 		return residual(l.Down, ff)

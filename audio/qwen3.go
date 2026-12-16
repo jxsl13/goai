@@ -111,6 +111,12 @@ func (p *Qwen3Projector) load() error {
 // OutputWidth reports the required language-model embedding width.
 func (p *Qwen3Projector) OutputWidth() int { return p.down.Weight.Out }
 
+// Qwen3Tokens reports how many rows a Qwen3-ASR projector emits for
+// the given number of 16 kHz samples. Sub-hop recordings have no rows.
+func Qwen3Tokens(samples int) int {
+	return qwenAudioRows(max(0, samples) / hop)
+}
+
 // Project encodes normalized mono 16 kHz samples into float32 rows in
 // chronological order. Each 800-frame window attends independently.
 func (p *Qwen3Projector) Project(ctx *backend.Context, samples []float32) (*tensor.Tensor, error) {

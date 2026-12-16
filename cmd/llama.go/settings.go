@@ -55,7 +55,7 @@ type settings struct {
 	// slotsEndpoint serves GET /slots; propsEndpoint accepts POST /props.
 	slotsEndpoint, propsEndpoint              bool
 	contextShift                              bool   // --context-shift
-	mmproj                                    string // --mmproj, the vision projector GGUF
+	mmproj                                    string // --mmproj, the media projector GGUF
 	mmprojOffload                             bool   // run the projector on Metal
 	mmprojURL                                 string // --mmproj-url
 	mmprojAuto, noMMProj                      bool   // fetch a -hf repo's projector; --no-mmproj
@@ -185,25 +185,25 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	fs.IntVar(&keep, "keep", 0, "prompt tokens after BOS a context shift keeps (-1 = all)")
 	fs.StringVar(&cfg.mediaPath, "media-path", "", "directory for file:// image URLs with relative paths")
 	fs.BoolVar(&cfg.mediaAllowPrivate, "media-allow-private-urls", false, "allow http(s) image URLs that point to local or private addresses")
-	fs.StringVar(&cfg.mmproj, "mmproj", "", "vision projector GGUF; chat messages may then carry one image (Qwen3.5)")
-	fs.BoolFunc("no-mmproj", "load no vision projector", func(value string) error {
+	fs.StringVar(&cfg.mmproj, "mmproj", "", "projector GGUF for a chat image or a Qwen3-ASR recording")
+	fs.BoolFunc("no-mmproj", "load no media projector", func(value string) error {
 		disabled, err := strconv.ParseBool(value)
 		if err == nil && disabled {
 			cfg.mmproj, cfg.mmprojURL, cfg.noMMProj = "", "", true
 		}
 		return err
 	})
-	fs.StringVar(&cfg.mmprojURL, "mmproj-url", "", "HTTP(S) URL of a vision projector GGUF, downloaded into the model cache")
-	fs.BoolVar(&cfg.mmprojAuto, "mmproj-auto", true, "with --hf-repo, also download the repo's vision projector for a Qwen3.5 model")
-	fs.BoolFunc("no-mmproj-auto", "do not download a --hf-repo's vision projector", func(value string) error {
+	fs.StringVar(&cfg.mmprojURL, "mmproj-url", "", "HTTP(S) URL of a media projector GGUF, downloaded into the model cache")
+	fs.BoolVar(&cfg.mmprojAuto, "mmproj-auto", true, "discover a supported repository projector or a matching local Qwen3-ASR projector")
+	fs.BoolFunc("no-mmproj-auto", "disable automatic projector selection", func(value string) error {
 		disabled, err := strconv.ParseBool(value)
 		if err == nil {
 			cfg.mmprojAuto = !disabled
 		}
 		return err
 	})
-	fs.BoolVar(&cfg.mmprojOffload, "mmproj-offload", true, "run the vision projector on Metal")
-	fs.BoolFunc("no-mmproj-offload", "run the vision projector on the CPU", func(value string) error {
+	fs.BoolVar(&cfg.mmprojOffload, "mmproj-offload", true, "run the media projector on Metal")
+	fs.BoolFunc("no-mmproj-offload", "run the media projector on the CPU", func(value string) error {
 		disabled, err := strconv.ParseBool(value)
 		if err == nil {
 			cfg.mmprojOffload = !disabled
@@ -865,8 +865,8 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	if cfg.generation.Keep < -1 {
 		return cfg, fmt.Errorf("llama.go: --keep must be at least -1")
 	}
-	if (cfg.mmproj != "" || cfg.mmprojURL != "") && (cfg.cpuOnly || cfg.embedding) {
-		return cfg, fmt.Errorf("llama.go: --mmproj needs Metal generation")
+	if (cfg.mmproj != "" || cfg.mmprojURL != "") && cfg.embedding {
+		return cfg, fmt.Errorf("llama.go: --mmproj requires generation")
 	}
 	if cfg.mediaPath != "" {
 		if info, err := os.Stat(cfg.mediaPath); err != nil || !info.IsDir() {
@@ -896,9 +896,6 @@ func (cfg settings) validateNoAdapters() error {
 func (cfg settings) validateCPUSettings() error {
 	if cfg.cacheDisk != "" {
 		return fmt.Errorf("llama.go: --cache-disk requires paged Metal generation")
-	}
-	if cfg.mmproj != "" || cfg.mmprojURL != "" {
-		return fmt.Errorf("llama.go: --mmproj needs Metal generation")
 	}
 	if cfg.contextShift {
 		return fmt.Errorf("llama.go: --context-shift needs Metal generation")

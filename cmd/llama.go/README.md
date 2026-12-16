@@ -352,6 +352,45 @@ while a zero window means the whole history in GoAI. Use `--repeat-penalty 1`.
 `TestLlamaServerFlagsClassified` checks the table against the saved
 `llama-server --help` output in `testdata/`.
 
+## Speech input
+
+For Qwen3-ASR, place the [matching model and audio projector](../../audio/README.md)
+in the same directory. With one local `mmproj-<general.name>-*.gguf`
+sibling the server discovers the projector automatically. Use `--mmproj`
+to choose among multiple files, or `--no-mmproj` to disable media.
+Repository models use the same sibling resolution as vision projectors.
+The CPU path supports Qwen3-ASR with `-ngl 0`. Use `--no-mmproj-offload`
+to run just the projector on CPU while keeping the decoder on Metal.
+
+```sh
+go run ./cmd/llama.go -m Qwen3-ASR-0.6B-Q8_0.gguf --alias asr
+```
+
+Send one base64 WAV in a user message. The request body limit is 32 MiB.
+The server downmixes and resamples to 16 kHz. MP3, multiple clips, mixed
+image/audio messages and audio log probabilities are unsupported.
+
+```python
+import base64
+import json
+import urllib.request
+from pathlib import Path
+
+wav = base64.b64encode(Path("jfk.wav").read_bytes()).decode("ascii")
+part = {"type": "input_audio", "input_audio": {"format": "wav", "data": wav}}
+body = {"model": "asr", "messages": [{"role": "user", "content": [part]}],
+        "temperature": 0, "max_tokens": 80}
+request = urllib.request.Request("http://127.0.0.1:9931/v1/chat/completions",
+                                 json.dumps(body).encode(), {"Content-Type": "application/json"})
+with urllib.request.urlopen(request) as response:
+    print(json.load(response)["choices"][0]["message"]["content"])
+```
+
+`GET /props` reports `modalities.audio`. Both streamed and collected
+responses omit the generated language header through `<asr_text>` by
+default. Usage counts include the header and the projected audio rows.
+Use `--special` for raw control text.
+
 ## Images
 
 With `--mmproj FILE` (`-mm`, `LLAMA_ARG_MMPROJ`), a Qwen3.5 or Gemma 3 model
@@ -404,10 +443,8 @@ addresses are refused. `--media-allow-private-urls`
 Image projection and generation run one request at a time on a separate
 sequence that shares the mapped weights. Text requests use the
 batched engine. Chat requests can carry up to 32 MiB of JSON. Images
-are limited to 50 million pixels. The projector and that sequence's cache are not part of the memory
-plan (about 0.9 GB more for Qwen3.5-2B at `-c 4096`). One image per request
-is supported, only in user messages. `logprobs` is refused, and audio and
-video are not supported.
+are limited to 50 million pixels. One image per request is supported,
+only in user messages. Image log probabilities and video are unsupported.
 
 ## Context shift
 

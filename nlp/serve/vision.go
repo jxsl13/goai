@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"fmt"
 	"image"
 	_ "image/gif"  // decode GIF image parts
@@ -61,16 +60,6 @@ type ImageEngine interface {
 	SubmitImage(context.Context, ImageRequest) (Stream, error)
 }
 
-// imageSentinel marks an image in rendered chat text. It is not a control
-// token, and chat text that contains it is refused.
-const imageSentinel = "⁣goai-image⁣"
-
-// imageInput is the image of a prepared request and the prompt after it.
-type imageInput struct {
-	image  image.Image
-	suffix []int
-}
-
 func (v *Vision) maxBytes() int64 {
 	if v.MaxBytes > 0 {
 		return v.MaxBytes
@@ -83,58 +72,6 @@ func (v *Vision) maxPixels() int {
 		return v.MaxPixels
 	}
 	return 50_000_000
-}
-
-// messageContent marks the image position without decoding pixels.
-// Validate the image count and message roles before allocating an image.
-func (s *server) messageContent(raw json.RawMessage) (string, *string, error) {
-	if len(raw) == 0 || raw[0] != '[' {
-		text, err := messageText(raw)
-		if strings.Contains(text, imageSentinel) {
-			return "", nil, fmt.Errorf("text contains a reserved marker")
-		}
-		return text, nil, err
-	}
-	var parts []struct {
-		Type     string  `json:"type"`
-		Text     *string `json:"text"`
-		ImageURL *struct {
-			URL    string `json:"url"`
-			Detail string `json:"detail"`
-		} `json:"image_url"`
-	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&parts); err != nil {
-		return "", nil, fmt.Errorf("expected content parts: %w", err)
-	}
-	var joined strings.Builder
-	var url *string
-	for _, part := range parts {
-		switch {
-		case part.Type == "text" && part.Text != nil && part.ImageURL == nil:
-			if strings.Contains(*part.Text, imageSentinel) {
-				return "", nil, fmt.Errorf("text contains a reserved marker")
-			}
-			joined.WriteString(*part.Text)
-		case part.Type == "image_url" && part.ImageURL != nil && part.Text == nil:
-			if s.cfg.Vision == nil {
-				return "", nil, fmt.Errorf("image input is not supported; start the server with a multimodal projector (--mmproj)")
-			}
-			if url != nil {
-				return "", nil, fmt.Errorf("only one image per request is supported")
-			}
-			url = &part.ImageURL.URL
-			joined.WriteString(imageSentinel)
-		default:
-			return "", nil, fmt.Errorf("only text and image_url parts are supported")
-		}
-	}
-	content := joined.String()
-	if url == nil && strings.Contains(content, imageSentinel) {
-		return "", nil, fmt.Errorf("text contains a reserved marker")
-	}
-	return content, url, nil
 }
 
 // decodeImage decodes a base64 data URL or a media file after checking
@@ -216,14 +153,4 @@ func (v *Vision) readMedia(name string) ([]byte, error) {
 		return nil, fmt.Errorf("file %q exceeds %d bytes", name, limit)
 	}
 	return data, nil
-}
-
-// splitImagePrompt tokenizes rendered chat text around its one image.
-func (s *server) splitImagePrompt(text string) (prefix, suffix []int, err error) {
-	before, after, ok := strings.Cut(text, imageSentinel)
-	if !ok || strings.Contains(after, imageSentinel) {
-		return nil, nil, fmt.Errorf("only one image per request is supported")
-	}
-	v := s.cfg.Vision
-	return s.cfg.Tokenizer.EncodeSpecial(before + v.Start), s.cfg.Tokenizer.EncodeSpecial(v.End + after), nil
 }
