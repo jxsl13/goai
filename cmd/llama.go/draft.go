@@ -5,6 +5,7 @@ import (
 	"math"
 	"slices"
 	"sort"
+	"strconv"
 
 	"github.com/jxsl13/goai/nlp/gpu"
 )
@@ -16,6 +17,36 @@ type draftSettings struct {
 	max, min int
 	pMin     float64
 	repo     string // --spec-draft-hf: a Hugging Face repo as owner/model[:quant]
+	// layers is --spec-draft-ngl: auto, all or a full-offload count.
+	// device is --spec-draft-device. llama.go keeps the draft whole on
+	// Metal, so both accept only the values that mean that.
+	layers, device string
+	gpuLayers      int
+}
+
+// placement parses --spec-draft-ngl and --spec-draft-device. Values that
+// would leave draft layers on the CPU are refused.
+func (d *draftSettings) placement() error {
+	switch d.device {
+	case "", metalDeviceID:
+	case "none":
+		return fmt.Errorf("llama.go: --spec-draft-device none would run the draft model on the CPU; llama.go runs it on Metal")
+	default:
+		return fmt.Errorf("llama.go: unsupported --spec-draft-device %q; see --list-devices", d.device)
+	}
+	switch d.layers {
+	case "", "auto", "all":
+		return nil
+	}
+	n, err := strconv.Atoi(d.layers)
+	if err != nil || n < 0 {
+		return fmt.Errorf("llama.go: --spec-draft-ngl must be auto, all, or a full-offload layer count")
+	}
+	if n == 0 {
+		return fmt.Errorf("llama.go: --spec-draft-ngl 0 would run the draft model on the CPU; llama.go runs it on Metal")
+	}
+	d.gpuLayers = n
+	return nil
 }
 
 func (d draftSettings) validate(mode gpu.SpeculativeMode) error {

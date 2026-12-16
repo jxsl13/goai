@@ -19,11 +19,11 @@ func TestDraftModelSettings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.speculative != gpu.SpeculativeDraft || cfg.draft != (draftSettings{path: "draft.gguf", max: 5, min: 2, pMin: 0.6}) {
+	if cfg.speculative != gpu.SpeculativeDraft || cfg.draft != (draftSettings{path: "draft.gguf", max: 5, min: 2, pMin: 0.6, layers: "auto"}) {
 		t.Fatalf("parsed %q %+v", cfg.speculative, cfg.draft)
 	}
 	cfg, err = parse(map[string]string{"LLAMA_ARG_SPEC_DRAFT_MODEL": "d.gguf", "LLAMA_ARG_SPEC_DRAFT_N_MAX": "4"}, "--speculative", "draft")
-	if err != nil || cfg.draft != (draftSettings{path: "d.gguf", max: 4}) {
+	if err != nil || cfg.draft != (draftSettings{path: "d.gguf", max: 4, layers: "auto"}) {
 		t.Fatalf("env: %+v, %v", cfg.draft, err)
 	}
 	// Like llama-server, a draft model alone does not draft.
@@ -32,7 +32,7 @@ func TestDraftModelSettings(t *testing.T) {
 		t.Fatalf("draft without draft-simple: %q %+v %q %v", cfg.speculative, cfg.draft, cfg.compatNotes, err)
 	}
 	cfg, err = parse(map[string]string{"LLAMA_ARG_SPEC_DRAFT_HF_REPO": "o/d:Q4_0"}, "--spec-type", "draft-simple")
-	if err != nil || cfg.draft != (draftSettings{repo: "o/d:Q4_0", max: 3}) || len(cfg.compatNotes) != 0 {
+	if err != nil || cfg.draft != (draftSettings{repo: "o/d:Q4_0", max: 3, layers: "auto"}) || len(cfg.compatNotes) != 0 {
 		t.Fatalf("draft repo: %+v %q, %v", cfg.draft, cfg.compatNotes, err)
 	}
 	for _, flag := range []string{"-hfd", "-hfrd", "--hf-repo-draft", "--spec-draft-hf"} {
@@ -164,5 +164,53 @@ func TestDraftMemoryReservation(t *testing.T) {
 	draft.StatePerStream = 1024
 	if _, err := MakePlan(planningHost(32), target, nil, user); err == nil {
 		t.Error("accepted a recurrent draft")
+	}
+}
+
+// TestDraftPlacement accepts llama-server's draft placement options when
+// they keep the draft whole on Metal, and refuses CPU placement.
+func TestDraftPlacement(t *testing.T) {
+	parse := func(env map[string]string, args ...string) (settings, error) {
+		args = append([]string{"-m", "fixture.gguf", "-md", "d.gguf", "--spec-type", "draft-simple"}, args...)
+		return parseSettings(args, io.Discard, func(k string) (string, bool) {
+			v, ok := env[k]
+			return v, ok
+		})
+	}
+	for _, c := range []struct {
+		env    map[string]string
+		args   []string
+		layers int
+	}{
+		{args: []string{"-ngld", "all"}},
+		{args: []string{"--spec-draft-ngl", "auto"}},
+		{args: []string{"--gpu-layers-draft", "99"}, layers: 99},
+		{args: []string{"--n-gpu-layers-draft", "25"}, layers: 25},
+		{env: map[string]string{"LLAMA_ARG_N_GPU_LAYERS_DRAFT": "30"}, layers: 30},
+		{args: []string{"-devd", metalDeviceID}},
+		{args: []string{"--device-draft", metalDeviceID, "--spec-draft-device", metalDeviceID}},
+	} {
+		cfg, err := parse(c.env, c.args...)
+		if err != nil || cfg.draft.gpuLayers != c.layers {
+			t.Errorf("%v %v: layers %d, %v", c.env, c.args, cfg.draft.gpuLayers, err)
+		}
+	}
+	for _, args := range [][]string{
+		{"-ngld", "0"},
+		{"-ngld", "-1"},
+		{"-ngld", "half"},
+		{"-devd", "none"},
+		{"-devd", "CUDA0"},
+	} {
+		if _, err := parse(nil, args...); err == nil {
+			t.Errorf("%v accepted", args)
+		}
+	}
+	meta := map[string]any{"general.architecture": "qwen2", "qwen2.block_count": uint32(24)}
+	if err := fullOffload("--spec-draft-ngl", 24, meta); err == nil || !strings.Contains(err.Error(), "--spec-draft-ngl 24") {
+		t.Errorf("24 of 24 blocks and the output layer: %v", err)
+	}
+	if err := fullOffload("--spec-draft-ngl", 25, meta); err != nil {
+		t.Errorf("25 layers: %v", err)
 	}
 }
