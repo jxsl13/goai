@@ -333,7 +333,17 @@ func TestMappedPrefillSharedPack(t *testing.T) {
 		t.Skip("requires M2 Pro")
 	}
 	requireMetalProfile(t)
-	const k, n = 2048, 1031
+	// Exercise both output grids in one process. Their pipeline keys
+	// must distinguish one four-tile slice from two two-tile slices.
+	for _, n := range []int{1031, 4097} {
+		t.Run(fmt.Sprintf("outputs=%d", n), func(t *testing.T) {
+			checkMappedPrefillPack(t, n)
+		})
+	}
+}
+
+func checkMappedPrefillPack(t *testing.T, n int) {
+	const k = 2048
 	dev := metal.Backend{}
 	for _, tc := range []struct {
 		name    string
@@ -412,6 +422,11 @@ func TestMappedPrefillSharedPack(t *testing.T) {
 			}
 			for rows := 3; rows <= 32; rows++ {
 				check(rows)
+			}
+			if tc.qt != gguf.Q5_K {
+				for rows := 41; rows <= 48; rows++ {
+					check(rows)
+				}
 			}
 			check(57)
 			check(64)

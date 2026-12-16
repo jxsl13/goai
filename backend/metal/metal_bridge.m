@@ -8004,10 +8004,12 @@ static id<MTLComputePipelineState> short_prefill_pack(bool pair) {
     return pack[pair].maxTotalThreadsPerThreadgroup >= 128 ? pack[pair] : nil;
 }
 
-static id<MTLComputePipelineState> short_prefill_project(uint16_t tiles, bool q6, bool grouped, bool ragged, uint16_t stripe, bool wideSum) {
-    static dispatch_once_t init[8][16][2];
-    static id<MTLComputePipelineState> project[8][16][2];
+static id<MTLComputePipelineState> short_prefill_project(uint16_t tiles, bool q6, bool grouped, bool ragged, uint16_t stripe, bool wideSum, uint16_t sliceTiles) {
+    static dispatch_once_t init[10][16][2];
+    static id<MTLComputePipelineState> project[10][16][2];
     int kind = (stripe ? 3 : grouped ? 2 : q6) + (wideSum ? 4 : 0);
+    // Four mapped tiles can run together or as two independent pairs.
+    if (!grouped && sliceTiles == 4) kind = 8 + q6;
     dispatch_once(&init[kind][tiles - 1][ragged], ^{
         MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
         [values setConstantValue:&tiles type:MTLDataTypeUShort atIndex:0];
@@ -8016,6 +8018,7 @@ static id<MTLComputePipelineState> short_prefill_project(uint16_t tiles, bool q6
             [values setConstantValue:&ragged type:MTLDataTypeBool atIndex:14];
             [values setConstantValue:&stripe type:MTLDataTypeUShort atIndex:20];
             [values setConstantValue:&wideSum type:MTLDataTypeBool atIndex:21];
+            [values setConstantValue:&sliceTiles type:MTLDataTypeUShort atIndex:23];
         }
         id<MTLFunction> fn = [m2_prefill_library() newFunctionWithName:(grouped ? @"mixed_prefill" : @"quant_prefill")
                                            constantValues:values error:NULL];
@@ -8028,7 +8031,7 @@ static id<MTLComputePipelineState> short_prefill_project(uint16_t tiles, bool q6
 int mtl_prepare_short_mixed_qkv(void) {
     if (!m2PrefillSource || ![gDevice.name hasPrefix:@"Apple M2"] || !short_prefill_pack(false)) return 0;
     for (uint16_t tiles = 1; tiles <= 3; tiles++) {
-        if (!short_prefill_project(tiles, false, true, false, 0, false)) return 0;
+        if (!short_prefill_project(tiles, false, true, false, 0, false, tiles)) return 0;
     }
     return 1;
 }
@@ -8048,21 +8051,27 @@ static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffs
     if (!m2PrefillSource || m < 2 || m > 128) return NO;
     const bool ragged = n % 8 != 0;
     const bool wideQ4 = m == 48 && qt == 12 && !mixed && gDeviceIsM2Pro && k >= 2048;
-    // Eight and sixteen packed tiles share one dispatch across four or
-    // eight 16-row slices. Other widths keep the balanced chunk path.
+    // A mapped batch can share one activation pack across 16-row slices.
+    // Other widths keep the balanced chunk path.
     uint16_t tiles = (m + 7) / 8;
-    const bool wideBatch = wideSum && !mixed && (tiles == 8 || tiles == 16);
+    const bool wideBatch = wideSum && !mixed && (tiles == 6 || tiles == 8 || tiles == 16);
     if ((m > 32 && !wideQ4 && !wideBatch) || (mixed && ragged)) return NO;
     // Match project_tile's half4 load. Mixed QKV and narrow accumulation
     // use the ordinary half2 packing even when there are two tiles.
-    const bool pair = wideSum && (tiles == 2 || tiles == 4) && !mixed;
+    const bool pair = wideSum && (tiles == 2 || tiles == 4 || tiles == 6) && !mixed;
     id<MTLComputePipelineState> pack = short_prefill_pack(pair);
     if (!pack) return NO;
     bool q6 = qt == 14;
     bool grouped = mixed != NULL;
+    // Large output matrices have enough independent work to reuse each
+    // unpacked weight across all 32 rows. Smaller ones need more groups.
+    const bool whole = wideSum && !grouped && tiles == 4 && n >= 4096;
+    uint16_t sliceTiles = tiles;
+    if (wideBatch) sliceTiles = 2;
+    else if (!grouped && !whole && tiles >= 4) sliceTiles = tiles / 2;
     // Group all 16-token slices for nearby Q4_K outputs in one stripe.
-    uint16_t stripe = !grouped && qt == 12 && (tiles == 4 || wideBatch) && gDeviceIsM2Pro && k >= 2048 && n >= 1024 ? 8 : 0;
-    id<MTLComputePipelineState> pipeline = short_prefill_project(tiles, q6, grouped, ragged, stripe, wideSum);
+    uint16_t stripe = qt == 12 && sliceTiles == 2 && tiles > 2 && gDeviceIsM2Pro && k >= 2048 && n >= 1024 ? 8 : 0;
+    id<MTLComputePipelineState> pipeline = short_prefill_project(tiles, q6, grouped, ragged, stripe, wideSum, sliceTiles);
     if (!pipeline) return NO;
 
     // Reuse storage within a command buffer. Independent recorders can encode
@@ -8099,12 +8108,10 @@ static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffs
     }
     // On M2 Pro a single SIMD group per threadgroup keeps more
     // independent output tiles in flight for small mapped batches.
-    const bool single = gDeviceIsM2Pro && wideSum && !grouped && (tiles == 2 || tiles == 3);
+    const bool single = gDeviceIsM2Pro && wideSum && !grouped && (tiles == 2 || tiles == 3 || whole);
     const NSUInteger outputsPerGroup = single ? 8 : 16;
     NSUInteger groups = ((NSUInteger)n + outputsPerGroup - 1) / outputsPerGroup;
-    NSUInteger slices = 1;
-    if (wideBatch) slices = tiles / 2;
-    else if (!grouped && (tiles == 4 || tiles == 6)) slices = 2;
+    NSUInteger slices = tiles / sliceTiles;
     if (stripe) {
         groups = ((groups + stripe - 1) / stripe) * stripe * slices;
         slices = 1;
