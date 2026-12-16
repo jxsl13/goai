@@ -50,7 +50,17 @@ func TestLlamaServerPresets(t *testing.T) {
 	if err != nil || !cfg.modelSource.Offline || cfg.port != 8012 || !cfg.userSet["batch-size"] {
 		t.Fatalf("explicit preset or offline flag lost: %v", err)
 	}
-	for _, name := range []string{"fim-qwen-7b-spec", "vision-gemma-4b-default", "embd-gemma-default"} {
+	cfg, err = parse("--fim-qwen-14b-spec", "--spec-type", "draft-simple")
+	if err != nil || cfg.modelSource.Repo != "ggml-org/Qwen2.5-Coder-14B-Q8_0-GGUF" || cfg.modelSource.File != "qwen2.5-coder-14b-q8_0.gguf" ||
+		cfg.draft.repo != "ggml-org/Qwen2.5-Coder-0.5B-Q8_0-GGUF" || cfg.speculative != gpu.SpeculativeDraft || cfg.port != 8012 {
+		t.Fatalf("14b spec preset: %+v %+v %q, %v", cfg.modelSource, cfg.draft, cfg.speculative, err)
+	}
+	// Like llama-server, the preset's draft does not draft on its own.
+	cfg, err = parse("--fim-qwen-7b-spec")
+	if err != nil || cfg.modelSource.File != "qwen2.5-coder-7b-q8_0.gguf" || cfg.draft.repo != "" || !strings.Contains(strings.Join(cfg.compatNotes, ";"), "has no effect") {
+		t.Fatalf("7b spec preset: %+v %+v %q, %v", cfg.modelSource, cfg.draft, cfg.compatNotes, err)
+	}
+	for _, name := range []string{"vision-gemma-4b-default", "embd-gemma-default"} {
 		if _, err := parse("-m", "model.gguf", "--"+name); err == nil {
 			t.Errorf("--%s was accepted", name)
 		}
