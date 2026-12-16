@@ -81,6 +81,9 @@ func NewBatchedQuantMetalFromGGUF(raw *gguf.RawFileHandle, maxSequences, context
 	if config.pagedBytes < 0 || config.pagedTokens < 0 || (config.pagedBytes > 0 && config.pagedTokens > 0) {
 		return nil, fmt.Errorf("nlp/gpu: Metal KV pool requires a nonnegative byte or token budget")
 	}
+	if config.q8KV && !config.usesPagedKV() {
+		return nil, fmt.Errorf("nlp/gpu: Q8 Metal KV needs a paged KV pool")
+	}
 
 	if len(config.cpuExperts) > 0 && raw.Metadata["general.architecture"] != "qwen35moe" {
 		return nil, fmt.Errorf("nlp/gpu: CPU expert placement requires a qwen35moe checkpoint")

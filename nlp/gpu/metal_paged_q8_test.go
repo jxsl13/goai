@@ -150,9 +150,21 @@ func TestMetalPagedQ8DenseTracksBinary16(t *testing.T) {
 	}
 }
 
-// Q8 storage only exists for the paged pool.
+// Q8 storage only exists for the paged pool: a decoder without a pool
+// budget must refuse it rather than allocate binary16 caches.
 func TestMetalKVQ8NeedsPool(t *testing.T) {
 	if _, err := (metalBatchConfig{q8KV: true}).poolLayout(2, 128, 4); err == nil {
 		t.Fatal("Q8 KV without a pool was accepted")
+	}
+	raw := mappedLlamaFixtureWith(t, nlp.LlamaConfig{Vocab: 128, Ctx: 256, Dim: 256, Heads: 4, KVHeads: 2,
+		Layers: 2, Hidden: 512, Eps: 1e-5, RopeBase: 10000}, nil)
+	for _, arch := range []string{"dense", "qwen35"} {
+		if arch == "qwen35" {
+			raw = batchPrefixFixture(t, "qwen35", 256)
+		}
+		if dec, err := NewBatchedQuantMetalFromGGUF(raw, 2, 256, WithMetalKVQ8()); err == nil {
+			dec.Close()
+			t.Fatalf("%s: Q8 KV without a pool built a decoder", arch)
+		}
 	}
 }
