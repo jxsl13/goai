@@ -3823,3 +3823,47 @@ prompt token. The 32- and 64-token repeats reported zero cached tokens
 on both builds. A separate default Qwen3.8-27B calibration attempt
 needed another 2.76 GiB at 19.03 GiB host availability and a 3.20 GiB
 margin. The retention measurements above cover Qwen3.5-9B only.
+
+### Reusing Qwen3.5 prompt tails after generation (#1928)
+
+At `d33f3476a`, finishing a response added complete generated KV pages
+to the shared index. For a 64-token prompt, the private recurrent
+checkpoint covers the first 63 tokens. Writing the last prompt token
+fills the second page. Publishing that page prevents the original slot
+from replaying the last token, and no recurrent checkpoint at 64 exists
+for another slot to attach. A longer response can trigger this problem
+even when the prompt stops several tokens short of a boundary.
+
+The decoder now keeps generated pages private to the recurrent slot.
+An exact continuation still resumes the live state, and other slots
+can still attach complete prompt pages with checkpoints. A regression
+test restores the live 66-token continuation, the private 63-token
+checkpoint and a shared 32-token checkpoint. Both replay paths match
+the original logits exactly with F16 and Q8 KV.
+
+On M2 Pro, Go 1.27.5, Step 0 Qwen3.5-9B Q4_K_M, warm up with 12 tokens,
+then send lengths 28–34, 61–65, 96 and 128 twice each in succession.
+For length n use token ID `1000 + (17*j+n) % 1000` at zero-based j.
+Stream four greedy tokens with prompt caching enabled. Two processes
+per build ran in opposite orders. Report medians for the 28 immediate
+repeats. Fixed runs used 16 slots and 8,192 total context tokens.
+GoAI used a shared pool with speculation and calibration off. The
+macOS arm64 build of [llama-server b13382](https://github.com/ggml-org/llama.cpp/releases/tag/b13382)
+(`6d44fea7e`) used 512 tokens per slot.
+
+| Server | Repeats with reuse | First text ms | End ms |
+| --- | ---: | ---: | ---: |
+| Baseline F16 | 8 | 134.17 | 227.75 |
+| Revised F16 | 28 | 33.87 | 127.49 |
+| Baseline Q8 | 8 | 134.30 | 228.21 |
+| Revised Q8 | 28 | 34.05 | 127.57 |
+| llama-server F16 | 28 | 65.32 | 167.96 |
+
+All 56 fixed F16 response texts matched across the three servers.
+The revised GoAI server reused n−1 tokens on every repeat. llama-server
+reported n−4. Fixed Q8 also matched all 56 baseline texts. With automatic
+GoAI settings and one fresh and one cached launch per build, the same
+28 repeats improved from 8 to 28 hits. Median first text fell from
+134.29 to 34.07 ms and median completion from 227.78 to 128.01 ms.
+All 56 automatic replies matched. The replay deliberately exercises
+page boundaries and does not estimate a general hit rate.

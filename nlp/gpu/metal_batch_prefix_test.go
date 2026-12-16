@@ -778,3 +778,75 @@ func TestMetalPagedQwenRestoresRecycledState(t *testing.T) {
 	defer got.Free()
 	checkMixedLogits(t, got, want)
 }
+
+func TestMetalPagedQwenPrivatePromptTail(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires paged Metal KV")
+	}
+	const limit = 128
+	raw := batchPrefixFixture(t, "qwen35", limit)
+	for _, format := range []string{"f16", "q8"} {
+		t.Run(format, func(t *testing.T) {
+			options := []MetalBatchOption{WithMetalKVPoolTokens(2 * limit)}
+			if format == "q8" {
+				options = append(options, WithMetalKVQ8())
+			}
+			dec, err := NewBatchedMetalFromGGUF(raw, 2, limit, options...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer dec.Close()
+			b := dec.(*batchedMetalDecoder)
+			// A full checkpoint can be shared. The next 31 rows must
+			// remain writable when a continuation fills their page.
+			const boundary = metalKVPageTokens
+			const prefix = 2*boundary - 1
+			ids := make([]int, prefix+3)
+			input := make([]int32, len(ids))
+			for i := range ids {
+				ids[i] = 1 + i%29
+				input[i] = int32(ids[i])
+			}
+			first := b.NewSequenceForPrompt(ids[:prefix+1]).(*metalBatchSequence)
+			appendRows := func(s gpudecode.BatchSequence, rows []int32) {
+				t.Helper()
+				if err := b.prefillBatchCache([]gpudecode.BatchSequence{s}, [][]int32{rows}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			appendRows(first, input[:boundary])
+			first.rememberBlockPrefix(ids[:boundary])
+			appendRows(first, input[boundary:prefix])
+			first.RememberPrompt(ids[:prefix])
+			want := readPagedLogits(t, b, first, input[prefix])
+			appendRows(first, input[prefix+1:])
+			first.RememberConsumed(ids)
+			first.Release()
+			// A continuation can still resume the entire live state.
+			continued := b.NewSequenceForPrompt(append(slices.Clone(ids), 10)).(*metalBatchSequence)
+			if continued.Len() != len(ids) {
+				t.Fatalf("continued at %d, want %d", continued.Len(), len(ids))
+			}
+			continued.RememberConsumed(ids)
+			continued.Release()
+
+			repeat := b.NewSequenceForPrompt(ids[:prefix+1])
+			defer repeat.Release()
+			if repeat.Len() != prefix {
+				t.Fatalf("restored %d rows, want %d", repeat.Len(), prefix)
+			}
+			peer := b.NewSequenceForPrompt(ids)
+			defer peer.Release()
+			if peer.Len() != boundary {
+				t.Fatalf("peer restored %d rows, want %d", peer.Len(), boundary)
+			}
+			if !slices.Equal(readPagedLogits(t, b, repeat, input[prefix]), want) {
+				t.Fatal("restoring the private tail changed logits")
+			}
+			appendRows(peer, input[boundary:prefix])
+			if !slices.Equal(readPagedLogits(t, b, peer, input[prefix]), want) {
+				t.Fatal("replaying a shared checkpoint changed logits")
+			}
+		})
+	}
+}
