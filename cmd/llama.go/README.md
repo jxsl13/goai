@@ -460,6 +460,65 @@ and options after it override them. `--fim-qwen-7b-spec` and
 llama.go accepts, spelled as llama-server spells them. Load it with
 `source <(llama.go --completion-bash)`.
 
+## Several models
+
+Started without a model, llama.go becomes a router, as llama-server
+does. It serves every model in the Hugging Face cache
+(`--cache-list`), in `--models-dir DIR` and in `--models-preset FILE`.
+Each model runs in its own llama.go child process. The router starts a
+child on the first request that names the model and forwards requests to
+it.
+
+```sh
+llama.go --models-dir ./models --models-max 2 -c 8192
+```
+
+`--models-dir` follows llama-server's layout. Each GGUF at the top level
+is a model named after its file. Each subdirectory is a model named after
+the directory: its first shard or single GGUF, with a file whose name
+contains `mmproj` as its `--mmproj`. Projector files and draft sidecars
+(`mtp-`, `dspark-`, `dflash-`) are not models of their own. Links are
+followed. A directory model replaces a cached model of the same name.
+
+`--models-preset` reads llama-server's INI presets. A `[*]` section
+applies to every model. A section named after a model configures it, and
+any other section defines a model with `model` or `hf-repo`. Keys are
+option names without dashes, their short forms or their environment
+variables (`c = 8192`, `n-gpu-layers = all`,
+`LLAMA_ARG_N_PREDICT = 64`). Boolean options take `true`, `false`, `on`
+or `off`. `load-on-startup = true` loads a model at startup.
+`stop-timeout` sets the seconds to wait after an unload before the child
+is killed (default 10). The router checks every model's options at
+startup.
+
+The router's own options apply to every child and win over presets,
+which win over the `[*]` section. The router keeps its address, API keys,
+TLS, CORS and `--api-prefix` to itself. A child listens on loopback with
+a random key only the router knows.
+
+POST requests are routed by the `model` field of their JSON body, other
+requests by the `model` query parameter (`GET /props?model=NAME`).
+`GET /models` and `GET /v1/models` list every model with its status
+(`unloaded`, `loading`, `loaded` or `unloading`), its child's arguments,
+and `failed` with the `exit_code` when a child exited on its own.
+`POST /models/load` and `POST /models/unload` with `{"model": NAME}`
+start and stop a child.
+
+A request for an unloaded model loads it first. `--no-models-autoload`
+(`LLAMA_ARG_MODELS_AUTOLOAD`) answers such requests with an error, and
+`?autoload=true` or `false` overrides that per request. `--models-max N`
+(default 4, 0 for no limit) bounds the loaded models. Loading another
+unloads the least recently used model that has no request running. When
+every loaded model is busy, the request fails with "model limit reached,
+try again later". `--models-memory-margin MiB` also unloads idle models
+until the new model's files plus the margin fit the free memory. If
+nothing idle is left, the router loads the model anyway, as llama-server
+does. Each child sizes its context from the memory free when it starts,
+so set `-c` to share memory between models.
+
+The model download (`POST /models`, `DELETE /models`), `/models/sse`
+events and `?reload=1` are not served yet.
+
 ## Embeddings
 
 Start the server with `--embedding --model path.gguf` for a BERT, Qwen3 or
