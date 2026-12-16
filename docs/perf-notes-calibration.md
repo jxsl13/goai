@@ -4459,3 +4459,45 @@ admission selected 16 slots and delivered 204.25 tokens/s at 73.39 ms
 median ITL, versus 204.19 tokens/s at 73.46 ms on the instrumented
 parent. Of the 64 automatic replies, 63 matched. These results leave
 the automatic throughput target open.
+
+### Configurable recurrent checkpoint spacing (#1877)
+
+On `1c66f85fa`, llama.go accepted `-cms 128` and printed a warning
+that it had no effect. The scheduler now uses the requested interval
+for periodic Metal recurrent checkpoints. The CLI accepts the long
+form `--checkpoint-min-step` and `LLAMA_ARG_CHECKPOINT_MIN_SPACING_NT`.
+The flag takes precedence over the environment. The default remains
+512 tokens. Zero permits each 32-token page. Shared branches and the
+last complete page can be saved separately.
+
+Go 1.27.5 on M2 Pro served Qwen3.5-9B Q4_K_M with two slots and 2,048
+total context tokens, with GoAI calibration and speculation off.
+After a 12-token warmup, send a prefix of length L with IDs
+`1000 + (17*j + 32*L) % 8192` at zero-based index j. Append ID
+2000+i and 32 copies of 3000+i for i from 0 to 4. Generate four
+greedy tokens on each request. Exclude the first request per length
+from the medians. GoAI also sends a cold control with i=10.
+
+Median follow-up HTTP time in milliseconds with `-cms 128`, eight
+samples per GoAI cell and four per [llama-server b13385](https://github.com/ggml-org/llama.cpp/releases/tag/b13385)
+cell (macOS arm64, `451ada150`).
+
+| Shared tokens | GoAI parent | GoAI revised | llama-server | Revised tokens reused |
+| ---: | ---: | ---: | ---: | ---: |
+| 64 | 489.76 | 490.18 | 504.57 | 0 |
+| 128 | 678.29 | 229.83 | 700.28 | 128 |
+| 160 | 756.92 | 326.80 | 800.15 | 128 |
+| 256 | 1,296.29 | 232.17 | 1,111.28 | 256 |
+
+Both the parent and llama-server reported zero cached tokens in these
+cases. The unchanged GoAI default also reported zero. A 65-token
+minimum rounded to 96 and reused 0, 96, 96 and 192 tokens respectively.
+With zero, all four lengths were fully reusable. Cold controls always
+reported zero. All 120 revised responses across the default and three
+explicit intervals and all 20 comparator responses matched the parent.
+These synthetic short requests test prefix reuse, not general throughput.
+
+On a synthetic Metal fixture, changing prefill batch widths changed
+logits by up to 2.87 × 10⁻⁶ without changing the predicted token.
+With identical batch widths the restored and cold logits matched
+exactly for contiguous and paged caches.

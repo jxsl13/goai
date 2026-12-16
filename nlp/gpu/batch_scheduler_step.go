@@ -112,7 +112,7 @@ type batchIteration struct {
 	prefixCandidates  []scheduledPrefixFork
 	prefixOrder       []int
 	prefixShared      []int
-	prefixCheckpoints bool
+	checkpointSpacing int
 	prefixForks       []promptPrefixFork
 }
 
@@ -145,7 +145,9 @@ func (s *BatchScheduler) run() {
 	var concurrentPrefix concurrentPromptDecoder
 	if prefiller != nil {
 		concurrentPrefix, _ = s.dec.(concurrentPromptDecoder)
-		step.prefixCheckpoints = concurrentPrefix != nil && concurrentPrefix.promptForkNeedsLiveState()
+		if concurrentPrefix != nil && concurrentPrefix.promptForkNeedsLiveState() {
+			step.checkpointSpacing = s.cfg.CheckpointInterval
+		}
 	}
 	step.mixed, _ = s.dec.(mixedBatchDecoder)
 	for {
@@ -408,7 +410,7 @@ func (b *batchIteration) build(running []*scheduledBatchRequest, budget, prefill
 	decoding := false
 	longestPrompt := 0
 	for _, r := range running {
-		if b.prefixCheckpoints && r.pos > 0 && r.pos == r.shiftBoundary(ctxSize) {
+		if b.checkpointSpacing > 0 && r.pos > 0 && r.pos == r.shiftBoundary(ctxSize) {
 			if seq, ok := r.seq.(interface{ rememberShiftState() }); ok {
 				seq.rememberShiftState()
 			}
@@ -472,9 +474,9 @@ func (b *batchIteration) build(running []*scheduledBatchRequest, budget, prefill
 		if n <= 0 {
 			continue
 		}
-		if b.prefixCheckpoints {
+		if b.checkpointSpacing > 0 {
 			if r.reusePrompt && !r.mtp {
-				n = min(n, nextQwenPromptCheckpoint(r.pos, len(r.history)-1)-r.pos)
+				n = min(n, b.nextQwenPromptCheckpoint(r.pos, len(r.history)-1)-r.pos)
 			}
 			if boundary := r.shiftBoundary(ctxSize); boundary > r.pos {
 				n = min(n, boundary-r.pos)
@@ -509,7 +511,7 @@ func (b *batchIteration) canPrefillGreedy(r *scheduledBatchRequest) bool {
 	}
 	// Recurrent prompt reuse needs the state just before the last token.
 	// Keep the separate draft path on its existing verification schedule.
-	if b.prefixCheckpoints && (r.reusePrompt || r.drafts) {
+	if b.checkpointSpacing > 0 && (r.reusePrompt || r.drafts) {
 		return false
 	}
 	d, ok := b.mixed.(*batchedMetalDecoder)
@@ -641,8 +643,8 @@ func (b *batchIteration) advancePrefill(rows int) {
 		n := len(b.groups[rows+i])
 		b.metrics.PrefillTokens += uint64(n)
 		r.pos += n
-		if b.prefixCheckpoints && r.reusePrompt && !r.mtp && r.pos+1 < len(r.history) &&
-			r.pos == nextQwenPromptCheckpoint(r.pos-n, len(r.history)-1) {
+		if b.checkpointSpacing > 0 && r.reusePrompt && !r.mtp && r.pos+1 < len(r.history) &&
+			r.pos == b.nextQwenPromptCheckpoint(r.pos-n, len(r.history)-1) {
 			r.rememberBlockPrefix(r.pos)
 		}
 	}

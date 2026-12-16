@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"io"
 	"testing"
 	"time"
 
@@ -72,6 +73,39 @@ func TestWarmMetalDecoderReleasesSequence(t *testing.T) {
 		err := warmMetalDecoder(probe, 7)
 		if !errors.Is(err, failure) || !probe.released || probe.token != 7 {
 			t.Fatalf("warmup got token %d, released %t, error %v", probe.token, probe.released, err)
+		}
+	}
+}
+
+func TestCheckpointSpacingSettings(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		env  string
+		want int
+	}{
+		{nil, "", 0},
+		{nil, "160", 160},
+		{[]string{"-cms", "65"}, "bad", 65},
+		{[]string{"--checkpoint-min-step=0"}, "128", 1},
+		{[]string{"-cms", "-1"}, "", -1},
+		{nil, "-1", -1},
+		{[]string{"--checkpoint-min-step=2147483648"}, "", -1},
+	} {
+		cfg, err := parseSettings(append([]string{"-m", "fixture.gguf"}, tc.args...), io.Discard, func(name string) (string, bool) {
+			return tc.env, name == "LLAMA_ARG_CHECKPOINT_MIN_SPACING_NT" && tc.env != ""
+		})
+		if tc.want < 0 {
+			if err == nil {
+				t.Errorf("accepted args %v, env %q", tc.args, tc.env)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := plannedSchedulerConfig(cfg, Plan{}).CheckpointInterval
+		if got != tc.want || len(cfg.compatNotes) != 0 || cfg.userSet["checkpoint-min-step"] != (tc.env != "" || len(tc.args) > 0) {
+			t.Errorf("args %v env %q: interval %d, notes %v, flags %v", tc.args, tc.env, got, cfg.compatNotes, cfg.userSet)
 		}
 	}
 }

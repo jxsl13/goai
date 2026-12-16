@@ -327,7 +327,7 @@ the completion routes. To print the plan as JSON and exit, run
 ## llama-server command lines
 
 llama.go recognizes the option spellings and argument counts in the
-`llama-server` b13372 help output. Each option falls into one of four
+`llama-server` b13385 help output. Each option falls into one of four
 groups that describe its startup behavior:
 
 - **Implemented.** Model sources, context, slots, batching, fit, sampling
@@ -675,6 +675,15 @@ Use `--cache-prompt` or `--no-cache-prompt` to set the default for
 prefix reuse. `LLAMA_ARG_CACHE_PROMPT` also sets the default. A request
 can override it with `"cache_prompt": false` or `true`. Cold requests
 evaluate their own prompt and do not publish reusable prefixes.
+
+For recurrent Qwen models on Metal, `--checkpoint-min-step N` (or
+`-cms N`, environment `LLAMA_ARG_CHECKPOINT_MIN_SPACING_NT`) sets
+the spacing of periodic prompt snapshots. GoAI keeps its 512-token
+default. Positive values round up to a multiple of 32 tokens. Zero
+allows a snapshot on every full page. Terminal pages, shared branches
+and context shifts can still need separate snapshots. Short intervals
+can reduce replay when requests share a prefix, but cost extra prefill
+passes and can evict older states from the 256 MiB budget sooner.
 
 Use `--ignore-eos` to mask the model's end-of-generation tokens for
 fixed-length runs. A request can override it with `"ignore_eos": false`

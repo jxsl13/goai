@@ -27,10 +27,11 @@ func sharedPromptTokens(a, b []int) int {
 
 // nextQwenPromptCheckpoint keeps periodic snapshots through long prompts
 // and records the last reusable full page before their private tail.
-func nextQwenPromptCheckpoint(pos, promptEnd int) int {
-	next := pos + qwenPromptCheckpointTokens - pos%qwenPromptCheckpointTokens
+func (b *batchIteration) nextQwenPromptCheckpoint(pos, promptEnd int) int {
+	step := b.checkpointSpacing
+	next := pos + min(step-pos%step, promptEnd-pos)
 	last := promptEnd - promptEnd%sharedPromptBlock
-	if last >= qwenPromptCheckpointTokens && last > pos {
+	if last >= min(step, qwenPromptCheckpointTokens) && last > pos {
 		return min(next, last)
 	}
 	return next
@@ -217,7 +218,7 @@ func (b *batchIteration) sharePromptPrefixes(dec concurrentPromptDecoder, runnin
 		// Save a branch before the prompts diverge. The normal prompt
 		// checkpoint already covers a complete partial-page match.
 		if exact && fork.length > fork.target.pos {
-			save := fork.length < qwenPromptCheckpointTokens
+			save := fork.length < b.checkpointSpacing
 			if fork.length%sharedPromptBlock != 0 {
 				save = fork.length+1 < len(fork.source.history)
 			}
