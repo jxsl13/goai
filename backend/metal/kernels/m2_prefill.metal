@@ -36,21 +36,21 @@ kernel void pack_prefill_pair(device const float *x [[buffer(0)]],
                        m + 9 < s.tokens ? x[(m + 9) * s.inputs + k] : 0);
 }
 
-// Store four activation tiles per lane. At 9–16 tokens, combine two
-// consecutive input tiles so the projection still reads 16 bytes at once.
+// Store four activation tiles per lane. With one or two token tiles,
+// fill each 16-byte vector with consecutive input tiles.
 kernel void pack_prefill_quad(device const float *x [[buffer(0)]],
     device uint4 *packed [[buffer(1)]], constant Shape &s [[buffer(2)]],
     uint id [[thread_position_in_grid]]) {
     ushort2 pos = fragment_position(id % 32);
-    bool paired = s.tokens <= 16;
+    uint rows = s.tokens <= 8 ? 1 : s.tokens <= 16 ? 2 : 4;
     uint groups = (s.tokens + 31) / 32;
-    uint k = (paired ? 16 : 8) * (id / 32 / groups) + pos.x;
+    uint k = (32 / rows) * (id / 32 / groups) + pos.x;
     uint m = 32 * ((id / 32) % groups) + pos.y;
     uint4 values;
     #pragma clang loop unroll(full)
     for (ushort part = 0; part < 4; part++) {
-        uint r = m + 8 * (paired ? part % 2 : part);
-        uint col = k + (paired ? 8 * (part / 2) : 0);
+        uint r = m + 8 * (part % rows);
+        uint col = k + 8 * (part / rows);
         values[part] = as_type<uint>(half2(r < s.tokens ? x[r * s.inputs + col] : 0,
             r + 1 < s.tokens ? x[(r + 1) * s.inputs + col] : 0));
     }
@@ -385,7 +385,7 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
                 // Keep both high nibbles in place. Scaling the band once
                 // by 2^-4 saves a shift for each of its four word pairs.
                 if (!sixBit && nibble) params.x *= 0.0625f;
-                uint4 pairTiles;
+                uint4 compact;
                 #pragma clang loop unroll(full)
                 for (ushort part = 0; part < 4; part++) {
                     half2 pair;
@@ -406,10 +406,9 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
                     bool triple = wideSum && tokenTiles == 3;
                     bool packedTiles = triple || (wideSum && tokenTiles % 2 == 0);
                     half4 activations[2];
-                    if (wideSum && tokenTiles == 2) {
-                        if (part % 2 == 0)
-                            pairTiles = ((device const uint4 *)x)[(kTile / 2) * 32 + lane];
-                        activations[0] = as_type<half4>(part % 2 == 0 ? pairTiles.xy : pairTiles.zw);
+                    if (wideSum && tokenTiles <= 2) {
+                        if ((part * tokenTiles) % 4 == 0)
+                            compact = ((device const uint4 *)x)[(kTile * tokenTiles / 4) * 32 + lane];
                     } else if (triple || (packedTiles && tiles == 4)) {
                         uint group = triple ? kTile : (kTile * tokenTiles + firstTile) / 4;
                         uint4 v = ((device const uint4 *)x)[group * 32 + lane];
@@ -423,7 +422,9 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
                     }
                     #pragma clang loop unroll(full)
                     for (ushort t = 0; t < tiles; t++) {
-                        half2 activation = packedTiles ? (t % 2 == 0 ? activations[t/2].xy : activations[t/2].zw) :
+                        half2 activation = wideSum && tokenTiles <= 2 ?
+                            as_type<half2>(compact[(part * tokenTiles + t) % 4]) :
+                            packedTiles ? (t % 2 == 0 ? activations[t/2].xy : activations[t/2].zw) :
                             x[(kTile * tokenTiles + firstTile + t) * 32 + lane];
                         simdgroup_half8x8 a;
                         a.thread_elements()[0] = activation.x;
