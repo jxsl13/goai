@@ -183,9 +183,12 @@ func calibrationGrid(capacity, contextLimit int) []calibrationPoint {
 	short := min(512-calibrationMid, contextLimit-calibrationSteps)
 	long := min(16*1024-calibrationMid, contextLimit-calibrationSteps)
 	var grid []calibrationPoint
-	for _, width := range [...]int{1, 2, 4, 8, 16, 32, 64} {
+	// Crossing 16 rows can cost much more than linear interpolation
+	// predicts. Measure 32 first so the jump at 17 does not inflate
+	// the estimate used to budget all the wider probes.
+	for _, width := range [...]int{1, 2, 4, 8, 16, 32, 17, 64} {
 		if width > capacity {
-			break
+			continue
 		}
 		grid = append(grid, calibrationPoint{width, short})
 		// Take the narrow long anchor early so budget-limited runs can fit

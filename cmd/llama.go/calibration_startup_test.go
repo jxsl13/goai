@@ -53,7 +53,10 @@ func TestCalibrationProbeFitsLongAnchorAndShortGrid(t *testing.T) {
 	}
 	for _, tc := range []struct{ slots, context, pool, wantContext, wantPool int }{
 		{1, 262144, 262144, 16416, 16416}, // A single serving slot has no spare pages.
-		{128, 40960, 40960, 16416, 16416},
+		{128, 40960, 40960, 16416, 34816},
+		{32, 40960, 40960, 16416, 17408},
+		{17, 4096, 10240, 4096, 9248},
+		{64, 32768, 32768, 16416, 32768},
 		{1, 4096, 4096, 4096, 4096},
 		{16, 4096, 8192, 4096, 8192}, // Short grid capped by the serving pool.
 		{16, 4096, 10240, 4096, 8704},

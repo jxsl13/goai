@@ -273,3 +273,25 @@ func TestCalibrationSkipsUnaffordableMedianAfterWarmup(t *testing.T) {
 		}
 	}
 }
+
+func TestCalibrationMeasuresFirstWidthAboveSixteen(t *testing.T) {
+	for _, capacity := range []int{16, 17, 31, 32, 64} {
+		dec := &scriptedCalibrationDecoder{}
+		cal, err := calibrate(t.Context(), dec, CalibrationConfig{Capacity: capacity, Budget: time.Minute}, func() time.Time { return dec.now })
+		if err != nil {
+			t.Fatal(err)
+		}
+		var widths []int
+		for _, point := range cal.Decode {
+			if point.KVTokens == 512*point.Streams && !point.Estimated {
+				widths = append(widths, point.Streams)
+			}
+		}
+		slices.Sort(widths)
+		want := []int{1, 2, 4, 8, 16, 17, 32, 64}
+		want = slices.DeleteFunc(want, func(width int) bool { return width > capacity })
+		if !slices.Equal(widths, want) || dec.active != 0 {
+			t.Fatalf("capacity %d: measured %v, want %v, %d live sequences", capacity, widths, want, dec.active)
+		}
+	}
+}
