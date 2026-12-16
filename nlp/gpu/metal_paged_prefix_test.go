@@ -256,3 +256,52 @@ func TestMetalRetainPrefixProtectsPartialPage(t *testing.T) {
 		})
 	}
 }
+
+// A hash-chain lookup stops at the first missing page. Evicting a parent
+// before its children would strand the entire remaining cached suffix.
+func TestMetalPagedPrefixEvictsTailFirst(t *testing.T) {
+	const blocks = 4
+	p := &metalPagedKV{
+		layout: metalKVLayout{pages: blocks + 1, seed: blocks + 1, extent: blocks + 1},
+		stride: blocks, pages: make([][]uint32, 2), tableHost: make([]float32, 2*blocks),
+		byHash: make(map[metalKVHash]*metalCachedPage),
+	}
+	p.addPages(blocks + 1)
+	b := &batchedMetalDecoder{paged: p}
+	input := make([]int, blocks*metalKVPageTokens)
+	for i := range input {
+		input[i] = i + 1
+	}
+	for range blocks {
+		p.appendPage(0, b.takePagedPage())
+	}
+	p.publishPrefix(&metalBatchSequence{}, input)
+	original := slices.Clone(p.pages[0])
+	// A second request pins the root, and later releases it along with
+	// an unrelated suffix. The older suffix should still go first.
+	p.appendPage(1, original[0])
+	p.appendPage(1, b.takePagedPage())
+	branch := slices.Clone(input[:2*metalKVPageTokens])
+	branch[metalKVPageTokens]++
+	p.publishPrefix(&metalBatchSequence{slot: 1}, branch)
+	p.trim(0, 0)
+	if p.refs[original[0]] != 1 || p.idle.Len() != blocks-1 {
+		t.Fatal("shared root became evictable")
+	}
+	p.trim(1, 0)
+	for keep := blocks - 1; keep > 0; keep-- {
+		if got := b.takePagedPage(); got != original[keep] {
+			t.Fatalf("evicted page %d, want tail page %d", got, original[keep])
+		}
+		if pages, _ := p.matchPrefix(input, false, ""); !slices.Equal(pages, original[:keep]) {
+			t.Fatalf("matched %v, want %v", pages, original[:keep])
+		}
+		if pages, _ := p.matchPrefix(branch, false, ""); len(pages) != 2 {
+			t.Fatalf("newer branch lost pages: %v", pages)
+		}
+	}
+	b.takePagedPage()
+	if pages, _ := p.matchPrefix(branch, false, ""); !slices.Equal(pages, original[:1]) {
+		t.Fatalf("wanted only the root after evicting the branch, got %v", pages)
+	}
+}

@@ -317,6 +317,20 @@ func TestMetalPagedSchedulerQueuesPromptsUnderPoolPressure(t *testing.T) {
 	}
 }
 
+func readPagedLogits(t *testing.T, b *batchedMetalDecoder, seq gpudecode.BatchSequence, token int32) []float32 {
+	t.Helper()
+	logits, err := b.Logits([]gpudecode.BatchSequence{seq}, []int32{token})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer logits.Free()
+	data := make([]float32, logits.Cols())
+	if err := logits.DownloadF32(data); err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
 func TestMetalPagedPrefixRestoresAcrossLiveSlots(t *testing.T) {
 	if !(metal.Backend{}).PagedF16KVAvailable() {
 		t.Skip("requires Metal tier-2 argument buffers")
@@ -355,19 +369,6 @@ func TestMetalPagedPrefixRestoresAcrossLiveSlots(t *testing.T) {
 				source.RememberPrompt(input[:prefixLen])
 			}
 			pages := slices.Clone(b.paged.pages[source.slot])
-			read := func(seq gpudecode.BatchSequence) []float32 {
-				t.Helper()
-				logits, err := b.Logits([]gpudecode.BatchSequence{seq}, []int32{23})
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer logits.Free()
-				data := make([]float32, logits.Cols())
-				if err := logits.DownloadF32(data); err != nil {
-					t.Fatal(err)
-				}
-				return data
-			}
 			restore := func() *metalBatchSequence {
 				t.Helper()
 				seq := b.NewSequenceForPrompt(input).(*metalBatchSequence)
@@ -376,9 +377,9 @@ func TestMetalPagedPrefixRestoresAcrossLiveSlots(t *testing.T) {
 				}
 				return seq
 			}
-			want := read(cold)
+			want := readPagedLogits(t, b, cold, 23)
 			warm := restore()
-			if !slices.Equal(read(warm), want) {
+			if !slices.Equal(readPagedLogits(t, b, warm, 23), want) {
 				t.Fatal("hash-restored logits differ from the cold run with matching chunk geometry")
 			}
 			warm.Release()
@@ -392,7 +393,7 @@ func TestMetalPagedPrefixRestoresAcrossLiveSlots(t *testing.T) {
 			b.NewSequence()
 			b.NewSequence()
 			warm = restore()
-			if !slices.Equal(read(warm), want) {
+			if !slices.Equal(readPagedLogits(t, b, warm, 23), want) {
 				t.Fatal("restoring unreferenced pages changed logits")
 			}
 			warm.Release()
@@ -419,8 +420,59 @@ func TestMetalPagedPrefixRestoresAcrossLiveSlots(t *testing.T) {
 				b.paged.tableHost[start] = b.paged.tableHost[start+1]
 				b.paged.dirty = true
 			}
-			if slices.Equal(read(warm), want) {
+			if slices.Equal(readPagedLogits(t, b, warm, 23), want) {
 				t.Fatal("an incorrect prefix component did not change logits")
+			}
+		})
+	}
+}
+
+func TestMetalPagedPrefixSurvivesOnePageEviction(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires Metal tier-2 argument buffers")
+	}
+	for _, arch := range []string{"llama", "qwen35"} {
+		t.Run(arch, func(t *testing.T) {
+			const prefix = 2 * metalKVPageTokens
+			const capacity = prefix + metalKVPageTokens
+			raw := batchPrefixFixture(t, arch, capacity)
+			dec, err := NewBatchedQuantMetalFromGGUF(raw, 1, capacity, WithMetalKVPoolTokens(capacity))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer dec.Close()
+			b := dec.(*batchedMetalDecoder)
+			tokens := make([]int, capacity)
+			input := make([]int32, capacity)
+			for i := range tokens {
+				tokens[i] = 1 + i%29
+				input[i] = int32(tokens[i])
+			}
+			appendTokens := func(seq gpudecode.BatchSequence, prompt []int32) {
+				t.Helper()
+				if err := cacheBatchPrompts(b, []gpudecode.BatchSequence{seq}, [][]int32{prompt}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			source := b.NewSequenceForPrompt(tokens).(*metalBatchSequence)
+			appendTokens(source, input[:prefix])
+			source.RememberPrompt(tokens[:prefix])
+			want := readPagedLogits(t, b, source, input[prefix])
+			appendTokens(source, input[prefix+1:])
+			source.RememberConsumed(tokens)
+			source.Release()
+
+			// Force one page out of a full pool using an uncached request.
+			other := b.NewSequence()
+			appendTokens(other, make([]int32, metalKVPageTokens))
+			other.Release()
+			warm := b.NewSequenceForPrompt(tokens[:prefix+1])
+			defer warm.Release()
+			if warm.Len() != prefix {
+				t.Fatalf("reused %d tokens, want %d", warm.Len(), prefix)
+			}
+			if !slices.Equal(readPagedLogits(t, b, warm, input[prefix]), want) {
+				t.Fatal("eviction changed restored logits")
 			}
 		})
 	}

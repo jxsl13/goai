@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 
 	"github.com/jxsl13/goai/backend/gpudecode"
 )
@@ -266,7 +267,9 @@ func (p *metalPagedKV) protectedTail(slot, length int) bool {
 }
 
 func (p *metalPagedKV) trim(slot, keep int) {
-	for _, id := range p.pages[slot][keep:] {
+	// Pages released together have the same age. Queue the tail first
+	// so eviction preserves the longest usable prefix of the hash chain.
+	for _, id := range slices.Backward(p.pages[slot][keep:]) {
 		p.refs[id]--
 		if p.refs[id] == 0 {
 			if entry := p.pageCache[id]; entry != nil {

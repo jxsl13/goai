@@ -2442,3 +2442,39 @@ Switching between 16 and 64 slots changed the same six responses
 in both builds. Automatic throughput rose from 82.52% to 82.96% of
 the corresponding fixed result in this sample, below the 95% target.
 Only automatic mode met the 100 ms median latency goal.
+
+### Keeping reusable prefixes under KV pressure (#1928)
+
+At `3138dc9d4`, trimming a slot put its earliest page at the front
+of the idle queue among pages released together. Prefix lookup stops
+at the first missing page, so recycling that page could make the rest
+of the chain unreachable. Metal now queues the tail first within each
+release. Older idle pages still take priority, and pages with another
+live reference stay out of the eviction queue.
+
+We compared three alternating process pairs per Q4_K_M model on the
+M2 Pro with Go 1.27.5. Each decoder had one slot. We saved a 512-token
+prefix, appended one or three full 32-token pages and published the
+consumed history. The pool held exactly that sequence. An unrelated
+uncached request then used as many pages as the suffix. We measured
+reattaching the original prompt, recomputing any missing prefix and
+downloading the next token's logits. The control omitted the unrelated
+request. All 18 paired logit hashes matched.
+
+| Model | Pages recycled | Tokens reused before / after | Median before | Median after |
+| --- | ---: | ---: | ---: | ---: |
+| Qwen3.5-9B | 0 | 512 / 512 | 34.12 ms | 34.21 ms |
+| Qwen3.5-9B | 1 | 0 / 512 | 1,535.98 ms | 33.59 ms |
+| Qwen3.5-9B | 3 | 0 / 512 | 1,536.40 ms | 33.75 ms |
+| Qwen3-8B | 0 | 512 / 512 | 31.41 ms | 31.55 ms |
+| Qwen3-8B | 1 | 0 / 512 | 1,461.26 ms | 31.35 ms |
+| Qwen3-8B | 3 | 0 / 512 | 1,461.44 ms | 31.45 ms |
+
+Three alternating HTTP pairs used Qwen3.5-9B, Transformers 5.27.1,
+one fixed slot, a 576-token paged pool, 256-row microbatches and no
+calibration or speculation. A 513-token chat generated 33 tokens.
+An uncached 64-token chat generated one token, then the original chat
+requested four tokens. Median time to first token on that last request
+fell from 1,962.04 to 35.78 ms with 512 tokens reused instead of zero.
+All nine paired responses matched. This measures a repeated prompt
+after eviction and does not predict sustained decode throughput.
