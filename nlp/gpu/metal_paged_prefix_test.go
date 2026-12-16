@@ -477,3 +477,48 @@ func TestMetalPagedAdmissionPrivateCandidate(t *testing.T) {
 		t.Fatal("discounted an attached private page")
 	}
 }
+
+func TestMetalPrefixStateTransfer(t *testing.T) {
+	// Reserve all but three snapshots. Give each kind of checkpoint one
+	// buffer, then request them back in eviction order without allocating.
+	d := &Decoder{qwen35: &qwen35Decoder{valueHeads: 1, keyHeads: 1, taps: 4}, blocks: []block{{dnet: &deltaNetBlock{}}}}
+	size := d.qwen35StateFloats()
+	allocated := 0
+	d.ops.newZeroBuffer = func(n int) (buffer, error) {
+		allocated++
+		return &gptStorageBuffer{n: n}, nil
+	}
+	reserved := metalPrefixCheckpointBytes - 3*size*4
+	b := &batchedMetalDecoder{model: d, paged: &metalPagedKV{}, prefixes: make([]metalSlotPrefix, 2), checkpointBytes: reserved}
+	slot := b.allocatePrefixState()
+	blockState := b.allocatePrefixState()
+	page := &metalCachedPage{state: b.allocatePrefixState()}
+	page.checkpoint = b.paged.states.PushBack(page)
+	b.prefixes[0] = metalSlotPrefix{used: 2, prompt: []int{1}, promptMTP: true, state: slot}
+	b.prefixes[1] = metalSlotPrefix{used: 1, blocks: []metalBlockCheckpoint{{length: 32, state: blockState}}}
+	states := []growBuffer{blockState, slot, page.state}
+	for i, want := range states {
+		got := b.allocatePrefixState()
+		if got != want || got.n != size || got.b.(*gptStorageBuffer).releases != 0 || allocated != 3 || b.checkpointBytes != metalPrefixCheckpointBytes {
+			t.Fatalf("eviction %d: storage %+v, allocations %d, bytes %d", i, got, allocated, b.checkpointBytes)
+		}
+	}
+	if p := b.prefixes[0]; p.state.b != nil || p.prompt != nil || p.promptMTP || len(b.prefixes[1].blocks) != 0 {
+		t.Fatal("evicted slot still references a checkpoint")
+	}
+	if page.state.b != nil || page.checkpoint != nil || b.paged.states.Len() != 0 {
+		t.Fatal("evicted page still references a checkpoint")
+	}
+	if b.allocatePrefixState().b != nil {
+		t.Fatal("reused a snapshot still held by the caller")
+	}
+	for _, state := range states {
+		b.releasePrefixState(state)
+		if state.b.(*gptStorageBuffer).releases != 1 {
+			t.Error("wrong release count")
+		}
+	}
+	if b.checkpointBytes != reserved {
+		t.Fatalf("checkpoint accounting changed by %d bytes", b.checkpointBytes-reserved)
+	}
+}

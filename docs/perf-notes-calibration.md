@@ -3145,3 +3145,56 @@ These overlap tests do not measure throughput at 64-client saturation.
 
 The 9B checkpoint matched the Step 0 SHA-256. The 2B checkpoint was
 `aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223`.
+
+## Recycling recurrent checkpoints under cache pressure (#1928)
+
+On Qwen3.5-9B-Q4_K_M a single recurrent snapshot occupies 52,690,944
+bytes. Five fit under the 256 MiB checkpoint cap. At `787aaa17e` each
+replacement discarded a Metal buffer and staged another zero-filled
+array on the Go heap. The decoder now allocates new snapshots directly
+on Metal and transfers storage from the oldest eligible checkpoint
+when full. All snapshots on one decoder have identical dimensions.
+The new owner writes the full recurrent state and convolution history.
+Live context-shift snapshots remain private.
+
+On the M2 Pro with Go 1.27.5, three process pairs used 16 slots and
+4,096 shared KV tokens, reversing order for the middle pair. Each slot
+decoded one distinct token before five passes saving the same prompts
+in slot order. After the first pass, 12 of the 16 saves per pass
+replaced a checkpoint. To check restoration, we advanced all slots,
+released them, resumed the last checkpoint with a different token and
+hashed every output logit. All six hashes matched.
+
+| Per 16-slot pass | Baseline | Revised |
+| --- | ---: | ---: |
+| First pass, median | 102.40 ms | 33.17 ms |
+| Warm pass, median of process medians | 67.28 ms | 9.29 ms |
+| Warm Go heap bytes allocated, median | 632,291,968 | 352 |
+| Retained checkpoint bytes | 263,454,720 | 263,454,720 |
+
+The Step 0 9B checkpoint and Transformers 5.27.1 short trace used 64
+clients, 32 arrivals/s, seed 1867, 128 input and 256 output tokens per
+request. Both fresh plans chose 16 slots and 31 mixed prompt rows under
+the preceding 22,528-token pool settings. The revised server ran first.
+All 64 paired text hashes matched. Both runs reused 5,952 tokens. Output
+throughput was 187.34 tok/s before and 187.78 after. This single pair
+does not establish a sustained throughput improvement.
+
+For higher turnover, two processes per server each ran six waves of
+16 simultaneous requests with prompt caching enabled, 16 fixed slots
+and 8,192 total context tokens. Each request used eight input IDs
+with a unique first token and two greedy outputs, ignoring EOS. GoAI
+used calibration and speculation off. The second pass reversed launch
+order. We measured wall time through the last response in each wave.
+
+| Server | First wave in each process | Median of ten subsequent waves |
+| --- | ---: | ---: |
+| GoAI baseline | 741 / 729 ms | 669.36 ms |
+| GoAI revised | 657 / 1,343 ms | 603.72 ms |
+| llama-server b13372 | 1,134 / 1,050 ms | 927.85 ms |
+
+The revised warm median fell by 9.81%. Its second process had a slower
+first wave, so this result only supports a warm latency improvement.
+All 192 GoAI responses matched the baseline, including warmups.
+[llama-server b13372](https://github.com/ggml-org/llama.cpp/releases/tag/b13372)
+(`571cefad8`, macOS arm64) matched 190 of 192 responses.

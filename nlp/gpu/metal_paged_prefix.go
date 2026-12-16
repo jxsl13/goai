@@ -97,7 +97,7 @@ func (b *batchedMetalDecoder) takePagedPage() uint32 {
 	p.idle.Remove(entry.idle)
 	delete(p.byHash, entry.key)
 	p.pageCache[entry.page] = nil
-	b.releasePagedCheckpoint(entry)
+	b.releasePrefixState(p.takeCheckpoint(entry))
 	return entry.page
 }
 
@@ -111,19 +111,20 @@ func (b *batchedMetalDecoder) rememberPagedCheckpoint(seq *metalBatchSequence, t
 		return
 	}
 	if err := b.model.copyQwen35State(state.b, seq.slot, 0, false, false); err != nil {
-		b.checkpointBytes -= state.n * 4
-		state.release()
+		b.releasePrefixState(state)
 		return
 	}
 	entry.state = state
 	entry.checkpoint = b.paged.states.PushBack(entry)
 }
 
-func (b *batchedMetalDecoder) releasePagedCheckpoint(entry *metalCachedPage) {
-	if entry.checkpoint != nil {
-		b.paged.states.Remove(entry.checkpoint)
-		entry.checkpoint = nil
-		b.checkpointBytes -= entry.state.n * 4
-		entry.state.release()
+func (p *metalPagedKV) takeCheckpoint(entry *metalCachedPage) growBuffer {
+	if entry.checkpoint == nil {
+		return growBuffer{}
 	}
+	p.states.Remove(entry.checkpoint)
+	entry.checkpoint = nil
+	state := entry.state
+	entry.state = growBuffer{}
+	return state
 }
