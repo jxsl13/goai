@@ -302,3 +302,24 @@ func TestPartialPrefillGridKeepsContextAndOverrides(t *testing.T) {
 		t.Fatalf("lost trained context: %+v", got)
 	}
 }
+
+func TestCalibratedFixedPoolReasons(t *testing.T) {
+	m := plannerFixture(t)
+	m.TrainedContext = 16384
+	cfg := settings{parallel: 4, totalContext: 16384}
+	cal := &gpu.Calibration{Decode: []gpu.DecodeTiming{{Streams: 1, KVTokens: 512, Step: 30 * time.Millisecond}}}
+	host := planningHost(32)
+	first, err := MakePlan(host, m, cal, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	host.HostAvailable -= gib
+	host.MetalBudget -= gib
+	next, err := MakePlan(host, m, cal, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.PoolTokens != 16384 || next.PoolTokens != first.PoolTokens || !slices.Equal(first.Reasons, next.Reasons) {
+		t.Fatalf("fixed pool changed with spare memory: %v vs %v", first.Reasons, next.Reasons)
+	}
+}

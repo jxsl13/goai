@@ -21,7 +21,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
-	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -405,26 +404,7 @@ func modelConfig(raw *gguf.RawFileHandle, templateOverride string) (serve.Config
 			cfg.BOS = &id
 		}
 	}
-	for _, name := range []string{"eos", "eot", "eom"} {
-		if id, ok := metadataInt(meta["tokenizer.ggml."+name+"_token_id"]); ok && id < len(tokens) {
-			cfg.EOS = append(cfg.EOS, id)
-		}
-	}
-	for i, token := range tokens {
-		switch token {
-		case "<|im_end|>", "<|endoftext|>", "<|eot_id|>", "<|eom_id|>", "<end_of_turn>", "<turn|>":
-			if !slices.Contains(cfg.EOS, i) {
-				cfg.EOS = append(cfg.EOS, i)
-			}
-		}
-	}
-	var ends []int
-	cfg.FIM, ends = modelFIM(meta, tokens)
-	for _, id := range ends {
-		if !slices.Contains(cfg.EOS, id) {
-			cfg.EOS = append(cfg.EOS, id)
-		}
-	}
+	cfg.FIM, cfg.EOS = modelMarkers(meta, tokens)
 	arch, _ := meta["general.architecture"].(string)
 	context, _ := metadataInt(meta[arch+".context_length"])
 	return cfg, context, nil

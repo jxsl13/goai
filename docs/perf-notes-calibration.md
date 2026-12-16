@@ -3574,3 +3574,37 @@ at context limits 257 and 4,097 with target microbatches 64 and 512
 respectively. All 32 drafted responses matched the corresponding
 target-only text. Each group of four accepted 43 predictions. F16
 rejected 10 and Q8 rejected 13. GPU contention precluded a speed claim.
+
+### One vocabulary scan during server startup (#1928, #1877)
+
+On M2 Pro with Go 1.27.5, baseline `321bc3406` searched the vocabulary
+up to eight times for infill markers in addition to the stop-token scan.
+The server now resolves both in one pass. The last valid metadata key
+still takes priority, followed by the first matching vocabulary ID.
+A differential test matched all infill and stop IDs on 10,000 seeded
+combinations of aliases, missing markers and metadata overrides.
+
+Median time in `modelConfig` on already-open Q4_K_M checkpoints, four
+300 ms samples per build in opposite process orders, including tokenizer
+construction. All four models returned identical IDs before and after.
+
+| Checkpoint | Before (ms) | After (ms) |
+| --- | ---: | ---: |
+| Qwen3.5-9B | 32.08 | 18.35 |
+| Qwen3-8B | 18.24 | 10.17 |
+| Qwen2.5-Coder-7B-Instruct | 18.51 | 9.88 |
+| Gemma 3 1B IT | 28.89 | 15.32 |
+
+For Qwen3.5-9B (Step 0 checkpoint), launch through the first successful
+`/props` response took 192.77 ms before and 177.87 ms after with a
+calibration cache hit, or 187.12 ms and 173.14 ms with calibration off.
+These are medians of ten launches per setting and build, alternating
+order with separate cache directories. Flags were `-np 4 -c 16384 -ub 256
+--speculative off --no-mmproj`. Fresh calibration took 15.218 s on the
+revised build. The cached-start delta was 4.74 ms.
+
+The baseline produced five distinct cached plan reports because their
+reasons included fluctuating available memory. All ten revised reports
+were identical. Calibrated paged plans report the selected KV budget
+including when explicitly sized. Startup still prints live memory, and
+the planner still checks each allocation against current headroom.

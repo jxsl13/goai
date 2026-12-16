@@ -17,7 +17,7 @@ func TestModelFIM(t *testing.T) {
 	}
 	// Qwen2.5-Coder names its markers only by text.
 	qwen := vocab("<|fim_prefix|>", "<|fim_middle|>", "<|fim_suffix|>", "<|fim_pad|>", "<|repo_name|>", "<|file_sep|>")
-	fim, ends := modelFIM(map[string]any{}, qwen)
+	fim, ends := modelMarkers(map[string]any{}, qwen)
 	if fim == nil || *fim != (serve.FIMTokens{Pre: 2, Suf: 4, Mid: 3, Rep: 6, Sep: 7}) {
 		t.Errorf("Qwen markers %+v", fim)
 	}
@@ -30,11 +30,11 @@ func TestModelFIM(t *testing.T) {
 		"tokenizer.ggml.fim_suf_token_id": uint32(3), "tokenizer.ggml.fim_mid_token_id": uint32(2),
 		"tokenizer.ggml.middle_token_id": uint32(99), // outside the vocabulary
 	}
-	fim, _ = modelFIM(meta, vocab("<PRE>", "<MID>"))
+	fim, _ = modelMarkers(meta, vocab("<PRE>", "<MID>"))
 	if fim == nil || *fim != (serve.FIMTokens{Pre: 1, Suf: 3, Mid: 2, Rep: -1, Sep: -1}) {
 		t.Errorf("keyed markers %+v", fim)
 	}
-	if fim, ends := modelFIM(map[string]any{}, vocab("<|fim_prefix|>", "<|fim_suffix|>", "<|fim_pad|>")); fim != nil || !slices.Equal(ends, []int{4}) {
+	if fim, ends := modelMarkers(map[string]any{}, vocab("<|fim_prefix|>", "<|fim_suffix|>", "<|fim_pad|>")); fim != nil || !slices.Equal(ends, []int{4}) {
 		t.Errorf("without a middle marker: %+v, %v; want no infill and the pad end token", fim, ends)
 	}
 
@@ -51,5 +51,31 @@ func TestModelFIM(t *testing.T) {
 	}
 	if cfg.FIM == nil || !slices.Contains(cfg.EOS, 5) || !slices.Contains(cfg.EOS, 7) {
 		t.Errorf("modelConfig FIM %+v, EOS %v", cfg.FIM, cfg.EOS)
+	}
+}
+
+func TestModelMarkersPriorityAndStops(t *testing.T) {
+	tokens := []any{"▁<PRE>", "<|fim_prefix|>", "<｜fim▁hole｜>", "<|middle|>", "<|fim_repo|>", "<|file_sep|>", "[PAD]", "<|im_end|>", "<|eot_id|>", "<turn|>"}
+	meta := map[string]any{
+		"tokenizer.ggml.eos_token_id":     uint32(8),
+		"tokenizer.ggml.fim_rep_token_id": uint32(7),
+		"tokenizer.ggml.fim_suf_token_id": uint32(1),
+		"tokenizer.ggml.suffix_token_id":  uint32(10),
+	}
+	f, ends := modelMarkers(meta, tokens)
+	if f == nil || *f != (serve.FIMTokens{Pre: 0, Suf: 1, Mid: 3, Rep: 7, Sep: 5}) || !slices.Equal(ends, []int{8, 7, 9, 6, 5}) {
+		t.Fatalf("markers %+v, stops %v", f, ends)
+	}
+}
+
+func BenchmarkModelMarkers(b *testing.B) {
+	tokens := make([]any, 248320)
+	for i := range tokens {
+		tokens[i] = "ordinary"
+	}
+	copy(tokens[len(tokens)-4:], []any{"<|fim_prefix|>", "<|fim_suffix|>", "<|fim_middle|>", "<|im_end|>"})
+	b.ReportAllocs()
+	for b.Loop() {
+		modelMarkers(nil, tokens)
 	}
 }
