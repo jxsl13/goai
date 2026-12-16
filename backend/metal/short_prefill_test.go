@@ -393,8 +393,12 @@ func checkMappedPrefillPack(t *testing.T, n int) {
 						packs++
 					}
 				}
-				if packs != 1 {
-					t.Fatalf("%d rows: got %d activation packs, want one", m, packs)
+				wantPacks := 1
+				if n >= 4096 && m >= 89 && m <= 96 {
+					wantPacks = 3
+				}
+				if packs != wantPacks {
+					t.Fatalf("%d rows: got %d activation packs, want %d", m, packs, wantPacks)
 				}
 				if err := out.DownloadF32(dst); err != nil {
 					t.Fatal(err)
@@ -423,15 +427,14 @@ func checkMappedPrefillPack(t *testing.T, n int) {
 			for rows := 3; rows <= 32; rows++ {
 				check(rows)
 			}
-			if tc.qt != gguf.Q5_K {
-				for rows := 41; rows <= 48; rows++ {
-					check(rows)
-				}
+			if tc.qt == gguf.Q5_K {
+				check(57)
+				check(64)
+				return // Q5_K expands weights above 64 rows.
 			}
-			check(57)
-			check(64)
-			if tc.qt != gguf.Q5_K { // Q5_K expands weights above 64 rows.
-				for _, rows := range []int{121, 126, 127} {
+			// Cover every possible tail of the last paired activation tile.
+			for end := 48; end <= 128; end += 16 {
+				for rows := end - 7; rows <= end; rows++ {
 					check(rows)
 				}
 			}

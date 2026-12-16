@@ -292,8 +292,8 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
     ushort2 pos = fragment_position(lane);
     uint row = outputRow + pos.x;
     uint firstTile = tileGroup * tiles;
-    // Reusing the high words pays off for one tile or four-tile batches.
-    bool reuseQ6High = sixBit && (tokenTiles == 1 || tokenTiles == 4);
+    // Reuse high words for one- and four-tile batches and full four-tile slices.
+    bool reuseQ6High = sixBit && (tokenTiles == 1 || tokenTiles == 4 || tiles == 4);
     uint blocks = s.inputs / 256;
     uint bytes = sixBit ? 210 : 144;
     uint sourceRow = ragged ? min(row, s.outputs-1) : weightRow + pos.x;
@@ -346,7 +346,7 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
                     w.thread_elements()[0] = pair.x;
                     w.thread_elements()[1] = pair.y;
                     uint kTile = b * 32 + band * 4 + part;
-                    bool paired = wideSum && (tokenTiles == 2 || tokenTiles == 4 || tokenTiles == 6);
+                    bool paired = wideSum && tokenTiles % 2 == 0;
                     half4 activations[2];
                     if (paired) {
                         uint base = (kTile * tokenTiles + firstTile) / 2;
