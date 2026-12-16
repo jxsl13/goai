@@ -61,6 +61,9 @@ func (b *batchedMetalDecoder) canAdmitKV(running []pagedKVReservation, prompt []
 		prefix := prompt[:len(prompt)-1]
 		key := b.loraKeyFor(scales)
 		shared, _ := p.matchPrefix(prefix, b.model.qwen35 != nil, key)
+		if b.model.qwen35 != nil && b.mtp == nil && len(p.matched) > len(shared) {
+			shared = b.admitParkedPrefix(prefix, key, shared)
+		}
 		for _, id := range shared {
 			if seen[id] {
 				needed--
@@ -73,6 +76,31 @@ func (b *batchedMetalDecoder) canAdmitKV(running []pagedKVReservation, prompt []
 		}
 	}
 	return needed <= capacity
+}
+
+// A parked hit attaches the canonical pages, even if they have no
+// separate state buffer. A competing private match can use different
+// page IDs, so do not claim the extra saving when one can win.
+func (b *batchedMetalDecoder) admitParkedPrefix(prefix []int, key string, shared []uint32) []uint32 {
+	best := len(shared) * metalKVPageTokens
+	for i, slot := range b.prefixes {
+		if b.slots[i] == nil && slot.lora == key && slot.parked.length > best && b.paged.matchesParked(slot.parked) {
+			best = slot.parked.length
+		}
+	}
+	if best == len(shared)*metalKVPageTokens {
+		return shared
+	}
+	for i, slot := range b.prefixes {
+		if slot.lora != key {
+			continue
+		}
+		if len(slot.prompt) >= best && generation.SharedPrefix(prefix, slot.prompt) >= best ||
+			b.slots[i] == nil && len(slot.live) >= best && generation.SharedPrefix(prefix, slot.live) >= best {
+			return shared
+		}
+	}
+	return b.paged.matched[:best/metalKVPageTokens]
 }
 
 // liveForkPages finds the longest prefix a single leader can provide.

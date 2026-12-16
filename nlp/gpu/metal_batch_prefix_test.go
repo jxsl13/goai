@@ -1398,3 +1398,75 @@ func TestMetalIdleCheckpoint(t *testing.T) {
 		})
 	}
 }
+
+func TestMetalRepeatedIdleCheckpoint(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires paged Metal KV")
+	}
+	const end = 2 * metalKVPageTokens
+	raw := batchPrefixFixture(t, "qwen35", 128)
+	for _, name := range []string{"f16", "q8", "recorder failure"} {
+		t.Run(name, func(t *testing.T) {
+			// Two shared pages plus a private sampling row per active slot.
+			opts := []MetalBatchOption{WithMetalKVPoolTokens(5 * metalKVPageTokens)}
+			if name == "q8" {
+				opts = append(opts, WithMetalKVQ8())
+			}
+			dec, err := NewBatchedMetalFromGGUF(raw, 3, 128, opts...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer dec.Close()
+			b := dec.(*batchedMetalDecoder)
+			ids := make([]int, end+1)
+			input := make([]int32, end)
+			for i := range input {
+				ids[i] = 1 + i%29
+				input[i] = int32(ids[i])
+			}
+			leader := b.NewSequenceForPrompt(ids).(*metalBatchSequence)
+			defer leader.Release()
+			if err := b.prefillBatchCache([]gpudecode.BatchSequence{leader}, [][]int32{input}); err != nil {
+				t.Fatal(err)
+			}
+			leader.parkPromptCheckpoint(ids[:end])
+			want := readPagedLogits(t, b, leader, 11)
+			start := b.model.ops.newRecorder
+			if name == "recorder failure" {
+				b.model.ops.newRecorder = func() (recorder, error) { return nil, errors.New("no recorder") }
+			}
+			one := b.NewSequenceForPrompt(ids).(*metalBatchSequence)
+			b.model.ops.newRecorder = start
+			defer one.Release()
+			if one.Len() != end || one.cachedBlocks != 2 || !slices.Equal(readPagedLogits(t, b, one, 11), want) {
+				t.Fatal("first restore changed the checkpoint")
+			}
+			if name == "recorder failure" {
+				if one.slot != 1 {
+					t.Fatal("failed copy did not fall back to the original slot")
+				}
+				return
+			}
+			if one.slot != 2 || b.prefixes[1].parked.length != end || len(b.paged.pages[1]) != 0 {
+				t.Fatal("first restore consumed the checkpoint or pinned pages")
+			}
+			running := []pagedKVReservation{{seq: leader, tokens: end + 1}, {seq: one, tokens: end + 1}}
+			if !b.canAdmitKV(running, ids, true, nil) {
+				t.Fatal("admission charged the repeated prefix twice")
+			}
+			different := slices.Clone(ids)
+			different[0]++
+			if b.canAdmitKV(running, different, true, nil) || b.canAdmitKV(running, ids, false, nil) {
+				t.Fatal("admission credited an ineligible checkpoint")
+			}
+			two := b.NewSequenceForPrompt(ids).(*metalBatchSequence)
+			defer two.Release()
+			if two.slot != 1 || two.Len() != end || !slices.Equal(readPagedLogits(t, b, two, 11), want) {
+				t.Fatal("last free slot did not restore in place")
+			}
+			if len(b.paged.free) != 0 || b.checkpointBytes != 0 {
+				t.Fatal("unexpected checkpoint allocation")
+			}
+		})
+	}
+}

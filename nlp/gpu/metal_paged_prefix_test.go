@@ -522,3 +522,37 @@ func TestMetalPrefixStateTransfer(t *testing.T) {
 		t.Fatalf("checkpoint accounting changed by %d bytes", b.checkpointBytes-reserved)
 	}
 }
+
+func TestAdmissionParkedPrefixConflicts(t *testing.T) {
+	const page = metalKVPageTokens
+	p := &metalPagedKV{
+		layout: metalKVLayout{pages: 3, seed: 3, extent: 3},
+		stride: 2, pages: make([][]uint32, 3), tableHost: make([]float32, 6),
+		byHash: make(map[metalKVHash]*metalCachedPage),
+	}
+	p.addPages(3)
+	b := &batchedMetalDecoder{
+		paged: p, model: &Decoder{qwen35: &qwen35Decoder{}},
+		slots: make([]*metalBatchSequence, 3), prefixes: make([]metalSlotPrefix, 3),
+	}
+	leader := &metalBatchSequence{decoder: b, length: page + 1}
+	b.slots[0] = leader
+	p.appendPage(0, b.takePagedPage())
+	p.appendPage(0, b.takePagedPage())
+	prompt := make([]int, page+1)
+	entry := p.publishPrefix(leader, prompt[:page])
+	b.prefixes[1].parked = metalPrefixDigest{length: page, key: entry.key}
+	running := []pagedKVReservation{{seq: leader, tokens: page + 1}}
+	if !b.canAdmitKV(running, prompt, true, nil) {
+		t.Fatal("missed matching parked state")
+	}
+	b.prefixes[1].lora = "other"
+	if b.canAdmitKV(running, prompt, true, nil) {
+		t.Fatal("credited a different adapter")
+	}
+	b.prefixes[1].lora = ""
+	b.prefixes[2].live = prompt[:page]
+	if b.canAdmitKV(running, prompt, true, nil) {
+		t.Fatal("credited a shared page despite a competing private match")
+	}
+}

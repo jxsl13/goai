@@ -4671,3 +4671,32 @@ either of two 2,560-token follow-ups. Both builds restored 2,048
 tokens and took about 1.78 seconds per follow-up. All four texts
 matched. This extra coverage depends on spare slot state and does
 not resolve the two-slot tradeoff in the preceding experiment.
+
+### Repeated branches from an idle checkpoint (#1928)
+
+On the same M2 Pro and four-slot Qwen3.5-9B setup, compare against
+`39806bade`. Use the default checkpoint spacing. After the warmup,
+run m = 5 then 3 in one process. Prime each case with 4,096 token IDs
+`1000 + (17*j + 301*m) % 8192` starting at j = 0, followed by ID 3000.
+Send five serial requests sharing the first 512*m IDs, then 32 copies
+of ID 2000+m+i for i = 0 through 4, then ID 3000. Report the sum of
+the five HTTP latencies excluding the primer. GoAI results average
+two fresh processes. llama-server b13392 ran once with unified KV.
+
+| Shared tokens | Parent (s) | Revised (s) | llama-server (s) |
+| ---: | ---: | ---: | ---: |
+| 2,560 | 2.746 | 1.227 | 16.021 |
+| 1,536 | 2.693 | 2.689 | 12.596 |
+
+The parent fell back to 2,048 tokens on the second 2,560-token request.
+Copying the recurrent state to an older idle slot preserved all five
+hits in both runs. The copy can displace an older prefix. With only one
+slot available or a failed copy, the request resumes in place. Admission
+counts shared pages already held by active requests when the parked
+state matches and no private history can supersede it.
+
+Both builds still reused only 1,024 tokens on the first 1,536-token
+request after the earlier branches had filled the slots. All 24 revised
+and 12 llama-server responses matched the parent. This trace measures
+serial prefix reuse with calibration disabled. It cannot establish the
+optimal stream count for concurrent clients.

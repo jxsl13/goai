@@ -93,15 +93,9 @@ func (b *batchedMetalDecoder) newSequenceForPrefixLocked(tokens []int, limit int
 			}
 			continue
 		}
-		// A parked state holds no page references. The full chain must
-		// still be present under the same adapter-specific hash.
-		if saved := p.parked; saved.length != 0 {
-			index := saved.length/metalKVPageTokens - 1
-			if !mtp && saved.length > max(length, sharedLength) && index < len(b.paged.matched) &&
-				b.paged.pageCache[b.paged.matched[index]].key == saved.key {
-				slot, length, restore = i, saved.length, nil
-				continue
-			}
+		if !mtp && p.parked.length > max(length, sharedLength) && b.paged.matchesParked(p.parked) {
+			slot, length, restore = i, p.parked.length, nil
+			continue
 		}
 		if sharedLength != 0 && min(len(prefix), max(len(p.live), len(p.prompt))) <= sharedLength {
 			continue
@@ -162,7 +156,17 @@ func (b *batchedMetalDecoder) newSequenceForPrefixLocked(tokens []int, limit int
 			}
 			b.dropSlotPrefix(slot)
 		} else if p.parked.length != 0 && length == p.parked.length {
-			pool.installPrefix(slot, pool.matched, length, 0)
+			// Preserve a hot checkpoint by copying its state to an older
+			// idle slot. Otherwise resume directly in the parked slot.
+			if oldest != slot && b.copyIdleState(slot, oldest, length) {
+				b.prefixEpoch++
+				p.used = b.prefixEpoch
+				slot, p = oldest, &b.prefixes[oldest]
+			}
+			shared = pool.matched[:length/metalKVPageTokens]
+			boundary = pool.pageCache[shared[len(shared)-1]]
+			useShared = true
+			pool.installPrefix(slot, shared, length, 0)
 		} else {
 			if pool.protectedTail(slot, length) {
 				index := length / metalKVPageTokens
@@ -695,18 +699,24 @@ func (s *metalBatchSequence) parkPromptCheckpoint(tokens []int) {
 			return
 		}
 	}
+	if b.copyIdleState(s.slot, target, s.length) {
+		b.prefixEpoch++
+		b.prefixes[target] = metalSlotPrefix{used: b.prefixEpoch, lora: s.loraKey(), parked: saved}
+	}
+}
+
+// copyIdleState copies recurrent state into a free slot under the decoder
+// lock. On completion failure the target may have been partly overwritten.
+func (b *batchedMetalDecoder) copyIdleState(source, target, length int) bool {
 	r, err := b.model.ops.newRecorder()
 	if err != nil {
-		return
+		return false
 	}
 	defer r.Free()
-	if b.recordSlotCopy(r, s.slot, target, s.length) != nil {
-		return
+	if b.recordSlotCopy(r, source, target, length) != nil {
+		return false
 	}
 	b.dropSlotPrefix(target)
-	if r.Finish() != nil {
-		return
-	}
-	b.prefixEpoch++
-	b.prefixes[target] = metalSlotPrefix{used: b.prefixEpoch, lora: s.loraKey(), parked: saved}
+	b.paged.trim(target, 0)
+	return r.Finish() == nil
 }
