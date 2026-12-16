@@ -41,6 +41,13 @@ func gptOSSPreset(size, file string) llamaServerPreset {
 	return llamaServerPreset{"gpt-oss-" + size + "-default", "gpt-oss " + size + " on port 8013", args}
 }
 
+// visionGemmaPreset serves a Gemma 3 QAT model with its repository's
+// projector (--mmproj-auto) on port 8014 and the model's full context.
+func visionGemmaPreset(size, label string) llamaServerPreset {
+	return llamaServerPreset{"vision-gemma-" + size + "-default", "Gemma 3 " + label + " QAT with image input on port 8014",
+		[]string{"--hf-repo=ggml-org/gemma-3-" + size + "-it-qat-GGUF", "--port=8014", "--ctx-size=0"}}
+}
+
 var llamaServerPresets = []llamaServerPreset{
 	fimPreset("1.5b", "ggml-org/Qwen2.5-Coder-1.5B-Q8_0-GGUF", "qwen2.5-coder-1.5b-q8_0.gguf"),
 	fimPreset("3b", "ggml-org/Qwen2.5-Coder-3B-Q8_0-GGUF", "qwen2.5-coder-3b-q8_0.gguf"),
@@ -51,6 +58,8 @@ var llamaServerPresets = []llamaServerPreset{
 	gptOSSPreset("20b", "gpt-oss-20b-mxfp4.gguf"),
 	gptOSSPreset("120b", ""),
 	{"spec-default", "n-gram speculative decoding", []string{"--spec-type=ngram-mod"}},
+	visionGemmaPreset("4b", "4B"),
+	visionGemmaPreset("12b", "12B"),
 	{"embd-gemma-default", "EmbeddingGemma 300M embeddings on port 8011", []string{
 		"--hf-repo=ggml-org/embeddinggemma-300M-qat-q4_0-GGUF", "--hf-file=embeddinggemma-300M-qat-Q4_0.gguf",
 		"--port=8011", "--ubatch-size=2048", "--batch-size=2048", "--parallel=32", "--ctx-size=65536", "--embedding=true"}},

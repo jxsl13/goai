@@ -303,10 +303,11 @@ while a zero window means the whole history in GoAI. Use `--repeat-penalty 1`.
 
 ## Images
 
-With `--mmproj FILE` (`-mm`, `LLAMA_ARG_MMPROJ`), a Qwen3.5 model answers
-about images, as in llama-server. The file is the model's vision projector
-(`qwen3vl_merger`), for example `Qwen3.5-2B-mmproj-F16.gguf` next to
-`Qwen3.5-2B-Q4_K_M.gguf`. A chat message can then carry one image as an OpenAI
+With `--mmproj FILE` (`-mm`, `LLAMA_ARG_MMPROJ`), a Qwen3.5 or Gemma 3 model
+answers about images, as in llama-server. The file is the model's vision
+projector: `qwen3vl_merger`, for example `Qwen3.5-2B-mmproj-F16.gguf` next to
+`Qwen3.5-2B-Q4_K_M.gguf`, or `gemma3`, for example `mmproj-model-f16.gguf`
+next to `gemma-3-4b-it-Q4_K_M.gguf`. A chat message can then carry one image as an OpenAI
 `image_url` part with a base64 `data:` URL (PNG, JPEG or GIF):
 
 ```json
@@ -316,7 +317,9 @@ about images, as in llama-server. The file is the model's vision projector
 ```
 
 `GET /props` then reports `modalities.vision: true`, and `prompt_tokens`
-counts the image's tiles. The projector runs on Metal. `--no-mmproj-offload`
+counts the image's tiles. Gemma 3 scales every image into an 896-pixel
+square, centered on black, and always uses 256 image tokens, which attend
+to each other in both directions, as in llama.cpp. The projector runs on Metal. `--no-mmproj-offload`
 runs it on the CPU. llama.go checks at startup that the projector fits the
 model.
 
@@ -327,7 +330,7 @@ projection. The startup plan and `/props` report this reservation. Explicit
 context lengths that cannot fit both engines fail at startup.
 
 `--mmproj-url URL` (`-mmu`) downloads the projector into the model cache
-first. With a Qwen3.5 model from `--hf-repo`, automatic selection uses
+first. With a Qwen3.5 or Gemma 3 model from `--hf-repo`, automatic selection uses
 the same repository revision as the model. It looks for an `mmproj`
 GGUF in the model's directory or its nearest matching ancestor, then
 prefers the requested quantization tag or the closest bit width.
@@ -348,7 +351,7 @@ addresses are refused. `--media-allow-private-urls`
 (`LLAMA_ARG_MEDIA_ALLOW_PRIVATE_URLS`) allows them.
 
 Image projection and generation run one request at a time on a separate
-Qwen3.5 sequence that shares the mapped weights. Text requests use the
+sequence that shares the mapped weights. Text requests use the
 batched engine. Chat requests can carry up to 32 MiB of JSON. Images
 are limited to 50 million pixels. The projector and that sequence's cache are not part of the memory
 plan (about 0.9 GB more for Qwen3.5-2B at `-c 4096`). One image per request
@@ -449,8 +452,9 @@ and options after it override them. `--fim-qwen-7b-spec` and
 `--fim-qwen-14b-spec` add the Qwen2.5-Coder 0.5B draft
 (`--spec-draft-hf`); as in llama-server it drafts only with
 `--spec-type draft-simple`. `--embd-gemma-default` serves EmbeddingGemma
-300M embeddings on port 8011. The image presets (`--vision-gemma-*`) are
-refused.
+300M embeddings on port 8011. `--vision-gemma-4b-default` and
+`--vision-gemma-12b-default` serve Gemma 3 QAT with its projector on port
+8014.
 
 `llama.go --completion-bash` prints a bash completion script for the options
 llama.go accepts, spelled as llama-server spells them. Load it with

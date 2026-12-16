@@ -49,6 +49,14 @@ inline uint compact_key_limit(constant KVAttention &p, uint row) {
     return p.causal ? p.keys - min(p.keys, remaining) : p.keys;
 }
 
+// A sliding window trails the row's own position, also when the row attends
+// to the keys after it (non-causal): it starts window keys before the key
+// the row would end at causally.
+inline uint compact_window_start(constant KVAttention &p, uint row, uint span) {
+    uint own = p.keys - min(p.keys, p.queries - 1 - row);
+    return own - min(own, span);
+}
+
 template<ushort Dim>
 struct PartialAttention {
     float maximum, mass;
@@ -254,8 +262,10 @@ kernel void mha_compact_kv(device const float *q [[buffer(0)]],
     uint offset = (group.y * p.heads + group.x) * cacheHead;
     uint end = compact_key_limit(p, group.y);
     uint span = p.window == 0 ? p.keys : p.window;
-    uint start = end - min(end, span);
-    compact_attention_row(q, k, v, out, p, scratch, group.x, offset, offset, start, span, end, lane, chunk);
+    uint start = compact_window_start(p, group.y, span);
+    // Non-causal rows also cover the keys past their own position.
+    uint covered = span + end - (p.keys - min(p.keys, p.queries - 1 - group.y));
+    compact_attention_row(q, k, v, out, p, scratch, group.x, offset, offset, start, covered, end, lane, chunk);
 }
 
 kernel void mha_compact_kv_sinks(device const float *q [[buffer(0)]],
@@ -436,8 +446,10 @@ inline void compact_half_pair(device const float *q, device const half *k, devic
     uint feature = (lane % lanesPerKey) * 16;
     uint keyLimit = compact_key_limit(p, group.y);
     uint span = p.window == 0 ? p.keys : p.window;
-    uint per = (span + p.chunks - 1) / p.chunks;
-    uint start = keyLimit - min(keyLimit, span) + chunk * per;
+    uint first = compact_window_start(p, group.y, span);
+    uint per = (keyLimit - first + p.chunks - 1) / p.chunks;
+    if (p.causal) per = (span + p.chunks - 1) / p.chunks;
+    uint start = first + chunk * per;
     uint end = min(start + per, keyLimit);
     float4 query[2][4];
     #pragma clang loop unroll(full)

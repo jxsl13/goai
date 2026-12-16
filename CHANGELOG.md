@@ -5,6 +5,9 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 ## [Unreleased]
 
 - llama.go accepts `--spec-draft-ngl` (`-ngld`) and `--spec-draft-device` (`-devd`) when they keep the draft model whole on Metal, and refuses CPU placement with a reason (#1877).
+
+- Gemma 3 image input. `vision.Gemma3VisionProjector` runs the SigLIP tower of a `gemma3` mmproj GGUF, with llama.cpp's letterboxed bilinear preprocessing, 4×4 pooling and soft-embedding norm. `gpu.GenerateGemma3Image` places the 256 image embeddings with bidirectional attention among them. llama.go serves both through `--mmproj` and `--mmproj-auto`, and adds `--vision-gemma-4b-default` and `--vision-gemma-12b-default`. Metal's float16-cache attention now anchors a sliding window at each query row also for non-causal rows (#1877).
+
 - EmbeddingGemma (GGUF architecture `gemma-embedding`) embeddings on the CPU: `nlp.NewQuantCPUEncoder` runs Gemma 3 layers with bidirectional attention and llama.cpp's symmetric sliding window; `llama.go --embedding` serves it and `--embd-gemma-default` expands like llama-server's preset. Vectors match llama-server b13171 to cosine 1.000000 up to 1992 tokens (#1877).
 
 - `nlp/serve` ends a remote chat image's download when its request is cancelled, instead of letting it run for up to ten seconds (#1877).

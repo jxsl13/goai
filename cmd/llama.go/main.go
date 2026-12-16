@@ -289,7 +289,7 @@ func loadServeModel(ctx context.Context, raw *gguf.RawFileHandle, modelPath stri
 						engine.close(false)
 						return model, nil, props, visionErr
 					}
-					model.Vision = &serve.Vision{Engine: images, Start: qwenVisionStart, End: qwenVisionEnd,
+					model.Vision = &serve.Vision{Engine: images, Start: images.start, End: images.end,
 						Remote: serve.RemoteImageClient(cfg.mediaAllowPrivate)}
 					var media *os.Root
 					if cfg.mediaPath != "" {

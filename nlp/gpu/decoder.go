@@ -412,6 +412,7 @@ type Decoder struct {
 	qkNorm                                        bool    // true ⇒ RMSNorm on Q and K before RoPE (Qwen3 per-head, OLMo2 full-width); false otherwise
 	qkNormFull                                    bool    // with qkNorm: true ⇒ one RMSNorm over the whole q/k projection (OLMo2), false ⇒ per-head (Qwen3)
 	postNorm                                      bool    // true ⇒ post-norm blocks (OLMo2): sublayer reads the raw residual, its OUTPUT is normed before the add
+	gemma3Images                                  bool    // a Gemma 3 decoder that can take image embeddings (GenerateGemma3Image)
 	sandwich                                      bool    // true ⇒ sandwich norms (Gemma2): pre-norm the input (gAttn/gFFN) AND post-norm the output (gAttn2/gFFN2)
 	attnCap                                       float32 // >0 ⇒ Gemma2 attention-logit soft-cap magnitude (via MHACap); 0 ⇒ plain MHA
 	noRope                                        bool    // true ⇒ no rotary position embedding (MPT: position enters via ALiBi only)
@@ -768,6 +769,20 @@ func (d *Decoder) recordQKNorm(r recorder, b block, seq, stride int) error {
 func (d *Decoder) SetFastCachedAttention(enabled bool) { d.fastCachedAttention = enabled }
 
 func (d *Decoder) recordMHAStorage(r recorder, features *modelRecorders, q, kC, vC, o, sinks buffer, sq, sk, window int, storage kvStorage) error {
+	return d.recordMHAMasked(r, features, q, kC, vC, o, sinks, sq, sk, window, storage, true)
+}
+
+// recordMHAMasked records attention of sq query rows ending at key sk. A
+// non-causal block also sees the keys after each row; a sliding window still
+// trails each row's own position.
+func (d *Decoder) recordMHAMasked(r recorder, features *modelRecorders, q, kC, vC, o, sinks buffer, sq, sk, window int, storage kvStorage, causal bool) error {
+	mask := 1
+	if !causal {
+		if sinks != nil || d.aliBiSlopes != nil || d.attnCap > 0 || storage == kvQ8 {
+			return fmt.Errorf("nlp/gpu(%s): bidirectional attention needs plain float16 or float32 keys", d.ops.name)
+		}
+		mask = 0
+	}
 	if sinks != nil {
 		sr, ok := r.(sinkF16KVRecorder)
 		if storage != kvF16 || !ok {
@@ -795,7 +810,7 @@ func (d *Decoder) recordMHAStorage(r recorder, features *modelRecorders, q, kC, 
 		return qr.MHAQ8KV(q, kC, vC, o, sq, sk, d.h, d.kvH, d.dk, d.scale)
 	}
 	if storage == kvF16 {
-		if window == 0 && d.fastCachedAttention && sq > 1 && sk > sq {
+		if window == 0 && causal && d.fastCachedAttention && sq > 1 && sk > sq {
 			if fast, ok := r.(fastCachedAttentionRecorder); ok {
 				return fast.FastCachedAttentionF16KV(q, kC, vC, o, sq, sk, d.h, d.kvH, d.dk, d.scale)
 			}
@@ -804,9 +819,9 @@ func (d *Decoder) recordMHAStorage(r recorder, features *modelRecorders, q, kC, 
 		if !ok {
 			return fmt.Errorf("nlp/gpu(%s): f16 KV cache requires recorder conversion/attention capability", d.ops.name)
 		}
-		return fr.MHAF16KV(q, kC, vC, o, sq, sk, d.qDim, d.h, d.kvH, d.dk, 1, window, d.scale)
+		return fr.MHAF16KV(q, kC, vC, o, sq, sk, d.qDim, d.h, d.kvH, d.dk, mask, window, d.scale)
 	}
-	return r.MHA(q, kC, vC, o, sq, sk, d.qDim, d.h, d.kvH, d.dk, 1, window, d.scale)
+	return r.MHA(q, kC, vC, o, sq, sk, d.qDim, d.h, d.kvH, d.dk, mask, window, d.scale)
 }
 
 func (d *Decoder) recordKVPairBlit(r recorder,
@@ -4433,6 +4448,9 @@ type prefillResult struct {
 	capture             *qwen35Capture
 	image, visionAngles []float32
 	rotaryShift         int
+	// bidirectional lets the chunk's rows attend to each other in both
+	// directions, as Gemma 3 image tokens do.
+	bidirectional bool
 }
 
 func (d *Decoder) runPrefillChunk(tokens []int, pos int, lastOnly, cacheOnly bool, result prefillResult) (err error) {
@@ -4442,6 +4460,9 @@ func (d *Decoder) runPrefillChunk(tokens []int, pos int, lastOnly, cacheOnly boo
 		k = len(result.image) / d.d
 	}
 	verifyPair := capture != nil && capture.verifyPair
+	if result.bidirectional && (d.qwen35 != nil || d.mla || d.eager != nil || d.hasUncheckpointedRecurrentState()) {
+		return fmt.Errorf("nlp/gpu(%s): bidirectional prefill needs a dense attention decoder", d.ops.name)
+	}
 	if d.hasUncheckpointedRecurrentState() {
 		// Carry recurrent state through each token and reset it at position zero.
 		if cacheOnly {
@@ -4689,7 +4710,7 @@ func (d *Decoder) runPrefillChunk(tokens []int, pos int, lastOnly, cacheOnly boo
 			e,
 			// sq=k vs sk=pos+k: the kernel's causal offset (sk-sq = pos) makes row i attend
 			// through absolute position pos+i — exactly the prefill/verify semantics.
-			d.recordMHAStorage(r, &features, d.q.b, attnK, attnV, d.attn.b, b.attentionSinks, k, pos+k, b.attentionWindow, attentionStorage),
+			d.recordMHAMasked(r, &features, d.q.b, attnK, attnV, d.attn.b, b.attentionSinks, k, pos+k, b.attentionWindow, attentionStorage, !result.bidirectional),
 		)
 		if lastOnly && index == len(d.blocks)-1 && e == nil {
 			rows = d.finalProjectionRows(&b, k)

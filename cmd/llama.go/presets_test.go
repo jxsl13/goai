@@ -64,9 +64,10 @@ func TestLlamaServerPresets(t *testing.T) {
 	if err != nil || cfg.modelSource.File != "embeddinggemma-300M-qat-Q4_0.gguf" || !cfg.embedding || cfg.port != 8011 || cfg.parallel != 32 || cfg.totalContext != 65536 {
 		t.Fatalf("EmbeddingGemma preset: %+v embedding %v port %d, %v", cfg.modelSource, cfg.embedding, cfg.port, err)
 	}
-	for _, name := range []string{"vision-gemma-4b-default"} {
-		if _, err := parse("-m", "model.gguf", "--"+name); err == nil {
-			t.Errorf("--%s was accepted", name)
+	for _, size := range []string{"4b", "12b"} {
+		cfg, err = parse("--vision-gemma-" + size + "-default")
+		if err != nil || cfg.modelSource.Repo != "ggml-org/gemma-3-"+size+"-it-qat-GGUF" || cfg.port != 8014 || cfg.totalContext != 0 || !cfg.mmprojAuto {
+			t.Fatalf("vision Gemma %s preset: %+v port %d ctx %d auto %v, %v", size, cfg.modelSource, cfg.port, cfg.totalContext, cfg.mmprojAuto, err)
 		}
 	}
 }

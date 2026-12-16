@@ -117,6 +117,7 @@ func newGemma3Decoder(raw *gguf.RawFileHandle, limit, slots int, pool metalBatch
 	d.metalKVLayout = layout
 	d.scale, d.embMult = float32(first.AttentionScale), float32(math.Sqrt(float64(c.Dim)))
 	d.ffnGeGLUTanh, d.sandwich, d.qkNorm = true, true, true
+	d.gemma3Images = !encoder
 	mk := d.mkBuf(&err)
 	makeKV := d.mkKVBuf(mk, &err)
 	upload := func(q *nn.QuantLinear, float32Projection bool) linear {

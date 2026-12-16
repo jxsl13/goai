@@ -1005,7 +1005,7 @@ func fullOffload(option string, layers int, meta map[string]any) error {
 	// The output projection occupies the slot after the transformer blocks.
 	if layers <= blocks {
 		return fmt.Errorf("llama.go: %s %d cannot fully offload %d blocks and the output layer; use all or at least %d",
-			option, layers, blocks, blocks+1)
+			option, layers, blocks, uint64(blocks)+1)
 	}
 	return nil
 }

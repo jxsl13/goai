@@ -131,7 +131,13 @@ func GenerateQwen35Image(d *Decoder, prefix, suffix []int, projected *tensor.Ten
 		}
 		first = last
 	}
-	pos += len(suffix)
+	return d.sampleAfterImage(prefix, suffix, pos+len(suffix), generated, sampler, stage, opts)
+}
+
+// sampleAfterImage samples up to generated tokens once the image prompt is in
+// the cache and its last logits are on the device. Sampler history holds the
+// text prompt and generated tokens, without the image.
+func (d *Decoder) sampleAfterImage(prefix, suffix []int, pos, generated int, sampler nlp.TokenSampler, stage prefillResult, opts []nlp.GenerateOption) ([]int, error) {
 	control := generation.Resolve(opts)
 	out := make([]int, 0, generated)
 	var history []int
