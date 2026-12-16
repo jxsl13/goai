@@ -21,6 +21,16 @@ func fimPreset(size, repo, file string) llamaServerPreset {
 		[]string{"--hf-repo=" + repo, "--hf-file=" + file, "--port=8012", "--ubatch-size=1024", "--batch-size=1024", "--ctx-size=0"}}
 }
 
+// fimSpecPreset adds llama-server's Qwen2.5-Coder 0.5B draft. As in
+// llama-server, it drafts only under --spec-type draft-simple; otherwise
+// llama.go skips downloading it.
+func fimSpecPreset(size, repo, file string) llamaServerPreset {
+	p := fimPreset(size, repo, file)
+	p.name, p.usage = "fim-qwen-"+size+"-spec", p.usage+" with a 0.5B draft model"
+	p.args = append(p.args, "--spec-draft-hf=ggml-org/Qwen2.5-Coder-0.5B-Q8_0-GGUF")
+	return p
+}
+
 func gptOSSPreset(size, file string) llamaServerPreset {
 	args := []string{"--hf-repo=ggml-org/gpt-oss-" + size + "-GGUF"}
 	if file != "" {
@@ -35,6 +45,8 @@ var llamaServerPresets = []llamaServerPreset{
 	fimPreset("1.5b", "ggml-org/Qwen2.5-Coder-1.5B-Q8_0-GGUF", "qwen2.5-coder-1.5b-q8_0.gguf"),
 	fimPreset("3b", "ggml-org/Qwen2.5-Coder-3B-Q8_0-GGUF", "qwen2.5-coder-3b-q8_0.gguf"),
 	fimPreset("7b", "ggml-org/Qwen2.5-Coder-7B-Q8_0-GGUF", "qwen2.5-coder-7b-q8_0.gguf"),
+	fimSpecPreset("7b", "ggml-org/Qwen2.5-Coder-7B-Q8_0-GGUF", "qwen2.5-coder-7b-q8_0.gguf"),
+	fimSpecPreset("14b", "ggml-org/Qwen2.5-Coder-14B-Q8_0-GGUF", "qwen2.5-coder-14b-q8_0.gguf"),
 	fimPreset("30b", "ggml-org/Qwen3-Coder-30B-A3B-Instruct-Q8_0-GGUF", "qwen3-coder-30b-a3b-instruct-q8_0.gguf"),
 	gptOSSPreset("20b", "gpt-oss-20b-mxfp4.gguf"),
 	gptOSSPreset("120b", ""),

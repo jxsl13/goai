@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"slices"
 	"testing"
 
@@ -177,12 +178,55 @@ func TestDraftStopsAtTargetVocabulary(t *testing.T) {
 	draft := &draftTestDecoder{slots: 1, t: t}
 	r := &scheduledBatchRequest{history: []int{1, 2, 3}, pos: 2}
 	var b batchIteration
-	n, err := b.draftTokens(r, &DraftModel{Decoder: draft}, 3, 5)
+	n, err := b.draftTokens(r, &DraftModel{Decoder: draft}, 3, 5, math.MaxInt)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer r.draftSeq.Release()
 	if n != 1 || !slices.Equal(b.draftWindow[:n+1], []int{3, 4}) || r.draftLen != 4 {
 		t.Fatalf("window %v, draft position %d", b.draftWindow[:n+1], r.draftLen)
+	}
+}
+
+// TestDraftSkipsTokensOutsideItsVocabulary checks a draft vocabulary that
+// is smaller than the target's, as Qwen2.5-Coder 0.5B (151936 IDs) under
+// 7B (152064): a target token past the draft's IDs never reaches it.
+func TestDraftSkipsTokensOutsideItsVocabulary(t *testing.T) {
+	draft := &draftTestDecoder{slots: 1, t: t}
+	var b batchIteration
+	for _, c := range []struct {
+		history []int
+		pos     int
+		want    int
+	}{
+		{[]int{1, 2, 3}, 2, 3},
+		{[]int{1, 9, 3}, 2, 0}, // in the prompt the draft has not seen
+		{[]int{1, 2, 9}, 2, 0}, // the current input
+	} {
+		r := &scheduledBatchRequest{history: c.history, pos: c.pos}
+		n, err := b.draftTokens(r, &DraftModel{Decoder: draft}, 3, math.MaxInt, 8)
+		if err != nil || n != c.want {
+			t.Errorf("history %v: drafted %d, want %d, %v", c.history, n, c.want, err)
+		}
+		if r.draftSeq != nil {
+			for _, token := range r.draftSeq.(*draftTestSequence).tokens {
+				if token >= 8 {
+					t.Errorf("history %v fed the draft token %d", c.history, token)
+				}
+			}
+			r.draftSeq.Release()
+		}
+	}
+	// A draft that is behind checks every token it has yet to see.
+	behind := &scheduledBatchRequest{history: []int{1, 9, 3}, pos: 2, draftSeq: draft.NewSequence(), draftLen: 1}
+	if n, err := b.draftTokens(behind, &DraftModel{Decoder: draft}, 2, math.MaxInt, 8); err != nil || n != 0 || len(behind.draftSeq.(*draftTestSequence).tokens) != 0 {
+		t.Errorf("draft behind an unknown token: %d, %v, fed %v", n, err, behind.draftSeq.(*draftTestSequence).tokens)
+	}
+	behind.draftSeq.Release()
+	// A draft that has caught up checks only the new input.
+	r := &scheduledBatchRequest{history: []int{1, 2, 3}, pos: 2, draftSeq: draft.NewSequence(), draftLen: 2}
+	defer r.draftSeq.Release()
+	if n, err := b.draftTokens(r, &DraftModel{Decoder: draft}, 2, math.MaxInt, 8); err != nil || n != 2 {
+		t.Errorf("caught-up draft: %d, %v", n, err)
 	}
 }

@@ -426,8 +426,10 @@ llama-server's presets work the same way: `--fim-qwen-1.5b-default`,
 8012), `--gpt-oss-20b-default` and `--gpt-oss-120b-default` (port 8013) and
 `--spec-default`. Each
 expands to the options it stands for, downloading the checkpoint if needed,
-and options after it override them. The presets that need a draft model
-(`--fim-qwen-7b-spec`, `--fim-qwen-14b-spec`), image input
+and options after it override them. `--fim-qwen-7b-spec` and
+`--fim-qwen-14b-spec` add the Qwen2.5-Coder 0.5B draft
+(`--spec-draft-hf`); as in llama-server it drafts only with
+`--spec-type draft-simple`. The presets for image input
 (`--vision-gemma-*`) or the EmbeddingGemma encoder (`--embd-gemma-default`)
 are refused.
 

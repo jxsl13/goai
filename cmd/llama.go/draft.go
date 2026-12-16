@@ -32,8 +32,9 @@ func (d draftSettings) validate(mode gpu.SpeculativeMode) error {
 
 // draftVocabularyMatches checks that the draft model speaks the target's
 // tokens, as llama.cpp's common_speculative_are_compatible: the same
-// tokenizer type, BOS/EOS handling and token text from ID 5 on. llama.go
-// also needs the draft vocabulary to hold every target token ID.
+// tokenizer type, BOS/EOS handling, at most 128 more or fewer token IDs
+// (padding) and the same token text from ID 5 on. The scheduler never
+// passes either model an ID the other lacks.
 func draftVocabularyMatches(target, draft map[string]any) error {
 	keys := []string{"tokenizer.ggml.model", "tokenizer.ggml.add_bos_token", "tokenizer.ggml.add_eos_token"}
 	// The special IDs matter only when the tokenizer inserts them.
@@ -57,10 +58,11 @@ func draftVocabularyMatches(target, draft map[string]any) error {
 	}
 	tv, _ := target["tokenizer.ggml.tokens"].([]any)
 	dv, _ := draft["tokenizer.ggml.tokens"].([]any)
-	if len(tv) == 0 || len(dv) < len(tv) || len(dv)-len(tv) > 128 {
+	if len(tv) == 0 || len(dv) == 0 || max(len(dv)-len(tv), len(tv)-len(dv)) > 128 {
 		return fmt.Errorf("llama.go: the draft vocabulary has %d tokens, the target's %d", len(dv), len(tv))
 	}
-	if !slices.Equal(tv[min(5, len(tv)):], dv[min(5, len(tv)):len(tv)]) {
+	shared := min(len(tv), len(dv))
+	if !slices.Equal(tv[min(5, shared):shared], dv[min(5, shared):shared]) {
 		return fmt.Errorf("llama.go: the draft and target vocabularies assign different tokens")
 	}
 	return nil
