@@ -57,17 +57,12 @@ func NewQuantCPUEncoder(raw *gguf.RawFileHandle, limit int) (*QuantCPUEncoder, e
 			return model.normalize(ctx, model.Norm, x, nil)
 		}
 	case "gemma-embedding":
-		for _, name := range []string{"dense_2.weight", "dense_3.weight"} {
-			if _, ok := raw.Tensors[name]; ok {
-				return nil, fmt.Errorf("nlp: EmbeddingGemma's sentence-transformers dense layers (%s) are not supported", name)
-			}
-		}
-		model, err := loadQuantGemmaText(raw)
+		model, err := QuantGemmaEmbeddingFromGGUF(raw)
 		if err != nil {
 			return nil, err
 		}
-		maxContext, e.close = model.context, model.Close
-		e.forward = func(tokens []int) (*tensor.Tensor, error) { return model.encode(ctx, tokens) }
+		maxContext, e.close = model.ContextLength(), model.Close
+		e.forward = func(tokens []int) (*tensor.Tensor, error) { return model.Forward(ctx, tokens) }
 	default:
 		return nil, fmt.Errorf("nlp: unsupported CPU embedding architecture %v", arch)
 	}

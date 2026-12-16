@@ -4209,7 +4209,7 @@ static bool recorder_dense_prefill(void *rec, void *x, void *weights, size_t off
 static bool dense_prefill_eligible(int rows, int k, int n, int type);
 static bool bf16_prefill_eligible(int m, int k, int n);
 static bool encode_expanded_quant_f16(void *rec, id<MTLBuffer> x, id<MTLBuffer> weights, NSUInteger offset,
-    id<MTLBuffer> out, int m, int k, int n, int qt, bool cacheWeights);
+    id<MTLBuffer> out, int m, int k, int n, int qt, bool cacheWeights, bool preferRows);
 static int q4_0_cooperative_enabled(void);
 static int q8_0_cooperative_enabled(void);
 static int q2k_cooperative_enabled(void);
@@ -6688,7 +6688,7 @@ int mtl_qmatmul_resident(const float* X, void* wbuf, size_t weightOffset, float*
             encoded = true;
         }
         if (!encoded && (qtype == 6 || qtype == 7) && dense_quant_prefill_eligible(M, K, N, qtype)) {
-            encoded = encode_expanded_quant_f16((__bridge void *)cmd, xb, wb, weightOffset, ob, M, K, N, qtype, true);
+            encoded = encode_expanded_quant_f16((__bridge void *)cmd, xb, wb, weightOffset, ob, M, K, N, qtype, true, false);
         }
         if (!encoded && (qtype != 8 || !cooperative || !encode_short_quant_matrix(NULL, cmd, xb, wb, weightOffset, ob, M, K, N, 8, true, false))) {
             if (qtype == 8 && cooperative) pipe = q8_cooperative_pipeline(M, K, N, &gridRows);
@@ -7542,7 +7542,8 @@ static id<MTLComputePipelineState> quant_expand_f16_pipeline(int qt) {
 static void recorder_dequant_f16_weight(void *rec, id<MTLComputePipelineState> pipe,
     id<MTLBuffer> weight, NSUInteger offset, id<MTLBuffer> expanded, int K, int N,
     int destinationN, int destinationOffset, bool rowMajor, id<MTLBuffer> codebook, NSString *profileLabel) {
-    int P[4] = {K, N, destinationN, destinationOffset};
+    // A zero destination stride selects consecutive rows in the expansion kernel.
+    int P[4] = {K, N, rowMajor ? 0 : destinationN, destinationOffset};
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, profileLabel);
     [enc setComputePipelineState:pipe];
     [enc setBuffer:weight offset:offset atIndex:0];
@@ -7789,7 +7790,7 @@ static void bind_paged_addresses(id<MTLComputeCommandEncoder> enc, const struct 
 static BOOL encode_m2_flash_mm_variant(void *rec, void *qh, void *kh, void *vh, void *oh,
                                        int sq, int sk, int heads, int kvHeads, int causal, float scale,
                                        bool ordered, bool halfKV, int dk, uint32_t quantizedValues, uint16_t cachedGroup, NSUInteger qOffset, NSUInteger kvOffset, NSUInteger outOffset,
-                                       int queryStride, const struct PagedFlashKV *paged) {
+                                       int queryStride, const struct PagedFlashKV *paged, int radius) {
     int config = compact_kv_config(dk);
     if (!m2PrefillSource || sq < 32 || sk < sq || config < 0 || (ordered && dk != 64)) return NO;
     bool large = sq >= 64;
@@ -7816,10 +7817,11 @@ static BOOL encode_m2_flash_mm_variant(void *rec, void *qh, void *kh, void *vh, 
     }
 
     bool q8KV = quantizedValues != 0;
-    unsigned cacheKind = paged ? 3 : (q8KV ? 2 : (unsigned)halfKV);
+    bool banded = radius > 0;
+    unsigned cacheKind = banded ? 4 : paged ? 3 : (q8KV ? 2 : (unsigned)halfKV);
     unsigned groupConfig = cachedGroup ? 1 + __builtin_ctz(cachedGroup) : 0;
-    static dispatch_once_t init[2][2][2][4][4][4], mergeInit[4];
-    static id<MTLComputePipelineState> pipelines[2][2][2][4][4][4], merges[4];
+    static dispatch_once_t init[2][2][2][5][4][4], mergeInit[4];
+    static id<MTLComputePipelineState> pipelines[2][2][2][5][4][4], merges[4];
     dispatch_once(&init[large][aligned][ordered][cacheKind][config][groupConfig], ^{
         MTLFunctionConstantValues *constants = [MTLFunctionConstantValues new];
         [constants setConstantValue:&halfKV type:MTLDataTypeBool atIndex:2];
@@ -7830,6 +7832,7 @@ static BOOL encode_m2_flash_mm_variant(void *rec, void *qh, void *kh, void *vh, 
         [constants setConstantValue:&width type:MTLDataTypeUShort atIndex:11];
         [constants setConstantValue:&q8KV type:MTLDataTypeBool atIndex:13];
         [constants setConstantValue:&cachedGroup type:MTLDataTypeUShort atIndex:18];
+        [constants setConstantValue:&banded type:MTLDataTypeBool atIndex:22];
         NSString *name = paged ? @"m2_flash_paged_attention" : @"m2_flash_attention";
         id<MTLFunction> fn = [m2_prefill_library() newFunctionWithName:name
                                                        constantValues:constants error:NULL];
@@ -7858,8 +7861,8 @@ static BOOL encode_m2_flash_mm_variant(void *rec, void *qh, void *kh, void *vh, 
         }
     }
 
-    struct { uint32_t queries, keys, heads, kvHeads, parts; int32_t causal; float scale; uint32_t quantizedValues, queryStride; }
-        shape = {sq, sk, heads, kvHeads, parts, causal, scale, quantizedValues, queryStride};
+    struct { uint32_t queries, keys, heads, kvHeads, parts; int32_t causal; float scale; uint32_t quantizedValues, queryStride, radius; }
+        shape = {sq, sk, heads, kvHeads, parts, causal, scale, quantizedValues, queryStride, radius};
     if (parts > 1) recorder_memory_barrier(rec);
     NSString *label = paged ? @"mha.paged.f16.flash_mm" : cachedGroup ? @"mha.f16kv.cached_wide" : q8KV ? @"mha.q8kv.flash_mm" : (halfKV ? @"mha.f16kv.flash_mm" :
         (dk == 128 ? @"mha.flash_mm128" : @"mha.flash_mm"));
@@ -7899,10 +7902,10 @@ static BOOL encode_m2_flash_mm(void *rec, void *qh, void *kh, void *vh, void *oh
         int group = heads / kvHeads;
         uint16_t reuse = group % 4 == 0 ? 4 : group % 2 == 0 ? 2 : 1;
         if (encode_m2_flash_mm_variant(rec, qh, kh, vh, oh, sq, sk, heads, kvHeads, causal,
-                                       scale, ordered, halfKV, dk, quantizedValues, reuse, qOffset, kvOffset, outOffset, heads*dk, NULL)) return YES;
+                                       scale, ordered, halfKV, dk, quantizedValues, reuse, qOffset, kvOffset, outOffset, heads*dk, NULL, 0)) return YES;
     }
     return encode_m2_flash_mm_variant(rec, qh, kh, vh, oh, sq, sk, heads, kvHeads, causal,
-                                      scale, ordered, halfKV, dk, quantizedValues, 0, qOffset, kvOffset, outOffset, heads*dk, NULL);
+                                      scale, ordered, halfKV, dk, quantizedValues, 0, qOffset, kvOffset, outOffset, heads*dk, NULL, 0);
 }
 
 // Segment boundaries are eight-row aligned so every SIMD group reads one weight format.
@@ -8199,8 +8202,11 @@ static void recorder_matmul_f16(void *rec, id<MTLBuffer> a, id<MTLBuffer> b, id<
 }
 
 static bool encode_expanded_quant_f16(void *rec, id<MTLBuffer> x, id<MTLBuffer> weights, NSUInteger offset,
-    id<MTLBuffer> out, int m, int k, int n, int qt, bool cacheWeights) {
-    bool rowMajor = quant_expand_row_major(qt);
+    id<MTLBuffer> out, int m, int k, int n, int qt, bool cacheWeights, bool preferRows) {
+    // Small Q4_0 encoder matrices can keep both activations and results
+    // in float32, avoiding two conversion passes per projection.
+    bool rowMajor = quant_expand_row_major(qt) ||
+        (preferRows && qt == 2 && gDeviceIsM2Pro && dense_prefill_eligible(m, k, n, 1));
     if (m > INT_MAX / MAX(k, n) || (rowMajor ? !dense_prefill_eligible(m, k, n, 1) : ensure_q4k_f16() != 0)) return false;
     int iq = iq_grid_format(qt);
     id<MTLBuffer> codebook = iq >= 0 ? iq_grid_prefill_buffer(qt, iq) : nil;
@@ -9276,7 +9282,7 @@ static bool encode_paired_qk_decode(void *rec, void *x, void *weights, size_t of
 int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, void* oh, int M, int K, int N, int qtype, int barrierBefore, int cacheWeights, int allowHalf) {
     if (rec == NULL || xh == NULL || wbuf == NULL || oh == NULL) return -2;
     if (barrierBefore) recorder_memory_barrier(rec);
-    bool ordinaryCache = cacheWeights == MTLProjectionCache;
+    bool ordinaryCache = cacheWeights == MTLProjectionCache || cacheWeights == MTLProjectionRowCache;
     if (M == 1 && encode_packed_iq_decode(rec, xh, wbuf, weightOffset, oh, K, N, (uint16_t)qtype)) return 0;
     if (!ordinaryCache && (qtype == 12 || qtype == 14) &&
         encode_quant_row_major(rec, xh, wbuf, weightOffset, oh, M, K, N, (uint16_t)qtype,
@@ -9412,11 +9418,11 @@ int mtl_recorder_qmatmul(void* rec, void* xh, void* wbuf, size_t weightOffset, v
         gDQGemmF16Enabled && (qtype == 12 || qtype == 14);
     if (allowHalf && (mappedF16Prefill || q4k_dq_gemm_f16_eligible(M, K, N, qtype, ordinaryCache ? wcache_limit() : 0))) {
         if (encode_short_prefill(rec, xb, wb, weightOffset, ob, M, K, N, qtype, NULL)) return 0;
-        if (encode_expanded_quant_f16(rec, xb, wb, weightOffset, ob, M, K, N, qtype, ordinaryCache)) return 0;
+        if (encode_expanded_quant_f16(rec, xb, wb, weightOffset, ob, M, K, N, qtype, ordinaryCache, cacheWeights == MTLProjectionRowCache)) return 0;
     }
     // Larger windows and shapes that miss the short matrix kernel can use expansion.
     if (allowHalf && dense_quant_prefill_eligible(M, K, N, qtype) &&
-        encode_expanded_quant_f16(rec, xb, wb, weightOffset, ob, M, K, N, qtype, ordinaryCache)) return 0;
+        encode_expanded_quant_f16(rec, xb, wb, weightOffset, ob, M, K, N, qtype, ordinaryCache, cacheWeights == MTLProjectionRowCache)) return 0;
     if ((qtype == 12 || qtype == 14) && cooperative && encode_short_quant_matrix(rec, nil, xb, wb, weightOffset, ob, M, K, N, qtype, allowHalf, !ordinaryCache)) return 0;
     // Prompt-processing path: expand the weight once into scratch, then a dense GEMM.
     if (q4k_dq_gemm_eligible(M, K, N, qtype)) {
@@ -11713,6 +11719,10 @@ static NSString* const kMHADecodeSource =
      "    int queryEnd=sk-sq+int(query)+1;\n"
      "    int end=p[6] ? queryEnd : sk;\n"
      "    uint start=p[7] > 0 ? uint(max(0,queryEnd-p[7])) : 0;\n"
+     "    if (p[9] && p[7]) {\n"
+     "        start=uint(max(0,int(query)-p[7]));\n"
+     "        end=min(sk,int(query)+p[7]+1);\n"
+     "    }\n"
      "    uint col=128*group.z+lane;\n"
      "    device const float *queryRow=q+(ulong(query)*heads+head)*dqk;\n"
      "    float peak=-INFINITY, mass=0.0f;\n"
@@ -11985,9 +11995,17 @@ static bool encode_shared_rect_prefill(void *rec, void *q, void *cache, void *ou
 }
 
 int mtl_recorder_mha_rect(void *rec, void *q, void *k, void *v, void *out,
-    int sq, int sk, int heads, int kvHeads, int dqk, int dv, int valueStride, int causal, int window, float scale, int halfKV, int barrierBefore) {
+    int sq, int sk, int heads, int kvHeads, int dqk, int dv, int valueStride, int causal, int window, int symmetric, float scale, int halfKV, int barrierBefore) {
+    if (symmetric && !halfKV && dqk == dv && sq == sk && valueStride == kvHeads * dv && gFlashMMEnabled) {
+        if (barrierBefore) recorder_memory_barrier(rec);
+        barrierBefore = 0;
+        // A 64-key tile fits 256-wide heads by staging K/V in half precision.
+        uint16_t group = dqk == 256 && sq >= 64 ? 1 : 0;
+        if (encode_m2_flash_mm_variant(rec, q, k, v, out, sq, sk, heads, kvHeads, 0,
+            scale, false, false, dqk, 0, group, 0, 0, 0, heads*dqk, NULL, window)) return 0;
+    }
     if (ensure_mha_decode() != 0 || !gMHARect[halfKV] || gMHARect[halfKV].threadExecutionWidth != 32) return -5;
-    int params[] = {sq, sk, heads, kvHeads, dqk, dv, causal, window, valueStride};
+    int params[] = {sq, sk, heads, kvHeads, dqk, dv, causal, window, valueStride, symmetric};
     id<MTLBuffer> scores = nil;
     bool shared = k == v && kvHeads == 1 && valueStride == dqk && dqk % 8 == 0 && dv > 128 && causal && !window;
     if (shared && sq >= 32 && encode_shared_rect_prefill(rec, q, k, out, params, scale, halfKV)) return 0;
@@ -12463,10 +12481,10 @@ static void encode_half_batch_attention(void *rec, id<MTLComputePipelineState> c
                 uint16_t reuse = (dk == 128 || dk == 256) && queries >= 64 && position >= 256
                     ? (group % 4 == 0 ? 4 : group % 2 == 0 ? 2 : 1) : 0;
                 BOOL tiled = encode_m2_flash_mm_variant(rec, q, k, v, out, queries, keys, heads, kvHeads, 1,
-                    scale, false, true, dk, 0, reuse, qOffset, cacheOffset, outOffset, qStride, paged);
+                    scale, false, true, dk, 0, reuse, qOffset, cacheOffset, outOffset, qStride, paged, 0);
                 if (!tiled && reuse)
                     tiled = encode_m2_flash_mm_variant(rec, q, k, v, out, queries, keys, heads, kvHeads, 1,
-                        scale, false, true, dk, 0, 0, qOffset, cacheOffset, outOffset, qStride, paged);
+                        scale, false, true, dk, 0, 0, qOffset, cacheOffset, outOffset, qStride, paged, 0);
                 if (tiled) {
                     if (first > compactStart)
                         encode_half_batch_compact(rec, compact, q, k, v, out, paged, states, stateBuffer, compactStart,

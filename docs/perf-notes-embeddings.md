@@ -32,3 +32,32 @@ objects in its own autorelease pool. A 2,400-passage check stabilized near
 
 The endpoint is POST /v1/embeddings with llama.go --embedding --model FILE.
 Issue [#1905](https://github.com/jxsl13/goai/issues/1905) tracks the workload.
+
+## EmbeddingGemma on M2 Pro, December 16, 2026
+
+Go 1.27.5 and llama.cpp b13358 (08c00f2be) served the same
+`embeddinggemma-300M-qat-Q4_0.gguf` with Metal, one slot and a
+2,048-token context and batch. The loopback client posted token IDs to
+`/v1/embeddings` and requested float output. Each process warmed all
+four lengths once, then repeated the sequence three times. The second
+pass reversed server order. All launches followed three GPU utilization
+samples below 5%.
+
+| Input tokens | GoAI median | llama.cpp median | Minimum cosine |
+| ---: | ---: | ---: | ---: |
+| 4 | 4.89 ms | 6.05 ms | 0.99999999 |
+| 256 | 20.96 ms | 20.79 ms | 0.99999922 |
+| 513 | 46.06 ms | 43.47 ms | 0.99999977 |
+| 1,200 | 88.18 ms | 93.45 ms | 0.99999984 |
+
+Each median covers six requests. All returned 768 values and matching
+token counts. These timings exclude first-use shader compilation. The
+intermediate lengths still favor llama.cpp. A separate CPU run with
+`-ngl 0` took 1,567 ms median at 1,200 tokens.
+
+The encoder uses full bidirectional attention on global layers and an
+inclusive 256-token radius on local layers. On M2, the tiled kernel skips
+key tiles outside the band and stages wide heads in half precision.
+Products and softmax use float32. Repeating a 256-token input 321 times
+produced identical vectors. Sampled resident memory was 251 MiB after
+41 requests and 257 MiB after 321.

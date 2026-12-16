@@ -4629,6 +4629,7 @@ type Recorder struct {
 	pendingBarrier     bool
 	noWeightCache      bool
 	batchWeightCache   bool
+	rowWeightCache     bool
 	fullPrecisionShort bool
 	pendingGroups      []pendingQGroup
 	slabHandles        []C.uintptr_t // reused only while encoding paged KV commands
@@ -5486,10 +5487,10 @@ func (r *Recorder) mhaWithOffsets(q, k, v, o *DeviceBuffer, qOff, kvOff, outOff,
 // MHARect records float32 attention with separate query/key and value head widths.
 // The key and value buffers can use float32 or binary16 storage.
 func (r *Recorder) MHARect(q, k, v, out *DeviceBuffer, sq, sk, heads, kvHeads, dqk, dv, causal, window int, scale float32) error {
-	return r.mhaRect(q, k, v, out, sq, sk, heads, kvHeads, dqk, dv, 0, causal, window, scale)
+	return r.mhaRect(q, k, v, out, sq, sk, heads, kvHeads, dqk, dv, 0, causal, window, scale, false)
 }
 
-func (r *Recorder) mhaRect(q, k, v, out *DeviceBuffer, sq, sk, heads, kvHeads, dqk, dv, valueStride, causal, window int, scale float32) error {
+func (r *Recorder) mhaRect(q, k, v, out *DeviceBuffer, sq, sk, heads, kvHeads, dqk, dv, valueStride, causal, window int, scale float32, symmetric bool) error {
 	if r == nil || r.handle == nil {
 		return fmt.Errorf("metal: rectangular attention requires a live recorder")
 	}
@@ -5520,7 +5521,7 @@ func (r *Recorder) mhaRect(q, k, v, out *DeviceBuffer, sq, sk, heads, kvHeads, d
 	}
 	rc := C.mtl_recorder_mha_rect(r.handle, q.handle, k.handle, v.handle, out.handle,
 		C.int(sq), C.int(sk), C.int(heads), C.int(kvHeads), C.int(dqk), C.int(dv), C.int(valueStride),
-		boolToCInt(causal != 0), C.int(window), C.float(scale), boolToCInt(k.bytes == 2), r.takeBarrier())
+		boolToCInt(causal != 0), C.int(window), boolToCInt(symmetric), C.float(scale), boolToCInt(k.bytes == 2), r.takeBarrier())
 	runtime.KeepAlive([...]*DeviceBuffer{q, k, v, out})
 	if rc != 0 {
 		return fmt.Errorf("metal: Recorder rectangular attention failed (%d)", int(rc))
@@ -5954,6 +5955,8 @@ func (r *Recorder) recordQuantizedProjection(x *DeviceBuffer, weight unsafe.Poin
 			cacheWeights = C.MTLProjectionBatchCache
 		} else if r.noWeightCache {
 			cacheWeights = C.MTLProjectionScratch
+		} else if r.rowWeightCache {
+			cacheWeights = C.MTLProjectionRowCache
 		}
 		rc = C.mtl_recorder_qmatmul(r.handle, x.handle, weight, offset, o.handle,
 			C.int(m), C.int(k), C.int(n), C.int(qt), r.takeBarrier(), cacheWeights,

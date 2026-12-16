@@ -636,12 +636,13 @@ constant bool orderedFlashTile [[function_constant(5)]];
 constant ushort flashHead [[function_constant(11)]];
 constant bool q8FlashKV [[function_constant(13)]];
 constant ushort cachedFlashGroup [[function_constant(18)]];
+constant bool bandedFlash [[function_constant(22)]];
 
 struct FlashShape {
     uint queries, keys, heads, kvHeads, parts;
     int causal;
     float scale;
-    uint quantizedValues, queryStride;
+    uint quantizedValues, queryStride, radius;
 };
 
 struct FlashKVSlab {
@@ -688,6 +689,7 @@ inline float4 flash_stage_kv(device const uchar *data, ulong index, uint quantiz
 }
 
 inline half4 flash_stage_kv(device const uchar *data, ulong index, uint, threadgroup half *) {
+    if (!halfKV) return half4(*(device const float4 *)((device const float *)data + index));
     return *(device const half4 *)((device const half *)data + index);
 }
 
@@ -756,6 +758,11 @@ inline void flash_tile(device const float *q, device const uchar *k,
     uint blocks = (s.keys + Keys - 1) / Keys;
     uint begin = uint(ulong(blocks) * group.z / s.parts) * Keys;
     uint end = min(visible, uint(ulong(blocks) * (group.z + 1) / s.parts) * Keys);
+    if (bandedFlash) {
+        // Skip key tiles entirely outside the symmetric query band.
+        begin = max(begin, (first - min(first, s.radius)) / Keys * Keys);
+        end = min(end, first + rowsPerHead + s.radius);
+    }
     float peak = -INFINITY, sum = 0.f;
     float scale = s.scale * (Ordered ? 1.f : 1.4426950408889634f); // log2(e)
     for (uint j0 = begin; j0 < end; j0 += Keys) {
@@ -802,13 +809,16 @@ inline void flash_tile(device const float *q, device const uchar *k,
             *(threadgroup vec<Cache, 4> *)(shared + index) = vals;
         }
 
-        bool edge = (!alignedFlashTile && j0 + Keys > s.keys) || (s.causal && j0 + Keys > prefix + first + 1);
+        bool edge = (bandedFlash && (j0 + s.radius < first + rowsPerHead - 1 || j0 + Keys > first + s.radius + 1)) ||
+                    (!alignedFlashTile && j0 + Keys > s.keys) || (s.causal && j0 + Keys > prefix + first + 1);
         float next = peak;
         #pragma clang loop unroll(full)
         for (ushort b = 0; b < Keys / 8; b++) {
             float2 val = float2(scores[b].thread_elements()[0], scores[b].thread_elements()[1]) * scale;
             if (edge) {
                 uint j = j0 + b * 8 + xy.y;
+                if (bandedFlash && abs(int(j) - int(row)) > s.radius) val.x = -INFINITY;
+                if (bandedFlash && abs(int(j + 1) - int(row)) > s.radius) val.y = -INFINITY;
                 if ((!alignedFlashTile && j >= s.keys) || (s.causal && j > prefix + row)) val.x = -INFINITY;
                 if ((!alignedFlashTile && j + 1 >= s.keys) || (s.causal && j + 1 > prefix + row)) val.y = -INFINITY;
             }

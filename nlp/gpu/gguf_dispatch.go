@@ -139,6 +139,7 @@ func NewMetalEncoderFromGGUF(raw *gguf.RawFileHandle, contextLimit int) (Encoder
 }
 
 var metalGGUFEncoders = map[string]func(*gguf.RawFileHandle, int) (Encoder, error){
+	"gemma-embedding": newGemmaEmbeddingMetal,
 	"bert": func(raw *gguf.RawFileHandle, limit int) (Encoder, error) {
 		encoder, err := newBertMetalFromGGUF(raw, limit)
 		if err != nil {
