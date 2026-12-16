@@ -533,7 +533,7 @@ func TestPrepareGatedDelta128(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		taps int
-	}{{"single tap", 1}, {"history and stride", 4}} {
+	}{{"single tap", 1}, {"one history row", 2}, {"history and stride", 4}, {"long history", 7}} {
 		t.Run(tc.name, func(t *testing.T) {
 			check := func(err error) {
 				t.Helper()
@@ -635,6 +635,51 @@ func TestPrepareGatedDelta128(t *testing.T) {
 				check(p.History.DownloadF32(unchanged))
 				if !slices.Equal(unchanged, history) {
 					t.Fatal("preparation modified the prefix")
+				}
+			}
+			// Independent rows advance their own slots. Reset two slots
+			// with stale history and leave the intervening slot untouched.
+			states := []uint32{4, 9, 0, 0, 3, 0, 1, 7}
+			slotSize := (tc.taps - 1) * channels
+			want := values(5*slotSize, 19)
+			if slotSize > 0 {
+				p.History = upload(want)
+			}
+			batch, err := NewRecorder()
+			check(err)
+			defer batch.Free()
+			check(batch.prepareGatedDelta128(p, states, 0, 0))
+			check(batch.Finish())
+			gotV := make([]float32, tokens*valueWidth)
+			check(p.Value.DownloadF32(gotV))
+			for row := range tokens {
+				slot := int(states[2*row])
+				h := want[slot*slotSize:][:slotSize]
+				if states[2*row+1] == 0 {
+					clear(h)
+				}
+				x := qkv[row*stride:][:channels]
+				for i := range valueWidth {
+					c := 2*keyWidth + i
+					sum := float64(x[c]) * float64(filters[slotSize+c])
+					for j := c; j < slotSize; j += channels {
+						sum += float64(h[j]) * float64(filters[j])
+					}
+					v := sum / (1 + math.Exp(-sum))
+					if delta := math.Abs(float64(gotV[row*valueWidth+i]) - v); !(delta < 2e-6) {
+						t.Fatalf("slot %d value %d differs by %g", slot, i, delta)
+					}
+				}
+				if slotSize > 0 {
+					copy(h, h[channels:])
+					copy(h[slotSize-channels:], x)
+				}
+			}
+			if slotSize > 0 {
+				got := make([]float32, len(want))
+				check(p.History.DownloadF32(got))
+				if !slices.Equal(got, want) {
+					t.Fatal("incorrect batched convolution history")
 				}
 			}
 		})
