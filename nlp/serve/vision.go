@@ -139,7 +139,7 @@ func (s *server) messageContent(raw json.RawMessage) (string, *string, error) {
 
 // decodeImage decodes a base64 data URL or a media file after checking
 // its dimensions.
-func (v *Vision) decodeImage(url string) (image.Image, error) {
+func (v *Vision) decodeImage(ctx context.Context, url string) (image.Image, error) {
 	var data []byte
 	if name, ok := strings.CutPrefix(url, "file://"); ok {
 		var err error
@@ -148,7 +148,7 @@ func (v *Vision) decodeImage(url string) (image.Image, error) {
 		}
 	} else if strings.HasPrefix(url, "http://") || strings.HasPrefix(url, "https://") {
 		var err error
-		if data, err = v.fetchImage(url); err != nil {
+		if data, err = v.fetchImage(ctx, url); err != nil {
 			return nil, err
 		}
 	} else {

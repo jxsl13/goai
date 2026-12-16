@@ -1,6 +1,7 @@
 package serve
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -81,12 +82,17 @@ func publicAddr(addr netip.Addr) bool {
 		b[0] == 198 && b[1]&0xfe == 18) // 198.18.0.0/15
 }
 
-// fetchImage downloads an http(s) image URL with Vision.Remote.
-func (v *Vision) fetchImage(url string) ([]byte, error) {
+// fetchImage downloads an http(s) image URL with Vision.Remote. The
+// download ends when ctx, the chat request's, does.
+func (v *Vision) fetchImage(ctx context.Context, url string) ([]byte, error) {
 	if v.Remote == nil {
 		return nil, fmt.Errorf("http(s) image URLs are not enabled on this server")
 	}
-	resp, err := v.Remote.Get(url)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to download image: %w", err)
+	}
+	resp, err := v.Remote.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("failed to download image: %w", err)
 	}

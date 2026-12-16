@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jxsl13/goai/nlp"
 	"github.com/jxsl13/goai/nlp/gpu"
@@ -63,14 +64,14 @@ func TestRemoteImageClient(t *testing.T) {
 
 	// The test server listens on loopback, which the default client refuses.
 	public := &Vision{Remote: RemoteImageClient(false)}
-	if _, err := public.fetchImage(host.URL + "/a.png"); err == nil || !strings.Contains(err.Error(), "not a public address") {
+	if _, err := public.fetchImage(t.Context(), host.URL+"/a.png"); err == nil || !strings.Contains(err.Error(), "not a public address") {
 		t.Fatalf("loopback fetch: %v", err)
 	}
 	private := &Vision{Remote: RemoteImageClient(true)}
 	for path, want := range map[string]string{
 		"/a.png": "", "/moved.png": "", "/hop/5": "", "/hop/6": "too many redirects", "/big.png": "more than", "/none.png": "HTTP 404",
 	} {
-		data, err := private.fetchImage(host.URL + path)
+		data, err := private.fetchImage(t.Context(), host.URL+path)
 		if want == "" && (err != nil || !bytes.Equal(data, image)) {
 			t.Errorf("%s: %d bytes, %v", path, len(data), err)
 		}
@@ -98,5 +99,53 @@ func TestRemoteImageClient(t *testing.T) {
 	w := post(handler, "/v1/chat/completions", fmt.Sprintf(`{"model":"qwen","messages":[{"role":"user","content":%s}],"max_tokens":2}`, raw))
 	if w.Code != http.StatusOK || seen.Image == nil || seen.Image.Bounds().Dx() != 12 {
 		t.Fatalf("HTTP %d %s", w.Code, w.Body)
+	}
+}
+
+// TestRemoteImageCancel checks that a chat request that ends while its
+// image downloads also ends the download, rather than letting it run out
+// the client's ten seconds.
+func TestRemoteImageCancel(t *testing.T) {
+	started, aborted := make(chan struct{}), make(chan struct{})
+	host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		select {
+		case <-r.Context().Done():
+			close(aborted)
+		case <-time.After(5 * time.Second):
+		}
+	}))
+	defer host.Close()
+	tpl, err := nlp.NewChatTemplate("qwen35")
+	if err != nil {
+		t.Fatal(err)
+	}
+	images := testImageEngine(func(context.Context, ImageRequest) (Stream, error) {
+		t.Error("the engine ran without an image")
+		return nil, nil
+	})
+	text := testEngine(func(context.Context, gpu.BatchRequest) (Stream, error) { return &testStream{ids: []int{'t'}}, nil })
+	handler, err := New(Config{Model: "qwen", Context: 4096, Vocabulary: 256, EOS: []int{0}, Tokenizer: bytesTokenizer{},
+		Template: tpl, Engine: text, Vision: &Vision{Engine: images, Remote: RemoteImageClient(true)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal([]any{map[string]any{"type": "image_url", "image_url": map[string]string{"url": host.URL + "/slow.png"}}})
+	ctx, cancel := context.WithCancel(t.Context())
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/chat/completions",
+		strings.NewReader(fmt.Sprintf(`{"model":"qwen","messages":[{"role":"user","content":%s}],"max_tokens":2}`, raw)))
+	go func() {
+		<-started
+		cancel()
+	}()
+	begin := time.Now()
+	handler.ServeHTTP(httptest.NewRecorder(), req)
+	select {
+	case <-aborted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the image download outlived its request")
+	}
+	if elapsed := time.Since(begin); elapsed > 2*time.Second {
+		t.Fatalf("the request took %v after cancellation", elapsed)
 	}
 }
