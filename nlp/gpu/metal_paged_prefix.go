@@ -4,6 +4,7 @@ import (
 	"container/list"
 	"crypto/sha256"
 	"encoding/binary"
+	"math/bits"
 )
 
 type metalKVHash [sha256.Size]byte
@@ -11,7 +12,8 @@ type metalKVHash [sha256.Size]byte
 type metalCachedPage struct {
 	key        metalKVHash
 	page       uint32
-	diskDepth  int // one-based prefix length in pages, zero until eligible
+	branchRows uint32 // bit n records a fork after n rows of the next page
+	diskDepth  int    // one-based prefix length in pages, zero until eligible
 	idle       *list.Element
 	checkpoint *list.Element
 	state      growBuffer
@@ -164,9 +166,31 @@ func (b *batchedMetalDecoder) takePagedPage() uint32 {
 	return entry.page
 }
 
+// A prompt fork can end between full pages. Keep an evictable copy of
+// the partial page so the leader and all followers can continue writing.
 func (b *batchedMetalDecoder) rememberPagedCheckpoint(seq *metalBatchSequence, tokens []int) {
-	entry := b.paged.publishPrefix(seq, tokens)
-	if entry == nil || entry.state.b != nil || len(tokens)%metalKVPageTokens != 0 {
+	p := b.paged
+	entry := p.publishPrefix(seq, tokens)
+	if entry == nil {
+		return
+	}
+	if rows := len(tokens) % metalKVPageTokens; rows != 0 {
+		parent := entry
+		key := metalPrefixHash(parent.key, tokens[len(tokens)-rows:])
+		entry = p.byHash[key]
+		if entry == nil {
+			page, ok := b.copyPagedKV(p.pages[seq.slot][len(tokens)/metalKVPageTokens])
+			if !ok {
+				return
+			}
+			entry = &metalCachedPage{key: key, page: page}
+			entry.idle = p.idle.PushBack(entry)
+			p.pageCache[page] = entry
+			p.byHash[key] = entry
+		}
+		parent.branchRows |= 1 << rows
+	}
+	if entry.state.b != nil {
 		return
 	}
 	state := b.allocatePrefixState()
@@ -178,7 +202,7 @@ func (b *batchedMetalDecoder) rememberPagedCheckpoint(seq *metalBatchSequence, t
 		return
 	}
 	entry.state = state
-	entry.checkpoint = b.paged.states.PushBack(entry)
+	entry.checkpoint = p.states.PushBack(entry)
 }
 
 func (p *metalPagedKV) takeCheckpoint(entry *metalCachedPage) growBuffer {
@@ -190,4 +214,30 @@ func (p *metalPagedKV) takeCheckpoint(entry *metalCachedPage) growBuffer {
 	state := entry.state
 	entry.state = growBuffer{}
 	return state
+}
+
+// matchBranch checks the complete pages visited by matchPrefix, longest
+// first. Branch lengths are hints. Their pages and recurrent states can
+// be evicted independently of the parent.
+func (p *metalPagedKV) matchBranch(tokens []int, best int) (int, *metalCachedPage) {
+	for i := len(p.matched); i > 0 && (i+1)*metalKVPageTokens > best; i-- {
+		parent := p.pageCache[p.matched[i-1]]
+		start := i * metalKVPageTokens
+		for mask := parent.branchRows; mask != 0; {
+			rows := bits.Len32(mask) - 1
+			mask &^= 1 << rows
+			end := start + rows
+			if end <= best {
+				return 0, nil
+			}
+			if end > len(tokens) {
+				continue
+			}
+			entry := p.byHash[metalPrefixHash(parent.key, tokens[start:end])]
+			if entry != nil && entry.state.b != nil {
+				return end, entry
+			}
+		}
+	}
+	return 0, nil
 }

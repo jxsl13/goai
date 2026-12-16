@@ -571,9 +571,9 @@ func (b *batchedMetalDecoder) canForkPromptTail() bool {
 
 // installPrefix shares complete pages. The caller has already
 // copied the final partial page, if any, into a private destination.
-func (p *metalPagedKV) installPrefix(slot, source, length int, tail uint32) {
+func (p *metalPagedKV) installPrefix(slot int, pages []uint32, length int, tail uint32) {
 	p.trim(slot, 0)
-	for _, id := range p.pages[source][:length/metalKVPageTokens] {
+	for _, id := range pages[:length/metalKVPageTokens] {
 		p.appendPage(slot, id)
 	}
 	if length%metalKVPageTokens != 0 {
@@ -607,7 +607,7 @@ func (b *batchedMetalDecoder) sharePagedPrefixes(forks []promptPrefixFork) error
 				}
 			}
 		}
-		p.installPrefix(target.slot, source.slot, fork.length, tail)
+		p.installPrefix(target.slot, p.pages[source.slot], fork.length, tail)
 		b.replaceSlotPrefix(target, fork.length)
 	}
 	return nil

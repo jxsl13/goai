@@ -4277,3 +4277,73 @@ and 75.89 ms median per-stream ITL, versus 192.19 and 75.83 on the
 parent. All 64 responses matched and both runs reused 6,079 tokens.
 The short prompts share 104 tokens but diverge before the 127-row
 prompt checkpoint. This change requires an entire saved prefix match.
+
+### Sharing prompt branches inside a page on Metal (#1928)
+
+At `07b4b8ebf`, equal-length requests that diverged during prefill
+shared only complete 32-token pages. With a full page in common,
+the scheduler now extends the shared part through a further eight
+or more matching tokens. A complete prompt match can still reuse a
+shorter tail. Each follower writes its own final page.
+
+A recurrent model needs its exact state at each split. The decoder
+keeps a copy of that partial page in the existing eviction queue and
+charges the snapshot to the existing checkpoint budget. A bit mask
+on the preceding page records the possible lengths. A hit requires
+the complete adapter-specific prefix hash and a live snapshot.
+Evicting either leaves the next shorter match available.
+
+**Correctness during scratch growth.** A 40-row prefill followed by
+four 23-row appends exposed nonfinite values on the M2 Pro. Allocating
+a snapshot without copying state was sufficient to reproduce it. The
+first layer's normalized inputs stayed finite, but its QKV and gate
+projections contained NaNs. A blit writing the new half-output buffer
+before its first use fixed the reproduction. An empty blit did not.
+Both zero and nonzero fills worked, so the low-level cause remains
+unconfirmed. The M2 Pro path now fills each new expansion output once.
+
+The 9B reproducer failed with the original Metal bridge. With the
+write, all 20 full-logit hashes in four fresh processes matched the
+finite reference for the corresponding shape. On Qwen3.5-2B and 9B
+Q4_K_M, `TestQwen35BranchPrefillGrowth` also verified finite logits
+and exact full-vocabulary equality after releasing the four original
+slots and restoring from the saved checkpoint.
+
+**Serving.** Go 1.27.5 and Transformers 5.27.1 used the preceding
+64-client Qwen3.5-9B short trace on M2 Pro, with 128 input and 256
+output tokens per request. Counts include the four-output warmup.
+Both automatic builds selected 16 slots. The table shows two-run
+means for automatic mode and one fixed-width run.
+
+| Build and slots | Prefill rows | Reused rows | Output tokens/s | Median per-stream ITL (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Parent, automatic | 2,176 | 6,079 | 192.08 | 75.92 |
+| Revised, automatic | 1,488 | 6,767 | 197.95 | 75.97 |
+| Revised, fixed 64 | 1,444 | 6,811 | 218.54 | 264.76 |
+
+Automatic throughput reached 90.58% of fixed 64, below the 95%
+target. Both automatic builds repeated their own 64 text hashes.
+Across builds 54 matched. The changed prefill grouping affects the
+numerical comparison. The full-logit check above uses identical
+grouping and does not establish text parity across groupings.
+
+A prototype without a reusable branch snapshot fell to 187.40
+tokens/s. Recording only one branch length per page gave 193.44
+and 193.24 tokens/s in two implementations. The final index keeps
+all measured lengths within each page.
+
+**Cold divergent prompts.** Use the preceding extended-prompt harness
+without priming, with L in 41, 49, 63, 105 and 127 and N fixed at 23.
+Each request branches immediately after the common L−1 tokens and
+generates four greedy tokens. Median time through the last HTTP reply
+covers three passes per GoAI build and one for [llama-server b13385](https://github.com/ggml-org/llama.cpp/releases/tag/b13385)
+(macOS arm64, `451ada150`).
+
+| Clients | Parent (ms) | Revised (ms) | llama-server (ms) |
+| ---: | ---: | ---: | ---: |
+| 4 | 986.08 | 983.76 | 1,484.35 |
+| 16 | 3,030.25 | 2,156.85 | 5,141.90 |
+
+Before the Metal fix, 15 of 300 prototype requests returned four
+exclamation marks. All 300 final texts and all 100 comparator texts
+matched the parent. Four-client times were effectively unchanged.

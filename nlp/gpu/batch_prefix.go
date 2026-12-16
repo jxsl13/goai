@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	"github.com/jxsl13/goai/backend/gpudecode"
+	"github.com/jxsl13/goai/internal/generation"
 )
 
 // Full blocks can be shared directly. A partial block needs a private copy.
@@ -113,10 +114,14 @@ func (b *batchIteration) sharePromptPrefixes(dec concurrentPromptDecoder, runnin
 		}
 		a, c := prefix(left), prefix(right)
 		n := sharedPromptTokens(a, c)
-		// Avoid stopping a leader for a short incidental match. Extend
-		// only when the shorter prompt can finish its entire prefill.
-		if end := min(len(a), len(c)); tails && end > n && end-n < sharedPromptBlock && slices.Equal(a[n:end], c[n:end]) {
-			n = end
+		// With at least one full page in common, extend a fork through
+		// another eight-row projection tile. A complete match can also
+		// save a shorter tail without introducing a new split.
+		if tails {
+			extra := generation.SharedPrefix(a[n:], c[n:])
+			if n+extra == min(len(a), len(c)) || n > 0 && extra >= 8 {
+				n += extra
+			}
 		}
 		b.prefixShared[i] = n
 	}
@@ -209,10 +214,16 @@ func (b *batchIteration) sharePromptPrefixes(dec concurrentPromptDecoder, runnin
 	for i, fork := range b.prefixCandidates {
 		// A decoder without a spare page may commit only whole blocks.
 		fork.length = b.prefixForks[i].length
-		// A live fork identifies a useful recurrent checkpoint even when
-		// the shared prefix is shorter than the periodic checkpoint interval.
-		if exact && fork.length < qwenPromptCheckpointTokens {
-			fork.source.rememberBlockPrefix(fork.length)
+		// Save a branch before the prompts diverge. The normal prompt
+		// checkpoint already covers a complete partial-page match.
+		if exact && fork.length > fork.target.pos {
+			save := fork.length < qwenPromptCheckpointTokens
+			if fork.length%sharedPromptBlock != 0 {
+				save = fork.length+1 < len(fork.source.history)
+			}
+			if save {
+				fork.source.rememberBlockPrefix(fork.length)
+			}
 		}
 		target := fork.target
 		saved := fork.length - target.pos
