@@ -968,3 +968,68 @@ func TestMetalRecurrentPromptChoosesLongestPeer(t *testing.T) {
 		t.Fatalf("restored %d rows after divergence, want 14", branch.Len())
 	}
 }
+
+func TestMetalPagedQwenBranchCheckpoints(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires paged Metal KV")
+	}
+	const limit = 96
+	raw := batchPrefixFixture(t, "qwen35", limit)
+	for _, format := range []string{"f16", "q8"} {
+		t.Run(format, func(t *testing.T) {
+			opts := []MetalBatchOption{WithMetalKVPoolTokens(2 * limit)}
+			if format == "q8" {
+				opts = append(opts, WithMetalKVQ8())
+			}
+			dec, err := NewBatchedMetalFromGGUF(raw, 2, limit, opts...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer dec.Close()
+			b := dec.(*batchedMetalDecoder)
+			p := b.paged
+			ids := make([]int, 70)
+			input := make([]int32, len(ids))
+			for i := range ids {
+				ids[i] = 1 + i%29
+				input[i] = int32(ids[i])
+			}
+			leader := b.NewSequenceForPrompt(ids).(*metalBatchSequence)
+			want := make(map[int][]float32)
+			for _, end := range []int{32, 40, 47} {
+				if err := b.prefillBatchCache([]gpudecode.BatchSequence{leader}, [][]int32{input[leader.Len():end]}); err != nil {
+					t.Fatal(err)
+				}
+				leader.rememberBlockPrefix(ids[:end])
+				leader.rememberBlockPrefix(ids[:end])
+				want[end] = readPagedLogits(t, b, leader, input[end])
+			}
+			leader.Release()
+			if p.states.Len() != 3 || p.idle.Len() != 3 {
+				t.Fatalf("got %d states and %d idle pages, want three each", p.states.Len(), p.idle.Len())
+			}
+			check := func(end int) {
+				t.Helper()
+				seq := b.NewSequenceForPrompt(ids)
+				defer seq.Release()
+				if seq.Len() != end {
+					t.Fatalf("restored %d rows, want %d", seq.Len(), end)
+				}
+				if !slices.Equal(readPagedLogits(t, b, seq, input[end]), want[end]) {
+					t.Fatalf("checkpoint at %d changed logits", end)
+				}
+			}
+			check(47)
+			ids[46]++
+			check(40)
+			ids[46]--
+			// Remove only the longer state, leaving its page and index hint.
+			parent := metalPrefixHash(p.rootHash, ids[:32])
+			entry := p.byHash[metalPrefixHash(parent, ids[32:47])]
+			b.releasePrefixState(p.takeCheckpoint(entry))
+			check(40)
+			ids[39]++
+			check(32)
+		})
+	}
+}

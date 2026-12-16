@@ -145,10 +145,7 @@ func (b *batchedMetalDecoder) newSequenceForPrefixLocked(tokens []int, limit int
 		if peerState != nil {
 			length, restore, useShared = peerLength, peerState, false
 		} else if useShared {
-			pool.trim(slot, 0)
-			for _, id := range shared {
-				pool.appendPage(slot, id)
-			}
+			pool.installPrefix(slot, shared, length, 0)
 			if boundary.checkpoint != nil {
 				pool.states.MoveToBack(boundary.checkpoint)
 			}
@@ -208,8 +205,8 @@ func (b *batchedMetalDecoder) newSequenceForPrefixLocked(tokens []int, limit int
 	return seq
 }
 
-// attachRecurrentPrompt borrows the longest matching saved prompt from a
-// busy slot. Its live state may have advanced beyond that checkpoint.
+// attachRecurrentPrompt chooses the longest matching checkpoint from
+// busy slots and cached branches. The final partial page stays private.
 func (b *batchedMetalDecoder) attachRecurrentPrompt(slot int, prefix []int, key string, best int) (int, buffer) {
 	source := -1
 	for i, peer := range b.slots {
@@ -224,17 +221,26 @@ func (b *batchedMetalDecoder) attachRecurrentPrompt(slot int, prefix []int, key 
 			break
 		}
 	}
+	p := b.paged
+	if n, branch := p.matchBranch(prefix, best); branch != nil {
+		tail, ok := b.copyPagedKV(branch.page)
+		if !ok {
+			return 0, nil
+		}
+		p.installPrefix(slot, p.matched, n, tail)
+		p.states.MoveToBack(branch.checkpoint)
+		p.idle.MoveToBack(branch.idle)
+		b.dropSlotPrefix(slot)
+		return n, branch.state.b
+	}
 	if source < 0 {
 		return 0, nil
 	}
-	// Page-aligned checkpoints live in the shared page index. A private
-	// prompt always ends on a partial page that the borrower will extend.
-	p := b.paged
 	tail, ok := b.copyPagedKV(p.pages[source][best/metalKVPageTokens])
 	if !ok {
 		return 0, nil
 	}
-	p.installPrefix(slot, source, best, tail)
+	p.installPrefix(slot, p.pages[source], best, tail)
 	b.dropSlotPrefix(slot)
 	return best, b.prefixes[source].state.b
 }
@@ -282,15 +288,14 @@ func (s *metalBatchSequence) RememberPrompt(tokens []int) {
 	}
 }
 
-// rememberBlockPrefix retains the recurrent state at a committed alignment
-// point. The slot's live token history identifies the matching attention KV
-// when the sequence becomes idle.
+// rememberBlockPrefix retains recurrent state at a committed page or fork
+// boundary. Contiguous slots identify the matching KV by their live history.
 func (s *metalBatchSequence) rememberBlockPrefix(tokens []int) {
 	b := s.decoder
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.prefixes == nil || b.model == nil || b.model.qwen35 == nil ||
-		b.slots[s.slot] != s || s.mtp != nil || len(tokens) != s.length || s.length%sharedPromptBlock != 0 {
+		b.slots[s.slot] != s || s.mtp != nil || len(tokens) != s.length {
 		return
 	}
 	if b.paged != nil {
@@ -570,7 +575,8 @@ func (b *batchedMetalDecoder) forkPromptPrefixes(forks []promptPrefixFork) error
 			if tails != nil {
 				tail = tails[i]
 			}
-			p.installPrefix(target.slot, fork.source.(*metalBatchSequence).slot, fork.length, tail)
+			source := fork.source.(*metalBatchSequence)
+			p.installPrefix(target.slot, p.pages[source.slot], fork.length, tail)
 		}
 		b.replaceSlotPrefix(target, fork.length)
 	}

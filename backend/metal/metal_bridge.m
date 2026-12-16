@@ -7777,9 +7777,19 @@ static id<MTLBuffer> recorder_prefill_scratch(void *rec, M2ScratchKind kind, NSU
         }
         os_unfair_lock_unlock(&lock);
     }
-    if (buffer.length < bytes)
+    if (buffer.length < bytes) {
         buffer = [gDevice newBufferWithLength:bytes options:MTLResourceStorageModePrivate];
-    if (!buffer) return nil;
+        if (!buffer) return nil;
+        // On M2 Pro the first MPS projection into a newly grown half
+        // output can produce NaNs. Write it once before its first use.
+        if (kind == M2ExpandOutput && gDeviceIsM2Pro) {
+            recorder_end_active_compute_encoder(rec);
+            id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
+            if (!blit) return nil;
+            [blit fillBuffer:buffer range:NSMakeRange(0, bytes) value:0];
+            [blit endEncoding];
+        }
+    }
     objc_setAssociatedObject(cmd, &keys[kind], buffer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (cacheable) {
         [cmd addCompletedHandler:^(id<MTLCommandBuffer> completed) {

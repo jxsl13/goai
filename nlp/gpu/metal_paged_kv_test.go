@@ -1163,11 +1163,12 @@ func TestMetalColdPromptTail(t *testing.T) {
 	for _, arch := range []string{"llama", "qwen35"} {
 		raw := batchPrefixFixture(t, arch, limit)
 		for _, tc := range []struct {
-			name string
-			rows int
-			q8   bool
+			name         string
+			rows, suffix int
+			q8           bool
 		}{
-			{"first page", 14, false}, {"partial", 46, false}, {"q8", 46, true}, {"last row", 63, false},
+			{"first page", 14, 0, false}, {"partial", 46, 0, false}, {"q8", 46, 0, true}, {"last row", 63, 0, false},
+			{"branch", 40, 23, false}, {"branch q8", 46, 17, true},
 		} {
 			t.Run(arch+"/"+tc.name, func(t *testing.T) {
 				opts := []MetalBatchOption{WithMetalKVPoolTokens(3 * limit)}
@@ -1185,12 +1186,12 @@ func TestMetalColdPromptTail(t *testing.T) {
 				}
 				ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 				defer cancel()
-				prompt := make([]int, tc.rows+1)
+				prompt := make([]int, tc.rows+tc.suffix+1)
 				for i := range prompt {
 					prompt[i] = 1 + i%29
 				}
 				// Start all requests before the scheduler runs. They share the
-				// prefill but need separate writable pages for the last token.
+				// prefix but need separate writable pages at the first difference.
 				var streams [3]*BatchStream
 				for i := range streams {
 					prompt[tc.rows] = 41 + i
@@ -1219,7 +1220,7 @@ func TestMetalColdPromptTail(t *testing.T) {
 				}
 				s.Close()
 				m := s.Metrics()
-				if m.PrefillTokens != uint64(tc.rows) || m.PrefillTokensReused != uint64(tc.rows*2) || m.PrefixCacheHits != 2 {
+				if m.PrefillTokens != uint64(tc.rows+len(streams)*tc.suffix) || m.PrefillTokensReused != uint64(tc.rows*2) || m.PrefixCacheHits != 2 {
 					t.Fatalf("unexpected prompt work: %+v", m)
 				}
 			})

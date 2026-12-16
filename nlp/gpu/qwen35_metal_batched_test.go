@@ -550,3 +550,103 @@ func TestMetalBatchLogitsLifetime(t *testing.T) {
 	}
 	again.Free()
 }
+
+// On M2 Pro, growing from a 40-row prefix to four 23-row appends after
+// allocating a recurrent snapshot produced nonfinite first-layer outputs.
+func TestQwen35BranchPrefillGrowth(t *testing.T) {
+	path := os.Getenv("GOAI_TEST_PAGED_QWEN_GGUF")
+	if path == "" {
+		t.Skip("set GOAI_TEST_PAGED_QWEN_GGUF to a Qwen3.5 checkpoint")
+	}
+	if _, err := metalFactory(); err != nil {
+		t.Skip(err)
+	}
+	raw, err := gguf.OpenRawModel(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	d, err := NewBatchedMetalFromGGUF(raw, 16, 8192, WithMetalKVPoolTokens(8192))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	b := d.(*batchedMetalDecoder)
+	fill := func(seqs []gpudecode.BatchSequence, rows [][]int32) {
+		t.Helper()
+		if err := b.prefillBatchCache(seqs, rows); err != nil {
+			t.Fatal(err)
+		}
+	}
+	warm := slices.Repeat([]int{111}, 15)
+	first := b.NewSequenceForPrompt(warm[:12]).(*metalBatchSequence)
+	fill([]gpudecode.BatchSequence{first}, [][]int32{slices.Repeat([]int32{111}, 11)})
+	first.RememberPrompt(warm[:11])
+	for range 4 {
+		if _, err := b.Decode([]gpudecode.BatchSequence{first}, []int32{111}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first.RememberConsumed(warm)
+	first.Release()
+
+	ids := make([]int, 40)
+	prefix := make([]int32, len(ids))
+	for i := range ids {
+		ids[i] = 2316 + i*17
+		prefix[i] = int32(ids[i])
+	}
+	seqs := make([]gpudecode.BatchSequence, 4)
+	suffixes := make([][]int32, len(seqs))
+	last := make([]int32, len(seqs))
+	var forks []promptPrefixFork
+	for i := range seqs {
+		last[i] = int32(3000 + i)
+		suffixes[i] = slices.Repeat([]int32{last[i]}, 23)
+		suffixes[i][0] = int32(2000 + i)
+		seqs[i] = b.NewSequenceForPrompt(append(slices.Clone(ids), 2000+i))
+		if i > 0 {
+			forks = append(forks, promptPrefixFork{seqs[0], seqs[i], len(ids)})
+		}
+	}
+	fill(seqs[:1], [][]int32{prefix})
+	if err := b.forkPromptPrefixes(forks); err != nil {
+		t.Fatal(err)
+	}
+	seqs[0].(*metalBatchSequence).rememberBlockPrefix(ids)
+	logits := func() []float32 {
+		t.Helper()
+		fill(seqs, suffixes)
+		out, err := d.Logits(seqs, last)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer out.Free()
+		values := make([]float32, out.Rows()*out.Cols())
+		if err := out.DownloadF32(values); err != nil {
+			t.Fatal(err)
+		}
+		return values
+	}
+	want := logits()
+	for i, v := range want {
+		if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
+			t.Fatalf("nonfinite logit %d after shared prefill: %g", i, v)
+		}
+	}
+	for _, seq := range seqs {
+		seq.Release()
+	}
+	// The originals have gone away. Recreate all four branches from
+	// the evictable checkpoint and compare the entire vocabulary.
+	for i := range seqs {
+		seqs[i] = b.NewSequenceForPrompt(append(slices.Clone(ids), 2000+i))
+		defer seqs[i].Release()
+		if seqs[i].Len() != len(ids) {
+			t.Fatalf("restored %d rows, want %d", seqs[i].Len(), len(ids))
+		}
+	}
+	if !slices.Equal(logits(), want) {
+		t.Fatal("restoring the branch changed continuation logits")
+	}
+}
