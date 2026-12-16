@@ -99,9 +99,9 @@ func (p *metalPagedKV) matchPrefix(tokens []int, hybrid bool, loraKey string) ([
 	return p.matched[:length], best
 }
 
-// A live sequence may lend the committed end of its prompt. The page
-// itself remains private, since generation can still append to it.
-type metalPromptTail struct {
+// A prefix digest identifies a committed token sequence without holding
+// references to its KV pages.
+type metalPrefixDigest struct {
 	length int
 	key    metalKVHash
 }
@@ -120,7 +120,7 @@ func (b *batchedMetalDecoder) attachPromptTail(s *metalBatchSequence, tokens []i
 	} else {
 		parent = boundary.key
 	}
-	want := metalPromptTail{len(tokens) - 1, metalPrefixHash(parent, tail[:len(tail)-1])}
+	want := metalPrefixDigest{len(tokens) - 1, metalPrefixHash(parent, tail[:len(tail)-1])}
 	if s.length == want.length {
 		s.promptTail = want
 		return
@@ -136,7 +136,7 @@ func (b *batchedMetalDecoder) attachPromptTail(s *metalBatchSequence, tokens []i
 	}
 	// Greedy prefill can commit the sampling row as well. In either
 	// case only the rows before it count toward the new sequence.
-	whole := metalPromptTail{len(tokens), metalPrefixHash(parent, tail)}
+	whole := metalPrefixDigest{len(tokens), metalPrefixHash(parent, tail)}
 	if len(tail) == metalKVPageTokens {
 		if entry := p.byHash[whole.key]; entry != nil {
 			install(entry.page)

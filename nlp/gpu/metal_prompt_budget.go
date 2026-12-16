@@ -32,6 +32,19 @@ func (b *batchedMetalDecoder) trimPromptCache(limit int64) {
 	used := func() int64 {
 		return int64(len(p.refs)-len(p.free))*pageBytes + int64(b.checkpointBytes)
 	}
+	// A parked checkpoint occupies an existing slot's state, not an
+	// allocated snapshot. Discard these optional hits before evicting KV.
+	for i := range b.prefixes {
+		if b.prefixes[i].parked.length == 0 {
+			continue
+		}
+		size := int64(b.model.qwen35StateFloats()) * 4
+		if size > limit-used() {
+			b.dropSlotPrefix(i)
+		} else {
+			limit -= size
+		}
+	}
 	if used() <= limit {
 		return
 	}

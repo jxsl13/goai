@@ -157,7 +157,7 @@ type metalBatchSequence struct {
 	shiftState   metalBlockCheckpoint // private to this live request
 	cachedBlocks int
 	cachedHash   metalKVHash
-	promptTail   metalPromptTail
+	promptTail   metalPrefixDigest
 	maxSnapshots int
 	cacheBytes   int64
 	lora         []float32 // adapter scales; nil uses the decoder defaults

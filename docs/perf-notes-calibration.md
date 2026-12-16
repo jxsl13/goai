@@ -4631,3 +4631,43 @@ Both long responses matched across automatic runs. The five differences
 were short responses. Prompt reuse varied between runs. One pass per
 setting does not establish a sustained throughput gain or the best
 fixed width.
+
+### Extra recurrent checkpoints in unused Metal slots (#1928)
+
+Compared with `fc33e28ce`, a paged Qwen decoder can keep a skipped
+checkpoint in the recurrent state and convolution windows of an
+otherwise empty slot. The slot stays available for admission. It holds
+a prefix digest and no KV page references. Reuse requires the matching
+adapter and the complete page chain. The idle cache budget accounts
+for the state even though no separate snapshot buffer was allocated.
+
+On M2 Pro with Go 1.27.5 and Qwen3.5-9B Q4_K_M, repeat the preceding
+six-pair protocol with four slots and 12,288 total context tokens. Use
+a 12-token warmup, disable GoAI calibration and speculation, and request
+four greedy tokens with EOS ignored. With the default 512-token checkpoint
+spacing, each initial request has 4,096 prefill rows and one sampling
+row. [llama-server b13391](https://github.com/ggml-org/llama.cpp/releases/tag/b13391)
+(macOS arm64, `0b06dcc03`) used unified KV and 12,288 tokens per slot
+to accommodate the initial prompts.
+
+| Shared rows | Parent reused | Revised reused | Parent ms | Revised ms | llama-server ms |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,024 | 1,024 | 1,024 | 237 | 235 | 3,599 |
+| 1,536 | 1,024 | 1,536 | 1,740 | 237 | 5,254 |
+| 2,048 | 2,048 | 2,048 | 246 | 241 | 6,919 |
+| 2,560 | 2,048 | 2,560 | 1,776 | 242 | 8,581 |
+| 3,072 | 3,072 | 3,072 | 244 | 246 | 10,266 |
+| 3,584 | 3,584 | 3,584 | 249 | 249 | 326 |
+
+Total follow-up time in this pass fell from 4.49 to 1.45 seconds.
+Median initial latency was 12.35 seconds in both builds. llama-server
+reused 3,581 tokens in the last case and zero elsewhere. All 12 revised
+and 12 comparator texts matched the parent. At 512 prefill rows and
+64-token spacing, follow-up time fell from 1.81 to 1.39 seconds.
+All 12 GoAI texts matched at this smaller scale as well.
+
+With two slots and the same warmup, there was no unused slot for
+either of two 2,560-token follow-ups. Both builds restored 2,048
+tokens and took about 1.78 seconds per follow-up. All four texts
+matched. This extra coverage depends on spare slot state and does
+not resolve the two-slot tradeoff in the preceding experiment.

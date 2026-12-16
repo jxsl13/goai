@@ -33,7 +33,7 @@ func (b *batchedMetalDecoder) truncateSequence(seq gpudecode.BatchSequence, n in
 	}
 	b.dropNextDecode()
 	if n < s.promptTail.length {
-		s.promptTail = metalPromptTail{}
+		s.promptTail = metalPrefixDigest{}
 	}
 	s.length = n
 	return nil

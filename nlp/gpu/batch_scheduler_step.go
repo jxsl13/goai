@@ -654,9 +654,14 @@ func (b *batchIteration) advancePrefill(rows int) {
 		n := len(b.groups[rows+i])
 		b.metrics.PrefillTokens += uint64(n)
 		r.pos += n
-		if b.checkpointSpacing > 0 && r.reusePrompt && !r.mtp && r.pos+1 < len(r.history) &&
-			r.pos == b.nextQwenPromptCheckpoint(r.pos-n, len(r.history)-1) && b.keepPromptCheckpoint(r.pos, len(r.history)-1) {
+		end := len(r.history) - 1
+		if b.checkpointSpacing == 0 || !r.reusePrompt || r.mtp || r.pos >= end || r.pos != b.nextQwenPromptCheckpoint(r.pos-n, end) {
+			continue
+		}
+		if b.keepPromptCheckpoint(r.pos, end) {
 			r.rememberBlockPrefix(r.pos)
+		} else if seq, ok := r.seq.(interface{ parkPromptCheckpoint([]int) }); ok {
+			seq.parkPromptCheckpoint(r.history[:r.pos])
 		}
 	}
 }
