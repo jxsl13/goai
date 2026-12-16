@@ -19,8 +19,20 @@ func TestMappedBatchProjectionCache(t *testing.T) {
 	if !strings.HasPrefix(metal.DeviceName(), "Apple M2") {
 		t.Skip("requires Apple M2")
 	}
-	const rows, k, n = 64, 256, 512
-	const expandedBytes = n * k * 2
+	testMappedBatchProjectionCache(t, 64, 512, "qmatmul.wide.expand")
+}
+
+func TestMappedBatchProjectionCacheFallback(t *testing.T) {
+	requireMetalProfile(t)
+	// A width not divisible by eight forces the transposed expansion,
+	// including on devices that support mixed-type matrix products.
+	testMappedBatchProjectionCache(t, 256, 516, "dequant.")
+}
+
+func testMappedBatchProjectionCache(t *testing.T, rows, n int, expansion string) {
+	t.Helper()
+	const k = 256
+	expandedBytes := n * k * 2
 	for _, qt := range []gguf.QuantType{gguf.Q4_K, gguf.Q6_K} {
 		t.Run(fmt.Sprint(qt), func(t *testing.T) {
 			metal.DisableWeightCacheForTest(t)
@@ -67,7 +79,7 @@ func TestMappedBatchProjectionCache(t *testing.T) {
 				}
 				var fills int
 				for _, e := range trace.Events {
-					if e.Label == "qmatmul.wide.expand" {
+					if strings.HasPrefix(e.Label, expansion) {
 						fills++
 					}
 				}
@@ -88,7 +100,7 @@ func TestMappedBatchProjectionCache(t *testing.T) {
 				}
 			}
 			hits, misses, bytes := metal.WeightCacheStats()
-			if hits != 1 || misses != 1 || bytes != expandedBytes {
+			if hits != 1 || misses != 1 || bytes != float64(expandedBytes) {
 				t.Fatalf("cache hits=%d misses=%d bytes=%.0f", hits, misses, bytes)
 			}
 			if err := w.Close(); err != nil {

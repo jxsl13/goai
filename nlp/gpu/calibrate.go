@@ -282,6 +282,8 @@ func (r calibrationRun) median(estimate time.Duration, sample func() (time.Durat
 		case err != nil:
 			return 0, err
 		}
+		// Zero means no sample; a step below the clock's resolution took 1ns.
+		elapsed = max(elapsed, time.Nanosecond)
 		estimate = elapsed + elapsed/4
 		if i >= calibrationWarm {
 			timed[i-calibrationWarm] = elapsed

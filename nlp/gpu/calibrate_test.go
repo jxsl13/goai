@@ -233,3 +233,16 @@ func TestPromptProbeFitsCompleteMixedSample(t *testing.T) {
 		}
 	}
 }
+
+// TestCalibrationMedianCountsStepsBelowClockResolution: a timed step that the
+// clock reports as zero (Windows' coarse timer) is a sample, not the zero that
+// tells the probes no sample was taken.
+func TestCalibrationMedianCountsStepsBelowClockResolution(t *testing.T) {
+	start := time.Now()
+	run := calibrationRun{ctx: t.Context(), dec: &schedulerTestDecoder{slots: 1},
+		now: func() time.Time { return start }, deadline: start.Add(time.Second)}
+	got, err := run.median(time.Millisecond, func() (time.Duration, error) { return 0, nil })
+	if err != nil || got <= 0 {
+		t.Fatalf("median of unresolved steps = %v, %v", got, err)
+	}
+}
