@@ -375,16 +375,15 @@ func (p *metalPagedKV) pageSpan(layer int, id uint32, v, part int) (buffer, int)
 	return p.slabs[layer][2*slab+v], index * part
 }
 
-// copyTail gives an idle slot a private copy of its last matching page.
+// copyTail installs a private copy of a matching page at index.
 // Never grow the pool or evict cached pages for this optimization. Until
 // the copy succeeds the destination stays on the free list.
-func (b *batchedMetalDecoder) copyTail(slot, length int) bool {
+func (b *batchedMetalDecoder) copyTail(slot, index int, src uint32) bool {
 	p := b.paged
 	if len(p.free) == 0 {
 		return false
 	}
-	index := length / metalKVPageTokens
-	src, dst := p.pages[slot][index], p.free[len(p.free)-1]
+	dst := p.free[len(p.free)-1]
 	part := metalKVPageTokens * b.model.kvDim
 	if p.layout.q8 {
 		part = metalKVPageBytesQ8 / 2 * b.model.kvDim

@@ -1040,3 +1040,68 @@ func TestMetalPagedDensePrivateTail(t *testing.T) {
 		})
 	}
 }
+
+func TestMetalPagedDenseTailAcrossLiveSlots(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires paged Metal KV")
+	}
+	const page = metalKVPageTokens
+	raw := batchPrefixFixture(t, "llama", 3*page)
+	for _, tc := range []struct {
+		name  string
+		q8    bool
+		pages int
+	}{
+		{"f16", false, 5}, {"q8", true, 5}, {"full", false, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := []MetalBatchOption{WithMetalKVPoolTokens(tc.pages * page)}
+			if tc.q8 {
+				opts = append(opts, WithMetalKVQ8())
+			}
+			dec, err := NewBatchedMetalFromGGUF(raw, 3, 2*page, opts...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer dec.Close()
+			b := dec.(*batchedMetalDecoder)
+			ids := make([]int, 2*page)
+			input := make([]int32, len(ids))
+			for i := range ids {
+				ids[i] = i%29 + 1
+				input[i] = int32(ids[i])
+			}
+			first := b.NewSequenceForPrompt(ids).(*metalBatchSequence)
+			defer first.Release()
+			if err := b.prefillBatchCache([]gpudecode.BatchSequence{first}, [][]int32{input[:len(ids)-1]}); err != nil {
+				t.Fatal(err)
+			}
+			want := readPagedLogits(t, b, first, input[len(ids)-1])
+			first.RememberConsumed(ids)
+			peer := b.NewSequenceForPrompt(ids).(*metalBatchSequence)
+			defer peer.Release()
+			if tc.pages == 2 {
+				if peer.Len() != page {
+					t.Fatalf("full pool restored %d rows", peer.Len())
+				}
+				return
+			}
+			if peer.Len() != len(ids)-1 {
+				t.Fatalf("restored %d rows, want %d", peer.Len(), len(ids)-1)
+			}
+			if b.paged.pages[first.slot][0] != b.paged.pages[peer.slot][0] || b.paged.pages[first.slot][1] == b.paged.pages[peer.slot][1] {
+				t.Fatal("expected a shared first page and a private tail")
+			}
+			if !slices.Equal(readPagedLogits(t, b, peer, input[len(ids)-1]), want) {
+				t.Fatal("copied tail changed logits")
+			}
+			branch := slices.Clone(ids)
+			branch[page]++
+			other := b.NewSequenceForPrompt(branch)
+			defer other.Release()
+			if other.Len() != page {
+				t.Fatalf("unmatched tail reused %d rows", other.Len())
+			}
+		})
+	}
+}

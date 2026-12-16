@@ -32,11 +32,11 @@ func (b *batchedMetalDecoder) NewSequenceForPrompt(prompt []int) gpudecode.Batch
 		return nil
 	}
 	// Replay the final token for fresh target logits.
-	return b.newSequenceForPrefix(prompt[:len(prompt)-1], false)
+	return b.newSequenceForPrefix(prompt, len(prompt)-1, false)
 }
 
 func (b *batchedMetalDecoder) newSequenceForMTP(prompt []int) gpudecode.BatchSequence {
-	return b.newSequenceForPrefix(prompt[:max(0, len(prompt)-1)], true)
+	return b.newSequenceForPrefix(prompt, max(0, len(prompt)-1), true)
 }
 
 // NewLoRASequenceForPrompt is NewSequenceForPrompt for a sequence with its own
@@ -48,16 +48,19 @@ func (b *batchedMetalDecoder) NewLoRASequenceForPrompt(prompt []int, scales []fl
 	if len(prompt) == 0 || b.lora.checkScales(scales) != nil {
 		return nil
 	}
-	return b.newSequenceForPrefixLocked(prompt[:len(prompt)-1], false, scales)
+	return b.newSequenceForPrefixLocked(prompt, len(prompt)-1, false, scales)
 }
 
-func (b *batchedMetalDecoder) newSequenceForPrefix(prefix []int, mtp bool) gpudecode.BatchSequence {
+func (b *batchedMetalDecoder) newSequenceForPrefix(tokens []int, limit int, mtp bool) gpudecode.BatchSequence {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.newSequenceForPrefixLocked(prefix, mtp, nil)
+	return b.newSequenceForPrefixLocked(tokens, limit, mtp, nil)
 }
 
-func (b *batchedMetalDecoder) newSequenceForPrefixLocked(prefix []int, mtp bool, scales []float32) gpudecode.BatchSequence {
+// limit excludes the token a target must replay for logits. A separate
+// draft may reuse the entire prompt, including that token.
+func (b *batchedMetalDecoder) newSequenceForPrefixLocked(tokens []int, limit int, mtp bool, scales []float32) gpudecode.BatchSequence {
+	prefix := tokens[:limit]
 	if b.model == nil {
 		return nil
 	}
@@ -144,10 +147,18 @@ func (b *batchedMetalDecoder) newSequenceForPrefixLocked(prefix []int, mtp bool,
 			}
 			b.dropSlotPrefix(slot)
 		} else {
-			if pool.protectedTail(slot, length) && !b.copyTail(slot, length) {
-				length -= length % metalKVPageTokens
+			if pool.protectedTail(slot, length) {
+				index := length / metalKVPageTokens
+				if !b.copyTail(slot, index, pool.pages[slot][index]) {
+					length = index * metalKVPageTokens
+				}
 			}
 			pool.trim(slot, metalKVPages(length))
+		}
+		if b.model.qwen35 == nil && length == sharedLength && limit < len(tokens) {
+			if tail := pool.matchPromptTail(tokens[length:], boundary, key); tail != nil && b.copyTail(slot, len(shared), tail.page) {
+				length = limit
+			}
 		}
 	}
 	if restore != nil && b.model.copyQwen35State(restore, slot, 0, false, true) != nil {

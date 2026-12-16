@@ -146,7 +146,7 @@ func (b *batchIteration) draftTokens(r *scheduledBatchRequest, draft *DraftModel
 		if cached, ok := dd.(*batchedMetalDecoder); ok && r.reusePrompt && r.pos+1 == r.promptLen {
 			// A fully cached draft can skip the first prediction. The
 			// target emits its own token and drafting resumes from it.
-			r.draftSeq = cached.newSequenceForPrefix(r.history[:r.promptLen], false)
+			r.draftSeq = cached.newSequenceForPrefix(r.history, r.promptLen, false)
 		} else if cached, ok := dd.(promptBatchDecoder); ok && r.reusePrompt {
 			r.draftSeq = cached.NewSequenceForPrompt(r.history[:r.pos+1])
 		} else {
