@@ -3,6 +3,7 @@
 package gpu
 
 import (
+	"io/fs"
 	"math"
 	"os"
 	"path/filepath"
@@ -48,7 +49,17 @@ func TestMappedMetalMemoryProfile(t *testing.T) {
 	if root == "" {
 		return
 	}
-	for _, name := range []string{
+	for _, pattern := range []string{
+		"qwen35/Qwen3.5-2B-Q4_K_M.gguf",
+		"gemma3-vision/gemma-3-4b-it-Q4_K_M.gguf",
+		"qwen4/run-*/*/tinyllama-1.1b-chat-v1.0.Q4_K_M.gguf",
+		"qwen4/run-*/*/tinyllama-1.1b-chat-v1.0.Q8_0.gguf",
+		"qwen4/run-*/*/Llama-3.2-3B-Instruct-Q4_K_M.gguf",
+		"qwen4/run-*/*/smollm2-1.7b-instruct-q4_k_m.gguf",
+		"qwen4/run-*/*/tiny-Q5_1.gguf",
+		"qwen4/run-*/*/tiny-Q5_0.gguf",
+		"qwen4/run-*/*/tiny-Q5_K_M.gguf",
+		"qwen4/run-*/*/tiny-Q4_0.gguf",
 		"qwen35/Qwen3.5-9B-Q4_K_M.gguf",
 		"qwen35/Qwen3.8-27B-Q4_K_M.gguf",
 		"qwen35/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf",
@@ -67,25 +78,32 @@ func TestMappedMetalMemoryProfile(t *testing.T) {
 		"liquid/LFM2.5-24B-A2B-Q4_K_M.gguf",
 		"liquid/LFM3-1.7B-Q4_K_M.gguf",
 		"inkling2/Inkling-2-Mini-UD-Q4_K_M.gguf",
-		"qwen4/run-6Ex0lK/qwen2-moe-mapped-1641-weXKPQ/Qwen1.5-MoE-A2.7B-Chat.Q4_K_M.gguf",
-		"qwen4/run-6Ex0lK/qwen3-metal-IJETly/Qwen3-30B-A3B-Q4_K_M.gguf",
-		"qwen4/run-6Ex0lK/deepseek-quantized-1641-XL27y4/DeepSeek-V2-Lite-Chat-Q4_K_M.gguf",
+		"qwen4/run-*/*/Qwen1.5-MoE-A2.7B-Chat.Q4_K_M.gguf",
+		"qwen4/run-*/*/Qwen3-30B-A3B-Q4_K_M.gguf",
+		"qwen4/run-*/*/DeepSeek-V2-Lite-Chat-Q4_K_M.gguf",
 	} {
-		t.Run(filepath.Base(name), func(t *testing.T) {
-			raw, err := gguf.OpenRawModel(filepath.Join(root, name))
-			if os.IsNotExist(err) {
-				t.Skip("checkpoint not available")
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer raw.Close()
-			if arch := raw.Metadata["general.architecture"]; arch == "k2-horizon" || arch == "spark2_5" || arch == "inkling2_loop" {
-				checkMappedAllocation(t, raw, 0, 1)
-			} else {
-				checkMappedAllocation(t, raw, 1024, 1)
-			}
-		})
+		// Benchmark runs keep their own generated directory names.
+		matches, err := fs.Glob(os.DirFS(root), pattern)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(matches) == 0 {
+			t.Run(filepath.Base(pattern), func(t *testing.T) { t.Skip("checkpoint not available") })
+		}
+		for _, name := range matches {
+			t.Run(filepath.Base(name), func(t *testing.T) {
+				raw, err := gguf.OpenRawModel(filepath.Join(root, name))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer raw.Close()
+				if arch := raw.Metadata["general.architecture"]; arch == "k2-horizon" || arch == "spark2_5" || arch == "inkling2_loop" {
+					checkMappedAllocation(t, raw, 0, 1)
+				} else {
+					checkMappedAllocation(t, raw, 1024, 1)
+				}
+			})
+		}
 	}
 }
 

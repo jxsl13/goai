@@ -55,7 +55,7 @@ func TestHybridProfileContextFit(t *testing.T) {
 			}
 		})
 	}
-	if memory.StatePerStream != 4*(4*128*128+3*1024) ||
+	if memory.logitRowBytes != 4*int64(cfg.Vocab) || memory.StatePerStream != 4*(4*128*128+3*1024) ||
 		memory.KVBytes(false) != kv || memory.KVBytes(true) != 4352 {
 		t.Fatalf("unexpected hybrid memory components: %+v", memory)
 	}

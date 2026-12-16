@@ -226,6 +226,7 @@ func gemma3MemoryProfile(raw *gguf.RawFileHandle, c gemmatext.DenseModel) (Model
 	}
 	m.ScratchPerRow = decoderScratchBytes(c.Dim, first.Heads*first.HeadWidth, first.KVHeads*first.HeadWidth,
 		first.Gate.Out, 0, 0, false, false)
-	m.FixedScratch = m.ScratchPerRow + 4*(int64(c.Embedding.Shape[0])+int64(first.HeadWidth))
+	m.logitRowBytes = 4 * int64(c.Embedding.Shape[0])
+	m.FixedScratch = m.ScratchPerRow + m.logitRowBytes + 4*int64(first.HeadWidth)
 	return m, nil
 }

@@ -44,6 +44,7 @@ func hybridMemoryProfile(raw *gguf.RawFileHandle, model *nlp.QuantQwen35) (Model
 	history := 4 * int64(c.ConvKernel-1) * convWidth
 	m.StatePerStream = int64(recurrent) * (4*int64(c.ValueHeads)*int64(c.StateDim)*int64(c.StateDim) + history)
 	m.singleHistory = int64(recurrent) * history
+	m.logitRowBytes = 4 * int64(c.Vocab)
 	m.ScratchPerRow, m.FixedScratch = hybridScratchBytes(model)
 	if draft, err := model.MTP(); err == nil && draft != nil {
 		dc := draft.Decoder.Config

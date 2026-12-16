@@ -112,7 +112,7 @@ func (s *qwen35Scratch) fields() [qwen35ScratchCount]*buffer {
 }
 
 // scratch returns activation buffers for rows tokens.
-func (s *qwen35Decoder) scratch(newBuffer func([]float32) (buffer, error), rows int) (qwen35Scratch, error) {
+func (s *qwen35Decoder) scratch(ops *backendOps, rows int) (qwen35Scratch, error) {
 	if rows == 1 {
 		return s.step, nil
 	}
@@ -121,7 +121,7 @@ func (s *qwen35Decoder) scratch(newBuffer func([]float32) (buffer, error), rows 
 		if s.widths[i] == 0 {
 			continue
 		}
-		b, err := s.wide[i].ensure(newBuffer, rows*s.widths[i])
+		b, err := s.wide[i].ensure(ops, rows*s.widths[i])
 		if err != nil {
 			return qwen35Scratch{}, err
 		}

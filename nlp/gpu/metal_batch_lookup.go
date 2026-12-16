@@ -128,15 +128,7 @@ func (b *batchedMetalDecoder) reserveLookupCheckpoint(floats int) (buffer, error
 	if floats == 0 {
 		return nil, nil
 	}
-	if b.lookupCheckpoint.n < floats {
-		b.lookupCheckpoint.release()
-		buf, err := b.model.ops.scratchBuffer(floats)
-		if err != nil {
-			return nil, err
-		}
-		b.lookupCheckpoint = growBuffer{b: buf, n: floats}
-	}
-	return b.lookupCheckpoint.b, nil
+	return b.lookupCheckpoint.ensure(&b.model.ops, floats)
 }
 
 // verifyLookupBatch executes one forward for the ordinary and proposed rows.

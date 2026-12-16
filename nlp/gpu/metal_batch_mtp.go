@@ -130,7 +130,7 @@ func (m *metalBatchMTP) prefill(seq *metalBatchSequence, tokens []int, pos int, 
 	}
 	resident := d.selectScratch(scratch)
 	defer d.selectScratch(resident)
-	inputs, err := m.inputs.ensure(d.ops.newBuffer, rows*width)
+	inputs, err := m.inputs.ensure(&d.ops, rows*width)
 	if err != nil {
 		return err
 	}
@@ -174,7 +174,7 @@ func (m *metalBatchMTP) predict(batch *metalLookupBatch) ([]int32, error) {
 	}
 	resident := d.selectScratch(scratch)
 	defer d.selectScratch(resident)
-	inputs, err := m.inputs.ensure(d.ops.newBuffer, rows*d.d)
+	inputs, err := m.inputs.ensure(&d.ops, rows*d.d)
 	if err != nil {
 		return nil, err
 	}
@@ -199,7 +199,7 @@ func (m *metalBatchMTP) predict(batch *metalLookupBatch) ([]int32, error) {
 	if !ok {
 		return nil, fmt.Errorf("nlp/gpu: MTP requires batched Metal attention")
 	}
-	s, err := d.qwen35.scratch(d.ops.newBuffer, rows)
+	s, err := d.qwen35.scratch(&d.ops, rows)
 	if err != nil {
 		return nil, err
 	}
@@ -291,7 +291,7 @@ func (b *batchedMetalDecoder) verifyMTP(active []gpudecode.BatchSequence, tokens
 		proposed[row] = true
 		b.active[row].mtp.position = b.active[row].length + 1
 	}
-	captured, err := m.capture.ensure(d.ops.newBuffer, (len(active)+len(picks))*d.d)
+	captured, err := m.capture.ensure(&d.ops, (len(active)+len(picks))*d.d)
 	if err != nil {
 		return nil, nil, err
 	}

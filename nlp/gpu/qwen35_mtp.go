@@ -69,7 +69,7 @@ func (m *qwen35MetalMTP) uploadEmbeddings(tokens []int) error {
 func (m *qwen35MetalMTP) recordMerge(r recorder, hidden buffer, hiddenRow, rows int) error {
 	d := m.draft
 	width := d.d
-	pairs, err := m.pairs.ensure(d.ops.newBuffer, rows*2*width)
+	pairs, err := m.pairs.ensure(&d.ops, rows*2*width)
 	if err != nil {
 		return err
 	}
@@ -116,7 +116,7 @@ func (m *qwen35MetalMTP) advance(tokens []int, pos, hiddenRow int, prefill, pred
 		}
 		return 0, firstErr(err, r.Finish())
 	}
-	s, err := d.qwen35.scratch(d.ops.newBuffer, rows)
+	s, err := d.qwen35.scratch(&d.ops, rows)
 	if err != nil {
 		return 0, err
 	}
@@ -174,7 +174,7 @@ func (d *Decoder) generateQwen35MTP(prompt []int, maxNew int, sampler nlp.TokenS
 		return nil, err
 	}
 	rows := max(2, q.prefillChunkRows(len(prompt)))
-	hidden, err := m.hidden.ensure(d.ops.newBuffer, (rows+1)*d.d)
+	hidden, err := m.hidden.ensure(&d.ops, (rows+1)*d.d)
 	if err != nil {
 		return nil, err
 	}

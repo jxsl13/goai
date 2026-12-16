@@ -823,17 +823,11 @@ func (b *batchedMetalDecoder) recordLayer(r recorder, attention metalBatchAttent
 // The caller holds b.mu until the forward pass has finished.
 func (b *batchedMetalDecoder) takeLogits(rows int) (*metalBatchLogits, error) {
 	d := b.model
-	n := rows * d.v
+	if _, err := d.fullLogits.ensure(&d.ops, rows*d.v); err != nil {
+		return nil, err
+	}
 	storage := d.fullLogits
 	d.fullLogits = growBuffer{}
-	if storage.n < n {
-		storage.release()
-		buf, err := d.ops.scratchBuffer(n)
-		if err != nil {
-			return nil, err
-		}
-		storage = growBuffer{b: buf, n: n}
-	}
 	return &metalBatchLogits{buf: storage.b, capacity: storage.n, owner: b, rows: rows, cols: d.v}, nil
 }
 
