@@ -28,6 +28,7 @@ import (
 type RegexGuide struct {
 	prog  *syntax.Prog
 	vocab []string // token id → its character string
+	trie  *tokenTrie
 	start int
 
 	mu     sync.Mutex
@@ -45,7 +46,8 @@ type guideState struct {
 }
 
 // NewRegexGuide compiles pattern into a guide over vocab (token id → the token's character string).
-// The pattern must match the entire generated string. Keep vocab unchanged for the life of the guide.
+// The pattern must match the entire generated string. Keep vocab unchanged once a guide
+// uses it: guides over the same slice share one token index.
 func NewRegexGuide(pattern string, vocab []string) (*RegexGuide, error) {
 	re, err := syntax.Parse(pattern, syntax.Perl)
 	if err != nil {
@@ -95,21 +97,25 @@ func (g *RegexGuide) Advance(state, token int) int {
 
 func (g *RegexGuide) advanceToken(state int, token string) int {
 	for _, r := range token {
-		s := g.states[state]
-		next, ok := s.runeNext[r]
-		if !ok {
-			next = g.internClosure(g.consume(s.pcs, r))
-			if s.runeNext == nil {
-				s.runeNext = make(map[rune]int)
-			}
-			s.runeNext[r] = next
-		}
-		state = next
+		state = g.advanceRune(state, r)
 		if state < 0 {
 			break
 		}
 	}
 	return state
+}
+
+func (g *RegexGuide) advanceRune(state int, r rune) int {
+	s := g.states[state]
+	next, ok := s.runeNext[r]
+	if !ok {
+		next = g.internClosure(g.consume(s.pcs, r))
+		if s.runeNext == nil {
+			s.runeNext = make(map[rune]int)
+		}
+		s.runeNext[r] = next
+	}
+	return next
 }
 
 func (g *RegexGuide) allowedMask(state int) []uint32 {
@@ -120,19 +126,12 @@ func (g *RegexGuide) allowedMask(state int) []uint32 {
 	}
 	s := g.states[state]
 	if s.mask == nil {
-		s.mask = buildGuideMask(state, g.vocab, g.advanceToken)
+		if g.trie == nil {
+			g.trie = vocabTrie(g.vocab)
+		}
+		s.mask = g.trie.mask(state, g.advanceRune)
 	}
 	return s.mask
-}
-
-func buildGuideMask(state int, vocab []string, advance func(int, string) int) []uint32 {
-	mask := make([]uint32, (len(vocab)+31)/32)
-	for id, token := range vocab {
-		if advance(state, token) >= 0 {
-			mask[id/32] |= 1 << (id % 32)
-		}
-	}
-	return mask
 }
 
 func maskGuideLogits(mask []uint32, logits []float64, vocab, eos int, accept bool) bool {
