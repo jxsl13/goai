@@ -330,6 +330,14 @@ func loadServeModel(ctx context.Context, raw *gguf.RawFileHandle, modelPath stri
 	if metrics := model.Metrics; metrics != nil {
 		props.active = func() int { return metrics().Running }
 	}
+	if cfg.slotSavePath != "" && model.Engine != nil {
+		slots, slotErr := newSlotEngine(model.Engine, props.TotalSlots, model.Context, model.Model, cfg.slotSavePath)
+		if slotErr != nil {
+			release(false)
+			return model, nil, props, slotErr
+		}
+		model.Engine, props.slots = slots, slots
+	}
 	props.Context = model.Context
 	props.describe(cfg, raw.Metadata, modelPath, model.Model)
 	return model, release, props, nil

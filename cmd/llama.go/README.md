@@ -49,6 +49,21 @@ schedules requests onto a shared pool, so `/slots` marks as many slots busy
 as there are running requests. An OpenAI client can use the base URL
 `http://127.0.0.1:9931/v1` and any nonempty placeholder API key.
 
+With `--slot-save-path DIR` (`LLAMA_ARG_SLOT_SAVE_PATH`), llama.go
+serves llama-server's `POST /slots/{id}?action=save`, `restore` and
+`erase`, with `{"filename": NAME}` for save and restore. Each request
+takes an idle slot, preferring the one whose tokens share the longest
+prefix with its prompt, as llama-server does. The slot keeps the
+request's tokens. llama.go keeps KV pages in a prefix cache shared by all
+requests, not inside slots. So a llama.go slot file holds the slot's
+tokens, not its KV. `restore` evaluates them again, which puts their KV in
+the prefix cache, and the next request with that prefix reuses it.
+Restoring takes about as long as the original prompt. The answers report
+`n_saved`, `n_written`, `n_restored`, `n_read`, `n_erased` and the
+timings in llama-server's format. llama.go refuses a file saved by
+another model and files of llama-server. File names must be plain names
+inside the directory.
+
 Models with fill-in-the-middle tokens, such as Qwen2.5-Coder, also get
 llama-server's `POST /infill` for editor completion. It takes `input_prefix`,
 `input_suffix`, optional `input_extra` files (`{"filename", "text"}`), `prompt`

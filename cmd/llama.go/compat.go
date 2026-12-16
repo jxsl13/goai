@@ -204,7 +204,6 @@ var llamaServerCompat = []compatFlag{
 	rej("peer-to-peer tunnels are not supported", true, "connect-code"),
 	ign("llama.go does not send SSE keep-alive comments", true, "sse-ping-interval"),
 	ign(whyCPU, true, "threads-http"),
-	rej("slot save and restore are not supported", true, "slot-save-path"),
 	rej("router service sockets require llama-server router mode", true, "service-sock"),
 	ign(whyTemplate, false, "jinja", "no-jinja"),
 	// llama-server parses control tokens in chat messages by default; llama.go

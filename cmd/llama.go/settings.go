@@ -21,6 +21,8 @@ import (
 )
 
 type settings struct {
+	// slotSavePath is --slot-save-path, the directory for slot files.
+	slotSavePath string
 	// router serves several models through child processes, as
 	// llama-server does when started without a model.
 	router routerSettings
@@ -202,6 +204,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		return err
 	})
 	fs.BoolVar(&cfg.slotsEndpoint, "slots", true, "serve the slot monitoring endpoint GET /slots")
+	fs.StringVar(&cfg.slotSavePath, "slot-save-path", "", "directory for POST /slots/{id}?action=save and restore files")
 	fs.StringVar(&cfg.router.dir, "models-dir", "", "router: directory of GGUF models to serve, as llama-server")
 	fs.StringVar(&cfg.router.presetFile, "models-preset", "", "router: INI file of model presets, as llama-server")
 	fs.IntVar(&cfg.router.max, "models-max", 4, "router: most models loaded at once, 0 for no limit")
@@ -1010,6 +1013,7 @@ var settingOptions = []settingOption{
 	{"api-prefix", "LLAMA_ARG_API_PREFIX", nil},
 	{"metrics", "LLAMA_ARG_ENDPOINT_METRICS", nil},
 	{"slots", "LLAMA_ARG_ENDPOINT_SLOTS", nil},
+	{"slot-save-path", "LLAMA_ARG_SLOT_SAVE_PATH", nil},
 	{"models-dir", "LLAMA_ARG_MODELS_DIR", nil},
 	{"models-preset", "LLAMA_ARG_MODELS_PRESET", nil},
 	{"models-max", "LLAMA_ARG_MODELS_MAX", nil},
