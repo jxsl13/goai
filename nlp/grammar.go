@@ -1,9 +1,9 @@
 package nlp
 
 import (
+	"encoding/binary"
 	"fmt"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 )
@@ -39,6 +39,7 @@ type GrammarGuide struct {
 	alts     [][]gElem // every alternate of every rule, flattened
 	ruleAlts [][]int   // rule id → indices into alts
 	vocab    []string  // token id → its character string
+	trie     *tokenTrie
 	states   []*gramState
 	intern   map[string]int
 	masks    *grammarMasks
@@ -94,7 +95,8 @@ func NewJSONObjectGuide(vocab []string) (*GrammarGuide, error) {
 // character string). The grammar must define a rule named "root"; the guide enforces that
 // the ENTIRE generated string derives from it. Returns an error for syntax errors,
 // references to undefined rules, and left-recursive grammars.
-// Keep vocab unchanged for the life of the guide.
+// Keep vocab unchanged once a guide uses it: guides over the same slice share
+// one token index.
 func NewGrammarGuide(grammar string, vocab []string) (*GrammarGuide, error) {
 	g := &GrammarGuide{vocab: vocab, intern: map[string]int{}, masks: &grammarMasks{}}
 	root, err := g.parseGBNF(grammar)
@@ -177,7 +179,10 @@ func (g *GrammarGuide) allowedMask(state int) []uint32 {
 	if s.mask == nil {
 		s.mask = g.masks.get(s.key)
 		if s.mask == nil {
-			s.mask = buildGuideMask(state, g.vocab, g.advanceToken)
+			if g.trie == nil {
+				g.trie = vocabTrie(g.vocab)
+			}
+			s.mask = g.trie.mask(state, g.advanceRune)
 			g.masks.put(s.key, s.mask)
 		}
 	}
@@ -253,7 +258,7 @@ func (g *GrammarGuide) Sampler(inner TokenSampler, eosID int) TokenSampler {
 
 func (g *GrammarGuide) newSession() *GrammarGuide {
 	return &GrammarGuide{
-		alts: g.alts, ruleAlts: g.ruleAlts, vocab: g.vocab,
+		alts: g.alts, ruleAlts: g.ruleAlts, vocab: g.vocab, trie: g.trie,
 		intern: make(map[string]int), masks: g.masks,
 	}
 }
@@ -368,13 +373,14 @@ func (g *GrammarGuide) internStacks(stacks []gStack) int {
 	return id
 }
 
+// stackKey encodes a stack as varints behind its length, so a key is
+// self-delimiting and a state key of joined stacks is unambiguous.
 func stackKey(st gStack) string {
-	b := make([]byte, 0, len(st)*6)
+	b := make([]byte, 0, 1+len(st)*4)
+	b = binary.AppendUvarint(b, uint64(len(st)))
 	for _, p := range st {
-		b = strconv.AppendInt(b, int64(p.alt), 36)
-		b = append(b, '.')
-		b = strconv.AppendInt(b, int64(p.idx), 36)
-		b = append(b, ',')
+		b = binary.AppendUvarint(b, uint64(p.alt))
+		b = binary.AppendUvarint(b, uint64(p.idx))
 	}
 	return string(b)
 }
