@@ -3275,3 +3275,50 @@ accepted/rejected prediction counts. The 64-row setting reduced warm
 median time by 7.7% on this workload. [llama-server b13372](https://github.com/ggml-org/llama.cpp/releases/tag/b13372)
 (`571cefad8`, macOS arm64) was faster and matched six of eight texts.
 The reservation is a planning estimate, not peak resident memory.
+
+## Short tiles for partial Qwen3 prefill (#1877, #1928)
+
+At `7dac6ad6a`, a 258-token request left 257 tokens for the first
+cache-only target pass. A partial batch at that width expanded the
+mapped weights. On M2 Pro, the dense Qwen3 decoder now uses 64-row
+tiles for a single fresh cache-only prompt of 129–511 rows when the
+width is not divisible by 64. The first gate must be a mapped Q4_K
+matrix with at least 2,048 inputs and 4,096 outputs. Cached expansions,
+LoRA, continuing sequences and batches that request predictions keep
+their existing paths. A 512-row pass was faster intact on both models.
+
+On Go 1.27.5 we used one paged slot with a 4,096-token pool. We timed
+each width twice per layout, reversing order on the second pass. For
+each length we compared the mean of the two calls and then took the
+median reduction across the 14 changed lengths per model.
+
+| Q4_K_M model | Median reduction | Range | Largest relative L2 change in next logits |
+| --- | ---: | ---: | ---: |
+| Qwen3-8B | 16.80% | 5.86–30.86% | 0.0543% |
+| Qwen3-4B-Instruct-2507 | 13.49% | 4.54–25.24% | 0.0428% |
+
+All 28 next-token choices matched. Different projection widths can
+change rounding and could change a near-tied choice on other prompts.
+The tests also compare the decoder's continuation after automatic
+tiling with explicit 64-row chunks for contiguous and paged KV.
+
+Repeating the 258-token speculative HTTP workload above with a 64-row
+draft limit gave the following results. Each server ran two processes
+with four prompts each. The warm median excludes the first request
+per process. The final GoAI and llama.cpp launches ran in opposite
+orders on the two passes. The baseline was measured earlier in the
+same session.
+
+| Server | First request per process | Warm median |
+| --- | ---: | ---: |
+| GoAI baseline | 2.637 / 2.621 s | 2.274 s |
+| GoAI revised | 2.176 / 2.954 s | 1.878 s |
+| llama-server b13373 | 1.979 / 1.936 s | 2.138 s |
+
+Warm latency fell 17.4% versus baseline and was 12.2% lower than
+[llama-server b13373](https://github.com/ggml-org/llama.cpp/releases/tag/b13373)
+(`677fdb7db`, macOS arm64). The first request was slower than llama-server
+on both passes. All eight GoAI responses matched baseline text and draft
+acceptance counts. Six of eight matched llama-server text. An experiment
+using the final draft prefill to predict the first proposal gave a
+smaller gain and was dropped.

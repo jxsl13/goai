@@ -858,3 +858,78 @@ func checkPendingPrompts(t *testing.T, arch string, slots int) {
 		t.Fatalf("unexpected sharing across %d prompts: %+v", slots, m)
 	}
 }
+
+func TestMetalInitialPrefillTile(t *testing.T) {
+	b := &batchedMetalDecoder{}
+	if got := b.initialPrefillTile(257); got != metalBatchTile {
+		t.Fatalf("unconfigured tile %d", got)
+	}
+	b.shortPrefillTile = 64
+	for _, n := range []int{1, 63, 64, 127, 128, 192, 256, 320, 384, 448, 512, 513, 1024} {
+		if got := b.initialPrefillTile(n); got != metalBatchTile {
+			t.Errorf("%d rows: tile %d, want %d", n, got, metalBatchTile)
+		}
+	}
+	for _, n := range []int{129, 159, 191, 193, 257, 319, 383, 449, 511} {
+		if got := b.initialPrefillTile(n); got != 64 {
+			t.Errorf("%d rows: tile %d, want 64", n, got)
+		}
+	}
+}
+
+func TestMetalShortPrefillContinuation(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires Metal tier-2 argument buffers")
+	}
+	raw := mappedLlamaFixtureWith(t, nlp.LlamaConfig{Vocab: 128, Ctx: 640, Dim: 256, Heads: 4, KVHeads: 1, Layers: 2, Hidden: 512, Eps: 1e-5, RopeBase: 10000}, nil)
+	for _, paged := range []bool{false, true} {
+		var opts []MetalBatchOption
+		if paged {
+			opts = append(opts, WithMetalKVPoolTokens(640))
+		}
+		dec, err := NewBatchedQuantMetalFromGGUF(raw, 1, 640, opts...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(dec.Close)
+		b := dec.(*batchedMetalDecoder)
+		if b.shortPrefillTile != 0 {
+			t.Fatal("enabled Qwen3 tuning on Llama")
+		}
+		b.shortPrefillTile = 64
+		prompt := make([]int32, 511)
+		for j := range prompt {
+			prompt[j] = int32(1 + j*17%100)
+		}
+		run := func(n, chunk int) []float32 {
+			t.Helper()
+			seq := b.NewSequence()
+			defer seq.Release()
+			active := []gpudecode.BatchSequence{seq}
+			for span := range slices.Chunk(prompt[:n], chunk) {
+				if err := b.prefillBatchCache(active, [][]int32{span}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if seq.Len() != n {
+				t.Fatalf("advanced %d tokens, want %d", seq.Len(), n)
+			}
+			logits, err := b.Logits(active, []int32{23})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer logits.Free()
+			out := make([]float32, logits.Cols())
+			if err := logits.DownloadF32(out); err != nil {
+				t.Fatal(err)
+			}
+			return out
+		}
+		for _, n := range []int{129, 257, 511} {
+			got, want := run(n, n), run(n, 64)
+			if !slices.Equal(got, want) {
+				t.Fatalf("paged=%v rows=%d: next logits differ from explicit chunks", paged, n)
+			}
+		}
+	}
+}

@@ -70,3 +70,12 @@ func (w *mappedDecodeWeight) CanReducePrefillRows(rows, tile int) bool {
 		rows <= math.MaxInt32 && rows > tile && tile > 0 &&
 		C.mtl_can_reduce_prefill_rows(C.int(rows), C.int(tile), C.int(w.k), C.int(w.n), C.int(w.qt)) != 0
 }
+
+// ShortPrefillTile reports the row count that can project this mapped
+// weight directly when a partial batch would need a transposed expansion.
+func (w *mappedDecodeWeight) ShortPrefillTile() int {
+	if w.qt == qtQ4_K && w.k >= 2048 && w.n >= 4096 && DeviceName() == "Apple M2 Pro" {
+		return 64
+	}
+	return 0
+}

@@ -22,6 +22,7 @@ type metalBatchAttention interface {
 type batchedMetalDecoder struct {
 	mu                          sync.Mutex
 	cacheWeights                bool
+	shortPrefillTile            int
 	model                       *Decoder
 	slots                       []*metalBatchSequence
 	active                      []*metalBatchSequence
@@ -105,6 +106,15 @@ func NewBatchedQuantMetalFromGGUF(raw *gguf.RawFileHandle, maxSequences, context
 	batch := &batchedMetalDecoder{model: d, cacheWeights: config.cacheWeights(maxSequences), slots: make([]*metalBatchSequence, maxSequences),
 		active: make([]*metalBatchSequence, maxSequences), seen: make([]bool, maxSequences),
 		tokens: make([]int, maxSequences), states: make([]uint32, 2*maxSequences)}
+	// Only the mapped dense Qwen3 path has been measured with short
+	// prompt tiles. Keep the existing layout for cached expansions and LoRA.
+	if raw.Metadata["general.architecture"] == "qwen3" && !batch.cacheWeights && len(config.lora) == 0 && len(d.blocks) > 0 {
+		if gate, ok := d.blocks[0].wG.(quantLinear); ok && !gate.float32Projection {
+			if policy, ok := gate.w.(interface{ ShortPrefillTile() int }); ok {
+				batch.shortPrefillTile = policy.ShortPrefillTile()
+			}
+		}
+	}
 	if d.qwen35 != nil {
 		batch.deltaStates = make([]uint32, 2*maxSequences)
 	}
@@ -360,6 +370,15 @@ func (b *batchedMetalDecoder) prefillBatchCache(active []gpudecode.BatchSequence
 	return err
 }
 
+// Keep full and aligned batches on the wide matrix path. For a
+// partial first prompt, short projections avoid expanding every weight.
+func (b *batchedMetalDecoder) initialPrefillTile(rows int) int {
+	if tile := b.shortPrefillTile; tile > 0 && rows > 2*tile && rows < metalBatchTile && rows%tile != 0 {
+		return tile
+	}
+	return metalBatchTile
+}
+
 func (b *batchedMetalDecoder) prefill(active []gpudecode.BatchSequence, prompts [][]int32, predict bool) ([]int32, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -412,7 +431,10 @@ func (b *batchedMetalDecoder) prefill(active []gpudecode.BatchSequence, prompts 
 	// The driver records up to 512 token rows. Adjacent rows can share a
 	// sequence slot but write distinct positions. Attention sees only the
 	// prefix through the row's position after all new keys have been written.
-	const tile = metalBatchTile
+	tile := metalBatchTile
+	if !predict && len(prompts) == 1 && b.active[0].length == 0 {
+		tile = b.initialPrefillTile(len(prompts[0]))
+	}
 	tokens := make([]int, 0, tile)
 	states := make([]uint32, 0, 2*tile)
 	var selected []int
