@@ -25,7 +25,8 @@ int mtl_recorder_moe_add(void *rec, void *xh, void *logitsH, void *dstH, void *b
                         void *gateBias, void *upBias, void *downBias,
                         int rows, int dim, int hidden, int experts, int topK, int gateType, int downType,
                         int raw, int sigmoid, float scale, int squared, int barrierBefore);
-void mtl_set_m2_prefill_source(const char *source, size_t length);
+typedef enum { M2Prefill, M2Flash, M2Dense, M2LibraryCount } M2Library;
+void mtl_set_m2_source(M2Library kind, const char *source, size_t length);
 void mtl_set_low_k_decode_source(const char* source, size_t length);
 void mtl_set_iq_grid_source(const char *source, size_t length);
 void mtl_set_dense_projection_source(const char *source, size_t length);
