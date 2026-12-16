@@ -2775,3 +2775,35 @@ preference.
 
 The 35B Qwen3.6 run could not start under the default margin during
 this session. The initial fit was 2.74 GiB short before KV allocation.
+
+### Sharing prompt projections with one to four active decodes (#1928)
+
+At `7b50a770e`, a long prompt with a 32-row limit used a standalone
+forward pass followed by a separate decode. Paged dense Qwen3.5 now
+reserves room for up to four ready decode rows within that 32-row
+projection. The prompt-only limit, wider mixed limits, routed models,
+MTP and contiguous KV keep their previous behavior.
+
+On M2 Pro with Go 1.27.5, the Qwen3.5-9B Q4_K_M server used its
+automatic settings. Both builds selected 16 slots and a 32-row mixed
+limit on fresh and cached launches. After four tokens of a 48-token
+stream we submitted a 481-token prompt for four greedy outputs.
+Prompt caching was disabled. The comparison used the macOS ARM64
+build of [llama.cpp b13363](https://github.com/ggml-org/llama.cpp/releases/tag/b13363)
+(`3f380df20`) with 16 slots and 65,536 context tokens. Each arm ran
+three pairs in each of two processes, reversing the launch order on
+the second pass. All paired responses matched.
+
+| Server | Incoming request | Existing stream, first to last token | Longest gap during overlap |
+| --- | ---: | ---: | ---: |
+| GoAI baseline | 2.423 s | 3.266 s | 146 ms |
+| GoAI revised | 2.080 s | 2.924 s | 120 ms |
+| llama-server b13363 | 1.914 s | 3.310 s | 1,571 ms |
+
+The table shows medians across six pairs. The incoming request remained
+faster on llama-server. Separate fixed-capacity tests with speculation
+off reduced its mean time from 2.697 to 2.157 seconds with two active
+decodes and from 2.695 to 2.359 seconds with four. Extending the same
+strategy to eight active decodes changed incoming times by less than
+1.2% in either direction at 65, 129, 257, 513 and 961 prompt tokens.
+The scheduler therefore retains the full long-prompt limit above four.
