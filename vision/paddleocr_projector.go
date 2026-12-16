@@ -182,7 +182,7 @@ func (m *PaddleOCRProjector) load() error {
 			return qwenVisionLinear{}
 		}
 		m.weights = append(m.weights, weight)
-		return qwenVisionLinear{weight, dense(biasName, tensor.Shape{out})}
+		return qwenVisionLinear{name, weight, dense(biasName, tensor.Shape{out})}
 	}
 	linear := func(prefix string, in, out int) qwenVisionLinear {
 		return loadLinear(prefix+".weight", prefix+".bias", tensor.Shape{out, in})

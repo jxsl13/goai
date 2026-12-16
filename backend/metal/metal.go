@@ -5007,6 +5007,10 @@ func (r *Recorder) Unary(x, o *DeviceBuffer, op int) error {
 // BiasGELU records O[i,j] = GELU(X[i,j]+B[j]) over exactly rows*n active f32 elements.
 // X and O may alias; storage beyond the active prefix is left untouched.
 func (r *Recorder) BiasGELU(x, b, o *DeviceBuffer, rows, n int) error {
+	return r.biasGELU(x, b, o, rows, n, false)
+}
+
+func (r *Recorder) biasGELU(x, b, o *DeviceBuffer, rows, n int, approximate bool) error {
 	if x == nil || b == nil || o == nil {
 		return fmt.Errorf("metal: Recorder bias-gelu requires non-nil buffers")
 	}
@@ -5015,7 +5019,7 @@ func (r *Recorder) BiasGELU(x, b, o *DeviceBuffer, rows, n int) error {
 		return fmt.Errorf("metal: Recorder bias-gelu shape mismatch: x=%d o=%d b=%d rows=%d n=%d", x.n, o.n, b.n, rows, n)
 	}
 	rc := C.mtl_recorder_bias_gelu(r.handle, x.handle, b.handle, o.handle,
-		C.int(rows), C.int(n), r.takeBarrier())
+		C.int(rows), C.int(n), boolToCInt(approximate), r.takeBarrier())
 	if rc != 0 {
 		return fmt.Errorf("metal: Recorder bias-gelu failed (%d)", int(rc))
 	}

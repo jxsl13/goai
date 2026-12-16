@@ -378,7 +378,7 @@ typedef struct {
 mtl_recorder_profile_snapshot_view mtl_recorder_profile_view(void* rec);
 int mtl_recorder_unary(void* rec, void* xh, void* oh, int n, int op, int barrierBefore);
 int mtl_recorder_bias_gelu(void* rec, void* xh, void* bh, void* oh,
-                           int rows, int n, int barrierBefore);
+                           int rows, int n, int approximate, int barrierBefore);
 int mtl_recorder_swiglu_halves(void *rec, void *gu, void *out, int rows, int hidden, int barrierBefore);
 int mtl_recorder_masked_f32_projection(void *rec, void *input, void *weights, size_t weightOffset,
                             void *mask, void *out, int rows, int inputs, int outputs, int barrierBefore);

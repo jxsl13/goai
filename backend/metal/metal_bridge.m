@@ -1404,7 +1404,8 @@ static NSString* const kAddBiasSource =
      "  int rows=P[0], n=P[1];\n"
      "  if ((int)gid >= rows*n) return;\n"
      "  float v=X[gid]+B[(int)gid%n];\n"
-     "  O[gid]=0.5f*v*(1.0f+aserf(v*0.70710678118654752f));\n"
+     "  float g=P[2] ? tanh(clamp(0.7978845608f*v*(1.0f+0.044715f*v*v),-10.0f,10.0f)) : aserf(v*0.70710678118654752f);\n"
+     "  O[gid]=0.5f*v*(1.0f+g);\n"
      "}\n";
 
 static id<MTLLibrary> gAddBiasLibrary = nil;
@@ -4548,17 +4549,18 @@ int mtl_recorder_unary(void* rec, void* xh, void* oh, int n, int op, int barrier
     return 0;
 }
 
-// Fuses broadcast bias and the established exact erf-form GELU over the active rows*n prefix.
+// Fuse broadcast bias with erf GELU or the vision encoder's tanh approximation.
+// Bound the tanh argument at float saturation to avoid fast-math overflow.
 // Capacity-sized scratch beyond that prefix is deliberately untouched.
 int mtl_recorder_bias_gelu(void* rec, void* xh, void* bh, void* oh,
-                           int rows, int n, int barrierBefore) {
+                           int rows, int n, int approximate, int barrierBefore) {
     if (rec == NULL || xh == NULL || bh == NULL || oh == NULL || rows <= 0 || n <= 0) return -2;
     if (ensure_bias_gelu() != 0) return -6;
     if (barrierBefore) recorder_memory_barrier(rec);
     id<MTLBuffer> xb = (__bridge id<MTLBuffer>)xh;
     id<MTLBuffer> bb = (__bridge id<MTLBuffer>)bh;
     id<MTLBuffer> ob = (__bridge id<MTLBuffer>)oh;
-    int P[2] = {rows, n};
+    int P[3] = {rows, n, approximate};
     int total = rows * n;
     id<MTLComputeCommandEncoder> enc = recorder_compute_encoder(rec, @"bias_gelu");
     [enc setComputePipelineState:gBiasGELU];

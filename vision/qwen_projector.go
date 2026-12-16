@@ -21,6 +21,7 @@ type qwenVisionGeometry struct {
 }
 
 type qwenVisionLinear struct {
+	name   string
 	weight *nn.QuantLinear
 	bias   *tensor.Tensor
 }
@@ -35,6 +36,8 @@ type qwenVisionBlock struct {
 // matrices in their encoded checkpoint format until the backend uses them.
 type QwenVisionProjector struct {
 	mu                sync.RWMutex
+	residentMu        sync.Mutex
+	resident          map[visionDevice]*visionWeights
 	raw               *gguf.RawFileHandle
 	cfg               qwenVisionGeometry
 	patches           [2]qwenVisionLinear
@@ -68,6 +71,10 @@ func (m *QwenVisionProjector) Close() error {
 		return nil
 	}
 	var err error
+	for _, weights := range m.resident {
+		err = errors.Join(err, weights.close())
+	}
+	m.resident = nil
 	for _, w := range m.weights {
 		err = errors.Join(err, w.Close())
 	}
@@ -196,7 +203,7 @@ func (m *QwenVisionProjector) load() error {
 		if biasName != "" {
 			bias = dense(biasName, tensor.Shape{out})
 		}
-		return qwenVisionLinear{weight, bias}
+		return qwenVisionLinear{name, weight, bias}
 	}
 	linear := func(prefix string, in, out int) qwenVisionLinear {
 		return loadLinear(prefix+".weight", prefix+".bias", tensor.Shape{out, in})
