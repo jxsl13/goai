@@ -4347,3 +4347,58 @@ covers three passes per GoAI build and one for [llama-server b13385](https://git
 Before the Metal fix, 15 of 300 prototype requests returned four
 exclamation marks. All 300 final texts and all 100 comparator texts
 matched the parent. Four-client times were effectively unchanged.
+
+### Removing the padding tile at 17–24 streams (#1928)
+
+Compared with `b79a8a722`, the compact Metal packer now places four
+consecutive input tiles in each 16-byte vector for one, two or three
+eight-row token tiles. A lane loads one vector per token tile and
+consumes its components in input order. The three-tile path reads
+three vectors per band instead of four and requests 48 bytes of
+activation scratch per input channel instead of 64. Wider batches
+retain their original layout. CPU reference tests select distinct
+blocks for the first and third tiles, including partial final tiles.
+
+Go 1.27.5 on M2 Pro used Qwen3.5-9B Q4_K_M (SHA-256
+`03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8`).
+Use 24 slots, 512 context tokens per slot and 8,192 shared KV tokens.
+Each stream starts from a distinct 32-token prompt. After eight warmup
+steps, time 32 greedy steps. The table shows median aggregate tokens/s
+over three process pairs, reversing order in the middle pair. All nine
+paired hashes of generated IDs and final float32 logits matched.
+
+| Active streams | Before | Revised |
+| ---: | ---: | ---: |
+| 16 | 213.11 | 220.45 |
+| 17 | 170.58 | 179.59 |
+| 24 | 228.69 | 240.44 |
+
+For a separate 4,096 × 4,096 projection sweep, all 317 outputs were
+finite and matched their parent hashes. That covers 2–128 rows for
+Q4_K and Q6_K and 2–64 rows for Q5_K.
+
+The 64-client short trace used Transformers 5.27.1, seed 1867, 32
+arrivals/s, 22,528 total context, 9,216 tokens per slot and a 2 GiB
+fit target. Every run completed all 64 requests with 128 input and
+256 output tokens each. GoAI used a 256-row microbatch. Both automatic
+builds selected 16 slots and reused 6,767 prompt tokens. Fresh
+calibration measured 102.33 ms before and 97.39 ms after at 17 streams.
+That extra stream still reduced aggregate throughput relative to 16.
+
+| Server in run order | Output tokens/s | Median per-stream ITL (ms) | Text matches vs parent |
+| --- | ---: | ---: | ---: |
+| Revised auto, fresh | 204.22 | 73.39 | 64 |
+| Parent auto, fresh | 198.26 | 75.85 | 64 |
+| Revised fixed 22 | 200.22 | 99.63 | 55 |
+| Revised fixed 24 | 214.84 | 101.05 | 56 |
+| Revised fixed 64 | 218.55 | 264.61 | 55 |
+| Revised auto, cached | 204.36 | 73.32 | 64 |
+| llama-server b13385 | 102.48 | 126.44 | 12 |
+
+Mean automatic throughput was 93.47% of the fastest fixed width
+tested here. The 95% target remains open. Fixed 24 and 64 exceeded
+the balanced 100 ms limit. [llama-server b13385](https://github.com/ggml-org/llama.cpp/releases/tag/b13385)
+(macOS arm64, `451ada150`) used 16 slots, unified KV and flash
+attention. Median cached tokens were zero for llama-server and 108 for
+automatic GoAI. The serving comparison includes differences in prompt
+reuse and generated text.

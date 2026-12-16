@@ -36,21 +36,21 @@ kernel void pack_prefill_pair(device const float *x [[buffer(0)]],
                        m + 9 < s.tokens ? x[(m + 9) * s.inputs + k] : 0);
 }
 
-// Store four activation tiles per lane. With one or two token tiles,
-// fill each 16-byte vector with consecutive input tiles.
+// A lane packs four consecutive input tiles for each eight-row group.
+// At 32 rows and above it packs four token tiles for each input tile.
 kernel void pack_prefill_quad(device const float *x [[buffer(0)]],
     device uint4 *packed [[buffer(1)]], constant Shape &s [[buffer(2)]],
     uint id [[thread_position_in_grid]]) {
     ushort2 pos = fragment_position(id % 32);
-    uint rows = s.tokens <= 8 ? 1 : s.tokens <= 16 ? 2 : 4;
-    uint groups = (s.tokens + 31) / 32;
-    uint k = (32 / rows) * (id / 32 / groups) + pos.x;
-    uint m = 32 * ((id / 32) % groups) + pos.y;
+    bool compact = s.tokens <= 24;
+    uint groups = compact ? (s.tokens + 7) / 8 : (s.tokens + 31) / 32;
+    uint k = (compact ? 32 : 8) * (id / 32 / groups) + pos.x;
+    uint m = (compact ? 8 : 32) * ((id / 32) % groups) + pos.y;
     uint4 values;
     #pragma clang loop unroll(full)
     for (ushort part = 0; part < 4; part++) {
-        uint r = m + 8 * (part % rows);
-        uint col = k + 8 * (part / rows);
+        uint r = m + (compact ? 0 : 8 * part);
+        uint col = k + (compact ? 8 * part : 0);
         values[part] = as_type<uint>(half2(r < s.tokens ? x[r * s.inputs + col] : 0,
             r + 1 < s.tokens ? x[(r + 1) * s.inputs + col] : 0));
     }
@@ -264,7 +264,7 @@ inline void project_qk(device const V *x, device const uchar *weight, device flo
         }
         #pragma clang loop unroll(full)
         for (ushort band = 0; band < 8; ++band) {
-            uint4 quad;
+            uint4 inputs[3];
             float2 factors = q6 ? float2(0) : q4_scale_min(block + 4, band, d, dmin);
             #pragma clang loop unroll(full)
             for (ushort part = 0; part < 4; ++part) {
@@ -287,11 +287,7 @@ inline void project_qk(device const V *x, device const uchar *weight, device flo
                 w.thread_elements()[0] = T(values.x);
                 w.thread_elements()[1] = T(values.y);
                 uint tile = 32 * b + 4 * band + part;
-                // A three-tile input has one padding tile per vector.
                 bool compact = (singleQ5 && tokenTiles <= 2) || (q5 && packedHalf && tokenTiles == 3);
-                ushort stride = tokenTiles == 3 ? 4 : tokenTiles;
-                if (compact && (part * stride) % 4 == 0)
-                    quad = ((device const uint4 *)x)[(tile * stride / 4) * 32 + lane];
                 bool paired = singleQ5 && !compact && tokenTiles % 2 == 0;
                 half4 pair;
                 #pragma clang loop unroll(full)
@@ -299,7 +295,9 @@ inline void project_qk(device const V *x, device const uchar *weight, device flo
                     uint offset = packedHalf ? tile * tokenTiles + t : t * (s.inputs / 8) + tile;
                     if (paired && (t & 1) == 0)
                         pair = ((device const half4 *)x)[offset / 2 * 32 + lane];
-                    V activation = compact ? V(as_type<half2>(quad[(part * stride + t) % 4])) :
+                    if (compact && part == 0)
+                        inputs[t] = ((device const uint4 *)x)[(tile / 4 * tokenTiles + t) * 32 + lane];
+                    V activation = compact ? V(as_type<half2>(inputs[t][part])) :
                         paired ? V(t % 2 == 0 ? pair.xy : pair.zw) : x[offset * 32 + lane];
                     a.thread_elements()[0] = activation.x;
                     a.thread_elements()[1] = activation.y;
@@ -388,7 +386,7 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
                 // Keep both high nibbles in place. Scaling the band once
                 // by 2^-4 saves a shift for each of its four word pairs.
                 if (!sixBit && nibble) params.x *= 0.0625f;
-                uint4 compact;
+                uint4 inputs[3];
                 #pragma clang loop unroll(full)
                 for (ushort part = 0; part < 4; part++) {
                     half2 pair;
@@ -406,14 +404,11 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
                     w.thread_elements()[0] = pair.x;
                     w.thread_elements()[1] = pair.y;
                     uint kTile = b * 32 + band * 4 + part;
-                    bool triple = wideSum && tokenTiles == 3;
-                    bool packedTiles = triple || (wideSum && tokenTiles % 2 == 0);
+                    bool compact = wideSum && tokenTiles <= 3;
+                    bool packedTiles = wideSum && !compact && tokenTiles % 2 == 0;
                     half4 activations[2];
-                    if (wideSum && tokenTiles <= 2) {
-                        if ((part * tokenTiles) % 4 == 0)
-                            compact = ((device const uint4 *)x)[(kTile * tokenTiles / 4) * 32 + lane];
-                    } else if (triple || (packedTiles && tiles == 4)) {
-                        uint group = triple ? kTile : (kTile * tokenTiles + firstTile) / 4;
+                    if (packedTiles && tiles == 4) {
+                        uint group = (kTile * tokenTiles + firstTile) / 4;
                         uint4 v = ((device const uint4 *)x)[group * 32 + lane];
                         activations[0] = as_type<half4>(v.xy);
                         activations[1] = as_type<half4>(v.zw);
@@ -425,8 +420,9 @@ inline void project_tile(device const half2 *x, device const uchar *weights,
                     }
                     #pragma clang loop unroll(full)
                     for (ushort t = 0; t < tiles; t++) {
-                        half2 activation = wideSum && tokenTiles <= 2 ?
-                            as_type<half2>(compact[(part * tokenTiles + t) % 4]) :
+                        if (compact && part == 0)
+                            inputs[t] = ((device const uint4 *)x)[(kTile / 4 * tokenTiles + t) * 32 + lane];
+                        half2 activation = compact ? as_type<half2>(inputs[t][part]) :
                             packedTiles ? (t % 2 == 0 ? activations[t/2].xy : activations[t/2].zw) :
                             x[(kTile * tokenTiles + firstTile + t) * 32 + lane];
                         simdgroup_half8x8 a;
