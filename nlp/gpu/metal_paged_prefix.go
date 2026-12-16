@@ -96,6 +96,22 @@ func (p *metalPagedKV) matchPrefix(tokens []int, hybrid bool, loraKey string) ([
 	return p.matched[:length], best
 }
 
+// matchPromptTail includes the sampling token in the page hash. When a
+// peer owns this page the caller can still copy it and replay the last
+// row privately. A partial page cannot authenticate the preceding rows.
+func (p *metalPagedKV) matchPromptTail(tokens []int, boundary *metalCachedPage, loraKey string) *metalCachedPage {
+	if len(tokens) != metalKVPageTokens || len(p.free) == 0 {
+		return nil
+	}
+	var parent metalKVHash
+	if boundary == nil {
+		parent = p.rootFor(loraKey)
+	} else {
+		parent = boundary.key
+	}
+	return p.byHash[metalPrefixHash(parent, tokens)]
+}
+
 func (b *batchedMetalDecoder) takePagedPage() uint32 {
 	p := b.paged
 	if n := len(p.free); n > 0 {

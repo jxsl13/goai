@@ -3904,3 +3904,56 @@ Automatic F16 selected 16 slots and 40,960 context tokens per slot
 on fresh and cached launches. Its median first text fell from 104.15
 to 31.46 ms and completion from 193.05 to 119.82 ms. All 56 replies
 matched baseline. This workload specifically targets page boundaries.
+
+### Replaying a dense page while the original slot is busy (#1928)
+
+At `a1e81e975`, only an idle slot with matching token history could
+supply a partial page. A peer repeating a 64-token prompt reused the
+first 32 rows and recomputed 31. The decoder now uses all 32 IDs in
+the final page, including the known last input, to look up an immutable
+page in the adapter-specific hash chain. It copies that page into free
+storage and replays the final token for fresh logits. The original slot
+stays writable only beyond its published pages. Without a spare page,
+a complete match or a successful copy, ordinary replay still works.
+Recurrent state and complete draft hits follow their existing paths.
+
+M2 Pro, Go 1.27.5, Step 0 Qwen3-8B-Q4_K_M. Warm up with 12 copies of
+ID 111. For N = 2, 4, 8 and 16 clients and each length L = 32, 64, 96
+and 128, first send the prompt once to populate the cache. Then release
+N identical requests together and time until every response completes.
+Use token ID `1000 + (17*j+L+N) % 1000` at zero-based j. Each request
+enables prompt reuse and asks for four greedy outputs. The initial
+population request is outside the timing. This measures exact repeats
+on page boundaries, not general serving throughput.
+
+Fixed runs used 16 slots and 8,192 total context tokens. GoAI disabled
+calibration and speculation and used its shared pool. The macOS arm64
+[llama-server b13382](https://github.com/ggml-org/llama.cpp/releases/tag/b13382)
+(`6d44fea7e`) defaulted to 512 tokens per slot. Each F16 column shows
+median burst time in milliseconds over four lengths and two processes.
+The revised column uses the final build after extracting the hash lookup.
+
+| Clients | GoAI before | GoAI revised | llama-server |
+| ---: | ---: | ---: | ---: |
+| 2 | 268.15 | 175.92 | 469.88 |
+| 4 | 583.26 | 176.80 | 1,027.81 |
+| 8 | 1,248.62 | 180.00 | 2,015.00 |
+| 16 | 2,561.88 | 273.75 | 4,011.33 |
+
+All 240 timed replies matched across the three builds. GoAI reused
+L−1 tokens on 240 requests, up from 32. The comparator reported L−1
+on 32. A single Q8 KV pass with 16 clients took 2,578.15 ms before
+and 272.71 ms after at the median. All 120 Q8 replies across widths
+matched baseline.
+
+One additional run set `--kv-unified --kv-unified-per-slot 512` on
+both servers with the same 8,192 total tokens. The 16-client median
+was 273.95 ms for GoAI and 4,072.96 ms for llama-server. Across widths,
+all 120 responses matched and the two servers respectively reused L−1
+tokens on 120 and 16 requests. The comparison covers previously cached
+identical prompts only.
+
+One automatic GoAI pass per build selected 16 slots and 40,960 context
+tokens per request. Median burst time with 16 clients fell from 2,568.38
+to 273.81 ms. All 120 replies matched. The first request that populates
+each cache and unrelated prompts do not benefit from this optimization.
