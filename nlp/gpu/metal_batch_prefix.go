@@ -116,7 +116,7 @@ func (b *batchedMetalDecoder) newSequenceForPrefixLocked(prefix []int, mtp bool,
 		if b.paged != nil && b.paged.protectedTail(i, n) {
 			if b.model.qwen35 != nil {
 				n, checkpoint = 0, nil
-			} else {
+			} else if len(b.paged.free) == 0 {
 				n -= n % metalKVPageTokens
 			}
 		}
@@ -144,6 +144,9 @@ func (b *batchedMetalDecoder) newSequenceForPrefixLocked(prefix []int, mtp bool,
 			}
 			b.dropSlotPrefix(slot)
 		} else {
+			if pool.protectedTail(slot, length) && !b.copyTail(slot, length) {
+				length -= length % metalKVPageTokens
+			}
 			pool.trim(slot, metalKVPages(length))
 		}
 	}

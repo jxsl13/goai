@@ -448,16 +448,6 @@ func (c *metalKVDisk) close() {
 	<-c.done
 }
 
-// pageSpan returns the K or V slab of a page and the page's byte offset in it.
-func (p *metalPagedKV) pageSpan(layer int, id uint32, v int, part int) (byteRangeBuffer, int) {
-	shader := p.layout.shaderPage(id)
-	slab, offset := 0, int(shader)
-	if id >= uint32(p.layout.seed) {
-		slab, offset = int(shader>>metalKVPageBits), int(shader&(1<<metalKVPageBits-1))
-	}
-	return p.slabs[layer][2*slab+v].(byteRangeBuffer), offset * part
-}
-
 // readPage copies a page of every attention layer into a new buffer.
 func (p *metalPagedKV) readPage(c *metalKVDisk, id uint32) ([]byte, error) {
 	data := make([]byte, c.pageBytes)
@@ -468,7 +458,7 @@ func (p *metalPagedKV) readPage(c *metalKVDisk, id uint32) ([]byte, error) {
 		}
 		for v := range 2 {
 			buf, offset := p.pageSpan(layer, id, v, c.partBytes)
-			if err := buf.DownloadBytesRange(offset, data[at:at+c.partBytes]); err != nil {
+			if err := buf.(byteRangeBuffer).DownloadBytesRange(offset, data[at:at+c.partBytes]); err != nil {
 				return nil, err
 			}
 			at += c.partBytes
@@ -485,7 +475,7 @@ func (p *metalPagedKV) writePage(c *metalKVDisk, id uint32, data []byte) error {
 		}
 		for v := range 2 {
 			buf, offset := p.pageSpan(layer, id, v, c.partBytes)
-			if err := buf.UploadBytesRange(offset, data[at:at+c.partBytes]); err != nil {
+			if err := buf.(byteRangeBuffer).UploadBytesRange(offset, data[at:at+c.partBytes]); err != nil {
 				return err
 			}
 			at += c.partBytes

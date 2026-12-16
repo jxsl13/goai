@@ -366,6 +366,52 @@ func (p *metalPagedKV) grow(d *Decoder) (err error) {
 	return nil
 }
 
+// pageSpan locates a K or V page. The offset uses the same units as
+// part, the size of one page in that slab.
+func (p *metalPagedKV) pageSpan(layer int, id uint32, v, part int) (buffer, int) {
+	address := p.layout.shaderPage(id)
+	slab := int(address >> metalKVPageBits)
+	index := int(address & (1<<metalKVPageBits - 1))
+	return p.slabs[layer][2*slab+v], index * part
+}
+
+// copyTail gives an idle slot a private copy of its last matching page.
+// Never grow the pool or evict cached pages for this optimization. Until
+// the copy succeeds the destination stays on the free list.
+func (b *batchedMetalDecoder) copyTail(slot, length int) bool {
+	p := b.paged
+	if len(p.free) == 0 {
+		return false
+	}
+	index := length / metalKVPageTokens
+	src, dst := p.pages[slot][index], p.free[len(p.free)-1]
+	part := metalKVPageTokens * b.model.kvDim
+	if p.layout.q8 {
+		part = metalKVPageBytesQ8 / 2 * b.model.kvDim
+	}
+	r, err := b.model.ops.newRecorder()
+	if err != nil {
+		return false
+	}
+	defer r.Free()
+	for layer := range p.slabs {
+		for v := range 2 {
+			from, srcOff := p.pageSpan(layer, src, v, part)
+			to, dstOff := p.pageSpan(layer, dst, v, part)
+			if err := r.Blit(from, srcOff, to, dstOff, part); err != nil {
+				return false
+			}
+		}
+	}
+	if err := r.Finish(); err != nil {
+		return false
+	}
+	p.free = p.free[:len(p.free)-1]
+	p.trim(slot, index)
+	p.appendPage(slot, dst)
+	return true
+}
+
 // protectedTail reports whether appending at length would overwrite
 // part of a shared or published page. A full page needs no further writes.
 func (p *metalPagedKV) protectedTail(slot, length int) bool {

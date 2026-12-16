@@ -5027,11 +5027,11 @@ func (r *Recorder) biasGELU(x, b, o *DeviceBuffer, rows, n int, approximate bool
 	return nil
 }
 
-// Blit records a copy between buffers with matching f32 or f16 elements.
+// Blit records a copy between buffers with matching byte, f16 or f32 elements.
 // Source and destination offsets and the copy size must be four-byte aligned.
 func (r *Recorder) Blit(src *DeviceBuffer, srcOff int, dst *DeviceBuffer, dstOff, n int) error {
-	if src == nil || dst == nil || src.bytes != dst.bytes || (src.bytes != 4 && src.bytes != 2) {
-		return fmt.Errorf("metal: Recorder blit requires matching f32 or f16 buffers")
+	if src == nil || dst == nil || src.bytes != dst.bytes || (src.bytes != 4 && src.bytes != 2 && src.bytes != 1) {
+		return fmt.Errorf("metal: Recorder blit requires matching byte, f16 or f32 buffers")
 	}
 	if srcOff < 0 || dstOff < 0 || n <= 0 || srcOff > src.n || dstOff > dst.n || n > src.n-srcOff || n > dst.n-dstOff {
 		return fmt.Errorf("metal: Recorder blit out of range: source offset %d/%d, destination offset %d/%d, count %d", srcOff, src.n, dstOff, dst.n, n)

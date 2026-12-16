@@ -3867,3 +3867,40 @@ GoAI settings and one fresh and one cached launch per build, the same
 134.29 to 34.07 ms and median completion from 227.78 to 128.01 ms.
 All 56 automatic replies matched. The replay deliberately exercises
 page boundaries and does not estimate a general hit rate.
+
+### Dense prompt replay inside a published page (#1928)
+
+At `858a85ac6`, a dense model rolled the matching prefix back to a
+32-token boundary before writing into a shared or published page.
+The decoder now copies that page into an already free page after
+choosing the best idle slot. The original stays indexed. The copy
+does not grow the pool or evict another page. Without spare storage
+or on copy failure, the decoder still replays from the page boundary.
+Tests branch on a different last token and compare against cold logits
+for F16 and Q8, including a copy into another slab.
+
+Repeat the preceding 14-length boundary replay with Qwen3-8B-Q4_K_M
+on M2 Pro, Go 1.27.5. Fixed runs again use 16 slots and 8,192 total
+context tokens. The macOS arm64 comparator was
+[llama-server b13382](https://github.com/ggml-org/llama.cpp/releases/tag/b13382)
+(`6d44fea7e`). Values are medians over 28 immediate repeats, two
+processes per build in opposite orders.
+
+| Server | Repeats with reuse | First text ms | End ms |
+| --- | ---: | ---: | ---: |
+| Baseline F16 | 20 | 103.86 | 192.67 |
+| Revised F16 | 28 | 31.24 | 118.72 |
+| Baseline Q8 | 20 | 104.09 | 193.36 |
+| Revised Q8 | 28 | 31.36 | 119.14 |
+| llama-server F16 | 28 | 30.40 | 117.72 |
+
+For a repeated 64-token prompt the revised server reused 63 tokens
+instead of 32. For 32 tokens it reused 31 instead of zero. All 56
+responses per KV format matched their GoAI baseline. The comparator
+differed from GoAI on 10 of 56 texts and returned a different text
+on two repeats relative to its own cold response.
+
+Automatic F16 selected 16 slots and 40,960 context tokens per slot
+on fresh and cached launches. Its median first text fell from 104.15
+to 31.46 ms and completion from 193.05 to 119.82 ms. All 56 replies
+matched baseline. This workload specifically targets page boundaries.

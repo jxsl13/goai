@@ -953,3 +953,90 @@ func TestMetalShortPrefillContinuation(t *testing.T) {
 		}
 	}
 }
+
+func TestMetalPagedDensePrivateTail(t *testing.T) {
+	if !(metal.Backend{}).PagedF16KVAvailable() {
+		t.Skip("requires paged Metal KV")
+	}
+	const page = metalKVPageTokens
+	raw := batchPrefixFixture(t, "llama", 3*page)
+	for _, tc := range []struct {
+		name  string
+		q8    bool
+		pages int
+	}{
+		{"f16", false, 4}, {"q8", true, 4}, {"full", false, 2},
+		{"next slab", true, metalKVSeedPages + 1}, {"recorder error", false, 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := []MetalBatchOption{WithMetalKVPoolTokens(tc.pages * page)}
+			if tc.q8 {
+				opts = append(opts, WithMetalKVQ8())
+			}
+			dec, err := NewBatchedMetalFromGGUF(raw, 2, 2*page, opts...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer dec.Close()
+			b := dec.(*batchedMetalDecoder)
+			ids := make([]int, 2*page)
+			input := make([]int32, len(ids))
+			for i := range ids {
+				ids[i] = i%29 + 1
+				input[i] = int32(ids[i])
+			}
+			first := b.NewSequenceForPrompt(ids).(*metalBatchSequence)
+			if err := b.prefillBatchCache([]gpudecode.BatchSequence{first}, [][]int32{input[:len(ids)-1]}); err != nil {
+				t.Fatal(err)
+			}
+			first.RememberPrompt(ids[:len(ids)-1])
+			readPagedLogits(t, b, first, input[len(ids)-1])
+			first.RememberConsumed(ids)
+			original := slices.Clone(b.paged.pages[first.slot])
+			first.Release()
+			if tc.pages > metalKVSeedPages {
+				// The next free page belongs to a different slab.
+				if err := b.paged.grow(b.model); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.name == "recorder error" {
+				b.model.ops.newRecorder = func() (recorder, error) { return nil, errors.New("unavailable recorder") }
+			}
+			free := len(b.paged.free)
+			branch := slices.Clone(ids)
+			branch[len(ids)-1] = 57
+			next := b.NewSequenceForPrompt(branch).(*metalBatchSequence)
+			defer next.Release()
+			if free == 0 || tc.name == "recorder error" {
+				if next.Len() != page || len(b.paged.free) != free {
+					t.Fatalf("fallback restored %d rows with %d free pages, want %d and %d", next.Len(), len(b.paged.free), page, free)
+				}
+				return
+			}
+			if next.Len() != len(ids)-1 {
+				t.Fatalf("restored %d rows, want %d", next.Len(), len(ids)-1)
+			}
+			if tc.pages > metalKVSeedPages && b.paged.pages[next.slot][1] < metalKVSeedPages {
+				t.Fatal("copy stayed in the seed slab")
+			}
+			got := readPagedLogits(t, b, next, 57)
+			next.RememberConsumed(branch)
+			if b.paged.pages[next.slot][1] == original[1] {
+				t.Fatal("overwrote published page")
+			}
+			pages, _ := b.paged.matchPrefix(ids, false, "")
+			if !slices.Equal(pages, original) {
+				t.Fatal("lost original prefix")
+			}
+			cold := b.NewSequence()
+			defer cold.Release()
+			if err := b.prefillBatchCache([]gpudecode.BatchSequence{cold}, [][]int32{input[:len(ids)-1]}); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(got, readPagedLogits(t, b, cold, 57)) {
+				t.Fatal("private tail changed logits")
+			}
+		})
+	}
+}
