@@ -259,6 +259,15 @@ func TestQwenMixedPromptBudget(t *testing.T) {
 	}
 	prompt := running[len(running)-1]
 	prompt.history = make([]int, 129)
+	for _, tc := range []struct{ active, limit, want int }{
+		{1, 32, 31}, {2, 32, 30}, {4, 32, 28}, {5, 32, 32}, {8, 32, 32},
+		{1, 16, 16}, {2, 64, 64}, {4, 28, 28},
+	} {
+		step.build(running[17-tc.active:], 256, 128, tc.limit, true, true, 256)
+		if len(step.ready) != tc.active || len(step.prefill) != 1 || len(step.groups[tc.active]) != tc.want {
+			t.Fatalf("long prompt %+v: %d active rows, groups %v", tc, len(step.ready), step.groups[:len(step.seqs)])
+		}
+	}
 	step.build(running[2:], 256, 128, 32, true, true, 256)
 	if len(step.groups[15]) != 32 {
 		t.Fatal("long prompt lost prefill capacity")
@@ -288,7 +297,7 @@ func TestQwenMixedPromptBudget(t *testing.T) {
 		{model: dec.model}, {model: dec.model, paged: dec.paged, mtp: &metalBatchMTP{}},
 		{model: &Decoder{qwen35: &qwen35Decoder{}, moe: true}, paged: dec.paged},
 	} {
-		if got := other.mixedPromptRows(15, 32); got != 32 {
+		if got := other.mixedPromptRows(15, 32, 32); got != 32 {
 			t.Errorf("unrelated decoder limited prompt to %d", got)
 		}
 	}

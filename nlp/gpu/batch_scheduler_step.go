@@ -29,7 +29,7 @@ type pagedKVAdmitter interface {
 }
 
 type mixedBatchDecoder interface {
-	mixedPromptRows(decodeRows, limit int) int
+	mixedPromptRows(decodeRows, limit, pending int) int
 	canMix(decodeRows, total int) bool
 	mixedStep(active []gpudecode.BatchSequence, tokens [][]int32, decodeRows int, greedy bool) ([]int32, gpudecode.BatchLogits, error)
 }
@@ -430,10 +430,8 @@ func (b *batchIteration) build(running []*scheduledBatchRequest, budget, prefill
 	}
 	remaining := budget - len(b.ready)
 	if decoding {
-		// Keep the full prefill rate while a prompt needs multiple
-		// chunks. Short tails can share a projection with decode rows.
-		if b.mixed != nil && len(b.ready) > 0 && longestPrompt > 0 && longestPrompt <= chunk {
-			chunk = b.mixed.mixedPromptRows(len(b.ready), chunk)
+		if b.mixed != nil && len(b.ready) > 0 && longestPrompt > 0 {
+			chunk = b.mixed.mixedPromptRows(len(b.ready), chunk, longestPrompt)
 		}
 		remaining = min(remaining, chunk)
 	} else {

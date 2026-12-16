@@ -15,7 +15,7 @@ func TestQwen35MixedStep(t *testing.T) {
 	if _, err := metalFactory(); err != nil {
 		t.Skip(err)
 	}
-	const limit = 128
+	const limit = 160
 	raw := batchPrefixFixture(t, "qwen35", limit)
 	d, err := NewBatchedMetalFromGGUF(raw, 8, limit, WithMetalKVPoolTokens(8*limit))
 	if err != nil {
@@ -36,7 +36,9 @@ func TestQwen35MixedStep(t *testing.T) {
 	}
 	// Place nonadjacent slots in a different order than their physical IDs.
 	combined[0], combined[3] = combined[3], combined[0]
-	for step, n := range []int{28, 2, 1, 27, 8} {
+	// Three full 32-row steps each combine two decode rows and
+	// two prompt spans. The larger span crosses successive KV pages.
+	for step, n := range []int{28, 28, 28, 2, 1, 27, 8} {
 		groups := [][]int32{{int32(1 + step)}, {int32(2 + step)}, make([]int32, n), {3, 5}}
 		for i := range groups[2] {
 			groups[2][i] = int32(4 + i%23)

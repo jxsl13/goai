@@ -8,9 +8,13 @@ import (
 
 const qwenMixedRows = 32
 
-// Keep short prompt chunks and active decode rows in one four-tile
-// projection. Larger chunks favor prompt throughput and keep their limit.
-func (b *batchedMetalDecoder) mixedPromptRows(decodeRows, limit int) int {
+// Short tails share a four-tile projection with active decodes.
+// For longer prompts, reserving up to four of the 32 rows for decode
+// saves a separate forward pass without crowding out prompt work.
+func (b *batchedMetalDecoder) mixedPromptRows(decodeRows, limit, pending int) int {
+	if pending > limit && decodeRows > 4 {
+		return limit
+	}
 	if limit <= qwenMixedRows && b.canMix(decodeRows, qwenMixedRows) && b.model.qwen35 != nil {
 		return min(limit, qwenMixedRows-decodeRows)
 	}
