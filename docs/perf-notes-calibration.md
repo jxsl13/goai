@@ -4402,3 +4402,60 @@ the balanced 100 ms limit. [llama-server b13385](https://github.com/ggml-org/lla
 attention. Median cached tokens were zero for llama-server and 108 for
 automatic GoAI. The serving comparison includes differences in prompt
 reuse and generated text.
+
+### Addressing three-tile quantized inputs on M2 Pro (#1928)
+
+Compared with `7adde294f`, mapped Q4_K and Q6_K projections and half-input
+Q5_K projections at 17–24 rows now advance each lane's input pointer
+by one 256-channel block. The eight bands use
+fixed offsets within the block. Each band consumes one vector per lane
+per token tile. The last iteration leaves the pointer inside the buffer.
+
+A 16-stream Qwen3.5-9B Q4_K_M profile attributed 36.06 ms of one step
+to 131 Q4_K projections, 14.68 ms to 22 Q6_K projections and 10.27 ms
+to 48 Q5_K projections. The uninstrumented comparison below follows
+the preceding Go 1.27.5 decode protocol with three alternating pairs.
+All nine paired hashes of generated IDs and final logits matched.
+
+| Active streams | Parent tokens/s | Revised tokens/s | Median paired change |
+| ---: | ---: | ---: | ---: |
+| 16 | 220.44 | 220.37 | +0.08% |
+| 17 | 179.66 | 181.79 | +1.24% |
+| 24 | 240.14 | 242.80 | +1.11% |
+
+The 16-stream path is unchanged. Earlier trials that shared one
+activation load across two output fragments slowed the 16-row Q4_K
+projection by 5–29%. Reusing Q6_K high bits for two tiles and changing
+the unpack arithmetic gave mixed results across matrix shapes. Those
+variants were dropped.
+
+The same 64-client short trace used Transformers 5.27.1 and 24 fixed
+slots, 22,528 total context tokens and 9,216 per slot. Each request
+consumed 128 input and 256 output tokens. GoAI used a 256-row
+microbatch and a 2 GiB fit target. The parent and fresh revised
+runs reused 6,750 prompt tokens. The cached launch reused 6,794.
+A Q4_K-only prototype recorded median per-stream ITLs of 100.26
+and 100.33 ms. The final change covers all three formats.
+
+| 24 slots | Output tokens/s | Median per-stream ITL (ms) | Matches vs parent |
+| --- | ---: | ---: | ---: |
+| Parent, fresh | 214.35 | 101.18 | 64/64 |
+| Revised, fresh | 216.57 | 99.998 | 63/64 |
+| Revised, cached | 216.69 | 99.930 | 58/64 |
+| llama-server b13385 | 104.79 | 182.97 | 10/64 |
+
+[llama-server b13385](https://github.com/ggml-org/llama.cpp/releases/tag/b13385)
+(macOS arm64, `451ada150`) used unified KV and flash attention.
+Its median cached prompt length was zero versus 108 for GoAI.
+The comparison includes different cache reuse and generated text.
+The revised 24-slot runs were within 0.07 ms of the balanced 100 ms limit.
+This leaves little margin for noise. Their texts matched each other
+on 57 of 64 requests. The serving runs had different scheduling and
+prompt reuse, so they cannot establish numerical parity on their own.
+
+The separate 4,096-square sweep matched all 317 parent hashes at
+2–128 rows for Q4_K and Q6_K and 2–64 rows for Q5_K. Automatic
+admission selected 16 slots and delivered 204.25 tokens/s at 73.39 ms
+median ITL, versus 204.19 tokens/s at 73.46 ms on the instrumented
+parent. Of the 64 automatic replies, 63 matched. These results leave
+the automatic throughput target open.
