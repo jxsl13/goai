@@ -268,16 +268,37 @@ func stablePool(model gpu.ModelMemory, req gpu.MetalMemoryRequest, fit gpu.Metal
 		}
 		return fit
 	}
-	if fit.PoolBytes-previous > min(gib, previous/6) {
+	trial := req
+	trial.PoolBytes = previous
+	candidate, err := model.PlanMetalMemory(trial)
+	if err != nil || candidate.PoolTokens*perToken != previous || candidate.Context < min(4096, model.TrainedContext) {
 		return fit
 	}
-	req.PoolBytes = previous
-	cached, err := model.PlanMetalMemory(req)
-	if err != nil || cached.PoolTokens*model.KVBytes(false) != previous || cached.Context < min(4096, model.TrainedContext) ||
-		fit.Context == model.TrainedContext && cached.Context < fit.Context {
-		return fit
+	tolerance := min(gib, previous/6)
+	if fit.PoolBytes-previous > tolerance {
+		// Avoid anchoring future launches to a transient peak once the
+		// full context fits. Keep at least a quarter of the gain.
+		if fit.Context != model.TrainedContext {
+			return fit
+		}
+		trial = req
+		trial.Budget -= 3 * tolerance / 4
+		candidate, err = model.PlanMetalMemory(trial)
+		if err != nil || candidate.PoolBytes <= previous {
+			return fit
+		}
 	}
-	return cached
+	if fit.Context == model.TrainedContext {
+		// A complete request is worth more than extra headroom. Count
+		// the final page of each request even for unaligned contexts.
+		req.PoolTokens = int64(fit.Context)
+		one, err := model.PlanMetalMemory(req)
+		if err != nil || candidate.Context < fit.Context ||
+			candidate.PoolTokens/one.PoolTokens < fit.PoolTokens/one.PoolTokens {
+			return fit
+		}
+	}
+	return candidate
 }
 
 func makeAdmission(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, user settings) (AdmissionPolicy, error) {

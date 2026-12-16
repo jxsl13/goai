@@ -3500,3 +3500,31 @@ outputs. Median decode rates over eight requests per arm were 34.03 vs
 (99.87%). All 16 pairs matched text. The automatic shared KV budget
 varied from 66,688 to 69,792 tokens across these launches. This check
 covers only the affected short-input path on Qwen3-8B.
+
+### Cached KV capacity after a transient memory peak (#1928)
+
+The Qwen3-8B run for #2178 recorded an initial pool of 62,880 tokens,
+a peak of 70,784, then live fits of 65,760, 65,728, 67,328, 69,792,
+66,688, 67,744 and 66,880. Saving the peak left the planner unable
+to reuse that preference on any of the next seven starts.
+
+On M2 Pro with Go 1.27.5, replaying those budgets with the Step 0
+Qwen3-8B model profile, 16 slots and 512 scratch rows produced seven
+changes after the peak at `e267b50f8` and zero with the revised planner.
+The new preference was 65,312 shared tokens. The tradeoff was 5,472
+tokens below the peak while retaining the full 40,960-token context.
+Median CPU time for the eight preference checks across three benchmark
+runs rose from 72 to 979 ns with zero allocations in both builds.
+
+Once the trained context fits, a gain above the stability threshold
+leaves three quarters of that threshold as headroom, at most 768 MiB
+before page rounding. The live fit wins if the smaller pool would lose
+a full request, accounting for the final page of each sequence. A lower
+live budget still takes precedence.
+
+In separate live launches using isolated caches, both builds returned
+one identical plan across four cache hits per build. The revised server
+calibrated in 14.727 s, then returned the same 58,336-token shared pool
+with 16 slots and 40,960 context across all four starts. Launch to the
+first successful /props took 184–198 ms including model startup. All
+ten baseline and revised requests returned the same four-token text.
