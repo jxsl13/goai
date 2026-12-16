@@ -1682,3 +1682,31 @@ logits with a fresh evaluation of the retained history. It covers
 contiguous and paged state, a nonaligned keep length, and prompt reuse
 on and off. Separate checks cover exhausted checkpoint space, private
 state isolation and cleanup on sequence release, invalidation and close.
+
+### Joint text and image memory planning (#1928)
+
+On the M2 Pro with Go 1.27.5, Qwen3.5-2B Q4_K_M and its 637 MiB F16
+projector, we opened a text decoder and measured the change in Metal
+allocated bytes when opening the image engine and warming it on a small
+image. Metal counts the two decoder mappings separately even when they
+share physical file pages.
+
+| Tokens per request | Additional Metal bytes |
+| ---: | ---: |
+| 4,096 | 2,009,579,520 |
+| 32,768 | 2,360,786,944 |
+| 65,536 | 2,763,440,128 |
+
+The last two samples differ by exactly 12 KiB per additional token. The
+planner reserves the projector file, one decoder with recurrent state,
+up to 1,024 prefill rows and a separate F16 KV cache. This is a working
+set estimate. Input-dependent image temporaries can also use the host
+margin.
+
+With one slot and calibration off, the usual margin retained all 262,144
+tokens. With `--fit-target 11264`, the earlier build at b07c1f11e still
+selected 262,144 tokens with 5.77 GiB available after the margin. The
+joint plan had 5.79 GiB available and selected 97,002 tokens. It reserved
+3.25 GiB for images and left 2.54 GiB for text, including a 97,024-token
+page-rounded pool. Both configurations answered all six warm color
+requests correctly. The exact context depends on live available memory.

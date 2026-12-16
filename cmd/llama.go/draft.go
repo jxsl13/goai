@@ -91,7 +91,11 @@ func reserveDraft(model, draft gpu.ModelMemory, user settings, budget int64, row
 		if err != nil || bytes > budget {
 			return true
 		}
-		target.Budget = budget - bytes
+		left, ok := user.planning.vision.reserve(budget-bytes, max(target.Context, i+1))
+		if !ok {
+			return true
+		}
+		target.Budget = left
 		capacity, err := model.PlanMetalMemory(target)
 		return err != nil || capacity.Context < i+1
 	})

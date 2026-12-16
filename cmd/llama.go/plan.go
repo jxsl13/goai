@@ -29,6 +29,7 @@ const (
 )
 
 type plannerSettings struct {
+	vision          visionMemory
 	draft           *gpu.ModelMemory
 	calibrate       calibrationMode
 	calibrateBudget time.Duration
@@ -154,6 +155,10 @@ func MakePlan(host hwprobe.Host, model gpu.ModelMemory, cal *gpu.Calibration, us
 	request, capacity, err := findPlanMemory(model, user, budget, maxSlots, plan.PrefillChunk, paged)
 	if err != nil {
 		return Plan{}, err
+	}
+	if user.planning.vision.fixed != 0 {
+		plan.Reasons = append(plan.Reasons, fmt.Sprintf("reserved %.2f GiB for --mmproj and one image decoder with %d tokens of F16 KV", float64(budget-request.Budget)/float64(gib), capacity.Context))
+		budget = request.Budget
 	}
 	// On M2 Pro the first standalone sample is slower than the default
 	// on long dense prompts. Use the wider tile only when its scratch
@@ -354,11 +359,7 @@ func findPlanMemory(model gpu.ModelMemory, user settings, budget int64, slots, p
 	for rows := prefill; ; rows = max(1, rows/2) {
 		for count := slots; count >= leastSlots; count-- {
 			req := planMemoryRequest(model, user, budget, count, rows, paged)
-			capacity, err := model.PlanMetalMemory(req)
-			if err == nil && req.Context == 0 && capacity.Context < minimum {
-				req.Context = minimum
-				capacity, err = model.PlanMetalMemory(req)
-			}
+			req, capacity, err := user.planning.vision.fit(model, req, minimum)
 			if err == nil {
 				return req, capacity, nil
 			}
@@ -367,6 +368,9 @@ func findPlanMemory(model gpu.ModelMemory, user settings, budget int64, slots, p
 		if rows == 1 || user.userSet["ubatch-size"] {
 			break
 		}
+	}
+	if user.planning.vision.fixed != 0 {
+		return gpu.MetalMemoryRequest{}, gpu.MetalMemoryCapacity{}, fmt.Errorf("llama.go: text and --mmproj image engines do not fit together: %w", last)
 	}
 	allowQ8 := !user.unifiedKV && user.kvPoolBytes == 0 && user.speculative != gpu.SpeculativeMTP
 	return gpu.MetalMemoryRequest{}, gpu.MetalMemoryCapacity{}, memoryPlanError(model, failed, last, allowQ8)

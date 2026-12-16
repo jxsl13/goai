@@ -53,7 +53,7 @@ func openImageEngine(raw *gguf.RawFileHandle, path string, contextLimit int, off
 		_ = projector.Close()
 		return nil, fmt.Errorf("llama.go: --mmproj: the %s backend is unavailable", kind)
 	}
-	decoder, err := gpu.NewQuantQwen35MetalFromGGUF(raw, contextLimit)
+	decoder, err := gpu.NewQuantQwen35MetalFromGGUF(raw, contextLimit, gpu.WithQwen35PrefillChunkSize(imagePrefillRows))
 	if err != nil {
 		_ = projector.Close()
 		return nil, fmt.Errorf("llama.go: --mmproj: %w", err)
