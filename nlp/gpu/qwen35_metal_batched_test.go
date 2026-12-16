@@ -422,3 +422,66 @@ func TestQwen35PrefillReusedSlot(t *testing.T) {
 		t.Fatal("prior slot contents changed continuation logits")
 	}
 }
+
+func TestMetalBatchLogitsLifetime(t *testing.T) {
+	if _, err := metalFactory(); err != nil {
+		t.Skip(err)
+	}
+	raw, err := gguf.OpenRawModel(testutil.WriteQwen35GGUF(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	batch, err := NewBatchedMetalFromGGUF(raw, 3, 24, WithMetalKVPoolTokens(128))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer batch.Close()
+	seqs := []gpudecode.BatchSequence{batch.NewSequence(), batch.NewSequence(), batch.NewSequence()}
+	logits := func(rows int) *metalBatchLogits {
+		t.Helper()
+		l, err := batch.Logits(seqs[:rows], []int32{1, 2, 3}[:rows])
+		if err != nil {
+			t.Fatal(err)
+		}
+		result := l.(*metalBatchLogits)
+		t.Cleanup(result.Free)
+		return result
+	}
+	read := func(l *metalBatchLogits) []float32 {
+		t.Helper()
+		v := make([]float32, l.Rows()*l.Cols())
+		if err := l.DownloadF32(v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	first := logits(3)
+	saved := read(first)
+	second := logits(2)
+	if first.buf == second.buf {
+		t.Fatal("two live results share storage")
+	}
+	if _, err := batch.Decode(seqs[:1], []int32{4}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(saved, read(first)) {
+		t.Fatal("subsequent decode overwrote live logits")
+	}
+	largest := first.buf
+	first.Free()
+	second.Free()
+	again := logits(2)
+	if again.buf != largest {
+		t.Fatal("smaller result displaced larger scratch")
+	}
+	saved = read(again)
+	for _, seq := range seqs {
+		seq.Release()
+	}
+	batch.Close()
+	if !slices.Equal(saved, read(again)) {
+		t.Fatal("decoder close invalidated live logits")
+	}
+	again.Free()
+}

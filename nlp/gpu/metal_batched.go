@@ -291,18 +291,17 @@ func (b *batchedMetalDecoder) Logits(active []gpudecode.BatchSequence, tokens []
 	if err := b.prepare(active, tokens); err != nil {
 		return nil, err
 	}
-	width := b.model.v
-	logits, err := b.model.ops.scratchBuffer(len(active) * width)
+	logits, err := b.takeLogits(len(active))
 	if err != nil {
 		return nil, err
 	}
-	if err := b.forwardDecode(len(active), logits); err != nil {
-		logits.Release()
+	if err := b.forwardDecode(len(active), logits.buf); err != nil {
+		logits.buf.Release()
 		b.invalidateRecurrent(len(active))
 		return nil, err
 	}
 	b.advance(len(active))
-	return &metalBatchLogits{buf: logits, rows: len(active), cols: width}, nil
+	return logits, nil
 }
 
 // Decode advances each listed sequence and returns the argmax of each row.
@@ -818,7 +817,28 @@ func (b *batchedMetalDecoder) recordLayer(r recorder, attention metalBatchAttent
 	return recordBarrier(r)
 }
 
+// takeLogits transfers the decoder's scratch to the caller. A second
+// request while the first result is live must get a different buffer.
+// The caller holds b.mu until the forward pass has finished.
+func (b *batchedMetalDecoder) takeLogits(rows int) (*metalBatchLogits, error) {
+	d := b.model
+	n := rows * d.v
+	storage := d.fullLogits
+	d.fullLogits = growBuffer{}
+	if storage.n < n {
+		storage.release()
+		buf, err := d.ops.scratchBuffer(n)
+		if err != nil {
+			return nil, err
+		}
+		storage = growBuffer{b: buf, n: n}
+	}
+	return &metalBatchLogits{buf: storage.b, capacity: storage.n, owner: b, rows: rows, cols: d.v}, nil
+}
+
 type metalBatchLogits struct {
+	owner      *batchedMetalDecoder
+	capacity   int
 	buf        buffer
 	rows, cols int
 }
@@ -839,8 +859,22 @@ func (l *metalBatchLogits) ToHost() (*tensor.Tensor, error) {
 	return t, nil
 }
 func (l *metalBatchLogits) Free() {
-	if l.buf != nil {
-		l.buf.Release()
-		l.buf = nil
+	if l.buf == nil {
+		return
 	}
+	buf := l.buf
+	l.buf = nil
+	if b := l.owner; b != nil {
+		l.owner = nil
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		// Close can precede Free. Keep at most one spare across greedy
+		// and sampled requests, even when results return out of order.
+		if d := b.model; d != nil && d.fullLogits.n < l.capacity {
+			d.fullLogits.release()
+			d.fullLogits = growBuffer{b: buf, n: l.capacity}
+			return
+		}
+	}
+	buf.Release()
 }

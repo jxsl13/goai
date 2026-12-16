@@ -88,11 +88,15 @@ func (b *batchedMetalDecoder) mixedStep(active []gpudecode.BatchSequence, groups
 		}
 	}
 	var logits buffer
+	var owned *metalBatchLogits
 	var err error
 	if greedy {
 		logits, err = logitsForRows(d.ops, d.logits.b, d.logitsRows, &d.fullLogits, decodeRows, d.v)
 	} else {
-		logits, err = d.ops.scratchBuffer(decodeRows * d.v)
+		owned, err = b.takeLogits(decodeRows)
+		if err == nil {
+			logits = owned.buf
+		}
 	}
 	if err != nil {
 		return nil, nil, err
@@ -114,7 +118,7 @@ func (b *batchedMetalDecoder) mixedStep(active []gpudecode.BatchSequence, groups
 		return next, nil, nil
 	}
 	b.advanceMixed(groups)
-	return nil, &metalBatchLogits{buf: logits, rows: decodeRows, cols: d.v}, nil
+	return nil, owned, nil
 }
 
 func (b *batchedMetalDecoder) advanceMixed(groups [][]int32) {

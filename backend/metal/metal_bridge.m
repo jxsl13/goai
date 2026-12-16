@@ -6219,13 +6219,15 @@ int mtl_devbuf_greedy_rows(void* handle, int width, int rows, int* indices) {
 static NSString* const kMaskedGreedySource =
     @"#include <metal_stdlib>\n"
      "using namespace metal;\n"
+     "struct Candidate { float value; uint id; };\n"
      "kernel void masked_greedy(device const float *logits [[buffer(0)]],\n"
-     "    device const uint *mask [[buffer(1)]], device int *out [[buffer(2)]],\n"
-     "    constant uint &width [[buffer(3)]], uint row [[threadgroup_position_in_grid]],\n"
+     "    device const uint *mask [[buffer(1)]], device Candidate *out [[buffer(2)]],\n"
+     "    constant uint &width [[buffer(3)]], uint2 group [[threadgroup_position_in_grid]],\n"
+     "    uint2 grid [[threadgroups_per_grid]],\n"
      "    uint lane [[thread_index_in_threadgroup]]) {\n"
-     "    uint stride = (width + 31) / 32;\n"
+     "    uint row = group.y, stride = (width + 31) / 32;\n"
      "    float best = -INFINITY; uint id = width;\n"
-     "    for (uint i = lane; i < width; i += 256) {\n"
+     "    for (uint i = group.x * 256 + lane; i < width; i += grid.x * 256) {\n"
      "        if (!(mask[row * stride + i / 32] & (1u << (i % 32)))) continue;\n"
      "        float v = logits[row * width + i];\n"
      "        if (v > best || (v == best && i < id)) { best = v; id = i; }\n"
@@ -6241,7 +6243,7 @@ static NSString* const kMaskedGreedySource =
      "            }\n"
      "        }\n"
      "    }\n"
-     "    if (lane == 0) out[row] = ids[0] == width ? -1 : int(ids[0]);\n"
+     "    if (lane == 0) out[row * grid.x + group.x] = Candidate{values[0], ids[0]};\n"
      "}\n";
 
 int mtl_devbuf_masked_greedy_rows(void* handle, const uint32_t* masks, int width, int rows, int* indices) {
@@ -6264,7 +6266,11 @@ int mtl_devbuf_masked_greedy_rows(void* handle, const uint32_t* masks, int width
         uint32_t n = (uint32_t)width;
         size_t maskBytes = (size_t)rows * ((n + 31) / 32) * sizeof(uint32_t);
         id<MTLBuffer> mask = pool_in(masks, maskBytes);
-        id<MTLBuffer> out = pool_buf((size_t)rows * sizeof(int));
+        // Divide long rows across threadgroups. Only the local maxima
+        // cross the shared-memory boundary after the command completes.
+        struct Candidate { float value; uint32_t id; };
+        uint32_t parts = MIN(64u, (n + 4095) / 4096);
+        id<MTLBuffer> out = pool_buf((size_t)rows * parts * sizeof(struct Candidate));
         id<MTLCommandBuffer> cmd = [gQueue commandBuffer];
         if (!mask || !out || !cmd) return -3;
         id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
@@ -6273,12 +6279,20 @@ int mtl_devbuf_masked_greedy_rows(void* handle, const uint32_t* masks, int width
         [enc setBuffer:mask offset:0 atIndex:1];
         [enc setBuffer:out offset:0 atIndex:2];
         [enc setBytes:&n length:sizeof(n) atIndex:3];
-        [enc dispatchThreadgroups:MTLSizeMake(rows, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+        [enc dispatchThreadgroups:MTLSizeMake(parts, rows, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
         [enc endEncoding];
         [cmd commit];
         [cmd waitUntilCompleted];
         if (cmd.status != MTLCommandBufferStatusCompleted) return -4;
-        memcpy(indices, out.contents, (size_t)rows * sizeof(int));
+        const struct Candidate *winners = out.contents;
+        for (int row = 0; row < rows; row++, winners += parts) {
+            struct Candidate best = winners[0];
+            for (uint32_t j = 1; j < parts; j++) {
+                struct Candidate c = winners[j];
+                if (c.value > best.value || (c.value == best.value && c.id < best.id)) best = c;
+            }
+            indices[row] = best.id == n ? -1 : (int)best.id;
+        }
         return 0;
     }
 }
