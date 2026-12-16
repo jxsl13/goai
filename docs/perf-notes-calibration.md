@@ -3006,3 +3006,49 @@ the first pair improved from 102.91 to 102.14 ms and the second from
 103.19 to 102.25 ms. All 34 streamed text hashes matched. The 100 ms
 target is still open at the HTTP client. Fixed slots do not exercise
 automatic admission.
+
+## Masked greedy streaming and reusable Metal logits (#1928)
+
+The 17-client replay sets `ignore_eos`. This excludes stop tokens from
+the greedy search, so each step requests caller-owned logits. At
+`f6e4c1255` this allocated a new 16.1 MiB buffer for 17 × 248,320
+float32 scores. The decoder now hands off its scratch and takes back
+at most one buffer on release. Outstanding results own independent
+storage, including after decoder shutdown. Ordinary and mixed steps
+share the same storage policy.
+
+Metal now distributes each long row across up to 64 threadgroups
+and merges their winners in shared memory on the CPU. Equal scores
+choose the smaller token ID. Empty masks return −1. With Go 1.27.5 on
+M2 Pro, two opposite-order pairs measured 19 calls per shape, dropping
+four warmups and taking the median of 15. All 32 paired sets of IDs
+matched over four widths and four batch sizes.
+
+| Rows at vocabulary 248,320 | Baseline µs per batch | Revised µs per batch |
+| ---: | ---: | ---: |
+| 1 | 630.00 / 621.54 | 193.79 / 181.88 |
+| 4 | 592.92 / 590.96 | 197.04 / 194.75 |
+| 17 | 574.67 / 568.25 | 235.38 / 235.33 |
+| 64 | 662.83 / 666.08 | 541.75 / 539.29 |
+
+For Qwen3.5-9B-Q4_K_M we repeated the preceding fixed 17-slot
+streaming test with three process pairs, reversing order in the middle
+pair. Every request delivered 64 nonempty events, and all 51 paired
+text hashes matched. Each value is the median of 17 per-client median
+gaps in milliseconds.
+
+| Pair | Baseline | Revised |
+| ---: | ---: | ---: |
+| 1 | 102.225 | 100.112 |
+| 2 | 102.207 | 99.893 |
+| 3 | 102.105 | 100.006 |
+
+The revised median across 51 clients was 100.006 ms, still just over
+the target. A shared mask for identical exclusions did not consistently
+reduce the gaps and was dropped. Automatic admission was unchanged.
+
+The two nonstreaming passes improved from 165.55 to 169.32 and from
+165.00 to 168.42 output tok/s. All 34 GoAI response hashes matched.
+[llama-server b13369](https://github.com/ggml-org/llama.cpp/releases/tag/b13369)
+(`e51bee5e5`, macOS arm64) delivered 99.46 and 99.59 tok/s. Two
+responses per pass differed across servers.

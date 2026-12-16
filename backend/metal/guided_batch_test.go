@@ -104,3 +104,44 @@ func TestMaskedSamplingDistinguishesRoundedAndUnchangedTies(t *testing.T) {
 		t.Fatalf("patching changed raw logits: %v", raw)
 	}
 }
+
+func TestMaskedArgmaxAcrossPartitions(t *testing.T) {
+	if !Available() {
+		t.Skip("requires Metal")
+	}
+	for _, width := range []int{4095, 4096, 4097, 248320, 262145} {
+		const rows = 5
+		stride := (width + 31) / 32
+		values := make([]float32, rows*width)
+		masks := make([]uint32, rows*stride)
+		allow := func(row, id int, value float32) {
+			masks[row*stride+id/32] |= 1 << (id % 32)
+			values[row*width+id] = value
+		}
+		// An earlier token in a later workgroup must win an equal-score tie.
+		allow(0, 257, 7)
+		allow(0, 512, 7)
+		allow(0, width-1, 7)
+		values[0] = 100
+		allow(1, width-1, -1)
+		allow(1, 1, -2)
+		// Leave row two empty. An eligible negative infinity still beats an empty partition.
+		allow(3, 256, float32(math.Inf(-1)))
+		allow(4, 0, 1)
+		allow(4, width-1, float32(math.Inf(1)))
+		b, err := NewDeviceBufferF32(values)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := make([]int32, rows)
+		err = b.MaskedArgmaxRowsInto(width, masks, got)
+		b.Release()
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []int32{257, int32(width - 1), -1, 256, int32(width - 1)}
+		if !slices.Equal(got, want) {
+			t.Fatalf("width %d: got %v, want %v", width, got, want)
+		}
+	}
+}
