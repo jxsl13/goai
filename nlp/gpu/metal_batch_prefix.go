@@ -172,7 +172,7 @@ func (b *batchedMetalDecoder) newSequenceForPromptLocked(prompt []int, mtp bool,
 	}
 	p.live, p.liveMTP = nil, nil
 	for len(p.blocks) > 0 && p.blocks[len(p.blocks)-1].length > length {
-		b.releaseBlockCheckpoint(p, len(p.blocks)-1)
+		b.releasePrefixState(p.takeBlock(len(p.blocks) - 1))
 	}
 	if length < len(p.prompt) {
 		p.prompt = nil
@@ -249,8 +249,7 @@ func (s *metalBatchSequence) rememberBlockPrefix(tokens []int) {
 		return
 	}
 	if err := b.model.copyQwen35State(state.b, s.slot, 0, false, false); err != nil {
-		b.checkpointBytes -= state.n * 4
-		state.release()
+		b.releasePrefixState(state)
 		return
 	}
 	p.blocks = append(p.blocks, metalBlockCheckpoint{length: s.length, state: state})
@@ -262,43 +261,52 @@ func (b *batchedMetalDecoder) allocatePrefixState() growBuffer {
 	if floats == 0 || floats > metalPrefixCheckpointBytes/4 {
 		return growBuffer{}
 	}
-	for b.checkpointBytes+floats*4 > metalPrefixCheckpointBytes {
-		// Prefer giving up a checkpoint tied to one slot before dropping a
-		// page checkpoint that can restore the prefix in any slot.
-		oldest := -1
-		for i := range b.prefixes {
-			p := &b.prefixes[i]
-			if (p.state.b != nil || len(p.blocks) > 0) && (oldest < 0 || p.used < b.prefixes[oldest].used) {
-				oldest = i
-			}
+	if b.checkpointBytes+floats*4 <= metalPrefixCheckpointBytes {
+		buf, err := d.ops.scratchBuffer(floats)
+		if err != nil {
+			return growBuffer{}
 		}
-		if oldest < 0 {
-			if b.paged == nil || b.paged.states.Len() == 0 {
-				return growBuffer{}
-			}
-			b.releasePagedCheckpoint(b.paged.states.Front().Value.(*metalCachedPage))
-			continue
-		}
-		p := &b.prefixes[oldest]
-		if len(p.blocks) > 0 {
-			b.releaseBlockCheckpoint(p, 0)
-		} else {
-			b.releaseSlotCheckpoint(oldest)
+		b.checkpointBytes += floats * 4
+		return growBuffer{b: buf, n: floats}
+	}
+
+	// All snapshots on this decoder have the same size. Transfer an
+	// evicted buffer without changing the budget. The caller overwrites
+	// its complete recurrent state and convolution history before reuse.
+	// Prefer a private snapshot over a page usable by any slot.
+	var oldest *metalSlotPrefix
+	for i := range b.prefixes {
+		p := &b.prefixes[i]
+		if (p.state.b != nil || len(p.blocks) > 0) && (oldest == nil || p.used < oldest.used) {
+			oldest = p
 		}
 	}
-	var state growBuffer
-	if _, err := state.ensure(d.ops.newBuffer, floats); err != nil {
-		return growBuffer{}
+	if oldest != nil {
+		if len(oldest.blocks) > 0 {
+			return oldest.takeBlock(0)
+		}
+		state := oldest.state
+		oldest.state = growBuffer{}
+		oldest.prompt = nil
+		oldest.promptMTP = false
+		return state
 	}
-	b.checkpointBytes += state.n * 4
+	if b.paged != nil && b.paged.states.Len() > 0 {
+		return b.paged.takeCheckpoint(b.paged.states.Front().Value.(*metalCachedPage))
+	}
+	// The budget is held by live context-shift snapshots.
+	return growBuffer{}
+}
+
+func (p *metalSlotPrefix) takeBlock(i int) growBuffer {
+	state := p.blocks[i].state
+	p.blocks = slices.Delete(p.blocks, i, i+1)
 	return state
 }
 
-func (b *batchedMetalDecoder) releaseBlockCheckpoint(p *metalSlotPrefix, i int) {
-	state := &p.blocks[i].state
+func (b *batchedMetalDecoder) releasePrefixState(state growBuffer) {
 	b.checkpointBytes -= state.n * 4
 	state.release()
-	p.blocks = slices.Delete(p.blocks, i, i+1)
 }
 
 func (s *metalBatchSequence) RememberConsumed(tokens []int) {
@@ -318,22 +326,12 @@ func (b *batchedMetalDecoder) dropSlotPrefix(slot int) {
 	if b.prefixes == nil {
 		return
 	}
-	b.releaseSlotCheckpoint(slot)
 	p := &b.prefixes[slot]
-	for i := range p.blocks {
-		state := &p.blocks[i].state
-		b.checkpointBytes -= state.n * 4
-		state.release()
+	b.releasePrefixState(p.state)
+	for _, block := range p.blocks {
+		b.releasePrefixState(block.state)
 	}
-	b.prefixes[slot] = metalSlotPrefix{}
-}
-
-func (b *batchedMetalDecoder) releaseSlotCheckpoint(slot int) {
-	p := &b.prefixes[slot]
-	b.checkpointBytes -= p.state.n * 4
-	p.state.release()
-	p.prompt = nil
-	p.promptMTP = false
+	*p = metalSlotPrefix{}
 }
 
 func (b *batchedMetalDecoder) promptLoRADefaults() []float32 {
@@ -364,9 +362,8 @@ func (s *metalBatchSequence) rememberShiftState() {
 
 // The decoder lock protects checkpoint accounting.
 func (s *metalBatchSequence) releaseShiftState() {
-	s.decoder.checkpointBytes -= s.shiftState.state.n * 4
-	s.shiftState.state.release()
-	s.shiftState.length = 0
+	s.decoder.releasePrefixState(s.shiftState.state)
+	s.shiftState = metalBlockCheckpoint{}
 }
 
 // retainPrefix rewinds a live cache after a context shift. A recurrent

@@ -712,3 +712,69 @@ func TestMetalShiftCheckpointLifetime(t *testing.T) {
 		})
 	}
 }
+
+func TestMetalPagedQwenRestoresRecycledState(t *testing.T) {
+	if _, err := metalFactory(); err != nil {
+		t.Skip(err)
+	}
+	const limit = 128
+	raw := batchPrefixFixture(t, "qwen35", limit)
+	decoder, err := NewBatchedQuantMetalFromGGUF(raw, 2, limit, WithMetalKVPoolTokens(256))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer decoder.Close()
+	b := decoder.(*batchedMetalDecoder)
+	reserved := metalPrefixCheckpointBytes - b.model.qwen35StateFloats()*4
+	b.checkpointBytes = reserved
+	defer func() { b.checkpointBytes -= reserved }()
+	prefix := func(seed int) []int {
+		ids := make([]int, metalKVPageTokens)
+		for i := range ids {
+			ids[i] = seed + i%13
+		}
+		return ids
+	}
+	a, c := prefix(3), prefix(30)
+	save := func(ids []int) *metalBatchSequence {
+		t.Helper()
+		seq := b.NewSequenceForPrompt(append(slices.Clone(ids), 4)).(*metalBatchSequence)
+		tokens := make([]int32, len(ids))
+		for i, id := range ids {
+			tokens[i] = int32(id)
+		}
+		if err := b.prefillBatchCache([]gpudecode.BatchSequence{seq}, [][]int32{tokens}); err != nil {
+			t.Fatal(err)
+		}
+		seq.RememberPrompt(ids)
+		return seq
+	}
+	first := save(a)
+	original := b.paged.states.Front().Value.(*metalCachedPage)
+	storage := original.state.b
+	second := save(c)
+	if original.state.b != nil || b.paged.states.Len() != 1 || b.paged.states.Front().Value.(*metalCachedPage).state.b != storage {
+		t.Fatal("did not transfer the evicted page snapshot")
+	}
+	predict := func(seq gpudecode.BatchSequence) gpudecode.BatchLogits {
+		t.Helper()
+		out, err := b.Logits([]gpudecode.BatchSequence{seq}, []int32{4})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	want := predict(second)
+	defer want.Free()
+	second.RememberConsumed(append(slices.Clone(c), 4))
+	second.Release()
+	first.Release()
+	restored := b.NewSequenceForPrompt(append(slices.Clone(c), 5))
+	if restored == nil || restored.Len() != len(c) {
+		t.Fatal("missing recycled checkpoint")
+	}
+	defer restored.Release()
+	got := predict(restored)
+	defer got.Free()
+	checkMixedLogits(t, got, want)
+}

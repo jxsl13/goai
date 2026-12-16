@@ -263,7 +263,8 @@ func (b *batchedMetalDecoder) Close() {
 		}
 		if b.paged != nil {
 			for b.paged.states.Len() != 0 {
-				b.releasePagedCheckpoint(b.paged.states.Front().Value.(*metalCachedPage))
+				entry := b.paged.states.Front().Value.(*metalCachedPage)
+				b.releasePrefixState(b.paged.takeCheckpoint(entry))
 			}
 		}
 		b.lora.release()
