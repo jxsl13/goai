@@ -1828,3 +1828,68 @@ first with fresh calibration. The baseline reused its calibration.
 All 64 response hashes matched. Throughput was 165.99 versus 166.58
 tokens/s and median per-stream ITL was 86.40 versus 86.14 ms. This
 small difference does not establish a throughput gain at saturation.
+
+### Mapped Qwen projections at the admission limit (#1928)
+
+On the 19-core M2 Pro with Go 1.27.5, a Qwen3.5-9B Q4_K_M sweep
+at `16e3d2c37` showed why adding one slot can hurt. With 32 paged
+slots, 128 input tokens, eight warmups and 12 timed steps, throughput
+fell from 183.36 tokens/s at 16 active rows to 132.87 at 17. The next
+eight-row tile raised step time from 87.26 to 127.95 ms. At 32 rows
+throughput reached 204.09 tokens/s but a step took 156.80 ms.
+
+We tested one, two, four and eight SIMD groups per Metal threadgroup.
+For mapped Q4_K and Q6_K chunks of 9–24 rows the M2 Pro now uses one
+group, covering eight outputs. Grouped QKV keeps its existing layout.
+An experiment extending this change to smaller Q4_K batches lost 2.2%
+on eight-stream Qwen3.5-9B decode, so those keep two groups.
+
+Across three alternating process pairs with rotating weight buffers,
+a 4,096-output, 12,288-input Q4_K projection fell from 443.58 to
+410.38 µs at 16 rows and from 745.76 to 649.30 µs at 24. Gains varied
+by shape. The 1,024-output, 4,096-input Q4_K projection at 24 rows
+rose from 88.86 to 91.98 µs. All 32 shape and batch combinations
+produced identical output hashes.
+
+We also compared 4,096 × 4,096 projections for each batch size
+from 2 through 128. All 254 Q4_K and Q6_K hashes matched.
+
+The Step 0 Q4_K_M models ran three pairs of processes per slot count,
+reversing order in the middle pair. We allocated 16 slots for 4–16
+streams and 24 slots for 17–24 streams with 512 KV tokens per slot.
+Each stream had a 32-token prompt, eight warmups and 32 timed greedy
+steps. The table shows median tokens/s and the median paired change.
+Generated IDs and final float32 logits matched in all 36 comparisons.
+
+| Model | Streams | 16e3d2c37 | Tuned | Paired change |
+| --- | ---: | ---: | ---: | ---: |
+| Qwen3.5-9B | 4 | 78.87 | 78.80 | -0.03% |
+| Qwen3.5-9B | 8 | 149.86 | 149.43 | -0.28% |
+| Qwen3.5-9B | 16 | 188.57 | 189.85 | +0.68% |
+| Qwen3.5-9B | 17 | 136.47 | 141.15 | +3.40% |
+| Qwen3.5-9B | 20 | 157.75 | 162.97 | +3.30% |
+| Qwen3.5-9B | 24 | 183.89 | 189.60 | +3.21% |
+| Qwen3-8B | 4 | 90.03 | 90.10 | +0.09% |
+| Qwen3-8B | 8 | 178.17 | 178.14 | -0.02% |
+| Qwen3-8B | 16 | 236.62 | 239.67 | +1.29% |
+| Qwen3-8B | 17 | 162.55 | 169.94 | +4.54% |
+| Qwen3-8B | 20 | 189.61 | 198.17 | +4.54% |
+| Qwen3-8B | 24 | 227.89 | 238.16 | +4.51% |
+
+One short HTTP replay per configuration used Transformers 5.27.1,
+64 clients, 128 input and 256 output tokens per request, 22,528 shared
+tokens, a 9,216-token request limit, a 2 GiB fit margin and a 256-row
+microbatch. All three runs used 32 mixed prompt rows. All requests
+completed and all response hashes matched across runs.
+
+| Build and slots | Output tok/s | Median per-stream ITL |
+| --- | ---: | ---: |
+| 16e3d2c37 automatic, 16 | 166.63 | 86.27 ms |
+| Tuned automatic, 16 | 167.68 | 85.63 ms |
+| Tuned fixed, 64 | 181.18 | 296.06 ms |
+
+Fresh calibration took 17.92 and 17.90 seconds for the automatic
+runs. The fixed run reported provisional calibration with 64 slots
+explicitly selected. The 0.6% automatic throughput difference needs
+replication. Automatic reached 92.55% of the fixed result, below the
+95% goal. The fixed plan exceeded the 100 ms balanced latency budget.

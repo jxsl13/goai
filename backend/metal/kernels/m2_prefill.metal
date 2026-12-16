@@ -391,6 +391,7 @@ kernel void quant_prefill(device const half2 *x [[buffer(0)]],
                           device float *out [[buffer(2)]],
                           constant Shape &s [[buffer(3)]],
                           uint2 group [[threadgroup_position_in_grid]],
+                          ushort simds [[simdgroups_per_threadgroup]],
                           ushort simd [[simdgroup_index_in_threadgroup]],
                           ushort lane [[thread_index_in_simdgroup]]) {
     uint outputGroup = group.x;
@@ -401,7 +402,7 @@ kernel void quant_prefill(device const half2 *x [[buffer(0)]],
         outputGroup = (stripe / slices) * shortPrefillStripe + group.x % shortPrefillStripe;
         tokenSlice = stripe % slices;
     }
-    uint row = 8 * (2 * outputGroup + simd);
+    uint row = 8 * (simds * outputGroup + simd);
     if (row >= s.outputs) return;
     if (q6) {
         project_tile<true, true>(x, weights, out, s, row, row, tokenSlice, lane, raggedPrefill, floatPrefillSum);

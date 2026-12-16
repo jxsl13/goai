@@ -8087,7 +8087,11 @@ static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffs
         [enc setBuffer:mixed->v offset:mixed->vOffset atIndex:5];
         [enc setBytes:mixed->segments length:sizeof(mixed->segments) atIndex:6];
     }
-    NSUInteger groups = ((NSUInteger)n + 15) / 16;
+    // On M2 Pro a single SIMD group per threadgroup keeps more
+    // independent output tiles in flight for small mapped batches.
+    const bool single = gDeviceIsM2Pro && wideSum && !grouped && (tiles == 2 || tiles == 3);
+    const NSUInteger outputsPerGroup = single ? 8 : 16;
+    NSUInteger groups = ((NSUInteger)n + outputsPerGroup - 1) / outputsPerGroup;
     NSUInteger slices = 1;
     if (wideBatch) slices = tiles / 2;
     else if (!grouped && (tiles == 4 || tiles == 6)) slices = 2;
@@ -8096,7 +8100,7 @@ static BOOL encode_short_prefill_at(void *rec, id<MTLBuffer> x, NSUInteger xOffs
         slices = 1;
     }
     [enc dispatchThreadgroups:MTLSizeMake(groups, slices, 1)
-        threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+        threadsPerThreadgroup:MTLSizeMake(single ? 32 : 64, 1, 1)];
     recorder_end_compute_encoder(rec, enc);
     return YES;
 }
