@@ -55,8 +55,8 @@ type generationRequest struct {
 	logprobs bool
 	// reasoning moves a chat reply's thinking block to reasoning_content.
 	reasoning *reasoningTags
-	// image is the request's one image (Config.Vision), if any.
-	image *imageInput
+	// media is the optional image or audio part.
+	media *mediaInput
 	// prefill is the continued final assistant message, which a
 	// non-streamed reply repeats before the generated text as llama-server
 	// does.
@@ -146,7 +146,7 @@ func (s *server) prepare(ctx context.Context, req completionRequest, chat bool, 
 		if len(req.Prompt) != 0 {
 			return out, fmt.Errorf("chat completions require messages")
 		}
-		prompt, out.tools, out.reasoning, out.image, err = s.chatPrompt(ctx, req)
+		prompt, out.tools, out.reasoning, out.media, err = s.chatPrompt(ctx, req)
 		if err == nil {
 			out.prefill, err = s.prefillText(req)
 		}
@@ -183,9 +183,9 @@ func (s *server) prepare(ctx context.Context, req completionRequest, chat bool, 
 		}
 	}
 	promptLen := len(prompt)
-	if out.image != nil {
-		promptLen += len(out.image.suffix)
-		for _, token := range out.image.suffix {
+	if out.media != nil {
+		promptLen += len(out.media.suffix)
+		for _, token := range out.media.suffix {
 			if token < 0 || token >= s.cfg.Vocabulary {
 				return out, fmt.Errorf("prompt token %d is outside the vocabulary", token)
 			}
@@ -199,7 +199,7 @@ func (s *server) prepare(ctx context.Context, req completionRequest, chat bool, 
 		return out, fmt.Errorf("set only one of max_tokens and max_completion_tokens")
 	}
 	room := remaining
-	if s.cfg.ContextShift && out.image == nil {
+	if s.cfg.ContextShift && out.media == nil {
 		room = math.MaxInt32 // shifts make room for any length
 	}
 	maxNew := remaining
@@ -270,10 +270,10 @@ func (s *server) prepare(ctx context.Context, req completionRequest, chat bool, 
 		}
 		out.reasoning = nil
 	}
-	// A thinking tag may be in the text following an image.
+	// A thinking tag may be in the text following a media part.
 	history := prompt
-	if out.image != nil {
-		history = slices.Concat(prompt, out.image.suffix)
+	if out.media != nil {
+		history = slices.Concat(prompt, out.media.suffix)
 	}
 	if sampler, err = s.reasoningBudget(req, out.reasoning, sampler, history); err != nil {
 		return out, err
@@ -548,8 +548,8 @@ func requestThinking(req completionRequest, template *nlp.ChatTemplate, enabled 
 	return enabled, effort, nil
 }
 
-func (s *server) chatPrompt(ctx context.Context, req completionRequest) ([]int, []json.RawMessage, *reasoningTags, *imageInput, error) {
-	prompt, tools, text, img, err := s.renderChat(ctx, req)
+func (s *server) chatPrompt(ctx context.Context, req completionRequest) ([]int, []json.RawMessage, *reasoningTags, *mediaInput, error) {
+	prompt, tools, text, media, err := s.renderChat(ctx, req)
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
@@ -563,7 +563,7 @@ func (s *server) chatPrompt(ctx context.Context, req completionRequest) ([]int, 
 	}
 	open, close, ok := s.cfg.Template.ReasoningTags()
 	if !ok {
-		return prompt, tools, nil, img, nil
+		return prompt, tools, nil, media, nil
 	}
 	// The prompt ends inside a thinking block when its last open tag follows
 	// its last close tag: a thinking generation prompt or a continued thought.
@@ -578,7 +578,7 @@ func (s *server) chatPrompt(ctx context.Context, req completionRequest) ([]int, 
 	if (tags.opened || tags.closed) && !extract {
 		tags.prefix = text[start:]
 	}
-	return prompt, tools, tags, img, nil
+	return prompt, tools, tags, media, nil
 }
 
 // prefillText is the continued final message the reply repeats; nil when
@@ -599,7 +599,7 @@ func (s *server) prefillText(req completionRequest) (*prefillText, error) {
 	return &prefillText{content: content}, nil
 }
 
-func (s *server) renderChat(ctx context.Context, req completionRequest) ([]int, []json.RawMessage, string, *imageInput, error) {
+func (s *server) renderChat(ctx context.Context, req completionRequest) ([]int, []json.RawMessage, string, *mediaInput, error) {
 	tpl := s.cfg.Template
 	if tpl == nil {
 		return nil, nil, "", nil, fmt.Errorf("chat requires a model template; set --chat-template FAMILY")
@@ -639,19 +639,19 @@ func (s *server) renderChat(ctx context.Context, req completionRequest) ([]int, 
 		tools = append(tools, raw)
 	}
 	messages := make([]nlp.ChatMessage, len(req.Messages))
-	var imageURL *string
+	var media *mediaPart
 	pending := make(map[string]bool)
 	var order []string
 	for i, m := range req.Messages {
-		content, url, err := s.messageContent(m.Content)
-		if url != nil {
+		content, part, err := s.messageContent(m.Content)
+		if part != nil {
 			switch {
 			case m.Role != "user":
-				err = fmt.Errorf("only user messages can carry images")
-			case imageURL != nil:
-				err = fmt.Errorf("only one image per request is supported")
+				err = fmt.Errorf("only user messages can carry media")
+			case media != nil:
+				err = fmt.Errorf("only one media part per request is supported")
 			default:
-				imageURL = url
+				media = part
 			}
 		}
 		if err != nil {
@@ -739,18 +739,29 @@ func (s *server) renderChat(ctx context.Context, req completionRequest) ([]int, 
 	if err != nil {
 		return nil, nil, "", nil, err
 	}
-	if imageURL == nil {
+	if media == nil {
 		return s.cfg.Tokenizer.EncodeSpecial(text), tools, text, nil, nil
 	}
-	prefix, suffix, err := s.splitImagePrompt(text)
+	var start, end string
+	if media.audio != nil {
+		start, end = s.cfg.Audio.Start, s.cfg.Audio.End
+	} else {
+		start, end = s.cfg.Vision.Start, s.cfg.Vision.End
+	}
+	prefix, suffix, err := s.splitMediaPrompt(text, start, end)
 	if err != nil {
 		return nil, nil, "", nil, err
 	}
-	img, err := s.cfg.Vision.decodeImage(ctx, *imageURL)
+	input := &mediaInput{suffix: suffix}
+	if media.audio != nil {
+		input.samples, err = media.audio.decode()
+	} else {
+		input.image, err = s.cfg.Vision.decodeImage(ctx, media.url)
+	}
 	if err != nil {
 		return nil, nil, "", nil, err
 	}
-	return prefix, tools, text, &imageInput{image: img, suffix: suffix}, nil
+	return prefix, tools, text, input, nil
 }
 
 func messageText(raw json.RawMessage) (string, error) {

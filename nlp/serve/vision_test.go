@@ -107,7 +107,7 @@ func TestVisionChat(t *testing.T) {
 	}{
 		{[]any{part(url), part(url)}, "", "one image per request"},
 		{[]any{part("data:image/png;base64,!!!"), part(url)}, "", "one image per request"},
-		{imageSentinel, "", "reserved marker"},
+		{mediaSentinel, "", "reserved marker"},
 		{[]any{map[string]string{"type": "text", "text": "⁣goai-"}, map[string]string{"type": "text", "text": "image⁣"}}, "", "reserved marker"},
 		{[]any{part(url), map[string]string{"type": "text", "text": strings.Repeat("x", 4096)}}, "", "context length exceeded"},
 		{[]any{part("https://example.com/cat.png")}, "", "not enabled"},
@@ -115,9 +115,9 @@ func TestVisionChat(t *testing.T) {
 		{[]any{part("file://cat.png")}, "", "--media-path"},
 		{[]any{part("data:image/png;base64,!!!")}, "", "image_url"},
 		{[]any{part(pngDataURL(t, 200, 60))}, "", "exceed the limit of 10000"},
-		{[]any{map[string]string{"type": "text", "text": imageSentinel}}, "", "reserved marker"},
+		{[]any{map[string]string{"type": "text", "text": mediaSentinel}}, "", "reserved marker"},
 		{[]any{part(url)}, `,"logprobs":true`, "logprobs are not supported with image input"},
-		{[]any{map[string]any{"type": "input_audio"}}, "", "only text and image_url parts"},
+		{[]any{map[string]any{"type": "input_audio"}}, "", "expected a text, image_url or input_audio part"},
 	} {
 		if code, body := chat(handler, c.content, c.extra); code != http.StatusBadRequest || !strings.Contains(body, c.want) {
 			t.Errorf("%s: HTTP %d %s", c.want, code, body)

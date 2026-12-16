@@ -21,8 +21,8 @@ The feature tensor has shape [mel bins, frames] with one frame per
 complete 160 samples. Choose 80 or 128 bins from the model's preprocessor
 configuration. This matches the unpadded Whisper transform. Apply any
 model-specific padding before the transform and windowing afterwards.
-The package currently ends at features. A speech tower and a projector
-are needed to turn them into language-model embeddings.
+For Qwen3-ASR, pass the samples directly to `Qwen3Projector.Project`.
+It computes the features and projects them into the text embedding space.
 
 ## Verification on Apple M2 Pro
 
@@ -55,3 +55,48 @@ Against soxr 1.2.0 HQ on one second of 440 Hz and 1,900 Hz tones with
 amplitudes 0.5 and 0.25, RMS differences were 1.33e-4 at 8 kHz, 2.09e-5
 at 44.1 kHz and 2.07e-5 at 48 kHz. Filter responses differ near the
 clip boundaries. The largest absolute difference was 0.00274.
+
+## Qwen3-ASR transcription
+
+Open the speech projector with `audio.OpenQwen3Projector` and call
+`Project(ctx, samples)` on 16 kHz mono samples. It uses three stride-two
+convolutions per 100 mel frames, resets positions in each chunk, attends
+within 800-frame windows and removes the last chunk's padded outputs.
+It shares the GGUF projection and transformer layers in `internal/mmproj`
+with the vision encoders. The speech encoder uses exact GELU. Matrix
+operations go through the selected backend, with host-side windowing,
+convolution lowering and activation functions.
+
+Pass the returned rows between the text prefix ending in
+`<|audio_start|>` and the suffix starting with `<|audio_end|>` to
+`QuantLlama.GenerateWithEmbeddings` or `gpu.GenerateWithEmbeddings`.
+The GPU path requires a dense contiguous decoder. The Qwen3-ASR GGUF
+uses the qwen3vl architecture with no DeepStack layers and scalar
+positions across all rotary axes. Other qwen3vl variants are rejected.
+
+### Checkpoint parity
+
+The two files are from [ggml-org/Qwen3-ASR-0.6B-GGUF](https://huggingface.co/ggml-org/Qwen3-ASR-0.6B-GGUF/tree/b98bf4381df3b400b929dcaff0dc83b6dafe221b).
+
+| Environment variable | File | SHA-256 |
+| --- | --- | --- |
+| GOAI_ASR_MODEL | Qwen3-ASR-0.6B-Q8_0.gguf | `05c9e10cecb37f6fc0cac0e786195dba82f12c15021f0b8a09473dbf3b6f090d` |
+| GOAI_ASR_PROJECTOR | mmproj-Qwen3-ASR-0.6B-BF16.gguf | `64b9f36d7696ef6bab23c57350b96eaf076b0bfac10e1d431c160f5e0be66407` |
+| GOAI_ASR_WAV | jfk.wav | See the recording above |
+
+Set these variables to the local file paths, then run:
+
+```sh
+go test ./nlp/gpu -run '^TestQwen3ASRCheckpoint$' -count=1 -v
+go test -tags vulkan ./nlp/gpu -run '^TestQwen3ASRCheckpoint$' -count=1 -v
+llama-mtmd-cli -m "$GOAI_ASR_MODEL" --mmproj "$GOAI_ASR_PROJECTOR" \
+  --audio "$GOAI_ASR_WAV" -p '<__media__>' --temp 0 -n 80 -c 2048
+```
+
+With Go 1.27.5 on M2 Pro the 11-second recording produced 104 + 39
+audio rows of width 1,024. CPU, Metal and Vulkan (MoltenVK) all matched
+the 30 greedy IDs including the end marker from
+[llama.cpp b13375](https://github.com/ggml-org/llama.cpp/releases/tag/b13375).
+The reference CLI was also compiled against the same release libraries
+with a print of each sampled ID before stop handling. The integration
+test checks those IDs directly. This checks one clip and model pair.

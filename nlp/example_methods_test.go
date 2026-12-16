@@ -466,3 +466,23 @@ func ExampleQuantLlama_NewDecoder() {
 	// 12
 	// 12
 }
+
+func ExampleQuantLlama_GenerateWithEmbeddings() {
+	m, err := nlp.NewLlama(nlp.LlamaConfig{Vocab: 12, Ctx: 16, Dim: 32, Heads: 4, KVHeads: 2, Layers: 1, Hidden: 32, Eps: 1e-5, RopeBase: 10000}, 3)
+	if err != nil {
+		panic(err)
+	}
+	q, err := nlp.QuantizeLlama(m, gguf.Q8_0)
+	if err != nil {
+		panic(err)
+	}
+	defer q.Close()
+	// Substitute a projector's float32 output for these two example rows.
+	rows := tensor.New(tensor.F32, tensor.Shape{2, 32})
+	ids, err := q.GenerateWithEmbeddings([]int{1}, []int{2}, rows, 3, nlp.Greedy())
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(len(ids))
+	// Output: 3
+}
