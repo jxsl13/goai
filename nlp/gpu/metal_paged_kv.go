@@ -210,18 +210,25 @@ func (p *metalPagedKV) appender(r recorder) (metalPagedAppend, bool) {
 	return nil, false
 }
 
+// Keep the method-value selection inline so each attention layer can
+// call its recorder without allocating a bound method on the heap.
+var (
+	errNoPagedQ8  = errors.New("nlp/gpu: Metal recorder lacks paged Q8 attention")
+	errNoPagedF16 = errors.New("nlp/gpu: Metal recorder lacks paged binary16 attention")
+)
+
 // attention returns r's paged attention for the pool's page storage.
 func (p *metalPagedKV) attention(r recorder) (metalPagedAttend, error) {
 	if p.layout.q8 {
 		if a, ok := r.(metalPagedQ8Attention); ok {
 			return a.RecordPagedAttentionQ8KV, nil
 		}
-		return nil, fmt.Errorf("nlp/gpu: Metal recorder lacks paged Q8 attention")
+		return nil, errNoPagedQ8
 	}
 	if a, ok := r.(metalPagedAttention); ok {
 		return a.RecordPagedAttentionF16KV, nil
 	}
-	return nil, fmt.Errorf("nlp/gpu: Metal recorder lacks paged binary16 attention")
+	return nil, errNoPagedF16
 }
 
 // All attention layers share physical page IDs. Each layer owns its paired

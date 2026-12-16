@@ -9,6 +9,7 @@ import (
 
 	"github.com/jxsl13/goai/backend"
 	"github.com/jxsl13/goai/format/gguf"
+	"github.com/jxsl13/goai/internal/mmproj"
 	"github.com/jxsl13/goai/nn"
 	"github.com/jxsl13/goai/tensor"
 )
@@ -22,9 +23,9 @@ type Gemma3VisionProjector struct {
 	mu        sync.RWMutex
 	raw       *gguf.RawFileHandle
 	cfg       gemma3VisionGeometry
-	patches   visionLinear
+	patches   mmproj.Linear
 	position  *tensor.Tensor
-	encoder   visionEncoder
+	encoder   mmproj.Encoder
 	postNorm  *nn.LayerNorm
 	softNorm  []float32
 	inputProj *tensor.Tensor // [width, output]: rows of the image width, as stored
@@ -59,7 +60,7 @@ func (m *Gemma3VisionProjector) Close() error {
 	if m.raw == nil {
 		return nil
 	}
-	err := m.encoder.close()
+	err := m.encoder.Close()
 	for _, w := range m.weights {
 		err = errors.Join(err, w.Close())
 	}
@@ -136,14 +137,14 @@ func (m *Gemma3VisionProjector) load() error {
 			}
 		}
 	}
-	w := visionTensors{raw: m.raw}
-	m.patches = w.linear("v.patch_embd.weight", "v.patch_embd.bias", tensor.Shape{c.width, 3, c.patch, c.patch})
-	m.position = w.dense("v.position_embd.weight", tensor.Shape{grid * grid, c.width})
-	m.encoder.blocks = make([]visionBlock, layers)
-	square := func(prefix string) visionLinear {
-		return w.linear(prefix+".weight", prefix+".bias", tensor.Shape{c.width, c.width})
+	w := mmproj.Tensors{Raw: m.raw}
+	m.patches = w.Linear("v.patch_embd.weight", "v.patch_embd.bias", tensor.Shape{c.width, 3, c.patch, c.patch})
+	m.position = w.Dense("v.position_embd.weight", tensor.Shape{grid * grid, c.width})
+	m.encoder.Blocks = make([]mmproj.Block, layers)
+	square := func(prefix string) mmproj.Linear {
+		return w.Linear(prefix+".weight", prefix+".bias", tensor.Shape{c.width, c.width})
 	}
-	for i := range m.encoder.blocks {
+	for i := range m.encoder.Blocks {
 		p := fmt.Sprintf("v.blk.%d.", i)
 		// Some converters store SigLIP's fc1 as ffn_down and fc2 as ffn_up;
 		// as llama.cpp does, tell them apart by shape.
@@ -151,20 +152,20 @@ func (m *Gemma3VisionProjector) load() error {
 		if t, ok := m.raw.Tensors[down+".weight"]; ok && t.Shape.Equal(tensor.Shape{c.hidden, c.width}) {
 			up, down = down, up
 		}
-		m.encoder.blocks[i] = visionBlock{
-			attnNorm: w.norm(p+"ln1", c.width, c.eps), ffnNorm: w.norm(p+"ln2", c.width, c.eps),
-			q: square(p + "attn_q"), k: square(p + "attn_k"), v: square(p + "attn_v"), out: square(p + "attn_out"),
-			up:   w.linear(up+".weight", up+".bias", tensor.Shape{c.hidden, c.width}),
-			down: w.linear(down+".weight", down+".bias", tensor.Shape{c.width, c.hidden}),
+		m.encoder.Blocks[i] = mmproj.Block{
+			AttnNorm: w.Norm(p+"ln1", c.width, c.eps), FFNNorm: w.Norm(p+"ln2", c.width, c.eps),
+			Q: square(p + "attn_q"), K: square(p + "attn_k"), V: square(p + "attn_v"), Out: square(p + "attn_out"),
+			Up:   w.Linear(up+".weight", up+".bias", tensor.Shape{c.hidden, c.width}),
+			Down: w.Linear(down+".weight", down+".bias", tensor.Shape{c.width, c.hidden}),
 		}
 	}
-	m.postNorm = w.norm("v.post_ln", c.width, c.eps)
-	if soft := w.dense("mm.soft_emb_norm.weight", tensor.Shape{c.width}); soft != nil {
+	m.postNorm = w.Norm("v.post_ln", c.width, c.eps)
+	if soft := w.Dense("mm.soft_emb_norm.weight", tensor.Shape{c.width}); soft != nil {
 		m.softNorm = soft.Storage().F32()
 	}
-	m.inputProj = w.dense("mm.input_projection.weight", tensor.Shape{c.width, c.output})
-	m.weights = w.weights
-	return w.err
+	m.inputProj = w.Dense("mm.input_projection.weight", tensor.Shape{c.width, c.output})
+	m.weights = w.Weights
+	return w.Err
 }
 
 // Project encodes one RGB still image into Tokens() rows of the language
@@ -186,14 +187,14 @@ func (m *Gemma3VisionProjector) Project(ctx *backend.Context, img image.Image) (
 	if err != nil {
 		return nil, err
 	}
-	x, err := m.patches.forward(ctx, squarePatches(rgb, c.side, c.patch, c.mean, c.std))
+	x, err := m.patches.Forward(ctx, squarePatches(rgb, c.side, c.patch, c.mean, c.std))
 	if err != nil {
 		return nil, err
 	}
-	if x, err = visionOp(ctx, backend.OpAdd, nil, x, m.position); err != nil {
+	if x, err = mmproj.Op(ctx, backend.OpAdd, nil, x, m.position); err != nil {
 		return nil, err
 	}
-	x, err = m.encoder.forward(ctx, m.raw, x, nil, c.heads, c.hidden)
+	x, err = m.encoder.Forward(ctx, m.raw, x, nil, c.heads, c.hidden)
 	if err != nil {
 		return nil, err
 	}
@@ -203,7 +204,7 @@ func (m *Gemma3VisionProjector) Project(ctx *backend.Context, img image.Image) (
 	pooled := averagePatches(x.Contiguous().Storage().F32(), c.side/c.patch, c.merge, c.width)
 	rmsScale(pooled, m.softNorm, c.eps)
 	tokens := len(pooled) / c.width
-	return visionOp(ctx, backend.OpMatMul, nil, tensor.WrapFloat32(tensor.Shape{tokens, c.width}, pooled), m.inputProj)
+	return mmproj.Op(ctx, backend.OpMatMul, nil, tensor.WrapFloat32(tensor.Shape{tokens, c.width}, pooled), m.inputProj)
 }
 
 // gemma3Square scales the image into a side×side square with antialiased
@@ -295,59 +296,4 @@ func rmsScale(x, gain []float32, eps float64) {
 			row[i] *= scale * gain[i]
 		}
 	}
-}
-
-// visionTensors reads mmproj tensors, keeping matrices in their encoded
-// format and recording the first error.
-type visionTensors struct {
-	raw     *gguf.RawFileHandle
-	weights []*nn.QuantLinear
-	err     error
-}
-
-func (w *visionTensors) dense(name string, shape tensor.Shape) *tensor.Tensor {
-	if w.err != nil {
-		return nil
-	}
-	q, ok := w.raw.Tensors[name]
-	if !ok || !q.Shape.Equal(shape) {
-		w.err = fmt.Errorf("vision: %s has shape %v, want %v", name, q.Shape, shape)
-		return nil
-	}
-	var t *tensor.Tensor
-	t, w.err = q.Dequantize()
-	return t
-}
-
-// linear loads an [out, ...] matrix as out rows of the remaining axes.
-func (w *visionTensors) linear(name, biasName string, shape tensor.Shape) visionLinear {
-	if w.err != nil {
-		return visionLinear{}
-	}
-	q, ok := w.raw.Tensors[name]
-	if !ok || !q.Shape.Equal(shape) {
-		w.err = fmt.Errorf("vision: %s has shape %v, want %v", name, q.Shape, shape)
-		return visionLinear{}
-	}
-	in, out := 1, shape[0]
-	for _, n := range shape[1:] {
-		in *= n
-	}
-	q.Shape = tensor.Shape{out, in}
-	var weight *nn.QuantLinear
-	if pages, off, mapped := w.raw.MappedTensorPages(name); mapped {
-		weight, w.err = nn.NewMappedQuantLinear(q, pages, off)
-	} else if w.err = q.GatherRowsF32(nil, nil); w.err == nil {
-		weight = &nn.QuantLinear{Weight: q.Data, QT: gguf.QuantType(q.GGType), In: in, Out: out}
-	}
-	if w.err != nil {
-		return visionLinear{}
-	}
-	w.weights = append(w.weights, weight)
-	return visionLinear{name, weight, w.dense(biasName, tensor.Shape{out})}
-}
-
-func (w *visionTensors) norm(prefix string, width int, eps float64) *nn.LayerNorm {
-	return &nn.LayerNorm{Gamma: w.dense(prefix+".weight", tensor.Shape{width}),
-		Beta: w.dense(prefix+".bias", tensor.Shape{width}), Eps: eps}
 }

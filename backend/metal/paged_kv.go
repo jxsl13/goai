@@ -47,9 +47,9 @@ func (m decodeRecorder) RecordPagedKVQ8(k, v, inv, table gpudecode.Buffer, slabs
 		0, kvStride, kOff, vOff, tableStride, 0, posDiv, 0, rotaryGain, interleaved, false, true)
 }
 
-// PagedQ8KVPageBytes is the size of one paged Q8 page per K or V slab: 32
+// pagedQ8KVPageBytes is the size of one paged Q8 page per K or V slab: 32
 // token rows of signed bytes followed by one binary16 scale per 32 bytes.
-func PagedQ8KVPageBytes(kvDim int) int { return 34 * kvDim }
+func pagedQ8KVPageBytes(kvDim int) int { return 34 * kvDim }
 
 // NewDecodePagedQ8KVBuffer allocates a zeroed paged Q8 slab for n values.
 // n must be a whole number of 32-token pages of a 32-aligned row width.
@@ -114,12 +114,12 @@ func (m decodeRecorder) recordPagedKV(q, k, v, inv, out, table gpudecode.Buffer,
 	// The bridge copies GPU addresses into the command before returning.
 	r.slabHandles = slices.Grow(r.slabHandles[:0], len(slabs))[:len(slabs)]
 	addresses := r.slabHandles
+	page, elem := 32*kvDim, 2
+	if q8 {
+		page, elem = pagedQ8KVPageBytes(kvDim), 1
+	}
 	for i, slab := range slabs {
 		b := decodeBuffer(slab)
-		page, elem := 32*kvDim, 2
-		if q8 {
-			page, elem = PagedQ8KVPageBytes(kvDim), 1
-		}
 		if b == nil || b.handle == nil || b.bytes != elem || b.n/page < 1 || b.n%page != 0 {
 			return fmt.Errorf("metal: invalid paged attention slab")
 		}

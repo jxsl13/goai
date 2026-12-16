@@ -6,8 +6,6 @@ import (
 	"math"
 
 	"github.com/jxsl13/goai/backend"
-	"github.com/jxsl13/goai/internal/generation"
-	"github.com/jxsl13/goai/internal/sampling"
 	"github.com/jxsl13/goai/nlp"
 	"github.com/jxsl13/goai/tensor"
 )
@@ -115,7 +113,7 @@ func GenerateQwen35Image(d *Decoder, prefix, suffix []int, projected *tensor.Ten
 		last := first + count
 		angles := make([]float32, count*2*d.half)
 		qwenVisionAngles(angles, d.invHost, d.qwen35.visionSections, grid, len(prefix), first, float64(d.posDiv))
-		result := prefillResult{image: x[first*d.d : last*d.d], visionAngles: angles}
+		result := prefillResult{embeddings: x[first*d.d : last*d.d], visionAngles: angles}
 		cacheOnly := last < tiles || len(suffix) > 0
 		if err := d.runPrefillChunk(nil, len(prefix)+first, true, cacheOnly, result); err != nil {
 			return nil, err
@@ -131,57 +129,5 @@ func GenerateQwen35Image(d *Decoder, prefix, suffix []int, projected *tensor.Ten
 		}
 		first = last
 	}
-	return d.sampleAfterImage(prefix, suffix, pos+len(suffix), generated, sampler, stage, opts)
-}
-
-// sampleAfterImage samples up to generated tokens once the image prompt is in
-// the cache and its last logits are on the device. Sampler history holds the
-// text prompt and generated tokens, without the image.
-func (d *Decoder) sampleAfterImage(prefix, suffix []int, pos, generated int, sampler nlp.TokenSampler, stage prefillResult, opts []nlp.GenerateOption) ([]int, error) {
-	control := generation.Resolve(opts)
-	out := make([]int, 0, generated)
-	var history []int
-	var logits []float32
-	var scores []float64
-	hostSample := sampler != nil && !fastGreedySampler(sampler)
-	if hostSample {
-		history = append(append(make([]int, 0, len(prefix)+len(suffix)+generated), prefix...), suffix...)
-		logits, scores = make([]float32, d.v), make([]float64, d.v)
-	}
-	for i := range generated {
-		var token int
-		if hostSample {
-			if err := d.logits.b.DownloadF32(logits); err != nil {
-				return nil, err
-			}
-			for j, logit := range logits {
-				scores[j] = float64(logit)
-			}
-			token = sampler.SampleWithHistory(scores, history)
-			if token < 0 || token >= d.v {
-				return nil, fmt.Errorf("nlp/gpu: sampler returned invalid token %d", token)
-			}
-			history = append(history, token)
-		} else if argmax, ok := d.logits.b.(deviceArgmaxNer); ok {
-			var err error
-			token, err = argmax.ArgmaxN(d.v)
-			if err != nil {
-				return nil, err
-			}
-		} else {
-			logits := make([]float32, d.v)
-			if err := d.logits.b.DownloadF32(logits); err != nil {
-				return nil, err
-			}
-			token = sampling.Argmax(logits)
-		}
-		out = append(out, token)
-		if control.Stop(token, sampler) || i+1 == generated {
-			break
-		}
-		if err := d.runPrefillChunk([]int{token}, pos+i, true, false, stage); err != nil {
-			return nil, err
-		}
-	}
-	return out, nil
+	return d.sampleAfterEmbeddings(prefix, suffix, pos+len(suffix), generated, sampler, stage, opts)
 }

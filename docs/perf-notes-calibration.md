@@ -3528,3 +3528,27 @@ calibrated in 14.727 s, then returned the same 58,336-token shared pool
 with 16 slots and 40,960 context across all four starts. Launch to the
 first successful /props took 184–198 ms including model startup. All
 ten baseline and revised requests returned the same four-token text.
+
+## Paged Q8 on Apple M2 Pro, 2026-12-16
+
+With Go 1.27.5, two parallel slots and a 768 MiB pool, the server
+reported these capacities for Q4_K_M weights. Calibration and speculation
+were off to isolate storage. Pool sizes round down to whole pages.
+
+| Model | F16 tokens | Q8 tokens |
+| --- | ---: | ---: |
+| Qwen3-8B | 5,440 | 10,272 |
+| Qwen3.5-9B | 24,576 | 46,240 |
+| Gemma 3 1B IT | 30,240 | 56,928 |
+
+For each model and format, two concurrent 97-token prompts each reused
+96 tokens on replay. The eight greedy output tokens matched across formats
+in these samples. Quantization can still change generation. A separate
+calibration regression test retained a 65,536-token Q8 preference where
+F16 accounting had reduced it to 40,960.
+
+Selecting recorder methods across 36 layers went from 36 allocations
+(864 bytes) to zero in both formats. Median dispatch time over three
+350 ms runs fell from 366 to 69 ns for F16 and 357 to 65 ns for Q8.
+This microbenchmark excludes GPU execution. Concurrent GPU activity
+prevented a controlled end-to-end throughput comparison.

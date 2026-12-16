@@ -247,6 +247,15 @@ func loadServeModel(ctx context.Context, raw *gguf.RawFileHandle, modelPath stri
 		model.SPMInfill, model.InfillBatch = cfg.spmInfill, cfg.infillBatch
 		model.ContextShift = cfg.contextShift
 		if cfg.cpuOnly {
+			var projector string
+			if raw.Metadata["general.architecture"] == "qwen3vl" {
+				projector, err = cfg.projectorPath(ctx, modelPath, raw.Metadata)
+				if err != nil {
+					return model, nil, props, err
+				}
+			} else if cfg.mmproj != "" || cfg.mmprojURL != "" {
+				return model, nil, props, fmt.Errorf("llama.go: CPU --mmproj needs Qwen3-ASR")
+			}
 			engine, contextLimit, openErr := openCPUEngine(raw, cfg, n)
 			if openErr != nil {
 				return model, nil, props, openErr
@@ -259,6 +268,22 @@ func loadServeModel(ctx context.Context, raw *gguf.RawFileHandle, modelPath stri
 			}
 			model.Context, model.Engine = contextLimit, engine
 			release = func(bool) { engine.close() }
+			if projector != "" {
+				be, ok := backend.Get(backend.CPU)
+				q, dense := engine.model.(*nlp.QuantLlama)
+				if !ok || !dense {
+					engine.close()
+					return model, nil, props, fmt.Errorf("llama.go: Qwen3-ASR needs a CPU decoder")
+				}
+				speech := &mediaEngine{slot: make(chan struct{}, 1), device: backend.NewContext().WithBackend(be), context: contextLimit}
+				if err := speech.openSpeech(raw, projector, q); err != nil {
+					engine.close()
+					return model, nil, props, err
+				}
+				model.Audio = speech.speechConfig(raw.Metadata)
+				props.Modalities.Audio = true
+				release = func(bool) { speech.close(); engine.close() }
+			}
 			props.TotalSlots = cap(engine.slots)
 			model.Metrics = func() gpu.BatchMetrics { return gpu.BatchMetrics{Running: len(engine.slots)} }
 		} else {
@@ -287,26 +312,30 @@ func loadServeModel(ctx context.Context, raw *gguf.RawFileHandle, modelPath stri
 				model.LoRA = cfg.lora
 				release = engine.close
 				if projector != "" {
-					images, visionErr := openImageEngine(raw, projector, engine.context, cfg.mmprojOffload, cfg.cpuExpertLayers)
+					projected, visionErr := openMediaEngine(raw, projector, engine.context, cfg.mmprojOffload, cfg.cpuExpertLayers)
 					if visionErr != nil {
 						engine.close(false)
 						return model, nil, props, visionErr
 					}
-					model.Vision = &serve.Vision{Engine: images, Start: images.start, End: images.end,
-						Remote: serve.RemoteImageClient(cfg.mediaAllowPrivate)}
 					var media *os.Root
-					if cfg.mediaPath != "" {
-						if media, err = os.OpenRoot(cfg.mediaPath); err != nil {
-							images.close()
-							engine.close(false)
-							return model, nil, props, fmt.Errorf("llama.go: --media-path: %w", err)
+					if projected.encodeAudio != nil {
+						model.Audio = projected.speechConfig(raw.Metadata)
+						props.Modalities.Audio = true
+					} else {
+						model.Vision = &serve.Vision{Engine: projected, Start: projected.start, End: projected.end, Remote: serve.RemoteImageClient(cfg.mediaAllowPrivate)}
+						if cfg.mediaPath != "" {
+							if media, err = os.OpenRoot(cfg.mediaPath); err != nil {
+								projected.close()
+								engine.close(false)
+								return model, nil, props, err
+							}
+							model.Vision.Media = media.FS()
 						}
-						model.Vision.Media = media.FS()
+						props.Modalities.Vision = true
 					}
-					props.Modalities.Vision = true
 					release = func(drain bool) {
 						engine.close(drain)
-						images.close()
+						projected.close()
 						if media != nil {
 							media.Close()
 						}

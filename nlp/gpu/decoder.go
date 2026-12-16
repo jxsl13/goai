@@ -4460,10 +4460,10 @@ func (d *Decoder) runPrefill(tokens []int, pos int, lastOnly, cacheOnly bool, ou
 }
 
 type prefillResult struct {
-	logits, hidden      []float32
-	capture             *qwen35Capture
-	image, visionAngles []float32
-	rotaryShift         int
+	logits, hidden           []float32
+	capture                  *qwen35Capture
+	embeddings, visionAngles []float32
+	rotaryShift              int
 	// bidirectional lets the chunk's rows attend to each other in both
 	// directions, as Gemma 3 image tokens do.
 	bidirectional bool
@@ -4472,8 +4472,8 @@ type prefillResult struct {
 func (d *Decoder) runPrefillChunk(tokens []int, pos int, lastOnly, cacheOnly bool, result prefillResult) (err error) {
 	out, capture := result.logits, result.capture
 	k := len(tokens)
-	if result.image != nil {
-		k = len(result.image) / d.d
+	if result.embeddings != nil {
+		k = len(result.embeddings) / d.d
 	}
 	verifyPair := capture != nil && capture.verifyPair
 	if result.bidirectional && (d.qwen35 != nil || d.mla || d.eager != nil || d.hasUncheckpointedRecurrentState()) {
@@ -4515,7 +4515,7 @@ func (d *Decoder) runPrefillChunk(tokens []int, pos int, lastOnly, cacheOnly boo
 	// A single append to a retained Metal half cache can use the decode
 	// recorder, including its fused rotary/cache update and encode overlap.
 	if k == 1 && pos > 0 && !cacheOnly && capture == nil && result.hidden == nil &&
-		result.image == nil && result.visionAngles == nil && result.rotaryShift == 0 && d.kvStorage == kvF16 && d.ops.name == string(backend.Metal) {
+		result.embeddings == nil && result.visionAngles == nil && result.rotaryShift == 0 && d.kvStorage == kvF16 && d.ops.name == string(backend.Metal) {
 		if out == nil {
 			return d.stepInto(tokens[0], pos)
 		}
@@ -4548,7 +4548,7 @@ func (d *Decoder) runPrefillChunk(tokens []int, pos int, lastOnly, cacheOnly boo
 	}
 	resident := d.selectScratch(scratch)
 	defer d.selectScratch(resident)
-	host := result.image
+	host := result.embeddings
 	if host == nil {
 		if d.ops.eagerPrefillHostStaging {
 			host = make([]float32, k*d.d)

@@ -37,10 +37,11 @@ func TestMMProjSettings(t *testing.T) {
 			t.Errorf("%v %v: path %q offload %v notes %q, %v", c.env, c.args, cfg.mmproj, cfg.mmprojOffload, cfg.compatNotes, err)
 		}
 	}
-	for _, args := range [][]string{{"--mmproj", "p.gguf", "-ngl", "0"}, {"--mmproj", "p.gguf", "--embedding"}} {
-		if _, err := parse(nil, args...); err == nil || !strings.Contains(err.Error(), "--mmproj needs Metal generation") {
-			t.Errorf("%v: %v", args, err)
-		}
+	if _, err := parse(nil, "--mmproj", "p.gguf", "-ngl", "0"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := parse(nil, "--mmproj", "p.gguf", "--embedding"); err == nil || !strings.Contains(err.Error(), "--mmproj requires generation") {
+		t.Errorf("embedding projector: %v", err)
 	}
 	cfg, err := parse(map[string]string{"LLAMA_ARG_MMPROJ_URL": "https://example.com/p.gguf"}, "--no-mmproj-auto")
 	if err != nil || cfg.mmprojURL != "https://example.com/p.gguf" || cfg.mmprojAuto || len(cfg.compatNotes) != 0 {
@@ -86,7 +87,7 @@ func TestBiasedSampler(t *testing.T) {
 }
 
 func TestImageStream(t *testing.T) {
-	s := &imageStream{tokens: make(chan int, 4), done: make(chan struct{}), prompt: 9}
+	s := &mediaStream{tokens: make(chan int, 4), done: make(chan struct{}), prompt: 9}
 	s.tokens <- 7
 	s.tokens <- 8
 	close(s.done)
@@ -100,12 +101,12 @@ func TestImageStream(t *testing.T) {
 	if _, err := s.Next(ctx); !errors.Is(err, io.EOF) || s.PromptTokens() != 9 {
 		t.Fatalf("after the tokens: %v, prompt %d", err, s.PromptTokens())
 	}
-	failed := &imageStream{tokens: make(chan int), done: make(chan struct{}), err: errors.New("boom")}
+	failed := &mediaStream{tokens: make(chan int), done: make(chan struct{}), err: errors.New("boom")}
 	close(failed.done)
 	if _, err := failed.Next(ctx); err == nil || err.Error() != "boom" {
 		t.Fatalf("failed stream: %v", err)
 	}
-	waiting := &imageStream{tokens: make(chan int), done: make(chan struct{})}
+	waiting := &mediaStream{tokens: make(chan int), done: make(chan struct{})}
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
 	if _, err := waiting.Next(canceled); !errors.Is(err, context.Canceled) {
@@ -114,7 +115,7 @@ func TestImageStream(t *testing.T) {
 }
 
 func TestImageAdmissionCancellation(t *testing.T) {
-	e := &imageEngine{slot: make(chan struct{}, 1)}
+	e := &mediaEngine{slot: make(chan struct{}, 1)}
 	e.slot <- struct{}{}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -178,5 +179,38 @@ func TestMediaPathSettings(t *testing.T) {
 		if _, err := parse("--media-path", path); err == nil || !strings.Contains(err.Error(), "not a directory") {
 			t.Errorf("%s: %v", path, err)
 		}
+	}
+}
+
+func TestLocalAudioProjector(t *testing.T) {
+	dir := t.TempDir()
+	model := filepath.Join(dir, "asr.gguf")
+	meta := map[string]any{"general.architecture": "qwen3vl", "general.name": "Qwen3-ASR-0.6B"}
+	cfg := settings{mmprojAuto: true}
+	for _, name := range []string{"mmproj-Other-BF16.gguf", "mmproj-Qwen3-ASR-0.6B-BF16.gguf"} {
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := cfg.projectorPath(t.Context(), model, meta)
+	if err != nil || got != filepath.Join(dir, "mmproj-Qwen3-ASR-0.6B-BF16.gguf") {
+		t.Fatal(got, err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "mmproj-Qwen3-ASR-0.6B-Q8_0.gguf"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cfg.projectorPath(t.Context(), model, meta); err == nil {
+		t.Fatal("ambiguous projector accepted")
+	}
+	cfg.noMMProj = true
+	if got, err := cfg.projectorPath(t.Context(), model, meta); err != nil || got != "" {
+		t.Fatal(got, err)
+	}
+}
+
+func TestAudioAdmissionLimit(t *testing.T) {
+	e := &mediaEngine{context: 14}
+	if _, err := e.SubmitAudio(t.Context(), serve.AudioRequest{Samples: make([]float32, 16000), Suffix: []int{1}}); !errors.Is(err, serve.ErrInvalidRequest) {
+		t.Fatal(err)
 	}
 }

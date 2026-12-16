@@ -266,14 +266,13 @@ func measuredConcurrency(measured *gpu.Calibration, observed []decodeObservation
 	return width
 }
 
-func calibrationProbePlan(plan Plan, model gpu.ModelMemory) Plan {
+func calibrationProbePlan(plan Plan, perToken int64) Plan {
 	probe := plan
 	probe.Capacity = min(64, plan.Capacity)
 	// Leave a page for the timed steps following the 16K midpoint.
 	probe.MaxContext = min(16*1024+32, plan.MaxContext)
 	probe.Speculation = gpu.SpeculativeAuto
 	if plan.PoolTokens > 0 {
-		perToken := model.KVBytes(false)
 		// The long anchor and short grid reuse the same pages. Allow
 		// every probe slot to cross the page boundary at 512 tokens.
 		// The paged pool commits memory only as the grid reaches it.
@@ -293,7 +292,7 @@ func probeCalibration(ctx context.Context, raw *gguf.RawFileHandle, cfg settings
 	defer cancel()
 	// Synthetic probe pages must never be published to the serving cache.
 	cfg.cacheDisk = ""
-	probePlan := calibrationProbePlan(plan, model)
+	probePlan := calibrationProbePlan(plan, model.KVBytes(cfg.planning.q8KV))
 	dec, err := openPlannedDecoder(raw, cfg, probePlan, false)
 	if err != nil {
 		return nil, err

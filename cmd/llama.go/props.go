@@ -39,7 +39,7 @@ type generationSettings struct {
 	Context int `json:"n_ctx"`
 }
 
-// modalities lists the inputs besides text; llama.go serves text only.
+// modalities lists enabled inputs besides text.
 type modalities struct {
 	Vision bool `json:"vision"`
 	Video  bool `json:"video"`

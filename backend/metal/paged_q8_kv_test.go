@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"math"
 	"slices"
+	"strconv"
 	"testing"
 
 	"github.com/jxsl13/goai/backend/gpudecode"
@@ -86,7 +87,7 @@ func (f *pagedQ8Fixture) f16(n int) *DeviceBuffer {
 func (f *pagedQ8Fixture) q8Rows(n int) (keys, values []float32) {
 	f.t.Helper()
 	kvDim := f.kvHeads * f.dim
-	pageBytes := PagedQ8KVPageBytes(kvDim)
+	pageBytes := pagedQ8KVPageBytes(kvDim)
 	planes := make([][]byte, len(f.q8Slabs))
 	for i, slab := range f.q8Slabs {
 		b := slab.(*DeviceBuffer)
@@ -231,8 +232,8 @@ func TestPagedQ8AttentionMatchesStoredBytes(t *testing.T) {
 	if !(Backend{}).PagedF16KVAvailable() || !RecorderProfilingAvailable() {
 		t.Skip("requires Metal argument buffers and recorder profiling")
 	}
-	for _, dim := range []int{64, 128, 256} {
-		t.Run(map[int]string{64: "dim64", 128: "dim128", 256: "dim256"}[dim], func(t *testing.T) {
+	for _, dim := range []int{64, 96, 128, 256} {
+		t.Run("dim"+strconv.Itoa(dim), func(t *testing.T) {
 			checkPagedQ8Attention(t, dim)
 		})
 	}

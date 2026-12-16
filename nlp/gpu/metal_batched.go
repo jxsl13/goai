@@ -828,9 +828,11 @@ func (b *batchedMetalDecoder) recordLayer(r recorder, attention metalBatchAttent
 		// With no logits or hidden-state capture, the last layer only
 		// needs its KV writes. Keep the same projections, adapters, and
 		// normalization as a predicting batch.
-		if appendKV, ok := b.paged.appender(r); kvOnly && ok {
-			return appendKV(k, v, d.rotaryInverseFor(layer), b.paged.table, b.paged.slabs[index], states,
-				d.kvH, d.dk, d.rotaryDim, kvStride, kOff, vOff, b.paged.stride, d.posDiv, d.rotaryGain, layer.ropeInterleaved)
+		if kvOnly {
+			if appendKV, ok := b.paged.appender(r); ok {
+				return appendKV(k, v, d.rotaryInverseFor(layer), b.paged.table, b.paged.slabs[index], states,
+					d.kvH, d.dk, d.rotaryDim, kvStride, kOff, vOff, b.paged.stride, d.posDiv, d.rotaryGain, layer.ropeInterleaved)
+			}
 		}
 		paged, err := b.paged.attention(r)
 		if err != nil {

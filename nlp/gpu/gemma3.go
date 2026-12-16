@@ -220,7 +220,7 @@ func gemma3MemoryProfile(raw *gguf.RawFileHandle, c gemmatext.DenseModel) (Model
 	m := newMemoryProfile(raw, len(c.Layers))
 	m.TrainedContext = c.Context
 	var err error
-	m.KVPerToken, err = memoryKVByStorage(first.KVHeads, first.HeadWidth, len(c.Layers), false)
+	m.KVPerToken, err = memoryKVByStorage(first.KVHeads, first.HeadWidth, len(c.Layers), compactKVHead(first.HeadWidth))
 	m.f32KV = !compactKVHead(first.HeadWidth)
 	if err != nil || first.Heads < 1 || first.Heads > math.MaxInt32/first.HeadWidth {
 		return ModelMemory{}, fmt.Errorf("nlp/gpu: invalid Gemma 3 memory geometry")

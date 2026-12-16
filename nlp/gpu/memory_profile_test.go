@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/jxsl13/goai/format/gguf"
+	"github.com/jxsl13/goai/internal/gemmatext"
 	"github.com/jxsl13/goai/nlp"
 	"github.com/jxsl13/goai/nn"
 	"github.com/jxsl13/goai/tensor"
@@ -223,5 +224,18 @@ func TestMetalDraftLogitsBudget(t *testing.T) {
 		if _, err := m.PlanMetalMemory(req); err == nil {
 			t.Fatalf("%d slots accepted a short draft budget", tc.slots)
 		}
+	}
+}
+
+func TestGemma3PagedKVProfile(t *testing.T) {
+	raw := &gguf.RawFileHandle{RawFile: &gguf.RawFile{Metadata: map[string]any{"general.architecture": "gemma3"}}}
+	layer := gemmatext.DenseLayer{Heads: 4, KVHeads: 2, HeadWidth: 256, Gate: &nn.QuantLinear{Out: 1024}}
+	c := gemmatext.DenseModel{Dim: 512, Context: 4096, Embedding: gguf.QuantTensor{Shape: tensor.Shape{128, 512}}, Layers: []gemmatext.DenseLayer{layer, layer}}
+	m, err := gemma3MemoryProfile(raw, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.KVBytes(true) != 2*2*2*256*17/16 || m.KVBytes(true)*64 != m.KVBytes(false)*34 {
+		t.Fatalf("incorrect Gemma 3 KV costs: %v", m.KVPerToken)
 	}
 }

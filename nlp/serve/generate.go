@@ -21,6 +21,13 @@ func (s *server) complete(w http.ResponseWriter, r *http.Request, chat bool) {
 	if chat && s.cfg.Vision != nil {
 		limit = s.cfg.Vision.maxBytes()
 	}
+	if chat && s.cfg.Audio != nil {
+		if s.cfg.Vision == nil {
+			limit = s.cfg.Audio.MaxBytes
+		} else {
+			limit = min(limit, s.cfg.Audio.MaxBytes)
+		}
+	}
 	req, err := readJSONRequestLimit[completionRequest](w, r, limit)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_body", err.Error())
@@ -58,15 +65,22 @@ func (s *server) respond(w http.ResponseWriter, r *http.Request, req completionR
 	defer cancel()
 	start := time.Now()
 	var stream Stream
-	if prepared.image != nil {
+	if media := prepared.media; media != nil {
 		if prepared.logprobs {
-			writeError(w, http.StatusBadRequest, "invalid_request", "logprobs are not supported with image input")
+			kind := "image"
+			if media.samples != nil {
+				kind = "audio"
+			}
+			writeError(w, http.StatusBadRequest, "invalid_request", "logprobs are not supported with "+kind+" input")
 			return
 		}
 		batch := prepared.batch
 		batch.ContextShift, batch.CachePrompt = nil, nil
-		stream, err = s.cfg.Vision.Engine.SubmitImage(ctx, ImageRequest{BatchRequest: batch,
-			Suffix: prepared.image.suffix, Image: prepared.image.image})
+		if media.samples != nil {
+			stream, err = s.cfg.Audio.Engine.SubmitAudio(ctx, AudioRequest{BatchRequest: batch, Suffix: media.suffix, Samples: media.samples})
+		} else {
+			stream, err = s.cfg.Vision.Engine.SubmitImage(ctx, ImageRequest{BatchRequest: batch, Suffix: media.suffix, Image: media.image})
+		}
 	} else {
 		stream, err = s.cfg.Engine.Submit(ctx, prepared.batch)
 	}
@@ -323,6 +337,10 @@ func (s *server) generate(ctx context.Context, stream Stream, req generationRequ
 		}
 		return deliver(content, false)
 	}
+	var transcriptStart *int
+	if req.media != nil && req.media.samples != nil && !s.cfg.Generation.Special {
+		transcriptStart = s.cfg.Audio.TranscriptStart
+	}
 	scored, _ := stream.(scoredStream)
 	var prev []int
 	for tokens < req.batch.MaxNew {
@@ -356,6 +374,12 @@ func (s *server) generate(ctx context.Context, stream Stream, req generationRequ
 			}
 			finish = "stop"
 			break
+		}
+		if transcriptStart != nil {
+			if id == *transcriptStart {
+				transcriptStart = nil
+			}
+			continue
 		}
 		piece := s.tokenPiece(prev, id)
 		if scores != nil {

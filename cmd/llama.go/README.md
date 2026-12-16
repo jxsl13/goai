@@ -310,9 +310,10 @@ the completion routes. To print the plan as JSON and exit, run
   `--fit-target` sets the unused memory margin in MiB, and `--fit-ctx` sets
   a minimum automatic context in tokens. `--kv-type q8` stores the shared
   KV pool as signed bytes with one binary16 scale per 32 channels, so the
-  same memory holds 1.88 times the tokens of binary16. It works with
-  `--parallel`, the prompt cache, `--cache-disk` and a separate draft
-  model, for dense models and Qwen3.5. With `--no-kv-unified`, Qwen3.5
+  same memory holds about 1.88 times as many tokens as binary16. Dense
+  models and Qwen3.5 support `--parallel` and the in-memory prompt cache.
+  A separate draft keeps its binary16 cache. Only dense models support
+  `--cache-disk`. With `--no-kv-unified`, Qwen3.5
   instead keeps one contiguous Q8 slot. Q8 can change logits and generated
   text; binary16 KV remains the default.
 
@@ -356,6 +357,45 @@ while a zero window means the whole history in GoAI. Use `--repeat-penalty 1`.
 `--dry-penalty-last-n 0` turns DRY off, as in llama-server.
 `TestLlamaServerFlagsClassified` checks the table against the saved
 `llama-server --help` output in `testdata/`.
+
+## Speech input
+
+For Qwen3-ASR, place the [matching model and audio projector](../../audio/README.md)
+in the same directory. With one local `mmproj-<general.name>-*.gguf`
+sibling the server discovers the projector automatically. Use `--mmproj`
+to choose among multiple files, or `--no-mmproj` to disable media.
+Repository models use the same sibling resolution as vision projectors.
+The CPU path supports Qwen3-ASR with `-ngl 0`. Use `--no-mmproj-offload`
+to run just the projector on CPU while keeping the decoder on Metal.
+
+```sh
+go run ./cmd/llama.go -m Qwen3-ASR-0.6B-Q8_0.gguf --alias asr
+```
+
+Send one base64 WAV in a user message. The request body limit is 32 MiB.
+The server downmixes and resamples to 16 kHz. MP3, multiple clips, mixed
+image/audio messages and audio log probabilities are unsupported.
+
+```python
+import base64
+import json
+import urllib.request
+from pathlib import Path
+
+wav = base64.b64encode(Path("jfk.wav").read_bytes()).decode("ascii")
+part = {"type": "input_audio", "input_audio": {"format": "wav", "data": wav}}
+body = {"model": "asr", "messages": [{"role": "user", "content": [part]}],
+        "temperature": 0, "max_tokens": 80}
+request = urllib.request.Request("http://127.0.0.1:9931/v1/chat/completions",
+                                 json.dumps(body).encode(), {"Content-Type": "application/json"})
+with urllib.request.urlopen(request) as response:
+    print(json.load(response)["choices"][0]["message"]["content"])
+```
+
+`GET /props` reports `modalities.audio`. Both streamed and collected
+responses omit the generated language header through `<asr_text>` by
+default. Usage counts include the header and the projected audio rows.
+Use `--special` for raw control text.
 
 ## Images
 
@@ -409,10 +449,8 @@ addresses are refused. `--media-allow-private-urls`
 Image projection and generation run one request at a time on a separate
 sequence that shares the mapped weights. Text requests use the
 batched engine. Chat requests can carry up to 32 MiB of JSON. Images
-are limited to 50 million pixels. The projector and that sequence's cache are not part of the memory
-plan (about 0.9 GB more for Qwen3.5-2B at `-c 4096`). One image per request
-is supported, only in user messages. `logprobs` is refused, and audio and
-video are not supported.
+are limited to 50 million pixels. One image per request is supported,
+only in user messages. Image log probabilities and video are unsupported.
 
 ## Context shift
 

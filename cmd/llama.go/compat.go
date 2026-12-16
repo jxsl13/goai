@@ -51,7 +51,7 @@ const (
 	whyOffload   = "only Qwen3.5 MoE routed experts run on the CPU (--cpu-moe, --n-cpu-moe, --override-tensor); dense FFN offload and a Metal expert cache are not supported"
 	whyOneGPU    = "llama.go uses one GPU"
 	whyAdaptiveP = "adaptive-p runs only when --samplers lists adaptive_p, as in llama-server"
-	whyMultimod  = "llama.go serves still images through --mmproj (Qwen3.5 and Gemma 3) only"
+	whyMultimod  = "llama.go supports still images and Qwen3-ASR audio through --mmproj"
 	whyTools     = "built-in tools, MCP and agents are not part of llama.go"
 	whyTemplate  = "llama.go renders the GGUF chat template natively"
 	whyCache     = "llama.go reuses cached prompt pages automatically (--cache-prompt)"
