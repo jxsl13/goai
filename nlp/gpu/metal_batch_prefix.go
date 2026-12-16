@@ -316,7 +316,10 @@ func (s *metalBatchSequence) RememberConsumed(tokens []int) {
 	if b.prefixes != nil && b.slots[s.slot] == s && len(tokens) == s.length {
 		slot := &b.prefixes[s.slot]
 		slot.live, slot.liveMTP = slices.Clone(tokens), s.mtp
-		if b.paged != nil {
+		// Generated pages have no recurrent checkpoint for other slots.
+		// Publishing one would seal the private tail needed to restore
+		// an earlier prompt when generation crosses a page boundary.
+		if b.paged != nil && b.model.qwen35 == nil {
 			b.paged.publishPrefix(s, tokens)
 		}
 	}
