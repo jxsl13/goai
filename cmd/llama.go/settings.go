@@ -46,6 +46,7 @@ type settings struct {
 	mmprojOffload                             bool   // run the projector on Metal
 	mmprojURL                                 string // --mmproj-url
 	mmprojAuto, noMMProj                      bool   // fetch a -hf repo's projector; --no-mmproj
+	mediaPath                                 string // --media-path: directory of file:// images
 	port, totalContext, parallel, slotContext int
 	batchSize, microBatch, threads            int
 	infillBatch                               int  // --batch-size when given, for /infill's prefix and suffix
@@ -165,6 +166,7 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 		return err
 	})
 	fs.IntVar(&keep, "keep", 0, "prompt tokens after BOS a context shift keeps (-1 = all)")
+	fs.StringVar(&cfg.mediaPath, "media-path", "", "directory for file:// image URLs with relative paths")
 	fs.StringVar(&cfg.mmproj, "mmproj", "", "vision projector GGUF; chat messages may then carry one image (Qwen3.5)")
 	fs.BoolFunc("no-mmproj", "load no vision projector", func(value string) error {
 		disabled, err := strconv.ParseBool(value)
@@ -917,6 +919,11 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	}
 	if (cfg.mmproj != "" || cfg.mmprojURL != "") && (cfg.cpuOnly || cfg.embedding) {
 		return cfg, fmt.Errorf("llama.go: --mmproj needs Metal generation")
+	}
+	if cfg.mediaPath != "" {
+		if info, err := os.Stat(cfg.mediaPath); err != nil || !info.IsDir() {
+			return cfg, fmt.Errorf("llama.go: --media-path %q is not a directory", cfg.mediaPath)
+		}
 	}
 	return cfg, nil
 }

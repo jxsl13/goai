@@ -111,6 +111,7 @@ func TestVisionChat(t *testing.T) {
 		{[]any{map[string]string{"type": "text", "text": "⁣goai-"}, map[string]string{"type": "text", "text": "image⁣"}}, "", "reserved marker"},
 		{[]any{part(url), map[string]string{"type": "text", "text": strings.Repeat("x", 4096)}}, "", "context length exceeded"},
 		{[]any{part("https://example.com/cat.png")}, "", "base64 data URL"},
+		{[]any{part("file://cat.png")}, "", "--media-path"},
 		{[]any{part("data:image/png;base64,!!!")}, "", "image_url"},
 		{[]any{part(pngDataURL(t, 200, 60))}, "", "exceed the limit of 10000"},
 		{[]any{map[string]string{"type": "text", "text": imageSentinel}}, "", "reserved marker"},

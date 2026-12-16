@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -153,5 +154,24 @@ func TestProjectorURLCache(t *testing.T) {
 	cfg.modelSource.Offline = true
 	if cached, err := cfg.projectorPath(t.Context(), "model.gguf", nil); err != nil || cached != first {
 		t.Fatalf("offline projector: %q, %v", cached, err)
+	}
+}
+
+func TestMediaPathSettings(t *testing.T) {
+	parse := func(args ...string) (settings, error) {
+		return parseSettings(append([]string{"-m", "fixture.gguf"}, args...), io.Discard, func(string) (string, bool) { return "", false })
+	}
+	dir := t.TempDir()
+	if cfg, err := parse("--media-path", dir); err != nil || cfg.mediaPath != dir || len(cfg.compatNotes) != 0 {
+		t.Fatalf("--media-path: %q %q, %v", cfg.mediaPath, cfg.compatNotes, err)
+	}
+	file := filepath.Join(dir, "x.png")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{file, filepath.Join(dir, "missing")} {
+		if _, err := parse("--media-path", path); err == nil || !strings.Contains(err.Error(), "not a directory") {
+			t.Errorf("%s: %v", path, err)
+		}
 	}
 }

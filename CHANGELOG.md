@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- `llama.go --media-path` serves `file://` image URLs relative to a directory, as llama-server does; `serve.Vision.Media` reads them from an `fs.FS` (an `os.Root` in llama.go, so links cannot leave it) (#1877).
+
 - `llama.go --spec-draft-hf` (`-hfd`, `--hf-repo-draft`, `LLAMA_ARG_SPEC_DRAFT_HF_REPO`) downloads the draft model from Hugging Face like `--hf-repo`, as llama-server does (#1877).
 
 - `llama.go --mmproj-url` (`-mmu`) downloads a vision projector into the model cache, and a Qwen3.5 model from `--hf-repo` downloads its repository's projector, as llama-server's `--mmproj-auto` picks it (`--no-mmproj-auto` turns it off); `checkpoint.Source.ResolveSibling` selects and fetches it (#1877).

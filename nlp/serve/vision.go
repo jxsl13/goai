@@ -10,6 +10,9 @@ import (
 	_ "image/gif"  // decode GIF image parts
 	_ "image/jpeg" // decode JPEG image parts
 	_ "image/png"  // decode PNG image parts
+	"io"
+	"io/fs"
+	"math"
 	"strings"
 
 	"github.com/jxsl13/goai/nlp/gpu"
@@ -29,6 +32,10 @@ type Vision struct {
 	// MaxPixels bounds an image's width times height before it is decoded.
 	// Zero allows 50 million.
 	MaxPixels int
+	// Media, when set, serves "file://" image URLs, read by their path
+	// relative to it, as llama-server's --media-path. Use os.Root.FS so
+	// links cannot leave the directory. Files are limited to MaxBytes.
+	Media fs.FS
 }
 
 // ImageRequest is a generation request whose prompt contains one image.
@@ -125,19 +132,28 @@ func (s *server) messageContent(raw json.RawMessage) (string, *string, error) {
 	return content, url, nil
 }
 
-// decodeImage decodes a base64 data URL after checking its dimensions.
+// decodeImage decodes a base64 data URL or a media file after checking
+// its dimensions.
 func (v *Vision) decodeImage(url string) (image.Image, error) {
-	rest, ok := strings.CutPrefix(url, "data:")
-	if !ok {
-		return nil, fmt.Errorf("image_url must be a base64 data URL")
-	}
-	meta, payload, ok := strings.Cut(rest, ",")
-	if !ok || !strings.HasSuffix(meta, ";base64") {
-		return nil, fmt.Errorf("image_url must be a base64 data URL")
-	}
-	data, err := base64.StdEncoding.DecodeString(payload)
-	if err != nil {
-		return nil, fmt.Errorf("image_url: %w", err)
+	var data []byte
+	if name, ok := strings.CutPrefix(url, "file://"); ok {
+		var err error
+		if data, err = v.readMedia(name); err != nil {
+			return nil, err
+		}
+	} else {
+		rest, ok := strings.CutPrefix(url, "data:")
+		if !ok {
+			return nil, fmt.Errorf("image_url must be a base64 data URL or a file:// URL")
+		}
+		meta, payload, ok := strings.Cut(rest, ",")
+		if !ok || !strings.HasSuffix(meta, ";base64") {
+			return nil, fmt.Errorf("image_url must be a base64 data URL or a file:// URL")
+		}
+		var err error
+		if data, err = base64.StdEncoding.DecodeString(payload); err != nil {
+			return nil, fmt.Errorf("image_url: %w", err)
+		}
 	}
 	config, _, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
@@ -151,6 +167,45 @@ func (v *Vision) decodeImage(url string) (image.Image, error) {
 		return nil, fmt.Errorf("image_url: %w", err)
 	}
 	return img, nil
+}
+
+// readMedia reads a file:// image below Media.
+func (v *Vision) readMedia(name string) ([]byte, error) {
+	if v.Media == nil {
+		return nil, fmt.Errorf("file:// URLs are not allowed unless --media-path is specified")
+	}
+	if !fs.ValidPath(name) || name == "." {
+		return nil, fmt.Errorf("file path is not allowed: %q", name)
+	}
+	// Check the directory entry before opening devices or named pipes.
+	info, err := fs.Stat(v.Media, name)
+	if err != nil {
+		return nil, fmt.Errorf("file does not exist or cannot be opened: %q", name)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("file cannot be read: %q", name)
+	}
+	limit := v.maxBytes()
+	if info.Size() > limit {
+		return nil, fmt.Errorf("file %q exceeds %d bytes", name, limit)
+	}
+	file, err := v.Media.Open(name)
+	if err != nil {
+		return nil, fmt.Errorf("file does not exist or cannot be opened: %q", name)
+	}
+	defer file.Close()
+	// Recheck the opened file and bound reads even if it changes after Stat.
+	if opened, err := file.Stat(); err != nil || !opened.Mode().IsRegular() {
+		return nil, fmt.Errorf("file cannot be read: %q", name)
+	}
+	data, err := io.ReadAll(io.LimitReader(file, min(limit, math.MaxInt64-1)+1))
+	if err != nil {
+		return nil, fmt.Errorf("file cannot be read: %q", name)
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("file %q exceeds %d bytes", name, limit)
+	}
+	return data, nil
 }
 
 // splitImagePrompt tokenizes rendered chat text around its one image.
