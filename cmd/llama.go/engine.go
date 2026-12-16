@@ -121,18 +121,19 @@ func (cfg *settings) loadBatchOptions(raw *gguf.RawFileHandle) error {
 	if err != nil {
 		return err
 	}
-	if len(directions) == 0 && len(cfg.lora) == 0 && cfg.cpuExpertLayers == 0 {
+	cfg.cpuExpertLayers, err = cfg.tensorOverrides.resolve(raw, cfg.cpuExpertCount)
+	if err != nil {
+		return err
+	}
+	if len(directions) == 0 && len(cfg.lora) == 0 && len(cfg.cpuExpertLayers) == 0 {
 		return nil
 	}
 	arch, _ := raw.Metadata["general.architecture"].(string)
 	options := make([]gpu.MetalBatchOption, 0, len(cfg.lora)+1)
 	layout := sha256.New()
-	if cfg.cpuExpertLayers > 0 {
-		if arch != "qwen35moe" {
-			return fmt.Errorf("llama.go: --cpu-moe and --n-cpu-moe require qwen35moe, got %q", arch)
-		}
+	if len(cfg.cpuExpertLayers) > 0 {
 		options = append(options, gpu.WithMetalCPUExperts(cfg.cpuExpertLayers))
-		fmt.Fprintf(layout, "cpu-experts=%d\n", cfg.cpuExpertLayers)
+		fmt.Fprintf(layout, "cpu-experts=%v\n", cfg.cpuExpertLayers)
 	}
 	for layer, dir := range directions {
 		if dir != nil {
@@ -182,7 +183,7 @@ func openPlannedDecoder(raw *gguf.RawFileHandle, cfg settings, plan Plan, cache 
 	switch {
 	case batched && cfg.planning.q8KV:
 		return nil, fmt.Errorf("llama.go: Q8 Metal KV requires one contiguous sequence slot")
-	case batched || cfg.cpuExpertLayers > 0 && !cfg.planning.q8KV:
+	case batched || len(cfg.cpuExpertLayers) > 0 && !cfg.planning.q8KV:
 		options := []gpu.MetalBatchOption{gpu.WithMetalKVPoolBytes(plan.PoolBytes), gpu.WithMetalBatchWeightCache(cache)}
 		options = append(options, cfg.batchOptions...)
 		return gpu.NewBatchedMetalFromGGUF(raw, plan.Capacity, plan.MaxContext, options...)

@@ -63,14 +63,14 @@ func ExampleWithMetalBatchWeightCache() {
 
 func ExampleWithMetalCPUExperts() {
 	var cfg metalBatchConfig
-	WithMetalCPUExperts(4)(&cfg)
-	fmt.Println(cfg.cpuExperts)
-	// Output: 4
+	WithMetalCPUExperts([]int{0, 3})(&cfg)
+	fmt.Println(cfg.cpuExperts[0], cfg.cpuExperts[1])
+	// Output: true false
 }
 
 func ExampleWithQwen35CPUExperts() {
 	var cfg qwen35MetalConfig
-	WithQwen35CPUExperts(2)(&cfg)
-	fmt.Println(cfg.pool.cpuExperts)
-	// Output: 2
+	WithQwen35CPUExperts([]int{1, 3})(&cfg)
+	fmt.Println(cfg.pool.cpuExperts[3])
+	// Output: true
 }

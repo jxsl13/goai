@@ -62,7 +62,9 @@ type settings struct {
 	infillBatch                               int  // --batch-size when given, for /infill's prefix and suffix
 	spmInfill                                 bool // /infill puts the suffix first
 	gpuLayers                                 int
-	cpuExpertLayers                           int
+	cpuExpertCount                            int
+	cpuExpertLayers                           []int
+	tensorOverrides                           expertOverrides
 	cpuOnly, autoOffload                      bool
 	kvPoolBytes                               int64
 	embedding                                 bool
@@ -289,7 +291,8 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 	fs.Int64Var(&cfg.kvPoolBytes, "kv-pool-bytes", 0, "paged Metal KV byte budget")
 	var cpuMoE bool
 	fs.BoolVar(&cpuMoE, "cpu-moe", false, "run all Qwen3.5 MoE routed experts on the CPU")
-	fs.IntVar(&cfg.cpuExpertLayers, "n-cpu-moe", 0, "run routed experts in the first N Qwen3.5 MoE layers on the CPU")
+	fs.Func("override-tensor", "place Qwen MoE expert groups by tensor pattern (PATTERN=CPU,...)", cfg.tensorOverrides.add)
+	fs.IntVar(&cfg.cpuExpertCount, "n-cpu-moe", 0, "run routed experts in the first N Qwen3.5 MoE layers on the CPU")
 	fs.StringVar(&offload, "n-gpu-layers", "auto", "Metal offload: auto, all, 0 for CPU generation, or a full-offload layer count")
 	fs.StringVar(&speculative, "speculative", "auto", "speculative decoding: auto, off, prompt-lookup, mtp, or draft")
 	fs.StringVar(&calibrate, "calibrate", "auto", "Metal calibration: auto, off, force, or only")
@@ -705,11 +708,11 @@ func parseSettings(args []string, output io.Writer, lookupEnv func(string) (stri
 			cfg.aliases = append(cfg.aliases, name)
 		}
 	}
-	if cfg.cpuExpertLayers < 0 {
+	if cfg.cpuExpertCount < 0 {
 		return cfg, fmt.Errorf("llama.go: --n-cpu-moe must be nonnegative")
 	}
 	if cpuMoE {
-		cfg.cpuExpertLayers = math.MaxInt
+		cfg.cpuExpertCount = math.MaxInt
 	}
 	cfg.autoOffload = offload == "auto"
 	if offload != "auto" && offload != "all" {
@@ -861,8 +864,8 @@ func (cfg settings) selectCPU(metalAvailable bool) bool {
 }
 
 func (cfg settings) validateNoAdapters() error {
-	if cfg.cpuExpertLayers > 0 {
-		return fmt.Errorf("llama.go: --cpu-moe and --n-cpu-moe require Metal generation")
+	if cfg.cpuExpertCount > 0 || len(cfg.tensorOverrides) > 0 {
+		return fmt.Errorf("llama.go: CPU expert overrides require Metal generation")
 	}
 	if len(cfg.control.files) != 0 {
 		return fmt.Errorf("llama.go: control vectors need Metal generation (no --embedding or CPU-only serving)")
@@ -1022,6 +1025,7 @@ var settingOptions = []settingOption{
 	{"no-cors-credentials", "", nil},
 	{"cache-prompt", "LLAMA_ARG_CACHE_PROMPT", nil},
 	{"kv-unified-per-slot", "LLAMA_ARG_KV_UNIFIED_PER_SLOT", nil},
+	{"override-tensor", "LLAMA_ARG_OVERRIDE_TENSOR", []string{"ot"}},
 	{"cpu-moe", "LLAMA_ARG_CPU_MOE", []string{"cmoe"}},
 	{"n-cpu-moe", "LLAMA_ARG_N_CPU_MOE", []string{"ncmoe"}},
 	{"n-gpu-layers", "LLAMA_ARG_N_GPU_LAYERS", []string{"ngl", "gpu-layers"}},

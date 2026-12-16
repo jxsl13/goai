@@ -57,3 +57,40 @@ llama-server repeated the question after “Paris.” That row compares
 equal output lengths with different text. These are separate process
 runs. Two later attempts at repeating the full-Metal GoAI run stopped
 at the RAM check when less host memory was available.
+
+## Nonconsecutive target blocks (#1877)
+
+On the same M2 Pro and Qwen3.6-35B-A3B-UD-Q4_K_M checkpoint, we
+selected blocks 1, 7, 19 and 31 with the same argument on both servers.
+
+```sh
+-ot '^blk[.](1|7|19|31)[.]ffn_(gate|up|down)_exps[.]weight$=CPU'
+```
+
+GoAI also runs each selected router on the CPU. The planner charged
+1.82 GiB to host experts and retained the entire 20.60 GiB checkpoint
+in the host budget. The Go options `WithMetalCPUExperts` and
+`WithQwen35CPUExperts` now take a slice of zero-based block indices.
+The CLI converts the first-N and all-block flags to the same selection
+as tensor overrides before computing the calibration key.
+
+With Go 1.27.5 and [llama.cpp b13364](https://github.com/ggml-org/llama.cpp/releases/tag/b13364)
+(`d525f61eb`, macOS arm64), each server ran three requests in each of
+two processes. The second pass reversed process order. One slot, 512
+context tokens, the same five-token prompt as above, no prompt reuse
+and 32 greedy outputs produced identical text across all 18 requests.
+GoAI used `--calibrate off --fit-target 1024 --speculative off`.
+
+| Placement | Median HTTP time, six requests | Median excluding each process's first request |
+| --- | ---: | ---: |
+| GoAI, blocks 1, 7, 19, 31 | 876 ms | 867 ms |
+| GoAI, first four blocks | 833 ms | 826 ms |
+| llama-server b13364, blocks 1, 7, 19, 31 | 978 ms | 957 ms |
+
+GoAI's first sparse request took 2.475 s on the first pass and
+0.911 s on the second. System pageouts rose by 133 across the first
+pass. On the reverse pass the counter rose by 272 during llama-server
+and stayed flat during both GoAI runs. These are system-wide counters.
+This short, explicitly sized configuration does not establish that the
+model fits at default settings or that sparse placement is faster than
+the first four blocks.

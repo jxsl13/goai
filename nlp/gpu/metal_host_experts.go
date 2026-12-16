@@ -12,31 +12,37 @@ import (
 )
 
 // WithMetalCPUExperts runs routing and selected experts on the CPU for
-// the first n blocks of a Qwen3.5 MoE checkpoint.
-// Counts above the model depth select all blocks. Zero keeps all experts
-// on Metal. Attention, recurrent layers and shared experts stay on Metal.
-// Import backend/cpu to register the host kernels.
-func WithMetalCPUExperts(n int) MetalBatchOption {
-	return func(cfg *metalBatchConfig) { cfg.cpuExperts = n }
+// the listed zero-based Qwen3.5 MoE blocks. Attention, recurrent layers
+// and shared experts stay on Metal. Import backend/cpu for host kernels.
+func WithMetalCPUExperts(layers []int) MetalBatchOption {
+	selected := make(map[int]bool, len(layers))
+	for _, i := range layers {
+		selected[i] = true
+	}
+	return func(cfg *metalBatchConfig) { cfg.cpuExperts = selected }
 }
 
-// WithQwen35CPUExperts selects CPU routing and experts for the first N
-// blocks of a single-sequence Qwen3.5 MoE Metal decoder. For batched
-// decoders and memory planning use [WithMetalCPUExperts].
-func WithQwen35CPUExperts(layers int) Qwen35MetalOption {
-	return func(cfg *qwen35MetalConfig) { cfg.pool.cpuExperts = layers }
+// WithQwen35CPUExperts selects zero-based CPU expert blocks for a single
+// Qwen3.5 MoE Metal decoder. For batched decoders and memory planning
+// use [WithMetalCPUExperts].
+func WithQwen35CPUExperts(layers []int) Qwen35MetalOption {
+	apply := WithMetalCPUExperts(layers)
+	return func(cfg *qwen35MetalConfig) { apply(&cfg.pool) }
 }
 
-func (m *ModelMemory) placeCPUExperts(raw *gguf.RawFileHandle, layers int) error {
-	if layers == 0 {
+func (m *ModelMemory) placeCPUExperts(raw *gguf.RawFileHandle, layers map[int]bool) error {
+	if len(layers) == 0 {
 		return nil
 	}
-	if layers < 0 || m.architecture != "qwen35moe" {
-		return fmt.Errorf("nlp/gpu: CPU expert placement requires a nonnegative layer count and a qwen35moe checkpoint")
+	if m.architecture != "qwen35moe" {
+		return fmt.Errorf("nlp/gpu: CPU expert placement requires a qwen35moe checkpoint")
 	}
 	// Count only checkpoint bytes toward the CPU placement. A mapping can
 	// include padding that never belonged to an expert tensor.
-	for i := range min(layers, m.layers) {
+	for i := range layers {
+		if i < 0 || i >= m.layers {
+			return fmt.Errorf("nlp/gpu: CPU expert block %d outside model depth %d", i, m.layers)
+		}
 		prefix := "blk." + strconv.Itoa(i) + ".ffn_"
 		for _, suffix := range []string{"gate_exps.weight", "up_exps.weight", "down_exps.weight", "gate_inp.weight"} {
 			name := prefix + suffix

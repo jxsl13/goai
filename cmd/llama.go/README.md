@@ -100,6 +100,20 @@ of zero keeps all experts on Metal. A count above the target depth
 selects all target blocks. Attention, recurrent state, shared experts,
 and any embedded draft remain on Metal.
 
+For nonconsecutive blocks, use `--override-tensor` (`-ot`) or
+`LLAMA_ARG_OVERRIDE_TENSOR`. For example, this places the routed experts
+and router of blocks 1, 7, 19 and 31 on the CPU.
+
+```sh
+-ot '^blk[.](1|7|19|31)[.]ffn_(gate|up|down)_exps[.]weight$=CPU'
+```
+
+Patterns use Go regular expressions and match against GGUF tensor names.
+Repeat the flag or separate rules with commas. The rules combine with
+`--n-cpu-moe`. Each selected block needs all three routed projections.
+Unmatched patterns, partial groups, draft blocks, other tensors and
+buffer types other than CPU are rejected. The router moves with its group.
+
 This can help when the complete model fits in RAM but exceeds the
 Metal working set. Every CPU layer synchronizes with Metal. Leave
 these flags unset for faster decoding when the model fits. Startup
@@ -292,7 +306,7 @@ the completion routes. To print the plan as JSON and exit, run
 ## llama-server command lines
 
 llama.go recognizes the option spellings and argument counts in the
-`llama-server` b13304 help output. Each option falls into one of four
+`llama-server` b13364 help output. Each option falls into one of four
 groups that describe its startup behavior:
 
 - **Implemented.** Model sources, context, slots, batching, fit, sampling

@@ -46,12 +46,18 @@ func TestCPUExpertMemoryBudget(t *testing.T) {
 	for _, suffix := range []string{"gate_exps", "up_exps", "down_exps", "gate_inp"} {
 		bytes += int64(len(raw.Tensors["blk.0.ffn_"+suffix+".weight"].Data))
 	}
-	for _, n := range []int{0, 1, 2, 4, 99} {
-		m, err := ProfileGGUF(raw, WithMetalCPUExperts(n))
+	for _, tc := range []struct {
+		layers []int
+		count  int
+	}{
+		{nil, 0}, {[]int{0}, 1}, {[]int{1, 3}, 2}, {[]int{0, 1, 2, 3}, 4}, {[]int{2, 2}, 1},
+	} {
+		layers, n := tc.layers, tc.count
+		m, err := ProfileGGUF(raw, WithMetalCPUExperts(layers))
 		if err != nil {
 			t.Fatal(err)
 		}
-		moved := int64(min(n, testutil.Qwen35Fixture.Layers)) * bytes
+		moved := int64(n) * bytes
 		if m.Weights != base.Weights || m.HostExpertBytes != moved || base.MetalWeights-m.MetalWeights < moved {
 			t.Fatalf("layers=%d, total=%d host=%d Metal=%d", n, m.Weights, m.HostExpertBytes, m.MetalWeights)
 		}
@@ -62,7 +68,9 @@ func TestCPUExpertMemoryBudget(t *testing.T) {
 			t.Fatalf("incorrect host or device limit for %d layers", n)
 		}
 	}
-	if _, err := ProfileGGUF(raw, WithMetalCPUExperts(-1)); err == nil {
-		t.Fatal("accepted negative layer count")
+	for _, i := range []int{-1, testutil.Qwen35Fixture.Layers} {
+		if _, err := ProfileGGUF(raw, WithMetalCPUExperts([]int{i})); err == nil {
+			t.Fatalf("accepted invalid layer index %d", i)
+		}
 	}
 }

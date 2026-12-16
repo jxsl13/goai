@@ -499,17 +499,18 @@ func TestQwen35CPUExpertPlacement(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer raw.Close()
-	for _, n := range []int{0, 1, 4, 99} {
-		d, err := NewQuantQwen35MetalFromGGUF(raw, 32, WithQwen35CPUExperts(n), WithQwen35Q8KV())
+	for _, layers := range [][]int{nil, {0}, {0, 1, 2, 3}, {1, 3}} {
+		d, err := NewQuantQwen35MetalFromGGUF(raw, 32, WithQwen35CPUExperts(layers), WithQwen35Q8KV())
 		if err != nil {
 			t.Fatal(err)
 		}
 		for i, b := range d.blocks {
-			if (b.hostMoE != nil) != (i < n) || (b.moeBank != nil) != (i >= n) || b.moeShared.wG == nil {
-				t.Fatalf("layer %d: unexpected placement for %d CPU layers", i, n)
+			host := slices.Contains(layers, i)
+			if (b.hostMoE != nil) != host || (b.moeBank != nil) == host || b.moeShared.wG == nil {
+				t.Fatalf("layer %d: unexpected placement for CPU layers %v", i, layers)
 			}
 		}
-		if n > 0 && d.ops.asyncEncode {
+		if len(layers) > 0 && d.ops.asyncEncode {
 			t.Fatal("host execution staged unknown tokens")
 		}
 		if _, err := d.StepNLast([]int{1, 2, 3}, 0); err != nil {
