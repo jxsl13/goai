@@ -667,8 +667,9 @@ func (b *batchedMetalDecoder) recordSlotCopy(r recorder, source, target, length 
 }
 
 // parkPromptCheckpoint retains an otherwise skipped boundary in the
-// existing state of an unused slot. It never displaces a live request or
-// a saved prompt, and pins no KV pages.
+// existing state of an idle slot. Preserve private prompt snapshots
+// and the newest continuation. An older branch may yield its slot
+// when only its last two pages are private to that branch.
 func (s *metalBatchSequence) parkPromptCheckpoint(tokens []int) {
 	b := s.decoder
 	b.mu.Lock()
@@ -677,12 +678,27 @@ func (s *metalBatchSequence) parkPromptCheckpoint(tokens []int) {
 		b.slots[s.slot] != s || s.maxSnapshots < 0 || len(tokens) == 0 || len(tokens) != s.length || s.length%metalKVPageTokens != 0 {
 		return
 	}
+	latest := -1
+	for i, peer := range b.slots {
+		if peer == nil && len(b.prefixes[i].live) != 0 && (latest < 0 || b.prefixes[i].used > b.prefixes[latest].used) {
+			latest = i
+		}
+	}
 	target := -1
 	for i, peer := range b.slots {
-		if peer != nil || len(b.paged.pages[i]) != 0 {
+		p := &b.prefixes[i]
+		if peer != nil || i == latest || p.state.b != nil || len(p.blocks) != 0 {
 			continue
 		}
-		if target < 0 || b.prefixes[i].used < b.prefixes[target].used {
+		if pages := b.paged.pages[i]; len(pages) > 0 {
+			// A shared physical page also identifies its causal prefix.
+			// Leave unrelated conversations and long divergent tails alone.
+			at := max(0, len(pages)-3)
+			if latest < 0 || len(b.paged.pages[latest]) <= at || b.paged.pages[latest][at] != pages[at] {
+				continue
+			}
+		}
+		if target < 0 || p.used < b.prefixes[target].used {
 			target = i
 		}
 	}

@@ -4700,3 +4700,32 @@ request after the earlier branches had filled the slots. All 24 revised
 and 12 llama-server responses matched the parent. This trace measures
 serial prefix reuse with calibration disabled. It cannot establish the
 optimal stream count for concurrent clients.
+
+### Reclaiming a slot from an older branch (#1928)
+
+Repeat the preceding M2 Pro Qwen3.5-9B protocol against `acc1167e3`
+with Go 1.27.5. After the first five requests, two idle continuations
+shared their first 2,560 tokens. The parent overwrote the only parked
+state three times during the second primer. An older branch can now
+yield its slot if it has no private snapshot and shares a physical KV
+page with the newest idle continuation at most two pages from its end.
+This keeps the newest continuation but may require replay if the older
+branch returns. No additional snapshot buffer is allocated.
+
+| Shared tokens | First follow-up before / after (ms) | All five before / after (ms) |
+| ---: | ---: | ---: |
+| 2,560 | 244 / 245 | 1,220 / 1,215 |
+| 1,536 | 1,741 / 240 | 2,687 / 1,191 |
+
+Means cover two fresh processes per build. All 24 revised responses
+matched. All ten 1,536-token follow-ups reused their full prefix.
+With 64-token spacing and 512 prefill rows, five 192-token branches
+took 1,349 / 1,158 ms in one pass. All 12 responses matched.
+
+For a separate eviction check, use four slots, 64-token spacing, one
+greedy output and no warmup. Send three distinct 257-token prompts,
+then an unrelated 513-token prompt. Append two IDs to the oldest or
+newest short prompt, using a fresh process for each case. Evicting
+by age alone dropped the oldest hit from 257 tokens to zero and
+increased latency from 62 to 863 ms. Requiring shared pages preserved
+both 257-token hits at about 62 ms. All ten responses matched the parent.
