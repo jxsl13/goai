@@ -19,7 +19,8 @@ type gemmaTextWeights struct {
 func loadQuantGemmaText(raw *gguf.RawFileHandle) (*quantGemmaText, error) {
 	meta := raw.Metadata
 	arch, _ := meta["general.architecture"].(string)
-	isGemma3 := arch == "gemma3"
+	// EmbeddingGemma has Gemma 3's layers; only its attention differs.
+	isGemma3 := arch == "gemma3" || arch == "gemma-embedding"
 	key := func(name string) string { return arch + "." + name }
 	m := &quantGemmaText{normalizeValue: !isGemma3}
 	var layers, heads, hidden, window, experts, expertHidden int
@@ -259,7 +260,7 @@ func (w gemmaTextWeights) loadLayer(l *gemmaTextLayer, p string, cfg gemmaTextAt
 		}
 		*field.dst = q
 	}
-	if _, ok := w.tensors[p+"attn_v.weight"]; ok || cfg.window != 0 || w.arch == "gemma3" {
+	if _, ok := w.tensors[p+"attn_v.weight"]; ok || cfg.window != 0 || w.arch == "gemma3" || w.arch == "gemma-embedding" {
 		v, err := w.projection(p+"attn_v.weight", kvWidth, dim)
 		if err != nil {
 			return err

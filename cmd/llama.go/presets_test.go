@@ -60,7 +60,11 @@ func TestLlamaServerPresets(t *testing.T) {
 	if err != nil || cfg.modelSource.File != "qwen2.5-coder-7b-q8_0.gguf" || cfg.draft.repo != "" || !strings.Contains(strings.Join(cfg.compatNotes, ";"), "has no effect") {
 		t.Fatalf("7b spec preset: %+v %+v %q, %v", cfg.modelSource, cfg.draft, cfg.compatNotes, err)
 	}
-	for _, name := range []string{"vision-gemma-4b-default", "embd-gemma-default"} {
+	cfg, err = parse("--embd-gemma-default")
+	if err != nil || cfg.modelSource.File != "embeddinggemma-300M-qat-Q4_0.gguf" || !cfg.embedding || cfg.port != 8011 || cfg.parallel != 32 || cfg.totalContext != 65536 {
+		t.Fatalf("EmbeddingGemma preset: %+v embedding %v port %d, %v", cfg.modelSource, cfg.embedding, cfg.port, err)
+	}
+	for _, name := range []string{"vision-gemma-4b-default"} {
 		if _, err := parse("-m", "model.gguf", "--"+name); err == nil {
 			t.Errorf("--%s was accepted", name)
 		}
