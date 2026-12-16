@@ -143,7 +143,11 @@ func (b *batchIteration) draftTokens(r *scheduledBatchRequest, draft *DraftModel
 	}
 	dd := draft.Decoder
 	if r.draftSeq == nil {
-		if cached, ok := dd.(promptBatchDecoder); ok && r.reusePrompt {
+		if cached, ok := dd.(*batchedMetalDecoder); ok && r.reusePrompt && r.pos+1 == r.promptLen {
+			// A fully cached draft can skip the first prediction. The
+			// target emits its own token and drafting resumes from it.
+			r.draftSeq = cached.newSequenceForPrefix(r.history[:r.promptLen], false)
+		} else if cached, ok := dd.(promptBatchDecoder); ok && r.reusePrompt {
 			r.draftSeq = cached.NewSequenceForPrompt(r.history[:r.pos+1])
 		} else {
 			r.draftSeq = dd.NewSequence()
@@ -152,6 +156,9 @@ func (b *batchIteration) draftTokens(r *scheduledBatchRequest, draft *DraftModel
 			return 0, nil
 		}
 		r.draftLen = r.draftSeq.Len()
+		if r.draftLen == r.pos+1 {
+			return 0, nil
+		}
 	}
 	seqs := []gpudecode.BatchSequence{r.draftSeq}
 	if r.draftLen > r.pos {

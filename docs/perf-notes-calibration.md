@@ -3350,3 +3350,35 @@ were 2141/1439 ms baseline, 1476/2129 ms revised and 1433/1432 ms for
 llama-server. All 16 GoAI texts and usage reports matched baseline.
 Only 8 texts matched llama-server, so total times include different
 generation paths. llama-server retained the first-token lead.
+
+### First text on full draft cache hits (#1877)
+
+On Metal the separate draft decoder can retain the final prompt token
+when its KV matches the entire prompt. The target emits the first token
+alone and speculation resumes with that token. Deferring drafting for
+cold prompts as well left a 587 ms pause between the first two text
+events in one trial, so misses retain the existing schedule.
+
+Same hardware, toolchain, models and streaming settings as above.
+Compare `577154efd` with the revised scheduler and the latest macOS
+arm64 llama-server b13373. Repeat the synthetic run above twice per
+server. Also run two passes with four text prompts, each sent twice
+consecutively (France's capital, Go slice reversal, matrix tiling and
+compiler loop optimization). Each row below reports medians over the
+eight repeats of a workload. Times in milliseconds are measured from
+request start to the first nonempty text event, second such event and
+stream end. Events can arrive together in a verification burst.
+
+| Server | Synthetic first / second / end | Natural language first / second / end |
+| --- | ---: | ---: |
+| GoAI baseline | 103 / 205 / 795 | 100 / 101 / 631 |
+| GoAI revised | 32 / 134 / 717 | 31 / 131 / 578 |
+| llama-server b13373 | 62 / 190 / 817 | 60 / 187 / 720 |
+
+All 32 GoAI texts matched baseline. Draft counts changed on repeats.
+The second event arrived later on natural-language repeats, and some
+individual completions slowed. For the ten repeats with identical text
+across servers, median total times for GoAI and llama-server were 702
+and 931 ms on synthetic inputs (n=4), 560 and 739 ms on text (n=6).
+On the first of each pair, llama-server still returned text earlier
+(160 vs 303 ms synthetic, 103 vs 194 ms natural language).

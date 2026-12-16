@@ -208,4 +208,27 @@ func TestMetalDraftPrefixReuse(t *testing.T) {
 	run(other, true, 5, 4, context.Canceled)
 	run(other, true, 3, 4, nil) // stopped with unverified KV past the target
 	run(other, true, 5, 4, nil)
+
+	// Matching all but the last input still requires a prediction.
+	changed := []int{3, 17, 42, 8, 76}
+	partial := &scheduledBatchRequest{history: changed, promptLen: len(changed), pos: len(changed) - 1, reusePrompt: true}
+	var step batchIteration
+	draft := &DraftModel{Decoder: dec}
+	if n, err := step.draftTokens(partial, draft, 1, 128, 128); err != nil || n != 1 || len(step.draftPrompt) != 0 {
+		t.Fatalf("changed last input drafted %d, err %v", n, err)
+	}
+	partial.draftSeq.Release()
+	run(other, true, 5, 4, nil)
+
+	// A full prefix hit defers drafting until the target emits a token.
+	r := &scheduledBatchRequest{history: other, promptLen: len(other), pos: len(other) - 1, reusePrompt: true}
+	if n, err := step.draftTokens(r, draft, 3, 128, 128); err != nil || n != 0 || r.draftLen != r.promptLen {
+		t.Fatalf("cached first step drafted %d at %d, err %v", n, r.draftLen, err)
+	}
+	defer r.draftSeq.Release()
+	r.history = append(r.history, got)
+	r.pos++
+	if n, err := step.draftTokens(r, draft, 3, 128, 128); err != nil || n != 3 || len(step.draftPrompt) != 0 {
+		t.Fatalf("drafted %d after catching up %v, err %v", n, step.draftPrompt, err)
+	}
 }
