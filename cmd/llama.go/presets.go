@@ -51,6 +51,9 @@ var llamaServerPresets = []llamaServerPreset{
 	gptOSSPreset("20b", "gpt-oss-20b-mxfp4.gguf"),
 	gptOSSPreset("120b", ""),
 	{"spec-default", "n-gram speculative decoding", []string{"--spec-type=ngram-mod"}},
+	{"embd-gemma-default", "EmbeddingGemma 300M embeddings on port 8011", []string{
+		"--hf-repo=ggml-org/embeddinggemma-300M-qat-q4_0-GGUF", "--hf-file=embeddinggemma-300M-qat-Q4_0.gguf",
+		"--port=8011", "--ubatch-size=2048", "--batch-size=2048", "--parallel=32", "--ctx-size=65536", "--embedding=true"}},
 }
 
 // Register presets as boolean flags so the parser distinguishes options

@@ -223,8 +223,6 @@ var llamaServerCompat = []compatFlag{
 	ign(whyLog, true, "log-prompts-dir"),
 	rej("text to speech is not served", true, "tts-lang"),
 	rej("text to speech is not served", true, "tts-voice"),
-	// EmbeddingGemma's gemma-embedding architecture has no encoder yet.
-	rej("EmbeddingGemma (the gemma-embedding architecture) is not supported", false, "embd-gemma-default"),
 	rej(whyMultimod, false, "vision-gemma-4b-default"),
 	rej(whyMultimod, false, "vision-gemma-12b-default"),
 }

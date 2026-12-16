@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"os"
 
 	"github.com/jxsl13/goai/format/gguf"
 	"github.com/jxsl13/goai/nlp"
@@ -131,7 +132,10 @@ func openEmbeddingModel(raw *gguf.RawFileHandle, options settings) (serve.Config
 		}
 	}
 	var encoder gpu.Encoder
-	if options.cpuOnly {
+	if options.cpuOnly || arch == "gemma-embedding" {
+		if !options.cpuOnly {
+			fmt.Fprintln(os.Stderr, "llama.go: EmbeddingGemma runs on the CPU; there is no Metal encoder for it yet")
+		}
 		encoder, err = nlp.NewQuantCPUEncoder(raw, cfg.Context)
 	} else {
 		encoder, err = gpu.NewMetalEncoderFromGGUF(raw, cfg.Context)

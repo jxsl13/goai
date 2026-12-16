@@ -4,6 +4,8 @@ All notable changes per §T task. Dates ISO. Pre-1.0: API unstable (§V8).
 
 ## [Unreleased]
 
+- EmbeddingGemma (GGUF architecture `gemma-embedding`) embeddings on the CPU: `nlp.NewQuantCPUEncoder` runs Gemma 3 layers with bidirectional attention and llama.cpp's symmetric sliding window; `llama.go --embedding` serves it and `--embd-gemma-default` expands like llama-server's preset. Vectors match llama-server b13171 to cosine 1.000000 up to 1992 tokens (#1877).
+
 - `nlp/serve` ends a remote chat image's download when its request is cancelled, instead of letting it run for up to ten seconds (#1877).
 
 - `llama.go --fim-qwen-7b-spec` and `--fim-qwen-14b-spec` expand like llama-server's presets, with the Qwen2.5-Coder 0.5B draft from `--spec-draft-hf`. A draft vocabulary may now also be up to 128 IDs smaller than the target's, as in llama.cpp (Qwen2.5-Coder 0.5B has 151936 IDs, 7B and 14B 152064); `nlp/gpu` never feeds the draft a token it lacks (#1877).

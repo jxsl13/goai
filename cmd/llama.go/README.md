@@ -442,9 +442,9 @@ expands to the options it stands for, downloading the checkpoint if needed,
 and options after it override them. `--fim-qwen-7b-spec` and
 `--fim-qwen-14b-spec` add the Qwen2.5-Coder 0.5B draft
 (`--spec-draft-hf`); as in llama-server it drafts only with
-`--spec-type draft-simple`. The presets for image input
-(`--vision-gemma-*`) or the EmbeddingGemma encoder (`--embd-gemma-default`)
-are refused.
+`--spec-type draft-simple`. `--embd-gemma-default` serves EmbeddingGemma
+300M embeddings on port 8011. The image presets (`--vision-gemma-*`) are
+refused.
 
 `llama.go --completion-bash` prints a bash completion script for the options
 llama.go accepts, spelled as llama-server spells them. Load it with
@@ -452,8 +452,8 @@ llama.go accepts, spelled as llama-server spells them. Load it with
 
 ## Embeddings
 
-Start the server with `--embedding --model path.gguf` for a BERT or Qwen3
-embedding checkpoint. Send a string, a list of strings, or token IDs to
+Start the server with `--embedding --model path.gguf` for a BERT, Qwen3 or
+EmbeddingGemma (`gemma-embedding`) checkpoint. Send a string, a list of strings, or token IDs to
 `POST /v1/embeddings`.
 
 ```sh
@@ -467,6 +467,11 @@ The server uses the GGUF pooling mode and defaults to L2 normalization.
 Use `--pooling` or `--embd-normalize` to select another mode.
 Use `"encoding_format":"base64"` for
 base64-encoded little-endian float32 vectors.
+
+EmbeddingGemma attends in both directions, with the sliding-window layers
+limited to 256 tokens on either side, as in llama.cpp. It runs on the CPU
+for now, also without `-ngl 0`. GGUFs converted with sentence-transformers
+dense layers (`dense_2`, `dense_3`) are refused.
 
 Use `--cache-prompt` or `--no-cache-prompt` to set the default for
 prefix reuse. `LLAMA_ARG_CACHE_PROMPT` also sets the default. A request
