@@ -23,7 +23,7 @@ type qwen35MetalMTP struct {
 }
 
 func newQwen35MetalMTP(model *nlp.Qwen35MTP, ctx, slots int, ops backendOps) (*qwen35MetalMTP, error) {
-	d, err := newQwen35Decoder(&model.Decoder, ctx, slots, ops)
+	d, err := newQwen35Decoder(&model.Decoder, ctx, slots, ops, 0)
 	if err != nil {
 		return nil, err
 	}

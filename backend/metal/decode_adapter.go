@@ -158,6 +158,17 @@ func (m *pooledDecodeRecorder) Free() {
 	m.pool.release(m)
 }
 
+// FlushForHost completes the producer before a host operation and
+// reopens the same wrapper without returning it to its recorder pool.
+func (m decodeRecorder) FlushForHost() error {
+	if err := m.r.Finish(); err != nil {
+		return err
+	}
+	concurrent := m.r.concurrent
+	m.r.Free()
+	return m.r.reset(concurrent)
+}
+
 func (m decodeRecorder) Barrier() error { return m.r.Barrier() }
 
 // profileDecodeRecorder is used only by ProfileMetalStep. It captures the completed recorder before the

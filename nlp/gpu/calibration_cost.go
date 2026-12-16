@@ -128,7 +128,9 @@ func (m ModelMemory) decodeWeightBytes(streams int) int64 {
 	}
 	// Count every resident non-expert tensor. At each routed layer, assume
 	// distinct experts across streams until the layer's bank is exhausted.
-	bytes := m.MetalWeights
+	// Host-routed experts still read unified memory. Include their banks
+	// before subtracting weights skipped by top-k selection.
+	bytes := m.MetalWeights + m.HostExpertBytes
 	for _, bank := range m.routedWeights {
 		active := bank.experts
 		if streams <= bank.experts/bank.topK {

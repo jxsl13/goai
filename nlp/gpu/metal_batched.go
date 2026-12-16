@@ -80,6 +80,9 @@ func NewBatchedQuantMetalFromGGUF(raw *gguf.RawFileHandle, maxSequences, context
 		return nil, fmt.Errorf("nlp/gpu: Metal KV pool requires a nonnegative byte or token budget")
 	}
 
+	if config.cpuExperts < 0 || config.cpuExperts > 0 && raw.Metadata["general.architecture"] != "qwen35moe" {
+		return nil, fmt.Errorf("nlp/gpu: CPU expert placement requires a nonnegative layer count and a qwen35moe checkpoint")
+	}
 	var d *Decoder
 	var err error
 	switch raw.Metadata["general.architecture"] {

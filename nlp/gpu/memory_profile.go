@@ -22,6 +22,8 @@ type ModelMemory struct {
 	Weights int64
 	// MetalWeights estimates the weight buffers retained at construction.
 	MetalWeights int64
+	// HostExpertBytes counts checkpoint weights placed exclusively on the CPU.
+	HostExpertBytes int64
 	// KVPerToken stores unbounded KV bytes per token for each storage format.
 	KVPerToken map[kvStorage]int64
 	// StatePerStream is the persistent recurrent state in bytes per sequence.
@@ -80,6 +82,9 @@ func ProfileGGUF(raw *gguf.RawFileHandle, options ...MetalBatchOption) (ModelMem
 	}
 	memory, err := profileMetalGGUF(raw, config.lora)
 	if err != nil {
+		return ModelMemory{}, err
+	}
+	if err := memory.placeCPUExperts(raw, config.cpuExperts); err != nil {
 		return ModelMemory{}, err
 	}
 	memory.Batchable = MetalSupportsBatching(memory.architecture) && !memory.f32KV

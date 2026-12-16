@@ -133,8 +133,8 @@ func (d *Decoder) modelRecorders(r recorder) (modelRecorders, error) {
 			return c, missingRecorderFeature(d.ops.name, "RWKV WKV step")
 		}
 	}
-	if d.residentMoE {
-		if _, ok := r.(gpudecode.MoERecorder); !ok {
+	if d.residentMoE || d.hostExperts != nil {
+		if _, ok := r.(gpudecode.MoERecorder); d.residentMoE && !ok {
 			return c, missingRecorderFeature(d.ops.name, "resident MoE")
 		}
 		if d.moeSharedWidth > 0 {

@@ -23,7 +23,15 @@ func TestBatchedQwen35MoEMetal(t *testing.T) {
 	testBatchedQwen35Metal(t, testutil.WriteQwen35MoEGGUF, []int{2})
 }
 
-func testBatchedQwen35Metal(t *testing.T, fixture func(testing.TB) string, sizes []int) {
+func TestBatchedQwen35CPUExperts(t *testing.T) {
+	for _, layers := range []int{1, 2, 4, 99} {
+		t.Run(fmt.Sprintf("host-%d", layers), func(t *testing.T) {
+			testBatchedQwen35Metal(t, testutil.WriteQwen35MoEGGUF, []int{1, 2}, WithMetalCPUExperts(layers), WithMetalKVPoolTokens(128))
+		})
+	}
+}
+
+func testBatchedQwen35Metal(t *testing.T, fixture func(testing.TB) string, sizes []int, options ...MetalBatchOption) {
 	t.Helper()
 	if _, err := metalFactory(); err != nil {
 		t.Skip(err)
@@ -35,7 +43,7 @@ func testBatchedQwen35Metal(t *testing.T, fixture func(testing.TB) string, sizes
 	defer raw.Close()
 	for _, n := range sizes {
 		t.Run(fmt.Sprint(n), func(t *testing.T) {
-			batch, err := NewBatchedMetalFromGGUF(raw, n, 24)
+			batch, err := NewBatchedMetalFromGGUF(raw, n, 24, options...)
 			if err != nil {
 				t.Fatal(err)
 			}

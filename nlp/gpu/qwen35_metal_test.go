@@ -489,3 +489,35 @@ func TestQwen35PackedGateMatchesPortable(t *testing.T) {
 		}
 	}
 }
+
+func TestQwen35CPUExpertPlacement(t *testing.T) {
+	if _, err := metalFactory(); err != nil {
+		t.Skip(err)
+	}
+	raw, err := gguf.OpenRawModel(testutil.WriteQwen35MoEGGUF(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	for _, n := range []int{0, 1, 4, 99} {
+		d, err := NewQuantQwen35MetalFromGGUF(raw, 32, WithQwen35CPUExperts(n), WithQwen35Q8KV())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, b := range d.blocks {
+			if (b.hostMoE != nil) != (i < n) || (b.moeBank != nil) != (i >= n) || b.moeShared.wG == nil {
+				t.Fatalf("layer %d: unexpected placement for %d CPU layers", i, n)
+			}
+		}
+		if n > 0 && d.ops.asyncEncode {
+			t.Fatal("host execution staged unknown tokens")
+		}
+		if _, err := d.StepNLast([]int{1, 2, 3}, 0); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.Step(7, 3); err != nil {
+			t.Fatal(err)
+		}
+		d.Release()
+	}
+}

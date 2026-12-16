@@ -48,7 +48,7 @@ func visionArchitecture(arch string) bool {
 
 // openImageEngine loads the projector and a decoder for contextLimit tokens.
 // offload runs the projector on Metal, otherwise on the CPU.
-func openImageEngine(raw *gguf.RawFileHandle, path string, contextLimit int, offload bool) (*imageEngine, error) {
+func openImageEngine(raw *gguf.RawFileHandle, path string, contextLimit int, offload bool, cpuExpertLayers int) (*imageEngine, error) {
 	arch, _ := raw.Metadata["general.architecture"].(string)
 	if !visionArchitecture(arch) {
 		return nil, fmt.Errorf("llama.go: --mmproj supports Qwen3.5 and Gemma 3 models, not %q", arch)
@@ -66,7 +66,7 @@ func openImageEngine(raw *gguf.RawFileHandle, path string, contextLimit int, off
 	if arch == "gemma3" {
 		err = e.openGemma(raw, path, contextLimit)
 	} else {
-		err = e.openQwen(raw, path, contextLimit)
+		err = e.openQwen(raw, path, contextLimit, cpuExpertLayers)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("llama.go: --mmproj: %w", err)
@@ -84,12 +84,12 @@ func openImageEngine(raw *gguf.RawFileHandle, path string, contextLimit int, off
 	return e, nil
 }
 
-func (e *imageEngine) openQwen(raw *gguf.RawFileHandle, path string, contextLimit int) error {
+func (e *imageEngine) openQwen(raw *gguf.RawFileHandle, path string, contextLimit, cpuExpertLayers int) error {
 	projector, err := vision.OpenQwenVisionProjector(path)
 	if err != nil {
 		return err
 	}
-	decoder, err := gpu.NewQuantQwen35MetalFromGGUF(raw, contextLimit, gpu.WithQwen35PrefillChunkSize(imagePrefillRows))
+	decoder, err := gpu.NewQuantQwen35MetalFromGGUF(raw, contextLimit, gpu.WithQwen35PrefillChunkSize(imagePrefillRows), gpu.WithQwen35CPUExperts(cpuExpertLayers))
 	if err != nil {
 		_ = projector.Close()
 		return err
