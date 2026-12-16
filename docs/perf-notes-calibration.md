@@ -3097,3 +3097,51 @@ launches added 46.84 ms at the median from process start to the first
 successful `/props` response. The cached plans were identical. The
 off launches selected four slots and their pool sizes varied with
 available memory, so the delta includes differences in decoder setup.
+
+## Sharing three-tile prompt tails (#1928)
+
+At `94a409b7c` the scheduler split a prompt append and decode into two
+forwards at 17–24 total rows. The earlier threshold predated aligned
+three-tile loads. Paged dense Qwen3.5 now uses one forward for every
+total up to 32 rows with at most 16 active decode rows. The limits for
+contiguous KV, MTP and routed models are unchanged.
+
+On M2 Pro with Go 1.27.5, the comparison used Qwen3.5-9B and 2B
+Q4_K_M, 18 slots, 1,024 context tokens per slot and 8,192 shared tokens.
+One prompt filled the remaining rows at totals of 17, 20 and 24, with
+1, 2, 4, 8, 9, 12, 15 or 16 active decode rows. We used the median of
+five steps after one warmup, reversing the execution order in a second
+process. All 96 pairs agreed on the greedy IDs for the six steps and
+the next token for every sequence, including the appended prompt.
+
+| Model | Paired steps | Median time reduction | Range |
+| --- | ---: | ---: | ---: |
+| 9B | 48 | 18.57% | 5.91–31.90% |
+| 2B | 48 | 17.51% | 8.37–29.79% |
+
+For the 9B HTTP replay, 1, 2, 4 or 8 clients each requested 16 greedy
+outputs. After their fourth token we sent one more prompt for four
+outputs. Six combinations of stream count and prompt length ran twice,
+in reverse server order on the second pass. Prompt reuse was disabled
+and EOS ignored. Fixed runs used 16 slots and 16,384 total context
+tokens with calibration and speculation off in GoAI. The comparator
+was [llama-server b13370](https://github.com/ggml-org/llama.cpp/releases/tag/b13370)
+(`864f14b86`, macOS arm64). All 12 incoming responses and 62 existing
+streams matched across the three servers. Reported gaps are the longest
+gap in the first existing stream during each overlap, then the median
+across overlaps.
+
+| Server | Median incoming latency | Median longest gap |
+| --- | ---: | ---: |
+| GoAI baseline | 417.50 ms | 113.29 ms |
+| GoAI revised | 385.26 ms | 91.45 ms |
+| llama-server b13370 | 1,131.35 ms | 258.90 ms |
+
+Repeating with automatic GoAI settings, both builds selected 16 slots
+and 31 mixed prompt rows on fresh and cached launches. Median incoming
+latency fell from 420.77 to 387.83 ms and the median longest gap from
+113.84 to 92.24 ms. All 74 response texts matched between GoAI builds.
+These overlap tests do not measure throughput at 64-client saturation.
+
+The 9B checkpoint matched the Step 0 SHA-256. The 2B checkpoint was
+`aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223`.

@@ -15,7 +15,7 @@ func TestQwen35MixedStep(t *testing.T) {
 	if _, err := metalFactory(); err != nil {
 		t.Skip(err)
 	}
-	const limit = 160
+	const limit = 320
 	raw := batchPrefixFixture(t, "qwen35", limit)
 	d, err := NewBatchedMetalFromGGUF(raw, 8, limit, WithMetalKVPoolTokens(8*limit))
 	if err != nil {
@@ -36,9 +36,9 @@ func TestQwen35MixedStep(t *testing.T) {
 	}
 	// Place nonadjacent slots in a different order than their physical IDs.
 	combined[0], combined[3] = combined[3], combined[0]
-	// Three full 32-row steps each combine two decode rows and
-	// two prompt spans. The larger span crosses successive KV pages.
-	for step, n := range []int{28, 28, 28, 2, 1, 27, 8} {
+	// Two decode rows and a second two-token span add four rows to n.
+	// Cover every three-tile width and cross successive KV pages.
+	for step, n := range []int{28, 28, 28, 2, 1, 27, 8, 13, 14, 15, 16, 17, 18, 19, 20} {
 		groups := [][]int32{{int32(1 + step)}, {int32(2 + step)}, make([]int32, n), {3, 5}}
 		for i := range groups[2] {
 			groups[2][i] = int32(4 + i%23)
@@ -93,7 +93,7 @@ func TestQwen35MixedLimits(t *testing.T) {
 		decode, total int
 		want          bool
 	}{
-		{0, 8, false}, {4, 4, false}, {4, 8, true}, {15, 16, true}, {1, 17, false}, {8, 24, false}, {1, 25, true}, {16, 32, true}, {17, 32, false}, {1, 33, false},
+		{0, 8, false}, {4, 4, false}, {4, 8, true}, {15, 16, true}, {1, 17, true}, {16, 17, true}, {8, 24, true}, {1, 25, true}, {16, 32, true}, {17, 32, false}, {1, 33, false},
 	} {
 		if got := b.canMix(tc.decode, tc.total); got != tc.want {
 			t.Errorf("%d decode rows of %d: canMix=%t want %t", tc.decode, tc.total, got, tc.want)
